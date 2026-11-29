@@ -342,18 +342,3 @@ fn ungrouping_reaps_the_group_tracks_modulators() {
     );
     assert_no_orphan_modulator(&app, "グループ解除");
 }
-
-/// 末尾トラック削除 (`RemoveLastTrack`) も同じ。`delete_tracks` とは別経路なので、
-/// 掃除を 1 本に寄せていないと片方だけ漏れる。
-#[test]
-fn removing_the_last_track_reaps_its_modulators() {
-    let (mut app, _source_id) = group_owning_a_modulator();
-    // 末尾 = CHILD なので、先に CHILD を消してから GROUP を末尾にする。
-    app.handle_event(AppEvent::RemoveLastTrack);
-    assert_eq!(app.cur.song_doc.song().tracks.len(), 1, "前提: 子が消えて GROUP が末尾");
-
-    app.handle_event(AppEvent::RemoveLastTrack);
-
-    assert!(app.cur.song_doc.song().tracks.is_empty(), "前提: 全トラックが消えている");
-    assert_no_orphan_modulator(&app, "末尾トラック削除");
-}

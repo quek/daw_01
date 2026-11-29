@@ -282,13 +282,7 @@ impl AppData {
     /// clip に同期する純 marker (= 多数の audio 編集パス / song 差し替えから
     /// 呼ばれる)。 target が audio clip を解決できなければ `None` 化する。
     pub(crate) fn resync_clip_audio_event_edit_buffers(&mut self, target: ClipKey) {
-        let resolved = self
-            .cur.song_doc.song()
-            .track_by_id(target.track_id)
-            .and_then(|t| t.clip_by_id(target.clip_id))
-            .and_then(|c| self.cur.song_doc.song().clip_contents.get(&c.content_id))
-            .is_some_and(|content| matches!(content, common::model::ClipContent::Audio(_)));
-        self.cur.peph.clip_edit_buffer_target = if resolved { Some(target) } else { None };
+        self.cur.peph.clip_edit_buffer_target = self.is_audio_clip(target).then_some(target);
     }
 
 
@@ -614,7 +608,6 @@ impl AppData {
         self.ui_ephemeral.font_picker_restore = original;
         self.ui_ephemeral.font_picker_query.clear();
         self.ui_ephemeral.font_picker_cursor = 0;
-        self.ui_ephemeral.is_font_picker_open = true;
         // ピッカー session 全体 (プレビュー hover/arrow 群 + commit) を 1 gesture に
         // bracket する。 これで最初のプレビューが「元フォント」を snapshot し、 以後の
         // プレビュー/commit は squash されて **1 undo で元に戻る**。 bracket が無いと
@@ -705,10 +698,9 @@ impl AppData {
         // 値になっていても結果は同じ)。
         self.set_clip_text_event_font_family(target, self.ui_ephemeral.font_picker_restore.clone());
         self.set_clip_text_event_font_family(target, family);
-        // commit 経路では close_font_picker (on_close) の restore を no-op 化する
-        // ため target を先に落とす。
+        // target を落とす = ピッカーを閉じる。 close_font_picker (on_close) の restore も
+        // これで no-op になる。
         self.ui_ephemeral.font_picker_target = None;
-        self.ui_ephemeral.is_font_picker_open = false;
         // session gesture を閉じる (open_font_picker の begin_gesture と対)。
         self.cur.song_doc.end_gesture(GestureOwner::FontPicker);
     }
@@ -719,7 +711,6 @@ impl AppData {
         if let Some(target) = self.ui_ephemeral.font_picker_target {
             self.set_clip_text_event_font_family(target, self.ui_ephemeral.font_picker_restore.clone());
         }
-        self.ui_ephemeral.is_font_picker_open = false;
         self.ui_ephemeral.font_picker_target = None;
         // session gesture を閉じる (open_font_picker の begin_gesture と対)。
         // commit 済み (target 既に None) でも呼ぶ: begin/end を必ず対にする (閉じ済みの所有者の End は何も閉じない)。
@@ -742,11 +733,7 @@ impl AppData {
         let (text, font_family) = event_snapshot.unwrap_or_default();
         self.cur.peph.clip_text_content_edit_text = text;
         self.cur.peph.clip_text_font_family_edit_text = font_family;
-        let is_text = self
-            .cur.song_doc.song()
-            .clip_by_key(target)
-            .and_then(|c| self.cur.song_doc.song().clip_contents.get(&c.content_id))
-            .is_some_and(|content| matches!(content, common::model::ClipContent::Text(_)));
+        let is_text = matches!(self.cur.song_doc.song().content_by_key(target), Some(common::model::ClipContent::Text(_)));
         self.cur.peph.clip_edit_buffer_target = is_text.then_some(target);
     }
 
@@ -805,58 +792,25 @@ impl AppData {
     /// clip に同期する純 marker (= image 編集パス各所から呼ばれる)。 target
     /// が image clip を解決できなければ `None` 化する。
     pub(crate) fn resync_clip_image_event_edit_buffers(&mut self, target: ClipKey) {
-        let resolved = self
-            .cur.song_doc.song()
-            .track_by_id(target.track_id)
-            .and_then(|t| t.clip_by_id(target.clip_id))
-            .and_then(|c| self.cur.song_doc.song().clip_contents.get(&c.content_id))
-            .is_some_and(|content| matches!(content, common::model::ClipContent::Image(_)));
-        self.cur.peph.clip_edit_buffer_target = if resolved { Some(target) } else { None };
+        self.cur.peph.clip_edit_buffer_target = self.is_image_clip(target).then_some(target);
     }
 
     /// `target` が指す clip が `ClipContent::Image` か。 commit / fade /
     /// mute handler の kind dispatch で使う。 範囲外 / 別 variant は false。
     pub fn is_image_clip(&self, target: ClipKey) -> bool {
-        let Some(track) = self.cur.song_doc.song().track_by_id(target.track_id) else {
-            return false;
-        };
-        let Some(clip) = track.clip_by_id(target.clip_id) else {
-            return false;
-        };
-        matches!(
-            self.cur.song_doc.song().clip_contents.get(&clip.content_id),
-            Some(common::model::ClipContent::Image(_))
-        )
+        matches!(self.cur.song_doc.song().content_by_key(target), Some(common::model::ClipContent::Image(_)))
     }
 
     /// audio clip 判定。 `target` が指す clip が `ClipContent::Audio` か。
     /// MIDI / Vocal / 範囲外は false。 Audio Editor の open 判定で使う。
     pub fn is_audio_clip(&self, target: ClipKey) -> bool {
-        let Some(track) = self.cur.song_doc.song().track_by_id(target.track_id) else {
-            return false;
-        };
-        let Some(clip) = track.clip_by_id(target.clip_id) else {
-            return false;
-        };
-        matches!(
-            self.cur.song_doc.song().clip_contents.get(&clip.content_id),
-            Some(common::model::ClipContent::Audio(_))
-        )
+        matches!(self.cur.song_doc.song().content_by_key(target), Some(common::model::ClipContent::Audio(_)))
     }
 
     /// ピアノロール対象 (= MIDI content) クリップか。歌唱 (VOICEVOX) クリップも
     /// MIDI content なので true (歌詞付き note としてピアノロールに出る)。範囲外 / 非 MIDI は false。
     pub fn is_midi_clip(&self, target: ClipKey) -> bool {
-        let Some(track) = self.cur.song_doc.song().track_by_id(target.track_id) else {
-            return false;
-        };
-        let Some(clip) = track.clip_by_id(target.clip_id) else {
-            return false;
-        };
-        matches!(
-            self.cur.song_doc.song().clip_contents.get(&clip.content_id),
-            Some(common::model::ClipContent::Midi(_))
-        )
+        matches!(self.cur.song_doc.song().content_by_key(target), Some(common::model::ClipContent::Midi(_)))
     }
 
 }

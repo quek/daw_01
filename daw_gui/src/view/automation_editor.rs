@@ -646,13 +646,10 @@ fn wheel(ui: &mut Ui<'_, AppData>, fr: &Frame<'_>) {
     let total = fr.clip_len.max(crate::app_types::MIN_AUDIO_EDITOR_VIEW_LEN_BEATS);
     let (start, len) = (fr.view_start, fr.view_len);
     let (new_start, new_len) = if m.ctrl {
-        let factor = f64::from((sy * 0.005).exp());
-        let new_len = (len / factor).clamp(crate::app_types::MIN_AUDIO_EDITOR_VIEW_LEN_BEATS, total);
         let frac = pointer
             .pos
             .map_or(0.5, |(px, _)| f64::from(((px - body.x) / body.w.max(1.0)).clamp(0.0, 1.0)));
-        let anchor = start + frac * len;
-        ((anchor - frac * new_len).clamp(0.0, (total - new_len).max(0.0)), new_len)
+        crate::view::clip_ruler::wheel_zoom(start, len, total, sy, frac)
     } else if m.alt {
         return;
     } else {

@@ -355,12 +355,7 @@ impl AppData {
     /// engine 側は全体で 1 本なので、止める / 待つ判断はこの述語で行う。
     #[must_use]
     pub fn any_tab_export_or_analysis_busy(&self) -> bool {
-        self.export_or_analysis_busy()
-            || self.tabs.parked.iter().any(|p| {
-                p.transport.pending_video_export.is_some()
-                    || p.transport.export_stage.is_some()
-                    || p.loudness.phase.is_busy()
-            })
+        self.export_or_analysis_busy() || self.tabs.parked.iter().any(ProjectState::export_or_analysis_busy)
     }
 
     /// いずれかのタブに未保存変更があるか (OS セッション終了のブロック理由 / 窓タイトル)。

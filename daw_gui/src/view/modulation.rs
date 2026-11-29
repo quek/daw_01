@@ -80,7 +80,7 @@ pub(crate) fn build_mod(
     owner: crate::view::native_device::ParamOwner<'_>,
 ) -> ModBuild {
     let d = app.inspector_mod_data(&target, display_base, domain, owner);
-    let to_color = |c: [f32; 3]| Color { r: c[0], g: c[1], b: c[2], a: 1.0 };
+    let to_color = crate::view::track_color::to_renderer;
     let entries = d
         .entries
         .iter()

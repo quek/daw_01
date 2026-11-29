@@ -15,7 +15,7 @@ use std::sync::Arc;
 use common::model::TapPoint;
 use common::song_index::SongIndex;
 use common::protocol::{PreviewNote, ProjectKey, SamplerSource};
-use common::sampler_ring::{SEGMENT_RESYNC_FRAMES, SamplerRingHandle, SegmentInfo};
+use common::sampler_ring::{SEGMENT_RESYNC_FRAMES, SamplerRingHandle, SegmentInfo, wall_clock_ns};
 
 use crate::mixer::TrackScratch;
 use crate::sequencer::NoteTransition;
@@ -457,15 +457,6 @@ fn fade_gain(pos: u64, total: u64) -> f32 {
     let head = pos.min(fade) as f32 / fade as f32;
     let tail = (total - pos).min(fade) as f32 / fade as f32;
     head.min(tail)
-}
-
-/// UNIX epoch からの ns (`GetSystemTimePreciseAsFileTime` 由来、user-mode)。
-/// MIDI Capture 側 (daw_gui) と同じ時計。
-pub fn wall_clock_ns() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

@@ -39,7 +39,7 @@ bincode = { version = "2", features = ["derive"] }
 clap-sys = "0.5"
 com-scrape-types = "0.1"
 dirs = "5"
-hound = "3"
+hound = "3.5"
 # v13 image overlay (docs/plan_image_overlay.md §P2): PNG / JPEG / WebP
 # / BMP / TIFF / TGA / GIF (static) decode → `RgbaImage` buffer. Pure
 # Rust, no system deps. import_image::is_supported_extension がこの 7 形式に

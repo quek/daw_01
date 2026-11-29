@@ -502,7 +502,7 @@ fn materialize_capture(
         w.finalize()?;
     }
     let digest = Sha256::digest(&bytes);
-    let hash8: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    let hash8 = crate::import_audio::hash8_hex(&digest);
     let filename = format!("{stem}_{hash8}.wav");
     let dir = dest.dir();
     std::fs::create_dir_all(&dir)?;

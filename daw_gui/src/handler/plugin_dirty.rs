@@ -307,9 +307,7 @@ impl AppData {
             && self.ipc.plugin_tx.is_some()
             && !self.export_or_analysis_busy()
             && self.song_has_plugin()
-            && self.ui_ephemeral.dirty_guard.is_none()
-            && self.ui_ephemeral.guard_after_save.is_none()
-            && self.cur.pipc.guard_pending_action.is_none()
+            && self.save_guard_idle()
     }
 
     /// `PendingStateRequest::Autosave` の応答 (か破棄)。待っている間に保存された / 捨てられたなら書かない

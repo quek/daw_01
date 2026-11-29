@@ -316,6 +316,17 @@ pub fn smoothing_coeff(ms: f32, sample_rate: f32) -> f32 {
     (-1.0 / (ms * 0.001 * sample_rate)).exp()
 }
 
+/// カットオフ周波数 (Hz) → 1 極ローパス `y += (x - y) * a` の係数 `a`。
+#[inline]
+#[must_use]
+pub fn one_pole_coeff(freq_hz: f32, sample_rate: f32) -> f32 {
+    if sample_rate <= 0.0 || !freq_hz.is_finite() || freq_hz <= 0.0 {
+        return 1.0;
+    }
+    let a = 1.0 - (-std::f32::consts::TAU * freq_hz / sample_rate).exp();
+    a.clamp(0.0, 1.0)
+}
+
 /// dB = `DB_PER_NEPER` × ln(振幅)、ln(振幅) = `NEPER_PER_DB` × dB。
 const DB_PER_NEPER: f32 = 20.0 / std::f32::consts::LN_10;
 const NEPER_PER_DB: f32 = std::f32::consts::LN_10 / 20.0;
@@ -326,6 +337,18 @@ const NEPER_PER_DB: f32 = std::f32::consts::LN_10 / 20.0;
 #[inline]
 pub fn amp_to_db(amp: f32) -> f32 {
     if amp <= 1e-6 { -120.0 } else { amp.ln() * DB_PER_NEPER }
+}
+
+/// 線形振幅 → dBFS の表示 / 測定用 (無音 `<= 0` は `-∞`)。RT の検出は [`amp_to_db`] (`-120` で打ち止め)。
+#[must_use]
+pub fn amp_to_dbfs(amp: f32) -> f32 {
+    if amp <= 0.0 { f32::NEG_INFINITY } else { 20.0 * amp.log10() }
+}
+
+/// [`amp_to_dbfs`] の逆 (フェーダーの dB → 振幅)。`-∞` (と非有限) は無音 `0`。
+#[must_use]
+pub fn dbfs_to_amp(db: f32) -> f32 {
+    if db.is_finite() { 10f32.powf(db / 20.0) } else { 0.0 }
 }
 
 /// dB → 線形振幅。コンプの利得適用でサンプルごとに呼ぶので、`powf` ではなく `exp` で求める。

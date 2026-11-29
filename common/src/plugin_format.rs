@@ -37,7 +37,6 @@ impl Default for PluginFormat {
 }
 
 impl PluginFormat {
-    #[allow(dead_code)]
     pub fn as_str(self) -> &'static str {
         match self {
             PluginFormat::Clap => "CLAP",
@@ -46,17 +45,14 @@ impl PluginFormat {
         }
     }
 
-    /// File extension used by plugins of this format on Windows.
-    /// VST3 may be a single DLL or a bundle directory; both end in `.vst3`.
-    /// `Builtin` plugins are not file-backed, so this returns an empty
-    /// string — callers should special-case `Builtin` before reaching for
-    /// the extension.
-    #[allow(dead_code)]
-    pub fn extension(self) -> &'static str {
-        match self {
-            PluginFormat::Clap => "clap",
-            PluginFormat::Vst3 => "vst3",
-            PluginFormat::Builtin => "",
+    /// Format of a plugin file given by path: `.clap` is CLAP, anything else
+    /// is taken as VST3 (a single DLL or a bundle directory, both `.vst3`).
+    /// `Builtin` plugins are not file-backed, so this never returns it.
+    pub fn from_file_path(path: &std::path::Path) -> Self {
+        if path.extension().and_then(|e| e.to_str()) == Some("clap") {
+            PluginFormat::Clap
+        } else {
+            PluginFormat::Vst3
         }
     }
 }

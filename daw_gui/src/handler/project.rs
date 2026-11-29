@@ -60,34 +60,15 @@ impl AppData {
         // clip / point の id 構成は乖離しうるので、参照系は無条件に捨てる。
         //
         // -- 選択 / アンカー (ClipKey・track_id・lane_id・point index) -------
-        // 解決できてしまうので、残すと Delete / Cut が非選択対象に当たる。
-        self.cur.selection.selected_track_ids.clear();
-        self.cur.selection.selected_section_ids.clear();
-        self.cur.selection.selected_scene_ids.clear();
-        self.cur.selection.selected_automation_clips.clear();
-        self.cur.selection.selected_automation_points.clear();
-        self.cur.selection.time = None;
-        self.cur.selection.range_anchor = None;
-        self.cur.selection.selected_launcher_cells.clear();
-        self.cur.selection.launcher_cell_anchor = None;
+        // 解決できてしまうので、残すと Delete / Cut が非選択対象に当たる。 選択は全部が
+        // Song スコープなので丸ごと既定へ戻す (field を足しても消し忘れが起きない)。
+        // ノート / audio event の選択は `time` (範囲の SSoT) から導出されるので、これで消える。
+        self.cur.selection = SelectionState::default();
         // r.md #87: ランチャーの一時状態も Song スコープの id を持つ
         // (フォーカス行 / Learn 待ちの宛先 / rename 中の列 / engine の走行状態)。
         // 捨てる規則は `LauncherUiState::reset_song_scoped` が持つ。
         self.cur.launcher.reset_song_scoped();
-        // (`time = None` が範囲の SSoT を既に捨てている。 ノート / audio event の
-        // 選択はそこから導出されるので、追加で clear する口は要らない。)
-        // r.md #71 (プラグインのコピー / 移動): device 選択も project スコープ。
-        self.cur.selection.selected_device_ids.clear();
-        self.cur.selection.device_anchor = None;
-        self.cur.selection.track_anchor = None;
-        self.cur.selection.section_anchor = None;
-        self.cur.selection.scene_anchor = None;
-        self.cur.selection.automation_point_anchor = None;
-        self.cur.selection.automation_clip_anchor = None;
-        self.cur.selection.last_edit_select = None;
-        // r.md #157: コードの箱の選択 / ポップアップ / メニュー (箱の id は曲ごとに 1 から振る)。
-        self.cur.selection.selected_chord_ids.clear();
-        self.cur.selection.chord_anchor = None;
+        // r.md #157: コードの箱のポップアップ / メニュー (箱の id は曲ごとに 1 から振る)。
         self.cur.peph.chord_band.reset_song_scoped();
         // 開いている色ピッカー / メニュー / 改名の宛先 (track / clip / section / chord / chain の id)。
         // 残すと、選んだ色や名前が新しい曲の同じ id の別の対象に付く。
@@ -383,7 +364,7 @@ impl AppData {
     /// Song の id を指す session 状態のうち、指す先が居なくなったものを外す。**Song を変える AppData の口
     /// (`edit_song` 系は id 構造が変わったときに [`Self::reconcile_song_refs_after`] から、undo / redo /
     /// 履歴ジャンプは `after_undo_redo` から) の直後に必ず呼ばれる** ので、トラックや device が消える経路
-    /// (削除 / 切り取り / Parallel 解除 / トラック削除 / グループ解除 / 末尾トラック削除 …) ごとに掃除を
+    /// (削除 / 切り取り / Parallel 解除 / トラック削除 / グループ解除 …) ごとに掃除を
     /// 書かない。冪等。
     ///
     /// - device 選択 / anchor: 実在しない id を落とす (空になったらタグを降ろす)。正しさは読む側の
@@ -827,42 +808,14 @@ impl AppData {
         }
     }
 
-    /// File メニュー「Open Recent」 / 「Recently Saved」 用の display label
-    /// を再計算。 `RecentFiles.paths` (= PathBuf 列) から basename を抽出
-    /// した String 列を返す。 lifetime 都合上、 menu widget の `&'a str`
-    /// label として渡すために AppData field に持つ必要があるので、 push 時に
-    /// 呼ぶ。 起動時 (= `new`) では `init_recent_labels` の方で 1 回呼ぶ。
-    pub(crate) fn rebuild_recent_labels(paths: &[PathBuf]) -> Vec<String> {
-        paths
-            .iter()
-            .map(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| p.display().to_string())
-            })
-            .collect()
-    }
-
-    /// 起動直後 / load 直後に label cache を 1 度更新する helper。
-    /// `AppData::new` が `recent_files: load_recent_files()` で paths を
-    /// 復元するため、 同時に label cache も復元したい。 caller (= bootstrap)
-    /// が `app.init_recent_labels()` を 1 回呼ぶ。
-    ///
-    /// 同時に、 disk から消えた / 移動したファイルを両方の履歴から落とす
+    /// 起動直後に、 disk から消えた / 移動したファイルを両方の履歴から落とす
     /// (Ableton Live / Bitwig と同じく起動時に整理)。 落としたときだけ書き戻す。
-    pub fn init_recent_labels(&mut self) {
+    pub fn prune_missing_recent_files(&mut self) {
         if self.ui_prefs.recent_files.retain_existing() {
             self.persist_recent_files();
-        } else {
-            self.ui_prefs.recent_files_labels =
-                Self::rebuild_recent_labels(&self.ui_prefs.recent_files.paths);
         }
         if self.ui_prefs.recent_saved.retain_existing() {
             self.persist_recent_saved();
-        } else {
-            self.ui_prefs.recent_saved_labels =
-                Self::rebuild_recent_labels(&self.ui_prefs.recent_saved.paths);
         }
     }
 
@@ -880,10 +833,8 @@ impl AppData {
         self.persist_recent_saved();
     }
 
-    /// `recent_files` の変更を label cache と `recent.json` へ反映する唯一の口。
+    /// `recent_files` の変更を `recent.json` へ反映する唯一の口。
     fn persist_recent_files(&mut self) {
-        self.ui_prefs.recent_files_labels =
-            Self::rebuild_recent_labels(&self.ui_prefs.recent_files.paths);
         if let Some(disk) = self.ui_prefs.app_dirs.as_ref().map(|d| d.recent())
             && let Err(e) = crate::recent::save(&disk, &self.ui_prefs.recent_files)
         {
@@ -895,10 +846,8 @@ impl AppData {
         }
     }
 
-    /// `recent_saved` の変更を label cache と `recent_saved.json` へ反映する唯一の口。
+    /// `recent_saved` の変更を `recent_saved.json` へ反映する唯一の口。
     fn persist_recent_saved(&mut self) {
-        self.ui_prefs.recent_saved_labels =
-            Self::rebuild_recent_labels(&self.ui_prefs.recent_saved.paths);
         if let Some(disk) = self.ui_prefs.app_dirs.as_ref().map(|d| d.recent_saved())
             && let Err(e) = crate::recent::save(&disk, &self.ui_prefs.recent_saved)
         {
@@ -1301,6 +1250,14 @@ impl AppData {
                 self.continue_close_tabs(keys);
             }
         }
+    }
+
+    /// 保存確認の流れが何も待っていないか (確認モーダル / 「保存」の完了待ち / 閉じる前の待ち のどれも無い)。
+    #[must_use]
+    pub(crate) fn save_guard_idle(&self) -> bool {
+        self.ui_ephemeral.dirty_guard.is_none()
+            && self.ui_ephemeral.guard_after_save.is_none()
+            && self.cur.pipc.guard_pending_action.is_none()
     }
 
     /// ガードモーダルで「保存して続行」 を選んだ処理。 save を発行し:

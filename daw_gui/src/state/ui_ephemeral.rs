@@ -130,10 +130,10 @@ pub struct UiEphemeral {
     pub font_picker_visible: Vec<String>,
     pub font_picker_query: String,
     pub font_picker_cursor: usize,
-    pub is_font_picker_open: bool,
     /// background のフォント列挙が走行中。
     pub font_picker_loading: bool,
-    /// 編集対象の text クリップ (open 時に anchor から確定)。
+    /// 編集対象の text クリップ (open 時に anchor から確定)。**`Some` = ピッカーが開いている**
+    /// (modal の可視性の SSoT。閉じる / commit で `None` に戻す)。
     pub font_picker_target: Option<ClipKey>,
     /// open 時の元フォント。cancel / commit の undo 復元元。
     pub font_picker_restore: String,

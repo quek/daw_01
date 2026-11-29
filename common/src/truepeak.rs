@@ -246,11 +246,7 @@ impl TruePeakMeter {
 }
 
 fn to_dbtp(v: f32) -> f32 {
-    if v <= 0.0 {
-        f32::NEG_INFINITY
-    } else {
-        20.0 * v.log10()
-    }
+    crate::dsp::amp_to_dbfs(v)
 }
 
 #[cfg(test)]

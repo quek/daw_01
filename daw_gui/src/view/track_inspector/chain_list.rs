@@ -343,9 +343,7 @@ fn indent_of(r: &ChainRow) -> f32 {
 /// 展開中 chain の区間を示す左端の色帯 (深さぶん)。
 fn draw_bars(ui: &mut Ui<'_, AppData>, r: &ChainRow, row_rect: Rect, p: &daw_ui_core::Palette) {
     for (k, c) in r.bars.iter().enumerate() {
-        let col = c
-            .map(|rgb| Color { r: rgb[0], g: rgb[1], b: rgb[2], a: 1.0 })
-            .unwrap_or(p.accent);
+        let col = rgb_or(*c, p.accent);
         ui.panel(
             ("inspector_chain_bar", r.chain, r.index, k),
             Rect { x: row_rect.x + k as f32 * BAR_W, y: row_rect.y - ROW_GAP, w: BAR_W - 1.0, h: row_rect.h + ROW_GAP },
@@ -432,7 +430,7 @@ pub(super) fn draw_row_bg(
 }
 
 pub(super) fn rgb_or(color: Option<[f32; 3]>, fallback: Color) -> Color {
-    color.map_or(fallback, |rgb| Color { r: rgb[0], g: rgb[1], b: rgb[2], a: 1.0 })
+    color.map_or(fallback, crate::view::track_color::to_renderer)
 }
 
 /// バイパス中の行の「オフ」の札の幅。

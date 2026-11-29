@@ -324,11 +324,7 @@ impl LoudnessCollector {
                 .true_peak
                 .max_at_frame()
                 .map(|f| (f as f64 / sr) as f32),
-            sample_peak_dbfs: if self.sample_peak > 0.0 {
-                20.0 * self.sample_peak.log10()
-            } else {
-                f32::NEG_INFINITY
-            },
+            sample_peak_dbfs: crate::dsp::amp_to_dbfs(self.sample_peak),
             sample_peak_at_secs: (self.sample_peak > 0.0)
                 .then(|| (self.sample_peak_at_frame as f64 / sr) as f32),
             clipped_samples: self.clipped,

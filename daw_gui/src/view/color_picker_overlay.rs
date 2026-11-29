@@ -57,26 +57,21 @@ pub(crate) fn render(app: &AppData, ui: &mut Ui<'_, AppData>) {
             .sections
             .iter()
             .find(|s| s.id == id)
-            .map(|s| Color { r: s.color[0], g: s.color[1], b: s.color[2], a: 1.0 }),
+            .map(|s| track_color::to_renderer(s.color)),
         // r.md #87: ランチャーの列。未設定のときは列見出しと同じ既定色を初期値に見せる
         // (`track_color::effective_scene_color`、トラック色と同流儀で id から導く)。
         ColorPickerTarget::Scene(id) => {
             app.cur.song_doc.song().scenes.iter().find(|s| s.id == id).map(|s| {
-                let rgb = track_color::effective_scene_color(s);
-                Color { r: rgb[0], g: rgb[1], b: rgb[2], a: 1.0 }
+                track_color::to_renderer(track_color::effective_scene_color(s))
             })
         }
         // r.md #110: Parallel chain。 未設定は中立色 (text_dim) を初期値に見せる。
         ColorPickerTarget::ParallelChain(id) => app.cur.song_doc.chain_by_id(id).map(|(_, c)| {
-            c.color
-                .map(|rgb| Color { r: rgb[0], g: rgb[1], b: rgb[2], a: 1.0 })
-                .unwrap_or(app.theme.core.text_dim)
+            c.color.map_or(app.theme.core.text_dim, track_color::to_renderer)
         }),
         // Parallel 自体 (括弧の帯)。 未設定は chain と同じ中立色。
         ColorPickerTarget::Parallel(id) => app.cur.song_doc.parallel_by_id(id).map(|r| {
-            r.color
-                .map(|rgb| Color { r: rgb[0], g: rgb[1], b: rgb[2], a: 1.0 })
-                .unwrap_or(app.theme.core.text_dim)
+            r.color.map_or(app.theme.core.text_dim, track_color::to_renderer)
         }),
         // r.md #157: 未設定の箱は帯と同じ既定色 (`chord_box_fill`) を初期値に見せる。
         ColorPickerTarget::Chord(id) => app

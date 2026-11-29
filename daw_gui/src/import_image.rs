@@ -69,34 +69,11 @@ pub struct ImportedImage {
     pub pixels: crate::image_frames::ImagePixels,
 }
 
-/// Sanitize a basename: keep ASCII alphanumerics, `_`, `-`. Anything
-/// else → `_`. Empty stem (e.g. `.png`) becomes `image`.
-fn sanitize_stem(stem: &str) -> String {
-    let s: String = stem
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if s.is_empty() { "image".into() } else { s }
-}
-
 /// Build the `<project_dir>/images/<basename>_<hash>.<ext>` filename
-/// for a given source file. Mirrors `samples_filename` from
+/// for a given source file. Same scheme as `samples_filename` from
 /// `import_audio` but lands in a sibling `images/` directory.
 pub fn images_filename(src: &Path, hash8: &str) -> String {
-    let stem = sanitize_stem(
-        src.file_stem().and_then(|s| s.to_str()).unwrap_or("image"),
-    );
-    let ext = src
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("png");
-    format!("{stem}_{hash8}.{ext}")
+    crate::import_audio::content_filename(src, hash8, "image", "png")
 }
 
 /// Return `true` when the path's extension is a format `image` crate

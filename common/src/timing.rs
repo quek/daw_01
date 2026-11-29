@@ -139,22 +139,19 @@ impl SongBounds {
 /// from the time signature as `num * 4 / den` (= 4 for 4/4, 6 for 6/8). The
 /// transport readout and the rulers therefore agree on which bar a beat is in.
 pub fn beat_to_bar_beat(beat: f64, time_sig: (u8, u8)) -> (u32, f64) {
-    let bpb = beats_per_bar(time_sig);
-    if bpb <= 0.0 || !beat.is_finite() {
+    // 分子 0 の拍子は小節が定義できないので先頭に倒す (`beats_per_bar` は 0 を 1 拍子として扱う)。
+    if time_sig.0 == 0 || !beat.is_finite() {
         return (1, 1.0);
     }
+    let bpb = beats_per_bar(time_sig);
     let bar = (beat / bpb).floor().max(0.0) as u32 + 1;
     let beat_in_bar = beat - (f64::from(bar) - 1.0) * bpb + 1.0;
     (bar, beat_in_bar)
 }
 
-/// Quarter-note beats per bar for a `(num, den)` time signature: `num * 4 /
-/// den` (= 4 for 4/4, 3 for 6/8, 6 for 6/4). Single source of truth for the
-/// bar/beat math shared by [`beat_to_bar_beat`], the rulers, and the export
-/// range picker's bar.beat field.
-pub fn beats_per_bar(time_sig: (u8, u8)) -> f64 {
-    f64::from(time_sig.0) * 4.0 / f64::from(time_sig.1.max(1))
-}
+/// Quarter-note beats per bar for a `(num, den)` time signature. The formula's
+/// owner is [`crate::note_value::beats_per_bar`] (shared with the snap grid).
+pub use crate::note_value::beats_per_bar;
 
 /// buffer の先頭から `delta_beats` 拍の位置にある境界 (note の発音 / 音の始まりと終わり) を、その位置以降で最初の
 /// frame に写す (`ceil`)。浮動小数の誤差で整数のすぐそばに来た値は整数へ吸着する。

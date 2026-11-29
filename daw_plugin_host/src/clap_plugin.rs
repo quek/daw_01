@@ -49,7 +49,6 @@ use clap_sys::host::clap_host;
 use clap_sys::plugin::{clap_plugin, clap_plugin_descriptor};
 use clap_sys::process::clap_process;
 use clap_sys::stream::{clap_istream, clap_ostream};
-use common::plugin_format::PluginFormat;
 use common::protocol::RenderMode;
 
 use crate::clap_host::Host;
@@ -641,7 +640,7 @@ impl ClapPlugin {
                 continue;
             }
             let desc = unsafe { &*desc_ptr };
-            log_descriptor(i, desc);
+            log_descriptor(i, desc, path);
             if selected.is_some() {
                 continue;
             }
@@ -652,7 +651,7 @@ impl ClapPlugin {
                     selected = Some(i);
                 }
             } else {
-                let features = read_feature_list(desc.features);
+                let features = read_feature_list(desc.features, path);
                 if matches(&features) {
                     selected = Some(i);
                 }
@@ -904,10 +903,6 @@ impl LoadedPlugin for ClapPlugin {
         &self.name
     }
 
-    fn format(&self) -> PluginFormat {
-        PluginFormat::Clap
-    }
-
     fn audio_half(&self) -> Arc<AudioHalf> {
         Arc::clone(&self.audio)
     }
@@ -1133,18 +1128,6 @@ impl LoadedPlugin for ClapPlugin {
 
     fn clear_ara(&mut self) {
         crate::ara::run_clear_ara(self);
-    }
-
-    fn update_ara_regions(&self, regions: &[common::protocol::AraRegionUpdate]) {
-        if let Some(session) = self.ara.as_ref() {
-            session.update_regions(regions);
-        }
-    }
-
-    fn notify_ara_model_updates(&self) {
-        if let Some(session) = self.ara.as_ref() {
-            session.notify_model_updates();
-        }
     }
 
     // --- GUI extension wrappers -------------------------------------------
@@ -1835,7 +1818,8 @@ fn encode_note(transition: NoteTransition) -> clap_event_note {
     }
 }
 
-fn c_str_to_string(ptr: *const c_char) -> String {
+/// プラグインが渡した C 文字列 (null なら空)。scan (`plugin_scan`) と load の両方が使う。
+pub(crate) fn c_str_to_string(ptr: *const c_char) -> String {
     if ptr.is_null() {
         return String::new();
     }
@@ -1844,7 +1828,8 @@ fn c_str_to_string(ptr: *const c_char) -> String {
         .into_owned()
 }
 
-fn read_feature_list(ptr: *const *const c_char) -> Vec<String> {
+/// descriptor の NULL 終端 feature 配列。`path` は打ち切りの警告に出す .clap の場所。
+pub(crate) fn read_feature_list(ptr: *const *const c_char, path: &Path) -> Vec<String> {
     let mut out = Vec::new();
     if ptr.is_null() {
         return out;
@@ -1865,6 +1850,7 @@ fn read_feature_list(ptr: *const *const c_char) -> Vec<String> {
         }
         if hit_cap {
             tracing::warn!(
+                path = %path.display(),
                 "feature list reached {MAX_FEATURES} entries without NULL terminator, truncating",
             );
         }
@@ -1872,12 +1858,12 @@ fn read_feature_list(ptr: *const *const c_char) -> Vec<String> {
     out
 }
 
-fn log_descriptor(index: u32, desc: &clap_plugin_descriptor) {
+fn log_descriptor(index: u32, desc: &clap_plugin_descriptor, path: &Path) {
     let id = c_str_to_string(desc.id);
     let name = c_str_to_string(desc.name);
     let vendor = c_str_to_string(desc.vendor);
     let version = c_str_to_string(desc.version);
-    let features = read_feature_list(desc.features);
+    let features = read_feature_list(desc.features, path);
     tracing::info!(index, %id, %name, %vendor, %version, ?features, "plugin descriptor");
 }
 

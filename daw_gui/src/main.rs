@@ -769,7 +769,13 @@ fn spawn_resource_sysinfo_poller(
             if !awake.load(std::sync::atomic::Ordering::Acquire) {
                 continue;
             }
-            sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+            // 読むのは CPU と常駐メモリだけ (`refresh_processes` の既定はディスク I/O と exe も
+            // 全プロセスぶん取る)。親 pid は種類に依らず毎回入る。
+            sys.refresh_processes_specifics(
+                sysinfo::ProcessesToUpdate::All,
+                true,
+                sysinfo::ProcessRefreshKind::nothing().with_cpu().with_memory(),
+            );
             let Some(self_pid) = self_pid else {
                 continue;
             };

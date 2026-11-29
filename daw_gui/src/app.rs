@@ -216,13 +216,6 @@ impl AppData {
                 app_dirs,
                 recent_files,
                 recent_saved,
-                // 初期 label cache は new() の末尾でまとめて初期化する。 Self
-                // literal の途中で他 field を参照できないので、 一旦 empty で
-                // 構築し、 caller 側で `init_recent_labels` を呼ばずに済むよう
-                // make_app! / fn new の末尾で埋める (= line ~810 付近の
-                // 「app.init_recent_labels()」 を見よ)。
-                recent_files_labels: Vec::new(),
-                recent_saved_labels: Vec::new(),
             },
             ui_ephemeral: UiEphemeral {
                 // r.md #48: 設定 window を開いたときに `refresh_available_themes` が埋める。
@@ -247,7 +240,6 @@ impl AppData {
                 font_picker_visible: Vec::new(),
                 font_picker_query: String::new(),
                 font_picker_cursor: 0,
-                is_font_picker_open: false,
                 font_picker_loading: false,
                 font_picker_target: None,
                 font_picker_restore: String::new(),
@@ -294,11 +286,8 @@ impl AppData {
             // hub (実機の MIDI 機器を開くスレッド) は窓のある起動だけが `start_midi_hub` で起こす。
             midi: crate::state::MidiState::new(app_config.midi_disabled()),
         };
-        // recent_files / recent_saved の path 列から filename label cache を
-        // 1 回構築。 push_recent / push_recent_saved 経由の更新でも自動的に
-        // 同期されるので、 初回のみここで初期化する。
         let mut app = app;
-        app.init_recent_labels();
+        app.prune_missing_recent_files();
         // 持ち主の記録 (起動中の文書 / recovery ファイル / 別プロセスのロック) が無い未保存の
         // 置き場を消す — 前回落ちて recovery も残っていないもの (`crate::unsaved_place`)。
         if let Some(dirs) = app.ui_prefs.app_dirs.as_ref() {
@@ -480,18 +469,12 @@ impl AppData {
                 // に余分な Save が積まれ、 続く New/Open が project を破壊しうる (guard_save が
                 // 発行する保存に一本化する)。 finish_save の再保存ループは begin_save 直呼び
                 // なのでこの gate を通らない。
-                if self.ui_ephemeral.dirty_guard.is_none()
-                    && self.ui_ephemeral.guard_after_save.is_none()
-                    && self.cur.pipc.guard_pending_action.is_none()
-                {
+                if self.save_guard_idle() {
                     self.action_save();
                 }
             }
             AppEvent::SaveAs => {
-                if self.ui_ephemeral.dirty_guard.is_none()
-                    && self.ui_ephemeral.guard_after_save.is_none()
-                    && self.cur.pipc.guard_pending_action.is_none()
-                {
+                if self.save_guard_idle() {
                     self.action_save_as();
                 }
             }
@@ -880,7 +863,6 @@ impl AppData {
             AppEvent::SetTrackParent { track_ids, parent_id, anchor_after } => {
                 self.action_move_tracks(&track_ids, parent_id, anchor_after);
             }
-            AppEvent::RemoveLastTrack => self.action_remove_last_track(),
             AppEvent::DeleteTracks(track_ids) => self.delete_tracks(track_ids),
             AppEvent::SetTracksEnabled { track_ids, enabled } => self.set_tracks_enabled(track_ids, enabled),
             AppEvent::DuplicateTracksShared(track_ids) => self.duplicate_tracks(track_ids, true),

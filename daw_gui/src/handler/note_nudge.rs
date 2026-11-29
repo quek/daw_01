@@ -32,10 +32,7 @@ impl AppData {
             // `SnapMode::Off` は `beat_unit` が None。 1/16 音符 (= ピアノロール既定) を基準に。
             .unwrap_or(0.25);
         match step {
-            NudgeStep::Bar => {
-                let (num, den) = self.cur.song_doc.song().time_sig;
-                f64::from(num.max(1)) * 4.0 / f64::from(den.max(1))
-            }
+            NudgeStep::Bar => common::note_value::beats_per_bar(self.cur.song_doc.song().time_sig),
             NudgeStep::Grid if cfg.is_active(false) => selected_unit,
             // Alt (Fine) と「スナップ OFF での Grid」 は同じ微移動量。
             NudgeStep::Grid | NudgeStep::Fine => selected_unit / 16.0,

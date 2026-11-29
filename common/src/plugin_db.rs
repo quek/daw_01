@@ -327,7 +327,7 @@ impl PluginDatabase {
 /// Standard cache location: `%LOCALAPPDATA%\daw_01\plugin_database.json`
 /// on Windows, equivalent on other platforms via the `dirs` crate.
 pub fn default_cache_path() -> Option<PathBuf> {
-    dirs::data_local_dir().map(|p| p.join("daw_01").join("plugin_database.json"))
+    crate::app_dirs::AppDirs::production().map(|d| d.plugin_database())
 }
 
 /// Stable identifiers for daw_01-bundled (`PluginFormat::Builtin`) plugins.

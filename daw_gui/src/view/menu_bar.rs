@@ -84,9 +84,14 @@ fn set_launcher_layout(ui: &mut Ui<'_, AppData>, layout: common::model::Launcher
 /// load) は 1 本だけ。
 fn recent_open_item<'a>(
     m: &mut daw_ui_core::widgets::menu::MenuBuilder<'a, AppData>,
-    label: &'a str,
-    path: &std::path::Path,
+    path: &'a std::path::Path,
 ) {
+    // label はファイル名 (`&app` と同じ寿命で path から借りる)。
+    let label = path
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .or_else(|| path.to_str())
+        .unwrap_or("(unreadable file name)");
     let path = path.to_path_buf();
     m.item(label, move |ui| {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
@@ -100,15 +105,9 @@ const RECENT_SAVED_INLINE: usize = 3;
 
 /// 上部 menu bar (File / Edit / View) を library widget で描画。
 /// `Ui<'a, AppData>` の `'a` は `&AppData` borrow 寿命と同一なので、
-/// `app: &'a AppData` を明示して menu の dynamic label (= `&app.ui_prefs.recent_files_labels[i]`)
-/// が `'a` に乗ることを borrow checker に伝える。
+/// `app: &'a AppData` を明示して menu の dynamic label (= 最近のファイルの名前。
+/// `app.ui_prefs.recent_files.paths` から借りる) が `'a` に乗ることを borrow checker に伝える。
 pub fn draw<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) {
-    // 「最近開いた / 保存した」 ファイルの label / path は AppData に
-    // キャッシュ済 (= `recent_files_labels` / `recent_saved_labels` /
-    // `recent_files.paths` / `recent_saved.paths`)。 menu_bar API が
-    // `label: &'a str` を要求し 'a が `&AppData` の borrow と一致するため、
-    // AppData 側で String を持つことで lifetime が解決する (= 別解として
-    // String::leak で 'static 化する手もあるが per-frame leak になるので不可)。
 
     // M9 P1-5 (gui_01 側 breaking 変更): on_click closure に &mut Ui が渡る形に。
     ui.menu_bar(rect, |mb| {
@@ -122,7 +121,7 @@ pub fn draw<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) {
             // と気づけること、(b) 状況で項目位置が動くと誤クリックの元になること、
             // の 2 点による。空の `sub_menu` は `h: 0` の退化 popup になるので
             // 代わりに disabled の top-level item へ差し替える。
-            if app.ui_prefs.recent_saved_labels.is_empty() {
+            if app.ui_prefs.recent_saved.paths.is_empty() {
                 m.item_with(daw_ui_core::MenuItemSpec {
                     label: "Recently Saved (empty)",
                     on_click: Box::new(|_ui| {}),
@@ -136,25 +135,16 @@ pub fn draw<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) {
                 // click 経路はすべて sub menu と同一 (`recent_open_item`) で、別経路を
                 // 作らない。空のときはこの行を出さず、上の disabled 表示だけにする
                 // (empty 表示が二重にならないように)。
-                for (label, path) in app
-                    .ui_prefs.recent_saved_labels
-                    .iter()
-                    .zip(app.ui_prefs.recent_saved.paths.iter())
-                    .take(RECENT_SAVED_INLINE)
-                {
-                    recent_open_item(m, label, path);
+                for path in app.ui_prefs.recent_saved.paths.iter().take(RECENT_SAVED_INLINE) {
+                    recent_open_item(m, path);
                 }
                 m.sub_menu("Recently Saved", |sub| {
-                    for (label, path) in app
-                        .ui_prefs.recent_saved_labels
-                        .iter()
-                        .zip(app.ui_prefs.recent_saved.paths.iter())
-                    {
-                        recent_open_item(sub, label, path);
+                    for path in &app.ui_prefs.recent_saved.paths {
+                        recent_open_item(sub, path);
                     }
                 });
             }
-            if app.ui_prefs.recent_files_labels.is_empty() {
+            if app.ui_prefs.recent_files.paths.is_empty() {
                 m.item_with(daw_ui_core::MenuItemSpec {
                     label: "Open Recent (empty)",
                     on_click: Box::new(|_ui| {}),
@@ -163,12 +153,8 @@ pub fn draw<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) {
                 });
             } else {
                 m.sub_menu("Open Recent", |sub| {
-                    for (label, path) in app
-                        .ui_prefs.recent_files_labels
-                        .iter()
-                        .zip(app.ui_prefs.recent_files.paths.iter())
-                    {
-                        recent_open_item(sub, label, path);
+                    for path in &app.ui_prefs.recent_files.paths {
+                        recent_open_item(sub, path);
                     }
                 });
             }

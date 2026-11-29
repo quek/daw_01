@@ -1131,6 +1131,12 @@ impl Song {
         self.track_by_id(key.track_id)?.clip_by_id(key.clip_id)
     }
 
+    /// [`ClipKey`] が指すクリップの中身 ([`Self::clip_by_key`] → `clip_contents`)。
+    #[must_use]
+    pub fn content_by_key(&self, key: ClipKey) -> Option<&ClipContent> {
+        self.clip_contents.get(&self.clip_by_key(key)?.content_id)
+    }
+
     /// [`Self::clip_by_key`] の可変版。
     pub fn clip_by_key_mut(&mut self, key: ClipKey) -> Option<&mut Clip> {
         self.track_by_id_mut(key.track_id)?.clip_by_id_mut(key.clip_id)

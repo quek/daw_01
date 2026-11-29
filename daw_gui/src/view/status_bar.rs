@@ -45,7 +45,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         ui.panel(
             "status_mod_arm_chip",
             Rect { x: left_x, y: area.y + (area.h - chip) * 0.5, w: chip, h: chip },
-            daw_ui_renderer::Color { r: color[0], g: color[1], b: color[2], a: 1.0 },
+            crate::view::track_color::to_renderer(color),
             2.0,
         );
         left_x += chip + 6.0;

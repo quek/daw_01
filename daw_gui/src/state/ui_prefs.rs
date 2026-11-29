@@ -144,14 +144,6 @@ pub struct UiPrefs {
     /// `app_dirs.recent_saved()` (= `%LOCALAPPDATA%/daw_01/recent_saved.json`)。
     /// 開いた履歴と分離して「保存先だけ覚えておく」 UX を提供する。
     pub recent_saved: crate::recent::RecentFiles,
-    /// `recent_files` の filename だけ抽出したキャッシュ。 gui_01 `menu_bar`
-    /// API が label に `&'a str` を要求し、 'a が `Ui` の borrow 寿命
-    /// (= `&AppData` の寿命) と一致するため、 label 文字列も AppData 内に
-    /// 持っておく必要がある。 frame 内で `&app.recent_files_labels[i]` を
-    /// 渡せば lifetime が解決する。 `push_recent` / load 時に更新。
-    pub recent_files_labels: Vec<String>,
-    /// `recent_saved` の filename キャッシュ。 同じ理由。
-    pub recent_saved_labels: Vec<String>,
 
 
 

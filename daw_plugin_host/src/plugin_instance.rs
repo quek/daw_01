@@ -671,11 +671,9 @@ pub fn spawn_vocal_synth_wait(
 /// plugin-main thread. The audio thread never touches this object — it
 /// works on the separate [`AudioProcessorHalf`] obtained at publish time
 /// via [`Self::audio_half`].
-#[allow(dead_code)] // `format()` is wired up for future UI display.
 pub trait LoadedPlugin: Send {
     fn id(&self) -> &str;
     fn name(&self) -> &str;
-    fn format(&self) -> PluginFormat;
 
     /// The audio half backing this instance (Arc clone). Published into the
     /// worker registry; also used by the main half's own lifecycle hooks.
@@ -773,14 +771,22 @@ pub trait LoadedPlugin: Send {
 
     /// Update only the placement / stretch of existing ARA regions
     /// (safe while rendering — no deactivate).
-    fn update_ara_regions(&self, _regions: &[common::protocol::AraRegionUpdate]) {}
+    fn update_ara_regions(&self, regions: &[common::protocol::AraRegionUpdate]) {
+        if let Some(session) = self.ara_session() {
+            session.update_regions(regions);
+        }
+    }
 
     /// Tear down this instance's ARA session, if any.
     fn clear_ara(&mut self) {}
 
     /// Drive the bound ARA document's deferred work / analysis
     /// (plugin-main timer).
-    fn notify_ara_model_updates(&self) {}
+    fn notify_ara_model_updates(&self) {
+        if let Some(session) = self.ara_session() {
+            session.notify_model_updates();
+        }
+    }
 
     /// Whether this instance currently holds a live ARA session.
     fn has_ara_session(&self) -> bool {

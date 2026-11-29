@@ -242,12 +242,7 @@ fn fold_frame(
 }
 
 /// MIDI Capture 側と共用の wall-clock (UNIX ns)。engine のセグメントと同じ時計。
-pub fn wall_clock_ns() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0)
-}
+pub use common::sampler_ring::wall_clock_ns;
 
 /// 選択範囲を持ち運ぶ drag payload (`Ui::begin_drag`)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

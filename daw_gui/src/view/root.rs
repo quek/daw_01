@@ -201,7 +201,7 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     // と同期させる (常時呼び、内部で is_modal_open / open_modal を管理)。
     plugin_picker::draw(app, ui, screen);
 
-    // Modal: font picker (Text クリップのフォント選択)。is_font_picker_open と同期。
+    // Modal: font picker (Text クリップのフォント選択)。font_picker_target の有無と同期。
     font_picker::draw(app, ui, screen);
 
     // 非ブロック overlay: プロジェクトロードの進捗。
@@ -1208,7 +1208,7 @@ fn dispatch_escape_key(app: &AppData, ui: &mut Ui<'_, AppData>) {
         && app.automation_editor_target().is_none()
         && app.cur.peph.piano_roll_lyric_editing;
     if !app.ui_ephemeral.is_plugin_picker_open
-        && !app.ui_ephemeral.is_font_picker_open
+        && app.ui_ephemeral.font_picker_target.is_none()
         && app.cur.peph.send_picker.is_none()
         && !pianoroll_lyric_editing
         // r.md #157: コードのポップアップは自分で Esc を取って閉じる (`view::chord_popup`)。

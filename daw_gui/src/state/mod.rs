@@ -331,9 +331,7 @@ impl AppData {
     /// 自分の完了を握り潰して永久に終わらなくなる。
     #[must_use]
     pub fn export_or_analysis_busy(&self) -> bool {
-        self.cur.transport.pending_video_export.is_some()
-            || self.cur.transport.export_stage.is_some()
-            || self.cur.loudness.phase.is_busy()
+        self.cur.export_or_analysis_busy()
     }
 
     /// engine の offline render (`export_running`) を占有する処理が進行中か。

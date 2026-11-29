@@ -6,9 +6,6 @@ use crate::app_types::*;
 use std::path::{PathBuf};
 use common::model::SendMode;
 
-/// 既存の event handler と一貫性を保つため、enum 全体に `#[allow(dead_code)]`
-/// を付ける。
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppEvent {
     /// daw_audio からの protocol event (旧 1:1 bridge / *FromChild を廃した
@@ -545,7 +542,6 @@ pub enum AppEvent {
         parent_id: Option<u32>,
         anchor_after: Option<u32>,
     },
-    RemoveLastTrack,
     /// 選択トラック群の削除 (r.md #43)。 引数は **安定 `Track::id`** の集合
     /// (positional index ではない、 不変条件 1)。 group を含むときは subtree ごと
     /// 再帰削除 (Live 準拠、 `docs/plan_group_track.md` §6)。 1 event = 1 gesture
@@ -1822,7 +1818,7 @@ impl AppEvent {
             E::GroupSelectedTracks { .. } => "トラックをグループ化",
             E::UngroupTracks { .. } => "グループ解除",
             E::SetTrackParent { .. } => "トラック親変更",
-            E::RemoveLastTrack | E::DeleteTracks(..) => "トラック削除",
+            E::DeleteTracks(..) => "トラック削除",
             E::SetTracksEnabled { enabled: false, .. } => "トラック無効化",
             E::SetTracksEnabled { enabled: true, .. } => "トラック有効化",
             E::DuplicateTracksShared(..) | E::DuplicateTracksUnique(..) => "トラック複製",

@@ -3,7 +3,7 @@
 
 use crate::app::{AutomationPointKeyRef, EditSurface};
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct SelectionState {
     /// **選択の SSoT** — 「時間区間 × レーン集合」1 本
     /// (`docs/plan_range_selection.md`)。 クリップ / ノート / automation 点 /

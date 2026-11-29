@@ -144,7 +144,6 @@ impl AppData {
     /// 「列挙漏れ = 永久ロック」の失敗モードにはならない。
     pub(crate) fn close_transient_ui(&mut self) {
         self.ui_ephemeral.is_plugin_picker_open = false;
-        self.ui_ephemeral.is_font_picker_open = false;
         self.ui_ephemeral.font_picker_target = None;
         self.cur.peph.send_picker = None;
         self.ui_ephemeral.export_range_picker = None;

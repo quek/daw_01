@@ -12,8 +12,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-raw-window-handle = "0.6.2"
-winit = "0.30.13"
+raw-window-handle.workspace = true
+winit.workspace = true
 
 # Windows 限定: フォーカス取得直後のクリックで cursor 位置が不明になる問題を
 # GetCursorPos / ScreenToClient で補うために使う (winit_backend.rs 参照)。

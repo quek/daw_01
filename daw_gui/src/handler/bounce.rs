@@ -42,11 +42,7 @@ impl AppData {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64 % 100_000_000)
             .unwrap_or(0);
-        let safe_name: String = name
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
-            .collect();
-        let safe_name = if safe_name.is_empty() { fallback.to_string() } else { safe_name };
+        let safe_name = crate::import_audio::sanitize_stem(name, fallback);
         let dest = self.media_dest(pool, what)?;
         // **空ファイルを作って名前を予約する。** `exists()` を見るだけでは足りない —
         // Glue は render を 1 本も走らせる前に全 job の path を採番するので、

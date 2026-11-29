@@ -1033,8 +1033,12 @@ pub fn handle_project_command(
             // `compile_audio_schedule` が `AudioSourcePath::ProjectRelative`
             // を `<project_dir>/samples/<...>` に解決するのに使う。
             // `None` for unsaved projects.
-            shared.project_dir.store(dir.as_ref().map(|p| Arc::new(p.clone())));
-            tracing::info!(project = key.0, ?dir, "project_dir updated");
+            // GUI は LoadSong のたびに送ってくる (編集中は毎フレーム) ので、変わったときだけ差し替えて記録する。
+            let current = shared.project_dir.load_full(); // arch-lint: allow-arcswap-load (off-RT: recv loop)
+            if current.as_deref() != dir.as_ref() {
+                shared.project_dir.store(dir.as_ref().map(|p| Arc::new(p.clone())));
+                tracing::info!(project = key.0, ?dir, "project_dir updated");
+            }
         }
         // r.md #129: SC Listen / device scope は「聴き方・見方の都合」で Song に載らない。
         // RT が buffer 頭で読んで `NativeIo` に組む (§8.7 / §11.2)。Comp 以外の id は RT の op が

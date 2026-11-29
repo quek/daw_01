@@ -1155,7 +1155,6 @@ impl AppData {
     pub(crate) fn execute_deferred_edit(&mut self, edit: DeferredEdit) {
         match edit {
             DeferredEdit::DeleteTracks { track_ids } => self.delete_tracks_inner(&track_ids),
-            DeferredEdit::RemoveLastTrack => self.action_remove_last_track_inner(),
             DeferredEdit::DisableTracks { track_ids } => self.set_tracks_enabled_inner(&track_ids, false),
             DeferredEdit::MoveTracks { track_ids, parent_id, anchor_after } => {
                 self.action_move_tracks_inner(&track_ids, parent_id, anchor_after)

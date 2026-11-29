@@ -6,7 +6,7 @@
 //! enumerated DB を受け取るだけ、`daw_gui::subprocess::scan_plugins`)。純データ
 //! (`PluginDatabase` / `PluginEntry` / `builtin_descriptors`) は `common::plugin_db` に残る。
 
-use std::ffi::{CStr, CString, c_char};
+use std::ffi::CString;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -18,6 +18,8 @@ use libloading::{Library, Symbol};
 
 use common::plugin_db::{PluginDatabase, PluginEntry, builtin_descriptors};
 use common::plugin_format::PluginFormat;
+
+use crate::clap_plugin::{c_str_to_string as cstr_to_string, read_feature_list};
 
 /// システムの CLAP/VST3 プラグインを列挙し、builtin と合わせた `PluginDatabase` を返す。
 /// CLAP は descriptor をフル列挙 (安価)、VST3 は各 bundle の factory を読んで class ごとに
@@ -211,39 +213,3 @@ fn scan_one_file(path: &Path) -> Result<Vec<PluginEntry>> {
     // EntryGuard drops here: deinit runs, then library drops via the function-scope `library`.
 }
 
-fn cstr_to_string(p: *const c_char) -> String {
-    if p.is_null() {
-        return String::new();
-    }
-    unsafe { CStr::from_ptr(p) }
-        .to_string_lossy()
-        .into_owned()
-}
-
-fn read_feature_list(ptr: *const *const c_char, path: &Path) -> Vec<String> {
-    let mut out = Vec::new();
-    if ptr.is_null() {
-        return out;
-    }
-    const MAX_FEATURES: usize = 256;
-    let mut p = ptr;
-    unsafe {
-        let mut hit_cap = true;
-        for _ in 0..MAX_FEATURES {
-            let s_ptr = *p;
-            if s_ptr.is_null() {
-                hit_cap = false;
-                break;
-            }
-            out.push(CStr::from_ptr(s_ptr).to_string_lossy().into_owned());
-            p = p.add(1);
-        }
-        if hit_cap {
-            tracing::warn!(
-                path = %path.display(),
-                "feature list reached {MAX_FEATURES} entries without NULL terminator, truncating",
-            );
-        }
-    }
-    out
-}

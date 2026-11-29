@@ -20,5 +20,5 @@ pollster = "0.4.0"
 # 画面が固まったとき、 何が起きたかは %LOCALAPPDATA%\daw_01\logs でしか分からなかった)。
 # subscriber 未設定なら no-op なので、 example / test での使用感は変わらない。
 tracing.workspace = true
-wgpu = "29.0.1"
+wgpu.workspace = true
 

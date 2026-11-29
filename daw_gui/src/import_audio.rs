@@ -94,18 +94,22 @@ pub fn file_hash8(path: &Path) -> Result<String> {
         }
         hasher.update(&buf[..n]);
     }
-    let digest = hasher.finalize();
+    Ok(hash8_hex(&hasher.finalize()))
+}
+
+/// 内容 hash (SHA-256) の先頭 4 byte を 8 桁の hex にする (取り込み素材のファイル名の `<hash>` 部分)。
+pub(crate) fn hash8_hex(digest: &[u8]) -> String {
+    use std::fmt::Write;
     let mut s = String::with_capacity(8);
-    for b in &digest[..4] {
-        use std::fmt::Write;
+    for b in digest.iter().take(4) {
         write!(&mut s, "{b:02x}").unwrap();
     }
-    Ok(s)
+    s
 }
 
 /// Sanitize a basename: keep ASCII alphanumerics, `_`, `-`. Anything
-/// else → `_`. Empty stem (e.g. `.wav`) becomes `audio`.
-fn sanitize_stem(stem: &str) -> String {
+/// else → `_`. An empty result becomes `fallback`.
+pub(crate) fn sanitize_stem(stem: &str, fallback: &str) -> String {
     let s: String = stem
         .chars()
         .map(|c| {
@@ -116,20 +120,21 @@ fn sanitize_stem(stem: &str) -> String {
             }
         })
         .collect();
-    if s.is_empty() { "audio".into() } else { s }
+    if s.is_empty() { fallback.into() } else { s }
+}
+
+/// 取り込み素材のファイル名 `<sanitize(stem)>_<hash>.<ext>`。stem / 拡張子が無ければ
+/// `fallback_stem` / `fallback_ext`。
+pub(crate) fn content_filename(src: &Path, hash8: &str, fallback_stem: &str, fallback_ext: &str) -> String {
+    let stem = sanitize_stem(src.file_stem().and_then(|s| s.to_str()).unwrap_or(fallback_stem), fallback_stem);
+    let ext = src.extension().and_then(|s| s.to_str()).unwrap_or(fallback_ext);
+    format!("{stem}_{hash8}.{ext}")
 }
 
 /// Build the `<project_dir>/samples/<basename>_<hash>.<ext>` filename
 /// for a given source file.
 pub fn samples_filename(src: &Path, hash8: &str) -> String {
-    let stem = sanitize_stem(
-        src.file_stem().and_then(|s| s.to_str()).unwrap_or("audio"),
-    );
-    let ext = src
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("wav");
-    format!("{stem}_{hash8}.{ext}")
+    content_filename(src, hash8, "audio", "wav")
 }
 
 /// Copy `src` into `<dest_dir>/<filename>` if not already present, and

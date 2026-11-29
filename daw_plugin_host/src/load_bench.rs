@@ -153,11 +153,7 @@ fn load_bench(
     opts: BenchOpts,
 ) -> Result<()> {
     let BenchOpts { share, probe_gui, run_frames, notes, par, rt, shadow } = opts;
-    let format = if path.extension().and_then(|e| e.to_str()) == Some("clap") {
-        PluginFormat::Clap
-    } else {
-        PluginFormat::Vst3
-    };
+    let format = PluginFormat::from_file_path(path);
     let (base_priv, base_ws) = process_memory_mib();
     println!(
         "load-bench: {} format={format:?} n={n} share={share} state={}B gui={probe_gui} baseline private={base_priv:.0}MiB ws={base_ws:.0}MiB",

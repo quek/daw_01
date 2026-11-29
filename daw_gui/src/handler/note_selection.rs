@@ -79,12 +79,21 @@ impl AppData {
         let song = self.cur.song_doc.song();
         let shown = self.shown_pianoroll_clips();
         let mut out = Vec::new();
+        // 鍵盤行 1 本 = 1 bit (pitch)。行の集合を clip ごとに 1 回だけ引き、ノートごとの線形探索をしない。
+        let pitch_bit = |pitch: u8| 1u128.checked_shl(u32::from(pitch)).unwrap_or(0);
         for (slot, key) in shown.iter().enumerate() {
+            let pitches = sel.lanes.iter().fold(0u128, |mask, lane| match lane {
+                LaneRef::KeyTrack { clip, pitch } if clip == key => mask | pitch_bit(*pitch),
+                _ => mask,
+            });
+            if pitches == 0 {
+                continue;
+            }
             let Some(clip) = song.clip_by_key(*key) else {
                 continue;
             };
             for (idx, note) in song.clip_notes(clip).iter().enumerate() {
-                if !sel.has_lane(LaneRef::KeyTrack { clip: *key, pitch: note.pitch }) {
+                if pitches & pitch_bit(note.pitch) == 0 {
                     continue;
                 }
                 let start = clip.content_to_song_beat(note.start_beat);

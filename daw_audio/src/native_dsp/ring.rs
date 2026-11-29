@@ -124,17 +124,6 @@ pub fn one_pole(state: &mut f32, x: f32, a: f32) -> f32 {
     *state
 }
 
-/// カットオフ周波数 (Hz) → 1 極ローパスの係数 `a`。
-#[inline]
-#[must_use]
-pub fn one_pole_coeff(freq_hz: f32, sample_rate: f32) -> f32 {
-    if sample_rate <= 0.0 || !freq_hz.is_finite() || freq_hz <= 0.0 {
-        return 1.0;
-    }
-    let a = 1.0 - (-std::f32::consts::TAU * freq_hz / sample_rate).exp();
-    a.clamp(0.0, 1.0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

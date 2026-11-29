@@ -20,11 +20,12 @@ const SEARCH_H: f32 = 26.0;
 const ROW_FONT: f32 = 15.0;
 
 pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
-    // is_font_picker_open を modal 可視性の SSoT にする (plugin_picker と同 idiom)。
-    // commit / cancel が flag=false にしたフレームで modal を閉じる。
-    if app.ui_ephemeral.is_font_picker_open && !ui.is_modal_open("font_picker") {
+    // font_picker_target の有無を modal 可視性の SSoT にする (plugin_picker と同 idiom)。
+    // commit / cancel が target を落としたフレームで modal を閉じる。
+    let open = app.ui_ephemeral.font_picker_target.is_some();
+    if open && !ui.is_modal_open("font_picker") {
         ui.open_modal("font_picker");
-    } else if !app.ui_ephemeral.is_font_picker_open && ui.is_modal_open("font_picker") {
+    } else if !open && ui.is_modal_open("font_picker") {
         ui.close_modal("font_picker");
     }
 

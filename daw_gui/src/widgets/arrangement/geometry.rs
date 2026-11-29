@@ -642,12 +642,10 @@ pub(super) fn drag_kind_cursor(kind: ClipDragKind) -> CursorIcon {
     }
 }
 
-/// M14 Phase 127 (#105): 拍子から 1 bar の拍数を返す (`numerator * 4 / denominator`)。 4/4=4、 3/4=3、
-/// 6/8=3。 0 除算 / 0 拍を避けるため numerator / denominator は 1 以上、 結果は `1.0` 以上に floor する。
+/// M14 Phase 127 (#105): 拍子から 1 bar の拍数を返す ([`common::note_value::beats_per_bar`])。
+/// アレンジの小節グリッドは `1.0` 拍以上に floor する。
 pub(super) fn beats_per_bar(time_sig: (u8, u8)) -> f64 {
-    let num = f64::from(time_sig.0.max(1));
-    let den = f64::from(time_sig.1.max(1));
-    (num * 4.0 / den).max(1.0)
+    common::note_value::beats_per_bar(time_sig).max(1.0)
 }
 
 /// y 座標から **visible track index** を計算 (M14 Phase 63n-1: prefix-sum 化)。

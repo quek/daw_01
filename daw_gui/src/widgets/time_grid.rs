@@ -264,8 +264,7 @@ impl<'a, M: ?Sized + 'static> TimeGridExt for Ui<'a, M> {
             // 拍 / 小節を viewport 範囲で iterate
             let view_end = viewport.view_start + viewport.view_len;
             let spb = mapping.samples_per_beat();
-            let beats_per_bar =
-                f64::from(mapping.time_sig.0) * 4.0 / f64::from(mapping.time_sig.1);
+            let beats_per_bar = mapping.beats_per_bar();
             let beat_index_start = (viewport.view_start / spb).floor() as i64;
             let beat_index_end = (view_end / spb).ceil() as i64;
 
@@ -385,8 +384,7 @@ impl<'a, M: ?Sized + 'static> TimeGridExt for Ui<'a, M> {
         ));
         self.with_widget_node(wid, input_hash, |ui| {
             let spb = mapping.samples_per_beat();
-            let beats_per_bar =
-                f64::from(mapping.time_sig.0) * 4.0 / f64::from(mapping.time_sig.1);
+            let beats_per_bar = mapping.beats_per_bar();
             let view_len_safe = viewport.view_len.max(1e-9);
             let px_per_beat = ((spb / view_len_safe) as f32) * rect.w;
 

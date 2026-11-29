@@ -24,7 +24,6 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use common::plugin_db::{BUILTIN_ID_SILENCE, BUILTIN_ID_VOICEVOX};
-use common::plugin_format::PluginFormat;
 use common::protocol::RenderMode;
 
 use crate::plugin_instance::{
@@ -142,10 +141,6 @@ impl LoadedPlugin for Silence {
         "Silence (builtin)"
     }
 
-    fn format(&self) -> PluginFormat {
-        PluginFormat::Builtin
-    }
-
     fn audio_half(&self) -> Arc<AudioHalf> {
         Arc::clone(&self.audio)
     }
@@ -230,7 +225,6 @@ mod tests {
     fn load_silence_succeeds() {
         let p = load_builtin(BUILTIN_ID_SILENCE, HostCallbacks::noop()).unwrap();
         assert_eq!(p.id(), BUILTIN_ID_SILENCE);
-        assert_eq!(p.format(), PluginFormat::Builtin);
     }
 
     #[test]

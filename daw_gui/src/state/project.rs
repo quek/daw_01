@@ -871,6 +871,16 @@ pub struct ProjectState {
 }
 
 impl ProjectState {
+    /// このタブの**書き出し / 解析**が進行中か (WAV / video 書き出し・範囲ラウドネス解析)。
+    /// 意味と使い分けは [`crate::app::AppData::export_or_analysis_busy`] (いまのタブ) が正本。
+    /// 裏のタブも同じ述語で見る (`any_tab_export_or_analysis_busy`)。
+    #[must_use]
+    pub fn export_or_analysis_busy(&self) -> bool {
+        self.transport.pending_video_export.is_some()
+            || self.transport.export_stage.is_some()
+            || self.loudness.phase.is_busy()
+    }
+
     /// 空の Untitled プロジェクト (起動時 / `Ctrl+N` の新しいタブ)。
     #[must_use]
     pub fn new_untitled(key: ProjectKey) -> Self {
@@ -899,27 +909,7 @@ impl ProjectState {
             chord_tools: super::chord_tools::ChordToolsState::default(),
             song_doc: SongDoc::new(song),
             transport: TransportState::new(initial_peak_display),
-            selection: SelectionState {
-                selected_track_ids: Vec::new(),
-                selected_section_ids: Vec::new(),
-                selected_scene_ids: Vec::new(),
-                selected_automation_clips: Vec::new(),
-                last_edit_select: None,
-                selected_automation_points: Vec::new(),
-                time: None,
-                range_anchor: None,
-                selected_launcher_cells: Vec::new(),
-                launcher_cell_anchor: None,
-                selected_device_ids: Vec::new(),
-                track_anchor: None,
-                section_anchor: None,
-                automation_point_anchor: None,
-                automation_clip_anchor: None,
-                device_anchor: None,
-                scene_anchor: None,
-                selected_chord_ids: Vec::new(),
-                chord_anchor: None,
-            },
+            selection: SelectionState::default(),
             media: MediaState {
                 audio_source_cache: AudioSourceCache::new(),
                 video_thumbnail_rgba: std::collections::HashMap::new(),

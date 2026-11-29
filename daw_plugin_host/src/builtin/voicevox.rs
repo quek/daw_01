@@ -47,7 +47,6 @@ use arc_swap::ArcSwapOption;
 use bincode::{Decode, Encode};
 use common::model::TalkParams;
 use common::plugin_db::BUILTIN_ID_VOICEVOX;
-use common::plugin_format::PluginFormat;
 use common::plugin_metadata::{NoteMetadata, TalkMetadata};
 use common::protocol::{RenderMode, VocalSynthFailure, VocalSynthProgress};
 use common::voicevox_phrase::{MAX_CHUNK_SECS, MIN_CHUNK_SECS};
@@ -987,10 +986,6 @@ impl LoadedPlugin for VoicevoxBuiltin {
         "VOICEVOX (builtin)"
     }
 
-    fn format(&self) -> PluginFormat {
-        PluginFormat::Builtin
-    }
-
     fn audio_half(&self) -> Arc<AudioHalf> {
         Arc::clone(&self.audio)
     }
@@ -1172,10 +1167,9 @@ mod tests {
     }
 
     #[test]
-    fn voicevox_id_and_format() {
+    fn voicevox_id_and_name() {
         let p = VoicevoxBuiltin::new(noop_report());
         assert_eq!(p.id(), BUILTIN_ID_VOICEVOX);
-        assert_eq!(p.format(), PluginFormat::Builtin);
         assert_eq!(p.name(), "VOICEVOX (builtin)");
     }
 

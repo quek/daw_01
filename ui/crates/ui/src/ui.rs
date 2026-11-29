@@ -92,7 +92,6 @@ pub struct UiHost<M: ?Sized + 'static> {
     /// する。`None` = 編集対象なし (store を空にして IME 非アクティブ化)。
     last_text_document: Option<TextDocument>,
     /// M4 Phase 10 で追加: 内部 scenegraph (per-widget input_hash の前フレーム履歴)。
-    #[allow(dead_code)]
     scenegraph: Scenegraph,
     /// edits / focus 変化の検出時にライブラリが自動で呼ぶ closure。
     /// 通常は `WindowBackend::request_redraw` をラップしたもの。
@@ -113,9 +112,7 @@ pub struct UiHost<M: ?Sized + 'static> {
     /// drain し、`ImeEvent::ReplaceRange` / `SetSelection` に変換して focused widget に流す。
     take_ime_edits_request: Option<TakeImeEditsFn>,
     /// M7 Phase 25: 現在開いている popup の集合 (menu / context_menu / dropdown 共通)。
-    /// `Ui::open_popup` / `Ui::close_popup` で出し入れする。`Ui` 経由で `&mut` 借用される
-    /// ため rustc から "never read" と誤判定されるが、実際には popup_layer で読まれる。
-    #[allow(dead_code)]
+    /// `Ui::open_popup` / `Ui::close_popup` で出し入れする。
     open_popups: HashMap<WidgetId, PopupOpenState>,
     /// M7 後の改善: widget が `Ui::request_redraw()` を呼んだ場合の累積フラグ。
     /// `frame()` の最後で `redraw_request` 呼び出し条件に含まれる。

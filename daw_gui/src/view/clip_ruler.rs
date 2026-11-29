@@ -10,6 +10,15 @@ use daw_ui_renderer::Rect;
 use crate::app::{AppData, AppEvent};
 use crate::widgets::time_grid::{TimeGridExt, TimeRulerStyle};
 
+/// クリップ編集面の Ctrl+wheel ズーム。窓の中で `frac` (0..1、ポインタの位置) にある拍を保ったまま、窓の長さを
+/// `exp(sy·0.005)` 分の 1 にする (`total` 拍のクリップの中に収める)。戻り値は新しい `(start, len)`。
+pub(crate) fn wheel_zoom(start: f64, len: f64, total: f64, sy: f32, frac: f64) -> (f64, f64) {
+    let factor = f64::from((sy * 0.005).exp());
+    let new_len = (len / factor).clamp(crate::app_types::MIN_AUDIO_EDITOR_VIEW_LEN_BEATS, total);
+    let anchor = start + frac * len;
+    ((anchor - frac * new_len).clamp(0.0, (total - new_len).max(0.0)), new_len)
+}
+
 /// ruler が映す範囲。`start_song` は左端の song 拍。
 #[derive(Clone, Copy)]
 pub(crate) struct RulerView {

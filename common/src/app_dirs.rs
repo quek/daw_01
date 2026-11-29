@@ -125,6 +125,16 @@ impl AppDirs {
     pub fn bounce_cache_dir(&self) -> PathBuf {
         self.root.join("bounce_cache")
     }
+
+    /// `<root>\plugin_database.json` — プラグインのスキャン結果のキャッシュ。
+    pub fn plugin_database(&self) -> PathBuf {
+        self.root.join("plugin_database.json")
+    }
+
+    /// `<root>\voicevox_engine_path.txt` — VOICEVOX engine の場所の設定。
+    pub fn voicevox_engine_path_config(&self) -> PathBuf {
+        self.root.join("voicevox_engine_path.txt")
+    }
 }
 
 /// 検証用の起動 (`daw_gui --script` / `--smoke-test`) の per-user データ root。

@@ -22,7 +22,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use anyhow::{Context, Result};
-use common::plugin_format::PluginFormat;
 use common::protocol::RenderMode;
 use crate::module_cache::{ModuleCache, Vst3Module};
 use crate::vst3_scan::{c_array_to_string, tuid_to_hex, utf16_buf_to_string};
@@ -1213,10 +1212,6 @@ impl LoadedPlugin for Vst3Plugin {
         &self.name
     }
 
-    fn format(&self) -> PluginFormat {
-        PluginFormat::Vst3
-    }
-
     fn audio_half(&self) -> Arc<AudioHalf> {
         Arc::clone(&self.audio_half)
     }
@@ -1253,18 +1248,6 @@ impl LoadedPlugin for Vst3Plugin {
 
     fn clear_ara(&mut self) {
         crate::ara::run_clear_ara(self);
-    }
-
-    fn update_ara_regions(&self, regions: &[common::protocol::AraRegionUpdate]) {
-        if let Some(session) = self.ara.as_ref() {
-            session.update_regions(regions);
-        }
-    }
-
-    fn notify_ara_model_updates(&self) {
-        if let Some(session) = self.ara.as_ref() {
-            session.notify_model_updates();
-        }
     }
 
     fn enumerate_params(&self) -> Vec<common::protocol::PluginParamInfo> {

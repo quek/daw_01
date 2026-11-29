@@ -147,9 +147,7 @@ pub(super) fn draw_chain_row(app: &AppData, ui: &mut Ui<'_, AppData>, i: usize, 
     let swatch_clicked = ui
         .primary_click(WidgetId::ROOT.child((b"inspector_chain_swatch", chain_id)), swatch_inside)
         .clicked;
-    let fill = color
-        .map(|rgb| Color { r: rgb[0], g: rgb[1], b: rgb[2], a: 1.0 })
-        .unwrap_or(p.text_dim);
+    let fill = color.map_or(p.text_dim, crate::view::track_color::to_renderer);
     ui.panel(("inspector_chain_swatch_fill", i), swatch, fill, 0.0);
     if swatch_clicked && !popup_open {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {

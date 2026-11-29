@@ -9,13 +9,13 @@
 //! 確保し、Size を動かしても再確保しない — 実効の長さを index で短くするだけ。
 //! [`ReverbState::reset`] も 0 埋めだけで容量を保つ (RT で呼ばれる)。
 
-use common::dsp::{Biquad, BiquadState};
+use common::dsp::{Biquad, BiquadState, one_pole_coeff};
 use common::model::{
     REVERB_BASE_SR, REVERB_DECAY_DIFFUSION_1, REVERB_INPUT_DIFFUSION, REVERB_MAX_PREDELAY_MS, REVERB_MAX_SIZE_PCT,
     REVERB_OUTPUT_GAIN, ReverbSettings,
 };
 
-use super::ring::{Ring, flush_denormal, one_pole, one_pole_coeff};
+use super::ring::{Ring, flush_denormal, one_pole};
 use super::{NativeBlock, block_len};
 
 /// Fig.1 の遅延長 (基準 29761 Hz)。入力ディフューザ 4 段。

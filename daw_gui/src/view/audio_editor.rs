@@ -323,16 +323,16 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             if sy.abs() > 0.001 || sx.abs() > 0.001 {
                 let m = pointer.modifiers;
                 if m.ctrl {
-                    // Ctrl+wheel: 水平 zoom。 マウス位置の beat を anchor
-                    // として保持: new_view_start = anchor_beat - frac * new_len。
-                    let factor = (sy * 0.005).exp() as f64;
-                    let new_len = (view_len_beats / factor)
-                        .clamp(MIN_AUDIO_EDITOR_VIEW_LEN_BEATS, total_beats);
+                    // Ctrl+wheel: 水平 zoom。 マウス位置の beat を anchor として保持。
+                    let anchor_frac = ((px - wf_area.x) / wf_area.w).clamp(0.0, 1.0) as f64;
+                    let (new_start, new_len) = crate::view::clip_ruler::wheel_zoom(
+                        view_start_beat,
+                        view_len_beats,
+                        total_beats,
+                        sy,
+                        anchor_frac,
+                    );
                     if (new_len - view_len_beats).abs() > 1e-6 {
-                        let anchor_frac = ((px - wf_area.x) / wf_area.w).clamp(0.0, 1.0) as f64;
-                        let anchor_beat = view_start_beat + anchor_frac * view_len_beats;
-                        let new_start = (anchor_beat - anchor_frac * new_len)
-                            .clamp(0.0, (total_beats - new_len).max(0.0));
                         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                             app.handle_event(AppEvent::SetAudioEditorZoom {
                                 view_start_beat: new_start,

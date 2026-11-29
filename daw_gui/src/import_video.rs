@@ -518,15 +518,6 @@ pub fn looks_like_video(path: &Path) -> bool {
     )
 }
 
-/// Sanity check: file hash + samples filename builder reused from
-/// `import_audio` so the on-disk naming scheme is the same for video.
-/// Exposed here so the import worker thread doesn't reach across
-/// modules.
-pub fn project_filename(src: &Path, hash8: &str) -> String {
-    let _ = file_hash8; // re-export tether — see imports above
-    samples_filename(src, hash8)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

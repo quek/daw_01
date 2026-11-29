@@ -53,11 +53,7 @@ impl ResolvedEngine {
 
 /// 設定ファイルの絶対パス (`%LOCALAPPDATA%/daw_01/voicevox_engine_path.txt`)。
 pub fn engine_path_config_file() -> Option<PathBuf> {
-    Some(
-        dirs::data_local_dir()?
-            .join("daw_01")
-            .join("voicevox_engine_path.txt"),
-    )
+    common::app_dirs::AppDirs::production().map(|d| d.voicevox_engine_path_config())
 }
 
 /// 起動対象を解決する。 優先順:

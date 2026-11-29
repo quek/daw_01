@@ -392,16 +392,6 @@ impl AppData {
         built
     }
 
-    /// 貼り付けた track の device の aux 参照を解決する。**sidechain (aux 入力) と
-    /// パラアウト (aux 出力) を対称に扱うのがこの 1 本の要点** — 片方だけ見ていた
-    /// 頃は、別プロジェクトへ貼ったパラアウトが id だけ一致する**無関係なトラック**
-    /// へ音を流していた (`handler/device_relocate.rs` の
-    /// `resolve_aux_refs_after_paste` が既に「`aux_outputs` も見ること」と書いている
-    /// 取りこぼし)。
-    ///
-    /// 規約は sends / lipsync と同じ: 集合内なら新 id へ、集合外は `same_project` で
-    /// 実在するときだけ据え置き、それ以外は route ごと落とす (入力側は source が
-    /// 生き残るなら `tap_point` をそのまま保つ)。
     /// [`Self::build_pasted_tracks`] step 3.5: 複製した device / chain の新 id へ、track 内の
     /// automation lane / mod routing / 同 track chain を指す sidechain を貼り替える。
     fn remap_pasted_device_refs(
@@ -434,6 +424,15 @@ impl AppData {
         });
     }
 
+    /// 貼り付けた track の device の aux 参照を解決する。**sidechain (aux 入力) と
+    /// パラアウト (aux 出力) を対称に扱うのがこの 1 本の要点** — 片方だけ見ていた
+    /// 頃は、別プロジェクトへ貼ったパラアウトが id だけ一致する**無関係なトラック**
+    /// へ音を流していた (device の貼り付け `handler/device_relocate.rs` の
+    /// `resolve_aux_refs_after_paste` も両方を見る)。
+    ///
+    /// 規約は sends / lipsync と同じ: 集合内なら新 id へ、集合外は `same_project` で
+    /// 実在するときだけ据え置き、それ以外は route ごと落とす (入力側は source が
+    /// 生き残るなら `tap_point` をそのまま保つ)。
     fn resolve_pasted_aux_refs(
         song: &common::model::Song,
         track_remap: &std::collections::HashMap<u32, u32>,

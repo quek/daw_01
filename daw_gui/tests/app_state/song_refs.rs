@@ -3,7 +3,7 @@
 //! §10.14 / §12.2 / Q18)。
 //!
 //! 掃除は Song を変える AppData の口 (`edit_song` 系と undo / redo) の後の `reconcile_song_refs` 1 本が持つので、
-//! ここでは「経路ごとに掃除を書いていなかった」経路 (グループ解除 / 末尾トラック削除) を名指しで通す。
+//! ここでは「経路ごとに掃除を書いていなかった」経路 (グループ解除) を名指しで通す。
 
 use common::model::{
     AutomationTarget, BindingTarget, ChainRef, CompParam, MidiBindInput, MidiBinding, NativeKind, NativeParamId,
@@ -106,24 +106,9 @@ fn pruning_device_selection_keeps_the_last_edit_surface() {
     assert_eq!(app.cur.selection.last_edit_select, None);
 }
 
-/// 末尾トラックの削除でも同じ。
-#[test]
-fn removing_the_last_track_clears_listen() {
-    let (mut app, mut audio, _p, _d) = build_app();
-    let last = add_track(&mut app);
-    let comp = builtin_comp(&app, last);
-    dev(&mut app, DeviceEvent::SetScListen { device_id: Some(comp) });
-    let _ = drain(&mut audio);
-
-    app.handle_event(AppEvent::RemoveLastTrack);
-    assert!(app.cur.song_doc.song().track_by_id(last).is_none());
-    assert_eq!(app.cur.peph.sc_listen_device, None);
-    assert_eq!(listen_cmds(&mut audio), vec![None]);
-}
-
 /// 口パクのソース (出力先 binding を持つトラック) を外す経路はどれも、ソースを失った口 track の生成物を片付ける
 /// (残すと歌が無いのに口だけ動き、再生成の経路からは二度と片付かない)。選択トラック削除だけでなく
-/// グループ解除と末尾トラック削除も同じ後始末を通る。
+/// グループ解除も同じ後始末を通る。
 #[test]
 fn every_track_removal_path_reaps_orphan_lipsync_clips() {
     use common::model::{Clip, ClipContent, ImageContent};
@@ -144,15 +129,6 @@ fn every_track_removal_path_reaps_orphan_lipsync_clips() {
         });
         assert_eq!(auto_clips(app, mouth), 1);
     };
-
-    // 末尾トラック削除。
-    let (mut app, _a, _p, _d) = build_app();
-    let mouth = app.cur.song_doc.song().tracks[0].id;
-    let source = add_track(&mut app);
-    bind(&mut app, source, mouth);
-    app.handle_event(AppEvent::RemoveLastTrack);
-    assert!(app.cur.song_doc.song().track_by_id(source).is_none());
-    assert_eq!(auto_clips(&app, mouth), 0, "末尾トラック削除");
 
     // グループ解除 (group 自身がソース)。
     let (mut app, _a, _p, _d) = build_app();

@@ -23,23 +23,11 @@ impl Runner {
             // main 窓側と同じ理由 (F12 で開いた瞬間に閉じる)。
             WindowEvent::KeyboardInput { is_synthetic: true, .. } => return,
             WindowEvent::KeyboardInput { event: key, .. } => {
-                let key = KeyEvent {
-                    state: map_state(key.state),
-                    text: key.text.as_ref().map(|s| s.to_string()),
-                    physical_key: map_phys_key(key.physical_key),
-                    repeat: key.repeat,
-                };
-                self.dispatch_platform_event(PlatformEvent::Keyboard(key));
+                self.dispatch_platform_event(PlatformEvent::Keyboard(map_key_event(key)));
                 return;
             }
             WindowEvent::ModifiersChanged(mods) => {
-                let st = mods.state();
-                self.dispatch_platform_event(PlatformEvent::ModifiersChanged(Modifiers {
-                    ctrl: st.control_key(),
-                    shift: st.shift_key(),
-                    alt: st.alt_key(),
-                    logo: st.super_key(),
-                }));
+                self.dispatch_platform_event(PlatformEvent::ModifiersChanged(map_modifiers(mods)));
                 return;
             }
             _ => {}

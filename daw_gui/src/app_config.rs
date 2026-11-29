@@ -9,124 +9,81 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppConfig {
     /// status bar のリソースモニター常駐表示を出すか。 default = true。
-    #[serde(default = "default_true")]
     pub resource_monitor_enabled: bool,
     /// **オートメーションをクリップに追従させるか** (`docs/plan_range_selection.md` §5)。
     /// プロジェクトではなく**この人の作業のしかた**なのでアプリ設定側に持つ
     /// (Cubase の *Automation Follows Events* も環境設定)。 default = true。
-    #[serde(default = "default_true")]
     pub automation_follows_clips: bool,
     /// r.md #29: 編集履歴 window が開いているか (再起動を跨いで復元)。 default = false。
-    #[serde(default)]
     pub undo_history_open: bool,
     /// r.md #29: 編集履歴 window の位置・サイズ `[x, y, w, h]` (px)。 `None` =
     /// 未配置 (初回は既定の右上に出す)。 drag / resize 確定時に保存する。
-    #[serde(default)]
     pub undo_history_rect: Option<[f32; 4]>,
     /// r.md #48: 選択中テーマの id (`"dark"` / `"light"` / ユーザーテーマのファイル名)。
     /// **パレットの実体ではなく id を保存する** — テーマファイルを編集したら次回起動で
     /// その内容が反映されるべきで、色を焼き込むと SSoT が二重化するため。
     /// id のテーマが見つからないときは既定テーマにフォールバックする。
-    #[serde(default = "default_theme")]
     pub theme: String,
     /// r.md #48: 設定 window が開いているか (再起動を跨いで復元)。
-    #[serde(default)]
     pub settings_open: bool,
     /// r.md #48: 設定 window の位置・サイズ `[x, y, w, h]` (px)。 `None` = 未配置。
-    #[serde(default)]
     pub settings_rect: Option<[f32; 4]>,
     /// r.md #156: 設定 window で選んでいるカテゴリ ([`crate::state::SettingsCategory::id`])。
     /// **名前で保存する** — 知らない名前 (新しい版が足したカテゴリ) は既定のカテゴリへ倒すだけで、
     /// 設定ファイル全体の読み込みを失敗させない。
-    #[serde(default)]
     pub settings_category: String,
     /// r.md #50: 画面右端のマスターパネルを出すか。 default = true
     /// (「常に音を視覚的にも確認できるように」が要求なので既定で見えている)。
-    #[serde(default = "default_true")]
     pub master_panel_open: bool,
     /// マスターパネルの幅 (px)。
-    #[serde(default = "default_master_panel_w")]
     pub master_panel_w: f32,
     /// マスターパネルのセクション高さ配分 (MASTER / スペクトラム / オシロ / ゴニオ)。
-    #[serde(default = "default_master_panel_sections")]
     pub master_panel_sections: [f32; 4],
     /// メーター設定 (各メーターの右クリックメニューで変える)。
-    #[serde(default)]
     pub meter: crate::master_meter::settings::MeterSettings,
     /// r.md #158: 画面左のトラックインスペクタを出すか。default = true。
-    #[serde(default = "default_true")]
     pub inspector_open: bool,
     /// r.md #158: トラックインスペクタの幅 (px)。`load` が有効範囲へクランプする。
-    #[serde(default = "default_inspector_w")]
     pub inspector_w: f32,
     /// r.md #54: ラウドネスレポート window が開いているか (再起動を跨いで復元)。
-    #[serde(default)]
     pub loudness_report_open: bool,
     /// r.md #54: ラウドネスレポート window の位置・サイズ `[x, y, w, h]` (px)。
-    #[serde(default)]
     pub loudness_report_rect: Option<[f32; 4]>,
     /// r.md #75: VOICEVOX 歌唱合成の「塊」(= `/sing_frame_audio_query` 1 回) の長さ (秒)。
     /// 曲の内容ではなく **合成品質のつまみ**なのでプロジェクトには保存しない。
     /// 既定 60 秒 (実測で 30 秒はばらつきが倍、120 秒は改善せずクエリだけ遅くなる)。
     /// `load` が必ず有効範囲へクランプする (壊れた / 手書きの値で engine を落とさない)。
-    #[serde(default = "default_voicevox_chunk_secs")]
     pub voicevox_chunk_secs: f32,
     /// Global Sampler / MIDI Capture が溜める長さ (秒、`docs/plan_global_sampler.md` Q7)。
     /// 曲の内容ではなく「この人の作業のしかた」なので app_config。`load` でクランプ。
-    #[serde(default = "default_sampler_seconds")]
     pub sampler_seconds: u32,
     /// r.md #113: 仮想鍵盤ウィンドウの位置 `[x, y]` (px)。 `None` = 未配置。
     /// 開閉は保存しない (起動時は常に閉)。
-    #[serde(default)]
     pub virtual_keyboard_pos: Option<[f32; 2]>,
     /// r.md #113: 仮想鍵盤の下段 `Z` のピッチ (C 揃え)。 `load` で範囲に畳む。
-    #[serde(default = "default_virtual_keyboard_base_pitch")]
     pub virtual_keyboard_base_pitch: u8,
     /// r.md #113: 仮想鍵盤の打鍵ベロシティ `1..=127`。 `load` で範囲に畳む。
-    #[serde(default = "default_virtual_keyboard_velocity")]
     pub virtual_keyboard_velocity: u8,
     /// 出力の先読み (描画スレッドが 2 周期分を先に描き、重い 1 回を前の回の余りで吸収する)。
     /// 曲ではなく **この PC の処理能力への対処** なので app_config。default = true。
-    #[serde(default = "default_true")]
     pub render_ahead: bool,
     /// r.md #156: 開きたいオーディオデバイス (ドライバーの種類・デバイス・レート・バッファ・ch)。曲ではなく
     /// **この PC の機材** なので app_config。default = OS 標準の既定デバイス。保存したデバイスが見つからない /
     /// 開けないときは OS 標準の既定デバイスへ戻して動かすが、この値は変えない (つなぎ直せば元に戻る)。
-    #[serde(default)]
     pub audio_device: common::audio_device::AudioDeviceConfig,
     /// OFF にした MIDI 入力デバイスのポート名 (`docs/plan_midi_devices_launchpad.md`)。**OFF だけを保存する** —
     /// 新しくつないだ機器は ON で始まる (挿せば効く)。曲ではなく **この PC の機材** なので app_config。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub midi_inputs_off: Vec<String>,
     /// セッションの操作に使わないことにしたコントローラー (DAW 用の入力ポート名)。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub midi_controllers_off: Vec<String>,
     /// Mixer の格子の行数 (境目のドラッグで変える、`docs/plan_midi_devices_launchpad.md` Q6)。「この人の画面の
     /// 使い方」なので app_config。`load` が範囲に畳む。
-    #[serde(default = "default_mixer_launcher_rows")]
     pub mixer_launcher_rows: u32,
-}
-
-fn default_mixer_launcher_rows() -> u32 {
-    crate::view::mixer_launcher::DEFAULT_ROWS
-}
-
-fn default_virtual_keyboard_base_pitch() -> u8 {
-    crate::virtual_keyboard::DEFAULT_BASE_PITCH
-}
-
-fn default_virtual_keyboard_velocity() -> u8 {
-    crate::virtual_keyboard::DEFAULT_VELOCITY
-}
-
-fn default_sampler_seconds() -> u32 {
-    common::sampler_ring::DEFAULT_SECONDS
-}
-
-fn default_voicevox_chunk_secs() -> f32 {
-    common::voicevox_phrase::DEFAULT_CHUNK_SECS
 }
 
 impl AppConfig {
@@ -195,27 +152,8 @@ impl AppConfig {
     }
 }
 
-fn default_master_panel_w() -> f32 {
-    300.0
-}
-
-fn default_inspector_w() -> f32 {
-    crate::handler::inspector_view::INSPECTOR_DEFAULT_W
-}
-
-/// 既定の高さ配分。MASTER (フェーダー + ラウドネス) を厚めに、残りを均等に。
-fn default_master_panel_sections() -> [f32; 4] {
-    [0.34, 0.24, 0.18, 0.24]
-}
-
-fn default_theme() -> String {
-    crate::theme::DEFAULT_THEME_ID.to_string()
-}
-
-fn default_true() -> bool {
-    true
-}
-
+/// 既定値はここだけに書く — 型に付けた `#[serde(default)]` が、ファイルに無い field を
+/// この値で埋める (旧版の設定ファイルを読んでも新しい field が既定値で始まる)。
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
@@ -223,28 +161,29 @@ impl Default for AppConfig {
             automation_follows_clips: true,
             undo_history_open: false,
             undo_history_rect: None,
-            theme: default_theme(),
+            theme: crate::theme::DEFAULT_THEME_ID.to_string(),
             settings_open: false,
             settings_rect: None,
             settings_category: String::new(),
             master_panel_open: true,
-            master_panel_w: default_master_panel_w(),
-            master_panel_sections: default_master_panel_sections(),
+            master_panel_w: 300.0,
+            // MASTER (フェーダー + ラウドネス) を厚めに、残りを均等に。
+            master_panel_sections: [0.34, 0.24, 0.18, 0.24],
             meter: crate::master_meter::settings::MeterSettings::default(),
             inspector_open: true,
-            inspector_w: default_inspector_w(),
+            inspector_w: crate::handler::inspector_view::INSPECTOR_DEFAULT_W,
             loudness_report_open: false,
             loudness_report_rect: None,
-            voicevox_chunk_secs: default_voicevox_chunk_secs(),
-            sampler_seconds: default_sampler_seconds(),
+            voicevox_chunk_secs: common::voicevox_phrase::DEFAULT_CHUNK_SECS,
+            sampler_seconds: common::sampler_ring::DEFAULT_SECONDS,
             virtual_keyboard_pos: None,
-            virtual_keyboard_base_pitch: default_virtual_keyboard_base_pitch(),
-            virtual_keyboard_velocity: default_virtual_keyboard_velocity(),
+            virtual_keyboard_base_pitch: crate::virtual_keyboard::DEFAULT_BASE_PITCH,
+            virtual_keyboard_velocity: crate::virtual_keyboard::DEFAULT_VELOCITY,
             render_ahead: true,
             audio_device: common::audio_device::AudioDeviceConfig::default(),
             midi_inputs_off: Vec::new(),
             midi_controllers_off: Vec::new(),
-            mixer_launcher_rows: default_mixer_launcher_rows(),
+            mixer_launcher_rows: crate::view::mixer_launcher::DEFAULT_ROWS,
         }
     }
 }

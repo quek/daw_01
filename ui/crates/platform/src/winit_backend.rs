@@ -306,22 +306,10 @@ impl<H: AppHost, F: FnOnce(WinitWindow) -> H> ApplicationHandler for WinitRunner
                     state: map_state(state),
                 });
             }
-            WindowEvent::MouseWheel { delta, .. } => {
-                let d = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => ScrollDelta::Lines { x, y },
-                    MouseScrollDelta::PixelDelta(p) => ScrollDelta::Pixels { x: p.x, y: p.y },
-                };
-                host.on_event(AppEvent::Scroll(d));
-            }
+            WindowEvent::MouseWheel { delta, .. } => host.on_event(AppEvent::Scroll(map_scroll(delta))),
             WindowEvent::Focused(f) => host.on_event(AppEvent::Focus(f)),
             WindowEvent::ModifiersChanged(mods) => {
-                let st = mods.state();
-                host.on_event(AppEvent::ModifiersChanged(Modifiers {
-                    ctrl: st.control_key(),
-                    shift: st.shift_key(),
-                    alt: st.alt_key(),
-                    logo: st.super_key(),
-                }));
+                host.on_event(AppEvent::ModifiersChanged(map_modifiers(&mods)));
             }
             WindowEvent::Ime(ime) => match ime {
                 WinitIme::Preedit(text, cursor) => {
@@ -334,15 +322,7 @@ impl<H: AppHost, F: FnOnce(WinitWindow) -> H> ApplicationHandler for WinitRunner
                 // 状態遷移を別途管理しているのでここで利用者に通知する必要はない。
                 WinitIme::Enabled | WinitIme::Disabled => {}
             },
-            WindowEvent::KeyboardInput { event, .. } => {
-                let key = KeyEvent {
-                    state: map_state(event.state),
-                    text: event.text.map(|s| s.to_string()),
-                    physical_key: map_phys_key(event.physical_key),
-                    repeat: event.repeat,
-                };
-                host.on_event(AppEvent::Keyboard(key));
-            }
+            WindowEvent::KeyboardInput { event, .. } => host.on_event(AppEvent::Keyboard(map_key_event(&event))),
             WindowEvent::RedrawRequested => {
                 let request_more = drive_one_frame(host, &mut self.last_tick);
                 if request_more
@@ -393,6 +373,33 @@ pub fn map_button(b: WinitMouseBtn) -> MouseButton {
         WinitMouseBtn::Back => MouseButton::Back,
         WinitMouseBtn::Forward => MouseButton::Forward,
         WinitMouseBtn::Other(n) => MouseButton::Other(n),
+    }
+}
+
+/// winit の修飾キー状態を中立 `Modifiers` に変換 ([`map_button`] と同じ用途)。
+pub fn map_modifiers(mods: &winit::event::Modifiers) -> Modifiers {
+    let st = mods.state();
+    Modifiers { ctrl: st.control_key(), shift: st.shift_key(), alt: st.alt_key(), logo: st.super_key() }
+}
+
+/// winit のキー入力を中立 `KeyEvent` に変換 ([`map_button`] と同じ用途)。
+///
+/// OS の auto-repeat (`repeat`) は落とさずに渡す — shortcut 層 (`Ui::frame`) が落とし、
+/// text_input の Backspace / 矢印の長押しはそれで動く。
+pub fn map_key_event(event: &winit::event::KeyEvent) -> KeyEvent {
+    KeyEvent {
+        state: map_state(event.state),
+        text: event.text.as_ref().map(ToString::to_string),
+        physical_key: map_phys_key(event.physical_key),
+        repeat: event.repeat,
+    }
+}
+
+/// winit のホイール量を中立 `ScrollDelta` に変換 ([`map_button`] と同じ用途)。
+pub fn map_scroll(delta: MouseScrollDelta) -> ScrollDelta {
+    match delta {
+        MouseScrollDelta::LineDelta(x, y) => ScrollDelta::Lines { x, y },
+        MouseScrollDelta::PixelDelta(p) => ScrollDelta::Pixels { x: p.x, y: p.y },
     }
 }
 

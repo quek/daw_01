@@ -3,6 +3,8 @@ use bincode::{Decode, Encode};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+/// 本体の前に置く長さ (`u32` little-endian)。
+const PREFIX_BYTES: usize = 4;
 
 pub async fn write_msg<W, M>(writer: &mut W, msg: &M) -> Result<()>
 where
@@ -10,24 +12,24 @@ where
     M: Encode,
 {
     let config = bincode::config::standard();
-    let body = bincode::encode_to_vec(msg, config).context("failed to encode message")?;
-    if body.len() > MAX_MESSAGE_BYTES {
+    // 先に長さだけ数え (`encode_to_vec` と同じ 2 パス)、prefix と本体を過不足ない 1 つの buffer に組んで
+    // 1 回の write で出す (pipe への WriteFile を 1 回にする)。
+    let mut size = bincode::enc::write::SizeWriter::default();
+    bincode::encode_into_writer(msg, &mut size, config).context("failed to encode message")?;
+    let body_len = size.bytes_written;
+    if body_len > MAX_MESSAGE_BYTES {
         anyhow::bail!(
             "message length {} exceeds {} byte limit",
-            body.len(),
+            body_len,
             MAX_MESSAGE_BYTES
         );
     }
-    let len = u32::try_from(body.len())
-        .with_context(|| format!("message of {} bytes exceeds u32 range", body.len()))?;
-    writer
-        .write_all(&len.to_le_bytes())
-        .await
-        .context("failed to write length prefix")?;
-    writer
-        .write_all(&body)
-        .await
-        .context("failed to write message body")?;
+    let len = u32::try_from(body_len)
+        .with_context(|| format!("message of {body_len} bytes exceeds u32 range"))?;
+    let mut frame = Vec::with_capacity(PREFIX_BYTES + body_len);
+    frame.extend_from_slice(&len.to_le_bytes());
+    bincode::encode_into_std_write(msg, &mut frame, config).context("failed to encode message")?;
+    writer.write_all(&frame).await.context("failed to write message")?;
     writer.flush().await.context("failed to flush writer")?;
     Ok(())
 }
@@ -37,7 +39,7 @@ where
     R: AsyncRead + Unpin,
     M: Decode<()>,
 {
-    let mut len_buf = [0u8; 4];
+    let mut len_buf = [0u8; PREFIX_BYTES];
     reader
         .read_exact(&mut len_buf)
         .await

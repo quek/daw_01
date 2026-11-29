@@ -717,8 +717,9 @@ fn retarget_self_track_aux(dev: &mut Device, src_track: u32, dest_track: u32) {
 }
 
 /// 貼り付け (別プロジェクト由来もありうる) の aux 参照解決。 実在しない track /
-/// chain を指す route は落とす。 **`aux_outputs` も見る** — `build_pasted_tracks` は
-/// `aux_inputs` しか見ていないが、それは取りこぼしなので真似しない。
+/// chain を指す route は落とす。 aux 入力と aux 出力を対称に見る (トラックの貼り付け
+/// `resolve_pasted_aux_refs` と同じ)。 **貼る前の Song で解決する** — 新しい id を振った
+/// 後だと、別プロジェクトの id が振ったばかりの id と偶然一致して無関係な先へ繋がる。
 /// 対象は `dev` 以下の全 device (aux 入力は内蔵 Comp / Bus Comp の SC も含む)。
 fn resolve_aux_refs_after_paste(song: &common::model::Song, dev: &mut Device) {
     common::model::for_each_aux_slot_mut(std::slice::from_mut(dev), &mut |_, _, slot| {

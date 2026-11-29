@@ -39,18 +39,22 @@ impl TimeMapping {
         self.sample_rate * 60.0 / self.tempo_bpm
     }
 
+    /// 1 bar の拍数 ([`crate::note_value::beats_per_bar`])。
+    pub fn beats_per_bar(&self) -> f64 {
+        crate::note_value::beats_per_bar(self.time_sig)
+    }
+
     /// 1 bar あたりの sample 数。`time_sig.0 / time_sig.1` から計算。
     /// 4/4 なら 4 beat = 4 * samples_per_beat。
     pub fn samples_per_bar(&self) -> f64 {
-        let beats_per_bar = f64::from(self.time_sig.0) * 4.0 / f64::from(self.time_sig.1);
-        self.samples_per_beat() * beats_per_bar
+        self.samples_per_beat() * self.beats_per_bar()
     }
 
     /// `samples` から (bar, beat_in_bar [1-based, 整数 + 小数]) を返す。
     pub fn samples_to_bar_beat(&self, samples: f64) -> (u32, f64) {
         let spb = self.samples_per_beat();
         let beats_total = samples / spb;
-        let beats_per_bar = f64::from(self.time_sig.0) * 4.0 / f64::from(self.time_sig.1);
+        let beats_per_bar = self.beats_per_bar();
         let bar = (beats_total / beats_per_bar).floor() as u32 + 1;
         let beat_in_bar = (beats_total - (f64::from(bar) - 1.0) * beats_per_bar) + 1.0;
         (bar, beat_in_bar)
@@ -58,8 +62,7 @@ impl TimeMapping {
 
     /// `(bar, beat_in_bar)` (1-based) を sample 数に。
     pub fn bar_beat_to_samples(&self, bar: u32, beat_in_bar: f64) -> f64 {
-        let beats_per_bar = f64::from(self.time_sig.0) * 4.0 / f64::from(self.time_sig.1);
-        let beats_total = (f64::from(bar) - 1.0) * beats_per_bar + (beat_in_bar - 1.0);
+        let beats_total = (f64::from(bar) - 1.0) * self.beats_per_bar() + (beat_in_bar - 1.0);
         beats_total * self.samples_per_beat()
     }
 

@@ -179,5 +179,5 @@ pub(super) fn daw_master_peak_dbfs(_this: &JsValue, args: &[JsValue], ctx: &mut 
         }
         peak
     });
-    Ok(if peak > 0.0 { JsValue::from(f64::from(20.0 * peak.log10())) } else { JsValue::null() })
+    Ok(if peak > 0.0 { JsValue::from(f64::from(common::dsp::amp_to_dbfs(peak))) } else { JsValue::null() })
 }

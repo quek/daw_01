@@ -821,7 +821,7 @@ fn draw_strip(
     let group_w = FADER_W + METER_GAP + METER_SCALE_W;
     let group_x = rect.x + (rect.w - group_w) * 0.5;
 
-    let fader_db = if volume <= 0.0 { f32::NEG_INFINITY } else { 20.0 * volume.log10() };
+    let fader_db = common::dsp::amp_to_dbfs(volume);
     let track_idx_for_vol = track_idx;
     // fader ハンドル・L/R メーター・dB 目盛り・0dB 線・
     // peak を「ただ一つの dB→ピクセル y 写像」から配置する単一 widget に統一。
@@ -854,7 +854,7 @@ fn draw_strip(
         MeterBallistic::Peak,
         style,
         move |new_db| {
-            let amp = if new_db.is_finite() { 10f32.powf(new_db / 20.0) } else { 0.0 };
+            let amp = common::dsp::dbfs_to_amp(new_db);
             Edit::mutate(move |app: &mut AppData| {
                 app.handle_event(AppEvent::SetTrackVolume { track: track_idx_for_vol, amp });
             })

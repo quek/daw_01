@@ -17,13 +17,12 @@ use std::time::Instant;
 
 use daw_ui_core::{ArboardClipboard, InputAccumulator, UiHost};
 use daw_ui_platform::{
-    AppEvent as PlatformEvent, KeyEvent, Modifiers, PhysicalPosition, PhysicalSize, ScrollDelta,
-    WindowBackend,
+    AppEvent as PlatformEvent, PhysicalPosition, PhysicalSize, WindowBackend,
 };
 use daw_ui_renderer::{Renderer, Scene};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalPosition as WinitPhysPos;
-use winit::event::{Ime as WinitIme, MouseScrollDelta, WindowEvent};
+use winit::event::{Ime as WinitIme, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::window::{WindowAttributes, WindowId};
 
@@ -35,7 +34,7 @@ mod preview_events;
 use crate::view::shortcuts::daw_shortcut_map;
 use daw_ui_platform::WinitWindow;
 use daw_ui_platform::winit_backend::{
-    map_button, map_phys_key, map_state, query_cursor_pos_in_window,
+    map_button, map_key_event, map_modifiers, map_scroll, map_state, query_cursor_pos_in_window,
 };
 
 /// アプリ初期化で渡すパラメータ。`run` の中で main window を作って AppData を組み立てる。
@@ -1023,11 +1022,7 @@ impl ApplicationHandler<AppEvent> for Runner {
                 });
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let d = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => ScrollDelta::Lines { x, y },
-                    MouseScrollDelta::PixelDelta(p) => ScrollDelta::Pixels { x: p.x, y: p.y },
-                };
-                self.dispatch_platform_event(PlatformEvent::Scroll(d));
+                self.dispatch_platform_event(PlatformEvent::Scroll(map_scroll(delta)));
             }
             WindowEvent::Focused(f) => {
                 self.dispatch_platform_event(PlatformEvent::Focus(f));
@@ -1054,14 +1049,7 @@ impl ApplicationHandler<AppEvent> for Runner {
                 self.dispatch_platform_event(PlatformEvent::FileDropped(path));
             }
             WindowEvent::ModifiersChanged(mods) => {
-                let st = mods.state();
-                let m = Modifiers {
-                    ctrl: st.control_key(),
-                    shift: st.shift_key(),
-                    alt: st.alt_key(),
-                    logo: st.super_key(),
-                };
-                self.dispatch_platform_event(PlatformEvent::ModifiersChanged(m));
+                self.dispatch_platform_event(PlatformEvent::ModifiersChanged(map_modifiers(&mods)));
             }
             WindowEvent::Ime(ime) => match ime {
                 WinitIme::Preedit(text, cursor) => {
@@ -1081,16 +1069,8 @@ impl ApplicationHandler<AppEvent> for Runner {
             WindowEvent::KeyboardInput { event, .. } => {
                 // ShortcutMap への dispatch は library 側 (UiHost::frame) が処理し、
                 // root.rs::build_root の末尾で `ui.take_shortcut(name)` で消費する。
-                // ここでは PlatformEvent::Keyboard に変換するだけ。
-                let key = KeyEvent {
-                    state: map_state(event.state),
-                    text: event.text.map(|s| s.to_string()),
-                    physical_key: map_phys_key(event.physical_key),
-                    // OS auto-repeat は shortcut 層 (`Ui::frame`) が落とす。 ここで捨てると
-                    // text_input の Backspace / 矢印長押しまで死ぬので **通す**。
-                    repeat: event.repeat,
-                };
-                self.dispatch_platform_event(PlatformEvent::Keyboard(key));
+                // ここでは PlatformEvent::Keyboard に変換するだけ (auto-repeat も通す)。
+                self.dispatch_platform_event(PlatformEvent::Keyboard(map_key_event(&event)));
             }
             WindowEvent::RedrawRequested => {
                 let request_more = self.render_frame(event_loop);
@@ -2328,7 +2308,7 @@ fn resolve_video_path(
     }
 }
 
-// map_button / map_state / map_phys_key / query_cursor_pos_in_window は
+// winit → 中立イベントの写像 (map_*) と query_cursor_pos_in_window は
 // daw_ui_platform::winit_backend に一本化 (Phase 4 で手写しミラーを撤去)。
 
 

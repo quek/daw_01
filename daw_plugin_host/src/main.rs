@@ -350,11 +350,7 @@ fn editor_selftest(path: &std::path::Path, target_id: &str, seconds: u64) -> Res
         let _ = out.flush();
     };
 
-    let format = if path.extension().and_then(|e| e.to_str()) == Some("clap") {
-        PluginFormat::Clap
-    } else {
-        PluginFormat::Vst3
-    };
+    let format = PluginFormat::from_file_path(path);
     step(&format!(
         "loading {} as {format:?} (target_id={target_id:?})",
         path.display()
@@ -452,11 +448,7 @@ fn ara_selftest(path: &std::path::Path, target_id: &str, wav: Option<&str>) -> R
         let _ = out.flush();
     };
 
-    let format = if path.extension().and_then(|e| e.to_str()) == Some("clap") {
-        PluginFormat::Clap
-    } else {
-        PluginFormat::Vst3
-    };
+    let format = PluginFormat::from_file_path(path);
     step(&format!("loading {} as {format:?} (target_id={target_id:?})", path.display()));
     let mut modules = module_cache::ModuleCache::default();
     let mut plugin = load_plugin(&mut modules, format, path, target_id, HostCallbacks::noop())

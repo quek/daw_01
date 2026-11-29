@@ -188,10 +188,7 @@ impl LaunchQuantize {
 }
 
 /// 1 小節の拍数。式の持ち主は [`crate::note_value::beats_per_bar`] (snap のグリッドと同じ 1 本)。
-#[must_use]
-pub fn beats_per_bar(time_sig: (u8, u8)) -> f64 {
-    crate::note_value::beats_per_bar(time_sig)
-}
+pub use crate::note_value::beats_per_bar;
 
 /// ローンチ量子化のドロップダウンに出す選択肢の **SSoT** (表示順)。
 /// `Global` は「トランスポートの設定に従う」なのでセル側にだけ出す

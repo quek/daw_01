@@ -318,8 +318,7 @@ pub fn parse_midi_bytes(
     if matches!(smf.header.format, Format::Sequential) && raw_tracks.len() > 1 {
         let bar_ticks = match (&basis, time_sig) {
             (TimeBasis::Metrical { tpqn }, ts) => {
-                let (num, denom) = ts.unwrap_or((4, 4));
-                let bar = *tpqn * f64::from(num) * 4.0 / f64::from(denom);
+                let bar = *tpqn * common::note_value::beats_per_bar(ts.unwrap_or((4, 4)));
                 (bar.round() as u64).max(1)
             }
             // SMPTE では小節の tick 数が定義できないので丸めずに連結する。

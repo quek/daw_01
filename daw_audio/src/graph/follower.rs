@@ -26,13 +26,9 @@ const FOLLOWER_HIST: usize = 64;
 pub const FOLLOWER_LAG_TICKS: i64 = crate::mod_tick::MAX_TICKS_PER_BUFFER as i64;
 
 /// One-pole smoothing coefficient for a cutoff `fc` Hz at `sample_rate`
-/// (`y += a*(x - y)`). Clamped to a stable `[0, 1]` range.
+/// (`y += a*(x - y)`).
 fn one_pole_coeff(fc_hz: f32, sample_rate: u32) -> f32 {
-    if sample_rate == 0 || fc_hz <= 0.0 {
-        return 1.0;
-    }
-    let a = 1.0 - (-2.0 * std::f32::consts::PI * fc_hz / sample_rate as f32).exp();
-    a.clamp(0.0, 1.0)
+    common::dsp::one_pole_coeff(fc_hz, sample_rate as f32)
 }
 
 #[inline]
@@ -40,14 +36,10 @@ fn finite_or_zero(x: f32) -> f32 {
     if x.is_finite() { x } else { 0.0 }
 }
 
-/// Attack/release one-pole coefficient for a time constant in milliseconds.
-/// `ms <= 0` yields an instantaneous (coefficient `1.0`) response.
+/// Attack/release one-pole coefficient (`y += a*(x - y)`) for a time constant in
+/// milliseconds. `ms <= 0` yields an instantaneous (coefficient `1.0`) response.
 fn time_coeff(ms: f32, sample_rate: u32) -> f32 {
-    if sample_rate == 0 || ms <= 0.0 {
-        return 1.0;
-    }
-    let a = 1.0 - (-1.0 / (ms * 0.001 * sample_rate as f32)).exp();
-    a.clamp(0.0, 1.0)
+    1.0 - common::dsp::smoothing_coeff(ms, sample_rate as f32)
 }
 
 /// One-pole band filter (high-pass then low-pass = band-pass) used to

@@ -120,7 +120,7 @@ fn ghost_clip_view(cc: &ClipCopy, fill: Color) -> ClipView {
         content_offset_beats: cc.content_offset_beats,
         name: Arc::from(cc.name.as_deref().unwrap_or("")),
         color: Some(cc.color.map_or(fill, |c| {
-            Color { r: c[0], g: c[1], b: c[2], a: 1.0 }.with_alpha(DRAG_PREVIEW_FILL_ALPHA)
+            crate::view::track_color::to_renderer(c).with_alpha(DRAG_PREVIEW_FILL_ALPHA)
         })),
         share_group_color: None,
         fades: Vec::new(),

@@ -53,9 +53,7 @@ const DIGEST_GONIO_POINTS: usize = 128;
 /// 2 回見るのは「最後の 1 ティックでまだ動いていた」を取りこぼさないため。
 const SETTLE_TICKS: u32 = 2;
 
-fn amp_to_db(v: f32) -> f32 {
-    if v <= 0.0 { f32::NEG_INFINITY } else { 20.0 * v.log10() }
-}
+use common::dsp::amp_to_dbfs;
 
 fn db_to_amp(db: f32) -> f32 {
     if db <= DB_FLOOR { 0.0 } else { 10f32.powf(db / 20.0) }
@@ -123,7 +121,7 @@ impl LevelBallistics {
         let fall = settings.peak_fall_db_per_s * dt;
         let hold_secs = settings.peak_hold_ms as f32 / 1000.0;
         for ch in 0..2 {
-            let new_db = amp_to_db(block_peak[ch]);
+            let new_db = amp_to_dbfs(block_peak[ch]);
             let released = self.peak_db[ch] - fall;
             self.peak_db[ch] = if new_db > released { new_db } else { released.max(DB_FLOOR) };
             if new_db > self.max_db {
@@ -599,9 +597,9 @@ mod tests {
         }
         let s = a.snapshot();
         // ピーク = -6 dBFS
-        assert!((amp_to_db(s.peak[0]) - (-6.0)).abs() < 0.5, "peak {}", amp_to_db(s.peak[0]));
+        assert!((amp_to_dbfs(s.peak[0]) - (-6.0)).abs() < 0.5, "peak {}", amp_to_dbfs(s.peak[0]));
         // VU = mean-square = amp²/2 → -9.03 dB
-        let vu_db = amp_to_db(s.vu[0]);
+        let vu_db = amp_to_dbfs(s.vu[0]);
         assert!((vu_db - (-9.03)).abs() < 0.5, "vu {vu_db}");
         // トゥルーピークはサンプルピーク以上。
         assert!(s.max_true_peak_dbtp >= -6.2, "tp {}", s.max_true_peak_dbtp);

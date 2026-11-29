@@ -1262,21 +1262,6 @@ fn owned_top_levels(hwnd: HWND) -> Vec<HWND> {
     ctx.found
 }
 
-/// 所有 top-level のうち代表 1 枚 (可視を優先)。
-///
-/// **キャプションの判定には使わない** — そちらは「いまアクティブな窓が自分の
-/// グループか」を直接聞く ([`belongs_to_this_editor`])。列挙に依存させると、
-/// 列挙が壊れたときに判定ごと壊れる (r.md #65 で実際に起きた)。
-#[allow(dead_code)]
-fn owned_popup(hwnd: HWND) -> Option<HWND> {
-    let owned = owned_top_levels(hwnd);
-    owned
-        .iter()
-        .copied()
-        .find(|w| unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(*w) }.as_bool())
-        .or_else(|| owned.first().copied())
-}
-
 /// キャプションのアクティブ表示を `active` に**明示的に**設定する (r.md #65)。
 ///
 /// プラグインが view を所有 popup へ逃がすと、以後アクティブ窓は popup になり、

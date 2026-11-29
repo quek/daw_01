@@ -316,17 +316,9 @@ fn draw_master_section<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, body: Rec
         ..LevelMeterStyle::from_palette(p)
     };
     let master_gain = app.cur.song_doc.song().master_gain;
-    let fader_db = if master_gain <= 0.0 {
-        f32::NEG_INFINITY
-    } else {
-        20.0 * master_gain.log10()
-    };
+    let fader_db = common::dsp::amp_to_dbfs(master_gain);
     let fader_rect = Rect { x: body.x, y: body.y, w: FADER_GROUP_W, h: body.h };
-    let long_peak = if m.peak_max_db.is_finite() {
-        10f32.powf(m.peak_max_db / 20.0)
-    } else {
-        0.0
-    };
+    let long_peak = common::dsp::dbfs_to_amp(m.peak_max_db);
     let resp = ui.channel_fader_meter(
         "master_panel_fader",
         fader_rect,
@@ -343,7 +335,7 @@ fn draw_master_section<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, body: Rec
         },
         style,
         |new_db| {
-            let amp = if new_db.is_finite() { 10f32.powf(new_db / 20.0) } else { 0.0 };
+            let amp = common::dsp::dbfs_to_amp(new_db);
             Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::SetMasterGain(amp)))
         },
         None,

@@ -1495,8 +1495,6 @@ pub enum DeferredEdit {
     /// トラック削除 (r.md #43)。 選択集合を **1 件にまとめて** 持つ — id ごとに
     /// enqueue すると round-trip が分かれて undo が N ステップに割れる。
     DeleteTracks { track_ids: Vec<u32> },
-    /// 末尾トラックの削除 (`AppEvent::RemoveLastTrack`)。どれが末尾かは実行時の Song で決める。
-    RemoveLastTrack,
     /// r.md #131: トラックの無効化 (plugin を host から降ろすので state を書き戻してから)。
     DisableTracks { track_ids: Vec<u32> },
     /// r.md #131: 無効な group の中へのトラック移動 (同上)。

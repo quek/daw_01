@@ -791,8 +791,7 @@ impl AppData {
                 song.time_sig = ts;
             }
             // 小節長 (拍) — 拍子採用後の値で計算する。
-            let bar_beats =
-                f64::from(song.time_sig.0).max(1.0) * 4.0 / f64::from(song.time_sig.1).max(1.0);
+            let bar_beats = common::note_value::beats_per_bar(song.time_sig);
             if let Some(bpm) = adopted_bpm {
                 song.bpm = bpm;
                 tempo_adopted = true;

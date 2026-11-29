@@ -173,9 +173,9 @@ impl AppData {
         }
     }
 
-    /// トラックを Song から外す 3 経路 (選択トラック削除 / グループ解除 / 末尾トラック削除) が、外した**後**に
-    /// 共通で通す後始末。経路ごとに手で並べると漏れる (グループ解除と末尾削除で、口パクの生成物 / 選択範囲の
-    /// 行 / audio editor の対象が漏れていた) ので 1 本にする。
+    /// トラックを Song から外す経路 (選択トラック削除 / グループ解除) が、外した**後**に共通で通す後始末。
+    /// 経路ごとに手で並べると漏れる (グループ解除で、口パクの生成物 / 選択範囲の行 / audio editor の対象が
+    /// 漏れていた) ので 1 本にする。
     ///
     /// - `plan`: 外す**前**の Song から組んだ device teardown の IPC 列 ([`Self::plan_track_removal_ipc`])。
     /// - `audio_editor_key`: 外す前に退避した audio editor の対象 (`audio_editor_target_key`)。
@@ -371,55 +371,6 @@ impl AppData {
             // `follow_live_devices` が音の決まる順に流す)。待機とセルは `Song::move_tracks` が同じ undo step で降ろしている。
             self.follow_live_devices(&live_before);
             self.silence_monitor_notes_on_disabled_tracks();
-        }
-    }
-
-    /// `AppEvent::RemoveLastTrack` の dispatcher。末尾トラックの plugin を host から降ろすので、削除系と同じく最新の
-    /// state を Song に書き戻してから消す (`DeferredEdit::RemoveLastTrack`、undo で state 付きで戻る)。
-    pub(crate) fn action_remove_last_track(&mut self) {
-        if self.song_has_plugin() {
-            self.enqueue_deferred_edit(DeferredEdit::RemoveLastTrack);
-        } else {
-            self.action_remove_last_track_inner();
-        }
-    }
-
-    pub(crate) fn action_remove_last_track_inner(&mut self) {
-        let len = self.cur.song_doc.song().tracks.len();
-        if len == 0 {
-            return;
-        }
-        // device teardown の IPC は **pop する前に** 組む (Song から外した後では
-        // chain を列挙できず、 plan が空 = IPC が 1 通も出ない)。
-        let Some(last_id) = self.cur.song_doc.song().tracks.last().map(|t| t.id) else {
-            return;
-        };
-        let removal_plan = Self::plan_track_removal_ipc(self.cur.song_doc.song(), &[last_id]);
-        let audio_editor_key = self.audio_editor_target_key();
-        let live_before = self.live_before();
-        // PR2.1: pop() の前に id を保存し、 IPC は id で送る。
-        let Some(Some(removed)) = self.edit_song(|song| song.tracks.pop()) else {
-            return;
-        };
-        let removed_id = removed.id;
-        tracing::info!(
-            index = (len - 1) as u32,
-            id = removed_id,
-            name = %removed.name,
-            "removed last track"
-        );
-        // この経路は以前 `ClosePluginShmem` を送っておらず (= 順序仕様が守られていなかった)、
-        // plan 経由に統一したことで穴も塞がる。
-        self.after_tracks_removed(&removal_plan, audio_editor_key, &live_before);
-        // selected_track_ids は id ベース。 削除対象 track id を除外
-        // (Vec の index で持つ subtree とは異なり id 直接判定)。 残りが
-        // 空なら最後尾にフォールバック。
-        let song = self.cur.song_doc.song();
-        self.cur.selection.selected_track_ids.retain(|&id| song.track_by_id(id).is_some());
-        if self.cur.selection.selected_track_ids.is_empty()
-            && let Some(t) = self.cur.song_doc.song().tracks.last()
-        {
-            self.cur.selection.selected_track_ids.push(t.id);
         }
     }
 
