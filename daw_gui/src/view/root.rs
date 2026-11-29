@@ -1,10 +1,11 @@
-//! ルート view: 画面全体を Transport / Inspector / Arrangement / BottomPanel /
-//! StatusBar に分割し、各 sub view を呼ぶ。Plugin picker / help は modal overlay。
+//! ルート view: 画面全体を Transport / Inspector / 右カラム (アレンジ / Mixer / エディタの段、
+//! `view::right_column`) / マスターパネル / StatusBar に分割し、各 sub view を呼ぶ。Plugin picker / help は
+//! modal overlay。
 //!
 //! build_root の末尾で `Ui::take_shortcut` を順に消費し、AppEvent (or
 //! `Ui::request_undo` 等) に変換する。global shortcut の dispatch はここに集約。
 
-use daw_ui_core::{Edit, Orientation, Ui};
+use daw_ui_core::{Edit, Ui};
 use daw_ui_platform::PhysicalSize;
 use daw_ui_renderer::Rect;
 
@@ -14,8 +15,8 @@ use crate::event_device::DeviceEvent;
 use crate::event_launcher::{LauncherCellKey, LauncherEvent};
 use crate::state::TrackRenameSurface;
 use crate::view::{
-    about, arrangement_view, bottom_panel, bypass_toggle, clipboard_ops, dirty_guard_modal, export_overlay,
-    export_range_modal,
+    about, arrangement_view, bypass_toggle, clipboard_ops, dirty_guard_modal, editor_panel, export_overlay,
+    export_range_modal, right_column,
     shutdown_overlay,
     font_picker, load_overlay, loudness_report, master_panel, menu_bar, mixer_strips, plugin_picker,
     recovery_modal,
@@ -31,13 +32,6 @@ pub const STATUS_H: f32 = 24.0;
 /// インスペクタの既定幅 (r.md #158 で可変 360〜640 になり、隠せるようになった。r.md #129 Q1/Q2 の
 /// 「固定 360px」を置き換える)。実際の幅は `track_inspector::panel_width` (テストは窓幅の計算にこれを使う)。
 pub const INSPECTOR_DEFAULT_W: f32 = crate::handler::inspector_view::INSPECTOR_DEFAULT_W;
-
-/// arrangement (top) と bottom_panel (= piano_roll / mixer / audio_editor) の
-/// 初期分割比率。 上が `default_ratio`、 下が `1.0 - default_ratio`。 0.65 で
-/// 旧 BOTTOM_H = 240 / 典型 sh = 720 とおおよそ等価。 ユーザーが境界 handle
-/// を drag すると gui_01 `split_view` widget が state に新比率を持って frame
-/// 越しに保持する (= session 内のみ persist、 project save 不対応は別 phase)。
-pub(crate) const ARRANGEMENT_SPLIT_DEFAULT_RATIO: f32 = 0.65;
 
 pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: PhysicalSize) {
     let sw = screen.width as f32;
@@ -110,14 +104,10 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     }
     transport::draw(app, ui, transport_rect);
 
-    // inspector を左カラムにフル高さで配置し、 その右で arrangement
-    // (上) と bottom_panel (= mixer / piano_roll / audio editor、 下) を縦分割する。
-    // 旧レイアウト (inspector は上ペイン内の左帯、 bottom panel は全幅) から
-    // 「左=inspector フル高 / 右上=arrangement / 右下=bottom panel」 へ再編。
-    // gui_01 `split_view` が 6px の handle を描画して上下 drag を扱う。
-    // r.md #50: 右端にマスターパネルを切り出してから、残りを inspector +
-    // split(arrangement / bottom) に配る。**アレンジと Mixer/MIDI エディタの
-    // 両方の右**に常駐させるので、切り出すのは center_bottom 帯の全高。
+    // inspector を左カラムにフル高さで配置し、 その右 (右カラム) を上から アレンジ / Mixer / エディタ の段に
+    // 分ける (`view::right_column`)。
+    // r.md #50: 右端にマスターパネルを切り出してから、残りを inspector + 右カラムに配る。**アレンジと
+    // Mixer / エディタの全部の右**に常駐させるので、切り出すのは center_bottom 帯の全高。
     // r.md #158: インスペクタは右端ドラッグで幅を変え、`I` で隠せる (隠すと 0 = 右の領域が広がる)。
     let inspector_w = track_inspector::panel_width(app).min(center_bottom_rect.w);
     let master_w = master_panel::panel_width(app).min((center_bottom_rect.w - inspector_w).max(0.0));
@@ -141,77 +131,48 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     };
 
     // inspector はフル高の左カラム。 global shortcut を消費する widget では
-    // ないので split (= arrangement / bottom panel widget) より前に描いてよい。
+    // ないので右カラムの段より前に描いてよい。
     track_inspector::draw(app, ui, inspector_rect);
 
-    // 比率は **アプリが所有する** (widget は覚えない)。`ui_prefs` に置くことで
-    // `ViewState` 経由でプロジェクトに保存され、開き直しても境界が戻らない。
-    // `0.0` = 未設定 (新規 / 旧ファイル) なので既定比率へ倒す。
-    let split_ratio = if app.cur.view.arrangement_split_ratio > 0.0 {
-        app.cur.view.arrangement_split_ratio
-    } else {
-        ARRANGEMENT_SPLIT_DEFAULT_RATIO
-    };
-    // 内蔵チャンネルストリップ帯 (docs/plan_channel_strip.md §4): EQ / Comp を
-    // 開いたら、**開いた帯の高さぶんだけ**下ペインを広げる。こうするとフェーダー /
-    // メーター / Sends は開閉で 1px も動かない (strip 全体が同じ量だけ伸びるため)。
-    //
-    // **保存された比率は書き換えず**、描画時に差し引くだけにする — 閉じた瞬間に
-    // ユーザーの比率へ自動で戻り、復元用の状態を別に持たずに済む。アレンジ側が
-    // 潰れきらないよう下限だけ置く (画面が足りないときはそこで頭打ちになり、
-    // 以降はフェーダーが縮む)。
-    //
-    // r.md #99: split の drag は **表示比率** (= 差し引いた後) で来るので、保存する
-    // ときは差し引いた分を足し戻す。足し戻さないとリリースの次フレームでもう一度
-    // 差し引かれ、EQ / Comp を開いている間だけ「離した瞬間に帯の高さぶん縮む」。
-    let extra_frac = if app.cur.view.bottom_panel == Some(0) && right_rect.h > 0.0 {
-        mixer_strips::extra_head_height(app) / right_rect.h
-    } else {
-        0.0
-    };
-    let split_ratio = if extra_frac > 0.0 {
-        const MIN_ARRANGEMENT_FRAC: f32 = 0.15;
-        (split_ratio - extra_frac).max(MIN_ARRANGEMENT_FRAC)
-    } else {
-        split_ratio
-    };
-    // Mixer の格子で押したままの ▶ を、離したフレームで離す (Mixer を描かないフレームも — 押したまま下部パネルを
+    // Mixer の格子で押したままの ▶ を、離したフレームで離す (Mixer を描かないフレームも — 押したまま Mixer を
     // 閉じても、Gate / Repeat のセルが握られたまま残らない)。
     crate::view::mixer_launcher::release_held(ui);
-    // r.md #96: 下部パネルが閉じている (`B` で Mixer を閉じた) ときは split を
-    // 出さず、アレンジが右カラムの全高を使う。保存された比率は触らないので、
-    // 次に開いたときは元の高さに戻る。
-    match app.cur.view.bottom_panel {
-        Some(tab) => ui.split_view(
-            "root_arrange_bottom",
-            right_rect,
-            Orientation::Vertical,
-            split_ratio,
-            |next| {
-                // 「見方の都合」なので `*` は立てない (ズーム / スクロールと同じ扱い、
-                // `project_dirty_flag_rule`)。
-                Edit::mutate(move |app: &mut AppData| {
-                    app.cur.view.arrangement_split_ratio = next + extra_frac;
-                })
-            },
-            |ui, arrangement_rect, bottom_rect| {
-                draw_arrangement_column(app, ui, arrangement_rect, bottom_rect);
-                // Mixer の格子の境目のドラッグは、伸ばしたぶんを分割比へ足す (下部パネルの上端を動かさない) ので、
-                // 分けている高さを渡す。
-                bottom_panel::draw(app, ui, bottom_rect, tab, right_rect.h);
-            },
-        ),
-        None => {
-            // 高さ 0 の bottom_rect: `dispatch_shortcuts` の「pointer が下部パネル内か」
-            // 判定が必ず偽になり、Mixer / Piano Roll 文脈のショートカットが誤発火しない。
-            let closed_bottom = Rect { x: right_rect.x, y: right_rect.y + right_rect.h, w: right_rect.w, h: 0.0 };
-            draw_arrangement_column(app, ui, right_rect, closed_bottom);
-        }
+    // 右カラムを上から アレンジ / Mixer / エディタ の段に分ける (`view::right_column`)。境目の press を段の中身より
+    // 先に取るので、段を描く前に呼ぶ。閉じている段は高さ 0 = `dispatch_shortcuts` の「pointer がその段の上か」が
+    // 必ず偽になり、その段の文脈のショートカットが誤発火しない。
+    let tiers = right_column::begin(app, ui, right_rect);
+    // gui_01 widget (piano_roll 等) は `take_shortcut` を消費する側面があるため、先に root レベルで shortcut を
+    // 捌いて広域の挙動を確定させる。widget 描画時には消費済みになり、widget 内蔵の同名 shortcut handler は no-op
+    // に縮退する。
+    dispatch_shortcuts(app, ui, tiers.mixer, tiers.editor);
+    // アレンジを畳んでいる間は描かない (高さ 0)。描かない間は、アレンジの widget が毎フレーム書き直していた
+    // ポインタ直下の状態 / 帯の rect を空にする (古い値でキーの宛先がもう見えない場所を指さないように)。
+    if tiers.arrangement.h > 0.0 {
+        arrangement_view::draw(app, ui, tiers.arrangement);
+    } else if !app.arrangement_pointer_state_is_clear() {
+        ui.push_edit(Edit::mutate(|app: &mut AppData| app.clear_arrangement_pointer_state()));
     }
+    if tiers.mixer.h > 0.0 {
+        // Mixer の格子の境目のドラッグは段の高さの割合を書くので、分母の右カラムの高さを渡す。段の外 (下の境目 /
+        // エディタ) へはみ出して描かない (段が格子と帯より低いと、シーンの列や枠がはみ出す)。
+        ui.with_clip_rect(tiers.mixer, |ui| mixer_strips::draw(app, ui, tiers.mixer, right_rect.h));
+    } else {
+        // 格子の境目を掴んだまま Mixer が閉じても、離しを見て掴みを終える。
+        crate::view::mixer_launcher::forget_boundary_drag(ui);
+    }
+    if tiers.editor.h > 0.0 {
+        editor_panel::draw(app, ui, tiers.editor);
+    }
+    right_column::draw_handles(ui, &tiers);
 
-    // r.md #50: マスターパネル (右端フル高)。split の後に描くのは、
-    // 分割 handle の hit 判定より手前で pointer を受けたいから。
+    // r.md #50: マスターパネル (右端フル高)。段の後に描くのは、
+    // 段の境目の hit 判定より手前で pointer を受けたいから。
     master_panel::draw(app, ui, master_rect);
+    // 色ピッカー: 開く場所はアレンジのヘッダ / クリップのほか、Mixer のトラックのメニュー・格子のシーンの列・
+    // インスペクタにもあるので、アレンジの描画の中ではなく段を全部描いた後に重ねる (アレンジを畳んでいても出る)。
+    crate::view::color_picker_overlay::render(app, ui);
+    // r.md #157: コードのポップアップ (コードの帯の箱の直下)。アレンジを畳んでいる間も呼ぶ (帯が無いので閉じる)。
+    crate::view::chord_popup::draw(app, ui);
 
     status_bar::draw(app, ui, status_rect);
     crate::view::automation_editor::clear_stale_target(app, ui);
@@ -319,25 +280,53 @@ fn draw_project_xfer_preview(app: &AppData, ui: &mut Ui<'_, AppData>) {
     ui.label_at("project_xfer_label", &label, chip.x + 8.0, chip.y + 5.0, 11.0, core.text);
 }
 
+/// `F2`: clip が選択されていれば clip rename、そうでなければ (track header のみ選択 / フォーカス時) cursor track の
+/// 名前を rename。どちらも単一対象 (selected_clip = 末尾カーソル clip、track は cursor_track_index)。track header の
+/// double-click が効かない場面でも F2 で確実に rename を開始できる。
+///
+/// 入力欄は見えている面にだけ出す: カーソルが Mixer の上ならトラック名は Mixer の strip に (strip が横スクロールの外
+/// なら Mixer が見える位置へ送る — `mixer_strips::reveal_renaming_strip`)。アレンジを畳んでいる間は、アレンジにしか
+/// 出ないクリップ名を改名せず、トラック名は Mixer に出す (Mixer も閉じていれば何もしない — 見えない改名は Esc まで
+/// Delete / コピー / 貼り付けを止める)。
+fn dispatch_rename_key(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_active: bool) {
+    if !ui.take_shortcut("daw.rename_clip") {
+        return;
+    }
+    let arrangement = app.arrangement_shown();
+    if arrangement && let Some(target) = app.selected_clip_ref() {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::BeginRenameClip(target))));
+        return;
+    }
+    let Some(track_id) = app.cursor_track_id() else {
+        return;
+    };
+    let surface = if mixer_active || !arrangement { TrackRenameSurface::Mixer } else { TrackRenameSurface::Header };
+    if surface == TrackRenameSurface::Mixer && !app.cur.view.panels.mixer_open {
+        return;
+    }
+    ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+        app.handle_event(AppEvent::BeginRenameTrack { track_id, surface });
+    }));
+}
+
+/// 右カラムの段の開閉キー: `B` = Mixer (r.md #96、Bitwig の B と同キー) / `Shift+B` = エディタ / `Alt+B` =
+/// アレンジを畳む (`handler::panels`)。
+fn dispatch_panel_keys(ui: &mut Ui<'_, AppData>) {
+    let keys = [
+        ("daw.toggle_mixer_panel", AppEvent::ToggleMixerPanel),
+        ("daw.toggle_editor_panel", AppEvent::ToggleEditorPanel),
+        ("daw.toggle_arrangement_collapsed", AppEvent::ToggleArrangementCollapsed),
+    ];
+    for (name, event) in keys {
+        if ui.take_shortcut(name) {
+            ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(event)));
+        }
+    }
+}
+
 /// 運搬中の device ラベル (D-6)。 波形やクリップ色の上に出るので、 背景に依存しない
 /// 暗いチップ + 明るい文字でコントラストを保証する
 /// (`[[feedback_ui_indicator_contrast_on_variable_bg]]`)。
-/// 右カラムのアレンジ部分: root レベルの shortcut dispatch → arrangement 描画。
-///
-/// gui_01 widget (piano_roll 等) は `take_shortcut` を消費する側面があるため、先に
-/// root レベルで shortcut を捌いて広域の挙動を確定させる。widget 描画時には消費済みに
-/// なり、widget 内蔵の同名 shortcut handler は no-op に縮退する。`bottom_rect` は
-/// 下部パネルの領域 (閉じているときは高さ 0) で、piano_roll / mixer active 判定に使う。
-fn draw_arrangement_column(
-    app: &AppData,
-    ui: &mut Ui<'_, AppData>,
-    arrangement_rect: Rect,
-    bottom_rect: Rect,
-) {
-    dispatch_shortcuts(app, ui, bottom_rect);
-    arrangement_view::draw(app, ui, arrangement_rect);
-}
-
 fn draw_device_drag_preview(app: &AppData, ui: &mut Ui<'_, AppData>) {
     let Some(p) = ui.drag_payload::<crate::app::DeviceDragPayload>(crate::app::DEVICE_DRAG_KIND)
     else {
@@ -541,9 +530,10 @@ fn play_from_automation_editor_event(
 /// この関数で一括処理する。`app` は immut で受けて、コピーや状態判定のみで使う
 /// (mutation は `Ui::push_edit(Edit::mutate(...))` 経由)。
 ///
-/// `bottom_rect` は piano_roll active 判定用。マウスが bottom_panel 領域内 + Piano Roll
-/// タブが選択中なら G/X/1/2/3 を piano_roll 系に流す。それ以外は arrange 系。
-fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, bottom_rect: Rect) {
+/// `mixer_rect` / `editor_rect` = Mixer / エディタの段 (閉じているときは高さ 0)。マウスがエディタの段の上 +
+/// クリップのタブ (Piano Roll) なら G/X/1/2/3 を piano_roll 系に流し、Mixer の段の上なら Mixer の文脈
+/// (S = ポインタ直下の strip の solo / Q / F2)。それ以外は arrange 系。
+fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect, editor_rect: Rect) {
     // r.md #54: 範囲ラウドネス解析の走査中は **Esc (= 中止) 以外の shortcut を
     // 一切通さない**。
     //
@@ -566,18 +556,15 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, bottom_rect: Rect
     }
     // 編集面 arbiter (clipboard / delete / `Z` zoom / `R` loop が共有)。 関数冒頭で
     // 1 度算出し、 先頭の `R` ブロックから末尾の全選択ブロックまで全シーケンスで使う。
-    // `is_pianoroll_active`: マウスが bottom_panel 内 + Piano Roll タブ選択中か。
-    let pointer_in_bottom = ui
-        .pointer()
-        .pos
-        .is_some_and(|(px, py)| bottom_rect.contains(px, py));
-    // タブ 1 が Automation Editor なら Piano Roll の文脈ではない (ノートに効くキーを渡さない)。
+    // `is_pianoroll_active`: マウスがエディタの段の上 + クリップのタブを見せているか。
+    let pointer = ui.pointer().pos;
+    let pointer_in = |r: Rect| pointer.is_some_and(|(px, py)| r.contains(px, py));
+    let clip_editor_hovered = app.cur.view.panels.clip_editor_shown() && pointer_in(editor_rect);
+    // クリップのタブが Automation Editor なら Piano Roll の文脈ではない (ノートに効くキーを渡さない)。
     // スナップ / グリッドのキーはアレンジ側へ落ちる (この面はアレンジのスナップを使う)。
-    let automation_editor_active = (app.cur.view.bottom_panel == Some(1) && pointer_in_bottom)
-        .then(|| app.automation_editor_target())
-        .flatten();
-    let is_pianoroll_active =
-        app.cur.view.bottom_panel == Some(1) && pointer_in_bottom && automation_editor_active.is_none();
+    let automation_editor_active = clip_editor_hovered.then(|| app.automation_editor_target()).flatten();
+    let is_pianoroll_active = clip_editor_hovered && automation_editor_active.is_none();
+    let mixer_active = pointer_in(mixer_rect);
     let surface = app.edit_surface(is_pianoroll_active);
     // `Z` 段階ズーム / `R` loop の対象面 (通常 clip / automation clip) は
     // copy / cut / delete と同じ `edit_surface` arbiter で解決する (last-selection-wins)。
@@ -774,12 +761,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, bottom_rect: Rect
             app.handle_event(AppEvent::Inspector(crate::event_inspector::InspectorEvent::ToggleVisible))
         }));
     }
-    // r.md #96: B で下部パネルの Mixer を開閉 (Bitwig の B と同キー)。
-    if ui.take_shortcut("daw.toggle_mixer_panel") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::ToggleMixerPanel)
-        }));
-    }
+    dispatch_panel_keys(ui);
     // r.md #55: Ctrl+Shift+W で開いているプラグインエディタ窓を全部閉じる。
     // 転送対象なので、エディタ窓にフォーカスがある状態で押しても同じ経路に合流する。
     if ui.take_shortcut("daw.close_all_plugin_editors") {
@@ -874,7 +856,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, bottom_rect: Rect
 
     // ----- Grid snap / fit -----
     // active view 判定は上で算出した `is_pianoroll_active` を共有する
-    // (マウスが bottom_panel 領域内 AND Piano Roll タブ選択中)。
+    // (マウスがエディタの段の上 AND クリップのタブで Piano Roll を見せている)。
     if ui.take_shortcut("daw.toggle_snap") {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
             if is_pianoroll_active {
@@ -952,12 +934,12 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, bottom_rect: Rect
     // ----- Track solo (S): piano roll + arrangement / mixer -----
     // S キーで「マウス直下のトラック」を solo toggle する (mixer / arrangement の
     // S ボタンと同じ ToggleTrackSolo を発火)。 対象 track は pointer の位置で決まる:
-    // - piano roll active (= pointer が bottom panel 内 + Piano Roll タブ。 audio
+    // - piano roll active (= pointer がエディタの段の上 + クリップのタブ。 audio
     //   editor は MIDI 編集文脈ではないので除外): **編集対象 clip**
     //   (`pianoroll_target_clip` = 新規ノートの所属先・凡例の強調行) の所属 track。
     //   時間範囲選択から引くと、 ノートを選んだ瞬間 (レーンが KeyTrack に変わる) や
     //   ランチャーセル編集中に None になって効かない。
-    // - mixer (= pointer が bottom panel 内 + Mixer タブ): マウス直下のストリップ
+    // - mixer (= pointer が Mixer の段の上): マウス直下のストリップ
     //   (`mixer_hovered_track`)。 master strip / strip 外は None で no-op。
     // - それ以外 (= pointer がアレンジ上): マウス直下のトラック
     //   (`arrange_hovered_track`)。 ヘッダ列でもクリップレーン上でも
@@ -976,7 +958,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, bottom_rect: Rect
                     .and_then(|c| app.cur.song_doc.song().track_by_id(c.track_id))
                     .map(|t| t.id)
             }
-        } else if app.cur.view.bottom_panel == Some(0) && pointer_in_bottom {
+        } else if mixer_active {
             app.cur.peph.mixer_hovered_track
         } else {
             app.cur.peph.arrange_hovered_track
@@ -995,7 +977,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, bottom_rect: Rect
     // ----- Mute (Q) -----
     // 「選択中のものがあればそれらを、 無ければマウスカーソル直下のものを」 mute toggle。
     // 対象は文脈で決まる:
-    // - piano roll active (= bottom panel が piano roll タブ + pointer が bottom 内、 ただし
+    // - piano roll active (= エディタの段がクリップのタブ + pointer がその上、 ただし
     //   audio editor を開いていない MIDI 編集文脈): note を対象。 選択 note (`selected_notes`)
     //   があればそれら、 無ければカーソル直下 note (`pianoroll_hover_note`)。
     // - それ以外 (アレンジ / audio editor): clip を対象。 audio editor 中はその clip、
@@ -1011,7 +993,6 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, bottom_rect: Rect
     // チェーン外でも **最後に選んだ面が device** (last-wins、 `edit_surface` と同じ
     // タイブレーカ) なら選択 device。 どちらでもなければ clip / note へ落とす。
     // 宛先の解決と発行は `view::bypass_toggle` が持つ。
-    let mixer_active = app.cur.view.bottom_panel == Some(0) && pointer_in_bottom;
     bypass_toggle::dispatch(app, ui, mixer_active, is_pianoroll_active, automation_editor_active.map(|k| k.lane_key()));
 
     // ----- r.md #87: ランチャーのキー操作 (Tab / 矢印 / Enter) -----
@@ -1028,13 +1009,13 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, bottom_rect: Rect
 
     // ----- Ctrl+A: 文脈別全選択 (grill-me 2026-06-09 / 段階拡大 2026-09-06) -----
     // マウス位置で対象を判定する (選択前なので Delete の「非空セット」判定は
-    // 使えず pointer 位置で振り分け)。 下部パネル + audio editor 開: 全 event、
-    // 下部パネル + piano roll: 全ノート、 それ以外 (アレンジ): 段階拡大。
+    // 使えず pointer 位置で振り分け)。 エディタの段 + audio editor 開: 全 event、
+    // エディタの段 + piano roll: 全ノート、 それ以外 (アレンジ): 段階拡大。
     //   トラック行上:      そのトラック (行 + 全 lane) → 全トラック
     //   automation lane 上: 点 → lane のクリップ → そのトラック → 全トラック
     // 「そのトラック」 はマウス下の行、行の外ならカーソルトラック (選択末尾)。
     if ui.take_shortcut("select_all") {
-        // **下部パネル (audio editor / piano roll) の上が最優先。** `Ctrl+A` は選択を*作る*
+        // **エディタの段 (audio editor / piano roll) の上が最優先。** `Ctrl+A` は選択を*作る*
         // 操作なのでポインタ位置が文脈で、 帯の helper はポインタが帯に無いときの fallback に
         // 直近確定面 (= セル面) を見る。 これを先に通すと、 セルを開いて piano roll に
         // ポインタを置いた `Ctrl+A` が帯に奪われ、 全セルが選択されて piano roll に
@@ -1124,25 +1105,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, bottom_rect: Rect
     // rename は単一対象なので selected_clip (= 末尾カーソル clip) を使う。
     // 選択 clip が無ければ no-op。 text_input focus 中は gui_01 が shortcut を
     // 抑制するので rename 編集中の F2 は発火しない。
-    // clip が選択されていれば clip rename、 そうでなければ
-    // (track header のみ選択 / フォーカス時) cursor track の名前を rename。
-    // どちらも単一対象 (selected_clip = 末尾カーソル clip、 track は
-    // cursor_track_index)。 track header の double-click が効かない場面でも
-    // F2 で確実に rename を開始できる。
-    if ui.take_shortcut("daw.rename_clip") {
-        if let Some(target) = app.selected_clip_ref() {
-            ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                app.handle_event(AppEvent::BeginRenameClip(target));
-            }));
-        } else if let Some(track_id) = app.cursor_track_id() {
-            // カーソルが Mixer の上なら入力欄も Mixer の strip に出す (操作している面で改名する。strip が横スクロールの
-            // 外なら Mixer が見える位置へ送る — `mixer_strips::reveal_renaming_strip`)。
-            let surface = if mixer_active { TrackRenameSurface::Mixer } else { TrackRenameSurface::Header };
-            ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                app.handle_event(AppEvent::BeginRenameTrack { track_id, surface });
-            }));
-        }
-    }
+    dispatch_rename_key(app, ui, mixer_active);
 
     // ----- 共有を一括選択 (Shift+L) ------------------------------------------
     // ----- Automation: A キー (gui_01 #028 §7.3) ----------------------------
@@ -1225,21 +1188,21 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, bottom_rect: Rect
 /// `Esc` の振り分け (`dispatch_shortcuts` の末尾を切り出したもの)。
 fn dispatch_escape_key(app: &AppData, ui: &mut Ui<'_, AppData>) {
     // rename (track header / clip rect の inline text_input) と Audio Editor
-    // (bottom panel) は同時には開かないので順番でも実用 OK。
+    // (エディタの段) は同時には開かないので順番でも実用 OK。
     // plugin picker / send picker が開いている間は escape を消費しない
     // (= track_picker / plugin_picker の modal が close_on_escape で閉じる)。
     //
     // piano_roll の歌詞 inline 編集中も escape を消費しない。 この
-    // `dispatch_shortcuts` は `bottom_panel::draw` (= piano_roll widget) より前に走るため、
+    // `dispatch_shortcuts` は `editor_panel::draw` (= piano_roll widget) より前に走るため、
     // ここで `take_shortcut("escape")` を消費すると widget の歌詞キャンセルハンドラ
     // (piano_roll.rs) に escape が届かず、 代わりに下の選択解除 branch が走って編集中
     // clip が deselect → MIDI エディタが空表示になってしまう。 編集中はここで消費せず
     // widget に委ねる (widget が `take_shortcut("escape")` で歌詞編集を cancel する)。
-    // 条件は piano_roll widget が実際に走る状況 (Piano Roll タブ + Audio Editor 非表示) に
+    // 条件は piano_roll widget が実際に走る状況 (クリップのタブ + Audio Editor 非表示) に
     // 一致させる (`app.cur.peph.piano_roll_lyric_editing` 単独だと stale-true で誤委譲しうる)。
-    // タブ 1 が見えていないエディタは閉じない (見えないものを閉じて Esc を食うと、
+    // クリップのタブが見えていないエディタは閉じない (見えないものを閉じて Esc を食うと、
     // 仮想鍵盤や選択解除が 1 回遅れる)。
-    let tab1_shown = app.cur.view.bottom_panel == Some(1);
+    let tab1_shown = app.cur.view.panels.clip_editor_shown();
     let pianoroll_lyric_editing = tab1_shown
         && app.cur.peph.audio_editor_clip.is_none()
         && app.automation_editor_target().is_none()
@@ -1361,6 +1324,9 @@ mod tests {
         BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher,
     };
 
+    /// テストの `dispatch_shortcuts` に渡す Mixer の段 (閉じている = 高さ 0)。`bottom_rect` はエディタの段。
+    const NO_MIXER: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+
     fn build_app() -> AppData {
         let (audio_tx, _audio_rx) = mpsc::unbounded_channel::<AudioCommand>();
         let (plugin_tx, _plugin_rx) = mpsc::unbounded_channel::<PluginCommand>();
@@ -1396,7 +1362,7 @@ mod tests {
             ..FrameInput::default()
         };
         let edits = host.frame_to_edits(app, &mut scene, screen, input, |app, ui| {
-            dispatch_shortcuts(app, ui, bottom_rect);
+            dispatch_shortcuts(app, ui, NO_MIXER, bottom_rect);
         });
         for e in edits {
             e.apply(app);
@@ -1427,7 +1393,7 @@ mod tests {
             ..FrameInput::default()
         };
         let edits = host.frame_to_edits(app, &mut scene, screen, input, |app, ui| {
-            dispatch_shortcuts(app, ui, bottom_rect);
+            dispatch_shortcuts(app, ui, NO_MIXER, bottom_rect);
         });
         for e in edits {
             e.apply(app);
@@ -1438,6 +1404,11 @@ mod tests {
     /// 適用する。`daw_shortcut_map` (本番と同じ定義) を通る。typing 中の素キー抑止
     /// (`bare_char_key`) は daw-ui core 側のテストが担う。
     fn dispatch_char_key(app: &mut AppData, ch: char) {
+        dispatch_char_key_with(app, ch, Modifiers::default());
+    }
+
+    /// [`dispatch_char_key`] の修飾キー付き。
+    fn dispatch_char_key_with(app: &mut AppData, ch: char, mods: Modifiers) {
         let mut host: UiHost<AppData> = UiHost::no_redraw();
         *host.shortcut_map_mut() = crate::view::shortcuts::daw_shortcut_map();
         let mut scene = Scene::new();
@@ -1450,10 +1421,11 @@ mod tests {
                 physical_key: PhysicalKey::Char(ch.to_ascii_uppercase()),
                 repeat: false,
             }],
+            pointer: daw_ui_core::PointerFrame { modifiers: mods, ..Default::default() },
             ..FrameInput::default()
         };
         let edits = host.frame_to_edits(app, &mut scene, screen, input, |app, ui| {
-            dispatch_shortcuts(app, ui, bottom_rect);
+            dispatch_shortcuts(app, ui, NO_MIXER, bottom_rect);
         });
         for e in edits {
             e.apply(app);
@@ -1476,18 +1448,33 @@ mod tests {
         assert!(app.ui_prefs.undo_history_open, "編集履歴は次の Esc まで開いたまま");
     }
 
-    /// r.md #96: `B` は Mixer のトグル。閉 → Mixer → 閉、Piano Roll タブ → Mixer。
+    /// `B` = Mixer / `Shift+B` = エディタ / `Alt+B` = アレンジを畳む。Mixer とエディタは互いを閉じない。
     #[test]
-    fn b_toggles_mixer_panel() {
+    fn b_keys_toggle_the_panels() {
+        let shift = Modifiers { shift: true, ..Modifiers::default() };
+        let alt = Modifiers { alt: true, ..Modifiers::default() };
         let mut app = build_app();
-        app.cur.view.bottom_panel = None;
+        app.cur.view.panels = common::model::PanelLayout { mixer_open: false, editor_open: false, ..Default::default() };
+        let open = |app: &AppData| (app.cur.view.panels.mixer_open, app.cur.view.panels.editor_open);
+        dispatch_char_key_with(&mut app, 'b', alt);
+        assert!(!app.cur.view.panels.arrangement_collapsed, "下の段が無ければ畳めない");
         dispatch_char_key(&mut app, 'b');
-        assert_eq!(app.cur.view.bottom_panel, Some(0), "閉じていれば Mixer で開く");
+        assert_eq!(open(&app), (true, false), "B で Mixer が開く");
+        dispatch_char_key_with(&mut app, 'b', shift);
+        assert_eq!(open(&app), (true, true), "Shift+B でエディタも開く (Mixer は閉じない)");
+        dispatch_char_key_with(&mut app, 'b', alt);
+        assert!(app.cur.view.panels.arrangement_hidden(), "Alt+B でアレンジを畳む");
+        dispatch_char_key_with(&mut app, 'b', alt);
+        assert!(!app.cur.view.panels.arrangement_hidden(), "もう一度 Alt+B で戻す");
         dispatch_char_key(&mut app, 'b');
-        assert_eq!(app.cur.view.bottom_panel, None, "Mixer が見えていれば閉じる");
-        app.cur.view.bottom_panel = Some(1);
-        dispatch_char_key(&mut app, 'b');
-        assert_eq!(app.cur.view.bottom_panel, Some(0), "Piano Roll タブなら Mixer へ切替 (閉じない)");
+        assert_eq!(open(&app), (false, true), "B で Mixer だけ閉じる");
+        // 畳んだまま下の段を全部閉じると「畳む」をやめる (次にクリップを開いたときにアレンジが消えない)。
+        dispatch_char_key_with(&mut app, 'b', alt);
+        assert!(app.cur.view.panels.arrangement_hidden());
+        dispatch_char_key_with(&mut app, 'b', shift);
+        assert!(!app.cur.view.panels.arrangement_collapsed, "下の段が無くなったら畳む指定も外れる");
+        app.handle_event(AppEvent::SelectEditorTab(common::model::EditorTab::Clip));
+        assert!(!app.cur.view.panels.arrangement_hidden(), "クリップを開いてもアレンジは見えたまま");
     }
 
     /// note を 1 つ持つ MIDI クリップを 1 本置き、その note を選択した状態にする。
@@ -1562,7 +1549,7 @@ mod tests {
     #[test]
     fn shift_e_over_piano_roll_splits_the_selected_note_at_the_grid() {
         let mut app = app_with_selected_note(4.0);
-        app.cur.view.bottom_panel = Some(1); // Piano Roll タブ
+        app.show_editor_tab(common::model::EditorTab::Clip); // クリップのタブ (Piano Roll)
         let before = app.cur.song_doc.history_current();
         let mut host: UiHost<AppData> = UiHost::no_redraw();
         *host.shortcut_map_mut() = crate::view::shortcuts::daw_shortcut_map();
@@ -1577,14 +1564,14 @@ mod tests {
                 repeat: false,
             }],
             pointer: daw_ui_core::PointerFrame {
-                pos: Some((100.0, 500.0)), // 下部パネルの中
+                pos: Some((100.0, 500.0)), // エディタの段の中
                 modifiers: Modifiers { shift: true, ..Modifiers::empty() },
                 ..Default::default()
             },
             ..FrameInput::default()
         };
         let edits = host.frame_to_edits(&app, &mut scene, screen, input, |app, ui| {
-            dispatch_shortcuts(app, ui, bottom_rect);
+            dispatch_shortcuts(app, ui, NO_MIXER, bottom_rect);
         });
         for e in edits {
             e.apply(&mut app);
@@ -1660,7 +1647,7 @@ mod tests {
     fn escape_during_lyric_edit_is_not_consumed_by_global_dispatch() {
         // 選択は範囲からの導出なので、ダミー id ではなく **実在するノート** を選ぶ。
         let mut app = app_with_selected_note(4.0);
-        app.cur.view.bottom_panel = Some(1); // Piano Roll タブ
+        app.show_editor_tab(common::model::EditorTab::Clip); // クリップのタブ (Piano Roll)
         app.cur.peph.piano_roll_lyric_editing = true; // 歌詞編集中
         dispatch_escape(&mut app);
         assert_eq!(
@@ -1675,7 +1662,7 @@ mod tests {
     #[test]
     fn escape_clears_note_selection_when_not_lyric_editing() {
         let mut app = build_app();
-        app.cur.view.bottom_panel = Some(1);
+        app.show_editor_tab(common::model::EditorTab::Clip);
         app.cur.peph.piano_roll_lyric_editing = false; // 非編集
         app.handle_event(AppEvent::SetNoteSelection(vec![1]));
         dispatch_escape(&mut app);
@@ -1691,7 +1678,7 @@ mod tests {
     #[test]
     fn escape_closes_audio_editor_even_if_lyric_flag_is_stale() {
         let mut app = build_app();
-        app.cur.view.bottom_panel = Some(1);
+        app.show_editor_tab(common::model::EditorTab::Clip);
         app.cur.peph.piano_roll_lyric_editing = true; // stale-true を想定
         app.cur.peph.audio_editor_clip = Some(ClipKey { track_id: 0, clip_id: 0 });
         dispatch_escape(&mut app);
@@ -1731,5 +1718,83 @@ mod tests {
             vec![AppData::pack_note_id(0, 0)],
             "設定 window を閉じる Esc は選択を解除しない",
         );
+    }
+
+    /// `build_root` を 1 フレーム回して Edit を適用し、フレームの終わりに popup が開いているかを返す。
+    fn root_frame(host: &mut UiHost<AppData>, app: &mut AppData) -> bool {
+        let mut scene = Scene::new();
+        let screen = PhysicalSize { width: 1400, height: 1000 };
+        let mut open = false;
+        let edits = host.frame_to_edits(app, &mut scene, screen, FrameInput::default(), |app, ui| {
+            build_root(app, ui, screen);
+            open = ui.has_open_popups();
+        });
+        for e in edits {
+            e.apply(app);
+        }
+        open
+    }
+
+    /// コードのポップアップを開いたままアレンジを畳むと、ポップアップは閉じる。描かれないまま開いていると、
+    /// 背景の入力 (メニューバー / Mixer / マスター) と Esc が全部止まる。
+    #[test]
+    fn collapsing_the_arrangement_closes_the_chord_popup() {
+        let mut app = build_app();
+        let id = app
+            .edit_song(|s| s.place_chord(common::model::ChordEvent::new(0.0, 4.0, common::model::Chord::new(0, common::model::ChordKind::Major))))
+            .flatten()
+            .expect("コードを置ける");
+        let mut host: UiHost<AppData> = UiHost::no_redraw();
+        root_frame(&mut host, &mut app);
+        app.open_chord_popup(id);
+        root_frame(&mut host, &mut app);
+        assert!(root_frame(&mut host, &mut app), "前提: ポップアップが開いている");
+
+        app.handle_event(AppEvent::ToggleArrangementCollapsed);
+        root_frame(&mut host, &mut app);
+        let still_open = root_frame(&mut host, &mut app);
+        assert!(app.cur.peph.chord_band.popup.is_none(), "畳んだらポップアップの状態も閉じる");
+        assert!(!still_open, "popup が残らない (残ると背景の入力が全部止まる)");
+    }
+
+    /// アレンジを畳んでいる間、アレンジにしか出ない選択 (セクション) は Delete の宛先にならない。
+    #[test]
+    fn hidden_arrangement_selection_is_not_a_delete_target() {
+        let mut app = build_app();
+        app.edit_song(|s| {
+            s.sections.push(common::model::Section { id: 1, name: "A".into(), color: [0.5; 3], start_beat: 0.0, len_beats: 4.0 });
+        });
+        app.cur.selection.selected_section_ids = vec![1];
+        app.cur.selection.last_edit_select = Some(EditSurface::Sections);
+        assert_eq!(app.edit_surface(false), Some(EditSurface::Sections), "前提: 見えている間は宛先");
+        app.handle_event(AppEvent::ToggleArrangementCollapsed);
+        assert_eq!(app.edit_surface(false), None, "畳んだら見えないので宛先にしない");
+        app.delete_current_surface(false);
+        assert_eq!(app.cur.song_doc.song().sections.len(), 1, "見えないセクションは消えない");
+        app.handle_event(AppEvent::ToggleArrangementCollapsed);
+        assert_eq!(app.edit_surface(false), Some(EditSurface::Sections), "戻せば同じ選択のまま宛先");
+    }
+
+    /// アレンジを畳んでいる間の F2 は、トラック名を Mixer の strip で改名する (アレンジの入力欄は描かれない)。
+    #[test]
+    fn f2_while_collapsed_renames_in_the_mixer() {
+        let mut app = build_app();
+        let track = app.cur.song_doc.song().tracks[0].id;
+        app.cur.selection.selected_track_ids = vec![track];
+        app.handle_event(AppEvent::ToggleArrangementCollapsed);
+        assert!(app.cur.view.panels.arrangement_hidden(), "前提: Mixer が開いていて畳める");
+        let mut host: UiHost<AppData> = UiHost::no_redraw();
+        *host.shortcut_map_mut() = crate::view::shortcuts::daw_shortcut_map();
+        let mut scene = Scene::new();
+        let screen = PhysicalSize { width: 1400, height: 1000 };
+        let input = FrameInput {
+            keyboard: vec![KeyEvent { state: ElementState::Pressed, text: None, physical_key: PhysicalKey::F(2), repeat: false }],
+            ..FrameInput::default()
+        };
+        for e in host.frame_to_edits(&app, &mut scene, screen, input, |app, ui| dispatch_shortcuts(app, ui, NO_MIXER, NO_MIXER)) {
+            e.apply(&mut app);
+        }
+        assert_eq!(app.cur.peph.track_rename_id, Some(track));
+        assert_eq!(app.cur.peph.track_rename_surface, TrackRenameSurface::Mixer);
     }
 }

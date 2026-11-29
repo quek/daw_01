@@ -211,13 +211,13 @@ fn two_points() -> Vec<AutomationPoint> {
 fn セルを開くと_automation_editor_が開く() {
     let (mut app, _rx) = build_app();
     seed(&mut app, volume(), Vec::new());
-    app.cur.view.bottom_panel = None;
+    app.cur.view.panels.editor_open = false;
     assert_eq!(app.automation_editor_target(), None);
 
     app.handle_event(AppEvent::Launcher(LauncherEvent::OpenCellEditor(LauncherCellKey::Lane(CELL))));
 
     assert_eq!(app.automation_editor_target(), Some(CELL));
-    assert_eq!(app.cur.view.bottom_panel, Some(1), "閉じていてもタブ 1 で開く");
+    assert!(app.cur.view.panels.clip_editor_shown(), "閉じていてもエディタの段のクリップのタブで開く");
     assert_eq!(
         app.cur.selection.selected_launcher_cells,
         vec![LauncherCellKey::Lane(CELL)],
@@ -236,7 +236,7 @@ fn audio_editor_とは排他() {
 
     app.show_piano_roll();
     assert_eq!(app.automation_editor_target(), None, "MIDI を開く経路では閉じる");
-    assert_eq!(app.cur.view.bottom_panel, Some(1));
+    assert!(app.cur.view.panels.clip_editor_shown());
 }
 
 /// クリップが消えたら、どの経路でも閉じたことになる (貼り替えはしない)。
@@ -255,19 +255,19 @@ fn セルを消すと閉じ選択も残らない() {
     assert_eq!(app.cur.song_doc.undo_depth(), before, "空振りの undo を積まない");
 }
 
-/// タブを Mixer へ切り替えると、選んでいたセルの点は見えない。Delete が消してはいけない。
+/// エディタの段のタブを別のタブ (Sampler) へ切り替えると、選んでいたセルの点は見えない。Delete が消してはいけない。
 #[test]
 fn タブを隠すとセルの点はdeleteの宛先から外れる() {
     let (mut app, _rx) = app_with_cell(two_points());
     run(&mut app, &[press(at(1.0, 0.25), no_mods()), release(at(1.0, 0.25), no_mods())]);
     assert_eq!(app.edit_surface(false), Some(EditSurface::AutomationPoints), "前提: 見えている間は宛先");
 
-    app.handle_event(AppEvent::SelectBottomPanel(0));
+    app.handle_event(AppEvent::SelectEditorTab(common::model::EditorTab::Sampler));
     app.delete_current_surface(false);
     assert_eq!(points_of(&app, CELL_CONTENT).len(), 2, "見えない点は消えない");
 
     // 戻せば同じ選択のまま消せる。
-    app.handle_event(AppEvent::SelectBottomPanel(1));
+    app.handle_event(AppEvent::SelectEditorTab(common::model::EditorTab::Clip));
     app.delete_current_surface(false);
     assert_eq!(points_of(&app, CELL_CONTENT).len(), 1);
 }
@@ -680,11 +680,12 @@ fn escはメニューを閉じてからエディタを閉じる() {
     assert_eq!(app.automation_editor_target(), Some(CELL), "エディタは開いたまま");
 }
 
-/// タブを Mixer にしているときの Esc は見えないエディタを閉じない。
+/// エディタの段を閉じているときの Esc は見えないエディタを閉じない。
 #[test]
 fn タブが隠れているときのescはエディタを閉じない() {
     let (mut app, _rx) = app_with_cell(two_points());
-    app.handle_event(AppEvent::SelectBottomPanel(0));
+    app.handle_event(AppEvent::ToggleEditorPanel);
+    assert!(!app.cur.view.panels.editor_open, "前提: エディタの段を閉じた");
     let mut host: UiHost<AppData> = UiHost::no_redraw();
     *host.shortcut_map_mut() = daw_gui::view::shortcuts::daw_shortcut_map();
     press_escape(&mut host, &mut app);
@@ -861,7 +862,7 @@ fn press_escape(host: &mut UiHost<AppData>, app: &mut AppData) {
     );
 }
 
-/// Esc で閉じる (Audio Editor と同じ)。タブ 1 は Piano Roll へ戻る。
+/// Esc で閉じる (Audio Editor と同じ)。エディタの段のクリップのタブは Piano Roll へ戻る。
 /// 数値入力中の Esc は入力の取り消しだけで、もう 1 回押すと閉じる。
 #[test]
 fn escは数値入力を取り消してから閉じる() {
@@ -878,7 +879,7 @@ fn escは数値入力を取り消してから閉じる() {
 
     press_escape(&mut host, &mut app);
     assert_eq!(app.automation_editor_target(), None);
-    assert_eq!(app.cur.view.bottom_panel, Some(1));
+    assert!(app.cur.view.panels.clip_editor_shown(), "エディタの段はクリップのタブのまま (Piano Roll へ戻る)");
 }
 
 /// タブの中身は `build_root` まで届く: 曲線がオフスクリーンで実際に描かれる

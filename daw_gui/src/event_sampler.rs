@@ -9,9 +9,9 @@ use crate::app_types::ImportTrackTarget;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SamplerEvent {
-    /// 下部パネルの Sampler タブ (`Some(2)`) を開閉。`ToggleMixerPanel` と同じトグル規則。
+    /// エディタの段の Sampler タブを開閉 (`AppData::toggle_editor_tab`)。
     TogglePanel,
-    /// MIDI Capture タブ (`Some(3)`) を開閉。
+    /// エディタの段の MIDI Capture タブを開閉。
     ToggleMidiCapturePanel,
     /// テレメトリスレッドが 33ms ごとに流す波形バケツ / セグメント。
     Tick(crate::state::sampler::SamplerTick),

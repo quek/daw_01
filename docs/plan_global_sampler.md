@@ -104,8 +104,9 @@ samples: [[AtomicU32; 2]; capacity]   // header 直後、f32::to_bits interleave
   drop 側は `arrangement_view` の file drop と同じ場所で `take_drag_payload` し、
   `file_drop_target` + 同じ pixel→beat + snap で `AppEvent::SamplerDrop`。ドラッグ中は
   選択範囲の波形サムネイルをポインタに追従させて描く。
-- タブ index: `bottom_panel = Some(2)` = Sampler / `Some(3)` = MIDI Capture。View
-  メニューに「Sampler」「MIDI Capture」を追加 (ミキサーと同じ toggle 経路)。
+- タブ: エディタの段 (`view::right_column`) の `EditorTab::Sampler` / `EditorTab::MidiCapture`
+  (`PanelLayout::editor_tab`)。View メニューに「Sampler」「MIDI Capture」を追加 (見せていれば閉じ、それ
+  以外はそのタブで開く)。 ※ 当初は下部パネルの `bottom_panel = Some(2)` / `Some(3)` だった。
 - app_config: `sampler_seconds: u32` (既定 60、範囲 1..=600)。録音源は session-only
   (track id はプロジェクト依存)、既定 Master。
 
@@ -162,7 +163,7 @@ samples: [[AtomicU32; 2]; capacity]   // header 直後、f32::to_bits interleave
 | `daw_gui/src/handler/sampler.rs` | 世代管理 / drop → WAV → clip / 試聴 / MIDI drop |
 | `daw_gui/src/view/sampler_tab.rs` / `midi_capture_tab.rs` | タブ描画 + 選択 + drag 開始 |
 | `daw_gui/src/view/capture_drop.rs` | アレンジ / セルでの drop 受け (ファイル drop と同じ着地解決) |
-| `daw_gui/src/view/bottom_panel.rs` / `menu_bar.rs` / `root.rs` | タブ追加 / メニュー / 運搬チップ |
+| `daw_gui/src/view/editor_panel.rs` (当初 `bottom_panel.rs`) / `menu_bar.rs` / `root.rs` | タブ追加 / メニュー / 運搬チップ |
 | `daw_gui/src/main.rs` | poller で overview 生成、midir で `SystemTime` 付与 |
 | `daw_gui/src/app_config.rs` | `sampler_seconds` |
 | `daw_gui/src/handler/media.rs` | `place_imported_audio` 切り出し |

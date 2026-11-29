@@ -9,10 +9,10 @@
 //! | strip | strip | …               (ここから下が既存のストリップ)
 //! ```
 //!
-//! - 開閉は EQ / Comp の帯と同じ規則 (`docs/plan_channel_strip.md` §4): 開いた格子の高さぶん下部パネルを上へ
-//!   広げる (root が [`grid_height`] を差し引く)。フェーダーの位置と長さは開閉で変わらない。
-//! - 境目のドラッグは **下部パネルの上端を動かさず**、格子とフェーダーで高さを分け合う: 格子が伸びたぶんだけ
-//!   保存された分割比 (`arrangement_split_ratio`) を足して、差し引く量の増加を打ち消す。
+//! - 開閉は EQ / Comp の帯と同じ規則 (`docs/plan_channel_strip.md` §4): 開いた格子の高さぶん Mixer の段を上へ
+//!   伸ばす (`view::right_column` が [`grid_height`] を足す)。フェーダーの位置と長さは開閉で変わらない。
+//! - 境目のドラッグは **Mixer の段の上端を動かさず**、格子とフェーダーで高さを分け合う: 格子が伸びたぶんだけ
+//!   Mixer の段の高さの記憶 (`PanelLayout::mixer_frac`) を縮めて、上へ足す量の増加を打ち消す。
 //! - 操作はランチャー帯と同じ `LauncherEvent` を出す (同じセル / 同じ選択 / 同じ編集面)。
 //! - 右端のシーンの列は横スクロールしない。
 
@@ -46,7 +46,7 @@ const FONT: f32 = 10.0;
 /// 受け持ち枠の線の太さ (px)。
 const RING_W: f32 = 2.0;
 
-/// 開いている格子の高さ (閉じていれば 0)。下部パネルを上へ広げる量 (root が使う)。
+/// 開いている格子の高さ (閉じていれば 0)。Mixer の段を上へ伸ばす量 (`view::right_column` が使う)。
 #[must_use]
 pub fn grid_height(app: &AppData) -> f32 {
     if app.cur.view.mixer_launcher_open {
@@ -193,7 +193,7 @@ fn send(ui: &mut Ui<'_, AppData>, ev: LauncherEvent) {
 }
 
 /// 離したフレームなら、押したままの ▶ を離す。**Mixer を描かないフレームも含めて毎フレーム** root が呼ぶ
-/// (押したまま下部パネルを閉じる / タブを替えると、Mixer の描画の中だけで見ていては離しを取り落とし、
+/// (押したまま Mixer の段を閉じると、Mixer の描画の中だけで見ていては離しを取り落とし、
 /// Gate / Repeat のセルが握られたまま鳴り続ける)。
 pub fn release_held(ui: &mut Ui<'_, AppData>) {
     if !ui.pointer().primary_just_released {
@@ -534,16 +534,27 @@ pub fn draw_scene_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, r
     }
 }
 
-/// 格子と常設の帯の境目のドラッグ (Q6)。格子の高さを 1 行単位で変え、伸ばしたぶんだけ分割比を足して下部パネルの
-/// 上端を動かさない (= フェーダーが縮む)。`pane` = Mixer の面、`split_h` = アレンジと下部パネルを分けている高さ。
-pub fn drag_boundary(app: &AppData, ui: &mut Ui<'_, AppData>, pane: Rect, split_h: f32) {
+/// 格子の境目の `resize_handle` の id。
+const BOUNDARY_ID: &str = "mixer_launcher_boundary";
+
+/// Mixer を描かないフレームに root が呼ぶ: 格子の境目を掴んだまま Mixer が閉じても、離しを見て掴みを終える
+/// (呼ばないと掴みが残り、次に Mixer を開いたとき押していないのに境目が付いてくる)。
+pub fn forget_boundary_drag(ui: &mut Ui<'_, AppData>) {
+    let _ = ui.resize_handle(BOUNDARY_ID, Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, Orientation::Vertical);
+}
+
+/// 格子と常設の帯の境目のドラッグ (Q6)。格子の高さを 1 行単位で変え、伸ばしたぶんだけ Mixer の段の高さの記憶を
+/// 縮めて段の上端を動かさない (= フェーダーが縮む)。`pane` = Mixer の面、`column_h` = 右カラムの高さ (段の高さの
+/// 割合の分母)。
+pub fn drag_boundary(app: &AppData, ui: &mut Ui<'_, AppData>, pane: Rect, column_h: f32) {
     let handle = boundary_rect(app, pane);
-    if handle.w <= 0.0 || split_h <= 0.0 {
-        return;
-    }
-    let Some(d) = ui.resize_handle("mixer_launcher_boundary", handle, Orientation::Vertical) else {
+    // 格子が閉じていても (幅 0 の rect で) 呼ぶ — 掴んだまま格子が閉じても、離しを見て掴みを終える。
+    let Some(d) = ui.resize_handle(BOUNDARY_ID, handle, Orientation::Vertical) else {
         return;
     };
+    if handle.w <= 0.0 || column_h <= 0.0 {
+        return;
+    }
     let boundary = d.handle_origin.1 + HANDLE_H * 0.5;
     let room = (pane.h - BAND_H - MIN_STRIP_ROOM - crate::view::mixer_strips::extra_head_height_without_launcher(app)).max(CELL_H);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -556,12 +567,11 @@ pub fn drag_boundary(app: &AppData, ui: &mut Ui<'_, AppData>, pane: Rect, split_
         return;
     }
     #[allow(clippy::cast_precision_loss)]
-    let delta_frac = (rows as f32 - now as f32) * CELL_H / split_h;
+    let delta_frac = (rows as f32 - now as f32) * CELL_H / column_h;
     ui.push_edit(Edit::mutate(move |app: &mut AppData| {
         app.ui_prefs.mixer_launcher_rows = rows;
-        let ratio = app.cur.view.arrangement_split_ratio;
-        let base = if ratio > 0.0 { ratio } else { crate::view::root::ARRANGEMENT_SPLIT_DEFAULT_RATIO };
-        app.cur.view.arrangement_split_ratio = base + delta_frac;
+        let p = app.cur.view.panels;
+        app.cur.view.panels = common::model::PanelLayout { mixer_frac: p.mixer_frac - delta_frac, ..p }.sanitized();
         if released {
             app.persist_app_config();
         }

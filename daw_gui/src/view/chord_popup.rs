@@ -34,7 +34,9 @@ const ROW_H: f32 = 22.0;
 const WHEEL: f32 = 164.0;
 const FONT: f32 = 11.0;
 
-/// `arrangement_view::draw` が arrangement widget の後に呼ぶ (帯の位置は widget の mirror を読む)。
+/// root が右カラムの段を描いた後に毎フレーム呼ぶ (帯の位置は arrangement widget の mirror を読む)。アレンジを
+/// 畳んでいる間も呼ぶ — 帯の位置が空になるので、開いていたポップアップをここで閉じる (`open_overlay` は持ち主が
+/// 描かなくても開いたまま残り、背景の入力を全部遮る)。
 pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>) {
     let popup = app.cur.peph.chord_band.popup.as_ref();
     let lane = app.cur.peph.chord_band.lane;

@@ -193,15 +193,14 @@ impl AppData {
         }
         // Global Sampler / MIDI Capture タブ: 見えているときだけ時間軸の進みを混ぜる。
         // 閉じていれば `Sampler(Tick)` は画面を変えないので描き直さない。
-        // タブ番号は `handler::sampler::toggle_bottom_tab` の引数と同じ (2 = Sampler、
-        // 3 = MIDI Capture)。
-        match self.cur.view.bottom_panel {
-            Some(2) => {
+        let panels = self.cur.view.panels;
+        match panels.editor_open.then_some(panels.editor_tab) {
+            Some(common::model::EditorTab::Sampler) => {
                 // 波形は 1 バケツ (`BUCKET_FRAMES`) 単位でしか変わらない。
                 mix(self.sampler.write_frames / crate::state::sampler::BUCKET_FRAMES);
                 mix(self.sampler.segments.len() as u64);
             }
-            Some(3) => {
+            Some(common::model::EditorTab::MidiCapture) => {
                 // 帯は wall-clock で流れる (`midi_capture_tab` が `wall_clock_ns()` を
                 // 引く)。tick 周期 (33ms) で量子化した時刻を混ぜて、開いている間だけ
                 // 毎 tick 描き直す。

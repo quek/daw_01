@@ -10,9 +10,9 @@ use crate::import_audio;
 
 impl AppData {
     /// audio clip ダブルクリックで Audio Editor を開く。 `target` が
-    /// 非 audio (MIDI / Vocal / 範囲外) なら silent no-op。 bottom_panel
-    /// を tab 1 (= 通常 Piano Roll、 audio_editor_clip is Some なら
-    /// audio_editor view に切り替わる) に揃える。
+    /// 非 audio (MIDI / Vocal / 範囲外) なら silent no-op。 エディタの段を
+    /// クリップのタブ (= 通常 Piano Roll、 audio_editor_clip is Some なら
+    /// audio_editor view に切り替わる) で開く (Mixer はそのまま)。
     pub(crate) fn open_audio_editor(&mut self, target: ClipKey) {
         if !self.is_audio_clip(target) {
             return;
@@ -25,7 +25,7 @@ impl AppData {
             self.set_audio_event_selection(&[]);
         }
         self.cur.peph.audio_editor_clip = Some(target);
-        self.cur.view.bottom_panel = Some(1);
+        self.show_editor_tab(common::model::EditorTab::Clip);
         // per-clip 記憶。 初回 (entry 無し) のクリップだけ「全体表示」の初期 view を
         // 入れる。 既に記憶があればその view を復元 (= map をそのまま読む)。
         let Some(key) = self.live_clip_key(target) else { return };

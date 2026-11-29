@@ -101,7 +101,7 @@ impl AppData {
             self.cur.view.open_rack_panels.iter().copied().filter(|k| self.rack_panel_key_valid(*k)).collect();
         common::model::ViewState {
             arrange_zoom_x: self.cur.view.arrange_zoom_x,
-            arrangement_split_ratio: self.cur.view.arrangement_split_ratio,
+            panels: self.cur.view.panels,
             arrange_scroll_beat: self.cur.view.arrange_scroll_beat,
             arrange_follow: self.cur.view.arrange_follow,
             // 再生ループ (ON/OFF + 範囲) は transport が live SSoT。 ここへ書くことで
@@ -124,7 +124,6 @@ impl AppData {
             snap_on_draw: self.cur.view.snap_on_draw,
             piano_roll_chord_guide: self.cur.view.piano_roll_chord_guide,
             snap_live_input: self.cur.recording.snap_live_input,
-            bottom_panel: self.cur.view.bottom_panel,
             piano_roll_views,
             audio_editor_views,
             automation_editor_views,
@@ -190,13 +189,8 @@ impl AppData {
         };
         let max_choice = (crate::view::snap::SNAP_LABELS.len() as u8).saturating_sub(1);
         self.cur.view.arrange_zoom_x = v.arrange_zoom_x.clamp(2.0, 400.0);
-        // `0.0` / NaN は「未設定」 (旧ファイル)。view 側が既定比率へ倒すので
-        // ここで 0.05 に clamp しない (するとアレンジが潰れて開く)。
-        self.cur.view.arrangement_split_ratio = if v.arrangement_split_ratio.is_finite() {
-            v.arrangement_split_ratio.clamp(0.0, 0.95)
-        } else {
-            0.0
-        };
+        // 右カラムの段。壊れた高さ (NaN / 範囲外) は既定値へ寄せる (段が消える / 画面を埋めるのを防ぐ)。
+        self.cur.view.panels = v.panels.sanitized();
         self.cur.view.arrange_scroll_beat = v.arrange_scroll_beat.max(0.0);
         self.cur.view.arrange_follow = v.arrange_follow;
         self.cur.view.arrange_track_top = v.arrange_track_top.max(0.0);
@@ -238,7 +232,6 @@ impl AppData {
         self.cur.view.piano_roll_chord_guide = v.piano_roll_chord_guide;
         self.cur.recording.snap_live_input = v.snap_live_input;
         self.restore_chord_tools_view(v.chord_tools);
-        self.cur.view.bottom_panel = v.bottom_panel;
         // r.md #87: ランチャー帯。負の値 / NaN は「未設定」へ潰し、widget の既定幅に任せる
         // (壊れた保存値で帯が消える / 画面外へ飛ぶのを防ぐ)。
         self.cur.view.launcher_layout = v.launcher_layout;

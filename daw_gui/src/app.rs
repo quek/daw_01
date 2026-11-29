@@ -970,15 +970,10 @@ impl AppData {
             }
             AppEvent::RemoveMidiBinding(binding) => self.remove_midi_binding(&binding),
             AppEvent::Midi(ev) => self.handle_midi_event(ev),
-            AppEvent::SelectBottomPanel(p) => {
-                self.cur.view.bottom_panel = Some(p);
-            }
-            // r.md #96: Mixer が見えていれば閉じ、それ以外 (閉じている / Piano Roll タブ)
-            // なら Mixer タブで開く。開く前の状態は覚えない (Bitwig の `B` 流)。
-            AppEvent::ToggleMixerPanel => {
-                self.cur.view.bottom_panel =
-                    if self.cur.view.bottom_panel == Some(0) { None } else { Some(0) };
-            }
+            AppEvent::SelectEditorTab(tab) => self.show_editor_tab(tab),
+            AppEvent::ToggleMixerPanel => self.toggle_mixer_panel(),
+            AppEvent::ToggleEditorPanel => self.toggle_editor_panel(),
+            AppEvent::ToggleArrangementCollapsed => self.toggle_arrangement_collapsed(),
             AppEvent::Sampler(ev) => self.handle_sampler_event(ev),
             AppEvent::AudioRec(ev) => self.handle_audio_rec_event(ev),
             AppEvent::AudioDevice(ev) => self.handle_audio_device_event(ev),

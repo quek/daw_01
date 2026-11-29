@@ -82,12 +82,12 @@ pub struct ViewState {
     pub piano_roll_chord_guide: bool,
     #[serde(default)]
     pub snap_live_input: bool,
-    // ---- 下部パネル ----
-    /// `None` = 閉じている / `Some(0)` = Mixer / `Some(1)` = Piano Roll (r.md #96)。
-    /// 旧ファイルは `u8` を保存していたので `Some(n)` として読める。フィールド自体が
-    /// 無い (さらに古い) ファイルは従来どおり Mixer を開いた状態にする。
-    #[serde(default = "default_bottom_panel")]
-    pub bottom_panel: Option<u8>,
+    // ---- 右カラムの段 (アレンジ / Mixer / エディタ) ----
+    /// 開閉と高さ。これを持たない旧ファイル (下部パネルが Mixer / Piano Roll の **タブ** だった頃の
+    /// `bottom_panel` / `arrangement_split_ratio`) は、`crate::project::load_project` が deserialize の
+    /// 前に移す。
+    #[serde(default)]
+    pub panels: PanelLayout,
     // ---- per-clip view (Ableton Live / Bitwig 流) ----
     #[serde(default)]
     pub piano_roll_views: Vec<(ClipKey, PianoRollViewState)>,
@@ -108,14 +108,6 @@ pub struct ViewState {
     // (ズーム / スクロールと同じ扱い、`docs/plan_rmd_87_clip_launcher.md` §1.3)。
     // 曲の一部 (列・セル・主導権) は `Song` 側に居る。
     /// ランチャー帯とアレンジのレーンをどう見せるか。
-    /// アレンジと下部パネル (ピアノロール / ミキサー / オーディオエディタ) の
-    /// 境界比率 (上の取り分、`0.05..=0.95`)。`0.0` = 未設定でアプリ既定に倒す。
-    ///
-    /// **これが無いと、境界をどこへ動かして保存してもアプリを起動し直すたびに
-    /// 既定位置へ戻る** — 比率は widget の一時状態にしか無かった (縦に見える
-    /// 範囲が毎回変わるので、行高を保存していても「一部しか映らない」)。
-    #[serde(default)]
-    pub arrangement_split_ratio: f32,
     #[serde(default)]
     pub launcher_layout: LauncherLayout,
     /// [`LauncherLayout::Both`] のときのランチャー帯の幅 (px)。`Tab` で
@@ -185,9 +177,117 @@ pub enum RackPanelKey {
     MasterLimiter,
 }
 
-/// `ViewState.bottom_panel` の serde 既定値 (フィールドが無い旧ファイル = Mixer を開く)。
-fn default_bottom_panel() -> Option<u8> {
-    Some(0)
+/// 右カラムの段の開閉と高さ ([`ViewState::panels`])。上から **アレンジ / Mixer / エディタ** の順に積む
+/// (Bitwig / Live と同じく、エディタを開いても Mixer は残る)。「見方の都合」なので dirty は立てないが保存する。
+///
+/// 高さは右カラムの高さに対する割合で持つ (窓の大きさを変えると比例して変わる)。アレンジは残りを使う。
+///
+/// 欠けたフィールドは [`Default`] の値で読む (struct 単位の `serde(default)` — フィールド単位にすると `mixer_open`
+/// だけ欠けたファイルが `false` で読めて既定と食い違う)。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PanelLayout {
+    pub mixer_open: bool,
+    pub editor_open: bool,
+    /// エディタの段で見せるタブ (閉じても覚えている)。知らないタブ (新しい版が足したもの) はクリップのタブで読む
+    /// — 読み込み全体を失敗させない。
+    #[serde(deserialize_with = "lenient_editor_tab")]
+    pub editor_tab: EditorTab,
+    /// アレンジを畳んでいる (Mixer / エディタが右カラムの全高を使う)。下の段が 1 つも開いていなければ効かない。
+    pub arrangement_collapsed: bool,
+    /// Mixer の段の高さ。EQ / Comp の帯・Sends の行・クリップの格子を開いて伸びたぶんは含まない (それらは
+    /// フェーダーを動かさないよう、表示のときに上へ足す)。
+    pub mixer_frac: f32,
+    /// エディタの段の高さ。
+    pub editor_frac: f32,
+}
+
+/// [`PanelLayout::editor_tab`] を読む。知らない名前は [`EditorTab::Clip`]。
+fn lenient_editor_tab<'de, D: serde::Deserializer<'de>>(d: D) -> Result<EditorTab, D::Error> {
+    Ok(match String::deserialize(d)?.as_str() {
+        "Sampler" => EditorTab::Sampler,
+        "MidiCapture" => EditorTab::MidiCapture,
+        _ => EditorTab::Clip,
+    })
+}
+
+/// エディタの段のタブ ([`PanelLayout::editor_tab`])。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum EditorTab {
+    /// クリップのエディタ (Piano Roll / Audio Editor / Automation Editor のうち開いたクリップに合うもの)。
+    #[default]
+    Clip,
+    /// Global Sampler (`docs/plan_global_sampler.md`)。
+    Sampler,
+    MidiCapture,
+}
+
+/// 段の高さの既定値 (旧レイアウトの下部パネルの既定の取り分と同じ)。
+pub const DEFAULT_TIER_FRAC: f32 = 0.35;
+/// 段の高さとして受け付ける範囲 (壊れた保存値で段が消える / 画面を埋めるのを防ぐ)。
+pub const TIER_FRAC_RANGE: (f32, f32) = (0.05, 0.95);
+
+impl Default for PanelLayout {
+    /// 新しいプロジェクト: Mixer だけ開いている (旧レイアウトの既定と同じ見え方)。
+    fn default() -> Self {
+        Self {
+            mixer_open: true,
+            editor_open: false,
+            editor_tab: EditorTab::Clip,
+            arrangement_collapsed: false,
+            mixer_frac: DEFAULT_TIER_FRAC,
+            editor_frac: DEFAULT_TIER_FRAC,
+        }
+    }
+}
+
+impl PanelLayout {
+    /// 下部パネルが 1 つのタブ切り替えだった頃の保存値から作る。`bottom_panel`: `None` = 閉じている /
+    /// `Some(0)` = Mixer / `Some(1)` = Piano Roll / `Some(2)` = Sampler / `Some(3)` = MIDI Capture。
+    /// `split_ratio` = アレンジの取り分 (`0` 以下 / NaN = 未設定)。下部パネルの高さは、開いていた方の段の
+    /// 高さとして引き継ぐ (もう片方も同じ高さで開く)。
+    #[must_use]
+    pub fn from_legacy(bottom_panel: Option<u8>, split_ratio: f32) -> Self {
+        let lower = if split_ratio.is_finite() && split_ratio > 0.0 { 1.0 - split_ratio } else { DEFAULT_TIER_FRAC };
+        Self {
+            mixer_open: bottom_panel == Some(0),
+            editor_open: matches!(bottom_panel, Some(1..=3)),
+            editor_tab: match bottom_panel {
+                Some(2) => EditorTab::Sampler,
+                Some(3) => EditorTab::MidiCapture,
+                _ => EditorTab::Clip,
+            },
+            arrangement_collapsed: false,
+            mixer_frac: lower,
+            editor_frac: lower,
+        }
+        .sanitized()
+    }
+
+    /// 読んだ値を受け付ける範囲へ寄せる (NaN / 範囲外は既定値)。
+    #[must_use]
+    pub fn sanitized(self) -> Self {
+        let frac = |f: f32| if f.is_finite() { f.clamp(TIER_FRAC_RANGE.0, TIER_FRAC_RANGE.1) } else { DEFAULT_TIER_FRAC };
+        Self { mixer_frac: frac(self.mixer_frac), editor_frac: frac(self.editor_frac), ..self }
+    }
+
+    /// アレンジが実際に畳まれているか (畳む指定があっても、下の段が無ければアレンジが全高を使う)。
+    #[must_use]
+    pub fn arrangement_hidden(&self) -> bool {
+        self.arrangement_collapsed && (self.mixer_open || self.editor_open)
+    }
+
+    /// エディタの段でクリップのエディタ (Piano Roll / Audio Editor / Automation Editor) を見せているか。
+    #[must_use]
+    pub fn clip_editor_shown(&self) -> bool {
+        self.editor_open && self.editor_tab == EditorTab::Clip
+    }
+
+    /// エディタの段で `tab` を見せているか。
+    #[must_use]
+    pub fn editor_shows(&self, tab: EditorTab) -> bool {
+        self.editor_open && self.editor_tab == tab
+    }
 }
 
 fn default_true() -> bool {

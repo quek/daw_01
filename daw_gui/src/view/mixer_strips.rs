@@ -169,7 +169,7 @@ fn style_send_prepost(theme: &Theme) -> ToggleButtonStyle {
 /// EQ / Comp セクションと Sends の送り行を開いたことで strip が **余分に**
 /// 要る高さ (px)。全部折り畳んでいれば `0`。
 ///
-/// `root` がこの分だけ下ペインを広げるので、**フェーダー / メーターの高さと
+/// `view::right_column` がこの分だけ Mixer の段を上へ伸ばすので、**フェーダー / メーターの高さと
 /// 位置は開閉で一切変わらない** (`docs/plan_channel_strip.md` §4、r.md #137)。
 /// strip の geometry を知っているのはこの module だけなので、算出もここに置く。
 #[must_use]
@@ -182,8 +182,8 @@ pub fn extra_head_height_without_launcher(app: &AppData) -> f32 {
     (strip_sections::head_height(app) - strip_sections::THUMB_H).max(0.0) + sends_rows_height(sends_rows(app))
 }
 
-/// `split_h` = アレンジと下部パネルを分けている高さ (Mixer の格子の境目のドラッグが使う)。
-pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, split_h: f32) {
+/// `column_h` = 右カラムの高さ (段の高さの割合の分母。Mixer の格子の境目のドラッグが使う)。
+pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) {
     let p = &app.theme.core;
     // mixer ビューの最下層 backdrop (= strip が浮く床)。strip 本体 = panel より
     // 一段沈める必要があるので view base の window_bg を使う。
@@ -226,7 +226,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, split_h: f32) {
     let scroll_off = std::cell::Cell::new(0.0_f32);
 
     // r.md #137: Sends band の行数は **全 strip 共通** (曲で一番 send が多い
-    // トラックに合わせる)。 開いた分は `root` が下ペインを広げて吸収するので、
+    // トラックに合わせる)。 開いた分は `view::right_column` が Mixer の段を上へ伸ばして吸収するので、
     // 本数の違いでも開閉でも fader / メーターの高さと位置は変わらない。
     let sends_rows = sends_rows(app);
     // 名前バンドの y は strip 上端ではなく Comp / EQ 帯と Sends 帯の下 (= 名前ラベルの位置。 `draw_strip` と同じ積み方)。
@@ -325,7 +325,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, split_h: f32) {
     ml::finish_cell_drag(app, ui, &lview, grid, scroll_x - scroll_off.get(), pitch, STRIP_WIDTH, &visible_order);
     ml::draw_rings(app, ui, &lview, grid, scroll_x - scroll_off.get(), pitch, STRIP_WIDTH, visible_order.len());
     ml::draw_scene_column(app, ui, &lview, Rect { x: scroll_x + scroll_w, y: area.y, w: area.w - scroll_w, h: launcher_head });
-    ml::drag_boundary(app, ui, area, split_h);
+    ml::drag_boundary(app, ui, area, column_h);
 
     if let Some((grabbed, info)) = reorder.get() {
         // 並べ替えの gap は strip 列の左端からの x で決める (横スクロール込み)。
@@ -604,7 +604,7 @@ fn draw_strip(
         strip_sections::draw_head(app, ui, owner, Rect { h: head_h, ..rect }, pad, bg, scope);
     }
     // r.md #137: その下に Sends 帯 ([`draw_sends_section`] が同じ geometry で描く)。
-    // 開いた行の分は `root` が下ペインを広げて吸収するので、 ここから下
+    // 開いた行の分は `view::right_column` が Mixer の段を上へ伸ばして吸収するので、 ここから下
     // (名前 / M·S·R / pan / fader) は開閉しても画面上で動かない。
     let mut y = rect.y + head_h + sends_band_height(sends_rows) + pad;
 
@@ -888,7 +888,7 @@ fn sends_band_height(rows: usize) -> f32 {
     SENDS_BAND_COLLAPSED_H + sends_rows_height(rows)
 }
 
-/// 開いた送り行が要求する高さ (px)。 **`root` がこの分だけ下ペインを広げる**
+/// 開いた送り行が要求する高さ (px)。 **`view::right_column` がこの分だけ Mixer の段を上へ伸ばす**
 /// ので、 開閉でフェーダー / メーターは 1px も動かない ([`extra_head_height`])。
 fn sends_rows_height(rows: usize) -> f32 {
     (rows as f32) * SEND_ROW_H
@@ -948,7 +948,7 @@ fn send_prepost_width(inner_w: f32) -> f32 {
 ///                   どの strip もスクロール無しで全部見える
 /// ```
 /// `rows` は `sends_rows` が決めた **全 strip 共通**の値 (= caller が全 strip へ
-/// 同値を配る)。 開いた行の分は `root` が下ペインを広げて吸収する
+/// 同値を配る)。 開いた行の分は `view::right_column` が Mixer の段を上へ伸ばして吸収する
 /// ([`extra_head_height`]) ので、 フェーダーは開閉で動かない。
 fn draw_sends_section(
     app: &AppData,

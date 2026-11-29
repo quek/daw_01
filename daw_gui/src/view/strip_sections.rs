@@ -99,7 +99,7 @@ struct BandCtx<'a> {
 }
 
 /// この strip 上端に積む帯の総高 (px)。`mixer_strips` が既存 strip の開始 y を
-/// 決めるのに使い、`root` が下ペインの必要高を見積もるのにも使う (SSoT)。
+/// 決めるのに使い、`view::right_column` が Mixer の段の必要高を見積もるのにも使う (SSoT)。
 /// 並びが入れ替わっても総高は変わらない。
 #[must_use]
 pub fn head_height(app: &AppData) -> f32 {

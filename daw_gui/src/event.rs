@@ -630,16 +630,19 @@ pub enum AppEvent {
     /// MIDI 機器の出入り / コントローラーからの入力 / 設定画面の ON・OFF (`docs/plan_midi_devices_launchpad.md`)。
     Midi(crate::event_midi::MidiEvent),
 
-    // -------- Bottom panel -------------------------------------------------
-    /// 下部パネルを開いてタブ `p` (0 = Mixer / 1 = Piano Roll・Audio Editor) にする。
-    /// タブ click / クリップのダブルクリック / ランチャーのセル編集など「このタブを
-    /// 見せたい」経路はすべてここへ集約する (閉じていれば開く)。
-    SelectBottomPanel(u8),
-    /// r.md #96: `B` (View メニュー「ミキサー」) で Mixer を開閉する。Mixer が見えて
-    /// いれば下部パネルを閉じ、そうでなければ (閉じている / 別タブ) Mixer タブで開く。
-    /// Bitwig の `B` 流のトグルで、「開く前の状態」は覚えない。見方の都合なので
-    /// Undo / dirty 対象外 (`ViewState` には保存する)。
+    // -------- 右カラムの段 (アレンジ / Mixer / エディタ、`view::right_column`) ----
+    // どれも見方の都合なので Undo / dirty 対象外 (`ViewState::panels` には保存する)。
+    /// エディタの段を開いてタブ `tab` にする。タブ click / クリップのダブルクリック / ランチャーのセル編集など
+    /// 「このタブを見せたい」経路はすべてここへ集約する (閉じていれば開く。Mixer はそのまま)。
+    SelectEditorTab(common::model::EditorTab),
+    /// r.md #96: `B` (View メニュー「ミキサー」) で Mixer の段を開閉する (エディタの段はそのまま)。
     ToggleMixerPanel,
+    /// `Shift+B` (View メニュー「エディタ」) でエディタの段を開閉する (開くと前に見ていたタブ)。
+    ToggleEditorPanel,
+    /// `Alt+B` (View メニュー「アレンジを畳む」) でアレンジを畳む / 戻す。下の段が無いときは畳めない旨を
+    /// ステータスに出す。アレンジの中をドラッグしている間は畳まない。
+    /// 下の段を全部閉じると畳む指定も外れる (`handler::panels`)。
+    ToggleArrangementCollapsed,
     /// Global Sampler / MIDI Capture (`docs/plan_global_sampler.md`)。`Launcher` と同じ
     /// 「1 arm = 1 サブ enum」。
     Sampler(crate::event_sampler::SamplerEvent),
@@ -1521,13 +1524,13 @@ pub enum AppEvent {
 
     // ---- Audio Editor (Phase 2 PR6, `docs/plan_audio_clip.md` §3.10) ---
     /// audio clip ダブルクリックで Audio Editor を開く。
-    /// `audio_editor_clip = Some(target)` + bottom_panel を tab 1
-    /// (Piano Roll 切替先) に切り替え。 ClipContent::Audio 以外を渡された
+    /// `audio_editor_clip = Some(target)` + エディタの段をクリップのタブ
+    /// (Piano Roll 切替先) で開く。 ClipContent::Audio 以外を渡された
     /// 場合は no-op (status_message 出さず silent skip)。
     OpenAudioEditor(ClipKey),
 
     /// Audio Editor を閉じる (Esc shortcut / 切替操作経由)。
-    /// `audio_editor_clip = None` に戻して bottom_panel は現在のタブ
+    /// `audio_editor_clip = None` に戻してエディタの段は現在のタブ
     /// (Piano Roll) を維持。
     CloseAudioEditor,
 

@@ -775,12 +775,14 @@ fn セルを開くとピアノロールの編集対象になる() {
     let (mut app, _a, _p) = build_app();
     seed(&mut app, 1, 1);
     let cell = put_cell(&mut app, 1, 0);
-    // 閉じていても (r.md #96) セルを開けばピアノロールのタブで開く。
-    app.cur.view.bottom_panel = None;
+    // エディタの段が閉じていても、セルを開けばクリップのタブで開く。Mixer (の格子) から開いても Mixer は残る
+    // (Bitwig / Live と同じ。下部パネルが Mixer / Piano Roll のタブだった頃は Mixer が消えていた)。
+    app.cur.view.panels = common::model::PanelLayout { mixer_open: true, editor_open: false, ..Default::default() };
 
     app.handle_event(AppEvent::Launcher(LauncherEvent::OpenCellEditor(cell)));
 
-    assert_eq!(app.cur.view.bottom_panel, Some(1), "ピアノロールのタブが開く");
+    assert!(app.cur.view.panels.clip_editor_shown(), "エディタの段がクリップのタブで開く");
+    assert!(app.cur.view.panels.mixer_open, "Mixer は閉じない");
     assert_eq!(
         app.pianoroll_target_clip(),
         Some(common::model::ClipKey { track_id: 1, clip_id: cell.clip_id() }),
@@ -795,11 +797,11 @@ fn セルを開くとピアノロールの編集対象になる() {
 fn セルを作るとそのままピアノロールで開く() {
     let (mut app, _a, _p) = build_app();
     seed(&mut app, 1, 1);
-    app.cur.view.bottom_panel = None;
+    app.cur.view.panels.editor_open = false;
 
     let cell = put_cell(&mut app, 1, 0);
 
-    assert_eq!(app.cur.view.bottom_panel, Some(1), "ピアノロールのタブが開く");
+    assert!(app.cur.view.panels.clip_editor_shown(), "エディタの段がクリップのタブで開く");
     assert_eq!(
         app.pianoroll_target_clip(),
         Some(common::model::ClipKey { track_id: 1, clip_id: cell.clip_id() }),

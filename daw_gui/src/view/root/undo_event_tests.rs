@@ -65,7 +65,7 @@ fn press(app: &mut AppData, key: PhysicalKey, mods: Modifiers, clipboard: Option
         ..FrameInput::default()
     };
     let edits = host.frame_to_edits(app, &mut scene, screen, input, |app, ui| {
-        dispatch_shortcuts(app, ui, bottom_rect);
+        dispatch_shortcuts(app, ui, Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, bottom_rect);
     });
     for e in edits {
         e.apply(app);

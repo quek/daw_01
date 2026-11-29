@@ -789,6 +789,29 @@ fn legacy_hidden_automation_lanes(value: &serde_json::Value) -> Vec<AutomationLa
     out
 }
 
+/// 右カラムの段 (`ViewState::panels`) を持たない view へ、下部パネルが 1 つのタブ切り替えだった頃の
+/// `bottom_panel` / `arrangement_split_ratio` から段を作って入れる (`PanelLayout::from_legacy`)。旧キーは消す。
+/// `panels` を持つ view には何もしない (version 非依存・冪等なので gate しない)。`bottom_panel` が無い
+/// (さらに古い) ファイルは Mixer を開いた状態だった。
+fn migrate_view_panels(value: &mut serde_json::Value) {
+    use serde_json::Value;
+    let Some(view) = value.get_mut("view").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if view.contains_key("panels") {
+        return;
+    }
+    let bottom_panel = match view.remove("bottom_panel") {
+        None => Some(0),
+        Some(v) => v.as_u64().and_then(|n| u8::try_from(n).ok()),
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    let split_ratio = view.remove("arrangement_split_ratio").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+    if let Ok(panels) = serde_json::to_value(crate::model::PanelLayout::from_legacy(bottom_panel, split_ratio)) {
+        view.insert("panels".to_owned(), panels);
+    }
+}
+
 /// Load just the song (legacy callers / tests / headless `--script`).
 /// Delegates to `load_project` and drops the view state.
 pub fn load(path: impl AsRef<Path>) -> Result<Song> {
@@ -880,6 +903,7 @@ pub fn load_project(path: impl AsRef<Path>) -> Result<LoadedProject> {
     let mut value: serde_json::Value = serde_json::from_str(&text)
         .with_context(|| format!("failed to parse project JSON from {}", path.display()))?;
     migrate_vocal_source_to_clips(&mut value);
+    migrate_view_panels(&mut value);
     // 旧 sidechain / 3-split device chain / per-clip インライン content (v5 notes / v19 name) を
     // deserialize 前に現行構造へ移す (全 load 経路共通の SSoT、clip_content_add_tag より前 =
     // 作った Midi content が tag される)。
@@ -1000,7 +1024,14 @@ mod tests {
     /// per-clip view + globals を含む代表的な `ViewState`。
     fn sample_view_state() -> ViewState {
         ViewState {
-            arrangement_split_ratio: 0.72,
+            panels: crate::model::PanelLayout {
+                mixer_open: true,
+                editor_open: true,
+                editor_tab: crate::model::EditorTab::Sampler,
+                arrangement_collapsed: true,
+                mixer_frac: 0.28,
+                editor_frac: 0.4,
+            },
             automation_lane_row_overrides: vec![(
                 crate::model::AutomationLaneKey { track: 1, lane: 2 },
                 120,
@@ -1024,7 +1055,6 @@ mod tests {
             snap_on_draw: true,
             piano_roll_chord_guide: false,
             snap_live_input: false,
-            bottom_panel: Some(1),
             piano_roll_views: vec![
                 (
                     ClipKey { track_id: 1, clip_id: 1 },
@@ -1081,6 +1111,59 @@ mod tests {
             Some(&view),
             "view state が save/load で完全往復する"
         );
+    }
+
+    /// 下部パネルが 1 つのタブ切り替えだった頃の view (`bottom_panel` / `arrangement_split_ratio`) は、開いていた
+    /// 段と、その高さ (下部パネルの取り分) として読める。旧キーは残さない。
+    #[test]
+    fn legacy_bottom_panel_migrates_to_panels() {
+        use crate::model::{EditorTab, PanelLayout};
+        use serde_json::json;
+        let cases = [
+            (json!({ "bottom_panel": 1, "arrangement_split_ratio": 0.6 }), (false, true, EditorTab::Clip), 0.4),
+            (json!({ "bottom_panel": 0, "arrangement_split_ratio": 0.7 }), (true, false, EditorTab::Clip), 0.3),
+            (json!({ "bottom_panel": null }), (false, false, EditorTab::Clip), crate::model::DEFAULT_TIER_FRAC),
+            (json!({ "bottom_panel": 2 }), (false, true, EditorTab::Sampler), crate::model::DEFAULT_TIER_FRAC),
+            (json!({ "bottom_panel": 3 }), (false, true, EditorTab::MidiCapture), crate::model::DEFAULT_TIER_FRAC),
+            // `bottom_panel` が無い (さらに古い) ファイルは Mixer を開いていた。
+            (json!({}), (true, false, EditorTab::Clip), crate::model::DEFAULT_TIER_FRAC),
+        ];
+        for (view, open, frac) in cases {
+            let mut value = json!({ "view": view.clone() });
+            migrate_view_panels(&mut value);
+            let p: PanelLayout = serde_json::from_value(value["view"]["panels"].clone()).unwrap();
+            assert_eq!((p.mixer_open, p.editor_open, p.editor_tab), open, "{view}");
+            assert!((p.mixer_frac - frac).abs() < 1e-6 && (p.editor_frac - frac).abs() < 1e-6, "{view}: {p:?}");
+            assert!(value["view"].get("bottom_panel").is_none() && value["view"].get("arrangement_split_ratio").is_none());
+            // 2 回目は何もしない (`panels` を持つ view)。
+            let before = value.clone();
+            migrate_view_panels(&mut value);
+            assert_eq!(value, before, "冪等");
+        }
+    }
+
+    /// `load_project` が旧ファイルの view を移し替えてから読む (移し替えが読み込みの経路に繋がっている)。
+    /// 段の欠けたフィールドは既定値、知らないタブ (新しい版が足したもの) はクリップのタブで読む。
+    #[test]
+    fn load_project_reads_legacy_and_future_panels() {
+        use crate::model::{EditorTab, PanelLayout};
+        let dir = tempdir().unwrap();
+        let load_with_view = |name: &str, view: serde_json::Value| {
+            let path = dir.path().join(name);
+            let song = serde_json::to_value(Song::default()).unwrap();
+            let project = serde_json::json!({ "version": CURRENT_VERSION, "song": song, "view": view });
+            std::fs::write(&path, serde_json::to_string(&project).unwrap()).unwrap();
+            load_project(&path).unwrap().view.expect("view").panels
+        };
+        let legacy = load_with_view("legacy.daw", serde_json::json!({ "bottom_panel": 1, "arrangement_split_ratio": 0.6 }));
+        assert!(!legacy.mixer_open && legacy.clip_editor_shown(), "{legacy:?}");
+        assert!((legacy.editor_frac - 0.4).abs() < 1e-6);
+
+        let future = load_with_view("future.daw", serde_json::json!({ "panels": { "editor_open": true, "editor_tab": "Lyrics" } }));
+        assert_eq!(future.editor_tab, EditorTab::Clip, "知らないタブはクリップのタブ");
+        assert!(future.editor_open);
+        let default = PanelLayout::default();
+        assert_eq!((future.mixer_open, future.mixer_frac), (default.mixer_open, default.mixer_frac), "欠けたフィールドは既定値");
     }
 
     /// `view` キーを持たない旧ファイルは `view == None` で読め、

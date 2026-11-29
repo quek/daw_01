@@ -24,9 +24,9 @@ impl AppData {
     pub fn handle_sampler_event(&mut self, ev: SamplerEvent) {
         use SamplerEvent as E;
         match ev {
-            // Mixer (`ToggleMixerPanel`) と同じトグル規則でタブ 2 / 3 を開閉する。
-            E::TogglePanel => self.toggle_bottom_tab(2),
-            E::ToggleMidiCapturePanel => self.toggle_bottom_tab(3),
+            // エディタの段の Sampler / MIDI Capture のタブを開閉する (`AppData::toggle_editor_tab`)。
+            E::TogglePanel => self.toggle_editor_tab(common::model::EditorTab::Sampler),
+            E::ToggleMidiCapturePanel => self.toggle_editor_tab(common::model::EditorTab::MidiCapture),
             E::Tick(tick) => self.on_sampler_tick(tick),
             E::SetSource(source) => self.set_sampler_source(source),
             E::SetSeconds { seconds, commit } => self.set_sampler_seconds(seconds, commit),
@@ -57,11 +57,6 @@ impl AppData {
                 self.midi_capture_drop(start_ns, end_ns, target, target_beat);
             }
         }
-    }
-
-    fn toggle_bottom_tab(&mut self, tab: u8) {
-        self.cur.view.bottom_panel =
-            if self.cur.view.bottom_panel == Some(tab) { None } else { Some(tab) };
     }
 
     /// 溜める長さ (秒)。SSoT は `app_config.json` (`UiPrefs::sampler_seconds`)。

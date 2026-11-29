@@ -598,12 +598,6 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     // track header の右クリックメニューと改名 overlay (widget 外で重ねる)。
     crate::view::track_header_menu::draw(app, ui, &resp);
 
-    // v18 (`docs/plan_track_clip_color.md`, gui_01 #058): color_picker overlay。
-    // `color_picker_target` が Some の間 1 フレームごとに `ui.color_picker` を
-    // 呼んで overlay 描画する。anchor は track header / clip の rect を id で
-    // 引き直す (= scroll off で rect が無ければ picker を閉じる)。`picked` を
-    // live で model に反映 (open 中 widget 側は current を無視するので flicker
-    // しない)、`dismissed` で target を None に戻す。
     // セクション帯の inline 改名。section_rename_id の帯 rect に text_input を重ねる
     // (track rename と同 idiom)。Enter で commit、 Esc は root の escape handler が CancelRenameSection。
     if let Some(rename_id) = app.cur.peph.section_rename_id {
@@ -639,13 +633,12 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         }
     }
 
-    crate::view::color_picker_overlay::render(app, ui);
+    // 色ピッカーの overlay は root が段を全部描いた後に重ねる (Mixer / インスペクタからも開く)。
 
     // gui_01 #071: 空きレーン右クリック (`SecondaryClickEmpty`) → clip 生成 context menu。
     render_clip_create_menu_overlay(app, ui);
     render_section_menu_overlay(app, ui);
-    // r.md #157: コードトラックの帯のポップアップ (箱の直下)。
-    crate::view::chord_popup::draw(app, ui);
+    // r.md #157: コードトラックの帯のポップアップ (箱の直下) は root が描く (アレンジを畳んでいる間も呼んで閉じる)。
     crate::view::chord_menu::draw(app, ui);
     // r.md #54: ルーラー / ループ帯の右クリック → ラウドネス解析。範囲に対する
     // 操作なので「範囲の上で右クリック」 が第一導線 (Ardour の Range メニューと同じ)。

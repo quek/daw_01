@@ -13,7 +13,7 @@
 /// 分割 / 結合の対象面。 キーを押したときのポインタ位置で決まる (`view::split_keys`)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SplitSurface {
-    /// ピアノロール (オーディオエディタを開いていない下部パネル) のノート。
+    /// ピアノロール (オーディオエディタを開いていないエディタの段) のノート。
     Notes,
     /// アレンジのクリップ。 オーディオエディタの波形の上ならその event
     /// (`AppData::split_clips`)。

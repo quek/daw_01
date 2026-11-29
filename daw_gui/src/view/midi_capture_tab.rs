@@ -1,4 +1,4 @@
-//! 下部パネル「MIDI Capture」タブ (`docs/plan_global_sampler.md` §3.4)。
+//! エディタの段の「MIDI Capture」タブ (`docs/plan_global_sampler.md` §3.4)。
 //!
 //! 横 = wall-clock を Sampler と同じ **スイープ表示** ([`RingAxis`]、1 周 = 設定秒数、
 //! 「今」の縦線が左→右へ進み右端で左へ戻る)、縦 = ピッチ。MIDI 入力の全ノートを

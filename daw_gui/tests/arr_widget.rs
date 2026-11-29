@@ -1948,7 +1948,7 @@ fn 名前帯のダブルクリックで_automation_editor_が開き本体では�
 
     double(&mut app, x, clip_rect.y + 3.0);
     assert_eq!(app.automation_editor_target(), Some(key), "名前帯で開く");
-    assert_eq!(app.cur.view.bottom_panel, Some(1));
+    assert!(app.cur.view.panels.clip_editor_shown());
     assert_eq!(dots(&app), before + 1, "名前帯では点を足さない");
 }
 
@@ -2492,7 +2492,7 @@ fn launcher_empty_cell_double_click_reports_create_cell() {
 fn アレンジのクリップのダブルクリックは帯を出していてもピアノロールを開く() {
     let (mut app, _a, _p) = app_with_launcher(HEADER_W, 240.0);
     add_midi_track_with_clip(&mut app, 1, 1, 0.0, 4.0);
-    app.cur.view.bottom_panel = Some(0);
+    app.cur.view.panels = common::model::PanelLayout { mixer_open: true, editor_open: false, ..Default::default() };
     let mut host = UiHost::no_redraw();
     let r0 = drive_response(&mut host, &mut app, PointerFrame::default());
     let (_, rect) = r0.clip_rects.first().copied().expect("アレンジのクリップ rect が返る");
@@ -2505,7 +2505,8 @@ fn アレンジのクリップのダブルクリックは帯を出していて�
     ] {
         drive_response(&mut host, &mut app, p);
     }
-    assert_eq!(app.cur.view.bottom_panel, Some(1), "ピアノロールのタブが開く");
+    assert!(app.cur.view.panels.clip_editor_shown(), "エディタの段がクリップのタブで開く");
+    assert!(app.cur.view.panels.mixer_open, "Mixer は閉じない");
 }
 
 /// セル (クリップ有り) のダブルクリック → `OpenCellEditor` の意図。
@@ -2516,7 +2517,7 @@ fn セルのダブルクリックは編集面を開く意図を出す() {
     let (mut app, _a, _p) = app_with_launcher(HEADER_W, 240.0);
     add_midi_track_with_clip(&mut app, 1, 1, 0.0, 4.0);
     add_session_cell(&mut app, 1, 9, 4.0);
-    app.cur.view.bottom_panel = Some(0);
+    app.cur.view.panels = common::model::PanelLayout { mixer_open: true, editor_open: false, ..Default::default() };
     let mut host = UiHost::no_redraw();
     let r0 = drive_response(&mut host, &mut app, PointerFrame::default());
     let (_, rect) = r0

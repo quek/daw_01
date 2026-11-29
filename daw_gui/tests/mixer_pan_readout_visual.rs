@@ -78,7 +78,7 @@ fn build_app() -> (AppData, UnboundedReceiver<PluginCommand>) {
 }
 
 /// 3 トラックを作り、 pan を最左 / センタ / 最右 に振る (= 表記が `"L100"` / `"C"` /
-/// `"R100"` の 3 種類すべて出る状態)。 Mixer は bottom panel の tab 0 = 既定。
+/// `"R100"` の 3 種類すべて出る状態)。 Mixer の段は既定で開いている。
 fn app_with_three_pans() -> AppData {
     app_with_three_pans_themed("dark")
 }

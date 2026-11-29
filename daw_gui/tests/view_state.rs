@@ -89,7 +89,15 @@ fn view_state_snapshot_restore_roundtrips() {
     // 代表的な表示状態を仕込む。
     app.cur.view.arrange_zoom_x = 50.0;
     app.cur.view.arrange_scroll_beat = 7.0;
-    app.cur.view.bottom_panel = Some(1);
+    let panels = common::model::PanelLayout {
+        mixer_open: false,
+        editor_open: true,
+        editor_tab: common::model::EditorTab::MidiCapture,
+        arrangement_collapsed: true,
+        mixer_frac: 0.2,
+        editor_frac: 0.5,
+    };
+    app.cur.view.panels = panels;
     app.cur.view.master_row_automation_expanded = true;
     app.cur.view.expanded_automation_tracks.insert(2);
     let pv = PianoRollViewState { zoom_x: 111.0, zoom_y: 20.0, top_pitch: 70, scroll_beat: 2.0 };
@@ -111,7 +119,7 @@ fn view_state_snapshot_restore_roundtrips() {
     // すべて別の値へ壊してから restore。
     app.cur.view.arrange_zoom_x = 999.0;
     app.cur.view.arrange_scroll_beat = 0.0;
-    app.cur.view.bottom_panel = None;
+    app.cur.view.panels = common::model::PanelLayout::default();
     app.cur.view.master_row_automation_expanded = false;
     app.cur.view.expanded_automation_tracks.clear();
     app.cur.view.piano_roll_views.clear();
@@ -124,7 +132,7 @@ fn view_state_snapshot_restore_roundtrips() {
 
     assert_eq!(app.cur.view.arrange_zoom_x, 50.0);
     assert_eq!(app.cur.view.arrange_scroll_beat, 7.0);
-    assert_eq!(app.cur.view.bottom_panel, Some(1));
+    assert_eq!(app.cur.view.panels, panels, "右カラムの段 (開閉 / タブ / 畳み / 高さ) も往復する");
     assert!(app.cur.view.master_row_automation_expanded);
     assert!(app.cur.view.expanded_automation_tracks.contains(&2));
     assert_eq!(
@@ -204,35 +212,14 @@ fn restore_none_clears_per_clip_but_keeps_globals() {
     assert_eq!(app.cur.view.arrange_zoom_x, 42.0, "globals は現状維持 (従来挙動)");
 }
 
-/// アレンジと下部パネルの境界比率がプロジェクトに保存され、開き直しても戻らない。
-///
-/// 以前は比率が `split_view` widget の一時状態にしか無く、アプリを起動し直すと
-/// **必ず既定位置へ戻っていた**。行高やズームを保存していても縦に見える範囲が
-/// 毎回変わるので、「保存したのに一部しか映らない」という形で出る。
+/// 壊れた段の高さ (NaN / 範囲外) は読み込みで受け付ける範囲へ寄せる (段が消える / 画面を埋めるのを防ぐ)。
+/// 旧ファイル (下部パネルがタブだった頃) の移し替えは `common::project` のテストが持つ。
 #[test]
-fn arrangement_split_ratio_survives_save_and_reopen() {
+fn broken_panel_heights_are_sanitized_on_restore() {
     let (mut app, _rx) = build_app();
-    app.cur.view.arrangement_split_ratio = 0.88;
-
-    let snap = app.snapshot_view_state();
-    assert!((snap.arrangement_split_ratio - 0.88).abs() < 1e-6, "保存に載る");
-
-    // 別セッションで開き直した状況 (widget state も ui_prefs も初期値)。
-    let (mut fresh, _rx2) = build_app();
-    assert_eq!(fresh.cur.view.arrangement_split_ratio, 0.0, "既定は未設定");
-    fresh.restore_view_state(Some(snap), common::model::LoopRegion::default(), Vec::new());
-    assert!(
-        (fresh.cur.view.arrangement_split_ratio - 0.88).abs() < 1e-6,
-        "開き直しても境界が既定へ戻らない"
-    );
-}
-
-/// 旧ファイル (比率を持たない) は `0.0` = 未設定として読める。view 側が
-/// 既定比率へ倒すので、ここで `0.05` へ clamp してアレンジを潰さない。
-#[test]
-fn legacy_file_leaves_split_ratio_unset() {
-    let (mut app, _rx) = build_app();
-    let v = common::model::ViewState { arrangement_split_ratio: 0.0, ..Default::default() };
+    let panels = common::model::PanelLayout { mixer_frac: f32::NAN, editor_frac: 5.0, ..Default::default() };
+    let v = common::model::ViewState { panels, ..Default::default() };
     app.restore_view_state(Some(v), common::model::LoopRegion::default(), Vec::new());
-    assert_eq!(app.cur.view.arrangement_split_ratio, 0.0, "未設定のまま (既定は view が決める)");
+    assert_eq!(app.cur.view.panels.mixer_frac, common::model::DEFAULT_TIER_FRAC);
+    assert_eq!(app.cur.view.panels.editor_frac, common::model::TIER_FRAC_RANGE.1);
 }

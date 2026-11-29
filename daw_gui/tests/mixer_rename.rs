@@ -22,7 +22,7 @@ const STRIP_WIDTH: f32 = 80.0;
 /// strip 上端から名前バンドの上端まで (常設サムネイル帯 + Sends 帯の固定の頭)。
 const STRIP_HEAD_H: f32 = daw_gui::view::strip_sections::THUMB_H + daw_gui::view::mixer_strips::SENDS_BAND_COLLAPSED_H;
 
-/// `n` トラックの app (Mixer は bottom panel の tab 0 = 既定)。
+/// `n` トラックの app (Mixer の段は既定で開いている)。
 fn build_app_with(n: usize) -> AppData {
     let (audio_tx, _audio_rx) = mpsc::unbounded_channel();
     let (plugin_tx, _plugin_rx) = mpsc::unbounded_channel();
@@ -95,7 +95,7 @@ fn strips(scene: &Scene) -> Vec<Rect> {
         .filter(|r| (r.rect.w - STRIP_WIDTH).abs() < 0.01 && r.rect.h > 100.0)
         .map(|r| r.rect)
         .collect();
-    // 同じ幅の rect は画面右のマスターパネルにもある。Mixer は下部パネルなので、一番下の段だけ残す。
+    // 同じ幅の rect は画面右のマスターパネルにもある。Mixer の strip はマスターより下に並ぶので、一番下の段だけ残す。
     let bottom = v.iter().map(|r| r.y).fold(f32::MIN, f32::max);
     v.retain(|r| (r.y - bottom).abs() < 0.01);
     v.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap());

@@ -10,7 +10,10 @@ pub mod audio_editor;
 pub mod automation_editor;
 pub(crate) mod automation_value_input;
 pub(crate) mod clip_ruler;
-pub mod bottom_panel;
+/// 右カラムの一番下の段: クリップのエディタ / Sampler / MIDI Capture のタブ。
+pub mod editor_panel;
+/// 右カラムを アレンジ / Mixer / エディタ の段に分ける (段の高さ・境目のドラッグ)。
+pub mod right_column;
 /// `Q` (カーソル直下のものを無効化 / 有効化) の宛先解決と発行 (root.rs から分離)。
 pub mod bypass_toggle;
 pub mod capture_drop;

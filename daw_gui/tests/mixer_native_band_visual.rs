@@ -205,7 +205,7 @@ fn セクションを開くと既存_strip_がその分だけ下がる() {
     let open_offset = ms_row_offset_in_strip(&scene);
     let open_h = first_strip_h(&scene);
 
-    // 下ペインが自動で高くなる (= strip の絶対 y も動く) ので、**strip 上端からの
+    // Mixer の段が自動で上へ伸びる (= strip の絶対 y も動く) ので、**strip 上端からの
     // 相対位置**で見る。ここが帯の伸びと一致していれば、高さの SSoT
     // (`head_height`) と実描画が同じ値から来ていると言える。
     let grew = open_head - closed_head;
@@ -216,7 +216,7 @@ fn セクションを開くと既存_strip_がその分だけ下がる() {
         open_offset - closed_offset
     );
     // **フェーダー等の既存の高さは開閉で変わらない**: strip 全体が帯の伸びと同じ
-    // だけ高くなる = 下ペインがその分広がっている、ということ。
+    // だけ高くなる = Mixer の段がその分広がっている、ということ。
     assert!(
         ((open_h - closed_h) - grew).abs() < 0.01,
         "strip の高さが帯の伸びと同じだけ増える: strip {} / 帯 {grew}",

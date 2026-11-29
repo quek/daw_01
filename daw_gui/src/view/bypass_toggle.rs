@@ -1,6 +1,6 @@
 //! `Q` (= 「カーソル直下のものを無効化 / 有効化」) の宛先解決と発行。
 //!
-//! 判定順: マスターパネル → Mixer (Mixer タブ + pointer で門番) → トラックヘッダ列 / Mixer のストリップ
+//! 判定順: マスターパネル → Mixer (pointer が Mixer の段の上で門番) → トラックヘッダ列 / Mixer のストリップ
 //! (r.md #131 トラックの無効化) → 変調ラック → インスペクタのチェーン行 → オートメーションレーン → ノート →
 //! クリップ / 時間範囲。
 //! `view/root.rs::dispatch_shortcuts` の Q 節を切り出したもの (サイズ budget、 不変条件 9)。
@@ -15,8 +15,8 @@ use crate::state::ModRackHover;
 /// カーソルがその上にあればその device (または master Limiter) の ON/OFF を切り替え、
 /// 下の clip / note の mute へは落とさない。
 ///
-/// `mixer_active` = Mixer タブが選ばれていて pointer が下部パネル内、
-/// `is_pianoroll_active` = Piano Roll タブが選ばれていて pointer が下部パネル内、
+/// `mixer_active` = pointer が Mixer の段の上、
+/// `is_pianoroll_active` = エディタの段がクリップのタブ (Piano Roll) で pointer がその上、
 /// `editor_lane` = pointer が Automation Editor の上にあるときの、編集しているレーン
 /// (レーンの上の `Q` と同じくそのレーンをバイパス切替)。
 pub(super) fn dispatch(

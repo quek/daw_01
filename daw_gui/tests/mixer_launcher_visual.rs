@@ -54,7 +54,7 @@ fn build_app(theme: &str) -> AppData {
     song.ensure_ids();
     song.ensure_clip_contents();
     app.cur.song_doc.replace_song(song);
-    app.handle_event(AppEvent::SelectBottomPanel(0));
+    app.cur.view.panels = common::model::PanelLayout { mixer_open: true, editor_open: false, ..Default::default() };
     app
 }
 

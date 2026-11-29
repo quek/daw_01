@@ -1,6 +1,6 @@
 //! Audio Editor (Phase 2 PR6 minimal viewer)。
 //!
-//! audio clip ダブルクリックで bottom_panel の Piano Roll タブの代わりに
+//! audio clip ダブルクリックでエディタの段のクリップのタブに Piano Roll の代わりに
 //! 表示される波形 view。 `docs/plan_audio_clip.md` §3.10 の Audio Editor。
 //!
 //! Phase 2 PR6 はミニマル版 (read-only viewer):
@@ -1008,7 +1008,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     // 同じ軸、r.md #44) に変換し、クリップの窓 `[content_offset, +length)` に収める。
     // E キー (`AppData::split_clips`) は audio editor 開いてる時
     // 既存の arrangement_hover ではなく **この値** を優先採用する
-    // (= bottom panel にマウスがある時点で arrangement hover は更新
+    // (= エディタの段にマウスがある時点で arrangement hover は更新
     // されないため、 そのままだと「マウスを arrangement に置いて」 status
     // で no-op に陥る)。 マウスが waveform 外なら None で push し、
     // E キーは fallback (playhead / selection) に流れる。

@@ -36,13 +36,15 @@ fn event_item<'a>(
     });
 }
 
-/// r.md #96: View メニューの「ミキサー」 (下部パネルの Mixer を開閉、`B` と同じ経路)。
-/// 閉じている間はタブ帯ごと消えるので、マウスだけで戻す口をここに置く。
+/// r.md #96: View メニューの右カラムの段の開閉 (「ミキサー」= `B` / 「エディタ」= `Shift+B` / 「アレンジを畳む」=
+/// `Alt+B` と同じ経路)。閉じている段は画面から消えるので、マウスだけで戻す口をここに置く。
 /// `draw` の中に直接書かないのは `add_launcher_layout_items` と同じ理由 (不変条件 9)。
-fn add_mixer_toggle_item<'a>(m: &mut daw_ui_core::widgets::menu::MenuBuilder<'a, AppData>) {
+fn add_panel_items<'a>(m: &mut daw_ui_core::widgets::menu::MenuBuilder<'a, AppData>) {
     event_item(m, "ミキサー", "daw.toggle_mixer_panel", AppEvent::ToggleMixerPanel);
-    // Global Sampler / MIDI Capture (`docs/plan_global_sampler.md`): 下部パネルの
-    // タブ 2 / 3。ミキサーと同じトグル規則 (キーは割り当てない = hint 無し)。
+    event_item(m, "エディタ", "daw.toggle_editor_panel", AppEvent::ToggleEditorPanel);
+    event_item(m, "アレンジを畳む", "daw.toggle_arrangement_collapsed", AppEvent::ToggleArrangementCollapsed);
+    // Global Sampler / MIDI Capture (`docs/plan_global_sampler.md`): エディタの段の
+    // タブ。見せていれば閉じ、それ以外はそのタブで開く (キーは割り当てない = hint 無し)。
     event_item(m, "Sampler", "daw.toggle_sampler_panel", AppEvent::Sampler(crate::event_sampler::SamplerEvent::TogglePanel));
     event_item(m, "MIDI Capture", "daw.toggle_midi_capture_panel", AppEvent::Sampler(crate::event_sampler::SamplerEvent::ToggleMidiCapturePanel));
 }
@@ -287,7 +289,7 @@ pub fn draw<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) {
                 "daw.toggle_inspector",
                 AppEvent::Inspector(crate::event_inspector::InspectorEvent::ToggleVisible),
             );
-            add_mixer_toggle_item(m);
+            add_panel_items(m);
             // r.md #55: 開いているプラグインエディタ窓を一括で閉じる
             // (Cubase の Window > Close All Plug-in Windows 相当)。
             event_item(

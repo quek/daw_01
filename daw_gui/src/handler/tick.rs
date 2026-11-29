@@ -43,9 +43,9 @@ impl AppData {
     /// 選んだ) ときに、plugin host へ名前の取り直しを頼む。通知せずに名前を変える plugin
     /// (MDrummer はキットを替えても何も通知しない) の、エディタ窓を閉じたまま起きた変更を拾う。
     pub(crate) fn refresh_key_names_on_show(&mut self) {
-        // タブ 1 は Automation Editor / Audio Editor / Piano Roll のどれかを描く
-        // (`view::bottom_panel::draw` と同じ順)。ピアノロールが見えているときだけ「出している」。
-        let piano_roll_shown = self.cur.view.bottom_panel == Some(1)
+        // クリップのタブは Automation Editor / Audio Editor / Piano Roll のどれかを描く
+        // (`view::editor_panel::draw` と同じ順)。ピアノロールが見えているときだけ「出している」。
+        let piano_roll_shown = self.cur.view.panels.clip_editor_shown()
             && self.cur.peph.audio_editor_clip.is_none()
             && self.automation_editor_target().is_none();
         let shown = piano_roll_shown

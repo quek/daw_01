@@ -367,7 +367,7 @@ fn pressing_a_panel_background_does_not_drag_the_row() {
     assert_eq!(after, before);
 }
 
-/// R-10: Rack の Limiter 行の上で `Q` → master Limiter の ON/OFF。Mixer の hover (Mixer タブ + 下部パネルの上) が
+/// R-10: Rack の Limiter 行の上で `Q` → master Limiter の ON/OFF。Mixer の hover (Mixer の段の上) が
 /// あればそちらが先。
 #[test]
 fn q_toggles_the_hovered_rack_limiter_unless_the_mixer_owns_the_pointer() {
@@ -381,8 +381,8 @@ fn q_toggles_the_hovered_rack_limiter_unless_the_mixer_owns_the_pointer() {
     let _ = h.frame(PointerFrame::default());
     assert_eq!(h.app.cur.song_doc.song().master_limiter.on, !on, "Rack の Limiter 行の Q");
 
-    // Mixer タブを開いて下部パネルの上に居る: Mixer の hover が先。
-    h.app.cur.view.bottom_panel = Some(0);
+    // Mixer の段を開いてその上に居る: Mixer の hover が先。
+    h.app.cur.view.panels = common::model::PanelLayout { mixer_open: true, editor_open: false, ..Default::default() };
     let _ = h.settle();
     let bypassed = h.native(comp).bypassed;
     h.app.cur.peph.inspector_hovered_row = Some(BypassTarget::MasterLimiter);

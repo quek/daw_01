@@ -442,14 +442,14 @@ mod tests {
                 .collect()
         };
 
-        app.cur.view.bottom_panel = None;
+        app.cur.view.panels.editor_open = false;
         assert!(asked(&mut app).is_empty(), "閉じている間は頼まない");
-        app.cur.view.bottom_panel = Some(1);
+        app.show_editor_tab(common::model::EditorTab::Clip);
         assert_eq!(asked(&mut app), vec![2], "最初の音源の分を頼む");
         assert!(asked(&mut app).is_empty(), "出したままなら頼み直さない");
-        app.cur.view.bottom_panel = None;
+        app.cur.view.panels.editor_open = false;
         assert!(asked(&mut app).is_empty());
-        app.cur.view.bottom_panel = Some(1);
+        app.show_editor_tab(common::model::EditorTab::Clip);
         assert_eq!(asked(&mut app), vec![2], "開き直したらまた頼む");
 
         app.set_clip_selection(vec![ClipKey { track_id: 2, clip_id: 20 }]);

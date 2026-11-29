@@ -1,6 +1,6 @@
 //! Automation Editor — オートメーションクリップの編集面。
 //!
-//! Audio Editor と同じく下部パネルの Piano Roll タブを置き換える。セッションのセルは曲の
+//! Audio Editor と同じくエディタの段のクリップのタブで Piano Roll を置き換える。セッションのセルは曲の
 //! 時間軸に位置を持たずレーンに描けないので、これがセルの点に触る唯一の場所になる。
 //! アレンジのクリップも同じ面で開ける (名前帯のダブルクリック)。
 //!
@@ -988,7 +988,7 @@ fn publish_hover(app: &AppData, ui: &mut Ui<'_, AppData>, fr: &Frame<'_>) {
     }
 }
 
-/// `app.automation_editor_target()` が `Some` のとき下部パネルのタブ 1 から呼ばれる。
+/// `app.automation_editor_target()` が `Some` のときエディタの段のクリップのタブから呼ばれる。
 pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     ui.panel("automation_editor_bg", area, app.theme.core.panel, 0.0);
     let Some(key) = app.automation_editor_target() else {
@@ -1029,7 +1029,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     point_menu(ui, &fr);
 }
 
-/// 毎フレーム呼ぶ (下部パネルが閉じていても)。対象のクリップが消えていたら本当に閉じる。
+/// 毎フレーム呼ぶ (エディタの段が閉じていても)。対象のクリップが消えていたら本当に閉じる。
 /// 残しておくと、undo でクリップが戻った瞬間に、別のものを見ているタブがエディタへ変わる。
 pub fn clear_stale_target(app: &AppData, ui: &mut Ui<'_, AppData>) {
     if app.cur.peph.automation_editor_clip.is_some() && app.automation_editor_target().is_none() {

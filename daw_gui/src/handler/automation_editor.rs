@@ -1,4 +1,4 @@
-//! handler::automation_editor — Automation Editor (下部パネルの Piano Roll タブを置き換える
+//! handler::automation_editor — Automation Editor (エディタの段のクリップのタブで Piano Roll を置き換える
 //! オートメーションクリップの編集面) の開閉と表示状態。
 //!
 //! 点の編集そのものはレーンと同じ AppEvent (`AddAutomationPoint` 等) を通る。ハンドラは
@@ -46,7 +46,7 @@ impl AppData {
         if self.cur.peph.audio_editor_clip.is_some() {
             self.close_audio_editor();
         }
-        self.cur.view.bottom_panel = Some(1);
+        self.show_editor_tab(common::model::EditorTab::Clip);
         if self.cur.peph.automation_editor_clip != Some(key) {
             self.cur.peph.automation_editor_clip = Some(key);
             self.drop_undisplayed_automation_points();
@@ -63,14 +63,15 @@ impl AppData {
         self.drop_undisplayed_automation_points();
     }
 
-    /// この点はいまどこかに描かれているか: アレンジのクリップならレーンに、それ以外
-    /// (セル) は Automation Editor がタブに見えているときだけ。実在しない点は `false`。
+    /// この点はいまどこかに描かれているか: アレンジのクリップならレーンに (アレンジを畳んでいなければ)、
+    /// それ以外 (セル) は Automation Editor がタブに見えているときだけ。実在しない点は `false`。
     #[must_use]
     pub fn automation_point_is_displayed(&self, k: AutomationPointKeyRef) -> bool {
-        let in_arrangement = self
-            .cur.song_doc.song()
-            .automation_lane_by_key(k.track_id, k.lane_id)
-            .is_some_and(|l| l.clip_index_by_id(k.clip_id).is_some());
+        let in_arrangement = self.arrangement_shown()
+            && self
+                .cur.song_doc.song()
+                .automation_lane_by_key(k.track_id, k.lane_id)
+                .is_some_and(|l| l.clip_index_by_id(k.clip_id).is_some());
         in_arrangement || self.automation_editor_owns_point(k)
     }
 
@@ -101,13 +102,13 @@ impl AppData {
         }
     }
 
-    /// 下部パネルのタブ 1 を素のピアノロールにする (編集面を閉じてタブを選ぶ)。
+    /// エディタの段のクリップのタブを素のピアノロールにする (編集面を閉じてタブを選ぶ)。
     pub fn show_piano_roll(&mut self) {
         if self.cur.peph.audio_editor_clip.is_some() {
             self.close_audio_editor();
         }
         self.close_automation_editor();
-        self.cur.view.bottom_panel = Some(1);
+        self.show_editor_tab(common::model::EditorTab::Clip);
     }
 
     /// 開いているクリップの `(開始拍, 長さ, クリップ長)`。
@@ -199,11 +200,11 @@ impl AppData {
             .is_some_and(|l| l.session_clips.iter().any(|c| c.clip.id == key.clip))
     }
 
-    /// この点の数値入力欄を Automation Editor が出すか (下部パネルに見えているときだけ)。
+    /// この点の数値入力欄を Automation Editor が出すか (エディタの段に見えているときだけ)。
     /// そうでなければレーン側 (`arrangement_view`) が出す。
     #[must_use]
     pub fn automation_editor_owns_point(&self, k: AutomationPointKeyRef) -> bool {
-        self.cur.view.bottom_panel == Some(1)
+        self.cur.view.panels.clip_editor_shown()
             && self.automation_editor_target()
                 == Some(AutomationClipKey { track: k.track_id, lane: k.lane_id, clip: k.clip_id })
     }
@@ -211,7 +212,7 @@ impl AppData {
     /// ポインタ下のクリップと拍 (窓ローカル)。Automation Editor の本体の上にいるときだけ `Some`。
     #[must_use]
     pub fn automation_editor_hover(&self) -> Option<(AutomationClipKey, f64)> {
-        if self.cur.view.bottom_panel != Some(1) {
+        if !self.cur.view.panels.clip_editor_shown() {
             return None;
         }
         Some((self.automation_editor_target()?, self.cur.peph.automation_editor_hover_beat?))

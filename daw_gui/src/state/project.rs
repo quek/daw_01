@@ -298,11 +298,9 @@ pub struct ProjectView {
     /// Alt+wheel は引き続き global を変える (`SetTrackRowH`)。
     /// Undo 対象外、 dirty は立てないが `ViewState` で保存する。
     pub track_row_overrides: std::collections::HashMap<u32, u16>,
-    /// 下部パネル。`None` = 閉じている (アレンジが右カラムの全高を使う)、
-    /// `Some(0)` = Mixer タブ、`Some(1)` = Piano Roll (Audio Editor) タブ。
-    /// 閉じている間に「どのタブだったか」は持たない — 開く経路はすべて
-    /// タブを明示する (`SelectBottomPanel` / `ToggleMixerPanel`)。
-    pub bottom_panel: Option<u8>,
+    /// 右カラムの段 (上から アレンジ / Mixer / エディタ) の開閉と高さ。`ViewState::panels` として保存する。
+    /// 描き方は `view::right_column`。
+    pub panels: common::model::PanelLayout,
     /// (B13 r.md #8) Audio Editor の波形 縦 gain (振幅表示の拡大率)。 Alt+wheel で
     /// 増減。 session-only (描画スケールのみ、 model / 音声には非影響)。
     pub audio_editor_vertical_gain: f32,
@@ -414,9 +412,6 @@ pub struct ProjectView {
     pub piano_roll_chord_guide: bool,
     /// ランチャー帯とアレンジのレーンをどう見せるか (`Tab` で巡回)。
     pub launcher_layout: common::model::LauncherLayout,
-    /// アレンジと下部パネルの境界比率 (上の取り分)。`ViewState` に保存され、
-    /// プロジェクトを開き直しても境界位置が保たれる。`0.0` = 未設定。
-    pub arrangement_split_ratio: f32,
     /// [`LauncherLayout::Both`](common::model::LauncherLayout::Both) のときの
     /// ランチャー帯の幅 (px)。`0` 以下 = 未設定 (widget の既定幅)。
     pub launcher_width: f32,
@@ -614,7 +609,7 @@ pub struct ProjectEphemeral {
     /// mirror する。 `None` = ピアノロールがまだ 1 度も描かれていない (追従しない)。
     pub pianoroll_viewport: Option<(f64, f32)>,
     /// `Some(target)` で Audio Editor (= clip ダブルクリックで開く波形
-    /// 編集 view) が開いている。 bottom_panel の Piano Roll タブが
+    /// 編集 view) が開いている。 エディタの段のクリップのタブが
     /// audio_editor view に切り替わる (`docs/plan_audio_clip.md` §3.10
     /// 「piano_roll の領域を流用」)。 `None` なら通常の Piano Roll が
     /// 表示される。 audio clip ダブルクリックで `Some` 化、 Esc / Audio
@@ -680,7 +675,7 @@ pub struct ProjectEphemeral {
     /// (native と Limiter の Par は式で決まる)。実測値 `0.0` もそのまま保持する。session-only。
     pub rack_panel_heights: std::collections::HashMap<common::model::RackPanelKey, f32>,
     /// auto-fit (`X` キー / `Fit` ボタン / SelectClip 経由) で参照する piano_roll
-    /// grid 領域サイズ (px)。`view::root` / `view::bottom_panel` が piano_roll タブ
+    /// grid 領域サイズ (px)。`view::root` / `view::editor_panel` が piano_roll タブ
     /// 描画時に毎フレーム書き込む。0 は「未測定」フラグ扱い (auto-fit を skip)。
     pub last_pianoroll_grid_size: (f32, f32),
     /// piano_roll がまだ一度も描画されていない (= `last_pianoroll_grid_size` 未測定)
@@ -1012,7 +1007,7 @@ impl ProjectState {
                 master_row_automation_expanded: false,
                 hidden_automation_lanes: std::collections::HashSet::new(),
                 track_row_overrides: std::collections::HashMap::new(),
-                bottom_panel: Some(0),
+                panels: common::model::PanelLayout::default(),
                 audio_editor_vertical_gain: 1.0,
                 audio_editor_views: std::collections::HashMap::new(),
                 automation_editor_views: std::collections::HashMap::new(),
@@ -1038,8 +1033,6 @@ impl ProjectState {
                 piano_roll_chord_guide: true,
                 // r.md #87: 0 = 未設定 → widget が既定幅を使う。
                 launcher_layout: common::model::LauncherLayout::default(),
-                // 0.0 = 未設定 (view が既定比率へ倒す)。
-                arrangement_split_ratio: 0.0,
                 launcher_width: 0.0,
                 launcher_scene_col_w: 0.0,
                 launcher_scroll_scene: 0.0,

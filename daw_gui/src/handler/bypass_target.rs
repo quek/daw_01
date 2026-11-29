@@ -20,8 +20,8 @@ pub enum BypassTarget {
 
 impl AppData {
     /// カーソル直下の Mixer 帯 / マスターパネルの対象。マスターパネルは常時描かれるので先に見る。
-    /// Mixer の hover は帯を描いたフレームにしか更新されないので、`mixer_active` (Mixer タブが
-    /// 選ばれていて pointer が下部パネル内) で毎回ゲートする。
+    /// Mixer の hover は帯を描いたフレームにしか更新されないので、`mixer_active` (pointer が Mixer の段の上)
+    /// で毎回ゲートする。
     pub(crate) fn hovered_bypass_target(&self, mixer_active: bool) -> Option<BypassTarget> {
         self.cur
             .peph

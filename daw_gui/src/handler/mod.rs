@@ -84,6 +84,8 @@ pub mod native_edit;
 pub mod note_selection;
 pub mod note_nudge;
 pub mod notes;
+/// 右カラムの段 (アレンジ / Mixer / エディタ) の開閉。
+pub mod panels;
 pub mod plugin_dirty;
 pub mod project;
 pub mod parallel;

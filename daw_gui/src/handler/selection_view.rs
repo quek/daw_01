@@ -31,7 +31,7 @@ impl AppData {
     /// (grill-me 2026-06-11)。 view ではなく `AppData` が持つ — 選択セマンティクスは
     /// ドメインロジックであり、 headless 統合テストからも検証できる必要があるため。
     ///
-    /// `is_pianoroll_active` はポインタが bottom panel 内 + Piano Roll タブ選択中か
+    /// `is_pianoroll_active` はポインタがエディタの段の上 + クリップのタブで Piano Roll を見せているか
     /// (view しか知らないので引数で受ける)。
     ///
     /// 解決順:
@@ -92,22 +92,25 @@ impl AppData {
         let devices = !self.live_device_ids().is_empty();
         let auto_prefer_clips = auto_clips
             && (!points || self.cur.selection.last_edit_select == Some(S::AutomationClips));
-        // 面が **まだ生きているか** (= その面の選択集合が非空か) の唯一の表。
+        // アレンジを畳んでいる間、アレンジにしか出ない面は見えない (`view::right_column`)。見えないものを
+        // Delete / Cut が消さないよう、生きている面から外す (点と同じ規則)。
+        let arrangement = self.arrangement_shown();
+        // 面が **まだ生きているか** (= その面の選択集合が非空で、見えているか) の唯一の表。
         // last-wins も非空優先順 fallback もここを引く — 同じ条件を 2 か所に書くと、
         // 面を足したときに片方だけ更新されて静かに食い違う。
         let live = |s: S| match s {
             S::AudioEvents => audio_events,
             S::Notes => notes,
             S::AutomationPoints => points,
-            S::AutomationClips => auto_clips,
-            S::TimeRange => time_range,
-            S::LauncherCells => cells,
+            S::AutomationClips => auto_clips && arrangement,
+            S::TimeRange => time_range && arrangement,
+            S::LauncherCells => cells && self.launcher_cells_shown(),
             // ランチャーの列 (シーン)。セル面とは `SelectionState` 上で排他。
-            S::Scenes => !self.cur.selection.selected_scene_ids.is_empty(),
-            S::Tracks => tracks,
-            S::Sections => sections,
+            S::Scenes => !self.cur.selection.selected_scene_ids.is_empty() && self.launcher_cells_shown(),
+            S::Tracks => tracks && self.tracks_shown(),
+            S::Sections => sections && arrangement,
             S::Devices => devices,
-            S::Chords => !self.live_chord_ids().is_empty(),
+            S::Chords => arrangement && !self.live_chord_ids().is_empty(),
         };
         // 1. **最後に選んだ面**がまだ非空ならそれ ([[feedback_selection_action_last_wins]])。
         //
