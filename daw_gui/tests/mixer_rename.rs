@@ -10,7 +10,7 @@ use tokio::sync::mpsc;
 
 use daw_gui::app::{AppData, AppEvent};
 use daw_gui::dispatcher::{BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher};
-use daw_gui::state::TrackRenameSurface;
+use daw_gui::state::{RenameSurface, RenameTarget};
 use daw_gui::widgets::select_modifier::SelectModifier;
 use daw_ui_core::{FrameInput, ImeEvent, PointerFrame, UiHost};
 use daw_ui_platform::{ElementState, KeyEvent, PhysicalKey, PhysicalSize};
@@ -121,13 +121,20 @@ fn begin_on_second(host: &mut UiHost<AppData>, app: &mut AppData) -> (Vec<Rect>,
     let id = app.track_mix()[1].track_id;
     click(host, app, name_of(rects[1]));
     click(host, app, name_of(rects[1]));
-    assert_eq!(app.cur.peph.track_rename_id, Some(id), "名前のダブルクリックで改名が始まる");
-    assert_eq!(app.cur.peph.track_rename_surface, TrackRenameSurface::Mixer);
+    assert_eq!(renaming(app), Some((id, RenameSurface::Mixer)), "名前のダブルクリックで改名が始まる");
     (rects, id)
 }
 
+/// 改名中のトラックと、入力欄を出す面 (トラック以外の改名は無い)。
+fn renaming(app: &AppData) -> Option<(u32, RenameSurface)> {
+    app.cur.peph.inline_rename.as_ref().map(|r| match r.target {
+        RenameTarget::Track(id) => (id, r.surface),
+        other => panic!("トラック以外の改名: {other:?}"),
+    })
+}
+
 /// 打った文字 (入力欄の中身) を描いている glyph の top を全部。入力欄が 2 つあれば 2 つ出る
-/// (focus の無い方も、打つたびに更新される `track_rename_text` を表示する)。
+/// (focus の無い方も、打つたびに更新される `InlineRename::text` を表示する)。
 fn input_tops(scene: &Scene, text: &str) -> Vec<f32> {
     scene.iter_glyphs().filter(|g| g.text.as_ref() == text).map(|g| g.top).collect()
 }
@@ -140,7 +147,7 @@ fn 名前のダブルクリックで改名して_enter_で確定する() {
     for _ in 0..3 {
         idle(&mut host, &mut app);
     }
-    assert_eq!(app.cur.peph.track_rename_id, Some(id), "開いた直後に勝手に確定しない");
+    assert_eq!(renaming(&app).map(|r| r.0), Some(id), "開いた直後に勝手に確定しない");
     // 開いた時点で全選択なので、打った文字で置き換わる。入力欄は Mixer にだけ出る。
     let scene = run(&mut host, &mut app, PointerFrame::default(), typed("Zq"));
     let tops = input_tops(&scene, "Zq");
@@ -148,7 +155,7 @@ fn 名前のダブルクリックで改名して_enter_で確定する() {
     assert!(tops[0] >= rects[1].y, "入力欄は Mixer の strip の上 (top {}、strip の上端 {})", tops[0], rects[1].y);
     run(&mut host, &mut app, PointerFrame::default(), key(PhysicalKey::Enter));
     idle(&mut host, &mut app);
-    assert_eq!(app.cur.peph.track_rename_id, None, "Enter で確定する");
+    assert_eq!(renaming(&app), None, "Enter で確定する");
     assert_eq!(app.track_mix()[1].name, "Zq");
 }
 
@@ -167,7 +174,7 @@ fn 入力欄の外を押すと確定する() {
         run(&mut host, &mut app, PointerFrame::default(), typed("Lead"));
         click(&mut host, &mut app, target);
         idle(&mut host, &mut app);
-        assert_eq!(app.cur.peph.track_rename_id, None, "{target:?} を押すと確定する");
+        assert_eq!(renaming(&app), None, "{target:?} を押すと確定する");
         assert_eq!(app.track_mix()[1].name, "Lead", "{target:?}");
     }
 }
@@ -189,7 +196,7 @@ fn 外の_press_と同じフレームの_ime_確定が名前に入る() {
     run_input(&mut host, &mut app, FrameInput { pointer, ime: vec![ImeEvent::Commit("ベース".into())], ..FrameInput::default() });
     release(&mut host, &mut app, name_of(rects[0]));
     idle(&mut host, &mut app);
-    assert_eq!(app.cur.peph.track_rename_id, None);
+    assert_eq!(renaming(&app), None);
     assert_eq!(app.track_mix()[1].name, "ベース");
 }
 
@@ -224,15 +231,13 @@ fn f2_はカーソルのある面で改名を始める() {
 
     let over_mixer = PointerFrame { pos: Some(name), ..PointerFrame::default() };
     run(&mut host, &mut app, over_mixer, key(PhysicalKey::F(2)));
-    assert_eq!(app.cur.peph.track_rename_id, Some(id));
-    assert_eq!(app.cur.peph.track_rename_surface, TrackRenameSurface::Mixer, "Mixer の上の F2");
-    app.handle_event(AppEvent::CancelRenameTrack);
+    assert_eq!(renaming(&app), Some((id, RenameSurface::Mixer)), "Mixer の上の F2");
+    app.handle_event(AppEvent::CancelRename(RenameTarget::Track(id)));
     idle(&mut host, &mut app);
 
     let over_arrangement = PointerFrame { pos: Some((2.0, 2.0)), ..PointerFrame::default() };
     run(&mut host, &mut app, over_arrangement, key(PhysicalKey::F(2)));
-    assert_eq!(app.cur.peph.track_rename_id, Some(id));
-    assert_eq!(app.cur.peph.track_rename_surface, TrackRenameSurface::Header, "Mixer の外の F2");
+    assert_eq!(renaming(&app), Some((id, RenameSurface::Header)), "Mixer の外の F2");
 }
 
 /// Mixer の上の F2 で、カーソルのトラックの strip が横スクロールの外なら、見える位置へ送ってから入力欄を出す。
@@ -247,7 +252,7 @@ fn f2_は横スクロールの外の_strip_を見せて改名する() {
     app.apply_select_tracks(last, SelectModifier::Single, &order);
     let over_mixer = PointerFrame { pos: Some(name_of(rects[0])), ..PointerFrame::default() };
     run(&mut host, &mut app, over_mixer, key(PhysicalKey::F(2)));
-    assert_eq!(app.cur.peph.track_rename_id, Some(last));
+    assert_eq!(renaming(&app).map(|r| r.0), Some(last));
     idle(&mut host, &mut app);
     run(&mut host, &mut app, PointerFrame::default(), typed("Far"));
     run(&mut host, &mut app, PointerFrame::default(), key(PhysicalKey::Enter));
@@ -275,8 +280,7 @@ fn 名前の右クリックでメニューが出る() {
     run(&mut host, &mut app, PointerFrame { pos: Some(pos), ..PointerFrame::default() }, Vec::new());
     click(&mut host, &mut app, pos);
     idle(&mut host, &mut app);
-    assert_eq!(app.cur.peph.track_rename_id, Some(id), "Rename で改名が始まる");
-    assert_eq!(app.cur.peph.track_rename_surface, TrackRenameSurface::Mixer);
+    assert_eq!(renaming(&app), Some((id, RenameSurface::Mixer)), "Rename で改名が始まる");
     assert_eq!(app.cur.selection.selected_track_ids, vec![first], "項目の click で下の strip が選ばれない");
 }
 
@@ -287,11 +291,11 @@ fn ヘッダで始めた改名は_mixer_に入力欄を出さない() {
     let mut host = host();
     let rects = strips(&idle(&mut host, &mut app));
     let track_id = app.track_mix()[1].track_id;
-    app.handle_event(AppEvent::BeginRenameTrack { track_id, surface: TrackRenameSurface::Header });
+    app.handle_event(AppEvent::BeginRename { target: RenameTarget::Track(track_id), surface: RenameSurface::Header });
     for _ in 0..3 {
         idle(&mut host, &mut app);
     }
-    assert_eq!(app.cur.peph.track_rename_id, Some(track_id));
+    assert_eq!(renaming(&app).map(|r| r.0), Some(track_id));
     let scene = run(&mut host, &mut app, PointerFrame::default(), typed("Kq"));
     let tops = input_tops(&scene, "Kq");
     assert_eq!(tops.len(), 1, "入力欄は 1 つだけ: {tops:?}");
@@ -308,5 +312,5 @@ fn 改名中のトラックを消すと改名も終わる() {
     let mut host = host();
     let (_, id) = begin_on_second(&mut host, &mut app);
     app.handle_event(AppEvent::DeleteTracks(vec![id]));
-    assert_eq!(app.cur.peph.track_rename_id, None);
+    assert_eq!(renaming(&app), None);
 }

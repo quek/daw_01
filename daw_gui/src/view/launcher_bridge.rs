@@ -15,7 +15,7 @@ use daw_ui_core::{Edit, Ui};
 use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent, ImportTrackTarget};
-use crate::state::LauncherFocus;
+use crate::state::{LauncherFocus, RenameSurface, RenameTarget};
 use crate::event_launcher::{
     ArrangementClipRef as EvClipRef, CellToArrangerDrop as EvCellToArranger,
     ClipToCellDrop as EvClipToCell, LauncherCellKey as EvCellKey, LauncherCellMove as EvCellMove,
@@ -366,12 +366,9 @@ const SCENE_MENU: &[&str] =
 
 /// [`SCENE_MENU`] の選択 → 適用する編集。メニューのコールバックから **本体を
 /// 引き剥がす**ためのヘルパ (インデント段数を budget 内に収める)。
-fn scene_menu_edit(idx: usize, scene_id: u32, rect: Rect, in_mixer: bool) -> Edit<AppData> {
+fn scene_menu_edit(idx: usize, scene_id: u32, rect: Rect, surface: RenameSurface) -> Edit<AppData> {
     Edit::mutate(move |app: &mut AppData| match idx {
-        0 => {
-            app.handle_event(AppEvent::Launcher(LauncherEvent::BeginRenameScene(scene_id)));
-            app.cur.launcher.scene_rename_in_mixer = in_mixer;
-        }
+        0 => app.handle_event(AppEvent::BeginRename { target: RenameTarget::Scene(scene_id), surface }),
         1 => app.open_color_picker(crate::app::ColorPickerTarget::Scene(scene_id), rect),
         // r.md #108: `D` と同じリンク複製 (右クリックした列 1 本)。
         2 => app.handle_event(AppEvent::Launcher(LauncherEvent::DuplicateScenes {
@@ -408,53 +405,24 @@ pub(crate) fn scene_overlays(app: &AppData, ui: &mut Ui<'_, AppData>, resp: &Arr
             });
             continue;
         }
-        scene_menu(app, ui, scene_id, rect, false);
+        scene_menu(app, ui, scene_id, rect, RenameSurface::Header);
     }
 }
 
-/// 実体のある列 (シーン) 1 つの右クリックメニューと、rename 中の inline text input。ランチャー帯と Mixer の格子が
-/// この 1 本を使う (`in_mixer` = Mixer の格子のシーンの列)。入力欄は rename を始めた面にだけ出す
-/// (`LauncherUiState::scene_rename_in_mixer`)。
-pub(crate) fn scene_menu(app: &AppData, ui: &mut Ui<'_, AppData>, scene_id: u32, rect: Rect, in_mixer: bool) {
+/// 実体のある列 (シーン) 1 つの右クリックメニューと、rename 中の inline text input。ランチャー帯 (`Header`) と
+/// Mixer の格子 (`Mixer`) がこの 1 本を使う。入力欄は rename を始めた面にだけ出す — 両方に同じ列の入力欄を出すと、
+/// 片方の欄の中を押しただけでもう片方が「外を押された」と確定してしまう。
+pub(crate) fn scene_menu(app: &AppData, ui: &mut Ui<'_, AppData>, scene_id: u32, rect: Rect, surface: RenameSurface) {
     ui.context_menu_for(rect, SCENE_MENU, move |idx, ui| {
-        ui.push_edit(scene_menu_edit(idx, scene_id, rect, in_mixer));
+        ui.push_edit(scene_menu_edit(idx, scene_id, rect, surface));
     });
-    if Some(scene_id) == app.cur.launcher.scene_rename_id && app.cur.launcher.scene_rename_in_mixer == in_mixer {
-        scene_rename_input(app, ui, scene_id, rect);
-    }
+    // 見出しの上に重ねる (Enter でも外クリックでも確定)。
+    let input_rect = Rect { x: rect.x + 2.0, y: rect.y + 1.0, w: rect.w - 4.0, h: 20.0 };
+    crate::view::rename_input::draw(app, ui, RenameTarget::Scene(scene_id), surface, input_rect);
 }
 
 /// プレースホルダ列の右クリックメニュー。
 const PLACEHOLDER_MENU: &[&str] = &["シーンを追加"];
-
-/// 列名の inline 編集 (見出しの上に重ねる text input)。
-/// track / clip の rename と同じく **Enter でも外クリックでも確定**する。
-fn scene_rename_input(
-    app: &AppData,
-    ui: &mut Ui<'_, AppData>,
-    scene_id: u32,
-    rect: Rect,
-) {
-    let input_rect = Rect { x: rect.x + 2.0, y: rect.y + 1.0, w: rect.w - 4.0, h: 20.0 };
-    let r = ui.text_input_at_focused(
-        ("launcher_scene_rename", scene_id),
-        input_rect,
-        &app.cur.launcher.scene_rename_text,
-        &ui.text_input_style(),
-        |new| {
-            Edit::mutate(move |app: &mut AppData| {
-                app.handle_event(AppEvent::Launcher(LauncherEvent::RenameSceneChanged(
-                    new.clone(),
-                )));
-            })
-        },
-    );
-    if r.committed || r.blurred {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::Launcher(LauncherEvent::CommitRenameScene));
-        }));
-    }
-}
 
 #[cfg(test)]
 mod tests {

@@ -327,10 +327,6 @@ impl AppData {
             E::DuplicateScenes { scene_ids, unique } => self.duplicate_scenes(&scene_ids, unique),
             E::MoveScene { scene_id, to_index } => self.move_scene(scene_id, to_index),
             E::SetSceneColor { scene_id, color } => self.set_scene_color(scene_id, color),
-            E::BeginRenameScene(id) => self.begin_rename_scene(id),
-            E::RenameSceneChanged(t) => self.cur.launcher.scene_rename_text = t,
-            E::CommitRenameScene => self.commit_rename_scene(),
-            E::CancelRenameScene => self.cancel_rename_scene(),
             E::CaptureScene => self.capture_scene(),
             E::SetSceneFollow { scene_ids, edit } => self.set_scene_follow(&scene_ids, edit),
 
@@ -1149,46 +1145,6 @@ impl AppData {
             }
             changed
         });
-    }
-
-    /// 列名の inline rename を開始する (見出しのダブルクリック / メニュー)。
-    pub fn begin_rename_scene(&mut self, scene_id: u32) {
-        let Some(i) = self.cur.song_doc.song().scene_index(scene_id) else {
-            return;
-        };
-        // 未命名なら表示中の自動名 (番号) を初期値に入れる — 空欄から
-        // 打ち直させると「いま何という名前なのか」が消える。
-        self.cur.launcher.scene_rename_text = self.cur.song_doc.song().scenes[i].display_name(i);
-        self.cur.launcher.scene_rename_id = Some(scene_id);
-        // 入力欄を出す面は、始めた面 (Mixer の格子のメニュー) が呼んだ後で書き直す。既定は帯。
-        self.cur.launcher.scene_rename_in_mixer = false;
-    }
-
-    /// 列名の確定。空文字は「未命名へ戻す」 (= 自動名の番号に戻る)。
-    pub fn commit_rename_scene(&mut self) {
-        let Some(scene_id) = self.cur.launcher.scene_rename_id.take() else {
-            return;
-        };
-        let text = std::mem::take(&mut self.cur.launcher.scene_rename_text);
-        self.edit_song_checked(|song| {
-            let Some(i) = song.scene_index(scene_id) else {
-                return false;
-            };
-            // 自動名 (番号) をそのまま確定したときは「未命名」にする — 焼き込むと
-            // 並べ替えても番号が追従しなくなる (`Scene::display_name` の契約)。
-            let next = common::model::normalize_committed_name(&text, i);
-            if song.scenes[i].name == next {
-                return false;
-            }
-            song.scenes[i].name = next;
-            true
-        });
-    }
-
-    /// 列名の編集をやめる (Esc / 外クリック)。
-    pub fn cancel_rename_scene(&mut self) {
-        self.cur.launcher.scene_rename_id = None;
-        self.cur.launcher.scene_rename_text.clear();
     }
 
     /// Capture: **いま鳴っているセル**を新しい列として取り込む。

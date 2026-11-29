@@ -944,7 +944,7 @@ pub(super) fn commit_releases(
         }
 
         // ---- M14 Phase 127 (daw_01 #105): Arranger レーンの double-click ----
-        //  - section 帯上 (in-rect) → `BeginRenameSection` (帯名 dblclick で改名開始、 `BeginRenameTrack` と同 idiom)
+        //  - section 帯上 (in-rect) → `BeginRename` (帯名 dblclick で改名開始、 トラック名と同 idiom)
         //  - 空きレーン (帯の外、 隣接する resize ハンドル拡張部も含む) → `CreateSection` (既定長 1 bar)
         // rename 判定は `section_hit` (resize ハンドルを ±px 外側拡張) でなく `section_at_inrect`
         // (帯内のみ) を使う。 拡張ハンドルは drag の掴みやすさ用で、 「帯のすぐ隣の空白」 の dblclick を
@@ -953,7 +953,10 @@ pub(super) fn commit_releases(
             && let Some((cx, cy)) = ui.take_double_click_in_rect(arranger_rect)
         {
             if let Some(sid) = section_at_inrect(sections, arranger_rect, view, cx, cy) {
-                ui.push_edit({ let v_id = sid; Edit::mutate(move |app: &mut AppData| { app.handle_event(AppEvent::BeginRenameSection(v_id)); }) });
+                let target = crate::state::RenameTarget::Section(sid);
+                ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+                    app.handle_event(AppEvent::BeginRename { target, surface: crate::state::RenameSurface::Header });
+                }));
             } else {
                 let raw_beat = px_to_beat(cx, arranger_rect.x, arranger_rect.w, view);
                 let start = view

@@ -13,6 +13,7 @@ use crate::app::{
 };
 use crate::event_clipboard::ClipboardEvent;
 use crate::event_device::DeviceEvent;
+use crate::state::{RenameSurface, RenameTarget};
 
 use super::chain_list::base_row_h;
 
@@ -151,8 +152,7 @@ fn apply(app: &mut AppData, item: DeviceMenuItem, row: MenuRow, anchor: Rect) {
             app.handle_event(AppEvent::Device(DeviceEvent::UngroupParallel { parallel_id }));
         }
         (MenuRow::Parallel(parallel_id), I::Rename) => {
-            let name = app.cur.song_doc.song().parallel_by_id(parallel_id).map(|r| r.name.clone()).unwrap_or_default();
-            app.cur.peph.renaming_chain = Some((parallel_id, name));
+            app.handle_event(AppEvent::BeginRename { target: RenameTarget::Parallel(parallel_id), surface: RenameSurface::Header });
         }
         (MenuRow::Parallel(parallel_id), I::Color) => {
             app.open_color_picker(ColorPickerTarget::Parallel(parallel_id), anchor);
@@ -161,13 +161,7 @@ fn apply(app: &mut AppData, item: DeviceMenuItem, row: MenuRow, anchor: Rect) {
             apply_to_carried(app, item, device_id);
         }
         (MenuRow::Chain { chain_id, .. }, I::Rename) => {
-            let name = app
-                .cur.song_doc
-                .song()
-                .chain_by_id(chain_id)
-                .map(|(_, c)| c.name.clone())
-                .unwrap_or_default();
-            app.cur.peph.renaming_chain = Some((chain_id, name));
+            app.handle_event(AppEvent::BeginRename { target: RenameTarget::Chain(chain_id), surface: RenameSurface::Header });
         }
         (MenuRow::Chain { chain_id, .. }, I::Color) => {
             app.open_color_picker(ColorPickerTarget::ParallelChain(chain_id), anchor);

@@ -113,8 +113,8 @@ fn draw_clip_fields(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ClipFields<'_, 
     }
 }
 
-/// 「名前」: 確定 (Enter / 欄の外のクリック) で改名する。既存の改名の流れ (`BeginRenameClip` →
-/// `RenameClipChanged` → `CommitRenameClip`) を 1 つの Edit で通すので、アレンジのクリップの上の改名欄は
+/// 「名前」: 確定 (Enter / 欄の外のクリック) で改名する。既存の改名の流れ (`BeginRename` →
+/// `RenameTextChanged` → `CommitRename`) を 1 つの Edit で通すので、アレンジのクリップの上の改名欄は
 /// 出ない (同じ値の入力欄が 2 つ並ばない)。打っている間の文字は入力欄が持つ。
 fn name_row(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ClipFields<'_, '_>, y: f32) -> f32 {
     let (rep, c) = (f.rep.key, &f.c);
@@ -130,9 +130,10 @@ fn name_row(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ClipFields<'_, '_>, y: 
     );
     if let Some(name) = resp.committed_text.filter(|_| resp.committed || resp.blurred) {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.handle_event(AppEvent::BeginRenameClip(rep));
-            app.handle_event(AppEvent::RenameClipChanged(name));
-            app.handle_event(AppEvent::CommitRenameClip);
+            let target = crate::state::RenameTarget::Clip(rep);
+            app.handle_event(AppEvent::BeginRename { target, surface: crate::state::RenameSurface::Header });
+            app.handle_event(AppEvent::RenameTextChanged { target, text: name });
+            app.handle_event(AppEvent::CommitRename(target));
         }));
     }
     y + FORM_ROW_PITCH

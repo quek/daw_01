@@ -867,37 +867,16 @@ impl AppData {
             AppEvent::SetTracksEnabled { track_ids, enabled } => self.set_tracks_enabled(track_ids, enabled),
             AppEvent::DuplicateTracksShared(track_ids) => self.duplicate_tracks(track_ids, true),
             AppEvent::DuplicateTracksUnique(track_ids) => self.duplicate_tracks(track_ids, false),
-            AppEvent::BeginRenameTrack { track_id, surface } => self.begin_rename_track(track_id, surface),
-            AppEvent::RenameTrackChanged(text) => {
-                self.cur.peph.track_rename_text = text;
-            }
-            AppEvent::CommitRenameTrack => self.commit_rename_track(),
-            AppEvent::CancelRenameTrack => {
-                self.cur.peph.track_rename_id = None;
-                self.cur.peph.track_rename_text.clear();
-            }
-            AppEvent::BeginRenameSection(id) => self.begin_rename_section(id),
-            AppEvent::RenameSectionChanged(text) => self.cur.peph.section_rename_text = text,
-            AppEvent::CommitRenameSection => self.commit_rename_section(),
-            AppEvent::CancelRenameSection => {
-                self.cur.peph.section_rename_id = None;
-                self.cur.peph.section_rename_text.clear();
-            }
+            AppEvent::BeginRename { target, surface } => self.begin_rename(target, surface),
+            AppEvent::RenameTextChanged { target, text } => self.set_rename_text(target, text),
+            AppEvent::CommitRename(target) => self.commit_rename(target),
+            AppEvent::CancelRename(target) => self.cancel_rename(target),
             AppEvent::SetSectionColor { id, color } => {
                 self.edit_song(|song| {
                     if let Some(s) = song.sections.iter_mut().find(|s| s.id == id) {
                         s.color = color;
                     }
                 });
-            }
-            AppEvent::BeginRenameClip(target) => self.begin_rename_clip(target),
-            AppEvent::RenameClipChanged(text) => {
-                self.cur.peph.clip_rename_text = text;
-            }
-            AppEvent::CommitRenameClip => self.commit_rename_clip(),
-            AppEvent::CancelRenameClip => {
-                self.cur.peph.clip_rename = None;
-                self.cur.peph.clip_rename_text.clear();
             }
             AppEvent::ToggleHelp => {
                 self.ui_prefs.is_help_open = !self.ui_prefs.is_help_open;

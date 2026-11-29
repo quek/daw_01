@@ -13,7 +13,7 @@ use crate::app::{AppData, AppEvent, EditSurface};
 use crate::event::NudgeStep;
 use crate::event_device::DeviceEvent;
 use crate::event_launcher::{LauncherCellKey, LauncherEvent};
-use crate::state::TrackRenameSurface;
+use crate::state::{RenameSurface, RenameTarget};
 use crate::view::{
     about, arrangement_view, bypass_toggle, clipboard_ops, dirty_guard_modal, editor_panel, export_overlay,
     export_range_modal, right_column,
@@ -293,20 +293,22 @@ fn dispatch_rename_key(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_active: bo
         return;
     }
     let arrangement = app.arrangement_shown();
-    if arrangement && let Some(target) = app.selected_clip_ref() {
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::BeginRenameClip(target))));
+    if arrangement && let Some(clip) = app.selected_clip_ref() {
+        let target = RenameTarget::Clip(clip);
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+            app.handle_event(AppEvent::BeginRename { target, surface: RenameSurface::Header });
+        }));
         return;
     }
     let Some(track_id) = app.cursor_track_id() else {
         return;
     };
-    let surface = if mixer_active || !arrangement { TrackRenameSurface::Mixer } else { TrackRenameSurface::Header };
-    if surface == TrackRenameSurface::Mixer && !app.cur.view.panels.mixer_open {
+    let surface = if mixer_active || !arrangement { RenameSurface::Mixer } else { RenameSurface::Header };
+    if surface == RenameSurface::Mixer && !app.cur.view.panels.mixer_open {
         return;
     }
-    ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-        app.handle_event(AppEvent::BeginRenameTrack { track_id, surface });
-    }));
+    let target = RenameTarget::Track(track_id);
+    ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::BeginRename { target, surface })));
 }
 
 /// 右カラムの段の開閉キー: `B` = Mixer (r.md #96、Bitwig の B と同キー) / `Shift+B` = エディタ / `Alt+B` =
@@ -1786,7 +1788,7 @@ mod tests {
         for e in host.frame_to_edits(&app, &mut scene, screen, input, |app, ui| dispatch_shortcuts(app, ui, NO_MIXER, NO_MIXER)) {
             e.apply(&mut app);
         }
-        assert_eq!(app.cur.peph.track_rename_id, Some(track));
-        assert_eq!(app.cur.peph.track_rename_surface, TrackRenameSurface::Mixer);
+        let r = app.cur.peph.inline_rename.as_ref().expect("F2 で改名が始まる");
+        assert_eq!((r.target, r.surface), (RenameTarget::Track(track), RenameSurface::Mixer));
     }
 }

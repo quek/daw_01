@@ -108,8 +108,6 @@ pub enum DeviceEvent {
     UngroupParallel { parallel_id: u64 },
     AddParallelChain { parallel_id: u64 },
     DuplicateParallelChain { chain_id: u64 },
-    RenameParallelChain { chain_id: u64, name: String },
-    RenameParallel { parallel_id: u64, name: String },
     SetParallelChainColor { chain_id: u64, color: Option<[f32; 3]> },
     /// Parallel 自体の色 (括弧の帯)。
     SetParallelColor { parallel_id: u64, color: Option<[f32; 3]> },
@@ -159,7 +157,6 @@ impl DeviceEvent {
             E::UngroupParallel { .. } => "Parallel を解除",
             E::AddParallelChain { .. } => "chain 追加",
             E::DuplicateParallelChain { .. } => "chain 複製",
-            E::RenameParallelChain { .. } | E::RenameParallel { .. } => "名前変更",
             E::SetParallelChainColor { .. } => "chain の色",
             E::SetParallelColor { .. } => "Parallel の色",
             E::SetChainMixer { edit: ChainMixerEdit::Gain(_), .. } => "chain gain",

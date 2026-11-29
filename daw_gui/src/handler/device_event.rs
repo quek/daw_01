@@ -56,8 +56,6 @@ impl AppData {
             DeviceEvent::UngroupParallel { parallel_id } => self.ungroup_parallel(parallel_id),
             DeviceEvent::AddParallelChain { parallel_id } => self.add_parallel_chain(parallel_id),
             DeviceEvent::DuplicateParallelChain { chain_id } => self.duplicate_parallel_chain(chain_id),
-            DeviceEvent::RenameParallelChain { chain_id, name } => self.rename_parallel_chain(chain_id, name),
-            DeviceEvent::RenameParallel { parallel_id, name } => self.rename_parallel(parallel_id, name),
             DeviceEvent::SetParallelChainColor { chain_id, color } => {
                 self.set_parallel_chain_color(chain_id, color);
             }

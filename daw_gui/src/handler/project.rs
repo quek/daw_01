@@ -65,12 +65,12 @@ impl AppData {
         // ノート / audio event の選択は `time` (範囲の SSoT) から導出されるので、これで消える。
         self.cur.selection = SelectionState::default();
         // r.md #87: ランチャーの一時状態も Song スコープの id を持つ
-        // (フォーカス行 / Learn 待ちの宛先 / rename 中の列 / engine の走行状態)。
+        // (フォーカス行 / Learn 待ちの宛先 / engine の走行状態)。
         // 捨てる規則は `LauncherUiState::reset_song_scoped` が持つ。
         self.cur.launcher.reset_song_scoped();
         // r.md #157: コードの箱のポップアップ / メニュー (箱の id は曲ごとに 1 から振る)。
         self.cur.peph.chord_band.reset_song_scoped();
-        // 開いている色ピッカー / メニュー / 改名の宛先 (track / clip / section / chord / chain の id)。
+        // 開いている色ピッカー / メニュー / 改名の宛先 (track / clip / section / chord / chain / 列の id)。
         // 残すと、選んだ色や名前が新しい曲の同じ id の別の対象に付く。
         self.close_color_picker();
         self.cur.peph.clip_create_menu = None;
@@ -348,6 +348,8 @@ impl AppData {
         if self.cur.song_doc.structure_epoch() != structure_epoch {
             self.reconcile_song_refs();
         }
+        // 改名の対象のうちセクション / クリップ / 列は構造 epoch の外で消えるので、編集のたびに確かめる。
+        self.drop_dead_rename();
     }
 
     /// Song の id を指す session 状態のうち、指す先が居なくなったものを外す。**Song を変える AppData の口
@@ -361,11 +363,13 @@ impl AppData {
     /// - SC Listen: 居なくなった device なら解除する (§10.14)。undo で device が戻っても Listen は勝手に戻らない。
     /// - MIDI Learn 待ちの的 / last touched: 束縛先が解決しなければ外す (§7.7 / §7.9)。規則は enforce と同じ。
     /// - 変調の待ち受け (◉): モジュレーターが居なくなったら外す。
-    /// - トラック名 / Parallel・chain 名の改名: 対象が居なくなったら外す。
+    /// - inline 改名: 対象が居なくなったら外す ([`Self::drop_dead_rename`]。構造 epoch の外で消える対象もあるので、
+    ///   `reconcile_song_refs_after` は epoch に依らずこれだけ毎回回す)。
     ///
     /// Par の開閉 (`open_rack_panels`) は触らない — undo で消えて redo で戻れば開いた状態で出る (§12.2)。
     pub(crate) fn reconcile_song_refs(&mut self) {
-        let (alive_selection, anchor_gone, learn_gone, touched_gone, armed_gone, rename_gone, chain_rename_gone) = {
+        self.drop_dead_rename();
+        let (alive_selection, anchor_gone, learn_gone, touched_gone, armed_gone) = {
             let song = self.cur.song_doc.song();
             let node_alive = |id: u64| song.device_by_id(id).is_some() || song.chain_by_id(id).is_some();
             let selected = &self.cur.selection.selected_device_ids;
@@ -381,8 +385,6 @@ impl AppData {
                     .as_ref()
                     .is_some_and(|t| crate::handler::param_value::touched_param_owner(&self.cur.song_doc, t).is_none()),
                 self.cur.peph.armed_mod_source.is_some_and(|id| !song.mod_sources.iter().any(|m| m.id == id)),
-                self.cur.peph.track_rename_id.is_some_and(|id| song.track_by_id(id).is_none()),
-                self.cur.peph.renaming_chain.as_ref().is_some_and(|(id, _)| !node_alive(*id)),
             )
         };
         if let Some(alive) = alive_selection {
@@ -409,16 +411,6 @@ impl AppData {
             // 待ち受け (◉) 中のモジュレーターが消えた (undo 等): 待ち受けたままだと次に触ったツマミに幽霊の
             // routing を積もうとする。
             self.cur.peph.armed_mod_source = None;
-        }
-        if rename_gone {
-            // 改名中のトラックが消えた (メニューの Delete 等): 入力欄はもう描かれないので、残すと
-            // `inline_rename_active` が立ったまま Delete / Cut / Copy がどの面にも効かなくなる。
-            self.cur.peph.track_rename_id = None;
-            self.cur.peph.track_rename_text.clear();
-        }
-        if chain_rename_gone {
-            // 改名中の Parallel / chain が消えた (削除 / Parallel 解除): 同じ理由で降ろす。
-            self.cur.peph.renaming_chain = None;
         }
         self.prune_sc_listen();
         self.prune_delta_devices();

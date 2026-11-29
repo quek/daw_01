@@ -600,12 +600,12 @@ fn name_field_renames_without_the_arrangement_rename_box() {
     let name = field_value(&h, &scene, vocab::FIELD_NAME, "Lead");
     h.click(center(&name));
     h.type_text("Hook");
-    assert_eq!(h.app.cur.peph.clip_rename, None, "打っている間もアレンジの改名欄は出ない");
+    assert_eq!(h.app.cur.peph.inline_rename, None, "打っている間もアレンジの改名欄は出ない");
     h.click(center(&one(&h, &scene, vocab::FIELD_NAME)));
     let song = h.app.cur.song_doc.song();
     let content_id = song.clip_by_key(clip).expect("clip").content_id;
     assert_eq!(song.content_name(content_id), "Hook", "欄の外のクリックで確定した");
-    assert_eq!(h.app.cur.peph.clip_rename, None);
+    assert_eq!(h.app.cur.peph.inline_rename, None);
     assert_eq!(h.app.cur.song_doc.undo_depth(), undo + 1, "改名は 1 undo step");
 }
 

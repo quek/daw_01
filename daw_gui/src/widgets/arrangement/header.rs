@@ -492,9 +492,9 @@ fn draw_rows_inner(
                 || header_resize_splitter_at(f.rect, f.header_w, style, dcx, dcy);
             if !in_subzone {
                 ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                    app.handle_event(AppEvent::BeginRenameTrack {
-                        track_id,
-                        surface: crate::state::TrackRenameSurface::Header,
+                    app.handle_event(AppEvent::BeginRename {
+                        target: crate::state::RenameTarget::Track(track_id),
+                        surface: crate::state::RenameSurface::Header,
                     });
                 }));
             }

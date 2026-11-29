@@ -317,10 +317,6 @@ pub enum LauncherEvent {
     /// 表示順の並べ替え (見出しのドラッグ)。
     MoveScene { scene_id: u32, to_index: usize },
     SetSceneColor { scene_id: u32, color: [f32; 3] },
-    BeginRenameScene(u32),
-    RenameSceneChanged(String),
-    CommitRenameScene,
-    CancelRenameScene,
     /// 「今鳴っているセルを新しいシーンとして取り込む」 (Capture)。
     CaptureScene,
     /// 列 (シーン) のフォローアクション編集。
@@ -377,7 +373,6 @@ impl LauncherEvent {
             E::DuplicateScenes { .. } => "シーン複製",
             E::MoveScene { .. } => "シーン並べ替え",
             E::SetSceneColor { .. } => "シーン色変更",
-            E::CommitRenameScene => "シーン名変更",
             E::CreateCell { .. } => "セル作成",
             E::DeleteCells(..) => "セル削除",
             E::DuplicateCells { .. } => "セル複製",

@@ -28,7 +28,7 @@ use daw_ui_renderer::{Color, Rect, RectCommand};
 use crate::theme::Theme;
 
 use crate::app::{AppData, AppEvent, ModControlDomain};
-use crate::state::TrackRenameSurface;
+use crate::state::{RenameSurface, RenameTarget};
 use crate::widgets::select_modifier::SelectModifier;
 
 const STRIP_WIDTH: f32 = 80.0;
@@ -267,7 +267,10 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
     };
     // この面 (Mixer) で改名中のトラック。 アレンジのヘッダで始めた改名はヘッダ側に入力欄が出る。
     // 確定は入力欄の `blurred` (外を押した / focus を失った) と Enter だけ (他の改名と同じ 1 本)。
-    let renaming = app.cur.peph.track_rename_id.filter(|_| app.cur.peph.track_rename_surface == TrackRenameSurface::Mixer);
+    let renaming = app.cur.peph.inline_rename.as_ref().and_then(|r| match r.target {
+        RenameTarget::Track(id) if r.surface == RenameSurface::Mixer => Some(id),
+        _ => None,
+    });
     reveal_renaming_strip(ui, renaming, &visible_order, pitch, scroll_w);
     ui.scroll_area(STRIPS_SCROLL_ID, scroll_rect, (content_w, area.h), |ui, offset| {
         scroll_off.set(offset.0);
@@ -292,11 +295,11 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
             // では入力欄の中のダブルクリックを奪わない。 popup が開いている間は拾わない (メニュー項目のクリック
             // が下へ漏れる)。 横スクロールの外の press は `scroll_area` の hit clip が届けない。
             let name_row = Rect { x, y: name_band_y, w: STRIP_WIDTH, h: NAME_BAND_H };
-            crate::view::track_header_menu::menu(app, ui, TrackRenameSurface::Mixer, entry.track_id, name_row);
+            crate::view::track_header_menu::menu(app, ui, RenameSurface::Mixer, entry.track_id, name_row);
             if !renaming_this && ui.take_double_click_in_rect(name_row).is_some() && !ui.has_open_popups() {
-                let track_id = entry.track_id;
+                let target = RenameTarget::Track(entry.track_id);
                 ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                    app.handle_event(AppEvent::BeginRenameTrack { track_id, surface: TrackRenameSurface::Mixer });
+                    app.handle_event(AppEvent::BeginRename { target, surface: RenameSurface::Mixer });
                 }));
             }
             ml::draw_column(app, ui, &lview, entry.track_id, x, STRIP_WIDTH, area.y, head_clip);
@@ -310,15 +313,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
             }
             draw_track_strip(app, ui, entry, strip_rect, sends_rows, &scope);
             // 入力欄は strip の上 (最前面) に、 名前バンドの位置へ重ねる。
-            if renaming_this {
-                crate::view::track_header_menu::draw_rename_input(
-                    app,
-                    ui,
-                    TrackRenameSurface::Mixer,
-                    entry.track_id,
-                    name_band,
-                );
-            }
+            crate::view::track_header_menu::draw_rename_input(app, ui, RenameSurface::Mixer, entry.track_id, name_band);
         }
     });
     let grid = Rect { x: scroll_x, y: area.y, w: scroll_w, h: grid_h };

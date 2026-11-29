@@ -52,6 +52,7 @@ pub mod param_gesture;
 pub mod plugin_picker;
 pub mod preview_window;
 pub mod recovery_modal;
+pub mod rename_input;
 pub mod resource_monitor;
 pub mod root;
 pub mod runner;

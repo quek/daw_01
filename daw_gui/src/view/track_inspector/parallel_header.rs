@@ -20,7 +20,7 @@ use crate::view::param_gesture::push_param_gesture;
 use common::model::{AutomationTarget, Device, SELECTOR_FADE_RANGE, SPLIT_FREQ_RANGE, Split, SplitEdge, TrackBuiltinParam};
 
 use super::chain_list::ROW_H;
-use super::chain_row::{CHAIN_BTN_W, CHAIN_KNOB, draw_disclosure, draw_rename_input};
+use super::chain_row::{CHAIN_BTN_W, CHAIN_KNOB, draw_disclosure};
 use super::mix_knob::MIX_COL_W;
 use super::{push_scrub_bracket, scrub_style, toggle_audio_style, vocab};
 
@@ -392,13 +392,8 @@ pub(super) fn draw_parallel_begin_row(
     draw_disclosure(ui, ("inspector_parallel_disclosure", i), parallel_id, open, row.x + 14.0, row, popup_open, p);
     let fail_w = super::chain_list::draw_hidden_failures(app, ui, ("parallel", i), right - 6.0, row.y, hidden_failures);
     let name_rect = Rect { x: row.x + 28.0, y: row.y + 3.0, w: (right - 6.0 - fail_w - row.x - 28.0).max(1.0), h: ROW_H - 6.0 };
-    if let Some((id, buf)) = &app.cur.peph.renaming_chain
-        && *id == parallel_id
-    {
-        draw_rename_input(app, ui, ("inspector_parallel_rename", i), name_rect, buf, move |app, text| {
-            app.handle_event(AppEvent::Device(DeviceEvent::RenameParallel { parallel_id, name: text }));
-        });
-    } else {
+    let target = crate::state::RenameTarget::Parallel(parallel_id);
+    if !crate::view::rename_input::draw(app, ui, target, crate::state::RenameSurface::Header, name_rect) {
         // バイパス中は名前を text_dim + 「オフ」の札 (plugin 行と同じ規則、r.md #158 仕様 10)。
         super::chain_list::draw_row_name(app, ui, ("parallel", i), name, name_rect.x, row.y, name_rect.w, p.text, bypassed);
     }

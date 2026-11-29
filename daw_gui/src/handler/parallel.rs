@@ -163,6 +163,7 @@ impl AppData {
 
     // -------- chain の属性 ---------------------------------------------------
 
+    /// chain / Parallel の名前を書く。呼ぶのは改名の確定 (`handler/rename.rs` の `commit_rename`) だけ。
     pub(crate) fn rename_parallel_chain(&mut self, chain_id: u64, name: String) {
         self.edit_song_checked(move |song| {
             let Some(c) = song.chain_by_id_mut(chain_id) else {

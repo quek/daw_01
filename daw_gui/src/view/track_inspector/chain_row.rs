@@ -9,6 +9,7 @@ use daw_ui_renderer::{Color, Rect};
 use crate::app::{AppData, AppEvent, ChainRowKind, ColorPickerTarget, ParamSurface};
 use crate::event_device::DeviceEvent;
 use crate::handler::parallel::ChainMixerEdit;
+use crate::state::{RenameSurface, RenameTarget};
 use crate::view::disclosure::{RevealAxis, disclosure_glyph};
 use crate::view::param_gesture::push_param_gesture;
 use common::model::{AutomationTarget, ChainRef, TrackBuiltinParam};
@@ -160,13 +161,7 @@ pub(super) fn draw_chain_row(app: &AppData, ui: &mut Ui<'_, AppData>, i: usize, 
     let fail_w = draw_hidden_failures(app, ui, ("chain", i), right - 6.0, row.y, hidden_failures);
     let name_rect =
         Rect { x: row.x + CHAIN_NAME_X, y: row.y + 3.0, w: (right - 6.0 - fail_w - row.x - CHAIN_NAME_X).max(1.0), h: ROW_H - 6.0 };
-    if let Some((id, buf)) = &app.cur.peph.renaming_chain
-        && *id == chain_id
-    {
-        draw_rename_input(app, ui, ("inspector_chain_rename", i), name_rect, buf, move |app, text| {
-            app.handle_event(AppEvent::Device(DeviceEvent::RenameParallelChain { chain_id, name: text }));
-        });
-    } else {
+    if !crate::view::rename_input::draw(app, ui, RenameTarget::Chain(chain_id), RenameSurface::Header, name_rect) {
         // r.md #114: Selector の非アクティブ chain は薄く (アクティブなら展開に依らず明色 =
         // 「今鳴っている chain」 が一目で分かる)。
         let color = match (inactive, open) {
@@ -214,40 +209,6 @@ pub(super) fn draw_disclosure(
         9.0,
         if open { p.accent } else { p.text_dim },
     );
-}
-
-/// 改名 text_input (初回 show で focus + 全選択)。 Enter / blur で確定、 Esc で取消。
-pub(super) fn draw_rename_input(
-    app: &AppData,
-    ui: &mut Ui<'_, AppData>,
-    id: (&'static str, usize),
-    rect: Rect,
-    buf: &str,
-    commit: impl Fn(&mut AppData, String) + Send + Sync + 'static,
-) {
-    let style = ui.text_input_style();
-    let resp = ui.text_input_at_focused(id, rect, buf, &style, |text| {
-        Edit::mutate(move |app: &mut AppData| {
-            if let Some((_, b)) = app.cur.peph.renaming_chain.as_mut() {
-                *b = text;
-            }
-        })
-    });
-    let _ = app;
-    if resp.committed || resp.blurred {
-        let text = resp.committed_text.clone().unwrap_or_else(|| buf.to_string());
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.cur.peph.renaming_chain = None;
-            if !text.trim().is_empty() {
-                commit(app, text);
-            }
-        }));
-    } else if !resp.focused {
-        // Esc 等で focus が外れた = 取消。
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.cur.peph.renaming_chain = None;
-        }));
-    }
 }
 
 /// 小さい操作ボタン (`+ チェーン` / chain の中の `+ プラグイン`) の文字。

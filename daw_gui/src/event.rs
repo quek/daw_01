@@ -562,27 +562,16 @@ pub enum AppEvent {
     /// group child を単独複製した場合は同じ group 内に残る (parent 継承)。
     DuplicateTracksShared(Vec<u32>),
     DuplicateTracksUnique(Vec<u32>),
-    /// `track_id` は rename 対象 track の **安定 ID** (positional index ではない)。
-    /// `surface` = 入力欄を出す面 (始めた面。アレンジのヘッダか Mixer の strip)。
-    BeginRenameTrack { track_id: u32, surface: crate::state::TrackRenameSurface },
-    RenameTrackChanged(String),
-    CommitRenameTrack,
-    CancelRenameTrack,
-    /// Arranger セクション帯の改名 (track rename の section 版)。帯名ダブルクリック
-    /// またはメニュー「改名」で開始、 帯 rect に inline text_input を重ねる。
-    BeginRenameSection(u32),
-    RenameSectionChanged(String),
-    CommitRenameSection,
-    CancelRenameSection,
+    /// inline 改名 (トラック / セクション / クリップ / Parallel・chain / 列見出し、`handler/rename.rs`)。
+    /// 始めると `target` の描画位置 (`surface` の面) に入力欄を重ね、確定するまで Song には書かない。
+    /// `RenameTextChanged` / `CommitRename` / `CancelRename` は `target` を編集中のときだけ効く。
+    BeginRename { target: crate::state::RenameTarget, surface: crate::state::RenameSurface },
+    RenameTextChanged { target: crate::state::RenameTarget, text: String },
+    CommitRename(crate::state::RenameTarget),
+    CancelRename(crate::state::RenameTarget),
     /// セクション帯の色変更 (color_picker の live drag で発火)。 SetTrackColor と
     /// 同様、 非 undoable で各 arm が snapshot_for_color_edit を呼ぶ。
     SetSectionColor { id: u32, color: [f32; 3] },
-    /// clip rename (track rename の clip 版)。 右クリックメニュー "Rename"
-    /// または F2 で開始、 該当 clip rect に inline text_input を重ねる。
-    BeginRenameClip(ClipKey),
-    RenameClipChanged(String),
-    CommitRenameClip,
-    CancelRenameClip,
     ToggleHelp,
     CloseHelp,
     /// r.md #60: ヘルプ > バージョン情報 (About)。GPLv3 §0 の Appropriate Legal
@@ -1760,7 +1749,6 @@ impl AppEvent {
             E::DeleteSelectedClip => "セル削除",
             E::DeleteTimeSelection => "範囲の削除",
             E::MakeClipUnique(..) => "クリップを独立化",
-            E::CommitRenameClip => "クリップ名変更",
             // ラベルの SSoT はサブ enum 側 (`Launcher` と同じ)。
             E::SplitJoin(ev) => ev.undo_label(),
             E::Clipboard(ev) => ev.undo_label(),
@@ -1819,12 +1807,11 @@ impl AppEvent {
             E::SetTracksEnabled { enabled: false, .. } => "トラック無効化",
             E::SetTracksEnabled { enabled: true, .. } => "トラック有効化",
             E::DuplicateTracksShared(..) | E::DuplicateTracksUnique(..) => "トラック複製",
-            E::CommitRenameTrack => "トラック名変更",
+            E::CommitRename(target) => target.undo_label(),
             E::SetTrackColor { .. } => "トラック色変更",
             E::ResetTrackClipColors { .. } => "クリップ色リセット",
 
             // ---- セクション帯 ----
-            E::CommitRenameSection => "セクション名変更",
             E::SetSectionColor { .. } => "セクション色変更",
 
             // ---- r.md #87 クリップランチャー ----

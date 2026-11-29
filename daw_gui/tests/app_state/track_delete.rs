@@ -575,10 +575,8 @@ fn inline_rename_suppresses_the_delete_surface() {
     select_track_single(&mut app, 1);
     assert_eq!(app.edit_surface(false), Some(EditSurface::Tracks));
 
-    app.handle_event(AppEvent::BeginRenameTrack {
-        track_id: ids[1],
-        surface: daw_gui::state::TrackRenameSurface::Header,
-    });
+    let target = daw_gui::state::RenameTarget::Track(ids[1]);
+    app.handle_event(AppEvent::BeginRename { target, surface: daw_gui::state::RenameSurface::Header });
     assert_eq!(
         app.edit_surface(false),
         None,
@@ -593,7 +591,7 @@ fn inline_rename_suppresses_the_delete_surface() {
     );
 
     // 取り消せば元に戻る。
-    app.handle_event(AppEvent::CancelRenameTrack);
+    app.handle_event(AppEvent::CancelRename(target));
     assert_eq!(app.edit_surface(false), Some(EditSurface::Tracks));
 }
 

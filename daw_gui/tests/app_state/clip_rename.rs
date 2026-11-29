@@ -1,7 +1,7 @@
 //! r.md #12 / #15 の回帰テスト (clip rename の dirty セマンティクス)。
 //!
 //! - #12: リネーム前後で名前が同じなら **dirty マークを付けない**
-//!   (`commit_rename_clip` が `edit_song` を一切呼ばず早期 return する)。
+//!   (クリップ名の確定 `rename_clip_to` が `edit_song` を一切呼ばず早期 return する)。
 //! - #15: 空文字は「名前をクリア」として通す (旧挙動は空文字を無視して
 //!   元の名前に張り付いていた)。 クリア後は共有名が消え、 再度 dirty 化する。
 //!
@@ -11,6 +11,7 @@
 
 use daw_gui::app::AppEvent;
 use daw_gui::app_types::ClipKey;
+use daw_gui::state::{RenameSurface, RenameTarget};
 
 use super::support;
 
@@ -37,10 +38,14 @@ fn app_with_named_clip(name: &str) -> (daw_gui::app::AppData, ClipKey) {
     (app, ClipKey { track_id, clip_id: 1 })
 }
 
+fn begin(target: ClipKey) -> AppEvent {
+    AppEvent::BeginRename { target: RenameTarget::Clip(target), surface: RenameSurface::Header }
+}
+
 fn rename(app: &mut daw_gui::app::AppData, target: ClipKey, new_name: &str) {
-    app.handle_event(AppEvent::BeginRenameClip(target));
-    app.handle_event(AppEvent::RenameClipChanged(new_name.to_string()));
-    app.handle_event(AppEvent::CommitRenameClip);
+    app.handle_event(begin(target));
+    app.handle_event(AppEvent::RenameTextChanged { target: RenameTarget::Clip(target), text: new_name.to_string() });
+    app.handle_event(AppEvent::CommitRename(RenameTarget::Clip(target)));
 }
 
 fn clip0_name(app: &daw_gui::app::AppData) -> String {
@@ -69,8 +74,8 @@ fn commit_without_editing_is_not_dirty() {
     let (mut app, target) = app_with_named_clip("Chorus");
 
     // Changed を送らず (= edit buffer は begin の seed のまま) commit。
-    app.handle_event(AppEvent::BeginRenameClip(target));
-    app.handle_event(AppEvent::CommitRenameClip);
+    app.handle_event(begin(target));
+    app.handle_event(AppEvent::CommitRename(RenameTarget::Clip(target)));
 
     assert!(!app.cur.song_doc.is_dirty(), "no-op commit is not dirty (r.md #12)");
     assert_eq!(clip0_name(&app), "Chorus");
@@ -118,4 +123,23 @@ fn empty_rename_on_already_empty_is_not_dirty() {
         !app.cur.song_doc.is_dirty(),
         "empty rename on an already-cleared name is a no-op (r.md #12)"
     );
+}
+
+/// リンクしたクリップ (中身を共有 = 名前も共有) の片方を改名中にもう片方の改名を始めると、前の改名が確定してから
+/// 新しい入力欄の初期値を読む。先に読むと確定前の名前が初期値になり、そのまま確定すると前の改名が元に戻る。
+#[test]
+fn linked_clip_rename_reads_the_initial_text_after_committing_the_previous_one() {
+    let (mut app, x) = app_with_named_clip("Old");
+    app.edit_song(|song| {
+        let linked = common::model::Clip { id: 2, start_beat: 8.0, ..song.tracks[0].clips[0].clone() };
+        song.tracks[0].clips.push(linked);
+    });
+    let y = ClipKey { clip_id: 2, ..x };
+
+    app.handle_event(begin(x));
+    app.handle_event(AppEvent::RenameTextChanged { target: RenameTarget::Clip(x), text: "Foo".into() });
+    app.handle_event(begin(y));
+    assert_eq!(clip0_name(&app), "Foo", "前の改名は打った名前で確定する");
+    let initial = app.cur.peph.inline_rename.as_ref().map(|r| r.text.as_str());
+    assert_eq!(initial, Some("Foo"), "リンク先の初期値は確定後の名前");
 }

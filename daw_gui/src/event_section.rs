@@ -3,7 +3,7 @@
 //! 帯のドラッグ / ダブルクリック (`widgets::arrangement::release`)、右クリックメニュー
 //! (`view::arrangement_view`)、Delete キー (`AppData::delete_current_surface`) が発行し、
 //! [`AppData::handle_section_event`](crate::state::AppData::handle_section_event) が適用する。
-//! 改名 / 色は既存の `BeginRenameSection` … / `SetSectionColor`。
+//! 改名 / 色は既存の `BeginRename` (`RenameTarget::Section`) … / `SetSectionColor`。
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SectionEvent {

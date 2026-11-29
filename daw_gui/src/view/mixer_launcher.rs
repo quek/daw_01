@@ -521,7 +521,7 @@ pub fn draw_scene_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, r
                 HeldTarget::Scene(scene.id),
             );
             // 名前の上の右クリック = ランチャー帯の列見出しと同じメニュー (名前を変更 / 色 / 複製 / 取り込む / 削除)。
-            crate::view::launcher_bridge::scene_menu(app, ui, scene.id, r, true);
+            crate::view::launcher_bridge::scene_menu(app, ui, scene.id, r, crate::state::RenameSurface::Mixer);
         }
     }
     let band = Rect { x: rect.x + 2.0, y: rect.y + grid_h + 1.0, w: rect.w - 4.0, h: BAND_H - 2.0 };

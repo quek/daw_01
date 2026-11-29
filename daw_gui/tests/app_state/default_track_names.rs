@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use common::model::MASTER_TRACK_ID;
 use daw_gui::app::{AppData, AppEvent};
 use daw_gui::event_launcher::LauncherEvent;
+use daw_gui::state::{RenameSurface, RenameTarget};
 
 use super::support::{self, select_track_single};
 
@@ -31,20 +32,27 @@ fn track_ids(app: &AppData) -> Vec<u32> {
     app.cur.song_doc.song().tracks.iter().map(|t| t.id).collect()
 }
 
-fn begin_rename(track_id: u32) -> AppEvent {
-    AppEvent::BeginRenameTrack { track_id, surface: daw_gui::state::TrackRenameSurface::Header }
+fn begin_rename(target: RenameTarget) -> AppEvent {
+    AppEvent::BeginRename { target, surface: RenameSurface::Header }
+}
+
+/// 改名中の入力欄の文字列 (始めた直後なら初期値)。
+fn rename_text(app: &AppData) -> &str {
+    &app.cur.peph.inline_rename.as_ref().expect("改名中").text
+}
+
+fn rename(app: &mut AppData, target: RenameTarget, text: &str) {
+    app.handle_event(begin_rename(target));
+    app.handle_event(AppEvent::RenameTextChanged { target, text: text.to_string() });
+    app.handle_event(AppEvent::CommitRename(target));
 }
 
 fn rename_track(app: &mut AppData, track_id: u32, text: &str) {
-    app.handle_event(begin_rename(track_id));
-    app.handle_event(AppEvent::RenameTrackChanged(text.to_string()));
-    app.handle_event(AppEvent::CommitRenameTrack);
+    rename(app, RenameTarget::Track(track_id), text);
 }
 
 fn rename_scene(app: &mut AppData, scene_id: u32, text: &str) {
-    app.handle_event(AppEvent::Launcher(LauncherEvent::BeginRenameScene(scene_id)));
-    app.handle_event(AppEvent::Launcher(LauncherEvent::RenameSceneChanged(text.to_string())));
-    app.handle_event(AppEvent::Launcher(LauncherEvent::CommitRenameScene));
+    rename(app, RenameTarget::Scene(scene_id), text);
 }
 
 #[test]
@@ -94,6 +102,46 @@ fn グループ化と送り先追加も未命名で作りグループも送り�
     assert_eq!(app.inspector_title(&app.inspector_selection()).main, "3", "インスペクタの見出しも同じ番号");
 }
 
+/// 改名は同時に 1 つ。別の対象の改名を始めると、前の改名は打った名前で確定する。前の入力欄から遅れて届いた
+/// 確定 / 文字は、新しい改名に効かない (外を押した blur は改名を始めたダブルクリックと同じフレームに来うる)。
+#[test]
+fn 別の改名を始めると前の改名は確定し古い入力欄の確定は新しい改名に効かない() {
+    let (mut app, _a, _p, _d) = support::build_app();
+    app.handle_event(AppEvent::AddInstrumentTrack);
+    let (a, b) = (app.cur.song_doc.song().tracks[0].id, app.cur.song_doc.song().tracks[1].id);
+    let name = |app: &AppData, id| app.cur.song_doc.song().track_by_id(id).map(|t| t.name.clone()).unwrap();
+
+    app.handle_event(begin_rename(RenameTarget::Track(a)));
+    app.handle_event(AppEvent::RenameTextChanged { target: RenameTarget::Track(a), text: "Lead".into() });
+    app.handle_event(begin_rename(RenameTarget::Track(b)));
+    assert_eq!(name(&app, a), "Lead", "前の改名は打った名前で確定する");
+
+    app.handle_event(AppEvent::RenameTextChanged { target: RenameTarget::Track(a), text: "x".into() });
+    app.handle_event(AppEvent::CommitRename(RenameTarget::Track(a)));
+    let r = app.cur.peph.inline_rename.as_ref().expect("新しい改名は続いている");
+    assert_eq!((r.target, r.text.as_str()), (RenameTarget::Track(b), "2"), "古い入力欄の文字も確定も効かない");
+
+    // 同じ対象を始め直す (改名中の F2 / 別の面のメニュー) と、打った文字を保って面だけ替える。focus 中の入力欄は
+    // 状態を読み直さないので、初期値に戻すと見えている文字と確定する文字が食い違う。
+    app.handle_event(AppEvent::RenameTextChanged { target: RenameTarget::Track(b), text: "Bass".into() });
+    app.handle_event(AppEvent::BeginRename { target: RenameTarget::Track(b), surface: RenameSurface::Mixer });
+    let r = app.cur.peph.inline_rename.as_ref().expect("改名は続いている");
+    assert_eq!((r.text.as_str(), r.surface), ("Bass", RenameSurface::Mixer));
+}
+
+/// 改名中の列を消すと改名も降りる。列の削除は構造 (トラック / device) を変えないので、構造が変わったときだけの
+/// 掃除では拾えない。残すと入力欄が描かれないまま改名中が立ち続け、Delete / Cut / Copy が効かなくなる。
+#[test]
+fn 改名中の列を消すと改名が降りる() {
+    let (mut app, _a, _p, _d) = support::build_app();
+    app.handle_event(AppEvent::Launcher(LauncherEvent::AddScene));
+    let scene = app.cur.song_doc.song().scenes[0].id;
+    app.handle_event(begin_rename(RenameTarget::Scene(scene)));
+    assert!(app.cur.inline_rename_active(), "前提: 改名中");
+    app.handle_event(AppEvent::Launcher(LauncherEvent::DeleteScenes(vec![scene])));
+    assert_eq!(app.cur.peph.inline_rename, None);
+}
+
 #[test]
 fn 改名は空か自動名の番号で確定すると未命名に戻りトラックと列で同じ規則() {
     let (mut app, _a, _p, _d) = support::build_app();
@@ -101,15 +149,15 @@ fn 改名は空か自動名の番号で確定すると未命名に戻りトラ�
     let id = app.cur.song_doc.song().tracks[1].id;
     let name = |app: &AppData| app.cur.song_doc.song().track_by_id(id).map(|t| t.name.clone());
 
-    app.handle_event(begin_rename(id));
-    assert_eq!(app.cur.peph.track_rename_text, "2", "未命名の入力欄の初期値は表示中の番号");
-    app.handle_event(AppEvent::CancelRenameTrack);
+    app.handle_event(begin_rename(RenameTarget::Track(id)));
+    assert_eq!(rename_text(&app), "2", "未命名の入力欄の初期値は表示中の番号");
+    app.handle_event(AppEvent::CancelRename(RenameTarget::Track(id)));
 
     rename_track(&mut app, id, " Bass ");
     assert_eq!(name(&app).as_deref(), Some("Bass"));
-    app.handle_event(begin_rename(id));
-    assert_eq!(app.cur.peph.track_rename_text, "Bass", "名前付きの初期値はその名前");
-    app.handle_event(AppEvent::CancelRenameTrack);
+    app.handle_event(begin_rename(RenameTarget::Track(id)));
+    assert_eq!(rename_text(&app), "Bass", "名前付きの初期値はその名前");
+    app.handle_event(AppEvent::CancelRename(RenameTarget::Track(id)));
 
     rename_track(&mut app, id, "2");
     assert_eq!(name(&app).as_deref(), Some(""), "いまの位置の番号を確定すると未命名に戻る");
@@ -127,9 +175,9 @@ fn 改名は空か自動名の番号で確定すると未命名に戻りトラ�
     app.handle_event(AppEvent::Launcher(LauncherEvent::AddScene));
     let scene = app.cur.song_doc.song().scenes[1].id;
     let scene_name = |app: &AppData| app.cur.song_doc.song().scenes[1].name.clone();
-    app.handle_event(AppEvent::Launcher(LauncherEvent::BeginRenameScene(scene)));
-    assert_eq!(app.cur.launcher.scene_rename_text, "2", "列の初期値も番号");
-    app.handle_event(AppEvent::Launcher(LauncherEvent::CancelRenameScene));
+    app.handle_event(begin_rename(RenameTarget::Scene(scene)));
+    assert_eq!(rename_text(&app), "2", "列の初期値も番号");
+    app.handle_event(AppEvent::CancelRename(RenameTarget::Scene(scene)));
     rename_scene(&mut app, scene, "サビ");
     assert_eq!(scene_name(&app), "サビ");
     rename_scene(&mut app, scene, "2");

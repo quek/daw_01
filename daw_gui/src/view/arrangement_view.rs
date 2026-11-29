@@ -12,6 +12,7 @@ use daw_ui_renderer::{Color, Rect, RectCommand};
 use crate::app::{AppData, AppEvent, ClipKey, ColorPickerTarget, ImportTrackTarget, InsertAt};
 use crate::event_device::DeviceEvent;
 use crate::event_section::SectionEvent;
+use crate::state::{RenameSurface, RenameTarget};
 use crate::theme::Theme;
 use crate::view::track_color;
 use crate::view::snap::{self, SNAP_LABELS};
@@ -258,14 +259,6 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     // (`docs/plan_audio_clip.md` §3.5)。 選択 clip 群に対して動くので、
     // 右クリックされた clip 自体の selection を変える/変えないは handler
     // 側に任せる (= MakeClipUnique も同 pattern)。
-    // rename overlay 判定用に clip_rename の生存確認を 1 回だけ済ませる
-    // (selected_clips と同 idiom)。 track rename の renaming_track_id と同
-    // パターンで、 ループ内で live_clip_key を毎 clip 呼ぶ線形探索を避ける。
-    let renaming_clip_key = app.cur.peph.clip_rename.and_then(|r| {
-        let t = app.cur.song_doc.song().track_by_id(r.track_id)?;
-        let c = t.clip_by_id(r.clip_id)?;
-        Some(ClipKey { track_id: t.id, clip_id: c.id })
-    });
     for (clip_key, rect) in &resp.clip_rects {
         let key = *clip_key;
         // color_picker の anchor 用に clip rect を Copy で捕捉 (closure へ move)。
@@ -292,7 +285,10 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
                     match idx {
                         // 右クリック対象 clip を inline rename (track rename の
                         // clip 版、 F2 でも起動)。
-                        0 => app.handle_event(AppEvent::BeginRenameClip(target)),
+                        0 => app.handle_event(AppEvent::BeginRename {
+                            target: RenameTarget::Clip(target),
+                            surface: RenameSurface::Header,
+                        }),
                         1 => app.handle_event(AppEvent::MakeClipUnique(target)),
                         // 「共有を一括選択」 は撤去した — リンク先は曲のあちこちに
                         // 散らばっており、選択が単一の時間範囲になった今は表現できない
@@ -341,36 +337,9 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         draw_clip_synth_spinner(app, ui, *clip_key, *rect);
         draw_clip_continuation_badge(app, ui, *clip_key, *rect);
 
-        // clip rename mode 中はこの clip rect の上端に text_input を重ね描き。
-        // track rename と同 idiom (text_input_at_focused が click で focus 取得、
-        // Enter commit / Esc は root の escape handler が CancelRenameClip 発行)。
-        // renaming_clip_key (ループ前に 1 回解決した id ベース key) と比較。
-        if Some(key) == renaming_clip_key {
-            let input_rect = Rect {
-                x: rect.x + 2.0,
-                y: rect.y + 2.0,
-                w: (rect.w - 4.0).max(0.0),
-                h: 18.0,
-            };
-            let edit_resp = ui.text_input_at_focused(
-                ("clip_rename", key.track_id, key.clip_id),
-                input_rect,
-                &app.cur.peph.clip_rename_text,
-                &ui.text_input_style(),
-                |new| {
-                    Edit::mutate(move |app: &mut AppData| {
-                        app.handle_event(AppEvent::RenameClipChanged(new.clone()));
-                    })
-                },
-            );
-            // Enter (committed) でも外クリック (blurred = focus loss) でも確定する。
-            // Esc は root の escape handler が CancelRenameClip を出す (blurred には乗らない)。
-            if edit_resp.committed || edit_resp.blurred {
-                ui.push_edit(Edit::mutate(|app: &mut AppData| {
-                    app.handle_event(AppEvent::CommitRenameClip);
-                }));
-            }
-        }
+        // 改名中はこの clip rect の上端に入力欄を重ねる。
+        let input_rect = Rect { x: rect.x + 2.0, y: rect.y + 2.0, w: (rect.w - 4.0).max(0.0), h: 18.0 };
+        crate::view::rename_input::draw(app, ui, RenameTarget::Clip(key), RenameSurface::Header, input_rect);
     }
 
     // gui_01 #028 (M14 Phase 63n-2): automation point 上の右クリック →
@@ -598,39 +567,11 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     // track header の右クリックメニューと改名 overlay (widget 外で重ねる)。
     crate::view::track_header_menu::draw(app, ui, &resp);
 
-    // セクション帯の inline 改名。section_rename_id の帯 rect に text_input を重ねる
-    // (track rename と同 idiom)。Enter で commit、 Esc は root の escape handler が CancelRenameSection。
-    if let Some(rename_id) = app.cur.peph.section_rename_id {
-        for (sid, rect) in &resp.section_rects {
-            if *sid == rename_id {
-                let input_rect = Rect {
-                    x: rect.x + 2.0,
-                    y: rect.y + 1.0,
-                    w: (rect.w - 4.0).max(8.0),
-                    h: (rect.h - 2.0).max(12.0),
-                };
-                let r = ui.text_input_at_focused(
-                    ("section_rename", *sid),
-                    input_rect,
-                    &app.cur.peph.section_rename_text,
-                    &ui.text_input_style(),
-                    |new| {
-                        Edit::mutate(move |app: &mut AppData| {
-                            app.handle_event(AppEvent::RenameSectionChanged(new.clone()));
-                        })
-                    },
-                );
-                // Enter (committed) でも外クリック (blurred = focus loss) でも確定する。
-                // Esc は press 無しなので blurred には乗らず、 root の escape handler が cancel する。
-                // (daw_01 #112: 以前ここで手書きしていた clicked_outside 判定は widget の
-                // `blurred` に一本化。 SSoT で他の rename / inspector / 数値欄と同じ挙動。)
-                if r.committed || r.blurred {
-                    ui.push_edit(Edit::mutate(|app: &mut AppData| {
-                        app.handle_event(AppEvent::CommitRenameSection);
-                    }));
-                }
-            }
-        }
+    // セクション帯の inline 改名。改名中の帯 rect に入力欄を重ねる。
+    for &(sid, rect) in &resp.section_rects {
+        let input_rect =
+            Rect { x: rect.x + 2.0, y: rect.y + 1.0, w: (rect.w - 4.0).max(8.0), h: (rect.h - 2.0).max(12.0) };
+        crate::view::rename_input::draw(app, ui, RenameTarget::Section(sid), RenameSurface::Header, input_rect);
     }
 
     // 色ピッカーの overlay は root が段を全部描いた後に重ねる (Mixer / インスペクタからも開く)。
@@ -1005,7 +946,10 @@ fn render_section_menu_overlay(app: &AppData, ui: &mut Ui<'_, AppData>) {
         move |idx, ui| {
             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                 match idx {
-                    0 => app.handle_event(AppEvent::BeginRenameSection(section_id)),
+                    0 => app.handle_event(AppEvent::BeginRename {
+                        target: RenameTarget::Section(section_id),
+                        surface: RenameSurface::Header,
+                    }),
                     1 => {
                         let anchor = Rect { x: pos.0, y: pos.1, w: 1.0, h: 1.0 };
                         app.open_color_picker(ColorPickerTarget::Section(section_id), anchor);

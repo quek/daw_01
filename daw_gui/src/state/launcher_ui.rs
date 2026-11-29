@@ -36,11 +36,6 @@ pub struct LauncherUiState {
     /// ノブを回しただけで `Toggle` のセルが再生 ⇔ 停止 を往復する。**0→1 /
     /// 1→0 の遷移だけ**を発火にするための直前値。
     pub cc_pressed: Vec<((u8, common::model::MidiBindInput), bool)>,
-    /// 列見出しの inline rename 対象 (`Scene::id`)。`None` = 編集していない。
-    /// トラック名 / セクション名の rename と同 idiom。
-    pub scene_rename_id: Option<u32>,
-    /// rename の編集中テキスト (commit するまで `Scene::name` には書かない)。
-    pub scene_rename_text: String,
     /// Learn 待ち。`Some` の間、次に届いたノート / CC を `target` へ bind する。
     ///
     /// bind 表そのものは `Song.midi_bindings` (パラメータもランチャーも 1 本)。
@@ -61,18 +56,13 @@ pub struct LauncherUiState {
     /// 常に on。書き込みと `AudioCommand::SetFollowActionsEnabled` の送信は
     /// `handler::follow_global::set_follow_actions_enabled` だけ。
     pub follow_actions_off: bool,
-    /// 列名の rename を Mixer の格子のシーンの列で始めたか (`false` = ランチャー帯の見出し)。入力欄は始めた面
-    /// にだけ出す — 両方に同じ id の入力欄を出すと、片方の欄の中を押しただけでもう片方が「外を押された」と
-    /// 確定してしまう。
-    pub scene_rename_in_mixer: bool,
 }
 
 impl LauncherUiState {
     /// **Song スコープの id を持つフィールドを全部落とす** (プロジェクトを開く /
     /// 保存版へ戻す / recovery 復元)。
     ///
-    /// `focus` / `hover` (行 = `track_id` + `lane_id`)、`scene_rename_id`
-    /// (`Scene::id`)、`learn_target` (`track_id` / `scene_id` を内包)、
+    /// `focus` / `hover` (行 = `track_id` + `lane_id`)、`learn_target` (`track_id` / `scene_id` を内包)、
     /// `running` (行 key) はどれも **別プロジェクトでも「解決できてしまう」** —
     /// id はプロジェクトごとに 1 から採り直されるので、持ち越すと前の曲の番号が
     /// 新しい曲の別物を指す (Learn 待ちのまま曲を開き替えてパッドを叩くと、
@@ -83,8 +73,6 @@ impl LauncherUiState {
     pub fn reset_song_scoped(&mut self) {
         self.focus = None;
         self.hover = None;
-        self.scene_rename_id = None;
-        self.scene_rename_text.clear();
         self.learn_target = None;
         // engine は 30Hz で丸ごと入れ替えるが、次の tick までは前の曲の行を
         // 見せてしまう (グリッドが鳴ってもいないセルを光らせる)。

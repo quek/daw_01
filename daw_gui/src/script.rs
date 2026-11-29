@@ -1147,9 +1147,10 @@ fn daw_dispatch_rename_clip(
         .map_err(|e| js_native(format!("dispatchRenameClip: parse: {e}")))?;
     let new_name = arg_to_string(args, 1, ctx)?;
     with_app(move |app, _side, _io| {
-        app.handle_event(AppEvent::BeginRenameClip(target));
-        app.handle_event(AppEvent::RenameClipChanged(new_name));
-        app.handle_event(AppEvent::CommitRenameClip);
+        let target = crate::state::RenameTarget::Clip(target);
+        app.handle_event(AppEvent::BeginRename { target, surface: crate::state::RenameSurface::Header });
+        app.handle_event(AppEvent::RenameTextChanged { target, text: new_name });
+        app.handle_event(AppEvent::CommitRename(target));
     });
     Ok(JsValue::undefined())
 }

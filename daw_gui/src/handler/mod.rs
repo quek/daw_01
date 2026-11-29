@@ -97,6 +97,8 @@ pub mod quantize;
 pub mod range_ops;
 /// autosave / クラッシュ復旧 modal / recovery file の掃除 (`project.rs` から分離)。
 pub mod recovery;
+/// inline 改名 (トラック / セクション / クリップ / Parallel・chain / 列見出し) の唯一の口。
+pub mod rename;
 /// r.md #129: Rack の Par パネルの開閉 (見方の都合)。
 pub mod rack_view;
 /// オフライン描画を plugin の読み込みの確定まで待たせる門と、読み込み待ちの要求 (再生 A7 を含む) を出す唯一の口。

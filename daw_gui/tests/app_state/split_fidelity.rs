@@ -22,6 +22,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use daw_gui::app::{AppData, AppEvent};
 use daw_gui::event_range::{RangeEvent, RangeMoveMode, RowDest};
 use daw_gui::event_split::{SplitAt, SplitJoinEvent, SplitSurface};
+use daw_gui::state::{RenameSurface, RenameTarget};
 
 use super::support::{build_app, drain};
 
@@ -310,10 +311,12 @@ fn 分割した字幕クリップの_rename_は窓の片を書き換えその片
     let (mut app, _rx) = vocal_app(ClipContent::Text(TextContent { events: vec![original.clone()] }), 8.0);
     split_clip_on_grid(&mut app);
     let pieces = sorted_clip_keys(&app);
+    let begin = |clip: ClipKey| AppEvent::BeginRename { target: RenameTarget::Clip(clip), surface: RenameSurface::Header };
     let rename = |app: &mut AppData, clip: ClipKey, name: &str| {
-        app.handle_event(AppEvent::BeginRenameClip(clip));
-        app.handle_event(AppEvent::RenameClipChanged(name.into()));
-        app.handle_event(AppEvent::CommitRenameClip);
+        let target = RenameTarget::Clip(clip);
+        app.handle_event(begin(clip));
+        app.handle_event(AppEvent::RenameTextChanged { target, text: name.into() });
+        app.handle_event(AppEvent::CommitRename(target));
     };
     let texts = |app: &AppData| text_events(app).iter().map(|e| e.text.clone()).collect::<Vec<_>>();
 
@@ -321,9 +324,10 @@ fn 分割した字幕クリップの_rename_は窓の片を書き換えその片
     let renamed = vec![original.text.clone(), "よろしく".into(), original.text.clone(), original.text.clone()];
     assert_eq!(texts(&app), renamed, "書き換わるのは 2 つ目のクリップの窓の片だけ");
 
-    app.handle_event(AppEvent::BeginRenameClip(pieces[1]));
-    assert_eq!(app.cur.peph.clip_rename_text, "よろしく", "rename の初期値はそのクリップの窓の本文");
-    app.handle_event(AppEvent::CancelRenameClip);
+    app.handle_event(begin(pieces[1]));
+    let initial = app.cur.peph.inline_rename.as_ref().map(|r| r.text.as_str());
+    assert_eq!(initial, Some("よろしく"), "rename の初期値はそのクリップの窓の本文");
+    app.handle_event(AppEvent::CancelRename(RenameTarget::Clip(pieces[1])));
 
     rename(&mut app, pieces[1], &original.text);
     assert_eq!(texts(&app), vec![original.text.clone(); 4], "別の片と同じ本文へ戻す rename も効く");

@@ -700,22 +700,10 @@ pub struct ProjectEphemeral {
     pub open_sidechain_panel: Option<u64>,
     /// r.md #158: `Out▾` で出力 (パラアウト) のパネルを展開中の device (plugin 行の直下に展開と port ごとの宛先)。
     pub open_aux_out_panel: Option<u64>,
-    /// r.md #110: 名前を編集中の chain / Parallel (id) とその編集バッファ。
-    pub renaming_chain: Option<(u64, String)>,
-    /// rename 中の track の **安定 ID** (positional index ではない)。 index で持つと
-    /// track の reorder / delete で別 track に rename がすり替わる SSoT 違反になる
-    /// (2026-06-09 の「最上段だけ rename できない / フリーズ」バグの原因)。 None で非 rename。
-    pub track_rename_id: Option<u32>,
-    pub track_rename_text: String,
-    /// 改名の入力欄を出す面。 アレンジのヘッダと Mixer の strip は同じトラックを同時に表示するので、
-    /// 始めた面にだけ出す (両方に出すと、 後から描いた方がフォーカスを取り、 押した覚えの無い方の欄で
-    /// 打つことになる)。
-    pub track_rename_surface: TrackRenameSurface,
-    /// 編集中の clip rename。 `Some` のとき該当 clip rect に inline
-    /// text_input を重ね描きする (track rename の clip 版)。 `ClipKey` は
-    /// 安定 id なので rename 中に並べ替えても対象は動かない。
-    pub clip_rename: Option<ClipKey>,
-    pub clip_rename_text: String,
+    /// 名前を編集中の対象 (トラック / セクション / クリップ / Parallel・chain / 列見出し)。`Some` の間、その対象の
+    /// 描画位置に入力欄を重ねる (`view/rename_input.rs`)。始める / 打つ / 確定 / 取消は `handler/rename.rs`
+    /// (`AppData::begin_rename` …)、全部まとめて降ろすのは `ProjectState::cancel_inline_renames`。
+    pub inline_rename: Option<InlineRename>,
     /// v18 (`docs/plan_track_clip_color.md`): color_picker (gui_01 #058) の
     /// 開いている編集対象 (track / clip / automation lane / automation clip / section /
     /// scene)。`None` で非表示。`open_color_picker` で `Some` に、`close_color_picker`
@@ -741,11 +729,6 @@ pub struct ProjectEphemeral {
     pub section_menu: Option<(u32, (f32, f32))>,
     /// 上記セクションメニューの 1-shot open trigger (`clip_create_menu_open` と同 idiom)。
     pub section_menu_open: bool,
-    /// inline 改名中のセクション id (`track_rename_id` の section 版)。`Some` の間、
-    /// arrangement view が該当帯 rect に text_input を重ねる。
-    pub section_rename_id: Option<u32>,
-    /// 上記改名の編集中文字列。
-    pub section_rename_text: String,
     /// 現 buffer がどの clip 用にロードされているか。 `selected_clip` が
     /// 変わったら view 側が `AppEvent::ResyncClipEditBuffers(target)` を
     /// 発火して `resync_clip_audio_event_edit_buffers` で再生成。 `None`
@@ -812,14 +795,63 @@ pub struct ProjectEphemeral {
     pub chord_band: crate::state::chord_band::ChordBandEphemeral,
 }
 
-/// トラック名の改名の入力欄を出す面 ([`ProjectEphemeral::track_rename_surface`])。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum TrackRenameSurface {
-    /// アレンジのトラックヘッダ (ヘッダのダブルクリック / 右クリックメニューの Rename / カーソルが Mixer の外の F2)。
-    #[default]
+/// 改名の入力欄を出す面 ([`InlineRename::surface`])。トラック名と列見出しは 2 か所 (アレンジ / ランチャーの帯と
+/// Mixer) に同じ対象が出るので、始めた面にだけ入力欄を出す (両方に出すと、後から描いた方がフォーカスを取り、押した
+/// 覚えの無い方の欄で打つことになる)。対象が 1 か所にしか出ないもの (セクション / クリップ / chain) は `Header`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RenameSurface {
+    /// アレンジのトラックヘッダ / ランチャーの帯 (ダブルクリック / 右クリックメニューの Rename / カーソルが Mixer の外の F2)。
     Header,
-    /// Mixer の strip の名前 (名前のダブルクリック / 右クリックメニューの Rename / カーソルが Mixer の上の F2)。
+    /// Mixer の strip の名前 / 格子の列見出し (ダブルクリック / 右クリックメニューの Rename / カーソルが Mixer の上の F2)。
     Mixer,
+}
+
+/// 名前を編集中の対象 ([`ProjectEphemeral::inline_rename`])。どれも安定 id (並べ替え / 削除で別の対象にすり替わらない)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RenameTarget {
+    Track(u32),
+    /// Arranger のセクション帯。
+    Section(u32),
+    Clip(ClipKey),
+    /// インスペクタの Parallel (device id)。
+    Parallel(u64),
+    /// Parallel の中の chain (chain id)。
+    Chain(u64),
+    /// ランチャーの列見出し (`Scene::id`)。
+    Scene(u32),
+}
+
+/// inline 改名 1 件: 対象・入力欄の文字列 (確定するまで Song には書かない)・入力欄を出す面。
+///
+/// **同時に編集するのは 1 つだけ** — 状態を種類ごとに持っていた頃は、取消 / undo / 対象の消滅 / 面の判定のたびに
+/// 種類を列挙し、列挙から漏れた種類 (chain 名) で入力欄が画面外に出ると Delete が削除に化けていた。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineRename {
+    pub target: RenameTarget,
+    pub text: String,
+    pub surface: RenameSurface,
+}
+
+impl RenameTarget {
+    /// 確定した編集の履歴ラベル (r.md #29、`AppEvent::CommitRename`)。
+    #[must_use]
+    pub fn undo_label(self) -> &'static str {
+        match self {
+            Self::Track(_) => "トラック名変更",
+            Self::Section(_) => "セクション名変更",
+            Self::Clip(_) => "クリップ名変更",
+            Self::Parallel(_) | Self::Chain(_) => "名前変更",
+            Self::Scene(_) => "シーン名変更",
+        }
+    }
+}
+
+impl ProjectEphemeral {
+    /// `target` を `surface` に出す入力欄で編集中なら、その入力欄の文字列 (view が入力欄を描くかの判定)。
+    #[must_use]
+    pub fn renaming(&self, target: RenameTarget, surface: RenameSurface) -> Option<&str> {
+        self.inline_rename.as_ref().filter(|r| r.target == target && r.surface == surface).map(|r| r.text.as_str())
+    }
 }
 
 /// 1 タブぶんの全状態。`AppData::cur` (いま見えているタブ) か `Tabs::parked` に居る。
@@ -836,8 +868,7 @@ pub struct ProjectState {
     pub media: MediaState,
     /// MIDI 録音 / step 入力 / param gesture 録音。
     pub recording: RecordingState,
-    /// r.md #87: クリップランチャーの一時状態 (フォーカス / hover / 列名の
-    /// 編集中テキスト / MIDI bind 表)。曲の中身は `Song`、見方の都合は
+    /// r.md #87: クリップランチャーの一時状態 (フォーカス / hover / MIDI Learn 待ち)。曲の中身は `Song`、見方の都合は
     /// `ProjectView` なので、ここは **保存しないもの**だけ。
     pub launcher: LauncherUiState,
     /// r.md #54: 範囲ラウドネス解析の進行とレポート (session-only)。
@@ -855,34 +886,17 @@ pub struct ProjectState {
 }
 
 impl ProjectState {
-    /// inline リネームの入力欄が出ているか (トラック名 / セクション名 / クリップ名 / Parallel・chain 名 /
-    /// ランチャーの列見出し)。
-    ///
-    /// **rename 状態を足したらここへ足す。** `AppData::edit_surface` の手順 0 は
-    /// この述語で「リネーム中はどの面も対象にしない」を決めており、漏らすと
-    /// 入力欄が画面外へ出た瞬間 (スクロール) に typing lock が外れて Delete が編集面へ抜ける。
-    /// 足した状態は undo (`after_undo_redo`) と対象の消滅 (`reconcile_song_refs`) でも降ろすこと —
-    /// 入力欄が描かれなくなったまま立ち続けると、Delete / Cut / Copy がどの面にも効かなくなる。
+    /// inline リネームの入力欄が出ているか。`AppData::edit_surface` の手順 0 はこの述語で「リネーム中はどの面も
+    /// 対象にしない」を決める (入力欄が画面外へ出た瞬間 (スクロール) に typing lock が外れて Delete が編集面へ抜けない
+    /// ように)。
     #[must_use]
     pub fn inline_rename_active(&self) -> bool {
-        self.peph.track_rename_id.is_some()
-            || self.peph.section_rename_id.is_some()
-            || self.peph.clip_rename.is_some()
-            || self.peph.renaming_chain.is_some()
-            || self.launcher.scene_rename_id.is_some()
+        self.peph.inline_rename.is_some()
     }
 
-    /// [`Self::inline_rename_active`] の rename を全部取り消す (確定はしない)。Esc / undo / 曲の差し替えの口。
+    /// 編集中の rename を取り消す (確定はしない)。Esc / undo / 曲の差し替えの口。
     pub fn cancel_inline_renames(&mut self) {
-        self.peph.track_rename_id = None;
-        self.peph.track_rename_text.clear();
-        self.peph.section_rename_id = None;
-        self.peph.section_rename_text.clear();
-        self.peph.clip_rename = None;
-        self.peph.clip_rename_text.clear();
-        self.peph.renaming_chain = None;
-        self.launcher.scene_rename_id = None;
-        self.launcher.scene_rename_text.clear();
+        self.peph.inline_rename = None;
     }
 
     /// このタブの**書き出し / 解析**が進行中か (WAV / video 書き出し・範囲ラウドネス解析)。
@@ -1107,20 +1121,13 @@ impl ProjectState {
                 last_arrange_rows: Vec::new(),
                 open_sidechain_panel: None,
                 open_aux_out_panel: None,
-                renaming_chain: None,
-                track_rename_id: None,
-                track_rename_text: String::new(),
-                track_rename_surface: TrackRenameSurface::default(),
-                clip_rename: None,
-                clip_rename_text: String::new(),
+                inline_rename: None,
                 color_picker_target: None,
                 color_picker_anchor: None,
                 clip_create_menu: None,
                 clip_create_menu_open: false,
                 section_menu: None,
                 section_menu_open: false,
-                section_rename_id: None,
-                section_rename_text: String::new(),
                 clip_edit_buffer_target: None,
                 scrub_gesture: None,
                 scrub_gesture_seen: false,

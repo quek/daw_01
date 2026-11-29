@@ -14,7 +14,7 @@ use common::model::ChordFollow;
 
 use crate::app::{AppData, AppEvent, ColorPickerTarget};
 use crate::event_chord::ChordFollowEvent;
-use crate::state::TrackRenameSurface;
+use crate::state::{RenameSurface, RenameTarget};
 use crate::view::checked;
 
 /// メニュー項目。**並び順は [`TrackMenuItem::ALL`] が SSoT** (ラベルと発行を index で割らない。
@@ -93,14 +93,10 @@ struct TrackMenuState {
 /// rename 対象は安定 ID で直接持つ (index 経由の解決はしない = reorder/delete で
 /// 別 track にすり替わらない、 SSoT)。
 pub(crate) fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, resp: &ArrangementResponse) {
-    let renaming_track_id = app.cur.peph.track_rename_id;
     for &(track_id, rect) in &resp.track_header_rects {
-        menu(app, ui, TrackRenameSurface::Header, track_id, rect);
-
+        menu(app, ui, RenameSurface::Header, track_id, rect);
         // Mixer の strip で始めた改名はそちらに入力欄を出す (`mixer_strips::draw`)。
-        if Some(track_id) == renaming_track_id && app.cur.peph.track_rename_surface == TrackRenameSurface::Header {
-            draw_rename_input(app, ui, TrackRenameSurface::Header, track_id, rect);
-        }
+        draw_rename_input(app, ui, RenameSurface::Header, track_id, rect);
     }
 }
 
@@ -109,7 +105,7 @@ pub(crate) fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, resp: &ArrangementRe
 ///
 /// popup の id は **面とトラックの安定 id** から作る (`context_menu_for` の rect 座標由来の id だと、開いたまま
 /// スクロール / 並べ替え / undo で strip が動くと別のトラックのメニューに化ける。`master_panel::MENU_IDS` と同じ理由)。
-pub(crate) fn menu(app: &AppData, ui: &mut Ui<'_, AppData>, surface: TrackRenameSurface, track_id: u32, rect: Rect) {
+pub(crate) fn menu(app: &AppData, ui: &mut Ui<'_, AppData>, surface: RenameSurface, track_id: u32, rect: Rect) {
     let id = ("track_menu", surface, track_id);
     let open_at = ui.take_secondary_click_in_rect(rect);
     // 右クリックも開いたメニューも無いフレームは何もしない (見えている行ごとに毎フレーム 14 本のラベルを組まない)。
@@ -137,7 +133,7 @@ pub(crate) fn menu(app: &AppData, ui: &mut Ui<'_, AppData>, surface: TrackRename
 fn apply(
     app: &mut AppData,
     item: TrackMenuItem,
-    surface: TrackRenameSurface,
+    surface: RenameSurface,
     track_id: u32,
     rect: Rect,
     state: TrackMenuState,
@@ -153,7 +149,7 @@ fn apply(
         }
     };
     match item {
-        TrackMenuItem::Rename => app.handle_event(AppEvent::BeginRenameTrack { track_id, surface }),
+        TrackMenuItem::Rename => app.handle_event(AppEvent::BeginRename { target: RenameTarget::Track(track_id), surface }),
         // 独立複製 (Alt+D 相当): 元と切り離した別コピー。
         TrackMenuItem::DuplicateUnique => app.handle_event(AppEvent::DuplicateTracksUnique(target_ids(app))),
         // リンク複製 (D 相当): クリップ中身を元と content_id 共有。
@@ -183,42 +179,15 @@ fn apply(
     }
 }
 
-/// 改名中の track header (Mixer では strip の名前バンド) に text_input を重ねる。
-///
-/// text_input は `rect` の上端に被せる (ヘッダでは M/S トグル等は隠れる)。
-/// text_input widget が click で focus を取る。Enter と外の click (focus を失った = `blurred`) で commit、Esc は
-/// root の escape shortcut handler が CancelRenameTrack を発行する。
-/// `surface` は widget id を面ごとに分けるためのもの (出す面を決めるのは caller)。
+/// `track_id` を `surface` の面で改名中なら、track header (Mixer では strip の名前バンド) `rect` の上端に入力欄を
+/// 被せる (ヘッダでは M/S トグル等は隠れる)。
 pub(crate) fn draw_rename_input(
     app: &AppData,
     ui: &mut Ui<'_, AppData>,
-    surface: TrackRenameSurface,
+    surface: RenameSurface,
     track_id: u32,
     rect: Rect,
 ) {
-    let input_rect = Rect {
-        x: rect.x + 2.0,
-        y: rect.y + 2.0,
-        w: rect.w - 4.0,
-        h: 22.0,
-    };
-    let resp = ui.text_input_at_focused(
-        ("track_rename", surface, track_id),
-        input_rect,
-        &app.cur.peph.track_rename_text,
-        &ui.text_input_style(),
-        |new| {
-            Edit::mutate(move |app: &mut AppData| {
-                app.handle_event(AppEvent::RenameTrackChanged(new.clone()));
-            })
-        },
-    );
-    // Enter (committed) でも外クリック (blurred = focus loss) でも確定する。 外の press が入力欄に届かなくても
-    // (先に描いた部品が取った / Mixer の横スクロールの外を押した)、 focus を失った次のフレームに blurred が立つ。
-    // Esc は root の escape handler が CancelRenameTrack を出す (blurred には乗らない)。
-    if resp.committed || resp.blurred {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::CommitRenameTrack);
-        }));
-    }
+    let input_rect = Rect { x: rect.x + 2.0, y: rect.y + 2.0, w: rect.w - 4.0, h: 22.0 };
+    crate::view::rename_input::draw(app, ui, RenameTarget::Track(track_id), surface, input_rect);
 }

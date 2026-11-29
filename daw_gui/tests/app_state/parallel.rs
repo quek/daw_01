@@ -5,6 +5,7 @@ use common::model::{ChainRef, Device, TapPoint, TapSource};
 use common::protocol::PluginEvent;
 use daw_gui::app::{AppData, AppEvent, ChainRowKind, EditSurface, InsertAt, RelocateDevices};
 use daw_gui::event_device::DeviceEvent;
+use daw_gui::state::{RenameSurface, RenameTarget};
 
 use super::support::{build_app, fake_plugin_loaded, select_track_single};
 
@@ -269,7 +270,8 @@ fn renaming_a_chain_blocks_delete_and_is_dropped_when_the_chain_goes_away() {
     app.set_device_selection(vec![synth]);
     assert_eq!(app.edit_surface(false), Some(EditSurface::Devices), "前提: device 面が対象");
 
-    app.cur.peph.renaming_chain = Some((chain_a, "A".into()));
+    let begin = |target| AppEvent::BeginRename { target, surface: RenameSurface::Header };
+    app.handle_event(begin(RenameTarget::Chain(chain_a)));
     assert_eq!(app.edit_surface(false), None, "chain 名の rename 中は対象面なし (キーはテキストのもの)");
     app.delete_current_surface(false);
     assert!(app.cur.song_doc.song().plugin_by_id(synth).is_some(), "rename 中の Delete で device は消えない");
@@ -277,12 +279,13 @@ fn renaming_a_chain_blocks_delete_and_is_dropped_when_the_chain_goes_away() {
     app.handle_event(AppEvent::Device(DeviceEvent::RemoveDevices { device_ids: vec![chain_a] }));
     flush_states(&mut app);
     assert!(app.cur.song_doc.song().chain_by_id(chain_a).is_none(), "前提: chain が消えた");
-    assert_eq!(app.cur.peph.renaming_chain, None, "消えた chain の rename は降りる");
+    assert_eq!(app.cur.peph.inline_rename, None, "消えた chain の rename は降りる");
 
-    app.cur.peph.renaming_chain = Some((parallel_id, "P".into()));
+    app.handle_event(begin(RenameTarget::Parallel(parallel_id)));
+    assert!(app.cur.peph.inline_rename.is_some(), "前提: Parallel 名の rename 中");
     app.handle_event(AppEvent::Undo);
     flush_states(&mut app);
-    assert_eq!(app.cur.peph.renaming_chain, None, "undo でも rename は降りる (ほかの rename と同じ)");
+    assert_eq!(app.cur.peph.inline_rename, None, "undo でも rename は降りる (ほかの rename と同じ)");
 }
 
 /// ヘッダ行の出力 trim / Match: Song が書き換わり、値のみの IPC が engine へ飛ぶ
@@ -350,7 +353,10 @@ fn enabling_frequency_split_pads_chains_to_three_and_shows_the_split_row() {
 
     // ユーザーが付けた名前は切替で触らない。
     let mid_id = r.chains[1].id;
-    app.handle_event(AppEvent::Device(DeviceEvent::RenameParallelChain { chain_id: mid_id, name: "Comp".into() }));
+    let target = RenameTarget::Chain(mid_id);
+    app.handle_event(AppEvent::BeginRename { target, surface: RenameSurface::Header });
+    app.handle_event(AppEvent::RenameTextChanged { target, text: "Comp".into() });
+    app.handle_event(AppEvent::CommitRename(target));
     app.handle_event(AppEvent::Device(DeviceEvent::SetParallelSplit { parallel_id, split: Split::None }));
     let r = app.cur.song_doc.song().parallel_by_id(parallel_id).unwrap();
     assert_eq!(r.split, Split::None);
