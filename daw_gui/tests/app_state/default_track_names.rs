@@ -31,8 +31,12 @@ fn track_ids(app: &AppData) -> Vec<u32> {
     app.cur.song_doc.song().tracks.iter().map(|t| t.id).collect()
 }
 
+fn begin_rename(track_id: u32) -> AppEvent {
+    AppEvent::BeginRenameTrack { track_id, surface: daw_gui::state::TrackRenameSurface::Header }
+}
+
 fn rename_track(app: &mut AppData, track_id: u32, text: &str) {
-    app.handle_event(AppEvent::BeginRenameTrack(track_id));
+    app.handle_event(begin_rename(track_id));
     app.handle_event(AppEvent::RenameTrackChanged(text.to_string()));
     app.handle_event(AppEvent::CommitRenameTrack);
 }
@@ -97,13 +101,13 @@ fn 改名は空か自動名の番号で確定すると未命名に戻りトラ�
     let id = app.cur.song_doc.song().tracks[1].id;
     let name = |app: &AppData| app.cur.song_doc.song().track_by_id(id).map(|t| t.name.clone());
 
-    app.handle_event(AppEvent::BeginRenameTrack(id));
+    app.handle_event(begin_rename(id));
     assert_eq!(app.cur.peph.track_rename_text, "2", "未命名の入力欄の初期値は表示中の番号");
     app.handle_event(AppEvent::CancelRenameTrack);
 
     rename_track(&mut app, id, " Bass ");
     assert_eq!(name(&app).as_deref(), Some("Bass"));
-    app.handle_event(AppEvent::BeginRenameTrack(id));
+    app.handle_event(begin_rename(id));
     assert_eq!(app.cur.peph.track_rename_text, "Bass", "名前付きの初期値はその名前");
     app.handle_event(AppEvent::CancelRenameTrack);
 

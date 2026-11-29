@@ -712,6 +712,10 @@ pub struct ProjectEphemeral {
     /// (2026-06-09 の「最上段だけ rename できない / フリーズ」バグの原因)。 None で非 rename。
     pub track_rename_id: Option<u32>,
     pub track_rename_text: String,
+    /// 改名の入力欄を出す面。 アレンジのヘッダと Mixer の strip は同じトラックを同時に表示するので、
+    /// 始めた面にだけ出す (両方に出すと、 後から描いた方がフォーカスを取り、 押した覚えの無い方の欄で
+    /// 打つことになる)。
+    pub track_rename_surface: TrackRenameSurface,
     /// 編集中の clip rename。 `Some` のとき該当 clip rect に inline
     /// text_input を重ね描きする (track rename の clip 版)。 `ClipKey` は
     /// 安定 id なので rename 中に並べ替えても対象は動かない。
@@ -811,6 +815,16 @@ pub struct ProjectEphemeral {
     pub send_picker: Option<SendPickerState>,
     /// r.md #157: コードトラックの帯のポップアップ / 右クリックメニュー / 帯の位置の mirror。
     pub chord_band: crate::state::chord_band::ChordBandEphemeral,
+}
+
+/// トラック名の改名の入力欄を出す面 ([`ProjectEphemeral::track_rename_surface`])。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TrackRenameSurface {
+    /// アレンジのトラックヘッダ (ヘッダのダブルクリック / 右クリックメニューの Rename / カーソルが Mixer の外の F2)。
+    #[default]
+    Header,
+    /// Mixer の strip の名前 (名前のダブルクリック / 右クリックメニューの Rename / カーソルが Mixer の上の F2)。
+    Mixer,
 }
 
 impl ProjectEphemeral {
@@ -1092,6 +1106,7 @@ impl ProjectState {
                 renaming_chain: None,
                 track_rename_id: None,
                 track_rename_text: String::new(),
+                track_rename_surface: TrackRenameSurface::default(),
                 clip_rename: None,
                 clip_rename_text: String::new(),
                 color_picker_target: None,

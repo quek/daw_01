@@ -36,8 +36,9 @@ pub(crate) struct TextInputState {
     /// IME 変換中の preedit テキスト。空文字列なら preedit 中ではない。
     /// model.text には反映されず、描画のときに cursor 位置に挿入表示する。
     preedit: String,
-    /// 前フレームの focus 状態 (gained_focus 検知用)。
+    /// 前フレームの **呼び出しの終わり** に focus を持っていたか (Esc / 自分で検知した blur の後の値)。
     /// `was_focused == true && last_focused == false` で「focus 取得」と判定し全選択する。
+    /// `last_focused == true` なのに今は focus が無ければ「外で失った」(`blurred` に載せる)。
     last_focused: bool,
     /// **(M14 Phase 59)** focus 中の編集 buffer (uncontrolled mode の source-of-truth)。
     ///
@@ -160,11 +161,14 @@ pub struct TextInputResponse {
     /// なかった (`piano_roll` の歌詞 inline 編集で「Enter で commit text を取り出して
     /// `split_into_morae` で分割→次 note へ分配」が必要になり追加)。
     pub committed_text: Option<String>,
-    /// (daw_01 #112) このフレームで rect 外を primary click して focus を失ったか
-    /// (= focus loss commit)。 Enter (`committed`) と区別する: 値編集の caller は
-    /// `committed || blurred` で確定し、 picker 等の検索ボックスは `committed` のみ見て
-    /// blur を無視できる (外 click は picker 自身の dismiss が閉じる)。 **Esc による
-    /// focus 解除では false** (Esc は cancel なので blur に昇格させない)。 blur frame でも
+    /// (daw_01 #112) このフレームで focus を失ったか (= focus loss commit)。 rect 外の primary
+    /// press をこの widget が見たフレームに立つほか、 **外で失った focus** (先に描いた widget が
+    /// press を消費した / hit clip の外を押した / 別の widget が focus を取った) では、 それに
+    /// 気付く次のフレームに立つ。 1 回の focus 喪失につき 1 回だけ。 Enter (`committed`) と区別する:
+    /// 値編集の caller は `committed || blurred` で確定し、 picker 等の検索ボックスは `committed`
+    /// のみ見て blur を無視できる (外 click は picker 自身の dismiss が閉じる)。 **Esc による
+    /// focus 解除では false** (Esc は cancel なので blur に昇格させない)。 前フレームに描かれて
+    /// いなかった widget でも false (見えない間に外れた focus で確定しない)。 blur frame でも
     /// [`Self::committed_text`] に確定 text を載せる (typing の source-of-truth = buffer)。
     pub blurred: bool,
     /// (M14 Phase 86 / daw_01 #057) focus 中にこのフレームで ↑ キーが押されたか。
@@ -233,6 +237,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         if blurred {
             self.clear_focus_if_focused(wid);
         }
+        let lost_focus_elsewhere = self.text_input_lost_focus_elsewhere(wid, blurred);
 
         // daw_01 #112: blur frame でも frame-start focus に溜まった入力を取りこぼさないよう、
         // blurred を was_focused に畳んで下の入力処理ブロックを通す。 特に Windows は composition 中の
@@ -248,7 +253,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         // 初期化、 typing で mutate される。 `!was_focused` のとき `text` 引数表示 (controlled)。
         {
             let state: &mut TextInputState = self.widget_state(wid);
-            let prev = std::mem::replace(&mut state.last_focused, was_focused);
+            let prev = state.last_focused;
             if was_focused && !prev {
                 state.buffer_text = text.to_string();
                 state.anchor_byte = 0;
@@ -553,6 +558,9 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         if escape_pressed {
             self.clear_focus_if_focused(wid);
         }
+        // 次フレームの gained_focus / `lost_focus_elsewhere` の基準 = この呼び出しの終わりに focus を持っているか。
+        // Esc と自分で検知した blur はここで落ちるので、 次フレームに 2 度目の合図を出さない。
+        self.widget_state::<TextInputState>(wid).last_focused = self.is_focused(wid);
 
         // 描画用 cursor + anchor + preedit を state から取り出す。
         // M14 Phase 59: cursor / anchor の clamp は displayed_text (= focus 中 buffer_text、
@@ -676,8 +684,10 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         // commit frame では「確定時点の working buffer の最終値」を返す。 Enter (committed) と
         // blur (外 click, blurred) は両方 was_focused=true で入力処理を通している (上記 #112) ため、
         // displayed_text は typing / batched IME を反映した buffer。 そのまま返せばよい。
-        let committed_text =
-            if committed || blurred { Some(displayed_text.clone()) } else { None };
+        // 外で失った focus は既に focus が無い (displayed_text は `text` 引数) ので、 前フレームまでの buffer を返す。
+        let committed_text = (committed || blurred)
+            .then(|| displayed_text.clone())
+            .or_else(|| lost_focus_elsewhere.then(|| self.widget_state::<TextInputState>(wid).buffer_text.clone()));
 
         if let Some(t) = new_text {
             let edit = on_change(t);
@@ -688,11 +698,26 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             focused: was_focused,
             committed,
             committed_text,
-            blurred,
+            blurred: blurred || lost_focus_elsewhere,
             nav_up,
             nav_down,
             typed,
         }
+    }
+
+    /// 自分の知らないところで失った focus か: 前フレームの終わりに持っていたのに、 今は持っていない
+    /// (`self_blurred` = このフレームに自分で外の press を見た。 そちらで数えたものは数えない)。
+    ///
+    /// 外の press が自分に届かなかった (先に描いた widget が消費した / hit clip の外を押した) ときは host が
+    /// release フレームの末尾に focus を外すので、 気付くのは次のフレーム。 別の widget が focus を取ったときも
+    /// 同じ。 どれも「外で確定」の合図なので [`TextInputResponse::blurred`] に載せる (載せないと、 押した場所
+    /// しだいで確定されず、 入力欄だけ残る)。 前フレームに描かれていなければ数えない — 見えない間に外れた
+    /// だけで、 再表示したときに古い buffer で確定しない。
+    fn text_input_lost_focus_elsewhere(&mut self, wid: WidgetId, self_blurred: bool) -> bool {
+        !self_blurred
+            && !self.is_focused(wid)
+            && self.was_widget_visible_last_frame(wid)
+            && self.widget_state::<TextInputState>(wid).last_focused
     }
 
     /// vstack カーソル位置に 1 行 text_input を追加 (高さ 28px、幅は cursor 幅)。
@@ -1942,5 +1967,93 @@ mod tests {
         assert!(!resp.blurred, "Esc 由来の focus 解除は blurred=false");
         assert!(!resp.committed, "Esc は committed=false");
         assert!(resp.committed_text.is_none(), "Esc では committed_text は None");
+        // 次のフレームも「外で失った」に数えない (Esc で外した focus は自分で落としている)。
+        scene.clear();
+        let next = resp_for(&mut host, &mut scene, screen, "abc", FrameInput::default());
+        assert!(!next.blurred, "Esc の次のフレームも blurred=false");
+    }
+
+    /// 1 frame 回す。 `eat_press` = 入力欄より先に描いた widget が press / release を消費したことにする。
+    fn resp_after(
+        host: &mut UiHost<()>,
+        scene: &mut Scene,
+        screen: PhysicalSize,
+        draw: bool,
+        eat_press: bool,
+        input: FrameInput,
+    ) -> TextInputResponse {
+        let captured: Arc<Mutex<TextInputResponse>> = Arc::new(Mutex::new(TextInputResponse::default()));
+        let capt = captured.clone();
+        let mut m = ();
+        host.frame(&mut m, scene, screen, input, |(), ui| {
+            if eat_press {
+                ui.consume_pointer_click();
+            }
+            if draw {
+                let resp = ui.text_input_at_focused(
+                    "ti",
+                    Rect { x: 10.0, y: 10.0, w: 200.0, h: 28.0 },
+                    "abc",
+                    &TextInputStyle::default(),
+                    |_new| Edit::mutate(|()| {}),
+                );
+                *capt.lock().unwrap() = resp;
+            }
+        });
+        captured.lock().unwrap().clone()
+    }
+
+    /// 外で click した (press も release も同じフレーム)。
+    fn frame_click_outside() -> FrameInput {
+        FrameInput {
+            pointer: PointerFrame {
+                pos: Some((500.0, 500.0)),
+                primary_just_pressed: true,
+                primary_just_released: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    /// 外の click を先に描いた widget が消費すると、 入力欄はそのフレームに blur を見られない。 host が
+    /// release フレームの末尾に focus を外すので、 次のフレームに 1 回だけ blurred を返し、 確定 text は
+    /// typing の buffer。
+    #[test]
+    fn focus_lost_to_an_earlier_widget_blurs_on_the_next_frame() {
+        let mut host: UiHost<()> = UiHost::no_redraw();
+        let mut scene = Scene::new();
+        let screen = PhysicalSize { width: 800, height: 600 };
+        run_focus_frame(&mut host, &mut scene, screen, "abc");
+        scene.clear();
+        let typed = frame_with_keys(vec![key_pressed_text(PhysicalKey::Char('Z'), "Z")], Modifiers::default());
+        let _ = run_input_frame(&mut host, &mut scene, screen, "abc", typed);
+        scene.clear();
+
+        let eaten = resp_after(&mut host, &mut scene, screen, true, true, frame_click_outside());
+        assert!(!eaten.blurred, "press を見ていないフレームでは気付けない");
+        scene.clear();
+        let next = resp_after(&mut host, &mut scene, screen, true, false, FrameInput::default());
+        assert!(!next.focused, "host が focus を外している");
+        assert!(next.blurred, "外で失った focus を次のフレームに blurred で返す");
+        assert_eq!(next.committed_text.as_deref(), Some("Z"), "確定 text は typing の buffer ('Z')");
+        scene.clear();
+        let after = resp_after(&mut host, &mut scene, screen, true, false, FrameInput::default());
+        assert!(!after.blurred, "1 回の focus 喪失につき 1 回だけ");
+    }
+
+    /// 見えない間 (描かれていない間) に外れた focus では確定しない — 再表示したときに古い buffer で確定しない。
+    #[test]
+    fn focus_lost_while_hidden_does_not_blur() {
+        let mut host: UiHost<()> = UiHost::no_redraw();
+        let mut scene = Scene::new();
+        let screen = PhysicalSize { width: 800, height: 600 };
+        run_focus_frame(&mut host, &mut scene, screen, "abc");
+        scene.clear();
+        // 描かないフレームで外を click (host が focus を外す)。
+        let _ = resp_after(&mut host, &mut scene, screen, false, false, frame_click_outside());
+        scene.clear();
+        let shown = resp_after(&mut host, &mut scene, screen, true, false, FrameInput::default());
+        assert!(!shown.blurred, "前フレームに描かれていなければ blurred=false");
     }
 }

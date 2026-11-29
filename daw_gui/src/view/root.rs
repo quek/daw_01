@@ -12,6 +12,7 @@ use crate::app::{AppData, AppEvent, EditSurface};
 use crate::event::NudgeStep;
 use crate::event_device::DeviceEvent;
 use crate::event_launcher::{LauncherCellKey, LauncherEvent};
+use crate::state::TrackRenameSurface;
 use crate::view::{
     about, arrangement_view, bottom_panel, bypass_toggle, clipboard_ops, dirty_guard_modal, export_overlay,
     export_range_modal,
@@ -1134,8 +1135,11 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, bottom_rect: Rect
                 app.handle_event(AppEvent::BeginRenameClip(target));
             }));
         } else if let Some(track_id) = app.cursor_track_id() {
+            // カーソルが Mixer の上なら入力欄も Mixer の strip に出す (操作している面で改名する。strip が横スクロールの
+            // 外なら Mixer が見える位置へ送る — `mixer_strips::reveal_renaming_strip`)。
+            let surface = if mixer_active { TrackRenameSurface::Mixer } else { TrackRenameSurface::Header };
             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                app.handle_event(AppEvent::BeginRenameTrack(track_id));
+                app.handle_event(AppEvent::BeginRenameTrack { track_id, surface });
             }));
         }
     }

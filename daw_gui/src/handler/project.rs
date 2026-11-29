@@ -391,10 +391,11 @@ impl AppData {
     /// - SC Listen: 居なくなった device なら解除する (§10.14)。undo で device が戻っても Listen は勝手に戻らない。
     /// - MIDI Learn 待ちの的 / last touched: 束縛先が解決しなければ外す (§7.7 / §7.9)。規則は enforce と同じ。
     /// - 変調の待ち受け (◉): モジュレーターが居なくなったら外す。
+    /// - トラック名の改名: 対象のトラックが居なくなったら外す。
     ///
     /// Par の開閉 (`open_rack_panels`) は触らない — undo で消えて redo で戻れば開いた状態で出る (§12.2)。
     pub(crate) fn reconcile_song_refs(&mut self) {
-        let (alive_selection, anchor_gone, learn_gone, touched_gone, armed_gone) = {
+        let (alive_selection, anchor_gone, learn_gone, touched_gone, armed_gone, rename_gone) = {
             let song = self.cur.song_doc.song();
             let node_alive = |id: u64| song.device_by_id(id).is_some() || song.chain_by_id(id).is_some();
             let selected = &self.cur.selection.selected_device_ids;
@@ -410,6 +411,7 @@ impl AppData {
                     .as_ref()
                     .is_some_and(|t| crate::handler::param_value::touched_param_owner(&self.cur.song_doc, t).is_none()),
                 self.cur.peph.armed_mod_source.is_some_and(|id| !song.mod_sources.iter().any(|m| m.id == id)),
+                self.cur.peph.track_rename_id.is_some_and(|id| song.track_by_id(id).is_none()),
             )
         };
         if let Some(alive) = alive_selection {
@@ -436,6 +438,12 @@ impl AppData {
             // 待ち受け (◉) 中のモジュレーターが消えた (undo 等): 待ち受けたままだと次に触ったツマミに幽霊の
             // routing を積もうとする。
             self.cur.peph.armed_mod_source = None;
+        }
+        if rename_gone {
+            // 改名中のトラックが消えた (メニューの Delete 等): 入力欄はもう描かれないので、残すと
+            // `inline_rename_active` が立ったまま Delete / Cut / Copy がどの面にも効かなくなる。
+            self.cur.peph.track_rename_id = None;
+            self.cur.peph.track_rename_text.clear();
         }
         self.prune_sc_listen();
         self.prune_delta_devices();

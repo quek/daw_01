@@ -566,8 +566,9 @@ pub enum AppEvent {
     /// group child を単独複製した場合は同じ group 内に残る (parent 継承)。
     DuplicateTracksShared(Vec<u32>),
     DuplicateTracksUnique(Vec<u32>),
-    /// 引数は rename 対象 track の **安定 ID** (positional index ではない)。
-    BeginRenameTrack(u32),
+    /// `track_id` は rename 対象 track の **安定 ID** (positional index ではない)。
+    /// `surface` = 入力欄を出す面 (始めた面。アレンジのヘッダか Mixer の strip)。
+    BeginRenameTrack { track_id: u32, surface: crate::state::TrackRenameSurface },
     RenameTrackChanged(String),
     CommitRenameTrack,
     CancelRenameTrack,

@@ -1,4 +1,5 @@
 //! トラックヘッダの右クリックメニューと、改名中の text_input overlay。
+//! Mixer の strip の名前も同じメニュー ([`menu`]) と入力欄 ([`draw_rename_input`]) を使う。
 //!
 //! widget (`widgets::arrangement`) は `track_header_rects` の収集までを担い、
 //! メニュー項目の発行と改名 overlay は view 側 (ここ) が重ねる。
@@ -13,6 +14,7 @@ use common::model::ChordFollow;
 
 use crate::app::{AppData, AppEvent, ColorPickerTarget};
 use crate::event_chord::ChordFollowEvent;
+use crate::state::TrackRenameSurface;
 use crate::view::checked;
 
 /// メニュー項目。**並び順は [`TrackMenuItem::ALL`] が SSoT** (ラベルと発行を index で割らない。
@@ -92,32 +94,54 @@ struct TrackMenuState {
 /// 別 track にすり替わらない、 SSoT)。
 pub(crate) fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, resp: &ArrangementResponse) {
     let renaming_track_id = app.cur.peph.track_rename_id;
-    let song = app.cur.song_doc.song();
     for &(track_id, rect) in &resp.track_header_rects {
-        // master 行は `song.tracks` に居ない = 既定の値 (追従 / 有効) で出し、「無効化」を選ぶと handler が
-        // 理由を status に出す (r.md #131)。
-        let track = song.track_by_id(track_id);
-        let state = TrackMenuState {
-            follows: track.is_none_or(|t| t.follow_transpose),
-            chord_follow: if track.is_some() { app.track_menu_chord_follow(track_id) } else { Some(ChordFollow::Off) },
-            enabled: track.is_none_or(|t| t.enabled),
-        };
-        let labels = TrackMenuItem::ALL.map(|item| item.label(state));
-        let items = labels.each_ref().map(String::as_str);
-        ui.context_menu_for(rect, &items, move |idx, ui| {
-            if let Some(&item) = TrackMenuItem::ALL.get(idx) {
-                ui.push_edit(Edit::mutate(move |app: &mut AppData| apply(app, item, track_id, rect, state)));
-            }
-        });
+        menu(app, ui, TrackRenameSurface::Header, track_id, rect);
 
-        if Some(track_id) == renaming_track_id {
-            draw_rename_input(app, ui, track_id, rect);
+        // Mixer の strip で始めた改名はそちらに入力欄を出す (`mixer_strips::draw`)。
+        if Some(track_id) == renaming_track_id && app.cur.peph.track_rename_surface == TrackRenameSurface::Header {
+            draw_rename_input(app, ui, TrackRenameSurface::Header, track_id, rect);
         }
     }
 }
 
+/// `rect` の右クリックで出すトラックのメニュー。アレンジのヘッダと Mixer の strip の名前で同じ項目を出す。
+/// `surface` = メニューを出した面 (「Rename」の入力欄をその面に出す)。
+///
+/// popup の id は **面とトラックの安定 id** から作る (`context_menu_for` の rect 座標由来の id だと、開いたまま
+/// スクロール / 並べ替え / undo で strip が動くと別のトラックのメニューに化ける。`master_panel::MENU_IDS` と同じ理由)。
+pub(crate) fn menu(app: &AppData, ui: &mut Ui<'_, AppData>, surface: TrackRenameSurface, track_id: u32, rect: Rect) {
+    let id = ("track_menu", surface, track_id);
+    let open_at = ui.take_secondary_click_in_rect(rect);
+    // 右クリックも開いたメニューも無いフレームは何もしない (見えている行ごとに毎フレーム 14 本のラベルを組まない)。
+    if open_at.is_none() && !ui.is_context_menu_open(id) {
+        return;
+    }
+    // master 行は `song.tracks` に居ない = 既定の値 (追従 / 有効) で出し、「無効化」を選ぶと handler が
+    // 理由を status に出す (r.md #131)。
+    let track = app.cur.song_doc.song().track_by_id(track_id);
+    let state = TrackMenuState {
+        follows: track.is_none_or(|t| t.follow_transpose),
+        chord_follow: if track.is_some() { app.track_menu_chord_follow(track_id) } else { Some(ChordFollow::Off) },
+        enabled: track.is_none_or(|t| t.enabled),
+    };
+    let labels = TrackMenuItem::ALL.map(|item| item.label(state));
+    let items = labels.each_ref().map(String::as_str);
+    ui.context_menu_at(id, open_at, &items, move |idx, ui| {
+        if let Some(&item) = TrackMenuItem::ALL.get(idx) {
+            ui.push_edit(Edit::mutate(move |app: &mut AppData| apply(app, item, surface, track_id, rect, state)));
+        }
+    });
+}
+
 /// メニュー項目 1 つを発行する。`state` はメニューを開いたときの右クリックしたトラックの値。
-fn apply(app: &mut AppData, item: TrackMenuItem, track_id: u32, rect: Rect, state: TrackMenuState) {
+fn apply(
+    app: &mut AppData,
+    item: TrackMenuItem,
+    surface: TrackRenameSurface,
+    track_id: u32,
+    rect: Rect,
+    state: TrackMenuState,
+) {
     // 複製 (r.md #30) / 移調に追従 (r.md #130) / 無効化 (r.md #131) / 削除 (r.md #43) の対象: 右クリック track が
     // 選択集合に含まれるなら選択全体、 含まれないなら右クリック track 単独 (REAPER / Ableton 流)。
     // メニュー内で規則を割らない。
@@ -129,7 +153,7 @@ fn apply(app: &mut AppData, item: TrackMenuItem, track_id: u32, rect: Rect, stat
         }
     };
     match item {
-        TrackMenuItem::Rename => app.handle_event(AppEvent::BeginRenameTrack(track_id)),
+        TrackMenuItem::Rename => app.handle_event(AppEvent::BeginRenameTrack { track_id, surface }),
         // 独立複製 (Alt+D 相当): 元と切り離した別コピー。
         TrackMenuItem::DuplicateUnique => app.handle_event(AppEvent::DuplicateTracksUnique(target_ids(app))),
         // リンク複製 (D 相当): クリップ中身を元と content_id 共有。
@@ -159,12 +183,19 @@ fn apply(app: &mut AppData, item: TrackMenuItem, track_id: u32, rect: Rect, stat
     }
 }
 
-/// 改名中の track header に text_input を重ねる。
+/// 改名中の track header (Mixer では strip の名前バンド) に text_input を重ねる。
 ///
-/// text_input は track header rect の上端に被せる (M/S トグル等は隠れる)。
-/// text_input widget が click で focus を取る。Enter で commit、Esc は
+/// text_input は `rect` の上端に被せる (ヘッダでは M/S トグル等は隠れる)。
+/// text_input widget が click で focus を取る。Enter と外の click (focus を失った = `blurred`) で commit、Esc は
 /// root の escape shortcut handler が CancelRenameTrack を発行する。
-fn draw_rename_input(app: &AppData, ui: &mut Ui<'_, AppData>, track_id: u32, rect: Rect) {
+/// `surface` は widget id を面ごとに分けるためのもの (出す面を決めるのは caller)。
+pub(crate) fn draw_rename_input(
+    app: &AppData,
+    ui: &mut Ui<'_, AppData>,
+    surface: TrackRenameSurface,
+    track_id: u32,
+    rect: Rect,
+) {
     let input_rect = Rect {
         x: rect.x + 2.0,
         y: rect.y + 2.0,
@@ -172,7 +203,7 @@ fn draw_rename_input(app: &AppData, ui: &mut Ui<'_, AppData>, track_id: u32, rec
         h: 22.0,
     };
     let resp = ui.text_input_at_focused(
-        ("track_rename", track_id),
+        ("track_rename", surface, track_id),
         input_rect,
         &app.cur.peph.track_rename_text,
         &ui.text_input_style(),
@@ -182,7 +213,8 @@ fn draw_rename_input(app: &AppData, ui: &mut Ui<'_, AppData>, track_id: u32, rec
             })
         },
     );
-    // Enter (committed) でも外クリック (blurred = focus loss) でも確定する。
+    // Enter (committed) でも外クリック (blurred = focus loss) でも確定する。 外の press が入力欄に届かなくても
+    // (先に描いた部品が取った / Mixer の横スクロールの外を押した)、 focus を失った次のフレームに blurred が立つ。
     // Esc は root の escape handler が CancelRenameTrack を出す (blurred には乗らない)。
     if resp.committed || resp.blurred {
         ui.push_edit(Edit::mutate(|app: &mut AppData| {

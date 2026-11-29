@@ -45,7 +45,7 @@ pub mod chord_tools;
 pub mod inspector_view;
 
 pub use loudness::{LoudnessPhase, LoudnessState};
-pub use project::{ProjectEphemeral, ProjectIpc, ProjectState, ProjectView, ProjectVoicevox};
+pub use project::{ProjectEphemeral, ProjectIpc, ProjectState, ProjectView, ProjectVoicevox, TrackRenameSurface};
 pub use tabs::Tabs;
 pub use song_doc::{EditScope, GestureOwner, HistoryJump, SongDoc, StreamGesture};
 pub use plugin_params::PluginParamTable;

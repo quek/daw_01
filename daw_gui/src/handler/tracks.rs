@@ -1109,13 +1109,15 @@ impl AppData {
 
     /// トラック名の inline rename を開始する。未命名なら表示中の番号を初期値に入れる — 空欄から
     /// 打ち直させると「いま何という名前なのか」が消える (列名の [`Self::begin_rename_scene`] と同じ)。
-    pub(crate) fn begin_rename_track(&mut self, track_id: u32) {
+    /// `surface` = 入力欄を出す面 (始めた面にだけ出す)。
+    pub(crate) fn begin_rename_track(&mut self, track_id: u32, surface: TrackRenameSurface) {
         let song = self.cur.song_doc.song();
         let Some(i) = song.track_index_by_id(track_id) else {
             return;
         };
         self.cur.peph.track_rename_text = song.tracks[i].display_name(i).into_owned();
         self.cur.peph.track_rename_id = Some(track_id);
+        self.cur.peph.track_rename_surface = surface;
     }
 
     /// トラック名の確定。空文字、またはいまの位置の自動名 (番号) と同じ文字列は「未命名へ戻す」

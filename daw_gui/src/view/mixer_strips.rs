@@ -2,7 +2,7 @@
 //! ストリップが横並びで描画される。
 //!
 //! 各 strip:
-//!   - トラック名
+//!   - トラック名 (クリックで選択 / ドラッグで並べ替え / ダブルクリックで改名 / 右クリックでトラックのメニュー)
 //!   - M (mute) / S (solo) / R (録音待機) toggle
 //!   - Pan knob + その右の数値欄 (drag / 打ち込みで編集可)
 //!   - Volume fader (縦) + L/R peak meter
@@ -10,7 +10,7 @@
 use common::model::{AutomationTarget, SendMode, TrackBuiltinParam};
 use daw_ui_core::{
     DragInfo, DragKind, Edit, KnobStyle, LevelMeterStyle, MeterBallistic, MeterScale, SCROLLBAR_W,
-    ScrubableNumberStyle, ToggleButtonStyle, Ui,
+    ScrubableNumberStyle, ToggleButtonStyle, Ui, WidgetId,
 };
 
 use common::automation::{norm_to_plain, plain_to_norm};
@@ -28,6 +28,7 @@ use daw_ui_renderer::{Color, Rect, RectCommand};
 use crate::theme::Theme;
 
 use crate::app::{AppData, AppEvent, ModControlDomain};
+use crate::state::TrackRenameSurface;
 use crate::widgets::select_modifier::SelectModifier;
 
 const STRIP_WIDTH: f32 = 80.0;
@@ -256,24 +257,47 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, split_h: f32) {
     let grid_h = ml::grid_height(app);
     // ホイールは横スクロールより先に取る (格子の上の縦ホイールは行のスクロール)。
     ml::take_wheel(app, ui, &lview, Rect { x: area.x, y: area.y, w: area.w, h: grid_h });
-    ml::follow_ring(app, ui, &lview, "mixer_strips", scroll_w, pitch, visible_order.len());
+    ml::follow_ring(app, ui, &lview, STRIPS_SCROLL_ID, scroll_w, pitch, visible_order.len());
     let head_clip = Rect { x: scroll_x, y: area.y, w: scroll_w, h: launcher_head };
-    ui.scroll_area("mixer_strips", scroll_rect, (content_w, area.h), |ui, offset| {
+    // 名前バンド (選択のクリック / 並べ替えのドラッグ)。 group strip は左端の折り畳み disclosure を避けて
+    // 帯を右にずらす (disclosure クリックが選択を巻き込まないように)。
+    let name_band_of = |x: f32, is_group: bool| {
+        let band_x0 = if is_group { x + DISCLOSURE_ZONE_W } else { x };
+        Rect { x: band_x0, y: name_band_y, w: x + STRIP_WIDTH - band_x0, h: NAME_BAND_H }
+    };
+    // この面 (Mixer) で改名中のトラック。 アレンジのヘッダで始めた改名はヘッダ側に入力欄が出る。
+    // 確定は入力欄の `blurred` (外を押した / focus を失った) と Enter だけ (他の改名と同じ 1 本)。
+    let renaming = app.cur.peph.track_rename_id.filter(|_| app.cur.peph.track_rename_surface == TrackRenameSurface::Mixer);
+    reveal_renaming_strip(ui, renaming, &visible_order, pitch, scroll_w);
+    ui.scroll_area(STRIPS_SCROLL_ID, scroll_rect, (content_w, area.h), |ui, offset| {
         scroll_off.set(offset.0);
         for (i, entry) in strips.iter().enumerate() {
             let x = scroll_x - offset.0 + (i as f32) * pitch;
-            // 名前バンド (選択のクリック / 並べ替えのドラッグ)。 group strip は左端の折り畳み disclosure を避けて
-            // 帯を右にずらす (disclosure クリックが選択を巻き込まないように)。 ドラッグは画面外へスクロールした
-            // strip でも続くよう、 可視判定の前に毎フレーム呼ぶ。
-            let band_x0 = if entry.is_group { x + DISCLOSURE_ZONE_W } else { x };
-            let name_band = Rect { x: band_x0, y: name_band_y, w: x + STRIP_WIDTH - band_x0, h: NAME_BAND_H };
+            // ドラッグは画面外へスクロールした strip でも続くよう、 可視判定の前に毎フレーム呼ぶ。
+            // 改名中の strip は入力欄が同じ場所に乗るので、 帯の press (選択 / 並べ替え) を止める
+            // (帯は入力欄より先に描くので、 止めないと入力欄の中の press を帯が先に取る)。
+            let name_band = name_band_of(x, entry.is_group);
+            let renaming_this = renaming == Some(entry.track_id);
             let in_view = ptr.is_some_and(|(px, py)| scroll_rect.contains(px, py));
-            let drag_rect = if in_view { name_band } else { Rect { w: 0.0, h: 0.0, ..name_band } };
+            let drag_rect = if in_view && !renaming_this { name_band } else { Rect { w: 0.0, h: 0.0, ..name_band } };
             if let Some(info) = ui.take_drag_in_rect(("mixer_strip_reorder", entry.track_id), drag_rect) {
                 reorder.set(Some((entry.track_id, info)));
             }
             if x + STRIP_WIDTH < scroll_x || x > scroll_x + scroll_w {
                 continue;
+            }
+            // 名前の行 (group strip は折り畳み disclosure も含む行全体)。 右クリック = アレンジのヘッダと同じ
+            // トラックのメニュー、 ダブルクリック = 改名 (アレンジのヘッダと同じく disclosure の上でも改名する。
+            // 折り畳みは 2 回反転して元に戻る)。 1 回目のクリックは上の帯が選択として処理する。 改名中の strip
+            // では入力欄の中のダブルクリックを奪わない。 popup が開いている間は拾わない (メニュー項目のクリック
+            // が下へ漏れる)。 横スクロールの外の press は `scroll_area` の hit clip が届けない。
+            let name_row = Rect { x, y: name_band_y, w: STRIP_WIDTH, h: NAME_BAND_H };
+            crate::view::track_header_menu::menu(app, ui, TrackRenameSurface::Mixer, entry.track_id, name_row);
+            if !renaming_this && ui.take_double_click_in_rect(name_row).is_some() && !ui.has_open_popups() {
+                let track_id = entry.track_id;
+                ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+                    app.handle_event(AppEvent::BeginRenameTrack { track_id, surface: TrackRenameSurface::Mixer });
+                }));
             }
             ml::draw_column(app, ui, &lview, entry.track_id, x, STRIP_WIDTH, area.y, head_clip);
             let strip_rect = Rect { x, y: strip_y, w: STRIP_WIDTH, h: strip_h };
@@ -285,6 +309,16 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, split_h: f32) {
                 hovered_strip = Some(entry.track_id);
             }
             draw_track_strip(app, ui, entry, strip_rect, sends_rows, &scope);
+            // 入力欄は strip の上 (最前面) に、 名前バンドの位置へ重ねる。
+            if renaming_this {
+                crate::view::track_header_menu::draw_rename_input(
+                    app,
+                    ui,
+                    TrackRenameSurface::Mixer,
+                    entry.track_id,
+                    name_band,
+                );
+            }
         }
     });
     let grid = Rect { x: scroll_x, y: area.y, w: scroll_w, h: grid_h };
@@ -310,6 +344,38 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, split_h: f32) {
             app.cur.peph.mixer_hovered_track = hovered_strip;
         }));
     }
+}
+
+/// ストリップの横スクロール (`scroll_area`) の id。
+const STRIPS_SCROLL_ID: &str = "mixer_strips";
+
+/// Mixer で改名を始めたとき、その strip が横スクロールの外なら見える位置へ送る (F2 / メニューの Rename は
+/// 見えていない strip でも始まる。送らないと入力欄がどこにも出ないまま改名だけが始まる)。送るのは始めた 1 回
+/// だけ — 改名中に自分でスクロールして外へ出したら引き戻さない (入力欄は戻したときに再び出る)。
+/// ストリップを描く前 (= `scroll_area` の前) に呼ぶ。`order` = 可視 strip の並び (畳んだ group の配下は居ない)。
+fn reveal_renaming_strip(ui: &mut Ui<'_, AppData>, renaming: Option<u32>, order: &[u32], pitch: f32, viewport_w: f32) {
+    #[derive(Default)]
+    struct Revealed(Option<u32>);
+    let seen = ui.widget_state::<Revealed>(WidgetId::ROOT.child(b"mixer_rename_reveal"));
+    if seen.0 == renaming {
+        return;
+    }
+    seen.0 = renaming;
+    let Some(i) = renaming.and_then(|id| order.iter().position(|&t| t == id)) else {
+        return;
+    };
+    let (off_x, off_y) = ui.scroll_offset(STRIPS_SCROLL_ID);
+    #[allow(clippy::cast_precision_loss)]
+    let x0 = i as f32 * pitch;
+    let x1 = x0 + STRIP_WIDTH;
+    let next = if x0 < off_x {
+        x0
+    } else if x1 > off_x + viewport_w {
+        (x1 - viewport_w).min(x0)
+    } else {
+        return;
+    };
+    ui.set_scroll_offset(STRIPS_SCROLL_ID, (next.max(0.0), off_y));
 }
 
 /// r.md #145: 並べ替えのドラッグをクリック (選択) と分ける横移動量 (px)。

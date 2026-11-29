@@ -575,7 +575,10 @@ fn inline_rename_suppresses_the_delete_surface() {
     select_track_single(&mut app, 1);
     assert_eq!(app.edit_surface(false), Some(EditSurface::Tracks));
 
-    app.handle_event(AppEvent::BeginRenameTrack(ids[1]));
+    app.handle_event(AppEvent::BeginRenameTrack {
+        track_id: ids[1],
+        surface: daw_gui::state::TrackRenameSurface::Header,
+    });
     assert_eq!(
         app.edit_surface(false),
         None,

@@ -885,9 +885,7 @@ impl AppData {
             AppEvent::SetTracksEnabled { track_ids, enabled } => self.set_tracks_enabled(track_ids, enabled),
             AppEvent::DuplicateTracksShared(track_ids) => self.duplicate_tracks(track_ids, true),
             AppEvent::DuplicateTracksUnique(track_ids) => self.duplicate_tracks(track_ids, false),
-            AppEvent::BeginRenameTrack(track_id) => {
-                self.begin_rename_track(track_id);
-            }
+            AppEvent::BeginRenameTrack { track_id, surface } => self.begin_rename_track(track_id, surface),
             AppEvent::RenameTrackChanged(text) => {
                 self.cur.peph.track_rename_text = text;
             }
