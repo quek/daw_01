@@ -1,5 +1,6 @@
 //! handler::render_wait — オフライン描画 (WAV / Video 書き出し・ラウドネス解析・Bounce・Glue) を **plugin の読み込みが
-//! 全部確定してから** 始める門と、読み込み待ちで預かった要求 (再生の A7 を含む) を出す唯一の口。
+//! 全部確定し、plugin state の往復も済んでから** 始める門と、待ちで預かった要求 (再生の A7 を含む) を出す唯一の口。
+//! (往復を待つ理由は [`AppData::offline_render_must_wait`]。)
 //!
 //! 読み込み中の plugin を鳴らすトラックは engine のグラフに入らない (r.md #131、`Song::executable_mask`) ので、
 //! そのまま焼くとそのトラックは無音になる。しかも書き出し / 解析の間は読み込み応答を捨てる (`AppData::handle_event`
@@ -10,14 +11,40 @@
 use crate::state::*;
 
 impl AppData {
-    /// plugin の読み込みが 1 つでも応答待ちか (オフライン描画の入口が [`Self::defer_render`] するか決める)。
+    /// plugin の読み込みが 1 つでも応答待ちか (再生の A7 と、オフライン描画が待つかの片方)。
     #[must_use]
     pub(crate) fn plugin_loads_pending(&self) -> bool {
         !self.cur.pipc.pending_plugin_loads.is_empty()
     }
 
-    /// 読み込みが確定するまで `render` の開始を預かる。入口は自分の検査を済ませてから、[`Self::plugin_loads_pending`]
-    /// のときだけこれを呼んで return する。
+    /// オフライン描画を今は始めず [`Self::defer_render`] で預けるか。plugin の読み込み待ちに加えて、**plugin state の
+    /// 往復 (保存 / deferred edit / 履歴ジャンプ / コピー / autosave …) の応答待ち**も待つ — 書き出し / 解析の間は
+    /// その応答を捨てる (`handle_event` の block-list) ので、往復の途中で走り出すと往復が終われず、watchdog が
+    /// 「プラグインが応答しない」として保存を中止する (Save の直後に解析を始めると起きていた)。往復は通常 1 秒未満で、
+    /// host が詰まっても watchdog (30 秒) が畳むので、待ちは必ず終わる。
+    #[must_use]
+    pub(crate) fn offline_render_must_wait(&self) -> bool {
+        self.plugin_loads_pending() || !self.cur.pipc.pending_state_queue.is_empty()
+    }
+
+    /// 預かっている描画の待機表示 (書き出しのオーバーレイ / 解析のレポート窓 / Bounce・Glue のステータスバー共通)。
+    #[must_use]
+    pub fn render_wait_label(&self) -> String {
+        let loads = self.cur.pipc.pending_plugin_loads.len();
+        if loads > 0 {
+            format!("プラグインの読み込みを待っています... (残 {loads})")
+        } else {
+            "プラグインの状態の取得を待っています...".to_string()
+        }
+    }
+
+    /// 預かっている理由の短い形 (別の描画を断るときの status 用)。
+    fn render_wait_reason(&self) -> &'static str {
+        if self.plugin_loads_pending() { "プラグイン読み込み中" } else { "プラグインの状態の取得中" }
+    }
+
+    /// 読み込み (と state の往復) が確定するまで `render` の開始を預かる。入口は自分の検査を済ませてから、
+    /// [`Self::offline_render_must_wait`] のときだけこれを呼んで return する。
     ///
     /// 書き出し / 解析 ([`PendingRender::blocks_screen`]) は押した時点で始まっている扱い — 走り出すときと同じく再生を
     /// 止め、止めた再生を読み込み後に戻す予約 (A7) も捨てる (`stop` が捨てる。戻した直後に描画の開始が止めることに
@@ -30,7 +57,8 @@ impl AppData {
         tracing::info!(
             render = render.name(),
             remaining = self.cur.pipc.pending_plugin_loads.len(),
-            "offline render waits for plugin loads"
+            state_requests = self.cur.pipc.pending_state_queue.len(),
+            "offline render waits for plugin loads / plugin-state round-trip"
         );
         self.cur.transport.pending_render = Some(render);
     }
@@ -49,10 +77,15 @@ impl AppData {
         if self.cur.transport.pending_play.is_some() && !self.audio_decode_pending() {
             self.fire_pending_play();
         }
+        // 描画は state の往復も済んでから ([`Self::offline_render_must_wait`])。往復が済む / 中止される経路も
+        // `handle_event` を通るので、ここで待てば済んだ直後に出る。
+        if self.offline_render_must_wait() {
+            return;
+        }
         let Some(render) = self.cur.transport.pending_render.take() else {
             return;
         };
-        tracing::info!(render = render.name(), "plugin loads settled; starting the offline render");
+        tracing::info!(render = render.name(), "plugin loads and state round-trips settled; starting the offline render");
         match render {
             PendingRender::Wav { path, range } => self.export_wav_to(path, range),
             PendingRender::Video { output_path, range_beats, resolution, framerate } => {
@@ -82,7 +115,7 @@ impl AppData {
     /// 最中に始めて engine に弾かれる (書き出し中の Bounce、Bounce 中の書き出し)。
     pub(crate) fn refuse_render_while_another(&mut self, what: &str) -> bool {
         let busy = if let Some(render) = &self.cur.transport.pending_render {
-            format!("{}の開始待ち (プラグイン読み込み中)", render.name())
+            format!("{}の開始待ち ({})", render.name(), self.render_wait_reason())
         } else if self.cur.loudness.phase.is_busy() {
             "ラウドネス解析の実行中".to_string()
         } else if self.export_or_analysis_busy() {

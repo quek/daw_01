@@ -60,13 +60,10 @@ impl AppData {
     #[must_use]
     pub fn edit_surface(&self, is_pianoroll_active: bool) -> Option<EditSurface> {
         use EditSurface as S;
-        // 0. inline リネーム中はどの面も対象にしない (上記 doc 参照)。
-        //    r.md #87 の列見出し rename も 4 つ目の rename 状態として同列に扱う —
-        //    列見出しの rect は可視列ぶんしか積まれないので、打っている途中に帯を
-        //    横スクロールするだけで入力欄が描かれなくなり、typing lock が外れて
-        //    Delete が選択セルの削除に化ける (view の描画状態に依存しない
-        //    ドメイン側のガードがここに要る理由そのもの)。
-        if self.cur.peph.inline_rename_active() || self.cur.launcher.scene_rename_id.is_some() {
+        // 0. inline リネーム中はどの面も対象にしない (上記 doc 参照)。 対象の rename 状態の列挙は
+        //    `ProjectState::inline_rename_active` が持つ (列見出し / インスペクタの chain 名のように、
+        //    帯やインスペクタをスクロールするだけで入力欄が描かれなくなるものも全部)。
+        if self.cur.inline_rename_active() {
             return None;
         }
         // 選択集合は面を跨いで共存できる (lasso は automation の点とクリップを両方拾う、

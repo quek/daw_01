@@ -348,13 +348,10 @@ fn draw_header_row(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect, y: f32) 
 /// 進捗バー。
 fn draw_progress(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect, y: f32) -> f32 {
     let p = &app.theme.core;
-    let waiting_loads = matches!(app.cur.transport.pending_render, Some(crate::state::PendingRender::Loudness { .. }));
+    let waiting = matches!(app.cur.transport.pending_render, Some(crate::state::PendingRender::Loudness { .. }));
     let (frac, label) = match app.cur.loudness.phase {
-        // plugin の読み込みが確定したら走査を始める (中止は預かった解析を捨てる)。
-        _ if waiting_loads => (
-            0.0,
-            format!("プラグインの読み込みを待っています... (残 {})", app.cur.pipc.pending_plugin_loads.len()),
-        ),
+        // plugin の読み込み (と state の往復) が確定したら走査を始める (中止は預かった解析を捨てる)。
+        _ if waiting => (0.0, app.render_wait_label()),
         LoudnessPhase::AwaitingReinit { .. } => (0.0, "プラグインを初期化中...".to_string()),
         _ => {
             let f = app.cur.loudness.report.as_ref().map_or(0.0, |r| r.progress());

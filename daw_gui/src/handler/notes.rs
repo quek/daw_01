@@ -10,6 +10,20 @@ use common::model::Note;
 /// 消音は `on_tick` (33ms 間隔) が拾うので、それより十分長く取る。
 pub(super) const NUDGE_AUDITION_LEN: std::time::Duration = std::time::Duration::from_millis(220);
 
+/// `notes` の `items` (`(content 内 index, 歌詞)`) を書く。どれかを変えたら `true`。
+fn set_lyrics_in(notes: &mut [Note], items: &[(usize, Option<String>)]) -> bool {
+    let mut changed = false;
+    for (local, lyric) in items {
+        if let Some(n) = notes.get_mut(*local)
+            && n.lyric != *lyric
+        {
+            n.lyric.clone_from(lyric);
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// クリップ `r` で「複製の行き先」を出す。 返り値は
 /// `(content-local な行き先区間, 範囲が掛かっている鍵盤行)`。
 fn dup_dest_in_clip(
@@ -74,21 +88,24 @@ fn duplicate_notes_over(
 
 impl AppData {
     /// 選択中ノートを clipboard envelope (`ClipboardPayload::Notes`) JSON に。
-    /// 何も copy できない (選択無し / クリップ未選択 / シリアライズ失敗) 場合は `None`。
+    /// 何も copy できない (選択無し / シリアライズ失敗) 場合は `None`。
     /// 戻り値は `(json, note_count)`。status_message は `&self` を保つため呼び出し側で書く。
     /// 時間は選択群の最早 start を 0 とした相対に正規化する (paste でマウス拍に置く)。
     pub fn copy_notes_clip(&self) -> Option<(String, usize)> {
-        let r = self.selected_clip_ref()?;
-        if self.selected_note_ids().is_empty() {
-            return None;
-        }
-        let track = self.cur.song_doc.song().track_by_id(r.track_id)?;
-        let clip = track.clip_by_id(r.clip_id)?;
-        let notes = self.cur.song_doc.song().clip_notes(clip);
+        // 選択は packed note id (表示中の全クリップに跨る)。各ノートを所属クリップの content 原点で
+        // song の拍に直してから集める (最早を 0 にそろえるので、クリップを跨いでも並びが保たれる)。
+        let shown = self.shown_pianoroll_clips();
+        let song = self.cur.song_doc.song();
         let mut copied: Vec<Note> = self
             .selected_note_ids()
-            .iter()
-            .filter_map(|i| notes.get(*i as usize).cloned())
+            .into_iter()
+            .filter_map(|id| {
+                let (key, local) = Self::decode_note_id_in(&shown, id)?;
+                let clip = song.clip_by_key(key)?;
+                let mut note = song.clip_notes(clip).get(local)?.clone();
+                note.start_beat += clip.content_origin_beat();
+                Some(note)
+            })
             .collect();
         if copied.is_empty() {
             return None;
@@ -156,8 +173,8 @@ impl AppData {
 
     /// gui_01 #018 (M14 Phase 64): velocity lane drag の release frame で
     /// 1 batch 発行される `(note_id, new_velocity)` 列を一括適用。 widget
-    /// から渡される id は piano_roll widget 上の `NoteId` (= clip 内 note
-    /// index に同じ値域、 daw_01 でも u32)。 1 batch を 1 Undo step とする
+    /// から渡される id は piano_roll widget 上の `NoteId` (= packed note id。
+    /// clip 内 index ではない)。 1 batch を 1 Undo step とする
     /// ため、 push_undo_snapshot は handle_event の auto push 経路に任せる
     /// (`is_undoable` で `SetNoteVelocities` を許可)。 host への LoadSong は
     /// edit_song の epoch bump を runner の frame flush が 1 frame 1 回で送る。
@@ -230,82 +247,83 @@ impl AppData {
         });
     }
 
-    /// `selected_clip` の note の pitch を最寄り in-scale に一括補正。
+    /// note の pitch を最寄り in-scale に一括補正。対象は選択ノート (表示中の全クリップに跨る) か、
+    /// 選択が無ければ `selected_clip` の全ノート。
     /// 各 note の start_beat 時点の scale を尊重 (転調をまたぐ note は
     /// それぞれの local scale で snap される)。
     pub(crate) fn quantize_pitches_to_scale(&mut self, target: QuantizePitchTarget) {
-        let Some(r) = self.selected_clip_ref() else {
-            return;
-        };
         if self.cur.song_doc.song().scale_changes.is_empty() {
             self.ui_ephemeral.status_message =
                 "Scale が設定されていません (Transport bar の Key dropdown で設定)".to_string();
             return;
         }
-        let Some(track) = self.cur.song_doc.song().track_by_id(r.track_id) else {
-            return;
+        let mut count = 0;
+        match target {
+            // 選択は packed note id。所属クリップ (content) ごとに分けて、そのクリップの中で寄せる。
+            QuantizePitchTarget::SelectedNotes => {
+                let selected = self.selected_note_ids();
+                self.for_each_note_clip_group(selected.into_iter().map(|id| (id, ())), |app, slot, r, items| {
+                    let locals: Vec<u32> = items.iter().map(|&(local, ())| local as u32).collect();
+                    count += app.snap_note_pitches_to_scale(slot, r, Some(&locals));
+                });
+            }
+            QuantizePitchTarget::SelectedClipAllNotes => {
+                let Some(r) = self.selected_clip_ref() else {
+                    return;
+                };
+                // 表示中でなければ選択にこのクリップのノートは居ない (存在しない slot = 選択はそのまま)。
+                let slot = self.shown_pianoroll_clips().iter().position(|k| *k == r).unwrap_or(usize::MAX);
+                count = self.snap_note_pitches_to_scale(slot, r, None);
+            }
+        }
+        self.ui_ephemeral.status_message = if count == 0 {
+            "対象 note は既に in-scale です".to_string()
+        } else {
+            format!("{count} 件の note を scale に補正しました")
         };
-        let Some(clip) = track.clip_by_id(r.clip_id) else {
-            return;
+    }
+
+    /// クリップ `r` (表示 slot `slot`) のノート `locals` (content 内 index、`None` = 全部) の pitch を、
+    /// 各ノートの開始位置の scale へ寄せる。戻り値は寄せたノートの数。
+    fn snap_note_pitches_to_scale(&mut self, slot: usize, r: ClipKey, locals: Option<&[u32]>) -> usize {
+        let song = self.cur.song_doc.song();
+        let Some(clip) = song.clip_by_key(r) else {
+            return 0;
         };
         // r.md #44: note は content-local なので song-absolute 化は content 原点基準。
-        let clip_start_beat = clip.content_origin_beat();
-        // immutable borrow で snap 計算を済ませてから可変借用に切り替える
-        // (= borrow checker 衝突回避)。 `Song::clip_notes` は `Clip` を経由する
-        // shared note 取得 helper、 mutable 版は `notes_in_clip_mut`。
-        let snaps: Vec<(u32, u8)> = {
-            let notes = self.cur.song_doc.song().clip_notes(clip);
-            let target_indices: Vec<u32> = match target {
-                QuantizePitchTarget::SelectedNotes => self.selected_note_ids(),
-                QuantizePitchTarget::SelectedClipAllNotes => {
-                    (0..notes.len() as u32).collect()
-                }
-            };
-            target_indices
-                .iter()
-                .filter_map(|&i| {
-                    let n = notes.get(i as usize)?;
-                    let global_beat = clip_start_beat + n.start_beat;
-                    let new_pitch = self
-                        .cur.song_doc.song()
-                        .scale_at(global_beat)
-                        .map(|sc| sc.snap(n.pitch))
-                        .unwrap_or(n.pitch);
-                    if new_pitch != n.pitch {
-                        Some((i, new_pitch))
-                    } else {
-                        None
-                    }
-                })
-                .collect()
+        let origin = clip.content_origin_beat();
+        let notes = song.clip_notes(clip);
+        let all: Vec<u32>;
+        let targets = match locals {
+            Some(locals) => locals,
+            None => {
+                all = (0..notes.len() as u32).collect();
+                &all
+            }
         };
-        let count = snaps.len();
-        if count == 0 {
-            self.ui_ephemeral.status_message =
-                "対象 note は既に in-scale です".to_string();
-            return;
-        }
-        // pitch 補正で異なる pitch が同一 pitch に丸まると同一ピッチの
-        // 重なりが生じ得るので、補正した note を勝者として重なり解消する。
-        let winners: Vec<u32> = snaps.iter().map(|&(i, _)| i).collect();
-        // 選択は範囲からの導出なので、編集の**前**に捕まえる。
-        let sel = self.selected_note_ids();
-        let remap = self
-            .edit_song(move |song| {
-                let notes = song.notes_in_clip_mut(r)?;
-                for (i, new_pitch) in snaps {
-                    if let Some(n) = notes.get_mut(i as usize) {
-                        n.pitch = new_pitch;
-                    }
-                }
-                Some(resolve_note_overlaps(notes, &winners))
+        let snaps: Vec<(u32, u8)> = targets
+            .iter()
+            .filter_map(|&i| {
+                let n = notes.get(i as usize)?;
+                let new_pitch = song.scale_at(origin + n.start_beat).map_or(n.pitch, |sc| sc.snap(n.pitch));
+                (new_pitch != n.pitch).then_some((i, new_pitch))
             })
-            .flatten();
-        if let Some(remap) = remap {
-            self.set_note_selection(&(remap_indices(&remap, &sel)));
+            .collect();
+        if snaps.is_empty() {
+            return 0;
         }
-        self.ui_ephemeral.status_message =
-            format!("{count} 件の note を scale に補正しました");
+        let count = snaps.len();
+        // pitch 補正で異なる pitch が同一 pitch に丸まると同一ピッチの重なりが生じ得るので、
+        // 補正した note を勝者として重なり解消する (選択の追従も `edit_clip_notes` が持つ)。
+        self.edit_clip_notes(slot, r, move |notes| {
+            for &(i, new_pitch) in &snaps {
+                if let Some(n) = notes.get_mut(i as usize) {
+                    n.pitch = new_pitch;
+                }
+            }
+            snaps.iter().map(|&(i, _)| i).collect()
+        });
+        count
     }
 
     pub(crate) fn add_note(
@@ -721,36 +739,18 @@ impl AppData {
     }
 
     /// gui_01 #017 (M14 Phase 59): piano_roll widget が L キー → Enter
-    /// commit で発行する歌詞分配 batch を、 指定 `clip_ref` 内の note に
-    /// 適用。 各 entry は `(note_index, Option<String>)`、 widget 側で空文字列
-    /// は `None` に正規化済み (= 歌詞削除)。 clip_ref が無効なら no-op。
-    pub(crate) fn set_note_lyrics(&mut self, clip_ref: ClipKey, updates: &[(u32, Option<String>)]) {
-        // r.md #64: ロック中トラックの note は編集不可。 歌詞編集 (L) は選択ノートから
-        // 起動するので通常ここへ来ないが、 選択したまま L でロックすると stale な選択が
-        // 残るので、 書き込み口でも塞ぐ。
-        if self.reject_write_if_pianoroll_locked(clip_ref) {
-            return;
-        }
-        self.edit_song_checked(|song| {
-            let Some(notes) =
-                song.notes_in_clip_mut(clip_ref)
-            else {
-                return false;
-            };
-            let mut changed = false;
-            for (id, lyric) in updates {
-                if let Some(n) = notes.get_mut(*id as usize) {
-                    let normalised = lyric.as_ref().and_then(|s| {
-                        let t = s.trim();
-                        if t.is_empty() { None } else { Some(t.to_string()) }
-                    });
-                    if n.lyric != normalised {
-                        n.lyric = normalised;
-                        changed = true;
-                    }
-                }
-            }
-            changed
+    /// commit で発行する歌詞分配 batch を適用する。 各 entry は `(packed note id, Option<String>)`
+    /// (分配は後続のクリップのノートへも続くので、所属クリップごとに分けて書く)。 widget 側で空文字列
+    /// は `None` に正規化済み (= 歌詞削除)。
+    pub(crate) fn set_note_lyrics(&mut self, updates: &[(u32, Option<String>)]) {
+        // r.md #64: ロック中トラックの note は編集不可 (歌詞編集は選択ノートから起動するので通常ここへ
+        // 来ないが、選択したまま L でロックすると stale な選択が残る)。`for_each_note_clip_group` が
+        // ロック中クリップの entry を落とす。
+        let normalised = updates.iter().map(|(id, lyric)| {
+            (*id, lyric.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string))
+        });
+        self.for_each_note_clip_group(normalised, |app, _slot, r, items| {
+            app.edit_song_checked(|song| song.notes_in_clip_mut(r).is_some_and(|notes| set_lyrics_in(notes, items)));
         });
     }
 
@@ -836,5 +836,88 @@ impl AppData {
         } else {
             "Join: ノートを結合しました".into()
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use common::model::{Clip, ClipContent, ClipKey, MidiContent, Note, Track};
+    use common::scale::{Scale, ScaleChange};
+
+    use crate::app::{AppData, AppEvent, QuantizePitchTarget};
+
+    /// C major の曲に、クリップ a (曲 0 拍: C# 61 と D# 63) と b (曲 8 拍: C# 61) を並べてピアノロールに出し、
+    /// **両方のクリップに跨る**選択で a と b の C# を選ぶ (矩形選択と同じく、両クリップの鍵盤行が範囲に入る)。
+    /// a の D# は選んでいない。
+    fn app_selecting_across_two_clips() -> (AppData, ClipKey, ClipKey) {
+        let mut app = crate::test_support::headless_app();
+        let (a, b) = (ClipKey { track_id: 1, clip_id: 1 }, ClipKey { track_id: 1, clip_id: 2 });
+        app.edit_song(|song| {
+            song.tracks.clear();
+            song.scale_changes.push(ScaleChange { beat: 0.0, root: 0, scale: Scale::Major });
+            let note = |id, start_beat, pitch| Note { id, start_beat, duration_beats: 1.0, pitch, velocity: 100, ..Note::default() };
+            let midi = |notes| ClipContent::Midi(MidiContent { notes, next_note_id: 3 });
+            song.clip_contents.insert(101, midi(vec![note(1, 0.5, 61), note(2, 2.5, 63)]));
+            song.clip_contents.insert(102, midi(vec![note(1, 0.5, 61)]));
+            let clip = |id, start_beat, content_id| Clip { id, start_beat, length_beats: 4.0, content_id, ..Clip::default() };
+            song.tracks.push(Track { id: 1, clips: vec![clip(1, 0.0, 101), clip(2, 8.0, 102)], next_clip_id: 3, ..Track::default() });
+        });
+        app.handle_event(AppEvent::SelectClip { target: a, additive: false });
+        app.handle_event(AppEvent::SelectClip { target: b, additive: true });
+        let mut ids = app.pack_note_ids_for(a, &[0]);
+        ids.extend(app.pack_note_ids_for(b, &[0]));
+        app.set_note_selection(&ids);
+        assert_eq!(app.shown_pianoroll_clips(), vec![a, b], "前提: 2 クリップを並べて出している");
+        assert_eq!(app.selected_note_ids().len(), 2, "前提: 両クリップの C# を選んでいる");
+        (app, a, b)
+    }
+
+    fn pitches(app: &AppData, key: ClipKey) -> Vec<u8> {
+        let song = app.cur.song_doc.song();
+        song.clip_notes(song.clip_by_key(key).expect("clip")).iter().map(|n| n.pitch).collect()
+    }
+
+    /// 選んだノートをそれぞれの所属クリップで寄せる (以前は packed id を代表クリップの index と取り違え、
+    /// 2 つ目のクリップの選択は無視され、代表クリップの同じ番号のノートが寄っていた)。
+    #[test]
+    fn スケール補正はクリップを跨ぐ選択をそれぞれのクリップで寄せる() {
+        let (mut app, a, b) = app_selecting_across_two_clips();
+        app.handle_event(AppEvent::QuantizePitchesToScale(QuantizePitchTarget::SelectedNotes));
+        assert_ne!(pitches(&app, a)[0], 61, "1 つ目のクリップの選んだノートが寄る");
+        assert_eq!(pitches(&app, a)[1], 63, "選んでいないノートは動かさない");
+        assert_ne!(pitches(&app, b)[0], 61, "2 つ目のクリップの選んだノートも寄る");
+        assert_eq!(app.selected_note_ids().len(), 2, "寄せた後も選んだまま");
+    }
+
+    /// 歌詞の分配 (L → Enter) は packed id の所属クリップへ書く (以前は代表クリップの index と取り違え、
+    /// 2 つ目のクリップのノートへの歌詞は黙って捨てられていた)。
+    #[test]
+    fn 歌詞はクリップを跨いでも所属クリップのノートへ書く() {
+        let (mut app, a, b) = app_selecting_across_two_clips();
+        let lyric = |app: &AppData, key: ClipKey| {
+            let song = app.cur.song_doc.song();
+            song.clip_notes(song.clip_by_key(key).expect("clip"))[0].lyric.clone()
+        };
+        let mut updates: Vec<(u32, Option<String>)> =
+            app.pack_note_ids_for(a, &[0]).into_iter().map(|id| (id, Some("あ".into()))).collect();
+        updates.extend(app.pack_note_ids_for(b, &[0]).into_iter().map(|id| (id, Some("い".into()))));
+        app.handle_event(AppEvent::SetNoteLyrics(updates));
+        assert_eq!(lyric(&app, a).as_deref(), Some("あ"));
+        assert_eq!(lyric(&app, b).as_deref(), Some("い"), "2 つ目のクリップのノートにも書く");
+    }
+
+    /// コピーはクリップを跨ぐ選択を全部運び、曲の上の並び (8 拍差) を保つ。
+    #[test]
+    fn ノートのコピーはクリップを跨ぐ選択を曲の並びのまま運ぶ() {
+        let (app, _, _) = app_selecting_across_two_clips();
+        let (json, count) = app.copy_notes_clip().expect("copy");
+        assert_eq!(count, 2);
+        let Some(crate::clipboard::ClipboardPayload::Notes(notes)) =
+            crate::clipboard::ClipboardEnvelope::from_json(&json).map(|e| e.payload)
+        else {
+            panic!("notes payload");
+        };
+        let starts: Vec<f64> = notes.iter().map(|n| n.start_beat).collect();
+        assert_eq!(starts, vec![0.0, 8.0]);
     }
 }

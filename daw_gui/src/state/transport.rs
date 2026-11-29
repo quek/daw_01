@@ -29,7 +29,8 @@ pub enum LoadPlayback {
     KeepPlaying,
 }
 
-/// plugin の読み込みが確定するのを待ってから始めるオフライン描画 ([`TransportState::pending_render`])。
+/// plugin の読み込み (と plugin state の往復) が確定するのを待ってから始めるオフライン描画
+/// ([`TransportState::pending_render`]、門は `AppData::offline_render_must_wait`)。
 ///
 /// 再生の A7 ([`TransportState::pending_play`]) と同じ規則: 読み込み中の plugin を鳴らすトラックは engine のグラフに
 /// 入らない (r.md #131) ので、そのまま焼くとそのトラックは無音になる。要求は **入口の引数** として持ち、読み込みが

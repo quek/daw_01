@@ -822,22 +822,6 @@ pub enum TrackRenameSurface {
     Mixer,
 }
 
-impl ProjectEphemeral {
-    /// inline リネームの入力欄が出ているか (トラック名 / セクション名 / クリップ名)。
-    ///
-    /// **rename 状態を足したらここへ足す。** `AppData::edit_surface` の手順 0 は
-    /// この述語で「リネーム中はどの面も対象にしない」を決めており、漏らすと
-    /// 入力欄が画面外へ出た瞬間に typing lock が外れて Delete が編集面へ抜ける
-    /// (r.md #87 の列見出し rename は `LauncherUiState` 側にあるので、面の
-    /// arbiter がその 1 つを別に足している)。
-    #[must_use]
-    pub fn inline_rename_active(&self) -> bool {
-        self.track_rename_id.is_some()
-            || self.section_rename_id.is_some()
-            || self.clip_rename.is_some()
-    }
-}
-
 /// 1 タブぶんの全状態。`AppData::cur` (いま見えているタブ) か `Tabs::parked` に居る。
 pub struct ProjectState {
     /// タブの住所 (プロセス生存中に再利用しない、`docs/plan_project_tabs.md` §1.1)。
@@ -871,6 +855,36 @@ pub struct ProjectState {
 }
 
 impl ProjectState {
+    /// inline リネームの入力欄が出ているか (トラック名 / セクション名 / クリップ名 / Parallel・chain 名 /
+    /// ランチャーの列見出し)。
+    ///
+    /// **rename 状態を足したらここへ足す。** `AppData::edit_surface` の手順 0 は
+    /// この述語で「リネーム中はどの面も対象にしない」を決めており、漏らすと
+    /// 入力欄が画面外へ出た瞬間 (スクロール) に typing lock が外れて Delete が編集面へ抜ける。
+    /// 足した状態は undo (`after_undo_redo`) と対象の消滅 (`reconcile_song_refs`) でも降ろすこと —
+    /// 入力欄が描かれなくなったまま立ち続けると、Delete / Cut / Copy がどの面にも効かなくなる。
+    #[must_use]
+    pub fn inline_rename_active(&self) -> bool {
+        self.peph.track_rename_id.is_some()
+            || self.peph.section_rename_id.is_some()
+            || self.peph.clip_rename.is_some()
+            || self.peph.renaming_chain.is_some()
+            || self.launcher.scene_rename_id.is_some()
+    }
+
+    /// [`Self::inline_rename_active`] の rename を全部取り消す (確定はしない)。Esc / undo / 曲の差し替えの口。
+    pub fn cancel_inline_renames(&mut self) {
+        self.peph.track_rename_id = None;
+        self.peph.track_rename_text.clear();
+        self.peph.section_rename_id = None;
+        self.peph.section_rename_text.clear();
+        self.peph.clip_rename = None;
+        self.peph.clip_rename_text.clear();
+        self.peph.renaming_chain = None;
+        self.launcher.scene_rename_id = None;
+        self.launcher.scene_rename_text.clear();
+    }
+
     /// このタブの**書き出し / 解析**が進行中か (WAV / video 書き出し・範囲ラウドネス解析)。
     /// 意味と使い分けは [`crate::app::AppData::export_or_analysis_busy`] (いまのタブ) が正本。
     /// 裏のタブも同じ述語で見る (`any_tab_export_or_analysis_busy`)。
@@ -879,6 +893,13 @@ impl ProjectState {
         self.transport.pending_video_export.is_some()
             || self.transport.export_stage.is_some()
             || self.loudness.phase.is_busy()
+    }
+
+    /// このタブが engine のオフライン描画を占有しているか (書き出し / 解析 / Bounce / Glue)。
+    /// 意味は [`crate::app::AppData::offline_render_busy`] (いまのタブ) が正本。
+    #[must_use]
+    pub fn offline_render_busy(&self) -> bool {
+        self.export_or_analysis_busy() || self.pipc.pending_clip_fx_bounce.is_some() || self.pipc.pending_glue_bake.is_some()
     }
 
     /// 空の Untitled プロジェクト (起動時 / `Ctrl+N` の新しいタブ)。

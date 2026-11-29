@@ -358,6 +358,13 @@ impl AppData {
         self.export_or_analysis_busy() || self.tabs.parked.iter().any(ProjectState::export_or_analysis_busy)
     }
 
+    /// いずれかのタブが engine のオフライン描画 (書き出し / 解析 / Bounce / Glue) を占有しているか。
+    /// 全タブの plugin に効く操作 (パニックの reinit) はこちらで止める。
+    #[must_use]
+    pub fn any_tab_offline_render_busy(&self) -> bool {
+        self.offline_render_busy() || self.tabs.parked.iter().any(ProjectState::offline_render_busy)
+    }
+
     /// いずれかのタブに未保存変更があるか (OS セッション終了のブロック理由 / 窓タイトル)。
     #[must_use]
     pub fn any_tab_dirty(&self) -> bool {

@@ -1048,9 +1048,7 @@ impl AppData {
             AppEvent::DeleteSelectedNotes => self.delete_selected_notes(),
             AppEvent::DuplicateSelectedNotes => self.duplicate_selected_notes(),
             AppEvent::CopyNotes(entries) => self.copy_notes(&entries),
-            AppEvent::SetNoteLyrics { clip_ref, lyrics } => {
-                self.set_note_lyrics(clip_ref, &lyrics);
-            }
+            AppEvent::SetNoteLyrics(lyrics) => self.set_note_lyrics(&lyrics),
             AppEvent::SetPianoRollTargetClip(key) => {
                 self.set_pianoroll_target_clip(key);
             }

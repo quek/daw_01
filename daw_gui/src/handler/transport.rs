@@ -388,7 +388,10 @@ impl AppData {
     /// master が戻る（クリック / reverb tail 復活）ことを防ぐ。engine 側にも
     /// plugin-host hang 用の安全 auto-release がある。
     pub(crate) fn panic(&mut self) {
-        if self.cur.transport.pending_video_export.is_some() || self.cur.transport.export_stage.is_some() {
+        // オフライン描画 (書き出し / 解析 / Bounce / Glue) の最中は、停止と全 plugin の reinit が描画中の engine / host を
+        // 崩すのでしない (描画中は engine がライブ出力を無音にするので、止める音も無い)。reinit は全タブの plugin に
+        // 効くので、裏のタブの描画も見る。
+        if self.any_tab_offline_render_busy() {
             return;
         }
         // r.md #51: `is_playing` で条件を付けない。 これは観測値なので、押した

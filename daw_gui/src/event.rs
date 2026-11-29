@@ -729,13 +729,10 @@ pub enum AppEvent {
     /// (元は据え置き)、複製を新選択にする。Undoable。
     CopyNotes(Vec<(u32, f64, u8)>),
     /// gui_01 #017 (M14 Phase 59) で piano_roll widget が L キー → Enter
-    /// commit 時に発行する歌詞分配バッチ。 各 `(note_id, lyric)` を指定
-    /// `clip_ref` 内で更新。 widget が空文字列を `None` に正規化済みなので
-    /// daw_01 側で `is_empty` 判定不要 (None = 歌詞削除)。 1 batch = 1 undo。
-    SetNoteLyrics {
-        clip_ref: ClipKey,
-        lyrics: Vec<(u32, Option<String>)>,
-    },
+    /// commit 時に発行する歌詞分配バッチ。 各 `(note_id, lyric)` の `note_id` は packed note id
+    /// (表示中の全クリップに跨る — 分配は後続のクリップのノートへも続く)。 widget が空文字列を
+    /// `None` に正規化済み (None = 歌詞削除)。 1 batch = 1 undo。
+    SetNoteLyrics(Vec<(u32, Option<String>)>),
     /// 複数表示ピアノロールの凡例 (legend) で対象 (target) クリップを切り替える。
     /// `selected_clip` (anchor) をこの clip にするだけ (選択集合 `selected_clips` は不変、
     /// `shown_pianoroll_clips` の順序 = packed id slot も不変なので `selected_notes` は維持)。
@@ -1752,7 +1749,7 @@ impl AppEvent {
             E::DuplicateSelectedNotes | E::CopyNotes(..) => "ノート複製",
             E::SetNoteVelocities(..) => "ベロシティ変更",
             E::SetNotesMuted { .. } => "ノートミュート",
-            E::SetNoteLyrics { .. } => "歌詞編集",
+            E::SetNoteLyrics(..) => "歌詞編集",
             E::QuantizeSelectedNotes { .. } => "ノートをクオンタイズ",
             E::QuantizePitchesToScale(..) => "ピッチをスケールに補正",
 

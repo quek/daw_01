@@ -344,8 +344,6 @@ impl AppData {
     /// 止める / 別の走査を始めさせない」判断はこの 1 つの述語に集約する。
     #[must_use]
     pub fn offline_render_busy(&self) -> bool {
-        self.export_or_analysis_busy()
-            || self.cur.pipc.pending_clip_fx_bounce.is_some()
-            || self.cur.pipc.pending_glue_bake.is_some()
+        self.cur.offline_render_busy()
     }
 }

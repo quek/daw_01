@@ -59,7 +59,7 @@ impl AppData {
         // 前回の結果は残さない (新しい範囲の途中経過と混ざって「どの範囲の値か」
         // が分からなくなる)。
         self.cur.loudness.report = None;
-        if self.plugin_loads_pending() {
+        if self.offline_render_must_wait() {
             return self.defer_render(PendingRender::Loudness { range });
         }
 

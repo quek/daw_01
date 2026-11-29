@@ -32,9 +32,9 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
     // ブロックする。`ui.modal` は真のモーダルで pointer 入力を遮断する
     // (gui_01 `pointer_blocked_by_modal_popup`)。
     let stage = app.cur.transport.export_stage;
-    // plugin の読み込みが確定するのを待っている書き出し (まだ stage は立っていない)。
+    // plugin の読み込み (と state の往復) が確定するのを待っている書き出し (まだ stage は立っていない)。
     let waiting = app.cur.transport.pending_render.as_ref().filter(|r| r.is_export());
-    let waiting_loads = waiting.map(|_| app.cur.pipc.pending_plugin_loads.len());
+    let waiting_label = waiting.map(|_| app.render_wait_label());
     // `pending_video_export` だけ立って stage 未設定の窓は実際には起きない
     // (`action_begin_export_mp4` が AudioRender を同時に立てる) が、防御的に
     // active 判定へ含めて取りこぼしを防ぐ。
@@ -82,7 +82,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
                     app.handle_event(AppEvent::CancelExport)
                 }));
             }
-            match (stage, waiting_loads) {
+            match (stage, waiting_label) {
                 (Some(ExportStage::VideoRender { done, total }), _) => {
                     let pct = fraction(done, total);
                     draw_progress(
@@ -102,11 +102,8 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
                     };
                     draw_progress(ui, panel, &count_text, pct);
                 }
-                // plugin の読み込みが確定したら書き出しが始まる (キャンセルは預かった書き出しを捨てる)。
-                (None, Some(remaining)) => {
-                    let text = format!("プラグインの読み込みを待っています... (残 {remaining})");
-                    draw_progress(ui, panel, &text, 0.0);
-                }
+                // plugin の読み込み (と state の往復) が確定したら書き出しが始まる (キャンセルは預かった書き出しを捨てる)。
+                (None, Some(text)) => draw_progress(ui, panel, &text, 0.0),
                 (None, None) => {
                     // pending_video_export だけ立っている理論上の窓
                     // (= AudioRender が立つ前)。indeterminate 表示。

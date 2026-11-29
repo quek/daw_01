@@ -1656,13 +1656,9 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                         response.lyric_overflow_morae =
                             morae.len().saturating_sub(target_ids.len());
                         if !updates.is_empty() {
-                            // widget は編集対象 clip を context として知らないので、描画中の
-                            // `target` (ClipKey) を capture して渡す (歌詞分配は 1 batch = 1 undo)。
+                            // id は packed note id (所属クリップは handler が decode する。歌詞分配は 1 batch = 1 undo)。
                             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                                app.handle_event(AppEvent::SetNoteLyrics {
-                                    clip_ref: target,
-                                    lyrics: updates.clone(),
-                                });
+                                app.handle_event(AppEvent::SetNoteLyrics(updates.clone()));
                             }));
                         }
                         if resp.committed {

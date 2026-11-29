@@ -252,7 +252,7 @@ impl AppData {
             self.ui_ephemeral.status_message = "Glue: 無効なトラックの audio は焼けません (有効にしてから)".into();
             return;
         }
-        if self.plugin_loads_pending() {
+        if self.offline_render_must_wait() {
             return self.defer_render(PendingRender::Glue { sel, label });
         }
         self.start_glue_bake(sel, &audio_tracks, label);

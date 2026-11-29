@@ -632,7 +632,8 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     // #016 で arrangement widget が track header の Shift/Ctrl クリック
     // 多重選択を実装したので、 selection は `selected_track_ids` から
     // 直接取れる。 空なら no-op。
-    if ui.take_shortcut("daw.group_tracks") {
+    // inline rename 中は何もしない (面が無いので、下の else で選択中のトラックをまとめてしまう)。
+    if ui.take_shortcut("daw.group_tracks") && !app.cur.inline_rename_active() {
         // r.md #110: 直近の選択面が device (インスペクタの chain 行) なら、選んだ device を
         // Parallel にまとめる (Live の Ctrl+G と同じ文脈依存)。 それ以外は track のグループ化。
         let device_ids = app.live_device_ids();
@@ -651,7 +652,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     }
     // Alt+G — ungroup the selected group tracks (Ableton Live の
     // Cmd/Ctrl+Shift+G に相当、 本 DAW はユーザー指定で Alt+G)。
-    if ui.take_shortcut("daw.ungroup_tracks") {
+    if ui.take_shortcut("daw.ungroup_tracks") && !app.cur.inline_rename_active() {
         let track_ids = app.cur.selection.selected_track_ids.clone();
         if !track_ids.is_empty() {
             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
@@ -1215,18 +1216,9 @@ fn dispatch_escape_key(app: &AppData, ui: &mut Ui<'_, AppData>) {
         && app.cur.peph.chord_band.popup.is_none()
         && ui.take_shortcut("escape")
     {
-        if app.cur.peph.track_rename_id.is_some() {
-            ui.push_edit(Edit::mutate(|app: &mut AppData| {
-                app.handle_event(AppEvent::CancelRenameTrack)
-            }));
-        } else if app.cur.peph.section_rename_id.is_some() {
-            ui.push_edit(Edit::mutate(|app: &mut AppData| {
-                app.handle_event(AppEvent::CancelRenameSection)
-            }));
-        } else if app.cur.peph.clip_rename.is_some() {
-            ui.push_edit(Edit::mutate(|app: &mut AppData| {
-                app.handle_event(AppEvent::CancelRenameClip)
-            }));
+        if app.cur.inline_rename_active() {
+            // どの rename でも Esc は取消だけ (入力欄が画面外に出て自分では Esc を受けられないものも、ここで解く)。
+            ui.push_edit(Edit::mutate(|app: &mut AppData| app.cur.cancel_inline_renames()));
         } else if app.cur.peph.editing_automation_point.is_some() {
             // 点の数値入力のキャンセルだけ (rename の取り消しと同じ扱い)。エディタは閉じない。
             ui.push_edit(Edit::mutate(|app: &mut AppData| {

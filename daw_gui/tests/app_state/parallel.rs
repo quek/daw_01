@@ -3,7 +3,7 @@
 
 use common::model::{ChainRef, Device, TapPoint, TapSource};
 use common::protocol::PluginEvent;
-use daw_gui::app::{AppData, AppEvent, ChainRowKind, InsertAt, RelocateDevices};
+use daw_gui::app::{AppData, AppEvent, ChainRowKind, EditSurface, InsertAt, RelocateDevices};
 use daw_gui::event_device::DeviceEvent;
 
 use super::support::{build_app, fake_plugin_loaded, select_track_single};
@@ -253,6 +253,36 @@ fn sidechain_source_can_be_a_chain_of_the_same_track() {
     // 旧 JSON 互換: track source は `source_track`、chain source は `source_chain` で保存される。
     let json = serde_json::to_string(&tap).unwrap();
     assert!(json.contains("\"source_chain\""), "{json}");
+}
+
+/// Parallel / chain 名の rename 中は Delete がどの面にも効かない — インスペクタをスクロールして入力欄が描かれなく
+/// なると typing lock が外れるので、選択中の device の削除に化けないよう面の判定で止める。改名中の chain が消えたら
+/// (削除 / undo) rename は降りる (入力欄が二度と描かれず、Delete がどの面にも効かないままになるのを防ぐ)。
+#[test]
+fn renaming_a_chain_blocks_delete_and_is_dropped_when_the_chain_goes_away() {
+    let (mut app, _audio_rx, _plugin_rx, _proxy) = build_app();
+    let (_track_id, [synth, bitcrush, delay]) = setup_chain(&mut app);
+    app.handle_event(AppEvent::Device(DeviceEvent::GroupDevices { device_ids: vec![bitcrush, delay] }));
+    let parallel_id = app.cur.song_doc.song().tracks[0].devices[1].id();
+    app.handle_event(AppEvent::Device(DeviceEvent::AddParallelChain { parallel_id }));
+    let chain_a = app.cur.song_doc.song().parallel_by_id(parallel_id).unwrap().chains[0].id;
+    app.set_device_selection(vec![synth]);
+    assert_eq!(app.edit_surface(false), Some(EditSurface::Devices), "前提: device 面が対象");
+
+    app.cur.peph.renaming_chain = Some((chain_a, "A".into()));
+    assert_eq!(app.edit_surface(false), None, "chain 名の rename 中は対象面なし (キーはテキストのもの)");
+    app.delete_current_surface(false);
+    assert!(app.cur.song_doc.song().plugin_by_id(synth).is_some(), "rename 中の Delete で device は消えない");
+
+    app.handle_event(AppEvent::Device(DeviceEvent::RemoveDevices { device_ids: vec![chain_a] }));
+    flush_states(&mut app);
+    assert!(app.cur.song_doc.song().chain_by_id(chain_a).is_none(), "前提: chain が消えた");
+    assert_eq!(app.cur.peph.renaming_chain, None, "消えた chain の rename は降りる");
+
+    app.cur.peph.renaming_chain = Some((parallel_id, "P".into()));
+    app.handle_event(AppEvent::Undo);
+    flush_states(&mut app);
+    assert_eq!(app.cur.peph.renaming_chain, None, "undo でも rename は降りる (ほかの rename と同じ)");
 }
 
 /// ヘッダ行の出力 trim / Match: Song が書き換わり、値のみの IPC が engine へ飛ぶ

@@ -94,7 +94,7 @@ impl AppData {
         }
         // 歌唱の合成待ち (`request_bounce`) の間に plugin を足していれば、焼き始める瞬間にもう一度待つ
         // (確定したら `request_bounce` からやり直す = 合成が最新かも確かめ直す)。
-        if self.plugin_loads_pending() {
+        if self.offline_render_must_wait() {
             return self.defer_render(PendingRender::Bounce { target, mode, label });
         }
         let Some(track) = self.cur.song_doc.song().track_by_id(target.track_id) else {
@@ -227,7 +227,7 @@ impl AppData {
             self.ui_ephemeral.status_message = "Bounce: 無効なトラックは焼けません (有効にしてから)".into();
             return;
         }
-        if self.plugin_loads_pending() {
+        if self.offline_render_must_wait() {
             return self.defer_render(PendingRender::Bounce { target, mode, label });
         }
         // 歌唱トラック + builtin plugin_id 解決済み → 合成完了を待ってから render。

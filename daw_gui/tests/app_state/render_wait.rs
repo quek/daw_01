@@ -175,6 +175,86 @@ fn bounce_の開始待ちでも_audio_の無い結合は断らない() {
     assert!(matches!(app.cur.transport.pending_render, Some(PendingRender::Bounce { .. })), "Bounce の開始待ちは残る");
 }
 
+/// plugin state の取り寄せ (Save など) が応答待ちの間に押した解析は、取り寄せが済むまで始めない。解析の間は state の
+/// 応答を捨てるので、先に始めると保存が終われず、watchdog に「プラグインが応答しない」として中止される
+/// (Save の直後に解析を始めると起きていた)。済んだら保存も解析も行われる。
+#[test]
+fn 保存の取り寄せ中に押した解析は取り寄せが済んでから始まり_保存も済む() {
+    let (mut app, _audio_rx, mut plugin_rx, _d) = build_app();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("proj.daw");
+    let track_id = app.cur.song_doc.song().tracks[0].id;
+    loading_plugin(&mut app, "test.synth");
+    fake_plugin_loaded(&mut app, track_id, 0, "test.synth");
+    // 読み込み後の基準の取り寄せなど、先に走っている往復を済ませておく。
+    while !app.cur.pipc.pending_state_queue.is_empty() {
+        app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates {
+            project: app.pk(),
+            request: app.awaited_state_request(),
+            entries: Vec::new(),
+        }));
+    }
+    app.cur.song_doc.file_path = Some(path.clone());
+    app.cur.song_doc.normalize(|_| {});
+    app.handle_event(AppEvent::Save);
+    assert!(!app.cur.pipc.pending_state_queue.is_empty(), "前提: 保存が plugin state を取り寄せている");
+    drain(&mut plugin_rx);
+
+    app.handle_event(AppEvent::AnalyzeLoudness);
+    app.handle_event(AppEvent::ConfirmExportRange);
+    assert!(matches!(app.cur.transport.pending_render, Some(PendingRender::Loudness { .. })), "解析を預かる");
+    assert_eq!(app.cur.loudness.phase, LoudnessPhase::Idle, "取り寄せ中に解析を始めた");
+    assert_eq!(reinits(&mut plugin_rx), 0, "取り寄せ中に plugin の再初期化を始めた");
+    assert_eq!(app.render_wait_label(), "プラグインの状態の取得を待っています...");
+
+    app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates {
+        project: app.pk(),
+        request: app.awaited_state_request(),
+        entries: Vec::new(),
+    }));
+    assert!(path.exists(), "応答で保存が済む");
+    assert!(app.cur.transport.pending_render.is_none());
+    assert!(matches!(app.cur.loudness.phase, LoudnessPhase::AwaitingReinit { .. }), "取り寄せが済んだら解析を始める");
+    assert_eq!(reinits(&mut plugin_rx), 1);
+}
+
+/// Bounce (画面を塞がない) の間に押した device の削除は、往復が戻っても実行しない — 削除は host から plugin を
+/// 降ろしてから Song を編集するので、Song が凍っている間に走ると host だけ降りて Song は拒否され、食い違う
+/// (焼いている途中の plugin も抜かれる)。
+#[test]
+fn bounce_中に押した_device_の削除は_host_にも_song_にも効かない() {
+    let (mut app, _audio_rx, mut plugin_rx, _d) = build_app();
+    let dir = tempfile::tempdir().expect("tempdir");
+    app.cur.song_doc.file_path = Some(dir.path().join("proj.daw"));
+    let track_id = app.cur.song_doc.song().tracks[0].id;
+    let clip_id = midi_clip(&mut app, track_id, 0.0);
+    let (_, device_id) = loading_plugin(&mut app, "test.fx");
+    fake_plugin_loaded(&mut app, track_id, 0, "test.fx");
+    while !app.cur.pipc.pending_state_queue.is_empty() {
+        app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates {
+            project: app.pk(),
+            request: app.awaited_state_request(),
+            entries: Vec::new(),
+        }));
+    }
+    app.handle_event(AppEvent::BounceClipInPlace(ClipKey { track_id, clip_id }));
+    assert!(app.cur.pipc.pending_clip_fx_bounce.is_some(), "前提: 焼いている");
+    drain(&mut plugin_rx);
+
+    app.handle_event(AppEvent::Device(daw_gui::event_device::DeviceEvent::RemoveDevices { device_ids: vec![device_id] }));
+    app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates {
+        project: app.pk(),
+        request: app.awaited_state_request(),
+        entries: Vec::new(),
+    }));
+    assert!(app.cur.song_doc.song().plugin_by_id(device_id).is_some(), "Song は凍っているので消えない");
+    assert!(
+        !drain(&mut plugin_rx).iter().any(|m| matches!(m, PluginCommand::RemoveSlotPlugin { .. })),
+        "host からも降ろさない (Song と食い違う)"
+    );
+    assert_eq!(app.ui_ephemeral.status_message, "書き出し中は編集できません");
+}
+
 /// `track_id` の `start` 拍に 4 拍の MIDI クリップ (音 1 つ) を置く。clip id を返す。
 fn midi_clip(app: &mut AppData, track_id: u32, start: f64) -> u32 {
     app.edit_song(|song| {

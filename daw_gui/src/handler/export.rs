@@ -164,7 +164,7 @@ impl AppData {
         if self.refuse_render_while_another("WAV 書き出し") {
             return;
         }
-        if self.plugin_loads_pending() {
+        if self.offline_render_must_wait() {
             return self.defer_render(PendingRender::Wav { path, range });
         }
         self.ui_ephemeral.status_message = "WAV 書き出し中...".to_string();
@@ -415,7 +415,7 @@ impl AppData {
         if self.refuse_render_while_another("Video export") {
             return;
         }
-        if self.plugin_loads_pending() {
+        if self.offline_render_must_wait() {
             return self.defer_render(PendingRender::Video { output_path, range_beats, resolution, framerate });
         }
         let temp_wav = std::env::temp_dir()

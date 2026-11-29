@@ -76,10 +76,7 @@ impl AppData {
         self.cur.peph.clip_create_menu = None;
         self.cur.peph.section_menu = None;
         self.cur.peph.send_picker = None;
-        self.cur.peph.renaming_chain = None;
-        self.cur.peph.track_rename_id = None;
-        self.cur.peph.section_rename_id = None;
-        self.cur.peph.clip_rename = None;
+        self.cur.cancel_inline_renames();
 
         // -- 開いているエディタ / インスペクタの対象 ------------------------
         // `audio_editor_clip` は positional `ClipKey` なので、開いたままだと
@@ -290,19 +287,11 @@ impl AppData {
         // 消える / audio でなくなる」なので、退避した key で引き直して解決不能なら
         // 閉じる (track 削除経路と共通のガード = `reanchor_audio_editor`)。
         self.reanchor_audio_editor(audio_editor_key);
-        self.cur.peph.track_rename_id = None;
-        self.cur.peph.track_rename_text.clear();
-        self.cur.peph.section_rename_id = None;
-        self.cur.peph.section_rename_text.clear();
+        // inline rename は全部取り消す (undo で対象が消えれば commit 先が無くなり、入力欄も描かれなくなる)。
+        self.cur.cancel_inline_renames();
         // 削除/undo で消えた section id を選択から除外。
         self.cur.selection.selected_section_ids
             .retain(|id| self.cur.song_doc.song().sections.iter().any(|s| s.id == *id));
-        self.cur.peph.clip_rename = None;
-        self.cur.peph.clip_rename_text.clear();
-        // r.md #87: 列見出しの rename も同じ (undo で列が消えれば commit 先が
-        // 無くなり、消えた id に別の列が採り直されれば別の列へ commit される)。
-        self.cur.launcher.scene_rename_id = None;
-        self.cur.launcher.scene_rename_text.clear();
         // selected_track_ids: undo で track が消えていたら除外。 残りが
         // 空なら「最後の track をカーソル」 にフォールバック (UI が
         // 完全選択ゼロでフリーズしないため)。
@@ -372,11 +361,11 @@ impl AppData {
     /// - SC Listen: 居なくなった device なら解除する (§10.14)。undo で device が戻っても Listen は勝手に戻らない。
     /// - MIDI Learn 待ちの的 / last touched: 束縛先が解決しなければ外す (§7.7 / §7.9)。規則は enforce と同じ。
     /// - 変調の待ち受け (◉): モジュレーターが居なくなったら外す。
-    /// - トラック名の改名: 対象のトラックが居なくなったら外す。
+    /// - トラック名 / Parallel・chain 名の改名: 対象が居なくなったら外す。
     ///
     /// Par の開閉 (`open_rack_panels`) は触らない — undo で消えて redo で戻れば開いた状態で出る (§12.2)。
     pub(crate) fn reconcile_song_refs(&mut self) {
-        let (alive_selection, anchor_gone, learn_gone, touched_gone, armed_gone, rename_gone) = {
+        let (alive_selection, anchor_gone, learn_gone, touched_gone, armed_gone, rename_gone, chain_rename_gone) = {
             let song = self.cur.song_doc.song();
             let node_alive = |id: u64| song.device_by_id(id).is_some() || song.chain_by_id(id).is_some();
             let selected = &self.cur.selection.selected_device_ids;
@@ -393,6 +382,7 @@ impl AppData {
                     .is_some_and(|t| crate::handler::param_value::touched_param_owner(&self.cur.song_doc, t).is_none()),
                 self.cur.peph.armed_mod_source.is_some_and(|id| !song.mod_sources.iter().any(|m| m.id == id)),
                 self.cur.peph.track_rename_id.is_some_and(|id| song.track_by_id(id).is_none()),
+                self.cur.peph.renaming_chain.as_ref().is_some_and(|(id, _)| !node_alive(*id)),
             )
         };
         if let Some(alive) = alive_selection {
@@ -425,6 +415,10 @@ impl AppData {
             // `inline_rename_active` が立ったまま Delete / Cut / Copy がどの面にも効かなくなる。
             self.cur.peph.track_rename_id = None;
             self.cur.peph.track_rename_text.clear();
+        }
+        if chain_rename_gone {
+            // 改名中の Parallel / chain が消えた (削除 / Parallel 解除): 同じ理由で降ろす。
+            self.cur.peph.renaming_chain = None;
         }
         self.prune_sc_listen();
         self.prune_delta_devices();
@@ -1562,14 +1556,11 @@ impl AppData {
     /// 数秒で済む。 30 秒を超えるのは実質 hang のみ (= 誤発火しない一方、 永久
     /// ロックよりは遥かに短く脱出できる)。
     pub fn poll_state_roundtrip_watchdog(&mut self, now: std::time::Instant) {
-        // export 進行中は handle_event の gate (`Tick` のみ
-        // whitelist) が `AllStatesReceived` を drop するので、 この間は応答が来ても
-        // round-trip は完了し得ない。 deadline を進めると、 export 開始直前に
-        // armed だった round-trip を「hang した」と誤判定して、 実際には応答が
-        // gate に食われただけの save を中止してしまう。 gate と同条件の間は watchdog を
-        // 止め、 export 後 (gate 解除後) に再評価する (応答が来ない真の hang なら、
-        // gate 解除後に改めて閾値超過で発火する)。
-        if self.cur.transport.export_stage.is_some() || self.cur.transport.pending_video_export.is_some() {
+        // 書き出し / 解析の間は handle_event の block-list が `AllPluginStates` を捨てるので、
+        // この間は応答が来ても round-trip は完了し得ない。 gate と同じ条件 (`export_or_analysis_busy`) の間は
+        // watchdog を止め、 終わってから (gate 解除後に) 再評価する。 描画の開始は往復の完了を待つ
+        // (`offline_render_must_wait`) ので、 ここで止まっているのは描画中に始まった往復だけ。
+        if self.export_or_analysis_busy() {
             return;
         }
         const STATE_ROUNDTRIP_WATCHDOG: std::time::Duration = std::time::Duration::from_secs(30);

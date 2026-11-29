@@ -218,11 +218,7 @@ fn draw_render_wait(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, left_x:
         return left_x;
     };
     let p = &app.theme.core;
-    let text = format!(
-        "{}: プラグインの読み込みを待っています (残 {})",
-        render.name(),
-        app.cur.pipc.pending_plugin_loads.len()
-    );
+    let text = format!("{}: {}", render.name(), app.render_wait_label());
     let w = ui.measure_text(&text, 11.0).min((right - left_x - RENDER_WAIT_CANCEL_W - 6.0).max(0.0));
     ui.label_at_clipped("status_render_wait", &text, Rect { x: left_x, y: line_y, w, h: 11.0 * 1.2 }, 11.0, p.text);
     let button = Rect { x: left_x + w + 6.0, y: area.y + 3.0, w: RENDER_WAIT_CANCEL_W, h: area.h - 6.0 };

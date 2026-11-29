@@ -1153,6 +1153,15 @@ impl AppData {
     /// `on_all_states_from_child` 側で push 済みであり、 二重 push を
     /// 避けるため)。
     pub(crate) fn execute_deferred_edit(&mut self, edit: DeferredEdit) {
+        // 構造編集の inner は host への IPC (plugin を降ろす等) を Song の編集より **先に** 送る。オフライン描画が Song を
+        // 凍らせている間 (Bounce / Glue は画面を塞がないので、その間に押した削除の往復はここまで戻ってくる) に走らせると、
+        // host からは plugin が降りたのに Song の編集は拒否され、両者が食い違う (焼いている途中の plugin も抜かれる)。
+        // 凍っている間は何もしない (理由は編集の拒否と同じ文言で出す)。凍結の flag (`SongDoc::export_locked`) は
+        // `edit_song` の入口で同期されるので、ここではその元の述語を見る。
+        if self.offline_render_busy() {
+            self.ui_ephemeral.status_message = "書き出し中は編集できません".into();
+            return;
+        }
         match edit {
             DeferredEdit::DeleteTracks { track_ids } => self.delete_tracks_inner(&track_ids),
             DeferredEdit::DisableTracks { track_ids } => self.set_tracks_enabled_inner(&track_ids, false),
