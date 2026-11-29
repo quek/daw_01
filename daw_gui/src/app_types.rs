@@ -50,6 +50,8 @@ pub struct TrackMixEntry {
     pub pan: f32,
     pub muted: bool,
     pub solo: bool,
+    /// 録音待機 (`Track::armed`)。 strip の R トグルが出す (アレンジのヘッダの R と同じ状態)。
+    pub armed: bool,
     /// raw linear amplitude (`-1.0..=1.0` のうち post-smoothing peak)。
     /// `Ui::level_meter` は内部で dB 変換するので、view 側ではこのまま渡す。
     pub peak_l_raw: f32,
@@ -77,6 +79,7 @@ impl Default for TrackMixEntry {
             pan: 0.0,
             muted: false,
             solo: false,
+            armed: false,
             peak_l_raw: 0.0,
             peak_r_raw: 0.0,
             is_group: false,

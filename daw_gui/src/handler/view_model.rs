@@ -274,6 +274,7 @@ impl AppData {
                     pan: live(t, common::model::TrackBuiltinParam::Pan, t.pan),
                     muted: t.muted,
                     solo: t.solo,
+                    armed: t.armed,
                     peak_l_raw: l,
                     peak_r_raw: r,
                     is_group: is_group_set.contains(&t.id),

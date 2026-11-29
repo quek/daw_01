@@ -528,7 +528,8 @@ fn draw_rows_inner(
         // Phase 47c: ↑/↓/× button は削除 (drag&drop reorder + Delete shortcut で代替、削除は root の arbiter)。
 
         // r.md #131: 無効トラックはヘッダ行を丸ごと沈める (レーン帯 / セルの `disabled_rows` と同じトークン)。
-        // 描いた後に重ねるだけなので、名前 / M·S·R / 音量帯の操作はそのまま効く。
+        // 描いた後に重ねるだけなので、名前 / M·S / 音量帯の操作はそのまま効く。 R だけは別で、
+        // 無効なトラックを録音待機にする操作は `toggle_track_armed` が断る (外すのは可)。
         if t.disabled {
             let ink = ui.palette().row_dim_ink;
             ui.push_rect(RectCommand {

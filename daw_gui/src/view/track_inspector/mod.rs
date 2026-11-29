@@ -61,7 +61,7 @@ use layout::{BAND_ADD_W, BAND_GAP, PAD, RESIZE_HANDLE_W, TITLE_H};
 // `from_palette` を base にした差分だけをここで宣言する。
 
 /// インスペクタのトグル (クリップの帯の ミュート / 逆再生 / 反転 / ループ…、Rack の行の ⌨ / SC▾ / Out▾、
-/// chain の M / S、MIDI 割り当て) 共通の style。 mixer_strips の STYLE_MUTE / STYLE_SOLO とほぼ同じだが、
+/// chain の M / S、MIDI 割り当て) 共通の style。 mixer_strips の `style_mute` / `style_solo` とほぼ同じだが、
 /// inspector 側に独立して定義 (mixer の private style を import するより、 同 widget 並びの一覧性を
 /// 優先)。 hint band は無し (= 単純トグル) にして、 文字 + ON/OFF 色だけで 状態を伝える。
 pub(super) fn toggle_audio_style(theme: &crate::theme::Theme) -> ToggleButtonStyle {

@@ -46,7 +46,7 @@ const KNOB_SIZE: f32 = 32.0;
 const STRIP_HEAD_H: f32 =
     daw_gui::view::strip_sections::THUMB_H + daw_gui::view::mixer_strips::SENDS_BAND_COLLAPSED_H;
 /// strip 上端から pan 数値の **文字の top** までの距離 (px)。
-/// 頭の帯 + `pad 6 + 名前 18 + M/S 22 + 余白 6` で pan 行 (= ノブ 32px) が始まり、
+/// 頭の帯 + `pad 6 + 名前 18 + M/S/R 22 + 余白 6` で pan 行 (= ノブ 32px) が始まり、
 /// 数値欄 (16px) はノブと縦センタなので `+8`、 その中で 1 行 (font 10 → 12px) が
 /// 縦センタなので `+2`。
 const READOUT_TOP_IN_STRIP: f32 = STRIP_HEAD_H + 6.0 + 18.0 + 22.0 + 6.0 + 8.0 + 2.0;
@@ -232,7 +232,7 @@ fn knob_out_of_range_arc_matches_the_strip_background() {
 
         let cx = strip_x + KNOB_LEFT_IN_STRIP + KNOB_SIZE * 0.5;
         let cy = strip_y + KNOB_TOP_IN_STRIP + KNOB_SIZE * 0.5;
-        // strip の素の背景 (M/S 行と pan 行の間の 6px の余白、 左右中央)。
+        // strip の素の背景 (M/S/R 行と pan 行の間の 6px の余白、 左右中央)。
         let bg = px(&rgba, strip_x + STRIP_WIDTH * 0.5, strip_y + KNOB_TOP_IN_STRIP - 3.0);
         // 6 時 = 可動範囲外 (300° sweep の外)。
         let bottom = px(&rgba, cx, cy + KNOB_RING_RADIUS);

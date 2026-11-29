@@ -212,7 +212,7 @@ fn セクションを開くと既存_strip_がその分だけ下がる() {
     assert!(grew > 100.0, "2 セクション開いたのに帯が伸びていない ({grew}px)");
     assert!(
         ((open_offset - closed_offset) - grew).abs() < 0.01,
-        "既存 strip が帯の伸びと同じだけ下がる: M/S 行 {} / 帯 {grew}",
+        "既存 strip が帯の伸びと同じだけ下がる: M/S/R 行 {} / 帯 {grew}",
         open_offset - closed_offset
     );
     // **フェーダー等の既存の高さは開閉で変わらない**: strip 全体が帯の伸びと同じ
@@ -314,7 +314,7 @@ fn first_strip_h(scene: &Scene) -> f32 {
         .expect("strip 背景が見つかる")
 }
 
-/// 一番左の strip で、strip 上端から M/S トグル行までの距離。
+/// 一番左の strip で、strip 上端から M/S/R トグル行までの距離。
 /// トラック名は空だと描かれないので、**必ず出る** M ボタンの文字を目印にする。
 fn ms_row_offset_in_strip(scene: &Scene) -> f32 {
     let (_, strip_y) = first_strip(scene);

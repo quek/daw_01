@@ -2,7 +2,7 @@
 //!
 //! 設計正本は [docs/plan_rack_native_devices.md](../../../docs/plan_rack_native_devices.md) §10.8
 //! (r.md #129 Q16)。帯の寸法と開閉の規則は [docs/plan_channel_strip.md](../../../docs/plan_channel_strip.md)。
-//! 既存 strip (名前 / M・S / Pan / Fader / Sends) には一切触らず、**その上に** 3 つの帯を積む:
+//! 既存 strip (名前 / M・S・R / Pan / Fader / Sends) には一切触らず、**その上に** 3 つの帯を積む:
 //!
 //! ```text
 //! +----------+  Comp / EQ セクション (開いているときだけ。上下は Rack での前後に合わせる)

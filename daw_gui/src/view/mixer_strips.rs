@@ -3,7 +3,7 @@
 //!
 //! 各 strip:
 //!   - トラック名
-//!   - M (mute) / S (solo) toggle
+//!   - M (mute) / S (solo) / R (録音待機) toggle
 //!   - Pan knob + その右の数値欄 (drag / 打ち込みで編集可)
 //!   - Volume fader (縦) + L/R peak meter
 
@@ -34,15 +34,15 @@ const STRIP_WIDTH: f32 = 80.0;
 const STRIP_GAP: f32 = 4.0;
 const TOP_LABEL_H: f32 = 18.0;
 /// strip の内側余白 (px)。 `draw_strip` が上端 / 下端と、 左右を pad で切る行
-/// (名前行 / M·S 行) に共通で使う。 pan 行と fader・メーター群は pad ではなく
+/// (名前行 / M·S·R 行) に共通で使う。 pan 行と fader・メーター群は pad ではなく
 /// strip 幅に対する**中央寄せ**なので、 この値は横位置に効かない (内側幅
 /// `STRIP_WIDTH - pad * 2` の上限としてだけ効く)。 **strip で「余白」 と言えば
 /// この値**で、 下の NAME_BAND_H / DISCLOSURE_ZONE_W / STRIP_FADER_* もここから
 /// 導く (r.md #74: 以前は同じ `6.0` が 5 か所に手写しされていた)。
 const STRIP_PAD: f32 = 6.0;
 /// r.md #13: strip 上端の「トラック名バンド」の高さ (px)。 この帯を押すと
-/// トラックを選択する (M/S トグルや fader/knob より上なので操作と干渉しない)。
-/// 上 pad + 名前 = 次の M/S トグル行の直前まで。
+/// トラックを選択する (M/S/R トグルや fader/knob より上なので操作と干渉しない)。
+/// 上 pad + 名前 = 次の M/S/R トグル行の直前まで。
 const NAME_BAND_H: f32 = STRIP_PAD + TOP_LABEL_H;
 /// group strip の名前バンド左端に置く折り畳み disclosure ボタンの幅 (px)。
 const DISCLOSURE_W: f32 = 14.0;
@@ -55,6 +55,8 @@ const DISCLOSURE_GAP: f32 = 2.0;
 /// 幅を変えると黙ってズレる位置依存デッドゾーンになりえた (r.md #74)。
 const DISCLOSURE_ZONE_W: f32 = STRIP_PAD + DISCLOSURE_W + DISCLOSURE_GAP;
 const TOGGLE_H: f32 = 22.0;
+/// M / S / R トグルの間隔 (px)。
+const MSR_GAP: f32 = 4.0;
 const KNOB_SIZE: f32 = 32.0;
 /// Pan ノブ **右** の数値欄 (`"L50"` / `"C"` / `"R100"`) の font size (px)。
 /// send 行のラベル (10px) と同格の副次情報サイズ。
@@ -111,7 +113,7 @@ const ADD_SEND_H: f32 = 16.0;
 /// `ArrangementStyle.track_color_strip_w` (gui_01 default 4.0) と揃える。
 const COLOR_STRIP_W: f32 = 4.0;
 
-/// mixer のトグル (M / S / send の Pre-Post / per-send mute) の共通ベース。
+/// mixer のトグル (M / S / R / send の Pre-Post / per-send mute) の共通ベース。
 /// ui-core 既定 (`ToggleButtonStyle::from_palette`) から、 mixer の詰まった
 /// 80px ストリップ向けに radius / font を詰め、 ON を非意味的な
 /// `control_active` に戻す (意味色を持つトグルは各 style 関数が上書きする)。
@@ -140,6 +142,11 @@ fn style_solo(theme: &Theme) -> ToggleButtonStyle {
         on_text_color: Some(theme.core.ink_for(theme.daw.solo)),
         ..toggle_button_base(theme)
     }
+}
+
+/// 録音待機 (R) トグル。 ON 背景はアレンジのヘッダの R (`ArrangementStyle::armed_button`) と同じ赤。
+fn style_armed(theme: &Theme) -> ToggleButtonStyle {
+    ToggleButtonStyle { on_color: theme.daw.record, ..toggle_button_base(theme) }
 }
 
 /// send 内 per-send mute (`enabled`)。 mute と同じ赤系 on_color、 ただし
@@ -387,7 +394,7 @@ fn mixer_drop(app: &AppData, grabbed: u32, below: Option<u32>) -> Option<(Vec<u3
     Some((source, parent, anchor_after))
 }
 
-/// track strip。 fader / pan / mute / solo + Sends セクションを描画する。
+/// track strip。 fader / pan / mute / solo / 録音待機 + Sends セクションを描画する。
 /// r.md #136: send 宛先になっている track も含め、 全トラックがこれ 1 本。
 fn draw_track_strip(
     app: &AppData,
@@ -422,6 +429,7 @@ fn draw_track_strip(
         entry.pan,
         entry.muted,
         entry.solo,
+        entry.armed,
         entry.peak_l_raw,
         entry.peak_r_raw,
         rect,
@@ -438,6 +446,7 @@ fn draw_track_strip(
 
 /// r.md #131: 実効的に無効なトラックの strip を丸ごと沈める (アレンジのヘッダ / レーンと同じ `row_dim_ink`)。
 /// 描いた後に重ねるだけなので、フェーダー / M·S / send の操作はそのまま効く (効くのは有効に戻してから)。
+/// R だけは別で、無効なトラックを録音待機にする操作は `toggle_track_armed` が断る (外すのは可)。
 fn dim_if_disabled(app: &AppData, ui: &mut Ui<'_, AppData>, track_id: u32, rect: Rect) {
     if app.cur.song_doc.song().track_effectively_enabled(track_id) {
         return;
@@ -464,6 +473,7 @@ fn draw_strip(
     pan: f32,
     muted: bool,
     solo: bool,
+    armed: bool,
     peak_l_raw: f32,
     peak_r_raw: f32,
     rect: Rect,
@@ -529,7 +539,7 @@ fn draw_strip(
     }
     // r.md #137: その下に Sends 帯 ([`draw_sends_section`] が同じ geometry で描く)。
     // 開いた行の分は `root` が下ペインを広げて吸収するので、 ここから下
-    // (名前 / M·S / pan / fader) は開閉しても画面上で動かない。
+    // (名前 / M·S·R / pan / fader) は開閉しても画面上で動かない。
     let mut y = rect.y + head_h + sends_band_height(sends_rows) + pad;
 
     // 名前 (group strip は左に折り畳み disclosure を置く)。 mixer は strip が
@@ -572,7 +582,8 @@ fn draw_strip(
     );
     y += TOP_LABEL_H;
 
-    let btn_w = (rect.w - pad * 2.0 - 4.0) * 0.5;
+    // M / S / R を 1 行に 3 等分 (アレンジのヘッダと同じ並び)。 行を足さないのでフェーダーの高さは変わらない。
+    let btn_w = (rect.w - pad * 2.0 - MSR_GAP * 2.0) / 3.0;
     ui.toggle_button_at(
         ("mixer_strip_mute", layout_idx),
         "M",
@@ -588,12 +599,24 @@ fn draw_strip(
     ui.toggle_button_at(
         ("mixer_strip_solo", layout_idx),
         "S",
-        Rect { x: rect.x + pad + btn_w + 4.0, y, w: btn_w, h: TOGGLE_H },
+        Rect { x: rect.x + pad + btn_w + MSR_GAP, y, w: btn_w, h: TOGGLE_H },
         solo,
         &style_solo(&app.theme),
         move |_| {
             Edit::mutate(move |app: &mut AppData| {
                 app.handle_event(AppEvent::ToggleTrackSolo(track_idx))
+            })
+        },
+    );
+    ui.toggle_button_at(
+        ("mixer_strip_armed", layout_idx),
+        "R",
+        Rect { x: rect.x + pad + (btn_w + MSR_GAP) * 2.0, y, w: btn_w, h: TOGGLE_H },
+        armed,
+        &style_armed(&app.theme),
+        move |_| {
+            Edit::mutate(move |app: &mut AppData| {
+                app.handle_event(AppEvent::ToggleTrackArmed(track_idx))
             })
         },
     );
@@ -819,7 +842,7 @@ pub fn sends_rows(app: &AppData) -> usize {
     app.cur.song_doc.song().tracks.iter().map(|t| t.sends.len()).max().unwrap_or(0)
 }
 
-/// strip 上部 (pad + 名前 + M/S + pan 行 + fader 上マージン) が固定で食う高さ。
+/// strip 上部 (pad + 名前 + M/S/R + pan 行 + fader 上マージン) が固定で食う高さ。
 /// `draw_strip` の y 積み上げと一致させること (`debug_assert` で固定)。
 /// r.md #62 で pan 数値をノブの右へ移したので、 pan 行の高さ = ノブ径のみ (旧実装は
 /// ここに数値行 `PAN_READOUT_H + 2.0` が積まれていて strip 1 本あたり 14px 高かった)。
@@ -1139,7 +1162,7 @@ mod tests {
         let stack = STRIP_PAD // 上 pad
             + TOP_LABEL_H
             + TOGGLE_H
-            + 6.0 // M/S 行の下マージン
+            + 6.0 // M/S/R 行の下マージン
             + KNOB_SIZE // pan 行 = ノブ径 (数値欄は横並びなので行高を増やさない)
             + 2.0 // pan 行 → fader 上マージン
             + 4.0; // fader_top の +4.0
