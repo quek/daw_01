@@ -307,7 +307,7 @@ pub struct ProjectState {
     pub voicevox: ProjectVoicevox,      // lipsync_gen / lipsync_inflight / lipsync_fingerprints /
                                         // voicevox_synth_status / voicevox_metadata_sent / priority_sent
     pub media: MediaState,
-    pub recording: RecordingState,      // midi_input_label は UiPrefs へ
+    pub recording: RecordingState,      // 旧 midi_input_label は廃止 (MIDI 機器はアプリ全体の AppData::midi)
     pub view: ProjectView,              // 旧 UiPrefs の ViewState 相当 + session-only song-scoped
     pub eph: ProjectEphemeral,          // 旧 UiEphemeral の Song-scoped 部分 (texture cache / hover / rename / scrub ...)
     pub launcher: LauncherUiState,

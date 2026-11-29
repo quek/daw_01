@@ -123,6 +123,7 @@ pub(crate) fn build(
     // engine の走行状態を最後に被せる (`Song` は「撃った起点」しか持たないので、
     // フォローアクションで移った先はこちらにしか出ない)。
     let (progress, queued) = apply_running(app, &mut rows);
+    let (rings, reveal) = launchpad_rings(app);
 
     LauncherView {
         scenes,
@@ -134,7 +135,30 @@ pub(crate) fn build(
         progress,
         queued,
         selected: app.cur.selection.selected_launcher_cells.clone(),
+        rings,
+        ring_reveal: (app.midi.ring_reveal_gen, reveal),
     }
+}
+
+/// つないでいる Launchpad の受け持ち範囲と、最後に動いた枠 (列 = Mixer に見えているストリップの順、
+/// `AppData::surface_track_ids`)。
+fn launchpad_rings(app: &AppData) -> (Vec<LauncherRingView>, Option<LauncherRingView>) {
+    if app.midi.launchpads.is_empty() {
+        return (Vec::new(), None);
+    }
+    let tracks = app.surface_track_ids();
+    let scene_count = app.cur.song_doc.song().scenes.len();
+    let size = crate::surface::launchpad::SIZE;
+    let view = |ring: crate::surface::launchpad::Ring| {
+        let ring = ring.clamped(tracks.len(), scene_count);
+        LauncherRingView {
+            tracks: tracks.iter().skip(ring.track).take(size).copied().collect(),
+            first_scene: ring.scene,
+            scenes: scene_count.saturating_sub(ring.scene).min(size),
+        }
+    };
+    let rings = app.midi.launchpads.iter().map(|lp| view(lp.ring)).collect();
+    (rings, Some(view(app.midi.ring_reveal)))
 }
 
 /// オートメーションレーン行 1 本のセル群。
@@ -214,19 +238,12 @@ fn is_shared(
 }
 
 /// engine が publish した**走行状態**を各行に被せ、進捗 (行 → `0..1`) と
-/// 予約 (行 → [`QueuedView`]) を返す。
-///
-/// `Song.launcher` が持つのは「ユーザーが最後に撃った状態」= 再生の起点だけで、
-/// **フォローアクションで移った先はここにしか出ない** (計画書 §1.4)。被せないと
-/// 音だけ次のセルへ進んでグリッドが前のセルを光らせ続ける。
-///
-/// engine が publish していない行 (= 停止中 / まだ届いていない) は `Song` 側の値を
-/// そのまま使う — 起動直後や再生前でも「撃ってあるセル」が正しく光る。
+/// 予約 (行 → [`QueuedView`]) を返す。解き方は Mixer の格子 / Launchpad と同じ
+/// [`AppData::launcher_row_live`] (被せないと、音だけ次のセルへ進んでグリッドが前のセルを光らせ続ける)。
 fn apply_running(
     app: &AppData,
     rows: &mut HashMap<ArrangementRowKey, LauncherRowView>,
 ) -> (HashMap<ArrangementRowKey, f32>, HashMap<ArrangementRowKey, QueuedView>) {
-    use common::audio_bridge::{LAUNCHER_STATE_PLAYING, LAUNCHER_STATE_STOPPED};
     let mut progress = HashMap::new();
     let mut queued = HashMap::new();
     for (key, row) in rows.iter_mut() {
@@ -234,53 +251,15 @@ fn apply_running(
             ArrangementRowKey::Track(id) => (*id, 0),
             ArrangementRowKey::Lane(k) => (k.track, k.lane),
         };
-        let Some(snap) = app.launcher_running_row(track_id, lane_id) else {
-            continue;
-        };
-        // 予約 (量子化境界待ち)。**残り拍は engine の発火拍から引くだけ** —
-        // GUI 側で境界を解き直すと、グローバル量子化を迂回するシーンの
-        // フォローアクション由来の予約で必ず食い違う。
-        if snap.queued_clip_id != 0
-            && let Some(ph) = app.cur.transport.playhead_beat
-        {
-            let remaining = snap.queued_at_beat - f64::from(ph);
-            if remaining.is_finite() {
-                queued.insert(
-                    *key,
-                    QueuedView { clip_id: snap.queued_clip_id, remaining_beats: remaining },
-                );
-            }
-        }
-        row.playback = match snap.state {
-            LAUNCHER_STATE_PLAYING => {
-                common::model::RowPlayback::Launcher { clip_id: snap.playing_clip_id }
-            }
-            LAUNCHER_STATE_STOPPED => common::model::RowPlayback::LauncherStopped,
-            // `LAUNCHER_STATE_ARRANGER` と、未知の値 (= 世代違いの子プロセス)。
-            // 光らせないほうが、無関係なセルを光らせるより誤解が小さい。
-            _ => common::model::RowPlayback::Arranger,
-        };
-        if snap.state != LAUNCHER_STATE_PLAYING {
-            continue;
-        }
-        // **進捗は engine の 30Hz スカラーではなく、撃った拍から毎フレーム解く。**
-        // publish は 30Hz なので、そのまま描くと進捗バーがカクつく。位相の式は
-        // 映像 / クリップ編集面と同じ 1 本 (`launcher_time::cell_phase`) を通す
-        // ので、音・絵・帯がズレない。解けないとき (長さ 0 / まだ届いていない)
-        // だけ publish 値へ倒す。
-        let smooth = app.cur.transport.playhead_beat.and_then(|ph| {
-            let cell = row.cells.values().find(|c| c.clip_id == snap.playing_clip_id)?;
-            let phase = crate::launcher_time::cell_phase(
-                snap.launch_beat,
-                f64::from(ph),
-                cell.len_beats,
-                cell.looping,
-            )?;
-            (cell.len_beats > 0.0).then(|| (phase / cell.len_beats) as f32)
+        let live = app.launcher_row_live(track_id, lane_id, row.playback, |id| {
+            row.cells.values().find(|c| c.clip_id == id).map(|c| (c.len_beats, c.looping))
         });
-        let p = smooth.unwrap_or(snap.progress);
-        if p.is_finite() {
-            progress.insert(*key, p.clamp(0.0, 1.0));
+        row.playback = live.playback;
+        if let Some((clip_id, remaining_beats)) = live.queued {
+            queued.insert(*key, QueuedView { clip_id, remaining_beats });
+        }
+        if let Some(p) = live.progress {
+            progress.insert(*key, p);
         }
     }
     (progress, queued)

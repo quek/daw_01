@@ -40,6 +40,8 @@ pub mod event_range;
 pub mod event_sampler;
 /// r.md #156: オーディオデバイスの設定のイベント (`AppEvent::AudioDevice` の中身)。
 pub mod event_audio_device;
+/// MIDI 機器のイベント (`AppEvent::Midi` の中身)。
+pub mod event_midi;
 /// r.md #157: コードトラックのイベント (`AppEvent::Chord` / `ChordFollow` / `ChordTool` の中身)。
 pub mod event_chord;
 /// r.md #157: オーディオ音源からのコード検出 (chroma → `match_chord`、off-thread で呼ぶ)。
@@ -101,6 +103,8 @@ pub mod session_end;
 pub mod shutdown;
 pub mod single_instance;
 pub mod state;
+/// MIDI コントローラー (Launchpad Pro MK3、`docs/plan_midi_devices_launchpad.md`)。
+pub mod surface;
 #[cfg(windows)]
 pub mod smoke_test;
 pub mod subprocess;

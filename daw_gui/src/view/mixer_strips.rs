@@ -166,11 +166,16 @@ fn style_send_prepost(theme: &Theme) -> ToggleButtonStyle {
 /// strip の geometry を知っているのはこの module だけなので、算出もここに置く。
 #[must_use]
 pub fn extra_head_height(app: &AppData) -> f32 {
-    (strip_sections::head_height(app) - strip_sections::THUMB_H).max(0.0)
-        + sends_rows_height(sends_rows(app))
+    extra_head_height_without_launcher(app) + crate::view::mixer_launcher::grid_height(app)
 }
 
-pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
+/// [`extra_head_height`] のうち、ストリップ自身が積むもの (EQ / Comp の帯と Sends 帯。Mixer の格子を除く)。
+pub fn extra_head_height_without_launcher(app: &AppData) -> f32 {
+    (strip_sections::head_height(app) - strip_sections::THUMB_H).max(0.0) + sends_rows_height(sends_rows(app))
+}
+
+/// `split_h` = アレンジと下部パネルを分けている高さ (Mixer の格子の境目のドラッグが使う)。
+pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, split_h: f32) {
     let p = &app.theme.core;
     // mixer ビューの最下層 backdrop (= strip が浮く床)。strip 本体 = panel より
     // 一段沈める必要があるので view base の window_bg を使う。
@@ -184,7 +189,9 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     let ptr = ui.hover_pos();
     let mut hovered_strip: Option<u32> = None;
 
-    let strip_y = area.y;
+    // Mixer の格子 (開いているときだけ) と常設の帯をストリップの上に積む (`view::mixer_launcher`)。
+    let launcher_head = crate::view::mixer_launcher::head_height(app);
+    let strip_y = area.y + launcher_head;
     let pitch = STRIP_WIDTH + STRIP_GAP;
 
     // r.md #136: 「リターン」 (= 他 track の send 宛先) は派生的な役割でしかなく、
@@ -226,14 +233,24 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     //
     // track strips: mixer ビューの全面を使って横スクロール (余白は取らない —
     // 縦は 1px でもフェーダー / メーターの長さに直結する)。
+    // 右端はシーンの列 (横スクロールしない) に取っておく。
+    use crate::view::mixer_launcher as ml;
     let scroll_x = area.x;
-    let scroll_w = area.w;
+    let scroll_w = (area.w - ml::SCENE_COL_W).max(0.0);
     let content_w = (strips.len() as f32) * pitch;
     // 横 scrollbar は scroll_area が **rect の下端**に重ねて描くので、 その分
     // strip を短くしておく (詰めないとメーターの下端が隠れる)。 出る条件は
     // scroll_area の `need_h` と同じ。
-    let strip_h = area.h - if content_w > area.w { SCROLLBAR_W } else { 0.0 };
-    let scroll_rect = Rect { x: scroll_x, y: strip_y, w: scroll_w, h: area.h };
+    let strip_h = area.h - launcher_head - if content_w > scroll_w { SCROLLBAR_W } else { 0.0 };
+    // 格子と帯もストリップと同じ横スクロールに載せる (列がストリップと揃う)。
+    let scroll_rect = Rect { x: scroll_x, y: area.y, w: scroll_w, h: area.h };
+    let mut lview = ml::build(app, &visible_order);
+    lview.handle = ml::boundary_rect(app, area);
+    let grid_h = ml::grid_height(app);
+    // ホイールは横スクロールより先に取る (格子の上の縦ホイールは行のスクロール)。
+    ml::take_wheel(app, ui, &lview, Rect { x: area.x, y: area.y, w: area.w, h: grid_h });
+    ml::follow_ring(app, ui, &lview, "mixer_strips", scroll_w, pitch, visible_order.len());
+    let head_clip = Rect { x: scroll_x, y: area.y, w: scroll_w, h: launcher_head };
     ui.scroll_area("mixer_strips", scroll_rect, (content_w, area.h), |ui, offset| {
         scroll_off.set(offset.0);
         for (i, entry) in strips.iter().enumerate() {
@@ -251,6 +268,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             if x + STRIP_WIDTH < scroll_x || x > scroll_x + scroll_w {
                 continue;
             }
+            ml::draw_column(app, ui, &lview, entry.track_id, x, STRIP_WIDTH, area.y, head_clip);
             let strip_rect = Rect { x, y: strip_y, w: STRIP_WIDTH, h: strip_h };
             // scroll_rect で clip して当たり判定 (はみ出した strip の不可視部分を除外)。
             if let Some((px, py)) = ptr
@@ -262,6 +280,11 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             draw_track_strip(app, ui, entry, strip_rect, sends_rows, &scope);
         }
     });
+    let grid = Rect { x: scroll_x, y: area.y, w: scroll_w, h: grid_h };
+    ml::finish_cell_drag(app, ui, &lview, grid, scroll_x - scroll_off.get(), pitch, STRIP_WIDTH, &visible_order);
+    ml::draw_rings(app, ui, &lview, grid, scroll_x - scroll_off.get(), pitch, STRIP_WIDTH, visible_order.len());
+    ml::draw_scene_column(app, ui, &lview, Rect { x: scroll_x + scroll_w, y: area.y, w: area.w - scroll_w, h: launcher_head });
+    ml::drag_boundary(app, ui, area, split_h);
 
     if let Some((grabbed, info)) = reorder.get() {
         // 並べ替えの gap は strip 列の左端からの x で決める (横スクロール込み)。

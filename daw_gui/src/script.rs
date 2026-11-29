@@ -21,6 +21,7 @@ mod chord_tools;
 mod editing;
 mod host;
 mod launcher;
+mod midi;
 mod native_device;
 mod settings;
 mod tabs;
@@ -83,6 +84,12 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     ("appSetTheme", settings::daw_app_set_theme, 1),
     ("appSetVoicevoxChunkSecs", settings::daw_app_set_voicevox_chunk_secs, 1),
     ("settingsJson", settings::daw_settings_json, 0),
+    // ----- MIDI 機器 / Launchpad (`docs/plan_midi_devices_launchpad.md`) -----
+    ("midiJson", midi::daw_midi_json, 0),
+    ("midiAttachVirtualController", midi::daw_midi_attach_virtual_controller, 1),
+    ("midiControllerInput", midi::daw_midi_controller_input, 2),
+    ("midiSetInputEnabled", midi::daw_midi_set_input_enabled, 2),
+    ("midiSetControllerEnabled", midi::daw_midi_set_controller_enabled, 2),
     ("appRescanPlugins", daw_app_rescan_plugins, 0),
     ("play", daw_play, 0),
     ("stop", daw_stop, 0),

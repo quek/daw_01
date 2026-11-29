@@ -96,8 +96,9 @@ pub use frame::arrangement_state_id;
 mod header;
 // r.md #87: クリップランチャー (セッションビュー) の帯。 既存 4 ファイルが 1,000 行
 // budget に近いので **新規コードはここへ足さず** `launcher/` 配下に分けて置く
-// (不変条件 9)。 帯の型は caller が読むので選んで re-export する。
-mod launcher;
+// (不変条件 9)。 帯の型は caller が読むので選んで re-export する。 走行中セルの再生位置の見せ方
+// (`launcher::progress`) は Mixer の格子も同じ 1 本を使うので、crate に開く。
+pub(crate) mod launcher;
 pub use launcher::{
     ArrangementClipRef, ClipCopyMode, ClipToCellDrop, CellToClipDrop, LauncherCellKey,
     LauncherCellMove, LauncherIntent, LauncherResponse,

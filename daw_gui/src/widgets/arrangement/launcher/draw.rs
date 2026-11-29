@@ -1109,37 +1109,12 @@ fn push_return_glyph(
 /// 溝はチップ、伸びる側は再生の意味色を **チップから導いた明度**に寄せる
 /// (`adapt_on` は色相を保つので緑のまま、コントラストだけが上がる)。
 fn push_progress(hctx: &mut HeavyCtx<'_, '_, AppData>, cell: Rect, fill: Color, t: f32) {
-    let p = hctx.palette();
-    let ind = indicator_on(p, fill);
-    let track = Rect {
-        x: cell.x + 1.0,
-        y: cell.y + cell.h - PROGRESS_BAR_H - 1.0,
-        w: (cell.w - 2.0).max(1.0),
-        h: PROGRESS_BAR_H,
-    };
-    if track.w <= 1.0 || track.h <= 0.0 {
+    let Some(s) = super::progress::progress_shapes(hctx.palette(), cell, fill, t) else {
         return;
-    }
-    push_rounded(hctx, track, ind.chip, Color::TRANSPARENT, 1.0);
-    let bar = p.adapt_on(ind.eff_bg, p.meter_green);
-    push_rounded(
-        hctx,
-        Rect { w: (track.w * t.clamp(0.0, 1.0)).max(1.0), ..track },
-        bar,
-        Color::TRANSPARENT,
-        1.0,
-    );
-    // **セルを横切る縦線 (プレイヘッド)。** 下端の細いバーだけだと「いまセルの
-    // どこを鳴らしているか」がひと目で分からない (アレンジのレーンには縦線が
-    // 出るのに、セルだけ出ないのは非対称)。色は再生の意味色を実塗り色から
-    // 寄せるので、どの塗りの上でもコントラストが立つ
-    // (`feedback_ui_indicator_contrast_on_variable_bg`)。
-    let x = cell.x + (cell.w * t.clamp(0.0, 1.0)).clamp(0.0, (cell.w - PLAYHEAD_W).max(0.0));
-    push_filled_rect(
-        hctx,
-        Rect { x, y: cell.y + 1.0, w: PLAYHEAD_W, h: (cell.h - 2.0).max(1.0) },
-        bar,
-    );
+    };
+    push_rounded(hctx, s.groove, s.groove_color, Color::TRANSPARENT, 1.0);
+    push_rounded(hctx, s.bar, s.color, Color::TRANSPARENT, 1.0);
+    push_filled_rect(hctx, s.playhead, s.color);
 }
 
 // ============================================================

@@ -113,6 +113,10 @@ name = "settings_smoke"
 required-features = ["script"]
 
 [[test]]
+name = "launchpad_session_smoke"
+required-features = ["script"]
+
+[[test]]
 name = "note_overlap_smoke"
 required-features = ["script"]
 

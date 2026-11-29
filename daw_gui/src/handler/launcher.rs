@@ -26,6 +26,31 @@ use crate::event_launcher::{
 use crate::state::{AppData, LauncherFocus};
 use crate::widgets::select_modifier::SelectModifier;
 
+/// engine が publish した行の状態 → 主導権。`LAUNCHER_STATE_ARRANGER` と未知の値 (= 世代違いの子プロセス) は
+/// アレンジ — 光らせないほうが、無関係なセルを光らせるより誤解が小さい。**写し方はこの 1 本** (面ごとに match を
+/// 書くと、どれか 1 本だけ状態の追加に追従しない)。
+#[must_use]
+pub fn playback_of_snapshot(snap: &common::audio_bridge::LauncherRowSnapshot) -> RowPlayback {
+    use common::audio_bridge::{LAUNCHER_STATE_PLAYING, LAUNCHER_STATE_STOPPED};
+    match snap.state {
+        LAUNCHER_STATE_PLAYING => RowPlayback::Launcher { clip_id: snap.playing_clip_id },
+        LAUNCHER_STATE_STOPPED => RowPlayback::LauncherStopped,
+        _ => RowPlayback::Arranger,
+    }
+}
+
+/// 行のいまの走行状態 ([`AppData::launcher_row_live`])。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LauncherRowLive {
+    /// 鳴っているセル (engine の走行状態 > Song の「撃った状態」)。
+    pub playback: RowPlayback,
+    /// 量子化の境界を待っている予約 (クリップ id, 発火までの残り拍)。クリップ id は
+    /// `LAUNCHER_QUEUED_STOP` / `_ARRANGER` のこともある。
+    pub queued: Option<(u32, f64)>,
+    /// 鳴っているセルの進捗 (0..1)。鳴っていなければ `None`。
+    pub progress: Option<f32>,
+}
+
 impl AppData {
     // ------------------------------------------------------------------
     // グローバル設定 / MIDI bind 表 / engine への送信 — **差し替え点**
@@ -169,7 +194,7 @@ impl AppData {
 
     /// bind 先 1 つを撃つ。行 / セルが消えていれば黙って何もしない
     /// (パッドの物理位置は残るので、消えた宛先で落ちてはいけない)。
-    fn fire_bind_target(
+    pub(crate) fn fire_bind_target(
         &mut self,
         target: common::model::BindingTarget,
         pressed: bool,
@@ -354,14 +379,9 @@ impl AppData {
     /// (`Song` 側は「ユーザーが最後に撃った起点」で、走行中の遷移を含まない)。
     #[must_use]
     pub fn running_playback(&self, row: LauncherRow) -> RowPlayback {
-        use common::audio_bridge::{LAUNCHER_STATE_PLAYING, LAUNCHER_STATE_STOPPED};
         let (track_id, lane_id) = Self::launcher_row_ids(row);
         match self.launcher_running_row(track_id, lane_id) {
-            Some(s) if s.state == LAUNCHER_STATE_PLAYING => {
-                RowPlayback::Launcher { clip_id: s.playing_clip_id }
-            }
-            Some(s) if s.state == LAUNCHER_STATE_STOPPED => RowPlayback::LauncherStopped,
-            Some(_) => RowPlayback::Arranger,
+            Some(s) => playback_of_snapshot(&s),
             None => self.row_playback(row),
         }
     }
@@ -796,7 +816,6 @@ impl AppData {
     /// 表に載らず、`RowTimeline` 側が `Song` へ倒す。
     #[must_use]
     pub fn launcher_running_rows(&self) -> Vec<crate::launcher_time::RunningRow> {
-        use common::audio_bridge::{LAUNCHER_STATE_PLAYING, LAUNCHER_STATE_STOPPED};
         use crate::launcher_time::{RowId, RunningRow};
         self.cur.launcher
             .running
@@ -806,16 +825,9 @@ impl AppData {
                 let track = (*key >> 32) as u32;
                 #[allow(clippy::cast_possible_truncation)]
                 let lane = (*key & 0xFFFF_FFFF) as u32;
-                let state = match snap.state {
-                    LAUNCHER_STATE_PLAYING => {
-                        common::model::RowPlayback::Launcher { clip_id: snap.playing_clip_id }
-                    }
-                    LAUNCHER_STATE_STOPPED => common::model::RowPlayback::LauncherStopped,
-                    _ => common::model::RowPlayback::Arranger,
-                };
                 RunningRow {
                     row: if lane == 0 { RowId::track(track) } else { RowId::lane(track, lane) },
-                    state,
+                    state: playback_of_snapshot(snap),
                     launch_beat: snap.launch_beat,
                 }
             })
@@ -830,6 +842,52 @@ impl AppData {
     ) -> Option<common::audio_bridge::LauncherRowSnapshot> {
         let want = (u64::from(track_id) << 32) | u64::from(lane_id);
         self.cur.launcher.running.iter().find(|(k, _)| *k == want).map(|(_, s)| *s)
+    }
+
+    /// 行のいまの走行状態 (鳴っているセル / 予約 / 進捗)。ランチャー帯・Mixer の格子・Launchpad の LED が
+    /// **同じこの 1 本**で決める (面ごとに解くと、どれか 1 面だけ前のセルを光らせ続ける)。
+    ///
+    /// `Song` が持つのは「ユーザーが最後に撃った状態」= 再生の起点だけ (`song_playback`) で、**フォローアクション
+    /// で移った先は engine の走行状態にしか出ない** (計画書 §1.4)。engine が publish していない行 (停止中 / まだ
+    /// 届いていない) は `song_playback` をそのまま使う — 起動直後や再生前でも「撃ってあるセル」が正しく光る。
+    ///
+    /// `cell_len(clip_id)` = そのセルの (長さ拍, ループするか)。進捗を毎フレーム滑らかに解くのに使う。
+    #[must_use]
+    pub fn launcher_row_live(
+        &self,
+        track_id: u32,
+        lane_id: u32,
+        song_playback: common::model::RowPlayback,
+        cell_len: impl Fn(u32) -> Option<(f64, bool)>,
+    ) -> LauncherRowLive {
+        use common::audio_bridge::LAUNCHER_STATE_PLAYING;
+        let Some(snap) = self.launcher_running_row(track_id, lane_id) else {
+            return LauncherRowLive { playback: song_playback, queued: None, progress: None };
+        };
+        let playhead = self.cur.transport.playhead_beat.map(f64::from);
+        // 予約 (量子化境界待ち)。**残り拍は engine の発火拍から引くだけ** — GUI 側で境界を解き直すと、
+        // グローバル量子化を迂回するシーンのフォローアクション由来の予約で必ず食い違う。
+        let queued = playhead
+            .filter(|_| snap.queued_clip_id != 0)
+            .map(|ph| (snap.queued_clip_id, snap.queued_at_beat - ph))
+            .filter(|(_, remaining)| remaining.is_finite());
+        let playback = playback_of_snapshot(&snap);
+        // **進捗は engine の 30Hz スカラーではなく、撃った拍から毎フレーム解く** (publish は 30Hz なので、
+        // そのまま描くと進捗バーがカクつく)。位相の式は映像 / クリップ編集面と同じ 1 本 (`cell_phase`)。
+        // 解けないとき (長さ 0 / まだ届いていない) だけ publish 値へ倒す。
+        let progress = (snap.state == LAUNCHER_STATE_PLAYING)
+            .then(|| {
+                let smooth = playhead.and_then(|ph| {
+                    let (len, looping) = cell_len(snap.playing_clip_id)?;
+                    let phase = crate::launcher_time::cell_phase(snap.launch_beat, ph, len, looping)?;
+                    #[allow(clippy::cast_possible_truncation)]
+                    (len > 0.0).then(|| (phase / len) as f32)
+                });
+                smooth.unwrap_or(snap.progress)
+            })
+            .filter(|p| p.is_finite())
+            .map(|p| p.clamp(0.0, 1.0));
+        LauncherRowLive { playback, queued, progress }
     }
 
     #[must_use]
@@ -1102,6 +1160,8 @@ impl AppData {
         // 打ち直させると「いま何という名前なのか」が消える。
         self.cur.launcher.scene_rename_text = self.cur.song_doc.song().scenes[i].display_name(i);
         self.cur.launcher.scene_rename_id = Some(scene_id);
+        // 入力欄を出す面は、始めた面 (Mixer の格子のメニュー) が呼んだ後で書き直す。既定は帯。
+        self.cur.launcher.scene_rename_in_mixer = false;
     }
 
     /// 列名の確定。空文字は「未命名へ戻す」 (= 自動名の番号に戻る)。

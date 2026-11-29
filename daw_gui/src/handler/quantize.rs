@@ -117,6 +117,64 @@ impl AppData {
         }
     }
 
+    /// クリップ `key` の窓の中のノート **全部** の始まりを `grid_beats` 拍の格子へ寄せる (Launchpad の
+    /// Quantise + パッド)。寄せ方は [`Self::quantize_selected_notes`] と同じ (クリップの原点からの格子、窓の外へ
+    /// 出さない、重なりは寄せた側が勝つ)。どのノートも既に格子の上なら何も編集しない。
+    pub(crate) fn quantize_clip_notes(&mut self, key: crate::app_types::ClipKey, grid_beats: f64) {
+        if !(grid_beats.is_finite() && grid_beats > 0.0) {
+            return;
+        }
+        let (moves, content_id): (Vec<(usize, f64)>, _) = {
+            let song = self.cur.song_doc.song();
+            let Some(clip) = song.clip_by_key(key) else {
+                return;
+            };
+            let (origin, window) = (clip.content_origin_beat(), clip.content_window());
+            // 窓の端の許容は点の寄せ方 (`quantize_selected_automation_points`) と同じ (浮動小数の誤差で窓の頭の
+            // ノートを「外」と判定しない)。
+            let moves = song
+                .clip_notes(clip)
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| n.start_beat >= window.0 - WINDOW_EPS && n.start_beat < window.1)
+                .filter_map(|(i, n)| {
+                    let start = quantize_content_beat_in_window(n.start_beat, origin, grid_beats, window);
+                    (start != n.start_beat).then_some((i, start))
+                })
+                .collect();
+            (moves, clip.content_id)
+        };
+        if moves.is_empty() {
+            return;
+        }
+        let edit = move |notes: &mut Vec<common::model::Note>| {
+            let mut winners = Vec::with_capacity(moves.len());
+            for (local, start) in moves {
+                if let Some(n) = notes.get_mut(local) {
+                    n.start_beat = start;
+                    winners.push(u32::try_from(local).unwrap_or(u32::MAX));
+                }
+            }
+            winners
+        };
+        // ピアノロールに同じ content のクリップが出ているなら (このクリップ自身か、content を共有するリンク先)、
+        // 選んでいるノートの位置も付け替える口を通す (ノートの位置は content の中の位置なので、どちらで編集しても同じ)。
+        let shown = self.shown_pianoroll_clips();
+        let song = self.cur.song_doc.song();
+        let same_content = |k: &crate::app_types::ClipKey| song.clip_by_key(*k).is_some_and(|c| c.content_id == content_id);
+        let shown_slot = shown.iter().position(|k| *k == key).or_else(|| shown.iter().position(same_content));
+        if let Some(slot) = shown_slot {
+            self.edit_clip_notes(slot, shown[slot], edit);
+        } else {
+            // 出ていない content のノートは選べないので、付け替える選択も無い。
+            self.edit_song(move |song| {
+                let notes = song.notes_in_clip_mut(key)?;
+                let winners = edit(notes);
+                Some(crate::note_ops::resolve_note_overlaps(notes, &winners))
+            });
+        }
+    }
+
     /// 選択したオートメーションの点の時刻を `grid_beats` 拍の格子へ寄せる。
     ///
     /// 点は選んだクリップ (`clip_id`) の原点で絶対位置にする — content を共有する別のクリップから選んだ点は

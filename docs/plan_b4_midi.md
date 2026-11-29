@@ -265,6 +265,9 @@ count-in 中の audio thread: 既存 `playhead < 0` を `playing && !cmd_to_rend
       / MidiInputOpened` を発火、 `main.rs:287-303` で起動済 (Phase 7 B4 実装
       開始前から存在)。 listener 経路の追加実装は不要 — Step D で
       `handle_midi_note_on/off` に「録音 mode 分岐」 を入れるだけで完結。
+      (2026-11-29: 「最初の 1 ポートだけ開く」`open_default_input` / `MidiInputOpened` は廃止。ON にした入力を
+      全部開く `daw_gui/src/midi/hub.rs` へ置き換えた — [plan_midi_devices_launchpad.md](plan_midi_devices_launchpad.md)。
+      `dispatch` は `daw_gui/src/midi/dispatch.rs`。)
 - [x] Step C (count-in + Record button + audio engine 拡張) — 本 commit。
       transport bar に Record toggle button (record red、 active 時 「● Rec」
       / count-in 中 「Count-in...」) + Count-in dropdown ("No count-in" / "1 bar"

@@ -81,6 +81,9 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
         live.automation_clip_drag.as_ref(),
         &mut response,
     );
+    // 6b'. Launchpad の受け持ち範囲 (枠) と、枠が動いたときのスクロール (`docs/plan_midi_devices_launchpad.md` Q7)。
+    launcher::ring::draw(ui, app, &f);
+    launcher::ring::follow(ui, app, &f);
     // 6c. r.md #131: 無効トラックの行を沈める (レーンのクリップとランチャーのセルの上に乗るので帯の後)。
     disabled_rows::draw(ui, &f);
     // 6d. r.md #156: オーディオ入力を録音中の区間 (レーンのクリップの上に乗る)。

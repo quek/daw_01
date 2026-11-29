@@ -259,6 +259,11 @@ pub struct ProjectView {
     /// 既定は開。畳むと帯はヘッダ行 (開閉 ▼ + 「＋ Send」) だけになり、その分
     /// フェーダー / メーターが伸びる。session-only: 保存 / Undo 対象外 (見方の都合)。
     pub sends_band_open: bool,
+    /// Mixer の格子 (クリップランチャー、`docs/plan_midi_devices_launchpad.md` Q4) を開いているか。**全トラック
+    /// 一括**、既定は閉。session-only: 保存 / Undo 対象外 (見方の都合、EQ / Comp の帯と同じ)。
+    pub mixer_launcher_open: bool,
+    /// Mixer の格子の最初に見えているシーンの位置 (縦スクロール、行数)。session-only。
+    pub mixer_launcher_scroll: usize,
     /// r.md #129 Q11 / Q18: 開いている Rack Par (plugin / 映像 FX / VOICEVOX / 字幕 / Transform /
     /// Native / Limiter)。Par は行ごとに独立して何枚でも開ける。「見方の都合」なので dirty は
     /// 立てないが `ViewState.open_rack_panels` で保存する (存在しない device は保存時に落とす)。
@@ -931,7 +936,6 @@ impl ProjectState {
                 last_sent_recording_lanes: std::collections::HashSet::new(),
                 preview_note: None,
                 nudge_audition: None,
-                midi_input_label: String::new(),
                 step_cursor_beat: 0.0,
                 step_size_beats: DEFAULT_NOTE_DURATION,
                 snap_live_input: false,
@@ -985,6 +989,8 @@ impl ProjectState {
                 strip_comp_open: false,
                 strip_eq_open: false,
                 sends_band_open: true,
+                mixer_launcher_open: false,
+                mixer_launcher_scroll: 0,
                 open_rack_panels: std::collections::BTreeSet::new(),
                 inspector_folds: crate::state::inspector_view::InspectorFolds::default(),
                 expanded_automation_tracks: std::collections::HashSet::new(),

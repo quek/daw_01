@@ -13,8 +13,9 @@ use daw_ui_renderer::Rect;
 use crate::app::{AppData, AppEvent};
 use crate::view::{audio_editor, automation_editor, mixer_strips};
 
-/// `tab` は `app.cur.view.bottom_panel` の中身 (root が `Some` を剥がして渡す)。
-pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, tab: u8) {
+/// `tab` は `app.cur.view.bottom_panel` の中身 (root が `Some` を剥がして渡す)。`split_h` = アレンジと
+/// 下部パネルを分けている高さ (Mixer の格子の境目のドラッグが使う)。
+pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, tab: u8, split_h: f32) {
     let prev_tab = tab as usize;
     let mut tab_idx = prev_tab;
 
@@ -34,7 +35,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, tab: u8) {
 
     ui.tab_view_with_state("bottom_tabs", area, &mut tab_idx, |tabs| {
         tabs.tab("Mixer", |ui, pane| {
-            mixer_strips::draw(app, ui, pane);
+            mixer_strips::draw(app, ui, pane, split_h);
         });
         tabs.tab(tab1_label, |ui, pane| {
             if automation_editor_open {

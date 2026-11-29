@@ -206,6 +206,7 @@ impl AppData {
                 voicevox_chunk_secs: app_config.voicevox_chunk_secs,
                 sampler_seconds: app_config.sampler_seconds,
                 render_ahead: app_config.render_ahead,
+                mixer_launcher_rows: app_config.mixer_launcher_rows,
                 // r.md #113: 仮想鍵盤の位置 / オクターブ / ベロシティ (load 側でクランプ済)。
                 virtual_keyboard_rect: app_config.virtual_keyboard_pos.map(|[x, y]| daw_ui_renderer::Rect { x, y, w: 0.0, h: 0.0 }),
                 virtual_keyboard_base_pitch: app_config.virtual_keyboard_base_pitch,
@@ -290,6 +291,8 @@ impl AppData {
             // r.md #156: 開きたいデバイスは app_config から。実際に開いたデバイス (`info`) は、子プロセスを
             // 起こした側 (main / script host) が `Bootstrap::device_info` を入れる。
             audio_device: crate::state::AudioDeviceState::new(app_config.audio_device.clone(), None),
+            // hub (実機の MIDI 機器を開くスレッド) は窓のある起動だけが `start_midi_hub` で起こす。
+            midi: crate::state::MidiState::new(app_config.midi_disabled()),
         };
         // recent_files / recent_saved の path 列から filename label cache を
         // 1 回構築。 push_recent / push_recent_saved 経由の更新でも自動的に
@@ -968,13 +971,7 @@ impl AppData {
                 self.ui_ephemeral.status_message = "MIDI Learn cancel".to_string();
             }
             AppEvent::RemoveMidiBinding(binding) => self.remove_midi_binding(&binding),
-            AppEvent::MidiInputOpened(name) => {
-                let label = name.clone().unwrap_or_default();
-                self.cur.recording.midi_input_label = label.clone();
-                if name.is_some() {
-                    self.ui_ephemeral.status_message = format!("MIDI 入力: {label}");
-                }
-            }
+            AppEvent::Midi(ev) => self.handle_midi_event(ev),
             AppEvent::SelectBottomPanel(p) => {
                 self.cur.view.bottom_panel = Some(p);
             }

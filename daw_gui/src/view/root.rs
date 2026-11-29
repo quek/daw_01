@@ -36,7 +36,7 @@ pub const INSPECTOR_DEFAULT_W: f32 = crate::handler::inspector_view::INSPECTOR_D
 /// 旧 BOTTOM_H = 240 / 典型 sh = 720 とおおよそ等価。 ユーザーが境界 handle
 /// を drag すると gui_01 `split_view` widget が state に新比率を持って frame
 /// 越しに保持する (= session 内のみ persist、 project save 不対応は別 phase)。
-const ARRANGEMENT_SPLIT_DEFAULT_RATIO: f32 = 0.65;
+pub(crate) const ARRANGEMENT_SPLIT_DEFAULT_RATIO: f32 = 0.65;
 
 pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: PhysicalSize) {
     let sw = screen.width as f32;
@@ -174,6 +174,9 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     } else {
         split_ratio
     };
+    // Mixer の格子で押したままの ▶ を、離したフレームで離す (Mixer を描かないフレームも — 押したまま下部パネルを
+    // 閉じても、Gate / Repeat のセルが握られたまま残らない)。
+    crate::view::mixer_launcher::release_held(ui);
     // r.md #96: 下部パネルが閉じている (`B` で Mixer を閉じた) ときは split を
     // 出さず、アレンジが右カラムの全高を使う。保存された比率は触らないので、
     // 次に開いたときは元の高さに戻る。
@@ -192,7 +195,9 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
             },
             |ui, arrangement_rect, bottom_rect| {
                 draw_arrangement_column(app, ui, arrangement_rect, bottom_rect);
-                bottom_panel::draw(app, ui, bottom_rect, tab);
+                // Mixer の格子の境目のドラッグは、伸ばしたぶんを分割比へ足す (下部パネルの上端を動かさない) ので、
+                // 分けている高さを渡す。
+                bottom_panel::draw(app, ui, bottom_rect, tab, right_rect.h);
             },
         ),
         None => {

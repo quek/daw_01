@@ -61,6 +61,10 @@ pub struct LauncherUiState {
     /// 常に on。書き込みと `AudioCommand::SetFollowActionsEnabled` の送信は
     /// `handler::follow_global::set_follow_actions_enabled` だけ。
     pub follow_actions_off: bool,
+    /// 列名の rename を Mixer の格子のシーンの列で始めたか (`false` = ランチャー帯の見出し)。入力欄は始めた面
+    /// にだけ出す — 両方に同じ id の入力欄を出すと、片方の欄の中を押しただけでもう片方が「外を押された」と
+    /// 確定してしまう。
+    pub scene_rename_in_mixer: bool,
 }
 
 impl LauncherUiState {

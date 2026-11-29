@@ -267,7 +267,7 @@ fn an_unknown_saved_category_falls_back_without_dropping_other_settings() {
     std::fs::create_dir_all(dir.path()).unwrap();
     std::fs::write(
         dirs.app_config(),
-        r#"{"settings_category": "midi", "settings_open": true, "render_ahead": false}"#,
+        r#"{"settings_category": "no_such_category", "settings_open": true, "render_ahead": false}"#,
     )
     .unwrap();
     let (app, _rx) = build_app(Some(dirs));

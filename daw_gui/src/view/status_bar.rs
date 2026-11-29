@@ -65,13 +65,10 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     }
     left_x = draw_render_wait(app, ui, area, left_x, meters_left, line_y);
 
+    let midi = app.midi.devices.input_label();
     let left = format!(
         "MIDI: {} \u{2502} file: {}",
-        if app.cur.recording.midi_input_label.is_empty() {
-            "(none)"
-        } else {
-            app.cur.recording.midi_input_label.as_str()
-        },
+        if midi.is_empty() { "(none)" } else { midi.as_str() },
         app.cur.song_doc.file_path
             .as_ref()
             .map(|path| path.display().to_string())

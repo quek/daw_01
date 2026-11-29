@@ -35,6 +35,8 @@ pub mod ring_axis;
 pub mod virtual_keyboard;
 /// r.md #156: オーディオデバイスの設定 / 一覧 / 開いているデバイス。
 pub mod audio_device;
+/// MIDI 機器 (入力デバイスの ON/OFF / コントローラー)。
+pub mod midi_devices;
 /// r.md #157: コードトラックの帯の表示状態とポップアップ。
 pub mod chord_band;
 /// r.md #157: コードの試聴 / voicing / 検出 / 録音の、タブごとの状態。
@@ -61,6 +63,7 @@ pub use sampler::SamplerState;
 pub use midi_capture::MidiCaptureState;
 pub use virtual_keyboard::VirtualKeyboardState;
 pub use audio_device::AudioDeviceState;
+pub use midi_devices::MidiState;
 
 /// GUI プロセスの全アプリ状態 (composition of state groups)。
 pub struct AppData {
@@ -102,6 +105,8 @@ pub struct AppData {
     pub virtual_keyboard: VirtualKeyboardState,
     /// r.md #156: オーディオデバイス (開きたい設定 / 一覧 / 実際に開いているデバイス)。
     pub audio_device: AudioDeviceState,
+    /// MIDI 機器 (入力デバイスの ON/OFF / コントローラー、`docs/plan_midi_devices_launchpad.md`)。
+    pub midi: MidiState,
 }
 
 impl AppData {

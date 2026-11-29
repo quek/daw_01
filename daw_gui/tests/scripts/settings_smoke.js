@@ -45,7 +45,7 @@ if (s.themes.indexOf("dark") < 0 || s.themes.indexOf("light") < 0) {
 
 let threw = false;
 try {
-  daw.appSetSettingsCategory("midi");
+  daw.appSetSettingsCategory("no_such_category");
 } catch (e) {
   threw = true;
 }

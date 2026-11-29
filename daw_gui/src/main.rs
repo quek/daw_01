@@ -259,6 +259,9 @@ fn run_gui(
     gui_script: Option<GuiScript>,
 ) -> Result<u8> {
     tracing::info!("opening main window");
+    // 人が使う起動だけが実機の MIDI 機器を開く。smoke test / `--script --gui` が開くと、起動中のユーザーの
+    // daw_gui が使っている Launchpad を DAW モードに入れ直して LED を上書きし、終わるときに Standalone へ戻す。
+    let opens_midi_devices = gui_script.is_none() && smoke_test_fixture.is_none() && !smoke_test_text;
 
     // GUI mode で必要な channel/handle を `Bootstrap` から取り出す。
     // private keep-alive (子プロセス / Win32 Handle / shmem) は `bootstrap`
@@ -367,7 +370,10 @@ fn run_gui(
             );
             spawn_resource_sysinfo_poller(proxy.clone(), awake);
             spawn_autosave_timer(proxy.clone());
-            spawn_midi_input(proxy.clone());
+            // MIDI 機器 (入力デバイス / Launchpad) は hub スレッドが開く (起動中の抜き差しも拾う)。
+            if opens_midi_devices {
+                app.start_midi_hub(proxy.clone());
+            }
             spawn_incoming_bridge(incoming_rx, proxy.clone());
 
             // primary インスタンスは、 2 つ目の起動からの前面化要求を
@@ -454,56 +460,6 @@ fn spawn_incoming_bridge(
             };
             if proxy.send_event(event).is_err() {
                 break;
-            }
-        }
-    });
-}
-
-fn spawn_midi_input(proxy: EventLoopProxy<AppEvent>) {
-    let proxy_for_midi = proxy.clone();
-    std::thread::spawn(move || {
-        // winmm の MIDI 入力 open は **プロセスの優先度クラスを HIGH に上げる** (実測 2026-09-21:
-        // 起動時 NORMAL → `opened MIDI input` の直後に 0x80。headless は MIDI を開かないので
-        // NORMAL のまま)。GUI プロセスの ~70 スレッドが base 13 になり、オーディオ側の通常
-        // 優先度スレッド (plugin-main / recv loop / プラグイン内部) より上に来てしまう。
-        // GUI は 3 プロセスでいちばん低くてよいので、open の前後で変わっていたら戻す。
-        // 人が意図して上げた値 (IFEO 等) は open 前から HIGH なので触らない。
-        #[cfg(windows)]
-        let class_before = unsafe {
-            windows::Win32::System::Threading::GetPriorityClass(
-                windows::Win32::System::Threading::GetCurrentProcess(),
-            )
-        };
-        let opened = daw_gui::midi::open_default_input(proxy_for_midi);
-        #[cfg(windows)]
-        unsafe {
-            use windows::Win32::System::Threading::{
-                GetCurrentProcess, GetPriorityClass, PROCESS_CREATION_FLAGS, SetPriorityClass,
-            };
-            let class_after = GetPriorityClass(GetCurrentProcess());
-            if class_after != class_before {
-                let restored = SetPriorityClass(GetCurrentProcess(), PROCESS_CREATION_FLAGS(class_before));
-                tracing::info!(
-                    before = format!("{class_before:#x}"),
-                    after = format!("{class_after:#x}"),
-                    restored = restored.is_ok(),
-                    "MIDI input open changed the process priority class; restored"
-                );
-            }
-        }
-        match opened {
-            Ok(Some(handle)) => {
-                let name = handle.port_name.clone();
-                Box::leak(Box::new(handle));
-                let _ = proxy.send_event(AppEvent::MidiInputOpened(Some(name)));
-            }
-            Ok(None) => {
-                tracing::info!("no MIDI input ports available");
-                let _ = proxy.send_event(AppEvent::MidiInputOpened(None));
-            }
-            Err(e) => {
-                tracing::warn!(error = ?e, "failed to open MIDI input");
-                let _ = proxy.send_event(AppEvent::MidiInputOpened(None));
             }
         }
     });

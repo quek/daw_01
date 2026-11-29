@@ -73,6 +73,7 @@ pub mod media;
 pub mod midi;
 /// MIDI Learn の割り当て一覧の言葉と削除。
 pub mod midi_bindings;
+pub mod midi_devices;
 pub mod sampler;
 /// r.md #156: オーディオ入力の録音 (トラックの入力 / モニター、開始・終了とクリップ生成)。
 pub mod audio_rec;

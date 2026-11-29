@@ -1,53 +1,18 @@
-//! MIDI input bridge.
+//! 演奏用の MIDI 入力 (鍵盤 / パッド) が受けたメッセージを `AppEvent` へ流す。
 //!
-//! 起動時に最初に見えた MIDI 入力ポートを開き、NoteOn/NoteOff を
-//! `AppEvent::MidiNoteOn` / `MidiNoteOff` として GUI へ流す。
-//! step-input 用 — NoteOn が 1 個来るたびに選択中クリップへ note を 1 つ追加する。
+//! NoteOn / NoteOff は `AppEvent::MidiNoteOn` / `MidiNoteOff` (演奏 / 録音 / ステップ入力 / binding)、
+//! CC は `AppEvent::MidiControlChange` (MIDI Learn)。どの入力デバイスから来たかは区別しない
+//! (ON にした入力は全部同じに扱う、`docs/plan_midi_devices_launchpad.md` Q1)。
 //!
 //! `midir` のコールバックは別スレッドで動く。`EventLoopProxy<AppEvent>` は
 //! `Send + Sync + Clone` なのでそのままクロージャに渡せる。
 
-use anyhow::{Context, Result};
-use midir::{Ignore, MidiInput, MidiInputConnection};
 use winit::event_loop::EventLoopProxy;
 
 use crate::app::AppEvent;
 use crate::event_sampler::SamplerEvent;
 
-pub struct MidiInputHandle {
-    pub port_name: String,
-    _connection: MidiInputConnection<()>,
-}
-
-pub fn open_default_input(proxy: EventLoopProxy<AppEvent>) -> Result<Option<MidiInputHandle>> {
-    let mut input = MidiInput::new("daw_01")
-        .context("failed to create MidiInput")?;
-    input.ignore(Ignore::None);
-    let ports = input.ports();
-    let Some(port) = ports.first() else {
-        return Ok(None);
-    };
-    let port_name = input
-        .port_name(port)
-        .unwrap_or_else(|_| "(unnamed MIDI input)".into());
-    let connection = input
-        .connect(
-            port,
-            "daw_01-input",
-            move |_stamp, msg, _| {
-                dispatch(msg, &proxy);
-            },
-            (),
-        )
-        .map_err(|e| anyhow::anyhow!("failed to open MIDI input port: {e}"))?;
-    tracing::info!(port_name = %port_name, "opened MIDI input");
-    Ok(Some(MidiInputHandle {
-        port_name,
-        _connection: connection,
-    }))
-}
-
-fn dispatch(msg: &[u8], proxy: &EventLoopProxy<AppEvent>) {
+pub(super) fn dispatch(msg: &[u8], proxy: &EventLoopProxy<AppEvent>) {
     let Some(&status) = msg.first() else { return };
     let kind = status & 0xF0;
     let channel = status & 0x0F;

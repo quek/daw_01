@@ -36,10 +36,13 @@ pub(super) const ZERO_RECT: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
 
 pub(super) mod build;
 pub(super) mod draw;
+/// 走行中セルの再生位置の見せ方 (Mixer の格子も使う)。
+pub(crate) mod progress;
 pub(super) mod drag;
 pub(super) mod layout;
 pub(super) mod press;
 pub(super) mod release;
+pub(super) mod ring;
 pub(super) mod xfer;
 
 // 帯の幾何 / 標識のコントラスト / グループ展開の検査。**帯を畳んだら戻せない**
@@ -519,6 +522,22 @@ pub(super) struct LauncherView {
     /// 帯のセルを数えてしまい、四角ドラッグの Shift 追加では**セルの key が
     /// アレンジの automation クリップ選択へ流れ込む**。
     pub selected: Vec<crate::event_launcher::LauncherCellKey>,
+    /// つないでいる Launchpad の受け持ち範囲 (`docs/plan_midi_devices_launchpad.md` Q7)。台数ぶん。
+    pub rings: Vec<LauncherRingView>,
+    /// 受け持ち範囲が動いた回数と、動いた先の枠 (`MidiState::ring_reveal*`)。回数が変わったフレームだけ帯がその枠を
+    /// 追う (2 台つないでいても、動かした方を追う)。Launchpad が無ければ枠は `None`。
+    pub ring_reveal: (u64, Option<LauncherRingView>),
+}
+
+/// Launchpad の受け持ち範囲 1 つ。帯の上では「8 本のトラックの行 × 8 列のシーン」。
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct LauncherRingView {
+    /// 受け持つトラック (Mixer に見えているストリップの順で 8 本まで)。
+    pub tracks: Vec<u32>,
+    /// 受け持つ最初のシーン (表示順の位置)。
+    pub first_scene: usize,
+    /// 受け持つシーンの数 (8 まで。曲のシーンが足りなければその数)。
+    pub scenes: usize,
 }
 
 /// 「押したがまだ鳴っていない」行の予約 ([`LauncherView::queued`])。

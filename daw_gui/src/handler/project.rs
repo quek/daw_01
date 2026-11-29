@@ -270,6 +270,7 @@ impl AppData {
             &self.ui_prefs,
             self.theme.id.clone(),
             self.audio_device.config.clone(),
+            &self.midi.disabled,
         );
         if let Err(e) = crate::app_config::save(dirs.app_config(), &cfg) {
             tracing::warn!(error = ?e, "failed to save app_config");

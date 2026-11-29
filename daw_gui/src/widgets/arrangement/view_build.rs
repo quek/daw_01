@@ -502,7 +502,7 @@ fn active_share_groups(
 
 /// r.md #131: clip の表示色。実効的に無効なトラックの clip は **灰色** (輝度を保った無彩色 — 明るい clip は明るい灰、
 /// 暗い clip は暗い灰のままなので、ラベル / 波形の極性判定 `clip_effective_fill` 以降はそのまま効く)。
-pub(super) fn clip_color_for(color: Color, track_enabled: bool) -> Color {
+pub(crate) fn clip_color_for(color: Color, track_enabled: bool) -> Color {
     if track_enabled {
         return color;
     }

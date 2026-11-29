@@ -1175,6 +1175,8 @@ impl ApplicationHandler<AppEvent> for Runner {
         );
         let before = is_tick.then(|| state.app.tick_visual_fingerprint());
         state.app.handle_event(event);
+        // Launchpad の LED は窓を描かない間 (省電力 / 最小化) も追わせる (変わった LED だけ送る)。
+        state.app.sync_surfaces();
         let changed = match before {
             Some(before) => state.app.tick_visual_fingerprint() != before,
             None => true,
@@ -1568,6 +1570,8 @@ impl Runner {
         // (scrub / MIDI-CC flood 等) は 1 回の LoadSong に構造的に coalesce される。
         // `docs/plan_project_tabs.md` §5.4: 背景タブも回す (各タブが自分の epoch を持つ)。
         state.app.flush_all_song_sync();
+        // 画面での編集 (セルを置いた / 消した / 色を替えた) を Launchpad の LED へ。
+        state.app.sync_surfaces();
 
         // (r.md #61) 「保存して終了」(同期保存) /「保存せず終了」 はこの frame の
         // `ui.frame` 内で Edit が適用されて終了シーケンスを始める。完了判定

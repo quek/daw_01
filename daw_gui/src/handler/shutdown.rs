@@ -122,6 +122,9 @@ impl AppData {
             self.send_audio(AudioCommand::Stop { project: key });
         }
         self.for_each_tab(|app| app.cur.transport.is_playing = false);
+        // MIDI コントローラーを Standalone へ戻して閉じる (リファレンス p.14「ソフトが終わるときは
+        // Standalone へ戻す」。戻さないと Launchpad の Session ボタンが DAW の無いまま点き続ける)。
+        self.release_midi_devices();
 
         // (3)(4) 子プロセスへ終了要求。
         self.send_plugin(PluginCommand::Shutdown);

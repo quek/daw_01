@@ -626,7 +626,8 @@ pub enum AppEvent {
     /// 割り当てに id は無いので **値そのもの** で指す (位置で指すと、一覧を開いてから押すまでに
     /// 割り当てが増減したとき別の割り当てを消す — 不変条件 1)。一致する最初の 1 件を消す。1 undo step。
     RemoveMidiBinding(common::model::MidiBinding),
-    MidiInputOpened(Option<String>),
+    /// MIDI 機器の出入り / コントローラーからの入力 / 設定画面の ON・OFF (`docs/plan_midi_devices_launchpad.md`)。
+    Midi(crate::event_midi::MidiEvent),
 
     // -------- Bottom panel -------------------------------------------------
     /// 下部パネルを開いてタブ `p` (0 = Mixer / 1 = Piano Roll・Audio Editor) にする。
@@ -1836,6 +1837,7 @@ impl AppEvent {
             E::Sampler(ev) => ev.undo_label(),
             E::AudioRec(ev) => ev.undo_label(),
             E::AudioDevice(ev) => ev.undo_label(),
+            E::Midi(ev) => ev.undo_label(),
 
             // ---- MIDI 入力 / 録音 ----
             // ノートは録音 (take の bracket) / ステップ入力 / ランチャーの Learn のどれか。

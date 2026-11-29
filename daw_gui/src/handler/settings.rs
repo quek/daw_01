@@ -38,7 +38,8 @@ impl AppData {
             SettingsCategory::Theme => self.refresh_available_themes(),
             // 繋いだ / 外したデバイスが、ページを開き直すと一覧に出る。
             SettingsCategory::Audio => self.handle_audio_device_event(AudioDeviceEvent::RefreshDevices),
-            SettingsCategory::Voicevox => {}
+            // MIDI 機器は hub が 1 秒ごとに列挙しているので、取り直すものは無い。
+            SettingsCategory::Midi | SettingsCategory::Voicevox => {}
         }
     }
 }

@@ -7,19 +7,22 @@ pub enum SettingsCategory {
     /// 既定 (保存された値が無い / 読めないとき)。
     #[default]
     Audio,
+    /// MIDI 機器 (入力デバイス / コントローラー、`docs/plan_midi_devices_launchpad.md`)。
+    Midi,
     Voicevox,
     Theme,
 }
 
 impl SettingsCategory {
     /// 左の一覧に出す順。
-    pub const ALL: [Self; 3] = [Self::Audio, Self::Voicevox, Self::Theme];
+    pub const ALL: [Self; 4] = [Self::Audio, Self::Midi, Self::Voicevox, Self::Theme];
 
     /// 一覧と、ページの見出しに出す名前。
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
             Self::Audio => "オーディオ",
+            Self::Midi => "MIDI",
             Self::Voicevox => "VOICEVOX",
             Self::Theme => "テーマ",
         }
@@ -30,6 +33,7 @@ impl SettingsCategory {
     pub fn id(self) -> &'static str {
         match self {
             Self::Audio => "audio",
+            Self::Midi => "midi",
             Self::Voicevox => "voicevox",
             Self::Theme => "theme",
         }
@@ -105,6 +109,8 @@ pub struct UiPrefs {
     /// 出力の先読み (`AppConfig::render_ahead`)。daw_audio へは `AudioCommand::SetRenderAhead` で送る
     /// (`AppData::send_render_ahead`)。
     pub render_ahead: bool,
+    /// Mixer の格子の行数 (`AppConfig::mixer_launcher_rows`、境目のドラッグで変える)。
+    pub mixer_launcher_rows: u32,
 
     /// r.md #113: 仮想鍵盤ウィンドウの位置 (app_config で永続)。 `None` = 未配置
     /// (初回は画面中央下)。 サイズは固定なので rect の w / h は描画側が決める。

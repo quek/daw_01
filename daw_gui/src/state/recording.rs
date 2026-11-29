@@ -155,7 +155,6 @@ pub struct RecordingState {
     /// one-shot (`AppData::expire_nudge_audition` が `on_tick` から回収)。
     /// session-only / Undo 対象外。
     pub nudge_audition: Option<(HeldPreview, std::time::Instant)>,
-    pub midi_input_label: String,
 
     pub step_cursor_beat: f64,
     pub step_size_beats: f64,

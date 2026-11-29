@@ -96,6 +96,21 @@ pub struct AppConfig {
     /// 開けないときは OS 標準の既定デバイスへ戻して動かすが、この値は変えない (つなぎ直せば元に戻る)。
     #[serde(default)]
     pub audio_device: common::audio_device::AudioDeviceConfig,
+    /// OFF にした MIDI 入力デバイスのポート名 (`docs/plan_midi_devices_launchpad.md`)。**OFF だけを保存する** —
+    /// 新しくつないだ機器は ON で始まる (挿せば効く)。曲ではなく **この PC の機材** なので app_config。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub midi_inputs_off: Vec<String>,
+    /// セッションの操作に使わないことにしたコントローラー (DAW 用の入力ポート名)。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub midi_controllers_off: Vec<String>,
+    /// Mixer の格子の行数 (境目のドラッグで変える、`docs/plan_midi_devices_launchpad.md` Q6)。「この人の画面の
+    /// 使い方」なので app_config。`load` が範囲に畳む。
+    #[serde(default = "default_mixer_launcher_rows")]
+    pub mixer_launcher_rows: u32,
+}
+
+fn default_mixer_launcher_rows() -> u32 {
+    crate::view::mixer_launcher::DEFAULT_ROWS
 }
 
 fn default_virtual_keyboard_base_pitch() -> u8 {
@@ -126,11 +141,13 @@ impl AppConfig {
     /// 反映されず SSoT が二重化する。r.md #48)。
     ///
     /// オーディオデバイスの設定は `AppData::audio_device` が持つ (r.md #156) ので、同じく引数で受ける。
+    /// MIDI 機器の OFF も同じく `AppData::midi` が持つ。
     #[must_use]
     pub fn from_prefs(
         prefs: &crate::state::UiPrefs,
         theme_id: String,
         audio_device: common::audio_device::AudioDeviceConfig,
+        midi: &crate::midi::hub::Disabled,
     ) -> Self {
         Self {
             resource_monitor_enabled: prefs.resource_monitor_enabled,
@@ -162,6 +179,18 @@ impl AppConfig {
             virtual_keyboard_velocity: prefs.virtual_keyboard_velocity,
             render_ahead: prefs.render_ahead,
             audio_device,
+            midi_inputs_off: midi.inputs.iter().cloned().collect(),
+            midi_controllers_off: midi.controllers.iter().cloned().collect(),
+            mixer_launcher_rows: prefs.mixer_launcher_rows,
+        }
+    }
+
+    /// 保存してある MIDI 機器の OFF。
+    #[must_use]
+    pub fn midi_disabled(&self) -> crate::midi::hub::Disabled {
+        crate::midi::hub::Disabled {
+            inputs: self.midi_inputs_off.iter().cloned().collect(),
+            controllers: self.midi_controllers_off.iter().cloned().collect(),
         }
     }
 }
@@ -213,6 +242,9 @@ impl Default for AppConfig {
             virtual_keyboard_velocity: default_virtual_keyboard_velocity(),
             render_ahead: true,
             audio_device: common::audio_device::AudioDeviceConfig::default(),
+            midi_inputs_off: Vec::new(),
+            midi_controllers_off: Vec::new(),
+            mixer_launcher_rows: default_mixer_launcher_rows(),
         }
     }
 }
@@ -241,6 +273,7 @@ pub fn load(path: impl AsRef<Path>) -> AppConfig {
     cfg.virtual_keyboard_velocity = cfg.virtual_keyboard_velocity.clamp(1, 127);
     // r.md #158: 手書き / 壊れた幅でもインスペクタの範囲に畳む (NaN は既定幅へ)。
     cfg.inspector_w = crate::handler::inspector_view::clamp_inspector_w(cfg.inspector_w);
+    cfg.mixer_launcher_rows = cfg.mixer_launcher_rows.clamp(1, crate::view::mixer_launcher::MAX_ROWS);
     cfg
 }
 
@@ -300,6 +333,9 @@ mod tests {
                 buffer_frames: Some(256),
                 ..Default::default()
             },
+            midi_inputs_off: vec!["ESI MIDIMATE eX".into()],
+            midi_controllers_off: Vec::new(),
+            mixer_launcher_rows: 5,
         };
         save(&path, &cfg).unwrap();
         let loaded = load(&path);

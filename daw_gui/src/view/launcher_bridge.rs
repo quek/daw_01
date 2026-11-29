@@ -305,18 +305,27 @@ const EMPTY_CELL_MENU: &[&str] = &["空のクリップを作る"];
 /// 全部あるので、同じ操作が帯だけできない非対称になっていた)。
 pub(crate) fn cell_overlays(ui: &mut Ui<'_, AppData>, resp: &ArrangementResponse) {
     for (key, rect) in &resp.launcher.cell_rects {
-        let rect = *rect;
-        let Some(cell) = cell_of(*key) else {
-            // 空セル: 中身を作るだけ。列がプレースホルダなら handler が実体化する。
-            let (row, scene_index) = (row_of(key.row), key.scene_index as usize);
-            ui.context_menu_for(rect, EMPTY_CELL_MENU, move |idx, ui| {
-                ui.push_edit(empty_cell_menu_edit(idx, row, scene_index));
-            });
-            continue;
-        };
-        ui.context_menu_for(rect, CELL_MENU, move |idx, ui| {
+        cell_menu(ui, cell_of(*key), row_of(key.row), key.scene_index as usize, *rect);
+    }
+}
+
+/// セル 1 つの右クリックメニュー。ランチャー帯と Mixer の格子 (`view::mixer_launcher`) が **この 1 本**を使う
+/// (面ごとに項目を並べると、片方にだけ項目が増える)。`cell` = `None` は空セル (中身を作るだけ。列が
+/// プレースホルダなら handler が実体化する)。
+pub(crate) fn cell_menu(
+    ui: &mut Ui<'_, AppData>,
+    cell: Option<EvCellKey>,
+    row: LauncherRow,
+    scene_index: usize,
+    rect: Rect,
+) {
+    match cell {
+        None => ui.context_menu_for(rect, EMPTY_CELL_MENU, move |idx, ui| {
+            ui.push_edit(empty_cell_menu_edit(idx, row, scene_index));
+        }),
+        Some(cell) => ui.context_menu_for(rect, CELL_MENU, move |idx, ui| {
             ui.push_edit(cell_menu_edit(idx, cell, rect));
-        });
+        }),
     }
 }
 
@@ -357,9 +366,12 @@ const SCENE_MENU: &[&str] =
 
 /// [`SCENE_MENU`] の選択 → 適用する編集。メニューのコールバックから **本体を
 /// 引き剥がす**ためのヘルパ (インデント段数を budget 内に収める)。
-fn scene_menu_edit(idx: usize, scene_id: u32, rect: Rect) -> Edit<AppData> {
+fn scene_menu_edit(idx: usize, scene_id: u32, rect: Rect, in_mixer: bool) -> Edit<AppData> {
     Edit::mutate(move |app: &mut AppData| match idx {
-        0 => app.handle_event(AppEvent::Launcher(LauncherEvent::BeginRenameScene(scene_id))),
+        0 => {
+            app.handle_event(AppEvent::Launcher(LauncherEvent::BeginRenameScene(scene_id)));
+            app.cur.launcher.scene_rename_in_mixer = in_mixer;
+        }
         1 => app.open_color_picker(crate::app::ColorPickerTarget::Scene(scene_id), rect),
         // r.md #108: `D` と同じリンク複製 (右クリックした列 1 本)。
         2 => app.handle_event(AppEvent::Launcher(LauncherEvent::DuplicateScenes {
@@ -378,7 +390,6 @@ fn scene_menu_edit(idx: usize, scene_id: u32, rect: Rect) -> Edit<AppData> {
 /// (track / clip の rename と同 idiom)。これが無いと「列を右クリックしても何も出ない /
 /// 名前を変えられない」になる。
 pub(crate) fn scene_overlays(app: &AppData, ui: &mut Ui<'_, AppData>, resp: &ArrangementResponse) {
-    let renaming = app.cur.launcher.scene_rename_id;
     for (scene_id, index, rect) in &resp.launcher.scene_rects {
         let scene_id = *scene_id;
         let index = *index as usize;
@@ -397,12 +408,19 @@ pub(crate) fn scene_overlays(app: &AppData, ui: &mut Ui<'_, AppData>, resp: &Arr
             });
             continue;
         }
-        ui.context_menu_for(rect, SCENE_MENU, move |idx, ui| {
-            ui.push_edit(scene_menu_edit(idx, scene_id, rect));
-        });
-        if Some(scene_id) == renaming {
-            scene_rename_input(app, ui, scene_id, rect);
-        }
+        scene_menu(app, ui, scene_id, rect, false);
+    }
+}
+
+/// 実体のある列 (シーン) 1 つの右クリックメニューと、rename 中の inline text input。ランチャー帯と Mixer の格子が
+/// この 1 本を使う (`in_mixer` = Mixer の格子のシーンの列)。入力欄は rename を始めた面にだけ出す
+/// (`LauncherUiState::scene_rename_in_mixer`)。
+pub(crate) fn scene_menu(app: &AppData, ui: &mut Ui<'_, AppData>, scene_id: u32, rect: Rect, in_mixer: bool) {
+    ui.context_menu_for(rect, SCENE_MENU, move |idx, ui| {
+        ui.push_edit(scene_menu_edit(idx, scene_id, rect, in_mixer));
+    });
+    if Some(scene_id) == app.cur.launcher.scene_rename_id && app.cur.launcher.scene_rename_in_mixer == in_mixer {
+        scene_rename_input(app, ui, scene_id, rect);
     }
 }
 
