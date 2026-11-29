@@ -13,6 +13,8 @@
 pub mod app;
 pub mod app_config;
 pub mod app_types;
+/// autosave の書き出しを UI スレッドの外で行う口 (書き込みと削除の順序付け)。
+pub mod autosave_writer;
 /// インスペクタの chain list の行モデル (`app_types` から切り出し)。
 pub mod chain_rows;
 /// 色編集の宛先 (`color_picker` overlay の対象、`app_types` から切り出し)。

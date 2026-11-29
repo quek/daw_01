@@ -105,22 +105,24 @@ pub fn save_project(
     view: Option<&ViewState>,
 ) -> Result<()> {
     let path = path.as_ref();
+    // Working on a clone — caller's in-memory Song is not mutated.
+    let json = serialize_project(song.clone(), view)?;
+    crate::atomic_file::write_replace(path, json.as_bytes())
+        .with_context(|| format!("failed to write {}", path.display()))
+}
 
+/// [`save_project`] が書く中身 (保存形の JSON)。書き込みを別スレッドで行う呼び手 (autosave) はこれを使う
+/// (snapshot を所有して渡すので複製し直さない)。
+pub fn serialize_project(mut song: Song, view: Option<&ViewState>) -> Result<String> {
     // Normalize for save (GC orphan content / audio / video / image
-    // source-pool entries) so disk files stay tidy. Working on a clone —
-    // caller's in-memory Song is not mutated.
-    let mut song = song.clone();
+    // source-pool entries) so disk files stay tidy.
     song.normalize_for_save();
     let project = ProjectFile {
         version: CURRENT_VERSION,
         song,
         view: view.cloned(),
     };
-    let json = serde_json::to_string_pretty(&project)
-        .context("failed to serialize project to JSON")?;
-
-    crate::atomic_file::write_replace(path, json.as_bytes())
-        .with_context(|| format!("failed to write {}", path.display()))
+    serde_json::to_string_pretty(&project).context("failed to serialize project to JSON")
 }
 
 /// 旧 `InstrumentSource::Vocal { speaker_id, style_name }`

@@ -144,7 +144,8 @@ impl AppData {
         // Save As (保存先フォルダが変わった): 旧 bundle の参照ファイルを新 bundle へ
         // 複製する。 live と履歴の `ProjectRelative` はこの時点ではまだ旧 bundle 相対
         // なので、 file_path を差し替える **前** に旧 dir を読む。
-        let old_dir = self.cur.song_doc.file_path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf));
+        let previous_path = self.cur.song_doc.file_path.clone();
+        let old_dir = previous_path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf));
         if let Some(old_dir) = old_dir.filter(|old| *old != dir) {
             self.relocate_bundle(&old_dir, &dir);
         }
@@ -176,32 +177,8 @@ impl AppData {
         // 用の session recovery file) を削除する。 save 後の .daw が
         // authoritative なので、 古い autosave が残ると unclean exit 後の
         // 次回 Open / 起動で recovery modal が「save より古い」 状態を提示し、
-        // 復元すると保存内容を巻き戻してしまう。
-        self.clear_stale_autosave_after_save(&path);
-        // 保存内容が source of truth になったので、 同 file の sidecar
-        // autosave (前回までの未保存 snapshot) を削除する。 残すと
-        // クラッシュ / 強制終了でクリーン終了処理が走らなかったとき、
-        // 次回 Open 時に recovery modal が「save より古い状態」 を復元
-        // 候補として提示してしまう (= 保存した作業の巻き戻し事故)。
-        let sidecar = common::recovery::sidecar_for(&path);
-        match std::fs::remove_file(&sidecar) {
-            Ok(()) => tracing::info!(
-                sidecar = %sidecar.display(),
-                "removed stale sidecar autosave after save"
-            ),
-            // NotFound は正常 (autosave 未作成 / Save As の新規 path)。
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => tracing::warn!(
-                error = ?e,
-                sidecar = %sidecar.display(),
-                "failed to remove sidecar autosave after save"
-            ),
-        }
-        // この session で既に modal 候補に入っていた場合も除く。
-        self.ui_ephemeral.recovery_candidates.retain(|p| p != &sidecar);
-        if self.ui_ephemeral.recovery_candidates.is_empty() {
-            self.ui_ephemeral.show_recovery_modal = false;
-        }
+        // 復元すると保存内容を巻き戻してしまう (この session で既に modal 候補に入っていた分も外す)。
+        self.clear_stale_autosave_after_save(&path, previous_path.as_deref());
         // 「最近開いたファイル」 にも入れる (= save した file は次回
         // 開きたい候補なので、 user 期待としては自然)。 さらに
         // 「最近保存したファイル」 別 list にも記録する。

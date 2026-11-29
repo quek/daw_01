@@ -52,19 +52,22 @@ impl AppData {
 
         // autosave も表示状態を同梱する (= ダーティでなくても view が
         // 永続化される → スクロール/ズーム変更が `*` を立てずに次回 open で復元される)。
+        // serialize と書き込みは worker (`autosave_writer`、UI を止めない)。ここは snapshot を渡すだけ
+        // (曲の複製は plugin の state を共有するので安い)。同じ path を書いている最中なら次の機会に回す。
         let view = self.snapshot_view_state();
-        match common::project::save_project(&autosave_path, self.cur.song_doc.song(), Some(&view)) {
-            Ok(()) => {
-                tracing::info!(path = %autosave_path.display(), "autosaved");
-                self.cur.song_doc.last_autosave = std::time::Instant::now();
-            }
-            Err(e) => {
-                tracing::warn!(
-                    error = ?e,
-                    path = %autosave_path.display(),
-                    "autosave failed"
-                );
-            }
+        let song = self.cur.song_doc.song().clone();
+        if crate::autosave_writer::writer().spawn_write(autosave_path, song, view) {
+            self.cur.song_doc.last_autosave = std::time::Instant::now();
+        }
+    }
+
+    /// autosave (sidecar / recovery file) を消す唯一の口。書きかけの autosave が後から書き戻さないよう
+    /// [`crate::autosave_writer::AutosaveWriter::remove`] を通す。`what` はログの文言。
+    pub(crate) fn remove_autosave_file(path: &Path, what: &str) {
+        match crate::autosave_writer::writer().remove(path) {
+            Ok(true) => tracing::info!(path = %path.display(), "removed {what}"),
+            Ok(false) => {}
+            Err(e) => tracing::warn!(error = ?e, path = %path.display(), "failed to remove {what}"),
         }
     }
 
@@ -73,25 +76,24 @@ impl AppData {
     /// 消し、 `recovery_candidates` からも除く。 これで save 直後に unclean
     /// exit (クラッシュ / 強制終了) しても、 次回起動の recovery modal に
     /// 「save より古い」 候補が出ず、 保存内容を巻き戻すリスクを断つ。
-    pub(crate) fn clear_stale_autosave_after_save(&mut self, saved_path: &Path) {
+    ///
+    /// `previous_path` = 保存前の `file_path`。Save As で path が変わったら、元のファイルの sidecar も消す —
+    /// そこに写っていた未保存の作業は新しいファイルに保存されたので、残すと元のファイルを開いたときに「元より新しい」
+    /// として新しいファイルの内容を復元候補に出してしまう。
+    pub(crate) fn clear_stale_autosave_after_save(&mut self, saved_path: &Path, previous_path: Option<&Path>) {
         let mut stale: Vec<PathBuf> = vec![common::recovery::sidecar_for(saved_path)];
+        if let Some(prev) = previous_path.filter(|p| *p != saved_path) {
+            stale.push(common::recovery::sidecar_for(prev));
+        }
         if let Some(dir) = self.ui_prefs.app_dirs.as_ref().map(|d| d.recovery_dir()) {
             stale.push(common::recovery::recovery_path_for(&dir, self.cur.song_doc.unsaved.id()));
         }
         for p in stale {
-            if p.exists() {
-                match std::fs::remove_file(&p) {
-                    Ok(()) => {
-                        tracing::info!(path = %p.display(), "removed stale autosave after save")
-                    }
-                    Err(e) => tracing::warn!(
-                        error = ?e,
-                        path = %p.display(),
-                        "failed to remove stale autosave after save"
-                    ),
-                }
-            }
+            Self::remove_autosave_file(&p, "stale autosave after save");
             self.ui_ephemeral.recovery_candidates.retain(|c| c != &p);
+        }
+        if self.ui_ephemeral.recovery_candidates.is_empty() {
+            self.ui_ephemeral.show_recovery_modal = false;
         }
         // 次の autosave までの 60s タイマーを reset (= save 直後に即書き戻さない)。
         self.cur.song_doc.last_autosave = std::time::Instant::now();
@@ -114,19 +116,7 @@ impl AppData {
             stale.push(common::recovery::recovery_path_for(&dir, self.cur.song_doc.unsaved.id()));
         }
         for p in stale {
-            if p.exists() {
-                match std::fs::remove_file(&p) {
-                    Ok(()) => tracing::info!(
-                        path = %p.display(),
-                        "removed autosave of discarded project"
-                    ),
-                    Err(e) => tracing::warn!(
-                        error = ?e,
-                        path = %p.display(),
-                        "failed to remove autosave on discard"
-                    ),
-                }
-            }
+            Self::remove_autosave_file(&p, "autosave of discarded project");
             self.ui_ephemeral.recovery_candidates.retain(|c| c != &p);
         }
     }
@@ -237,13 +227,7 @@ impl AppData {
     /// Recovery modal で「破棄」 を押した処理。 file 削除 + candidates から外す。
     /// recovery_dir 内のもの (`<id>.autosave.daw`) は、その id の未保存の置き場も消す。
     pub(crate) fn discard_recovery(&mut self, autosave_path: PathBuf) {
-        if let Err(e) = std::fs::remove_file(&autosave_path) {
-            tracing::warn!(
-                error = ?e,
-                path = %autosave_path.display(),
-                "failed to remove recovery file"
-            );
-        }
+        Self::remove_autosave_file(&autosave_path, "recovery file");
         if let (Some(id), Some(dirs)) = (
             common::recovery::DocId::of_recovery_file(&autosave_path),
             self.ui_prefs.app_dirs.as_ref(),
@@ -260,6 +244,9 @@ impl AppData {
     /// データフォルダに持つもの (recovery_dir の autosave / sidecar / 未保存の置き場) を削除。
     /// 無ければ no-op。 削除失敗は warn でログのみ (残った置き場は次の起動の掃除が拾う)。
     pub fn on_shutdown(&mut self) {
+        // 書きかけの autosave を書き切らせてから消す (一時ファイルへの書き込みは鍵の外なので、待たずに process が
+        // 終わると `.partial` が置き場に残る)。終了中は新しい autosave を出さない (`handle_event` の gate)。
+        crate::autosave_writer::writer().wait_idle();
         let dirs = self.ui_prefs.app_dirs.clone();
         Self::retire_doc_files(dirs.as_ref(), &mut self.cur);
         for ps in &mut self.tabs.parked {
@@ -280,16 +267,7 @@ impl AppData {
         }
         // sidecar (file_path が Some なら)
         if let Some(orig) = ps.song_doc.file_path.as_ref() {
-            let side = common::recovery::sidecar_for(orig);
-            if side.exists()
-                && let Err(e) = std::fs::remove_file(&side)
-            {
-                tracing::warn!(
-                    error = ?e,
-                    path = %side.display(),
-                    "failed to remove sidecar on shutdown"
-                );
-            }
+            Self::remove_autosave_file(&common::recovery::sidecar_for(orig), "sidecar on shutdown");
         }
     }
 }

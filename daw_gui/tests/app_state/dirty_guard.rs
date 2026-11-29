@@ -513,6 +513,27 @@ fn plugin_host_disconnect_reasks_quit_and_unblocks_dirty_guard() {
     );
 }
 
+/// Save As で別の path に保存したら、元のファイルの sidecar autosave も消す — そこに写っていた未保存の作業は
+/// 新しいファイルに保存された。残すと元のファイルを開いたときに「元より新しい」として、新しいファイルの内容を
+/// 復元候補に出してしまう。
+#[test]
+fn save_as_removes_the_previous_files_sidecar() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a").join("a.daw"), dir.path().join("b").join("b.daw"));
+    std::fs::create_dir_all(a.parent().unwrap()).unwrap();
+
+    let (mut app, _rx) = build_app();
+    common::project::save(&a, app.cur.song_doc.song()).expect("write project file");
+    app.cur.song_doc.file_path = Some(a.clone());
+    app.cur.song_doc.normalize(|_| {});
+    let sidecar_a = common::recovery::sidecar_for(&a);
+    common::project::save(&sidecar_a, app.cur.song_doc.song()).expect("write sidecar autosave");
+
+    app.handle_event(AppEvent::SaveAsResolved { path: Some(b.clone()) });
+    assert!(b.exists(), "Save As が書いた: {}", app.ui_ephemeral.status_message);
+    assert!(!sidecar_a.exists(), "元のファイルの sidecar が残った");
+}
+
 /// 実機検証で発覚: ダーティーな project を「保存せず閉じる」 で破棄して同じ file を
 /// 開き直すと、 破棄したはずの未保存変更を写した autosave sidecar が残っていて
 /// recovery modal (「オートセーブデータがあります」) が出てしまっていた。

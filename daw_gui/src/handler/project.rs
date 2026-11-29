@@ -777,11 +777,7 @@ impl AppData {
                 self.ui_ephemeral.recovery_candidates.push(sidecar);
                 self.ui_ephemeral.show_recovery_modal = true;
             } else {
-                tracing::info!(
-                    sidecar = %sidecar.display(),
-                    "stale sidecar autosave (not newer than saved file); removing"
-                );
-                let _ = std::fs::remove_file(&sidecar);
+                Self::remove_autosave_file(&sidecar, "stale sidecar autosave (not newer than saved file)");
             }
         }
         self.push_recent(path);

@@ -58,6 +58,12 @@ impl PendingFile {
         &self.tmp
     }
 
+    /// 一時ファイルの中身をディスクへ確定させる。`publish_*` も確定させるので、呼ぶのは公開だけを鍵の中で行い、
+    /// 重い確定を鍵の外で済ませたい呼び手 (autosave) だけ。済んでいれば `publish_*` の確定は書き戻す物が無く軽い。
+    pub fn sync(&self) -> io::Result<()> {
+        sync(&self.tmp)
+    }
+
     /// 最終名が無ければ公開する。既にあれば置き換えず [`Published::AlreadyPresent`]
     /// (書いた一時ファイルは drop で消える)。
     pub fn publish_new(self) -> io::Result<Published> {

@@ -360,9 +360,13 @@ fn autosave_は報告された変更の_state_を取り直してから書く() {
     app.maybe_autosave();
     app.maybe_autosave();
     assert_eq!(requests(&drain(&mut plugin_rx)), 1, "取り直しは 1 回だけ積む");
+    // 書き出しは UI スレッドの外なので、書いていないことも書き終わりを待ってから確かめる。
+    daw_gui::autosave_writer::writer().wait_idle();
     assert!(!sidecar.exists(), "取り直す前の state では書かない");
 
     respond(&mut app, device_id, &[7]);
+    // 書き出しは UI スレッドの外 (`autosave_writer`)。書き終わるのを待ってから読む。
+    daw_gui::autosave_writer::writer().wait_idle();
     let autosaved = common::project::load_project(&sidecar).expect("autosave written");
     let state = autosaved.song.tracks[0].plugins().next().expect("synth").state.clone();
     assert_eq!(state.as_deref(), Some(&[7u8][..]));
@@ -386,5 +390,6 @@ fn autosave_の取り直しの前に保存が済んだら書かない() {
     assert!(!app.cur.song_doc.is_dirty(), "{}", app.ui_ephemeral.status_message);
     respond(&mut app, device_id, &[2]);
     assert!(app.cur.pipc.pending_state_queue.is_empty());
+    daw_gui::autosave_writer::writer().wait_idle();
     assert!(!sidecar.exists());
 }

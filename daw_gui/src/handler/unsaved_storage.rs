@@ -143,11 +143,7 @@ impl AppData {
     /// (持ち主の記録が無くなった置き場は起動時の掃除が拾う)。
     pub(crate) fn retire_unsaved_storage(dirs: &AppDirs, doc: &mut SongDoc) {
         let autosave = common::recovery::recovery_path_for(&dirs.recovery_dir(), doc.unsaved.id());
-        match std::fs::remove_file(&autosave) {
-            Ok(()) => tracing::info!(path = %autosave.display(), "removed session autosave"),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => tracing::warn!(error = ?e, path = %autosave.display(), "failed to remove session autosave"),
-        }
+        Self::remove_autosave_file(&autosave, "session autosave");
         doc.unsaved.release(dirs);
     }
 }
@@ -224,6 +220,7 @@ mod tests {
         let imported = import(&mut app, wav);
         app.cur.song_doc.last_autosave = Instant::now() - Duration::from_secs(61);
         app.maybe_autosave();
+        crate::autosave_writer::writer().wait_idle();
         let id = app.cur.song_doc.unsaved.id();
         let autosave = recovery_path_for(&dirs.recovery_dir(), id);
         assert!(autosave.exists());
@@ -387,6 +384,7 @@ mod tests {
         assert!(app.cur.song_doc.is_dirty(), "焼き上がりは保存していない編集");
         app.cur.song_doc.last_autosave = Instant::now() - Duration::from_secs(61);
         app.maybe_autosave();
+        crate::autosave_writer::writer().wait_idle();
         let sidecar = common::project::load_project(common::recovery::sidecar_for(&daw)).unwrap().song;
         for song in [app.cur.song_doc.song(), &sidecar] {
             for source in song.media.audio_sources.values() {
