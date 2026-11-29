@@ -288,7 +288,13 @@ remove_one() {
     log "  LOCKED: held by another process; still registered. Close the editor / Claude session for this worktree, then re-run (or FORCE=1). ($wt)"
     return
   fi
-  [ -e "$wt" ] && log "  NOTE: deregistered, but an empty dir remains (a process holds it open); it will clear on its own. ($wt)"
+  # git が途中で止まると (掴まれたファイルがある)、空ではなく中身 (target/ など) ごと残る。空かどうかを見て
+  # 言い分ける — 「空」と書くと数十 GB の消し残しに気付けない (2026-11-29、78 GB の target/ が残った)。
+  if [ -n "$(find "$wt" -mindepth 1 -maxdepth 1 2>/dev/null | head -n 1)" ]; then
+    log "  WARN: deregistered, but FILES REMAIN (a process holds some of them -- e.g. rust-analyzer / cargo still building in its target/). Stop that process, then delete the leftover dir by hand (no junction should remain; check with: cmd //c dir /AL /S). ($wt)"
+  elif [ -e "$wt" ]; then
+    log "  NOTE: deregistered, but an empty dir remains (a process holds it open); it will clear on its own. ($wt)"
+  fi
 
   # Delete the now-unreferenced branch. We only reach here after either --force or
   # a confirmed branch_merged_into_main (no unique non-merge commit), so `branch -D`
