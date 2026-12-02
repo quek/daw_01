@@ -183,6 +183,9 @@ pub struct ProjectIpc {
     /// r.md #160: いまの閉じる / 終了の一連の確認の中で、このタブは比べて同じだった (または答えが出た)。
     /// 終了は全タブを頭から回り直すので、済んだタブをもう一度比べないための記録。
     pub(crate) unreported_check_passed: bool,
+    /// いまの終了の確認の中での、このタブ (一度も保存していないプロジェクト) を保存を聞かずに次の起動へ
+    /// 持ち越すかの扱い (`handler::hold_over`)。
+    pub(crate) quit_hold: crate::handler::hold_over::QuitHold,
     /// 子プロセス sync (pull 型、 docs/plan_arch_refactor.md §7.5) の世代キー。
     /// [`AppData::flush_song_sync`] が最後に 6 段 choreography を実行したときの
     /// `SongDoc::sync_epoch()` (= 中身が変わった世代、再生状態の変更を含む)。
@@ -1008,6 +1011,7 @@ impl ProjectState {
                 state_request_plugin_edits: 0,
                 plugin_state_baseline: Default::default(),
                 unreported_check_passed: false,
+                quit_hold: Default::default(),
                 last_synced_epoch: 0,
             },
             pvv: ProjectVoicevox {

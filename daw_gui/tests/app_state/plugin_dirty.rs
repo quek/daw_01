@@ -393,3 +393,29 @@ fn autosave_の取り直しの前に保存が済んだら書かない() {
     daw_gui::autosave_writer::writer().wait_idle();
     assert!(!sidecar.exists());
 }
+
+/// 一度も保存していないプロジェクトは、終了のときに聞かずに次の起動へ持ち越す。plugin の窓の中の変更は
+/// Song の blob にまだ無いので、持ち越しを書く前に取り直す。
+#[test]
+fn 未保存の_untitled_の終了は_plugin_の_state_を取り直してから持ち越す() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, mut plugin_rx, device_id) = plugin_just_loaded();
+    respond(&mut app, device_id, &[1]);
+    let dirs = common::app_dirs::AppDirs::under(dir.path());
+    app.ui_prefs.app_dirs = Some(dirs.clone());
+    plugin_edited(&mut app, device_id);
+    drain(&mut plugin_rx);
+
+    app.handle_event(AppEvent::Quit(QuitRequest::USER));
+    assert_eq!(app.ui_ephemeral.dirty_guard, None, "保存するかは聞かない");
+    assert!(!app.shutdown.is_shutting_down(), "state の応答を待つ");
+    assert_eq!(requests(&drain(&mut plugin_rx)), 1);
+
+    respond(&mut app, device_id, &[9]);
+    assert!(app.shutdown.is_shutting_down());
+    app.poll_shutdown();
+    let held = common::recovery::recovery_path_for(&dirs.recovery_dir(), app.cur.song_doc.unsaved.id());
+    let song = common::project::load_project(&held).expect("held over").song;
+    assert_eq!(song.tracks[0].plugins().next().expect("synth").state.as_deref(), Some(&[9u8][..]));
+    assert_eq!(common::recovery::take_held_over(&dirs.recovery_dir()), [app.cur.song_doc.unsaved.id()]);
+}

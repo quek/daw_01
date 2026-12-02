@@ -5,12 +5,12 @@
 //! - **起動中**: 文書の [`UnsavedPlace`] が `recovery/<id>.lock` を OS のファイルロックで握っている。
 //!   ほかの daw_gui (single-instance ゲートの効かない別セッション / 非 Windows) の掃除は、ロックを
 //!   取れない置き場を消さない。
-//! - **落ちた後**: `recovery/<id>.autosave.daw` が残っている。復元した文書が id ごと引き継ぐ
-//!   (`AppData::restore_recovery`)。
+//! - **落ちた後 / 終了で次の起動へ持ち越した後** (`handler::hold_over`): `recovery/<id>.autosave.daw` が
+//!   残っている。復元した文書が id ごと引き継ぐ (`AppData::restore_recovery`)。
 //!
 //! どちらも無い置き場は誰のものでもない。消す時機は、保存して中身が bundle へ移り、live / 履歴の
 //! どれも指さなくなったとき (`AppData::release_unsaved_place_if_unreferenced`)、保存せずに閉じた /
-//! 終了したとき (recovery ファイルと一緒に)、recovery を破棄したとき、起動時に持ち主の記録が無い
+//! 終了したとき (recovery ファイルと一緒に。次の起動へ持ち越す文書のものは残す)、recovery を破棄したとき、起動時に持ち主の記録が無い
 //! ものを見つけたとき ([`sweep_orphans`])。保存済みの文書の sidecar autosave は持ち主の記録に
 //! ならないので、sidecar を書く前に置き場を指す参照を bundle へ運ぶ
 //! (`AppData::settle_unsaved_place_of_saved_doc`)。

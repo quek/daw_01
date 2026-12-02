@@ -346,6 +346,8 @@ fn run_gui(
             // MetricsBridge ハンドルを AppData へ持たせる。
             app.ipc.metrics_bridge = Some(Arc::clone(&metrics));
             app.audio_device.info = Some(device_info.clone());
+            // 前回の終了で持ち越した未保存のプロジェクトを開き直す (検証用の起動は隔離 root なので何も無い)。
+            app.reopen_held_over_docs();
             // r.md #49: smoke test は preview 窓を `PrintWindow` で pixel capture して
             // 検証する。窓がフォーカスを得るかは実行環境次第なので、省電力で描画が
             // 止まると「真っ黒 = 視覚回帰」と誤検出しうる。検証対象は描画結果なので

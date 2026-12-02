@@ -1195,6 +1195,12 @@ impl AppData {
             return;
         }
         if self.cur.song_doc.is_dirty() {
+            // 一度も保存していないプロジェクトは、終了のときは聞かずに次の起動へ持ち越す (`handler::hold_over`)。
+            // タブを閉じるときは持ち越す先が無いので聞く。
+            if matches!(action, DirtyGuardAction::Quit(_)) && self.can_hold_over() {
+                self.hold_over_on_quit(action);
+                return;
+            }
             // 待ち行列の再評価 (`advance_state_queue`) は背景タブ宛の応答からも来る。待っている間に別のタブへ
             // 切り替えられていても、聞くのはこのタブのこと。
             self.activate_visited_tab();

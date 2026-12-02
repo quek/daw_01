@@ -219,6 +219,15 @@ impl AppData {
         .unwrap_or(false)
     }
 
+    /// 終了の前にまだ待つ / 聞くことがあるタブか。次の起動へ持ち越すと決まったタブ (`handler::hold_over`) は
+    /// 未保存のままでよく、round-trip の drain だけを待つ。
+    fn tab_blocks_quit(&mut self, key: ProjectKey) -> bool {
+        if self.tab(key).is_some_and(Self::is_held_over) {
+            return self.tab(key).is_some_and(|ps| !ps.pipc.pending_state_queue.is_empty());
+        }
+        self.tab_needs_guard(key)
+    }
+
     /// 確認を通った (or clean な) タブを実際に閉じる。書き出し / 解析中のタブは閉じない。
     /// 最後の 1 つなら先に空の Untitled を開いてから閉じる (Q5)。アクティブなら隣へ移る。
     pub(crate) fn close_tab_now(&mut self, key: ProjectKey) {
@@ -283,14 +292,19 @@ impl AppData {
     /// 終了の続き (Q9): 未保存 (or round-trip 中) のタブを表示順に 1 つずつ確認し、
     /// 全部通ったら [`Self::begin_shutdown`]。確認モーダルはアクティブなタブについて出る
     /// ので対象タブへ切り替えてから出す。「保存せず終了」はそのタブの未保存の印を降ろして次へ進む
-    /// (タブは閉じない — `guard_discard`)。
+    /// (タブは閉じない — `guard_discard`)。一度も保存していないプロジェクトは聞かずに次の起動へ
+    /// 持ち越す (`handler::hold_over`)。
     pub(crate) fn continue_quit(&mut self, req: QuitRequest) {
         for key in self.tabs.order.clone() {
-            if self.tab_needs_guard(key) {
+            if self.tab_blocks_quit(key) {
                 self.switch_tab(key);
                 self.request_guarded_action(DirtyGuardAction::Quit(req));
                 return;
             }
+        }
+        // 持ち越すタブの中身を書く。書けなかったタブは確認モーダルに回る (答えの後でここへ戻る)。
+        if !self.write_held_over_docs(req) {
+            return;
         }
         self.begin_shutdown(req);
     }
@@ -365,7 +379,8 @@ impl AppData {
         self.offline_render_busy() || self.tabs.parked.iter().any(ProjectState::offline_render_busy)
     }
 
-    /// いずれかのタブに未保存変更があるか (OS セッション終了のブロック理由 / 窓タイトル)。
+    /// いずれかのタブに未保存変更があるか (OS セッション終了のブロック理由 / 窓タイトル)。聞かずに次の起動へ
+    /// 持ち越すタブ (`handler::hold_over`) も数える — 持ち越しを書き終えるまで OS に待ってもらう。
     #[must_use]
     pub fn any_tab_dirty(&self) -> bool {
         self.cur.song_doc.is_dirty() || self.tabs.parked.iter().any(|p| p.song_doc.is_dirty())

@@ -11,11 +11,15 @@
 //!
 //! 起動時に recovery dir + (Open 時に) sidecar を scan して候補を modal に
 //! 出し、 「復元 / 破棄」 を選んでもらう。
+//!
+//! 一度も保存していないプロジェクトは、終了のときに保存を聞かずに recovery dir へ書いて持ち越す。
+//! 持ち越した id の一覧 ([`write_held_over`]) にあるものは、次の起動で聞かずに開き直す。
 
 use std::path::{Path, PathBuf};
 
 const AUTOSAVE_SUFFIX: &str = ".autosave.daw";
 const LOCK_SUFFIX: &str = ".lock";
+const HELD_OVER_FILE: &str = "held_over.txt";
 
 /// 未保存の文書を per-user データフォルダの中で識別する id (uuid v4)。
 ///
@@ -123,6 +127,41 @@ pub fn sidecar_for(file: &Path) -> PathBuf {
     let mut s = file.as_os_str().to_os_string();
     s.push(AUTOSAVE_SUFFIX);
     PathBuf::from(s)
+}
+
+/// 終了時に「次の起動で開き直す」と決めた未保存の文書の一覧 (`dir / "held_over.txt"`)。1 行に 1 つの
+/// [`DocId`]、タブの並び順。中身の実体は各 id の recovery file で、これは **落ちた後の残りと区別する印**
+/// (一覧にある id は聞かずに開き直し、無い recovery file は復元するかを聞く)。
+fn held_over_path(dir: &Path) -> PathBuf {
+    dir.join(HELD_OVER_FILE)
+}
+
+/// 開き直す文書の一覧を書く。空なら何も書かない (前の一覧を消すのは [`take_held_over`] だけ)。
+pub fn write_held_over(dir: &Path, ids: &[DocId]) -> std::io::Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir)?;
+    let text: String = ids.iter().map(|id| format!("{id}\n")).collect();
+    crate::atomic_file::write_replace(&held_over_path(dir), text.as_bytes())
+}
+
+/// 開き直す文書の一覧を読んで消す (1 回の起動で 1 度だけ使う — 開き直した後に落ちたら、残っている
+/// recovery file は「落ちた後の残り」として聞く)。無ければ空。
+pub fn take_held_over(dir: &Path) -> Vec<DocId> {
+    let path = held_over_path(dir);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => {
+            tracing::warn!(error = ?e, path = %path.display(), "failed to read the held-over list");
+            return Vec::new();
+        }
+    };
+    if let Err(e) = std::fs::remove_file(&path) {
+        tracing::warn!(error = ?e, path = %path.display(), "failed to remove the held-over list");
+    }
+    text.lines().filter_map(DocId::parse).collect()
 }
 
 /// path が autosave file (suffix 一致) かどうかを判定する helper。

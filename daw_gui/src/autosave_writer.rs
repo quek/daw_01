@@ -94,6 +94,22 @@ impl AutosaveWriter {
         true
     }
 
+    /// `song` / `view` を `path` へ、呼んだスレッドで書き切る (終了時の持ち越し: 書けたかを呼び出し側が見て、
+    /// 書けなければユーザーに聞く)。同じ `path` を書いている最中なら、それが終わるのを待ってから書く。
+    pub fn write_now(&'static self, path: &Path, song: Song, view: &ViewState) -> anyhow::Result<()> {
+        let generation = {
+            let mut st = self.lock();
+            while st.in_flight.contains(path) {
+                st = self.idle.wait(st).unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            st.in_flight.insert(path.to_path_buf());
+            Self::generation_of(&st, path)
+        };
+        let _guard = InFlight { writer: self, path: path.to_path_buf() };
+        anyhow::ensure!(self.write_unless_removed(path, generation, song, view)?, "removed while writing");
+        Ok(())
+    }
+
     /// serialize → 一時ファイルへ書いて確定 (鍵の外) → 鍵の中で世代を照合して公開。公開したら `Ok(true)`、
     /// 書いている間に消された (世代が進んだ) なら公開せずに `Ok(false)` (一時ファイルは drop で消える)。
     fn write_unless_removed(&self, path: &Path, generation: u64, song: Song, view: &ViewState) -> anyhow::Result<bool> {

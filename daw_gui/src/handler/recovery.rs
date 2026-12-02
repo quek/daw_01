@@ -243,14 +243,16 @@ impl AppData {
     /// アプリ終了の完了時 (`finish_shutdown`) に呼ぶ cleanup。 **全タブ** の文書が per-user
     /// データフォルダに持つもの (recovery_dir の autosave / sidecar / 未保存の置き場) を削除。
     /// 無ければ no-op。 削除失敗は warn でログのみ (残った置き場は次の起動の掃除が拾う)。
+    /// 次の起動へ持ち越すタブ (`handler::hold_over`) のものは残す — それが持ち越しの実体。
     pub fn on_shutdown(&mut self) {
         // 書きかけの autosave を書き切らせてから消す (一時ファイルへの書き込みは鍵の外なので、待たずに process が
         // 終わると `.partial` が置き場に残る)。終了中は新しい autosave を出さない (`handle_event` の gate)。
         crate::autosave_writer::writer().wait_idle();
         let dirs = self.ui_prefs.app_dirs.clone();
-        Self::retire_doc_files(dirs.as_ref(), &mut self.cur);
-        for ps in &mut self.tabs.parked {
-            Self::retire_doc_files(dirs.as_ref(), ps);
+        for ps in std::iter::once(&mut self.cur).chain(&mut self.tabs.parked) {
+            if !Self::is_held_over(ps) {
+                Self::retire_doc_files(dirs.as_ref(), ps);
+            }
         }
     }
 

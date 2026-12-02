@@ -16,8 +16,8 @@ use crate::shutdown::QuitRequest;
 use crate::state::AppData;
 
 impl AppData {
-    /// **全終了経路の唯一の入口**。未保存なら確認モーダルを挟み、通れば
-    /// [`Self::begin_shutdown`] へ進む。
+    /// **全終了経路の唯一の入口**。未保存なら確認モーダルを挟み (一度も保存していないプロジェクトは
+    /// 聞かずに次の起動へ持ち越す — `handler::hold_over`)、通れば [`Self::begin_shutdown`] へ進む。
     ///
     /// ガード (dirty 確認 / `pending_state_queue` 待ち) は New / Open と共通の
     /// `request_guarded_action` をそのまま使う。
@@ -62,6 +62,9 @@ impl AppData {
         self.ui_ephemeral.guard_after_save = None;
         // 保留は **タブごと** なので全部落とす (`docs/plan_project_tabs.md` §5.1)。
         self.for_each_tab(|app| app.cur.pipc.guard_pending_action = None);
+        // 前回の終了の確認 (キャンセルされた) で決めた「次の起動へ持ち越す」も忘れる。自動実行の終了は
+        // ここで倒したまま進むので、何も持ち越さない。
+        self.reset_held_over();
     }
 
     /// 終了シーケンスを開始する。ここから先はユーザー入力を受け付けず、
@@ -187,7 +190,8 @@ impl AppData {
         }
     }
 
-    /// `Draining` → `Finished`。**recovery ファイルと未保存の置き場の削除はここ**。
+    /// `Draining` → `Finished`。**recovery ファイルと未保存の置き場の削除はここ** (次の起動へ持ち越す
+    /// タブのものは残す)。
     ///
     /// drain の開始時に消すと、teardown に数秒かかる間に autosave が書き直したり
     /// (event gate で塞いだが)、OS に強制終了されて「まだ終われていないのに
