@@ -778,7 +778,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
             app.handle_event(AppEvent::ToggleSettings)
         }));
     }
-    // r.md #54: Ctrl+L で範囲ラウドネス解析 (解析メニューと同じイベント)。
+    // r.md #54: Ctrl+L で範囲ラウドネス解析 (Tools メニューと同じイベント)。
     if ui.take_shortcut("daw.analyze_loudness") {
         ui.push_edit(Edit::mutate(|app: &mut AppData| {
             app.handle_event(AppEvent::AnalyzeLoudness)

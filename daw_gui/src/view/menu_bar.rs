@@ -298,8 +298,8 @@ pub fn draw<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) {
                 }));
             });
         });
-        // r.md #54: 解析系はここに集約する (今後の解析機能もこのメニューへ)。
-        mb.menu("解析", |m| {
+        // r.md #54: 解析などの道具はここに集約する (今後の解析機能もこのメニューへ)。
+        mb.menu("Tools", |m| {
             event_item(m, "ラウドネス解析...", "daw.analyze_loudness", AppEvent::AnalyzeLoudness);
             m.item("ラウドネスレポートを開く", |ui| {
                 ui.push_edit(Edit::mutate(|app: &mut AppData| {

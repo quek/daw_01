@@ -69,7 +69,7 @@ pub struct UiPrefs {
     pub undo_history_rect: Option<daw_ui_renderer::Rect>,
 
     /// r.md #54: ラウドネスレポート window が開いているか (app_config で永続)。
-    /// 解析メニュー / `Ctrl+L` / Esc / ✕ で toggle。
+    /// Tools メニュー / `Ctrl+L` / Esc / ✕ で toggle。
     pub loudness_report_open: bool,
     /// r.md #54: ラウドネスレポート window の位置・サイズ (app_config で永続)。
     pub loudness_report_rect: Option<daw_ui_renderer::Rect>,

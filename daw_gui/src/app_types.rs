@@ -694,7 +694,7 @@ pub enum ExportRangeKind {
     Wav,
     /// File → Export Video... (mp4)。 Windows 専用。
     Mp4,
-    /// r.md #54: 解析 → ラウドネス解析... (ファイルは書かず値だけ出す)。
+    /// r.md #54: Tools → ラウドネス解析... (ファイルは書かず値だけ出す)。
     Loudness,
 }
 

@@ -21,7 +21,7 @@ use common::protocol::{AudioCommand, PluginCommand};
 pub(crate) const LOUDNESS_WATCHDOG_SECS: u64 = 60;
 
 impl AppData {
-    /// 解析 → 「ラウドネス解析...」 / ルーラー右クリック / マスターパネルの
+    /// Tools → 「ラウドネス解析...」 / ルーラー右クリック / マスターパネルの
     /// 「解析」 / `Ctrl+L`。 範囲ピッカーを開く (既定 = ループ範囲)。
     pub(crate) fn open_loudness_range_picker(&mut self) {
         // 走っている / 読み込み待ちの描画があれば断る判断は `open_export_range_picker` が持つ。
@@ -217,7 +217,7 @@ impl AppData {
         ));
     }
 
-    /// レポート窓の開閉 (解析メニュー / `Ctrl+L` / ✕ / Esc)。
+    /// レポート窓の開閉 (Tools メニュー / `Ctrl+L` / ✕ / Esc)。
     pub(crate) fn toggle_loudness_report(&mut self) {
         self.ui_prefs.loudness_report_open = !self.ui_prefs.loudness_report_open;
         self.persist_app_config();
