@@ -7,20 +7,18 @@
 //!
 //! 有効に戻したトラックが鳴り始めるのは **居るべき plugin の読み込みが確定した瞬間** で、それまで engine はそのトラックを
 //! グラフに入れない (`Song::executable_mask`、読み込み中の device は `AppData::sync_loading_devices` が engine へ届ける)。
-//! 再生は止めない ([`LoadPlayback::KeepPlaying`])。
+//! 再生は止めない (読み込みはどれも止めない — `AppData::track_pending_load`)。
 
 use std::collections::HashSet;
 
 use crate::app_types::*;
 use crate::state::*;
 
-/// 編集の **前** の「実行系に居たもの」([`AppData::live_before`])。編集の後の Song と比べて host を追従させ
-/// ([`AppData::follow_live_devices`])、載せる読み込みが有効に戻したトラックのもの (再生を止めない) かを決める。
+/// 編集の **前** の「実行系に居たもの」([`AppData::live_before`])。編集の後の Song と比べて host を追従させる
+/// ([`AppData::follow_live_devices`])。
 pub(crate) struct LiveBefore {
     /// host に居るべきだった device (`Song::live_plugins`)。
     devices: HashSet<u64>,
-    /// 実効的に無効だったトラック ([`AppData::disabled_track_ids`])。
-    disabled_tracks: HashSet<u32>,
 }
 
 impl AppData {
@@ -65,17 +63,13 @@ impl AppData {
         }
     }
 
-    /// 編集の前の [`LiveBefore`] (host に居るべき device と、実効的に無効なトラック)。[`Self::follow_live_devices`] に渡す。
+    /// 編集の前の [`LiveBefore`] (host に居るべき device)。[`Self::follow_live_devices`] に渡す。
     /// (device は選択の掃除に使う `live_device_ids` = 「Song に実在する device」とは別物。)
     pub(crate) fn live_before(&self) -> LiveBefore {
-        LiveBefore {
-            devices: self.cur.song_doc.song().live_plugins().map(|p| p.id).collect(),
-            disabled_tracks: self.disabled_track_ids(),
-        }
+        LiveBefore { devices: self.cur.song_doc.song().live_plugins().map(|p| p.id).collect() }
     }
 
-    /// いま実効的に無効なトラックの id。編集 / undo・redo の前に取り、後で読み込む device が「有効に戻したトラック」の
-    /// ものか (= 再生を止めない) を決める。
+    /// いま実効的に無効なトラックの id。
     pub(crate) fn disabled_track_ids(&self) -> HashSet<u32> {
         let song = self.cur.song_doc.song();
         song.tracks.iter().zip(song.effectively_enabled_mask()).filter(|&(_, on)| !on).map(|(t, _)| t.id).collect()
@@ -110,7 +104,7 @@ impl AppData {
             );
             all.into_iter().filter(|a| changed.contains(&a.device_id())).collect()
         };
-        self.apply_slot_reconcile_actions(actions, &before.disabled_tracks);
+        self.apply_slot_reconcile_actions(actions);
         // 降ろした device の「未ロード」表示は持ち越さない (有効に戻したときは読み込みをやり直す)。
         self.cur.pipc.failed_plugin_loads.retain(|id, _| after.contains(id) || !changed.contains(id));
     }

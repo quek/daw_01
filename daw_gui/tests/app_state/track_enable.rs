@@ -207,12 +207,32 @@ fn 再生中に有効へ戻すと再生を止めず_読み込み中を構造よ�
     assert_eq!(app.cur.transport.pending_play, None);
     assert_eq!(set_slot_states(&drain(&mut plugin_rx), device_id).len(), 1);
 
-    // 対照: 鳴っているトラックへ plugin を足すのは従来どおり止める (有効化の読み込みが応答待ちでも)。
+    // plugin を足しても再生は止めない (ランチャーのセルを撃ち直さない)。トラックを止めるかは置き場所で決まる:
+    // まだ engine に居ないトラック (足したばかり) なら構造より先に読み込み中として届き、鳴っているトラックなら届かない
+    // (足す前の音のまま鳴り、engine は登録が届くまでその device を素通しにする)。
     app.handle_event(AppEvent::AddInstrumentTrack);
-    let other = app.cur.song_doc.song().tracks.len() - 1;
+    let other = app.cur.song_doc.song().tracks.iter().position(|t| t.id != track_id).expect("足したトラック");
     select_track_single(&mut app, other);
-    app.handle_event(AppEvent::SelectPluginFromDb { id: "test.fx".into(), keep_open: false, open_gui: false });
-    assert!(drain(&mut audio_rx).iter().any(|m| matches!(m, AudioCommand::Stop { .. })), "plugin を足すと読み込みの間は止める");
+    let mut add_fx = |app: &mut AppData| {
+        app.handle_event(AppEvent::SelectPluginFromDb { id: "test.fx".into(), keep_open: false, open_gui: false });
+        app.flush_song_sync();
+        let added = app.cur.song_doc.song().tracks[other].plugins().last().expect("足した fx").id;
+        let msgs = drain(&mut audio_rx);
+        assert!(position(&msgs, |m| matches!(m, AudioCommand::Stop { .. })).is_none(), "足しても再生は止めない: {msgs:?}");
+        assert_eq!(app.cur.transport.pending_play, None);
+        assert!(app.cur.pipc.pending_plugin_loads.contains_key(&added), "前提: 応答待ち");
+        let carried = position(&msgs, |m| {
+            matches!(m, AudioCommand::LoadSong { song, .. } if song.plugin_by_id(added).is_some())
+        });
+        let declared = loading_sets(&msgs).into_iter().find(|(_, ids)| ids.contains(&added)).map(|(i, _)| i);
+        (carried.expect("足した device を載せた構造"), declared, msgs)
+    };
+    let (carried, declared, msgs) = add_fx(&mut app);
+    assert!(declared.is_some_and(|d| d < carried), "まだ鳴っていないトラックは構造より先に読み込み中: {msgs:?}");
+    let other_id = app.cur.song_doc.song().tracks[other].id;
+    fake_plugin_loaded(&mut app, other_id, 0, "test.fx"); // ここからこのトラックは鳴っている
+    let (_, declared, msgs) = add_fx(&mut app);
+    assert_eq!(declared, None, "鳴っているトラックへ足した device はトラックを止めない: {msgs:?}");
 
     fake_plugin_loaded(&mut app, track_id, 0, "test.synth");
     let msgs = drain(&mut audio_rx);
@@ -230,7 +250,7 @@ fn 有効化の読み込みが失敗で確定すると読み込み中から外�
     drain(&mut audio_rx);
     assert!(app.cur.pipc.last_sent_loading_devices.contains(&device_id), "前提: 読み込み中を届けてある");
 
-    let generation = app.cur.pipc.pending_plugin_loads[&device_id];
+    let generation = app.cur.pipc.pending_plugin_loads[&device_id].generation;
     app.handle_event(AppEvent::Plugin(PluginEvent::SlotPluginLoadFailed {
         device: app.dev(device_id),
         plugin_id: "test.synth".into(),
@@ -380,5 +400,56 @@ fn 無効な_group_の子を外のトラックとグループ化すると載せ_
     let msgs = drain(&mut audio_rx);
     let runs = runs_at(&msgs, child).expect("子を実行に入れる構造");
     assert!(loading_sets(&msgs).iter().any(|&(i, ref ids)| i < runs && ids.contains(&device_id)), "{msgs:?}");
+    assert!(position(&msgs, |m| matches!(m, AudioCommand::Stop { .. })).is_none(), "{msgs:?}");
+}
+
+/// 読み込み中で外れているトラック (有効に戻した直後) へ足した plugin も確定まで止める側 — そのトラックにはまだ残す音が
+/// 無いので、先の読み込みだけ確定して足した FX 抜きで鳴り出さない。
+#[test]
+fn 読み込み中で外れているトラックへ足した_plugin_も確定まで止める() {
+    let (mut app, mut audio_rx, _plugin_rx, _d) = build_app();
+    let (track_id, device_id) = disabled_while_playing(&mut app);
+    app.handle_event(AppEvent::SetTracksEnabled { track_ids: vec![track_id], enabled: true });
+    assert!(app.cur.pipc.last_sent_loading_devices.contains(&device_id), "前提: 楽器の読み込みでトラックが外れている");
+    let index = app.cur.song_doc.song().tracks.iter().position(|t| t.id == track_id).expect("track");
+    select_track_single(&mut app, index);
+    app.handle_event(AppEvent::SelectPluginFromDb { id: "test.fx".into(), keep_open: false, open_gui: false });
+    app.flush_song_sync();
+    let added = app.cur.song_doc.song().track_by_id(track_id).and_then(|t| t.plugins().last()).expect("fx").id;
+    assert_ne!(added, device_id);
+    fake_plugin_loaded(&mut app, track_id, 0, "test.synth");
+    drain(&mut audio_rx);
+    assert!(!app.cur.pipc.last_sent_loading_devices.contains(&device_id), "確定した楽器は外れる");
+    assert!(app.cur.pipc.last_sent_loading_devices.contains(&added), "足した fx の確定までトラックは外れたまま");
+}
+
+/// 鳴っている子の上に group が戻る (Ungroup の undo) とき、戻った group の plugin は止めない — 止めると鳴っていた子
+/// ごと黙る。group の FX は登録が届くまで素通しで、子は戻る前の音のまま鳴り続ける。
+#[test]
+fn 鳴っている子の上に戻った_group_の_plugin_は止めない() {
+    let (mut app, mut audio_rx, _plugin_rx, _d) = build_app();
+    load_instrument(&mut app);
+    let child = app.cur.song_doc.song().tracks[0].id;
+    app.handle_event(AppEvent::AddInstrumentTrack);
+    let group = app.cur.song_doc.song().tracks.iter().map(|t| t.id).find(|&id| id != child).expect("group");
+    app.handle_event(AppEvent::SetTrackParent { track_ids: vec![child], parent_id: Some(group), anchor_after: None });
+    let index = app.cur.song_doc.song().tracks.iter().position(|t| t.id == group).expect("group index");
+    select_track_single(&mut app, index);
+    app.handle_event(AppEvent::SelectPluginFromDb { id: "test.fx".into(), keep_open: false, open_gui: false });
+    let fx = fake_plugin_loaded(&mut app, group, 0, "test.fx");
+    app.cur.transport.is_playing = true;
+    app.handle_event(AppEvent::UngroupTracks { track_ids: vec![group] });
+    app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project: app.pk(), request: app.awaited_state_request(), entries: Vec::new() }));
+    assert!(app.cur.song_doc.song().track_by_id(group).is_none(), "前提: group を解いた");
+    app.flush_song_sync();
+    drain(&mut audio_rx);
+
+    app.handle_event(AppEvent::Undo);
+    app.flush_song_sync();
+    let msgs = drain(&mut audio_rx);
+    let parent = app.cur.song_doc.song().track_by_id(child).and_then(|t| t.parent_group_id);
+    assert_eq!(parent, Some(group), "前提: group が戻った");
+    assert!(app.cur.pipc.pending_plugin_loads.contains_key(&fx), "前提: 戻った group の fx を載せ直している");
+    assert!(loading_sets(&msgs).iter().all(|(_, ids)| !ids.contains(&fx)), "鳴っている子の上の group は止めない: {msgs:?}");
     assert!(position(&msgs, |m| matches!(m, AudioCommand::Stop { .. })).is_none(), "{msgs:?}");
 }

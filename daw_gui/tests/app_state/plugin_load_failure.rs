@@ -28,7 +28,7 @@ fn build_app() -> (
 fn pending_generation(app: &AppData, device_id: u64) -> u64 {
     app.cur.pipc.pending_plugin_loads
         .get(&device_id)
-        .copied()
+        .map(|load| load.generation)
         .expect("device should be pending")
 }
 

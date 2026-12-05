@@ -173,7 +173,7 @@ impl SlotReconcileAction {
 pub fn compute_slot_reconcile_actions(
     song: &common::model::Song,
     loaded_devices: &HashMap<u64, LoadedDeviceInfo>,
-    pending_loads: &HashMap<u64, u64>,
+    pending_loads: &HashMap<u64, crate::state::PendingLoad>,
 ) -> Vec<SlotReconcileAction> {
     // (1) host にあるが Song に無い device → RemoveDevice。 **余剰を落として
     //     から load する** 順序は現行仕様なので、 先頭に置く。
@@ -204,7 +204,7 @@ pub fn compute_slot_reconcile_actions(
 pub fn compute_slot_removals(
     song: &common::model::Song,
     loaded_devices: &HashMap<u64, LoadedDeviceInfo>,
-    pending_loads: &HashMap<u64, u64>,
+    pending_loads: &HashMap<u64, crate::state::PendingLoad>,
 ) -> Vec<u64> {
     let host: std::collections::HashSet<u64> = host_plugins(song).map(|p| p.id).collect();
     let mut extra: Vec<u64> =

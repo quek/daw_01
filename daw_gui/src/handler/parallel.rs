@@ -145,11 +145,19 @@ impl AppData {
         });
         // 複製した plugin を host に実体化する (`paste_devices` と同じ経路)。
         // r.md #131: 無効トラックの中の複製は host へ載せない (`live_plugins`)。
+        // 複製で増えたのは host にも応答待ちにも失敗にも居ない device だけ (応答待ちを頼み直さない。失敗した device の
+        // 再読込はユーザーの意思だけ — `failed_plugin_loads`)。
+        let pipc = &self.cur.pipc;
         let created: Vec<common::model::PluginInstance> = self
             .cur.song_doc
             .song()
             .live_plugins()
-            .filter(|p| !self.cur.pipc.loaded_devices.contains_key(&p.id) && !p.ports.is_video())
+            .filter(|p| {
+                !pipc.loaded_devices.contains_key(&p.id)
+                    && !pipc.pending_plugin_loads.contains_key(&p.id)
+                    && !pipc.failed_plugin_loads.contains_key(&p.id)
+                    && !p.ports.is_video()
+            })
             .cloned()
             .collect();
         for inst in &created {

@@ -135,7 +135,7 @@ fn plugin_events_for_a_background_tab_land_in_that_tab() {
         open_gui: false,
     });
     let device_id = daw_gui::app::device_id_at(app.cur.song_doc.song(), track_id, 0).unwrap();
-    let generation = app.cur.pipc.pending_plugin_loads[&device_id];
+    let generation = app.cur.pipc.pending_plugin_loads[&device_id].generation;
     let sent = drain(&mut plugin_rx);
     assert!(
         sent.iter().any(|m| matches!(

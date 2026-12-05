@@ -258,14 +258,7 @@ impl AppData {
     /// `audio_editor_key` は song を差し替える **前** に退避した安定 `ClipKey`
     /// (`AppData::audio_editor_target_key`)。 audio editor の対象は positional な
     /// `ClipKey` なので、 これで貼り直さないと index が詰まって別クリップを指す。
-    ///
-    /// `disabled_before` = 差し替える **前** の Song で実効的に無効だったトラック ([`Self::disabled_track_ids`]、
-    /// r.md #131 — 有効に戻ったトラックの読み込みは再生を止めない)。
-    pub(crate) fn after_undo_redo(
-        &mut self,
-        audio_editor_key: Option<common::model::ClipKey>,
-        disabled_before: &std::collections::HashSet<u32>,
-    ) {
+    pub(crate) fn after_undo_redo(&mut self, audio_editor_key: Option<common::model::ClipKey>) {
         // (epoch bump / gesture chain 切断は SongDoc::undo/redo が実施済み。)
         // selected_clip が undo 後も存在するなら維持、消えていれば None。
         // (常に None にすると undo のたびにピアノロールがプレースホルダに戻ってしまう)
@@ -331,7 +324,7 @@ impl AppData {
         // RemoveSlot/SetSlot IPC コストを観測したい場合は
         // `daw_gui::app::undo_perf=trace` で見る。
         let reconcile_started = std::time::Instant::now();
-        self.reconcile_plugins_with_song(disabled_before);
+        self.reconcile_plugins_with_song();
         let reconcile_elapsed = reconcile_started.elapsed();
         tracing::trace!(
             target: "daw_gui::app::undo_perf",
@@ -867,16 +860,13 @@ impl AppData {
     /// `initial_state` として渡す。 host から降ろす編集 (削除 / 無効化 / 移動の deferred) と
     /// 履歴ジャンプ (`handler::history`) は降ろす前に `RequestAllStates` で最新 state を
     /// live と履歴の全 Song に書き戻しているので、 降ろす直前の knob 値でどの経路からも載る。
-    ///
-    /// `disabled_before` = 差し替える **前** の Song で実効的に無効だったトラック (r.md #131)。undo / redo で有効に
-    /// 戻ったトラックの読み込みは再生を止めない ([`LoadPlayback::KeepPlaying`])。
-    pub(crate) fn reconcile_plugins_with_song(&mut self, disabled_before: &std::collections::HashSet<u32>) {
+    pub(crate) fn reconcile_plugins_with_song(&mut self) {
         let actions = compute_slot_reconcile_actions(
             self.cur.song_doc.song(),
             &self.cur.pipc.loaded_devices,
             &self.cur.pipc.pending_plugin_loads,
         );
-        self.apply_slot_reconcile_actions(actions, disabled_before);
+        self.apply_slot_reconcile_actions(actions);
         // 「未ロード」表示は host に居るべき device のものだけ残す (undo で消えた device / r.md #131 で無効にした
         // トラックの device は失敗表示を持ち越さない。有効に戻すと `LoadDevice` が読み込みをやり直す)。
         let live: std::collections::HashSet<u64> = self.cur.song_doc.song().live_plugins().map(|p| p.id).collect();
@@ -888,20 +878,15 @@ impl AppData {
     /// ([`Self::flush_song_sync`]) もここが持つ** — 送る位置が音を決めるので呼び出し側に並べさせない:
     ///
     /// 1. 載せる device を応答待ちに積む (まだ host へは送らない)。
-    /// 2. engine へ「読み込み中」→ 新しい構造 (`LoadSong`) の順に届ける。有効に戻したトラックは読み込みが確定するまで
-    ///    グラフに入らない (先に構造が届くと、登録の無い device を素通しにした FX の掛かっていない音が鳴る)。
+    /// 2. engine へ「読み込み中」→ 新しい構造 (`LoadSong`) の順に届ける。トラックを止める読み込み
+    ///    ([`PendingLoad::holds_track`]: 有効に戻した / 戻ってきたトラック) は確定するまでグラフに入らない (先に構造が
+    ///    届くと、登録の無い device を素通しにした FX の掛かっていない音が鳴る)。
     /// 3. 降ろす (`ClosePluginShmem` → `RemoveSlotPlugin`)。無効にしたトラックは 2 でグラフから抜けているので、plugin が
     ///    消えても素通しで鳴らない。
     /// 4. 1 の `SetSlotPlugin` を送る (host が受ける順は従来どおり降ろす → 載せる)。
     ///
-    /// `disabled_before` = 編集の前に実効的に無効だったトラック。そこへ載せる読み込み = 有効に戻したトラックの読み込みは
-    /// 再生を止めない ([`LoadPlayback::KeepPlaying`]、r.md #131)。それ以外 (鳴っていたトラックへ device が戻る / 増える、
-    /// 消したトラックが戻る) は従来どおり止める。
-    pub(crate) fn apply_slot_reconcile_actions(
-        &mut self,
-        actions: Vec<SlotReconcileAction>,
-        disabled_before: &std::collections::HashSet<u32>,
-    ) {
+    /// 再生は止めない ([`Self::track_pending_load`])。
+    pub(crate) fn apply_slot_reconcile_actions(&mut self, actions: Vec<SlotReconcileAction>) {
         let mut removals = Vec::new();
         let mut loads = Vec::new();
         for action in actions {
@@ -914,14 +899,7 @@ impl AppData {
                 }
                 SlotReconcileAction::LoadDevice { device_id, plugin_id_str, initial_state } => {
                     tracing::info!(device_id, plugin_id = %plugin_id_str, "reconcile: loading device from song");
-                    let resumed = self
-                        .cur
-                        .song_doc
-                        .song()
-                        .device_owner_track(device_id)
-                        .is_some_and(|owner| disabled_before.contains(&owner));
-                    let playback = if resumed { LoadPlayback::KeepPlaying } else { LoadPlayback::Pause };
-                    loads.extend(self.prepare_set_slot_plugin(device_id, &plugin_id_str, initial_state, playback));
+                    loads.extend(self.prepare_set_slot_plugin(device_id, &plugin_id_str, initial_state));
                 }
             }
         }
@@ -1041,6 +1019,8 @@ impl AppData {
         self.cur.pipc.plugins_with_gestures.clear();
         self.forget_all_plugin_window_gestures();
         self.cur.pipc.pending_plugin_loads.clear();
+        // r.md #131: 次の曲のトラックは engine でまだ鳴っていない (前の曲と id が重なっても、読み込みの間は止める)。
+        self.cur.pipc.sent_live_tracks.clear();
         self.cur.pipc.pending_added_plugin_finalize.clear();
         self.cur.pipc.gui_open_requests.clear();
         // 「未ロード」 表示も project スコープ (前 project の device_id を
@@ -1059,9 +1039,8 @@ impl AppData {
         device_id: u64,
         plugin_id: &str,
         initial_state: Option<Vec<u8>>,
-        playback: LoadPlayback,
     ) -> bool {
-        let Some(cmd) = self.prepare_set_slot_plugin(device_id, plugin_id, initial_state, playback) else {
+        let Some(cmd) = self.prepare_set_slot_plugin(device_id, plugin_id, initial_state) else {
             return false;
         };
         self.send_plugin(cmd);
@@ -1076,7 +1055,6 @@ impl AppData {
         device_id: u64,
         plugin_id: &str,
         initial_state: Option<Vec<u8>>,
-        playback: LoadPlayback,
     ) -> Option<PluginCommand> {
         let Some(db) = self.ipc.plugin_db.clone() else {
             tracing::warn!(%plugin_id, "plugin database not loaded; cannot resolve plugin id");
@@ -1095,7 +1073,7 @@ impl AppData {
         let format = entry.format;
         let path = entry.path.clone();
         let resolved_id = entry.id.clone();
-        let generation = self.track_pending_load(device_id, playback);
+        let generation = self.track_pending_load(device_id);
         Some(PluginCommand::SetSlotPlugin {
             device: self.dev(device_id),
             format,
@@ -1114,12 +1092,7 @@ impl AppData {
         if inst.ports.is_video() {
             return false;
         }
-        self.send_set_slot_plugin(
-            inst.id,
-            &inst.plugin_id,
-            inst.state.as_deref().map(<[u8]>::to_vec),
-            LoadPlayback::Pause,
-        )
+        self.send_set_slot_plugin(inst.id, &inst.plugin_id, inst.state.as_deref().map(<[u8]>::to_vec))
     }
 
     pub(crate) fn restore_plugin_from_song(&mut self, song: &Song) {

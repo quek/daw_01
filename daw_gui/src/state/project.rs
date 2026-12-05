@@ -28,6 +28,43 @@ use crate::state::{
     ScrubGesture, SelectionState, SongDoc, TransportState,
 };
 
+/// 応答待ちの plugin 読み込み 1 件 ([`ProjectIpc::pending_plugin_loads`] の値)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingLoad {
+    /// v29: 要求 generation。応答はこれと一致するものだけ受理する。
+    pub generation: u64,
+    /// r.md #131: 確定するまでこの device のトラックを engine のグラフから外すか (`SetLoadingDevices` に載せるか)。
+    ///
+    /// 外すのは **そこに残す音が無い** とき — トラックが engine でまだ鳴っておらず (開いた / 有効に戻した / 貼り付けた /
+    /// 読み込み中で外れている) 下の子も鳴っていないか、鳴っていた device を載せ直す (子プロセスの復旧) とき。外さないと、
+    /// 登録の無い device を engine が素通しにした FX の掛かっていない音が鳴る。鳴っているトラック (か、鳴っている子の上に
+    /// 戻った group) へ新しく置いた device (追加 / 移動 / undo で戻った) と、失敗して素通しになっていた device の再読込は
+    /// 外さない — 置く前の音のまま鳴り続け、確定した瞬間から効く (外すとそのトラックと group の子が黙り、sidechain の
+    /// キーが消え、PDC が外れる / 戻るたびに全体が飛ぶ)。
+    ///
+    /// `None` = まだ決めていない。追加の経路は Song に置く前に読み込みを頼むので、頼んだ時点では置き場所が分からない —
+    /// この device を載せた構造を engine へ送る直前に `AppData::sync_loading_devices` が決める。応答待ちのまま別の
+    /// トラックへ移したら決め直す (`None` に戻す)。
+    pub holds_track: Option<bool>,
+}
+
+/// engine へ最後に送った構造で実行系に居たトラック 1 本 ([`ProjectIpc::sent_live_tracks`] の値)。
+#[derive(Debug, Clone, Default)]
+pub struct SentTrack {
+    /// 載っていた plugin (Parallel の中も)。
+    pub devices: std::collections::HashSet<u64>,
+    /// 送った構造での親 group。
+    pub parent: Option<u32>,
+}
+
+impl PendingLoad {
+    /// 置き場所を見てから決める要求 ([`Self::holds_track`] = `None`)。
+    #[must_use]
+    pub fn undecided(generation: u64) -> Self {
+        Self { generation, holds_track: None }
+    }
+}
+
 /// 旧 `IpcState` の per-project 部分: plugin_host / daw_audio との帳簿 (device_id は
 /// **この project 内の名前**。wire へは `ProjectKey` と組で出る)。
 pub struct ProjectIpc {
@@ -113,18 +150,21 @@ pub struct ProjectIpc {
     /// 値はその窓へ最後に送ったタイトル: 表示名 (r.md #133 の並び順の番号) やプロジェクト名が
     /// 開いた後に変わったら `AppData::sync_plugin_editor_titles` が差分だけ送り直す。
     pub open_plugin_guis: std::collections::HashMap<u64, String>,
-    /// v29: `device_id → 要求 generation`。 `SetSlotPlugin` を送ったが
-    /// `SlotPluginLoaded` / `SlotPluginLoadFailed` がまだの device 集合。
+    /// v29: `SetSlotPlugin` を送ったが `SlotPluginLoaded` / `SlotPluginLoadFailed` がまだの device。
     /// While non-empty, Play is queued so the audio engine doesn't
     /// dispatch silent buffers for tracks whose plugins are still being
     /// loaded. 応答は entry の generation と一致するものだけ受理する
     /// (A→B 連続差し替えの stale 応答 race 対策、
     /// `docs/plan_arch_refactor.md` §7 世代 guard)。
-    pub pending_plugin_loads: std::collections::HashMap<u64, u64>,
+    pub pending_plugin_loads: std::collections::HashMap<u64, PendingLoad>,
     /// r.md #131: engine へ最後に送った「読み込み中の device」(`AudioCommand::SetLoadingDevices`)。所有者は
-    /// `pending_plugin_loads` で、これは送信の差分を取るための写し (`AppData::sync_loading_devices`)。engine は
-    /// これを持つトラックをグラフに入れない。audio の respawn で新しいプロセスは空から始まるので捨てる。
+    /// `pending_plugin_loads` (トラックを止める分) で、これは送信の差分を取るための写し (`AppData::sync_loading_devices`)。
+    /// engine はこれを持つトラックをグラフに入れない。audio の respawn で新しいプロセスは空から始まるので捨てる。
     pub last_sent_loading_devices: std::collections::BTreeSet<u64>,
+    /// r.md #131: engine へ最後に送った構造 (`LoadSong`) で実行系に居たトラック (master を含む)。読み込みがトラックを
+    /// 止めるか ([`PendingLoad::holds_track`]) を決めるためだけの写し。曲を差し替えるとき (`teardown_all_loaded_plugins`)
+    /// に捨てる (device / track の id は曲ごとの空間)。
+    pub sent_live_tracks: std::collections::HashMap<u32, SentTrack>,
     /// `device_id → 直近の load 失敗理由`。 `SlotPluginLoadFailed` を受けた
     /// device は plugin_host に instance が無い (= そのセッション中ずっと
     /// 無音) 状態で song には残る。 ここに残すことでインスペクタが
@@ -138,9 +178,9 @@ pub struct ProjectIpc {
     /// 落とす。 session-only (保存対象外)。
     pub failed_plugin_loads: std::collections::HashMap<u64, String>,
     /// ユーザーが plugin picker で手動追加した plugin の集合 (値 = GUI 自動 open
-    /// するか)。load 完了 (`on_plugin_loaded_from_child`) で consume し、(1) daw_audio
-    /// へ `LoadSong` を再送して新 plugin を signal path に入れ (Shift 追加でも必須)、
-    /// (2) 値が true なら GUI 自動 open を `gui_open_requests` に queue する。
+    /// するか)。load 完了 (`on_plugin_loaded_from_child`) で consume し、値が true なら
+    /// GUI 自動 open を `gui_open_requests` に queue する (新 plugin を signal path に入れる
+    /// `LoadSong` は Song の編集 (epoch) が送る。この集合は関係しない)。
     /// `select_plugin_from_db` と device コピー (r.md #71) が `device_id` を積む。
     /// プロジェクト読込時の一斉復元では積まれない (= project-open 時の初回 LoadSong が
     /// 全 chain を渡すので per-plugin の再 sync は不要、 GUI も自動 open しない)。
@@ -1004,6 +1044,7 @@ impl ProjectState {
                 open_plugin_guis: std::collections::HashMap::new(),
                 pending_plugin_loads: std::collections::HashMap::new(),
                 last_sent_loading_devices: std::collections::BTreeSet::new(),
+                sent_live_tracks: std::collections::HashMap::new(),
                 failed_plugin_loads: std::collections::HashMap::new(),
                 pending_added_plugin_finalize: std::collections::HashMap::new(),
                 gui_open_requests: Vec::new(),

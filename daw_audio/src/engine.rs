@@ -933,7 +933,8 @@ impl ProjectRt {
                 // が所有する (モデル A = Pro Tools / Ableton 流)。
                 // `pending_offs` は捨てない: process される行は毎 buffer の頭で drain 済み (= 空) で、残っているのは
                 // 実行から外れている行 (r.md #131 の読み込み待ち) の予約だけ。その行の plugin は凍った voice を持った
-                // まま戻るので、捨てると A7 の停止 → 読み込み → 再生開始の後に鳴りっぱなしになる。
+                // まま戻るので、捨てると読み込みの間に止めて再生し直した後 (預かった Play は確定と同じ event で出る) に
+                // 鳴りっぱなしになる。
                 for s in self.scratch.iter_mut() {
                     s.state.active_notes.clear();
                 }
@@ -2126,7 +2127,7 @@ mod bundle_install_tests {
 
     /// r.md #131: 読み込み待ちで実行から外れた行は、**載ったままの plugin** (楽器) の voice が止まった時間の
     /// まま凍る。戻ったときに外れる前から鳴っていた音を必ず止める — 外れている間に来るはずだった note-off は
-    /// 二度と出ないので、止めないと鳴りっぱなしになる。A7 の停止が同じ buffer に届いても (差し込みが transport
+    /// 二度と出ないので、止めないと鳴りっぱなしになる。停止が同じ buffer に届いても (差し込みが transport
     /// より先)、読み込みの後の再生開始をまたいでも、止める予約は捨てない。
     #[test]
     fn 実行から外れた行で鳴っていた音は戻ったときに止める() {
@@ -2140,7 +2141,7 @@ mod bundle_install_tests {
             local.consume_transport_requests();
             let voice = local.scratch[0].state.active_notes.note_on(7, 3, 60, 0).expect("voice");
 
-            // 読み込み中の plugin を持つ行は外れる (A7 なら停止も同じ buffer の頭で消費される)。
+            // 読み込み中の plugin を持つ行は外れる (同時に止めたなら停止も同じ buffer の頭で消費される)。
             bundle_tx.push(make_bundle_loading(&song, false, &[LATENT_DEVICE_ID])).unwrap();
             if with_stop {
                 local.shared.playback.store(PlaybackCommand::Stop as u8, Ordering::Release);

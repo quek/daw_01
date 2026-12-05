@@ -11,6 +11,7 @@ use common::model::{PluginInstance, Song};
 use common::plugin_format::PluginFormat;
 
 use daw_gui::app::{LoadedDeviceInfo, SlotReconcileAction, compute_slot_reconcile_actions};
+use daw_gui::state::PendingLoad;
 
 /// 安定 id を焼き込んだ device を作る (`PluginInstance::new` は id == 0 の
 /// 未採番 sentinel を返すので、 テストは明示的に振る)。
@@ -210,7 +211,7 @@ fn disabled_track_devices_are_removed_and_reloaded_with_state_when_enabled() {
 #[test]
 fn pending_loads_are_removed_when_not_hosted_and_not_resent_when_hosted() {
     let mut song = make_song_with_one_track(30, vec![make_instance(800, "p.synth")]);
-    let pending: HashMap<u64, u64> = [(800, 1)].into_iter().collect();
+    let pending: HashMap<u64, PendingLoad> = [(800, PendingLoad::undecided(1))].into_iter().collect();
     assert!(compute_slot_reconcile_actions(&song, &HashMap::new(), &pending).is_empty(), "応答待ちは送り直さない");
 
     song.set_tracks_enabled(&[30], false);

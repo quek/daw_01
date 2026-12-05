@@ -7,33 +7,18 @@ use crate::app::{ExportStage, PendingExport};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayFrom {
     /// ホーム ([`TransportState::home_beat`]) へ頭出しして `Play`。 Space / Rec。
+    /// 停止中にセルを撃ったときもこれ (セルの周回の原点を小節線に乗せる)。
     Home,
-    /// いま見えているプレイヘッド ([`TransportState::playhead_beat`]) から `Play`
-    /// (= ランチャーのセルは撃ち直し)。 プラグイン読み込みで一瞬止めた再生の再開。
-    /// 停止中にセルを撃ったときは `Home` (Space と同じ頭出し — セルの周回の原点を
-    /// 小節線に乗せる)。
-    Playhead,
-    /// いま見えているプレイヘッドから `PlayContinue` (= 鳴っていたセルも頭出しせず続き)。
-    /// Shift+Space (r.md #118)。
+    /// いま見えているプレイヘッド ([`TransportState::playhead_beat`]) から `PlayContinue`
+    /// (= 鳴っていたセルも頭出しせず続き)。 Shift+Space (r.md #118)。
     Continue,
-}
-
-/// plugin の読み込みを頼むとき、再生中なら読み込みが終わるまで再生を止めるか (A7、[`crate::app::AppData::track_pending_load`])。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoadPlayback {
-    /// 止めて、読み込みが全部終わったら止めた位置から続ける。鳴っているトラックに plugin を足す / 差し替える /
-    /// 読み込み直す操作 — 足した音が遅れて鳴り出すより、揃って鳴り出すことを取る (録音中は止めない)。
-    Pause,
-    /// 止めない。有効に戻したトラック (r.md #131: 無効から実行系へ戻る) の読み込み — engine はそのトラックを
-    /// 読み込みが確定するまでグラフに入れず (`AudioCommand::SetLoadingDevices`)、確定した瞬間から鳴らす。
-    KeepPlaying,
 }
 
 /// plugin の読み込み (と plugin state の往復) が確定するのを待ってから始めるオフライン描画
 /// ([`TransportState::pending_render`]、門は `AppData::offline_render_must_wait`)。
 ///
-/// 再生の A7 ([`TransportState::pending_play`]) と同じ規則: 読み込み中の plugin を鳴らすトラックは engine のグラフに
-/// 入らない (r.md #131) ので、そのまま焼くとそのトラックは無音になる。要求は **入口の引数** として持ち、読み込みが
+/// 再生の A7 ([`TransportState::pending_play`]) と同じ規則: 読み込み中の plugin は engine で鳴らない (トラックごと
+/// グラフから外れるか素通し、r.md #131) ので、そのまま焼くとその plugin の音が入らない。要求は **入口の引数** として持ち、読み込みが
 /// 確定したら同じ入口から始め直す (対象が消えていないか / 音声エンジンがあるか、の入口の検査も通り直す)。
 #[derive(Debug, Clone)]
 pub enum PendingRender {

@@ -275,6 +275,8 @@ fn daw_load_song_from_object(
         // 送られる — ここで LoadSong を直接送ると、次の frame 境界が app 側の (古い) 曲で上書きする。
         app.cur.song_doc.replace_song(song);
         app.after_song_replaced();
+        // r.md #131: 別の曲のトラックはまだ engine で鳴っていない (`teardown_all_loaded_plugins` を通らない経路)。
+        app.cur.pipc.sent_live_tracks.clear();
     });
     Ok(JsValue::undefined())
 }
@@ -316,7 +318,7 @@ fn daw_set_slot_plugin(
         // AppData の世代 guard を通り、 OpenPluginShmem forward まで走る)。
         side.next_raw_load_generation = side.next_raw_load_generation.wrapping_add(1).max(1);
         let generation = side.next_raw_load_generation;
-        app.cur.pipc.pending_plugin_loads.insert(device_id, generation);
+        app.cur.pipc.pending_plugin_loads.insert(device_id, crate::state::PendingLoad::undecided(generation));
         app.send_plugin(PluginCommand::SetSlotPlugin {
             device: app.dev(device_id),
             format,
@@ -831,7 +833,11 @@ fn daw_app_load_song_json(
     song.ensure_ids();
     song.ensure_clip_contents();
     song.ensure_audio_source_ids();
-    with_app(move |app, _side, _io| app.cur.song_doc.replace_song(song));
+    with_app(move |app, _side, _io| {
+        app.cur.song_doc.replace_song(song);
+        // r.md #131: 別の曲のトラックはまだ engine で鳴っていない (`teardown_all_loaded_plugins` を通らない経路)。
+        app.cur.pipc.sent_live_tracks.clear();
+    });
     Ok(JsValue::undefined())
 }
 

@@ -143,7 +143,7 @@ impl AppData {
         // B を載せた song device を巻き戻すのを防ぐ。 entry が無い (= 既に
         // 最新世代を処理済み / disconnect で clear 済み) 場合も stale 扱い。
         match self.cur.pipc.pending_plugin_loads.get(&device_id) {
-            Some(&g) if g == generation => {}
+            Some(load) if load.generation == generation => {}
             latest => {
                 tracing::warn!(
                     device_id,
@@ -276,11 +276,8 @@ impl AppData {
         // この device だけが組み直される)。
         self.sync_ara_documents();
 
-        // 新 plugin の audio 再 sync は edit_song の epoch bump 経由: 下の play() が
-        // ensure-synced flush で Play 前に新 schedule を届け (Play 待ち再生)、 Play が
-        // 無い Shift 追加 (open_gui=false) でも runner の frame flush が同 frame 末に
-        // LoadSong する (旧: ここで明示 sync_song_to_plugin_host していた review 修正を
-        // sync 一本化で epoch flush に移譲)。 pending_added_plugin_finalize は消費する。
+        // 新 plugin の audio 再 sync は edit_song の epoch bump 経由 (下で読み込み中から外す前に flush する)。
+        // pending_added_plugin_finalize は消費する。
         if let Some(open_gui) = self.cur.pipc.pending_added_plugin_finalize.remove(&device_id)
             && open_gui
         {
@@ -291,6 +288,10 @@ impl AppData {
         // `resume_after_plugin_loads` が出す。
         self.cur.pipc.pending_plugin_loads.remove(&device_id);
         // r.md #131: 登録 (上の `OpenPluginShmem`) の後に engine の「読み込み中」から外す = このトラックはここから鳴る。
+        // 上の再構築で ports / aux 数が変わった (送っていない構造がある) ときは、その構造を先に届けてから外す — 先に
+        // 外すと次の `LoadSong` までこのトラックが古い配線で鳴る。後回しにすると、この event の終わりに始まる預かった
+        // オフライン描画 (`resume_after_plugin_loads`) が、まだ外れていない表で焼く。
+        self.flush_song_sync();
         self.settle_loading_device(device_id);
         if self.cur.pipc.pending_plugin_loads.is_empty() && self.cur.transport.pending_play.is_some() {
             self.ui_ephemeral.status_message.clear();
@@ -337,7 +338,7 @@ impl AppData {
     ) {
         // v29 世代 guard: loaded と対称 (最新世代の失敗のみ pending を解放)。
         match self.cur.pipc.pending_plugin_loads.get(&device_id) {
-            Some(&g) if g == generation => {}
+            Some(load) if load.generation == generation => {}
             latest => {
                 tracing::warn!(
                     device_id,
@@ -378,8 +379,7 @@ impl AppData {
                 self.cur.pipc.pending_plugin_loads.len()
             );
         } else {
-            // pending_play は立っていない (= 再生中じゃなかった or stop 済) ので
-            // 単に status にエラーを出すだけ。
+            // 預かった再生は無い (再生中 / 停止中のどちらも) ので、単に status にエラーを出すだけ。
             self.ui_ephemeral.status_message =
                 format!("プラグイン読み込み失敗: {plugin_id} ({reason})");
         }
@@ -407,12 +407,7 @@ impl AppData {
             return;
         }
         let name = self.resolve_name(&inst.plugin_id);
-        if self.send_set_slot_plugin(
-            inst.id,
-            &inst.plugin_id,
-            inst.state.as_deref().map(<[u8]>::to_vec),
-            LoadPlayback::Pause,
-        ) {
+        if self.send_set_slot_plugin(inst.id, &inst.plugin_id, inst.state.as_deref().map(<[u8]>::to_vec)) {
             self.ui_ephemeral.status_message = format!("再読込中: {name}");
         } else {
             self.ui_ephemeral.status_message =

@@ -90,12 +90,10 @@ impl AppData {
     pub(crate) fn execute_history_jump(&mut self, jump: HistoryJump) {
         self.sync_export_lock();
         // audio editor の対象は song を差し替えると消えている可能性があるので、**前** に key を退避して
-        // `after_undo_redo` で引き直す。無効だったトラックも差し替える前に取る (有効に戻ったトラックの読み込みは
-        // 再生を止めない、r.md #131)。
+        // `after_undo_redo` で引き直す。
         let key = self.audio_editor_target_key();
-        let disabled_before = self.disabled_track_ids();
         if self.cur.song_doc.jump(jump) {
-            self.after_undo_redo(key, &disabled_before);
+            self.after_undo_redo(key);
         }
     }
 

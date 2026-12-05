@@ -66,7 +66,7 @@ fn 読み込み中の書き出しは確定を待って始まり_待つ間は再�
     assert!(app.ui_ephemeral.export_range_picker.is_none(), "待っている間にほかの描画を始めた");
     assert!(app.ui_ephemeral.status_message.contains("WAV 書き出しの開始待ち"), "{}", app.ui_ephemeral.status_message);
 
-    let generation = app.cur.pipc.pending_plugin_loads[&device_id];
+    let generation = app.cur.pipc.pending_plugin_loads[&device_id].generation;
     app.handle_event(AppEvent::Plugin(PluginEvent::SlotPluginLoadFailed {
         device: app.dev(device_id),
         plugin_id: "test.synth".into(),

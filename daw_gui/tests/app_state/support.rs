@@ -157,7 +157,7 @@ pub fn send_plugin_loaded(
     let generation = app
         .cur.pipc.pending_plugin_loads
         .get(&device_id)
-        .copied()
+        .map(|load| load.generation)
         .expect("fake_plugin_loaded: SetSlotPlugin was not pending for this device");
     app.handle_event(AppEvent::Plugin(PluginEvent::SlotPluginLoaded {
         device: app.dev(device_id),

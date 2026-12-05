@@ -1084,7 +1084,7 @@ fn 読み込み待ちの間に途中から撃つと位相付き発火は_play_�
     let (mut app, mut audio_rx, _p) = build_app();
     seed(&mut app, 1, 1);
     let cell = put_cell(&mut app, 1, 0);
-    app.cur.pipc.pending_plugin_loads.insert(99, 1);
+    app.cur.pipc.pending_plugin_loads.insert(99, daw_gui::state::PendingLoad::undecided(1));
     while audio_rx.try_recv().is_ok() {}
     let is_launch = |c: &AudioCommand| {
         matches!(c, AudioCommand::LaunchCellFrom { .. } | AudioCommand::RephaseLauncherRows { .. })
@@ -1174,7 +1174,7 @@ fn 同時に効かせる_transport_と発火は括って送る() {
     app.cur.transport.is_playing = false;
 
     // 読み込み待ちで預かった `f` が再発火するときも同じ。
-    app.cur.pipc.pending_plugin_loads.insert(99, 1);
+    app.cur.pipc.pending_plugin_loads.insert(99, daw_gui::state::PendingLoad::undecided(1));
     app.handle_event(AppEvent::Launcher(LauncherEvent::PlayFromCellBeat { cell, phase_beats: 1.5 }));
     drain(&mut audio_rx);
     app.cur.pipc.pending_plugin_loads.clear();

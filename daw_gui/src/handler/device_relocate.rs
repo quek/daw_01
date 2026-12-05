@@ -129,6 +129,12 @@ impl AppData {
 
         for &(src_track, dst_track, device_id) in &outcome.moved_devices {
             rekey_param_gestures(&mut self.cur.recording, src_track, dst_track, device_id);
+            // r.md #131: 応答待ちのまま別のトラックへ移した device は、トラックを止めるかを移した先で決め直す。
+            if src_track != dst_track
+                && let Some(load) = self.cur.pipc.pending_plugin_loads.get_mut(&device_id)
+            {
+                load.holds_track = None;
+            }
         }
         if !outcome.moved_devices.is_empty() {
             self.sync_recording_lanes_with_audio();

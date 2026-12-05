@@ -50,7 +50,15 @@
   `pending_plugin_loads` で、`AudioCommand::SetLoadingDevices` が写しを engine へ届ける (live / export の compile が同じ表を
   読む)。順序は GUI が守る: 増える分は `LoadSong` より前、確定した分は `OpenPluginShmem` の後、消えた分は `LoadSong` の後
   (`AppData::sync_loading_devices` / `apply_slot_reconcile_actions`)。失敗で確定した device は表から外れて従来どおり素通し、
-  映像 device は host に載らないので関係しない。有効に戻したトラックの読み込みは A7 の一時停止をしない (`LoadPlayback`)。
+  映像 device は host に載らないので関係しない。再生中の読み込みは再生を止めない (2026-12-05 から全経路。それまでは有効に
+  戻したトラック以外は読み込みの間一時停止しており、再開の `Play` がランチャーのセルを撃ち直していた)。
+  表に載せる (= トラックを止める) のは、そこに残す音が無い読み込みだけ — トラックが engine でまだ鳴っておらず (開いた /
+  有効に戻した / 貼り付けた / 読み込み中で外れている) 下の子も鳴っていないか、鳴っていた device を載せ直す (子プロセスの
+  復旧) とき。鳴っているトラック (か、鳴っている子の上に戻った group) へ置いた device (追加 / 移動 / undo で戻った) と
+  失敗した device の再読込は載せず、置く前の音のまま鳴る (2026-12-05。載せるとそのトラックと group の子が黙り、
+  sidechain のキーが消え、外れる / 戻るたびに PDC で全体が飛ぶ)。判定は daw_gui の `PendingLoad::holds_track` で、置き場所が
+  Song に入ってから engine へ構造を送る直前に、最後に送った構造の写し (`sent_live_tracks`) と engine の表から「いま鳴って
+  いるトラック」を引いて決める (`AppData::decide_load_holds`)。
   待たせるのはその描画で op を出す plugin だけ (`daw_audio::graph::executable_tracks`: bypass 中 / Sources scope の FX は待たない)。
   待っている行は plugin が載ったまま凍るので、外れる瞬間に鳴っている音を止める予約にする (`mixer::silence_disabled_rows`)。
   オフライン描画 (書き出し / 解析 / Bounce / Glue) は読み込みが全部確定するのを待ってから始める (`TransportState::pending_render`、

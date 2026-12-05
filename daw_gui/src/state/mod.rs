@@ -46,13 +46,13 @@ pub mod inspector_view;
 
 pub use loudness::{LoudnessPhase, LoudnessState};
 pub use project::{
-    InlineRename, ProjectEphemeral, ProjectIpc, ProjectState, ProjectView, ProjectVoicevox, RenameSurface, RenameTarget,
+    InlineRename, PendingLoad, ProjectEphemeral, ProjectIpc, ProjectState, SentTrack, ProjectView, ProjectVoicevox, RenameSurface, RenameTarget,
 };
 pub use tabs::Tabs;
 pub use song_doc::{EditScope, GestureOwner, HistoryJump, SongDoc, StreamGesture};
 pub use plugin_params::PluginParamTable;
 pub use activity::ActivityState;
-pub use transport::{LoadPlayback, PendingRender, PlayFrom, TransportState};
+pub use transport::{PendingRender, PlayFrom, TransportState};
 pub use selection::SelectionState;
 pub use ipc::{DeviceParamKey, IpcState};
 pub use voicevox::VoicevoxState;

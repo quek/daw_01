@@ -35,7 +35,7 @@ impl AppData {
     /// 入る、という取りこぼしが生まれる。ここなら送信順が保証される。
     ///
     /// `from` は走り出す位置 (r.md #121): `Home` = ホームへ頭出ししてから (Space / Rec)、
-    /// `Playhead` / `Continue` = いま見えているプレイヘッドから。 頭出しで位置が変わる
+    /// `Continue` = いま見えているプレイヘッドから。 頭出しで位置が変わる
     /// ときだけ engine へ `SeekTo` を送ってから `Play` を送る (停止中の engine のカーソルは
     /// 見えているプレイヘッドと同じ位置で凍っている — 止まった瞬間の Tick と明示 seek が
     /// 両者を揃える)。
@@ -92,7 +92,7 @@ impl AppData {
         let home = *self.cur.transport.home_beat.get_or_insert(playhead);
         let start = match from {
             PlayFrom::Home => home,
-            PlayFrom::Playhead | PlayFrom::Continue => playhead,
+            PlayFrom::Continue => playhead,
         };
         if start != playhead {
             self.cur.transport.playhead_beat = Some(start);
@@ -111,7 +111,7 @@ impl AppData {
         // (engine は `PlayContinue` で launcher の再シードを飛ばす)。
         self.send_audio(match from {
             PlayFrom::Continue => AudioCommand::PlayContinue { project: self.pk() },
-            PlayFrom::Home | PlayFrom::Playhead => AudioCommand::Play { project: self.pk() },
+            PlayFrom::Home => AudioCommand::Play { project: self.pk() },
         });
         // r.md #50: 走り出すたびに積算ラウドネス一式をリセットする
         // (Cubase の "Reset on Start" 相当)。曲を頭から通せば「この曲の
@@ -272,42 +272,29 @@ impl AppData {
         self.cur.view.arrange_scroll_beat = scroll.max(0.0);
     }
 
-    /// A7: register a `device_id` we are about to send `SetSlotPlugin`
-    /// for, and — if playback is currently running — pause it until the
-    /// last `SlotPluginLoaded` arrives. Without the pause, plugins loaded
-    /// while playing render silent until the audio engine's
-    /// `OpenPluginShmem` register catches up (typically several buffers
-    /// or a loop wrap behind).
+    /// A7: `SetSlotPlugin` を送る `device_id` を応答待ち (`pending_plugin_loads`) に積む。停止中に押した再生は、
+    /// これが空になるまで預かる (`start_transport`) — 全トラックが同じ buffer から鳴り出す。
+    ///
+    /// **再生中なら止めない** (ランチャーのセルもアレンジもそのまま進む)。読み込みの間どう鳴るかは
+    /// [`crate::state::PendingLoad::holds_track`]: 鳴っているトラックへ置いた device は素通しのまま確定を待ち、
+    /// まだ鳴っていないトラック (開いた / 有効に戻した) は確定まで engine がグラフに入れない (r.md #131)。
     ///
     /// v29: 要求 generation を採番して返す (呼び出し側は `SetSlotPlugin`
     /// に載せる)。 応答 (`SlotPluginLoaded` / `SlotPluginLoadFailed`) は
     /// この generation と一致するものだけ受理される (stale 応答 race guard)。
-    ///
-    /// r.md #131: 止めるかは `playback` ([`LoadPlayback`])。有効に戻したトラックの読み込みは止めない。
-    pub(crate) fn track_pending_load(&mut self, device_id: u64, playback: LoadPlayback) -> u64 {
-        // r.md #51: **録音中は止めない**。 テイクを切らないことの方が、
-        // 足したプラグインが数バッファ遅れて鳴り出すことより重い
-        // (REAPER も走行中のトラック arm 追加を明示的に許可している)。
-        // 止めてしまうと録音セッションが閉じ、録り直しになる。
-        let recording = self.cur.recording.requested;
-        // 「まだ止めていない」は再開の予約 (`pending_play`) が無いこと。止めない読み込み (`KeepPlaying`) が応答待ちでも、
-        // 後から足した plugin の読み込みは止める (応答待ちの有無で判定すると、その読み込みが再生を止めなくなる)。
-        let paused_already = self.cur.transport.pending_play.is_some();
-        if playback == LoadPlayback::Pause && !paused_already && self.cur.transport.is_playing && !recording {
-            self.send_audio(AudioCommand::Stop { project: self.pk() });
-            // 読み込みが済んだら **止まった位置から** 続ける (ホームへは戻さない —
-            // ユーザーが止めたのではなく、 こちらの都合で一瞬止めただけ)。
-            self.cur.transport.pending_play = Some(PlayFrom::Playhead);
-        }
+    pub(crate) fn track_pending_load(&mut self, device_id: u64) -> u64 {
         self.ipc.next_plugin_load_generation =
             self.ipc.next_plugin_load_generation.wrapping_add(1).max(1);
         let generation = self.ipc.next_plugin_load_generation;
-        self.cur.pipc.pending_plugin_loads.insert(device_id, generation);
         // 新しい load 要求が in-flight になった時点で、 直近の失敗理由は
         // 「現在の状態」 ではなくなる (インスペクタの「未ロード」表示もここで
         // 消える)。 SetSlotPlugin を送る全経路がこの関数を通るので、 ここが
-        // 失敗 entry を落とす唯一の口。
-        self.cur.pipc.failed_plugin_loads.remove(&device_id);
+        // 失敗 entry を落とす唯一の口。失敗した device は素通しで鳴っていたので、載せ直す間もトラックを止めない。
+        // 応答待ちの device を頼み直すなら前の判定を引き継ぐ (置き場所に残す音があるかは頼み直しで変わらない)。
+        let was_failed = self.cur.pipc.failed_plugin_loads.remove(&device_id).is_some();
+        let previous = self.cur.pipc.pending_plugin_loads.get(&device_id).and_then(|load| load.holds_track);
+        let load = PendingLoad { generation, holds_track: was_failed.then_some(false).or(previous) };
+        self.cur.pipc.pending_plugin_loads.insert(device_id, load);
         if self.cur.transport.pending_play.is_some() {
             self.ui_ephemeral.status_message = format!(
                 "プラグイン読み込み中... (残 {})",
@@ -325,9 +312,8 @@ impl AppData {
     /// 観測が届くまでの数十 ms に鍵盤を叩いたぶんが録音に混ざってはいけない。
     /// クローズは冪等なので二重に呼ばれても害はない。
     ///
-    /// 読み込み待ちで預かった再生 (A7 の `pending_play`、読み込みで一時停止した再生の再開を含む) も取り消す —
+    /// 読み込み待ちで預かった再生 (A7 の `pending_play`) も取り消す —
     /// 止めた後に読み込みが確定して (応答 / 失敗 / 読み込み中の device を消す undo) 勝手に走り出さないように。
-    /// 読み込みのための一時停止は `track_pending_load` が `Stop` を直に送るのでここを通らない。
     pub(crate) fn stop(&mut self) {
         self.cur.transport.pending_play = None;
         self.cur.transport.pending_play_record = None;
@@ -536,14 +522,13 @@ mod tests {
         assert_eq!(app.cur.transport.playhead_beat, Some(2.0));
     }
 
-    /// 読み込み待ちで queue した再生は「どこから」 も一緒に覚える (プラグイン読み込みで
-    /// 一瞬止めた再生は止まった位置から続く)。
+    /// 読み込み待ちで queue した再生は「どこから」 も一緒に覚える (Shift+Space は止まった位置から続く)。
     #[test]
     fn queued_play_remembers_where_to_start_from() {
         let mut app = headless_app();
         app.cur.transport.home_beat = Some(0.0);
         app.cur.transport.playhead_beat = Some(7.0);
-        app.cur.pipc.pending_plugin_loads.insert(1, 1);
+        app.cur.pipc.pending_plugin_loads.insert(1, crate::state::PendingLoad::undecided(1));
         app.play_continue();
         assert_eq!(app.cur.transport.pending_play, Some(PlayFrom::Continue));
         app.cur.pipc.pending_plugin_loads.clear();

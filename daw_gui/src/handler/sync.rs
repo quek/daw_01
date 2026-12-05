@@ -96,6 +96,7 @@ impl AppData {
         // 唯一の口なので、開いた直後に保存値が効かない取りこぼしが構造的に無い。
         self.send_audio(AudioCommand::SetMasterGain { project: self.pk(), gain: song.master_gain });
         self.sync_loading_devices(true);
+        self.cur.pipc.sent_live_tracks = live_tracks(&song);
         self.send_audio(AudioCommand::LoadSong { project: self.pk(), song });
         self.sync_loading_devices(false);
         // PR-V3: vocal track が builtin VOICEVOX を instrument に持つ場合、
@@ -114,9 +115,11 @@ impl AppData {
         self.cur.pipc.last_synced_epoch = self.cur.song_doc.sync_epoch();
     }
 
-    /// r.md #131: engine が compile に使う「読み込み中の device」を `pending_plugin_loads` (所有者) に揃える
-    /// (前に送った集合と違うときだけ `SetLoadingDevices` を送る)。engine はこれを持つトラックをグラフに入れないので、
-    /// 有効に戻した / 開いた直後のトラックは読み込みが確定 (成功 / 失敗) した瞬間から鳴る。
+    /// r.md #131: engine が compile に使う「読み込み中の device」を `pending_plugin_loads` (所有者) のうちトラックを
+    /// 止める分 ([`PendingLoad::holds_track`]) に揃える (前に送った集合と違うときだけ `SetLoadingDevices` を送る)。
+    /// engine はこれを持つトラックをグラフに入れないので、有効に戻した / 開いた直後のトラックは読み込みが確定
+    /// (成功 / 失敗) した瞬間から鳴る。まだ止めるか決めていない読み込みは、ここで置き場所を見て決める
+    /// ([`Self::decide_load_holds`])。
     ///
     /// 順序が音を決める — engine は登録の無い device を素通しにするので:
     /// - **増える分は構造より前** (`grow_only = true`、前に送った集合 ∪ いまの読み込み中): `LoadSong` がトラックを
@@ -125,13 +128,43 @@ impl AppData {
     ///   それがまだ居る古い構造の上で外すと、一瞬素通しで鳴る。engine が今の構造を持っている (`LoadSong` の直後か、
     ///   送っていない編集が無い) ときだけ呼ぶ。読み込みが確定した 1 台は [`Self::settle_loading_device`]。
     pub(crate) fn sync_loading_devices(&mut self, grow_only: bool) {
-        let pending = self.cur.pipc.pending_plugin_loads.keys().copied();
+        self.decide_load_holds();
+        let pending = (self.cur.pipc.pending_plugin_loads.iter())
+            .filter(|(_, load)| load.holds_track == Some(true))
+            .map(|(&id, _)| id);
         let next: std::collections::BTreeSet<u64> = if grow_only {
             pending.chain(self.cur.pipc.last_sent_loading_devices.iter().copied()).collect()
         } else {
             pending.collect()
         };
         self.send_loading_devices(next);
+    }
+
+    /// まだ決めていない読み込み ([`PendingLoad::holds_track`] = `None`) が、確定までトラックを止めるかを決める。
+    /// 呼ぶのは engine の構造がいまの Song に追いつく所 (`LoadSong` の直前か、送っていない編集が無いとき) だけなので、
+    /// engine がいま鳴らしているもの ([`runs_in_engine`]) と Song (これから鳴らす置き場所) の比較になる:
+    /// - 置き場所のトラックが鳴っている → その device がもうそこで鳴っていた (載せ直し) ときだけ止める。
+    /// - 鳴っていない → 下の子のどれかが鳴っている (鳴っている子の上に group が戻った) なら止めない。それ以外は止める。
+    ///
+    /// Song に無い device (置く前 / 消えた) はどのトラックも止めない。
+    fn decide_load_holds(&mut self) {
+        let loads = &mut self.cur.pipc.pending_plugin_loads;
+        if loads.values().all(|load| load.holds_track.is_some()) {
+            return;
+        }
+        let song = self.cur.song_doc.song();
+        let sent = &self.cur.pipc.sent_live_tracks;
+        let holding: std::collections::HashSet<u64> = (self.cur.pipc.last_sent_loading_devices.iter().copied())
+            .chain(loads.iter().filter(|(_, load)| load.holds_track == Some(true)).map(|(&id, _)| id))
+            .collect();
+        let runs = |track: u32| runs_in_engine(sent, &holding, track);
+        for (&id, load) in loads.iter_mut().filter(|(_, load)| load.holds_track.is_none()) {
+            load.holds_track = Some(match song.device_owner_track(id) {
+                None => false,
+                Some(track) if runs(track) => sent.get(&track).is_some_and(|t| t.devices.contains(&id)),
+                Some(track) => !song.tracks.iter().any(|t| runs(t.id) && is_under(song, t, track)),
+            });
+        }
     }
 
     /// r.md #131: 読み込みが確定した (`SlotPluginLoaded` / `SlotPluginLoadFailed`) 1 台だけを engine の「読み込み中」から
@@ -573,6 +606,49 @@ impl AppData {
         });
     }
 
+}
+
+/// r.md #131: `song` で実行系に居るトラック (master を含む) の写し ([`ProjectIpc::sent_live_tracks`])。
+fn live_tracks(song: &common::model::Song) -> std::collections::HashMap<u32, SentTrack> {
+    let master = SentTrack { devices: common::model::plugins(&song.master_fx_chain).map(|p| p.id).collect(), parent: None };
+    (song.tracks.iter().zip(song.effectively_enabled_mask()))
+        .filter(|&(_, on)| on)
+        .map(|(t, _)| (t.id, SentTrack { devices: t.plugins().map(|p| p.id).collect(), parent: t.parent_group_id }))
+        .chain(std::iter::once((common::model::MASTER_TRACK_ID, master)))
+        .collect()
+}
+
+/// r.md #131: engine がいま `track` を実行しているか — 最後に送った構造に居て、自分と祖先 group が止める device
+/// (`holding`) を持たない (engine の `Song::executable_mask` と同じ規則を、送った構造の写しで引く)。
+fn runs_in_engine(
+    sent: &std::collections::HashMap<u32, SentTrack>,
+    holding: &std::collections::HashSet<u64>,
+    track: u32,
+) -> bool {
+    let mut cur = Some(track);
+    // 祖先は高々トラック数 (それより深いなら親子が輪になっている — 送った構造では起きない)。
+    for _ in 0..=sent.len() {
+        let Some(id) = cur else { return true };
+        let Some(t) = sent.get(&id) else { return false };
+        if !t.devices.is_disjoint(holding) {
+            return false;
+        }
+        cur = t.parent;
+    }
+    false
+}
+
+/// `song` で `t` が `group` の子孫か (親 group を辿る)。
+fn is_under(song: &common::model::Song, t: &common::model::Track, group: u32) -> bool {
+    let mut parent = t.parent_group_id;
+    for _ in 0..song.tracks.len() {
+        match parent {
+            Some(p) if p == group => return true,
+            Some(p) => parent = song.track_by_id(p).and_then(|g| g.parent_group_id),
+            None => return false,
+        }
+    }
+    false
 }
 
 /// (r.md #5 ARA2) audio event 1 つの ARA region の置き方 (秒)。
