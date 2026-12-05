@@ -49,7 +49,7 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
     // 1 本 (端スクロール本体と同じ SSoT) — caller はこの間だけ再生追従を止める。
     response.edge_scroll_drag = {
         let state: &mut ArrangementState = ui.widget_state(f.wid);
-        arrangement_edge_scroll_axes(state).is_some()
+        drag::arrangement_edge_scroll_axes(state).is_some()
     };
     response.xfer_drag_active = {
         let state: &mut ArrangementState = ui.widget_state(f.wid);

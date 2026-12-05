@@ -155,10 +155,9 @@ pub enum AppEvent {
     /// `pitch` は今フレームの押下 pitch (`None` = release / 鍵盤外)。 handler が前回
     /// `preview_note` と差分して note-on/off IPC を送る。 Undo 対象外。
     PreviewPitchChanged { track_id: u32, pitch: Option<u8> },
-    /// gui_01 #018 (M14 Phase 64): velocity lane drag で 1 batch 更新。
-    /// `selected_clip` の note を `(id, velocity)` で一括書き換え。 1 drag =
-    /// 1 Undo step。
-    SetNoteVelocities(Vec<(u32, u8)>),
+    /// gui_01 #018 (M14 Phase 64) / r.md #163: piano_roll 下段のレーン (ベロシティ / 発音確率) の drag で
+    /// 1 batch 更新。表示中の note (**packed note id**) を `(id, 値)` で一括書き換え。1 drag = 1 Undo step。
+    SetNoteLaneValues { lane: common::model::PianoRollLane, values: Vec<(u32, u8)> },
     AddInstrumentTrack,
     /// Group the selected tracks under a fresh group track. Mirrors
     /// Ableton Live's Cmd/Ctrl+G: the *selection-root* tracks become
@@ -708,6 +707,10 @@ pub enum AppEvent {
     SetNoteSelection(Vec<u32>),
     ResizeNotes(Vec<(u32, f64, f64)>),
     DeleteSelectedNotes,
+    /// r.md #162: 指定したノート (packed note id) を消す。 ピアノロールの右ドラッグ削除が
+    /// 離したときに 1 回だけ発行する (undo 1 回)。 選択には触らない — 選択は範囲からの導出
+    /// なので、消したノートは選択からも自然に外れる。 処理は `DeleteSelectedNotes` と同じ handler。
+    DeleteNotes(Vec<u32>),
     /// ピアノロールで選択中ノートを複製 (D キー)。選択範囲ぶん後ろにずらして
     /// 複製し、元ノートは据え置き、複製を新しい選択にする (連打で後方へ連鎖)。
     /// selected_clip 無し / 選択空なら no-op。Undoable。
@@ -1734,9 +1737,10 @@ impl AppEvent {
             | E::NudgeSelectedNoteTime { .. }
             | E::NudgeSelectedNotePitch { .. } => "ノート移動",
             E::ResizeNotes(..) | E::NudgeSelectedNoteLength { .. } => "ノート長さ変更",
-            E::DeleteSelectedNotes => "ノート削除",
+            E::DeleteSelectedNotes | E::DeleteNotes(..) => "ノート削除",
             E::DuplicateSelectedNotes | E::CopyNotes(..) => "ノート複製",
-            E::SetNoteVelocities(..) => "ベロシティ変更",
+            E::SetNoteLaneValues { lane: common::model::PianoRollLane::Velocity, .. } => "ベロシティ変更",
+            E::SetNoteLaneValues { lane: common::model::PianoRollLane::Probability, .. } => "発音確率変更",
             E::SetNotesMuted { .. } => "ノートミュート",
             E::SetNoteLyrics(..) => "歌詞編集",
             E::QuantizeSelectedNotes { .. } => "ノートをクオンタイズ",

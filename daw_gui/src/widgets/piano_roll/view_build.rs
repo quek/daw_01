@@ -302,6 +302,8 @@ pub(super) fn build_widget_notes(app: &AppData, shown: &[ClipKey], target_track:
         // r.md #44: note は content-local なので song-absolute 化は content 原点基準
         // (左端 trim した clip でも note は song 上の同じ位置に描かれる)。
         let clip_start = clip.content_origin_beat();
+        // r.md #163: 発音確率は歌唱トラック (事前合成) には効かないので、そのノートは `None` (印もレーンも出さない)。
+        let probability_applies = !track.is_voicevox_vocal();
         for (i, n) in app.cur.song_doc.song().clip_notes(clip).iter().enumerate() {
             out.push(Note {
                 id: AppData::pack_note_id(clip_slot, i),
@@ -312,6 +314,7 @@ pub(super) fn build_widget_notes(app: &AppData, shown: &[ClipKey], target_track:
                 velocity: n.velocity,
                 lyric: n.lyric.as_deref().filter(|s| !s.is_empty()).map(Arc::from),
                 muted: n.muted,
+                probability: probability_applies.then_some(n.probability),
                 style: NoteStyle { color: Some(color), dimmed, locked },
             });
         }

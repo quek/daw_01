@@ -30,6 +30,7 @@ fn note(pitch: u8, start: f64, dur: f64, lyric: &str) -> Note {
         velocity: 100,
         lyric: Some(lyric.to_string()),
         muted: false,
+        probability: 100,
     }
 }
 

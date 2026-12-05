@@ -203,7 +203,7 @@ pub struct Clip {
 
 - piano_roll は `AppData.selected_clip` (ClipRef) → `clip.content_id` → `clip_contents[id].notes`
   を取得して描画
-- 既存の `AppEvent::AddNote / DeleteNotes / SetNoteVelocities / SetNoteLyric` は内部で
+- 既存の `AppEvent::AddNote / DeleteNotes / SetNoteLaneValues (旧 SetNoteVelocities) / SetNoteLyric` は内部で
   `content_id` を targeting に変更 (clip_id ではなく)
 - 同 content_id を持つ他の clip は arrangement で次フレーム再描画 (notes プレビューが更新)
 

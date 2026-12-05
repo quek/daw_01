@@ -377,12 +377,24 @@ impl Palette {
     /// 背後と合成してから渡すこと。
     #[must_use]
     pub fn ink_for(&self, bg: Color) -> Color {
-        let ink = if relative_luminance(bg.r, bg.g, bg.b) > CONTRAST_LUMINANCE_THRESHOLD {
-            self.ink_on_bright
+        self.ink_for_all(&[bg])
+    }
+
+    /// [`ink_for`](Self::ink_for) の、下地が 1 色に決まらない版。半透明の面の上に置く標識で、面の下 (行の帯・
+    /// 時間で変わるガイド等) によって見えている色が変わるとき、取りうる下地 (それぞれ合成済み) を全部渡す。
+    ///
+    /// 極性は先頭 (代表の下地) で `ink_for` と同じに決め、**全部**に 3:1 を満たすまで同じ極性の極端へ寄せる。
+    /// 1 色だけ渡すと `ink_for` と同じ。極端で届く範囲 (純黒なら輝度 0.1 以上 / 純白なら 0.3 以下) に下地が
+    /// 収まっていれば全部に 3:1 を保証する (下地が極性の閾値をまたいで大きく散ると届かない)。空なら `ink_on_dark`。
+    #[must_use]
+    pub fn ink_for_all(&self, backdrops: &[Color]) -> Color {
+        let Some(&first) = backdrops.first() else { return self.ink_on_dark };
+        let (target, base) = if relative_luminance(first.r, first.g, first.b) > CONTRAST_LUMINANCE_THRESHOLD {
+            (Color::BLACK, self.ink_on_bright)
         } else {
-            self.ink_on_dark
+            (Color::WHITE, self.ink_on_dark)
         };
-        adapt_to(bg, ink, MIN_GRAPHIC_CONTRAST)
+        adapt_toward(target, base, |out| backdrops.iter().all(|&bg| contrast_ratio(out, bg) >= MIN_GRAPHIC_CONTRAST))
     }
 
     /// `accent` 塗り (選択行 / menu hover / アクティブトグル) の上に置くインク。
@@ -452,15 +464,18 @@ impl Palette {
 /// 寄せ先が純黒 / 純白なので、分岐は `CONTRAST_LUMINANCE_THRESHOLD` (= 純黒と純白の
 /// コントラストが等しくなる点) が正しい。パレット依存が無いので自由関数。
 fn adapt_to(bg: Color, identity: Color, min_ratio: f32) -> Color {
-    let bg_l = relative_luminance(bg.r, bg.g, bg.b);
-    let target = if bg_l > CONTRAST_LUMINANCE_THRESHOLD { Color::BLACK } else { Color::WHITE };
+    let target = if relative_luminance(bg.r, bg.g, bg.b) > CONTRAST_LUMINANCE_THRESHOLD { Color::BLACK } else { Color::WHITE };
+    adapt_toward(target, identity, |out| contrast_ratio(out, bg) >= min_ratio)
+}
+
+/// `identity` を `target` へ `enough` が立つまで寄せる。8% 刻みで、最後は target そのもの (100%)。決定論的で、
+/// テストで固定できる。純黒 / 純白はどんな bg でも 3:1 を満たす (L=0.179 で両者 4.6:1) ので、極端まで許せば
+/// 1 色の図形基準は必ず到達する。
+fn adapt_toward(target: Color, identity: Color, enough: impl Fn(Color) -> bool) -> Color {
     let mut out = identity;
-    // 8% 刻みで target 方向へ寄せ、最後は target そのもの (100%)。決定論的で、テストで
-    // 固定できる。純黒 / 純白はどんな bg でも 3:1 を満たす (L=0.179 で両者 4.6:1) ので、
-    // 極端まで許せば図形基準は必ず到達する。
     for step in 0..=13 {
         out = identity.lerp(target.with_alpha(identity.a), (step as f32 * 0.08).min(1.0));
-        if contrast_ratio(out, bg) >= min_ratio {
+        if enough(out) {
             break;
         }
     }

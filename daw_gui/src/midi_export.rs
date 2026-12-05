@@ -259,6 +259,7 @@ mod tests {
             velocity: vel,
             lyric: None,
             muted: false,
+            probability: 100,
         }
     }
 

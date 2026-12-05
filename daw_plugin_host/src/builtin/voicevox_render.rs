@@ -1122,6 +1122,7 @@ mod tests {
             velocity: 100,
             lyric: Some("ら".into()),
             muted: false,
+            probability: 100,
         }
     }
 
@@ -1440,6 +1441,7 @@ mod tests {
                 velocity: e.velocity,
                 lyric: Some(e.lyric.clone()),
                 muted: false,
+                probability: 100,
             })
             .collect();
         let whole_score = voicevox::build_sing_query(&notes, 120.0);

@@ -82,7 +82,7 @@ pub(crate) fn copy_notes_into(content: &mut MidiContent, entries: &[(u32, f64, u
 /// winner 群は重ならないので no-op)。**異なるピッチは一切触らない** (= 和音は自由)。
 ///
 /// 削除で index がずれるため、戻り値は古い index → 新 index の remap 表 (削除は `None`)。
-/// 削除は降順 `Vec::remove` で行う (`delete_selected_notes` と同 idiom)。caller は
+/// 削除は降順 `Vec::remove` で行う (`AppData::delete_notes` と同 idiom)。caller は
 /// [`remap_indices`] で `selected_notes` / 新規 winner id を写し替える。
 pub(crate) fn resolve_note_overlaps(notes: &mut Vec<Note>, winners: &[u32]) -> Vec<Option<u32>> {
     const EPS: f64 = 1e-9;

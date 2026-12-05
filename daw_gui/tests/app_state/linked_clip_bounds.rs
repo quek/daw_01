@@ -155,8 +155,8 @@ fn left_trim_of_a_midi_clip_hides_notes_without_moving_them() {
         let cid = song.alloc_content(
             ClipContent::Midi(MidiContent {
                 notes: vec![
-                    Note { id: 1, start_beat: 0.0, duration_beats: 1.0, pitch: 60, velocity: 100, lyric: None, muted: false },
-                    Note { id: 2, start_beat: 4.0, duration_beats: 1.0, pitch: 64, velocity: 100, lyric: None, muted: false },
+                    Note { id: 1, start_beat: 0.0, duration_beats: 1.0, pitch: 60, velocity: 100, lyric: None, muted: false, probability: 100 },
+                    Note { id: 2, start_beat: 4.0, duration_beats: 1.0, pitch: 64, velocity: 100, lyric: None, muted: false, probability: 100 },
                 ],
                 next_note_id: 3,
             }),

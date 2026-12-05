@@ -1545,7 +1545,7 @@ mod render_master_tests {
         use common::model::{AutomationLane, AutomationTarget, Clip, ClipContent, MidiContent, Note};
         let mut song = Song { transpose: 2, ..Song::default() };
         let content_id = song.alloc_content_id();
-        let note = Note { id: 1, start_beat: 0.0, duration_beats: 1.0, pitch: 60, velocity: 100, lyric: None, muted: false };
+        let note = Note { id: 1, start_beat: 0.0, duration_beats: 1.0, pitch: 60, velocity: 100, lyric: None, muted: false, probability: 100 };
         song.clip_contents.insert(content_id, ClipContent::Midi(MidiContent { notes: vec![note], next_note_id: 2 }));
         let clip = Clip { id: 1, start_beat: 0.0, length_beats: 4.0, content_id, ..Clip::default() };
         // 1: 追従 / 2: 自分で外す / 3: 追従しないグループ 4 の子。
@@ -1620,7 +1620,7 @@ mod render_master_tests {
         let notes: Vec<Note> = [60u8, 64, 67]
             .iter()
             .zip(1u32..)
-            .map(|(&pitch, id)| Note { id, start_beat: 0.0, duration_beats: 2.0, pitch, velocity: 100, lyric: None, muted: false })
+            .map(|(&pitch, id)| Note { id, start_beat: 0.0, duration_beats: 2.0, pitch, velocity: 100, lyric: None, muted: false, probability: 100 })
             .collect();
         song.clip_contents.insert(content_id, ClipContent::Midi(MidiContent { notes, next_note_id: 4 }));
         let clip = Clip { id: 1, start_beat: 0.0, length_beats: 4.0, content_id, ..Clip::default() };

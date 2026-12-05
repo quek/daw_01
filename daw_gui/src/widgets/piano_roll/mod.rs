@@ -47,9 +47,12 @@ pub(crate) mod view_build;
 mod cancel;
 mod chord_strip;
 mod draw;
+mod erase;
 mod harmony;
 mod key_names;
 pub use key_names::KeyNames;
+mod lane;
+use lane::{LaneDragSession, NoteLane};
 mod press_ruler;
 use draw::*;
 mod geometry;
@@ -91,6 +94,10 @@ pub struct Note {
     /// (`muted_dim_fill`)、 斜線ハッチを重ねて「再生されない」 を示す。 caller は
     /// `Note.muted` をそのまま渡す。 `false` のとき描画は既存と完全一致。
     pub muted: bool,
+    /// r.md #163: 発音確率 (%、`Note.probability`)。`None` = 確率の効かないノート (VOICEVOX の歌唱トラック、
+    /// 事前合成)。100% 未満のノートの右上に印を出し、下段レーンを「確率」にしたとき値を見せて編集する
+    /// (`None` のノートは確率のレーンに出さない)。
+    pub probability: Option<u8>,
     /// 複数クリップ同時表示でのノート毎の描画 / インタラクション属性。
     /// `NoteStyle::default()` (= `color: None` / 非 dim / 非 locked) のとき描画と hit-test は
     /// 既存と完全一致するので、単一クリップ表示や examples は default のままで挙動が変わらない。
@@ -121,10 +128,6 @@ pub type MoveDelta = (NoteId, f64, u8, f64, u8);
 /// resize helper の delta タプル: (id, prev_start_beat, prev_len_beats, next_start_beat, next_len_beats)。
 /// ResizeRight (右端 drag) は prev_start == next_start、ResizeLeft (左端 drag) は両方変わる。
 pub type ResizeDelta = (NoteId, f64, f64, f64, f64);
-
-/// (M14 Phase 64 / daw_01 #018) velocity lane drag の commit タプル: `(id, new_velocity)`。
-/// 絶対値 (0..=127 clamp 済)、prev は持たない (`Move` / `Resize` の delta と異なり差分計算不要)。
-pub type VelocityUpdate = (NoteId, u8);
 
 /// note drag の種別 (hit-test 結果)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -335,8 +338,6 @@ pub struct PianoRollResponse {
     pub hovered_zone: Option<NoteDragKind>,
     /// drag 中ならその種別。
     pub dragging: Option<NoteDragKind>,
-    /// Shift+drag rect select (加算) が active か (HUD / status bar 表示用)。
-    pub rect_select_active: bool,
     /// このフレームで note selection Edit (`SetNoteSelection`) を push_edit したか (= 次フレームで
     /// `selected` が変わる予定であることを app 側 UI に伝える、selection 連動 UI のトリガー)。
     pub selection_changed: bool,
@@ -350,9 +351,9 @@ pub struct PianoRollResponse {
     /// (M14 Phase 59 / daw_01 #017) 直近 commit frame で「note 数より入力モーラが多くて
     /// 捨てた数」。0 なら通常、`>0` なら daw_01 で status bar / toast 表示等に使える。
     pub lyric_overflow_morae: usize,
-    /// (M14 Phase 64 / daw_01 #018) velocity lane 内 drag が active か (HUD / status bar 表示用)。
-    /// `true` のとき drag preview が velocity lane に出ており、release で `SetVelocity` 発行 (drag<3px は no-op)。
-    pub velocity_dragging: bool,
+    /// (M14 Phase 64 / daw_01 #018、r.md #163) 下段レーン (ベロシティ / 発音確率) の drag が active か。
+    /// `true` のとき drag preview がレーンに出ており、release で `SetNoteLaneValues` 発行 (drag<3px は no-op)。
+    pub lane_dragging: bool,
     /// (M14 Phase 84 / daw_01 #055) 鍵盤レーンを押している間、カーソルが乗っているキーの
     /// pitch (MIDI note number)。押していない / 鍵盤外 / 編集 mode 中は `None`。押下中に別キーへ
     /// drag するとフレームごとに最新キーへ追従 (glissando)。grid 側の note 編集 / rect select とは
@@ -532,6 +533,10 @@ pub struct PianoRollStyle {
     /// **選ばれる 2 色は style に持たない** (r.md #48): 鍵盤 fill は可変背景なので極性固定インク
     /// (`Palette::ink_for` = `ink_on_bright` / `ink_on_dark`) が唯一の出どころ。
     pub label_auto_contrast: bool,
+    /// r.md #157: コードのガイド (構成音の行 / ルートの行) の塗り ([`harmony::guide_fills`])。描く
+    /// (`Harmony::draw_guide`) のと、ノートの上の標識が取りうる下地 (`draw::row_backdrops`) に数えるのとで共有する。
+    pub guide_tone_fill: Color,
+    pub guide_root_fill: Color,
 }
 
 /// クリップ基底色 `base` を velocity で陰影付けする (hue は保ち明度のみ変える)。
@@ -568,14 +573,16 @@ impl PianoRollStyle {
     pub fn from_theme(theme: &Theme) -> Self {
         let p = &theme.core;
         let d = &theme.daw;
+        // M14 Phase 63d / daw_01 #017: 鍵盤側 `key_white > key_black` の濃淡に揃え、
+        // grid の **白鍵レーン (= bg) を黒鍵レーン (= bg + overlay) より明るく** する。
+        // 旧値 `bg=(0.12)` + `overlay=rgba(1,1,1,0.04)` は黒鍵 row が約 (0.155) で bg より
+        // 明るくなる (鍵盤と逆) symptom があった。Live / Cubase / Reaper 慣習に合わせる。
+        // 階層 (elevation): ruler_bg(header) < velocity_lane_bg(panel) < bg / keyboard_bg
+        // (panel_raised) → grid (note 配置領域) が最も浮き、 周辺 panel が段階的に沈む。
+        let bg = p.panel_raised;
+        let (guide_tone_fill, guide_root_fill) = harmony::guide_fills(p, bg);
         Self {
-            // M14 Phase 63d / daw_01 #017: 鍵盤側 `key_white > key_black` の濃淡に揃え、
-            // grid の **白鍵レーン (= bg) を黒鍵レーン (= bg + overlay) より明るく** する。
-            // 旧値 `bg=(0.12)` + `overlay=rgba(1,1,1,0.04)` は黒鍵 row が約 (0.155) で bg より
-            // 明るくなる (鍵盤と逆) symptom があった。Live / Cubase / Reaper 慣習に合わせる。
-            // 階層 (elevation): ruler_bg(header) < velocity_lane_bg(panel) < bg / keyboard_bg
-            // (panel_raised) → grid (note 配置領域) が最も浮き、 周辺 panel が段階的に沈む。
-            bg: p.panel_raised,
+            bg,
             keyboard_bg: p.panel_raised,
             // 物理ピアノ鍵盤のメタファなので、 面 (elevation) ではなく専用トークン。
             white_key: d.key_white,
@@ -654,6 +661,8 @@ impl PianoRollStyle {
             // `Palette::ink_for` が持つ (行の実効背景が白鍵 / 黒鍵 / warm cream root 行と **可変**
             // なので極性固定インク。 `p.text` にするとライトテーマで白鍵行のラベルが消える)。
             label_auto_contrast: true,
+            guide_tone_fill,
+            guide_root_fill,
         }
     }
 }
@@ -956,9 +965,42 @@ struct NoteDragAnchor {
     min_start_beat: f64,
 }
 
+/// ノートを packed id で掴む drag (移動・長さ / 下段レーン / 右ドラッグ削除) の、press 時の Song の編集世代と
+/// 表示クリップ。 packed id は位置 (表示 slot + content 内 index) なので、 押している間に Song が編集される
+/// (undo / 録音 / ステップ入力) か表示集合が変わると、 掴んだ id が別のノートを指しうる。 そうなった drag は
+/// 捨てる (違うノートを書き換えない、[`drop_stale_drags`])。
+#[derive(Clone, Debug)]
+struct IdStamp {
+    epoch: u64,
+    shown: Vec<crate::app::ClipKey>,
+}
+
+impl IdStamp {
+    fn of(app: &crate::app::AppData, shown: &[crate::app::ClipKey]) -> Self {
+        Self { epoch: app.cur.song_doc.edit_epoch(), shown: shown.to_vec() }
+    }
+
+    fn is_current(&self, app: &crate::app::AppData, shown: &[crate::app::ClipKey]) -> bool {
+        self.epoch == app.cur.song_doc.edit_epoch() && self.shown == shown
+    }
+}
+
+/// press 後に Song が編集された / 表示集合が変わった drag (移動・長さ / 下段レーン) を捨てる ([`IdStamp`])。
+/// 右ドラッグ削除は `erase::run` が同じ判定で捨てる。
+fn drop_stale_drags(state: &mut PianoRollState, app: &crate::app::AppData, shown: &[crate::app::ClipKey]) {
+    if state.note_drag.as_ref().is_some_and(|d| !d.stamp.is_current(app, shown)) {
+        state.note_drag = None;
+    }
+    if state.lane_drag.as_ref().is_some_and(|d| !d.stamp.is_current(app, shown)) {
+        state.lane_drag = None;
+    }
+}
+
 /// 1 度の note drag セッション (move / resize / 複数同時)。
 #[derive(Clone, Debug)]
 struct NoteDragSession {
+    /// press 時の Song の世代と表示クリップ ([`IdStamp`])。
+    stamp: IdStamp,
     kind: NoteDragKind,
     /// drag 開始時のマウス位置 (screen)。
     anchor_mouse: (f32, f32),
@@ -1041,28 +1083,6 @@ struct NoteCreateSession {
     warp_settled: bool,
 }
 
-/// (M14 Phase 64 / daw_01 #018) velocity lane 内 drag session。
-///
-/// note drag (Move/Resize) と独立: vel_area での press → release で完結する別状態。
-/// 同 frame に両方は active にならない (pointer は press 時に grid か vel_area のどちらか)。
-///
-/// **絶対値 mode**: pointer.y を毎 frame `0..=127` に直接 map (Live / Cubase 流)。 anchor velocity
-/// は短 click 判定 (drag<3px) と「変化なし note を Edit から除外」 用に保持。 spec 上 prev は
-/// 持たないので `SetVelocity` は new value のみ伝える。
-#[derive(Clone, Debug)]
-struct VelocityDragSession {
-    /// 影響範囲 ids: drag 起点で hit した note が selected に含まれるなら selected 全部、
-    /// 含まれなければ単一 hit の id のみ。 起動時に固定し、drag 中の selected 変化には追従しない
-    /// (= "drag 開始時点の意図" を保持)。 順序は selected の順 (overlay の id-list 共有用)。
-    target_ids: Vec<NoteId>,
-    /// drag 開始時の各 target の velocity (短 click 判定 + 「変化なし note 除外」 用)。
-    anchor_velocities: Vec<(NoteId, u8)>,
-    /// drag 開始時のマウス位置 (screen px)。 短 click 判定の基準。
-    anchor_mouse: (f32, f32),
-    /// drag 中の最終 pointer 位置 (note_drag と同パターン: winit release frame の pos 巻き戻し対策)。
-    last_mouse: (f32, f32),
-}
-
 /// **時間範囲のドラッグ** session (`docs/plan_range_selection.md` §3.1)。
 ///
 /// アレンジャーの `RangeDragSession` と同じ形。 ピアノロールでは「レーン」 が鍵盤の行に
@@ -1086,15 +1106,17 @@ pub(crate) struct PianoRollState {
     note_drag: Option<NoteDragSession>,
     /// 時間範囲のドラッグ (空き grid の press で張る)。
     range_drag: Option<PrRangeDragSession>,
+    /// r.md #162: 右ドラッグのノート削除 (grid の右 press で張り、右 release で 1 回消す)。
+    erase: Option<erase::EraseSession>,
     /// (M14 Phase 59 / daw_01 #017) 歌詞編集中の note id (text_input overlay 表示中)。
     /// L キー検知で `Some(selected[0])` に遷移 (`selected.len() == 1` のときのみ)、
     /// Enter で 1) commit + 分配 → 2) 次 note へ移動 or `None` 復帰、Esc で `None`、
     /// 編集対象 note が消失したら defensive で `None`。`Some(_)` のとき drag/resize/wheel/click
     /// は全て短絡 (typing_focus が立つので global shortcut も自動抑制)。
     lyric_editing: Option<NoteId>,
-    /// (M14 Phase 64 / daw_01 #018) velocity lane 内 drag session。
-    /// vel_area での press → release で完結。 note_drag と同時には active にならない。
-    velocity_drag: Option<VelocityDragSession>,
+    /// (M14 Phase 64 / daw_01 #018、r.md #163) 下段レーン (ベロシティ / 発音確率) の drag session。
+    /// レーンでの press → release で完結。 note_drag と同時には active にならない。
+    lane_drag: Option<LaneDragSession>,
     /// (M14 Phase 69 / daw_01 #041) ruler 上の plain (= Shift 非保持) click / drag による
     /// playhead seek session。 press / continuation で `SetPlayheadBeat` を逐次発火、
     /// release で take して discard (commit-by-release 無し、 arrangement #024 と同 idiom)。
@@ -1129,7 +1151,17 @@ mod tests {
     use super::*;
 
     fn note(id: NoteId, start: f64, len: f64, pitch: u8) -> Note {
-        Note { id, start_beat: start, len_beats: len, pitch, velocity: 96, lyric: None, muted: false, style: NoteStyle::default() }
+        Note {
+            id,
+            start_beat: start,
+            len_beats: len,
+            pitch,
+            velocity: 96,
+            lyric: None,
+            muted: false,
+            probability: Some(100),
+            style: NoteStyle::default(),
+        }
     }
 
     fn test_view() -> PianoRollView {
@@ -1448,37 +1480,6 @@ mod tests {
         assert!(!is_black_key(4)); // E
     }
 
-    /// r.md #73 の兄弟: **歌詞はノートの塗りの上に乗る標識**なので、色は塗りから決める。
-    ///
-    /// 旧実装は `lyric_color = p.ink_on_bright` 固定だった。 ノートの塗りは
-    /// `note_fill_color` = ユーザー着色 × ベロシティ × dim / lock で、locked は背景側へ
-    /// 0.72 寄せるので**暗くなる**。 暗いノートの上で暗インクの歌詞は読めない。
-    /// VOICEVOX 歌唱がこのプロジェクトの中心機能なので、ここが沈むと実害が大きい。
-    ///
-    /// **fixture に「沈む側」(暗いノート) を必ず入れる** — 明るいノートだけで測ると
-    /// 固定の暗インクでも通ってしまい、欠陥を検出できない
-    /// (memory `feedback_ui_indicator_contrast_on_variable_bg`)。
-    #[test]
-    fn lyric_color_is_readable_on_every_note_fill() {
-        use daw_ui_core::theme::contrast_ratio;
-        let theme = theme_of("dark");
-        let p = &theme.core;
-        let style = PianoRollStyle::from_theme(&theme);
-        for (name, fill) in [
-            ("明るいノート (既定 velocity ramp の高域)", Color::rgb(0.85, 0.80, 0.45)),
-            ("暗いノート (locked = 背景へ寄せた)", Color::rgb(0.04, 0.05, 0.07)),
-            ("選択中ノート (selection_warm)", style.note_selected_fill),
-            ("ユーザー着色 (濃紺)", Color::rgb(0.03, 0.06, 0.20)),
-        ] {
-            let got = crate::widgets::piano_roll::draw::lyric_color_for(p, &style, fill);
-            let ratio = contrast_ratio(got, fill);
-            assert!(
-                ratio >= 3.0,
-                "歌詞が「{name}」の上で読めない: contrast {ratio:.2}:1 (最低 3:1)"
-            );
-        }
-    }
-
     /// M14 Phase 117 (daw_01 #093): 鍵盤ラベル色が行の実効背景 (key fill + overlay 合成) の輝度で
     /// dark / light を選び、 opt-out 時は fallback を返す。
     #[test]
@@ -1582,113 +1583,217 @@ mod tests {
         let result = collect_next_notes_for_lyric(&notes, 10, 0);
         assert_eq!(result, Vec::<NoteId>::new());
     }
-    /// `velocity_from_y` の境界 + clamp。
+    // -------- 下段レーン (ベロシティ / 発音確率、`lane.rs`) --------
+
+    fn lane_of(kind: common::model::PianoRollLane, h: f32) -> NoteLane {
+        NoteLane { kind, area: Rect { x: 0.0, y: 340.0, w: 800.0, h } }
+    }
+
+    fn vel_lane() -> NoteLane {
+        lane_of(common::model::PianoRollLane::Velocity, 60.0)
+    }
+
+    fn prob_lane() -> NoteLane {
+        lane_of(common::model::PianoRollLane::Probability, 60.0)
+    }
+
+    /// `value_from_y` の境界 + clamp。上端はレーンごと (ベロシティ 127 / 発音確率 100)。
     #[test]
-    fn velocity_from_y_at_lane_top_returns_127() {
-        let area = Rect { x: 0.0, y: 340.0, w: 800.0, h: 60.0 };
-        assert_eq!(velocity_from_y(340.0, area, 0.0), 127);
-        // 頭の半径ぶん内側が可動域の上端 = 127。
-        assert_eq!(velocity_from_y(344.0, area, 4.0), 127);
+    fn lane_value_from_y_maps_the_lane_onto_its_range_and_clamps() {
+        for (lane, top) in [(vel_lane(), 127), (prob_lane(), 100)] {
+            assert_eq!(lane.value_from_y(340.0, 0.0), top);
+            // 頭の半径ぶん内側が可動域の上端 / 下端。
+            assert_eq!(lane.value_from_y(344.0, 4.0), top);
+            assert_eq!(lane.value_from_y(400.0, 0.0), 0);
+            assert_eq!(lane.value_from_y(396.0, 4.0), 0);
+            assert_eq!(lane.value_from_y(100.0, 4.0), top, "レーンの上を超えても上端で clamp");
+            assert_eq!(lane.value_from_y(500.0, 4.0), 0, "レーンの下を超えても 0 で clamp");
+        }
+        let zero_h = lane_of(common::model::PianoRollLane::Velocity, 0.0);
+        assert_eq!(zero_h.value_from_y(340.0, 4.0), 0, "高さ 0 は defensive に 0");
     }
 
     #[test]
-    fn velocity_from_y_at_lane_bottom_returns_0() {
-        let area = Rect { x: 0.0, y: 340.0, w: 800.0, h: 60.0 };
-        assert_eq!(velocity_from_y(400.0, area, 0.0), 0);
-        assert_eq!(velocity_from_y(396.0, area, 4.0), 0);
-    }
-
-    #[test]
-    fn velocity_from_y_clamps_above_lane_to_127() {
-        let area = Rect { x: 0.0, y: 340.0, w: 800.0, h: 60.0 };
-        assert_eq!(velocity_from_y(100.0, area, 4.0), 127, "lane の上を超えても 127 で clamp");
-    }
-
-    #[test]
-    fn velocity_from_y_clamps_below_lane_to_0() {
-        let area = Rect { x: 0.0, y: 340.0, w: 800.0, h: 60.0 };
-        assert_eq!(velocity_from_y(500.0, area, 4.0), 0, "lane の下を超えても 0 で clamp");
-    }
-
-    #[test]
-    fn velocity_from_y_zero_height_is_defensive_zero() {
-        let area = Rect { x: 0.0, y: 340.0, w: 800.0, h: 0.0 };
-        assert_eq!(velocity_from_y(340.0, area, 4.0), 0);
-    }
-
-    #[test]
-    fn velocity_head_y_roundtrips_with_velocity_from_y() {
-        let area = Rect { x: 0.0, y: 340.0, w: 800.0, h: 60.0 };
-        for vel in [0u8, 1, 64, 100, 127] {
-            let y = velocity_head_y(vel, area, 4.0);
-            assert_eq!(velocity_from_y(y, area, 4.0), vel);
+    fn lane_head_y_roundtrips_with_value_from_y() {
+        for (lane, values) in [(vel_lane(), [0u8, 1, 64, 100, 127]), (prob_lane(), [0u8, 1, 50, 99, 100])] {
+            for v in values {
+                assert_eq!(lane.value_from_y(lane.head_y(v, 4.0), 4.0), v);
+            }
         }
     }
 
-    /// `velocity_bar_hit` の hit / miss / tolerance。
+    /// `NoteLane::hit` の hit / miss / tolerance。
     #[test]
-    fn velocity_bar_hit_finds_note_at_start_beat() {
+    fn lane_hit_finds_note_at_start_beat() {
         let view = test_view(); // start_beat=0, len_beats=4 → bar x = beat * 200
-        let area = Rect { x: 0.0, y: 340.0, w: 800.0, h: 60.0 };
         let notes = vec![note(7, 1.0, 0.5, 60)]; // bar x = 200
+        let lane = vel_lane();
         // 中央は hit
-        assert_eq!(velocity_bar_hit(&notes, view, area, 200.0, 400.0, 3.0, 4.0, 4.0, |_| false), Some(7));
+        assert_eq!(lane.hit(&notes, view, 200.0, 400.0, 3.0, 4.0, 4.0, |_| false), Some(7));
         // 中央 ±8px (= max(bar_width/2, head_r) + tolerance) は hit
-        assert_eq!(velocity_bar_hit(&notes, view, area, 195.0, 400.0, 3.0, 4.0, 4.0, |_| false), Some(7));
-        assert_eq!(velocity_bar_hit(&notes, view, area, 205.0, 400.0, 3.0, 4.0, 4.0, |_| false), Some(7));
+        assert_eq!(lane.hit(&notes, view, 195.0, 400.0, 3.0, 4.0, 4.0, |_| false), Some(7));
+        assert_eq!(lane.hit(&notes, view, 205.0, 400.0, 3.0, 4.0, 4.0, |_| false), Some(7));
     }
 
     #[test]
-    fn velocity_bar_hit_misses_outside_tolerance() {
+    fn lane_hit_misses_outside_tolerance() {
         let view = test_view();
-        let area = Rect { x: 0.0, y: 340.0, w: 800.0, h: 60.0 };
         let notes = vec![note(7, 1.0, 0.5, 60)]; // bar x = 200
+        let lane = vel_lane();
         // hit zone は ±8px。 9 px 離れていれば miss。
-        assert_eq!(velocity_bar_hit(&notes, view, area, 209.0, 400.0, 3.0, 4.0, 4.0, |_| false), None);
-        assert_eq!(velocity_bar_hit(&notes, view, area, 191.0, 400.0, 3.0, 4.0, 4.0, |_| false), None);
+        assert_eq!(lane.hit(&notes, view, 209.0, 400.0, 3.0, 4.0, 4.0, |_| false), None);
+        assert_eq!(lane.hit(&notes, view, 191.0, 400.0, 3.0, 4.0, 4.0, |_| false), None);
     }
 
     #[test]
-    fn velocity_bar_hit_overlapping_returns_last() {
+    fn lane_hit_overlapping_returns_last() {
         // 2 つの note が同 start_beat にあるとき、 選択が無ければ後勝ち (visible 順 = note_hit と同 semantics)。
         let view = test_view();
-        let area = Rect { x: 0.0, y: 340.0, w: 800.0, h: 60.0 };
         let notes = vec![note(1, 1.0, 0.5, 60), note(2, 1.0, 0.5, 67)];
-        assert_eq!(velocity_bar_hit(&notes, view, area, 200.0, 400.0, 3.0, 4.0, 4.0, |_| false), Some(2));
+        assert_eq!(vel_lane().hit(&notes, view, 200.0, 400.0, 3.0, 4.0, 4.0, |_| false), Some(2));
     }
 
     #[test]
-    fn velocity_bar_hit_overlapping_prefers_selected() {
+    fn lane_hit_overlapping_prefers_selected() {
         // daw_01 #33: 同じ x に重なった bar のうち選択中 note を優先 hit する。
         let view = test_view();
-        let area = Rect { x: 0.0, y: 340.0, w: 800.0, h: 60.0 };
         let notes = vec![note(1, 1.0, 0.5, 60), note(2, 1.0, 0.5, 67)];
+        let lane = vel_lane();
         // note 1 (最前面でない) が選択されていれば、 後勝ちの note 2 でなく note 1 を返す。
-        assert_eq!(velocity_bar_hit(&notes, view, area, 200.0, 400.0, 3.0, 4.0, 4.0, |id| id == 1), Some(1));
+        assert_eq!(lane.hit(&notes, view, 200.0, 400.0, 3.0, 4.0, 4.0, |id| id == 1), Some(1));
         // note 2 が選択されていれば note 2 (これは後勝ちとも一致)。
-        assert_eq!(velocity_bar_hit(&notes, view, area, 200.0, 400.0, 3.0, 4.0, 4.0, |id| id == 2), Some(2));
+        assert_eq!(lane.hit(&notes, view, 200.0, 400.0, 3.0, 4.0, 4.0, |id| id == 2), Some(2));
         // 両方選択なら、 選択中の後勝ち = note 2。
-        assert_eq!(
-            velocity_bar_hit(&notes, view, area, 200.0, 400.0, 3.0, 4.0, 4.0, |_| true),
-            Some(2)
-        );
+        assert_eq!(lane.hit(&notes, view, 200.0, 400.0, 3.0, 4.0, 4.0, |_| true), Some(2));
     }
 
     #[test]
-    fn velocity_bar_hit_prefers_the_head_under_the_pointer() {
-        // 同じ拍に重なった 2 音でも頭は velocity で縦にばらける。 頭に乗っていればその 1 音
-        // (選択中の別 note より優先) — 「一部だけ選んでベロシティを変える」 の入口。
+    fn lane_hit_prefers_the_head_under_the_pointer() {
+        // 同じ拍に重なった 2 音でも頭は値で縦にばらける。 頭に乗っていればその 1 音
+        // (選択中の別 note より優先) — 「一部だけ選んで値を変える」 の入口。どちらのレーンでも同じ規則。
         let view = test_view();
-        let area = Rect { x: 0.0, y: 340.0, w: 800.0, h: 60.0 };
         let mut low = note(1, 1.0, 0.5, 60);
         low.velocity = 40;
-        let high = note(2, 1.0, 0.5, 67); // velocity 96
+        low.probability = Some(30);
+        let mut high = note(2, 1.0, 0.5, 67); // velocity 96
+        high.probability = Some(80);
         let notes = vec![low, high];
-        let y_low = velocity_head_y(40, area, 4.0);
-        let y_high = velocity_head_y(96, area, 4.0);
-        assert_eq!(velocity_bar_hit(&notes, view, area, 200.0, y_low, 2.0, 4.0, 4.0, |id| id == 2), Some(1));
-        assert_eq!(velocity_bar_hit(&notes, view, area, 200.0, y_high, 2.0, 4.0, 4.0, |id| id == 1), Some(2));
-        // 頭から外れた柱の途中は従来どおり選択優先。
-        assert_eq!(velocity_bar_hit(&notes, view, area, 200.0, 399.0, 2.0, 4.0, 4.0, |id| id == 1), Some(1));
+        for (lane, (lo, hi)) in [(vel_lane(), (40, 96)), (prob_lane(), (30, 80))] {
+            let (y_low, y_high) = (lane.head_y(lo, 4.0), lane.head_y(hi, 4.0));
+            assert_eq!(lane.hit(&notes, view, 200.0, y_low, 2.0, 4.0, 4.0, |id| id == 2), Some(1));
+            assert_eq!(lane.hit(&notes, view, 200.0, y_high, 2.0, 4.0, 4.0, |id| id == 1), Some(2));
+            // 頭から外れた柱の途中は従来どおり選択優先。
+            assert_eq!(lane.hit(&notes, view, 200.0, 399.0, 2.0, 4.0, 4.0, |id| id == 1), Some(1));
+        }
+    }
+
+    /// r.md #163: 発音確率の効かないノート (歌唱トラック、`probability: None`) は確率のレーンでは掴めない
+    /// (同じ拍の効くノートだけが当たる)。ベロシティのレーンでは従来どおり掴める。
+    #[test]
+    fn probability_lane_skips_notes_it_does_not_apply_to() {
+        let view = test_view();
+        let mut vocal = note(1, 1.0, 0.5, 60);
+        vocal.probability = None;
+        let only_vocal = vec![vocal.clone()];
+        assert_eq!(prob_lane().hit(&only_vocal, view, 200.0, 399.0, 2.0, 4.0, 4.0, |_| true), None);
+        assert_eq!(vel_lane().hit(&only_vocal, view, 200.0, 399.0, 2.0, 4.0, 4.0, |_| true), Some(1));
+        let mixed = vec![note(2, 1.0, 0.5, 67), vocal];
+        assert_eq!(prob_lane().hit(&mixed, view, 200.0, 399.0, 2.0, 4.0, 4.0, |_| true), Some(2));
+    }
+
+    /// ノートの上の標識 (r.md #73 の歌詞 / r.md #163 の発音確率の印 / r.md #157 のコード適合の標識 / 輪郭。どれも
+    /// `note_ink`) は **どのノートの上でも** 見える (daw_gui/CLAUDE.md「可変背景の上の標識はコントラストを保証する」)。
+    ///
+    /// 「描かれたか」 ではなく、標識の色と **画面で標識の下に見える色** のコントラストを測る。 下に見えるのは、ノートの
+    /// 塗りを **その場所の地** (行の帯 / コードのガイドの帯) に src-over で重ねた色 — ミュートのノートは塗りが半透明
+    /// なので地で変わる。 このテストで検出した沈み: 固定 2 色の印が中間の明るさの非対象ノートで 2.99:1、白鍵行の地
+    /// 1 色で近似したインクがミュートのノートの黒鍵行で 2.92:1 / ガイドの帯で 2.88:1。 鳴る音の枠線 (行の地の上) も測る。
+    #[test]
+    fn note_indicators_stand_out_on_every_note_and_place() {
+        use daw_ui_core::color::composite_over;
+        use daw_ui_core::theme::contrast_ratio;
+        let mut checked = 0;
+        for_each_note_on_screen(|theme_id, p, style, n, sel, scale, top, ground, what| {
+            let seen = composite_over(top, ground);
+            for (name, ink) in [
+                ("標識", note_ink(p, style, n, sel, scale)),
+                ("歌詞", draw::lyric_color_for(p, style, n, sel, scale)),
+            ] {
+                let ratio = contrast_ratio(ink, seen);
+                assert!(ratio >= 3.0, "{theme_id}: {name}が「{what}」のノートの上で沈む ({ratio:.2}:1、最低 3:1)");
+            }
+            let frame = harmony::sounding_frame_border(p, style, scale, n.pitch);
+            let ratio = contrast_ratio(frame, ground);
+            assert!(ratio >= 3.0, "{theme_id}: 鳴る音の枠線が「{what}」の地で沈む ({ratio:.2}:1、最低 3:1)");
+            checked += 1;
+        });
+        assert!(checked > 1000, "fixture が空でない: {checked}");
+    }
+
+    /// 画面に出うるノートを全部回す: 全テーマ × (トラック色の全プリセット + ユーザーが選ぶ極端な色 (明るい黄 / 濃紺) +
+    /// 色無し = ベロシティ色) × ベロシティ最大 / 中 / 最小 × (通常 / 非対象 dim / ロック / ミュート / 選択中) × 置かれる
+    /// 場所 (白鍵 / 黒鍵 / ルート / 黒鍵のルート / スケール外 / 黒鍵のスケール外の行、コードのガイドの帯、Fold で上下の行に
+    /// またがるスケール外の音)。 明るい側と沈む側 (暗い / 中間の明るさのノート、半透明のミュート) の両方を必ず含む。
+    /// `f` には `(テーマ, パレット, style, ノート, 選択中か, スケール, ノートの塗り, 地の見えている色, 説明)` を渡す。
+    /// 地の色は grid が塗るとおり (`bg` に行の帯 → ガイドの帯を src-over で重ねた色) をここで組み立てる (本番の
+    /// `row_backdrops` を通さない)。
+    #[allow(clippy::type_complexity)]
+    fn for_each_note_on_screen(
+        mut f: impl FnMut(&str, &daw_ui_core::theme::Palette, &PianoRollStyle, &Note, bool, Option<PianoRollScale>, Color, Color, &str),
+    ) {
+        use daw_ui_core::color::composite_over;
+        const MAJOR: u16 = 0b1010_1011_0101;
+        let scale = |root: u8, mode| Some(PianoRollScale { root, in_scale_mask: MAJOR, mode, prefer_flats: false });
+        let highlight = |root: u8| scale(root, PianoRollScaleMode::Highlight);
+        let fold = |root: u8| scale(root, PianoRollScaleMode::Fold);
+        for (theme_id, _) in crate::theme::BUILTIN_THEMES {
+            let theme = theme_of(theme_id);
+            let p = &theme.core;
+            let style = PianoRollStyle::from_theme(&theme);
+            let over = composite_over;
+            let black = over(style.black_row_overlay, style.bg);
+            let root_row = over(style.root_row_overlay, style.bg);
+            let (tone, root) = (style.guide_tone_fill, style.guide_root_fill);
+            // (説明, スケール, pitch, 地の見えている色)
+            let places: [(&str, Option<PianoRollScale>, u8, Color); 13] = [
+                ("白鍵行", None, 60, style.bg),
+                ("黒鍵行", None, 61, black),
+                ("ルート行 (C メジャーの C)", highlight(0), 60, root_row),
+                ("黒鍵のルート行 (C# メジャーの C#)", highlight(1), 61, over(style.root_row_overlay, black)),
+                ("スケール外の行 (D メジャーの C)", highlight(2), 60, over(style.out_of_scale_row_overlay, style.bg)),
+                ("黒鍵のスケール外の行 (C メジャーの C#)", highlight(0), 61, over(style.out_of_scale_row_overlay, black)),
+                ("コードのガイドの帯 (白鍵行)", None, 60, over(tone, style.bg)),
+                ("コードのガイドの帯 (黒鍵行)", None, 61, over(tone, black)),
+                ("コードのルートのガイドの帯 (白鍵行)", None, 60, over(root, style.bg)),
+                ("コードのルートのガイドの帯 (黒鍵行)", None, 61, over(root, black)),
+                ("Fold のスケール外 (C メジャーの C#) の上の D 行", fold(0), 61, style.bg),
+                ("Fold のスケール外 (C メジャーの C#) の下の C 行 (ルート)", fold(0), 61, root_row),
+                ("Fold のスケール外 (C メジャーの C#) の下の C 行 (ルート + ガイド)", fold(0), 61, over(root, root_row)),
+            ];
+            let user_colors = [Color::rgb(0.85, 0.80, 0.45), Color::rgb(0.03, 0.06, 0.20)];
+            let colors = crate::view::track_color::palette_colors().into_iter().chain(user_colors).map(Some).chain([None]);
+            for (i, c) in colors.enumerate() {
+                for velocity in [127u8, 64, 1] {
+                    for (variant, dimmed, locked, muted, sel) in [
+                        ("通常", false, false, false, false),
+                        ("非対象", true, false, false, false),
+                        ("ロック", false, true, false, false),
+                        ("ミュート", false, false, true, false),
+                        ("選択中", false, false, false, true),
+                    ] {
+                        for (place, scale, pitch, ground) in places {
+                            let mut n = note(1, 0.0, 1.0, pitch);
+                            n.velocity = velocity;
+                            n.muted = muted;
+                            n.probability = Some(50);
+                            n.style = NoteStyle { color: c, dimmed, locked };
+                            let top = if sel { style.note_selected_fill } else { note_fill_color(&n, style.velocity_ramp, style.bg) };
+                            let what = format!("{place} / 色 {i} / vel {velocity} / {variant}");
+                            f(theme_id, p, &style, &n, sel, scale, top, ground, &what);
+                        }
+                    }
+                }
+            }
+        }
     }
 }

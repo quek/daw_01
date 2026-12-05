@@ -163,7 +163,8 @@ pub struct UiHost<M: ?Sized + 'static> {
     /// M9 P1-4: ダブルクリック判定の閾値 `(時間, 位置 px)`。default 400ms / 5px。
     double_click_threshold: (std::time::Duration, f32),
     /// daw_01 r.md #35: 右ボタン press 位置。release frame に「移動したか」を判定して
-    /// **右クリック (= context menu)** と **右ドラッグ (= 矩形選択)** を区別するために保持する。
+    /// **右クリック (= context menu)** と **右ドラッグ** (矩形選択 / daw_01 のピアノロールの右ドラッグ削除)
+    /// を区別するために保持する。
     /// press では何も起こさず release で確定するのは Windows の `WM_CONTEXTMENU` と同じ
     /// (右ボタン UP で飛ぶ)。`docs/plan_selection_modifiers.md` §4.1。
     secondary_press_pos: Option<(f32, f32)>,
@@ -628,7 +629,8 @@ impl<M: ?Sized + 'static> UiHost<M> {
         // ここで keyboard_events から抜くので shortcut 層の "escape" (選択解除 / 窓を閉じる)
         // には届かない — キャンセルしたいのはドラッグであって、選択や窓ではない。
         // 運搬中の札 (widget を跨ぐ drag) も同時に捨てる。
-        let drag_cancel = pointer.primary_pressed
+        // 右ボタンも同じ (r.md #162: ピアノロールの右ドラッグ削除)。
+        let drag_cancel = (pointer.primary_pressed || pointer.secondary_pressed)
             && keyboard_events.iter().any(|ev| {
                 ev.physical_key == PhysicalKey::Escape
                     && matches!(ev.state, daw_ui_platform::ElementState::Pressed)
@@ -807,10 +809,10 @@ impl<M: ?Sized + 'static> UiHost<M> {
             }
         }
 
-        // daw_01 r.md #35: 右ボタンの **click (= context menu)** と **drag (= 矩形選択)** の分離。
+        // daw_01 r.md #35: 右ボタンの **click (= context menu)** と **drag** の分離。
         // press 位置を覚えておき、release frame に移動量が double-click 閾値の px 未満なら
         // 「右クリック」 と確定して `pending_secondary_click` を立てる。 動いていれば右ドラッグ
-        // だった (= `take_secondary_drag_rect_in_rect` が既に矩形を返している) ので click は
+        // だった (矩形選択 / 右ドラッグ削除の側が扱っている) ので click は
         // 立てない。 pos 不明の release も click 扱いにしない。
         if pointer.secondary_just_pressed {
             self.secondary_press_pos = pointer.pos;
@@ -1172,7 +1174,7 @@ pub struct Ui<'a, M: ?Sized + 'static> {
     // ---- daw_01 r.md #35: 右クリック (drag でない) ----
     /// このフレームで「右ボタンを押して動かさずに離した」が判定されていれば press 位置。
     /// `take_secondary_click_in_rect(rect)` が rect.contains で 1 度だけ消費する。
-    /// 右ドラッグ (= 矩形選択) だったフレームでは立たない。
+    /// 右ドラッグだったフレームでは立たない。
     pub(crate) pending_secondary_click: &'a mut Option<(f32, f32)>,
     /// r.md #71 (プラグインのコピー / 移動): widget / view をまたぐ drag の payload。
     /// `Ui` は `&mut UiHost` を持たずフィールドごとに借用する構造なので、 この 1 本を
@@ -1803,8 +1805,8 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
 
     /// `rect` 内で secondary (右) が **press された** frame に 1 度だけ `Some((x, y))` を返す。
     ///
-    /// `take_primary_press_in_rect` の secondary 版。右クリック起点の view 操作
-    /// (例: arrangement の空きレーン右クリック → `SecondaryClickEmpty`) で使う。
+    /// `take_primary_press_in_rect` の secondary 版。右ボタンを押した瞬間に始まる操作
+    /// (例: daw_01 のピアノロールの右ドラッグ削除 — press 位置のノートを消して session を張る) で使う。
     ///
     /// semantics:
     /// - rect 内で secondary がこのフレームに新たに押下された (= `secondary_just_pressed`) → `Some((x, y))`
@@ -1812,9 +1814,9 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     /// - 戻り座標は press 時点の pointer 位置 (viewport 座標)
     ///
     /// **primary 版と違い consume はしない**: secondary press は edge bool で 1 frame しか立たず、
-    /// caller (arrangement) は rect 全体で take した後に「clip / automation 上か空きか」を判定して
-    /// 空きのときだけ emit する。ここで rect 全体を consume すると clip 上の右クリック (caller の
-    /// clip context menu 用) まで握りつぶしてしまうため、消費は呼び出し側の判断に委ねる。
+    /// caller は rect 全体で take した後に「要素の上か空きか」を判定して自分の分だけ扱うことがある。
+    /// ここで rect 全体を consume すると、同じ rect の中の別の要素の右クリック (context menu 用) まで
+    /// 握りつぶしてしまうため、消費は呼び出し側の判断に委ねる。
     pub fn take_secondary_press_in_rect(&mut self, rect: Rect) -> Option<(f32, f32)> {
         if self.pointer_blocked_by_modal_popup() {
             return None;
@@ -1836,8 +1838,8 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     ///
     /// - press ではなく **release** で確定する (Windows の `WM_CONTEXTMENU` と同じ)
     /// - 右ドラッグ (press → 移動 → release) では立たない。 これにより、 同じ右ボタンで
-    ///   「click = context menu」 と「drag = 矩形選択 (`take_secondary_drag_rect_in_rect`)」
-    ///   を両立できる (REAPER と同じ配置)
+    ///   「click = context menu」 と「drag = 矩形選択 (`take_secondary_drag_rect_in_rect`) などの
+    ///   ドラッグ操作」 を両立できる (REAPER と同じ配置)
     ///
     /// **consume はしない** (`take_secondary_press_in_rect` と同じ理由: caller は rect 全体で
     /// take した後に clip 上か空きかを判定するため)。
@@ -2226,6 +2228,14 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             }
             return None;
         }
+        // daw_01 r.md #127: ボタンを押したまま Esc = 矩形ドラッグのキャンセル (何も選ばない)。
+        if self.drag_cancel {
+            if self.state.contains_key(&wid) {
+                let state: &mut DragRectState = self.widget_state(wid);
+                state.drag_start = None;
+            }
+            return None;
+        }
         let pointer = self.pointer;
         let modifiers = pointer.modifiers;
 
@@ -2541,6 +2551,7 @@ pub(crate) fn masked_pointer(p: PointerFrame) -> PointerFrame {
         primary_pressed: false,
         secondary_just_pressed: false,
         secondary_just_released: false,
+        secondary_pressed: false,
         modifiers: p.modifiers,
         scroll_delta: (0.0, 0.0),
     }

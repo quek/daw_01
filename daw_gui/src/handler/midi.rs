@@ -434,6 +434,7 @@ impl AppData {
                 velocity,
                 lyric: None,
                 muted: false,
+                probability: common::model::FULL_NOTE_PROBABILITY,
             });
             // ステップ入力した note を勝者として重なり解消。
             let remap = resolve_note_overlaps(notes, &[new_idx]);
@@ -506,6 +507,7 @@ impl AppData {
                     velocity,
                     lyric: None,
                     muted: false,
+                    probability: common::model::FULL_NOTE_PROBABILITY,
                 });
                 Some(note_id)
             });

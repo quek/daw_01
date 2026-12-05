@@ -276,7 +276,7 @@ mod tests {
         use crate::model::{Chord, ChordEvent, ChordFollow, ChordKind, Clip, MidiContent, Note};
         let mut song = Song { transpose: 2, ..Song::default() };
         let content_id = song.alloc_content_id();
-        let note = |id, pitch| Note { id, start_beat: 0.0, duration_beats: 4.0, pitch, velocity: 100, lyric: None, muted: false };
+        let note = |id, pitch| Note { id, start_beat: 0.0, duration_beats: 4.0, pitch, velocity: 100, lyric: None, muted: false, probability: 100 };
         let notes = vec![note(1, 57), note(2, 60), note(3, 64)];
         song.clip_contents.insert(content_id, ClipContent::Midi(MidiContent { notes: notes.clone(), next_note_id: 4 }));
         let clip = Clip { id: 1, start_beat: 0.0, length_beats: 4.0, content_id, ..Clip::default() };

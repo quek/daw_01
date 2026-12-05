@@ -81,7 +81,8 @@ pub use time_selection::*;
 pub use track::*;
 pub use track_input::*;
 pub use view_state::{
-    ChordToolsView, DEFAULT_TIER_FRAC, EditorTab, PanelLayout, RackPanelKey, TIER_FRAC_RANGE, ViewState,
+    ChordToolsView, DEFAULT_TIER_FRAC, EditorTab, PanelLayout, PianoRollLane, RackPanelKey, TIER_FRAC_RANGE,
+    ViewState,
 };
 pub use window_edit::{Crossfade, edit_run, edit_runs, joined_run, piece_runs, run_fade, shown_in, shown_indices};
 
@@ -368,7 +369,11 @@ pub use window_edit::{Crossfade, edit_run, edit_runs, joined_run, piece_runs, ru
 /// v49 (r.md #161): MIDI 割り当ての宛先に「フォローアクションの全体 on/off」
 /// ([`BindingTarget::ToggleFollowActions`]) を追加。旧ファイルには存在しないので migration は要らない。
 /// 新ファイルを旧ビルドで開くとこの割り当てが unknown variant で落ちるので、版を上げて gate で弾く。
-pub const CURRENT_VERSION: u32 = 49;
+///
+/// v50 (r.md #163): ノートの発音確率 ([`Note::probability`])。旧ファイルは `serde(default)` の 100% (= 必ず鳴る)
+/// で読める (migration 不要)。新ファイルを旧ビルドで開くと確率が黙って捨てられ、確率を下げたノートが毎回鳴る
+/// (保存し直すと消える) ので、版を上げて gate で弾く。
+pub const CURRENT_VERSION: u32 = 50;
 
 /// Stable id for shared clip content (notes). Allocated by
 /// `Song::alloc_content_id` and referenced by `Clip::content_id`.

@@ -834,7 +834,6 @@ pub struct ArrangementResponse {
     /// `docs/plan_project_tabs.md` §5.6: 別タブへ持ち込める drag (クリップ Move /
     /// トラック並べ替え) が生きているか。caller が `peph.arrange_xfer_drag_active` に写す。
     pub xfer_drag_active: bool,
-    pub rect_select_active: bool,
     pub selection_changed: bool,
     pub clicked_at_track_beat: Option<(u32, f64)>,
     /// 各 track header の rect (app 側で `context_menu_for` / rename overlay を重ねる用)。
@@ -898,7 +897,7 @@ pub struct ArrangementResponse {
     pub dragging_automation_clip: Option<ClipDragKind>,
     /// M14 Phase 63n-8 (#033): automation point の lasso 矩形 drag セッションが進行中なら `true`
     /// (= 空き automation lane zone で drag 開始 → release までの間)。 caller の cursor / status
-    /// indicator 用 (既存 `rect_select_active` (MIDI clip 用) と直交、 同 frame で両方 true にならない)。
+    /// indicator 用。
     pub automation_lasso_active: bool,
     /// M14 Phase 116 (daw_01 #090): ポインタが今 hover している automation lane body の key。
     /// `hovered_clip` / `hovered_zone` と同じ「毎フレーム算出の hover state」 idiom。 caller (daw_01) は
@@ -970,7 +969,6 @@ impl Default for ArrangementResponse {
             dragging: None,
             edge_scroll_drag: false,
             xfer_drag_active: false,
-            rect_select_active: false,
             selection_changed: false,
             clicked_at_track_beat: None,
             track_header_rects: Vec::new(),
@@ -2089,67 +2087,6 @@ fn compute_audio_drag_outcome(ad: &AudioDragSession, beat_per_px: f64) -> Option
                 }
             }
         }
-    }
-}
-
-/// arrangement の active drag session について edge auto-scroll の有効軸
-/// `(enable_x, enable_y)` を返す。`None` = auto-scroll 非対象 (local 操作 / drag 無し)。
-/// 横 = 時間軸 (beat)、縦 = track 方向 (track_top)。clip resize や section / ruler は横のみ、
-/// track 並べ替えは縦のみ。
-fn arrangement_edge_scroll_axes(state: &ArrangementState) -> Option<(bool, bool)> {
-    if let Some(nd) = state.clip_drag.as_ref() {
-        // Move は横 + 縦 (track 跨ぎ)、 Resize は横のみ (縦に動かさない)。
-        return Some(match nd.kind {
-            ClipDragKind::Move => (true, true),
-            ClipDragKind::ResizeLeft | ClipDragKind::ResizeRight => (true, false),
-        });
-    }
-    if state.section_drag.is_some() {
-        return Some((true, false)); // section (リージョン) は arranger lane 上の横移動のみ。
-    }
-    if state.automation_point_drag.is_some() {
-        return Some((true, false)); // automation point: 横 (time)。縦は値で scroll 軸でない。
-    }
-    if let Some(acd) = state.automation_clip_drag.as_ref() {
-        return Some(match acd.kind {
-            ClipDragKind::Move => (true, true), // lane 跨ぎ move は縦も。
-            ClipDragKind::ResizeLeft | ClipDragKind::ResizeRight => (true, false),
-        });
-    }
-    if state.automation_lasso_drag.is_some() {
-        return Some((true, true)); // automation 範囲選択は両軸。
-    }
-    if state.track_reorder.is_some() {
-        return Some((false, true)); // track 並べ替えは縦のみ (横は indent 相対)。
-    }
-    if state.loop_drag.is_some() || state.playhead_drag.is_some() {
-        return Some((true, false)); // ruler の loop / playhead seek は横のみ。
-    }
-    None
-}
-
-/// active drag session の anchor を実スクロール px ぶん逆方向に shift して、掴んでいる
-/// 対象がカーソルに追従し続けるようにする (= content space delta)。相対 delta で位置を決める session
-/// (clip / section / automation point/clip / lasso) のみ対象。track 並べ替え (live 行 top 再解決) と
-/// ruler の loop/playhead (絶対 px→beat 再解決) は自動追従するので shift しない。`dy` は縦スクロール
-/// 非対象 session では 0 が渡る (= 無害)。
-fn arrangement_compensate_anchor(state: &mut ArrangementState, dx: f32, dy: f32) {
-    if let Some(nd) = state.clip_drag.as_mut() {
-        nd.anchor_mouse.0 -= dx;
-        nd.anchor_mouse.1 -= dy;
-    }
-    if let Some(sd) = state.section_drag.as_mut() {
-        sd.anchor_mouse.0 -= dx;
-    }
-    if let Some(ad) = state.automation_point_drag.as_mut() {
-        ad.anchor_mouse.0 -= dx;
-    }
-    if let Some(acd) = state.automation_clip_drag.as_mut() {
-        acd.anchor_mouse.0 -= dx;
-    }
-    if let Some(ls) = state.automation_lasso_drag.as_mut() {
-        ls.anchor.0 -= dx;
-        ls.anchor.1 -= dy;
     }
 }
 

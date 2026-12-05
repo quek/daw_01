@@ -442,6 +442,7 @@ fn split_clips_at_は窓を割り跨ぐノートだけを切る() {
                     velocity: 100,
                     lyric: None,
                     muted: false,
+                    probability: 100,
                 },
                 Note {
                     id: 2,
@@ -451,6 +452,7 @@ fn split_clips_at_は窓を割り跨ぐノートだけを切る() {
                     velocity: 100,
                     lyric: None,
                     muted: false,
+                    probability: 100,
                 },
             ],
             next_note_id: 3,
@@ -505,6 +507,7 @@ fn split_clips_at_は跨ぐノートを切って後半を鳴らせるように�
                 velocity: 100,
                 lyric: Some("あ".to_string()),
                 muted: false,
+                probability: 100,
             }],
             next_note_id: 2,
         }),
@@ -566,6 +569,7 @@ fn split_content_at_は共有されている_content_を_fork_する() {
                 velocity: 100,
                 lyric: None,
                 muted: false,
+                probability: 100,
             }],
             next_note_id: 2,
         }),
@@ -1356,12 +1360,25 @@ fn note_with_lyric_serializes_compactly() {
         velocity: 100,
         lyric: Some("こ".into()),
         muted: false,
+        probability: 100,
     };
     assert_eq!(
         serde_json::to_string(&note).unwrap(),
         r#"{"start_beat":0.5,"duration_beats":1.0,"pitch":60,"velocity":100,"lyric":"こ"}"#
     );
     assert_eq!(json_roundtrip(&note), note);
+}
+
+/// (v50, r.md #163) 発音確率は 100% (既定) のとき書かず、v49 以前のファイル (欄が無い) は 100% で読む
+/// (上の 2 test)。100% 未満 (0% 含む) は書いて、そのまま読み戻す。
+#[test]
+fn note_probability_below_full_is_saved_and_restored() {
+    for probability in [0u8, 35] {
+        let note = Note { pitch: 60, velocity: 100, duration_beats: 1.0, probability, ..Note::default() };
+        let json = serde_json::to_string(&note).unwrap();
+        assert!(json.contains(&format!(r#""probability":{probability}"#)), "{json}");
+        assert_eq!(json_roundtrip(&note), note);
+    }
 }
 
 #[test]
@@ -1397,6 +1414,7 @@ fn vocal_clip_roundtrip() {
                     velocity: 100,
                     lyric: Some("こ".into()),
                     muted: false,
+                    probability: 100,
                 },
                 Note {
                     id: 0,
@@ -1406,6 +1424,7 @@ fn vocal_clip_roundtrip() {
                     velocity: 100,
                     lyric: Some("ん".into()),
                     muted: false,
+                    probability: 100,
                 },
             ],
             ..Default::default()
@@ -1497,7 +1516,8 @@ fn current_version_is_pinned() {
     // v48 (r.md #159): `Clip.chord_basis` (serde default の空 = 置いたままで読める) と `AudioChordSpan.chordal`
     // (旧ファイルの `audio_chords` は `project::drop_audio_chords_without_chordal` が捨てる)。
     // v49 (r.md #161): `BindingTarget::ToggleFollowActions` (旧ファイルには存在しない)。
-    assert_eq!(CURRENT_VERSION, 49);
+    // v50 (r.md #163): `Note.probability` (serde default の 100% で読める)。
+    assert_eq!(CURRENT_VERSION, 50);
 }
 
 #[test]

@@ -167,19 +167,19 @@ fn segment_offset(src: RowTimeSource, seg: super::RowSegment, playhead_beats: f6
 /// 鳴っている note を `at` frame で全部止める (区間の切れ目の始末)。
 ///
 /// Off は note-on で振った voice id と送った鍵盤を運ぶ (CLAP / VST3 は id 一致で voice を探す。
-/// `process_track_owned` の `pending_offs` と同じ約束)。 RT 安全: `out` の容量を超える分は
-/// 捨てる (再確保しない。 `copy_midi` と同じ規約)。
+/// `process_track_owned` の `pending_offs` と同じ約束)。 RT 安全: `out` を再確保しない — 容量を超えて積めない
+/// Off の発音は台帳に残し、次の窓の突き合わせが止める (捨てると Off が二度と出ず鳴りっぱなしになる)。
 fn flush_active(out: &mut Vec<TimedNoteEvent>, active_notes: &mut NoteLedger, at: u32) {
-    for s in active_notes.iter() {
+    active_notes.release_all(|s| {
         if out.len() >= out.capacity() {
-            break;
+            return false;
         }
         out.push(TimedNoteEvent {
             time: at,
             event: crate::sequencer::NoteTransition::Off { note_id: s.voice_id, key: s.key },
         });
-    }
-    active_notes.clear();
+        true
+    });
 }
 
 /// オートメーションレーン行の値。
@@ -518,6 +518,63 @@ mod tests {
             beat += bpf;
         }
         assert_eq!(ons, 3, "3 周ぶん刻んだらセル頭の note は 3 回鳴る");
+    }
+
+    /// r.md #163: セルの発音確率は **セルの周回ごとに** 振り直す (周の切れ目で台帳を空にする = 休みも忘れる)。
+    /// 鳴らした周は必ず閉じる (On と Off が同じ数)。
+    #[test]
+    fn セルの発音確率は周回ごとに振り直す() {
+        let mut song = song_with_cell();
+        let cid = song.tracks[0].session_clips[0].clip.content_id;
+        song.clip_contents.get_mut(&cid).and_then(|c| c.notes_mut()).expect("Midi")[0].probability = 50;
+        let src = RowTimeSource::uniform(RowKey::track(1), cell_phase(0.0));
+        let bpf = 512.0 * 120.0 / (60.0 * 48_000.0);
+        let index = SongIndex::build(&song);
+        let mut active = NoteLedger::default();
+        let (mut ons, mut offs) = (0usize, 0usize);
+        let loops = 100;
+        let mut beat = 0.0;
+        // 最後の周の note (拍 0..0.5) が閉じるところまで刻む。
+        while beat < f64::from(loops - 1) * 4.0 + 1.0 {
+            let mut out = Vec::with_capacity(64);
+            collect_row_midi(Some(&song), &index, 0, src, 48_000, beat, 120.0, 512, 0, &mut out, &mut active);
+            for e in &out {
+                match e.event {
+                    crate::sequencer::NoteTransition::On { key: 60, .. } => ons += 1,
+                    crate::sequencer::NoteTransition::Off { key: 60, .. } => offs += 1,
+                    _ => {}
+                }
+            }
+            beat += bpf;
+        }
+        assert_eq!(ons, offs, "鳴らした周は必ず閉じる");
+        assert!(ons > 20 && ons < loops as usize - 20, "周回ごとに振り直していない: {loops} 周で {ons} 回鳴った");
+    }
+
+    /// 区間の切れ目でバスが満杯なら、積めなかった Off の発音は台帳に残す (外すと Off が二度と出ず鳴りっぱなし)。
+    /// 残った発音は次の窓の突き合わせが止める。
+    #[test]
+    fn 区間の切れ目で積めなかった_off_は台帳に残る() {
+        let mut active = NoteLedger::default();
+        active.note_on(1, 1, 60, 0).expect("空き");
+        active.note_on(1, 2, 64, 0).expect("空き");
+        let filler = TimedNoteEvent { time: 0, event: crate::sequencer::NoteTransition::Off { note_id: 0, key: 0 } };
+        let mut out = Vec::with_capacity(4);
+        while out.len() + 1 < out.capacity() {
+            out.push(filler);
+        }
+        flush_active(&mut out, &mut active, 10);
+        let offs: Vec<u8> = out[out.len() - 1..]
+            .iter()
+            .filter_map(|e| match e.event {
+                crate::sequencer::NoteTransition::Off { key, .. } => Some(key),
+                crate::sequencer::NoteTransition::On { .. } => None,
+            })
+            .collect();
+        assert_eq!(offs.len(), 1, "空きは 1 つ");
+        let rest: Vec<u8> = active.iter().map(|s| s.key).collect();
+        assert_eq!(rest.len(), 1, "積めなかった 1 本は台帳に残る: {rest:?}");
+        assert_ne!(rest[0], offs[0], "残ったのは Off を出していない方");
     }
 
     /// **供給元が buffer 先頭ちょうどで切り替わっても note-off が出る。**

@@ -1,0 +1,369 @@
+//! r.md #163: piano_roll 下段のレーン — ノートの **ベロシティ** か **発音確率** を、同じロリポップ・同じドラッグの規則
+//! (押した柱が選択に入っていれば選択ノートをまとめて / 絶対値 / 3px 未満は何もしない / Esc で捨てる) で見せて編集する
+//! (旧 velocity lane、M14 Phase 64 / daw_01 #018)。どちらを出すかはレーン左 (鍵盤の真下) の切り替えで選ぶ
+//! (`AppData::cur.view.piano_roll_lane`。見方の都合なので dirty は立てない)。
+//!
+//! 発音確率は VOICEVOX の歌唱ノートには効かない (事前合成) ので、歌唱トラックのノートは確率のレーンに出さない
+//! (掴めない、印も出さない)。表示中のクリップが全部歌唱トラックなら、切り替えごと出さずにベロシティを出す
+//! ([`NoteLane::for_shown`])。
+
+use common::model::{FULL_NOTE_PROBABILITY, PianoRollLane};
+use daw_ui_core::ToggleButtonStyle;
+
+use super::*;
+use crate::app::{AppData, AppEvent, ClipKey};
+
+/// 下段レーン 1 フレーム分: 何を見せるか (`kind`) と、描く / 掴む矩形 (`area`、レイアウト SSoT は `view_build`)。
+#[derive(Clone, Copy, Debug)]
+pub(super) struct NoteLane {
+    pub kind: PianoRollLane,
+    pub area: Rect,
+}
+
+/// 下段レーンの drag session (note drag と独立: レーンでの press → release で完結する)。
+///
+/// **絶対値 mode**: pointer.y を毎 frame `0..=上端` に直接 map する (Live / Cubase 流)。押した時点の値は
+/// 短い click の判定と「変化なしのノートを Edit から除く」ためだけに持つ。
+#[derive(Clone, Debug)]
+pub(super) struct LaneDragSession {
+    /// press 時の Song の世代と表示クリップ ([`IdStamp`])。
+    pub(super) stamp: IdStamp,
+    /// 押した時点のレーンの種類 (drag 中に切り替わっても、押したときの意図で確定する)。
+    kind: PianoRollLane,
+    /// 影響範囲 (target) と、押した時点のそれぞれの値。押した柱が選択に入っていれば選択全部 (このレーンに
+    /// 出ないノートを除く)、入っていなければその 1 本。press 時に固定し、drag 中の選択の変化には追従しない。
+    anchor_values: Vec<(NoteId, u8)>,
+    /// 押した位置 (screen px)。短い click の判定の基準。
+    pub(super) anchor_mouse: (f32, f32),
+    /// drag 中の最終 pointer 位置 (winit が release frame で pos を press 位置へ巻き戻す対策、note drag と同じ)。
+    pub(super) last_mouse: (f32, f32),
+}
+
+impl NoteLane {
+    /// 表示中のクリップ (`shown`) に発音確率の効くもの (歌唱でないトラック) があり、レーン左 (鍵盤 `kbd` の真下) に
+    /// 切り替えを置ける ([`switch_rect`]) なら、保存された切り替え (`AppData::cur.view.piano_roll_lane`) どおり。
+    /// どちらかが欠けたらベロシティ (切り替えが見えないのに確率を出すと、何の値か分からず戻す手段も無い)。
+    /// 2 つ目は出す切り替えの矩形。
+    pub(super) fn for_shown(app: &AppData, shown: &[ClipKey], area: Rect, kbd: Rect) -> (Self, Option<Rect>) {
+        let song = app.cur.song_doc.song();
+        let applies = shown.iter().any(|r| song.track_by_id(r.track_id).is_some_and(|t| !t.is_voicevox_vocal()));
+        let switch = switch_rect(area, kbd.x, kbd.w).filter(|_| applies);
+        let kind = if switch.is_some() { app.cur.view.piano_roll_lane } else { PianoRollLane::Velocity };
+        (Self { kind, area }, switch)
+    }
+
+    /// 値の上端 (頭がレーンの上端に来る値)。
+    fn max(self) -> u8 {
+        match self.kind {
+            PianoRollLane::Velocity => 127,
+            PianoRollLane::Probability => FULL_NOTE_PROBABILITY,
+        }
+    }
+
+    /// `n` のこのレーンでの値。`None` = このレーンに出さない (発音確率の効かない歌唱トラックのノート)。
+    pub(super) fn value(self, n: &Note) -> Option<u8> {
+        match self.kind {
+            PianoRollLane::Velocity => Some(n.velocity),
+            PianoRollLane::Probability => n.probability,
+        }
+    }
+
+    /// ロリポップの頭 (丸) の中心 y。丸の半径ぶんを上下に空けた `[area.y + r, area.y + area.h - r]` を
+    /// 上端..0 に線形 map する (上端でも丸がレーンの上端に切れない)。[`Self::value_from_y`] はこの逆写像。
+    pub(super) fn head_y(self, value: u8, head_r: f32) -> f32 {
+        let usable = (self.area.h - head_r * 2.0).max(0.0);
+        let t = f32::from(value.min(self.max())) / f32::from(self.max());
+        self.area.y + head_r + (1.0 - t) * usable
+    }
+
+    /// `py` から絶対値 (`0..=上端`)。範囲外は clamp (レーンの上を超えて drag したら上端、下を超えたら 0)。
+    /// `area.h <= 0` (= レーン無し) なら 0 (defensive)。
+    pub(super) fn value_from_y(self, py: f32, head_r: f32) -> u8 {
+        if self.area.h <= 0.0 {
+            return 0;
+        }
+        let usable = (self.area.h - head_r * 2.0).max(1e-3);
+        let t = (1.0 - (py - self.area.y - head_r) / usable).clamp(0.0, 1.0);
+        (t * f32::from(self.max())).round() as u8
+    }
+
+    /// 柱の x (note の開始拍)。
+    fn stem_x(self, n: &Note, view: PianoRollView) -> f32 {
+        let beat_to_px = f64::from(self.area.w) / view.len_beats.max(1e-6);
+        self.area.x + ((n.start_beat - view.start_beat) * beat_to_px) as f32
+    }
+
+    /// レーン内の hit-test。x 方向の hit zone は柱の中央から左右 `max(bar_w / 2, head_r) + tolerance` px。
+    ///
+    /// **頭優先**: `(cx, cy)` が候補の頭 (± `head_r + tolerance`) に乗っていれば、頭が最も近い note を返す
+    /// (同じ拍に重なった和音でも頭は値の高さで縦にばらけるので、掴んだ頭の 1 音だけを狙える)。
+    /// **選択優先 (daw_01 #33)**: 頭に乗っていないとき (柱の途中 / 頭が同じ高さで重なる) は、その x に選択中の
+    /// note があれば選択中を、無ければ後勝ち (visible 順で前面) の 1 本。レーンに出さない note と、ロック中の
+    /// クリップの note (grid の `note_hit_in` と同じ規則、handler も書かない) は掴まない。
+    /// `cy` がレーン内かは呼び出し側で判定済み。`None` = この x に柱が無い (余白の click)。
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn hit(
+        self,
+        visible: &[Note],
+        view: PianoRollView,
+        cx: f32,
+        cy: f32,
+        bar_width: f32,
+        tolerance: f32,
+        head_r: f32,
+        is_selected: impl Fn(NoteId) -> bool,
+    ) -> Option<NoteId> {
+        let half_w = (bar_width * 0.5).max(head_r) + tolerance;
+        let mut hit: Option<NoteId> = None;
+        let mut hit_selected: Option<NoteId> = None;
+        // (dy, 選択か, id): 頭に乗っている候補のうち最も近いもの。同距離なら選択中を優先。
+        let mut head: Option<(f32, bool, NoteId)> = None;
+        for n in visible.iter().filter(|n| !n.style.locked) {
+            let Some(value) = self.value(n) else { continue };
+            if (cx - self.stem_x(n, view)).abs() > half_w {
+                continue;
+            }
+            hit = Some(n.id);
+            let sel = is_selected(n.id);
+            if sel {
+                hit_selected = Some(n.id);
+            }
+            let dy = (cy - self.head_y(value, head_r)).abs();
+            if dy <= head_r + tolerance {
+                let closer = match head {
+                    None => true,
+                    Some((best_dy, best_sel, _)) => {
+                        dy < best_dy - 1e-3 || ((dy - best_dy).abs() <= 1e-3 && (sel || !best_sel))
+                    }
+                };
+                if closer {
+                    head = Some((dy, sel, n.id));
+                }
+            }
+        }
+        head.map(|(_, _, id)| id).or(hit_selected).or(hit)
+    }
+
+    /// press: `at` が柱 / 頭の上なら drag session を作る (余白は `None` = 何もせず選択も変えない)。
+    /// 押した柱が選択に入っていれば選択全部 (画面外の選択ノートも `notes` から引く) を、そうでなければその 1 本を動かす。
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn press(
+        self,
+        visible: &[Note],
+        notes: &[Note],
+        selected: &[NoteId],
+        view: PianoRollView,
+        style: &PianoRollStyle,
+        at: (f32, f32),
+        stamp: IdStamp,
+    ) -> Option<LaneDragSession> {
+        let r = style.velocity_head_radius_px;
+        let hit_id =
+            self.hit(visible, view, at.0, at.1, style.velocity_bar_width_px, 4.0, r, |id| selected.contains(&id))?;
+        let target_ids: Vec<NoteId> = if selected.contains(&hit_id) { selected.to_vec() } else { vec![hit_id] };
+        let anchor_values: Vec<(NoteId, u8)> = target_ids
+            .iter()
+            .filter_map(|id| notes.iter().find(|n| n.id == *id && !n.style.locked))
+            .filter_map(|n| Some((n.id, self.value(n)?)))
+            .collect();
+        (!anchor_values.is_empty()).then_some(LaneDragSession {
+            stamp,
+            kind: self.kind,
+            anchor_values,
+            anchor_mouse: at,
+            last_mouse: at,
+        })
+    }
+
+    /// 押したときの種類で見たこのレーン (drag 中に表示中のクリップが変わってレーンが切り替わっても、押したときの
+    /// 意図で preview / 確定する)。
+    fn pressed(self, d: &LaneDragSession) -> Self {
+        Self { kind: d.kind, ..self }
+    }
+
+    /// drag 中の preview: 押したときの種類、target、pointer.y の値。
+    pub(super) fn preview(self, d: &LaneDragSession, head_r: f32) -> (PianoRollLane, Vec<NoteId>, u8) {
+        let ids = d.anchor_values.iter().map(|&(id, _)| id).collect();
+        (d.kind, ids, self.pressed(d).value_from_y(d.last_mouse.1, head_r))
+    }
+
+    /// release: 3px 以上動かしていれば、押したときと値が変わった target を 1 batch で確定する
+    /// (`SetNoteLaneValues`、1 drag = 1 Undo step)。3px 未満は誤操作として何もしない。
+    pub(super) fn release(self, ui: &mut Ui<'_, AppData>, d: &LaneDragSession, head_r: f32) {
+        let dist = (d.last_mouse.0 - d.anchor_mouse.0).abs() + (d.last_mouse.1 - d.anchor_mouse.1).abs();
+        if dist < 3.0 {
+            return;
+        }
+        let v = self.pressed(d).value_from_y(d.last_mouse.1, head_r);
+        let values: Vec<(NoteId, u8)> =
+            d.anchor_values.iter().filter(|&&(_, anchor)| anchor != v).map(|&(id, _)| (id, v)).collect();
+        if values.is_empty() {
+            return;
+        }
+        let lane = d.kind;
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+            app.handle_event(AppEvent::SetNoteLaneValues { lane, values: values.clone() });
+        }));
+    }
+
+    /// レーン: note ごとのロリポップ (柱 + 頭の丸)。描き順は **非選択 → 選択** で、選択中は
+    /// `note_selected_fill` の柱 / 頭 + `note_selected_border` の輪で最前面に来る。選択があるときは非選択を
+    /// `velocity_unselected_alpha` で沈める。`drag` は drag 中の target を pointer.y の値で描く preview
+    /// (`(押したときの種類, target, 値)`。種類が今のレーンと違えば描かない)。
+    pub(super) fn draw<M: ?Sized + 'static>(
+        self,
+        hctx: &mut daw_ui_core::widgets::heavy::HeavyCtx<'_, '_, M>,
+        visible: &[Note],
+        selected: &HashSet<NoteId>,
+        view: PianoRollView,
+        style: &PianoRollStyle,
+        drag: Option<(PianoRollLane, &[NoteId], u8)>,
+    ) {
+        hctx.push_rect(RectCommand {
+            rect: self.area,
+            fill: style.velocity_lane_bg,
+            border: Color::TRANSPARENT,
+            border_width: 0.0,
+            radius: [0.0; 4],
+            clip_rect: None,
+        });
+        let r = style.velocity_head_radius_px;
+        let stem_w = style.velocity_bar_width_px;
+        let bottom = self.area.y + self.area.h;
+        // 選択があれば非選択を沈める。このレーンに出ない選択 (確率のレーンでの歌唱ノート) は数えない — 数えると
+        // 強調するものが 1 本も無いまま全部沈む。画面外の選択は数える (従来どおり)。
+        let hidden_selected = visible.iter().filter(|n| selected.contains(&n.id) && self.value(n).is_none()).count();
+        let has_selection = selected.len() > hidden_selected;
+        let drag = drag.filter(|&(kind, _, _)| kind == self.kind);
+        let mut lollipop = |n: &Note, is_sel: bool| {
+            let Some(value) = self.value(n) else { return };
+            let value = match drag {
+                Some((_, ids, v)) if ids.contains(&n.id) => v,
+                _ => value,
+            };
+            let cx = self.stem_x(n, view);
+            // レーンの外は skip (visible は端に半分はみ出る note も含み得る)。
+            if cx + r < self.area.x || cx - r > self.area.x + self.area.w {
+                return;
+            }
+            let head_y = self.head_y(value, r);
+            // 色: 選択中は選択色。それ以外はクリップ色 (無ければ velocity_bar_color) に dim / lock を反映し、選択が
+            // あるときは沈める。柱の高さが既に値を表すので、ベロシティの陰影は掛けない。
+            let (fill, ring) = if is_sel {
+                (style.note_selected_fill, Some(style.note_selected_border))
+            } else {
+                let base = match n.style.color {
+                    Some(c) if n.style.locked => dim_toward(c, style.velocity_lane_bg, 0.72),
+                    Some(c) if n.style.dimmed => dim_toward(c, style.velocity_lane_bg, 0.48),
+                    Some(c) => c,
+                    None => style.velocity_bar_color,
+                };
+                (if has_selection { base.with_alpha(style.velocity_unselected_alpha) } else { base }, None)
+            };
+            // 柱: 頭の中心からレーンの下端まで。view 先頭の note では左半分がレーン外 (鍵盤の真下の切り替え) へ
+            // 出るので、レーンに閉じる (selection overlay の `clip_rect: Some(grid)` と同じ SSoT)。
+            hctx.push_rect(RectCommand {
+                rect: Rect { x: cx - stem_w * 0.5, y: head_y, w: stem_w, h: (bottom - head_y).max(0.0) },
+                fill,
+                border: Color::TRANSPARENT,
+                border_width: 0.0,
+                radius: [0.0; 4],
+                clip_rect: Some(self.area),
+            });
+            // 頭: 直径 2r の角丸 = 円。選択中は輪を付ける。
+            hctx.push_rect(RectCommand {
+                rect: Rect { x: cx - r, y: head_y - r, w: r * 2.0, h: r * 2.0 },
+                fill,
+                border: ring.unwrap_or(Color::TRANSPARENT),
+                border_width: if ring.is_some() { 1.5 } else { 0.0 },
+                radius: [r; 4],
+                clip_rect: Some(self.area),
+            });
+        };
+        for n in visible.iter().filter(|n| !selected.contains(&n.id)) {
+            lollipop(n, false);
+        }
+        for n in visible.iter().filter(|n| selected.contains(&n.id)) {
+            lollipop(n, true);
+        }
+    }
+}
+
+/// レーン左 (鍵盤の真下) の「Velocity / 確率」の切り替え。押した方がレーンに出る (もう一度押しても戻らない)。
+/// `rect` が `None` (表示中のクリップが全部歌唱トラック = 確率が効かない) なら出さない。
+pub(super) fn draw_switch(ui: &mut Ui<'_, AppData>, rect: Option<Rect>, current: PianoRollLane) {
+    let Some(rect) = rect else { return };
+    // 鍵盤幅 (既定 56px) に「Velocity」が収まる大きさ。
+    let style = ToggleButtonStyle { radius: 3.0, font_size: 10.0, ..ToggleButtonStyle::from_palette(ui.palette()) };
+    for (i, (kind, label)) in [(PianoRollLane::Velocity, "Velocity"), (PianoRollLane::Probability, "確率")]
+        .into_iter()
+        .enumerate()
+    {
+        let r = Rect { y: rect.y + (rect.h + SWITCH_GAP) * 0.5 * i as f32, h: (rect.h - SWITCH_GAP) * 0.5, ..rect };
+        ui.toggle_button_at(("pr_lane_switch", i), label, r, current == kind, &style, move |_| {
+            Edit::mutate(move |app: &mut AppData| app.cur.view.piano_roll_lane = kind)
+        });
+    }
+}
+
+/// 切り替えの 2 つのボタンの間隔 (px)。
+const SWITCH_GAP: f32 = 4.0;
+/// 切り替えをガターに置くときの内側の余白 (px)。
+const SWITCH_PAD: f32 = 3.0;
+/// 切り替えのボタン 1 つの高さの上限 / 下限 (px)。下限に届かない (レーンが低すぎる) なら出さない。
+const SWITCH_BUTTON_H: (f32, f32) = (20.0, 10.0);
+
+/// 切り替えを置く矩形 (レーン左のガター = 鍵盤の真下、`kbd_w` × レーンの高さ)。低すぎて置けなければ `None`。
+fn switch_rect(vel_area: Rect, kbd_x: f32, kbd_w: f32) -> Option<Rect> {
+    let button_h = ((vel_area.h - SWITCH_PAD * 2.0 - SWITCH_GAP) * 0.5).min(SWITCH_BUTTON_H.0);
+    (button_h >= SWITCH_BUTTON_H.1 && kbd_w > SWITCH_PAD * 2.0).then_some(Rect {
+        x: kbd_x + SWITCH_PAD,
+        y: vel_area.y + SWITCH_PAD,
+        w: kbd_w - SWITCH_PAD * 2.0,
+        h: button_h * 2.0 + SWITCH_GAP,
+    })
+}
+
+/// 発音確率が 100% 未満のノートの右上に出す印 (丸)。直径はノートの高さに合わせて 3..=8 px。色はノートの上の標識の
+/// 規則 ([`note_ink`]、歌詞と同じ)。角から [`MARK_INSET`] 内側に置く — コード外の音の輪郭
+/// (`harmony::OUTSIDE_RING_W`、印と同じ色) と隙間を空けて、角の膨らみに見えないようにする。
+pub(super) fn probability_mark_rect(note_rect: Rect) -> Rect {
+    let d = (note_rect.h - MARK_INSET * 2.0).clamp(3.0, 8.0);
+    Rect { x: note_rect.x + note_rect.w - d - MARK_INSET, y: note_rect.y + MARK_INSET, w: d, h: d }
+}
+
+/// 印をノートの角から離す量 (px): 輪郭の幅 + 1.5px の隙間。
+const MARK_INSET: f32 = super::harmony::OUTSIDE_RING_W + 1.5;
+
+/// 発音確率が 100% 未満のノートに印を出す (100% と、確率の効かない歌唱トラックのノートには出さない)。値そのものは
+/// レーンを「確率」に切り替えて見る。selection overlay の後に呼ぶ (選択中のノートでも隠れない)。
+pub(super) fn draw_probability_marks<M: ?Sized + 'static>(
+    hctx: &mut daw_ui_core::widgets::heavy::HeavyCtx<'_, '_, M>,
+    visible: &[Note],
+    selected: &HashSet<NoteId>,
+    view: PianoRollView,
+    grid: Rect,
+    style: &PianoRollStyle,
+) {
+    // `HeavyCtx::palette` は host 寿命の参照なので、以降 `hctx` を可変で使っても衝突しない (draw_lyrics と同じ)。
+    let p = hctx.palette();
+    for n in visible.iter().filter(|n| n.probability.is_some_and(|p| p < FULL_NOTE_PROBABILITY)) {
+        let r = note_to_rect(n, view, grid);
+        let x0 = r.x.max(grid.x);
+        let x1 = (r.x + r.w).min(grid.x + grid.w);
+        let y0 = r.y.max(grid.y);
+        let y1 = (r.y + r.h).min(grid.y + grid.h);
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        let mark = probability_mark_rect(r);
+        hctx.push_rect(RectCommand {
+            rect: mark,
+            fill: note_ink(p, style, n, selected.contains(&n.id), view.scale),
+            border: Color::TRANSPARENT,
+            border_width: 0.0,
+            radius: [mark.w * 0.5; 4],
+            clip_rect: Some(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }),
+        });
+    }
+}
