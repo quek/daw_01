@@ -307,17 +307,17 @@ impl AppData {
             }
 
             // ---- 選択とフォーカス ----
-            E::SelectCell { cell, modifier } => self.select_launcher_cell(cell, modifier),
+            E::SelectCell { cell, modifier, pane } => self.select_launcher_cell(cell, modifier, pane),
             E::SelectScene { scene_id, modifier } => self.select_scene(scene_id, modifier),
             E::OpenCellEditor(cell) => self.open_cell_editor(cell),
-            E::FocusCell { row, scene_index } => {
-                self.cur.launcher.focus = Some(LauncherFocus { row, scene_index });
+            E::SelectSlot { row, scene_index, modifier, pane } => {
+                self.select_launcher_slot(LauncherFocus { row, scene_index }, modifier, pane);
             }
             E::SetHover(at) => {
                 self.cur.launcher.hover =
                     at.map(|(row, scene_index)| LauncherFocus { row, scene_index });
             }
-            E::MoveFocus { dx, dy } => self.move_launcher_focus(dx, dy),
+            E::MoveFocus { dx, dy, extend } => self.move_launcher_focus(dx, dy, extend),
             E::LaunchFocused => self.launch_focused_cell(),
 
             // ---- 列 (シーン) ----
@@ -727,19 +727,6 @@ impl AppData {
         all_rows_of(self.cur.song_doc.song())
     }
 
-    /// ランチャーの行を **アレンジと同じ表示順** で返す。
-    ///
-    /// **画面に出ている行だけ**なので、使ってよいのは「見えているものを対象に
-    /// する操作」 — キーボードのフォーカス移動と、コピーの相対座標。
-    /// 曲全体に効く操作は [`Self::all_launcher_rows`]。
-    ///
-    /// マスター行 (`song_lanes`) が先頭、以降は `song.tracks` 順に
-    /// 「トラック行 → 展開中のオートメーションレーン行」。 畳んだグループの
-    /// 子孫と、畳んだレーン帯は含まない (widget の `compute_visible_indices` +
-    /// `visible_automation_lanes` と同じ規則)。
-    ///
-    /// マスターの **トラック行自体は含まない** — マスターはクリップを持たない
-    /// (`Song` に `master_launcher` が無い) ので、セルを置ける行にならない。
     /// r.md #87: poller が 30Hz で読んだ engine の**走行状態**を取り込む。
     ///
     /// 丸ごと入れ替える (差分適用しない) — engine 側は毎 buffer 全行を publish し
@@ -886,61 +873,73 @@ impl AppData {
         LauncherRowLive { playback, queued, progress }
     }
 
+    /// 面 `pane` の表示順の行。`song.tracks` 順に「トラック行 → 展開中のオートメーションレーン行」、
+    /// マスターのレーン (`song_lanes`) は帯なら先頭・Mixer なら末尾 ([`LauncherPane`])。畳んだグループの
+    /// 子孫と、畳んだレーン帯 / 隠したレーンは含まない (レーンの判定は [`Self::shown_launcher_lanes`] の 1 本)。
+    /// Mixer の列の並び (`view::mixer_columns`)、矢印キーの移動、Shift+click / Shift+矢印の長方形
+    /// (`launcher_range`) はこれで組む。
+    ///
+    /// **画面に出ている行だけ**なので、使ってよいのは「見えているものを対象にする操作」だけ。曲全体に効く操作
+    /// (コピーの相対座標を含む) は [`Self::all_launcher_rows`]。
+    ///
+    /// マスターの **トラック行自体は含まない** — マスターはクリップを持たない
+    /// (`Song` に `master_launcher` が無い) ので、セルを置ける行にならない。
+    ///
+    /// [`LauncherPane`]: crate::event_launcher::LauncherPane
     #[must_use]
-    pub fn launcher_rows(&self) -> Vec<LauncherRow> {
+    pub fn launcher_rows_in(&self, pane: crate::event_launcher::LauncherPane) -> Vec<LauncherRow> {
+        use crate::event_launcher::LauncherPane;
+        // Mixer は毎フレーム並べるので、トラックごとに id で引き直さない (祖先は id → 親の表、レーンは手元のトラック)。
         let song = self.cur.song_doc.song();
-        let mut rows = Vec::new();
-        if self.cur.view.master_row_automation_expanded {
-            for lane in song.song_lanes.iter().filter(|l| {
-                l.target.accepts_launcher_cells()
-                    && !self.cur.view.hidden_automation_lanes.contains(&common::model::AutomationLaneKey {
-                        track: MASTER_TRACK_ID,
-                        lane: l.id,
-                    })
-            }) {
-                rows.push(LauncherRow::Lane(common::model::AutomationLaneKey {
-                    track: MASTER_TRACK_ID,
-                    lane: lane.id,
-                }));
-            }
+        let parent: std::collections::HashMap<u32, Option<u32>> =
+            song.tracks.iter().map(|t| (t.id, t.parent_group_id)).collect();
+        let master = || self.shown_launcher_lanes(MASTER_TRACK_ID, &song.song_lanes).map(LauncherRow::Lane);
+        let mut rows: Vec<LauncherRow> = Vec::new();
+        if pane == LauncherPane::Band {
+            rows.extend(master());
         }
         for track in &song.tracks {
-            if self.track_hidden_by_collapsed_group(track.id) {
+            if self.under_collapsed_group(track.parent_group_id, |id| parent.get(&id).copied().flatten()) {
                 continue;
             }
             rows.push(LauncherRow::Track(track.id));
-            if !self.cur.view.expanded_automation_tracks.contains(&track.id) {
-                continue;
-            }
-            for lane in track.automation_lanes.iter().filter(|l| {
-                l.target.accepts_launcher_cells()
-                    && !self.cur.view.hidden_automation_lanes.contains(&common::model::AutomationLaneKey {
-                        track: track.id,
-                        lane: l.id,
-                    })
-            }) {
-                rows.push(LauncherRow::Lane(common::model::AutomationLaneKey {
-                    track: track.id,
-                    lane: lane.id,
-                }));
-            }
+            rows.extend(self.shown_launcher_lanes(track.id, &track.automation_lanes).map(LauncherRow::Lane));
+        }
+        if pane == LauncherPane::Mixer {
+            rows.extend(master());
         }
         rows
     }
 
-    /// 祖先のどれかが畳まれたグループなら `true` (= 行として描かれない)。
-    fn track_hidden_by_collapsed_group(&self, track_id: u32) -> bool {
-        let song = self.cur.song_doc.song();
-        let mut cursor = song.track_by_id(track_id).and_then(|t| t.parent_group_id);
-        // 壊れた parent 連鎖 (循環) でも止まるよう hop を切る (widget と同じ 32)。
-        for _ in 0..32 {
-            let Some(pid) = cursor else { return false };
-            if self.cur.view.collapsed_groups.contains(&pid) {
-                return true;
-            }
-            cursor = song.track_by_id(pid).and_then(|t| t.parent_group_id);
+    /// トラックのオートメーションレーンをアレンジで開いているか (`track_id == MASTER_TRACK_ID` はマスター行)。
+    #[must_use]
+    pub fn automation_lanes_expanded(&self, track_id: u32) -> bool {
+        if track_id == MASTER_TRACK_ID {
+            self.cur.view.master_row_automation_expanded
+        } else {
+            self.cur.view.expanded_automation_tracks.contains(&track_id)
         }
-        false
+    }
+
+    /// トラック `track_id` のレーン `lanes` (マスターなら `Song::song_lanes`) のうち、アレンジでいま **行として開いている**
+    /// オートメーションレーンで、ランチャーのセルを持てるもの。レーンを畳んだトラック / 隠したレーン /
+    /// テンポ・拍子のレーン (`AutomationTarget::accepts_launcher_cells`) は出さない。畳んだグループの配下かは
+    /// 見ない (トラックを並べる側が除く)。
+    ///
+    /// ランチャーの行 ([`Self::launcher_rows_in`] = 帯のキーボードの焦点 / Mixer の格子のレーンの列) が共有する
+    /// 1 本。アレンジの行は同じ 2 つの状態 ([`Self::automation_lanes_expanded`] と `hidden_automation_lanes`) から
+    /// `view_build` が組む。
+    pub fn shown_launcher_lanes<'a>(
+        &'a self,
+        track_id: u32,
+        lanes: &'a [common::model::AutomationLane],
+    ) -> impl Iterator<Item = common::model::AutomationLaneKey> + 'a {
+        let lanes = if self.automation_lanes_expanded(track_id) { lanes } else { &[] };
+        lanes
+            .iter()
+            .filter(|l| l.target.accepts_launcher_cells())
+            .map(move |l| common::model::AutomationLaneKey { track: track_id, lane: l.id })
+            .filter(|k| !self.cur.view.hidden_automation_lanes.contains(k))
     }
 
     /// 列 id の表示順リスト。
@@ -1006,47 +1005,105 @@ impl AppData {
     // キーボードのフォーカス移動
     // ------------------------------------------------------------------
 
-    /// 矢印キー。`dx` = 列方向 / `dy` = 行方向 (下が正)。
-    /// フォーカスが無ければ左上 (先頭行 × 先頭列) から始める。
+    /// 矢印キー = **選択そのもの**を隣の位置へ移す (焦点と選択は 1 つ、[`Self::select_launcher_slot`])。
+    /// `dx` / `dy` は画面の向き (右 / 下が正) で、(行, シーン) への読み替えは矢印を受ける面
+    /// ([`Self::launcher_key_pane`]) の向き。`extend` (Shift) は Shift+click と同じ規則で範囲を広げる。
+    /// 焦点が無ければ左上 (先頭行 × 先頭列) に着く (最初の 1 押しで左上を飛ばさない)。動かしたら、そのとき見えている
+    /// 面が焦点を追ってスクロールする (`LauncherUiState::focus_reveal_pending`)。
     ///
     /// 列は **実シーン数 + 1** まで歩ける — 末尾の空きプレースホルダ列に
     /// セルを置ける (置いた瞬間に `Song::ensure_scene_at` で実体化する) ように
-    /// するため。行が 1 つも無ければ何もしない。
-    pub fn move_launcher_focus(&mut self, dx: i32, dy: i32) {
-        let rows = self.launcher_rows();
+    /// するため。それより右 (帯の右の空き列 / Mixer の格子の空き行) を押して焦点を置いたときは、その位置から
+    /// シーンの向きへは左 (上) にだけ歩け、行の向きに動いても列は保つ。行が 1 つも無ければ何もしない。
+    pub fn move_launcher_focus(&mut self, dx: i32, dy: i32, extend: bool) {
+        use crate::event_launcher::LauncherPane;
+        let pane = self.launcher_key_pane();
+        let rows = self.launcher_rows_in(pane);
         if rows.is_empty() {
             return;
         }
-        let max_scene = self.cur.song_doc.song().scenes.len(); // = 末尾プレースホルダの index
-        let cur = self.cur.launcher.focus.and_then(|f| {
-            rows.iter().position(|r| *r == f.row).map(|i| (i, f.scene_index))
-        });
-        // 行が畳まれていて表示リストに無いときは、**列は保ったまま**先頭行へ寄せる
-        // (列まで 0 に戻すと、グループを畳んだ瞬間にフォーカスが左上へ飛ぶ)。
-        let (row_i, scene_i) =
-            cur.unwrap_or((0, self.cur.launcher.focus.map_or(0, |f| f.scene_index)));
-        let next_row = (row_i as i64 + i64::from(dy)).clamp(0, rows.len() as i64 - 1) as usize;
-        let next_scene = (scene_i as i64 + i64::from(dx)).clamp(0, max_scene as i64) as usize;
-        self.cur.launcher.focus = Some(LauncherFocus {
-            row: rows[next_row],
-            scene_index: next_scene,
-        });
+        let at = match self.launcher_focus() {
+            Some(focus) => {
+                let (d_row, d_scene) = pane.row_scene_delta(dx, dy);
+                // 末尾プレースホルダの index (それより右に置いた焦点はそこを上限にする)。
+                let max_scene = self.cur.song_doc.song().scenes.len().max(focus.scene_index);
+                // 行が畳まれていて表示リストに無いときは、**列は保ったまま**先頭行へ寄せる
+                // (列まで 0 に戻すと、グループを畳んだ瞬間にフォーカスが左上へ飛ぶ)。
+                let row_i = rows.iter().position(|r| *r == focus.row).unwrap_or(0);
+                let next_row = (row_i as i64 + i64::from(d_row)).clamp(0, rows.len() as i64 - 1) as usize;
+                let next_scene = (focus.scene_index as i64 + i64::from(d_scene)).clamp(0, max_scene as i64) as usize;
+                LauncherFocus { row: rows[next_row], scene_index: next_scene }
+            }
+            None => LauncherFocus { row: rows[0], scene_index: 0 },
+        };
+        let modifier = if extend { SelectModifier::RangeFromAnchor } else { SelectModifier::Single };
+        self.select_launcher_slot(at, modifier, pane);
+        for pane in [LauncherPane::Band, LauncherPane::Mixer] {
+            // 見えていない面は追わない (後で開いた瞬間に、利用者のスクロールを焦点へ飛ばさない)。
+            self.cur.launcher.focus_reveal_pending[pane as usize] = self.launcher_pane_shown(pane);
+        }
     }
 
-    /// `Enter`: フォーカス中のセルを撃つ。空セルならその行を止める (= 空セルは停止)。
+    /// 焦点の位置 (矢印の起点 / `Enter` が撃つ所 / 選択と同じ枠を描く所)。焦点と選択は 1 つなので、**クリップのあるセルの
+    /// 上の焦点は、そのセルが選択に入っている間だけ**有効 — Ctrl+click で外した / 列を消して位置がずれた後に、選んで
+    /// いないセルを見えない焦点のまま `Enter` で撃たない。無効なら最後に選んだセルの位置 (無ければ `None`)。
+    /// 空セル (と、まとめセルを持つグループの行) の上の焦点は、選択集合が空でも有効。
+    #[must_use]
+    pub fn launcher_focus(&self) -> Option<LauncherFocus> {
+        let selected = &self.cur.selection.selected_launcher_cells;
+        match self.cur.launcher.focus {
+            Some(f) if self.launcher_cell_at(f).is_none_or(|c| selected.contains(&c)) => Some(f),
+            _ => selected.last().and_then(|&c| self.launcher_slot_of(c)),
+        }
+    }
+
+    /// 位置 `at` にあるセル (空セル / 実体の無いプレースホルダ列より右なら `None`)。
+    #[must_use]
+    pub fn launcher_cell_at(&self, at: LauncherFocus) -> Option<LauncherCellKey> {
+        let scene = self.cur.song_doc.song().scenes.get(at.scene_index)?;
+        self.cell_in_row_at_scene(at.row, scene.id)
+    }
+
+    /// セル `cell` の位置 (列の引けない孤児セルなら `None`)。
+    #[must_use]
+    pub fn launcher_slot_of(&self, cell: LauncherCellKey) -> Option<LauncherFocus> {
+        let scene_index = self.scene_of_cell(cell).and_then(|id| self.cur.song_doc.song().scene_index(id))?;
+        Some(LauncherFocus { row: cell.row(), scene_index })
+    }
+
+    /// 矢印キーを受ける面: 焦点を最後に置いた面が見えていればその面、見えていなければもう片方の見えている面
+    /// (Mixer の格子を閉じたら、見えている帯の向きで動く)。どちらも見えていなければ置いた面のまま
+    /// (そのときは矢印がランチャーに来ない — `launcher_keys::launcher_is_target`)。
+    #[must_use]
+    pub fn launcher_key_pane(&self) -> crate::event_launcher::LauncherPane {
+        let placed = self.cur.launcher.focus_pane;
+        if !self.launcher_pane_shown(placed) && self.launcher_pane_shown(placed.other()) {
+            placed.other()
+        } else {
+            placed
+        }
+    }
+
+    /// キーボードの焦点を **選択と同じ枠で描く**位置 (両面が描く)。ランチャーのセル面が直近に確定した面
+    /// (`last_edit_select`) のときだけ — 別の面 (アレンジの範囲 / ノート …) を選んだ後まで残すと、選択が 2 か所に
+    /// 見える。描くのは空セル (と、まとめセルを持つグループの行) の上だけで、クリップのあるセルは選択集合の枠が受け持つ。
+    #[must_use]
+    pub fn launcher_focus_ring(&self) -> Option<LauncherFocus> {
+        (self.cur.selection.last_edit_select == Some(crate::app::EditSurface::LauncherCells))
+            .then(|| self.launcher_focus())
+            .flatten()
+    }
+
+    /// `Enter`: フォーカス中のセルを撃つ。空セルならその行を止める (= 空セルは停止。実体の無いプレースホルダ列とその右も
+    /// 同じ空セル — 帯の ■ と同じく、止めるのに要るのは行だけ)。
     ///
     /// キーボードには「離す」が無いので **押下だけ**を送る。`Gate` のセルは
     /// 離すまで鳴り続けるが、これは Live のキーボード発火と同じ扱い。
     pub fn launch_focused_cell(&mut self) {
-        let Some(focus) = self.cur.launcher.focus else {
+        let Some(focus) = self.launcher_focus() else {
             return;
         };
-        let Some(&scene_id) = self.cur.song_doc.song().scenes.get(focus.scene_index).map(|s| &s.id)
-        else {
-            // プレースホルダ列 (まだ実体が無い) は撃つものが無い。
-            return;
-        };
-        match self.cell_in_row_at_scene(focus.row, scene_id) {
+        match self.launcher_cell_at(focus) {
             Some(cell) => self.launch_cell(cell, true, false),
             None => self.stop_launcher_row(focus.row, false),
         }

@@ -769,30 +769,41 @@ pub(super) fn push_selection_ring<M: ?Sized + 'static>(
     radius: f32,
     clip_rect: Option<Rect>,
 ) {
+    for rect in selection_ring_rects(r, style, radius, clip_rect) {
+        hctx.push_rect(rect);
+    }
+}
+
+/// [`push_selection_ring`] の 2 本の枠そのもの。heavy の外で描く面 (Mixer の格子) も同じ枠を引く
+/// (ランチャー帯のセルと Mixer のセルで選択 / 焦点の見え方を二重に書かない)。
+pub(crate) fn selection_ring_rects(
+    r: Rect,
+    style: &ArrangementStyle,
+    radius: f32,
+    clip_rect: Option<Rect>,
+) -> impl Iterator<Item = RectCommand> {
     let w = style.clip_selected_border_w;
     // 外側: 明線 (暗い lane 背景 / 暗い clip 色に対して光る)。
-    hctx.push_rect(RectCommand {
+    let outer = RectCommand {
         rect: r,
         fill: Color::TRANSPARENT,
         border: style.clip_selected_border,
         border_width: w,
         radius: [radius; 4],
         clip_rect,
-    });
+    };
     // 内側: 暗線 (黄 / 白など明るい fill に対してコントラスト)。 r を線幅ぶん
     // inset し角丸も縮める。 inset が潰れる極小 clip では外側リングのみ。
     let inner = Rect { x: r.x + w, y: r.y + w, w: r.w - w * 2.0, h: r.h - w * 2.0 };
-    if inner.w > 0.0 && inner.h > 0.0 {
-        let ir = (radius - w).max(0.0);
-        hctx.push_rect(RectCommand {
-            rect: inner,
-            fill: Color::TRANSPARENT,
-            border: style.clip_selected_border_inner,
-            border_width: w,
-            radius: [ir; 4],
-            clip_rect,
-        });
-    }
+    let inner = (inner.w > 0.0 && inner.h > 0.0).then(|| RectCommand {
+        rect: inner,
+        fill: Color::TRANSPARENT,
+        border: style.clip_selected_border_inner,
+        border_width: w,
+        radius: [(radius - w).max(0.0); 4],
+        clip_rect,
+    });
+    std::iter::once(outer).chain(inner)
 }
 
 /// M14 Phase 127 (#105): drag 中対象 section の preview `(start, len)` を返す (Move/Resize。 非対象 /

@@ -14,7 +14,7 @@ use daw_gui::dispatcher::{
     BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher,
 };
 use daw_gui::event_launcher::{
-    LaunchEdit, LauncherCellKey, LauncherEvent, LauncherRow,
+    LaunchEdit, LauncherCellKey, LauncherEvent, LauncherPane, LauncherRow,
 };
 use daw_gui::state::LauncherFocus;
 use daw_gui::widgets::select_modifier::SelectModifier;
@@ -205,6 +205,7 @@ fn セルの削除はアレンジのクリップを巻き込まない() {
     app.handle_event(AppEvent::Launcher(LauncherEvent::SelectCell {
         cell,
         modifier: daw_gui::widgets::select_modifier::SelectModifier::Single,
+        pane: LauncherPane::Band,
     }));
     app.handle_event(AppEvent::DeleteSelectedClip);
 
@@ -441,31 +442,227 @@ fn capture_は鳴っているセルを新しい列に取り込む() {
 fn フォーカス移動は末尾のプレースホルダ列まで届く() {
     let (mut app, _a, _p) = build_app();
     seed(&mut app, 2, 2);
-    app.handle_event(AppEvent::Launcher(LauncherEvent::FocusCell {
-        row: LauncherRow::Track(1),
-        scene_index: 0,
-    }));
+    select_slot(&mut app, LauncherRow::Track(1), 0, SelectModifier::Single, LauncherPane::Band);
 
-    app.handle_event(AppEvent::Launcher(LauncherEvent::MoveFocus { dx: 5, dy: 0 }));
+    move_focus(&mut app, 5, 0, false);
     assert_eq!(
         app.cur.launcher.focus,
         Some(LauncherFocus { row: LauncherRow::Track(1), scene_index: 2 }),
         "実シーン 2 本 + 末尾のプレースホルダ 1 本まで"
     );
 
-    app.handle_event(AppEvent::Launcher(LauncherEvent::MoveFocus { dx: 0, dy: 5 }));
+    move_focus(&mut app, 0, 5, false);
     assert_eq!(
         app.cur.launcher.focus,
         Some(LauncherFocus { row: LauncherRow::Track(2), scene_index: 2 }),
         "行は最下段で止まる"
     );
 
-    app.handle_event(AppEvent::Launcher(LauncherEvent::MoveFocus { dx: -9, dy: -9 }));
+    move_focus(&mut app, -9, -9, false);
     assert_eq!(
         app.cur.launcher.focus,
         Some(LauncherFocus { row: LauncherRow::Track(1), scene_index: 0 }),
         "左上で止まる"
     );
+}
+
+fn select_slot(app: &mut AppData, row: LauncherRow, scene_index: usize, modifier: SelectModifier, pane: LauncherPane) {
+    app.handle_event(AppEvent::Launcher(LauncherEvent::SelectSlot { row, scene_index, modifier, pane }));
+}
+
+fn move_focus(app: &mut AppData, dx: i32, dy: i32, extend: bool) {
+    app.handle_event(AppEvent::Launcher(LauncherEvent::MoveFocus { dx, dy, extend }));
+}
+
+fn focus_at(row: u32, scene_index: usize) -> Option<LauncherFocus> {
+    Some(LauncherFocus { row: LauncherRow::Track(row), scene_index })
+}
+
+/// 焦点と選択は 1 つ: 矢印は **選択そのもの**を隣のセルへ移し (1 つに置き換わる)、空セルでは選択集合が空で焦点だけが
+/// そこに居る。矢印で移った後の Delete は移った先のセルに効く (矢印もセル面の確定に数える)。
+#[test]
+fn 矢印は選択を隣のセルへ移し_空セルでは焦点だけが残る() {
+    let (mut app, _a, _p) = build_app();
+    seed(&mut app, 1, 3);
+    let (c0, c1) = (put_cell(&mut app, 1, 0), put_cell(&mut app, 1, 1));
+    app.handle_event(AppEvent::Launcher(LauncherEvent::SelectCell { cell: c0, modifier: SelectModifier::Single, pane: LauncherPane::Band }));
+
+    move_focus(&mut app, 1, 0, false);
+    assert_eq!(app.cur.selection.selected_launcher_cells, vec![c1], "選択が隣のセルへ移る");
+    move_focus(&mut app, 1, 0, false);
+    assert_eq!(app.cur.launcher.focus, focus_at(1, 2));
+    assert!(app.cur.selection.selected_launcher_cells.is_empty(), "空セルでは選択集合は空");
+    assert_eq!(
+        app.cur.selection.last_edit_select,
+        Some(daw_gui::app::EditSurface::LauncherCells),
+        "空セルへ来てもセル面のまま (矢印 / Enter がランチャーに残る)"
+    );
+    app.delete_current_surface(false);
+    assert_eq!(app.cur.song_doc.song().tracks[0].session_clips.len(), 2, "空セルの上の Delete は何も消さない");
+
+    move_focus(&mut app, -1, 0, false);
+    app.delete_current_surface(false);
+    let left: Vec<u32> = app.cur.song_doc.song().tracks[0].session_clips.iter().map(|c| c.clip.id).collect();
+    assert_eq!(left, vec![c0.clip_id()], "矢印で移った先のセルが消える");
+}
+
+/// 矢印の向きは焦点を置いた面の画面上の向き: Mixer の格子は ← → が列 (トラック)、↑ ↓ がシーン。格子を閉じたら、
+/// 見えている帯の向き (← → がシーン) で動く。
+#[test]
+fn 矢印の向きは焦点を置いた面に従う() {
+    let (mut app, _a, _p) = build_app();
+    seed(&mut app, 2, 2);
+    app.cur.view.panels.mixer_open = true;
+    app.cur.view.mixer_launcher_open = true;
+    select_slot(&mut app, LauncherRow::Track(1), 0, SelectModifier::Single, LauncherPane::Mixer);
+
+    move_focus(&mut app, 1, 0, false);
+    assert_eq!(app.cur.launcher.focus, focus_at(2, 0), "Mixer: → は右の列 (トラック)");
+    move_focus(&mut app, 0, 1, false);
+    assert_eq!(app.cur.launcher.focus, focus_at(2, 1), "Mixer: ↓ は下のシーン");
+
+    app.cur.view.mixer_launcher_open = false;
+    move_focus(&mut app, -1, 0, false);
+    assert_eq!(app.cur.launcher.focus, focus_at(2, 0), "格子を閉じたら帯の向き: ← は左のシーン");
+    assert_eq!(app.cur.launcher.focus_pane, LauncherPane::Band);
+}
+
+/// Shift+矢印は Shift+click と同じ規則で範囲を広げる。基点は位置なので、空セルから始めても長方形になる。
+#[test]
+fn shift_矢印は空セルを基点に長方形へ広げる() {
+    let (mut app, _a, _p) = build_app();
+    seed(&mut app, 2, 3);
+    let (a, b) = (put_cell(&mut app, 1, 1), put_cell(&mut app, 2, 2));
+    select_slot(&mut app, LauncherRow::Track(1), 0, SelectModifier::Single, LauncherPane::Band);
+
+    move_focus(&mut app, 2, 0, true);
+    assert_eq!(app.cur.selection.selected_launcher_cells, vec![a], "T1 のシーン 0..=2");
+    move_focus(&mut app, 0, 1, true);
+    assert_eq!(app.cur.selection.selected_launcher_cells, vec![a, b], "T1..=T2 × シーン 0..=2");
+    assert_eq!(app.cur.launcher.focus, focus_at(2, 2), "焦点は広げた端");
+    move_focus(&mut app, 0, -1, false);
+    assert_eq!(app.cur.selection.selected_launcher_cells, Vec::<LauncherCellKey>::new(), "素の矢印は 1 つ (空セル) に戻す");
+}
+
+/// セルを動かした (ドラッグで移動) 後の焦点は、移った先のセル。元の場所 (空いた所) に残すと、そこに焦点の枠が出て
+/// 次の矢印もそこから動く。
+#[test]
+fn セルを移動すると焦点も移った先へ付いていく() {
+    let (mut app, _a, _p) = build_app();
+    seed(&mut app, 1, 4);
+    let c0 = put_cell(&mut app, 1, 0);
+    app.handle_event(AppEvent::Launcher(LauncherEvent::SelectCell { cell: c0, modifier: SelectModifier::Single, pane: LauncherPane::Band }));
+    move_cells(&mut app, LauncherRow::Track(1), &[(c0, 3)], daw_gui::event_launcher::LauncherDropMode::Move);
+    assert_eq!(app.launcher_focus_ring(), focus_at(1, 3));
+    move_focus(&mut app, -1, 0, false);
+    assert_eq!(app.cur.launcher.focus, focus_at(1, 2), "移った先から左へ");
+}
+
+/// 帯の右の空き列 (実シーン + 1 より右) に置いた焦点は、行の向きに動いても列を保ち (左のシーンへ飛ばない)、シーンの
+/// 向きには左へ歩ける。そこでの `Enter` は空セルと同じくその行を止める。
+#[test]
+fn 実シーンより右に置いた焦点は列を保ち_enter_で行を止める() {
+    let (mut app, _a, _p) = build_app();
+    seed(&mut app, 2, 2);
+    let cell = put_cell(&mut app, 1, 0);
+    app.handle_event(AppEvent::Launcher(LauncherEvent::LaunchCell { cell, pressed: true, immediate: false }));
+    select_slot(&mut app, LauncherRow::Track(2), 6, SelectModifier::Single, LauncherPane::Band);
+
+    move_focus(&mut app, 0, -1, false);
+    assert_eq!(app.cur.launcher.focus, focus_at(1, 6), "↑ は行だけ動く");
+    move_focus(&mut app, 1, 0, false);
+    assert_eq!(app.cur.launcher.focus, focus_at(1, 6), "→ はそれより右へ行かない");
+    move_focus(&mut app, -1, 0, false);
+    assert_eq!(app.cur.launcher.focus, focus_at(1, 5), "← は左へ 1 つ");
+    app.handle_event(AppEvent::Launcher(LauncherEvent::LaunchFocused));
+    assert_eq!(launcher_of(&app, 1), RowPlayback::LauncherStopped, "空き列の Enter はその行を止める");
+}
+
+/// トラック 1 にレーンを 1 本足して開き、その行を返す。
+fn open_lane(app: &mut AppData, track: u32) -> LauncherRow {
+    let mut lane_id = None;
+    app.edit_song(|song| {
+        let target = common::model::AutomationTarget::TrackBuiltin(common::model::TrackBuiltinParam::Volume);
+        lane_id = song.push_lane(track, common::model::AutomationLane::new(target, 1.0));
+    });
+    if track == common::model::MASTER_TRACK_ID {
+        app.cur.view.master_row_automation_expanded = true;
+    } else {
+        app.cur.view.expanded_automation_tracks.insert(track);
+    }
+    LauncherRow::Lane(common::model::AutomationLaneKey { track, lane: lane_id.expect("レーン") })
+}
+
+/// Shift の基点の行が並びから消えたら (レーンを畳んだ)、次の Shift は焦点 (無ければ押した所) から起こし直す。基点を
+/// 握ったままだと、Shift が素の選択と同じになって二度と範囲にならない。
+#[test]
+fn 基点の行が消えたら_shift_は起こし直して範囲になる() {
+    let (mut app, _a, _p) = build_app();
+    seed(&mut app, 2, 2);
+    let (a, b) = (put_cell(&mut app, 1, 1), put_cell(&mut app, 2, 0));
+    let lane = open_lane(&mut app, 1);
+    select_slot(&mut app, lane, 0, SelectModifier::Single, LauncherPane::Band);
+    app.cur.view.expanded_automation_tracks.remove(&1);
+
+    select_slot(&mut app, LauncherRow::Track(2), 1, SelectModifier::RangeFromAnchor, LauncherPane::Band);
+    select_slot(&mut app, LauncherRow::Track(1), 0, SelectModifier::RangeFromAnchor, LauncherPane::Band);
+    assert_eq!(app.cur.selection.selected_launcher_cells, vec![a, b], "T1..=T2 × シーン 0..=1");
+}
+
+/// Ctrl+click でセルを選択から外したら、焦点はそこに残らない (見えない焦点で、選んでいないセルを `Enter` が撃たない)。
+/// 残っている選択の最後のセルへ戻る。
+#[test]
+fn ctrl_click_で外したセルを_enter_が撃たない() {
+    let (mut app, _a, _p) = build_app();
+    seed(&mut app, 1, 3);
+    let (a, b) = (put_cell(&mut app, 1, 0), put_cell(&mut app, 1, 2));
+    let select = |app: &mut AppData, cell, modifier| {
+        app.handle_event(AppEvent::Launcher(LauncherEvent::SelectCell { cell, modifier, pane: LauncherPane::Band }));
+    };
+    select(&mut app, a, SelectModifier::Single);
+    select(&mut app, b, SelectModifier::Toggle);
+    select(&mut app, b, SelectModifier::Toggle);
+    assert_eq!(app.cur.selection.selected_launcher_cells, vec![a]);
+    assert_eq!(app.launcher_focus(), focus_at(1, 0), "焦点は残った選択のセル");
+    app.handle_event(AppEvent::Launcher(LauncherEvent::LaunchFocused));
+    assert_eq!(launcher_of(&app, 1), RowPlayback::Launcher { clip_id: a.clip_id() }, "撃つのは選んでいるセル");
+}
+
+/// Mixer の格子の向きで Shift+→ を押すと、列 (トラック → そのレーン → 次のトラック → 右端のマスターのレーン) の順に
+/// 範囲が広がる。
+#[test]
+fn mixer_の_shift_右は列の並びで範囲を広げる() {
+    let (mut app, _a, _p) = build_app();
+    seed(&mut app, 2, 1);
+    app.cur.view.panels.mixer_open = true;
+    app.cur.view.mixer_launcher_open = true;
+    let (lane, master) = (open_lane(&mut app, 1), open_lane(&mut app, common::model::MASTER_TRACK_ID));
+    for row in [lane, master] {
+        app.handle_event(AppEvent::Launcher(LauncherEvent::CreateCell { row, scene_index: 0 }));
+    }
+    let scene = app.cur.song_doc.song().scenes[0].id;
+    let at = |app: &AppData, row| app.cell_in_row_at_scene(row, scene).expect("セル");
+    let (t1, t2) = (put_cell(&mut app, 1, 0), put_cell(&mut app, 2, 0));
+    let (l, m) = (at(&app, lane), at(&app, master));
+    select_slot(&mut app, LauncherRow::Track(1), 0, SelectModifier::Single, LauncherPane::Mixer);
+    for _ in 0..3 {
+        move_focus(&mut app, 1, 0, true);
+    }
+    assert_eq!(app.cur.selection.selected_launcher_cells, vec![t1, l, t2, m]);
+    assert_eq!(app.cur.launcher.focus, Some(LauncherFocus { row: master, scene_index: 0 }));
+}
+
+/// 帯が見えていない (アレンジだけのレイアウト) ときは、帯で置いた焦点でも見えている Mixer の格子の向きで動く。
+#[test]
+fn 帯が見えていなければ_mixer_の格子の向きで動く() {
+    let (mut app, _a, _p) = build_app();
+    seed(&mut app, 2, 2);
+    app.cur.view.panels.mixer_open = true;
+    app.cur.view.mixer_launcher_open = true;
+    app.cur.view.launcher_layout = common::model::LauncherLayout::ArrangerOnly;
+    select_slot(&mut app, LauncherRow::Track(1), 0, SelectModifier::Single, LauncherPane::Band);
+    move_focus(&mut app, 1, 0, false);
+    assert_eq!(app.cur.launcher.focus, focus_at(2, 0), "→ は右の列 (トラック)");
 }
 
 /// セルを持たない列を消すと、鳴っていた行は停止に落ちる (アレンジへは戻さない)。
@@ -686,10 +883,7 @@ fn 空セルの上で_enter_を押すと行が止まる() {
     let cell = put_cell(&mut app, 1, 0);
     app.handle_event(AppEvent::Launcher(LauncherEvent::LaunchCell { cell, pressed: true, immediate: false }));
 
-    app.handle_event(AppEvent::Launcher(LauncherEvent::FocusCell {
-        row: LauncherRow::Track(1),
-        scene_index: 1,
-    }));
+    select_slot(&mut app, LauncherRow::Track(1), 1, SelectModifier::Single, LauncherPane::Band);
     app.handle_event(AppEvent::Launcher(LauncherEvent::LaunchFocused));
 
     assert_eq!(launcher_of(&app, 1), RowPlayback::LauncherStopped);
@@ -1064,12 +1258,14 @@ fn 別トラックのセルを選ぶとカーソルトラックも追従する()
     app.handle_event(AppEvent::Launcher(LauncherEvent::SelectCell {
         cell: first,
         modifier: SelectModifier::Single,
+        pane: LauncherPane::Band,
     }));
     assert_eq!(app.cursor_track_id(), Some(1), "選んだセルのトラックがカーソルになる");
 
     app.handle_event(AppEvent::Launcher(LauncherEvent::SelectCell {
         cell: third,
         modifier: SelectModifier::Single,
+        pane: LauncherPane::Band,
     }));
     assert_eq!(
         app.cursor_track_id(),
@@ -1122,6 +1318,7 @@ fn 列を選ぶとセルの選択は落ちその逆も同じ() {
     app.handle_event(AppEvent::Launcher(LauncherEvent::SelectCell {
         cell,
         modifier: SelectModifier::Single,
+        pane: LauncherPane::Band,
     }));
     assert!(!app.cur.selection.selected_launcher_cells.is_empty(), "セルが選ばれている");
 
@@ -1135,6 +1332,7 @@ fn 列を選ぶとセルの選択は落ちその逆も同じ() {
     app.handle_event(AppEvent::Launcher(LauncherEvent::SelectCell {
         cell,
         modifier: SelectModifier::Single,
+        pane: LauncherPane::Band,
     }));
     assert!(app.cur.selection.selected_scene_ids.is_empty(), "セルを選んだら列の選択は落ちる");
 }
@@ -1616,10 +1814,12 @@ fn 両方の行のセルを選んだ_delete_は両方消す() {
     app.handle_event(AppEvent::Launcher(LauncherEvent::SelectCell {
         cell: track_cell,
         modifier: SelectModifier::Single,
+        pane: LauncherPane::Band,
     }));
     app.handle_event(AppEvent::Launcher(LauncherEvent::SelectCell {
         cell: lane_cell,
         modifier: SelectModifier::Toggle,
+        pane: LauncherPane::Band,
     }));
     assert_eq!(app.selected_launcher_cells().len(), 2, "2 つとも選択の対象になっている");
 
@@ -1661,6 +1861,7 @@ fn アレンジの範囲はセル選択を降ろしエディタ内の範囲は�
     app.handle_event(AppEvent::Launcher(LauncherEvent::SelectCell {
         cell: lane_cell,
         modifier: SelectModifier::Single,
+        pane: LauncherPane::Band,
     }));
 
     // 鍵盤行だけの範囲 (= ピアノロールでノートを選んだ状態) では降りない。
@@ -1860,4 +2061,54 @@ fn engine_を作り直したら_off_のタブだけフォローアクション�
     assert!(open < set, "slot を開いた後に送る: {sent:?}");
     assert_eq!(app.pk(), on_tab, "アクティブなタブは元のまま");
     assert!(app.follow_actions_enabled());
+}
+
+/// r.md #164: Shift+click の長方形は **クリックした面の並び**で解く。マスターのレーンはランチャー帯では
+/// 先頭 (一番上)、Mixer の格子では末尾 (シーンの列の左隣) に居るので、同じ 2 セルを挟んでも選ばれる行が違う。
+/// 帯の並びで Mixer の範囲を解くと、画面で挟んでいない T1 が選ばれ T3 が漏れる (続く Delete が見ていない
+/// セルを消す)。
+#[test]
+fn 範囲選択はクリックした面の並びで解く_マスターのレーンは帯で先頭_mixerで末尾() {
+    let (mut app, _audio_rx, _plugin_rx) = build_app();
+    seed(&mut app, 3, 1);
+    let mut lane_id = None;
+    app.edit_song(|song| {
+        let lane = common::model::AutomationLane::new(
+            common::model::AutomationTarget::TrackBuiltin(common::model::TrackBuiltinParam::Volume),
+            1.0,
+        );
+        lane_id = song.push_lane(common::model::MASTER_TRACK_ID, lane);
+    });
+    app.cur.view.master_row_automation_expanded = true;
+    let master_row = LauncherRow::Lane(common::model::AutomationLaneKey {
+        track: common::model::MASTER_TRACK_ID,
+        lane: lane_id.expect("マスターのレーン"),
+    });
+    let tracks: Vec<LauncherCellKey> = (1..=3).map(|t| put_cell(&mut app, t, 0)).collect();
+    app.handle_event(AppEvent::Launcher(LauncherEvent::CreateCell { row: master_row, scene_index: 0 }));
+    let scene_id = app.cur.song_doc.song().scenes[0].id;
+    let master = app.cell_in_row_at_scene(master_row, scene_id).expect("マスターのレーンのセル");
+
+    let range_from_t2_to_master = |app: &mut AppData, pane: LauncherPane| {
+        for (cell, modifier) in [(tracks[1], SelectModifier::Single), (master, SelectModifier::RangeFromAnchor)] {
+            app.handle_event(AppEvent::Launcher(LauncherEvent::SelectCell { cell, modifier, pane }));
+        }
+        let mut got = app.cur.selection.selected_launcher_cells.clone();
+        got.sort_by_key(|k| format!("{k:?}"));
+        got
+    };
+    let sorted = |mut v: Vec<LauncherCellKey>| {
+        v.sort_by_key(|k| format!("{k:?}"));
+        v
+    };
+    assert_eq!(
+        range_from_t2_to_master(&mut app, LauncherPane::Mixer),
+        sorted(vec![tracks[1], tracks[2], master]),
+        "Mixer: T2 から右端のマスターのレーンまで = T2 / T3 / マスター"
+    );
+    assert_eq!(
+        range_from_t2_to_master(&mut app, LauncherPane::Band),
+        sorted(vec![master, tracks[0], tracks[1]]),
+        "帯: 一番上のマスターのレーンから T2 まで = マスター / T1 / T2"
+    );
 }

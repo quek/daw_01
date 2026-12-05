@@ -29,8 +29,10 @@ pub struct SelectionState {
     /// アレンジで範囲を引き直すだけで (`prune_automation_selection` が)
     /// レーン行のセル選択が消える、という形で出ていた。
     pub selected_launcher_cells: Vec<crate::event_launcher::LauncherCellKey>,
-    /// ランチャーセル選択のアンカー (Shift+click の基点)。
-    pub launcher_cell_anchor: Option<crate::event_launcher::LauncherCellKey>,
+    /// ランチャーセル選択のアンカー (Shift+click / Shift+矢印の基点)。**位置**で持つ — 空セルを選んで (クリック /
+    /// 矢印) から Shift+矢印で広げると、基点は空セルになる。基点の行が並びから消えたら (畳んだレーン / 消したトラック)、
+    /// 次の Shift が焦点 (無ければ押した所) から起こし直す (`AppData::select_launcher_slot`)。
+    pub launcher_cell_anchor: Option<crate::state::LauncherFocus>,
 
     // -------- Selection --------
     /// Track multi-selection (Ableton Live / Reaper 互換)。 末尾要素 =

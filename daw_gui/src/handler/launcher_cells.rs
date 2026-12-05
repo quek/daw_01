@@ -34,7 +34,7 @@ use common::model::{
 
 use crate::event_launcher::{
     ArrangementClipRef, CellToArrangerDrop, ClipToCellDrop, LaunchEdit, LauncherCellKey,
-    LauncherCellMove, LauncherDropMode, LauncherRow,
+    LauncherCellMove, LauncherDropMode, LauncherPane, LauncherRow,
 };
 use crate::app::AppEvent;
 use crate::state::AppData;
@@ -234,7 +234,8 @@ impl AppData {
     /// オートメーションレーン行のセルは Automation Editor。セルはレーンに描かれないので、
     /// ここが点に触る唯一の入口になる。
     pub fn open_cell_editor(&mut self, cell: LauncherCellKey) {
-        self.select_launcher_cell(cell, SelectModifier::Single);
+        // 面はダブルクリックの 1 回目のクリックが置いたまま (どちらの面でも同じ `OpenCellEditor` が来る)。
+        self.select_launcher_cell(cell, SelectModifier::Single, self.cur.launcher.focus_pane);
         match cell {
             LauncherCellKey::Lane(key) => self.open_automation_editor(key),
             LauncherCellKey::Track(key) if self.is_audio_clip(key) => {
@@ -244,50 +245,61 @@ impl AppData {
         }
     }
 
-    /// セル click の選択遷移 (無修飾 = 置換 / Ctrl = トグル / Shift = 範囲)。
+    /// セル click の選択遷移 (無修飾 = 置換 / Ctrl = トグル / Shift = 範囲)。セルの位置を引いて
+    /// [`Self::select_launcher_slot`] へ渡す (位置の引けない孤児セルは選ばない)。
+    pub fn select_launcher_cell(&mut self, cell: LauncherCellKey, modifier: SelectModifier, pane: LauncherPane) {
+        if let Some(at) = self.launcher_slot_of(cell) {
+            self.select_launcher_slot(at, modifier, pane);
+        }
+    }
+
+    /// **位置 `at` を選ぶ** — セルの click / 空セルの click / 矢印キー / Launchpad のパッドが通る 1 本。
+    /// 焦点と選択は 1 つ: 焦点 (`LauncherUiState::focus`) を `at` へ移し、選択集合はそこのセル (空セルなら空) を
+    /// 修飾キーで解く (無修飾 = 置換 / Ctrl = トグル / Shift = 基点からの範囲)。範囲は「行 × 列」の長方形で、
+    /// 行は `pane` (選んだ面) の並び ([`Self::launcher_range`])。アレンジのクリップ選択と同じ [`SelectModifier`]
+    /// を使うので、修飾キーの意味が面ごとに割れない。
     ///
-    /// 範囲は「行 × 列」の長方形ブロック。 アレンジのクリップ選択と同じ
-    /// [`SelectModifier`] を使うので、修飾キーの意味が面ごとに割れない。
-    pub fn select_launcher_cell(&mut self, cell: LauncherCellKey, modifier: SelectModifier) {
+    /// **空セルを選んでも、セル面を直近確定面 (`last_edit_select`) にする** — 矢印での移動・空セルの click も
+    /// 「ランチャーを選んだ」に数える。立てないと、空セルへ来た途端に矢印 / Enter が前の面 (ノート / 範囲) へ
+    /// 戻ってしまう。選択集合が空なので Delete / Ctrl+C は何もしない (`edit_surface` は面を返さない)。
+    pub fn select_launcher_slot(&mut self, at: crate::state::LauncherFocus, modifier: SelectModifier, pane: LauncherPane) {
         // 列 (シーン) 選択とは排他 (`SelectionState::selected_scene_ids` の doc)。
         self.cur.selection.selected_scene_ids.clear();
         // アレンジの範囲選択とも排他 (`drop_cell_selection_if_arrangement` の逆向き)。
         // 選択されているクリップは常に 1 つの面だけなので、セルを選んだらアレンジの
         // 範囲は降りる。 残すとインスペクタ / ピアノロールが 2 つの面を同時に指す。
         self.set_time_selection(None);
-        // **行の種類で分岐しない** — セル面は 1 面 1 集合なので、トラック行と
-        // レーン行を跨ぐ Shift+click の長方形もそのまま解ける (分けていた頃は
-        // 「トラック行のセルからその下のオートメーションレーン行のセルまで」が
-        // 範囲選択できなかった)。
-        let items = self.launcher_range_items();
-        let anchor = self.cur.selection.launcher_cell_anchor;
-        let next = modifier.resolve(&self.cur.selection.selected_launcher_cells, cell, || {
-            let a = anchor?;
-            crate::widgets::select_modifier::range_block(&items, a, cell)
-        });
-        let anchor_track = next.last().map(|k| k.row().track_id());
+        let cell = self.launcher_cell_at(at);
+        let next = match (modifier, cell) {
+            (SelectModifier::RangeFromAnchor, _) => {
+                // 範囲の基点: 記録した基点 → 動く前の焦点 → ここ、の順で、いまの並び (`pane`) に行があるもの
+                // (Explorer の Shift+click / Shift+矢印と同じ)。消えた行 (畳んだレーン / 消したトラック) を指す基点を
+                // 握ったままだと、Shift が素の選択と同じになって二度と範囲にならない。
+                let seeds = [self.cur.selection.launcher_cell_anchor, self.launcher_focus(), Some(at)];
+                let found = seeds.into_iter().flatten().find_map(|a| Some((a, self.launcher_range(pane, a, at)?)));
+                self.cur.selection.launcher_cell_anchor = found.as_ref().map(|(a, _)| *a);
+                found.map_or_else(|| cell.into_iter().collect(), |(_, range)| range)
+            }
+            (_, Some(c)) => modifier.resolve(&self.cur.selection.selected_launcher_cells, c, || None),
+            (SelectModifier::Toggle, None) => self.cur.selection.selected_launcher_cells.clone(),
+            (SelectModifier::Single, None) => Vec::new(),
+        };
+        // 空セルでもその行のトラックへ追従する (Live / Bitwig の空スロットの選択と同じ)。
+        let anchor_track = next.last().map_or(at.row, |k| k.row()).track_id();
         self.cur.selection.selected_launcher_cells = next;
         if modifier.updates_anchor() {
-            self.cur.selection.launcher_cell_anchor = Some(cell);
+            self.cur.selection.launcher_cell_anchor = Some(at);
         }
-        if !self.cur.selection.selected_launcher_cells.is_empty() {
-            self.cur.selection.last_edit_select = Some(crate::app::EditSurface::LauncherCells);
-        }
+        self.cur.selection.last_edit_select = Some(crate::app::EditSurface::LauncherCells);
         // アレンジのクリップ選択 (`select_clip` / `set_clip_selection`) と
         // 同じく、 anchor のトラックへカーソルを追従させる。 これが無いと
         // インスペクタの上半分 (トラック名・色・デバイスチェーン) だけが
         // 前のトラックのまま残り、 下半分 (クリップ / ローンチ設定) と
         // 混ざって見える。 面タグを立てた **直後**に呼ぶ約束も同じ。
         // レーン行のセルも同じ — レーンは必ずどれか 1 トラックに属する。
-        if let Some(track_id) = anchor_track {
-            self.select_track(track_id);
-        }
-        // 撃つ / 設定を出す起点をクリックしたセルへ移す。
-        if let (Some(scene_id), row) = (self.scene_of_cell(cell), cell.row())
-            && let Some(scene_index) = self.cur.song_doc.song().scene_index(scene_id)
-        {
-            self.cur.launcher.focus = Some(crate::state::LauncherFocus { row, scene_index });
-        }
+        self.select_track(anchor_track);
+        self.cur.launcher.focus = Some(at);
+        self.cur.launcher.focus_pane = pane;
         // アレンジのクリップ選択 (`apply_clip_range`) と同じく、**初めて開く**セルはピアノロールを
         // auto-fit する (per-clip view の記憶が無いときだけ。記憶があれば復元に任せ、明示的な
         // 再 fit は `X`)。単一のトラック行 MIDI セルだけ — 複数表示は共有 viewport なので
@@ -300,47 +312,32 @@ impl AppData {
         }
     }
 
-    /// Shift+click の範囲計算に渡す「行 × 列」のグリッド。
-    /// `row` は表示順の行 index、時間軸には **列 index** を入れる
-    /// (セルは全部 `start_beat = 0` なので拍では並ばない)。
+    /// Shift+click / Shift+矢印の範囲: 位置 `a` (基点) と `b` を対角とする「行 × 列」の長方形に入るセル
+    /// (上の行から、各行はシーン順)。どちらかの行が `pane` に出ていなければ `None` (呼び側は単一選択に倒す)。
+    /// 端は空セルでもよい (空セルを選んでから Shift+矢印で広げる)。
     ///
-    /// **トラック行のセルもレーン行のセルも同じ 1 本の表に載せる。** 種類ごとに
-    /// 分けると「トラック行のセルから、その下のオートメーションレーン行のセルまで」
-    /// の長方形が解けず、Shift+click が片方の種類でしか効かない。
+    /// **トラック行のセルもレーン行のセルも同じ 1 本の長方形で解く。** 種類ごとに分けると「トラック行のセルから、
+    /// その下のオートメーションレーン行のセルまで」の長方形が解けず、Shift+click が片方の種類でしか効かない。
     ///
-    /// 行の数え方は [`Self::launcher_rows`] (= 画面に出ている行だけ)。
-    /// `all_launcher_rows` で数えると、長方形が **畳んで見えていない行のセルまで
-    /// 飲み込み**、続く Delete が見ていないセルを消す。
-    fn launcher_range_items(
+    /// 行の数え方は [`Self::launcher_rows_in`] (= 画面に出ている行だけ、選んだ面 `pane` の並び)。
+    /// `all_launcher_rows` で数えると、長方形が **畳んで見えていない行のセルまで飲み込み**、続く Delete が
+    /// 見ていないセルを消す。
+    fn launcher_range(
         &self,
-    ) -> Vec<crate::widgets::select_modifier::RangeItem<LauncherCellKey>> {
-        let song = self.cur.song_doc.song();
-        let mut items = Vec::new();
-        for (row_i, row) in self.launcher_rows().into_iter().enumerate() {
-            // 行の種別ごとの「セルの列 id と clip id」だけが違う。
-            let cells: Vec<(u32, u32)> = match row {
-                LauncherRow::Track(track_id) => song
-                    .track_by_id(track_id)
-                    .map(|t| t.session_clips.iter().map(|c| (c.scene_id, c.clip.id)).collect())
-                    .unwrap_or_default(),
-                LauncherRow::Lane(lane_key) => song
-                    .automation_lane_by_key(lane_key.track, lane_key.lane)
-                    .map(|l| l.session_clips.iter().map(|c| (c.scene_id, c.clip.id)).collect())
-                    .unwrap_or_default(),
-            };
-            for (scene_id, clip_id) in cells {
-                let Some(col) = song.scene_index(scene_id) else {
-                    continue;
-                };
-                items.push(crate::widgets::select_modifier::RangeItem {
-                    key: cell_key_in_row(row, clip_id),
-                    row: row_i as i64,
-                    start: col as f64,
-                    end: col as f64 + 1.0,
-                });
-            }
-        }
-        items
+        pane: LauncherPane,
+        a: crate::state::LauncherFocus,
+        b: crate::state::LauncherFocus,
+    ) -> Option<Vec<LauncherCellKey>> {
+        let rows = self.launcher_rows_in(pane);
+        let (ra, rb) = (rows.iter().position(|r| *r == a.row)?, rows.iter().position(|r| *r == b.row)?);
+        let (lo, hi) = (a.scene_index.min(b.scene_index), a.scene_index.max(b.scene_index));
+        let scene_ids: Vec<u32> = self.cur.song_doc.song().scenes.iter().skip(lo).take(hi + 1 - lo).map(|s| s.id).collect();
+        Some(
+            rows[ra.min(rb)..=ra.max(rb)]
+                .iter()
+                .flat_map(|&row| scene_ids.iter().filter_map(move |&s| self.cell_in_row_at_scene(row, s)))
+                .collect(),
+        )
     }
 
     /// 消えたセル / 列を選択集合から落とす (列削除 / セル削除の後始末)。
@@ -360,11 +357,7 @@ impl AppData {
         let alive = |k: &LauncherCellKey| cell_exists(song, *k);
         let cells: Vec<LauncherCellKey> =
             self.cur.selection.selected_launcher_cells.iter().copied().filter(alive).collect();
-        // **範囲選択の起点 (anchor) も掃除する。** 消えたセルを指したままだと
-        // 次の `Shift+click` が範囲を解けず、単一選択に落ちる (「範囲選択が
-        // 時々効かない」の正体)。
-        self.cur.selection.launcher_cell_anchor =
-            self.cur.selection.launcher_cell_anchor.filter(alive);
+        // 範囲選択の起点 (anchor) は位置で持つので、セルが消えても掃除しない (消えたセルの位置からも範囲は解ける)。
         self.cur.selection.selected_launcher_cells = cells;
     }
 
@@ -637,6 +630,13 @@ impl AppData {
         if let Some(track_id) = cells.last().map(|c| c.row().track_id()) {
             self.select_track(track_id);
         }
+        // 焦点と選択は 1 つ: 焦点 (矢印 / `Enter` の起点) は最後に置いたセルへ、Shift の基点は最初のセルへ。前の位置に
+        // 残すと、移動で空いた元の場所に焦点の枠が出て、次の矢印 / `Enter` もそこから動く。
+        let slot = |c: Option<&LauncherCellKey>| c.and_then(|&c| self.launcher_slot_of(c));
+        if let Some(focus) = slot(cells.last()) {
+            self.cur.selection.launcher_cell_anchor = slot(cells.first());
+            self.cur.launcher.focus = Some(focus);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -762,8 +762,8 @@ fn can_place_cell(song: &Song, row: LauncherRow, scene_index: usize) -> bool {
 }
 
 /// セルと行の種別が対応しているか (トラック行のセルはトラック行にしか置けない)。
-/// **列を実体化する前**に弾くために使う。
-fn row_accepts(cell_is_track_row: bool, row: LauncherRow) -> bool {
+/// **列を実体化する前**に弾くために使う (Mixer の格子のドラッグの行き先の枠も同じ 1 本で決める)。
+pub(crate) fn row_accepts(cell_is_track_row: bool, row: LauncherRow) -> bool {
     matches!(
         (cell_is_track_row, row),
         (true, LauncherRow::Track(_)) | (false, LauncherRow::Lane(_))

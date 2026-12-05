@@ -917,7 +917,13 @@ impl AppData {
     /// レーンのノード名は Song に加えて host の param 表と plugin DB からも決まるので、別の鍵
     /// ([`LaneLabelsKey`]) で作り直す。
     pub(crate) fn arrangement_labels(&self) -> std::cell::Ref<'_, ArrLabelCache> {
-        {
+        // 作り直しが要るときだけ書きで借りる。いつも書きで借りると、ラベルを `Ref` で握ったまま呼ぶ共有の helper
+        // (`content_refcounts` / `lane_label` …) が `BorrowMutError` で落ちる。
+        let fresh = {
+            let cache = self.cur.peph.arr_label_cache.borrow();
+            cache.epoch == self.cur.song_doc.edit_epoch() && self.host_derived_key_is_current(cache.lane_labels_key.as_ref())
+        };
+        if !fresh {
             let mut cache = self.cur.peph.arr_label_cache.borrow_mut();
             let edit_epoch = self.cur.song_doc.edit_epoch();
             if !self.host_derived_key_is_current(cache.lane_labels_key.as_ref()) {
@@ -950,10 +956,19 @@ impl AppData {
                         .content_names
                         .insert(*cid, std::sync::Arc::from(name.as_str()));
                 }
+                cache.content_refcounts =
+                    std::sync::Arc::new(crate::widgets::arrangement::view_build::content_refcounts(song));
                 cache.epoch = edit_epoch;
             }
         }
         self.cur.peph.arr_label_cache.borrow()
+    }
+
+    /// content ごとの参照クリップ数 ([`ArrLabelCache::content_refcounts`]、Song の編集世代ごとに 1 度だけ数える)。
+    pub(crate) fn content_refcounts(
+        &self,
+    ) -> std::sync::Arc<std::collections::HashMap<common::model::ContentId, usize>> {
+        self.arrangement_labels().content_refcounts.clone()
     }
 
     /// Song と host の param 表と plugin DB から作る派生の、今の入力の世代 ([`HostDerivedKey`])。

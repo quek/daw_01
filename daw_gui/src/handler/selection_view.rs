@@ -1214,10 +1214,16 @@ impl AppData {
     /// arrangement と同じ可視集合を共有する (`collapsed_groups` が SSoT)。
     /// 32 hop で cycle 安全。
     pub fn is_hidden_under_collapsed_group(&self, track_id: u32) -> bool {
-        let mut cursor = self
-            .cur.song_doc.song()
-            .track_by_id(track_id)
-            .and_then(|t| t.parent_group_id);
+        let song = self.cur.song_doc.song();
+        let parent_of = |id: u32| song.track_by_id(id).and_then(|t| t.parent_group_id);
+        self.under_collapsed_group(parent_of(track_id), parent_of)
+    }
+
+    /// 親 `parent` から祖先をたどり、`collapsed_groups` に入ったグループがあるか ([`Self::is_hidden_under_collapsed_group`]
+    /// の本体)。祖先の引き方 `parent_of` は呼び側が持つ — 全トラックを並べる呼び側は id → 親の表を 1 回組んで、
+    /// トラックごとに `track_by_id` で引き直さない。32 hop で cycle 安全。
+    pub(crate) fn under_collapsed_group(&self, parent: Option<u32>, parent_of: impl Fn(u32) -> Option<u32>) -> bool {
+        let mut cursor = parent;
         let mut hops = 0u8;
         while let Some(pid) = cursor {
             if self.cur.view.collapsed_groups.contains(&pid) {
@@ -1227,7 +1233,7 @@ impl AppData {
             if hops > 32 {
                 break;
             }
-            cursor = self.cur.song_doc.song().track_by_id(pid).and_then(|t| t.parent_group_id);
+            cursor = parent_of(pid);
         }
         false
     }

@@ -28,12 +28,14 @@ use daw_ui_renderer::{Color, Rect, RectCommand};
 use crate::theme::Theme;
 
 use crate::app::{AppData, AppEvent, ModControlDomain};
+use crate::event_launcher::LauncherRow;
 use crate::state::{RenameSurface, RenameTarget};
+use crate::view::mixer_columns::{MixerColumn, MixerColumns, STRIP_WIDTH};
 use crate::widgets::select_modifier::SelectModifier;
 
-const STRIP_WIDTH: f32 = 80.0;
-const STRIP_GAP: f32 = 4.0;
 const TOP_LABEL_H: f32 = 18.0;
+/// ストリップ / レーンの列の名前の文字の大きさ。
+const STRIP_NAME_FONT: f32 = 11.0;
 /// strip の内側余白 (px)。 `draw_strip` が上端 / 下端と、 左右を pad で切る行
 /// (名前行 / M·S·R 行) に共通で使う。 pan 行と fader・メーター群は pad ではなく
 /// strip 幅に対する**中央寄せ**なので、 この値は横位置に効かない (内側幅
@@ -200,19 +202,20 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
     // Mixer の格子 (開いているときだけ) と常設の帯をストリップの上に積む (`view::mixer_launcher`)。
     let launcher_head = crate::view::mixer_launcher::head_height(app);
     let strip_y = area.y + launcher_head;
-    let pitch = STRIP_WIDTH + STRIP_GAP;
 
     // r.md #136: 「リターン」 (= 他 track の send 宛先) は派生的な役割でしかなく、
     // トラックとしては通常 track と同じもの。 REAPER と同じく専用の帯 / tint /
     // 並び順を与えず、 `song.tracks` の順で 1 列に並べる。
     let mix = app.track_mix();
-    // 折り畳まれた group の配下 strip は隠す (arrangement と同じ
-    // `collapsed_groups` を参照 = SSoT 共有)。x レイアウト / content_w が
-    // filter 後の index に揃うよう、 並べる前に除外する。group strip 自身は
-    // (自分の祖先に collapsed が無い限り) 残り、 disclosure (r.md #74: 展開中 ▶ /
-    // 折り畳み中 ▼) を出す。
-    let strips: Vec<_> =
-        mix.iter().filter(|e| !app.is_hidden_under_collapsed_group(e.track_id)).collect();
+    // r.md #164: 列の並び (トラックの右隣にアレンジで開いているレーンの列) は `MixerColumns` の 1 本。
+    use crate::view::mixer_launcher as ml;
+    let cols = MixerColumns::new(app);
+    // 並べる strip = 列に出ているトラック (折り畳まれた group の配下は隠す — arrangement と同じ `collapsed_groups`
+    // が SSoT)。どちらも `song.tracks` 順なので、列のトラックを先頭から突き合わせて拾う (絞り込みを 2 か所で
+    // 書くと、片方だけ変わったときにフェーダーと格子の列が黙ってずれる)。group strip 自身は (自分の祖先に
+    // collapsed が無い限り) 残り、 disclosure (r.md #74: 展開中 ▶ / 折り畳み中 ▼) を出す。
+    let mut shown = cols.track_ids().peekable();
+    let strips: Vec<_> = mix.iter().filter(|e| shown.next_if_eq(&e.track_id).is_some()).collect();
 
     // r.md #13: strip の名前バンドをクリックするとトラックを選択する。 arrangement と同じ
     // `selection.selected_track_ids` (SSoT) を読み書きするので、 mixer ↔ arrangement
@@ -241,23 +244,26 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
     //
     // track strips: mixer ビューの全面を使って横スクロール (余白は取らない —
     // 縦は 1px でもフェーダー / メーターの長さに直結する)。
-    // 右端はシーンの列 (横スクロールしない) に取っておく。
-    use crate::view::mixer_launcher as ml;
+    // 右端はシーンの列とその左隣のマスターのレーンの列 (どちらも横スクロールしない) に取っておく。
     let scroll_x = area.x;
-    let scroll_w = (area.w - ml::SCENE_COL_W).max(0.0);
-    let content_w = (strips.len() as f32) * pitch;
+    // マスターのレーンの固定域は、シーンの列を除いた幅の半分まで (開いたレーンが多くてもストリップの域を
+    // 残す)。収まらない分は固定域の中だけで横スクロールする。
+    let master_w = cols.master_w.min(((area.w - ml::SCENE_COL_W) * 0.5).max(0.0));
+    let scroll_w = (area.w - ml::SCENE_COL_W - master_w).max(0.0);
+    let content_w = cols.content_w;
     // 横 scrollbar は scroll_area が **rect の下端**に重ねて描くので、 その分
     // strip を短くしておく (詰めないとメーターの下端が隠れる)。 出る条件は
     // scroll_area の `need_h` と同じ。
     let strip_h = area.h - launcher_head - if content_w > scroll_w { SCROLLBAR_W } else { 0.0 };
     // 格子と帯もストリップと同じ横スクロールに載せる (列がストリップと揃う)。
     let scroll_rect = Rect { x: scroll_x, y: area.y, w: scroll_w, h: area.h };
-    let mut lview = ml::build(app, &visible_order);
+    let mut lview = ml::build(app, &cols);
     lview.handle = ml::boundary_rect(app, area);
     let grid_h = ml::grid_height(app);
     // ホイールは横スクロールより先に取る (格子の上の縦ホイールは行のスクロール)。
     ml::take_wheel(app, ui, &lview, Rect { x: area.x, y: area.y, w: area.w, h: grid_h });
-    ml::follow_ring(app, ui, &lview, STRIPS_SCROLL_ID, scroll_w, pitch, visible_order.len());
+    ml::follow_ring(app, ui, &lview, &cols, STRIPS_SCROLL_ID, scroll_w);
+    ml::follow_focus(app, ui, &lview, &cols, (STRIPS_SCROLL_ID, scroll_w), (MASTER_LANES_SCROLL_ID, master_w));
     let head_clip = Rect { x: scroll_x, y: area.y, w: scroll_w, h: launcher_head };
     // 名前バンド (選択のクリック / 並べ替えのドラッグ)。 group strip は左端の折り畳み disclosure を避けて
     // 帯を右にずらす (disclosure クリックが選択を巻き込まないように)。
@@ -271,11 +277,16 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
         RenameTarget::Track(id) if r.surface == RenameSurface::Mixer => Some(id),
         _ => None,
     });
-    reveal_renaming_strip(ui, renaming, &visible_order, pitch, scroll_w);
+    reveal_renaming_strip(ui, renaming, &cols, scroll_w);
     ui.scroll_area(STRIPS_SCROLL_ID, scroll_rect, (content_w, area.h), |ui, offset| {
         scroll_off.set(offset.0);
         for (i, entry) in strips.iter().enumerate() {
-            let x = scroll_x - offset.0 + (i as f32) * pitch;
+            let Some(col) = cols.track(i) else {
+                continue;
+            };
+            // ストリップは列のトラックから拾った (`MixerColumns::track_ids`) ので 1 対 1。
+            debug_assert_eq!(col.row, LauncherRow::Track(entry.track_id), "Mixer のストリップと列の並びがずれた");
+            let x = scroll_x - offset.0 + col.x;
             // ドラッグは画面外へスクロールした strip でも続くよう、 可視判定の前に毎フレーム呼ぶ。
             // 改名中の strip は入力欄が同じ場所に乗るので、 帯の press (選択 / 並べ替え) を止める
             // (帯は入力欄より先に描くので、 止めないと入力欄の中の press を帯が先に取る)。
@@ -302,7 +313,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
                     app.handle_event(AppEvent::BeginRename { target, surface: RenameSurface::Mixer });
                 }));
             }
-            ml::draw_column(app, ui, &lview, entry.track_id, x, STRIP_WIDTH, area.y, head_clip);
+            ml::draw_column(app, ui, &lview, MixerColumn { x, ..col }, area.y, head_clip);
             let strip_rect = Rect { x, y: strip_y, w: STRIP_WIDTH, h: strip_h };
             // scroll_rect で clip して当たり判定 (はみ出した strip の不可視部分を除外)。
             if let Some((px, py)) = ptr
@@ -315,18 +326,47 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
             // 入力欄は strip の上 (最前面) に、 名前バンドの位置へ重ねる。
             crate::view::track_header_menu::draw_rename_input(app, ui, RenameSurface::Mixer, entry.track_id, name_band);
         }
+        // レーンの列 (格子 + 常設の帯 + 名前の帯の位置にレーンの名前。その下はフェーダーを持たない空き)。
+        for col in cols.scrolled.iter().filter(|c| matches!(c.row, LauncherRow::Lane(_))) {
+            let col = MixerColumn { x: scroll_x - offset.0 + col.x, ..*col };
+            if col.x + col.w < scroll_x || col.x > scroll_x + scroll_w {
+                continue;
+            }
+            ml::draw_column(app, ui, &lview, col, area.y, head_clip);
+            draw_lane_name(app, ui, col, name_band_y);
+        }
     });
-    let grid = Rect { x: scroll_x, y: area.y, w: scroll_w, h: grid_h };
-    ml::finish_cell_drag(app, ui, &lview, grid, scroll_x - scroll_off.get(), pitch, STRIP_WIDTH, &visible_order);
-    ml::draw_rings(app, ui, &lview, grid, scroll_x - scroll_off.get(), pitch, STRIP_WIDTH, visible_order.len());
-    ml::draw_scene_column(app, ui, &lview, Rect { x: scroll_x + scroll_w, y: area.y, w: area.w - scroll_w, h: launcher_head });
+    // マスターのレーンの列 (固定域。収まらなければこの中だけ横スクロール)。
+    let master = Rect { x: scroll_x + scroll_w, y: area.y, w: master_w, h: area.h };
+    let master_off = std::cell::Cell::new(0.0_f32);
+    if !cols.master.is_empty() {
+        let master_head = Rect { h: launcher_head, ..master };
+        ui.scroll_area(MASTER_LANES_SCROLL_ID, master, (cols.master_w, area.h), |ui, offset| {
+            master_off.set(offset.0);
+            for col in &cols.master {
+                let col = MixerColumn { x: master.x - offset.0 + col.x, ..*col };
+                ml::draw_column(app, ui, &lview, col, area.y, master_head);
+                draw_lane_name(app, ui, col, name_band_y);
+            }
+        });
+    }
+    let place = ml::GridPlace {
+        grid: Rect { x: scroll_x, y: area.y, w: scroll_w, h: grid_h },
+        origin_x: scroll_x - scroll_off.get(),
+        master: Rect { h: grid_h, ..master },
+        master_origin_x: master.x - master_off.get(),
+    };
+    ml::finish_cell_drag(app, ui, &lview, &cols, place);
+    ml::draw_rings(app, ui, &lview, &cols, place);
+    let scene_x = master.x + master.w;
+    ml::draw_scene_column(app, ui, &lview, Rect { x: scene_x, y: area.y, w: area.x + area.w - scene_x, h: launcher_head });
     ml::drag_boundary(app, ui, area, column_h);
 
     if let Some((grabbed, info)) = reorder.get() {
-        // 並べ替えの gap は strip 列の左端からの x で決める (横スクロール込み)。
+        // 並べ替えの gap は strip 列の左端からの x で決める (横スクロール込み、レーンの列は持ち主のトラックの側)。
         let content_x = info.current.0 - scroll_x + scroll_off.get();
-        let gap = reorder_gap(content_x, pitch, strips.len());
-        let line_x = scroll_x - scroll_off.get() + (gap as f32) * pitch - STRIP_GAP * 0.5;
+        let gap = cols.reorder_gap(content_x);
+        let line_x = scroll_x - scroll_off.get() + cols.gap_line_x(gap);
         let below = strips.get(gap).map(|e| e.track_id);
         let line = Rect { x: line_x - 1.5, y: strip_y, w: 3.0, h: strip_h };
         handle_name_band_drag(app, ui, grabbed, info, visible_order, below, line, scroll_rect);
@@ -343,12 +383,19 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
 
 /// ストリップの横スクロール (`scroll_area`) の id。
 const STRIPS_SCROLL_ID: &str = "mixer_strips";
+/// マスターのレーンの固定域の横スクロール (収まらないときだけ動く) の id。
+const MASTER_LANES_SCROLL_ID: &str = "mixer_master_lanes";
 
 /// Mixer で改名を始めたとき、その strip が横スクロールの外なら見える位置へ送る (F2 / メニューの Rename は
 /// 見えていない strip でも始まる。送らないと入力欄がどこにも出ないまま改名だけが始まる)。送るのは始めた 1 回
 /// だけ — 改名中に自分でスクロールして外へ出したら引き戻さない (入力欄は戻したときに再び出る)。
-/// ストリップを描く前 (= `scroll_area` の前) に呼ぶ。`order` = 可視 strip の並び (畳んだ group の配下は居ない)。
-fn reveal_renaming_strip(ui: &mut Ui<'_, AppData>, renaming: Option<u32>, order: &[u32], pitch: f32, viewport_w: f32) {
+/// ストリップを描く前 (= `scroll_area` の前) に呼ぶ。畳んだ group の配下 (列が無い) は送らない。
+fn reveal_renaming_strip(
+    ui: &mut Ui<'_, AppData>,
+    renaming: Option<u32>,
+    cols: &MixerColumns,
+    viewport_w: f32,
+) {
     #[derive(Default)]
     struct Revealed(Option<u32>);
     let seen = ui.widget_state::<Revealed>(WidgetId::ROOT.child(b"mixer_rename_reveal"));
@@ -356,21 +403,10 @@ fn reveal_renaming_strip(ui: &mut Ui<'_, AppData>, renaming: Option<u32>, order:
         return;
     }
     seen.0 = renaming;
-    let Some(i) = renaming.and_then(|id| order.iter().position(|&t| t == id)) else {
+    let Some(col) = renaming.and_then(|id| cols.track_column(id)) else {
         return;
     };
-    let (off_x, off_y) = ui.scroll_offset(STRIPS_SCROLL_ID);
-    #[allow(clippy::cast_precision_loss)]
-    let x0 = i as f32 * pitch;
-    let x1 = x0 + STRIP_WIDTH;
-    let next = if x0 < off_x {
-        x0
-    } else if x1 > off_x + viewport_w {
-        (x1 - viewport_w).min(x0)
-    } else {
-        return;
-    };
-    ui.set_scroll_offset(STRIPS_SCROLL_ID, (next.max(0.0), off_y));
+    crate::view::mixer_launcher::reveal_x(ui, (STRIPS_SCROLL_ID, viewport_w), (col.x, col.x + col.w));
 }
 
 /// r.md #145: 並べ替えのドラッグをクリック (選択) と分ける横移動量 (px)。
@@ -420,15 +456,32 @@ fn handle_name_band_drag(
     }
 }
 
-/// 並べ替えの落とし先 = strip 間の gap index (`0..=n`)。 `content_x` は strip 列の左端からの x。
-/// strip の中央より左なら その strip の前、 右なら後ろ。
-fn reorder_gap(content_x: f32, pitch: f32, n: usize) -> usize {
-    if content_x <= 0.0 {
-        return 0;
-    }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let g = ((content_x + pitch * 0.5) / pitch).floor() as usize;
-    g.min(n)
+/// r.md #164: レーンの列の名前 (ストリップの名前の帯と同じ高さ)。レーンの列はフェーダーを持たないので、その下は空き。
+/// 名前と左端の色の帯はアレンジのレーンの見出しと同じ (`view_build::lane_label` / `effective_lane_color`)。
+fn draw_lane_name(app: &AppData, ui: &mut Ui<'_, AppData>, col: MixerColumn, name_band_y: f32) {
+    let LauncherRow::Lane(k) = col.row else {
+        return;
+    };
+    let Some(lane) = app.cur.song_doc.song().automation_lane_by_key(k.track, k.lane) else {
+        return;
+    };
+    let p = &app.theme.core;
+    let rect = Rect { x: col.x, y: name_band_y, w: col.w, h: NAME_BAND_H };
+    ui.panel(("mixer_lane_name_bg", col.row), rect, p.panel, 4.0);
+    let color = track_color::to_renderer(track_color::effective_lane_color(lane));
+    ui.push_rect(RectCommand {
+        rect: Rect { w: COLOR_STRIP_W, ..rect },
+        fill: color,
+        border: Color::TRANSPARENT,
+        border_width: 0.0,
+        radius: [4.0, 0.0, 0.0, 4.0],
+        clip_rect: None,
+    });
+    // ストリップの名前と同じ高さ・大きさ (細い列なので左右の余白は半分)。
+    let name = crate::widgets::arrangement::view_build::lane_label(app, &lane.target);
+    let x = rect.x + COLOR_STRIP_W + STRIP_PAD * 0.5;
+    let text = Rect { x, y: rect.y + STRIP_PAD, w: (rect.x + rect.w - STRIP_PAD * 0.5 - x).max(1.0), h: TOP_LABEL_H };
+    ui.label_at_clipped(("mixer_lane_name", col.row), &name, text, STRIP_NAME_FONT, p.text);
 }
 
 /// ミキサーの drop を `SetTrackParent` の `(track_ids, parent_id, anchor_after)` に直す。
@@ -634,7 +687,7 @@ fn draw_strip(
             w: (rect.x + rect.w - pad - name_x).max(1.0),
             h: TOP_LABEL_H,
         },
-        11.0,
+        STRIP_NAME_FONT,
         // 全トラック名を本文色で描画。 旧 dim はクローム面 (strip 本体) に対し
         // コントラスト不足で読みにくかった。 乗る背景は strip の面 (`panel`)
         // というパレット自身のクロームなので、 極性固定

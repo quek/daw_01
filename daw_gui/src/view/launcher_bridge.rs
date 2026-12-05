@@ -9,7 +9,7 @@
 //! **widget 側の語彙に無い区別**をここで解くもの:
 //!
 //! - 空セル (`clip_id == 0`) の ▶ は「その行を止める」 (計画書 Q11)。
-//! - 空セルの選択は掴む実体が無いので、選択ではなくキーボード焦点の移動にする。
+//! - 空セルの選択は掴む実体が無いので、セルではなく位置を選ぶ (`SelectSlot`、焦点と選択は 1 つ)。
 
 use daw_ui_core::{Edit, Ui};
 use daw_ui_renderer::Rect;
@@ -19,7 +19,7 @@ use crate::state::{LauncherFocus, RenameSurface, RenameTarget};
 use crate::event_launcher::{
     ArrangementClipRef as EvClipRef, CellToArrangerDrop as EvCellToArranger,
     ClipToCellDrop as EvClipToCell, LauncherCellKey as EvCellKey, LauncherCellMove as EvCellMove,
-    LauncherDropMode, LauncherEvent, LauncherRow,
+    LauncherDropMode, LauncherEvent, LauncherPane, LauncherRow,
 };
 use crate::widgets::arrangement::{
     ArrangementClipRef as WidgetClipRef, ArrangementResponse, ArrangementRowKey, ClipCopyMode,
@@ -133,18 +133,20 @@ fn convert(intent: &LauncherIntent) -> Option<LauncherEvent> {
             LauncherEvent::RowToArranger { row: row_of(*row) }
         }
         LauncherIntent::SwitchAllToArranger => LauncherEvent::AllToArranger,
-        LauncherIntent::SelectCell { cell, additive, range } => match cell_of(*cell) {
-            Some(c) => LauncherEvent::SelectCell {
-                cell: c,
-                modifier: SelectModifier::from_modifiers(*range, *additive),
-            },
-            // 空セルは掴む実体が無いので、選択ではなく焦点だけ動かす
-            // (矢印キーの起点になり、そのまま `Enter` で撃てる)。
-            None => LauncherEvent::FocusCell {
-                row: row_of(cell.row),
-                scene_index: cell.scene_index as usize,
-            },
-        },
+        LauncherIntent::SelectCell { cell, additive, range } => {
+            let (modifier, pane) = (SelectModifier::from_modifiers(*range, *additive), LauncherPane::Band);
+            match cell_of(*cell) {
+                Some(c) => LauncherEvent::SelectCell { cell: c, modifier, pane },
+                // 空セルは掴む実体が無いので、位置を選ぶ (選択集合は空、焦点がそこへ移って選択と同じ枠が出る。
+                // 矢印キーの起点になり、そのまま `Enter` で撃てる)。
+                None => LauncherEvent::SelectSlot {
+                    row: row_of(cell.row),
+                    scene_index: cell.scene_index as usize,
+                    modifier,
+                    pane,
+                },
+            }
+        }
         LauncherIntent::SelectScene { scene_id, additive, range } => LauncherEvent::SelectScene {
             scene_id: *scene_id,
             modifier: SelectModifier::from_modifiers(*range, *additive),

@@ -59,6 +59,42 @@ impl LauncherRow {
     }
 }
 
+/// ランチャーのセルを見せる面 (アレンジのランチャー帯 / Mixer の格子)。セルを選んだ面 (クリック / 矢印) を
+/// 運び、面ごとに違う 2 つを決める:
+///
+/// - **行の並び** ([`AppData::launcher_rows_in`](crate::app::AppData::launcher_rows_in)) — 違うのはマスターの
+///   レーン (`song_lanes`) の位置だけ。帯はアレンジと同じく先頭 (一番上)、Mixer の格子は末尾 (シーンの列の左隣、
+///   `view::mixer_columns`)。Shift+click / Shift+矢印の長方形はこの並びで解く (面の見た目と違う並びで解くと、
+///   画面で挟んでいない行のセルまで選ばれる)。
+/// - **矢印キーの向き** — 帯は 行 = 縦 / シーン = 横、Mixer の格子は縦横が入れ替わる (行 = 横の列 / シーン = 縦)。
+///   矢印は焦点を最後に置いた面 (`LauncherUiState::focus_pane`) の画面上の向きで動く。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LauncherPane {
+    #[default]
+    Band,
+    Mixer,
+}
+
+impl LauncherPane {
+    /// もう片方の面。
+    #[must_use]
+    pub fn other(self) -> Self {
+        match self {
+            Self::Band => Self::Mixer,
+            Self::Mixer => Self::Band,
+        }
+    }
+
+    /// 画面の向きの移動 (`dx` = 右が正 / `dy` = 下が正) を (行, シーン) の移動へ。
+    #[must_use]
+    pub fn row_scene_delta(self, dx: i32, dy: i32) -> (i32, i32) {
+        match self {
+            Self::Band => (dy, dx),
+            Self::Mixer => (dx, dy),
+        }
+    }
+}
+
 /// ランチャーの **セル** 1 つ。`clip_id` は行の中で一意
 /// (`clips` と `session_clips` が同じ id 空間を共有する) なので、
 /// arrangement のクリップと同じ `ClipKey` / `AutomationClipKey` で指せる
@@ -279,8 +315,9 @@ pub enum LauncherEvent {
     CycleLayout,
 
     // ---- 選択とフォーカス ---------------------------------------------
-    /// セル本体クリック = 選択 (修飾キーは既存のクリップ規約どおり)。
-    SelectCell { cell: LauncherCellKey, modifier: SelectModifier },
+    /// セル本体クリック = 選択 (修飾キーは既存のクリップ規約どおり)。`pane` = クリックした面
+    /// (Shift+click の長方形を解く並びと、続く矢印キーの向き)。キーボードの焦点もこのセルへ移る。
+    SelectCell { cell: LauncherCellKey, modifier: SelectModifier, pane: LauncherPane },
     /// シーン見出しの本体クリック = **列 (シーン) の選択**。
     ///
     /// これが無いと列そのものを指す手段が無く、列のフォローアクションは
@@ -292,15 +329,20 @@ pub enum LauncherEvent {
     /// Automation Editor)。
     /// アレンジのクリップのダブルクリックと**同じ到達先**。
     OpenCellEditor(LauncherCellKey),
-    /// キーボード操作の起点を置く (セル click / 矢印移動の着地点)。
-    /// 空セルにも置けるので id ではなく **行 + 列 index**。
-    FocusCell { row: LauncherRow, scene_index: usize },
+    /// **位置** (行 + シーンの表示位置) を選ぶ: 空セルのクリック / Launchpad のパッドの選択。空セルにも置けるので
+    /// id ではなく位置で指す (末尾の空きプレースホルダ列も)。選択はそこのセル (空なら空集合) で、
+    /// キーボードの焦点もここへ移る — 焦点と選択は 1 つ ([`AppData::select_launcher_slot`])。
+    ///
+    /// [`AppData::select_launcher_slot`]: crate::app::AppData::select_launcher_slot
+    SelectSlot { row: LauncherRow, scene_index: usize, modifier: SelectModifier, pane: LauncherPane },
     /// ポインタが乗っているセル (widget が毎フレーム更新、`None` = 帯の外)。
     /// **貼り付け先の解決**に使う — arrangement の `arrange_hovered_track` +
     /// `arrangement_hover_beat` と同じ役割。
     SetHover(Option<(LauncherRow, usize)>),
-    /// 矢印キー。`dx` = 列方向 / `dy` = 行方向 (下が正)。
-    MoveFocus { dx: i32, dy: i32 },
+    /// 矢印キー = 選択 (と焦点) を隣の位置へ移す。`dx` / `dy` は **画面の向き** (右 / 下が正) で、(行, シーン) への
+    /// 読み替えは焦点を置いた面が決める ([`LauncherPane::row_scene_delta`])。`extend` = Shift (Shift+click と
+    /// 同じ規則で範囲を広げる)。
+    MoveFocus { dx: i32, dy: i32, extend: bool },
     /// `Enter`: フォーカス中のセルを撃つ (空セルならその行を止める)。
     LaunchFocused,
 

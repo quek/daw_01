@@ -115,7 +115,21 @@ impl AppData {
     /// ランチャーのセル / シーンが見えているか (アレンジのランチャー帯か、Mixer の格子)。
     #[must_use]
     pub(crate) fn launcher_cells_shown(&self) -> bool {
-        self.arrangement_shown() || (self.cur.view.panels.mixer_open && self.cur.view.mixer_launcher_open)
+        use crate::event_launcher::LauncherPane;
+        self.launcher_pane_shown(LauncherPane::Band) || self.launcher_pane_shown(LauncherPane::Mixer)
+    }
+
+    /// 面 `pane` にセルが見えているか。帯はアレンジの段が出ていて「アレンジのみ」でないとき (アレンジのみの帯は
+    /// つかみ代と返す列だけで、セルの格子を描かない)、Mixer の格子は Mixer の段が出ていて格子を開いているとき。
+    #[must_use]
+    pub(crate) fn launcher_pane_shown(&self, pane: crate::event_launcher::LauncherPane) -> bool {
+        use crate::event_launcher::LauncherPane;
+        match pane {
+            LauncherPane::Band => {
+                self.arrangement_shown() && self.cur.view.launcher_layout != common::model::LauncherLayout::ArrangerOnly
+            }
+            LauncherPane::Mixer => self.cur.view.panels.mixer_open && self.cur.view.mixer_launcher_open,
+        }
     }
 
     /// トラックが見えているか (アレンジのヘッダか、Mixer の strip)。

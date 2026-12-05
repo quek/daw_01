@@ -1277,6 +1277,8 @@ fn dispatch_escape_key(app: &AppData, ui: &mut Ui<'_, AppData>) {
             }));
         } else if app.cur.selection.time.is_some()
             || !app.cur.selection.selected_launcher_cells.is_empty()
+            // 空セルに居るランチャーの焦点 (選択集合は空でも選択と同じ枠が出ている) も Esc で外す。
+            || app.launcher_focus_ring().is_some()
             || !app.selected_note_ids().is_empty()
             || !app.cur.selection.selected_automation_points.is_empty()
             || !app.cur.selection.selected_automation_clips.is_empty()
@@ -1536,6 +1538,59 @@ mod tests {
             "1 フレームに 3 回届いたら 3 ステップ動く: got {}",
             note_start(&app)
         );
+    }
+
+    /// 矢印でセルの選択が空セルへ移っても、次の矢印もランチャーが取る (焦点と選択は 1 つ)。空セルでは選択集合が空で
+    /// `edit_surface` が面を返さないので、`launcher_is_target` が焦点を数えないと空セルで矢印が止まる。
+    #[test]
+    fn arrows_keep_moving_the_launcher_selection_through_empty_cells() {
+        let mut app = app_with_selected_launcher_cell();
+        for scene_index in [1, 2] {
+            dispatch_arrow(&mut app, PhysicalKey::ArrowRight, Modifiers::empty(), 1);
+            assert_eq!(app.cur.launcher.focus.map(|f| f.scene_index), Some(scene_index), "→ で右の空セルへ");
+            assert!(app.cur.selection.selected_launcher_cells.is_empty(), "空セルでは選択集合は空");
+        }
+    }
+
+    /// トラック 1 本・シーン 3 本で、シーン 0 にセルを置いて帯で選んだ状態。
+    fn app_with_selected_launcher_cell() -> AppData {
+        use crate::event_launcher::{LauncherEvent, LauncherPane, LauncherRow};
+        let mut app = build_app();
+        app.edit_song(|song| {
+            song.tracks.clear();
+            song.tracks.push(crate::app::track_with(|t| t.id = 1));
+            for _ in 0..3 {
+                song.push_scene();
+            }
+        });
+        let row = LauncherRow::Track(1);
+        app.handle_event(AppEvent::Launcher(LauncherEvent::CreateCell { row, scene_index: 0 }));
+        let cell = app.cell_in_row_at_scene(row, app.cur.song_doc.song().scenes[0].id).expect("セル");
+        let modifier = crate::widgets::select_modifier::SelectModifier::Single;
+        app.handle_event(AppEvent::Launcher(LauncherEvent::SelectCell { cell, modifier, pane: LauncherPane::Band }));
+        app
+    }
+
+    /// 空セルに居る焦点 (選択集合は空、選択と同じ枠が出ている) は Esc で外れ、矢印も離す。
+    #[test]
+    fn escape_releases_the_launcher_focus_on_an_empty_cell() {
+        let mut app = app_with_selected_launcher_cell();
+        dispatch_arrow(&mut app, PhysicalKey::ArrowRight, Modifiers::empty(), 1);
+        assert!(app.launcher_focus_ring().is_some(), "前提: 空セルに焦点の枠");
+        dispatch_escape(&mut app);
+        assert_eq!(app.launcher_focus_ring(), None, "Esc で枠が消える");
+        dispatch_arrow(&mut app, PhysicalKey::ArrowRight, Modifiers::empty(), 1);
+        assert_eq!(app.cur.launcher.focus, None, "矢印もランチャーへ行かない");
+    }
+
+    /// 改名中は、入力欄が画面外へ出て typing lock が外れていても、矢印がランチャーのセルを動かさない。
+    #[test]
+    fn arrows_do_not_move_launcher_cells_while_renaming() {
+        let mut app = app_with_selected_launcher_cell();
+        let before = app.cur.launcher.focus;
+        app.begin_rename(RenameTarget::Track(1), RenameSurface::Mixer);
+        dispatch_arrow(&mut app, PhysicalKey::ArrowRight, Modifiers::empty(), 1);
+        assert_eq!(app.cur.launcher.focus, before);
     }
 
     /// r.md #132: ピアノロールの上で `Shift+E` → 本番のキー定義から `AppEvent::SplitJoin` が届き、

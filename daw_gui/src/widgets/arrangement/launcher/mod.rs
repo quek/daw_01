@@ -34,7 +34,10 @@ use super::*;
 /// させない設計なので、必要な側が明示する)。
 pub(super) const ZERO_RECT: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
 
-pub(super) mod build;
+/// セルのビューの組み立て (Mixer の格子も使う)。
+pub(crate) mod build;
+/// セルの中身の写像と曲線 (Mixer の格子も使う)。
+pub(crate) mod cell_curve;
 pub(super) mod draw;
 /// 走行中セルの再生位置の見せ方 (Mixer の格子も使う)。
 pub(crate) mod progress;
@@ -42,6 +45,7 @@ pub(super) mod drag;
 pub(super) mod layout;
 pub(super) mod press;
 pub(super) mod release;
+pub(super) mod reveal;
 pub(super) mod ring;
 pub(super) mod xfer;
 
@@ -370,7 +374,7 @@ impl Default for LauncherResponse {
 
 /// 1 セル (クリップのある側) の描画情報。
 #[derive(Clone, Debug)]
-pub(super) struct LauncherCellView {
+pub(crate) struct LauncherCellView {
     /// 行内で一意なクリップ id (arrangement のクリップと同じ id 空間)。
     pub clip_id: u32,
     pub name: Arc<str>,
@@ -527,6 +531,13 @@ pub(super) struct LauncherView {
     /// 受け持ち範囲が動いた回数と、動いた先の枠 (`MidiState::ring_reveal*`)。回数が変わったフレームだけ帯がその枠を
     /// 追う (2 台つないでいても、動かした方を追う)。Launchpad が無ければ枠は `None`。
     pub ring_reveal: (u64, Option<LauncherRingView>),
+    /// キーボードの焦点 (行, シーンの表示位置) — ランチャーのセル面が直近確定面のときだけ
+    /// (`AppData::launcher_focus_ring`)。空セル (とグループ行のまとめセル) の上に選択と同じ枠を描く
+    /// (焦点と選択は 1 つ。クリップのあるセルは [`Self::selected`] の枠が受け持つ)。
+    pub focus: Option<(ArrangementRowKey, usize)>,
+    /// 矢印で焦点を動かした後、帯がまだ焦点を追っていない (`LauncherUiState::focus_reveal_pending`)。立っている
+    /// フレームだけ帯が焦点を追い、追ったら下ろす。
+    pub focus_reveal: bool,
 }
 
 /// Launchpad の受け持ち範囲 1 つ。帯の上では「8 本のトラックの行 × 8 列のシーン」。

@@ -43,6 +43,8 @@ pub mod master_strip_ui;
 pub mod menu_bar;
 /// トランスポートの「Learn」を右クリックで開く MIDI 割り当ての一覧。
 pub mod midi_bindings_list;
+/// Mixer の列の並び (ストリップ + オートメーションレーンの列、r.md #164)。
+pub mod mixer_columns;
 pub mod mixer_launcher;
 pub mod mixer_strips;
 pub mod modulation;

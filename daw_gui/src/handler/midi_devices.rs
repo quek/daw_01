@@ -118,14 +118,13 @@ impl AppData {
                 self.send_atomic(|app| app.fire_bind_target(BindingTarget::LaunchScene { scene_id }, pressed));
             }
             Action::SelectCell { track_id, scene_id } => {
-                let row = LauncherRow::Track(track_id);
+                // パッドは画面の面ではないので、矢印の向きは焦点を置いていた面のまま。
                 if let Some(scene_index) = self.cur.song_doc.song().scene_index(scene_id) {
-                    self.handle_event(AppEvent::Launcher(LauncherEvent::FocusCell { row, scene_index }));
-                }
-                if let Some(cell) = self.cell_in_row_at_scene(row, scene_id) {
-                    self.handle_event(AppEvent::Launcher(LauncherEvent::SelectCell {
-                        cell,
+                    self.handle_event(AppEvent::Launcher(LauncherEvent::SelectSlot {
+                        row: LauncherRow::Track(track_id),
+                        scene_index,
                         modifier: crate::widgets::select_modifier::SelectModifier::Single,
+                        pane: self.cur.launcher.focus_pane,
                     }));
                 }
             }
