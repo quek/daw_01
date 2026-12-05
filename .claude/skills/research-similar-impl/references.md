@@ -79,7 +79,7 @@ IPC の形・イベントの流れ) の目安にとどめ、実装はベスト�
 | スレッドチェック | `clap_host_thread_check` (main thread / audio thread の判定) |
 | ウィンドウ埋め込み | `SetParent`, `SetWindowLongPtrW(GWL_STYLE)`, `raw-window-handle` |
 | 低レイテンシ I/O | `cpal::Stream`, WASAPI exclusive mode |
-| MIDI 入力 / SMF 読み書き | `midir::MidiInput` (`daw_gui/src/midi.rs`)、`midly` (`daw_gui/src/midi_import.rs` / `midi_export.rs`) |
+| MIDI 入力 / SMF 読み書き | `midir::MidiInput` (`daw_gui/src/midi/hub.rs`)、`midly` (`daw_gui/src/midi_import.rs` / `midi_export.rs`) |
 | gui_01 ボタン / フェーダー / ノブ | `Ui::button_at(id, label, rect, on_click)`, `fader_at`, `knob_at`, `text_input_at`, `checkbox_at` |
 | gui_01 カスタム描画 | `Ui::heavy(id, |hctx| { hctx.cached(viewport_key, |hctx| { hctx.push_rect/text/lines(...) }) })` |
 | gui_01 レイアウト | `LayoutPass::new() → leaf / flex / compute_at → rect(node)` (taffy flexbox ラッパー) |

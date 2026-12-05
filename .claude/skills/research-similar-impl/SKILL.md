@@ -119,4 +119,4 @@ API が違うことがある。**main だけ見てレポートすると誤った
 - Rust 設計パターンは `clack` / `nih-plug` を参照する
 - 自プロジェクト前作 (`sing_like_coding`) の既存パターンも参照する
 - gui_01 関連は `ui/crates/examples/` と `ui/crates/ui/src/` を参照
-- windows crate / clap-sys / gui_01 の API 確認は省略しない
+- 調査対象が windows crate / clap-sys / gui_01 の API に触れるなら、そのシグネチャ確認 (手順 5) は省略しない

@@ -117,8 +117,8 @@ example を実機検証する前に必ず `cargo run --bin <name>` または `ca
 ### デバッグの層 (root「デバッグ」の上乗せ)
 - **上流→下流**: OS イベント → winit AppEvent → InputAccumulator → `Ui::frame` → widget → Edit
   → Model → render。`Ui::frame` → render → 表示 のサイクル全体で見る
-- クリック・キーバインドは「動いた / 動いてない」が見えないので `tracing::info!` を該当層に
-  仕込んで切り分ける (root の `.claude/skills/debug-ui/SKILL.md`)
+- クリック・キーバインドは「動いた / 動いてない」が見えないので、一時的な `eprintln!` を該当層に
+  仕込んで切り分ける (daw-ui core / platform は `tracing` に依存しない。手順は root の `.claude/skills/debug-ui/SKILL.md`)
 
 ## 既知の罠 (winit / wgpu / glyphon / taffy)
 
@@ -130,24 +130,24 @@ sub-pixel quad / TSF / wgpu 29.x の offscreen・uniform / text_input のタイ�
 - **Alt-Tab 復帰直後のクリック** で OS が `WM_MOUSEMOVE` を送らず、winit の `cur_pos` が更新されないまま `MouseInput` が来る。`crates/platform/src/winit_backend.rs` で OS にカーソル位置を問い合わせて synthetic な `PointerMoved` を先に流す対処を入れてある (daw_gui は自前の `Runner` で winit のイベントを受けるので、同じ対処は `daw_gui/src/view/runner.rs` の `Runner::sync_pointer_from_os`)。Alt-Tab 後の最初のクリックの hit-test で空振りする症状を見たら、まずこの workaround を疑う。
 - **修飾キー**: `WindowEvent::ModifiersChanged(Modifiers)` は `mods.state()` で `ModifiersState` を取り、`control_key()` / `shift_key()` / `alt_key()` / `super_key()` の **新スタイル名** を使う。0.29 以前の `ctrl()` 等は使えない。
 - **Modifiers** は MouseInput より先に届く前提で `InputAccumulator` 単独で track してよい。`MouseInput` に modifier を載せるパスは作らない (二重管理を避ける)。
-- **drag 系 widget での Alt 真値**: 上の「Modifiers が先に届く」 性質の裏返しとして、 ユーザが Alt + マウスを **同時に** 離した release frame では `pointer.modifiers.alt` が **既に false** になっていることがある (ModifiersChanged が MouseInput(Released) より先に dispatch されるため)。 drag 中は Alt が押されていたのに release で「カクッ」と grid に飛ぶ symptom の正体。 **対処**: drag session 構造体側で `last_alt: bool` を持ち、 continuation frame (`!primary_just_released`) で毎フレーム update、 release frame では update を skip して直前値を保持する。 **drag overlay (描画 preview) と release commit (Edit 発行) の両方が `nd.last_alt` を読む**。 `pointer.modifiers.alt` を直接見ると overlay と commit が異なる alt 値で snap 計算を走らせて乖離する。 過去 (M9 Phase 60) に sticky alt (`any_alt: 一度でも true なら以後永続 true`) で誤魔化した実装は「Alt を一瞬触っただけで以後永続 raw」 という UX 不自然性も持っていたため、 Phase 60 visual verify follow-up で `last_alt` 単一真値に統一して廃止。
-- **drag 系 widget の snap は「絶対位置 snap」 (delta-snap NG)**: `view.snap.snap_beat_delta(raw_delta, alt, zoom)` で **delta だけを round** すると、 anchor が grid 外に既にずれている場合 (例: 前回 Alt+drag で +0.078 拍ずらした) に release してもずれが永久残る (raw_delta が grid 倍数なら snap 後も同じ delta を加算するだけ → user 視点「grid に吸着しない」)。 **正しい実装**: anchor 0 の **編集対象端の絶対位置** (Move/ResizeLeft = `start_beat` / ResizeRight = `start_beat + len_beats`) を `snap_beat(pivot + raw_delta, alt, zoom)` で round → 差分 (`adjusted_delta`) を全 anchor に適用。 これで (a) 単一選択は最終位置が grid 上、 (b) 複数選択は anchor 0 が grid 上に吸着しつつ相対関係維持、 (c) overlay と release commit が同じ helper を共有して描画 / commit 完全一致。 Cubase / Live と同じ「nearest grid alignment」 動作。 helper は widget 内 internal fn `compute_*_drag_beat_delta` (arrangement.rs / piano_roll.rs) として定義済。
+- **drag 系 widget での Alt 真値**: 上の「Modifiers が先に届く」 性質の裏返しとして、 ユーザが Alt + マウスを **同時に** 離した release frame では `pointer.modifiers.alt` が **既に false** になっていることがある (ModifiersChanged が MouseInput(Released) より先に dispatch されるため)。 drag 中は Alt が押されていたのに release で「カクッ」と grid に飛ぶ symptom の正体。 **対処**: drag session 構造体側で `last_alt: bool` を持ち、 continuation frame (`!primary_just_released`) で毎フレーム update、 release frame では update を skip して直前値を保持する。 **drag overlay (描画 preview) と release commit (Edit 発行) の両方が `nd.last_alt` を読む**。 `pointer.modifiers.alt` を直接見ると overlay と commit が異なる alt 値で snap 計算を走らせて乖離する。 sticky alt (一度でも true なら以後ずっと true) で代用しない — Alt を一瞬触っただけで以後ずっと raw になる。
+- **drag 系 widget の snap は「絶対位置 snap」 (delta-snap NG)**: `view.snap.snap_beat_delta(raw_delta, alt, zoom)` で **delta だけを round** すると、 anchor が grid 外に既にずれている場合 (例: 前回 Alt+drag で +0.078 拍ずらした) に release してもずれが永久残る (raw_delta が grid 倍数なら snap 後も同じ delta を加算するだけ → user 視点「grid に吸着しない」)。 **正しい実装**: anchor 0 の **編集対象端の絶対位置** (Move/ResizeLeft = `start_beat` / ResizeRight = `start_beat + len_beats`) を `snap_beat(pivot + raw_delta, alt, zoom)` で round → 差分 (`adjusted_delta`) を全 anchor に適用。 これで (a) 単一選択は最終位置が grid 上、 (b) 複数選択は anchor 0 が grid 上に吸着しつつ相対関係維持、 (c) overlay と release commit が同じ helper を共有して描画 / commit 完全一致。 Cubase / Live と同じ「nearest grid alignment」 動作。 helper は widget 内 internal fn `compute_*_drag_beat_delta` (`daw_gui/src/widgets/arrangement/mod.rs` / `daw_gui/src/widgets/piano_roll/geometry.rs`) として定義済。
 - **drag 系 widget の short-click 化閾値**: arrangement / piano_roll の clip / note drag は短い drag を「click」 に格下げする閾値を持つが、 旧 16px は **過剰** で user の「ちょっとずらす / ちょっと伸ばす」 操作を一律 ignore して release で元位置 / 元長さに戻る symptom が出ていた (実用 DAW は 3-5px 程度)。 **正しい設計** は三条件 AND:
   1. **Resize (Left/Right) は閾値関係なく常に commit** (resize handle 上の click は意味がない)
   2. **Move + Alt 押下中は閾値 skip** (Alt は raw 微調整の明示意図)
   3. **Move + Alt なしは jitter 用 4px 閾値** (mouse jitter のみ ignore)
   実装は `let demote = matches!(nd.kind, ClipDragKind::Move) && !nd.last_alt && dist < 4.0;`。 user 視点で「drag したら反映される」 を保証しつつ jitter は ignore できる。
-- **隣接 resize widget の共有境界は in-rect 優先 (後勝ち + 外側拡張ハンドルは内側を奪う)**: clip / note のように左右端 resize ハンドルを rect の **内外 ±handle_px** に張る widget は、 隣接要素 (`A.right == B.left`、 連続同音 note / 接触 clip) があると B の左端外側ハンドル `[B.left-px, B.left)` が **A の rect 内部に食い込む**。 hit-test を「visible 走査で match ごとに後勝ち上書き」 で書くと、 cursor が A の rect 内 (`A.right-px ≤ cx < A.right`) でも後ろの B が常に勝ち **A の右端を一切掴めない** (piano_roll #053 / M14 Phase 82)。 **正しい設計**: match を「rect 内部 (in-rect)」 と「外側拡張のみ (outer)」 の 2 tier に分け **in-rect を outer に無条件優先** (同 tier は resize edge への水平距離が近い方、 同距離は後勝ち)。 各 widget が「自分の rect 側ハンドル px を所有」 し、 共有境界は半開区間で後者 (B) 内側になる。 piano_roll は `note_hit` / `note_hover_cursor` 共有の internal `note_hit_in` で実装済 (hover カーソルが指す要素 = drag で掴む要素 を構造保証)。 **arrangement の `clip_hit` も M14 Phase 125 (#101) で同じ in-rect 優先ループに統一済** (旧「後勝ち上書き」 で隣接 clip の A 右端が B に奪われていた bug を解消)。 今後 左右端 resize ハンドルを内外に張る新 widget を足すときは、 この 2 tier (in-rect 無条件優先 / 同 tier は edge 距離) を最初から踏襲する。
+- **隣接 resize widget の共有境界は in-rect 優先 (後勝ち + 外側拡張ハンドルは内側を奪う)**: clip / note のように左右端 resize ハンドルを rect の **内外 ±handle_px** に張る widget は、 隣接要素 (`A.right == B.left`、 連続同音 note / 接触 clip) があると B の左端外側ハンドル `[B.left-px, B.left)` が **A の rect 内部に食い込む**。 hit-test を「visible 走査で match ごとに後勝ち上書き」 で書くと、 cursor が A の rect 内 (`A.right-px ≤ cx < A.right`) でも後ろの B が常に勝ち **A の右端を一切掴めない**。 **正しい設計**: match を「rect 内部 (in-rect)」 と「外側拡張のみ (outer)」 の 2 tier に分け **in-rect を outer に無条件優先** (同 tier は resize edge への水平距離が近い方、 同距離は後勝ち)。 各 widget が「自分の rect 側ハンドル px を所有」 し、 共有境界は半開区間で後者 (B) 内側になる。 piano_roll は `note_hit` / `note_hover_cursor` 共有の internal `note_hit_in` で実装済 (hover カーソルが指す要素 = drag で掴む要素 を構造保証)。 **arrangement の `clip_hit` も同じ in-rect 優先ループ**。 今後 左右端 resize ハンドルを内外に張る新 widget を足すときは、 この 2 tier (in-rect 無条件優先 / 同 tier は edge 距離) を最初から踏襲する。
 
 ### taffy 0.10
-- **`Dimension::auto()` の flex 親に `flex_basis: 0` の grow-only 子** を入れると fit-content = 0px に潰れて `flex_grow` の比例分配が起きない。`LayoutPass::flex` は親の size を `Dimension::percent(1.0)` で「親の利用可能領域いっぱい」にしてこれを回避している (Phase 5 で発見)。
+- **`Dimension::auto()` の flex 親に `flex_basis: 0` の grow-only 子** を入れると fit-content = 0px に潰れて `flex_grow` の比例分配が起きない。`LayoutPass::flex` は親の size を `Dimension::percent(1.0)` で「親の利用可能領域いっぱい」にしてこれを回避している。
 - **`FlexDirection` / `NodeId` は `taffy::prelude` 経由でしか pub されていない**。`pub use taffy::{...}` ではなく `pub use taffy::prelude::{FlexDirection, NodeId}`。
 
 ### glyphon (cosmic-text)
 - テキスト幅は `Ui::measure_text` (`crates/ui/src/text_metrics.rs`、cosmic-text で glyphon と同じ shape) で測る。`UiHost::frame` は measure 用の `FontSystem` を自前で持ち、daw_gui は renderer 所有のものを `UiHost::frame_with_fonts` で注入する (measure と raster で同じ font DB を使うため)。
 - 全テキスト (prefix + preedit + suffix) を **1 つの `GlyphArea`** で描画する方が並びの計算が安定する (glyphon が実 advance で並べる。caret / 選択の x は `Ui::measure_text` で測り、ASCII 7px / CJK 14px のような固定幅の概算は使わない)。
 
-### immediate-mode + Edit queue (M6 で UiHost が自動対処、利用者の boilerplate 不要)
+### immediate-mode + Edit queue (UiHost が自動対処、利用者の boilerplate 不要)
 - build closure は **古い model 値** で 1 度だけ走り、そのフレームの Edit は closure の後に apply される。だから Edit が出たフレームの scene は 1 つ古い値を描いている。
 - `UiHost::with_window(Arc<W>)` で構築して `ui.frame(&mut model, ...)` を呼ぶと、frame が Edit の apply と、Edit / focus 変化があったときの `request_redraw` を内部で行い、apply 後の値は次のフレームで描かれる。利用者は apply ループも redraw 判定も書かない (全 example に同じ boilerplate を書かせたら sample_edit_ops で漏れた —「使う側に boilerplate を強要しない」)。
 - audio thread 連携等の advanced 用途では `frame_to_edits(&model, ...) -> Vec<Edit<M>>` を使う (利用者が apply タイミングと request_redraw 制御)。
@@ -195,7 +195,7 @@ sub-pixel quad / TSF / wgpu 29.x の offscreen・uniform / text_input のタイ�
 - 値は矩形内の座標 (px) のまま返す。意味 (周波数 / ゲイン) への写像は caller が持つ (core にドメイン知識を入れない)。
 
 ### widget state の downcast
-- `state: HashMap<WidgetId, Box<dyn WidgetState>>` から型復元するとき、`Box<dyn WidgetState>` 自身に WidgetState の blanket impl が当たって外側 Box の TypeId を返すバグに注意。`&mut **entry` で明示的に deref してから `as_any_mut().downcast_mut::<S>()` する (M2 で修正、回帰テスト済)。
+- `state: HashMap<WidgetId, Box<dyn WidgetState>>` から型復元するとき、`Box<dyn WidgetState>` 自身に WidgetState の blanket impl が当たって外側 Box の TypeId を返すバグに注意。`&mut **entry` で明示的に deref してから `as_any_mut().downcast_mut::<S>()` する (回帰テストあり)。
 
 ### shortcut の属性は **登録側が宣言** する (`set_typing_only` / `set_repeatable`)
 
@@ -215,7 +215,7 @@ sub-pixel quad / TSF / wgpu 29.x の offscreen・uniform / text_input のタイ�
   `"daw.goto_timeline_home"` のような **アプリ固有 name** をハードコードしていた
   (= 汎用 UI ライブラリがドメイン知識を持つ)。 属性は binding の性質なので登録側が持つ。
 
-### text_input の buffer 動作 (M14 Phase 59 で uncontrolled 化)
+### text_input の buffer 動作 (uncontrolled)
 - **`text_input_at` は `was_focused == true` 中は `TextInputState.buffer_text` を source-of-truth にする** (uncontrolled mode)。`text` 引数は **gained_focus 時の初期値** としてのみ使われ、 focus 中の typing は buffer を mutate する (毎フレーム reset しない)。 これにより piano_roll の歌詞 inline 編集 (#017) など「commit するまで model に書かない」 UX が caller boilerplate なしで実現可能。
 - **focus 中に外部から `text` 引数が変わっても buffer は反映しない** (= ユーザの typing が消えない)。 controlled 動作 (per-keystroke の model 更新) を望むなら caller が on_change で model 更新する既存パターンで OK (text == buffer なので挙動完全互換)。
 - **再表示時の state stale**: 同一 widget id を invisible 期間後に再 show する場合、 `state.last_focused == true` (前 session の終了状態) が残ると gained_focus が発火せず buffer / 全選択 reset が走らない。 `text_input_at_focused` は `was_widget_visible_last_frame == false` 時に `state.last_focused = false` を強制 reset することで対処済 (歌詞編集の「分配済 1 文字 + 全選択」 を保証)。
