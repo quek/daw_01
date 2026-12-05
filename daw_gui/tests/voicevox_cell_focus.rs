@@ -62,6 +62,7 @@ fn sing_content(song: &mut common::model::Song, lyric: &str) -> common::model::C
                 velocity: 100,
                 lyric: Some(lyric.to_string()),
                 muted: false,
+                probability: 100,
             }],
             next_note_id: 2,
         }),

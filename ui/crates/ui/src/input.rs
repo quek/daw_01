@@ -19,7 +19,7 @@ pub struct DroppedFiles {
 
 /// 1 フレーム分のポインタ入力スナップショット。
 ///
-/// 4 つの bool flag (primary press/release + secondary press/release) は canonical な
+/// 6 つの bool flag (primary / secondary の press / release / 押下中) は canonical な
 /// pointer event 表現で、`Modifiers` と同じく否定する意図ではないので allow する。
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy, Default)]
@@ -35,6 +35,9 @@ pub struct PointerFrame {
     pub secondary_just_pressed: bool,
     /// このフレーム内で右ボタンが離された。
     pub secondary_just_released: bool,
+    /// 現在押下中 (右ボタン)。 右ドラッグの session を持つ widget と、「ボタンを押したまま Esc =
+    /// ドラッグのキャンセル」 (daw_01 r.md #127 / #162) の判定が読む。
+    pub secondary_pressed: bool,
     /// 現在の修飾キー状態 (Ctrl / Shift / Alt / Logo)。Ctrl+drag による高精度モードなどに使う。
     pub modifiers: Modifiers,
     /// このフレーム内に蓄積されたスクロール量 (物理 px)。
@@ -85,7 +88,7 @@ pub struct FrameInput {
 
 /// 連続フレームをまたいで保持する入力状態。
 ///
-/// 5 つの bool は primary/secondary press/release transition + secondary_pressed の
+/// 6 つの bool は primary / secondary の press / release transition + 押下中の
 /// canonical な pointer state で、`PointerFrame` と同じ理由で `struct_excessive_bools` は allow。
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Default)]
@@ -218,6 +221,7 @@ impl InputAccumulator {
             primary_pressed: self.primary_pressed,
             secondary_just_pressed: self.pending_secondary_just_pressed,
             secondary_just_released: self.pending_secondary_just_released,
+            secondary_pressed: self.secondary_pressed,
             modifiers: self.modifiers,
             scroll_delta: self.accumulated_scroll,
         };

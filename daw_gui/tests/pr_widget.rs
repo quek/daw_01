@@ -272,6 +272,154 @@ fn delete_shortcut_removes_selected_note() {
 }
 
 // ============================================================
+// r.md #162: 右ドラッグ削除
+// ============================================================
+
+fn right_press(x: f32, y: f32) -> PointerFrame {
+    PointerFrame {
+        pos: Some((x, y)),
+        secondary_just_pressed: true,
+        secondary_pressed: true,
+        ..PointerFrame::default()
+    }
+}
+fn right_hold(x: f32, y: f32) -> PointerFrame {
+    PointerFrame { pos: Some((x, y)), secondary_pressed: true, ..PointerFrame::default() }
+}
+fn right_release(x: f32, y: f32) -> PointerFrame {
+    PointerFrame { pos: Some((x, y)), secondary_just_released: true, ..PointerFrame::default() }
+}
+/// `pitch` の行の上端 y (= そのノート矩形の top)。
+fn row_top(pitch: u8) -> f32 {
+    GRID_Y + (84.0 - f32::from(pitch)) * 14.0
+}
+
+/// 空白から押して 1 フレームで 3 つのノートを飛び越える速いドラッグでも、通り道 (前フレーム →
+/// 今フレームの線分) のノートを全部拾う。 通ったノートはその場で描かれなくなり、 Song は離すまで
+/// 触らない。 離すと 1 回で消え、 undo 1 回で全部戻る。 選択に入っていた分は選択から外れる。
+#[test]
+fn 右ドラッグで通ったノートを離したときにまとめて消す() {
+    let (mut app, _a, _p) = build_app();
+    // A / B / C は 60 の行 (1, 3, 5 拍)、 D は 64 の行 (通らない)。
+    let notes = vec![
+        mk_note(60, 1.0, 1.0, 100),
+        mk_note(60, 3.0, 1.0, 100),
+        mk_note(64, 3.0, 1.0, 100),
+        mk_note(60, 5.0, 1.0, 100),
+    ];
+    setup_clip(&mut app, 1, 10, notes);
+    // A と D を選ぶ (範囲は 1..4 拍 × {60, 64} なので B も入る)。
+    app.handle_event(daw_gui::app::AppEvent::SetNoteSelection(vec![
+        AppData::pack_note_id(0, 0),
+        AppData::pack_note_id(0, 2),
+    ]));
+    let mut host = UiHost::<AppData>::no_redraw();
+    let y = pitch_y(60);
+
+    // 描画の検査は B / C で見る (A の左上は選択範囲の帯の左上と重なる)。
+    let scene = drive(&mut host, &mut app, pointer_input(right_press(beat_x(0.5), y)));
+    for beat in [3.0, 5.0] {
+        assert!(!rects_at(&scene, beat_x(beat), row_top(60)).is_empty(), "押した時点では {beat} 拍のノートが描かれている");
+    }
+    let scene = drive(&mut host, &mut app, pointer_input(right_hold(beat_x(6.5), y)));
+    for beat in [3.0, 5.0] {
+        assert!(rects_at(&scene, beat_x(beat), row_top(60)).is_empty(), "通った {beat} 拍のノートは描かれない");
+    }
+    assert!(!rects_at(&scene, beat_x(3.0), row_top(64)).is_empty(), "通っていない D は描かれる");
+    assert_eq!(clip_notes(&app, 1, 10).len(), 4, "離すまで Song は触らない");
+
+    drive_pointer(&mut host, &mut app, right_release(beat_x(6.5), y));
+    let left = clip_notes(&app, 1, 10);
+    assert_eq!(left.len(), 1, "A / B / C が消える: got {left:?}");
+    assert_eq!((left[0].pitch, left[0].start_beat), (64, 3.0), "D は残る");
+    assert_eq!(app.selected_note_ids(), vec![AppData::pack_note_id(0, 0)], "選択は残った D だけ");
+
+    app.handle_event(daw_gui::app::AppEvent::Undo);
+    assert_eq!(clip_notes(&app, 1, 10).len(), 4, "undo 1 回で全部戻る");
+}
+
+/// ノートの上で押して (押した位置の 1 つ) 隣へ通しても、 押したまま Esc なら何も消えない。
+/// Esc のフレームから隠していたノートが描かれ直し、 その後に離しても消えない。
+#[test]
+fn 右ドラッグ削除は押したまま_esc_で何も消さない() {
+    let (mut app, _a, _p) = build_app();
+    setup_clip(&mut app, 1, 10, vec![mk_note(60, 1.0, 1.0, 100), mk_note(60, 3.0, 1.0, 100)]);
+    let mut host = UiHost::<AppData>::no_redraw();
+    let y = pitch_y(60);
+    drive_pointer(&mut host, &mut app, right_press(beat_x(1.5), y));
+    let scene = drive(&mut host, &mut app, pointer_input(right_hold(beat_x(3.5), y)));
+    assert!(rects_at(&scene, beat_x(1.0), row_top(60)).is_empty(), "押した位置のノートは隠れている");
+    let mut esc = pointer_input(right_hold(beat_x(3.5), y));
+    esc.keyboard = vec![key(PhysicalKey::Escape)];
+    let scene = drive(&mut host, &mut app, esc);
+    assert!(!rects_at(&scene, beat_x(1.0), row_top(60)).is_empty(), "Esc のフレームで隠していたノートが戻る");
+    drive_pointer(&mut host, &mut app, right_release(beat_x(3.5), y));
+    assert_eq!(clip_notes(&app, 1, 10).len(), 2, "何も消えない");
+}
+
+/// 右ドラッグ中に左を押したら、右ドラッグ削除は取り消して左に譲る。 左の編集もノートを位置
+/// (packed id) で掴むので、 右の確定で index が詰まると左を離したときに別のノートを動かしてしまう。
+#[test]
+fn 右ドラッグ削除は左を押したら取り消す() {
+    let (mut app, _a, _p) = build_app();
+    setup_clip(
+        &mut app,
+        1,
+        10,
+        vec![mk_note(60, 1.0, 1.0, 100), mk_note(60, 3.0, 1.0, 100), mk_note(64, 3.0, 1.0, 100)],
+    );
+    let mut host = UiHost::<AppData>::no_redraw();
+    let y = pitch_y(60);
+    drive_pointer(&mut host, &mut app, right_press(beat_x(0.5), y));
+    let scene = drive(&mut host, &mut app, pointer_input(right_hold(beat_x(3.5), y)));
+    assert!(rects_at(&scene, beat_x(3.0), row_top(60)).is_empty(), "通ったノートは隠れている");
+    // 右を押したまま、 音高 64 のノートの上で左を押す。
+    let both = PointerFrame { primary_just_pressed: true, primary_pressed: true, ..right_hold(beat_x(3.5), pitch_y(64)) };
+    let scene = drive(&mut host, &mut app, pointer_input(both));
+    assert!(!rects_at(&scene, beat_x(3.0), row_top(60)).is_empty(), "左を押したフレームで隠していたノートが戻る");
+    let left_up = PointerFrame { primary_just_released: true, ..right_hold(beat_x(3.5), pitch_y(64)) };
+    drive_pointer(&mut host, &mut app, left_up);
+    drive_pointer(&mut host, &mut app, right_release(beat_x(3.5), pitch_y(64)));
+    assert_eq!(clip_notes(&app, 1, 10).len(), 3, "何も消えない");
+}
+
+/// 離したのを受け取れなかったら (浮動窓の上で離した等で、ボタンが上がったフレームしか来ない)
+/// session を捨てる。 押していないホバーでノートを消し続けず、 後の右クリックで消えもしない。
+#[test]
+fn 右ドラッグ削除は離したのを取りこぼしたら捨てる() {
+    let (mut app, _a, _p) = build_app();
+    setup_clip(&mut app, 1, 10, vec![mk_note(60, 1.0, 1.0, 100), mk_note(60, 3.0, 1.0, 100)]);
+    let mut host = UiHost::<AppData>::no_redraw();
+    let y = pitch_y(60);
+    drive_pointer(&mut host, &mut app, right_press(beat_x(0.5), y));
+    // 離した合図が来ないまま、ボタンが上がった状態でノートの上をホバーする。
+    let scene = drive(&mut host, &mut app, pointer_input(PointerFrame { pos: Some((beat_x(3.5), y)), ..PointerFrame::default() }));
+    assert!(!rects_at(&scene, beat_x(3.0), row_top(60)).is_empty(), "押していないホバーでは隠れない");
+    // 後で鍵盤の上を右クリックしても、何も消えない。
+    drive_pointer(&mut host, &mut app, right_press(GRID_X - 10.0, y));
+    drive_pointer(&mut host, &mut app, right_release(GRID_X - 10.0, y));
+    assert_eq!(clip_notes(&app, 1, 10).len(), 2, "何も消えない");
+}
+
+/// 動かさない右クリックは、その位置のノートを 1 つだけ消す。 鍵盤の上の右クリックは何もしない。
+#[test]
+fn 右クリックはその位置のノートを_1_つ消す() {
+    let (mut app, _a, _p) = build_app();
+    setup_clip(&mut app, 1, 10, vec![mk_note(60, 1.0, 1.0, 100), mk_note(60, 3.0, 1.0, 100)]);
+    let mut host = UiHost::<AppData>::no_redraw();
+    let y = pitch_y(60);
+    drive_pointer(&mut host, &mut app, right_press(GRID_X - 10.0, y));
+    drive_pointer(&mut host, &mut app, right_release(GRID_X - 10.0, y));
+    assert_eq!(clip_notes(&app, 1, 10).len(), 2, "鍵盤の上では消えない");
+
+    drive_pointer(&mut host, &mut app, right_press(beat_x(3.5), y));
+    drive_pointer(&mut host, &mut app, right_release(beat_x(3.5), y));
+    let left = clip_notes(&app, 1, 10);
+    assert_eq!(left.len(), 1, "押した位置のノートだけ消える: got {left:?}");
+    assert_eq!(left[0].start_beat, 1.0);
+}
+
+// ============================================================
 // selection (click / marquee replace / union / xor)
 // ============================================================
 
@@ -443,6 +591,79 @@ fn repro33_velocity_same_beat_prefers_selection() {
 }
 
 // ============================================================
+// r.md #163: 下段レーンの「Velocity / 確率」切り替え
+// ============================================================
+
+/// 切り替えはレーン左 (鍵盤の真下、x 0..56 × y 540..600) に縦 2 段: 上 = Velocity / 下 = 確率。
+const SWITCH_X: f32 = 28.0;
+const SWITCH_PROBABILITY_Y: f32 = 578.0;
+
+fn click(host: &mut UiHost<AppData>, app: &mut AppData, x: f32, y: f32) {
+    drive_pointer(host, app, press(x, y, no_mods()));
+    drive_pointer(host, app, release(x, y, no_mods()));
+}
+
+/// 「確率」に切り替えると、同じロリポップの drag が発音確率を書く (ベロシティは触らない)。
+/// 切り替えは見方の都合なので dirty を立てず、確率の drag は 1 Undo step。
+#[test]
+fn lane_switch_to_probability_then_drag_sets_probability() {
+    let (mut app, _a, _p) = build_app();
+    setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 40)]); // bar x = 184
+    app.cur.song_doc.mark_saved();
+    let mut host = UiHost::<AppData>::no_redraw();
+    click(&mut host, &mut app, SWITCH_X, SWITCH_PROBABILITY_Y);
+    assert_eq!(app.cur.view.piano_roll_lane, common::model::PianoRollLane::Probability);
+    assert!(!app.cur.song_doc.is_dirty(), "レーンの切り替えは dirty を立てない");
+
+    let undo_before = app.cur.song_doc.undo_depth();
+    drive_pointer(&mut host, &mut app, press(184.0, 590.0, no_mods()));
+    drive_pointer(&mut host, &mut app, hold(184.0, 575.0, no_mods()));
+    drive_pointer(&mut host, &mut app, release(184.0, 575.0, no_mods()));
+    let n = &clip_notes(&app, 1, 10)[0];
+    assert!((30..=60).contains(&n.probability), "頭を上端まで行かない高さへ: got {}", n.probability);
+    assert_eq!(n.velocity, 40, "確率のレーンではベロシティを触らない");
+    assert_eq!(app.cur.song_doc.undo_depth(), undo_before + 1, "1 drag = 1 Undo step");
+
+    // 下端より下まで引くと 0% (鳴らないノート) にできる。
+    drive_pointer(&mut host, &mut app, press(184.0, 575.0, no_mods()));
+    drive_pointer(&mut host, &mut app, hold(184.0, 650.0, no_mods()));
+    drive_pointer(&mut host, &mut app, release(184.0, 650.0, no_mods()));
+    assert_eq!(clip_notes(&app, 1, 10)[0].probability, 0);
+}
+
+/// 歌唱トラック (VOICEVOX、事前合成) には発音確率が効かないので、表示中が歌唱クリップだけなら切り替えを出さず
+/// (押しても何も起きない)、保存された切り替えが「確率」でもレーンはベロシティを編集する。
+#[test]
+fn vocal_only_clip_offers_no_probability_lane() {
+    use common::model::{Device, PluginInstance};
+    let (mut app, _a, _p) = build_app();
+    setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 40)]);
+    app.edit_song(|song| {
+        song.tracks[0].devices.push(Device::Plugin(PluginInstance::with_ports(
+            common::plugin_db::BUILTIN_ID_VOICEVOX.to_string(),
+            common::plugin_format::PluginFormat::Builtin,
+            common::port_config::PortConfig { has_note_input: true, has_audio_output: true, ..Default::default() },
+        )));
+    });
+    assert!(app.cur.song_doc.song().tracks[0].is_voicevox_vocal());
+    let mut host = UiHost::<AppData>::no_redraw();
+    click(&mut host, &mut app, SWITCH_X, SWITCH_PROBABILITY_Y);
+    assert_eq!(
+        app.cur.view.piano_roll_lane,
+        common::model::PianoRollLane::Velocity,
+        "歌唱クリップだけなら切り替えは出ない"
+    );
+
+    app.cur.view.piano_roll_lane = common::model::PianoRollLane::Probability;
+    drive_pointer(&mut host, &mut app, press(184.0, 590.0, no_mods()));
+    drive_pointer(&mut host, &mut app, hold(184.0, VEL_Y_HIGH, no_mods()));
+    drive_pointer(&mut host, &mut app, release(184.0, VEL_Y_HIGH, no_mods()));
+    let n = &clip_notes(&app, 1, 10)[0];
+    assert!(n.velocity > 100, "レーンはベロシティを編集する: got {}", n.velocity);
+    assert_eq!(n.probability, 100, "歌唱ノートの確率は触らない");
+}
+
+// ============================================================
 // ruler: playhead seek / loop range
 // ============================================================
 
@@ -540,6 +761,26 @@ fn edge_autoscroll_horizontal_on_note_drag() {
         app.pianoroll_scroll_beat()
     );
     drive_pointer(&mut host, &mut app, release(796.0, y, no_mods()));
+}
+
+/// 時間範囲のドラッグ (空き grid から) も端で自動スクロールし、 範囲は掴んだ拍から
+/// スクロール後の拍まで伸びる (旧・矩形選択の state を見ていて、 範囲に置き換えた後は動いていなかった)。
+#[test]
+fn edge_autoscroll_on_range_drag() {
+    let (mut app, _a, _p) = build_app();
+    setup_clip(&mut app, 1, 10, vec![]);
+    let mut host = UiHost::<AppData>::no_redraw();
+    let y = pitch_y(60);
+    drive_pointer(&mut host, &mut app, press(beat_x(1.0), y, no_mods()));
+    drive_pointer(&mut host, &mut app, hold(796.0, y, no_mods()));
+    let scrolled = app.pianoroll_scroll_beat();
+    assert!(scrolled > 0.0, "右端の範囲ドラッグで前方へスクロール: got {scrolled}");
+    drive_pointer(&mut host, &mut app, release(796.0, y, no_mods()));
+    let sel = app.cur.selection.time.clone().expect("範囲が立つ");
+    assert!((sel.start_beat - 1.0).abs() < 1e-3, "掴んだ拍のまま: got {}", sel.start_beat);
+    // 離した x の拍 = スクロール量 + (796 - grid.x) / 64。 スクロールしなければ 11.5625 止まり。
+    let expected = f64::from(scrolled) + f64::from(796.0 - GRID_X) / 64.0;
+    assert!((sel.end_beat - expected).abs() < 1e-3, "スクロール後の拍まで伸びる: got {} / want {expected}", sel.end_beat);
 }
 
 // ============================================================

@@ -57,9 +57,10 @@ fn clipped(real: Inputs, rect: Rect) -> Inputs {
                 primary_just_released: dragging && p.primary_just_released,
                 primary_pressed: dragging && p.primary_pressed,
                 secondary_just_pressed: false,
-                // 右ボタンのドラッグは「押している」を持たないので、離した合図だけは常に通す
+                // 右ボタンは押下の合図を外で始めさせず、離した合図だけは常に通す
                 // (中で始めた右ドラッグが終われなくならないように。位置が無ければ click にはならない)。
                 secondary_just_released: p.secondary_just_released,
+                secondary_pressed: p.secondary_pressed && !p.secondary_just_pressed,
                 modifiers: p.modifiers,
                 scroll_delta: (0.0, 0.0),
             }

@@ -125,7 +125,7 @@ fn 無効な_vocal_トラックの歌唱メタデータは送らない() {
     let (track_id, device_id) = (100_u32, 5_u64);
     app.edit_song(|song| {
         let cid = song.alloc_content_id();
-        let note = Note { id: 1, start_beat: 0.0, duration_beats: 1.0, pitch: 60, velocity: 100, lyric: Some("ら".into()), muted: false };
+        let note = Note { id: 1, start_beat: 0.0, duration_beats: 1.0, pitch: 60, velocity: 100, lyric: Some("ら".into()), muted: false, probability: 100 };
         song.clip_contents.insert(cid, ClipContent::Midi(MidiContent { notes: vec![note], next_note_id: 2 }));
         let mut track = Track { id: track_id, ..Track::default() };
         track.devices.push(Device::Plugin(PluginInstance {

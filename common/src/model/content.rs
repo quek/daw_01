@@ -1475,7 +1475,7 @@ impl Default for TextEvent {
 /// start; `duration_beats` is the note length. `pitch` is a MIDI key
 /// (0..=127), `velocity` is 0..=127. `lyric` is attached for VOICEVOX
 /// singing synthesis and is `None` for purely instrumental tracks.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode)]
 pub struct Note {
     /// v29: content 内で安定な note id (`MidiContent.next_note_id` 採番、`0`
     /// = 未採番 sentinel — `ClipContent::ensure_element_ids` が load 時に
@@ -1496,6 +1496,40 @@ pub struct Note {
     /// `false` に forward-migrate。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub muted: bool,
+    /// r.md #163: 発音確率 (%、`0..=100`。範囲外は 100 として扱う)。再生のたび (ループの周回 /
+    /// セルの周回 / 書き出し) に、note-on を出す時点で 1 回だけ振って鳴らすかを決める (daw_audio の
+    /// 発音台帳 `NoteLedger::roll`)。既定 [`FULL_NOTE_PROBABILITY`] (= 必ず鳴る) は保存しない
+    /// ので、v49 以前のファイルと確率を触っていないノートの見た目は変わらない。整数で持つのは、
+    /// load のたびに比較が揺れて dirty が立つ類の問題を避けるため。VOICEVOX の歌唱ノートは事前合成
+    /// なので対象外 (engine は歌唱トラックでは振らない)。MIDI ファイルへの書き出しには載せない。
+    #[serde(default = "full_note_probability", skip_serializing_if = "is_full_note_probability")]
+    pub probability: u8,
+}
+
+/// r.md #163: [`Note::probability`] の既定値 (必ず鳴る)。
+pub const FULL_NOTE_PROBABILITY: u8 = 100;
+
+fn full_note_probability() -> u8 {
+    FULL_NOTE_PROBABILITY
+}
+
+fn is_full_note_probability(p: &u8) -> bool {
+    *p == FULL_NOTE_PROBABILITY
+}
+
+impl Default for Note {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            start_beat: 0.0,
+            duration_beats: 0.0,
+            pitch: 0,
+            velocity: 0,
+            lyric: None,
+            muted: false,
+            probability: FULL_NOTE_PROBABILITY,
+        }
+    }
 }
 
 // =============================================================================

@@ -37,6 +37,7 @@ fn note(id: u32, start: f64, len: f64, pitch: u8, lyric: Option<&str>) -> Note {
         velocity: 90,
         lyric: lyric.map(str::to_string),
         muted: false,
+        probability: 100,
     }
 }
 

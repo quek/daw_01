@@ -409,6 +409,7 @@ mod tests {
             velocity: 100,
             lyric: Some("ら".into()),
             muted: false,
+            probability: 100,
         }];
         let lipsync = crate::voicevox::build_sing_query(&notes, 120.0);
         let phrase = crate::voicevox_phrase::Phrase {

@@ -126,6 +126,8 @@ pub fn split_into_phrases(entries: &[NoteMetadata], bpm: f32) -> Vec<Phrase> {
                     velocity: e.velocity,
                     lyric: (!e.lyric.is_empty()).then(|| e.lyric.clone()),
                     muted: false,
+                    // 歌唱は事前合成なので確率の対象外 (`Note::probability`)。
+                    probability: crate::model::FULL_NOTE_PROBABILITY,
                 }
             })
             .collect();
@@ -377,6 +379,7 @@ mod tests {
             velocity: 100,
             lyric: Some(lyric.to_string()),
             muted: false,
+            probability: 100,
         }
     }
 

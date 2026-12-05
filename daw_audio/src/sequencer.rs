@@ -6,7 +6,7 @@
 
 #![allow(dead_code)]
 
-use common::model::{Clip, Note, Song};
+use common::model::{Clip, FULL_NOTE_PROBABILITY, Note, Song};
 use common::process_data::MAX_EVENTS;
 use common::song_index::{RangeIndex, SongIndex};
 
@@ -208,19 +208,47 @@ fn push_on(out: &mut Vec<TimedNoteEvent>, ledger: &mut NoteLedger, clip: &Clip, 
     }
 }
 
+/// r.md #163: `note` の **1 回の発音を始める** (On の窓 / chase)。 発音確率 `probability` をここで 1 回だけ振り、
+/// 鳴らすなら [`push_on`]、鳴らさないなら台帳にこの回の休みを覚える (Off も出さない。`note_ledger` の module doc
+/// 「発音確率」)。 鳴っている音を新しい鍵盤で鳴らし直すとき (同じ回の続き) は振らずに [`push_on`] を呼ぶ。
+///
+/// バス / 台帳に空きが無ければ **振らずに** 次の窓へ回す (次の窓の chase が 1 回だけ振る)。 振ってから On や休みを
+/// 積めないと、次の窓で同じ回を振り直して実効の確率が変わる / 休んだ回が途中から鳴る。
+fn start_pass(
+    out: &mut Vec<TimedNoteEvent>,
+    ledger: &mut NoteLedger,
+    clip: &Clip,
+    note: &Note,
+    key: u8,
+    time: u32,
+    probability: u8,
+) {
+    if out.len() >= MAX_EVENTS || !ledger.can_start(probability) {
+        return;
+    }
+    if ledger.roll(probability) {
+        push_on(out, ledger, clip, note, key, time);
+    } else {
+        ledger.rest(clip.id, note.id);
+    }
+}
+
 /// 1 つの note の On / chase / 鳴らし直し / Off をこの窓で emit する ([`collect_events_for_buffer`] の本体)。
 /// `note` は呼び出し側で muted / 長さ 0 / clip 窓外を除外済み。`key` はこの窓で鳴るべき鍵盤
-/// (移調込み、範囲外で鳴らさないなら `None`)。
+/// (移調込み、範囲外で鳴らさないなら `None`)。`probability` はこの note の発音確率 (%、確率の対象外の
+/// トラックでは 100。r.md #163)。
 ///
 /// 台帳 ([`NoteLedger`]) は note の住所 `(clip.id, note.id)` で引き、Off と鳴らし直しは **台帳の voice id と
 /// 送った鍵盤**で出す。この窓でも鳴り続ける発音には印を付ける ([`NoteLedger::keep`]) — 印の無い発音は
-/// 窓の終わりに止まる ([`collect_events_for_buffer`])。
+/// 窓の終わりに止まる ([`collect_events_for_buffer`])。発音確率で休んでいる回も同じ印で続き、終端で黙って終わる。
+#[allow(clippy::too_many_arguments)]
 fn emit_note_events(
     win: BufferWindow,
     clip: &Clip,
     clip_end_beats: f64,
     note: &Note,
     key: Option<u8>,
+    probability: u8,
     out: &mut Vec<TimedNoteEvent>,
     ledger: &mut NoteLedger,
 ) {
@@ -242,14 +270,19 @@ fn emit_note_events(
             ledger.take(clip.id, note.id, on_frame);
             out.push(off_event(on_frame, old));
         }
+        // r.md #163: 前の回の休みはこの回の頭で忘れ、この回の分を振り直す。
+        ledger.end_rest(clip.id, note.id);
         if let Some(key) = key {
-            push_on(out, ledger, clip, note, key, on_frame);
+            start_pass(out, ledger, clip, note, key, on_frame, probability);
         }
     } else if win.offset(on_abs_beat) < 0.0 {
         // 残りが 1 sample 未満の note は追わない / 鳴らし直さない (鳴らしても 1 sample の断片)。残りが
         // 1 sample 以上なら Off は `boundary_frame` で frame 1 以降に落ちるので、同時刻の Off → On
         // (`collect_events_for_buffer` 末尾の sort 契約) で On が Off の後に残る stuck note にもならない。
         let remains = (off_abs_beat - win.playhead_beats) * win.samples_per_beat >= 1.0 - 1e-6;
+        // 終わった回 (再生中に短くして終端が窓の先頭より前へ動いた等) の休みは延ばさない — 印を付けなければ
+        // 窓の終わりの突き合わせが忘れる。
+        let resting = sounding.is_none() && remains && ledger.is_resting(clip.id, note.id);
         match (sounding, key) {
             // 終わりかけ: この窓の Off (下、台帳の鍵盤) が止める。Off を取りこぼしていた発音は印が無いので
             // 窓の終わりの突き合わせが止める。
@@ -272,18 +305,24 @@ fn emit_note_events(
             // 空にする) と、範囲書き出しの走査開始と、再生中の分割で生まれた後ろの片を全部同じ条件で拾う
             // (= 経路ごとの「chase して」 flag を配らない)。定常再生中は On を出した時点で台帳に入るので
             // 二度は鳴らない。
-            (None, Some(k)) if remains => push_on(out, ledger, clip, note, k, win.time_offset),
+            // r.md #163: 発音確率で休んでいる回は終端 (下) まで休んだまま続く — chase で振り直して途中から
+            // 鳴らさない。chase で始める回 (Play の起点 / ループの巻き戻し等) は、その回の分をここで振る。
+            (None, _) if resting => ledger.keep(clip.id, note.id),
+            (None, Some(k)) if remains => start_pass(out, ledger, clip, note, k, win.time_offset, probability),
             (None, _) => {}
         }
     }
     if off_abs_beat > on_abs_beat
         && let Some(off_frame) = win.frame_in(off_abs_beat)
-        && out.len() < MAX_EVENTS
     {
+        // r.md #163: 休んだ回は Off を出さずに終える (鳴らしていない音を止めにいかない)。
+        ledger.end_rest(clip.id, note.id);
         // RT-safe: `out` 容量超過時は Off を emit せず、台帳からも外さない (= 次の窓の突き合わせ / Stop /
         // loop-wrap flush で NoteOff が送られ note が残らない)。push できない Off を握りつぶして追跡解除すると
         // stuck note になる。鳴らしていない note (On を出せなかった / 追わなかった) には出さない。
-        if let Some(s) = ledger.take(clip.id, note.id, off_frame) {
+        if out.len() < MAX_EVENTS
+            && let Some(s) = ledger.take(clip.id, note.id, off_frame)
+        {
             out.push(off_event(off_frame, s));
         }
     }
@@ -346,6 +385,8 @@ pub fn collect_events_for_buffer<'p>(
     // 台帳の突き合わせ (`note_ledger` の module doc): 窓に掛かる note を見るたびに印を付け、印の無い発音を
     // 窓の終わりに止める。
     ledger.begin_window();
+    // r.md #163: VOICEVOX の歌唱ノートは事前合成なので発音確率の対象外 (必ず鳴らす)。
+    let probability_applies = !index.is_voicevox_vocal(track_idx as usize);
 
     // note の住所は `(clip.id, note.id)` (安定 id、アーキ不変条件 1)。 プラグインへ渡す note_id は
     // 台帳が note-on ごとに振る (`note_ledger`)。 通し番号の bookkeeping は要らない
@@ -394,7 +435,8 @@ pub fn collect_events_for_buffer<'p>(
                 return;
             }
             let key = pitch.note_key(clip, note, clip.content_to_song_beat(note.start_beat));
-            emit_note_events(win, clip, clip_end_beats, note, key, out, ledger);
+            let probability = if probability_applies { note.probability } else { FULL_NOTE_PROBABILITY };
+            emit_note_events(win, clip, clip_end_beats, note, key, probability, out, ledger);
         });
     });
     // 窓に鳴らすべき note が見つからなかった発音 (再生中に分割で前半の片が短くなった / 短くした / 消した /
@@ -568,6 +610,7 @@ mod tests {
                     velocity: 100,
                     lyric: None,
                     muted: false,
+                    probability: 100,
                 }],
                 next_note_id: 2,
             }),
@@ -679,6 +722,7 @@ mod tests {
                 velocity: 100,
                 lyric: None,
                 muted: false,
+                probability: 100,
             });
         }
         let mut out = Vec::new();
@@ -746,6 +790,7 @@ mod tests {
                     velocity: 100,
                     lyric: None,
                     muted: false,
+                    probability: 100,
                 },
             );
             m.next_note_id = 8;
@@ -771,6 +816,7 @@ mod tests {
             velocity: 100,
             lyric: None,
             muted: false,
+            probability: 100,
         });
         let mut out = Vec::new();
         let mut active = NoteLedger::default();
@@ -834,6 +880,7 @@ mod tests {
             velocity: 100,
             lyric: None,
             muted: false,
+            probability: 100,
         });
         let mut active = NoteLedger::default();
         let mut out = Vec::new();
@@ -919,6 +966,7 @@ mod tests {
                 velocity: 100,
                 lyric: None,
                 muted: false,
+                probability: 100,
             });
         let mut out = Vec::new();
         let mut active = NoteLedger::default();
@@ -1260,6 +1308,7 @@ mod tests {
                 velocity: 100,
                 lyric: None,
                 muted: false,
+                probability: 100,
             });
         // 左端を 2 拍 trim: start 0→2 / length 4→2 / 窓 offset 0→2。
         {
@@ -1303,6 +1352,7 @@ mod tests {
                 velocity: 100,
                 lyric: None,
                 muted: false,
+                probability: 100,
             });
         {
             let clip = &mut song.tracks[0].clips[0];
@@ -1375,6 +1425,7 @@ mod tests {
                         velocity: 100,
                         lyric: None,
                         muted: false,
+                        probability: 100,
                     },
                     Note {
                         id: 2,
@@ -1384,6 +1435,7 @@ mod tests {
                         velocity: 100,
                         lyric: None,
                         muted: false,
+                        probability: 100,
                     },
                 ],
                 next_note_id: 3,
@@ -1466,5 +1518,110 @@ mod tests {
         let mut content_split = song.clone();
         content_split.split_content_at_points(content_id, &[2.0, 4.0, 6.0]);
         assert_eq!(talk_ons(&content_split).iter().map(|&(at, _)| at).collect::<Vec<_>>(), vec![0], "content の分割");
+    }
+
+    /// r.md #163: 拍 1..3 の note を `(pitch, 発音確率)` ごとに 1 本ずつ置いた曲 (clip は 0..8 拍)。
+    fn probability_song(notes: &[(u8, u8)]) -> Song {
+        let mut song = one_note_song(1.0, 2.0, notes[0].0);
+        let cid = song.tracks[0].clips[0].content_id;
+        let m = song.clip_contents.get_mut(&cid).and_then(|c| c.notes_mut()).expect("Midi");
+        m[0].probability = notes[0].1;
+        for (&(pitch, probability), id) in notes[1..].iter().zip(2u32..) {
+            m.push(Note { id, start_beat: 1.0, duration_beats: 2.0, pitch, velocity: 100, probability, ..Note::default() });
+        }
+        song
+    }
+
+    /// r.md #163: 1 回の演奏 — Play の起点 `start` 拍から 4 拍まで、engine と同じく 512 frame ずつ進めて出た全イベント。
+    fn play_pass(song: &Song, start: f64, ledger: &mut NoteLedger) -> Vec<TimedNoteEvent> {
+        let mut all = Vec::new();
+        let mut playhead = start;
+        while playhead < 4.0 {
+            let mut out = Vec::with_capacity(MAX_EVENTS);
+            collect(Some(song), 0, SR, playhead, 120.0, 512, &mut out, ledger);
+            all.extend(out);
+            playhead += 512.0 / SPB as f64;
+        }
+        all
+    }
+
+    /// 鍵盤 `key` の On / Off の voice id。
+    fn on_off_voices(events: &[TimedNoteEvent], key: u8) -> (Vec<u32>, Vec<u32>) {
+        let ons = events
+            .iter()
+            .filter_map(|e| match e.event {
+                NoteTransition::On { note_id, key: k, .. } if k == key => Some(note_id),
+                _ => None,
+            })
+            .collect();
+        let offs = events
+            .iter()
+            .filter_map(|e| match e.event {
+                NoteTransition::Off { note_id, key: k } if k == key => Some(note_id),
+                _ => None,
+            })
+            .collect();
+        (ons, offs)
+    }
+
+    /// r.md #163: 発音確率 0% は何度演奏しても鳴らず (Off も出さない)、100% は毎回鳴って閉じる。 頭から鳴らす回
+    /// (On の窓で振る) と note の途中から鳴らす回 (chase で振る) の両方。
+    #[test]
+    fn 発音確率_0_は決して鳴らず_100_は必ず鳴る() {
+        let song = probability_song(&[(60, 0), (64, 100)]);
+        for start in [0.0, 2.0] {
+            for pass in 0..64 {
+                let mut ledger = NoteLedger::default();
+                let events = play_pass(&song, start, &mut ledger);
+                assert_eq!(on_off_voices(&events, 60), (vec![], vec![]), "start {start} 回 {pass}: 0% が鳴った");
+                let (ons, offs) = on_off_voices(&events, 64);
+                assert_eq!((ons.len(), &offs), (1, &ons), "start {start} 回 {pass}: 100% は 1 回鳴って同じ voice で閉じる");
+                assert!(ledger.is_empty() && !ledger.is_resting(1, 1), "start {start} 回 {pass}: 台帳に残った");
+            }
+        }
+    }
+
+    /// r.md #163: 発音確率は **演奏の回ごとに** 振り直す (ループの巻き戻しで台帳を空にするたび)。 鳴らした回は必ず
+    /// 同じ voice で 1 回だけ閉じ、休んだ回は Off も、note の途中からの On (chase の振り直し) も出さない。
+    #[test]
+    fn 発音確率は回ごとに振り直し_鳴らした回は必ず閉じ_休んだ回は何も出さない() {
+        let song = probability_song(&[(60, 50)]);
+        let mut ledger = NoteLedger::default();
+        let (mut sounded, mut rested) = (0, 0);
+        for pass in 0..200 {
+            let start = if pass % 2 == 0 { 0.0 } else { 2.0 };
+            let events = play_pass(&song, start, &mut ledger);
+            let (ons, offs) = on_off_voices(&events, 60);
+            match ons.len() {
+                0 => {
+                    assert!(offs.is_empty(), "回 {pass}: 休んだ回に Off が出た {events:?}");
+                    rested += 1;
+                }
+                1 => {
+                    assert_eq!(offs, ons, "回 {pass}: 鳴らした回は同じ voice で 1 回だけ閉じる");
+                    sounded += 1;
+                }
+                n => panic!("回 {pass}: 1 回の演奏で {n} 回鳴った (休んだ回を振り直した) {events:?}"),
+            }
+            assert!(ledger.is_empty() && !ledger.is_resting(1, 1), "回 {pass}: 台帳に残った");
+            // ループの巻き戻し (engine は鳴っている音を一括消音して台帳を空にする)。
+            ledger.clear();
+        }
+        assert!(sounded > 20 && rested > 20, "回ごとに振り直していない: 鳴った {sounded} / 休んだ {rested}");
+    }
+
+    /// r.md #163: VOICEVOX の歌唱トラックは事前合成なので、発音確率を振らずに必ず鳴らす。
+    #[test]
+    fn 歌唱トラックでは発音確率を振らない() {
+        use common::model::{Device, PluginInstance};
+        let mut song = probability_song(&[(60, 0)]);
+        song.tracks[0].devices.push(Device::Plugin(PluginInstance::with_ports(
+            common::plugin_db::BUILTIN_ID_VOICEVOX.to_string(),
+            common::plugin_format::PluginFormat::Builtin,
+            common::port_config::PortConfig { has_note_input: true, has_audio_output: true, ..Default::default() },
+        )));
+        let mut ledger = NoteLedger::default();
+        let (ons, offs) = on_off_voices(&play_pass(&song, 0.0, &mut ledger), 60);
+        assert_eq!((ons.len(), &offs), (1, &ons));
     }
 }

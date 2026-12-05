@@ -58,7 +58,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             return PianoRollResponse::default();
         };
         let view_build::PrContent {
-            notes: widget_notes,
+            notes: mut widget_notes,
             view,
             style,
             selected,
@@ -78,6 +78,14 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             key_names,
             harmony,
         } = content;
+        let wid = piano_roll_state_id(app.pk());
+        // r.md #127: ボタンを押したまま Esc = ドラッグのキャンセル。 右ドラッグ削除より先に捨てる
+        // (Esc のフレームから、隠していたノートを描き直す)。
+        cancel::on_escape(ui, wid);
+        // r.md #162: 右ドラッグ削除で通ったノートは、このフレームから描画・当たり判定の両方で消す。
+        erase::run(ui, wid, app, &shown, &mut widget_notes, view, grid, style.resize_handle_px);
+        // 押している間に Song / 表示集合が変わった drag は、掴んだ id が別のノートを指しうるので捨てる。
+        drop_stale_drags(ui.widget_state(wid), app, &shown);
         let notes: &[Note] = &widget_notes;
         let selected: &[NoteId] = &selected;
         let style: &PianoRollStyle = &style;
@@ -85,6 +93,8 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         let ruler_h = ruler.h;
         let vel_h = vel_area.h;
         let id = "piano_roll";
+        // r.md #163: 下段レーンに何を出すか (ベロシティ / 発音確率) と、切り替えを出すか。
+        let (lane, lane_switch) = NoteLane::for_shown(app, &shown, vel_area, kbd);
 
         // ---- auto-fit 追跡 + multi union-fit (旧 piano_roll_view::draw L112-139) ----
         // 現フレームの grid 領域サイズを記録 (X キー / Fit ボタン / SelectClip 経由の fit 用、1 frame 遅延 OK)。
@@ -113,7 +123,6 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             }
         }
 
-        let wid = piano_roll_state_id(app.pk());
         let pointer = ui.pointer();
 
         // ===== M14 Phase 59 / daw_01 #017: 歌詞 inline 編集 mode =====
@@ -143,7 +152,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         {
             lyric_editing = Some(selected[0]);
             // 編集モードに入る瞬間、stale な note_drag セッションを clear (drag 中に L
-            // を押した稀なケース対策)。
+            // を押した稀なケース対策)。 右ドラッグ削除は次のフレームに `erase::run` が捨てる。
             let state: &mut PianoRollState = ui.widget_state(wid);
             state.lyric_editing = lyric_editing;
             state.note_drag = None;
@@ -221,6 +230,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 let press_shift = pointer.modifiers.shift;
                 let state: &mut PianoRollState = ui.widget_state(wid);
                 state.note_drag = Some(NoteDragSession {
+                    stamp: IdStamp::of(app, &shown),
                     kind,
                     anchor_mouse: (px, py),
                     anchors,
@@ -249,58 +259,19 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             }
         }
 
-        // ----- velocity lane press 振り分け (M14 Phase 64 / daw_01 #018) -----
-        // vel_h > 0 のとき vel_area 内 press でかつ velocity bar 上なら velocity_drag 開始。
-        // bar 上でなければ何もしない (= lane 余白 click は no-op で selection も変えない)。
-        // editing_mode / note_drag 既に active のときは skip (排他)。
-        // (r.md #35) 旧実装はここにも `!shift` gate があったが、 これは Shift が矩形選択の
-        // 起動修飾だった頃の名残で、 Shift+velocity drag を無反応にするだけだった。 Shift の
-        // 意味は「選択の範囲指定」 に一本化したので velocity lane では無修飾と同じ扱いにする。
-        let just_pressed_in_vel_lane = !editing_mode
+        // ----- 下段レーン (ベロシティ / 発音確率) の press 振り分け (M14 Phase 64 / daw_01 #018、r.md #163) -----
+        // レーン内 press でかつ柱 / 頭の上なら lane_drag 開始 (どちらのレーンも同じ経路)。柱の上でなければ
+        // 何もしない (= レーン余白の click は no-op で selection も変えない)。editing_mode / note_drag が既に
+        // active のときは skip (排他)。(r.md #35) Shift の意味は「選択の範囲指定」に一本化したので、レーンでは
+        // 無修飾と同じ扱いにする。
+        if !editing_mode
             && pointer.primary_just_pressed
             && vel_h > 0.0
-            && pointer.pos.is_some_and(|(px, py)| vel_area.contains(px, py));
-        if just_pressed_in_vel_lane
             && ui.widget_state::<PianoRollState>(wid).note_drag.is_none()
-            && let Some((px, py)) = pointer.pos
-            && let Some(hit_id) = velocity_bar_hit(
-                visible,
-                view,
-                vel_area,
-                px,
-                py,
-                style.velocity_bar_width_px,
-                4.0,
-                style.velocity_head_radius_px,
-                // 頭に乗っていればその 1 音。 それ以外は #33: 同じ x に重なった柱のうち選択中 note を優先。
-                |id| selected.contains(&id),
-            )
+            && let Some(at) = pointer.pos.filter(|&(px, py)| vel_area.contains(px, py))
+            && let Some(session) = lane.press(visible, notes, selected, view, style, at, IdStamp::of(app, &shown))
         {
-            let target_ids: Vec<NoteId> = if selected.contains(&hit_id) {
-                selected.to_vec()
-            } else {
-                vec![hit_id]
-            };
-            let anchor_velocities: Vec<(NoteId, u8)> = target_ids
-                .iter()
-                .filter_map(|id_target| {
-                    notes
-                        .iter()
-                        .find(|n| n.id == *id_target)
-                        .map(|n| (n.id, n.velocity))
-                })
-                .collect();
-            if !anchor_velocities.is_empty() {
-                let final_targets: Vec<NoteId> =
-                    anchor_velocities.iter().map(|(id, _)| *id).collect();
-                let state: &mut PianoRollState = ui.widget_state(wid);
-                state.velocity_drag = Some(VelocityDragSession {
-                    target_ids: final_targets,
-                    anchor_velocities,
-                    anchor_mouse: (px, py),
-                    last_mouse: (px, py),
-                });
-            }
+            ui.widget_state::<PianoRollState>(wid).lane_drag = Some(session);
         }
 
         // ----- drag continue (描画用 delta を計算) + release 検出 -----
@@ -361,7 +332,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // arrangement #024 と完全同 idiom: plain (= Shift 非保持) は playhead seek、
         // Shift 押下で loop range edit (NewRange / Start/End/Middle drag)。
         // editing_mode 中 / ruler_h <= 0 のときは一切処理しない (= 既存挙動完全互換)。
-        // grid / vel_area とは y 軸で完全分離されているので note_drag / velocity_drag と
+        // grid / vel_area とは y 軸で完全分離されているので note_drag / lane_drag と
         // 競合せず、 振り分け順序の制約はない (= 独立 block)。
         //
         // `view.ruler_h <= 0.0` のとき `ruler_h = view.ruler_h.max(0.0).min(rect.h * 0.5)` が
@@ -385,9 +356,6 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 app.seek_playhead_to(beat);
             }));
         }
-
-        // r.md #127: ボタンを押したまま Esc = ドラッグのキャンセル (`cancel::on_escape`)。
-        cancel::on_escape(ui, wid);
 
         // drag 継続中は毎 continuation frame で `last_mouse` / `last_alt` を update。
         // **release frame の `last_alt` は update しない** — 同 frame に ModifiersChanged(alt=false)
@@ -443,11 +411,11 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                     }
                 }
             }
-            // velocity_drag 側も同様に last_mouse update (note_drag と同じ winit release frame
-            // pos 巻き戻し対策)。 alt は velocity drag の挙動に影響しない (絶対値 mode 固定)。
+            // lane_drag 側も同様に last_mouse update (note_drag と同じ winit release frame
+            // pos 巻き戻し対策)。 alt はレーン drag の挙動に影響しない (絶対値 mode 固定)。
             // continuation frame は常に update、 release frame は pointer.pos が anchor と異なる
             // ときのみ update (winit が release frame で pointer.pos を press 位置に巻き戻す bug 対策)。
-            if let Some(ref mut vd) = state.velocity_drag
+            if let Some(ref mut vd) = state.lane_drag
                 && (!pointer.primary_just_released || (px, py) != vd.anchor_mouse)
             {
                 vd.last_mouse = (px, py);
@@ -486,8 +454,8 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // drag 中、pointer が grid 端の hot-zone に入ったら view を自動スクロールし、掴んでいる対象が
         // カーソルに追従し続ける。横 (beat) は `ScrollByBeats` delta、縦 (pitch) は `SetTopPitch` 絶対値
         // (top_pitch は u8 なので端数を `edge_pitch_accum` に貯めて整数 semitone 単位で発火)。note drag /
-        // create は相対 delta なので実スクロール px ぶん anchor を逆 shift して追従させる。ruler の
-        // loop/playhead は絶対 px→beat 再解決で自動追従するため shift しない。`request_redraw` で次フレーム
+        // create は相対 delta なので実スクロール px ぶん anchor を逆 shift して追従させる (時間範囲は
+        // 掴んだ行の y だけ)。ruler の loop/playhead は絶対 px→beat 再解決で自動追従するため shift しない。`request_redraw` で次フレーム
         // を確保し、カーソルを端で止めたままでもスクロール継続させる。
         if pointer.primary_pressed && !pointer.primary_just_released {
             // 移動量ゲート: press からの移動が ACTIVATE_PX 以上のときのみ端スクロールを許可。
@@ -516,21 +484,15 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 {
                     // 新規作成 (warp 着地後) / ruler の loop / playhead: いずれも横軸のみ。
                     Some((true, false))
+                } else if state.range_drag.is_some() {
+                    Some((true, true)) // 時間範囲のドラッグ: 時間 × 鍵盤行の両軸。
                 } else {
                     None
                 }
             } else {
                 None
             };
-            let drag_rect_wid = wid.child(b"rect_select");
-            let marquee_active = moved_enough
-                && axes.is_none()
-                && {
-                    let st: &mut daw_ui_core::widgets::drag_rect::DragRectState =
-                        ui.widget_state(drag_rect_wid);
-                    st.drag_start.is_some()
-                };
-            if let Some((ax, ay)) = axes.or_else(|| marquee_active.then_some((true, true))) {
+            if let Some((ax, ay)) = axes {
                 let cfg = daw_ui_core::widgets::edge_scroll::EdgeScrollCfg::default();
                 let (dx, dy) = daw_ui_core::widgets::edge_scroll::edge_scroll_delta(
                     pointer.pos,
@@ -601,26 +563,21 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                     }));
                 }
                 if scrolled_x || new_top_pitch.is_some() {
-                    if marquee_active {
-                        let st: &mut daw_ui_core::widgets::drag_rect::DragRectState =
-                            ui.widget_state(drag_rect_wid);
-                        if let Some(s) = st.drag_start.as_mut() {
-                            s.0 -= applied_beat_px;
-                            s.1 -= applied_pitch_px;
-                        }
-                    } else {
-                        let state: &mut PianoRollState = ui.widget_state(wid);
-                        if let Some(nd) = state.note_drag.as_mut() {
-                            nd.anchor_mouse.0 -= applied_beat_px;
-                            nd.anchor_mouse.1 -= applied_pitch_px;
-                        }
-                        if let Some(nc) = state.note_create.as_mut() {
-                            // 新規作成は横のみ。anchor と warp 判定基準 press_x を同 shift。
-                            nc.anchor_mouse.0 -= applied_beat_px;
-                            nc.press_x -= applied_beat_px;
-                        }
-                        // loop/playhead: 絶対 px→beat 再解決で自動追従 → shift 不要。
+                    let state: &mut PianoRollState = ui.widget_state(wid);
+                    if let Some(nd) = state.note_drag.as_mut() {
+                        nd.anchor_mouse.0 -= applied_beat_px;
+                        nd.anchor_mouse.1 -= applied_pitch_px;
                     }
+                    if let Some(nc) = state.note_create.as_mut() {
+                        // 新規作成は横のみ。anchor と warp 判定基準 press_x を同 shift。
+                        nc.anchor_mouse.0 -= applied_beat_px;
+                        nc.press_x -= applied_beat_px;
+                    }
+                    // 時間範囲: 掴んだ拍は絶対値なので横は shift 不要、 掴んだ行 (画面 y) だけ追従させる。
+                    if let Some(rd) = state.range_drag.as_mut() {
+                        rd.anchor_y -= applied_pitch_px;
+                    }
+                    // loop/playhead: 絶対 px→beat 再解決で自動追従 → shift 不要。
                     ui.request_redraw();
                 }
             }
@@ -664,9 +621,9 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             let state: &mut PianoRollState = ui.widget_state(wid);
             state.note_drag.clone()
         };
-        let velocity_drag_session: Option<VelocityDragSession> = {
+        let lane_drag_session: Option<LaneDragSession> = {
             let state: &mut PianoRollState = ui.widget_state(wid);
-            state.velocity_drag.clone()
+            state.lane_drag.clone()
         };
         // note_create overlay 用 clone と release 用 take。
         let note_create_session: Option<NoteCreateSession> = {
@@ -703,11 +660,11 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         } else {
             None
         };
-        // (M14 Phase 64 / daw_01 #018) velocity_drag release: drag<3px は「click 単発 = no-op」
-        // として扱い SetVelocity 発行しない。 後段の commit ブロックで dist 判定 + Edit 発行。
-        let velocity_drag_release: Option<VelocityDragSession> = if pointer.primary_just_released {
+        // (M14 Phase 64 / daw_01 #018) lane_drag release: drag<3px は「click 単発 = no-op」
+        // として扱い何も発行しない。 後段の commit ブロック (`NoteLane::release`) で dist 判定 + Edit 発行。
+        let lane_drag_release: Option<LaneDragSession> = if pointer.primary_just_released {
             let state: &mut PianoRollState = ui.widget_state(wid);
-            state.velocity_drag.take()
+            state.lane_drag.take()
         } else {
             None
         };
@@ -782,7 +739,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             response.hovered_zone = Some(hover_kind);
         }
         response.dragging = drag_session.as_ref().map(|nd| nd.kind);
-        response.velocity_dragging = velocity_drag_session.is_some();
+        response.lane_dragging = lane_drag_session.is_some();
         // 作成 session 中は creating=true (caller の wheel 無効化用)。
         response.creating = note_create_session.is_some();
         // (M14 Phase 84 / daw_01 #055) 鍵盤レーン press 中の pitch を held-value で返す。
@@ -885,8 +842,8 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // 2 通り: (a) drag が起こらなかった pure release、(b) drag は始まったが <16px で
         // click に格下げされた release。どちらも grid 上の click として selection 切替の
         // trigger に使う。M14 Phase 59: editing_mode 中は click を発火しない。
-        // (M14 Phase 64 / daw_01 #018) velocity_drag_release 中も click 扱いしない (drag<3px no-op
-        // でも selection を変えない / 通常 release は SetVelocity 発行で完結)。
+        // (M14 Phase 64 / daw_01 #018) lane_drag_release 中も click 扱いしない (drag<3px no-op
+        // でも selection を変えない / 通常 release は SetNoteLaneValues 発行で完結)。
         // (M14 Phase 64) vel_area / ruler / keyboard 等 grid 外の release は selection に影響させない
         // = `grid.contains(pos)` で gate (旧: 無条件 release で grid 外なら selection clear する
         // latent bug を修正)。 grid 内の空白 release は従来どおり selection clear。
@@ -895,7 +852,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         #[allow(clippy::type_complexity)]
         let pending_click: Option<((f32, f32), bool, bool)> = if editing_mode
             || drag_release.is_some()
-            || velocity_drag_release.is_some()
+            || lane_drag_release.is_some()
             || marquee_active
             // 作成 release frame は Add で新規 note を選択するので、 ここで
             // 空白 click 扱いして selection clear を emit しない (二重 emit 抑制)。
@@ -1030,14 +987,9 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // overlay 不在時 (drag していない) は min_len 自体使われないので alt = false で適当に初期化。
         let drag_overlay_alt = drag_overlay.as_ref().is_some_and(|(nd, _, _)| nd.last_alt);
         let drag_overlay_min_len: f64 = drag_min_len(view, drag_overlay_alt, zoom_x_px_per_beat);
-        // (M14 Phase 64 / daw_01 #018) velocity drag preview: drag 中なら target_ids の bar を
-        // current pointer.y → 絶対 velocity の値で描画 override。 None のときは note.velocity 通常描画。
-        // velocity_drag は press 時に vel_area.h > 0 を gate してあるため vel_area.h > 0 が前提。
-        let velocity_drag_overlay: Option<(Vec<NoteId>, u8)> =
-            velocity_drag_session.as_ref().map(|vd| {
-                let new_vel = velocity_from_y(vd.last_mouse.1, vel_area, style.velocity_head_radius_px);
-                (vd.target_ids.clone(), new_vel)
-            });
+        // (M14 Phase 64 / daw_01 #018) レーン drag preview: drag 中なら target の柱を current pointer.y →
+        // 絶対値で描画 override。 None のときはノートの値で通常描画。
+        let lane_drag_overlay = lane_drag_session.as_ref().map(|d| lane.preview(d, style.velocity_head_radius_px));
 
         // (M14 Phase 69 / daw_01 #041) loop drag overlay の preview range も snap 適用済
         // (commit と同一値で確定、 release 時の「カクッ」 ずれを回避)。 alt は session の `last_alt`
@@ -1121,20 +1073,19 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 harmony.draw_marks(hctx, &visible_owned, view_copy, grid, &style_copy);
             });
 
-            // === cached の外: 動的 overlay (selection / velocity lane / drag preview / lyric / cursor / playhead) ===
-            // (M14 Phase 64 / daw_01 #018) velocity lane は cached の外に移動。 drag preview の
-            // override velocity を毎 frame 反映するため (drag 中はバー高さが pointer.y で変わる)。
-            // 静的時は visible 数 ≤ ~100 なので毎 frame 描画でも負荷は軽微 (rect command ~100 個)、
-            // model 更新時の cache 無効化を待たずに即時反映するメリットが上回る。
+            // === cached の外: 動的 overlay (selection / 下段レーン / drag preview / lyric / cursor / playhead) ===
+            // (M14 Phase 64 / daw_01 #018) 下段レーンは cached の外。 drag preview の override 値を毎 frame
+            // 反映するため (drag 中は柱の高さが pointer.y で変わる)。 静的時は visible 数 ≤ ~100 なので
+            // 毎 frame 描画でも負荷は軽微 (rect command ~100 個)、 model 更新時の cache 無効化を待たずに
+            // 即時反映するメリットが上回る。
             if vel_h > 0.0 {
-                draw_velocity_lane(
+                lane.draw(
                     hctx,
                     &visible_owned,
                     &selected_set,
                     view_copy,
-                    vel_area,
                     &style_copy,
-                    velocity_drag_overlay.as_ref().map(|(ids, v)| (ids.as_slice(), *v)),
+                    lane_drag_overlay.as_ref().map(|(kind, ids, v)| (*kind, ids.as_slice(), *v)),
                 );
             }
             // selection overlay (note の上、lyric の下)
@@ -1148,6 +1099,8 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                     &style_copy,
                 );
             }
+            // r.md #163: 発音確率 < 100% の印 (ノート右上)。 selection overlay の後 = 選択中でも隠れない。
+            lane::draw_probability_marks(hctx, &visible_owned, &selected_set, view_copy, grid, &style_copy);
             // M14 Phase 59: lyric 描画 (selection overlay より後 = 黄色 fill に隠れない、
             // 編集中 note は text_input overlay に譲る)。 font_size は note 高さスケール。
             //
@@ -1258,6 +1211,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             }
         });
         chord_strip::draw(app, ui, chord_lane, kbd.x, view);
+        lane::draw_switch(ui, lane_switch, lane.kind);
 
         // ----- shortcut: Insert (note 追加) / Delete (selected 削除) -----
         // M14 Phase 59: editing_mode 中は global shortcut が typing_focus で抑制される
@@ -1489,30 +1443,11 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             }
         }
 
-        // ----- velocity drag release → SetVelocity Edit 発行 (M14 Phase 64 / daw_01 #018) -----
-        // drag<3px は no-op (誤操作防止)。 release frame では last_mouse を真値とする
-        // (note_drag と同パターン: winit が release frame で pointer.pos を press 位置に巻き戻す対策)。
-        // 絶対値 mode: pointer.y から `velocity_from_y` で 0..=127 計算 → 全 target に同じ値を set。
-        // anchor velocity と一致する note は updates から除外 (no-op Edit を avoid)。
-        if let Some(vd) = velocity_drag_release {
-            let dx = vd.last_mouse.0 - vd.anchor_mouse.0;
-            let dy = vd.last_mouse.1 - vd.anchor_mouse.1;
-            let dist = dx.abs() + dy.abs();
-            if dist >= 3.0 {
-                let new_vel = velocity_from_y(vd.last_mouse.1, vel_area, style.velocity_head_radius_px);
-                let mut updates: Vec<VelocityUpdate> = Vec::new();
-                for (id, anchor_vel) in &vd.anchor_velocities {
-                    if *anchor_vel != new_vel {
-                        updates.push((*id, new_vel));
-                    }
-                }
-                if !updates.is_empty() {
-                    let entries: Vec<(u32, u8)> = updates.into_iter().collect();
-                    ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                        app.handle_event(AppEvent::SetNoteVelocities(entries.clone()));
-                    }));
-                }
-            }
+        // ----- レーン drag release → SetNoteLaneValues 発行 (M14 Phase 64 / daw_01 #018、r.md #163) -----
+        // release frame では last_mouse を真値とする (note_drag と同パターン: winit が release frame で
+        // pointer.pos を press 位置に巻き戻す対策)。 3px 未満は no-op。
+        if let Some(d) = lane_drag_release {
+            lane.release(ui, &d, style.velocity_head_radius_px);
         }
 
         // ----- note_create release → Add 発行 (作成 + 長さ確定を 1 undo step に) -----

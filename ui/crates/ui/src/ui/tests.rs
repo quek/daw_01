@@ -1653,6 +1653,54 @@ fn secondary_drag_rect_reports_rect_and_finishes_on_release() {
     });
 }
 
+/// daw_01 r.md #127 / #162: 右ボタンを押したまま Esc = 矩形ドラッグのキャンセル。
+/// `drag_cancel_requested` が立ち (Esc は shortcut 層へ流れない)、 その後に離しても矩形は返らない。
+#[test]
+fn secondary_drag_rect_is_cancelled_by_escape_while_held() {
+    use daw_ui_platform::ElementState;
+    let mut host: UiHost<()> = UiHost::no_redraw();
+    let mut scene = Scene::new();
+    let screen = PhysicalSize { width: 400, height: 300 };
+    let bounds = Rect { x: 0.0, y: 0.0, w: 400.0, h: 300.0 };
+    let wid = WidgetId::ROOT.child(b"rmb_marquee_esc");
+    let at = |pos: (f32, f32), just_pressed: bool| PointerFrame {
+        pos: Some(pos),
+        secondary_just_pressed: just_pressed,
+        secondary_pressed: true,
+        ..PointerFrame::default()
+    };
+
+    let press = FrameInput { pointer: at((100.0, 100.0), true), ..Default::default() };
+    host.frame_to_edits(&(), &mut scene, screen, press, |(), ui| {
+        assert!(ui.take_secondary_drag_rect_in_rect(wid, bounds).is_some());
+    });
+    let esc = FrameInput {
+        pointer: at((160.0, 140.0), false),
+        keyboard: vec![KeyEvent {
+            state: ElementState::Pressed,
+            text: None,
+            physical_key: PhysicalKey::Escape,
+            repeat: false,
+        }],
+        ..Default::default()
+    };
+    host.frame_to_edits(&(), &mut scene, screen, esc, |(), ui| {
+        assert!(ui.drag_cancel_requested(), "右ボタンを押したままの Esc はドラッグのキャンセル");
+        assert!(ui.take_secondary_drag_rect_in_rect(wid, bounds).is_none(), "キャンセルした矩形は返らない");
+    });
+    let release = FrameInput {
+        pointer: PointerFrame {
+            pos: Some((160.0, 140.0)),
+            secondary_just_released: true,
+            ..PointerFrame::default()
+        },
+        ..Default::default()
+    };
+    host.frame_to_edits(&(), &mut scene, screen, release, |(), ui| {
+        assert!(ui.take_secondary_drag_rect_in_rect(wid, bounds).is_none(), "離しても確定しない");
+    });
+}
+
 /// 左 drag (primary) は secondary 版の session を起動しない (ボタンが独立)。
 #[test]
 fn secondary_drag_rect_ignores_primary_button() {

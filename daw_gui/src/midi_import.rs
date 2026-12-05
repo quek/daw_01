@@ -753,6 +753,8 @@ fn build_parsed_tracks(raw: &RawTrack, basis: &TimeBasis<'_>) -> Vec<ParsedTrack
                         velocity: r.velocity.min(127),
                         lyric: r.lyric.clone(),
                         muted: false,
+                        // SMF に発音確率は無い (r.md #163: 書き出しにも載せない)。
+                        probability: common::model::FULL_NOTE_PROBABILITY,
                     }
                 })
                 .collect();

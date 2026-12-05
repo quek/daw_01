@@ -80,6 +80,10 @@ pub struct ViewState {
     /// フィールドの無い旧ファイルは既定の ON。
     #[serde(default = "default_true")]
     pub piano_roll_chord_guide: bool,
+    /// r.md #163: piano_roll 下段のレーンが見せて編集する値 (ベロシティ / 発音確率)。
+    /// 見方の都合なので dirty は立てない。フィールドの無い旧ファイルはベロシティ。
+    #[serde(default)]
+    pub piano_roll_lane: PianoRollLane,
     #[serde(default)]
     pub snap_live_input: bool,
     // ---- 右カラムの段 (アレンジ / Mixer / エディタ) ----
@@ -220,6 +224,17 @@ pub enum EditorTab {
     /// Global Sampler (`docs/plan_global_sampler.md`)。
     Sampler,
     MidiCapture,
+}
+
+/// r.md #163: piano_roll 下段のレーン ([`ViewState::piano_roll_lane`]) が見せて編集する値。
+/// どちらも同じロリポップ・同じドラッグ規則で、上下の振れ幅だけが違う。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum PianoRollLane {
+    /// ノートのベロシティ (`Note::velocity`、0..=127)。
+    #[default]
+    Velocity,
+    /// ノートの発音確率 (`Note::probability`、0..=100 %)。
+    Probability,
 }
 
 /// 段の高さの既定値 (旧レイアウトの下部パネルの既定の取り分と同じ)。

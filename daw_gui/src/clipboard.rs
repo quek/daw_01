@@ -484,7 +484,7 @@ fn max_id_in(v: &serde_json::Value) -> u64 {
     }
 }
 
-/// 外部 clipboard 由来の `Note` 群を sanitize (pitch 0..=127 / velocity 1..=127 /
+/// 外部 clipboard 由来の `Note` 群を sanitize (pitch 0..=127 / velocity 1..=127 / 発音確率 0..=100 /
 /// start・duration が非有限 or 負/0 のものは破棄)。既存 `paste_notes_from_json` の
 /// 値域チェックと同一。
 pub fn sanitize_notes(notes: Vec<Note>) -> Vec<Note> {
@@ -500,6 +500,7 @@ pub fn sanitize_notes(notes: Vec<Note>) -> Vec<Note> {
             }
             n.pitch = n.pitch.min(127);
             n.velocity = n.velocity.clamp(1, 127);
+            n.probability = n.probability.min(common::model::FULL_NOTE_PROBABILITY);
             Some(n)
         })
         .collect()
@@ -810,6 +811,7 @@ mod tests {
             velocity: vel,
             lyric: None,
             muted: false,
+            probability: 100,
         }
     }
 

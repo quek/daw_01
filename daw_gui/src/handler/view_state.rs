@@ -123,6 +123,7 @@ impl AppData {
             piano_roll_fold: self.cur.view.piano_roll_fold,
             snap_on_draw: self.cur.view.snap_on_draw,
             piano_roll_chord_guide: self.cur.view.piano_roll_chord_guide,
+            piano_roll_lane: self.cur.view.piano_roll_lane,
             snap_live_input: self.cur.recording.snap_live_input,
             piano_roll_views,
             audio_editor_views,
@@ -230,6 +231,7 @@ impl AppData {
         self.cur.view.piano_roll_fold = v.piano_roll_fold;
         self.cur.view.snap_on_draw = v.snap_on_draw;
         self.cur.view.piano_roll_chord_guide = v.piano_roll_chord_guide;
+        self.cur.view.piano_roll_lane = v.piano_roll_lane;
         self.cur.recording.snap_live_input = v.snap_live_input;
         self.restore_chord_tools_view(v.chord_tools);
         // r.md #87: ランチャー帯。負の値 / NaN は「未設定」へ潰し、widget の既定幅に任せる

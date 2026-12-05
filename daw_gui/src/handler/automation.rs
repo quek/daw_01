@@ -541,8 +541,7 @@ impl AppData {
             }
         });
         // (review) point_idx は positional なので削除で全 index がずれる。 残すと
-        // 次の Del / Cut が詰め後の別の点を破壊する (`delete_selected_notes` の
-        // `mem::take` と同じ後始末)。 inline 編集中の点も同様に無効化する。
+        // 次の Del / Cut が詰め後の別の点を破壊する。 inline 編集中の点も同様に無効化する。
         self.cur.selection.selected_automation_points.clear();
         self.cur.peph.editing_automation_point = None;
     }

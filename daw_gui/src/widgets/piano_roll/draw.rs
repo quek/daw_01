@@ -1,5 +1,5 @@
 //! S4c Phase B-E: piano_roll widget の描画 helper 群 (heavy/cached 内の背景・note・
-//! 歌詞・selection overlay・drag preview・velocity lane・鍵盤ラベル)。
+//! 歌詞・selection overlay・drag preview・鍵盤ラベル)。下段レーン (ベロシティ / 発音確率) は `lane.rs`。
 //! `HeavyCtx` は `<M: ?Sized>` 汎用のまま (描画は Model 型に依存しない = arrangement と同idiom)。
 //! 型・pure helper は `use super::*` で親から継承する。
 
@@ -9,8 +9,48 @@ use super::*;
 
 use crate::theme::Palette;
 
+/// ノートの上に描く標識 (歌詞 / 発音確率の印 / コード適合の標識 / 輪郭) のインク。標識はすべてこの 1 つの規則で
+/// 色を決める (SSoT。可変背景の上の標識、daw_gui/CLAUDE.md)。`selected` は選択の塗りが上に重なった後に描くか。
+///
+/// ノートの見えている色が 1 色に決まらないので、取りうる色を全部数えて `ink_for_all` に渡す: ミュートのノートは
+/// 塗りが半透明 (`muted_dim_fill`) で、下の行の帯 (黒鍵行 / スケールの帯) とコードのガイドの帯 (拍で変わる) が
+/// 透ける ([`row_backdrops`])。`ink_for` は alpha を見ないので、合成せずに渡すと濃い元色で明暗を選んで沈み、
+/// 白鍵行の地 1 色で近似すると黒鍵行 / ガイドの帯で 3:1 を割る (2.9:1)。不透明な塗りでは全部同じ色になる。
+#[must_use]
+pub(super) fn note_ink(
+    p: &Palette,
+    style: &PianoRollStyle,
+    note: &Note,
+    selected: bool,
+    scale: Option<PianoRollScale>,
+) -> Color {
+    let fill = if selected { style.note_selected_fill } else { note_fill_color(note, style.velocity_ramp, style.bg) };
+    p.ink_for_all(&row_backdrops(style, scale, note.pitch).map(|under| daw_ui_core::color::composite_over(fill, under)))
+}
+
+/// `pitch` の音が置かれる場所の地として取りうる見えている色 (行の帯 [`row_backdrop`] と、その上にコードのガイドの
+/// 帯 (構成音 / ルート、拍で変わる) が乗った色)。Fold でスケール外の音は上下の in-scale 行にまたがって描かれる
+/// (`RowGeometry::pitch_to_y_and_h`) ので、両方の行を数える。それ以外は同じ行を 2 回数える (結果は変わらない)。
+#[must_use]
+pub(super) fn row_backdrops(style: &PianoRollStyle, scale: Option<PianoRollScale>, pitch: u8) -> [Color; 6] {
+    let (upper, lower) = match scale {
+        Some(sc) if sc.mode == PianoRollScaleMode::Fold && !sc.is_in_scale(pitch) => (
+            (pitch.saturating_add(1)..=127).find(|&q| sc.is_in_scale(q)).unwrap_or(pitch),
+            (0..pitch).rev().find(|&q| sc.is_in_scale(q)).unwrap_or(pitch),
+        ),
+        _ => (pitch, pitch),
+    };
+    let with_guide = |row: Color| {
+        let over = daw_ui_core::color::composite_over;
+        [row, over(style.guide_tone_fill, row), over(style.guide_root_fill, row)]
+    };
+    let [a, b, c] = with_guide(row_backdrop(style, scale, upper));
+    let [d, e, f] = with_guide(row_backdrop(style, scale, lower));
+    [a, b, c, d, e, f]
+}
+
 /// note の最終 fill を決める (color/dim/lock/mute を統合)。`draw_notes` と
-/// `draw_velocity_lane` が共有して描画一致を保証する。`bg` は dim の寄せ先 (grid 背景)。
+/// [`note_ink`] が共有して描画一致を保証する。`bg` は dim の寄せ先 (grid 背景)。
 #[must_use]
 pub(super) fn note_fill_color(note: &Note, velocity_ramp: VelocityRamp, bg: Color) -> Color {
     let base = match note.style.color {
@@ -70,7 +110,7 @@ pub(super) fn keyboard_label_color(
     p.ink_for(bg)
 }
 
-/// r.md #73: **歌詞はノートの塗りの上に乗る標識**なので、色は塗りから決める。
+/// r.md #73: **歌詞はノートの塗りの上に乗る標識**なので、色は塗りから決める ([`note_ink`])。
 ///
 /// ノートの塗りは `note_fill_color` = ユーザー着色 × ベロシティ × dim / lock で、
 /// locked は背景側へ 0.72 寄せるので暗くなる。 固定の暗インク (旧 `style.lyric_color`
@@ -81,11 +121,17 @@ pub(super) fn keyboard_label_color(
 /// 鍵盤ラベルと同じ `label_auto_contrast` で opt-out できる (どちらも「ラベルは
 /// 下地に追従する」という 1 つの規則)。 opt-out 時は従来の固定色。
 #[must_use]
-pub(super) fn lyric_color_for(p: &Palette, style: &PianoRollStyle, note_fill: Color) -> Color {
+pub(super) fn lyric_color_for(
+    p: &Palette,
+    style: &PianoRollStyle,
+    note: &Note,
+    selected: bool,
+    scale: Option<PianoRollScale>,
+) -> Color {
     if !style.label_auto_contrast {
         return style.lyric_color;
     }
-    p.ink_for(note_fill)
+    note_ink(p, style, note, selected, scale)
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::too_many_lines)]
@@ -114,79 +160,29 @@ pub(super) fn draw_grid_background<M: ?Sized + 'static>(
     let scale = view.scale;
     let root_pc_opt = geom.root_pc();
 
-    // Per-row 背景 (黒鍵 overlay + scale overlay 3rd pass)。 mode で iter 方法が変わる。
-    if geom.fold {
-        // (b') Fold: in-scale 行のみ、 等高 row_h
-        for (idx, &pitch) in geom.fold_rows.iter().enumerate() {
-            let y = grid.y + idx as f32 * geom.row_h;
-            // 黒鍵 row overlay (in-scale 行のうち黒鍵 = root が黒鍵 / pentatonic 等で発生)
-            if is_black_key(pitch) {
-                hctx.push_rect(RectCommand {
-                    rect: Rect { x: grid.x, y, w: grid.w, h: geom.row_h },
-                    fill: style.black_row_overlay,
-                    border: Color::TRANSPARENT,
-                    border_width: 0.0,
-                    radius: [0.0; 4],
-                    clip_rect: None,
-                });
-            }
-            // root row overlay
-            if Some(pitch % 12) == root_pc_opt {
-                hctx.push_rect(RectCommand {
-                    rect: Rect { x: grid.x, y, w: grid.w, h: geom.row_h },
-                    fill: style.root_row_overlay,
-                    border: Color::TRANSPARENT,
-                    border_width: 0.0,
-                    radius: [0.0; 4],
-                    clip_rect: None,
-                });
-            }
-        }
+    // Per-row 背景 (黒鍵 overlay + scale overlay 3rd pass、規則は `row_overlays`)。 mode で行の並べ方が変わる:
+    // Fold は in-scale 行のみの等高 row_h、 Linear (None / Highlight) は 12 行 1 octave。
+    let row_ys: Vec<(u8, f32)> = if geom.fold {
+        geom.fold_rows.iter().enumerate().map(|(idx, &pitch)| (pitch, grid.y + idx as f32 * geom.row_h)).collect()
     } else {
-        // (b) Linear (None / Highlight): 12 行 1 octave、 旧 iteration
         let pitch_top_int = view.pitch_top.floor() as i32;
         let pitch_visible_int = view.pitch_visible.ceil() as i32;
-        for i in 0..=pitch_visible_int {
-            let pitch_i = pitch_top_int - i;
-            if !(0..=127).contains(&pitch_i) {
-                continue;
-            }
-            let pitch = pitch_i as u8;
-            let y = grid.y + (view.pitch_top - pitch_i as f32) * geom.row_h;
-            // (b-1) 黒鍵 row overlay
-            if is_black_key(pitch) {
-                hctx.push_rect(RectCommand {
-                    rect: Rect { x: grid.x, y, w: grid.w, h: geom.row_h },
-                    fill: style.black_row_overlay,
-                    border: Color::TRANSPARENT,
-                    border_width: 0.0,
-                    radius: [0.0; 4],
-                    clip_rect: None,
-                });
-            }
-            // (b-2) M14 Phase 70 / daw_01 #042: scale overlay 3rd pass (Highlight mode)
-            if let Some(sc) = scale {
-                let pc = pitch % 12;
-                if pc == sc.root % 12 {
-                    hctx.push_rect(RectCommand {
-                        rect: Rect { x: grid.x, y, w: grid.w, h: geom.row_h },
-                        fill: style.root_row_overlay,
-                        border: Color::TRANSPARENT,
-                        border_width: 0.0,
-                        radius: [0.0; 4],
-                        clip_rect: None,
-                    });
-                } else if !sc.is_in_scale(pitch) {
-                    hctx.push_rect(RectCommand {
-                        rect: Rect { x: grid.x, y, w: grid.w, h: geom.row_h },
-                        fill: style.out_of_scale_row_overlay,
-                        border: Color::TRANSPARENT,
-                        border_width: 0.0,
-                        radius: [0.0; 4],
-                        clip_rect: None,
-                    });
-                }
-            }
+        (0..=pitch_visible_int)
+            .map(|i| pitch_top_int - i)
+            .filter(|p| (0..=127).contains(p))
+            .map(|p| (p as u8, grid.y + (view.pitch_top - p as f32) * geom.row_h))
+            .collect()
+    };
+    for (pitch, y) in row_ys {
+        for band in row_overlays(style, scale, pitch).into_iter().flatten() {
+            hctx.push_rect(RectCommand {
+                rect: Rect { x: grid.x, y, w: grid.w, h: geom.row_h },
+                fill: band,
+                border: Color::TRANSPARENT,
+                border_width: 0.0,
+                radius: [0.0; 4],
+                clip_rect: None,
+            });
         }
     }
 
@@ -385,6 +381,26 @@ pub(super) fn draw_grid_background<M: ?Sized + 'static>(
     }
 }
 
+/// pitch 行に重ねる帯 `[黒鍵, スケール]` ([`draw_grid_background`] の行の塗りと [`row_backdrop`] の SSoT)。
+/// Fold は in-scale 行だけなのでスケールの帯はルート行だけ、Linear は [`highlight_overlay`]。
+fn row_overlays(style: &PianoRollStyle, scale: Option<PianoRollScale>, pitch: u8) -> [Option<Color>; 2] {
+    let black = is_black_key(pitch).then_some(style.black_row_overlay);
+    let band = match scale {
+        Some(sc) if sc.mode == PianoRollScaleMode::Fold => (pitch % 12 == sc.root % 12).then_some(style.root_row_overlay),
+        _ => highlight_overlay(style, scale, pitch),
+    };
+    [black, band]
+}
+
+/// pitch 行の背景の見えている色 (grid の `bg` に [`row_overlays`] を重ねた色)。コードのガイドの薄い帯 (`harmony`、
+/// 拍で変わる) は含まない。
+fn row_backdrop(style: &PianoRollStyle, scale: Option<PianoRollScale>, pitch: u8) -> Color {
+    row_overlays(style, scale, pitch)
+        .into_iter()
+        .flatten()
+        .fold(style.bg, |under, band| daw_ui_core::color::composite_over(band, under))
+}
+
 /// Linear (None / Highlight) で鍵に重なる scale overlay (上の鍵の塗りと同じ規則)。
 fn highlight_overlay(style: &PianoRollStyle, scale: Option<PianoRollScale>, pitch: u8) -> Option<Color> {
     let sc = scale?;
@@ -455,11 +471,11 @@ pub(super) fn draw_notes<M: ?Sized + 'static>(
         };
         // クリップ色 (色 None なら velocity 色) → dim/lock 沈め → mute 沈め。
         let fill = note_fill_color(note, velocity_ramp, bg);
-        // 輪郭は塗りに対して読めるインク (`ink_for`) を薄めたもの。 隣接 / 分割した音の継ぎ目を
+        // 輪郭は塗りに対して読めるインク (`note_ink`) を薄めたもの。 隣接 / 分割した音の継ぎ目を
         // 塗りの中の線として残す (輪郭が無いと同色の 2 音が 1 本に見える)。
         let mut cmd = note_rect_command(clipped, fill, radius_px);
         if style.note_outline_w > 0.0 {
-            cmd.border = p.ink_for(fill).with_alpha(style.note_outline_alpha);
+            cmd.border = note_ink(p, style, note, false, view.scale).with_alpha(style.note_outline_alpha);
             cmd.border_width = style.note_outline_w;
         }
         hctx.push_rect(cmd);
@@ -527,20 +543,13 @@ pub(super) fn draw_lyrics<M: ?Sized + 'static>(
         }
         // 縦方向中央寄せ: top = clipped.y + (clipped.h - font_size) / 2
         let top = clipped.y + ((clipped.h - font_size) * 0.5).max(0.0);
-        // r.md #73: 歌詞の下地は **このノートの塗り**。 選択中は selection overlay が
-        // 上塗りされた後に歌詞を描くので、そちらが実効背景になる。
-        let note_bg = if selected.contains(&note.id) {
-            style.note_selected_fill
-        } else {
-            note_fill_color(note, style.velocity_ramp, style.bg)
-        };
         hctx.push_text(GlyphArea {
             text: lyric.clone(),
             left: clipped.x + 2.0,
             top,
             font_size,
             line_height: font_size * 1.1,
-            color: lyric_color_for(p, style, note_bg),
+            color: lyric_color_for(p, style, note, selected.contains(&note.id), view.scale),
             clip_rect: Some(clipped),
             ..GlyphArea::default()
         });
@@ -632,89 +641,6 @@ pub(super) fn draw_drag_preview<M: ?Sized + 'static>(
             radius: [style.note_border_radius_px; 4],
             clip_rect: None,
         });
-    }
-}
-
-/// velocity lane: note ごとのロリポップ (柱 + 頭の丸、 頭の中心 y = [`velocity_head_y`])。
-///
-/// 描き順は **非選択 → 選択** で、 選択中 note は `note_selected_fill` の柱 / 頭 +
-/// `note_selected_border` の輪で最前面に来る。 選択があるときは非選択を
-/// `velocity_unselected_alpha` で沈める。 同じ拍に重なった和音でも頭が velocity の高さで縦に
-/// ばらけるので、 選んだ音の値と掴む先が見える (「線だけ」 だと高い柱の後ろに隠れる)。
-/// `velocity_override` は drag 中の target を pointer.y の値で描く preview。
-pub(super) fn draw_velocity_lane<M: ?Sized + 'static>(
-    hctx: &mut daw_ui_core::widgets::heavy::HeavyCtx<'_, '_, M>,
-    visible: &[Note],
-    selected: &HashSet<NoteId>,
-    view: PianoRollView,
-    vel_area: Rect,
-    style: &PianoRollStyle,
-    velocity_override: Option<(&[NoteId], u8)>,
-) {
-    // 背景塗り
-    hctx.push_rect(RectCommand {
-        rect: vel_area,
-        fill: style.velocity_lane_bg,
-        border: Color::TRANSPARENT,
-        border_width: 0.0,
-        radius: [0.0; 4],
-        clip_rect: None,
-    });
-    let beat_to_px = f64::from(vel_area.w) / view.len_beats.max(1e-6);
-    let r = style.velocity_head_radius_px;
-    let stem_w = style.velocity_bar_width_px;
-    let bottom = vel_area.y + vel_area.h;
-    let has_selection = !selected.is_empty();
-    let mut lollipop = |n: &Note, is_sel: bool| {
-        let vel = match velocity_override {
-            Some((ids, ov)) if ids.contains(&n.id) => ov,
-            _ => n.velocity,
-        };
-        let cx = vel_area.x + ((n.start_beat - view.start_beat) * beat_to_px) as f32;
-        // grid 範囲外は skip (visible は端に半分はみ出る note も含み得る)
-        if cx + r < vel_area.x || cx - r > vel_area.x + vel_area.w {
-            return;
-        }
-        let head_y = velocity_head_y(vel, vel_area, r);
-        // 色: 選択中は選択色。 それ以外はクリップ色 (無ければ velocity_bar_color) に dim/lock を
-        // 反映し、 選択があるときは沈める。 柱の高さが既に velocity を表すので velocity 陰影は掛けない。
-        let (fill, ring) = if is_sel {
-            (style.note_selected_fill, Some(style.note_selected_border))
-        } else {
-            let base = match n.style.color {
-                Some(c) if n.style.locked => dim_toward(c, style.velocity_lane_bg, 0.72),
-                Some(c) if n.style.dimmed => dim_toward(c, style.velocity_lane_bg, 0.48),
-                Some(c) => c,
-                None => style.velocity_bar_color,
-            };
-            (if has_selection { base.with_alpha(style.velocity_unselected_alpha) } else { base }, None)
-        };
-        // 柱: 頭の中心から lane 下端まで。
-        hctx.push_rect(RectCommand {
-            rect: Rect { x: cx - stem_w * 0.5, y: head_y, w: stem_w, h: (bottom - head_y).max(0.0) },
-            fill,
-            border: Color::TRANSPARENT,
-            border_width: 0.0,
-            radius: [0.0; 4],
-            // view 先頭 (start_beat == 拍 0) の note では左半分がレーン外 = 鍵盤の真下の未描画
-            // ガターへ出る。 selection overlay (clip_rect: Some(grid)) と同じ SSoT でレーンに閉じる。
-            clip_rect: Some(vel_area),
-        });
-        // 頭: 直径 2r の角丸 = 円。 選択中は輪を付ける。
-        hctx.push_rect(RectCommand {
-            rect: Rect { x: cx - r, y: head_y - r, w: r * 2.0, h: r * 2.0 },
-            fill,
-            border: ring.unwrap_or(Color::TRANSPARENT),
-            border_width: if ring.is_some() { 1.5 } else { 0.0 },
-            radius: [r; 4],
-            clip_rect: Some(vel_area),
-        });
-    };
-    for n in visible.iter().filter(|n| !selected.contains(&n.id)) {
-        lollipop(n, false);
-    }
-    for n in visible.iter().filter(|n| selected.contains(&n.id)) {
-        lollipop(n, true);
     }
 }
 

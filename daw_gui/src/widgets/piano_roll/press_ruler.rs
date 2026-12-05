@@ -1,7 +1,7 @@
 //! ruler 上の press — Shift + drag の loop range 編集と、素の click / drag の playhead seek。
 //!
 //! `run.rs::piano_roll` から切り出した単位 (arrangement の `press.rs` の ruler 分岐と同 idiom)。
-//! grid / vel_area とは y 軸で完全分離されているので note_drag / velocity_drag と競合しない。
+//! grid / vel_area とは y 軸で完全分離されているので note_drag / lane_drag と競合しない。
 
 use super::*;
 use crate::app::AppData;

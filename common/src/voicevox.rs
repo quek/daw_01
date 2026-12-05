@@ -543,6 +543,7 @@ mod tests {
             velocity: 100,
             lyric: Some("ら".into()),
             muted: false,
+            probability: 100,
         }];
         let q = build_sing_query(&notes, 120.0);
         let entries = parse_query(&q);
@@ -564,6 +565,7 @@ mod tests {
                 velocity: 100,
                 lyric: Some("こ".into()),
                 muted: false,
+                probability: 100,
             },
             Note {
                 id: 0,
@@ -573,6 +575,7 @@ mod tests {
                 velocity: 100,
                 lyric: Some("ん".into()),
                 muted: false,
+                probability: 100,
             },
         ];
         let q = build_sing_query(&notes, 120.0);
@@ -596,6 +599,7 @@ mod tests {
                 velocity: 100,
                 lyric: Some("こ".into()),
                 muted: false,
+                probability: 100,
             },
             Note {
                 id: 0,
@@ -605,6 +609,7 @@ mod tests {
                 velocity: 100,
                 lyric: Some("ん".into()),
                 muted: false,
+                probability: 100,
             },
         ];
         let q = build_sing_query(&notes, 120.0);
@@ -625,6 +630,7 @@ mod tests {
             velocity: 100,
             lyric: Some("\"a\"".into()),
             muted: false,
+            probability: 100,
         }];
         let q = build_sing_query(&notes, 120.0);
         // Must remain valid JSON despite embedded quotes.
@@ -641,6 +647,7 @@ mod tests {
             velocity: 100,
             lyric: Some(lyric.into()),
             muted: false,
+            probability: 100,
         }
     }
 
@@ -716,6 +723,7 @@ mod tests {
                 velocity: 100,
                 lyric: Some("に".into()),
                 muted: false,
+                probability: 100,
             },
             Note {
                 id: 0,
@@ -725,6 +733,7 @@ mod tests {
                 velocity: 100,
                 lyric: Some("こ".into()),
                 muted: false,
+                probability: 100,
             },
         ];
         let q = build_sing_query(&notes, 120.0);
@@ -746,6 +755,7 @@ mod tests {
             velocity: 100,
             lyric: Some("ら".into()),
             muted: false,
+            probability: 100,
         }
     }
 

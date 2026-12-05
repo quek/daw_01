@@ -258,7 +258,7 @@ fn bounce_中に押した_device_の削除は_host_にも_song_にも効かな�
 /// `track_id` の `start` 拍に 4 拍の MIDI クリップ (音 1 つ) を置く。clip id を返す。
 fn midi_clip(app: &mut AppData, track_id: u32, start: f64) -> u32 {
     app.edit_song(|song| {
-        let note = Note { id: 1, start_beat: 0.0, duration_beats: 1.0, pitch: 60, velocity: 100, lyric: None, muted: false };
+        let note = Note { id: 1, start_beat: 0.0, duration_beats: 1.0, pitch: 60, velocity: 100, lyric: None, muted: false, probability: 100 };
         let content_id =
             song.alloc_content(ClipContent::Midi(MidiContent { notes: vec![note], next_note_id: 2 }), "phrase".into());
         let track = song.track_by_id_mut(track_id).expect("track");

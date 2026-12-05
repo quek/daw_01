@@ -24,7 +24,11 @@ use daw_ui_renderer::{Color, Rect, RectCommand};
 use crate::app::{AppData, ClipKey};
 use crate::handler::chord_follow_view::ClipSoundingKeys;
 
-use super::{Note, NoteId, PianoRollStyle, PianoRollView, RowGeometry, note_fill_color, note_geometry_to_rect, note_to_rect};
+use super::draw::{note_ink, row_backdrops};
+use super::{
+    Note, NoteId, PianoRollScale, PianoRollStyle, PianoRollView, RowGeometry, note_fill_color, note_geometry_to_rect,
+    note_to_rect,
+};
 
 /// ノートがその位置のコードにどう合うか。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -165,8 +169,7 @@ impl Harmony {
         if self.guide.is_empty() {
             return;
         }
-        let p = hctx.palette();
-        let (tone_fill, root_fill) = guide_fills(p, style.bg);
+        let (tone_fill, root_fill) = (style.guide_tone_fill, style.guide_root_fill);
         let geom = RowGeometry::compute(view, grid);
         let beat_to_px = f64::from(grid.w) / view.len_beats.max(1e-6);
         let lo = (view.pitch_top - view.pitch_visible).floor().max(0.0) as u8;
@@ -217,7 +220,6 @@ impl Harmony {
             return;
         }
         let p = hctx.palette();
-        let frame_border = sounding_frame_border(p, style);
         for note in visible {
             let Some(mark) = self.marks.get(&note.id) else { continue };
             let fill = note_fill_color(note, style.velocity_ramp, style.bg);
@@ -227,7 +229,7 @@ impl Harmony {
                     hctx.push_rect(RectCommand {
                         rect: r,
                         fill: fill.with_alpha(SOUNDING_FILL_ALPHA),
-                        border: frame_border,
+                        border: sounding_frame_border(p, style, view.scale, sp),
                         border_width: 1.0,
                         radius: [style.note_border_radius_px; 4],
                         clip_rect: Some(grid),
@@ -235,7 +237,8 @@ impl Harmony {
                 }
             }
             let Some(r) = clip_to(note_to_rect(note, view, grid), grid) else { continue };
-            let ink = mark_ink(p, fill);
+            // 選択の塗りはこの後 (cached の外) に上から重なるので、ここでは選択していない塗りの上のインク。
+            let ink = note_ink(p, style, note, false, view.scale);
             match mark.fit {
                 Some(Fit::ChordTone) => hctx.push_rect(RectCommand {
                     rect: Rect { w: CHORD_TONE_BAR_W.min(r.w * 0.4), ..r },
@@ -262,19 +265,19 @@ impl Harmony {
 /// 構成音の標識 (左端の帯) の幅 (px)。
 const CHORD_TONE_BAR_W: f32 = 3.0;
 /// 「どちらでもない」の輪郭の幅 (px)。ふだんの輪郭 (1px・薄め) と見分けられる太さ。
-const OUTSIDE_RING_W: f32 = 1.5;
+pub(super) const OUTSIDE_RING_W: f32 = 1.5;
 /// 鳴る音の枠の塗りの濃さ (ノートの塗りを薄く敷き、どのトラックの音かが分かる程度)。
 const SOUNDING_FILL_ALPHA: f32 = 0.18;
 
-/// 標識の色: ノートの塗りに対して読める極性固定インク。
-pub(super) fn mark_ink(p: &crate::theme::Palette, note_fill: Color) -> Color {
-    p.ink_for(note_fill)
-}
-
-/// 鳴る音の枠線: grid の地 (白鍵の行) に対して読めるインク (1px)。「薄い」のは塗り
-/// ([`SOUNDING_FILL_ALPHA`]) の方で、線まで薄めるとライトで地に溶ける (alpha 0.7 で 2.5:1 だった)。
-pub(super) fn sounding_frame_border(p: &crate::theme::Palette, style: &PianoRollStyle) -> Color {
-    p.ink_for(style.bg)
+/// 鳴る音の枠線: 鳴る音の行の地 (行の帯 / ガイドの帯、[`row_backdrops`]) のどれに対しても読めるインク (1px)。
+/// 「薄い」のは塗り ([`SOUNDING_FILL_ALPHA`]) の方で、線まで薄めるとライトで地に溶ける (alpha 0.7 で 2.5:1 だった)。
+pub(super) fn sounding_frame_border(
+    p: &crate::theme::Palette,
+    style: &PianoRollStyle,
+    scale: Option<PianoRollScale>,
+    pitch: u8,
+) -> Color {
+    p.ink_for_all(&row_backdrops(style, scale, pitch))
 }
 
 /// ガイドの行と地の差 (コントラスト比) の目標。構成音の行 / ルートの行。

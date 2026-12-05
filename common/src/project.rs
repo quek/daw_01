@@ -1056,6 +1056,7 @@ mod tests {
             piano_roll_fold: true,
             snap_on_draw: true,
             piano_roll_chord_guide: false,
+            piano_roll_lane: crate::model::PianoRollLane::Probability,
             snap_live_input: false,
             piano_roll_views: vec![
                 (
@@ -1591,7 +1592,7 @@ mod tests {
         let path = dir.path().join("v47.daw");
         let mut song = Song::default();
         let cid = song.alloc_content_id();
-        let note = |id, pitch| Note { id, start_beat: 0.0, duration_beats: 1.0, pitch, velocity: 100, lyric: None, muted: false };
+        let note = |id, pitch| Note { id, start_beat: 0.0, duration_beats: 1.0, pitch, velocity: 100, lyric: None, muted: false, probability: 100 };
         song.clip_contents.insert(cid, ClipContent::Midi(MidiContent { notes: vec![note(1, 76), note(2, 77)], next_note_id: 3 }));
         song.tracks.push(Track {
             id: 1,
@@ -1640,7 +1641,7 @@ mod tests {
         for case in ["lineage", "id", "next"] {
             let mut song = Song::default();
             let cid = song.alloc_content_id();
-            let note = Note { id: 1, start_beat: 0.0, duration_beats: 1.0, pitch: 64, velocity: 100, lyric: None, muted: false };
+            let note = Note { id: 1, start_beat: 0.0, duration_beats: 1.0, pitch: 64, velocity: 100, lyric: None, muted: false, probability: 100 };
             song.clip_contents.insert(cid, ClipContent::Midi(MidiContent { notes: vec![note], next_note_id: 2 }));
             song.tracks.push(Track {
                 id: 1,
@@ -2098,6 +2099,7 @@ mod tests {
                         velocity: 100,
                         lyric: Some("こ".into()),
                         muted: false,
+                        probability: 100,
                     },
                     Note {
                         id: 0,
@@ -2107,6 +2109,7 @@ mod tests {
                         velocity: 100,
                         lyric: Some("ん".into()),
                         muted: false,
+                        probability: 100,
                     },
                 ],
             }),

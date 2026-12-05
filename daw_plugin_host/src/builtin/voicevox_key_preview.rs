@@ -268,6 +268,7 @@ fn key_preview_score(key: u8) -> String {
         velocity: 100,
         lyric: Some(KEY_PREVIEW_LYRIC.to_string()),
         muted: false,
+        probability: common::model::FULL_NOTE_PROBABILITY,
     };
     build_sing_query(&[note], 60.0).json
 }

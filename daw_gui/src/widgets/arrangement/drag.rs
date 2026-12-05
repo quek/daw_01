@@ -275,7 +275,7 @@ fn update_sessions(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
 ///
 /// drag 中、pointer が lanes 端の hot-zone に入ったら view を自動スクロールし、掴んでいる対象が
 /// カーソルに追従し続ける (実 DAW 標準)。横 (beat) と縦 (track_top) の両軸。relative-delta で
-/// 位置を決める session (clip / section / automation point/clip / lasso / clip marquee) は実
+/// 位置を決める session (clip / section / automation point/clip / lasso / 時間範囲) は実
 /// スクロール px ぶん anchor を逆方向に shift して追従させる (= content space delta)。track 並べ
 /// 替え (live 行 top 再解決) と ruler の loop/playhead (絶対 px→beat 再解決) は anchor shift 不要。
 /// カーソルを端で止めたままでもスクロール継続するよう `request_redraw` で次フレームを確保する。
@@ -315,14 +315,7 @@ fn edge_autoscroll(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     } else {
         None
     };
-    let drag_rect_wid = f.wid.child(b"rect_select");
-    let marquee_active = moved_enough && axes.is_none() && {
-        let st: &mut daw_ui_core::widgets::drag_rect::DragRectState =
-            ui.widget_state(drag_rect_wid);
-        st.drag_start.is_some()
-    };
-    // clip marquee (空き lanes の rect-select) は両軸。
-    let Some((ax, ay)) = axes.or_else(|| marquee_active.then_some((true, true))) else {
+    let Some((ax, ay)) = axes else {
         return;
     };
     let cfg = daw_ui_core::widgets::edge_scroll::EdgeScrollCfg::default();
@@ -375,18 +368,76 @@ fn edge_autoscroll(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     if applied_beat_px != 0.0 || applied_track_px != 0.0 {
         if xfer_drag {
             // 別タブからの運搬は session を持たない (補正する anchor が無い)。
-        } else if marquee_active {
-            let st: &mut daw_ui_core::widgets::drag_rect::DragRectState =
-                ui.widget_state(drag_rect_wid);
-            if let Some(s) = st.drag_start.as_mut() {
-                s.0 -= applied_beat_px;
-                s.1 -= applied_track_px;
-            }
         } else {
             let st: &mut ArrangementState = ui.widget_state(f.wid);
             arrangement_compensate_anchor(st, applied_beat_px, applied_track_px);
         }
         ui.request_redraw();
+    }
+}
+
+/// arrangement の active drag session について edge auto-scroll の有効軸
+/// `(enable_x, enable_y)` を返す。`None` = auto-scroll 非対象 (local 操作 / drag 無し)。
+/// 横 = 時間軸 (beat)、縦 = track 方向 (track_top)。clip resize や section / ruler は横のみ、
+/// track 並べ替えは縦のみ。
+pub(super) fn arrangement_edge_scroll_axes(state: &ArrangementState) -> Option<(bool, bool)> {
+    if let Some(nd) = state.clip_drag.as_ref() {
+        // Move は横 + 縦 (track 跨ぎ)、 Resize は横のみ (縦に動かさない)。
+        return Some(match nd.kind {
+            ClipDragKind::Move => (true, true),
+            ClipDragKind::ResizeLeft | ClipDragKind::ResizeRight => (true, false),
+        });
+    }
+    if state.section_drag.is_some() {
+        return Some((true, false)); // section (リージョン) は arranger lane 上の横移動のみ。
+    }
+    if state.automation_point_drag.is_some() {
+        return Some((true, false)); // automation point: 横 (time)。縦は値で scroll 軸でない。
+    }
+    if let Some(acd) = state.automation_clip_drag.as_ref() {
+        return Some(match acd.kind {
+            ClipDragKind::Move => (true, true), // lane 跨ぎ move は縦も。
+            ClipDragKind::ResizeLeft | ClipDragKind::ResizeRight => (true, false),
+        });
+    }
+    if state.automation_lasso_drag.is_some() || state.range_drag.is_some() {
+        return Some((true, true)); // automation 範囲選択 / 時間範囲のドラッグは両軸。
+    }
+    if state.track_reorder.is_some() {
+        return Some((false, true)); // track 並べ替えは縦のみ (横は indent 相対)。
+    }
+    if state.loop_drag.is_some() || state.playhead_drag.is_some() {
+        return Some((true, false)); // ruler の loop / playhead seek は横のみ。
+    }
+    None
+}
+
+/// active drag session の anchor を実スクロール px ぶん逆方向に shift して、掴んでいる
+/// 対象がカーソルに追従し続けるようにする (= content space delta)。相対 delta で位置を決める session
+/// (clip / section / automation point/clip / lasso) のみ対象。時間範囲のドラッグは掴んだ拍が絶対値
+/// なので、掴んだ行の画面 y だけ shift する。track 並べ替え (live 行 top 再解決) と
+/// ruler の loop/playhead (絶対 px→beat 再解決) は自動追従するので shift しない。`dy` は縦スクロール
+/// 非対象 session では 0 が渡る (= 無害)。
+fn arrangement_compensate_anchor(state: &mut ArrangementState, dx: f32, dy: f32) {
+    if let Some(rd) = state.range_drag.as_mut() {
+        rd.anchor_y -= dy;
+    }
+    if let Some(nd) = state.clip_drag.as_mut() {
+        nd.anchor_mouse.0 -= dx;
+        nd.anchor_mouse.1 -= dy;
+    }
+    if let Some(sd) = state.section_drag.as_mut() {
+        sd.anchor_mouse.0 -= dx;
+    }
+    if let Some(ad) = state.automation_point_drag.as_mut() {
+        ad.anchor_mouse.0 -= dx;
+    }
+    if let Some(acd) = state.automation_clip_drag.as_mut() {
+        acd.anchor_mouse.0 -= dx;
+    }
+    if let Some(ls) = state.automation_lasso_drag.as_mut() {
+        ls.anchor.0 -= dx;
+        ls.anchor.1 -= dy;
     }
 }
 

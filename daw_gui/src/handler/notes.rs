@@ -171,32 +171,29 @@ impl AppData {
         count
     }
 
-    /// gui_01 #018 (M14 Phase 64): velocity lane drag の release frame で
-    /// 1 batch 発行される `(note_id, new_velocity)` 列を一括適用。 widget
-    /// から渡される id は piano_roll widget 上の `NoteId` (= packed note id。
-    /// clip 内 index ではない)。 1 batch を 1 Undo step とする
-    /// ため、 push_undo_snapshot は handle_event の auto push 経路に任せる
-    /// (`is_undoable` で `SetNoteVelocities` を許可)。 host への LoadSong は
+    /// gui_01 #018 (M14 Phase 64) / r.md #163: piano_roll 下段のレーン (ベロシティ / 発音確率) の drag の
+    /// release frame で 1 batch 発行される `(note_id, 値)` 列を一括適用。 widget から渡される id は
+    /// piano_roll widget 上の `NoteId` (= packed note id。clip 内 index ではない)。 値はレーンの範囲
+    /// (ベロシティ 0..=127 / 発音確率 0..=100) に収める。 1 batch を 1 Undo step とし、host への LoadSong は
     /// edit_song の epoch bump を runner の frame flush が 1 frame 1 回で送る。
-    pub(crate) fn set_note_velocities(&mut self, updates: &[(u32, u8)]) {
-        // packed id を所属クリップごとに分配し velocity を書く。複数クリップに
-        // 跨る選択の velocity lane drag をまとめて反映 (velocity 変更は重なりを生まない)。
-        self.for_each_note_clip_group(
-            updates.iter().map(|&(id, vel)| (id, vel)),
-            |app, _slot, r, items| {
-                app.edit_song(|song| {
-                    if let Some(notes) =
-                        song.notes_in_clip_mut(r)
-                    {
-                        for &(local, vel) in items {
-                            if let Some(note) = notes.get_mut(local) {
-                                note.velocity = vel;
-                            }
-                        }
+    pub(crate) fn set_note_lane_values(&mut self, lane: common::model::PianoRollLane, updates: &[(u32, u8)]) {
+        use common::model::{FULL_NOTE_PROBABILITY, Note, PianoRollLane};
+        let set: fn(&mut Note, u8) = match lane {
+            PianoRollLane::Velocity => |n, v| n.velocity = v.min(127),
+            PianoRollLane::Probability => |n, v| n.probability = v.min(FULL_NOTE_PROBABILITY),
+        };
+        // packed id を所属クリップごとに分配して書く。複数クリップに跨る選択の drag をまとめて反映
+        // (どちらの値の変更も重なりを生まない)。
+        self.for_each_note_clip_group(updates.iter().copied(), |app, _slot, r, items| {
+            app.edit_song(|song| {
+                let Some(notes) = song.notes_in_clip_mut(r) else { return };
+                for &(local, v) in items {
+                    if let Some(note) = notes.get_mut(local) {
+                        set(note, v);
                     }
-                });
-            },
-        );
+                }
+            });
+        });
     }
 
     pub(crate) fn resize_track_peak_display(&mut self) {
@@ -372,6 +369,7 @@ impl AppData {
                 velocity: 100,
                 lyric: None,
                 muted: false,
+                probability: common::model::FULL_NOTE_PROBABILITY,
             });
             // 追加した note を勝者として同一ピッチの重なりを解消。
             let remap = resolve_note_overlaps(notes, &[new_idx]);
@@ -598,31 +596,28 @@ impl AppData {
         }
     }
 
-    pub(crate) fn delete_selected_notes(&mut self) {
-        // 選択 (packed) を所属クリップごとに分配し、各クリップ内で index 降順に
-        // remove (削除で後続 index がずれない)。複数クリップに跨る選択をまとめて消す。
-        if self.selected_note_ids().is_empty() {
+    /// ノート (packed note id) を消す。 Delete キー (`DeleteSelectedNotes` = 選択ノート) と
+    /// ピアノロールの右ドラッグ削除 (`DeleteNotes`、r.md #162) の共通の口。
+    pub(crate) fn delete_notes(&mut self, ids: &[u32]) {
+        // 所属クリップごとに分配し、各クリップ内で index 降順に remove (削除で後続 index が
+        // ずれない)。複数クリップに跨る id をまとめて消す (1 event = 1 undo step)。
+        if ids.is_empty() {
             return;
         }
-        let ids = self.selected_note_ids();
-        self.for_each_note_clip_group(
-            ids.into_iter().map(|id| (id, ())),
-            |app, _slot, r, items| {
-                let mut locals: Vec<usize> = items.iter().map(|&(local, ())| local).collect();
-                locals.sort_unstable_by(|a, b| b.cmp(a));
-                app.edit_song(move |song| {
-                    if let Some(notes) =
-                        song.notes_in_clip_mut(r)
-                    {
-                        for i in locals {
-                            if i < notes.len() {
-                                notes.remove(i);
-                            }
-                        }
+        self.for_each_note_clip_group(ids.iter().map(|&id| (id, ())), |app, _slot, r, items| {
+            let mut locals: Vec<usize> = items.iter().map(|&(local, ())| local).collect();
+            locals.sort_unstable_by(|a, b| b.cmp(a));
+            app.edit_song(move |song| {
+                let Some(notes) = song.notes_in_clip_mut(r) else {
+                    return;
+                };
+                for i in locals {
+                    if i < notes.len() {
+                        notes.remove(i);
                     }
-                });
-            },
-        );
+                }
+            });
+        });
     }
 
     /// per-clip 声を設定。 Clip Inspector の 2 段 dropdown から

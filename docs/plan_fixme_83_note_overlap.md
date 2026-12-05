@@ -42,7 +42,7 @@ fn remap_indices(remap: &[Option<u32>], idxs: &[u32]) -> Vec<u32>
    - loser が winner より前に始まる → loser 末尾を winner 開始でトリム (末尾重なり + 中央挿入 = truncate-not-split)
    - それ以外 (loser 先頭が覆われ後半が残る) → loser 開始を winner 終端へ前送り、後半を残す
    - トリム結果が ε 以下になれば削除
-3. **削除適用 + remap**: 削除は降順 index で `Vec::remove` (既存 `delete_selected_notes` と同 idiom)。
+3. **削除適用 + remap**: 削除は降順 index で `Vec::remove` (既存 `delete_notes` と同 idiom)。
    remap 表 = 古い index から「自分より前の削除数」を引いた新 index (削除は None)。
 
 ノート ID は notes Vec の index (安定 ID 無し、widget が毎フレーム enumerate で再採番)。

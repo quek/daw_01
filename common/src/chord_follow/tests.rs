@@ -7,7 +7,7 @@ use crate::model::{AudioEvent, ChordEvent, Clip, ClipContent, MidiContent, Note,
 use crate::transpose::TrackTranspose;
 
 fn note(id: u32, start: f64, len: f64, pitch: u8) -> Note {
-    Note { id, start_beat: start, duration_beats: len, pitch, velocity: 100, lyric: None, muted: false }
+    Note { id, start_beat: start, duration_beats: len, pitch, velocity: 100, lyric: None, muted: false, probability: 100 }
 }
 
 fn chord(text: &str) -> Chord {

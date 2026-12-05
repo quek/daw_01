@@ -196,7 +196,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         self.press_owner().is_some_and(|o| o != wid)
     }
 
-    /// daw_01 r.md #127: このフレームに「ボタンを押したまま Esc」 が来た。 drag session を
+    /// daw_01 r.md #127: このフレームに「ボタン (左 / 右) を押したまま Esc」 が来た。 drag session を
     /// 持つ widget は session を捨てる (値を per-frame で流していた widget は press 時の値へ
     /// 戻す)。 Esc 自体は `UiHost` が shortcut 層の手前で抜くので、 選択解除や窓の close
     /// には化けない。

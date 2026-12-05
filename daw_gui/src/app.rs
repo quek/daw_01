@@ -628,8 +628,8 @@ impl AppData {
             // r.md #29: 履歴リストの行 click → その state へ一発 Undo/Redo。
             AppEvent::JumpHistory(index) => self.jump_history_to(index),
             AppEvent::QuantizeSelectedNotes { grid_beats } => self.quantize_selected_notes(grid_beats),
-            AppEvent::SetNoteVelocities(updates) => {
-                self.set_note_velocities(&updates);
+            AppEvent::SetNoteLaneValues { lane, values } => {
+                self.set_note_lane_values(lane, &values);
             }
             AppEvent::AddInstrumentTrack => {
                 self.action_add_instrument_track();
@@ -1024,7 +1024,8 @@ impl AppData {
                     }
                 }
             }
-            AppEvent::DeleteSelectedNotes => self.delete_selected_notes(),
+            AppEvent::DeleteSelectedNotes => self.delete_notes(&self.selected_note_ids()),
+            AppEvent::DeleteNotes(ids) => self.delete_notes(&ids),
             AppEvent::DuplicateSelectedNotes => self.duplicate_selected_notes(),
             AppEvent::CopyNotes(entries) => self.copy_notes(&entries),
             AppEvent::SetNoteLyrics(lyrics) => self.set_note_lyrics(&lyrics),

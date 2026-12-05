@@ -47,6 +47,7 @@ mod lipsync_fingerprint_tests {
             velocity: vel,
             lyric: Some(lyric.to_string()),
             muted: false,
+            probability: 100,
         }
     }
 
@@ -479,6 +480,7 @@ mod note_duplicate_tests {
             velocity: 100,
             lyric: None,
             muted: false,
+            probability: 100,
         }
     }
 
@@ -617,6 +619,7 @@ mod note_overlap_tests {
             velocity: 100,
             lyric: None,
             muted: false,
+            probability: 100,
         }
     }
 

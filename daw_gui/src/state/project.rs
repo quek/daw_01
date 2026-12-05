@@ -413,6 +413,10 @@ pub struct ProjectView {
     /// snap toolbar の「Chord」 で切替、 dirty は立てないが `ViewState` で保存する。
     /// 曲にコードが無ければ何も出ない (トグルの値に関係なく)。
     pub piano_roll_chord_guide: bool,
+    /// r.md #163: piano_roll 下段のレーンが見せて編集する値 (ベロシティ / 発音確率)。 レーン左の切り替えで
+    /// 選ぶ。 dirty は立てないが `ViewState` で保存する。 表示中のクリップが全部歌唱トラックなら、値に
+    /// 関係なくベロシティを出す (`widgets::piano_roll::lane::NoteLane::for_shown`)。
+    pub piano_roll_lane: common::model::PianoRollLane,
     /// ランチャー帯とアレンジのレーンをどう見せるか (`Tab` で巡回)。
     pub launcher_layout: common::model::LauncherLayout,
     /// [`LauncherLayout::Both`](common::model::LauncherLayout::Both) のときの
@@ -1060,6 +1064,7 @@ impl ProjectState {
                 plugin_editor_windows: std::collections::HashMap::new(),
                 piano_roll_fold: false,
                 piano_roll_chord_guide: true,
+                piano_roll_lane: common::model::PianoRollLane::Velocity,
                 // r.md #87: 0 = 未設定 → widget が既定幅を使う。
                 launcher_layout: common::model::LauncherLayout::default(),
                 launcher_width: 0.0,
