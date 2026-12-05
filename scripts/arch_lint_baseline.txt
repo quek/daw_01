@@ -71,8 +71,8 @@
 #    arrangement の兄弟ファイル、の 2 つ。
 #    piano_roll は #77 で確立した `ArrangementFrame` idiom をそのまま適用できる。
 FILE-BUDGET | daw_gui/src/widgets/piano_roll/run.rs       | 1559 | #77 と同型の分割が未着手
-FILE-BUDGET | daw_gui/src/widgets/arrangement/draw.rs     | 1563 | #77 の対象外。未起票
-FILE-BUDGET | daw_gui/src/widgets/arrangement/geometry.rs | 1435 | #77 の対象外。未起票
+FILE-BUDGET | daw_gui/src/widgets/arrangement/draw.rs     | 1503 | #77 の対象外。未起票
+FILE-BUDGET | daw_gui/src/widgets/arrangement/geometry.rs | 1357 | #77 の対象外。未起票
 # mod.rs は #77 の分割で **12 行増えた** (1249 -> 1261)。増分は兄弟モジュールの宣言と
 # glob re-export だけ (`mod cursor;` … `use sessions::*;` の 18 物理行) で、ロジックは
 # 1 行も増えていない。分割の必然なので天井を実測値へ上げる。
@@ -97,32 +97,32 @@ FILE-BUDGET | daw_gui/src/widgets/arrangement/mod.rs      | 1210 | #77 の分割
 # **#71 統合後の実測は 1993 で、天井を上げる必要は無くなった** — #71 が app.rs を
 # 5 行 (handle_event を 7 行) 縮めていて、そのぶんを #74 が使い切った形。
 # 天井は据え置き = 実測値そのもの (余裕ゼロ) のまま。
-FILE-BUDGET | daw_gui/src/app.rs                       | 1990 | 巨大 draw / match。未起票 r.md #110 (Parallel、docs/plan_parallel.md) で Parallel / chain の event arm (Group/Ungroup/AddParallelChain/SetChain*) +11。 2026-09-06: ParamGestureBegin/End の arm 本体を handler/param_gesture.rs へ移して 1983 (締まる方向なので実測値へ下げた)。 同日: 全レーン表示切替 (Alt+A) と時間範囲操作 5 本 (docs/plan_time_ops.md、本体は handler/range_ops.rs::handle_time_event に集約) の arm 各 1 行で +2。 r.md #113 (仮想鍵盤、docs/plan_virtual_keyboard.md) で event arm +1 / state 初期化 +1 / UiPrefs 初期化 +3 (フィールド初期化は構造体定義と同居させるほかない)。
-FILE-BUDGET | daw_gui/src/view/runner.rs               | 1618 | #71 で drag payload の frame ライフサイクル配線 +3。分割は runner の責務分けごと別タスク。未起票
-FILE-BUDGET | daw_gui/src/handler/automation.rs        | 1410 | 巨大 draw / match。未起票
-FILE-BUDGET | daw_gui/src/handler/selection_view.rs    | 1240 | 範囲選択 (`docs/plan_range_selection.md`) で automation 選択の剪定 + automation クリップ→範囲の変換 +15。面の SSoT (`set_time_selection` 1 本) と離せない。分割はユーザー判断で保留 r.md #110 (Parallel、docs/plan_parallel.md) で device 選択が Parallel / chain id も含むよう +3。
+FILE-BUDGET | daw_gui/src/app.rs                       | 1588 | 巨大 draw / match。未起票 r.md #110 (Parallel、docs/plan_parallel.md) で Parallel / chain の event arm (Group/Ungroup/AddParallelChain/SetChain*) +11。 2026-09-06: ParamGestureBegin/End の arm 本体を handler/param_gesture.rs へ移して 1983 (締まる方向なので実測値へ下げた)。 同日: 全レーン表示切替 (Alt+A) と時間範囲操作 5 本 (docs/plan_time_ops.md、本体は handler/range_ops.rs::handle_time_event に集約) の arm 各 1 行で +2。 r.md #113 (仮想鍵盤、docs/plan_virtual_keyboard.md) で event arm +1 / state 初期化 +1 / UiPrefs 初期化 +3 (フィールド初期化は構造体定義と同居させるほかない)。
+FILE-BUDGET | daw_gui/src/view/runner.rs               | 1455 | #71 で drag payload の frame ライフサイクル配線 +3。分割は runner の責務分けごと別タスク。未起票
+FILE-BUDGET | daw_gui/src/handler/automation.rs        | 1166 | 巨大 draw / match。未起票
+FILE-BUDGET | daw_gui/src/handler/selection_view.rs    | 1147 | 範囲選択 (`docs/plan_range_selection.md`) で automation 選択の剪定 + automation クリップ→範囲の変換 +15。面の SSoT (`set_time_selection` 1 本) と離せない。分割はユーザー判断で保留 r.md #110 (Parallel、docs/plan_parallel.md) で device 選択が Parallel / chain id も含むよう +3。
 # #71 は **天井へ逃がさず分割した** 2 件。天井は縮んだ実測値へ下げてある
 # (縮んだぶんを残すと、そのぶん黙って太り直せてしまう)。
 #   app_types.rs 1436 -> 1332: device の宛先解決 + host load 差分を
 #                              `daw_gui/src/device_addr.rs` へ (不変条件 1 の中枢)。
 #   root.rs      1055 ->  budget 内: Ctrl+C/X/V/D の面別規則を
 #                              `daw_gui/src/view/clipboard_ops.rs` へ (行ごと削除)。
-FILE-BUDGET | daw_gui/src/app_types.rs                 | 1219 | #71 で device_addr.rs を切り出して縮小。残りも責務ごとに割れる。未起票 r.md #110 (Parallel、docs/plan_parallel.md) で `SidechainPort` / `ChainRow` の型 +2。 Parallel ヘッダ行の out_gain / gain_match +8。 r.md #112 (帯域分割) の `SplitParams` 行と scrub field +3。 2026-09-06: ノート集合のピュア関数 4 本を note_ops.rs へ切り出して 1197 (実測値へ下げた)。 r.md #114 (`ChainRowKind::Chain.inactive` / Selector の scrub field 2 本) と #115 (`ModSourceRow.enabled` / `ModRoutingRow.enabled` `effective`) のフィールド +6 (行の view-model 型は定義と同居させるほかない。 `ModRackHover` は state/ui_ephemeral.rs へ置いた)。 r.md #116 (LFO の Shape / Steps / Jitter / Smooth / Delay / Fade In) の `ModSourceEdit` variant +6。 r.md #117 (ADSR) の `ModSourceKindTag::Adsr` + `ModSourceEdit::Adsr*` 4 本 +5。 r.md #129 (プロジェクトタブ) のタブ間 D&D payload (`ProjectTransferPayload`) +5。
+FILE-BUDGET | daw_gui/src/app_types.rs                 | 1126 | #71 で device_addr.rs を切り出して縮小。残りも責務ごとに割れる。未起票 r.md #110 (Parallel、docs/plan_parallel.md) で `SidechainPort` / `ChainRow` の型 +2。 Parallel ヘッダ行の out_gain / gain_match +8。 r.md #112 (帯域分割) の `SplitParams` 行と scrub field +3。 2026-09-06: ノート集合のピュア関数 4 本を note_ops.rs へ切り出して 1197 (実測値へ下げた)。 r.md #114 (`ChainRowKind::Chain.inactive` / Selector の scrub field 2 本) と #115 (`ModSourceRow.enabled` / `ModRoutingRow.enabled` `effective`) のフィールド +6 (行の view-model 型は定義と同居させるほかない。 `ModRackHover` は state/ui_ephemeral.rs へ置いた)。 r.md #116 (LFO の Shape / Steps / Jitter / Smooth / Delay / Fade In) の `ModSourceEdit` variant +6。 r.md #117 (ADSR) の `ModSourceKindTag::Adsr` + `ModSourceEdit::Adsr*` 4 本 +5。 r.md #129 (プロジェクトタブ) のタブ間 D&D payload (`ProjectTransferPayload`) +5。
 
 # C. プロセス境界の実装 (FFI / IPC / plugin host / audio engine)。
 #    CLAP / VST3 の C ABI 実装と、shmem + ring buffer の往復が 1 ファイルに集まっている。
 #    unsafe の塊なので分割の順序を誤ると危険で、切り方の設計から要る。
 #    いつ消えるか: **未起票**。#76 の完了報告でユーザーへ起票を提案する。
-FILE-BUDGET | daw_plugin_host/src/main.rs             | 1760 | FFI/IPC 実装。未起票
-FILE-BUDGET | daw_plugin_host/src/clap_plugin.rs      | 1688 | FFI/IPC 実装。未起票 r.md #110 (Parallel、docs/plan_parallel.md) で `aux_input_port_count` (sidechain port 数の申告) +6。 r.md #117 (パーノート変調、docs/plan_per_note_modulation.md) で per-note `param_mod` の振り分け (`push_mod_event` へ抽出、 process の入れ子は 8 → 6 段に解消) / `NOTE_END` の収集 / param flag +43。 レビューで per-note 判定を O(n²) → 1 pass の epoch 印に変えて +1。
-FILE-BUDGET | daw_plugin_host/src/vst3_plugin.rs      | 1478 | FFI/IPC 実装。未起票 r.md #110 (Parallel、docs/plan_parallel.md) で `aux_input_port_count` +6。 r.md #117 (パーノート変調) で per-note mod / `End` の読み捨て +6 (VST3 には無い機能を「無視する」 側の分岐)。
-FILE-BUDGET | daw_plugin_host/src/editor_window.rs    | 1462 | FFI/IPC 実装。未起票
+FILE-BUDGET | daw_plugin_host/src/main.rs             | 1731 | FFI/IPC 実装。未起票
+FILE-BUDGET | daw_plugin_host/src/clap_plugin.rs      | 1598 | FFI/IPC 実装。未起票 r.md #110 (Parallel、docs/plan_parallel.md) で `aux_input_port_count` (sidechain port 数の申告) +6。 r.md #117 (パーノート変調、docs/plan_per_note_modulation.md) で per-note `param_mod` の振り分け (`push_mod_event` へ抽出、 process の入れ子は 8 → 6 段に解消) / `NOTE_END` の収集 / param flag +43。 レビューで per-note 判定を O(n²) → 1 pass の epoch 印に変えて +1。
+FILE-BUDGET | daw_plugin_host/src/vst3_plugin.rs      | 1452 | FFI/IPC 実装。未起票 r.md #110 (Parallel、docs/plan_parallel.md) で `aux_input_port_count` +6。 r.md #117 (パーノート変調) で per-note mod / `End` の読み捨て +6 (VST3 には無い機能を「無視する」 側の分岐)。
+FILE-BUDGET | daw_plugin_host/src/editor_window.rs    | 1452 | FFI/IPC 実装。未起票
 
 # D. daw-ui (ui/crates)。immediate-mode の中核 (Ui 本体) と波形 widget。
 #    不変条件 8 でドメイン知識は入らないが、widget の実装量そのものが溜まっている。
 #    いつ消えるか: **未起票**。#76 の完了報告でユーザーへ起票を提案する。
-FILE-BUDGET | ui/crates/ui/src/ui.rs                  | 1567 | #71 で widget 跨ぎ drag payload の host 状態 +12 (UiHost の per-frame 状態なので外へ出せない)。未起票
-FILE-BUDGET | ui/crates/ui/src/widgets/waveform.rs    | 1023 | daw-ui core。未起票
+FILE-BUDGET | ui/crates/ui/src/ui.rs                  | 1557 | #71 で widget 跨ぎ drag payload の host 状態 +12 (UiHost の per-frame 状態なので外へ出せない)。未起票
+FILE-BUDGET | ui/crates/ui/src/widgets/waveform.rs    | 1021 | daw-ui core。未起票
 
 # --- FN-BUDGET (実コード 300 行) 8 件----------------------------------------
 # 旧指標 (物理行) が一度も報告しなかった真の god code。ファイル 2,623 行の陰に
@@ -139,18 +139,18 @@ FN-BUDGET | daw_gui/src/widgets/piano_roll/run.rs::piano_roll                   
 # 4 引数へ畳んだ代わりに、本体先頭で旧引数名へ束ね直す行が入った。**本体 1,300 行は
 # 未分割のまま**なので、wheel / double-click / secondary-click / marquee を切り出せば
 # ここも FILE-BUDGET の release.rs も同時に下がる。
-FN-BUDGET | daw_gui/src/widgets/arrangement/release.rs::commit_releases         |  996 | #77 の署名縮小で +34。本体分割が要る。未起票
-FN-BUDGET | daw_gui/src/widgets/arrangement/render.rs::render_arrangement_heavy |  627 | #77 の対象外。未起票
+FN-BUDGET | daw_gui/src/widgets/arrangement/release.rs::commit_releases         |  812 | #77 の署名縮小で +34。本体分割が要る。未起票
+FN-BUDGET | daw_gui/src/widgets/arrangement/render.rs::render_arrangement_heavy |  536 | #77 の対象外。未起票
 
 # B. daw_gui の app / view の巨大 draw と巨大 match。1 関数が 1 画面ぶんの UI を
 #    まるごと組み立てている / 1 関数が全イベントを裁いている。
 #    いつ消えるか: **未起票**。
 # handle_event も #74 の arm で +5 だが、#71 が -7 していたので **#71 統合後の実測は
 # 1621** (旧天井 1623 より低い)。締まる方向なので実測値へ下げる。
-FN-BUDGET | daw_gui/src/app.rs::AppData::dispatch_app_event                           | 1605 | 巨大 draw / match。未起票 r.md #110 (Parallel、docs/plan_parallel.md) で +1。 2026-09-06: ParamGestureBegin/End を handler/param_gesture.rs へ移して 1601 (実測値へ下げた)。 同日: Alt+A (全レーン表示切替) と時間範囲操作の dispatch arm (各 1 行) で +2。 r.md #113 で `VirtualKeyboard(ev)` の委譲 arm +1。 r.md #117 で `TrackVoicesTick` の 1 行 arm +1。 2026-09-15 (undo の event 経路): 旧 `handle_event` の match 本体をこの名前へ移し、`handle_event` は event の undo scope を開いて閉じる入口だけにした (arm の途中 return でも閉じるため)。天井は据え置き。
-FN-BUDGET | daw_gui/src/view/audio_editor.rs::draw                                    |  781 | 巨大 draw / match。未起票
-FN-BUDGET | daw_gui/src/view/arrangement_view.rs::draw                                |  577 | #71 が足したのは dispatch 1 行だけ (本体 57 行は関数外の `device_drag_over_headers`)。未起票
-FN-BUDGET | daw_gui/src/view/root.rs::dispatch_shortcuts                              |  530 | 巨大 draw / match。未起票。 r.md #113 (仮想鍵盤) で `K` の dispatch と Esc の分岐 +5。
+FN-BUDGET | daw_gui/src/app.rs::AppData::dispatch_app_event                           | 1365 | 巨大 draw / match。未起票 r.md #110 (Parallel、docs/plan_parallel.md) で +1。 2026-09-06: ParamGestureBegin/End を handler/param_gesture.rs へ移して 1601 (実測値へ下げた)。 同日: Alt+A (全レーン表示切替) と時間範囲操作の dispatch arm (各 1 行) で +2。 r.md #113 で `VirtualKeyboard(ev)` の委譲 arm +1。 r.md #117 で `TrackVoicesTick` の 1 行 arm +1。 2026-09-15 (undo の event 経路): 旧 `handle_event` の match 本体をこの名前へ移し、`handle_event` は event の undo scope を開いて閉じる入口だけにした (arm の途中 return でも閉じるため)。天井は据え置き。
+FN-BUDGET | daw_gui/src/view/audio_editor.rs::draw                                    |  715 | 巨大 draw / match。未起票
+FN-BUDGET | daw_gui/src/view/arrangement_view.rs::draw                                |  396 | #71 が足したのは dispatch 1 行だけ (本体 57 行は関数外の `device_drag_over_headers`)。未起票
+FN-BUDGET | daw_gui/src/view/root.rs::dispatch_shortcuts                              |  445 | 巨大 draw / match。未起票。 r.md #113 (仮想鍵盤) で `K` の dispatch と Esc の分岐 +5。
 # `daw_gui/src/view/transport.rs::draw` は r.md #87 で解消した。 ランチャー用の
 # コントロール (グローバルローンチ量子化 / アレンジに戻す) を足す前に、
 # 左詰め列を 4 つの `draw_*(app, ui, [area,] x, cy, bh) -> f32` へ割って running x を
@@ -161,7 +161,7 @@ FN-BUDGET | daw_gui/src/view/root.rs::dispatch_shortcuts                        
 
 # D. daw-ui (ui/crates) の widget。IME / 選択 / スクロールを 1 関数で抱えている。
 #    いつ消えるか: **未起票**。
-FN-BUDGET | ui/crates/ui/src/widgets/text_input.rs::Ui::text_input_at | 375 | daw-ui core。未起票
+FN-BUDGET | ui/crates/ui/src/widgets/text_input.rs::Ui::text_input_at | 371 | daw-ui core。未起票
 
 # --- FN-NESTING (インデント 6 段) 77 件--------------------------------------
 # 計測値は `最大段数/6 段以上の行数` の 2 成分。**深さが据え置きでも、6 段以上の行が
@@ -179,11 +179,11 @@ FN-BUDGET | ui/crates/ui/src/widgets/text_input.rs::Ui::text_input_at | 375 | da
 #    7 段まで下がっている = 改善の途中経過)。piano_roll は未着手。
 #    `push_point_rects` は r.md #87 のレビュー修正 (帯の外へはみ出す rect の絞り込み) で
 #    6 段まで下がったので、この表から外した。
-FN-NESTING | daw_gui/src/widgets/arrangement/release.rs::commit_releases              | 11/338 | #77 の対象外 (本体未分割)。未起票
-FN-NESTING | daw_gui/src/widgets/arrangement/render.rs::render_arrangement_heavy      | 10/220 | #77 で 12/399 から改善。未起票
-FN-NESTING | daw_gui/src/widgets/arrangement/view_build.rs::build                     | 10/67  | #77 の対象外。未起票
+FN-NESTING | daw_gui/src/widgets/arrangement/release.rs::commit_releases              | 11/248 | #77 の対象外 (本体未分割)。未起票
+FN-NESTING | daw_gui/src/widgets/arrangement/render.rs::render_arrangement_heavy      | 9/124 | #77 で 12/399 から改善。未起票
+FN-NESTING | daw_gui/src/widgets/arrangement/view_build.rs::build                     | 9/37   | #77 の対象外。未起票
 FN-NESTING | daw_gui/src/widgets/piano_roll/run.rs::piano_roll                        | 9/248  | #77 と同型の分割が未着手
-FN-NESTING | daw_gui/src/widgets/arrangement/view_build.rs::build_arrangement_lanes_from_slice | 8/33 | #77 の対象外。未起票
+FN-NESTING | daw_gui/src/widgets/arrangement/view_build.rs::build_arrangement_lanes_from_slice | 7/27 | #77 の対象外。未起票
 FN-NESTING | daw_gui/src/widgets/arrangement/geometry.rs::collect_points_in_rect      | 8/8    | #77 の対象外。未起票
 FN-NESTING | daw_gui/src/widgets/piano_roll/draw.rs::draw_grid_background             | 7/40   | #77 と同型の分割が未着手
 FN-NESTING | daw_gui/src/widgets/arrangement/mod.rs::fold_arrangement_clip_hash       | 7/8    | #77 の対象外。未起票
@@ -192,22 +192,22 @@ FN-NESTING | daw_gui/src/widgets/arrangement/mod.rs::fold_arrangement_clip_hash 
 #    `if 表示中` → `for セクション` → `for 行` → `if 選択中` と素直に下がってしまう。
 #    ほどく = セクションごとの draw 関数へ切り出す。
 #    いつ消えるか: **未起票**。#76 の完了報告でユーザーへ起票を提案する。
-FN-NESTING | daw_gui/src/view/audio_editor.rs::draw                                    | 8/95  | 巨大 draw。未起票
-FN-NESTING | daw_gui/src/view/arrangement_view.rs::draw                                | 8/73  | 巨大 draw。未起票
+FN-NESTING | daw_gui/src/view/audio_editor.rs::draw                                    | 8/92  | 巨大 draw。未起票
+FN-NESTING | daw_gui/src/view/arrangement_view.rs::draw                                | 8/42  | 巨大 draw。未起票
 FN-NESTING | daw_gui/src/view/recovery_modal.rs::draw                                  | 7/8   | 巨大 draw。未起票
 
 # 3. IPC / イベント / ショートカットの巨大 match。
 #    `loop` → `match メッセージ` → `if 状態` → `for 対象` と下がる。variant ごとの
 #    ハンドラ関数へ切り出せばほどけるが、ハンドラ数が多いので機械的な一括作業になる。
 #    いつ消えるか: **未起票**。
-FN-NESTING | daw_gui/src/app.rs::AppData::dispatch_app_event                  | 9/112 | 巨大 match。未起票 (2026-09-15: 旧 `handle_event` の match 本体、上の FN-BUDGET と同じ改名)
-FN-NESTING | daw_audio/src/main.rs::recv_loop                                 | 10/249 | 巨大 match。Global Sampler の 6 variant を `sampler::handle_command` へ委譲する 1 arm (再 publish の閉包込み) で +7。未起票
+FN-NESTING | daw_gui/src/app.rs::AppData::dispatch_app_event                  | 9/92 | 巨大 match。未起票 (2026-09-15: 旧 `handle_event` の match 本体、上の FN-BUDGET と同じ改名)
+FN-NESTING | daw_audio/src/main.rs::recv_loop                                 | 7/9 | 巨大 match。Global Sampler の 6 variant を `sampler::handle_command` へ委譲する 1 arm (再 publish の閉包込み) で +7。未起票
 FN-NESTING | daw_gui/src/view/runner/preview_events.rs::Runner::handle_preview_window_event | 9/89 | 巨大 match (r.md #107 で runner.rs から切り出し、負債は同一)。未起票
-FN-NESTING | daw_plugin_host/src/main.rs::PluginHost::handle_command          | 9/39  | 巨大 match。未起票
-FN-NESTING | daw_gui/src/handler/ipc.rs::AppData::dispatch_audio_event        | 9/28  | 巨大 match。未起票
-FN-NESTING | daw_gui/src/handler/ipc.rs::AppData::dispatch_plugin_event       | 9/25  | 巨大 match。未起票
-FN-NESTING | daw_gui/src/view/root.rs::dispatch_shortcuts                     | 7/17  | 巨大 match。未起票
-FN-NESTING | daw_gui/src/handler/export.rs::AppData::handle_file_dialog_result | 7/14 | 巨大 match。未起票
+FN-NESTING | daw_plugin_host/src/main.rs::PluginHost::handle_command          | 7/13  | 巨大 match。未起票
+FN-NESTING | daw_gui/src/handler/ipc.rs::AppData::dispatch_audio_event        | 9/24  | 巨大 match。未起票
+FN-NESTING | daw_gui/src/handler/ipc.rs::AppData::dispatch_plugin_event       | 8/14  | 巨大 match。未起票
+FN-NESTING | daw_gui/src/view/root.rs::dispatch_shortcuts                     | 7/11  | 巨大 match。未起票
+FN-NESTING | daw_gui/src/handler/export.rs::AppData::handle_file_dialog_result | 7/13 | 巨大 match。未起票
 # `root.rs::paste_from_clipboard` (7/8) は #71 で **解消**。 貼り付け 1 件分の
 # `Edit` を `clipboard_ops::paste_edit` に括り出し、7 つの arm が同じ形になった
 # (深さが下がったうえに「0 件なら status を出さない」規則が 1 か所になった)。
@@ -217,10 +217,10 @@ FN-NESTING | daw_gui/src/handler/export.rs::AppData::handle_file_dialog_result |
 #    不変条件 5 (Song 編集の副作用は単一の口) を守るほどクロージャが深くなる。
 #    ほどく = 「選択された要素の列」を先に平坦化してから 1 段で回す形へ寄せる。
 #    いつ消えるか: **未起票**。#76 の完了報告でユーザーへ起票を提案する。
-FN-NESTING | daw_gui/src/handler/media.rs::AppData::action_import_midi                     | 9/42 | edit_song 多重ループ。未起票
-FN-NESTING | daw_gui/src/handler/mixer.rs::AppData::begin_rescan                           | 8/15 | edit_song 多重ループ。未起票
+FN-NESTING | daw_gui/src/handler/media.rs::AppData::action_import_midi                     | 9/41 | edit_song 多重ループ。未起票
+FN-NESTING | daw_gui/src/handler/mixer.rs::AppData::begin_rescan                           | 8/12 | edit_song 多重ループ。未起票
 FN-NESTING | daw_gui/src/handler/notes.rs::AppData::set_note_positions                     | 8/14 | edit_song 多重ループ。未起票
-FN-NESTING | daw_gui/src/handler/automation.rs::AppData::paste_clips_at                    | 8/8  | edit_song 多重ループ。未起票
+FN-NESTING | daw_gui/src/handler/automation.rs::AppData::paste_clips_at                    | 7/7  | edit_song 多重ループ。未起票
 FN-NESTING | daw_gui/src/handler/notes.rs::AppData::resize_notes                           | 8/6  | edit_song 多重ループ。未起票
 FN-NESTING | daw_gui/src/handler/voicevox.rs::AppData::normalize_lipsync_clips_on_load     | 7/17 | edit_song 多重ループ。未起票
 FN-NESTING | daw_gui/src/handler/media.rs::AppData::action_import_image                    | 7/16 | edit_song 多重ループ。未起票
@@ -241,7 +241,7 @@ FN-NESTING | daw_gui/src/handler/automation.rs::AppData::move_automation_points 
 #    (memory: feedback_no_dead_judgment_at_ffi)。
 #    いつ消えるか: **未起票**。#76 の完了報告でユーザーへ起票を提案する。
 FN-NESTING | daw_plugin_host/src/builtin/voicevox.rs::VoicevoxBuiltin::start_synth_thread          | 10/138 | FFI/状態機械。r.md #75 でレンダリングを voicevox_render.rs へ出し 11/173 から下げた。落とし所は「job ループの本体 (retry backoff / coalesce / 報告) も切り出して 6 段以下」。未起票
-FN-NESTING | daw_plugin_host/src/builtin/voicevox.rs::VoicevoxAudioHalf[AudioProcessorHalf]::process | 7/39 | FFI/状態機械。未起票
+FN-NESTING | daw_plugin_host/src/builtin/voicevox.rs::VoicevoxAudioHalf[AudioProcessorHalf]::process | 7/27 | FFI/状態機械。未起票
 FN-NESTING | daw_plugin_host/src/editor_window.rs::editor_wnd_proc                                 | 7/15   | FFI/状態機械。未起票
 FN-NESTING | daw_plugin_host/src/main.rs::PluginHost::poll_editor_close_requests                   | 7/12   | FFI/状態機械。未起票
 FN-NESTING | daw_plugin_host/src/plugin_scan.rs::scan_system                                       | 7/7    | FFI/状態機械。未起票
@@ -251,7 +251,7 @@ FN-NESTING | daw_plugin_host/src/plugin_scan.rs::scan_system                    
 #    (確保・ロック・I/O 禁止) があるので、ほどく際にヘルパを増やしても確保が入らない
 #    形にする必要がある。
 #    いつ消えるか: **未起票**。#76 の完了報告でユーザーへ起票を提案する。
-FN-NESTING | daw_audio/src/audio_clip_renderer.rs::render_audio_events    | 9/77 | audio graph。未起票
+FN-NESTING | daw_audio/src/audio_clip_renderer.rs::render_audio_events    | 9/64 | audio graph。未起票
 FN-NESTING | daw_audio/src/sequencer.rs::collect_events_for_buffer        | 7/6 | audio graph。未起票
 FN-NESTING | daw_audio/src/engine.rs::ProjectRt::render_buffer          | 7/22 | audio graph。未起票。 r.md #129 (プロジェクトタブ) で `LocalState::process_buffer` → `ProjectRt::render_buffer` に改名 (デバイス側の加算は `DeviceRt::process_buffer` へ分離、28 → 22)。
 
@@ -261,7 +261,7 @@ FN-NESTING | daw_audio/src/engine.rs::ProjectRt::render_buffer          | 7/22 |
 FN-NESTING | daw_gui/src/view/preview_window.rs::PreviewWindowState::render        | 8/30 | 映像パイプライン。未起票
 FN-NESTING | daw_gui/src/video_fx/mod.rs::VideoFxEngine::ensure_common             | 7/28 | 映像パイプライン。未起票
 FN-NESTING | daw_gui/src/video_fx/mod.rs::VideoFxEngine::apply_chain               | 7/25 | 映像パイプライン。未起票
-FN-NESTING | daw_gui/src/group_compose.rs::composite_and_place                     | 7/18 | 映像パイプライン。未起票
+FN-NESTING | daw_gui/src/group_compose.rs::composite_and_place                     | 7/16 | 映像パイプライン。未起票
 FN-NESTING | daw_gui/src/libav_decoder.rs::SourceDecoder::forward_walk             | 7/9  | 映像パイプライン。未起票
 FN-NESTING | daw_gui/src/view/runner.rs::Runner::sync_preview_window               | 7/7  | 映像パイプライン。未起票
 
@@ -280,14 +280,14 @@ FN-NESTING | common/src/project.rs::migrate_legacy_clip_content | 7/3 | モデ�
 #    サンプルなので分割の優先度は低いが、同じ閾値で測る (非対称を作らないため)。
 #    いつ消えるか: **未起票**。#76 の完了報告でユーザーへ起票を提案する。
 FN-NESTING | ui/crates/ui/src/widgets/text_input.rs::Ui::text_input_at                              | 9/141 | daw-ui core。未起票
-FN-NESTING | ui/crates/ui/src/widgets/reorderable_list.rs::Ui::reorderable_list_core                | 9/104 | daw-ui core。未起票
+FN-NESTING | ui/crates/ui/src/widgets/reorderable_list.rs::Ui::reorderable_list_core                | 8/85 | daw-ui core。未起票
 FN-NESTING | ui/crates/examples/mixer/src/main.rs::App::build_ui                                    | 9/91  | daw-ui example。未起票
 FN-NESTING | ui/crates/examples/automation/src/main.rs::App::build_ui                               | 9/9   | daw-ui example。未起票
-FN-NESTING | ui/crates/renderer/src/pipelines/glyph.rs::GlyphPipeline::prepare_renderer             | 8/13  | daw-ui core。未起票
+FN-NESTING | ui/crates/renderer/src/pipelines/glyph.rs::GlyphPipeline::prepare_renderer             | 8/11  | daw-ui core。未起票
 FN-NESTING | ui/crates/examples/sample_edit_ops/src/main.rs::App::build_ui                          | 7/22  | daw-ui example。未起票
 FN-NESTING | ui/crates/examples/sample_editor/src/main.rs::App::build_ui                            | 7/22  | daw-ui example。未起票
 FN-NESTING | ui/crates/renderer/src/device.rs::Renderer::acquire_frame                              | 7/20  | daw-ui core。未起票
-FN-NESTING | ui/crates/ui/src/widgets/list_view.rs::Ui::list_view                                   | 7/20  | daw-ui core。未起票
+FN-NESTING | ui/crates/ui/src/widgets/list_view.rs::Ui::list_view                                   | 7/18  | daw-ui core。未起票
 FN-NESTING | ui/crates/ui/src/widgets/color_picker.rs::Ui::color_picker                             | 7/19  | daw-ui core。未起票
 FN-NESTING | ui/crates/renderer/src/pipelines/mod.rs::prepare_text_effects                          | 7/18  | daw-ui core。未起票
 FN-NESTING | ui/crates/ui/src/widgets/waveform.rs::peak_in_raw                                      | 7/16  | daw-ui core。未起票
