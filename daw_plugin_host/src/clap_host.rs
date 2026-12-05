@@ -15,19 +15,30 @@ use clap_sys::version::CLAP_VERSION;
 use crate::plugin_instance::HostCallbacks;
 
 thread_local! {
-    /// Set to `true` on each process_server worker thread by
-    /// `mark_audio_thread`; left `false` everywhere else (plugin-main /
-    /// IPC / GUI). Read by the CLAP `thread_check` extension callback so
-    /// plugins can validate they aren't calling main-thread-only APIs
-    /// from inside `process()`.
+    /// この thread がいま CLAP の audio-thread か。[`as_audio_thread`] の中だけ `true`。
+    /// CLAP `thread_check` の応答に使う。
     static IS_AUDIO_THREAD: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Mark the calling thread as a CLAP "audio thread". Call this once per
-/// worker thread (right after the priority boost) so the plugin's
-/// `is_audio_thread()` check sees `true` while `plugin.process()` runs.
-pub fn mark_audio_thread() {
-    IS_AUDIO_THREAD.with(|c| c.set(true));
+/// CLAP の `[audio-thread]` の関数 (`start_processing` / `stop_processing` / `reset` / `process`) を `f` で呼ぶ間だけ、
+/// 呼んでいる thread を audio-thread と申告する。
+///
+/// `ext/thread-check.h`: audio-thread は特定の OS thread ではなく、host は 1 instance につき同時に 1 本だけと保証できれば
+/// **main thread を含むどの thread を audio-thread と見なしてもよい** (thread pool で `process()` の thread が変わってもよい)。
+/// その排他は呼び側の契約が持つ — `process()` は worker が 1 instance を同時に 1 本だけ回し、それ以外は worker を止めた
+/// 区間 (`detach_and_quiesce`) か worker へ渡す前 (読み込み) に plugin-main thread から呼ぶ。worker だけを申告していた
+/// ころは、その区間の `start_processing` で Surge XT が「wrong thread」を出していた。
+///
+/// 抜けるとき (unwind も) に入る前の値へ戻す (入れ子でも外側の申告を壊さない)。RT 安全: thread-local の読み書きだけ。
+pub(crate) fn as_audio_thread<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            IS_AUDIO_THREAD.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(IS_AUDIO_THREAD.with(|c| c.replace(true)));
+    f()
 }
 
 fn is_audio_thread_tls() -> bool {

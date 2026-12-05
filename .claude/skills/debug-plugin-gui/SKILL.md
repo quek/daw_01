@@ -148,9 +148,10 @@ daw_gui: on_gui_geometry が窓の位置/サイズを記録 (ViewState に保存
   `process()` だけは process_server の worker スレッドで走る。
 - GUI 呼び出し中に同時に process() が走るとプラグイン実装のバグで落ちる例あり。疑わしければ
   GUI 操作時は playback を stop。
-- `clap_host_thread_check` は実装済み (`daw_plugin_host/src/clap_host.rs`)。process_server の worker
-  (`mark_audio_thread` 済み) を audio thread、それ以外を main thread と答えるので、plugin-main 以外の
-  非 audio スレッドからの main-thread API 呼び出しはこれでは検出できない。
+- `clap_host_thread_check` は実装済み (`daw_plugin_host/src/clap_host.rs`)。`[audio-thread]` の関数
+  (`process` / `start_processing` / `stop_processing` / `reset`) を呼んでいる間 (`as_audio_thread`) だけ audio thread、
+  それ以外は main thread と答えるので、plugin-main 以外の非 audio スレッドからの main-thread API 呼び出しは
+  これでは検出できない。
 
 ## デバッグ用ログ追加のコツ
 - IPC 送受信のログ: 送信は daw_gui の `sending to plugin_host msg=...` (debug レベル)、受信は plugin_host の

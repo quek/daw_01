@@ -51,7 +51,7 @@ use clap_sys::process::clap_process;
 use clap_sys::stream::{clap_istream, clap_ostream};
 use common::protocol::RenderMode;
 
-use crate::clap_host::Host;
+use crate::clap_host::{Host, as_audio_thread};
 use crate::clap_ports::{
     GetExtFn, query_aux_input_channels, query_aux_output_channels, query_output_channel_count,
     query_port_channel_count,
@@ -461,7 +461,7 @@ impl AudioProcessorHalf for ClapAudioHalf {
         };
 
         let process = unsafe { (*self.plugin).process }.context("plugin.process is null")?;
-        let status = unsafe { process(self.plugin, &process_ctx) };
+        let status = as_audio_thread(|| unsafe { process(self.plugin, &process_ctx) });
         self.track_plugin_param_edits();
         Ok(status)
     }
@@ -944,7 +944,7 @@ impl LoadedPlugin for ClapPlugin {
         let start = unsafe { (*self.plugin).start_processing }
             .context("plugin.start_processing is null")?;
         anyhow::ensure!(
-            unsafe { start(self.plugin) },
+            as_audio_thread(|| unsafe { start(self.plugin) }),
             "plugin.start_processing returned false"
         );
         self.processing = true;
@@ -958,7 +958,7 @@ impl LoadedPlugin for ClapPlugin {
             return;
         }
         if let Some(stop) = unsafe { (*self.plugin).stop_processing } {
-            unsafe { stop(self.plugin) };
+            as_audio_thread(|| unsafe { stop(self.plugin) });
         }
         self.processing = false;
         // SAFETY: quiesced window.
@@ -972,7 +972,7 @@ impl LoadedPlugin for ClapPlugin {
             return;
         }
         if let Some(reset) = unsafe { (*self.plugin).reset } {
-            unsafe { reset(self.plugin) };
+            as_audio_thread(|| unsafe { reset(self.plugin) });
         }
     }
 
