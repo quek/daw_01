@@ -66,13 +66,14 @@ use clip_drag::{AutomationDragAnchor, ClipDragAnchor, ClipDragSession};
 // (`ArrangementState` のフィールド / `LiveSessions` / `Overlays` が並べて持つため)。
 pub(crate) mod curve;
 use curve::AutomationSegmentBendSession;
-mod draw;
+// 選択枠 (2 重リング `draw::selection_ring_rects`) は Mixer の格子も同じ 1 本で引く。
+pub(crate) mod draw;
 use draw::*;
 // r.md #94: video / image のサムネイル敷き詰め (アレンジのクリップとランチャーの
 // セルの共通経路)。 `draw.rs` から分離 (ファイル budget)。
 mod thumbnail;
 use thumbnail::*;
-mod share_group;
+pub(crate) mod share_group;
 use share_group::*;
 mod geometry;
 use geometry::*;

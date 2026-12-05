@@ -16,7 +16,7 @@
 //!
 //! | キー | 既存 name | ランチャーが取る条件 |
 //! |---|---|---|
-//! | 矢印 | `daw.nudge_note_*` | 対象面が `Notes` **でない** かつ ランチャーが操作対象 |
+//! | 矢印 / Shift+矢印 | `daw.nudge_note_{left,right,up,down}` / `_{left,right}_bar` / `_octave_{up,down}` | 対象面が `Notes` **でない** かつ ランチャーが操作対象 |
 //! | `Enter` | `daw.launcher_fire` (新規) | ランチャーが操作対象 |
 //! | `Delete` | `delete` → `LauncherEvent::DeleteCells` | セルを選んでいる (対象面の解決は `delete_current_surface`) |
 //! | `Ctrl+D` | `daw.duplicate_audio_event` | セルを選んでいる (オーディオエディタの選択より優先) |
@@ -54,10 +54,22 @@ fn launcher_owns_surface(surface: Option<EditSurface>) -> bool {
 ///
 /// **選択を作る操作 (`Ctrl+A`) はこれを使わない** — 順序が逆
 /// ([`select_all_cells_if_launcher`])。
+///
+/// 空セルに居る焦点も「ランチャーを選んでいる」に数える (焦点と選択は 1 つ)。空セルを選ぶと選択集合が空なので
+/// `edit_surface` は面を返さない (`None`) が、直近確定面がセル面のまま焦点が見えていれば、矢印 / `Enter` は
+/// ランチャーが取る。
+///
+/// **改名中は取らない** — `edit_surface` が改名中に面を返さない (`None`) のは、入力欄が画面外へ出て typing lock が
+/// 外れた瞬間にキーを編集面へ抜かせないため。`None` を「焦点 / ポインタで決める」に読むと、その規則を逆向きに
+/// 通り抜けて、改名の `Enter` がセルを撃つ。
 #[must_use]
 pub(crate) fn launcher_is_target(app: &AppData, surface: Option<EditSurface>) -> bool {
+    if app.cur.inline_rename_active() {
+        return false;
+    }
+    let focus_held = app.launcher_focus_ring().is_some() && app.launcher_cells_shown();
     launcher_owns_surface(surface)
-        || (surface.is_none() && app.cur.launcher.hover.is_some())
+        || (surface.is_none() && (focus_held || app.cur.launcher.hover.is_some()))
 }
 
 /// ランチャーのキーボード操作を消費する。`dispatch_shortcuts` の途中から
@@ -86,13 +98,18 @@ pub(crate) fn dispatch_launcher_keys(
     if matches!(surface, Some(EditSurface::Notes)) {
         return;
     }
-    let moves: [(&'static str, i32, i32); 4] = [
-        ("daw.nudge_note_left", -1, 0),
-        ("daw.nudge_note_right", 1, 0),
-        ("daw.nudge_note_up", 0, -1),
-        ("daw.nudge_note_down", 0, 1),
+    // (name, 画面の向き dx, dy, Shift = 範囲を広げる)。行 / シーンへの読み替えは handler が焦点の面で行う。
+    let moves: [(&'static str, i32, i32, bool); 8] = [
+        ("daw.nudge_note_left", -1, 0, false),
+        ("daw.nudge_note_right", 1, 0, false),
+        ("daw.nudge_note_up", 0, -1, false),
+        ("daw.nudge_note_down", 0, 1, false),
+        ("daw.nudge_note_left_bar", -1, 0, true),
+        ("daw.nudge_note_right_bar", 1, 0, true),
+        ("daw.nudge_note_octave_up", 0, -1, true),
+        ("daw.nudge_note_octave_down", 0, 1, true),
     ];
-    for (name, dx, dy) in moves {
+    for (name, dx, dy, extend) in moves {
         let n = i32::try_from(ui.take_shortcut_count(name).min(MAX_REPEATS_PER_FRAME))
             .unwrap_or(0);
         if n == 0 {
@@ -102,7 +119,7 @@ pub(crate) fn dispatch_launcher_keys(
         // 移動量がフレームレート次第で目減りする)。
         let (dx, dy) = (dx * n, dy * n);
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.handle_event(AppEvent::Launcher(LauncherEvent::MoveFocus { dx, dy }));
+            app.handle_event(AppEvent::Launcher(LauncherEvent::MoveFocus { dx, dy, extend }));
         }));
     }
 }

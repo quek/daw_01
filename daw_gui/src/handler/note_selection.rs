@@ -597,7 +597,7 @@ mod launcher_cell_editing_tests {
         make_cell_image(&mut app, cell);
         let _arranged = put_arrangement_clip(&mut app);
 
-        app.select_launcher_cell(LauncherCellKey::Track(cell), SelectModifier::Single);
+        app.select_launcher_cell(LauncherCellKey::Track(cell), SelectModifier::Single, crate::event_launcher::LauncherPane::Band);
 
         assert_eq!(app.inspector_target_refs(), vec![cell], "対象はセルだけ");
         assert_eq!(app.selected_clip_ref(), Some(cell));

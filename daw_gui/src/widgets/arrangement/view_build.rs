@@ -81,26 +81,7 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
         }
         depth
     };
-    // r.md #87: 参照数え上げは **`all_clips()` を通す** (arrangement + launcher の両方)。
-    // 片方を数え落とすと共有マーク (`⇌`) がランチャーを跨いだ共有で出ないし、同じ
-    // 数え落としが GC 側では「セルの中身が黙って消える」に化ける
-    // (`common/src/model/track.rs::all_clips` の doc)。
-    let mut refcount_by_content: HashMap<common::model::ContentId, usize> = HashMap::new();
-    for t in &app.cur.song_doc.song().tracks {
-        for c in t.all_clips() {
-            *refcount_by_content.entry(c.content_id).or_insert(0) += 1;
-        }
-        for lane in &t.automation_lanes {
-            for c in lane.all_clips() {
-                *refcount_by_content.entry(c.content_id).or_insert(0) += 1;
-            }
-        }
-    }
-    for lane in &app.cur.song_doc.song().song_lanes {
-        for c in lane.all_clips() {
-            *refcount_by_content.entry(c.content_id).or_insert(0) += 1;
-        }
-    }
+    let refcount_by_content = app.content_refcounts();
 
     // gui_01 #068 / r.md #91 連動ハイライト: {選択 clip / automation clip / ランチャーセル} ∪
     // {前フレーム hover の clip / automation clip / セル} の content_id (refcount>=2)。
@@ -224,7 +205,7 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
             parent_id: t.parent_group_id,
             depth: compute_depth(t.id),
             collapsed: app.cur.view.collapsed_groups.contains(&t.id),
-            automation_lanes_collapsed: !app.cur.view.expanded_automation_tracks.contains(&t.id),
+            automation_lanes_collapsed: !app.automation_lanes_expanded(t.id),
             automation_lanes: build_arrangement_automation_lanes(
                 t,
                 lane_build_data,
@@ -329,7 +310,7 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
         &|tgt| labels.lane_node_label(tgt),
     );
     let master_row = ArrangementMasterRow {
-        automation_lanes_collapsed: !app.cur.view.master_row_automation_expanded,
+        automation_lanes_collapsed: !app.automation_lanes_expanded(common::model::MASTER_TRACK_ID),
         automation_lanes: master_row_lanes,
         peak: {
             let [l, r] = app.cur.transport.master_meter.peak;
@@ -361,8 +342,7 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
         app,
         &tracks,
         &master_row.automation_lanes,
-        &refcount_by_content,
-        &active_groups,
+        super::launcher::build::CellShares { refcounts: &refcount_by_content, active_groups: &active_groups },
     );
 
     BuiltArrangement {
@@ -431,8 +411,30 @@ pub(super) fn clip_thumbnail(
 }
 
 // ---------------------------------------------------------------------------
-// clip 表示名の導出 (SSoT)
+// clip の表示の導出 (共有の判定 / 色 / 名前、SSoT)
 // ---------------------------------------------------------------------------
+
+/// content ごとの参照数 (共有マーク `⇌` / 連動ハイライトの判定の元)。全クリップを走査するので、組むのは
+/// Song の編集世代ごとに 1 度だけ (`AppData::content_refcounts` のキャッシュ)。アレンジ / ランチャー帯 /
+/// Mixer の格子は毎フレームそこから引き、セル 1 個ごとには数え直さない。
+///
+/// r.md #87: 参照数え上げは **`all_clips()` を通す** (arrangement + launcher の両方)。
+/// 片方を数え落とすと共有マーク (`⇌`) がランチャーを跨いだ共有で出ないし、同じ
+/// 数え落としが GC 側では「セルの中身が黙って消える」に化ける
+/// (`common/src/model/track.rs::all_clips` の doc)。
+pub(crate) fn content_refcounts(song: &common::model::Song) -> HashMap<common::model::ContentId, usize> {
+    let mut refcount_by_content: HashMap<common::model::ContentId, usize> = HashMap::new();
+    let lanes = song.tracks.iter().flat_map(|t| &t.automation_lanes).chain(&song.song_lanes);
+    let ids = song
+        .tracks
+        .iter()
+        .flat_map(|t| t.all_clips().map(|c| c.content_id))
+        .chain(lanes.flat_map(|l| l.all_clips().map(|c| c.content_id)));
+    for id in ids {
+        *refcount_by_content.entry(id).or_insert(0) += 1;
+    }
+    refcount_by_content
+}
 
 /// gui_01 #068 / r.md #91: 連動ハイライトの対象 content 集合。
 ///
@@ -443,7 +445,7 @@ pub(super) fn clip_thumbnail(
 ///
 /// hover 源は `ui_ephemeral.arrange_hover_content` 1 本 (`arrangement_view` が 3 面の hover を
 /// 解決して 1 フレーム遅れで持つ)。選択は各面の選択集合をここで content へ解く。
-fn active_share_groups(
+pub(crate) fn active_share_groups(
     app: &AppData,
     refcount_by_content: &HashMap<common::model::ContentId, usize>,
 ) -> HashSet<common::model::ContentId> {
@@ -790,6 +792,12 @@ fn build_arrangement_lanes_from_slice(
             }
         })
         .collect()
+}
+
+/// レーンの名前 (アレンジのレーンの見出しと同じ 1 本)。Mixer の格子のレーンの列の見出しが使う。
+#[must_use]
+pub(crate) fn lane_label(app: &AppData, target: &common::model::AutomationTarget) -> Arc<str> {
+    lane_target_display(target, app.arrangement_labels().lane_node_label(target)).label
 }
 
 /// レーンの識別色 (対象種別ごとの固定色)。`AutomationClip::color == None` のときの実効色で、

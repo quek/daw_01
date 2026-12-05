@@ -24,9 +24,18 @@ pub struct LauncherFocus {
 /// ランチャーの一時 UI 状態。
 #[derive(Debug, Default)]
 pub struct LauncherUiState {
-    /// 矢印 / `Enter` / `Delete` / `Ctrl+D` の対象になるセル位置。
-    /// セルを click したときと矢印で動かしたときに更新する。
+    /// 矢印 / `Enter` の起点になるセル位置 (= 選択の居場所。焦点と選択は 1 つ —
+    /// `AppData::select_launcher_slot` が両方を一緒に書く)。セルを click したときと矢印で動かしたときに更新する。
+    /// 空セルに居るときは選択集合が空で、焦点だけがそこに居る (両面とも選択と同じ枠を描く)。
     pub focus: Option<LauncherFocus>,
+    /// 焦点を最後に置いた面。矢印キーの向きと、Shift+矢印の長方形を解く行の並びを決める
+    /// ([`LauncherPane`](crate::event_launcher::LauncherPane))。
+    pub focus_pane: crate::event_launcher::LauncherPane,
+    /// 矢印で焦点を動かした後、まだ焦点が見える位置までスクロールしていない面 (`[帯, Mixer の格子]`、
+    /// `LauncherPane as usize`)。動かしたときに見えている面だけ立て、追った面が下ろす — いつも追わせると、焦点の外を
+    /// 見ようとしてスクロールしても戻されてしまう。プロジェクトごとに持つので、タブを切り替えても別のプロジェクトの
+    /// スクロールを動かさない。
+    pub focus_reveal_pending: [bool; 2],
     /// ポインタが乗っているセル位置 (widget が毎フレーム更新)。
     /// **貼り付け先の解決**に使う — arrangement の
     /// `arrange_hovered_track` + `arrangement_hover_beat` と同じ役割。

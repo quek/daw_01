@@ -1230,6 +1230,10 @@ pub(crate) struct ArrLabelCache {
     pub(crate) section_names: std::collections::HashMap<u32, std::sync::Arc<str>>,
     pub(crate) content_names:
         std::collections::HashMap<common::model::ContentId, std::sync::Arc<str>>,
+    /// content ごとの参照クリップ数 (`view_build::content_refcounts`、共有マーク `⇌` / 連動ハイライトの判定)。
+    /// アレンジ / ランチャー帯 / Mixer の格子が毎フレーム引くので、全クリップの走査は世代ごとに 1 度だけ。
+    /// 引いた側がこのキャッシュの `Ref` を握らずに持ち回れるよう `Arc` で持つ (`AppData::content_refcounts`)。
+    pub(crate) content_refcounts: Arc<std::collections::HashMap<common::model::ContentId, usize>>,
     /// r.md #129: ノード (plugin / 内蔵 device / chain / Parallel) で束縛するレーンの完全修飾名
     /// ("Comp 2: Thr" / "Synth: Cutoff"、`AppData::device_param_name`)。毎フレームの node の引き・param 表と
     /// plugin DB の探索・`format!` をしない。名前は Song に加えて host の param 表と plugin DB からも決まるので、

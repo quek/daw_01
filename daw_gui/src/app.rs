@@ -968,9 +968,11 @@ impl AppData {
             AppEvent::ClearSelection => {
                 self.cur.selection.time = None;
                 self.cur.selection.selected_launcher_cells.clear();
-                // 選択を捨てたら Shift+click 範囲選択の基点も捨てる。
+                // 選択を捨てたら Shift+click 範囲選択の基点も捨てる。ランチャーの焦点も (焦点と選択は 1 つ — 空セルに
+                // 居る焦点の枠と、それが掴んでいた矢印 / `Enter` を離す)。
                 self.cur.selection.range_anchor = None;
                 self.cur.selection.launcher_cell_anchor = None;
+                self.cur.launcher.focus = None;
             }
             AppEvent::ResizeClip {
                 target,

@@ -17,6 +17,8 @@ use super::*;
 use daw_ui_core::color::composite_over;
 use daw_ui_core::theme::Palette;
 
+use super::cell_curve::cell_content_map;
+
 /// 可変背景の上に置く標識の材料。
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Indicator {
@@ -581,24 +583,29 @@ fn row_cells(
         if takes_cells && hit.w > 1.0 && hit.h > 1.0 {
             out.cell_rects.push((key, hit));
         }
-        if view.group {
-            draw_group_cell(hctx, f, fb, r, key, i);
+        let cell = (!view.group && key.scene_id != 0).then(|| view.cells.get(&key.scene_id)).flatten();
+        if let Some(cell) = cell {
+            let is_playing = playing == Some(cell.clip_id);
+            let d = CellDraw {
+                rect: r,
+                key,
+                playing: is_playing,
+                progress: if is_playing { progress } else { None },
+                queued: queued_for_cell(queued, cell.clip_id, is_playing),
+            };
+            draw_filled_cell(hctx, app, tempo_map, f, fb, d, cell);
             continue;
         }
-        let cell = (key.scene_id != 0).then(|| view.cells.get(&key.scene_id)).flatten();
-        let Some(cell) = cell else {
+        if view.group {
+            draw_group_cell(hctx, f, fb, r, key, i);
+        } else {
             draw_empty_cell(hctx, f, fb, r, key, view.armed);
-            continue;
-        };
-        let is_playing = playing == Some(cell.clip_id);
-        let d = CellDraw {
-            rect: r,
-            key,
-            playing: is_playing,
-            progress: if is_playing { progress } else { None },
-            queued: queued_for_cell(queued, cell.clip_id, is_playing),
-        };
-        draw_filled_cell(hctx, app, tempo_map, f, fb, d, cell);
+        }
+        // キーボードの焦点は選択と同じ枠 (焦点と選択は 1 つ)。クリップのあるセルは選択集合の枠が受け持つので、
+        // ここで描くのは空セルとまとめセル (= 選択集合に入らない位置) だけ。
+        if f.launcher_view.focus == Some((row.key, i)) {
+            push_selection_ring(hctx, r, f.style, CELL_RADIUS, Some(l.grid));
+        }
     }
 }
 
@@ -792,27 +799,6 @@ fn is_cell_selected(f: &ArrangementFrame<'_>, key: LauncherCellKey) -> bool {
     key.model_key().is_some_and(|k| f.launcher_view.selected.contains(&k))
 }
 
-/// セルの中身 (波形 / MIDI / 曲線 / サムネイル) の写像。
-///
-/// セルの窓 (`[content_offset, content_offset + len)`) を `area` の内側幅いっぱいに
-/// 引き伸ばした写像。アレンジと違いビューのズームには依存しない — セルは
-/// 「撃った瞬間を原点とするループ 1 周」で、時間軸上の位置を持たないため。
-/// 長さ 0 のセルは写像が定義できない (`None`)。
-#[must_use]
-fn cell_content_map(area: Rect, cell: &LauncherCellView) -> Option<ContentMap> {
-    if cell.len_beats <= 0.0 {
-        return None;
-    }
-    let inner_x = area.x + 2.0;
-    let inner_w = f64::from((area.w - 4.0).max(1.0));
-    let px_per_beat = inner_w / cell.len_beats;
-    #[allow(clippy::cast_possible_truncation)]
-    Some(ContentMap {
-        origin_x: inner_x - (cell.content_offset_beats * px_per_beat) as f32,
-        px_per_beat,
-    })
-}
-
 /// セルの中身のミニ表示 (行が低いときは何も描かない = 名前だけになる)。
 /// サムネイルは含まない (`draw_filled_cell` が muted ハッチの下に描く)。
 #[allow(clippy::too_many_arguments)]
@@ -832,7 +818,7 @@ fn cell_content(
         return;
     }
     if !cell.curve.is_empty() {
-        draw_cell_curve(hctx, f, area, inset, cell, map, fill);
+        draw_cell_curve(hctx, f, area, inset, cell, fill);
         return;
     }
     let Some(clip_key) = key.clip_key() else {
@@ -876,32 +862,22 @@ fn cell_content(
     }
 }
 
-/// オートメーションレーン行のセルの曲線 (正規化値の折れ線)。
+/// オートメーションレーン行のセルの曲線 (正規化値の折れ線、線分は Mixer の格子と同じ
+/// [`cell_curve::curve_segments`](super::cell_curve::curve_segments))。名前の帯の下に描く。
 fn draw_cell_curve(
     hctx: &mut HeavyCtx<'_, '_, AppData>,
     f: &ArrangementFrame<'_>,
     area: Rect,
     inset: f32,
     cell: &LauncherCellView,
-    map: ContentMap,
     fill: Color,
 ) {
-    use daw_ui_renderer::{LineBatch, LineSegment};
     let top = area.y + inset;
     let h = (area.h - inset - 2.0).max(1.0);
     let ink = clip_ink_for(hctx.palette(), fill, fill);
-    let mut segs: Vec<LineSegment> = Vec::new();
-    let mut prev: Option<[f32; 2]> = None;
-    for &(t, v) in &cell.curve {
-        let x = map.x(t + cell.content_offset_beats);
-        let y = top + (1.0 - v.clamp(0.0, 1.0)) * h;
-        if let Some(prev) = prev {
-            segs.push(LineSegment { a: prev, b: [x, y], color: ink });
-        }
-        prev = Some([x, y]);
-    }
+    let segs = super::cell_curve::curve_segments(cell, area, top, h, ink);
     if !segs.is_empty() {
-        hctx.push_lines(LineBatch {
+        hctx.push_lines(daw_ui_renderer::LineBatch {
             segments: segs.into(),
             line_width_px: f.style.automation_curve_line_width_px,
             clip_rect: Some(area),

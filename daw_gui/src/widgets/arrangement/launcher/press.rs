@@ -130,7 +130,7 @@ pub(super) fn zone_at(f: &ArrangementFrame<'_>, x: f32, y: f32) -> Option<Zone> 
     }
     let (key, rect) = layout::cell_at(f, x, y)?;
     // 空セルは **記号 (■ / ●) の上だけ**がボタン。中身のあるセルと同じ分割で、
-    // 記号の外は「焦点を移すだけ」の本体になる (Live / Bitwig の空スロットと同じ)。
+    // 記号の外は「位置を選ぶだけ」の本体になる (Live / Bitwig の空スロットと同じ)。
     //
     // 以前は空セルの本体ぜんぶをボタンにしていたが、空スロットのボタンは
     // 「その行を止める」なので、**列の空きを掴もうとしただけで再生が止まる**。
@@ -284,17 +284,10 @@ pub(crate) fn dispatch(
             claim.session = true;
         }
         Zone::CellLaunch(cell) => {
-            // 空セルは掴む実体が無いので選択には入らないが、**キーボードの起点
-            // (焦点) は動かす** — でないと空セルを押しても矢印 / `Enter` の対象が
-            // 前のままで、「押した場所と動く場所が違う」になる
-            // (`launcher_bridge` が空セルの `SelectCell` を `FocusCell` に倒す)。
-            if cell.is_empty() {
-                s.pending_intents.push(LauncherIntent::SelectCell {
-                    cell,
-                    additive: false,
-                    range: false,
-                });
-            }
+            // 記号 (▶ / ■ / まとめセルの ▶) は撃つ / 止めるだけのボタンで、選択 (= 焦点、焦点と選択は 1 つ) は
+            // 動かさない — 中身のあるセルの ▶ と同じ。選んだセルを残したまま別の行を止められる。位置を選ぶのは
+            // 記号の外の本体 (`Zone::CellBody`)。
+            //
             // r.md #126: 空セルの ■ は「その行を止める」ボタン (`launcher_bridge` が
             // `Launch` を `StopRow` に倒す)。 Alt+click はそれを量子化抜きで今すぐ止める —
             // 即時性は `Launch` では運べないので、ここで直接 `StopRow` にする。 まとめセル
@@ -311,13 +304,14 @@ pub(crate) fn dispatch(
             claim.session = true;
         }
         Zone::CellBody(cell) if cell.is_empty() => {
-            // 空セルの本体には運ぶ実体が無いので drag は始めない。**焦点だけ移す**
-            // (`launcher_bridge` が空セルの `SelectCell` を `FocusCell` に倒す) ので、
-            // 矢印 / `Enter` の起点は押した場所に付いてくる。新規作成はダブルクリック。
+            // 空セルの本体には運ぶ実体が無いので drag は始めない。**位置を選ぶ**
+            // (`launcher_bridge` が空セルの `SelectCell` を `SelectSlot` に倒す。焦点と選択は 1 つ) ので、
+            // 矢印 / `Enter` の起点は押した場所に付いてくる。修飾はセルの click と同じ (Shift = 基点から
+            // ここまでの範囲 / Ctrl = 選択を残したまま焦点だけここへ)。新規作成はダブルクリック。
             s.pending_intents.push(LauncherIntent::SelectCell {
                 cell,
-                additive: false,
-                range: false,
+                additive: ctrl && !shift,
+                range: shift,
             });
             claim.session = true;
         }

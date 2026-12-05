@@ -36,6 +36,20 @@ pub fn disabled_hatch(rect: daw_ui_renderer::Rect, p: &daw_ui_core::theme::Palet
     daw_ui_renderer::LineBatch { segments: segments.into(), line_width_px: 1.5, clip_rect: Some(rect) }
 }
 
+/// 1 軸のスクロールで、範囲 `lo..hi` が窓 `off..off + view` に入るように動かした後の `off` (入っていれば
+/// そのまま)。範囲が窓より広ければ `lo` (先頭) を見せる。ランチャー帯 / Mixer の格子が Launchpad の枠・
+/// キーボードの焦点・改名を始めたストリップを追うときの 1 本 (単位は px でも列数でもよい)。
+#[must_use]
+pub fn reveal_offset(off: f32, view: f32, lo: f32, hi: f32) -> f32 {
+    if lo < off {
+        lo
+    } else if hi > off + view {
+        (hi - view).min(lo)
+    } else {
+        off
+    }
+}
+
 /// slice 境界の縦線を出す最小間隔 (px)。 これより密なスライスは線だけで領域が
 /// 埋まって波形もスライス配置も読めなくなるので間引く。
 ///

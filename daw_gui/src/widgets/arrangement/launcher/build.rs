@@ -9,19 +9,27 @@ use crate::event_launcher::LauncherRow;
 use crate::handler::launcher_cells::row_accepts_cells;
 use crate::view::track_color;
 
+/// セルの共有表示 (`⇌` / 連動ハイライト) を解く表。どちらも 1 フレームに 1 度だけ組んで配る
+/// ([`view_build::content_refcounts`](crate::widgets::arrangement::view_build::content_refcounts) /
+/// [`view_build::active_share_groups`](crate::widgets::arrangement::view_build::active_share_groups))。
+#[derive(Clone, Copy)]
+pub(crate) struct CellShares<'a> {
+    /// content ごとの参照数。
+    pub refcounts: &'a HashMap<common::model::ContentId, usize>,
+    /// r.md #91: 連動ハイライトの対象 content (アレンジと同じ集合)。
+    pub active_groups: &'a HashSet<common::model::ContentId>,
+}
+
 /// `view_build::build` の末尾で呼ぶ。
 ///
 /// `tracks` / `master_lanes` は **既に組んだ widget 側のビュー** (色 / 深さ /
 /// アーム状態の SSoT)。ここでは model 側の `session_clips` / `launcher` を
 /// 行キーに紐付け直すだけで、色や深さを別式で作り直さない。
-pub(crate) fn build(
+pub(in crate::widgets::arrangement) fn build(
     app: &AppData,
     tracks: &[ArrangementTrack],
     master_lanes: &[ArrangementAutomationLane],
-    // content ごとの参照数 (`view_build` が 1 度だけ作る表)。
-    refcounts: &HashMap<common::model::ContentId, usize>,
-    // r.md #91: 連動ハイライトの対象 content (`view_build::active_share_groups`、アレンジと同じ集合)。
-    active_groups: &HashSet<common::model::ContentId>,
+    shares: CellShares<'_>,
 ) -> LauncherView {
     let song = app.cur.song_doc.song();
     let scenes: Vec<LauncherSceneView> = song
@@ -58,7 +66,7 @@ pub(crate) fn build(
             continue;
         };
         let key = common::model::AutomationLaneKey { track: MASTER_TRACK_ID, lane: lane.id };
-        rows.insert(ArrangementRowKey::Lane(key), lane_row(ml, lane, key, song, refcounts, active_groups));
+        rows.insert(ArrangementRowKey::Lane(key), lane_row(app, ml, key, shares));
     }
 
     for t in tracks {
@@ -69,37 +77,11 @@ pub(crate) fn build(
         // 自分の楽器を鳴らすので、普通のトラックと同じく自分のセルを描く (`row_accepts_cells` と
         // 同じ 1 本の判定)。その下に普通の子トラックを入れても、親行からのまとめ発火は無い。
         let group = song.track_is_pure_group(t.id);
-        let mut cells: HashMap<u32, LauncherCellView> = HashMap::new();
-        for sc in &mt.session_clips {
-            cells.insert(
-                sc.scene_id,
-                LauncherCellView {
-                    clip_id: sc.clip.id,
-                    name: crate::widgets::arrangement::view_build::clip_display_label(
-                        &sc.clip, song,
-                    ),
-                    // r.md #142: 無効トラックのセルもアレンジのクリップと同じく灰色 (同じ関数)。
-                    color: crate::widgets::arrangement::view_build::clip_color_for(
-                        track_color::to_renderer(track_color::effective_clip_color(mt, &sc.clip)),
-                        !t.disabled,
-                    ),
-                    muted: sc.clip.muted,
-                    linked: is_shared(refcounts, sc.clip.content_id),
-                    in_active_group: active_groups.contains(&sc.clip.content_id),
-                    follow: sc.launch.follow.enabled,
-                    content_offset_beats: sc.clip.content_offset_beats,
-                    len_beats: sc.clip.length_beats,
-                    looping: sc.launch.looping,
-                    curve: Vec::new(),
-                    // r.md #94: アレンジのクリップと同じ resolver (供給元は project 共有の
-                    // texture cache なので、セッションだけに居るクリップにも同じ絵が出る)。
-                    thumbnail: crate::widgets::arrangement::view_build::clip_thumbnail(
-                        app,
-                        song.clip_contents.get(&sc.clip.content_id),
-                    ),
-                },
-            );
-        }
+        let cells: HashMap<u32, LauncherCellView> = mt
+            .session_clips
+            .iter()
+            .map(|sc| (sc.scene_id, track_cell_view(app, mt, sc, !t.disabled, shares)))
+            .collect();
         rows.insert(
             ArrangementRowKey::Track(t.id),
             LauncherRowView {
@@ -116,7 +98,7 @@ pub(crate) fn build(
                 continue;
             };
             let key = common::model::AutomationLaneKey { track: t.id, lane: lane.id };
-            rows.insert(ArrangementRowKey::Lane(key), lane_row(ml, lane, key, song, refcounts, active_groups));
+            rows.insert(ArrangementRowKey::Lane(key), lane_row(app, ml, key, shares));
         }
     }
 
@@ -137,6 +119,16 @@ pub(crate) fn build(
         selected: app.cur.selection.selected_launcher_cells.clone(),
         rings,
         ring_reveal: (app.midi.ring_reveal_gen, reveal),
+        focus: app.launcher_focus_ring().map(|f| (arrangement_row_key(f.row), f.scene_index)),
+        focus_reveal: app.cur.launcher.focus_reveal_pending[crate::event_launcher::LauncherPane::Band as usize],
+    }
+}
+
+/// handler の行キー → widget の行キー (`view::launcher_bridge::row_of` の逆)。
+fn arrangement_row_key(row: LauncherRow) -> ArrangementRowKey {
+    match row {
+        LauncherRow::Track(id) => ArrangementRowKey::Track(id),
+        LauncherRow::Lane(k) => ArrangementRowKey::Lane(k),
     }
 }
 
@@ -161,54 +153,93 @@ fn launchpad_rings(app: &AppData) -> (Vec<LauncherRingView>, Option<LauncherRing
     (rings, Some(view(app.midi.ring_reveal)))
 }
 
+/// トラック行のセル 1 個のビュー。ランチャー帯 ([`build`]) と Mixer の格子 (`view::mixer_launcher`) が
+/// 共有する 1 本 (面ごとに組むと、名前・色・共有マークのどれかが片方だけ古い式で残る)。
+/// `enabled` = トラックが実効的に有効か (r.md #142: 無効トラックのセルはアレンジのクリップと同じく灰色)。
+pub(crate) fn track_cell_view(
+    app: &AppData,
+    track: &common::model::Track,
+    sc: &common::model::SessionClip,
+    enabled: bool,
+    shares: CellShares<'_>,
+) -> LauncherCellView {
+    let song = app.cur.song_doc.song();
+    LauncherCellView {
+        clip_id: sc.clip.id,
+        name: crate::widgets::arrangement::view_build::clip_display_label(&sc.clip, song),
+        color: crate::widgets::arrangement::view_build::clip_color_for(
+            track_color::to_renderer(track_color::effective_clip_color(track, &sc.clip)),
+            enabled,
+        ),
+        muted: sc.clip.muted,
+        linked: is_shared(shares.refcounts, sc.clip.content_id),
+        in_active_group: shares.active_groups.contains(&sc.clip.content_id),
+        follow: sc.launch.follow.enabled,
+        content_offset_beats: sc.clip.content_offset_beats,
+        len_beats: sc.clip.length_beats,
+        looping: sc.launch.looping,
+        curve: Vec::new(),
+        // r.md #94: アレンジのクリップと同じ resolver (供給元は project 共有の
+        // texture cache なので、セッションだけに居るクリップにも同じ絵が出る)。
+        thumbnail: crate::widgets::arrangement::view_build::clip_thumbnail(
+            app,
+            song.clip_contents.get(&sc.clip.content_id),
+        ),
+    }
+}
+
+/// オートメーションレーン行のセル 1 個のビュー (曲線つき)。[`track_cell_view`] と同じく帯と Mixer の格子が共有する。
+/// 色はアレンジの automation clip と同じ規則 (`track_color::effective_automation_clip_color`)、曲線はアレンジの
+/// 曲線と同じ写像 (対象パラメータの値域 `AppData::plugin_param_range`) で正規化する。
+pub(crate) fn lane_cell_view(
+    app: &AppData,
+    lane: &common::model::AutomationLane,
+    sc: &common::model::SessionAutomationClip,
+    shares: CellShares<'_>,
+) -> LauncherCellView {
+    let song = app.cur.song_doc.song();
+    let range = app.plugin_param_range(&lane.target);
+    let curve: Vec<(f64, f32)> = song
+        .clip_contents
+        .get(&sc.clip.content_id)
+        .and_then(common::model::ClipContent::automation_points)
+        .unwrap_or(&[])
+        .iter()
+        .map(|p| {
+            (
+                p.time_beat - sc.clip.content_offset_beats,
+                common::automation::plain_to_norm_ranged(&lane.target, p.value, range),
+            )
+        })
+        .collect();
+    LauncherCellView {
+        clip_id: sc.clip.id,
+        name: Arc::from(song.content_name(sc.clip.content_id)),
+        // per-clip 上書き > レーンの実効色 (アレンジの automation clip と同じ優先順)。
+        color: track_color::to_renderer(track_color::effective_automation_clip_color(lane, &sc.clip)),
+        muted: false,
+        linked: is_shared(shares.refcounts, sc.clip.content_id),
+        in_active_group: shares.active_groups.contains(&sc.clip.content_id),
+        follow: sc.launch.follow.enabled,
+        content_offset_beats: sc.clip.content_offset_beats,
+        len_beats: sc.clip.length_beats,
+        looping: sc.launch.looping,
+        curve,
+        // オートメーションの content に絵は無い。
+        thumbnail: None,
+    }
+}
+
 /// オートメーションレーン行 1 本のセル群。
 fn lane_row(
+    app: &AppData,
     ml: &common::model::AutomationLane,
-    lane: &ArrangementAutomationLane,
     key: common::model::AutomationLaneKey,
-    song: &common::model::Song,
-    refcounts: &HashMap<common::model::ContentId, usize>,
-    active_groups: &HashSet<common::model::ContentId>,
+    shares: CellShares<'_>,
 ) -> LauncherRowView {
-    let mut cells: HashMap<u32, LauncherCellView> = HashMap::new();
-    for sc in &ml.session_clips {
-        let curve: Vec<(f64, f32)> = song
-            .clip_contents
-            .get(&sc.clip.content_id)
-            .and_then(common::model::ClipContent::automation_points)
-            .unwrap_or(&[])
-            .iter()
-            .map(|p| {
-                (
-                    p.time_beat - sc.clip.content_offset_beats,
-                    common::automation::plain_to_norm_ranged(
-                        &lane.target,
-                        p.value,
-                        lane.plugin_range,
-                    ),
-                )
-            })
-            .collect();
-        cells.insert(
-            sc.scene_id,
-            LauncherCellView {
-                clip_id: sc.clip.id,
-                name: Arc::from(song.content_name(sc.clip.content_id)),
-                // per-clip 上書き > レーン識別色 (アレンジの automation clip と同じ優先順)。
-                color: sc.clip.color.map_or(lane.color, track_color::to_renderer),
-                muted: false,
-                linked: is_shared(refcounts, sc.clip.content_id),
-                in_active_group: active_groups.contains(&sc.clip.content_id),
-                follow: sc.launch.follow.enabled,
-                content_offset_beats: sc.clip.content_offset_beats,
-                len_beats: sc.clip.length_beats,
-                looping: sc.launch.looping,
-                curve,
-                // オートメーションの content に絵は無い。
-                thumbnail: None,
-            },
-        );
-    }
+    let song = app.cur.song_doc.song();
+    let cells: HashMap<u32, LauncherCellView> =
+        ml.session_clips.iter().map(|sc| (sc.scene_id, lane_cell_view(app, ml, sc, shares))).collect();
     LauncherRowView {
         playback: ml.launcher,
         // レーン行は録音アームを持たない (空セルは常に停止 ■)。
@@ -221,15 +252,12 @@ fn lane_row(
     }
 }
 
-/// content を参照しているクリップの数。
+/// content `id` を 2 つ以上のクリップが参照しているか (共有マーク `⇌` の判定)。
 ///
-/// **`all_clips()` を通す** — arrangement と launcher の両方を数えないと、リンク
-/// 表示 (`⇌`) がランチャーを跨いだ共有で出ない (同じ数え落としが保存時の GC で
-/// 「セルの中身が黙って消える」に化ける、`common/src/model/track.rs` の doc 参照)。
-/// 共有マーク (`⇌`) の判定。**数え方の SSoT は `view_build` が 1 度だけ作る
-/// `refcount_by_content`** で、ここはそれを引くだけ (セル 1 個ごとに全クリップを
-/// 走査し直すと毎フレーム O(セル数 × クリップ数) になり、しかも数え方が 2 本に
-/// 増えて片方だけ直すと表示が食い違う)。
+/// **数え方の SSoT は `view_build::content_refcounts`** (`all_clips()` を通して arrangement と
+/// launcher の両方を数える。`AppData::content_refcounts` が編集世代ごとにキャッシュ) で、ここはそれを
+/// 引くだけ (セル 1 個ごとに全クリップを走査し直すと毎フレーム O(セル数 × クリップ数) になり、しかも
+/// 数え方が 2 本に増えて片方だけ直すと表示が食い違う)。
 fn is_shared(
     refcounts: &HashMap<common::model::ContentId, usize>,
     id: common::model::ContentId,
