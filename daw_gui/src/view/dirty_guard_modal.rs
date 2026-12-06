@@ -56,13 +56,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
 
     // 表示用プロジェクト名 (未保存新規は "Untitled")。 = いま破棄しようとしている
     // (未保存変更を持つ) プロジェクト。
-    let project_name = app
-        .cur.song_doc.file_path
-        .as_ref()
-        .and_then(|p| p.file_stem())
-        .and_then(|s| s.to_str())
-        .unwrap_or("Untitled")
-        .to_string();
+    let project_name = AppData::tab_label(&app.cur);
 
     // 暗幕 + 中央パネル + Esc/外クリックで閉じる = ui-core の既定そのものなので
     // パレットから素直に組む (r.md #48: 色を焼き込んだ const は runtime テーマを読めない)。

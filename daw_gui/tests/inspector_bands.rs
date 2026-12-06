@@ -782,7 +782,7 @@ fn failed_load_and_aux_outputs_live_in_their_own_row() {
     h.app.edit_song(|song| {
         song.plugin_by_id_mut(vv).expect("VOICEVOX").aux_output_count = 2;
     });
-    h.app.cur.pipc.failed_plugin_loads.insert(sub, "shmem create failed".to_string());
+    h.app.cur.pipc.failed_plugin_loads.insert(sub, daw_gui::state::PluginProblem::LoadFailed("shmem create failed".to_string()));
     let scene = h.settle();
     let failed = glyphs_left_of(&scene, panel_width(&h.app))
         .into_iter()
@@ -837,7 +837,7 @@ fn failed_loads_stay_visible_when_their_row_is_hidden() {
         open_gui: false,
     });
     let fx = h.app.cur.song_doc.song().track_by_id(t0).and_then(|t| t.plugins().last().map(|p| p.id)).expect("足した FX");
-    h.app.cur.pipc.failed_plugin_loads.insert(fx, "shmem create failed".to_string());
+    h.app.cur.pipc.failed_plugin_loads.insert(fx, daw_gui::state::PluginProblem::LoadFailed("shmem create failed".to_string()));
     h.app.handle_event(AppEvent::Device(DeviceEvent::ToggleParallelNodeCollapsed { id: parallel_id }));
     let scene = h.settle();
     let hidden = one(&h, &scene, &vocab::hidden_failures(1));

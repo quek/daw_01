@@ -642,7 +642,7 @@ fn capture_track_inspector_states() {
     // 6. 読み込みに失敗した plugin: 行の [再読込] と直下の理由 1 行 (別セクションに出さない)。
     shot(r, "s3_6_failed_load", &[vocab::RELOAD, "shmem create failed"], |h| {
         h.select_track(h.project.image);
-        h.app.cur.pipc.failed_plugin_loads.insert(h.project.vignette, "shmem create failed".to_string());
+        h.app.cur.pipc.failed_plugin_loads.insert(h.project.vignette, daw_gui::state::PluginProblem::LoadFailed("shmem create failed".to_string()));
     });
     // 8. モジュレーション: LFO 2 つのうち 1 つをバイパス (メーターの位置に札、名前は text_dim)。Rack は畳む。
     shot(r, "s3_8_modulation_off", &[modulation, "LFO", vocab::OFF_TAG], |h| {
@@ -749,7 +749,7 @@ fn capture_review_fixes(r: &mut OffscreenRenderer) {
             app.handle_event(AppEvent::OpenPluginPicker { chain: Some(ChainRef::Chain(high)) });
             app.handle_event(AppEvent::SelectPluginFromDb { id: VIGNETTE_ID.to_string(), keep_open: false, open_gui: false });
         });
-        h.app.cur.pipc.failed_plugin_loads.insert(fx, "shmem create failed".to_string());
+        h.app.cur.pipc.failed_plugin_loads.insert(fx, daw_gui::state::PluginProblem::LoadFailed("shmem create failed".to_string()));
         h.app.handle_event(AppEvent::Device(DeviceEvent::ToggleParallelNodeCollapsed { id: parallel.id }));
     });
     // 10. ライトテーマのマスター: 見出しの面、名前の直後の「オフ」の札 (Limiter / Bus Comp / Tone EQ)。

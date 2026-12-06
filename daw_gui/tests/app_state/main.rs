@@ -25,6 +25,7 @@ mod grid_split;
 mod group_track_lifecycle;
 mod history_plugin_state;
 mod linked_clip_bounds;
+mod load_report;
 mod make_unique;
 mod media_stretch;
 mod modulation_arm;

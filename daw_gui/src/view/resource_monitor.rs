@@ -297,7 +297,7 @@ fn draw_contents(app: &AppData, ui: &mut Ui<'_, AppData>, panel: Rect) {
             if y > bottom {
                 break 'tracks; // パネル下端を超えたら打ち切り。
             }
-            let name = resolve_plugin_name(&app.ipc.plugin_db, &device.plugin_id);
+            let name = resolve_plugin_name(&app.ipc.plugin_db, device);
             load_row(
                 &app.theme,
                 ui,

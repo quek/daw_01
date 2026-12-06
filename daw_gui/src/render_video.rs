@@ -26,7 +26,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use common::model::{ImageSourceId, Song, VideoSourceId, VideoSourcePath};
+use common::model::{ImageSourceId, Song, VideoSourceId};
 use common::tempo_map::TempoMap;
 use daw_ui_renderer::{OffscreenRenderer, Rect, RenderError, Scene, TextureHandle, TexturedQuad};
 
@@ -292,19 +292,13 @@ pub fn render_mp4_cancellable(
     // < 10 images, each < 4 MB at 1080p, so keeping all of them resident
     // in GPU memory is fine.
     for (image_source_id, source) in &cfg.song.media.image_sources {
-        let abs = match &source.path {
-            common::model::ImageSourcePath::Absolute(p) => p.clone(),
-            common::model::ImageSourcePath::ProjectRelative(rel) => match cfg.project_dir {
-                Some(d) => d.join(rel),
-                None => {
-                    tracing::warn!(
-                        image_source_id,
-                        rel = ?rel,
-                        "image is project-relative but project_dir is None; skipping"
-                    );
-                    continue;
-                }
-            },
+        let Some(abs) = source.path.resolve(cfg.project_dir) else {
+            tracing::warn!(
+                image_source_id,
+                path = ?source.path,
+                "image is project-relative but project_dir is None; skipping"
+            );
+            continue;
         };
         // decode は取り込み / preview と同じ口 (BGRA8 のフレーム列)。
         match crate::image_frames::decode_image_pixels(&abs) {
@@ -594,7 +588,7 @@ fn build_frame_scene(
     let video_layers = VideoPlaybackEngine::active_sources_with_tempo(song, source_tempo, rows);
     for layer in video_layers {
         let Some(path) =
-            resolve_video_source_path(song, layer.video_source_id, project_dir)
+            song.media.video_sources.get(&layer.video_source_id).and_then(|s| s.path.resolve(project_dir))
         else {
             continue;
         };
@@ -762,18 +756,6 @@ fn resolve_render_window(range_beats: Option<(f64, f64)>, song_end_beat: f64) ->
             (s.min(e), s.max(e))
         }
         None => (0.0, sane(song_end_beat)),
-    }
-}
-
-fn resolve_video_source_path(
-    song: &Song,
-    video_source_id: VideoSourceId,
-    project_dir: Option<&Path>,
-) -> Option<PathBuf> {
-    let src = song.media.video_sources.get(&video_source_id)?;
-    match &src.path {
-        VideoSourcePath::Absolute(p) => Some(p.clone()),
-        VideoSourcePath::ProjectRelative(rel) => project_dir.map(|d| d.join(rel)),
     }
 }
 

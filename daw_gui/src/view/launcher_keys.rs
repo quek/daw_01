@@ -17,7 +17,7 @@
 //! | キー | 既存 name | ランチャーが取る条件 |
 //! |---|---|---|
 //! | 矢印 / Shift+矢印 | `daw.nudge_note_{left,right,up,down}` / `_{left,right}_bar` / `_octave_{up,down}` | 対象面が `Notes` **でない** かつ ランチャーが操作対象 |
-//! | `Enter` | `daw.launcher_fire` (新規) | ランチャーが操作対象 |
+//! | `Enter` | `enter` (`shortcuts::ENTER`) | ランチャーが操作対象 |
 //! | `Delete` | `delete` → `LauncherEvent::DeleteCells` | セルを選んでいる (対象面の解決は `delete_current_surface`) |
 //! | `Ctrl+D` | `daw.duplicate_audio_event` | セルを選んでいる (オーディオエディタの選択より優先) |
 //! | `D` / `Alt+D` | `daw.duplicate_clip_*` | セルを選んでいる (`clipboard_ops::dispatch_duplicate`) |
@@ -89,7 +89,7 @@ pub(crate) fn dispatch_launcher_keys(
     if !launcher_is_target(app, surface) {
         return;
     }
-    if ui.take_shortcut("daw.launcher_fire") {
+    if ui.take_shortcut(crate::view::shortcuts::ENTER) {
         ui.push_edit(Edit::mutate(|app: &mut AppData| {
             app.handle_event(AppEvent::Launcher(LauncherEvent::LaunchFocused));
         }));

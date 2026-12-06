@@ -23,7 +23,7 @@ use common::audio_render::{
     fade_envelope, pitch_factor, sample_rate_ratio, stretch_ratio_for, tempo_follow_ratio,
 };
 use common::model::{
-    AudioSourceId, AudioSourcePath, Clip, ClipContent, FadeCurve, Song, StretchMode,
+    AudioSourceId, Clip, ClipContent, FadeCurve, Song, StretchMode,
     clamp_semitones, FORMANT_SEMITONES_LIMIT, PITCH_SEMITONES_LIMIT,
 };
 
@@ -267,25 +267,6 @@ pub fn decode_audio(path: &Path) -> Result<AudioSourceBuffer> {
     })
 }
 
-/// `AudioSource` が実際にどのファイルを指すかを解決する (= decode 元、かつ
-/// キャッシュ再利用の同一性)。`ProjectRelative` は `project_dir` 基準、
-/// `Absolute` はそのまま。`Generated` はファイルを持たない (PR-V4 で廃止、
-/// decode 対象外) ので `None`。
-///
-/// `compile_audio_schedule` と [`has_undecoded_sources`] が **同じ判定**を
-/// 使うための単一定義 — ここがズレると「再利用もされず decode も予約されない
-/// 源」が生まれて恒久的に無音になる。
-pub fn resolve_source_path(
-    source: &common::model::AudioSource,
-    project_dir: Option<&Path>,
-) -> Option<std::path::PathBuf> {
-    match &source.path {
-        AudioSourcePath::Absolute(abs) => Some(abs.clone()),
-        AudioSourcePath::ProjectRelative(rel) => project_dir.map(|dir| dir.join(rel)),
-        AudioSourcePath::Generated { .. } => None,
-    }
-}
-
 /// Build an `AudioClipRenderer` snapshot from the current Song. Walks
 /// `Song.audio_sources` (decoding file-backed entries via `common::audio_decode`), then
 /// flattens every `ClipContent::Audio` event in every track into the
@@ -328,7 +309,9 @@ pub fn compile_audio_schedule(
 
     // -- Resolve every AudioSource into a decoded buffer ----------------------
     for (&id, source) in song.media.audio_sources.iter().filter(|(id, _)| !parked.contains(id)) {
-        let Some(abs) = resolve_source_path(source, project_dir) else {
+        // 解決 (= decode 元、かつキャッシュ再利用の同一性) は [`has_undecoded_sources`] と同じ
+        // `AudioSourcePath::resolve` — ここがズレると「再利用もされず decode も予約されない源」が生まれて恒久的に無音になる。
+        let Some(abs) = source.path.resolve(project_dir) else {
             // 解決できないのは 2 通りだけ: (a) `project_dir` 未設定の
             // `ProjectRelative`、(b) `Generated` (PR-V4 で廃止 — VOICEVOX は
             // builtin plugin 経由)。どちらも decode 対象外なので skip する。
@@ -768,7 +751,7 @@ pub fn has_undecoded_sources(
     // r.md #131: 無効トラックだけが参照する素材は decode しない (`compile_audio_schedule` と同じ除外)。
     let parked = sources_only_on_disabled_tracks(song, &song.effectively_enabled_mask());
     song.media.audio_sources.iter().filter(|(id, _)| !parked.contains(id)).any(|(id, source)| {
-        let Some(abs) = resolve_source_path(source, project_dir) else {
+        let Some(abs) = source.path.resolve(project_dir) else {
             // Generated (廃止) / project_dir 未設定の ProjectRelative は
             // そもそも decode 対象外なので「未 decode」に数えない。
             return false;
@@ -3577,7 +3560,7 @@ mod split_fidelity_tests;
 #[cfg(test)]
 mod source_identity_tests {
     use super::*;
-    use common::model::AudioSource;
+    use common::model::{AudioSource, AudioSourcePath};
 
     const ENGINE_SR: u32 = 48_000;
 

@@ -1548,33 +1548,36 @@ impl Song {
     }
 
     /// クリップ (arrangement / launcher セル / track・song automation lane) から
-    /// 到達できる `ContentId` の集合。 `gc_clip_contents` と [`Song::live_source_ids`] の
-    /// 唯一の「生きている content」 判定。
+    /// 到達できる `ContentId` の集合 ([`Song::for_each_live_clip`] を集めたもの)。
+    pub fn live_content_ids(&self) -> std::collections::HashSet<ContentId> {
+        let mut live = std::collections::HashSet::new();
+        self.for_each_live_clip(|_, content_id| {
+            live.insert(content_id);
+        });
+        live
+    }
+
+    /// 生きているクリップ (arrangement / launcher セル / track・song automation lane) の content を、持ち主の
+    /// トラックの id (曲のレーンは [`MASTER_TRACK_ID`]) と一緒にトラックの並び順に 1 つずつ渡す。
+    /// `gc_clip_contents` と [`Song::live_source_ids`] (保存時の media pool の整理) の **唯一の「生きている content」
+    /// 判定** — 歩き落とすと、その中身 / 参照中のファイルが保存のたびに消える。
     ///
     /// v35 (r.md #87): launcher のセルも `all_clips` 経由で「生きている」に数える。
     /// 数え落とすと保存のたびにセルの中身が GC で消える。 Song-level automation lanes
     /// (SongTempo / TimeSig master lanes) も同じ `clip_contents` store を使うので、
     /// 歩かないと tempo automation の curve が save 前に dead 判定されて次回 load で消える。
-    pub fn live_content_ids(&self) -> std::collections::HashSet<ContentId> {
-        let mut live: std::collections::HashSet<ContentId> = self
-            .tracks
-            .iter()
-            .flat_map(Track::all_clips)
-            .map(|c| c.content_id)
-            .collect();
+    pub fn for_each_live_clip(&self, mut f: impl FnMut(u32, ContentId)) {
         for track in &self.tracks {
-            for lane in &track.automation_lanes {
-                for clip in lane.all_clips() {
-                    live.insert(clip.content_id);
-                }
+            for clip in track.all_clips() {
+                f(track.id, clip.content_id);
+            }
+            for clip in track.automation_lanes.iter().flat_map(|lane| lane.all_clips()) {
+                f(track.id, clip.content_id);
             }
         }
-        for lane in &self.song_lanes {
-            for clip in lane.all_clips() {
-                live.insert(clip.content_id);
-            }
+        for clip in self.song_lanes.iter().flat_map(|lane| lane.all_clips()) {
+            f(MASTER_TRACK_ID, clip.content_id);
         }
-        live
     }
 }
 

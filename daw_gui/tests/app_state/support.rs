@@ -144,6 +144,41 @@ pub fn fake_plugin_loaded_with_ports(
     device_id
 }
 
+/// plugin host の「読み込みに失敗した」(`SlotPluginLoadFailed`) を、いま待っている要求への応答として届ける。
+pub fn fake_plugin_load_failed(app: &mut AppData, device_id: u64, plugin_id: &str, reason: &str) {
+    let generation = app.cur.pipc.pending_plugin_loads.get(&device_id).expect("device should be pending").generation;
+    app.handle_event(AppEvent::Plugin(PluginEvent::SlotPluginLoadFailed {
+        device: app.dev(device_id),
+        plugin_id: plugin_id.into(),
+        reason: reason.into(),
+        generation,
+    }));
+}
+
+/// トラック `name` を足し、picker で plugin `plugin_id` を載せて読み込ませる。本番で作ったプロジェクトと同じ port
+/// 構成になる (手で組むと、開き直したときの port の解決が正当な「中身の変化」になる)。`(track_id, device_id)`。
+pub fn add_track_with_plugin(app: &mut AppData, name: &str, plugin_id: &str) -> (u32, u64) {
+    let base = app.cur.song_doc.song().tracks[0].clone();
+    let track_id = app
+        .edit_song(|song| {
+            let mut t = base;
+            t.id = song.alloc_track_id();
+            t.name = name.into();
+            t.devices.clear();
+            t.clips.clear();
+            let id = t.id;
+            song.tracks.push(t);
+            id
+        })
+        .expect("edit_song");
+    let idx = app.cur.song_doc.song().tracks.len() - 1;
+    select_track_single(app, idx);
+    app.handle_event(AppEvent::OpenPluginPicker { chain: None });
+    app.handle_event(AppEvent::SelectPluginFromDb { id: plugin_id.into(), keep_open: false, open_gui: false });
+    let device_id = fake_plugin_loaded(app, track_id, 0, plugin_id);
+    (track_id, device_id)
+}
+
 /// `SlotPluginLoaded` だけを届ける (続く「基準の state」の要求には答えない — それを見るテスト用)。
 pub fn send_plugin_loaded(
     app: &mut AppData,

@@ -6,6 +6,8 @@
 //! - panel rect を毎フレーム `Ui::screen()` から中央配置で計算 → `update_popup_anchor`
 //!   で anchor を最新化 (window resize 対応)
 //! - ESC: `take_shortcut("escape")` (default binding 済み) で消費 → close
+//! - Enter: `ModalStyle::close_on_enter` の dialog だけ `take_shortcut("enter")` (default binding 済み、typing-only)
+//!   で消費 → close (知らせるだけの dialog 用。panel 内の入力欄が typing 中なら入力欄へ譲る)
 //! - outside click: `popup_layer` の標準挙動で auto-close
 //! - `on_close: Option<Box<dyn FnOnce() -> Edit<M>>>` を modal 関数 local に保持し、
 //!   close を検出したフレームで `push_edit` する (popup_layer closure には move しない)
@@ -17,6 +19,7 @@ use std::hash::Hash;
 
 use daw_ui_renderer::{Color, Rect, RectCommand};
 
+use crate::WidgetId;
 use crate::edit::Edit;
 use crate::theme::Palette;
 use crate::ui::Ui;
@@ -35,6 +38,10 @@ pub struct ModalStyle {
     pub close_on_outside_click: bool,
     /// `true` で `take_shortcut("escape")` 検出時に close。
     pub close_on_escape: bool,
+    /// `true` で `take_shortcut("enter")` 検出時に close (既定 `false`)。ボタンが「閉じる」1 つだけの、知らせるだけの
+    /// dialog 用 — 確定 / 取消を選ばせる dialog で Enter が「閉じる」になると、Enter で確定するつもりの操作が黙って
+    /// 取り消しになる。
+    pub close_on_enter: bool,
 }
 
 impl ModalStyle {
@@ -52,6 +59,7 @@ impl ModalStyle {
             panel_radius: 6.0,
             close_on_outside_click: true,
             close_on_escape: true,
+            close_on_enter: false,
         }
     }
 }
@@ -83,6 +91,18 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     #[must_use]
     pub fn is_modal_open(&self, id: impl Hash) -> bool {
         self.is_popup_open(("modal", &id))
+    }
+
+    /// `id` 以外の dialog (pointer も keyboard も遮断する popup = modal / color picker) が開いているか。
+    ///
+    /// 開いている dialog の入力は **重ねても裁かない** (body は呼んだ順に走り、先に呼んだ方が Esc / Enter と
+    /// 自分の panel 内の click を先に取る。見た目は後に呼んだ方が手前)。非同期に出る dialog は、これが true の
+    /// 間は開かずに待つ (先に開いていたら閉じて譲る) ことで、2 枚を同時に開かない。overlay (keyboard を通す
+    /// panel) と menu / dropdown は数えない。
+    #[must_use]
+    pub fn is_other_modal_open(&self, id: impl Hash) -> bool {
+        let own = WidgetId::ROOT.child((b"popup", &("modal", &id)));
+        self.open_popups.iter().any(|(wid, s)| *wid != own && s.is_dialog())
     }
 
     /// modal 本体を描画する。modal が開いていなければ body は呼ばれない。
@@ -137,7 +157,9 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             // capture_input = true でも ESC が確実に modal を閉じられる)。閉じるフレームは
             // overlay / panel / body を描かず (= 従来の早期 return と同じ見た目)、popup_layer 出口
             // 〜 modal() 末尾の close 検出で on_close が発火する。
-            if style_copy.close_on_escape && ui.take_shortcut("escape") {
+            if (style_copy.close_on_escape && ui.take_shortcut("escape"))
+                || (style_copy.close_on_enter && ui.take_shortcut("enter"))
+            {
                 ui.close_modal(id);
                 return;
             }
@@ -261,6 +283,29 @@ mod tests {
         assert!(!still_open.get());
     }
 
+    /// Enter で閉じるのは `close_on_enter` の dialog だけ (既定の dialog は Enter で閉じない)。
+    #[test]
+    fn enter_closes_only_dialogs_that_ask_for_it() {
+        for close_on_enter in [false, true] {
+            let mut host: UiHost<()> = UiHost::no_redraw();
+            let mut scene = Scene::new();
+            let screen = PhysicalSize { width: 800, height: 600 };
+            let style = ModalStyle { close_on_enter, ..ModalStyle::from_palette(&Palette::dark()) };
+            host.frame_to_edits(&(), &mut scene, screen, FrameInput::default(), |(), ui| {
+                ui.open_modal("dlg");
+            });
+            let enter = KeyEvent { state: ElementState::Pressed, text: None, physical_key: PhysicalKey::Enter, repeat: false };
+            host.frame_to_edits(&(), &mut scene, screen, FrameInput { keyboard: vec![enter], ..Default::default() }, |(), ui| {
+                ui.modal("dlg", (200.0, 100.0), &style, None, |_ui, _r| {});
+            });
+            let open = Cell::new(false);
+            host.frame_to_edits(&(), &mut scene, screen, FrameInput::default(), |(), ui| {
+                open.set(ui.is_modal_open("dlg"));
+            });
+            assert_eq!(open.get(), !close_on_enter, "close_on_enter = {close_on_enter}");
+        }
+    }
+
     #[test]
     fn outside_click_closes_modal_and_fires_on_close() {
         let mut host: UiHost<()> = UiHost::no_redraw();
@@ -302,6 +347,29 @@ mod tests {
             still_open.set(ui.is_modal_open("dlg"));
         });
         assert!(!still_open.get());
+    }
+
+    #[test]
+    fn other_modal_open_ignores_self_overlays_and_menus() {
+        let mut host: UiHost<()> = UiHost::no_redraw();
+        let mut scene = Scene::new();
+        let screen = PhysicalSize { width: 800, height: 600 };
+        let seen = Cell::new((true, true));
+
+        // 自分の modal と、keyboard を通す overlay / menu だけ → 「他の dialog」は無い。
+        host.frame_to_edits(&(), &mut scene, screen, FrameInput::default(), |(), ui| {
+            ui.open_modal("mine");
+            ui.open_overlay("perf");
+            ui.open_popup("menu", Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, true);
+            seen.set((ui.is_other_modal_open("mine"), ui.is_other_modal_open("other")));
+        });
+        assert_eq!(seen.get(), (false, true), "自分は数えない / 他人から見た自分は数える");
+
+        host.frame_to_edits(&(), &mut scene, screen, FrameInput::default(), |(), ui| {
+            ui.open_modal("other");
+            seen.set((ui.is_other_modal_open("mine"), false));
+        });
+        assert!(seen.get().0, "別の modal が開いた");
     }
 
     #[test]

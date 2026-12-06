@@ -55,7 +55,8 @@ impl AppData {
         // serialize と書き込みは worker (`autosave_writer`、UI を止めない)。ここは snapshot を渡すだけ
         // (曲の複製は plugin の state を共有するので安い)。同じ path を書いている最中なら次の機会に回す。
         let view = self.snapshot_view_state();
-        let song = self.cur.song_doc.song().clone();
+        let mut song = self.cur.song_doc.song().clone();
+        crate::app_types::stamp_plugin_names(&self.ipc.plugin_db, &mut song);
         if crate::autosave_writer::writer().spawn_write(autosave_path, song, view) {
             self.cur.song_doc.last_autosave = std::time::Instant::now();
         }
@@ -154,9 +155,6 @@ impl AppData {
                 return;
             }
         };
-        let (mut song, view, loop_region, hidden_lanes) =
-            (loaded.song, loaded.view, loaded.loop_region, loaded.hidden_automation_lanes);
-        song.ensure_ids();
         let restore_to = common::recovery::original_file_for_sidecar(&autosave_path);
         // 置き場を引き継げるか (別の daw_gui が先に復元していないか) を、何かを壊す前に確かめる。
         let Ok(adopted) = self.adopt_recovery_place(&autosave_path, restore_to.is_none()) else {
@@ -171,31 +169,9 @@ impl AppData {
             // pristine な Untitled ならそこへ、そうでなければ新しいタブへ。
             return;
         }
-        // 別プロジェクトへの丸ごと差し替えなので、現プロジェクトの plugin と
-        // 開いている editor window を先に全て破棄する (action_open_path /
-        // action_new と同じ teardown。 これが無いと「plugin 入り project を開いた
-        // 直後の復元」 で旧 plugin 実体・editor 窓・GUI cache が残る)。
-        self.teardown_all_loaded_plugins();
-        self.restore_plugin_from_song(&song);
-        // 置き換えられる文書の未保存の間の autosave / 置き場を片付け、 復元する文書の置き場へ。
-        self.retire_replaced_unsaved_storage(adopted);
-        self.cur.song_doc.replace_song(song);
-        self.cur.song_doc.file_path = restore_to;
-        // 履歴と Song スコープ状態を破棄する (action_open_path と同じく decode / view 復元より先)。
-        // sidecar は元 project と同じ `project_id` を持つので、同一 project の
-        // 復元ではキャッシュは温存される。
-        self.after_song_replaced();
-        self.cur.song_doc.mark_dirty_after_load_fixup();
-        // recovery 復元も load path と同じく background streaming
-        // decode へ。 file_path を先にセット済みなので ProjectRelative も解決可。
-        self.begin_asset_decode("プロジェクトを読込中");
-        // recovery も表示状態 + 選択クリップを復元 (autosave が view を書いている)。
-        self.restore_view_state(view, loop_region, hidden_lanes);
-        if let Some(r) = self.selected_clip_ref() {
-            self.select_track(r.track_id);
-        }
-        self.resize_track_peak_display();
-        self.resync_song_edit_texts();
+        // 開くのと同じ据え方 (旧 plugin 実体・editor 窓・GUI cache の破棄、表示状態の復元、読み込めなかったものの
+        // 一覧)。復元した中身は未保存なので `*` を付ける。
+        self.install_song(loaded, restore_to, adopted, true);
         self.ui_ephemeral.recovery_candidates.retain(|p| p != &autosave_path);
         if self.ui_ephemeral.recovery_candidates.is_empty() {
             self.ui_ephemeral.show_recovery_modal = false;

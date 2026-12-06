@@ -112,7 +112,9 @@ impl AppData {
         let id = self.cur.song_doc.unsaved.id();
         let path = common::recovery::recovery_path_for(&dir, id);
         let view = self.snapshot_view_state();
-        crate::autosave_writer::writer().write_now(&path, self.cur.song_doc.song().clone(), &view)?;
+        let mut song = self.cur.song_doc.song().clone();
+        crate::app_types::stamp_plugin_names(&self.ipc.plugin_db, &mut song);
+        crate::autosave_writer::writer().write_now(&path, song, &view)?;
         Ok(id)
     }
 

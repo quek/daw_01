@@ -9,7 +9,7 @@ use common::protocol::{AudioCommand, PluginCommand, PluginEvent, SlotState};
 
 use daw_gui::app::{AppData, AppEvent};
 
-use super::support::{build_app, drain, fake_plugin_loaded, load_instrument, select_track_single};
+use super::support::{build_app, drain, fake_plugin_load_failed, fake_plugin_loaded, load_instrument, select_track_single};
 
 /// engine へ送った「読み込み中の device」(`SetLoadingDevices`) の位置と中身。
 fn loading_sets(msgs: &[AudioCommand]) -> Vec<(usize, Vec<u64>)> {
@@ -250,13 +250,7 @@ fn 有効化の読み込みが失敗で確定すると読み込み中から外�
     drain(&mut audio_rx);
     assert!(app.cur.pipc.last_sent_loading_devices.contains(&device_id), "前提: 読み込み中を届けてある");
 
-    let generation = app.cur.pipc.pending_plugin_loads[&device_id].generation;
-    app.handle_event(AppEvent::Plugin(PluginEvent::SlotPluginLoadFailed {
-        device: app.dev(device_id),
-        plugin_id: "test.synth".into(),
-        reason: "boom".into(),
-        generation,
-    }));
+    fake_plugin_load_failed(&mut app, device_id, "test.synth", "boom");
     let msgs = drain(&mut audio_rx);
     assert!(loading_sets(&msgs).iter().any(|(_, ids)| !ids.contains(&device_id)), "{msgs:?}");
     assert!(app.cur.pipc.failed_plugin_loads.contains_key(&device_id));

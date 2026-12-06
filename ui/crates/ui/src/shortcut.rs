@@ -220,6 +220,7 @@ impl ShortcutMap {
     /// - `"new"` = Ctrl+N
     /// - `"delete"` = Delete
     /// - `"escape"` = Escape
+    /// - `"enter"` = Enter (typing-only: 入力欄の確定に譲る)
     /// - `"tab_next"` = Tab
     /// - `"tab_prev"` = Shift+Tab
     ///
@@ -230,8 +231,8 @@ impl ShortcutMap {
     #[must_use]
     pub fn with_default_bindings() -> Self {
         let mut m = Self::new();
-        // typing 中はテキスト編集側に譲る 5 つ (Ctrl+A / Delete / Ctrl+X / Ctrl+C / Ctrl+V)。
-        for name in ["select_all", "delete", "cut", "copy", "paste"] {
+        // typing 中はテキスト編集側に譲る 6 つ (Ctrl+A / Delete / Ctrl+X / Ctrl+C / Ctrl+V / Enter — Enter は入力欄の確定)。
+        for name in ["select_all", "delete", "cut", "copy", "paste", "enter"] {
             m.set_typing_only(name);
         }
         m.bind("undo", "Ctrl+Z");
@@ -247,6 +248,8 @@ impl ShortcutMap {
         m.bind("new", "Ctrl+N");
         m.bind("delete", "Delete");
         m.bind("escape", "Escape");
+        // `ModalStyle::close_on_enter` の dialog が取る。
+        m.bind("enter", "Enter");
         m.bind("tab_next", "Tab");
         m.bind("tab_prev", "Shift+Tab");
         // M9 Phase 43: debug overlay toggle

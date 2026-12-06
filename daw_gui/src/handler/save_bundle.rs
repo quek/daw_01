@@ -123,6 +123,7 @@ impl AppData {
         // serialize する snapshot の path を ProjectRelative に書き換え、 実ファイル
         // 運搬の plan を取る (= ここでは I/O しない、 破棄しても無害)。
         let moves = self.plan_unsaved_migrations(&mut snapshot, &dir);
+        crate::app_types::stamp_plugin_names(&self.ipc.plugin_db, &mut snapshot);
         // 現在の表示状態を同梱して保存する (snapshot は楽曲のみ凍結、
         // view は presentation なので保存実行時の live を採るので十分)。
         let view = self.snapshot_view_state();

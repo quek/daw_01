@@ -12,7 +12,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use daw_gui::app::{device_id_at, AppData, AppEvent};
 use daw_gui::event_device::DeviceEvent;
 
-use super::support::{self, drain, select_track_single};
+use super::support::{self, drain, fake_plugin_load_failed, select_track_single};
 
 /// 旧独立バイナリ時代のシグネチャを保つ thin adapter (dispatcher はここで drop)。
 fn build_app() -> (
@@ -22,14 +22,6 @@ fn build_app() -> (
 ) {
     let (app, audio_rx, plugin_rx, _dispatcher) = support::build_app();
     (app, audio_rx, plugin_rx)
-}
-
-/// pending に登録された要求 generation を引く (fake failure の echo 用)。
-fn pending_generation(app: &AppData, device_id: u64) -> u64 {
-    app.cur.pipc.pending_plugin_loads
-        .get(&device_id)
-        .map(|load| load.generation)
-        .expect("device should be pending")
 }
 
 /// 単一 pending → 失敗通知 1 回 → pending 解放 + queue Play flush。
@@ -78,13 +70,7 @@ fn load_failure_releases_single_pending_and_flushes_play() {
     assert!(!app.cur.transport.is_playing, "is_playing should be false while queued");
 
     // 3. plugin_host から load failure 通知が届いた fake dispatch。
-    let generation = pending_generation(&app, synth_dev);
-    app.handle_event(AppEvent::Plugin(PluginEvent::SlotPluginLoadFailed {
-        device: app.dev(synth_dev),
-        plugin_id: "test.synth".into(),
-        reason: "fake load failed".into(),
-        generation,
-    }));
+    fake_plugin_load_failed(&mut app, synth_dev, "test.synth", "fake load failed");
 
     // 4. pending 解放 + queue Play flush + status_message に失敗内容。
     assert!(
@@ -156,13 +142,7 @@ fn load_failure_keeps_other_pending_unaffected() {
     assert!(!app.cur.transport.is_playing);
 
     // device 0 (test.synth) だけ失敗。 device 1 (test.fx) の pending は残る。
-    let generation = pending_generation(&app, synth_dev);
-    app.handle_event(AppEvent::Plugin(PluginEvent::SlotPluginLoadFailed {
-        device: app.dev(synth_dev),
-        plugin_id: "test.synth".into(),
-        reason: "fake load failed".into(),
-        generation,
-    }));
+    fake_plugin_load_failed(&mut app, synth_dev, "test.synth", "fake load failed");
 
     assert!(
         !app.cur.pipc.pending_plugin_loads.contains_key(&synth_dev),
@@ -224,13 +204,7 @@ fn failed_load_is_visible_in_chain_and_reload_retries() {
         "load 応答前に失敗扱いしてはいけない"
     );
 
-    let generation = pending_generation(&app, synth_dev);
-    app.handle_event(AppEvent::Plugin(PluginEvent::SlotPluginLoadFailed {
-        device: app.dev(synth_dev),
-        plugin_id: "test.synth".into(),
-        reason: "shmem create failed".into(),
-        generation,
-    }));
+    fake_plugin_load_failed(&mut app, synth_dev, "test.synth", "shmem create failed");
 
     let chain = app.inspector_chain();
     assert_eq!(
@@ -277,7 +251,7 @@ fn stale_generation_failure_is_ignored() {
     });
     let _ = drain(&mut plugin_rx);
     let synth_dev = device_id_at(app.cur.song_doc.song(), track_id, 0).expect("device id");
-    let generation = pending_generation(&app, synth_dev);
+    let generation = app.cur.pipc.pending_plugin_loads[&synth_dev].generation;
 
     // 古い世代 (generation - 1 相当 = 別の値) の失敗が遅れて届いた fake。
     app.handle_event(AppEvent::Plugin(PluginEvent::SlotPluginLoadFailed {

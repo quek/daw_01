@@ -456,13 +456,13 @@ impl AppData {
     /// (= 別 project を開いた直後に旧 project の decode 結果が混入しない)。
     /// 未完了だった分は新しい work-list に再び載る (未 cache / 未 staging が条件なので)。
     pub(crate) fn begin_asset_decode(&mut self, label: &'static str) {
-        use common::model::{AudioSourcePath, ImageSourcePath};
-        // file_path = None (= 未保存 project の sidecar 復元) の場合、
-        // ProjectRelative は resolve できないので skip。
-        let project_dir: Option<PathBuf> = self
-            .cur.song_doc.file_path
-            .as_ref()
-            .and_then(|p| p.parent().map(Path::to_path_buf));
+        use common::model::SourceRef;
+        // 解決できない source は飛ばす: file_path = None (= 未保存 project の sidecar 復元) の ProjectRelative と、
+        // ファイルを持たない Generated (PR-V4 で廃止、builtin VOICEVOX plugin 経由)。
+        let project_dir = self.project_dir();
+        let song = self.cur.song_doc.song();
+        let media = &self.cur.media;
+        let mut jobs: Vec<(SourceRef, PathBuf)> = Vec::new();
 
         // 未 cache の audio source だけ work-list に (idempotent)。
         // `AudioSourceId` は Song スコープの名前で project ごとに 1 から再採番
@@ -471,75 +471,45 @@ impl AppData {
         // 積まれないので恒久的に直らない。cache された buffer 自身が持つ
         // `origin` (decode 元の解決済み絶対パス) が一致したときだけ再利用し、
         // 食い違う entry はここで捨てて decode し直す。
-        let mut audio_jobs: Vec<(common::model::AudioSourceId, PathBuf)> = Vec::new();
         let mut stale_audio: Vec<common::model::AudioSourceId> = Vec::new();
-        for (&source_id, source) in &self.cur.song_doc.song().media.audio_sources {
-            let abs = match &source.path {
-                AudioSourcePath::Absolute(abs) => abs.clone(),
-                AudioSourcePath::ProjectRelative(rel) => match project_dir.as_ref() {
-                    Some(dir) => dir.join(rel),
-                    None => continue,
-                },
-                // PR-V4 で廃止 (builtin VOICEVOX plugin 経由)。
-                AudioSourcePath::Generated { .. } => continue,
-            };
-            match self.cur.media.audio_source_cache.get(source_id) {
+        for (&source_id, source) in &song.media.audio_sources {
+            let Some(abs) = source.path.resolve(project_dir.as_deref()) else { continue };
+            match media.audio_source_cache.get(source_id) {
                 Some(buf) if buf.origin == abs => continue,
                 Some(_) => stale_audio.push(source_id),
                 None => {}
             }
-            audio_jobs.push((source_id, abs));
+            jobs.push((SourceRef::Audio(source_id), abs));
+        }
+        let audio_remaining = jobs.len();
+        // 未 staging の image source。
+        for (&source_id, source) in &song.media.image_sources {
+            if media.image_source_bgra.contains_key(&source_id) {
+                continue;
+            }
+            let Some(abs) = source.path.resolve(project_dir.as_deref()) else { continue };
+            jobs.push((SourceRef::Image(source_id), abs));
+        }
+        // r.md #42: 未 staging の video source サムネイル。 GPU へ上げ済みの分は
+        // `video_thumbnail_rgba` から drain 済なので、 プロジェクトを開いた直後 /
+        // GPU 再初期化直後は全件が job になる (= どちらも「ディスクの動画から作り直す」)。
+        // CPU staging / GPU texture のどちらかに既にあるものだけ skip する冪等な work-list。
+        for (&source_id, source) in &song.media.video_sources {
+            if media.video_thumbnail_rgba.contains_key(&source_id)
+                || self.cur.peph.video_texture_cache.contains_key(&source_id)
+            {
+                continue;
+            }
+            let Some(abs) = source.path.resolve(project_dir.as_deref()) else { continue };
+            jobs.push((SourceRef::Video(source_id), abs));
         }
         // 別 project の同 id を掴んだ entry は、decode 完了を待たずに **即座に**
         // 落とす (待つ間に波形描画 / onset 検出が前 project の音を読むため)。
         for source_id in stale_audio {
             self.cur.media.audio_source_cache.remove(source_id);
         }
-        // 未 staging の image source。
-        let mut image_jobs: Vec<(common::model::ImageSourceId, PathBuf)> = Vec::new();
-        for (&source_id, source) in &self.cur.song_doc.song().media.image_sources {
-            if self.cur.media.image_source_bgra.contains_key(&source_id) {
-                continue;
-            }
-            let abs = match &source.path {
-                ImageSourcePath::Absolute(abs) => abs.clone(),
-                ImageSourcePath::ProjectRelative(rel) => match project_dir.as_ref() {
-                    Some(dir) => dir.join(rel),
-                    None => continue,
-                },
-            };
-            image_jobs.push((source_id, abs));
-        }
-        // r.md #42: 未 staging の video source サムネイル。 GPU へ上げ済みの分は
-        // `video_thumbnail_rgba` から drain 済なので、 プロジェクトを開いた直後 /
-        // GPU 再初期化直後は全件が job になる (= どちらも「ディスクの動画から作り直す」)。
-        // CPU staging / GPU texture のどちらかに既にあるものだけ skip する冪等な work-list。
-        //
-        // 動画 decode は libav 依存で Windows 限定 (`decode_video_thumbnail` 参照)。
-        // 他プラットフォームでは job を積まない (= total にも数えない)。
-        let mut video_jobs: Vec<(common::model::VideoSourceId, PathBuf)> = Vec::new();
-        if cfg!(windows) {
-            for (&source_id, source) in &self.cur.song_doc.song().media.video_sources {
-                if self.cur.media.video_thumbnail_rgba.contains_key(&source_id)
-                    || self.cur.peph.video_texture_cache.contains_key(&source_id)
-                {
-                    continue;
-                }
-                let abs = match &source.path {
-                    common::model::VideoSourcePath::Absolute(abs) => abs.clone(),
-                    common::model::VideoSourcePath::ProjectRelative(rel) => {
-                        match project_dir.as_ref() {
-                            Some(dir) => dir.join(rel),
-                            None => continue,
-                        }
-                    }
-                };
-                video_jobs.push((source_id, abs));
-            }
-        }
 
-        let audio_remaining = audio_jobs.len();
-        let total = audio_jobs.len() + image_jobs.len() + video_jobs.len();
+        let total = jobs.len();
         if total == 0 {
             // 走行中だった decode の marker も畳む (= その成果は孤児 Arc へ捨てる)。
             // `load_progress` も一緒に消さないと、 進捗 overlay が出たまま残る
@@ -559,45 +529,7 @@ impl AppData {
         let proxy = self.ipc.event_proxy.clone();
         // 結果は **このタブ** へ返す (背景タブの読み込みでも波形が出る)。
         let project = self.pk();
-        std::thread::spawn(move || {
-            for (id, abs) in audio_jobs {
-                let decoded = crate::import_audio::decode_audio(&abs)
-                    .map_err(|e| {
-                        tracing::warn!(path = %abs.display(), error = %e, "asset decode (audio) failed");
-                    })
-                    .ok()
-                    .map(std::sync::Arc::new);
-                if let Ok(mut g) = staging.lock() {
-                    if let Some(buf) = decoded {
-                        g.audio.push((id, buf));
-                    }
-                    g.done += 1;
-                    // 成否に関わらず 1 件消化 (失敗した source を待ち続けない)。
-                    g.audio_remaining = g.audio_remaining.saturating_sub(1);
-                }
-                proxy.send(AppEvent::AssetDecodeTick { project });
-            }
-            for (id, abs) in image_jobs {
-                let decoded = decode_image_to_bgra(&abs);
-                if let Ok(mut g) = staging.lock() {
-                    if let Some(img) = decoded {
-                        g.image.push((id, img));
-                    }
-                    g.done += 1;
-                }
-                proxy.send(AppEvent::AssetDecodeTick { project });
-            }
-            for (id, abs) in video_jobs {
-                let decoded = decode_video_thumbnail(&abs);
-                if let Ok(mut g) = staging.lock() {
-                    if let Some(t) = decoded {
-                        g.video_thumbnail.push((id, t));
-                    }
-                    g.done += 1;
-                }
-                proxy.send(AppEvent::AssetDecodeTick { project });
-            }
-        });
+        std::thread::spawn(move || decode_assets(jobs, &staging, &*proxy, project));
     }
 
     /// 未 decode の **audio** source が残っているか (= 再生を gate すべきか)。
@@ -618,7 +550,7 @@ impl AppData {
         let Some(staging) = self.cur.media.asset_decode.clone() else {
             return;
         };
-        let (audio, image, video_thumbnail, done, total) = {
+        let (audio, image, video_thumbnail, failed, done, total) = {
             let Ok(mut g) = staging.lock() else {
                 return;
             };
@@ -626,10 +558,15 @@ impl AppData {
                 std::mem::take(&mut g.audio),
                 std::mem::take(&mut g.image),
                 std::mem::take(&mut g.video_thumbnail),
+                std::mem::take(&mut g.failed),
                 g.done,
                 g.total,
             )
         };
+        // r.md #165: 開いた直後の decode なら一覧へ (GPU 復旧などの読み直しでは集めていないので捨てる。ログは残っている)。
+        for failure in failed {
+            self.cur.load_report.note_media(failure);
+        }
         for (id, buf) in audio {
             self.cur.media.audio_source_cache.insert(id, buf);
         }
@@ -700,52 +637,16 @@ impl AppData {
 
     /// 読み込んだプロジェクトを **アクティブなタブ** に据える (現在の中身は破棄)。
     pub(crate) fn install_loaded_project(&mut self, path: PathBuf, loaded: common::project::LoadedProject) {
-        let (mut song, view, loop_region, hidden_lanes) =
-            (loaded.song, loaded.view, loaded.loop_region, loaded.hidden_automation_lanes);
-        let overlaps_resolved = loaded.overlaps_resolved;
         tracing::info!(path = %path.display(), "loaded project");
-        song.ensure_ids();
-        Self::migrate_legacy_vocal_tracks(&mut song);
-        // 別プロジェクトを開くので、現プロジェクトの plugin と
-        // **開いている editor window** を先に全て破棄する。単一チェーン移行で
-        // project 切替時の teardown が漏れ、前プロジェクトの editor 窓が残って
-        // いた回帰の修正 (load 成功後・新 plugin load 前に実行)。
-        self.teardown_all_loaded_plugins();
-        self.restore_plugin_from_song(&song);
-        // 置き換えられる Untitled (pristine) が未保存の間に持っていた autosave / 置き場を片付ける。
-        self.retire_replaced_unsaved_storage(None);
-        self.cur.song_doc.replace_song(song);
-        self.cur.song_doc.file_path = Some(path.clone());
-        // load した内容を新しい保存ベースラインに確定し、 前プロジェクトの
-        // Undo/Redo 履歴と **Song スコープ状態** を破棄する
-        // (reset_saved_baseline 内で is_dirty=false)。
-        // `begin_asset_decode` / `restore_view_state` より **先** に呼ぶ:
-        // 後だと、前 project のキャッシュを見て「decode 済み」と判断した
-        // 直後にそのキャッシュが捨てられ、decode job も無いまま波形が
-        // 永久に出ない状態になる。
-        self.after_song_replaced();
         // 重なっていたクリップを上書き規則で解消していたら、中身が変わって
         // いるので正直に `*` を立てる (`docs/plan_range_selection.md` §6.4)。
+        let overlaps_resolved = loaded.overlaps_resolved;
+        // 置き換えられる Untitled (pristine) が未保存の間に持っていた autosave / 置き場を片付ける (引き継ぐ置き場は無い)。
+        self.install_song(loaded, Some(path.clone()), None, overlaps_resolved);
         if overlaps_resolved {
-            self.cur.song_doc.mark_dirty_after_load_fixup();
             self.ui_ephemeral.status_message =
                 "重なっていたクリップを解消しました (上のクリップが優先)".to_string();
         }
-        // audio / image / video サムネイルの decode は重いので background
-        // スレッドへ。 構造は既に swap 済みなので即操作可、 波形 / 画像 /
-        // サムネイルは streaming で順次出る (begin_asset_decode →
-        // AssetDecodeTick)。
-        self.begin_asset_decode("プロジェクトを読込中");
-        // 保存済みの表示状態 (ズーム / スクロール / per-clip view / 選択
-        // クリップ) を復元。`None` (旧ファイル / view 未保存) なら per-clip map をクリア
-        // するだけで globals は現状維持 = 従来の fit-to-content 挙動。
-        self.restore_view_state(view, loop_region, hidden_lanes);
-        // 復元した選択クリップのトラックを追従選択 (= select_clip と同じ文脈復元)。
-        if let Some(r) = self.selected_clip_ref() {
-            self.select_track(r.track_id);
-        }
-        self.resize_track_peak_display();
-        self.resync_song_edit_texts();
         // sidecar 検出: 前回のセッションが正常終了せず、 同 file の
         // autosave が残っているなら recovery modal に追加。 ユーザーが
         // 「復元」 で sidecar に切り替えられる。
@@ -766,6 +667,61 @@ impl AppData {
             }
         }
         self.push_recent(path);
+    }
+
+    /// 読み込んだ曲を今のタブに据える (Open と復元の共通部)。`file_path` は据えた後の保存先 (無ければ未保存)、
+    /// `adopted` は引き継ぐ未保存の置き場、`dirty` は据えた直後から `*` を付けるか (読み込みで中身を直した / 復元)。
+    pub(crate) fn install_song(
+        &mut self,
+        loaded: common::project::LoadedProject,
+        file_path: Option<PathBuf>,
+        adopted: Option<crate::unsaved_place::UnsavedPlace>,
+        dirty: bool,
+    ) {
+        let common::project::LoadedProject { mut song, view, loop_region, hidden_automation_lanes, .. } = loaded;
+        song.ensure_ids();
+        Self::migrate_legacy_vocal_tracks(&mut song);
+        // 別プロジェクトへの丸ごと差し替えなので、現プロジェクトの plugin と
+        // **開いている editor window** を先に全て破棄する。単一チェーン移行で
+        // project 切替時の teardown が漏れ、前プロジェクトの editor 窓が残って
+        // いた回帰の修正 (load 成功後・新 plugin load 前に実行)。
+        self.teardown_all_loaded_plugins();
+        // r.md #165: ここから読み込みが確定するまでの失敗を一覧に集める (plugin の要求を出す前に始める)。
+        self.cur.load_report.begin();
+        self.restore_plugin_from_song(&song);
+        // 置き換えられる文書の未保存の間の autosave / 置き場を片付け、引き継ぐ置き場があればそこへ。
+        self.retire_replaced_unsaved_storage(adopted);
+        self.cur.song_doc.replace_song(song);
+        self.cur.song_doc.file_path = file_path;
+        // load した内容を新しい保存ベースラインに確定し、 前プロジェクトの
+        // Undo/Redo 履歴と **Song スコープ状態** を破棄する
+        // (reset_saved_baseline 内で is_dirty=false)。
+        // `begin_asset_decode` / `restore_view_state` より **先** に呼ぶ:
+        // 後だと、前 project のキャッシュを見て「decode 済み」と判断した
+        // 直後にそのキャッシュが捨てられ、decode job も無いまま波形が
+        // 永久に出ない状態になる。復元 (sidecar) は元 project と同じ `project_id` を持つので、
+        // 同一 project の復元ではキャッシュは温存される。
+        self.after_song_replaced();
+        if dirty {
+            self.cur.song_doc.mark_dirty_after_load_fixup();
+        }
+        // audio / image / video サムネイルの decode は重いので background
+        // スレッドへ。 構造は既に swap 済みなので即操作可、 波形 / 画像 /
+        // サムネイルは streaming で順次出る (begin_asset_decode →
+        // AssetDecodeTick)。 file_path を先にセット済みなので ProjectRelative も解決可。
+        self.begin_asset_decode("プロジェクトを読込中");
+        // 保存済みの表示状態 (ズーム / スクロール / per-clip view / 選択
+        // クリップ) を復元。`None` (旧ファイル / view 未保存) なら per-clip map をクリア
+        // するだけで globals は現状維持 = 従来の fit-to-content 挙動。
+        self.restore_view_state(view, loop_region, hidden_automation_lanes);
+        // 復元した選択クリップのトラックを追従選択 (= select_clip と同じ文脈復元)。
+        if let Some(r) = self.selected_clip_ref() {
+            self.select_track(r.track_id);
+        }
+        self.resize_track_peak_display();
+        self.resync_song_edit_texts();
+        // r.md #165: 待つもの (plugin の応答 / asset decode) が何も無ければ、ここで一覧が確定する。
+        self.settle_load_report();
     }
 
     /// 消えた / 移動したファイルを Open Recent / Recently Saved から外す (Reaper と同じ:
@@ -892,11 +848,8 @@ impl AppData {
         for action in actions {
             match action {
                 SlotReconcileAction::RemoveDevice { device_id } => removals.push(device_id),
-                // plugin DB が未ロードなら SetSlotPlugin を組み立てられない (= db ロード待ち)。降ろす側
-                // (`RemoveDevice`) は db が要らないので、ここで止めずに先に済ませる (無効化が db 待ちで漏れない)。
-                SlotReconcileAction::LoadDevice { device_id, .. } if self.ipc.plugin_db.is_none() => {
-                    tracing::warn!(device_id, "reconcile: plugin database not loaded; load skipped");
-                }
+                // plugin DB が無い / id が DB に無いときは `prepare_set_slot_plugin` が「未ロード」に入れて `None` を返す
+                // (開いたときと同じ扱い)。降ろす側 (`RemoveDevice`) は DB が要らないので、それとは関係なく済ませる。
                 SlotReconcileAction::LoadDevice { device_id, plugin_id_str, initial_state } => {
                     tracing::info!(device_id, plugin_id = %plugin_id_str, "reconcile: loading device from song");
                     loads.extend(self.prepare_set_slot_plugin(device_id, &plugin_id_str, initial_state));
@@ -1026,6 +979,8 @@ impl AppData {
         // 「未ロード」 表示も project スコープ (前 project の device_id を
         // 次 project が再利用するので、 残すと無関係な device が失敗表示になる)。
         self.cur.pipc.failed_plugin_loads.clear();
+        // r.md #165: 開いたときの一覧も前の曲のもの (同じ理由。開く経路はこの後に集め直す)。
+        self.cur.load_report.clear();
     }
 
     /// plugin_host に `SetSlotPlugin` を送る唯一の口 (script mode の生 API を除く)。
@@ -1056,18 +1011,27 @@ impl AppData {
         plugin_id: &str,
         initial_state: Option<Vec<u8>>,
     ) -> Option<PluginCommand> {
-        let Some(db) = self.ipc.plugin_db.clone() else {
-            tracing::warn!(%plugin_id, "plugin database not loaded; cannot resolve plugin id");
-            return None;
-        };
-        let Some(entry) = db.find_by_id(plugin_id) else {
-            tracing::error!(id = %plugin_id, device_id, "plugin id not in database");
-            return None;
-        };
         // v29: 安定 device id でアドレスする。 0 (未採番) は ensure_ids 前の
         // song が漏れてきた設計バグなので error に出して skip。
         if device_id == 0 {
             tracing::error!(id = %plugin_id, "device id unallocated; skipping SetSlotPlugin");
+            return None;
+        }
+        // 解決できなければ、読み込みに失敗した device と同じく「未ロード」としてインスペクタに出す (再読込の対象)。
+        let Some(db) = self.ipc.plugin_db.clone() else {
+            tracing::warn!(%plugin_id, "plugin database not loaded; cannot resolve plugin id");
+            self.cur.pipc.failed_plugin_loads.insert(device_id, PluginProblem::NoPluginList);
+            return None;
+        };
+        let Some(entry) = db.find_by_id(plugin_id) else {
+            tracing::error!(id = %plugin_id, device_id, "plugin id not in database");
+            self.cur.pipc.failed_plugin_loads.insert(device_id, PluginProblem::NotInstalled);
+            return None;
+        };
+        // plugin host が落ちたまま戻っていない (自動再起動を諦めた / 起こし直しに失敗した): 頼んでも届かないので
+        // 応答待ちに積まない — 積むと応答が永久に来ず、預けた再生も開いたときの一覧 (r.md #165) も待ち続ける。
+        if self.ipc.plugin_tx.is_none() {
+            tracing::warn!(id = %plugin_id, device_id, "plugin host is down; not requesting SetSlotPlugin");
             return None;
         }
         let format = entry.format;
@@ -1096,10 +1060,8 @@ impl AppData {
     }
 
     pub(crate) fn restore_plugin_from_song(&mut self, song: &Song) {
-        if self.ipc.plugin_db.is_none() {
-            tracing::warn!("plugin database not loaded; cannot resolve plugin ids");
-            return;
-        }
+        // plugin DB が無くても 1 件ずつ通す — 解決できなかった device を「未ロード」と一覧に載せるのは
+        // `prepare_set_slot_plugin` (ここで先に return すると、黙って何も読まないプロジェクトになる)。
         // v29: 帰属も chain 内の位置も送らない (host は device_id だけでアドレスする)。
         // r.md #110: Parallel の中の plugin も全部 (`live_plugins` は信号順)。
         // r.md #131: 無効トラックの plugin は開いたときにロードしない (`Song::live_plugins`)。
@@ -1579,5 +1541,34 @@ impl AppData {
         self.cur.pipc.pending_state_queue
             .iter()
             .any(|r| matches!(r, PendingStateRequest::Save { .. }))
+    }
+}
+
+/// background の asset decode スレッドの本体 ([`AppData::begin_asset_decode`])。audio → image → video の順
+/// (音が揃えば再生できる、`AssetDecodeStaging::audio_remaining`)。decode の口は取り込みと同じ
+/// (`decode_audio` / `decode_image_pixels` / `extract_thumbnail`) なので、取り込んだ直後と開き直した後と GPU 再初期化後で
+/// 同じ絵 / 音になる。1 件ごとに `project` のタブへ進捗を知らせる。
+fn decode_assets(
+    jobs: Vec<(common::model::SourceRef, PathBuf)>,
+    staging: &Mutex<AssetDecodeStaging>,
+    proxy: &dyn crate::dispatcher::BackgroundDispatcher,
+    project: common::protocol::ProjectKey,
+) {
+    use common::model::SourceRef;
+    let audio = |p: &Path| crate::import_audio::decode_audio(p).map(Arc::new).map_err(|e| e.to_string());
+    let image = |p: &Path| crate::image_frames::decode_image_pixels(p).map(Arc::new);
+    let thumbnail = |p: &Path| -> Result<(u32, u32, Arc<Vec<u8>>), String> {
+        let t = crate::import_video::extract_thumbnail(p).map_err(|e| e.to_string())?;
+        Ok((t.width, t.height, Arc::new(t.rgba)))
+    };
+    for (media, abs) in jobs {
+        match media {
+            SourceRef::Audio(id) => decode_asset(staging, media, &abs, audio, |g, buf| g.audio.push((id, buf))),
+            SourceRef::Image(id) => decode_asset(staging, media, &abs, image, |g, img| g.image.push((id, img))),
+            SourceRef::Video(id) => {
+                decode_asset(staging, media, &abs, thumbnail, |g, thumb| g.video_thumbnail.push((id, thumb)));
+            }
+        }
+        proxy.send(AppEvent::AssetDecodeTick { project });
     }
 }

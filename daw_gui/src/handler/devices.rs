@@ -174,6 +174,8 @@ impl AppData {
             tracing::warn!(device_id, %id, "SlotPluginLoaded for a device no longer in the song");
             return;
         };
+        // r.md #165: 開いた直後なら、設定を戻せたかを一覧のために控える。
+        self.cur.load_report.note_state_load(device_id, state_load_error.as_deref());
         if let Some(reason) = state_load_error {
             // 利用者に見せる文言なのでトラックは表示名で出す (id はヘッダのどこにも出ていない、r.md #133)。
             let msg = format!(
@@ -362,7 +364,7 @@ impl AppData {
         // 「未ロード」としてインスペクタに出し、 明示的な再 load
         // (`DeviceEvent::ReloadDevice`) の対象にする。 自動リトライはしない
         // (plugin 側の恒常的な失敗で無限ループになる)。
-        self.cur.pipc.failed_plugin_loads.insert(device_id, reason.clone());
+        self.cur.pipc.failed_plugin_loads.insert(device_id, PluginProblem::LoadFailed(reason.clone()));
         // load 失敗時は finalize 予約も取り消す (stale entry が後の project-load で
         // 誤 sync / 誤 open しないように)。
         self.cur.pipc.pending_added_plugin_finalize.remove(&device_id);
@@ -406,7 +408,7 @@ impl AppData {
         if inst.ports.is_video() || !self.is_live_device(device_id) {
             return;
         }
-        let name = self.resolve_name(&inst.plugin_id);
+        let name = self.resolve_name(&inst);
         if self.send_set_slot_plugin(inst.id, &inst.plugin_id, inst.state.as_deref().map(<[u8]>::to_vec)) {
             self.ui_ephemeral.status_message = format!("再読込中: {name}");
         } else {
@@ -635,7 +637,7 @@ impl AppData {
         let song = self.cur.song_doc.song();
         let label = match (find_device_by_id(song, device_id), song.plugin_by_id(device_id)) {
             (Some((track_id, _)), Some(p)) => {
-                format!("{} / {}", song.track_display_name(track_id), self.resolve_name(&p.plugin_id))
+                format!("{} / {}", song.track_display_name(track_id), self.resolve_name(p))
             }
             _ => "(unknown)".into(),
         };

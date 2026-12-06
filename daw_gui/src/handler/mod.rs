@@ -69,6 +69,8 @@ pub mod launcher_cells;
 pub mod launcher_cells_automation;
 /// r.md #87: ランチャーのセルの copy / cut / paste。
 pub mod launcher_clipboard;
+/// r.md #165: 開いたときに読み込めなかったものの一覧を確定する口 (記録は `state::load_report`)。
+pub mod load_report;
 pub mod loudness;
 pub mod master_panel;
 pub mod media;

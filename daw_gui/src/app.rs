@@ -386,15 +386,18 @@ impl AppData {
         // handler の中から呼ばれた (入れ子の) event は外側の操作の step に入る (`SongDoc::begin_event`)。
         let project = self.cur.key;
         let opened = self.cur.song_doc.begin_event(event.undo_label());
+        let outermost = opened.is_outermost();
         self.dispatch_app_event(event);
         // 閉じる (arm の途中 return でも必ず通るよう、match の外で)。 event の中でタブが
         // 切り替わっていたら、開いたタブの文書を閉じる (閉じたタブなら何もしない)。
         // plugin の読み込み待ちで預かった再生 / オフライン描画は、一番外の操作の副作用が全部済んだここで出す。
         self.with_project(project, |app| {
-            if opened.is_outermost() {
+            if outermost {
                 app.resume_after_plugin_loads();
                 // r.md #160: 読み込みが確定した plugin の「閉じるときに比べる基準」を取る。
                 app.request_plugin_state_baseline_if_due();
+                // r.md #165: 開いたときの読み込みが全部確定していれば、読めなかったものの一覧を出す。
+                app.settle_load_report();
             }
             app.cur.song_doc.end_event(opened);
         });
@@ -904,6 +907,9 @@ impl AppData {
             }
             AppEvent::RecoveryDismiss => {
                 self.ui_ephemeral.show_recovery_modal = false;
+            }
+            AppEvent::DismissLoadReport => {
+                self.cur.load_report.clear();
             }
             AppEvent::MidiNoteOn { channel, pitch, velocity } => {
                 self.handle_midi_note_on(channel, pitch, velocity);

@@ -556,13 +556,12 @@ impl AppData {
         use common::model::AudioSourcePath;
         let source = self.cur.song_doc.song().media.audio_sources.get(&source_id)?;
         let path = match &source.path {
-            AudioSourcePath::Absolute(p) => p.clone(),
-            AudioSourcePath::ProjectRelative(rel) => project_dir?.join(rel),
             // (v29 §2) in-memory audio は wire に載せず、 事前に
             // `materialize_generated_sources_for_ara` が書き出した
             // WAV path を渡す (未 materialize = decoded buffer 無し
             // は従来どおり skip)。
             AudioSourcePath::Generated { .. } => self.cur.pipc.ara_pcm_materialized.get(&source_id)?.clone(),
+            path => path.resolve(project_dir)?,
         };
         Some((path, f64::from(source.sample_rate).max(1.0)))
     }

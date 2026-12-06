@@ -28,6 +28,12 @@ pub struct PluginInstance {
     /// saved before VST3 support existed.
     #[serde(default)]
     pub format: PluginFormat,
+    /// r.md #165: プラグインの表示名 (書いた PC の plugin DB の名前の写し)。この PC に入っていない plugin を開いたとき、
+    /// plugin DB からは名前を引けない (VST3 の `plugin_id` は class UUID の hex) ので、ファイルに残しておく。
+    /// 書くのはファイルへ書く口だけ (daw_gui の `stamp_plugin_names`)、名前を引く口は `resolve_plugin_name`
+    /// (DB の名前が先、これは代わり)。空 = 不明 (この版より前のファイル)。wire (LoadSong) には載せない (engine は使わない)。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -112,22 +118,7 @@ pub struct PluginInstance {
 
 impl PluginInstance {
     pub fn new(plugin_id: String, format: PluginFormat) -> Self {
-        Self {
-            id: 0,
-            plugin_id,
-            format,
-            state: None,
-            aux_inputs: Vec::new(),
-            aux_outputs: Vec::new(),
-            aux_output_count: 0,
-            aux_input_count: 0,
-            ports: crate::port_config::PortConfig::default(),
-            ara_archive: None,
-            ara_archive_ids: Vec::new(),
-            send_all_keys_to_plugin: false,
-            bypassed: false,
-            mix: 1.0,
-        }
+        Self::with_ports(plugin_id, format, crate::port_config::PortConfig::default())
     }
 
     /// プラグインが今書いた ARA アーカイブ (中にある object の今の persistent id `ids`) で置き換える。
@@ -151,6 +142,7 @@ impl PluginInstance {
             id: 0,
             plugin_id,
             format,
+            name: String::new(),
             state: None,
             aux_inputs: Vec::new(),
             aux_outputs: Vec::new(),
@@ -169,8 +161,8 @@ impl PluginInstance {
 
 /// wire (bincode / IPC) 表現は手書きで、`state` / `ara_archive` の MB 級 blob を
 /// **構造的に除外**する (`docs/plan_arch_refactor.md` §2)。 アーカイブの読み替え表 `ara_archive_ids` も
-/// アーカイブと一緒に `SetupAraDocument` が運ぶので載せない。ドキュメント
-/// (serde / JSON 保存) は両フィールドを base64 で保持し、blob が必要な IPC
+/// アーカイブと一緒に `SetupAraDocument` が運ぶので載せない (表示名 `name` も、engine は使わないので載せない)。
+/// ドキュメント (serde / JSON 保存) は `state` / `ara_archive` を base64 で保持し、blob が必要な IPC
 /// 操作は専用メッセージ (`SetSlotPlugin.initial_state` /
 /// `SetupAraDocument.archive` / `AllPluginStates`) が個別に運ぶ。これで
 /// `LoadSong` は plugin state / ARA アーカイブの肥大に依らず常に小さく、
@@ -204,6 +196,7 @@ impl<Ctx> bincode::Decode<Ctx> for PluginInstance {
             id: bincode::Decode::decode(decoder)?,
             plugin_id: bincode::Decode::decode(decoder)?,
             format: bincode::Decode::decode(decoder)?,
+            name: String::new(),
             state: None,
             aux_inputs: bincode::Decode::decode(decoder)?,
             aux_outputs: bincode::Decode::decode(decoder)?,

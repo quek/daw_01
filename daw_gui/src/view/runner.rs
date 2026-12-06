@@ -1852,8 +1852,11 @@ impl Runner {
         // project doesn't request empty decodes.
         if !active.is_empty() {
             for frame_info in &active {
-                let Some(abs_path) =
-                    resolve_video_path(song, frame_info.video_source_id, project_dir.as_deref())
+                let Some(abs_path) = song
+                    .media
+                    .video_sources
+                    .get(&frame_info.video_source_id)
+                    .and_then(|s| s.path.resolve(project_dir.as_deref()))
                 else {
                     tracing::warn!(
                         video_source_id = frame_info.video_source_id,
@@ -2279,26 +2282,6 @@ fn spawn_gpu_giveup_dialog(parent: Option<crate::os_window::OsWindow>) {
     std::thread::spawn(move || {
         dialog.show();
     });
-}
-
-/// docs/plan_video.md P5: turn a `VideoSourcePath` into an on-disk
-/// path the WMF reader can open. `Absolute` is direct; `ProjectRelative`
-/// needs the saved project dir — unsaved projects with
-/// `ProjectRelative` paths return None (= shouldn't happen since
-/// `import_one_video` writes `Absolute` for unsaved projects, but be
-/// defensive).
-fn resolve_video_path(
-    song: &common::model::Song,
-    video_source_id: common::model::VideoSourceId,
-    project_dir: Option<&std::path::Path>,
-) -> Option<std::path::PathBuf> {
-    let src = song.media.video_sources.get(&video_source_id)?;
-    match &src.path {
-        common::model::VideoSourcePath::Absolute(p) => Some(p.clone()),
-        common::model::VideoSourcePath::ProjectRelative(rel) => {
-            project_dir.map(|d| d.join(rel))
-        }
-    }
 }
 
 // winit → 中立イベントの写像 (map_*) と query_cursor_pos_in_window は

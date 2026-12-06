@@ -19,7 +19,7 @@
 //!   解析窓ぶんの欠けが出て、対照の何十倍にもなる。
 
 use super::*;
-use common::model::{AudioContent, AudioEvent, AudioSource, BeatMarker, ClipKey, Track};
+use common::model::{AudioContent, AudioEvent, AudioSource, AudioSourcePath, BeatMarker, ClipKey, Track};
 
 const ENGINE_SR: u32 = 48_000;
 const BPM: f32 = 120.0;

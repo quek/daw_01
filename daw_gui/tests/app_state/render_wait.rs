@@ -13,7 +13,7 @@ use daw_gui::app::{AppData, AppEvent, ExportStage, FileDialogKind};
 use daw_gui::event_split::{SplitJoinEvent, SplitSurface};
 use daw_gui::state::{LoudnessPhase, PendingRender};
 
-use super::support::{build_app, drain, fake_plugin_loaded, select_track_single};
+use super::support::{build_app, drain, fake_plugin_load_failed, fake_plugin_loaded, select_track_single};
 
 /// track 0 に picker で `plugin_id` を足す (応答はまだ返さない = 読み込み中)。`(track_id, device_id)`。
 fn loading_plugin(app: &mut AppData, plugin_id: &str) -> (u32, u64) {
@@ -66,13 +66,7 @@ fn 読み込み中の書き出しは確定を待って始まり_待つ間は再�
     assert!(app.ui_ephemeral.export_range_picker.is_none(), "待っている間にほかの描画を始めた");
     assert!(app.ui_ephemeral.status_message.contains("WAV 書き出しの開始待ち"), "{}", app.ui_ephemeral.status_message);
 
-    let generation = app.cur.pipc.pending_plugin_loads[&device_id].generation;
-    app.handle_event(AppEvent::Plugin(PluginEvent::SlotPluginLoadFailed {
-        device: app.dev(device_id),
-        plugin_id: "test.synth".into(),
-        reason: "boom".into(),
-        generation,
-    }));
+    fake_plugin_load_failed(&mut app, device_id, "test.synth", "boom");
     assert!(app.cur.transport.pending_render.is_none());
     assert!(matches!(app.cur.transport.export_stage, Some(ExportStage::AudioRender { .. })), "確定したら書き出しを始める");
     assert_eq!(reinits(&mut plugin_rx), 1, "書き出しのクリーンスタート (再初期化) から始まる");

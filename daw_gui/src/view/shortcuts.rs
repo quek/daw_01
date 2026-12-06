@@ -93,6 +93,11 @@ pub struct ShortcutDef {
     pub repeatable: bool,
 }
 
+/// `Enter` の shortcut 名。1 つのキーは 1 つの名前でしか届かないので、Enter を使う面は全部これを取る
+/// (ランチャーの選択セルを撃つ / daw-ui の `ModalStyle::close_on_enter` の dialog を閉じる — 名前は daw-ui と共通)。
+/// モーダルを開いている間は背後の面が `take_shortcut` で取れない (daw-ui の guard) ので、取り合いにはならない。
+pub const ENTER: &str = "enter";
+
 /// 全キーボードショートカット。カテゴリ順 = 一覧の表示順。
 ///
 /// ここに 1 行足すだけで「キー登録」と「F1 一覧」の両方に反映される。
@@ -224,7 +229,7 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     // **先勝ちで 1 つしか返さない**ので、`Left` を 2 つ宣言すると後の行は
     // 永久に発火しない (先に宣言されている nudge が全部取る)。
     // 削除 (`Delete`) と複製 (`Ctrl+D`) も同じ理由で既存 binding に合流する。
-    ShortcutDef { name: "daw.launcher_fire", keys: &["Enter"], category: ShortcutCategory::GridView, description: "ランチャーの選択セルを撃つ (空セルはその行を停止)", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: false },
+    ShortcutDef { name: ENTER, keys: &["Enter"], category: ShortcutCategory::GridView, description: "ランチャーの選択セルを撃つ (空セルはその行を停止)", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: false },
     ShortcutDef { name: "daw.close_all_plugin_editors", keys: &["Ctrl+Shift+W"], category: ShortcutCategory::GridView, description: "開いているプラグインのエディタ窓をまとめて閉じる", hidden: false, forward_from_external_window: true, typing_only: false, repeatable: false },
     // ----- オーディオエディタ -----
     ShortcutDef { name: "daw.duplicate_audio_event", keys: &["Ctrl+D"], category: ShortcutCategory::AudioEditor, description: "オーディオイベントを複製", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },

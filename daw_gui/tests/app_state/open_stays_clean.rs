@@ -14,32 +14,7 @@ use common::protocol::PluginEvent;
 
 use daw_gui::app::{AppData, AppEvent};
 
-use super::support::{self, fake_plugin_loaded, select_track_single};
-
-/// track を 1 本足して plugin を 1 個載せ、その device_id を返す。
-fn add_track_with_plugin(app: &mut AppData, plugin_id: &str) -> (u32, u64) {
-    let base = app.cur.song_doc.song().tracks[0].clone();
-    let track_id = app
-        .edit_song(|song| {
-            let id = song.alloc_track_id();
-            let mut t = base;
-            t.id = id;
-            t.devices.clear();
-            song.tracks.push(t);
-            id
-        })
-        .expect("edit_song");
-    let idx = app.cur.song_doc.song().tracks.len() - 1;
-    select_track_single(app, idx);
-    app.handle_event(AppEvent::OpenPluginPicker { chain: None });
-    app.handle_event(AppEvent::SelectPluginFromDb {
-        id: plugin_id.into(),
-        keep_open: false,
-        open_gui: false,
-    });
-    let device_id = fake_plugin_loaded(app, track_id, 0, plugin_id);
-    (track_id, device_id)
-}
+use super::support::{self, add_track_with_plugin, fake_plugin_loaded};
 
 /// plugin host が load 直後に必ず送る latency 報告。
 fn report_latency(app: &mut AppData, device_id: u64, samples: u32) {
@@ -58,8 +33,8 @@ fn reopening_project_with_plugin_latency_stays_clean() {
     let proj = dir.path().join("proj.daw");
 
     let (mut app, mut audio_rx, _plugin_rx, _dispatcher) = support::build_app();
-    let (_t1, d1) = add_track_with_plugin(&mut app, "test.synth");
-    let (_t2, d2) = add_track_with_plugin(&mut app, "test.fx");
+    let (_t1, d1) = add_track_with_plugin(&mut app, "Synth", "test.synth");
+    let (_t2, d2) = add_track_with_plugin(&mut app, "FX", "test.fx");
     report_latency(&mut app, d1, 512);
     report_latency(&mut app, d2, 256);
 

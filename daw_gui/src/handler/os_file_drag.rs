@@ -35,8 +35,6 @@ impl AppData {
         for id in self.clips_audio_source_ids(keys) {
             let Some(source) = self.cur.song_doc.song().media.audio_sources.get(&id) else { continue };
             let path = match &source.path {
-                AudioSourcePath::Absolute(p) => Some(p.clone()),
-                AudioSourcePath::ProjectRelative(rel) => project_dir.as_ref().map(|d| d.join(rel)),
                 AudioSourcePath::Generated { .. } => {
                     if !self.cur.pipc.ara_pcm_materialized.contains_key(&id)
                         && let Err(e) = self.materialize_generated_source(id)
@@ -45,6 +43,7 @@ impl AppData {
                     }
                     self.cur.pipc.ara_pcm_materialized.get(&id).cloned()
                 }
+                path => path.resolve(project_dir.as_deref()),
             };
             match path {
                 Some(p) if p.is_file() => {

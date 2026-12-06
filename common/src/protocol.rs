@@ -1347,7 +1347,8 @@ pub enum PluginEvent {
     /// この instance を名指しする 1 ワード (daw_gui が `OpenPluginShmem` へ写す)。
     ///
     /// `state_load_error` は saved state の復元失敗理由 (`None` = 新規 or
-    /// 成功)。 `generation` は要求の echo (最新世代のみ受理)。
+    /// 成功)。同じ plugin が既に居て読み込み直さない再 emit でも、読み込んだときの結果を言い直す。
+    /// `generation` は要求の echo (最新世代のみ受理)。
     SlotPluginLoaded {
         device: DeviceAddr,
         id: String,

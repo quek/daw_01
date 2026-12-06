@@ -460,7 +460,7 @@ impl AppData {
     /// ことをここ 1 箇所に閉じ込める。
     fn device_label(&self, inst: &common::model::PluginInstance) -> String {
         common::video_fx::def_by_id(&inst.plugin_id)
-            .map_or_else(|| self.resolve_name(&inst.plugin_id), |def| def.name.to_string())
+            .map_or_else(|| self.resolve_name(inst), |def| def.name.to_string())
     }
 
     /// **チェーン上のノード (device / chain / Parallel) で束縛する** target の、song を引いた

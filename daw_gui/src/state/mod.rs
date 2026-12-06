@@ -43,6 +43,8 @@ pub mod chord_band;
 pub mod chord_tools;
 /// r.md #158: トラックインスペクタの帯と「詳細」の開閉状態。
 pub mod inspector_view;
+/// r.md #165: プロジェクトを開いたときに読み込めなかったものの記録。
+pub mod load_report;
 
 pub use loudness::{LoudnessPhase, LoudnessState};
 pub use project::{
@@ -66,6 +68,7 @@ pub use midi_capture::MidiCaptureState;
 pub use virtual_keyboard::VirtualKeyboardState;
 pub use audio_device::AudioDeviceState;
 pub use midi_devices::MidiState;
+pub use load_report::{LoadReport, PluginProblem};
 
 /// GUI プロセスの全アプリ状態 (composition of state groups)。
 pub struct AppData {

@@ -77,6 +77,14 @@ pub struct PopupOpenState {
     pub(crate) scroll_drag: Option<BarGrab>,
 }
 
+impl PopupOpenState {
+    /// pointer も keyboard も遮断する popup (dialog / color picker = 真のモーダル) か。
+    #[must_use]
+    pub fn is_dialog(&self) -> bool {
+        self.modal && self.capture_input && self.capture_keyboard
+    }
+}
+
 /// [`Ui::popup_scroll`] の結果。
 ///
 /// **描画と hit-test の両方に反映すること**。片方だけに適用すると「見えている項目と

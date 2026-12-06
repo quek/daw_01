@@ -589,6 +589,8 @@ pub enum AppEvent {
     RecoveryDiscard(PathBuf),
     /// Recovery modal を閉じる (候補は次回起動時にも見える)。
     RecoveryDismiss,
+    /// r.md #165: 開いたときに読み込めなかったものの一覧を閉じる (記録は捨てる)。
+    DismissLoadReport,
     /// r.md #87: `channel` を持つのは **パッドをノートで撃つ**ため。
     /// ランチャーの MIDI binding は「ch 10 のノート 36」 のように channel 込みで
     /// 指すので、ここで落とすと鍵盤の中央ド (ch 1 / note 60) が

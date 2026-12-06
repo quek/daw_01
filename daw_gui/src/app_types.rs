@@ -1866,18 +1866,31 @@ pub(crate) fn diff_preview(prev: Option<(u32, u8)>, next: Option<(u32, u8)>) -> 
     actions
 }
 
-pub(crate) fn resolve_plugin_name(plugin_db: &Option<Arc<PluginDatabase>>, plugin_id: &str) -> String {
-    plugin_db
-        .as_deref()
-        .and_then(|db| db.find_by_id(plugin_id))
-        .map(|e| {
-            if e.name.is_empty() {
-                plugin_id.to_string()
-            } else {
-                e.name.clone()
-            }
-        })
-        .unwrap_or_else(|| plugin_id.to_string())
+/// device の表示名: plugin DB の名前 → ファイルに残した名前 (この PC に入っていない plugin、r.md #165) →
+/// `plugin_id` の順。
+pub(crate) fn resolve_plugin_name(
+    plugin_db: &Option<Arc<PluginDatabase>>,
+    inst: &common::model::PluginInstance,
+) -> String {
+    let db_name = plugin_db.as_deref().and_then(|db| db.find_by_id(&inst.plugin_id)).map(|e| e.name.as_str());
+    [db_name, Some(inst.name.as_str())]
+        .into_iter()
+        .flatten()
+        .find(|name| !name.is_empty())
+        .unwrap_or(&inst.plugin_id)
+        .to_string()
+}
+
+/// r.md #165: ファイルへ書く写しの plugin に plugin の一覧 (DB) の表示名を写す — 別の PC で開いて入っていなかったとき、
+/// 一覧に名前で出せるように。DB に無い plugin はファイルから読んだ名前のまま。書く口 (保存 / autosave / 持ち越し)
+/// だけが呼ぶ (live の Song は触らない — 開いただけで中身が変わらないように)。
+pub(crate) fn stamp_plugin_names(plugin_db: &Option<Arc<PluginDatabase>>, song: &mut common::model::Song) {
+    let Some(db) = plugin_db.as_deref() else { return };
+    song.for_each_plugin_mut(&mut |inst| {
+        if let Some(entry) = db.find_by_id(&inst.plugin_id).filter(|e| !e.name.is_empty()) {
+            inst.name.clone_from(&entry.name);
+        }
+    });
 }
 
 /// decode 済み audio staging entry (source_id, buffer)。
@@ -1922,39 +1935,48 @@ pub struct AssetDecodeStaging {
     /// GPU 復旧後の画像再読込 (音は cache 済) や、 音源の無いプロジェクトを開いた直後まで
     /// 再生が保留されてしまう。
     pub audio_remaining: usize,
+    /// r.md #165: 読めなかった source (ファイルが無い / decode できない)。`on_asset_decode_tick` が
+    /// 開いたときの記録 (`ProjectState::load_report`) へ移す。
+    pub failed: Vec<crate::state::load_report::MediaFailure>,
 }
 
-/// PNG/JPEG/GIF/… を BGRA8 のフレーム列に decode する (background thread から呼ぶ
-/// 自由関数)。 失敗 / 0 サイズは `None`。 decode の口は取り込みと同じ
-/// [`crate::image_frames::decode_image_pixels`]。
-pub(crate) fn decode_image_to_bgra(
+/// background の asset decode 1 件 (decode スレッドから呼ぶ): `decode` して `stage` で staging に積み、読めなければ
+/// `failed` へ。成否に関わらず 1 件消化する (失敗した source を待ち続けない)。
+///
+/// 失敗したときだけファイルが在るかを見て、無ければ [`MediaProblem::Missing`] — decoder の「開けない」と区別して、
+/// 一覧で「見つからない」と「読めない」を言い分けるため (r.md #165)。
+///
+/// [`MediaProblem::Missing`]: crate::state::load_report::MediaProblem::Missing
+pub(crate) fn decode_asset<T>(
+    staging: &std::sync::Mutex<AssetDecodeStaging>,
+    media: common::model::SourceRef,
     abs: &Path,
-) -> Option<std::sync::Arc<crate::image_frames::ImagePixels>> {
-    match crate::image_frames::decode_image_pixels(abs) {
-        Ok(pixels) => Some(std::sync::Arc::new(pixels)),
-        Err(e) => {
-            tracing::warn!(path = %abs.display(), error = %e, "asset decode (image) failed");
-            None
+    decode: impl FnOnce(&Path) -> Result<T, String>,
+    stage: impl FnOnce(&mut AssetDecodeStaging, T),
+) {
+    use crate::state::load_report::{MediaFailure, MediaProblem};
+    let decoded = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(abs))) {
+        Ok(Ok(decoded)) => Ok(decoded),
+        // 在るかどうかを確かめられない (権限が無い / 届かないネットワークの場所) ときは、無いのではなく読めない。
+        Ok(Err(e)) => Err(match abs.try_exists() {
+            Ok(false) => MediaProblem::Missing,
+            _ => MediaProblem::Unreadable(e),
+        }),
+        // 壊れた入力で decoder が panic した。decode スレッドごと止まると、残りの asset も「読み込み完了」も
+        // 永久に来ない (進捗表示も開いたときの一覧も待ち続ける) ので、この 1 件の失敗として続ける。
+        Err(_) => Err(MediaProblem::Unreadable("decoder panicked".to_string())),
+    };
+    let Ok(mut g) = staging.lock() else { return };
+    match decoded {
+        Ok(decoded) => stage(&mut g, decoded),
+        Err(problem) => {
+            tracing::warn!(?media, path = %abs.display(), ?problem, "asset decode failed");
+            g.failed.push(MediaFailure { media, path: abs.to_path_buf(), problem });
         }
     }
-}
-
-/// r.md #42: 動画 1 本から 1 フレーム目のサムネイル RGBA8 を取り出す
-/// (background thread から呼ぶ自由関数、 `decode_image_to_bgra` と同 idiom)。
-///
-/// import 時と同じ [`crate::import_video::extract_thumbnail`] を通すので、
-/// 「取り込んだ直後」 と「開き直した後」 と「GPU 再初期化後」 で同じ絵になる。
-pub(crate) fn decode_video_thumbnail(abs: &Path) -> Option<(u32, u32, std::sync::Arc<Vec<u8>>)> {
-    match crate::import_video::extract_thumbnail(abs) {
-        Ok(t) => Some((t.width, t.height, std::sync::Arc::new(t.rgba))),
-        Err(e) => {
-            tracing::warn!(
-                path = %abs.display(),
-                error = %e,
-                "asset decode (video thumbnail) failed"
-            );
-            None
-        }
+    g.done += 1;
+    if matches!(media, common::model::SourceRef::Audio(_)) {
+        g.audio_remaining = g.audio_remaining.saturating_sub(1);
     }
 }
 

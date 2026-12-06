@@ -580,14 +580,14 @@ impl AppData {
             p.format == PluginFormat::Builtin && p.plugin_id == common::plugin_db::BUILTIN_ID_VOICEVOX;
         ChainEntry {
             device_id: p.id,
-            plugin_name: crate::app_types::resolve_plugin_name(&self.ipc.plugin_db, &p.plugin_id),
+            plugin_name: self.resolve_name(p),
             has_embedded_gui,
             is_video: p.ports.is_video(),
             is_voicevox,
             is_subtitle: common::plugin_db::is_subtitle(p.format, &p.plugin_id),
             has_params,
             send_all_keys: p.send_all_keys_to_plugin,
-            load_error: self.cur.pipc.failed_plugin_loads.get(&p.id).cloned(),
+            load_error: self.cur.pipc.failed_plugin_loads.get(&p.id).map(PluginProblem::inspector_text),
             bypassed: p.bypassed,
             aux_input_count: p.aux_input_count,
             sc_wired: p.aux_inputs.iter().any(Option::is_some),

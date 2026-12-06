@@ -654,10 +654,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
         let typing_lock = self.last_typing_focus;
         // resource monitor (r.md #3): keyboard 遮断は capture_keyboard も要求する
         // (= overlay panel は pointer だけ mask、 Space 等の shortcut は background に通す)。
-        let modal_capturing_keyboard = self
-            .open_popups
-            .values()
-            .any(|s| s.modal && s.capture_input && s.capture_keyboard);
+        let modal_capturing_keyboard = self.open_popups.values().any(PopupOpenState::is_dialog);
         // daw_01 r.md #113: 生キー横取り (key grab) は shortcut 層より **前**。 宣言された
         // キーは shortcut にも focused widget にも渡らない ([`crate::key_grab`])。
         let mut grabbed_keys =

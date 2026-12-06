@@ -28,6 +28,7 @@ fn modal_style(theme: &crate::theme::Theme) -> ModalStyle {
         panel_radius: 8.0,
         close_on_outside_click: true,
         close_on_escape: true,
+        close_on_enter: false,
     }
 }
 

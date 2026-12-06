@@ -216,6 +216,6 @@ pub fn compute_slot_removals(
 
 /// `song` で plugin host に居るべき plugin (`Song::live_plugins` のうち映像でないもの)。内蔵映像効果は plugin_host に
 /// 載らない device なので、ここに混ぜると毎回 `LoadDevice` が出て「load 応答が来ない device」が永久に溜まる。
-fn host_plugins(song: &common::model::Song) -> impl Iterator<Item = &common::model::PluginInstance> {
+pub(crate) fn host_plugins(song: &common::model::Song) -> impl Iterator<Item = &common::model::PluginInstance> {
     song.live_plugins().filter(|p| !p.ports.is_video())
 }

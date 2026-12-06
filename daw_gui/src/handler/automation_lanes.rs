@@ -945,14 +945,17 @@ impl AppData {
                 self.ipc.plugin_tx = None;
                 // 帳簿は全タブぶん落とす (host が消えた = どのタブの instance も無い)。
                 self.for_each_tab(|app| {
-                    app.cur.pipc.pending_plugin_loads.clear();
-                    app.cur.pipc.loaded_devices.clear();
+                    // r.md #165: 開いた直後なら、応答待ちだった plugin が落ちた原因の候補 (復旧後に読み込めれば一覧に出ない)。
+                    let cur = &mut app.cur;
+                    cur.load_report.note_crashed(cur.pipc.pending_plugin_loads.drain().map(|(device, _)| device));
+                    cur.pipc.loaded_devices.clear();
                 });
                 // host が消えた時点で **全** device が未ロードなので、「一部だけ
                 // 未ロード」を示す失敗 entry は誤情報になる (respawn すれば
                 // restore_plugin_from_song が全 device を load し直し、crash-loop で
-                // 諦めた場合は status_message がその旨を伝える)。
-                self.for_each_tab(|app| app.cur.pipc.failed_plugin_loads.clear());
+                // 諦めた場合は status_message がその旨を伝える)。host に頼む前に解決できなかったもの
+                // (この PC に無い / plugin の一覧が無い) は host と関係なく読み込めないので残す。
+                self.for_each_tab(|app| app.cur.pipc.failed_plugin_loads.retain(|_, problem| problem.is_unresolved()));
                 // plugin state 取得待ちの round-trip はもう完了しない
                 // (host 消滅で AllStatesReceived が来ない)。 stale な queue / 保留ガードを
                 // 破棄して GUI の恒久ロックを防ぐ。 hang watchdog (`abort_state_roundtrip`)

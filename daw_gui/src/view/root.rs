@@ -239,6 +239,11 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     // Overlay: ヘルプ > バージョン情報 (r.md #60)。app.ui_prefs.is_about_open と同期。
     about::draw(app, ui, screen);
 
+    // Modal: r.md #165 開いたときに読み込めなかったプラグイン / ファイルの一覧。app.cur.load_report を監視。
+    // ほかの dialog が開いている間は出さないので、それらより **後に** 描く (同じフレームに開いた dialog にも譲る)。
+    // 復元の確認と同時に揃ったときは復元の確認が先 (復元を選べば、この一覧は復元した方の結果で作り直される)。
+    crate::view::load_report_modal::draw(app, ui, screen);
+
     // r.md #61: Overlay:「終了処理中…」。子プロセスがプラグインを畳んで exit
     // するのを待っている間だけ出す。**最後に描く** — 終了に入ったら他の
     // modal / overlay より前面で、下の操作を全部塞ぐ。

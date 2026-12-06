@@ -36,6 +36,8 @@ pub mod sampler_tab;
 /// ランチャー widget の intent を `AppEvent` へ橋渡しする (view → handler の唯一の口)。
 pub mod launcher_bridge;
 pub mod load_overlay;
+/// r.md #165: 開いたときに読み込めなかったものの一覧。
+pub mod load_report_modal;
 pub(crate) mod floating_window;
 pub mod loudness_report;
 pub mod master_panel;

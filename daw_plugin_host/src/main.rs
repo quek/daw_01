@@ -151,6 +151,9 @@ struct InstanceRecord {
     aux_input_count: u8,
     /// instance が実際に持つ port 構成 (`PluginInstance::port_config`。再 emit 用キャッシュ)。
     ports: Option<common::port_config::PortConfig>,
+    /// 読み込んだときに saved state を戻せなかった理由 (再 emit 用キャッシュ)。再 emit は state を戻し直さないので、
+    /// 戻せなかった事実を言い直す — 言わないと、後の要求の応答だけを受理する daw_gui には「戻せた」と届く。
+    state_load_error: Option<String>,
     /// この device の `ProcessData` shmem の RAII owner (作成者 = 本
     /// プロセス)。record が生きている間 mapping を保持する。
     _shmem: common::process_data::ProcessDataHandle,
@@ -1137,9 +1140,8 @@ impl PluginHost {
                 name: rec.name.clone(),
                 shmem_id: rec.shmem_id.clone(),
                 token: rec.token,
-                // 同 plugin の re-emit path。state_load を呼んでいないので
-                // error は常に None。
-                state_load_error: None,
+                // 同 plugin の re-emit path。state_load は呼び直さないので、読み込んだときの結果を言い直す。
+                state_load_error: rec.state_load_error.clone(),
                 aux_output_count: rec.aux_output_count,
                 aux_input_count: rec.aux_input_count,
                 ports: rec.ports,
@@ -1303,6 +1305,7 @@ impl PluginHost {
                 aux_output_count,
                 aux_input_count,
                 ports,
+                state_load_error: state_load_error.clone(),
                 _shmem: shmem,
                 shmem_id: shmem_id.clone(),
                 token,

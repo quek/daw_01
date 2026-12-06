@@ -3,6 +3,8 @@
 //! arch-refactor #9 (god-file budget) で model.rs から分割。pure code movement で
 //! 挙動・serialize 形式は不変。sibling 型は `use super::*` 経由で参照する。
 
+use std::path::Path;
+
 use bincode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 
@@ -686,6 +688,19 @@ pub enum AudioSourcePath {
     Generated { id: u64 },
 }
 
+impl AudioSourcePath {
+    /// ディスク上の絶対パス。`ProjectRelative` は `project_dir` (保存済みプロジェクトのフォルダ) が要る。ファイルを
+    /// 持たない `Generated` と、フォルダの無い `ProjectRelative` は `None`。
+    #[must_use]
+    pub fn resolve(&self, project_dir: Option<&Path>) -> Option<PathBuf> {
+        match self {
+            Self::Absolute(abs) => Some(abs.clone()),
+            Self::ProjectRelative(rel) => project_dir.map(|dir| dir.join(rel)),
+            Self::Generated { .. } => None,
+        }
+    }
+}
+
 /// Stable id for an entry in `Song.video_sources`. `0` is the "未採番"
 /// sentinel — `Song::ensure_source_ids` reassigns it on load.
 /// v12 (`docs/plan_video.md` §2.3).
@@ -740,6 +755,17 @@ pub struct VideoSource {
 pub enum VideoSourcePath {
     ProjectRelative(PathBuf),
     Absolute(PathBuf),
+}
+
+impl VideoSourcePath {
+    /// ディスク上の絶対パス ([`AudioSourcePath::resolve`] と同じ規則)。
+    #[must_use]
+    pub fn resolve(&self, project_dir: Option<&Path>) -> Option<PathBuf> {
+        match self {
+            Self::Absolute(abs) => Some(abs.clone()),
+            Self::ProjectRelative(rel) => project_dir.map(|dir| dir.join(rel)),
+        }
+    }
 }
 
 /// One playable audio event inside an `AudioContent`. Maps a slice of
@@ -1109,12 +1135,35 @@ pub struct ImageSource {
     pub format: String,
 }
 
+impl ImageSource {
+    /// UI に出す名前: import 元の名前 (`name`)、無ければ (v21 以前のファイル) on-disk の file 名。
+    #[must_use]
+    pub fn display_name(&self) -> std::borrow::Cow<'_, str> {
+        if !self.name.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.name);
+        }
+        let (ImageSourcePath::ProjectRelative(path) | ImageSourcePath::Absolute(path)) = &self.path;
+        path.file_name().map_or(std::borrow::Cow::Borrowed("?"), std::ffi::OsStr::to_string_lossy)
+    }
+}
+
 /// Path resolution strategy for an `ImageSource`. Mirrors
 /// `VideoSourcePath`. v13 (`docs/plan_image_overlay.md` §2.1).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode)]
 pub enum ImageSourcePath {
     ProjectRelative(PathBuf),
     Absolute(PathBuf),
+}
+
+impl ImageSourcePath {
+    /// ディスク上の絶対パス ([`AudioSourcePath::resolve`] と同じ規則)。
+    #[must_use]
+    pub fn resolve(&self, project_dir: Option<&Path>) -> Option<PathBuf> {
+        match self {
+            Self::Absolute(abs) => Some(abs.clone()),
+            Self::ProjectRelative(rel) => project_dir.map(|dir| dir.join(rel)),
+        }
+    }
 }
 
 /// Image clip content — an ordered list of image events that display

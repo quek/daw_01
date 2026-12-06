@@ -176,7 +176,10 @@ pub struct ProjectIpc {
     /// 口) で消え、 `on_plugin_load_failed_from_child` で入る。 device が
     /// 消える経路 (`SlotPluginUnloaded` / device 削除 / project 切替) でも
     /// 落とす。 session-only (保存対象外)。
-    pub failed_plugin_loads: std::collections::HashMap<u64, String>,
+    ///
+    /// r.md #165: 値は理由の種類 (この PC に無い / plugin の一覧が無い / host が読み込みに失敗した)。host に頼む前に
+    /// 解決できなかったものも入る (`AppData::prepare_set_slot_plugin`)。開いたときの一覧は、確定した時点でこれから導く。
+    pub failed_plugin_loads: std::collections::HashMap<u64, super::load_report::PluginProblem>,
     /// ユーザーが plugin picker で手動追加した plugin の集合 (値 = GUI 自動 open
     /// するか)。load 完了 (`on_plugin_loaded_from_child`) で consume し、値が true なら
     /// GUI 自動 open を `gui_open_requests` に queue する (新 plugin を signal path に入れる
@@ -922,6 +925,8 @@ pub struct ProjectState {
     pub loudness: LoudnessState,
     /// r.md #157: コードの試聴 / voicing / 検出 / 録音 (`handler::chord_audition` ほか)。
     pub chord_tools: super::chord_tools::ChordToolsState,
+    /// r.md #165: 開いたときに読み込めなかったもの (集めている途中 / 出している一覧)。session-only。
+    pub load_report: super::load_report::LoadReport,
     /// 子プロセスとの帳簿 (device_id keyed)。
     pub pipc: ProjectIpc,
     /// VOICEVOX / 口パクの per-project 状態。
@@ -989,6 +994,7 @@ impl ProjectState {
             // r.md #54: 解析はセッション限りなので既定 (Idle / レポート無し)。
             loudness: LoudnessState::default(),
             chord_tools: super::chord_tools::ChordToolsState::default(),
+            load_report: super::load_report::LoadReport::default(),
             song_doc: SongDoc::new(song),
             transport: TransportState::new(initial_peak_display),
             selection: SelectionState::default(),

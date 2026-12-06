@@ -9,24 +9,6 @@ use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent};
 
-/// import 済み image source の表示名 (ファイル名)。口パク mapping dropdown 用。
-fn image_source_label(src: &common::model::ImageSource) -> String {
-    // import 時に保持した元ファイル名を優先 (on-disk path は content addressing
-    // で sanitize / hash 済みなので日本語名が潰れて区別できない)。 v21 以前の
-    // project は `name` 未保持 (空文字) なので path の file_name に fallback。
-    if !src.name.is_empty() {
-        return src.name.clone();
-    }
-    let path = match &src.path {
-        common::model::ImageSourcePath::ProjectRelative(p)
-        | common::model::ImageSourcePath::Absolute(p) => p,
-    };
-    path.file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("?")
-        .to_string()
-}
-
 /// 口パクの帯を出すか: カーソルのトラックを口パク出力先に指定している vocal track がある。
 pub(super) fn mouth_map_shown(app: &AppData) -> bool {
     let song = app.cur.song_doc.song();
@@ -57,7 +39,7 @@ pub(super) fn draw_mouth_map_section(
         .cur.song_doc.song()
         .media.image_sources
         .iter()
-        .map(|(id, src)| (*id, image_source_label(src)))
+        .map(|(id, src)| (*id, src.display_name().into_owned()))
         .collect();
     images.sort_by_key(|(id, _)| *id);
     let map = track.mouth_map.as_ref();

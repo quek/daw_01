@@ -769,10 +769,10 @@ impl AppData {
         self.ui_ephemeral.plugin_picker_cursor = 0;
     }
 
-    pub(crate) fn resolve_name(&self, plugin_id: &str) -> String {
+    pub(crate) fn resolve_name(&self, inst: &common::model::PluginInstance) -> String {
         // 本体は free 関数 1 本 (`&AppData` を持たない view からも呼ぶため)。
         // ここで body を複製すると同じ解決規則が 2 箇所に散る。
-        crate::app::resolve_plugin_name(&self.ipc.plugin_db, plugin_id)
+        crate::app::resolve_plugin_name(&self.ipc.plugin_db, inst)
     }
 
 }
