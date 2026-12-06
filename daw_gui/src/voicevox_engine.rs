@@ -6,17 +6,22 @@
 //!    その場合はそれを使う)
 //! 2. **path 解決**: env `DAW_VOICEVOX_PATH` → 設定ファイル
 //!    `<app data>/voicevox_engine_path.txt` (`common::app_dirs` — Windows は `%LOCALAPPDATA%\daw_01`、Linux は
-//!    `~/.local/share/daw_01`) → デフォルト install 候補。
+//!    `~/.local/share/daw_01`) → エディタが展開した既定エンジン (VVPP) → デフォルト install 候補。
 //!    解決対象は GUI エディタ (`VOICEVOX.exe` = 204MB Electron) ではなく
-//!    **ヘッドレスエンジン `vv-engine/run.exe` (9MB)**。エディタは起動すると
+//!    **ヘッドレスエンジン `run.exe` (9MB)**。エディタは起動すると
 //!    ウィンドウが出てフォーカスを奪うが、その中身は結局 run.exe を spawn して
 //!    いるだけなので、ウィンドウを持たない run.exe を直接立てる。
+//!    エンジンの置き場は 2 つある:
+//!    - エンジン同梱のインストーラ: install root の `vv-engine/run.exe`。
+//!    - エンジン非同梱のインストーラ (0.26 から。エンジンをエディタと別に更新する): エディタがエンジンを VVPP として
+//!      userData の `vvpp-engines/<name>+<uuid>/` に展開する ([`default_vvpp_engine`])。install root には
+//!      エンジンが無い (0.26.3 へ更新したら `vv-engine/` ごと消え、エディタへのフォールバックで窓が出ていた)。
 //! 3. **spawn**: `std::process::Command` で `run.exe --use_gpu` を起動
 //!    (DirectML GPU 合成、stdout/stderr は null、console window も出さない)。
 //!    呼び出し側が daw_gui の job (`JobHandle::spawn_std`) の中に起こして daw_01 終了時の自動 kill を担保
 //! 4. **wait_until_ready**: `/version` を 500ms 間隔で polling、 60 秒 timeout
 //!
-//! run.exe が見つからない (engine 非同梱の editor のみ) 環境では従来どおり
+//! どこにも run.exe が見つからない (editor だけがある) 環境では
 //! `VOICEVOX.exe` を起動する劣化フォールバック。失敗時は何もしない
 //! (= ユーザーが手動で起動する fallback)。 daw_gui 起動を止めない。
 //!
@@ -25,8 +30,9 @@
 //! 名前と置き場が違うだけで手順は同じ ([`ENGINE_FILE`] / [`EDITOR_FILES`] / [`default_install_roots`])。
 //! - ヘッドレスエンジンは `run` (拡張子なし)。エンジン単体の配布 (`voicevox_engine-linux-*`) を展開したもの。
 //! - エディタは AppImage (`VOICEVOX.AppImage`)。公式インストーラの置き場は `~/.voicevox/`
-//!   (`voicevox/build/linux/installer_linux.template.sh` の `APP_DIR=${APP_DIR:-$HOME/.voicevox}`)。エンジンは
-//!   AppImage の中にあって直接は起こせないので、エンジン単体が無ければエディタへの劣化フォールバックになる。
+//!   (`voicevox/build/linux/installer_linux.template.sh` の `APP_DIR=${APP_DIR:-$HOME/.voicevox}`)。エンジン同梱版の
+//!   エンジンは AppImage の中にあって直接は起こせないので、エンジン単体も VVPP の既定エンジン
+//!   (`~/.config/voicevox/vvpp-engines/`) も無ければエディタへの劣化フォールバックになる。
 //! - `--use_gpu` は **CUDA 版のエンジンにだけ** 付ける ([`engine_supports_gpu`])。CPU 版の core に GPU を
 //!   求めると core の初期化が失敗してエンジンが起動しない (`voicevox_engine/core/core_wrapper.py` の
 //!   `initialize(use_gpu, …)` を `assert_core_success` で検査し、`core_initializer.py` が例外を上げる)。
@@ -44,8 +50,8 @@ const HTTP_TIMEOUT: Duration = Duration::from_millis(1000);
 
 /// 解決した起動対象。
 ///
-/// 通常は headless engine (`vv-engine/run.exe`)。 engine が見つからない
-/// (= engine 非同梱の editor のみ) 環境でだけ editor (`VOICEVOX.exe`) への
+/// 通常は headless engine (`run.exe`)。 どこにも engine が見つからない
+/// (= editor だけがある) 環境でだけ editor (`VOICEVOX.exe`) への
 /// 劣化フォールバックになる。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedEngine {
@@ -85,49 +91,102 @@ pub fn engine_path_config_file() -> Option<PathBuf> {
     common::app_dirs::AppDirs::production().map(|d| d.voicevox_engine_path_config())
 }
 
-/// 起動対象を解決する。 優先順:
+/// 起動対象を解決する。 headless engine の探し場所 (優先順):
 ///
 /// 1. env `DAW_VOICEVOX_PATH`
 /// 2. 設定ファイル `voicevox_engine_path.txt` の 1 行目 (前後 trim)
-/// 3. **デフォルト install root 候補** (優先順、 実体の有無は [`derive_engine`] が判定):
+/// 3. エディタが展開した既定エンジン ([`default_vvpp_engine`])
+/// 4. **デフォルト install root 候補** (優先順、 実体の有無は [`derive_engine`] が判定):
 ///     - `%LOCALAPPDATA%\Programs\VOICEVOX\` (ユーザー領域インストール)
 ///     - `C:\Program Files\VOICEVOX\` (system インストール)
 ///
 /// 1/2 の値は「VOICEVOX の所在」(install root / `VOICEVOX.exe` / `run.exe` の
 /// いずれか) として解釈し、 [`derive_engine`] で headless engine を導出する。
-/// どの経路でも run.exe が見つからなければ editor への劣化フォールバック。
+/// **窓を出す editor は、どの経路でも run.exe が見つからないときの最後の手段** (1 / 2 / 4 で見つけた最初の
+/// editor)。 1 / 2 が editor を指していても、 3 / 4 に headless engine があればそちらを起こす。
 /// 何も該当しなければ `None` (= 起動 skip、 ユーザーが手動で立ち上げる想定)。
 pub fn resolve_engine_path() -> Option<ResolvedEngine> {
+    let mut editor_fallback = None;
+    let mut headless = |engine: ResolvedEngine| match engine {
+        ResolvedEngine::Headless(_) => Some(engine),
+        ResolvedEngine::Editor(_) => {
+            editor_fallback.get_or_insert(engine);
+            None
+        }
+    };
     if let Some(env_path) = std::env::var_os("DAW_VOICEVOX_PATH") {
         let p = PathBuf::from(env_path);
-        if let Some(engine) = derive_engine(&p) {
-            return Some(engine);
+        match derive_engine(&p) {
+            Some(engine) => {
+                if let Some(engine) = headless(engine) {
+                    return Some(engine);
+                }
+            }
+            None => tracing::warn!(
+                path = %p.display(),
+                "DAW_VOICEVOX_PATH does not resolve to a VOICEVOX engine or editor"
+            ),
         }
-        tracing::warn!(
-            path = %p.display(),
-            "DAW_VOICEVOX_PATH does not resolve to a VOICEVOX engine or editor"
-        );
     }
     if let Some(cfg) = engine_path_config_file()
         && let Ok(text) = std::fs::read_to_string(&cfg)
     {
         let p = PathBuf::from(text.trim());
-        if let Some(engine) = derive_engine(&p) {
-            return Some(engine);
+        match derive_engine(&p) {
+            Some(engine) => {
+                if let Some(engine) = headless(engine) {
+                    return Some(engine);
+                }
+            }
+            None => tracing::warn!(
+                cfg = %cfg.display(),
+                path = %p.display(),
+                "voicevox_engine_path.txt does not resolve to a VOICEVOX engine or editor"
+            ),
         }
-        tracing::warn!(
-            cfg = %cfg.display(),
-            path = %p.display(),
-            "voicevox_engine_path.txt does not resolve to a VOICEVOX engine or editor"
-        );
+    }
+    if let Some(run) = default_vvpp_engine() {
+        let engine = ResolvedEngine::Headless(run);
+        tracing::info!(?engine, "resolved VOICEVOX via the editor's VVPP engine");
+        return Some(engine);
     }
     for root in default_install_roots() {
-        if let Some(engine) = derive_engine(&root) {
+        if let Some(engine) = derive_engine(&root).and_then(&mut headless) {
             tracing::info!(?engine, "resolved VOICEVOX via default install candidate");
             return Some(engine);
         }
     }
-    None
+    if let Some(engine) = &editor_fallback {
+        tracing::info!(?engine, "no headless VOICEVOX engine found; falling back to the editor");
+    }
+    editor_fallback
+}
+
+/// VOICEVOX エディタの既定エンジンの uuid (エディタの `.env` の `VITE_DEFAULT_ENGINE_INFOS`。
+/// <https://github.com/VOICEVOX/voicevox/blob/0.26.3/.env.example> の 4 行目)。
+const DEFAULT_ENGINE_UUID: &str = "074fc39e-678b-4c13-8916-ffca8d505d1d";
+
+/// エンジン非同梱のエディタが展開した既定エンジンの実行ファイル (module doc)。置き場は Electron の userData
+/// (`app.getPath("userData")` = Windows `%APPDATA%\voicevox`、Linux `~/.config/voicevox`) の `vvpp-engines`。
+fn default_vvpp_engine() -> Option<PathBuf> {
+    vvpp_engine_in(&dirs::config_dir()?.join("voicevox").join("vvpp-engines"), DEFAULT_ENGINE_UUID)
+}
+
+/// `vvpp_root` の下の、`engine_manifest.json` の `uuid` が `uuid` のエンジンの実行ファイル。エディタと同じく
+/// 各ディレクトリの manifest を読み、`command` の先頭の語をディレクトリからの相対パスとして使う
+/// (voicevox 0.26.3 `src/backend/electron/manager/engineInfoManager.ts` の `loadEngineInfo` /
+/// `fetchVvppEngineInfos`。展開途中の `.tmp` は manifest を持たないので外れる)。
+fn vvpp_engine_in(vvpp_root: &Path, uuid: &str) -> Option<PathBuf> {
+    std::fs::read_dir(vvpp_root).ok()?.flatten().find_map(|entry| {
+        let dir = entry.path();
+        let text = std::fs::read_to_string(dir.join("engine_manifest.json")).ok()?;
+        let manifest: serde_json::Value = serde_json::from_str(&text).ok()?;
+        if manifest.get("uuid")?.as_str()? != uuid {
+            return None;
+        }
+        let command = manifest.get("command")?.as_str()?.split_whitespace().next()?;
+        Some(dir.join(command)).filter(|exe| exe.is_file())
+    })
 }
 
 /// `input` (ファイル or ディレクトリ) から実際に起動する engine / editor を導出する。
@@ -356,6 +415,32 @@ mod tests {
             derive_engine(dir.path()),
             Some(ResolvedEngine::Headless(nested))
         );
+    }
+
+    /// VVPP の既定エンジンは manifest の uuid で選び、実行ファイルは manifest の `command` から引く
+    /// (別のエンジン・展開途中の `.tmp`・実体の無い command は選ばない)。
+    #[test]
+    fn vvpp_engine_is_chosen_by_manifest_uuid_and_command() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = |dir: &str, uuid: &str, command: &str, exe: Option<&str>| {
+            let d = root.path().join(dir);
+            fs::create_dir_all(&d).unwrap();
+            let manifest = serde_json::json!({ "name": dir, "uuid": uuid, "command": command });
+            fs::write(d.join("engine_manifest.json"), manifest.to_string()).unwrap();
+            if let Some(exe) = exe {
+                touch(&d.join(exe));
+            }
+            d
+        };
+        let other = "00000000-0000-0000-0000-000000000000";
+        engine("Other Engine+x", other, "run.exe", Some("run.exe"));
+        engine("Broken+y", DEFAULT_ENGINE_UUID, "missing.exe", None);
+        fs::create_dir_all(root.path().join(".tmp").join("123")).unwrap();
+        assert_eq!(vvpp_engine_in(root.path(), DEFAULT_ENGINE_UUID), None, "実体の無い command は選ばない");
+
+        let d = engine("VOICEVOX_Engine+z", DEFAULT_ENGINE_UUID, "engine_run --flag", Some("engine_run"));
+        assert_eq!(vvpp_engine_in(root.path(), DEFAULT_ENGINE_UUID), Some(d.join("engine_run")));
+        assert_eq!(vvpp_engine_in(&root.path().join("absent"), DEFAULT_ENGINE_UUID), None);
     }
 
     #[test]

@@ -1024,6 +1024,10 @@ impl AppData {
         // 住所が無いと別タブの同 id の口 track を作り直してしまう)。
         let project = self.pk();
         std::thread::spawn(move || {
+            // 直前の `ensure_voicevox_engine` で起こしたばかりの engine は数秒立ち上がらない。待たずに問うと
+            // 全件失敗し、fingerprint は記録済みなので次の編集まで作り直されない (/singers 等の取得と同じく待つ。
+            // 未起動のままなら timeout で抜けて、下の問い合わせが失敗を記録する)。
+            crate::voicevox_engine::wait_until_ready();
             let mut clips = Vec::with_capacity(snaps.len() + talk_snaps.len());
             for (clip_start_beat, clip_len_beats, first_phoneme_local_beat, priority, notes) in snaps {
                 match crate::voicevox_client::query_phonemes(&notes, bpm) {
