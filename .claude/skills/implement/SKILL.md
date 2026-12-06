@@ -28,6 +28,7 @@ root の `CLAUDE.md` に従う (ここに再掲しない)。最小の動く形�
 1. 変更に関係する test target を名指しで回し、`make clippy` / `make arch-lint` を通す
    (実機で往復している間は挟まず、修正が固まってから 1 回)。
 2. 実行 exe を作り直す (子プロセスを変えたら `make build`)。video preview / texture に触れたら `--smoke-test`。
-3. `/review` を回し、指摘を直す。
+3. `/review` (RT 安全性・FFI・正しさ) と `/simplify` (重複・単純化・効率・修正の深さ) を回し、指摘を直す。
+   並行に回してよいが、`/review` の指摘は直す前に今のコードで確かめる。
 4. `/verify-app` で自分で起動して確かめ、ユーザーの sign-off を得る。
 5. `git add <パス全列挙>` → 日本語メッセージで commit。
