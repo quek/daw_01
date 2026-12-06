@@ -219,6 +219,7 @@ impl OffscreenRenderer {
             force_fallback_adapter: false,
         }))
         .map_err(|_| RendererInitError::NoAdapter)?;
+        crate::device::log_adapter(&adapter, "offscreen");
 
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("daw-ui offscreen device"),

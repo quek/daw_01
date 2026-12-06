@@ -203,8 +203,22 @@ pub(crate) fn new_wgpu_instance() -> wgpu::Instance {
     // `new_without_display_handle()` を使い、必要なフィールドだけ書き換える。
     let mut instance_desc = wgpu::InstanceDescriptor::new_without_display_handle();
     instance_desc.backends = wgpu::Backends::PRIMARY;
-    crate::wsl_quirks::pin_wsl_d3d12();
+    if crate::wsl_quirks::pin_wsl_d3d12() {
+        // WSL の GPU (dzn) は認定の無い Vulkan なので、許さないと CPU 描画に落ちる (`wsl_quirks` の module doc)。
+        instance_desc.flags |= wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER;
+    }
     wgpu::Instance::new(instance_desc)
+}
+
+/// 選んだ adapter をログに残す (どの GPU / ドライバーで描いているかは、ここ以外から分からない)。CPU で描く adapter
+/// (llvmpipe / WARP 等) なら warn: 描画が CPU を使い、音の処理と取り合う。
+pub(crate) fn log_adapter(adapter: &wgpu::Adapter, purpose: &str) {
+    let info = adapter.get_info();
+    if info.device_type == wgpu::DeviceType::Cpu {
+        tracing::warn!(purpose, name = %info.name, driver = %info.driver, backend = ?info.backend, "wgpu adapter renders on the CPU (no usable GPU driver); the GUI competes with audio for CPU time");
+    } else {
+        tracing::info!(purpose, name = %info.name, driver = %info.driver, backend = ?info.backend, device_type = ?info.device_type, "wgpu adapter");
+    }
 }
 
 impl GpuState {
@@ -229,6 +243,7 @@ impl GpuState {
             force_fallback_adapter: false,
         }))
         .map_err(|_| RendererInitError::NoAdapter)?;
+        log_adapter(&adapter, "window");
 
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("daw-ui device"),

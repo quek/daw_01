@@ -6,6 +6,10 @@ Windows との違いは「OS の口」だけで、3 プロセスの設計 (DESIG
 要るもの: Linux 5.3 以降 (子プロセスの管理に `pidfd_open`)、Vulkan のドライバー (描画は wgpu の Vulkan — Mesa なら
 GPU が無くても lavapipe で動く。OpenGL への fallback は無い)、X server (XInput 2.1 以降)。
 
+WSL では GPU を WSL の D3D12 の上の Mesa dzn で使う。dzn は Vulkan の適合認定が無く、wgpu は既定で候補から隠すので
+(CPU で描く lavapipe に落ち、GUI の描画が CPU を使い切って音が途切れる)、renderer が WSL のときだけ許可する
+(`ui/crates/renderer/src/wsl_quirks.rs`)。どの GPU で描いているかはログの `wgpu adapter`。CPU で描いていれば warn が出る。
+
 ## 開発環境: `nix develop`
 
 repo 直下の `flake.nix` が開発環境の SSoT。入ってから make を打つ (以降の手順は README / CLAUDE.md と同じ)。
