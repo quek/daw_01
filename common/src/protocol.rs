@@ -36,6 +36,8 @@ use crate::plugin_format::PluginFormat;
 /// 選んでいる。plugin-host が見るのは Win32 メッセージそのものであり、ここを抽象化すると
 /// plugin-host 側に「キー名 → VK」 の対応表 (= 意味論の複製) が生えるため。
 /// 対応表は daw_gui の `SHORTCUTS` 側 1 箇所に閉じ込め、 plugin-host は数値比較だけを行う。
+/// Linux の plugin-host は VK を X の keysym へ引き直すだけで、キーの意味は持たない
+/// (`daw_plugin_host/src/editor_keys_linux.rs`)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Encode, Decode)]
 pub struct KeyChord {
     /// Win32 virtual-key code (`VK_SPACE` = 0x20 等)。

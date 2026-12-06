@@ -80,6 +80,11 @@ cpal の Linux の経路は ALSA なので、ALSA の既定デバイスが実際
 - エディタ窓は X11 (daw_plugin_host が作る top-level。owner = daw_gui の本体窓 = `WM_TRANSIENT_FOR`)。
   プラグインの GUI の fd / タイマーは plugin-main の run loop に載る (CLAP `posix-fd-support` / `timer-support`、
   VST3 `Linux::IRunLoop` — `daw_plugin_host/src/run_loop.rs`)。
+- エディタ窓に focus があるときのホストのショートカット (Space / Shift+Space / Ctrl+S / Ctrl+Shift+W): **ホストが先に
+  取る** (エディタ窓に passive key grab)。Windows は「プラグインが使わなかったキー」だけを取るが、X11 にはそれを
+  見分ける作法が無い (`daw_plugin_host/src/editor_keys_linux.rs` の module doc)。プラグインのテキスト欄に Space を
+  打つときは、デバイス行の ⌨ (「全キーをプラグインへ」) を ON にする — Bitwig / REAPER / Ardour と同じ形。
+  掴んだキーを押している間は、他のキーもプラグインに届かない (grab の性質)。
 
 ### ダイアログ
 
@@ -105,13 +110,12 @@ Cancel 扱い** になる (開けない / 保存できない)。`nix develop` �
 | RT スケジューリング | MMCSS | rtkit (`common::rt_thread`) |
 | plugin-main の待ち | `GetMessageW` | `poll(2)` (`daw_plugin_host/src/os_loop.rs`) |
 | OS の終了要求 | `WM_QUERYENDSESSION` | SIGTERM / SIGINT / SIGHUP (`daw_gui/src/session_end_linux.rs`) |
+| エディタ窓のホストのショートカット | プラグインが使わなかったキーだけ (親窓への転送 / caret で判定) | ホストが先に取る (passive key grab)。⌨ で外す |
 | 2 つ目の起動 | named mutex + event (セッション単位) | `flock` + Unix socket (`daw_gui::single_instance`、ユーザー単位 — `$XDG_RUNTIME_DIR`) |
 | 動画プレビューの検査 (`--smoke-test`) | `PrintWindow` | X11 `GetImage` |
 
 ## まだ無いもの
 
-- **エディタ窓に focus があるときのホストのショートカット** (Space で再生 等)。Windows はプラグインが使わなかった
-  キーを親窓への転送で見分けている (`daw_plugin_host/src/editor_keys.rs`) が、X11 にはその作法が無い。
 - **クリップを窓の外 (他のアプリ / プラグインのエディタ) へファイルとしてドラッグする** (Windows は OLE の
   `DoDragDrop`。X11 は XDND の drag source を daw_gui の X11 接続の上で実装する必要がある)。
 - **XEmbed の embedder** (CLAP `gui.h` と VST3 の `kPlatformTypeX11EmbedWindowID` が前提にしている)。プラグインの子窓は

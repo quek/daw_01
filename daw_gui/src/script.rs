@@ -60,6 +60,7 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     ("waitForPluginLoaded", daw_wait_for_plugin_loaded, 3),
     ("waitForPluginLatency", daw_wait_for_plugin_latency, 3),
     ("openSlotGui", daw_open_slot_gui, 2),
+    ("setPluginSendAllKeys", daw_set_plugin_send_all_keys, 3),
     ("waitForSlotGuiGeometry", daw_wait_for_slot_gui_geometry, 3),
     ("closeSlotGui", daw_close_slot_gui, 2),
     ("exportWav", daw_export_wav, 2),
@@ -345,6 +346,25 @@ fn daw_open_slot_gui(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
         let device_id = device_id_at_app(app, track_id, index)
             .ok_or_else(|| format!("openSlotGui: no device at (track {track_id}, index {index})"))?;
         app.open_slot_gui(device_id);
+        Ok(())
+    })
+    .map_err(js_native)?;
+    Ok(JsValue::undefined())
+}
+
+/// `daw.setPluginSendAllKeys(track, index, enabled)` — デバイス行の ⌨ (「全キーをプラグインへ」、r.md #36) と同じ口
+/// (`AppData::set_plugin_send_all_keys`)。
+fn daw_set_plugin_send_all_keys(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let track_id = u32::try_from_js(args.get_or_undefined(0), ctx)?;
+    let index = u32::try_from_js(args.get_or_undefined(1), ctx)?;
+    let enabled = args
+        .get(2)
+        .and_then(JsValue::as_boolean)
+        .ok_or_else(|| JsNativeError::typ().with_message("setPluginSendAllKeys: third argument must be a boolean"))?;
+    with_app(move |app, _, _| -> Result<(), String> {
+        let device_id = device_id_at_app(app, track_id, index)
+            .ok_or_else(|| format!("setPluginSendAllKeys: no device at (track {track_id}, index {index})"))?;
+        app.set_plugin_send_all_keys(device_id, enabled);
         Ok(())
     })
     .map_err(js_native)?;

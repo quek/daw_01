@@ -43,7 +43,6 @@ static KEY_MS_BEFORE_LAST: AtomicU64 = AtomicU64::new(0);
 
 /// plugin が使わなかったキーが戻ってくるまでの時間の上限 (同じ pump の中か、次の message)。これより前に
 /// 記録したキーは、同じキーでも別の押下なので取り消さない。
-#[cfg(windows)]
 const KEY_BOUNCE_WINDOW_MS: u64 = 500;
 
 fn epoch() -> Instant {
@@ -84,15 +83,15 @@ pub fn note_key_input(vk: usize) {
     LAST_KEY_VK.store(vk as u64 + 1, Ordering::Relaxed);
 }
 
-/// キー `vk` を plugin は使わなかった (エディタ窓へ戻ってきて daw_gui のショートカットになった)。
+/// キー `vk` を plugin は使わなかった (エディタ窓へ戻ってきて daw_gui のショートカットになった / Linux はホストが
+/// grab で先に取った — `vk` はその keycode。`note_key_input` に渡したのと同じ番号)。
 /// 入力に数えたままにすると、plugin の窓で Space を押して再生を始めただけで、続く 2 秒間の報告
 /// (内部の変調 / オートメーションへの反応) がユーザーの変更になる。
 ///
 /// 戻すのは **直前に記録したそのキーの分だけ** — 最初から plugin へ渡さなかったキーでも呼ばれるので、
 /// 無条件に消すと、その前に plugin が使ったキー (数値欄への入力) まで無かったことになる。
 ///
-/// キーをホストへ戻す経路 (`editor_keys` の Windows 版) だけが呼ぶ。
-#[cfg(windows)]
+/// キーをホストへ戻す経路 (Windows は `editor_keys`、Linux は `editor_window` の grab) だけが呼ぶ。
 pub fn retract_key_input(vk: usize) {
     let last = LAST_KEY_MS.load(Ordering::Relaxed);
     let bounced = LAST_KEY_VK.load(Ordering::Relaxed) == vk as u64 + 1
@@ -251,8 +250,7 @@ mod tests {
         session.open();
         assert!(!session.user_is_editing(), "窓は開いているが入力が無い (内部の変調 / オートメーションへの反応)");
 
-        // キーをホストへ戻す経路 (`retract_key_input`) は Windows の editor_keys だけ。
-        #[cfg(windows)]
+        // キーをホストへ戻す経路 (`retract_key_input`)。
         {
             const SPACE: usize = 0x20;
             const DIGIT_1: usize = 0x31;

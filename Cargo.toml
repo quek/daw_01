@@ -78,7 +78,7 @@ libloading = "0.8"
 libc = "0.2"
 # Linux の X11 (daw_gui: 窓の transient / smoke test の撮影、daw_plugin_host: エディタ窓)。feature を 1 か所に
 # 揃える — crate ごとに違う feature で書くと、同じ x11rb が 2 通りにビルドされる。
-x11rb = { version = "0.13", features = ["xinput"] }
+x11rb = { version = "0.13", features = ["xinput", "xkb"] }
 # SMF (MIDI ファイル) の歌詞 / トラック名 meta は文字コードが規定されておらず、
 # 日本語ファイルは Shift-JIS が普通 (r.md #66 MIDI import)。UTF-8 デコードに
 # 失敗したときの fallback に使う。

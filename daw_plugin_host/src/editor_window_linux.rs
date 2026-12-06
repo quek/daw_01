@@ -17,6 +17,8 @@
 //! - activation = root の `_NET_ACTIVE_WINDOW` がこのプロセスのエディタ窓か (r.md #49)。
 //! - ユーザーの入力 (r.md #160 の `user_edit`) = XInput2 の raw 入力のうち、エディタ窓が active / ポインタが
 //!   エディタ窓の上のもの。
+//! - ホストのショートカット (r.md #36) = エディタ窓に掛けた passive key grab ([`set_key_grabs`])。どのキーを掛けるか
+//!   は `crate::editor_keys`。
 //! - 位置の保存 / 復元 (r.md #65) は client 領域の左上 (root 座標)。`win_gravity = Static` で WM に「枠ではなく
 //!   client の位置」と伝え、開き直すたびに枠の厚みずつずれないようにする。
 //!
@@ -37,6 +39,7 @@ use x11rb::connection::Connection;
 use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification};
 use x11rb::protocol::Event;
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
+use x11rb::protocol::xkb::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
     AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, Gravity, PropMode,
     Window, WindowClass,
@@ -172,7 +175,75 @@ struct X11 {
     watching: Cell<bool>,
     /// 接続が壊れた (読めない)。以後この接続を poll に載せない (fd が読める / HUP のまま空回りする)。
     broken: Cell<bool>,
+    /// keycode ↔ keysym の表 (`MappingNotify` で捨てて引き直す)。
+    keymap: RefCell<Option<Rc<KeyMap>>>,
+    /// 転送したキーのうち押されたままのもの (keycode)。XKB の detectable auto-repeat を頼んでいるので、押しっぱなしの
+    /// 自動リピートは release を挟まない `KeyPress` の連続で来る — 押されたままの keycode の `KeyPress` はリピート。
+    /// 積むのは grab を起こしたキーだけ (その release は grab が解ける前に必ずこの接続へ来る)。grab の間に押された
+    /// 他のキーも grab 窓宛てで来るが、その release はプラグインへ行きうるので積まない。
+    held_keys: RefCell<Vec<u8>>,
+    /// XKB の detectable auto-repeat を受けられた (断られたら release / press の組を見てリピートを見分ける)。
+    detectable_repeat: bool,
+    /// 窓ごとに今掛けている grab。掴み直しは差分だけ ([`set_key_grabs`])。
+    key_grabs: RefCell<Vec<(Window, Vec<GrabbedKey>)>>,
     editors: RefCell<Vec<Rc<EditorShared>>>,
+}
+
+/// X server に掛けた passive grab 1 つ (keycode, 修飾の mask)。
+type GrabbedKey = (u8, u16);
+
+/// エディタ窓に掛けるキーの grab (keysym と修飾)。`crate::editor_keys` が組む。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyGrab {
+    pub keysym: u32,
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+}
+
+/// keycode ↔ keysym (各 keycode の 1 列目 = 修飾なしの keysym) と、NumLock の修飾 bit。
+struct KeyMap {
+    min_keycode: u8,
+    per_keycode: usize,
+    keysyms: Vec<u32>,
+    numlock: u16,
+}
+
+impl KeyMap {
+    const XK_NUM_LOCK: u32 = 0xff7f;
+
+    fn fetch(conn: &RustConnection) -> Option<Self> {
+        let (min, max) = (conn.setup().min_keycode, conn.setup().max_keycode);
+        let map = conn.get_keyboard_mapping(min, max.checked_sub(min)?.checked_add(1)?).ok()?.reply().ok()?;
+        let mut this = Self { min_keycode: min, per_keycode: usize::from(map.keysyms_per_keycode), keysyms: map.keysyms, numlock: 0 };
+        // NumLock がどの修飾 bit (Mod1..Mod5) かは配列次第 (多くは Mod2)。
+        let mods = conn.get_modifier_mapping().ok()?.reply().ok()?;
+        let per_mod = mods.keycodes.len() / 8;
+        let numlock_codes = this.keycodes_of(Self::XK_NUM_LOCK);
+        if per_mod > 0
+            && let Some(i) = mods.keycodes.chunks(per_mod).position(|m| m.iter().any(|k| numlock_codes.contains(k)))
+        {
+            this.numlock = 1 << i;
+        }
+        Some(this)
+    }
+
+    fn keysym_of(&self, keycode: u8) -> Option<u32> {
+        let i = usize::from(keycode.checked_sub(self.min_keycode)?) * self.per_keycode;
+        self.keysyms.get(i).copied().filter(|&k| k != 0)
+    }
+
+    fn keycodes_of(&self, keysym: u32) -> Vec<u8> {
+        if self.per_keycode == 0 {
+            return Vec::new();
+        }
+        self.keysyms
+            .chunks(self.per_keycode)
+            .enumerate()
+            .filter(|(_, syms)| syms.first() == Some(&keysym))
+            .filter_map(|(i, _)| u8::try_from(i).ok()?.checked_add(self.min_keycode))
+            .collect()
+    }
 }
 
 thread_local! {
@@ -202,7 +273,9 @@ impl X11 {
             (screen.root, screen.root_visual, screen.root_depth, screen.black_pixel);
         let atoms = Atoms::new(&conn).map_err(|e| e.to_string())?.reply().map_err(|e| e.to_string())?;
         let xinput = query_xinput(&conn);
-        tracing::info!(xinput, "X11 connection for plugin editor windows opened");
+        let detectable_repeat = request_detectable_auto_repeat(&conn);
+        select_keyboard_changes(&conn);
+        tracing::info!(xinput, detectable_repeat, "X11 connection for plugin editor windows opened");
         Ok(Self {
             conn,
             root,
@@ -215,8 +288,21 @@ impl X11 {
             xinput,
             watching: Cell::new(false),
             broken: Cell::new(false),
+            keymap: RefCell::new(None),
+            held_keys: RefCell::new(Vec::new()),
+            detectable_repeat,
+            key_grabs: RefCell::new(Vec::new()),
             editors: RefCell::new(Vec::new()),
         })
+    }
+
+    fn keymap(&self) -> Option<Rc<KeyMap>> {
+        if let Some(map) = self.keymap.borrow().as_ref() {
+            return Some(Rc::clone(map));
+        }
+        let map = Rc::new(KeyMap::fetch(&self.conn)?);
+        *self.keymap.borrow_mut() = Some(Rc::clone(&map));
+        Some(map)
     }
 
     /// root の `_NET_ACTIVE_WINDOW` の変化 (activation) と raw 入力 (user_edit) を受ける / やめる。**エディタが
@@ -329,6 +415,43 @@ fn query_xinput(conn: &RustConnection) -> bool {
             false
         }
         None => false,
+    }
+}
+
+/// 押しっぱなしの自動リピートを `KeyRelease` を挟まない `KeyPress` の連続で受ける (XKB の per-client flag
+/// `DetectableAutoRepeat`)。断られると release / press の組で来る (掴んだキーを押しっぱなしにすると連発する)。
+fn request_detectable_auto_repeat(conn: &RustConnection) -> bool {
+    let supported = conn.xkb_use_extension(1, 0).ok().and_then(|c| c.reply().ok()).is_some_and(|r| r.supported);
+    let flag = xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT;
+    let none = xkb::BoolCtrl::from(0u32);
+    let granted = supported
+        && conn
+            .xkb_per_client_flags(xkb::ID::USE_CORE_KBD.into(), flag, flag, none, none, none)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some_and(|r| r.value.contains(flag));
+    if !granted {
+        tracing::warn!("X server refused XKB detectable auto-repeat; holding a forwarded key in a plugin editor repeats it");
+    }
+    granted
+}
+
+/// キー配列の変更を XKB の event で受ける。XKB を使い始めた接続には、配列の切り替え (setxkbmap / 入力ソースの
+/// 切替 = XkbNewKeyboardNotify) の core の `MappingNotify` が来ない (xserver `XkbSendLegacyMapNotify` — winit も
+/// 同じ 2 つを select する)。
+fn select_keyboard_changes(conn: &RustConnection) {
+    let events = xkb::EventType::NEW_KEYBOARD_NOTIFY | xkb::EventType::MAP_NOTIFY;
+    let all_parts = xkb::MapPart::from(0xffu16);
+    let selected = conn.xkb_select_events(
+        xkb::ID::USE_CORE_KBD.into(),
+        xkb::EventType::from(0u16),
+        events,
+        all_parts,
+        all_parts,
+        &xkb::SelectEventsAux::new(),
+    );
+    if let Err(e) = selected {
+        tracing::warn!(error = %e, "XKB keyboard-change events unavailable; forwarded editor keys may be stale after a layout switch");
     }
 }
 
@@ -574,8 +697,12 @@ impl Drop for EditorWindow {
         self.shared.sizer.set(None);
         self.sizer = None;
         self.x11.editors.borrow_mut().retain(|e| !Rc::ptr_eq(e, &self.shared));
+        // passive grab は窓と一緒に消える。
+        self.x11.key_grabs.borrow_mut().retain(|(w, _)| *w != self.shared.window);
         if self.x11.editors.borrow().is_empty() {
             self.x11.watch(false);
+            // 押している最中に窓が消えると、その release は届かない。
+            self.x11.held_keys.borrow_mut().clear();
         }
         if !self.shared.destroyed.get() {
             let _ = self.x11.conn.destroy_window(self.shared.window);
@@ -639,6 +766,74 @@ pub fn plugin_requested_resize(window: u64, width: u32, height: u32) -> PluginRe
     log(PluginResizeOutcome::Applied, "resized")
 }
 
+/// `window` (このプロセスのエディタ窓) に掛けたキーの grab を `keys` に置き換える (空 = 全部外す)。
+///
+/// passive grab (`XGrabKey`) は、X の入力 focus が `window` かその子孫 (= プラグインの view) にある間に押された
+/// そのキーを、プラグインではなくこの接続へ届ける (Carla が Escape で窓を閉じるのと同じ仕組み)。修飾は完全一致で
+/// 見るので、CapsLock / NumLock が立っていても効くように、その組み合わせも掴む。もう壊れた窓には何もしない。
+///
+/// **差分だけ掛け直す** (足すものを先に掴み、要らなくなったものだけ外す)。キー配列の通知 (`XkbNewKeyboardNotify`)
+/// は入力の装置が替わるたびにも来る (XTEST・2 台目のキーボード) ので、全部外してから掴み直すと、その隙間に続く押下が
+/// プラグインへ抜ける (XTEST で実測)。
+pub fn set_key_grabs(window: u64, keys: &[KeyGrab]) {
+    use x11rb::protocol::xproto::{GrabMode, ModMask};
+    let (Some(x), Ok(window)) = (x11_if_connected(), Window::try_from(window)) else { return };
+    if x.broken.get() || x.find(window).is_none_or(|e| e.destroyed.get()) {
+        return;
+    }
+    let want = wanted_grabs(&x, keys);
+    let mut all = x.key_grabs.borrow_mut();
+    let slot = match all.iter().position(|(w, _)| *w == window) {
+        Some(i) => &mut all[i].1,
+        None => {
+            all.push((window, Vec::new()));
+            &mut all.last_mut().expect("just pushed").1
+        }
+    };
+    for &(code, mods) in want.iter().filter(|g| !slot.contains(g)) {
+        let _ = x.conn.grab_key(false, window, ModMask::from(mods), code, GrabMode::ASYNC, GrabMode::ASYNC);
+    }
+    for &(code, mods) in slot.iter().filter(|g| !want.contains(g)) {
+        let _ = x.conn.ungrab_key(code, window, ModMask::from(mods));
+    }
+    *slot = want;
+    let _ = x.conn.flush();
+}
+
+/// `keys` を掴むのに要る (keycode, 修飾) の組 (CapsLock / NumLock の組み合わせ込み)。
+fn wanted_grabs(x: &X11, keys: &[KeyGrab]) -> Vec<GrabbedKey> {
+    use x11rb::protocol::xproto::ModMask;
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    let Some(map) = x.keymap() else {
+        tracing::warn!("X11 keyboard mapping unavailable; host shortcuts are not taken from plugin editors");
+        return Vec::new();
+    };
+    let lock = u16::from(ModMask::LOCK);
+    let mut want = Vec::new();
+    for key in keys {
+        let codes = map.keycodes_of(key.keysym);
+        if codes.is_empty() {
+            tracing::warn!(keysym = format!("{:#x}", key.keysym), "no keycode for a forwarded key on this keyboard layout");
+        }
+        let mut mods = 0u16;
+        for (on, bit) in [(key.shift, ModMask::SHIFT), (key.ctrl, ModMask::CONTROL), (key.alt, ModMask::M1)] {
+            if on {
+                mods |= u16::from(bit);
+            }
+        }
+        for code in codes {
+            for extra in [0, lock, map.numlock, lock | map.numlock] {
+                if !want.contains(&(code, mods | extra)) {
+                    want.push((code, mods | extra));
+                }
+            }
+        }
+    }
+    want
+}
+
 /// plugin-main の `poll` に載せる X11 の接続の fd (まだ繋いでいなければ `None`)。
 pub fn poll_fd() -> Option<std::os::fd::RawFd> {
     use std::os::fd::AsRawFd;
@@ -669,6 +864,9 @@ pub fn dispatch_events() -> bool {
                 break;
             }
         }
+    }
+    if !x.detectable_repeat {
+        drop_repeat_releases(&mut events);
     }
     let any = !events.is_empty();
     for event in events {
@@ -701,12 +899,15 @@ fn handle_event(x: &X11, event: Event) {
         Event::UnmapNotify(e) => {
             if let Some(shared) = x.find(e.window) {
                 shared.mapped.set(false);
+                // 押している最中に grab 窓が見えなくなると X は grab を解き、release は別の窓へ行く。
+                x.held_keys.borrow_mut().clear();
             }
         }
         Event::DestroyNotify(e) => {
             if let Some(shared) = x.find(e.window) {
                 shared.destroyed.set(true);
                 shared.close_requested.set(true);
+                x.held_keys.borrow_mut().clear();
             }
         }
         Event::PropertyNotify(e) if e.window == x.root && e.atom == x.atoms._NET_ACTIVE_WINDOW => {
@@ -736,12 +937,57 @@ fn handle_event(x: &X11, event: Event) {
                 crate::user_edit::note_mouse_input();
             }
         }
+        // 掴んだキー (`set_key_grabs`) は、focus がプラグインの view にあってもこの接続へ来る。
+        Event::KeyPress(e) if x.find(e.event).is_some() => on_grabbed_key_press(x, e.event, e.detail, u16::from(e.state)),
+        Event::KeyRelease(e) => x.held_keys.borrow_mut().retain(|&k| k != e.detail),
+        // キー配列が変わった: keycode の表を引き直して、掴み直す (grab は keycode で掛かっている)。
+        Event::MappingNotify(e) if e.request != x11rb::protocol::xproto::Mapping::POINTER => keyboard_changed(x),
+        Event::XkbNewKeyboardNotify(_) | Event::XkbMapNotify(_) => keyboard_changed(x),
         // 要求は返事を待たない (unchecked) ので、失敗はここに来る。エディタの窓が先に壊された後の要求 (BadWindow)
         // など、起きても続けられるものばかりだが、跡は残す。
         Event::Error(e) => {
             tracing::warn!(error = ?e.error_kind, bad_value = e.bad_value, major = e.major_opcode, "X11 request for a plugin editor window failed");
         }
         _ => {}
+    }
+}
+
+fn keyboard_changed(x: &X11) {
+    *x.keymap.borrow_mut() = None;
+    crate::editor_keys::regrab_all();
+}
+
+/// 掴んだキーが押された。押しっぱなしの自動リピートは 1 押下 1 発火にするため捨てる (Windows 版と同じ規約)。
+/// grab の間に押された他のキー (転送しないキー) も grab 窓宛てで来るが、何もしない。
+fn on_grabbed_key_press(x: &X11, window: Window, keycode: u8, state: u16) {
+    use x11rb::protocol::xproto::ModMask;
+    if x.held_keys.borrow().contains(&keycode) {
+        return;
+    }
+    let Some(keysym) = x.keymap().and_then(|m| m.keysym_of(keycode)) else { return };
+    let on = |bit: ModMask| state & u16::from(bit) != 0;
+    let key = KeyGrab { keysym, shift: on(ModMask::SHIFT), ctrl: on(ModMask::CONTROL), alt: on(ModMask::M1) };
+    if crate::editor_keys::on_grabbed_key(u64::from(window), key) {
+        x.held_keys.borrow_mut().push(keycode);
+        // XInput2 の raw 入力は grab と関係なく届くので、このキーはプラグインへの入力として数えられている
+        // (`user_edit`)。プラグインには渡していないので取り消す (Windows 版の relay と同じ)。
+        crate::user_edit::retract_key_input(usize::from(keycode));
+    }
+}
+
+/// XKB の detectable auto-repeat を断られた接続では、自動リピートは「release の直後に同じ keycode・同じ時刻の
+/// press」の組で来る。その release を落とすと、続く press は押されたままの keycode = リピートとして捨てられる。
+fn drop_repeat_releases(events: &mut Vec<Event>) {
+    let mut i = 0;
+    while i + 1 < events.len() {
+        if let (Event::KeyRelease(r), Event::KeyPress(p)) = (&events[i], &events[i + 1])
+            && r.detail == p.detail
+            && r.time == p.time
+        {
+            events.remove(i);
+        } else {
+            i += 1;
+        }
     }
 }
 
