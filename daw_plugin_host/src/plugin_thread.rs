@@ -16,11 +16,9 @@ use std::thread::JoinHandle;
 use anyhow::{Context, Result};
 use common::protocol::{AudioSession, PluginEvent};
 use tokio::sync::mpsc as tmpsc;
-use windows::Win32::Foundation::{LPARAM, WPARAM};
-use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId, TerminateProcess};
-use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
 
-use crate::{HostMsg, WM_COMMAND_WAKE, plugin_main_loop};
+use crate::loop_wake::Wake;
+use crate::{HostMsg, plugin_main_loop};
 
 /// plugin-main の loop の抜け方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +32,7 @@ pub(crate) enum MainLoopExit {
 pub(crate) struct PluginThread {
     join: Option<JoinHandle<()>>,
     cmd_tx: mpsc::Sender<HostMsg>,
-    thread_id: u32,
+    wake: Wake,
 }
 
 impl PluginThread {
@@ -45,32 +43,40 @@ impl PluginThread {
         exit_tx: tokio::sync::oneshot::Sender<MainLoopExit>,
     ) -> Result<Self> {
         let (cmd_tx, cmd_rx) = mpsc::channel::<HostMsg>();
-        let (tid_tx, tid_rx) = mpsc::channel::<u32>();
+        let (wake_tx, wake_rx) = mpsc::channel::<Result<Wake>>();
 
         let join = std::thread::Builder::new()
             .name("plugin-main".into())
             .spawn(move || {
-                // SAFETY: TEB を読むだけの呼び出し。
-                let tid = unsafe { GetCurrentThreadId() };
-                let _ = tid_tx.send(tid);
-                let _ = exit_tx.send(plugin_main_loop(session, cmd_rx, evt_tx));
+                // 起こす口は plugin-main の上で作る (Windows はこのスレッドの message queue が宛先)。
+                let inbox = match crate::loop_wake::pair() {
+                    Ok((wake, inbox)) => {
+                        let _ = wake_tx.send(Ok(wake));
+                        inbox
+                    }
+                    Err(e) => {
+                        let _ = wake_tx.send(Err(e));
+                        return;
+                    }
+                };
+                let _ = exit_tx.send(plugin_main_loop(session, cmd_rx, evt_tx, inbox));
             })
             .context("failed to spawn plugin-main thread")?;
 
-        let thread_id = tid_rx.recv().context("plugin-main thread failed to report its id")?;
+        let wake = wake_rx.recv().context("plugin-main thread failed to report its wake")??;
 
-        Ok(Self { join: Some(join), cmd_tx, thread_id })
+        Ok(Self { join: Some(join), cmd_tx, wake })
     }
 
     pub(crate) fn sender(&self) -> PluginThreadSender {
-        PluginThreadSender { cmd_tx: self.cmd_tx.clone(), thread_id: self.thread_id }
+        PluginThreadSender { cmd_tx: self.cmd_tx.clone(), wake: self.wake.clone() }
     }
 
     pub(crate) fn shutdown(mut self) {
         // 送れなかった = plugin-main はもう終わっている。終わったスレッドの id は別のスレッドに再利用されうる
-        // ので、その場合は起こしに行かない。
+        // (Windows) ので、その場合は起こしに行かない。
         if self.cmd_tx.send(HostMsg::Shutdown).is_ok() {
-            wake_thread(self.thread_id);
+            self.wake.wake();
         }
         if let Some(handle) = self.join.take() {
             let _ = handle.join();
@@ -81,7 +87,7 @@ impl PluginThread {
 #[derive(Clone)]
 pub(crate) struct PluginThreadSender {
     cmd_tx: mpsc::Sender<HostMsg>,
-    thread_id: u32,
+    wake: Wake,
 }
 
 impl PluginThreadSender {
@@ -90,31 +96,33 @@ impl PluginThreadSender {
             tracing::warn!("plugin-main thread channel closed; command dropped");
             return;
         }
-        wake_thread(self.thread_id);
-    }
-}
-
-fn wake_thread(thread_id: u32) {
-    // SAFETY: スレッド id と値渡しの引数だけ。宛先が既に終わっていれば失敗するだけ。
-    unsafe {
-        let _ = PostThreadMessageW(thread_id, WM_COMMAND_WAKE, WPARAM(0), LPARAM(0));
+        self.wake.wake();
     }
 }
 
 /// worker が固まったまま plugin-main が終わった後、プロセスを終える (module doc)。戻らない。
 ///
-/// 普通の終了 (`ExitProcess`) は使わない: 固まったスレッドを止めてから DLL の後始末を呼ぶので、その
-/// スレッドが握っていたロックを後始末が待って、終われないことがある。`TerminateProcess` は後始末を通さない。
+/// 普通の終了 (`ExitProcess` / `exit(3)`) は使わない: 固まったスレッドを止めてから DLL の後始末 (Linux は
+/// `atexit` と共有ライブラリの static destructor) を呼ぶので、そのスレッドが握っていたロックを後始末が待って、
+/// 終われないことがある。`TerminateProcess` / `_exit(2)` は後始末を通さない。
 /// 同じ理由で、再生中に wedge を見つけた plugin-main はほかの plugin を畳まずに抜けてくる
 /// (`plugin_main_loop` の末尾)。
 pub(crate) fn terminate_wedged(log_guard: impl Sized) -> ! {
     tracing::error!("a plugin worker is wedged in process(); terminating daw_plugin_host so daw_gui respawns it");
     // ログを書き切ってから終える (guard の drop が flush する)。
     drop(log_guard);
+    #[cfg(windows)]
     // SAFETY: 自プロセスの擬似 handle を渡すだけ。
     unsafe {
+        use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
         let _ = TerminateProcess(GetCurrentProcess(), 1);
     }
+    #[cfg(unix)]
+    // SAFETY: 後始末を通さずにプロセスを終える (戻らない)。
+    unsafe {
+        libc::_exit(1);
+    }
     // `TerminateProcess` が失敗したときだけここへ来る。
-    std::process::abort();
+    #[allow(unreachable_code)]
+    std::process::abort()
 }

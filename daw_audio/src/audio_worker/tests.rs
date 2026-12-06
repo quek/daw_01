@@ -1,10 +1,9 @@
 //! stall で呼び側が先に戻った後も文脈を持って走る runner (生き残り) の検査。
 //!
 //! plugin host の代わりに pair ごとの偽の host thread を立て、依頼を受けたら寝てから完了を返す。生き残りは
-//! worker の thread を OS の suspend で止めて作る (debugger の停止 / ページング / OS の suspend の再現 — plugin の
-//! dispatch は 1 回ずつ期限で切れるので、生きた runner が進みを止めるのはこの形だけ)。
+//! worker の thread を外から止めて作る (debugger の停止 / ページング / OS の suspend の再現 — plugin の
+//! dispatch は 1 回ずつ期限で切れるので、生きた runner が進みを止めるのはこの形だけ)。止め方は [`suspend`]。
 
-use std::os::windows::io::AsRawHandle;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::thread::JoinHandle;
@@ -13,13 +12,12 @@ use std::time::{Duration, Instant};
 use common::audio_bridge::AudioBridgeHandle;
 use common::device_scope_bridge::{DeviceScopeBridgeHandle, MAX_DEVICE_SCOPES};
 use common::model::{Device, PluginInstance, Song, Track};
-use common::plugin_ref::{WorkerSyncRef, create_named_event};
+use common::os_event::NamedEvent;
+use common::plugin_ref::WorkerSyncRef;
 use common::protocol::ProjectKey;
 use common::song_index::SongIndex;
 use common::timing::SongBounds;
 use common::worker_bridge::{WorkerBridgeHandle, WorkerChannel};
-use windows::Win32::Foundation::HANDLE;
-use windows::Win32::System::Threading::{ResumeThread, SetEvent, SuspendThread};
 
 use super::AudioWorkerPool;
 use crate::audio_clip_renderer::AudioClipRenderer;
@@ -27,6 +25,106 @@ use crate::engine::{
     DeviceBundle, DeviceRt, EngineCommand, EngineCommandSender, EngineShared, PlaybackCommand, PluginEntry, PluginRefs, ProjectDelivery,
     ProjectRt, ProjectShared, RecordingLanes, RtBundle, SyncSlot, WorkerRig,
 };
+
+/// worker の thread を外から止める / 動かす。
+///
+/// - Windows: `SuspendThread` / `ResumeThread` (OS の suspend そのもの)。
+/// - Linux: スレッド単位の suspend が無いので、`pthread_kill` で signal を送り、handler の中で止める (止める印が
+///   下りるまで寝て待つ)。`futex` で寝ている worker も signal で起こされて handler に入り、戻ると `EINTR` で
+///   寝直す — OS の suspend と同じく「止めた間は何も進まない」。検査は並行に走るので、印はスレッドごと。
+mod suspend {
+    use std::thread::JoinHandle;
+
+    #[cfg(windows)]
+    pub fn id(thread: &JoinHandle<()>) -> usize {
+        use std::os::windows::io::AsRawHandle;
+        thread.as_raw_handle() as usize
+    }
+
+    #[cfg(windows)]
+    pub fn stop(thread: usize) -> bool {
+        use windows::Win32::System::Threading::SuspendThread;
+        unsafe { SuspendThread(windows::Win32::Foundation::HANDLE(thread as *mut _)) != u32::MAX }
+    }
+
+    #[cfg(windows)]
+    pub fn resume(thread: usize) {
+        use windows::Win32::System::Threading::ResumeThread;
+        unsafe {
+            ResumeThread(windows::Win32::Foundation::HANDLE(thread as *mut _));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    mod held {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        /// 止めているスレッド (`pthread_t`。0 = 空き) と、止めておく印。
+        static SLOTS: [(AtomicUsize, AtomicBool); 16] = [const { (AtomicUsize::new(0), AtomicBool::new(false)) }; 16];
+        pub const SIGNAL: libc::c_int = libc::SIGUSR2;
+
+        /// handler: 自分の印が下りるまで寝て待つ (async-signal-safe: atomic と `nanosleep` と `pthread_self`)。
+        pub extern "C" fn park(_signal: libc::c_int) {
+            // SAFETY: 引数なし。
+            let me = unsafe { libc::pthread_self() } as usize;
+            let Some((_, hold)) = SLOTS.iter().find(|(t, _)| t.load(Ordering::SeqCst) == me) else { return };
+            let nap = libc::timespec { tv_sec: 0, tv_nsec: 200_000 };
+            while hold.load(Ordering::SeqCst) {
+                // SAFETY: 局所の timespec を渡すだけ。
+                unsafe { libc::nanosleep(&raw const nap, std::ptr::null_mut()) };
+            }
+        }
+
+        pub fn claim(thread: usize) -> bool {
+            let Some((t, hold)) = SLOTS.iter().find(|(t, _)| t.compare_exchange(0, thread, Ordering::SeqCst, Ordering::SeqCst).is_ok()) else {
+                return false;
+            };
+            debug_assert_eq!(t.load(Ordering::SeqCst), thread);
+            hold.store(true, Ordering::SeqCst);
+            true
+        }
+
+        pub fn release(thread: usize) {
+            if let Some((t, hold)) = SLOTS.iter().find(|(t, _)| t.load(Ordering::SeqCst) == thread) {
+                hold.store(false, Ordering::SeqCst);
+                t.store(0, Ordering::SeqCst);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn id(thread: &JoinHandle<()>) -> usize {
+        std::os::unix::thread::JoinHandleExt::as_pthread_t(thread) as usize
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn stop(thread: usize) -> bool {
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        INSTALL.call_once(|| {
+            // SAFETY: zeroed の sigaction に handler と空の mask を入れて登録するだけ。
+            unsafe {
+                let mut sa: libc::sigaction = std::mem::zeroed();
+                sa.sa_sigaction = held::park as extern "C" fn(libc::c_int) as libc::sighandler_t;
+                libc::sigemptyset(&raw mut sa.sa_mask);
+                assert_eq!(libc::sigaction(held::SIGNAL, &raw const sa, std::ptr::null_mut()), 0, "sigaction");
+            }
+        });
+        if !held::claim(thread) {
+            return false;
+        }
+        // SAFETY: 生きている worker の pthread_t へ送るだけ (pool が持つ thread — 検査の間は join されない)。
+        if unsafe { libc::pthread_kill(thread as libc::pthread_t, held::SIGNAL) } != 0 {
+            held::release(thread);
+            return false;
+        }
+        true
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn resume(thread: usize) {
+        held::release(thread);
+    }
+}
 
 /// pool の世代 (依頼番号に焼き込む)。
 const GEN: u32 = 1;
@@ -51,7 +149,7 @@ struct FakeHost {
     /// host 側の mapping。thread を join してから落とす (`Drop` の後に field が落ちる)。
     _bridge: WorkerBridgeHandle,
     shutdown: Arc<AtomicBool>,
-    wakes: Vec<usize>,
+    wakes: Vec<Arc<NamedEvent>>,
     threads: Vec<JoinHandle<()>>,
     /// 終えた依頼の数 (index = pair)。
     calls: Arc<[AtomicU64; 2]>,
@@ -72,10 +170,8 @@ impl FakeHost {
     fn stop(&mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
         self.hold.store(false, Ordering::SeqCst);
-        for &w in &self.wakes {
-            unsafe {
-                let _ = SetEvent(HANDLE(w as *mut _));
-            }
+        for w in &self.wakes {
+            w.set();
         }
         for t in self.threads.drain(..) {
             let _ = t.join();
@@ -115,14 +211,14 @@ fn pooled_rig(tag: &str, delays: [Duration; 2]) -> (Arc<WorkerRig>, FakeHost) {
                 worker_idx: i as u32,
                 channel,
                 generation: GEN,
-                event_wake: create_named_event(&wake_name).unwrap(),
-                event_done: create_named_event(&done_name).unwrap(),
+                event_wake: NamedEvent::create(&wake_name).unwrap(),
+                event_done: NamedEvent::create(&done_name).unwrap(),
             },
             poisoned: AtomicBool::new(false),
         });
-        let wake = create_named_event(&wake_name).unwrap().0 as usize;
-        let done = create_named_event(&done_name).unwrap().0 as usize;
-        wakes.push(wake);
+        let wake = Arc::new(NamedEvent::open(&wake_name).unwrap());
+        let done = NamedEvent::open(&done_name).unwrap();
+        wakes.push(Arc::clone(&wake));
         let channel = SendPtr(&host_bridge.bridge().channels[i] as *const WorkerChannel);
         let (shutdown, calls, suspend_next, hold, worker_thread) = (
             Arc::clone(&shutdown),
@@ -134,13 +230,11 @@ fn pooled_rig(tag: &str, delays: [Duration; 2]) -> (Arc<WorkerRig>, FakeHost) {
         threads.push(std::thread::spawn(move || {
             let channel = channel;
             let ch = unsafe { &*channel.0 };
-            let (wake, done) = (HANDLE(wake as *mut _), HANDLE(done as *mut _));
             let mut last = ch.host_start(GEN);
-            while let Some((req, _token)) = ch.wait_request(GEN, last, wake, Duration::ZERO, &shutdown) {
+            while let Some((req, _token)) = ch.wait_request(GEN, last, &wake, Duration::ZERO, &shutdown) {
                 last = req;
-                let worker = HANDLE(worker_thread.load(Ordering::SeqCst) as *mut _);
-                let suspended =
-                    i == 1 && suspend_next.swap(false, Ordering::SeqCst) && unsafe { SuspendThread(worker) } != u32::MAX;
+                let worker = worker_thread.load(Ordering::SeqCst);
+                let suspended = i == 1 && suspend_next.swap(false, Ordering::SeqCst) && suspend::stop(worker);
                 if suspended && hold.load(Ordering::SeqCst) {
                     let until = Instant::now() + HOLD_MAX;
                     while hold.load(Ordering::SeqCst) && Instant::now() < until {
@@ -150,17 +244,15 @@ fn pooled_rig(tag: &str, delays: [Duration; 2]) -> (Arc<WorkerRig>, FakeHost) {
                     std::thread::sleep(if suspended { SUSPEND } else { delay });
                 }
                 calls[i].fetch_add(1, Ordering::SeqCst);
-                ch.complete(req, done);
+                ch.complete(req, &done);
                 if suspended {
-                    unsafe {
-                        ResumeThread(worker);
-                    }
+                    suspend::resume(worker);
                 }
             }
         }));
     }
     let pool = AudioWorkerPool::new(2).unwrap();
-    worker_thread.store(pool.workers[0].as_raw_handle() as usize, Ordering::SeqCst);
+    worker_thread.store(suspend::id(&pool.workers[0]), Ordering::SeqCst);
     // worker が起動して寝る (idle の bit を立てる) まで待つ — まだ寝ていない worker は buffer の頭で起こされない。
     let until = Instant::now() + ms(10_000);
     while pool.shared.idle.load(Ordering::SeqCst) & (1 << 1) == 0 {

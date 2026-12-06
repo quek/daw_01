@@ -17,7 +17,7 @@ use winit::window::{Icon, WindowAttributes};
 
 use daw_gui::app::{AppData, AppEvent};
 use daw_gui::bootstrap::{Bootstrap, bootstrap_subprocess};
-use daw_gui::dispatcher::{Win32JobDispatcher, WinitDispatcher};
+use daw_gui::dispatcher::{JobHandleDispatcher, WinitDispatcher};
 #[cfg(feature = "script")]
 use daw_gui::script::run_scripted;
 use daw_gui::view::runner::{RunnerInit, RunnerScript, run as run_runner};
@@ -148,8 +148,17 @@ fn window_icon() -> Option<Icon> {
 }
 
 fn main() -> Result<std::process::ExitCode> {
+    // Linux: 終了シグナルを通常の終了シーケンスへ流す。mask は後から作るスレッドへ引き継がれるので、
+    // **どのスレッドよりも先に** (ログの書き手のスレッドより前に) 入れる。
+    #[cfg(target_os = "linux")]
+    let signals = daw_gui::session_end::block_termination_signals();
     let _log_guard = common::logging::init_tracing_for("daw_gui");
     tracing::info!("daw_gui starting");
+    #[cfg(target_os = "linux")]
+    if let Err(e) = signals {
+        tracing::warn!(error = %e, "termination signals are not handled; they will kill daw_gui immediately");
+    }
+    common::shmem::reclaim_orphans();
 
     let cli = parse_args()?;
 
@@ -158,8 +167,7 @@ fn main() -> Result<std::process::ExitCode> {
     // 検証) は対象外 — 開発インスタンスを開いたまま並行実行できる必要があるため。
     // bootstrap_subprocess (子プロセス起動 / audio device open) より前に弾く。
     let interactive = cli.script.is_none() && cli.smoke_test.is_none() && !cli.smoke_test_text;
-    let mut singleton_primary = false;
-    let _singleton = if interactive {
+    let mut singleton = if interactive {
         match daw_gui::single_instance::acquire() {
             Ok(daw_gui::single_instance::SingleInstance::AlreadyRunning) => {
                 tracing::info!(
@@ -167,10 +175,7 @@ fn main() -> Result<std::process::ExitCode> {
                 );
                 return Ok(std::process::ExitCode::SUCCESS);
             }
-            Ok(daw_gui::single_instance::SingleInstance::Primary(g)) => {
-                singleton_primary = true;
-                Some(g)
-            }
+            Ok(daw_gui::single_instance::SingleInstance::Primary(g)) => Some(g),
             Err(e) => {
                 tracing::warn!(error = ?e, "single-instance gate unavailable; continuing without it");
                 None
@@ -223,12 +228,14 @@ fn main() -> Result<std::process::ExitCode> {
         }
     }
 
-    // `_singleton` は run_gui (= event loop) が返るまで保持し、 mutex を握り続ける。
+    // `singleton` は run_gui (= event loop) が返るまで保持し、 ゲートを握り続ける。前面化の要求の受け口だけを
+    // 取り出して event loop 側へ渡す。
+    let raise_listener = singleton.as_mut().and_then(daw_gui::single_instance::Guard::raise_listener);
     let code = run_gui(
         bootstrap,
         cli.smoke_test,
         cli.smoke_test_text,
-        singleton_primary,
+        raise_listener,
         app_dirs,
         cli.script.map(|path| GuiScript { path, output: cli.output, extra: cli.extra }),
     )?;
@@ -253,8 +260,8 @@ type ScriptStarter = Box<dyn FnOnce(EventLoopProxy<AppEvent>) + Send>;
 fn run_gui(
     mut bootstrap: Bootstrap,
     smoke_test_fixture: Option<PathBuf>,
-    #[cfg_attr(not(windows), allow(unused_variables))] smoke_test_text: bool,
-    singleton_primary: bool,
+    smoke_test_text: bool,
+    raise_listener: Option<daw_gui::single_instance::RaiseListener>,
     app_dirs: Option<common::app_dirs::AppDirs>,
     gui_script: Option<GuiScript>,
 ) -> Result<u8> {
@@ -330,7 +337,7 @@ fn run_gui(
             let event_dispatcher: Arc<dyn daw_gui::dispatcher::BackgroundDispatcher> =
                 Arc::new(WinitDispatcher::new(proxy.clone()));
             let job_dispatcher: Arc<dyn daw_gui::dispatcher::JobDispatcher> =
-                Arc::new(Win32JobDispatcher::new(job));
+                Arc::new(JobHandleDispatcher::new(job));
             let mut app = AppData::new(
                 audio_tx,
                 plugin_tx,
@@ -381,9 +388,9 @@ fn run_gui(
             // primary インスタンスは、 2 つ目の起動からの前面化要求を
             // 待つ listener を立てる (event 受信 → RaiseMainWindow を event loop へ)。
             // smoke-test / script モードはゲート対象外なので primary フラグは立たない。
-            if singleton_primary {
+            if let Some(listener) = raise_listener {
                 let raise_proxy = proxy.clone();
-                if let Err(e) = daw_gui::single_instance::spawn_raise_listener(move || {
+                if let Err(e) = daw_gui::single_instance::spawn_raise_listener(listener, move || {
                     let _ = raise_proxy.send_event(AppEvent::RaiseMainWindow);
                 }) {
                     tracing::warn!(error = ?e, "failed to start single-instance raise listener");
@@ -395,7 +402,6 @@ fn run_gui(
             // proxy and runs a pixel-histogram assertion against the
             // preview window. Process exits with 0 (pass) / 1 (fail)
             // when the orchestrator finishes — see `smoke_test.rs`.
-            #[cfg(windows)]
             if let Some(fixture) = smoke_test_fixture {
                 tracing::info!(
                     fixture = %fixture.display(),
@@ -408,7 +414,6 @@ fn run_gui(
             // AddInstrumentTrack + AddTextClipAt → TogglePreviewWindow → Play
             // and asserts the preview shows visible text. Mutually exclusive with the
             // fixture-based smoke (= CLI parser rejects the combination).
-            #[cfg(windows)]
             if smoke_test_text {
                 tracing::info!(
                     "text overlay smoke test mode — orchestrator will exit the process on completion"

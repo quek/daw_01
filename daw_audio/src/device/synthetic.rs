@@ -120,7 +120,12 @@ pub fn open(config: &AudioDeviceConfig, ctx: &OpenCtx) -> Result<(SyntheticDevic
     };
     let thread = std::thread::Builder::new()
         .name("synthetic audio device".into())
-        .spawn(move || clock.run())
+        .spawn(move || {
+            // 自分で作ったコールバックのスレッドなので、他の音を描くスレッドと同じく頭で入れる (cpal のスレッドと違い
+            // 誰も入れてくれない)。
+            let _rt = common::rt_thread::promote("synthetic audio device");
+            clock.run();
+        })
         .map_err(|e| format!("合成デバイスのスレッドを作れません: {e}"))?;
     Ok((SyntheticDevice { shared, thread: Some(thread), asks_reopen, reopen_at: None }, info))
 }

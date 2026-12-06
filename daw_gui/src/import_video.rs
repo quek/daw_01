@@ -33,8 +33,7 @@ use crate::import_audio::{file_hash8, samples_filename};
 
 /// Convert a path to a NUL-terminated `CString` for libav's `open` APIs.
 fn path_cstring(path: &Path) -> Result<CString, VideoImportError> {
-    CString::new(path.to_string_lossy().as_bytes().to_vec())
-        .map_err(|e| VideoImportError::IoError(format!("path has interior NUL: {e}")))
+    crate::libav_decoder::ffmpeg_url(path).map_err(VideoImportError::IoError)
 }
 
 /// Successful metadata read. `audio_source_id` is populated only when

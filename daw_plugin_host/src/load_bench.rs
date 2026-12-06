@@ -27,7 +27,7 @@
 //!   barrier で揃える)。IPC も worker pool も engine も通らない純粋な並列で、
 //!   「同時に走らせると 1 本あたりが何倍になるか」がプラグイン / マシン側の性質なのか、
 //!   こちらの dispatch の性質なのかを分ける。`run=` の逐次値との比が答え。
-//! - `rt` — `par` のスレッドを実機と同じ条件 (TIME_CRITICAL + MMCSS "Pro Audio") に置く。
+//! - `rt` — `par` のスレッドを実機と同じ条件 (TIME_CRITICAL + MMCSS "Pro Audio" / Linux は rtkit — `common::rt_thread`) に置く。
 //!   付けない場合は通常優先度。優先度設計そのものの寄与はこの 2 回の差で測る。
 //! - `shadow` — `par` の各スレッドに **相方スレッド** を 1 本足す。out-of-process
 //!   ホスティングでは 1 プラグインの同時実行に 2 スレッド要る (依頼して完了を待つ
@@ -118,6 +118,23 @@ pub(crate) fn run_from_args() -> Result<()> {
 /// このプロセスの private commit (= ページファイルに予約したバイト数) と working set。
 /// private は「このプロセスだけが持っているメモリ」なので、共有 DLL の image を含まない
 /// = プラグインのヒープが何本ぶん積まれたかがそのまま出る。
+/// Linux は `/proc/self/status` の `RssAnon` (このプロセスだけの匿名メモリ = ヒープ) と `VmRSS`。
+#[cfg(target_os = "linux")]
+pub(crate) fn process_memory_mib() -> (f64, f64) {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    // 値は "RssAnon:\t   12345 kB" の形 (proc(5))。
+    let kib = |key: &str| {
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix(key))
+            .and_then(|v| v.split_whitespace().next())
+            .and_then(|n| n.parse::<f64>().ok())
+            .unwrap_or(f64::NAN)
+    };
+    (kib("RssAnon:") / 1024.0, kib("VmRSS:") / 1024.0)
+}
+
+#[cfg(windows)]
 pub(crate) fn process_memory_mib() -> (f64, f64) {
     use windows::Win32::System::ProcessStatus::{
         GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
@@ -379,16 +396,8 @@ fn parallel_worker(
     flags: &ShadowFlags,
 ) -> (u128, u128) {
     let (warmup, measured) = bench_calls(frames);
-    if rt {
-        // 実機の worker と同じ条件に置く。
-        unsafe {
-            use windows::Win32::System::Threading::{
-                GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
-            };
-            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
-        }
-    }
-    let _mmcss = if rt { common::mmcss::join_pro_audio() } else { None };
+    // 実機の worker と同じ条件に置く (`common::rt_thread`)。
+    let _rt = if rt { common::rt_thread::promote("load bench") } else { None };
 
     let n = frames as usize;
     let silence = vec![0.0_f32; n];
@@ -435,15 +444,7 @@ struct ShadowFlags {
 /// なければ寝る。**待つだけで 1 コアを占有はしない**が、スレッドは実在してスケジューラの
 /// 取り合いには入る — その寄与を測るためだけに居る。
 fn shadow_runner(frames: u32, rt: bool, flags: &ShadowFlags) {
-    if rt {
-        unsafe {
-            use windows::Win32::System::Threading::{
-                GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
-            };
-            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
-        }
-    }
-    let _mmcss = if rt { common::mmcss::join_pro_audio() } else { None };
+    let _rt = if rt { common::rt_thread::promote("load bench shadow") } else { None };
     let spin = common::worker_bridge::spin_budget(frames, 48_000);
     while !flags.done.load(Ordering::Acquire) {
         if !flags.busy.load(Ordering::Acquire) {

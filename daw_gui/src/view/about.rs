@@ -115,7 +115,6 @@ fn third_party_lines() -> Vec<String> {
 /// リンクしている FFmpeg 共有ライブラリ自身から、版・ライセンス・configure 行を取る。
 /// ハードコードしないので、ユーザーが DLL を差し替えても表示が実物と一致する
 /// (FFmpeg legal.html の「どうコンパイルしたか、例えば configure 行を示せ」に対応)。
-#[cfg(windows)]
 fn ffmpeg_runtime_lines() -> Vec<String> {
     use std::ffi::CStr;
     use std::os::raw::c_char;
@@ -130,8 +129,8 @@ fn ffmpeg_runtime_lines() -> Vec<String> {
         unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
     }
 
-    // SAFETY: いずれも引数なし・副作用なしの問い合わせ関数。DLL は exe の隣に置かれ、
-    // rsmpeg 経由で既にロードされている。
+    // SAFETY: いずれも引数なし・副作用なしの問い合わせ関数。共有ライブラリ (Windows: exe の隣の DLL /
+    // Linux: rpath の .so) は rsmpeg 経由で既にロードされている。
     let (version, license, configuration) = unsafe {
         (
             text(rsmpeg::ffi::av_version_info()),
@@ -146,11 +145,6 @@ fn ffmpeg_runtime_lines() -> Vec<String> {
         v.push(format!("{} {line}", if i == 0 { "config  :" } else { "         " }));
     }
     v
-}
-
-#[cfg(not(windows))]
-fn ffmpeg_runtime_lines() -> Vec<String> {
-    Vec::new()
 }
 
 /// 空白区切りで `cols` 文字を目安に折り返す。configure 行のような 1 本の長文用。

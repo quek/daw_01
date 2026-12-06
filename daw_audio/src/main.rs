@@ -20,8 +20,8 @@ use common::metrics_bridge::MetricsBridgeHandle;
 use common::protocol::{AudioCommand, AudioEvent, DeviceAddr, ProjectKey};
 use common::scope_bridge::ScopeBridgeHandle;
 use common::wire::{read_msg, write_msg};
+use common::ipc::ChildStream;
 use tokio::io::ReadHalf;
-use tokio::net::windows::named_pipe::NamedPipeClient;
 
 // r.md #156: ASIO ドライバーを SDK 無しで直接呼ぶ層 (64 bit Windows 専用、`asio` の module doc)。
 #[cfg(all(windows, target_pointer_width = "64"))]
@@ -73,6 +73,8 @@ const DEVICE_RING_CAP: usize = 8;
 async fn main() -> Result<()> {
     let _log_guard = common::logging::init_tracing_for("daw_audio");
     tracing::info!("daw_audio started");
+    common::client::outlive_session_signals();
+    common::shmem::reclaim_orphans();
 
     // `--asio-probe [名前]`: ASIO 層の実測だけして終わる (IPC を張らない、`asio::probe`)。
     #[cfg(all(windows, target_pointer_width = "64"))]
@@ -210,7 +212,7 @@ async fn main() -> Result<()> {
     tracing::info!("audio stream running");
 
     // plan §4: RT からは pipe に書けない (I/O 禁止) ので、 quarantine / pool
-    // stall / MMCSS 失敗のフラグを 100ms 周期で poll して GUI へ通知する
+    // stall / RT スケジューリング失敗のフラグを 100ms 周期で poll して GUI へ通知する
     // 専用スレッド。 dedup は per-entry / per-rig の AtomicBool swap。
     let notify = spawn_notify_thread(Arc::clone(&engine_shared), out_tx.clone());
 
@@ -288,7 +290,7 @@ fn wake_stream(device: &device::control::DeviceControl, shared: &SharedState) {
     device.wake();
 }
 
-/// plan §4: quarantine / pool stall / MMCSS 失敗フラグを 100ms 周期で poll
+/// plan §4: quarantine / pool stall / RT スケジューリング失敗フラグを 100ms 周期で poll
 /// して GUI へ `AudioEvent` を送る通知スレッド (RT からは atomic store のみ)。
 /// フラグの SSoT は `PluginEntry` / `WorkerRig` / `EngineShared` 上の
 /// AtomicBool で、 dedup は `*_notified` の swap。
@@ -303,14 +305,27 @@ fn spawn_notify_thread(
         .spawn(move || {
             // rig ごとに「pair が詰まったまま借り替えられない」状態が始まった時刻。
             let mut degraded_since: Option<(usize, std::time::Instant)> = None;
+            let mut rttime_demotions = common::rt_thread::rttime_demotions();
             while !stop_for_thread.load(Ordering::Acquire) {
                 std::thread::sleep(std::time::Duration::from_millis(100));
-                // デバイスのコールバックの MMCSS join 失敗の one-shot warn (RT では
+                // デバイスのコールバックが RT スケジューリングに入れなかったことの one-shot warn (RT では
                 // tracing を出せないのでここで代行)。
-                if engine_shared.mmcss_join_failed.load(Ordering::Acquire)
-                    && !engine_shared.mmcss_warned.swap(true, Ordering::AcqRel)
+                if engine_shared.rt_join_failed.load(Ordering::Acquire)
+                    && !engine_shared.rt_warned.swap(true, Ordering::AcqRel)
                 {
-                    tracing::warn!("audio callback: MMCSS join (Pro Audio) failed");
+                    tracing::warn!(
+                        "audio callback / render thread: not on real-time scheduling (Windows: MMCSS Pro Audio \
+                         join failed / Linux: neither RLIMIT_RTPRIO nor rtkit granted it — docs/linux.md)"
+                    );
+                }
+                let demotions = common::rt_thread::rttime_demotions();
+                if demotions != rttime_demotions {
+                    tracing::warn!(
+                        threads = demotions.wrapping_sub(rttime_demotions),
+                        "real-time threads ran without sleeping up to RLIMIT_RTTIME (sustained overload); \
+                         demoted to normal priority instead of being killed"
+                    );
+                    rttime_demotions = demotions;
                 }
                 notify_quarantined_devices(&engine_shared, &out_tx);
                 // worker pool 全体の完了待ち timeout、または pair が詰まったまま予備も尽きた状態の持続 → pool 停止を
@@ -491,7 +506,7 @@ fn recv_loop_housekeeping(
 }
 
 async fn recv_loop(
-    mut pipe: ReadHalf<NamedPipeClient>,
+    mut pipe: ReadHalf<ChildStream>,
     mut rl: RecvLoop,
     device: &device::control::DeviceControl,
 ) {
@@ -743,8 +758,8 @@ async fn recv_loop(
     }
 }
 
-/// Open the WorkerBridge shmem + N (wake, done) named events for the audio
-/// side, spawn the audio worker pool, and bundle everything into a
+/// Open the WorkerBridge shmem + N (wake, done) named events (owned by
+/// daw_gui) for the audio side, spawn the audio worker pool, and bundle everything into a
 /// [`WorkerRig`]. Runs on the receive loop (off-thread) — thread spawn /
 /// event creation never touches the CPAL callback (plan §4)。 event 名は
 /// daw_gui が世代込みで mint した opaque な文字列 (`worker_wake_event_name`)
@@ -760,9 +775,9 @@ fn build_worker_rig(spec: &common::protocol::WorkerPoolSpec) -> Result<WorkerRig
     // (moving the handle struct does not move the mapped view).
     let mut slots = Vec::with_capacity(spec.n_pairs as usize);
     for (i, (wake_name, done_name)) in spec.wake_event_names.iter().zip(&spec.done_event_names).enumerate() {
-        let wake = common::plugin_ref::create_named_event(wake_name)
+        let wake = common::os_event::NamedEvent::open(wake_name)
             .with_context(|| format!("failed to open wake event {i}"))?;
-        let done = common::plugin_ref::create_named_event(done_name)
+        let done = common::os_event::NamedEvent::open(done_name)
             .with_context(|| format!("failed to open done event {i}"))?;
         slots.push(SyncSlot {
             sync: common::plugin_ref::WorkerSyncRef {

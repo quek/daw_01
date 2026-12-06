@@ -254,8 +254,7 @@ impl AppData {
                 guard_after_save: None,
                 export_dialog_open: false,
                 save_as_dialog_open: false,
-                #[cfg(windows)]
-                main_window_hwnd: None,
+                main_window: None,
                 pending_os_file_drag: Vec::new(),
             },
             // r.md #49: 起動直後は「アクティブ」から始める。winit は起動時の
@@ -1421,23 +1420,10 @@ impl AppData {
                 self.action_open_import_audio_dialog();
             }
             AppEvent::ImportVideo { paths, target, target_beat } => {
-                #[cfg(windows)]
                 self.action_import_video(paths, target, target_beat);
-                #[cfg(not(windows))]
-                {
-                    let _ = (paths, target, target_beat);
-                    self.ui_ephemeral.status_message =
-                        "Video import は Windows 専用 (WMF 経由) です".into();
-                }
             }
             AppEvent::OpenImportVideoDialog => {
-                #[cfg(windows)]
                 self.action_open_import_video_dialog();
-                #[cfg(not(windows))]
-                {
-                    self.ui_ephemeral.status_message =
-                        "Video import は Windows 専用 (WMF 経由) です".into();
-                }
             }
             AppEvent::ImportImage { paths, target, target_beat } => {
                 self.action_import_image(paths, target, target_beat);
@@ -1463,13 +1449,7 @@ impl AppData {
                 };
             }
             AppEvent::OpenExportMp4Dialog => {
-                #[cfg(windows)]
                 self.open_export_range_picker(ExportRangeKind::Mp4);
-                #[cfg(not(windows))]
-                {
-                    self.ui_ephemeral.status_message =
-                        "Video export は Windows 専用 (WMF 経由) です".into();
-                }
             }
             AppEvent::FileDialogResult { kind, paths } => {
                 self.handle_file_dialog_result(kind, paths);

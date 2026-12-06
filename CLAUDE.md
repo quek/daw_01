@@ -43,6 +43,10 @@ make fetch-ffmpeg   # third_party/ffmpeg 取得 (gitignore なので fresh machi
 特定 crate / test だけなら `cargo check -p <crate>` / `cargo test -p <crate> --test <name>` に
 絞ってよい。避けるのは `--workspace` の無条件多用。
 
+**Linux** は `nix develop` (flake.nix) の中で同じ make を打つ (FFmpeg / binding / C のライブラリは flake が渡す)。
+`#[cfg(windows)]` の経路に触ったら `make check-windows` / `make clippy-windows` で Windows 向けの型検査を回す。
+詳細と Windows との違いは [docs/linux.md](docs/linux.md)。
+
 **`gates` は `clippy` / `test` / `test-nolaunch` の前提条件**なので、意識せず必ず通る
 (license-check + lockfile-guard + 「`Cargo.lock` を変えたのに `make audit` を通していない」の検出 +
 `-p daw_gui` 単独と `make build` で依存の feature が揃っているか — 揃わないと daw_gui.exe が毎回作り直し。

@@ -31,7 +31,7 @@ impl FontAssets {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            font_system: FontSystem::new(),
+            font_system: new_font_system(),
             swash_cache: SwashCache::new(),
         }
     }
@@ -70,7 +70,7 @@ pub fn available_font_families() -> Vec<String> {
     // glyphon::fontdb は cosmic-text 経由の re-export で、 renderer の FontSystem と同一バージョン。
     // 別 `fontdb` を直接依存に足すと version skew で family 解決がズレうるので、 必ずこの経路を使う。
     let mut db = glyphon::fontdb::Database::new();
-    db.load_system_fonts();
+    load_system_fonts(&mut db);
 
     // BTreeSet で挿入と同時にソート + 重複排除 (複数 face が同 family を共有: Regular/Bold/Italic 等)。
     let mut set: BTreeSet<String> = BTreeSet::new();
@@ -80,6 +80,94 @@ pub fn available_font_families() -> Vec<String> {
         }
     }
     set.into_iter().collect()
+}
+
+/// daw-ui の [`FontSystem`] を作る唯一の口 (`FontSystem::new()` を直接呼ばない)。cosmic-text の既定 (locale・
+/// generic family) はそのままに、 [`load_system_fonts`] の補いを足した font DB で組み直す。
+///
+/// **重い** (OS のフォント全走査)。 [`FontAssets::new`] と ui-core の measure 用に 1 回ずつ。
+#[must_use]
+pub fn new_font_system() -> FontSystem {
+    let (locale, mut db) = FontSystem::new().into_locale_and_db();
+    load_fonts_fontdb_misses(&mut db);
+    // monospace の索引は構築時に db から作られるので、 足し終えた db で作り直す。
+    FontSystem::new_with_locale_and_db(locale, db)
+}
+
+/// `fontdb` の `load_system_fonts` に、 それが取りこぼす置き場を足したもの ([`load_fonts_fontdb_misses`])。
+fn load_system_fonts(db: &mut glyphon::fontdb::Database) {
+    db.load_system_fonts();
+    load_fonts_fontdb_misses(db);
+}
+
+/// `fontdb` (0.23) が Linux で取りこぼすフォントを読む。
+///
+/// fontconfig は `fonts.conf` の `<dir prefix="xdg">fonts</dir>` を `$XDG_DATA_HOME/fonts` **と
+/// `$XDG_DATA_DIRS` の各要素の `fonts`** へ展開する (fontconfig 2.18 の `fc-cache -v` が走査する一覧で確認)。
+/// `fontdb` が使う `fontconfig-parser` 0.5 は `$XDG_DATA_HOME` しか見ない (`types/dir.rs` の
+/// `define_calculate_path!(Dir, "XDG_DATA_HOME", ..)`)。 NixOS (`environment.systemPackages` のフォントは
+/// `/run/current-system/sw/share/fonts`) や Flatpak はフォントを `$XDG_DATA_DIRS` 側に置くので、
+/// 既定の HackGen が入っていても見つからず fallback の proportional 書体で描かれていた。
+///
+/// 既に読んだファイルは読み直さない (照合は正準化した path で: fontdb が正準化するのは symlink の entry だけで、
+/// symlink の祖先を経由した普通のファイルは辿った path のまま持つ)。fontconfig の `<rejectfont>` は見ない。
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+fn load_fonts_fontdb_misses(db: &mut glyphon::fontdb::Database) {
+    use glyphon::fontdb::Source;
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+
+    let mut loaded: HashSet<PathBuf> = db
+        .faces()
+        .filter_map(|face| match &face.source {
+            Source::File(path) | Source::SharedFile(path, _) => path.canonicalize().ok(),
+            Source::Binary(_) => None,
+        })
+        .collect();
+    // XDG Base Directory: 未設定・空なら `/usr/local/share/:/usr/share/`。
+    let data_dirs = std::env::var_os("XDG_DATA_DIRS")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "/usr/local/share/:/usr/share/".into());
+    let mut seen_dirs = HashSet::new();
+    for dir in std::env::split_paths(&data_dirs) {
+        load_unloaded_fonts_in(db, &dir.join("fonts"), &mut loaded, &mut seen_dirs);
+    }
+}
+
+#[cfg(not(all(unix, not(any(target_os = "macos", target_os = "android")))))]
+fn load_fonts_fontdb_misses(_db: &mut glyphon::fontdb::Database) {}
+
+/// `dir` 以下を再帰で辿り、 `loaded` に無いフォントファイルだけを読む。 拡張子の判定は fontdb の
+/// `load_fonts_dir` と同じ (ttf / ttc / otf / otc)。 symlink の循環は正準化した dir で断つ。
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
+fn load_unloaded_fonts_in(
+    db: &mut glyphon::fontdb::Database,
+    dir: &std::path::Path,
+    loaded: &mut std::collections::HashSet<std::path::PathBuf>,
+    seen_dirs: &mut std::collections::HashSet<std::path::PathBuf>,
+) {
+    let Ok(canonical) = dir.canonicalize() else { return };
+    if !seen_dirs.insert(canonical) {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let Ok(path) = entry.path().canonicalize() else { continue };
+        if path.is_dir() {
+            load_unloaded_fonts_in(db, &path, loaded, seen_dirs);
+            continue;
+        }
+        let is_font = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| ["ttf", "ttc", "otf", "otc"].iter().any(|f| e.eq_ignore_ascii_case(f)));
+        if is_font
+            && loaded.insert(path.clone())
+            && let Err(e) = db.load_font_file(&path)
+        {
+            tracing::warn!(path = %path.display(), error = %e, "フォントを読めない");
+        }
+    }
 }
 
 #[cfg(test)]

@@ -23,11 +23,25 @@ use std::path::{Path, PathBuf};
 ///
 /// ハードウェアエンコーダ (`h264_nvenc` / `h264_qsv` / `h264_amf` / `h264_mf`) は
 /// GPU / ドライバの有無で結果が変わるので fixture には使わない。
+///
+/// Linux の pin 済みビルド (flake.nix の nixpkgs `ffmpeg_7-headless`) は `--enable-libx264` で
+/// libopenh264 を持たないので libx264。
+#[cfg(windows)]
 pub const H264_ENCODER: &str = "libopenh264";
+#[cfg(not(windows))]
+pub const H264_ENCODER: &str = "libx264";
 
 /// 同梱の pin 済み `ffmpeg` 実行ファイル。未取得なら `None` (呼び出し側は SKIP)。
+///
+/// Linux は third_party に置かず、flake.nix が pin した nixpkgs の FFmpeg (rsmpeg がリンクするのと同じ
+/// ビルド) の `bin/` を `FFMPEG_BIN_DIR` で渡す (PATH は見ない — module doc)。
 #[must_use]
 pub fn locate_ffmpeg() -> Option<PathBuf> {
+    #[cfg(not(windows))]
+    if let Some(dir) = std::env::var_os("FFMPEG_BIN_DIR") {
+        let pinned = PathBuf::from(dir).join("ffmpeg");
+        return pinned.is_file().then_some(pinned);
+    }
     let exe = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
     // CARGO_MANIFEST_DIR = <repo>/daw_gui。third_party は repo 直下。
     let pinned = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -43,7 +57,7 @@ pub fn locate_ffmpeg() -> Option<PathBuf> {
 #[must_use]
 pub fn skip_reason(test_name: &str) -> String {
     format!(
-        "{test_name}: 同梱の third_party/ffmpeg が無いので SKIP \
-         (`make fetch-ffmpeg` で取得できる)"
+        "{test_name}: pin 済みの FFmpeg が無いので SKIP \
+         (Windows: `make fetch-ffmpeg` / Linux: `nix develop` の中で回す)"
     )
 }

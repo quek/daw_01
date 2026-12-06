@@ -464,15 +464,14 @@ struct RenderThread {
 
 impl RenderThread {
     fn run(&mut self) {
-        // 優先度・MMCSS は CPAL のコールバックと同じ (cpal 0.17 WASAPI は TIME_CRITICAL、MMCSS は自前 join)。
-        crate::audio_worker::boost_thread_priority("audio render");
-        let _mmcss = common::mmcss::join_pro_audio();
-        let mut mmcss_reported = _mmcss.is_some();
+        // 優先度は CPAL のコールバックと同じ (Windows: TIME_CRITICAL + MMCSS / Linux: rtkit — `common::rt_thread`)。
+        let _rt = common::rt_thread::promote("audio render");
+        let mut rt_reported = _rt.is_some();
         while !self.link.stop.load(Ordering::Acquire) {
             self.step();
-            if !mmcss_reported && let Some(r) = &self.held {
-                r.local.shared.mmcss_join_failed.store(true, Ordering::Release);
-                mmcss_reported = true;
+            if !rt_reported && let Some(r) = &self.held {
+                r.local.shared.rt_join_failed.store(true, Ordering::Release);
+                rt_reported = true;
             }
             // 起こすのはコールバック (毎回) と停止 (drop)。unpark が先に来ても token が残るので取りこぼさない。
             std::thread::park();

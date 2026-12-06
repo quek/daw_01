@@ -182,10 +182,10 @@ impl AppData {
     /// 移植)。 sync_vocal_metadata で「vocal track が 1 つでもある」
     /// 状態が初めて発生した時に呼ばれ、 background thread で
     /// `voicevox_engine::is_running()` を確認、 未起動なら
-    /// `spawn_engine` で localhost:50021 を立ち上げる。 try は 1 度
+    /// `engine_command` で localhost:50021 を立ち上げる。 try は 1 度
     /// だけ (`voicevox_launch_attempted` flag で抑止)、 user が手動で
-    /// engine を落とした場合は手動再起動。 spawn 後の child は
-    /// `JobObject` に attach するので daw_gui 終了で auto-kill される。
+    /// engine を落とした場合は手動再起動。 child は daw_gui の job
+    /// (`crate::job`) の中に起こすので daw_gui 終了で auto-kill される。
     pub(crate) fn ensure_voicevox_engine(&mut self) {
         if self.voicevox.voicevox_launch_attempted {
             return;
@@ -200,7 +200,7 @@ impl AppData {
             let Some(engine) = crate::voicevox_engine::resolve_engine_path() else {
                 let cfg_hint = crate::voicevox_engine::engine_path_config_file()
                     .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "<no localappdata>".into());
+                    .unwrap_or_else(|| "<no app data directory>".into());
                 tracing::warn!(
                     hint = %cfg_hint,
                     "VOICEVOX engine path not configured (set DAW_VOICEVOX_PATH or write the exe path to the config file)"
@@ -208,35 +208,20 @@ impl AppData {
                 return;
             };
             tracing::info!(?engine, "lazy spawn VOICEVOX engine for builtin plugin");
-            match crate::voicevox_engine::spawn_engine(&engine) {
-                Ok(mut child) => {
-                    // (r.md #61) handle を保持する。旧実装は `std::mem::forget`
-                    // で捨てており、停止手段が Job Object の CloseHandle しか
-                    // 無かった (= 終了シーケンスが engine の停止を所有できない)。
-                    //
-                    // **slot を取ってから attach する**。`is_running()` の HTTP
-                    // タイムアウト (最大 1 秒) を待っている間に終了シーケンスが
-                    // 走り切って `JobHandle::close()` まで到達していると、Job にも
-                    // 入らず kill もされない孤児が残るため、その場で殺す。
-                    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
-                    if guard.shutting_down {
-                        tracing::warn!(
-                            "VOICEVOX engine finished spawning after shutdown began; killing it"
-                        );
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return;
-                    }
-                    if let Err(e) = job.assign_std(&child) {
-                        // Job に入れられないと backstop が効かない。孤児を作るより
-                        // 起動しなかったことにする方が安全 (次回起動でやり直せる)。
-                        tracing::error!(error = ?e, "failed to attach VOICEVOX to job; killing it");
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return;
-                    }
-                    guard.child = Some(child);
-                }
+            // (r.md #61) handle を保持する。旧実装は `std::mem::forget`
+            // で捨てており、停止手段が Job Object の CloseHandle しか
+            // 無かった (= 終了シーケンスが engine の停止を所有できない)。
+            //
+            // **slot を取ってから起こす**。`is_running()` の HTTP
+            // タイムアウト (最大 1 秒) を待っている間に終了シーケンスが
+            // 始まっていたら起こさない (job が閉じた後なら job 自身も断る)。
+            let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.shutting_down {
+                tracing::warn!("shutdown began before the VOICEVOX engine was spawned; not spawning it");
+                return;
+            }
+            match job.spawn_std(crate::voicevox_engine::engine_command(&engine)) {
+                Ok(child) => guard.child = Some(child),
                 Err(e) => {
                     tracing::error!(error = ?e, ?engine, "failed to spawn VOICEVOX engine");
                 }

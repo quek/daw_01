@@ -98,6 +98,8 @@ impl AppData {
             return;
         }
         tracing::info!(exit_code = req.exit_code, "shutdown sequence started");
+        #[cfg(target_os = "linux")]
+        crate::session_end::shutdown_began();
 
         // (0) pipe loop に「これ以降の切断は crash ではない」と伝える。
         //     子が自力 exit すると pipe は子側から先に閉じるので、これが無いと

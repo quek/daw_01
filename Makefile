@@ -1,4 +1,4 @@
-.PHONY: help build run test test-nolaunch test-rt test-real-vst3 preflight-no-app gates clippy license-check audit arch-lint clean release run-release fmt check fetch-ffmpeg fetch-ffmpeg-force ffmpeg-mirror test-worktree-rm worktree-rm-gate worktree-rm worktree-rm-merged
+.PHONY: help build run test test-nolaunch test-rt test-real-vst3 preflight-no-app gates clippy check-windows clippy-windows license-check audit arch-lint clean release run-release fmt check fetch-ffmpeg fetch-ffmpeg-force ffmpeg-mirror test-worktree-rm worktree-rm-gate worktree-rm worktree-rm-merged
 
 # ライセンス検査スクリプト用の Python (stdlib のみ)。Windows の公式インストーラは
 # `python`、Linux / macOS は `python3` が正なので、あるほうを使う。
@@ -252,6 +252,7 @@ help:
 	@echo "  make license-check ライセンス表示の検査 (REUSE 準拠 / 依存の GPLv3 互換性)"
 	@echo "  make audit         依存の脆弱性 / 供給網攻撃の検査 (network 要、cargo-deny 必須)"
 	@echo "  make check         cargo check (ビルド不要、型検査のみ)"
+	@echo "  make check-windows / clippy-windows  Linux から Windows 向けの型検査 / clippy (docs/linux.md)"
 	@echo "  make fmt           cargo fmt"
 	@echo "  make fetch-ffmpeg  third_party/ffmpeg を取得 (無ければ DL、各マシン 1 回)"
 	@echo "  make fetch-ffmpeg-force  third_party/ffmpeg を取り直す"
@@ -455,10 +456,18 @@ gates:
 # 検出と self-test は script 側が持つ (直接 bash で叩く経路 = /arch-review skill でも同じ
 # 保証が要るため)。ここは Makefile 冒頭で解決済みの PYTHON を渡すだけ。
 arch-lint:
-	PYTHON="$(PYTHON)" /usr/bin/bash scripts/arch_lint.sh
+	PYTHON="$(PYTHON)" $(BASH) scripts/arch_lint.sh
 
 check: fetch-ffmpeg
 	cargo check --workspace
+
+# Linux から Windows 向けの型検査 / clippy (docs/linux.md)。型検査だけで、リンクも実行もしない。
+# `#[cfg(windows)]` の経路に触ったら回す。Windows の上では素の `make check` / `make clippy` を使う。
+check-windows:
+	$(BASH) "$(CURDIR)/scripts/check_windows.sh" --workspace --all-targets
+
+clippy-windows:
+	$(BASH) "$(CURDIR)/scripts/check_windows.sh" clippy --workspace --all-targets -- -D warnings
 
 fmt:
 	cargo fmt --all
@@ -472,12 +481,17 @@ clean:
 #   `bash scripts/...` で書くと WSL bash が起動し、Linux FS 上で相対パスも /f/... も解決できず
 #   "/bin/bash: scripts/cleanup_worktree.sh: No such file" (Error 127) で落ちる。
 #   そこで PATH 経由の語 `bash` を使わず、make 自身の runtime が解決する実 bash を絶対パスで指す
-#   ($(BASH))。Windows では MSYS2 の bash、Linux では system bash (/usr/bin/bash) になる。script は bash 必須
+#   ($(BASH))。Windows では MSYS2 の bash。script は bash 必須
 #   (BASH_SOURCE + `< <(...)` プロセス置換)。script は ARG で渡す (PATH/shebang 経由でないので
 #   ここでも WSL に逸れない)。CURDIR は make 自身の cwd で常に正しいので絶対パス化に使う。
+#   Linux は PATH の bash (WSL に逸れる心配が無い。NixOS には /usr/bin/bash が無い)。
 # 削除は明示・手動のみ。git hook には決して繋がない ([[feedback_no_auto_worktree_delete]]、
 # script ヘッダの "deliberately NOT wired into a git hook" 参照)。
+ifdef SYSTEMROOT
 BASH := /usr/bin/bash
+else
+BASH := $(shell command -v bash)
+endif
 CLEANUP_WT := $(CURDIR)/scripts/cleanup_worktree.sh
 
 # cleanup_worktree.sh の回帰テスト (24 シナリオ / 実測 25 秒)。**削除の直前に必ず通す。**

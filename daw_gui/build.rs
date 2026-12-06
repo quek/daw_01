@@ -104,10 +104,20 @@ fn build_icon() {
     }
 }
 
-/// Copy the bundled FFmpeg shared DLLs next to the built binaries.
+/// Copy the bundled FFmpeg shared DLLs next to the built binaries (Windows). Linux は共有ライブラリを
+/// 写さず、`FFMPEG_LIBS_DIR` を実行ファイルの rpath に焼く (flake.nix の nixpkgs の FFmpeg を直接引く)。
 fn copy_ffmpeg_dlls() {
     println!("cargo:rerun-if-env-changed=FFMPEG_LIBS_DIR");
 
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        if let Ok(libs_dir) = env::var("FFMPEG_LIBS_DIR")
+            && PathBuf::from(&libs_dir).is_absolute()
+        {
+            // daw_gui の exe / test / example がどれも dlopen なしで libav* を引けるように。
+            println!("cargo:rustc-link-arg=-Wl,-rpath,{libs_dir}");
+        }
+        return;
+    }
     if !cfg!(windows) {
         return;
     }

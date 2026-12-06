@@ -280,7 +280,6 @@ impl AppData {
     /// `next_start_beat` (cells go to the next column instead). Failures are
     /// collected per path and surfaced in `status_message` along with the
     /// success count.
-    #[cfg(windows)]
     pub(crate) fn action_import_video(
         &mut self,
         paths: Vec<PathBuf>,
@@ -418,7 +417,6 @@ impl AppData {
     /// File menu → "Import Video..." 経路。 `rfd` の native file picker
     /// (multi-select、 mp4/mov/mkv/webm filter) を開いて、 選択された
     /// path を `action_import_video` に転送する。
-    #[cfg(windows)]
     pub(crate) fn action_open_import_video_dialog(&mut self) {
         let dialog = rfd::FileDialog::new()
             .add_filter("Video", &["mp4", "mov", "mkv", "webm", "m4v", "avi"])
@@ -657,7 +655,7 @@ impl AppData {
     /// File menu → "Import Image..." 経路。 `rfd` の native file picker
     /// (multi-select、 png/jpg/jpeg/webp/bmp/tiff/tga/gif/apng filter) を開いて、 選択
     /// された path を `action_import_image` に転送する。 OS-neutral
-    /// (= image crate のみ、 cfg(windows) 不要)。
+    /// (= image crate のみ)。
     pub(crate) fn action_open_import_image_dialog(&mut self) {
         let dialog = rfd::FileDialog::new()
             .add_filter(
@@ -1153,7 +1151,6 @@ fn fit_to_bars(natural_beats: f64, time_sig: (u8, u8)) -> f64 {
 }
 
 /// `place_video_pair` に渡す video 側の材料。
-#[cfg(windows)]
 struct VideoToPlace {
     source_id: common::model::VideoSourceId,
     duration_micros: u64,
@@ -1162,7 +1159,6 @@ struct VideoToPlace {
 }
 
 /// `place_video_pair` に渡す対の音声 (無ければ `None`)。
-#[cfg(windows)]
 struct PairedAudio {
     source_id: common::model::AudioSourceId,
     frames: u64,
@@ -1170,7 +1166,6 @@ struct PairedAudio {
 }
 
 /// video を置く行 / 列と、同じ drop 内で既に挿した音声トラック数。
-#[cfg(windows)]
 #[derive(Clone, Copy)]
 struct VideoPlacement {
     /// drop 先の既存行 (index)。`None` = 一番下に新規 video トラック。
@@ -1186,7 +1181,6 @@ struct VideoPlacement {
 /// video clip を drop 先の行 (無ければ一番下の新規行) に置き、音声があれば対の
 /// 音声 clip を **直下に新設した行** (同じグループ階層) に置く。セルへの drop
 /// では両セルを同じ長さにして位相を揃える。戻り値 = 音声トラックを挿したか。
-#[cfg(windows)]
 fn place_video_pair(
     song: &mut common::model::Song,
     video: &VideoToPlace,
@@ -1328,7 +1322,7 @@ pub(crate) fn import_cell_index(target: ImportTrackTarget, offset: usize) -> Opt
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod video_import_target_tests {
     use std::path::PathBuf;
 

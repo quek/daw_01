@@ -57,14 +57,10 @@ use std::thread::JoinHandle;
 use anyhow::Result;
 use common::metrics_bridge::{MetricsBridgeHandle, PluginMetricsPlane, PluginSlotAllocator};
 use common::protocol::{DeviceAddr, InstanceToken};
-use common::plugin_ref::open_named_event;
+use common::os_event::NamedEvent;
 use common::process_data::{Event, EventKind};
 use common::protocol::{PluginEvent, WorkerPoolSpec};
 use common::worker_bridge::{MAX_WORKERS, WorkerBridgeHandle, WorkerChannel};
-use windows::Win32::Foundation::HANDLE;
-use windows::Win32::System::Threading::{
-    GetCurrentThread, SetEvent, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
-};
 
 use crate::plugin_instance::{AudioHalf, NoteTransition, TimedNoteEvent};
 
@@ -417,12 +413,6 @@ pub fn registry_restore_all(registry: &PluginRegistry, entries: RegistryMap) {
     registry.lock().publish_with_metrics(entries);
 }
 
-/// `HANDLE` is `*mut c_void` and therefore `!Send`. We only ever wait on
-/// or signal these from one thread (the worker).
-#[derive(Copy, Clone)]
-struct SendableHandle(HANDLE);
-unsafe impl Send for SendableHandle {}
-
 /// audio half への参照を守る、 worker 毎の `enter` / `exit` counter ペア。
 /// すべての increment は `SeqCst` (`PluginRegistry` update との総順序)。
 struct DispatchCounter {
@@ -625,6 +615,7 @@ fn run_param_drain(
     const MISSING_REPORT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
     let mut idle_sleep_ms = PARAM_DRAIN_MIN_MS;
     let mut reported = vec![0u64; outboxes.len()];
+    let mut rttime_demotions = common::rt_thread::rttime_demotions();
     let mut last_report = std::time::Instant::now();
     let report_missing = |reported: &mut [u64]| {
         for (i, (out, seen)) in outboxes.iter().zip(reported.iter_mut()).enumerate() {
@@ -650,6 +641,15 @@ fn run_param_drain(
         }
         if last_report.elapsed() >= MISSING_REPORT_INTERVAL {
             report_missing(&mut reported);
+            let demotions = common::rt_thread::rttime_demotions();
+            if demotions != rttime_demotions {
+                tracing::warn!(
+                    threads = demotions.wrapping_sub(rttime_demotions),
+                    "plugin workers ran without sleeping up to RLIMIT_RTTIME (a plugin's process() stuck or \
+                     sustained overload); demoted to normal priority instead of being killed"
+                );
+                rttime_demotions = demotions;
+            }
             last_report = std::time::Instant::now();
         }
         if drain_quit.load(Ordering::Acquire) {
@@ -680,7 +680,7 @@ struct DispatchGuard<'a> {
     channel: &'a WorkerChannel,
     idx: usize,
     request: u64,
-    done: SendableHandle,
+    done: &'a NamedEvent,
 }
 
 impl Drop for DispatchGuard<'_> {
@@ -688,7 +688,7 @@ impl Drop for DispatchGuard<'_> {
         // dispatch-critical section を閉じる。 ここから先 audio half に
         // 触れないので、 plugin-main が entry を drop しても safe。
         self.dispatch.exit(self.idx);
-        self.channel.complete(self.request, self.done.0);
+        self.channel.complete(self.request, self.done);
     }
 }
 
@@ -699,7 +699,7 @@ pub struct WorkerPool {
     /// drain thread 専用の終了 flag (worker join 後に立てる)。
     drain_quit: Arc<AtomicBool>,
     /// Wake events kept here so `shutdown()` can release the workers.
-    wake_events: Vec<HANDLE>,
+    wake_events: Vec<Arc<NamedEvent>>,
     /// [`Self::quiesce`] が参照する counter pair。
     dispatch: Arc<DispatchCounter>,
     /// 実際に起動した worker 数。
@@ -741,22 +741,21 @@ impl WorkerPool {
         let inboxes = registry.attach_workers(n_workers as usize);
 
         for (i, inbox) in inboxes.into_iter().enumerate() {
-            let wake = open_named_event(&spec.wake_event_names[i])?;
-            let done = open_named_event(&spec.done_event_names[i])?;
-            pool.wake_events.push(wake);
+            // 名前の持ち主は daw_gui (世代ごと — `common::plugin_ref` の命名契約)。
+            let wake = Arc::new(NamedEvent::open(&spec.wake_event_names[i])?);
+            let done = NamedEvent::open(&spec.done_event_names[i])?;
+            pool.wake_events.push(Arc::clone(&wake));
 
             let bridge_w = Arc::clone(&bridge);
             let shutdown_w = Arc::clone(&pool.shutdown);
             let dispatch_w = Arc::clone(&pool.dispatch);
             let idx = i as u32;
-            let wake_s = SendableHandle(wake);
-            let done_s = SendableHandle(done);
             let outbox = Arc::new(WorkerOutbox::default());
             pool.outboxes.push(Arc::clone(&outbox));
             let handle = std::thread::Builder::new()
                 .name(format!("plugin-worker-{i}"))
                 .spawn(move || {
-                    run_worker(idx, generation, bridge_w, shutdown_w, inbox, dispatch_w, wake_s, done_s, outbox)
+                    run_worker(idx, generation, bridge_w, shutdown_w, inbox, dispatch_w, &wake, &done, outbox)
                 })?;
             pool.workers.push(handle);
         }
@@ -828,10 +827,8 @@ impl WorkerPool {
         }
         self.shutdown.store(true, Ordering::SeqCst);
         // Wake every worker so it sees the flag and exits its loop.
-        for &wake in &self.wake_events {
-            unsafe {
-                let _ = SetEvent(wake);
-            }
+        for wake in &self.wake_events {
+            wake.set();
         }
         let deadline = std::time::Instant::now() + QUIESCE_TIMEOUT;
         while self.workers.iter().any(|h| !h.is_finished()) && std::time::Instant::now() < deadline {
@@ -883,22 +880,13 @@ fn run_worker(
     shutdown: Arc<AtomicBool>,
     mut registry: RegistryInbox,
     dispatch: Arc<DispatchCounter>,
-    wake: SendableHandle,
-    done: SendableHandle,
+    wake: &NamedEvent,
+    done: &NamedEvent,
     outbox: Arc<WorkerOutbox>,
 ) {
-    // Best-effort priority boost so we don't lose the CPAL buffer deadline.
-    unsafe {
-        let h = GetCurrentThread();
-        if let Err(e) = SetThreadPriority(h, THREAD_PRIORITY_TIME_CRITICAL) {
-            tracing::warn!(error = ?e, worker_idx = idx, "failed to raise plugin worker priority");
-        }
-    }
-    // MMCSS "Pro Audio" task class (reverts on Drop).
-    let _mmcss = common::mmcss::join_pro_audio();
-    if _mmcss.is_none() {
-        tracing::warn!(worker_idx = idx, "plugin worker MMCSS join failed");
-    }
+    // RT スケジューリング so we don't lose the device buffer deadline (Windows: TIME_CRITICAL + MMCSS "Pro Audio" /
+    // Linux: rtkit — `common::rt_thread`)。Reverts on Drop.
+    let _rt = common::rt_thread::promote(&format!("plugin worker {idx}"));
     // **各物理コアの 1 本目の論理 CPU の集合** に制限する (`common::cpu_topology` の module doc に
     // 実測)。worker 同士が SMT sibling に乗り合わせると同じ `process()` が伸びて「CPU 50% で xrun」に
     // なる。1 本ずつ特定の CPU に固定はしない — worker がコアより多いと、空いたコアに移れない。
@@ -927,7 +915,7 @@ fn run_worker(
     let mut spin = std::time::Duration::ZERO;
 
     // 次の依頼を待つ (`None` = shutdown)。
-    while let Some((request, token)) = channel.wait_request(generation, last, wake.0, spin, &shutdown) {
+    while let Some((request, token)) = channel.wait_request(generation, last, wake, spin, &shutdown) {
         last = request;
 
         // dispatch-critical section を、 観測可能な操作の **前** に開く
@@ -943,7 +931,7 @@ fn run_worker(
             missing.count.store(missing.count.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
             missing.last.store(token.0, Ordering::Relaxed);
             dispatch.exit(idx as usize);
-            channel.complete(request, done.0);
+            channel.complete(request, done);
             continue;
         };
         let device = entry.device;

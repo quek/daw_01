@@ -80,7 +80,7 @@ pub struct IpcState {
     pub event_proxy: Arc<dyn BackgroundDispatcher>,
 
     /// daw_gui が spawn する使い捨ての子プロセス (VOICEVOX engine・plugin の scan / probe) を
-    /// Job Object に入れる口。daw_gui を閉じたら一緒に止まる。production は `Win32JobDispatcher`、
+    /// job (`crate::job` — Windows は Job Object) に入れる口。daw_gui を閉じたら一緒に止まる。production は `JobHandleDispatcher`、
     /// test は `NoopJobDispatcher`。
     pub child_job: Arc<dyn JobDispatcher>,
 }

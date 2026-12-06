@@ -639,12 +639,12 @@ pub struct EngineShared {
     /// `buffer_frames` (leaf 宛 sidechain tap の 1-buffer 補償量) に使う。
     /// `0` = 未計測 (compile 側は 10ms 相当へ fallback)。
     pub last_buffer_frames: AtomicU32,
-    /// CPAL callback thread の MMCSS "Pro Audio" join が失敗した (E:
-    /// callback 初回に自前 join する — 失敗ログは RT で出せないので notify
-    /// thread が 1 回だけ warn する)。
-    pub mmcss_join_failed: AtomicBool,
-    /// `mmcss_join_failed` の warn を出したか (notify thread の dedup)。
-    pub mmcss_warned: AtomicBool,
+    /// デバイスのコールバック (と書き出しの描画) のスレッドが RT スケジューリングに入っていない (E: Windows は
+    /// callback 初回に MMCSS "Pro Audio" へ自前 join、Linux は cpal が rtkit で入れたかを見る
+    /// (`common::rt_thread`) — 失敗ログは RT で出せないので notify thread が 1 回だけ warn する)。
+    pub rt_join_failed: AtomicBool,
+    /// `rt_join_failed` の warn を出したか (notify thread の dedup)。
+    pub rt_warned: AtomicBool,
     /// `ScopeBridge` (マスターメーター) と Global Sampler の `Master` ソースが
     /// 書く project (`ProjectKey.0`、0 = 無し)。`AudioCommand::SetScopeProject` =
     /// アクティブなタブ。
@@ -661,8 +661,8 @@ impl EngineShared {
             export_cancel: AtomicBool::new(false),
             live_rendering: AtomicBool::new(false),
             last_buffer_frames: AtomicU32::new(0),
-            mmcss_join_failed: AtomicBool::new(false),
-            mmcss_warned: AtomicBool::new(false),
+            rt_join_failed: AtomicBool::new(false),
+            rt_warned: AtomicBool::new(false),
             scope_project: AtomicU64::new(0),
         }
     }
@@ -781,6 +781,10 @@ mod idle_park_tests {
 mod pair_lease_tests {
     use super::*;
 
+    fn test_event(tag: &str, what: &str, i: usize) -> common::os_event::NamedEvent {
+        common::os_event::NamedEvent::create(&format!("daw01_lease_test_{what}_{}_{tag}_{i}", std::process::id())).expect("event")
+    }
+
     /// runner 2 本 + 予備 1 本の rig (plugin host は居ない。pair の依頼番号は直接書く)。
     fn rig(tag: &str) -> WorkerRig {
         let bridge = WorkerBridgeHandle::create(&format!("daw01_lease_test_{}_{tag}", std::process::id())).expect("bridge");
@@ -790,8 +794,8 @@ mod pair_lease_tests {
                     worker_idx: i as u32,
                     channel: &bridge.bridge().channels[i] as *const _,
                     generation: 1,
-                    event_wake: windows::Win32::Foundation::HANDLE::default(),
-                    event_done: windows::Win32::Foundation::HANDLE::default(),
+                    event_wake: test_event(tag, "wake", i),
+                    event_done: test_event(tag, "done", i),
                 },
                 poisoned: AtomicBool::new(false),
             })

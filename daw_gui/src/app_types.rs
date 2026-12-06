@@ -1307,54 +1307,6 @@ pub(crate) struct TempoMapCache {
     pub(crate) map: Option<common::tempo_map::TempoMap>,
 }
 
-/// Windows native file dialog (rfd) を background thread で **owner-modal** に
-/// 開くための parent window ラッパー。 `rfd::FileDialog::set_parent` は
-/// `HasWindowHandle + HasDisplayHandle` を要求するが、 GUI スレッドの winit
-/// `Window` は `AppData` が保持していないので、 runner が渡した main window の
-/// `HWND` (isize) からこの場で Win32 raw handle を再構築する。 rfd は set_parent
-/// で raw handle を吸い出して `Send` な `FileDialog` に格納するだけなので、 この
-/// ラッパは dialog 構築時 (GUI スレッド) にしか参照されない。
-#[cfg(windows)]
-pub(crate) struct Win32Parent {
-    pub(crate) hwnd: isize,
-}
-
-#[cfg(windows)]
-impl raw_window_handle::HasWindowHandle for Win32Parent {
-    fn window_handle(
-        &self,
-    ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
-        let hwnd = std::num::NonZeroIsize::new(self.hwnd)
-            .ok_or(raw_window_handle::HandleError::Unavailable)?;
-        let handle = raw_window_handle::Win32WindowHandle::new(hwnd);
-        // SAFETY: hwnd は main window の HWND。 dialog は main window の子操作
-        // (owner-modal) で main window より先に閉じるため、 handle 参照が使われる
-        // 間 window は生存している。
-        Ok(unsafe {
-            raw_window_handle::WindowHandle::borrow_raw(
-                raw_window_handle::RawWindowHandle::Win32(handle),
-            )
-        })
-    }
-}
-
-#[cfg(windows)]
-impl raw_window_handle::HasDisplayHandle for Win32Parent {
-    fn display_handle(
-        &self,
-    ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
-        // Windows backend は parent HWND のみ参照し parent_display は使わないが、
-        // set_parent の trait bound を満たすため空の Windows display handle を返す。
-        Ok(unsafe {
-            raw_window_handle::DisplayHandle::borrow_raw(
-                raw_window_handle::RawDisplayHandle::Windows(
-                    raw_window_handle::WindowsDisplayHandle::new(),
-                ),
-            )
-        })
-    }
-}
-
 /// native file dialog の種別 + 結果消費に必要な context。 dialog は別スレッドで
 /// 開き、 選択された path 群を `AppEvent::FileDialogResult` で GUI スレッドへ返した
 /// あと、 `handle_file_dialog_result` がこの kind で振り分ける。 dialog を GUI
@@ -1992,7 +1944,6 @@ pub(crate) fn decode_image_to_bgra(
 ///
 /// import 時と同じ [`crate::import_video::extract_thumbnail`] を通すので、
 /// 「取り込んだ直後」 と「開き直した後」 と「GPU 再初期化後」 で同じ絵になる。
-#[cfg(windows)]
 pub(crate) fn decode_video_thumbnail(abs: &Path) -> Option<(u32, u32, std::sync::Arc<Vec<u8>>)> {
     match crate::import_video::extract_thumbnail(abs) {
         Ok(t) => Some((t.width, t.height, std::sync::Arc::new(t.rgba))),
@@ -2007,10 +1958,4 @@ pub(crate) fn decode_video_thumbnail(abs: &Path) -> Option<(u32, u32, std::sync:
     }
 }
 
-/// 動画 decode は libav (`import_video` / `libav_decoder`) 依存で Windows 限定なので、
-/// 他プラットフォームではサムネイル機能ごと無効 (job も積まれない)。
-#[cfg(not(windows))]
-pub(crate) fn decode_video_thumbnail(_abs: &Path) -> Option<(u32, u32, std::sync::Arc<Vec<u8>>)> {
-    None
-}
 

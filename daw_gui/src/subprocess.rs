@@ -31,9 +31,9 @@ const CHILD_CREATION_FLAGS: u32 = if cfg!(debug_assertions) { 0 } else { CREATE_
 /// これを回避する。 `cmd` の stdout / stderr / creation_flags は本関数が設定する。
 /// timeout / spawn 失敗 / I/O 異常はすべて `None`。
 ///
-/// 子は `job` (daw_gui の Job Object) に入れる。入れないと daw_gui を閉じても子が残り、
-/// scan / probe を最後まで続けてしまう (scan は最長 `TIMEOUT` = 120 s)。Job に入れられない
-/// (= 終了処理で Job が閉じた後) ときは、孤児を作らないようにその場で殺して `None` を返す。
+/// 子は `job` (daw_gui の job — `crate::job`) の中に起こす。入れないと daw_gui を閉じても子が残り、
+/// scan / probe を最後まで続けてしまう (scan は最長 `TIMEOUT` = 120 s)。job が閉じた後 (終了処理) は
+/// 起こさずに `None` を返す。
 fn run_capture_stdout(
     mut cmd: std::process::Command,
     timeout: Duration,
@@ -46,13 +46,13 @@ fn run_capture_stdout(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(CHILD_CREATION_FLAGS);
     }
-    let mut child = cmd.spawn().ok()?;
-    if let Err(e) = job.assign_std(&child) {
-        tracing::warn!(label, error = ?e, "failed to attach child to job; killing it");
-        let _ = child.kill();
-        let _ = child.wait();
-        return None;
-    }
+    let mut child = match job.spawn_std(cmd) {
+        Ok(child) => child,
+        Err(e) => {
+            tracing::warn!(label, error = ?e, "failed to spawn child in the job");
+            return None;
+        }
+    };
     // stdout を take して専用スレッドで drain する (pipe-buffer deadlock 回避)。
     let stdout = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
@@ -136,7 +136,8 @@ pub fn scan_plugins(job: &dyn JobDispatcher) -> Option<common::plugin_db::Plugin
         .find_map(|line| serde_json::from_str::<common::plugin_db::PluginDatabase>(line).ok())
 }
 
-pub fn spawn_sibling<I, S>(name: &str, args: I) -> Result<Child>
+/// 同じディレクトリの子 (daw_audio / daw_plugin_host) を `job` の中に起こす。tokio runtime の中から呼ぶこと。
+pub fn spawn_sibling<I, S>(name: &str, args: I, job: &crate::job::JobHandle) -> Result<Child>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -149,8 +150,7 @@ where
     // (trait import 不要)。 tokio が CREATE_UNICODE_ENVIRONMENT を OR する。
     #[cfg(windows)]
     cmd.creation_flags(CHILD_CREATION_FLAGS);
-    cmd.spawn()
-        .with_context(|| format!("failed to spawn {}", path.display()))
+    job.spawn(cmd).with_context(|| format!("failed to spawn {}", path.display()))
 }
 
 fn resolve_sibling_binary(name: &str) -> Result<PathBuf> {

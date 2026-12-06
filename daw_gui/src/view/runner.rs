@@ -93,6 +93,15 @@ pub fn run(init: RunnerInit) -> Result<RunnerOutcome, winit::error::EventLoopErr
             false
         });
     }
+    // Linux は X11 で動く (Wayland のセッションでは XWayland)。プラグインのエディタは X11 の窓にしか埋め込めず
+    // (CLAP `CLAP_WINDOW_API_X11` / VST3 `kPlatformTypeX11EmbedWindowID`)、plugin_host が作るエディタ窓を
+    // 本体窓に従属させる (`WM_TRANSIENT_FOR`) には本体窓も同じ X server の窓である必要がある
+    // (`docs/plan_plugin_editor_topwindow.md` の owner の契約)。
+    #[cfg(target_os = "linux")]
+    {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        builder.with_x11();
+    }
     let event_loop = builder.build()?;
     event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
 
@@ -168,7 +177,6 @@ struct RunnerState {
     /// Replaces the previous synchronous `VideoPlaybackEngine` field
     /// — that path froze the GUI for 30-100ms per frame at 1080p60
     /// (= the user's "Stop button 5 sec freeze" pathology).
-    #[cfg(windows)]
     playback_worker: crate::video_playback_worker::PreviewDecodeWorker,
     /// docs/plan_video_perf.md P4: latest decoded ring snapshot per
     /// source. Populated by `drain_preview_worker_results` from the
@@ -178,7 +186,6 @@ struct RunnerState {
     /// not stored here directly — only `(target_micros, slot_idx)`
     /// pairs — because the actual GPU textures live in
     /// `preview.frame_textures` keyed by `(source_id, slot_idx)`.
-    #[cfg(windows)]
     cached_rings: std::collections::HashMap<
         common::model::VideoSourceId,
         Vec<CachedRingSlot>,
@@ -192,7 +199,6 @@ struct RunnerState {
     /// project framerate (typically 30fps) を超えて更新する意味がないので、
     /// 余剰呼び出しを skip して同期 decode の負荷を半減する。 background
     /// worker thread (= plan §3 P5 正式設計) への移行はまだ先。
-    #[cfg(windows)]
     last_preview_drive_at: Option<Instant>,
     /// Decrement-on-upload counter. While > 0 each
     /// `drain_preview_worker_results` upload emits one
@@ -200,7 +206,6 @@ struct RunnerState {
     /// `VideoPlaybackEngine` per-source `timing_log_remaining` to
     /// confirm whether the 0.25x playback bottleneck sits in decode
     /// (worker side) or upload (main thread, this side).
-    #[cfg(windows)]
     preview_upload_log_remaining: u32,
     /// `docs/plan_image_overlay.md` §4 P5: preview window 上の cursor
     /// 位置 (logical px、 window 左上原点)。 `WindowEvent::CursorMoved`
@@ -480,7 +485,6 @@ fn handle_group_drag(
 /// `PreviewWindowState::frame_textures` keyed by
 /// `(source_id, slot_idx)` — this struct is the lookup index the
 /// composite pass uses to find it.
-#[cfg(windows)]
 #[derive(Debug, Clone, Copy)]
 struct CachedRingSlot {
     /// Source-side time the slot was decoded for. Used by
@@ -502,7 +506,6 @@ struct CachedRingSlot {
 /// sort-by-keys before insert). Returns `None` for an empty slice;
 /// the composite pass treats that as "no frame available, skip
 /// layer".
-#[cfg(windows)]
 fn nearest_ring_slot(slots: &[CachedRingSlot], target: u64) -> Option<CachedRingSlot> {
     slots.iter().min_by_key(|s| s.target_micros.abs_diff(target)).copied()
 }
@@ -873,20 +876,20 @@ impl ApplicationHandler<AppEvent> for Runner {
 
         let build_app = self.build_app.take().expect("build_app 既に消費");
         let app = build_app(self.proxy.clone());
-        // native file save dialog を background thread で owner-modal に開くため、
-        // main window の HWND を AppData へ渡す (`action_open_export_mp4_dialog`)。
+        // native file dialog の owner / プラグインのエディタ窓の owner にするため、本体窓の OS の handle を
+        // AppData へ渡す (`crate::os_window::OsWindow`)。
+        let mut app = app;
+        app.ui_ephemeral.main_window = dwin.native_window_id().and_then(crate::os_window::OsWindow::from_raw);
+        // r.md #61: winit は WM_QUERYENDSESSION / WM_ENDSESSION を扱わないので、
+        // メインウィンドウの WNDPROC を差し替えて自分で拾う (Windows の
+        // サインアウト / シャットダウンでも未保存確認と graceful teardown を通す)。
         #[cfg(windows)]
-        let app = {
-            let mut app = app;
-            app.ui_ephemeral.main_window_hwnd = dwin.hwnd_isize();
-            // r.md #61: winit は WM_QUERYENDSESSION / WM_ENDSESSION を扱わないので、
-            // メインウィンドウの WNDPROC を差し替えて自分で拾う (Windows の
-            // サインアウト / シャットダウンでも未保存確認と graceful teardown を通す)。
-            if let Some(hwnd) = app.ui_ephemeral.main_window_hwnd {
-                crate::session_end::install(hwnd, self.proxy.clone());
-            }
-            app
-        };
+        if let Some(main) = app.ui_ephemeral.main_window {
+            crate::session_end::install(main.hwnd(), self.proxy.clone());
+        }
+        // Linux は終了シグナル (SIGTERM / SIGINT / SIGHUP) を同じ終了シーケンスへ流す。
+        #[cfg(target_os = "linux")]
+        crate::session_end::install(self.proxy.clone());
 
         // r.md #107: preview 窓の復元元。main 窓と同じファイルから読む (main の分は
         // `main.rs` が起動時に `WindowAttributes` へ焼き込み済み)。
@@ -908,16 +911,12 @@ impl ApplicationHandler<AppEvent> for Runner {
             last_title: "daw_01".to_string(),
             preview: None,
             preview_geometry,
-            #[cfg(windows)]
             playback_worker: crate::video_playback_worker::PreviewDecodeWorker::new(),
-            #[cfg(windows)]
             cached_rings: std::collections::HashMap::new(),
             released_project_generation: 0,
-            #[cfg(windows)]
             last_preview_drive_at: None,
             // 60 uploads ≈ 2 seconds at 30fps preview, mirroring the
             // per-decode log budget in `VideoPlaybackEngine`.
-            #[cfg(windows)]
             preview_upload_log_remaining: 60,
             preview_cursor: None,
             preview_drag: None,
@@ -1317,11 +1316,7 @@ impl Runner {
         // 30 秒失敗し続けたら OS ダイアログで伝える (自前 UI は GPU が無いと描けない)。
         if !recovery.giveup_notified && now.duration_since(recovery.lost_at) >= GPU_RECOVERY_GIVEUP {
             recovery.giveup_notified = true;
-            #[cfg(windows)]
-            let parent_hwnd = state.app.ui_ephemeral.main_window_hwnd;
-            #[cfg(not(windows))]
-            let parent_hwnd: Option<isize> = None;
-            spawn_gpu_giveup_dialog(parent_hwnd);
+            spawn_gpu_giveup_dialog(state.app.ui_ephemeral.main_window);
         }
         state.app.ui_ephemeral.status_message =
             "GPU を再初期化しています… (応答がありません)".into();
@@ -1460,7 +1455,6 @@ impl Runner {
             // window's frame_texture. When the playhead lands inside a
             // video clip, decode the corresponding source_micros frame
             // and re-upload; otherwise clear so the placeholder shows.
-            #[cfg(windows)]
             if state.preview.is_some() {
                 Self::drive_preview_playback(state);
             }
@@ -1654,18 +1648,13 @@ impl Runner {
         match (visible, state.preview.is_some()) {
             (true, false) => {
                 let initial_size = state.app.cur.song_doc.song().video_resolution;
-                // main window の HWND を owner として渡して preview を
-                // main の owned-window に。 Win32 仕様で owned は owner
-                // の常に前面、 owner 最小化で owned も最小化、 タスクバー
+                // main window を owner として渡して preview を main の従属窓に (Windows: owned window /
+                // Linux: `WM_TRANSIENT_FOR`)。owner の常に前面、 owner 最小化で一緒に最小化、 タスクバー
                 // にも乗らない (= MV プレビュー用の従属ウィンドウ動作)。
-                #[cfg(windows)]
-                let owner_hwnd = state.window.hwnd_isize();
-                #[cfg(not(windows))]
-                let owner_hwnd: Option<isize> = None;
                 match crate::view::preview_window::PreviewWindowState::create(
                     event_loop,
                     initial_size,
-                    owner_hwnd,
+                    state.app.ui_ephemeral.main_window,
                     state.preview_geometry,
                 ) {
                     Ok(p) => {
@@ -1799,7 +1788,6 @@ impl Runner {
         }
     }
 
-    #[cfg(windows)]
     fn drive_preview_playback(state: &mut RunnerState) {
         // Step 1: always drain results first, even on throttled
         // frames. Decoded frames are precious — uploading them is
@@ -2056,7 +2044,6 @@ impl Runner {
     /// ring slot metadata in `state.cached_rings` so the composite
     /// pass can pick the slot nearest to the current playhead.
     /// Idempotent / cheap when the worker is idle.
-    #[cfg(windows)]
     fn drain_preview_worker_results(state: &mut RunnerState) {
         let rings = state.playback_worker.drain_results();
         if rings.is_empty() {
@@ -2250,7 +2237,6 @@ impl Runner {
         if let Some(preview) = state.preview.as_mut() {
             preview.clear_all();
         }
-        #[cfg(windows)]
         state.cached_rings.clear();
     }
 }
@@ -2265,7 +2251,7 @@ impl Runner {
 /// **別スレッド + owner-modal** で開く (`spawn_file_dialog` と同じ理由: 同期に開くと
 /// dialog 自身のメッセージポンプが GUI スレッドで回り、 復旧リトライが止まる)。
 /// 作業内容は既存の autosave (90 秒間隔) が守っているので、 勝手な保存や終了はしない。
-fn spawn_gpu_giveup_dialog(parent_hwnd: Option<isize>) {
+fn spawn_gpu_giveup_dialog(parent: Option<crate::os_window::OsWindow>) {
     let dialog = rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
         .set_title("GPU を再初期化できません")
@@ -2275,13 +2261,10 @@ fn spawn_gpu_giveup_dialog(parent_hwnd: Option<isize>) {
              (再初期化は背後で試行を続けます)",
         )
         .set_buttons(rfd::MessageButtons::Ok);
-    #[cfg(windows)]
-    let dialog = match parent_hwnd {
-        Some(hwnd) if hwnd != 0 => dialog.set_parent(&crate::app_types::Win32Parent { hwnd }),
-        _ => dialog,
+    let dialog = match parent {
+        Some(parent) => dialog.set_parent(&parent),
+        None => dialog,
     };
-    #[cfg(not(windows))]
-    let _ = parent_hwnd;
     std::thread::spawn(move || {
         dialog.show();
     });
@@ -2293,7 +2276,6 @@ fn spawn_gpu_giveup_dialog(parent_hwnd: Option<isize>) {
 /// `ProjectRelative` paths return None (= shouldn't happen since
 /// `import_one_video` writes `Absolute` for unsaved projects, but be
 /// defensive).
-#[cfg(windows)]
 fn resolve_video_path(
     song: &common::model::Song,
     video_source_id: common::model::VideoSourceId,

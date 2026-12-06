@@ -482,8 +482,9 @@ fn encode_audio_frame(
 ///
 /// Order: `h264_nvenc` (RGBA8 in — `AV_PIX_FMT_RGBA` aliases `BGR32` on LE, a
 /// packed-RGB input NVENC's CUDA path converts on-GPU; verified no R/B swap) →
-/// `libopenh264` (BSD SW, YUV420P) → `h264_mf` (Media Foundation wrapper,
-/// NV12). The first that both exists AND opens wins (NVENC `open` can fail at
+/// `libopenh264` (BSD SW, YUV420P) → `libx264` (GPL SW, YUV420P — Linux の nixpkgs の FFmpeg が持つ
+/// ソフトウェアエンコーダ。Windows の LGPL 版には無いので候補から外れるだけ) → `h264_mf` (Media Foundation
+/// wrapper, NV12). The first that both exists AND opens wins (NVENC `open` can fail at
 /// runtime with no NVIDIA session). Env var `DAW_FORCE_SW_ENCODER` skips NVENC
 /// to exercise the fallback path.
 #[allow(clippy::too_many_arguments)]
@@ -504,6 +505,7 @@ fn open_video_encoder(
     let candidates = [
         Cand { name: c"h264_nvenc", pix_fmt: ffi::AV_PIX_FMT_RGBA, nvenc: true },
         Cand { name: c"libopenh264", pix_fmt: ffi::AV_PIX_FMT_YUV420P, nvenc: false },
+        Cand { name: c"libx264", pix_fmt: ffi::AV_PIX_FMT_YUV420P, nvenc: false },
         Cand { name: c"h264_mf", pix_fmt: ffi::AV_PIX_FMT_NV12, nvenc: false },
     ];
     let force_sw = std::env::var_os("DAW_FORCE_SW_ENCODER").is_some();
@@ -565,6 +567,5 @@ fn open_video_encoder(
 }
 
 fn path_to_cstring(p: &Path) -> Result<CString, String> {
-    CString::new(p.to_string_lossy().as_bytes().to_vec())
-        .map_err(|e| format!("path has interior NUL: {e}"))
+    crate::libav_decoder::ffmpeg_url(p)
 }

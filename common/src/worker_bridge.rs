@@ -116,15 +116,12 @@ impl WorkerBridge {
     }
 }
 
-#[cfg(windows)]
 mod handshake {
     use std::sync::atomic::AtomicBool;
     use std::time::Instant;
 
-    use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
-    use windows::Win32::System::Threading::{INFINITE, SetEvent, WaitForSingleObject};
-
     use super::*;
+    use crate::os_event::{NamedEvent, WaitOutcome};
 
     /// `until` まで `ready` を回って見る (時刻は数回に 1 度だけ読む)。
     fn spin_until(until: Instant, ready: impl Fn() -> bool) -> bool {
@@ -148,8 +145,8 @@ mod handshake {
             &self,
             generation: u32,
             token: InstanceToken,
-            wake: HANDLE,
-            done: HANDLE,
+            wake: &NamedEvent,
+            done: &NamedEvent,
             spin: Duration,
             timeout_ms: u32,
         ) -> DispatchOutcome {
@@ -160,9 +157,7 @@ mod handshake {
             // 書いてから寝ている印を読む (host は印を立ててから番号を見直す)。起こせなくても (handle の故障) 依頼は
             // 共有メモリに置いてあり、回っている host は拾うので、結果は完了の待ちで判定する (拾われなければ timeout)。
             if self.host_parked.load(Ordering::SeqCst) != 0 {
-                unsafe {
-                    let _ = SetEvent(wake);
-                }
+                wake.set();
             }
             let finished = || self.completed.load(Ordering::SeqCst) == request;
             if spin_until(start + spin, finished) {
@@ -179,8 +174,7 @@ mod handshake {
                     return if finished() { DispatchOutcome::Done } else { DispatchOutcome::TimedOut };
                 }
                 let left_ms = u32::try_from((deadline - now).as_millis()).unwrap_or(u32::MAX).max(1);
-                let wait = unsafe { WaitForSingleObject(done, left_ms) };
-                if wait != WAIT_OBJECT_0 && wait != WAIT_TIMEOUT {
+                if done.wait(left_ms) == WaitOutcome::Failed {
                     self.audio_parked.store(0, Ordering::SeqCst);
                     return DispatchOutcome::WaitFailed;
                 }
@@ -200,7 +194,7 @@ mod handshake {
             &self,
             generation: u32,
             last: u64,
-            wake: HANDLE,
+            wake: &NamedEvent,
             spin: Duration,
             shutdown: &AtomicBool,
         ) -> Option<(u64, InstanceToken)> {
@@ -237,26 +231,21 @@ mod handshake {
                 }
                 // 不変条件 4 が禁じているのは RT が **他プロセスの完了を** 無限に待つこと。ここは host の worker が
                 // 次の依頼を待つ側 (RT deadline を握らない)。完了待ちの audio 側は bounded。
-                unsafe {
-                    WaitForSingleObject(wake, INFINITE); // arch-lint: allow-infinite
-                }
+                let _ = wake.wait_forever(); // arch-lint: allow-infinite
                 self.host_parked.store(0, Ordering::SeqCst);
             }
         }
 
         /// host 側: 依頼 `request` を終えた (寝ている audio 側だけを起こす)。
-        pub fn complete(&self, request: u64, done: HANDLE) {
+        pub fn complete(&self, request: u64, done: &NamedEvent) {
             self.completed.store(request, Ordering::SeqCst);
             if self.audio_parked.load(Ordering::SeqCst) != 0 {
-                unsafe {
-                    let _ = SetEvent(done);
-                }
+                done.set();
             }
         }
     }
 }
 
-#[cfg(windows)]
 mod shmem_handle {
     use anyhow::Result;
 
@@ -270,17 +259,17 @@ mod shmem_handle {
     impl WorkerBridgeHandle {
         pub fn create(os_id: &str) -> Result<Self> {
             let shmem = NamedShmem::create(os_id, std::mem::size_of::<WorkerBridge>())?;
-            // The shmem view is backed by `MapViewOfFile`, which returns a
-            // pointer aligned to at least 64 KiB (the system allocation
-            // granularity). That trivially satisfies `WorkerBridge`'s
-            // alignment (== `WorkerChannel` align == 64).
+            // The shmem view is backed by `MapViewOfFile` (Windows: aligned to
+            // the 64 KiB allocation granularity) / `mmap` (Linux: page-aligned),
+            // which trivially satisfies `WorkerBridge`'s alignment
+            // (== `WorkerChannel` align == 64).
             debug_assert!(
                 (shmem.as_ptr() as usize).is_multiple_of(std::mem::align_of::<WorkerBridge>()),
                 "worker_bridge shmem pointer is not WorkerBridge-aligned"
             );
             // SAFETY: `shmem` is freshly created with at least
             // `size_of::<WorkerBridge>()` bytes (`.size(...)` above) and the
-            // pointer is 64 KiB-aligned (asserted), so it is valid for a
+            // pointer is page-aligned (asserted), so it is valid for a
             // single aligned write of a `WorkerBridge`. No other handle to
             // this mapping exists yet, so there is no aliasing.
             unsafe {
@@ -292,8 +281,8 @@ mod shmem_handle {
 
         pub fn open(os_id: &str) -> Result<Self> {
             let shmem = NamedShmem::open(os_id, std::mem::size_of::<WorkerBridge>())?;
-            // `MapViewOfFile` aligns the view to the 64 KiB system allocation
-            // granularity, which covers `WorkerBridge`'s 64-byte alignment.
+            // The mapping is page-aligned (or 64 KiB on Windows), which covers
+            // `WorkerBridge`'s 64-byte alignment.
             debug_assert!(
                 (shmem.as_ptr() as usize).is_multiple_of(std::mem::align_of::<WorkerBridge>()),
                 "worker_bridge shmem pointer is not WorkerBridge-aligned"
@@ -303,8 +292,8 @@ mod shmem_handle {
 
         pub fn bridge(&self) -> &WorkerBridge {
             // SAFETY: the mapping is at least `size_of::<WorkerBridge>()` bytes
-            // (checked in `create`/`open`) and the `MapViewOfFile` pointer is
-            // 64 KiB-aligned, satisfying `WorkerBridge`'s 64-byte alignment.
+            // (checked in `create`/`open`) and the mapping is page-aligned,
+            // satisfying `WorkerBridge`'s 64-byte alignment.
             // `WorkerBridge` is `#[repr(C)]` and holds only atomics, which
             // are valid for any bit pattern, so the mapped bytes are always a
             // valid `WorkerBridge`. Concurrent access from the peer process is
@@ -317,8 +306,7 @@ mod shmem_handle {
     unsafe impl Sync for WorkerBridgeHandle {}
 }
 
-#[cfg(windows)]
 pub use shmem_handle::WorkerBridgeHandle;
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests;

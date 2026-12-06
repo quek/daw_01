@@ -193,8 +193,7 @@ pub struct UiEphemeral {
     /// runner が window 生成直後にセットする。 native file save dialog を
     /// background thread で **owner-modal** に開くための parent handle に使う
     /// (`action_open_export_mp4_dialog`)。 None = まだ window 未生成 / 非対応。
-    #[cfg(windows)]
-    pub main_window_hwnd: Option<isize>,
+    pub main_window: Option<crate::os_window::OsWindow>,
     /// r.md #141: アレンジのクリップを窓の外へ運んだときに OS のファイルドラッグで渡す素材ファイル。
     /// `AppData::request_os_file_drag` が積み、runner がフレームの後に取り出して
     /// [`crate::os_file_drag::run`] する (空 = 予約なし)。

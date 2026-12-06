@@ -489,7 +489,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
         F: for<'a> FnOnce(&'a M, &mut Ui<'a, M>),
     {
         // 通常 (headless / example) パス: measure 用 FontSystem を UiHost が lazy 所有する。
-        let mut font_system = self.owned_font_system.take().unwrap_or_else(FontSystem::new);
+        let mut font_system = self.owned_font_system.take().unwrap_or_else(daw_ui_renderer::fonts::new_font_system);
         self.frame_with_fonts(model, scene, screen, input, &mut font_system, f);
         self.owned_font_system = Some(font_system);
     }
@@ -596,7 +596,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
         F: for<'a> FnOnce(&'a M, &mut Ui<'a, M>),
     {
         // 通常パス: measure 用 FontSystem を UiHost が lazy 所有する ([`Self::frame`] 参照)。
-        let mut font_system = self.owned_font_system.take().unwrap_or_else(FontSystem::new);
+        let mut font_system = self.owned_font_system.take().unwrap_or_else(daw_ui_renderer::fonts::new_font_system);
         let edits = self.frame_to_edits_with_fonts(model, scene, screen, input, &mut font_system, f);
         self.owned_font_system = Some(font_system);
         edits

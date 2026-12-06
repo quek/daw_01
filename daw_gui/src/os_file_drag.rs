@@ -66,20 +66,20 @@ fn foreign_window_under_cursor() -> bool {
 /// `paths` を `CF_HDROP` に載せて OS のドラッグを行い、終わるまで (= 落とされる / 取り消される
 /// まで) 戻らない。戻り値は drop 先が受け入れたか。
 #[cfg(windows)]
-pub fn run(hwnd: isize, paths: &[PathBuf]) -> anyhow::Result<bool> {
+pub fn run(window: crate::os_window::OsWindow, paths: &[PathBuf]) -> anyhow::Result<bool> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_NONE, IDropSource};
     use windows::Win32::UI::Shell::SHDoDragDrop;
 
     let data = file_data_object(paths)?;
     let effect = unsafe {
-        SHDoDragDrop(Some(HWND(hwnd as *mut core::ffi::c_void)), &data, None::<&IDropSource>, DROPEFFECT_COPY)
+        SHDoDragDrop(Some(HWND(window.hwnd() as *mut core::ffi::c_void)), &data, None::<&IDropSource>, DROPEFFECT_COPY)
     }?;
     Ok(effect != DROPEFFECT_NONE)
 }
 
 #[cfg(not(windows))]
-pub fn run(_hwnd: isize, _paths: &[PathBuf]) -> anyhow::Result<bool> {
+pub fn run(_window: crate::os_window::OsWindow, _paths: &[PathBuf]) -> anyhow::Result<bool> {
     Ok(false)
 }
 

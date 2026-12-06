@@ -5,10 +5,11 @@
 //!
 //! # 一次情報
 //!
-//! - VST3: SDK の `VST3::Hosting::Module` (`vst3_public_sdk/source/vst/hosting/module_win32.cpp`)
-//!   が規範。`Win32Module::load` が `LoadLibrary` → `InitDll` → `GetPluginFactory` を **1 回**
-//!   行い、`~Win32Module` が factory を release → `ExitDll` → `FreeLibrary` の順で畳む。
-//!   ホストは `Module::Ptr` (shared_ptr) をパス単位で持ち回す。
+//! - VST3: SDK の `VST3::Hosting::Module` (`vst3_public_sdk/source/vst/hosting/module_win32.cpp` /
+//!   `module_linux.cpp`) が規範。`load` が `LoadLibrary` / `dlopen` → module entry → `GetPluginFactory` を
+//!   **1 回** 行い、デストラクタが factory を release → module exit → `FreeLibrary` / `dlclose` の順で畳む。
+//!   ホストは `Module::Ptr` (shared_ptr) をパス単位で持ち回す。entry / exit は OS で名前と形が違う
+//!   ([`Vst3Dso`])。
 //! - CLAP 1.2.0: `clap/include/clap/entry.h` —
 //!   「hosts will call each once and in matched pairs」「a host should make an absolute
 //!   best effort to call `init()` and `deinit()` once」。
@@ -39,50 +40,105 @@ use vst3::{ComPtr, Steinberg::IPluginFactory};
 
 use crate::vst3_scan::resolve_vst3_dll;
 
-/// 読み込み済みの VST3 モジュール。
+/// module exit (`ExitDll` / `ModuleExit`) の形。どちらも引数なしで `bool` を返す。
+type ModuleExitFn = unsafe extern "system" fn() -> bool;
+
+/// module entry を済ませた VST3 の DSO。drop で module exit → `FreeLibrary` / `dlclose`
+/// (**factory はその前に手放すこと** — SDK のデストラクタの順)。scan ([`crate::vst3_scan`]) と本読み込み
+/// ([`Vst3Module`]) の両方がこれで開く (entry / exit の呼び方を 1 か所に置く)。
 ///
-/// フィールドは **drop 順が契約**: `factory` (`Option`、Drop で先に落とす) → `ExitDll`
-/// → `library` (= `FreeLibrary`)。SDK の `~Win32Module` と同じ順。
-pub struct Vst3Module {
-    /// 解決後の `.vst3` DLL 実体のパス (bundle ではない)。cache の鍵と同じ。
-    path: PathBuf,
-    /// `GetPluginFactory()` の戻り。`Drop` で `library` より先に release する。
-    factory: Option<ComPtr<IPluginFactory>>,
-    /// `Drop` で `take()` してから `ExitDll` → `FreeLibrary`。
+/// - Windows (`module_win32.cpp`): `InitDll()` / `ExitDll()` は **任意** (VST3 3.6.x の要件。無い = 正常)。
+/// - Linux (`module_linux.cpp`): `ModuleEntry(dlopen の handle)` / `ModuleExit()` は **必須** (無ければ読まない)。
+pub(crate) struct Vst3Dso {
+    exit: Option<ModuleExitFn>,
     library: Option<Library>,
 }
 
-impl Vst3Module {
-    /// `dll_path` の DLL を読み、`InitDll` と `GetPluginFactory` を 1 回ずつ呼ぶ。
-    fn load(dll_path: &Path) -> Result<Self> {
-        let library = unsafe { Library::new(dll_path) }
-            .with_context(|| format!("LoadLibrary {}", dll_path.display()))?;
-
-        // InitDll() は optional (VST3 3.6.x の Windows 要件)。無い = 正常。
-        unsafe {
-            if let Ok(init_dll) = library.get::<Symbol<extern "system" fn() -> bool>>(b"InitDll\0")
-                && !init_dll()
-            {
-                anyhow::bail!("InitDll returned false for {}", dll_path.display());
-            }
+impl Vst3Dso {
+    /// `dll_path` を読み、module entry を 1 回呼ぶ。
+    pub(crate) fn open(dll_path: &Path) -> Result<Self> {
+        #[cfg(windows)]
+        {
+            let library = unsafe { Library::new(dll_path) }
+                .with_context(|| format!("LoadLibrary {}", dll_path.display()))?;
+            // `InitDll` と `ExitDll` は別々に探す (`module_win32.cpp` のデストラクタは `InitDll` の有無と無関係に
+            // `ExitDll` を探して呼ぶ)。
+            let exit = unsafe {
+                if let Ok(init_dll) = library.get::<ModuleExitFn>(b"InitDll\0") {
+                    anyhow::ensure!(init_dll(), "InitDll returned false for {}", dll_path.display());
+                }
+                library.get::<ModuleExitFn>(b"ExitDll\0").ok().map(|f| *f)
+            };
+            Ok(Self { exit, library: Some(library) })
         }
+        #[cfg(target_os = "linux")]
+        {
+            use libloading::os::unix::{Library as UnixLibrary, RTLD_LAZY, RTLD_LOCAL};
+            // SDK と同じ `dlopen(path, RTLD_LAZY)`。entry には dlopen の handle を渡すので、生の handle を一度取り出す。
+            let unix = unsafe { UnixLibrary::open(Some(dll_path), RTLD_LAZY | RTLD_LOCAL) }
+                .with_context(|| format!("dlopen {}", dll_path.display()))?;
+            let handle = unix.into_raw();
+            // SAFETY: いま `into_raw` で取り出した handle を同じ型へ戻すだけ。
+            let library: Library = unsafe { UnixLibrary::from_raw(handle) }.into();
+            let (entry, exit) = unsafe {
+                let entry = *library
+                    .get::<unsafe extern "C" fn(*mut std::ffi::c_void) -> bool>(b"ModuleEntry\0")
+                    .context("missing ModuleEntry export (required on Linux)")?;
+                let exit = *library.get::<ModuleExitFn>(b"ModuleExit\0").context("missing ModuleExit export (required on Linux)")?;
+                (entry, exit)
+            };
+            // SAFETY: `handle` は `library` が持つ生きた dlopen の handle。
+            anyhow::ensure!(unsafe { entry(handle) }, "ModuleEntry returned false for {}", dll_path.display());
+            Ok(Self { exit: Some(exit), library: Some(library) })
+        }
+    }
 
+    /// `GetPluginFactory()` を呼ぶ (戻りは `self` より先に落とすこと)。
+    pub(crate) fn factory(&self) -> Result<ComPtr<IPluginFactory>> {
+        let library = self.library.as_ref().context("VST3 module already closed")?;
         let factory_raw: *mut IPluginFactory = unsafe {
-            let sym: Symbol<extern "system" fn() -> *mut IPluginFactory> = library
-                .get(b"GetPluginFactory\0")
-                .context("missing GetPluginFactory export")?;
+            let sym: Symbol<extern "system" fn() -> *mut IPluginFactory> =
+                library.get(b"GetPluginFactory\0").context("missing GetPluginFactory export")?;
             sym()
         };
         anyhow::ensure!(!factory_raw.is_null(), "GetPluginFactory returned null");
-        let factory = unsafe { ComPtr::<IPluginFactory>::from_raw(factory_raw) }
-            .context("factory came back null via from_raw")?;
+        unsafe { ComPtr::<IPluginFactory>::from_raw(factory_raw) }.context("factory came back null via from_raw")
+    }
+}
 
-        tracing::info!(path = %dll_path.display(), "VST3 module loaded (InitDll + factory)");
-        Ok(Self {
-            path: dll_path.to_path_buf(),
-            factory: Some(factory),
-            library: Some(library),
-        })
+impl Drop for Vst3Dso {
+    fn drop(&mut self) {
+        if let Some(library) = self.library.take() {
+            if let Some(exit) = self.exit {
+                // SAFETY: `library` がまだ読み込まれているので、そこから取った関数を呼べる。
+                unsafe {
+                    exit();
+                }
+            }
+            drop(library);
+        }
+    }
+}
+
+/// 読み込み済みの VST3 モジュール。
+///
+/// フィールドは **drop 順が契約**: `factory` (`Option`、Drop で先に落とす) → `dso` (module exit →
+/// `FreeLibrary` / `dlclose`)。SDK のデストラクタと同じ順。
+pub struct Vst3Module {
+    /// 解決後の DSO 実体のパス (bundle ではない)。cache の鍵と同じ。
+    path: PathBuf,
+    /// `GetPluginFactory()` の戻り。`Drop` で `dso` より先に release する。
+    factory: Option<ComPtr<IPluginFactory>>,
+    dso: Option<Vst3Dso>,
+}
+
+impl Vst3Module {
+    /// `dll_path` の DSO を読み、module entry と `GetPluginFactory` を 1 回ずつ呼ぶ。
+    fn load(dll_path: &Path) -> Result<Self> {
+        let dso = Vst3Dso::open(dll_path)?;
+        let factory = dso.factory()?;
+        tracing::info!(path = %dll_path.display(), "VST3 module loaded (module entry + factory)");
+        Ok(Self { path: dll_path.to_path_buf(), factory: Some(factory), dso: Some(dso) })
     }
 
     /// このモジュールの唯一の factory。全インスタンスがこれを共有する。
@@ -98,18 +154,10 @@ impl Vst3Module {
 
 impl Drop for Vst3Module {
     fn drop(&mut self) {
-        // SDK `~Win32Module` の順: factory を release してから ExitDll、最後に FreeLibrary。
+        // SDK のデストラクタの順: factory を release してから module exit、最後に unload。
         self.factory = None;
-        if let Some(library) = self.library.take() {
-            unsafe {
-                if let Ok(exit_dll) =
-                    library.get::<Symbol<extern "system" fn() -> bool>>(b"ExitDll\0")
-                {
-                    exit_dll();
-                }
-            }
-            tracing::info!(path = %self.path.display(), "VST3 module unloaded (ExitDll + FreeLibrary)");
-            drop(library);
+        if self.dso.take().is_some() {
+            tracing::info!(path = %self.path.display(), "VST3 module unloaded (module exit + unload)");
         }
     }
 }

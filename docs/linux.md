@@ -1,0 +1,120 @@
+# Linux で開発する / 動かす
+
+x86_64 Linux の X11 (Wayland のセッションでは XWayland) で動く。実機で確かめたのは NixOS-WSL2 (WSLg)。
+Windows との違いは「OS の口」だけで、3 プロセスの設計 (DESIGN.md) と make の手順は同じ。
+
+要るもの: Linux 5.3 以降 (子プロセスの管理に `pidfd_open`)、Vulkan のドライバー (描画は wgpu の Vulkan — Mesa なら
+GPU が無くても lavapipe で動く。OpenGL への fallback は無い)、X server (XInput 2.1 以降)。
+
+## 開発環境: `nix develop`
+
+repo 直下の `flake.nix` が開発環境の SSoT。入ってから make を打つ (以降の手順は README / CLAUDE.md と同じ)。
+
+```bash
+nix develop
+make build          # 3 exe
+make run            # daw_gui を起動 (窓が出る)
+make test           # 全件 (一部は daw_gui を headless で起動する — CLAUDE.md)
+make clippy
+make check-windows  # Windows 向けの型検査 (下記)
+```
+
+flake が用意するもの:
+
+- Rust stable (fenix。flake.lock で版が固定される) と、Windows 向けの std (`x86_64-pc-windows-msvc`)。
+- ALSA / X11 / Wayland / Vulkan / GTK など、ビルドと実行に要る C のライブラリ。
+- **FFmpeg 7.1** (nixpkgs の `ffmpeg_7-headless`)。Windows のように third_party へは取得せず、
+  `FFMPEG_LIBS_DIR` / `FFMPEG_BINDING_PATH` (Linux 用の binding = `daw_gui/ffmpeg/binding_ffmpeg_7.1_linux.rs`) /
+  `FFMPEG_LINK_MODE=dynamic` / `FFMPEG_BIN_DIR` を環境変数で渡す (`.cargo/config.toml` の `[env]` は Windows 用の
+  既定で、既にある環境変数は上書きしない)。`make fetch-ffmpeg` は Linux ではこれらが揃っているかを見るだけ。
+  nixpkgs のビルドは `--enable-gpl` (libx264 入り) — daw_01 自体が GPL-3.0-or-later なので結合できる (NOTICE)。
+- cargo-deny (`make audit` / `make license-check`)。
+- zenity (下の「ダイアログ」)。
+
+`FFMPEG_BINDING_PATH` は shell に入った checkout を指す (別の worktree へ移ったら、そこで `nix develop` し直す)。
+daw_gui の exe は FFmpeg の置き場 (nix store) を rpath に焼くので、`nix-collect-garbage` で消えたら `cargo clean -p
+daw_gui` してビルドし直す (dev shell は GC root にならない)。
+
+### Windows を壊していないかを Linux から確かめる
+
+`make check-windows` / `make clippy-windows` が `x86_64-pc-windows-msvc` 向けに `cargo check` / `cargo clippy`
+(`--workspace --all-targets -D warnings`) を回す。**型検査だけ** (リンクも実行もしない)。C++ の shim
+(signalsmith-sys) は MSVC が無いので本当には compile できず、archiver だけを空の archive を書く stub に差し替えて
+build script を通す (`scripts/check_windows.sh`)。`#[cfg(windows)]` の経路に触ったら回す。
+
+## 実行時の前提
+
+### 音 (ALSA)
+
+cpal の Linux の経路は ALSA なので、ALSA の既定デバイスが実際の出力に繋がっている必要がある。
+
+- PipeWire / PulseAudio のデスクトップ: 普通は既に繋がっている。
+- **WSLg**: WSLg の PulseAudio (`$PULSE_SERVER` = `/mnt/wslg/PulseServer`) へ ALSA を中継する。NixOS-WSL で PipeWire が
+  動いているなら PipeWire に WSLg への sink が無いと鳴らない (`wpctl status` で Sinks が空)。PipeWire に
+  `libpipewire-module-pulse-tunnel` を足すか、ALSA の既定を pulse plugin にする。
+- どれも開けないと daw_audio は音の出ない合成デバイスで起動する (ログに `falling back` と理由が出る)。
+
+### RT スケジューリング
+
+音を描くスレッドは `SCHED_RR` に入る (`common::rt_thread`)。まず自分で入り (`RLIMIT_RTPRIO` がある = `audio` group /
+`/etc/security/limits.d` で設定した環境)、断られたら rtkit (D-Bus) に頼む。どちらも断ると普通の優先度のまま動き、
+ログに `real-time scheduling refused (RLIMIT_RTPRIO: …; rtkit: …)` と理由が出る (Windows で MMCSS が断ったときと
+同じ扱い)。
+
+- rtkit: NixOS なら `security.rtkit.enable = true;`。rtkit は polkit に聞くので、logind の **active なセッション**
+  でないと断られる (WSL は既定でこれに当たる — rtkit が動いていても `Access denied`)。1 ユーザー 25 スレッドまで
+  (`--threads-per-user-max`) なので、論理 CPU の多いマシンでは worker の一部が入れない。
+- `RLIMIT_RTPRIO` (推奨): limits で `rtprio` を与える (NixOS なら `security.pam.loginLimits` に
+  `{ domain = "@audio"; type = "-"; item = "rtprio"; value = "95"; }` と、ユーザーを `audio` group に)。上限が無い。
+- rtkit で入ると、RT のスレッドが寝ずに使える CPU 時間の上限 (`RLIMIT_RTTIME`、hard 200 ms) がプロセスに掛かり、
+  超えると kernel がプロセスごと SIGKILL する。過負荷でそこまで寝なかったスレッドは先に普通の優先度へ降ろす
+  (ログに `demoted to normal priority instead of being killed`)。
+
+### プラグイン
+
+- CLAP: `~/.clap`、`/usr/lib/clap`、`CLAP_PATH` (CLAP の規定)。
+- VST3: `~/.vst3`、`/usr/lib64/vst3`、`/usr/lib/vst3`、`/usr/local/lib64/vst3`、`/usr/local/lib/vst3`、exe の隣の
+  `vst3/` (SDK `module_linux.cpp`) と `VST3_PATH` (Linux の DAW の慣習)。
+- NixOS ではパッケージのプラグインが `/run/current-system/sw/lib/{clap,vst3}` 等に入るので、`CLAP_PATH` /
+  `VST3_PATH` でそこを渡す。
+- エディタ窓は X11 (daw_plugin_host が作る top-level。owner = daw_gui の本体窓 = `WM_TRANSIENT_FOR`)。
+  プラグインの GUI の fd / タイマーは plugin-main の run loop に載る (CLAP `posix-fd-support` / `timer-support`、
+  VST3 `Linux::IRunLoop` — `daw_plugin_host/src/run_loop.rs`)。
+
+### ダイアログ
+
+ファイルを開く / 保存のダイアログと確認のダイアログは rfd の xdg-portal backend。確認・通知は常に `zenity` を
+起こし、ファイルのダイアログは xdg-desktop-portal が居なければ `zenity` に落ちる。どちらも無いと **黙って
+Cancel 扱い** になる (開けない / 保存できない)。`nix develop` は zenity を PATH に入れる。
+
+### VOICEVOX
+
+ヘッドレスエンジン `run` (エンジン単体の配布を展開したもの) を自分で起こす。所在は `DAW_VOICEVOX_PATH` か
+`~/.local/share/daw_01/voicevox_engine_path.txt`、無ければ公式インストーラの置き場 `~/.voicevox/`
+(AppImage のエディタしか無ければエディタを起こす)。`--use_gpu` は CUDA 版のエンジンにだけ付ける
+(CPU 版に付けると起動しない — `daw_gui/src/voicevox_engine.rs`)。
+
+## Windows と違う OS の口
+
+| 用途 | Windows | Linux |
+|---|---|---|
+| 親子プロセスの stream | named pipe | `$XDG_RUNTIME_DIR` の Unix domain socket (`common::ipc`) |
+| worker pool の起こし | named event | 名前つき共有メモリの futex (`common::os_event`) |
+| 子プロセスの後始末 | Job Object (子孫も) | 専用スレッドから spawn + `PR_SET_PDEATHSIG` + 子ごとの process group を kill (`daw_gui::job`)。daw_gui が crash したときに死ぬのは子だけで、子が起こした子孫 (プラグインの helper 等) は残りうる (同じにするには cgroup が要る) |
+| 共有メモリの名前 | 握り手が居なくなれば kernel が消す | `/dev/shm` に残るので、異常終了の残りを各プロセスの起動時に回収 (`common::shmem::reclaim_orphans`) |
+| RT スケジューリング | MMCSS | rtkit (`common::rt_thread`) |
+| plugin-main の待ち | `GetMessageW` | `poll(2)` (`daw_plugin_host/src/os_loop.rs`) |
+| OS の終了要求 | `WM_QUERYENDSESSION` | SIGTERM / SIGINT / SIGHUP (`daw_gui/src/session_end_linux.rs`) |
+| 2 つ目の起動 | named mutex + event (セッション単位) | `flock` + Unix socket (`daw_gui::single_instance`、ユーザー単位 — `$XDG_RUNTIME_DIR`) |
+| 動画プレビューの検査 (`--smoke-test`) | `PrintWindow` | X11 `GetImage` |
+
+## まだ無いもの
+
+- **エディタ窓に focus があるときのホストのショートカット** (Space で再生 等)。Windows はプラグインが使わなかった
+  キーを親窓への転送で見分けている (`daw_plugin_host/src/editor_keys.rs`) が、X11 にはその作法が無い。
+- **クリップを窓の外 (他のアプリ / プラグインのエディタ) へファイルとしてドラッグする** (Windows は OLE の
+  `DoDragDrop`。X11 は XDND の drag source を daw_gui の X11 接続の上で実装する必要がある)。
+- **XEmbed の embedder** (CLAP `gui.h` と VST3 の `kPlatformTypeX11EmbedWindowID` が前提にしている)。プラグインの子窓は
+  そのまま容れ物の窓に入れているだけなので、キーボードの focus はプラグイン自身が取る (JUCE / Surge は取る) か、
+  ポインタが子窓の上にある間だけ届く。
+- ASIO (Windows のドライバー規格)。

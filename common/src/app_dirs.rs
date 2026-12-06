@@ -180,20 +180,13 @@ mod tests {
 
     #[test]
     fn derives_all_paths_under_root() {
-        let dirs = AppDirs::under("C:\\probe\\daw_01");
-        assert_eq!(dirs.root(), Path::new("C:\\probe\\daw_01"));
-        assert_eq!(dirs.recent(), PathBuf::from("C:\\probe\\daw_01\\recent.json"));
-        assert_eq!(
-            dirs.recent_saved(),
-            PathBuf::from("C:\\probe\\daw_01\\recent_saved.json")
-        );
-        assert_eq!(
-            dirs.recovery_dir(),
-            PathBuf::from("C:\\probe\\daw_01\\recovery")
-        );
-        assert_eq!(
-            dirs.window_state(),
-            PathBuf::from("C:\\probe\\daw_01\\window_state.json")
-        );
+        // 区切り文字は OS ごとに違うので、期待値も `join` で組む (見るのはファイル名と置き場)。
+        let root = Path::new("probe").join("daw_01");
+        let dirs = AppDirs::under(&root);
+        assert_eq!(dirs.root(), root);
+        assert_eq!(dirs.recent(), root.join("recent.json"));
+        assert_eq!(dirs.recent_saved(), root.join("recent_saved.json"));
+        assert_eq!(dirs.recovery_dir(), root.join("recovery"));
+        assert_eq!(dirs.window_state(), root.join("window_state.json"));
     }
 }

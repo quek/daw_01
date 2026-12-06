@@ -467,9 +467,21 @@ fn local_utc_offset_secs() -> i64 {
     -i64::from(bias) * 60
 }
 
-#[cfg(not(windows))]
+/// Unix: `localtime_r` の `tm_gmtoff` (UTC からの秒。TZ / /etc/localtime の夏時間込み)。
+#[cfg(unix)]
+#[allow(clippy::useless_conversion, reason = "tm_gmtoff (c_long) は 64 bit では i64 だが、32 bit では i32")]
 fn local_utc_offset_secs() -> i64 {
-    0
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| libc::time_t::try_from(d.as_secs()).unwrap_or(0));
+    // SAFETY: 有効な入力と出力先を渡すだけ (`localtime_r` は再入可能)。
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&raw const now, &raw mut tm).is_null() {
+            return 0;
+        }
+        i64::from(tm.tm_gmtoff)
+    }
 }
 
 /// 切り出した PCM を 32-bit float / stereo WAV として **1 回で** 置き場へ書き、

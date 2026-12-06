@@ -176,10 +176,19 @@ const SEEK_AHEAD_MICROS: u64 = 500_000;
 /// seek, which collapses the gap to a single GOP.
 const WALK_BOUND: usize = 1024;
 
+/// libav の `open` 系に渡すファイル名 (NUL 終端)。Linux はファイル名の byte 列をそのまま (UTF-8 とは限らない —
+/// 化けさせると別のファイルを探す)、Windows は UTF-8 (libav は UTF-8 を受けて wide に直す — `libavutil/wchar_filename.h`)。
+pub(crate) fn ffmpeg_url(path: &Path) -> Result<CString, String> {
+    #[cfg(unix)]
+    let bytes = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()).to_vec();
+    #[cfg(not(unix))]
+    let bytes = path.to_string_lossy().as_bytes().to_vec();
+    CString::new(bytes).map_err(|e| format!("path has interior NUL: {e}"))
+}
+
 impl SourceDecoder {
     fn open(path: &Path, max_long_edge: Option<u32>) -> Result<Self, String> {
-        let url = CString::new(path.to_string_lossy().as_bytes().to_vec())
-            .map_err(|e| format!("path has interior NUL: {e}"))?;
+        let url = ffmpeg_url(path)?;
         let input = AVFormatContextInput::open(&url)
             .map_err(|e| format!("open {}: {e:?}", path.display()))?;
 

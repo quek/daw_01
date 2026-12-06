@@ -188,6 +188,25 @@ struct GpuState {
     surface_failures: Option<(std::time::Instant, u32)>,
 }
 
+/// daw-ui の wgpu instance を作る唯一の口 (窓の [`Renderer`] と [`crate::OffscreenRenderer`] が共有)。
+///
+/// **プロセス内で直列にする。** Vulkan loader (Khronos) は instance を作る前の問い合わせ
+/// (`vkEnumerateInstanceExtensionProperties`) と `vkCreateInstance` のたびに ICD を開き直して関数を引くが、
+/// その `loader_scanned_icd_add` は lock を取らない。複数スレッドが同時に instance を作ると、そこで NULL の関数を
+/// 呼んで落ちる (Linux の loader 1.4.363 で、offscreen renderer を並列に作る daw_gui のテストが毎回 SIGSEGV —
+/// 2026-12 に gdb で実測)。daw_gui も書き出しのスレッドで offscreen renderer を作るので、テストだけの話ではない。
+pub(crate) fn new_wgpu_instance() -> wgpu::Instance {
+    static INSTANCE_INIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // 中で panic しても守るものは「同時に作らない」ことだけなので、poison は無視してよい。
+    let _serial = INSTANCE_INIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // wgpu 29: InstanceDescriptor は Default を持たないので
+    // `new_without_display_handle()` を使い、必要なフィールドだけ書き換える。
+    let mut instance_desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    instance_desc.backends = wgpu::Backends::PRIMARY;
+    crate::wsl_quirks::pin_wsl_d3d12();
+    wgpu::Instance::new(instance_desc)
+}
+
 impl GpuState {
     /// wgpu を初期化して GPU 資産一式を作る。 `next_texture_id` は前世代から引き継ぐ
     /// (0 なら新規)。
@@ -196,11 +215,7 @@ impl GpuState {
         size: PhysicalSize,
         next_texture_id: u32,
     ) -> Result<Self, RendererInitError> {
-        // wgpu 29: InstanceDescriptor は Default を持たないので
-        // `new_without_display_handle()` を使い、必要なフィールドだけ書き換える。
-        let mut instance_desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        instance_desc.backends = wgpu::Backends::PRIMARY;
-        let instance = wgpu::Instance::new(instance_desc);
+        let instance = new_wgpu_instance();
 
         // Arc<W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static> から
         // 'static な Surface を作る。

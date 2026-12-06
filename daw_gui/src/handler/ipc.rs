@@ -82,10 +82,7 @@ impl AppData {
                             }
                             None => self.cur.transport.export_temp_wav.clone(),
                         };
-                        #[cfg(windows)]
                         self.action_export_mp4(mp4_path, wav, range_beats, dims);
-                        #[cfg(not(windows))]
-                        let _ = (mp4_path, wav, range_beats, dims);
                     }
                 } else if cancelled {
                     self.ui_ephemeral.status_message = "WAV 書き出しをキャンセルしました".into();

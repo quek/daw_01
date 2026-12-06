@@ -2,7 +2,7 @@
 //!
 //! OS 標準 (cpal) / ASIO / 合成のどの backend も、自分の形式の buffer を「入力 = planar f32」「出力 = stereo
 //! interleave f32」に直してここを呼ぶだけ。描画 (先読みを含む `OutputStage`)・入力の取り出し・`mute_output`・
-//! MMCSS は backend ごとに書かない (`docs/plan_audio_io.md`「描画の入口は 1 つ」)。
+//! RT スケジューリングの確認 (MMCSS / rtkit) は backend ごとに書かない (`docs/plan_audio_io.md`「描画の入口は 1 つ」)。
 //!
 //! [`EngineCallback`] は stream より長生きする: backend は [`CallbackSlot`] を借りるだけなので、ドライバー側の
 //! 変更で stream を組み直しても、描き手・描き溜め・録音の取り出し口・時計はそのまま続く。
@@ -63,8 +63,8 @@ pub struct EngineCallback {
     monitor: MonitorFeed,
     /// コールバックに届いたフレームの通し番号 (`super::input` の時計)。
     device_frame: u64,
-    /// MMCSS へ入れ済みのスレッド (stream を組み直すとコールバックのスレッドが替わる)。
-    mmcss_thread: u32,
+    /// RT スケジューリングを確かめ済みのスレッド (stream を組み直すとコールバックのスレッドが替わる)。
+    rt_thread: u64,
 }
 
 impl EngineCallback {
@@ -75,13 +75,13 @@ impl EngineCallback {
         mute_output: bool,
         monitor: MonitorFeed,
     ) -> Self {
-        Self { stage, tap, engine_shared, mute_output, monitor, device_frame: 0, mmcss_thread: 0 }
+        Self { stage, tap, engine_shared, mute_output, monitor, device_frame: 0, rt_thread: 0 }
     }
 }
 
 impl DeviceCallback for EngineCallback {
     fn process(&mut self, input: &[f32], stride: usize, out: &mut [f32], pre_mute: Option<&mut [f32]>) {
-        self.join_mmcss();
+        self.check_rt_thread();
         let frames = out.len() / OUT_CHANNELS;
         let whole = InputBlock::new(input, stride, frames, self.monitor.channels(), self.device_frame);
         // デバイスの 1 回が `MAX_FRAMES` を超えるときは割って描く (engine の作業場は `MAX_FRAMES` ぶん)。
@@ -107,24 +107,19 @@ impl DeviceCallback for EngineCallback {
 }
 
 impl EngineCallback {
-    /// E (plan §5): コールバックのスレッドを MMCSS "Pro Audio" に入れる (スレッドごとに 1 回)。RT 優先度の
-    /// 方針を自プロセスに持つため、backend (cpal / ASIO ドライバー) の内部対応とは独立に行う。join handle は
-    /// スレッドの寿命 = stream の寿命なので forget する (revert はスレッド終了時に OS が行う)。失敗は flag に
-    /// 立て、notify thread が 1 回だけ warn する (RT では tracing 禁止)。ドライバーが既に MMCSS へ入れている
-    /// スレッド (ASIO で普通) は失敗に数えない。
-    fn join_mmcss(&mut self) {
-        // SAFETY: TEB を読むだけの呼び出し。
-        let thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
-        if thread == self.mmcss_thread {
+    /// E (plan §5): コールバックのスレッドが RT スケジューリングに入っているかを確かめる (スレッドごとに 1 回)。
+    /// Windows は MMCSS "Pro Audio" に自分で入れる (RT 優先度の方針を自プロセスに持つため、backend の内部対応とは
+    /// 独立に。ドライバーが既に入れているスレッド — ASIO で普通 — は失敗に数えない)。Linux は cpal が rtkit で
+    /// 入れたかを見るだけ (RT の中から rtkit に頼まない — `common::rt_thread` の module doc)。入っていなければ flag に
+    /// 立て、notify thread が 1 回だけ warn する (RT では tracing 禁止)。
+    fn check_rt_thread(&mut self) {
+        let thread = common::rt_thread::current_thread_id();
+        if thread == self.rt_thread {
             return;
         }
-        self.mmcss_thread = thread;
-        match common::mmcss::join_pro_audio_or_already() {
-            common::mmcss::Joined::Now(join) => std::mem::forget(join),
-            common::mmcss::Joined::Already => {}
-            common::mmcss::Joined::Failed => {
-                self.engine_shared.mmcss_join_failed.store(true, Ordering::Release);
-            }
+        self.rt_thread = thread;
+        if common::rt_thread::check_callback_thread() == common::rt_thread::CallbackRt::NotRealtime {
+            self.engine_shared.rt_join_failed.store(true, Ordering::Release);
         }
     }
 }

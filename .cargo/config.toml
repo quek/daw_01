@@ -23,6 +23,10 @@
 #
 # `relative = true` resolves against this config's parent (workspace root) so
 # paths stay valid across machines / git worktrees.
+#
+# Linux: these are the Windows defaults. `nix develop` (flake.nix) exports the Linux values
+# (nixpkgs FFmpeg 7.1 + daw_gui/ffmpeg/binding_ffmpeg_7.1_linux.rs + FFMPEG_LINK_MODE=dynamic), and cargo's
+# [env] never overrides a variable that is already set. docs/linux.md.
 [env]
 FFMPEG_LIBS_DIR = { value = "third_party/ffmpeg/lib", relative = true }
 FFMPEG_BINDING_PATH = { value = "daw_gui/ffmpeg/binding_ffmpeg_7.1.rs", relative = true }

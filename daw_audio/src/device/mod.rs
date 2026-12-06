@@ -12,6 +12,8 @@
 mod asio_device;
 pub mod callback;
 pub mod control;
+// ASIO の sample 形式の変換 (ASIO の無い OS ではテストだけ)。
+#[cfg(any(test, all(windows, target_pointer_width = "64")))]
 pub mod convert;
 pub mod enumerate;
 pub mod input;
@@ -35,7 +37,8 @@ pub type MetricsCell = Arc<OnceLock<Arc<MetricsBridgeHandle>>>;
 pub struct OpenCtx {
     pub slot: CallbackSlot,
     pub metrics: MetricsCell,
-    /// ASIO の `sysRef` に渡す窓 (制御スレッドの隠し窓の HWND)。
+    /// ASIO の `sysRef` に渡す窓 (制御スレッドの隠し窓の HWND)。ASIO の無い OS では null で、読まれない。
+    #[cfg_attr(not(all(windows, target_pointer_width = "64")), allow(dead_code))]
     pub sys_window: *mut c_void,
 }
 

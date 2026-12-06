@@ -65,6 +65,17 @@ SPDX-FileCopyrightText = "Copyright (c) 2000-2026 the FFmpeg developers"
 SPDX-License-Identifier = "LGPL-2.1-or-later"
 SPDX-FileComment = "rust-bindgen 0.71.1 output generated from the FFmpeg 7.1 public headers. See NOTICE."
 
+# Linux 用 (enum の基底型 = c_uint・`long` = 64 bit の ABI)。rusty_ffmpeg 0.16.5+ffmpeg.7.1 が
+# 同梱する (docs.rs 用に上流が Linux で生成した) `src/binding.rs` の無改変の写し。中身の性質は上と同じ。
+# 写しの元の crate は MIT (Cargo.toml の `license`) なので、その表示も付けて両方の条件に従う (AND。MIT は
+# LGPL / GPL と両立する)。
+[[annotations]]
+path = "daw_gui/ffmpeg/binding_ffmpeg_7.1_linux.rs"
+precedence = "override"
+SPDX-FileCopyrightText = ["Copyright (c) 2000-2026 the FFmpeg developers", "Copyright (c) the rusty_ffmpeg authors (ldm0 and contributors)"]
+SPDX-License-Identifier = "LGPL-2.1-or-later AND MIT"
+SPDX-FileComment = "rust-bindgen 0.70.1 output generated from the FFmpeg 7.1 public headers (copied unmodified from rusty_ffmpeg 0.16.5+ffmpeg.7.1 src/binding.rs). See NOTICE."
+
 # --- ASIO (Steinberg) -------------------------------------------------------
 # ASIO SDK (2025 年の dual license 版) の公開ヘッダ common/asio.h / common/iasiodrv.h の型・定数・struct・
 # IASIO の vtable の宣言を、Rust へ手で書き起こしたもの (SDK のファイルそのものは repo に入れていない)。

@@ -18,13 +18,9 @@ impl Runner {
             return;
         }
         let paths = std::mem::take(&mut state.app.ui_ephemeral.pending_os_file_drag);
-        #[cfg(windows)]
-        let hwnd = state.app.ui_ephemeral.main_window_hwnd;
-        #[cfg(not(windows))]
-        let hwnd: Option<isize> = None;
-        let Some(hwnd) = hwnd else { return };
+        let Some(window) = state.app.ui_ephemeral.main_window else { return };
         tracing::info!(files = ?paths, "OS file drag start");
-        match crate::os_file_drag::run(hwnd, &paths) {
+        match crate::os_file_drag::run(window, &paths) {
             Ok(accepted) => tracing::info!(accepted, "OS file drag end"),
             Err(e) => tracing::warn!(error = %e, "OS file drag failed"),
         }

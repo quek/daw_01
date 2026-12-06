@@ -28,10 +28,7 @@ use clap_sys::events::{
     clap_event_param_mod, clap_event_param_value, clap_event_transport,
 };
 use clap_sys::ext::audio_ports::{CLAP_EXT_AUDIO_PORTS, clap_plugin_audio_ports};
-use clap_sys::ext::gui::{
-    CLAP_EXT_GUI, CLAP_WINDOW_API_WIN32, clap_gui_resize_hints, clap_plugin_gui, clap_window,
-    clap_window_handle,
-};
+use clap_sys::ext::gui::{CLAP_EXT_GUI, clap_gui_resize_hints, clap_plugin_gui};
 use clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_plugin_latency};
 use clap_sys::ext::note_ports::{CLAP_EXT_NOTE_PORTS, clap_plugin_note_ports};
 use clap_sys::ext::params::{
@@ -677,16 +674,16 @@ impl ClapPlugin {
 
         let plugin_ptr = unsafe { create(factory_ptr, host_ptr, plugin_id) };
         anyhow::ensure!(!plugin_ptr.is_null(), "create_plugin returned null");
+        host.set_plugin(plugin_ptr);
 
-        let plugin_init = unsafe { (*plugin_ptr).init }.context("clap_plugin::init is null")?;
-        anyhow::ensure!(
-            unsafe { plugin_init(plugin_ptr) },
-            "clap_plugin.init returned false"
-        );
+        // `plugin.h`: "If init returns false, the host must destroy the plugin instance." 持ち主 (`ClapAudioHalf`) へ
+        // 渡す前の失敗でも畳む (Host より先に — destroy の中から host を呼びうる)。
+        let (init_ok, get_ext) = unsafe { ((*plugin_ptr).init.is_some_and(|init| init(plugin_ptr)), (*plugin_ptr).get_extension) };
+        let (true, Some(get_ext)) = (init_ok, get_ext) else {
+            if let Some(destroy) = unsafe { (*plugin_ptr).destroy } { unsafe { destroy(plugin_ptr) } }
+            anyhow::bail!(if init_ok { "clap_plugin::get_extension is null" } else { "clap_plugin.init is null or returned false" });
+        };
         tracing::info!(%name, index, "plugin initialized");
-
-        let get_ext = unsafe { (*plugin_ptr).get_extension }
-            .context("clap_plugin::get_extension is null")?;
         log_audio_ports(plugin_ptr, get_ext);
         log_note_ports(plugin_ptr, get_ext);
         let input_channels = query_port_channel_count(plugin_ptr, get_ext, true);
@@ -1139,7 +1136,7 @@ impl LoadedPlugin for ClapPlugin {
             return false;
         };
         let Some(f) = gui.is_api_supported else { return false };
-        unsafe { f(self.plugin, CLAP_WINDOW_API_WIN32.as_ptr(), false) }
+        unsafe { f(self.plugin, crate::clap_host::WINDOW_API.as_ptr(), false) }
     }
 
     /// Create the plugin's embedded (Win32) GUI resources. Idempotent.
@@ -1150,7 +1147,7 @@ impl LoadedPlugin for ClapPlugin {
         let gui = self.gui_ref().context("plugin has no gui extension")?;
         let create = gui.create.context("gui.create is null")?;
         anyhow::ensure!(
-            unsafe { create(self.plugin, CLAP_WINDOW_API_WIN32.as_ptr(), false) },
+            unsafe { create(self.plugin, crate::clap_host::WINDOW_API.as_ptr(), false) },
             "gui.create returned false"
         );
         self.gui_created = true;
@@ -1197,7 +1194,7 @@ impl LoadedPlugin for ClapPlugin {
         }))
     }
 
-    /// Embed into the given host Win32 HWND (passed as a raw `u64` pointer).
+    /// Embed into the given host window (Windows: HWND / Linux: X11 Window id — `u64` で受ける)。
     fn gui_set_parent_hwnd(&self, hwnd: u64) -> Result<()> {
         let gui = self.gui_ref().context("plugin has no gui extension")?;
         let f = gui.set_parent.context("gui.set_parent is null")?;
@@ -1205,12 +1202,7 @@ impl LoadedPlugin for ClapPlugin {
         // 窓は呼ぶ前に公開しておく (VST3 `attached` と同じ理由)。
         self.host.callbacks.editor_hwnd.store(hwnd, Ordering::Release);
         self.host.callbacks.editor_session.open();
-        let window = clap_window {
-            api: CLAP_WINDOW_API_WIN32.as_ptr(),
-            specific: clap_window_handle {
-                win32: hwnd as *mut c_void,
-            },
-        };
+        let window = crate::clap_host::host_window(hwnd);
         anyhow::ensure!(
             unsafe { f(self.plugin, &window) },
             "gui.set_parent returned false"
@@ -2018,7 +2010,7 @@ fn clap_plugin_port_config(
         let ext = unsafe { get_ext(plugin_ptr, CLAP_EXT_GUI.as_ptr()) } as *const clap_plugin_gui;
         unsafe { ext.as_ref() }
             .and_then(|e| e.is_api_supported)
-            .is_some_and(|f| unsafe { f(plugin_ptr, CLAP_WINDOW_API_WIN32.as_ptr(), false) })
+            .is_some_and(|f| unsafe { f(plugin_ptr, crate::clap_host::WINDOW_API.as_ptr(), false) })
     };
     Ok(common::port_config::PluginProbe {
         ports,

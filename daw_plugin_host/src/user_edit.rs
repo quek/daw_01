@@ -43,6 +43,7 @@ static KEY_MS_BEFORE_LAST: AtomicU64 = AtomicU64::new(0);
 
 /// plugin が使わなかったキーが戻ってくるまでの時間の上限 (同じ pump の中か、次の message)。これより前に
 /// 記録したキーは、同じキーでも別の押下なので取り消さない。
+#[cfg(windows)]
 const KEY_BOUNCE_WINDOW_MS: u64 = 500;
 
 fn epoch() -> Instant {
@@ -89,6 +90,9 @@ pub fn note_key_input(vk: usize) {
 ///
 /// 戻すのは **直前に記録したそのキーの分だけ** — 最初から plugin へ渡さなかったキーでも呼ばれるので、
 /// 無条件に消すと、その前に plugin が使ったキー (数値欄への入力) まで無かったことになる。
+///
+/// キーをホストへ戻す経路 (`editor_keys` の Windows 版) だけが呼ぶ。
+#[cfg(windows)]
 pub fn retract_key_input(vk: usize) {
     let last = LAST_KEY_MS.load(Ordering::Relaxed);
     let bounced = LAST_KEY_VK.load(Ordering::Relaxed) == vk as u64 + 1
@@ -247,20 +251,24 @@ mod tests {
         session.open();
         assert!(!session.user_is_editing(), "窓は開いているが入力が無い (内部の変調 / オートメーションへの反応)");
 
-        const SPACE: usize = 0x20;
-        const DIGIT_1: usize = 0x31;
-        note_key_input(SPACE);
-        assert!(session.user_is_editing());
-        retract_key_input(SPACE);
-        assert!(!session.user_is_editing(), "plugin が使わなかったキー (Space で再生) は入力に数えない");
+        // キーをホストへ戻す経路 (`retract_key_input`) は Windows の editor_keys だけ。
+        #[cfg(windows)]
+        {
+            const SPACE: usize = 0x20;
+            const DIGIT_1: usize = 0x31;
+            note_key_input(SPACE);
+            assert!(session.user_is_editing());
+            retract_key_input(SPACE);
+            assert!(!session.user_is_editing(), "plugin が使わなかったキー (Space で再生) は入力に数えない");
 
-        // plugin が使ったキー (数値欄への入力) は、後から来た別のキーの取り消しでは消えない
-        // (最初から plugin へ渡さなかったキーでも取り消しは呼ばれる)。
-        note_key_input(DIGIT_1);
-        retract_key_input(SPACE);
-        assert!(session.user_is_editing());
-        retract_key_input(DIGIT_1);
-        assert!(!session.user_is_editing());
+            // plugin が使ったキー (数値欄への入力) は、後から来た別のキーの取り消しでは消えない
+            // (最初から plugin へ渡さなかったキーでも取り消しは呼ばれる)。
+            note_key_input(DIGIT_1);
+            retract_key_input(SPACE);
+            assert!(session.user_is_editing());
+            retract_key_input(DIGIT_1);
+            assert!(!session.user_is_editing());
+        }
 
         note_mouse_input();
         assert!(session.user_is_editing());

@@ -49,11 +49,22 @@ trash.workspace = true
 #   cargo run -p daw_gui --features script -- --script <path.js> [--output ...] [--arg K=V]
 script = ["dep:boa_engine"]
 
+[target.'cfg(unix)'.dependencies]
+# 子プロセスの job (`job.rs`: PR_SET_PDEATHSIG / pidfd)。
+libc.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# X11 を直接触る所 (`--smoke-test` の窓の撮影、preview 窓の owner)。daw_gui は Linux では X11 で動く。
+x11rb.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
-# in-process libav for video export (NVENC h264 + AAC + mp4 mux).
-# 0.17 == +ffmpeg.7.1, ABI-matched to third_party/ffmpeg (BtbN n7.1 lgpl-shared).
-# docs/plan_video_export_libav.md.
+
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+# in-process libav for video import / preview / export (H.264 + AAC + mp4 mux).
+# 0.17 == +ffmpeg.7.1, ABI-matched to the linked FFmpeg 7.1: Windows = third_party/ffmpeg (BtbN n7.1
+# lgpl-shared), Linux = flake.nix の nixpkgs ffmpeg_7-headless (7.1.x)。どちらも `FFMPEG_LIBS_DIR` /
+# `FFMPEG_BINDING_PATH` で渡す (.cargo/config.toml)。docs/plan_video_export_libav.md.
 rsmpeg = "0.17"
 
 [build-dependencies]
@@ -63,6 +74,9 @@ rsmpeg = "0.17"
 # second mismatched tiny-skia). docs/plan_icon_and_console.md (#47).
 resvg = "0.47"
 ico = "0.5"
+
+# exe にアイコンを埋める resource compile は Windows の exe だけ (build.rs の `#[cfg(windows)]` と対)。
+[target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
 
 [dev-dependencies]
