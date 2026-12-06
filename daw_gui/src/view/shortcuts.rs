@@ -210,8 +210,8 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     // core の `bare_char_key` 逃がしで自動的に入力欄へ譲る (S / G と同じ扱い)。
     ShortcutDef { name: "daw.toggle_mixer_panel", keys: &["B"], category: ShortcutCategory::GridView, description: "ミキサーを開く / 閉じる", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     // 右カラムの段 (アレンジ / Mixer / エディタ) の残り 2 つ。`B` の仲間で揃える。
-    ShortcutDef { name: "daw.toggle_editor_panel", keys: &["Shift+B"], category: ShortcutCategory::GridView, description: "エディタ (Piano Roll / Sampler / MIDI Capture) を開く / 閉じる", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
-    ShortcutDef { name: "daw.toggle_arrangement_collapsed", keys: &["Alt+B"], category: ShortcutCategory::GridView, description: "アレンジを畳む / 戻す (Mixer とエディタで画面を使う)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    ShortcutDef { name: "daw.toggle_editor_panel", keys: &["Alt+B"], category: ShortcutCategory::GridView, description: "エディタ (Piano Roll / Sampler / MIDI Capture) を開く / 閉じる", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    ShortcutDef { name: "daw.toggle_arrangement_collapsed", keys: &["Ctrl+Alt+B"], category: ShortcutCategory::GridView, description: "アレンジを畳む / 戻す (Mixer とエディタで画面を使う)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     // r.md #158: Logic Pro の `I` (View > Show Inspector) と同キー。素の英字キーなので typing 中は入力欄へ譲る。
     ShortcutDef { name: "daw.toggle_inspector", keys: &["I"], category: ShortcutCategory::GridView, description: "インスペクタを開く / 閉じる (画面左)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     // r.md #87 (クリップランチャー、計画書 Q5-b): 両方 → ランチャーのみ → アレンジのみ を巡回。

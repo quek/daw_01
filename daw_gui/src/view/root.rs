@@ -316,7 +316,7 @@ fn dispatch_rename_key(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_active: bo
     ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::BeginRename { target, surface })));
 }
 
-/// 右カラムの段の開閉キー: `B` = Mixer (r.md #96、Bitwig の B と同キー) / `Shift+B` = エディタ / `Alt+B` =
+/// 右カラムの段の開閉キー: `B` = Mixer (r.md #96、Bitwig の B と同キー) / `Alt+B` = エディタ / `Ctrl+Alt+B` =
 /// アレンジを畳む (`handler::panels`)。
 fn dispatch_panel_keys(ui: &mut Ui<'_, AppData>) {
     let keys = [
@@ -1449,30 +1449,30 @@ mod tests {
         assert!(app.ui_prefs.undo_history_open, "編集履歴は次の Esc まで開いたまま");
     }
 
-    /// `B` = Mixer / `Shift+B` = エディタ / `Alt+B` = アレンジを畳む。Mixer とエディタは互いを閉じない。
+    /// `B` = Mixer / `Alt+B` = エディタ / `Ctrl+Alt+B` = アレンジを畳む。Mixer とエディタは互いを閉じない。
     #[test]
     fn b_keys_toggle_the_panels() {
-        let shift = Modifiers { shift: true, ..Modifiers::default() };
         let alt = Modifiers { alt: true, ..Modifiers::default() };
+        let ctrl_alt = Modifiers { ctrl: true, alt: true, ..Modifiers::default() };
         let mut app = build_app();
         app.cur.view.panels = common::model::PanelLayout { mixer_open: false, editor_open: false, ..Default::default() };
         let open = |app: &AppData| (app.cur.view.panels.mixer_open, app.cur.view.panels.editor_open);
-        dispatch_char_key_with(&mut app, 'b', alt);
+        dispatch_char_key_with(&mut app, 'b', ctrl_alt);
         assert!(!app.cur.view.panels.arrangement_collapsed, "下の段が無ければ畳めない");
         dispatch_char_key(&mut app, 'b');
         assert_eq!(open(&app), (true, false), "B で Mixer が開く");
-        dispatch_char_key_with(&mut app, 'b', shift);
-        assert_eq!(open(&app), (true, true), "Shift+B でエディタも開く (Mixer は閉じない)");
         dispatch_char_key_with(&mut app, 'b', alt);
-        assert!(app.cur.view.panels.arrangement_hidden(), "Alt+B でアレンジを畳む");
-        dispatch_char_key_with(&mut app, 'b', alt);
-        assert!(!app.cur.view.panels.arrangement_hidden(), "もう一度 Alt+B で戻す");
+        assert_eq!(open(&app), (true, true), "Alt+B でエディタも開く (Mixer は閉じない)");
+        dispatch_char_key_with(&mut app, 'b', ctrl_alt);
+        assert!(app.cur.view.panels.arrangement_hidden(), "Ctrl+Alt+B でアレンジを畳む");
+        dispatch_char_key_with(&mut app, 'b', ctrl_alt);
+        assert!(!app.cur.view.panels.arrangement_hidden(), "もう一度 Ctrl+Alt+B で戻す");
         dispatch_char_key(&mut app, 'b');
         assert_eq!(open(&app), (false, true), "B で Mixer だけ閉じる");
         // 畳んだまま下の段を全部閉じると「畳む」をやめる (次にクリップを開いたときにアレンジが消えない)。
-        dispatch_char_key_with(&mut app, 'b', alt);
+        dispatch_char_key_with(&mut app, 'b', ctrl_alt);
         assert!(app.cur.view.panels.arrangement_hidden());
-        dispatch_char_key_with(&mut app, 'b', shift);
+        dispatch_char_key_with(&mut app, 'b', alt);
         assert!(!app.cur.view.panels.arrangement_collapsed, "下の段が無くなったら畳む指定も外れる");
         app.handle_event(AppEvent::SelectEditorTab(common::model::EditorTab::Clip));
         assert!(!app.cur.view.panels.arrangement_hidden(), "クリップを開いてもアレンジは見えたまま");

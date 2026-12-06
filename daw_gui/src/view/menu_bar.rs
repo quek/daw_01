@@ -36,8 +36,8 @@ fn event_item<'a>(
     });
 }
 
-/// r.md #96: View メニューの右カラムの段の開閉 (「ミキサー」= `B` / 「エディタ」= `Shift+B` / 「アレンジを畳む」=
-/// `Alt+B` と同じ経路)。閉じている段は画面から消えるので、マウスだけで戻す口をここに置く。
+/// r.md #96: View メニューの右カラムの段の開閉 (「ミキサー」= `B` / 「エディタ」= `Alt+B` / 「アレンジを畳む」=
+/// `Ctrl+Alt+B` と同じ経路)。閉じている段は画面から消えるので、マウスだけで戻す口をここに置く。
 /// `draw` の中に直接書かないのは `add_launcher_layout_items` と同じ理由 (不変条件 9)。
 fn add_panel_items<'a>(m: &mut daw_ui_core::widgets::menu::MenuBuilder<'a, AppData>) {
     event_item(m, "ミキサー", "daw.toggle_mixer_panel", AppEvent::ToggleMixerPanel);

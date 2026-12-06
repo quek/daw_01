@@ -3,7 +3,7 @@
 //!
 //! gui_01 の `Ui::tab_view_with_state` を使う。どのタブかは `app.cur.view.panels.editor_tab` (閉じても覚えている)、
 //! widget には `&mut usize` で渡す。タブクリックで `*selected` が書き換わるので、変化があれば
-//! `AppEvent::SelectEditorTab` で AppData に反映する。閉じているときは root が呼ばない (`Shift+B` で開閉)。
+//! `AppEvent::SelectEditorTab` で AppData に反映する。閉じているときは root が呼ばない (`Alt+B` で開閉)。
 
 use common::model::EditorTab;
 use daw_ui_core::{Edit, Ui};

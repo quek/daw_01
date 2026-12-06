@@ -22,7 +22,7 @@ impl AppData {
         self.unfold_arrangement_if_alone();
     }
 
-    /// `Shift+B`: エディタの段を開閉する (開くと前に見ていたタブ)。
+    /// `Alt+B`: エディタの段を開閉する (開くと前に見ていたタブ)。
     pub(crate) fn toggle_editor_panel(&mut self) {
         self.cur.view.panels.editor_open = !self.cur.view.panels.editor_open;
         self.unfold_arrangement_if_alone();
@@ -48,7 +48,7 @@ impl AppData {
         }
     }
 
-    /// `Alt+B`: アレンジを畳む / 戻す。下の段が 1 つも開いていなければ畳めない (右カラムが空になる)。アレンジの中を
+    /// `Ctrl+Alt+B`: アレンジを畳む / 戻す。下の段が 1 つも開いていなければ畳めない (右カラムが空になる)。アレンジの中を
     /// ドラッグしている間も畳まない (描かなくなった widget はドラッグの離しを見られず、戻したときに古い掴みで確定する)。
     pub(crate) fn toggle_arrangement_collapsed(&mut self) {
         let dragging = self.cur.peph.arrange_drag_active || self.cur.peph.arrange_xfer_drag_active;

@@ -623,9 +623,9 @@ pub enum AppEvent {
     SelectEditorTab(common::model::EditorTab),
     /// r.md #96: `B` (View メニュー「ミキサー」) で Mixer の段を開閉する (エディタの段はそのまま)。
     ToggleMixerPanel,
-    /// `Shift+B` (View メニュー「エディタ」) でエディタの段を開閉する (開くと前に見ていたタブ)。
+    /// `Alt+B` (View メニュー「エディタ」) でエディタの段を開閉する (開くと前に見ていたタブ)。
     ToggleEditorPanel,
-    /// `Alt+B` (View メニュー「アレンジを畳む」) でアレンジを畳む / 戻す。下の段が無いときは畳めない旨を
+    /// `Ctrl+Alt+B` (View メニュー「アレンジを畳む」) でアレンジを畳む / 戻す。下の段が無いときは畳めない旨を
     /// ステータスに出す。アレンジの中をドラッグしている間は畳まない。
     /// 下の段を全部閉じると畳む指定も外れる (`handler::panels`)。
     ToggleArrangementCollapsed,
