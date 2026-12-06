@@ -53,9 +53,11 @@ build script を通す (`scripts/check_windows.sh`)。`#[cfg(windows)]` の経�
 cpal の Linux の経路は ALSA なので、ALSA の既定デバイスが実際の出力に繋がっている必要がある。
 
 - PipeWire / PulseAudio のデスクトップ: 普通は既に繋がっている。
-- **WSLg**: WSLg の PulseAudio (`$PULSE_SERVER` = `/mnt/wslg/PulseServer`) へ ALSA を中継する。NixOS-WSL で PipeWire が
-  動いているなら PipeWire に WSLg への sink が無いと鳴らない (`wpctl status` で Sinks が空)。PipeWire に
-  `libpipewire-module-pulse-tunnel` を足すか、ALSA の既定を pulse plugin にする。
+- **WSLg**: WSLg の PulseAudio (`$PULSE_SERVER` = `/mnt/wslg/PulseServer`) へ ALSA を中継する必要がある (NixOS-WSL で
+  PipeWire が動いていても、PipeWire には WSLg への sink が無いので鳴らない — `wpctl status` で Sinks が空)。
+  **`nix develop` は WSLg を見つけると、ALSA の既定を pulse plugin へ向ける** (`flake.nix` の `alsaWslg`。システムの
+  設定は触らない)。dev shell の外で動かすなら、PipeWire に `libpipewire-module-pulse-tunnel` を足すか、ALSA の既定を
+  pulse plugin にする。
 - どれも開けないと daw_audio は音の出ない合成デバイスで起動する (ログに `falling back` と理由が出る)。
 - **アイドル park** (窓が非 active で無音が 5 秒続くと音の処理を止める) は、Linux では stream を止めず、
   コールバックの門を閉じて無音を書く (`daw_audio/src/device/system.rs`)。WSLg の PulseAudio は、止めた stream を

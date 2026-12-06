@@ -30,6 +30,18 @@
       # 動画 (rsmpeg = FFmpeg 7.1 の ABI)。Windows は BtbN の LGPL 版を third_party に置くが、Linux は nixpkgs の
       # 7.1 系 (flake.lock で版が固定される)。--enable-gpl の build だが daw_01 自体が GPL-3.0-or-later (NOTICE)。
       ffmpeg = pkgs.ffmpeg_7-headless;
+      # WSLg: ALSA の既定 (cpal の出入り口) を WSLg の PulseAudio ($PULSE_SERVER) へ向けた alsa.conf。NixOS-WSL の
+      # /etc/alsa/conf.d は既定を PipeWire にするが、PipeWire には WSLg への sink が無いので鳴らない。後ろに上書きを
+      # 重ねるだけでは効かない (/etc/alsa/conf.d は alsa.conf の @hooks で最後に読まれ、そちらが勝つ) ので、標準の
+      # alsa.conf から /etc/alsa/conf.d の読み込みを外し、既定を pulse にする。外し損ねたら build で落とす。
+      alsaWslg = pkgs.runCommand "alsa-wslg.conf" { } ''
+        sed '\|"/etc/alsa/conf.d"|d' ${pkgs.alsa-lib}/share/alsa/alsa.conf > $out
+        if grep -q '"/etc/alsa/conf.d"' $out; then
+          echo "alsa-wslg.conf: could not drop /etc/alsa/conf.d from alsa.conf" >&2
+          exit 1
+        fi
+        printf '%s\n' 'pcm.!default { type pulse }' 'ctl.!default { type pulse }' >> $out
+      '';
       # 実行時に dlopen されるもの (winit の X11 / Wayland、wgpu の Vulkan / GL)。
       # NixOS には /usr/lib が無いので LD_LIBRARY_PATH で渡す。
       runtimeLibs = with pkgs; [
@@ -80,6 +92,10 @@
           export FFMPEG_BINDING_PATH="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/daw_gui/ffmpeg/binding_ffmpeg_7.1_linux.rs"
           export FFMPEG_BIN_DIR="${ffmpeg.bin}/bin"
           export PATH="$FFMPEG_BIN_DIR:$PATH"
+          # WSLg のときだけ (他の Linux の ALSA の設定は触らない)。
+          if [ -S /mnt/wslg/PulseServer ]; then
+            export ALSA_CONFIG_PATH="${alsaWslg}"
+          fi
         '';
       };
     };
