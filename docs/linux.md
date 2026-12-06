@@ -57,6 +57,10 @@ cpal の Linux の経路は ALSA なので、ALSA の既定デバイスが実際
   動いているなら PipeWire に WSLg への sink が無いと鳴らない (`wpctl status` で Sinks が空)。PipeWire に
   `libpipewire-module-pulse-tunnel` を足すか、ALSA の既定を pulse plugin にする。
 - どれも開けないと daw_audio は音の出ない合成デバイスで起動する (ログに `falling back` と理由が出る)。
+- **アイドル park** (窓が非 active で無音が 5 秒続くと音の処理を止める) は、Linux では stream を止めず、
+  コールバックの門を閉じて無音を書く (`daw_audio/src/device/system.rs`)。WSLg の PulseAudio は、止めた stream を
+  出力先の休止後に再開すると音が流れ出さず、サーバーごと応答しなくなる (cpal だけで再現)。固まったら Windows 側で
+  `wsl --shutdown` して開き直す。
 
 ### RT スケジューリング
 
