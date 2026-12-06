@@ -82,14 +82,23 @@ cpal の Linux の経路は ALSA なので、ALSA の既定デバイスが実際
 
 ### プラグイン
 
-- CLAP: `~/.clap`、`/usr/lib/clap`、`CLAP_PATH` (CLAP の規定)。
+- CLAP: `~/.clap`、`/usr/lib/clap` (CLAP の規定)、nix の profile、`CLAP_PATH` (CLAP の規定)。
 - VST3: `~/.vst3`、`/usr/lib64/vst3`、`/usr/lib/vst3`、`/usr/local/lib64/vst3`、`/usr/local/lib/vst3`、exe の隣の
-  `vst3/` (SDK `module_linux.cpp`) と `VST3_PATH` (Linux の DAW の慣習)。
-- NixOS ではパッケージのプラグインが `/run/current-system/sw/lib/{clap,vst3}` 等に入るので、`CLAP_PATH` /
-  `VST3_PATH` でそこを渡す。
+  `vst3/` (SDK `module_linux.cpp`)、nix の profile、`VST3_PATH` (Linux の DAW の慣習)。
+- LV2 (**Linux だけ**。Windows のビルドは LV2 を読まない): `LV2_PATH`、無ければ `~/.lv2:/usr/local/lib/lv2:/usr/lib/lv2`
+  (lilv の既定) と nix の profile。RDF の読み込み・DSO・状態の直列化は lilv (`flake.nix` が渡す)、ホストの側は
+  `daw_plugin_host/src/lv2/` (module doc に一次情報)。
+- **nix の profile** = `/run/current-system/sw` (NixOS の `environment.systemPackages`)・`/etc/profiles/per-user/<user>`
+  (`users.users.<user>.packages` / home-manager の `useUserPackages`)・`~/.nix-profile` (`nix profile install`) の
+  `lib/{clap,vst3,lv2}` (`daw_plugin_host/src/plugin_paths.rs` の `nix_profile_lib_dirs`)。NixOS でパッケージを入れれば
+  環境変数なしで見える。
 - エディタ窓は X11 (daw_plugin_host が作る top-level。owner = daw_gui の本体窓 = `WM_TRANSIENT_FOR`)。
   プラグインの GUI の fd / タイマーは plugin-main の run loop に載る (CLAP `posix-fd-support` / `timer-support`、
-  VST3 `Linux::IRunLoop` — `daw_plugin_host/src/run_loop.rs`)。
+  VST3 `Linux::IRunLoop` — `daw_plugin_host/src/run_loop.rs`)。LV2 の UI は `ui:X11UI` だけを子窓として埋め込み、
+  ホストが `ui:idleInterface` の `idle()` を run loop の周期で呼ぶ。Gtk / Qt の UI しか無いプラグインはエディタ窓を
+  出さず、Par パネルで param を触る (`daw_plugin_host/src/lv2/ui.rs` の module doc)。
+- WSL では、プラグインの OpenGL の GUI を閉じた後にプロセス (のスレッド) が終わるときに落ちないよう、WSL の D3D12 の
+  ライブラリを起動時に読んだまま手放さない (`daw_plugin_host/src/wsl_quirks.rs`。renderer の dzn と同じ型)。
 - エディタ窓に focus があるときのホストのショートカット (Space / Shift+Space / Ctrl+S / Ctrl+Shift+W): **ホストが先に
   取る** (エディタ窓に passive key grab)。Windows は「プラグインが使わなかったキー」だけを取るが、X11 にはそれを
   見分ける作法が無い (`daw_plugin_host/src/editor_keys_linux.rs` の module doc)。プラグインのテキスト欄に Space を

@@ -13,7 +13,7 @@
 //! against teardown.
 //!
 //! Cross-half shared state is limited to lock-free primitives:
-//! `GuiParamEditQueue` (GUI → DSP edits), the render-mode flag, and the
+//! `GuiParamEditQueue` (GUI → DSP edits, `crate::gui_param_edits`), the render-mode flag, and the
 //! one-shot diagnostic flags drained by `stop_processing`.
 
 use std::ffi::c_void;
@@ -53,7 +53,7 @@ use crate::process_scaffold::{
 };
 use crate::vst3_events::{Vst3InEventList, Vst3OutEventList};
 use crate::vst3_host::{Vst3ComponentHandler, Vst3HostApp, Vst3PlugFrame};
-use crate::vst3_params::{GuiParamEditQueue, Vst3InParamChanges};
+use crate::{gui_param_edits::GuiParamEditQueue, vst3_params::Vst3InParamChanges};
 use crate::{vst3_enums, vst3_stream::{Vst3ReadStream, Vst3WriteStream}};
 
 // ====================================================================
@@ -1562,7 +1562,7 @@ impl LoadedPlugin for Vst3Plugin {
         Some((w, h))
     }
 
-    fn gui_set_scale(&self, scale: f64) -> Result<bool> {
+    fn gui_set_scale(&mut self, scale: f64) -> Result<bool> {
         // C1 (r.md #8): IPlugViewContentScaleSupport を実装する plugin に
         // DPI scale を渡す。非対応 plugin は自前で DPI を扱うので false。
         let Some(view) = self.view.as_ref() else {
@@ -1584,7 +1584,7 @@ impl LoadedPlugin for Vst3Plugin {
         }))
     }
 
-    fn gui_set_parent_hwnd(&self, hwnd: u64) -> Result<()> {
+    fn gui_set_parent_hwnd(&mut self, hwnd: u64) -> Result<()> {
         let view = self
             .view
             .as_ref()
@@ -1620,7 +1620,7 @@ impl LoadedPlugin for Vst3Plugin {
         Ok(())
     }
 
-    fn gui_show(&self) -> Result<bool> {
+    fn gui_show(&mut self) -> Result<bool> {
         // VST3 has no show/hide concept. Consider "attached" == shown.
         Ok(self.gui_attached.get())
     }

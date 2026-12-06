@@ -189,6 +189,16 @@ pub struct HostCallbacks {
     pub on_state_changed: Arc<dyn Fn() + Send + Sync>,
 }
 
+/// [`LoadedPlugin::idle_rate`]。並びは速さの順 (`max` が全 instance の要求)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum IdleRate {
+    None,
+    /// 見張り (数百 ms ごと)。
+    Slow,
+    /// UI の描画に追従する (十数 ms ごと)。
+    Fast,
+}
+
 /// `canResize` / `can_resize` の問い合わせ結果**と、その根拠** (r.md #65)。
 ///
 /// 生の戻り値を捨てて `bool` だけ返すと、ログには「false と判定した」しか残らず
@@ -347,6 +357,20 @@ impl HostCallbacks {
             editor_session: crate::user_edit::EditorSession::default(),
             on_state_changed: Arc::new(|| {}),
         }
+    }
+
+    /// プラグイン起点のリサイズ (CLAP `request_resize` / VST3 `resizeView` / LV2 `ui:resize`) の共通部分 (r.md #65)。
+    /// エディタ窓が開いていて plugin-main からの呼び出しなら **同じコールスタックで** 窓を直し、そうでなければ
+    /// (GUI 未 open / 別スレッド) plugin-main の非同期経路 (`on_request_resize`) へ積む。再入の拒否
+    /// (`Rejected`) は **積み直さない** — 「拒否」と伝えたリサイズが後から効くと、プラグインと窓が食い違う。
+    /// 結果を各フォーマットの戻り値に写すのは呼び側。
+    pub fn plugin_resize(&self, width: u32, height: u32) -> crate::editor_window::PluginResizeOutcome {
+        let hwnd = self.editor_hwnd.load(std::sync::atomic::Ordering::Acquire);
+        let outcome = crate::editor_window::plugin_requested_resize(hwnd, width, height);
+        if outcome == crate::editor_window::PluginResizeOutcome::NotApplicable {
+            (self.on_request_resize)(width, height);
+        }
+        outcome
     }
 
     /// r.md #160: plugin が「中身が変わった」と報告した (`what` = どの口か。ログ用)。ユーザーの手による変更と
@@ -694,6 +718,17 @@ pub trait LoadedPlugin: Send {
     /// で予約した main-thread task を 1 回実行する。他 format は no-op。
     fn on_main_thread(&mut self) {}
 
+    /// plugin-main の周期の仕事 ([`Self::idle`]) をどの速さで要るか (plugin-main の host timer が、全 instance の
+    /// 最も速い要求に合わせて回る — `crate::os_loop`)。規格がホストに周期の呼び出しを求めるもの (LV2 の
+    /// `ui:idleInterface`) と、通知の口が無い値の見張り (LV2 の latency ポート) のため。CLAP / VST3 は通知・登録の口が
+    /// あるので要らない (既定)。
+    fn idle_rate(&self) -> IdleRate {
+        IdleRate::None
+    }
+
+    /// plugin-main の周期の仕事 ([`Self::idle_rate`] が `None` でない間)。
+    fn idle(&mut self) {}
+
     // --- render-mode hint -------------------------------------------------
     /// Realtime / Offline hint. CLAP は `clap_plugin_render.set`、VST3 は
     /// per-buffer `ProcessData::processMode` 切替 (audio half と共有の
@@ -802,9 +837,9 @@ pub trait LoadedPlugin: Send {
     fn gui_is_embed_supported(&self) -> bool;
     fn gui_create_embedded(&mut self) -> Result<()>;
     fn gui_get_size(&self) -> Option<(u32, u32)>;
-    fn gui_set_scale(&self, scale: f64) -> Result<bool>;
-    fn gui_set_parent_hwnd(&self, hwnd: u64) -> Result<()>;
-    fn gui_show(&self) -> Result<bool>;
+    fn gui_set_scale(&mut self, scale: f64) -> Result<bool>;
+    fn gui_set_parent_hwnd(&mut self, hwnd: u64) -> Result<()>;
+    fn gui_show(&mut self) -> Result<bool>;
     fn gui_hide(&self) -> Result<()>;
     fn gui_destroy(&mut self);
     /// r.md #65: エディタ窓の WNDPROC がサイズ交渉に使う借用ハンドル
@@ -824,6 +859,9 @@ pub trait LoadedPlugin: Send {
 /// `plugin_id` narrows to a specific descriptor inside a multi-plugin
 /// library; empty means "pick the first descriptor".
 ///
+/// `audio` は読み込む時点の session の形式。LV2 は instantiate にこれが要る (`lv2.h` `instantiate` の
+/// `sample_rate`、`buf-size.ttl` の block 長の option)。CLAP / VST3 は activate で受け取るので見ない。
+///
 /// `modules` は **パス単位で 1 つ** のモジュール (`LoadLibrary` + entry + factory) を
 /// 持つ cache。同じプラグインを N 本立てても DSO を読み直さない
 /// ([`crate::module_cache`] の module doc に一次情報と理由)。
@@ -832,6 +870,7 @@ pub fn load_plugin(
     format: PluginFormat,
     path: &Path,
     plugin_id: &str,
+    audio: LoadAudioFormat,
     callbacks: HostCallbacks,
 ) -> Result<Box<dyn LoadedPlugin>> {
     match format {
@@ -852,7 +891,25 @@ pub fn load_plugin(
             let uri = path.to_string_lossy();
             builtin::load_builtin(&uri, callbacks)
         }
+        #[cfg(target_os = "linux")]
+        PluginFormat::Lv2 => {
+            let world = modules.lv2_world()?;
+            let plugin = crate::lv2::Lv2Plugin::load(world, path, plugin_id, audio, callbacks)?;
+            Ok(Box::new(plugin) as Box<dyn LoadedPlugin>)
+        }
+        #[cfg(not(target_os = "linux"))]
+        PluginFormat::Lv2 => {
+            let _ = audio;
+            anyhow::bail!("LV2 plugins are supported on Linux only ({})", path.display())
+        }
     }
+}
+
+/// [`load_plugin`] の `audio` (読み込む時点の session の形式)。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LoadAudioFormat {
+    pub sample_rate: f64,
+    pub max_frames: u32,
 }
 
 #[cfg(test)]

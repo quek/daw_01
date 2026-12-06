@@ -56,6 +56,11 @@
 //!   **64bit ホストがここを足すとロードできない 32bit DLL を並べるだけ**なので
 //!   足さない。 探索順は User → Global → Application。
 //!
+//! - nix の profile (Linux): `/usr/lib` を持たない NixOS では、パッケージのプラグインは profile の `lib` の下に並ぶ
+//!   (NixOS の `environment.pathsToLink` に `/lib`)。nixpkgs の lilv が既定の LV2 の探索パスに
+//!   `~/.nix-profile/lib/lv2` と `/run/current-system/sw/lib/lv2` を足しているのと同じ考え方で、CLAP / VST3 / LV2 の
+//!   既定に profile を足す ([`nix_profile_lib_dirs`])。nix の無い Linux では存在しないので何も足さない。
+//!
 //! ## 「無い」と「該当しない」を区別する
 //!
 //! [`clap_search_roots`] / [`vst3_search_roots`] は **存在するディレクトリだけ**を
@@ -105,9 +110,8 @@ pub fn vst3_search_roots() -> Vec<PathBuf> {
 /// Application              : /$APPFOLDER/vst3/
 /// ```
 ///
-/// 加えて `VST3_PATH` (`PATH` と同じ `:` 区切り) を見る。仕様には無いが Linux の DAW (Ardour / Carla) が読む慣習で、
-/// `/usr/lib` を持たない NixOS ではプラグインのパッケージが入る場所 (`/run/current-system/sw/lib/vst3` 等) を
-/// これで渡すのが普通 (CLAP の `CLAP_PATH` と同じ役)。
+/// 加えて nix の profile の `lib/vst3` ([`nix_profile_lib_dirs`]) と、`VST3_PATH` (`PATH` と同じ `:` 区切り) を見る。
+/// `VST3_PATH` は仕様には無いが Linux の DAW (Ardour / Carla) が読む慣習 (CLAP の `CLAP_PATH` と同じ役)。
 #[cfg(target_os = "linux")]
 pub fn vst3_search_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
@@ -123,8 +127,62 @@ pub fn vst3_search_roots() -> Vec<PathBuf> {
     {
         roots.push(app_dir.join("vst3"));
     }
+    roots.extend(nix_profile_lib_dirs().into_iter().map(|d| d.join("vst3")));
     roots.extend(env_path_list("VST3_PATH"));
     existing_unique(roots)
+}
+
+/// nix の profile の `lib` (module doc。存在するかは使う側が見る)。
+/// - `/run/current-system/sw` — NixOS の `environment.systemPackages`
+/// - `/etc/profiles/per-user/<user>` — `users.users.<user>.packages` / home-manager の `useUserPackages`
+/// - `~/.nix-profile` — `nix profile install` / standalone の home-manager
+///
+/// ユーザー名は環境変数 (`$USER`) ではなく OS に聞く (module doc の「なぜ環境変数から組み立てないか」)。
+#[cfg(target_os = "linux")]
+pub fn nix_profile_lib_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![PathBuf::from("/run/current-system/sw/lib")];
+    if let Some(user) = user_name() {
+        dirs.push(Path::new("/etc/profiles/per-user").join(user).join("lib"));
+    }
+    if let Some(home) = dirs::home_dir() {
+        dirs.push(home.join(".nix-profile/lib"));
+    }
+    dirs
+}
+
+/// 自分のユーザー名 (`getpwuid_r(getuid())`)。
+#[cfg(target_os = "linux")]
+fn user_name() -> Option<std::ffi::OsString> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut buf = vec![0 as libc::c_char; 16 * 1024];
+    let mut result = std::ptr::null_mut();
+    // SAFETY: buffer と出力先は呼び出しの間生きている。成功したら `pw_name` は `buf` の中を指す NUL 終端の文字列。
+    let rc = unsafe { libc::getpwuid_r(libc::getuid(), &raw mut pwd, buf.as_mut_ptr(), buf.len(), &raw mut result) };
+    if rc != 0 || result.is_null() || pwd.pw_name.is_null() {
+        return None;
+    }
+    let name = unsafe { std::ffi::CStr::from_ptr(pwd.pw_name) };
+    Some(std::ffi::OsStr::from_bytes(name.to_bytes()).to_owned())
+}
+
+/// LV2 の探索パス (lilv の `LILV_OPTION_LV2_PATH` に渡す、`:` 区切り)。`LV2_PATH` が設定されていれば `None` —
+/// lilv がそれを読む (lilv.h: この option は「overrides the LV2_PATH from the environment」なので、ユーザーの指定を
+/// 潰さないよう渡さない)。中身は lilv の Linux の既定 (`~/.lv2:/usr/local/lib/lv2:/usr/lib/lv2`) に nix の profile
+/// ([`nix_profile_lib_dirs`]) を足したもの。
+#[cfg(target_os = "linux")]
+pub fn lv2_search_path() -> Option<std::ffi::OsString> {
+    if std::env::var_os("LV2_PATH").is_some() {
+        return None;
+    }
+    let mut roots = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        roots.push(home.join(".lv2"));
+    }
+    roots.push(PathBuf::from("/usr/local/lib/lv2"));
+    roots.push(PathBuf::from("/usr/lib/lv2"));
+    roots.extend(nix_profile_lib_dirs().into_iter().map(|d| d.join("lv2")));
+    std::env::join_paths(roots).ok()
 }
 
 #[cfg(windows)]
@@ -155,6 +213,8 @@ fn standard_clap_roots() -> Vec<PathBuf> {
         roots.push(home.join(".clap"));
     }
     roots.push(PathBuf::from("/usr/lib/clap"));
+    #[cfg(target_os = "linux")]
+    roots.extend(nix_profile_lib_dirs().into_iter().map(|d| d.join("clap")));
     roots
 }
 

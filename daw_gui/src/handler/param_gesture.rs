@@ -163,6 +163,8 @@ impl AppData {
     ///   書いているが ("handle the timeout itself")、同じ文書はプログラム変更で値が少ししか変わらないときにも
     ///   `performEdit` を使うとしていて、host からはホイールと窓の中のプリセットボタンを区別できない。補うと、プリセットを
     ///   替えただけで `A` の的が動き、Latch / Write では変わった全 param にレーンができる。
+    /// - **LV2**: 補わない (VST3 と同じ理由)。UI の `write_function` は `ui:touch` の無いプリセットの切り替えでも
+    ///   来るので、ホストからは手で回したのと区別できない。
     pub(crate) fn infer_plugin_window_gesture(&mut self, key: DeviceParamKey) {
         if !self.plugin_window_gesture_inferable(key) || !self.cur.pipc.inferred_plugin_gestures.insert(key) {
             return;

@@ -140,6 +140,10 @@ name = "pdc_real_vst3"
 required-features = ["script"]
 
 [[test]]
+name = "lv2_real"
+required-features = ["script"]
+
+[[test]]
 name = "scale_smoke"
 required-features = ["script"]
 

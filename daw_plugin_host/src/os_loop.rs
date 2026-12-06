@@ -92,6 +92,51 @@ fn dispatch_with_modal_pump(host: &mut PluginHost, msg: &MSG) {
     MODAL_PUMP_HOST.set(std::ptr::null_mut());
 }
 
+/// plugin-main 自身の周期 timer の一揃い。どれも要るときだけ回す ([`Self::sync`] — 止まっている timer は
+/// plugin-main を起こさない)。
+pub(crate) struct HostTimers {
+    /// (r.md #5 ARA2) ARA の document の `notifyModelUpdates`。ARA の session が居る間。
+    ara: thread_timer::ThreadTimer,
+    /// r.md #138: 鍵盤の名前の取り直し。エディタ窓が開いている間。
+    key_names: thread_timer::ThreadTimer,
+    /// プラグインの周期の仕事 (`LoadedPlugin::idle`)。全 instance の最も速い要求 (`idle_rate`) の timer だけ回す。
+    idle_fast: thread_timer::ThreadTimer,
+    idle_slow: thread_timer::ThreadTimer,
+}
+
+impl HostTimers {
+    /// [`crate::plugin_instance::IdleRate::Fast`] の周期。LV2 の UI の `idle()` (再描画と入力の処理) が描画に追従する間隔
+    /// (jalv も画面の更新に合わせて回す)。
+    pub(crate) const IDLE_FAST_MS: u32 = 16;
+    /// [`crate::plugin_instance::IdleRate::Slow`] の周期。通知の無い値 (LV2 の latency ポート) の変化に気付くまでの遅れ。
+    const IDLE_SLOW_MS: u32 = 250;
+
+    pub(crate) fn new() -> Self {
+        Self {
+            ara: thread_timer::ThreadTimer::new(crate::ARA_NOTIFY_TIMER_MS),
+            key_names: thread_timer::ThreadTimer::new(crate::key_names::POLL_MS),
+            idle_fast: thread_timer::ThreadTimer::new(Self::IDLE_FAST_MS),
+            idle_slow: thread_timer::ThreadTimer::new(Self::IDLE_SLOW_MS),
+        }
+    }
+
+    /// host の今の状態に合わせて回す / 止める (loop の毎周回)。
+    pub(crate) fn sync(&mut self, host: &PluginHost) {
+        use crate::plugin_instance::IdleRate;
+        self.ara.sync(host.has_any_ara_session());
+        self.key_names.sync(host.has_open_editor());
+        let rate = host.idle_rate();
+        self.idle_fast.sync(rate == IdleRate::Fast);
+        self.idle_slow.sync(rate == IdleRate::Slow);
+    }
+
+    pub(crate) fn stop_all(&mut self) {
+        for t in [&mut self.ara, &mut self.key_names, &mut self.idle_fast, &mut self.idle_slow] {
+            t.sync(false);
+        }
+    }
+}
+
 /// [`wait_and_dispatch`] の結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Waited {
@@ -105,12 +150,7 @@ pub(crate) enum Waited {
 /// plugin-main の 1 回の待ち: 何かが来るまで寝て、来た OS のメッセージ (timer / 窓) を配る。
 /// 命令の queue は呼び側が loop の頭で見る。
 #[cfg(windows)]
-pub(crate) fn wait_and_dispatch(
-    host: &mut PluginHost,
-    _inbox: &loop_wake::Inbox,
-    ara_timer: &mut thread_timer::ThreadTimer,
-    key_names_timer: &mut thread_timer::ThreadTimer,
-) -> Waited {
+pub(crate) fn wait_and_dispatch(host: &mut PluginHost, _inbox: &loop_wake::Inbox, timers: &mut HostTimers) -> Waited {
     unsafe {
         let mut msg = MSG::default();
         let ret = GetMessageW(&mut msg, Some(HWND(std::ptr::null_mut())), 0, 0);
@@ -121,11 +161,13 @@ pub(crate) fn wait_and_dispatch(
         // `WH_GETMESSAGE` フック (= この `GetMessageW` の内側でも、 プラグインが自前で
         // 回す `PeekMessageW` の内側でも同じ判定)。 飲み込まれたものは `WM_NULL` に
         // なって降りてくるので、 ここで特別扱いする分岐は無い。
-        if ara_timer.fired(&msg) {
+        if timers.ara.fired(&msg) {
             // (r.md #5 ARA2) Pump every ARA document's deferred analysis.
             host.notify_ara_model_updates();
-        } else if key_names_timer.fired(&msg) {
+        } else if timers.key_names.fired(&msg) {
             host.poll_key_names();
+        } else if timers.idle_fast.fired(&msg) || timers.idle_slow.fired(&msg) {
+            host.idle_plugins();
         } else if msg.message != WM_COMMAND_WAKE {
             // r.md #65: この dispatch の中でキャプション / サイズ枠のドラッグが
             // 始まると `DefWindowProc` の modal ループへ入って戻ってこない。
@@ -139,21 +181,23 @@ pub(crate) fn wait_and_dispatch(
 /// plugin-main の 1 回の待ち (Linux): 何かが来るまで寝て、来たものを配る ([`pump_os_linux`])。期限の来た
 /// plugin-main 自身の timer もここで回す。
 #[cfg(target_os = "linux")]
-pub(crate) fn wait_and_dispatch(
-    host: &mut PluginHost,
-    inbox: &loop_wake::Inbox,
-    ara_timer: &mut thread_timer::ThreadTimer,
-    key_names_timer: &mut thread_timer::ThreadTimer,
-) -> Waited {
-    let deadline = [ara_timer.deadline(), key_names_timer.deadline()].into_iter().flatten().min();
+pub(crate) fn wait_and_dispatch(host: &mut PluginHost, inbox: &loop_wake::Inbox, timers: &mut HostTimers) -> Waited {
+    let deadline = [&timers.ara, &timers.key_names, &timers.idle_fast, &timers.idle_slow]
+        .into_iter()
+        .filter_map(thread_timer::ThreadTimer::deadline)
+        .min();
     pump_os_linux(Some(inbox), deadline);
     let now = Instant::now();
-    if ara_timer.take_due(now) {
+    if timers.ara.take_due(now) {
         // (r.md #5 ARA2) Pump every ARA document's deferred analysis.
         host.notify_ara_model_updates();
     }
-    if key_names_timer.take_due(now) {
+    if timers.key_names.take_due(now) {
         host.poll_key_names();
+    }
+    // 両方が同じ周回に来ても 1 回 (どちらも「周期の仕事を 1 回」)。
+    if timers.idle_fast.take_due(now) | timers.idle_slow.take_due(now) {
+        host.idle_plugins();
     }
     Waited::Woke
 }

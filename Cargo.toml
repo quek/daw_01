@@ -74,6 +74,11 @@ cpal = "0.17"
 # when 0.6.x stabilizes its docs.
 symphonia = { version = "0.5", default-features = false, features = ["wav", "aiff", "ogg", "isomp4", "pcm", "adpcm", "flac", "mp3", "vorbis", "aac", "alac"] }
 libloading = "0.8"
+# LV2 の C ヘッダ (LV2 1.18) の binding。daw_plugin_host の `lv2` (Linux のみ) が使う。lilv の関数は自前の
+# extern (`daw_plugin_host/src/lv2/ffi.rs`) — lilv-sys は別の型系統 (lv2_raw) を引き込み、LV2 の型が 2 通りになる。
+lv2-sys = "2"
+# daw_plugin_host の build.rs (Linux): lilv-0 のリンク。
+pkg-config = "0.3"
 # Linux の OS の口 (futex / signal / prctl / poll ...)。3 crate で同じ定義を使う。
 libc = "0.2"
 # Linux の X11 (daw_gui: 窓の transient / smoke test の撮影、daw_plugin_host: エディタ窓)。feature を 1 か所に

@@ -266,10 +266,17 @@ impl Drop for ClapModule {
 /// 値は `Weak` — 生きているインスタンスが 1 本も無くなったらモジュールも畳まれ、次の
 /// 読み込みで作り直される。cache が強参照を持つと「使っていない DLL が常駐し続ける」
 /// 別の負債になる。
+///
+/// LV2 は DSO の読み込みを lilv が持つ (`lilv_plugin_instantiate` / `lilv_instance_free`) ので、ここで持つのは
+/// lilv の world 1 つ (RDF の読み込みはプロセスに 1 回、`crate::lv2::Lv2World`)。
 #[derive(Default)]
 pub struct ModuleCache {
     vst3: HashMap<PathBuf, Weak<Vst3Module>>,
     clap: HashMap<PathBuf, Weak<ClapModule>>,
+    /// 一度読んだら持ち続ける (instance が 0 本になるたびに全 bundle の manifest を読み直さない。後から入れた
+    /// bundle は `Lv2World::find_plugin` がその bundle だけ読み足す)。
+    #[cfg(target_os = "linux")]
+    lv2: Option<Arc<crate::lv2::Lv2World>>,
 }
 
 impl ModuleCache {
@@ -299,6 +306,17 @@ impl ModuleCache {
         let module = Arc::new(ClapModule::load(path)?);
         self.clap.insert(key, Arc::downgrade(&module));
         Ok(module)
+    }
+
+    /// LV2 の world (最初の LV2 の読み込みで `LV2_PATH` を読む)。
+    #[cfg(target_os = "linux")]
+    pub fn lv2_world(&mut self) -> Result<Arc<crate::lv2::Lv2World>> {
+        if let Some(w) = &self.lv2 {
+            return Ok(Arc::clone(w));
+        }
+        let w = Arc::new(crate::lv2::Lv2World::load_all()?);
+        self.lv2 = Some(Arc::clone(&w));
+        Ok(w)
     }
 
     /// 生存参照を失った項目を落とす。読み込みのたびに呼ぶほどではないので、

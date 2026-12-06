@@ -13,38 +13,8 @@ use clap_sys::host::clap_host;
 use clap_sys::plugin::clap_plugin;
 use clap_sys::version::CLAP_VERSION;
 
+use crate::audio_thread::is_audio_thread;
 use crate::plugin_instance::HostCallbacks;
-
-thread_local! {
-    /// この thread がいま CLAP の audio-thread か。[`as_audio_thread`] の中だけ `true`。
-    /// CLAP `thread_check` の応答に使う。
-    static IS_AUDIO_THREAD: Cell<bool> = const { Cell::new(false) };
-}
-
-/// CLAP の `[audio-thread]` の関数 (`start_processing` / `stop_processing` / `reset` / `process`) を `f` で呼ぶ間だけ、
-/// 呼んでいる thread を audio-thread と申告する。
-///
-/// `ext/thread-check.h`: audio-thread は特定の OS thread ではなく、host は 1 instance につき同時に 1 本だけと保証できれば
-/// **main thread を含むどの thread を audio-thread と見なしてもよい** (thread pool で `process()` の thread が変わってもよい)。
-/// その排他は呼び側の契約が持つ — `process()` は worker が 1 instance を同時に 1 本だけ回し、それ以外は worker を止めた
-/// 区間 (`detach_and_quiesce`) か worker へ渡す前 (読み込み) に plugin-main thread から呼ぶ。worker だけを申告していた
-/// ころは、その区間の `start_processing` で Surge XT が「wrong thread」を出していた。
-///
-/// 抜けるとき (unwind も) に入る前の値へ戻す (入れ子でも外側の申告を壊さない)。RT 安全: thread-local の読み書きだけ。
-pub(crate) fn as_audio_thread<R>(f: impl FnOnce() -> R) -> R {
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            IS_AUDIO_THREAD.with(|c| c.set(self.0));
-        }
-    }
-    let _restore = Restore(IS_AUDIO_THREAD.with(|c| c.replace(true)));
-    f()
-}
-
-fn is_audio_thread_tls() -> bool {
-    IS_AUDIO_THREAD.with(|c| c.get())
-}
 
 /// エディタを埋め込む窓の種類 (CLAP `gui.h`: `CLAP_WINDOW_API_WIN32` = HWND / `CLAP_WINDOW_API_X11` = X11 の
 /// Window id)。エディタ窓は daw_plugin_host が作る top-level (`crate::editor_window`)。
@@ -298,11 +268,11 @@ mod linux {
 // --- clap_host_thread_check entries --------------------------------------
 
 unsafe extern "C" fn thread_check_is_main_thread(_host: *const clap_host) -> bool {
-    !is_audio_thread_tls()
+    !is_audio_thread()
 }
 
 unsafe extern "C" fn thread_check_is_audio_thread(_host: *const clap_host) -> bool {
-    is_audio_thread_tls()
+    is_audio_thread()
 }
 
 /// CLAP `clap_host.request_restart` — plugin が deactivate → activate の
@@ -439,19 +409,15 @@ unsafe extern "C" fn gui_request_resize(
         editor_hwnd = format!("{hwnd:#x}"),
         "CLAP clap_host_gui.request_resize"
     );
-    let outcome = crate::editor_window::plugin_requested_resize(hwnd, width, height);
+    let outcome = this.callbacks.plugin_resize(width, height);
     let accepted = match outcome {
         PluginResizeOutcome::Applied => true,
         // ヘッダ: *"If the host returns false, the new size is rejected."*
-        // 再入拒否は **非同期経路へ積み直さない** (拒否と伝えた値が後から効くのを防ぐ)。
         PluginResizeOutcome::Rejected => false,
-        // GUI 未 open / main-thread 以外からの呼び出し。ヘッダが明示的に許す非同期 ack:
+        // GUI 未 open / main-thread 以外からの呼び出し (非同期経路へ積んだ)。ヘッダが明示的に許す非同期 ack:
         // *"if not called from the main thread, then a return value simply means that the
         // host acknowledged the request and will process it asynchronously."*
-        PluginResizeOutcome::NotApplicable => {
-            (this.callbacks.on_request_resize)(width, height);
-            true
-        }
+        PluginResizeOutcome::NotApplicable => true,
     };
     tracing::info!(
         target: "editor_resize",

@@ -48,7 +48,8 @@ use clap_sys::process::clap_process;
 use clap_sys::stream::{clap_istream, clap_ostream};
 use common::protocol::RenderMode;
 
-use crate::clap_host::{Host, as_audio_thread};
+use crate::audio_thread::as_audio_thread;
+use crate::clap_host::Host;
 use crate::clap_ports::{
     GetExtFn, query_aux_input_channels, query_aux_output_channels, query_output_channel_count,
     query_port_channel_count,
@@ -1173,7 +1174,7 @@ impl LoadedPlugin for ClapPlugin {
 
     /// Tells the plugin the host-side scaling factor. Returning `false` is
     /// allowed (plugin preferred to compute its own scale).
-    fn gui_set_scale(&self, scale: f64) -> Result<bool> {
+    fn gui_set_scale(&mut self, scale: f64) -> Result<bool> {
         let gui = self.gui_ref().context("plugin has no gui extension")?;
         let Some(f) = gui.set_scale else {
             // Optional entry; treat missing as "plugin ignored the scale".
@@ -1195,7 +1196,7 @@ impl LoadedPlugin for ClapPlugin {
     }
 
     /// Embed into the given host window (Windows: HWND / Linux: X11 Window id — `u64` で受ける)。
-    fn gui_set_parent_hwnd(&self, hwnd: u64) -> Result<()> {
+    fn gui_set_parent_hwnd(&mut self, hwnd: u64) -> Result<()> {
         let gui = self.gui_ref().context("plugin has no gui extension")?;
         let f = gui.set_parent.context("gui.set_parent is null")?;
         // `set_parent` の内側から `request_resize` を投げるプラグインがあるので、
@@ -1212,7 +1213,7 @@ impl LoadedPlugin for ClapPlugin {
 
     /// Calls `gui.show`. `Ok(false)` = the plugin returned false (VCV Rack 2
     /// does even after successfully showing).
-    fn gui_show(&self) -> Result<bool> {
+    fn gui_show(&mut self) -> Result<bool> {
         let gui = self.gui_ref().context("plugin has no gui extension")?;
         let f = gui.show.context("gui.show is null")?;
         Ok(unsafe { f(self.plugin) })

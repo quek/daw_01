@@ -21,7 +21,7 @@ use common::plugin_format::PluginFormat;
 
 use crate::clap_plugin::{c_str_to_string as cstr_to_string, read_feature_list};
 
-/// システムの CLAP/VST3 プラグインを列挙し、builtin と合わせた `PluginDatabase` を返す。
+/// システムの CLAP/VST3 (Linux では LV2 も) のプラグインを列挙し、builtin と合わせた `PluginDatabase` を返す。
 /// CLAP は descriptor をフル列挙 (安価)、VST3 は各 bundle の factory を読んで class ごとに
 /// entry 化する。個別ファイルのエラーはログ + skip (1 つの壊れたプラグインが全体を止めない)。
 /// port 構成は probe しない (`port_probe_version = 0`)。GUI 側 rescan が probe subprocess で上書きする。
@@ -86,6 +86,10 @@ pub fn scan_system() -> Result<PluginDatabase> {
             tracing::warn!(error = ?e, "VST3 directory enumeration failed");
         }
     }
+
+    // --- LV2 branch (Linux): TTL を読むだけ (DSO を読まない)。ポート構成もここで確定する。
+    #[cfg(target_os = "linux")]
+    entries.extend(crate::lv2::scan::scan_lv2());
 
     Ok(PluginDatabase::new(
         entries,

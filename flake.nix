@@ -76,6 +76,8 @@
           openssl # reqwest (native-tls)
           ffmpeg.lib
           ffmpeg.dev
+          # LV2 のホスト (daw_plugin_host の `lv2`。build.rs が pkg-config で lilv-0 を引く)。
+          lilv
         ] ++ runtimeLibs;
         # ALSA の plugin (libasound_module_pcm_pulse.so) の置き場。NixOS は既定の検索先に無い。
         ALSA_PLUGIN_DIR = "${pkgs.alsa-plugins}/lib/alsa-lib";
@@ -92,6 +94,10 @@
           export FFMPEG_BINDING_PATH="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/daw_gui/ffmpeg/binding_ffmpeg_7.1_linux.rs"
           export FFMPEG_BIN_DIR="${ffmpeg.bin}/bin"
           export PATH="$FFMPEG_BIN_DIR:$PATH"
+          # LV2 のホストのテスト (daw_plugin_host `lv2::tests`) が読む実物の LV2 bundle (MDA: 音源 + エフェクト、UI 無し)。
+          export DAW01_TEST_LV2_MDA="${pkgs.mda_lv2}/lib/lv2/mda.lv2"
+          # x42 (transport を読むステップシーケンサ / worker を使う畳み込み / X11 の UI)。bundle の親ディレクトリ。
+          export DAW01_TEST_LV2_X42="${pkgs.x42-plugins}/lib/lv2"
           # WSLg のときだけ (他の Linux の ALSA の設定は触らない)。
           if [ -S /mnt/wslg/PulseServer ]; then
             export ALSA_CONFIG_PATH="${alsaWslg}"

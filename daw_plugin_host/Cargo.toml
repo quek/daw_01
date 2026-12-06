@@ -44,6 +44,12 @@ libc.workspace = true
 # プラグインのエディタ窓 (X11 の top-level、`editor_window_linux.rs`)。pure Rust の接続 (libxcb 不要)。
 # `xinput`: ユーザーがエディタ窓に触れたかを XInput2 の raw 入力で知る (r.md #160 の `user_edit`)。
 x11rb.workspace = true
+# LV2 のホスト (`src/lv2/`)。LV2 は Linux でだけ読む (Windows のビルドに lilv を持ち込まない)。
+lv2-sys.workspace = true
+
+[build-dependencies]
+# Linux: lilv-0 のリンク (build.rs)。
+pkg-config.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

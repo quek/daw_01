@@ -302,9 +302,11 @@ fn daw_set_slot_plugin(
     let format = match format_str.as_str() {
         "clap" => PluginFormat::Clap,
         "vst3" => PluginFormat::Vst3,
+        // path = `.lv2` bundle のディレクトリ、id = plugin の URI。
+        "lv2" => PluginFormat::Lv2,
         s => {
             return Err(JsNativeError::range()
-                .with_message(format!("invalid format {s:?}; expected 'clap' or 'vst3'"))
+                .with_message(format!("invalid format {s:?}; expected 'clap', 'vst3' or 'lv2'"))
                 .into());
         }
     };

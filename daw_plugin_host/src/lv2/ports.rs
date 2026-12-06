@@ -1,0 +1,323 @@
+//! LV2 プラグインのポート構成 (TTL に書かれたもの。インスタンスを作らずに読める)。
+//!
+//! 一次情報: `lv2core.ttl` (ポートの class / property / designation)、`atom.ttl` (`atom:supports`)、
+//! `resize-port.ttl` (`rsz:minimumSize`)、`port-props.ttl` (`pprops:notOnGUI` / `notAutomatic`)。
+//!
+//! daw_01 の音の口との対応:
+//! - main の音声入力 = `lv2:isSideChain` の付かない AudioPort 入力 (先頭から ch 0, 1, …)、出力も同じ。
+//! - sidechain = `lv2:isSideChain` の AudioPort 入力 (aux 入力 port 0)。
+//! - note の入力 / 出力 = `midi:MidiEvent` を `atom:supports` する AtomPort (それぞれ最初の 1 つ)。
+//! - param = 指定 (designation) の無い ControlPort 入力。id は **ポートの index** (TTL が定める安定な番号)。
+//!
+//! audio thread が毎 buffer 見るポートは、読むときに一覧 (`designated_inputs` / `control_outputs` …) にしておく
+//! (全ポートを毎 buffer 舐めない — プラグインによっては数百ある)。
+
+use std::ffi::{CStr, CString};
+
+use anyhow::{Context, Result};
+
+use common::protocol::{PluginParamInfo, plugin_param_flags};
+
+use super::ffi::{self, LilvPlugin, LilvPort};
+use super::world::{Lv2World, OwnedNode, node_f32, node_string};
+
+/// atom ポートの既定の容量 (byte)。`rsz:minimumSize` がこれより大きければそちら。jalv の既定
+/// (`jalv_update_port_buffer_size` の `buffer_size`、midi 用に 4096 × 型の数) と同じ桁。
+pub const DEFAULT_ATOM_CAPACITY: usize = 16 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PortKind {
+    Audio,
+    Control { min: f32, max: f32, default: f32 },
+    Atom { midi: bool, time: bool, capacity: usize },
+    Cv,
+    /// 型を知らないが接続が任意 (`lv2:connectionOptional`) のポート。NULL のまま走らせる (lv2core.ttl
+    /// `connectionOptional`: 「the host MAY connect it to NULL」)。
+    Unconnected,
+}
+
+/// ControlPort の指定 (`lv2:designation`) のうち、ホストが値を持つもの。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Designation {
+    None,
+    /// `lv2:freeWheeling` — 書き出し (offline) 中は 1。
+    FreeWheeling,
+    /// `lv2:enabled` — 常に 1 (daw_01 の bypass はホスト側で済ませる)。
+    Enabled,
+    /// `lv2:latency` / `lv2:reportsLatency` — プラグインが出す latency (sample)。
+    Latency,
+}
+
+#[derive(Debug, Clone)]
+pub struct PortInfo {
+    pub index: u32,
+    pub symbol: CString,
+    pub name: String,
+    pub input: bool,
+    pub kind: PortKind,
+    pub designation: Designation,
+    pub side_chain: bool,
+    /// `lv2:integer` / `lv2:toggled` / `lv2:enumeration` — 離散値。
+    pub stepped: bool,
+    /// `lv2:sampleRate` — 範囲は sample rate の倍数 (読むときに掛けてある。sample rate が変われば読み直す)。
+    pub sample_rate_relative: bool,
+    pub not_on_gui: bool,
+    pub not_automatic: bool,
+}
+
+impl PortInfo {
+    pub fn is_param(&self) -> bool {
+        self.input && matches!(self.kind, PortKind::Control { .. }) && self.designation == Designation::None
+    }
+}
+
+/// プラグイン 1 つのポート構成。
+#[derive(Debug, Clone, Default)]
+pub struct PortLayout {
+    /// ポートの index 順 (`ports[i].index == i`)。
+    pub ports: Vec<PortInfo>,
+    pub main_in: Vec<u32>,
+    pub main_out: Vec<u32>,
+    pub side_chain_in: Vec<u32>,
+    pub midi_in: Option<u32>,
+    pub midi_out: Option<u32>,
+    pub latency_port: Option<u32>,
+    /// 入力の制御ポート (param と designation の両方)。
+    pub control_inputs: Vec<u32>,
+    /// ホストが値を決める入力 (`lv2:freeWheeling` / `lv2:enabled`)。
+    pub designated_inputs: Vec<(u32, Designation)>,
+    /// 出力の制御ポート (latency / メーター)。
+    pub control_outputs: Vec<u32>,
+    /// `time:Position` を受ける atom 入力がある。
+    pub has_time_input: bool,
+}
+
+impl PortLayout {
+    /// TTL からポートを読む。ホストが扱えない必須ポート (知らない型) があれば Err。
+    pub fn read(world: &Lv2World, plugin: *const LilvPlugin, sample_rate: f64) -> Result<Self> {
+        let n = unsafe { ffi::lilv_plugin_get_num_ports(plugin) };
+        let mut layout = PortLayout::default();
+        for index in 0..n {
+            let port = unsafe { ffi::lilv_plugin_get_port_by_index(plugin, index) };
+            anyhow::ensure!(!port.is_null(), "port {index} missing");
+            let info = read_port(world, plugin, port, index, sample_rate)?;
+            layout.classify(&info);
+            layout.ports.push(info);
+        }
+        Ok(layout)
+    }
+
+    fn classify(&mut self, p: &PortInfo) {
+        let i = p.index;
+        match p.kind {
+            PortKind::Audio if p.input && p.side_chain => self.side_chain_in.push(i),
+            PortKind::Audio if p.input => self.main_in.push(i),
+            PortKind::Audio => self.main_out.push(i),
+            PortKind::Atom { midi, time, .. } if p.input => {
+                if midi && self.midi_in.is_none() {
+                    self.midi_in = Some(i);
+                }
+                self.has_time_input |= time;
+            }
+            PortKind::Atom { midi: true, .. } if self.midi_out.is_none() => self.midi_out = Some(i),
+            PortKind::Control { .. } if p.input => {
+                self.control_inputs.push(i);
+                if matches!(p.designation, Designation::FreeWheeling | Designation::Enabled) {
+                    self.designated_inputs.push((i, p.designation));
+                }
+            }
+            PortKind::Control { .. } => {
+                self.control_outputs.push(i);
+                if p.designation == Designation::Latency && self.latency_port.is_none() {
+                    self.latency_port = Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `symbol` のポートの index (state の保存 / 復元と UI の `ui:portMap` — どちらも audio thread の外)。
+    pub fn index_of_symbol(&self, symbol: &CStr) -> Option<u32> {
+        self.ports.iter().find(|p| p.symbol.as_c_str() == symbol).map(|p| p.index)
+    }
+
+    /// param のポートの (min, max)。param でなければ `None`。
+    pub fn param_range(&self, port: u32) -> Option<(f32, f32)> {
+        match self.ports.get(port as usize).filter(|p| p.is_param())?.kind {
+            PortKind::Control { min, max, .. } => Some((min, max)),
+            _ => None,
+        }
+    }
+
+    /// atom ポートの容量の最大 (`buf-size:sequenceSize` の option と、UI ⇄ DSP の ring の大きさ)。
+    pub fn max_atom_capacity(&self) -> usize {
+        self.ports
+            .iter()
+            .filter_map(|p| match p.kind {
+                PortKind::Atom { capacity, .. } => Some(capacity),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// daw_01 の port 構成 (capability の SSoT、`common::port_config`)。
+    pub fn port_config(&self) -> common::port_config::PortConfig {
+        common::port_config::PortConfig {
+            has_note_input: self.midi_in.is_some(),
+            has_note_output: self.midi_out.is_some(),
+            has_audio_output: !self.main_out.is_empty(),
+            has_audio_input: !self.main_in.is_empty(),
+            has_video_input: false,
+            has_video_output: false,
+        }
+    }
+
+    /// param 一覧 (Par パネル / automation の口)。
+    pub fn params(&self) -> Vec<PluginParamInfo> {
+        self.ports
+            .iter()
+            .filter(|p| p.is_param())
+            .filter_map(|p| {
+                let PortKind::Control { min, max, default } = p.kind else {
+                    return None;
+                };
+                let mut flags = 0;
+                if p.stepped {
+                    flags |= plugin_param_flags::STEPPED;
+                }
+                if !p.not_automatic {
+                    flags |= plugin_param_flags::AUTOMATABLE;
+                }
+                if p.not_on_gui {
+                    flags |= plugin_param_flags::HIDDEN;
+                }
+                Some(PluginParamInfo {
+                    id: p.index,
+                    name: p.name.clone(),
+                    module: String::new(),
+                    min_value: f64::from(min),
+                    max_value: f64::from(max),
+                    default_value: f64::from(default),
+                    flags,
+                })
+            })
+            .collect()
+    }
+}
+
+fn read_port(
+    world: &Lv2World,
+    plugin: *const LilvPlugin,
+    port: *const LilvPort,
+    index: u32,
+    sample_rate: f64,
+) -> Result<PortInfo> {
+    let nodes = &world.nodes;
+    let is_a = |class| unsafe { ffi::lilv_port_is_a(plugin, port, class) };
+    let has = |prop| unsafe { ffi::lilv_port_has_property(plugin, port, prop) };
+    let symbol_s = node_string(unsafe { ffi::lilv_port_get_symbol(plugin, port) });
+    let symbol = CString::new(symbol_s.clone()).context("port symbol contains NUL")?;
+    let name = OwnedNode::take_string_or(unsafe { ffi::lilv_port_get_name(plugin, port) }, &symbol_s);
+    let input = is_a(nodes.input_port);
+    anyhow::ensure!(input || is_a(nodes.output_port), "port {symbol_s} is neither input nor output");
+    let sample_rate_relative = has(nodes.sample_rate);
+
+    let kind = if is_a(nodes.audio_port) {
+        PortKind::Audio
+    } else if is_a(nodes.control_port) {
+        let (mut min, mut max, mut default) = range(plugin, port);
+        if sample_rate_relative {
+            #[allow(clippy::cast_possible_truncation)]
+            let sr = sample_rate as f32;
+            min *= sr;
+            max *= sr;
+            default *= sr;
+        }
+        PortKind::Control { min, max, default }
+    } else if is_a(nodes.cv_port) {
+        PortKind::Cv
+    } else if is_a(nodes.atom_port) {
+        let supports = |ev| unsafe { ffi::lilv_port_supports_event(plugin, port, ev) };
+        let min_size = OwnedNode::from_raw(unsafe { ffi::lilv_port_get(plugin, port, nodes.minimum_size) })
+            .and_then(|n| node_f32(n.as_ptr()))
+            .map_or(0, |v| v.max(0.0) as usize);
+        PortKind::Atom {
+            midi: supports(nodes.midi_event),
+            time: supports(nodes.time_position),
+            capacity: min_size.max(DEFAULT_ATOM_CAPACITY),
+        }
+    } else if has(nodes.connection_optional) {
+        PortKind::Unconnected
+    } else {
+        anyhow::bail!("port {symbol_s}: unsupported port type (not Audio / Control / CV / Atom)");
+    };
+
+    Ok(PortInfo {
+        index,
+        symbol,
+        name,
+        input,
+        kind,
+        designation: designation_of(world, plugin, port),
+        side_chain: has(nodes.is_side_chain),
+        stepped: has(nodes.integer) || has(nodes.toggled) || has(nodes.enumeration),
+        sample_rate_relative,
+        not_on_gui: has(nodes.not_on_gui),
+        not_automatic: has(nodes.not_automatic),
+    })
+}
+
+fn designation_of(world: &Lv2World, plugin: *const LilvPlugin, port: *const LilvPort) -> Designation {
+    let nodes = &world.nodes;
+    if unsafe { ffi::lilv_port_has_property(plugin, port, nodes.reports_latency) } {
+        return Designation::Latency;
+    }
+    let Some(d) = OwnedNode::from_raw(unsafe { ffi::lilv_port_get(plugin, port, nodes.designation) }) else {
+        return Designation::None;
+    };
+    let uri = node_string(d.as_ptr());
+    let eq = |n| node_string(n) == uri;
+    if eq(nodes.free_wheeling) {
+        Designation::FreeWheeling
+    } else if eq(nodes.enabled) {
+        Designation::Enabled
+    } else if eq(nodes.latency) {
+        Designation::Latency
+    } else {
+        Designation::None
+    }
+}
+
+/// ControlPort の (min, max, default)。欠けていれば 0..1 / min。default が範囲外なら範囲に収める。
+fn range(plugin: *const LilvPlugin, port: *const LilvPort) -> (f32, f32, f32) {
+    let mut def = std::ptr::null_mut();
+    let mut min = std::ptr::null_mut();
+    let mut max = std::ptr::null_mut();
+    unsafe { ffi::lilv_port_get_range(plugin, port, &raw mut def, &raw mut min, &raw mut max) };
+    let take = |n| OwnedNode::from_raw(n).and_then(|n| node_f32(n.as_ptr()));
+    let (def, min, max) = (take(def), take(min), take(max));
+    let lo = min.unwrap_or(0.0);
+    let hi = max.unwrap_or(1.0).max(lo);
+    (lo, hi, def.unwrap_or(lo).clamp(lo, hi))
+}
+
+/// プラグインの class とポートから、DB の `features` (CLAP の feature 名に揃える) を作る。
+/// `instrument` は `lv2:InstrumentPlugin` (または note 入力があって音声入力が無い)、それ以外で音声入力があれば
+/// `audio-effect`、note だけを出すなら `note-effect`。
+pub fn db_features(world: &Lv2World, plugin: *const LilvPlugin, layout: &PortLayout) -> Vec<String> {
+    let class = unsafe { ffi::lilv_plugin_get_class(plugin) };
+    let class_uri = node_string(unsafe { ffi::lilv_plugin_class_get_uri(class) });
+    let instrument = class_uri == node_string(world.nodes.instrument_plugin)
+        || (layout.midi_in.is_some() && layout.main_in.is_empty() && !layout.main_out.is_empty());
+    let kind = if instrument {
+        "instrument"
+    } else if !layout.main_in.is_empty() {
+        "audio-effect"
+    } else if layout.midi_out.is_some() {
+        "note-effect"
+    } else {
+        "audio-effect"
+    };
+    vec![kind.to_string()]
+}
