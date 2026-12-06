@@ -54,7 +54,8 @@ script = ["dep:boa_engine"]
 libc.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# X11 を直接触る所 (`--smoke-test` の窓の撮影、preview 窓の owner)。daw_gui は Linux では X11 で動く。
+# X11 を直接触る所 (`--smoke-test` の窓の撮影、preview 窓の owner、窓の外へのファイルドラッグ = XDND)。daw_gui は
+# Linux では X11 で動く。
 x11rb.workspace = true
 
 [target.'cfg(windows)'.dependencies]

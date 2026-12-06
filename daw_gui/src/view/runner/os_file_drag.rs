@@ -25,6 +25,7 @@ impl Runner {
             Err(e) => tracing::warn!(error = %e, "OS file drag failed"),
         }
         self.own_dragged_files = paths;
+        self.swallow_escape = crate::os_file_drag::take_escape_cancel();
         self.sync_pointer_from_os();
         self.dispatch_platform_event(PlatformEvent::PointerInput {
             button: map_button(winit::event::MouseButton::Left),

@@ -120,6 +120,7 @@ pub fn run(init: RunnerInit) -> Result<RunnerOutcome, winit::error::EventLoopErr
         fps_window_start: Instant::now(),
         fps_window_frames: 0,
         own_dragged_files: Vec::new(),
+        swallow_escape: false,
     };
     event_loop.run_app(&mut runner)?;
     // `state` は `run_app` から戻っても runner が保持したまま (winit は
@@ -776,6 +777,9 @@ struct Runner {
     /// r.md #141: 直近の OS ファイルドラッグで出したファイル。自窓に戻ってきた file イベントを
     /// 捨てるのに使い、次の本物のマウスボタン入力で空にする (`runner/os_file_drag.rs`)。
     own_dragged_files: Vec<std::path::PathBuf>,
+    /// OS のファイルドラッグを Esc で取り消した (Linux): その Esc の押下 / 離しは winit にも届くので、ショートカット
+    /// (選択解除 等) にしないで捨てる。次のマウスボタン入力で忘れる。
+    swallow_escape: bool,
 }
 
 impl Runner {
@@ -1014,6 +1018,7 @@ impl ApplicationHandler<AppEvent> for Runner {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 self.own_dragged_files.clear();
+                self.swallow_escape = false;
                 self.sync_pointer_from_os();
                 self.dispatch_platform_event(PlatformEvent::PointerInput {
                     button: map_button(button),
@@ -1066,6 +1071,12 @@ impl ApplicationHandler<AppEvent> for Runner {
             // 閉じて main にフォーカスが戻る) も同じ。実キーだけを shortcut に流す。
             WindowEvent::KeyboardInput { is_synthetic: true, .. } => {}
             WindowEvent::KeyboardInput { event, .. } => {
+                if self.swallow_escape && event.logical_key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape) {
+                    if event.state == winit::event::ElementState::Released {
+                        self.swallow_escape = false;
+                    }
+                    return;
+                }
                 // ShortcutMap への dispatch は library 側 (UiHost::frame) が処理し、
                 // root.rs::build_root の末尾で `ui.take_shortcut(name)` で消費する。
                 // ここでは PlatformEvent::Keyboard に変換するだけ (auto-repeat も通す)。

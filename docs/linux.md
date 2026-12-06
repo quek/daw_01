@@ -121,13 +121,12 @@ Cancel 扱い** になる (開けない / 保存できない)。`nix develop` �
 | plugin-main の待ち | `GetMessageW` | `poll(2)` (`daw_plugin_host/src/os_loop.rs`) |
 | OS の終了要求 | `WM_QUERYENDSESSION` | SIGTERM / SIGINT / SIGHUP (`daw_gui/src/session_end_linux.rs`) |
 | エディタ窓のホストのショートカット | プラグインが使わなかったキーだけ (親窓への転送 / caret で判定) | ホストが先に取る (passive key grab)。⌨ で外す |
+| クリップを窓の外へファイルとしてドラッグ | OLE `DoDragDrop` + `CF_HDROP` | XDND の送る側 (`daw_gui/src/os_file_drag/xdnd.rs`)。カーソルの下の `XdndAware` を持つ一番深い窓へ (容れ物の中のプラグインの窓にも落ちる) |
 | 2 つ目の起動 | named mutex + event (セッション単位) | `flock` + Unix socket (`daw_gui::single_instance`、ユーザー単位 — `$XDG_RUNTIME_DIR`) |
 | 動画プレビューの検査 (`--smoke-test`) | `PrintWindow` | X11 `GetImage` |
 
 ## まだ無いもの
 
-- **クリップを窓の外 (他のアプリ / プラグインのエディタ) へファイルとしてドラッグする** (Windows は OLE の
-  `DoDragDrop`。X11 は XDND の drag source を daw_gui の X11 接続の上で実装する必要がある)。
 - **XEmbed の embedder** (CLAP `gui.h` と VST3 の `kPlatformTypeX11EmbedWindowID` が前提にしている)。プラグインの子窓は
   そのまま容れ物の窓に入れているだけなので、キーボードの focus はプラグイン自身が取る (JUCE / Surge は取る) か、
   ポインタが子窓の上にある間だけ届く。

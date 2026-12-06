@@ -61,6 +61,7 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     ("waitForPluginLatency", daw_wait_for_plugin_latency, 3),
     ("openSlotGui", daw_open_slot_gui, 2),
     ("setPluginSendAllKeys", daw_set_plugin_send_all_keys, 3),
+    ("osFileDrag", daw_os_file_drag, 1),
     ("waitForSlotGuiGeometry", daw_wait_for_slot_gui_geometry, 3),
     ("closeSlotGui", daw_close_slot_gui, 2),
     ("exportWav", daw_export_wav, 2),
@@ -368,6 +369,15 @@ fn daw_set_plugin_send_all_keys(_this: &JsValue, args: &[JsValue], ctx: &mut Con
         Ok(())
     })
     .map_err(js_native)?;
+    Ok(JsValue::undefined())
+}
+
+/// `daw.osFileDrag(path)` — アレンジのクリップを窓の外へ出したときと同じ OS のファイルドラッグ (r.md #141) を、
+/// 次のフレームで始める (`ui_ephemeral.pending_os_file_drag` — runner が描画の後に行う。`--gui` のときだけ)。
+/// ドラッグはマウスの主ボタンが押されている間続くので、呼ぶ前にボタンを押しておく (XTEST など)。
+fn daw_os_file_drag(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let path = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
+    with_app(move |app, _, _| app.ui_ephemeral.pending_os_file_drag = vec![std::path::PathBuf::from(path)]);
     Ok(JsValue::undefined())
 }
 
