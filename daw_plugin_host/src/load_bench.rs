@@ -57,7 +57,7 @@ use common::plugin_format::PluginFormat;
 
 use crate::module_cache::ModuleCache;
 use crate::plugin_instance::{
-    HostCallbacks, LoadedPlugin, NoteTransition, TimedNoteEvent, TransportContext, load_plugin,
+    HostCallbacks, LoadAudioFormat, LoadedPlugin, NoteTransition, TimedNoteEvent, TransportContext, load_plugin,
 };
 use crate::teardown_plugin;
 
@@ -188,8 +188,12 @@ fn load_bench(
         let mut fresh = ModuleCache::default();
         let modules = if share { &mut shared } else { &mut fresh };
 
+        // `run=<frames>` がエンジンの上限 (1024) より大きいブロックを測るときは、その長さで
+        // activate する (プラグインは max_frames ぶんの内部バッファを activate で確保する)。
+        let max_frames = run_frames.unwrap_or(0).max(1024);
         let t0 = Instant::now();
-        let mut plugin = load_plugin(modules, format, path, target_id, HostCallbacks::noop())
+        let audio = LoadAudioFormat { sample_rate: 48_000.0, max_frames };
+        let mut plugin = load_plugin(modules, format, path, target_id, audio, HostCallbacks::noop())
             .with_context(|| format!("load_plugin failed at instance {i}"))?;
         let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
@@ -203,9 +207,6 @@ fn load_bench(
         let state_ms = ts.elapsed().as_secs_f64() * 1000.0;
 
         let t1 = Instant::now();
-        // `run=<frames>` がエンジンの上限 (1024) より大きいブロックを測るときは、その長さで
-        // activate する (プラグインは max_frames ぶんの内部バッファを activate で確保する)。
-        let max_frames = run_frames.unwrap_or(0).max(1024);
         plugin.activate(48_000.0, 64, max_frames)?;
         plugin.start_processing()?;
         let activate_ms = t1.elapsed().as_secs_f64() * 1000.0;

@@ -177,7 +177,7 @@ Plugin Host → プラグイン本体) の順で切り分ける。個別関数�
 
 ## Real-Time Audio の制約（最重要）
 
-オーディオコールバック (daw_audio の再生スレッド、および CLAP / VST3 / builtin プラグインの `process()` に至るパス) では
+オーディオコールバック (daw_audio の再生スレッド、および CLAP / VST3 / LV2 / builtin プラグインの `process()` に至るパス) では
 次を厳守する。違反するとドロップアウト・クラックルが起きる。
 
 - **ヒープ確保禁止**: `Vec::new()` / `format!()` / `String` / `.collect()` / `Box::new()` を

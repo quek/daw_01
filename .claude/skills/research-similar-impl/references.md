@@ -10,6 +10,10 @@
 | Meadowlark | Rust | Rust 製 DAW、RT オーディオと UI の参考 | /tmp/meadowlark | https://github.com/MeadowlarkDAW/Meadowlark |
 | vst3_pluginterfaces | C++ (ヘッダ) | **VST3 のインターフェース定義そのもの** (`gui/iplugview.h` 等)。VST3 の呼び出し契約はここで確認する | /tmp/vst3_pluginterfaces | https://github.com/steinbergmedia/vst3_pluginterfaces |
 | vst3_public_sdk | C++ | VST3 SDK の実装とサンプル。`samples/vst-hosting/editorhost` がホスト実装の手本 | /tmp/vst3_public_sdk | https://github.com/steinbergmedia/vst3_public_sdk |
+| lv2 | C (ヘッダ) + Turtle | **LV2 仕様そのもの** (`lv2/*/*.h` と `*.meta.ttl` の説明文)。nixpkgs `lv2` / `lv2.dev` を `nix build` すれば手元に来る | nix store | https://gitlab.com/lv2/lv2 |
+| lilv | C | LV2 ホストのライブラリ (daw_01 が FFI で使う)。API の契約は `lilv.h` | nix store (`lilv.dev`) | https://gitlab.com/lv2/lilv |
+| jalv | C | **LV2 の参照ホスト**。feature の一揃い (`jalv.c`)・worker (`worker.c`)・UI の配線 | /tmp/jalv | https://gitlab.com/drobilla/jalv |
+| suil | C | LV2 の UI を toolkit に包む (X11 → Gtk / Qt の向きだけ)。X11 UI を子窓で扱う手本 (`x11_in_gtk3.c`) | /tmp/suil | https://gitlab.com/lv2/suil |
 | **gui_01 (daw-ui)** | Rust | **本プロジェクトで採用した自作 GUI ライブラリ。daw_01 の path 依存先** | ui/ | (ローカル) |
 
 全プロジェクトを調査する必要はない。機能に最も関連するものを優先する。

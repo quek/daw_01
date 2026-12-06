@@ -31,7 +31,7 @@ use vst3::Steinberg::Vst::IAttributeList_::AttrID;
 use vst3::{ComWrapper, Interface};
 
 use crate::plugin_instance::HostCallbacks;
-use crate::vst3_params::GuiParamEditQueue;
+use crate::gui_param_edits::GuiParamEditQueue;
 
 // --- IHostApplication ------------------------------------------------------
 
@@ -353,31 +353,20 @@ impl IComponentHandlerTrait for Vst3ComponentHandler {
         // main/GUI thread から呼ばれ、 evt_tx (channel) 送信のみなので
         // audio thread とは無関係 (ロックなし)。
         // r.md #140: 掴んでいる間はこの param の変調を止める (audio thread が読む)。
-        self.gui_param_edits.gestures.begin(id);
-        (self.callbacks.on_param_gesture_begin)(id);
+        self.gui_param_edits.begin_edit(&self.callbacks, id);
         kResultOk
     }
 
     unsafe fn performEdit(&self, id: ParamID, value_normalized: ParamValue) -> tresult {
-        // plugin GUI 内での param 値変更。 VST3 の値は常に normalized [0,1]。
-        // (1) daw_gui に転送して plugin_param_values cache を更新し、
-        //     automation lane の現在値 source / last-touched に使う。
-        (self.callbacks.on_param_value)(id, value_normalized);
-        // (2) audio processor へ橋渡しする (r.md #4)。 VST3 は edit controller
-        //     (この GUI) と audio processor (DSP) が分離していて互いに通信し
-        //     ないので、 host がこの編集を次の process() の
-        //     inputParameterChanges に載せない限り音は変わらない。 この push が
-        //     audio thread (Vst3Plugin::process の drain) へ値を渡す。
-        self.gui_param_edits.push(id, value_normalized);
-        // (3) r.md #160: 値は plugin の中にしか無いので、daw_gui は「未保存」をこの報告でしか知れない。
-        self.callbacks.report_user_change("vst3 performEdit");
+        // plugin GUI 内での param 値変更。 VST3 の値は常に normalized [0,1]。daw_gui の cache / audio processor への
+        // 橋渡し (r.md #4 — VST3 は edit controller (この GUI) と audio processor (DSP) が分離していて互いに通信しない
+        // ので、host が次の process() の inputParameterChanges に載せない限り音は変わらない) / 未保存の報告。
+        self.gui_param_edits.perform_edit(&self.callbacks, id, value_normalized, "vst3 performEdit");
         kResultOk
     }
 
     unsafe fn endEdit(&self, id: ParamID) -> tresult {
-        // 最後の performEdit は既に queue にあるので、次の process() で基準値に入ってから変調が再開する。
-        self.gui_param_edits.gestures.end(id);
-        (self.callbacks.on_param_gesture_end)(id);
+        self.gui_param_edits.end_edit(&self.callbacks, id);
         kResultOk
     }
 
@@ -555,17 +544,13 @@ impl IPlugFrameTrait for Vst3PlugFrame {
             editor_hwnd = format!("{hwnd:#x}"),
             "VST3 IPlugFrame::resizeView"
         );
-        let outcome = crate::editor_window::plugin_requested_resize(hwnd, w, h);
+        let outcome = self.callbacks.plugin_resize(w, h);
         let res = match outcome {
             PluginResizeOutcome::Applied => kResultTrue,
-            // 再入拒否。**非同期経路へ積み直さない** — 「拒否」と伝えたリサイズが
-            // 1 周期後に実行されると、プラグインの内部状態と窓サイズが食い違う。
+            // 再入拒否 (非同期経路へは積まれていない — `HostCallbacks::plugin_resize`)。
             PluginResizeOutcome::Rejected => kResultFalse,
-            // GUI 未 open / 窓が別スレッド所有。plugin-main の周回で同じ関数へ合流させる。
-            PluginResizeOutcome::NotApplicable => {
-                (self.callbacks.on_request_resize)(w, h);
-                kResultTrue
-            }
+            // GUI 未 open / 窓が別スレッド所有。plugin-main の周回で同じ関数へ合流させる (積んだ)。
+            PluginResizeOutcome::NotApplicable => kResultTrue,
         };
         tracing::info!(
             target: "editor_resize",

@@ -896,7 +896,7 @@ fn run_worker(
         let ok = common::cpu_topology::restrict_current_thread_to(mask);
         tracing::info!(worker_idx = idx, mask = format!("{mask:#x}"), ok, "plugin worker restricted to one logical CPU per core");
     }
-    // CLAP `thread_check` の audio-thread 申告は `process()` を呼ぶ口 (`clap_host::as_audio_thread`) が持つ。
+    // CLAP `thread_check` の audio-thread 申告は `process()` を呼ぶ口 (`audio_thread::as_audio_thread`) が持つ。
     tracing::info!(worker_idx = idx, "plugin worker started");
     // Pre-allocated event-conversion buffers (RT path never allocates).
     let mut events_in: Vec<TimedNoteEvent> = Vec::with_capacity(common::process_data::MAX_EVENTS);

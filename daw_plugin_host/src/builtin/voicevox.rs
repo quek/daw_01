@@ -1068,15 +1068,15 @@ impl LoadedPlugin for VoicevoxBuiltin {
         None
     }
 
-    fn gui_set_scale(&self, _scale: f64) -> Result<bool> {
+    fn gui_set_scale(&mut self, _scale: f64) -> Result<bool> {
         Ok(false)
     }
 
-    fn gui_set_parent_hwnd(&self, _hwnd: u64) -> Result<()> {
+    fn gui_set_parent_hwnd(&mut self, _hwnd: u64) -> Result<()> {
         Ok(())
     }
 
-    fn gui_show(&self) -> Result<bool> {
+    fn gui_show(&mut self) -> Result<bool> {
         Ok(false)
     }
 

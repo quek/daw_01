@@ -13,6 +13,7 @@
 //! 持たない (処理順は daw_audio の schedule が Song から compile する)。
 
 mod ara;
+mod audio_thread;
 mod ara_host;
 mod builtin;
 mod clap_scan;
@@ -28,8 +29,11 @@ mod editor_keys;
 #[cfg(target_os = "linux")]
 #[path = "editor_keys_linux.rs"]
 mod editor_keys;
+mod gui_param_edits;
 mod key_names;
 mod load_bench;
+#[cfg(target_os = "linux")]
+mod lv2;
 mod module_cache;
 #[cfg(windows)]
 mod editor_window;
@@ -54,6 +58,8 @@ mod vst3_params;
 mod vst3_plugin;
 mod vst3_stream;
 mod vst3_units;
+#[cfg(target_os = "linux")]
+mod wsl_quirks;
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
@@ -76,7 +82,7 @@ use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 pub use crate::os_loop::pump_host_during_modal_loop;
 use crate::os_loop::{Waited, pump_pending_messages, wait_and_dispatch};
 
-use crate::plugin_instance::{HostCallbacks, LoadedPlugin, load_plugin};
+use crate::plugin_instance::{HostCallbacks, LoadAudioFormat, LoadedPlugin, load_plugin};
 use crate::plugin_thread::{MainLoopExit, PluginThread, PluginThreadSender};
 use crate::process_server::{
     METRIC_SLOT_UNASSIGNED, PluginEntry, PluginRegistry, registry_insert, registry_release_metric_slot,
@@ -90,7 +96,7 @@ const WM_COMMAND_WAKE: u32 = WM_APP + 1;
 
 /// (r.md #5 ARA2) Thread-timer interval used by the plugin-main thread to
 /// pump every loaded ARA document's `notifyModelUpdates`.
-const ARA_NOTIFY_TIMER_MS: u32 = 30;
+pub(crate) const ARA_NOTIFY_TIMER_MS: u32 = 30;
 
 /// plugin 発 restart 要求の per-plugin cooldown 窓 (Melda 型 reinit 無限
 /// ループの構造的防御): この窓内に [`RESTART_MAX_IN_WINDOW`] 回を超える
@@ -372,13 +378,17 @@ fn editor_selftest(path: &std::path::Path, target_id: &str, seconds: u64) -> Res
     // Linux: プラグインの GUI の fd / タイマーを受け付ける (本番の plugin-main と同じ — `plugin_main_loop`)。
     #[cfg(target_os = "linux")]
     let _run_loop = run_loop::enter();
+    #[cfg(target_os = "linux")]
+    wsl_quirks::pin_wsl_d3d12();
     let format = PluginFormat::from_file_path(path);
     step(&format!(
         "loading {} as {format:?} (target_id={target_id:?})",
         path.display()
     ));
     let mut modules = module_cache::ModuleCache::default();
-    let mut plugin = load_plugin(&mut modules, format, path, target_id, HostCallbacks::noop())
+    // selftest は activate しない (LV2 の instantiate にだけ効く形式)。
+    let audio = LoadAudioFormat { sample_rate: 48_000.0, max_frames: 1024 };
+    let mut plugin = load_plugin(&mut modules, format, path, target_id, audio, HostCallbacks::noop())
         .context("load_plugin failed")?;
     anyhow::ensure!(
         plugin.gui_is_embed_supported(),
@@ -440,6 +450,10 @@ fn editor_selftest(path: &std::path::Path, target_id: &str, seconds: u64) -> Res
     let deadline = Instant::now() + Duration::from_secs(seconds);
     while Instant::now() < deadline {
         pump_pending_messages();
+        // 本番の plugin-main の host timer (`os_loop::HostTimers`) の代わり。LV2 の UI の `idle()` 等。
+        if plugin.idle_rate() != plugin_instance::IdleRate::None {
+            plugin.idle();
+        }
         if editor.take_close_request() {
             step("close requested (✕)");
             break;
@@ -467,7 +481,9 @@ fn ara_selftest(path: &std::path::Path, target_id: &str, wav: Option<&str>) -> R
     let format = PluginFormat::from_file_path(path);
     step(&format!("loading {} as {format:?} (target_id={target_id:?})", path.display()));
     let mut modules = module_cache::ModuleCache::default();
-    let mut plugin = load_plugin(&mut modules, format, path, target_id, HostCallbacks::noop())
+    // 下の activate (48 kHz / 512) と同じ形式。
+    let audio = LoadAudioFormat { sample_rate: 48_000.0, max_frames: 512 };
+    let mut plugin = load_plugin(&mut modules, format, path, target_id, audio, HostCallbacks::noop())
         .context("load_plugin failed")?;
     step("loaded ok; calling bind_ara_if_capable");
     let bound = plugin
@@ -1139,7 +1155,11 @@ impl PluginHost {
         // ログ 1 行 = 1 device (`plugin load timing`)。推測でなく数字で切り分けるための器。
         let t_load = Instant::now();
         let callbacks = self.make_callbacks(device);
-        let mut plugin = match load_plugin(&mut self.modules, format, path, plugin_id, callbacks) {
+        let audio = LoadAudioFormat {
+            sample_rate: f64::from(self.session.sample_rate),
+            max_frames: self.session.max_frames,
+        };
+        let mut plugin = match load_plugin(&mut self.modules, format, path, plugin_id, audio, callbacks) {
             Ok(p) => p,
             Err(e) => {
                 tracing::error!(error = ?e, ?format, path = %path.display(), "load failed");
@@ -2047,6 +2067,20 @@ impl PluginHost {
         self.instances.values().any(|r| r.plugin.has_ara_session())
     }
 
+    /// 全 instance の周期の仕事の要求のうち最も速いもの (`os_loop::HostTimers`)。
+    fn idle_rate(&self) -> plugin_instance::IdleRate {
+        self.instances.values().map(|r| r.plugin.idle_rate()).max().unwrap_or(plugin_instance::IdleRate::None)
+    }
+
+    /// 周期の仕事を要る instance の `idle()` を呼ぶ。
+    fn idle_plugins(&mut self) {
+        for rec in self.instances.values_mut() {
+            if rec.plugin.idle_rate() != plugin_instance::IdleRate::None {
+                rec.plugin.idle();
+            }
+        }
+    }
+
     fn notify_ara_model_updates(&mut self) {
         for rec in self.instances.values_mut() {
             rec.plugin.notify_ara_model_updates();
@@ -2105,15 +2139,16 @@ fn plugin_main_loop(
     // Linux: プラグインの fd / タイマーの登録を受け付ける (`host` を畳んだ後に外れる — drop 順)。
     #[cfg(target_os = "linux")]
     let run_loop = run_loop::enter();
+    // プラグインの GL の GUI を閉じた後、終わるスレッドで落ちないように (`wsl_quirks` の module doc)。GUI を開く
+    // 経路 (ここと `--editor-selftest`) だけ — 使い捨ての probe / scan は GUI を開かない。
+    #[cfg(target_os = "linux")]
+    wsl_quirks::pin_wsl_d3d12();
     let mut host = PluginHost::new(session, evt_tx, notify_tx);
 
     tracing::info!("plugin-main thread running");
 
-    // (r.md #5 ARA2) ARA notify timer (hwnd = None → WM_TIMER がこの thread
-    // のキューに入り GetMessageW を起こす)。ARA session が居るときだけ回す。
-    let mut ara_timer = thread_timer::ThreadTimer::new(ARA_NOTIFY_TIMER_MS);
-    // r.md #138: 鍵盤の名前の取り直し。エディタ窓が開いているときだけ回す。
-    let mut key_names_timer = thread_timer::ThreadTimer::new(key_names::POLL_MS);
+    // plugin-main 自身の周期 timer (ARA の notify / 鍵盤の名前 / プラグインの idle)。要るときだけ回す。
+    let mut timers = os_loop::HostTimers::new();
 
     // (r.md #61) 抜け方は 4 通り (cmd channel 切断 / `HostMsg::Shutdown` /
     // `GetMessageW` の WM_QUIT・エラー / worker の wedge) あるが、**後始末は loop の直後 1 箇所**に
@@ -2154,17 +2189,14 @@ fn plugin_main_loop(
             host.emit(PluginEvent::HostWindowsActive(active));
         }
 
-        // ARA notify timer を live session の有無に同期。
-        ara_timer.sync(host.has_any_ara_session());
-        key_names_timer.sync(host.has_open_editor());
+        timers.sync(&host);
 
-        if wait_and_dispatch(&mut host, &inbox, &mut ara_timer, &mut key_names_timer) == Waited::Quit {
+        if wait_and_dispatch(&mut host, &inbox, &mut timers) == Waited::Quit {
             break 'main "WM_QUIT";
         }
     };
 
-    ara_timer.sync(false);
-    key_names_timer.sync(false);
+    timers.stop_all();
     if exit_reason == WEDGED_REASON {
         // ほかの plugin を畳まずに抜ける: 固まったスレッドが握っているロックを teardown が待つと (同じ DLL の
         // 別 instance など)、ここから戻れず、プロセスが終わらない。すぐ `terminate_wedged` に渡す。

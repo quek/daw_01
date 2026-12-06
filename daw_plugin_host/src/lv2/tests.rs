@@ -1,0 +1,171 @@
+//! 実物の LV2 (MDA / x42、`nix develop` が `DAW01_TEST_LV2_MDA` / `DAW01_TEST_LV2_X42` で渡す) を、本番と同じ経路
+//! (`Lv2Plugin::load` → `state_load` → `activate` → audio half の `process`) で動かす。
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::plugin_instance::{
+    HostCallbacks, LoadAudioFormat, LoadedPlugin, NoteTransition, ParamEventKind, TimedNoteEvent, TimedParamEvent,
+    TransportContext,
+};
+
+use super::{Lv2Plugin, Lv2World};
+
+const EPIANO: &str = "http://drobilla.net/plugins/mda/EPiano";
+const STEPSEQ: &str = "http://gareus.org/oss/lv2/stepseq#s8n8";
+const FIL4: &str = "http://gareus.org/oss/lv2/fil4#stereo";
+/// stepseq の `sync` (入力、1 = host の transport に合わせる) と `hostbpm` (出力、受け取った host のテンポ)。
+const STEPSEQ_SYNC: u32 = 2;
+const STEPSEQ_HOST_BPM: u32 = 10;
+const OVERDRIVE: &str = "http://drobilla.net/plugins/mda/Overdrive";
+/// ePiano の `env_decay` (index 0、既定 0.5)。
+const EPIANO_DECAY: u32 = 0;
+const FRAMES: u32 = 512;
+
+fn env_path(var: &str) -> PathBuf {
+    std::env::var_os(var)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| panic!("{var} が無い — `nix develop` の中で回す (flake.nix が渡す)"))
+}
+
+fn load_from(bundle: &std::path::Path, uri: &str, sample_rate: f64) -> Lv2Plugin {
+    let world = Arc::new(Lv2World::load_all().unwrap());
+    let format = LoadAudioFormat { sample_rate, max_frames: FRAMES };
+    Lv2Plugin::load(world, bundle, uri, format, HostCallbacks::noop()).unwrap()
+}
+
+fn load(uri: &str, sample_rate: f64) -> Lv2Plugin {
+    load_from(&env_path("DAW01_TEST_LV2_MDA"), uri, sample_rate)
+}
+
+fn start(p: &mut Lv2Plugin, sample_rate: f64) {
+    p.activate(sample_rate, 64, FRAMES).unwrap();
+    p.start_processing().unwrap();
+}
+
+fn transport() -> TransportContext {
+    transport_at(120.0)
+}
+
+fn transport_at(bpm: f32) -> TransportContext {
+    TransportContext {
+        bpm,
+        sample_rate: 48_000,
+        song_pos_beats: 0.0,
+        tsig_num: 4,
+        tsig_denom: 4,
+        is_playing: true,
+        is_looping: false,
+        loop_start_beats: 0.0,
+        loop_end_beats: 0.0,
+        row: common::process_data::RowTransport::default(),
+        pin_to_song: false,
+    }
+}
+
+/// 1 buffer 回して、出力 (L, R) の peak を返す。テストの中は registry に出していない = 排他。
+fn process(p: &Lv2Plugin, notes: &[TimedNoteEvent], params: &[TimedParamEvent], input: &[&[f32]]) -> (f32, f32) {
+    process_with(p, notes, params, input, &transport())
+}
+
+fn process_with(
+    p: &Lv2Plugin,
+    notes: &[TimedNoteEvent],
+    params: &[TimedParamEvent],
+    input: &[&[f32]],
+    t: &TransportContext,
+) -> (f32, f32) {
+    let half = p.audio_half();
+    let half = unsafe { half.get() };
+    half.process(FRAMES, notes, params, input, &[], t).unwrap();
+    let peak = |ch| half.output_buffer(ch).map_or(0.0, |b| b.iter().fold(0.0f32, |m, &x| m.max(x.abs())));
+    (peak(0), peak(1))
+}
+
+fn note_on(key: u8) -> TimedNoteEvent {
+    TimedNoteEvent { time: 0, event: NoteTransition::On { note_id: 1, key, velocity: 0.8 } }
+}
+
+#[test]
+fn instrument_sounds_only_after_note_on() {
+    let mut p = load(EPIANO, 48_000.0);
+    start(&mut p, 48_000.0);
+    assert_eq!(process(&p, &[], &[], &[]), (0.0, 0.0), "no note = silence");
+    let (l, r) = process(&p, &[note_on(60)], &[], &[]);
+    assert!(l > 1e-3 && r > 1e-3, "MIDI note reaches the atom port: peak {l} / {r}");
+}
+
+#[test]
+fn effect_processes_the_input() {
+    let mut p = load(OVERDRIVE, 48_000.0);
+    start(&mut p, 48_000.0);
+    let sine: Vec<f32> = (0..FRAMES).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+    let (l, r) = process(&p, &[], &[], &[&sine, &sine]);
+    assert!(l > 1e-3 && r > 1e-3, "input passes through the plugin: peak {l} / {r}");
+    assert_eq!(process(&p, &[], &[], &[]), (0.0, 0.0), "no input = silence");
+}
+
+#[test]
+fn state_round_trip_restores_params_and_survives_a_sample_rate_change() {
+    let mut a = load(EPIANO, 48_000.0);
+    start(&mut a, 48_000.0);
+    let set = TimedParamEvent::global(0, EPIANO_DECAY, 0.125, ParamEventKind::Value);
+    process(&a, &[], &[set], &[]);
+    let state = a.state_save().unwrap().expect("LV2 always has state (port values)");
+
+    // 別インスタンスへ (プロジェクトを開く経路: load → state_load → activate)。
+    let mut b = load(EPIANO, 48_000.0);
+    b.state_load(&state).unwrap();
+    assert_eq!(b.control_value(EPIANO_DECAY), Some(0.125));
+    start(&mut b, 48_000.0);
+
+    // session の sample rate が変わる = instantiate し直す。値は残り、音も出る。
+    b.stop_processing();
+    b.deactivate();
+    start(&mut b, 44_100.0);
+    assert_eq!(b.control_value(EPIANO_DECAY), Some(0.125));
+    let resaved = String::from_utf8(b.state_save().unwrap().unwrap()).unwrap();
+    assert!(resaved.contains("0.125"), "re-instantiated state keeps the value:\n{resaved}");
+    let (l, _) = process(&b, &[note_on(64)], &[], &[]);
+    assert!(l > 1e-3, "re-instantiated plugin still sounds: peak {l}");
+}
+
+
+/// host のテンポが `time:Position` でプラグインに届く (stepseq は受け取ったテンポを `hostbpm` に出す)。
+#[test]
+fn transport_reaches_the_plugin() {
+    let bundle = env_path("DAW01_TEST_LV2_X42").join("stepseq_s8n8.lv2");
+    let mut p = load_from(&bundle, STEPSEQ, 48_000.0);
+    start(&mut p, 48_000.0);
+    let sync = TimedParamEvent::global(0, STEPSEQ_SYNC, 1.0, ParamEventKind::Value);
+    process_with(&p, &[], &[sync], &[], &transport_at(140.0));
+    process_with(&p, &[], &[], &[], &transport_at(140.0));
+    assert_eq!(p.control_value(STEPSEQ_HOST_BPM), Some(140.0));
+}
+
+/// プラグインの UI が制御ポートへ書いた値 (`write_function` の protocol 0) が、次の `process` で DSP に入り、daw_gui へも
+/// 値として届く (VST3 の performEdit と同じ口)。UI の DSO は要らない — UI が呼ぶ C の口をそのまま叩く (UI の口は UI を
+/// 持つプラグインにだけ作るので、X11 UI のある x42 fil4 で)。
+#[test]
+fn ui_control_write_reaches_dsp_and_daw() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut callbacks = HostCallbacks::noop();
+    let sink = Arc::clone(&seen);
+    callbacks.on_param_value = Arc::new(move |id, v| sink.lock().unwrap().push((id, v)));
+    let world = Arc::new(Lv2World::load_all().unwrap());
+    let format = LoadAudioFormat { sample_rate: 48_000.0, max_frames: FRAMES };
+    let bundle = env_path("DAW01_TEST_LV2_X42").join("fil4.lv2");
+    let mut p = Lv2Plugin::load(world, &bundle, FIL4, format, callbacks).unwrap();
+    start(&mut p, 48_000.0);
+    let param = p.enumerate_params().into_iter().find(|i| i.max_value > i.min_value).expect("fil4 has params");
+    #[allow(clippy::cast_possible_truncation)]
+    let target = (param.min_value + (param.max_value - param.min_value) * 0.25) as f32;
+    assert_ne!(p.control_value(param.id), Some(target));
+
+    p.ui_link().expect("fil4 has an X11 UI").ui_writes_float(param.id, target);
+    assert_ne!(p.control_value(param.id), Some(target), "DSP takes it on the next process(), not before");
+    let silence = vec![0.0f32; FRAMES as usize];
+    process(&p, &[], &[], &[&silence, &silence]);
+    assert_eq!(p.control_value(param.id), Some(target));
+    assert_eq!(*seen.lock().unwrap(), vec![(param.id, f64::from(target))]);
+}

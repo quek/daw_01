@@ -1,9 +1,9 @@
 //! Plugin format tag shared between host-side crates.
 //!
 //! CLAP and VST3 descriptors have disjoint identifier schemes (CLAP uses
-//! reverse-DNS strings, VST3 uses 16-byte UUIDs rendered as hex), so an
-//! explicit tag makes sure we can route `SetSlotPlugin` and project-file
-//! entries to the right backend without relying on heuristics.
+//! reverse-DNS strings, VST3 uses 16-byte UUIDs rendered as hex, LV2 uses the
+//! plugin URI), so an explicit tag makes sure we can route `SetSlotPlugin` and
+//! project-file entries to the right backend without relying on heuristics.
 //!
 //! `Builtin` is reserved for daw_01-bundled instrument / FX (PR-V1, see
 //! `docs/plan_voicevox_synth.md`). The "path" of a Builtin entry is a
@@ -26,6 +26,9 @@ pub enum PluginFormat {
     /// `LoadedPlugin::state_save` / `state_load` plumbing as external
     /// CLAP / VST3 plugins, so projects survive crate-level refactors.
     Builtin,
+    /// LV2 (Linux のみ — Windows のビルドは LV2 を読まない)。id は plugin の URI、path は
+    /// `.lv2` bundle のディレクトリ (`daw_plugin_host::lv2`)。
+    Lv2,
 }
 
 impl Default for PluginFormat {
@@ -42,17 +45,19 @@ impl PluginFormat {
             PluginFormat::Clap => "CLAP",
             PluginFormat::Vst3 => "VST3",
             PluginFormat::Builtin => "Builtin",
+            PluginFormat::Lv2 => "LV2",
         }
     }
 
-    /// Format of a plugin file given by path: `.clap` is CLAP, anything else
-    /// is taken as VST3 (a single DLL or a bundle directory, both `.vst3`).
-    /// `Builtin` plugins are not file-backed, so this never returns it.
+    /// Format of a plugin file given by path: `.clap` is CLAP, a `.lv2` bundle
+    /// directory is LV2, anything else is taken as VST3 (a single DLL or a
+    /// bundle directory, both `.vst3`). `Builtin` plugins are not file-backed,
+    /// so this never returns it.
     pub fn from_file_path(path: &std::path::Path) -> Self {
-        if path.extension().and_then(|e| e.to_str()) == Some("clap") {
-            PluginFormat::Clap
-        } else {
-            PluginFormat::Vst3
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("clap") => PluginFormat::Clap,
+            Some("lv2") => PluginFormat::Lv2,
+            _ => PluginFormat::Vst3,
         }
     }
 }

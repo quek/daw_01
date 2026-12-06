@@ -95,7 +95,7 @@ fn run_capture_stdout(
 /// timeout (= ハングするプラグイン) / spawn 失敗 / 異常終了 / parse 失敗はすべて
 /// **`None`** を返す — 呼び元は scan-time 暫定値を保持するので退行しない。 probe は
 /// 成功時のみ port 行を 1 行出すので、 ログ等の雑音行は `parse_line` が弾く。
-/// builtin は code が SSoT なので probe しない (`None`)。
+/// builtin は code が SSoT、LV2 は scan が TTL から確定する (`daw_plugin_host::lv2::scan`) ので probe しない (`None`)。
 pub fn probe_plugin_ports(
     format: PluginFormat,
     path: &Path,
@@ -106,7 +106,7 @@ pub fn probe_plugin_ports(
     let flag = match format {
         PluginFormat::Vst3 => "--probe-vst3",
         PluginFormat::Clap => "--probe-clap",
-        PluginFormat::Builtin => return None,
+        PluginFormat::Builtin | PluginFormat::Lv2 => return None,
     };
     let exe = resolve_sibling_binary("daw_plugin_host").ok()?;
     let mut cmd = std::process::Command::new(&exe);

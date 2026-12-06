@@ -729,6 +729,21 @@ pub enum PluginResizeOutcome {
     NotApplicable,
 }
 
+/// LV2 の X11 UI がエディタ窓の子として作った窓 (widget) の今の大きさ (`crate::lv2::ui` — UI が大きさを名乗らない
+/// ときの初期値)。
+pub fn child_window_size(child: u64) -> Option<(u32, u32)> {
+    let x = x11().ok()?;
+    x.client_size(Window::try_from(child).ok()?)
+}
+
+/// LV2 の X11 UI の子窓の大きさを変える (ホスト起点のリサイズ。LV2 の X11 UI は子窓なのでコンテナと一緒には
+/// 伸びない — suil の `x11_in_gtk3.c` も子窓を直接 `XMoveResizeWindow` する)。
+pub fn resize_child_window(child: u64, w: u32, h: u32) {
+    if let (Ok(x), Ok(win)) = (x11(), Window::try_from(child)) {
+        x.resize(win, w, h);
+    }
+}
+
 /// プラグイン起点のリサイズ: **同じコールスタックで** 窓を直し、プラグインへ通知まで済ませる (module doc)。
 /// plugin-main 以外のスレッド (CLAP の `request_resize` は `[thread-safe]`) からは接続が見えないので
 /// `NotApplicable` (呼び側が plugin-main の非同期経路へ回す)。

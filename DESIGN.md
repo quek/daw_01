@@ -16,7 +16,7 @@ VOICEVOX 歌声合成を組み込んだ Rust 製 DAW。Clip ベースのタイ�
 |---|---|
 | **daw_gui** | UI 表示・編集。Song ドキュメントの SSoT。gui_01 (daw-ui = winit + wgpu + 自作 immediate-mode) |
 | **daw_audio** | オーディオ出力・シーケンサ・ルーティンググラフ・ミキサ。CPAL (WASAPI) |
-| **daw_plugin_host** | CLAP/VST3/builtin プラグインのロード・実行・エディタ GUI・ARA |
+| **daw_plugin_host** | CLAP/VST3/LV2 (LV2 は Linux のみ)/builtin プラグインのロード・実行・エディタ GUI・ARA |
 
 制御プレーンは**星型**: daw_gui が両方の子へ named pipe を張る。audio ↔ plugin_host
 間に制御路は無く、両者を繋ぐのはデータプレーン (shared memory + named event) のみ。
@@ -157,7 +157,7 @@ event 名は **generation** 込みで、旧世代の依頼や signal が新 pool
   worker だけで、上限 (`DISPATCH_TIMEOUT_MS` × 4) までに `process()` から抜けない plugin には触れず
   手放す。pool を閉じても止まらない worker が残れば plugin_host を終えて respawn に任せる (`quiesce.rs`)。
 - **ProcessScaffold** (`process_scaffold.rs`): 入力/aux copy・bus assembly・
-  transport 導出 (非有限 sanitize 込み)・modulation folding を CLAP/VST3 で共有。
+  transport 導出 (非有限 sanitize 込み)・modulation folding を CLAP/VST3 で共有 (LV2 は transport 導出を共有)。
   backend は「scaffold → FFI 型への写像 + 呼び出し」だけ。ARA lifecycle
   (deactivate → set_clips → restore → reactivate) も共有実装。
 - **CLAP host extension は VST3 と対称**: `clap_host_latency.changed` → 再 query +
