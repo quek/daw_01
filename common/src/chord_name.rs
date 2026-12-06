@@ -7,7 +7,7 @@
 //! wire に載らないロジックだけを持つ (`common/build.rs` の `WIRE_SOURCES` 対象外)。
 
 use crate::model::{Chord, ChordKind, Spelling, Tensions};
-use crate::scale::{ScaleChange, pitch_class_name_in_key};
+use crate::scale::{ScaleChange, pitch_class_name_in_key, pitch_class_name_spelled};
 
 /// コード名の表記。GUI の `ViewState` に保存する (serde、wire には載らない)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
@@ -37,8 +37,6 @@ impl ChordNotation {
 
 /// キーが分からないときの音名 (コード記号で普通に見る綴り: 黒鍵は `Db Eb F# Ab Bb`)。
 const NAMES_DEFAULT: [&str; 12] = ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
-const NAMES_SHARP: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
-const NAMES_FLAT: [&str; 12] = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"];
 
 /// 度数 (キーのルートからの半音 → 数字 / ローマ数字の本体と前置の変化記号)。
 const DEGREES: [(&str, &str, &str); 12] = [
@@ -61,8 +59,8 @@ const DEGREES: [(&str, &str, &str); 12] = [
 pub fn note_name(pc: u8, spelling: Spelling, key: Option<&ScaleChange>) -> &'static str {
     let i = usize::from(pc % 12);
     match (spelling, key) {
-        (Spelling::Sharp, _) => NAMES_SHARP[i],
-        (Spelling::Flat, _) => NAMES_FLAT[i],
+        (Spelling::Sharp, _) => pitch_class_name_spelled(pc, false),
+        (Spelling::Flat, _) => pitch_class_name_spelled(pc, true),
         (Spelling::Auto, Some(k)) => pitch_class_name_in_key(pc, k.root, k.scale),
         (Spelling::Auto, None) => NAMES_DEFAULT[i],
     }

@@ -359,7 +359,7 @@ impl AppData {
         };
         let n_tracks = song.tracks.len();
         let cell_track_idx = match target {
-            ImportTrackTarget::LauncherCell { track_id, .. } => song.track_index_of(track_id),
+            ImportTrackTarget::LauncherCell { track_id, .. } => song.track_index_by_id(track_id),
             _ => None,
         };
         let dest = cell_track_idx.or_else(|| resolve_media_drop_target(target, n_tracks));

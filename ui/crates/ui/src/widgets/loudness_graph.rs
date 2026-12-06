@@ -133,20 +133,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         if rect.w < 4.0 || rect.h < 4.0 {
             return None;
         }
-        self.push_rect(RectCommand {
-            rect,
-            fill: style.bg,
-            border: style.border,
-            border_width: 1.0,
-            radius: [2.0; 4],
-            clip_rect: None,
-        });
-        let inner = Rect {
-            x: rect.x + 1.0,
-            y: rect.y + 1.0,
-            w: (rect.w - 2.0).max(1.0),
-            h: (rect.h - 2.0).max(1.0),
-        };
+        let inner = self.push_meter_frame(rect, style.bg, style.border);
         self.draw_loudness_grid_lines(inner, style);
 
         let columns = inner.w.floor().max(1.0) as usize;
@@ -289,7 +276,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
                 rect: Rect {
                     x: inner.x + 1.0,
                     y: top - 1.0,
-                    w: LABEL_FONT_PX * text.chars().count() as f32 * 0.62 + 5.0,
+                    w: LABEL_FONT_PX * text.chars().count() as f32 * super::level_meter::CHAR_W_RATIO + 5.0,
                     h: LABEL_FONT_PX + 3.0,
                 },
                 fill: style.bg.with_alpha(0.78),
@@ -328,20 +315,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         if rect.w < 4.0 || rect.h < 4.0 {
             return;
         }
-        self.push_rect(RectCommand {
-            rect,
-            fill: style.bg,
-            border: style.border,
-            border_width: 1.0,
-            radius: [2.0; 4],
-            clip_rect: None,
-        });
-        let inner = Rect {
-            x: rect.x + 1.0,
-            y: rect.y + 1.0,
-            w: (rect.w - 2.0).max(1.0),
-            h: (rect.h - 2.0).max(1.0),
-        };
+        let inner = self.push_meter_frame(rect, style.bg, style.border);
         let max = bins.iter().copied().max().unwrap_or(0);
         if max == 0 {
             return;

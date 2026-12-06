@@ -84,8 +84,8 @@ pub(super) fn commit_releases(
         // `delete_for_surface`) 1 本。
 
         // ---- clip drag release → MoveClips / ResizeClips ----
-        // M9 Phase 60: anchor 0 の delta を `view.snap.snap_beat_delta` で round → 全 anchor に
-        // 同 delta 適用。 Resize の min_len は snap unit に合わせる。 下限は model の
+        // M9 Phase 60: anchor 0 の掴んだ端を `view.snap.snap_delta_at_pivot` で絶対位置に吸着させ、
+        // その差分を全 anchor に適用。 Resize の min_len は snap unit に合わせる。 下限は model の
         // `MIN_CLIP_LEN_BEATS` (= `resize_clip` の clamp と同じ値。 r.md #68: overlay 側と
         // 揃えないと最小長付近で preview ≠ commit)。
         // **alt は drag 中の最終 `nd.last_alt` を真値とする** — release frame の `pointer.modifiers.alt`
@@ -1104,7 +1104,7 @@ pub(super) fn commit_releases(
                         pointer.modifiers.alt,
                         zoom_x_px_per_beat,
                     );
-                    ui.push_edit({ let v_track = t.id; let v_start = (beat).max(0.0); Edit::mutate(move |app: &mut AppData| { if let Some(t_idx) = app.cur.song_doc.song().tracks.iter().position(|t| t.id == v_track) { app.handle_event(AppEvent::CreateClip { track: t_idx as u32, start_beat: v_start }); app.show_piano_roll(); } }) });
+                    ui.push_edit({ let v_track = t.id; let v_start = (beat).max(0.0); Edit::mutate(move |app: &mut AppData| { if let Some(t_idx) = app.cur.song_doc.song().track_index_by_id(v_track) { app.handle_event(AppEvent::CreateClip { track: t_idx as u32, start_beat: v_start }); app.show_piano_roll(); } }) });
                 }
             }
         }

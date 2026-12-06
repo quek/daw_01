@@ -359,9 +359,7 @@ pub(super) fn compute_note_drag_beat_delta(
         NoteDragKind::Move | NoteDragKind::ResizeLeft => a0.start_beat,
         NoteDragKind::ResizeRight => a0.start_beat + a0.len_beats,
     };
-    let snapped_pivot =
-        snap.snap_beat(pivot + raw_beat_delta, nd.last_alt, zoom_x_px_per_beat);
-    let delta = snapped_pivot - pivot;
+    let delta = snap.snap_delta_at_pivot(pivot, raw_beat_delta, nd.last_alt, zoom_x_px_per_beat);
     match nd.kind {
         // start + delta >= min_start ⟺ (start - min_start) + delta >= 0
         NoteDragKind::Move => clamp_shared_delta(

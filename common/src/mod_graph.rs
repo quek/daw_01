@@ -701,12 +701,6 @@ impl ModRuntime {
         self.value.get(usize::from(slot)).copied().unwrap_or(0.0)
     }
 
-    /// `ModSource::id` 引きの出力 (`ModRouting::source_id` を解決する唯一の口)。
-    #[must_use]
-    pub fn value_by_id(&self, plan: &ModPlan, source_id: u32) -> f32 {
-        plan.slot_of(source_id).map_or(0.0, |s| self.value(s))
-    }
-
     /// 実効パラメータ (フォロワーの係数再計算に使う)。
     #[must_use]
     pub fn effective(&self, slot: u16, param: ModParam) -> f64 {

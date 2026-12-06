@@ -104,22 +104,6 @@ impl ModPlane {
             depths: &self.depths,
         }
     }
-
-    /// `ids` を保ったまま値だけ差し替える (sidecar の 1 行読み出し用)。
-    /// `values.len()` が `ids.len()` と違うときは足りない側を `0.0` で埋める。
-    pub fn set_values(&mut self, values: &[f32]) {
-        self.values.clear();
-        self.values.extend_from_slice(values);
-        self.values.resize(self.ids.len(), 0.0);
-    }
-
-    /// `ids` を丸ごと入れ替える (値は 0 で初期化)。
-    pub fn reset_ids(&mut self, ids: &[u32]) {
-        self.ids.clear();
-        self.ids.extend_from_slice(ids);
-        self.values.clear();
-        self.values.resize(ids.len(), 0.0);
-    }
 }
 
 /// `Copy` な借用ビュー。RT パスはこれを回す (`&[f32]` を回していた旧経路の置換)。
@@ -403,12 +387,6 @@ impl<'a> ModTickPlaneRef<'a> {
     #[must_use]
     pub const fn new(ids: &'a [u32], values: &'a [f32], lead: u32) -> Self {
         Self { ids, col_of: &[], values, depth_ids: &[], depth_col_of: &[], depths: &[], lead, first_sample: 0, nodes: &[] }
-    }
-
-    /// id → 列の索引 ([`ModTickPlane`] が持つ `(id, 列)` の id 昇順) を付けたビュー。
-    #[must_use]
-    pub const fn with_index(self, col_of: &'a [(u32, u32)]) -> Self {
-        Self { col_of, ..self }
     }
 
     /// 列ごとのソース (列 = plan の slot のとき、`plan.nodes`) を付けたビュー。

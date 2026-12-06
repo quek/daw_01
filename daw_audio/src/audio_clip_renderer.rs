@@ -14,8 +14,6 @@
 //!
 //! Spec: `docs/plan_audio_clip.md` §6 / §9.3.
 
-#![allow(dead_code)]
-
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -50,28 +48,6 @@ pub struct AudioSourceBuffer {
     pub channels: u16,
     pub frames: u64,
     pub samples: Vec<Vec<f32>>,
-}
-
-impl AudioSourceBuffer {
-    /// Empty silent buffer — used as a placeholder when the source is
-    /// missing or still decoding. Allocates `frames` zeros per channel.
-    /// `origin` は placeholder が「どの file の代わりか」 (= 再利用判定の
-    /// 同一性)。
-    pub fn silent(
-        origin: std::path::PathBuf,
-        sample_rate: u32,
-        channels: u16,
-        frames: u64,
-    ) -> Self {
-        let ch = channels.max(1) as usize;
-        Self {
-            origin,
-            sample_rate,
-            channels,
-            frames,
-            samples: (0..ch).map(|_| vec![0.0; frames as usize]).collect(),
-        }
-    }
 }
 
 /// One playable event flattened from an `AudioEvent` for the render

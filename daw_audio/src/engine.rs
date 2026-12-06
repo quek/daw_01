@@ -22,8 +22,6 @@
 //! (poisoning contract は `common::plugin_ref` module doc)、通知は notify
 //! thread (`main.rs`) がフラグを poll して `AudioEvent` を送る。
 
-#![allow(dead_code)]
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -1363,10 +1361,8 @@ impl ProjectRt {
                     && playhead / sr != self.last_heartbeat_playhead / sr
                 {
                     self.last_heartbeat_playhead = playhead;
-                    let master_peak = self.bus_l[..n]
-                        .iter()
-                        .chain(self.bus_r[..n].iter())
-                        .fold(0.0_f32, |a, &b| a.max(b.abs()));
+                    let master_peak = common::meter::compute_block_peak(&self.bus_l[..n])
+                        .max(common::meter::compute_block_peak(&self.bus_r[..n]));
                     // 容量 (`HEARTBEAT_LOG_ITEMS`) ぶんだけ積む — 本数に比例して RT で伸ばさない。
                     self.heartbeat_track_peaks.clear();
                     self.heartbeat_track_peaks.extend(
@@ -2406,7 +2402,6 @@ mod multi_project_tests {
         bridge: AudioBridgeHandle,
         scope: common::scope_bridge::ScopeBridgeHandle,
         device_scope: DeviceScopeBridgeHandle,
-        shared: Arc<SharedState>,
         engine: Arc<EngineShared>,
     }
 
@@ -2443,7 +2438,6 @@ mod multi_project_tests {
             bridge,
             scope,
             device_scope,
-            shared: Arc::new(SharedState::new()),
             engine,
         }
     }

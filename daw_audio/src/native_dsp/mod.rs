@@ -193,7 +193,7 @@ fn comp_gain_step(
     attack_c: f32,
     release_c: f32,
 ) {
-    let det = if det.is_finite() { det } else { 0.0 };
+    let det = common::dsp::finite_or_zero(det);
     let target = if det <= knee_floor_amp {
         0.0
     } else {

@@ -824,7 +824,7 @@
         col: f32,
     ) -> ReorderDrop {
         let visible: Vec<ArrangementTrack> =
-            tracks.iter().filter(|t| is_visible_track(t, tracks)).cloned().collect();
+            compute_visible_indices(tracks).into_iter().map(|i| tracks[i].clone()).collect();
         let tops = visible_track_row_tops(&visible, 0.0, 0.0, 32.0);
         let is_group = group_set(tracks);
         let anchor_x = 100.0_f32;
@@ -1618,21 +1618,6 @@
         assert!(is_group_track(1, &tracks), "1 has children → is_group");
         assert!(!is_group_track(2, &tracks), "2 is leaf → not is_group");
         assert!(!is_group_track(3, &tracks), "3 is leaf → not is_group");
-    }
-
-    #[test]
-    fn is_visible_track_returns_false_when_ancestor_collapsed() {
-        // `1` collapsed → `2` (child), `3` (grandchild) hidden; `4` (sibling) visible
-        let tracks = vec![
-            track_with_parent(1, "g", None, 0, true),
-            track_with_parent(2, "c1", Some(1), 1, false),
-            track_with_parent(3, "c2", Some(2), 2, false),
-            track_with_parent(4, "leaf", None, 0, false),
-        ];
-        assert!(is_visible_track(&tracks[0], &tracks), "root 自身は visible (collapsed 適用は子のみ)");
-        assert!(!is_visible_track(&tracks[1], &tracks), "親 1 が collapsed → 子 2 は不可視");
-        assert!(!is_visible_track(&tracks[2], &tracks), "祖父 1 が collapsed → 孫 3 は不可視");
-        assert!(is_visible_track(&tracks[3], &tracks), "別 chain の 4 は visible");
     }
 
     #[test]

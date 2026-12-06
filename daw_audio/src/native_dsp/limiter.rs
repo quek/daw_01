@@ -32,7 +32,7 @@
 //! RT 規約: 確保・ロック・I/O なし。リングと deque は最大サンプルレートぶんを [`MasterLimiterState::new`]
 //! で 1 回だけ確保し、以後は書き換えるだけ。
 
-use common::dsp::{amp_to_db, db_to_amp, limiter_gain_db, smoothing_coeff};
+use common::dsp::{amp_to_db, db_to_amp, finite_or_zero, limiter_gain_db, smoothing_coeff};
 use common::model::{
     MASTER_LIMITER_LOOKAHEAD_MS, MASTER_LIMITER_RELEASE_MS, MasterLimiterSettings, limiter_lookahead_samples,
 };
@@ -261,9 +261,4 @@ impl MasterLimiterState {
         self.look_pos = (pos + 1) % len;
         out
     }
-}
-
-#[inline]
-fn finite_or_zero(x: f32) -> f32 {
-    if x.is_finite() { x } else { 0.0 }
 }

@@ -9,10 +9,7 @@
 //! (`PluginInstance::id`) を compile 時に焼き込む。engine はそれで
 //! `plugin_refs` (device_id → shmem) を直接引く。
 
-#![allow(dead_code)]
-
 use super::delay_line::DelayLine;
-use super::port_buffer::PortBufferPool;
 use super::program::ChainProgram;
 
 /// Reference to a stereo audio buffer.
@@ -27,9 +24,6 @@ pub enum BufRef {
     TrackScratch(u32),
     /// The master bus output.
     Master,
-    /// A buffer drawn from `Schedule::port_buffers`. Used (PR2 onwards)
-    /// for group-bus inputs that don't map to any track's own scratch.
-    Pooled(u32),
     /// A track's **pre-fader** scratch (after its fx chain, before the
     /// volume / pan strip). Written by `ProcessTrack` / `ProcessGroupFx`
     /// and read by a `MixSend` whose send `mode == PreFader`. Indexed by
@@ -64,7 +58,10 @@ pub enum NodeOp {
     /// Run the full per-track pipeline (sequencer → MIDI FX →
     /// instrument / vocal → audio FX → strip). Output lands in the
     /// track's scratch (`BufRef::TrackScratch(track_idx)`).
-    ProcessTrack { track_idx: u32 },
+    ProcessTrack {
+        #[allow(dead_code, reason = "本番の executor は leaf を `Step::Process` で回すので読まない。compile の leaf 判定をテストが観測する")]
+        track_idx: u32,
+    },
 
     /// PR2: process a group / return / bus track's audio FX chain on its
     /// already-summed input scratch, then apply its strip.
@@ -161,8 +158,8 @@ pub enum NodeOp {
     /// `ModSource` at `slot` over `src`'s final scratch. Emitted at the end
     /// of the schedule (all scratches are settled) since the follower only
     /// produces a control-rate scalar — it never feeds back into the audio
-    /// graph. `slot` は `Schedule::follower_slots` / `follower_keys` /
-    /// `mod_kinds` の index。**この slot 番号は schedule の内部表現であって、
+    /// graph. `slot` は `Schedule::follower_slots` / `follower_keys`
+    /// の index。**この slot 番号は schedule の内部表現であって、
     /// 外へ出るときは必ず `follower_keys[slot]` (= `ModSource::id`) に変換する**
     /// (`common/src/mod_plane.rs`、アーキ不変条件 1)。
     EnvelopeFollow { src: BufRef, slot: u32 },
@@ -196,9 +193,6 @@ pub struct Schedule {
     pub delay_lines: Vec<DelayLine>,
     /// `delay_lines` と平行な stable key (§5 D 状態移送用)。
     pub delay_keys: Vec<DelayKey>,
-    /// Pooled stereo buffers used by ops whose dst is `BufRef::Pooled`.
-    /// PR1 leaves this empty.
-    pub port_buffers: PortBufferPool,
     /// PR4.5 sidechain plugin-internal alignment: per-track input delay
     /// in samples, applied **after** vocal/clip render + instrument output
     /// but **before** the audio FX chain. This brings each track's main
@@ -229,12 +223,6 @@ pub struct Schedule {
     /// `follower_slots` と平行な stable `ModSource::id` (§5 D 状態移送用)。
     /// `0` は未採番 sentinel (移送対象外)。
     pub follower_keys: Vec<u32>,
-    /// per-`ModSource` の種別を slot 順 (= `follower_slots` / `follower_keys` と
-    /// 1:1) に保持。
-    /// generator (LFO/Random/MSEG/Steps) は `common::modulators::generator_scalar`
-    /// で `song_beat` から直接算出され、その slot の `follower_slots` 値は使われない
-    /// (inert)。envelope follower の slot は `follower_slots[slot].env` を使う。
-    pub mod_kinds: Vec<common::model::ModSourceKind>,
     /// master **出力** に現れる PDC 遅延量 (samples)。
     /// = master `Mix` の src の `path_latency` 最大値 (= 全 src がこの値に揃えられる)
     ///   **＋ master fx chain 上の device が報告している latency の合計**。
@@ -415,11 +403,9 @@ impl Schedule {
             nodes: Vec::new(),
             delay_lines: Vec::new(),
             delay_keys: Vec::new(),
-            port_buffers: PortBufferPool::new(),
             input_delay_per_track: Vec::new(),
             follower_slots: Vec::new(),
             follower_keys: Vec::new(),
-            mod_kinds: Vec::new(),
             master_latency_samples: 0,
             master_limiter_latency: false,
             master_stage: true,

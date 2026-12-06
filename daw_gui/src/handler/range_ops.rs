@@ -227,7 +227,7 @@ impl AppData {
         let mut resolved: Vec<(usize, common::model::Clip)> = Vec::new();
         for key in self.selected_clip_refs() {
             let (Some(t_idx), Some(clip)) =
-                (song.track_index_of(key.track_id), song.clip_by_key(key))
+                (song.track_index_by_id(key.track_id), song.clip_by_key(key))
             else {
                 continue;
             };

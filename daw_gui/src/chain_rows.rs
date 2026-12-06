@@ -176,15 +176,6 @@ impl ChainRow {
         }
     }
 
-    /// この行の直下に開く Par の鍵 (Par を持たない行は `None`)。
-    pub fn panel_key(&self) -> Option<common::model::RackPanelKey> {
-        match &self.kind {
-            ChainRowKind::Plugin(e) if e.shows_param_panel() => Some(common::model::RackPanelKey::Device(e.device_id)),
-            ChainRowKind::Native(n) => Some(common::model::RackPanelKey::Device(n.device_id)),
-            _ => None,
-        }
-    }
-
     /// この行に hover して `Q` を押したときの宛先 (plugin / 内蔵 / Parallel)。
     pub fn bypass_target(&self) -> Option<crate::handler::bypass_target::BypassTarget> {
         use crate::handler::bypass_target::BypassTarget;

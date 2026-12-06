@@ -154,8 +154,10 @@ pub(super) fn build(
 
     // dim は **トラック基準** (対象クリップのトラック以外を淡色)。
     let notes = build_widget_notes(app, &shown, Some(target.track_id));
-    let zoom_x = app.pianoroll_zoom_x().max(4.0);
-    let zoom_y = app.pianoroll_zoom_y().max(6.0);
+    // 表示状態は 1 回だけ引く (accessor はそれぞれ表示中クリップの一覧を作り直す)。
+    let pr_view = app.piano_roll_view_state();
+    let zoom_x = pr_view.zoom_x.max(4.0);
+    let zoom_y = pr_view.zoom_y.max(6.0);
     let loop_range = app.cur.transport.loop_region.range();
     // piano roll を song-absolute 座標系に統一。clip.start_beat を唯一の絶対オフセット SSoT とし、
     // view 入口で加算 (ruler/grid/playhead/loop が曲の絶対小節位置)、note の model 書き戻し出口で
@@ -189,10 +191,10 @@ pub(super) fn build(
             })
             .fold(f64::INFINITY, f64::min);
         let earliest = if earliest.is_finite() { earliest } else { 0.0 };
-        (f64::from(app.pianoroll_scroll_beat()), earliest)
+        (f64::from(pr_view.scroll_beat), earliest)
     } else {
         (
-            f64::from(app.pianoroll_scroll_beat()) + clip_window_start_beat,
+            f64::from(pr_view.scroll_beat) + clip_window_start_beat,
             clip_window_start_beat,
         )
     };
@@ -203,7 +205,7 @@ pub(super) fn build(
         start_beat: view_start_beat,
         min_start_beat: view_min_start,
         len_beats: f64::from(grid.w) / f64::from(zoom_x),
-        pitch_top: f32::from(app.pianoroll_top_pitch()),
+        pitch_top: f32::from(pr_view.top_pitch),
         pitch_visible: main_h / zoom_y,
         keyboard_w: kbd_w,
         velocity_lane_h: VEL_LANE_H,

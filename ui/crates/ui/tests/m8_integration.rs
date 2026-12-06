@@ -270,25 +270,3 @@ fn drag_rect_press_drag_release_lifecycle() {
     });
     assert_eq!(got_4, Some(false), "after release: drag cleared");
 }
-
-// ============================================================
-// Phase 34: file dialog request
-// ============================================================
-
-#[test]
-fn dialog_request_does_not_panic_without_action() {
-    // dialog 実行は同期 (rfd) で UI thread block するが、test では request 自体が panic
-    // しないことを確認する (実行は OS 側 dialog を出す → cargo test では実行しない方が安全)。
-    // ここでは「request_open_file_dialog が ok か」だけを確認する (consumer mock なし)。
-    let mut host: UiHost<Model> = UiHost::no_redraw();
-    let mut m = model();
-
-    // dialog request は frame 内で立てる、実際の dialog は frame 末尾で実行される。
-    // CI 環境で OS dialog が出ないように request は **しない** (これは smoke test ではない、
-    // request API シグネチャの存在のみ確認)。
-    run(&mut host, &mut m, FrameInput::default(), |_, ui| {
-        // pending_dialog_results から取り出すだけは安全
-        let result = ui.take_dialog_result("nonexistent");
-        assert!(result.is_none());
-    });
-}

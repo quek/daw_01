@@ -9,7 +9,7 @@
 
 use std::hash::Hash;
 
-use daw_ui_renderer::{Color, LineBatch, LineSegment, Rect, RectCommand};
+use daw_ui_renderer::{Color, LineBatch, LineSegment, Rect};
 
 use crate::theme::Palette;
 use crate::ui::Ui;
@@ -58,20 +58,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         if rect.w < 4.0 || rect.h < 4.0 {
             return;
         }
-        self.push_rect(RectCommand {
-            rect,
-            fill: style.bg,
-            border: style.border,
-            border_width: 1.0,
-            radius: [2.0; 4],
-            clip_rect: None,
-        });
-        let inner = Rect {
-            x: rect.x + 1.0,
-            y: rect.y + 1.0,
-            w: (rect.w - 2.0).max(1.0),
-            h: (rect.h - 2.0).max(1.0),
-        };
+        let inner = self.push_meter_frame(rect, style.bg, style.border);
         let mid_y = inner.y + inner.h * 0.5;
 
         // グリッド (±0.5) と中心線。

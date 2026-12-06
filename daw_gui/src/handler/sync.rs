@@ -15,10 +15,12 @@ impl AppData {
         // 全 song を 1 行に serialize し、 ドラッグ中は毎 frame 送られる)。 debug へ
         // 降格し、 LoadSong は track/clip 数の要約だけにする (payload は落とす)。
         match &msg {
-            AudioCommand::LoadSong { song, .. } => {
-                let clips: usize = song.tracks.iter().map(|t| t.clips.len()).sum();
-                tracing::debug!(tracks = song.tracks.len(), clips, "sending LoadSong to audio");
-            }
+            // field の式は debug が有効なときだけ評価される (ドラッグ中の毎 frame に数えない)。
+            AudioCommand::LoadSong { song, .. } => tracing::debug!(
+                tracks = song.tracks.len(),
+                clips = song.tracks.iter().map(|t| t.clips.len()).sum::<usize>(),
+                "sending LoadSong to audio"
+            ),
             other => tracing::debug!(msg = ?other, "sending to audio"),
         }
         let Some(tx) = self.ipc.audio_tx.as_ref() else {

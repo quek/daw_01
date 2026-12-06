@@ -336,7 +336,7 @@ unsafe fn run_node(ctx: &RenderCtx<'_>, op: &NodeOp, sync: Option<PairLease<'_>>
                 let (l, r) = ctx.master_mut();
                 mix_into_master(srcs, l, r, n, |s| ctx.scratch(s));
             }
-            // Pooled / Pre* / chain 系の dst は emit されない (match を網羅するための arm)。
+            // Pre* / chain 系の dst は emit されない (match を網羅するための arm)。
             NodeOp::Mix { .. } | NodeOp::MixAdditive { .. } => {}
             NodeOp::ProcessGroupFx { track_idx, start_op } => {
                 let (Some(track), Some(target), Some(program)) =

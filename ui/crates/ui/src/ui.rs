@@ -24,7 +24,6 @@ use daw_ui_renderer::{
 };
 
 use crate::clipboard::ClipboardProvider;
-use crate::dialog::{DialogKind, DialogRequest, DialogResult, FileDialogFilter};
 use crate::edit::Edit;
 use crate::id::WidgetId;
 use crate::input::{DroppedFiles, FrameInput, ImeEvent, PointerFrame};
@@ -93,6 +92,9 @@ pub struct UiHost<M: ?Sized + 'static> {
     last_text_document: Option<TextDocument>,
     /// M4 Phase 10 で追加: 内部 scenegraph (per-widget input_hash の前フレーム履歴)。
     scenegraph: Scenegraph,
+    /// 今フレームに登場した widget の集合 (frame の頭で clear して使い回す。末尾で
+    /// `scenegraph.retain` が読む)。
+    seen_widgets: HashSet<WidgetId>,
     /// edits / focus 変化の検出時にライブラリが自動で呼ぶ closure。
     /// 通常は `WindowBackend::request_redraw` をラップしたもの。
     redraw_request: Box<dyn Fn() + Send + Sync>,
@@ -126,22 +128,18 @@ pub struct UiHost<M: ?Sized + 'static> {
     key_grab: KeyGrab,
     /// M8 Phase 31: OS clipboard provider (None なら set/get は no-op)。
     clipboard: Option<Box<dyn ClipboardProvider>>,
-    /// M8 Phase 34: 前フレームに完了した dialog 結果 (次フレームで `Ui::take_dialog_result` で取り出される)。
-    pending_dialog_results: HashMap<&'static str, DialogResult>,
     /// M8 Phase 30: 前フレームに登場した focusable widget の (id, rect) 一覧。
     /// Tab / arrow nav の対象決定用。
     last_focusable: Vec<(WidgetId, Rect)>,
     /// M8: `frame_to_edits` で Ui が書いた transient な request 群。`frame()` の後半で
-    /// drain される (clipboard write, dialog 同期実行, cursor flush)。
+    /// drain される (clipboard write, cursor flush)。
     ///
     /// **`frame_to_edits` 単独で使う場合の挙動**: 各 transient フィールドは `frame_to_edits`
     /// 冒頭で `clear()` されるため、 累積 leak はない (call N+1 で N 件目の transient は捨てられる)。
-    /// ただし clipboard write / dialog 同期実行 は **発火しない**。
+    /// ただし clipboard write は **発火しない**。
     /// edits を audio thread に送る用途では transient は通常不要だが、 必要なら
     /// `frame()` を使う (内部で `frame_to_edits` + transient drain + 自動 request_redraw を実行)。
     transient_clipboard_writes: Vec<String>,
-    transient_dialog_requests: Vec<DialogRequest>,
-    transient_consumed_dialog_results: HashSet<&'static str>,
     /// カーソルの形状要求・「隠す」・最後に OS へ送った形状。`frame()` 末尾で
     /// `set_cursor_request` callback に flush する ([`cursor::CursorState`])。
     cursor_state: cursor::CursorState,
@@ -248,6 +246,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             last_ime_request: None,
             last_text_document: None,
             scenegraph: Scenegraph::new(),
+            seen_widgets: HashSet::new(),
             redraw_request: Box::new(redraw_request),
             open_popups: HashMap::new(),
             redraw_requested_in_last_frame: false,
@@ -255,11 +254,8 @@ impl<M: ?Sized + 'static> UiHost<M> {
             shortcut_map: ShortcutMap::with_default_bindings(),
             key_grab: KeyGrab::default(),
             clipboard: None,
-            pending_dialog_results: HashMap::new(),
             last_focusable: Vec::new(),
             transient_clipboard_writes: Vec::new(),
-            transient_dialog_requests: Vec::new(),
-            transient_consumed_dialog_results: HashSet::new(),
             cursor_state: cursor::CursorState::default(),
             transient_cursor_pos: None,
             set_cursor_request: None,
@@ -363,11 +359,6 @@ impl<M: ?Sized + 'static> UiHost<M> {
         self.injected_shortcuts.push(name);
     }
 
-    /// M8 Phase 31: clipboard provider が設定されていれば true。
-    pub fn clipboard_available(&self) -> bool {
-        self.clipboard.is_some()
-    }
-
     /// `WindowBackend` を持つ window から、自動的に `request_redraw` を呼ぶ UiHost を
     /// 構築する。**通常の example はこれを使う**:
     /// ```ignore
@@ -425,13 +416,6 @@ impl<M: ?Sized + 'static> UiHost<M> {
     /// (arrangement / piano_roll の drag カーソル検証等) に外部から設定する。
     pub fn set_cursor_sink(&mut self, sink: Box<dyn Fn(CursorIcon) + Send + Sync>) {
         self.set_cursor_request = Some(sink);
-    }
-
-    /// `frame()` 末尾で cursor 位置 warp 要求を受け取る sink を差し込む。`set_cursor_sink` の
-    /// warp 位置版で、headless テストで `Ui::warp_cursor` の要求座標を捕捉したいとき
-    /// (piano_roll のノート作成 release warp 検証等) に外部から設定する。
-    pub fn set_cursor_pos_sink(&mut self, sink: Box<dyn Fn(f32, f32) + Send + Sync>) {
-        self.set_cursor_pos_request = Some(sink);
     }
 
     /// 直前の `frame()` 呼び出しでフォーカスが変化したか。
@@ -528,19 +512,6 @@ impl<M: ?Sized + 'static> UiHost<M> {
             self.transient_clipboard_writes.clear();
         }
 
-        // M8 Phase 34: file dialog 同期実行。結果は次フレームで `take_dialog_result` から取り出される。
-        let dialog_runs = !self.transient_dialog_requests.is_empty();
-        let requests = std::mem::take(&mut self.transient_dialog_requests);
-        for req in requests {
-            let result = run_dialog_sync(&req);
-            self.pending_dialog_results.insert(req.name, result);
-        }
-
-        // 消費済 dialog 結果は pending_dialog_results から削除。
-        for name in self.transient_consumed_dialog_results.drain() {
-            self.pending_dialog_results.remove(name);
-        }
-
         // cursor flush (Ui::set_cursor / hide_cursor_until_pointer_moves の要求を OS に伝える)。
         self.cursor_state.flush(&pointer, self.set_cursor_request.as_deref());
 
@@ -558,14 +529,9 @@ impl<M: ?Sized + 'static> UiHost<M> {
             req(self.last_text_document.as_ref());
         }
 
-        // 自動 redraw の発火条件: edits / focus 変化 / widget からの request_redraw
-        // / dialog 実行 (新結果が出た) / 残っている dialog 結果 (widget が次フレームで取り出す)。
+        // 自動 redraw の発火条件: edits / focus 変化 / widget からの request_redraw。
         if !self.redraw_suppressed
-            && (had_edits
-                || self.focus_changed_in_last_frame
-                || self.redraw_requested_in_last_frame
-                || dialog_runs
-                || !self.pending_dialog_results.is_empty())
+            && (had_edits || self.focus_changed_in_last_frame || self.redraw_requested_in_last_frame)
         {
             (self.redraw_request)();
         }
@@ -753,8 +719,6 @@ impl<M: ?Sized + 'static> UiHost<M> {
 
         // transient outputs (`frame()` 後半で読まれる) を frame 頭でクリア。
         self.transient_clipboard_writes.clear();
-        self.transient_dialog_requests.clear();
-        self.transient_consumed_dialog_results.clear();
         self.cursor_state.begin_frame();
         self.transient_cursor_pos = None;
         // M9 Phase 43: cache stats を frame 頭でリセット。with_widget_node 内で increment、
@@ -832,7 +796,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
 
         let cursor = Rect::new(0.0, 0.0, screen.width as f32, screen.height as f32);
         let focused_at_start = self.focused;
-        let mut seen_widgets: HashSet<WidgetId> = HashSet::new();
+        self.seen_widgets.clear();
         let mut redraw_requested = false;
         let mut typing_focus = false;
         let mut focus_order: Vec<(WidgetId, Rect)> = Vec::new();
@@ -874,7 +838,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             ime_request: None,
             text_document: None,
             scenegraph: &mut self.scenegraph,
-            seen_widgets: &mut seen_widgets,
+            seen_widgets: &mut self.seen_widgets,
             current_clip: None,
             open_popups: &mut self.open_popups,
             popup_owners_drawn: Vec::new(),
@@ -894,9 +858,6 @@ impl<M: ?Sized + 'static> UiHost<M> {
             pending_clipboard_paste,
             pending_clipboard_writes: &mut self.transient_clipboard_writes,
             clipboard: self.clipboard.as_deref_mut(),
-            pending_dialog_requests: &mut self.transient_dialog_requests,
-            consumed_dialog_results: &mut self.transient_consumed_dialog_results,
-            dialog_results: &self.pending_dialog_results,
             focus_order: &mut focus_order,
             cursor_state: &mut self.cursor_state,
             pending_cursor_pos: &mut self.transient_cursor_pos,
@@ -923,7 +884,8 @@ impl<M: ?Sized + 'static> UiHost<M> {
         // M14 Phase 94 (daw_01 #065): 真のモーダル中も traversal 自体は動かす (focus_order は
         // `focusable` guard で modal panel 内 widget のみに絞られている) ため、guard を通さない
         // `take_shortcut_raw` で消費する。
-        let focus_order_snapshot: Vec<(WidgetId, Rect)> = ui.focus_order.clone();
+        // widget の登録はもう終わっているので、clone せず取り出す (次フレーム用に `last_focusable` へ移す)。
+        let focus_order_snapshot: Vec<(WidgetId, Rect)> = std::mem::take(ui.focus_order);
         if !focus_order_snapshot.is_empty() {
             let tab_next = ui.take_shortcut_raw("tab_next");
             let tab_prev = ui.take_shortcut_raw("tab_prev");
@@ -980,7 +942,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
         // pipeline 順 rect→line→glyph 起因の z-order 問題を解消)。
         scene.popup_primitives.extend(popup_primitives);
         // M4 Phase 11: 今フレームに登場しなかった widget を scenegraph から eviction。
-        self.scenegraph.retain(&seen_widgets);
+        self.scenegraph.retain(&self.seen_widgets);
         // 測った文字幅の cache も、しばらく測られなかったものを捨てる (`TextMetrics::end_frame`)。
         self.text_metrics.end_frame();
         // M8 Phase 30: 次フレーム用に focusable 一覧を保存。
@@ -989,7 +951,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
         self.last_frame_stats = FrameStats {
             cache_hits: self.current_cache_hits,
             cache_misses: self.current_cache_misses,
-            widget_count: u32::try_from(seen_widgets.len()).unwrap_or(u32::MAX),
+            widget_count: u32::try_from(self.seen_widgets.len()).unwrap_or(u32::MAX),
             scenegraph_size: u32::try_from(self.scenegraph.len()).unwrap_or(u32::MAX),
         };
         // r.md #71 (プラグインのコピー / 移動): **どこにも落とさなかった drag は
@@ -1141,10 +1103,6 @@ pub struct Ui<'a, M: ?Sized + 'static> {
     /// 読めない (test / provider 未設定)。 frame 頭の paste 先読みとは別経路 — 「paste」
     /// 以外のショートカットやメニュー項目が clipboard を要るときに使う。
     pub(crate) clipboard: Option<&'a mut (dyn ClipboardProvider + 'static)>,
-    // ---- M8 Phase 34 dialog ----
-    pub(crate) pending_dialog_requests: &'a mut Vec<DialogRequest>,
-    pub(crate) consumed_dialog_results: &'a mut HashSet<&'static str>,
-    pub(crate) dialog_results: &'a HashMap<&'static str, DialogResult>,
     // ---- M8 Phase 30 focus traversal ----
     /// このフレームに `Ui::focusable(wid, rect)` で登録された一覧。
     /// frame 末尾で UiHost に保存し、Tab / arrow nav の対象にする。
@@ -1913,15 +1871,6 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         }
     }
 
-    /// このフレームに該当 shortcut が triggered されているか (consume せず読み取りのみ)。
-    #[must_use]
-    pub fn has_shortcut(&self, name: &'static str) -> bool {
-        if self.keyboard_blocked_by_modal() {
-            return false;
-        }
-        self.pending_shortcuts.contains(&name)
-    }
-
     /// M14 Phase 57: typing-only shortcut (前フレームの `set_typing_focus(true)` で global
     /// 消費が抑制された name) を `keyboard_events` から消費する。focused text widget が
     /// `Ctrl+A` / `Delete` / `Ctrl+X/C/V` 等を `take_shortcut` ではなくこの API で取り出す。
@@ -2392,65 +2341,6 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         })
     }
 
-    // ============================================================
-    // M8 Phase 34: file dialog
-    // ============================================================
-
-    /// open file dialog (single) を frame 末尾で出すよう要求。`name` は結果取得時のタグ。
-    pub fn request_open_file_dialog(
-        &mut self,
-        name: &'static str,
-        title: &str,
-        filters: &[FileDialogFilter],
-    ) {
-        self.pending_dialog_requests.push(DialogRequest {
-            name,
-            kind: DialogKind::OpenFile,
-            title: title.into(),
-            default_name: String::new(),
-            filters: filters.to_vec(),
-        });
-    }
-
-    pub fn request_open_files_dialog(
-        &mut self,
-        name: &'static str,
-        title: &str,
-        filters: &[FileDialogFilter],
-    ) {
-        self.pending_dialog_requests.push(DialogRequest {
-            name,
-            kind: DialogKind::OpenFiles,
-            title: title.into(),
-            default_name: String::new(),
-            filters: filters.to_vec(),
-        });
-    }
-
-    pub fn request_save_file_dialog(
-        &mut self,
-        name: &'static str,
-        title: &str,
-        default_name: &str,
-        filters: &[FileDialogFilter],
-    ) {
-        self.pending_dialog_requests.push(DialogRequest {
-            name,
-            kind: DialogKind::SaveFile,
-            title: title.into(),
-            default_name: default_name.into(),
-            filters: filters.to_vec(),
-        });
-    }
-
-    /// 直前フレームに完了した dialog 結果を取り出す (1 度 consume)。
-    /// 結果は次フレーム以降に届く (request 直後の同 frame では取り出せない)。
-    pub fn take_dialog_result(&mut self, name: &'static str) -> Option<DialogResult> {
-        let result = self.dialog_results.get(name)?.clone();
-        self.consumed_dialog_results.insert(name);
-        Some(result)
-    }
-
     // focus を持つ widget 宛てのキー / IME 入力の取り出し (`take_keyboard_events_if_focused` /
     // `take_focused_key_presses` / `take_ime_events_if_focused`) は `ui/focused_keys.rs`。
 
@@ -2664,44 +2554,6 @@ pub(crate) fn arrow_navigate(
         }
     }
     best.map(|(w, _)| w)
-}
-
-/// M8 Phase 34: rfd を **同期実行** して dialog を表示する。
-///
-/// feature `dialog` が無効化されている場合は常に `Cancelled` を返す (test 環境や rfd 互換性
-/// 問題に対する retreat path)。
-#[cfg(feature = "dialog")]
-fn run_dialog_sync(req: &DialogRequest) -> DialogResult {
-    let mut dialog = rfd::FileDialog::new().set_title(&req.title);
-    for filter in &req.filters {
-        dialog = dialog.add_filter(filter.name, filter.extensions);
-    }
-    match req.kind {
-        DialogKind::OpenFile => match dialog.pick_file() {
-            Some(p) => DialogResult::OpenFile(p),
-            None => DialogResult::Cancelled,
-        },
-        DialogKind::OpenFiles => match dialog.pick_files() {
-            Some(ps) => DialogResult::OpenFiles(ps),
-            None => DialogResult::Cancelled,
-        },
-        DialogKind::SaveFile => {
-            let dialog = if req.default_name.is_empty() {
-                dialog
-            } else {
-                dialog.set_file_name(&req.default_name)
-            };
-            match dialog.save_file() {
-                Some(p) => DialogResult::SaveFile(p),
-                None => DialogResult::Cancelled,
-            }
-        }
-    }
-}
-
-#[cfg(not(feature = "dialog"))]
-fn run_dialog_sync(_req: &DialogRequest) -> DialogResult {
-    DialogResult::Cancelled
 }
 
 /// 視覚フィードバック用 — 押下中(矩形内 & primary_pressed)なら true。

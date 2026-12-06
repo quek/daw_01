@@ -97,12 +97,6 @@ impl TimeSelection {
         self.lanes.contains(&lane)
     }
 
-    /// このトラックに (どの行であれ) 範囲が掛かっているか。
-    #[must_use]
-    pub fn has_track(&self, track_id: u32) -> bool {
-        self.lanes.iter().any(|l| l.track_id() == track_id)
-    }
-
     /// `[start, start+len)` と**交差**するか (端が触れるだけは交差しない)。
     /// クリップ属性操作 (改名 / 色 / インスペクタ) の対象判定はこちら。
     #[must_use]

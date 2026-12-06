@@ -700,8 +700,8 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
 
         // drag 中の delta (pointer から計算)。beat_delta は f64、pitch_delta は i32 (Highlight/Linear:
         // 半音単位、 Fold: scale degree 単位 — `apply_pitch_drag_delta` で吸収)。
-        // M9 Phase 45f: anchor 0 の delta を `view.snap.snap_beat_delta` で round → 全 anchor に
-        // 同 delta 適用 (相対関係維持)。 alt 押下で snap 一時無効化。
+        // M9 Phase 45f: anchor 0 の掴んだ端を `view.snap.snap_delta_at_pivot` で絶対位置に吸着させ、
+        // その差分を全 anchor に適用 (相対関係維持)。 alt 押下で snap 一時無効化。
         // alt は drag state の `last_alt` を真値とし、 `pointer.modifiers.alt` を直接見ない
         // (release frame の commit と必ず同一値で確定するため)。
         let drag_overlay: Option<(NoteDragSession, f64, i32)> = drag_session
@@ -1312,8 +1312,8 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         }
 
         // ----- drag release → Move / Resize Edit 発行 -----
-        // M9 Phase 60: anchor 0 の delta を `view.snap.snap_beat_delta` で round → 全 anchor に
-        // 同 delta 適用。 Resize の min_len は snap unit に合わせる (下限は `drag_min_len` 参照)。
+        // M9 Phase 60: anchor 0 の掴んだ端を `view.snap.snap_delta_at_pivot` で絶対位置に吸着させ、
+        // その差分を全 anchor に適用。 Resize の min_len は snap unit に合わせる (下限は `drag_min_len` 参照)。
         // **alt は drag 中の最終 `nd.last_alt` を真値とする** — release frame の `pointer.modifiers.alt`
         // は OS event 順序 (ModifiersChanged が MouseInput(Released) より先に届く) によって false に
         // 化けることがあるため信用しない。 `last_alt` は continuation frame で更新され release frame

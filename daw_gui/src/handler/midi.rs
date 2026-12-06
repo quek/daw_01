@@ -590,7 +590,7 @@ impl AppData {
         playhead: f64,
     ) {
         self.edit_song_checked(|song| {
-            let Some(track_idx) = song.tracks.iter().position(|t| t.id == track_id) else {
+            let Some(track_idx) = song.track_index_by_id(track_id) else {
                 return false;
             };
             // 既存 clip 内ならそのまま。

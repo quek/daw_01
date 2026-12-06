@@ -1508,38 +1508,30 @@ pub fn is_group_track(id: u32, tracks: &[ArrangementTrack]) -> bool {
     tracks.iter().any(|t| t.parent_id == Some(id))
 }
 
-/// M14 Phase 63c (#016): `track` が描画 / hit-test 対象として visible か。
-/// `parent_id` chain を root まで辿り、 途中のいずれかが `collapsed == true` なら **不可視** を返す。
-/// `parent_id` が cycle を作る防御として max 64 hop で打ち切り (実用上 32 段程度の hierarchy で十分)。
-#[must_use]
-pub fn is_visible_track(track: &ArrangementTrack, tracks: &[ArrangementTrack]) -> bool {
-    let mut cur_parent = track.parent_id;
-    for _ in 0..64 {
-        let Some(pid) = cur_parent else {
-            return true;
-        };
-        let Some(parent) = tracks.iter().find(|t| t.id == pid) else {
-            return true;
-        };
-        if parent.collapsed {
-            return false;
-        }
-        cur_parent = parent.parent_id;
-    }
-    true
-}
-
 /// M14 Phase 63c (#016): collapsed 親配下を skip した visible track の元 index 列を返す。
 /// 描画 (track_top 計算 / track_index_from_y の visible_i 補正) と hit-test で共有する SSoT。
 /// `tracks` の元順序は維持 (caller が入力した並び順 = 描画順)。
+///
+/// 各 track は `parent_id` chain を root まで辿り、途中のいずれかが `collapsed == true` なら **不可視**。
+/// `parent_id` が cycle を作る防御として max 64 hop で打ち切る (実用上 32 段程度の hierarchy で十分)。
+/// 毎フレーム呼ばれるので、親は id の表で引く (祖先を 1 段たどるたびに全トラックを線形探索しない)。
 #[must_use]
 pub fn compute_visible_indices(tracks: &[ArrangementTrack]) -> Vec<usize> {
-    tracks
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| is_visible_track(t, tracks))
-        .map(|(i, _)| i)
-        .collect()
+    let by_id: HashMap<u32, &ArrangementTrack> = tracks.iter().map(|t| (t.id, t)).collect();
+    let visible = |track: &ArrangementTrack| {
+        let mut cur_parent = track.parent_id;
+        for _ in 0..64 {
+            let Some(parent) = cur_parent.and_then(|pid| by_id.get(&pid)) else {
+                return true;
+            };
+            if parent.collapsed {
+                return false;
+            }
+            cur_parent = parent.parent_id;
+        }
+        true
+    };
+    tracks.iter().enumerate().filter(|(_, t)| visible(t)).map(|(i, _)| i).collect()
 }
 
 /// M14 Phase 63n-1 (#028) / 63n-6 (#031): 単一 visible track の expanded 高さ (= `effective_row_h` +
@@ -2108,9 +2100,7 @@ fn compute_clip_drag_beat_delta(
         ClipDragKind::Move | ClipDragKind::ResizeLeft => a0.start_beat,
         ClipDragKind::ResizeRight => a0.start_beat + a0.len_beats,
     };
-    let snapped_pivot =
-        snap.snap_beat(pivot + raw_beat_delta, nd.last_alt, zoom_x_px_per_beat);
-    snapped_pivot - pivot
+    snap.snap_delta_at_pivot(pivot, raw_beat_delta, nd.last_alt, zoom_x_px_per_beat)
 }
 
 /// clip Move の track 移動量 (visible 行数)。 press 時と現在の pointer y をそれぞれ
@@ -2182,8 +2172,7 @@ fn compute_automation_clip_drag_beat_delta(
         ClipDragKind::Move | ClipDragKind::ResizeLeft => a0.start_beat,
         ClipDragKind::ResizeRight => a0.start_beat + a0.len_beats,
     };
-    let snapped = snap.snap_beat(pivot + raw_beat_delta, acd.last_alt, zoom_x_px_per_beat);
-    snapped - pivot
+    snap.snap_delta_at_pivot(pivot, raw_beat_delta, acd.last_alt, zoom_x_px_per_beat)
 }
 
 /// r.md #71: section の Move drag の **落とし先** (= 移動後の帯の開始拍)。
@@ -2226,8 +2215,7 @@ fn compute_section_drag_beat_delta(
         SectionGesture::ResizeRight => sd.anchor_start + sd.anchor_len,
         SectionGesture::Create => sd.anchor_press_beat,
     };
-    let snapped = snap.snap_beat(pivot + raw_beat_delta, sd.last_alt, zoom_x_px_per_beat);
-    snapped - pivot
+    snap.snap_delta_at_pivot(pivot, raw_beat_delta, sd.last_alt, zoom_x_px_per_beat)
 }
 
 // `compute_loop_drag_endpoints` は M14 Phase 69 (#041) で

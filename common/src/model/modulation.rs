@@ -310,10 +310,6 @@ pub struct ModRouting {
     pub enabled: bool,
 }
 
-fn default_true() -> bool {
-    true
-}
-
 // =====================================================================
 // Generator modulators (LFO / Random / MSEG / Steps) — docs/plan_fixme_56_modulators.md
 // =====================================================================
@@ -390,13 +386,6 @@ impl ModRate {
             ModRateMode::Sync => bpm / (60.0 * self.period_beats()),
             ModRateMode::Free => f64::from(self.hz.clamp(MOD_RATE_HZ_MIN, MOD_RATE_HZ_MAX)),
         }
-    }
-
-    /// 音価を差し替える (mode は変えない)。
-    pub fn with_division(mut self, numerator: u32, denominator: u32) -> Self {
-        self.numerator = numerator;
-        self.denominator = denominator.max(1);
-        self
     }
 }
 

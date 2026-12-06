@@ -926,7 +926,7 @@ fn daw_app_load_song_json(
         .map_err(|e| js_native(format!("appLoadSongJson: deserialize: {e}")))?;
     song.ensure_ids();
     song.ensure_clip_contents();
-    song.ensure_audio_source_ids();
+    song.ensure_source_ids();
     with_app(move |app, _side, _io| {
         app.cur.song_doc.replace_song(song);
         // r.md #131: 別の曲のトラックはまだ engine で鳴っていない (`teardown_all_loaded_plugins` を通らない経路)。

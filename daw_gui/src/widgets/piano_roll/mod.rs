@@ -826,27 +826,6 @@ impl RowGeometry {
     }
 }
 
-/// (M14 Phase 70 / daw_01 #042) pitch class (0..=11) → 音名 (sharp 表記)。
-/// `0 = C、 1 = C#、 ... 11 = B`。 キーの調号に応じた異名同音綴り (Db / Eb 等) は
-/// [`pitch_class_name_spelled`] を使う (`PianoRollScale.prefer_flats` 経由)。
-#[must_use]
-pub fn pitch_class_name(pc: u8) -> &'static str {
-    pitch_class_name_spelled(pc, false)
-}
-
-/// pitch class (0..=11) → 音名。 `prefer_flats` で flat 表記 (Db/Eb/Gb/Ab/Bb) と
-/// sharp 表記 (C#/D#/F#/G#/A#) を切り替える (= キーの調号に追従した異名同音綴り)。
-/// 白鍵 (C D E F G A B) はどちらでも同じ。
-#[must_use]
-pub fn pitch_class_name_spelled(pc: u8, prefer_flats: bool) -> &'static str {
-    const SHARP: [&str; 12] =
-        ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
-    const FLAT: [&str; 12] =
-        ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"];
-    let i = (pc % 12) as usize;
-    if prefer_flats { FLAT[i] } else { SHARP[i] }
-}
-
 /// note hit-test (visible filtering 後)。grid 内の cursor 位置で hit する note の id と
 /// hit zone (Move / ResizeLeft / ResizeRight) を返す。
 ///

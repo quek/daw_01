@@ -29,24 +29,18 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# ---- pin (ここが取得元の SSoT) --------------------------------------------
-# BtbN/FFmpeg-Builds の autobuild release。lgpl variant なので configure に
-# --enable-version3 が付き、GPL 専用ライブラリはすべて無効 = LGPL v3。
-FFMPEG_ASSET="ffmpeg-n7.1.5-16-g9a4bb2c579-win64-lgpl-shared-7.1.zip"
-FFMPEG_RELEASE_TAG="autobuild-2026-08-16-13-00"
-FFMPEG_SHA256_DEFAULT="a950596cea0bf9766f169dae6f1e6eb623aa1ccfd2822cd20cd2874b120d4086"
-FFMPEG_SIZE_BYTES="62696009"
-# ミラー release の tag。scripts/prepare_ffmpeg_mirror.sh と docs/ffmpeg_mirror.md と揃える。
-FFMPEG_MIRROR_TAG="vendor-ffmpeg-n7.1.5-16-g9a4bb2c579"
+# ---- pin (取得元の SSoT は scripts/ffmpeg_pin.sh) --------------------------
+# shellcheck source=ffmpeg_pin.sh
+source "$ROOT/scripts/ffmpeg_pin.sh"
 
 # ミラーの host は Cargo.toml の [workspace.package] repository から導出する
 # (公開先 URL を変えたら 1 箇所直せば About / README / ここが全部追従する)。
 repo_url="$(sed -n 's/^repository *= *"\([^"]*\)".*/\1/p' "$ROOT/Cargo.toml" | head -n1)"
 
 FFMPEG_DIR="${FFMPEG_DIR:-$ROOT/third_party/ffmpeg}"
-FFMPEG_URL="${FFMPEG_URL:-https://github.com/BtbN/FFmpeg-Builds/releases/download/$FFMPEG_RELEASE_TAG/$FFMPEG_ASSET}"
+FFMPEG_URL="${FFMPEG_URL:-$FFMPEG_BTBN_URL}"
 FFMPEG_MIRROR_URL="${FFMPEG_MIRROR_URL:-${repo_url:+$repo_url/releases/download/$FFMPEG_MIRROR_TAG/$FFMPEG_ASSET}}"
-FFMPEG_SHA256="${FFMPEG_SHA256:-$FFMPEG_SHA256_DEFAULT}"
+FFMPEG_SHA256="${FFMPEG_SHA256:-$FFMPEG_SHA256_PIN}"
 
 # BtbN の zip に入っている LGPL v3 全文。取り込みそこねた既存インストールの復旧に使う。
 FFMPEG_LGPL3_URL="${FFMPEG_LGPL3_URL:-https://raw.githubusercontent.com/FFmpeg/FFmpeg/master/COPYING.LGPLv3}"

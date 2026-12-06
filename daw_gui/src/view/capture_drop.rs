@@ -228,7 +228,7 @@ fn retarget_clips(
     let song_index_of_row = |row: i64| -> Option<usize> {
         let idx = usize::try_from(row).ok()?;
         let (id, _) = rows.get(idx)?;
-        song.track_index_of(*id)
+        song.track_index_by_id(*id)
     };
     // **base ごと** 下へ寄せる (master 行などクリップを置けない行に当たったとき)。
     // ゴースト `xfer_ghost::draw_clip_ghosts` の `.max(min_row)` と同じ規則 —

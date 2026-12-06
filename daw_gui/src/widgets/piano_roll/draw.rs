@@ -7,6 +7,8 @@
 
 use super::*;
 
+use common::scale::{pitch_class_name_spelled, pitch_name};
+
 use crate::theme::Palette;
 
 /// ノートの上に描く標識 (歌詞 / 発音確率の印 / コード適合の標識 / 輪郭) のインク。標識はすべてこの 1 つの規則で
@@ -243,13 +245,12 @@ pub(super) fn draw_grid_background<M: ?Sized + 'static>(
             // Label: 全 in-scale 行に
             if geom.row_h >= 8.0 {
                 let pc = pitch % 12;
-                let name = pitch_class_name_spelled(pc, scale.is_some_and(|s| s.prefer_flats));
+                let prefer_flats = scale.is_some_and(|s| s.prefer_flats);
                 let is_root = Some(pc) == root_pc_opt;
                 let (text, fallback) = if is_root {
-                    let octave = (i32::from(pitch) / 12) - 1;
-                    (format!("{name}{octave}"), style.root_label_fg)
+                    (pitch_name(pitch, prefer_flats), style.root_label_fg)
                 } else {
-                    (name.to_string(), style.in_scale_label_fg)
+                    (pitch_class_name_spelled(pc, prefer_flats).to_string(), style.in_scale_label_fg)
                 };
                 // M14 Phase 117 (daw_01 #093): root 行は root_row_overlay 重畳、 in-scale 行は key fill のみ。
                 // 実効背景の輝度で dark/light を選ぶ (白鍵 in-scale 行で明文字が潰れる旧 symptom も解消)。
@@ -336,9 +337,6 @@ pub(super) fn draw_grid_background<M: ?Sized + 'static>(
                 if let Some(root_pc) = root_pc_opt {
                     // Highlight mode: root pitch class のオクターブだけ label
                     if pitch % 12 == root_pc {
-                        let octave = (pitch_i / 12) - 1;
-                        let name =
-                            pitch_class_name_spelled(root_pc, scale.is_some_and(|s| s.prefer_flats));
                         // M14 Phase 117 (daw_01 #093): Highlight mode の root 行は常に root_row_overlay
                         // 重畳 (warm cream)。 その実効背景で auto-contrast → warm-on-warm 潰れを解消。
                         let color = keyboard_label_color(
@@ -349,7 +347,7 @@ pub(super) fn draw_grid_background<M: ?Sized + 'static>(
                             style.root_label_fg,
                         );
                         hctx.push_text(GlyphArea {
-                            text: format!("{name}{octave}").into(),
+                            text: pitch_name(pitch, scale.is_some_and(|s| s.prefer_flats)).into(),
                             left: kbd.x + 4.0,
                             top: y,
                             font_size: style.c_label_font_px,
@@ -361,12 +359,11 @@ pub(super) fn draw_grid_background<M: ?Sized + 'static>(
                     }
                 } else if pitch.is_multiple_of(12) {
                     // 旧挙動: C オクターブだけ
-                    let octave = (pitch_i / 12) - 1;
                     // M14 Phase 117 (daw_01 #093): scale=None の C 行は overlay 無し (key fill のみ)。
                     // C は白鍵なので auto-contrast で暗文字が選ばれ、 旧 `c_label_color` (dark) と整合。
                     let color = keyboard_label_color(p, style, fill, None, style.c_label_color);
                     hctx.push_text(GlyphArea {
-                        text: format!("C{octave}").into(),
+                        text: pitch_name(pitch, false).into(),
                         left: kbd.x + 4.0,
                         top: y,
                         font_size: style.c_label_font_px,

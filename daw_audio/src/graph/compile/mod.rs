@@ -25,8 +25,6 @@
 //! mod.rs には組み立て本体と、各段が共有する表を置く: device ツリーの program 展開と
 //! chain id → 置き場 ([`ChainMap`])、tap → source buffer の解決 ([`tap_bufref_for`])。
 
-#![allow(dead_code)]
-
 mod deps;
 mod emit;
 mod pdc;
@@ -239,7 +237,7 @@ pub fn compile_schedule(
     let mut compensated = pdc::insert_delay_compensation(song, nodes, &path_latency, &bus_sc_delay);
 
     // docs/plan_modulation.md §3/§5: per-`ModSource` envelope follower (末尾に emit)。
-    let (follower_slots, follower_keys, mod_kinds) =
+    let (follower_slots, follower_keys) =
         emit::emit_followers(song, sample_rate, &topo.id_to_idx, &chain_map, &mut compensated.nodes);
 
     let mut schedule = Schedule {
@@ -248,11 +246,9 @@ pub fn compile_schedule(
         nodes: compensated.nodes,
         delay_lines: compensated.delay_lines,
         delay_keys: compensated.delay_keys,
-        port_buffers: super::PortBufferPool::new(),
         input_delay_per_track,
         follower_slots,
         follower_keys,
-        mod_kinds,
         track_programs: built.into_iter().map(|b| b.program).collect(),
         master_program: master_built.program,
         master_midi_a: Vec::with_capacity(crate::mixer::MAX_EVENTS),

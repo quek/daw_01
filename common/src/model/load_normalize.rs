@@ -121,9 +121,7 @@ impl Song {
         // ここでは拒まず、dangling な参照を掃除した後の 2 回目で `1` へ戻す (`id_headroom` の module doc)。
         self.ensure_id_headroom(super::id_headroom::EmptySpace::Defer)?;
         self.ensure_clip_contents();
-        self.ensure_audio_source_ids();
-        self.ensure_video_source_ids();
-        self.ensure_image_source_ids();
+        self.ensure_source_ids();
         self.ensure_ids();
         self.ensure_midi_binding_inputs();
         // r.md #89 / #129: dangling な信号経路 / lane / routing / MIDI binding を掃除する。id 採番と組み込みの

@@ -442,12 +442,6 @@ pub fn lane_value_in_clip(
     evaluate_clip(auto, local)
 }
 
-/// Convenience over `lane_value_at` that takes a `Song` directly.
-#[inline]
-pub fn song_lane_value_at(song: &Song, lane: &AutomationLane, song_beat: f64) -> f64 {
-    lane_value_at(lane, &song.clip_contents, song_beat)
-}
-
 /// `docs/plan_modulation_routing_redesign.md` §3: the summed **normalized**
 /// (`0..=1` domain) modulation offset applied to `target` by every `ModRouting`
 /// in `routings` whose `target` matches. **lane 非依存** — `routings` is a
@@ -591,21 +585,6 @@ pub fn apply_modulation_with_plane(
     apply_modulation_with(target, base, routings, |source_id| plane.scalar_opt(source_id), |r| {
         plane.depth(r.id).unwrap_or(r.depth)
     })
-}
-
-/// [`modulation_offset_norm`] の値面版 ([`apply_modulation_with_plane`] と対)。
-pub fn modulation_offset_norm_with_plane(
-    target: &AutomationTarget,
-    routings: &[ModRouting],
-    plane: ModPlaneRef<'_>,
-) -> f32 {
-    // r.md #89 Q9: 深さが動く変調は面が持つ実効値を使う (動かない変調はモデル値)。
-    modulation_offset_norm_with(
-        target,
-        routings,
-        |source_id| plane.scalar_opt(source_id),
-        |r| plane.depth(r.id).unwrap_or(r.depth),
-    )
 }
 
 /// Phase 4 Step D (`docs/plan_automation.md` §6): recording 中の point 列に

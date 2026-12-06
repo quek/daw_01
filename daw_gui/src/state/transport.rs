@@ -61,6 +61,20 @@ impl PendingRender {
     }
 }
 
+/// 1 ステップ video export の後段 ([`TransportState::pending_video_export`])。音声 render と
+/// 同時に立ち、`ExportWavComplete` でまとめて取り出す。
+#[derive(Debug, Clone)]
+pub struct PendingVideoExport {
+    /// mp4 の出力先。
+    pub path: std::path::PathBuf,
+    /// **拍** レンジ `(start_beat, end_beat)`。`RenderConfig::with_range_beats` へ渡す (音声 temp WAV も
+    /// 同じ窓に trim 済みなので A/V が揃う)。 `None` = 全曲。
+    pub range_beats: Option<(f64, f64)>,
+    /// 出力解像度 `(w, h)` と fps。export ダイアログで選んだ per-export override (Song / preview には
+    /// 永続しない)。
+    pub dims: ((u32, u32), f32),
+}
+
 /// r.md #129 (§11.1): GR を出す内蔵 device の GR 表示値 (**正の減衰量 dB**)。
 ///
 /// 読み手 (Rack 行 / Par / Mixer 帯 / マスターパネル) は device id で引く。engine の GR 面は
@@ -237,24 +251,13 @@ pub struct TransportState {
     /// 実行中 export のキャンセルフラグ。UI の Cancel ボタンで `true` にすると
     /// render loop が次フレームで中断し出力を破棄する。`None` = export 非実行。
     pub export_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    /// 1 ステップ video export 中、 音声レンダリング完了待ちの mp4 出力先。
+    /// 1 ステップ video export 中、 音声レンダリング完了待ちの後段。
     /// export ダイアログで mp4 を選ぶ → 音声を temp WAV へ自動レンダリング →
-    /// `ExportWavComplete` でこの mp4 へ video export（+ WAV mux）を開始する。
+    /// `ExportWavComplete` でこの設定の video export（+ WAV mux）を開始する。
     /// `None` = 音声レンダリング待ちでない。
-    pub pending_video_export: Option<std::path::PathBuf>,
+    pub pending_video_export: Option<PendingVideoExport>,
     /// 自動レンダリングした音声 temp WAV。video export 完了後に削除する。
     pub export_temp_wav: Option<std::path::PathBuf>,
-    /// video export 待ちの **拍** レンジ `(start_beat, end_beat)`。
-    /// `pending_video_export` と対で立ち、 `ExportWavComplete` で video render を
-    /// 始めるときに `RenderConfig::with_range_beats` へ渡す (音声 temp WAV も
-    /// 同じ窓に trim 済みなので A/V が揃う)。 `None` = 全曲。
-    pub pending_video_export_range: Option<(f64, f64)>,
-    /// video export 待ちの出力解像度 `(w, h)` と fps。
-    /// `pending_video_export` と対で立ち、 `ExportWavComplete` で video render を
-    /// 始めるときに `RenderConfig::with_output_resolution` / `with_output_framerate`
-    /// へ渡す per-export override (= export ダイアログで選んだ値。 Song / preview
-    /// には永続しない)。 `None` = video export 待ちでない (= プロジェクト値を使用)。
-    pub pending_video_export_dims: Option<((u32, u32), f32)>,
     /// a WAV export request held while the plugin host reinitialises
     /// all plugins (deactivate→activate) for a clean offline cold render. Set by
     /// [`Self::begin_wav_export`] (which sends `ReinitAllPlugins`); fired
@@ -293,8 +296,6 @@ impl TransportState {
             export_cancel: None,
             pending_video_export: None,
             export_temp_wav: None,
-            pending_video_export_range: None,
-            pending_video_export_dims: None,
             pending_export: None,
         }
     }

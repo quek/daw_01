@@ -9,8 +9,6 @@
 //! RT-safe: no allocation, no I/O, no locking. Reads `Song` through a
 //! shared reference (`ArcSwap<Song>` already loaded by the caller).
 
-#![allow(dead_code)]
-
 use common::automation::apply_modulation_over;
 use common::mod_plane::ModTickPlaneRef;
 use common::model::{AutomationTarget, MasterLimiterSettings, NativeDevice, Song, TrackBuiltinParam};

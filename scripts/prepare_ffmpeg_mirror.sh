@@ -43,11 +43,11 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# ---- pin (fetch_ffmpeg.sh と揃える。ここを動かすなら向こうも動かす) --------
-FFMPEG_ASSET="ffmpeg-n7.1.5-16-g9a4bb2c579-win64-lgpl-shared-7.1.zip"
-FFMPEG_RELEASE_TAG="autobuild-2026-08-16-13-00"
-FFMPEG_SHA256="a950596cea0bf9766f169dae6f1e6eb623aa1ccfd2822cd20cd2874b120d4086"
-BTBN_URL="https://github.com/BtbN/FFmpeg-Builds/releases/download/$FFMPEG_RELEASE_TAG/$FFMPEG_ASSET"
+# ---- pin (fetch_ffmpeg.sh と同じ scripts/ffmpeg_pin.sh を読む) -------------
+# shellcheck source=ffmpeg_pin.sh
+source "$ROOT/scripts/ffmpeg_pin.sh"
+FFMPEG_SHA256="$FFMPEG_SHA256_PIN"
+BTBN_URL="$FFMPEG_BTBN_URL"
 
 # asset 名 n7.1.5-16-g9a4bb2c579 は FFmpeg の `git describe` 出力。実 commit はこれ。
 FFMPEG_SRC_REPO="https://github.com/FFmpeg/FFmpeg.git"

@@ -13,7 +13,6 @@
 pub mod click;
 pub mod clipboard;
 pub mod color;
-pub mod dialog;
 pub mod drag_drop;
 pub mod edit;
 pub mod floating;
@@ -37,7 +36,6 @@ pub use click::{ClickState, NearestHit};
 #[cfg(feature = "clipboard")]
 pub use clipboard::ArboardClipboard;
 pub use clipboard::{ClipboardProvider, NoopClipboard};
-pub use dialog::{DialogResult, FileDialogFilter};
 pub use drag_drop::DragPayload;
 pub use edit::Edit;
 pub use id::WidgetId;

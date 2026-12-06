@@ -278,7 +278,7 @@ fn scan_one_vst3_file(bundle_path: &Path, dll_path: &Path) -> Result<Vec<Vst3Cla
                 continue;
             }
             let info = unsafe { info.assume_init() };
-            if c_array_to_string(&info.category) == "ARA Main Factory Class" {
+            if c_array_to_string(&info.category) == crate::ara::vst3_ara::K_ARA_MAIN_FACTORY_CLASS {
                 ara_class_names.insert(c_array_to_string(&info.name));
             }
         }

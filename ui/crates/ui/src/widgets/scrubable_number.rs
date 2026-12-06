@@ -29,6 +29,7 @@ use crate::id::WidgetId;
 use crate::scenegraph::hash_inputs;
 use crate::theme::Palette;
 use crate::ui::Ui;
+use crate::widgets::clamp_opt;
 use crate::widgets::text_input::TextInputStyle;
 
 /// ダブルクリック判定の時間しきい値 (ms)。 knob/fader と統一。
@@ -1196,16 +1197,6 @@ fn depth_from_drag(
     };
     let norm_anchor = DragAnchor { value: map.to_norm(base + anchor.value), ..anchor };
     map.to_plain(raw_drag_value(norm_anchor, px, py, sensitivity)) - base
-}
-
-/// `Some(range)` かつ `min <= max` のとき clamp、 それ以外 (`None` / 反転 bound / 非有限 bound) は
-/// そのまま素通し。 `f64::clamp` は `min > max` や NaN bound で **panic** するため、 caller の range
-/// 取り違えで widget を crash させないよう防御する (knob.rs の同名 helper と同仕様)。
-fn clamp_opt(v: f64, range: Option<(f64, f64)>) -> f64 {
-    match range {
-        Some((min, max)) if min <= max => v.clamp(min, max),
-        _ => v,
-    }
 }
 
 /// modulation の色帯 + base マーカー + live tick + depth-edit 枠強調を描く (daw_01 #107)。

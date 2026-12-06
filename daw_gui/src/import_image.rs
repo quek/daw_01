@@ -76,17 +76,17 @@ pub fn images_filename(src: &Path, hash8: &str) -> String {
     crate::import_audio::content_filename(src, hash8, "image", "png")
 }
 
-/// Return `true` when the path's extension is a format `image` crate
-/// can decode with its default features. Used by drag&drop / file
-/// dialog filters and as a defensive guard inside `import_one_image`.
+/// Lower-case extensions the `image` crate decodes with its default features
+/// (file dialog filter と [`is_supported_extension`] の SSoT)。
+pub const SUPPORTED_IMAGE_EXTENSIONS: &[&str] =
+    &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "tga", "gif", "apng"];
+
+/// Return `true` when the path's extension is in [`SUPPORTED_IMAGE_EXTENSIONS`].
+/// Used by drag&drop and as a defensive guard inside `import_one_image`.
 pub fn is_supported_extension(path: &Path) -> bool {
-    let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
-        return false;
-    };
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tif" | "tiff" | "tga" | "gif" | "apng"
-    )
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| SUPPORTED_IMAGE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
 /// Decode + cache + return the BGRA8 buffer for one image file.

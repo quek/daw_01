@@ -108,10 +108,8 @@ impl AppData {
         let Some(onsets) = self.text_onsets_in_window(clip) else {
             return;
         };
-        if self.edit_event_runs(onsets, ClipContent::text_events_mut, |e| e.continuation = !reads) {
-            self.sync_vocal_metadata();
-            self.mark_lipsync_dirty();
-        }
+        // 読み上げの一覧と口パクの送り直しは、編集で epoch が進んだフレームの `flush_song_sync` が担う。
+        self.edit_event_runs(onsets, ClipContent::text_events_mut, |e| e.continuation = !reads);
     }
 
     /// 表示用: 編集が効く片の **最初のひと続き** の先頭の event と、そのひと続きの fade (位置・長さ・両端)。

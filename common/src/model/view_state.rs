@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     AudioEditorViewState, AutomationClipKey, AutomationLaneKey, ClipKey, EditorWindowGeometry,
-    FollowMode, LauncherLayout, LoopRegion, PianoRollViewState,
+    FollowMode, LauncherLayout, LoopRegion, PianoRollViewState, default_true,
 };
 
 /// プロジェクトに同梱する GUI 表示状態のスナップショット。
@@ -303,8 +303,4 @@ impl PanelLayout {
     pub fn editor_shows(&self, tab: EditorTab) -> bool {
         self.editor_open && self.editor_tab == tab
     }
-}
-
-fn default_true() -> bool {
-    true
 }

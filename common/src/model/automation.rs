@@ -316,9 +316,7 @@ pub struct AutomationContent {
 impl AutomationContent {
     /// 新規 automation point 用の安定 id を採番する。
     pub fn alloc_point_id(&mut self) -> u32 {
-        let id = self.next_point_id.max(1);
-        self.next_point_id = id.saturating_add(1);
-        id
+        super::ids::take_next_id(&mut self.next_point_id)
     }
 }
 
@@ -376,10 +374,6 @@ pub struct AutomationLane {
     // NOTE: モジュレーション routing は lane を離れ `Track.mod_routings` /
     // `Song.song_mod_routings` に移動した (`docs/plan_modulation_routing_redesign.md`)。
     // 旧 file の `mod_routings` キーは serde の unknown-field 無視で読み捨てられる。
-}
-
-fn default_true() -> bool {
-    true
 }
 
 fn default_lane_height_px() -> u16 {

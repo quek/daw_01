@@ -88,7 +88,7 @@ impl ChordDrag {
             Grab::Move | Grab::Left => self.anchor.0,
             Grab::Right => self.anchor.0 + self.anchor.1,
         };
-        s.snap.snap_beat(pivot + raw, self.last_alt, s.zoom) - pivot
+        s.snap.snap_delta_at_pivot(pivot, raw, self.last_alt, s.zoom)
     }
 
     /// 動かしていない (= 短クリック) とみなすか。端は常に確定する (ui/CLAUDE.md の閾値の規則)。

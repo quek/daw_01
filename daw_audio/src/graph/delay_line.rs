@@ -2,8 +2,6 @@
 //! (PR3). Capacity is fixed at construction time; the audio thread
 //! never resizes the underlying ring buffer.
 
-#![allow(dead_code)]
-
 /// Stereo ring buffer used by `NodeOp::ApplyDelay`.
 ///
 /// `step` writes the input samples into the ring and reads back samples
@@ -36,6 +34,7 @@ impl DelayLine {
     /// reading back each output sample with `delay` samples of latency.
     /// Caller is responsible for keeping `delay <= capacity - 1`; values
     /// beyond that are clamped (logged once at compile time, not here).
+    #[cfg(test)]
     pub fn step(
         &mut self,
         in_l: &[f32],

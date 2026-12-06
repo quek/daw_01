@@ -132,12 +132,6 @@ impl GraphBreakdown {
         let v = self.busy_ns as f32 / self.wall_ns as f32;
         v
     }
-
-    /// 1 buffer あたりの壁時計 (ns)。
-    #[must_use]
-    pub fn wall_per_buffer_ns(&self) -> u64 {
-        self.wall_ns.checked_div(self.buffers).unwrap_or(0)
-    }
 }
 
 impl MetricsBridge {

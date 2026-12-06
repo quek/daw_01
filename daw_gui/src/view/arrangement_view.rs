@@ -3,7 +3,7 @@
 //!
 //! クリップの住所は widget も `AppData` も `ClipKey` (安定 id) 1 本なので、
 //! ここに id ↔ index の変換層は無い (トラックの index が要る箇所だけ
-//! `Song::track_index_of` を通す)。
+//! `Song::track_index_by_id` を通す)。
 
 use crate::widgets::arrangement::{live_clip_key, ArrangementResponse};
 use daw_ui_core::{Edit, ScrubableNumberStyle, ToggleButtonStyle, Ui};
@@ -1211,7 +1211,7 @@ fn draw_audio_clip_value_overlay(
     if clip_rect.w < 60.0 || clip_rect.h < 24.0 {
         return;
     }
-    let Some(t_idx) = app.cur.song_doc.song().tracks.iter().position(|t| t.id == clip_key.track_id) else {
+    let Some(t_idx) = app.cur.song_doc.song().track_index_by_id(clip_key.track_id) else {
         return;
     };
     let Some(c_idx) = app.cur.song_doc.song().tracks[t_idx]

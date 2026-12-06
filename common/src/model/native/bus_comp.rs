@@ -7,7 +7,6 @@
 use bincode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 
-use super::COMP_KNEE_DB;
 use super::super::ParamRange;
 
 /// バスコンプのレシオ (3 択)。
@@ -177,9 +176,6 @@ impl Default for BusCompSettings {
 }
 
 impl BusCompSettings {
-    /// ソフトニーの幅 (dB)。Comp と同じ値を使う (音の作りを 2 種類にしない)。
-    pub const KNEE_DB: f32 = COMP_KNEE_DB;
-
     /// 住所 → plain 値 (段階式は段の index)。
     #[must_use]
     pub fn param(&self, p: BusCompParam) -> f32 {

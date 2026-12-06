@@ -273,20 +273,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         if rect.w < 8.0 || rect.h < 4.0 {
             return;
         }
-        self.push_rect(RectCommand {
-            rect,
-            fill: style.bg,
-            border: style.border,
-            border_width: 1.0,
-            radius: [2.0; 4],
-            clip_rect: None,
-        });
-        let inner = Rect {
-            x: rect.x + 1.0,
-            y: rect.y + 1.0,
-            w: (rect.w - 2.0).max(1.0),
-            h: (rect.h - 2.0).max(1.0),
-        };
+        let inner = self.push_meter_frame(rect, style.bg, style.border);
         let center = inner.x + inner.w * 0.5;
         let to_x = |v: f32| center + v.clamp(-1.0, 1.0) * inner.w * 0.5;
 
@@ -354,7 +341,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 ("0", center + 2.0, false),
                 ("+1", inner.x + inner.w - 2.0, true),
             ] {
-                let w = LABEL_FONT_PX * 0.62 * text.chars().count() as f32;
+                let w = LABEL_FONT_PX * super::level_meter::CHAR_W_RATIO * text.chars().count() as f32;
                 self.push_text(GlyphArea {
                     text: text.into(),
                     left: if align_right { x - w } else { x },

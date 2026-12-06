@@ -99,7 +99,7 @@ impl ChordAuditionPlan {
 /// 試聴トラック `track_id` の `song.tracks` の位置 (居なければ `None`)。
 fn audition_row(song: Option<&Song>, track_id: Option<u32>) -> Option<u32> {
     let (song, id) = (song?, track_id?);
-    song.tracks.iter().position(|t| t.id == id).and_then(|i| u32::try_from(i).ok())
+    song.track_index_by_id(id).and_then(|i| u32::try_from(i).ok())
 }
 
 /// recv loop (off-RT) が持つ試聴の設定と、組んだ計画のキャッシュ (`ProjectCtl::chord_audition`)。

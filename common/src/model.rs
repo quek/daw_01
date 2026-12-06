@@ -588,15 +588,15 @@ impl LoopRegion {
 pub struct MediaPools {
     /// Pool of imported audio file references (WAV / generated)。key = `AudioSourceId`。
     /// メタデータのみ (path / sample_rate / channels / frames)、decode 済みバッファは各
-    /// プロセスが path から独立に復号。refcount 0 は `gc_audio_sources` が save 前に GC。
+    /// プロセスが path から独立に復号。到達できない entry は `gc_source_pools` が save 前に GC。
     #[serde(default)]
     pub audio_sources: HashMap<AudioSourceId, AudioSource>,
     /// Pool of imported video file references。key = `VideoSourceId`。メタデータのみ
-    /// (path / width / height / framerate / duration / codec)。refcount 0 は `gc_video_sources`。
+    /// (path / width / height / framerate / duration / codec)。GC は `gc_source_pools`。
     #[serde(default)]
     pub video_sources: HashMap<VideoSourceId, VideoSource>,
     /// Pool of imported image file references (PNG / JPEG / WebP)。key = `ImageSourceId`。
-    /// メタデータのみ (path / width / height / format)。refcount 0 は `gc_image_sources`。
+    /// メタデータのみ (path / width / height / format)。GC は `gc_source_pools`。
     #[serde(default)]
     pub image_sources: HashMap<ImageSourceId, ImageSource>,
 }
@@ -789,10 +789,12 @@ pub struct Song {
     pub audio_chords: HashMap<AudioSourceId, Vec<AudioChordSpan>>,
 }
 
+/// serde の `default = "default_true"` 用 (model の子 module も共有する)。
 fn default_true() -> bool {
     true
 }
 
+/// serde の `skip_serializing_if = "is_true"` 用 (既定 `true` の bool を書かない)。
 fn is_true(v: &bool) -> bool {
     *v
 }
@@ -893,33 +895,25 @@ impl Song {
     /// Phase 5: allocate a new song-level automation lane id (`song_lanes`)。
     /// `next_song_lane_id` を bump して返す。
     pub fn alloc_song_lane_id(&mut self) -> u32 {
-        let id = self.ids.next_song_lane_id.max(1);
-        self.ids.next_song_lane_id = id.saturating_add(1);
-        id
+        ids::take_next_id(&mut self.ids.next_song_lane_id)
     }
 
     /// allocate a new stable `Section` id, bumping `next_section_id`。
     /// `0` は "未採番" sentinel なので最低 `1` から返す。
     pub fn alloc_section_id(&mut self) -> u32 {
-        let id = self.ids.next_section_id.max(1);
-        self.ids.next_section_id = id.saturating_add(1);
-        id
+        ids::take_next_id(&mut self.ids.next_section_id)
     }
 
     /// docs/plan_modulation.md §1: allocate a new stable `ModSource` id,
     /// bumping `next_mod_source_id`。 `0` は "未採番" sentinel なので最低 `1` から返す。
     pub fn alloc_mod_source_id(&mut self) -> u32 {
-        let id = self.ids.next_mod_source_id.max(1);
-        self.ids.next_mod_source_id = id.saturating_add(1);
-        id
+        ids::take_next_id(&mut self.ids.next_mod_source_id)
     }
 
     /// r.md #89: allocate a new stable `ModRouting` id。`0` は "未採番" sentinel なので
     /// 最低 `1` から返す。[`AutomationTarget::ModRoutingDepth`] の参照先。
     pub fn alloc_mod_routing_id(&mut self) -> u32 {
-        let id = self.ids.next_mod_routing_id.max(1);
-        self.ids.next_mod_routing_id = id.saturating_add(1);
-        id
+        ids::take_next_id(&mut self.ids.next_mod_routing_id)
     }
 
     /// 全 `ModRouting` を (置き場に関係なく) 走査する。
@@ -1021,27 +1015,12 @@ impl Song {
         self.gc_clip_contents();
         // r.md #159: もう無いノート / take の記録を捨てる (content の GC の後)。
         self.normalize_chord_basis();
-        self.gc_audio_sources();
-        self.gc_video_sources();
-        self.gc_image_sources();
-    }
-
-    /// Phase 5: find a song-level lane (mutable) by id。 Track の
-    /// `lane_by_id_mut` と同 idiom。
-    pub fn song_lane_by_id_mut(&mut self, lane_id: u32) -> Option<&mut AutomationLane> {
-        self.song_lanes.iter_mut().find(|l| l.id == lane_id)
+        self.gc_source_pools();
     }
 
     /// Phase 5: find a song-level lane (immutable) by id.
     pub fn song_lane_by_id(&self, lane_id: u32) -> Option<&AutomationLane> {
         self.song_lanes.iter().find(|l| l.id == lane_id)
-    }
-
-    /// Phase 5: find a song-level lane (immutable) whose target matches.
-    /// SongTempo / SongTimeSigNumerator は同 song に最大 1 lane の前提
-    /// (= multi-lane で同 target に複数置く意味がない、 Bitwig も 1 lane)。
-    pub fn song_lane_by_target(&self, target: &AutomationTarget) -> Option<&AutomationLane> {
-        self.song_lanes.iter().find(|l| &l.target == target)
     }
 
     /// ランチャーが主導権を握っている行 (トラック / オートメーションレーン / song lane) が
@@ -1068,14 +1047,6 @@ impl Song {
             .chain(self.song_lanes.iter().map(|l| AutomationLaneKey { track: MASTER_TRACK_ID, lane: l.id }))
     }
 
-    /// [`Song::all_automation_lanes`] の mut 版。
-    pub fn all_automation_lanes_mut(&mut self) -> impl Iterator<Item = &mut AutomationLane> {
-        self.tracks
-            .iter_mut()
-            .flat_map(|t| t.automation_lanes.iter_mut())
-            .chain(self.song_lanes.iter_mut())
-    }
-
     /// track と master row を統一的に走査する device chain accessor。
     /// `track_id == MASTER_TRACK_ID` なら `master_fx_chain` を、 そうでなければ
     /// 該当 track の単一 `devices` chain を引く。 `automation_lane_by_key` と同
@@ -1093,15 +1064,9 @@ impl Song {
         }
     }
 
-    /// read-write counterpart of `fx_chain_by_track_id`。
-    pub fn fx_chain_by_track_id_mut(&mut self, track_id: u32) -> Option<&mut Vec<Device>> {
-        if track_id == MASTER_TRACK_ID {
-            Some(&mut self.master_fx_chain)
-        } else {
-            self.track_by_id_mut(track_id).map(|t| &mut t.devices)
-        }
-    }
-
+    /// 行レイアウト用の track index (表示順)。 **住所には使わない** —
+    /// index は削除 / 並べ替えで意味が変わる (アーキ不変条件 1)。
+    #[must_use]
     pub fn track_index_by_id(&self, track_id: u32) -> Option<usize> {
         self.tracks.iter().position(|t| t.id == track_id)
     }
@@ -1145,13 +1110,6 @@ impl Song {
     /// [`Self::clip_by_key`] の可変版。
     pub fn clip_by_key_mut(&mut self, key: ClipKey) -> Option<&mut Clip> {
         self.track_by_id_mut(key.track_id)?.clip_by_id_mut(key.clip_id)
-    }
-
-    /// 行レイアウト用の track index (表示順)。 **住所には使わない** —
-    /// index は削除 / 並べ替えで意味が変わる (アーキ不変条件 1)。
-    #[must_use]
-    pub fn track_index_of(&self, track_id: u32) -> Option<usize> {
-        self.tracks.iter().position(|t| t.id == track_id)
     }
 
     /// Effective silence for the VISUAL layer (preview + export). A track's
@@ -1268,16 +1226,8 @@ impl Song {
             && self.track_by_id(track_id).is_some_and(|t| t.paraout_split_device().is_none())
     }
 
-    /// True if any track has an enabled aux send whose destination is
-    /// `track_id` (= it acts as a return bus). RT-safe scan, no alloc.
-    pub fn track_receives_send(&self, track_id: u32) -> bool {
-        self.tracks
-            .iter()
-            .any(|t| t.sends.iter().any(|s| s.dest_track_id == track_id))
-    }
-
     /// Allocate a fresh `ContentId`, bumping the song-level counter.
-    /// 実体は [`IdAllocators::alloc_content_id`] (= 採番規則の SSoT)。
+    /// 実体は [`IdAllocators::alloc_content_id`] (採番規則の SSoT は `ids::take_next_id`)。
     pub fn alloc_content_id(&mut self) -> ContentId {
         self.ids.alloc_content_id()
     }

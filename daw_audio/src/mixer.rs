@@ -5,8 +5,6 @@
 //! the RT loop never allocates. Cache-line aligned to keep concurrent
 //! workers from false-sharing each other's scratch.
 
-#![allow(dead_code)]
-
 use crate::graph::DelayLine;
 use crate::sequencer::{PerTrackState, TimedNoteEvent};
 
@@ -345,8 +343,8 @@ fn strip_gains(track_l: &mut [f32], track_r: &mut [f32], vols: &[f32], pan_at: i
 pub fn pass_strip(scratch: &mut TrackScratch, n: usize) {
     let n = n.min(scratch.track_l.len()).min(scratch.track_r.len());
     scratch.effective_mute = false;
-    scratch.peak_l = scratch.track_l[..n].iter().fold(0.0_f32, |m, s| m.max(s.abs()));
-    scratch.peak_r = scratch.track_r[..n].iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+    scratch.peak_l = common::meter::compute_block_peak(&scratch.track_l[..n]);
+    scratch.peak_r = common::meter::compute_block_peak(&scratch.track_r[..n]);
 }
 
 /// 鳴っている全 note を「次の drain (= 各 track の process 冒頭、frame 0)」で出す

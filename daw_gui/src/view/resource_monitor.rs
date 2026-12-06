@@ -18,10 +18,10 @@ use daw_ui_renderer::{Color, Rect};
 use crate::theme::Theme;
 
 use crate::app::{resolve_plugin_name, AppData, AppEvent};
+use crate::view::floating_window::PANEL_TOP;
 
 const ROW_H: f32 = 18.0;
 const PANEL_W: f32 = 360.0;
-const PANEL_TOP: f32 = 76.0; // MENU_H(24) + TRANSPORT_H(44) + 8 の下。
 const PANEL_ID: &str = "resource_panel";
 
 /// DSP / CPU load (0..1) を緑→黄→赤で色分け。 閾値は `metrics_bridge` の SSoT、

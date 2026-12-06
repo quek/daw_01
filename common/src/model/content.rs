@@ -531,36 +531,11 @@ impl ClipContent {
         }
     }
 
-    /// Mutably borrow the automation point vec for an `Automation`
-    /// variant.
-    pub fn automation_points_mut(&mut self) -> Option<&mut Vec<AutomationPoint>> {
-        match self {
-            ClipContent::Automation(a) => Some(&mut a.points),
-            ClipContent::Midi(_)
-            | ClipContent::Audio(_)
-            | ClipContent::Video(_)
-            | ClipContent::Image(_)
-            | ClipContent::Text(_) => None,
-        }
-    }
-
     /// Borrow the video events slice if this is a `Video` variant. v12
     /// (`docs/plan_video.md` §2.2).
     pub fn video_events(&self) -> Option<&[VideoEvent]> {
         match self {
             ClipContent::Video(v) => Some(v.events.as_slice()),
-            ClipContent::Midi(_)
-            | ClipContent::Audio(_)
-            | ClipContent::Automation(_)
-            | ClipContent::Image(_)
-            | ClipContent::Text(_) => None,
-        }
-    }
-
-    /// Mutably borrow the events vec for a `Video` variant. v12.
-    pub fn video_events_mut(&mut self) -> Option<&mut Vec<VideoEvent>> {
-        match self {
-            ClipContent::Video(v) => Some(&mut v.events),
             ClipContent::Midi(_)
             | ClipContent::Audio(_)
             | ClipContent::Automation(_)
@@ -643,9 +618,7 @@ pub struct MidiContent {
 impl MidiContent {
     /// 新規 note 用の安定 id を採番する。
     pub fn alloc_note_id(&mut self) -> u32 {
-        let id = self.next_note_id.max(1);
-        self.next_note_id = id.saturating_add(1);
-        id
+        super::ids::take_next_id(&mut self.next_note_id)
     }
 }
 
@@ -667,14 +640,12 @@ pub struct AudioContent {
 impl AudioContent {
     /// 新規 audio event 用の安定 id を採番する。
     pub fn alloc_event_id(&mut self) -> u32 {
-        let id = self.next_event_id.max(1);
-        self.next_event_id = id.saturating_add(1);
-        id
+        super::ids::take_next_id(&mut self.next_event_id)
     }
 }
 
 /// Stable id for an entry in `Song.audio_sources`. `0` is the "未採番"
-/// sentinel — `Song::ensure_audio_source_ids` reassigns it on load.
+/// sentinel — `Song::ensure_source_ids` reassigns it on load.
 pub type AudioSourceId = u32;
 
 /// Reference to an imported audio file (WAV / FLAC / generated). Path
@@ -716,7 +687,7 @@ pub enum AudioSourcePath {
 }
 
 /// Stable id for an entry in `Song.video_sources`. `0` is the "未採番"
-/// sentinel — `Song::ensure_video_source_ids` reassigns it on load.
+/// sentinel — `Song::ensure_source_ids` reassigns it on load.
 /// v12 (`docs/plan_video.md` §2.3).
 pub type VideoSourceId = u32;
 

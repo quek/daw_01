@@ -60,7 +60,7 @@
 # (path だけをキーにしていた頃は、baseline 済みのファイルが無制限に成長できた)。
 # =============================================================================
 
-# --- FILE-BUDGET (実コード 1,000 行) 15 件------------------------------------
+# --- FILE-BUDGET (実コード 1,000 行) 14 件------------------------------------
 
 # A. widget の描画・入力ループが 1 ファイルに溜まっているもの。
 #    `heavy` → `hctx` → `for track` → `for clip` と下がる構造そのもの。
@@ -118,11 +118,10 @@ FILE-BUDGET | daw_plugin_host/src/clap_plugin.rs      | 1598 | FFI/IPC 実装。
 FILE-BUDGET | daw_plugin_host/src/vst3_plugin.rs      | 1452 | FFI/IPC 実装。未起票 r.md #110 (Parallel、docs/plan_parallel.md) で `aux_input_port_count` +6。 r.md #117 (パーノート変調) で per-note mod / `End` の読み捨て +6 (VST3 には無い機能を「無視する」 側の分岐)。
 FILE-BUDGET | daw_plugin_host/src/editor_window.rs    | 1452 | FFI/IPC 実装。未起票
 
-# D. daw-ui (ui/crates)。immediate-mode の中核 (Ui 本体) と波形 widget。
+# D. daw-ui (ui/crates)。immediate-mode の中核 (Ui 本体)。
 #    不変条件 8 でドメイン知識は入らないが、widget の実装量そのものが溜まっている。
 #    いつ消えるか: **未起票**。#76 の完了報告でユーザーへ起票を提案する。
-FILE-BUDGET | ui/crates/ui/src/ui.rs                  | 1557 | #71 で widget 跨ぎ drag payload の host 状態 +12 (UiHost の per-frame 状態なので外へ出せない)。未起票
-FILE-BUDGET | ui/crates/ui/src/widgets/waveform.rs    | 1021 | daw-ui core。未起票
+FILE-BUDGET | ui/crates/ui/src/ui.rs                  | 1438 | #71 で widget 跨ぎ drag payload の host 状態 +12 (UiHost の per-frame 状態なので外へ出せない)。未起票
 
 # --- FN-BUDGET (実コード 300 行) 8 件----------------------------------------
 # 旧指標 (物理行) が一度も報告しなかった真の god code。ファイル 2,623 行の陰に

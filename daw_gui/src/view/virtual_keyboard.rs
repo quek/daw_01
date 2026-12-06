@@ -15,14 +15,11 @@ use daw_ui_renderer::{Color, Rect, RectCommand};
 use crate::app::{AppData, AppEvent};
 use crate::event_virtual_keyboard::VirtualKeyboardEvent as E;
 use crate::virtual_keyboard::{
-    DEFAULT_VELOCITY, MAX_BASE_PITCH, SPAN_SEMITONES, key_labels, pitch_name,
+    DEFAULT_VELOCITY, MAX_BASE_PITCH, SPAN_SEMITONES, key_labels,
 };
+use crate::view::floating_window::{self, CLOSE_W, TITLE_H};
 use crate::widgets::piano_roll::is_black_key;
 
-/// メニューバー高 (root::MENU_H のミラー)。 縦 clamp の基準。
-const MENU_H: f32 = 24.0;
-const TITLE_H: f32 = 24.0;
-const CLOSE_W: f32 = 26.0;
 /// floating window としての id (`reserve_floating_region` / `with_floating_region` の対)。
 const REGION_ID: &str = "virtual_keyboard";
 const PAD: f32 = 10.0;
@@ -50,11 +47,9 @@ fn default_pos(screen: Rect) -> (f32, f32) {
     )
 }
 
-/// 保存位置をタイトルバーが画面内に残る範囲に clamp (モニタ変更でも復帰できる)。
+/// 保存位置をタイトルバーが画面内に残る範囲に clamp (固定サイズの窓)。
 fn clamp_to_screen(x: f32, y: f32, screen: Rect) -> Rect {
-    let x = x.clamp(screen.x + 60.0 - WINDOW_W, screen.x + screen.w - 60.0);
-    let y = y.clamp(screen.y + MENU_H, (screen.y + screen.h - TITLE_H).max(screen.y + MENU_H));
-    Rect { x, y, w: WINDOW_W, h: WINDOW_H }
+    floating_window::clamp_to_screen(Rect { x, y, w: WINDOW_W, h: WINDOW_H }, screen, WINDOW_W, WINDOW_H)
 }
 
 /// 現在の committed window rect。 reserve / draw の両方が同じ基準として使う。
@@ -159,7 +154,7 @@ fn draw_controls(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
         });
     }
     x += ROW_H + 4.0;
-    let name = pitch_name(base);
+    let name = common::scale::pitch_name(base, false);
     let name_w = 30.0;
     let tw = ui.measure_text(&name, FONT);
     ui.label_at("vkbd_oct_value", &name, x + (name_w - tw) * 0.5, ty, FONT, p.text);

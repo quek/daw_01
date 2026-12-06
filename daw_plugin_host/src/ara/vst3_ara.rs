@@ -26,7 +26,7 @@ use vst3::uid;
 /// VST3 class-category string identifying an `ARA::IMainFactory` class. Its
 /// presence in a plug-in's factory means the binary supports ARA (used by the
 /// scan to flag ARA-capable VST3 plug-ins without instantiating them).
-pub const K_ARA_MAIN_FACTORY_CLASS: &[u8] = b"ARA Main Factory Class";
+pub const K_ARA_MAIN_FACTORY_CLASS: &str = "ARA Main Factory Class";
 
 /// `TUID` (Steinberg `int8[16]`) → `com-scrape` `Guid` (`u8[16]`).
 const fn tuid_to_guid(t: TUID) -> Guid {

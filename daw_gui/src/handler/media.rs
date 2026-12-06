@@ -419,7 +419,7 @@ impl AppData {
     /// path を `action_import_video` に転送する。
     pub(crate) fn action_open_import_video_dialog(&mut self) {
         let dialog = rfd::FileDialog::new()
-            .add_filter("Video", &["mp4", "mov", "mkv", "webm", "m4v", "avi"])
+            .add_filter("Video", crate::import_video::SUPPORTED_VIDEO_EXTENSIONS)
             .set_title("Import Video...");
         self.spawn_file_dialog(
             dialog,
@@ -607,7 +607,7 @@ impl AppData {
     /// 任意の track 上にタイムラインで生成する。 content / styles は inspector、 PiP rect は
     /// preview drag で編集。 clip 長は他 clip 生成 (`create_clip`) と同じ `DEFAULT_CLIP_LENGTH`。
     pub(crate) fn add_text_clip_to_track(&mut self, track_id: u32, start_beat: f64) {
-        let Some(track_idx) = self.cur.song_doc.song().tracks.iter().position(|t| t.id == track_id) else {
+        let Some(track_idx) = self.cur.song_doc.song().track_index_by_id(track_id) else {
             return;
         };
         let start_beat = start_beat.max(0.0);
@@ -658,10 +658,7 @@ impl AppData {
     /// (= image crate のみ)。
     pub(crate) fn action_open_import_image_dialog(&mut self) {
         let dialog = rfd::FileDialog::new()
-            .add_filter(
-                "Image",
-                &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "tga", "gif", "apng"],
-            )
+            .add_filter("Image", crate::import_image::SUPPORTED_IMAGE_EXTENSIONS)
             .set_title("Import Image...");
         self.spawn_file_dialog(
             dialog,
@@ -1307,7 +1304,7 @@ fn cell_dest_index(song: &common::model::Song, track_id: u32) -> Option<usize> {
     ) {
         return None;
     }
-    song.track_index_of(track_id)
+    song.track_index_by_id(track_id)
 }
 
 /// 取り込み先の列 (表示順 index)。ランチャーのセル / 新規トラック行への drop の

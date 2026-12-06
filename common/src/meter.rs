@@ -5,7 +5,10 @@
 pub const METER_DB_MIN: f32 = -60.0;
 pub const METER_DB_MAX: f32 = 0.0;
 
-/// Returns `max(|s|)` over `samples`. Empty slice returns `0.0`.
+/// Returns `max(|s|)` over `samples`. Empty slice returns `0.0`; NaN is skipped.
+/// RT-safe (the audio thread's per-track / master / input meters all use this).
+#[inline]
+#[must_use]
 pub fn compute_block_peak(samples: &[f32]) -> f32 {
     let mut peak = 0.0_f32;
     for &s in samples {

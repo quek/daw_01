@@ -75,11 +75,6 @@ impl Tabs {
 
     /// parked の中の `key` (アクティブなタブは含まない)。
     #[must_use]
-    pub fn parked_mut(&mut self, key: ProjectKey) -> Option<&mut ProjectState> {
-        self.parked.iter_mut().find(|p| p.key == key)
-    }
-
-    #[must_use]
     pub fn parked_ref(&self, key: ProjectKey) -> Option<&ProjectState> {
         self.parked.iter().find(|p| p.key == key)
     }

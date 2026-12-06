@@ -111,7 +111,7 @@ pub struct Track {
     /// 外れる。group を無効にすると子も実効的に無効 (子自身の値は別に保つ)。**読むのは
     /// [`Song::track_effectively_enabled`] 1 本** — このフィールドを直に見ると祖先の無効を落とす。
     /// 旧ファイルは `true` で読める (`Send.enabled` / `ModSource.enabled` と同じ語彙)。
-    #[serde(default = "default_track_enabled", skip_serializing_if = "is_track_enabled")]
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub enabled: bool,
     /// Future use: VOICEVOX speaker / style etc. Kept distinct from the
     /// `instrument` slot because it selects a rendering backend, not a CLAP
@@ -224,30 +224,12 @@ pub struct Track {
     /// v41 (r.md #130): グローバルトランスポーズに追従するか (既定 `true`、ドラムや効果音のトラックで外す)。
     /// 実効値は祖先グループまで辿った [`Song::track_follows_transpose`] — 評価はそこ 1 本を通す。
     /// 書き出す音が変わるので Song に置く (undo / `*`)。旧 file は `true` で読む。
-    #[serde(default = "default_follow_transpose", skip_serializing_if = "is_default_follow_transpose")]
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub follow_transpose: bool,
     /// v47 (r.md #157): コードトラックへの追従モード (既定 `Off`)。実効値は曲全体のスイッチを掛けた
     /// [`Song::track_chord_follow`] — 評価はそこ 1 本を通す。書き出す音が変わるので Song に置く (undo / `*`)。
     #[serde(default, skip_serializing_if = "ChordFollow::is_off")]
     pub follow_chords: ChordFollow,
-}
-
-/// v40 以前の `.daw` にはフィールドが無い = 全トラックが移調に追従する。
-fn default_follow_transpose() -> bool {
-    true
-}
-
-fn is_default_follow_transpose(v: &bool) -> bool {
-    *v
-}
-
-fn default_track_enabled() -> bool {
-    true
-}
-
-/// `Track.enabled` は有効 (既定) なら書かない (`skip_serializing_if` 用に `&bool` を取る)。
-fn is_track_enabled(enabled: &bool) -> bool {
-    *enabled
 }
 
 /// Where a `Send` taps the source track's signal chain.
@@ -337,7 +319,7 @@ impl Default for Track {
             mouth_map: None,
             session_clips: Vec::new(),
             launcher: RowPlayback::Arranger,
-            follow_transpose: default_follow_transpose(),
+            follow_transpose: true,
             follow_chords: ChordFollow::Off,
         }
     }
@@ -436,11 +418,6 @@ impl Track {
     #[must_use]
     pub fn session_clip(&self, scene_id: u32) -> Option<&SessionClip> {
         self.session_clips.iter().find(|s| s.scene_id == scene_id)
-    }
-
-    /// 列 (`scene_id`) にあるこのトラック行のセル (可変)。
-    pub fn session_clip_mut(&mut self, scene_id: u32) -> Option<&mut SessionClip> {
-        self.session_clips.iter_mut().find(|s| s.scene_id == scene_id)
     }
 
     /// `clip_id` でセルを引く (`clip_id` は行内で一意 — `clips` と id 空間を共有する)。
@@ -665,9 +642,7 @@ impl Track {
 
     /// Allocate a new stable lane id, bumping the per-track counter.
     pub fn alloc_lane_id(&mut self) -> u32 {
-        let id = self.next_lane_id.max(1);
-        self.next_lane_id = id.saturating_add(1);
-        id
+        super::ids::take_next_id(&mut self.next_lane_id)
     }
 
     /// Re-assign stable ids to all automation lanes and the clips
@@ -721,8 +696,6 @@ impl Track {
 
     /// v29: 新規 send 用の安定 id を採番する。
     pub fn alloc_send_id(&mut self) -> u32 {
-        let id = self.next_send_id.max(1);
-        self.next_send_id = id.saturating_add(1);
-        id
+        super::ids::take_next_id(&mut self.next_send_id)
     }
 }

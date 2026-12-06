@@ -878,12 +878,6 @@ impl AppData {
         out
     }
 
-    /// 単発版 (内部で `shown_pianoroll_clips()` を 1 度計算)。凡例の描画側が使う。
-    #[must_use]
-    pub fn pianoroll_lock_rows(&self) -> Vec<u32> {
-        Self::pianoroll_lock_rows_in(&self.shown_pianoroll_clips())
-    }
-
     /// そのクリップが乗っている **トラック** のロックが *いま効いているか*
     /// (r.md #64)。 `shown` は [`Self::shown_pianoroll_clips`] の結果
     /// (呼び出し側で 1 度作って使い回す、`decode_note_id_in` と同じイディオム)。
@@ -1209,7 +1203,7 @@ impl AppData {
     }
 
     /// 親 group chain のいずれかが `collapsed_groups` に含まれる (= 折り畳まれた
-    /// group の配下で hide される) か。 arrangement widget の `is_visible_track`
+    /// group の配下で hide される) か。 arrangement widget の `compute_visible_indices`
     /// と同じ判定を daw_01 側で行い、 mixer の strip 折り畳み が
     /// arrangement と同じ可視集合を共有する (`collapsed_groups` が SSoT)。
     /// 32 hop で cycle 安全。

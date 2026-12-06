@@ -3,7 +3,7 @@
 `make fetch-ffmpeg` が取ってくる FFmpeg を **URL 固定 + sha256 検証**にし、上流が消えても
 壊れないよう **自前のミラー**を持つための設計と手順。
 
-- 取得: `scripts/fetch_ffmpeg.sh` (pin の SSoT)
+- 取得: `scripts/fetch_ffmpeg.sh` (pin の SSoT は `scripts/ffmpeg_pin.sh`)
 - ミラーの成果物作成: `scripts/prepare_ffmpeg_mirror.sh` (= `make ffmpeg-mirror`)
 - ライセンス面の帰属: リポジトリの [`NOTICE`](../NOTICE)
 
@@ -119,7 +119,7 @@ ls -l dist/ffmpeg-mirror
 cat dist/ffmpeg-mirror/SHA256SUMS
 sha256sum -c dist/ffmpeg-mirror/SHA256SUMS   # 全部 OK になること
 
-# 3. release を作る (タグは fetch_ffmpeg.sh の FFMPEG_MIRROR_TAG と一致させること)
+# 3. release を作る (タグは scripts/ffmpeg_pin.sh の FFMPEG_MIRROR_TAG と一致させること)
 gh release create vendor-ffmpeg-n7.1.5-16-g9a4bb2c579 \
     --repo quek/daw_01 \
     --title "Vendored FFmpeg n7.1.5-16-g9a4bb2c579 (win64, LGPL v3 shared) + Corresponding Source" \
@@ -161,9 +161,9 @@ GPL-3.0 §6(d) は「**object code の隣に**、対応するソースの在処�
 
 - **バイナリ asset を降ろすときは、対応するソース asset も同時に降ろす** (逆はしない)。
   §6(d) の「必要な限り提供し続ける」義務は、ホストが誰であっても我々に残る。
-- pin を更新するときは `scripts/fetch_ffmpeg.sh` と `scripts/prepare_ffmpeg_mirror.sh` の
-  両方の pin ブロックを同時に直し、新しい tag で release を作り直す
-  (`FFMPEG_MIRROR_TAG` も上げる)。
+- pin を更新するときは `scripts/ffmpeg_pin.sh` (取得とミラーの両方が読む) を直し、新しい tag で
+  release を作り直す (`FFMPEG_MIRROR_TAG` も上げる)。prepare_ffmpeg_mirror.sh の BtbN レシピ /
+  ソース commit も新しい asset に合わせる。
 - DLL は**絶対にリネームしない**。利用者が同じ ABI の自前ビルドに差し替えられること
   (LGPL-3.0 §4(d)(1)) が壊れる。
 

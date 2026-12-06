@@ -11,6 +11,7 @@
 //!
 //! **書き出しには渡さない** (`NativeIo::default()` の `input` は `None`) — 入力は「聴き方」で、曲ではない。
 
+use common::meter::compute_block_peak;
 use common::model::Song;
 
 /// 曲から決まる入力の組: `(track index, L の ch, R の ch)` を track index の昇順に。
@@ -72,10 +73,6 @@ pub struct InputStage {
     slots: Vec<InputSlot>,
 }
 
-fn peak(s: &[f32]) -> f32 {
-    s.iter().fold(0.0_f32, |a, &v| a.max(v.abs()))
-}
-
 /// `src` (無ければ無音) を `dst[..n]` へ写す。`src` が短ければ残りは無音。
 fn stage(dst: &mut [f32], src: Option<&[f32]>, n: usize) {
     let n = n.min(dst.len());
@@ -128,8 +125,8 @@ impl InputStage {
             stage(&mut slot.r, channel(slot.right), frames);
             if slot.metered {
                 let n = frames.min(slot.l.len());
-                slot.peak_l = peak(&slot.l[..n]);
-                slot.peak_r = peak(&slot.r[..n]);
+                slot.peak_l = compute_block_peak(&slot.l[..n]);
+                slot.peak_r = compute_block_peak(&slot.r[..n]);
             }
         }
     }

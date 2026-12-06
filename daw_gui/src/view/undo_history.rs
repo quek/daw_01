@@ -22,43 +22,26 @@ use daw_ui_core::{DragKind, Edit, SCROLLBAR_W, Ui, WidgetId};
 use daw_ui_renderer::{Color, Rect, RectCommand};
 
 use crate::app::{AppData, AppEvent};
+use crate::view::floating_window::{self, CLOSE_W, CORNER, PANEL_TOP, RESIZE_MARGIN, TITLE_H};
 
-/// メニューバー高 (root::MENU_H のミラー)。 初期位置 / 縦 clamp の基準。
-const MENU_H: f32 = 24.0;
-/// 初期表示位置の上端 (MENU_H + TRANSPORT_H(44) + 8)。
-const PANEL_TOP: f32 = 76.0;
 const DEFAULT_W: f32 = 260.0;
 const DEFAULT_H: f32 = 360.0;
 const MIN_W: f32 = 180.0;
 const MIN_H: f32 = 120.0;
-const TITLE_H: f32 = 24.0;
-const CLOSE_W: f32 = 26.0;
 const ROW_H: f32 = 20.0;
 const ROW_GAP: f32 = 1.0;
-/// 端リサイズ grab 帯の幅 (px)。
-const RESIZE_MARGIN: f32 = 6.0;
-/// 右下隅リサイズ grip の一辺 (px)。
-const CORNER: f32 = 14.0;
 const SCROLL_ID: &str = "undo_history_scroll";
 /// floating window としての id (`reserve_floating_region` / `with_floating_region` の対)。
 const REGION_ID: &str = "undo_history";
 
 /// 初回 (未配置) の既定 window rect: 画面右上。
 fn default_rect(screen: Rect) -> Rect {
-    let w = DEFAULT_W.min((screen.w - 32.0).max(MIN_W));
-    let h = DEFAULT_H.min((screen.h - PANEL_TOP - 16.0).max(MIN_H));
+    let (w, h) = floating_window::default_size(screen, DEFAULT_W, DEFAULT_H, MIN_W, MIN_H);
     Rect { x: screen.x + screen.w - w - 16.0, y: screen.y + PANEL_TOP, w, h }
 }
 
-/// 保存 rect をサイズ最小・タイトルバー可視の範囲に clamp (モニタ変更等で
-/// 画面外に保存されていても復帰できるように)。
 fn clamp_to_screen(r: Rect, screen: Rect) -> Rect {
-    let w = r.w.clamp(MIN_W, screen.w.max(MIN_W));
-    let h = r.h.clamp(MIN_H, screen.h.max(MIN_H));
-    // 横は最低 60px、 縦はタイトルバーが画面内に残るように位置を寄せる。
-    let x = r.x.clamp(screen.x + 60.0 - w, screen.x + screen.w - 60.0);
-    let y = r.y.clamp(screen.y + MENU_H, (screen.y + screen.h - TITLE_H).max(screen.y + MENU_H));
-    Rect { x, y, w, h }
+    floating_window::clamp_to_screen(r, screen, MIN_W, MIN_H)
 }
 
 /// 現在の committed window rect (未配置なら既定)。 reserve / draw の両方が

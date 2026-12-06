@@ -185,10 +185,7 @@ impl LaunchEdit {
             }
             Self::FollowChanceA(v) => f.chance_a = v.min(100),
             Self::FollowLinked(v) => f.linked = v,
-            // 0 拍は「間隔ゼロで無限に発火」になるので下限を切る。
-            Self::FollowTimeBeats(v) => {
-                f.time_beats = if v.is_finite() { v.clamp(0.0625, 512.0) } else { 4.0 };
-            }
+            Self::FollowTimeBeats(v) => f.time_beats = FollowAction::clamp_time_beats(v),
             Self::FollowMultiplier(v) => f.multiplier = v.max(1),
             _ => return false,
         }

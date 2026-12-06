@@ -5,6 +5,7 @@
 //! buffers). `compile_schedule` bakes the coefficients from `FollowerConfig`
 //! once; the audio thread only runs the per-sample one-pole math each buffer.
 
+use common::dsp::finite_or_zero;
 use common::model::{BandFilter, FollowerConfig, FollowerMode};
 
 /// 刻み境界の envelope を保持する本数 (2 の冪、剰余を安く取るため)。
@@ -29,11 +30,6 @@ pub const FOLLOWER_LAG_TICKS: i64 = crate::mod_tick::MAX_TICKS_PER_BUFFER as i64
 /// (`y += a*(x - y)`).
 fn one_pole_coeff(fc_hz: f32, sample_rate: u32) -> f32 {
     common::dsp::one_pole_coeff(fc_hz, sample_rate as f32)
-}
-
-#[inline]
-fn finite_or_zero(x: f32) -> f32 {
-    if x.is_finite() { x } else { 0.0 }
 }
 
 /// Attack/release one-pole coefficient (`y += a*(x - y)`) for a time constant in

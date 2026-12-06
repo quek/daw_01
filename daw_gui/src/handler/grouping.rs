@@ -293,7 +293,7 @@ impl AppData {
                     }
                 }
             });
-            if let Some(pos) = self.cur.song_doc.song().tracks.iter().position(|t| t.id == *group_id) {
+            if let Some(pos) = self.cur.song_doc.song().track_index_by_id(*group_id) {
                 self.edit_song(|song| song.tracks.remove(pos));
             }
         }

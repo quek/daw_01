@@ -545,15 +545,38 @@ fn peak_in_raw(samples: &SampleSlices<'_>, ch: usize, start: usize, end: usize) 
     MinMaxPair { min: mn, max: mx, rms_sum_sq: sum_sq }
 }
 
-/// 1 フレーム分の波形セグメントを構築する。
-///
-/// `&Ui` を借りないので、ピラミッドへの `&mut` 借用と独立に scene へ push できる。
+/// 1 ピクセル 1 本の縦線が何を表すか ([`build_column_segments`])。
+#[derive(Clone, Copy)]
+enum ColumnKind {
+    /// min..max の縦線 (`PeakLines`)。
+    Peak,
+    /// ch_mid を中心に ±RMS の縦バー (`RmsBars`、Phase 16)。RMS は常に正値なので `0..1` を
+    /// `[ch_mid - ch_half, ch_mid + ch_half]` に対称マップする。
+    Rms,
+}
+
+/// `PeakLines` の 1 フレーム分の波形セグメント。
 fn build_peak_segments(
     pyramid: &WaveformPyramid,
     src: &WaveformSource<'_>,
     rect: Rect,
     view: WaveformView,
     style: WaveformStyle,
+) -> Vec<LineSegment> {
+    build_column_segments(pyramid, src, rect, view, style, ColumnKind::Peak)
+}
+
+/// 1 フレーム分の波形セグメントを、1 ピクセル 1 本の縦線で構築する (寸法・チャンネル配置・
+/// 中央線・ピラミッドの段選び・走査は peak / RMS で共通、縦線の端だけが `kind` で違う)。
+///
+/// `&Ui` を借りないので、ピラミッドへの `&mut` 借用と独立に scene へ push できる。
+fn build_column_segments(
+    pyramid: &WaveformPyramid,
+    src: &WaveformSource<'_>,
+    rect: Rect,
+    view: WaveformView,
+    style: WaveformStyle,
+    kind: ColumnKind,
 ) -> Vec<LineSegment> {
     let channels = src.samples.channels();
     let valid_len = clamp_valid_len(src);
@@ -608,7 +631,7 @@ fn build_peak_segments(
         .iter()
         .rfind(|l| (l.decimation as usize) <= span_int);
 
-    // ピーク線
+    // 1 ピクセル 1 本の縦線
     for (slot, &ch) in ch_iter.iter().enumerate() {
         let ch_top = rect.y
             + match style.channel_layout {
@@ -626,26 +649,31 @@ fn build_peak_segments(
             let src_px = if view.reversed { pixel_count - 1 - px } else { px };
             let p_start = view_start + (src_px as f64) * samples_per_pixel;
             let p_end = p_start + samples_per_pixel;
-            let pair = peak_in_view_cached(
-                cached_col,
-                chosen_level.map(|l| l.decimation as usize),
-                samples,
-                valid_len,
-                ch,
-                p_start,
-                p_end,
-            );
-
-            let clipped = pair.min < -1.0 || pair.max > 1.0;
+            let decim = chosen_level.map(|l| l.decimation as usize);
+            // 縦線の上端 / 下端の振幅 (-1..1) と clip 判定。
+            let (v_hi, v_lo, clipped) = match kind {
+                ColumnKind::Peak => {
+                    let pair =
+                        peak_in_view_cached(cached_col, decim, samples, valid_len, ch, p_start, p_end);
+                    (
+                        (pair.max * view.vertical_gain).clamp(-1.0, 1.0),
+                        (pair.min * view.vertical_gain).clamp(-1.0, 1.0),
+                        pair.min < -1.0 || pair.max > 1.0,
+                    )
+                }
+                ColumnKind::Rms => {
+                    let rms =
+                        rms_in_view_cached(cached_col, decim, samples, valid_len, ch, p_start, p_end);
+                    let v = (rms * view.vertical_gain).clamp(0.0, 1.0);
+                    (v, -v, rms > 1.0)
+                }
+            };
             let color = if clipped { style.fg_clipped } else { style.fg };
 
             // -1..1 を [ch_mid - ch_half, ch_mid + ch_half] にマップ。
-            let v_max = (pair.max * view.vertical_gain).clamp(-1.0, 1.0);
-            let v_min = (pair.min * view.vertical_gain).clamp(-1.0, 1.0);
-            let y_top = ch_mid - v_max * ch_half;
-            let y_bot = ch_mid - v_min * ch_half;
+            let y_top = ch_mid - v_hi * ch_half;
             // 最低 1px の縦線を確保 (min == max のとき潰れないように)。
-            let y_bot = y_bot.max(y_top + 1.0);
+            let y_bot = (ch_mid - v_lo * ch_half).max(y_top + 1.0);
             let x = rect.x + px as f32 + 0.5;
 
             segments.push(LineSegment {
@@ -906,10 +934,7 @@ fn rms_in_view_cached(
     (pair.rms_sum_sq / n as f32).sqrt()
 }
 
-/// `RmsBars` 描画 (Phase 16): `build_peak_segments` と同形だが、min/max の代わりに
-/// `±RMS` の縦線を描く。RMS は常に正値なので `0..1` を `[ch_mid - ch_half, ch_mid + ch_half]`
-/// に対称マップする (= ch_mid を中心に ±RMS の縦バー)。
-#[allow(clippy::too_many_lines)]
+/// `RmsBars` の 1 フレーム分の波形セグメント (Phase 16)。
 fn build_rms_bar_segments(
     pyramid: &WaveformPyramid,
     src: &WaveformSource<'_>,
@@ -917,99 +942,7 @@ fn build_rms_bar_segments(
     view: WaveformView,
     style: WaveformStyle,
 ) -> Vec<LineSegment> {
-    let channels = src.samples.channels();
-    let valid_len = clamp_valid_len(src);
-    if rect.w < 1.0 || rect.h < 1.0 || channels == 0 {
-        return Vec::new();
-    }
-
-    let samples = &src.samples;
-    let view_start = view.start_sample as f64;
-    let view_len = view.len_samples.max(1) as f64;
-    let pixel_w = f64::from(rect.w);
-    let samples_per_pixel = view_len / pixel_w;
-    let pixel_count = rect.w as usize;
-
-    let (per_ch_h, ch_iter): (f32, Vec<usize>) = match style.channel_layout {
-        ChannelLayout::Stack => (rect.h / channels as f32, (0..channels).collect()),
-        ChannelLayout::Overlay => (rect.h, (0..channels).collect()),
-        ChannelLayout::FirstOnly => (rect.h, vec![0]),
-    };
-
-    let mut segments: Vec<LineSegment> =
-        Vec::with_capacity(pixel_count * ch_iter.len() + ch_iter.len());
-
-    // baseline (build_peak_segments と完全同形)
-    if let Some(base_color) = style.baseline {
-        match style.channel_layout {
-            ChannelLayout::Stack => {
-                for (slot, _ch) in ch_iter.iter().enumerate() {
-                    let y_mid = rect.y + per_ch_h * slot as f32 + per_ch_h * 0.5;
-                    segments.push(LineSegment {
-                        a: [rect.x, y_mid],
-                        b: [rect.x + rect.w, y_mid],
-                        color: base_color,
-                    });
-                }
-            }
-            ChannelLayout::Overlay | ChannelLayout::FirstOnly => {
-                let y_mid = rect.y + rect.h * 0.5;
-                segments.push(LineSegment {
-                    a: [rect.x, y_mid],
-                    b: [rect.x + rect.w, y_mid],
-                    color: base_color,
-                });
-            }
-        }
-    }
-
-    let span_int = samples_per_pixel as usize;
-    let chosen_level: Option<&MinMaxLevel> = pyramid
-        .levels
-        .iter()
-        .rfind(|l| (l.decimation as usize) <= span_int);
-
-    for (slot, &ch) in ch_iter.iter().enumerate() {
-        let ch_top = rect.y
-            + match style.channel_layout {
-                ChannelLayout::Stack => per_ch_h * slot as f32,
-                _ => 0.0,
-            };
-        let ch_mid = ch_top + per_ch_h * 0.5;
-        let ch_half = per_ch_h * 0.5;
-        let cached_col: Option<&[MinMaxPair]> =
-            chosen_level.and_then(|l| l.per_channel.get(ch).map(Vec::as_slice));
-
-        for px in 0..pixel_count {
-            let src_px = if view.reversed { pixel_count - 1 - px } else { px };
-            let p_start = view_start + (src_px as f64) * samples_per_pixel;
-            let p_end = p_start + samples_per_pixel;
-            let rms = rms_in_view_cached(
-                cached_col,
-                chosen_level.map(|l| l.decimation as usize),
-                samples,
-                valid_len,
-                ch,
-                p_start,
-                p_end,
-            );
-
-            let clipped = rms > 1.0;
-            let color = if clipped { style.fg_clipped } else { style.fg };
-            let v = (rms * view.vertical_gain).clamp(0.0, 1.0);
-            let y_top = ch_mid - v * ch_half;
-            let y_bot = (ch_mid + v * ch_half).max(y_top + 1.0);
-            let x = rect.x + px as f32 + 0.5;
-
-            segments.push(LineSegment {
-                a: [x, y_top],
-                b: [x, y_bot],
-                color,
-            });
-        }
-    }
-
-    segments
+    build_column_segments(pyramid, src, rect, view, style, ColumnKind::Rms)
 }
 
 /// 事前に選択済みレベル (`col` + `decim`) を使って 1 ピクセル分の min/max を取る。

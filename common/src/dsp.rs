@@ -180,6 +180,26 @@ impl Biquad {
     }
 }
 
+/// 非正規化数と非有限を 0 に落とす。無音区間では出力が指数的に 0 へ近づき、非正規化数に
+/// 落ちると 1 サンプルの演算が数十倍遅くなる (= 無音のトラックほど重い) ので、帰還のある状態
+/// (フィルタ / 減衰の尾) は書き戻す前にこれを通す。発散 (NaN / inf) もここで断ち切る —
+/// 一度混ざると状態が二度と戻らない。RT-safe。
+#[inline]
+#[must_use]
+pub fn flush_denormal(x: f32) -> f32 {
+    if x.is_finite() && x.abs() > DENORMAL_FLOOR { x } else { 0.0 }
+}
+
+/// [`flush_denormal`] が 0 に潰す絶対値の上限 (SIMD 版 `stereo` の比較マスクも同じ値を使う)。
+pub(crate) const DENORMAL_FLOOR: f32 = 1e-25;
+
+/// 非有限 (NaN / inf) を 0 に落とす (非正規化数はそのまま)。RT-safe。
+#[inline]
+#[must_use]
+pub fn finite_or_zero(x: f32) -> f32 {
+    if x.is_finite() { x } else { 0.0 }
+}
+
 /// Direct Form 1 の遅延状態 (1 チャンネル分)。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BiquadState {
@@ -198,11 +218,9 @@ impl BiquadState {
     #[inline]
     #[must_use]
     pub fn process(&mut self, c: &Biquad, x: f32) -> f32 {
-        let y = c.b0 * x + c.b1 * self.x1 + c.b2 * self.x2 - c.a1 * self.y1 - c.a2 * self.y2;
-        // 無音区間では出力が指数的に 0 へ近づき、非正規化数に落ちると 1 サンプルの
-        // 演算が数十倍遅くなる (= 無音のトラックほど重い)。閾値以下は 0 に潰す。
-        // 発散 (NaN / inf) もここで断ち切る — 一度混ざると状態が二度と戻らない。
-        let y = if y.is_finite() && y.abs() > 1e-25 { y } else { 0.0 };
+        let y = flush_denormal(
+            c.b0 * x + c.b1 * self.x1 + c.b2 * self.x2 - c.a1 * self.y1 - c.a2 * self.y2,
+        );
         self.x2 = self.x1;
         self.x1 = x;
         self.y2 = self.y1;

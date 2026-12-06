@@ -421,7 +421,7 @@ impl Song {
                 .filter(|&id| id == root || ancestor_in(id, &[root]).is_some())
                 .collect();
             for id in block {
-                if let Some(pos) = self.tracks.iter().position(|t| t.id == id) {
+                if let Some(pos) = self.track_index_by_id(id) {
                     let mut t = self.tracks.remove(pos);
                     if id == root {
                         t.parent_group_id = parent;
@@ -434,7 +434,7 @@ impl Song {
             return Ok(false);
         }
         let at = anchor_after.map_or(0, |after| {
-            self.tracks.iter().position(|t| t.id == after).map_or(self.tracks.len(), |i| i + 1)
+            self.track_index_by_id(after).map_or(self.tracks.len(), |i| i + 1)
         });
         self.tracks.splice(at..at, moved);
         let changed = !self.tracks.iter().map(|t| (t.id, t.parent_group_id)).eq(before);

@@ -189,11 +189,6 @@ impl AraDocumentController {
         self.controller_ref
     }
 
-    /// The plug-in's document controller vtable.
-    pub fn interface(&self) -> &ARADocumentControllerInterface {
-        &self.interface
-    }
-
     /// Open an editing session. All model edits must be bracketed by
     /// `begin_editing` / `end_editing`.
     pub fn begin_editing(&self) {

@@ -252,9 +252,7 @@ pub fn compute_loop_drag_endpoints(
         }
         LoopDragKind::Middle => {
             let raw_delta = cur_beat_raw - ld.anchor_press_beat;
-            let pivot = ld.anchor_loop.0;
-            let snapped_pivot = snap.snap_beat(pivot + raw_delta, alt, zoom_x_px_per_beat);
-            let delta = snapped_pivot - pivot;
+            let delta = snap.snap_delta_at_pivot(ld.anchor_loop.0, raw_delta, alt, zoom_x_px_per_beat);
             (ld.anchor_loop.0 + delta, ld.anchor_loop.1 + delta)
         }
         LoopDragKind::NewRange => {

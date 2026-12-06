@@ -34,7 +34,7 @@ fn snap_disabled_returns_raw() {
     };
     assert!(!cfg.is_active(false));
     assert!((cfg.snap_beat(1.234, false, 64.0) - 1.234).abs() < 1e-12);
-    assert!((cfg.snap_beat_delta(1.234, false, 64.0) - 1.234).abs() < 1e-12);
+    assert!((cfg.snap_delta_at_pivot(0.0, 1.234, false, 64.0) - 1.234).abs() < 1e-12);
 }
 
 #[test]
@@ -48,7 +48,7 @@ fn alt_pressed_returns_raw() {
     assert!(cfg.is_active(false));
     assert!(!cfg.is_active(true));
     assert!((cfg.snap_beat(1.234, true, 64.0) - 1.234).abs() < 1e-12);
-    assert!((cfg.snap_beat_delta(1.234, true, 64.0) - 1.234).abs() < 1e-12);
+    assert!((cfg.snap_delta_at_pivot(0.0, 1.234, true, 64.0) - 1.234).abs() < 1e-12);
 }
 
 #[test]
@@ -156,23 +156,26 @@ fn min_beat_unit_floor() {
 }
 
 #[test]
-fn snap_beat_delta_negative() {
+fn snap_delta_at_pivot_lands_pivot_on_grid() {
     let cfg = SnapConfig {
         mode: SnapMode::Straight { div: 16 },
         enabled: true,
         min_beat_unit: 1.0 / 128.0,
         time_sig: (4, 4),
     };
-    // 1/16 = 0.25 拍。 -1.234 / 0.25 = -4.936 → round -5 → -5 * 0.25 = -1.25
-    let snapped = cfg.snap_beat_delta(-1.234, false, 64.0);
+    // 1/16 = 0.25 拍。 pivot 0: -1.234 / 0.25 = -4.936 → round -5 → -5 * 0.25 = -1.25
+    let snapped = cfg.snap_delta_at_pivot(0.0, -1.234, false, 64.0);
     assert!((snapped + 1.25).abs() < 1e-9, "got {snapped}");
+    // grid から外れた pivot (1.1) を 0.5 動かす → 1.6 が 1.5 に吸着 → 差分 0.4 (delta 自体の丸めなら 0.5)。
+    let off_grid = cfg.snap_delta_at_pivot(1.1, 0.5, false, 64.0);
+    assert!((off_grid - 0.4).abs() < 1e-9, "got {off_grid}");
 }
 
 #[test]
 fn snap_beat_zero_returns_zero() {
     let cfg = SnapConfig::DEFAULT;
     assert!(cfg.snap_beat(0.0, false, 64.0).abs() < 1e-12);
-    assert!(cfg.snap_beat_delta(0.0, false, 64.0).abs() < 1e-12);
+    assert!(cfg.snap_delta_at_pivot(0.0, 0.0, false, 64.0).abs() < 1e-12);
 }
 
 #[test]

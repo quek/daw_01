@@ -47,7 +47,7 @@ pub(super) fn draw_lanes_bg<M: ?Sized + 'static>(
     // 唯一の呼び出し元 (`render::dispatch`) が渡すのは **既に filter 済の
     // `ArrangementFrame::visible_tracks`** なので、 この呼び出しは恒等
     // (`compute_visible_indices(visible) == (0..visible.len())`) だった。
-    // 根拠: `visible_tracks` は `is_visible_track(t, full_tracks)` で filter 済で、
+    // 根拠: `visible_tracks` は `compute_visible_indices(full_tracks)` で filter 済で、
     // 親チェーンの全 ancestor も同じ条件を満たすので `visible_tracks` 内に存在し、
     // いずれも `collapsed == false`。 synthetic master は `parent_id == None` で即 true。
     // 撤去で cached ブロック内の毎フレーム `Vec<usize>` 確保も消える。

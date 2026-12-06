@@ -149,7 +149,22 @@ impl Scale {
 /// 調性 OFF) ときの既定。 キーが分かる場面では [`pitch_class_name_in_key`] を使い、
 /// flat 系キーで `Bb` / `Eb` 等を正しく綴る。
 pub const fn pitch_class_name(pc: u8) -> &'static str {
-    PITCH_NAMES_SHARP[(pc % 12) as usize]
+    pitch_class_name_spelled(pc, false)
+}
+
+/// ピッチクラス (0..=11) → 英語音名。 `prefer_flats` で flat 表記 (`Db` / `Bb` 等) と
+/// sharp 表記 (`C#` / `A#` 等) を切り替える。 白鍵はどちらでも同じ。 音名表の唯一の持ち主。
+#[must_use]
+pub const fn pitch_class_name_spelled(pc: u8, prefer_flats: bool) -> &'static str {
+    let i = (pc % 12) as usize;
+    if prefer_flats { PITCH_NAMES_FLAT[i] } else { PITCH_NAMES_SHARP[i] }
+}
+
+/// MIDI pitch → 音名 + オクターブ (C4 = 60 表記、 例 48 → `"C3"`)。
+#[must_use]
+pub fn pitch_name(pitch: u8, prefer_flats: bool) -> String {
+    let octave = i32::from(pitch / 12) - 1;
+    format!("{}{octave}", pitch_class_name_spelled(pitch, prefer_flats))
 }
 
 const PITCH_NAMES_SHARP: [&str; 12] =
@@ -200,11 +215,7 @@ pub fn prefers_flats(root: u8, scale: Scale) -> bool {
 /// 経由して、 例えば Bb メジャーで root を `A#` でなく `Bb` と綴る。
 #[must_use]
 pub fn pitch_class_name_in_key(pc: u8, root: u8, scale: Scale) -> &'static str {
-    if prefers_flats(root, scale) {
-        PITCH_NAMES_FLAT[(pc % 12) as usize]
-    } else {
-        PITCH_NAMES_SHARP[(pc % 12) as usize]
-    }
+    pitch_class_name_spelled(pc, prefers_flats(root, scale))
 }
 
 /// 時間軸上の root + scale 変化点。 `beat` 昇順で `Song.scale_changes` に格納される。
@@ -398,6 +409,14 @@ mod tests {
         assert_eq!(pitch_class_name(1), "C#");
         assert_eq!(pitch_class_name(11), "B");
         assert_eq!(pitch_class_name(12), "C"); // overflow safe via % 12
+    }
+
+    #[test]
+    fn ピッチ名はピアノロールと同じ_c4_60_表記() {
+        assert_eq!(pitch_name(48, false), "C3");
+        assert_eq!(pitch_name(60, false), "C4");
+        assert_eq!(pitch_name(61, false), "C#4");
+        assert_eq!(pitch_name(61, true), "Db4");
     }
 
     #[test]

@@ -140,14 +140,6 @@ pub fn step_velocity(velocity: u8, delta: i8) -> u8 {
     u8::try_from(next.clamp(1, 127)).unwrap_or(1)
 }
 
-/// ピッチ名 (ピアノロールと同じ C4 = 60 表記、 例 48 → `"C3"`)。
-#[must_use]
-pub fn pitch_name(pitch: u8) -> String {
-    let name = crate::widgets::piano_roll::pitch_class_name_spelled(pitch % 12, false);
-    let octave = i32::from(pitch / 12) - 1;
-    format!("{name}{octave}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,12 +173,5 @@ mod tests {
         assert_eq!(step_velocity(100, 1), 110);
         assert_eq!(step_velocity(125, 1), 127);
         assert_eq!(step_velocity(5, -1), 1);
-    }
-
-    #[test]
-    fn ピッチ名はピアノロールと同じ_c4_60_表記() {
-        assert_eq!(pitch_name(48), "C3");
-        assert_eq!(pitch_name(60), "C4");
-        assert_eq!(pitch_name(61), "C#4");
     }
 }

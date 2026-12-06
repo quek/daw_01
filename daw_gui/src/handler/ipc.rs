@@ -52,18 +52,11 @@ impl AppData {
                 // watchdog 用の進捗タイムスタンプも落とす。
                 self.cur.transport.export_progress_at = None;
                 self.cur.transport.export_stage = None;
-                if let Some(mp4_path) = self.cur.transport.pending_video_export.take() {
-                    // 音声と同じ拍範囲で video を render する。 取り出して消費。
-                    let range_beats = self.cur.transport.pending_video_export_range.take();
-                    // picker で選んだ出力解像度 / fps の per-export
-                    // override。 None (= 旧経路) なら action_export_mp4 が
-                    // プロジェクト値にフォールバックする。
-                    let dims = self.cur.transport.pending_video_export_dims.take();
+                if let Some(pending) = self.cur.transport.pending_video_export.take() {
                     if cancelled {
                         // 前段（音声）でキャンセル → video export 全体を中止し、
                         // 映像 render には進まない。
                         self.remove_export_temp_wav();
-                        let _ = (mp4_path, range_beats, dims);
                         self.ui_ephemeral.status_message = "Video export をキャンセルしました".into();
                     } else {
                         // 1 ステップ video export の音声レンダリング完了 → video
@@ -82,7 +75,8 @@ impl AppData {
                             }
                             None => self.cur.transport.export_temp_wav.clone(),
                         };
-                        self.action_export_mp4(mp4_path, wav, range_beats, dims);
+                        // 音声と同じ拍範囲 + picker で選んだ解像度 / fps で video を render する。
+                        self.action_export_mp4(pending.path, wav, pending.range_beats, Some(pending.dims));
                     }
                 } else if cancelled {
                     self.ui_ephemeral.status_message = "WAV 書き出しをキャンセルしました".into();

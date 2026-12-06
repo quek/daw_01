@@ -21,6 +21,7 @@ use crate::edit::Edit;
 use crate::id::WidgetId;
 use crate::scenegraph::hash_inputs;
 use crate::ui::Ui;
+use crate::widgets::clamp_opt;
 use crate::widgets::scrubable_number::{ModEntry, Modulation};
 
 /// ダブルクリック判定の時間しきい値 (ms)。
@@ -730,16 +731,6 @@ fn draw_knob<M: ?Sized + 'static>(
 fn knob_drag_delta(anchor_y: f32, py: f32, units_per_px: f32, ctrl: bool) -> f64 {
     let scale = if ctrl { FINE_DRAG_SCALE } else { 1.0 };
     f64::from(-(py - anchor_y) * units_per_px * scale)
-}
-
-/// `Some(range)` かつ `min <= max` のとき clamp、 それ以外 (`None` / 反転 bound / 非有限 bound) は
-/// そのまま素通し。 `f64::clamp` は `min > max` や NaN bound で **panic** するため、 caller の depth_range
-/// 取り違えで widget を crash させないよう防御する (#109 review、 scrubable_number の同名 helper より堅牢)。
-fn clamp_opt(v: f64, range: Option<(f64, f64)>) -> f64 {
-    match range {
-        Some((min, max)) if min <= max => v.clamp(min, max),
-        _ => v,
-    }
 }
 
 /// 中心 `(cx, cy)`・半径 `radius` の円弧を `a0`→`a1` (rad、 12 時起点・時計回り正) で polygon 近似して

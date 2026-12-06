@@ -99,11 +99,6 @@ impl PluginEntry {
             .iter()
             .any(|f| f == CLAP_FEATURE_ARA_SUPPORTED || f == CLAP_FEATURE_ARA_REQUIRED)
     }
-
-    /// ARA 必須 (非 ARA ロードを受け付けない) プラグインか。`is_ara` の部分集合。
-    pub fn ara_required(&self) -> bool {
-        self.features.iter().any(|f| f == CLAP_FEATURE_ARA_REQUIRED)
-    }
 }
 
 /// v23: port 構成 probe スキーマの現行版。 `PluginEntry` に記録する

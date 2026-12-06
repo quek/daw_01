@@ -9,6 +9,8 @@
 //! (`d = 1` が直前に書いた値)。素のディレイ (`y[n] = x[n-L]`) も 2 乗算オールパスの
 //! `v[n-L]` も、同じ「読んでから書く」順で書ける。
 
+use common::dsp::flush_denormal;
+
 /// 1 ch ぶんの遅延リング。
 pub struct Ring {
     buf: Vec<f32>,
@@ -108,13 +110,6 @@ fn catmull_rom(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
     let b = p0 - 2.5 * p1 + 2.0 * p2 - 0.5 * p3;
     let c = -0.5 * p0 + 0.5 * p2;
     ((a * t + b) * t + c) * t + p1
-}
-
-/// 非正規化数と非有限を 0 に落とす (`common::dsp` と同じ規則)。減衰の尾で必須。
-#[inline]
-#[must_use]
-pub fn flush_denormal(x: f32) -> f32 {
-    if x.is_finite() && x.abs() > 1e-25 { x } else { 0.0 }
 }
 
 /// 1 極ローパス 1 サンプル: `y += (x - y) * a`。`a = 1` で素通し。

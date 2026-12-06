@@ -106,7 +106,7 @@ pub(super) fn rebuild_mouth_clip(
     mouth_track_id: u32,
     open: MouthSpans,
 ) -> bool {
-    let Some(m_idx) = song.tracks.iter().position(|t| t.id == mouth_track_id) else {
+    let Some(m_idx) = song.track_index_by_id(mouth_track_id) else {
         return false;
     };
     // 閉じ口 image。 mouth_map 未設定 or Closed 未割当なら 0 (= 埋めない)。
@@ -222,7 +222,7 @@ pub(super) fn rebuild_mouth_cell(
     open: MouthSpans,
     allow_cells: bool,
 ) -> bool {
-    let Some(m_idx) = song.tracks.iter().position(|t| t.id == mouth_track_id) else {
+    let Some(m_idx) = song.track_index_by_id(mouth_track_id) else {
         return false;
     };
     // (clip_id, length, content_id, launch) — 既存の **生成物** セルだけを対象にする。

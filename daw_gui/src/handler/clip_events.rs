@@ -447,14 +447,9 @@ impl AppData {
     pub(crate) fn set_clip_text_event_content(&mut self, target: ClipKey, value: String) {
         // 単一行 text のみ (`plan_text_overlay.md` §1.1)、 '\n' は除外。
         let value = value.replace(['\n', '\r'], " ");
-        if self.mutate_text_events_in_clip(target, |e| e.text = value.clone()) {
-            // (talk) Text は VOICEVOX トラックでは読み上げ原稿。本文変更を builtin へ
-            // 再 flush (= 新テキストで talk 再合成) + 口パク再生成。非 VOICEVOX
-            // トラックの Text 編集では sync_vocal_metadata は no-op、debounce も
-            // bound track 無しで無害。
-            self.sync_vocal_metadata();
-            self.mark_lipsync_dirty();
-        }
+        // (talk) Text は VOICEVOX トラックでは読み上げ原稿。新テキストでの再合成と口パクの再生成は、
+        // 編集で epoch が進んだフレームの `flush_song_sync` が担う。
+        self.mutate_text_events_in_clip(target, |e| e.text = value.clone());
         self.resync_clip_text_event_edit_buffers(target);
     }
 

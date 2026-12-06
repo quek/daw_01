@@ -582,51 +582,29 @@ impl AppData {
         // 行ごとに違う列へ着地し得る。
         let mut cache: std::collections::HashMap<u32, Option<u32>> =
             std::collections::HashMap::new();
+        // 1 セルの列と follow jump を貼り先へ解く。解けなければ `false` (= そのセルは貼らない)。
+        let mut remap_cell = |scene_id: &mut u32, launch: &mut common::model::LaunchSettings| {
+            let Some(new) = Self::resolve_pasted_scene(song, &mut cache, src_scenes, same_project, *scene_id)
+            else {
+                return false;
+            };
+            *scene_id = new;
+            Self::remap_follow_jump(song, &mut cache, src_scenes, same_project, launch);
+            true
+        };
+        // 「1 行 1 列 1 セル」の維持は model の口 (`put_session_clip`) に任せる (別々の列が同じ
+        // 列へ解けたときの置き換え規約も、主導権の引き継ぎもここが持つ)。
         for (_, t) in built.iter_mut() {
-            let cells = std::mem::take(&mut t.session_clips);
-            for mut cell in cells {
-                let Some(new) = Self::resolve_pasted_scene(
-                    song,
-                    &mut cache,
-                    src_scenes,
-                    same_project,
-                    cell.scene_id,
-                ) else {
-                    continue;
-                };
-                cell.scene_id = new;
-                Self::remap_follow_jump(
-                    song,
-                    &mut cache,
-                    src_scenes,
-                    same_project,
-                    &mut cell.launch,
-                );
-                // 「1 行 1 列 1 セル」の維持は model の口に任せる (別々の列が同じ
-                // 列へ解けたときの置き換え規約も、主導権の引き継ぎもここが持つ)。
-                t.put_session_clip(cell);
+            for mut cell in std::mem::take(&mut t.session_clips) {
+                if remap_cell(&mut cell.scene_id, &mut cell.launch) {
+                    t.put_session_clip(cell);
+                }
             }
             for lane in &mut t.automation_lanes {
-                let cells = std::mem::take(&mut lane.session_clips);
-                for mut cell in cells {
-                    let Some(new) = Self::resolve_pasted_scene(
-                        song,
-                        &mut cache,
-                        src_scenes,
-                        same_project,
-                        cell.scene_id,
-                    ) else {
-                        continue;
-                    };
-                    cell.scene_id = new;
-                    Self::remap_follow_jump(
-                        song,
-                        &mut cache,
-                        src_scenes,
-                        same_project,
-                        &mut cell.launch,
-                    );
-                    lane.put_session_clip(cell);
+                for mut cell in std::mem::take(&mut lane.session_clips) {
+                    if remap_cell(&mut cell.scene_id, &mut cell.launch) {
+                        lane.put_session_clip(cell);
+                    }
                 }
             }
         }

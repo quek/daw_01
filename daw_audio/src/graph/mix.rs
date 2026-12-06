@@ -57,8 +57,7 @@ pub(super) fn program_tap_owner(src: BufRef) -> Option<u32> {
         BufRef::TrackScratch(_)
         | BufRef::PreFaderScratch(_)
         | BufRef::PreFxScratch(_)
-        | BufRef::Master
-        | BufRef::Pooled(_) => None,
+        | BufRef::Master => None,
     }
 }
 

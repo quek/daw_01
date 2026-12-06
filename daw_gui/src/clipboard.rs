@@ -685,12 +685,7 @@ pub fn sanitize_launcher_cells(cells: Vec<LauncherCellCopy>) -> Vec<LauncherCell
 /// **同じ規則**を見るように 1 本にする (片方だけ直すと、同じ壊れた JSON でも
 /// どちらの経路で入ったかで結果が変わる)。
 pub fn sanitize_launch(launch: &mut common::model::LaunchSettings) {
-    launch.follow.chance_a = launch.follow.chance_a.min(100);
-    launch.follow.multiplier = launch.follow.multiplier.max(1);
-    if !launch.follow.time_beats.is_finite() {
-        launch.follow.time_beats = 4.0;
-    }
-    launch.follow.time_beats = launch.follow.time_beats.clamp(0.0625, 512.0);
+    launch.follow.sanitize();
 }
 
 /// クリップの窓 (`start_beat` / `content_offset_beats`) の非有限を正す。

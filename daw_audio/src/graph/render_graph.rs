@@ -183,7 +183,6 @@ impl Resources {
             | BufRef::ParallelInput { owner, .. }
             | BufRef::ParallelOutput { owner, .. } => self.program(owner),
             BufRef::Master => Some(self.master_bus()),
-            BufRef::Pooled(_) => None,
         }
     }
 

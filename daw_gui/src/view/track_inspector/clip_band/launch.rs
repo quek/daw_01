@@ -263,7 +263,7 @@ fn draw_follow_rows(
         });
     } else {
         form::label(ui, app, ("inspector_follow_time_label", tag), vocab::FIELD_FOLLOW_INTERVAL, c, y);
-        let spec = NumSpec { value: follow.time_beats, default: 4.0, fmt: ScrubableNumberFormat::Decimal(2), range: (0.0625, 512.0), sensitivity: 0.02 };
+        let spec = NumSpec { value: follow.time_beats, default: FollowAction::DEFAULT_TIME_BEATS, fmt: ScrubableNumberFormat::Decimal(2), range: FollowAction::TIME_BEATS_RANGE, sensitivity: 0.02 };
         num_field(ui, ("inspector_follow_time", tag), c.value(y), &spec, app, target, cells, LaunchEdit::FollowTimeBeats);
     }
     y += FORM_ROW_PITCH;

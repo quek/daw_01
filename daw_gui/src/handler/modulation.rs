@@ -274,7 +274,7 @@ impl AppData {
                 scrub
             })
             .unwrap_or(false);
-        // generator の値は engine が schedule の `mod_kinds` から評価するので、 設定
+        // generator の値は engine が compile 済みの schedule から評価する (`generator_scalar`) ので、 設定
         // 変更は recompile で engine に反映する。 連続ドラッグ系は per-frame LoadSong
         // を避け dirty のみ (= edit_song が epoch bump、 drag-end edge で sync、
         // follower の attack/release と同流儀)。

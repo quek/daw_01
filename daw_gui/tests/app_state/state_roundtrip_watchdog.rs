@@ -198,7 +198,11 @@ fn watchdog_suppressed_during_export_then_fires_after() {
 
     // video export の音声前段 (export_stage 未設定でも pending_video_export で gate) も抑制。
     app.cur.transport.export_stage = None;
-    app.cur.transport.pending_video_export = Some(std::path::PathBuf::from("C:/out.mp4"));
+    app.cur.transport.pending_video_export = Some(daw_gui::state::transport::PendingVideoExport {
+        path: std::path::PathBuf::from("C:/out.mp4"),
+        range_beats: None,
+        dims: ((1920, 1080), 30.0),
+    });
     app.poll_state_roundtrip_watchdog(far_future());
     assert!(
         !app.cur.pipc.pending_state_queue.is_empty(),

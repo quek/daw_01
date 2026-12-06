@@ -1,8 +1,8 @@
 //! Beat 単位の grid snap 計算。
 //!
 //! piano_roll / arrangement widget の drag overlay と commit 値を grid に吸着させるため
-//! の純データ型 + 純関数。widget 側は `view.snap.snap_beat_delta(...)` を 1 行呼ぶだけで
-//! grid 吸着が効く。
+//! の純データ型 + 純関数。drag は `view.snap.snap_delta_at_pivot(...)` (掴んだ端の絶対位置で
+//! 吸着)、点の位置は `snap_beat(...)` を 1 行呼ぶだけで grid 吸着が効く。
 //!
 //! デフォルト = `Adaptive` ON (DAW UI の業界標準。Cubase / Live と一致)。
 //! 「絶対 snap させたくない」場面では `SnapConfig::OFF` を明示的に渡す。
@@ -149,11 +149,19 @@ impl SnapConfig {
         }
     }
 
-    /// drag delta を snap unit に round。complex selection drag で anchor 0 の delta を
-    /// 一度 snap → 全 anchor に同 delta を適用すると相対関係が維持される。
+    /// drag の移動量を **絶対位置で** snap する: 掴んだ端 `pivot` を `raw_delta` だけ動かした
+    /// 位置を grid に吸着させ、その差分を返す。複数選択は全 anchor にこの差分を足す
+    /// (anchor 0 が grid に乗り、相対関係は保たれる)。delta 自体を丸めると、既に grid から
+    /// ずれた anchor は離してもずれたまま残る (ui/CLAUDE.md「絶対位置 snap」)。
     #[must_use]
-    pub fn snap_beat_delta(&self, raw_delta: f64, alt_pressed: bool, zoom_x_px_per_beat: f32) -> f64 {
-        self.snap_beat(raw_delta, alt_pressed, zoom_x_px_per_beat)
+    pub fn snap_delta_at_pivot(
+        &self,
+        pivot: f64,
+        raw_delta: f64,
+        alt_pressed: bool,
+        zoom_x_px_per_beat: f32,
+    ) -> f64 {
+        self.snap_beat(pivot + raw_delta, alt_pressed, zoom_x_px_per_beat) - pivot
     }
 }
 

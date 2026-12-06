@@ -46,17 +46,23 @@ pub struct IdAllocators {
     pub next_chord_id: u32,
 }
 
+/// 採番の規則 (SSoT): `counter` の値を払い出して次へ進める。`0` は「未採番」sentinel なので
+/// 払い出さず (最低 `1`)、溢れは頭打ち。model の各 `alloc_*_id` はこれを通す。
+pub(crate) fn take_next_id(counter: &mut u32) -> u32 {
+    let id = (*counter).max(1);
+    *counter = id.saturating_add(1);
+    id
+}
+
 impl IdAllocators {
-    /// 新しい `ContentId` を採番する (採番規則の SSoT)。`Song` 全体を可変借用せずに
+    /// 新しい `ContentId` を採番する。`Song` 全体を可変借用せずに
     /// 呼べるので、`ensure_clip_contents` が `tracks` を可変で歩きながら使える。
     pub fn alloc_content_id(&mut self) -> ContentId {
-        let id = self.next_content_id.max(1);
-        self.next_content_id = id.saturating_add(1);
-        id
+        take_next_id(&mut self.next_content_id)
     }
 
-    /// 新しい device / chain id を採番する (採番規則の SSoT)。`Song` 全体を可変借用せずに
-    /// 呼べるので、正規化が `tracks` / `master_fx_chain` を可変で歩きながら組み込みを補える。
+    /// 新しい device / chain id を採番する ([`take_next_id`] と同じ規則の u64 版)。`Song` 全体を
+    /// 可変借用せずに呼べるので、正規化が `tracks` / `master_fx_chain` を可変で歩きながら組み込みを補える。
     pub fn alloc_device_id(&mut self) -> u64 {
         let id = self.next_device_id.max(1);
         self.next_device_id = id.saturating_add(1);

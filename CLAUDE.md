@@ -101,7 +101,7 @@ protocol 型 (`AudioCommand` / `AudioEvent` / `PluginCommand` / `PluginEvent`) �
 
 `third_party/ffmpeg` は gitignore なので fresh machine では `make fetch-ffmpeg` (idempotent、
 `build` / `test` / `check` の前提条件)。取得は URL + sha256 固定 + ミラーへの fallback で、pin の
-SSoT は `scripts/fetch_ffmpeg.sh`。詳細と LGPL 上の義務は [docs/ffmpeg_mirror.md](docs/ffmpeg_mirror.md)。
+SSoT は `scripts/ffmpeg_pin.sh` (取得は `scripts/fetch_ffmpeg.sh`)。詳細と LGPL 上の義務は [docs/ffmpeg_mirror.md](docs/ffmpeg_mirror.md)。
 
 **git に無いので `rm` / `git worktree remove` が third_party junction を辿ると本体ごと消え、
 復元できない** (2026-06-14 に実際に起きた)。Claude Code の worktree は `.worktreeinclude` で

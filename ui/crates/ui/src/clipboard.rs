@@ -58,12 +58,6 @@ impl ArboardClipboard {
             }
         }
     }
-
-    /// Provider が機能しているかを判定 (`new()` が成功したか)。
-    #[must_use]
-    pub fn is_available(&self) -> bool {
-        self.inner.is_some()
-    }
 }
 
 #[cfg(feature = "clipboard")]

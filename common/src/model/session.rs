@@ -18,7 +18,7 @@
 use bincode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 
-use super::{AutomationClip, Clip, ClipKey, LaneRef, Song, positional_auto_name};
+use super::{AutomationClip, Clip, ClipKey, LaneRef, Song, default_true, positional_auto_name};
 use crate::note_value::{NoteKind, NoteValue};
 
 /// ランチャーの 1 列。`Song.scenes` に `Vec` 順 = 表示順で保持する
@@ -99,10 +99,6 @@ pub struct LaunchSettings {
     pub legato: bool,
     #[serde(default, skip_serializing_if = "FollowAction::is_default")]
     pub follow: FollowAction,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 /// [`FollowAction`] の欠損フィールド用の既定 (`Default` と同じ値)。
@@ -289,16 +285,35 @@ impl Default for FollowAction {
             b: FollowActionKind::NoAction,
             chance_a: 100,
             linked: true,
-            time_beats: 4.0,
+            time_beats: Self::DEFAULT_TIME_BEATS,
             multiplier: 1,
         }
     }
 }
 
 impl FollowAction {
+    /// Unlinked の発火間隔 (拍) の値域。0 拍は「間隔ゼロで無限に発火」になるので下限を切る。
+    pub const TIME_BEATS_RANGE: (f64, f64) = (0.0625, 512.0);
+    /// `time_beats` の既定 (= 4/4 の 1 小節)。非有限が来たらこれに戻す。
+    pub const DEFAULT_TIME_BEATS: f64 = 4.0;
+
     #[must_use]
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// `time_beats` を値域へ収める (非有限は既定へ)。編集と貼り付けの両方がこれを通す。
+    #[must_use]
+    pub fn clamp_time_beats(v: f64) -> f64 {
+        let (lo, hi) = Self::TIME_BEATS_RANGE;
+        if v.is_finite() { v.clamp(lo, hi) } else { Self::DEFAULT_TIME_BEATS }
+    }
+
+    /// 全フィールドを値域へ収める (外から来た値 = 貼り付けの JSON 用)。
+    pub fn sanitize(&mut self) {
+        self.chance_a = self.chance_a.min(100);
+        self.multiplier = self.multiplier.max(1);
+        self.time_beats = Self::clamp_time_beats(self.time_beats);
     }
 }
 
@@ -440,9 +455,7 @@ impl super::Song {
     /// v35 (r.md #87): 新しいランチャー列 ([`Scene`]) の安定 id を採番する。
     /// `0` は未採番 sentinel なので最低 `1` から返す。
     pub fn alloc_scene_id(&mut self) -> u32 {
-        let id = self.ids.next_scene_id.max(1);
-        self.ids.next_scene_id = id.saturating_add(1);
-        id
+        super::ids::take_next_id(&mut self.ids.next_scene_id)
     }
 
     /// 列 id → `scenes` 内の表示順 index。

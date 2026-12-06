@@ -44,9 +44,7 @@ impl AudioChordSpan {
 impl Song {
     /// 新しい `ChordEvent` の安定 id を採番する。`0` は未採番 sentinel なので最低 `1`。
     pub fn alloc_chord_id(&mut self) -> u32 {
-        let id = self.ids.next_chord_id.max(1);
-        self.ids.next_chord_id = id.saturating_add(1);
-        id
+        super::ids::take_next_id(&mut self.ids.next_chord_id)
     }
 
     /// `chords` の不変条件を回復する: 値域 (有限・非負・長さ > 0・コードの値域)、`start_beat` 昇順、

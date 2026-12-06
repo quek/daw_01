@@ -623,14 +623,6 @@ impl Scene {
         self.primitives.iter().filter(|p| matches!(p, Primitive::Texture(_))).count()
     }
 
-    /// M14 Phase 71: base pass の textured quad を call order で iterate。
-    pub fn iter_textures(&self) -> impl Iterator<Item = &TexturedQuad> {
-        self.primitives.iter().filter_map(|p| match p {
-            Primitive::Texture(q) => Some(q),
-            _ => None,
-        })
-    }
-
     /// popup pass の rect primitive の数。
     #[must_use]
     pub fn popup_rect_count(&self) -> usize {
@@ -641,12 +633,6 @@ impl Scene {
     #[must_use]
     pub fn popup_glyph_count(&self) -> usize {
         self.popup_primitives.iter().filter(|p| matches!(p, Primitive::Glyph(_))).count()
-    }
-
-    /// popup pass の line batch の数。
-    #[must_use]
-    pub fn popup_line_count(&self) -> usize {
-        self.popup_primitives.iter().filter(|p| matches!(p, Primitive::Line(_))).count()
     }
 
     /// popup pass の rect primitive を call order で iterate。

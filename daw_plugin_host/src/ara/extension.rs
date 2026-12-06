@@ -77,65 +77,6 @@ impl AraPlugInExtension {
         }
     }
 
-    /// Assign a playback region to this instance's **editor** renderer. This is
-    /// what makes the region's audio appear (and be previewable) in the plug-in's
-    /// editor — without it the editor (e.g. Melodyne's timeline) stays empty even
-    /// though playback rendering works. Same threading rules as
-    /// [`Self::add_playback_region`].
-    pub fn editor_add_playback_region(&self, region: ARAPlaybackRegionRef) {
-        let interface = self.instance.editorRendererInterface;
-        let renderer = self.instance.editorRendererRef;
-        if interface.is_null() {
-            return;
-        }
-        let table = unsafe { crate::ara::read_versioned(interface) };
-        if let Some(add) = table.addPlaybackRegion {
-            unsafe { add(renderer, region) };
-        }
-    }
-
-    /// Remove a region from the editor renderer (same rules as
-    /// [`Self::editor_add_playback_region`]).
-    pub fn editor_remove_playback_region(&self, region: ARAPlaybackRegionRef) {
-        let interface = self.instance.editorRendererInterface;
-        let renderer = self.instance.editorRendererRef;
-        if interface.is_null() {
-            return;
-        }
-        let table = unsafe { crate::ara::read_versioned(interface) };
-        if let Some(remove) = table.removePlaybackRegion {
-            unsafe { remove(renderer, region) };
-        }
-    }
-
-    /// Assign a region sequence (track) to the editor renderer. Some plug-ins
-    /// populate their editor by sequence rather than by individual region, so we
-    /// assign both. Same threading rules as [`Self::add_playback_region`].
-    pub fn editor_add_region_sequence(&self, sequence: ARARegionSequenceRef) {
-        let interface = self.instance.editorRendererInterface;
-        let renderer = self.instance.editorRendererRef;
-        if interface.is_null() {
-            return;
-        }
-        let table = unsafe { crate::ara::read_versioned(interface) };
-        if let Some(add) = table.addRegionSequence {
-            unsafe { add(renderer, sequence) };
-        }
-    }
-
-    /// Remove a region sequence from the editor renderer.
-    pub fn editor_remove_region_sequence(&self, sequence: ARARegionSequenceRef) {
-        let interface = self.instance.editorRendererInterface;
-        let renderer = self.instance.editorRendererRef;
-        if interface.is_null() {
-            return;
-        }
-        let table = unsafe { crate::ara::read_versioned(interface) };
-        if let Some(remove) = table.removeRegionSequence {
-            unsafe { remove(renderer, sequence) };
-        }
-    }
-
     /// Tell the plug-in's editor view which regions / region sequences are
     /// selected. Plug-ins like Melodyne show an **empty** editor until they
     /// receive a selection, so the host pushes the current document as the

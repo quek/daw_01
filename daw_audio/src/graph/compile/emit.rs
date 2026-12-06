@@ -172,25 +172,23 @@ fn emit_bus_ops(
 /// Coefficients are baked here (recompile-time) so the RT path never
 /// derives them (§10)。
 ///
-/// `slot` は **schedule の内部 index** で、`follower_slots` / `follower_keys` /
-/// `mod_kinds` の 3 本が同じ並び。外へ出る値 (GUI へ publish する面 / sidecar) は
+/// `slot` は **schedule の内部 index** で、`follower_slots` / `follower_keys` の 2 本が
+/// 同じ並び。外へ出る値 (GUI へ publish する面 / sidecar) は
 /// `follower_keys[slot]` = `ModSource::id` を組にして運ぶ
 /// (`crate::mod_tick::eval_plane`、アーキ不変条件 1)。envelope follower の slot は
 /// EnvelopeFollow node が `env` を駆動するが、generator (LFO/Random/MSEG/Steps) の
 /// slot は inert で、engine が `common::modulators::generator_scalar` を刻みの
-/// song 位置から評価して載せる (`mod_kinds` を保持)。
+/// song 位置から評価して載せる。
 pub(super) fn emit_followers(
     song: &Song,
     sample_rate: u32,
     id_to_idx: &HashMap<u32, u32>,
     chain_map: &ChainMap,
     nodes: &mut Vec<NodeOp>,
-) -> (Vec<crate::graph::follower::FollowerSlot>, Vec<u32>, Vec<common::model::ModSourceKind>) {
+) -> (Vec<crate::graph::follower::FollowerSlot>, Vec<u32>) {
     let mut follower_slots: Vec<crate::graph::follower::FollowerSlot> = Vec::new();
     let mut follower_keys: Vec<u32> = Vec::new();
-    let mut mod_kinds: Vec<common::model::ModSourceKind> = Vec::new();
     for (slot, ms) in song.mod_sources.iter().enumerate() {
-        mod_kinds.push(ms.kind.clone());
         match &ms.kind {
             common::model::ModSourceKind::EnvelopeFollower { tap, follower } => {
                 follower_slots.push(crate::graph::follower::FollowerSlot::from_config(follower, sample_rate));
@@ -223,5 +221,5 @@ pub(super) fn emit_followers(
             }
         }
     }
-    (follower_slots, follower_keys, mod_kinds)
+    (follower_slots, follower_keys)
 }

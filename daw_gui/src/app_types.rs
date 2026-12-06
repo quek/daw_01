@@ -785,7 +785,7 @@ pub struct ExportRangePicker {
 /// `clip_by_key_mut` (中身) と
 /// [`AppData::live_clip_key`](crate::state::AppData::live_clip_key) (生存確認) を
 /// 通す。index が要るのは行レイアウトとクリップボードの相対トラックだけで、
-/// そこは [`Song::track_index_of`](common::model::Song::track_index_of) を明示的に通す。
+/// そこは [`Song::track_index_by_id`](common::model::Song::track_index_by_id) を明示的に通す。
 pub use common::model::ClipKey;
 
 /// r.md #38: clip 内の 1 event を指す参照。 `ClipKey` の延長で、
@@ -1716,7 +1716,7 @@ pub(crate) fn resolve_media_drop_target(target: ImportTrackTarget, n_tracks: usi
             (i < n_tracks).then_some(i)
         }
         // r.md #87: セルへの drop は **安定 id** で来るので、index への解決は
-        // 呼び側 (`Song::track_index_of`) が行う。ここでは「新規トラックを作る」
+        // 呼び側 (`Song::track_index_by_id`) が行う。ここでは「新規トラックを作る」
         // 側へ倒さない — 呼び側が id を解決できたときだけその行に置くため、
         // この関数からは `None` (= 位置指定なし) として扱う。
         ImportTrackTarget::LauncherCell { .. } => None,
@@ -1764,23 +1764,23 @@ pub(crate) fn section_default_color(index: usize) -> [f32; 3] {
     PALETTE[index % PALETTE.len()]
 }
 
+/// 秒 → 拍 (一定テンポ `bpm`)。`bpm <= 0` は 0。
+fn secs_to_beats(secs: f64, bpm: f32) -> f64 {
+    if bpm <= 0.0 { 0.0 } else { secs * f64::from(bpm) / 60.0 }
+}
+
 pub(crate) fn frames_to_beats(frames: u64, sample_rate: u32, bpm: f32) -> f64 {
-    if sample_rate == 0 || bpm <= 0.0 {
+    if sample_rate == 0 {
         return 0.0;
     }
-    let secs = frames as f64 / sample_rate as f64;
-    secs * (bpm as f64) / 60.0
+    secs_to_beats(frames as f64 / f64::from(sample_rate), bpm)
 }
 
 /// `docs/plan_video.md`: μs duration → project beats. Used by
 /// `action_import_video` to set the visual length of the auto-created
 /// video clip to its native duration at the project's current tempo.
 pub(crate) fn micros_to_beats(micros: u64, bpm: f32) -> f64 {
-    if bpm <= 0.0 {
-        return 0.0;
-    }
-    let secs = micros as f64 / 1_000_000.0;
-    secs * (bpm as f64) / 60.0
+    secs_to_beats(micros as f64 / 1_000_000.0, bpm)
 }
 
 /// `app_dirs` から解決した path で recent list を復元。 path が `None`

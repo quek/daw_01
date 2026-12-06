@@ -1,0 +1,34 @@
+//! フローティング窓 (設定 / ラウドネスレポート / Undo 履歴 / 仮想鍵盤 / リソースモニタ) が共有する
+//! 寸法と配置の規則。窓ごとに違うのは既定 / 最小サイズと初期位置だけ。
+
+use daw_ui_renderer::Rect;
+
+use super::root::{MENU_H, TRANSPORT_H};
+
+/// 初期表示位置の上端 (メニューバー + トランスポートの下に 8px)。
+pub(crate) const PANEL_TOP: f32 = MENU_H + TRANSPORT_H + 8.0;
+/// タイトルバーの高さ (掴んで動かす帯)。
+pub(crate) const TITLE_H: f32 = 24.0;
+/// タイトルバー右端の閉じるボタンの幅。
+pub(crate) const CLOSE_W: f32 = 26.0;
+/// 右端 / 下端のリサイズ帯の幅。
+pub(crate) const RESIZE_MARGIN: f32 = 6.0;
+/// 右下角のリサイズ掴み (両方向) の一辺。
+pub(crate) const CORNER: f32 = 14.0;
+
+/// 初回 (未配置) の既定サイズ: 既定値を画面に収まる範囲へ縮める (最小は割らない)。
+pub(crate) fn default_size(screen: Rect, default_w: f32, default_h: f32, min_w: f32, min_h: f32) -> (f32, f32) {
+    let w = default_w.min((screen.w - 32.0).max(min_w));
+    let h = default_h.min((screen.h - PANEL_TOP - 16.0).max(min_h));
+    (w, h)
+}
+
+/// 保存 rect をサイズ最小・タイトルバー可視の範囲に clamp (モニタ変更等で画面外に保存されていても
+/// 復帰できるように)。横は最低 60px、縦はタイトルバーが画面内に残るように位置を寄せる。
+pub(crate) fn clamp_to_screen(r: Rect, screen: Rect, min_w: f32, min_h: f32) -> Rect {
+    let w = r.w.clamp(min_w, screen.w.max(min_w));
+    let h = r.h.clamp(min_h, screen.h.max(min_h));
+    let x = r.x.clamp(screen.x + 60.0 - w, screen.x + screen.w - 60.0);
+    let y = r.y.clamp(screen.y + MENU_H, (screen.y + screen.h - TITLE_H).max(screen.y + MENU_H));
+    Rect { x, y, w, h }
+}

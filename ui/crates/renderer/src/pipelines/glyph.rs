@@ -317,12 +317,6 @@ impl GlyphPipeline {
             eprintln!("glyph prepare error: {e:?}");
         }
     }
-
-    /// テスト / デバッグ用: 現在 cache に保持されている entry の数。
-    #[cfg(any(test, debug_assertions))]
-    pub fn cache_size(&self) -> usize {
-        self.cache.len()
-    }
 }
 
 #[cfg(test)]

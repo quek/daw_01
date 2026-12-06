@@ -634,7 +634,9 @@ impl AppData {
         if live.is_empty() {
             return;
         }
-        let changed = self.edit_song_checked(move |song| {
+        // builtin への再 flush (= 新しい声で再合成) と口パクの再生成 (talk の声は phoneme も変える) は、
+        // 編集で epoch が進んだフレームの `flush_song_sync` が担う。
+        self.edit_song_checked(move |song| {
             let mut changed = false;
             for r in &live {
                 let Some(clip) = song.track_by_id_mut(r.track_id).and_then(|t| t.clip_by_id_mut(r.clip_id)) else {
@@ -650,13 +652,6 @@ impl AppData {
             }
             changed
         });
-        if changed {
-            // 声変更を builtin に反映 (= clip 単位で再合成)。
-            self.sync_vocal_metadata();
-            // (talk) talk 声変更は phoneme (= 口パク) も変える (speaker で prosody が変わる)。
-            // sing 声変更は phoneme 不変 (QUERY_SPEAKER 固定) なので no-op に近いが無害。
-            self.mark_lipsync_dirty();
-        }
     }
 
     /// (talk) `SetClipTalkParam` 経由。Text clip の読み上げスケール 1 項目を
@@ -672,7 +667,8 @@ impl AppData {
         if live.is_empty() {
             return;
         }
-        let changed = self.edit_song_checked(|song| {
+        // 再合成と口パク (話速は phoneme 長 = 口パクのタイミングを変える) の再生成は `flush_song_sync` が担う。
+        self.edit_song_checked(|song| {
             let mut changed = false;
             for r in &live {
                 let Some(clip) = song.track_by_id_mut(r.track_id).and_then(|t| t.clip_by_id_mut(r.clip_id)) else {
@@ -694,11 +690,6 @@ impl AppData {
             }
             changed
         });
-        if changed {
-            self.sync_vocal_metadata();
-            // (talk) スケール変更 (特に話速) は phoneme 長 = 口パクタイミングを変える。
-            self.mark_lipsync_dirty();
-        }
     }
 
     /// VOICEVOX engine が ready になったら `/singers` を取得して

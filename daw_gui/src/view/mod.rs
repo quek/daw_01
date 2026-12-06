@@ -36,6 +36,7 @@ pub mod sampler_tab;
 /// ランチャー widget の intent を `AppEvent` へ橋渡しする (view → handler の唯一の口)。
 pub mod launcher_bridge;
 pub mod load_overlay;
+pub(crate) mod floating_window;
 pub mod loudness_report;
 pub mod master_panel;
 pub mod master_strip_ui;

@@ -336,12 +336,6 @@ impl LoudnessCollector {
     }
 }
 
-/// ヒストグラム bin `i` の中心ラウドネス [LUFS]。
-#[must_use]
-pub fn report_histogram_bin_lufs(i: usize) -> f32 {
-    LOUDNESS_HISTOGRAM_MIN_LUFS + (i as f32 + 0.5) * LOUDNESS_HISTOGRAM_STEP_LU
-}
-
 /// 測定器側 (0.1 dB / 1000 bin) とレポート側 (1 LU / 100 bin) の対応を固定する。
 /// bin をまとめる比率と、**下端の一致**の両方を静的に見る (片方だけだと
 /// 下端が食い違ったまま「10 個ずつ束ねている」ので通ってしまう)。

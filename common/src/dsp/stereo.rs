@@ -154,7 +154,7 @@ mod imp {
             unsafe {
                 let abs = _mm_andnot_ps(_mm_set1_ps(-0.0), self.0);
                 let keep =
-                    _mm_and_ps(_mm_cmpgt_ps(abs, _mm_set1_ps(1e-25)), _mm_cmplt_ps(abs, _mm_set1_ps(f32::INFINITY)));
+                    _mm_and_ps(_mm_cmpgt_ps(abs, _mm_set1_ps(super::super::DENORMAL_FLOOR)), _mm_cmplt_ps(abs, _mm_set1_ps(f32::INFINITY)));
                 Self(_mm_and_ps(self.0, keep))
             }
         }
@@ -204,8 +204,7 @@ mod imp {
 
         #[inline]
         pub fn snap(self) -> Self {
-            let s = |y: f32| if y.is_finite() && y.abs() > 1e-25 { y } else { 0.0 };
-            Self([s(self.0[0]), s(self.0[1])])
+            Self([super::super::flush_denormal(self.0[0]), super::super::flush_denormal(self.0[1])])
         }
     }
 }

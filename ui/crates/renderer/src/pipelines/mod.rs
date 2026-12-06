@@ -15,6 +15,8 @@ pub mod scissor;
 pub mod text_effect;
 pub mod texture;
 
+use std::borrow::Cow;
+
 use daw_ui_platform::PhysicalSize;
 
 use self::glyph::{GlyphPipeline, GlyphRun};
@@ -29,7 +31,8 @@ use crate::texture_store::TextureStore;
 /// M14 Phase 78 (daw_01 #049): scene primitive を walk して effect 付き `Primitive::Glyph` を
 /// `TextEffectCompositor` で render → `Primitive::Texture` に substitute する。 effect 無し
 /// Glyph と他 type は pass-through。 戻り値は substituted primitive list で、 直後の
-/// `enqueue_runs` にそのまま渡せる (= z-order = call order を保つ)。
+/// `enqueue_runs` にそのまま渡せる (= z-order = call order を保つ)。 effect 付きの Glyph が
+/// 1 つも無いフレーム (ほぼ全フレーム) は複製せず `primitives` を借りて返す。
 ///
 /// 引数数は多いが、 全て不可分の resource bundle (= 1 つでも欠けると compositor が動作しない)
 /// なので `Config` struct 化しても caller boilerplate が増えるだけのため flat 受けで `#[allow]`。
@@ -37,8 +40,8 @@ use crate::texture_store::TextureStore;
 /// `texture_sampler` / `texture_bgl` は `TexturePipeline` の bind_group layout (= 最終 composite
 /// texture を `TexturedQuad` として sampling する際に使う)。
 #[allow(clippy::too_many_arguments)]
-pub fn prepare_text_effects(
-    primitives: &[Primitive],
+pub fn prepare_text_effects<'p>(
+    primitives: &'p [Primitive],
     compositor: &mut TextEffectCompositor,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -47,7 +50,13 @@ pub fn prepare_text_effects(
     texture_store: &mut TextureStore,
     texture_sampler: &wgpu::Sampler,
     texture_bgl: &wgpu::BindGroupLayout,
-) -> Vec<Primitive> {
+) -> Cow<'p, [Primitive]> {
+    if !primitives
+        .iter()
+        .any(|p| matches!(p, Primitive::Glyph(area) if area.has_effects()))
+    {
+        return Cow::Borrowed(primitives);
+    }
     let mut out = Vec::with_capacity(primitives.len());
     for p in primitives {
         match p {
@@ -98,7 +107,7 @@ pub fn prepare_text_effects(
             other => out.push(other.clone()),
         }
     }
-    out
+    Cow::Owned(out)
 }
 
 /// 1 つの primitive run handle (どの pipeline で render するか + 各 pipeline の run 情報)。

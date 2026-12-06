@@ -10,8 +10,6 @@
 //!
 //! RT 私有側 (`ProjectRt` / `DeviceRt` / `RtBundle`) は `engine.rs`。
 
-#![allow(dead_code)]
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -150,7 +148,6 @@ pub fn advance_idle_counter(counter: &AtomicU64, idle: bool, frames: u64) -> u64
         0
     }
 }
-
 
 impl SharedState {
     pub fn new() -> Self {
@@ -301,6 +298,7 @@ pub struct WorkerRig {
     /// poison された pair を借りたまま、空きが無くて借り替えられなかった runner がいる。
     degraded: AtomicBool,
     /// shmem mapping を保持 (`slots[*].sync.channel` の backing)。
+    #[allow(dead_code, reason = "読まずに持つだけ: drop されるまで slots の raw pointer の先を生かす")]
     pub bridge: WorkerBridgeHandle,
     /// `AudioEvent::WorkerPoolStalled` を送ったか (notify thread の dedup)。
     pub stall_notified: AtomicBool,
@@ -668,6 +666,7 @@ impl EngineShared {
     }
 
     /// `key` の project (recv loop のミラーから)。閉じたタブ / 未 open は `None`。
+    #[cfg(test)]
     #[must_use]
     pub fn project(&self, key: ProjectKey) -> Option<Arc<ProjectShared>> {
         self.projects.load().get(&key).cloned() // arch-lint: allow-arcswap-load (off-RT: recv loop のミラー)

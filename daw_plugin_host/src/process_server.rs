@@ -47,8 +47,6 @@
 //! missing-entry でも counter は bump する (SeqCst 全順序の
 //! 論証を分岐 free に保つため)。
 
-#![allow(dead_code)]
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -319,7 +317,8 @@ impl PluginRegistry {
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// 今の中身 (plugin-main / テスト用の読み取り)。
+    /// 今の中身 (テスト用の読み取り)。
+    #[cfg(test)]
     pub fn snapshot(&self) -> Arc<RegistrySnapshot> {
         Arc::clone(&self.lock().current)
     }
@@ -408,7 +407,8 @@ pub fn registry_take_all(registry: &PluginRegistry) -> RegistryMap {
     all
 }
 
-/// Re-publish a set of entries at once (ReinitAllPlugins の republish)。
+/// Re-publish a set of entries at once (テスト用。本番の ReinitAllPlugins は外した分だけ戻す)。
+#[cfg(test)]
 pub fn registry_restore_all(registry: &PluginRegistry, entries: RegistryMap) {
     registry.lock().publish_with_metrics(entries);
 }

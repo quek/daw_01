@@ -884,7 +884,7 @@ impl AppData {
         mouth_ids.dedup();
         for mouth_id in mouth_ids {
             self.normalize_song_checked(|song| {
-                let Some(m_idx) = song.tracks.iter().position(|t| t.id == mouth_id) else {
+                let Some(m_idx) = song.track_index_by_id(mouth_id) else {
                     return false;
                 };
                 let closed_id = song.tracks[m_idx]

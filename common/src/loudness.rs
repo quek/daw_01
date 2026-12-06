@@ -77,10 +77,6 @@ impl BiquadState {
         self.y1 = y;
         y
     }
-
-    fn reset(&mut self) {
-        *self = Self::default();
-    }
 }
 
 /// K-weighting 段1 (high-shelf)。BS.1770-5 Annex 1 Table 1 を任意 fs へ再設計。
@@ -125,11 +121,6 @@ impl KWeighting {
     fn process(&mut self, shelf: &BiquadCoeffs, hp: &BiquadCoeffs, x: f64) -> f64 {
         let a = self.s1.process(shelf, x);
         self.s2.process(hp, a)
-    }
-
-    fn reset(&mut self) {
-        self.s1.reset();
-        self.s2.reset();
     }
 }
 
@@ -372,17 +363,6 @@ impl LoudnessMeter {
         // (`reset_master_loudness`) で、直前まで鳴っていた音が新しい測定の
         // 1 個目のゲーティングブロックになるのを防ぐ。
         self.running_blocks = 0;
-    }
-
-    /// フィルタ状態を含めて完全にリセットする。
-    pub fn reset_all(&mut self) {
-        self.reset_integrated();
-        for f in &mut self.filters {
-            f.reset();
-        }
-        self.acc = 0.0;
-        self.acc_n = 0;
-        self.subblocks.clear();
     }
 
     /// ステレオフレーム列を流し込む。

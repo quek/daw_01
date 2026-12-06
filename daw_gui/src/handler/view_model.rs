@@ -38,7 +38,7 @@ impl AppData {
     /// なので、 track 並び替え後でも index は再評価される。
     pub fn cursor_track_index(&self) -> Option<usize> {
         let id = self.cursor_track_id()?;
-        self.cur.song_doc.song().tracks.iter().position(|t| t.id == id)
+        self.cur.song_doc.song().track_index_by_id(id)
     }
 
     /// A track acts as a "group" iff at least one other track points

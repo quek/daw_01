@@ -387,7 +387,7 @@ impl AppData {
     /// 「音声を temp WAV へ自動レンダリング → 完了後に video export + mux」 を、
     /// dialog 別スレッド化に伴いここへ移設した。 `range_beats` は
     /// 書き出し窓 (拍)。 音声 temp WAV はこの窓に trim して書き、 video render も
-    /// 同じ窓で回す (`pending_video_export_range` 経由) ので A/V が揃う。
+    /// 同じ窓で回す (`PendingVideoExport::range_beats` 経由) ので A/V が揃う。
     /// plugin の読み込みが残っていれば確定を待ってから始める (`PendingRender::Video`、読み込み待ちからの再開もここ)。
     pub(crate) fn action_begin_export_mp4(
         &mut self,
@@ -412,11 +412,13 @@ impl AppData {
         }
         let temp_wav = std::env::temp_dir()
             .join(format!("daw01_export_audio_{}.wav", std::process::id()));
-        self.cur.transport.pending_video_export = Some(output_path);
-        self.cur.transport.pending_video_export_range = range_beats;
-        // 音声 render 完了後に始める video render へ、 picker で選んだ
+        // 音声 render 完了後に始める video render へ、 範囲と picker で選んだ
         // 出力解像度 / fps を per-export override として持ち越す。
-        self.cur.transport.pending_video_export_dims = Some((resolution, framerate));
+        self.cur.transport.pending_video_export = Some(crate::state::transport::PendingVideoExport {
+            path: output_path,
+            range_beats,
+            dims: (resolution, framerate),
+        });
         self.cur.transport.export_temp_wav = Some(temp_wav.clone());
         // 前段 = 音声 freewheel。daw_audio の `ExportWavProgress` で determinate
         // 進捗が来る（旧構造では indeterminate「音声レンダリング中」だった）。

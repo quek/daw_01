@@ -34,7 +34,22 @@ pub(crate) fn copy_for_surface(app: &AppData, ui: &mut Ui<'_, AppData>, surface:
         finish_copy(ui, json, count, "セル");
         return;
     }
-    let synced: Option<(String, usize, &'static str)> = match surface {
+    if let Some((json, count, label)) = synced_copy(app, surface) {
+        finish_copy(ui, json, count, label);
+        return;
+    }
+    if matches!(surface, EditSurface::Tracks) {
+        ui.push_edit(clipboard_edit(ClipboardEvent::CopyTracks(app.cur.selection.selected_track_ids.clone())));
+    }
+    if matches!(surface, EditSurface::Devices) {
+        ui.push_edit(clipboard_edit(ClipboardEvent::CopyDevices(app.live_device_ids())));
+    }
+}
+
+/// 同期で取れる面の選択を clipboard envelope にする (`(json, 件数, 面の名前)`)。copy と cut が
+/// 同じ規則を見る。セル面は呼び側が先に `copy_launcher_cells_clip` で捌く。
+fn synced_copy(app: &AppData, surface: EditSurface) -> Option<(String, usize, &'static str)> {
+    match surface {
         EditSurface::AudioEvents => app.copy_events_clip().map(|(j, c)| (j, c, "イベント")),
         EditSurface::Notes => app.copy_notes_clip().map(|(j, c)| (j, c, "ノート")),
         EditSurface::AutomationPoints => app
@@ -44,7 +59,7 @@ pub(crate) fn copy_for_surface(app: &AppData, ui: &mut Ui<'_, AppData>, surface:
         EditSurface::TimeRange => app.copy_time_selection_clip().map(|(j, c)| (j, c, "範囲")),
         // r.md #157: コードトラックの箱。
         EditSurface::Chords => app.copy_chords_clip().map(|(j, c)| (j, c, "コード")),
-        // セル面はこの関数の頭で捌き済 (`copy_launcher_cells_clip`)。ここへ来るのは
+        // セル面は呼び側の頭で捌き済 (`copy_launcher_cells_clip`)。ここへ来るのは
         // 「面はセルだが実在するセルが 1 つも無い」ときだけなので何もしない —
         // アレンジのクリップの copy へ落とすと、帯を触っていたつもりの `Ctrl+C` が
         // 黙って別の面のものを載せる。
@@ -54,23 +69,13 @@ pub(crate) fn copy_for_surface(app: &AppData, ui: &mut Ui<'_, AppData>, surface:
             .map(|(j, c)| (j, c, "オートメーションクリップ")),
         // r.md #71 (プラグインのコピー / 移動): device の copy は **最新 plugin state が
         // 要るので非同期** (トラック copy と同じ round-trip 待ち)。 ここでは `None` に
-        // 落とし、実処理は下の `matches!` ブロックが `&mut AppData` 越しに呼ぶ。
+        // 落とし、実処理は呼び側の `matches!` ブロックが `&mut AppData` 越しに呼ぶ。
         // 列 (シーン) は clipboard の payload を持たない (列そのものを他所へ
         // 貼る意味が無く、中身はセル面のコピーで運べる) ので `None`。
         EditSurface::Tracks
         | EditSurface::Sections
         | EditSurface::Scenes
         | EditSurface::Devices => None,
-    };
-    if let Some((json, count, label)) = synced {
-        finish_copy(ui, json, count, label);
-        return;
-    }
-    if matches!(surface, EditSurface::Tracks) {
-        ui.push_edit(clipboard_edit(ClipboardEvent::CopyTracks(app.cur.selection.selected_track_ids.clone())));
-    }
-    if matches!(surface, EditSurface::Devices) {
-        ui.push_edit(clipboard_edit(ClipboardEvent::CopyDevices(app.live_device_ids())));
     }
 }
 
@@ -106,35 +111,7 @@ pub(crate) fn cut_for_surface(app: &AppData, ui: &mut Ui<'_, AppData>, surface: 
         }));
         return;
     }
-    let synced: Option<(String, usize, &'static str)> = match surface {
-        EditSurface::AudioEvents => app.copy_events_clip().map(|(j, c)| (j, c, "イベント")),
-        EditSurface::Notes => app.copy_notes_clip().map(|(j, c)| (j, c, "ノート")),
-        EditSurface::AutomationPoints => app
-            .copy_points_clip()
-            .map(|(j, c)| (j, c, "オートメーションポイント")),
-        // 範囲: 形のまま (前後の空白込みで) コピーする。
-        EditSurface::TimeRange => app.copy_time_selection_clip().map(|(j, c)| (j, c, "範囲")),
-        // r.md #157: コードトラックの箱。
-        EditSurface::Chords => app.copy_chords_clip().map(|(j, c)| (j, c, "コード")),
-        // セル面はこの関数の頭で捌き済 (`copy_launcher_cells_clip`)。ここへ来るのは
-        // 「面はセルだが実在するセルが 1 つも無い」ときだけなので何もしない —
-        // アレンジのクリップの copy へ落とすと、帯を触っていたつもりの `Ctrl+C` が
-        // 黙って別の面のものを載せる。
-        EditSurface::LauncherCells => None,
-        EditSurface::AutomationClips => app
-            .copy_automation_clips_clip()
-            .map(|(j, c)| (j, c, "オートメーションクリップ")),
-        // r.md #71 (プラグインのコピー / 移動): device の copy は **最新 plugin state が
-        // 要るので非同期** (トラック copy と同じ round-trip 待ち)。 ここでは `None` に
-        // 落とし、実処理は下の `matches!` ブロックが `&mut AppData` 越しに呼ぶ。
-        // 列 (シーン) は clipboard の payload を持たない (列そのものを他所へ
-        // 貼る意味が無く、中身はセル面のコピーで運べる) ので `None`。
-        EditSurface::Tracks
-        | EditSurface::Sections
-        | EditSurface::Scenes
-        | EditSurface::Devices => None,
-    };
-    if let Some((json, count, label)) = synced {
+    if let Some((json, count, label)) = synced_copy(app, surface) {
         ui.set_clipboard_text(json.clone());
         let del = match surface {
             EditSurface::AudioEvents => AppEvent::DeleteAudioEditorSelection,

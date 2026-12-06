@@ -828,8 +828,7 @@ pub fn reap_closed_projects(
 /// id ベースなので GUI 側の track 並べ替えと race しない (= `SetTrackVolume` 等と同じ方針)。
 pub(crate) fn preview_track_index(project: &ProjectShared, track_id: u32) -> Option<usize> {
     let snapshot = project.song.load(); // arch-lint: allow-arcswap-load (off-RT: recv loop)
-    let song = snapshot.as_deref()?;
-    song.tracks.iter().position(|t| t.id == track_id)
+    snapshot.as_deref()?.track_index_by_id(track_id)
 }
 
 /// project 宛 `AudioCommand` の処理 (`main.rs::recv_loop` が宛先を解いてから呼ぶ)。

@@ -713,21 +713,9 @@ impl AppData {
 
     // -------- clip clipboard --------
 
-    /// 選択中クリップ群を clipboard envelope (`ClipboardPayload::Clips`) JSON に。
-    /// 最上段トラックを `track_offset` 0、最早 start を `start_beat` 0 とした相対で
-    /// 正規化。content payload と name を inline 同梱 (別プロジェクト独立復元用)、
-    /// `content_id` も保持 (同一プロジェクトのリンク共有用)。
-    pub fn copy_clips_clip(&self) -> Option<(String, usize)> {
-        let refs = self.selected_clip_refs();
-        let (envelope, _, _) = self.clips_copy_envelope(&refs)?;
-        let count = match &envelope.payload {
-            crate::clipboard::ClipboardPayload::Clips(c) => c.len(),
-            _ => 0,
-        };
-        Some((envelope.to_json()?, count))
-    }
-
-    /// `refs` のクリップを clipboard の `Clips` envelope に写す (copy と、§5.6 のタブを
+    /// `refs` のクリップを clipboard の `Clips` envelope に写す。最上段トラックを `track_offset` 0、
+    /// 最早 start を `start_beat` 0 とした相対で正規化し、content payload と name を inline 同梱
+    /// (別プロジェクト独立復元用)、`content_id` も保持する (同一プロジェクトのリンク共有用)。copy と、§5.6 のタブを
     /// またぐドラッグが共用)。戻りは `(envelope, 先頭クリップの拍, 最上段の track index)`
     /// (= envelope 内の相対座標の原点。ドラッグ側が掴んだ位置関係を保つのに使う)。
     pub fn clips_copy_envelope(
@@ -741,7 +729,7 @@ impl AppData {
         for r in refs {
             // クリップボードは「最上段トラックからの相対」で正規化するので、
             // ここだけは **表示 index** が要る (住所は id、並びは index)。
-            if let Some(t_idx) = self.cur.song_doc.song().track_index_of(r.track_id)
+            if let Some(t_idx) = self.cur.song_doc.song().track_index_by_id(r.track_id)
                 && let Some(c) = self.cur.song_doc.song().clip_by_key(*r)
             {
                 resolved.push((t_idx, c.clone()));

@@ -508,14 +508,14 @@ fn extract_paired_audio(
 /// at import time. Used by the File menu / drag-and-drop dispatcher to
 /// decide whether to route a file to `import_audio` or `import_video`.
 pub fn looks_like_video(path: &Path) -> bool {
-    matches!(
-        path.extension()
-            .and_then(|s| s.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("mp4" | "mov" | "mkv" | "webm" | "m4v" | "avi")
-    )
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| SUPPORTED_VIDEO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
 }
+
+/// Lower-case video extensions the import advertises (file dialog filter と
+/// [`looks_like_video`] の SSoT)。
+pub const SUPPORTED_VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "mkv", "webm", "m4v", "avi"];
 
 #[cfg(test)]
 mod tests {

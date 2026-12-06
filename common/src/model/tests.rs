@@ -2539,51 +2539,6 @@ fn alloc_video_source_id_bumps_counter() {
 }
 
 #[test]
-fn video_source_refcount_counts_events() {
-    let mut song = Song::default();
-    let vid = song.alloc_video_source_id();
-    song.media.video_sources.insert(
-        vid,
-        VideoSource {
-            path: VideoSourcePath::Absolute("/tmp/v.mp4".into()),
-            width: 640,
-            height: 480,
-            framerate: 30.0,
-            duration_micros: 1_000_000,
-            codec: "h264".into(),
-            audio_source_id: None,
-        },
-    );
-    let cid_a = song.alloc_content_id();
-    song.clip_contents.insert(
-        cid_a,
-        ClipContent::Video(VideoContent {
-            events: vec![
-                VideoEvent {
-                    source_id: vid,
-                    ..VideoEvent::default()
-                },
-                VideoEvent {
-                    source_id: vid,
-                    ..VideoEvent::default()
-                },
-            ],
-        }),
-    );
-    let cid_b = song.alloc_content_id();
-    song.clip_contents.insert(
-        cid_b,
-        ClipContent::Video(VideoContent {
-            events: vec![VideoEvent {
-                source_id: vid,
-                ..VideoEvent::default()
-            }],
-        }),
-    );
-    assert_eq!(song.video_source_refcount(vid), 3);
-}
-
-#[test]
 fn gc_video_sources_drops_orphans() {
     let mut song = Song::default();
     let live_id = song.alloc_video_source_id();
@@ -2630,7 +2585,7 @@ fn gc_video_sources_drops_orphans() {
         ..Track::default()
     }];
 
-    song.gc_video_sources();
+    song.gc_source_pools();
     assert!(song.media.video_sources.contains_key(&live_id));
     assert!(!song.media.video_sources.contains_key(&orphan_id));
 }
@@ -2704,49 +2659,6 @@ fn alloc_image_source_id_bumps_counter() {
 }
 
 #[test]
-fn image_source_refcount_counts_events_across_clips() {
-    let mut song = Song::default();
-    let img = song.alloc_image_source_id();
-    song.media.image_sources.insert(
-        img,
-        ImageSource {
-            path: ImageSourcePath::Absolute("/tmp/logo.png".into()),
-            name: "logo.png".into(),
-            width: 256,
-            height: 256,
-            format: "Png".into(),
-        },
-    );
-    let cid_a = song.alloc_content_id();
-    song.clip_contents.insert(
-        cid_a,
-        ClipContent::Image(ImageContent {
-            events: vec![
-                ImageEvent {
-                    source_id: img,
-                    ..ImageEvent::default()
-                },
-                ImageEvent {
-                    source_id: img,
-                    ..ImageEvent::default()
-                },
-            ],
-        }),
-    );
-    let cid_b = song.alloc_content_id();
-    song.clip_contents.insert(
-        cid_b,
-        ClipContent::Image(ImageContent {
-            events: vec![ImageEvent {
-                source_id: img,
-                ..ImageEvent::default()
-            }],
-        }),
-    );
-    assert_eq!(song.image_source_refcount(img), 3);
-}
-
-#[test]
 fn gc_image_sources_drops_orphans() {
     let mut song = Song::default();
     let live_id = song.alloc_image_source_id();
@@ -2789,7 +2701,7 @@ fn gc_image_sources_drops_orphans() {
         ..Track::default()
     }];
 
-    song.gc_image_sources();
+    song.gc_source_pools();
     assert!(song.media.image_sources.contains_key(&live_id));
     assert!(!song.media.image_sources.contains_key(&orphan_id));
 }
@@ -3108,7 +3020,7 @@ fn live_source_ids_follow_reachability_and_mouth_map() {
             },
         );
     }
-    song.gc_audio_sources();
+    song.gc_source_pools();
     assert_eq!(song.media.audio_sources.keys().copied().collect::<Vec<_>>(), vec![1]);
 }
 

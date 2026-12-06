@@ -228,7 +228,7 @@ DAW_GUI_SAFE_TESTS += $(shell for d in daw_gui/tests/*/; do \
 # ---- vendored FFmpeg (third_party/ffmpeg は gitignore、各マシンで fetch) ----
 # ABI は avcodec-61 / avformat-61 / avutil-59 / swscale-8 / swresample-5 (= ffmpeg 7.1)
 # を維持すること (vendored binding daw_gui/ffmpeg/binding_ffmpeg_7.1.rs と一致させるため)。
-# 取得元の pin (URL / sha256) と取得ロジックは scripts/fetch_ffmpeg.sh が SSoT。
+# 取得元の pin (URL / sha256) は scripts/ffmpeg_pin.sh、取得ロジックは scripts/fetch_ffmpeg.sh が SSoT。
 # ここに URL を二重化しない。ミラーの用意は scripts/prepare_ffmpeg_mirror.sh、
 # 置き場所と手順は docs/ffmpeg_mirror.md。
 # (取得先ディレクトリも script 側の既定。上書きは FFMPEG_DIR 環境変数で。)

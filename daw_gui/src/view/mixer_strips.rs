@@ -503,7 +503,7 @@ fn mixer_drop(app: &AppData, grabbed: u32, below: Option<u32>) -> Option<(Vec<u3
     while let Some(p) = parent.filter(|p| source.contains(p)) {
         parent = song.track_by_id(p).and_then(|t| t.parent_group_id);
     }
-    let ins = below.and_then(|b| song.tracks.iter().position(|t| t.id == b)).unwrap_or(song.tracks.len());
+    let ins = below.and_then(|b| song.track_index_by_id(b)).unwrap_or(song.tracks.len());
     let anchor_after = song.tracks[..ins].iter().rev().find(|t| !source.contains(&t.id)).map(|t| t.id);
     Some((source, parent, anchor_after))
 }

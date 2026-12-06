@@ -23,6 +23,7 @@ use crate::edit::Edit;
 use crate::id::WidgetId;
 use crate::scenegraph::hash_inputs;
 use crate::ui::Ui;
+use crate::widgets::clamp_opt;
 use crate::widgets::level_meter::MeterScale;
 use crate::widgets::scrubable_number::{ModEntry, Modulation};
 
@@ -554,17 +555,6 @@ fn draw_fader<M: ?Sized + 'static>(
 fn fader_drag_delta(anchor_y: f32, py: f32, units_per_px: f32, ctrl: bool) -> f64 {
     let scale = if ctrl { FINE_DRAG_SCALE } else { 1.0 };
     f64::from(-(py - anchor_y) * units_per_px * scale)
-}
-
-/// `Some(range)` かつ `min <= max` のとき clamp、 それ以外 (None / 反転 / 非有限 bound) は素通し。
-/// `f64::clamp` は min>max / NaN bound で panic するため防御 (knob #109 と同形)。
-/// DRY note: scrubable / knob / fader が同種 helper を持つが各 module 独立。 将来 1 箇所統合の余地あり
-/// (現状は各 widget の depth 実装が局所完結する方が読みやすいので分散のまま KISS)。
-fn clamp_opt(v: f64, range: Option<(f64, f64)>) -> f64 {
-    match range {
-        Some((min, max)) if min <= max => v.clamp(min, max),
-        _ => v,
-    }
 }
 
 /// modulation の色帯 (縦トラック **上** の base→base+depth セグメント) + live 水平マーク + depth-edit
