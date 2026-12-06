@@ -2336,7 +2336,7 @@ state/project.rs:462, :595, :630, :634, :960, :984, :991, :992 / handler/devices
 
 | # | assert |
 |---|---|
-| T1 | golden（`native_dsp/tests.rs`）。刺激は 48kHz 2 s（xorshift の非相関ノイズを −40 / −12 / 0 dBFS で 0.25 s ごとに階段状、50Hz+1k+8k、インパルス列）、4096 サンプル窓の `rms_l/r, peak_l/r, sig_l/r(PRBS 重み), gr`。シナリオ: Comp 3 モード × SC {OFF, 150, 6k} / EQ 全バンド ±9 × Bell の有無・HP120・LP9k / 旧ストリップ Comp+EQ ON / Bus Comp ratio × release {300, Auto} × attack（Auto は buffer 256 / 512 / 1024）/ Tone ±6 / master 完全形（+6dB 入力、ceiling −1）。旧ストリップ由来は `build_program` + `run_chain_program` + `MasterLimiterState`（latency active）の全経路で走らせる。許容 `\|Δ\| ≤ 1e-6 + 1e-5·\|ref\|`、`\|Δgr\| ≤ 1e-4 dB` |
+| T1 | golden（`native_dsp/tests.rs`）。刺激は 48kHz 2 s（xorshift の非相関ノイズを −40 / −12 / 0 dBFS で 0.25 s ごとに階段状、50Hz+1k+8k、インパルス列）、4096 サンプル窓の `rms_l/r, peak_l/r, sig_l/r(PRBS 重み), gr`。シナリオ: Comp 3 モード × SC {OFF, 150, 6k} / EQ 全バンド ±9 × Bell の有無・HP120・LP9k / 旧ストリップ Comp+EQ ON / Bus Comp ratio × release {300, Auto} × attack（Auto は buffer 256 / 512 / 1024）/ Tone ±6 / master 完全形（+6dB 入力、ceiling −1）。旧ストリップ由来は `build_program` + `run_chain_program` + `MasterLimiterState`（latency active）の全経路で走らせる。許容 `\|Δ\| ≤ 1e-6 + 2e-4·\|ref\|`、`\|Δgr\| ≤ 1e-4 dB`（相対の項は OS の libm の差を含む — 根拠は `native_dsp/tests.rs` の `within`） |
 | T2 | device_id による状態引き継ぎ: GR を深く出している Comp で 20 block → plugin を差し込んで並べ替えた program に adopt → 1 block 目の GR が 0.05dB 以内で連続する。同じ id でも種類が違えば無音状態から始まる |
 | T3 | crossfade: true→false→true で block 境界の隣接差が閾値以下 / 落ち着いた bypass では入力と bit 一致、GR 0 / 再開直後の出力が reset した単独 DSP と一致 |
 | T4 | 既存の plugin SC テスト（compile 旧 :2103-2189, :2283-2514, :2559, :2603）を「宛先が native comp」でも回す table 駆動: tap の位置、`Staged` + `sc.is_some()`、input delay、master latency、Cycle が plugin と同じ / bypass 中で On レーンの無い native は循環しない / On レーンありなら数える |

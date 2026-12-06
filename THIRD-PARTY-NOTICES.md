@@ -3,7 +3,7 @@
 **このファイルは生成物です。手で編集しないでください。**
 再生成: `python scripts/dep_licenses.py --write` (`make license-check` が鮮度を検査します)
 
-daw_gui / daw_audio / daw_plugin_host に取り込まれる Rust クレート **390 件** のライセンス一覧です。
+daw_gui / daw_audio / daw_plugin_host に取り込まれる Rust クレート **391 件** のライセンス一覧です。
 依存グラフは `cargo metadata --filter-platform x86_64-pc-windows-msvc --locked` の `resolve` から、normal と build のエッジだけを辿って求めています (dev-dependencies は配布物に入らないので除外)。
 
 crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / VST 3 / CLAP / VOICEVOX) の帰属は [`NOTICE`](NOTICE) にあります。daw_01 自身のライセンスは [`LICENSE`](LICENSE) (GPL-3.0-or-later)。
@@ -17,7 +17,7 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | 22 | `Apache-2.0 OR MIT` |
 | 18 | `Unicode-3.0` |
 | 17 | `MIT/Apache-2.0` |
-| 15 | `MPL-2.0` |
+| 16 | `MPL-2.0` |
 | 11 | `Apache-2.0` |
 | 7 | `MIT OR Apache-2.0 OR Zlib` |
 | 6 | `Unlicense OR MIT` |
@@ -57,6 +57,7 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | arrayvec | 0.7.6 | `MIT OR Apache-2.0` | link | <https://github.com/bluss/arrayvec> |
 | ash | 0.38.0+1.3.281 | `MIT OR Apache-2.0` | link | <https://github.com/ash-rs/ash> |
 | atomic-waker | 1.1.2 | `Apache-2.0 OR MIT` | link | <https://github.com/smol-rs/atomic-waker> |
+| audio_thread_priority | 0.34.0 | `MPL-2.0` | link | <https://github.com/padenot/audio_thread_priority> |
 | autocfg | 1.5.0 | `Apache-2.0 OR MIT` | build | <https://github.com/cuviper/autocfg> |
 | base64 | 0.22.1 | `MIT OR Apache-2.0` | link | <https://github.com/marshallpierce/rust-base64> |
 | bincode | 2.0.1 | `MIT` | link | <https://github.com/bincode-org/bincode> |
@@ -81,7 +82,7 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | cfg_aliases | 0.2.1 | `MIT` | build | <https://github.com/katharostech/cfg_aliases> |
 | clang-sys | 1.8.1 | `Apache-2.0` | link | <https://github.com/KyleMayes/clang-sys> |
 | clap-sys | 0.5.0 | `MIT/Apache-2.0` | link | <https://github.com/micahrj/clap-sys> |
-| clipboard-win | 5.4.1 | `BSL-1.0` | link | <https://github.com/DoumanAsh/clipboard-win> |
+| clipboard-win | 5.5.0 | `BSL-1.0` | link | <https://github.com/DoumanAsh/clipboard-win> |
 | codespan-reporting | 0.13.1 | `Apache-2.0` | link | <https://github.com/brendanzab/codespan> |
 | color_quant | 1.1.0 | `MIT` | link | <https://github.com/image-rs/color_quant.git> |
 | com-scrape-types | 0.1.1 | `MIT OR Apache-2.0` | link | <https://github.com/coupler-rs/vst3-rs> |
@@ -126,7 +127,7 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | foldhash | 0.2.0 | `Zlib` | link | <https://github.com/orlp/foldhash> |
 | font-types | 0.11.3 | `MIT OR Apache-2.0` | link | <https://github.com/googlefonts/fontations> |
 | fontdb | 0.23.0 | `MIT` | link | <https://github.com/RazrFalcon/fontdb> |
-| form_urlencoded | 1.2.2 | `MIT OR Apache-2.0` | link | <https://github.com/servo/rust-url> |
+| form_urlencoded | 1.2.3 | `MIT OR Apache-2.0` | link | <https://github.com/servo/rust-url> |
 | futures-channel | 0.3.32 | `MIT OR Apache-2.0` | link | <https://github.com/rust-lang/futures-rs> |
 | futures-core | 0.3.32 | `MIT OR Apache-2.0` | link | <https://github.com/rust-lang/futures-rs> |
 | futures-io | 0.3.32 | `MIT OR Apache-2.0` | link | <https://github.com/rust-lang/futures-rs> |
@@ -224,7 +225,7 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | paste | 1.0.15 | `MIT OR Apache-2.0` | link | <https://github.com/dtolnay/paste> |
 | percent-encoding | 2.3.2 | `MIT OR Apache-2.0` | link | <https://github.com/servo/rust-url/> |
 | pico-args | 0.5.0 | `MIT` | link | <https://github.com/RazrFalcon/pico-args> |
-| pin-project-lite | 0.2.17 | `Apache-2.0 OR MIT` | link | <https://github.com/taiki-e/pin-project-lite> |
+| pin-project-lite | 0.2.19 | `Apache-2.0 OR MIT` | link | <https://github.com/taiki-e/pin-project-lite> |
 | pkg-config | 0.3.33 | `MIT OR Apache-2.0` | build | <https://github.com/rust-lang/pkg-config-rs> |
 | png | 0.17.16 | `MIT OR Apache-2.0` | link | <https://github.com/image-rs/image-png> |
 | png | 0.18.1 | `MIT OR Apache-2.0` | link | <https://github.com/image-rs/image-png> |
@@ -336,7 +337,7 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | tinystr | 0.8.3 | `Unicode-3.0` | link | <https://github.com/unicode-org/icu4x> |
 | tinyvec | 1.11.0 | `Zlib OR Apache-2.0 OR MIT` | link | <https://github.com/Lokathor/tinyvec> |
 | tinyvec_macros | 0.1.1 | `MIT OR Apache-2.0 OR Zlib` | link | <https://github.com/Soveu/tinyvec_macros> |
-| tokio | 1.52.1 | `MIT` | link | <https://github.com/tokio-rs/tokio> |
+| tokio | 1.54.1 | `MIT` | link | <https://github.com/tokio-rs/tokio> |
 | tokio-macros | 2.7.0 | `MIT` | link | <https://github.com/tokio-rs/tokio> |
 | tokio-native-tls | 0.3.1 | `MIT` | link | <https://github.com/tokio-rs/tls> |
 | tokio-rustls | 0.26.4 | `MIT OR Apache-2.0` | link | <https://github.com/rustls/tokio-rustls> |
@@ -372,7 +373,7 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | unicode-width | 0.2.2 | `MIT OR Apache-2.0` | link | <https://github.com/unicode-rs/unicode-width> |
 | untrusted | 0.9.0 | `ISC` | link | <https://github.com/briansmith/untrusted> |
 | unty | 0.0.4 | `MIT OR Apache-2.0` | link | <https://github.com/bincode-org/unty> |
-| url | 2.5.8 | `MIT OR Apache-2.0` | link | <https://github.com/servo/rust-url> |
+| url | 2.5.9 | `MIT OR Apache-2.0` | link | <https://github.com/servo/rust-url> |
 | usvg | 0.47.0 | `Apache-2.0 OR MIT` | link | <https://github.com/linebender/resvg> |
 | utf8_iter | 1.0.4 | `Apache-2.0 OR MIT` | link | <https://github.com/hsivonen/utf8_iter> |
 | uuid | 1.23.1 | `Apache-2.0 OR MIT` | link | <https://github.com/uuid-rs/uuid> |

@@ -1,6 +1,7 @@
 //! r.md #141: daw_01 の中のドラッグを **OS のファイルドラッグ** (OLE `DoDragDrop` + `CF_HDROP`) に
 //! 切り替えて、別プロセスの窓 (daw_plugin_host が出すプラグインのエディタ窓 / Explorer) へ素材ファイルを
-//! 渡す。受け取る側から見ると Explorer から落とされたのと同じデータになる。
+//! 渡す。受け取る側から見ると Explorer から落とされたのと同じデータになる。Linux (X11) は XDND の送る側
+//! ([`xdnd`])。
 //!
 //! - **呼ぶのは本体窓のスレッドだけ。** winit がそのスレッドで `OleInitialize` 済み
 //!   (winit `platform_impl/windows/window.rs` の `OleInitialize`)。`DoDragDrop` はモーダルループで、
@@ -10,6 +11,9 @@
 //!   `CF_HDROP` を `SetData` し、`SHDoDragDrop` に既定の drop source とドラッグ画像を任せる。
 
 use std::path::PathBuf;
+
+#[cfg(target_os = "linux")]
+mod xdnd;
 
 /// カーソルの下が **自分以外のプロセスの窓** で、かつ実際のマウスの主ボタンが押されているか。
 ///
@@ -30,7 +34,12 @@ pub fn primary_button_down() -> bool {
     unsafe { GetAsyncKeyState(i32::from(primary.0)) < 0 }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn primary_button_down() -> bool {
+    xdnd::primary_button_down()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn primary_button_down() -> bool {
     false
 }
@@ -58,7 +67,12 @@ fn foreign_window_under_cursor() -> bool {
     pid != 0 && pid != unsafe { GetCurrentProcessId() }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn foreign_window_under_cursor() -> bool {
+    xdnd::foreign_window_under_cursor()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn foreign_window_under_cursor() -> bool {
     false
 }
@@ -66,20 +80,39 @@ fn foreign_window_under_cursor() -> bool {
 /// `paths` を `CF_HDROP` に載せて OS のドラッグを行い、終わるまで (= 落とされる / 取り消される
 /// まで) 戻らない。戻り値は drop 先が受け入れたか。
 #[cfg(windows)]
-pub fn run(hwnd: isize, paths: &[PathBuf]) -> anyhow::Result<bool> {
+pub fn run(window: crate::os_window::OsWindow, paths: &[PathBuf]) -> anyhow::Result<bool> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_NONE, IDropSource};
     use windows::Win32::UI::Shell::SHDoDragDrop;
 
     let data = file_data_object(paths)?;
     let effect = unsafe {
-        SHDoDragDrop(Some(HWND(hwnd as *mut core::ffi::c_void)), &data, None::<&IDropSource>, DROPEFFECT_COPY)
+        SHDoDragDrop(Some(HWND(window.hwnd() as *mut core::ffi::c_void)), &data, None::<&IDropSource>, DROPEFFECT_COPY)
     }?;
     Ok(effect != DROPEFFECT_NONE)
 }
 
-#[cfg(not(windows))]
-pub fn run(_hwnd: isize, _paths: &[PathBuf]) -> anyhow::Result<bool> {
+/// 直前の [`run`] を Esc で取り消したか (読むと落ちる)。Linux はポインタもキーボードも掴まないので、その Esc は
+/// winit の側にも届く — runner が捨てる (Windows の `DoDragDrop` はモーダルループの中で Esc を飲む)。
+pub fn take_escape_cancel() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        xdnd::take_escape_cancel()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// Linux (X11): XDND の送る側 ([`xdnd`] の module doc)。
+#[cfg(target_os = "linux")]
+pub fn run(_window: crate::os_window::OsWindow, paths: &[PathBuf]) -> anyhow::Result<bool> {
+    xdnd::run(paths)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn run(_window: crate::os_window::OsWindow, _paths: &[PathBuf]) -> anyhow::Result<bool> {
     Ok(false)
 }
 

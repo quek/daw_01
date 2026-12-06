@@ -508,7 +508,6 @@ const EMPTY_EVENT: Event = Event {
     value: 0.0,
 };
 
-#[cfg(windows)]
 mod shmem_handle {
     use anyhow::Result;
 
@@ -546,7 +545,6 @@ mod shmem_handle {
     unsafe impl Sync for ProcessDataHandle {}
 }
 
-#[cfg(windows)]
 pub use shmem_handle::ProcessDataHandle;
 
 #[cfg(test)]

@@ -653,13 +653,9 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             .paths
             .into_iter()
             .partition(|p| crate::midi_import::looks_like_midi(p));
-        #[cfg(windows)]
         let (video_paths, non_video_paths): (Vec<_>, Vec<_>) = non_midi_paths
             .into_iter()
             .partition(|p| crate::import_video::looks_like_video(p));
-        #[cfg(not(windows))]
-        let (video_paths, non_video_paths): (Vec<std::path::PathBuf>, Vec<_>) =
-            (Vec::new(), non_midi_paths);
         let (image_paths, audio_paths): (Vec<_>, Vec<_>) = non_video_paths
             .into_iter()
             .partition(|p| crate::import_image::is_supported_extension(p));

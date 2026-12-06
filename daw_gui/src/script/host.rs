@@ -359,7 +359,7 @@ impl ScriptHost {
             // (loadSongFile → 歌唱合成)。 Noop だと Job Object 未登録で script
             // プロセス終了後に engine が zombie 化するので production と同じ
             // dispatcher を渡す。
-            Arc::new(crate::dispatcher::Win32JobDispatcher::new(Arc::clone(
+            Arc::new(crate::dispatcher::JobHandleDispatcher::new(Arc::clone(
                 &bootstrap.job,
             ))),
             // r.md #156: オーディオデバイスの切り替え (= daw_audio の起こし直し) を script からも通すために

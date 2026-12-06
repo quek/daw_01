@@ -186,14 +186,14 @@ mod tests {
 
     #[test]
     fn empty_returns_zero() {
-        let mut fs = FontSystem::new();
+        let mut fs = daw_ui_renderer::fonts::new_font_system();
         let mut m = TextMetrics::new();
         assert!(m.measure_advance(&mut fs, "", 14.0).abs() < f32::EPSILON);
     }
 
     #[test]
     fn longer_text_yields_wider_advance() {
-        let mut fs = FontSystem::new();
+        let mut fs = daw_ui_renderer::fonts::new_font_system();
         let mut m = TextMetrics::new();
         let short = m.measure_advance(&mut fs, "a", 14.0);
         let long = m.measure_advance(&mut fs, "aaaaaaaaaa", 14.0);
@@ -204,7 +204,7 @@ mod tests {
 
     #[test]
     fn larger_font_size_yields_wider_advance() {
-        let mut fs = FontSystem::new();
+        let mut fs = daw_ui_renderer::fonts::new_font_system();
         let mut m = TextMetrics::new();
         let small = m.measure_advance(&mut fs, "hello", 10.0);
         let big = m.measure_advance(&mut fs, "hello", 28.0);
@@ -216,7 +216,7 @@ mod tests {
     /// `end_frame` で捨てる (測り直しても同じ幅)。
     #[test]
     fn measured_widths_are_cached_per_size_and_evicted_when_unused() {
-        let mut fs = FontSystem::new();
+        let mut fs = daw_ui_renderer::fonts::new_font_system();
         let mut m = TextMetrics::new();
         let a = m.measure_advance(&mut fs, "Rack", 12.0);
         assert_eq!(m.measure_advance(&mut fs, "Rack", 12.0), a, "2 回目は cache の同じ値");
@@ -238,7 +238,7 @@ mod tests {
     fn ellipsis_resolves_to_renderable_string() {
         // daw_01 #079: ellipsis は実字形を持つ文字列を返す ("…" か fallback "...")、
         // どちらでも measure > 0 で豆腐ではない。 同じ結果を cache する。
-        let mut fs = FontSystem::new();
+        let mut fs = daw_ui_renderer::fonts::new_font_system();
         let mut m = TextMetrics::new();
         let e = m.ellipsis(&mut fs);
         assert!(e == "…" || e == "...", "ellipsis は '…' か '...': got {e:?}");
@@ -249,7 +249,7 @@ mod tests {
     #[test]
     fn ascii_text_shapes_to_real_glyphs() {
         // sanity: 通常の ASCII は .notdef にならない (= 検出ロジックが真陽性を返す)。
-        let mut fs = FontSystem::new();
+        let mut fs = daw_ui_renderer::fonts::new_font_system();
         let mut m = TextMetrics::new();
         assert!(m.shapes_to_real_glyphs(&mut fs, "abc"));
         assert!(!m.shapes_to_real_glyphs(&mut fs, ""), "空文字列は実字形なし");

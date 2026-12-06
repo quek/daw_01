@@ -82,10 +82,7 @@ impl AppData {
                             }
                             None => self.cur.transport.export_temp_wav.clone(),
                         };
-                        #[cfg(windows)]
                         self.action_export_mp4(mp4_path, wav, range_beats, dims);
-                        #[cfg(not(windows))]
-                        let _ = (mp4_path, wav, range_beats, dims);
                     }
                 } else if cancelled {
                     self.ui_ephemeral.status_message = "WAV 書き出しをキャンセルしました".into();
@@ -366,7 +363,10 @@ impl AppData {
                 // `(device_id, param_id)` cache に保存。
                 let key = DeviceParamKey { device_id, param_id };
                 let previous = self.cur.pipc.plugin_param_values.insert(key, value);
-                if previous != Some(value) && crate::os_file_drag::cursor_over_foreign_window() {
+                if previous != Some(value)
+                    && self.plugin_window_gesture_inferable(key)
+                    && crate::os_file_drag::cursor_over_foreign_window()
+                {
                     self.infer_plugin_window_gesture(key);
                 }
             }

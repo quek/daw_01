@@ -102,6 +102,20 @@ restore_license() {
     return 0
 }
 
+# ---- Linux: 取得しない -------------------------------------------------------
+# Linux の FFmpeg は flake.nix の開発環境 (nixpkgs の ffmpeg_7-headless、flake.lock で版を固定) が渡す
+# (`FFMPEG_LIBS_DIR` / `FFMPEG_BINDING_PATH` / `FFMPEG_LINK_MODE`)。ここでは揃っているかだけを見る。
+case "$(uname -s)" in
+    Linux)
+        [ -n "${FFMPEG_LIBS_DIR:-}" ] && [ -e "${FFMPEG_LIBS_DIR}/libavcodec.so" ] \
+            || die "Linux の FFmpeg は 'nix develop' の中で渡される (FFMPEG_LIBS_DIR=${FFMPEG_LIBS_DIR:-未設定})。
+       repo の直下で 'nix develop' してから make を打ってください (flake.nix)。"
+        [ -n "${FFMPEG_BINDING_PATH:-}" ] && [ -f "$FFMPEG_BINDING_PATH" ] \
+            || die "FFMPEG_BINDING_PATH が Linux 用の binding を指していない: ${FFMPEG_BINDING_PATH:-未設定}"
+        note "FFmpeg (Linux, nix): $FFMPEG_LIBS_DIR"
+        exit 0 ;;
+esac
+
 # ---- 既にあるなら何もしない (idempotent) -----------------------------------
 if [ -f "$FFMPEG_DIR/lib/avcodec.lib" ] && [ "$force" -eq 0 ]; then
     note "FFmpeg present: $FFMPEG_DIR"

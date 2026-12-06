@@ -1301,13 +1301,11 @@ impl AppData {
         // フリーズするため (spawn_file_dialog と同じ理由)。 ここは 2 段 dialog + path
         // 導出があるので generic helper ではなく専用 worker。 最終 .daw path を
         // `SaveAsResolved` で返し、 GUI スレッドで create_dir_all + begin_save する。
-        #[cfg(windows)]
-        let parent_hwnd = self.ui_ephemeral.main_window_hwnd;
+        let owner = self.ui_ephemeral.main_window;
         let proxy = self.ipc.event_proxy.clone();
         std::thread::spawn(move || {
-            #[cfg(windows)]
-            let dialog = match parent_hwnd {
-                Some(hwnd) => dialog.set_parent(&Win32Parent { hwnd }),
+            let dialog = match owner {
+                Some(owner) => dialog.set_parent(&owner),
                 None => dialog,
             };
             let resolved = (|| {
@@ -1330,9 +1328,8 @@ impl AppData {
                             path.display()
                         ))
                         .set_buttons(rfd::MessageButtons::YesNo);
-                    #[cfg(windows)]
-                    let confirm = match parent_hwnd {
-                        Some(hwnd) => confirm.set_parent(&Win32Parent { hwnd }),
+                    let confirm = match owner {
+                        Some(owner) => confirm.set_parent(&owner),
                         None => confirm,
                     };
                     if confirm.show() != rfd::MessageDialogResult::Yes {

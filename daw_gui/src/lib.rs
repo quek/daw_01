@@ -74,17 +74,11 @@ pub mod media_dest;
 pub mod unsaved_place;
 pub mod launcher_time;
 pub mod text_compose;
-#[cfg(windows)]
 pub mod import_video;
-#[cfg(windows)]
 pub mod libav_decoder;
-#[cfg(windows)]
 pub mod libav_encoder;
-#[cfg(windows)]
 pub mod render_video;
-#[cfg(windows)]
 pub mod video_playback;
-#[cfg(windows)]
 pub mod video_playback_worker;
 pub mod job;
 pub mod master_meter;
@@ -98,8 +92,13 @@ pub mod note_ops;
 pub mod script;
 /// r.md #141: クリップを OS のファイルドラッグで別プロセスの窓へ渡す。
 pub mod os_file_drag;
-/// r.md #61: Windows のサインアウト / シャットダウン (`WM_QUERYENDSESSION`)。
+/// 本体窓の OS の handle (dialog / プラグインのエディタ窓 / preview 窓の owner)。
+pub mod os_window;
+/// r.md #61: OS のサインアウト / シャットダウン (Windows: `WM_QUERYENDSESSION` / Linux: 終了シグナル)。
 #[cfg(windows)]
+pub mod session_end;
+#[cfg(target_os = "linux")]
+#[path = "session_end_linux.rs"]
 pub mod session_end;
 /// r.md #61: 終了シーケンスの状態機械 (全終了経路の合流点)。
 pub mod shutdown;
@@ -107,7 +106,6 @@ pub mod single_instance;
 pub mod state;
 /// MIDI コントローラー (Launchpad Pro MK3、`docs/plan_midi_devices_launchpad.md`)。
 pub mod surface;
-#[cfg(windows)]
 pub mod smoke_test;
 pub mod subprocess;
 /// テスト fixture 用 `ffmpeg` CLI の解決とエンコーダ指定 (テストビルドのみ)。

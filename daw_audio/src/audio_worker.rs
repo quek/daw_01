@@ -47,13 +47,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
+use common::os_event::{Event, WaitOutcome};
 use common::plugin_ref::DISPATCH_TIMEOUT_MS;
-
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
-use windows::Win32::System::Threading::{
-    GetCurrentThread, INFINITE, SetEvent, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL, WaitForSingleObject,
-};
 
 use crate::graph::render_graph::{Park, RenderGraph, drain, run_graph};
 use crate::graph::step::{RenderCtx, run_step};
@@ -85,11 +81,6 @@ const MAX_RUNNERS: u32 = u64::BITS;
 /// master (callback スレッド) の runner 番号 (= sync slot 0)。
 const MASTER: usize = 0;
 
-#[derive(Copy, Clone)]
-struct SendableHandle(HANDLE);
-unsafe impl Send for SendableHandle {}
-unsafe impl Sync for SendableHandle {}
-
 /// master と worker が共有する dispatch の状態。
 struct DispatchShared {
     /// この buffer の文脈 ([`RenderCtx`]) を指す (指す先は `window`)。master が dispatch の間だけ置き、null = 仕事なし。
@@ -106,7 +97,7 @@ struct DispatchShared {
     /// runner ごとの起こし (auto-reset event、index = runner 番号)。1 回の release で全員を起こす semaphore にしないのは、
     /// kernel が全員を ready にし終えるまで起こす側がその呼び出しで止まるから (8 本で 6.5 µs 実測) — 1 本ずつ起こせば、
     /// 起きた worker は次の worker を起こしている間にもう job を取っている。
-    events: Vec<SendableHandle>,
+    events: Vec<Event>,
     /// runner ごとの「終えた手と plugin の dispatch」の数 (index = sync slot、master = 0)。stall の判定は **進みが
     /// 止まったか** で行う ([`MasterPark::stuck`]) — 待ちの時刻だけで打ち切ると、bounded な dispatch が順に積み重なる
     /// だけの生きた runner を置いて戻ってしまう。手だけを数えると、1 つの手 (track の chain) の中で期限内の遅い
@@ -114,7 +105,7 @@ struct DispatchShared {
     progress: Vec<PaddedCounter>,
 }
 
-// SAFETY: `window` 以外は atomic と kernel handle。`window` は module doc の窓の規約で守る — 書くのは
+// SAFETY: `window` 以外は atomic と OS の event。`window` は module doc の窓の規約で守る — 書くのは
 // `AudioWorkerPool::run` の頭 (文脈を読む runner が居ないとき) だけ、読むのは `ctx` から指された runner が `inside` を
 // 立てている間だけ。`RenderCtx` 自身は Send + Sync (手ごとの排他、`graph::step` の module doc)。
 unsafe impl Sync for DispatchShared {}
@@ -133,9 +124,7 @@ impl DispatchShared {
             return false;
         }
         if let Some(ev) = self.events.get(r) {
-            unsafe {
-                let _ = SetEvent(ev.0);
-            }
+            ev.set();
         }
         true
     }
@@ -176,9 +165,7 @@ impl DispatchShared {
             && !signaled
             && let Some(ev) = self.events.get(r)
         {
-            unsafe {
-                let _ = WaitForSingleObject(ev.0, timeout_ms);
-            }
+            let _ = ev.wait(timeout_ms);
         }
     }
 }
@@ -192,9 +179,6 @@ pub struct AudioWorkerPool {
     /// 叩かない (`PairLease::slot` が plugin ごとに読む — `inside` / `idle` と cache line を分けるため `shared` に
     /// 置かない)。pool 再構築 (`OpenWorkerPool` 再送 = 新 `WorkerRig`) で復旧。
     stalled: AtomicBool,
-    /// Drop で join を諦めて detach した worker がある (= event の HANDLE を close しない —
-    /// detached thread がまだ待っている可能性がある)。
-    detached: AtomicBool,
 }
 
 impl AudioWorkerPool {
@@ -213,7 +197,7 @@ impl AudioWorkerPool {
         let n_runners = n_sync_slots.clamp(1, MAX_RUNNERS);
         let mut events = Vec::with_capacity(n_runners as usize);
         for _ in 0..n_runners {
-            events.push(SendableHandle(create_anonymous_event()?));
+            events.push(Event::new()?);
         }
         let shared = Arc::new(DispatchShared {
             ctx: AtomicPtr::new(std::ptr::null_mut()),
@@ -240,7 +224,6 @@ impl AudioWorkerPool {
             shutdown,
             shared,
             stalled: AtomicBool::new(false),
-            detached: AtomicBool::new(false),
         })
     }
 
@@ -326,7 +309,7 @@ impl AudioWorkerPool {
 
 impl Drop for AudioWorkerPool {
     /// Tear the pool down: flag shutdown, wake every worker out of its event wait (INFINITE), join the
-    /// threads **bounded**, then close the event HANDLEs.
+    /// threads **bounded**.
     ///
     /// v29 (plan §4): Drop は recycle ring 経由の off-thread (recv loop) で
     /// 走るが、 stuck worker を無限 join すると respawn 経路が二次ハングする
@@ -334,16 +317,12 @@ impl Drop for AudioWorkerPool {
     /// (`PoolRun::InFlight` を受けた呼び側は窓が閉じるまで rig を持つ — module doc) なので、
     /// worker は文脈を持っておらず、 block しうるのは event 待ち (INFINITE —
     /// ここで叩き起こす) だけ。 期限は 2×DISPATCH。 それでも抜けない worker
-    /// (OS に止められたまま) は detach (leak) し、 その場合 HANDLE の close も
-    /// 見送る (detached thread がまだ待っている可能性があるため — kernel handle
-    /// 数個のリークは破滅的イベント時のみ)。 detach した worker が後で動き出しても、
-    /// `shared` は自分の `Arc` で生きていて、 文脈は null なので rig に触らない。
+    /// (OS に止められたまま) は detach (leak) する。 detach した worker が後で動き出しても、
+    /// `shared` (event を含む) は自分の `Arc` で生きていて、 文脈は null なので rig に触らない。
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
         for ev in self.shared.events.iter().skip(1) {
-            unsafe {
-                let _ = SetEvent(ev.0);
-            }
+            ev.set();
         }
         let deadline = std::time::Instant::now()
             + std::time::Duration::from_millis(u64::from(DISPATCH_TIMEOUT_MS) * 2);
@@ -358,20 +337,13 @@ impl Drop for AudioWorkerPool {
                     tracing::error!("audio worker thread panicked");
                 }
             } else {
-                self.detached.store(true, Ordering::Release);
                 tracing::warn!(
                     "audio worker did not exit within the bounded join; detaching"
                 );
             }
         }
-        if !self.detached.load(Ordering::Acquire) {
-            // Threads have exited; the handles are now unused.
-            for ev in &self.shared.events {
-                unsafe {
-                    let _ = CloseHandle(ev.0);
-                }
-            }
-        }
+        // event は `shared` が持ち、`shared` の最後の `Arc` と一緒に閉じる — detach した worker がまだ待っていても、
+        // その worker が持つ `Arc` が event を生かす。
     }
 }
 
@@ -379,9 +351,6 @@ impl Drop for AudioWorkerPool {
 /// 外から見えないので、`AudioWorkerPool::run` の中でも InFlight をこの口を通さずに作れない (戻りのどれか 1 つが
 /// 検査を素通りする形を型で塞ぐ)。
 mod gate {
-    #[cfg(debug_assertions)]
-    use windows::Win32::System::Threading::GetCurrentThreadStackLimits;
-
     use super::PoolRun;
     use crate::graph::step::RenderCtx;
 
@@ -396,9 +365,7 @@ mod gate {
     pub(super) fn in_flight(_ctx: &RenderCtx<'_>) -> PoolRun {
         #[cfg(debug_assertions)]
         {
-            let (mut low, mut high) = (0usize, 0usize);
-            // SAFETY: 呼ぶスレッド自身のスタックの範囲を読むだけ (確保も待ちもしない)。
-            unsafe { GetCurrentThreadStackLimits(&raw mut low, &raw mut high) };
+            let (low, high) = common::rt_thread::current_thread_stack();
             let referents = _ctx.referents();
             let mut on_stack = referents.map(|_| "");
             let mut n = 0;
@@ -511,7 +478,7 @@ impl Park for MasterPark<'_> {
             && let Some(ev) = s.events.get(MASTER)
         {
             // 起こされても時間切れでも、判定は進みで行う (1 回の待ちの時刻では打ち切らない — module doc)。
-            signaled = unsafe { WaitForSingleObject(ev.0, POOL_WAIT_TIMEOUT_MS) } == WAIT_OBJECT_0;
+            signaled = ev.wait(POOL_WAIT_TIMEOUT_MS) == WaitOutcome::Signaled;
         }
         s.unregister(MASTER, signaled, POOL_WAIT_TIMEOUT_MS);
         !self.stuck()
@@ -547,15 +514,10 @@ impl Park for WorkerPark<'_> {
 
 /// worker `runner` (= sync slot、slot 0 は callback スレッド)。
 fn run_worker(shared: &DispatchShared, shutdown: &AtomicBool, runner: usize) {
-    let Some(&wake) = shared.events.get(runner) else { return };
-    boost_thread_priority("audio worker");
-    // Join "Pro Audio" so MMCSS keeps this thread on the priority-class
-    // schedule the audio mixer/sequencer loop relies on. Held until the
-    // worker drops out of `run_worker`, then auto-reverted.
-    let _mmcss = common::mmcss::join_pro_audio();
-    if _mmcss.is_none() {
-        tracing::warn!("audio worker: MMCSS join (Pro Audio) failed");
-    }
+    let Some(wake) = shared.events.get(runner) else { return };
+    // RT スケジューリング (Windows: TIME_CRITICAL + MMCSS "Pro Audio" / Linux: rtkit — `common::rt_thread`)。
+    // worker が `run_worker` を抜けるまで持ち、抜けたら戻す。
+    let _rt = common::rt_thread::promote("audio worker");
     let park = WorkerPark { shared };
     let bit = 1u64 << runner;
     shared.idle.fetch_or(bit, Ordering::SeqCst);
@@ -563,9 +525,7 @@ fn run_worker(shared: &DispatchShared, shutdown: &AtomicBool, runner: usize) {
         // 仕事が積まれるまで寝る (bit は起こした側が下ろしている)。不変条件 4 が禁じているのは「**他プロセスの完了待ち**を
         // 無限にすること」で、この event は同一プロセスの runner が起こす。RT deadline を握らない (起きなければ何も
         // 走らないだけ) ので INFINITE でよい。完了待ちの側 (master) は bounded。
-        unsafe {
-            WaitForSingleObject(wake.0, INFINITE); // arch-lint: allow-infinite
-        }
+        let _ = wake.wait_forever(); // arch-lint: allow-infinite
         if shutdown.load(Ordering::SeqCst) {
             break;
         }
@@ -619,32 +579,6 @@ impl Drop for Inside<'_> {
     }
 }
 
+/// 止まった runner (生き残り) を、worker の thread を外から止めて作る検査 (止め方は OS ごと — `tests::suspend`)。
 #[cfg(test)]
 mod tests;
-
-fn create_anonymous_event() -> Result<HANDLE> {
-    use windows::Win32::System::Threading::CreateEventA;
-    use windows::core::PCSTR;
-    unsafe {
-        CreateEventA(
-            None,
-            false,
-            false,
-            PCSTR(std::ptr::null()),
-        )
-        .context("CreateEventA failed for anonymous audio worker event")
-    }
-}
-
-/// Best-effort: raise the calling thread's priority to TIME_CRITICAL so
-/// CPAL buffer deadlines aren't missed. Failures are logged and ignored
-/// — without admin rights some priority changes silently no-op, which
-/// is fine for development.
-pub(crate) fn boost_thread_priority(label: &str) {
-    unsafe {
-        let h = GetCurrentThread();
-        if let Err(e) = SetThreadPriority(h, THREAD_PRIORITY_TIME_CRITICAL) {
-            tracing::warn!(error = ?e, "{label}: failed to raise thread priority");
-        }
-    }
-}

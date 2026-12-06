@@ -18,7 +18,7 @@
 //! 開いたまま書き出し / CI 検証を並行実行できる必要があるため (呼び出し側
 //! `main.rs` で interactive 判定して acquire を skip する)。
 //!
-//! 非 Windows ではゲートは no-op (= 複数起動を許可)。 Windows 優先方針。
+//! Linux の仕組みは `platform` (unix) の doc。
 
 #[cfg(windows)]
 mod platform {
@@ -101,10 +101,21 @@ mod platform {
         Ok(SingleInstance::Primary(Guard { mutex, event }))
     }
 
+    /// 前面化の要求の受け口 ([`spawn_raise_listener`] に渡す)。Windows は event を listener が自分で開くので
+    /// 中身は無い。
+    pub struct RaiseListener;
+
+    impl Guard {
+        /// 受け口を 1 度だけ取り出す (event loop を作る closure へ move できるように `Guard` から分ける)。
+        pub fn raise_listener(&mut self) -> Option<RaiseListener> {
+            Some(RaiseListener)
+        }
+    }
+
     /// primary 専用。 別インスタンスが前面化を要求するたびに `on_raise` を呼ぶ
     /// listener スレッドを起動する。 自前で event ハンドルを開く (create-or-open)
     /// ので `Guard` の寿命から独立している。
-    pub fn spawn_raise_listener<F: Fn() + Send + 'static>(on_raise: F) -> Result<()> {
+    pub fn spawn_raise_listener<F: Fn() + Send + 'static>(_listener: RaiseListener, on_raise: F) -> Result<()> {
         let event = create_or_open_event(RAISE_EVENT_NAME).context("open raise event for listener")?;
         // HANDLE は Send でないのでスレッドへ移すため wrap。 この listener
         // スレッドがこのハンドルの唯一の所有者なので安全。
@@ -133,12 +144,53 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+/// 仕組み (Linux): ゲートは `$XDG_RUNTIME_DIR/daw_01_gui.lock` の `flock(LOCK_EX | LOCK_NB)` (本人だけの
+/// tmpfs、セッションごと。プロセスが死ねば kernel が外すので stale にならない)。前面化チャネルは同じ場所の
+/// Unix socket `daw_01_gui.sock`: primary が listen し、2 つ目は繋いで 1 byte 送って終わる。
+#[cfg(unix)]
 mod platform {
-    use anyhow::Result;
+    use std::io::{Read, Write};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::PathBuf;
 
-    /// 非 Windows ではゲート無し (複数起動を許可)。
-    pub struct Guard;
+    use anyhow::{Context, Result};
+
+    /// 置き場は IPC と同じ本人だけのディレクトリ (`common::ipc::runtime_dir`)。共有の `/tmp` に lock を置くと、
+    /// 他のユーザーが同じ名前の lock を握るだけでこちらが「もう起動している」と思って黙って終わる。
+    fn lock_path() -> Result<PathBuf> {
+        Ok(common::ipc::runtime_dir()?.join("daw_01_gui.lock"))
+    }
+
+    fn socket_path() -> Result<PathBuf> {
+        Ok(common::ipc::runtime_dir()?.join("daw_01_gui.sock"))
+    }
+
+    /// 前面化の要求 1 本を読み切るまでの上限。何も送らない相手 1 つで受け口が詰まらないように。
+    const RAISE_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+
+    /// primary の印: lock を握り、前面化の要求を受ける socket を持つ。
+    pub struct Guard {
+        _lock: std::fs::File,
+        socket: PathBuf,
+        listener: Option<UnixListener>,
+    }
+
+    /// 前面化の要求の受け口 ([`spawn_raise_listener`] に渡す)。
+    pub struct RaiseListener(UnixListener);
+
+    impl Guard {
+        /// 受け口を 1 度だけ取り出す (event loop を作る closure へ move できるように `Guard` から分ける)。
+        pub fn raise_listener(&mut self) -> Option<RaiseListener> {
+            self.listener.take().map(RaiseListener)
+        }
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.socket);
+        }
+    }
 
     pub enum SingleInstance {
         Primary(Guard),
@@ -146,12 +198,56 @@ mod platform {
     }
 
     pub fn acquire() -> Result<SingleInstance> {
-        Ok(SingleInstance::Primary(Guard))
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(lock_path()?)
+            .context("open the single-instance lock file")?;
+        let socket = socket_path()?;
+        // SAFETY: 開いた fd への flock。
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() != Some(libc::EWOULDBLOCK) {
+                return Err(err).context("flock the single-instance lock file");
+            }
+            // 既に primary が居る: 前面化を頼んで終わる (繋げなくても 2 つ目は起動しない)。
+            match UnixStream::connect(&socket) {
+                Ok(mut s) => {
+                    let _ = s.write_all(b"r");
+                }
+                Err(e) => tracing::warn!(error = %e, "another daw_gui holds the lock but its raise socket is unreachable"),
+            }
+            return Ok(SingleInstance::AlreadyRunning);
+        }
+        // lock を握った = 他に primary は居ない。前の primary が落ちて残した socket を消してから listen する。
+        let _ = std::fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).context("bind the single-instance raise socket")?;
+        Ok(SingleInstance::Primary(Guard { _lock: lock, socket, listener: Some(listener) }))
     }
 
-    pub fn spawn_raise_listener<F: Fn() + Send + 'static>(_on_raise: F) -> Result<()> {
+    /// primary の socket で前面化の要求を待つスレッドを立てる。
+    pub fn spawn_raise_listener<F: Fn() + Send + 'static>(listener: RaiseListener, on_raise: F) -> Result<()> {
+        let RaiseListener(listener) = listener;
+        std::thread::Builder::new()
+            .name("singleton-raise".into())
+            .spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { continue };
+                    let mut byte = [0u8; 1];
+                    if let Err(e) = stream.set_read_timeout(Some(RAISE_READ_TIMEOUT)) {
+                        tracing::warn!(error = %e, "single-instance raise socket: set_read_timeout failed");
+                        continue;
+                    }
+                    if stream.read_exact(&mut byte).is_ok() {
+                        tracing::info!("another daw_gui launch asked us to come to the front");
+                        on_raise();
+                    }
+                }
+            })
+            .context("spawn singleton-raise thread")?;
         Ok(())
     }
 }
 
-pub use platform::{Guard, SingleInstance, acquire, spawn_raise_listener};
+pub use platform::{Guard, RaiseListener, SingleInstance, acquire, spawn_raise_listener};

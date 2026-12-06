@@ -111,11 +111,19 @@ The binary assets and the source assets are published and withdrawn together.
 When a built copy of daw_01 is distributed, the LGPL v3 text must travel with the
 FFmpeg DLLs.  `make fetch-ffmpeg` places it at `third_party/ffmpeg/LICENSE.txt`.
 
-The file `daw_gui/ffmpeg/binding_ffmpeg_7.1.rs` in this repository is
-rust-bindgen output generated from the FFmpeg public headers.  Those headers
-carry "GNU Lesser General Public License ... version 2.1 ... or (at your option)
-any later version", so the generated file is licensed **LGPL-2.1-or-later**, not
-GPL.  See REUSE.toml.
+The files `daw_gui/ffmpeg/binding_ffmpeg_7.1.rs` (Windows) and
+`daw_gui/ffmpeg/binding_ffmpeg_7.1_linux.rs` (Linux; copied unmodified from the
+rusty_ffmpeg 0.16.5+ffmpeg.7.1 crate) in this repository are rust-bindgen output
+generated from the FFmpeg public headers.  Those headers carry "GNU Lesser General
+Public License ... version 2.1 ... or (at your option) any later version", so the
+generated files are licensed **LGPL-2.1-or-later**, not GPL.  The Linux file is
+also distributed under the MIT license of the rusty_ffmpeg crate it was copied
+from (LICENSES/MIT.txt).  See REUSE.toml.
+
+On Linux the FFmpeg shared libraries are not vendored: the development
+environment (`flake.nix`) links the nixpkgs `ffmpeg_7-headless` build, which is
+configured with `--enable-gpl --enable-version3` (GPL v3 or later — compatible
+with daw_01's own GPL-3.0-or-later).
 
 
 ### ARA (Audio Random Access) SDK — Apache License 2.0

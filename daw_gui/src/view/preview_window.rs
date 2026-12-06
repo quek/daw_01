@@ -106,6 +106,25 @@ pub struct PreviewWindowState {
 // rotation_radians + rotation_pivot を `TexturedQuad` に正しく渡して回転も動作する)。
 // 「wgpu pipeline は rotation 未対応」 のコメントは誤りだったので struct ごと削除。
 
+/// X11 の `WM_TRANSIENT_FOR` を `window` に張る (owner = `owner`)。失敗はログだけ (従属しないだけで表示は出来る)。
+#[cfg(target_os = "linux")]
+fn set_transient_for(window: u64, owner: u64) {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{AtomEnum, PropMode};
+    use x11rb::wrapper::ConnectionExt as _;
+    let (Ok(window), Ok(owner)) = (u32::try_from(window), u32::try_from(owner)) else { return };
+    let result = x11rb::rust_connection::RustConnection::connect(None)
+        .map_err(|e| e.to_string())
+        .and_then(|(conn, _)| {
+            conn.change_property32(PropMode::REPLACE, window, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[owner])
+                .map_err(|e| e.to_string())?;
+            conn.flush().map_err(|e| e.to_string())
+        });
+    if let Err(e) = result {
+        tracing::warn!(error = %e, "preview window: failed to set WM_TRANSIENT_FOR");
+    }
+}
+
 impl PreviewWindowState {
     /// Create the OS window + wgpu Renderer. `initial_size` is taken
     /// from `Song.video_resolution` scaled to fit on common 1080p
@@ -118,7 +137,7 @@ impl PreviewWindowState {
     pub fn create(
         event_loop: &ActiveEventLoop,
         initial_size: (u32, u32),
-        owner_hwnd: Option<isize>,
+        owner: Option<crate::os_window::OsWindow>,
         saved: Option<crate::window_state::PreviewGeometry>,
     ) -> Result<Self, String> {
         let (w, h) = scale_to_fit_on_screen(initial_size);
@@ -138,18 +157,27 @@ impl PreviewWindowState {
         #[cfg(windows)]
         let attrs = {
             use winit::platform::windows::WindowAttributesExtWindows;
-            match owner_hwnd {
-                Some(h) if h != 0 => attrs.with_owner_window(h),
-                _ => attrs,
+            match owner {
+                Some(o) => attrs.with_owner_window(o.hwnd()),
+                None => attrs,
             }
         };
-        #[cfg(not(windows))]
-        let _ = owner_hwnd;
+        // Linux (X11): winit に owner の口が無いので、隠したまま作って `WM_TRANSIENT_FOR` を張ってから見せる (WM が
+        // owner の前面に置き、一緒に最小化する — ICCCM 4.1.2.6。WM は map のときに読むので、map の前に張る)。
+        #[cfg(target_os = "linux")]
+        let attrs = attrs.with_visible(owner.is_none());
         let window = event_loop
             .create_window(attrs)
             .map_err(|e| format!("create preview window: {e}"))?;
         let window = Arc::new(window);
-        let dwin = Arc::new(WinitWindow::new(window));
+        let dwin = Arc::new(WinitWindow::new(Arc::clone(&window)));
+        #[cfg(target_os = "linux")]
+        if let Some(owner) = owner {
+            if let Some(me) = dwin.native_window_id() {
+                set_transient_for(me, owner.raw());
+            }
+            window.set_visible(true);
+        }
         let renderer = Renderer::new(dwin.clone())
             .map_err(|e| format!("preview Renderer::new: {e}"))?;
         Ok(Self {

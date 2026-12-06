@@ -58,11 +58,11 @@ pub mod voicevox_phrase;
 pub mod wire;
 pub mod worker_bridge;
 
-#[cfg(windows)]
 pub mod client;
+pub mod ipc;
 #[cfg(windows)]
 pub mod mmcss;
-#[cfg(windows)]
-pub mod pipe;
+pub mod os_event;
+pub mod rt_thread;
 #[cfg(windows)]
 pub mod win_sem;

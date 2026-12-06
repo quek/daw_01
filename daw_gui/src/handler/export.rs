@@ -99,14 +99,7 @@ impl AppData {
                 // picker で選んだ出力解像度 / fps を後段へ運ぶ。
                 let resolution = picker.resolution;
                 let framerate = picker.framerate;
-                #[cfg(windows)]
                 self.action_open_export_mp4_dialog(range_beats, resolution, framerate);
-                #[cfg(not(windows))]
-                {
-                    let _ = (range_beats, resolution, framerate);
-                    self.ui_ephemeral.status_message =
-                        "Video export は Windows 専用 (WMF 経由) です".into();
-                }
             }
         }
     }
@@ -356,7 +349,6 @@ impl AppData {
     /// `range_beats` はレンジピッカーで確定した書き出し窓 (拍)。
     /// `None` = 全曲。 二重起動ガードはピッカーを開く時点 (`open_export_range_picker`)
     /// で済んでいるが、 ピッカー表示中に状態が変わる経路は無いので念のため残す。
-    #[cfg(windows)]
     pub(crate) fn action_open_export_mp4_dialog(
         &mut self,
         range_beats: Option<(f64, f64)>,
@@ -485,9 +477,8 @@ impl AppData {
         mode: FileDialogMode,
         kind: FileDialogKind,
     ) {
-        #[cfg(windows)]
-        let dialog = match self.ui_ephemeral.main_window_hwnd {
-            Some(hwnd) => dialog.set_parent(&Win32Parent { hwnd }),
+        let dialog = match self.ui_ephemeral.main_window {
+            Some(parent) => dialog.set_parent(&parent),
             None => dialog,
         };
         let proxy = self.ipc.event_proxy.clone();
@@ -515,15 +506,8 @@ impl AppData {
                 // 二重起動ガードを解除し、 Some なら export フロー開始。
                 self.ui_ephemeral.export_dialog_open = false;
                 match paths.into_iter().next() {
-                    #[cfg(windows)]
                     Some(output_path) => {
                         self.action_begin_export_mp4(output_path, range_beats, resolution, framerate)
-                    }
-                    #[cfg(not(windows))]
-                    Some(_output_path) => {
-                        let _ = (range_beats, resolution, framerate);
-                        self.ui_ephemeral.status_message =
-                            "Video export は Windows 専用 (WMF 経由) です".into();
                     }
                     None => {
                         self.ui_ephemeral.status_message =
@@ -601,7 +585,6 @@ impl AppData {
     /// finishes in ~10s on a recent laptop (CPU NV12 conversion is
     /// the bottleneck). Surface progress / completion via
     /// `status_message`; failure surfaces the error there too.
-    #[cfg(windows)]
     /// mp4 export を **background thread** で実行する。長尺 / 多レイヤーの
     /// project は 1 フレーム ~100ms（GPU readback + 動画デコード）で数十秒〜
     /// 数分かかるため、 GUI スレッド同期だと UI とファイルダイアログが固まる

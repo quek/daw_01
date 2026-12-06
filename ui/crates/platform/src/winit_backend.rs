@@ -63,18 +63,24 @@ impl WinitWindow {
         &self.inner
     }
 
-    /// Windows 上で `HWND` を `isize` として返す
-    /// (`WindowAttributesExtWindows::with_owner_window` 等の引数用)。
-    /// raw-window-handle が Win32 variant でなければ `None`。
-    #[cfg(target_os = "windows")]
-    pub fn hwnd_isize(&self) -> Option<isize> {
+    /// 他のプロセスや OS の窓 API に渡す窓の id (Windows: `HWND` / X11: Window id)。
+    /// Wayland の窓のように数値の id を持たない窓は `None`。
+    pub fn native_window_id(&self) -> Option<u64> {
         use raw_window_handle::RawWindowHandle;
         let handle = self.inner.window_handle().ok()?;
         match handle.as_raw() {
-            RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+            RawWindowHandle::Win32(h) => Some(h.hwnd.get() as u64),
+            RawWindowHandle::Xlib(h) => Some(xlib_window_id(h.window)),
+            RawWindowHandle::Xcb(h) => Some(u64::from(h.window.get())),
             _ => None,
         }
     }
+}
+
+/// X11 の Window id (`c_ulong`) を u64 へ。
+#[allow(clippy::useless_conversion, reason = "c_ulong は 64 bit の Linux では u64 だが、32 bit では u32")]
+fn xlib_window_id(window: std::ffi::c_ulong) -> u64 {
+    u64::from(window)
 }
 
 impl HasWindowHandle for WinitWindow {

@@ -2,7 +2,7 @@
 //!
 //! `AppData` は production も test も同じ trait object を保持する。
 //!   - production: `WinitDispatcher` (winit `EventLoopProxy<AppEvent>` ラップ),
-//!     `Win32JobDispatcher` (`JobHandle` ラップ)
+//!     `JobHandleDispatcher` (`JobHandle` ラップ)
 //!   - test: `RecordingDispatcher` (送られた `AppEvent` を `Mutex<Vec<_>>` に蓄積),
 //!     `NoopJobDispatcher`
 //!
@@ -13,7 +13,7 @@
 //!     `handle_event` の連鎖をテストできる
 //!   - 将来 dispatch 種類が増えたら trait に method を追加 (KISS のまま)
 //!
-//! 設計指針: trait surface は 1 method (`send` / `assign_std`) に絞り、
+//! 設計指針: trait surface は 1 method (`send` / `spawn_std`) に絞り、
 //! 「dispatch する」 ことだけを抽象化する。 状態管理 (lifecycle) は trait
 //! の外で `Arc<Self>` の clone 数で制御する。
 
@@ -93,37 +93,37 @@ impl BackgroundDispatcher for RecordingDispatcher {
 // JobDispatcher: child process を Win32 JobObject に登録する処理を抽象化
 // ---------------------------------------------------------------------------
 
-/// VOICEVOX engine 等の child process を Win32 JobObject に登録するための
-/// 抽象。 production は `JobHandle::assign_std` 呼び出し、 test は no-op。
+/// VOICEVOX engine 等の child process を daw_gui の job (`crate::job`) の中に起こすための
+/// 抽象。 production は `JobHandle::spawn_std`、 test は job 無しでそのまま起こす。
 ///
 /// `'static` は、 lazy spawn する background thread に move するため。
 pub trait JobDispatcher: Send + Sync + 'static {
-    fn assign_std(&self, child: &std::process::Child) -> Result<()>;
+    fn spawn_std(&self, cmd: std::process::Command) -> Result<std::process::Child>;
 }
 
 /// Production 実装: `JobHandle` をラップ。
-pub struct Win32JobDispatcher {
+pub struct JobHandleDispatcher {
     job: Arc<crate::job::JobHandle>,
 }
 
-impl Win32JobDispatcher {
+impl JobHandleDispatcher {
     pub fn new(job: Arc<crate::job::JobHandle>) -> Self {
         Self { job }
     }
 }
 
-impl JobDispatcher for Win32JobDispatcher {
-    fn assign_std(&self, child: &std::process::Child) -> Result<()> {
-        self.job.assign_std(child)
+impl JobDispatcher for JobHandleDispatcher {
+    fn spawn_std(&self, cmd: std::process::Command) -> Result<std::process::Child> {
+        self.job.spawn_std(cmd)
     }
 }
 
-/// Test 実装: 何もしない (テストでは VOICEVOX engine を spawn しないため
-/// `assign_std` は実際には呼ばれないが、 trait object を構築するため必要)。
+/// Test 実装: job に入れずにそのまま起こす (テストでは VOICEVOX engine を spawn しないので
+/// 実際には呼ばれないが、 trait object を構築するため必要)。
 pub struct NoopJobDispatcher;
 
 impl JobDispatcher for NoopJobDispatcher {
-    fn assign_std(&self, _child: &std::process::Child) -> Result<()> {
-        Ok(())
+    fn spawn_std(&self, mut cmd: std::process::Command) -> Result<std::process::Child> {
+        Ok(cmd.spawn()?)
     }
 }

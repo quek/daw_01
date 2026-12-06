@@ -66,9 +66,7 @@
 //!   create され作り直されないので pid だけで一意。作り直す設計に変えるなら
 //!   同時に世代を足すこと。
 
-#[cfg(windows)]
-use windows::Win32::Foundation::HANDLE;
-
+use crate::os_event::NamedEvent;
 use crate::process_data::ProcessData;
 use crate::protocol::InstanceToken;
 
@@ -107,30 +105,27 @@ impl PluginRef {
     }
 }
 
-#[cfg(windows)]
 pub use crate::worker_bridge::DispatchOutcome;
 
 /// Owned by an audio-engine worker. The `channel` pointer references
 /// the matching pair's slot in the shared `WorkerBridge` shmem.
-#[cfg(windows)]
 pub struct WorkerSyncRef {
     pub worker_idx: u32,
     pub channel: *const crate::worker_bridge::WorkerChannel,
     /// この pool の世代 (依頼番号に焼き込む — [`crate::worker_bridge`] の module doc)。
     pub generation: u32,
-    pub event_wake: HANDLE,
-    pub event_done: HANDLE,
+    /// [`worker_wake_event_name`] を開いたもの (名前の持ち主は daw_gui)。
+    pub event_wake: NamedEvent,
+    /// [`worker_done_event_name`] を開いたもの。
+    pub event_done: NamedEvent,
 }
 
-#[cfg(windows)]
 unsafe impl Send for WorkerSyncRef {}
 
-// Safe: the channel holds only atomics, and the handles are kernel objects with their own internal sync.
+// Safe: the channel holds only atomics, and the events are OS objects with their own internal sync.
 // A slot is driven by exactly one runner at a time (`AudioWorkerPool::new`).
-#[cfg(windows)]
 unsafe impl Sync for WorkerSyncRef {}
 
-#[cfg(windows)]
 impl WorkerSyncRef {
     /// Hand an instance to the matching plugin-host worker and wait (bounded)
     /// until `process()` finishes. The caller must have already populated
@@ -140,7 +135,7 @@ impl WorkerSyncRef {
     ///
     /// RT から呼ぶので失敗も値で返す (エラー文字列を組まない = 確保しない)。
     pub fn dispatch(&self, token: InstanceToken, spin: std::time::Duration, timeout_ms: u32) -> DispatchOutcome {
-        self.channel().dispatch(self.generation, token, self.event_wake, self.event_done, spin, timeout_ms)
+        self.channel().dispatch(self.generation, token, &self.event_wake, &self.event_done, spin, timeout_ms)
     }
 
     /// host の worker が最後の依頼を終えている (timeout した依頼の中にもう居ない)。
@@ -191,42 +186,3 @@ pub fn process_data_shmem_id(pid: u32, device_id: u64, incarnation: u64) -> Stri
 pub fn worker_bridge_shmem_id(pid: u32) -> String {
     format!("daw_01_worker_bridge_{pid}")
 }
-
-#[cfg(windows)]
-mod win_event {
-    use std::ffi::CString;
-
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::System::Threading::CreateEventA;
-    use windows::core::PCSTR;
-
-    /// Create-or-open an auto-reset, initially non-signaled named event.
-    /// On Windows, `CreateEventA` with an existing object name simply
-    /// returns a new handle to the same kernel object (with
-    /// `GetLastError() == ERROR_ALREADY_EXISTS`), so both the audio side
-    /// and the plugin-host side call this — whoever runs first creates,
-    /// the second one opens.
-    pub fn create_named_event(name: &str) -> anyhow::Result<HANDLE> {
-        let cname = CString::new(name)
-            .map_err(|e| anyhow::anyhow!("event name has interior NUL: {e}"))?;
-        unsafe {
-            CreateEventA(
-                None,
-                false,
-                false,
-                PCSTR(cname.as_ptr() as *const u8),
-            )
-            .map_err(|e| anyhow::anyhow!("CreateEventA({name}) failed: {e}"))
-        }
-    }
-
-    /// Alias kept for code clarity at the call site (the audio engine's
-    /// "create" vs the plugin host's "open" intent are different even if
-    /// the call is identical).
-    pub fn open_named_event(name: &str) -> anyhow::Result<HANDLE> {
-        create_named_event(name)
-    }
-}
-
-#[cfg(windows)]
-pub use win_event::{create_named_event, open_named_event};

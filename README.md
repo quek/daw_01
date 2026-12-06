@@ -48,9 +48,12 @@ make audit          # 依存の脆弱性 / 供給網攻撃の検査 (network 要
 (`scripts/preflight_no_running_app.sh`)。テストの一部が daw_gui 本体を subprocess として
 起動して audio device を開くので、DAW を開いたまま回すと再生が壊れるため。
 
-現状 Windows (x86_64-pc-windows-msvc) が対象。CPU は x86-64-v3 (AVX2、Intel Haswell / AMD Excavator 以降) が
-必要 (`.cargo/config.toml` の `target-cpu`、それより古い CPU では起動しない)。動画デコード / エンコードは vendored な
-FFmpeg 共有ライブラリに依存する。
+対象は Windows (x86_64-pc-windows-msvc) と Linux (x86_64、X11 / XWayland)。CPU は x86-64-v3 (AVX2、Intel
+Haswell / AMD Excavator 以降) が必要 (`.cargo/config.toml` の `target-cpu`、それより古い CPU では起動しない)。
+動画デコード / エンコードは FFmpeg 7.1 の共有ライブラリに依存する (Windows は vendored、Linux は開発環境が渡す)。
+
+**Linux** は repo 直下で `nix develop` (flake.nix) してから同じ make を打つ。音 (ALSA)・RT スケジューリング (rtkit)・
+プラグインの置き場・VOICEVOX の所在と、Windows との違い / まだ無いものは [docs/linux.md](docs/linux.md)。
 
 VOICEVOX の合成機能を使うには **VOICEVOX を別途インストール**しておく
 (daw_01 は `http://localhost:50021` に HTTP で話しかけるだけで、VOICEVOX 本体は同梱しない)。

@@ -35,29 +35,32 @@ fn write_sine_wav(path: &Path, secs: f64, freq: f64) {
     std::fs::File::create(path).expect("create wav").write_all(&buf).expect("write wav");
 }
 
-/// 書き出した WAV の左チャンネル。
-fn left_channel(path: &Path) -> Vec<f32> {
+/// 書き出した WAV の左チャンネルと sample rate。書き出しの rate は音声デバイスの rate に従う (48 kHz とは限らない
+/// — WSLg の PulseAudio は 44.1 kHz) ので、header から読む。
+fn left_channel(path: &Path) -> (Vec<f32>, u32) {
     let reader = hound::WavReader::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let channels = usize::from(reader.spec().channels.max(1));
+    let spec = reader.spec();
+    let channels = usize::from(spec.channels.max(1));
     let samples: Vec<f32> = reader.into_samples::<f32>().map(|s| s.expect("sample")).collect();
-    samples.chunks(channels).map(|c| c[0]).collect()
+    (samples.chunks(channels).map(|c| c[0]).collect(), spec.sample_rate)
 }
 
 /// `[a, b)` 秒の音程 (Hz、上向きの零交差の数 / 秒)。区間の端 (コードの切り替わり) は呼び出し側で避ける。
-fn pitch_hz(left: &[f32], a: f64, b: f64) -> f64 {
-    let (i0, i1) = ((a * f64::from(SR)) as usize, ((b * f64::from(SR)) as usize).min(left.len()));
+fn pitch_hz(left: &[f32], sr: u32, a: f64, b: f64) -> f64 {
+    let sr = f64::from(sr);
+    let (i0, i1) = ((a * sr) as usize, ((b * sr) as usize).min(left.len()));
     let w = &left[i0..i1];
     let ups: Vec<usize> = (1..w.len()).filter(|&i| w[i - 1] < 0.0 && w[i] >= 0.0).collect();
     assert!(ups.len() > 10, "区間 {a}-{b} 秒がほぼ無音");
-    (ups.len() - 1) as f64 * f64::from(SR) / (ups[ups.len() - 1] - ups[0]) as f64
+    (ups.len() - 1) as f64 * sr / (ups[ups.len() - 1] - ups[0]) as f64
 }
 
 /// 区間 (C / F / A の 2 秒ずつ) ごとの、440 Hz からの半音。
 fn semitones(path: &Path) -> Vec<f64> {
-    let left = left_channel(path);
+    let (left, sr) = left_channel(path);
     (0..3).map(|i| {
         let start = f64::from(i) * 2.0;
-        12.0 * (pitch_hz(&left, start + 0.5, start + 1.7) / 440.0).log2()
+        12.0 * (pitch_hz(&left, sr, start + 0.5, start + 1.7) / 440.0).log2()
     }).collect()
 }
 

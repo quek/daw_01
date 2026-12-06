@@ -77,6 +77,7 @@ pub fn clap_search_roots() -> Vec<PathBuf> {
 
 /// VST3 仕様が定める検索ルート (実在するものだけ)。優先度は User → Global →
 /// Application。仕様に環境変数の規定は無いので env は読まない。
+#[cfg(windows)]
 pub fn vst3_search_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Some(user) = user_program_files_common() {
@@ -91,6 +92,38 @@ pub fn vst3_search_roots() -> Vec<PathBuf> {
     {
         roots.push(app_dir.join("VST3"));
     }
+    existing_unique(roots)
+}
+
+/// VST3 の検索ルート (Linux、実在するものだけ)。SDK `hosting/module_linux.cpp` の `getModulePaths`:
+///
+/// ```text
+/// VST3 component locations on linux :
+/// User privately installed : $HOME/.vst3/
+/// Distribution installed   : /usr/lib64/vst3/, /usr/lib/vst3/
+/// Locally installed        : /usr/local/lib64/vst3/, /usr/local/lib/vst3/
+/// Application              : /$APPFOLDER/vst3/
+/// ```
+///
+/// 加えて `VST3_PATH` (`PATH` と同じ `:` 区切り) を見る。仕様には無いが Linux の DAW (Ardour / Carla) が読む慣習で、
+/// `/usr/lib` を持たない NixOS ではプラグインのパッケージが入る場所 (`/run/current-system/sw/lib/vst3` 等) を
+/// これで渡すのが普通 (CLAP の `CLAP_PATH` と同じ役)。
+#[cfg(target_os = "linux")]
+pub fn vst3_search_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        roots.push(home.join(".vst3"));
+    }
+    for dir in ["/usr/lib64/vst3", "/usr/lib/vst3", "/usr/local/lib64/vst3", "/usr/local/lib/vst3"] {
+        roots.push(PathBuf::from(dir));
+    }
+    if let Some(app_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
+    {
+        roots.push(app_dir.join("vst3"));
+    }
+    roots.extend(env_path_list("VST3_PATH"));
     existing_unique(roots)
 }
 
@@ -139,16 +172,6 @@ fn program_files_common() -> Option<PathBuf> {
 #[cfg(windows)]
 fn user_program_files_common() -> Option<PathBuf> {
     known_folder(&windows::Win32::UI::Shell::FOLDERID_UserProgramFilesCommon)
-}
-
-#[cfg(not(windows))]
-fn program_files_common() -> Option<PathBuf> {
-    None
-}
-
-#[cfg(not(windows))]
-fn user_program_files_common() -> Option<PathBuf> {
-    None
 }
 
 /// `SHGetKnownFolderPath` の薄いラッパ。 環境変数を一切参照しない。

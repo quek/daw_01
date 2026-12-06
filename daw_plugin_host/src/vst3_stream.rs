@@ -18,7 +18,6 @@ use std::ffi::c_void;
 use com_scrape_types::Class;
 use vst3::Steinberg::{
     IBStream, IBStreamTrait,
-    IBStream_::IStreamSeekMode_,
     int32, int64, kInvalidArgument, kResultOk, tresult,
 };
 
@@ -109,11 +108,11 @@ impl IBStreamTrait for Vst3WriteStream {
     unsafe fn seek(&self, pos: int64, mode: int32, result: *mut int64) -> tresult {
         let inner = &mut *self.inner.get();
         let len = inner.buf.len() as i64;
-        let new_pos = if mode == IStreamSeekMode_::kIBSeekSet {
+        let new_pos = if mode == crate::vst3_enums::SEEK_SET {
             pos
-        } else if mode == IStreamSeekMode_::kIBSeekCur {
+        } else if mode == crate::vst3_enums::SEEK_CUR {
             inner.pos as i64 + pos
-        } else if mode == IStreamSeekMode_::kIBSeekEnd {
+        } else if mode == crate::vst3_enums::SEEK_END {
             len + pos
         } else {
             return kInvalidArgument;
@@ -209,11 +208,11 @@ impl IBStreamTrait for Vst3ReadStream {
     unsafe fn seek(&self, pos: int64, mode: int32, result: *mut int64) -> tresult {
         let self_pos = &mut *self.pos.get();
         let len = self.data.len() as i64;
-        let new_pos = if mode == IStreamSeekMode_::kIBSeekSet {
+        let new_pos = if mode == crate::vst3_enums::SEEK_SET {
             pos
-        } else if mode == IStreamSeekMode_::kIBSeekCur {
+        } else if mode == crate::vst3_enums::SEEK_CUR {
             *self_pos as i64 + pos
-        } else if mode == IStreamSeekMode_::kIBSeekEnd {
+        } else if mode == crate::vst3_enums::SEEK_END {
             len + pos
         } else {
             return kInvalidArgument;

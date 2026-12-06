@@ -8,6 +8,12 @@
 //!   レート変換はしない)。
 //!
 //! レイテンシは OS が正確な値を出さないので、動かして見えた大きさからの推定値 ([`SystemDevice::poll`])。
+//!
+//! **アイドル park の止め方は OS で違う** ([`SystemDevice::set_running`])。Windows (WASAPI) は stream を pause する。
+//! Linux (ALSA) は stream を止めず、コールバックの門を閉じる (engine を呼ばずに無音を書く): cpal の ALSA の pause は
+//! `snd_pcm_pause` で、WSLg の PulseAudio は出力先が休止した後に pause を解くと音が流れ出さず、サーバーごと応答しなく
+//! なる (2026-12-06 に cpal だけで再現 — 1.5 秒の pause は戻り、25 秒では戻らない)。engine から見ればどちらも
+//! 「コールバックが来ない」で同じ。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -39,6 +45,8 @@ struct Observed {
     in_period: AtomicU32,
     /// stream が死んだ (デバイスが抜かれた / 形式が変わった)。
     lost: AtomicBool,
+    /// Linux のアイドル park の門 (module doc)。立っている間、コールバックは engine を呼ばず無音を書く / 入力を捨てる。
+    gated: AtomicBool,
 }
 
 pub struct SystemDevice {
@@ -46,6 +54,9 @@ pub struct SystemDevice {
     input: Option<cpal::Stream>,
     observed: Arc<Observed>,
     lost_reported: bool,
+    /// stream を一度でも動かしたか (Linux は最初の 1 回だけ `play` し、以後は門で止める)。
+    #[cfg(target_os = "linux")]
+    started: bool,
 }
 
 /// 設定の OS 標準のデバイスを開く (まだ鳴らさない)。出力が開けなければ `Err` (人が読む理由)。入力だけ
@@ -108,11 +119,33 @@ pub fn open(config: &AudioDeviceConfig, ctx: &OpenCtx) -> Result<(SystemDevice, 
         fallback_reason: input_note,
         ..Default::default()
     };
-    Ok((SystemDevice { output, input: input_stream, observed, lost_reported: false }, info))
+    let device = SystemDevice {
+        output,
+        input: input_stream,
+        observed,
+        lost_reported: false,
+        #[cfg(target_os = "linux")]
+        started: false,
+    };
+    Ok((device, info))
 }
 
 impl SystemDevice {
+    /// コールバックを動かす / 止める (アイドル park と終了)。止め方は OS で違う (module doc)。
     pub fn set_running(&mut self, run: bool) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        {
+            self.observed.gated.store(!run, Ordering::Release);
+            if run && !self.started {
+                if let Some(input) = &self.input {
+                    input.play().map_err(|e| e.to_string())?;
+                }
+                self.output.play().map_err(|e| e.to_string())?;
+                self.started = true;
+            }
+            Ok(())
+        }
+        #[cfg(not(target_os = "linux"))]
         // cpal 0.17 の WASAPI では play / pause は run thread への要求を積むだけ (失敗は error callback へ)。
         if run {
             if let Some(input) = &self.input {
@@ -219,6 +252,11 @@ struct OutputSide {
 impl OutputSide {
     /// 出力のコールバックの本体。RT: 確保・ロック・I/O をしない。
     fn fill<T: SizedSample + FromSample<f32>>(&mut self, data: &mut [T]) {
+        if self.observed.gated.load(Ordering::Acquire) {
+            // Linux のアイドル park (module doc): engine を呼ばない。
+            data.fill(T::EQUILIBRIUM);
+            return;
+        }
         let ch = self.channels;
         let frames = data.len() / ch;
         let metrics = self.metrics.get().map(Arc::as_ref);
@@ -340,6 +378,10 @@ impl InputSide {
     where
         f32: FromSample<T>,
     {
+        if self.observed.gated.load(Ordering::Acquire) {
+            // Linux のアイドル park (module doc): 出力のコールバックも engine を呼ばないので、入力は捨てる。
+            return;
+        }
         let ch = self.channels;
         let range = self.feed.channels();
         let (first, count) = (usize::from(range.first), usize::from(range.count));

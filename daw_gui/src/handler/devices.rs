@@ -541,8 +541,8 @@ impl AppData {
     }
 
     /// 指定 device のプラグイン GUI を embedded container window で開く。
-    /// 既に開いていれば何もしない (重複 open 防止)。Windows 専用
-    /// (他 OS では no-op)。`toggle_slot_gui` (手動トグル) と plugin 追加時の自動
+    /// 既に開いていれば何もしない (重複 open 防止)。窓は plugin_host が作る
+    /// (Windows: Win32 の top-level / Linux: X11 の top-level)。`toggle_slot_gui` (手動トグル) と plugin 追加時の自動
     /// open の両方から使う。
     #[track_caller]
     pub(crate) fn open_slot_gui(&mut self, device_id: u64) {
@@ -560,7 +560,6 @@ impl AppData {
         if !self.is_live_device(device_id) {
             return;
         }
-        #[cfg(windows)]
         {
             if self.cur.pipc.open_plugin_guis.contains_key(&device_id) {
                 return;
@@ -582,6 +581,7 @@ impl AppData {
             // z-order"), so it is no longer buried there; the grant is what
             // lets it take the foreground (activation). The grant is consumed
             // by the plugin-host's next SetForegroundWindow.
+            #[cfg(windows)]
             unsafe {
                 use windows::Win32::UI::WindowsAndMessaging::{
                     ASFW_ANY, AllowSetForegroundWindow,
@@ -589,12 +589,12 @@ impl AppData {
                 let _ = AllowSetForegroundWindow(ASFW_ANY);
             }
             // r.md #65: エディタコンテナ窓の owner にする **本体窓** (preview 窓ではない)。
-            // `main_window_hwnd` は runner が本体窓の生成時に 1 度だけ書き込む値で、
-            // preview 窓はここに載らない。0 は「窓が無い」なので `from_raw` が落とす。
+            // `main_window` は runner が本体窓の生成時に 1 度だけ書き込む値 (Windows: HWND / Linux: X11 の
+            // Window id) で、preview 窓はここに載らない。
             let owner_main_window = self
                 .ui_ephemeral
-                .main_window_hwnd
-                .and_then(|hwnd| PlatformWindowHandle::from_raw(hwnd as u64));
+                .main_window
+                .and_then(|w| PlatformWindowHandle::from_raw(w.raw()));
             if owner_main_window.is_none() {
                 // 起きるのは本体窓の生成前だけ (frame loop 由来の open では起きない)。
                 // plugin-host 側は owner 無し + TOOLWINDOW 無しで開くので、
@@ -624,10 +624,6 @@ impl AppData {
                 device: self.dev(device_id),
                 enabled: send_all,
             });
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = device_id;
         }
     }
 
@@ -1005,15 +1001,11 @@ impl AppData {
     /// r.md #71 (プラグインのコピー / 移動): open-state は安定 device_id keyed に
     /// なったので、 削除に伴う **key の詰め直しは無い** (旧
     /// `shift_slot_gui_keys` は不変条件 1 が禁じる貼り替え補償コードだった)。
-    #[cfg(windows)]
     pub(crate) fn cleanup_slot_gui(&mut self, device_id: u64) {
         if self.cur.pipc.open_plugin_guis.remove(&device_id).is_some() {
             self.send_plugin(PluginCommand::CloseSlotGui { device: self.dev(device_id) });
         }
     }
-
-    #[cfg(not(windows))]
-    pub(crate) fn cleanup_slot_gui(&mut self, _device_id: u64) {}
 
     /// `plugin_host` から `AllPluginStates` 受信。 全 plugin の最新
     /// state を live と履歴の Song に書き戻したあと、 [`AppData::pending_state_queue`]

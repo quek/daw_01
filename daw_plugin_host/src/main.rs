@@ -22,18 +22,32 @@ mod vst3_scan;
 mod clap_host;
 mod clap_plugin;
 mod clap_ports;
+// エディタ窓と、そこで拾ったキーの扱いは OS ごとに別の実装 (公開する形は同じ)。
+#[cfg(windows)]
+mod editor_keys;
+#[cfg(target_os = "linux")]
+#[path = "editor_keys_linux.rs"]
 mod editor_keys;
 mod key_names;
 mod load_bench;
 mod module_cache;
+#[cfg(windows)]
 mod editor_window;
+#[cfg(target_os = "linux")]
+#[path = "editor_window_linux.rs"]
+mod editor_window;
+mod loop_wake;
+mod os_loop;
 mod plugin_instance;
 mod plugin_thread;
 mod process_scaffold;
 mod process_server;
 mod quiesce;
+#[cfg(target_os = "linux")]
+mod run_loop;
 mod thread_timer;
 mod user_edit;
+mod vst3_enums;
 mod vst3_events;
 mod vst3_host;
 mod vst3_params;
@@ -53,12 +67,14 @@ use common::plugin_format::PluginFormat;
 use common::plugin_ref::process_data_shmem_id;
 use common::protocol::{AudioSession, DeviceAddr, InstanceToken, PluginCommand, PluginEvent, ProjectKey, SlotState};
 use common::wire::{read_msg, write_msg};
-use tokio::net::windows::named_pipe::NamedPipeClient;
+use common::ipc::ChildStream;
 use tokio::sync::mpsc as tmpsc;
-use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage, WM_APP,
-};
+#[cfg(windows)]
+use windows::Win32::UI::WindowsAndMessaging::WM_APP;
+
+#[cfg(windows)]
+pub use crate::os_loop::pump_host_during_modal_loop;
+use crate::os_loop::{Waited, pump_pending_messages, wait_and_dispatch};
 
 use crate::plugin_instance::{HostCallbacks, LoadedPlugin, load_plugin};
 use crate::plugin_thread::{MainLoopExit, PluginThread, PluginThreadSender};
@@ -68,7 +84,8 @@ use crate::process_server::{
 };
 
 /// Custom Win32 message id used to wake the plugin-main thread's `GetMessage`
-/// loop after a command has been pushed into the mpsc queue.
+/// loop after a command has been pushed into the mpsc queue (`loop_wake`).
+#[cfg(windows)]
 const WM_COMMAND_WAKE: u32 = WM_APP + 1;
 
 /// (r.md #5 ARA2) Thread-timer interval used by the plugin-main thread to
@@ -192,6 +209,8 @@ async fn main() -> Result<()> {
     // probe 実行分のログも flush されるようにする。
     let log_guard = common::logging::init_tracing_for("daw_plugin_host");
     tracing::info!("daw_plugin_host started");
+    common::client::outlive_session_signals();
+    common::shmem::reclaim_orphans();
 
     // one-shot VST3 port-probe モード。 daw_gui の rescan が VST3 ごとに
     // このプロセスを使い捨てで起動し、 bus 構成から port 構成を得る。
@@ -350,6 +369,9 @@ fn editor_selftest(path: &std::path::Path, target_id: &str, seconds: u64) -> Res
         let _ = out.flush();
     };
 
+    // Linux: プラグインの GUI の fd / タイマーを受け付ける (本番の plugin-main と同じ — `plugin_main_loop`)。
+    #[cfg(target_os = "linux")]
+    let _run_loop = run_loop::enter();
     let format = PluginFormat::from_file_path(path);
     step(&format!(
         "loading {} as {format:?} (target_id={target_id:?})",
@@ -417,13 +439,7 @@ fn editor_selftest(path: &std::path::Path, target_id: &str, seconds: u64) -> Res
     // 窓メッセージをひたすら回す。トレースは editor_window の WNDPROC が出す。
     let deadline = Instant::now() + Duration::from_secs(seconds);
     while Instant::now() < deadline {
-        unsafe {
-            let mut msg = MSG::default();
-            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        }
+        pump_pending_messages();
         if editor.take_close_request() {
             step("close requested (✕)");
             break;
@@ -1967,6 +1983,7 @@ impl PluginHost {
     /// その窓を壊してしまう (modal ループの内側からの自窓破棄)。ドラッグが終われば
     /// `DefWindowProc` が返って外側の loop 先頭へ戻り、そこで即座に drain される
     /// ので、遅れるだけで落ちるものは無い。
+    #[cfg(windows)]
     fn pump_modal(&mut self) {
         // (r.md #5 ARA2) Melodyne の解析はここが止まると進まない。
         self.notify_ara_model_updates();
@@ -2069,76 +2086,13 @@ impl PluginHost {
     }
 }
 
-// --- modal move/size ループ中の pump ---------------------------------------
-//
-// キャプション / サイズ枠をドラッグしている間、plugin-main は `DefWindowProc` の
-// 内側の modal ループにいて、外側の `GetMessageW` ループは回らない
-// (MSDN WM_ENTERSIZEMOVE: *"The operation is complete when DefWindowProc returns."*)。
-// エディタ窓の WNDPROC が `WM_TIMER` から [`pump_host_during_modal_loop`] を呼び、
-// **再入して安全な周期処理だけ** ([`PluginHost::pump_modal`]) を回す。
-
-thread_local! {
-    /// `DispatchMessageW` を呼ぶ **直前にだけ**立てる `PluginHost` への借用口。
-    /// その瞬間、呼び出し側フレームには `host` への Rust 参照が 1 つも生きていない
-    /// ので、WNDPROC から `&mut` を作っても aliasing しない。
-    ///
-    /// `pump_pending_messages()` (= `open_gui` が `&mut self` を握ったまま呼ぶ) の
-    /// 側では **立てない**ので、そちらから WM_TIMER が来ても null で弾かれる。
-    static MODAL_PUMP_HOST: std::cell::Cell<*mut PluginHost> =
-        const { std::cell::Cell::new(std::ptr::null_mut()) };
-    /// 入れ子の pump を禁止するガード (`pump_modal` の中で更に dispatch が起きても
-    /// `&mut` は 1 本しか作らない)。
-    static IN_MODAL_PUMP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// [`IN_MODAL_PUMP`] を **Drop で必ず**降ろすためのガード。
-///
-/// 素の `set(true) ... set(false)` だと、`pump_modal` が呼ぶ ARA プラグインの
-/// コードが unwind した瞬間にフラグが true に貼り付き、以後 modal ドラッグ中の
-/// 周期処理が二度と回らなくなる (Melodyne の解析が窓ドラッグ後に永久停止する等)。
-struct ModalPumpGuard;
-
-impl Drop for ModalPumpGuard {
-    fn drop(&mut self) {
-        IN_MODAL_PUMP.set(false);
-    }
-}
-
-/// エディタ窓の WNDPROC (modal move/size ループ中の `WM_TIMER`) から呼ぶ。
-/// 借用口が立っていない / 既に pump 中なら何もしない。
-pub fn pump_host_during_modal_loop() {
-    if IN_MODAL_PUMP.get() {
-        return;
-    }
-    let ptr = MODAL_PUMP_HOST.get();
-    if ptr.is_null() {
-        return;
-    }
-    IN_MODAL_PUMP.set(true);
-    let _guard = ModalPumpGuard;
-    // SAFETY: `ptr` は `plugin_main_loop` が `DispatchMessageW` の直前に自分の
-    // `host` から作り、直後に null へ戻す。その区間で `host` への参照は 1 つも
-    // 生きておらず、`IN_MODAL_PUMP` が再入も塞ぐので `&mut` は一意。
-    unsafe { (*ptr).pump_modal() };
-}
-
-/// `DispatchMessageW` の呼び出しを [`MODAL_PUMP_HOST`] の設定で挟む。
-/// 借用口は **この関数の中だけ**で有効。
-fn dispatch_with_modal_pump(host: &mut PluginHost, msg: &MSG) {
-    MODAL_PUMP_HOST.set(std::ptr::from_mut(host));
-    unsafe {
-        let _ = TranslateMessage(msg);
-        DispatchMessageW(msg);
-    }
-    MODAL_PUMP_HOST.set(std::ptr::null_mut());
-}
-
 // --- Plugin-main thread loop ----------------------------------------------
 
 fn plugin_main_loop(
     session: AudioSession,
     cmd_rx: mpsc::Receiver<HostMsg>,
     evt_tx: tmpsc::UnboundedSender<PluginEvent>,
+    inbox: loop_wake::Inbox,
 ) -> MainLoopExit {
     // plugin 発の非同期 host 要求 (resize / close / restart / ...) を
     // callback → channel → この loop で直列化する。tokio unbounded sender
@@ -2148,6 +2102,9 @@ fn plugin_main_loop(
     // メッセージ取り出し全部 (下の `GetMessageW` もプラグイン自前の `PeekMessageW` も) に
     // 効く。 `host` より前に束縛して、 `host.shutdown()` の後に外れる (drop 順)。
     let _key_hook = editor_keys::install_hook(evt_tx.clone());
+    // Linux: プラグインの fd / タイマーの登録を受け付ける (`host` を畳んだ後に外れる — drop 順)。
+    #[cfg(target_os = "linux")]
+    let run_loop = run_loop::enter();
     let mut host = PluginHost::new(session, evt_tx, notify_tx);
 
     tracing::info!("plugin-main thread running");
@@ -2201,27 +2158,8 @@ fn plugin_main_loop(
         ara_timer.sync(host.has_any_ara_session());
         key_names_timer.sync(host.has_open_editor());
 
-        unsafe {
-            let mut msg = MSG::default();
-            let ret = GetMessageW(&mut msg, Some(HWND(std::ptr::null_mut())), 0, 0);
-            if ret.0 <= 0 {
-                break 'main "WM_QUIT";
-            }
-            // r.md #36: エディタ窓のキー横取りはここではなく `editor_keys` の
-            // `WH_GETMESSAGE` フック (= この `GetMessageW` の内側でも、 プラグインが自前で
-            // 回す `PeekMessageW` の内側でも同じ判定)。 飲み込まれたものは `WM_NULL` に
-            // なって降りてくるので、 ここで特別扱いする分岐は無い。
-            if ara_timer.fired(&msg) {
-                // (r.md #5 ARA2) Pump every ARA document's deferred analysis.
-                host.notify_ara_model_updates();
-            } else if key_names_timer.fired(&msg) {
-                host.poll_key_names();
-            } else if msg.message != WM_COMMAND_WAKE {
-                // r.md #65: この dispatch の中でキャプション / サイズ枠のドラッグが
-                // 始まると `DefWindowProc` の modal ループへ入って戻ってこない。
-                // 借用口を立てて、WNDPROC の `WM_TIMER` から周期処理を回せるようにする。
-                dispatch_with_modal_pump(&mut host, &msg);
-            }
+        if wait_and_dispatch(&mut host, &inbox, &mut ara_timer, &mut key_names_timer) == Waited::Quit {
+            break 'main "WM_QUIT";
         }
     };
 
@@ -2232,6 +2170,9 @@ fn plugin_main_loop(
         // 別 instance など)、ここから戻れず、プロセスが終わらない。すぐ `terminate_wedged` に渡す。
         tracing::error!(reason = exit_reason, "plugin-main thread exiting without teardown");
         std::mem::forget(host);
+        // 登録簿に残った VST3 の handler も `release` しない (プラグインのコードへ入らない — 同じ理由)。
+        #[cfg(target_os = "linux")]
+        run_loop.leak();
         return MainLoopExit::Wedged;
     }
     let wedged = host.shutdown();
@@ -2252,25 +2193,10 @@ pub(crate) fn teardown_plugin(mut plugin: Box<dyn LoadedPlugin>) {
     drop(plugin);
 }
 
-/// Non-blocking drain of pending Win32 messages on the current thread. Used
-/// between CLAP GUI calls that rely on a host message pump being present.
-fn pump_pending_messages() {
-    unsafe {
-        let mut msg = MSG::default();
-        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-            if msg.message == WM_COMMAND_WAKE {
-                continue;
-            }
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
-}
-
 // --- pipe_loop: multiplex read (commands) + write (events) ---------------
 
 async fn pipe_loop(
-    pipe: NamedPipeClient,
+    pipe: ChildStream,
     plugin: PluginThreadSender,
     mut evt_rx: tmpsc::UnboundedReceiver<PluginEvent>,
 ) {

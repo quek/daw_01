@@ -22,3 +22,6 @@ pollster = "0.4.0"
 tracing.workspace = true
 wgpu.workspace = true
 
+# WSL2 の D3D12 を unload させない回避策 (`src/wsl_quirks.rs`)。
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading.workspace = true

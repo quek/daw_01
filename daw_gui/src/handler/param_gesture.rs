@@ -150,8 +150,8 @@ impl AppData {
         self.sync_param_gesture_bracket();
     }
 
-    /// プラグインの窓を押している間に値が変わった (確かめるのは呼び出し側の `handler/ipc.rs`)。gesture を出さない
-    /// CLAP プラグインなら gesture を補う。これで `A` キー / MIDI Learn / ◉ / 録音が同じ経路で効く。閉じるのは
+    /// プラグインの窓を押している間に値が変わった (確かめるのは呼び出し側の `handler/ipc.rs` — 先に
+    /// [`Self::plugin_window_gesture_inferable`] を見てから)。gesture を出さない CLAP プラグインなら gesture を補う。これで `A` キー / MIDI Learn / ◉ / 録音が同じ経路で効く。閉じるのは
     /// [`Self::close_inferred_plugin_gestures`]。
     ///
     /// - **CLAP**: gesture は任意で (`events.h`: "This is not mandatory to wrap parameter changes with gesture
@@ -164,22 +164,27 @@ impl AppData {
     ///   `performEdit` を使うとしていて、host からはホイールと窓の中のプリセットボタンを区別できない。補うと、プリセットを
     ///   替えただけで `A` の的が動き、Latch / Write では変わった全 param にレーンができる。
     pub(crate) fn infer_plugin_window_gesture(&mut self, key: DeviceParamKey) {
+        if !self.plugin_window_gesture_inferable(key) || !self.cur.pipc.inferred_plugin_gestures.insert(key) {
+            return;
+        }
+        self.plugin_window_gesture_begin(key.device_id, key.param_id);
+    }
+
+    /// `key` の値の変化を、補う gesture の始まりとみなしうるか (補った gesture が既に開いているものは除く)。OS に
+    /// カーソルの下の窓を聞く (X11 では数往復) より前に、呼び出し側が見る — 値はプラグインの出力として毎 block 来うる。
+    pub(crate) fn plugin_window_gesture_inferable(&self, key: DeviceParamKey) -> bool {
         let pipc = &self.cur.pipc;
         let is_clap = self.cur.song_doc.plugin_by_id(key.device_id).is_some_and(|p| p.format == PluginFormat::Clap);
         let readonly = pipc
             .plugin_params
             .info(key.device_id, key.param_id)
             .is_some_and(|p| p.flags & common::protocol::plugin_param_flags::READONLY != 0);
-        if !is_clap
-            || readonly
-            || !self.activity.plugin_host_active
-            || !pipc.open_plugin_guis.contains_key(&key.device_id)
-            || pipc.plugins_with_gestures.contains(&key.device_id)
-            || !self.cur.pipc.inferred_plugin_gestures.insert(key)
-        {
-            return;
-        }
-        self.plugin_window_gesture_begin(key.device_id, key.param_id);
+        is_clap
+            && !readonly
+            && self.activity.plugin_host_active
+            && pipc.open_plugin_guis.contains_key(&key.device_id)
+            && !pipc.plugins_with_gestures.contains(&key.device_id)
+            && !pipc.inferred_plugin_gestures.contains(&key)
     }
 
     /// 補った gesture には離した通知が来ないので、主ボタンを離したら閉じる (`on_tick`)。

@@ -209,9 +209,7 @@ impl OffscreenRenderer {
     /// # Errors
     /// アダプタ取得失敗・デバイス取得失敗。
     pub fn new(width: u32, height: u32) -> Result<Self, RendererInitError> {
-        let mut instance_desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        instance_desc.backends = wgpu::Backends::PRIMARY;
-        let instance = wgpu::Instance::new(instance_desc);
+        let instance = crate::device::new_wgpu_instance();
 
         // surface 不要なので compatible_surface=None で adapter を取る (native は OK、
         // WebGL2 のみ surface 必須なので wasm では別経路が必要)。
@@ -221,6 +219,7 @@ impl OffscreenRenderer {
             force_fallback_adapter: false,
         }))
         .map_err(|_| RendererInitError::NoAdapter)?;
+        crate::device::log_adapter(&adapter, "offscreen");
 
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("daw-ui offscreen device"),

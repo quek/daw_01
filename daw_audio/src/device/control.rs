@@ -24,13 +24,16 @@ use std::time::{Duration, Instant};
 
 use common::audio_device::{AudioDeviceConfig, AudioDeviceInfo};
 use common::metrics_bridge::MetricsBridgeHandle;
+use common::os_event::Event;
 use common::protocol::AudioEvent;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
-use windows::Win32::System::Threading::{CreateEventW, SetEvent};
+#[cfg(windows)]
+use windows::Win32::Foundation::HWND;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
     PM_REMOVE, PeekMessageW, QS_ALLINPUT, SetForegroundWindow, TranslateMessage, WINDOW_EX_STYLE, WS_POPUP,
 };
+#[cfg(windows)]
 use windows::core::w;
 
 use super::callback::{CallbackSlot, EngineCallback};
@@ -65,33 +68,18 @@ enum Request {
     Shutdown,
 }
 
-/// 制御スレッドを起こす event (kernel object なのでどのスレッドから触ってもよい)。
-struct WakeEvent(HANDLE);
-
-// SAFETY: event の handle は kernel object で、`SetEvent` / 待ちはスレッドを選ばない。
-unsafe impl Send for WakeEvent {}
-// SAFETY: 同上。
-unsafe impl Sync for WakeEvent {}
-
-impl Drop for WakeEvent {
-    fn drop(&mut self) {
-        // SAFETY: `spawn` が作った handle を 1 回だけ閉じる。
-        let _ = unsafe { CloseHandle(self.0) };
-    }
-}
-
 /// 制御スレッドへの口。
 pub struct DeviceControl {
     tx: Sender<Request>,
-    wake: Arc<WakeEvent>,
+    /// 制御スレッドを起こす (どのスレッドから set してもよい)。
+    wake: Arc<Event>,
     done: Receiver<()>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl DeviceControl {
     pub fn spawn() -> anyhow::Result<Self> {
-        // SAFETY: 名前なしの auto-reset event を作るだけ。
-        let wake = Arc::new(WakeEvent(unsafe { CreateEventW(None, false, false, None) }?));
+        let wake = Arc::new(Event::new()?);
         let (tx, rx) = mpsc::channel();
         let (done_tx, done) = mpsc::channel();
         let thread_wake = Arc::clone(&wake);
@@ -104,8 +92,7 @@ impl DeviceControl {
 
     fn send(&self, request: Request) {
         if self.tx.send(request).is_ok() {
-            // SAFETY: 生きている event の handle。
-            let _ = unsafe { SetEvent(self.wake.0) };
+            self.wake.set();
         }
     }
 
@@ -154,8 +141,10 @@ impl DeviceControl {
 /// daw_gui の本体窓は渡さない (`docs/plan_audio_io.md`「コントロールパネル」): パネルの窓を作るのはドライバーで、
 /// 所有関係の契約 (`docs/plan_plugin_editor_topwindow.md` §窓契約 1-1) をこちらで守れない。modal のパネルは
 /// 親を無効にするので、他プロセスの窓を渡すと daw_audio が落ちたとき daw_gui の窓が無効のまま残る。
+#[cfg(windows)]
 struct SysWindow(HWND);
 
+#[cfg(windows)]
 impl SysWindow {
     fn create() -> Option<Self> {
         // SAFETY: 既定の window class ("STATIC") で、表示しない top-level の窓を作るだけ。
@@ -176,6 +165,7 @@ impl SysWindow {
     }
 }
 
+#[cfg(windows)]
 impl Drop for SysWindow {
     fn drop(&mut self) {
         // SAFETY: このスレッドが作った窓。
@@ -184,6 +174,7 @@ impl Drop for SysWindow {
 }
 
 /// このスレッド宛ての message を全部配る (STA の決まり)。
+#[cfg(windows)]
 fn pump_messages() {
     let mut message = MSG::default();
     // SAFETY: `message` は有効な出力先。このスレッド宛ての message だけを取り出して配る。
@@ -195,17 +186,37 @@ fn pump_messages() {
     }
 }
 
-fn run(rx: &Receiver<Request>, wake: &WakeEvent) {
+/// 依頼か周期 (`wait_ms`) まで寝る。Windows はこのスレッド宛ての message でも起きて配る (STA の決まり)。
+fn sleep_until_request(wake: &Event, wait_ms: u32) {
+    #[cfg(windows)]
+    {
+        // SAFETY: 生きている event の handle 1 つ。
+        unsafe { MsgWaitForMultipleObjectsEx(Some(&[wake.raw_handle()]), wait_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+        pump_messages();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = wake.wait(wait_ms);
+    }
+}
+
+fn run(rx: &Receiver<Request>, wake: &Event) {
     // COM の STA。失敗 (既に別方式で初期化済み) なら ASIO は開けないが、OS 標準は cpal が自分で初期化する。
     #[cfg(all(windows, target_pointer_width = "64"))]
     let _apartment = crate::asio::driver::ComApartment::enter()
         .inspect_err(|e| tracing::warn!(error = %e, "audio device control thread: COM STA init failed"))
         .ok();
+    // ASIO の `sysRef` (Windows だけ。他の OS のドライバーは窓を要らない)。
+    #[cfg(windows)]
     let window = SysWindow::create();
+    #[cfg(windows)]
+    let sys_window = SysWindow::raw(window.as_ref());
+    #[cfg(not(windows))]
+    let sys_window = std::ptr::null_mut();
     let mut control = Control {
         slot: Arc::new(Mutex::new(None)),
         metrics: Arc::new(OnceLock::new()),
-        sys_window: SysWindow::raw(window.as_ref()),
+        sys_window,
         backend: None,
         config: AudioDeviceConfig::default(),
         info: AudioDeviceInfo::default(),
@@ -217,10 +228,7 @@ fn run(rx: &Receiver<Request>, wake: &WakeEvent) {
     };
     let mut last_tick = Instant::now();
     'serve: loop {
-        let wait = TICK.saturating_sub(last_tick.elapsed()).as_millis() as u32;
-        // SAFETY: 生きている event の handle 1 つ。message が来ても起きる (STA の決まり)。
-        unsafe { MsgWaitForMultipleObjectsEx(Some(&[wake.0]), wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
-        pump_messages();
+        sleep_until_request(wake, TICK.saturating_sub(last_tick.elapsed()).as_millis() as u32);
         loop {
             match rx.try_recv() {
                 Ok(Request::Shutdown) | Err(mpsc::TryRecvError::Disconnected) => break 'serve,
@@ -235,6 +243,7 @@ fn run(rx: &Receiver<Request>, wake: &WakeEvent) {
     }
     control.close();
     // 窓はデバイス (ドライバー) を閉じた後に壊す。
+    #[cfg(windows)]
     drop(window);
 }
 
@@ -384,6 +393,7 @@ impl Control {
         let Some(backend) = &self.backend else { return };
         // パネルを前に出す: daw_gui が前面プロセスの権利を譲ってくれている (`AllowSetForegroundWindow`) ので、
         // 自分の隠し窓を前面にしてからドライバーにパネルを作らせる (tray icon がメニューを出す前にやるのと同じ)。
+        #[cfg(windows)]
         if !self.sys_window.is_null() {
             // SAFETY: このスレッドが作った窓。
             let granted = unsafe { SetForegroundWindow(HWND(self.sys_window)) }.as_bool();

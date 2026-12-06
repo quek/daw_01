@@ -27,14 +27,13 @@ use anyhow::{Context as _, Result};
 use common::audio_bridge::{AudioBridgeHandle, CHANNELS, DEFAULT_SAMPLE_RATE, MAX_FRAMES, shmem_id};
 use common::audio_device::{AudioDeviceConfig, AudioDeviceInfo};
 use common::metrics_bridge::{MetricsBridgeHandle, metrics_shmem_id};
-use common::pipe::pipe_path;
+use common::ipc::{ParentStream, Server};
 use common::plugin_db::PluginDatabase;
 use common::protocol::{
     AudioCommand, AudioEvent, AudioSession, ChildKind, PROTOCOL_FINGERPRINT, PluginCommand,
     PluginEvent, WorkerPoolSpec,
 };
 use common::wire::{read_msg, write_msg};
-use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use tokio::process::Child;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -139,36 +138,11 @@ pub struct Bootstrap {
 /// [`RespawnedAudio`] / [`RespawnedPlugin`] へ複製して返す。
 struct WorkerPoolState {
     spec: WorkerPoolSpec,
-    /// 親プロセスが create した named event の keep-alive。 子はどちらも
-    /// create-or-open するが、 親が先に握ることで「両子の open 順序 race」
-    /// を消す。 世代交代で古い handle は drop (= CloseHandle) される。
-    _handles: PoolEventHandles,
-}
-
-/// named event HANDLE の keep-alive + Drop で CloseHandle する wrapper。
-/// kernel handle は thread affinity を持たないので Send/Sync は安全。
-struct PoolEventHandles {
-    #[cfg(windows)]
-    handles: Vec<windows::Win32::Foundation::HANDLE>,
-}
-
-#[cfg(windows)]
-unsafe impl Send for PoolEventHandles {}
-#[cfg(windows)]
-unsafe impl Sync for PoolEventHandles {}
-
-#[cfg(windows)]
-impl Drop for PoolEventHandles {
-    fn drop(&mut self) {
-        for h in self.handles.drain(..) {
-            // named event: 全 handle が閉じた時点で kernel object が消える。
-            // 子プロセス側はそれぞれ自分の handle を持つので、 ここで閉じても
-            // 現役世代が壊れることはない (呼ばれるのは世代交代 / 終了時のみ)。
-            unsafe {
-                let _ = windows::Win32::Foundation::CloseHandle(h);
-            }
-        }
-    }
+    /// この世代の named event の **名前の持ち主** (`common::os_event::NamedEvent::create`)。 子はどちらも
+    /// open するだけなので、 親が先に作っておくことで「両子の open 順序 race」を消す。 世代交代で古い世代は
+    /// drop される (Windows: 親の handle を閉じる / Linux: 名前を消す)。 子はそれぞれ自分で開いたものを持つので、
+    /// ここで落としても現役の pair は壊れない (呼ばれるのは世代交代 / 終了時のみ)。
+    _events: Vec<common::os_event::NamedEvent>,
 }
 
 /// `respawn_audio` の結果。 呼び出し側 (AppData) は `tx` を差し替え、
@@ -458,9 +432,9 @@ impl ChildSupervisor {
     fn spawn_and_handshake_one(
         &self,
         kind: ChildKind,
-    ) -> Result<(NamedPipeServer, Child, Option<AudioDeviceInfo>)> {
+    ) -> Result<(ParentStream, Child, Option<AudioDeviceInfo>)> {
         // 1) 既存 child を kill / drop。 OS pipe の解放を待つ前提で、
-        // 同 pipe_path を再利用する (= new ServerOptions.create を回す)。
+        // 同じ endpoint を再利用する (= `Server::bind` を回す)。
         let child_slot = match kind {
             ChildKind::Audio => &self.audio_child,
             ChildKind::PluginHost => &self.plugin_child,
@@ -478,7 +452,7 @@ impl ChildSupervisor {
         }
         let device_config = self.device_config.lock().unwrap_or_else(|e| e.into_inner()).clone();
 
-        let pipe = pipe_path(self.pid, kind);
+        let pipe = common::ipc::endpoint(self.pid, kind)?;
         let binary = match kind {
             ChildKind::Audio => "daw_audio",
             ChildKind::PluginHost => "daw_plugin_host",
@@ -496,12 +470,8 @@ impl ChildSupervisor {
         let pipe_for_spawn = pipe.clone();
         let job = self.job.clone();
         self.rt_handle.block_on(async move {
-            let server = ServerOptions::new()
-                .first_pipe_instance(true)
-                .create(&pipe_for_spawn)
-                .with_context(|| format!("failed to create pipe {pipe_for_spawn}"))?;
-            let mut child = crate::subprocess::spawn_sibling(binary, [&pipe_for_spawn])?;
-            job.assign(&child)?;
+            let server = Server::bind(&pipe_for_spawn)?;
+            let mut child = crate::subprocess::spawn_sibling(binary, [&pipe_for_spawn], &job)?;
             let handshake_result = tokio::time::timeout(timeout, async {
                 match kind {
                     ChildKind::Audio => {
@@ -693,7 +663,7 @@ pub fn bootstrap_subprocess(mute_output: bool, device_config: AudioDeviceConfig)
     ));
 
     let plugin_db =
-        load_or_build_plugin_db(&crate::dispatcher::Win32JobDispatcher::new(Arc::clone(&job)));
+        load_or_build_plugin_db(&crate::dispatcher::JobHandleDispatcher::new(Arc::clone(&job)));
 
     let supervisor = Arc::new(ChildSupervisor {
         pid,
@@ -741,7 +711,7 @@ impl Bootstrap {
     ///
     /// 旧実装は `drop(bootstrap)` 1 行で、実際に子が kill されるのは
     /// **`Arc<JobHandle>` の最後の 1 本が落ちた瞬間** (owner は
-    /// `Bootstrap.job` / `ChildSupervisor.job` / `Win32JobDispatcher` の 3 つ) と
+    /// `Bootstrap.job` / `ChildSupervisor.job` / `JobHandleDispatcher` の 3 つ) と
     /// いう暗黙知に依存していた。さらにフィールド宣言順の解体は doc の主張
     /// (「children → runtime の順」) と逆で、実際は `rt` が `supervisor` より
     /// 先に落ちていた。ここで順序を書き下して依存を消す。
@@ -870,21 +840,18 @@ fn build_worker_pool_state(
     let n_pairs = n_runners + common::worker_bridge::SPARE_PAIRS;
     let mut wake_names = Vec::with_capacity(n_pairs as usize);
     let mut done_names = Vec::with_capacity(n_pairs as usize);
-    #[cfg(windows)]
-    let mut handles: Vec<windows::Win32::Foundation::HANDLE> =
-        Vec::with_capacity(2 * n_pairs as usize);
+    let mut events = Vec::with_capacity(2 * n_pairs as usize);
     for i in 0..n_pairs {
         let wn = common::plugin_ref::worker_wake_event_name(pid, generation, i);
         let dn = common::plugin_ref::worker_done_event_name(pid, generation, i);
-        #[cfg(windows)]
-        {
-            let wh = common::plugin_ref::create_named_event(&wn)
-                .with_context(|| format!("failed to create wake event {i} (gen {generation})"))?;
-            let dh = common::plugin_ref::create_named_event(&dn)
-                .with_context(|| format!("failed to create done event {i} (gen {generation})"))?;
-            handles.push(wh);
-            handles.push(dh);
-        }
+        events.push(
+            common::os_event::NamedEvent::create(&wn)
+                .with_context(|| format!("failed to create wake event {i} (gen {generation})"))?,
+        );
+        events.push(
+            common::os_event::NamedEvent::create(&dn)
+                .with_context(|| format!("failed to create done event {i} (gen {generation})"))?,
+        );
         wake_names.push(wn);
         done_names.push(dn);
     }
@@ -897,34 +864,23 @@ fn build_worker_pool_state(
             wake_event_names: wake_names,
             done_event_names: done_names,
         },
-        _handles: PoolEventHandles {
-            #[cfg(windows)]
-            handles,
-        },
+        _events: events,
     })
 }
 
 async fn spawn_and_handshake(
     job: &JobHandle,
     device_config: &AudioDeviceConfig,
-) -> Result<(Child, Child, NamedPipeServer, NamedPipeServer, AudioDeviceInfo)> {
+) -> Result<(Child, Child, ParentStream, ParentStream, AudioDeviceInfo)> {
     let pid = std::process::id();
-    let audio_pipe = pipe_path(pid, ChildKind::Audio);
-    let plugin_pipe = pipe_path(pid, ChildKind::PluginHost);
+    let audio_pipe = common::ipc::endpoint(pid, ChildKind::Audio)?;
+    let plugin_pipe = common::ipc::endpoint(pid, ChildKind::PluginHost)?;
 
-    let audio_server = ServerOptions::new()
-        .first_pipe_instance(true)
-        .create(&audio_pipe)
-        .with_context(|| format!("failed to create pipe {audio_pipe}"))?;
-    let plugin_server = ServerOptions::new()
-        .first_pipe_instance(true)
-        .create(&plugin_pipe)
-        .with_context(|| format!("failed to create pipe {plugin_pipe}"))?;
+    let audio_server = Server::bind(&audio_pipe)?;
+    let plugin_server = Server::bind(&plugin_pipe)?;
 
-    let audio_child = crate::subprocess::spawn_sibling("daw_audio", [&audio_pipe])?;
-    job.assign(&audio_child)?;
-    let plugin_child = crate::subprocess::spawn_sibling("daw_plugin_host", [&plugin_pipe])?;
-    job.assign(&plugin_child)?;
+    let audio_child = crate::subprocess::spawn_sibling("daw_audio", [&audio_pipe], job)?;
+    let plugin_child = crate::subprocess::spawn_sibling("daw_plugin_host", [&plugin_pipe], job)?;
 
     // respawn 側 (5s timeout) と同様、 handshake 前に子が crash / hang すると
     // ここが無限ブロックし GUI が起動しないまま固まる。 初回起動は AV スキャン
@@ -958,10 +914,10 @@ async fn spawn_and_handshake(
 /// r.md #156: 続けて開くデバイス (`AudioCommand::OpenDevice`) を渡し、daw_audio が開いたデバイスの報告
 /// (`AudioEvent::DeviceInfo`) を受けて返す。
 async fn handshake_audio(
-    mut server: NamedPipeServer,
+    server: Server,
     device_config: &AudioDeviceConfig,
-) -> Result<(AudioDeviceInfo, NamedPipeServer)> {
-    server.connect().await.context("failed to accept client")?;
+) -> Result<(AudioDeviceInfo, ParentStream)> {
+    let mut server = server.accept().await?;
     let hello: AudioEvent = read_msg(&mut server).await?;
     let AudioEvent::Hello {
         protocol_fingerprint,
@@ -987,8 +943,8 @@ async fn handshake_audio(
 
 /// daw_plugin_host との handshake: `PluginEvent::Hello` + fingerprint 検証 +
 /// `PluginCommand::Ack`。
-async fn handshake_plugin(mut server: NamedPipeServer) -> Result<(PluginEvent, NamedPipeServer)> {
-    server.connect().await.context("failed to accept client")?;
+async fn handshake_plugin(server: Server) -> Result<(PluginEvent, ParentStream)> {
+    let mut server = server.accept().await?;
     let hello: PluginEvent = read_msg(&mut server).await?;
     let PluginEvent::Hello {
         protocol_fingerprint,
@@ -1024,7 +980,7 @@ async fn handshake_plugin(mut server: NamedPipeServer) -> Result<(PluginEvent, N
 /// (オーディオデバイスの切り替え — [`ChildSupervisor::expect_audio_exit`])。立っていれば同じく合成しない。
 /// loop ごとに別の flag なので、起こし直した後の daw_audio の crash は今までどおり拾う。
 async fn audio_pipe_loop(
-    pipe: NamedPipeServer,
+    pipe: ParentStream,
     mut rx: UnboundedReceiver<AudioCommand>,
     incoming_tx: UnboundedSender<ChildEvent>,
     shutting_down: Arc<std::sync::atomic::AtomicBool>,
@@ -1082,7 +1038,7 @@ async fn audio_pipe_loop(
 }
 
 async fn plugin_pipe_loop(
-    pipe: NamedPipeServer,
+    pipe: ParentStream,
     mut rx: UnboundedReceiver<PluginCommand>,
     incoming_tx: UnboundedSender<ChildEvent>,
     shutting_down: Arc<std::sync::atomic::AtomicBool>,

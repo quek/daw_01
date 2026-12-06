@@ -15,14 +15,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use libloading::{Library, Symbol};
-use vst3::{
-    ComPtr,
-    Steinberg::{
-        IPluginFactory, IPluginFactory2, IPluginFactory2Trait, IPluginFactoryTrait,
-        PClassInfo, PClassInfo2, TUID, kResultOk,
-    },
-};
+use vst3::Steinberg::{IPluginFactory2, IPluginFactory2Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2, TUID, kResultOk};
 
 /// Discovered VST3 entry: the folder/file the user sees plus the actual
 /// DLL libloading should load.
@@ -131,12 +124,32 @@ fn walk(dir: &Path, out: &mut Vec<Vst3Entry>, depth: u8) -> Result<()> {
     Ok(())
 }
 
-/// Returns the actual DLL path for the given `.vst3` bundle or legacy file.
+/// bundle の中の DSO の拡張子。
+#[cfg(windows)]
+const BUNDLE_BINARY_EXT: &str = ".vst3";
+#[cfg(target_os = "linux")]
+const BUNDLE_BINARY_EXT: &str = ".so";
+
+/// bundle の `Contents/` の下の、この OS / CPU 用のディレクトリ名。
+fn bundle_arch_dir() -> String {
+    #[cfg(windows)]
+    {
+        "x86_64-win".to_string()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        format!("{}-linux", std::env::consts::ARCH)
+    }
+}
+
+/// Returns the actual DSO path for the given `.vst3` bundle or legacy file.
 ///
-/// Bundle layout (Windows x86_64):
-///   `<name>.vst3/Contents/x86_64-win/<name>.vst3`
+/// Bundle layout (SDK `hosting/module_win32.cpp` / `module_linux.cpp`):
+///   - Windows x86_64: `<name>.vst3/Contents/x86_64-win/<name>.vst3`
+///   - Linux: `<name>.vst3/Contents/<uname -m>-linux/<name>.so` (x86_64 なら `x86_64-linux`。
+///     `std::env::consts::ARCH` は x86_64 / aarch64 で `uname -m` と同じ綴り)
 ///
-/// Legacy: `<name>.vst3` directly as a single PE32+ DLL.
+/// Legacy: `<name>.vst3` directly as a single DLL (Windows only).
 pub fn resolve_vst3_dll(path: &Path) -> Result<PathBuf> {
     let meta = std::fs::metadata(path)
         .with_context(|| format!("stat {}", path.display()))?;
@@ -152,11 +165,8 @@ pub fn resolve_vst3_dll(path: &Path) -> Result<PathBuf> {
         anyhow::bail!("bundle {} has no file stem", path.display());
     };
     let mut dll = stem.to_os_string();
-    dll.push(".vst3");
-    let candidate = path
-        .join("Contents")
-        .join("x86_64-win")
-        .join(&dll);
+    dll.push(BUNDLE_BINARY_EXT);
+    let candidate = path.join("Contents").join(bundle_arch_dir()).join(&dll);
     anyhow::ensure!(
         candidate.exists(),
         "expected {} inside VST3 bundle {} but did not find it",
@@ -244,48 +254,11 @@ pub fn scan_vst3_classes() -> Result<Vec<Vst3ClassEntry>> {
 fn scan_one_vst3_file(bundle_path: &Path, dll_path: &Path) -> Result<Vec<Vst3ClassEntry>> {
     // プラグインには普通の形のパスを渡す (`plugin_paths::plain_path`)。
     let dll_path = &crate::plugin_paths::plain_path(dll_path);
-    let library = unsafe { Library::new(dll_path) }
-        .with_context(|| format!("LoadLibrary {}", dll_path.display()))?;
-
-    // Some VST3 DLLs require InitDll()/ExitDll() around factory access. No
-    // export = fine. Once InitDll succeeds we must call ExitDll on every
-    // exit path — including a panic during factory enumeration — so we pair
-    // it with a Drop guard (same pattern as the CLAP EntryGuard).
-    struct ExitDllGuard<'a> {
-        library: &'a Library,
-    }
-    impl<'a> Drop for ExitDllGuard<'a> {
-        fn drop(&mut self) {
-            unsafe {
-                if let Ok(exit_dll) =
-                    self.library.get::<Symbol<extern "system" fn() -> bool>>(b"ExitDll\0")
-                {
-                    let _ = exit_dll();
-                }
-            }
-        }
-    }
-
-    let mut _exit_guard = None;
-    unsafe {
-        if let Ok(init_dll) = library.get::<Symbol<extern "system" fn() -> bool>>(b"InitDll\0") {
-            if !init_dll() {
-                anyhow::bail!("InitDll returned false for {}", dll_path.display());
-            }
-            _exit_guard = Some(ExitDllGuard { library: &library });
-        }
-    }
+    // module entry / exit は本読み込みと同じ口 (`module_cache::Vst3Dso`)。
+    let dso = crate::module_cache::Vst3Dso::open(dll_path)?;
 
     let result = (|| -> Result<Vec<Vst3ClassEntry>> {
-        let get_factory: Symbol<extern "system" fn() -> *mut IPluginFactory> = unsafe {
-            library
-                .get(b"GetPluginFactory\0")
-                .context("missing GetPluginFactory export")?
-        };
-        let factory_raw = get_factory();
-        anyhow::ensure!(!factory_raw.is_null(), "GetPluginFactory returned null");
-        let factory = unsafe { ComPtr::<IPluginFactory>::from_raw(factory_raw) }
-            .context("factory ComPtr::from_raw returned None")?;
+        let factory = dso.factory()?;
         let factory2 = factory.cast::<IPluginFactory2>();
 
         let count = unsafe { factory.countClasses() };
@@ -357,9 +330,9 @@ fn scan_one_vst3_file(bundle_path: &Path, dll_path: &Path) -> Result<Vec<Vst3Cla
     })();
 
     // The factory ComPtr is dropped at the closure's scope end above, before
-    // `_exit_guard` runs ExitDll (guard drops here, then `library` frees the
-    // DLL). A panic inside the closure unwinds the ComPtr first too, so
-    // ExitDll is still ordered correctly on the panic path.
+    // `dso` runs the module exit and unloads (dso drops here). A panic inside
+    // the closure unwinds the ComPtr first too, so the exit is still ordered
+    // correctly on the panic path.
     result
 }
 
@@ -409,9 +382,9 @@ mod tests {
     fn resolves_bundle_layout() {
         let dir = tempdir().unwrap();
         let bundle = dir.path().join("foo.vst3");
-        let dll_dir = bundle.join("Contents").join("x86_64-win");
+        let dll_dir = bundle.join("Contents").join(bundle_arch_dir());
         std::fs::create_dir_all(&dll_dir).unwrap();
-        let dll = dll_dir.join("foo.vst3");
+        let dll = dll_dir.join(format!("foo{BUNDLE_BINARY_EXT}"));
         std::fs::write(&dll, b"").unwrap();
         assert_eq!(resolve_vst3_dll(&bundle).unwrap(), dll);
     }
@@ -420,7 +393,7 @@ mod tests {
     fn missing_bundle_dll_errors() {
         let dir = tempdir().unwrap();
         let bundle = dir.path().join("broken.vst3");
-        std::fs::create_dir_all(bundle.join("Contents").join("x86_64-win")).unwrap();
+        std::fs::create_dir_all(bundle.join("Contents").join(bundle_arch_dir())).unwrap();
         assert!(resolve_vst3_dll(&bundle).is_err());
     }
 
@@ -437,9 +410,9 @@ mod tests {
         let dir = tempdir().unwrap();
         let vendor = dir.path().join("Steinberg");
         let bundle = vendor.join("HALion.vst3");
-        let dll_dir = bundle.join("Contents").join("x86_64-win");
+        let dll_dir = bundle.join("Contents").join(bundle_arch_dir());
         std::fs::create_dir_all(&dll_dir).unwrap();
-        std::fs::write(dll_dir.join("HALion.vst3"), b"").unwrap();
+        std::fs::write(dll_dir.join(format!("HALion{BUNDLE_BINARY_EXT}")), b"").unwrap();
         let v = scan_directory(dir.path()).unwrap();
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].bundle_path, bundle);
@@ -451,10 +424,10 @@ mod tests {
     fn walk_does_not_recurse_into_vst3_bundle() {
         let dir = tempdir().unwrap();
         let bundle = dir.path().join("foo.vst3");
-        let dll_dir = bundle.join("Contents").join("x86_64-win");
+        let dll_dir = bundle.join("Contents").join(bundle_arch_dir());
         std::fs::create_dir_all(&dll_dir).unwrap();
-        std::fs::write(dll_dir.join("foo.vst3"), b"").unwrap();
-        // bundle 直下の dll も `.vst3` 拡張子だが、 walk は bundle に入らないので
+        std::fs::write(dll_dir.join(format!("foo{BUNDLE_BINARY_EXT}")), b"").unwrap();
+        // bundle の中の DSO も (Windows では) `.vst3` 拡張子だが、 walk は bundle に入らないので
         // 検出される entry は bundle 自体の 1 つだけ。
         let v = scan_directory(dir.path()).unwrap();
         assert_eq!(v.len(), 1);

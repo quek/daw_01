@@ -1,0 +1,388 @@
+//! Linux の plugin-main の run loop に、プラグインが登録する fd とタイマーを載せる。
+//!
+//! Linux には Win32 の「スレッドの message queue」に当たる共通の仕組みが無いので、プラグインの GUI
+//! (X11 の接続の fd・内部の再描画タイマー) はホストの main thread の event loop に自分を登録して回してもらう。
+//! 規格の口は 2 つ:
+//!
+//! - CLAP: `ext/posix-fd-support.h` (`register_fd` / `modify_fd` / `unregister_fd` → `on_fd`) と
+//!   `ext/timer-support.h` (`register_timer` / `unregister_timer` → `on_timer`)。どれも `[main-thread]`。
+//! - VST3: `Linux::IRunLoop` (`iplugview.h` の "Linux specific"。`IPlugFrame` の queryInterface で渡す。
+//!   `registerEventHandler` / `registerTimer` → `IEventHandler::onFDIsSet` / `ITimerHandler::onTimer`)。
+//!   SDK の editorhost (`samples/vst-hosting/editorhost/source/platform/linux/runloop.cpp`) と同じ形。
+//!
+//! 登録簿は plugin-main スレッドの thread-local ([`enter`] の間だけ在る) で、他のスレッドからの登録は断る
+//! (どちらの規格も main thread の呼び出し)。plugin-main の `poll(2)` が [`append_pollfds`] の fd と
+//! [`next_deadline`] の期限で起き、[`dispatch`] が来たものをプラグインへ配る。
+//!
+//! **配っている間に登録簿が変わる** (コールバックの中で登録 / 解除される) ので、配る前に「誰に配るか」を写し取って
+//! 借用を手放し、配る直前にまだ登録されているかを見直す。外した登録 (VST3 の handler の `ComPtr`) も借用の外で
+//! 落とす (`release` がプラグインのデストラクタを走らせ、それがまた解除を呼びうる)。プラグインが消える前には
+//! [`purge`] で、そのプラグインの登録を全部外す (解除し忘れたプラグインのコールバックを、解放済みのコードへ呼ばない)。
+//!
+//! 壊れた fd で空回りしない: `POLLNVAL` (登録したまま close された) の登録は外す。`POLLHUP` / `POLLERR` は 1 回
+//! プラグインへ知らせ (CLAP は `CLAP_POSIX_FD_ERROR`)、それでも登録が残っていれば、`modify_fd` / 登録し直すまで
+//! poll に載せない (どちらも条件が消えない限り poll が即座に返り続ける)。
+
+use std::cell::RefCell;
+use std::time::{Duration, Instant};
+
+use clap_sys::ext::posix_fd_support::{CLAP_EXT_POSIX_FD_SUPPORT, CLAP_POSIX_FD_ERROR, CLAP_POSIX_FD_READ, CLAP_POSIX_FD_WRITE, clap_plugin_posix_fd_support};
+use clap_sys::ext::timer_support::{CLAP_EXT_TIMER_SUPPORT, clap_plugin_timer_support};
+use clap_sys::plugin::clap_plugin;
+use vst3::ComPtr;
+use vst3::Steinberg::Linux::{IEventHandler, IEventHandlerTrait, ITimerHandler, ITimerHandlerTrait};
+
+/// 登録の持ち主 (CLAP: その instance の `clap_host` の番地 / VST3: その instance の `IPlugFrame` の番地)。
+/// [`purge`] の鍵。
+pub type Owner = usize;
+
+/// fd に何かが来たときに呼ぶ相手。
+#[derive(Clone)]
+pub enum FdTarget {
+    /// `plugin` は登録のときにはまだ無いことがある (`init` の中の登録) ので、配るときに引く。
+    Clap { plugin: fn(Owner) -> *const clap_plugin },
+    Vst3(ComPtr<IEventHandler>),
+}
+
+/// タイマーの期限に呼ぶ相手。
+#[derive(Clone)]
+pub enum TimerTarget {
+    Clap { plugin: fn(Owner) -> *const clap_plugin },
+    Vst3(ComPtr<ITimerHandler>),
+}
+
+struct FdEntry {
+    owner: Owner,
+    fd: i32,
+    /// `CLAP_POSIX_FD_*` の組 (VST3 は読み込みだけ — `onFDIsSet` は読めるときに呼ぶ)。
+    flags: u32,
+    target: FdTarget,
+    /// `POLLHUP` / `POLLERR` を知らせ済み (module doc)。`modify_fd` で戻る。
+    errored: bool,
+}
+
+struct TimerEntry {
+    owner: Owner,
+    /// host が振る id (CLAP の `timer_id`)。プロセスの中で重ならない。
+    id: u64,
+    period: Duration,
+    next: Instant,
+    target: TimerTarget,
+}
+
+#[derive(Default)]
+struct Registry {
+    fds: Vec<FdEntry>,
+    timers: Vec<TimerEntry>,
+    next_timer_id: u64,
+}
+
+thread_local! {
+    static REGISTRY: RefCell<Option<Registry>> = const { RefCell::new(None) };
+}
+
+/// plugin-main の頭で 1 回。戻り値を持っている間、このスレッドで登録を受け付ける。
+pub fn enter() -> Entered {
+    REGISTRY.with(|r| *r.borrow_mut() = Some(Registry { next_timer_id: 1, ..Registry::default() }));
+    Entered
+}
+
+/// [`enter`] の印。落とすと登録簿を捨てる (plugin を全部畳んだ後)。
+pub struct Entered;
+
+impl Drop for Entered {
+    fn drop(&mut self) {
+        // 取り出してから (借用を手放してから) 落とす (module doc)。
+        let registry = REGISTRY.with(|r| r.borrow_mut().take());
+        drop(registry);
+    }
+}
+
+impl Entered {
+    /// 登録簿を **落とさずに** 手放す (wedge — 固まったプラグインのスレッドを残したまま抜けるとき)。残った VST3 の
+    /// handler を `release` すると、固まったスレッドが握るロックをプラグインの中で待ちうる。
+    pub fn leak(self) {
+        let registry = REGISTRY.with(|r| r.borrow_mut().take());
+        std::mem::forget(registry);
+        std::mem::forget(self);
+    }
+}
+
+fn with<R>(f: impl FnOnce(&mut Registry) -> R) -> Option<R> {
+    REGISTRY.with(|r| r.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
+}
+
+/// 登録の口 ([`register_fd`] / [`register_timer`]) の [`with`]。断った (plugin-main 以外のスレッド / [`enter`] の外 /
+/// 配っている最中の再入) ことをログに残す — プラグインからは失敗の理由が見えない。
+fn with_registering<R>(what: &str, owner: Owner, f: impl FnOnce(&mut Registry) -> R) -> Option<R> {
+    let r = with(f);
+    if r.is_none() {
+        tracing::warn!(
+            owner = format!("{owner:#x}"),
+            thread = std::thread::current().name().unwrap_or("?"),
+            "run loop: {what} refused (only on the plugin-main thread, outside a dispatch)"
+        );
+    }
+    r
+}
+
+/// `keep` が false の登録を外し、外したものを返す (借用の外で落とすため)。
+fn take_fds(r: &mut Registry, keep: impl Fn(&FdEntry) -> bool) -> Vec<FdEntry> {
+    let (kept, removed) = std::mem::take(&mut r.fds).into_iter().partition(|e| keep(e));
+    r.fds = kept;
+    removed
+}
+
+fn take_timers(r: &mut Registry, keep: impl Fn(&TimerEntry) -> bool) -> Vec<TimerEntry> {
+    let (kept, removed) = std::mem::take(&mut r.timers).into_iter().partition(|t| keep(t));
+    r.timers = kept;
+    removed
+}
+
+/// [`register_fd`] の結果 (VST3 は `kInvalidArgument` と `kResultFalse` を分けて返す)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Registered {
+    Yes,
+    /// 負の fd / 同じ持ち主の同じ fd の二重登録。
+    InvalidArgument,
+    /// 受け付けられない (plugin-main の外など — [`with_registering`] がログに残す)。
+    Refused,
+}
+
+/// CLAP `register_fd` / VST3 `registerEventHandler`。同じ持ち主の同じ fd は 1 つまで (CLAP の規定)。
+pub fn register_fd(owner: Owner, fd: i32, flags: u32, target: FdTarget) -> Registered {
+    if fd < 0 {
+        return Registered::InvalidArgument;
+    }
+    with_registering("fd registration", owner, |r| {
+        if r.fds.iter().any(|e| e.owner == owner && e.fd == fd) {
+            return Registered::InvalidArgument;
+        }
+        tracing::debug!(owner = format!("{owner:#x}"), fd, flags, "run loop: fd registered");
+        r.fds.push(FdEntry { owner, fd, flags, target, errored: false });
+        Registered::Yes
+    })
+    .unwrap_or(Registered::Refused)
+}
+
+/// CLAP `modify_fd`。
+pub fn modify_fd(owner: Owner, fd: i32, flags: u32) -> bool {
+    with(|r| match r.fds.iter_mut().find(|e| e.owner == owner && e.fd == fd) {
+        Some(e) => {
+            e.flags = flags;
+            e.errored = false;
+            true
+        }
+        None => false,
+    })
+    .unwrap_or(false)
+}
+
+/// CLAP `unregister_fd`。
+pub fn unregister_fd(owner: Owner, fd: i32) -> bool {
+    let removed = with(|r| take_fds(r, |e| !(e.owner == owner && e.fd == fd))).unwrap_or_default();
+    !removed.is_empty()
+}
+
+/// VST3 `unregisterEventHandler` (その handler の登録を全部)。
+pub fn unregister_fd_handler(owner: Owner, handler: *mut IEventHandler) -> bool {
+    let removed = with(|r| {
+        take_fds(r, |e| !(e.owner == owner && matches!(&e.target, FdTarget::Vst3(h) if h.as_ptr() == handler)))
+    })
+    .unwrap_or_default();
+    !removed.is_empty()
+}
+
+/// CLAP `register_timer` / VST3 `registerTimer`。戻り値は host が振った id。`period_ms` は 1 以上 (0 は呼び側で断る
+/// — VST3 は `kInvalidArgument`、CLAP は規定が無いので 1 ms に丸める)。
+pub fn register_timer(owner: Owner, period_ms: u64, target: TimerTarget) -> Option<u64> {
+    let period = Duration::from_millis(period_ms.max(1));
+    with_registering("timer registration", owner, |r| {
+        let id = r.next_timer_id;
+        r.next_timer_id += 1;
+        tracing::debug!(owner = format!("{owner:#x}"), id, period_ms, "run loop: timer registered");
+        r.timers.push(TimerEntry { owner, id, period, next: Instant::now() + period, target });
+        id
+    })
+}
+
+/// CLAP `unregister_timer`。
+pub fn unregister_timer(owner: Owner, id: u64) -> bool {
+    let removed = with(|r| take_timers(r, |t| !(t.owner == owner && t.id == id))).unwrap_or_default();
+    !removed.is_empty()
+}
+
+/// VST3 `unregisterTimer` (その handler の登録を全部)。
+pub fn unregister_timer_handler(owner: Owner, handler: *mut ITimerHandler) -> bool {
+    let removed = with(|r| {
+        take_timers(r, |t| !(t.owner == owner && matches!(&t.target, TimerTarget::Vst3(h) if h.as_ptr() == handler)))
+    })
+    .unwrap_or_default();
+    !removed.is_empty()
+}
+
+/// `owner` の登録を全部外す (そのプラグインを消す直前・直後)。
+pub fn purge(owner: Owner) {
+    let removed = with(|r| (take_fds(r, |e| e.owner != owner), take_timers(r, |t| t.owner != owner)));
+    let Some((fds, timers)) = removed else { return };
+    let n = fds.len() + timers.len();
+    if n > 0 {
+        tracing::info!(owner = format!("{owner:#x}"), n, "run loop: dropped registrations the plugin left behind");
+    }
+    // 借用の外で落とす (module doc)。
+    drop((fds, timers));
+}
+
+/// poll の集合に、登録された fd を足す (`out` の末尾へ。[`dispatch`] は fd で突き合わせる)。
+pub fn append_pollfds(out: &mut Vec<libc::pollfd>) {
+    with(|r| {
+        for e in r.fds.iter().filter(|e| !e.errored) {
+            let mut events = 0;
+            if e.flags & CLAP_POSIX_FD_READ != 0 {
+                events |= libc::POLLIN;
+            }
+            if e.flags & CLAP_POSIX_FD_WRITE != 0 {
+                events |= libc::POLLOUT;
+            }
+            out.push(libc::pollfd { fd: e.fd, events, revents: 0 });
+        }
+    });
+}
+
+/// 一番近いタイマーの期限。
+pub fn next_deadline() -> Option<Instant> {
+    with(|r| r.timers.iter().map(|t| t.next).min()).flatten()
+}
+
+/// poll の結果 (`polled` = [`append_pollfds`] が足した分) と期限の来たタイマーをプラグインへ配る。
+///
+/// poll の結果とは **fd で** 突き合わせる (位置ではない): `append_pollfds` から ここまでの間に X11 の event を
+/// 配っていて (`os_loop`)、その中でプラグインが登録 / 解除しうる。
+pub fn dispatch(polled: &[libc::pollfd], now: Instant) {
+    // 写し取ってから借用を手放す (配っている間の登録 / 解除で RefCell が衝突しないように)。
+    let (ready, closed) = with(|r| {
+        let closed = take_fds(r, |e| !polled.iter().any(|p| p.fd == e.fd && p.revents & libc::POLLNVAL != 0));
+        let mut ready: Vec<(Owner, i32, u32, FdTarget)> = Vec::new();
+        for e in r.fds.iter_mut().filter(|e| !e.errored) {
+            let Some(p) = polled.iter().find(|p| p.fd == e.fd && p.revents != 0) else { continue };
+            let mut flags = 0;
+            if p.revents & libc::POLLIN != 0 {
+                flags |= CLAP_POSIX_FD_READ;
+            }
+            if p.revents & libc::POLLOUT != 0 {
+                flags |= CLAP_POSIX_FD_WRITE;
+            }
+            if p.revents & (libc::POLLERR | libc::POLLHUP) != 0 {
+                flags |= CLAP_POSIX_FD_ERROR;
+                // 知らせるのは 1 回 (module doc)。プラグインが `modify_fd` / 登録し直すまで poll に載せない。
+                e.errored = true;
+                tracing::warn!(owner = format!("{:#x}", e.owner), fd = e.fd, revents = p.revents, "run loop: fd hung up / errored");
+            }
+            ready.push((e.owner, e.fd, flags, e.target.clone()));
+        }
+        (ready, closed)
+    })
+    .unwrap_or_default();
+    for e in &closed {
+        tracing::warn!(owner = format!("{:#x}", e.owner), fd = e.fd, "run loop: fd closed while registered (POLLNVAL); unregistered");
+    }
+    drop(closed);
+    for (owner, fd, flags, target) in ready {
+        let still = with(|r| r.fds.iter().any(|e| e.owner == owner && e.fd == fd)).unwrap_or(false);
+        if !still {
+            continue;
+        }
+        match target {
+            FdTarget::Clap { plugin } => clap_on_fd(plugin(owner), fd, flags),
+            // VST3 は「読めるようになった」の知らせだけ (`IEventHandler::onFDIsSet`)。
+            FdTarget::Vst3(handler) => unsafe { handler.onFDIsSet(fd) },
+        }
+    }
+
+    let due: Vec<(Owner, u64, TimerTarget)> = with(|r| {
+        let mut due = Vec::new();
+        for t in &mut r.timers {
+            if t.next <= now {
+                // 寝過ごした分を連打しない (次の期限は今から数える)。
+                t.next = now + t.period;
+                due.push((t.owner, t.id, t.target.clone()));
+            }
+        }
+        due
+    })
+    .unwrap_or_default();
+    for (owner, id, target) in due {
+        let still = with(|r| r.timers.iter().any(|t| t.owner == owner && t.id == id)).unwrap_or(false);
+        if !still {
+            continue;
+        }
+        match target {
+            TimerTarget::Clap { plugin } => clap_on_timer(plugin(owner), id),
+            TimerTarget::Vst3(handler) => unsafe { handler.onTimer() },
+        }
+    }
+}
+
+fn clap_on_fd(plugin: *const clap_plugin, fd: i32, flags: u32) {
+    if plugin.is_null() {
+        return;
+    }
+    // SAFETY: 登録の持ち主の plugin はまだ生きている (消す前に `purge` する)。拡張は配るときに引く。
+    unsafe {
+        let Some(get) = (*plugin).get_extension else { return };
+        let ext = get(plugin, CLAP_EXT_POSIX_FD_SUPPORT.as_ptr()).cast::<clap_plugin_posix_fd_support>();
+        if let Some(on_fd) = ext.as_ref().and_then(|e| e.on_fd) {
+            on_fd(plugin, fd, flags);
+        }
+    }
+}
+
+fn clap_on_timer(plugin: *const clap_plugin, id: u64) {
+    if plugin.is_null() {
+        return;
+    }
+    // SAFETY: 同上。`timer_id` は `clap_id` (u32) — `register_timer` で振った id は u32 に収まる範囲だけ渡す。
+    unsafe {
+        let Some(get) = (*plugin).get_extension else { return };
+        let ext = get(plugin, CLAP_EXT_TIMER_SUPPORT.as_ptr()).cast::<clap_plugin_timer_support>();
+        if let (Some(on_timer), Ok(id)) = (ext.as_ref().and_then(|e| e.on_timer), u32::try_from(id)) {
+            on_timer(plugin, id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn no_plugin(_: Owner) -> *const clap_plugin {
+        std::ptr::null()
+    }
+
+    #[test]
+    fn 登録は_enter_の間だけ受け付け_purge_で持ち主の分が消える() {
+        assert!(register_timer(1, 10, TimerTarget::Clap { plugin: no_plugin }).is_none(), "enter 前は断る");
+        let _entered = enter();
+        let a = register_timer(1, 10, TimerTarget::Clap { plugin: no_plugin }).unwrap();
+        let b = register_timer(2, 5, TimerTarget::Clap { plugin: no_plugin }).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(register_fd(1, 0, CLAP_POSIX_FD_READ, FdTarget::Clap { plugin: no_plugin }), Registered::Yes);
+        assert_eq!(
+            register_fd(1, 0, CLAP_POSIX_FD_READ, FdTarget::Clap { plugin: no_plugin }),
+            Registered::InvalidArgument,
+            "同じ fd は 1 つまで"
+        );
+        let mut fds = Vec::new();
+        append_pollfds(&mut fds);
+        assert_eq!(fds.len(), 1);
+        assert_eq!(fds[0].events, libc::POLLIN);
+        assert!(next_deadline().is_some());
+        purge(1);
+        let mut fds = Vec::new();
+        append_pollfds(&mut fds);
+        assert!(fds.is_empty());
+        assert!(!unregister_timer(1, a), "purge で消えている");
+        assert!(unregister_timer(2, b));
+        assert!(next_deadline().is_none());
+    }
+}

@@ -28,6 +28,12 @@ tracing.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
 
+# ALSA のコールバックのスレッドは cpal が作るので、RT への昇格 (rtkit) も cpal に頼む — 作ったところで
+# 昇格させ、こちらのコールバックの中では「入っているか」を見るだけにする (`common::rt_thread` の module doc)。
+# Windows は自前で MMCSS に入れるので付けない (付けると cpal と二重になる)。
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { workspace = true, features = ["audio_thread_priority"] }
+
 [features]
 # Debug-only: detects heap allocations in audio worker threads at
 # runtime. Build with `--features rt-assert` to catch RT violations
@@ -36,3 +42,7 @@ windows.workspace = true
 # vendored C++ エンジンの確保を見られないので、両方揃って初めて
 # 「RT で誰も確保しない」 を機械検査できる。
 rt-assert = ["dep:assert_no_alloc", "signalsmith-sys/alloc-count"]
+
+# audio_worker の検査が worker の thread を signal で止める (`audio_worker::tests::suspend`)。
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc.workspace = true

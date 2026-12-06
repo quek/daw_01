@@ -29,7 +29,13 @@ windows.workspace = true
 
 # shmem.rs の POSIX 実装 (shm_open/mmap)。Windows ビルドでは一切引かれない。
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc.workspace = true
+
+# 音を描くスレッドの RT 昇格 (`rt_thread`)。Linux は rtkit (D-Bus) 経由で SCHED_RR に入れる
+# (一般ユーザーは RLIMIT_RTPRIO が 0 なので、自分で sched_setscheduler しても断られる)。
+# cpal の ALSA のコールバックのスレッドを昇格させるのも同じ crate (daw_audio の cpal feature)。
+[target.'cfg(target_os = "linux")'.dependencies]
+audio_thread_priority = "0.34"
 
 [dev-dependencies]
 hound.workspace = true

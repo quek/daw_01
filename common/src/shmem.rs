@@ -10,11 +10,12 @@
 //!   named section + `MapViewOfFile`。view は 64 KiB (システム割り当て粒度) 境界に
 //!   align される (各 bridge 構造体の align 要件を自明に満たす)。全プロセスがハンドルを
 //!   閉じるとカーネルが自動回収する。
-//! - Unix (実機未検証): POSIX `shm_open` + `mmap`。名前は `/dev/shm` に残り続けるので、**作成者が drop で
-//!   `shm_unlink` する** — Windows の「作成者が閉じたら (他に握り手が居なければ) 名前が消える」と同じ寿命に
-//!   なり、map 済みの領域は握り手が munmap するまで生きる。名前は世代入りで作り直しごとに変わるので、unlink
-//!   しないと作り直すたびに `/dev/shm` にエントリ (とその実メモリ) が溜まる。プロセスが異常終了した場合だけは
-//!   エントリが残る (名前に pid が入るので次のセッションとは衝突しない)。
+//! - Unix: POSIX `shm_open` + `mmap`。名前は `/dev/shm` に残り続けるので、**作成者が drop で `shm_unlink`
+//!   する** — Windows の「作成者が閉じたら (他に握り手が居なければ) 名前が消える」と同じ寿命になり、map 済みの
+//!   領域は握り手が munmap するまで生きる。名前は世代入りで作り直しごとに変わるので、unlink しないと作り直す
+//!   たびに `/dev/shm` にエントリ (とその実メモリ) が溜まる。プロセスが異常終了した (drop が走らない) 分は
+//!   [`reclaim_orphans`] が各プロセスの起動時に回収する — 放っておくと再起動まで tmpfs のメモリを持ち続け、
+//!   pid が再利用されたときに同じ名前の `create` (O_EXCL) が失敗する。
 //!
 //! `create` は「新規作成のみ、既存名なら失敗」(旧 `ShmemConf::create` と同じ invariant)。
 //! `open` は既存 region への attach + 実サイズが `min_size` 以上であることの検証まで行う
@@ -296,11 +297,72 @@ mod imp {
 
 pub use imp::NamedShmem;
 
+/// 異常終了したプロセスが残した名前を消す (module doc)。**プロセスの頭で、自分の名前を 1 つも作る前に呼ぶ。**
+///
+/// daw_01 の名前は `daw_01_<種類>_<pid>[_…]` (`common::plugin_ref` の命名契約。`<種類>` は数字だけの区切りを
+/// 含まない) で、`<pid>` はその名前の世代を持つプロセス (daw_gui か plugin_host)。消すのは `<pid>` が
+/// - 自分 = 前に同じ pid だった、もう居ないプロセスの残り (自分はまだ何も作っていない)。
+/// - もう居ない (`kill(pid, 0)` が `ESRCH`)。
+///
+/// 他人の生きている名前は消さない。消しても map 済みの領域はそのまま使えるので、まだ握っている相手も壊れない。
+/// Windows は何もしない (名前は握り手が居なくなれば kernel が消す)。
+pub fn reclaim_orphans() {
+    #[cfg(unix)]
+    {
+        let Ok(entries) = std::fs::read_dir("/dev/shm") else { return };
+        let me = std::process::id();
+        let mut reclaimed = 0usize;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Some(pid) = orphan_owner(name) else { continue };
+            // SAFETY: signal 0 = 送らずに居るかだけ見る。
+            let gone = pid == me || (unsafe { libc::kill(pid.cast_signed(), 0) } != 0
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH));
+            if !gone {
+                continue;
+            }
+            let Ok(cname) = std::ffi::CString::new(format!("/{name}")) else { continue };
+            // SAFETY: NUL 終端の名前を渡すだけ。
+            if unsafe { libc::shm_unlink(cname.as_ptr()) } == 0 {
+                reclaimed += 1;
+            }
+        }
+        if reclaimed > 0 {
+            tracing::info!(reclaimed, "removed shared memory left by daw_01 processes that exited abnormally");
+        }
+    }
+}
+
+/// `daw_01_<種類>_<pid>[_…]` の `<pid>` (最初の数字だけの区切り)。daw_01 の名前でなければ `None`。
+#[cfg(unix)]
+fn orphan_owner(name: &str) -> Option<u32> {
+    name.strip_prefix("daw_01_")?
+        .split('_')
+        .find(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))?
+        .parse()
+        .ok()
+}
+
 /// create → open → 双方向書き込み可視、の同一プロセス内 round-trip。
 /// (クロスプロセスの実挙動は daw_gui 実機 smoke で検証する。)
 #[cfg(test)]
 mod tests {
     use super::NamedShmem;
+    #[cfg(unix)]
+    use super::orphan_owner;
+
+    /// 命名契約 (`common::plugin_ref`) の名前から持ち主の pid を取り出す — `<種類>` に `_` を含む名前、世代や
+    /// plane の番号が後ろに続く名前。daw_01 の名前でないものは触らない。
+    #[cfg(unix)]
+    #[test]
+    fn orphan_owner_は種類の後の最初の数字を持ち主の_pid_とみなす() {
+        assert_eq!(orphan_owner(&crate::plugin_ref::process_data_shmem_id(123, 5, 17)), Some(123));
+        assert_eq!(orphan_owner(&crate::plugin_ref::worker_wake_event_name(42, 3, 0)), Some(42));
+        assert_eq!(orphan_owner(&crate::audio_bridge::plane::plane_shmem_id("daw_01_audio_7", 9)), Some(7));
+        assert_eq!(orphan_owner("daw01_shmem_test_x_1"), None);
+        assert_eq!(orphan_owner("pulse-shm-1234"), None);
+    }
 
     fn unique_name(tag: &str) -> String {
         format!("daw01_shmem_test_{tag}_{}", std::process::id())

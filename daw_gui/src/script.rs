@@ -59,6 +59,11 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     ("setSlotPlugin", daw_set_slot_plugin, 5),
     ("waitForPluginLoaded", daw_wait_for_plugin_loaded, 3),
     ("waitForPluginLatency", daw_wait_for_plugin_latency, 3),
+    ("openSlotGui", daw_open_slot_gui, 2),
+    ("setPluginSendAllKeys", daw_set_plugin_send_all_keys, 3),
+    ("osFileDrag", daw_os_file_drag, 1),
+    ("waitForSlotGuiGeometry", daw_wait_for_slot_gui_geometry, 3),
+    ("closeSlotGui", daw_close_slot_gui, 2),
     ("exportWav", daw_export_wav, 2),
     // ----- headless export-range test harness ----------------
     ("loadSongFile", daw_load_song_file, 1),
@@ -327,6 +332,95 @@ fn daw_set_slot_plugin(
             initial_state: None,
             generation,
         });
+        Ok(())
+    })
+    .map_err(js_native)?;
+    Ok(JsValue::undefined())
+}
+
+/// `daw.openSlotGui(track, index)` — その device のプラグインのエディタ窓を開く (UI のボタンと同じ
+/// `AppData::open_slot_gui`。窓を作るのは plugin_host)。開けたかは [`daw_wait_for_slot_gui_geometry`] で待つ。
+fn daw_open_slot_gui(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let track_id = u32::try_from_js(args.get_or_undefined(0), ctx)?;
+    let index = u32::try_from_js(args.get_or_undefined(1), ctx)?;
+    with_app(move |app, _, _| -> Result<(), String> {
+        let device_id = device_id_at_app(app, track_id, index)
+            .ok_or_else(|| format!("openSlotGui: no device at (track {track_id}, index {index})"))?;
+        app.open_slot_gui(device_id);
+        Ok(())
+    })
+    .map_err(js_native)?;
+    Ok(JsValue::undefined())
+}
+
+/// `daw.setPluginSendAllKeys(track, index, enabled)` — デバイス行の ⌨ (「全キーをプラグインへ」、r.md #36) と同じ口
+/// (`AppData::set_plugin_send_all_keys`)。
+fn daw_set_plugin_send_all_keys(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let track_id = u32::try_from_js(args.get_or_undefined(0), ctx)?;
+    let index = u32::try_from_js(args.get_or_undefined(1), ctx)?;
+    let enabled = args
+        .get(2)
+        .and_then(JsValue::as_boolean)
+        .ok_or_else(|| JsNativeError::typ().with_message("setPluginSendAllKeys: third argument must be a boolean"))?;
+    with_app(move |app, _, _| -> Result<(), String> {
+        let device_id = device_id_at_app(app, track_id, index)
+            .ok_or_else(|| format!("setPluginSendAllKeys: no device at (track {track_id}, index {index})"))?;
+        app.set_plugin_send_all_keys(device_id, enabled);
+        Ok(())
+    })
+    .map_err(js_native)?;
+    Ok(JsValue::undefined())
+}
+
+/// `daw.osFileDrag(path)` — アレンジのクリップを窓の外へ出したときと同じ OS のファイルドラッグ (r.md #141) を、
+/// 次のフレームで始める (`ui_ephemeral.pending_os_file_drag` — runner が描画の後に行う。`--gui` のときだけ)。
+/// ドラッグはマウスの主ボタンが押されている間続くので、呼ぶ前にボタンを押しておく (XTEST など)。
+fn daw_os_file_drag(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let path = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
+    with_app(move |app, _, _| app.ui_ephemeral.pending_os_file_drag = vec![std::path::PathBuf::from(path)]);
+    Ok(JsValue::undefined())
+}
+
+/// `daw.waitForSlotGuiGeometry(track, index, timeoutMs)` — plugin_host がエディタ窓を開いて報告する
+/// ジオメトリ (`PluginEvent::SlotGuiGeometry`) を待ち、`{x, y, width, height}` の JSON を返す。
+fn daw_wait_for_slot_gui_geometry(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let track_id = u32::try_from_js(args.get_or_undefined(0), ctx)?;
+    let want_index = u32::try_from_js(args.get_or_undefined(1), ctx)?;
+    let timeout_ms = u64::try_from_js(args.get_or_undefined(2), ctx).unwrap_or(30_000);
+    let want_device = with_app(move |app, _, _| device_id_at_app(app, track_id, want_index));
+    let got = with_host(|h| -> Result<ChildEvent> {
+        let want_device = want_device
+            .ok_or_else(|| anyhow!("waitForSlotGuiGeometry: no device at (track {track_id}, index {want_index})"))?;
+        h.pump_until(
+            |msg| {
+                matches!(
+                    msg,
+                    ChildEvent::Plugin(PluginEvent::SlotGuiGeometry { device: DeviceAddr { device_id, .. }, .. })
+                        if *device_id == want_device
+                )
+            },
+            Duration::from_millis(timeout_ms),
+        )
+    })
+    .map_err(|e| JsError::from_native(JsNativeError::error().with_message(format!("waitForSlotGuiGeometry: {e}"))))?;
+    let ChildEvent::Plugin(PluginEvent::SlotGuiGeometry { geometry, .. }) = got else {
+        unreachable!("pump_until returned a message the predicate rejected");
+    };
+    let json = format!(
+        r#"{{"x":{},"y":{},"width":{},"height":{}}}"#,
+        geometry.x, geometry.y, geometry.width, geometry.height
+    );
+    Ok(JsValue::from(js_string!(json)))
+}
+
+/// `daw.closeSlotGui(track, index)` — その device のエディタ窓を閉じる (UI と同じ `cleanup_slot_gui`)。
+fn daw_close_slot_gui(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let track_id = u32::try_from_js(args.get_or_undefined(0), ctx)?;
+    let index = u32::try_from_js(args.get_or_undefined(1), ctx)?;
+    with_app(move |app, _, _| -> Result<(), String> {
+        let device_id = device_id_at_app(app, track_id, index)
+            .ok_or_else(|| format!("closeSlotGui: no device at (track {track_id}, index {index})"))?;
+        app.cleanup_slot_gui(device_id);
         Ok(())
     })
     .map_err(js_native)?;

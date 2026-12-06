@@ -10,6 +10,7 @@ use clap_sys::ext::params::{CLAP_EXT_PARAMS, CLAP_PARAM_RESCAN_ALL, CLAP_PARAM_R
 use clap_sys::ext::state::{CLAP_EXT_STATE, clap_host_state};
 use clap_sys::ext::thread_check::{CLAP_EXT_THREAD_CHECK, clap_host_thread_check};
 use clap_sys::host::clap_host;
+use clap_sys::plugin::clap_plugin;
 use clap_sys::version::CLAP_VERSION;
 
 use crate::plugin_instance::HostCallbacks;
@@ -45,6 +46,24 @@ fn is_audio_thread_tls() -> bool {
     IS_AUDIO_THREAD.with(|c| c.get())
 }
 
+/// エディタを埋め込む窓の種類 (CLAP `gui.h`: `CLAP_WINDOW_API_WIN32` = HWND / `CLAP_WINDOW_API_X11` = X11 の
+/// Window id)。エディタ窓は daw_plugin_host が作る top-level (`crate::editor_window`)。
+#[cfg(windows)]
+pub(crate) const WINDOW_API: &CStr = clap_sys::ext::gui::CLAP_WINDOW_API_WIN32;
+#[cfg(target_os = "linux")]
+pub(crate) const WINDOW_API: &CStr = clap_sys::ext::gui::CLAP_WINDOW_API_X11;
+
+/// `gui.set_parent` に渡す窓 (`window` = Windows: HWND / Linux: X11 の Window id。`u64` で受ける)。
+pub(crate) fn host_window(window: u64) -> clap_sys::ext::gui::clap_window {
+    clap_sys::ext::gui::clap_window {
+        api: WINDOW_API.as_ptr(),
+        #[cfg(windows)]
+        specific: clap_sys::ext::gui::clap_window_handle { win32: window as *mut c_void },
+        #[cfg(target_os = "linux")]
+        specific: clap_sys::ext::gui::clap_window_handle { x11: window as clap_sys::ext::gui::clap_xwnd },
+    }
+}
+
 const NAME: &CStr = c"daw_01";
 const VENDOR: &CStr = c"daw_01";
 const URL: &CStr = c"";
@@ -64,7 +83,15 @@ pub struct Host {
     pub clap_params: clap_host_params,
     pub clap_note_name: clap_host_note_name,
     pub clap_state: clap_host_state,
+    /// Linux: プラグインの GUI の fd / タイマーを plugin-main の run loop に載せる口 (`crate::run_loop`)。
+    #[cfg(target_os = "linux")]
+    pub clap_posix_fd: clap_sys::ext::posix_fd_support::clap_host_posix_fd_support,
+    #[cfg(target_os = "linux")]
+    pub clap_timer: clap_sys::ext::timer_support::clap_host_timer_support,
     pub callbacks: HostCallbacks,
+    /// この host を渡して作った plugin (`create_plugin` の戻りを [`Self::set_plugin`] で入れる)。run loop が
+    /// fd / タイマーを配る相手を、持ち主 (= この host の番地) から引くのに使う。
+    plugin: Cell<*const clap_plugin>,
 }
 
 impl Host {
@@ -107,12 +134,35 @@ impl Host {
             clap_state: clap_host_state {
                 mark_dirty: Some(state_mark_dirty),
             },
+            #[cfg(target_os = "linux")]
+            clap_posix_fd: clap_sys::ext::posix_fd_support::clap_host_posix_fd_support {
+                register_fd: Some(linux::register_fd),
+                modify_fd: Some(linux::modify_fd),
+                unregister_fd: Some(linux::unregister_fd),
+            },
+            #[cfg(target_os = "linux")]
+            clap_timer: clap_sys::ext::timer_support::clap_host_timer_support {
+                register_timer: Some(linux::register_timer),
+                unregister_timer: Some(linux::unregister_timer),
+            },
             callbacks,
+            plugin: Cell::new(std::ptr::null()),
         });
         // Point host_data at the Box's heap allocation so the extension
         // callbacks can recover `&Host` from `*const clap_host`.
         host.clap.host_data = std::ptr::from_mut(&mut *host) as *mut c_void;
         host
+    }
+
+    /// `create_plugin` が返した plugin を覚える (run loop の配り先)。
+    pub fn set_plugin(&self, plugin: *const clap_plugin) {
+        self.plugin.set(plugin);
+    }
+
+    /// run loop の登録の持ち主 (`crate::run_loop::Owner`) = この host の番地。
+    #[cfg(target_os = "linux")]
+    pub fn run_loop_owner(&self) -> crate::run_loop::Owner {
+        std::ptr::from_ref(self) as usize
     }
 
     /// Recovers `&Host` from a CLAP callback's `*const clap_host`. Returns
@@ -131,6 +181,15 @@ impl Host {
             return None;
         }
         Some(unsafe { &*(data as *const Self) })
+    }
+}
+
+/// Linux: 解除し忘れた fd / タイマーを run loop から外す (消えた plugin へ配らない)。host は plugin の
+/// `destroy` の後に落ちる (`ClapPlugin` の field) — `init` に失敗して plugin を作り損ねた経路も含めて。
+#[cfg(target_os = "linux")]
+impl Drop for Host {
+    fn drop(&mut self) {
+        crate::run_loop::purge(self.run_loop_owner());
     }
 }
 
@@ -165,7 +224,75 @@ unsafe extern "C" fn get_extension(
     if id_cstr == CLAP_EXT_STATE {
         return std::ptr::from_ref(&this.clap_state) as *const c_void;
     }
+    #[cfg(target_os = "linux")]
+    {
+        if id_cstr == clap_sys::ext::posix_fd_support::CLAP_EXT_POSIX_FD_SUPPORT {
+            return std::ptr::from_ref(&this.clap_posix_fd) as *const c_void;
+        }
+        if id_cstr == clap_sys::ext::timer_support::CLAP_EXT_TIMER_SUPPORT {
+            return std::ptr::from_ref(&this.clap_timer) as *const c_void;
+        }
+    }
     std::ptr::null()
+}
+
+/// Linux: `ext/posix-fd-support.h` / `ext/timer-support.h` の host 側 (`[main-thread]`)。登録簿は
+/// [`crate::run_loop`]、持ち主はこの host の番地。plugin-main 以外のスレッドからの登録は run loop が断る。
+#[cfg(target_os = "linux")]
+mod linux {
+    use clap_sys::ext::posix_fd_support::clap_posix_fd_flags;
+    use clap_sys::host::clap_host;
+    use clap_sys::id::clap_id;
+    use clap_sys::plugin::clap_plugin;
+
+    use super::Host;
+    use crate::run_loop::{self, FdTarget, Owner, TimerTarget};
+
+    /// 持ち主 (host の番地) から、その host で作った plugin を引く (run loop が配るときに呼ぶ)。
+    fn plugin_of(owner: Owner) -> *const clap_plugin {
+        // SAFETY: 持ち主の host はその登録より長く生きる (plugin を消した後に `run_loop::purge` する)。
+        unsafe { (*(owner as *const Host)).plugin.get() }
+    }
+
+    fn owner(host: *const clap_host) -> Option<Owner> {
+        // SAFETY: CLAP が渡した host (このプロセスの `Host::new` が作ったもの)。
+        unsafe { Host::from_clap(host) }.map(Host::run_loop_owner)
+    }
+
+    pub(super) unsafe extern "C" fn register_fd(host: *const clap_host, fd: i32, flags: clap_posix_fd_flags) -> bool {
+        owner(host).is_some_and(|o| {
+            run_loop::register_fd(o, fd, flags, FdTarget::Clap { plugin: plugin_of }) == run_loop::Registered::Yes
+        })
+    }
+
+    pub(super) unsafe extern "C" fn modify_fd(host: *const clap_host, fd: i32, flags: clap_posix_fd_flags) -> bool {
+        owner(host).is_some_and(|o| run_loop::modify_fd(o, fd, flags))
+    }
+
+    pub(super) unsafe extern "C" fn unregister_fd(host: *const clap_host, fd: i32) -> bool {
+        owner(host).is_some_and(|o| run_loop::unregister_fd(o, fd))
+    }
+
+    pub(super) unsafe extern "C" fn register_timer(host: *const clap_host, period_ms: u32, timer_id: *mut clap_id) -> bool {
+        let Some(o) = owner(host) else { return false };
+        if timer_id.is_null() {
+            return false;
+        }
+        let Some(id) = run_loop::register_timer(o, u64::from(period_ms), TimerTarget::Clap { plugin: plugin_of }) else {
+            return false;
+        };
+        let Ok(id) = clap_id::try_from(id) else {
+            run_loop::unregister_timer(o, id);
+            return false;
+        };
+        // SAFETY: null は上で弾いた。plugin が渡した出力先。
+        unsafe { *timer_id = id };
+        true
+    }
+
+    pub(super) unsafe extern "C" fn unregister_timer(host: *const clap_host, timer_id: clap_id) -> bool {
+        owner(host).is_some_and(|o| run_loop::unregister_timer(o, u64::from(timer_id)))
+    }
 }
 
 // --- clap_host_thread_check entries --------------------------------------

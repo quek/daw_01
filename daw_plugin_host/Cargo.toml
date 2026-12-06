@@ -36,5 +36,14 @@ vst3.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+# plugin-main の待ち (eventfd / poll) と、wedge 時の `_exit`。
+libc.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# プラグインのエディタ窓 (X11 の top-level、`editor_window_linux.rs`)。pure Rust の接続 (libxcb 不要)。
+# `xinput`: ユーザーがエディタ窓に触れたかを XInput2 の raw 入力で知る (r.md #160 の `user_edit`)。
+x11rb.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true

@@ -30,16 +30,15 @@ use vst3::{
     Steinberg::{
         FUnknown, IBStream, IPlugView, IPlugViewContentScaleSupport,
         IPlugViewContentScaleSupportTrait, IPlugViewTrait, IPluginBaseTrait, IPluginFactory,
-        IPluginFactoryTrait, PClassInfo, TUID, ViewRect, kNotImplemented, kPlatformTypeHWND,
-        kResultOk, kResultTrue,
+        IPluginFactoryTrait, PClassInfo, TUID, ViewRect, kNotImplemented, kResultOk, kResultTrue,
         Vst::{
-            AudioBusBuffers, AudioBusBuffers__type0, BusDirection, BusDirections_, BusInfo,
+            AudioBusBuffers, AudioBusBuffers__type0, BusDirection, BusInfo,
             Event, Event__type0, Event_, IAudioProcessor, IAudioProcessorTrait, IComponent,
             IComponentTrait, IConnectionPoint, IConnectionPointTrait, IEditController,
-            IEditControllerTrait, IEventList, IParameterChanges, MediaTypes_, NoteOffEvent,
+            IEditControllerTrait, IEventList, IParameterChanges, NoteOffEvent,
             NoteOnEvent, ParameterInfo, ParameterInfo_::ParameterFlags_, ProcessContext,
-            ProcessContext_::StatesAndFlags_, ProcessData, ProcessModes_, ProcessSetup,
-            SpeakerArr, SpeakerArrangement, SymbolicSampleSizes_,
+            ProcessData, ProcessSetup,
+            SpeakerArr, SpeakerArrangement,
         },
     },
 };
@@ -55,7 +54,7 @@ use crate::process_scaffold::{
 use crate::vst3_events::{Vst3InEventList, Vst3OutEventList};
 use crate::vst3_host::{Vst3ComponentHandler, Vst3HostApp, Vst3PlugFrame};
 use crate::vst3_params::{GuiParamEditQueue, Vst3InParamChanges};
-use crate::vst3_stream::{Vst3ReadStream, Vst3WriteStream};
+use crate::{vst3_enums, vst3_stream::{Vst3ReadStream, Vst3WriteStream}};
 
 // ====================================================================
 // Audio half
@@ -309,17 +308,17 @@ impl AudioProcessorHalf for Vst3AudioHalf {
         self.process_context.barPositionMusic = b.bar_start_beats;
         self.process_context.cycleStartMusic = b.loop_start_beats;
         self.process_context.cycleEndMusic = b.loop_end_beats;
-        let mut state = (StatesAndFlags_::kTempoValid
-            | StatesAndFlags_::kTimeSigValid
-            | StatesAndFlags_::kProjectTimeMusicValid
-            | StatesAndFlags_::kBarPositionValid
-            | StatesAndFlags_::kCycleValid
-            | StatesAndFlags_::kContTimeValid) as u32;
+        let mut state = vst3_enums::CTX_TEMPO_VALID
+            | vst3_enums::CTX_TIME_SIG_VALID
+            | vst3_enums::CTX_PROJECT_TIME_MUSIC_VALID
+            | vst3_enums::CTX_BAR_POSITION_VALID
+            | vst3_enums::CTX_CYCLE_VALID
+            | vst3_enums::CTX_CONT_TIME_VALID;
         if b.is_playing {
-            state |= StatesAndFlags_::kPlaying as u32;
+            state |= vst3_enums::CTX_PLAYING;
         }
         if b.cycle_active {
-            state |= StatesAndFlags_::kCycleActive as u32;
+            state |= vst3_enums::CTX_CYCLE_ACTIVE;
         }
         self.process_context.state = state;
 
@@ -334,11 +333,11 @@ impl AudioProcessorHalf for Vst3AudioHalf {
             // を kOffline に切替える (spec 準拠の代替 — `setIoMode` は
             // initialize 前限定)。
             processMode: if self.offline.load(Ordering::Relaxed) {
-                ProcessModes_::kOffline
+                vst3_enums::PROCESS_OFFLINE
             } else {
-                ProcessModes_::kRealtime
+                vst3_enums::PROCESS_REALTIME
             },
-            symbolicSampleSize: SymbolicSampleSizes_::kSample32,
+            symbolicSampleSize: vst3_enums::SAMPLE_32,
             numSamples: frames as i32,
             numInputs: num_inputs,
             numOutputs: self.process_output_bufs.len() as i32,
@@ -415,9 +414,8 @@ impl AudioProcessorHalf for Vst3AudioHalf {
         // Prime the transport block so the very first `process()` already
         // sees `kPlaying` — some plugins (SynthMaster 3) refuse to output
         // anything when `processContext` is null or lacks `kPlaying`.
-        self.process_context.state = (StatesAndFlags_::kPlaying
-            | StatesAndFlags_::kTempoValid
-            | StatesAndFlags_::kTimeSigValid) as u32;
+        self.process_context.state =
+            vst3_enums::CTX_PLAYING | vst3_enums::CTX_TEMPO_VALID | vst3_enums::CTX_TIME_SIG_VALID;
         self.process_context.sampleRate = sample_rate;
         self.process_context.tempo = 120.0;
         self.process_context.timeSigNumerator = 4;
@@ -649,8 +647,8 @@ impl Vst3Plugin {
 
         log_all_buses(&component);
 
-        let input_channels = main_audio_bus_channel_count(&component, BusDirections_::kInput);
-        let output_channels = main_audio_bus_channel_count(&component, BusDirections_::kOutput);
+        let input_channels = main_audio_bus_channel_count(&component, vst3_enums::INPUT);
+        let output_channels = main_audio_bus_channel_count(&component, vst3_enums::OUTPUT);
         let aux_input_channels = aux_input_bus_channels(&component);
         let extra_output_channels = output_bus_extra_channels(&component);
         tracing::info!(
@@ -765,12 +763,12 @@ impl Vst3Plugin {
 /// Audio + Event bus を全 enumerate して 1 件ずつ INFO ログ。
 fn log_all_buses(component: &ComPtr<IComponent>) {
     for (media_label, media) in [
-        ("Audio", MediaTypes_::kAudio),
-        ("Event", MediaTypes_::kEvent),
+        ("Audio", vst3_enums::AUDIO),
+        ("Event", vst3_enums::EVENT),
     ] {
         for (dir_label, dir) in [
-            ("In", BusDirections_::kInput),
-            ("Out", BusDirections_::kOutput),
+            ("In", vst3_enums::INPUT),
+            ("Out", vst3_enums::OUTPUT),
         ] {
             let count = unsafe { component.getBusCount(media, dir) };
             for i in 0..count {
@@ -810,7 +808,7 @@ fn arrangement_for_bus(
 ) -> SpeakerArrangement {
     let mut info: BusInfo = unsafe { std::mem::zeroed() };
     let res = unsafe {
-        component.getBusInfo(MediaTypes_::kAudio, dir, index, &mut info)
+        component.getBusInfo(vst3_enums::AUDIO, dir, index, &mut info)
     };
     if res != kResultOk {
         return fallback;
@@ -831,18 +829,18 @@ fn arrangement_for_bus(
 
 /// PR4 sidechain: enumerate `kAux` input buses' channel counts.
 fn aux_input_bus_channels(component: &ComPtr<IComponent>) -> Vec<u32> {
-    use vst3::Steinberg::Vst::{BusDirections_, BusInfo, BusTypes_, MediaTypes_};
-    let count = unsafe { component.getBusCount(MediaTypes_::kAudio, BusDirections_::kInput) };
+    use vst3::Steinberg::Vst::BusInfo;
+    let count = unsafe { component.getBusCount(vst3_enums::AUDIO, vst3_enums::INPUT) };
     let mut aux: Vec<u32> = Vec::new();
     for i in 0..count {
         let mut info: BusInfo = unsafe { std::mem::zeroed() };
         let res = unsafe {
-            component.getBusInfo(MediaTypes_::kAudio, BusDirections_::kInput, i, &mut info)
+            component.getBusInfo(vst3_enums::AUDIO, vst3_enums::INPUT, i, &mut info)
         };
         if res != vst3::Steinberg::kResultOk {
             continue;
         }
-        if info.busType == BusTypes_::kAux {
+        if info.busType == vst3_enums::BUS_AUX {
             if aux.len() >= common::process_data::MAX_AUX_IN {
                 tracing::warn!(
                     bus_index = i,
@@ -864,7 +862,7 @@ fn main_audio_bus_channel_count(
     component: &ComPtr<IComponent>,
     dir: BusDirection,
 ) -> u32 {
-    let count = unsafe { component.getBusCount(MediaTypes_::kAudio, dir) };
+    let count = unsafe { component.getBusCount(vst3_enums::AUDIO, dir) };
     if count == 0 {
         return 0;
     }
@@ -872,7 +870,7 @@ fn main_audio_bus_channel_count(
     for i in 0..count {
         let mut info: BusInfo = unsafe { std::mem::zeroed() };
         let res = unsafe {
-            component.getBusInfo(MediaTypes_::kAudio, dir, i, &mut info)
+            component.getBusInfo(vst3_enums::AUDIO, dir, i, &mut info)
         };
         if res == kResultOk && info.busType == 0 {
             return info.channelCount.max(0) as u32;
@@ -881,7 +879,7 @@ fn main_audio_bus_channel_count(
     // Pass 2: 何も Main が無ければ index 0 をそのまま採用。
     let mut info: BusInfo = unsafe { std::mem::zeroed() };
     let res = unsafe {
-        component.getBusInfo(MediaTypes_::kAudio, dir, 0, &mut info)
+        component.getBusInfo(vst3_enums::AUDIO, dir, 0, &mut info)
     };
     if res == kResultOk {
         info.channelCount.max(0) as u32
@@ -892,13 +890,13 @@ fn main_audio_bus_channel_count(
 
 /// Channel counts of every output bus *after* index 0.
 fn output_bus_extra_channels(component: &ComPtr<IComponent>) -> Vec<u32> {
-    use vst3::Steinberg::Vst::{BusDirections_, BusInfo, MediaTypes_};
-    let count = unsafe { component.getBusCount(MediaTypes_::kAudio, BusDirections_::kOutput) };
+    use vst3::Steinberg::Vst::BusInfo;
+    let count = unsafe { component.getBusCount(vst3_enums::AUDIO, vst3_enums::OUTPUT) };
     let mut extra: Vec<u32> = Vec::new();
     for i in 1..count {
         let mut info: BusInfo = unsafe { std::mem::zeroed() };
         let res = unsafe {
-            component.getBusInfo(MediaTypes_::kAudio, BusDirections_::kOutput, i, &mut info)
+            component.getBusInfo(vst3_enums::AUDIO, vst3_enums::OUTPUT, i, &mut info)
         };
         extra.push(if res == kResultOk { info.channelCount.max(0) as u32 } else { 0 });
     }
@@ -1049,10 +1047,10 @@ fn enumerate_vst3_params(
 /// instance が `SlotPluginLoaded` で報告する値 ([`crate::plugin_instance::PluginInstance::port_config`])
 /// の両方がこれを使う。
 pub(crate) fn vst3_port_config(component: &ComPtr<IComponent>) -> common::port_config::PortConfig {
-    let ev_in = unsafe { component.getBusCount(MediaTypes_::kEvent, BusDirections_::kInput) };
-    let ev_out = unsafe { component.getBusCount(MediaTypes_::kEvent, BusDirections_::kOutput) };
-    let au_in = unsafe { component.getBusCount(MediaTypes_::kAudio, BusDirections_::kInput) };
-    let au_out = unsafe { component.getBusCount(MediaTypes_::kAudio, BusDirections_::kOutput) };
+    let ev_in = unsafe { component.getBusCount(vst3_enums::EVENT, vst3_enums::INPUT) };
+    let ev_out = unsafe { component.getBusCount(vst3_enums::EVENT, vst3_enums::OUTPUT) };
+    let au_in = unsafe { component.getBusCount(vst3_enums::AUDIO, vst3_enums::INPUT) };
+    let au_out = unsafe { component.getBusCount(vst3_enums::AUDIO, vst3_enums::OUTPUT) };
     common::port_config::PortConfig {
         has_note_input: ev_in > 0,
         has_note_output: ev_out > 0,
@@ -1134,7 +1132,7 @@ fn view_supports_hwnd(controller: &ComPtr<IEditController>) -> bool {
     let Some(view) = (unsafe { ComPtr::<IPlugView>::from_raw(view_raw) }) else {
         return false;
     };
-    let res = unsafe { view.isPlatformTypeSupported(kPlatformTypeHWND) };
+    let res = unsafe { view.isPlatformTypeSupported(vst3_enums::PLATFORM_TYPE) };
     res == kResultTrue || res == kResultOk
 }
 
@@ -1266,16 +1264,16 @@ impl LoadedPlugin for Vst3Plugin {
         // 1. Negotiate speaker arrangements for every audio bus (per spec).
         let stereo: SpeakerArrangement = SpeakerArr::kStereo;
         let in_arr_count = unsafe {
-            self.component.getBusCount(MediaTypes_::kAudio, BusDirections_::kInput)
+            self.component.getBusCount(vst3_enums::AUDIO, vst3_enums::INPUT)
         };
         let out_arr_count = unsafe {
-            self.component.getBusCount(MediaTypes_::kAudio, BusDirections_::kOutput)
+            self.component.getBusCount(vst3_enums::AUDIO, vst3_enums::OUTPUT)
         };
         let mut in_arr: Vec<SpeakerArrangement> = (0..in_arr_count)
-            .map(|i| arrangement_for_bus(&self.component, BusDirections_::kInput, i, stereo))
+            .map(|i| arrangement_for_bus(&self.component, vst3_enums::INPUT, i, stereo))
             .collect();
         let mut out_arr: Vec<SpeakerArrangement> = (0..out_arr_count)
-            .map(|i| arrangement_for_bus(&self.component, BusDirections_::kOutput, i, stereo))
+            .map(|i| arrangement_for_bus(&self.component, vst3_enums::OUTPUT, i, stereo))
             .collect();
         tracing::info!(
             in_count = in_arr_count,
@@ -1298,7 +1296,7 @@ impl LoadedPlugin for Vst3Plugin {
         for i in 0..in_arr_count {
             let mut got: SpeakerArrangement = 0;
             let res = unsafe {
-                self.audio.getBusArrangement(BusDirections_::kInput, i, &mut got)
+                self.audio.getBusArrangement(vst3_enums::INPUT, i, &mut got)
             };
             tracing::info!(
                 dir = "In", index = i, res = format!("{res:#x}"),
@@ -1309,7 +1307,7 @@ impl LoadedPlugin for Vst3Plugin {
         for i in 0..out_arr_count {
             let mut got: SpeakerArrangement = 0;
             let res = unsafe {
-                self.audio.getBusArrangement(BusDirections_::kOutput, i, &mut got)
+                self.audio.getBusArrangement(vst3_enums::OUTPUT, i, &mut got)
             };
             tracing::info!(
                 dir = "Out", index = i, res = format!("{res:#x}"),
@@ -1320,8 +1318,8 @@ impl LoadedPlugin for Vst3Plugin {
 
         // 2. setupProcessing
         let mut setup = ProcessSetup {
-            processMode: ProcessModes_::kRealtime,
-            symbolicSampleSize: SymbolicSampleSizes_::kSample32,
+            processMode: vst3_enums::PROCESS_REALTIME,
+            symbolicSampleSize: vst3_enums::SAMPLE_32,
             maxSamplesPerBlock: max_frames as i32,
             sampleRate: sample_rate,
         };
@@ -1333,8 +1331,8 @@ impl LoadedPlugin for Vst3Plugin {
         );
 
         // 3. Activate every audio + event bus.
-        for dir in [BusDirections_::kInput, BusDirections_::kOutput] {
-            for media in [MediaTypes_::kAudio, MediaTypes_::kEvent] {
+        for dir in [vst3_enums::INPUT, vst3_enums::OUTPUT] {
+            for media in [vst3_enums::AUDIO, vst3_enums::EVENT] {
                 let n = unsafe { self.component.getBusCount(media, dir) };
                 for i in 0..n {
                     unsafe {
@@ -1515,7 +1513,7 @@ impl LoadedPlugin for Vst3Plugin {
         let Some(view) = (unsafe { ComPtr::<IPlugView>::from_raw(view_raw) }) else {
             anyhow::bail!("createView returned null after from_raw");
         };
-        let supported = unsafe { view.isPlatformTypeSupported(kPlatformTypeHWND) };
+        let supported = unsafe { view.isPlatformTypeSupported(vst3_enums::PLATFORM_TYPE) };
         tracing::info!(
             plugin = %self.name,
             supported = format!("{supported:#x}"),
@@ -1596,7 +1594,7 @@ impl LoadedPlugin for Vst3Plugin {
         // と明記していて、attach の内側から来る resize もここで同期処理できねばならない。
         self.editor_hwnd.store(hwnd, Ordering::Release);
         self.editor_session.open();
-        let res = unsafe { view.attached(hwnd as *mut c_void, kPlatformTypeHWND) };
+        let res = unsafe { view.attached(hwnd as *mut c_void, vst3_enums::PLATFORM_TYPE) };
         tracing::info!(
             plugin = %self.name,
             hwnd = format!("{hwnd:#x}"),
@@ -1649,6 +1647,11 @@ impl LoadedPlugin for Vst3Plugin {
                 }
                 self.gui_attached.set(false);
             }
+            // Linux: view が `IRunLoop` で登録した fd / タイマーを外す (解除し忘れた view のコールバックを、消えた
+            // view へ配らない)。**view を release する前に**: handler が view の持ち物で参照数を持たない実装
+            // (固定値を返す addRef / release) だと、view が消えた後の handler の release は解放済みの vtable を呼ぶ。
+            #[cfg(target_os = "linux")]
+            crate::run_loop::purge(self.plug_frame.run_loop_owner());
             // view ComPtr drops -> release.
             drop(view);
         }
@@ -1851,7 +1854,7 @@ fn event_type0_zero() -> Event__type0 {
 /// our format-agnostic `TimedNoteEvent`. Unknown types are dropped silently.
 pub(crate) fn decode_event(ev: &Event) -> Option<TimedNoteEvent> {
     let ty = ev.r#type as u32;
-    if ty == Event_::EventTypes_::kNoteOnEvent as u32 {
+    if ty == vst3_enums::EVENT_NOTE_ON {
         let note: &NoteOnEvent = unsafe { &*(&ev.__field0 as *const _ as *const NoteOnEvent) };
         // 「未指定」 = -1 → 0 に丸める。
         let note_id = note.noteId.max(0) as u32;
@@ -1863,7 +1866,7 @@ pub(crate) fn decode_event(ev: &Event) -> Option<TimedNoteEvent> {
                 velocity: note.velocity as f64,
             },
         })
-    } else if ty == Event_::EventTypes_::kNoteOffEvent as u32 {
+    } else if ty == vst3_enums::EVENT_NOTE_OFF {
         let note: &NoteOffEvent = unsafe { &*(&ev.__field0 as *const _ as *const NoteOffEvent) };
         let note_id = note.noteId.max(0) as u32;
         Some(TimedNoteEvent {

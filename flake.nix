@@ -1,0 +1,102 @@
+{
+  # Linux (NixOS / NixOS-WSL) の開発環境。`nix develop` で入り、中で `make build` / `make run` 等を打つ。
+  # Windows の開発環境は rustup + MSVC で、このファイルは使わない。
+  description = "daw_01 — VOICEVOX 歌声合成を組み込んだ Rust 製 DAW";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # Rust は nixpkgs の rustc ではなく fenix の stable (Windows の rustup stable と同じ版に追従させる)。
+    # x86_64-pc-windows-msvc の std を足すのは、Linux から Windows 向けの型検査
+    # (`cargo check --target x86_64-pc-windows-msvc`) を回して Windows 側を壊していないか確かめるため。
+    fenix = {
+      url = "github:nix-community/fenix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
+
+  outputs = { nixpkgs, fenix, ... }:
+    let
+      system = "x86_64-linux";
+      pkgs = nixpkgs.legacyPackages.${system};
+      fx = fenix.packages.${system};
+      toolchain = fx.combine [
+        fx.stable.cargo
+        fx.stable.rustc
+        fx.stable.rust-src
+        fx.stable.clippy
+        fx.stable.rustfmt
+        fx.targets.x86_64-pc-windows-msvc.stable.rust-std
+      ];
+      # 動画 (rsmpeg = FFmpeg 7.1 の ABI)。Windows は BtbN の LGPL 版を third_party に置くが、Linux は nixpkgs の
+      # 7.1 系 (flake.lock で版が固定される)。--enable-gpl の build だが daw_01 自体が GPL-3.0-or-later (NOTICE)。
+      ffmpeg = pkgs.ffmpeg_7-headless;
+      # WSLg: ALSA の既定 (cpal の出入り口) を WSLg の PulseAudio ($PULSE_SERVER) へ向けた alsa.conf。NixOS-WSL の
+      # /etc/alsa/conf.d は既定を PipeWire にするが、PipeWire には WSLg への sink が無いので鳴らない。後ろに上書きを
+      # 重ねるだけでは効かない (/etc/alsa/conf.d は alsa.conf の @hooks で最後に読まれ、そちらが勝つ) ので、標準の
+      # alsa.conf から /etc/alsa/conf.d の読み込みを外し、既定を pulse にする。外し損ねたら build で落とす。
+      alsaWslg = pkgs.runCommand "alsa-wslg.conf" { } ''
+        sed '\|"/etc/alsa/conf.d"|d' ${pkgs.alsa-lib}/share/alsa/alsa.conf > $out
+        if grep -q '"/etc/alsa/conf.d"' $out; then
+          echo "alsa-wslg.conf: could not drop /etc/alsa/conf.d from alsa.conf" >&2
+          exit 1
+        fi
+        printf '%s\n' 'pcm.!default { type pulse }' 'ctl.!default { type pulse }' >> $out
+      '';
+      # 実行時に dlopen されるもの (winit の X11 / Wayland、wgpu の Vulkan / GL)。
+      # NixOS には /usr/lib が無いので LD_LIBRARY_PATH で渡す。
+      runtimeLibs = with pkgs; [
+        libxkbcommon
+        wayland
+        vulkan-loader
+        libGL
+        libx11
+        libxcursor
+        libxi
+        libxrandr
+        libxcb
+      ];
+    in
+    {
+      devShells.${system}.default = pkgs.mkShell {
+        nativeBuildInputs = with pkgs; [
+          toolchain
+          pkg-config
+          gnumake
+          git
+          python3
+          cargo-deny # make audit / license-check
+          # rfd (0.15、既定の xdg-portal backend) のダイアログ: 確認・通知のダイアログは常に zenity を起こし、ファイルの
+          # ダイアログも xdg-desktop-portal が居なければ zenity に落ちる (どちらも無いと黙って Cancel 扱い)。
+          zenity
+        ];
+        buildInputs = with pkgs; [
+          alsa-lib # cpal / midir (ALSA)
+          alsa-plugins # ALSA → PulseAudio (WSLg) の中継 (pcm "pulse")
+          dbus # audio_thread_priority (rtkit 経由の RT 昇格)
+          openssl # reqwest (native-tls)
+          ffmpeg.lib
+          ffmpeg.dev
+        ] ++ runtimeLibs;
+        # ALSA の plugin (libasound_module_pcm_pulse.so) の置き場。NixOS は既定の検索先に無い。
+        ALSA_PLUGIN_DIR = "${pkgs.alsa-plugins}/lib/alsa-lib";
+        # 上書きせず前に足す (NixOS-WSL は /usr/lib/wsl/lib = GPU ドライバをここで渡している)。
+        shellHook = ''
+          export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath (runtimeLibs ++ [ pkgs.alsa-lib ])}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          # rsmpeg (rusty_ffmpeg) が引く FFmpeg と binding。.cargo/config.toml の [env] は Windows 用の既定で、
+          # 既にある環境変数は上書きしない (cargo の [env] の規定) ので、ここで Linux 用に差し替える。
+          # FFmpeg の ffmpeg / ffprobe コマンドはテストの fixture 作り (daw_gui::test_ffmpeg) が使う。
+          export FFMPEG_LIBS_DIR="${ffmpeg.lib}/lib"
+          # rusty_ffmpeg は Windows 以外で `FFMPEG_LIBS_DIR` を既定で static link する (nixpkgs は共有ライブラリだけ)。
+          export FFMPEG_LINK_MODE=dynamic
+          export FFMPEG_INCLUDE_DIR="${ffmpeg.dev}/include"
+          export FFMPEG_BINDING_PATH="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/daw_gui/ffmpeg/binding_ffmpeg_7.1_linux.rs"
+          export FFMPEG_BIN_DIR="${ffmpeg.bin}/bin"
+          export PATH="$FFMPEG_BIN_DIR:$PATH"
+          # WSLg のときだけ (他の Linux の ALSA の設定は触らない)。
+          if [ -S /mnt/wslg/PulseServer ]; then
+            export ALSA_CONFIG_PATH="${alsaWslg}"
+          fi
+        '';
+      };
+    };
+}

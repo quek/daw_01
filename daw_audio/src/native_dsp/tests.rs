@@ -2,8 +2,8 @@
 //!
 //! 刺激・窓統計・形式は `crate::dsp_golden` (記録側と同じコード)。ここは比較側で、各シナリオの meta
 //! から内蔵 device と Limiter の設定を組み、**本番と同じ経路** (`build_program` → `run_chain_program`
-//! → `MasterLimiterState`) で走らせて窓ごとに比べる。許容誤差は `|Δ| ≤ 1e-6 + 1e-5·|ref|`、
-//! `|Δgr| ≤ 1e-4 dB` (§8.8 の CPU 最適化で出る丸めの差を含む)。
+//! → `MasterLimiterState`) で走らせて窓ごとに比べる。許容誤差は `|Δ| ≤ 1e-6 + 2e-4·|ref|`、
+//! `|Δgr| ≤ 1e-4 dB` (§8.8 の CPU 最適化で出る丸めの差と、OS の libm の差を含む — [`within`])。
 
 use std::collections::{HashMap, HashSet};
 
@@ -331,8 +331,12 @@ fn rerecord_golden() {
     std::fs::write(&path, out).expect("golden を書けない");
 }
 
+/// 相対の項は OS の libm の差を吸う幅。`expf` / `logf` / `powf` は Windows (MSVC の CRT) と Linux (glibc) で最下位
+/// bit が違い、Comp の帰還で増幅される: golden (Windows で記録) と Linux の差は Comp を含むシナリオ
+/// (`strip_full/comp_eq_on` / `master_full`) だけで最大 6.7e-5·|ref| (0.0006 dB)、EQ だけのシナリオは bit 一致
+/// (2026-12 に glibc 2.44 で実測)。その 3 倍。アルゴリズムを変えたときの差はこれより桁で大きい。
 fn within(got: f64, want: f64) -> bool {
-    (got - want).abs() <= 1e-6 + 1e-5 * want.abs()
+    (got - want).abs() <= 1e-6 + 2e-4 * want.abs()
 }
 
 /// T1: golden の全シナリオ × 全窓 × 全統計が許容誤差に収まる。
