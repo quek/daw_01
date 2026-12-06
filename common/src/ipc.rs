@@ -175,7 +175,21 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let ep = endpoint(std::process::id(), ChildKind::Audio).unwrap();
         for round in 0u8..2 {
-            let server = Server::bind(&ep).unwrap();
+            // Windows: mio は pipe の drop で保留中の overlapped read を取り消すだけで、handle を閉じるのは取り消しの
+            // 完了を reactor が受け取ったとき。前の round の pipe が閉じきる前に作り直すと `first_pipe_instance` が
+            // ERROR_ACCESS_DENIED で拒むので、reactor を回しながら有界に待つ (本番の respawn は子を退役させて
+            // 待ってから作り直すので間が空く)。
+            let mut attempts = 0;
+            let server = loop {
+                match Server::bind(&ep) {
+                    Ok(s) => break s,
+                    Err(e) if attempts >= 100 => panic!("{e:?}"),
+                    Err(_) => {
+                        attempts += 1;
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                }
+            };
             let ep_c = ep.clone();
             let child = tokio::spawn(async move {
                 let mut c = connect(&ep_c).await.unwrap();
