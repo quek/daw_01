@@ -102,6 +102,9 @@ OS 標準のデバイスは cpal で開く。**PipeWire に出力先 (sink) が�
   (`users.users.<user>.packages` / home-manager の `useUserPackages`)・`~/.nix-profile` (`nix profile install`) の
   `lib/{clap,vst3,lv2}` (`daw_plugin_host/src/plugin_paths.rs` の `nix_profile_lib_dirs`)。NixOS でパッケージを入れれば
   環境変数なしで見える。
+- daw_plugin_host は libstdc++.so.6 を自分でリンクする (C++ は使っていない)。C++ 製のホストと同じく global scope に
+  1 本置いておかないと、libstdc++ を内蔵したプラグイン (VCV Rack) の中で 2 本が混ざって落ちる
+  (`daw_plugin_host/build.rs` の `link_libstdcxx`)。
 - エディタ窓は X11 (daw_plugin_host が作る top-level。owner = daw_gui の本体窓 = `WM_TRANSIENT_FOR`)。
   プラグインの GUI の fd / タイマーは plugin-main の run loop に載る (CLAP `posix-fd-support` / `timer-support`、
   VST3 `Linux::IRunLoop` — `daw_plugin_host/src/run_loop.rs`)。LV2 の UI は `ui:X11UI` だけを子窓として埋め込み、
