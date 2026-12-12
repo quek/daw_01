@@ -63,6 +63,7 @@ pub mod automation_value;
 pub mod bootstrap;
 pub mod clipboard;
 pub mod dispatcher;
+pub mod file_filter;
 pub mod fuzzy;
 pub mod group_compose;
 pub mod image_compose;

@@ -33,8 +33,11 @@ impl AppData {
     /// は drag&drop と完全に同じ pipeline。 filter は `common::audio_decode`
     /// の対応拡張子 SSoT (WAV/AIFF/FLAC/MP3/OGG/M4A、 r.md #19)。
     pub(crate) fn action_open_import_audio_dialog(&mut self) {
-        let dialog = rfd::FileDialog::new()
-            .add_filter("Audio", common::audio_decode::SUPPORTED_AUDIO_EXTENSIONS)
+        let dialog = crate::file_filter::open_filter(
+            rfd::FileDialog::new(),
+            "Audio",
+            common::audio_decode::SUPPORTED_AUDIO_EXTENSIONS,
+        )
             .set_title("Import Audio");
         self.spawn_file_dialog(
             dialog,
@@ -54,8 +57,11 @@ impl AppData {
         target: ClipKey,
         position_in_clip_beats: f64,
     ) {
-        let dialog = rfd::FileDialog::new()
-            .add_filter("Audio", common::audio_decode::SUPPORTED_AUDIO_EXTENSIONS)
+        let dialog = crate::file_filter::open_filter(
+            rfd::FileDialog::new(),
+            "Audio",
+            common::audio_decode::SUPPORTED_AUDIO_EXTENSIONS,
+        )
             .set_title("Add Audio Event");
         self.spawn_file_dialog(
             dialog,
@@ -418,8 +424,11 @@ impl AppData {
     /// (multi-select、 mp4/mov/mkv/webm filter) を開いて、 選択された
     /// path を `action_import_video` に転送する。
     pub(crate) fn action_open_import_video_dialog(&mut self) {
-        let dialog = rfd::FileDialog::new()
-            .add_filter("Video", crate::import_video::SUPPORTED_VIDEO_EXTENSIONS)
+        let dialog = crate::file_filter::open_filter(
+            rfd::FileDialog::new(),
+            "Video",
+            crate::import_video::SUPPORTED_VIDEO_EXTENSIONS,
+        )
             .set_title("Import Video...");
         self.spawn_file_dialog(
             dialog,
@@ -657,8 +666,11 @@ impl AppData {
     /// された path を `action_import_image` に転送する。 OS-neutral
     /// (= image crate のみ)。
     pub(crate) fn action_open_import_image_dialog(&mut self) {
-        let dialog = rfd::FileDialog::new()
-            .add_filter("Image", crate::import_image::SUPPORTED_IMAGE_EXTENSIONS)
+        let dialog = crate::file_filter::open_filter(
+            rfd::FileDialog::new(),
+            "Image",
+            crate::import_image::SUPPORTED_IMAGE_EXTENSIONS,
+        )
             .set_title("Import Image...");
         self.spawn_file_dialog(
             dialog,
@@ -671,8 +683,11 @@ impl AppData {
     /// 開いて選択 path を `action_import_midi` に転送する。起点が違うだけで
     /// 解析 / track 生成 / 配置は drag&drop と完全に同じ pipeline。
     pub(crate) fn action_open_import_midi_dialog(&mut self) {
-        let dialog = rfd::FileDialog::new()
-            .add_filter("MIDI", crate::midi_import::SUPPORTED_MIDI_EXTENSIONS)
+        let dialog = crate::file_filter::open_filter(
+            rfd::FileDialog::new(),
+            "MIDI",
+            crate::midi_import::SUPPORTED_MIDI_EXTENSIONS,
+        )
             .set_title("Import MIDI...");
         self.spawn_file_dialog(dialog, FileDialogMode::PickFiles, FileDialogKind::ImportMidi);
     }

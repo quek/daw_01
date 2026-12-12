@@ -412,7 +412,7 @@ impl AppData {
     // -------- File ----------------------------------------------------------
 
     pub(crate) fn action_open(&mut self) {
-        let dialog = rfd::FileDialog::new().add_filter("daw", &["daw"]);
+        let dialog = crate::file_filter::open_filter(rfd::FileDialog::new(), "daw", &["daw"]);
         self.spawn_file_dialog(
             dialog,
             FileDialogMode::PickFile,

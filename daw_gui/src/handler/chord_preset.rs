@@ -76,7 +76,7 @@ impl AppData {
 
     /// プリセットを挿入: `at` (拍) から置くファイルを選ばせる。
     pub(crate) fn begin_insert_chord_preset(&mut self, at: f64) {
-        let dialog = rfd::FileDialog::new().add_filter("コード進行", &["chords"]);
+        let dialog = crate::file_filter::open_filter(rfd::FileDialog::new(), "コード進行", &["chords"]);
         self.spawn_file_dialog(dialog, FileDialogMode::PickFile, FileDialogKind::InsertChordPreset { at });
     }
 
