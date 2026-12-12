@@ -315,7 +315,7 @@ fn spawn_notify_thread(
                 {
                     tracing::warn!(
                         "audio callback / render thread: not on real-time scheduling (Windows: MMCSS Pro Audio \
-                         join failed / Linux: neither RLIMIT_RTPRIO nor rtkit granted it — docs/linux.md)"
+                         join failed / Linux: rtkit did not grant it, or cpal did not ask — docs/linux.md)"
                     );
                 }
                 let demotions = common::rt_thread::rttime_demotions();

@@ -9,8 +9,8 @@
 //!   断ると普通の優先度のまま動く (Windows で MMCSS が断ったときと同じ扱い。理由はログに出す)。
 //!
 //! **RT の中から昇格しない (Linux)**: rtkit への依頼は D-Bus の往復で確保もする。デバイスのコールバックは
-//! [`check_callback_thread`] で「入っているか」を見るだけにし、入れるのは cpal (ALSA の feature
-//! `audio_thread_priority` が、コールバックのスレッドを作ったところで昇格させる)。
+//! [`check_callback_thread`] で「入っているか」を見るだけにし、入れるのは cpal (feature `realtime-dbus` が、
+//! コールバックのスレッドを RT の外から昇格させる。ALSA の plug / ioplug の PCM は cpal が入れない)。
 //!
 //! **`RLIMIT_RTTIME`**: rtkit は条件として、RT のスレッドが寝ずに使える CPU 時間の上限をプロセス全体に掛けさせる
 //! (`audio_thread_priority` が昇格のたびに soft = 1 buffer 分 (cpal) / 50 ms (ここ)、hard = rtkit の上限 (既定

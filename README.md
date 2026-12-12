@@ -52,7 +52,7 @@ make audit          # 依存の脆弱性 / 供給網攻撃の検査 (network 要
 Haswell / AMD Excavator 以降) が必要 (`.cargo/config.toml` の `target-cpu`、それより古い CPU では起動しない)。
 動画デコード / エンコードは FFmpeg 7.1 の共有ライブラリに依存する (Windows は vendored、Linux は開発環境が渡す)。
 
-**Linux** は repo 直下で `nix develop` (flake.nix) してから同じ make を打つ。音 (ALSA)・RT スケジューリング (rtkit)・
+**Linux** は repo 直下で `nix develop` (flake.nix) してから同じ make を打つ。音 (PipeWire / ALSA)・RT スケジューリング (rtkit)・
 プラグインの置き場・VOICEVOX の所在と、Windows との違い / まだ無いものは [docs/linux.md](docs/linux.md)。
 
 VOICEVOX の合成機能を使うには **VOICEVOX を別途インストール**しておく

@@ -107,7 +107,7 @@ event 名は **generation** 込みで、旧世代の依頼や signal が新 pool
   off-thread で `RtBundle` を構築し、rtrb forward/recycle ring で RT へ swap 配送。
   旧 bundle の解体 (shmem unmap / thread join / free) も off-thread。ring 満杯は
   drop-oldest (最新編集優先)。
-- CPAL callback スレッドは初回に MMCSS Pro Audio へ自前 join (cpal 0.17 の boost に
+- CPAL callback スレッドは初回に MMCSS Pro Audio へ自前 join (cpal の boost に
   依存しない、RT 優先度ポリシーの SSoT は自プロセス)。
 - **出力の先読み** (`daw_audio/src/output_render.rs`、環境設定で on / off、既定 on): 描き手は
   CPAL callback の中か、2 周期分を先にリングへ描く描画スレッド (callback と同じ優先度) の**どちらか 1 つ**。

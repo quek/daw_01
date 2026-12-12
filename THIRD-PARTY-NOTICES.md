@@ -57,7 +57,7 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | arrayvec | 0.7.6 | `MIT OR Apache-2.0` | link | <https://github.com/bluss/arrayvec> |
 | ash | 0.38.0+1.3.281 | `MIT OR Apache-2.0` | link | <https://github.com/ash-rs/ash> |
 | atomic-waker | 1.1.2 | `Apache-2.0 OR MIT` | link | <https://github.com/smol-rs/atomic-waker> |
-| audio_thread_priority | 0.34.0 | `MPL-2.0` | link | <https://github.com/padenot/audio_thread_priority> |
+| audio_thread_priority | 0.35.1 | `MPL-2.0` | link | <https://github.com/padenot/audio_thread_priority> |
 | autocfg | 1.5.0 | `Apache-2.0 OR MIT` | build | <https://github.com/cuviper/autocfg> |
 | base64 | 0.22.1 | `MIT OR Apache-2.0` | link | <https://github.com/marshallpierce/rust-base64> |
 | bincode | 2.0.1 | `MIT` | link | <https://github.com/bincode-org/bincode> |
@@ -88,7 +88,7 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | com-scrape-types | 0.1.1 | `MIT OR Apache-2.0` | link | <https://github.com/coupler-rs/vst3-rs> |
 | core_maths | 0.1.1 | `MIT` | link | <https://github.com/robertbastian/core_maths> |
 | cosmic-text | 0.18.2 | `MIT OR Apache-2.0` | link | <https://github.com/pop-os/cosmic-text> |
-| cpal | 0.17.1 | `Apache-2.0` | link | <https://github.com/RustAudio/cpal> |
+| cpal | 0.18.2 | `Apache-2.0` | link | <https://github.com/RustAudio/cpal> |
 | cpufeatures | 0.2.17 | `MIT OR Apache-2.0` | link | <https://github.com/RustCrypto/utils> |
 | crc32fast | 1.5.0 | `MIT OR Apache-2.0` | link | <https://github.com/srijs/rust-crc32fast> |
 | crossbeam-channel | 0.5.15 | `MIT OR Apache-2.0` | link | <https://github.com/crossbeam-rs/crossbeam> |
@@ -189,7 +189,7 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | khronos_api | 3.1.0 | `Apache-2.0` | link | <https://github.com/brendanzab/gl-rs/> |
 | kurbo | 0.13.1 | `Apache-2.0 OR MIT` | link | <https://github.com/linebender/kurbo> |
 | lazy_static | 1.5.0 | `MIT OR Apache-2.0` | link | <https://github.com/rust-lang-nursery/lazy-static.rs> |
-| libc | 0.2.185 | `MIT OR Apache-2.0` | link | <https://github.com/rust-lang/libc> |
+| libc | 0.2.191 | `MIT OR Apache-2.0` | link | <https://github.com/rust-lang/libc> |
 | libloading | 0.8.9 | `ISC` | link | <https://github.com/nagisa/rust_libloading/> |
 | libm | 0.2.16 | `MIT` | link | <https://github.com/rust-lang/compiler-builtins> |
 | linebender_resource_handle | 0.1.1 | `Apache-2.0 OR MIT` | link | <https://github.com/linebender/raw_resource_handle> |
@@ -201,7 +201,7 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | matchers | 0.2.0 | `MIT` | link | <https://github.com/hawkw/matchers> |
 | memchr | 2.8.0 | `Unlicense OR MIT` | link | <https://github.com/BurntSushi/memchr> |
 | memmap2 | 0.9.10 | `MIT OR Apache-2.0` | link | <https://github.com/RazrFalcon/memmap2-rs> |
-| midir | 0.10.4 | `MIT` | link | <https://github.com/Boddlnagg/midir> |
+| midir | 0.11.2 | `MIT` | link | <https://github.com/Boddlnagg/midir> |
 | midly | 0.5.3 | `Unlicense` | link | <https://github.com/negamartin/midly> |
 | mime | 0.3.17 | `MIT OR Apache-2.0` | link | <https://github.com/hyperium/mime> |
 | minimal-lexical | 0.2.1 | `MIT/Apache-2.0` | link | <https://github.com/Alexhuszagh/minimal-lexical> |

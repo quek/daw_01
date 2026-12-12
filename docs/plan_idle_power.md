@@ -95,9 +95,9 @@ daw_gui は park の可否を判断**しない**。`is_playing` の GUI 側不�
 ### 2.2 オーディオ: 無音が 5 秒続いたら CPAL stream を pause
 
 `cpal::Stream` は wasapi backend で `Send + Sync`
-(`cpal-0.17.1/src/host/wasapi/stream.rs:40,49`)。`pause()` は `IAudioClient::Stop()` を
-呼び (同 `stream.rs:227-236`)、cpal の run thread は
-`WaitForMultipleObjectsEx(INFINITE)` (同 :253-262) でブロックする = **スピンせず完全に寝る**。
+(`cpal-0.18.2/src/host/wasapi/stream.rs:229,239`)。`pause()` は run thread に `IAudioClient::Stop()` を
+呼ばせ (同 `stream.rs:502-504,557`)、cpal の run thread は
+`WaitForMultipleObjectsEx(INFINITE)` (同 :581-586) でブロックする = **スピンせず完全に寝る**。
 
 **park 条件** (CPAL callback 内で atomic のみで評価 = RT 安全):
 

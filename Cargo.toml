@@ -56,10 +56,10 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # 固定要求しており、ico 自身の Cargo.toml 由来で workspace.dependencies からは制御できない。
 # 統一後も ico 経由の png 0.17.16 は1個だけ残る (影響は縮小のみ、完全ゼロ化ではない)。
 png = "0.18"
-# 0.17: 0.15.3 は WASAPI callback thread の priority boost が壊れている
-# (thread id を HANDLE として SetThreadPriority に渡し必ず失敗・握り潰し)。
-# 0.17 は audio_thread_priority で正式対応 (docs/plan_arch_refactor.md §5)。
-cpal = "0.17"
+# 0.18.2 以上: Linux の PipeWire の host (feature は daw_audio/Cargo.toml)。0.17 の ALSA は xrun の後 `POLLERR` を
+# 返し続けて空回りする (0.18.0 で修正)。0.15.3 は WASAPI の callback thread の priority boost が壊れている
+# (docs/plan_arch_refactor.md §5)。
+cpal = "0.18.2"
 # Pure-Rust audio-file decoder — the single **cross-platform** decode engine for
 # imported audio sources (WAV / AIFF / FLAC / MP3 / OGG-Vorbis / M4A AAC+ALAC).
 # rsmpeg (libav) is reserved for VIDEO decode (Windows + Linux); audio import is core DAW function and must stay cross-platform (Linux
@@ -88,7 +88,7 @@ x11rb = { version = "0.13", features = ["xinput", "xkb"] }
 # 日本語ファイルは Shift-JIS が普通 (r.md #66 MIDI import)。UTF-8 デコードに
 # 失敗したときの fallback に使う。
 encoding_rs = "0.8"
-midir = "0.10"
+midir = "0.11"
 midly = "0.5"
 # r.md #50: マスターパネルのスペクトラムアナライザ用 実数入力 FFT
 # (rustfft の実信号ラッパ)。daw_gui のテレメトリスレッドでのみ使う (RT パス外)。

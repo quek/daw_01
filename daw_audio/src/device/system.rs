@@ -1,4 +1,4 @@
-//! OS 標準のデバイス (cpal。Windows は WASAPI の共有モード)。
+//! OS 標準のデバイス (cpal。Windows は WASAPI の共有モード、Linux は PipeWire か ALSA — `enumerate::system_host`)。
 //!
 //! - 出力は選んだデバイス (未選択 = OS の既定)。形式はデバイスの mix format のまま開き、engine の f32 から
 //!   変換する (F32 以外も開ける)。サンプルレートとバッファサイズは OS が決める (共有モードでは選べない)。
@@ -10,13 +10,16 @@
 //! レイテンシは OS が正確な値を出さないので、動かして見えた大きさからの推定値 ([`SystemDevice::poll`])。
 //!
 //! **アイドル park の止め方は OS で違う** ([`SystemDevice::set_running`])。Windows (WASAPI) は stream を pause する。
-//! Linux (ALSA) は stream を止めず、コールバックの門を閉じる (engine を呼ばずに無音を書く): cpal の ALSA の pause は
+//! Linux は開いた時から stream を動かしたまま ([`settle_realtime`])、コールバックの門を開け閉めする (閉じている間は
+//! engine を呼ばずに無音を書く): cpal の ALSA の pause は
 //! `snd_pcm_pause` で、WSLg の PulseAudio は出力先が休止した後に pause を解くと音が流れ出さず、サーバーごと応答しなく
 //! なる (2026-12-06 に cpal だけで再現 — 1.5 秒の pause は戻り、25 秒では戻らない)。engine から見ればどちらも
 //! 「コールバックが来ない」で同じ。
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+#[cfg(target_os = "linux")]
+use std::time::{Duration, Instant};
 
 use common::audio_device::{
     AudioChannelInfo, AudioDeviceConfig, AudioDeviceInfo, AudioDriverKind, AudioInputDevice, ChannelRange,
@@ -47,22 +50,26 @@ struct Observed {
     lost: AtomicBool,
     /// Linux のアイドル park の門 (module doc)。立っている間、コールバックは engine を呼ばず無音を書く / 入力を捨てる。
     gated: AtomicBool,
+    output_errors: ErrorTally,
+    input_errors: ErrorTally,
+    /// Linux: コールバックのスレッドの RT 昇格の結果をまだ待っている stream ([`settle_realtime`]。`RT_*` の bit)。
+    /// 0 = 待っていない。
+    rt_pending: AtomicU8,
 }
 
 pub struct SystemDevice {
+    /// 持っている間 stream が生きる。Linux は開いた時に動かしたきり触らない (module doc)。
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     output: cpal::Stream,
     input: Option<cpal::Stream>,
     observed: Arc<Observed>,
     lost_reported: bool,
-    /// stream を一度でも動かしたか (Linux は最初の 1 回だけ `play` し、以後は門で止める)。
-    #[cfg(target_os = "linux")]
-    started: bool,
 }
 
-/// 設定の OS 標準のデバイスを開く (まだ鳴らさない)。出力が開けなければ `Err` (人が読む理由)。入力だけ
+/// 設定の OS 標準のデバイスを開く (まだ鳴らさない。Linux は門を閉じて無音で動かし始める — [`settle_realtime`])。出力が開けなければ `Err` (人が読む理由)。入力だけ
 /// 開けなかったときは出力だけで開き、理由を `fallback_reason` に入れる。
 pub fn open(config: &AudioDeviceConfig, ctx: &OpenCtx) -> Result<(SystemDevice, AudioDeviceInfo), String> {
-    let host = cpal::default_host();
+    let host = enumerate::system_host();
     let device = match &config.system_output {
         Some(wanted) => enumerate::find_system_device(&host, &wanted.id)
             .ok_or_else(|| format!("出力デバイス「{}」が見つかりません", wanted.name))?,
@@ -100,10 +107,12 @@ pub fn open(config: &AudioDeviceConfig, ctx: &OpenCtx) -> Result<(SystemDevice, 
         starve: StarveProbe::new(),
         observed: Arc::clone(&observed),
     };
-    let stream_config = supported.config();
     tracing::info!(device = %name, sample_rate, channels, format = ?supported.sample_format(), "opening output stream");
-    let output = for_each_format!(supported.sample_format(), build_output(&device, &stream_config, side, &observed))
+    let output = for_each_format!(supported.sample_format(), build_output(&device, supported.config(), side, &observed))
         .map_err(|e| format!("出力デバイス「{name}」を開けません: {e}"))?;
+    #[cfg(target_os = "linux")]
+    settle_realtime(&output, input_stream.as_ref(), &observed, host.id() == cpal::HostId::PipeWire)
+        .map_err(|e| format!("出力デバイス「{name}」を動かせません: {e}"))?;
 
     let info = AudioDeviceInfo {
         driver: AudioDriverKind::System,
@@ -124,8 +133,6 @@ pub fn open(config: &AudioDeviceConfig, ctx: &OpenCtx) -> Result<(SystemDevice, 
         input: input_stream,
         observed,
         lost_reported: false,
-        #[cfg(target_os = "linux")]
-        started: false,
     };
     Ok((device, info))
 }
@@ -136,17 +143,10 @@ impl SystemDevice {
         #[cfg(target_os = "linux")]
         {
             self.observed.gated.store(!run, Ordering::Release);
-            if run && !self.started {
-                if let Some(input) = &self.input {
-                    input.play().map_err(|e| e.to_string())?;
-                }
-                self.output.play().map_err(|e| e.to_string())?;
-                self.started = true;
-            }
             Ok(())
         }
         #[cfg(not(target_os = "linux"))]
-        // cpal 0.17 の WASAPI では play / pause は run thread への要求を積むだけ (失敗は error callback へ)。
+        // cpal の WASAPI では play / pause は run thread への要求を積むだけ (失敗は error callback へ)。
         if run {
             if let Some(input) = &self.input {
                 input.play().map_err(|e| e.to_string())?;
@@ -161,8 +161,10 @@ impl SystemDevice {
     }
 
     /// 動かして見えた大きさを `info` に写す (変わったら [`Change::Info`])。stream が死んでいたら 1 回だけ
-    /// [`Change::Lost`]。
+    /// [`Change::Lost`]。stream のエラーをログに出すのもここ ([`ErrorTally`])。
     pub fn poll(&mut self, info: &mut AudioDeviceInfo) -> Change {
+        self.observed.output_errors.report("output");
+        self.observed.input_errors.report("input");
         if self.observed.lost.load(Ordering::Acquire) && !self.lost_reported {
             self.lost_reported = true;
             return Change::Lost(format!("「{}」が使えなくなりました", info.output_name));
@@ -204,14 +206,117 @@ fn plain_channels(count: u16) -> Vec<AudioChannelInfo> {
     (0..count).map(|index| AudioChannelInfo { index, name: String::new() }).collect()
 }
 
-/// stream の error callback。デバイスが抜かれた / 形式が変わったときは stream が止まるので印を立てる。
-fn on_stream_error(observed: &Arc<Observed>, what: &'static str) -> impl FnMut(cpal::StreamError) + Send + 'static {
+/// ログで種類を出す stream のエラー ([`ErrorTally::last`] が持つのはこの添字 + 1。0 = ここに無い種類)。
+const KNOWN_ERRORS: [cpal::ErrorKind; 6] = [
+    cpal::ErrorKind::Xrun,
+    cpal::ErrorKind::DeviceNotAvailable,
+    cpal::ErrorKind::StreamInvalidated,
+    cpal::ErrorKind::DeviceChanged,
+    cpal::ErrorKind::RealtimeDenied,
+    cpal::ErrorKind::BackendError,
+];
+
+/// stream のエラーの数え口。error callback は音のスレッドから呼ばれるので、そこでは数えるだけにし、ログは RT の外
+/// ([`SystemDevice::poll`]) が出す。音のスレッドから 1 件ずつ出すと、エラーが続くデバイスでログが際限なく増える
+/// (2026-12-12: cpal 0.17 の ALSA が xrun の後 `POLLERR` を毎秒 28 万回返し続け、ログが 8 分で 27 GB になった)。
+#[derive(Default)]
+struct ErrorTally {
+    /// 前に [`ErrorTally::report`] が読んでからの数。
+    count: AtomicU32,
+    /// 直近のエラーの種類 ([`KNOWN_ERRORS`])。
+    last: AtomicU8,
+}
+
+impl ErrorTally {
+    /// RT から呼ぶ。
+    fn note(&self, kind: cpal::ErrorKind) {
+        let known = KNOWN_ERRORS.iter().position(|k| *k == kind).map_or(0, |i| i + 1);
+        self.last.store(known as u8, Ordering::Relaxed);
+        self.count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// 前に呼んでからのエラーをログに出す (RT の外から)。
+    fn report(&self, what: &str) {
+        let count = self.count.swap(0, Ordering::Relaxed);
+        if count > 0 {
+            let last = usize::from(self.last.load(Ordering::Relaxed)).checked_sub(1).and_then(|i| KNOWN_ERRORS.get(i));
+            tracing::warn!(count, ?last, "{what} stream error");
+        }
+    }
+}
+
+/// [`Observed::rt_pending`] の bit: 出力 / 入力の stream。
+const RT_OUTPUT: u8 = 1;
+const RT_INPUT: u8 = 2;
+/// [`Observed::rt_pending`] の bit: RT 昇格を最初のコールバックの後で頼む host (PipeWire)。立っていなければ、最初の
+/// コールバックの時点で結果が出ている (ALSA はコールバックのスレッドの頭で頼む。頼まない PCM もある)。
+#[cfg(target_os = "linux")]
+const RT_DEFERRED: u8 = 4;
+
+/// stream の error callback (RT から呼ばれる)。デバイスが抜かれた / 形式が変わったときは stream が止まるので印を
+/// 立てる。`errors` = この stream の数え口、`rt_bit` = この stream の [`Observed::rt_pending`] の bit。
+fn on_stream_error(
+    observed: &Arc<Observed>,
+    errors: fn(&Observed) -> &ErrorTally,
+    rt_bit: u8,
+) -> impl FnMut(cpal::Error) + Send + 'static {
     let observed = Arc::clone(observed);
     move |err| {
-        tracing::error!(?err, "{what} stream error");
-        if matches!(err, cpal::StreamError::DeviceNotAvailable | cpal::StreamError::StreamInvalidated) {
+        let kind = err.kind();
+        if matches!(kind, cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated) {
             observed.lost.store(true, Ordering::Release);
         }
+        if kind == cpal::ErrorKind::RealtimeDenied {
+            observed.rt_pending.fetch_and(!rt_bit, Ordering::Release);
+        }
+        errors(&observed).note(kind);
+    }
+}
+
+/// [`settle_realtime`] が RT 昇格の結果を待つ上限 (普通は最初のコールバック + rtkit との往復 = 数十 ms)。
+#[cfg(target_os = "linux")]
+const RT_SETTLE_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Linux: stream を門を閉じたまま (= 無音で) 動かし、コールバックのスレッドの RT 昇格の結果が出るまで待つ。
+/// `deferred` = 昇格を最初のコールバックの後で頼む host か ([`RT_DEFERRED`])。
+///
+/// コールバックのスレッドの昇格は cpal が rtkit に頼む。rtkit の枠は worker と取り合い (`common::rt_thread` の
+/// module doc) で、先に頼んだ者が取る。ここで待たずに戻ると、この後に作られる worker が枠を使い切り、コールバックの
+/// スレッドだけが断られる (2026-12-12 に PipeWire の host で確認)。worker が作られるのは device を開いた後
+/// (daw_gui の `OpenWorkerPool` は handshake の後) なので、待てばコールバックが先になる。
+#[cfg(target_os = "linux")]
+fn settle_realtime(
+    output: &cpal::Stream,
+    input: Option<&cpal::Stream>,
+    observed: &Observed,
+    deferred: bool,
+) -> Result<(), String> {
+    observed.gated.store(true, Ordering::Release);
+    let pending =
+        RT_OUTPUT | if input.is_some() { RT_INPUT } else { 0 } | if deferred { RT_DEFERRED } else { 0 };
+    observed.rt_pending.store(pending, Ordering::Release);
+    if let Some(input) = input {
+        input.play().map_err(|e| e.to_string())?;
+    }
+    output.play().map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + RT_SETTLE_TIMEOUT;
+    while observed.rt_pending.load(Ordering::Acquire) & (RT_OUTPUT | RT_INPUT) != 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    observed.rt_pending.store(0, Ordering::Release);
+    Ok(())
+}
+
+/// Linux: [`settle_realtime`] が待っている間、このコールバックのスレッドの RT 昇格の結果が出たら `bit` を下ろす。
+/// RT から呼ぶ (待っていない間は atomic の load 1 回)。
+#[cfg(target_os = "linux")]
+fn note_realtime(observed: &Observed, bit: u8) {
+    let pending = observed.rt_pending.load(Ordering::Acquire);
+    if pending & bit != 0
+        && (pending & RT_DEFERRED == 0
+            || common::rt_thread::check_callback_thread() == common::rt_thread::CallbackRt::Ok)
+    {
+        observed.rt_pending.fetch_and(!bit, Ordering::Release);
     }
 }
 
@@ -252,6 +357,8 @@ struct OutputSide {
 impl OutputSide {
     /// 出力のコールバックの本体。RT: 確保・ロック・I/O をしない。
     fn fill<T: SizedSample + FromSample<f32>>(&mut self, data: &mut [T]) {
+        #[cfg(target_os = "linux")]
+        note_realtime(&self.observed, RT_OUTPUT);
         if self.observed.gated.load(Ordering::Acquire) {
             // Linux のアイドル park (module doc): engine を呼ばない。
             data.fill(T::EQUILIBRIUM);
@@ -290,7 +397,7 @@ impl OutputSide {
 
 fn build_output<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
-    config: &cpal::StreamConfig,
+    config: cpal::StreamConfig,
     mut side: OutputSide,
     observed: &Arc<Observed>,
 ) -> Result<cpal::Stream, String> {
@@ -298,7 +405,7 @@ fn build_output<T: SizedSample + FromSample<f32>>(
         .build_output_stream(
             config,
             move |data: &mut [T], _: &cpal::OutputCallbackInfo| side.fill(data),
-            on_stream_error(observed, "output"),
+            on_stream_error(observed, |o| &o.output_errors, RT_OUTPUT),
             None,
         )
         .map_err(|e| e.to_string())
@@ -327,7 +434,7 @@ fn open_input(
 ) -> Result<Option<OpenedInput>, String> {
     let device = match &config.system_input {
         AudioInputDevice::None => return Ok(None),
-        AudioInputDevice::Default => host.default_input_device().ok_or("入力デバイスがありません")?,
+        AudioInputDevice::Default => enumerate::default_input(host).ok_or("入力デバイスがありません")?,
         AudioInputDevice::Device(wanted) => enumerate::find_system_device(host, &wanted.id)
             .ok_or_else(|| format!("入力デバイス「{}」が見つかりません", wanted.name))?,
     };
@@ -338,7 +445,7 @@ fn open_input(
     if supported.sample_rate() != output_rate {
         return Err(format!(
             "入力デバイス「{name}」のサンプルレート ({} Hz) が出力 ({output_rate} Hz) と違うので開けません \
-             (Windows のサウンド設定で揃えてください)",
+             (OS のサウンド設定で揃えてください)",
             supported.sample_rate()
         ));
     }
@@ -356,7 +463,7 @@ fn open_input(
         frame: 0,
     };
     tracing::info!(device = %name, channels, ?active, format = ?supported.sample_format(), "opening input stream");
-    let stream = for_each_format!(supported.sample_format(), build_input(&device, &supported.config(), side, observed))
+    let stream = for_each_format!(supported.sample_format(), build_input(&device, supported.config(), side, observed))
         .map_err(|e| format!("入力デバイス「{name}」を開けません: {e}"))?;
     Ok(Some(OpenedInput { stream, rx, info: InputInfo { name, channels, active } }))
 }
@@ -378,6 +485,8 @@ impl InputSide {
     where
         f32: FromSample<T>,
     {
+        #[cfg(target_os = "linux")]
+        note_realtime(&self.observed, RT_INPUT);
         if self.observed.gated.load(Ordering::Acquire) {
             // Linux のアイドル park (module doc): 出力のコールバックも engine を呼ばないので、入力は捨てる。
             return;
@@ -401,7 +510,7 @@ impl InputSide {
 
 fn build_input<T: SizedSample>(
     device: &cpal::Device,
-    config: &cpal::StreamConfig,
+    config: cpal::StreamConfig,
     mut side: InputSide,
     observed: &Arc<Observed>,
 ) -> Result<cpal::Stream, String>
@@ -412,7 +521,7 @@ where
         .build_input_stream(
             config,
             move |data: &[T], _: &cpal::InputCallbackInfo| side.push(data),
-            on_stream_error(observed, "input"),
+            on_stream_error(observed, |o| &o.input_errors, RT_INPUT),
             None,
         )
         .map_err(|e| e.to_string())

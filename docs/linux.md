@@ -48,11 +48,18 @@ build script を通す (`scripts/check_windows.sh`)。`#[cfg(windows)]` の経�
 
 ## 実行時の前提
 
-### 音 (ALSA)
+### 音 (PipeWire / ALSA)
 
-cpal の Linux の経路は ALSA なので、ALSA の既定デバイスが実際の出力に繋がっている必要がある。
+OS 標準のデバイスは cpal で開く。**PipeWire に出力先 (sink) があれば PipeWire へ直接つなぎ、無ければ ALSA**
+(`daw_audio/src/device/enumerate.rs` の `system_host`)。
 
-- PipeWire / PulseAudio のデスクトップ: 普通は既に繋がっている。
+- **PipeWire のデスクトップ**: 設定の出力 / 入力デバイスには PipeWire の sink / source が 1 行ずつ並ぶ (`wpctl status` の
+  Sinks / Sources。載せないものは `enumerate.rs` の `is_listed`)。多 ch のオーディオインターフェースは 1 つの sink で、出す組は「出力 ch」で選ぶ
+  (デバイスを名指ししたとき。「既定のデバイス」は 2 ch で繋ぎ、既定の sink の先頭 2 ch に出る)。ch の本数と
+  並びは PipeWire のデバイスのプロファイルが決める (`wpctl status` / `pavucontrol` の「設定」。全 ch を素の並びで
+  使うなら Pro Audio)。
+- **PipeWire が無い / 出力先が無い**: ALSA の既定デバイスが実際の出力に繋がっている必要がある。一覧は ALSA の PCM
+  (`名前 (PCM 名)`)。
 - **WSLg**: WSLg の PulseAudio (`$PULSE_SERVER` = `/mnt/wslg/PulseServer`) へ ALSA を中継する必要がある (NixOS-WSL で
   PipeWire が動いていても、PipeWire には WSLg への sink が無いので鳴らない — `wpctl status` で Sinks が空)。
   **`nix develop` は WSLg を見つけると、ALSA の既定を pulse plugin へ向ける** (`flake.nix` の `alsaWslg`。システムの
@@ -74,6 +81,9 @@ cpal の Linux の経路は ALSA なので、ALSA の既定デバイスが実際
 - rtkit: NixOS なら `security.rtkit.enable = true;`。rtkit は polkit に聞くので、logind の **active なセッション**
   でないと断られる (WSL は既定でこれに当たる — rtkit が動いていても `Access denied`)。1 ユーザー 25 スレッドまで
   (`--threads-per-user-max`) なので、論理 CPU の多いマシンでは worker の一部が入れない。
+- デバイスのコールバックのスレッドは cpal が作り、cpal は rtkit にしか頼まない (自分では入らない)。rtkit の枠は worker と
+  取り合いなので、デバイスを開いた時点で先に取らせる (`daw_audio/src/device/system.rs` の `settle_realtime`)。ALSA の
+  plug / ioplug の PCM (PulseAudio / PipeWire への中継を含む) は cpal が頼まない。
 - `RLIMIT_RTPRIO` (推奨): limits で `rtprio` を与える (NixOS なら `security.pam.loginLimits` に
   `{ domain = "@audio"; type = "-"; item = "rtprio"; value = "95"; }` と、ユーザーを `audio` group に)。上限が無い。
 - rtkit で入ると、RT のスレッドが寝ずに使える CPU 時間の上限 (`RLIMIT_RTTIME`、hard 200 ms) がプロセスに掛かり、
