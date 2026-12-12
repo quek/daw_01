@@ -33,9 +33,9 @@ libc.workspace = true
 
 # 音を描くスレッドの RT 昇格 (`rt_thread`)。Linux は rtkit (D-Bus) 経由で SCHED_RR に入れる
 # (一般ユーザーは RLIMIT_RTPRIO が 0 なので、自分で sched_setscheduler しても断られる)。
-# cpal の ALSA のコールバックのスレッドを昇格させるのも同じ crate (daw_audio の cpal feature)。
+# cpal のコールバックのスレッドを昇格させるのも同じ crate (daw_audio の cpal feature `realtime-dbus`。版を揃える)。
 [target.'cfg(target_os = "linux")'.dependencies]
-audio_thread_priority = "0.34"
+audio_thread_priority = "0.35"
 
 [dev-dependencies]
 hound.workspace = true

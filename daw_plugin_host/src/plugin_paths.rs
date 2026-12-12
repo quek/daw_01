@@ -268,21 +268,32 @@ fn env_path_list(name: &str) -> Vec<PathBuf> {
 /// 重複除去は必須。 ルートが複数になったことで、 同じプラグインが 2 つの
 /// ルートから見えるとピッカーに二重登録される (ルートが 1 本だった頃は
 /// 表面化しなかった)。
+///
+/// **返すのは与えられた形のパス (絶対パスにするだけ) で、symlink を解いた実体のパスではない。** 実体は同じ
+/// ディレクトリかの判定にだけ使う。走査結果のパスは plugin DB の cache に残るので、解いた形を返すと、nix の
+/// profile (`/etc/profiles/per-user/<user>` → `/nix/store/<hash>-user-environment`) では世代を切り替えるたびに
+/// cache が古い store のパスを指し、その世代が GC されると読み込めなくなる (2026-12-12 に、1 日で 3 つの
+/// 違う hash が DB に入ったのを確認)。
 fn existing_unique(roots: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut seen = Vec::new();
+    let mut unique = Vec::new();
     for root in roots {
         // canonicalize は存在確認も兼ねる。 失敗 (= 存在しない / 権限が無い)
-        // したルートは静かに落とさず、 単に候補から外す。 Windows の canonicalize は
-        // `\\?\C:\...` (verbatim) を返すので、 普通の形に戻してから使う ([`plain_path`])。
-        let Ok(real) = root.canonicalize().map(|p| plain_path(&p)) else {
+        // したルートは静かに落とさず、 単に候補から外す。
+        let Ok(real) = root.canonicalize() else {
             continue;
         };
         if !real.is_dir() || seen.contains(&real) {
             continue;
         }
+        let Ok(absolute) = std::path::absolute(&root) else {
+            continue;
+        };
         seen.push(real);
+        // プラグインには普通の形のパスを渡す ([`plain_path`])。
+        unique.push(plain_path(&absolute));
     }
-    seen
+    unique
 }
 
 /// Windows の verbatim パス (`\\?\C:\...` / `\\?\UNC\server\share\...`) を普通の形
@@ -381,6 +392,19 @@ mod tests {
         let missing = real.join("does-not-exist");
         let roots = existing_unique(vec![real.clone(), missing, real]);
         assert_eq!(roots.len(), 1, "got {roots:?}");
+    }
+
+    /// nix の profile の形: ルートが symlink でも、返すのは symlink の側のパス (世代が替わっても変わらない)。
+    #[cfg(unix)]
+    #[test]
+    fn existing_unique_keeps_the_given_path_of_a_symlinked_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let generation = dir.path().join("generation-1");
+        std::fs::create_dir(&generation).expect("mkdir");
+        let profile = dir.path().join("profile");
+        std::os::unix::fs::symlink(&generation, &profile).expect("symlink");
+        let roots = existing_unique(vec![profile.clone(), generation]);
+        assert_eq!(roots, vec![profile]);
     }
 
     #[cfg(windows)]

@@ -2,7 +2,8 @@
 //!
 //! OS 標準 (cpal) / ASIO / 合成のどの backend も、自分の形式の buffer を「入力 = planar f32」「出力 = stereo
 //! interleave f32」に直してここを呼ぶだけ。描画 (先読みを含む `OutputStage`)・入力の取り出し・`mute_output`・
-//! RT スケジューリングの確認 (MMCSS / rtkit) は backend ごとに書かない (`docs/plan_audio_io.md`「描画の入口は 1 つ」)。
+//! RT スケジューリングの確認 (MMCSS / rtkit) は backend ごとに書かない (`docs/plan_audio_io.md`「描画の入口は 1 つ」。
+//! Linux の OS 標準が開くときに昇格の結果を待つのは別の話 — `super::system` の `settle_realtime`)。
 //!
 //! [`EngineCallback`] は stream より長生きする: backend は [`CallbackSlot`] を借りるだけなので、ドライバー側の
 //! 変更で stream を組み直しても、描き手・描き溜め・録音の取り出し口・時計はそのまま続く。

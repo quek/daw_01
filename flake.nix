@@ -68,9 +68,13 @@
           # rfd (0.15、既定の xdg-portal backend) のダイアログ: 確認・通知のダイアログは常に zenity を起こし、ファイルの
           # ダイアログも xdg-desktop-portal が居なければ zenity に落ちる (どちらも無いと黙って Cancel 扱い)。
           zenity
+          # pipewire-sys / libspa-sys (cpal の PipeWire host) が build 時に bindgen で binding を作る。libclang の場所と
+          # C の include path を渡す hook。
+          rustPlatform.bindgenHook
         ];
         buildInputs = with pkgs; [
           alsa-lib # cpal / midir (ALSA)
+          pipewire # cpal の PipeWire host (libpipewire-0.3 / libspa-0.2 を pkg-config で引く)
           alsa-plugins # ALSA → PulseAudio (WSLg) の中継 (pcm "pulse")
           dbus # audio_thread_priority (rtkit 経由の RT 昇格)
           openssl # reqwest (native-tls)

@@ -108,8 +108,8 @@ fn walk(dir: &Path, out: &mut Vec<Vst3Entry>, depth: u8) -> Result<()> {
             }
             continue;
         }
-        let file_type = entry.file_type()?;
-        if file_type.is_dir() {
+        // symlink は辿って見る (`DirEntry::file_type` は辿らない。nix の profile や stow の vendor フォルダ)。
+        if std::fs::metadata(&path).is_ok_and(|meta| meta.is_dir()) {
             // 非 .vst3 のサブディレクトリは vendor/category folder の
             // 可能性。 再帰して中の .vst3 を拾う。
             if let Err(e) = walk(&path, out, depth + 1) {

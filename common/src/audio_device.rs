@@ -54,7 +54,7 @@ pub mod synthetic {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Encode, Decode, Serialize, Deserialize)]
 pub struct AudioDeviceRef {
     /// 安定 id。ASIO はドライバーの CLSID (`{XXXXXXXX-XXXX-...}`)、OS 標準は OS のデバイス id
-    /// (WASAPI の endpoint id)、合成は [`synthetic`] の定数。
+    /// (cpal の `DeviceId` の文字列。形は daw_audio の `device::enumerate`)、合成は [`synthetic`] の定数。
     pub id: String,
     /// 選んだときの表示名。id のデバイスが見つからないときに「○○ が見つかりません」と出すためだけに持つ
     /// (照合には使わない)。

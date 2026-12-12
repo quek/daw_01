@@ -59,12 +59,15 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: u8) -> Result<()> {
     let entries = std::fs::read_dir(dir)
         .with_context(|| format!("reading directory {}", dir.display()))?;
     for entry in entries {
-        let entry = entry?;
-        let path = entry.path();
-        let file_type = entry.file_type()?;
-        if file_type.is_file() && path.extension().is_some_and(|ext| ext == "clap") {
+        let path = entry?.path();
+        // symlink は辿って見る (`DirEntry::file_type` は辿らない)。nix の profile や stow で入れた `.clap` /
+        // vendor フォルダは symlink。切れた symlink は飛ばす。輪は MAX_DEPTH で止まる。
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if meta.is_file() && path.extension().is_some_and(|ext| ext == "clap") {
             out.push(path);
-        } else if file_type.is_dir() {
+        } else if meta.is_dir() {
             // Per-subdir I/O errors (e.g. access denied) shouldn't kill the
             // whole scan; log and continue.
             if let Err(e) = walk(&path, out, depth + 1) {
@@ -116,6 +119,23 @@ mod tests {
             v,
             vec![nested.join("nested.clap"), dir.path().join("root.clap")]
         );
+    }
+
+    /// nix の profile (`lib/clap/<名前>.clap` → store の実体) の形。
+    #[cfg(unix)]
+    #[test]
+    fn scan_follows_symlinks() {
+        let store = tempdir().unwrap();
+        std::fs::write(store.path().join("real.clap"), b"x").unwrap();
+        let vendor = store.path().join("vendor");
+        std::fs::create_dir(&vendor).unwrap();
+        std::fs::write(vendor.join("nested.clap"), b"x").unwrap();
+        let dir = tempdir().unwrap();
+        std::os::unix::fs::symlink(store.path().join("real.clap"), dir.path().join("link.clap")).unwrap();
+        std::os::unix::fs::symlink(&vendor, dir.path().join("vendor")).unwrap();
+        std::os::unix::fs::symlink(store.path().join("gone.clap"), dir.path().join("broken.clap")).unwrap();
+        let v = scan_directory(dir.path()).unwrap();
+        assert_eq!(v, vec![dir.path().join("link.clap"), dir.path().join("vendor").join("nested.clap")]);
     }
 
     #[test]

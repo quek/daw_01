@@ -628,6 +628,8 @@ pub fn bootstrap_subprocess(mute_output: bool, device_config: AudioDeviceConfig)
     }
     tracing::info!(sample_rate = session.sample_rate, "resolved audio session sample rate");
 
+    // worker を作らせるのは handshake (= daw_audio がデバイスを開き終えた) の後。Linux では、デバイスのコールバックの
+    // スレッドが worker より先に rtkit の枠を取ることがこの順に依っている (daw_audio の `settle_realtime`)。
     let open_pool_audio = AudioCommand::OpenWorkerPool(pool_state.spec.clone());
     let open_pool_plugin = PluginCommand::OpenWorkerPool(pool_state.spec.clone());
     let forwarded_keys = forwarded_editor_keys_cmd();

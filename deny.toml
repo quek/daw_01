@@ -113,6 +113,10 @@ confidence-threshold = 0.93
 allow = [
     "0BSD",
     "Apache-2.0",       # GPLv3 とのみ互換 (GPLv2 とは非互換 = v2 に後退できない)
+    # Apache-2.0 に許諾を足すだけの例外 (追加の制限は無い) なので、Apache-2.0 と同じく GPLv3 と互換。
+    # target-lexicon が該当: cpal の PipeWire host (Linux) → pipewire / libspa の build script →
+    # system-deps → cfg-expr 経由の **build 時だけの依存**で、実行バイナリには入らない。
+    "Apache-2.0 WITH LLVM-exception",
     # BSD-1-Clause: assert_no_alloc (daw_audio の `rt-assert` feature、make test-rt で使う)。
     # 著作権表示の保持 + 無保証のみの最も弱い BSD で、BSD-2-Clause より条件が少ない
     # (広告条項も追加制限も無い) ため GPLv3 と互換。**この 1 件は optional dependency

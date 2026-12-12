@@ -28,11 +28,12 @@ tracing.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
 
-# ALSA のコールバックのスレッドは cpal が作るので、RT への昇格 (rtkit) も cpal に頼む — 作ったところで
-# 昇格させ、こちらのコールバックの中では「入っているか」を見るだけにする (`common::rt_thread` の module doc)。
-# Windows は自前で MMCSS に入れるので付けない (付けると cpal と二重になる)。
+# - `pipewire`: PipeWire へ直接つなぐ host (使い分けは `device::enumerate::system_host`)。
+# - `realtime-dbus`: コールバックのスレッドは cpal が作るので、RT への昇格 (rtkit) も cpal に頼む — こちらの
+#   コールバックの中では「入っているか」を見るだけにする (`common::rt_thread` の module doc)。
+#   Windows は自前で MMCSS に入れるので付けない (付けると cpal と二重になる)。
 [target.'cfg(target_os = "linux")'.dependencies]
-cpal = { workspace = true, features = ["audio_thread_priority"] }
+cpal = { workspace = true, features = ["pipewire", "realtime-dbus"] }
 
 [features]
 # Debug-only: detects heap allocations in audio worker threads at
