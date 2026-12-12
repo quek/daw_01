@@ -114,7 +114,10 @@ impl PluginEntry {
 /// 5 → 6: 走査のパスを `\\?\` (verbatim) から普通の形にした (`daw_plugin_host::plugin_paths::plain_path`)。
 /// verbatim のパスでは Melodyne が読み込みを拒んで DB から落ち、Renoise Redux は自分のリソースの
 /// パスを組み立てられなかったので、走査し直して DB のパスを普通の形に戻す。
-pub const PORT_PROBE_VERSION: u32 = 6;
+/// 6 → 7: 走査のパスを、symlink を解いた実体から「探索ルートの形のまま」にした
+/// (`daw_plugin_host::plugin_paths` の `existing_unique`。nix の profile では実体のパスが世代ごとに変わる)。
+/// 同時に、symlink の `.clap` を走査が飛ばしていたのを直したので、走査し直して両方を DB に反映する。
+pub const PORT_PROBE_VERSION: u32 = 7;
 
 /// [`PluginEntry::has_embedded_gui`] の serde 既定 (= 未 probe は楽観的に「GUI あり」)。
 fn default_true() -> bool {
