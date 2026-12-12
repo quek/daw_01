@@ -278,7 +278,7 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | serde | 1.0.228 | `MIT OR Apache-2.0` | link | <https://github.com/serde-rs/serde> |
 | serde_core | 1.0.228 | `MIT OR Apache-2.0` | link | <https://github.com/serde-rs/serde> |
 | serde_derive | 1.0.228 | `MIT OR Apache-2.0` | link | <https://github.com/serde-rs/serde> |
-| serde_json | 1.0.149 | `MIT OR Apache-2.0` | link | <https://github.com/serde-rs/json> |
+| serde_json | 1.0.157 | `MIT OR Apache-2.0` | link | <https://github.com/serde-rs/json> |
 | serde_spanned | 1.1.1 | `MIT OR Apache-2.0` | link | <https://github.com/toml-rs/toml> |
 | serde_urlencoded | 0.7.1 | `MIT/Apache-2.0` | link | <https://github.com/nox/serde_urlencoded> |
 | sha2 | 0.10.9 | `MIT OR Apache-2.0` | link | <https://github.com/RustCrypto/hashes> |
