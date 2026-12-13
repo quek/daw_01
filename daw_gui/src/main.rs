@@ -173,6 +173,9 @@ fn main() -> Result<std::process::ExitCode> {
     common::shmem::reclaim_orphans();
 
     let cli = parse_args()?;
+    if cli.script.is_some() && !cli.gui {
+        daw_gui::display_backend::mark_headless();
+    }
 
     // Wayland backend (opt-in): 足りない global を起動前に検査する。必須が欠ければここで止め、
     // 任意が欠けるだけなら何が使えないかをログに出して続ける (docs/plan_wayland_native.md §9.1)。

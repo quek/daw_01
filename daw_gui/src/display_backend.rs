@@ -1,8 +1,7 @@
 //! どの窓の backend で動くか (docs/plan_wayland_native.md §9)。
 //!
-//! Linux の既定は X11 (プラグインのエディタを本体へ従属させる `WM_TRANSIENT_FOR` が X11 の窓でないと
-//! 成り立たない)。`DAW01_WINDOW_BACKEND=wayland` のときだけ winit の Wayland backend を使う (P8 で Wayland
-//! 専用になり、この env ごと消える)。Windows は winit の既定。
+//! Linux の既定は **Wayland** (決定 8)。`DAW01_WINDOW_BACKEND=x11` のときだけ X11 に戻せる (X11 の経路を撤去するとき
+//! この env ごと消える)。Windows は winit の既定。
 
 use winit::window::WindowAttributes;
 
@@ -20,16 +19,27 @@ pub enum DisplayBackend {
     Wayland,
 }
 
+/// 窓を作らない起動 (`--script` の headless) か。そのときは compositor に繋がず、プラグインのエディタ用の入れ子 compositor も起こさない。
+static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 窓を作らない起動であることを宣言する (`main` が引数を読んだ直後に 1 度)。
+pub fn mark_headless() {
+    HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 impl DisplayBackend {
-    /// 起動時に 1 度だけ決まる。`DAW01_WINDOW_BACKEND=wayland` 以外 (未設定を含む) は既定。
+    /// 起動時に 1 度だけ決まる。Linux は `DAW01_WINDOW_BACKEND=x11` 以外 (未設定を含む) が Wayland、それ以外の OS は既定。
     #[must_use]
     pub fn selected() -> Self {
+        if HEADLESS.load(std::sync::atomic::Ordering::Relaxed) {
+            return Self::Default;
+        }
         Self::from_env(std::env::var_os(ENV).as_deref())
     }
 
     fn from_env(v: Option<&std::ffi::OsStr>) -> Self {
         #[cfg(target_os = "linux")]
-        if v.is_some_and(|v| v == "wayland") {
+        if !v.is_some_and(|v| v == "x11") {
             return Self::Wayland;
         }
         let _ = v;
@@ -136,12 +146,14 @@ mod tests {
     use std::ffi::OsStr;
 
     #[test]
-    fn only_exact_wayland_selects_wayland() {
-        assert_eq!(DisplayBackend::from_env(None), DisplayBackend::Default);
+    fn linux_is_wayland_unless_x11_is_asked() {
         assert_eq!(DisplayBackend::from_env(Some(OsStr::new("x11"))), DisplayBackend::Default);
-        assert_eq!(DisplayBackend::from_env(Some(OsStr::new(""))), DisplayBackend::Default);
         #[cfg(target_os = "linux")]
-        assert_eq!(DisplayBackend::from_env(Some(OsStr::new("wayland"))), DisplayBackend::Wayland);
+        for v in [None, Some(OsStr::new("")), Some(OsStr::new("wayland")), Some(OsStr::new("garbage"))] {
+            assert_eq!(DisplayBackend::from_env(v), DisplayBackend::Wayland);
+        }
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(DisplayBackend::from_env(None), DisplayBackend::Default);
     }
 
     fn g(list: &[(&str, u32)]) -> Vec<(String, u32)> {
