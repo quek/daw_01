@@ -106,25 +106,6 @@ pub struct PreviewWindowState {
 // rotation_radians + rotation_pivot を `TexturedQuad` に正しく渡して回転も動作する)。
 // 「wgpu pipeline は rotation 未対応」 のコメントは誤りだったので struct ごと削除。
 
-/// X11 の `WM_TRANSIENT_FOR` を `window` に張る (owner = `owner`)。失敗はログだけ (従属しないだけで表示は出来る)。
-#[cfg(target_os = "linux")]
-fn set_transient_for(window: u64, owner: u64) {
-    use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::{AtomEnum, PropMode};
-    use x11rb::wrapper::ConnectionExt as _;
-    let (Ok(window), Ok(owner)) = (u32::try_from(window), u32::try_from(owner)) else { return };
-    let result = x11rb::rust_connection::RustConnection::connect(None)
-        .map_err(|e| e.to_string())
-        .and_then(|(conn, _)| {
-            conn.change_property32(PropMode::REPLACE, window, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[owner])
-                .map_err(|e| e.to_string())?;
-            conn.flush().map_err(|e| e.to_string())
-        });
-    if let Err(e) = result {
-        tracing::warn!(error = %e, "preview window: failed to set WM_TRANSIENT_FOR");
-    }
-}
-
 impl PreviewWindowState {
     /// Create the OS window + wgpu Renderer. `initial_size` is taken
     /// from `Song.video_resolution` scaled to fit on common 1080p
@@ -152,16 +133,19 @@ impl PreviewWindowState {
             }
             super::window_placement::place_attrs_on_screen(&mut attrs, event_loop);
         }
+        #[cfg(not(target_os = "linux"))]
+        let _ = main_window; // 親にするのは Linux (Wayland の `set_parent`) だけ。
+        #[cfg(not(windows))]
+        let _ = owner; // Linux は本体窓の `set_parent` (下)、owner は Windows の `with_owner_window` だけが使う。
         let backend = crate::display_backend::DisplayBackend::selected();
         let attrs = crate::display_backend::with_app_id(attrs, backend);
         // Wayland: 本体窓の子 (`xdg_toplevel.set_parent`)。本体が前面にあるとき preview も上にあり、
         // 本体を最小化すると一緒に隠れる。親は本体窓で、preview より後に壊れる (RunnerState の drop 順)。
-        let attrs = if backend.is_wayland() {
+        #[cfg(target_os = "linux")]
+        let attrs = {
             use raw_window_handle::HasWindowHandle as _;
             // SAFETY: `main_window` は生きている本体窓 (呼び出し側の RunnerState が持つ)。
             unsafe { attrs.with_parent_window(main_window.window_handle().ok().map(|h| h.as_raw())) }
-        } else {
-            attrs
         };
         // Windows: owner window を設定すると preview は main より常に前面、
         // main 最小化で preview も最小化、 タスクバーには出ない (= MV
@@ -177,22 +161,11 @@ impl PreviewWindowState {
                 None => attrs,
             }
         };
-        // Linux (X11): winit に owner の口が無いので、隠したまま作って `WM_TRANSIENT_FOR` を張ってから見せる (WM が
-        // owner の前面に置き、一緒に最小化する — ICCCM 4.1.2.6。WM は map のときに読むので、map の前に張る)。
-        #[cfg(target_os = "linux")]
-        let attrs = attrs.with_visible(owner.is_none());
         let window = event_loop
             .create_window(attrs)
             .map_err(|e| format!("create preview window: {e}"))?;
         let window: Arc<dyn winit::window::Window> = Arc::from(window);
         let dwin = Arc::new(WinitWindow::new(Arc::clone(&window)));
-        #[cfg(target_os = "linux")]
-        if let Some(owner) = owner {
-            if let Some(me) = dwin.native_window_id() {
-                set_transient_for(me, owner.raw());
-            }
-            window.set_visible(true);
-        }
         let renderer = Renderer::new(dwin.clone())
             .map_err(|e| format!("preview Renderer::new: {e}"))?;
         Ok(Self {

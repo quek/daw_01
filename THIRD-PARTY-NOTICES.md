@@ -3,7 +3,7 @@
 **このファイルは生成物です。手で編集しないでください。**
 再生成: `python scripts/dep_licenses.py --write` (`make license-check` が鮮度を検査します)
 
-daw_gui / daw_audio / daw_plugin_host に取り込まれる Rust クレート **406 件** のライセンス一覧です。
+daw_gui / daw_audio / daw_plugin_host に取り込まれる Rust クレート **405 件** のライセンス一覧です。
 依存グラフは `cargo metadata --filter-platform x86_64-pc-windows-msvc --locked` の `resolve` から、normal と build のエッジだけを辿って求めています (dev-dependencies は配布物に入らないので除外)。
 
 crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / VST 3 / CLAP / VOICEVOX) の帰属は [`NOTICE`](NOTICE) にあります。daw_01 自身のライセンスは [`LICENSE`](LICENSE) (GPL-3.0-or-later)。
@@ -13,7 +13,7 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | 件数 | ライセンス (SPDX) |
 |---:|---|
 | 186 | `MIT OR Apache-2.0` |
-| 81 | `MIT` |
+| 80 | `MIT` |
 | 22 | `Apache-2.0 OR MIT` |
 | 18 | `Unicode-3.0` |
 | 17 | `MIT/Apache-2.0` |
@@ -433,7 +433,6 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | winnow | 1.0.2 | `MIT` | link | <https://github.com/winnow-rs/winnow> |
 | winreg | 0.55.0 | `MIT` | link | <https://github.com/gentoo90/winreg-rs> |
 | writeable | 0.6.3 | `Unicode-3.0` | link | <https://github.com/unicode-org/icu4x> |
-| x11-dl | 2.21.0 | `MIT` | link | <https://github.com/AltF02/x11-rs.git> |
 | xkbcommon-dl | 0.4.2 | `MIT` | link | <https://github.com/rust-windowing/xkbcommon-dl> |
 | xkeysym | 0.2.1 | `MIT OR Apache-2.0 OR Zlib` | link | <https://github.com/notgull/xkeysym> |
 | xml-rs | 0.8.28 | `MIT` | link | <https://github.com/kornelski/xml-rs> |

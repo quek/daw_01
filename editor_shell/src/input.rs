@@ -54,6 +54,9 @@ impl Dispatch2<wl_pointer::WlPointer, Shell> for PtrData {
                     _ => ButtonState::Released,
                 };
                 s.held_button = (state == ButtonState::Pressed).then_some(button);
+                if button == 0x110 {
+                    s.link.send(crate::ShellEvent::EditorPointer { down: state == ButtonState::Pressed });
+                }
                 let ptr = s.seat.get_pointer().expect("入れ子の pointer");
                 let ev = ButtonEvent { serial: SERIAL_COUNTER.next_serial(), time: InputTime::from_millis(time), button, state };
                 ptr.button(s, &ev);

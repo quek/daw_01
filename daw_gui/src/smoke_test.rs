@@ -562,97 +562,18 @@ struct CapturedFrame {
     bgra: Vec<u8>,
 }
 
-/// title が [`PREVIEW_WINDOW_TITLE`] で、**このプロセスの** (`_NET_WM_PID` — winit が付ける) 窓 (WM の枠の下に
-/// 居るので木を辿る)。title だけで探すと、ユーザーが開いている daw_gui の preview を撮りうる。
-#[cfg(target_os = "linux")]
-fn find_preview_window() -> Result<PreviewTarget, String> {
-    if crate::display_backend::DisplayBackend::selected().is_wayland() {
-        return wayland_capture::find(PREVIEW_WINDOW_TITLE).map(PreviewTarget::Wayland);
-    }
-    find_x11_preview_window().map(|(c, w)| PreviewTarget::X11(Box::new(c), w))
-}
-
-#[cfg(target_os = "linux")]
-fn find_x11_preview_window() -> Result<(x11rb::rust_connection::RustConnection, u32), String> {
-    use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
-
-    let (conn, screen) = x11rb::rust_connection::RustConnection::connect(None).map_err(|e| format!("X11 connect: {e}"))?;
-    let root = conn.setup().roots[screen].root;
-    let net_wm_name = conn
-        .intern_atom(false, b"_NET_WM_NAME")
-        .map_err(|e| e.to_string())?
-        .reply()
-        .map_err(|e| e.to_string())?
-        .atom;
-    let utf8 = conn.intern_atom(false, b"UTF8_STRING").map_err(|e| e.to_string())?.reply().map_err(|e| e.to_string())?.atom;
-    let net_wm_pid = conn.intern_atom(false, b"_NET_WM_PID").map_err(|e| e.to_string())?.reply().map_err(|e| e.to_string())?.atom;
-    let title = PREVIEW_WINDOW_TITLE.as_bytes();
-    let mut stack = vec![root];
-    while let Some(w) = stack.pop() {
-        let named = |prop: u32, ty: u32| {
-            conn.get_property(false, w, prop, ty, 0, 256).ok().and_then(|c| c.reply().ok()).is_some_and(|r| r.value == title)
-        };
-        let ours = || {
-            conn.get_property(false, w, net_wm_pid, AtomEnum::CARDINAL, 0, 1)
-                .ok()
-                .and_then(|c| c.reply().ok())
-                .and_then(|r| r.value32().and_then(|mut v| v.next()))
-                .is_some_and(|pid| pid == std::process::id())
-        };
-        if (named(net_wm_name, utf8) || named(AtomEnum::WM_NAME.into(), AtomEnum::STRING.into())) && ours() {
-            return Ok((conn, w));
-        }
-        if let Ok(tree) = conn.query_tree(w).map_err(|e| e.to_string()).and_then(|c| c.reply().map_err(|e| e.to_string())) {
-            stack.extend(tree.children);
-        }
-    }
-    Err(format!("preview window not found (looked for title {PREVIEW_WINDOW_TITLE:?})"))
-}
-
-#[cfg(target_os = "linux")]
-fn capture_window(found: PreviewTarget) -> Result<CapturedFrame, String> {
-    match found {
-        PreviewTarget::Wayland(id) => wayland_capture::capture(&id),
-        PreviewTarget::X11(conn, window) => capture_x11_window(&conn, window),
-    }
-}
-
-/// 撮る相手。X11 は窓 id、Wayland は `ext_foreign_toplevel_list_v1` の identifier (撮るのは外部の grim)。
-#[cfg(target_os = "linux")]
-enum PreviewTarget {
-    X11(Box<x11rb::rust_connection::RustConnection>, u32),
-    Wayland(String),
-}
-
 #[cfg(target_os = "linux")]
 mod wayland_capture;
 
+/// Wayland: 撮る相手は `ext_foreign_toplevel_list_v1` の identifier (撮るのは外部の grim)。
 #[cfg(target_os = "linux")]
-fn capture_x11_window(conn: &x11rb::rust_connection::RustConnection, window: u32) -> Result<CapturedFrame, String> {
-    use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat};
+fn find_preview_window() -> Result<String, String> {
+    wayland_capture::find(PREVIEW_WINDOW_TITLE)
+}
 
-    use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::ImageOrder;
-
-    let geo = conn.get_geometry(window).map_err(|e| e.to_string())?.reply().map_err(|e| format!("GetGeometry: {e}"))?;
-    let (width, height) = (i32::from(geo.width), i32::from(geo.height));
-    // 読み方 (BGRA) が成り立つのは 8 bit ずつの 24 / 32 bit TrueColor を little-endian で返すときだけ (30 bit の
-    // 2-10-10-10 等は別の並び)。
-    let lsb = conn.setup().image_byte_order == ImageOrder::LSB_FIRST;
-    if width <= 0 || height <= 0 || !matches!(geo.depth, 24 | 32) || !lsb {
-        return Err(format!("preview window is not capturable: {width}x{height} depth {} lsb {lsb}", geo.depth));
-    }
-    let image = conn
-        .get_image(ImageFormat::Z_PIXMAP, window, 0, 0, geo.width, geo.height, !0)
-        .map_err(|e| e.to_string())?
-        .reply()
-        .map_err(|e| format!("GetImage: {e}"))?;
-    let expected = (width as usize) * (height as usize) * 4;
-    if image.data.len() < expected {
-        return Err(format!("GetImage returned {} bytes, expected {expected} (32 bpp)", image.data.len()));
-    }
-    Ok(CapturedFrame { width, height, bgra: image.data })
+#[cfg(target_os = "linux")]
+fn capture_window(id: String) -> Result<CapturedFrame, String> {
+    wayland_capture::capture(&id)
 }
 
 // ---------- Pixel histogram validation --------------------------------------

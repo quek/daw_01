@@ -1,4 +1,4 @@
-//! Wayland で preview 窓を撮る (`--smoke-test`、`DAW01_WINDOW_BACKEND=wayland`)。
+//! Wayland で preview 窓を撮る。
 //!
 //! Wayland の client は他の窓の中身を読めない。窓の特定は `ext_foreign_toplevel_list_v1` (title と、窓を指す
 //! 安定した identifier)、撮影は **compositor の撮影 protocol を使う外部の `grim -T <identifier>`** に頼む

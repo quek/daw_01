@@ -97,7 +97,7 @@ fn start_nested(notes: &mut Vec<Note>) -> (EditorShellMode, Option<ShellLink>) {
         Ok(handle) => {
             let _ = COMMANDER.set(handle.commander());
             notes.push(Note::Info(format!("入れ子のエディタ: DISPLAY=:{n}")));
-            (EditorShellMode::Nested, Some(ShellLink { handle, wake, ready: false }))
+            (EditorShellMode::Nested, Some(ShellLink { handle, wake, ready: false, pointer_change: None }))
         }
         Err(e) => {
             // DISPLAY は既に :N。プラグインが X に繋ぐと止まるので、エディタは開かない。
@@ -157,6 +157,8 @@ pub(crate) struct ShellLink {
     handle: editor_shell::ShellHandle,
     wake: std::sync::Arc<OnceLock<crate::loop_wake::Wake>>,
     ready: bool,
+    /// 直近の `EditorPointer` (まだ daw_gui へ知らせていない変化)。
+    pointer_change: Option<bool>,
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -183,6 +185,7 @@ impl ShellLink {
             Some(editor_shell::ShellEvent::Exited { reason }) => {
                 Err(format!("wl-shell が Ready の前に終わった: {}", reason.as_deref().unwrap_or("(理由なし)")))
             }
+            Some(editor_shell::ShellEvent::EditorPointer { .. }) => Ok(()),
             None => Err(format!("wl-shell が {READY_TIMEOUT:?} 以内に Ready にならない")),
         }
     }
@@ -192,12 +195,18 @@ impl ShellLink {
         while let Some(ev) = self.handle.try_recv() {
             match ev {
                 editor_shell::ShellEvent::Ready => self.ready = true,
+                editor_shell::ShellEvent::EditorPointer { down } => self.pointer_change = Some(down),
                 editor_shell::ShellEvent::Exited { reason } => {
                     return Some(reason.unwrap_or_else(|| "wl-shell が終わった".into()));
                 }
             }
         }
         None
+    }
+
+    /// 主ボタンの押下 / 離しの変化 (`poll` が溜めたもの)。
+    pub(crate) fn take_pointer_change(&mut self) -> Option<bool> {
+        self.pointer_change.take()
     }
 
     /// 止めて終わりを待つ (Xwayland も道連れに終わる)。
@@ -212,6 +221,9 @@ impl ShellLink {
         Ok(())
     }
     pub(crate) fn poll(&mut self) -> Option<String> {
+        None
+    }
+    pub(crate) fn take_pointer_change(&mut self) -> Option<bool> {
         None
     }
     pub(crate) fn shutdown(self) {}

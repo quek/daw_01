@@ -151,7 +151,8 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Globalizati
 daw-ui-platform = { path = "ui/crates/platform" }
 daw-ui-renderer = { path = "ui/crates/renderer" }
 daw-ui-core = { path = "ui/crates/ui" }
-winit = "=0.31.0-beta.5"
+# Linux は Wayland 専用: x11 feature は外す (既定の feature から x11 だけ除く)。
+winit = { version = "=0.31.0-beta.5", default-features = false, features = ["wayland", "wayland-dlopen", "wayland-csd-adwaita"] }
 raw-window-handle = "0.6.2"
 # 単一 workspace = 単一 Cargo.lock になったので wgpu は ui/crates/renderer と
 # 自動で同一バージョンに unify される (旧来の手動 byte 一致同期は不要)。

@@ -84,6 +84,11 @@ pub(crate) fn plugin_main_loop(
             tracing::error!(%reason, "editor shell lost");
             break 'main EDITOR_SHELL_LOST_REASON;
         }
+        if let Some(s) = &mut shell
+            && let Some(down) = s.take_pointer_change()
+        {
+            host.emit(PluginEvent::EditorPointer { down });
+        }
 
         // editor 窓の ✕ (close flag) を poll。
         host.poll_editor_close_requests();

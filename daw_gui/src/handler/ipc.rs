@@ -162,6 +162,10 @@ impl AppData {
             // r.md #49: プラグインエディタ窓のアクティブ / 非アクティブ。daw_gui からは
             // 見えない (エディタ窓は plugin-host 所有の別プロセス top-level) ので、
             // これが「プラグインを触っている間もアプリはアクティブ」の唯一の根拠。
+            #[cfg(target_os = "linux")]
+            PluginEvent::EditorPointer { down } => crate::os_file_drag::set_editor_pointer(down),
+            #[cfg(not(target_os = "linux"))]
+            PluginEvent::EditorPointer { .. } => {}
             PluginEvent::HostWindowsActive(active) => {
                 self.activity.plugin_host_active = active;
                 self.sync_app_active_with_audio();

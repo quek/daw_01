@@ -19,7 +19,6 @@ fn smoke_test_passes_on_the_wayland_backend() {
 
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/smoke_test.mp4");
     let out = Command::new(env!("CARGO_BIN_EXE_daw_gui"))
-        .env("DAW01_WINDOW_BACKEND", "wayland")
         .env("RUST_LOG", "info")
         .env_remove("DISPLAY")
         .arg("--smoke-test")

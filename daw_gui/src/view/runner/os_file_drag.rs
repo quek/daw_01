@@ -18,10 +18,19 @@ impl Runner {
             return;
         }
         let paths = std::mem::take(&mut state.app.ui_ephemeral.pending_os_file_drag);
-        if crate::display_backend::DisplayBackend::selected().is_wayland() {
-            self.start_wayland_file_drag(event_loop, paths);
-            return;
+        #[cfg(target_os = "linux")]
+        self.start_wayland_file_drag(event_loop, paths);
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = event_loop;
+            self.run_blocking_file_drag(paths);
         }
+    }
+
+    /// Windows: `SHDoDragDrop` はモーダルで、終わるまで戻らない。
+    #[cfg(not(target_os = "linux"))]
+    fn run_blocking_file_drag(&mut self, paths: Vec<std::path::PathBuf>) {
+        let Some(state) = self.state.as_mut() else { return };
         let Some(window) = state.app.ui_ephemeral.main_window else { return };
         tracing::info!(files = ?paths, "OS file drag start");
         match crate::os_file_drag::run(window, &paths) {
@@ -29,7 +38,6 @@ impl Runner {
             Err(e) => tracing::warn!(error = %e, "OS file drag failed"),
         }
         self.own_dragged_files = paths;
-        self.swallow_escape = crate::os_file_drag::take_escape_cancel();
         self.sync_pointer_from_os();
         self.dispatch_platform_event(PlatformEvent::PointerInput {
             button: map_button(winit::event::MouseButton::Left),
@@ -39,6 +47,7 @@ impl Runner {
 
     /// Wayland: winit の `start_drag` (`text/uri-list`、Copy)。drag は compositor が握って非同期に終わる
     /// (X11 / Windows のようにここで戻ってこない) ので、押しっぱなしの扱いを解く合成の release をすぐ流す。
+    #[cfg(target_os = "linux")]
     fn start_wayland_file_drag(&mut self, event_loop: &dyn ActiveEventLoop, paths: Vec<std::path::PathBuf>) {
         use winit::data_transfer::{DataTransferSendBuilder, SendData, TypeHint};
         use winit::event_loop::DndAction;

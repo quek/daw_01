@@ -46,6 +46,8 @@ pub enum ShellCmd {
 pub enum ShellEvent {
     /// :N の XWM が動き出した。これより前に :N へ繋ぐと X の handshake で止まる (§13.4 の 7)。
     Ready,
+    /// エディタの窓の上で主ボタンが押された / 離された (BTN_LEFT)。本体の「窓の外で押している」判定に使う。
+    EditorPointer { down: bool },
     /// wl-shell が終わった (Shutdown 以外の理由なら `reason` に入る)。エディタはもう出せない。
     Exited { reason: Option<String> },
 }

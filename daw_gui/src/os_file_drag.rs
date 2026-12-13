@@ -1,7 +1,7 @@
 //! r.md #141: daw_01 の中のドラッグを **OS のファイルドラッグ** (OLE `DoDragDrop` + `CF_HDROP`) に
 //! 切り替えて、別プロセスの窓 (daw_plugin_host が出すプラグインのエディタ窓 / Explorer) へ素材ファイルを
-//! 渡す。受け取る側から見ると Explorer から落とされたのと同じデータになる。Linux (X11) は XDND の送る側
-//! ([`xdnd`])。
+//! 渡す。受け取る側から見ると Explorer から落とされたのと同じデータになる。Linux (Wayland) は winit の
+//! `start_drag` (`view/runner/os_file_drag.rs`) で、ここは「窓の外で押している」の判定だけを持つ。
 //!
 //! - **呼ぶのは本体窓のスレッドだけ。** winit がそのスレッドで `OleInitialize` 済み
 //!   (winit `platform_impl/windows/window.rs` の `OleInitialize`)。`DoDragDrop` はモーダルループで、
@@ -12,8 +12,55 @@
 
 use std::path::PathBuf;
 
+/// Linux (Wayland): 本体窓の外 (= 他の窓の上) で主ボタンが押されているか。winit は押している間の pointer の位置を窓の外でも
+/// 届けるので、runner が窓の内外と押下をここへ書く (`set_main_pointer`)。プラグインのエディタ (別の toplevel) の上の押下は
+/// plugin_host が `EditorPointer` で知らせる (`set_editor_pointer`)。
 #[cfg(target_os = "linux")]
-mod xdnd;
+mod pointer {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static MAIN_DOWN: AtomicBool = AtomicBool::new(false);
+    static MAIN_OUTSIDE: AtomicBool = AtomicBool::new(false);
+    static EDITOR_DOWN: AtomicBool = AtomicBool::new(false);
+
+    pub fn set_main_down(down: bool) {
+        MAIN_DOWN.store(down, Ordering::Relaxed);
+    }
+
+    pub fn set_main_outside(outside: bool) {
+        MAIN_OUTSIDE.store(outside, Ordering::Relaxed);
+    }
+
+    pub fn set_editor(down: bool) {
+        EDITOR_DOWN.store(down, Ordering::Relaxed);
+    }
+
+    pub fn primary_down() -> bool {
+        MAIN_DOWN.load(Ordering::Relaxed) || EDITOR_DOWN.load(Ordering::Relaxed)
+    }
+
+    pub fn over_foreign() -> bool {
+        (MAIN_DOWN.load(Ordering::Relaxed) && MAIN_OUTSIDE.load(Ordering::Relaxed)) || EDITOR_DOWN.load(Ordering::Relaxed)
+    }
+}
+
+/// runner が本体窓の主ボタンの押下を知らせる。
+#[cfg(target_os = "linux")]
+pub fn set_main_pointer_down(down: bool) {
+    pointer::set_main_down(down);
+}
+
+/// runner が pointer が本体窓の外にあるかを知らせる (押している間は窓の外の位置も届く)。
+#[cfg(target_os = "linux")]
+pub fn set_main_pointer_outside(outside: bool) {
+    pointer::set_main_outside(outside);
+}
+
+/// plugin_host (入れ子の compositor) が、プラグインのエディタの上で主ボタンが押されているかを知らせる。
+#[cfg(target_os = "linux")]
+pub fn set_editor_pointer(down: bool) {
+    pointer::set_editor(down);
+}
 
 /// カーソルの下が **自分以外のプロセスの窓** で、かつ実際のマウスの主ボタンが押されているか。
 ///
@@ -36,7 +83,7 @@ pub fn primary_button_down() -> bool {
 
 #[cfg(target_os = "linux")]
 pub fn primary_button_down() -> bool {
-    xdnd::primary_button_down()
+    pointer::primary_down()
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -69,7 +116,7 @@ fn foreign_window_under_cursor() -> bool {
 
 #[cfg(target_os = "linux")]
 fn foreign_window_under_cursor() -> bool {
-    xdnd::foreign_window_under_cursor()
+    pointer::over_foreign()
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -92,28 +139,9 @@ pub fn run(window: crate::os_window::OsWindow, paths: &[PathBuf]) -> anyhow::Res
     Ok(effect != DROPEFFECT_NONE)
 }
 
-/// 直前の [`run`] を Esc で取り消したか (読むと落ちる)。Linux はポインタもキーボードも掴まないので、その Esc は
-/// winit の側にも届く — runner が捨てる (Windows の `DoDragDrop` はモーダルループの中で Esc を飲む)。
-pub fn take_escape_cancel() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        xdnd::take_escape_cancel()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        false
-    }
-}
-
-/// Linux (X11): XDND の送る側 ([`xdnd`] の module doc)。
-#[cfg(target_os = "linux")]
-pub fn run(_window: crate::os_window::OsWindow, paths: &[PathBuf]) -> anyhow::Result<bool> {
-    xdnd::run(paths)
-}
-
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(windows))]
 pub fn run(_window: crate::os_window::OsWindow, _paths: &[PathBuf]) -> anyhow::Result<bool> {
-    Ok(false)
+    Ok(false) // Linux は winit の `start_drag` (非同期。runner が行う)。
 }
 
 #[cfg(windows)]

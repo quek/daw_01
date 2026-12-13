@@ -52,7 +52,6 @@ fn spawn_gui() -> Gui {
     let log = std::path::PathBuf::from(std::env::var_os("WL_HEADLESS_DIR").unwrap()).join("daw_gui.log");
     let out = std::fs::File::create(&log).unwrap();
     let child = Command::new(env!("CARGO_BIN_EXE_daw_gui"))
-        .env("DAW01_WINDOW_BACKEND", "wayland")
         .env("RUST_LOG", "info")
         .env_remove("DISPLAY")
         .stdout(out.try_clone().unwrap())
@@ -128,7 +127,6 @@ fn second_launch_hands_its_activation_token_to_the_first() {
     std::thread::sleep(Duration::from_secs(3));
 
     let second = Command::new(env!("CARGO_BIN_EXE_daw_gui"))
-        .env("DAW01_WINDOW_BACKEND", "wayland")
         .env("XDG_ACTIVATION_TOKEN", "daw01-test-token")
         .env_remove("DISPLAY")
         .output()

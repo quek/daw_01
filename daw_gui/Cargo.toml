@@ -54,10 +54,7 @@ script = ["dep:boa_engine"]
 libc.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# X11 を直接触る所 (`--smoke-test` の窓の撮影、preview 窓の owner、窓の外へのファイルドラッグ = XDND)。daw_gui は
-# Linux では X11 で動く。
-x11rb.workspace = true
-# `DAW01_WINDOW_BACKEND=wayland` のときの起動時の検査 (`display_backend::probe_wayland`)。
+# 起動時の起動時の検査 (`display_backend::probe_wayland`)。
 wayland-client.workspace = true
 wayland-protocols.workspace = true
 

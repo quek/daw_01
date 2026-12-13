@@ -1340,6 +1340,9 @@ pub enum PluginEvent {
     /// daw_plugin_host の窓になる。よって「プラグイン GUI を触っている間もアプリはアクティブ」を
     /// daw_gui 内の情報だけで判定することは**原理的にできず**、このプロセスが自分で報告するしかない。
     HostWindowsActive(bool),
+    /// プラグインのエディタ窓の上で主ボタンが押された (`true`) / 離された (`false`)。エディタは別プロセスの窓なので、
+    /// daw_gui は「窓の外で押している」(OS ファイルドラッグ / 値だけを出すプラグインの gesture 推定) をこれで知る。
+    EditorPointer { down: bool },
     /// Reply to `PluginCommand::ReinitAllPlugins` (`project` は要求の echo)。
     PluginsReinitDone { project: Option<ProjectKey> },
     /// builtin VOICEVOX の歌唱合成が `PrepareVocalSynth` で要求した世代まで
@@ -1506,7 +1509,7 @@ impl PluginEvent {
             | VoicevoxSynthStatus { device, .. } => Some(device.project),
             AllPluginStates { project, .. } => Some(*project),
             PluginsReinitDone { project } => *project,
-            Hello { .. } | ChildDisconnected | HostWindowsActive(_) => None,
+            Hello { .. } | ChildDisconnected | HostWindowsActive(_) | EditorPointer { .. } => None,
         }
     }
 }

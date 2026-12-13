@@ -97,18 +97,6 @@ pub fn run(init: RunnerInit) -> Result<RunnerOutcome, winit::error::EventLoopErr
             false
         });
     }
-    // Linux は X11 で動く (Wayland のセッションでは XWayland)。プラグインのエディタは X11 の窓にしか埋め込めず
-    // (CLAP `CLAP_WINDOW_API_X11` / VST3 `kPlatformTypeX11EmbedWindowID`)、plugin_host が作るエディタ窓を
-    // 本体窓に従属させる (`WM_TRANSIENT_FOR`) には本体窓も同じ X server の窓である必要がある
-    // (`docs/plan_plugin_editor_topwindow.md` の owner の契約)。
-    //
-    // `DAW01_WINDOW_BACKEND=wayland` のときだけ winit の Wayland backend を使う (docs/plan_wayland_native.md
-    // P4 までの opt-in。描画と入力の検証用で、この backend ではプラグインのエディタを本体に従属させられない)。
-    #[cfg(target_os = "linux")]
-    if !crate::display_backend::DisplayBackend::selected().is_wayland() {
-        use winit::platform::x11::EventLoopBuilderExtX11;
-        builder.with_x11();
-    }
     let event_loop = builder.build()?;
     event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
 
@@ -131,7 +119,6 @@ pub fn run(init: RunnerInit) -> Result<RunnerOutcome, winit::error::EventLoopErr
         fps_window_start: Instant::now(),
         fps_window_frames: 0,
         own_dragged_files: Vec::new(),
-        swallow_escape: false,
     };
     // 0.31 の `run_app` は handler を `Box` で受けて返さない。結末の取り出しと、`run_app` が
     // `Err` で戻った (compositor の crash / ログアウト) ときの窓の状態の保存のために、
@@ -803,9 +790,6 @@ struct Runner {
     /// r.md #141: 直近の OS ファイルドラッグで出したファイル。自窓に戻ってきた file イベントを
     /// 捨てるのに使い、次の本物のマウスボタン入力で空にする (`runner/os_file_drag.rs`)。
     own_dragged_files: Vec<std::path::PathBuf>,
-    /// OS のファイルドラッグを Esc で取り消した (Linux): その Esc の押下 / 離しは winit にも届くので、ショートカット
-    /// (選択解除 等) にしないで捨てる。次のマウスボタン入力で忘れる。
-    swallow_escape: bool,
 }
 
 impl Runner {
@@ -819,6 +803,26 @@ impl Runner {
         {
             self.dispatch_platform_event(PlatformEvent::PointerMoved(pos));
         }
+    }
+
+    /// Linux: pointer が本体窓の外か (押している間は外の位置も届く)。`os_file_drag` の判定に使う。
+    fn note_pointer_outside(&self, x: f64, y: f64) {
+        #[cfg(target_os = "linux")]
+        if let Some(rs) = self.state.as_ref() {
+            let size = rs.window.inner().surface_size();
+            let outside = x < 0.0 || y < 0.0 || x >= f64::from(size.width) || y >= f64::from(size.height);
+            crate::os_file_drag::set_main_pointer_outside(outside);
+        }
+        let _ = (x, y);
+    }
+
+    /// Linux: 主ボタンの押下を `os_file_drag` へ知らせる。
+    fn note_pointer_button(&self, button: daw_ui_platform::MouseButton, state: winit::event::ElementState) {
+        #[cfg(target_os = "linux")]
+        if button == daw_ui_platform::MouseButton::Left {
+            crate::os_file_drag::set_main_pointer_down(state == winit::event::ElementState::Pressed);
+        }
+        let _ = (button, state);
     }
 
     fn dispatch_platform_event(&mut self, ev: PlatformEvent) {
@@ -1035,6 +1039,7 @@ impl Runner {
                 self.dispatch_platform_event(PlatformEvent::ScaleFactorChanged(scale_factor));
             }
             WindowEvent::PointerMoved { position, primary: true, .. } => {
+                self.note_pointer_outside(position.x, position.y);
                 self.dispatch_platform_event(PlatformEvent::PointerMoved(PhysicalPosition {
                     x: position.x,
                     y: position.y,
@@ -1054,7 +1059,7 @@ impl Runner {
             WindowEvent::PointerButton { state, button, primary: true, .. } => {
                 let Some(button) = map_button_source(&button) else { return };
                 self.own_dragged_files.clear();
-                self.swallow_escape = false;
+                self.note_pointer_button(button, state);
                 self.sync_pointer_from_os();
                 self.dispatch_platform_event(PlatformEvent::PointerInput {
                     button,
@@ -1089,12 +1094,6 @@ impl Runner {
             // 閉じて main にフォーカスが戻る) も同じ。実キーだけを shortcut に流す。
             WindowEvent::KeyboardInput { is_synthetic: true, .. } => {}
             WindowEvent::KeyboardInput { event, .. } => {
-                if self.swallow_escape && event.logical_key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape) {
-                    if event.state == winit::event::ElementState::Released {
-                        self.swallow_escape = false;
-                    }
-                    return;
-                }
                 // ShortcutMap への dispatch は library 側 (UiHost::frame) が処理し、
                 // root.rs::build_root の末尾で `ui.take_shortcut(name)` で消費する。
                 // ここでは PlatformEvent::Keyboard に変換するだけ (auto-repeat も通す)。
