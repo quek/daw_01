@@ -47,7 +47,8 @@ pub enum AppEvent {
     /// 別の daw_gui を起動しようとした (single-instance)。 2 つ目の
     /// プロセスが既存インスタンスにこれを送って前面化を要求する。 window 操作
     /// なので runner の `user_event` が直接処理し、 `handle_event` には届かない。
-    RaiseMainWindow,
+    /// `token` は 2 つ目の起動が持っていた xdg-activation の token (Wayland のみ。無ければ `None`)。
+    RaiseMainWindow { token: Option<String> },
     Play,
     Stop,
     PlayToggle,

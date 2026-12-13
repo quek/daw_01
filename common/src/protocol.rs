@@ -1210,6 +1210,10 @@ pub enum PluginCommand {
         title: String,
         geometry: Option<crate::model::EditorWindowGeometry>,
         owner_main_window: Option<PlatformWindowHandle>,
+        /// Wayland の入れ子のエディタ (`--editor-shell nested`) の親にする本体窓の xdg-foreign v2 の handle
+        /// (docs/plan_wayland_native.md §7.1)。Windows / X11 では `None`。数値の窓 id を持たない Wayland の
+        /// 本体窓は `owner_main_window` が `None` になる (Wayland の handle を X の Window id として送らない)。
+        owner_foreign_handle: Option<String>,
     },
     CloseSlotGui { device: DeviceAddr },
     /// 開いているエディタ窓のタイトルを差し替える (窓が無ければ何もしない)。タイトルの中身
@@ -1777,6 +1781,7 @@ mod tests {
             geometry: Some(geometry),
             // r.md #65: owner は上位ビットが立った値も通る (64bit の HWND)。
             owner_main_window: PlatformWindowHandle::from_raw(0x0000_7ff8_1234_5678),
+            owner_foreign_handle: None,
         };
         assert_eq!(roundtrip(&open), open);
         // 初回 open (保存値なし) かつ本体窓もまだ無い。
@@ -1785,6 +1790,7 @@ mod tests {
             title: "Plugin — Test".to_string(),
             geometry: None,
             owner_main_window: None,
+            owner_foreign_handle: Some("wayland-handle".to_string()),
         };
         assert_eq!(roundtrip(&fresh), fresh);
         let report = PluginEvent::SlotGuiGeometry { device, geometry };

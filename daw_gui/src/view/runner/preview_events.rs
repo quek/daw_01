@@ -44,7 +44,7 @@ impl Runner {
                 // Lifecycle pass on the next render_frame drops the
                 // preview state; nothing else to do here.
             }
-            WindowEvent::Resized(size) => {
+            WindowEvent::SurfaceResized(size) => {
                 preview.resize(daw_ui_platform::PhysicalSize {
                     width: size.width,
                     height: size.height,
@@ -81,7 +81,7 @@ impl Runner {
             // CursorMoved / MouseInput を捕捉して、 hit-test → drag
             // state 開始 → MouseMoved delta から normalized rect 更新
             // → AppEvent::SetClipImage{X,Y,W,H} 発火。
-            WindowEvent::CursorMoved { position, .. } => {
+            WindowEvent::PointerMoved { position, primary: true, .. } => {
                 let cursor = (position.x as f32, position.y as f32);
                 state.preview_cursor = Some(cursor);
                 if let Some(drag) = state.preview_drag {
@@ -115,12 +115,13 @@ impl Runner {
                     );
                 }
             }
-            WindowEvent::CursorLeft { .. } => {
+            WindowEvent::PointerLeft { primary: true, .. } => {
                 state.preview_cursor = None;
             }
-            WindowEvent::MouseInput {
+            WindowEvent::PointerButton {
                 state: button_state,
-                button: winit::event::MouseButton::Left,
+                button: winit::event::ButtonSource::Mouse(winit::event::MouseButton::Left),
+                primary: true,
                 ..
             } => {
                 let pressed = matches!(button_state, winit::event::ElementState::Pressed);

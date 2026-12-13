@@ -50,6 +50,11 @@ pub trait WindowBackend: HasWindowHandle + HasDisplayHandle {
     /// 次フレームの再描画を要求。
     fn request_redraw(&self);
 
+    /// present の **直前** に呼ぶ (renderer が `SurfaceTexture::present` の前に呼ぶ)。Wayland の
+    /// winit は、これで frame callback を要求する (呼ばないと、隠れた窓の present が UI スレッドを
+    /// 止めうる)。既定は no-op (frame callback の無い backend / embedded host)。
+    fn pre_present_notify(&self) {}
+
     /// マウスカーソル形状を変更。
     fn set_cursor(&self, cursor: CursorIcon);
 

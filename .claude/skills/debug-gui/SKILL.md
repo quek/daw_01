@@ -40,7 +40,7 @@ GUI イベントは概ね以下の 4 層を通る。どこで消えているか�
 │ → frame 末尾で `&mut AppData` に apply     │
 │ または background thread:                   │
 │   event_proxy.send / proxy.send_event       │
-│   → Runner::user_event → app.handle_event   │
+│   → Runner::drain_app_events → handle_app_event │
 └─────────────────────────────────────────────┘
            ↓
 ┌─ 4. handler 層 ────────────────────────────┐

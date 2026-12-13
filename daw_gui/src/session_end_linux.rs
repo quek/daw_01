@@ -22,13 +22,13 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use winit::event_loop::EventLoopProxy;
+use crate::app_event_sender::AppEventSender;
 
 use crate::event::AppEvent;
 use crate::shutdown::QuitRequest;
 
 /// 終了要求を流す先 (窓ができたら [`install`] が入れる)。
-static PROXY: OnceLock<EventLoopProxy<AppEvent>> = OnceLock::new();
+static PROXY: OnceLock<AppEventSender> = OnceLock::new();
 /// 終了シーケンス (未保存の確認の後) に入ったか ([`shutdown_began`])。戻らない。
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
@@ -95,7 +95,7 @@ fn on_signal(sig: libc::c_int) {
 }
 
 /// 窓ができたら、終了要求を event loop へ流すようにする。
-pub fn install(proxy: EventLoopProxy<AppEvent>) {
+pub fn install(proxy: AppEventSender) {
     let _ = PROXY.set(proxy);
 }
 

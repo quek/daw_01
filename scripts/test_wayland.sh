@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# プラグインエディタの入れ子 compositor (editor_shell / `--editor-shell nested`) の検査を、私設の sway headless の中で回す
+# プラグインエディタの入れ子 compositor (editor_shell / `--editor-shell nested`) と、daw_gui 本体の Wayland D&D の検査を、私設の sway headless の中で回す
 # (`make test-wayland`、および `make test` の最後)。設計は docs/plan_wayland_native.md §15。
 #
 # 使い方: bash scripts/test_wayland.sh [--if-configured]
@@ -24,7 +24,7 @@ esac
 cd "$(dirname "$0")/.."
 
 missing=()
-for tool in sway grim swaymsg Xwayland dbus-run-session pgrep; do
+for tool in sway grim swaymsg Xwayland dbus-run-session pgrep dragon-drop wl-copy wl-paste xclip; do
     command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
 done
 [ -n "${DAW01_TEST_LV2_X42:-}" ] || missing+=("DAW01_TEST_LV2_X42")
@@ -57,4 +57,9 @@ exec scripts/wl_headless.sh bash -c '
     set -e
     cargo test -p editor_shell --test wayland -- --ignored --test-threads=1
     cargo test -p daw_plugin_host --test editor_shell_nested "$@" -- --ignored --test-threads=1
+    # daw_gui 本体 (winit の Wayland backend) への外のアプリからの D&D。daw_gui を起動する検査なので、
+    # 3 exe を揃えてある (make test-wayland の前提条件 build) のが前提。
+    cargo test -p daw_gui --test wayland_dnd -- --ignored --test-threads=1
+    cargo test -p daw_gui --test wayland_clipboard -- --ignored --test-threads=1
+    cargo test -p daw_gui --test wayland_smoke -- --ignored --test-threads=1
 ' test_wayland "${surge[@]}"

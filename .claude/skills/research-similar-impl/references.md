@@ -88,7 +88,7 @@ IPC の形・イベントの流れ) の目安にとどめ、実装はベスト�
 | gui_01 カスタム描画 | `Ui::heavy(id, |hctx| { hctx.cached(viewport_key, |hctx| { hctx.push_rect/text/lines(...) }) })` |
 | gui_01 レイアウト | `LayoutPass::new() → leaf / flex / compute_at → rect(node)` (taffy flexbox ラッパー) |
 | gui_01 入力 | `Ui::pointer() → PointerFrame { pos, primary_just_pressed/released, scroll_delta, modifiers }` |
-| background → UI スレッド通知 (daw_gui) | `EventLoopProxy<AppEvent>::send_event(event)` (winit 0.30 user event。`AppEvent` は `daw_gui/src/event.rs`) |
+| background → UI スレッド通知 (daw_gui) | `AppEventSender::send_event(event)` (`daw_gui/src/app_event_sender.rs`。mpsc + winit 0.31 の `EventLoopProxy::wake_up`。`AppEvent` は `daw_gui/src/event.rs`) |
 | VOICEVOX 歌唱 | `/sing_frame_audio_query`, `/frame_synthesis` |
 | VOICEVOX トーク | `/audio_query`, `/synthesis` |
 | VOICEVOX キャラクター | `/singers`, `/speakers` |

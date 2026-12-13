@@ -1010,6 +1010,9 @@ impl<W: WindowBackend + Send + Sync + 'static> Renderer<W> {
         gpu.text_effect.end_frame(&mut gpu.texture_store);
 
         gpu.queue.submit(std::iter::once(encoder.finish()));
+        // present の直前に window へ知らせる (Wayland の frame callback。隠れた窓の present が
+        // UI スレッドを止めないために必要)。
+        self.window.pre_present_notify();
         frame.present();
 
         // `Suboptimal` だったフレームは present 後に再 configure する (wgpu doc の推奨。

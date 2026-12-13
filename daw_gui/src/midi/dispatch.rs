@@ -4,15 +4,15 @@
 //! CC は `AppEvent::MidiControlChange` (MIDI Learn)。どの入力デバイスから来たかは区別しない
 //! (ON にした入力は全部同じに扱う、`docs/plan_midi_devices_launchpad.md` Q1)。
 //!
-//! `midir` のコールバックは別スレッドで動く。`EventLoopProxy<AppEvent>` は
+//! `midir` のコールバックは別スレッドで動く。`AppEventSender` は
 //! `Send + Sync + Clone` なのでそのままクロージャに渡せる。
 
-use winit::event_loop::EventLoopProxy;
+use crate::app_event_sender::AppEventSender;
 
 use crate::app::AppEvent;
 use crate::event_sampler::SamplerEvent;
 
-pub(super) fn dispatch(msg: &[u8], proxy: &EventLoopProxy<AppEvent>) {
+pub(super) fn dispatch(msg: &[u8], proxy: &AppEventSender) {
     let Some(&status) = msg.first() else { return };
     let kind = status & 0xF0;
     let channel = status & 0x0F;

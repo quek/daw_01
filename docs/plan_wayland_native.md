@@ -854,6 +854,22 @@ load-bench を含む全モード・全 OS の起動に入る (§14 P1 の検証)
 
 ### P3 winit 0.31 へ移行 (挙動は変えない)、DnD の中立 event、clipboard の非同期化 (約 1,100)
 
+**状態 (2026-12-13)**: 移行と DnD の中立 event は実装・自動検証済み (未 commit、branch `wayland-p3`)。clipboard の非同期化は **P4 へ移した**
+(下の「P3 で入れなかったもの」)。実機 sign-off (Windows と niri の X11) 待ち。
+- 入れたもの: `AppEventSender` (`daw_gui/src/app_event_sender.rs`、`runner/wake.rs`)、`ApplicationHandler` の移行 (`can_create_surfaces`、`exiting` を
+  `save_state_on_exit` へ)、pointer 系の改名、`FileDragTracker` と中立の `FileDrag{Entered,Moved,Dropped,Left}` (位置つき)、IME は
+  `request_ime_update`、Windows の owner は `WindowAttributesWindows`、examples の追随、`DAW01_WINDOW_BACKEND=wayland` の opt-in (Wayland backend は
+  描画と入力の検証用)。flake に libXfixes / libXext (winit-x11 0.31 の dlopen)。
+- 検証: `make check` / `clippy` / `check-windows` / `clippy-windows` / `arch-lint` / `audit` / `license-check` / `build`、`make test-wayland` 13 本
+  (新規: `daw_gui/tests/wayland_dnd.rs` — 外のアプリ dragon-drop から daw_gui 本体の窓へ WAV を drop し、本体が受けて取り込むまで)。
+  daw_gui を winit の Wayland backend で起こした画面 (私設 sway、描画・メニュー・取り込み) も目視した。
+- **P3 で入れなかったもの**: (1) clipboard の非同期化: arboard が X11 / Windows で動き続け、Wayland backend は opt-in の間は arboard の経路で足りる。
+  非同期の contract は、実際に非同期の backend (winit の clipboard) をつなぐ P4 で作るほうが、同期で完了する backend に対して作った contract を
+  後で作り直すより確実 (§9.2 の設計はそのまま)。(2) x11rb 0.14 への揃え: lock に 0.13 と 0.14 が共存している (実害は無い。0.13 を引く依存を特定して
+  別 commit)。(3) `OwnDragSession`: P6/P7 の外へのドラッグと一緒に。
+- **検証で踏んだこと**: 私設 sway の検証が日常の `~/.local/share/daw_01` の `window_state.json` と autosave を上書きした (`wl_headless.sh` が XDG_DATA_HOME
+  等を私設にするよう直した)。`DISPLAY` が未設定のとき `:0` に落とすと日常の X に窓が出る (私設の検証では必ず unset)。
+
 - §9.2 の移行、ui platform / winit_backend の移行、examples の追随。x11rb 0.14 への移行は**独立した commit** にし、plugin_host の X11 のコードを
   単独で切り分けられるようにする。
 - 中立の DnD event に位置を持たせる (Wayland と Windows の受け側の土台。Linux X11 の drop 位置のバグ (§1.4) もこれで直る)。`OwnDragSession`
@@ -886,6 +902,18 @@ load-bench を含む全モード・全 OS の起動に入る (§14 P1 の検証)
 - mutter / KWin: `mutter --headless` と `kwin_wayland --virtual` の上で、本体の起動、外部からの drop、2 つ目の起動の activate を確かめる (任意ではない)。
 - 実機: niri + NVIDIA で、P0 で測った frame pacing を本番の daw_gui で測り直す。niri でファイラから drop して sign-off。
 
+**P4 の状態 (2026-12-13、未 commit・branch wayland-p3 の上)**: 実装・自動検証済み。
+- 入れたもの: `display_backend` (`DAW01_WINDOW_BACKEND`、app_id `io.github.quek.daw_01`)、起動時の global 検査 (必須が欠ければ起動を止め、任意は劣化をログ)、
+  `window_state` の x/y を `Option` に、preview の `xdg_toplevel.set_parent`、`pre_present_notify`、`--mute`、
+  2 つ目の起動の activation (token を socket で運び、本体が winit の `wl_display` 上の専用 queue で `xdg_activation_v1.activate`。token が無ければ
+  `request_user_attention`。子へ `XDG_ACTIVATION_TOKEN` を渡さない)、`--smoke-test` の Wayland 撮影 (`ext_foreign_toplevel_list_v1` + 外部の `grim -T`)。
+- **clipboard は設計から変えた**: winit の非同期 clipboard (`PasteRequest`) は作らず、arboard の `wayland-data-control` で Wayland を直接読み書きする
+  (同期の `ClipboardProvider` のまま)。理由: P4 の目的 (外部 drop と往復) は満たせ、非同期の contract は全 OS の 4 つの呼び口に及ぶ割に得るものが無い。
+  代償: data-control を出さない compositor (mutter) では X11 (Xwayland) へ落ちる。**mutter / KWin の確認で落ちるなら、そのとき非同期化へ戻る** (見直しはこのイベントで)。
+- rfd の親: Wayland の窓は `native_window_id` が `None` なので親なしで開く (owner が `None` で送られる不変条件もこれで守られる)。窓の外への drag は Wayland では出ない (no-op、P7)。
+- 検証: `make test-wayland` に `wayland_clipboard` (wl-copy / wl-paste との往復)、`wayland_smoke` (`--smoke-test` が PASSED)、`wayland_dnd` の 2 つ目の起動の token を足した。全部通る。
+- **未確認**: mutter / KWin (`mutter --headless` / `kwin_wayland --virtual`)、niri + NVIDIA の frame pacing、実機でファイラから drop。
+
 ### P5 つなぎ込み: エディタが本体の従属窓になる (約 700)
 
 - daw_gui が Wayland なら plugin_host を nested で起こし、すべてのエディタを本体の従属窓にする。#36 / #49 / #160 / #65 を
@@ -903,6 +931,22 @@ load-bench を含む全モード・全 OS の起動に入る (§14 P1 の検証)
 - mutter --headless / kwin --virtual: 親付けと描画、open で focus が来ること、2 枚開いて 1 枚閉じたときに focus がどこへ移るか (記録だけ。決定 6)。
   task manager / dock での見え方 (§17 の問い 2、決定 11)。
 - 実機: niri で複数のエディタを開いて sign-off。
+
+**P5 の状態 (2026-12-13、未 commit・最小の形)**: daw_gui が Wayland のとき plugin_host を `--editor-shell nested` で起こし、本体窓を xdg-foreign v2 で
+export した handle を `OpenSlotGuiEmbedded.owner_foreign_handle` で送る。plugin_host が `ShellCmd::SetOwner` で wl-shell へ渡し、wl-shell は
+`import_toplevel` して、エディタの toplevel を作った直後・最初の commit の前に `set_parent_of` を呼ぶ (`editor_shell/src/foreign.rs`)。
+owner は 1 つ (本体) で全エディタ共通なので、設計の per-xid の `RegisterOwner` は作らず `SetOwner(Option<handle>)` にした。`owner_main_window` は Wayland では `None` のまま (X の id として送らない)。
+検証済み: `editor_becomes_a_child_of_the_daw_gui_main_window` (本物の daw_gui が export → fil4 のエディタが sway で floating = 子になる)。
+**未着手 (P5 の残り)**: `EditorHostStatus` / `EditorNotice` / `EditorPointer` (§7.5)、R12 の map 前後の destroyed の分け方、致命の経路の respawn の扱い (§11)、unmap 後の再 map で `set_parent_of` の呼び直し (R25)、
+実際の daw_gui からエディタを開く end-to-end (script から開く口が無い。手で開いて確かめる)、mutter / KWin / niri の focus の確認。
+
+**P7 / P8 の入れたもの (2026-12-13、未 commit)**: daw_gui の窓の外へのドラッグは winit の `start_drag` (`text/uri-list`、Copy。`os_file_drag.rs`)。
+入れ子の clipboard の橋渡し (`editor_shell/src/selection.rs`。X の CLIPBOARD ↔ 親の selection。keyboard focus の無い間は保留して `wl_keyboard.enter` で出す)。
+piano roll の warp は「lock → hint → 次の present で commit → その次の present の前に unlock」の状態機械 (`WinitWindow::set_cursor_position` / `pre_present_notify`)。
+検証: `x_clipboard_reaches_a_wayland_app` / `wayland_clipboard_reaches_an_x_app` (sway に keyboard が無いので wtype の仮想 keyboard を張る)。
+**未確認**: warp が実際に当たるか (sway / niri の実機)、窓の外へのドラッグを実機のファイラで受けられるか、エディタ ↔ 本体の drag と修飾キー (§8.2)。
+**意図して入れていない**: Wayland 専用への切り替え (決定 8) と X11 の撤去。P6 / P7 の実機の sign-off の前に X11 へ逃げる道を消さない。切り替えは
+`DAW01_WINDOW_BACKEND` の既定を `wayland` にするだけの変更なので、sign-off の直後に 1 commit でできる。
 
 ### P6 エディタの体験をそろえる (約 2,000)
 

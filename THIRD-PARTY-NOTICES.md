@@ -3,7 +3,7 @@
 **このファイルは生成物です。手で編集しないでください。**
 再生成: `python scripts/dep_licenses.py --write` (`make license-check` が鮮度を検査します)
 
-daw_gui / daw_audio / daw_plugin_host に取り込まれる Rust クレート **393 件** のライセンス一覧です。
+daw_gui / daw_audio / daw_plugin_host に取り込まれる Rust クレート **406 件** のライセンス一覧です。
 依存グラフは `cargo metadata --filter-platform x86_64-pc-windows-msvc --locked` の `resolve` から、normal と build のエッジだけを辿って求めています (dev-dependencies は配布物に入らないので除外)。
 
 crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / VST 3 / CLAP / VOICEVOX) の帰属は [`NOTICE`](NOTICE) にあります。daw_01 自身のライセンスは [`LICENSE`](LICENSE) (GPL-3.0-or-later)。
@@ -13,19 +13,19 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | 件数 | ライセンス (SPDX) |
 |---:|---|
 | 186 | `MIT OR Apache-2.0` |
-| 74 | `MIT` |
+| 81 | `MIT` |
 | 22 | `Apache-2.0 OR MIT` |
 | 18 | `Unicode-3.0` |
 | 17 | `MIT/Apache-2.0` |
 | 16 | `MPL-2.0` |
-| 11 | `Apache-2.0` |
-| 7 | `MIT OR Apache-2.0 OR Zlib` |
+| 14 | `Apache-2.0` |
+| 8 | `MIT OR Apache-2.0 OR Zlib` |
 | 6 | `Unlicense OR MIT` |
+| 5 | `Zlib OR Apache-2.0 OR MIT` |
 | 4 | `BSD-3-Clause` |
 | 3 | `Apache-2.0/MIT` |
 | 3 | `ISC` |
 | 3 | `Zlib` |
-| 3 | `Zlib OR Apache-2.0 OR MIT` |
 | 2 | `Apache-2.0 OR ISC OR MIT` |
 | 2 | `BSD-2-Clause OR Apache-2.0 OR MIT` |
 | 2 | `BSD-3-Clause OR Apache-2.0` |
@@ -68,8 +68,10 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | bitflags | 1.3.2 | `MIT/Apache-2.0` | link | <https://github.com/bitflags/bitflags> |
 | bitflags | 2.11.1 | `MIT OR Apache-2.0` | link | <https://github.com/bitflags/bitflags> |
 | block-buffer | 0.10.4 | `MIT OR Apache-2.0` | link | <https://github.com/RustCrypto/utils> |
+| block2 | 0.6.2 | `MIT` | link | <https://github.com/madsmtm/objc2> |
 | bon | 3.9.1 | `MIT OR Apache-2.0` | link | <https://github.com/elastio/bon> |
 | bon-macros | 3.9.1 | `MIT OR Apache-2.0` | link | <https://github.com/elastio/bon> |
+| borsh | 1.9.0 | `MIT OR Apache-2.0` | link | <https://github.com/near/borsh-rs> |
 | bytemuck | 1.25.0 | `Zlib OR Apache-2.0 OR MIT` | link | <https://github.com/Lokathor/bytemuck> |
 | bytemuck_derive | 1.10.2 | `Zlib OR Apache-2.0 OR MIT` | link | <https://github.com/Lokathor/bytemuck> |
 | byteorder | 1.5.0 | `Unlicense OR MIT` | link | <https://github.com/BurntSushi/byteorder> |
@@ -79,7 +81,7 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | cc | 1.2.60 | `MIT OR Apache-2.0` | link | <https://github.com/rust-lang/cc-rs> |
 | cexpr | 0.6.0 | `Apache-2.0/MIT` | link | <https://github.com/jethrogb/rust-cexpr> |
 | cfg-if | 1.0.4 | `MIT OR Apache-2.0` | link | <https://github.com/rust-lang/cfg-if> |
-| cfg_aliases | 0.2.1 | `MIT` | build | <https://github.com/katharostech/cfg_aliases> |
+| cfg_aliases | 0.2.2 | `MIT` | build | <https://github.com/katharostech/cfg_aliases> |
 | clang-sys | 1.8.1 | `Apache-2.0` | link | <https://github.com/KyleMayes/clang-sys> |
 | clap-sys | 0.5.0 | `MIT/Apache-2.0` | link | <https://github.com/micahrj/clap-sys> |
 | clipboard-win | 5.5.0 | `BSL-1.0` | link | <https://github.com/DoumanAsh/clipboard-win> |
@@ -106,7 +108,9 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | digest | 0.10.7 | `MIT OR Apache-2.0` | link | <https://github.com/RustCrypto/traits> |
 | dirs | 5.0.1 | `MIT OR Apache-2.0` | link | <https://github.com/soc/dirs-rs> |
 | dirs-sys | 0.4.1 | `MIT OR Apache-2.0` | link | <https://github.com/dirs-dev/dirs-sys-rs> |
+| dispatch2 | 0.3.1 | `Zlib OR Apache-2.0 OR MIT` | link | <https://github.com/madsmtm/objc2> |
 | displaydoc | 0.2.5 | `MIT OR Apache-2.0` | link | <https://github.com/yaahc/displaydoc> |
+| dlib | 0.5.3 | `MIT` | link | <https://github.com/elinorbgr/dlib> |
 | document-features | 0.2.12 | `MIT OR Apache-2.0` | link | <https://github.com/slint-ui/document-features> |
 | dpi | 0.1.2 | `Apache-2.0 AND MIT` | link | <https://github.com/rust-windowing/winit> |
 | either | 1.15.0 | `MIT OR Apache-2.0` | link | <https://github.com/rayon-rs/either> |
@@ -185,6 +189,7 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | itertools | 0.13.0 | `MIT OR Apache-2.0` | link | <https://github.com/rust-itertools/itertools> |
 | itoa | 1.0.18 | `MIT OR Apache-2.0` | link | <https://github.com/dtolnay/itoa> |
 | jobserver | 0.1.34 | `MIT OR Apache-2.0` | link | <https://github.com/rust-lang/jobserver-rs> |
+| keyboard-types | 0.8.3 | `MIT OR Apache-2.0` | link | <https://github.com/rust-windowing/keyboard-types> |
 | khronos-egl | 6.0.0 | `MIT/Apache-2.0` | link | <https://github.com/timothee-haudebourg/khronos-egl> |
 | khronos_api | 3.1.0 | `Apache-2.0` | link | <https://github.com/brendanzab/gl-rs/> |
 | kurbo | 0.13.1 | `Apache-2.0 OR MIT` | link | <https://github.com/linebender/kurbo> |
@@ -217,6 +222,10 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | num-conv | 0.2.1 | `MIT OR Apache-2.0` | link | <https://github.com/jhpratt/num-conv> |
 | num-integer | 0.1.46 | `MIT OR Apache-2.0` | link | <https://github.com/rust-num/num-integer> |
 | num-traits | 0.2.19 | `MIT OR Apache-2.0` | link | <https://github.com/rust-num/num-traits> |
+| objc2 | 0.6.4 | `MIT` | link | <https://github.com/madsmtm/objc2> |
+| objc2-core-foundation | 0.3.2 | `Zlib OR Apache-2.0 OR MIT` | link | <https://github.com/madsmtm/objc2> |
+| objc2-encode | 4.1.0 | `MIT` | link | <https://github.com/madsmtm/objc2> |
+| objc2-foundation | 0.3.2 | `MIT` | link | <https://github.com/madsmtm/objc2> |
 | once_cell | 1.21.4 | `MIT OR Apache-2.0` | link | <https://github.com/matklad/once_cell> |
 | option-ext | 0.2.0 | `MPL-2.0` | link | <https://github.com/soc/option-ext.git> |
 | ordered-float | 5.3.0 | `MIT` | link | <https://github.com/reem/rust-ordered-float> |
@@ -293,7 +302,6 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | slab | 0.4.12 | `MIT` | link | <https://github.com/tokio-rs/slab> |
 | slotmap | 1.1.1 | `Zlib` | link | <https://github.com/orlp/slotmap> |
 | smallvec | 1.15.1 | `MIT OR Apache-2.0` | link | <https://github.com/servo/rust-smallvec> |
-| smol_str | 0.2.2 | `MIT OR Apache-2.0` | link | <https://github.com/rust-analyzer/smol_str> |
 | smol_str | 0.3.6 | `MIT OR Apache-2.0` | link | <https://github.com/rust-lang/rust-analyzer/tree/master/lib/smol_str> |
 | socket2 | 0.6.3 | `MIT OR Apache-2.0` | link | <https://github.com/rust-lang/socket2> |
 | spirv | 0.4.0+sdk-1.4.341.0 | `Apache-2.0` | link | <https://github.com/gfx-rs/rspirv> |
@@ -411,7 +419,6 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | windows-result | 0.4.1 | `MIT OR Apache-2.0` | link | <https://github.com/microsoft/windows-rs> |
 | windows-strings | 0.5.1 | `MIT OR Apache-2.0` | link | <https://github.com/microsoft/windows-rs> |
 | windows-sys | 0.48.0 | `MIT OR Apache-2.0` | link | <https://github.com/microsoft/windows-rs> |
-| windows-sys | 0.52.0 | `MIT OR Apache-2.0` | link | <https://github.com/microsoft/windows-rs> |
 | windows-sys | 0.59.0 | `MIT OR Apache-2.0` | link | <https://github.com/microsoft/windows-rs> |
 | windows-sys | 0.61.2 | `MIT OR Apache-2.0` | link | <https://github.com/microsoft/windows-rs> |
 | windows-targets | 0.48.5 | `MIT OR Apache-2.0` | link | <https://github.com/microsoft/windows-rs> |
@@ -419,10 +426,16 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | windows-threading | 0.2.1 | `MIT OR Apache-2.0` | link | <https://github.com/microsoft/windows-rs> |
 | windows_x86_64_msvc | 0.48.5 | `MIT OR Apache-2.0` | link | <https://github.com/microsoft/windows-rs> |
 | windows_x86_64_msvc | 0.52.6 | `MIT OR Apache-2.0` | link | <https://github.com/microsoft/windows-rs> |
-| winit | 0.30.13 | `Apache-2.0` | link | <https://github.com/rust-windowing/winit> |
+| winit | 0.31.0-beta.5 | `Apache-2.0` | link | <https://github.com/rust-windowing/winit> |
+| winit-common | 0.31.0-beta.5 | `Apache-2.0` | link | <https://github.com/rust-windowing/winit> |
+| winit-core | 0.31.0-beta.5 | `Apache-2.0` | link | <https://github.com/rust-windowing/winit> |
+| winit-win32 | 0.31.0-beta.5 | `Apache-2.0` | link | <https://github.com/rust-windowing/winit> |
 | winnow | 1.0.2 | `MIT` | link | <https://github.com/winnow-rs/winnow> |
 | winreg | 0.55.0 | `MIT` | link | <https://github.com/gentoo90/winreg-rs> |
 | writeable | 0.6.3 | `Unicode-3.0` | link | <https://github.com/unicode-org/icu4x> |
+| x11-dl | 2.21.0 | `MIT` | link | <https://github.com/AltF02/x11-rs.git> |
+| xkbcommon-dl | 0.4.2 | `MIT` | link | <https://github.com/rust-windowing/xkbcommon-dl> |
+| xkeysym | 0.2.1 | `MIT OR Apache-2.0 OR Zlib` | link | <https://github.com/notgull/xkeysym> |
 | xml-rs | 0.8.28 | `MIT` | link | <https://github.com/kornelski/xml-rs> |
 | xmlwriter | 0.1.0 | `MIT` | link | <https://github.com/RazrFalcon/xmlwriter> |
 | yazi | 0.2.1 | `Apache-2.0 OR MIT` | link | <https://github.com/dfrg/yazi> |

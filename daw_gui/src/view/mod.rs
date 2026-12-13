@@ -1,6 +1,9 @@
 // gui_01 (daw-ui) ベースの view モジュール群。
 
 pub mod about;
+pub mod main_export;
+#[cfg(target_os = "linux")]
+pub mod wayland_activation;
 pub mod arrangement_view;
 pub mod color_picker_overlay;
 /// r.md #157: コードのポップアップと帯の右クリックメニュー。

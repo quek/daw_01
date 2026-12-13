@@ -12,6 +12,7 @@
 
 pub mod app;
 pub mod app_config;
+pub mod app_event_sender;
 pub mod app_types;
 /// autosave の書き出しを UI スレッドの外で行う口 (書き込みと削除の順序付け)。
 pub mod autosave_writer;
@@ -63,6 +64,7 @@ pub mod automation_value;
 pub mod bootstrap;
 pub mod clipboard;
 pub mod dispatcher;
+pub mod display_backend;
 pub mod file_filter;
 pub mod fuzzy;
 pub mod group_compose;

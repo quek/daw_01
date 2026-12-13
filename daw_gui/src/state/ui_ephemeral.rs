@@ -195,6 +195,8 @@ pub struct UiEphemeral {
     /// background thread で **owner-modal** に開くための parent handle に使う
     /// (`action_open_export_mp4_dialog`)。 None = まだ window 未生成 / 非対応。
     pub main_window: Option<crate::os_window::OsWindow>,
+    /// Wayland の本体窓の xdg-foreign v2 の handle (runner が export して書く)。エディタの親にする (§7.1)。
+    pub main_window_foreign_handle: Option<String>,
     /// r.md #141: アレンジのクリップを窓の外へ運んだときに OS のファイルドラッグで渡す素材ファイル。
     /// `AppData::request_os_file_drag` が積み、runner がフレームの後に取り出して
     /// [`crate::os_file_drag::run`] する (空 = 予約なし)。

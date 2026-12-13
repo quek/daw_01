@@ -44,7 +44,7 @@
 //!
 //! 1. Caller spawns the orchestrator thread from `main.rs` **after** the
 //!    runner has built `RunnerState`, passing the fixture path + the same
-//!    `EventLoopProxy<AppEvent>` the runner consumes.
+//!    `AppEventSender` the runner consumes.
 //! 2. The orchestrator drives a programmatic scenario via existing
 //!    `AppEvent` variants (no new events introduced):
 //!    `ImportVideo` → `TogglePreviewWindow` → `Play`.
@@ -75,7 +75,7 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use winit::event_loop::EventLoopProxy;
+use crate::app_event_sender::AppEventSender;
 
 use crate::app::AppEvent;
 
@@ -144,7 +144,7 @@ const TEXT_OVERLAY_THRESHOLDS: ValidationThresholds = ValidationThresholds {
 /// The orchestrator never panics on missing windows / failed APIs —
 /// every error path goes through the same exit(1) reporting so a CI
 /// runner sees structured failure modes.
-pub fn spawn_orchestrator(fixture: PathBuf, proxy: EventLoopProxy<AppEvent>) {
+pub fn spawn_orchestrator(fixture: PathBuf, proxy: AppEventSender) {
     if !fixture.exists() {
         eprintln!(
             "smoke-test: fixture not found at {} — cannot run",
@@ -240,7 +240,7 @@ pub fn spawn_orchestrator(fixture: PathBuf, proxy: EventLoopProxy<AppEvent>) {
 /// 発火して default "Title" clip を生成 → preview を開いて Play → 1.5s 後に
 /// capture → `TEXT_OVERLAY_THRESHOLDS` で histogram 検証。 gui_01 Phase
 /// 78 (GlyphArea text effects) landing 後の runtime regression 検知用。
-pub fn spawn_text_overlay_orchestrator(proxy: EventLoopProxy<AppEvent>) {
+pub fn spawn_text_overlay_orchestrator(proxy: AppEventSender) {
     let started = Instant::now();
     spawn_watchdog();
 
@@ -363,7 +363,7 @@ fn spawn_watchdog() {
 /// import して dirty になっており、答える人間が居ない。以後はプロセスが畳まれるのを
 /// 待つだけ (終了コードは event loop 側が `main` へ返す)。event loop が既に死んで
 /// いれば従来どおり即 exit する。
-fn finish(proxy: &EventLoopProxy<AppEvent>, code: u8) -> ! {
+fn finish(proxy: &AppEventSender, code: u8) -> ! {
     if proxy
         .send_event(AppEvent::Quit(crate::shutdown::QuitRequest::automated(code)))
         .is_err()
@@ -565,7 +565,15 @@ struct CapturedFrame {
 /// title が [`PREVIEW_WINDOW_TITLE`] で、**このプロセスの** (`_NET_WM_PID` — winit が付ける) 窓 (WM の枠の下に
 /// 居るので木を辿る)。title だけで探すと、ユーザーが開いている daw_gui の preview を撮りうる。
 #[cfg(target_os = "linux")]
-fn find_preview_window() -> Result<(x11rb::rust_connection::RustConnection, u32), String> {
+fn find_preview_window() -> Result<PreviewTarget, String> {
+    if crate::display_backend::DisplayBackend::selected().is_wayland() {
+        return wayland_capture::find(PREVIEW_WINDOW_TITLE).map(PreviewTarget::Wayland);
+    }
+    find_x11_preview_window().map(|(c, w)| PreviewTarget::X11(Box::new(c), w))
+}
+
+#[cfg(target_os = "linux")]
+fn find_x11_preview_window() -> Result<(x11rb::rust_connection::RustConnection, u32), String> {
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
 
@@ -603,13 +611,30 @@ fn find_preview_window() -> Result<(x11rb::rust_connection::RustConnection, u32)
 }
 
 #[cfg(target_os = "linux")]
-fn capture_window(found: (x11rb::rust_connection::RustConnection, u32)) -> Result<CapturedFrame, String> {
+fn capture_window(found: PreviewTarget) -> Result<CapturedFrame, String> {
+    match found {
+        PreviewTarget::Wayland(id) => wayland_capture::capture(&id),
+        PreviewTarget::X11(conn, window) => capture_x11_window(&conn, window),
+    }
+}
+
+/// 撮る相手。X11 は窓 id、Wayland は `ext_foreign_toplevel_list_v1` の identifier (撮るのは外部の grim)。
+#[cfg(target_os = "linux")]
+enum PreviewTarget {
+    X11(Box<x11rb::rust_connection::RustConnection>, u32),
+    Wayland(String),
+}
+
+#[cfg(target_os = "linux")]
+mod wayland_capture;
+
+#[cfg(target_os = "linux")]
+fn capture_x11_window(conn: &x11rb::rust_connection::RustConnection, window: u32) -> Result<CapturedFrame, String> {
     use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat};
 
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::ImageOrder;
 
-    let (conn, window) = found;
     let geo = conn.get_geometry(window).map_err(|e| e.to_string())?.reply().map_err(|e| format!("GetGeometry: {e}"))?;
     let (width, height) = (i32::from(geo.width), i32::from(geo.height));
     // 読み方 (BGRA) が成り立つのは 8 bit ずつの 24 / 32 bit TrueColor を little-endian で返すときだけ (30 bit の

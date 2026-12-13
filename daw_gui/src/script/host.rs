@@ -19,6 +19,7 @@ use boa_engine::{Context, Source};
 use common::protocol::{AudioCommand, DeviceAddr, PluginEvent};
 
 use crate::app::{AppData, AppEvent};
+use crate::app_event_sender::AppEventSender;
 use crate::bootstrap::{Bootstrap, ChildEvent};
 use crate::dispatcher::RecordingDispatcher;
 
@@ -194,7 +195,7 @@ impl crate::view::runner::RunnerScript for ScriptAttach {
 
 /// script スレッド側の GUI への口。
 struct GuiLink {
-    proxy: winit::event_loop::EventLoopProxy<AppEvent>,
+    proxy: AppEventSender,
     steps: Arc<std::sync::Mutex<std::collections::VecDeque<Step>>>,
     reply_rx: std::sync::mpsc::Receiver<Box<dyn std::any::Any + Send>>,
     events: Arc<std::sync::Mutex<std::collections::VecDeque<ChildEvent>>>,
@@ -227,7 +228,7 @@ impl GuiLink {
 }
 
 /// proxy が手に入ってから script スレッドを起こす closure ([`prepare_gui`] の戻り)。
-pub type ScriptStarter = Box<dyn FnOnce(winit::event_loop::EventLoopProxy<AppEvent>) + Send>;
+pub type ScriptStarter = Box<dyn FnOnce(AppEventSender) + Send>;
 
 /// `--script <js> --gui` の準備。runner に渡す受け口と、proxy が手に入ってから script スレッドを
 /// 起動する starter を返す (proxy は runner の中でしか作れないので後結び)。
@@ -250,7 +251,7 @@ pub fn prepare_gui(
         side: ScriptSide::default(),
         io: io.clone(),
     };
-    let starter: ScriptStarter = Box::new(move |proxy: winit::event_loop::EventLoopProxy<AppEvent>| {
+    let starter: ScriptStarter = Box::new(move |proxy: AppEventSender| {
         let quit_proxy = proxy.clone();
         let spawned = std::thread::Builder::new().name("script".into()).spawn(move || {
             let source = match std::fs::read_to_string(&script_path) {

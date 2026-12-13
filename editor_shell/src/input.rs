@@ -139,8 +139,9 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for KbData {
                 }
                 Err(e) => warn!(%e, "親の keymap を読めない"),
             },
-            E::Enter { surface, keys, .. } => {
+            E::Enter { serial, surface, keys } => {
                 tracing::trace!(?keys, "parent keyboard enter");
+                s.p.kb_serial = Some(serial);
                 let target = s.target_of(&surface);
                 if let Some(t) = &target {
                     // X の focus を移す (JUCE のメニューは X の FocusIn / FocusOut で開閉が決まる。§6.4)。
@@ -150,6 +151,7 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for KbData {
                     }
                 }
                 kb.set_focus(s, target, SERIAL_COUNTER.next_serial());
+                s.flush_pending_selection();
             }
             E::Leave { .. } => {
                 if let Some(t) = kb.current_focus() {
@@ -157,7 +159,8 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for KbData {
                 }
                 kb.set_focus(s, None, SERIAL_COUNTER.next_serial());
             }
-            E::Key { time, key, state, .. } => {
+            E::Key { serial, time, key, state } => {
+                s.p.kb_serial = Some(serial);
                 tracing::trace!(key, ?state, "parent key");
                 let state = match state {
                     WEnum::Value(wl_keyboard::KeyState::Pressed) => KeyState::Pressed,

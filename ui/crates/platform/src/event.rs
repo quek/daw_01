@@ -179,15 +179,15 @@ pub enum AppEvent {
     Tick(Duration),
     /// ウィンドウクローズ要求。
     CloseRequested,
-    /// M8 Phase 32: OS から file が hover に入った (drop 候補表示用)。
-    /// 連続して同じ window 内で複数回 hover されると累積的に積まれる。winit は file を 1 つずつ
-    /// 通知してくる仕様だが、`InputAccumulator` 側でフレーム単位にまとめる。
-    FileHovered(PathBuf),
-    /// M8 Phase 32: hover が cancel された (ドラッグ中に枠外に出た / Esc 等)。
-    /// hover 累積はクリアする。
-    FileHoverCancelled,
-    /// M8 Phase 32: OS から file がドロップされた。
-    /// winit は drop 時の cursor 位置を提供しないため、`InputAccumulator` が直近 hover の
-    /// 最終 cursor 位置を覚えて同梱する (= 「audio file を timeline の N 小節目にドロップ」UX)。
-    FileDropped(PathBuf),
+    /// OS の drag (ファイル) が窓に入った (drop 候補の表示用)。`pos` は窓内の位置で、
+    /// 渡さない backend / 時点では `None`。
+    FileDragEntered { pos: Option<PhysicalPosition> },
+    /// drag の位置が動いた。位置は pointer とは別に持つ (drag 中は OS が pointer を握るので
+    /// `PointerMoved` が来ない)。
+    FileDragMoved { pos: PhysicalPosition },
+    /// ファイルが drop された。`pos` が `None` なら直近の drag の位置を使う
+    /// (= 「audio file を timeline の N 小節目にドロップ」UX)。
+    FileDragDropped { paths: Vec<PathBuf>, pos: Option<PhysicalPosition> },
+    /// drag が cancel された / 窓の外へ出た。
+    FileDragLeft,
 }

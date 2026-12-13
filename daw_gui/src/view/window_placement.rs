@@ -9,41 +9,43 @@ use daw_ui_platform::WinitWindow;
 use winit::dpi::PhysicalPosition as WinitPhysPos;
 use winit::event_loop::ActiveEventLoop;
 use winit::monitor::MonitorHandle;
-use winit::window::WindowAttributes;
+use winit::window::{Window, WindowAttributes};
 
 use crate::window_state::{PreviewGeometry, ScreenRect, place_on_screen};
 
-/// winit の monitor を screen 座標矩形へ (physical px)。
-fn monitor_rect(m: &MonitorHandle) -> ScreenRect {
-    let p = m.position();
-    let s = m.size();
-    ScreenRect {
+/// winit の monitor を screen 座標矩形へ (physical px)。位置か大きさを教えない monitor
+/// (Wayland は位置を持たない) は `None`。
+fn monitor_rect(m: &MonitorHandle) -> Option<ScreenRect> {
+    let p = m.position()?;
+    let s = m.current_video_mode()?.size();
+    Some(ScreenRect {
         x: p.x,
         y: p.y,
         w: i32::try_from(s.width).unwrap_or(i32::MAX),
         h: i32::try_from(s.height).unwrap_or(i32::MAX),
-    }
+    })
 }
 
-/// いまのモニタ一覧と主モニタ (無ければ先頭)。モニタが 1 つも無ければ `None`。
+/// いまのモニタ一覧と主モニタ (無ければ先頭) とその矩形。矩形の分かるモニタが無ければ `None`。
 fn monitor_layout(
     monitors: impl Iterator<Item = MonitorHandle>,
     primary: Option<MonitorHandle>,
-) -> Option<(Vec<ScreenRect>, MonitorHandle)> {
+) -> Option<(Vec<ScreenRect>, MonitorHandle, ScreenRect)> {
     let handles: Vec<MonitorHandle> = monitors.collect();
     let primary = primary.or_else(|| handles.first().cloned())?;
-    Some((handles.iter().map(monitor_rect).collect(), primary))
+    let primary_rect = monitor_rect(&primary)?;
+    Some((handles.iter().filter_map(monitor_rect).collect(), primary, primary_rect))
 }
 
 /// r.md #106 (起動時): 保存位置 / サイズがいまのモニタ構成で画面外なら、窓を作る前に
 /// `attrs` を主モニタの中へ寄せる (作ってから動かすと一瞬画面外に出てから戻る)。
-pub fn place_attrs_on_screen(attrs: &mut WindowAttributes, event_loop: &ActiveEventLoop) {
-    let Some((monitors, primary)) =
+pub fn place_attrs_on_screen(attrs: &mut WindowAttributes, event_loop: &dyn ActiveEventLoop) {
+    let Some((monitors, primary, primary_rect)) =
         monitor_layout(event_loop.available_monitors(), event_loop.primary_monitor())
     else {
         return;
     };
-    let (Some(pos), Some(size)) = (attrs.position, attrs.inner_size) else {
+    let (Some(pos), Some(size)) = (attrs.position, attrs.surface_size) else {
         return;
     };
     // 保存サイズは logical。画面外の窓は主モニタへ移すので主モニタの scale で物理化する。
@@ -56,12 +58,12 @@ pub fn place_attrs_on_screen(attrs: &mut WindowAttributes, event_loop: &ActiveEv
         w: i32::try_from(size.width).unwrap_or(i32::MAX),
         h: i32::try_from(size.height).unwrap_or(i32::MAX),
     };
-    let Some(new) = place_on_screen(win, &monitors, monitor_rect(&primary)) else {
+    let Some(new) = place_on_screen(win, &monitors, primary_rect) else {
         return;
     };
     tracing::info!(?win, ?new, "saved window rect is off-screen; placing on primary monitor");
     attrs.position = Some(WinitPhysPos::new(new.x, new.y).into());
-    attrs.inner_size = Some(
+    attrs.surface_size = Some(
         winit::dpi::PhysicalSize::new(new.w.unsigned_abs(), new.h.unsigned_abs()).into(),
     );
 }
@@ -69,8 +71,9 @@ pub fn place_attrs_on_screen(attrs: &mut WindowAttributes, event_loop: &ActiveEv
 /// r.md #106 (稼働中): モニタ構成が変わって窓がどのモニタにも掛からなくなったら
 /// 主モニタへ戻す (main 窓・Video Preview 窓の両方)。最大化中は一度解いて置き直し、
 /// また最大化する (最大化のまま `set_outer_position` しても OS に無視される)。
-pub fn ensure_window_on_screen(win: &winit::window::Window) {
-    let Some((monitors, primary)) = monitor_layout(win.available_monitors(), win.primary_monitor())
+pub fn ensure_window_on_screen(win: &dyn Window) {
+    let Some((monitors, _primary, primary_rect)) =
+        monitor_layout(win.available_monitors(), win.primary_monitor())
     else {
         return;
     };
@@ -84,7 +87,7 @@ pub fn ensure_window_on_screen(win: &winit::window::Window) {
         w: i32::try_from(size.width).unwrap_or(i32::MAX),
         h: i32::try_from(size.height).unwrap_or(i32::MAX),
     };
-    let Some(new) = place_on_screen(rect, &monitors, monitor_rect(&primary)) else {
+    let Some(new) = place_on_screen(rect, &monitors, primary_rect) else {
         return;
     };
     tracing::info!(?rect, ?new, "main window off-screen after display change; moving onto primary monitor");
@@ -92,12 +95,11 @@ pub fn ensure_window_on_screen(win: &winit::window::Window) {
     if was_maximized {
         win.set_maximized(false);
     }
-    win.set_outer_position(WinitPhysPos::new(new.x, new.y));
+    win.set_outer_position(WinitPhysPos::new(new.x, new.y).into());
     if new.w < rect.w || new.h < rect.h {
-        let _ = win.request_inner_size(winit::dpi::PhysicalSize::new(
-            new.w.unsigned_abs(),
-            new.h.unsigned_abs(),
-        ));
+        let _ = win.request_surface_size(
+            winit::dpi::PhysicalSize::new(new.w.unsigned_abs(), new.h.unsigned_abs()).into(),
+        );
     }
     if was_maximized {
         win.set_maximized(true);
@@ -107,13 +109,13 @@ pub fn ensure_window_on_screen(win: &winit::window::Window) {
 /// r.md #107: Video Preview 窓のいまの geometry (位置 = physical / サイズ = logical)。
 /// 閉じる直前と終了時に読み、 `window_state.json` の `preview` として保存する。
 #[must_use]
-pub fn preview_geometry_of(win: &winit::window::Window) -> Option<PreviewGeometry> {
-    let pos = win.outer_position().ok()?;
-    let size = win.inner_size();
+pub fn preview_geometry_of(win: &dyn Window) -> Option<PreviewGeometry> {
+    let pos = win.outer_position().ok();
+    let size = win.surface_size();
     let scale = win.scale_factor();
     Some(PreviewGeometry {
-        x: pos.x,
-        y: pos.y,
+        x: pos.map(|p| p.x),
+        y: pos.map(|p| p.y),
         width: f64::from(size.width) / scale,
         height: f64::from(size.height) / scale,
     })
@@ -127,14 +129,16 @@ pub fn save_main_window_state(
 ) {
     let Some(path) = app_dirs.map(|d| d.window_state()) else { return };
     let win = window.inner();
-    let size = win.inner_size();
+    let size = win.surface_size();
     let scale = win.scale_factor();
-    let pos = win.outer_position().unwrap_or(WinitPhysPos { x: 100, y: 100 });
+    // 位置を教えない窓 (Wayland) は、前回の保存の位置を引き継ぐ (X11 へ戻したときに位置を失わない)。
+    let prev = crate::window_state::load(&path);
+    let pos = win.outer_position().ok();
     let state = crate::window_state::WindowState {
         width: f64::from(size.width) / scale,
         height: f64::from(size.height) / scale,
-        x: pos.x,
-        y: pos.y,
+        x: pos.map(|p| p.x).or(prev.and_then(|p| p.x)),
+        y: pos.map(|p| p.y).or(prev.and_then(|p| p.y)),
         maximized: win.is_maximized(),
         preview,
     };

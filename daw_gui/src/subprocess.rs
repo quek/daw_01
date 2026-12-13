@@ -146,6 +146,14 @@ where
     tracing::info!(binary = %path.display(), "spawning child process");
     let mut cmd = Command::new(&path);
     cmd.args(args);
+    // Wayland の本体のエディタは、plugin_host の中の入れ子 compositor に出して本体の子にする (docs/plan_wayland_native.md)。
+    #[cfg(target_os = "linux")]
+    if name == "daw_plugin_host" && crate::display_backend::DisplayBackend::selected().is_wayland() {
+        cmd.args(["--editor-shell", "nested"]);
+    }
+    // launcher の activation token は本体窓の前面化のための 1 回きりの値。子へ渡さない
+    // (winit の `reset_activation_token_env` は `env::remove_var` でマルチスレッドでは安全でないので使わない)。
+    cmd.env_remove("XDG_ACTIVATION_TOKEN").env_remove("DESKTOP_STARTUP_ID");
     // tokio::process::Command::creation_flags は Windows の inherent method
     // (trait import 不要)。 tokio が CREATE_UNICODE_ENVIRONMENT を OR する。
     #[cfg(windows)]

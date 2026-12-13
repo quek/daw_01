@@ -98,7 +98,7 @@ FILE-BUDGET | daw_gui/src/widgets/arrangement/mod.rs      | 1210 | #77 の分割
 # 5 行 (handle_event を 7 行) 縮めていて、そのぶんを #74 が使い切った形。
 # 天井は据え置き = 実測値そのもの (余裕ゼロ) のまま。
 FILE-BUDGET | daw_gui/src/app.rs                       | 1588 | 巨大 draw / match。未起票 r.md #110 (Parallel、docs/plan_parallel.md) で Parallel / chain の event arm (Group/Ungroup/AddParallelChain/SetChain*) +11。 2026-09-06: ParamGestureBegin/End の arm 本体を handler/param_gesture.rs へ移して 1983 (締まる方向なので実測値へ下げた)。 同日: 全レーン表示切替 (Alt+A) と時間範囲操作 5 本 (docs/plan_time_ops.md、本体は handler/range_ops.rs::handle_time_event に集約) の arm 各 1 行で +2。 r.md #113 (仮想鍵盤、docs/plan_virtual_keyboard.md) で event arm +1 / state 初期化 +1 / UiPrefs 初期化 +3 (フィールド初期化は構造体定義と同居させるほかない)。
-FILE-BUDGET | daw_gui/src/view/runner.rs               | 1455 | #71 で drag payload の frame ライフサイクル配線 +3。分割は runner の責務分けごと別タスク。未起票
+FILE-BUDGET | daw_gui/src/view/runner.rs               | 1396 | winit 0.31 移行 (P3) で wake.rs へ event drain を切り出して -59。#71 で drag payload の frame ライフサイクル配線 +3。分割は runner の責務分けごと別タスク。未起票
 FILE-BUDGET | daw_gui/src/handler/automation.rs        | 1166 | 巨大 draw / match。未起票
 FILE-BUDGET | daw_gui/src/handler/selection_view.rs    | 1147 | 範囲選択 (`docs/plan_range_selection.md`) で automation 選択の剪定 + automation クリップ→範囲の変換 +15。面の SSoT (`set_time_selection` 1 本) と離せない。分割はユーザー判断で保留 r.md #110 (Parallel、docs/plan_parallel.md) で device 選択が Parallel / chain id も含むよう +3。
 # #71 は **天井へ逃がさず分割した** 2 件。天井は縮んだ実測値へ下げてある

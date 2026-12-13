@@ -19,7 +19,7 @@
 #[derive(Debug)]
 pub struct ActivityState {
     /// 背景スレッドと共有する「今 省電力に入っていないか」
-    /// (= [`should_keep_rendering`] の最新値)。`EventLoopProxy` でイベントを
+    /// (= [`should_keep_rendering`] の最新値)。`AppEventSender` でイベントを
     /// 送る側が自分で止まれるようにするためのもの。
     ///
     /// **イベントを送らせない**のが目的で、送られたものを捨てるのでは意味が薄い

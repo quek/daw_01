@@ -10,7 +10,7 @@
 //! gui_01 (daw-ui) は immediate-mode + `Edit<M>` クロージャ方式:
 //! - 状態は plain mutable field
 //! - 派生は method (`pub fn chain_rows(&self) -> Vec<ChainRow>` 等)
-//! - background thread → UI event は `EventLoopProxy<AppEvent>` 経由
+//! - background thread → UI event は `AppEventSender` 経由
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -255,6 +255,7 @@ impl AppData {
                 export_dialog_open: false,
                 save_as_dialog_open: false,
                 main_window: None,
+                main_window_foreign_handle: None,
                 pending_os_file_drag: Vec::new(),
             },
             // r.md #49: 起動直後は「アクティブ」から始める。winit は起動時の
@@ -349,7 +350,7 @@ impl AppData {
 
 impl AppData {
     /// AppEvent の入口。view から `Edit::mutate` 経由で、background thread
-    /// から `EventLoopProxy<AppEvent>` 経由で呼ばれる。
+    /// から `AppEventSender` 経由で呼ばれる。
     ///
     /// **Song を変えるユーザー操作は必ずここを通す** — 1 操作 = 1 undo step と履歴の
     /// 操作名は、ここで開いて閉じる event の scope (`SongDoc::begin_event` / `end_event`)
@@ -638,7 +639,7 @@ impl AppData {
             }
             // 前面化は runner の user_event が window へ直接行うため、
             // ここには届かない。 match 網羅のための no-op。
-            AppEvent::RaiseMainWindow => {}
+            AppEvent::RaiseMainWindow { .. } => {}
             // runner が拾う (`RunnerScript::run_steps`)。ここへは来ない。
             AppEvent::ScriptStep => {}
             AppEvent::GroupSelectedTracks { track_ids } => {

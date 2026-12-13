@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use common::model::BindingTarget;
 
+use crate::app_event_sender::AppEventSender;
 use crate::event::AppEvent;
 use crate::event_launcher::{LauncherEvent, LauncherRow};
 use crate::event_midi::MidiEvent;
@@ -27,7 +28,7 @@ const LIVE_FADER_INTERVAL: std::time::Duration = std::time::Duration::from_milli
 
 impl AppData {
     /// 実機の MIDI 機器を開くスレッドを起こす (窓のある起動だけが呼ぶ)。
-    pub fn start_midi_hub(&mut self, proxy: winit::event_loop::EventLoopProxy<AppEvent>) {
+    pub fn start_midi_hub(&mut self, proxy: AppEventSender) {
         match MidiHub::spawn(proxy, self.midi.disabled.clone()) {
             Ok(hub) => self.midi.hub = Some(hub),
             Err(e) => tracing::warn!(error = %e, "failed to start the MIDI hub thread"),

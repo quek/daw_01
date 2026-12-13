@@ -12,8 +12,9 @@ use common::metrics_bridge::MetricsBridgeHandle;
 use daw_gui::bootstrap::ChildEvent;
 use tokio::sync::mpsc::UnboundedReceiver;
 use winit::dpi::{LogicalSize, PhysicalPosition};
-use winit::event_loop::EventLoopProxy;
-use winit::window::{Icon, WindowAttributes};
+use daw_gui::app_event_sender::AppEventSender;
+use winit::icon::{Icon, RgbaIcon};
+use winit::window::WindowAttributes;
 
 use daw_gui::app::{AppData, AppEvent};
 use daw_gui::bootstrap::{Bootstrap, bootstrap_subprocess};
@@ -45,6 +46,9 @@ struct CliArgs {
     /// (script は別スレッド、app に触る手は event loop へ送る = `crate::script` module doc)。
     /// 無ければ従来どおり headless (winit 無し)。
     gui: bool,
+    /// `--mute`: `--script --gui` の出力を無音にする (窓あり + 実機と同じ条件で、スピーカーは鳴らさない検査用)。
+    /// headless の `--script` は常に無音なので、`--gui` と一緒に使う。
+    mute: bool,
 }
 
 fn parse_args() -> Result<CliArgs> {
@@ -55,6 +59,7 @@ fn parse_args() -> Result<CliArgs> {
     let mut smoke_test: Option<PathBuf> = None;
     let mut smoke_test_text = false;
     let mut gui = false;
+    let mut mute = false;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -95,10 +100,13 @@ fn parse_args() -> Result<CliArgs> {
             "--gui" => {
                 gui = true;
             }
+            "--mute" => {
+                mute = true;
+            }
             "--help" | "-h" => {
                 println!(
                     "daw_gui [--script <path.js>] [--output <path.wav>] [--arg KEY=VALUE]... \
-                     [--smoke-test <fixture.mp4>] [--smoke-test-text] [--gui]"
+                     [--smoke-test <fixture.mp4>] [--smoke-test-text] [--gui [--mute]]"
                 );
                 std::process::exit(0);
             }
@@ -114,6 +122,9 @@ fn parse_args() -> Result<CliArgs> {
     if gui && script.is_none() {
         anyhow::bail!("--gui は --script と一緒に使う (通常起動はもともと GUI)");
     }
+    if mute && !gui {
+        anyhow::bail!("--mute は --script --gui と一緒に使う (headless の --script は常に無音)");
+    }
     if smoke_test.is_some() && smoke_test_text {
         anyhow::bail!("--smoke-test and --smoke-test-text are mutually exclusive");
     }
@@ -124,12 +135,13 @@ fn parse_args() -> Result<CliArgs> {
         smoke_test,
         smoke_test_text,
         gui,
+        mute,
     })
 }
 
 /// メインウィンドウ左上 (タイトルバー) のアイコンを、 build.rs が
 /// `OUT_DIR/window_icon.rgba` にラスタライズした 256x256 straight-RGBA から構築する。
-/// `Icon::from_rgba` は straight (非 premultiplied) RGBA / 所有 `Vec<u8>` を要求する。
+/// `RgbaIcon::new` は straight (非 premultiplied) RGBA / 所有 `Vec<u8>` を要求する。
 /// 構築失敗 (寸法不一致等) は握りつぶさず warn して None (= アイコン無し) で続行する。
 /// exe / タスクバー / Alt+Tab のアイコンは build.rs の embed-resource 側 (別経路)。
 fn window_icon() -> Option<Icon> {
@@ -138,8 +150,8 @@ fn window_icon() -> Option<Icon> {
     // build.rs が書いた square straight-RGBA バッファ長から edge を導出する
     // (4 byte/px の正方形なので edge = sqrt(len/4))。
     let edge = ((ICON_RGBA.len() / 4) as f64).sqrt() as u32;
-    match Icon::from_rgba(ICON_RGBA.to_vec(), edge, edge) {
-        Ok(icon) => Some(icon),
+    match RgbaIcon::new(ICON_RGBA.to_vec(), edge, edge) {
+        Ok(icon) => Some(Icon::from(icon)),
         Err(e) => {
             tracing::warn!(error = %e, "failed to build window icon; continuing without");
             None
@@ -161,6 +173,23 @@ fn main() -> Result<std::process::ExitCode> {
     common::shmem::reclaim_orphans();
 
     let cli = parse_args()?;
+
+    // Wayland backend (opt-in): 足りない global を起動前に検査する。必須が欠ければここで止め、
+    // 任意が欠けるだけなら何が使えないかをログに出して続ける (docs/plan_wayland_native.md §9.1)。
+    #[cfg(target_os = "linux")]
+    if daw_gui::display_backend::DisplayBackend::selected().is_wayland() {
+        match daw_gui::display_backend::probe_wayland() {
+            Ok(caps) => {
+                for m in &caps.degraded {
+                    tracing::warn!("Wayland: {m}");
+                }
+                if !caps.fatal.is_empty() {
+                    anyhow::bail!("この compositor では Wayland backend で起動できません: {}", caps.fatal.join(" / "));
+                }
+            }
+            Err(e) => anyhow::bail!("{e}"),
+        }
+    }
 
     // 対話 GUI は single-instance。 2 つ目の起動は既存ウィンドウを
     // 前面化して即終了する。 --script (WAV 書き出し) / --smoke-test[-text] (CI
@@ -205,8 +234,9 @@ fn main() -> Result<std::process::ExitCode> {
         .as_ref()
         .map(|d| daw_gui::app_config::load(d.app_config()).audio_device)
         .unwrap_or_default();
-    // 窓の無い script 起動 (テスト) はスピーカーを鳴らさない。`--script --gui` は実機と同じ条件を見るので鳴らす。
-    let bootstrap = bootstrap_subprocess(cli.script.is_some() && !cli.gui, device_config)?;
+    // 窓の無い script 起動 (テスト) はスピーカーを鳴らさない。`--script --gui` は実機と同じ条件を見るので鳴らす
+    // (`--mute` を付けたときだけ無音)。
+    let bootstrap = bootstrap_subprocess((cli.script.is_some() && !cli.gui) || cli.mute, device_config)?;
 
     if let (Some(script_path), false) = (cli.script.as_ref(), cli.gui) {
         tracing::info!(script = %script_path.display(), "headless script mode");
@@ -253,7 +283,7 @@ struct GuiScript {
 
 /// proxy が出来てから script スレッドを起こす closure。型の正本は `daw_gui::script::ScriptStarter`
 /// だが、`script` feature 無しのビルドでも `run_gui` の signature を保つためここで同じ形を持つ。
-type ScriptStarter = Box<dyn FnOnce(EventLoopProxy<AppEvent>) + Send>;
+type ScriptStarter = Box<dyn FnOnce(AppEventSender) + Send>;
 
 /// `app_dirs` は per-user データディレクトリの SSoT (window_state load / AppData の recent /
 /// recovery / 取り込みキャッシュが全てここから解決される)。smoke test では隔離 root。
@@ -301,11 +331,17 @@ fn run_gui(
         .map(|d| d.window_state())
         .and_then(daw_gui::window_state::load);
     let init_state = saved_window.unwrap_or_default();
-    let mut window_attrs = WindowAttributes::default()
+    let mut window_attrs = daw_gui::display_backend::with_app_id(
+        WindowAttributes::default(),
+        daw_gui::display_backend::DisplayBackend::selected(),
+    )
         .with_title("daw_01")
         .with_window_icon(window_icon())
-        .with_inner_size(LogicalSize::new(init_state.width, init_state.height))
-        .with_position(PhysicalPosition::new(init_state.x, init_state.y));
+        .with_surface_size(LogicalSize::new(init_state.width, init_state.height));
+    // Wayland の窓は位置を持たない (保存も `None`)。位置があるときだけ復元する。
+    if let (Some(x), Some(y)) = (init_state.x, init_state.y) {
+        window_attrs = window_attrs.with_position(PhysicalPosition::new(x, y));
+    }
     if init_state.maximized {
         window_attrs = window_attrs.with_maximized(true);
     }
@@ -333,7 +369,7 @@ fn run_gui(
     let init = RunnerInit {
         window_attrs,
         script: script_attach,
-        build_app: Box::new(move |proxy: EventLoopProxy<AppEvent>| {
+        build_app: Box::new(move |proxy: AppEventSender| {
             let event_dispatcher: Arc<dyn daw_gui::dispatcher::BackgroundDispatcher> =
                 Arc::new(WinitDispatcher::new(proxy.clone()));
             let job_dispatcher: Arc<dyn daw_gui::dispatcher::JobDispatcher> =
@@ -390,8 +426,8 @@ fn run_gui(
             // smoke-test / script モードはゲート対象外なので primary フラグは立たない。
             if let Some(listener) = raise_listener {
                 let raise_proxy = proxy.clone();
-                if let Err(e) = daw_gui::single_instance::spawn_raise_listener(listener, move || {
-                    let _ = raise_proxy.send_event(AppEvent::RaiseMainWindow);
+                if let Err(e) = daw_gui::single_instance::spawn_raise_listener(listener, move |token| {
+                    let _ = raise_proxy.send_event(AppEvent::RaiseMainWindow { token });
                 }) {
                     tracing::warn!(error = ?e, "failed to start single-instance raise listener");
                 }
@@ -452,7 +488,7 @@ fn run_gui(
 
 fn spawn_incoming_bridge(
     mut rx: UnboundedReceiver<ChildEvent>,
-    proxy: EventLoopProxy<AppEvent>,
+    proxy: AppEventSender,
 ) {
     std::thread::spawn(move || {
         while let Some(msg) = rx.blocking_recv() {
@@ -472,7 +508,7 @@ fn spawn_incoming_bridge(
     });
 }
 
-fn spawn_autosave_timer(proxy: EventLoopProxy<AppEvent>) {
+fn spawn_autosave_timer(proxy: AppEventSender) {
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(Duration::from_secs(30));
@@ -536,7 +572,7 @@ impl PlaneTicks {
         bridge: &AudioBridgeHandle,
         project: common::protocol::ProjectKey,
         active: &common::audio_bridge::ProjectTelemetry,
-        proxy: &EventLoopProxy<AppEvent>,
+        proxy: &AppEventSender,
     ) -> bool {
         let send = |event| proxy.send_event(event).is_ok();
         let plane_id = active.plane_id();
@@ -578,7 +614,7 @@ impl PlaneTicks {
     }
 }
 
-fn spawn_playhead_poller(handles: PollerHandles, proxy: EventLoopProxy<AppEvent>) {
+fn spawn_playhead_poller(handles: PollerHandles, proxy: AppEventSender) {
     let PollerHandles {
         bridge,
         metrics,
@@ -762,7 +798,7 @@ fn spawn_playhead_poller(handles: PollerHandles, proxy: EventLoopProxy<AppEvent>
 /// system CPU% と常駐メモリを sysinfo で ~1Hz ポーリングし UI へ流す。 DSP load
 /// とは別物の「アプリ全体の重さ」。 RT パス外の専用スレッド。
 fn spawn_resource_sysinfo_poller(
-    proxy: EventLoopProxy<AppEvent>,
+    proxy: AppEventSender,
     awake: Arc<std::sync::atomic::AtomicBool>,
 ) {
     std::thread::spawn(move || {

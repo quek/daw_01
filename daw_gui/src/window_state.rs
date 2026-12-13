@@ -9,12 +9,15 @@ use serde::{Deserialize, Serialize};
 /// メインウィンドウの永続化対象 geometry。 `width`/`height` は logical pixels
 /// (scale factor を割った値) で持つ — 別 monitor 間移動時のスケール差を抑える
 /// ため。 `x`/`y` は physical pixels (screen 座標)、 maximized 復元と独立。
+/// **Wayland の窓は位置を持たない** (compositor が置く) ので `None`。 旧ファイルは常に `Some`。
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct WindowState {
     pub width: f64,
     pub height: f64,
-    pub x: i32,
-    pub y: i32,
+    #[serde(default)]
+    pub x: Option<i32>,
+    #[serde(default)]
+    pub y: Option<i32>,
     pub maximized: bool,
     /// r.md #107: Video Preview 窓の直近 geometry。 `None` = まだ一度も開いて
     /// いない (= 次に開くときは映像解像度から既定サイズを決める)。 旧ファイルには
@@ -27,8 +30,11 @@ pub struct WindowState {
 /// (screen 座標)、 サイズは logical。 開き直し・次回起動で復元する。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PreviewGeometry {
-    pub x: i32,
-    pub y: i32,
+    /// Wayland の窓は位置を持たないので `None` (`WindowState::x` と同じ)。
+    #[serde(default)]
+    pub x: Option<i32>,
+    #[serde(default)]
+    pub y: Option<i32>,
     pub width: f64,
     pub height: f64,
 }
@@ -38,8 +44,8 @@ impl Default for WindowState {
         Self {
             width: 1280.0,
             height: 800.0,
-            x: 100,
-            y: 100,
+            x: Some(100),
+            y: Some(100),
             maximized: false,
             preview: None,
         }
@@ -134,14 +140,25 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn old_file_without_position_loads_as_none() {
+        // Wayland で保存した (位置を持たない) ファイルと、位置を知らない旧版の形。
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("ws.json");
+        std::fs::write(&path, r#"{"width":900.0,"height":600.0,"maximized":true}"#).unwrap();
+        let loaded = load(&path).expect("位置が無くても読める");
+        assert_eq!((loaded.x, loaded.y), (None, None));
+        assert!(loaded.maximized);
+    }
+
+    #[test]
     fn save_load_roundtrip() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("ws.json");
         let s = WindowState {
             width: 1600.0,
             height: 900.0,
-            x: 200,
-            y: 150,
+            x: Some(200),
+            y: Some(150),
             maximized: false,
             preview: None,
         };
@@ -149,8 +166,8 @@ mod tests {
         let loaded = load(&path).unwrap();
         assert!((loaded.width - 1600.0).abs() < 1e-6);
         assert!((loaded.height - 900.0).abs() < 1e-6);
-        assert_eq!(loaded.x, 200);
-        assert_eq!(loaded.y, 150);
+        assert_eq!(loaded.x, Some(200));
+        assert_eq!(loaded.y, Some(150));
         assert!(!loaded.maximized);
     }
 

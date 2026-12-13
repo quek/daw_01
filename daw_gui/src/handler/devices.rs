@@ -615,6 +615,7 @@ impl AppData {
                 // だけ使う (VST3 は `canResize` が false でも枠を出す)。
                 geometry: self.cur.view.plugin_editor_windows.get(&device_id).copied(),
                 owner_main_window,
+                owner_foreign_handle: self.ui_ephemeral.main_window_foreign_handle.clone(),
             });
             // r.md #36: 「キーを全部プラグインに送る」 の現在値を open のたびに同期する
             // (plugin-host は再起動で状態を失う / device_id は open まで意味を持たない)。

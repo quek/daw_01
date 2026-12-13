@@ -3,8 +3,8 @@
 #
 #   scripts/wl_headless.sh <command> [args...]
 #
-# - XDG_RUNTIME_DIR は私設 (sway と被験のプロセスの両方。IPC の socket と single-instance の lock をユーザーの
-#   daw_gui から隔離する)。音は PIPEWIRE_RUNTIME_DIR で元の PipeWire へ向ける。
+# - XDG_RUNTIME_DIR と XDG_{DATA,CONFIG,CACHE}_HOME は私設 (sway と被験のプロセスの両方。IPC の socket と
+#   single-instance の lock、アプリのデータをユーザーの daw_gui から隔離する)。音は PIPEWIRE_RUNTIME_DIR で元の PipeWire へ向ける。
 # - WAYLAND_DISPLAY は私設 socket の絶対パス。DISPLAY は外す (ユーザーの :0 に窓を出さない)。
 # - コマンドには SWAYSOCK と WL_HEADLESS_DIR (私設の runtime dir。撮影の置き場などに使ってよい) を渡す。
 # - 前提 (sway) が欠けていれば落とす。skip で緑にしない。
@@ -45,6 +45,10 @@ EOF
 unset DISPLAY DAW01_PARENT_WAYLAND_DISPLAY XDG_ACTIVATION_TOKEN DESKTOP_STARTUP_ID WAYLAND_SOCKET SWAYSOCK
 
 export XDG_RUNTIME_DIR="$dir"
+# アプリのデータ (window_state.json / recovery / 設定 / plugin DB) も私設に隔離する。daw_gui を起こす検証が
+# ユーザーの autosave や窓の位置を上書きしない (2026-12-13 に実際に上書きした)。
+export XDG_DATA_HOME="$dir/data" XDG_CONFIG_HOME="$dir/config" XDG_CACHE_HOME="$dir/cache"
+mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
 export PIPEWIRE_RUNTIME_DIR="${PIPEWIRE_RUNTIME_DIR:-$orig_runtime}"
 export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman
 if [ -n "${DAW01_TEST_LAVAPIPE_ICD:-}" ]; then

@@ -21,7 +21,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
-use winit::event_loop::EventLoopProxy;
+use crate::app_event_sender::AppEventSender;
 
 use super::ports::{self, ControllerPorts};
 use super::{ControllerStatus, InputStatus, MidiDevices};
@@ -59,7 +59,7 @@ pub struct MidiHub {
 }
 
 impl MidiHub {
-    pub fn spawn(proxy: EventLoopProxy<AppEvent>, disabled: Disabled) -> std::io::Result<Self> {
+    pub fn spawn(proxy: AppEventSender, disabled: Disabled) -> std::io::Result<Self> {
         let (tx, rx) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("midi-hub".into())
@@ -108,7 +108,7 @@ struct OpenController {
 }
 
 struct Hub {
-    proxy: EventLoopProxy<AppEvent>,
+    proxy: AppEventSender,
     disabled: Disabled,
     inputs: HashMap<String, MidiInputConnection<()>>,
     controllers: HashMap<Arc<str>, OpenController>,
@@ -119,7 +119,7 @@ struct Hub {
 }
 
 impl Hub {
-    fn new(proxy: EventLoopProxy<AppEvent>, disabled: Disabled) -> Self {
+    fn new(proxy: AppEventSender, disabled: Disabled) -> Self {
         Self {
             proxy,
             disabled,
@@ -340,7 +340,7 @@ fn input_port(input: &MidiInput, name: &str) -> Result<midir::MidiInputPort, Str
 }
 
 /// 演奏用の入力を開く。
-fn open_input(name: &str, proxy: EventLoopProxy<AppEvent>) -> Result<MidiInputConnection<()>, String> {
+fn open_input(name: &str, proxy: AppEventSender) -> Result<MidiInputConnection<()>, String> {
     let mut input = MidiInput::new(CLIENT_NAME).map_err(|e| e.to_string())?;
     input.ignore(Ignore::None);
     let port = input_port(&input, name)?;
@@ -353,7 +353,7 @@ fn open_input(name: &str, proxy: EventLoopProxy<AppEvent>) -> Result<MidiInputCo
 fn open_controller_ports(
     ports: &ControllerPorts,
     id: &Arc<str>,
-    proxy: EventLoopProxy<AppEvent>,
+    proxy: AppEventSender,
 ) -> Result<(MidiInputConnection<()>, MidiOutputConnection), String> {
     let mut input = MidiInput::new(CLIENT_NAME).map_err(|e| e.to_string())?;
     input.ignore(Ignore::None);

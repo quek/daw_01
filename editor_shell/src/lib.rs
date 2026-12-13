@@ -12,10 +12,12 @@
 
 mod dnd;
 mod focus;
+mod foreign;
 mod input;
 mod nested;
 mod parent;
 mod popup;
+mod selection;
 mod shell;
 mod shm;
 mod startup;
@@ -35,6 +37,8 @@ pub const EDITOR_APP_ID: &str = "io.github.quek.daw_01.PluginEditor";
 pub enum ShellCmd {
     /// wl-shell を止める (Xwayland も道連れに終わる)。
     Shutdown,
+    /// エディタの親にする本体窓の xdg-foreign v2 の handle (`None` = 親なし)。以後に作る toplevel に効く。
+    SetOwner(Option<String>),
 }
 
 /// wl-shell → plugin-main の通知。
@@ -54,7 +58,28 @@ pub struct ShellHandle {
     thread: Option<JoinHandle<()>>,
 }
 
+/// 指示だけを送れる複製可能な口 (plugin-main の command handler など、`ShellHandle` を持たない所から使う)。
+#[derive(Clone)]
+pub struct ShellCommander {
+    cmd_tx: mpsc::Sender<ShellCmd>,
+    ping: calloop::ping::Ping,
+}
+
+impl ShellCommander {
+    /// [`ShellHandle::send`] と同じ。
+    pub fn send(&self, cmd: ShellCmd) {
+        if self.cmd_tx.send(cmd).is_ok() {
+            self.ping.ping();
+        }
+    }
+}
+
 impl ShellHandle {
+    #[must_use]
+    pub fn commander(&self) -> ShellCommander {
+        ShellCommander { cmd_tx: self.cmd_tx.clone(), ping: self.ping.clone() }
+    }
+
     /// 指示を積んで wl-shell を起こす。wl-shell が既に終わっていれば黙って捨てる (終わったことは
     /// [`ShellEvent::Exited`] で別に届く)。
     pub fn send(&self, cmd: ShellCmd) {

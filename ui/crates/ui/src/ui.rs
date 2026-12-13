@@ -12,7 +12,6 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use cosmic_text::FontSystem;
@@ -1076,7 +1075,7 @@ pub struct Ui<'a, M: ?Sized + 'static> {
     /// `Ui::take_file_drop_in_rect(rect)` で widget が consume すると None に書き換わる。
     pub(crate) file_drop: Option<DroppedFiles>,
     /// M8 Phase 32: 現在 hover 中の file 一覧 (read-only、`is_file_hovering_in_rect` で参照)。
-    pub(crate) file_hover: Option<Vec<PathBuf>>,
+    pub(crate) file_hover: Option<(f32, f32)>,
     // ---- M8 Phase 30 shortcut ----
     /// frame 頭で `shortcut_map.matches` した name 一覧。`take_shortcut(name)` で 1 度だけ消費。
     pub(crate) pending_shortcuts: &'a mut Vec<&'static str>,
@@ -2095,23 +2094,14 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     /// 判定は現在の pointer position に基づく (winit が hover 中も CursorMoved を送る)。
     #[must_use]
     pub fn is_file_hovering_in_rect(&self, rect: Rect) -> bool {
-        if self.file_hover.is_none() {
+        // 位置は drag の位置 (pointer ではない。drag 中は OS が pointer を握る)。
+        // 真のモーダル中は background widget の hover query も inert にする
+        // (drop 自体は `take_file_drop_in_rect` で遮断済)。
+        if self.pointer_blocked_by_modal_popup() {
             return false;
         }
-        let Some((px, py)) = self.pointer.pos else { return false };
+        let Some((px, py)) = self.file_hover else { return false };
         rect.contains(px, py)
-    }
-
-    /// このフレームに hover 中の file 一覧 (read-only、consume されない)。
-    #[must_use]
-    pub fn hovering_files(&self) -> Option<&[PathBuf]> {
-        // M14 Phase 94 (daw_01 #065): 真のモーダル中は background widget の hover query も inert に
-        // する (`is_file_hovering_in_rect` は masked pointer で自然に false になるが、こちらは
-        // file_hover を直読みするので明示 guard が要る)。drop 自体は `take_file_drop_in_rect` で遮断済。
-        if self.pointer_blocked_by_modal_popup() {
-            return None;
-        }
-        self.file_hover.as_deref()
     }
 
     // ============================================================

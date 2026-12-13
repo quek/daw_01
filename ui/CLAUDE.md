@@ -56,7 +56,7 @@ example を実機検証する前に必ず `cargo run --bin <name>` または `ca
   (`app.track_headers() -> Vec<TrackHeader>`) として毎フレーム計算し、重ければ view 側で
   1 frame 分キャッシュする。
 - **イベント dispatch**: view から `Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::X))`、
-  background thread から `EventLoopProxy<AppEvent>::send_event`。`impl Model` 的な trait 接続は不要。
+  background thread から `AppEventSender::send_event` (winit 0.31 に user event は無いので、mpsc で運んで `EventLoopProxy::wake_up` で起こす。`daw_gui/src/app_event_sender.rs`)。`impl Model` 的な trait 接続は不要。
 - **immediate-mode + `heavy()` escape hatch**: 大量描画 (ピアノロール / アレンジ) は
   `ui.heavy(id, |hctx| { ... })` の中で `hctx.push_rect` / `push_text` / `push_lines` を呼び、変わらない
   背景レイヤだけを `hctx.cached(viewport_key, |hctx| { ... })` で包む。cached の中身は viewport_key が
@@ -64,10 +64,10 @@ example を実機検証する前に必ず `cargo run --bin <name>` または `ca
   動的 overlay (カーソル線 / 選択範囲) は cached の外に置く。Edit は heavy の外なら `ui.push_edit`、
   中なら `hctx.push_edit` で積む。
 - **背景スレッド** (autosave / playhead poll / MIDI / IPC bridge / VOICEVOX synth / plugin DB
-  rescan) は `std::thread` + `EventLoopProxy`。**`tokio::time::sleep` は使えない**。
+  rescan) は `std::thread` + `AppEventSender`。**`tokio::time::sleep` は使えない**。
   `AppData` の handler から起こす thread (VOICEVOX synth / plugin DB rescan / 書き出し等) は
   `self.ipc.event_proxy` (`Arc<dyn BackgroundDispatcher>`、`daw_gui/src/dispatcher.rs`) の `send` で送る
-  (中身は `EventLoopProxy` の wrapper。test では送った event を記録する実装に差し替わる)。
+  (中身は `AppEventSender` の wrapper。test では送った event を記録する実装に差し替わる)。
 - **ダブルクリック**は `Ui::take_double_click_in_rect(rect)` (2 回目の release で成立) /
   `Ui::take_double_click_press_in_rect(rect)` (2 回目の press で成立。放さず drag する起点) を使う。
   閾値は `UiHost::set_double_click_threshold` (既定 400ms / 5px)。
@@ -126,7 +126,16 @@ example を実機検証する前に必ず `cargo run --bin <name>` または `ca
 sub-pixel quad / TSF / wgpu 29.x の offscreen・uniform / text_input のタイポグラフィ) は
 [docs/known_traps.md](docs/known_traps.md) にある。**
 
-### winit 0.30
+### winit 0.31 (beta.5 に完全一致で固定。0.30 からの移行で踏んだもの)
+- **rename**: `Resized` → `SurfaceResized` / `inner_size` → `surface_size` / `CursorMoved|Entered|Left` → `PointerMoved|Entered|Left` / `MouseInput` → `PointerButton` (`button` は `ButtonSource`。mouse 以外は `map_button_source` が `None` にする) / `super_key()` → `meta_key()`。`WindowEvent` / `Ime` / `MouseScrollDelta` は non_exhaustive で、`_` の arm が要る。**`PointerEntered` の後に `PointerMoved` は来ない**ので、Entered の位置を Moved として流す。primary でない pointer (複数の指) は無視する。
+- **窓は `Arc<dyn Window>`、event loop は `&dyn ActiveEventLoop`**。`Arc<dyn Window>` は `Window` を実装しないので、`&dyn Window` を取る関数には `.as_ref()` で渡す。`Window` に `exiting` は無い: 終了時の保存は `drive_shutdown` の `exit()` 直前と、`run_app` が `Err` で戻った後 (`Runner::save_state_on_exit`、1 度きり)。`run_app` は handler を `Box` で取るので、`Runner` は `Rc<RefCell>` で共有する (`runner/wake.rs` の `RunnerHandle`)。
+- **user event は無い**: background → UI は `AppEventSender` (mpsc + `wake_up`)。`proxy_wake_up` と `about_to_wait` の両方で drain する (Windows の wake は落ちうる。winit #3687)。
+- **D&D は非同期**: `DragEntered` で `set_valid_dnd_actions` (宣言しないと OS には拒否に見える)、`DragDropped` で `fetch_data_transfer(UriList)`、中身は `DataTransferReceived` で届く。`FileDragTracker` が中立の `AppEvent::FileDrag{Entered,Moved,Dropped,Left}` にする (位置つき。drag 中は OS が pointer を握るので `PointerMoved` は来ない)。**自分が出した OS ドラッグが自窓へ戻ってきた分は `is_own_dragged_file_event` が捨てる**。
+- **X11 は `with_x11()` で固定**している (プラグインの窓を本体へ従属させるため)。`DAW01_WINDOW_BACKEND=wayland` のときだけ Wayland backend (P4 までの opt-in。描画と入力の検証用)。winit-x11 0.31 は libXfixes / libXext を dlopen するので、NixOS では flake の `runtimeLibs` に要る (無いと `LibraryOpenError` で event loop が作れない)。
+- **IME**: `set_ime_allowed` / `set_ime_cursor_area` は deprecated。`request_ime_update` (`ImeRequest::Enable` / `Update` / `Disable`) を使う。
+- **Windows**: `with_owner_window` は `WindowAttributes::with_platform_attributes(Box::new(WindowAttributesWindows::default().with_owner_window(hwnd)))`。
+
+### winit 0.30 から変わらないもの
 - **Alt-Tab 復帰直後のクリック** で OS が `WM_MOUSEMOVE` を送らず、winit の `cur_pos` が更新されないまま `MouseInput` が来る。`crates/platform/src/winit_backend.rs` で OS にカーソル位置を問い合わせて synthetic な `PointerMoved` を先に流す対処を入れてある (daw_gui は自前の `Runner` で winit のイベントを受けるので、同じ対処は `daw_gui/src/view/runner.rs` の `Runner::sync_pointer_from_os`)。Alt-Tab 後の最初のクリックの hit-test で空振りする症状を見たら、まずこの workaround を疑う。
 - **修飾キー**: `WindowEvent::ModifiersChanged(Modifiers)` は `mods.state()` で `ModifiersState` を取り、`control_key()` / `shift_key()` / `alt_key()` / `super_key()` の **新スタイル名** を使う。0.29 以前の `ctrl()` 等は使えない。
 - **Modifiers** は MouseInput より先に届く前提で `InputAccumulator` 単独で track してよい。`MouseInput` に modifier を載せるパスは作らない (二重管理を避ける)。

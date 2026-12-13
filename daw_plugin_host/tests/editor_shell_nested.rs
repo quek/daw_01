@@ -123,3 +123,56 @@ fn host_resize_reaches_the_plugin_through_the_reparent() {
     let shot = screenshot("fil4_resized");
     assert!(drawn.is_some(), "元の大きさ (794x406) の外が描かれない = プラグインへ大きさが届いていない ({})", shot.display());
 }
+
+/// daw_gui (Wayland) の本体窓を export した handle を渡すと、エディタが本体の子になる (§7.1。sway は親付きの toplevel を
+/// floating にする)。handle を渡さなければ tiled のまま。本体の daw_gui は `make build` で作った exe を使う。
+#[test]
+#[ignore = "make test-wayland"]
+fn editor_becomes_a_child_of_the_daw_gui_main_window() {
+    require_headless();
+    let gui_exe = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/daw_gui");
+    assert!(gui_exe.exists(), "target/debug/daw_gui が無い (make build)");
+    let data = std::path::PathBuf::from(std::env::var_os("XDG_DATA_HOME").expect("XDG_DATA_HOME (wl_headless.sh)")).join("daw_01");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("plugin_database.json"), r#"{"entries":[]}"#).unwrap();
+    let log_path = std::path::PathBuf::from(std::env::var_os("WL_HEADLESS_DIR").unwrap()).join("daw_gui_owner.log");
+    let log_file = std::fs::File::create(&log_path).unwrap();
+    let mut gui = Command::new(&gui_exe)
+        .env("DAW01_WINDOW_BACKEND", "wayland")
+        .env("RUST_LOG", "info")
+        .env_remove("DISPLAY")
+        .stdout(log_file.try_clone().unwrap())
+        .stderr(log_file)
+        .spawn()
+        .unwrap();
+    let handle = wait_for(Duration::from_secs(60), || {
+        let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+        // 色つきの log (`handle` と `=` の間に ANSI が入る) なので、引用符の中身だけを取る。
+        log.lines()
+            .find(|l| l.contains("main window exported"))
+            .and_then(|l| l.split('"').nth(1))
+            .map(str::to_owned)
+    });
+    let result = std::panic::catch_unwind(|| {
+        let handle = handle.expect("daw_gui が本体窓を export しない");
+        let mut host = Proc::spawn(Command::new(HOST).env("DAW01_TEST_OWNER_HANDLE", &handle).args([
+            "--editor-shell",
+            "nested",
+            "--editor-selftest",
+            &format!("{}/fil4.lv2", x42()),
+            FIL4,
+            "6",
+        ]));
+        host.expect("editor-selftest: attached", T);
+        let view = wait_for(T, editor_view).expect("エディタの toplevel が出ない");
+        let floating = view["type"] == "floating_con";
+        let shot = screenshot("editor_child_of_main");
+        assert!(floating, "親付きの toplevel は floating のはず ({})", shot.display());
+        host.expect("editor-selftest: SUCCESS", T);
+    });
+    unsafe { libc::kill(gui.id() as i32, libc::SIGTERM) };
+    let _ = gui.wait();
+    if let Err(e) = result {
+        std::panic::resume_unwind(e);
+    }
+}

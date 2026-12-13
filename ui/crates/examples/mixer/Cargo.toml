@@ -19,4 +19,4 @@ path = "src/main.rs"
 daw-ui-platform.workspace = true
 daw-ui-renderer.workspace = true
 daw-ui-core.workspace = true
-winit = "0.30.13"
+winit.workspace = true

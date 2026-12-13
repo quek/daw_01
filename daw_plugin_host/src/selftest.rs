@@ -40,6 +40,11 @@ pub(crate) fn editor_selftest(
     if let Some(s) = &mut shell {
         s.wait_ready(None).map_err(anyhow::Error::msg)?;
         step("editor shell ready");
+        // 検査用: 本体窓の xdg-foreign の handle を env で受け、エディタを本体の子にする (本番は `OpenSlotGuiEmbedded` で届く)。
+        if let Ok(h) = std::env::var("DAW01_TEST_OWNER_HANDLE") {
+            crate::shell_link::set_owner(Some(h));
+            step("owner handle set");
+        }
     }
     // Linux: プラグインの GUI の fd / タイマーを受け付ける (本番の plugin-main と同じ — `plugin_main_loop`)。
     #[cfg(target_os = "linux")]

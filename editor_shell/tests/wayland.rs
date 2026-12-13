@@ -270,3 +270,58 @@ fn x_drag_released_over_nothing_keeps_parent_connection() {
     drag(grab, to);
     assert_eq!(target.expect("/", T), file.display().to_string());
 }
+
+/// X (エディタ) で copy → 外 (Wayland) で paste: X の CLIPBOARD が親の selection になる (§P8)。親の `set_selection` は
+/// keyboard focus を持つ toplevel の serial でないと受け付けられないので、窓 (sway が focus を移す) を出してから copy する。
+#[test]
+#[ignore = "make test-wayland"]
+fn x_clipboard_reaches_a_wayland_app() {
+    require_headless();
+    let _kbd = virtual_keyboard();
+    let mut h = harness(&format!(
+        "{CLIENT} --title cb --size 400x300 --fixed --exit-after-ms 20000 & sleep 3; printf 'from-x' | xclip -selection clipboard -i; sleep 15"
+    ));
+    h.expect("READY", T);
+    h.expect("MAPPED", T);
+    let got = wait_for(Duration::from_secs(10), || {
+        let out = Command::new("wl-paste").arg("--no-newline").output().ok()?;
+        (out.status.success() && out.stdout == b"from-x").then_some(())
+    });
+    kill_titled("cb");
+    assert!(got.is_some(), "X の copy が親の selection に出ない");
+}
+
+/// 外 (Wayland) で copy → X (エディタ) で paste。
+#[test]
+#[ignore = "make test-wayland"]
+fn wayland_clipboard_reaches_an_x_app() {
+    require_headless();
+    let _kbd = virtual_keyboard();
+    let mut h = harness(&format!(
+        "{CLIENT} --title cb2 --size 400x300 --fixed --exit-after-ms 20000 & sleep 4; for i in 1 2 3 4 5 6 7 8; do echo \"PASTE:$(xclip -o -selection clipboard 2>/dev/null)\"; sleep 1; done"
+    ));
+    h.expect("READY", T);
+    h.expect("MAPPED", T);
+    let copy = KillOnDrop(Command::new("wl-copy").arg("from-wayland").spawn().expect("wl-copy"));
+    let line = h.expect("PASTE:from-wayland", Duration::from_secs(15));
+    assert!(line.contains("from-wayland"), "{line}");
+    drop(copy);
+    kill_titled("cb2");
+}
+
+/// 私設の sway headless には keyboard が無く、seat が keyboard の capability を持たない (= focus も selection も成り立たない)。
+/// wtype が仮想 keyboard を作って 60 秒保つ (drop で止める)。
+fn virtual_keyboard() -> KillOnDrop {
+    let child = Command::new("wtype").args(["-M", "shift", "-s", "60000", "-m", "shift"]).spawn().expect("wtype (nix develop の中で回す)");
+    std::thread::sleep(Duration::from_millis(500));
+    KillOnDrop(child)
+}
+
+struct KillOnDrop(std::process::Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}

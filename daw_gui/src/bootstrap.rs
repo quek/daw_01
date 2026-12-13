@@ -84,7 +84,7 @@ pub struct Bootstrap {
     /// daw_plugin_host への IPC 送信 channel。
     pub plugin_tx: UnboundedSender<PluginCommand>,
     /// 子プロセスからの incoming events (2 pipe 多重化)。 GUI mode では
-    /// `spawn_incoming_bridge` がここから drain して `EventLoopProxy` に
+    /// `spawn_incoming_bridge` がここから drain して `AppEventSender` に
     /// flow させる、 script mode では同期 `pump_until` が直接 drain する。
     /// 一度しか consume できないので `Option` で持って `take_incoming_rx`
     /// で取り出す。 script mode は struct 全体を move するので

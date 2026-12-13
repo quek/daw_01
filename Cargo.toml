@@ -92,6 +92,10 @@ smithay = { git = "https://github.com/Smithay/smithay", rev = "385347e83565e46de
 # editor_shell の親側 (session の compositor への接続 B)。winit-wayland 0.31 と同じ 0.21。
 smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop"] }
 calloop = "0.14"
+# daw_gui の起動時の検査 (compositor の global を調べるだけ。winit-wayland と同じ 0.31)。
+wayland-client = { version = "0.31", features = ["system"] }
+# 2 つ目の起動の activation (xdg_activation_v1)。winit-wayland と同じ 0.32。
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 # SMF (MIDI ファイル) の歌詞 / トラック名 meta は文字コードが規定されておらず、
 # 日本語ファイルは Shift-JIS が普通 (r.md #66 MIDI import)。UTF-8 デコードに
 # 失敗したときの fallback に使う。
@@ -147,7 +151,7 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Globalizati
 daw-ui-platform = { path = "ui/crates/platform" }
 daw-ui-renderer = { path = "ui/crates/renderer" }
 daw-ui-core = { path = "ui/crates/ui" }
-winit = "0.30.13"
+winit = "=0.31.0-beta.5"
 raw-window-handle = "0.6.2"
 # 単一 workspace = 単一 Cargo.lock になったので wgpu は ui/crates/renderer と
 # 自動で同一バージョンに unify される (旧来の手動 byte 一致同期は不要)。

@@ -12,6 +12,8 @@
 //! からのイベント注入ができない。daw_gui は IPC bridge / autosave / midi / playhead
 //! poll 等で多数の background スレッドからイベントを送るため独自に runner を持つ。
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -21,28 +23,30 @@ use daw_ui_platform::{
 };
 use daw_ui_renderer::{Renderer, Scene};
 use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalPosition as WinitPhysPos;
 use winit::event::{Ime as WinitIme, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
+use winit::event_loop::ActiveEventLoop;
 use winit::window::{WindowAttributes, WindowId};
 
 use crate::app::{AppData, AppEvent, ClipKey};
+use crate::app_event_sender::{AppEventReceiver, AppEventSender};
 use crate::launcher_time::RowTimeline;
 
 mod os_file_drag;
 mod preview_events;
+mod wake;
 use crate::view::shortcuts::daw_shortcut_map;
 use daw_ui_platform::WinitWindow;
 use daw_ui_platform::winit_backend::{
-    map_button, map_key_event, map_modifiers, map_scroll, map_state, query_cursor_pos_in_window,
+    FileDragTracker, map_button, map_button_source, map_key_event, map_modifiers, map_scroll,
+    map_state, query_cursor_pos_in_window,
 };
 
 /// アプリ初期化で渡すパラメータ。`run` の中で main window を作って AppData を組み立てる。
 pub struct RunnerInit {
     pub window_attrs: WindowAttributes,
     /// AppData をビルドする closure。引数:
-    ///   - `EventLoopProxy<AppEvent>` を受けて AppData の内部に保持してもらう
-    pub build_app: Box<dyn FnOnce(EventLoopProxy<AppEvent>) -> AppData + Send>,
+    ///   - `AppEventSender` を受けて AppData の内部に保持してもらう
+    pub build_app: Box<dyn FnOnce(AppEventSender) -> AppData + Send>,
     /// `--script <js> --gui`: JS ドライバの受け口 ([`RunnerScript`])。`None` = 人が操作する通常起動。
     pub script: Option<Box<dyn RunnerScript>>,
 }
@@ -71,7 +75,7 @@ const SHUTDOWN_TICK: std::time::Duration = std::time::Duration::from_millis(50);
 /// r.md #61: 終了コードは `AppEvent::Quit` に載って来る (`--smoke-test` が
 /// 判定結果を返すため)。通常の終了は常に 0。
 pub fn run(init: RunnerInit) -> Result<RunnerOutcome, winit::error::EventLoopError> {
-    let mut builder = winit::event_loop::EventLoop::<AppEvent>::with_user_event();
+    let mut builder = winit::event_loop::EventLoop::builder();
     // r.md #106: モニタ構成の変更 (`WM_DISPLAYCHANGE`) を拾う。winit はこのメッセージを
     // イベントに翻訳しないので、message loop の hook で旗だけ立て、`new_events` で
     // 窓が画面外に取り残されていないかを見る。hook は消費せず (`false`) 素通し。
@@ -97,20 +101,27 @@ pub fn run(init: RunnerInit) -> Result<RunnerOutcome, winit::error::EventLoopErr
     // (CLAP `CLAP_WINDOW_API_X11` / VST3 `kPlatformTypeX11EmbedWindowID`)、plugin_host が作るエディタ窓を
     // 本体窓に従属させる (`WM_TRANSIENT_FOR`) には本体窓も同じ X server の窓である必要がある
     // (`docs/plan_plugin_editor_topwindow.md` の owner の契約)。
+    //
+    // `DAW01_WINDOW_BACKEND=wayland` のときだけ winit の Wayland backend を使う (docs/plan_wayland_native.md
+    // P4 までの opt-in。描画と入力の検証用で、この backend ではプラグインのエディタを本体に従属させられない)。
     #[cfg(target_os = "linux")]
-    {
+    if !crate::display_backend::DisplayBackend::selected().is_wayland() {
         use winit::platform::x11::EventLoopBuilderExtX11;
         builder.with_x11();
     }
     let event_loop = builder.build()?;
     event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
 
-    let proxy = event_loop.create_proxy();
-    let mut runner = Runner {
+    // user event は廃止されたので、event は channel で運び proxy は起こすだけに使う。
+    let (proxy, events) = crate::app_event_sender::channel(event_loop.create_proxy());
+    let runner = Runner {
         attrs: Some(init.window_attrs),
         build_app: Some(init.build_app),
         script: init.script,
         proxy,
+        events,
+        file_drag: FileDragTracker::default(),
+        exit_saved: false,
         display_changed,
         state: None,
         last_tick: Instant::now(),
@@ -122,9 +133,15 @@ pub fn run(init: RunnerInit) -> Result<RunnerOutcome, winit::error::EventLoopErr
         own_dragged_files: Vec::new(),
         swallow_escape: false,
     };
-    event_loop.run_app(&mut runner)?;
-    // `state` は `run_app` から戻っても runner が保持したまま (winit は
-    // ApplicationHandler を drop しない)。結果はここから取り出す。
+    // 0.31 の `run_app` は handler を `Box` で受けて返さない。結末の取り出しと、`run_app` が
+    // `Err` で戻った (compositor の crash / ログアウト) ときの窓の状態の保存のために、
+    // runner は共有して持ち、winit には薄い handle を渡す。
+    let runner = Rc::new(RefCell::new(runner));
+    let result = event_loop.run_app(Box::new(wake::RunnerHandle(Rc::clone(&runner))));
+    let mut runner = runner.borrow_mut();
+    // 通常の終了は `drive_shutdown` が済ませている (idempotent)。ここで保存するのは Err の経路。
+    runner.save_state_on_exit();
+    result?;
     Ok(runner.state.as_ref().map_or(
         RunnerOutcome {
             exit_code: 0,
@@ -150,6 +167,8 @@ pub struct RunnerOutcome {
 struct RunnerState {
     /// `--script --gui` の JS ドライバ ([`RunnerScript`])。
     script: Option<Box<dyn RunnerScript>>,
+    /// Wayland: 本体窓の xdg-foreign の export (窓と同じ寿命。drop で handle が無効になる)。
+    _main_export: Option<crate::view::main_export::MainExport>,
     window: Arc<WinitWindow>,
     renderer: Renderer<WinitWindow>,
     ui: UiHost<AppData>,
@@ -435,7 +454,7 @@ fn nearest_handle(
 /// Move=位置(x/y)、Rotate=pivot 周り回転、Resize=pivot 中心の uniform scale。
 /// scale の非一様や anchor は inspector の数値で編集する。
 fn handle_group_drag(
-    proxy: &EventLoopProxy<AppEvent>,
+    proxy: &AppEventSender,
     drag: &GroupDragState,
     cursor: (f32, f32),
     screen: (f32, f32),
@@ -591,7 +610,7 @@ fn hit_test_handles(
 /// 形になる (P5 完了後のフォロー)。
 fn handle_preview_drag(
     app: &AppData,
-    proxy: &EventLoopProxy<AppEvent>,
+    proxy: &AppEventSender,
     drag: &PreviewDragState,
     cursor: (f32, f32),
     map: &crate::group_compose::CanvasMap,
@@ -750,10 +769,17 @@ fn preview_drag_target_kind(app: &AppData, target: ClipKey) -> PreviewDragTarget
 
 struct Runner {
     attrs: Option<WindowAttributes>,
-    build_app: Option<Box<dyn FnOnce(EventLoopProxy<AppEvent>) -> AppData + Send>>,
+    build_app: Option<Box<dyn FnOnce(AppEventSender) -> AppData + Send>>,
     /// `RunnerInit::script`。`resumed` で state へ移す。
     script: Option<Box<dyn RunnerScript>>,
-    proxy: EventLoopProxy<AppEvent>,
+    proxy: AppEventSender,
+    /// 別スレッドから届く `AppEvent` の受け口 (`proxy_wake_up` / `about_to_wait` で drain)。
+    events: AppEventReceiver,
+    /// OS の file drag (winit 0.31 の DnD) を中立 event へ変換する状態。
+    file_drag: FileDragTracker,
+    /// 終了時の保存 (窓の geometry など) を済ませたか。`drive_shutdown` と `run` の
+    /// 両方から呼ぶので 1 度きりにする。
+    exit_saved: bool,
     /// r.md #106: `WM_DISPLAYCHANGE` を message hook が受けたら立つ。`new_events` が
     /// 降ろして `ensure_main_window_on_screen` を走らせる。
     display_changed: Arc<std::sync::atomic::AtomicBool>,
@@ -789,7 +815,7 @@ impl Runner {
     /// 取得できないプラットフォームでは no-op (= 直近の cur_pos がそのまま使われる)。
     fn sync_pointer_from_os(&mut self) {
         if let Some(rs) = self.state.as_ref()
-            && let Some(pos) = query_cursor_pos_in_window(rs.window.inner())
+            && let Some(pos) = query_cursor_pos_in_window(rs.window.inner().as_ref())
         {
             self.dispatch_platform_event(PlatformEvent::PointerMoved(pos));
         }
@@ -851,8 +877,8 @@ impl Runner {
     }
 }
 
-impl ApplicationHandler<AppEvent> for Runner {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+impl Runner {
+    fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
         if self.state.is_some() {
             return;
         }
@@ -863,7 +889,7 @@ impl ApplicationHandler<AppEvent> for Runner {
         let window = event_loop
             .create_window(attrs)
             .expect("create_window 失敗");
-        let window = Arc::new(window);
+        let window: Arc<dyn winit::window::Window> = Arc::from(window);
         let dwin = Arc::new(WinitWindow::new(window));
         let renderer = Renderer::new(dwin.clone()).expect("Renderer::new");
 
@@ -905,6 +931,7 @@ impl ApplicationHandler<AppEvent> for Runner {
             .and_then(|s| s.preview);
         self.state = Some(RunnerState {
             script: self.script.take(),
+            _main_export: crate::view::main_export::attach(&dwin, &mut app),
             window: dwin,
             renderer,
             ui,
@@ -935,14 +962,14 @@ impl ApplicationHandler<AppEvent> for Runner {
     /// r.md #42: `ControlFlow::WaitUntil` で予約した GPU 復旧の再試行時刻に到達したら
     /// 再試行する。 winit は `WaitUntil` の期限到来を `new_events(ResumeTimeReached)` で
     /// 通知するので、 ここが「復旧リトライを時間駆動で回す」 唯一の入口。
-    fn new_events(&mut self, event_loop: &ActiveEventLoop, _cause: winit::event::StartCause) {
+    fn new_events(&mut self, event_loop: &dyn ActiveEventLoop, _cause: winit::event::StartCause) {
         // r.md #106: モニタが減って窓が画面外に取り残されたら主モニタへ戻す。
         if self.display_changed.swap(false, std::sync::atomic::Ordering::AcqRel)
             && let Some(state) = self.state.as_ref()
         {
-            super::window_placement::ensure_window_on_screen(state.window.inner());
+            super::window_placement::ensure_window_on_screen(state.window.inner().as_ref());
             if let Some(p) = state.preview.as_ref() {
-                super::window_placement::ensure_window_on_screen(p.window.inner());
+                super::window_placement::ensure_window_on_screen(p.window.inner().as_ref());
             }
         }
         let due = self
@@ -961,7 +988,7 @@ impl ApplicationHandler<AppEvent> for Runner {
 
     fn window_event(
         &mut self,
-        event_loop: &ActiveEventLoop,
+        event_loop: &dyn ActiveEventLoop,
         window_id: WindowId,
         event: WindowEvent,
     ) {
@@ -979,7 +1006,11 @@ impl ApplicationHandler<AppEvent> for Runner {
             self.handle_preview_window_event(event);
             return;
         }
-        if self.is_own_dragged_file_event(&event) {
+        // OS の file drag は `FileDragTracker` が中立 event にする。位置は drag の event が運ぶ
+        // (drag 中は OS が pointer を握るので `PointerMoved` は来ない。r.md #66)。
+        let mut drag_events = Vec::new();
+        if self.file_drag.handle(event_loop, &event, |ev| drag_events.push(ev)) {
+            self.dispatch_file_drag_events(drag_events);
             return;
         }
         match event {
@@ -994,7 +1025,7 @@ impl ApplicationHandler<AppEvent> for Runner {
                 }
                 self.drive_shutdown(event_loop);
             }
-            WindowEvent::Resized(size) => {
+            WindowEvent::SurfaceResized(size) => {
                 self.dispatch_platform_event(PlatformEvent::Resized(PhysicalSize {
                     width: size.width,
                     height: size.height,
@@ -1003,54 +1034,40 @@ impl ApplicationHandler<AppEvent> for Runner {
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.dispatch_platform_event(PlatformEvent::ScaleFactorChanged(scale_factor));
             }
-            WindowEvent::CursorMoved { position, .. } => {
-                let WinitPhysPos { x, y } = position;
+            WindowEvent::PointerMoved { position, primary: true, .. } => {
                 self.dispatch_platform_event(PlatformEvent::PointerMoved(PhysicalPosition {
-                    x,
-                    y,
+                    x: position.x,
+                    y: position.y,
                 }));
             }
-            WindowEvent::CursorEntered { .. } => {
+            // 0.31 は Entered の後に Moved を送らない。Entered の位置を Moved として流す。
+            WindowEvent::PointerEntered { position, primary: true, .. } => {
                 self.dispatch_platform_event(PlatformEvent::PointerEntered);
+                self.dispatch_platform_event(PlatformEvent::PointerMoved(PhysicalPosition {
+                    x: position.x,
+                    y: position.y,
+                }));
             }
-            WindowEvent::CursorLeft { .. } => {
+            WindowEvent::PointerLeft { primary: true, .. } => {
                 self.dispatch_platform_event(PlatformEvent::PointerLeft);
             }
-            WindowEvent::MouseInput { state, button, .. } => {
+            WindowEvent::PointerButton { state, button, primary: true, .. } => {
+                let Some(button) = map_button_source(&button) else { return };
                 self.own_dragged_files.clear();
                 self.swallow_escape = false;
                 self.sync_pointer_from_os();
                 self.dispatch_platform_event(PlatformEvent::PointerInput {
-                    button: map_button(button),
+                    button,
                     state: map_state(state),
                 });
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                self.dispatch_platform_event(PlatformEvent::Scroll(map_scroll(delta)));
+                if let Some(delta) = map_scroll(delta) {
+                    self.dispatch_platform_event(PlatformEvent::Scroll(delta));
+                }
             }
             WindowEvent::Focused(f) => {
                 self.dispatch_platform_event(PlatformEvent::Focus(f));
-            }
-            // **winit の file drop 系イベントは座標を持たない**。drop 位置は
-            // `InputAccumulator` が直近の cur_pos (= `PointerMoved` 由来) で代用するが、
-            // Windows のドラッグ中は OLE のドラッグループがマウスを握るため
-            // `CursorMoved` が一切来ず、cur_pos はドラッグ開始前の古い値
-            // (窓にカーソルが一度も入っていなければ `None` → `(0, 0)`) のまま。
-            // そのままだと drop 位置が実際の投下点と無関係になり、
-            // `take_file_drop_in_rect(canvas)` が黙って drop を捨てる
-            // (= 起動直後に Explorer から MIDI を放り込んでも何も起きない、r.md #66)。
-            // OS に実カーソル位置を問い合わせて先に同期する (MouseInput と同じ手当て)。
-            WindowEvent::HoveredFile(path) => {
-                self.sync_pointer_from_os();
-                self.dispatch_platform_event(PlatformEvent::FileHovered(path));
-            }
-            WindowEvent::HoveredFileCancelled => {
-                self.dispatch_platform_event(PlatformEvent::FileHoverCancelled);
-            }
-            WindowEvent::DroppedFile(path) => {
-                self.sync_pointer_from_os();
-                tracing::info!(path = %path.display(), "file dropped");
-                self.dispatch_platform_event(PlatformEvent::FileDropped(path));
             }
             WindowEvent::ModifiersChanged(mods) => {
                 self.dispatch_platform_event(PlatformEvent::ModifiersChanged(map_modifiers(&mods)));
@@ -1062,7 +1079,8 @@ impl ApplicationHandler<AppEvent> for Runner {
                 WinitIme::Commit(text) => {
                     self.dispatch_platform_event(PlatformEvent::ImeCommit(text));
                 }
-                WinitIme::Enabled | WinitIme::Disabled => {}
+                // Enabled / Disabled / DeleteSurrounding は状態遷移を別途管理しているので通知しない。
+                _ => {}
             },
             // r.md #107: `is_synthetic` = winit がフォーカス移動時に「いま押されている
             // キー」を合成した press / release。F12 で preview を開くと、まだ F12 を
@@ -1085,7 +1103,7 @@ impl ApplicationHandler<AppEvent> for Runner {
             WindowEvent::RedrawRequested => {
                 let request_more = self.render_frame(event_loop);
                 // r.md #141: このフレームでアレンジ widget が OS ファイルドラッグを予約していれば行う。
-                self.run_pending_os_file_drag();
+                self.run_pending_os_file_drag(event_loop);
                 if request_more
                     && let Some(rs) = self.state.as_ref()
                 {
@@ -1100,107 +1118,15 @@ impl ApplicationHandler<AppEvent> for Runner {
         }
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
-        let Some(state) = self.state.as_mut() else { return };
-        // `--script --gui`: 写しを見せてから、手の合図なら手を実行して終わる (app へは渡さない)。
-        if let Some(script) = state.script.as_mut() {
-            script.observe(&event);
-            if matches!(event, AppEvent::ScriptStep) {
-                if script.run_steps(&mut state.app) {
-                    // `daw.*` 1 呼び出し = 1 frame の契約 (headless の `flush_after_call` と同じ)。
-                    state.app.flush_all_song_sync();
-                    state.window.request_redraw();
-                }
-                return;
-            }
-        }
-        // 別インスタンスが起動を試み、 既存 (= この) ウィンドウへ
-        // 前面化を要求してきた。 window 操作なので AppData ではなく runner が
-        // 直接処理する: 最小化なら復元してフォアグラウンドへ。
-        if matches!(event, AppEvent::RaiseMainWindow) {
-            let win = state.window.inner();
-            win.set_minimized(false);
-            win.focus_window();
-            state.window.request_redraw();
-            return;
-        }
-        // r.md #36: プラグインエディタ窓で押され、 **プラグインが消化しなかった** キー。
-        // chord → shortcut 名の解決は `SHORTCUTS` (唯一の宣言) から引き、 解決済みの名前を
-        // shortcut レイヤへ注入する。 これで着地点は `root.rs` の `take_shortcut` =
-        // メインウィンドウで押した場合と完全に同一経路になり、 AppEvent の変換表も
-        // 第 2 の dispatch も増えない。
-        if let AppEvent::Plugin(common::protocol::PluginEvent::EditorKey { chord, .. }) = event {
-            if let Some((_, name)) = crate::view::shortcuts::forwarded_editor_chords()
-                .into_iter()
-                .find(|(c, _)| *c == chord)
-            {
-                state.ui.inject_shortcut(name);
-                state.window.request_redraw();
-            }
-            return;
-        }
-        // r.md #49: tick 系だけは「画面に出る値が変わったか」で再描画を決める。
-        // 毎秒 30 回届くのに中身が同じ (停止中は playhead も peak も動かない) ため、
-        // 従来はこれだけで 30fps 描き続けていた。他の event は**従来どおり無条件に
-        // 再描画**する — 判定対象を「30Hz poll thread が出す tick」に閉じ込めることで、
-        // 残り数百の variant に「立て忘れ = 画面が固まる」という新しい失敗モードを
-        // 持ち込まない。
-        //
-        // `LauncherRowsTick` (r.md #87) と `Sampler(Tick)` (Global Sampler) も同じ
-        // poll thread が毎 tick 送る。ここに入れ忘れると、停止中でも窓がアクティブな
-        // 限り無条件再描画が 30fps で走り続け、#49 の省電力が事実上無効になる。
-        // `DeviceSpectrumTick` (r.md #129) も同じ poll thread の tick (中身はダイジェストで指紋に入る)。
-        let is_tick = matches!(
-            event,
-            AppEvent::Tick { .. }
-                | AppEvent::ModScalarsTick { .. }
-                | AppEvent::TrackVoicesTick { .. }
-                | AppEvent::TrackPeaksTick { .. }
-                | AppEvent::MasterMeterTick(_)
-                | AppEvent::DeviceSpectrumTick { .. }
-                | AppEvent::MetricsTick { .. }
-                | AppEvent::SystemMetricsTick { .. }
-                | AppEvent::LauncherRowsTick { .. }
-                | AppEvent::Sampler(crate::event_sampler::SamplerEvent::Tick(_))
-        );
-        let before = is_tick.then(|| state.app.tick_visual_fingerprint());
-        state.app.handle_event(event);
-        // Launchpad の LED は窓を描かない間 (省電力 / 最小化) も追わせる (変わった LED だけ送る)。
-        state.app.sync_surfaces();
-        let changed = match before {
-            Some(before) => state.app.tick_visual_fingerprint() != before,
-            None => true,
-        };
-        if Self::refresh_activity(state, Instant::now()) {
-            if changed {
-                state.window.request_redraw();
-            }
-        } else {
-            // r.md #49: 子プロセスへの Song 同期は通常 `render_frame` の末尾で
-            // 1 frame 1 回に coalesce される (docs/plan_arch_refactor.md §7.5)。
-            // 省電力中はその口が来ないので、ここで流す。
-            //
-            // これが無いと、**裏で MIDI コントローラを触った編集が engine に
-            // 届かない** (`AppEvent::MidiControlChange` → binding → param 変更は
-            // フォーカスと無関係に届く)。`flush_song_sync` は epoch 差分ゲートなので、
-            // 編集が無ければ no-op。
-            //
-            // **描画する側では呼ばない**。編集は必ず非 tick event か epoch を
-            // 動かす tick から来るので `changed` が立ち、再描画 = frame flush が
-            // 必ず後に続く。両方で呼ぶと、ドラッグ中に frame flush と tick flush が
-            // 交互に走って `LoadSong` の送信回数が増える (coalesce の意味が薄れる)。
-            state.app.flush_all_song_sync();
-        }
-        // 背景スレッド (IPC bridge) 経由の event で、 plugin state 取得待ちの
-        // 非同期保存が完了して終了シーケンスが始まることがある (= 「保存して
-        // 終了」 で plugin 有り project)。 ここで終了を拾う。
-        self.drive_shutdown(event_loop);
-    }
-
-    /// EventLoop 終了直前 (= 通常 close 経路、 process kill 以外で呼ばれる)。
+    /// EventLoop 終了直前 (= 通常 close 経路、 process kill 以外)。winit 0.31 に `exiting` は
+    /// 無いので、`drive_shutdown` の `exit()` の直前と、`run_app` が `Err` で戻った後の
+    /// 2 箇所から呼ぶ (1 度きり)。
     /// メインウィンドウの geometry を `%LOCALAPPDATA%\daw_01\window_state.json`
     /// に永続化して次回起動で復元する。 失敗は log のみ (起動を妨げない)。
-    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+    fn save_state_on_exit(&mut self) {
+        if std::mem::replace(&mut self.exit_saved, true) {
+            return;
+        }
         // r.md #61: WNDPROC の差し替えと ShutdownBlockReason を先に外す
         // (窓が消えた後では触れない)。
         #[cfg(windows)]
@@ -1211,7 +1137,7 @@ impl ApplicationHandler<AppEvent> for Runner {
         let preview = state
             .preview
             .as_ref()
-            .and_then(|p| super::window_placement::preview_geometry_of(p.window.inner()))
+            .and_then(|p| super::window_placement::preview_geometry_of(p.window.inner().as_ref()))
             .or(state.preview_geometry);
         super::window_placement::save_main_window_state(
             &state.window,
@@ -1234,7 +1160,7 @@ impl Runner {
     /// - `Finished` … `event_loop.exit()`。cleanup (recovery file 削除) は
     ///   `begin_shutdown` が済ませている。
     /// - `Running` … no-op (close 確認をキャンセルした場合など)。
-    fn drive_shutdown(&mut self, event_loop: &ActiveEventLoop) {
+    fn drive_shutdown(&mut self, event_loop: &dyn ActiveEventLoop) {
         let Some(state) = self.state.as_mut() else { return };
         if !state.app.shutdown.is_shutting_down() {
             return;
@@ -1244,6 +1170,7 @@ impl Runner {
             if let Some(msg) = state.app.shutdown_forced_message() {
                 tracing::warn!(message = %msg, "shutdown fell back to the backstop");
             }
+            self.save_state_on_exit();
             event_loop.exit();
             return;
         }
@@ -1257,7 +1184,7 @@ impl Runner {
     }
 
     /// r.md #42: device lost を検出した。 復旧シーケンスを開始する (既に進行中なら no-op)。
-    fn begin_gpu_recovery(&mut self, event_loop: &ActiveEventLoop) {
+    fn begin_gpu_recovery(&mut self, event_loop: &dyn ActiveEventLoop) {
         let Some(state) = self.state.as_mut() else { return };
         if state.gpu_recovery.is_some() {
             return;
@@ -1276,7 +1203,7 @@ impl Runner {
 
     /// GPU 資産を作り直す 1 回の試行。 成功したら復旧状態を畳んで再描画を要求し、
     /// 失敗したら backoff して `ControlFlow::WaitUntil` で次を予約する。
-    fn attempt_gpu_recovery(&mut self, event_loop: &ActiveEventLoop) {
+    fn attempt_gpu_recovery(&mut self, event_loop: &dyn ActiveEventLoop) {
         let Some(state) = self.state.as_mut() else { return };
         let Some(recovery) = state.gpu_recovery.as_mut() else { return };
         let now = Instant::now();
@@ -1336,7 +1263,7 @@ impl Runner {
         ));
     }
 
-    fn render_frame(&mut self, event_loop: &ActiveEventLoop) -> bool {
+    fn render_frame(&mut self, event_loop: &dyn ActiveEventLoop) -> bool {
         // docs/plan_video.md P4: sync the preview window lifecycle
         // with `AppData.preview_window_visible` BEFORE everything
         // else — creating the window requires an ActiveEventLoop which
@@ -1651,21 +1578,21 @@ impl Runner {
     /// callbacks — `render_frame` is reached via `RedrawRequested`
     /// (a window_event with an active loop), so we pass the loop
     /// through.
-    fn sync_preview_window(&mut self, event_loop: &ActiveEventLoop) {
+    fn sync_preview_window(&mut self, event_loop: &dyn ActiveEventLoop) {
         let Some(state) = self.state.as_mut() else {
             return;
         };
         let visible = state.app.ui_prefs.preview_window_visible;
         match (visible, state.preview.is_some()) {
             (true, false) => {
-                let initial_size = state.app.cur.song_doc.song().video_resolution;
                 // main window を owner として渡して preview を main の従属窓に (Windows: owned window /
                 // Linux: `WM_TRANSIENT_FOR`)。owner の常に前面、 owner 最小化で一緒に最小化、 タスクバー
                 // にも乗らない (= MV プレビュー用の従属ウィンドウ動作)。
                 match crate::view::preview_window::PreviewWindowState::create(
                     event_loop,
-                    initial_size,
+                    state.app.cur.song_doc.song().video_resolution,
                     state.app.ui_ephemeral.main_window,
+                    state.window.inner().as_ref(),
                     state.preview_geometry,
                 ) {
                     Ok(p) => {
@@ -1693,7 +1620,7 @@ impl Runner {
                 if let Some(g) = state
                     .preview
                     .as_ref()
-                    .and_then(|p| super::window_placement::preview_geometry_of(p.window.inner()))
+                    .and_then(|p| super::window_placement::preview_geometry_of(p.window.inner().as_ref()))
                 {
                     state.preview_geometry = Some(g);
                 }

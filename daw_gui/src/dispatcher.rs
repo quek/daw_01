@@ -1,7 +1,7 @@
 //! Background-thread → UI / OS 抽象。
 //!
 //! `AppData` は production も test も同じ trait object を保持する。
-//!   - production: `WinitDispatcher` (winit `EventLoopProxy<AppEvent>` ラップ),
+//!   - production: `WinitDispatcher` (winit `AppEventSender` ラップ),
 //!     `JobHandleDispatcher` (`JobHandle` ラップ)
 //!   - test: `RecordingDispatcher` (送られた `AppEvent` を `Mutex<Vec<_>>` に蓄積),
 //!     `NoopJobDispatcher`
@@ -20,7 +20,7 @@
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use winit::event_loop::EventLoopProxy;
+use crate::app_event_sender::AppEventSender;
 
 use crate::app::AppEvent;
 
@@ -32,7 +32,7 @@ use crate::app::AppEvent;
 /// 合成 / plugin DB rescan) から main thread の event loop へ `AppEvent` を
 /// dispatch するための抽象。
 ///
-/// production では winit の `EventLoopProxy<AppEvent>` をラップ、 test では
+/// production では winit の `AppEventSender` をラップ、 test では
 /// 送信された event を `Mutex<Vec<_>>` に積む実装を使う。
 ///
 /// `Send + Sync + 'static` は、 `Arc<dyn BackgroundDispatcher>` を background
@@ -43,13 +43,13 @@ pub trait BackgroundDispatcher: Send + Sync + 'static {
     fn send(&self, event: AppEvent);
 }
 
-/// Production 実装: winit `EventLoopProxy<AppEvent>` をラップ。
+/// Production 実装: winit `AppEventSender` をラップ。
 pub struct WinitDispatcher {
-    proxy: EventLoopProxy<AppEvent>,
+    proxy: AppEventSender,
 }
 
 impl WinitDispatcher {
-    pub fn new(proxy: EventLoopProxy<AppEvent>) -> Self {
+    pub fn new(proxy: AppEventSender) -> Self {
         Self { proxy }
     }
 }

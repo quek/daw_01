@@ -498,7 +498,7 @@ impl AppHost for App {
 fn main() {
     let attrs = WindowAttributes::default()
         .with_title("daw-ui waveform validation (M2)")
-        .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 600.0));
+        .with_surface_size(winit::dpi::LogicalSize::new(1280.0, 600.0));
     if let Err(e) = winit_backend::run_app(attrs, |window| App::new(Arc::new(window))) {
         eprintln!("event loop error: {e}");
     }

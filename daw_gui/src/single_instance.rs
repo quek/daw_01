@@ -115,7 +115,7 @@ mod platform {
     /// primary 専用。 別インスタンスが前面化を要求するたびに `on_raise` を呼ぶ
     /// listener スレッドを起動する。 自前で event ハンドルを開く (create-or-open)
     /// ので `Guard` の寿命から独立している。
-    pub fn spawn_raise_listener<F: Fn() + Send + 'static>(_listener: RaiseListener, on_raise: F) -> Result<()> {
+    pub fn spawn_raise_listener<F: Fn(Option<String>) + Send + 'static>(_listener: RaiseListener, on_raise: F) -> Result<()> {
         let event = create_or_open_event(RAISE_EVENT_NAME).context("open raise event for listener")?;
         // HANDLE は Send でないのでスレッドへ移すため wrap。 この listener
         // スレッドがこのハンドルの唯一の所有者なので安全。
@@ -133,7 +133,7 @@ mod platform {
                         tracing::warn!(result = ?r, "singleton raise listener stopping");
                         break;
                     }
-                    on_raise();
+                    on_raise(None);
                 }
                 unsafe {
                     let _ = CloseHandle(ev.0);
@@ -167,6 +167,8 @@ mod platform {
     }
 
     /// 前面化の要求 1 本を読み切るまでの上限。何も送らない相手 1 つで受け口が詰まらないように。
+    /// 前面化の要求 1 行の上限 (token は数十バイト)。
+    const RAISE_MAX_BYTES: u64 = 512;
     const RAISE_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 
     /// primary の印: lock を握り、前面化の要求を受ける socket を持つ。
@@ -214,7 +216,9 @@ mod platform {
             // 既に primary が居る: 前面化を頼んで終わる (繋げなくても 2 つ目は起動しない)。
             match UnixStream::connect(&socket) {
                 Ok(mut s) => {
-                    let _ = s.write_all(b"r");
+                    // 'r' + (あれば) 前面化の token + 改行。token は launcher が環境変数で渡す xdg-activation の token。
+                    let token = std::env::var("XDG_ACTIVATION_TOKEN").unwrap_or_default();
+                    let _ = s.write_all(format!("r{token}\n").as_bytes());
                 }
                 Err(e) => tracing::warn!(error = %e, "another daw_gui holds the lock but its raise socket is unreachable"),
             }
@@ -227,21 +231,27 @@ mod platform {
     }
 
     /// primary の socket で前面化の要求を待つスレッドを立てる。
-    pub fn spawn_raise_listener<F: Fn() + Send + 'static>(listener: RaiseListener, on_raise: F) -> Result<()> {
+    pub fn spawn_raise_listener<F: Fn(Option<String>) + Send + 'static>(listener: RaiseListener, on_raise: F) -> Result<()> {
         let RaiseListener(listener) = listener;
         std::thread::Builder::new()
             .name("singleton-raise".into())
             .spawn(move || {
                 for stream in listener.incoming() {
-                    let Ok(mut stream) = stream else { continue };
-                    let mut byte = [0u8; 1];
+                    let Ok(stream) = stream else { continue };
                     if let Err(e) = stream.set_read_timeout(Some(RAISE_READ_TIMEOUT)) {
                         tracing::warn!(error = %e, "single-instance raise socket: set_read_timeout failed");
                         continue;
                     }
-                    if stream.read_exact(&mut byte).is_ok() {
+                    // 要求は 1 行 (上限つき)。先頭が 'r' でなければ捨てる。
+                    let mut line = String::new();
+                    let read = std::io::BufRead::read_line(
+                        &mut std::io::BufReader::new(stream.take(RAISE_MAX_BYTES)),
+                        &mut line,
+                    );
+                    if read.is_ok() && line.starts_with('r') {
                         tracing::info!("another daw_gui launch asked us to come to the front");
-                        on_raise();
+                        let token = line[1..].trim();
+                        on_raise((!token.is_empty()).then(|| token.to_owned()));
                     }
                 }
             })

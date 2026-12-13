@@ -75,7 +75,7 @@ Agent に分ける (各 agent には読む場所と問いを名指しする)。
 [references.md](references.md) の API ドキュメント URL を WebFetch / WebSearch で調査:
 - CLAP 公式仕様・拡張（`ext/*.h`）
 - `cpal` のスレッドモデルと制約
-- `winit 0.30` の `ApplicationHandler` / event loop / user_event
+- `winit 0.31` の `ApplicationHandler` / event loop / `EventLoopProxy::wake_up` (user event は無い。daw_gui は `AppEventSender`)
 - `wgpu 29` の Surface / SurfaceConfiguration / RenderPass
 - gui_01 (daw-ui) の `Ui` / `UiHost` / `HeavyCtx` / `LayoutPass` API
 - `windows` crate の該当 API シグネチャ

@@ -95,6 +95,7 @@ fn start_nested(notes: &mut Vec<Note>) -> (EditorShellMode, Option<ShellLink>) {
     });
     match prepared.spawn(wake_fn) {
         Ok(handle) => {
+            let _ = COMMANDER.set(handle.commander());
             notes.push(Note::Info(format!("入れ子のエディタ: DISPLAY=:{n}")));
             (EditorShellMode::Nested, Some(ShellLink { handle, wake, ready: false }))
         }
@@ -126,6 +127,25 @@ fn set_nested_env(n: u32) {
 fn thread_count() -> Option<usize> {
     std::fs::read_dir("/proc/self/task").ok().map(|d| d.count())
 }
+
+/// plugin-main の command handler が wl-shell へ指示を送る口 (nested のときだけ入る)。
+#[cfg(target_os = "linux")]
+static COMMANDER: OnceLock<editor_shell::ShellCommander> = OnceLock::new();
+
+/// エディタの親にする本体窓の xdg-foreign の handle を wl-shell へ伝える (変わったときだけ送る)。nested でなければ何もしない。
+#[cfg(target_os = "linux")]
+pub(crate) fn set_owner(handle: Option<String>) {
+    static LAST: std::sync::Mutex<Option<Option<String>>> = std::sync::Mutex::new(None);
+    let Some(commander) = COMMANDER.get() else { return };
+    let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if last.as_ref() != Some(&handle) {
+        *last = Some(handle.clone());
+        commander.send(editor_shell::ShellCmd::SetOwner(handle));
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn set_owner(_handle: Option<String>) {}
 
 /// Ready を待つ上限 (§13.4 の 7)。
 #[cfg(target_os = "linux")]

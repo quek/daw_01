@@ -75,7 +75,7 @@ pub struct IpcState {
 
     /// 背景スレッド (autosave / playhead poll / MIDI / IPC bridge / VOICEVOX
     /// 合成 / plugin DB rescan) からメインスレッドへ `AppEvent` を送るための
-    /// dispatcher。 production は `WinitDispatcher` (winit `EventLoopProxy`
+    /// dispatcher。 production は `WinitDispatcher` (`AppEventSender`
     /// ラップ)、 test は `RecordingDispatcher` (Mutex<Vec> に蓄積)。
     pub event_proxy: Arc<dyn BackgroundDispatcher>,
 

@@ -103,6 +103,10 @@ impl Shell {
         let qh = self.p.qh.clone();
         let surface = self.p.compositor.create_surface(&qh);
         let window = self.p.xdg.create_window(surface, WindowDecorations::RequestServer, &qh);
+        // 親付けは最初の commit の前 (mutter の `is_valid_child`。§7.1 の R05 / R06)。
+        if let Some(owner) = &self.owner {
+            owner.set_parent_of(window.wl_surface());
+        }
         window.set_title(wire_str(x11.title(), TITLE_MAX));
         window.set_app_id(EDITOR_APP_ID);
         apply_size_hints(&window, x11);

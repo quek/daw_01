@@ -83,7 +83,7 @@ pub struct FrameInput {
     pub file_drop: Option<DroppedFiles>,
     /// M8 Phase 32: 現在 hover 中の file 一覧 (None = hover なし)。
     /// drop target highlight に使う。consume されない (read-only)。
-    pub file_hover: Option<Vec<PathBuf>>,
+    pub file_hover: Option<(f32, f32)>,
 }
 
 /// 連続フレームをまたいで保持する入力状態。
@@ -110,9 +110,12 @@ pub struct InputAccumulator {
     /// M8 Phase 32: このフレームに drop された file 群 (`take_input` で `FrameInput::file_drop` に
     /// 移される)。winit は file を 1 つずつ通知するのでここで蓄積。
     pending_file_drops: Vec<PathBuf>,
-    /// M8 Phase 32: 現在 hover 中の file 一覧 (フレーム間で持続)。
-    /// `FileHovered` で push、`FileHoverCancelled` / `FileDropped` でクリア。
-    hovering_files: Vec<PathBuf>,
+    /// `pending_file_drops` の drop 位置 (drop event が運ぶか、直近の drag の位置)。
+    pending_file_drop_pos: Option<(f32, f32)>,
+    /// OS の file drag が窓の上にある間 true (フレーム間で持続)。
+    file_drag_active: bool,
+    /// file drag の最後の位置。pointer とは別に持つ (drag 中は OS が pointer を握る)。
+    file_drag_pos: Option<(f32, f32)>,
 }
 
 impl InputAccumulator {
@@ -181,15 +184,27 @@ impl InputAccumulator {
             AppEvent::ModifiersChanged(m) => {
                 self.modifiers = *m;
             }
-            AppEvent::FileHovered(path) => {
-                self.hovering_files.push(path.clone());
+            AppEvent::FileDragEntered { pos } => {
+                self.file_drag_active = true;
+                if let Some(p) = pos {
+                    self.file_drag_pos = Some((p.x as f32, p.y as f32));
+                }
             }
-            AppEvent::FileHoverCancelled => {
-                self.hovering_files.clear();
+            AppEvent::FileDragMoved { pos } => {
+                self.file_drag_pos = Some((pos.x as f32, pos.y as f32));
             }
-            AppEvent::FileDropped(path) => {
-                self.pending_file_drops.push(path.clone());
-                self.hovering_files.clear();
+            AppEvent::FileDragDropped { paths, pos } => {
+                if let Some(p) = pos {
+                    self.file_drag_pos = Some((p.x as f32, p.y as f32));
+                }
+                self.pending_file_drop_pos = self.file_drag_pos;
+                self.pending_file_drops.extend(paths.iter().cloned());
+                self.file_drag_active = false;
+                self.file_drag_pos = None;
+            }
+            AppEvent::FileDragLeft => {
+                self.file_drag_active = false;
+                self.file_drag_pos = None;
             }
             AppEvent::Focus(false) => {
                 // (review) focus 喪失 (Alt+Tab 等) 時、 winit (Windows) は
@@ -250,16 +265,16 @@ impl InputAccumulator {
         let file_drop = if self.pending_file_drops.is_empty() {
             None
         } else {
-            let position = pointer.pos.unwrap_or((0.0, 0.0));
+            let position = self.pending_file_drop_pos.take().or(pointer.pos).unwrap_or((0.0, 0.0));
             Some(DroppedFiles {
                 paths: std::mem::take(&mut self.pending_file_drops),
                 position,
             })
         };
-        let file_hover = if self.hovering_files.is_empty() {
-            None
+        let file_hover = if self.file_drag_active {
+            self.file_drag_pos.or(pointer.pos)
         } else {
-            Some(self.hovering_files.clone())
+            None
         };
         FrameInput {
             pointer,

@@ -220,8 +220,8 @@ impl DataDeviceHandler for Shell {
         });
     }
 
-    fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
-        // clipboard の橋渡しは P8。
+    fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, dd: &WlDataDevice) {
+        self.parent_selection_changed(dd);
     }
 
     fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
@@ -331,6 +331,10 @@ impl DataSourceHandler for Shell {
     fn accept_mime(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: Option<String>) {}
 
     fn send_request(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource, mime: String, pipe: WritePipe) {
+        if self.is_selection_source(source) {
+            self.selection_send_request(mime, OwnedFd::from(pipe));
+            return;
+        }
         if let Some(h) = self.handoff_for(source) {
             debug!(mime, "parent target requested the X drag data");
             h.src.send(&mime, OwnedFd::from(pipe));
@@ -338,6 +342,9 @@ impl DataSourceHandler for Shell {
     }
 
     fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
+        if self.selection_cancelled(source) {
+            return;
+        }
         if self.handoff_for(source).is_some() {
             debug!("parent drag cancelled");
             self.release_nested_button();

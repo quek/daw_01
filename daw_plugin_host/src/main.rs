@@ -521,7 +521,10 @@ impl PluginHost {
                 title,
                 geometry,
                 owner_main_window,
+                owner_foreign_handle,
             } => {
+                // Wayland の入れ子のエディタ: 本体窓を親にする (以後に作る toplevel に効く)。
+                shell_link::set_owner(owner_foreign_handle);
                 // r.md #65: owner が取れたかで、owner と `WS_EX_TOOLWINDOW` の
                 // **両方**が決まる (片方だけ成立する経路を作らない)。
                 let owner = editor_window::OwnerBinding::resolve(owner_main_window);

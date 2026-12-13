@@ -7,11 +7,19 @@ use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
 };
 use winit::application::ApplicationHandler;
-use winit::dpi::{PhysicalPosition as WinitPhysPos, PhysicalSize as WinitPhysSize};
-use winit::event::{ElementState as WinitElemState, Ime as WinitIme, MouseButton as WinitMouseBtn, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::dpi::{PhysicalPosition as WinitPos, PhysicalSize as WinitPhysSize, PhysicalSize as WinitSize};
+use winit::window::{
+    ImeCapabilities, ImeEnableRequest, ImeHint, ImePurpose, ImeRequest, ImeRequestData,
+};
+use winit::cursor::CursorIcon as WinitCursor;
+use winit::event::{
+    ButtonSource, ElementState as WinitElemState, Ime as WinitIme, MouseButton as WinitMouseBtn,
+    MouseScrollDelta, WindowEvent,
+};
+use winit::data_transfer::TypeHint;
+use winit::event_loop::{ActiveEventLoop, AsyncRequestSerial, DndAction, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey as WinitPhysKey};
-use winit::window::{CursorIcon as WinitCursor, Window, WindowAttributes, WindowId};
+use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::event::{
     AppEvent, ElementState, KeyEvent, Modifiers, MouseButton, PhysicalKey, PhysicalPosition,
@@ -48,18 +56,27 @@ thread_local! {
 /// winit の `Window` を `WindowBackend` 実装でラップしたもの。
 #[derive(Clone)]
 pub struct WinitWindow {
-    inner: Arc<Window>,
+    inner: Arc<dyn Window>,
+    /// Wayland の warp の状態機械 (`WARP_*`)。clone した窓と共有する。
+    warp: Arc<std::sync::atomic::AtomicU8>,
 }
 
+/// warp していない。
+const WARP_IDLE: u8 = 0;
+/// lock して hint を積んだ。次の present で commit される。
+const WARP_HINTED: u8 = 1;
+/// hint を commit した present が済んだ。次の present の前に unlock する。
+const WARP_COMMITTED: u8 = 2;
+
 impl WinitWindow {
-    pub fn new(window: Arc<Window>) -> Self {
-        Self { inner: window }
+    pub fn new(window: Arc<dyn Window>) -> Self {
+        Self { inner: window, warp: Arc::new(std::sync::atomic::AtomicU8::new(WARP_IDLE)) }
     }
 
     /// 内部の winit `Window` への参照。consumer (例: daw_01 の独自イベントループ)
     /// が title / redraw / minimize / window_state 保存など winit を直接触る必要が
     /// あるときに使う。
-    pub fn inner(&self) -> &Arc<Window> {
+    pub fn inner(&self) -> &Arc<dyn Window> {
         &self.inner
     }
 
@@ -97,7 +114,7 @@ impl HasDisplayHandle for WinitWindow {
 
 impl WindowBackend for WinitWindow {
     fn inner_size(&self) -> PhysicalSize {
-        let s: WinitPhysSize<u32> = self.inner.inner_size();
+        let s: WinitPhysSize<u32> = self.inner.surface_size();
         PhysicalSize { width: s.width, height: s.height }
     }
 
@@ -109,6 +126,23 @@ impl WindowBackend for WinitWindow {
         self.inner.request_redraw();
     }
 
+    fn pre_present_notify(&self) {
+        use std::sync::atomic::Ordering;
+        match self.warp.load(Ordering::Acquire) {
+            WARP_HINTED => {
+                // この present が hint を commit する。unlock は次の present の前 (もう 1 frame 要る)。
+                self.warp.store(WARP_COMMITTED, Ordering::Release);
+                self.inner.request_redraw();
+            }
+            WARP_COMMITTED => {
+                let _ = self.inner.set_cursor_grab(winit::window::CursorGrabMode::None);
+                self.warp.store(WARP_IDLE, Ordering::Release);
+            }
+            _ => {}
+        }
+        self.inner.pre_present_notify();
+    }
+
     fn set_cursor(&self, cursor: CursorIcon) {
         // E2 (r.md #8): `Hidden` は winit では cursor 形状でなく visibility の別 API。
         // それ以外は visible に戻してから形状を設定する。
@@ -116,36 +150,67 @@ impl WindowBackend for WinitWindow {
             self.inner.set_cursor_visible(false);
         } else {
             self.inner.set_cursor_visible(true);
-            self.inner.set_cursor(map_cursor(cursor));
+            self.inner.set_cursor(map_cursor(cursor).into());
         }
     }
 
     fn set_cursor_position(&self, x: f32, y: f32) {
-        use winit::dpi::PhysicalPosition as WinitPos;
+        use std::sync::atomic::Ordering;
+        use winit::window::CursorGrabMode;
+        let wayland = matches!(self.inner.window_handle().map(|h| h.as_raw()), Ok(raw_window_handle::RawWindowHandle::Wayland(_)));
+        if wayland {
+            // Wayland のアプリはポインタを lock している間しか動かせない (docs/plan_wayland_native.md §7.6)。lock → hint →
+            // 次の present で commit → unlock。当たったかは同期では分からない (compositor が hint を当てる)。
+            if self.warp.load(Ordering::Acquire) == WARP_IDLE {
+                let _ = self.inner.set_cursor_grab(CursorGrabMode::Locked);
+            }
+            let _ = self.inner.set_cursor_position(WinitPos::new(f64::from(x), f64::from(y)).into());
+            self.warp.store(WARP_HINTED, Ordering::Release);
+            self.inner.request_redraw();
+            return;
+        }
         // best-effort: 未対応プラットフォームでは Err になるが致命的でないので握りつぶす。
         let _ = self
             .inner
-            .set_cursor_position(WinitPos::new(f64::from(x), f64::from(y)));
+            .set_cursor_position(WinitPos::new(f64::from(x), f64::from(y)).into());
     }
 
     fn set_ime_allowed(&self, allowed: bool) {
-        self.inner.set_ime_allowed(allowed);
+        // 無効化は常に通す。有効化は能力 (cursor area) を宣言して 1 度だけ。
+        let request = if allowed {
+            let caps = ImeCapabilities::new().with_hint_and_purpose().with_cursor_area();
+            let data = ImeRequestData::default()
+                .with_hint_and_purpose(ImeHint::NONE, ImePurpose::Normal)
+                .with_cursor_area(WinitPos::new(0, 0).into(), WinitSize::new(0, 0).into());
+            match ImeEnableRequest::new(caps, data) {
+                Some(enable) => ImeRequest::Enable(enable),
+                None => return,
+            }
+        } else {
+            ImeRequest::Disable
+        };
+        // 有効化済みへの再有効化や無効化済みへの無効化は Err (AlreadyEnabled 等) で、
+        // どちらも状態は望みの形なので捨てる。
+        let _ = self.inner.request_ime_update(request);
     }
 
     fn set_ime_cursor_area(&self, x: f64, y: f64, w: f64, h: f64) {
-        use winit::dpi::PhysicalPosition as WinitPos;
-        use winit::dpi::PhysicalSize as WinitSize;
-        // 物理ピクセルで指定 (winit が IME に渡してくれる)。
-        self.inner.set_ime_cursor_area(
-            WinitPos::new(x, y),
-            WinitSize::new(w.max(1.0), h.max(1.0)),
+        // 物理ピクセルで指定 (winit が IME に渡してくれる)。cursor area を宣言していない
+        // (IME が有効でない / backend が非対応) ときは何もしない。
+        if !self.inner.ime_capabilities().is_some_and(|caps| caps.cursor_area()) {
+            return;
+        }
+        let area = ImeRequestData::default().with_cursor_area(
+            WinitPos::new(x, y).into(),
+            WinitSize::new(w.max(1.0), h.max(1.0)).into(),
         );
+        let _ = self.inner.request_ime_update(ImeRequest::Update(area));
     }
 
     fn set_text_input_document(&self, doc: Option<&TextDocument>) {
         #[cfg(target_os = "windows")]
         {
-            let hwnd = tsf_hwnd(&self.inner);
+            let hwnd = tsf_hwnd(self.inner.as_ref());
             let win = Arc::clone(&self.inner);
             TSF_MANAGER.with(|cell| {
                 let mut slot = cell.borrow_mut();
@@ -228,14 +293,15 @@ where
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
 
-    let mut runner = WinitRunner::<H, F> {
+    let runner = WinitRunner::<H, F> {
         attrs: Some(window_attrs),
         factory: Some(factory),
         host: None,
         window: None,
+        file_drag: FileDragTracker::default(),
         last_tick: Instant::now(),
     };
-    event_loop.run_app(&mut runner)
+    event_loop.run_app(Box::new(runner))
 }
 
 struct WinitRunner<H: AppHost, F: FnOnce(WinitWindow) -> H> {
@@ -243,28 +309,150 @@ struct WinitRunner<H: AppHost, F: FnOnce(WinitWindow) -> H> {
     factory: Option<F>,
     host: Option<H>,
     window: Option<WinitWindow>,
+    file_drag: FileDragTracker,
     last_tick: Instant,
 }
 
 /// OS が持つ実カーソル位置 (client 座標) を `PointerMoved` として流し込む。
-/// winit が座標を持たないイベント (file drop) の直前に呼ぶ。取得できない
-/// プラットフォームでは no-op (= 従来どおり直近の cur_pos が使われる)。
+/// Windows で、フォーカスを伴うクリックの前に位置が不明なときの補正に使う。
+/// 取得できないプラットフォームでは no-op (= 従来どおり直近の cur_pos が使われる)。
 fn sync_pointer_from_os<H: AppHost>(window: Option<&WinitWindow>, host: &mut H) {
     if let Some(w) = window
-        && let Some(pos) = query_cursor_pos_in_window(&w.inner)
+        && let Some(pos) = query_cursor_pos_in_window(&*w.inner)
     {
         host.on_event(AppEvent::PointerMoved(pos));
     }
 }
 
+/// OS からの file drag (winit 0.31 の DnD) を中立 `AppEvent::FileDrag*` に変換する。
+///
+/// winit 0.31 の DnD は「入ったら受け入れる action を宣言し、drop されたら中身を非同期に
+/// 取りに行く」形なので、drop の位置と取得の serial をここで覚える。`run_app` と
+/// daw_gui の独自イベントループ (`view/runner.rs`) の両方がこれを通す。
+#[derive(Default)]
+pub struct FileDragTracker {
+    /// 直近の drag の位置 (drop event は位置を持たない)。
+    pos: Option<WinitPos<f64>>,
+    /// drop 後に `fetch_data_transfer` で要求した、まだ届いていない取得。
+    pending: Option<(AsyncRequestSerial, Option<WinitPos<f64>>)>,
+}
+
+impl FileDragTracker {
+    /// DnD に関する `WindowEvent` なら処理して true を返す (中立イベントは `emit` へ)。
+    pub fn handle(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        event: &WindowEvent,
+        mut emit: impl FnMut(AppEvent),
+    ) -> bool {
+        match event {
+            WindowEvent::DragEntered { id, position } => {
+                // 受け入れる action を宣言しないと OS には「拒否」と見える。ファイルを
+                // 取り込む (コピー) だけなので Copy。
+                let _ = event_loop.set_valid_dnd_actions(*id, &[DndAction::Copy]);
+                self.pos = *position;
+                emit(AppEvent::FileDragEntered { pos: position.map(map_pos) });
+            }
+            WindowEvent::DragPosition { position, .. } => {
+                self.pos = Some(*position);
+                emit(AppEvent::FileDragMoved { pos: map_pos(*position) });
+            }
+            WindowEvent::DragDropped { id, .. } => {
+                let drop_pos = self.pos.take();
+                match event_loop.fetch_data_transfer(*id, &TypeHint::UriList) {
+                    Ok(serial) => self.pending = Some((serial, drop_pos)),
+                    // 取得を要求できなかった drop は、hover の表示だけ消して捨てる。
+                    Err(_) => emit(AppEvent::FileDragLeft),
+                }
+            }
+            WindowEvent::DragLeft { .. } => {
+                self.pos = None;
+                emit(AppEvent::FileDragLeft);
+            }
+            WindowEvent::DataTransferReceived { serial, value, .. } => {
+                let Some((pending, drop_pos)) = self.pending else { return false };
+                if pending != *serial {
+                    return false;
+                }
+                self.pending = None;
+                let paths = value
+                    .try_as_uris()
+                    .map(|uris| uris.iter().filter_map(|u| file_uri_to_path(u)).collect())
+                    .unwrap_or_default();
+                emit(AppEvent::FileDragDropped { paths, pos: drop_pos.map(map_pos) });
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+fn map_pos(p: WinitPos<f64>) -> PhysicalPosition {
+    PhysicalPosition { x: p.x, y: p.y }
+}
+
+/// path を `file://` の URI にする (RFC 3986。unreserved と `/` 以外は百分率符号化)。絶対 path でなければ `None`。
+#[must_use]
+pub fn path_to_file_uri(path: &std::path::Path) -> Option<String> {
+    use std::fmt::Write as _;
+    #[cfg(windows)]
+    let text = format!("/{}", path.to_str()?.replace('\\', "/"));
+    #[cfg(not(windows))]
+    let text = path.to_str()?.to_owned();
+    if !text.starts_with('/') {
+        return None;
+    }
+    let mut out = String::from("file://");
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'.' | b'_' | b'~' | b':') {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    Some(out)
+}
+
+/// `file://` の URI を path にする。`file` 以外 (http など) と path でない URI は `None`。
+pub fn file_uri_to_path(uri: &str) -> Option<std::path::PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    // `file://host/path` の host は localhost か空だけを受ける。
+    let path = match rest.find('/') {
+        Some(0) => rest,
+        Some(i) if rest[..i].eq_ignore_ascii_case("localhost") => &rest[i..],
+        _ => return None,
+    };
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = path.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    let decoded = String::from_utf8(out).ok()?;
+    // Windows: `file:///C:/x` の先頭の `/` は path に含めない。
+    #[cfg(windows)]
+    let decoded = match decoded.as_bytes() {
+        [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => decoded[1..].to_owned(),
+        _ => decoded,
+    };
+    Some(std::path::PathBuf::from(decoded))
+}
+
 impl<H: AppHost, F: FnOnce(WinitWindow) -> H> ApplicationHandler for WinitRunner<H, F> {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+    fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
         if self.window.is_some() {
             return;
         }
         let attrs = self.attrs.take().expect("WindowAttributes 既に消費");
         let window = event_loop.create_window(attrs).expect("create_window 失敗");
-        let win = WinitWindow::new(Arc::new(window));
+        let win = WinitWindow::new(Arc::from(window));
         let factory = self.factory.take().expect("factory 既に消費");
         let host = factory(win.clone());
         self.window = Some(win);
@@ -273,46 +461,50 @@ impl<H: AppHost, F: FnOnce(WinitWindow) -> H> ApplicationHandler for WinitRunner
 
     fn window_event(
         &mut self,
-        event_loop: &ActiveEventLoop,
+        event_loop: &dyn ActiveEventLoop,
         _window_id: WindowId,
         event: WindowEvent,
     ) {
         let Some(host) = self.host.as_mut() else { return };
 
+        if self.file_drag.handle(event_loop, &event, |ev| host.on_event(ev)) {
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => {
                 host.on_event(AppEvent::CloseRequested);
                 event_loop.exit();
             }
-            WindowEvent::Resized(size) => {
+            WindowEvent::SurfaceResized(size) => {
                 host.on_event(AppEvent::Resized(PhysicalSize { width: size.width, height: size.height }));
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 host.on_event(AppEvent::ScaleFactorChanged(scale_factor));
             }
-            WindowEvent::CursorMoved { position, .. } => {
-                let WinitPhysPos { x, y } = position;
-                host.on_event(AppEvent::PointerMoved(PhysicalPosition { x, y }));
+            WindowEvent::PointerMoved { position, primary: true, .. } => {
+                host.on_event(AppEvent::PointerMoved(map_pos(position)));
             }
-            WindowEvent::CursorEntered { .. } => host.on_event(AppEvent::PointerEntered),
-            WindowEvent::CursorLeft { .. } => host.on_event(AppEvent::PointerLeft),
-            WindowEvent::MouseInput { state, button, .. } => {
+            // 0.31 は Entered の後に Moved が来ない。Entered の位置を Moved として流す。
+            WindowEvent::PointerEntered { position, primary: true, .. } => {
+                host.on_event(AppEvent::PointerEntered);
+                host.on_event(AppEvent::PointerMoved(map_pos(position)));
+            }
+            WindowEvent::PointerLeft { primary: true, .. } => host.on_event(AppEvent::PointerLeft),
+            WindowEvent::PointerButton { state, button, primary: true, .. } => {
+                let Some(button) = map_button_source(&button) else { return };
                 // Windows 対策: フォーカス取得を伴うクリック (例: Alt-Tab で戻った直後)
-                // では `WM_MOUSEMOVE` が発火せず `CursorMoved` が来ないため、OS に
+                // では `WM_MOUSEMOVE` が発火せず `PointerMoved` が来ないため、OS に
                 // カーソル位置を問い合わせて synthetic `PointerMoved` を先に流す。
                 // これがないとクリック位置が不明 (`cur_pos = None`) のまま widget に
                 // 流れて、ボタン等の hit-test が空振りする。
-                if let Some(window) = self.window.as_ref()
-                    && let Some(pos) = query_cursor_pos_in_window(&window.inner)
-                {
-                    host.on_event(AppEvent::PointerMoved(pos));
-                }
-                host.on_event(AppEvent::PointerInput {
-                    button: map_button(button),
-                    state: map_state(state),
-                });
+                sync_pointer_from_os(self.window.as_ref(), host);
+                host.on_event(AppEvent::PointerInput { button, state: map_state(state) });
             }
-            WindowEvent::MouseWheel { delta, .. } => host.on_event(AppEvent::Scroll(map_scroll(delta))),
+            WindowEvent::MouseWheel { delta, .. } => {
+                if let Some(delta) = map_scroll(delta) {
+                    host.on_event(AppEvent::Scroll(delta));
+                }
+            }
             WindowEvent::Focused(f) => host.on_event(AppEvent::Focus(f)),
             WindowEvent::ModifiersChanged(mods) => {
                 host.on_event(AppEvent::ModifiersChanged(map_modifiers(&mods)));
@@ -324,9 +516,9 @@ impl<H: AppHost, F: FnOnce(WinitWindow) -> H> ApplicationHandler for WinitRunner
                 WinitIme::Commit(text) => {
                     host.on_event(AppEvent::ImeCommit(text));
                 }
-                // Enabled / Disabled は set_ime_allowed の応答でしかなく、ライブラリでは
-                // 状態遷移を別途管理しているのでここで利用者に通知する必要はない。
-                WinitIme::Enabled | WinitIme::Disabled => {}
+                // Enabled / Disabled / DeleteSurrounding は、ライブラリでは状態遷移を別途
+                // 管理しているのでここで利用者に通知する必要はない。
+                _ => {}
             },
             WindowEvent::KeyboardInput { event, .. } => host.on_event(AppEvent::Keyboard(map_key_event(&event))),
             WindowEvent::RedrawRequested => {
@@ -337,32 +529,23 @@ impl<H: AppHost, F: FnOnce(WinitWindow) -> H> ApplicationHandler for WinitRunner
                     w.request_redraw();
                 }
             }
-            // M8 Phase 32: OS file drag&drop。winit が file を 1 つずつ通知する。
-            // **winit の file drop 系イベントは座標を持たない**ので、`InputAccumulator` は
-            // 直近の cur_pos で代用する。ところが Windows のドラッグ中は OLE の
-            // ドラッグループがマウスを握るため `CursorMoved` が一切来ず、cur_pos は
-            // ドラッグ開始前の古い値 (窓に一度もカーソルが入っていなければ `None`) の
-            // まま。そのまま使うと drop 位置が実際の投下点と無関係になり、位置で
-            // 受け口を決めるアプリ (`take_file_drop_in_rect`) では drop が黙って
-            // 捨てられる。ここで OS に実カーソル位置を問い合わせて先に同期する。
-            WindowEvent::HoveredFile(path) => {
-                sync_pointer_from_os(self.window.as_ref(), host);
-                host.on_event(AppEvent::FileHovered(path));
-            }
-            WindowEvent::HoveredFileCancelled => {
-                host.on_event(AppEvent::FileHoverCancelled);
-            }
-            WindowEvent::DroppedFile(path) => {
-                sync_pointer_from_os(self.window.as_ref(), host);
-                host.on_event(AppEvent::FileDropped(path));
-            }
             _ => {}
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, _event_loop: &dyn ActiveEventLoop) {
         // 連続描画が必要ならここで request_redraw する設計だが、
         // M1 では event-driven 再描画 (RedrawRequested) のみで十分。
+    }
+}
+
+/// winit のボタン源を中立 `MouseButton` に変換。タッチ・ペンのボタンは `None`
+/// (primary の pointer は座標の event で扱い、ボタンとしては mouse だけを通す)。
+pub fn map_button_source(b: &ButtonSource) -> Option<MouseButton> {
+    match b {
+        ButtonSource::Mouse(b) => Some(map_button(*b)),
+        ButtonSource::Unknown(n) => Some(MouseButton::Other(*n)),
+        _ => None,
     }
 }
 
@@ -374,18 +557,18 @@ pub fn map_button(b: WinitMouseBtn) -> MouseButton {
         WinitMouseBtn::Right => MouseButton::Right,
         WinitMouseBtn::Middle => MouseButton::Middle,
         // E3 (r.md #8): Back / Forward を専用 variant に (旧実装は両方 Other(0xffff)
-        // に畳んで区別不能だった)。 winit 0.30 の MouseButton は Other(u16) が
-        // catch-all なのでこの match は exhaustive。
+        // に畳んで区別不能だった)。
         WinitMouseBtn::Back => MouseButton::Back,
         WinitMouseBtn::Forward => MouseButton::Forward,
-        WinitMouseBtn::Other(n) => MouseButton::Other(n),
+        // Button6 以降 (repr(u8) の判別値がそのまま番号。non_exhaustive ではないが数が多い)。
+        other => MouseButton::Other(u16::from(other as u8)),
     }
 }
 
 /// winit の修飾キー状態を中立 `Modifiers` に変換 ([`map_button`] と同じ用途)。
 pub fn map_modifiers(mods: &winit::event::Modifiers) -> Modifiers {
     let st = mods.state();
-    Modifiers { ctrl: st.control_key(), shift: st.shift_key(), alt: st.alt_key(), logo: st.super_key() }
+    Modifiers { ctrl: st.control_key(), shift: st.shift_key(), alt: st.alt_key(), logo: st.meta_key() }
 }
 
 /// winit のキー入力を中立 `KeyEvent` に変換 ([`map_button`] と同じ用途)。
@@ -402,10 +585,13 @@ pub fn map_key_event(event: &winit::event::KeyEvent) -> KeyEvent {
 }
 
 /// winit のホイール量を中立 `ScrollDelta` に変換 ([`map_button`] と同じ用途)。
-pub fn map_scroll(delta: MouseScrollDelta) -> ScrollDelta {
+///
+/// winit の `MouseScrollDelta` は non_exhaustive なので、知らない種類は `None` (無視)。
+pub fn map_scroll(delta: MouseScrollDelta) -> Option<ScrollDelta> {
     match delta {
-        MouseScrollDelta::LineDelta(x, y) => ScrollDelta::Lines { x, y },
-        MouseScrollDelta::PixelDelta(p) => ScrollDelta::Pixels { x: p.x, y: p.y },
+        MouseScrollDelta::LineDelta(x, y) => Some(ScrollDelta::Lines { x, y }),
+        MouseScrollDelta::PixelDelta(p) => Some(ScrollDelta::Pixels { x: p.x, y: p.y }),
+        _ => None,
     }
 }
 
@@ -524,7 +710,7 @@ pub fn map_phys_key(k: WinitPhysKey) -> PhysicalKey {
 /// `MouseInput` 直前に `GetCursorPos` で位置を補う必要がある。
 /// 他プラットフォームは `None` を返す (該当の問題が同じ形で出るかは未検証)。
 #[cfg(target_os = "windows")]
-pub fn query_cursor_pos_in_window(window: &Window) -> Option<PhysicalPosition> {
+pub fn query_cursor_pos_in_window(window: &dyn Window) -> Option<PhysicalPosition> {
     use std::ffi::c_void;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Foundation::{HWND, POINT};
@@ -547,13 +733,13 @@ pub fn query_cursor_pos_in_window(window: &Window) -> Option<PhysicalPosition> {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn query_cursor_pos_in_window(_window: &Window) -> Option<PhysicalPosition> {
+pub fn query_cursor_pos_in_window(_window: &dyn Window) -> Option<PhysicalPosition> {
     None
 }
 
 /// winit `Window` から TSF 用の `windows` crate `HWND` を取り出す (Windows のみ)。
 #[cfg(target_os = "windows")]
-fn tsf_hwnd(window: &Window) -> Option<windows::Win32::Foundation::HWND> {
+fn tsf_hwnd(window: &dyn Window) -> Option<windows::Win32::Foundation::HWND> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let handle = window.window_handle().ok()?;
     match handle.as_raw() {
@@ -575,5 +761,43 @@ fn map_cursor(c: CursorIcon) -> WinitCursor {
         CursorIcon::EwResize => WinitCursor::EwResize,
         CursorIcon::NsResize => WinitCursor::NsResize,
         CursorIcon::Move => WinitCursor::Move,
+    }
+}
+
+#[cfg(test)]
+mod file_uri_tests {
+    #[cfg(not(windows))]
+    #[test]
+    fn path_round_trips_through_uri() {
+        let p = std::path::Path::new("/tmp/dnd test/日本語 #1.wav");
+        let uri = super::path_to_file_uri(p).unwrap();
+        assert_eq!(uri, "file:///tmp/dnd%20test/%E6%97%A5%E6%9C%AC%E8%AA%9E%20%231.wav");
+        assert_eq!(super::file_uri_to_path(&uri).as_deref(), Some(p));
+        assert!(super::path_to_file_uri(std::path::Path::new("relative.wav")).is_none());
+    }
+
+    use super::file_uri_to_path;
+    use std::path::PathBuf;
+
+    #[test]
+    fn decodes_percent_escapes_and_utf8() {
+        assert_eq!(
+            file_uri_to_path("file:///tmp/a%20b/%E6%97%A5.wav"),
+            Some(PathBuf::from("/tmp/a b/日.wav"))
+        );
+    }
+
+    #[test]
+    fn accepts_localhost_only() {
+        assert_eq!(file_uri_to_path("file://localhost/x.wav"), Some(PathBuf::from("/x.wav")));
+        assert_eq!(file_uri_to_path("file://otherhost/x.wav"), None);
+    }
+
+    #[test]
+    fn rejects_non_file_and_malformed() {
+        assert_eq!(file_uri_to_path("http://example.com/x.wav"), None);
+        assert_eq!(file_uri_to_path("file:///x%2"), None);
+        assert_eq!(file_uri_to_path("file:///x%zz"), None);
+        assert_eq!(file_uri_to_path("file:///%FF"), None);
     }
 }

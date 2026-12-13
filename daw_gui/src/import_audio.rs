@@ -15,7 +15,7 @@
 //!    `AudioSourcePath::ProjectRelative("samples/<filename>")`.
 //!
 //! Decode runs on a background thread; completion is delivered to the
-//! GUI via `EventLoopProxy::send_event(AppEvent::AudioImported { ... })`.
+//! GUI via `AppEventSender::send_event(AppEvent::AudioImported { ... })`.
 
 use std::fs;
 use std::io::Read;

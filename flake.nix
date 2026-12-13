@@ -53,6 +53,8 @@
         libxcursor
         libxi
         libxrandr
+        libxfixes # winit-x11 0.31 が dlopen する (0.30 は不要だった)
+        libxext
         libxcb
       ];
     in
@@ -80,6 +82,10 @@
           wtype
           # make test-wayland の D&D の検査: Wayland 側のドラッグ元 / 落とし先 (GTK3)。
           dragon-drop
+          # make test-wayland の clipboard の検査: 外のアプリ役 (wl-copy / wl-paste)。
+          wl-clipboard
+          # 入れ子の X の clipboard の検査: X 側の copy / paste 役。
+          xclip
         ];
         buildInputs = with pkgs; [
           alsa-lib # cpal / midir (ALSA)

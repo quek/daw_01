@@ -135,30 +135,45 @@ impl PreviewWindowState {
     /// 復元し (画面外なら主モニタへ寄せる、 r.md #106 と同じ判定)、 無ければ映像解像度
     /// から既定サイズで OS 任せの位置に出す。
     pub fn create(
-        event_loop: &ActiveEventLoop,
+        event_loop: &dyn ActiveEventLoop,
         initial_size: (u32, u32),
         owner: Option<crate::os_window::OsWindow>,
+        main_window: &dyn winit::window::Window,
         saved: Option<crate::window_state::PreviewGeometry>,
     ) -> Result<Self, String> {
         let (w, h) = scale_to_fit_on_screen(initial_size);
         let mut attrs = WindowAttributes::default()
             .with_title("daw_01 — Video Preview")
-            .with_inner_size(LogicalSize::new(w, h));
+            .with_surface_size(LogicalSize::new(w, h));
         if let Some(g) = saved {
-            attrs = attrs
-                .with_position(winit::dpi::PhysicalPosition::new(g.x, g.y))
-                .with_inner_size(LogicalSize::new(g.width, g.height));
+            attrs = attrs.with_surface_size(LogicalSize::new(g.width, g.height));
+            if let (Some(x), Some(y)) = (g.x, g.y) {
+                attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(x, y));
+            }
             super::window_placement::place_attrs_on_screen(&mut attrs, event_loop);
         }
+        let backend = crate::display_backend::DisplayBackend::selected();
+        let attrs = crate::display_backend::with_app_id(attrs, backend);
+        // Wayland: 本体窓の子 (`xdg_toplevel.set_parent`)。本体が前面にあるとき preview も上にあり、
+        // 本体を最小化すると一緒に隠れる。親は本体窓で、preview より後に壊れる (RunnerState の drop 順)。
+        let attrs = if backend.is_wayland() {
+            use raw_window_handle::HasWindowHandle as _;
+            // SAFETY: `main_window` は生きている本体窓 (呼び出し側の RunnerState が持つ)。
+            unsafe { attrs.with_parent_window(main_window.window_handle().ok().map(|h| h.as_raw())) }
+        } else {
+            attrs
+        };
         // Windows: owner window を設定すると preview は main より常に前面、
         // main 最小化で preview も最小化、 タスクバーには出ない (= MV
         // プレビューを別ウィンドウで常時見えるようにする UX)。 winit の
         // `with_owner_window` は `isize` (= HWND alias) を直接受ける。
         #[cfg(windows)]
         let attrs = {
-            use winit::platform::windows::WindowAttributesExtWindows;
+            use winit::platform::windows::WindowAttributesWindows;
             match owner {
-                Some(o) => attrs.with_owner_window(o.hwnd()),
+                Some(o) => attrs.with_platform_attributes(Box::new(
+                    WindowAttributesWindows::default().with_owner_window(o.hwnd() as *mut std::ffi::c_void),
+                )),
                 None => attrs,
             }
         };
@@ -169,7 +184,7 @@ impl PreviewWindowState {
         let window = event_loop
             .create_window(attrs)
             .map_err(|e| format!("create preview window: {e}"))?;
-        let window = Arc::new(window);
+        let window: Arc<dyn winit::window::Window> = Arc::from(window);
         let dwin = Arc::new(WinitWindow::new(Arc::clone(&window)));
         #[cfg(target_os = "linux")]
         if let Some(owner) = owner {

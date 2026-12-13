@@ -79,7 +79,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_QUERYENDSESSION, WNDPROC,
 };
 use windows::core::HSTRING;
-use winit::event_loop::EventLoopProxy;
+use crate::app_event_sender::AppEventSender;
 
 use crate::event::AppEvent;
 use crate::shutdown::QuitRequest;
@@ -90,7 +90,7 @@ const BLOCK_REASON: &str = "未保存の変更があります";
 /// WNDPROC から参照できる最小限の材料。窓は 1 つしか無いのでプロセス global。
 struct SessionEnd {
     hwnd: isize,
-    proxy: EventLoopProxy<AppEvent>,
+    proxy: AppEventSender,
     /// 未保存か。`AppData` には触れないので、runner が毎フレームここへ写す
     /// (`ActivityState::awake` と同じ idiom)。
     dirty: AtomicBool,
@@ -103,7 +103,7 @@ static STATE: OnceLock<SessionEnd> = OnceLock::new();
 static PREV_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 
 /// メインウィンドウの WNDPROC を差し替える。`resumed` で窓を作った直後に 1 度だけ。
-pub fn install(hwnd: isize, proxy: EventLoopProxy<AppEvent>) {
+pub fn install(hwnd: isize, proxy: AppEventSender) {
     if STATE.get().is_some() {
         return;
     }
