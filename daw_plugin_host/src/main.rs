@@ -23,6 +23,7 @@ mod vst3_scan;
 mod clap_host;
 mod clap_plugin;
 mod clap_ports;
+mod editor_host;
 // エディタ窓と、そこで拾ったキーの扱いは OS ごとに別の実装 (公開する形は同じ)。
 #[cfg(windows)]
 mod editor_keys;
@@ -30,6 +31,7 @@ mod editor_keys;
 #[path = "editor_keys_linux.rs"]
 mod editor_keys;
 mod gui_param_edits;
+mod host_notify;
 mod key_names;
 mod load_bench;
 #[cfg(target_os = "linux")]
@@ -41,12 +43,16 @@ mod editor_window;
 #[path = "editor_window_linux.rs"]
 mod editor_window;
 mod loop_wake;
+mod main_loop;
 mod os_loop;
 mod plugin_instance;
 mod plugin_thread;
 mod process_scaffold;
 mod process_server;
+mod startup;
 mod quiesce;
+mod selftest;
+mod shell_link;
 #[cfg(target_os = "linux")]
 mod run_loop;
 mod thread_timer;
@@ -65,25 +71,21 @@ use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use common::plugin_format::PluginFormat;
 use common::plugin_ref::process_data_shmem_id;
 use common::protocol::{AudioSession, DeviceAddr, InstanceToken, PluginCommand, PluginEvent, ProjectKey, SlotState};
-use common::wire::{read_msg, write_msg};
-use common::ipc::ChildStream;
 use tokio::sync::mpsc as tmpsc;
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 
 #[cfg(windows)]
 pub use crate::os_loop::pump_host_during_modal_loop;
-use crate::os_loop::{Waited, pump_pending_messages, wait_and_dispatch};
 
+use crate::host_notify::{HostNotify, NotifySender, RestartKind};
 use crate::plugin_instance::{HostCallbacks, LoadAudioFormat, LoadedPlugin, load_plugin};
-use crate::plugin_thread::{MainLoopExit, PluginThread, PluginThreadSender};
 use crate::process_server::{
     METRIC_SLOT_UNASSIGNED, PluginEntry, PluginRegistry, registry_insert, registry_release_metric_slot,
     registry_remove, registry_take_all,
@@ -176,34 +178,6 @@ struct ProjectCtx {
     project_dir: Option<PathBuf>,
 }
 
-/// plugin 発の非同期 host 要求 (callback → channel → plugin-main loop)。
-/// v29: 全て load 時に capture した安定 device を運ぶ (旧 (track,index)
-/// 値 capture は削除 / 並べ替え後に stale になり「別デバイスの GUI を
-/// destroy / 別 plugin を reinit」する実バグだった)。
-#[derive(Debug, Clone, Copy)]
-enum HostNotify {
-    Resize(DeviceAddr, u32, u32),
-    Closed(DeviceAddr),
-    Show(DeviceAddr, bool),
-    /// plugin 発 restart。`Vst3(flags)` は RestartFlags、`Full` は CLAP
-    /// `request_restart` (= 全 reinit)。
-    Restart(DeviceAddr, RestartKind),
-    /// CLAP `request_callback` → `on_main_thread()` を 1 回呼ぶ。
-    MainThreadCallback(DeviceAddr),
-    /// CLAP `clap_host_latency.changed`。
-    LatencyChanged(DeviceAddr),
-    /// CLAP `clap_host_params.rescan`。
-    ParamsRescan(DeviceAddr),
-    /// r.md #138: CLAP `clap_host_note_name.changed` / VST3 `notifyProgramListChange`。
-    KeyNamesChanged(DeviceAddr),
-}
-
-#[derive(Debug, Clone, Copy)]
-enum RestartKind {
-    Full,
-    Vst3(i32),
-}
-
 /// Commands processed serially on the plugin-main thread. wire の
 /// [`PluginCommand`] をそのまま運ぶ (protocol 分割で audio 専用 variant が
 /// 消えたので 1:1 転送できる)。
@@ -212,465 +186,14 @@ enum HostMsg {
     Shutdown,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    // probe (--probe-vst3 / --probe-clap) の早期 return より前に guard を束縛し、
-    // probe 実行分のログも flush されるようにする。
-    let log_guard = common::logging::init_tracing_for("daw_plugin_host");
-    tracing::info!("daw_plugin_host started");
-    common::client::outlive_session_signals();
-    common::shmem::reclaim_orphans();
-
-    // one-shot VST3 port-probe モード。 daw_gui の rescan が VST3 ごとに
-    // このプロセスを使い捨てで起動し、 bus 構成から port 構成を得る。
-    if std::env::args().nth(1).as_deref() == Some("--probe-vst3") {
-        let path = std::env::args()
-            .nth(2)
-            .context("--probe-vst3 needs <path>")?;
-        let target_id = std::env::args().nth(3).unwrap_or_default();
-        let ports = std::thread::spawn(move || {
-            vst3_plugin::probe_ports(std::path::Path::new(&path), &target_id)
-        })
-        .join();
-        if let Ok(Ok(cfg)) = ports {
-            println!("{}", cfg.to_line());
-        }
-        return Ok(());
-    }
-
-    // one-shot CLAP port-probe モード (VST3 と対称)。
-    if std::env::args().nth(1).as_deref() == Some("--probe-clap") {
-        let path = std::env::args()
-            .nth(2)
-            .context("--probe-clap needs <path>")?;
-        let target_id = std::env::args().nth(3).unwrap_or_default();
-        let ports = std::thread::spawn(move || {
-            clap_plugin::probe_ports(std::path::Path::new(&path), &target_id)
-        })
-        .join();
-        if let Ok(Ok(cfg)) = ports {
-            println!("{}", cfg.to_line());
-        }
-        return Ok(());
-    }
-
-    // one-shot plugin scan モード。daw_gui の cold-start / rescan がこのプロセスを使い捨てで
-    // 起動し、システムの CLAP/VST3 を列挙した `PluginDatabase` (JSON) を stdout に出す。DLL 実
-    // ロードはこのサブプロセスが担い、GUI プロセスは dlopen しない。プラグインの crash はこの
-    // 使い捨てプロセス内に隔離される (probe subprocess と同じ設計)。
-    if std::env::args().nth(1).as_deref() == Some("--scan-plugins") {
-        let db = std::thread::spawn(plugin_scan::scan_system).join();
-        match db {
-            Ok(Ok(db)) => match serde_json::to_string(&db) {
-                Ok(json) => println!("{json}"),
-                Err(e) => tracing::error!(error = ?e, "failed to serialize scanned plugin_db"),
-            },
-            Ok(Err(e)) => tracing::error!(error = ?e, "plugin scan failed"),
-            Err(_) => tracing::error!("plugin scan panicked on worker thread"),
-        }
-        return Ok(());
-    }
-
-    // one-shot ARA bring-up self-test (r.md #5)。 Loads a plug-in and runs
-    // the exact load-time ARA sequence with synchronous stdout tracing so a
-    // plug-in segfault pinpoints the crashing call.
-    if std::env::args().nth(1).as_deref() == Some("--ara-selftest") {
-        let path = std::env::args().nth(2).context("--ara-selftest needs <path>")?;
-        let target_id = std::env::args().nth(3).unwrap_or_default();
-        let wav = std::env::args().nth(4);
-        let joined = std::thread::spawn(move || {
-            ara_selftest(std::path::Path::new(&path), &target_id, wav.as_deref())
-        })
-        .join();
-        match joined {
-            Ok(Ok(())) => println!("ara-selftest: SUCCESS"),
-            Ok(Err(e)) => println!("ara-selftest: ERROR {e:#}"),
-            Err(_) => println!("ara-selftest: PANIC on worker thread"),
-        }
-        return Ok(());
-    }
-
-    // one-shot editor-window self-test (r.md #65)。 プラグインを 1 つロードして
-    // **daw_gui を一切起動せずに** エディタ窓だけを開き、activation / focus 系の
-    // 窓メッセージをトレースし続ける。「アクティブにならない / すぐ非アクティブに
-    // 戻る」の犯人が daw_gui 側か、プラグイン側か、こちらの WNDPROC かを切り分ける
-    // ための最小再現環境 (`--ara-selftest` と同じ使い捨てプロセス方式)。
-    //
-    //   set RUST_LOG=info,editor_win=trace
-    //   daw_plugin_host --editor-selftest "<path>.vst3" [plugin_id] [seconds]
-    if std::env::args().nth(1).as_deref() == Some("--editor-selftest") {
-        let path = std::env::args()
-            .nth(2)
-            .context("--editor-selftest needs <path>")?;
-        let target_id = std::env::args().nth(3).unwrap_or_default();
-        let seconds: u64 = std::env::args()
-            .nth(4)
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(30);
-        let joined = std::thread::spawn(move || {
-            editor_selftest(std::path::Path::new(&path), &target_id, seconds)
-        })
-        .join();
-        match joined {
-            Ok(Ok(())) => println!("editor-selftest: SUCCESS"),
-            Ok(Err(e)) => println!("editor-selftest: ERROR {e:#}"),
-            Err(_) => println!("editor-selftest: PANIC on worker thread"),
-        }
-        return Ok(());
-    }
-
-    // one-shot 読み込みベンチ。引数の解釈から出力まで `load_bench` が持つ
-    // (使い方と flag は同モジュールの doc が正本)。
-    if std::env::args().nth(1).as_deref() == Some("--load-bench") {
-        return load_bench::run_from_args();
-    }
-
-    let pipe_name = std::env::args()
-        .nth(1)
-        .context("expected pipe name as first argument")?;
-
-    let mut pipe = common::client::perform_plugin_handshake(&pipe_name).await?;
-    tracing::info!("daw_plugin_host handshake complete");
-
-    let session = common::client::read_plugin_session(&mut pipe).await?;
-    tracing::info!(?session, "audio session received");
-
-    let (evt_tx, evt_rx) = tmpsc::unbounded_channel::<PluginEvent>();
-    let (exit_tx, mut exit_rx) = tokio::sync::oneshot::channel::<MainLoopExit>();
-    let plugin_thread = PluginThread::spawn(session, evt_tx, exit_tx)?;
-
-    // Multiplex pipe I/O: read commands in, write events out.
-    // plugin-main が終わるのは普通 `pipe_loop` が終わった後 (下の `plugin_thread.shutdown()` が頼む)。先に
-    // 終わったら **自分から終わった** (worker の wedge / plugin が投げた WM_QUIT / panic): 命令を受ける
-    // 相手がもう居ないので、pipe を開いたまま残らずにプロセスを終えて daw_gui の respawn に任せる
-    // (`plugin_thread` の module doc)。`None` = panic (送らずに sender が落ちた)。
-    let early_exit = tokio::select! {
-        () = pipe_loop(pipe, plugin_thread.sender(), evt_rx) => None,
-        exit = &mut exit_rx => Some(exit.ok()),
-    };
-    match early_exit {
-        Some(Some(MainLoopExit::Wedged)) => plugin_thread::terminate_wedged(log_guard),
-        Some(exit) => {
-            tracing::error!(?exit, "plugin-main thread ended on its own; exiting daw_plugin_host so daw_gui respawns it");
-        }
-        None => tracing::info!("daw_plugin_host shutting down"),
-    }
-    plugin_thread.shutdown();
-    // 終了要求で畳んだときに worker が固まっていた場合も、普通の終了 (DLL の後始末) を通さない。
-    if early_exit.is_none() && matches!(exit_rx.try_recv(), Ok(MainLoopExit::Wedged)) {
-        plugin_thread::terminate_wedged(log_guard);
-    }
-    tracing::info!("daw_plugin_host exiting");
-    Ok(())
+/// tokio の `#[tokio::main]` は使わない: `--editor-shell nested` の DISPLAY は、スレッドが main 1 本しか無い間に
+/// 決める必要がある (`shell_link::early_init`、docs/plan_wayland_native.md §13.4)。
+fn main() -> Result<()> {
+    let early = shell_link::early_init();
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    rt.block_on(startup::run(early))
 }
 
-/// Editor-window self-test (see the `--editor-selftest` dispatch in [`main`]).
-///
-/// **daw_gui を起動しない**ので、ここで観測される activation / focus の挙動には
-/// daw_gui は一切関与しない。ここでも「クリックした瞬間だけアクティブ色になって
-/// すぐ戻る」が再現するならホスト側 (この WNDPROC or プラグイン) が原因、
-/// 再現しないなら daw_gui 側が原因、という二分になる。
-fn editor_selftest(path: &std::path::Path, target_id: &str, seconds: u64) -> Result<()> {
-    use std::io::Write;
-    let step = |msg: &str| {
-        let mut out = std::io::stdout();
-        let _ = writeln!(out, "editor-selftest: {msg}");
-        let _ = out.flush();
-    };
-
-    // Linux: プラグインの GUI の fd / タイマーを受け付ける (本番の plugin-main と同じ — `plugin_main_loop`)。
-    #[cfg(target_os = "linux")]
-    let _run_loop = run_loop::enter();
-    #[cfg(target_os = "linux")]
-    wsl_quirks::pin_wsl_d3d12();
-    let format = PluginFormat::from_file_path(path);
-    step(&format!(
-        "loading {} as {format:?} (target_id={target_id:?})",
-        path.display()
-    ));
-    let mut modules = module_cache::ModuleCache::default();
-    // selftest は activate しない (LV2 の instantiate にだけ効く形式)。
-    let audio = LoadAudioFormat { sample_rate: 48_000.0, max_frames: 1024 };
-    let mut plugin = load_plugin(&mut modules, format, path, target_id, audio, HostCallbacks::noop())
-        .context("load_plugin failed")?;
-    anyhow::ensure!(
-        plugin.gui_is_embed_supported(),
-        "plugin does not support an embedded win32 GUI"
-    );
-    plugin.gui_create_embedded()?;
-    let resizable = plugin
-        .gui_sizer()
-        .is_some_and(|s| plugin_instance::should_offer_resize_frame(&s.can_resize()));
-    let size = plugin
-        .gui_get_size()
-        .filter(|&(w, h)| w > 0 && h > 0)
-        .unwrap_or((800, 600));
-    step(&format!(
-        "gui created: resizable={resizable} size={}x{}",
-        size.0, size.1
-    ));
-
-    // selftest は daw_gui 抜きで走るので owner になれる本体窓が無い。
-    // owner 無しなら `WS_EX_TOOLWINDOW` も付かない (`OwnerBinding` の doc 参照)。
-    let mut editor = editor_window::EditorWindow::create(
-        size.0,
-        size.1,
-        "editor-selftest",
-        resizable,
-        None,
-        editor_window::OwnerBinding::Standalone,
-    )
-    .map_err(|e| anyhow::anyhow!("create editor window: {e}"))?;
-    step(&format!("container hwnd={:#x}", editor.hwnd_u64()));
-    let dpi_scale = editor_window::window_dpi_scale(editor.hwnd_u64());
-    let _ = plugin.gui_set_scale(dpi_scale);
-    // open_gui と同じ順序 (attach の直前に差し込む) を保つ — 再現環境が本番と
-    // 違う順序で動くと切り分けの意味が無くなる。
-    if let Some(sizer) = plugin.gui_sizer() {
-        editor.attach_sizer(sizer);
-    }
-    plugin.gui_set_parent_hwnd(editor.hwnd_u64())?;
-    pump_pending_messages();
-    let shown = plugin.gui_show()?;
-    let resizable_now = plugin
-        .gui_sizer()
-        .is_some_and(|s| plugin_instance::should_offer_resize_frame(&s.can_resize()));
-    if resizable_now != resizable {
-        editor.set_resizable(resizable_now);
-    }
-    let final_size = plugin
-        .gui_get_size()
-        .filter(|&(w, h)| w > 0 && h > 0)
-        .unwrap_or(size);
-    editor.set_client_size(final_size.0, final_size.1);
-    editor.show_and_focus();
-    step(&format!(
-        "attached: show={shown} final={}x{} resizable_after_attach={resizable_now} — pumping {seconds}s",
-        final_size.0, final_size.1,
-    ));
-
-    // 窓メッセージをひたすら回す。トレースは editor_window の WNDPROC が出す。
-    let deadline = Instant::now() + Duration::from_secs(seconds);
-    while Instant::now() < deadline {
-        pump_pending_messages();
-        // 本番の plugin-main の host timer (`os_loop::HostTimers`) の代わり。LV2 の UI の `idle()` 等。
-        if plugin.idle_rate() != plugin_instance::IdleRate::None {
-            plugin.idle();
-        }
-        if editor.take_close_request() {
-            step("close requested (✕)");
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-
-    step("tearing down");
-    plugin.gui_destroy();
-    drop(editor);
-    drop(plugin);
-    Ok(())
-}
-
-/// Headless ARA bring-up self-test (see the `--ara-selftest` dispatch in
-/// [`main`]).
-fn ara_selftest(path: &std::path::Path, target_id: &str, wav: Option<&str>) -> Result<()> {
-    use std::io::Write;
-    let step = |msg: &str| {
-        let mut out = std::io::stdout();
-        let _ = writeln!(out, "ara-selftest: {msg}");
-        let _ = out.flush();
-    };
-
-    let format = PluginFormat::from_file_path(path);
-    step(&format!("loading {} as {format:?} (target_id={target_id:?})", path.display()));
-    let mut modules = module_cache::ModuleCache::default();
-    // 下の activate (48 kHz / 512) と同じ形式。
-    let audio = LoadAudioFormat { sample_rate: 48_000.0, max_frames: 512 };
-    let mut plugin = load_plugin(&mut modules, format, path, target_id, audio, HostCallbacks::noop())
-        .context("load_plugin failed")?;
-    step("loaded ok; calling bind_ara_if_capable");
-    let bound = plugin
-        .bind_ara_if_capable()
-        .context("bind_ara_if_capable failed")?;
-    step(&format!("bind_ara_if_capable returned {bound}"));
-    if bound {
-        let clips: Vec<common::protocol::AraClipSpec> = match wav {
-            Some(w) => {
-                step(&format!("building clip from {w}"));
-                vec![common::protocol::AraClipSpec {
-                    source_wav: std::path::PathBuf::from(w),
-                    source_id: common::ara_ids::source_id(1),
-                    modification_id: common::ara_ids::modification_id(
-                        1,
-                        &common::model::AudioEvent { id: 1, source_id: 1, ..Default::default() },
-                    ),
-                    modification_origins: Vec::new(),
-                    region_key: common::ara_ids::region_key(1, 1),
-                    placement: common::protocol::AraRegionPlacement {
-                        start_in_playback_seconds: 0.0,
-                        duration_in_playback_seconds: 10.0,
-                        start_in_modification_seconds: 0.0,
-                        duration_in_modification_seconds: 10.0,
-                        time_stretch: false,
-                    },
-                }]
-            }
-            None => Vec::new(),
-        };
-        step(&format!("calling setup_ara with {} clip(s)", clips.len()));
-        let starts = crate::ara::session::Starts::default();
-        let _ = plugin.setup_ara(crate::ara::AraEdit { clips: &clips, bpm: 120.0, time_sig: (4, 4), archive: None, starts: &starts });
-        step("setup_ara returned");
-
-        // Activate AFTER the ARA bind + region setup, mirroring the real
-        // engine's install order.
-        match plugin.activate(48_000.0, 64, 512) {
-            Ok(()) => step("plugin activated"),
-            Err(e) => step(&format!("activate failed: {e:#}")),
-        }
-        let _ = plugin.start_processing();
-
-        // (r.md #5 ARA2) Render repro: a render thread drives the audio
-        // half's process() while this thread pumps `notifyModelUpdates`.
-        if wav.is_some() {
-            // region を作れなかった instance の `process()` は plugin を呼ばない (`set_ara_idle`)。呼んでいない
-            // のに「固まらなかった」と出さない。
-            if plugin.ara_session().is_some_and(|s| s.has_playback_regions()) {
-                ara_render_concurrency_test(plugin.as_ref(), &step);
-            } else {
-                step("render test SKIPPED: no playback region was created (process() would not call the plug-in)");
-            }
-        }
-    }
-    step("dropping plugin (teardown)");
-    drop(plugin);
-    step("teardown complete");
-    Ok(())
-}
-
-/// Headless reproduction of the ARA realtime-render concurrency: a render
-/// thread drives the **audio half** `process()` (like a worker-pool thread)
-/// while the caller's thread pumps `notifyModelUpdates` on the **main half**
-/// (like plugin-main). v29 split-half によりこの並行は Rust の aliasing 的
-/// にも正当 (旧: 同一オブジェクトへの `&mut` 並存)。
-fn ara_render_concurrency_test(plugin: &dyn LoadedPlugin, step: &dyn Fn(&str)) {
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-
-    let audio = plugin.audio_half();
-
-    let render_count = Arc::new(AtomicU64::new(0));
-    let in_process = Arc::new(AtomicBool::new(false));
-    let stop = Arc::new(AtomicBool::new(false));
-    // Max abs output sample seen, in micro-units — non-zero means the
-    // plug-in actually rendered audio for the region.
-    let peak_micros = Arc::new(AtomicU64::new(0));
-
-    let rc = Arc::clone(&render_count);
-    let ip = Arc::clone(&in_process);
-    let st = Arc::clone(&stop);
-    let pk = Arc::clone(&peak_micros);
-    let render_half = Arc::clone(&audio);
-    let render = std::thread::spawn(move || {
-        let sr = 48_000u32;
-        let frames = 512u32;
-        let silence = vec![0.0f32; frames as usize];
-        let input: Vec<&[f32]> = vec![&silence, &silence];
-        let mut playhead = 0u64;
-        while !st.load(Ordering::Relaxed) {
-            let song_pos_beats = playhead as f64 * 120.0 / (60.0 * f64::from(sr));
-            let transport = crate::plugin_instance::TransportContext {
-                bpm: 120.0,
-                sample_rate: sr,
-                // Mimic the real engine: the true song position lives in
-                // `song_pos_beats` alone, and an arranger-driven row mirrors it
-                // into `row.pos_beats` (r.md #87). ARA regions sit on the song
-                // timeline, so this harness always drives an arranger row.
-                song_pos_beats,
-                tsig_num: 4,
-                tsig_denom: 4,
-                is_playing: true,
-                is_looping: false,
-                loop_start_beats: 0.0,
-                loop_end_beats: 0.0,
-                row: common::process_data::RowTransport {
-                    pos_beats: song_pos_beats,
-                    ..Default::default()
-                },
-                pin_to_song: false,
-            };
-            ip.store(true, Ordering::SeqCst);
-            // SAFETY: this render thread is the only accessor of the audio
-            // half while it runs (main thread only pumps main-half methods).
-            let half = unsafe { render_half.get() };
-            let _ = half.process(frames, &[], &[], &input, &[], &transport);
-            ip.store(false, Ordering::SeqCst);
-            // Scan main-output channels for the peak.
-            let mut m = 0.0f32;
-            for ch in 0..2 {
-                if let Some(out) = half.output_buffer(ch) {
-                    for &s in out.iter().take(frames as usize) {
-                        m = m.max(s.abs());
-                    }
-                }
-            }
-            pk.fetch_max((m * 1_000_000.0) as u64, Ordering::Relaxed);
-            rc.fetch_add(1, Ordering::SeqCst);
-            playhead += u64::from(frames);
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-    });
-
-    // This thread = plugin-main: pump notify every ~30 ms and watch the
-    // render counter. ~500 rounds * 30 ms ≈ 15 s.
-    let mut last = 0u64;
-    let mut stalled_rounds = 0u32;
-    let mut hung = false;
-    for round in 0..500u32 {
-        plugin.notify_ara_model_updates();
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        let now = render_count.load(Ordering::SeqCst);
-        if now == last {
-            stalled_rounds += 1;
-            // ~100 rounds * 30 ms ≈ 3 s with no progress = a real stall.
-            if stalled_rounds >= 100 {
-                step(&format!(
-                    "RENDER STALLED: process() count stuck at {now} (in_process={}) after round {round}",
-                    in_process.load(Ordering::SeqCst)
-                ));
-                hung = true;
-                break;
-            }
-        } else {
-            stalled_rounds = 0;
-            last = now;
-        }
-        if round % 50 == 0 {
-            let reads = crate::ara::host_controllers::AUDIO_READ_SAMPLES_CALLS
-                .load(Ordering::Relaxed);
-            step(&format!(
-                "render progress: {now} process() calls, {reads} analysis sample-reads (round {round})"
-            ));
-        }
-    }
-    let reads = crate::ara::host_controllers::AUDIO_READ_SAMPLES_CALLS.load(Ordering::Relaxed);
-    let peak = peak_micros.load(Ordering::Relaxed) as f64 / 1_000_000.0;
-    if !hung {
-        step(&format!(
-            "render OK: {} process() calls, {reads} analysis sample-reads, output peak={peak:.4}, no stall",
-            render_count.load(Ordering::SeqCst)
-        ));
-    } else {
-        step(&format!("(at stall: {reads} sample-reads, output peak={peak:.4})"));
-    }
-    stop.store(true, Ordering::SeqCst);
-    // If process() is hung the render thread can't observe `stop`.
-    if hung {
-        step("(render thread left detached — process() is stuck)");
-        std::mem::forget(render);
-    } else {
-        let _ = render.join();
-    }
-}
 
 // --- Plugin-main thread host state ------------------------------------------
 
@@ -678,7 +201,7 @@ fn ara_render_concurrency_test(plugin: &dyn LoadedPlugin, step: &dyn Fn(&str)) {
 struct PluginHost {
     session: AudioSession,
     evt_tx: tmpsc::UnboundedSender<PluginEvent>,
-    notify_tx: tmpsc::UnboundedSender<HostNotify>,
+    notify_tx: NotifySender,
     pid: u32,
     /// `ProcessData` shmem 名の世代カウンタ (`process_data_shmem_id` の
     /// `incarnation`)。**リソースの作成者が名前を所有する = SSoT** なので
@@ -709,7 +232,7 @@ impl PluginHost {
     fn new(
         session: AudioSession,
         evt_tx: tmpsc::UnboundedSender<PluginEvent>,
-        notify_tx: tmpsc::UnboundedSender<HostNotify>,
+        notify_tx: NotifySender,
     ) -> Self {
         Self {
             session,
@@ -731,66 +254,66 @@ impl PluginHost {
     /// device** を capture する (焼き込み座標の stale 問題が構造的に
     /// 消滅 — `docs/plan_arch_refactor.md` §1)。
     fn make_callbacks(&self, device: DeviceAddr) -> HostCallbacks {
-        let notify = |tx: &tmpsc::UnboundedSender<HostNotify>| tx.clone();
+        let notify = |tx: &NotifySender| tx.clone();
         HostCallbacks {
             on_request_resize: {
                 let tx = notify(&self.notify_tx);
                 Arc::new(move |w, h| {
-                    let _ = tx.send(HostNotify::Resize(device, w, h));
+                    tx.send(HostNotify::Resize(device, w, h));
                 })
             },
             on_closed: {
                 let tx = notify(&self.notify_tx);
                 Arc::new(move || {
-                    let _ = tx.send(HostNotify::Closed(device));
+                    tx.send(HostNotify::Closed(device));
                 })
             },
             on_request_show: {
                 let tx = notify(&self.notify_tx);
                 Arc::new(move || {
-                    let _ = tx.send(HostNotify::Show(device, true));
+                    tx.send(HostNotify::Show(device, true));
                 })
             },
             on_request_hide: {
                 let tx = notify(&self.notify_tx);
                 Arc::new(move || {
-                    let _ = tx.send(HostNotify::Show(device, false));
+                    tx.send(HostNotify::Show(device, false));
                 })
             },
             on_restart_component: {
                 let tx = notify(&self.notify_tx);
                 Arc::new(move |flags: i32| {
-                    let _ = tx.send(HostNotify::Restart(device, RestartKind::Vst3(flags)));
+                    tx.send(HostNotify::Restart(device, RestartKind::Vst3(flags)));
                 })
             },
             on_request_restart: {
                 let tx = notify(&self.notify_tx);
                 Arc::new(move || {
-                    let _ = tx.send(HostNotify::Restart(device, RestartKind::Full));
+                    tx.send(HostNotify::Restart(device, RestartKind::Full));
                 })
             },
             on_request_callback: {
                 let tx = notify(&self.notify_tx);
                 Arc::new(move || {
-                    let _ = tx.send(HostNotify::MainThreadCallback(device));
+                    tx.send(HostNotify::MainThreadCallback(device));
                 })
             },
             on_latency_changed: {
                 let tx = notify(&self.notify_tx);
                 Arc::new(move || {
-                    let _ = tx.send(HostNotify::LatencyChanged(device));
+                    tx.send(HostNotify::LatencyChanged(device));
                 })
             },
             on_params_rescan: {
                 let tx = notify(&self.notify_tx);
                 Arc::new(move || {
-                    let _ = tx.send(HostNotify::ParamsRescan(device));
+                    tx.send(HostNotify::ParamsRescan(device));
                 })
             },
             on_key_names_changed: {
                 let tx = notify(&self.notify_tx);
                 Arc::new(move || {
-                    let _ = tx.send(HostNotify::KeyNamesChanged(device));
+                    tx.send(HostNotify::KeyNamesChanged(device));
                 })
             },
             // VST3 param gesture (IComponentHandler)。CLAP plugin はこの
@@ -1655,416 +1178,6 @@ impl PluginHost {
     // GUI
     // ----------------------------------------------------------------
 
-    /// open the plugin editor inside a top-level window THIS process owns.
-    /// On success the `EditorWindow` is stored in the record. On failure the
-    /// plugin GUI and the window are torn down before returning.
-    ///
-    /// # 順序 (r.md #65)
-    ///
-    /// VST3 SDK editorhost (`window.cpp::show` + `WindowController::onShow`) と
-    /// CLAP `gui.h` L19-33 に合わせた **「窓は隠したまま作る → プラグインを attach →
-    /// 最後に 1 回だけ見せて前面化」**。
-    ///
-    /// 旧実装は `EditorWindow::create` の中で即 `ShowWindow(SW_SHOW)` していたため、
-    /// (a) 中身の無いフレームが一瞬見え、(b) その表示で得た activation を attach 中に
-    /// プラグインが作る一時 top-level に奪われ、(c) 最後の `SetForegroundWindow` は
-    /// **ワンショットの `AllowSetForegroundWindow` 許可を使い切った後**なので拒否され得た。
-    /// = 「タイトルバーが一瞬アクティブ色になってすぐ戻る」。activation を **1 回に
-    /// まとめる**のが構造的な解。
-    fn open_gui(
-        &mut self,
-        device: DeviceAddr,
-        title: &str,
-        saved: Option<common::model::EditorWindowGeometry>,
-        owner: editor_window::OwnerBinding,
-    ) -> Result<Option<common::model::EditorWindowGeometry>> {
-        let Some(rec) = self.instances.get_mut(&device) else {
-            return Ok(None);
-        };
-        let plugin = &mut rec.plugin;
-        if !plugin.gui_is_embed_supported() {
-            tracing::warn!(plugin = %plugin.name(), "plugin does not support embedded win32 gui");
-            return Ok(None);
-        }
-        // CLAP embedded GUI sequence per gui.h:
-        //   create → set_scale → can_resize → get_size → set_parent → show
-        // ここでは set_scale を窓の作成後に呼ぶ (scale は host HWND の DPI から取るので)。
-        // scale != 1.0 なら get_size を取り直して窓に当てる (下の `dpi_scale` の分岐)。
-        // 全体の順序は `docs/plan_plugin_editor_topwindow.md` §窓契約 1 の open シーケンス。
-        // set_size は初回 open では呼ばない (VCV Rack 対策、`docs/plan_plugin_editor_topwindow.md` §9-1)。
-        plugin.gui_create_embedded()?;
-
-        // pre-attach の可否。attach 後に再 query して貼り替える (Arturia 系は
-        // attach 前に答えられない)。
-        // **生の戻り値ごとログする** (r.md #65): 「false だった」だけだと、
-        // プラグインが不可と答えたのか view が無くて問い合わせられなかったのかを
-        // 区別できない。`phase` で pre/post を必ず分けて出す (post の行が本当に
-        // 再 query の結果なのか、pre の値の再掲なのかもログから判る)。
-        let probe = plugin
-            .gui_sizer()
-            .map_or_else(plugin_instance::ResizableProbe::unavailable, |s| s.can_resize());
-        // r.md #65: 枠を出すかは **方針** (`should_offer_resize_frame`) が決める。
-        // 申告値は捨てずにログへ (`verdict` / `queried` / `raw`)。
-        let resizable = plugin_instance::should_offer_resize_frame(&probe);
-        tracing::info!(
-            target: "editor_resize",
-            plugin = %plugin.name(),
-            phase = "pre-attach",
-            verdict = probe.verdict,
-            queried = probe.queried,
-            raw = format!("{:#x}", probe.raw),
-            resize_frame = resizable,
-            "canResize / can_resize probed"
-        );
-        // Default to a sane size when the pre-attach query is missing or
-        // 0×0 (some VST3 editors only know their size after `attached`).
-        let size = plugin
-            .gui_get_size()
-            .filter(|&(w, h)| w > 0 && h > 0)
-            .unwrap_or((800, 600));
-        tracing::info!(
-            plugin = %plugin.name(),
-            resizable,
-            width = size.0,
-            height = size.1,
-            has_saved_geometry = saved.is_some(),
-            "plugin gui initial size"
-        );
-
-        // Create the host-owned top-level container (**hidden**).
-        // r.md #65: owner = daw_gui の本体窓。これで
-        // "An owned window is always above its owner in the z-order" が効き、
-        // エディタ窓が本体窓の後ろに回らなくなる (REAPER の FX 窓と同じ構成)。
-        let mut editor = match editor_window::EditorWindow::create(
-            size.0,
-            size.1,
-            title,
-            resizable,
-            saved.map(|g| (g.x, g.y)),
-            owner,
-        ) {
-            Ok(w) => w,
-            Err(e) => {
-                plugin.gui_destroy();
-                return Err(anyhow::anyhow!("create editor window: {e}"));
-            }
-        };
-        // C1 (r.md #8): host HWND の DPI を query して set_scale に渡す。
-        let dpi_scale = editor_window::window_dpi_scale(editor.hwnd_u64());
-        if let Err(e) = plugin.gui_set_scale(dpi_scale) {
-            tracing::warn!(error = ?e, scale = dpi_scale, "gui.set_scale failed (ignored)");
-        }
-        if (dpi_scale - 1.0).abs() > f64::EPSILON
-            && let Some((sw, sh)) = plugin.gui_get_size().filter(|&(w, h)| w > 0 && h > 0)
-        {
-            editor.set_client_size(sw, sh);
-        }
-
-        // sizer は **attach の直前**に差し込む。
-        // - 早すぎると (scale 反映のリサイズ等で) `attached` より前に `onSize` を
-        //   呼んでしまう。editorhost はそんな呼び方をしない。
-        // - 遅すぎると `attached` の内側から来る `resizeView` を捌けない
-        //   (`iplugview.h`: *"in this call the plug-in could call a
-        //   IPlugFrame::resizeView ()!"*)。
-        if let Some(sizer) = plugin.gui_sizer() {
-            editor.attach_sizer(sizer);
-        }
-
-        if let Err(e) = plugin.gui_set_parent_hwnd(editor.hwnd_u64()) {
-            // `editor` drops here → DestroyWindow.
-            plugin.gui_destroy();
-            drop(editor);
-            return Err(e);
-        }
-
-        // Some plugins post themselves an internal "finish init" message
-        // from inside set_parent — pump once before show.
-        pump_pending_messages();
-
-        // r.md #65: attach 直後の view (HWND + style) を基準値として控える。
-        // 以後 `WM_ACTIVATE` のたびに突き合わせ、「view がコンテナから外れて
-        // top-level popup に化けた」瞬間を **ログだけで** 特定できるようにする。
-        editor.record_view_baseline();
-
-        match plugin.gui_show() {
-            Ok(true) => {}
-            Ok(false) => {
-                // VCV Rack 2 returns false even though its GUI is visible.
-                tracing::warn!(
-                    plugin = %plugin.name(),
-                    "gui.show returned false; keeping GUI alive (plugin may have already shown itself)"
-                );
-            }
-            Err(e) => {
-                plugin.gui_destroy();
-                drop(editor);
-                return Err(e);
-            }
-        }
-
-        // attach 後の可否でスタイルを貼り替える (pre-attach 値の焼き込みは
-        // 「attach 後にしか答えないプラグインが恒久的に固定枠になる」退行を作る)。
-        let probe_now = plugin
-            .gui_sizer()
-            .map_or_else(plugin_instance::ResizableProbe::unavailable, |s| s.can_resize());
-        let resizable_now = plugin_instance::should_offer_resize_frame(&probe_now);
-        tracing::info!(
-            target: "editor_resize",
-            plugin = %plugin.name(),
-            phase = "post-attach",
-            verdict = probe_now.verdict,
-            queried = probe_now.queried,
-            raw = format!("{:#x}", probe_now.raw),
-            resize_frame = resizable_now,
-            changed_from_pre_attach = resizable_now != resizable,
-            "canResize / can_resize probed"
-        );
-        if resizable_now != resizable {
-            editor.set_resizable(resizable_now);
-        }
-
-        // re-query the size AFTER attach/show (Arturia 系は attach 前 0×0)。
-        let plugin_size = plugin
-            .gui_get_size()
-            .filter(|&(w, h)| w > 0 && h > 0)
-            .unwrap_or(size);
-        // 前回セッションのサイズは **resizable のときだけ**復元する
-        // (CLAP `gui.h` の手順 9 と同じ規約)。矯正を通してからホスト起点として
-        // 適用する = `WM_SIZE` がプラグインへ `onSize` / `set_size` を届ける。
-        let target_size = match saved.filter(|_| resizable_now) {
-            Some(g) if g.width > 0 && g.height > 0 => plugin
-                .gui_sizer()
-                .map_or((g.width, g.height), |s| {
-                    s.constrain_client_size(g.width, g.height)
-                }),
-            _ => plugin_size,
-        };
-        editor.set_client_size(target_size.0, target_size.1);
-
-        // 表示 + 前面化はここ 1 回だけ。
-        editor.show_and_focus();
-        let geometry = editor.geometry();
-        // open 中の `set_client_size` / `set_resizable` が `WM_SIZE` / `WM_MOVE` を
-        // 起こして dirty を立てているので、ここで**食べておく**。残すと直後の
-        // `poll_editor_geometry` が同じ値をもう 1 通送る。
-        let _ = editor.take_geometry_change();
-        // r.md #36: キー横取りフックの hwnd → device 索引に載せる (窓を壊す側で外す)。
-        editor_keys::with_router(|r| r.register_editor(device, editor.hwnd_u64()));
-        rec.editor = Some(editor);
-        // r.md #36: プラグインが GUI 生成時に自前のフックを張っていても、 我々が連鎖の
-        // 先頭に居るように張り直す。
-        editor_keys::reinstall_hook();
-
-        tracing::info!(
-            plugin = %rec.plugin.name(),
-            width = geometry.width,
-            height = geometry.height,
-            x = geometry.x,
-            y = geometry.y,
-            resizable = resizable_now,
-            "plugin gui opened"
-        );
-        Ok(Some(geometry))
-    }
-
-    /// close the editor for `device`: tear the plugin GUI down
-    /// (`gui_hide` → `gui_destroy`) BEFORE destroying the container window,
-    /// then notify daw_gui. Idempotent.
-    fn close_slot_gui(&mut self, device: DeviceAddr) {
-        // r.md #65: 窓を壊す前に最後のジオメトリを送る (次回 open で復元する)。
-        // rect が変わるたびにも送っているが、閉じる直前の 1 発が「最後に見た形」を確定させる。
-        // **最小化したまま閉じた場合は送らない** (`persistable_geometry` が None) —
-        // `(-32000,-32000)` / `0×0` を保存すると次回 1×1 の窓で開いてしまう。
-        let last_geometry = self
-            .instances
-            .get(&device)
-            .and_then(|rec| rec.editor.as_ref())
-            .and_then(editor_window::EditorWindow::persistable_geometry);
-        if let Some(geometry) = last_geometry {
-            self.emit(PluginEvent::SlotGuiGeometry { device, geometry });
-        }
-        // r.md #65: 破棄すると **アクティブは owner ではなく Alt+Esc 順の次の窓**へ
-        // 移る (window-features "Destroying a Window")。前面が自分のグループだった
-        // ときだけ、破棄後に owner (daw_gui 本体窓) へ明示的に戻す。判定は破棄の
-        // **前**に取る (破棄後では自分の窓がもう無く、判定材料が消えている)。
-        let restore_foreground = self
-            .instances
-            .get(&device)
-            .and_then(|rec| rec.editor.as_ref())
-            .and_then(editor_window::EditorWindow::owner_to_restore_if_foreground);
-        // r.md #138: 窓が閉じると取り直しの poll が止まるので、最後の 1 回をここで取る。
-        if self.instances.get(&device).is_some_and(|rec| rec.editor.is_some()) {
-            self.refresh_key_names(device);
-        }
-        if let Some(rec) = self.instances.get_mut(&device) {
-            let _ = rec.plugin.gui_hide();
-            rec.plugin.gui_destroy();
-            // Drop = DestroyWindow, run after gui_destroy detached the child.
-            rec.editor = None;
-        }
-        if let Some(owner) = restore_foreground {
-            editor_window::restore_foreground_to_owner(owner);
-        }
-        // r.md #36: 窓を壊すと対応する key-up はもう届かないので索引から外す
-        // (横取り中の記録も一緒に捨てる)。
-        editor_keys::with_router(|r| r.unregister_editor(device));
-        // r.md #49: 窓が 1 枚も無いプロセスは定義上アクティブでない。アクティブな窓を
-        // 閉じた場合 activation は他プロセスへ移るが、破棄済みの窓に `WM_ACTIVATEAPP`
-        // は届かないので、ここで明示的に落とす (これが無いと daw_gui が
-        // 「プラグイン GUI がアクティブなまま」と誤認して永久に park しない)。
-        if self.instances.values().all(|r| r.editor.is_none()) {
-            editor_window::clear_windows_active();
-        }
-        self.emit(PluginEvent::SlotGuiClosed { device });
-    }
-
-    fn handle_notify(&mut self, n: HostNotify) {
-        match n {
-            // r.md #65: プラグイン起点 resize の **非同期フォールバック**。
-            // 通常は `Vst3PlugFrame::resizeView` / CLAP `request_resize` が
-            // `editor_window::plugin_requested_resize` で同期処理を完了させるので
-            // ここには来ない。来るのは (a) GUI をまだ開いていない、(b) plugin-main
-            // 以外のスレッドから CLAP `request_resize` (= `[thread-safe]`) が来た、の 2 つ。
-            // **同じ関数へ合流させる**ので、経路が 2 本でも実装は 1 本 (SSoT)。
-            HostNotify::Resize(device, w, h) => {
-                let Some(rec) = self.instances.get(&device) else {
-                    return;
-                };
-                let Some(win) = rec.editor.as_ref() else {
-                    // GUI 未 open。窓が無いので何もできない (次の open が
-                    // プラグインの `get_size` を読んで正しいサイズで作る)。
-                    return;
-                };
-                let outcome = editor_window::plugin_requested_resize(win.hwnd_u64(), w, h);
-                if outcome != editor_window::PluginResizeOutcome::Applied {
-                    tracing::debug!(?device, w, h, ?outcome, "deferred plugin resize not applied");
-                }
-            }
-            HostNotify::Closed(device) => {
-                self.close_slot_gui(device);
-            }
-            // CLAP `clap_host_gui.request_show` / `request_hide`。
-            // r.md #65: show は `hide()` で隠した窓を **見せ直せる**ようにする
-            // (`SetForegroundWindow` だけでは非表示の窓は出てこない)。
-            HostNotify::Show(device, show) => {
-                if let Some(rec) = self.instances.get(&device)
-                    && let Some(win) = rec.editor.as_ref()
-                {
-                    if show {
-                        win.show_and_focus();
-                    } else {
-                        win.hide();
-                    }
-                }
-            }
-            HostNotify::Restart(device, kind) => {
-                self.handle_restart(device, kind);
-            }
-            HostNotify::MainThreadCallback(device) => {
-                // CLAP `request_callback` → `on_main_thread()` (この thread =
-                // CLAP main-thread)。
-                if let Some(rec) = self.instances.get_mut(&device) {
-                    rec.plugin.on_main_thread();
-                }
-            }
-            HostNotify::LatencyChanged(device) => {
-                self.requery_latency_and_emit(device);
-            }
-            HostNotify::ParamsRescan(device) => {
-                self.emit_param_list(device);
-            }
-            HostNotify::KeyNamesChanged(device) => {
-                self.emit_key_names(device);
-            }
-        }
-    }
-
-    /// r.md #65: エディタ窓の位置 / サイズが変わった分を daw_gui へ流す。
-    /// dirty を立てるのは `WM_MOVE` / `WM_SIZE` だけ (`EditorWindow::take_geometry_change`)。
-    /// ドラッグ中は modal ループでこの poll が回らないので、確定後に 1 回だけ送る。
-    fn poll_editor_geometry(&mut self) {
-        let changes: Vec<(DeviceAddr, common::model::EditorWindowGeometry)> = self
-            .instances
-            .iter()
-            .filter_map(|(&id, rec)| {
-                rec.editor
-                    .as_ref()
-                    .and_then(|w| w.take_geometry_change())
-                    .map(|g| (id, g))
-            })
-            .collect();
-        for (device, geometry) in changes {
-            self.emit(PluginEvent::SlotGuiGeometry { device, geometry });
-        }
-    }
-
-    /// r.md #65: modal move/size ループ (キャプション / サイズ枠のドラッグ) の
-    /// **最中に**回してよい周期処理だけを実行する。
-    ///
-    /// **command / notify の drain はここでやらない**。`CloseSlotGui` や
-    /// `HostNotify::Closed` は `DestroyWindow` に至り、いま WNDPROC が実行中の
-    /// その窓を壊してしまう (modal ループの内側からの自窓破棄)。ドラッグが終われば
-    /// `DefWindowProc` が返って外側の loop 先頭へ戻り、そこで即座に drain される
-    /// ので、遅れるだけで落ちるものは無い。
-    #[cfg(windows)]
-    fn pump_modal(&mut self) {
-        // (r.md #5 ARA2) Melodyne の解析はここが止まると進まない。
-        self.notify_ara_model_updates();
-        // r.md #49: ドラッグ中に activation が変わることがある (別プロセスへ移る等)。
-        if let Some(active) = editor_window::take_activation_change() {
-            self.emit(PluginEvent::HostWindowsActive(active));
-        }
-    }
-
-    /// editor 窓が閉じられた分の close 処理。入口は 2 つある:
-    ///
-    /// 1. user が ✕ を押した (WNDPROC が flag を立て、この loop が poll する)。
-    /// 2. **窓が我々の与り知らぬところで消えた** (r.md #65)。owner を daw_gui の
-    ///    本体窓にしたので、daw_gui が異常終了すると Windows が
-    ///    *"The system automatically destroys an owned window when its owner is destroyed."*
-    ///    に従ってコンテナごと破棄する。このとき ✕ は押されないので 1. では拾えない。
-    ///
-    /// どちらも `close_slot_gui` の同じ close flow
-    /// (`gui_destroy` → editor drop → `SlotGuiClosed`) に合流させる。
-    /// **plugin に `removed()` を通す経路を飛ばさない**のが要点で、飛ばすと
-    /// `IPlugView` が attach 済みのまま残る。
-    fn poll_editor_close_requests(&mut self) {
-        let to_close: Vec<DeviceAddr> = self
-            .instances
-            .iter()
-            .filter(|(_, rec)| {
-                rec.editor.as_ref().is_some_and(|w| {
-                    // `take_close_request` は副作用 (flag を落とす) があるので先に評価する。
-                    let requested = w.take_close_request();
-                    if requested {
-                        // r.md #65: `WM_CLOSE` のログと対にして「✕ が押された」→
-                        // 「poll が拾った」→「破棄した」の 3 点が全部見えるようにする
-                        // (どこで切れているかを 1 往復で特定するため)。
-                        tracing::info!(
-                            target: "editor_resize",
-                            hwnd = format!("{:#x}", w.hwnd_u64()),
-                            "close request picked up by the plugin-main poll"
-                        );
-                        return true;
-                    }
-                    if !w.is_window_alive() {
-                        tracing::warn!(
-                            target: "editor_resize",
-                            hwnd = format!("{:#x}", w.hwnd_u64()),
-                            "editor container vanished without a close request \
-                             (owner destroyed?) — running the normal close flow"
-                        );
-                        return true;
-                    }
-                    false
-                })
-            })
-            .map(|(&id, _)| id)
-            .collect();
-        for device in to_close {
-            self.close_slot_gui(device);
-        }
-    }
 
     fn has_any_ara_session(&self) -> bool {
         self.instances.values().any(|r| r.plugin.has_ara_session())
@@ -2125,99 +1238,6 @@ impl PluginHost {
 
 // --- Plugin-main thread loop ----------------------------------------------
 
-fn plugin_main_loop(
-    session: AudioSession,
-    cmd_rx: mpsc::Receiver<HostMsg>,
-    evt_tx: tmpsc::UnboundedSender<PluginEvent>,
-    inbox: loop_wake::Inbox,
-) -> MainLoopExit {
-    // plugin 発の非同期 host 要求 (resize / close / restart / ...) を
-    // callback → channel → この loop で直列化する。tokio unbounded sender
-    // は `Send + Sync` (HostCallbacks の閉包要件)。
-    let (notify_tx, mut notify_rx) = tmpsc::unbounded_channel::<HostNotify>();
-    // r.md #36: エディタ窓のキー横取り (`WH_GETMESSAGE` フック)。 このスレッドの
-    // メッセージ取り出し全部 (下の `GetMessageW` もプラグイン自前の `PeekMessageW` も) に
-    // 効く。 `host` より前に束縛して、 `host.shutdown()` の後に外れる (drop 順)。
-    let _key_hook = editor_keys::install_hook(evt_tx.clone());
-    // Linux: プラグインの fd / タイマーの登録を受け付ける (`host` を畳んだ後に外れる — drop 順)。
-    #[cfg(target_os = "linux")]
-    let run_loop = run_loop::enter();
-    // プラグインの GL の GUI を閉じた後、終わるスレッドで落ちないように (`wsl_quirks` の module doc)。GUI を開く
-    // 経路 (ここと `--editor-selftest`) だけ — 使い捨ての probe / scan は GUI を開かない。
-    #[cfg(target_os = "linux")]
-    wsl_quirks::pin_wsl_d3d12();
-    let mut host = PluginHost::new(session, evt_tx, notify_tx);
-
-    tracing::info!("plugin-main thread running");
-
-    // plugin-main 自身の周期 timer (ARA の notify / 鍵盤の名前 / プラグインの idle)。要るときだけ回す。
-    let mut timers = os_loop::HostTimers::new();
-
-    // (r.md #61) 抜け方は 4 通り (cmd channel 切断 / `HostMsg::Shutdown` /
-    // `GetMessageW` の WM_QUIT・エラー / worker の wedge) あるが、**後始末は loop の直後 1 箇所**に
-    // 集約する。旧実装は 3 箇所に散っていて、Disconnected 経路だけ `KillTimer` を
-    // 呼ばない非対称があった。
-    let exit_reason = 'main: loop {
-        loop {
-            let msg = match cmd_rx.try_recv() {
-                Ok(m) => m,
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => break 'main "cmd channel disconnected",
-            };
-            match msg {
-                HostMsg::Shutdown => break 'main "Shutdown",
-                HostMsg::Cmd(cmd) => host.handle_command(cmd),
-            }
-            if !host.wedged.is_empty() {
-                break 'main WEDGED_REASON;
-            }
-        }
-
-        // plugin 発の非同期要求 (resize / close / show / restart /
-        // main-thread callback / latency / rescan) を drain。
-        while let Ok(n) = notify_rx.try_recv() {
-            host.handle_notify(n);
-        }
-
-        // editor 窓の ✕ (close flag) を poll。
-        host.poll_editor_close_requests();
-
-        // r.md #65: 窓の位置 / サイズが確定した分を daw_gui へ (次回 open で復元)。
-        host.poll_editor_geometry();
-
-        // r.md #49: エディタ窓の activation 変化を daw_gui へ報告する。close の
-        // poll より後に置く — 最後のエディタを閉じた周回で `close_slot_gui` が
-        // 非アクティブを強制するので、同じ周回でそれを送り出せる。
-        if let Some(active) = editor_window::take_activation_change() {
-            host.emit(PluginEvent::HostWindowsActive(active));
-        }
-
-        timers.sync(&host);
-
-        if wait_and_dispatch(&mut host, &inbox, &mut timers) == Waited::Quit {
-            break 'main "WM_QUIT";
-        }
-    };
-
-    timers.stop_all();
-    if exit_reason == WEDGED_REASON {
-        // ほかの plugin を畳まずに抜ける: 固まったスレッドが握っているロックを teardown が待つと (同じ DLL の
-        // 別 instance など)、ここから戻れず、プロセスが終わらない。すぐ `terminate_wedged` に渡す。
-        tracing::error!(reason = exit_reason, "plugin-main thread exiting without teardown");
-        std::mem::forget(host);
-        // 登録簿に残った VST3 の handler も `release` しない (プラグインのコードへ入らない — 同じ理由)。
-        #[cfg(target_os = "linux")]
-        run_loop.leak();
-        return MainLoopExit::Wedged;
-    }
-    let wedged = host.shutdown();
-    tracing::info!(reason = exit_reason, wedged, "plugin-main thread exiting");
-    if wedged { MainLoopExit::Wedged } else { MainLoopExit::Normal }
-}
-
-/// [`plugin_main_loop`] が「worker が plugin の `process()` から戻らない」で抜けるときの理由。
-const WEDGED_REASON: &str = "worker wedged in plugin process()";
-
 /// CLAP / VST3 spec の teardown 順 (stop_processing → deactivate →
 /// gui_destroy → drop) を実行する。呼び出し側は事前に registry detach +
 /// `WorkerPool::quiesce` を済ませて、worker からの参照が無いことを保証する。
@@ -2228,109 +1248,6 @@ pub(crate) fn teardown_plugin(mut plugin: Box<dyn LoadedPlugin>) {
     drop(plugin);
 }
 
-// --- pipe_loop: multiplex read (commands) + write (events) ---------------
-
-async fn pipe_loop(
-    pipe: ChildStream,
-    plugin: PluginThreadSender,
-    mut evt_rx: tmpsc::UnboundedReceiver<PluginEvent>,
-) {
-    // wire.rs の framing は cancellation-unsafe なので pipe を read/write
-    // half に split して別タスクで回し、read を絶対に cancel しない
-    // (daw_audio::recv_loop と同じ pattern)。
-    let (mut read_half, mut write_half) = tokio::io::split(pipe);
-    let writer = tokio::spawn(async move {
-        while let Some(evt) = evt_rx.recv().await {
-            if let Err(e) = write_msg(&mut write_half, &evt).await {
-                tracing::error!(error = ?e, ?evt, "failed to forward plugin event");
-                break;
-            }
-        }
-    });
-    loop {
-        match read_msg::<_, PluginCommand>(&mut read_half).await {
-            // (r.md #61) 正常終了要求。plugin-main へ転送せず **ここで loop を
-            // 抜ける** — 後段の `plugin_thread.shutdown()` が `HostMsg::Shutdown`
-            // を送って同じ teardown を走らせるので、終わり方は 1 本のまま。
-            // 親 crash 時の pipe EOF (下の `Err` 枝) もそこへ合流する。
-            Ok(PluginCommand::Shutdown) => {
-                tracing::info!("received Shutdown");
-                break;
-            }
-            Ok(m) => {
-                log_command(&m);
-                plugin.send(HostMsg::Cmd(m));
-            }
-            Err(e) => {
-                tracing::info!(error = ?e, "pipe ended");
-                break;
-            }
-        }
-    }
-    // teardown 中に emit される `SlotPluginShmemReleased` 等は、送り先の
-    // daw_gui も同時に畳まれている (= Shutdown を送ったのは終了シーケンス
-    // だけ) か既に消えている (= pipe EOF) ので、ここで writer を落として
-    // よい。`emit` の `send` は receiver 消滅で失敗するが握り潰される。
-    writer.abort();
-}
-
-/// 受信 command の diagnosis ログ (payload の大きい variant は要約)。
-fn log_command(cmd: &PluginCommand) {
-    match cmd {
-        PluginCommand::SetSlotPlugin {
-            device,
-            format,
-            path,
-            plugin_id,
-            initial_state,
-            generation,
-        } => {
-            tracing::info!(
-                ?device,
-                ?format,
-                path = %path.display(),
-                id = %plugin_id,
-                has_state = initial_state.is_some(),
-                generation,
-                "received SetSlotPlugin"
-            );
-        }
-        PluginCommand::SetBuiltinPluginNoteMetadata { device, bpm, chunk_secs, entries, talk } => {
-            tracing::debug!(
-                ?device,
-                bpm,
-                chunk_secs,
-                count = entries.len(),
-                talk = talk.len(),
-                "received SetBuiltinPluginNoteMetadata"
-            );
-        }
-        // r.md #75: トランスポート中に毎 tick 来る順序ヒント。**必ず arm を持つこと** —
-        // 下の catch-all は `info!` なので、arm が無いとログが優先度ヒントで溢れる。
-        PluginCommand::SetVocalSynthPriority { device, playhead_beats } => {
-            tracing::trace!(?device, playhead_beats, "received SetVocalSynthPriority");
-        }
-        // 鍵盤を押すたびに来るので、こちらも catch-all の `info!` に落とさない。
-        PluginCommand::PrepareVocalKeyPreview { device, key, singer_id } => {
-            tracing::trace!(?device, key, singer_id, "received PrepareVocalKeyPreview");
-        }
-        PluginCommand::SetupAraDocument { device, clips, bpm, archive, .. } => {
-            tracing::info!(
-                ?device,
-                n = clips.len(),
-                bpm,
-                has_archive = archive.is_some(),
-                "received SetupAraDocument"
-            );
-        }
-        PluginCommand::UpdateAraRegions { device, regions } => {
-            tracing::info!(?device, n = regions.len(), "received UpdateAraRegions");
-        }
-        other => {
-            tracing::info!(?other, "received command");
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -2340,6 +1257,8 @@ mod tests {
     fn test_host() -> (PluginHost, tmpsc::UnboundedReceiver<PluginEvent>) {
         let (evt_tx, evt_rx) = tmpsc::unbounded_channel();
         let (notify_tx, _notify_rx) = tmpsc::unbounded_channel();
+        let (wake, _inbox) = loop_wake::pair().expect("loop_wake");
+        let notify_tx = NotifySender::new(notify_tx, wake);
         let session = AudioSession {
             shmem_id: String::new(),
             metrics_shmem_id: String::new(),

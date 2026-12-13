@@ -1,0 +1,26 @@
+[package]
+name = "editor_shell"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# workspace.lints は継承しない (理由は root Cargo.toml)。空の表はその明示。
+[lints]
+
+# Linux でだけ中身を持つ (Wayland の入れ子 compositor + 私設 rootless Xwayland。docs/plan_wayland_native.md)。
+[target.'cfg(target_os = "linux")'.dependencies]
+smithay = { workspace = true }
+smithay-client-toolkit = { workspace = true }
+calloop = { workspace = true }
+x11rb = { workspace = true }
+tracing.workspace = true
+libc.workspace = true
+# 試験用の器 (src/bin/es_harness.rs) の log。
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+# tests/wayland.rs: swaymsg の窓の木 (JSON) を読む。
+serde_json.workspace = true

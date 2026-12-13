@@ -113,7 +113,6 @@ FILE-BUDGET | daw_gui/src/app_types.rs                 | 1126 | #71 で device_a
 #    CLAP / VST3 の C ABI 実装と、shmem + ring buffer の往復が 1 ファイルに集まっている。
 #    unsafe の塊なので分割の順序を誤ると危険で、切り方の設計から要る。
 #    いつ消えるか: **未起票**。#76 の完了報告でユーザーへ起票を提案する。
-FILE-BUDGET | daw_plugin_host/src/main.rs             | 1731 | FFI/IPC 実装。未起票
 FILE-BUDGET | daw_plugin_host/src/clap_plugin.rs      | 1598 | FFI/IPC 実装。未起票 r.md #110 (Parallel、docs/plan_parallel.md) で `aux_input_port_count` (sidechain port 数の申告) +6。 r.md #117 (パーノート変調、docs/plan_per_note_modulation.md) で per-note `param_mod` の振り分け (`push_mod_event` へ抽出、 process の入れ子は 8 → 6 段に解消) / `NOTE_END` の収集 / param flag +43。 レビューで per-note 判定を O(n²) → 1 pass の epoch 印に変えて +1。
 FILE-BUDGET | daw_plugin_host/src/vst3_plugin.rs      | 1452 | FFI/IPC 実装。未起票 r.md #110 (Parallel、docs/plan_parallel.md) で `aux_input_port_count` +6。 r.md #117 (パーノート変調) で per-note mod / `End` の読み捨て +6 (VST3 には無い機能を「無視する」 側の分岐)。
 FILE-BUDGET | daw_plugin_host/src/editor_window.rs    | 1452 | FFI/IPC 実装。未起票
@@ -240,7 +239,7 @@ FN-NESTING | daw_gui/src/handler/automation.rs::AppData::move_automation_points 
 FN-NESTING | daw_plugin_host/src/builtin/voicevox.rs::VoicevoxBuiltin::start_synth_thread          | 10/138 | FFI/状態機械。r.md #75 でレンダリングを voicevox_render.rs へ出し 11/173 から下げた。落とし所は「job ループの本体 (retry backoff / coalesce / 報告) も切り出して 6 段以下」。未起票
 FN-NESTING | daw_plugin_host/src/builtin/voicevox.rs::VoicevoxAudioHalf[AudioProcessorHalf]::process | 7/27 | FFI/状態機械。未起票
 FN-NESTING | daw_plugin_host/src/editor_window.rs::editor_wnd_proc                                 | 7/15   | FFI/状態機械。未起票
-FN-NESTING | daw_plugin_host/src/main.rs::PluginHost::poll_editor_close_requests                   | 7/12   | FFI/状態機械。未起票
+FN-NESTING | daw_plugin_host/src/editor_host.rs::PluginHost::poll_editor_close_requests            | 7/12   | FFI/状態機械。未起票 (main.rs から移動しただけ)
 FN-NESTING | daw_plugin_host/src/plugin_scan.rs::scan_system                                       | 7/7    | FFI/状態機械。未起票
 
 # 6. daw_audio のオーディオグラフ構築 / バッファ合成。

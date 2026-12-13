@@ -83,11 +83,11 @@ struct BenchOpts {
 
 /// `--load-bench` の argv を解釈して回す。plugin の load は専用スレッドで行う
 /// (他の one-shot モードと同じ: プラグインが main スレッドを前提にしても壊れない)。
-pub(crate) fn run_from_args() -> Result<()> {
-    let path = std::env::args().nth(2).context("--load-bench needs <path>")?;
-    let target_id = std::env::args().nth(3).unwrap_or_default();
-    let n: usize = std::env::args().nth(4).and_then(|s| s.parse().ok()).unwrap_or(8);
-    let flags: Vec<String> = std::env::args().skip(5).collect();
+pub(crate) fn run_from_args(args: &[String]) -> Result<()> {
+    let path = args.get(2).cloned().context("--load-bench needs <path>")?;
+    let target_id = args.get(3).cloned().unwrap_or_default();
+    let n: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(8);
+    let flags: Vec<String> = args.iter().skip(5).cloned().collect();
     let has = |k: &str| flags.iter().any(|f| f == k);
     let val = |k: &str| flags.iter().find_map(|f| f.strip_prefix(k));
     let opts = BenchOpts {

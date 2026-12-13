@@ -142,3 +142,18 @@ allow = [
 # Cargo.toml の license フィールド + REUSE.toml + scripts/reuse_lint.py が担保する。
 [licenses.private]
 ignore = true
+
+# 依存の取得元 (`make audit` の `cargo deny check sources`)。crates.io と、下の allow-git だけを許す。
+# 同じ許可リストを scripts/lockfile_guard.py の ALLOWED_GIT がネットワーク無しで常に検査し、そちらは
+# 「commit を 40 桁の rev で固定しているか」まで見る (cargo-deny は branch / tag 指定を区別しない)。
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-git = [
+    # 何を: editor_shell (プラグインエディタの Wayland 入れ子 compositor) の smithay。
+    # なぜ: XWM の XDND bridge (src/xwayland/xwm/dnd.rs) が crates.io の版 (0.7.0) にまだ無く、master を
+    #       40 桁の rev で固定して使う (docs/plan_wayland_native.md §4.3 / §13)。git の依存は advisory DB の
+    #       外なので、rev を上げるときは差分を読む。
+    # 見直し: crates.io に XDND の bridge 入りの smithay が出たら乗り換えて、ここと ALLOWED_GIT から外す。
+    "https://github.com/Smithay/smithay",
+]

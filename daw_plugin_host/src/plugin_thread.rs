@@ -18,7 +18,9 @@ use common::protocol::{AudioSession, PluginEvent};
 use tokio::sync::mpsc as tmpsc;
 
 use crate::loop_wake::Wake;
-use crate::{HostMsg, plugin_main_loop};
+use crate::HostMsg;
+use crate::main_loop::plugin_main_loop;
+use crate::shell_link::ShellLink;
 
 /// plugin-main の loop の抜け方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +29,8 @@ pub(crate) enum MainLoopExit {
     Normal,
     /// worker が plugin の `process()` から戻らない (`PluginHost::wedged`)。プロセスを終えて respawn に任せる。
     Wedged,
+    /// 入れ子の compositor (wl-shell / 私設の Xwayland) が使えなくなった (`shell_link`、§11)。プロセスを終えて respawn に任せる。
+    EditorShellLost,
 }
 
 pub(crate) struct PluginThread {
@@ -41,6 +45,7 @@ impl PluginThread {
         session: AudioSession,
         evt_tx: tmpsc::UnboundedSender<PluginEvent>,
         exit_tx: tokio::sync::oneshot::Sender<MainLoopExit>,
+        shell: Option<ShellLink>,
     ) -> Result<Self> {
         let (cmd_tx, cmd_rx) = mpsc::channel::<HostMsg>();
         let (wake_tx, wake_rx) = mpsc::channel::<Result<Wake>>();
@@ -49,17 +54,18 @@ impl PluginThread {
             .name("plugin-main".into())
             .spawn(move || {
                 // 起こす口は plugin-main の上で作る (Windows はこのスレッドの message queue が宛先)。
-                let inbox = match crate::loop_wake::pair() {
+                // plugin-main 自身も同じ口を持つ (プラグインが別スレッドから積む `HostNotify` の後に起こす)。
+                let (wake, inbox) = match crate::loop_wake::pair() {
                     Ok((wake, inbox)) => {
-                        let _ = wake_tx.send(Ok(wake));
-                        inbox
+                        let _ = wake_tx.send(Ok(wake.clone()));
+                        (wake, inbox)
                     }
                     Err(e) => {
                         let _ = wake_tx.send(Err(e));
                         return;
                     }
                 };
-                let _ = exit_tx.send(plugin_main_loop(session, cmd_rx, evt_tx, inbox));
+                let _ = exit_tx.send(plugin_main_loop(session, cmd_rx, evt_tx, inbox, wake, shell));
             })
             .context("failed to spawn plugin-main thread")?;
 
@@ -109,18 +115,32 @@ impl PluginThreadSender {
 /// (`plugin_main_loop` の末尾)。
 pub(crate) fn terminate_wedged(log_guard: impl Sized) -> ! {
     tracing::error!("a plugin worker is wedged in process(); terminating daw_plugin_host so daw_gui respawns it");
+    terminate_now(log_guard, 1)
+}
+
+/// 入れ子の compositor を失った後、プロセスを終える (§11: set_var の後の失敗は session の env へ戻せないので、
+/// 同じプロセスでは続けない)。exit code は wedge と分ける。戻らない。
+pub(crate) fn terminate_editor_shell_lost(log_guard: impl Sized) -> ! {
+    tracing::error!("editor shell lost; terminating daw_plugin_host so daw_gui respawns it");
+    terminate_now(log_guard, EXIT_EDITOR_SHELL_LOST)
+}
+
+/// [`terminate_editor_shell_lost`] の exit code。
+pub(crate) const EXIT_EDITOR_SHELL_LOST: i32 = 3;
+
+fn terminate_now(log_guard: impl Sized, code: i32) -> ! {
     // ログを書き切ってから終える (guard の drop が flush する)。
     drop(log_guard);
     #[cfg(windows)]
     // SAFETY: 自プロセスの擬似 handle を渡すだけ。
     unsafe {
         use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
-        let _ = TerminateProcess(GetCurrentProcess(), 1);
+        let _ = TerminateProcess(GetCurrentProcess(), code as u32);
     }
     #[cfg(unix)]
     // SAFETY: 後始末を通さずにプロセスを終える (戻らない)。
     unsafe {
-        libc::_exit(1);
+        libc::_exit(code);
     }
     // `TerminateProcess` が失敗したときだけここへ来る。
     #[allow(unreachable_code)]

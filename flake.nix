@@ -71,6 +71,15 @@
           # pipewire-sys / libspa-sys (cpal の PipeWire host) が build 時に bindgen で binding を作る。libclang の場所と
           # C の include path を渡す hook。
           rustPlatform.bindgenHook
+          # プラグインエディタの入れ子 compositor (editor_shell) が起こす私設の Xwayland (docs/plan_wayland_native.md §13.3)。
+          xwayland
+          # `make test-wayland` (scripts/wl_headless.sh): 私設の sway headless、toplevel の撮影、仮想の入力。
+          sway
+          grim
+          wlrctl
+          wtype
+          # make test-wayland の D&D の検査: Wayland 側のドラッグ元 / 落とし先 (GTK3)。
+          dragon-drop
         ];
         buildInputs = with pkgs; [
           alsa-lib # cpal / midir (ALSA)
@@ -102,6 +111,10 @@
           export DAW01_TEST_LV2_MDA="${pkgs.mda_lv2}/lib/lv2/mda.lv2"
           # x42 (transport を読むステップシーケンサ / worker を使う畳み込み / X11 の UI)。bundle の親ディレクトリ。
           export DAW01_TEST_LV2_X42="${pkgs.x42-plugins}/lib/lv2"
+          # `make test-wayland` の wgpu を lavapipe に固定する (NVIDIA と lavapipe の両方がある機械で adapter が揺れないように)。
+          export DAW01_TEST_LAVAPIPE_ICD="${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.x86_64.json"
+          # `make test-wayland` の JUCE の 2 段メニューの検査 (daw_plugin_host/tests/editor_shell_surge.rs)。
+          export DAW01_TEST_CLAP_SURGE="${pkgs.surge-xt}/lib/clap/Surge XT.clap"
           # WSLg のときだけ (他の Linux の ALSA の設定は触らない)。
           if [ -S /mnt/wslg/PulseServer ]; then
             export ALSA_CONFIG_PATH="${alsaWslg}"

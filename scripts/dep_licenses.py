@@ -55,6 +55,10 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT = ROOT / "THIRD-PARTY-NOTICES.md"
 # 配布している 3 つの exe のターゲット。ここを変えたら NOTICES も作り直す。
 DEFAULT_TARGET = "x86_64-pc-windows-msvc"
+# 許可リストの検査は、配布物の target に加えて **このリポジトリがビルドしうる target すべて** の和で行う。
+# Linux だけの依存 (pipewire / x11rb / smithay など) を Windows の木だけ見て取りこぼさないため
+# (docs/plan_wayland_native.md §13.2)。NOTICES の一覧は配布物 (DEFAULT_TARGET) だけで作る。
+AUDIT_TARGETS = (DEFAULT_TARGET, "x86_64-unknown-linux-gnu")
 
 LICENSE_FILE_RE = re.compile(r"^(LICENSE|LICENCE|COPYING|COPYRIGHT|NOTICE)([-._].*)?$", re.IGNORECASE)
 
@@ -351,7 +355,12 @@ def main() -> int:
 
     # **許可リストの検査は all-features で行う。** optional dependency のライセンスを
     # 取りこぼさないため (assert_no_alloc / BSD-1-Clause がこれで漏れていた)。
-    audited, _ = reachable_packages(cargo_metadata(args.target, all_features=True))
+    audit_targets = dict.fromkeys((args.target, *AUDIT_TARGETS))
+    by_id: dict[str, dict] = {}
+    for target in audit_targets:
+        for p in reachable_packages(cargo_metadata(target, all_features=True))[0]:
+            by_id[p["id"]] = p
+    audited = list(by_id.values())
     violations = [
         f"{p['name']} {p['version']}: {p.get('license') or '(宣言なし)'}"
         for p in audited
@@ -387,7 +396,7 @@ def main() -> int:
             return 1
         print(
             f"dep-licenses: ok — NOTICES {len(external)} crates (既定 feature) / "
-            f"許可リスト検査 {len(audited)} crates (all-features)."
+            f"許可リスト検査 {len(audited)} crates (all-features、{' + '.join(audit_targets)})."
         )
 
     return 1 if violations else 0

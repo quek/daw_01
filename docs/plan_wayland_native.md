@@ -561,7 +561,7 @@ opt-in の間は `DAW01_WINDOW_BACKEND=wayland` のときだけこの検査を�
 | 前面化 (single-instance) | `focus_window` | §7.4 の token の転送。socket の書式を拡張する |
 | clipboard | arboard (X11) | winit 0.31 の clipboard (§9.2) |
 | smoke test の撮影 | x11rb の GetImage (`smoke_test.rs:552` 以降) | **プロセスの外から撮る**: sway headless の中で daw_gui を `--smoke-test` で起こし、`grim -T` (sway 1.12 の ext-foreign-toplevel-image-capture-source) で窓を撮って同じ判定にかける。smoke test の存在理由は「画面に見えているもの」を測ることなので、wgpu の readback は使わない。niri 26.04 には toplevel の撮影が無いので、Linux の smoke test はこの sway headless の経路だけにし、`make smoke-test` (中で `scripts/wl_headless.sh` を使う) を Linux の入口にする。CLAUDE.md の smoke test の手順は P8 で Linux の行を足す。GetImage は P8 で消す |
-| frame pacing | — | present の直前に `pre_present_notify`。Wayland では Mailbox があれば優先する。隠れた窓で FIFO の present が UI thread を止めないこと (再生中の meter と IPC が止まる恐れ) を P0 で測る (§14) |
+| frame pacing | — | present の直前に `pre_present_notify` を必ず呼ぶ (daw-ui の `WindowBackend` に口を足し、renderer が present の直前に呼ぶ)。present mode は今の AutoVsync (FIFO) のまま。P0 の計測で、これだけで隠れた窓の present が UI thread を止めないと分かった (§14)。隠れている間は `RedrawRequested` が止まる / 間引かれるので、tick など描画以外の処理を描画に乗せていないことを P4 で確かめる |
 | app_id / アイコン | `with_name` を呼んでいない | `with_name(APP_ID)` を本体と preview に付ける。文字列とエディタの扱いは決定 11 |
 | piano roll の warp | `set_cursor_position` | §7.6 |
 
@@ -710,10 +710,12 @@ pub enum EditorNoticeKind { DmabufRejected, ImeUnavailable }
 | zbus | 既存 (rfd 経由) | fcitx5 の橋渡し | MIT [verified] |
 | ashpd | 既存 0.11.1 (rfd 経由) | 本体の export | MIT [verified] |
 
-- feature の統一: winit-x11 は x11rb に `allow-unsafe-code` / `cursor` / `dl-libxcb` / `randr` / `resource_manager` / `sync` / `xinput` / `xkb` /
-  `xfixes` / `extra-traits` を付け、smithay の `xwayland` は `composite` / `xfixes` / `randr` / `res` / `sync` を足す [verified]。`[workspace.dependencies]` に
-  和を宣言しないと、Linux で `cargo run -p daw_gui` と `make build` の feature がずれて daw_gui を毎回 2 回コンパイルする。
-  `scripts/feature_unification_check.sh` は今 Windows の target しか見ないので、`x86_64-unknown-linux-gnu` でも回す (P1 の完了条件)。
+- feature の統一: smithay の `xwayland` は x11rb に `composite` / `randr` / `res` / `sync` を足し、wayland-protocols(-wlr) に `server`、rustix /
+  getrandom / profiling / tracing にも feature を足す。Linux では `cargo build -p daw_gui` と `make build` (editor_shell を含む) で daw_gui の木の feature が
+  8 crate ずれる [verified: P1、`cargo tree --target x86_64-unknown-linux-gnu`]。**ただし Linux では作り直しにならない**: cargo は Linux の実行ファイルを
+  feature の hash ごとに `target/debug/build/daw_gui/<hash>/out/daw_gui-<hash>` へ別に残し、`target/debug/daw_gui` は hardlink を張り替えるだけ
+  [verified: 4 通りが並んで残っている]。最初に 1 回ずつ余分にコンパイルするだけなので、daw_gui に smithay の server 側の feature を背負わせて揃える
+  ことはしない。`scripts/feature_unification_check.sh` は Windows の target (MSVC の exe は hash が付かず 1 つを共有する) だけを見るままにする。
 
 ### 13.2 供給元とライセンスの検査
 
@@ -781,6 +783,15 @@ load-bench を含む全モード・全 OS の起動に入る (§14 P1 の検証)
   同じ renderer、AutoVsync)。niri + NVIDIA で、窓を画面外の列 / 別の workspace へ動かしたとき UI thread が present でどれだけ止まるかを測る。niri は
   画面外の surface にも約 1 秒ごとに frame callback を送る [verified: niri `src/niri.rs:189-192`]。同じものを pixman の sway + lavapipe でも回して
   §17 の未解決 3 に答え、WSI (NVIDIA / Mesa) の差を記録する。止まるなら、present の置き場 (別スレッド、または Mailbox + 自前の pacing) を P4 の設計に入れる。
+- **計測の結果 (2026-12-13)**: wgpu 29.0.3 + winit 0.30.13 の小さな probe (AutoVsync、描き続ける) で、窓を別の workspace へ移して測った。
+
+  | 環境 | `pre_present_notify` なし | あり |
+  |---|---|---|
+  | niri 26.04 + NVIDIA 620.85 (RTX 3070、60 Hz) | 隠れている間、present が毎回約 1,000 ms 止まる (niri の約 1 秒ごとの frame callback を待つ) | present は最大 7.5 ms。`RedrawRequested` が約 1 秒に 1 回に間引かれるが、UI thread は空く |
+  | sway 1.12 headless (pixman) + lavapipe | 隠れている間ずっと present が止まる (12 s で 1 回の present が 12,008 ms) | present は最大 2.4 ms。隠れている間は `RedrawRequested` が来ない。戻すとすぐ 60 fps |
+
+  結論: 別スレッドの present や自前の pacing は要らない。`pre_present_notify` を必ず呼ぶ (§9.3)。present mode はどちらも Mailbox を出すが、
+  変えない (FIFO のままで止まらないため)。
 - 検証: `cargo test -p daw_plugin_host --bin daw_plugin_host host_notify_wakes_plugin_main` (別スレッドから積み、poll が戻ること)、
   `cargo test -p daw_gui --lib child_disconnected_clears_open_guis`、`make check-windows` / `make clippy-windows`、`make arch-lint`。
 
@@ -795,8 +806,8 @@ load-bench を含む全モード・全 OS の起動に入る (§14 P1 の検証)
   `--editor-shell nested`、`shell_link.rs`。daw_gui からは届かない (`--editor-selftest` からしか使わない) が、`#[tokio::main]` の撤去は全モードに入る。
 - 基盤 (§15): `scripts/wl_headless.sh` / `scripts/test_wayland.sh`、`make test-wayland`、試験用の X client、devShell の追加物。
 - 依存の作業: smithay の git、sctk 0.21、calloop 0.14、x11rb 0.14 が Cargo.lock に入るのはこの段階なので、`make audit` / `make license-check`
-  (Linux の target を足した和集合)、`deny.toml` の `[sources]`、`lockfile_guard.py` の git の検査、`[workspace.dependencies]` の feature の和、
-  feature_unification_check の Linux 版をここで済ませる (§13)。`TEST_PKG_NAMES` と `members` に editor_shell、`arch_lint.sh` の `rs_dirs` と
+  (Linux の target を足した和集合)、`deny.toml` の `[sources]`、`lockfile_guard.py` の git の検査をここで済ませる (§13)。feature の和と
+  feature_unification_check の Linux 版は、Linux では作り直しが起きないと確かめたので行わない (§13.1)。`TEST_PKG_NAMES` と `members` に editor_shell、`arch_lint.sh` の `rs_dirs` と
   common 依存の検査に editor_shell を足す。CLAUDE.md の Development Workflow に `make test-wayland` を 1 行足す。
 - 自動の検証 (`make test-wayland`): 私設の sway headless の中で、試験用の X client (既知の色の 400x300 の窓) を出し、
   - toplevel が 1 枚あって app_id が正しい / `grim -T` の画素が正しい / 仮想ポインタのクリックが正しい座標で X に届く / ✕ で `WM_DELETE_WINDOW` が届く /
@@ -808,6 +819,13 @@ load-bench を含む全モード・全 OS の起動に入る (§14 P1 の検証)
 - 回帰: `--probe-vst3` / `--probe-clap` / `--scan-plugins` / `--ara-selftest` / `--load-bench` と通常起動 (既存の起動系テスト 1 本)、`make check-windows` /
   `make clippy-windows`、`make arch-lint`。
 - 実機: niri で `daw_plugin_host --editor-shell nested --editor-selftest <Surge XT>` / Vital を開き、2 段メニューも含めて目視で sign-off。
+- **状態 (2026-12-13)**: 実装と自動の検証は済み、実機の sign-off 待ち (未 commit)。`make test-wayland` は editor_shell 3 本
+  (画素・app_id・クリック座標・✕・親の外の override-redirect / popup の寿命 / NUL と 8 KiB の title)、daw_plugin_host 5 本 (SIGTERM に耐え
+  kill -9 で Xwayland が 1 秒以内に消える / 普通の終了で両方終わる / 親に繋げないと none / reparent の下のホスト起点リサイズがプラグインに届く /
+  Surge XT の 2 段メニューが 1 段目に接して出て compositor にずらされない) がすべて通る。エディタ役は x42 fil4 (LV2 の X11 UI) と Surge XT
+  (devShell が `DAW01_TEST_LV2_X42` / `DAW01_TEST_CLAP_SURGE` で渡す)。回帰は `--probe-clap` / `--scan-plugins` / `--load-bench` と
+  daw_gui の起動 (device_chain_smoke)、`make clippy` / `check-windows` / `clippy-windows` / `arch-lint` / `license-check` / `audit`
+  (sources の canary で発火も確認)。`--ara-selftest` は Linux に ARA のプラグインが無く、引数の解釈まで。
 
 ### P2 D&D の spike (約 900)
 
@@ -819,6 +837,20 @@ load-bench を含む全モード・全 OS の起動に入る (§14 P1 の検証)
 - 合否の基準: 両方向で path が届き、どちらの失敗でも接続 B が残ること。Wayland → X が成り立たなければ §8.1 の fallback (drop の時点で一度に送る) に、
   X → Wayland が成り立たなければ catcher 方式に切り替え、§8.1 を書き換える。
 - `XdndStatus` → `Source::accepted` の upstream patch をここで出し、merge までの時間を稼ぐ。
+- **状態 (2026-12-13、実装と自動の検証は済み)**: 両方向とも**合成の drag を使わず、`DndFocus` を直に呼ぶ形 / `DnDGrab` に Handoff の focus を渡す形**で成り立った
+  (`editor_shell/src/dnd.rs` / `focus.rs`)。`make test-wayland` の 4 本: Wayland → X で uri-list が届く / 受け手が拒む・XDND を話さない窓・落とさずに
+  外へ出る、のどれでも接続 B が切れず次の drag が通る / X → Wayland で path が届く / 外の何もない所で離しても接続が切れない。
+  - Wayland → X: `ParentOfferSource` は §8.1 の通り。finish の条件を満たしたときだけ `offer.finish` する。XWM が `accepted` を呼ばない件は
+    pin した rev でも同じ (`handle_status`) で、エディタのどこの上でも accept のカーソルが出る。受け手の拒否は drop の後の `cancel` で分かる
+    (試験で確認)。**upstream への patch の提出はユーザーの操作が要るので未提出** (外部への公開になる)。
+  - X → Wayland で**設計に無かった事実**: smithay の XWM の proxy は `Source::choose_action` が None のあいだ `XdndStatus` で「受けない」と返し、X の source は
+    release で XdndDrop ではなく XdndLeave を送る (drag は成立せず cancel)。親へ drag を渡した後は X の grab に motion が届かず XdndStatus は最初の 1 回だけ
+    なので、**渡す前に `choose_action(Copy)` を呼んでおく**必要がある (`handoff_enter`)。親の drag の release は入れ子へ来ないので、結末
+    (dnd_dropped / cancelled) で入れ子の pointer に release を合成して `DnDGrab` と X の source を終わらせる。この間は親の pointer の leave で
+    focus を外さない (外すと `DnDGrab` が offer を捨てて必ず cancel になる)。
+  - 既知の穴: Handoff の判定は「button を押したまま、その toplevel の矩形の外」なので、popup (別の親 surface) の上は外と読む。JUCE の menu 項目を drag する
+    ような操作は P6 で見直す。HiDPI の比は P6。
+  - 試験の道具は dragon-drop (GTK3、nixpkgs)。`GDK_BACKEND=x11` を付けると X 側の source になる。
 
 ### P3 winit 0.31 へ移行 (挙動は変えない)、DnD の中立 event、clipboard の非同期化 (約 1,100)
 
@@ -1028,8 +1060,10 @@ activation・IME を含まない)、WDL の bridge と delegate で 6,809、wini
 - **Windows への波及**: winit 0.31 への移行と clipboard の非同期化は、Windows の proxy の型、owner の渡し方、HWND の型、IDropTarget の event、paste の全呼び口に
   及ぶ。Windows の `SHDoDragDrop` と winit の `IDropTarget` の相互作用 (handler が stack に乗っている間は buffer される) は偶然に支えられていて脆い。
   `OwnDragSession` で偶然に頼らない形にし、Windows の実機で sign-off する。
-- **frame pacing**: Wayland の FIFO で、隠れた窓の present が UI thread を止める恐れ (meter と IPC が止まる)。compositor の方針より WSI (NVIDIA / Mesa) が支配的で、
-  sway headless の合格は NVIDIA の挙動を保証しない。P0 と P4 で実機を測る。
+- **frame pacing** (P0 で測った。§14 の P0): `pre_present_notify` を呼ばない FIFO の present は、隠れた窓で UI thread を止める (niri + NVIDIA で毎回
+  約 1 秒、sway で隠れている間ずっと)。`pre_present_notify` を呼べば止まらない (winit が frame callback まで次の `RedrawRequested` を遅らせる)。
+  残るリスク: 隠れている間は `RedrawRequested` が来ない (sway) か 1 秒に 1 回 (niri) になるので、描画に乗せている描画以外の処理 (tick など) が
+  止まらないことを P4 で確かめる。
 - **GNOME の DnD はキーを消費する**: OS の drag の間は修飾キーと Esc がアプリに届かず、修飾キーの途中の押し替えが効かない (§8.2 / §8.3)。
   決定 5 の帰結。drop の直後に古い修飾キーが残るかは未確認 (P7)。
 - **プラグインの IME**: fcitx5 の橋渡しは verified だが、効くのは XIM を使う client だけ。ibus の経路は inferred。
@@ -1046,7 +1080,8 @@ activation・IME を含まない)、WDL の bridge と delegate で 6,809、wini
 
 1. GNOME と KDE で、親付きのエディタが open のときに focus を取るか (ソースからは取ると読める。P4 / P5 の mutter --headless / kwin --virtual と実機で確かめる)。
 2. Wayland には skip_taskbar が無い。別プロセスが作るエディタの toplevel が KDE の task manager でどう出るか (GNOME は親の app にまとめる)。決定 11 と結び付く。
-3. pixman の sway headless 上で、client 側の wgpu (lavapipe) が present できるか (P0)。
+3. ~~pixman の sway headless 上で、client 側の wgpu (lavapipe) が present できるか (P0)。~~ **答え (P0、2026-12-13)**: できる (llvmpipe の Vulkan、Mailbox / Fifo / Immediate)。
+   計測は §14 の P0 の「計測の結果」。
 4. プラグインが portal 経由で出す dialog の親 (`x11:<:N の XID>`) は session 側で解決できない。yabridge / Wine のエディタが私設 :N 上で今と同じ埋め込みとして
    動くか (P6)。
 5. Xwayland の死をプラグインの Xlib の IO error handler が先に拾ってプロセスを exit させたとき、daw_gui での帰属 (note_crashed) が誤りうる。頻度はバグか crash の

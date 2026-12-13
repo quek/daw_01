@@ -949,6 +949,9 @@ impl AppData {
                     let cur = &mut app.cur;
                     cur.load_report.note_crashed(cur.pipc.pending_plugin_loads.drain().map(|(device, _)| device));
                     cur.pipc.loaded_devices.clear();
+                    // エディタ窓は落ちた host と一緒に消えた。帳簿に「開いている」が残ると、次の GUI ボタンが
+                    // 「閉じる」として扱われ、2 回押さないと開かない。
+                    cur.pipc.open_plugin_guis.clear();
                 });
                 // host が消えた時点で **全** device が未ロードなので、「一部だけ
                 // 未ロード」を示す失敗 entry は誤情報になる (respawn すれば
@@ -1203,5 +1206,20 @@ mod plugin_params_panel_tests {
 
         app.cur.selection.selected_track_ids.clear();
         assert!(app.inspector_plugin_params(device_id).is_none(), "カーソルトラックに居ない device は出さない");
+    }
+}
+
+#[cfg(test)]
+mod child_disconnect_tests {
+    use common::protocol::PluginEvent;
+
+    /// daw_plugin_host が落ちたら、エディタ窓を「開いている」とした帳簿も消える (エディタは host と一緒に消えた)。
+    /// 残すと、次に GUI ボタンを押したときに「閉じる」として扱われ、2 回押さないと開かない。
+    #[test]
+    fn child_disconnected_clears_open_guis() {
+        let mut app = crate::test_support::headless_app();
+        app.cur.pipc.open_plugin_guis.insert(7, "Synth".into());
+        app.dispatch_plugin_event(PluginEvent::ChildDisconnected);
+        assert!(app.cur.pipc.open_plugin_guis.is_empty());
     }
 }

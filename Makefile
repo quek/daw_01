@@ -1,4 +1,4 @@
-.PHONY: help build run test test-nolaunch test-rt test-real-vst3 preflight-no-app gates clippy check-windows clippy-windows license-check audit arch-lint clean release run-release fmt check fetch-ffmpeg fetch-ffmpeg-force ffmpeg-mirror test-worktree-rm worktree-rm-gate worktree-rm worktree-rm-merged
+.PHONY: help build run test test-nolaunch test-rt test-real-vst3 test-wayland preflight-no-app gates clippy check-windows clippy-windows license-check audit arch-lint clean release run-release fmt check fetch-ffmpeg fetch-ffmpeg-force ffmpeg-mirror test-worktree-rm worktree-rm-gate worktree-rm worktree-rm-merged
 
 # ライセンス検査スクリプト用の Python (stdlib のみ)。Windows の公式インストーラは
 # `python`、Linux / macOS は `python3` が正なので、あるほうを使う。
@@ -196,7 +196,7 @@ RUN_PKGS := -p daw_gui -p daw_audio -p daw_plugin_host
 # common / daw-ui-platform / daw-ui-renderer は RUN_PKGS には無いが実テストを持つので必須
 # (欠かすとカバレッジが静かに落ちる)。ara-sys は #[test] 0 個なので対象外。
 # 新規 member 追加/初めて #[test] を足すときはこの列挙も更新すること。
-TEST_PKG_NAMES := common daw_gui daw_audio daw_plugin_host \
+TEST_PKG_NAMES := common daw_gui daw_audio daw_plugin_host editor_shell \
                   daw-ui-platform daw-ui-renderer daw-ui-core \
                   daw-ui-example-sample-edit-ops
 TEST_PKGS := $(patsubst %,-p %,$(TEST_PKG_NAMES))
@@ -245,6 +245,8 @@ help:
 	@echo "  make test-rt       RT (audio thread) の無確保検査 (test / test-nolaunch から呼ばれる)"
 	@echo "  make test-real-vst3 DAW01_TEST_VST3_<名前>=<.vst3 のパス> ..."
 	@echo "                     実物の VST3 を読む検査 (env が欠けていれば落ちる。test の最後でも回る)"
+	@echo "  make test-wayland [DAW01_TEST_CLAP_SURGE=<.clap>]"
+	@echo "                     入れ子のエディタ (editor_shell) を私設の sway headless で検査 (Linux。test の最後でも回る)"
 	@echo "  make clippy        clippy をエラー扱いで走らせる"
 	@echo "  make gates         常設ゲート (license-check + lockfile-guard + audit スタンプ + feature の揃い)"
 	@echo "                     clippy / test / test-nolaunch の前提条件。単体でも打てる"
@@ -312,6 +314,7 @@ preflight-no-app:
 test: preflight-no-app gates build test-rt
 	PATH="$(CURDIR)/target/debug:$$PATH" cargo test $(TEST_PKGS) --features daw_gui/script
 	@$(BASH) "$(CURDIR)/scripts/test_real_vst3.sh" --if-configured
+	@$(BASH) "$(CURDIR)/scripts/test_wayland.sh" --if-configured
 
 # 実物の VST3 (商用プラグイン) を読む検査。`#[ignore]` なので素の `cargo test` では回らない。
 # 対象と env の対応・`-- --ignored` の付け方は scripts/test_real_vst3.sh が SSoT
@@ -333,6 +336,13 @@ export DAW01_TEST_VST3_MCOMPRESSOR
 endif
 test-real-vst3: preflight-no-app build
 	@$(BASH) "$(CURDIR)/scripts/test_real_vst3.sh"
+
+# プラグインエディタの入れ子 compositor (editor_shell / `--editor-shell nested`) の検査。私設の sway headless の中で回す
+# (ユーザーの session と daw_gui には触らない)。`#[ignore]` なので素の `cargo test` では回らない。前提と env の扱いは
+# scripts/test_wayland.sh が SSoT (欠けていれば落ちる。`make test` の最後は「そろっている分だけ回し、残りを表示」)。
+# Surge XT の 2 段メニューの検査は `make test-wayland DAW01_TEST_CLAP_SURGE=<Surge XT.clap>`。
+test-wayland: preflight-no-app gates build
+	@$(BASH) "$(CURDIR)/scripts/test_wayland.sh"
 
 # 起動を伴わない検証だけを回す。`make test` が前提条件で止まる状況 (実機を触っている
 # 最中) でも安全に通せる。対象 target は上の DAW_GUI_SAFE_TESTS が基準から導く。
@@ -404,7 +414,7 @@ audit:
 	"$(PYTHON)" scripts/lockfile_guard.py --self-test
 	"$(PYTHON)" scripts/lockfile_guard.py
 	@command -v cargo-deny >/dev/null 2>&1 || { 		echo "ERROR: cargo-deny が入っていません。advisories の検査は skip しません。" >&2; 		echo "       インストール: cargo install --locked cargo-deny" >&2; 		exit 1; 	}
-	cargo deny --all-features check advisories
+	cargo deny --all-features check advisories sources
 	@$(PYTHON) -c "import hashlib,pathlib,sys; p=pathlib.Path('$(AUDIT_STAMP)'); p.parent.mkdir(parents=True,exist_ok=True); p.write_text(hashlib.sha256(pathlib.Path('Cargo.lock').read_bytes()).hexdigest())"
 	@echo "audit: OK (Cargo.lock の監査済みスタンプを更新しました)"
 

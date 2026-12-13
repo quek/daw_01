@@ -1,0 +1,274 @@
+//! wl-shell のスレッド: 1 本の calloop で、入れ子の Display (server)・接続 B (client)・XWM・plugin-main からの
+//! 指示を回す。互いを同期で待たない (§3.2)。
+
+use std::panic::AssertUnwindSafe;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use calloop::generic::Generic;
+use calloop::ping::PingSource;
+use calloop::{EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction};
+use smithay::input::{Seat, SeatState};
+use smithay::output::Output;
+use smithay::reexports::wayland_server::protocol::wl_callback::WlCallback;
+use smithay::reexports::wayland_server::{Client, Display, DisplayHandle};
+use smithay::wayland::compositor::CompositorState;
+use smithay::wayland::xwayland_shell::XWaylandShellState;
+use smithay::xwayland::{X11Wm, XWaylandEvent};
+use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
+use tracing::{error, info, warn};
+
+use crate::nested;
+use crate::parent::Parent;
+use crate::popup::Win;
+use crate::startup::Prepared;
+use crate::{ShellCmd, ShellEvent};
+
+/// map 前・role の無い surface の frame callback を合成する間隔 (§6.2)。親の output の refresh に寄せる。
+const SYNTH_FRAME_INTERVAL: Duration = Duration::from_millis(16);
+
+/// wl-shell → plugin-main の通知口。積んでから起こす。
+pub(crate) struct Link {
+    pub tx: mpsc::Sender<ShellEvent>,
+    pub wake: Box<dyn Fn() + Send>,
+}
+
+impl Link {
+    pub fn send(&self, e: ShellEvent) {
+        if self.tx.send(e).is_ok() {
+            (self.wake)();
+        }
+    }
+}
+
+/// wl-shell の状態。server 側 (入れ子) と client 側 (親) の両方の handler をこの 1 つの型に実装する。
+pub(crate) struct Shell {
+    pub dh: DisplayHandle,
+    pub compositor: CompositorState,
+    pub xwl_shell: XWaylandShellState,
+    pub seat_state: SeatState<Shell>,
+    pub seat: Seat<Shell>,
+    pub output: Output,
+    pub xwm: Option<X11Wm>,
+    pub xwayland_client: Client,
+    pub p: Parent,
+    /// :N の X 窓のうち、親側に出している / 出そうとしているもの (toplevel と popup)。
+    pub wins: Vec<Win>,
+    /// map 済みとして XWM から通知された X 窓 (toplevel は map_window_notify、override-redirect は mapped)。
+    pub mapped: Vec<u32>,
+    /// 直近に hover / focus した toplevel (popup の親の既定。§6.4)。
+    pub last_toplevel: Option<u32>,
+    /// 親へ流さない (流せない) surface の frame callback。SYNTH_FRAME_INTERVAL ごとに done を合成する。
+    pub synth_frames: Vec<WlCallback>,
+    synth_armed: bool,
+    /// 親が map されるまで保留している override-redirect 窓 (popup の木の規則 4)。
+    pub pending_popups: Vec<smithay::xwayland::X11Surface>,
+    /// pointer が乗っている X 窓。
+    pub pointer_target: Option<smithay::xwayland::X11Surface>,
+    /// 押されている pointer の button (evdev の code)。親の drag の結末で release を合成するのに要る。
+    pub held_button: Option<u32>,
+    /// 親へ受け渡した X の drag (§8.1、`dnd.rs`)。
+    pub handoff: Option<crate::dnd::Handoff>,
+    /// 親の drag が入れ子の X 窓の上にある間の状態 (§8.1、`dnd.rs`)。
+    pub incoming: Option<crate::dnd::IncomingDrag>,
+    /// 親の wl_pointer.frame まで溜める axis。
+    pub axis: Option<smithay::input::pointer::AxisFrame>,
+    /// override-redirect 窓を動かすための :N への接続 (XWM の接続は外に出ないので別に持つ)。
+    pub x_conn: Option<x11rb::rust_connection::RustConnection>,
+    pub handle: LoopHandle<'static, Shell>,
+    signal: LoopSignal,
+    pub link: Link,
+    exit_reason: Option<String>,
+}
+
+/// panic を拾って `Exited` に変える (wl-shell の panic で plugin_host ごと落とさない)。
+pub(crate) fn run_guarded(prepared: Prepared, cmds: mpsc::Receiver<ShellCmd>, ping: PingSource, link: Link) {
+    let tx = link.tx.clone();
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| run(prepared, cmds, ping, link)));
+    let reason = match result {
+        Ok(Ok(reason)) => reason,
+        Ok(Err(e)) => Some(e),
+        Err(p) => Some(format!("wl-shell が panic した: {}", panic_message(&p))),
+    };
+    if let Some(r) = &reason {
+        error!(reason = %r, "wl-shell exited");
+    }
+    // wake は Link と一緒に run の中で drop 済み。通知は積むだけ (plugin-main は次の周回で拾う)。
+    let _ = tx.send(ShellEvent::Exited { reason });
+}
+
+fn panic_message(p: &Box<dyn std::any::Any + Send>) -> String {
+    p.downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| p.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "(不明)".into())
+}
+
+fn run(
+    prepared: Prepared,
+    cmds: mpsc::Receiver<ShellCmd>,
+    ping: PingSource,
+    link: Link,
+) -> Result<Option<String>, String> {
+    let Prepared { conn, globals, mut queue, display, xwayland, xwayland_client, .. } = prepared;
+    let mut event_loop: EventLoop<'static, Shell> = EventLoop::try_new().map_err(|e| e.to_string())?;
+    let handle = event_loop.handle();
+    let dh = display.handle();
+    let qh = queue.handle();
+    let p = Parent::bind(conn.clone(), &globals, qh).map_err(|e| e.to_string())?;
+    let (compositor, xwl_shell, seat_state, seat, output) = nested::create_globals(&dh);
+    let mut shell = Shell {
+        dh: dh.clone(),
+        compositor,
+        xwl_shell,
+        seat_state,
+        seat,
+        output,
+        xwm: None,
+        xwayland_client,
+        p,
+        wins: Vec::new(),
+        mapped: Vec::new(),
+        last_toplevel: None,
+        synth_frames: Vec::new(),
+        synth_armed: false,
+        pending_popups: Vec::new(),
+        pointer_target: None,
+        held_button: None,
+        handoff: None,
+        incoming: None,
+        axis: None,
+        x_conn: None,
+        handle: handle.clone(),
+        signal: event_loop.get_signal(),
+        link,
+        exit_reason: None,
+    };
+    // 親の output の大きさを入れ子の output に写してから Xwayland を走らせる。
+    queue.roundtrip(&mut shell).map_err(|e| e.to_string())?;
+    shell.sync_output_from_parent();
+    WaylandSource::new(conn, queue).insert(handle.clone()).map_err(|e| e.to_string())?;
+    insert_display(&handle, display)?;
+    insert_xwayland(&handle, &dh, xwayland)?;
+    insert_commands(&handle, cmds, ping)?;
+    event_loop
+        .run(None, &mut shell, |s| {
+            if let Err(e) = s.dh.flush_clients() {
+                warn!(%e, "flush to Xwayland failed");
+            }
+            if let Err(e) = s.p.conn.flush() {
+                s.fail(format!("接続 B への送信に失敗: {e}"));
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(shell.exit_reason.take())
+}
+
+fn insert_display(handle: &LoopHandle<'static, Shell>, display: Display<Shell>) -> Result<(), String> {
+    let source = Generic::new(display, Interest::READ, Mode::Level);
+    handle
+        .insert_source(source, |_, display, shell| {
+            // SAFETY: Display を drop しない (calloop の Generic が持ち続ける)。
+            let display = unsafe { display.get_mut() };
+            if let Err(e) = display.dispatch_clients(shell) {
+                shell.fail(format!("入れ子の Display の dispatch に失敗: {e}"));
+            }
+            Ok(PostAction::Continue)
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+fn insert_xwayland(
+    handle: &LoopHandle<'static, Shell>,
+    dh: &DisplayHandle,
+    xwayland: smithay::xwayland::XWayland,
+) -> Result<(), String> {
+    let dh = dh.clone();
+    let wm_handle = handle.clone();
+    handle
+        .insert_source(xwayland, move |event, _, shell| match event {
+            XWaylandEvent::Ready { x11_socket, display_number } => {
+                let client = shell.xwayland_client.clone();
+                match X11Wm::start_wm(wm_handle.clone(), &dh, x11_socket, client) {
+                    Ok(wm) => shell.on_xwm_started(wm, display_number),
+                    Err(e) => shell.fail(format!("XWM を始められない: {e}")),
+                }
+            }
+            XWaylandEvent::Error => shell.fail("Xwayland が起動中に終わった".into()),
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+fn insert_commands(
+    handle: &LoopHandle<'static, Shell>,
+    cmds: mpsc::Receiver<ShellCmd>,
+    ping: PingSource,
+) -> Result<(), String> {
+    handle
+        .insert_source(ping, move |_, _, shell| {
+            // MapRequest の処理の途中でも try_recv で drain できるよう、素の mpsc を使う (§3.2 の 1)。
+            while let Ok(cmd) = cmds.try_recv() {
+                match cmd {
+                    ShellCmd::Shutdown => shell.signal.stop(),
+                }
+            }
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+impl Shell {
+    /// XWM が動き出した: popup を動かす X の接続 (`x_conn`) を張って、plugin-main へ Ready を送る。
+    fn on_xwm_started(&mut self, wm: X11Wm, display_number: u32) {
+        info!(display_number, "XWM started");
+        self.xwm = Some(wm);
+        match x11rb::rust_connection::RustConnection::connect(Some(&format!(":{display_number}"))) {
+            Ok((conn, _)) => self.x_conn = Some(conn),
+            Err(e) => warn!(%e, "popup を動かす X の接続を作れない"),
+        }
+        self.link.send(ShellEvent::Ready);
+    }
+
+    /// 続けられない失敗。理由を残して loop を止める (Exited で plugin-main へ届く)。
+    pub fn fail(&mut self, reason: String) {
+        if self.exit_reason.is_none() {
+            self.exit_reason = Some(reason);
+        }
+        self.signal.stop();
+    }
+
+    /// 親へ流せない frame callback を預かり、合成の timer を必要なら仕掛ける。
+    pub fn defer_frames(&mut self, cbs: Vec<WlCallback>) {
+        if cbs.is_empty() {
+            return;
+        }
+        self.synth_frames.extend(cbs);
+        if self.synth_armed {
+            return;
+        }
+        self.synth_armed = true;
+        let timer = calloop::timer::Timer::from_duration(SYNTH_FRAME_INTERVAL);
+        let inserted = self.handle.insert_source(timer, |_, _, shell| {
+            shell.synth_armed = false;
+            let now = now_ms();
+            for cb in shell.synth_frames.drain(..) {
+                cb.done(now);
+            }
+            calloop::timer::TimeoutAction::Drop
+        });
+        if let Err(e) = inserted {
+            warn!(%e, "frame の合成 timer を仕掛けられない");
+            self.synth_armed = false;
+        }
+    }
+}
+
+/// wl_callback.done に渡す ms (単調増加なら何でもよい)。
+pub(crate) fn now_ms() -> u32 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: ts は有効な書き込み先。
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    (ts.tv_sec as u64 * 1000 + ts.tv_nsec as u64 / 1_000_000) as u32
+}

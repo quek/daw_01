@@ -64,7 +64,7 @@ list_empty_dirs() {
     "$PY" scripts/empty_dirs.py || printf '%s\n' "$EMPTYDIR_BROKEN"
 }
 
-rs_dirs="common/src daw_gui/src daw_audio/src daw_plugin_host/src ui/crates"
+rs_dirs="common/src daw_gui/src daw_audio/src daw_plugin_host/src editor_shell/src ui/crates"
 
 # --- 正規表現にバックスラッシュを使わない (2026-08-22 発覚の偽グリーン対策) ---
 # MSYS2 の make は `/usr/bin/bash` を **MSYS2 側の bash** に解決する (実測:
@@ -672,6 +672,12 @@ record KEY-COLLISION grep "関数キーが衝突 (2 関数が 1 つの天井を�
 #    HTTP / GUI / スキャナ系の重量依存を持たない。
 hits=$(grep -HnE '^(reqwest|rfd|image|winit|wgpu)[^A-Za-z0-9_-]' common/Cargo.toml 2>/dev/null || true)
 record COMMON-DEPS grep "common に域外依存 (GUI/HTTP へ移設する):" "$hits"
+
+# 11b. editor_shell (プラグインエディタの入れ子 compositor) は common に依存しない = DAW のドメイン知識を持たない
+#     (docs/plan_wayland_native.md §3.3)。plugin_host との境界は ShellCmd / ShellEvent だけ。
+[ -f editor_shell/Cargo.toml ] || { printf 'arch-lint: [SELF-BROKEN] editor_shell/Cargo.toml が無い (check EDITOR-SHELL-DEPS の前提)\n' >&2; exit 1; }
+hits=$(grep -HnE '^common[^A-Za-z0-9_-]' editor_shell/Cargo.toml 2>/dev/null || true)
+record EDITOR-SHELL-DEPS grep "editor_shell が common に依存 (ドメイン知識は daw_plugin_host 側に置く):" "$hits"
 
 # 12. daw-ui core のドメイン知識 (不変条件 8、S4 以降 0 が期待値)。
 #    行頭コメント (`//` `///` `//!`) 内の言及 (撤去の履歴・rationale 説明) は実装では

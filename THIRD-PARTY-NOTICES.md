@@ -3,7 +3,7 @@
 **このファイルは生成物です。手で編集しないでください。**
 再生成: `python scripts/dep_licenses.py --write` (`make license-check` が鮮度を検査します)
 
-daw_gui / daw_audio / daw_plugin_host に取り込まれる Rust クレート **391 件** のライセンス一覧です。
+daw_gui / daw_audio / daw_plugin_host に取り込まれる Rust クレート **393 件** のライセンス一覧です。
 依存グラフは `cargo metadata --filter-platform x86_64-pc-windows-msvc --locked` の `resolve` から、normal と build のエッジだけを辿って求めています (dev-dependencies は配布物に入らないので除外)。
 
 crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / VST 3 / CLAP / VOICEVOX) の帰属は [`NOTICE`](NOTICE) にあります。daw_01 自身のライセンスは [`LICENSE`](LICENSE) (GPL-3.0-or-later)。
@@ -12,7 +12,7 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 
 | 件数 | ライセンス (SPDX) |
 |---:|---|
-| 184 | `MIT OR Apache-2.0` |
+| 186 | `MIT OR Apache-2.0` |
 | 74 | `MIT` |
 | 22 | `Apache-2.0 OR MIT` |
 | 18 | `Unicode-3.0` |
@@ -238,9 +238,11 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | primal-check | 0.3.4 | `MIT OR Apache-2.0` | link | <https://github.com/huonw/primal> |
 | proc-macro2 | 1.0.106 | `MIT OR Apache-2.0` | link | <https://github.com/dtolnay/proc-macro2> |
 | profiling | 1.0.17 | `MIT OR Apache-2.0` | link | <https://github.com/aclysma/profiling> |
+| profiling-procmacros | 1.0.18 | `MIT OR Apache-2.0` | link | <https://github.com/aclysma/profiling> |
 | pxfm | 0.1.29 | `BSD-3-Clause OR Apache-2.0` | link | <https://github.com/awxkee/pxfm> |
 | quick-error | 2.0.1 | `MIT/Apache-2.0` | link | <http://github.com/tailhook/quick-error> |
 | quote | 1.0.45 | `MIT OR Apache-2.0` | link | <https://github.com/dtolnay/quote> |
+| rand_core | 0.10.1 | `MIT OR Apache-2.0` | link | <https://github.com/rust-random/rand_core> |
 | range-alloc | 0.1.5 | `MIT OR Apache-2.0` | link | <https://github.com/gfx-rs/range-alloc> |
 | rangemap | 1.7.1 | `MIT/Apache-2.0` | link | <https://github.com/jeffparsons/rangemap> |
 | raw-window-handle | 0.6.2 | `MIT OR Apache-2.0 OR Zlib` | link | <https://github.com/rust-windowing/raw-window-handle> |

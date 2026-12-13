@@ -1007,6 +1007,19 @@ fn drop_repeat_releases(events: &mut Vec<Event>) {
 }
 
 /// 窓のサイズが変わった (WM のドラッグ / こちらの `configure`)。矯正して、プラグインへ通知する。
+/// プラグインの矯正 (`first`) が compositor の渡した大きさ (`offered`) をはみ出したとき、収まる倍率に縮めてもう一度矯正する。
+/// アスペクト比を保つプラグインは高さ基準で幅を広げる (niri のタイルの縦長の窓で 1256x1374 → 2205x1374) ので、そのままでは
+/// X 窓が toplevel より大きくなって右側が見えなくなる。2 回目も収まらなければ縮めた値を使う。
+fn fit_within(offered: (u32, u32), first: (u32, u32), constrain: impl Fn(u32, u32) -> (u32, u32)) -> (u32, u32) {
+    if first.0 <= offered.0 && first.1 <= offered.1 {
+        return first;
+    }
+    let scale = (f64::from(offered.0) / f64::from(first.0)).min(f64::from(offered.1) / f64::from(first.1));
+    let shrunk = ((f64::from(first.0) * scale) as u32, (f64::from(first.1) * scale) as u32);
+    let second = constrain(shrunk.0, shrunk.1);
+    if second.0 <= offered.0 && second.1 <= offered.1 { second } else { shrunk }
+}
+
 fn on_configure(x: &X11, shared: &EditorShared, now: (u32, u32)) {
     shared.geometry_changed_at.set(Some(Instant::now()));
     if now == shared.size.get() {
@@ -1019,7 +1032,11 @@ fn on_configure(x: &X11, shared: &EditorShared, now: (u32, u32)) {
         return;
     }
     let Some(sizer) = shared.sizer() else { return };
-    let constrained = sizer.constrain_client_size(now.0, now.1);
+    let mut constrained = sizer.constrain_client_size(now.0, now.1);
+    if crate::shell_link::mode() == crate::shell_link::EditorShellMode::Nested {
+        // 入れ子では compositor が渡す大きさ (タイル / 画面の端) が上限。
+        constrained = fit_within(now, constrained, |w, h| sizer.constrain_client_size(w, h));
+    }
     if constrained != now {
         // 矯正で変わった: 窓を直す (戻ってくる `ConfigureNotify` は上の「同じサイズ」で止まる)。
         tracing::debug!(target: RESIZE_TARGET, from = ?now, to = ?constrained, "editor resize constrained by the plugin");
@@ -1028,5 +1045,31 @@ fn on_configure(x: &X11, shared: &EditorShared, now: (u32, u32)) {
     }
     if sizer.plugin_view_size() != Some(constrained) {
         sizer.notify_client_size(constrained.0, constrained.1);
+    }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::fit_within;
+
+    /// 16:9 を保つプラグインの矯正 (高さ基準で幅を決める)。
+    fn aspect(w: u32, h: u32) -> (u32, u32) {
+        let _ = w;
+        (h * 16 / 9, h)
+    }
+
+    #[test]
+    fn aspect_locked_plugin_is_shrunk_into_a_tall_tile() {
+        let offered = (1256, 1374);
+        let first = aspect(offered.0, offered.1);
+        assert!(first.0 > offered.0, "前提: 矯正が幅をはみ出す");
+        let fit = fit_within(offered, first, aspect);
+        assert!(fit.0 <= offered.0 && fit.1 <= offered.1, "{fit:?}");
+        assert!(fit.0 >= offered.0 - 2, "幅いっぱいまで使う: {fit:?}");
+    }
+
+    #[test]
+    fn already_fitting_result_is_kept() {
+        assert_eq!(fit_within((900, 500), (800, 450), |w, h| (w, h)), (800, 450));
     }
 }

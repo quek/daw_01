@@ -1,0 +1,83 @@
+//! プラグインエディタの入れ子 compositor (Linux の Wayland ネイティブ化、設計正本は docs/plan_wayland_native.md)。
+//!
+//! daw_plugin_host の中で、私設の rootless Xwayland (:N) と smithay の X11Wm を抱え、:N 上の X の toplevel を
+//! session の compositor (接続 B) の xdg_toplevel / xdg_popup として出す。プラグインは `DISPLAY=:N` に
+//! 今までどおり X11 で描くだけで、Wayland を知らない。
+//!
+//! 使い方 (§13.4 の起動手順):
+//! 1. スレッドが main 1 本しか無いうちに [`prepare`] (接続 B → 入れ子の Display → Xwayland の spawn)。
+//! 2. 呼び出し側が `DISPLAY=:N` を設定する ([`Prepared::display_number`])。
+//! 3. [`Prepared::spawn`] で wl-shell のスレッドを起こす。[`ShellEvent::Ready`] が来るまで :N に触らない。
+#![cfg(target_os = "linux")]
+
+mod dnd;
+mod focus;
+mod input;
+mod nested;
+mod parent;
+mod popup;
+mod shell;
+mod shm;
+mod startup;
+pub mod wire_str;
+mod xwm;
+
+use std::sync::mpsc;
+use std::thread::JoinHandle;
+
+pub use startup::{Prepared, Unavailable, prepare};
+
+/// エディタの toplevel に付ける app_id (§16 の決定 11)。
+pub const EDITOR_APP_ID: &str = "io.github.quek.daw_01.PluginEditor";
+
+/// plugin-main → wl-shell の指示。
+#[derive(Debug)]
+pub enum ShellCmd {
+    /// wl-shell を止める (Xwayland も道連れに終わる)。
+    Shutdown,
+}
+
+/// wl-shell → plugin-main の通知。
+#[derive(Debug)]
+pub enum ShellEvent {
+    /// :N の XWM が動き出した。これより前に :N へ繋ぐと X の handshake で止まる (§13.4 の 7)。
+    Ready,
+    /// wl-shell が終わった (Shutdown 以外の理由なら `reason` に入る)。エディタはもう出せない。
+    Exited { reason: Option<String> },
+}
+
+/// plugin-main 側が持つ wl-shell の口。drop しても止まらない (止めるのは [`ShellHandle::shutdown`])。
+pub struct ShellHandle {
+    cmd_tx: mpsc::Sender<ShellCmd>,
+    ping: calloop::ping::Ping,
+    events: mpsc::Receiver<ShellEvent>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl ShellHandle {
+    /// 指示を積んで wl-shell を起こす。wl-shell が既に終わっていれば黙って捨てる (終わったことは
+    /// [`ShellEvent::Exited`] で別に届く)。
+    pub fn send(&self, cmd: ShellCmd) {
+        if self.cmd_tx.send(cmd).is_ok() {
+            self.ping.ping();
+        }
+    }
+
+    /// 溜まっている通知を待たずに取り出す。
+    pub fn try_recv(&self) -> Option<ShellEvent> {
+        self.events.try_recv().ok()
+    }
+
+    /// 通知を最大 `timeout` 待つ。
+    pub fn recv_timeout(&self, timeout: std::time::Duration) -> Option<ShellEvent> {
+        self.events.recv_timeout(timeout).ok()
+    }
+
+    /// 止めて、スレッドの終わりを待つ。
+    pub fn shutdown(mut self) {
+        self.send(ShellCmd::Shutdown);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}

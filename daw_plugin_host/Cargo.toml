@@ -46,6 +46,8 @@ libc.workspace = true
 x11rb.workspace = true
 # LV2 のホスト (`src/lv2/`)。LV2 は Linux でだけ読む (Windows のビルドに lilv を持ち込まない)。
 lv2-sys.workspace = true
+# `--editor-shell nested`: 入れ子の compositor + 私設の rootless Xwayland (docs/plan_wayland_native.md)。
+editor_shell = { path = "../editor_shell" }
 
 [build-dependencies]
 # Linux: lilv-0 のリンク (build.rs)。
