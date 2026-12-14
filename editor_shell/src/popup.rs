@@ -185,6 +185,10 @@ impl Shell {
     /// 規則 1: X 窓を親側から下ろす。子孫の popup を上 (後から作ったもの) から順に壊してから自分を壊し、
     /// まだ X で map されている子孫は作り直す。
     pub(crate) fn hide(&mut self, xid: u32) {
+        // 押したまま下ろされる窓の release は届かない (押下の状態が固着しないよう、daw_gui へ離したと知らせる)。
+        if self.held_button.is_some() && self.pointer_target.as_ref().is_some_and(|t| t.window_id() == xid) {
+            self.link.send(crate::ShellEvent::EditorPointer { down: false });
+        }
         let mut doomed = vec![xid];
         // wins は作った順。子は親より後ろにいるので、前から 1 回なめれば推移的に集まる。
         for w in &self.wins {

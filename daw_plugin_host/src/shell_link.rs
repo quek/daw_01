@@ -176,17 +176,20 @@ impl ShellLink {
         if self.ready {
             return Ok(());
         }
-        match self.handle.recv_timeout(READY_TIMEOUT) {
-            Some(editor_shell::ShellEvent::Ready) => {
-                self.ready = true;
-                tracing::info!("editor shell ready");
-                Ok(())
+        // Ready が来るまで待つ。その間に来た他の通知 (押下の変化) は溜めて読み進める。
+        loop {
+            match self.handle.recv_timeout(READY_TIMEOUT) {
+                Some(editor_shell::ShellEvent::Ready) => {
+                    self.ready = true;
+                    tracing::info!("editor shell ready");
+                    return Ok(());
+                }
+                Some(editor_shell::ShellEvent::EditorPointer { down }) => self.pointer_change = Some(down),
+                Some(editor_shell::ShellEvent::Exited { reason }) => {
+                    return Err(format!("wl-shell が Ready の前に終わった: {}", reason.as_deref().unwrap_or("(理由なし)")));
+                }
+                None => return Err(format!("wl-shell が {READY_TIMEOUT:?} 以内に Ready にならない")),
             }
-            Some(editor_shell::ShellEvent::Exited { reason }) => {
-                Err(format!("wl-shell が Ready の前に終わった: {}", reason.as_deref().unwrap_or("(理由なし)")))
-            }
-            Some(editor_shell::ShellEvent::EditorPointer { .. }) => Ok(()),
-            None => Err(format!("wl-shell が {READY_TIMEOUT:?} 以内に Ready にならない")),
         }
     }
 

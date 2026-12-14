@@ -1006,7 +1006,6 @@ fn drop_repeat_releases(events: &mut Vec<Event>) {
     }
 }
 
-/// 窓のサイズが変わった (WM のドラッグ / こちらの `configure`)。矯正して、プラグインへ通知する。
 /// プラグインの矯正 (`first`) が compositor の渡した大きさ (`offered`) をはみ出したとき、収まる倍率に縮めてもう一度矯正する。
 /// アスペクト比を保つプラグインは高さ基準で幅を広げる (niri のタイルの縦長の窓で 1256x1374 → 2205x1374) ので、そのままでは
 /// X 窓が toplevel より大きくなって右側が見えなくなる。2 回目も収まらなければ縮めた値を使う。
@@ -1020,6 +1019,7 @@ fn fit_within(offered: (u32, u32), first: (u32, u32), constrain: impl Fn(u32, u3
     if second.0 <= offered.0 && second.1 <= offered.1 { second } else { shrunk }
 }
 
+/// 窓のサイズが変わった (WM のドラッグ / こちらの `configure`)。矯正して、プラグインへ通知する。
 fn on_configure(x: &X11, shared: &EditorShared, now: (u32, u32)) {
     shared.geometry_changed_at.set(Some(Instant::now()));
     if now == shared.size.get() {

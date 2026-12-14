@@ -166,9 +166,9 @@ mod platform {
         Ok(common::ipc::runtime_dir()?.join("daw_01_gui.sock"))
     }
 
-    /// 前面化の要求 1 本を読み切るまでの上限。何も送らない相手 1 つで受け口が詰まらないように。
     /// 前面化の要求 1 行の上限 (token は数十バイト)。
     const RAISE_MAX_BYTES: u64 = 512;
+    /// 前面化の要求 1 本を読み切るまでの上限。何も送らない相手 1 つで受け口が詰まらないように。
     const RAISE_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 
     /// primary の印: lock を握り、前面化の要求を受ける socket を持つ。

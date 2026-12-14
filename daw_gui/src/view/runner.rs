@@ -1047,6 +1047,8 @@ impl Runner {
             }
             // 0.31 は Entered の後に Moved を送らない。Entered の位置を Moved として流す。
             WindowEvent::PointerEntered { position, primary: true, .. } => {
+                // 自分の OS ドラッグが終わって pointer が窓に戻った: 以後の file drag は他のアプリのもの。
+                self.own_dragged_files.clear();
                 self.dispatch_platform_event(PlatformEvent::PointerEntered);
                 self.dispatch_platform_event(PlatformEvent::PointerMoved(PhysicalPosition {
                     x: position.x,

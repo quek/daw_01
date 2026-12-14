@@ -108,7 +108,13 @@ impl CompositorHandler for Shell {
                     }
                 }
                 // null buffer (unmap) は X の unmap と同じ経路で扱う (popup の木の規則、§6.4 の 1)。
-                Some(BufferAssignment::Removed) => st.buffer = None,
+                Some(BufferAssignment::Removed) => {
+                    if let Some(old) = st.buffer.take()
+                        && old.is_alive()
+                    {
+                        old.release();
+                    }
+                }
                 None => {}
             }
             st.damage.extend(damage);
@@ -133,7 +139,8 @@ impl Shell {
         let full = !win.has_content;
         if let Some(b) = &buffer {
             let Some(data) = b.data::<BufRes>() else {
-                warn!("自前の wl_shm 以外の buffer");
+                warn!("自前の wl_shm / dmabuf 以外の buffer");
+                self.defer_frames(cbs);
                 return;
             };
             ps.attach(Some(&data.parent), 0, 0);

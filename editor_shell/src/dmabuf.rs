@@ -234,7 +234,10 @@ impl ClientDispatch2<c_feedback::ZwpLinuxDmabufFeedbackV1, Shell> for FeedbackSi
         use c_feedback::Event as E;
         let Ok(mut f) = self.0.lock() else { return };
         match event {
-            E::MainDevice { device } => f.main_device = device,
+            E::MainDevice { device } => {
+                // 新しい feedback の始まり (再送されたら前の分を捨てる)。
+                *f = Feedback { main_device: device, ..Feedback::default() };
+            }
             E::FormatTable { fd, size } => f.table = Some((fd, size)),
             E::TrancheTargetDevice { device } => f.cur.target_device = device,
             E::TrancheFormats { indices } => f.cur.formats = indices,

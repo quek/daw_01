@@ -58,9 +58,9 @@ pub(crate) struct Shell {
     pub mapped: Vec<u32>,
     /// 直近に hover / focus した toplevel (popup の親の既定。§6.4)。
     pub last_toplevel: Option<u32>,
-    /// 本体窓の import (`ShellCmd::SetOwner`)。あれば新しい toplevel の親にする (`foreign.rs`)。
     /// clipboard の橋渡しの状態 (`selection.rs`)。
     pub sel: crate::selection::Selection,
+    /// 本体窓の import (`ShellCmd::SetOwner`)。あれば新しい toplevel の親にする (`foreign.rs`)。
     pub owner: Option<smithay_client_toolkit::reexports::protocols::xdg::foreign::zv2::client::zxdg_imported_v2::ZxdgImportedV2>,
     /// 親へ流さない (流せない) surface の frame callback。SYNTH_FRAME_INTERVAL ごとに done を合成する。
     pub synth_frames: Vec<WlCallback>,

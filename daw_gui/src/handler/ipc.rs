@@ -175,6 +175,8 @@ impl AppData {
                 // アクティブなまま crash した場合、報告者が消えて true のまま固着し、
                 // 二度と省電力に入れなくなる。
                 self.activity.plugin_host_active = false;
+                #[cfg(target_os = "linux")]
+                crate::os_file_drag::set_editor_pointer(false);
                 self.sync_app_active_with_audio();
                 self.handle_child_disconnected(ChildKind::PluginHost);
             }

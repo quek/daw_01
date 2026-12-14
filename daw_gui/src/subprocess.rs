@@ -136,7 +136,6 @@ pub fn scan_plugins(job: &dyn JobDispatcher) -> Option<common::plugin_db::Plugin
         .find_map(|line| serde_json::from_str::<common::plugin_db::PluginDatabase>(line).ok())
 }
 
-/// 同じディレクトリの子 (daw_audio / daw_plugin_host) を `job` の中に起こす。tokio runtime の中から呼ぶこと。
 /// daw_plugin_host が「入れ子の compositor を失った」で終わるときの exit code (`daw_plugin_host::plugin_thread` と同じ値)。
 pub const EXIT_EDITOR_SHELL_LOST: i32 = 3;
 
@@ -153,6 +152,7 @@ pub fn disable_editor_shell() {
     EDITOR_SHELL_DISABLED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// 同じディレクトリの子 (daw_audio / daw_plugin_host) を `job` の中に起こす。tokio runtime の中から呼ぶこと。
 pub fn spawn_sibling<I, S>(name: &str, args: I, job: &crate::job::JobHandle) -> Result<Child>
 where
     I: IntoIterator<Item = S>,

@@ -65,6 +65,9 @@ impl Runner {
             return;
         }
         self.own_dragged_files = paths;
+        // drag は compositor が持っていき、本物の release は届かない: 押下の状態も戻す。
+        crate::os_file_drag::set_main_pointer_down(false);
+        crate::os_file_drag::set_main_pointer_outside(false);
         self.dispatch_platform_event(PlatformEvent::PointerInput {
             button: map_button(winit::event::MouseButton::Left),
             state: map_state(winit::event::ElementState::Released),

@@ -13,6 +13,9 @@ use tracing::warn;
 use crate::popup::Role;
 use crate::shell::Shell;
 
+/// X の client が要求できる窓の一辺の上限 (X の座標は 16 bit)。
+const MAX_X_SIZE: i32 = 32767;
+
 impl XwmHandler for Shell {
     fn xwm_state(&mut self, _xwm: XwmId) -> &mut X11Wm {
         self.xwm.as_mut().expect("XWM は Ready の後にしか呼ばれない")
@@ -70,10 +73,10 @@ impl XwmHandler for Shell {
         // 大きさは認め、位置は動かさない (rootless の X の位置は WM が決める)。
         let mut geo = window.last_configure();
         if let Some(w) = w {
-            geo.size.w = w as i32;
+            geo.size.w = i32::try_from(w).unwrap_or(i32::MAX).min(MAX_X_SIZE);
         }
         if let Some(h) = h {
-            geo.size.h = h as i32;
+            geo.size.h = i32::try_from(h).unwrap_or(i32::MAX).min(MAX_X_SIZE);
         }
         let _ = window.configure(geo);
     }

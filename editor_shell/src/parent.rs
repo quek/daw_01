@@ -67,9 +67,9 @@ pub(crate) struct Parent {
     pub button_serial: Option<u32>,
     /// 入れ子の cursor surface と、それを写す親の surface。
     cursor: Option<(NestedSurface, wl_surface::WlSurface)>,
-    /// xdg-foreign v2 の importer (§7.1)。
     /// 親の keyboard の直近の serial (clipboard の `set_selection` に要る。focus が無い間は古いまま)。
     pub kb_serial: Option<u32>,
+    /// xdg-foreign v2 の importer (§7.1)。
     pub importer: Option<smithay_client_toolkit::reexports::protocols::xdg::foreign::zv2::client::zxdg_importer_v2::ZxdgImporterV2>,
 }
 
