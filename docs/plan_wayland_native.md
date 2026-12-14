@@ -955,7 +955,10 @@ piano roll の warp は「lock → hint → 次の present で commit → その
 (非 immed の `create` は `failed`、per-surface feedback は既定と同じ)。NVIDIA (RTX 3070) の niri で Xwayland の glamor が初期化されることまで確認 (以前は
 "GBM Wayland interfaces not available")。**GL のプラグインの描画は実機の sign-off 待ち**。sway headless (pixman) は dmabuf が無いので shm のまま。
 **pointer-constraints / relative-pointer (`editor_shell/src/constraints.rs`)**: Xwayland の lock を親の surface へ張り、親の relative motion を入れ子へ写す (VCV Rack のつまみの無限ドラッグ。実機で確認済み)。confine は入れ子の中だけ。
-**残り**: decor、syncobj、output.rs、EditorNotice、P9。mutter / KWin / GNOME / KDE の実機確認。
+**dmabuf の自動確認**: 実セッション (niri / RTX 3070) の上で `es_harness -- glxinfo -B` が `direct rendering: Yes` / `NVIDIA GeForce RTX 3070` を返し、`glxgears` が 60 FPS で描く (親の拒否なし)。
+**R25 (再 map)**: unmap で `hide` が Win ごと壊し、再 map は `try_show` で新しい Win を作って `set_parent_of` を呼ぶので、呼び直しは構造上要らない。
+**EditorNotice**: 入れ子が落ちた後の open は daw_gui が `status_message` で理由を出す (protocol は増やさない)。
+**残り**: decor、syncobj、output.rs、P9。mutter / KWin / GNOME / KDE の実機確認。
 
 ### P6 エディタの体験をそろえる (約 2,000)
 

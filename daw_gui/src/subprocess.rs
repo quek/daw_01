@@ -143,6 +143,12 @@ pub const EXIT_EDITOR_SHELL_LOST: i32 = 3;
 /// 入れ子の compositor が落ちた後は `none` で起こす (再生は続け、エディタだけ出さない)。
 static EDITOR_SHELL_DISABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// 入れ子の compositor が落ちて、エディタを出さない形で動いているか。
+#[must_use]
+pub fn editor_shell_disabled() -> bool {
+    EDITOR_SHELL_DISABLED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn disable_editor_shell() {
     EDITOR_SHELL_DISABLED.store(true, std::sync::atomic::Ordering::Relaxed);
 }

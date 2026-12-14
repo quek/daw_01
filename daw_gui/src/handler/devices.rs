@@ -606,6 +606,11 @@ impl AppData {
                     "opening plugin editor without an owner window (main window not ready)"
                 );
             }
+            if crate::subprocess::editor_shell_disabled() {
+                self.ui_ephemeral.status_message =
+                    "プラグインのエディタを出せません (入れ子の compositor が落ちたため。daw_gui を起動し直すと戻ります)".into();
+                return;
+            }
             self.cur.pipc.open_plugin_guis.insert(device_id, title.clone());
             self.send_plugin(PluginCommand::OpenSlotGuiEmbedded {
                 device: self.dev(device_id),
