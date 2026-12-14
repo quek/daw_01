@@ -958,7 +958,12 @@ piano roll の warp は「lock → hint → 次の present で commit → その
 **dmabuf の自動確認**: 実セッション (niri / RTX 3070) の上で `es_harness -- glxinfo -B` が `direct rendering: Yes` / `NVIDIA GeForce RTX 3070` を返し、`glxgears` が 60 FPS で描く (親の拒否なし)。
 **R25 (再 map)**: unmap で `hide` が Win ごと壊し、再 map は `try_show` で新しい Win を作って `set_parent_of` を呼ぶので、呼び直しは構造上要らない。
 **EditorNotice**: 入れ子が落ちた後の open は daw_gui が `status_message` で理由を出す (protocol は増やさない)。
-**残り**: decor、syncobj、output.rs、P9。mutter / KWin / GNOME / KDE の実機確認。
+**意図して入れていない (2026-12-14。実機で症状が出てから入れる)**:
+- decor: エディタは `RequestServer` で出す。niri (CSD 無し) ではタイトルバー無しで、移動は Mod+ドラッグで足りている。GNOME / KDE の実機が来たら自前の titlebar を検討する。
+- syncobj: 実機 (niri + RTX 3070) で VCV Rack も glxgears も flicker / tearing が出ていない。nested surface と親の surface の対応が show 前後でずれ、
+  commit 順を誤ると親が protocol error で wl-shell を落とすので、症状が出るまで入れない (explicit sync 無しの dmabuf は implicit sync に落ちる)。
+- output.rs / Sharp HiDPI (P9): 実機は scale 1 の 2 枚 (DP-2 / DP-3)。scale が違う / HiDPI の環境か、実在するプラグインが出てから。
+- CLAP floating / VST3 の Wayland surface embedding (P9): 対応するプラグインが手元に無い。mutter / KWin / GNOME / KDE の実機確認。
 
 ### P6 エディタの体験をそろえる (約 2,000)
 
