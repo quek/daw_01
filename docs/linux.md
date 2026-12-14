@@ -1,10 +1,14 @@
 # Linux で開発する / 動かす
 
-x86_64 Linux の X11 (Wayland のセッションでは XWayland) で動く。実機で確かめたのは NixOS-WSL2 (WSLg)。
+x86_64 Linux の **Wayland セッション専用** (daw_gui 本体は winit の Wayland backend。X11 の経路は撤去した)。実機で確かめたのは
+NixOS + niri。プラグインのエディタは X11 の窓なので、daw_plugin_host の中の入れ子の compositor (`editor_shell`、私設の Xwayland 付き)
+に出して本体の子にする。設計は [plan_wayland_native.md](plan_wayland_native.md)。WSLg (Weston) は起動時の検査で劣化を通知する
+(日本語入力とエディタの親付けが無い)。headless の `--script` は compositor に繋がない。
 Windows との違いは「OS の口」だけで、3 プロセスの設計 (DESIGN.md) と make の手順は同じ。
 
 要るもの: Linux 5.3 以降 (子プロセスの管理に `pidfd_open`)、Vulkan のドライバー (描画は wgpu の Vulkan — Mesa なら
-GPU が無くても lavapipe で動く。OpenGL への fallback は無い)、X server (XInput 2.1 以降)。
+GPU が無くても lavapipe で動く。OpenGL への fallback は無い)、Wayland の compositor (xdg-shell・data device 必須。起動時に検査する)、
+Xwayland (プラグインのエディタ用。無ければエディタだけ出ない。`DAW01_XWAYLAND` で場所を指す)。
 
 WSL では GPU を WSL の D3D12 の上の Mesa dzn で使う。dzn は Vulkan の適合認定が無く、wgpu は既定で候補から隠すので
 (CPU で描く lavapipe に落ち、GUI の描画が CPU を使い切って音が途切れる)、renderer が WSL のときだけ許可する
@@ -105,7 +109,9 @@ OS 標準のデバイスは cpal で開く。**PipeWire に出力先 (sink) が�
 - daw_plugin_host は libstdc++.so.6 を自分でリンクする (C++ は使っていない)。C++ 製のホストと同じく global scope に
   1 本置いておかないと、libstdc++ を内蔵したプラグイン (VCV Rack) の中で 2 本が混ざって落ちる
   (`daw_plugin_host/build.rs` の `link_libstdcxx`)。
-- エディタ窓は X11 (daw_plugin_host が作る top-level。owner = daw_gui の本体窓 = `WM_TRANSIENT_FOR`)。
+- エディタ窓は X11 の top-level を daw_plugin_host の入れ子の compositor が受け、本体の子 (xdg-foreign v2 の `set_parent_of`) にする。
+  入れ子が落ちたら plugin_host は終わり、daw_gui は以後 `--editor-shell none` で起こし直す (再生は続く)。
+  fcitx5 があれば私設の X へ橋渡しする (XIM を使うプラグインだけ日本語入力できる。JUCE / VSTGUI は不可)。
   プラグインの GUI の fd / タイマーは plugin-main の run loop に載る (CLAP `posix-fd-support` / `timer-support`、
   VST3 `Linux::IRunLoop` — `daw_plugin_host/src/run_loop.rs`)。LV2 の UI は `ui:X11UI` だけを子窓として埋め込み、
   ホストが `ui:idleInterface` の `idle()` を run loop の周期で呼ぶ。Gtk / Qt の UI しか無いプラグインはエディタ窓を
@@ -143,9 +149,9 @@ Cancel 扱い** になる (開けない / 保存できない)。`nix develop` �
 | plugin-main の待ち | `GetMessageW` | `poll(2)` (`daw_plugin_host/src/os_loop.rs`) |
 | OS の終了要求 | `WM_QUERYENDSESSION` | SIGTERM / SIGINT / SIGHUP (`daw_gui/src/session_end_linux.rs`) |
 | エディタ窓のホストのショートカット | プラグインが使わなかったキーだけ (親窓への転送 / caret で判定) | ホストが先に取る (passive key grab)。⌨ で外す |
-| クリップを窓の外へファイルとしてドラッグ | OLE `DoDragDrop` + `CF_HDROP` | XDND の送る側 (`daw_gui/src/os_file_drag/xdnd.rs`)。カーソルの下の `XdndAware` を持つ一番深い窓へ (容れ物の中のプラグインの窓にも落ちる) |
+| クリップを窓の外へファイルとしてドラッグ | OLE `DoDragDrop` + `CF_HDROP` | winit の `start_drag` (`text/uri-list`。`daw_gui/src/view/runner/os_file_drag.rs`)。非同期 |
 | 2 つ目の起動 | named mutex + event (セッション単位) | `flock` + Unix socket (`daw_gui::single_instance`、ユーザー単位 — `$XDG_RUNTIME_DIR`) |
-| 動画プレビューの検査 (`--smoke-test`) | `PrintWindow` | X11 `GetImage` |
+| 動画プレビューの検査 (`--smoke-test`) | `PrintWindow` | ext-foreign-toplevel-list で窓を探し `grim -T` で撮る |
 
 ## まだ無いもの
 

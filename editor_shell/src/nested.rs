@@ -41,6 +41,9 @@ pub(crate) fn create_globals(
         warn!(%e, "入れ子の keyboard を作れない");
     }
     OutputManagerState::new_with_xdg_output::<Shell>(dh);
+    // つまみの無限ドラッグ (カーソルを隠して warp) を Xwayland が lock + relative pointer で再現するために要る (constraints.rs)。
+    smithay::wayland::pointer_constraints::PointerConstraintsState::new::<Shell>(dh);
+    smithay::wayland::relative_pointer::RelativePointerManagerState::new::<Shell>(dh);
     let output = Output::new(
         "XWL-1".into(),
         PhysicalProperties {
@@ -189,14 +192,26 @@ impl SeatHandler for Shell {
 }
 
 impl PointerConstraintsHandler for Shell {
-    fn new_constraint(&mut self, _surface: &WlSurface, _pointer: &smithay::input::pointer::PointerHandle<Self>) {}
+    fn new_constraint(&mut self, surface: &WlSurface, pointer: &smithay::input::pointer::PointerHandle<Self>) {
+        self.constraint_added(surface, pointer);
+    }
+
+    fn remove_constraint(
+        &mut self,
+        surface: &WlSurface,
+        _pointer: &smithay::input::pointer::PointerHandle<Self>,
+        why: smithay::wayland::pointer_constraints::ConstraintRemove,
+    ) {
+        self.constraint_removed(surface, &why);
+    }
 
     fn cursor_position_hint(
         &mut self,
-        _surface: &WlSurface,
+        surface: &WlSurface,
         _pointer: &smithay::input::pointer::PointerHandle<Self>,
-        _location: smithay::utils::Point<f64, smithay::utils::Logical>,
+        location: smithay::utils::Point<f64, smithay::utils::Logical>,
     ) {
+        self.constraint_hint(surface, location);
     }
 }
 

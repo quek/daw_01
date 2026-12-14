@@ -440,8 +440,16 @@ impl ChildSupervisor {
             ChildKind::PluginHost => &self.plugin_child,
         };
         if let Ok(mut guard) = child_slot.lock()
-            && let Some(c) = guard.take()
+            && let Some(mut c) = guard.take()
         {
+            // 入れ子の compositor が死んで終わった plugin_host の次は、エディタを出さない形 (`none`) で起こす
+            // (Xwayland が無い / 立ち上がらないのに nested で起こし直すと、同じ理由で落ち続ける)。
+            if kind == ChildKind::PluginHost
+                && c.try_wait().ok().flatten().and_then(|s| s.code()) == Some(crate::subprocess::EXIT_EDITOR_SHELL_LOST)
+            {
+                tracing::warn!("daw_plugin_host の入れ子 compositor が落ちた: 以後のエディタは出さずに respawn する");
+                crate::subprocess::disable_editor_shell();
+            }
             match kind {
                 // r.md #156: 古い daw_audio が **デバイスを手放してから** 新しい方を起こす。ASIO ドライバーは
                 // 同時に 1 つのプロセスからしか開けないものが多く、並んで走ると新しい方が開けずに既定の

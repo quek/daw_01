@@ -137,6 +137,16 @@ pub fn scan_plugins(job: &dyn JobDispatcher) -> Option<common::plugin_db::Plugin
 }
 
 /// 同じディレクトリの子 (daw_audio / daw_plugin_host) を `job` の中に起こす。tokio runtime の中から呼ぶこと。
+/// daw_plugin_host が「入れ子の compositor を失った」で終わるときの exit code (`daw_plugin_host::plugin_thread` と同じ値)。
+pub const EXIT_EDITOR_SHELL_LOST: i32 = 3;
+
+/// 入れ子の compositor が落ちた後は `none` で起こす (再生は続け、エディタだけ出さない)。
+static EDITOR_SHELL_DISABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn disable_editor_shell() {
+    EDITOR_SHELL_DISABLED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn spawn_sibling<I, S>(name: &str, args: I, job: &crate::job::JobHandle) -> Result<Child>
 where
     I: IntoIterator<Item = S>,
@@ -149,7 +159,8 @@ where
     // Wayland の本体のエディタは、plugin_host の中の入れ子 compositor に出して本体の子にする (docs/plan_wayland_native.md)。
     #[cfg(target_os = "linux")]
     if name == "daw_plugin_host" && crate::display_backend::DisplayBackend::selected().is_wayland() {
-        cmd.args(["--editor-shell", "nested"]);
+        let mode = if EDITOR_SHELL_DISABLED.load(std::sync::atomic::Ordering::Relaxed) { "none" } else { "nested" };
+        cmd.args(["--editor-shell", mode]);
     }
     // launcher の activation token は本体窓の前面化のための 1 回きりの値。子へ渡さない
     // (winit の `reset_activation_token_env` は `env::remove_var` でマルチスレッドでは安全でないので使わない)。

@@ -948,6 +948,15 @@ piano roll の warp は「lock → hint → 次の present で commit → その
 **意図して入れていない**: Wayland 専用への切り替え (決定 8) と X11 の撤去。P6 / P7 の実機の sign-off の前に X11 へ逃げる道を消さない。切り替えは
 `DAW01_WINDOW_BACKEND` の既定を `wayland` にするだけの変更なので、sign-off の直後に 1 commit でできる。
 
+**P8 の状態 (2026-12-13)**: Wayland 専用への切り替えと daw_gui 本体の X11 撤去 (XDND 送信・`WM_TRANSIENT_FOR`・X11 撮影・x11rb・winit の x11 feature・
+`DAW01_WINDOW_BACKEND`) は commit 済み。「窓の外で押している」は runner (本体窓) と `PluginEvent::EditorPointer` (エディタ上) で知る (§7.5 の QueryPointer の代替)。
+入れ子が落ちたとき plugin_host は exit 3 で終わり、daw_gui は以後 `none` で起こし直す。fcitx5 の橋渡しは `busctl` を短命の thread で呼ぶ (`bridge_ime`)。
+**dmabuf (`editor_shell/src/dmabuf.rs`)**: 親が v4 以上の dmabuf と feedback を持つとき、feedback を写した v4 の global を出し、`create_immed` を親へ素通しする
+(非 immed の `create` は `failed`、per-surface feedback は既定と同じ)。NVIDIA (RTX 3070) の niri で Xwayland の glamor が初期化されることまで確認 (以前は
+"GBM Wayland interfaces not available")。**GL のプラグインの描画は実機の sign-off 待ち**。sway headless (pixman) は dmabuf が無いので shm のまま。
+**pointer-constraints / relative-pointer (`editor_shell/src/constraints.rs`)**: Xwayland の lock を親の surface へ張り、親の relative motion を入れ子へ写す (VCV Rack のつまみの無限ドラッグ。実機で確認済み)。confine は入れ子の中だけ。
+**残り**: decor、syncobj、output.rs、EditorNotice、P9。mutter / KWin / GNOME / KDE の実機確認。
+
 ### P6 エディタの体験をそろえる (約 2,000)
 
 - popup の仕上げ (cascade、popup_done、reposition、popup 中は passive grab を外す)、枠 (`decor.rs`、自前の titlebar)、cursor の素通しと cursor-shape、

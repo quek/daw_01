@@ -153,6 +153,14 @@ fn run(
     // 親の output の大きさを入れ子の output に写してから Xwayland を走らせる。
     queue.roundtrip(&mut shell).map_err(|e| e.to_string())?;
     shell.sync_output_from_parent();
+    match shell.p.dmabuf.as_ref() {
+        Some(d) if d.ready() => {
+            crate::dmabuf::create_global(&dh, d);
+            tracing::info!("dmabuf を親へ素通しする (GL のエディタは GPU で描く)");
+        }
+        Some(_) => tracing::info!("親の dmabuf の feedback が揃わない: ソフト描画のまま"),
+        None => tracing::info!("親に dmabuf (v4) が無い: ソフト描画のまま"),
+    }
     WaylandSource::new(conn, queue).insert(handle.clone()).map_err(|e| e.to_string())?;
     insert_display(&handle, display)?;
     insert_xwayland(&handle, &dh, xwayland)?;
@@ -235,6 +243,7 @@ impl Shell {
             Ok((conn, _)) => self.x_conn = Some(conn),
             Err(e) => warn!(%e, "popup を動かす X の接続を作れない"),
         }
+        bridge_ime(display_number);
         self.link.send(ShellEvent::Ready);
     }
 
@@ -278,4 +287,28 @@ pub(crate) fn now_ms() -> u32 {
     // SAFETY: ts は有効な書き込み先。
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
     (ts.tv_sec as u64 * 1000 + ts.tv_nsec as u64 / 1_000_000) as u32
+}
+
+/// 私設の :N には session の fcitx5 の XIM が付かないので、fcitx5 に :N へ繋ぐよう頼む
+/// (`org.fcitx.Fcitx.Controller1.OpenX11Connection`、§7.2)。効くのは XIM を使う X client (Xlib / Motif 等) だけ。
+///
+/// fcitx5 はこの method の中で `xcb_connect(":N")` を同期に呼ぶので、wl-shell の thread では呼ばない (Ready の前に同期に呼ぶと
+/// wl-shell → fcitx5 → Xwayland → wl-shell の循環で止まる)。短命の thread で `busctl` を呼び、2 秒で切る。
+/// fcitx5 が居ない / 失敗は log だけ (日本語入力が無いだけでエディタは使える)。
+fn bridge_ime(display_number: u32) {
+    let spawned = std::thread::Builder::new().name("ime-bridge".into()).spawn(move || {
+        let x_display = format!(":{display_number}");
+        let out = std::process::Command::new("busctl")
+            .args(["--user", "--timeout=2", "call", "org.fcitx.Fcitx5", "/controller", "org.fcitx.Fcitx.Controller1", "OpenX11Connection", "s"])
+            .arg(&x_display)
+            .output();
+        match out {
+            Ok(o) if o.status.success() => info!(display = %x_display, "fcitx5 を私設 X へ橋渡しした"),
+            Ok(o) => info!(display = %x_display, reason = %String::from_utf8_lossy(&o.stderr).trim(), "fcitx5 への橋渡しは無し (fcitx5 が居ない / 失敗)"),
+            Err(e) => info!(display = %x_display, %e, "busctl を起こせない。日本語入力の橋渡しは無し"),
+        }
+    });
+    if let Err(e) = spawned {
+        warn!(%e, "IME の橋渡しの thread を作れない");
+    }
 }

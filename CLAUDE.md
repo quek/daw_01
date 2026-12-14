@@ -259,6 +259,10 @@ Plugin Host → プラグイン本体) の順で切り分ける。個別関数�
 禁止されるのは「窓の所属プロセス」であって「所有関係」ではない。owner と `WS_EX_TOOLWINDOW` は
 必ずセットで、owner が先。CLAP GUI の呼び出し順の落とし穴も同設計正本 §9。
 
+**Linux は Wayland 専用**: エディタは daw_plugin_host の入れ子 compositor (`editor_shell`) が受け、daw_gui が xdg-foreign v2 で
+export した本体窓の子にする (設計は [docs/plan_wayland_native.md](docs/plan_wayland_native.md))。daw_gui の `--smoke-test` は
+`grim` で撮る。検査は `make test-wayland`。
+
 ## Visual regression smoke test
 
 video preview の暗転 / 全 pixel 透過 / 一様 fill は `build` / `test` / `clippy` を全部すり抜ける。

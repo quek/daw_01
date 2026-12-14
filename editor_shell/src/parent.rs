@@ -43,6 +43,13 @@ pub(crate) struct Parent {
     pub compositor: CompositorState,
     pub xdg: XdgShell,
     pub shm: wl_shm::WlShm,
+    /// 親の pointer-constraints / relative-pointer (無い compositor では素通しをしない)。
+    pub(crate) constraints: smithay_client_toolkit::seat::pointer_constraints::PointerConstraintsState,
+    relative: smithay_client_toolkit::seat::relative_pointer::RelativePointerState,
+    pub(crate) relative_ptr: Option<crate::constraints::RelativePtr>,
+    pub(crate) lock: Option<crate::constraints::ParentLock>,
+    /// 親の dmabuf (v4 以上と feedback があるときだけ。GL のエディタを GPU で描かせる)。
+    pub(crate) dmabuf: Option<crate::dmabuf::ParentDmabuf>,
     seat: SeatState,
     outputs: OutputState,
     cursor_shape: Option<CursorShapeManager>,
@@ -72,6 +79,9 @@ impl Parent {
         let xdg = XdgShell::bind(globals, &qh)?;
         let shm = globals.bind(&qh, 1..=1, ParentShm)?;
         let importer = crate::foreign::bind_importer(globals, &qh);
+        let dmabuf = crate::dmabuf::ParentDmabuf::bind(globals, &qh);
+        let constraints = smithay_client_toolkit::seat::pointer_constraints::PointerConstraintsState::bind(globals, &qh);
+        let relative = smithay_client_toolkit::seat::relative_pointer::RelativePointerState::bind(globals, &qh);
         Ok(Self {
             seat: SeatState::new(globals, &qh),
             outputs: OutputState::new(globals, &qh),
@@ -84,6 +94,11 @@ impl Parent {
             compositor,
             xdg,
             shm,
+            constraints,
+            relative,
+            relative_ptr: None,
+            lock: None,
+            dmabuf,
             pointer: None,
             shape_device: None,
             keyboard: None,
@@ -227,6 +242,7 @@ impl SeatHandler for Shell {
         if cap == Capability::Pointer && self.p.pointer.is_none() {
             let pointer = seat.get_pointer(qh, PtrData);
             self.p.shape_device = self.p.cursor_shape.as_ref().map(|m| m.get_shape_device(&pointer, qh));
+            self.p.relative_ptr = self.p.relative.get_relative_pointer(&pointer, qh).ok();
             self.p.pointer = Some(pointer);
         }
         if cap == Capability::Keyboard && self.p.keyboard.is_none() {

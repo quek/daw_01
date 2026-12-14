@@ -170,6 +170,12 @@ pub(crate) struct ParentBuf {
     nested: Arc<OnceLock<WlBuffer>>,
 }
 
+impl ParentBuf {
+    pub(crate) fn new(nested: Arc<OnceLock<WlBuffer>>) -> Self {
+        Self { nested }
+    }
+}
+
 impl ClientDispatch2<c_wl_buffer::WlBuffer, Shell> for ParentBuf {
     fn event(
         &self,
