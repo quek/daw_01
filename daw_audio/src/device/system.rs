@@ -1,7 +1,9 @@
 //! OS 標準のデバイス (cpal。Windows は WASAPI の共有モード、Linux は PipeWire か ALSA — `enumerate::system_host`)。
 //!
 //! - 出力は選んだデバイス (未選択 = OS の既定)。形式はデバイスの mix format のまま開き、engine の f32 から
-//!   変換する (F32 以外も開ける)。サンプルレートとバッファサイズは OS が決める (共有モードでは選べない)。
+//!   変換する (F32 以外も開ける)。サンプルレートは OS が決める。バッファサイズは Linux だけ選べる
+//!   ([`buffer_choices`]。PipeWire は stream の `node.latency`、ALSA は period の大きさになる)。Windows の WASAPI
+//!   共有モードでは選べない (OS が決める)。
 //! - 入力は **別の stream** (時計も別)。入力のコールバックが ring に積み、出力のコールバックが自分のフレーム数
 //!   ぶんを取り出す。ずれは捨てる / 無音で埋める (`super::monitor::MonitorInput::take_unsynced`)。入力デバイスの
 //!   レートが出力と違うときは開かない (共有モードの入力はデバイスの mix format でしか開けず、こちらで
@@ -86,9 +88,11 @@ pub fn open(config: &AudioDeviceConfig, ctx: &OpenCtx) -> Result<(SystemDevice, 
     }
     // 出力する組。mono のデバイスは L だけを出す。
     let first = config.output_first_channel.unwrap_or(0).min(channels.saturating_sub(2));
+    let buffer_sizes = buffer_choices(supported.buffer_size());
+    let frames = config.buffer_frames.filter(|f| buffer_sizes.contains(f));
     let observed = Arc::new(Observed::default());
 
-    let (input, input_note) = match open_input(&host, config, sample_rate, &observed) {
+    let (input, input_note) = match open_input(&host, config, sample_rate, frames, &observed) {
         Ok(input) => (input, None),
         Err(note) => (None, Some(note)),
     };
@@ -107,8 +111,9 @@ pub fn open(config: &AudioDeviceConfig, ctx: &OpenCtx) -> Result<(SystemDevice, 
         starve: StarveProbe::new(),
         observed: Arc::clone(&observed),
     };
-    tracing::info!(device = %name, sample_rate, channels, format = ?supported.sample_format(), "opening output stream");
-    let output = for_each_format!(supported.sample_format(), build_output(&device, supported.config(), side, &observed))
+    tracing::info!(device = %name, sample_rate, channels, ?frames, format = ?supported.sample_format(), "opening output stream");
+    let stream_config = with_buffer_size(supported.config(), frames);
+    let output = for_each_format!(supported.sample_format(), build_output(&device, stream_config, side, &observed))
         .map_err(|e| format!("出力デバイス「{name}」を開けません: {e}"))?;
     #[cfg(target_os = "linux")]
     settle_realtime(&output, input_stream.as_ref(), &observed, host.id() == cpal::HostId::PipeWire)
@@ -119,8 +124,9 @@ pub fn open(config: &AudioDeviceConfig, ctx: &OpenCtx) -> Result<(SystemDevice, 
         output_name: name,
         input_name: input_info.as_ref().map(|i| i.name.clone()),
         sample_rate,
-        // WASAPI 共有の既定の周期は 10 ms。動き出したら実際の値に直す (`poll`)。
-        buffer_frames: sample_rate / 100,
+        // 選んでいなければ WASAPI 共有の既定の周期 (10 ms) を仮に置く。動き出したら実際の値に直す (`poll`)。
+        buffer_frames: frames.unwrap_or(sample_rate / 100),
+        buffer_sizes,
         output_channels: plain_channels(channels),
         input_channels: input_info.as_ref().map(|i| plain_channels(i.channels)).unwrap_or_default(),
         output_first_channel: first,
@@ -195,6 +201,33 @@ impl SystemDevice {
 /// 入力を出力へ合わせ直す ring に残してよい量の目安 (frames): 入力と出力の 1 周期ずつ。
 fn cross_slack(in_period: u32, out_frames: u32) -> usize {
     (in_period + out_frames) as usize
+}
+
+/// ホストから選べるバッファサイズ (frames、昇順): 2 の冪のうち、デバイスの範囲 (cpal の申告) と engine の 1 回の
+/// 上限 ([`MAX_FRAMES`]) に入るもの。空 = 選べない (`BufferSize::Default` で開く)。
+///
+/// Linux だけ。PipeWire の host は `BufferSize::Fixed(n)` を stream の `node.latency = n/rate` にし (graph の quantum は
+/// 全 client の要求の最小)、範囲は server の `clock.min-quantum`..`clock.max-quantum` (cpal 0.18.2
+/// `host/pipewire/device.rs` の `build_stream_properties` / `build_output_stream_raw`)。範囲がまだ届いていなければ
+/// max = 0 で、ここでは空になる。ALSA の host は period の大きさにする。Windows の WASAPI 共有モードは周期を OS が
+/// 決めるので選ばない。
+fn buffer_choices(range: &cpal::SupportedBufferSize) -> Vec<u32> {
+    let cpal::SupportedBufferSize::Range { min, max } = *range else {
+        return Vec::new();
+    };
+    if !cfg!(target_os = "linux") {
+        return Vec::new();
+    }
+    let max = max.min(MAX_FRAMES as u32);
+    (4..=MAX_FRAMES.ilog2()).map(|exp| 1u32 << exp).filter(|f| (min..=max).contains(f)).collect()
+}
+
+/// `frames` があれば `BufferSize::Fixed` にする (呼ぶ側が [`buffer_choices`] で確かめた値)。
+fn with_buffer_size(mut config: cpal::StreamConfig, frames: Option<u32>) -> cpal::StreamConfig {
+    if let Some(frames) = frames {
+        config.buffer_size = cpal::BufferSize::Fixed(frames);
+    }
+    config
 }
 
 fn device_name(device: &cpal::Device) -> String {
@@ -430,6 +463,7 @@ fn open_input(
     host: &cpal::Host,
     config: &AudioDeviceConfig,
     output_rate: u32,
+    frames: Option<u32>,
     observed: &Arc<Observed>,
 ) -> Result<Option<OpenedInput>, String> {
     let device = match &config.system_input {
@@ -462,8 +496,11 @@ fn open_input(
         observed: Arc::clone(observed),
         frame: 0,
     };
-    tracing::info!(device = %name, channels, ?active, format = ?supported.sample_format(), "opening input stream");
-    let stream = for_each_format!(supported.sample_format(), build_input(&device, supported.config(), side, observed))
+    // 出力と同じ大きさを頼む。入力デバイスの範囲に入らなければ既定のまま (ずれは ring が吸う)。
+    let frames = frames.filter(|f| buffer_choices(supported.buffer_size()).contains(f));
+    tracing::info!(device = %name, channels, ?active, ?frames, format = ?supported.sample_format(), "opening input stream");
+    let stream_config = with_buffer_size(supported.config(), frames);
+    let stream = for_each_format!(supported.sample_format(), build_input(&device, stream_config, side, observed))
         .map_err(|e| format!("入力デバイス「{name}」を開けません: {e}"))?;
     Ok(Some(OpenedInput { stream, rx, info: InputInfo { name, channels, active } }))
 }
