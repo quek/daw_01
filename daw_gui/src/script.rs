@@ -83,6 +83,7 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     ("appStop", daw_app_stop, 0),
     ("appSetBpm", daw_app_set_bpm, 1),
     ("appSetRenderAhead", daw_app_set_render_ahead, 1),
+    ("appSetPreviewWindowVisible", daw_app_set_preview_window_visible, 1),
     // ----- r.md #156: 設定 window (開閉 / カテゴリ / ページの項目) -----
     ("appSetSettingsOpen", settings::daw_app_set_settings_open, 1),
     ("appSetSettingsCategory", settings::daw_app_set_settings_category, 1),
@@ -618,6 +619,19 @@ fn daw_app_set_bpm(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
 /// `daw.appStop()` — `AppEvent::Stop` (GUI の停止と同じ経路)。
 fn daw_app_stop(_this: &JsValue, _args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
     with_app(|app, _side, _io| app.handle_event(AppEvent::Stop));
+    Ok(JsValue::undefined())
+}
+
+/// `daw.appSetPreviewWindowVisible(on)` — Video Preview 窓を開く / 閉じる (F12 と同じ
+/// `AppEvent::TogglePreviewWindow`。もう望みの状態なら何もしない)。窓が実際にできる / 消えるのは
+/// runner の次のフレーム (`sync_preview_window`) なので、`--gui` でなければ窓は出ない。
+fn daw_app_set_preview_window_visible(_this: &JsValue, args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
+    let on = args.get_or_undefined(0).to_boolean();
+    with_app(move |app, _side, _io| {
+        if app.ui_prefs.preview_window_visible != on {
+            app.handle_event(AppEvent::TogglePreviewWindow);
+        }
+    });
     Ok(JsValue::undefined())
 }
 

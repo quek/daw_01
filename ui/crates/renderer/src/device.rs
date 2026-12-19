@@ -107,7 +107,7 @@ pub(crate) fn timeout_action(consecutive: u32) -> TimeoutAction {
 ///
 /// wgpu の doc (`api/surface_texture.rs` の `CurrentSurfaceTexture::Lost`) は
 /// 「device 全体が lost でなければ `Instance::create_surface()` で surface を作り直せ」
-/// と言っており、 [`Renderer::recreate`] は Instance/Surface/Device ごと作り直すので
+/// と言っており、 [`Renderer::recreate`] は (共有の Instance から) Surface/Device ごと作り直すので
 /// **この昇格はそのまま正しい remedy** になる。
 ///
 /// 閾値は「連続失敗回数」 と「経過時間」 の **両方**。 回数だけだと 1 フレームの
@@ -188,26 +188,38 @@ struct GpuState {
     surface_failures: Option<(std::time::Instant, u32)>,
 }
 
-/// daw-ui の wgpu instance を作る唯一の口 (窓の [`Renderer`] と [`crate::OffscreenRenderer`] が共有)。
+/// daw-ui の wgpu instance を得る唯一の口 (窓の [`Renderer`] と [`crate::OffscreenRenderer`] が共有)。
 ///
-/// **プロセス内で直列にする。** Vulkan loader (Khronos) は instance を作る前の問い合わせ
+/// **プロセスで 1 つだけ作り、破棄しない。** 窓 (と offscreen) ごとに instance を作って捨てると、NVIDIA の
+/// Vulkan ドライバ (Linux 620.85.02、Wayland) は、同じ wl_display に surface を持つ instance が 1 つ破棄されたところで
+/// 残った instance の WSI を壊し、次の `vkAcquireNextImageKHR` が NULL の関数を呼んで落ちる (Video Preview を閉じた
+/// 直後に本体窓の描画で SIGSEGV — 2026-12 に、2 窓を別 instance で描いて片方を捨てる最小再現で毎回再現し、
+/// instance を共有すると 1 度も落ちないことを確かめた)。
+///
+/// 作るのも 1 度だけなので、並行して作らないことも保たれる。Vulkan loader (Khronos) は instance を作る前の問い合わせ
 /// (`vkEnumerateInstanceExtensionProperties`) と `vkCreateInstance` のたびに ICD を開き直して関数を引くが、
 /// その `loader_scanned_icd_add` は lock を取らない。複数スレッドが同時に instance を作ると、そこで NULL の関数を
 /// 呼んで落ちる (Linux の loader 1.4.363 で、offscreen renderer を並列に作る daw_gui のテストが毎回 SIGSEGV —
-/// 2026-12 に gdb で実測)。daw_gui も書き出しのスレッドで offscreen renderer を作るので、テストだけの話ではない。
-pub(crate) fn new_wgpu_instance() -> wgpu::Instance {
-    static INSTANCE_INIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    // 中で panic しても守るものは「同時に作らない」ことだけなので、poison は無視してよい。
-    let _serial = INSTANCE_INIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    // wgpu 29: InstanceDescriptor は Default を持たないので
-    // `new_without_display_handle()` を使い、必要なフィールドだけ書き換える。
-    let mut instance_desc = wgpu::InstanceDescriptor::new_without_display_handle();
-    instance_desc.backends = wgpu::Backends::PRIMARY;
-    if crate::wsl_quirks::pin_wsl_d3d12() {
-        // WSL の GPU (dzn) は認定の無い Vulkan なので、許さないと CPU 描画に落ちる (`wsl_quirks` の module doc)。
-        instance_desc.flags |= wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER;
-    }
-    wgpu::Instance::new(instance_desc)
+/// 2026-12 に gdb で実測)。`OnceLock::get_or_init` は初期化を 1 スレッドに限り、他は終わるまで待たせる。
+///
+/// device lost からの復旧 ([`Renderer::recreate`]) も instance は作り直さない: wgpu の doc
+/// (`CurrentSurfaceTexture::Lost`) が勧める remedy は同じ instance からの surface の作り直しで、adapter / device は
+/// instance から取り直せる。
+pub(crate) fn shared_wgpu_instance() -> wgpu::Instance {
+    static INSTANCE: std::sync::OnceLock<wgpu::Instance> = std::sync::OnceLock::new();
+    INSTANCE
+        .get_or_init(|| {
+            // wgpu 29: InstanceDescriptor は Default を持たないので
+            // `new_without_display_handle()` を使い、必要なフィールドだけ書き換える。
+            let mut instance_desc = wgpu::InstanceDescriptor::new_without_display_handle();
+            instance_desc.backends = wgpu::Backends::PRIMARY;
+            if crate::wsl_quirks::pin_wsl_d3d12() {
+                // WSL の GPU (dzn) は認定の無い Vulkan なので、許さないと CPU 描画に落ちる (`wsl_quirks` の module doc)。
+                instance_desc.flags |= wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER;
+            }
+            wgpu::Instance::new(instance_desc)
+        })
+        .clone()
 }
 
 /// 選んだ adapter をログに残す (どの GPU / ドライバーで描いているかは、ここ以外から分からない)。CPU で描く adapter
@@ -229,7 +241,7 @@ impl GpuState {
         size: PhysicalSize,
         next_texture_id: u32,
     ) -> Result<Self, RendererInitError> {
-        let instance = new_wgpu_instance();
+        let instance = shared_wgpu_instance();
 
         // Arc<W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static> から
         // 'static な Surface を作る。
@@ -832,7 +844,7 @@ impl<W: WindowBackend + Send + Sync + 'static> Renderer<W> {
                 // **ここが r.md #42 の再発点**。 `configure` が device 由来でない理由で
                 // 失敗すると presentation が None のまま残り、 以後 `NotConfigured` が
                 // 永久に `Validation` として返り続ける (device は valid なので `lost` は
-                // 立たない)。 連続失敗を数えて device lost 相当へ昇格させ、 Instance ごと
+                // 立たない)。 連続失敗を数えて device lost 相当へ昇格させ、 Surface / Device ごと
                 // 作り直す ([`surface_failure_escalates`] の doc 参照)。
                 Err(self.surface_failure(
                     SURFACE_VALIDATION,

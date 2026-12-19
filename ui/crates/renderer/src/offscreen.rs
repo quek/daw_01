@@ -209,7 +209,7 @@ impl OffscreenRenderer {
     /// # Errors
     /// アダプタ取得失敗・デバイス取得失敗。
     pub fn new(width: u32, height: u32) -> Result<Self, RendererInitError> {
-        let instance = crate::device::new_wgpu_instance();
+        let instance = crate::device::shared_wgpu_instance();
 
         // surface 不要なので compatible_surface=None で adapter を取る (native は OK、
         // WebGL2 のみ surface 必須なので wasm では別経路が必要)。
