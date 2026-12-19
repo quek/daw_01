@@ -62,18 +62,21 @@ impl Runner {
                 }
             }
             WindowEvent::RedrawRequested => {
-                // device lost はメインループ側の復旧シーケンスが拾う (ここで再帰的に
-                // request_redraw しないことで、 消失中の preview スピンも止まる)。
+                // preview を描く唯一の場所 (main のフレームは `request_redraw` するだけ。
+                // `render_frame` のコメント参照)。
                 match preview.render(&state.app.theme) {
                     Ok(()) => state.preview_error_log.reset(),
-                    // device lost はメインループ側の復旧シーケンスが拾う。
-                    Err(e) if e.is_device_lost() => {}
+                    // 復旧は main のフレームが `is_live` を見て始めるので、main を起こすだけ。
+                    // ここで preview の再描画は頼まない (消失中に preview がスピンする)。
+                    Err(e) if e.is_device_lost() => state.window.request_redraw(),
+                    // 一時障害 / validation は次の描画で再試行する。
                     Err(e) => {
                         state.preview_error_log.record(
                             Instant::now(),
                             "preview render error",
                             &e,
                         );
+                        preview.window.request_redraw();
                     }
                 }
             }

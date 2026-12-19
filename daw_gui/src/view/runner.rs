@@ -1398,28 +1398,24 @@ impl Runner {
                 Self::drive_preview_playback(state);
             }
 
-            // P4 baseline / P5 hand-off: render the preview window each
-            // frame. `render` picks between the placeholder text and the
-            // textured-quad path internally based on whether
-            // `frame_texture` is Some.
-            if let Some(preview) = state.preview.as_mut() {
-                match preview.render(&state.app.theme) {
-                    Ok(()) => {
-                        // 抑制状態を畳むのは **preview 自身が成功したとき** だけ。
-                        state.preview_error_log.reset();
-                        // r.md #49: 成功時に `request_redraw` しない。ここで要求すると
-                        // その redraw が `handle_preview_window_event` の
-                        // `RedrawRequested` で **もう一度** `preview.render()` を呼び、
-                        // main の 1 フレームにつき preview を 2 回描いていた。
-                        // preview は main のフレームに従属して描かれれば足りる
-                        // (OS 起因の再描画は `RedrawRequested` 側が拾う)。
-                    }
-                    Err(e) if e.is_device_lost() => device_lost = true,
-                    // 一時障害 / validation は次フレームで再試行 (redraw は継続要求)。
-                    Err(e) => {
-                        state.preview_error_log.record(now, "preview render error", &e);
-                        preview.window.request_redraw();
-                    }
+            // preview 窓はここでは描かず、再描画を頼むだけにする。描くのは preview 自身の
+            // `RedrawRequested` (`handle_preview_window_event`) だけ。winit (Wayland) は
+            // `request_redraw` を compositor の frame callback で間引くので、preview が
+            // 隠れている (タイル型 WM で同じフレームの裏に回る等) 間は描画そのものが来ない。
+            // ここで直接 `render` すると、frame callback の来ない surface で FIFO の acquire が
+            // 待たされ、main のフレームごと止まる。描く中身 (合成レイヤー / 動画フレーム) は
+            // 上の `drive_preview_playback` が preview の state に置いてあるので、遅れて描いても
+            // そのときの最新が出る。同じ要求は 1 回の `RedrawRequested` に畳まれる (r.md #49 の
+            // 「main の 1 フレームに preview を 2 回描く」は起きない)。
+            //
+            // device lost の検出: preview の `render` が lost を見ると `is_live` が false になる
+            // (renderer の lost フラグ)。preview 側はそこで main の再描画を頼むので、次の main の
+            // フレームがここで拾って復旧を始める。
+            if let Some(preview) = state.preview.as_ref() {
+                if preview.renderer.is_live() {
+                    preview.window.request_redraw();
+                } else {
+                    device_lost = true;
                 }
             }
         }
