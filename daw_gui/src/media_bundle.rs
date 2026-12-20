@@ -363,11 +363,23 @@ fn sibling_project_file(project_dir: &Path, project_file: &Path) -> Option<PathB
 /// FOF_ALLOWUNDO、 Linux は freedesktop Trash spec (`trash` crate)。 呼び出し
 /// スレッドで同期実行する — 1 回の shell 操作にまとまるので件数に対して速く、
 /// 結果をその場で status に出せる。
+#[cfg(not(test))]
 pub fn trash_files(paths: &[PathBuf]) -> Result<(), trash::Error> {
     if paths.is_empty() {
         return Ok(());
     }
     trash::delete_all(paths)
+}
+
+/// テストでは本物のゴミ箱に触れず、その場で消す。本物を使うと結果が環境で変わり (tempdir が home と別の
+/// btrfs subvolume / mount にあると、Trash spec どおり `$topdir/.Trash-$uid` を作れずに拒否される)、通れば
+/// ユーザーのゴミ箱にテストのファイルが溜まる。テストが確かめるのは「何を掃除対象に選ぶか」で、OS のゴミ箱ではない。
+#[cfg(test)]
+pub fn trash_files(paths: &[PathBuf]) -> Result<(), trash::Error> {
+    for p in paths {
+        fs::remove_file(p).map_err(|e| trash::Error::Unknown { description: format!("{}: {e}", p.display()) })?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
