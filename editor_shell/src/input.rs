@@ -20,10 +20,22 @@ const KEYMAP_MAX: u64 = 4 << 20;
 pub(crate) struct PtrData;
 
 impl Dispatch2<wl_pointer::WlPointer, Shell> for PtrData {
-    fn event(&self, s: &mut Shell, _: &wl_pointer::WlPointer, event: wl_pointer::Event, _: &Connection, _: &QueueHandle<Shell>) {
+    fn event(
+        &self,
+        s: &mut Shell,
+        _: &wl_pointer::WlPointer,
+        event: wl_pointer::Event,
+        _: &Connection,
+        _: &QueueHandle<Shell>,
+    ) {
         use wl_pointer::Event as E;
         match event {
-            E::Enter { serial, surface, surface_x, surface_y } => {
+            E::Enter {
+                serial,
+                surface,
+                surface_x,
+                surface_y,
+            } => {
                 tracing::debug!(serial, surface_x, surface_y, "parent pointer enter");
                 s.p.enter_serial = Some(serial);
                 s.pointer_target = s.target_of(&surface);
@@ -43,8 +55,17 @@ impl Dispatch2<wl_pointer::WlPointer, Shell> for PtrData {
                     s.pointer_frame();
                 }
             }
-            E::Motion { time, surface_x, surface_y } => s.pointer_motion(surface_x, surface_y, time),
-            E::Button { serial, time, button, state } => {
+            E::Motion {
+                time,
+                surface_x,
+                surface_y,
+            } => s.pointer_motion(surface_x, surface_y, time),
+            E::Button {
+                serial,
+                time,
+                button,
+                state,
+            } => {
                 tracing::debug!(button, ?state, "parent pointer button");
                 s.p.button_serial = Some(serial);
                 let state = match state {
@@ -53,14 +74,24 @@ impl Dispatch2<wl_pointer::WlPointer, Shell> for PtrData {
                 };
                 s.held_button = (state == ButtonState::Pressed).then_some(button);
                 if button == 0x110 {
-                    s.link.send(crate::ShellEvent::EditorPointer { down: state == ButtonState::Pressed });
+                    s.link.send(crate::ShellEvent::EditorPointer {
+                        down: state == ButtonState::Pressed,
+                    });
                 }
                 let ptr = s.seat.get_pointer().expect("入れ子の pointer");
-                let ev = ButtonEvent { serial: SERIAL_COUNTER.next_serial(), time: InputTime::from_millis(time), button, state };
+                let ev = ButtonEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: InputTime::from_millis(time),
+                    button,
+                    state,
+                };
                 ptr.button(s, &ev);
             }
             E::Axis { time, axis, value } => {
-                let frame = s.axis.take().unwrap_or_else(|| AxisFrame::new(InputTime::from_millis(time)));
+                let frame = s
+                    .axis
+                    .take()
+                    .unwrap_or_else(|| AxisFrame::new(InputTime::from_millis(time)));
                 s.axis = Some(frame.value(map_axis(axis), value));
             }
             E::AxisSource { axis_source } => {
@@ -70,15 +101,24 @@ impl Dispatch2<wl_pointer::WlPointer, Shell> for PtrData {
                     WEnum::Value(wl_pointer::AxisSource::WheelTilt) => AxisSource::WheelTilt,
                     _ => AxisSource::Wheel,
                 };
-                let frame = s.axis.take().unwrap_or_else(|| AxisFrame::new(InputTime::from_millis(0)));
+                let frame = s
+                    .axis
+                    .take()
+                    .unwrap_or_else(|| AxisFrame::new(InputTime::from_millis(0)));
                 s.axis = Some(frame.source(src));
             }
             E::AxisStop { time, axis } => {
-                let frame = s.axis.take().unwrap_or_else(|| AxisFrame::new(InputTime::from_millis(time)));
+                let frame = s
+                    .axis
+                    .take()
+                    .unwrap_or_else(|| AxisFrame::new(InputTime::from_millis(time)));
                 s.axis = Some(frame.stop(map_axis(axis)));
             }
             E::AxisValue120 { axis, value120 } => {
-                let frame = s.axis.take().unwrap_or_else(|| AxisFrame::new(InputTime::from_millis(0)));
+                let frame = s
+                    .axis
+                    .take()
+                    .unwrap_or_else(|| AxisFrame::new(InputTime::from_millis(0)));
                 s.axis = Some(frame.v120(map_axis(axis), value120));
             }
             E::Frame => s.pointer_frame(),
@@ -97,7 +137,10 @@ fn map_axis(axis: WEnum<wl_pointer::Axis>) -> Axis {
 impl Shell {
     /// 親の surface に対応する X 窓。
     pub(crate) fn target_of(&self, surface: &wl_surface::WlSurface) -> Option<X11Surface> {
-        self.wins.iter().find(|w| w.parent_surface() == surface).map(|w| w.x11.clone())
+        self.wins
+            .iter()
+            .find(|w| w.parent_surface() == surface)
+            .map(|w| w.x11.clone())
     }
 
     fn pointer_motion(&mut self, x: f64, y: f64, time: u32) {
@@ -107,10 +150,18 @@ impl Shell {
             // button を押したまま窓の外へ出た: drag なら親へ受け渡す先 (§8.1)。普通の click の grab は focus を動かさない。
             let size = t.geometry().size;
             let outside = x < 0.0 || y < 0.0 || x >= f64::from(size.w) || y >= f64::from(size.h);
-            let focus = if grabbed && outside { PtrFocus::Handoff } else { PtrFocus::X(t) };
+            let focus = if grabbed && outside {
+                PtrFocus::Handoff
+            } else {
+                PtrFocus::X(t)
+            };
             (focus, (0.0, 0.0).into())
         });
-        let ev = MotionEvent { location: (x, y).into(), serial: SERIAL_COUNTER.next_serial(), time: InputTime::from_millis(time) };
+        let ev = MotionEvent {
+            location: (x, y).into(),
+            serial: SERIAL_COUNTER.next_serial(),
+            time: InputTime::from_millis(time),
+        };
         ptr.motion(self, focus, &ev);
     }
 
@@ -126,13 +177,24 @@ impl Shell {
 pub(crate) struct KbData;
 
 impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for KbData {
-    fn event(&self, s: &mut Shell, _: &wl_keyboard::WlKeyboard, event: wl_keyboard::Event, _: &Connection, _: &QueueHandle<Shell>) {
+    fn event(
+        &self,
+        s: &mut Shell,
+        _: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &Connection,
+        _: &QueueHandle<Shell>,
+    ) {
         use wl_keyboard::Event as E;
         let Some(kb) = s.seat.get_keyboard() else {
             return;
         };
         match event {
-            E::Keymap { format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1), fd, size } => match read_keymap(fd, size) {
+            E::Keymap {
+                format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1),
+                fd,
+                size,
+            } => match read_keymap(fd, size) {
                 Ok(map) => {
                     if let Err(e) = kb.set_keymap_from_string(s, map) {
                         warn!(?e, "親の keymap を入れ子に写せない");
@@ -140,7 +202,11 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for KbData {
                 }
                 Err(e) => warn!(%e, "親の keymap を読めない"),
             },
-            E::Enter { serial, surface, keys } => {
+            E::Enter {
+                serial,
+                surface,
+                keys,
+            } => {
                 tracing::trace!(?keys, "parent keyboard enter");
                 s.p.kb_serial = Some(serial);
                 let target = s.target_of(&surface);
@@ -160,7 +226,12 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for KbData {
                 }
                 kb.set_focus(s, None, SERIAL_COUNTER.next_serial());
             }
-            E::Key { serial, time, key, state } => {
+            E::Key {
+                serial,
+                time,
+                key,
+                state,
+            } => {
                 s.p.kb_serial = Some(serial);
                 tracing::trace!(key, ?state, "parent key");
                 let state = match state {
@@ -169,7 +240,14 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for KbData {
                 };
                 // wl_keyboard の key は evdev の code。xkb の keycode は +8。
                 let code = Keycode::new(key.saturating_add(8));
-                kb.input::<(), _>(s, code, state, SERIAL_COUNTER.next_serial(), InputTime::from_millis(time), |_, _, _| FilterResult::Forward);
+                kb.input::<(), _>(
+                    s,
+                    code,
+                    state,
+                    SERIAL_COUNTER.next_serial(),
+                    InputTime::from_millis(time),
+                    |_, _, _| FilterResult::Forward,
+                );
             }
             _ => {}
         }

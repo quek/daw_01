@@ -20,7 +20,10 @@ fn harness(script: &str) -> Proc {
 }
 
 fn kill_titled(title: &str) {
-    let st = Command::new("swaymsg").args(["-q", &format!("[title=\"{title}\"] kill")]).status().unwrap();
+    let st = Command::new("swaymsg")
+        .args(["-q", &format!("[title=\"{title}\"] kill")])
+        .status()
+        .unwrap();
     assert!(st.success(), "swaymsg kill {title}");
 }
 
@@ -33,26 +36,73 @@ fn toplevel_pixels_click_and_close() {
         "{CLIENT} --title basic --size 400x300 --fixed --color 3366cc --popup 350,250,150,100,cc3333"
     ));
     h.expect("READY", T);
-    let win: u32 = h.expect("MAPPED", T).split(' ').nth(1).unwrap().parse().unwrap();
-    let popup: u32 = h.expect("POPUP", T).split(' ').nth(1).unwrap().parse().unwrap();
+    let win: u32 = h
+        .expect("MAPPED", T)
+        .split(' ')
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let popup: u32 = h
+        .expect("POPUP", T)
+        .split(' ')
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
     let view = wait_view_titled("basic", T);
     assert_eq!(view["app_id"], editor_shell_app_id());
     let (x, y, w, hh) = rect(&view);
-    assert_eq!((w, hh), (400, 300), "大きさの固定された窓は X の大きさのまま");
+    assert_eq!(
+        (w, hh),
+        (400, 300),
+        "大きさの固定された窓は X の大きさのまま"
+    );
     std::thread::sleep(Duration::from_millis(300));
     let shot = screenshot("basic");
-    assert_eq!(pixel(x + 100, y + 100), rgb(0x3366cc), "toplevel の画素 ({})", shot.display());
-    assert_eq!(pixel(x + 370, y + 270), rgb(0xcc3333), "popup の画素 (親の中)");
-    assert_eq!(pixel(x + 450, y + 330), rgb(0xcc3333), "popup の画素 (親の外)");
+    assert_eq!(
+        pixel(x + 100, y + 100),
+        rgb(0x3366cc),
+        "toplevel の画素 ({})",
+        shot.display()
+    );
+    assert_eq!(
+        pixel(x + 370, y + 270),
+        rgb(0xcc3333),
+        "popup の画素 (親の中)"
+    );
+    assert_eq!(
+        pixel(x + 450, y + 330),
+        rgb(0xcc3333),
+        "popup の画素 (親の外)"
+    );
 
-    vptr(VPTR, &ops(&[("abs", x + 200, y + 150), ("click", 272, 0), ("sleep", 100, 0)]));
+    vptr(
+        VPTR,
+        &ops(&[
+            ("abs", x + 200, y + 150),
+            ("click", 272, 0),
+            ("sleep", 100, 0),
+        ]),
+    );
     assert_eq!(h.expect("BUTTON", T), format!("BUTTON {win} 200 150"));
-    vptr(VPTR, &ops(&[("abs", x + 450, y + 330), ("click", 272, 0), ("sleep", 100, 0)]));
+    vptr(
+        VPTR,
+        &ops(&[
+            ("abs", x + 450, y + 330),
+            ("click", 272, 0),
+            ("sleep", 100, 0),
+        ]),
+    );
     assert_eq!(h.expect("BUTTON", T), format!("BUTTON {popup} 100 80"));
 
     kill_titled("basic");
     h.expect("DELETE", T);
-    assert_eq!(h.wait_exit(T), Some(0), "wl-shell は最後まで生きている (harness の 4 = 先に終わった)");
+    assert_eq!(
+        h.wait_exit(T),
+        Some(0),
+        "wl-shell は最後まで生きている (harness の 4 = 先に終わった)"
+    );
 }
 
 /// override-redirect ではないメニュー (LSP Plugins: _NET_WM_WINDOW_TYPE が NORMAL 先頭、WM_TRANSIENT_FOR で親子) も
@@ -67,18 +117,40 @@ fn managed_menus_are_popups_at_their_x_position() {
     h.expect("READY", T);
     h.expect("MAPPED", T);
     h.expect("POPUP", T);
-    let sub: u32 = h.expect("POPUP", T).split(' ').nth(1).unwrap().parse().unwrap();
+    let sub: u32 = h
+        .expect("POPUP", T)
+        .split(' ')
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
     let view = wait_view_titled("menus", T);
     let (x, y, _, _) = rect(&view);
     std::thread::sleep(Duration::from_millis(300));
     let views = find_views(&sway_tree(), &|n| n["app_id"] == editor_shell_app_id());
-    assert_eq!(views.len(), 1, "メニューが toplevel になっている: {views:?}");
+    assert_eq!(
+        views.len(),
+        1,
+        "メニューが toplevel になっている: {views:?}"
+    );
     let shot = screenshot("menus");
-    assert_eq!(pixel(x + 350, y + 100), rgb(0xcc3333), "メニュー (親の中) ({})", shot.display());
+    assert_eq!(
+        pixel(x + 350, y + 100),
+        rgb(0xcc3333),
+        "メニュー (親の中) ({})",
+        shot.display()
+    );
     assert_eq!(pixel(x + 430, y + 240), rgb(0xcc3333), "メニュー (親の外)");
     assert_eq!(pixel(x + 500, y + 150), rgb(0x33cc33), "サブメニュー");
 
-    vptr(VPTR, &ops(&[("abs", x + 500, y + 150), ("click", 272, 0), ("sleep", 100, 0)]));
+    vptr(
+        VPTR,
+        &ops(&[
+            ("abs", x + 500, y + 150),
+            ("click", 272, 0),
+            ("sleep", 100, 0),
+        ]),
+    );
     assert_eq!(h.expect("BUTTON", T), format!("BUTTON {sub} 50 70"));
 
     kill_titled("menus");
@@ -102,21 +174,50 @@ fn submenu_flips_left_at_the_screen_edge() {
     // toplevel の右端を画面の右端から 50 px に置く (サブメニューは 120 px はみ出す)。
     let screen_w = rect(&sway_tree()).2;
     let st = Command::new("swaymsg")
-        .args(["-q", &format!("[title=\"edge\"] move position {} 100", screen_w - 450)])
+        .args([
+            "-q",
+            &format!("[title=\"edge\"] move position {} 100", screen_w - 450),
+        ])
         .status()
         .unwrap();
     assert!(st.success());
     h.expect("POPUP", T);
-    let sub: u32 = h.expect("POPUP", T).split(' ').nth(1).unwrap().parse().unwrap();
+    let sub: u32 = h
+        .expect("POPUP", T)
+        .split(' ')
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
     let (x, y, _, _) = rect(&wait_view_titled("edge", T));
     assert_eq!(x, screen_w - 450, "toplevel を動かせていない");
     std::thread::sleep(Duration::from_millis(300));
     let shot = screenshot("edge");
-    assert_eq!(pixel(x + 350, y + 100), rgb(0xcc3333), "メニュー ({})", shot.display());
-    assert_eq!(pixel(x + 240, y + 150), rgb(0x33cc33), "サブメニューが親メニューの左に折り返していない");
+    assert_eq!(
+        pixel(x + 350, y + 100),
+        rgb(0xcc3333),
+        "メニュー ({})",
+        shot.display()
+    );
+    assert_eq!(
+        pixel(x + 240, y + 150),
+        rgb(0x33cc33),
+        "サブメニューが親メニューの左に折り返していない"
+    );
 
-    vptr(VPTR, &ops(&[("abs", x + 240, y + 150), ("click", 272, 0), ("sleep", 100, 0)]));
-    assert_eq!(h.expect("BUTTON", T), format!("BUTTON {sub} 60 70"), "X 窓が折り返した位置へ動いていない");
+    vptr(
+        VPTR,
+        &ops(&[
+            ("abs", x + 240, y + 150),
+            ("click", 272, 0),
+            ("sleep", 100, 0),
+        ]),
+    );
+    assert_eq!(
+        h.expect("BUTTON", T),
+        format!("BUTTON {sub} 60 70"),
+        "X 窓が折り返した位置へ動いていない"
+    );
 
     kill_titled("edge");
     h.expect("DELETE", T);
@@ -148,7 +249,11 @@ fn popup_lifetimes_keep_parent_connection() {
     wait_view_titled("third", T);
     kill_titled("third");
     h.expect("DELETE", T);
-    assert_eq!(h.wait_exit(T), Some(0), "wl-shell が途中で終わった (接続 B の致命的なエラー?)");
+    assert_eq!(
+        h.wait_exit(T),
+        Some(0),
+        "wl-shell が途中で終わった (接続 B の致命的なエラー?)"
+    );
 }
 
 /// X から来る文字列: NUL を含む / 8 KiB の _NET_WM_NAME でも落ちず、title は切られる (§3.2 の 8)。
@@ -156,16 +261,24 @@ fn popup_lifetimes_keep_parent_connection() {
 #[ignore = "make test-wayland"]
 fn hostile_titles_are_sanitized() {
     require_headless();
-    let mut h = harness(&format!("{CLIENT} --title-nul & {CLIENT} --title-long & wait"));
+    let mut h = harness(&format!(
+        "{CLIENT} --title-nul & {CLIENT} --title-long & wait"
+    ));
     h.expect("READY", T);
     wait_view_titled("beforeafter", T);
     let long = wait_for(T, || {
-        find_views(&sway_tree(), &|n| n["name"].as_str().is_some_and(|s| s.starts_with("LLLL"))).pop()
+        find_views(&sway_tree(), &|n| {
+            n["name"].as_str().is_some_and(|s| s.starts_with("LLLL"))
+        })
+        .pop()
     })
     .expect("長い title の view");
     assert_eq!(long["name"].as_str().unwrap().len(), 1024);
     kill_titled("beforeafter");
-    let st = Command::new("swaymsg").args(["-q", "[title=\"^LLLL\"] kill"]).status().unwrap();
+    let st = Command::new("swaymsg")
+        .args(["-q", "[title=\"^LLLL\"] kill"])
+        .status()
+        .unwrap();
     assert!(st.success());
     assert_eq!(h.wait_exit(T), Some(0));
 }
@@ -188,11 +301,18 @@ fn ops(list: &[(&str, i64, i64)]) -> Vec<String> {
 
 /// Wayland のドラッグ元 (dragon-drop、GTK3) を起こし、左上へ寄せる。返り値は掴む点 (画面の座標)。
 fn dragon_source(file: &std::path::Path) -> (Proc, (i64, i64)) {
-    let p = Proc::spawn(Command::new("dragon-drop").env("GDK_BACKEND", "wayland").arg(file));
+    let p = Proc::spawn(
+        Command::new("dragon-drop")
+            .env("GDK_BACKEND", "wayland")
+            .arg(file),
+    );
     let find = || find_views(&sway_tree(), &|n| n["app_id"] == "dragon-drop").pop();
     wait_for(T, find).expect("dragon-drop の窓が出ない");
     let st = Command::new("swaymsg")
-        .args(["-q", "[app_id=\"dragon-drop\"] floating enable, move position 20 20"])
+        .args([
+            "-q",
+            "[app_id=\"dragon-drop\"] floating enable, move position 20 20",
+        ])
         .status()
         .unwrap();
     assert!(st.success());
@@ -203,17 +323,32 @@ fn dragon_source(file: &std::path::Path) -> (Proc, (i64, i64)) {
 
 /// `from` で押して `to` まで動かして離す。GTK が drag を始めるよう、押した後に少しずつ動かす。
 fn drag(from: (i64, i64), to: (i64, i64)) {
-    let mut o = ops(&[("abs", from.0, from.1), ("sleep", 200, 0), ("down", 272, 0), ("sleep", 100, 0)]);
+    let mut o = ops(&[
+        ("abs", from.0, from.1),
+        ("sleep", 200, 0),
+        ("down", 272, 0),
+        ("sleep", 100, 0),
+    ]);
     for i in 1..=6 {
-        let (x, y) = (from.0 + (to.0 - from.0) * i / 6, from.1 + (to.1 - from.1) * i / 6);
+        let (x, y) = (
+            from.0 + (to.0 - from.0) * i / 6,
+            from.1 + (to.1 - from.1) * i / 6,
+        );
         o.extend(ops(&[("abs", x, y), ("sleep", 120, 0)]));
     }
-    o.extend(ops(&[("abs", to.0 + 3, to.1 + 3), ("sleep", 300, 0), ("up", 272, 0), ("sleep", 300, 0)]));
+    o.extend(ops(&[
+        ("abs", to.0 + 3, to.1 + 3),
+        ("sleep", 300, 0),
+        ("up", 272, 0),
+        ("sleep", 300, 0),
+    ]));
     vptr(VPTR, &o);
 }
 
 fn drop_file() -> std::path::PathBuf {
-    let p = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("wayland").join("drop_me.txt");
+    let p = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("wayland")
+        .join("drop_me.txt");
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     std::fs::write(&p, "hello\n").unwrap();
     p
@@ -225,7 +360,9 @@ fn drop_file() -> std::path::PathBuf {
 fn wayland_drag_drops_uri_list_on_x_window() {
     require_headless();
     let file = drop_file();
-    let mut h = harness(&format!("{CLIENT} --title xdnd --size 400x300 --fixed --xdnd-target"));
+    let mut h = harness(&format!(
+        "{CLIENT} --title xdnd --size 400x300 --fixed --xdnd-target"
+    ));
     h.expect("READY", T);
     h.expect("MAPPED", T);
     let (x, y, w, hh) = rect(&wait_view_titled("xdnd", T));
@@ -233,9 +370,15 @@ fn wayland_drag_drops_uri_list_on_x_window() {
     drag(grab, (x + w / 2, y + hh / 2));
     // GTK は move 用の `DELETE` も並べる。
     let enter = h.expect("XDND_ENTER", T);
-    assert!(enter.split([' ', ',']).any(|m| m == "text/uri-list"), "{enter}");
+    assert!(
+        enter.split([' ', ',']).any(|m| m == "text/uri-list"),
+        "{enter}"
+    );
     h.expect("XDND_POSITION", T);
-    assert_eq!(h.expect("DROP", T), format!("DROP file://{}", file.display()));
+    assert_eq!(
+        h.expect("DROP", T),
+        format!("DROP file://{}", file.display())
+    );
     kill_titled("xdnd");
     h.expect("DELETE", T);
     assert_eq!(h.wait_exit(T), Some(0));
@@ -256,9 +399,17 @@ fn wayland_drag_failures_keep_parent_connection() {
     h.expect("READY", T);
     let place = |title: &str, x: i64, y: i64| {
         wait_view_titled(title, T);
-        let st = Command::new("swaymsg").args(["-q", &format!("[title=\"{title}\"] move position {x} {y}")]).status().unwrap();
+        let st = Command::new("swaymsg")
+            .args(["-q", &format!("[title=\"{title}\"] move position {x} {y}")])
+            .status()
+            .unwrap();
         assert!(st.success());
-        let v = wait_for(T, || find_views(&sway_tree(), &|n| n["name"] == title).pop().filter(|v| rect(v).0 == x)).unwrap();
+        let v = wait_for(T, || {
+            find_views(&sway_tree(), &|n| n["name"] == title)
+                .pop()
+                .filter(|v| rect(v).0 == x)
+        })
+        .unwrap();
         let (vx, vy, vw, vh) = rect(&v);
         (vx + vw / 2, vy + vh / 2)
     };
@@ -270,32 +421,58 @@ fn wayland_drag_failures_keep_parent_connection() {
     h.expect("XDND_DROP_REJECTED", T);
     drag(grab, plain);
     // 落とさずに戻る: accept の窓の上を通ってドラッグ元へ戻して離す。
-    let mut o = ops(&[("abs", grab.0, grab.1), ("sleep", 200, 0), ("down", 272, 0), ("sleep", 100, 0)]);
-    for p in [(grab.0 + 30, grab.1 + 10), (400, 200), accept, (400, 200), (grab.0 + 5, grab.1)] {
+    let mut o = ops(&[
+        ("abs", grab.0, grab.1),
+        ("sleep", 200, 0),
+        ("down", 272, 0),
+        ("sleep", 100, 0),
+    ]);
+    for p in [
+        (grab.0 + 30, grab.1 + 10),
+        (400, 200),
+        accept,
+        (400, 200),
+        (grab.0 + 5, grab.1),
+    ] {
         o.extend(ops(&[("abs", p.0, p.1), ("sleep", 150, 0)]));
     }
     o.extend(ops(&[("up", 272, 0), ("sleep", 300, 0)]));
     vptr(VPTR, &o);
     h.expect("XDND_LEAVE", T);
     drag(grab, accept);
-    assert_eq!(h.expect("DROP", T), format!("DROP file://{}", file.display()));
+    assert_eq!(
+        h.expect("DROP", T),
+        format!("DROP file://{}", file.display())
+    );
     for t in ["reject", "plain", "accept"] {
         kill_titled(t);
     }
-    assert_eq!(h.wait_exit(T), Some(0), "wl-shell が途中で終わった (接続 B の致命的なエラー?)");
+    assert_eq!(
+        h.wait_exit(T),
+        Some(0),
+        "wl-shell が途中で終わった (接続 B の致命的なエラー?)"
+    );
 }
 
 /// Wayland の落とし先 (dragon-drop --target、GTK3)。出力は `--print-path` で stdout へ。
 fn dragon_target(x: i64, y: i64) -> (Proc, (i64, i64)) {
-    let p = Proc::spawn(Command::new("dragon-drop").env("GDK_BACKEND", "wayland").args(["--target", "--print-path"]));
+    let p = Proc::spawn(
+        Command::new("dragon-drop")
+            .env("GDK_BACKEND", "wayland")
+            .args(["--target", "--print-path"]),
+    );
     let find = || find_views(&sway_tree(), &|n| n["app_id"] == "dragon-drop").pop();
     wait_for(T, find).expect("dragon-drop (target) の窓が出ない");
     let st = Command::new("swaymsg")
-        .args(["-q", &format!("[app_id=\"dragon-drop\"] floating enable, move position {x} {y}")])
+        .args([
+            "-q",
+            &format!("[app_id=\"dragon-drop\"] floating enable, move position {x} {y}"),
+        ])
         .status()
         .unwrap();
     assert!(st.success());
-    let v = wait_for(T, || find().filter(|v| rect(v).0 == x)).expect("dragon-drop (target) が動かない");
+    let v =
+        wait_for(T, || find().filter(|v| rect(v).0 == x)).expect("dragon-drop (target) が動かない");
     let (vx, vy, vw, vh) = rect(&v);
     (p, (vx + vw / 2, vy + vh / 2))
 }
@@ -307,9 +484,15 @@ fn dragon_target(x: i64, y: i64) -> (Proc, (i64, i64)) {
 fn x_drag_is_handed_off_to_a_wayland_target() {
     require_headless();
     let file = drop_file();
-    let mut h = harness(&format!("env GDK_BACKEND=x11 dragon-drop {}", file.display()));
+    let mut h = harness(&format!(
+        "env GDK_BACKEND=x11 dragon-drop {}",
+        file.display()
+    ));
     h.expect("READY", T);
-    let src = wait_for(T, || find_views(&sway_tree(), &|n| n["app_id"] == editor_shell_app_id()).pop()).expect("X の drag 元");
+    let src = wait_for(T, || {
+        find_views(&sway_tree(), &|n| n["app_id"] == editor_shell_app_id()).pop()
+    })
+    .expect("X の drag 元");
     let (x, y, w, hh) = rect(&src);
     let (mut target, to) = dragon_target(900, 600);
     drag((x + 50, y + hh / 2), to);
@@ -324,15 +507,24 @@ fn x_drag_is_handed_off_to_a_wayland_target() {
 fn x_drag_released_over_nothing_keeps_parent_connection() {
     require_headless();
     let file = drop_file();
-    let mut h = harness(&format!("env GDK_BACKEND=x11 dragon-drop {}", file.display()));
+    let mut h = harness(&format!(
+        "env GDK_BACKEND=x11 dragon-drop {}",
+        file.display()
+    ));
     h.expect("READY", T);
-    let src = wait_for(T, || find_views(&sway_tree(), &|n| n["app_id"] == editor_shell_app_id()).pop()).expect("X の drag 元");
+    let src = wait_for(T, || {
+        find_views(&sway_tree(), &|n| n["app_id"] == editor_shell_app_id()).pop()
+    })
+    .expect("X の drag 元");
     let (x, y, _, hh) = rect(&src);
     let grab = (x + 50, y + hh / 2);
     // 何もない所 (窓の外) で離す。
     drag(grab, (1200, 100));
     std::thread::sleep(Duration::from_millis(500));
-    assert!(h.child.try_wait().unwrap().is_none(), "wl-shell / harness が落ちた");
+    assert!(
+        h.child.try_wait().unwrap().is_none(),
+        "wl-shell / harness が落ちた"
+    );
     // その後、受け手へ落とせる。
     let (mut target, to) = dragon_target(900, 600);
     drag(grab, to);
@@ -370,7 +562,12 @@ fn wayland_clipboard_reaches_an_x_app() {
     ));
     h.expect("READY", T);
     h.expect("MAPPED", T);
-    let copy = KillOnDrop(Command::new("wl-copy").arg("from-wayland").spawn().expect("wl-copy"));
+    let copy = KillOnDrop(
+        Command::new("wl-copy")
+            .arg("from-wayland")
+            .spawn()
+            .expect("wl-copy"),
+    );
     let line = h.expect("PASTE:from-wayland", Duration::from_secs(15));
     assert!(line.contains("from-wayland"), "{line}");
     drop(copy);
@@ -380,7 +577,10 @@ fn wayland_clipboard_reaches_an_x_app() {
 /// 私設の sway headless には keyboard が無く、seat が keyboard の capability を持たない (= focus も selection も成り立たない)。
 /// wtype が仮想 keyboard を作って 60 秒保つ (drop で止める)。
 fn virtual_keyboard() -> KillOnDrop {
-    let child = Command::new("wtype").args(["-M", "shift", "-s", "60000", "-m", "shift"]).spawn().expect("wtype (nix develop の中で回す)");
+    let child = Command::new("wtype")
+        .args(["-M", "shift", "-s", "60000", "-m", "shift"])
+        .spawn()
+        .expect("wtype (nix develop の中で回す)");
     std::thread::sleep(Duration::from_millis(500));
     KillOnDrop(child)
 }

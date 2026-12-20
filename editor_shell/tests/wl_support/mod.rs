@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 pub fn require_headless() {
     let wl = std::env::var("WAYLAND_DISPLAY").unwrap_or_default();
     assert!(
-        wl.starts_with('/') && std::env::var_os("SWAYSOCK").is_some() && std::env::var_os("WL_HEADLESS_DIR").is_some(),
+        wl.starts_with('/')
+            && std::env::var_os("SWAYSOCK").is_some()
+            && std::env::var_os("WL_HEADLESS_DIR").is_some(),
         "私設の sway headless の外で回っている (make test-wayland から回す)。WAYLAND_DISPLAY={wl:?}"
     );
 }
@@ -32,12 +34,18 @@ pub fn wait_for<T>(timeout: Duration, mut cond: impl FnMut() -> Option<T>) -> Op
 
 /// sway の窓の木 (swaymsg -t get_tree)。
 pub fn sway_tree() -> serde_json::Value {
-    let out = Command::new("swaymsg").args(["-r", "-t", "get_tree"]).output().expect("swaymsg");
+    let out = Command::new("swaymsg")
+        .args(["-r", "-t", "get_tree"])
+        .output()
+        .expect("swaymsg");
     serde_json::from_slice(&out.stdout).expect("swaymsg の JSON")
 }
 
 /// 木から条件に合う view (nodes と floating_nodes を辿る) を集める。
-pub fn find_views(tree: &serde_json::Value, pred: &dyn Fn(&serde_json::Value) -> bool) -> Vec<serde_json::Value> {
+pub fn find_views(
+    tree: &serde_json::Value,
+    pred: &dyn Fn(&serde_json::Value) -> bool,
+) -> Vec<serde_json::Value> {
     let mut out = Vec::new();
     let mut stack = vec![tree];
     while let Some(n) = stack.pop() {
@@ -55,14 +63,21 @@ pub fn find_views(tree: &serde_json::Value, pred: &dyn Fn(&serde_json::Value) ->
 
 /// title が一致する view を待つ。
 pub fn wait_view_titled(title: &str, timeout: Duration) -> serde_json::Value {
-    wait_for(timeout, || find_views(&sway_tree(), &|n| n["name"] == title).pop())
-        .unwrap_or_else(|| panic!("title={title:?} の view が出ない: {}", sway_tree()))
+    wait_for(timeout, || {
+        find_views(&sway_tree(), &|n| n["name"] == title).pop()
+    })
+    .unwrap_or_else(|| panic!("title={title:?} の view が出ない: {}", sway_tree()))
 }
 
 /// view の画面上の矩形 (x, y, w, h)。
 pub fn rect(view: &serde_json::Value) -> (i64, i64, i64, i64) {
     let r = &view["rect"];
-    (r["x"].as_i64().unwrap(), r["y"].as_i64().unwrap(), r["width"].as_i64().unwrap(), r["height"].as_i64().unwrap())
+    (
+        r["x"].as_i64().unwrap(),
+        r["y"].as_i64().unwrap(),
+        r["width"].as_i64().unwrap(),
+        r["height"].as_i64().unwrap(),
+    )
 }
 
 /// 画面の 1 px (grim の PPM)。
@@ -71,7 +86,11 @@ pub fn pixel(x: i64, y: i64) -> [u8; 3] {
         .args(["-t", "ppm", "-g", &format!("{x},{y} 1x1"), "-"])
         .output()
         .expect("grim");
-    assert!(out.status.success(), "grim が失敗: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "grim が失敗: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let px = &out.stdout[out.stdout.len() - 3..];
     [px[0], px[1], px[2]]
 }
@@ -109,7 +128,11 @@ impl Proc {
                 }
             }
         });
-        Self { child, rx, seen: Vec::new() }
+        Self {
+            child,
+            rx,
+            seen: Vec::new(),
+        }
     }
 
     /// `prefix` で始まる行を最大 `timeout` 待って返す。
@@ -146,15 +169,25 @@ impl Drop for Proc {
 /// `es_vptr` (editor_shell の bin) を走らせる。
 pub fn vptr(bin: &str, ops: &[String]) {
     let mut out = String::new();
-    let mut child = Command::new(bin).args(ops).stderr(Stdio::piped()).spawn().expect("es_vptr");
+    let mut child = Command::new(bin)
+        .args(ops)
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("es_vptr");
     let _ = child.stderr.take().unwrap().read_to_string(&mut out);
     assert!(child.wait().unwrap().success(), "es_vptr が失敗: {out}");
 }
 
 /// pid の子プロセスのうち、名前 (comm) が `name` のもの。
 pub fn child_pids(pid: u32, name: &str) -> Vec<u32> {
-    let out = Command::new("pgrep").args(["-P", &pid.to_string(), "-x", name]).output().expect("pgrep");
-    String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim().parse().ok()).collect()
+    let out = Command::new("pgrep")
+        .args(["-P", &pid.to_string(), "-x", name])
+        .output()
+        .expect("pgrep");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.trim().parse().ok())
+        .collect()
 }
 
 /// pid が生きているか。

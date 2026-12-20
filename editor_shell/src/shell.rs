@@ -88,7 +88,12 @@ pub(crate) struct Shell {
 }
 
 /// panic を拾って `Exited` に変える (wl-shell の panic で plugin_host ごと落とさない)。
-pub(crate) fn run_guarded(prepared: Prepared, cmds: mpsc::Receiver<ShellCmd>, ping: PingSource, link: Link) {
+pub(crate) fn run_guarded(
+    prepared: Prepared,
+    cmds: mpsc::Receiver<ShellCmd>,
+    ping: PingSource,
+    link: Link,
+) {
     let tx = link.tx.clone();
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| run(prepared, cmds, ping, link)));
     let reason = match result {
@@ -116,8 +121,17 @@ fn run(
     ping: PingSource,
     link: Link,
 ) -> Result<Option<String>, String> {
-    let Prepared { conn, globals, mut queue, display, xwayland, xwayland_client, .. } = prepared;
-    let mut event_loop: EventLoop<'static, Shell> = EventLoop::try_new().map_err(|e| e.to_string())?;
+    let Prepared {
+        conn,
+        globals,
+        mut queue,
+        display,
+        xwayland,
+        xwayland_client,
+        ..
+    } = prepared;
+    let mut event_loop: EventLoop<'static, Shell> =
+        EventLoop::try_new().map_err(|e| e.to_string())?;
     let handle = event_loop.handle();
     let dh = display.handle();
     let qh = queue.handle();
@@ -164,7 +178,9 @@ fn run(
         Some(_) => tracing::info!("親の dmabuf の feedback が揃わない: ソフト描画のまま"),
         None => tracing::info!("親に dmabuf (v4) が無い: ソフト描画のまま"),
     }
-    WaylandSource::new(conn, queue).insert(handle.clone()).map_err(|e| e.to_string())?;
+    WaylandSource::new(conn, queue)
+        .insert(handle.clone())
+        .map_err(|e| e.to_string())?;
     insert_display(&handle, display)?;
     insert_xwayland(&handle, &dh, xwayland)?;
     insert_commands(&handle, cmds, ping)?;
@@ -181,7 +197,10 @@ fn run(
     Ok(shell.exit_reason.take())
 }
 
-fn insert_display(handle: &LoopHandle<'static, Shell>, display: Display<Shell>) -> Result<(), String> {
+fn insert_display(
+    handle: &LoopHandle<'static, Shell>,
+    display: Display<Shell>,
+) -> Result<(), String> {
     let source = Generic::new(display, Interest::READ, Mode::Level);
     handle
         .insert_source(source, |_, display, shell| {
@@ -205,7 +224,10 @@ fn insert_xwayland(
     let wm_handle = handle.clone();
     handle
         .insert_source(xwayland, move |event, _, shell| match event {
-            XWaylandEvent::Ready { x11_socket, display_number } => {
+            XWaylandEvent::Ready {
+                x11_socket,
+                display_number,
+            } => {
                 let client = shell.xwayland_client.clone();
                 match X11Wm::start_wm(wm_handle.clone(), &dh, x11_socket, client) {
                     Ok(wm) => shell.on_xwm_started(wm, display_number),
@@ -244,9 +266,14 @@ impl Shell {
         self.xwm = Some(wm);
         match x11rb::rust_connection::RustConnection::connect(Some(&format!(":{display_number}"))) {
             Ok((conn, _)) => {
-                match crate::popup::MenuAtoms::new(&conn).map_err(x11rb::errors::ReplyError::from).and_then(|c| c.reply()) {
+                match crate::popup::MenuAtoms::new(&conn)
+                    .map_err(x11rb::errors::ReplyError::from)
+                    .and_then(|c| c.reply())
+                {
                     Ok(a) => self.menu_atoms = Some(a),
-                    Err(e) => warn!(%e, "窓の型の atom を intern できない (managed のメニューが toplevel になる)"),
+                    Err(e) => {
+                        warn!(%e, "窓の型の atom を intern できない (managed のメニューが toplevel になる)")
+                    }
                 }
                 self.x_conn = Some(conn);
             }
@@ -292,7 +319,10 @@ impl Shell {
 
 /// wl_callback.done に渡す ms (単調増加なら何でもよい)。
 pub(crate) fn now_ms() -> u32 {
-    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
     // SAFETY: ts は有効な書き込み先。
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
     (ts.tv_sec as u64 * 1000 + ts.tv_nsec as u64 / 1_000_000) as u32

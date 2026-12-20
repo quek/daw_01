@@ -13,9 +13,9 @@ use smithay::backend::input::InputTime;
 use smithay::input::Seat;
 use smithay::input::dnd::{DndFocus, OfferData, Source};
 use smithay::input::pointer::{
-    AxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent,
-    GesturePinchUpdateEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent, MotionEvent,
-    PointerTarget, RelativeMotionEvent,
+    AxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent,
+    GesturePinchEndEvent, GesturePinchUpdateEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent,
+    GestureSwipeUpdateEvent, MotionEvent, PointerTarget, RelativeMotionEvent,
 };
 use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -131,7 +131,9 @@ impl DndFocus<Shell> for PtrFocus {
         serial: &Serial,
     ) -> Option<PtrOffer<S>> {
         match self {
-            PtrFocus::X(x) => DndFocus::enter(x, data, dh, source, seat, location, serial).map(PtrOffer::X),
+            PtrFocus::X(x) => {
+                DndFocus::enter(x, data, dh, source, seat, location, serial).map(PtrOffer::X)
+            }
             PtrFocus::Handoff => data.handoff_enter(source).map(PtrOffer::Handoff),
         }
     }
@@ -151,7 +153,12 @@ impl DndFocus<Shell> for PtrFocus {
         }
     }
 
-    fn leave<S: Source>(&self, data: &mut Shell, offer: Option<&mut PtrOffer<S>>, seat: &Seat<Shell>) {
+    fn leave<S: Source>(
+        &self,
+        data: &mut Shell,
+        offer: Option<&mut PtrOffer<S>>,
+        seat: &Seat<Shell>,
+    ) {
         match (self, offer) {
             (PtrFocus::X(x), Some(PtrOffer::X(o))) => DndFocus::leave(x, data, Some(o), seat),
             (PtrFocus::X(x), _) => DndFocus::<Shell>::leave::<S>(x, data, None, seat),
@@ -159,7 +166,12 @@ impl DndFocus<Shell> for PtrFocus {
         }
     }
 
-    fn drop<S: Source>(&self, data: &mut Shell, offer: Option<&mut PtrOffer<S>>, seat: &Seat<Shell>) {
+    fn drop<S: Source>(
+        &self,
+        data: &mut Shell,
+        offer: Option<&mut PtrOffer<S>>,
+        seat: &Seat<Shell>,
+    ) {
         match (self, offer) {
             (PtrFocus::X(x), Some(PtrOffer::X(o))) => DndFocus::drop(x, data, Some(o), seat),
             (PtrFocus::X(x), _) => DndFocus::<Shell>::drop::<S>(x, data, None, seat),

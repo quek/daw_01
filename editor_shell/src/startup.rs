@@ -11,8 +11,8 @@ use smithay::xwayland::XWayland;
 use smithay_client_toolkit::reexports::client::globals::{GlobalList, registry_queue_init};
 use smithay_client_toolkit::reexports::client::{Connection, EventQueue};
 
-use crate::shell::{self, Shell};
 use crate::ShellHandle;
+use crate::shell::{self, Shell};
 
 /// :N を探す範囲。smithay の自動選択 (`None`) は 0..=32 しか見ないので自分で回す (§13.4 の 3)。
 const DISPLAY_RANGE: std::ops::Range<u32> = 32..96;
@@ -59,13 +59,26 @@ pub fn prepare(xwayland_dir: Option<PathBuf>) -> Result<Prepared, Unavailable> {
     let conn = connect_parent().map_err(Unavailable::NoWayland)?;
     let (globals, queue) =
         registry_queue_init::<Shell>(&conn).map_err(|e| Unavailable::NoWayland(e.to_string()))?;
-    let names: Vec<String> = globals.contents().with_list(|l| l.iter().map(|g| g.interface.clone()).collect());
-    if let Some(missing) = REQUIRED_GLOBALS.iter().find(|g| !names.iter().any(|n| n == *g)) {
+    let names: Vec<String> = globals
+        .contents()
+        .with_list(|l| l.iter().map(|g| g.interface.clone()).collect());
+    if let Some(missing) = REQUIRED_GLOBALS
+        .iter()
+        .find(|g| !names.iter().any(|n| n == *g))
+    {
         return Err(Unavailable::MissingGlobal(missing));
     }
     let display = Display::<Shell>::new().map_err(|e| Unavailable::Xwayland(e.to_string()))?;
     let (xwayland, xwayland_client, display_number) = spawn_xwayland(&display, xwayland_dir)?;
-    Ok(Prepared { conn, globals, queue, display, xwayland, xwayland_client, display_number })
+    Ok(Prepared {
+        conn,
+        globals,
+        queue,
+        display,
+        xwayland,
+        xwayland_client,
+        display_number,
+    })
 }
 
 /// 接続 B を張る。daw_gui は plugin_host の WAYLAND_DISPLAY を外し、元の値を `DAW01_PARENT_WAYLAND_DISPLAY` で渡す
@@ -82,7 +95,8 @@ fn connect_parent() -> Result<Connection, String> {
         let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR が無い")?;
         PathBuf::from(dir).join(path)
     };
-    let stream = std::os::unix::net::UnixStream::connect(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let stream = std::os::unix::net::UnixStream::connect(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     Connection::from_socket(stream).map_err(|e| e.to_string())
 }
 
@@ -113,7 +127,9 @@ fn spawn_xwayland(
             Err(e) => return Err(Unavailable::Xwayland(e.to_string())),
         }
     }
-    Err(Unavailable::Xwayland(format!("空いている X の display が無い ({DISPLAY_RANGE:?})")))
+    Err(Unavailable::Xwayland(format!(
+        "空いている X の display が無い ({DISPLAY_RANGE:?})"
+    )))
 }
 
 fn xwayland_path(dir: Option<PathBuf>) -> OsString {
@@ -174,7 +190,11 @@ impl Prepared {
         let thread = std::thread::Builder::new()
             .name("wl-shell".into())
             .spawn(move || shell::run_guarded(self, cmd_rx, ping_source, link))?;
-        Ok(ShellHandle { cmd_tx, ping, events, thread: Some(thread) })
+        Ok(ShellHandle {
+            cmd_tx,
+            ping,
+            events,
+            thread: Some(thread),
+        })
     }
 }
-

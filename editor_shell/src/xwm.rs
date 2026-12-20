@@ -18,7 +18,9 @@ const MAX_X_SIZE: i32 = 32767;
 
 impl XwmHandler for Shell {
     fn xwm_state(&mut self, _xwm: XwmId) -> &mut X11Wm {
-        self.xwm.as_mut().expect("XWM は Ready の後にしか呼ばれない")
+        self.xwm
+            .as_mut()
+            .expect("XWM は Ready の後にしか呼ばれない")
     }
 
     fn new_window(&mut self, _xwm: XwmId, _window: X11Surface) {}
@@ -33,7 +35,11 @@ impl XwmHandler for Shell {
         // メニュー類は client が置いた位置のまま (親側では popup として、その位置の差で出す)。
         if !self.positions_itself(&window) {
             let (sw, sh) = self.screen_size();
-            geo.loc = (((sw - geo.size.w) / 2).max(0), ((sh - geo.size.h) / 2).max(0)).into();
+            geo.loc = (
+                ((sw - geo.size.w) / 2).max(0),
+                ((sh - geo.size.h) / 2).max(0),
+            )
+                .into();
         }
         if let Err(e) = window.configure(geo) {
             warn!(%e, "X 窓を置けない");
@@ -109,7 +115,8 @@ impl XwmHandler for Shell {
         let (Some(seat), Some(serial)) = (self.p.wl_seat.clone(), self.p.button_serial) else {
             return;
         };
-        if let Some(Role::Toplevel(w)) = self.wins.iter().find(|w| w.x11 == window).map(|w| &w.role) {
+        if let Some(Role::Toplevel(w)) = self.wins.iter().find(|w| w.x11 == window).map(|w| &w.role)
+        {
             w.resize(&seat, serial, map_edge(edge));
         }
     }
@@ -118,7 +125,8 @@ impl XwmHandler for Shell {
         let (Some(seat), Some(serial)) = (self.p.wl_seat.clone(), self.p.button_serial) else {
             return;
         };
-        if let Some(Role::Toplevel(w)) = self.wins.iter().find(|w| w.x11 == window).map(|w| &w.role) {
+        if let Some(Role::Toplevel(w)) = self.wins.iter().find(|w| w.x11 == window).map(|w| &w.role)
+        {
             w.move_(&seat, serial);
         }
     }
@@ -127,7 +135,13 @@ impl XwmHandler for Shell {
         selection == SelectionTarget::Clipboard
     }
 
-    fn send_selection(&mut self, _xwm: XwmId, selection: SelectionTarget, mime_type: String, fd: OwnedFd) {
+    fn send_selection(
+        &mut self,
+        _xwm: XwmId,
+        selection: SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
+    ) {
         if selection == SelectionTarget::Clipboard {
             self.x_reads_parent_selection(mime_type, fd);
         }

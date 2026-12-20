@@ -55,7 +55,10 @@ impl Dispatch2<WlShm, Shell> for ShmRes {
                     resource.post_error(wl_shm::Error::InvalidStride, "pool size must be positive");
                     return;
                 }
-                let parent = state.p.shm.create_pool(fd.as_fd(), size, &state.p.qh, ParentPool);
+                let parent = state
+                    .p
+                    .shm
+                    .create_pool(fd.as_fd(), size, &state.p.qh, ParentPool);
                 data_init.init(id, PoolRes { parent });
             }
             wl_shm::Request::Release => {}
@@ -79,7 +82,14 @@ impl Dispatch2<WlShmPool, Shell> for PoolRes {
         data_init: &mut DataInit<'_, Shell>,
     ) {
         match request {
-            wl_shm_pool::Request::CreateBuffer { id, offset, width, height, stride, format } => {
+            wl_shm_pool::Request::CreateBuffer {
+                id,
+                offset,
+                width,
+                height,
+                stride,
+                format,
+            } => {
                 let Some(fmt) = client_format(format) else {
                     resource.post_error(wl_shm::Error::InvalidFormat, "unsupported format");
                     return;
@@ -96,7 +106,9 @@ impl Dispatch2<WlShmPool, Shell> for PoolRes {
                     stride,
                     fmt,
                     &state.p.qh,
-                    ParentBuf { nested: nested.clone() },
+                    ParentBuf {
+                        nested: nested.clone(),
+                    },
                 );
                 let buf = data_init.init(id, BufRes { parent });
                 let _ = nested.set(buf);
@@ -107,7 +119,12 @@ impl Dispatch2<WlShmPool, Shell> for PoolRes {
         }
     }
 
-    fn destroyed(&self, _state: &mut Shell, _client: smithay::reexports::wayland_server::backend::ClientId, _r: &WlShmPool) {
+    fn destroyed(
+        &self,
+        _state: &mut Shell,
+        _client: smithay::reexports::wayland_server::backend::ClientId,
+        _r: &WlShmPool,
+    ) {
         // 親の pool を壊しても、そこから作った buffer は生き続ける (wl_shm_pool の規約)。
         self.parent.destroy();
     }
@@ -139,7 +156,12 @@ impl Dispatch2<WlBuffer, Shell> for BufRes {
         // Destroy が唯一の request。親の buffer を壊すのは `destroyed` (resource が消えた後に必ず来る) で行う。
     }
 
-    fn destroyed(&self, _state: &mut Shell, _client: smithay::reexports::wayland_server::backend::ClientId, _r: &WlBuffer) {
+    fn destroyed(
+        &self,
+        _state: &mut Shell,
+        _client: smithay::reexports::wayland_server::backend::ClientId,
+        _r: &WlBuffer,
+    ) {
         self.parent.destroy();
     }
 }
@@ -148,7 +170,15 @@ impl Dispatch2<WlBuffer, Shell> for BufRes {
 pub(crate) struct ParentShm;
 
 impl ClientDispatch2<c_wl_shm::WlShm, Shell> for ParentShm {
-    fn event(&self, _: &mut Shell, _: &c_wl_shm::WlShm, _: c_wl_shm::Event, _: &Connection, _: &QueueHandle<Shell>) {}
+    fn event(
+        &self,
+        _: &mut Shell,
+        _: &c_wl_shm::WlShm,
+        _: c_wl_shm::Event,
+        _: &Connection,
+        _: &QueueHandle<Shell>,
+    ) {
+    }
 }
 
 pub(crate) struct ParentPool;

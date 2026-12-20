@@ -10,7 +10,8 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use smithay::reexports::wayland_protocols::wp::linux_dmabuf::zv1::server::{
-    zwp_linux_buffer_params_v1 as s_params, zwp_linux_dmabuf_feedback_v1 as s_feedback, zwp_linux_dmabuf_v1 as s_dmabuf,
+    zwp_linux_buffer_params_v1 as s_params, zwp_linux_dmabuf_feedback_v1 as s_feedback,
+    zwp_linux_dmabuf_v1 as s_dmabuf,
 };
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::{Client, DataInit, DisplayHandle, New, Resource};
@@ -20,7 +21,8 @@ use smithay_client_toolkit::globals::GlobalData;
 use smithay_client_toolkit::reexports::client::globals::GlobalList;
 use smithay_client_toolkit::reexports::client::{Connection, QueueHandle};
 use smithay_client_toolkit::reexports::protocols::wp::linux_dmabuf::zv1::client::{
-    zwp_linux_buffer_params_v1 as c_params, zwp_linux_dmabuf_feedback_v1 as c_feedback, zwp_linux_dmabuf_v1 as c_dmabuf,
+    zwp_linux_buffer_params_v1 as c_params, zwp_linux_dmabuf_feedback_v1 as c_feedback,
+    zwp_linux_dmabuf_v1 as c_dmabuf,
 };
 
 use crate::shell::Shell;
@@ -59,12 +61,18 @@ impl ParentDmabuf {
         let proxy: c_dmabuf::ZwpLinuxDmabufV1 = globals.bind(qh, 4..=4, GlobalData).ok()?;
         let feedback = Arc::new(Mutex::new(Feedback::default()));
         let fb = proxy.get_default_feedback(qh, FeedbackSink(feedback.clone()));
-        Some(Self { proxy, feedback, _fb: fb })
+        Some(Self {
+            proxy,
+            feedback,
+            _fb: fb,
+        })
     }
 
     /// feedback が揃っているか (roundtrip の後に呼ぶ)。
     pub(crate) fn ready(&self) -> bool {
-        self.feedback.lock().is_ok_and(|f| f.done && f.table.is_some() && !f.main_device.is_empty())
+        self.feedback
+            .lock()
+            .is_ok_and(|f| f.done && f.table.is_some() && !f.main_device.is_empty())
     }
 }
 
@@ -72,7 +80,9 @@ impl ParentDmabuf {
 pub(crate) fn create_global(dh: &DisplayHandle, parent: &ParentDmabuf) {
     dh.create_global::<Shell, s_dmabuf::ZwpLinuxDmabufV1, DmabufGlobal>(
         4,
-        DmabufGlobal { feedback: parent.feedback.clone() },
+        DmabufGlobal {
+            feedback: parent.feedback.clone(),
+        },
     );
 }
 
@@ -90,7 +100,12 @@ impl GlobalDispatch2<s_dmabuf::ZwpLinuxDmabufV1, Shell> for DmabufGlobal {
         data_init: &mut DataInit<'_, Shell>,
     ) {
         // v4 では format / modifier の event は使わない (feedback が正本)。
-        data_init.init(resource, DmabufRes { feedback: self.feedback.clone() });
+        data_init.init(
+            resource,
+            DmabufRes {
+                feedback: self.feedback.clone(),
+            },
+        );
     }
 }
 
@@ -110,11 +125,20 @@ impl Dispatch2<s_dmabuf::ZwpLinuxDmabufV1, Shell> for DmabufRes {
     ) {
         match request {
             s_dmabuf::Request::CreateParams { params_id } => {
-                let Some(parent) = state.p.dmabuf.as_ref() else { return };
+                let Some(parent) = state.p.dmabuf.as_ref() else {
+                    return;
+                };
                 let params = parent.proxy.create_params(&state.p.qh, ());
-                data_init.init(params_id, ParamsRes { parent: params, used: Mutex::new(false) });
+                data_init.init(
+                    params_id,
+                    ParamsRes {
+                        parent: params,
+                        used: Mutex::new(false),
+                    },
+                );
             }
-            s_dmabuf::Request::GetDefaultFeedback { id } | s_dmabuf::Request::GetSurfaceFeedback { id, .. } => {
+            s_dmabuf::Request::GetDefaultFeedback { id }
+            | s_dmabuf::Request::GetSurfaceFeedback { id, .. } => {
                 let fb = data_init.init(id, FeedbackRes);
                 send_feedback(&fb, &self.feedback);
             }
@@ -125,7 +149,9 @@ impl Dispatch2<s_dmabuf::ZwpLinuxDmabufV1, Shell> for DmabufRes {
 
 fn send_feedback(fb: &s_feedback::ZwpLinuxDmabufFeedbackV1, src: &Arc<Mutex<Feedback>>) {
     let Ok(f) = src.lock() else { return };
-    let Some((table, size)) = f.table.as_ref() else { return };
+    let Some((table, size)) = f.table.as_ref() else {
+        return;
+    };
     fb.main_device(f.main_device.clone());
     fb.format_table(table.as_fd(), *size);
     for t in &f.tranches {
@@ -172,15 +198,38 @@ impl Dispatch2<s_params::ZwpLinuxBufferParamsV1, Shell> for ParamsRes {
         data_init: &mut DataInit<'_, Shell>,
     ) {
         match request {
-            s_params::Request::Add { fd, plane_idx, offset, stride, modifier_hi, modifier_lo } => {
+            s_params::Request::Add {
+                fd,
+                plane_idx,
+                offset,
+                stride,
+                modifier_hi,
+                modifier_lo,
+            } => {
                 if plane_idx as usize >= MAX_PLANES {
                     resource.post_error(s_params::Error::PlaneIdx, "plane index out of range");
                     return;
                 }
-                self.parent.add(fd.as_fd(), plane_idx, offset, stride, modifier_hi, modifier_lo);
+                self.parent.add(
+                    fd.as_fd(),
+                    plane_idx,
+                    offset,
+                    stride,
+                    modifier_hi,
+                    modifier_lo,
+                );
             }
-            s_params::Request::CreateImmed { buffer_id, width, height, format, flags } => {
-                if std::mem::replace(&mut *self.used.lock().unwrap_or_else(|e| e.into_inner()), true) {
+            s_params::Request::CreateImmed {
+                buffer_id,
+                width,
+                height,
+                format,
+                flags,
+            } => {
+                if std::mem::replace(
+                    &mut *self.used.lock().unwrap_or_else(|e| e.into_inner()),
+                    true,
+                ) {
                     resource.post_error(s_params::Error::AlreadyUsed, "params already used");
                     return;
                 }
@@ -193,7 +242,14 @@ impl Dispatch2<s_params::ZwpLinuxBufferParamsV1, Shell> for ParamsRes {
                     smithay::reexports::wayland_server::WEnum::Unknown(v) => v,
                 });
                 let nested = Arc::new(OnceLock::new());
-                let parent = self.parent.create_immed(width, height, format, flags, &state.p.qh, ParentBuf::new(nested.clone()));
+                let parent = self.parent.create_immed(
+                    width,
+                    height,
+                    format,
+                    flags,
+                    &state.p.qh,
+                    ParentBuf::new(nested.clone()),
+                );
                 let buf: WlBuffer = data_init.init(buffer_id, BufRes { parent });
                 let _ = nested.set(buf);
             }
@@ -206,7 +262,12 @@ impl Dispatch2<s_params::ZwpLinuxBufferParamsV1, Shell> for ParamsRes {
         }
     }
 
-    fn destroyed(&self, _: &mut Shell, _: smithay::reexports::wayland_server::backend::ClientId, _: &s_params::ZwpLinuxBufferParamsV1) {
+    fn destroyed(
+        &self,
+        _: &mut Shell,
+        _: smithay::reexports::wayland_server::backend::ClientId,
+        _: &s_params::ZwpLinuxBufferParamsV1,
+    ) {
         self.parent.destroy();
     }
 }
@@ -215,12 +276,27 @@ impl Dispatch2<s_params::ZwpLinuxBufferParamsV1, Shell> for ParamsRes {
 
 /// 親の dmabuf 本体 (bind だけ。format / modifier の event は v4 では来ない)。
 impl ClientDispatch2<c_dmabuf::ZwpLinuxDmabufV1, Shell> for GlobalData {
-    fn event(&self, _: &mut Shell, _: &c_dmabuf::ZwpLinuxDmabufV1, _: c_dmabuf::Event, _: &Connection, _: &QueueHandle<Shell>) {}
+    fn event(
+        &self,
+        _: &mut Shell,
+        _: &c_dmabuf::ZwpLinuxDmabufV1,
+        _: c_dmabuf::Event,
+        _: &Connection,
+        _: &QueueHandle<Shell>,
+    ) {
+    }
 }
 
 /// 親の params の `created` / `failed` (immed では `failed` だけ。親が拒んだら親の buffer が壊れる)。
 impl ClientDispatch2<c_params::ZwpLinuxBufferParamsV1, Shell> for () {
-    fn event(&self, _: &mut Shell, _: &c_params::ZwpLinuxBufferParamsV1, event: c_params::Event, _: &Connection, _: &QueueHandle<Shell>) {
+    fn event(
+        &self,
+        _: &mut Shell,
+        _: &c_params::ZwpLinuxBufferParamsV1,
+        event: c_params::Event,
+        _: &Connection,
+        _: &QueueHandle<Shell>,
+    ) {
         if let c_params::Event::Failed = event {
             tracing::warn!("親の compositor が dmabuf を受け付けなかった");
         }
@@ -230,13 +306,23 @@ impl ClientDispatch2<c_params::ZwpLinuxBufferParamsV1, Shell> for () {
 pub(crate) struct FeedbackSink(Arc<Mutex<Feedback>>);
 
 impl ClientDispatch2<c_feedback::ZwpLinuxDmabufFeedbackV1, Shell> for FeedbackSink {
-    fn event(&self, _: &mut Shell, _: &c_feedback::ZwpLinuxDmabufFeedbackV1, event: c_feedback::Event, _: &Connection, _: &QueueHandle<Shell>) {
+    fn event(
+        &self,
+        _: &mut Shell,
+        _: &c_feedback::ZwpLinuxDmabufFeedbackV1,
+        event: c_feedback::Event,
+        _: &Connection,
+        _: &QueueHandle<Shell>,
+    ) {
         use c_feedback::Event as E;
         let Ok(mut f) = self.0.lock() else { return };
         match event {
             E::MainDevice { device } => {
                 // 新しい feedback の始まり (再送されたら前の分を捨てる)。
-                *f = Feedback { main_device: device, ..Feedback::default() };
+                *f = Feedback {
+                    main_device: device,
+                    ..Feedback::default()
+                };
             }
             E::FormatTable { fd, size } => f.table = Some((fd, size)),
             E::TrancheTargetDevice { device } => f.cur.target_device = device,

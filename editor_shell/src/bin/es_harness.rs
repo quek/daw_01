@@ -72,6 +72,9 @@ mod linux {
     fn tracing_init() {
         use tracing_subscriber::EnvFilter;
         let filter = EnvFilter::try_from_env("ES_LOG").unwrap_or_else(|_| EnvFilter::new("warn"));
-        let _ = tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).try_init();
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(std::io::stderr)
+            .try_init();
     }
 }

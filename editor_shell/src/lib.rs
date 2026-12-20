@@ -10,6 +10,8 @@
 //! 3. [`Prepared::spawn`] で wl-shell のスレッドを起こす。[`ShellEvent::Ready`] が来るまで :N に触らない。
 #![cfg(target_os = "linux")]
 
+mod constraints;
+mod dmabuf;
 mod dnd;
 mod focus;
 mod foreign;
@@ -19,8 +21,6 @@ mod parent;
 mod popup;
 mod selection;
 mod shell;
-mod constraints;
-mod dmabuf;
 mod shm;
 mod startup;
 pub mod wire_str;
@@ -81,7 +81,10 @@ impl ShellCommander {
 impl ShellHandle {
     #[must_use]
     pub fn commander(&self) -> ShellCommander {
-        ShellCommander { cmd_tx: self.cmd_tx.clone(), ping: self.ping.clone() }
+        ShellCommander {
+            cmd_tx: self.cmd_tx.clone(),
+            ping: self.ping.clone(),
+        }
     }
 
     /// 指示を積んで wl-shell を起こす。wl-shell が既に終わっていれば黙って捨てる (終わったことは

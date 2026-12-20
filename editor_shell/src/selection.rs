@@ -24,7 +24,16 @@ use crate::shell::Shell;
 
 /// X が内部で使う target (mime ではない)。親へ広告しない。
 fn is_x_internal(mime: &str) -> bool {
-    matches!(mime, "TARGETS" | "TIMESTAMP" | "MULTIPLE" | "SAVE_TARGETS" | "DELETE" | "INSERT_PROPERTY" | "INSERT_SELECTION")
+    matches!(
+        mime,
+        "TARGETS"
+            | "TIMESTAMP"
+            | "MULTIPLE"
+            | "SAVE_TARGETS"
+            | "DELETE"
+            | "INSERT_PROPERTY"
+            | "INSERT_SELECTION"
+    )
 }
 
 /// 状態 (`Shell::sel`)。
@@ -42,8 +51,9 @@ impl Shell {
     /// X の CLIPBOARD の所有者が変わった (`mimes` が `None` なら空になった)。
     pub(crate) fn x_clipboard_changed(&mut self, mimes: Option<Vec<String>>) {
         debug!(?mimes, kb_serial = ?self.p.kb_serial, "X clipboard changed");
-        let mimes: Option<Vec<String>> =
-            mimes.map(|m| m.into_iter().filter(|m| !is_x_internal(m)).collect()).filter(|m: &Vec<String>| !m.is_empty());
+        let mimes: Option<Vec<String>> = mimes
+            .map(|m| m.into_iter().filter(|m| !is_x_internal(m)).collect())
+            .filter(|m: &Vec<String>| !m.is_empty());
         self.sel.pending = mimes;
         if self.sel.pending.is_none() {
             self.sel.source = None;
@@ -54,12 +64,16 @@ impl Shell {
 
     /// 保留中の X の selection を、親の keyboard serial があれば出す。`wl_keyboard.enter` からも呼ぶ。
     pub(crate) fn flush_pending_selection(&mut self) {
-        let (Some(serial), Some(manager), Some(device)) =
-            (self.p.kb_serial, self.p.data_devices.as_ref(), self.p.data_device.as_ref())
-        else {
+        let (Some(serial), Some(manager), Some(device)) = (
+            self.p.kb_serial,
+            self.p.data_devices.as_ref(),
+            self.p.data_device.as_ref(),
+        ) else {
             return;
         };
-        let Some(mimes) = self.sel.pending.take() else { return };
+        let Some(mimes) = self.sel.pending.take() else {
+            return;
+        };
         let source = manager.create_copy_paste_source(&self.p.qh, mimes.iter().map(String::as_str));
         source.set_selection(device, serial);
         debug!(?mimes, "X clipboard offered to the parent");
@@ -68,7 +82,10 @@ impl Shell {
 
     /// `source` は X の clipboard を親へ出している source か。
     pub(crate) fn is_selection_source(&self, source: &WlDataSource) -> bool {
-        self.sel.source.as_ref().is_some_and(|s| s.inner() == source)
+        self.sel
+            .source
+            .as_ref()
+            .is_some_and(|s| s.inner() == source)
     }
 
     /// 親の相手が X の selection を読みに来た。
@@ -82,7 +99,12 @@ impl Shell {
 
     /// 親が自分の source を捨てた (他の client が selection を取った)。
     pub(crate) fn selection_cancelled(&mut self, source: &WlDataSource) -> bool {
-        if self.sel.source.as_ref().is_some_and(|s| s.inner() == source) {
+        if self
+            .sel
+            .source
+            .as_ref()
+            .is_some_and(|s| s.inner() == source)
+        {
             self.sel.source = None;
             return true;
         }
@@ -94,8 +116,12 @@ impl Shell {
         if self.sel.source.is_some() || self.sel.pending.is_some() {
             return; // 自分が出した selection の echo、または出す前 (X の所有が優先)。
         }
-        let offer = dd.data::<DataDeviceData>().and_then(DataDeviceData::selection_offer);
-        let mimes = offer.as_ref().map(|o| o.with_mime_types(<[String]>::to_vec));
+        let offer = dd
+            .data::<DataDeviceData>()
+            .and_then(DataDeviceData::selection_offer);
+        let mimes = offer
+            .as_ref()
+            .map(|o| o.with_mime_types(<[String]>::to_vec));
         self.sel.parent = offer;
         if let Some(xwm) = self.xwm.as_mut()
             && let Err(e) = xwm.new_selection(SelectionTarget::Clipboard, mimes)

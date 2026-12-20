@@ -35,7 +35,9 @@ pub(crate) struct ParentLock {
 impl Shell {
     fn win_of_nested(&self, surface: &WlSurface) -> Option<&crate::popup::Win> {
         use smithay::reexports::wayland_server::Resource as _;
-        self.wins.iter().find(|w| w.x11.wl_surface().is_some_and(|s| s.id() == surface.id()))
+        self.wins
+            .iter()
+            .find(|w| w.x11.wl_surface().is_some_and(|s| s.id() == surface.id()))
     }
 
     /// Xwayland が入れ子の surface に constraint を作った。lock なら親の surface にも張る。
@@ -49,25 +51,42 @@ impl Shell {
         if is_lock != Some(true) {
             return;
         }
-        let (Some(win), Some(wl_pointer)) = (self.win_of_nested(surface), self.p.pointer.clone()) else {
+        let (Some(win), Some(wl_pointer)) = (self.win_of_nested(surface), self.p.pointer.clone())
+        else {
             warn!("lock の宛先の窓 / 親の pointer が無い");
             return;
         };
         let parent_surface = win.parent_surface().clone();
         self.drop_parent_lock();
-        match self.p.constraints.lock_pointer(&parent_surface, &wl_pointer, None, Lifetime::Persistent, &self.p.qh) {
+        match self.p.constraints.lock_pointer(
+            &parent_surface,
+            &wl_pointer,
+            None,
+            Lifetime::Persistent,
+            &self.p.qh,
+        ) {
             Ok(lock) => {
                 debug!("親へ pointer lock を張った");
-                self.p.lock = Some(ParentLock { nested: surface.clone(), lock });
+                self.p.lock = Some(ParentLock {
+                    nested: surface.clone(),
+                    lock,
+                });
             }
-            Err(e) => warn!(%e, "親へ pointer lock を張れない (親が pointer-constraints を持たない)"),
+            Err(e) => {
+                warn!(%e, "親へ pointer lock を張れない (親が pointer-constraints を持たない)")
+            }
         }
     }
 
     /// client が constraint を壊した。
     pub(crate) fn constraint_removed(&mut self, surface: &WlSurface, _why: &ConstraintRemove) {
         use smithay::reexports::wayland_server::Resource as _;
-        if self.p.lock.as_ref().is_some_and(|l| l.nested.id() == surface.id()) {
+        if self
+            .p
+            .lock
+            .as_ref()
+            .is_some_and(|l| l.nested.id() == surface.id())
+        {
             self.drop_parent_lock();
         }
     }
@@ -75,7 +94,12 @@ impl Shell {
     /// 解除するときに client が出した位置の hint を親へ。
     pub(crate) fn constraint_hint(&mut self, surface: &WlSurface, location: Point<f64, Logical>) {
         use smithay::reexports::wayland_server::Resource as _;
-        if let Some(l) = self.p.lock.as_ref().filter(|l| l.nested.id() == surface.id()) {
+        if let Some(l) = self
+            .p
+            .lock
+            .as_ref()
+            .filter(|l| l.nested.id() == surface.id())
+        {
             l.lock.set_cursor_position_hint(location.x, location.y);
             if let Some(w) = self.win_of_nested(surface) {
                 w.parent_surface().commit();
@@ -94,12 +118,42 @@ impl Shell {
 pub(crate) type RelativePtr = ZwpRelativePointerV1;
 
 impl ParentConstraints for Shell {
-    fn confined(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &ZwpConfinedPointerV1, _: &wl_surface::WlSurface, _: &wl_pointer::WlPointer) {}
-    fn unconfined(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &ZwpConfinedPointerV1, _: &wl_surface::WlSurface, _: &wl_pointer::WlPointer) {}
-    fn locked(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &ZwpLockedPointerV1, _: &wl_surface::WlSurface, _: &wl_pointer::WlPointer) {
+    fn confined(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &ZwpConfinedPointerV1,
+        _: &wl_surface::WlSurface,
+        _: &wl_pointer::WlPointer,
+    ) {
+    }
+    fn unconfined(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &ZwpConfinedPointerV1,
+        _: &wl_surface::WlSurface,
+        _: &wl_pointer::WlPointer,
+    ) {
+    }
+    fn locked(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &ZwpLockedPointerV1,
+        _: &wl_surface::WlSurface,
+        _: &wl_pointer::WlPointer,
+    ) {
         debug!("親が pointer lock を有効にした");
     }
-    fn unlocked(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &ZwpLockedPointerV1, _: &wl_surface::WlSurface, _: &wl_pointer::WlPointer) {
+    fn unlocked(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &ZwpLockedPointerV1,
+        _: &wl_surface::WlSurface,
+        _: &wl_pointer::WlPointer,
+    ) {
         debug!("親が pointer lock を外した");
     }
 }
@@ -113,8 +167,13 @@ impl RelativePointerHandler for Shell {
         _: &wl_pointer::WlPointer,
         event: RelativeMotionEvent,
     ) {
-        let Some(ptr) = self.seat.get_pointer() else { return };
-        let focus = self.pointer_target.clone().map(|t| (PtrFocus::X(t), (0.0, 0.0).into()));
+        let Some(ptr) = self.seat.get_pointer() else {
+            return;
+        };
+        let focus = self
+            .pointer_target
+            .clone()
+            .map(|t| (PtrFocus::X(t), (0.0, 0.0).into()));
         let ev = NestedRel {
             delta: event.delta.into(),
             delta_unaccel: event.delta_unaccel.into(),

@@ -74,14 +74,23 @@ pub(crate) struct Parent {
 }
 
 impl Parent {
-    pub fn bind(conn: Connection, globals: &GlobalList, qh: QueueHandle<Shell>) -> Result<Self, BindError> {
+    pub fn bind(
+        conn: Connection,
+        globals: &GlobalList,
+        qh: QueueHandle<Shell>,
+    ) -> Result<Self, BindError> {
         let compositor = CompositorState::bind(globals, &qh)?;
         let xdg = XdgShell::bind(globals, &qh)?;
         let shm = globals.bind(&qh, 1..=1, ParentShm)?;
         let importer = crate::foreign::bind_importer(globals, &qh);
         let dmabuf = crate::dmabuf::ParentDmabuf::bind(globals, &qh);
-        let constraints = smithay_client_toolkit::seat::pointer_constraints::PointerConstraintsState::bind(globals, &qh);
-        let relative = smithay_client_toolkit::seat::relative_pointer::RelativePointerState::bind(globals, &qh);
+        let constraints =
+            smithay_client_toolkit::seat::pointer_constraints::PointerConstraintsState::bind(
+                globals, &qh,
+            );
+        let relative = smithay_client_toolkit::seat::relative_pointer::RelativePointerState::bind(
+            globals, &qh,
+        );
         Ok(Self {
             seat: SeatState::new(globals, &qh),
             outputs: OutputState::new(globals, &qh),
@@ -153,7 +162,12 @@ impl Parent {
     }
 
     /// 入れ子の cursor surface の commit なら、親の cursor surface へ写して true を返す。
-    pub fn relay_cursor_commit(&mut self, nested: &NestedSurface, buffer: Option<&smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer>, cbs: Vec<WlCallback>) -> Result<(), Vec<WlCallback>> {
+    pub fn relay_cursor_commit(
+        &mut self,
+        nested: &NestedSurface,
+        buffer: Option<&smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer>,
+        cbs: Vec<WlCallback>,
+    ) -> Result<(), Vec<WlCallback>> {
         let Some((n, p)) = &self.cursor else {
             return Err(cbs);
         };
@@ -196,7 +210,14 @@ fn cursor_hotspot(surface: &NestedSurface) -> (i32, i32) {
 pub(crate) struct FrameData(pub Vec<WlCallback>);
 
 impl Dispatch2<wl_callback::WlCallback, Shell> for FrameData {
-    fn event(&self, _: &mut Shell, _: &wl_callback::WlCallback, event: wl_callback::Event, _: &Connection, _: &QueueHandle<Shell>) {
+    fn event(
+        &self,
+        _: &mut Shell,
+        _: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        _: &Connection,
+        _: &QueueHandle<Shell>,
+    ) {
         if let wl_callback::Event::Done { callback_data } = event {
             for cb in &self.0 {
                 if cb.is_alive() {
@@ -232,7 +253,13 @@ impl SeatHandler for Shell {
         &mut self.p.seat
     }
     fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-    fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, cap: Capability) {
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        cap: Capability,
+    ) {
         self.p.wl_seat = Some(seat.clone());
         if self.p.data_device.is_none()
             && let Some(m) = &self.p.data_devices
@@ -241,7 +268,11 @@ impl SeatHandler for Shell {
         }
         if cap == Capability::Pointer && self.p.pointer.is_none() {
             let pointer = seat.get_pointer(qh, PtrData);
-            self.p.shape_device = self.p.cursor_shape.as_ref().map(|m| m.get_shape_device(&pointer, qh));
+            self.p.shape_device = self
+                .p
+                .cursor_shape
+                .as_ref()
+                .map(|m| m.get_shape_device(&pointer, qh));
             self.p.relative_ptr = self.p.relative.get_relative_pointer(&pointer, qh).ok();
             self.p.pointer = Some(pointer);
         }
@@ -249,7 +280,13 @@ impl SeatHandler for Shell {
             self.p.keyboard = Some(seat.get_keyboard(qh, KbData));
         }
     }
-    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, cap: Capability) {
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: wl_seat::WlSeat,
+        cap: Capability,
+    ) {
         if cap == Capability::Pointer
             && let Some(p) = self.p.pointer.take()
         {
@@ -268,11 +305,39 @@ impl SeatHandler for Shell {
 }
 
 impl CompositorHandler for Shell {
-    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: i32) {}
-    fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: i32,
+    ) {
+    }
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: wl_output::Transform,
+    ) {
+    }
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
-    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
-    fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
 }
 
 impl WindowHandler for Shell {
@@ -284,7 +349,14 @@ impl WindowHandler for Shell {
         }
     }
 
-    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window, configure: WindowConfigure, _serial: u32) {
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        window: &Window,
+        configure: WindowConfigure,
+        _serial: u32,
+    ) {
         let Some(w) = self.wins.iter_mut().find(|w| w.is_window(window)) else {
             return;
         };
@@ -298,7 +370,13 @@ impl WindowHandler for Shell {
 }
 
 impl PopupHandler for Shell {
-    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, popup: &Popup, config: PopupConfigure) {
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        popup: &Popup,
+        config: PopupConfigure,
+    ) {
         let Some(w) = self.wins.iter_mut().find(|w| w.is_popup(popup)) else {
             return;
         };

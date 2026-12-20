@@ -23,9 +23,11 @@ use smithay::input::dnd::{DndAction, DndFocus, Source, SourceMetadata};
 use smithay::utils::{IsAlive, Logical, Point, SERIAL_COUNTER};
 use smithay::xwayland::X11Surface;
 use smithay::xwayland::xwm::XwmOfferData;
-use smithay_client_toolkit::data_device_manager::data_device::{DataDeviceData, DataDeviceHandler};
-use smithay_client_toolkit::data_device_manager::data_offer::{DataOfferHandler, DragOffer, receive_to_fd};
 use smithay_client_toolkit::data_device_manager::WritePipe;
+use smithay_client_toolkit::data_device_manager::data_device::{DataDeviceData, DataDeviceHandler};
+use smithay_client_toolkit::data_device_manager::data_offer::{
+    DataOfferHandler, DragOffer, receive_to_fd,
+};
 use smithay_client_toolkit::data_device_manager::data_source::{DataSourceHandler, DragSource};
 use smithay_client_toolkit::reexports::client::protocol::wl_data_device::WlDataDevice;
 use smithay_client_toolkit::reexports::client::protocol::wl_data_device_manager::DndAction as WlDndAction;
@@ -55,7 +57,12 @@ struct OfferState {
 
 impl Default for OfferState {
     fn default() -> Self {
-        Self { accepted: None, action: WlDndAction::empty(), dropped: false, done: false }
+        Self {
+            accepted: None,
+            action: WlDndAction::empty(),
+            dropped: false,
+            done: false,
+        }
     }
 }
 
@@ -103,7 +110,10 @@ impl Source for ParentOfferSource {
         if self.state().done {
             return;
         }
-        debug!(mime_type, "X target requested drag data from the parent offer");
+        debug!(
+            mime_type,
+            "X target requested drag data from the parent offer"
+        );
         receive_to_fd(&self.offer, mime_type.to_string(), fd);
     }
 
@@ -121,7 +131,10 @@ impl Source for ParentOfferSource {
             return;
         }
         st.done = true;
-        let ok = self.offer.version() >= 3 && st.dropped && st.accepted.is_some() && !st.action.is_empty();
+        let ok = self.offer.version() >= 3
+            && st.dropped
+            && st.accepted.is_some()
+            && !st.action.is_empty();
         debug!(ok, version = self.offer.version(), dropped = st.dropped, accepted = ?st.accepted, action = ?st.action, "X target finished the drop");
         if ok {
             self.offer.finish();
@@ -155,7 +168,11 @@ impl Shell {
             return;
         };
         let mimes = offer.with_mime_types(<[String]>::to_vec);
-        let mime = mimes.iter().find(|m| *m == URI_LIST).or(mimes.first()).cloned();
+        let mime = mimes
+            .iter()
+            .find(|m| *m == URI_LIST)
+            .or(mimes.first())
+            .cloned();
         let source = Arc::new(ParentOfferSource {
             offer: offer.inner().clone(),
             metadata: SourceMetadata {
@@ -169,12 +186,31 @@ impl Shell {
         let seat = self.seat.clone();
         let xoffer = DndFocus::enter(&target, self, &dh, source.clone(), &seat, loc, &serial);
         let accepted = if xoffer.is_some() { mime } else { None };
-        debug!(xid = target.window_id(), ?accepted, "parent drag entered an X window");
+        debug!(
+            xid = target.window_id(),
+            ?accepted,
+            "parent drag entered an X window"
+        );
         offer.accept_mime_type(offer.serial, accepted.clone());
-        let actions = if accepted.is_some() { WlDndAction::Copy | WlDndAction::Move } else { WlDndAction::empty() };
-        offer.set_actions(actions, if accepted.is_some() { WlDndAction::Copy } else { WlDndAction::empty() });
+        let actions = if accepted.is_some() {
+            WlDndAction::Copy | WlDndAction::Move
+        } else {
+            WlDndAction::empty()
+        };
+        offer.set_actions(
+            actions,
+            if accepted.is_some() {
+                WlDndAction::Copy
+            } else {
+                WlDndAction::empty()
+            },
+        );
         source.state().accepted = accepted;
-        self.incoming = Some(IncomingDrag { target, source, offer: xoffer });
+        self.incoming = Some(IncomingDrag {
+            target,
+            source,
+            offer: xoffer,
+        });
     }
 
     fn incoming_with(&mut self, f: impl FnOnce(&mut Shell, &mut IncomingDrag)) {
@@ -188,7 +224,15 @@ impl Shell {
 }
 
 impl DataDeviceHandler for Shell {
-    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, dd: &WlDataDevice, x: f64, y: f64, surface: &WlSurface) {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        dd: &WlDataDevice,
+        x: f64,
+        y: f64,
+        surface: &WlSurface,
+    ) {
         // 前の drag の残り (drop 前に leave しないまま新しい enter が来ることは無いが、念のため捨てる)。
         if let Some(old) = self.incoming.take()
             && !old.source.state().dropped
@@ -201,7 +245,9 @@ impl DataDeviceHandler for Shell {
     }
 
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
-        let Some(mut d) = self.incoming.take() else { return };
+        let Some(mut d) = self.incoming.take() else {
+            return;
+        };
         if d.source.state().dropped {
             // drop の後の leave は終わりの合図ではない (受け手の finish を待つ)。
             return;
@@ -228,10 +274,14 @@ impl DataDeviceHandler for Shell {
         self.incoming_with(|s, d| {
             d.source.state().dropped = true;
             if d.offer.is_none() {
-                d.source.abandon("dropped on an X window that does not speak XDND");
+                d.source
+                    .abandon("dropped on an X window that does not speak XDND");
                 return;
             }
-            debug!(xid = d.target.window_id(), "parent drag dropped on an X window");
+            debug!(
+                xid = d.target.window_id(),
+                "parent drag dropped on an X window"
+            );
             let seat = s.seat.clone();
             DndFocus::drop(&d.target, s, d.offer.as_mut(), &seat);
         });
@@ -239,9 +289,22 @@ impl DataDeviceHandler for Shell {
 }
 
 impl DataOfferHandler for Shell {
-    fn source_actions(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &mut DragOffer, _: WlDndAction) {}
+    fn source_actions(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &mut DragOffer,
+        _: WlDndAction,
+    ) {
+    }
 
-    fn selected_action(&mut self, _: &Connection, _: &QueueHandle<Self>, offer: &mut DragOffer, action: WlDndAction) {
+    fn selected_action(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        offer: &mut DragOffer,
+        action: WlDndAction,
+    ) {
         if let Some(d) = &self.incoming
             && d.source.offer == *offer.inner()
         {
@@ -250,7 +313,6 @@ impl DataOfferHandler for Shell {
         }
     }
 }
-
 
 // ---- X → 親 (エディタ → daw_gui / 外部アプリ。§8.1 の ParentHandoff) ----
 
@@ -287,7 +349,12 @@ impl Shell {
         let manager = self.p.data_devices.as_ref()?;
         let device = self.p.data_device.as_ref()?;
         let serial = self.p.button_serial?;
-        let origin = self.pointer_target.as_ref().and_then(|t| self.wins.iter().find(|w| w.x11 == *t))?.parent_surface().clone();
+        let origin = self
+            .pointer_target
+            .as_ref()
+            .and_then(|t| self.wins.iter().find(|w| w.x11 == *t))?
+            .parent_surface()
+            .clone();
         let metadata = source.metadata()?;
         if metadata.mime_types.is_empty() {
             return None;
@@ -304,14 +371,20 @@ impl Shell {
         drag.start_drag(device, &origin, None, serial);
         debug!(mimes = ?metadata.mime_types, "X drag handed off to the parent compositor");
         let validated = Arc::new(AtomicBool::new(false));
-        self.handoff = Some(Handoff { drag, src: source, validated: validated.clone() });
+        self.handoff = Some(Handoff {
+            drag,
+            src: source,
+            validated: validated.clone(),
+        });
         Some(HandoffOffer { validated })
     }
 
     /// 親の drag は button の release を入れ子へ流さない (親の compositor が持っていく) ので、結末が来たら
     /// 入れ子の pointer に release を合成して `DnDGrab` を終わらせる。X の client はこれで XdndDrop を送る。
     fn release_nested_button(&mut self) {
-        let (Some(button), Some(ptr)) = (self.held_button.take(), self.seat.get_pointer()) else { return };
+        let (Some(button), Some(ptr)) = (self.held_button.take(), self.seat.get_pointer()) else {
+            return;
+        };
         let ev = smithay::input::pointer::ButtonEvent {
             serial: SERIAL_COUNTER.next_serial(),
             time: InputTime::now(),
@@ -321,7 +394,8 @@ impl Shell {
         ptr.button(self, &ev);
         ptr.frame(self);
         // 親が drag を持っていったので、本物の release は plugin_host に届かない。押下の状態を戻す。
-        self.link.send(crate::ShellEvent::EditorPointer { down: false });
+        self.link
+            .send(crate::ShellEvent::EditorPointer { down: false });
     }
 
     fn handoff_for(&self, source: &WlDataSource) -> Option<&Handoff> {
@@ -330,9 +404,23 @@ impl Shell {
 }
 
 impl DataSourceHandler for Shell {
-    fn accept_mime(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: Option<String>) {}
+    fn accept_mime(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlDataSource,
+        _: Option<String>,
+    ) {
+    }
 
-    fn send_request(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource, mime: String, pipe: WritePipe) {
+    fn send_request(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        source: &WlDataSource,
+        mime: String,
+        pipe: WritePipe,
+    ) {
         if self.is_selection_source(source) {
             self.selection_send_request(mime, OwnedFd::from(pipe));
             return;
@@ -370,7 +458,13 @@ impl DataSourceHandler for Shell {
         }
     }
 
-    fn action(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource, action: WlDndAction) {
+    fn action(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        source: &WlDataSource,
+        action: WlDndAction,
+    ) {
         if let Some(h) = self.handoff_for(source) {
             h.src.choose_action(match action {
                 a if a.contains(WlDndAction::Move) => DndAction::Move,

@@ -6,23 +6,43 @@
 
 use smithay_client_toolkit::reexports::client::globals::GlobalList;
 use smithay_client_toolkit::reexports::client::{Connection, Dispatch, QueueHandle};
-use smithay_client_toolkit::reexports::protocols::xdg::foreign::zv2::client::zxdg_imported_v2::{self, ZxdgImportedV2};
+use smithay_client_toolkit::reexports::protocols::xdg::foreign::zv2::client::zxdg_imported_v2::{
+    self, ZxdgImportedV2,
+};
 use smithay_client_toolkit::reexports::protocols::xdg::foreign::zv2::client::zxdg_importer_v2::ZxdgImporterV2;
 use tracing::warn;
 
 use crate::shell::Shell;
 
 /// 親の compositor の importer。xdg-foreign を出さない compositor では `None` (エディタは親なしの窓になる)。
-pub(crate) fn bind_importer(globals: &GlobalList, qh: &QueueHandle<Shell>) -> Option<ZxdgImporterV2> {
+pub(crate) fn bind_importer(
+    globals: &GlobalList,
+    qh: &QueueHandle<Shell>,
+) -> Option<ZxdgImporterV2> {
     globals.bind::<ZxdgImporterV2, _, _>(qh, 1..=1, ()).ok()
 }
 
 impl Dispatch<ZxdgImporterV2, ()> for Shell {
-    fn event(_: &mut Self, _: &ZxdgImporterV2, _: <ZxdgImporterV2 as smithay_client_toolkit::reexports::client::Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+    fn event(
+        _: &mut Self,
+        _: &ZxdgImporterV2,
+        _: <ZxdgImporterV2 as smithay_client_toolkit::reexports::client::Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
 }
 
 impl Dispatch<ZxdgImportedV2, ()> for Shell {
-    fn event(state: &mut Self, imported: &ZxdgImportedV2, event: zxdg_imported_v2::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+    fn event(
+        state: &mut Self,
+        imported: &ZxdgImportedV2,
+        event: zxdg_imported_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
         // 本体窓が消えた。以後のエディタは親なしで出す (今開いているものは compositor が親子を外す)。
         if matches!(event, zxdg_imported_v2::Event::Destroyed) {
             imported.destroy();

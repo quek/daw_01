@@ -67,8 +67,15 @@ impl Target {
     }
 
     fn send(&self, conn: &impl Connection, kind: Atom, data: [u32; 5]) -> Res<()> {
-        let Some(source) = self.source else { return Ok(()) };
-        conn.send_event(false, source, EventMask::NO_EVENT, ClientMessageEvent::new(32, source, kind, data))?;
+        let Some(source) = self.source else {
+            return Ok(());
+        };
+        conn.send_event(
+            false,
+            source,
+            EventMask::NO_EVENT,
+            ClientMessageEvent::new(32, source, kind, data),
+        )?;
         conn.flush()?;
         Ok(())
     }
@@ -77,7 +84,9 @@ impl Target {
         let atoms: Vec<Atom> = if data[1] & 1 == 0 {
             data[2..5].iter().copied().filter(|a| *a != 0).collect()
         } else {
-            let reply = conn.get_property(false, data[0], self.type_list, AtomEnum::ATOM, 0, 1024)?.reply()?;
+            let reply = conn
+                .get_property(false, data[0], self.type_list, AtomEnum::ATOM, 0, 1024)?
+                .reply()?;
             reply.value32().map(Iterator::collect).unwrap_or_default()
         };
         Ok(atoms.into_iter().map(|a| atom_name(conn, a)).collect())
@@ -87,39 +96,60 @@ impl Target {
     pub fn handle(&mut self, conn: &impl Connection, ev: &Event) -> Res<bool> {
         match ev {
             Event::ClientMessage(e) if e.window == self.win => {
-                let data = e.data.as_data32();
-                if e.type_ == self.enter {
-                    self.source = Some(data[0]);
-                    say(format!("XDND_ENTER {}", self.mimes(conn, data)?.join(",")));
-                } else if e.type_ == self.position {
-                    say(format!("XDND_POSITION {} {}", data[2] >> 16, data[2] & 0xffff));
-                    let (bit, action) = if self.accept { (1, self.copy) } else { (0, 0) };
-                    self.send(conn, self.status, [self.win, bit, 0, 0, action])?;
-                } else if e.type_ == self.leave {
-                    say("XDND_LEAVE".into());
-                    self.source = None;
-                } else if e.type_ == self.drop {
-                    if self.accept {
-                        conn.convert_selection(self.win, self.selection, self.uri_list, self.prop, data[2])?;
-                        conn.flush()?;
-                    } else {
-                        say("XDND_DROP_REJECTED".into());
-                        self.send(conn, self.finished, [self.win, 0, 0, 0, 0])?;
-                        self.source = None;
-                    }
-                } else {
-                    return Ok(false);
-                }
-                Ok(true)
+                self.client_message(conn, e.type_, e.data.as_data32())
             }
-            Event::SelectionNotify(e) if e.requestor == self.win && e.selection == self.selection => {
-                let reply = conn.get_property(true, self.win, self.prop, AtomEnum::ANY, 0, 1 << 20)?.reply()?;
-                say(format!("DROP {}", String::from_utf8_lossy(&reply.value).trim_end()));
+            Event::SelectionNotify(e)
+                if e.requestor == self.win && e.selection == self.selection =>
+            {
+                let reply = conn
+                    .get_property(true, self.win, self.prop, AtomEnum::ANY, 0, 1 << 20)?
+                    .reply()?;
+                say(format!(
+                    "DROP {}",
+                    String::from_utf8_lossy(&reply.value).trim_end()
+                ));
                 self.send(conn, self.finished, [self.win, 1, self.copy, 0, 0])?;
                 self.source = None;
                 Ok(true)
             }
             _ => Ok(false),
         }
+    }
+
+    /// XDND の ClientMessage (enter / position / leave / drop) なら処理して true。
+    fn client_message(&mut self, conn: &impl Connection, type_: u32, data: [u32; 5]) -> Res<bool> {
+        if type_ == self.enter {
+            self.source = Some(data[0]);
+            say(format!("XDND_ENTER {}", self.mimes(conn, data)?.join(",")));
+        } else if type_ == self.position {
+            say(format!(
+                "XDND_POSITION {} {}",
+                data[2] >> 16,
+                data[2] & 0xffff
+            ));
+            let (bit, action) = if self.accept { (1, self.copy) } else { (0, 0) };
+            self.send(conn, self.status, [self.win, bit, 0, 0, action])?;
+        } else if type_ == self.leave {
+            say("XDND_LEAVE".into());
+            self.source = None;
+        } else if type_ == self.drop {
+            if self.accept {
+                conn.convert_selection(
+                    self.win,
+                    self.selection,
+                    self.uri_list,
+                    self.prop,
+                    data[2],
+                )?;
+                conn.flush()?;
+            } else {
+                say("XDND_DROP_REJECTED".into());
+                self.send(conn, self.finished, [self.win, 0, 0, 0, 0])?;
+                self.source = None;
+            }
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
     }
 }

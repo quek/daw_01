@@ -19,11 +19,18 @@ fn main() {}
 mod linux {
     use std::time::{Duration, Instant};
 
-    use smithay_client_toolkit::reexports::client::globals::{GlobalListContents, registry_queue_init};
-    use smithay_client_toolkit::reexports::client::protocol::{wl_output, wl_pointer, wl_registry, wl_seat};
-    use smithay_client_toolkit::reexports::client::{Connection, Dispatch, QueueHandle, delegate_noop};
+    use smithay_client_toolkit::reexports::client::globals::{
+        GlobalListContents, registry_queue_init,
+    };
+    use smithay_client_toolkit::reexports::client::protocol::{
+        wl_output, wl_pointer, wl_registry, wl_seat,
+    };
+    use smithay_client_toolkit::reexports::client::{
+        Connection, Dispatch, QueueHandle, delegate_noop,
+    };
     use smithay_client_toolkit::reexports::protocols_wlr::virtual_pointer::v1::client::{
-        zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1, zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
+        zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1,
+        zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
     };
 
     #[derive(Default)]
@@ -32,10 +39,25 @@ mod linux {
     }
 
     impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for St {
-        fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
+        fn event(
+            _: &mut Self,
+            _: &wl_registry::WlRegistry,
+            _: wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
     }
     impl Dispatch<wl_output::WlOutput, ()> for St {
-        fn event(s: &mut Self, _: &wl_output::WlOutput, e: wl_output::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        fn event(
+            s: &mut Self,
+            _: &wl_output::WlOutput,
+            e: wl_output::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
             if let wl_output::Event::Mode { width, height, .. } = e {
                 s.size = Some((width, height));
             }

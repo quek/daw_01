@@ -13,10 +13,10 @@ use smithay::xwayland::X11Surface;
 use smithay_client_toolkit::reexports::client::protocol::wl_surface;
 use smithay_client_toolkit::reexports::protocols::xdg::shell::client::xdg_positioner;
 use smithay_client_toolkit::shell::WaylandSurface;
+use smithay_client_toolkit::shell::xdg::XdgPositioner;
 use smithay_client_toolkit::shell::xdg::XdgSurface as _;
 use smithay_client_toolkit::shell::xdg::popup::Popup;
 use smithay_client_toolkit::shell::xdg::window::{Window, WindowDecorations};
-use smithay_client_toolkit::shell::xdg::XdgPositioner;
 use tracing::warn;
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::{AtomEnum, ConfigureWindowAux, ConnectionExt as _};
@@ -71,7 +71,10 @@ impl Win {
         }
     }
 
-    fn xdg_surface(&self) -> &smithay_client_toolkit::reexports::protocols::xdg::shell::client::xdg_surface::XdgSurface {
+    fn xdg_surface(
+        &self,
+    ) -> &smithay_client_toolkit::reexports::protocols::xdg::shell::client::xdg_surface::XdgSurface
+    {
         match &self.role {
             Role::Toplevel(w) => w.xdg_surface(),
             Role::Popup { popup, .. } => popup.xdg_surface(),
@@ -122,10 +125,11 @@ impl Shell {
         let (Some(conn), Some(a)) = (&self.x_conn, &self.menu_atoms) else {
             return false;
         };
-        let reply = match conn.get_property(false, xid, a._NET_WM_WINDOW_TYPE, AtomEnum::ATOM, 0, 32) {
-            Ok(cookie) => cookie.reply(),
-            Err(e) => Err(e.into()),
-        };
+        let reply =
+            match conn.get_property(false, xid, a._NET_WM_WINDOW_TYPE, AtomEnum::ATOM, 0, 32) {
+                Ok(cookie) => cookie.reply(),
+                Err(e) => Err(e.into()),
+            };
         let reply = match reply {
             Ok(r) => r,
             Err(e) => {
@@ -140,18 +144,25 @@ impl Shell {
             a._NET_WM_WINDOW_TYPE_COMBO,
             a._NET_WM_WINDOW_TYPE_TOOLTIP,
         ];
-        reply.value32().is_some_and(|mut types| types.any(|t| menu.contains(&t)))
+        reply
+            .value32()
+            .is_some_and(|mut types| types.any(|t| menu.contains(&t)))
     }
 
     /// 親側で toplevel として出している X 窓か (popup ではない)。
     pub(crate) fn is_toplevel(&self, xid: u32) -> bool {
-        self.wins.iter().any(|w| w.xid == xid && w.popup_parent().is_none())
+        self.wins
+            .iter()
+            .any(|w| w.xid == xid && w.popup_parent().is_none())
     }
 
     fn show_toplevel(&mut self, x11: &X11Surface, nested: NestedSurface) {
         let qh = self.p.qh.clone();
         let surface = self.p.compositor.create_surface(&qh);
-        let window = self.p.xdg.create_window(surface, WindowDecorations::RequestServer, &qh);
+        let window = self
+            .p
+            .xdg
+            .create_window(surface, WindowDecorations::RequestServer, &qh);
         // 親付けは最初の commit の前 (mutter の `is_valid_child`。§7.1 の R05 / R06)。
         if let Some(owner) = &self.owner {
             owner.set_parent_of(window.wl_surface());
@@ -183,15 +194,33 @@ impl Shell {
         let parent = &self.wins[parent_idx];
         let pgeo = parent.x11.last_configure();
         let rel = (geo.loc.x - pgeo.loc.x, geo.loc.y - pgeo.loc.y);
-        tracing::debug!(xid = x11.window_id(), ?geo, parent = parent.xid, ?pgeo, ?rel, "show popup");
+        tracing::debug!(
+            xid = x11.window_id(),
+            ?geo,
+            parent = parent.xid,
+            ?pgeo,
+            ?rel,
+            "show popup"
+        );
         let Ok(positioner) = XdgPositioner::new(&self.p.xdg) else {
             warn!("xdg_positioner を作れない");
             return;
         };
-        set_positioner(&positioner, rel, (geo.size.w, geo.size.h), (pgeo.size.w, pgeo.size.h));
+        set_positioner(
+            &positioner,
+            rel,
+            (geo.size.w, geo.size.h),
+            (pgeo.size.w, pgeo.size.h),
+        );
         let qh = self.p.qh.clone();
         let surface = self.p.compositor.create_surface(&qh);
-        let popup = match Popup::from_surface(Some(parent.xdg_surface()), &positioner, &qh, surface, &self.p.xdg) {
+        let popup = match Popup::from_surface(
+            Some(parent.xdg_surface()),
+            &positioner,
+            &qh,
+            surface,
+            &self.p.xdg,
+        ) {
             Ok(p) => p,
             Err(e) => {
                 warn!(%e, "xdg_popup を作れない");
@@ -204,7 +233,11 @@ impl Shell {
             xid: x11.window_id(),
             x11: x11.clone(),
             nested,
-            role: Role::Popup { popup, parent: parent_xid, rel },
+            role: Role::Popup {
+                popup,
+                parent: parent_xid,
+                rel,
+            },
             configured: false,
             has_content: false,
             last_configured_size: None,
@@ -215,7 +248,9 @@ impl Shell {
     /// まだ親側に出ていなければ None (保留)。指していなければ [`Self::popup_parent_for`]。
     fn popup_parent_of(&self, x11: &X11Surface, geo: &Rectangle<i32, Logical>) -> Option<usize> {
         match x11.is_transient_for() {
-            Some(t) if self.mapped.contains(&t) => self.wins.iter().position(|w| w.xid == t && w.has_content),
+            Some(t) if self.mapped.contains(&t) => {
+                self.wins.iter().position(|w| w.xid == t && w.has_content)
+            }
             _ => self.popup_parent_for(geo),
         }
     }
@@ -235,17 +270,29 @@ impl Shell {
         overlapping
             .or_else(|| {
                 let last = self.last_toplevel?;
-                self.wins.iter().position(|w| w.xid == last && w.popup_parent().is_none() && w.has_content)
+                self.wins
+                    .iter()
+                    .position(|w| w.xid == last && w.popup_parent().is_none() && w.has_content)
             })
-            .or_else(|| self.wins.iter().rposition(|w| w.popup_parent().is_none() && w.has_content))
+            .or_else(|| {
+                self.wins
+                    .iter()
+                    .rposition(|w| w.popup_parent().is_none() && w.has_content)
+            })
     }
 
     /// 規則 1: X 窓を親側から下ろす。子孫の popup を上 (後から作ったもの) から順に壊してから自分を壊し、
     /// まだ X で map されている子孫は作り直す。
     pub(crate) fn hide(&mut self, xid: u32) {
         // 押したまま下ろされる窓の release は届かない (押下の状態が固着しないよう、daw_gui へ離したと知らせる)。
-        if self.held_button.is_some() && self.pointer_target.as_ref().is_some_and(|t| t.window_id() == xid) {
-            self.link.send(crate::ShellEvent::EditorPointer { down: false });
+        if self.held_button.is_some()
+            && self
+                .pointer_target
+                .as_ref()
+                .is_some_and(|t| t.window_id() == xid)
+        {
+            self.link
+                .send(crate::ShellEvent::EditorPointer { down: false });
         }
         let mut doomed = vec![xid];
         // wins は作った順。子は親より後ろにいるので、前から 1 回なめれば推移的に集まる。
@@ -298,10 +345,17 @@ impl Shell {
         tracing::debug!(xid, ?pos, ?rel, "popup moved by compositor");
         *rel = pos;
         let parent = *parent;
-        let Some(pgeo) = self.wins.iter().find(|w| w.xid == parent).map(|w| w.x11.last_configure()) else {
+        let Some(pgeo) = self
+            .wins
+            .iter()
+            .find(|w| w.xid == parent)
+            .map(|w| w.x11.last_configure())
+        else {
             return;
         };
-        let aux = ConfigureWindowAux::new().x(pgeo.loc.x + pos.0).y(pgeo.loc.y + pos.1);
+        let aux = ConfigureWindowAux::new()
+            .x(pgeo.loc.x + pos.0)
+            .y(pgeo.loc.y + pos.1);
         if let Some(conn) = &self.x_conn
             && let Err(e) = conn.configure_window(xid, &aux).map(|_| conn.flush())
         {
@@ -336,14 +390,24 @@ impl Shell {
 
     /// title の変更を親へ写す。
     pub(crate) fn update_title(&mut self, xid: u32) {
-        if let Some(Win { role: Role::Toplevel(w), x11, .. }) = self.wins.iter().find(|w| w.xid == xid) {
+        if let Some(Win {
+            role: Role::Toplevel(w),
+            x11,
+            ..
+        }) = self.wins.iter().find(|w| w.xid == xid)
+        {
             w.set_title(wire_str(x11.title(), TITLE_MAX));
         }
     }
 
     /// WM_NORMAL_HINTS の変更を親へ写す。
     pub(crate) fn update_size_hints(&mut self, xid: u32) {
-        if let Some(Win { role: Role::Toplevel(w), x11, .. }) = self.wins.iter().find(|w| w.xid == xid) {
+        if let Some(Win {
+            role: Role::Toplevel(w),
+            x11,
+            ..
+        }) = self.wins.iter().find(|w| w.xid == xid)
+        {
             apply_size_hints(w, x11);
         }
     }
@@ -361,7 +425,12 @@ fn set_positioner(p: &XdgPositioner, rel: (i32, i32), size: (i32, i32), parent: 
     } else if rel.0 + size.0 <= 0 {
         (0, parent.0.max(1), Anchor::TopLeft, Gravity::BottomLeft)
     } else {
-        (rel.0.clamp(0, (parent.0 - 1).max(0)), 1, Anchor::TopLeft, Gravity::BottomRight)
+        (
+            rel.0.clamp(0, (parent.0 - 1).max(0)),
+            1,
+            Anchor::TopLeft,
+            Gravity::BottomRight,
+        )
     };
     p.set_anchor_rect(ax, ay, aw, 1);
     p.set_anchor(anchor);
