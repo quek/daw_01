@@ -38,10 +38,21 @@ pub struct UnsavedPlace {
     lock: Option<PlaceLock>,
 }
 
-/// `recovery/<id>.lock` の排他ロック。ハンドルを持っていること自体がロックで、閉じると外れる。
+/// `recovery/<id>.lock` の排他ロック。ハンドルを持っていること自体がロックで、drop で外れる。
 #[derive(Debug)]
 struct PlaceLock {
-    _held: fs::File,
+    held: fs::File,
+}
+
+/// 閉じるだけでなく **明示的に unlock する**。Linux の `flock` は open file description に付くので、別のスレッドが
+/// 子プロセスを起こした瞬間 (fork / vfork から exec までの間) は子も同じ description を持っていて、close だけでは
+/// その子が exec するまでロックが残る (直後に同じ id を引き継ぐと `Busy` になる)。`LOCK_UN` は description ごと外す。
+impl Drop for PlaceLock {
+    fn drop(&mut self) {
+        if let Err(e) = self.held.unlock() {
+            tracing::warn!(error = %e, "failed to unlock unsaved media place");
+        }
+    }
 }
 
 /// 置き場を使えなかった理由。
@@ -126,7 +137,7 @@ impl PlaceLock {
             .truncate(false)
             .open(lock_path_for(&dir, id))?;
         match file.try_lock() {
-            Ok(()) => Ok(Self { _held: file }),
+            Ok(()) => Ok(Self { held: file }),
             Err(fs::TryLockError::WouldBlock) => Err(ClaimError::Busy),
             Err(fs::TryLockError::Error(e)) => Err(ClaimError::Io(e)),
         }
