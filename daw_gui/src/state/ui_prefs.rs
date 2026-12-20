@@ -83,7 +83,7 @@ pub struct UiPrefs {
     pub settings_category: SettingsCategory,
 
     /// r.md #50: 画面右端のマスターパネルを出すか (app_config で永続)。
-    /// View メニュー / `Ctrl+Alt+M` で toggle。
+    /// View メニュー / `M` / `Ctrl+Alt+M` で toggle。
     pub master_panel_open: bool,
     /// マスターパネルの幅 (px、app_config で永続)。左端ドラッグで変わる。
     pub master_panel_w: f32,

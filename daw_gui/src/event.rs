@@ -106,7 +106,7 @@ pub enum AppEvent {
     ToggleSettings,
     /// r.md #156: 設定 window の左のカテゴリを選ぶ。 選んだカテゴリは `app_config.json` に永続。
     SetSettingsCategory(crate::state::SettingsCategory),
-    /// r.md #50: 画面右端のマスターパネルの表示トグル (View メニュー / `Ctrl+Alt+M`)。
+    /// r.md #50: 画面右端のマスターパネルの表示トグル (View メニュー / `M` / `Ctrl+Alt+M`)。
     /// 開閉は `app_config.json` に永続。Song は触らないので Undo / dirty 対象外。
     ToggleMasterPanel,
     /// マスターパネルの幅 [px] (左端ドラッグ)。handler が最小 / 最大に clamp する。

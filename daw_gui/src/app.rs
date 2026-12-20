@@ -568,7 +568,7 @@ impl AppData {
             // r.md #48: 設定 window の開閉トグル (Edit メニュー / ✕ / Esc)。
             AppEvent::ToggleSettings => self.toggle_settings(),
             AppEvent::SetSettingsCategory(category) => self.set_settings_category(category),
-            // r.md #50: 画面右端のマスターパネルの開閉 (View メニュー / Ctrl+Alt+M)。
+            // r.md #50: 画面右端のマスターパネルの開閉 (View メニュー / M / Ctrl+Alt+M)。
             AppEvent::ToggleMasterPanel => {
                 self.ui_prefs.master_panel_open = !self.ui_prefs.master_panel_open;
                 self.sync_meter_control();

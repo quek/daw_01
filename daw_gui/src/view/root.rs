@@ -757,7 +757,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
             ))
         }));
     }
-    // r.md #50: Ctrl+Alt+M でマスターパネルを開閉 (REAPER の Master Track トグルと同キー)。
+    // r.md #50: M (と Ctrl+Alt+M = REAPER の Master Track トグルと同キー) でマスターパネルを開閉。
     if ui.take_shortcut("daw.toggle_master_panel") {
         ui.push_edit(Edit::mutate(|app: &mut AppData| {
             app.handle_event(AppEvent::ToggleMasterPanel)
