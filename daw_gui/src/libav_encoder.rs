@@ -73,6 +73,29 @@ pub struct LibavEncoder {
     next_pts: i64,
     audio: Option<AudioEnc>,
     finished: bool,
+    /// NVENC を選んだときの、プロセスで 1 つのセッションの印 ([`NvencSession`])。`venc` より後に宣言して、
+    /// エンコーダを閉じてから外す (field は宣言順に drop される)。
+    _nvenc: Option<NvencSession>,
+}
+
+/// NVENC は同じプロセスで同時に 1 セッションだけ開く。並行して開くと NVIDIA ドライバ (`libnvcuvid` の内部
+/// スレッド) が SIGSEGV で落ちる (Linux 620.85、`render_video` のテストを並列で回すと 10 回中 8 回。直列なら 0 回)。
+/// 使用中なら 2 本目はソフトウェアエンコーダへ回す。
+struct NvencSession;
+
+static NVENC_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+impl NvencSession {
+    fn try_acquire() -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        NVENC_BUSY.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).ok().map(|_| Self)
+    }
+}
+
+impl Drop for NvencSession {
+    fn drop(&mut self) {
+        NVENC_BUSY.store(false, std::sync::atomic::Ordering::Release);
+    }
 }
 
 impl LibavEncoder {
@@ -113,7 +136,7 @@ impl LibavEncoder {
         // then the libopenh264 / h264_mf software fallbacks for machines
         // without NVENC. SW encoders take YUV, so when one is chosen a swscale
         // RGBA→YUV pass runs per frame (see `push_video_rgba`).
-        let (venc, pix_fmt) = open_video_encoder(
+        let (venc, pix_fmt, nvenc) = open_video_encoder(
             width,
             height,
             video_time_base,
@@ -193,6 +216,7 @@ impl LibavEncoder {
             next_pts: 0,
             audio: audio_enc,
             finished: false,
+            _nvenc: nvenc,
         })
     }
 
@@ -496,7 +520,7 @@ fn open_video_encoder(
     bitrate: u32,
     framerate: f32,
     global_header: bool,
-) -> Result<(AVCodecContext, i32), String> {
+) -> Result<(AVCodecContext, i32, Option<NvencSession>), String> {
     struct Cand {
         name: &'static CStr,
         pix_fmt: i32,
@@ -515,6 +539,16 @@ fn open_video_encoder(
         if cand.nvenc && force_sw {
             continue;
         }
+        // 先に宣言して、open に失敗したら ctx (後に宣言 = 先に drop) を閉じてから印を外す。
+        let nvenc = if cand.nvenc {
+            let Some(session) = NvencSession::try_acquire() else {
+                tracing::info!("export: NVENC is in use by another export; using a software encoder");
+                continue;
+            };
+            Some(session)
+        } else {
+            None
+        };
         let Some(codec) = AVCodec::find_encoder_by_name(cand.name) else {
             continue;
         };
@@ -558,7 +592,7 @@ fn open_video_encoder(
                     pix_fmt,
                     "export: H.264 encoder opened"
                 );
-                return Ok((ctx, pix_fmt));
+                return Ok((ctx, pix_fmt, nvenc));
             }
             Err(e) => last_err = format!("open {}: {e:?}", cand.name.to_string_lossy()),
         }
