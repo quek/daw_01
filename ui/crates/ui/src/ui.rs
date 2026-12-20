@@ -400,9 +400,13 @@ impl<M: ?Sized + 'static> UiHost<M> {
     /// **「今この画面は誰も見ていないので描かない」** と決めているときには
     /// 逆効果になる — widget は自分が見えているかを知らないので、要求を出し続ける。
     ///
-    /// `true` の間は自動 redraw を呼ばないので、「描くかどうか」の判断を
-    /// 利用者側の 1 箇所に集約できる。**解除した側が次のフレームを要求する責任を負う**
+    /// `true` の間は **widget の継続アニメ要求** による自動 redraw だけを呼ばないので、「見えていない画面を
+    /// 描き続けるか」の判断を利用者側の 1 箇所に集約できる。**解除した側が次のフレームを要求する責任を負う**
     /// (抑止中に溜まった要求は再生されない)。
+    ///
+    /// edits / focus 変化による redraw は抑止しない: model が変わった (= 今の絵が古い) ので、結果を描く
+    /// 1 フレームは見えているかに関係なく要る。止めると、非アクティブな窓へ外からファイルをドロップした
+    /// 結果が、マウスを動かすまで描かれなかった。
     ///
     /// 入力イベント由来の再描画は利用者が直接 `WindowBackend::request_redraw` を
     /// 呼ぶ経路なので、これには影響されない。
@@ -528,9 +532,10 @@ impl<M: ?Sized + 'static> UiHost<M> {
             req(self.last_text_document.as_ref());
         }
 
-        // 自動 redraw の発火条件: edits / focus 変化 / widget からの request_redraw。
-        if !self.redraw_suppressed
-            && (had_edits || self.focus_changed_in_last_frame || self.redraw_requested_in_last_frame)
+        // 自動 redraw の発火条件: edits / focus 変化 / widget からの request_redraw (最後だけが抑止の対象)。
+        if had_edits
+            || self.focus_changed_in_last_frame
+            || (self.redraw_requested_in_last_frame && !self.redraw_suppressed)
         {
             (self.redraw_request)();
         }

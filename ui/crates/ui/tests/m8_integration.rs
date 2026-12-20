@@ -270,3 +270,38 @@ fn drag_rect_press_drag_release_lifecycle() {
     });
     assert_eq!(got_4, Some(false), "after release: drag cleared");
 }
+
+// ============================================================
+// 自動 redraw の抑止 (`set_redraw_suppressed`)
+// ============================================================
+
+/// 抑止が止めるのは widget の継続アニメ要求 (`Ui::request_redraw`) だけで、edits による redraw は止めない。
+/// edit は model を変えた (= 今の絵が古い) ので、見えているかに関係なく結果を描く 1 フレームが要る —
+/// 止めると、非アクティブな窓へ外からファイルを落とした結果が、マウスを動かすまで描かれなかった。
+#[test]
+fn redraw_suppression_stops_widget_animation_but_not_edits() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Count(u32);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let c = Arc::clone(&calls);
+    let mut host: UiHost<Count> = UiHost::new(move || {
+        c.fetch_add(1, Ordering::SeqCst);
+    });
+    host.set_redraw_suppressed(true);
+    let mut m = Count(0);
+    let frame = |host: &mut UiHost<Count>, m: &mut Count, f: &dyn Fn(&mut daw_ui_core::Ui<'_, Count>)| {
+        let mut scene = Scene::new();
+        host.frame(m, &mut scene, PhysicalSize { width: 800, height: 600 }, FrameInput::default(), |_, ui| f(ui));
+    };
+
+    frame(&mut host, &mut m, &|ui| ui.request_redraw());
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "抑止中は widget の継続アニメ要求で描かない");
+
+    frame(&mut host, &mut m, &|ui| {
+        ui.push_edit(daw_ui_core::Edit::mutate(|m: &mut Count| m.0 += 1));
+    });
+    assert_eq!(m.0, 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "抑止中でも edit の結果は描く");
+}

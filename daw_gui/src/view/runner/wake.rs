@@ -115,11 +115,14 @@ impl Runner {
             Some(before) => state.app.tick_visual_fingerprint() != before,
             None => true,
         };
-        if Self::refresh_activity(state, Instant::now()) {
-            if changed {
-                state.window.request_redraw();
-            }
-        } else {
+        // 省電力 (非アクティブ・停止中) が止めるのは **tick による描き続け** だけ。tick 以外の event (取り込み /
+        // 波形の計算 / 書き出しの完了など) は 1 回きりの内容の変化なので、結果を描く 1 フレームは要る。止めると、
+        // 外のアプリからファイルを落とした直後 (フォーカスは落とした元のアプリ) に、取り込んだ結果がマウスを
+        // 動かすまで描かれなかった。
+        let keep = Self::refresh_activity(state, Instant::now());
+        if changed && (keep || !is_tick) {
+            state.window.request_redraw();
+        } else if !keep {
             // r.md #49: 子プロセスへの Song 同期は通常 `render_frame` の末尾で
             // 1 frame 1 回に coalesce される (docs/plan_arch_refactor.md §7.5)。
             // 省電力中はその口が来ないので、ここで流す。
