@@ -706,7 +706,10 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     /// M14 Phase 98 (daw_01 #070): 全 top-level menu を収集してから layout → 入力 → 描画を
     /// 行う two-phase 構成。切替判断を popup_layer より前に一元化し「open 中 menu の popup
     /// anchor が隣ラベルの click を消費して切替不能」だった bug を解消する。
-    pub fn menu_bar<F>(&mut self, rect: Rect, f: F)
+    ///
+    /// 戻り値 = ラベル列の右端の x (menu が無ければ `rect.x`)。呼び側はその右の空きに
+    /// 自分の表示 (例: 文書名) を置ける。
+    pub fn menu_bar<F>(&mut self, rect: Rect, f: F) -> f32
     where
         F: FnOnce(&mut MenuBarBuilder<'a, M>),
     {
@@ -727,7 +730,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         f(&mut builder);
         let menus = builder.menus;
         if menus.is_empty() {
-            return;
+            return rect.x;
         }
 
         // --- Phase 2: layout — 各ラベル rect / popup rect / anchor を全 menu 分先に確定 ---
@@ -849,6 +852,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 self.close_popup(id);
             }
         }
+        rect.x + next_x
     }
 
     /// 右クリックで popup を出す context_menu。library が右クリック検出を担当。
@@ -1858,7 +1862,9 @@ mod tests {
                     },
                     ..Default::default()
                 },
-                |_, ui| ui.menu_bar(bar_rect, build),
+                |_, ui| {
+                    ui.menu_bar(bar_rect, build);
+                },
             );
         };
 

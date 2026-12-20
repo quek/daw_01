@@ -110,7 +110,7 @@ const RECENT_SAVED_INLINE: usize = 3;
 pub fn draw<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) {
 
     // M9 P1-5 (gui_01 側 breaking 変更): on_click closure に &mut Ui が渡る形に。
-    ui.menu_bar(rect, |mb| {
+    let labels_end = ui.menu_bar(rect, |mb| {
         mb.menu("File", |m| {
             // r.md #69: 「最近保存した」「最近開いた」を **File メニューの先頭**へ。
             // DAW を開いたら大抵は前回の続きをやるので、最も使う導線を一番上に置く
@@ -321,4 +321,21 @@ pub fn draw<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) {
             });
         });
     });
+    draw_project_title(app, ui, rect, labels_end);
+}
+
+/// メニュー名の右の空きに `*プロジェクト名` (窓タイトルと同じ文字列) を出す。タイル型の WM
+/// (タイトルバーが無い) でも、どのプロジェクトか / 未保存かを確かめられるように。
+fn draw_project_title(app: &AppData, ui: &mut Ui<'_, AppData>, bar: Rect, labels_end: f32) {
+    const FONT: f32 = 13.0;
+    const GAP: f32 = 24.0;
+    let x = labels_end + GAP;
+    let w = bar.x + bar.w - x;
+    if w <= 0.0 {
+        return;
+    }
+    let h = FONT * 1.2;
+    let rect = Rect { x, y: bar.y + (bar.h - h) * 0.5, w, h };
+    let color = ui.palette().text;
+    ui.label_at_clipped("menu_bar_project_title", &app.window_title(), rect, FONT, color);
 }
