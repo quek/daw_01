@@ -199,7 +199,7 @@ pub(super) fn edge_scroll(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     if applied == 0.0 {
         return;
     }
-    ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::AutoScrollArrange(new_start as f32))));
+    ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::AutoScrollArrange(new_start))));
     let s: &mut ChordLaneState = ui.widget_state(state_id(f));
     if let Some(d) = s.drag.as_mut() {
         d.anchor_mouse.0 -= applied;

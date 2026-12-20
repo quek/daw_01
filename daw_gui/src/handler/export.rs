@@ -130,7 +130,7 @@ impl AppData {
             }
             // プレイヘッドが乗っているセクション (無ければ最初のセクション)。
             ExportRangeSource::Section => {
-                let at = f64::from(self.cur.transport.playhead_beat.unwrap_or(0.0));
+                let at = self.cur.transport.playhead_beat.unwrap_or(0.0);
                 song.sections
                     .iter()
                     .find(|s| at >= s.start_beat && at < s.end_beat())

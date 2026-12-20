@@ -21,7 +21,7 @@ pub(super) fn cell_content_map(area: Rect, cell: &LauncherCellView) -> Option<Co
     let px_per_beat = inner_w / cell.len_beats;
     #[allow(clippy::cast_possible_truncation)]
     Some(ContentMap {
-        origin_x: inner_x - (cell.content_offset_beats * px_per_beat) as f32,
+        origin_x: f64::from(inner_x) - cell.content_offset_beats * px_per_beat,
         px_per_beat,
     })
 }

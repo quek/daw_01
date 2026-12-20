@@ -3,6 +3,7 @@
 
 use super::*;
 use daw_ui_core::NearestHit;
+use super::span::beat_span_x;
 
 /// M14 Phase 63n-1 (#028): visible track 群の prefix sum row top (`tops.len() == visible_tracks.len() + 1`)。
 /// `tops[i]` = i 番目 track 上端 = (i-1) 番目 track 下端、 `tops[i+1] - tops[i]` で i 番目の expanded
@@ -103,7 +104,6 @@ pub fn view_len_beats(lanes_w: f32, zoom: f32) -> f64 {
 /// (lane 込みの prefix sum)。 `track_row_h` は **MIDI/Audio clip 行の高さのみ** (= `view.track_row_h`、
 /// lane 高さは含まない)。
 #[must_use]
-#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 pub fn clip_to_rect(
     track_row_top: f32,
     track_row_h: f32,
@@ -112,8 +112,7 @@ pub fn clip_to_rect(
     lanes: Rect,
 ) -> Rect {
     let beat_to_px = f64::from(lanes.w) / view.len_beats.max(1e-6);
-    let x = lanes.x + ((clip.start_beat - view.start_beat) * beat_to_px) as f32;
-    let w = ((clip.len_beats * beat_to_px) as f32).max(2.0);
+    let (x, w) = beat_span_x(lanes.x, clip.start_beat - view.start_beat, clip.len_beats, beat_to_px, lanes);
     let h = (track_row_h - CLIP_V_PAD_PX * 2.0).max(2.0);
     Rect { x, y: track_row_top + CLIP_V_PAD_PX, w, h }
 }
@@ -143,8 +142,9 @@ pub const CLIP_V_PAD_PX: f32 = 2.0;
 /// arrangement 内の時間写像が 1 つに揃う。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ContentMap {
-    /// content-local 拍 0 の画面 x。
-    pub origin_x: f32,
+    /// content-local 拍 0 の画面 x。**f64** で持つ: 高倍率では原点が画面から ±1e8 px 離れ、f32 で
+    /// 持つと 8 px 刻みに丸まって、そこからの和 (画面内の x) まで数 px ずれる。
+    pub origin_x: f64,
     /// 1 拍あたりの px。 clip 長には一切依存しない。
     pub px_per_beat: f64,
 }
@@ -154,7 +154,13 @@ impl ContentMap {
     #[must_use]
     #[allow(clippy::cast_possible_truncation)]
     pub(super) fn x(self, content_beat: f64) -> f32 {
-        self.origin_x + (content_beat * self.px_per_beat) as f32
+        self.x_f64(content_beat) as f32
+    }
+
+    /// [`Self::x`] の f64 版。画面外へ大きくはみ出す端を丸める前に切り詰める側が使う。
+    #[must_use]
+    pub(super) fn x_f64(self, content_beat: f64) -> f64 {
+        self.origin_x + content_beat * self.px_per_beat
     }
 
     /// 拍長 → px 幅 (位置に依らない = 中身の密度が一定であることの表明)。
@@ -174,7 +180,7 @@ pub(super) fn content_map(clip: &ClipView, view: ArrangementView, lanes: Rect) -
     let px_per_beat = f64::from(lanes.w) / view.len_beats.max(1e-6);
     let origin_beat = clip.start_beat - clip.content_offset_beats;
     ContentMap {
-        origin_x: lanes.x + ((origin_beat - view.start_beat) * px_per_beat) as f32,
+        origin_x: f64::from(lanes.x) + (origin_beat - view.start_beat) * px_per_beat,
         px_per_beat,
     }
 }
@@ -536,8 +542,7 @@ pub(super) fn section_to_rect(section: &SectionView, view: ArrangementView, arra
 /// と drag preview 描画が共有、 preview のために temp `SectionView` を作らずに済む)。
 pub(super) fn section_rect_from(start_beat: f64, len_beats: f64, view: ArrangementView, arranger: Rect) -> Rect {
     let beat_to_px = f64::from(arranger.w) / view.len_beats.max(1e-6);
-    let x = arranger.x + ((start_beat - view.start_beat) * beat_to_px) as f32;
-    let w = ((len_beats * beat_to_px) as f32).max(2.0);
+    let (x, w) = beat_span_x(arranger.x, start_beat - view.start_beat, len_beats, beat_to_px, arranger);
     Rect { x, y: arranger.y, w, h: arranger.h }
 }
 
@@ -1643,11 +1648,8 @@ pub(super) fn collect_clips_in_rect(
             let clip_y = body_rect.y + pad;
             let clip_h = (body_rect.h - pad * 2.0).max(2.0);
             for clip in &lane.clips {
-                #[allow(clippy::cast_possible_truncation)]
-                let cx_clip =
-                    body_rect.x + ((clip.start_beat - view.start_beat) * beat_to_px) as f32;
-                #[allow(clippy::cast_possible_truncation)]
-                let cw = ((clip.len_beats * beat_to_px) as f32).max(2.0);
+                let (cx_clip, cw) =
+                    beat_span_x(body_rect.x, clip.start_beat - view.start_beat, clip.len_beats, beat_to_px, body_rect);
                 let r = Rect { x: cx_clip, y: clip_y, w: cw, h: clip_h };
                 if rects_intersect(r, rect) {
                     out.push(AutomationClipKey {
@@ -1729,10 +1731,8 @@ pub(super) fn automation_clip_at(
         return None;
     }
     for clip in &lane.clips {
-        #[allow(clippy::cast_possible_truncation)]
-        let cx_clip = body_rect.x + ((clip.start_beat - view.start_beat) * beat_to_px) as f32;
-        #[allow(clippy::cast_possible_truncation)]
-        let cw = ((clip.len_beats * beat_to_px) as f32).max(2.0);
+        let (cx_clip, cw) =
+            beat_span_x(body_rect.x, clip.start_beat - view.start_beat, clip.len_beats, beat_to_px, body_rect);
         if cx >= cx_clip && cx < cx_clip + cw {
             let abs_beat = view.start_beat + f64::from(cx - body_rect.x) / beat_to_px;
             let local = (abs_beat - clip.start_beat).clamp(0.0, clip.len_beats);
@@ -1799,11 +1799,8 @@ pub fn automation_clip_zone_at(
                 return;
             }
             for clip in &lane.clips {
-                #[allow(clippy::cast_possible_truncation)]
-                let cx_clip = body_rect.x
-                    + ((clip.start_beat - view.start_beat) * beat_to_px) as f32;
-                #[allow(clippy::cast_possible_truncation)]
-                let cw = ((clip.len_beats * beat_to_px) as f32).max(2.0);
+                let (cx_clip, cw) =
+                    beat_span_x(body_rect.x, clip.start_beat - view.start_beat, clip.len_beats, beat_to_px, body_rect);
                 let r = Rect { x: cx_clip, y: clip_y, w: cw, h: clip_h };
                 if cx < r.x - edge || cx >= r.x + r.w + edge {
                     continue;

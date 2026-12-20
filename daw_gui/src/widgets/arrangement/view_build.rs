@@ -248,11 +248,12 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
 
     // r.md #53: 表示原点はデバイスピクセル境界に載せる (`clip_to_rect` が使うのと同じ
     // `beat_to_px` で丸めるので、スクロール中は全アイテムが整数 px の剛体平行移動になる)。
-    let scroll_beat_raw = f64::from(app.cur.view.arrange_scroll_beat);
+    let scroll_beat_raw = app.cur.view.arrange_scroll_beat;
     let view = ArrangementView {
         start_beat: pixel_snapped_scroll_beat(scroll_beat_raw, lanes_w, zoom),
         scroll_beat_raw,
         len_beats: view_len_beats(lanes_w, zoom),
+        zoom_range: app.arrange_zoom_range(),
         track_top: app.cur.view.arrange_track_top,
         // r.md #63: 分母は「行が実際に描かれる高さ」 = ruler と Arranger 帯を除いた lanes 高さ。
         // ここは heavy cache キーにしか使わないが、 `area.h - RULER_H` のままだと同じ誤式の
@@ -261,8 +262,8 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
         track_row_h: row_h,
         header_w: app.cur.view.arrange_header_w,
         ruler_h: RULER_H,
-        playhead_beat: app.cur.transport.playhead_beat.map(|b| b as f64),
-        home_beat: app.cur.transport.home_beat.map(f64::from),
+        playhead_beat: app.cur.transport.playhead_beat,
+        home_beat: app.cur.transport.home_beat,
         loop_range,
         data_generation,
         bpm: app.cur.song_doc.song().bpm,

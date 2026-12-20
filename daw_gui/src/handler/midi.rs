@@ -464,7 +464,7 @@ impl AppData {
     /// 全部、 仮想鍵盤 (r.md #113) は「カーソルトラックが録音待機なら 1 本」 で呼ぶ。
     pub(crate) fn record_midi_note_on_tracks(&mut self, tracks: &[u32], pitch: u8, velocity: u8) {
         let playhead =
-            self.cur.transport.playhead_beat.map(f64::from).unwrap_or(0.0);
+            self.cur.transport.playhead_beat.unwrap_or(0.0);
         if playhead < 0.0 {
             return;
         }
@@ -541,7 +541,7 @@ impl AppData {
     /// 台帳は弾いた鍵盤 `pitch` で引く (note_on が Snap Live Input / コードへ寄せた音程はノートの側にある)。
     pub(crate) fn record_midi_note_off(&mut self, pitch: u8) {
         let playhead =
-            self.cur.transport.playhead_beat.map(f64::from).unwrap_or(0.0);
+            self.cur.transport.playhead_beat.unwrap_or(0.0);
         // 押している台帳を引く (arm を外した / カーソルを移した後の note_off でも、
         // 書き込んだトラックのノートを確定できる)。
         let held: Vec<(u32, u8)> = self
@@ -788,7 +788,7 @@ impl AppData {
         self.cur.recording.live = false;
         // 押しっぱなしのノートは、ここで長さを確定する。放置すると仮の長さ
         // (0.05 拍) のまま残り、録り終わりの音だけ極端に短くなる。
-        let playhead = self.cur.transport.playhead_beat.map(f64::from).unwrap_or(0.0);
+        let playhead = self.cur.transport.playhead_beat.unwrap_or(0.0);
         let held: Vec<(u32, f64, u32)> = self
             .cur.recording
             .midi_recording_active_notes

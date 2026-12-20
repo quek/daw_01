@@ -82,6 +82,24 @@ pub(super) fn daw_toggle_snap_on_draw(
     Ok(JsValue::undefined())
 }
 
+/// `daw.appSetArrangeView(zoom_px_per_beat, scroll_beat)`: アレンジの横ズームとスクロールを
+/// ユーザー操作と同じ event で設定し、**実際に入ったズーム** (上限 / 下限で clamp 済) を返す。
+pub(super) fn daw_app_set_arrange_view(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    #[allow(clippy::cast_possible_truncation)]
+    let zoom = args.get_or_undefined(0).to_number(ctx)? as f32;
+    let scroll = args.get_or_undefined(1).to_number(ctx)?;
+    let applied = with_app(move |app, _side, _io| {
+        app.handle_event(AppEvent::SetArrangeZoom(zoom));
+        app.handle_event(AppEvent::SetArrangeScroll(scroll));
+        app.cur.view.arrange_zoom_x
+    });
+    Ok(JsValue::from(f64::from(applied)))
+}
+
 pub(super) fn daw_toggle_snap_live_input(
     _this: &JsValue,
     _args: &[JsValue],

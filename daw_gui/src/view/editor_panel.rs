@@ -35,6 +35,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
 
     ui.tab_view_with_state("editor_tabs", area, &mut tab_idx, |tabs| {
         tabs.tab(clip_label, |ui, pane| {
+            mirror_clip_editor_drag(app, ui, pane);
             if automation_editor_open {
                 automation_editor::draw(app, ui, pane);
             } else if audio_editor_open {
@@ -61,5 +62,22 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
             app.handle_event(AppEvent::SelectEditorTab(tab));
         }));
+    }
+}
+
+/// クリップのエディタの中で押したボタンを押したままかを `peph.clip_editor_drag_active` に写す
+/// (再生追従の一時停止に使う。`handler::view_follow`)。押した瞬間に場所で決め、離すまで保つ
+/// (ドラッグ中にポインタがエディタの外へ出ても端スクロールは続くので)。
+fn mirror_clip_editor_drag(app: &AppData, ui: &mut Ui<'_, AppData>, pane: Rect) {
+    let p = ui.pointer();
+    let active = if !p.primary_pressed {
+        false
+    } else if p.primary_just_pressed {
+        p.pos.is_some_and(|(x, y)| pane.contains(x, y))
+    } else {
+        app.cur.peph.clip_editor_drag_active
+    };
+    if active != app.cur.peph.clip_editor_drag_active {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.cur.peph.clip_editor_drag_active = active));
     }
 }

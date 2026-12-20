@@ -603,7 +603,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     // 逆変換もスナップ後の原点を使う (= 見えている位置とドロップ / Split 位置が一致する)。
     let zoom = app.cur.view.arrange_zoom_x.max(1.0);
     let scroll_beat = crate::widgets::arrangement::pixel_snapped_scroll_beat(
-        f64::from(app.cur.view.arrange_scroll_beat),
+        app.cur.view.arrange_scroll_beat,
         canvas_area.w.max(1.0),
         zoom,
     );

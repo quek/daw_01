@@ -659,7 +659,7 @@ fn wheel(ui: &mut Ui<'_, AppData>, fr: &Frame<'_>) {
     };
     if (new_start - start).abs() > 1e-9 || (new_len - len).abs() > 1e-9 {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.set_automation_editor_view(key, new_start, new_len);
+            app.handle_event(AppEvent::SetAutomationEditorView { key, start_beat: new_start, len_beats: new_len });
         }));
     }
 }

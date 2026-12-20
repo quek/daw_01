@@ -473,13 +473,13 @@ fn dispatch_note_nudge(ui: &mut Ui<'_, AppData>, surface: Option<EditSurface>) {
 /// `f` キーが発火するイベント。カーソル直下の拍を現在の snap 設定で吸着し
 /// (`alt` = 一時 snap 解除)、どこで押したかで 2 通りに解決する:
 ///
-/// - **ピアノロールで開いているのがランチャーのセル** — 全体を「カーソルの拍から」
+/// - **エディタの段 (Piano Roll / Audio Editor) で開いているのがランチャーのセル** — 全体を「カーソルの拍から」
 ///   ([`LauncherEvent::PlayFromCellBeat`]: そのセルをその拍から撃ち、鳴っている他の
 ///   全行も同じ拍へ揃え、song も seek)。song の seek だけでは足りない — セルは
 ///   `start_beat = 0` の自分の時間軸で走り、seek は engine が位相を平行移動して吸収する
 ///   (`on_transport_jump`) ので、再生位置が動かない。ピアノロールの拍はセルの
 ///   `start_beat` 原点 (= `editor_playhead_beat` と同じ空間) なので、そのままセル内の
-///   位相になる。
+///   位相になる。Audio Editor の hover もクリップの content 原点からの拍なので同じ。
 /// - **それ以外** (アレンジのクリップ / アレンジ面) — song-absolute 拍へ seek して再生
 ///   ([`AppEvent::PlayFromCursor`])。停止中 play() / 再生中 seek 継続は handler 側。
 ///
@@ -494,9 +494,21 @@ fn play_from_cursor_event(app: &AppData, alt: bool, is_pianoroll_active: bool) -
         );
         return Some(AppEvent::PlayFromCursor { beat });
     }
-    let raw = app.cur.peph.pianoroll_hover_beat_song_raw?;
-    let beat = snap::piano_roll_snap_config(app).snap_beat(raw, alt, app.pianoroll_zoom_x());
-    let cell = app.pianoroll_target_clip().filter(|k| {
+    // エディタの段が Audio Editor なら、その hover (content-local 拍) を song 拍へ戻す。
+    // 吸着は Audio Editor の他のキー (Shift+E) と同じくアレンジのスナップ設定 + エディタの表示倍率。
+    let (target, beat) = match app.cur.peph.audio_editor_clip {
+        Some(key) => {
+            let raw = app.clip_at(key)?.content_to_song_beat(app.cur.peph.audio_editor_hover_beat_in_clip?);
+            let zoom = app.cur.peph.audio_editor_zoom_x.max(1.0);
+            (Some(key), snap::arrange_snap_config(app).snap_beat(raw, alt, zoom))
+        }
+        None => {
+            let raw = app.cur.peph.pianoroll_hover_beat_song_raw?;
+            let beat = snap::piano_roll_snap_config(app).snap_beat(raw, alt, app.pianoroll_zoom_x());
+            (app.pianoroll_target_clip(), beat)
+        }
+    };
+    let cell = target.filter(|k| {
         app.cur.song_doc
             .song()
             .track_by_id(k.track_id)
@@ -1519,6 +1531,22 @@ mod tests {
     fn note_start(app: &AppData) -> f64 {
         let song = app.cur.song_doc.song();
         song.clip_notes(&song.tracks[0].clips[0])[0].start_beat
+    }
+
+    /// Audio Editor の上の `f` は Audio Editor の hover から再生位置を出す (Piano Roll の hover は
+    /// Audio Editor 表示中は更新されないので、それを読むと何も起きなかった)。
+    #[test]
+    fn play_from_cursor_on_audio_editor_uses_its_hover() {
+        let mut app = app_with_selected_note(4.0);
+        app.edit_song(|song| song.tracks[0].clips[0].start_beat = 8.0);
+        app.cur.peph.audio_editor_clip = Some(ClipKey { track_id: 1, clip_id: 10 });
+        app.cur.peph.audio_editor_hover_beat_in_clip = Some(2.5);
+        assert!(app.cur.peph.pianoroll_hover_beat_song_raw.is_none());
+        let ev = play_from_cursor_event(&app, /* alt: */ true, /* is_pianoroll_active: */ true);
+        assert!(
+            matches!(ev, Some(AppEvent::PlayFromCursor { beat }) if (beat - 10.5).abs() < 1e-9),
+            "クリップ頭 8 + hover 2.5 から再生する: {ev:?}",
+        );
     }
 
     /// キー → shortcut → AppEvent の配線 (矢印が本番のキー定義で届き、ノートが動く)。

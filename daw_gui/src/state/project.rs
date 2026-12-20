@@ -364,7 +364,8 @@ pub struct ProjectView {
         common::model::AudioEditorViewState,
     >,
     pub arrange_zoom_x: f32,
-    pub arrange_scroll_beat: f32,
+    /// 表示左端の拍。サンプル単位まで拡大しても位置が刻まれないよう f64 (f32 だと 1000 拍目で 1〜2 サンプル刻み)。
+    pub arrange_scroll_beat: f64,
     /// 再生中プレイヘッド追従スクロールの方式 (Off / Scroll / Page、 `Alt+F` で循環)。
     /// `ViewState` でプロジェクト単位に保存 (snap 設定と同じ idiom)。 再生中に
     /// ユーザーが手動で横スクロール / ズームすると `Off` に落ちる (ユーザー選択)。
@@ -528,6 +529,10 @@ pub struct ProjectEphemeral {
     /// 再生追従はこの間だけ**一時停止**する — 止めないと Scroll 追従が毎 tick 中央へ
     /// 引き戻し、端スクロールと綱引きになる。離せば追従が続く (解除はしない)。
     pub arrange_drag_active: bool,
+    /// エディタの段のクリップのエディタ (Piano Roll / Audio Editor / Automation Editor) の中で
+    /// 押したボタンを押したままか (`view::editor_panel` が毎フレーム鏡写し)。`arrange_drag_active` の
+    /// エディタ版で、この間だけ再生追従を一時停止する (ノートを運ぶ端スクロールと綱引きにならないため)。
+    pub clip_editor_drag_active: bool,
     /// `docs/plan_project_tabs.md` §5.6: クリップ Move / トラック並べ替えのドラッグ中か
     /// (`ArrangementResponse.xfer_drag_active` の mirror)。この間の Ctrl+Tab は
     /// 即切替ではなく `ui_ephemeral.pending_tab_switch` に積む。
@@ -683,8 +688,8 @@ pub struct ProjectEphemeral {
     /// 表示集合に居ない値は [`AppData::pianoroll_target_clip`] が無視するので stale で
     /// 壊れない。 `None` なら「範囲の先頭に最も近いクリップ」 が対象になる。
     pub pianoroll_focus_clip: Option<ClipKey>,
-    /// Audio Editor 内のマウス hover 位置を clip 内 beat (clip 始端 = 0)
-    /// に変換した値。 audio_editor.rs が毎フレーム push、 マウスが
+    /// Audio Editor 内のマウス hover 位置を **content-local** 拍 (content 原点 = 0。左端を trim した
+    /// クリップでは窓の頭が 0 ではない) に変換した値。 audio_editor.rs が毎フレーム push、 マウスが
     /// waveform 領域外なら `None`。 E キー (split) と将来の波形クリック
     /// 系操作で「マウス位置を cursor として使う」 ために保持する。
     pub audio_editor_hover_beat_in_clip: Option<f64>,
@@ -1131,6 +1136,7 @@ impl ProjectState {
                 arrangement_hover_beat_raw: None,
                 arrangement_hover_clip: None,
                 arrange_drag_active: false,
+                clip_editor_drag_active: false,
                 arrange_xfer_drag_active: false,
                 arrange_hovered_track: None,
                 arrange_hovered_header_track: None,

@@ -138,7 +138,7 @@ impl AppData {
                 .cur
                 .peph
                 .pianoroll_hover_beat_song_raw
-                .or_else(|| self.cur.transport.playhead_beat.map(f64::from))
+                .or(self.cur.transport.playhead_beat)
                 .map(|raw| NoteCut::Point(cfg.snap_beat(raw, !snap, zoom))),
             SplitAt::Grid => cfg.grid_unit(zoom).map(NoteCut::Grid),
         };
@@ -238,7 +238,7 @@ impl AppData {
     /// 解決できなければ理由をステータスバーに出して `None`。
     fn clip_cuts(&mut self, at: SplitAt) -> Option<ClipCuts> {
         let peph = &self.cur.peph;
-        let playhead = self.cur.transport.playhead_beat.map(f64::from);
+        let playhead = self.cur.transport.playhead_beat;
         let cut = match at {
             SplitAt::Cursor { snap: true } => {
                 peph.arrangement_hover_beat.or(peph.arrangement_hover_beat_raw).or(playhead)

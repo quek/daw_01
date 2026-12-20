@@ -24,7 +24,7 @@ pub(super) fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, x: f32, 
         return x;
     }
     let p = &*app.theme.core;
-    let beat = app.cur.transport.playhead_beat.map(f64::from).unwrap_or(0.0).max(0.0);
+    let beat = app.cur.transport.playhead_beat.unwrap_or(0.0).max(0.0);
 
     let chip = Rect { x, y: cy, w: NOW_W, h: bh };
     let (fill, text) = match song.chord_at(beat) {

@@ -114,6 +114,19 @@ pub struct WaveformSegment {
     pub view: WaveformView,
 }
 
+impl WaveformSegment {
+    /// 横の区間を **f64 の端** `[x0, x1)` で受けて、`visible` (描く範囲) の外を切り詰めた区間を作る。
+    /// `visible` と交差しなければ `None`。
+    ///
+    /// 高倍率で区間の端が画面から遠く離れる呼び出し側 (アレンジのクリップ) はこちらを使う。
+    /// `Rect` (f32) に直してから渡すと、端が ±1e8 px あたりで 8 px 刻みに丸まり、画面内の
+    /// 波形の位置までずれる。描画時の scissor による切り詰めは従来どおり widget が行う。
+    #[must_use]
+    pub fn from_span(x0: f64, x1: f64, y: f32, h: f32, view: WaveformView, visible: Rect) -> Option<Self> {
+        cull_span(x0, x1 - x0, y, h, view, Some(visible))
+    }
+}
+
 /// チャンネルレイアウト。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ChannelLayout {
@@ -987,29 +1000,40 @@ fn peak_in_view_cached(
 /// ここで画面内に有界化することで、アプリ側が手書きのクリップ計算を持たなくて済む。
 fn cull_segment(seg: &WaveformSegment, clip: Option<Rect>) -> Option<WaveformSegment> {
     let r = seg.rect;
-    if r.w <= 0.0 || r.h <= 0.0 {
+    cull_span(f64::from(r.x), f64::from(r.w), r.y, r.h, seg.view, clip)
+}
+
+/// [`cull_segment`] の本体。横の区間 (`x`, `w`) を **f64** で受ける。
+///
+/// 高倍率では区間の端が画面から ±1e8 px 離れ、`Rect` (f32) に入れた時点で 8 px 刻みに丸まる。
+/// 画面内に残る部分の位相 (どのサンプルがどの x か) はその丸めを引き継ぐので、切り詰めは
+/// 丸める前の値で行う ([`WaveformSegment::from_span`])。
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
+fn cull_span(rx: f64, rw: f64, y: f32, h: f32, view: WaveformView, clip: Option<Rect>) -> Option<WaveformSegment> {
+    if rw <= 0.0 || h <= 0.0 {
         return None;
     }
+    let whole = || WaveformSegment { rect: Rect { x: rx as f32, y, w: rw as f32, h }, view };
     let Some(c) = clip else {
-        return Some(*seg);
+        return Some(whole());
     };
-    if r.y >= c.y + c.h || r.y + r.h <= c.y {
+    if y >= c.y + c.h || y + h <= c.y {
         return None;
     }
-    let x0 = r.x.max(c.x);
-    let x1 = (r.x + r.w).min(c.x + c.w);
+    let x0 = rx.max(f64::from(c.x));
+    let x1 = (rx + rw).min(f64::from(c.x + c.w));
     if x1 <= x0 {
         return None;
     }
-    if x0 <= r.x && x1 >= r.x + r.w {
-        return Some(*seg);
+    if x0 <= rx && x1 >= rx + rw {
+        return Some(whole());
     }
-    let f0 = f64::from((x0 - r.x) / r.w).clamp(0.0, 1.0);
-    let f1 = f64::from((x1 - r.x) / r.w).clamp(0.0, 1.0);
-    let start = seg.view.start_sample as f64;
-    let len = seg.view.len_samples as f64;
+    let f0 = ((x0 - rx) / rw).clamp(0.0, 1.0);
+    let f1 = ((x1 - rx) / rw).clamp(0.0, 1.0);
+    let start = view.start_sample as f64;
+    let len = view.len_samples as f64;
     // `reversed` は左端が範囲末尾なので、x の [f0, f1] は sample の [1-f1, 1-f0]。
-    let (s0, s1) = if seg.view.reversed {
+    let (s0, s1) = if view.reversed {
         (start + (1.0 - f1) * len, start + (1.0 - f0) * len)
     } else {
         (start + f0 * len, start + f1 * len)
@@ -1018,23 +1042,13 @@ fn cull_segment(seg: &WaveformSegment, clip: Option<Rect>) -> Option<WaveformSeg
     // との対応が frac(s0) サンプルぶんずれる (= 高倍率で波形が最大数 px 横に動く)。
     // **サンプル境界の外側へ丸めた分だけ rect も広げて**位相を保つ (はみ出しは
     // 呼び出し側の scissor が落とす)。
-    let px_per_sample = f64::from(r.w) / len.max(1.0);
+    let px_per_sample = rw / len.max(1.0);
     let (i0, i1) = (s0.max(0.0).floor(), s1.max(0.0).ceil().max(s0.max(0.0).floor() + 1.0));
     // 左端がどちらのサンプルに対応するかは向きで変わる (forward = i0、reversed = i1)。
-    let lead = if seg.view.reversed { i1 - s1 } else { s0 - i0 };
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let lead = if view.reversed { i1 - s1 } else { s0 - i0 };
     Some(WaveformSegment {
-        rect: Rect {
-            x: x0 - (lead * px_per_sample) as f32,
-            y: r.y,
-            w: ((i1 - i0) * px_per_sample) as f32,
-            h: r.h,
-        },
-        view: WaveformView {
-            start_sample: i0 as u64,
-            len_samples: ((i1 - i0) as u64).max(1),
-            ..seg.view
-        },
+        rect: Rect { x: (x0 - lead * px_per_sample) as f32, y, w: ((i1 - i0) * px_per_sample) as f32, h },
+        view: WaveformView { start_sample: i0 as u64, len_samples: ((i1 - i0) as u64).max(1), ..view },
     })
 }
 
@@ -1508,6 +1522,25 @@ mod tests {
         assert!((got.rect.x - 8.0).abs() < 1e-4, "got {}", got.rect.x);
         let px_per_sample = f64::from(got.rect.w) / got.view.len_samples as f64;
         assert!((px_per_sample - 4.0).abs() < 1e-4, "スケールも保つ: {px_per_sample}");
+    }
+
+    /// 画面から 1e8 px 離れた端を f64 のまま受けて切り詰める (`from_span`)。f32 の `Rect` に入れて
+    /// から切ると端が 8 px 刻みに丸まり、画面内のサンプルの位置が数 px ずれる。
+    #[test]
+    fn from_span_keeps_sample_phase_far_from_screen() {
+        // 1 サンプル = 32 px。x = 0 は (1e8 - 4) / 32 = 3_124_999.875 サンプル目。
+        let x0 = -100_000_000.0 + 4.0;
+        let view = WaveformView { start_sample: 0, len_samples: 10_000_000, vertical_gain: 1.0, reversed: false };
+        let visible = Rect { x: 0.0, y: 0.0, w: 100.0, h: 40.0 };
+        let got = WaveformSegment::from_span(x0, x0 + 32.0 * 10_000_000.0, 0.0, 40.0, view, visible).expect("visible");
+        assert_eq!(got.view.start_sample, 3_124_999);
+        assert!((got.rect.x - (-28.0)).abs() < 1e-3, "sample 3_124_999 は x = -28: got {}", got.rect.x);
+        // 同じ区間を f32 の Rect で渡すと端が丸まって位相がずれる (この関数が要る理由)。
+        #[allow(clippy::cast_possible_truncation)]
+        let lossy = WaveformSegment { rect: Rect { x: x0 as f32, y: 0.0, w: (32.0 * 10_000_000.0) as f32, h: 40.0 }, view };
+        let via_f32 = cull_segment(&lossy, Some(visible)).expect("visible");
+        let phase = |s: WaveformSegment| s.rect.x + (3_125_000 - s.view.start_sample) as f32 * 32.0;
+        assert!((phase(via_f32) - phase(got)).abs() > 1.0, "f32 経由だと 1 px 以上ずれる (前提の確認)");
     }
 
     /// `reversed` は同じサンプル範囲を右→左に描く (ピーク線の x が鏡像になる)。

@@ -1119,21 +1119,22 @@ impl AppData {
                 self.cur.view.arrange_header_w = w.clamp(80.0, 480.0);
             }
             AppEvent::SetArrangeZoom(zoom) => {
-                self.cur.view.arrange_zoom_x = zoom.clamp(2.0, 400.0);
+                self.cur.view.arrange_zoom_x = self.clamp_arrange_zoom(zoom);
                 // 再生中の手動ズームは追従を解除する (ユーザー選択の挙動)。
                 self.cancel_follow_on_manual_view_change();
             }
             AppEvent::SetPianoRollScrollX(scroll) => {
-                if let Some(v) = self.piano_roll_view_entry() {
-                    v.scroll_beat = scroll.max(0.0);
-                }
+                self.cancel_follow_on_manual_view_change();
+                self.set_piano_roll_scroll(scroll);
             }
+            AppEvent::AutoScrollPianoRoll(scroll) => self.set_piano_roll_scroll(scroll),
             AppEvent::SetPianoRollTopPitch(p) => {
                 if let Some(v) = self.piano_roll_view_entry() {
                     v.top_pitch = p.clamp(11, 127);
                 }
             }
             AppEvent::SetPianoRollZoomX(zoom) => {
+                self.cancel_follow_on_manual_view_change();
                 if let Some(v) = self.piano_roll_view_entry() {
                     v.zoom_x = zoom.clamp(8.0, 400.0);
                 }
@@ -1649,10 +1650,16 @@ impl AppData {
                 self.close_audio_editor();
             }
             AppEvent::SetAudioEditorScroll(start) => {
+                self.cancel_follow_on_manual_view_change();
                 self.set_audio_editor_scroll(start);
             }
             AppEvent::SetAudioEditorZoom { view_start_beat, view_len_beats } => {
+                self.cancel_follow_on_manual_view_change();
                 self.set_audio_editor_zoom(view_start_beat, view_len_beats);
+            }
+            AppEvent::SetAutomationEditorView { key, start_beat, len_beats } => {
+                self.cancel_follow_on_manual_view_change();
+                self.set_automation_editor_view(key, start_beat, len_beats);
             }
             AppEvent::SelectAudioEditorEvent(idx) => {
                 self.set_audio_event_selection(&idx.into_iter().collect::<Vec<usize>>());

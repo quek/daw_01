@@ -189,7 +189,7 @@ impl AppData {
             return;
         };
         let max_choice = (crate::view::snap::SNAP_LABELS.len() as u8).saturating_sub(1);
-        self.cur.view.arrange_zoom_x = v.arrange_zoom_x.clamp(2.0, 400.0);
+        self.cur.view.arrange_zoom_x = self.clamp_arrange_zoom(v.arrange_zoom_x);
         // 右カラムの段。壊れた高さ (NaN / 範囲外) は既定値へ寄せる (段が消える / 画面を埋めるのを防ぐ)。
         self.cur.view.panels = v.panels.sanitized();
         self.cur.view.arrange_scroll_beat = v.arrange_scroll_beat.max(0.0);

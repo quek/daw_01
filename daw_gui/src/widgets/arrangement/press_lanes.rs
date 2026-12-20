@@ -417,11 +417,13 @@ fn point(
             let pad = f.style.automation_clip_v_pad_px;
             let clip_y = body_rect.y + pad;
             let clip_h = (body_rect.h - pad * 2.0).max(2.0);
-            #[allow(clippy::cast_possible_truncation)]
-            let cx_clip =
-                body_rect.x + ((clip_in.start_beat - f.view.start_beat) * beat_to_px) as f32;
-            #[allow(clippy::cast_possible_truncation)]
-            let cw = ((clip_in.len_beats * beat_to_px) as f32).max(2.0);
+            let (cx_clip, cw) = super::span::beat_span_x(
+                body_rect.x,
+                clip_in.start_beat - f.view.start_beat,
+                clip_in.len_beats,
+                beat_to_px,
+                body_rect,
+            );
             let clip_rect_anchor = Rect { x: cx_clip, y: clip_y, w: cw, h: clip_h };
             let press_alt = f.pointer.modifiers.alt;
             let press_modifiers = f.pointer.modifiers;

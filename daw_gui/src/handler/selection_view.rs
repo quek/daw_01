@@ -455,6 +455,25 @@ impl AppData {
         Some(self.cur.view.piano_roll_views.entry(key).or_default())
     }
 
+    /// ピアノロールの `scroll_beat` の原点 (song 拍)。複数表示は song 原点 (0)、単一表示は
+    /// **対象クリップの窓の開始** (`clip.start_beat`。content 原点ではない — 左端を trim した
+    /// クリップでは両者がずれる。r.md #44)。`piano_roll::view_build` の view 原点と同じ規則。
+    pub(crate) fn pianoroll_scroll_origin(&self) -> f64 {
+        if self.shown_pianoroll_clips().len() >= 2 {
+            return 0.0;
+        }
+        self.pianoroll_target_clip()
+            .and_then(|k| self.cur.song_doc.song().clip_by_key(k))
+            .map_or(0.0, |c| c.start_beat)
+    }
+
+    /// ピアノロール横スクロールを書く (`>= 0`)。手動か端オートスクロールかの区別 (追従の解除) は呼び側。
+    pub(crate) fn set_piano_roll_scroll(&mut self, scroll: f32) {
+        if let Some(v) = self.piano_roll_view_entry() {
+            v.scroll_beat = scroll.max(0.0);
+        }
+    }
+
     /// ピアノロール横ズーム (px/beat)。view 層はこの accessor 経由で読む。
     pub fn pianoroll_zoom_x(&self) -> f32 {
         self.piano_roll_view_state().zoom_x
@@ -1232,77 +1251,6 @@ impl AppData {
         false
     }
 
-    /// 追従方式の status_message 用ラベル (Alt+F / ドロップダウンの可視フィードバック)。
-    pub(crate) fn follow_mode_label(mode: common::model::FollowMode) -> &'static str {
-        use common::model::FollowMode;
-        match mode {
-            FollowMode::Off => "追従スクロール: OFF",
-            FollowMode::Scroll => "追従スクロール: 連続",
-            FollowMode::Page => "追従スクロール: ページめくり",
-        }
-    }
-
-    /// 再生追従スクロールの新しい `arrange_scroll_beat` を計算する純関数 (テスト可能)。
-    /// `scroll` は現在の左端拍、 `visible_beats` は可視拍数 (lanes_w / zoom)、
-    /// `playhead` は現在の再生位置 (拍)。 view を動かす必要が無ければ `None`。
-    ///
-    /// - `Page`: プレイヘッドが可視範囲 `[scroll, scroll+visible)` の外 (右端到達 or
-    ///   逆方向シーク / ループ折返し) なら、 プレイヘッドが左端に来るようページめくり。
-    ///   範囲内なら据え置き (= Ableton "Page" の「据え置き + 1 ページジャンプ」)。
-    /// - `Scroll`: プレイヘッドを画面中央に固定 (`scroll = playhead - visible/2`、
-    ///   曲頭付近は 0 で頭打ち)。 微小変化は無視して無駄な再描画を避ける。
-    /// - `Off`: 常に `None`。
-    pub(crate) fn follow_scroll_beat(
-        mode: common::model::FollowMode,
-        playhead: f32,
-        scroll: f32,
-        visible_beats: f32,
-    ) -> Option<f32> {
-        use common::model::FollowMode;
-        if visible_beats <= 0.0 {
-            return None;
-        }
-        match mode {
-            FollowMode::Off => None,
-            FollowMode::Page => {
-                let right = scroll + visible_beats;
-                (playhead >= right || playhead < scroll).then(|| playhead.max(0.0))
-            }
-            FollowMode::Scroll => {
-                let target = (playhead - visible_beats * 0.5).max(0.0);
-                // 1/1000 拍未満の揺れでは動かさない (毎 tick の無駄な scroll 更新を避ける)。
-                ((target - scroll).abs() > 1e-3).then_some(target)
-            }
-        }
-    }
-
-    /// 追従方式を直接設定する (トランスポートのドロップダウン)。
-    pub(crate) fn set_arrange_follow(&mut self, mode: common::model::FollowMode) {
-        self.cur.view.arrange_follow = mode;
-        self.ui_ephemeral.status_message = Self::follow_mode_label(mode).into();
-    }
-
-    /// `Alt+F`: 追従方式を `Off → Scroll → Page → Off` と循環する。
-    pub(crate) fn cycle_arrange_follow(&mut self) {
-        use common::model::FollowMode;
-        let next = match self.cur.view.arrange_follow {
-            FollowMode::Off => FollowMode::Scroll,
-            FollowMode::Scroll => FollowMode::Page,
-            FollowMode::Page => FollowMode::Off,
-        };
-        self.set_arrange_follow(next);
-    }
-
-    /// 再生中にユーザーが手動でアレンジビューを動かしたら追従を解除する
-    /// (ユーザー選択: 手動スクロール / ズームで Follow OFF)。 停止中は no-op
-    /// (追従は再生中のみ作用するので、 停止中の view 操作で状態を変える必要がない。
-    /// これで「停止中にスクロール → 再生で追従再開」 が成立する)。
-    pub(crate) fn cancel_follow_on_manual_view_change(&mut self) {
-        if self.cur.transport.is_playing {
-            self.cur.view.arrange_follow = common::model::FollowMode::Off;
-        }
-    }
-
     /// 全 track の全 clip が arrangement の lanes 領域に収まるよう zoom_x / scroll_beat /
     /// track_row_h を自動調整する。clip 0 個なら song.length_beats でフォールバック。
     ///
@@ -1333,8 +1281,8 @@ impl AppData {
         };
 
         let span_beats = (max_beat - min_beat + 4.0).max(4.0);
-        self.cur.view.arrange_scroll_beat = (min_beat - 2.0).max(0.0) as f32;
-        self.cur.view.arrange_zoom_x = (f64::from(lanes_w) / span_beats).clamp(2.0, 400.0) as f32;
+        self.cur.view.arrange_scroll_beat = (min_beat - 2.0).max(0.0);
+        self.cur.view.arrange_zoom_x = self.clamp_arrange_zoom((f64::from(lanes_w) / span_beats) as f32);
         self.fit_arrange_rows();
     }
 
@@ -1510,9 +1458,8 @@ impl AppData {
         // clip が canvas 幅の ~92% を占めるよう左右に proportional padding
         // (短い clip でも極端に拡大しすぎないよう最小 0.5 beat)。
         let pad = (span * 0.04).max(0.5);
-        self.cur.view.arrange_scroll_beat = (min_start - pad).max(0.0) as f32;
-        self.cur.view.arrange_zoom_x =
-            (f64::from(lanes_w) / (span + pad * 2.0)).clamp(2.0, 400.0) as f32;
+        self.cur.view.arrange_scroll_beat = (min_start - pad).max(0.0);
+        self.cur.view.arrange_zoom_x = self.clamp_arrange_zoom((f64::from(lanes_w) / (span + pad * 2.0)) as f32);
         true
     }
 

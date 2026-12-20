@@ -157,7 +157,7 @@ pub(crate) fn dispatch(
         blink: app
             .cur.transport
             .playhead_beat
-            .is_none_or(|b| f64::from(b).rem_euclid(1.0) < 0.5),
+            .is_none_or(|b| b.rem_euclid(1.0) < 0.5),
     };
     if f.launcher.collapsed {
         // つかみ代だけまで畳んだ状態。格子は描かないが、**ランチャー主導の行の減光は

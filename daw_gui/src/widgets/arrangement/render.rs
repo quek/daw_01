@@ -765,10 +765,8 @@ fn render_arrangement_heavy(
                 };
                 let g_clip_y = target_body.y + pad;
                 let g_clip_h = (target_body.h - pad * 2.0).max(2.0);
-                #[allow(clippy::cast_possible_truncation)]
-                let g_x = target_body.x + ((g_start - f.view.start_beat) * beat_to_px) as f32;
-                #[allow(clippy::cast_possible_truncation)]
-                let g_w = ((g_len * beat_to_px) as f32).max(2.0);
+                let (g_x, g_w) =
+                    super::span::beat_span_x(target_body.x, g_start - f.view.start_beat, g_len, beat_to_px, target_body);
                 let ghost_rect = Rect { x: g_x, y: g_clip_y, w: g_w, h: g_clip_h };
                 if ghost_rect.x + ghost_rect.w >= lanes.x && ghost_rect.x <= lanes.x + lanes.w {
                     hctx.push_rect(RectCommand {

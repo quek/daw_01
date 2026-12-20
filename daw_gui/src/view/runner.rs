@@ -1747,7 +1747,7 @@ impl Runner {
         }
         state.last_preview_drive_at = Some(now);
 
-        let Some(playhead_beat) = state.app.cur.transport.playhead_beat.map(f64::from) else {
+        let Some(playhead_beat) = state.app.cur.transport.playhead_beat else {
             preview.set_track_composites(Vec::new());
             return;
         };

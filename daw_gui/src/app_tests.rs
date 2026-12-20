@@ -227,6 +227,67 @@ mod follow_scroll_tests {
         assert_eq!(app.cur.view.arrange_follow, FollowMode::Off, "手動スクロールは追従を解除する");
     }
 
+    /// クリップ頭 8 拍・長さ 32 拍のクリップを Audio Editor で 4 拍幅に開き、Page 追従で再生中の app。
+    fn app_playing_in_audio_editor() -> AppData {
+        let mut app = crate::test_support::headless_app();
+        app.edit_song(|song| {
+            song.tracks.clear();
+            // ピアノロールの対象になるよう MIDI の中身を持たせる (Audio Editor の追従は中身を見ない)。
+            let cid = song.alloc_content_id();
+            song.clip_contents.insert(cid, common::model::ClipContent::Midi(common::model::MidiContent::default()));
+            song.tracks.push(crate::app::track_with(|t| {
+                t.id = 1;
+                t.clips = vec![common::model::Clip {
+                    id: 10,
+                    content_id: cid,
+                    start_beat: 8.0,
+                    length_beats: 32.0,
+                    ..common::model::Clip::default()
+                }];
+            }));
+        });
+        let key = common::model::ClipKey { track_id: 1, clip_id: 10 };
+        app.cur.peph.audio_editor_clip = Some(key);
+        app.cur.view.audio_editor_views.insert(key, common::model::AudioEditorViewState { start_beat: 0.0, len_beats: 4.0 });
+        app.show_editor_tab(common::model::EditorTab::Clip);
+        app.cur.view.arrange_follow = FollowMode::Page;
+        app.cur.transport.is_playing = true;
+        app
+    }
+
+    /// Audio Editor も追従する (旧実装はアレンジの view しか動かさなかった)。手でスクロールすれば
+    /// 追従が解除され、エディタの中でドラッグしている間は一時停止する。
+    #[test]
+    fn audio_editor_follows_playhead() {
+        let mut app = app_playing_in_audio_editor();
+        app.cur.transport.playhead_beat = Some(18.0); // クリップ内 10 拍目 = 表示 [0, 4) の外
+        app.follow_playhead();
+        assert!((app.audio_editor_view_start_beat() - 10.0).abs() < 1e-9, "playhead を左端へページめくり");
+
+        app.cur.peph.clip_editor_drag_active = true;
+        app.cur.transport.playhead_beat = Some(30.0);
+        app.follow_playhead();
+        assert!((app.audio_editor_view_start_beat() - 10.0).abs() < 1e-9, "ドラッグ中は動かさない");
+
+        app.cur.peph.clip_editor_drag_active = false;
+        app.handle_event(crate::app::AppEvent::SetAudioEditorScroll(2.0));
+        assert_eq!(app.cur.view.arrange_follow, FollowMode::Off, "手動スクロールは追従を解除する");
+    }
+
+    /// ピアノロールの端オートスクロールは追従を解除しない (アレンジの `AutoScrollArrange` と同じ)。
+    #[test]
+    fn piano_roll_edge_autoscroll_keeps_follow_but_manual_scroll_cancels_it() {
+        use crate::app::AppEvent;
+        let mut app = app_playing_in_audio_editor();
+        app.cur.peph.audio_editor_clip = None;
+        app.set_clip_selection(vec![common::model::ClipKey { track_id: 1, clip_id: 10 }]);
+        app.handle_event(AppEvent::AutoScrollPianoRoll(3.0));
+        assert_eq!(app.cur.view.arrange_follow, FollowMode::Page, "端スクロールで追従が消えた");
+        assert!((app.pianoroll_scroll_beat() - 3.0).abs() < 1e-6, "view は動く");
+        app.handle_event(AppEvent::SetPianoRollScrollX(4.0));
+        assert_eq!(app.cur.view.arrange_follow, FollowMode::Off, "手動スクロールは追従を解除する");
+    }
+
     /// 再生追従スクロールの scroll_beat 計算 (純関数)。Page のページめくり境界、
     /// Scroll の中央固定 + 頭打ち、Off / 可視幅 0 の退化を 1 表で網羅する。
     #[test]
@@ -234,7 +295,7 @@ mod follow_scroll_tests {
         // (mode, playhead, scroll, visible_beats, expected_new_scroll)
         let cases = [
             // Off は常に view を動かさない。
-            (FollowMode::Off, 100.0_f32, 0.0_f32, 16.0_f32, None),
+            (FollowMode::Off, 100.0_f64, 0.0_f64, 16.0_f64, None),
             // Page: 可視範囲 [scroll, scroll+visible) 内なら据え置き。
             (FollowMode::Page, 0.0, 0.0, 16.0, None),
             (FollowMode::Page, 8.0, 0.0, 16.0, None),

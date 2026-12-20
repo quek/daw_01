@@ -160,7 +160,7 @@ impl AppData {
         };
         // drag&drop の drop 位置 (`target_beat`) を最優先、 無ければ playhead。
         let start_beat_seed: f64 =
-            target_beat.unwrap_or(self.cur.transport.playhead_beat.unwrap_or(0.0) as f64);
+            target_beat.unwrap_or(self.cur.transport.playhead_beat.unwrap_or(0.0));
         Some(AudioPlacement {
             target,
             fixed_dest,
@@ -310,7 +310,7 @@ impl AppData {
 
         // drag&drop の drop 位置 (`target_beat`) を最優先、 無ければ playhead。
         let start_beat_seed: f64 =
-            target_beat.unwrap_or(self.cur.transport.playhead_beat.unwrap_or(0.0) as f64);
+            target_beat.unwrap_or(self.cur.transport.playhead_beat.unwrap_or(0.0));
         let bpm = self.cur.song_doc.song().bpm;
         let mut imported_ok = 0usize;
         let mut errors: Vec<String> = Vec::new();
@@ -486,7 +486,7 @@ impl AppData {
         let mut next_start_beat = match target_beat {
             Some(b) => b.max(0.0),
             None if dest_track_idx.is_some() => {
-                (self.cur.transport.playhead_beat.unwrap_or(0.0) as f64).max(0.0)
+                self.cur.transport.playhead_beat.unwrap_or(0.0).max(0.0)
             }
             None => 0.0_f64,
         };
@@ -749,7 +749,7 @@ impl AppData {
 
         // drop 位置 (無ければ playhead) が SMF tick 0 の置き場所。
         let drop_beat = target_beat
-            .unwrap_or(self.cur.transport.playhead_beat.unwrap_or(0.0) as f64)
+            .unwrap_or(self.cur.transport.playhead_beat.unwrap_or(0.0))
             .max(0.0);
         let song_is_empty = song_has_no_clips(self.cur.song_doc.song());
         // セルへの drop は安定 id → その行 (セルを持てない行なら新規トラック側へ倒す。

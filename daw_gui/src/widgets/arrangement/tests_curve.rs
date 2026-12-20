@@ -65,6 +65,7 @@ fn hit_view() -> ArrangementView {
         start_beat: 0.0,
         scroll_beat_raw: 0.0,
         len_beats: 4.0,
+        zoom_range: (crate::app_types::ARRANGE_ZOOM_MIN, f32::MAX),
         track_top: 0.0,
         tracks_visible: 8.0,
         track_row_h: 20.0,

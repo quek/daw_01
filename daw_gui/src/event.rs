@@ -915,12 +915,12 @@ pub enum AppEvent {
 
     // -------- Scroll / zoom -----------------------------------------------
     /// ユーザーの横スクロール (wheel / ズーム時の原点補正)。再生中なら追従を解除する。
-    SetArrangeScroll(f32),
+    SetArrangeScroll(f64),
     /// ドラッグ中の端オートスクロール。**追従は解除しない** — ユーザーは「クリップを運んで
     /// いる」だけで、view を動かす意図ではない (運び終えたら追従が続くのが Live の挙動)。
     /// ドラッグ中に追従が view を引き戻さないよう、追従の一時停止は
     /// `ui_ephemeral.arrange_drag_active` (widget が毎フレーム鏡写し) が担う。
-    AutoScrollArrange(f32),
+    AutoScrollArrange(f64),
     SetArrangeZoom(f32),
     /// 再生追従スクロールの方式を `Off → Scroll → Page → Off` と循環
     /// (`Alt+F` / トランスポートの追従ボタン、クリックごとに切替)。
@@ -948,7 +948,10 @@ pub enum AppEvent {
     /// arrangement の track header 幅を更新 (gui_01 widget の右端
     /// splitter drag が発火)。 handler 側で 80..480 px に clamp。 Undo 対象外、 `ViewState` で保存。
     SetArrangeHeaderW(f32),
+    /// ユーザーの横スクロール (wheel / ズーム時の原点補正)。再生中なら追従を解除する。
     SetPianoRollScrollX(f32),
+    /// ノートのドラッグ中の端オートスクロール。`AutoScrollArrange` と同じく追従は解除しない。
+    AutoScrollPianoRoll(f32),
     SetPianoRollTopPitch(u8),
     SetPianoRollZoomX(f32),
     SetPianoRollZoomY(f32),
@@ -1577,6 +1580,8 @@ pub enum AppEvent {
     /// `MIN_AUDIO_EDITOR_VIEW_LEN_BEATS` 以上 + clip.length_beats 以下、
     /// view_start も clamp。 `audio_editor_clip` が None なら no-op。
     SetAudioEditorZoom { view_start_beat: f64, view_len_beats: f64 },
+    /// Automation Editor のユーザーのスクロール / ズーム (ホイール)。再生中なら追従を解除する。
+    SetAutomationEditorView { key: common::model::AutomationClipKey, start_beat: f64, len_beats: f64 },
 
     // ---- Audio Editor event 単位編集 (Phase 2 PR-D 段階 1) -----------
     /// Audio Editor 内で event index を選択 (= clip 内 events Vec の

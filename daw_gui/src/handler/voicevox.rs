@@ -715,7 +715,7 @@ impl AppData {
     /// 3. どちらでもない → song の playhead (= 従来どおり。アレンジを普通に作って
     ///    いる間はセルが遠いので自然に後回しになる)
     fn vocal_synth_priority_beat(&self, track: &common::model::Track, bpm: f32) -> Option<f64> {
-        let playhead = self.cur.transport.playhead_beat.map(f64::from);
+        let playhead = self.cur.transport.playhead_beat;
         let Some((clip_id, phase)) = self.focused_synth_cell(track) else {
             return playhead;
         };

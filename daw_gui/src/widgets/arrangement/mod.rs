@@ -76,6 +76,7 @@ use thumbnail::*;
 pub(crate) mod share_group;
 use share_group::*;
 mod geometry;
+mod span;
 use geometry::*;
 // r.md #77: `run.rs` (2,699 行 1 関数) をフェーズ軸で分割した兄弟モジュール群。
 // 子ファイルは `use super::*;` しか書かない流儀なので、 兄弟へ型を出すモジュールは
@@ -593,6 +594,10 @@ pub struct ArrangementView {
     pub scroll_beat_raw: f64,
     /// 表示する拍範囲 (= zoom 倍率の逆数)。
     pub len_beats: f64,
+    /// 横ズームが取れる範囲 `(min, max)` (px / 拍、`AppData::arrange_zoom_range`)。Ctrl+ホイールは
+    /// ここへ clamp した値でマウス位置の拍を保つ (handler 側の clamp とずれると、上限に張り付いたまま
+    /// 回したときに表示が横へ滑る)。
+    pub zoom_range: (f32, f32),
     /// 縦 scroll offset (px、smooth)。`track_top = 0.0` で first track が lanes 上端。
     pub track_top: f32,
     /// 表示可能 row 数 (SetTrackTop の上限計算に user が使う、widget は読み取らず情報のみ)。
@@ -643,6 +648,7 @@ impl Default for ArrangementView {
             start_beat: 0.0,
             scroll_beat_raw: 0.0,
             len_beats: 16.0,
+            zoom_range: (crate::app_types::ARRANGE_ZOOM_MIN, f32::MAX),
             track_top: 0.0,
             tracks_visible: 8.0,
             track_row_h: 32.0,

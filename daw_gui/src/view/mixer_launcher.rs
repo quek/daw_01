@@ -153,7 +153,7 @@ pub fn build(app: &AppData, columns: &MixerColumns) -> View {
         shares: CellShares { refcounts: &refcounts, active_groups: &active_groups },
     };
     let cols = columns.rows().filter_map(|row| Some((row, col_view(&ctx, row)?))).collect();
-    let blink = app.cur.transport.playhead_beat.is_none_or(|b| f64::from(b).rem_euclid(1.0) < 0.5);
+    let blink = app.cur.transport.playhead_beat.is_none_or(|b| b.rem_euclid(1.0) < 0.5);
     let style = ArrangementStyle::from_theme(&app.theme);
     let focus = app.launcher_focus_ring();
     View { scenes, cols, first_row, rows, blink, style, focus, handle: Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }

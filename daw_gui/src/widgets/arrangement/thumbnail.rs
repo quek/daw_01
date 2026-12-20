@@ -75,11 +75,12 @@ pub(super) fn thumbnail_tiling(
     if !tile_w.is_finite() || tile_w <= 0.0 {
         return None;
     }
-    // 位相の原点 = この thumbnail が表す event の content 上の開始拍。
-    let origin_x = map.x(thumb.start_in_content_beats);
+    // 位相の原点 = この thumbnail が表す event の content 上の開始拍。高倍率では原点が画面から
+    // 遠く離れるので、可視域に掛かる最初のタイルの x は f64 で求めてから丸める。
+    let origin_x = map.x_f64(thumb.start_in_content_beats);
     // 可視域に掛かる最初の整数枚目 (原点より左でも負の index で正しく続く)。
-    let k0 = ((visible_x0 - origin_x) / tile_w).floor();
-    let first_x = origin_x + k0 * tile_w;
+    let k0 = ((f64::from(visible_x0) - origin_x) / f64::from(tile_w)).floor();
+    let first_x = (origin_x + k0 * f64::from(tile_w)) as f32;
     let span = visible_x1 - first_x;
     // 壊れた project (NaN の start_beat 等) で NaN 座標の quad を積まない。
     // `NaN <= 0.0` は false をすり抜けるので、 有限性を明示的に見る。

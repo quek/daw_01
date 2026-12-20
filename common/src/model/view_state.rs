@@ -22,7 +22,7 @@ pub struct ViewState {
     #[serde(default)]
     pub arrange_zoom_x: f32,
     #[serde(default)]
-    pub arrange_scroll_beat: f32,
+    pub arrange_scroll_beat: f64,
     #[serde(default)]
     pub arrange_track_top: f32,
     #[serde(default)]

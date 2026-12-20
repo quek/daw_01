@@ -97,31 +97,31 @@ impl AppData {
         }
     }
 
-    /// Audio Editor 水平 scroll: `view_start_beat` を `[0, total - view_len]`
-    /// で clamp。 `audio_editor_clip` が None / clip が解決できない場合は no-op。
+    /// 開いている `clip` を Audio Editor が見せる範囲 `(start, len)` (content-local 拍)。
+    /// 描画・スクロール・再生追従が共有する (保存値はクリップが縮むと窓の外を指しうるので、
+    /// 読むたびに clamp する)。
+    ///
+    /// r.md #44: 座標系は **content-local** (event の `event_start_in_clip_beats` と同じ軸)。
+    /// クリップが見せる範囲は `[content_offset_beats, +length_beats)` なので view もそこに収める。
+    /// 表示状態が未設定 (`len_beats == 0`) ならクリップ全体。
+    pub(crate) fn audio_editor_view(&self, clip: &common::model::Clip) -> (f64, f64) {
+        let v = self.audio_editor_view_state();
+        let total = clip.length_beats.max(MIN_AUDIO_EDITOR_VIEW_LEN_BEATS);
+        let len = if v.len_beats > 0.0 { v.len_beats.clamp(MIN_AUDIO_EDITOR_VIEW_LEN_BEATS, total) } else { total };
+        let min_start = clip.content_offset_beats;
+        (v.start_beat.clamp(min_start, min_start + (total - len).max(0.0)), len)
+    }
+
+    /// Audio Editor 水平 scroll: 表示幅はそのままで左端を窓の中へ clamp して書く。
+    /// `audio_editor_clip` が None / clip が解決できない場合は no-op。
     pub(crate) fn set_audio_editor_scroll(&mut self, new_start: f64) {
         let Some(target) = self.cur.peph.audio_editor_clip else { return };
         let Some(key) = self.live_clip_key(target) else { return };
-        // r.md #44: view は content-local 軸で、clip が見せる窓
-        // `[content_offset_beats, +length_beats)` に clamp する。
-        let Some((min_start, total)) = self
-            .cur.song_doc.song()
-            .track_by_id(target.track_id)
-            .and_then(|t| t.clip_by_id(target.clip_id))
-            .map(|c| (c.content_offset_beats, c.length_beats.max(0.0)))
-        else {
-            return;
-        };
-        // entry 無し = まだ全体表示 → view_len は total 扱い。
-        let view_len = self
-            .cur.view.audio_editor_views
-            .get(&key)
-            .map_or(total, |v| v.len_beats)
-            .max(0.0)
-            .min(total);
-        let max_start = min_start + (total - view_len).max(0.0);
-        self.cur.view.audio_editor_views.entry(key).or_default().start_beat =
-            new_start.clamp(min_start, max_start);
+        let Some(clip) = self.clip_at(target) else { return };
+        let (_, len) = self.audio_editor_view(clip);
+        let min_start = clip.content_offset_beats;
+        let max_start = min_start + (clip.length_beats.max(MIN_AUDIO_EDITOR_VIEW_LEN_BEATS) - len).max(0.0);
+        self.cur.view.audio_editor_views.entry(key).or_default().start_beat = new_start.clamp(min_start, max_start);
     }
 
     /// Audio Editor zoom: `view_start_beat` + `view_len_beats` を一括設定。

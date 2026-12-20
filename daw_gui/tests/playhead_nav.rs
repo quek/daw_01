@@ -47,7 +47,7 @@ fn build_app() -> (
 }
 
 fn playhead(app: &AppData) -> f64 {
-    f64::from(app.cur.transport.playhead_beat.expect("playhead set after seek"))
+    app.cur.transport.playhead_beat.expect("playhead set after seek")
 }
 
 /// 先頭 track にクリップ (beat 4 / 12) を 2 つ置いた app。 earliest = 4。
@@ -119,7 +119,7 @@ fn home_toggle_survives_playhead_movement_during_playback() {
 
     // 再生 poll が playhead を先へ進めたのを模す (engine tick と同じく
     // playhead_beat を直接書き、 seek_playhead_to は通らない → flag に触れない)。
-    app.cur.transport.playhead_beat = Some((first + 4.0) as f32);
+    app.cur.transport.playhead_beat = Some(first + 4.0);
 
     // 2 回目 Home は playhead が動いていても先頭 (beat 0) へ戻る。
     app.handle_event(AppEvent::GotoTimelineHome);
@@ -172,19 +172,21 @@ fn home_end_scroll_arrange_to_reveal_target() {
     let (first, end) = bounds(&app);
     assert!(end - first > 4.0, "content が可視幅(4拍)より広い前提");
 
-    // Home → 先頭 (first) が左端付近 (1 拍余白)。
+    // 余白は 24px (拍で持つとサンプル単位まで拡大したとき画面外へ出る) = この倍率で 0.48 拍。
+    let margin = 24.0 / 50.0;
+    // Home → 先頭 (first) が左端付近。
     app.handle_event(AppEvent::GotoTimelineHome);
     assert!(
-        (f64::from(app.cur.view.arrange_scroll_beat) - (first - 1.0)).abs() < 1e-3,
+        (app.cur.view.arrange_scroll_beat - (first - margin)).abs() < 1e-3,
         "Home は先頭を左端付近へ (scroll={})",
         app.cur.view.arrange_scroll_beat
     );
 
-    // End → 終端 (end) が右端付近 (scroll = end - visible(4) + 1)。
+    // End → 終端 (end) が右端付近 (scroll = end - visible(4) + margin)。
     app.handle_event(AppEvent::GotoTimelineEnd);
-    let expected = (end - 4.0 + 1.0).max(0.0);
+    let expected = (end - 4.0 + margin).max(0.0);
     assert!(
-        (f64::from(app.cur.view.arrange_scroll_beat) - expected).abs() < 1e-3,
+        (app.cur.view.arrange_scroll_beat - expected).abs() < 1e-3,
         "End は終端を右端付近へ (scroll={}, expected={expected})",
         app.cur.view.arrange_scroll_beat
     );

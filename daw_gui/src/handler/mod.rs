@@ -4,6 +4,7 @@
 pub mod activity;
 /// r.md #156: オーディオデバイスの設定変更 / 列挙 / daw_audio からの報告。
 pub mod audio_device;
+pub mod arrange_zoom;
 pub mod audio_editor;
 pub mod automation;
 pub mod automation_editor;
@@ -116,6 +117,7 @@ pub mod device_mix;
 pub mod follow_global;
 pub mod select_all;
 pub mod selection_view;
+pub mod view_follow;
 /// r.md #156: 設定 window の開閉と、左のカテゴリの切り替え。
 pub mod settings;
 /// r.md #61: 終了シーケンスの実行 (子プロセス teardown の待ち合わせ)。

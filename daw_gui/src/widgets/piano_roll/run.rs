@@ -554,7 +554,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                     ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                         #[allow(clippy::cast_possible_truncation)]
                         let next = (f64::from(app.pianoroll_scroll_beat()) + by) as f32;
-                        app.handle_event(AppEvent::SetPianoRollScrollX(next));
+                        app.handle_event(AppEvent::AutoScrollPianoRoll(next));
                     }));
                 }
                 if let Some(p) = new_top_pitch {

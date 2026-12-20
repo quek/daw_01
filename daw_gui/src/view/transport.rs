@@ -278,7 +278,7 @@ fn playhead_readout(app: &AppData) -> (String, String) {
     let Some(b) = app.cur.transport.playhead_beat else {
         return ("--.-.--".to_string(), "--:--.---".to_string());
     };
-    let beat = f64::from(b);
+    let beat = b;
     let song = app.cur.song_doc.song();
     let (bar, beat_in_bar) = common::timing::beat_to_bar_beat(beat, song.time_sig);
     let beat_int = beat_in_bar.floor().max(1.0) as u32;
@@ -505,7 +505,7 @@ fn draw_tempo_and_key(
     );
     x += 28.0;
 
-    let playhead_for_scale = app.cur.transport.playhead_beat.map(f64::from).unwrap_or(0.0).max(0.0);
+    let playhead_for_scale = app.cur.transport.playhead_beat.unwrap_or(0.0).max(0.0);
     let cur_scale_change = app.cur.song_doc.song().scale_at(playhead_for_scale).copied();
     let cur_root_idx = cur_scale_change
         .map(|sc| sc.root.min(11) as usize + 1)

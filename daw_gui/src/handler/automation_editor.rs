@@ -174,13 +174,13 @@ impl AppData {
     pub fn automation_editor_playhead_beat(&self, key: AutomationClipKey) -> Option<f64> {
         let lane = self.cur.song_doc.song().automation_lane_by_key(key.track, key.lane)?;
         let Some(cell) = lane.session_clips.iter().find(|c| c.clip.id == key.clip) else {
-            return self.cur.transport.playhead_beat.map(f64::from);
+            return self.cur.transport.playhead_beat;
         };
         let snap = self.launcher_running_row(key.track, key.lane)?;
         if snap.state != common::audio_bridge::LAUNCHER_STATE_PLAYING || snap.playing_clip_id != key.clip {
             return None;
         }
-        let playhead = f64::from(self.cur.transport.playhead_beat?);
+        let playhead = self.cur.transport.playhead_beat?;
         let phase = crate::launcher_time::cell_phase(
             snap.launch_beat,
             playhead,

@@ -211,7 +211,7 @@ impl AppData {
     ) -> crate::launcher_time::RowTimeline<'a> {
         crate::launcher_time::RowTimeline::with_running(
             0.0,
-            f64::from(self.cur.transport.playhead_beat.unwrap_or(0.0)),
+            self.cur.transport.playhead_beat.unwrap_or(0.0),
             running,
         )
     }

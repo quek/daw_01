@@ -152,7 +152,7 @@ impl AppData {
         // 再生位置が跳んでいた。
         let next_beat = (playhead_samples != common::audio_bridge::PLAYHEAD_UNSET
             && playhead_beat.is_finite())
-        .then_some(playhead_beat as f32);
+        .then_some(playhead_beat);
         // r.md #51: 曲末の auto-stop は **engine だけ**が判定する
         // (`daw_audio/src/engine.rs` の `reached_transport_end`)。 GUI 側にも同じ述語を
         // 複製していたが、engine 側は録音中に抑止する / GUI 側は抑止しない、の
@@ -177,27 +177,9 @@ impl AppData {
         // playhead が動いたときも同じ経路で届く (停止中は GUI 側が権威)。
         self.send_vocal_synth_priority_if_moved();
 
-        // 再生追従スクロール (Alt+F で off/scroll/page)。 playhead 反映直後に follow
-        // mode に応じて arrange_scroll_beat を更新する。 canvas 幅は前フレーム描画値
-        // (last_arrange_lanes_size.0)。 手動スクロール / ズームで follow が Off に落ちる
-        // のは各 view 操作 handler 側 (cancel_follow_on_manual_view_change)。 follow が
-        // 直接 arrange_scroll_beat を書く (= SetArrangeScroll event を経由しない) ので
-        // 自分自身で Off に落ちることはない。ドラッグ中 (`arrange_drag_active`) は一時停止
-        // — 端オートスクロールと綱引きにならないため。離せばそのまま追従が続く。
-        if self.cur.transport.is_playing
-            && !self.cur.peph.arrange_drag_active
-            && let Some(ph) = self.cur.transport.playhead_beat
-        {
-            let visible_beats = self.cur.peph.last_arrange_lanes_size.0 / self.cur.view.arrange_zoom_x.max(1.0);
-            if let Some(new_scroll) = Self::follow_scroll_beat(
-                self.cur.view.arrange_follow,
-                ph,
-                self.cur.view.arrange_scroll_beat,
-                visible_beats,
-            ) {
-                self.cur.view.arrange_scroll_beat = new_scroll.max(0.0);
-            }
-        }
+        // 再生追従スクロール (Alt+F で off/scroll/page)。 playhead 反映直後に、アレンジと
+        // エディタの段のクリップのエディタの view を動かす (`handler::view_follow`)。
+        self.follow_playhead();
 
         // Phase 4 Step C: recording tick。 is_playing 中で recording_mode が
         // Read 以外、 かつ active ∪ latched gesture が non-empty なら、 各
@@ -221,7 +203,7 @@ impl AppData {
         if (audio_recording || image_dragging)
             && let Some(ph) = self.cur.transport.playhead_beat
         {
-            let _inserted = self.record_automation_points_for_tick(f64::from(ph));
+            let _inserted = self.record_automation_points_for_tick(ph);
         }
 
         // the plugin editor's ✕ is now handled inside the

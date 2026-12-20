@@ -135,10 +135,8 @@ pub(super) fn automation_clip_rect(
     style: &ArrangementStyle,
 ) -> Rect {
     let beat_to_px = f64::from(body_rect.w) / view.len_beats.max(1e-6);
-    #[allow(clippy::cast_possible_truncation)]
-    let x = body_rect.x + ((clip_start_beat - view.start_beat) * beat_to_px) as f32;
-    #[allow(clippy::cast_possible_truncation)]
-    let w = ((clip_len_beats * beat_to_px) as f32).max(2.0);
+    let (x, w) =
+        super::span::beat_span_x(body_rect.x, clip_start_beat - view.start_beat, clip_len_beats, beat_to_px, body_rect);
     let pad = style.automation_clip_v_pad_px;
     Rect { x, y: body_rect.y + pad, w, h: (body_rect.h - pad * 2.0).max(2.0) }
 }
@@ -490,6 +488,7 @@ pub(super) fn draw_clip_waveform_inner<M: ?Sized + 'static>(
     hctx.with_clip_rect(scissor, |hctx| {
         for ev in events {
             let x_at = |beat: f64| map.x(ev.start_in_clip_beats + beat);
+            let x_at_f64 = |beat: f64| map.x_f64(ev.start_in_clip_beats + beat);
             let ev_x0 = x_at(0.0);
             let mut segs: Vec<WaveformSegment> = Vec::with_capacity(ev.spans.len());
             let show_dividers = ev.spans.len() > 1
@@ -511,17 +510,17 @@ pub(super) fn draw_clip_waveform_inner<M: ?Sized + 'static>(
             for sp in &ev.spans {
                 let x0 = x_at(sp.start_beat);
                 let x1 = x_at(sp.end_beat);
-                // 1px 未満のスライスも「そこに音がある」 ことは描く (0 幅だと消える)。
-                let w = (x1 - x0).max(1.0);
-                segs.push(WaveformSegment {
-                    rect: Rect { x: x0, y: content.y, w, h: content.h },
-                    view: WaveformView {
-                        start_sample: sp.source_start,
-                        len_samples: sp.source_end.saturating_sub(sp.source_start).max(1),
-                        vertical_gain: 1.0,
-                        reversed: sp.reversed,
-                    },
-                });
+                // 区間は f64 の端のまま scissor へ切り詰める (高倍率で端が画面から遠いと、f32 の
+                // Rect に入れた時点で丸まり波形が横にずれる)。1px 未満のスライスも「そこに音が
+                // ある」 ことは描く (0 幅だと消える)。
+                let (fx0, fx1) = (x_at_f64(sp.start_beat), x_at_f64(sp.end_beat));
+                let view = WaveformView {
+                    start_sample: sp.source_start,
+                    len_samples: sp.source_end.saturating_sub(sp.source_start).max(1),
+                    vertical_gain: 1.0,
+                    reversed: sp.reversed,
+                };
+                segs.extend(WaveformSegment::from_span(fx0, fx1.max(fx0 + 1.0), content.y, content.h, view, scissor));
                 if let Some(pe) = prev_end_x
                     && x0 > pe + 0.5
                 {
@@ -550,9 +549,10 @@ pub(super) fn draw_clip_waveform_inner<M: ?Sized + 'static>(
             }
             // event 冒頭 / 末尾の無音 (= 最初の trigger 前 / 鳴り終わり後) もベースラインで示す。
             let ev_x1 = x_at(ev.len_beats);
-            if let (Some(first), Some(last)) = (segs.first(), prev_end_x) {
-                if first.rect.x > ev_x0 + 0.5 {
-                    push_silent(ev_x0, first.rect.x);
+            let first_x0 = ev.spans.first().map(|sp| x_at(sp.start_beat));
+            if let (Some(first), Some(last)) = (first_x0, prev_end_x) {
+                if first > ev_x0 + 0.5 {
+                    push_silent(ev_x0, first);
                 }
                 if ev_x1 > last + 0.5 {
                     push_silent(last, ev_x1);

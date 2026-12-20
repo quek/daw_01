@@ -125,12 +125,14 @@ mod tests {
     /// master (帯の先頭) / 1 (グループ) / 2 (1 の子、レーン 1 本を展開) / 3 (最上位)。
     /// 帯は 20px ずつ、2 だけレーンぶん 40px。
     fn fixture() -> (Song, Vec<(u32, Rect)>) {
-        let mut song = Song::default();
-        song.tracks = vec![
-            Track { id: 1, ..Track::default() },
-            Track { id: 2, parent_group_id: Some(1), ..Track::default() },
-            Track { id: 3, ..Track::default() },
-        ];
+        let song = Song {
+            tracks: vec![
+                Track { id: 1, ..Track::default() },
+                Track { id: 2, parent_group_id: Some(1), ..Track::default() },
+                Track { id: 3, ..Track::default() },
+            ],
+            ..Song::default()
+        };
         let bands = fold_lane_rows([
             (ArrangementRowKey::Track(u32::MAX), rect(0.0, 20.0)),
             (ArrangementRowKey::Track(1), rect(20.0, 20.0)),

@@ -117,9 +117,11 @@ impl AppData {
         mix(self.cur.song_doc.edit_epoch());
         // 補った plugin の gesture は Tick で閉じる (本物と違い、閉じたことを知らせる event が無い)。
         mix(self.cur.pipc.inferred_plugin_gestures.len() as u64);
-        // playhead は拍の 1/1000 まで見る (ズーム最大でも 1px 未満)。
-        mix(quantize(self.cur.transport.playhead_beat.unwrap_or(f32::NAN), 1000.0));
-        mix(quantize(self.cur.view.arrange_scroll_beat, 1000.0));
+        // playhead / スクロールは丸めずに比べる。どちらも動くのは再生中か操作したときだけなので
+        // 丸めて得をする場面が無く、拍の刻みで丸めるとサンプル単位まで拡大したときに数百 px の
+        // 動きを見落とす。
+        mix(self.cur.transport.playhead_beat.map_or(u64::MAX, |b| b.to_bits()));
+        mix(self.cur.view.arrange_scroll_beat.to_bits());
         // r.md #50: マスターパネルの全メーター (ピーク / VU / ラウドネス /
         // スペクトラム / オシロ / ゴニオ) は解析器が 1 つのダイジェストに畳んで
         // よこす。解析器側で表示解像度に量子化してあるので、無音になれば必ず

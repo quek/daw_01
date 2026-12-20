@@ -210,21 +210,7 @@ impl AppData {
         // widget が note を描く位置は song-absolute (= content-local + content 原点)。
         let song_start = start + self.clip_start_beat_of(r);
         let song_end = song_start + dur;
-        // `scroll_beat` の原点は view と同じ規則: 複数表示は song 原点、単一表示は
-        // **対象クリップの窓の開始** (`clip.start_beat`。content 原点ではない — 左端を trim した
-        // クリップでは両者がずれる。r.md #44)。ここを間違えると trim 済クリップで追従がずれる。
-        let scroll_origin = if self.shown_pianoroll_clips().len() >= 2 {
-            0.0
-        } else {
-            self.pianoroll_target_clip()
-                .and_then(|t| {
-                    self.cur.song_doc
-                        .song()
-                        .track_by_id(t.track_id)
-                        .and_then(|tr| tr.clip_by_id(t.clip_id))
-                })
-                .map_or(0.0, |c| c.start_beat)
-        };
+        let scroll_origin = self.pianoroll_scroll_origin();
         let rows = f64::from(visible_pitches).floor().max(1.0);
         let Some(view) = self.piano_roll_view_entry() else {
             return;

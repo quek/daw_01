@@ -47,6 +47,8 @@ pub struct TempoMap {
     automated: bool,
     /// テンポが動く曲か ([`Self::varies`])。
     varies: bool,
+    /// 1 拍の秒数の最大 (= 曲で一番遅いテンポ、[`Self::max_seconds_per_beat`])。
+    max_secs_per_beat: f64,
 }
 
 impl TempoMap {
@@ -86,7 +88,18 @@ impl TempoMap {
             .song_mod_routings
             .iter()
             .any(|r| r.enabled && r.target == crate::model::AutomationTarget::SongTempo);
-        Self { secs, tail_bpm, automated, varies: automated || modulated }
+        let max_secs_per_beat = secs
+            .windows(2)
+            .map(|w| (w[1] - w[0]) / STEP_BEATS)
+            .fold(60.0 / tail_bpm, f64::max);
+        Self { secs, tail_bpm, automated, varies: automated || modulated, max_secs_per_beat }
+    }
+
+    /// 1 拍の秒数の最大 (曲で一番遅いテンポでの 1 拍。表の刻み = 1/16 拍の平均で見る)。
+    /// 「1 拍あたり何サンプルまでありうるか」 の上限を出すのに使う (アレンジの拡大上限)。
+    #[must_use]
+    pub fn max_seconds_per_beat(&self) -> f64 {
+        self.max_secs_per_beat
     }
 
     /// 元の曲がテンポカーブを持つか。RT が `song_lanes` を探さずに判定するための値。

@@ -43,7 +43,7 @@
     /// テストが前提にしていた縮尺)。 本番は `content_map` が `lanes.w / view.len_beats`
     /// から同じ値を作る。
     fn test_content_map(clip_rect: Rect, clip_len: f64) -> ContentMap {
-        ContentMap { origin_x: clip_rect.x, px_per_beat: f64::from(clip_rect.w) / clip_len }
+        ContentMap { origin_x: f64::from(clip_rect.x), px_per_beat: f64::from(clip_rect.w) / clip_len }
     }
 
     /// r.md #68: 16:9 の test thumbnail (`start_in_content_beats` だけ可変)。
@@ -127,6 +127,7 @@
             start_beat: 0.0,
             scroll_beat_raw: 0.0,
             len_beats: 16.0,
+            zoom_range: (crate::app_types::ARRANGE_ZOOM_MIN, f32::MAX),
             track_top: 0.0,
             tracks_visible: 8.0,
             track_row_h: 32.0,

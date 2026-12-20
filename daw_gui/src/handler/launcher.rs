@@ -537,7 +537,7 @@ impl AppData {
             return None;
         }
         let (len, looping) = self.cell_loop_of(cell)?;
-        let playhead = f64::from(self.cur.transport.playhead_beat?);
+        let playhead = self.cur.transport.playhead_beat?;
         let now = crate::launcher_time::cell_phase(snap.launch_beat, playhead, len, looping)?;
         let want = if !len.is_finite() || len <= 0.0 || !phase_beats.is_finite() {
             0.0
@@ -752,11 +752,11 @@ impl AppData {
     pub fn editor_playhead_beat(&self, target: ClipKey) -> Option<f64> {
         let song = self.cur.song_doc.song();
         let Some(track) = song.track_by_id(target.track_id) else {
-            return self.cur.transport.playhead_beat.map(f64::from);
+            return self.cur.transport.playhead_beat;
         };
         let Some(cell) = track.session_clip_by_id(target.clip_id) else {
             // アレンジのクリップ。
-            return self.cur.transport.playhead_beat.map(f64::from);
+            return self.cur.transport.playhead_beat;
         };
         let snap = self.launcher_running_row(target.track_id, 0)?;
         if snap.state != common::audio_bridge::LAUNCHER_STATE_PLAYING
@@ -764,7 +764,7 @@ impl AppData {
         {
             return None;
         }
-        let playhead = f64::from(self.cur.transport.playhead_beat?);
+        let playhead = self.cur.transport.playhead_beat?;
         let phase = crate::launcher_time::cell_phase(
             snap.launch_beat,
             playhead,
@@ -786,8 +786,7 @@ impl AppData {
         if is_cell {
             return None;
         }
-        self.cur.transport.home_beat.map(f64::from)
-    }
+        self.cur.transport.home_beat}
 
     /// 行の走行状態 (engine 観測値)。`None` = engine がその行を publish していない
     /// (= 停止中 / まだ届いていない) ので、呼び側は `Song.launcher` へ倒す。
@@ -847,7 +846,7 @@ impl AppData {
         let Some(snap) = self.launcher_running_row(track_id, lane_id) else {
             return LauncherRowLive { playback: song_playback, queued: None, progress: None };
         };
-        let playhead = self.cur.transport.playhead_beat.map(f64::from);
+        let playhead = self.cur.transport.playhead_beat;
         // 予約 (量子化境界待ち)。**残り拍は engine の発火拍から引くだけ** — GUI 側で境界を解き直すと、
         // グローバル量子化を迂回するシーンのフォローアクション由来の予約で必ず食い違う。
         let queued = playhead

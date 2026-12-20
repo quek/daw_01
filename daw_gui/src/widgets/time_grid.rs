@@ -194,6 +194,71 @@ fn compute_label_step(px_per_bar: f32, min_spacing_px: f32) -> i64 {
     step
 }
 
+/// ruler の 1 文字の幅の見積もり (px、`RULER_FONT` の数字)。label が隣と重ならない刻みを選ぶのに使う。
+const RULER_CHAR_W: f64 = 7.0;
+/// 拍の小数の刻みの最も細かい桁 (10^-6 拍 = 120 BPM・48 kHz で 0.024 サンプル。どの倍率でも足りる)。
+const SUB_BEAT_MAX_DECIMALS: u32 = 6;
+
+/// 小節の頭より細かい ruler の目盛り 1 つ。
+#[derive(Debug, Clone, PartialEq)]
+struct SubBarMark {
+    /// rect の左端からの x。
+    x: f32,
+    /// `3.2` (拍の頭) / `3.2.50` (拍の小数。100 分の 1 拍が 2 桁、それより細かければ桁を足す)。
+    label: String,
+    /// 拍の頭 (tick は拍の tick が描くので足さない)。
+    on_beat: bool,
+}
+
+/// 拍と拍の小数の目盛り (小節の頭は小節番号の label が出るので除く)。刻みは 1 拍・0.5・0.2・0.1・0.05 … の
+/// うち、label が `min_spacing_px` と自分の幅の両方より広く空く最も細かいもの。どれも収まらなければ空。
+/// 小節の頭から数えるので、拍子が割り切れない小節 (7/8 = 3.5 拍) でも各小節の頭は `.1` から始まる。
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss, clippy::cast_sign_loss)]
+fn sub_bar_marks(mapping: &TimeMapping, viewport: ViewportState1D, width: f32, min_spacing_px: f32) -> Vec<SubBarMark> {
+    let mut out = Vec::new();
+    if min_spacing_px <= 0.0 || width <= 0.0 || viewport.view_len <= 0.0 {
+        return out;
+    }
+    let spb = mapping.samples_per_beat();
+    let bpb = mapping.beats_per_bar();
+    let px_per_beat = spb / viewport.view_len * f64::from(width);
+    let (view_start, view_end) = (viewport.view_start / spb, (viewport.view_start + viewport.view_len) / spb);
+    let bar_digits = ((view_end / bpb).floor() as i64 + 1).max(1).to_string().len();
+    let beat_digits = (bpb.ceil() as i64).max(1).to_string().len();
+    let fits = |num: i64, decimals: u32| {
+        let frac_chars = if decimals == 0 { 0 } else { decimals.max(2) as usize + 1 };
+        let chars = (bar_digits + 1 + beat_digits + frac_chars) as f64;
+        let need = f64::from(min_spacing_px).max(chars * RULER_CHAR_W + f64::from(RULER_LABEL_PAD_X) * 2.0);
+        num as f64 / 10f64.powi(decimals as i32) * px_per_beat >= need
+    };
+    // 粗い順に並ぶ刻み (1 拍、0.5、0.2、0.1、0.05 …)。最初に収まらなかった所で止める。
+    let steps = std::iter::once((1, 0)).chain((1..=SUB_BEAT_MAX_DECIMALS).flat_map(|d| [(5, d), (2, d), (1, d)]));
+    let Some((num, decimals)) = steps.take_while(|&(n, d)| fits(n, d)).last() else {
+        return out;
+    };
+    let scale = 10_i64.pow(decimals);
+    // 小節の中の位置は `u < bpb × scale` (割り切れない拍子でも最後の拍まで、次の小節の頭は含めない)。
+    let units_per_bar = (bpb * scale as f64 - 1e-9).ceil() as i64;
+    let frac_width = decimals.max(2) as usize;
+    let frac_mul = 10_i64.pow(frac_width as u32 - decimals);
+    for bar in ((view_start / bpb).floor() as i64).max(0)..=(view_end / bpb).floor() as i64 {
+        let bar_start = bar as f64 * bpb;
+        let k0 = (((view_start - bar_start) * scale as f64) / num as f64).ceil().max(1.0) as i64;
+        let k1 = (((view_end - bar_start) * scale as f64) / num as f64).floor() as i64;
+        for u in (k0..=k1).map(|k| k * num).take_while(|&u| u < units_per_bar) {
+            let (beat, frac) = (u / scale + 1, u % scale);
+            let label = if frac == 0 {
+                format!("{}.{beat}", bar + 1)
+            } else {
+                format!("{}.{beat}.{:0frac_width$}", bar + 1, frac * frac_mul)
+            };
+            let beat_pos = bar_start + u as f64 / scale as f64;
+            out.push(SubBarMark { x: viewport.unit_to_px(beat_pos * spb, width), label, on_beat: frac == 0 });
+        }
+    }
+    out
+}
+
 /// `Ui` に DAW の時間軸 widget (`time_ruler` / `bar_beat_grid`) を生やす拡張トレイト。
 ///
 /// daw-ui core は DAW ドメインを持たない (arch 不変条件 #8) ため、これら音楽ドメインの
@@ -306,11 +371,32 @@ impl<'a, M: ?Sized + 'static> TimeGridExt for Ui<'a, M> {
                     });
                 }
             }
+            // 拍・拍の小数の目盛り (`3.2` / `3.2.50`)。1 小節が画面より広くなっても位置が読める。
+            let sub_marks = match mapping.display {
+                TimeDisplay::BarBeat => sub_bar_marks(&mapping, viewport, rect.w, style.min_label_spacing_px),
+                _ => Vec::new(),
+            };
+            for mark in sub_marks.iter().filter(|m| !m.on_beat) {
+                let x = rect.x + mark.x;
+                tick_segs.push(LineSegment { a: [x, beat_y_start], b: [x, bar_y], color: style.tick_color });
+            }
             if !tick_segs.is_empty() {
                 ui.push_lines(LineBatch {
                     segments: tick_segs.into(),
                     line_width_px: 1.0,
                     clip_rect: Some(rect),
+                });
+            }
+            for mark in sub_marks {
+                ui.push_text(GlyphArea {
+                    text: mark.label.into(),
+                    left: rect.x + mark.x + RULER_LABEL_PAD_X,
+                    top: rect.y + 2.0,
+                    font_size: RULER_FONT,
+                    line_height: RULER_FONT * 1.2,
+                    color: style.label_color,
+                    clip_rect: Some(rect),
+                    ..GlyphArea::default()
                 });
             }
 
@@ -1018,6 +1104,41 @@ mod tests {
         let (bars, _beats, subs) = grid_segment_counts(400.0, style, GridLines::BarBeat { sub: Some(sub) });
         assert_eq!(subs, 0, "ズーム退避で subdivision 0 本: got {subs}");
         assert!(bars >= 1, "bar 線は残る (2 段に退避): got {bars}");
+    }
+
+    fn marks(start_beat: f64, len_beats: f64, time_sig: (u8, u8)) -> Vec<SubBarMark> {
+        let mapping = TimeMapping { sample_rate: 48_000.0, tempo_bpm: 120.0, time_sig, display: TimeDisplay::BarBeat };
+        let spb = mapping.samples_per_beat();
+        sub_bar_marks(&mapping, ViewportState1D::new(start_beat * spb, len_beats * spb), 800.0, 60.0)
+    }
+
+    #[test]
+    fn sub_bar_marks_label_beats_and_beat_fractions() {
+        // 4 小節を 800px (1 拍 50px) では拍の label も入らない。
+        assert!(marks(0.0, 16.0, (4, 4)).is_empty());
+        // 1 小節を 800px (1 拍 200px): 0.5 拍 (100px) 刻み。0.2 拍 (40px) は間隔の下限 60px に足りない。
+        let labels: Vec<String> = marks(0.0, 4.0, (4, 4)).into_iter().map(|m| m.label).collect();
+        assert_eq!(labels[..3], ["1.1.50", "1.2", "1.2.50"]);
+        // 2 小節目の頭から 1 拍を 800px: 0.1 拍 (80px) 刻み、終わりは次の拍の頭。
+        let m = marks(4.0, 1.0, (4, 4));
+        let labels: Vec<&str> = m.iter().map(|m| m.label.as_str()).collect();
+        assert_eq!(labels, ["2.1.10", "2.1.20", "2.1.30", "2.1.40", "2.1.50", "2.1.60", "2.1.70", "2.1.80", "2.1.90", "2.2"]);
+        assert!((m[4].x - 400.0).abs() < 0.01 && m[9].on_beat && !m[0].on_beat);
+    }
+
+    #[test]
+    fn sub_bar_marks_reach_sample_scale() {
+        // 1 拍の 1/1000 (= 24 サンプル) を 800px: 1/10000 拍 (2.4 サンプル、80px) 刻みで 4 桁。
+        let labels: Vec<String> = marks(10.500_05, 0.001, (4, 4)).into_iter().map(|m| m.label).collect();
+        assert_eq!(labels.len(), 10, "{labels:?}");
+        assert_eq!((labels[0].as_str(), labels[9].as_str()), ("3.3.5001", "3.3.5010"));
+    }
+
+    #[test]
+    fn sub_bar_marks_restart_each_bar_in_odd_meters() {
+        // 7/8 (= 3.5 拍): 2 小節目の頭は 3.5 拍。どの小節も `.1` の後に `.2` `.3` `.4` (4 拍目は 0.5 拍だけ)。
+        let labels: Vec<String> = marks(0.0, 7.0, (7, 8)).into_iter().filter(|m| m.on_beat).map(|m| m.label).collect();
+        assert_eq!(labels, ["1.2", "1.3", "1.4", "2.2", "2.3", "2.4"]);
     }
 
     #[test]

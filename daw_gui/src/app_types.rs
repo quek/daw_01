@@ -1048,6 +1048,15 @@ pub struct TouchedParam {
 
 pub const ARRANGE_PX_PER_BEAT: f32 = 24.0;
 
+/// アレンジの横ズームの下限 (px / 拍)。上限はテンポとサンプルレートで決まる
+/// ([`ARRANGE_MAX_PX_PER_SAMPLE`]、`AppData::arrange_zoom_range`)。
+pub const ARRANGE_ZOOM_MIN: f32 = 2.0;
+
+/// アレンジの横ズームの上限を「1 サンプルあたりの px」で表したもの。サンプル 1 つ 1 つが点で見える
+/// (波形の点は 1 サンプル 4 px 以上で出る) ところまで寄れるようにする。拍あたりの px で上限を持つと、
+/// テンポが遅い曲や高いサンプルレートほど寄れなくなる。
+pub const ARRANGE_MAX_PX_PER_SAMPLE: f64 = 32.0;
+
 pub const ARRANGE_TRACK_HEIGHT: f32 = 88.0;
 
 /// arrangement の 1 行 (track 行 / automation lane 行) の最小高さ (px)。
@@ -1157,7 +1166,7 @@ pub struct PendingVocalSynthBounce {
 #[derive(Clone, PartialEq)]
 pub(crate) struct ArrangeViewSnapshot {
     pub(crate) zoom_x: f32,
-    pub(crate) scroll_beat: f32,
+    pub(crate) scroll_beat: f64,
     pub(crate) row_h: f32,
     pub(crate) track_top: f32,
     pub(crate) row_overrides: std::collections::HashMap<u32, u16>,

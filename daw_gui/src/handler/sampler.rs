@@ -270,7 +270,7 @@ impl AppData {
             at_ns,
             self.sampler.sample_rate(),
         )
-        .or_else(|| self.cur.transport.playhead_beat.map(f64::from))
+        .or(self.cur.transport.playhead_beat)
     }
 
     /// CC 120 (All Sound Off) / 123 (All Notes Off): そのチャンネルの押しっぱなしを閉じる。
@@ -364,7 +364,7 @@ impl AppData {
         };
         let dest = cell_track_idx.or_else(|| resolve_media_drop_target(target, n_tracks));
         let start_beat = target_beat
-            .unwrap_or(self.cur.transport.playhead_beat.unwrap_or(0.0) as f64)
+            .unwrap_or(self.cur.transport.playhead_beat.unwrap_or(0.0))
             .max(0.0);
         let cell_index = crate::handler::media::import_cell_index(target, 0);
         // r.md #159 Q2: 最寄りのコード音 / スケールで追従するトラックのアレンジへ置くなら、置く位置のコードへ寄せた音を

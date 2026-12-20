@@ -754,7 +754,7 @@ fn video_clip_thumbnails_tile_across_the_visible_range() {
     // クリップ先頭が画面内 → 途中まで横スクロール、の 2 状態で確認する。
     // 2 回目はカリング範囲が変わるので、cached 層が scroll で再構築されないと
     // タイルが古い可視域のまま残る (= viewport_key に start_beat が入っている前提の回帰)。
-    for (scroll, what) in [(0.0_f32, "先頭が画面内"), (20.0, "先頭が画面外")] {
+    for (scroll, what) in [(0.0_f64, "先頭が画面内"), (20.0, "先頭が画面外")] {
         app.cur.view.arrange_scroll_beat = scroll;
         let tiles = tiles_now(&mut host, &mut app);
         assert!(tiles.len() >= 2, "{what}: 可視域がタイルで埋まる: got {} 枚", tiles.len());

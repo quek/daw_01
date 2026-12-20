@@ -782,7 +782,7 @@ pub(super) fn commit_releases(
             let over_lanes = pointer.pos.is_some_and(|(mx, _)| mx >= lanes.x);
             let scroll_x_by = |ui: &mut Ui<'_, AppData>, delta_px: f32| {
                 let delta = -f64::from(delta_px) * beat_per_px;
-                ui.push_edit({ let v_b = view.scroll_beat_raw + delta; Edit::mutate(move |app: &mut AppData| { app.handle_event(AppEvent::SetArrangeScroll(v_b as f32)); }) });
+                ui.push_edit({ let v_b = view.scroll_beat_raw + delta; Edit::mutate(move |app: &mut AppData| { app.handle_event(AppEvent::SetArrangeScroll(v_b)); }) });
             };
             if pointer.modifiers.ctrl && over_lanes {
                 // M14 Phase 61a (#011): wheel up = zoom in (符号反転)、 1 ノッチで ~20% 変化
@@ -792,13 +792,13 @@ pub(super) fn commit_releases(
                 // M14 Phase 61a follow-up: マウス位置を anchor に zoom (Cubase/Live 標準)、
                 // SetScrollX を同 frame で発行して beat_at_mouse を維持。
                 let factor = (dy * 0.0015).exp();
-                let new_zoom = (zoom_x_px_per_beat * factor).clamp(0.1, 10000.0);
+                let new_zoom = (zoom_x_px_per_beat * factor).clamp(view.zoom_range.0, view.zoom_range.1);
                 if let Some((mx, _)) = pointer.pos {
                     let beat_at_mouse =
                         view.start_beat + f64::from(mx - lanes.x) * beat_per_px;
                     let new_beat_per_px = 1.0 / f64::from(new_zoom);
                     let new_start = beat_at_mouse - f64::from(mx - lanes.x) * new_beat_per_px;
-                    ui.push_edit({ let v_b = new_start.max(0.0); Edit::mutate(move |app: &mut AppData| { app.handle_event(AppEvent::SetArrangeScroll(v_b as f32)); }) });
+                    ui.push_edit({ let v_b = new_start.max(0.0); Edit::mutate(move |app: &mut AppData| { app.handle_event(AppEvent::SetArrangeScroll(v_b)); }) });
                 }
                 ui.push_edit({ let v_z = new_zoom; Edit::mutate(move |app: &mut AppData| { app.handle_event(AppEvent::SetArrangeZoom(v_z)); }) });
             } else if pointer.modifiers.alt {

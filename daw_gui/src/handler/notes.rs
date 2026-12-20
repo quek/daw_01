@@ -217,9 +217,7 @@ impl AppData {
     /// `scale_at(playhead)` で見つかる event を update。 plan §4.1 と一致。
     pub(crate) fn set_scale_at_playhead(&mut self, root: u8, scale: common::scale::Scale) {
         let playhead = self
-            .cur.transport.playhead_beat
-            .map(f64::from)
-            .unwrap_or(0.0)
+            .cur.transport.playhead_beat.unwrap_or(0.0)
             .max(0.0);
         let root = root.min(11);
         if self.cur.song_doc.song().scale_changes.is_empty() {

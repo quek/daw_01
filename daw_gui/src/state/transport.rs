@@ -171,14 +171,14 @@ pub struct TransportState {
     /// いま見えているプレイヘッド。 再生中は engine の観測値 (`on_tick`)、 停止中は
     /// **止まった位置** (r.md #121: 停止でホームへ巻き戻さない。 アレンジもピアノロールも
     /// 同じ値を描くので食い違わない) か、 明示 seek で置いた位置。
-    pub playhead_beat: Option<f32>,
+    pub playhead_beat: Option<f64>,
     /// ホーム = Space (と Rec) が再生を始める位置 (Live の insert marker、 r.md #121)。
     /// 決まるのは **明示 seek** (ruler click / `f` / Home / End) と、 まだ無いときの最初の
     /// 再生開始だけ。 停止では動かない (停止位置は `playhead_beat` に残る)。 `None` = この曲で
     /// まだ一度も置いていない。 アレンジ / ピアノロールのルーラーに ▽ で描く
     /// (`draw_home_marker`)。 Shift+Space ([`crate::app::AppData::play_continue`]) はホームを
     /// 使わず `playhead_beat` から続ける。
-    pub home_beat: Option<f32>,
+    pub home_beat: Option<f64>,
     /// パニックボタンが立てる「遅延 reinit」 の起点時刻。 `Some` の間、
     /// `on_tick` が [`PANIC_REINIT_DELAY`] 経過で `ReinitAllPlugins` を plugin host
     /// に送って `None` に戻す。 master の declick フェードアウト完了後に plugin の

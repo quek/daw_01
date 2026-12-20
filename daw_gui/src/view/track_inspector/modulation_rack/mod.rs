@@ -118,7 +118,7 @@ struct ModBodyCtx<'a> {
 /// (r.md #88-7)。 ここで engine と同じテンポ表から秒を引けば、 GUI の `(beat, secs)` も
 /// 同じ tempo map の 1 点になる。
 fn mod_preview_pos(app: &AppData) -> (f64, f64) {
-    let beat = f64::from(app.cur.transport.playhead_beat.unwrap_or(0.0));
+    let beat = app.cur.transport.playhead_beat.unwrap_or(0.0);
     (beat, song_secs_at_beat(app, beat))
 }
 

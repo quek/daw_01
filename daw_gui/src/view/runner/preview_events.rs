@@ -193,9 +193,7 @@ fn begin_group_drag(state: &mut RunnerState, proxy: &AppEventSender) {
         .app
         .cur
         .transport
-        .playhead_beat
-        .map(f64::from)
-        .unwrap_or(0.0);
+        .playhead_beat.unwrap_or(0.0);
     let rows = RowTimeline::with_running(0.0, beat, &running);
     let song = state.app.cur.song_doc.song();
     let Some(track) = song.track_by_id(track_id) else {
