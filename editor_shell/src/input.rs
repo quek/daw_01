@@ -1,8 +1,6 @@
 //! 親の pointer / keyboard の event を入れ子の seat へ写す。座標は親の surface の局所座標をそのまま使う
 //! (Xwayland の client scale は 1、X の座標 = buffer の px。§6.5)。
 
-use std::io::Read;
-
 use smithay::backend::input::{Axis, AxisSource, ButtonState, InputTime, KeyState};
 use smithay::input::keyboard::{FilterResult, Keycode};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent};
@@ -182,8 +180,10 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for KbData {
 /// されている (read() だと 2 回目以降が空になり BadKeymap)。仕様も v7 から「受け手は MAP_PRIVATE で mmap」で、
 /// offset に依存する読み方を禁じている。
 fn read_keymap(fd: std::os::fd::OwnedFd, size: u32) -> std::io::Result<String> {
-    let mut buf = Vec::new();
-    std::fs::File::from(fd).take(u64::from(size).min(KEYMAP_MAX)).read_to_end(&mut buf)?;
+    use std::os::unix::fs::FileExt as _;
+    let len = usize::try_from(u64::from(size).min(KEYMAP_MAX)).unwrap_or(usize::MAX);
+    let mut buf = vec![0; len];
+    std::fs::File::from(fd).read_exact_at(&mut buf, 0)?;
     while buf.last() == Some(&0) {
         buf.pop();
     }
