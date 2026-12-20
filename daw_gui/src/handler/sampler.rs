@@ -235,7 +235,7 @@ impl AppData {
                 return;
             }
         };
-        let Some(mut placement) = self.begin_audio_placement(target, target_beat, name.clone())
+        let Some(mut placement) = self.begin_audio_placement(target, target_beat)
         else {
             return;
         };
@@ -388,11 +388,10 @@ impl AppData {
                 Some(i) => i,
                 None => {
                     let track_id = song.alloc_track_id();
-                    song.tracks.push(track_with(|t| {
+                    song.insert_track(target.new_track_slot(), track_with(|t| {
                         t.id = track_id;
                         t.name = name.clone();
-                    }));
-                    song.tracks.len() - 1
+                    }))
                 }
             };
             crate::handler::media::place_new_midi_clip(

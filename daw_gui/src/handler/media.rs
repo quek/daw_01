@@ -4,7 +4,7 @@
 use crate::state::*;
 use crate::app_types::*;
 use std::path::PathBuf;
-use common::model::{AudioContent, AudioEvent, Clip, ClipContent};
+use common::model::{AudioContent, AudioEvent, Clip, ClipContent, TrackSlot};
 use crate::import_audio;
 use crate::media_dest::MediaPool;
 
@@ -85,15 +85,7 @@ impl AppData {
         let Some(dest) = self.media_dest(MediaPool::Samples, "Audio import") else {
             return;
         };
-        // NewTrackBottom で新設する track 名は最初のファイル名 (stem) を使う。
-        let new_track_name = paths
-            .first()
-            .and_then(|p| p.file_stem())
-            .and_then(|s| s.to_str())
-            .unwrap_or("Audio")
-            .to_string();
-        let Some(mut placement) = self.begin_audio_placement(target, target_beat, new_track_name)
-        else {
+        let Some(mut placement) = self.begin_audio_placement(target, target_beat) else {
             return;
         };
         let mut imported_ok = 0usize;
@@ -127,8 +119,9 @@ impl AppData {
     ///
     /// 配置先 track の決定 (r.md #31):
     ///  - Track(idx): drop が乗った既存 track (範囲外は末尾 track に clamp)。
-    ///  - NewTrackBottom: track の無い下の余白 drop → 一番下に新規 track を
-    ///    1 本作って積む ([`Self::place_imported_audio`] 内で lazily 生成)。
+    ///    2 件目以降は同じ track の後ろ (ランチャーなら右の列) へ順送り。
+    ///  - NewTrack: 1 件ごとに新規 track を作り、同じ拍 / 同じ列で縦に並べる
+    ///    ([`Self::place_imported_audio`] 内で作る)。
     ///  - NoHint: File menu / dialog (位置情報なし) → cursor track fallback (無ければ 0)。
     ///  - LauncherCell: 安定 id で来る。解決できない (消えた / セルを持てない行) なら
     ///    一番下に新規トラックを作る側へ倒す。
@@ -139,13 +132,12 @@ impl AppData {
         &mut self,
         target: ImportTrackTarget,
         target_beat: Option<f64>,
-        new_track_name: String,
     ) -> Option<AudioPlacement> {
         let n_tracks = self.cur.song_doc.song().tracks.len();
         let fixed_dest: Option<usize> = match target {
-            // どちらも「一番下に新しいトラックを作る」。違うのは置き場所だけ
-            // (アレンジのレーン / ランチャーのセル) で、それは `cell_index` が決める。
-            ImportTrackTarget::NewTrackBottom | ImportTrackTarget::LauncherNewTrack { .. } => None,
+            // 1 件ごとに `slot` へ新しいトラックを作る。アレンジのレーン / ランチャーの
+            // セルのどちらに置くかは `cell_index` が決める。
+            ImportTrackTarget::NewTrack { .. } => None,
             ImportTrackTarget::Track(i) => {
                 if n_tracks == 0 {
                     self.ui_ephemeral.status_message =
@@ -172,10 +164,9 @@ impl AppData {
         Some(AudioPlacement {
             target,
             fixed_dest,
-            bottom_idx: None,
+            slot: target.new_track_slot(),
             next_start_beat: start_beat_seed.max(0.0),
             cell_offset: 0,
-            new_track_name,
         })
     }
 
@@ -190,14 +181,14 @@ impl AppData {
         let bpm = self.cur.song_doc.song().bpm;
         let length_beats =
             frames_to_beats(imported.buffer.frames, imported.buffer.sample_rate, bpm);
-        let prev_bottom = p.bottom_idx;
         let fixed_dest = p.fixed_dest;
-        let track_name = p.new_track_name.clone();
+        let slot = p.slot;
+        let track_name = imported.display_name.clone();
         let next_start_beat = p.next_start_beat;
         // 落とし先の列 (表示順 index)。`song` を要らないので閉包の外で解く
         // (edit_song の閉包の中に入れるとネストが 1 段深くなる)。
         let cell_index = import_cell_index(p.target, p.cell_offset);
-        let Some((source_id, dest_idx)) = self.edit_song(|song| {
+        let Some((source_id, new_track_id)) = self.edit_song(|song| {
             let source_id = song.alloc_audio_source_id();
             song.media.audio_sources.insert(source_id, imported.source);
 
@@ -226,16 +217,18 @@ impl AppData {
                 imported.display_name.clone(),
             );
 
-            // 配置先 track index を確定。 NewTrackBottom は初回だけ一番下に
-            // 空 track を push してその index を使う (以降は prev_bottom を再利用)。
-            let dest_idx = fixed_dest.or(prev_bottom).unwrap_or_else(|| {
-                let track_id = song.alloc_track_id();
-                song.tracks.push(track_with(|t| {
-                    t.id = track_id;
-                    t.name = track_name;
-                }));
-                song.tracks.len() - 1
-            });
+            // 配置先 track index を確定。既存 track が無ければ 1 件ごとに `slot` へ新設する。
+            let (dest_idx, new_track_id) = match fixed_dest {
+                Some(idx) => (idx, None),
+                None => {
+                    let track_id = song.alloc_track_id();
+                    let at = song.insert_track(slot, track_with(|t| {
+                        t.id = track_id;
+                        t.name = track_name;
+                    }));
+                    (at, Some(track_id))
+                }
+            };
             // r.md #87: ランチャーのセルへ落としたときは **arrangement ではなく
             // その行のセル**に置く。列は表示順 index で来るので、ここで
             // `ensure_scene_at` が実体化する (load 時に列を補わない規約のまま)。
@@ -247,16 +240,20 @@ impl AppData {
                 place_len,
                 content_id,
             );
-            (source_id, dest_idx)
+            (source_id, new_track_id)
         }) else {
             return false;
         };
-        if fixed_dest.is_none() {
-            p.bottom_idx = Some(dest_idx);
-        }
         self.cur.media.audio_source_cache.insert(source_id, imported.buffer.clone());
-        p.next_start_beat += length_beats;
-        p.cell_offset += 1;
+        match new_track_id {
+            // 新規 track: 次の件はその直下に並べ、拍 / 列は送らない。
+            Some(id) => p.slot = TrackSlot::After(id),
+            // 既存 track: 次の件は後ろ (セルなら右の列) へ順送り。
+            None => {
+                p.next_start_beat += length_beats;
+                p.cell_offset += 1;
+            }
+        }
         true
     }
 
@@ -279,11 +276,12 @@ impl AppData {
     ///      - `LauncherCell { track_id, scene }`: video **cell** in that row /
     ///        column, paired audio cell in a new row right below, same column
     ///        (both cells loop with the same length so they stay in phase)。
-    ///      - `NewTrackBottom` / `LauncherNewTrack` / `NoHint`: new video track +
-    ///        paired audio track appended at the bottom (the historical behavior)。
+    ///      - `NewTrack { slot, .. }`: new video track + paired audio track at
+    ///        `slot`; each further file gets its own pair right below, at the same
+    ///        beat / column。 `NoHint`: the same at the bottom。
     ///
-    /// Subsequent imports stack at the end of the timeline by bumping
-    /// `next_start_beat` (cells go to the next column instead). Failures are
+    /// On an existing row, subsequent imports stack at the end of the timeline by
+    /// bumping `next_start_beat` (cells go to the next column instead). Failures are
     /// collected per path and surfaced in `status_message` along with the
     /// success count.
     pub(crate) fn action_import_video(
@@ -317,11 +315,13 @@ impl AppData {
         let mut imported_ok = 0usize;
         let mut errors: Vec<String> = Vec::new();
         let mut next_start_beat = start_beat_seed.max(0.0);
-        // セルへの drop で 2 本目以降を右の列へ送る量 (audio / image import と同じ役割)。
+        // 既存のセルへの drop で 2 本目以降を右の列へ送る量 (audio / image import と同じ役割)。
         let mut cell_offset = 0usize;
-        // 既存トラックへ落としたとき、 対の音声トラックを video トラックの直下に挿すので、
-        // 2 本目以降はその分だけ下へずらす (video トラック自身の index は動かない)。
-        let mut audio_tracks_inserted = 0usize;
+        // 次に作るトラックの位置。既存行へ落としたら対の音声トラックをその直下に挿す。
+        let mut slot = match dest_track_idx {
+            Some(i) => TrackSlot::After(self.cur.song_doc.song().tracks[i].id),
+            None => target.new_track_slot(),
+        };
 
         for path in paths {
             let cell_idx = import_cell_index(target, cell_offset);
@@ -382,29 +382,27 @@ impl AppData {
                 let len = frames_to_beats(audio.buffer.frames, audio.buffer.sample_rate, bpm);
                 PairedAudio { source_id: id, frames: audio.buffer.frames, length_beats: len }
             });
-            let placement = VideoPlacement {
-                dest_track_idx,
-                cell_idx,
-                start_beat: next_start_beat,
-                audio_tracks_inserted,
-            };
+            let placement =
+                VideoPlacement { dest_track_idx, slot, cell_idx, start_beat: next_start_beat };
             let video = VideoToPlace {
                 source_id: video_source_id,
                 duration_micros,
                 length_beats: video_length_beats,
                 display_name,
             };
-            let Some(inserted_audio_track) =
+            let Some(last_new) =
                 self.edit_song(|song| place_video_pair(song, &video, audio_pair.as_ref(), placement))
             else {
                 return;
             };
-            if inserted_audio_track && dest_track_idx.is_some() {
-                audio_tracks_inserted += 1;
+            if let Some(id) = last_new {
+                slot = TrackSlot::After(id);
             }
-
-            next_start_beat += video_length_beats;
-            cell_offset += 1;
+            // 既存行へは順送り。新規トラックは 1 本 1 行なので同じ拍 / 同じ列に並べる。
+            if dest_track_idx.is_some() {
+                next_start_beat += video_length_beats;
+                cell_offset += 1;
+            }
             imported_ok += 1;
         }
 
@@ -468,9 +466,9 @@ impl AppData {
         };
 
         // drop が既存 track を指していれば (`Track(idx)`) その track に画像 clip を
-        // 貼り付ける (= ドロップしたトラックに追加)。 track の無い下の余白 drop
-        // (`NewTrackBottom`) や dialog 経由 (`NoHint`) は一番下に新規 track を作って
-        // 貼る (r.md #31: 以前は arrangement 先頭 index 0 への insert だった)。
+        // 貼り付ける (= ドロップしたトラックに追加)。 行の境目 / 下の余白の drop
+        // (`NewTrack`) は 1 枚ごとに `slot` へ、 dialog 経由 (`NoHint`) は一番下に新規
+        // track を作って貼る (r.md #31: 以前は arrangement 先頭 index 0 への insert だった)。
         // r.md #87: セルへの drop は安定 id なので、まず id → index を解く。
         let cell_track_idx = match target {
             ImportTrackTarget::LauncherCell { track_id, .. } => {
@@ -496,8 +494,10 @@ impl AppData {
 
         let mut imported_ok = 0usize;
         let mut errors: Vec<String> = Vec::new();
-        // セルへの drop で 2 枚目以降を右の列へ送る量 (audio import と同じ役割)。
+        // 既存のセルへの drop で 2 枚目以降を右の列へ送る量 (audio import と同じ役割)。
         let mut cell_offset = 0usize;
+        // 次に作る新規 track の位置 (作るたびに、作った track の直下へ進む)。
+        let mut slot = target.new_track_slot();
         for path in &paths {
             let imported = match crate::import_image::import_one_image(path, &dest) {
                 Ok(i) => i,
@@ -538,7 +538,7 @@ impl AppData {
                 self.cur.song_doc.song().video_resolution,
                 (src_w, src_h),
             );
-            self.edit_song(|song| {
+            let Some(new_track_id) = self.edit_song(|song| {
                 let i_content_id = song.alloc_content(
                     common::model::ClipContent::Image(common::model::ImageContent {
                         events: vec![common::model::ImageEvent {
@@ -557,19 +557,19 @@ impl AppData {
 
                 // 3) 配置先 track を決める。
                 //    - 既存 track (drop 先): その index にそのまま貼る。
-                //    - 新規 track: arrangement の一番下 (末尾 push) に track を作って
-                //      貼る (r.md #31: ドロップ位置どおり一番下へ。以前は先頭 index 0 に
+                //    - 新規 track: `slot` (ドロップした境目 / 一番下) に track を作って
+                //      貼る (r.md #31: ドロップ位置どおり。以前は先頭 index 0 に
                 //      insert して既存 video layer の手前に合成していた — composite は
-                //      top-wins なので一番下 = 奥になる、plan_video §4 P7)。
-                let place_idx = match dest_track_idx {
-                    Some(idx) => idx,
+                //      top-wins なので下 = 奥になる、plan_video §4 P7)。
+                let (place_idx, new_track_id) = match dest_track_idx {
+                    Some(idx) => (idx, None),
                     None => {
-                        let image_track_id = song.alloc_track_id();
-                        song.tracks.push(track_with(|t| {
-                            t.id = image_track_id;
+                        let id = song.alloc_track_id();
+                        let at = song.insert_track(slot, track_with(|t| {
+                            t.id = id;
                             t.name = format!("{display_name} (Image)");
                         }));
-                        song.tracks.len() - 1
+                        (at, Some(id))
                     }
                 };
                 // r.md #87: セルへ落としたときは **アレンジではなくその行のセル**へ。
@@ -581,13 +581,19 @@ impl AppData {
                     image_clip_length_beats,
                     i_content_id,
                 );
-            });
+                new_track_id
+            }) else {
+                return;
+            };
             // 既存 track に複数枚貼るときだけ順送り。 新規 track 経路は各画像が
-            // 自分の track を持つので beat 0 固定 (従来挙動)。
-            if dest_track_idx.is_some() {
-                next_start_beat += image_clip_length_beats;
+            // 自分の track を持つので、 同じ拍 / 同じ列で直下に並べる。
+            match new_track_id {
+                Some(id) => slot = TrackSlot::After(id),
+                None => {
+                    next_start_beat += image_clip_length_beats;
+                    cell_offset += 1;
+                }
             }
-            cell_offset += 1;
             imported_ok += 1;
         }
 
@@ -701,8 +707,8 @@ impl AppData {
     ///    (既存クリップがある曲で BPM を変えると audio / video の実時間位置が
     ///    全部ずれるため。ユーザー確定事項)。
     /// 3. `target` が既存 track を指していれば 1 本目をその track に載せ、2 本目
-    ///    以降はその直下へ挿入 (`parent_group_id` はアンカー track から継承)。
-    ///    それ以外は全部一番下に追加 (r.md #31 の統一規則)。
+    ///    以降はその直下へ挿入 (階層はアンカー track と同じ)。新規 track の drop
+    ///    (`NewTrack`) は全部その位置から縦に、位置情報なしは一番下に追加 (r.md #31)。
     /// 4. clip は「content の窓」として作る: content-local 拍は SMF tick 0 起点の
     ///    まま保ち、`content_offset_beats` で音の始まる小節まで窓を進める。
     ///
@@ -746,7 +752,14 @@ impl AppData {
             .unwrap_or(self.cur.transport.playhead_beat.unwrap_or(0.0) as f64)
             .max(0.0);
         let song_is_empty = song_has_no_clips(self.cur.song_doc.song());
-        let anchor = resolve_media_drop_target(target, self.cur.song_doc.song().tracks.len());
+        // セルへの drop は安定 id → その行 (セルを持てない行なら新規トラック側へ倒す。
+        // audio / image / video と同じ解決)。
+        let anchor = match target {
+            ImportTrackTarget::LauncherCell { track_id, .. } => {
+                cell_dest_index(self.cur.song_doc.song(), track_id)
+            }
+            _ => resolve_media_drop_target(target, self.cur.song_doc.song().tracks.len()),
+        };
 
         // ---- 採用するテンポ / 拍子を先に確定する (空の曲のときだけ) ----
         let adopted_time_sig = if song_is_empty {
@@ -817,12 +830,13 @@ impl AppData {
             }
 
             // ---- 配置 ----
-            // 1 本目だけ既存 track に載せ (anchor)、以降は insert_at に順次挿入する。
+            // 1 本目だけ既存 track に載せ (anchor)、以降はその直下 (新規 track の drop なら
+            // `slot`) から 1 本ずつ下へ並べる。
             let mut anchor = anchor;
-            let mut insert_at = anchor.map(|i| i + 1);
-            let parent_group_id = anchor
-                .and_then(|i| song.tracks.get(i))
-                .and_then(|t| t.parent_group_id);
+            let mut slot = match anchor {
+                Some(i) => TrackSlot::After(song.tracks[i].id),
+                None => target.new_track_slot(),
+            };
             for (_, stem, parsed) in &parsed_files {
                 dropped_events += parsed.dropped_events;
                 for ptrack in &parsed.tracks {
@@ -854,21 +868,11 @@ impl AppData {
                             let track = track_with(|t| {
                                 t.id = track_id;
                                 t.name = name;
-                                t.parent_group_id = parent_group_id;
                             });
                             created_tracks += 1;
-                            match insert_at {
-                                Some(at) => {
-                                    let at = at.min(song.tracks.len());
-                                    song.tracks.insert(at, track);
-                                    insert_at = Some(at + 1);
-                                    at
-                                }
-                                None => {
-                                    song.tracks.push(track);
-                                    song.tracks.len() - 1
-                                }
-                            }
+                            let at = song.insert_track(slot, track);
+                            slot = TrackSlot::After(track_id);
+                            at
                         }
                     };
                     // r.md #87: セルへ落としたら **アレンジではなくセル**へ置く。
@@ -1033,14 +1037,13 @@ fn install_song_tempo_lane(
 pub(crate) struct AudioPlacement {
     target: ImportTrackTarget,
     /// 既存 track を指す確定 index (Track / NoHint / 解決できたセル)。
-    /// `None` = 一番下に新規 track (初回の配置で作る)。
+    /// `None` = 1 件ごとに `slot` へ新規 track を作る。
     fixed_dest: Option<usize>,
-    /// `fixed_dest == None` で作った bottom track の index (2 件目以降が積む先)。
-    bottom_idx: Option<usize>,
+    /// 次に作る新規 track の位置 (作るたびに、作った track の直下へ進む)。
+    slot: TrackSlot,
     next_start_beat: f64,
-    /// セルへの drop で 2 件目以降を右の列へ送る量。
+    /// 既存のセルへの drop で 2 件目以降を右の列へ送る量。
     cell_offset: usize,
-    new_track_name: String,
 }
 
 fn place_audio_clip(
@@ -1177,28 +1180,29 @@ struct PairedAudio {
     length_beats: f64,
 }
 
-/// video を置く行 / 列と、同じ drop 内で既に挿した音声トラック数。
+/// video を置く行 / 列と、次に作るトラックの位置。
 #[derive(Clone, Copy)]
 struct VideoPlacement {
-    /// drop 先の既存行 (index)。`None` = 一番下に新規 video トラック。
+    /// drop 先の既存行 (index)。`None` = `slot` に新規 video トラック。
     dest_track_idx: Option<usize>,
+    /// 次に作るトラックの位置。既存行へ落としたときは対の音声トラックの位置
+    /// (その行の直下、2 本目からは前の音声トラックの直下)。
+    slot: TrackSlot,
     /// セルへの drop なら列 (表示順 index)。
     cell_idx: Option<usize>,
     start_beat: f64,
-    /// 既存行へ落としたとき、対の音声トラックを直下に挿すので 2 本目以降は
-    /// この分だけ下へずらす (video 行自身の index は動かない)。
-    audio_tracks_inserted: usize,
 }
 
-/// video clip を drop 先の行 (無ければ一番下の新規行) に置き、音声があれば対の
-/// 音声 clip を **直下に新設した行** (同じグループ階層) に置く。セルへの drop
-/// では両セルを同じ長さにして位相を揃える。戻り値 = 音声トラックを挿したか。
+/// video clip を drop 先の行 (無ければ `slot` に新設した行) に置き、音声があれば対の
+/// 音声 clip を **その直下に新設した行** (同じグループ階層) に置く。セルへの drop
+/// では両セルを同じ長さにして位相を揃える。戻り値 = 最後に作ったトラックの id
+/// (次のファイルはその直下に並べる)。
 fn place_video_pair(
     song: &mut common::model::Song,
     video: &VideoToPlace,
     audio: Option<&PairedAudio>,
     placement: VideoPlacement,
-) -> bool {
+) -> Option<u32> {
     use common::model::{AudioContent, AudioEvent, ClipContent, VideoContent, VideoEvent};
     let v_content_id = song.alloc_content(
         ClipContent::Video(VideoContent {
@@ -1213,15 +1217,15 @@ fn place_video_pair(
         }),
         video.display_name.clone(),
     );
-    let video_track_idx = match placement.dest_track_idx {
-        Some(idx) => idx,
+    let (video_track_idx, video_new) = match placement.dest_track_idx {
+        Some(idx) => (idx, None),
         None => {
             let video_track_id = song.alloc_track_id();
-            song.tracks.push(track_with(|t| {
+            let at = song.insert_track(placement.slot, track_with(|t| {
                 t.id = video_track_id;
                 t.name = format!("{} (Video)", video.display_name);
             }));
-            song.tracks.len() - 1
+            (at, Some(video_track_id))
         }
     };
     place_new_clip(
@@ -1233,7 +1237,7 @@ fn place_video_pair(
         v_content_id,
     );
     let Some(audio) = audio else {
-        return false;
+        return video_new;
     };
     let a_content_id = song.alloc_content(
         ClipContent::Audio(AudioContent {
@@ -1251,23 +1255,19 @@ fn place_video_pair(
         }),
         format!("{} (audio)", video.display_name),
     );
-    // 対の音声トラックは video トラックの **直下** (既存行へ落としたとき) に挿し、
-    // 同じグループ階層に入れる (`add_track` の兄弟挿入と同じ規約)。一番下に新設した
-    // video トラックの場合は末尾 push = やはり直下。
-    let audio_insert_at = match placement.dest_track_idx {
-        Some(idx) => idx + 1 + placement.audio_tracks_inserted,
-        None => song.tracks.len(),
-    };
-    let parent_group_id = song.tracks.get(video_track_idx).and_then(|t| t.parent_group_id);
+    // 対の音声トラックは video トラックの **直下** に挿し、同じグループ階層に入れる
+    // (`add_track` の兄弟挿入と同じ規約)。既存行へ落としたときは `slot` がその直下
+    // (2 本目からは前の音声トラックの直下)。
+    let audio_slot = video_new.map_or(placement.slot, TrackSlot::After);
     let audio_track_id = song.alloc_track_id();
-    song.tracks.insert(
-        audio_insert_at,
+    let audio_insert_at = song.insert_track(
+        audio_slot,
         track_with(|t| {
             t.id = audio_track_id;
             t.name = format!("{} (Audio)", video.display_name);
-            t.parent_group_id = parent_group_id;
         }),
     );
+
     // セルは対で同じ長さにして位相を揃える (セルの長さ = ループ 1 周)。
     // アレンジでは各自の自然長 (従来どおり)。
     let audio_place_len =
@@ -1280,7 +1280,7 @@ fn place_video_pair(
         audio_place_len,
         a_content_id,
     );
-    true
+    Some(audio_track_id)
 }
 
 /// 取り込んだクリップを行へ置く **唯一の口**。
@@ -1323,13 +1323,12 @@ fn cell_dest_index(song: &common::model::Song, track_id: u32) -> Option<usize> {
 }
 
 /// 取り込み先の列 (表示順 index)。ランチャーのセル / 新規トラック行への drop の
-/// ときだけ `Some`。`offset` は同じ drop 内の 2 件目以降を右の列へ送る量。
+/// ときだけ `Some`。`offset` は既存のセルへの drop で 2 件目以降を右の列へ送る量
+/// (新規トラックは 1 件 1 行なので、呼び側が送らない = 全件同じ列)。
 pub(crate) fn import_cell_index(target: ImportTrackTarget, offset: usize) -> Option<usize> {
     match target {
-        ImportTrackTarget::LauncherCell { scene_index, .. }
-        | ImportTrackTarget::LauncherNewTrack { scene_index } => {
-            Some(scene_index as usize + offset)
-        }
+        ImportTrackTarget::LauncherCell { scene_index, .. } => Some(scene_index as usize + offset),
+        ImportTrackTarget::NewTrack { scene_index, .. } => scene_index.map(|i| i as usize + offset),
         _ => None,
     }
 }

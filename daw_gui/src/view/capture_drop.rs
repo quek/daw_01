@@ -20,7 +20,8 @@ use crate::event_sampler::SamplerEvent;
 use crate::state::midi_capture::{MIDI_CAPTURE_DRAG_KIND, MidiCaptureDragPayload};
 use crate::state::sampler::{SAMPLER_DRAG_KIND, SamplerDragPayload};
 use crate::view::arrangement_view::file_drop_target;
-use crate::widgets::arrangement::{ArrangementResponse, ArrangementRowKey};
+use crate::view::track_gap::track_bands;
+use crate::widgets::arrangement::ArrangementResponse;
 
 pub(crate) fn take_capture_drops(
     app: &AppData,
@@ -119,8 +120,8 @@ fn take_project_transfer_drop(
     let rows = &bands[..];
     let hovered_row = visible_row_at_y(rows, pos.1);
     // **一番下の行より下の余白**: Ableton Live と同じく、新しいトラックを作って
-    // そこへ落とす (一番下のトラックへ寄せない)。ファイル drop の `NewTrackBottom` /
-    // 帯の `LauncherNewTrack` と同じ約束を、タブ間の持ち込みにも通す。
+    // そこへ落とす (一番下のトラックへ寄せない)。ファイル drop の `ImportTrackTarget::NEW_TRACK_BOTTOM` /
+    // 帯の新トラックと同じ約束を、タブ間の持ち込みにも通す。
     let below_all_rows = rows.last().is_none_or(|(_, r)| pos.1 >= r.y + r.h);
     tracing::info!(?pos, ?hovered_row, project = app.pk().0, "project transfer dropped");
     let src_pid = app.paste_source(p.envelope.source());
@@ -173,42 +174,6 @@ fn take_project_transfer_drop(
 /// y にある **表示行** の index (ゴーストと同じ単位 = [`track_bands`])。
 fn visible_row_at_y(rows: &[(u32, Rect)], y: f32) -> Option<usize> {
     rows.iter().position(|(_, r)| y >= r.y && y < r.y + r.h)
-}
-
-/// ゴーストと同じ **トラックの帯** を widget の行 (`ArrangementResponse::rows`) から組む。
-///
-/// 1 本の帯 = 「トラック行 + その下に展開しているオートメーションレーン行」
-/// (= `ArrangementFrame::tops` の `tops[i]..tops[i+1]` と同じ区切り)。ゴースト
-/// (`widgets::arrangement::xfer_ghost`) はこの単位で行を引くので、着地もこれで引く。
-///
-/// **`track_header_rects` は使えない** — 高さがトラック本体だけ (レーン行は別の
-/// rect 群) で、しかも画面外の行が落ちている (culling)。使うと、レーンを展開した行の
-/// 上でゴーストと別の行に着地したり、最下段のレーンの上で「行の無い余白」と誤判定して
-/// 勝手にトラックが増えたりする。ここは culling 前の `resp.rows` から組むので、
-/// 画面外の行が着地先になったクリップも落ちない。
-fn track_bands(app: &AppData, resp: &ArrangementResponse) -> Vec<(u32, Rect)> {
-    let origin = resp.lanes_rect.y - app.cur.view.arrange_track_top;
-    let mut out: Vec<(u32, Rect)> = Vec::new();
-    for row in &resp.rows {
-        match row.key {
-            ArrangementRowKey::Track(id) => out.push((
-                id,
-                Rect {
-                    x: resp.lanes_rect.x,
-                    y: origin + row.content_top,
-                    w: resp.lanes_rect.w,
-                    h: row.height,
-                },
-            )),
-            // レーン行は親トラックの帯へ併合する。
-            ArrangementRowKey::Lane(_) => {
-                if let Some((_, r)) = out.last_mut() {
-                    r.h += row.height;
-                }
-            }
-        }
-    }
-    out
 }
 
 /// 表示行で解いた着地先を `paste_clips_at` が使う **`song.tracks` の相対 index** へ翻訳する。
@@ -294,7 +259,7 @@ fn paste_from_tab(content: PasteContent) -> Edit<AppData> {
 /// (同じトラックの複数クリップは開始拍順に右の列へ)、トラックはその行の直上に貼る。
 /// 格子の外 (停止列 / 見出し / つかみ代) はファイル drop と同じく何も置かない。
 /// 行の無い下の余白なら一番下に新しいトラックを作ってそのセルに置く
-/// (`ImportTrackTarget::LauncherNewTrack`、ファイル drop と同じ約束)。
+/// (`ImportTrackTarget::NewTrack`、ファイル drop と同じ約束)。
 fn take_project_transfer_drop_on_launcher(
     app: &AppData,
     ui: &mut Ui<'_, AppData>,

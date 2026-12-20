@@ -4,7 +4,7 @@
 use crate::state::*;
 use crate::app_types::*;
 use crate::event::*;
-use common::model::{AudioEvent, InstrumentSource};
+use common::model::{AudioEvent, InstrumentSource, TrackSlot};
 
 impl AppData {
     /// 足したトラックの id を返す (Song を編集できなければ `None`)。
@@ -13,20 +13,18 @@ impl AppData {
         // 挿入位置は「選択中で最上段の track の直上」 (純ロジックは
         // add_track_insert_index)。 選択が無いときだけ従来どおり末尾。
         let insert_at = add_track_insert_index(&self.cur.song_doc.song().tracks, &self.cur.selection.selected_track_ids);
-        // 新 track は挿入位置の基準 track (= 最上段の選択) と同じグループ
-        // 階層に入れる (parent_group_id を継承)。基準が無い (= 選択無しで末尾挿入、
-        // insert_at == tracks.len()) ときだけ master 直下 (None)。基準がグループ (子持ち)
-        // でも「同じ階層 = 兄弟」になる (parent_group_id 継承がそのまま兄弟化する)。
-        let parent_group_id = self.cur.song_doc.song().tracks.get(insert_at).and_then(|t| t.parent_group_id);
+        // 新 track は挿入位置の基準 track (= 最上段の選択) の直上、同じグループ階層
+        // (`TrackSlot::Before`)。基準が無い (= 選択無しで末尾挿入) ときだけ一番下の
+        // 最上位。基準がグループ (子持ち) でも「同じ階層 = 兄弟」になる。
+        let slot = self.cur.song_doc.song().tracks.get(insert_at).map_or(TrackSlot::Bottom, |t| TrackSlot::Before(t.id));
         let id = self.edit_song(|song| {
             let id = song.alloc_track_id();
             let track = track_with(|t| {
                 t.id = id;
                 t.source = InstrumentSource::None;
                 t.clips = Vec::new();
-                t.parent_group_id = parent_group_id;
             });
-            song.tracks.insert(insert_at, track);
+            song.insert_track(slot, track);
             id
         })?;
         // 追加直後はこの新 track を唯一の選択 + カーソルにする (次の操作の対象)。
@@ -34,7 +32,7 @@ impl AppData {
         // Delete は「今足したトラック」 を消す。 Ableton と同じ)。
         self.set_track_selection(vec![id]);
         self.resize_track_peak_display();
-        tracing::info!(insert_at, ?parent_group_id, "added instrument track");
+        tracing::info!(insert_at, ?slot, "added instrument track");
         Some(id)
     }
 

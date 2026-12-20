@@ -269,7 +269,7 @@ impl Song {
     }
 
     /// `root` とその子孫のうち、トラック列で最後に居るものの index。
-    fn subtree_end(&self, root: u32) -> Option<usize> {
+    pub(crate) fn subtree_end(&self, root: u32) -> Option<usize> {
         let within = |id: u32| {
             let mut cur = Some(id);
             for _ in 0..=self.tracks.len() {

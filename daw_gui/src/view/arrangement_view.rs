@@ -14,7 +14,7 @@ use crate::event_device::DeviceEvent;
 use crate::event_section::SectionEvent;
 use crate::state::{RenameSurface, RenameTarget};
 use crate::theme::Theme;
-use crate::view::track_color;
+use crate::view::{track_color, track_gap};
 use crate::view::snap::{self, SNAP_LABELS};
 
 /// カーソル / ドロップの Y 座標が乗っている track の `song.tracks` index を、
@@ -48,13 +48,15 @@ fn track_index_at_y(
 ///   に化ける (r.md #93 — 「セッションビューに落としたのにアレンジに貼られた」)。
 ///   クリップドラッグが帯の上で離されたときの `launcher::release::take_drop`
 ///   (「帯の上なら必ず受け止め、置けなければキャンセル」) と同じ契約。
+/// - **行の境目** (アレンジのレーン / 帯の格子の両方、[`track_gap`]): その位置に新しい
+///   トラックを作る (`NewTrack`、Bitwig と同じ)。行への hit-test より先に見る。
 /// - **アレンジのレーン**: drop 位置 (y) が乗っている track を、widget が返す実際の
 ///   header rect (`track_header_rects`) で hit-test する。header_rects は縦スクロール /
 ///   個別行高 override / master 行を反映した実描画 y なので、naive な `local_y / row_h`
 ///   と違い下方トラックでも正しく当たる (r.md #31 以前の「Track9 にドロップしても
 ///   新規 track が作られる」の修正)。当たった track_id を `song.tracks` の index に
 ///   変換し、master 行 (`song.tracks` に居ない) や、どの行にも当たらない (= track の
-///   無い下の余白) は `NewTrackBottom` = 一番下に新規 track を作って貼る。
+///   無い下の余白) は `NEW_TRACK_BOTTOM` = 一番下に新規 track を作って貼る。
 pub(crate) fn file_drop_target(
     app: &AppData,
     resp: &ArrangementResponse,
@@ -64,10 +66,13 @@ pub(crate) fn file_drop_target(
     if pane.w > 0.0 && pane.contains(pos.0, pos.1) {
         return crate::view::launcher_bridge::cell_drop_target(app, resp, pos);
     }
+    if let Some((slot, _)) = track_gap::arrange_gap_at(app, resp, pos.1) {
+        return Some(ImportTrackTarget::NewTrack { slot, scene_index: None });
+    }
     Some(
         match track_index_at_y(&resp.track_header_rects, &app.cur.song_doc.song().tracks, pos.1) {
             Some(idx) => ImportTrackTarget::Track(idx as u32),
-            None => ImportTrackTarget::NewTrackBottom,
+            None => ImportTrackTarget::NEW_TRACK_BOTTOM,
         },
     )
 }
@@ -613,6 +618,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             0.0,
         );
     }
+    track_gap::draw_drop_gap(app, ui, &resp);
     // r.md #87: ランチャー帯へのドロップは **帯の矩形で先に受ける**。
     // `canvas_area` (= レーン) だけを見ていると、帯の上に落としたファイルは
     // どの矩形にも当たらず黙って捨てられる (セルへの D&D が効かない原因だった)。

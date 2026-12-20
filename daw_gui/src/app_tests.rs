@@ -194,12 +194,12 @@ mod image_drop_target_tests {
         // 範囲外 index (= track の無い下の領域へのドロップ) → 新規 track (None = 一番下)。
         assert_eq!(resolve_media_drop_target(Track(3), 3), None);
         assert_eq!(resolve_media_drop_target(Track(99), 3), None);
-        // 空きスペース drop (NewTrackBottom) / dialog 経由 (NoHint) → 新規 track (None = 一番下)。
-        assert_eq!(resolve_media_drop_target(NewTrackBottom, 3), None);
+        // 空きスペース drop (NEW_TRACK_BOTTOM) / dialog 経由 (NoHint) → 新規 track (None = 一番下)。
+        assert_eq!(resolve_media_drop_target(ImportTrackTarget::NEW_TRACK_BOTTOM, 3), None);
         assert_eq!(resolve_media_drop_target(NoHint, 3), None);
         // track が 0 本 → 何を指しても新規 track。
         assert_eq!(resolve_media_drop_target(Track(0), 0), None);
-        assert_eq!(resolve_media_drop_target(NewTrackBottom, 0), None);
+        assert_eq!(resolve_media_drop_target(ImportTrackTarget::NEW_TRACK_BOTTOM, 0), None);
         assert_eq!(resolve_media_drop_target(NoHint, 0), None);
     }
 }

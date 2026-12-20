@@ -76,9 +76,9 @@ Format 2 (sequentially independent patterns) は各パターンを**時間軸に
 ### 3.3 配置
 
 - **クリップ先頭 = ドロップ位置**を原点として SMF の tick 0 を写す。`ImportTrackTarget::Track(i)` が
-  有効ならその track に 1 本目、2 本目以降は**その直下**へ順に挿入 (Logic 流。`parent_group_id` は
-  アンカー track から継承 = `action_add_instrument_track` と同じ階層規則)。それ以外
-  (`NewTrackBottom` / `NoHint` / 範囲外 index) は全部**一番下に追加** (r.md #31 の統一規則)。
+  有効ならその track に 1 本目、2 本目以降は**その直下**へ順に挿入 (Logic 流。階層は
+  アンカー track と同じ = `action_add_instrument_track` と同じ規則)。行の境目への drop
+  (`NewTrack`) は全部その位置から縦に、`NoHint` / 範囲外 index は全部**一番下に追加** (r.md #31)。
 - 各 track 1 クリップ。**clip は content の窓**として作る (`Clip::content_offset_beats`, v32/r.md #44):
   - `content_offset_beats = floor_to_bar(最初のノート)`
   - `start_beat = drop 拍 + content_offset_beats`

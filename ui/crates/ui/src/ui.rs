@@ -2102,11 +2102,17 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         // 位置は drag の位置 (pointer ではない。drag 中は OS が pointer を握る)。
         // 真のモーダル中は background widget の hover query も inert にする
         // (drop 自体は `take_file_drop_in_rect` で遮断済)。
+        self.file_hover_pos().is_some_and(|(px, py)| rect.contains(px, py))
+    }
+
+    /// file を hover 中の位置 (drop 先の行や境目の表示用、consume せず)。hover していない /
+    /// 真のモーダル中は `None` ([`Self::is_file_hovering_in_rect`] と同じ遮断)。
+    #[must_use]
+    pub fn file_hover_pos(&self) -> Option<(f32, f32)> {
         if self.pointer_blocked_by_modal_popup() {
-            return false;
+            return None;
         }
-        let Some((px, py)) = self.file_hover else { return false };
-        rect.contains(px, py)
+        self.file_hover
     }
 
     // ============================================================

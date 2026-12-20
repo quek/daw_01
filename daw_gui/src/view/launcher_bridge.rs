@@ -242,6 +242,10 @@ pub(crate) fn cell_drop_target(
         return None;
     }
     let (row, scene_index) = cell_slot_at(resp, pos)?;
+    // 行の境目はその位置に新しいトラック (アレンジのレーンと同じ判定、`view::track_gap`)。
+    if let Some((slot, _)) = crate::view::track_gap::launcher_gap_at(app, resp, pos.1) {
+        return Some(ImportTrackTarget::NewTrack { slot, scene_index: Some(scene_index) });
+    }
     match row {
         Some(ArrangementRowKey::Track(track_id)) => {
             // グループ行 / マスター行はセルを持てない (置いても鳴らない)。
@@ -251,7 +255,10 @@ pub(crate) fn cell_drop_target(
         }
         // オートメーションレーン行にはオーディオ / 画像 / MIDI を置けない。
         Some(ArrangementRowKey::Lane(_)) => None,
-        None => Some(ImportTrackTarget::LauncherNewTrack { scene_index }),
+        None => Some(ImportTrackTarget::NewTrack {
+            slot: common::model::TrackSlot::Bottom,
+            scene_index: Some(scene_index),
+        }),
     }
 }
 
@@ -284,7 +291,7 @@ pub(crate) fn cell_slot_at(
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let scene_index = rel.floor() as u32;
     // 行は「その y を含む行の帯」から引く。**行が 1 つも無い下の余白**のときだけ
-    // `None` (アレンジ側の `NewTrackBottom` と同じ約束を、ランチャーの語彙で持つ)。
+    // `None` (アレンジ側の `NEW_TRACK_BOTTOM` と同じ約束を、ランチャーの語彙で持つ)。
     let row = resp
         .launcher
         .row_bands
@@ -518,24 +525,34 @@ mod tests {
         );
     }
 
-    /// **行と行の隙間**でも行は決まる (セルの上下インセット 4px に落ちても、
-    /// 新トラックの作成に化けない)。
+    /// **行と行の境目** (±5px) はその位置に新トラック (Bitwig と同じ)。境目の外は
+    /// その行のセル。
     #[test]
-    fn 行の境目に落としてもその行のセルになる() {
+    fn 行の境目に落とすとその位置に新トラックになる() {
         let (app, resp) = app_and_resp();
         assert_eq!(
             cell_drop_target(&app, &resp, (10.0, 21.0)),
+            Some(ImportTrackTarget::NewTrack {
+                slot: common::model::TrackSlot::Before(11),
+                scene_index: Some(0),
+            }),
+        );
+        assert_eq!(
+            cell_drop_target(&app, &resp, (10.0, 26.0)),
             Some(ImportTrackTarget::LauncherCell { track_id: 11, scene_index: 0 }),
         );
     }
 
-    /// 行が 1 つも無い下の余白だけが「一番下に新トラックを作る」。
+    /// 行が 1 つも無い下の余白は「一番下に新トラックを作る」。
     #[test]
     fn 行の無い余白へのファイル_dropは新トラックになる() {
         let (app, resp) = app_and_resp();
         assert_eq!(
             cell_drop_target(&app, &resp, (10.0, 80.0)),
-            Some(ImportTrackTarget::LauncherNewTrack { scene_index: 0 }),
+            Some(ImportTrackTarget::NewTrack {
+                slot: common::model::TrackSlot::Bottom,
+                scene_index: Some(0),
+            }),
         );
     }
 }

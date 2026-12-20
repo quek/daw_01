@@ -20,6 +20,7 @@ pub mod right_column;
 /// `Q` (カーソル直下のものを無効化 / 有効化) の宛先解決と発行 (root.rs から分離)。
 pub mod bypass_toggle;
 pub mod capture_drop;
+pub(crate) mod track_gap;
 /// Ctrl+C / Ctrl+X / Ctrl+V / D — 編集面ごとのクリップボード操作 (root.rs から分離)。
 pub mod clipboard_ops;
 pub mod dirty_guard_modal;

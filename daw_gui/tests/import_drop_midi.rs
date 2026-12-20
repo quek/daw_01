@@ -118,7 +118,7 @@ fn 空きスペース_drop_で一番下に必要な本数のトラックがで�
 
     app.handle_event(AppEvent::ImportMidi {
         paths: vec![mid],
-        target: ImportTrackTarget::NewTrackBottom,
+        target: ImportTrackTarget::NEW_TRACK_BOTTOM,
         target_beat: Some(8.0),
     });
 
@@ -213,7 +213,7 @@ fn 空の曲では_smf_のテンポと拍子を取り込む() {
 
     app.handle_event(AppEvent::ImportMidi {
         paths: vec![mid],
-        target: ImportTrackTarget::NewTrackBottom,
+        target: ImportTrackTarget::NEW_TRACK_BOTTOM,
         target_beat: Some(0.0),
     });
 
@@ -275,7 +275,7 @@ fn smpte_の_midi_はテンポ採用後の実時間で配置される() {
 
     app.handle_event(AppEvent::ImportMidi {
         paths: vec![path],
-        target: ImportTrackTarget::NewTrackBottom,
+        target: ImportTrackTarget::NEW_TRACK_BOTTOM,
         target_beat: Some(0.0),
     });
 
@@ -318,7 +318,7 @@ fn クリップのある曲では_bpm_を変えない() {
     // 1 回目: 空の曲なので取り込む (このファイルには tempo meta が無いので既定のまま)。
     app.handle_event(AppEvent::ImportMidi {
         paths: vec![first],
-        target: ImportTrackTarget::NewTrackBottom,
+        target: ImportTrackTarget::NEW_TRACK_BOTTOM,
         target_beat: Some(0.0),
     });
     let bpm_after_first = app.cur.song_doc.song().bpm;
@@ -326,7 +326,7 @@ fn クリップのある曲では_bpm_を変えない() {
     // 2 回目: もうクリップがあるので BPM は変わらない。
     app.handle_event(AppEvent::ImportMidi {
         paths: vec![second],
-        target: ImportTrackTarget::NewTrackBottom,
+        target: ImportTrackTarget::NEW_TRACK_BOTTOM,
         target_beat: Some(0.0),
     });
 
@@ -361,7 +361,7 @@ fn クリップは音の始まる小節から始まる() {
 
     app.handle_event(AppEvent::ImportMidi {
         paths: vec![mid],
-        target: ImportTrackTarget::NewTrackBottom,
+        target: ImportTrackTarget::NEW_TRACK_BOTTOM,
         target_beat: Some(4.0),
     });
 
@@ -410,7 +410,7 @@ fn 曲の長さが取り込みに合わせて伸びる() {
 
     app.handle_event(AppEvent::ImportMidi {
         paths: vec![mid],
-        target: ImportTrackTarget::NewTrackBottom,
+        target: ImportTrackTarget::NEW_TRACK_BOTTOM,
         target_beat: Some(0.0),
     });
 
@@ -432,7 +432,7 @@ fn 取り込みは1回の_undo_で戻る() {
 
     app.handle_event(AppEvent::ImportMidi {
         paths: vec![mid],
-        target: ImportTrackTarget::NewTrackBottom,
+        target: ImportTrackTarget::NEW_TRACK_BOTTOM,
         target_beat: Some(0.0),
     });
     assert_eq!(app.cur.song_doc.song().tracks.len(), before + 2);
@@ -455,7 +455,7 @@ fn 壊れたファイルは曲を変えない() {
 
     app.handle_event(AppEvent::ImportMidi {
         paths: vec![path],
-        target: ImportTrackTarget::NewTrackBottom,
+        target: ImportTrackTarget::NEW_TRACK_BOTTOM,
         target_beat: Some(0.0),
     });
 
@@ -465,4 +465,32 @@ fn 壊れたファイルは曲を変えない() {
         "status: {}",
         app.ui_ephemeral.status_message
     );
+}
+
+/// ランチャーの既存セルへの drop → **そのトラックの**その列のセルに置く (新規トラックを
+/// 作らない)。SMF が複数トラックなら 2 本目以降は直下の新規トラックの同じ列。
+#[test]
+fn 既存セルへの_drop_はそのトラックのセルに置く() {
+    let (mut app, src, _a, _p) = build_app();
+    let mid = write_midi(
+        src.path(),
+        "two_tracks.mid",
+        vec![one_note_track(0.0, 1.0, 60), one_note_track(0.0, 1.0, 67)],
+    );
+    let before = app.cur.song_doc.song().tracks.len();
+    let track_id = app.cur.song_doc.song().tracks[0].id;
+
+    app.handle_event(AppEvent::ImportMidi {
+        paths: vec![mid],
+        target: ImportTrackTarget::LauncherCell { track_id, scene_index: 0 },
+        target_beat: None,
+    });
+
+    let song = app.cur.song_doc.song();
+    assert_eq!(song.tracks.len(), before + 1, "2 本目の SMF track のぶんだけ増える");
+    assert_eq!(song.tracks[0].id, track_id);
+    assert_eq!(song.tracks[0].session_clips.len(), 1, "落としたトラックのセルに入る");
+    let scene = song.tracks[0].session_clips[0].scene_id;
+    assert_eq!(song.tracks[1].session_clips.len(), 1, "2 本目は直下の新規トラック");
+    assert_eq!(song.tracks[1].session_clips[0].scene_id, scene, "同じ列");
 }

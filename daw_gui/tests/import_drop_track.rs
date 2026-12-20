@@ -1,6 +1,6 @@
 //! r.md #31: ファイルを「トラック一覧の下の空きスペース」にドロップしたときは、
 //! 一番上ではなく **一番下** に新規トラックを作ってクリップを貼る
-//! (`ImportTrackTarget::NewTrackBottom`)。
+//! (`ImportTrackTarget::NEW_TRACK_BOTTOM`)。
 //!
 //! headless: 実 D&D の OS イベント (winit `DroppedFile`) は駆動できないので、
 //! arrangement view が drop 位置から解決する `ImportTrackTarget` を直接
@@ -14,6 +14,7 @@ use std::sync::Arc;
 use common::protocol::{AudioCommand, PluginCommand};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
+use common::model::TrackSlot;
 use daw_gui::app::{AppData, AppEvent, ImportTrackTarget};
 use daw_gui::dispatcher::{
     BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher,
@@ -87,7 +88,7 @@ fn audio_drop_in_empty_space_creates_track_at_bottom() {
 
     app.handle_event(AppEvent::ImportAudio {
         paths: vec![wav],
-        target: ImportTrackTarget::NewTrackBottom,
+        target: ImportTrackTarget::NEW_TRACK_BOTTOM,
         target_beat: Some(4.0),
     });
 
@@ -105,10 +106,10 @@ fn audio_drop_in_empty_space_creates_track_at_bottom() {
     );
 }
 
-/// 複数ファイルの空きスペース drop (audio) → 新規 track は **1 本**、その 1 本に
-/// 全 clip を順送りで積む (singular「トラックを追加」)。
+/// 複数ファイルの空きスペース drop (audio) → **1 ファイル 1 本**の新規 track を一番下に
+/// 縦に並べ、どれも同じ拍 (drop 位置) に置く。
 #[test]
-fn audio_multi_drop_stacks_on_single_bottom_track() {
+fn audio_multi_drop_creates_one_track_per_file_at_same_beat() {
     let (mut app, src, _a, _p) = build_app();
     let w1 = write_wav(src.path(), "a.wav", 4800);
     let w2 = write_wav(src.path(), "b.wav", 2400);
@@ -116,17 +117,73 @@ fn audio_multi_drop_stacks_on_single_bottom_track() {
 
     app.handle_event(AppEvent::ImportAudio {
         paths: vec![w1, w2],
-        target: ImportTrackTarget::NewTrackBottom,
+        target: ImportTrackTarget::NEW_TRACK_BOTTOM,
+        target_beat: Some(2.0),
+    });
+
+    let tracks = &app.cur.song_doc.song().tracks;
+    assert_eq!(tracks.len(), before + 2, "ファイルごとに新規 track");
+    let new: Vec<_> = tracks[before..].iter().map(|t| (t.name.as_str(), t.clips.len())).collect();
+    assert_eq!(new, [("a", 1), ("b", 1)], "ファイル順に縦に並ぶ");
+    for t in &tracks[before..] {
+        assert_eq!(t.clips[0].start_beat, 2.0, "どれも drop 位置から始まる");
+    }
+}
+
+/// 行の境目 (`Before(子)`) への drop → その位置・その階層 (グループの中) に新規 track。
+#[test]
+fn audio_drop_on_row_gap_inserts_in_the_group() {
+    let (mut app, src, _a, _p) = build_app();
+    let wav = write_wav(src.path(), "a.wav", 4800);
+    app.edit_song(|song| {
+        let first = song.tracks[0].id;
+        let child = song.alloc_track_id();
+        song.tracks.push(common::model::Track {
+            id: child,
+            parent_group_id: Some(first),
+            ..common::model::Track::default()
+        });
+    });
+    let (group, child) = {
+        let t = &app.cur.song_doc.song().tracks;
+        (t[0].id, t[1].id)
+    };
+
+    app.handle_event(AppEvent::ImportAudio {
+        paths: vec![wav],
+        target: ImportTrackTarget::NewTrack { slot: TrackSlot::Before(child), scene_index: None },
         target_beat: Some(0.0),
     });
 
     let tracks = &app.cur.song_doc.song().tracks;
-    assert_eq!(tracks.len(), before + 1, "複数ファイルでも新規 track は 1 本だけ");
-    assert_eq!(
-        tracks.last().unwrap().clips.len(),
-        2,
-        "2 clip が同じ末尾 track に積まれる"
-    );
+    assert_eq!(tracks.len(), 3);
+    assert_eq!(tracks[1].name, "a", "グループとその子の間に入る");
+    assert_eq!(tracks[1].parent_group_id, Some(group), "グループの中");
+    assert_eq!(tracks[2].id, child);
+}
+
+/// ランチャーの余白へ複数ファイル → ファイルごとに新規 track、全部 **同じシーン** のセル。
+#[test]
+fn launcher_multi_drop_puts_every_file_in_the_same_scene() {
+    let (mut app, src, _a, _p) = build_app();
+    let w1 = write_wav(src.path(), "a.wav", 4800);
+    let w2 = write_wav(src.path(), "b.wav", 2400);
+    let before = app.cur.song_doc.song().tracks.len();
+
+    app.handle_event(AppEvent::ImportAudio {
+        paths: vec![w1, w2],
+        target: ImportTrackTarget::NewTrack { slot: TrackSlot::Bottom, scene_index: Some(1) },
+        target_beat: None,
+    });
+
+    let song = app.cur.song_doc.song();
+    assert_eq!(song.tracks.len(), before + 2);
+    let scenes: Vec<Vec<u32>> = song.tracks[before..]
+        .iter()
+        .map(|t| t.session_clips.iter().map(|c| c.scene_id).collect())
+        .collect();
+    assert_eq!(scenes[0].len(), 1);
+    assert_eq!(scenes[0], scenes[1], "2 ファイルとも同じシーン");
 }
 
 /// 既存 track への drop (audio) → その track に貼るだけ。新規 track は作らない。
@@ -157,7 +214,7 @@ fn image_drop_in_empty_space_creates_track_at_bottom_not_top() {
 
     app.handle_event(AppEvent::ImportImage {
         paths: vec![png],
-        target: ImportTrackTarget::NewTrackBottom,
+        target: ImportTrackTarget::NEW_TRACK_BOTTOM,
         target_beat: Some(1.0),
     });
 

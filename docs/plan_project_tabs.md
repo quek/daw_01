@@ -437,8 +437,8 @@ payload を `view/capture_drop.rs` がアレンジへ落とす経路 = **「別�
   `ProjectRelative` と `Absolute` の 2 本になる (元のタブへ戻したときに必ず起きる —
   持ち込みは常に独立コピー = `source_project_id = 0` なので取り込みが走る)。
 - **一番下の行より下の余白は「新しいトラック」** (Ableton Live と同じ)。落とすと必要な
-  本数だけトラックを作ってそこへ置く (ファイル drop の `NewTrackBottom` / 帯の
-  `LauncherNewTrack` と同じ約束)。どれだけ下まで引いても増えるのは運んでいる行のぶんだけで
+  本数だけトラックを作ってそこへ置く (ファイル drop の `NEW_TRACK_BOTTOM` / 帯の
+  `NewTrack` と同じ約束)。どれだけ下まで引いても増えるのは運んでいる行のぶんだけで
   (掴んだ一番上の行が最初の新しい行に乗る位置で頭打ち)、トラックを足す編集と貼る編集は
   `enter_own_gesture` で **1 undo 手**に束ねる。ゴーストも同じ行に、増える行の下敷き付きで描く。
   **同じプロジェクト内のクリップ移動も同じ規則**にした (`widgets/arrangement/release.rs`

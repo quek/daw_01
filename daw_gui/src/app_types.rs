@@ -3,7 +3,7 @@
 //! cross-module 用に private -> pub(crate) へ引き上げてある。
 use std::path::{Path, PathBuf};
 use std::sync::{Arc};
-use common::model::{ClipContent, MidiContent, Song, Track};
+use common::model::{ClipContent, MidiContent, Song, Track, TrackSlot};
 use common::plugin_db::PluginDatabase;
 
 /// device の宛先解決 / host load 差分は [`crate::device_addr`] が持つ (不変条件 9
@@ -1684,10 +1684,6 @@ pub enum ImportTrackTarget {
     /// drop が既存 track に当たった (arrangement view が y 座標から解決した
     /// `song.tracks` index)。その track にクリップを貼る。
     Track(u32),
-    /// track の無い下の余白に drop された → 一番下 (`song.tracks` 末尾) に
-    /// 新規 track を作ってクリップを貼る (r.md #31)。song が空でもここで
-    /// 最初の track を作れる。
-    NewTrackBottom,
     /// 位置情報なし (File メニュー / dialog 経由)。handler ごとの既定に従う
     /// (audio = cursor track fallback、image = 一番下に新規 track)。
     NoHint,
@@ -1696,19 +1692,39 @@ pub enum ImportTrackTarget {
     /// `scene_index` は **表示順の列** (プレースホルダ列を含むので id ではない —
     /// 置いた瞬間に `Song::ensure_scene_at` が実体化する)。
     LauncherCell { track_id: u32, scene_index: u32 },
-    /// r.md #87: ランチャー帯の **行が 1 つも無い余白**へ落とした。
-    /// 一番下に新しいトラックを作り、そのトラックの `scene_index` 列のセルに置く
-    /// ([`Self::NewTrackBottom`] のランチャー版 — ここを分けないと
-    /// 「セッションビューに落としたのにアレンジへ入る」になる)。
-    LauncherNewTrack { scene_index: u32 },
+    /// 新しいトラックを `slot` に作って置く。**ファイル 1 つにトラック 1 本**、2 本目からは
+    /// 前に作ったトラックの直下に縦に並べ、どれも同じ位置 (アレンジは同じ拍、ランチャーは
+    /// 同じ列) に置く。行の境目 / 行の無い下の余白への drop。
+    ///
+    /// `scene_index` が `Some` ならランチャーのその列 (**表示順の列**、プレースホルダ列を
+    /// 含むので id ではない — 置いた瞬間に `Song::ensure_scene_at` が実体化する) のセルに、
+    /// `None` ならアレンジに置く。ここを分けないと「セッションビューに落としたのに
+    /// アレンジへ入る」になる (r.md #87)。
+    NewTrack { slot: TrackSlot, scene_index: Option<u32> },
+}
+
+impl ImportTrackTarget {
+    /// アレンジの一番下 (いちばん上の階層) に新しいトラック (r.md #31)。song が空でもここで
+    /// 最初の track を作れる。
+    pub const NEW_TRACK_BOTTOM: Self = Self::NewTrack { slot: TrackSlot::Bottom, scene_index: None };
+
+    /// 新しいトラックを作るときの位置。`NewTrack` はその位置、それ以外 (既存トラックが
+    /// 解決できなかったセル / 位置情報なし) は一番下。
+    #[must_use]
+    pub fn new_track_slot(self) -> TrackSlot {
+        match self {
+            Self::NewTrack { slot, .. } => slot,
+            _ => TrackSlot::Bottom,
+        }
+    }
 }
 
 /// メディアドロップの配置先を解決する (`action_import_image` / `action_import_midi`
 /// の core 判定)。
 /// - `Some(idx)` (= `Track(idx)` で既存 track を指す): その track に clip を貼る。
-/// - `None`: 一番下に新規 track を作って貼る。track の無い下の領域への drop
-///   (`NewTrackBottom`)、範囲外 index の `Track`、dialog 経由 (`NoHint`) は
-///   どれもこちら (= r.md #31 で「一番上への insert」を廃し全て末尾 push へ)。
+/// - `None`: 新規 track を作って貼る。行の境目 / 下の余白への drop (`NewTrack`、
+///   位置は `ImportTrackTarget::new_track_slot`)、範囲外 index の `Track`、dialog 経由
+///   (`NoHint`) はどれもこちら (位置が無ければ一番下 — r.md #31 で「一番上への insert」を廃止)。
 pub(crate) fn resolve_media_drop_target(target: ImportTrackTarget, n_tracks: usize) -> Option<usize> {
     match target {
         ImportTrackTarget::Track(i) => {
@@ -1716,13 +1732,9 @@ pub(crate) fn resolve_media_drop_target(target: ImportTrackTarget, n_tracks: usi
             (i < n_tracks).then_some(i)
         }
         // r.md #87: セルへの drop は **安定 id** で来るので、index への解決は
-        // 呼び側 (`Song::track_index_by_id`) が行う。ここでは「新規トラックを作る」
-        // 側へ倒さない — 呼び側が id を解決できたときだけその行に置くため、
-        // この関数からは `None` (= 位置指定なし) として扱う。
-        ImportTrackTarget::LauncherCell { .. } => None,
-        ImportTrackTarget::NewTrackBottom
-        | ImportTrackTarget::LauncherNewTrack { .. }
-        | ImportTrackTarget::NoHint => None,
+        // 呼び側 (`Song::track_index_by_id`) が行う — 呼び側が id を解決できたときだけ
+        // その行に置くため、ここでは `None` (= 既存の行の指定なし) として扱う。
+        _ => None,
     }
 }
 
