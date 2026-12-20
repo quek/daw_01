@@ -21,7 +21,9 @@ impl Runner {
         match &event {
             // 合成 press (フォーカス移動時に winit が作る) は流さない — runner.rs の
             // main 窓側と同じ理由 (F12 で開いた瞬間に閉じる)。
-            WindowEvent::KeyboardInput { is_synthetic: true, .. } => return,
+            WindowEvent::KeyboardInput {
+                is_synthetic: true, ..
+            } => return,
             WindowEvent::KeyboardInput { event: key, .. } => {
                 self.dispatch_platform_event(PlatformEvent::Keyboard(map_key_event(key)));
                 return;
@@ -61,186 +63,205 @@ impl Runner {
                     state.window.request_redraw();
                 }
             }
-            WindowEvent::RedrawRequested => {
-                // preview を描く唯一の場所 (main のフレームは `request_redraw` するだけ。
-                // `render_frame` のコメント参照)。
-                match preview.render(&state.app.theme) {
-                    Ok(()) => state.preview_error_log.reset(),
-                    // 復旧は main のフレームが `is_live` を見て始めるので、main を起こすだけ。
-                    // ここで preview の再描画は頼まない (消失中に preview がスピンする)。
-                    Err(e) if e.is_device_lost() => state.window.request_redraw(),
-                    // 一時障害 / validation は次の描画で再試行する。
-                    Err(e) => {
-                        state.preview_error_log.record(
-                            Instant::now(),
-                            "preview render error",
-                            &e,
-                        );
-                        preview.window.request_redraw();
-                    }
-                }
-            }
+            WindowEvent::RedrawRequested => render_preview(state),
             // `docs/plan_image_overlay.md` §4 P5: PiP rect の drag 編集。
             // CursorMoved / MouseInput を捕捉して、 hit-test → drag
             // state 開始 → MouseMoved delta から normalized rect 更新
             // → AppEvent::SetClipImage{X,Y,W,H} 発火。
-            WindowEvent::PointerMoved { position, primary: true, .. } => {
+            WindowEvent::PointerMoved {
+                position,
+                primary: true,
+                ..
+            } => {
                 let cursor = (position.x as f32, position.y as f32);
                 state.preview_cursor = Some(cursor);
+                let size = preview.renderer.size();
+                let screen = (size.width as f32, size.height as f32);
+                let project_resolution = state.app.cur.song_doc.song().video_resolution;
                 if let Some(drag) = state.preview_drag {
-                    let size = preview.renderer.size();
-                    let project_resolution = state.app.cur.song_doc.song().video_resolution;
-                    let project_box = preview_project_box(
-                        (size.width as f32, size.height as f32),
-                        project_resolution,
-                    );
                     // 描画 (`draw_selection_overlay`) と同じ **ライブの**
                     // `selection_group_transform` で逆写像する。こうすると描画・
                     // hit-test・drag が常に同一の group affine を共有し、再生中に
                     // automation が group を動かしてもハンドルが cursor とズレない
                     // （凍結値だと描画はライブ・drag は古い値で不一致になる）。
-                    // 通常 image は None = 恒等写像。
-                    let map = match preview.selection_group_transform {
-                        Some(t) => crate::group_compose::CanvasMap::group(&t, project_box),
-                        None => crate::group_compose::CanvasMap::project(project_box),
-                    };
+                    let map = selection_canvas_map(
+                        preview,
+                        preview_project_box(screen, project_resolution),
+                    );
                     handle_preview_drag(&state.app, &self.proxy, &drag, cursor, &map);
                 }
                 if let Some(gdrag) = state.preview_group_drag {
-                    let size = preview.renderer.size();
-                    let project_resolution = state.app.cur.song_doc.song().video_resolution;
-                    handle_group_drag(
-                        &self.proxy,
-                        &gdrag,
-                        cursor,
-                        (size.width as f32, size.height as f32),
-                        project_resolution,
-                    );
+                    handle_group_drag(&self.proxy, &gdrag, cursor, screen, project_resolution);
                 }
             }
             WindowEvent::PointerLeft { primary: true, .. } => {
                 state.preview_cursor = None;
             }
             WindowEvent::PointerButton {
-                state: button_state,
+                state: winit::event::ElementState::Pressed,
                 button: winit::event::ButtonSource::Mouse(winit::event::MouseButton::Left),
                 primary: true,
                 ..
             } => {
-                let pressed = matches!(button_state, winit::event::ElementState::Pressed);
-                if pressed {
-                    if let Some(cursor) = state.preview_cursor
-                        && let Some(overlay) = preview.selection_overlay
-                        && let Some(target) = state.app.selected_clip_ref()
-                    {
-                        let size = preview.renderer.size();
-                        let screen = (size.width as f32, size.height as f32);
-                        let rotation = preview.selection_rotation_radians;
-                        let project_resolution = state.app.cur.song_doc.song().video_resolution;
-                        let project_box = preview_project_box(screen, project_resolution);
-                        // 選択中 clip が active visual group の子なら親 group の
-                        // affine を合成（= ハンドルが立ち絵に重なる）。drag 中は
-                        // 毎 frame ライブの `selection_group_transform` を読み直す
-                        // ので、ここでは凍結しない（描画と完全一致）。
-                        let map = match preview.selection_group_transform {
-                            Some(t) => crate::group_compose::CanvasMap::group(&t, project_box),
-                            None => crate::group_compose::CanvasMap::project(project_box),
-                        };
-                        let mode = hit_test_handles(overlay, rotation, &map, cursor);
-                        if let Some(mode) = mode {
-                            // rect 中心 (canvas→screen 写像後) と cursor の角度を
-                            // 保存 (Rotate mode の delta 計算で使う)。
-                            let (nx, ny, nw, nh) = overlay;
-                            let (cx0, cy0) = map.to_screen(nx + nw * 0.5, ny + nh * 0.5);
-                            let start_cursor_angle =
-                                (cursor.1 - cy0).atan2(cursor.0 - cx0);
-                            state.preview_drag = Some(PreviewDragState {
-                                mode,
-                                start_cursor: cursor,
-                                start_rect: overlay,
-                                start_rotation_radians: rotation,
-                                start_cursor_angle,
-                                target,
-                            });
-                            // drag begin: snapshot 1 個 + lane recording
-                            // seed。 image / text で別 marker event を
-                            // 撃つ (= 後者は `docs/plan_text_overlay.md`
-                            // §4 P6)。 target の clip kind で振り分ける。
-                            let drag_target_kind =
-                                preview_drag_target_kind(&state.app, target);
-                            let begin_ev = match drag_target_kind {
-                                PreviewDragTargetKind::Text => AppEvent::BeginTextPiPDrag,
-                                _ => AppEvent::BeginImagePiPDrag,
-                            };
-                            let _ = self.proxy.send_event(begin_ev);
-                        }
-                    }
-                    // Transform box drag begin（clip drag が始まらなかったときのみ）。
-                    // 選択中トラックに Transform 配置 device が刺さって
-                    // いれば対象（立ち絵 group も通常トラックも）。base group_transform は
-                    // device 追加時に materialize 済なので overlay と同じ effective transform
-                    // で hit-test する（枠が出れば必ず掴める）。
-                    // r.md #87: 行ごとの実効拍。`if let` の鎖に埋めるとネストが 1 段
-                    // 深くなるので手前で組む (engine が publish していない行は
-                    // `RowTimeline` が `Song.launcher` へ倒す)。
-                    let running = state.app.launcher_running_rows();
-                    let beat = state.app.cur.transport.playhead_beat.map(f64::from).unwrap_or(0.0);
-                    let rows = RowTimeline::with_running(0.0, beat, &running);
-                    if state.preview_drag.is_none()
-                        && let Some(cursor) = state.preview_cursor
-                        && let Some(track_id) = state.app.cursor_track_id()
-                        && let Some(track) = state.app.cur.song_doc.song().track_by_id(track_id)
-                        && let Some(transform) = crate::video_fx::resolve_track_transform(
-                            state.app.cur.song_doc.song(),
-                            track,
-                            &rows,
-                            state.app.cur.transport.mod_plane.as_ref(),
-                        )
-                    {
-                        let size = preview.renderer.size();
-                        let screen = (size.width as f32, size.height as f32);
-                        let project_resolution = state.app.cur.song_doc.song().video_resolution;
-                        let project_box = preview_project_box(screen, project_resolution);
-                        if let Some(mode) = group_hit_test(&transform, project_box, cursor) {
-                            let (rx, ry, _rw, _rh, _rot, px, py, _) =
-                                crate::group_compose::group_quad_params(
-                                    &transform,
-                                    project_box,
-                                );
-                            let pivx = rx + px;
-                            let pivy = ry + py;
-                            state.preview_group_drag = Some(GroupDragState {
-                                mode,
-                                start_cursor: cursor,
-                                start_transform: transform,
-                                target_track_id: track_id,
-                                pivot_screen: (pivx, pivy),
-                                start_cursor_angle: (cursor.1 - pivy)
-                                    .atan2(cursor.0 - pivx),
-                                start_pivot_dist: (cursor.0 - pivx)
-                                    .hypot(cursor.1 - pivy),
-                            });
-                            let _ =
-                                self.proxy.send_event(AppEvent::BeginGroupTransformDrag);
-                        }
-                    }
-                } else {
-                    if let Some(drag) = state.preview_drag.take() {
-                        // drag end: lane recording seed のクリア。 begin と同
-                        // kind の End event を送る。
-                        let end_ev =
-                            match preview_drag_target_kind(&state.app, drag.target) {
-                                PreviewDragTargetKind::Text => AppEvent::EndTextPiPDrag,
-                                _ => AppEvent::EndImagePiPDrag,
-                            };
-                        let _ = self.proxy.send_event(end_ev);
-                    }
-                    if state.preview_group_drag.take().is_some() {
-                        let _ = self.proxy.send_event(AppEvent::EndGroupTransformDrag);
-                    }
+                begin_clip_drag(state, &self.proxy);
+                // Transform box drag begin（clip drag が始まらなかったときのみ）。
+                if state.preview_drag.is_none() {
+                    begin_group_drag(state, &self.proxy);
                 }
             }
+            WindowEvent::PointerButton {
+                button: winit::event::ButtonSource::Mouse(winit::event::MouseButton::Left),
+                primary: true,
+                ..
+            } => end_preview_drags(state, &self.proxy),
             _ => {}
+        }
+    }
+}
+
+/// 選択中 clip の canvas → screen 写像。選択中 clip が active visual group の子なら親 group の affine を合成
+/// する (= ハンドルが立ち絵に重なる)。通常 image は None = 恒等写像。描画・hit-test・drag で共有する。
+fn selection_canvas_map(
+    preview: &crate::view::preview_window::PreviewWindowState,
+    project_box: (f32, f32, f32, f32),
+) -> crate::group_compose::CanvasMap {
+    match preview.selection_group_transform {
+        Some(t) => crate::group_compose::CanvasMap::group(&t, project_box),
+        None => crate::group_compose::CanvasMap::project(project_box),
+    }
+}
+
+/// 左ボタン押下: 選択中 clip (image / text) の PiP ハンドルに当たれば drag を始める。
+fn begin_clip_drag(state: &mut RunnerState, proxy: &AppEventSender) {
+    let Some(preview) = state.preview.as_ref() else {
+        return;
+    };
+    let Some(cursor) = state.preview_cursor else {
+        return;
+    };
+    let Some(overlay) = preview.selection_overlay else {
+        return;
+    };
+    let Some(target) = state.app.selected_clip_ref() else {
+        return;
+    };
+    let size = preview.renderer.size();
+    let screen = (size.width as f32, size.height as f32);
+    let rotation = preview.selection_rotation_radians;
+    let project_resolution = state.app.cur.song_doc.song().video_resolution;
+    // drag 中は毎 frame ライブの `selection_group_transform` を読み直すので、ここでは凍結しない (描画と完全一致)。
+    let map = selection_canvas_map(preview, preview_project_box(screen, project_resolution));
+    let Some(mode) = hit_test_handles(overlay, rotation, &map, cursor) else {
+        return;
+    };
+    // rect 中心 (canvas→screen 写像後) と cursor の角度を保存 (Rotate mode の delta 計算で使う)。
+    let (nx, ny, nw, nh) = overlay;
+    let (cx0, cy0) = map.to_screen(nx + nw * 0.5, ny + nh * 0.5);
+    state.preview_drag = Some(PreviewDragState {
+        mode,
+        start_cursor: cursor,
+        start_rect: overlay,
+        start_rotation_radians: rotation,
+        start_cursor_angle: (cursor.1 - cy0).atan2(cursor.0 - cx0),
+        target,
+    });
+    // drag begin: snapshot 1 個 + lane recording seed。 image / text で別 marker event を撃つ
+    // (= 後者は `docs/plan_text_overlay.md` §4 P6)。 target の clip kind で振り分ける。
+    let begin_ev = match preview_drag_target_kind(&state.app, target) {
+        PreviewDragTargetKind::Text => AppEvent::BeginTextPiPDrag,
+        _ => AppEvent::BeginImagePiPDrag,
+    };
+    let _ = proxy.send_event(begin_ev);
+}
+
+/// 左ボタン押下: 選択中トラックの Transform box に当たれば drag を始める。選択中トラックに Transform 配置
+/// device が刺さっていれば対象 (立ち絵 group も通常トラックも)。base group_transform は device 追加時に
+/// materialize 済なので overlay と同じ effective transform で hit-test する (枠が出れば必ず掴める)。
+fn begin_group_drag(state: &mut RunnerState, proxy: &AppEventSender) {
+    let Some(preview) = state.preview.as_ref() else {
+        return;
+    };
+    let Some(cursor) = state.preview_cursor else {
+        return;
+    };
+    let Some(track_id) = state.app.cursor_track_id() else {
+        return;
+    };
+    // r.md #87: 行ごとの実効拍 (engine が publish していない行は `RowTimeline` が `Song.launcher` へ倒す)。
+    let running = state.app.launcher_running_rows();
+    let beat = state
+        .app
+        .cur
+        .transport
+        .playhead_beat
+        .map(f64::from)
+        .unwrap_or(0.0);
+    let rows = RowTimeline::with_running(0.0, beat, &running);
+    let song = state.app.cur.song_doc.song();
+    let Some(track) = song.track_by_id(track_id) else {
+        return;
+    };
+    let Some(transform) = crate::video_fx::resolve_track_transform(
+        song,
+        track,
+        &rows,
+        state.app.cur.transport.mod_plane.as_ref(),
+    ) else {
+        return;
+    };
+    let size = preview.renderer.size();
+    let project_box = preview_project_box(
+        (size.width as f32, size.height as f32),
+        song.video_resolution,
+    );
+    let Some(mode) = group_hit_test(&transform, project_box, cursor) else {
+        return;
+    };
+    let (rx, ry, _rw, _rh, _rot, px, py, _) =
+        crate::group_compose::group_quad_params(&transform, project_box);
+    let (pivx, pivy) = (rx + px, ry + py);
+    state.preview_group_drag = Some(GroupDragState {
+        mode,
+        start_cursor: cursor,
+        start_transform: transform,
+        target_track_id: track_id,
+        pivot_screen: (pivx, pivy),
+        start_cursor_angle: (cursor.1 - pivy).atan2(cursor.0 - pivx),
+        start_pivot_dist: (cursor.0 - pivx).hypot(cursor.1 - pivy),
+    });
+    let _ = proxy.send_event(AppEvent::BeginGroupTransformDrag);
+}
+
+/// 左ボタン解放: 進行中の drag を終える (lane recording seed のクリア。begin と同 kind の End event を送る)。
+fn end_preview_drags(state: &mut RunnerState, proxy: &AppEventSender) {
+    if let Some(drag) = state.preview_drag.take() {
+        let end_ev = match preview_drag_target_kind(&state.app, drag.target) {
+            PreviewDragTargetKind::Text => AppEvent::EndTextPiPDrag,
+            _ => AppEvent::EndImagePiPDrag,
+        };
+        let _ = proxy.send_event(end_ev);
+    }
+    if state.preview_group_drag.take().is_some() {
+        let _ = proxy.send_event(AppEvent::EndGroupTransformDrag);
+    }
+}
+
+/// preview を描く唯一の場所 (main のフレームは `request_redraw` するだけ。`render_frame` のコメント参照)。
+fn render_preview(state: &mut RunnerState) {
+    let Some(preview) = state.preview.as_mut() else {
+        return;
+    };
+    match preview.render(&state.app.theme) {
+        Ok(()) => state.preview_error_log.reset(),
+        // 復旧は main のフレームが `is_live` を見て始めるので、main を起こすだけ。
+        // ここで preview の再描画は頼まない (消失中に preview がスピンする)。
+        Err(e) if e.is_device_lost() => state.window.request_redraw(),
+        // 一時障害 / validation は次の描画で再試行する。
+        Err(e) => {
+            state
+                .preview_error_log
+                .record(Instant::now(), "preview render error", &e);
+            preview.window.request_redraw();
         }
     }
 }

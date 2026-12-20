@@ -200,7 +200,6 @@ FN-NESTING | daw_gui/src/view/recovery_modal.rs::draw                           
 #    いつ消えるか: **未起票**。
 FN-NESTING | daw_gui/src/app.rs::AppData::dispatch_app_event                  | 9/92 | 巨大 match。未起票 (2026-09-15: 旧 `handle_event` の match 本体、上の FN-BUDGET と同じ改名)
 FN-NESTING | daw_audio/src/main.rs::recv_loop                                 | 7/9 | 巨大 match。Global Sampler の 6 variant を `sampler::handle_command` へ委譲する 1 arm (再 publish の閉包込み) で +7。未起票
-FN-NESTING | daw_gui/src/view/runner/preview_events.rs::Runner::handle_preview_window_event | 9/89 | 巨大 match (r.md #107 で runner.rs から切り出し、負債は同一)。未起票
 FN-NESTING | daw_plugin_host/src/main.rs::PluginHost::handle_command          | 7/13  | 巨大 match。未起票
 FN-NESTING | daw_gui/src/handler/ipc.rs::AppData::dispatch_audio_event        | 9/24  | 巨大 match。未起票
 FN-NESTING | daw_gui/src/handler/ipc.rs::AppData::dispatch_plugin_event       | 8/14  | 巨大 match。未起票
