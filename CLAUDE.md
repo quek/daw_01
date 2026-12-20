@@ -41,7 +41,8 @@ make fetch-ffmpeg   # third_party/ffmpeg 取得 (gitignore なので fresh machi
 絞ってよい。避けるのは `--workspace` の無条件多用。
 
 **Linux** は `nix develop` (flake.nix) の中で同じ make を打つ (FFmpeg / binding / C のライブラリは flake が渡す)。
-`#[cfg(windows)]` の経路に触ったら `make check-windows` / `make clippy-windows` で Windows 向けの型検査を回す。
+**Windows は保守対象外** (2026-12-20〜)。`#[cfg(windows)]` のコードは残すが検査しない。壊れた所は Windows で
+作業するときにそこで直す。
 詳細と Windows との違いは [docs/linux.md](docs/linux.md)。
 
 **`gates` は `clippy` / `test` / `test-nolaunch` の前提条件**なので、意識せず必ず通る

@@ -48,7 +48,7 @@ make audit          # 依存の脆弱性 / 供給網攻撃の検査 (network 要
 (`scripts/preflight_no_running_app.sh`)。テストの一部が daw_gui 本体を subprocess として
 起動して audio device を開くので、DAW を開いたまま回すと再生が壊れるため。
 
-対象は Windows (x86_64-pc-windows-msvc) と Linux (x86_64、X11 / XWayland)。CPU は x86-64-v3 (AVX2、Intel
+対象は Linux (x86_64、Wayland)。Windows (x86_64-pc-windows-msvc) のコードは残っているが保守対象外で、検査していない。CPU は x86-64-v3 (AVX2、Intel
 Haswell / AMD Excavator 以降) が必要 (`.cargo/config.toml` の `target-cpu`、それより古い CPU では起動しない)。
 動画デコード / エンコードは FFmpeg 7.1 の共有ライブラリに依存する (Windows は vendored、Linux は開発環境が渡す)。
 

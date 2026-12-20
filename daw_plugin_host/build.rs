@@ -1,4 +1,4 @@
-//! Linux のリンクの設定 (目標が Linux 以外 — Windows 向けの `make check-windows` を含む — では何もしない):
+//! Linux のリンクの設定 (目標が Linux 以外では何もしない):
 //!
 //! - LV2 のホスト (`src/lv2/`) が使う lilv (`lilv-0`) を pkg-config で引く (開発環境は flake.nix が lilv を渡す)。
 //! - **libstdc++ を exe の NEEDED に入れる** (このホストは C++ を 1 行も使わないのに)。理由は [`link_libstdcxx`]。

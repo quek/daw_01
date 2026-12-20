@@ -5,9 +5,8 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    # Rust は nixpkgs の rustc ではなく fenix の stable (Windows の rustup stable と同じ版に追従させる)。
-    # x86_64-pc-windows-msvc の std を足すのは、Linux から Windows 向けの型検査
-    # (`cargo check --target x86_64-pc-windows-msvc`) を回して Windows 側を壊していないか確かめるため。
+    # Rust は nixpkgs の rustc ではなく fenix の stable (最新の stable を使う。nixpkgs の rustc は遅れることがある)。
+    # 版は flake.lock の fenix の rev で固定され、`nix flake update fenix` で上がる。
     fenix = {
       url = "github:nix-community/fenix";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -32,7 +31,6 @@
         fx.stable.rust-src
         fx.stable.clippy
         fx.stable.rustfmt
-        fx.targets.x86_64-pc-windows-msvc.stable.rust-std
       ];
       # 動画 (rsmpeg = FFmpeg 7.1 の ABI)。Windows は BtbN の LGPL 版を third_party に置くが、Linux は nixpkgs の
       # 7.1 系 (flake.lock で版が固定される)。--enable-gpl の build だが daw_01 自体が GPL-3.0-or-later (NOTICE)。

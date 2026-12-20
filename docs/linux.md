@@ -24,12 +24,11 @@ make build          # 3 exe
 make run            # daw_gui を起動 (窓が出る)
 make test           # 全件 (一部は daw_gui を headless で起動する — CLAUDE.md)
 make clippy
-make check-windows  # Windows 向けの型検査 (下記)
 ```
 
 flake が用意するもの:
 
-- Rust stable (fenix。flake.lock で版が固定される) と、Windows 向けの std (`x86_64-pc-windows-msvc`)。
+- Rust の最新の stable (fenix。flake.lock の fenix の rev で版が固定され、`nix flake update fenix` で上がる)。
 - ALSA / X11 / Wayland / Vulkan / GTK など、ビルドと実行に要る C のライブラリ。
 - **FFmpeg 7.1** (nixpkgs の `ffmpeg_7-headless`)。Windows のように third_party へは取得せず、
   `FFMPEG_LIBS_DIR` / `FFMPEG_BINDING_PATH` (Linux 用の binding = `daw_gui/ffmpeg/binding_ffmpeg_7.1_linux.rs`) /
@@ -43,12 +42,10 @@ flake が用意するもの:
 daw_gui の exe は FFmpeg の置き場 (nix store) を rpath に焼くので、`nix-collect-garbage` で消えたら `cargo clean -p
 daw_gui` してビルドし直す (dev shell は GC root にならない)。
 
-### Windows を壊していないかを Linux から確かめる
+### Windows
 
-`make check-windows` / `make clippy-windows` が `x86_64-pc-windows-msvc` 向けに `cargo check` / `cargo clippy`
-(`--workspace --all-targets -D warnings`) を回す。**型検査だけ** (リンクも実行もしない)。C++ の shim
-(signalsmith-sys) は MSVC が無いので本当には compile できず、archiver だけを空の archive を書く stub に差し替えて
-build script を通す (`scripts/check_windows.sh`)。`#[cfg(windows)]` の経路に触ったら回す。
+2026-12-20 から保守対象外。`#[cfg(windows)]` のコードは残っているが Linux からは検査しないので、Windows で
+作業するときに壊れていた所をそこで直す。
 
 ## 実行時の前提
 

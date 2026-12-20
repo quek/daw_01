@@ -1,4 +1,4 @@
-.PHONY: help build run test test-nolaunch test-rt test-real-vst3 test-wayland preflight-no-app gates clippy check-windows clippy-windows license-check audit arch-lint clean release run-release fmt check fetch-ffmpeg fetch-ffmpeg-force ffmpeg-mirror test-worktree-rm worktree-rm-gate worktree-rm worktree-rm-merged
+.PHONY: help build run test test-nolaunch test-rt test-real-vst3 test-wayland preflight-no-app gates clippy license-check audit arch-lint clean release run-release fmt check fetch-ffmpeg fetch-ffmpeg-force ffmpeg-mirror test-worktree-rm worktree-rm-gate worktree-rm worktree-rm-merged
 
 # ライセンス検査スクリプト用の Python (stdlib のみ)。Windows の公式インストーラは
 # `python`、Linux / macOS は `python3` が正なので、あるほうを使う。
@@ -254,7 +254,6 @@ help:
 	@echo "  make license-check ライセンス表示の検査 (REUSE 準拠 / 依存の GPLv3 互換性)"
 	@echo "  make audit         依存の脆弱性 / 供給網攻撃の検査 (network 要、cargo-deny 必須)"
 	@echo "  make check         cargo check (ビルド不要、型検査のみ)"
-	@echo "  make check-windows / clippy-windows  Linux から Windows 向けの型検査 / clippy (docs/linux.md)"
 	@echo "  make fmt           cargo fmt"
 	@echo "  make fetch-ffmpeg  third_party/ffmpeg を取得 (無ければ DL、各マシン 1 回)"
 	@echo "  make fetch-ffmpeg-force  third_party/ffmpeg を取り直す"
@@ -470,14 +469,6 @@ arch-lint:
 
 check: fetch-ffmpeg
 	cargo check --workspace
-
-# Linux から Windows 向けの型検査 / clippy (docs/linux.md)。型検査だけで、リンクも実行もしない。
-# `#[cfg(windows)]` の経路に触ったら回す。Windows の上では素の `make check` / `make clippy` を使う。
-check-windows:
-	$(BASH) "$(CURDIR)/scripts/check_windows.sh" --workspace --all-targets
-
-clippy-windows:
-	$(BASH) "$(CURDIR)/scripts/check_windows.sh" clippy --workspace --all-targets -- -D warnings
 
 fmt:
 	cargo fmt --all
