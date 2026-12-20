@@ -296,6 +296,10 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     // `target` は冒頭 (clip 解決時) に bind 済み。 `app` は &AppData で
     // 不変なので `audio_editor_clip` は変化せず、 再 resolve は不要。
     let clip_id = clip.id;
+    let min_view_len = app.clip_editor_min_view_len(wf_area.w);
+    let wheel_zoom = |sy: f32, frac: f64| {
+        crate::view::clip_ruler::wheel_zoom(view_start_beat, view_len_beats, total_beats, sy, frac, min_view_len)
+    };
 
     // ----- Wheel scroll / zoom (Bitwig 流) -------------------------------
     // 素 wheel = 水平 scroll、 Ctrl+wheel = anchor 保持 zoom、
@@ -316,13 +320,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
                 if m.ctrl {
                     // Ctrl+wheel: 水平 zoom。 マウス位置の beat を anchor として保持。
                     let anchor_frac = ((px - wf_area.x) / wf_area.w).clamp(0.0, 1.0) as f64;
-                    let (new_start, new_len) = crate::view::clip_ruler::wheel_zoom(
-                        view_start_beat,
-                        view_len_beats,
-                        total_beats,
-                        sy,
-                        anchor_frac,
-                    );
+                    let (new_start, new_len) = wheel_zoom(sy, anchor_frac);
                     if (new_len - view_len_beats).abs() > 1e-6 {
                         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                             app.handle_event(AppEvent::SetAudioEditorZoom {
@@ -478,7 +476,9 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             &mut wave_spans,
         );
         let view_end_beat = view_start_beat + view_len_beats;
-        let span_x = |clip_beat: f64| wf_area.x + ((clip_beat - view_start_beat) / beats_per_px) as f32;
+        // f64 のまま画面へ切り詰める (高倍率で端が画面から遠いと、f32 の Rect に入れた時点で丸まり
+        // 波形が横にずれる)。
+        let span_x = |clip_beat: f64| f64::from(wf_area.x) + (clip_beat - view_start_beat) / beats_per_px;
         let mut segs: Vec<WaveformSegment> = Vec::with_capacity(wave_spans.len());
         for sp in &wave_spans {
             let b0 = event.event_start_in_clip_beats + sp.start_beat;
@@ -488,15 +488,13 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
                 continue;
             }
             let (x0, x1) = (span_x(b0), span_x(b1));
-            segs.push(WaveformSegment {
-                rect: Rect { x: x0, y: wf_area.y, w: (x1 - x0).max(1.0), h: wf_area.h },
-                view: WaveformView {
-                    start_sample: sp.source_start,
-                    len_samples: sp.source_end.saturating_sub(sp.source_start).max(1),
-                    vertical_gain: app.cur.view.audio_editor_vertical_gain,
-                    reversed: sp.reversed,
-                },
-            });
+            let view = WaveformView {
+                start_sample: sp.source_start,
+                len_samples: sp.source_end.saturating_sub(sp.source_start).max(1),
+                vertical_gain: app.cur.view.audio_editor_vertical_gain,
+                reversed: sp.reversed,
+            };
+            segs.extend(WaveformSegment::from_span(x0, x1.max(x0 + 1.0), wf_area.y, wf_area.h, view, wf_area));
         }
         if !segs.is_empty() {
             let source = WaveformSource {
@@ -565,6 +563,8 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             // tempo 曲線で分割された継続 span (`head == false`) は音の切れ目ではない。
             // 密なスライス (長尺素材の onset は数百〜数千本) は縦線だけで領域が埋まり
             // 波形が読めなくなるので、 アレンジビューと同じ最小間隔で間引く。
+            #[allow(clippy::cast_possible_truncation)]
+            let span_x = |clip_beat: f64| span_x(clip_beat) as f32;
             let event_x0 = span_x(event.event_start_in_clip_beats);
             let slice_xs = crate::widgets::thin_slice_dividers(
                 wave_spans

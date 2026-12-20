@@ -100,6 +100,20 @@ pub(super) fn daw_app_set_arrange_view(
     Ok(JsValue::from(f64::from(applied)))
 }
 
+/// `daw.appOpenAudioEditor(trackId, clipId, startBeat, lenBeats)` — クリップを Audio Editor で開き、
+/// 表示範囲 (content-local 拍) を `SetAudioEditorZoom` と同じ経路で置く。
+pub(super) fn daw_app_open_audio_editor(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let track_id = u32::try_from_js(args.get_or_undefined(0), ctx)?;
+    let clip_id = u32::try_from_js(args.get_or_undefined(1), ctx)?;
+    let view_start_beat = args.get_or_undefined(2).to_number(ctx)?;
+    let view_len_beats = args.get_or_undefined(3).to_number(ctx)?;
+    with_app(move |app, _side, _io| {
+        app.handle_event(AppEvent::OpenAudioEditor(ClipKey { track_id, clip_id }));
+        app.handle_event(AppEvent::SetAudioEditorZoom { view_start_beat, view_len_beats });
+    });
+    Ok(JsValue::undefined())
+}
+
 pub(super) fn daw_toggle_snap_live_input(
     _this: &JsValue,
     _args: &[JsValue],

@@ -12,9 +12,10 @@ use crate::widgets::time_grid::{TimeGridExt, TimeRulerStyle};
 
 /// クリップ編集面の Ctrl+wheel ズーム。窓の中で `frac` (0..1、ポインタの位置) にある拍を保ったまま、窓の長さを
 /// `exp(sy·0.005)` 分の 1 にする (`total` 拍のクリップの中に収める)。戻り値は新しい `(start, len)`。
-pub(crate) fn wheel_zoom(start: f64, len: f64, total: f64, sy: f32, frac: f64) -> (f64, f64) {
+/// `min_len` は寄れる限界の表示幅 (拍、[`AppData::clip_editor_min_view_len`])。
+pub(crate) fn wheel_zoom(start: f64, len: f64, total: f64, sy: f32, frac: f64, min_len: f64) -> (f64, f64) {
     let factor = f64::from((sy * 0.005).exp());
-    let new_len = (len / factor).clamp(crate::app_types::MIN_AUDIO_EDITOR_VIEW_LEN_BEATS, total);
+    let new_len = (len / factor).clamp(min_len.min(total), total);
     let anchor = start + frac * len;
     ((anchor - frac * new_len).clamp(0.0, (total - new_len).max(0.0)), new_len)
 }

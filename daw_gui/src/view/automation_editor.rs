@@ -100,6 +100,8 @@ struct Frame<'a> {
     view_start: f64,
     view_len: f64,
     px_per_beat: f64,
+    /// ズームで寄れる限界の表示幅 (拍、アレンジと同じ px / 拍 の上限)。
+    min_view_len: f64,
     target: &'a AutomationTarget,
     map: LaneValueMap<'a>,
     default_norm: f32,
@@ -246,6 +248,7 @@ fn build_frame<'a>(app: &'a AppData, key: AutomationClipKey, area: Rect) -> Opti
         view_start,
         view_len,
         px_per_beat: f64::from(layout.plot.w.max(1.0)) / view_len.max(1e-9),
+        min_view_len: app.clip_editor_min_view_len(layout.body.w),
         target: &lane.target,
         map,
         default_norm: common::automation::plain_to_norm_ranged(&lane.target, lane.default_value, range),
@@ -649,7 +652,7 @@ fn wheel(ui: &mut Ui<'_, AppData>, fr: &Frame<'_>) {
         let frac = pointer
             .pos
             .map_or(0.5, |(px, _)| f64::from(((px - body.x) / body.w.max(1.0)).clamp(0.0, 1.0)));
-        crate::view::clip_ruler::wheel_zoom(start, len, total, sy, frac)
+        crate::view::clip_ruler::wheel_zoom(start, len, total, sy, frac, fr.min_view_len)
     } else if m.alt {
         return;
     } else {

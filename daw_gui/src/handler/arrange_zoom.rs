@@ -1,10 +1,10 @@
-//! handler::arrange_zoom — アレンジの横ズームの範囲 (px / 拍)。
+//! handler::arrange_zoom — アレンジ (とクリップエディタ) の横ズームの範囲 (px / 拍)。
 //!
 //! 上限は「1 サンプルが [`ARRANGE_MAX_PX_PER_SAMPLE`] px」 を、曲で一番遅いテンポ (1 拍が最も多くの
 //! サンプルを持つ所) と engine のサンプルレートで px / 拍 に直した値。テンポカーブがあっても
 //! 曲のどこでもサンプル単位まで寄れる (速い所ではそれより少し寄れる)。
 
-use crate::app_types::{ARRANGE_MAX_PX_PER_SAMPLE, ARRANGE_ZOOM_MIN};
+use crate::app_types::{ARRANGE_MAX_PX_PER_SAMPLE, ARRANGE_ZOOM_MIN, MIN_AUDIO_EDITOR_VIEW_LEN_BEATS};
 use crate::state::AppData;
 
 impl AppData {
@@ -20,6 +20,14 @@ impl AppData {
         #[allow(clippy::cast_possible_truncation)]
         let max = (samples_per_beat * ARRANGE_MAX_PX_PER_SAMPLE) as f32;
         (ARRANGE_ZOOM_MIN, max.max(ARRANGE_ZOOM_MIN))
+    }
+
+    /// クリップエディタ (Audio / Automation Editor) が幅 `width_px` で寄れる限界の表示幅 (拍)。
+    /// アレンジのズーム上限 ([`Self::arrange_zoom_range`]) と同じ px / 拍 になる幅。
+    #[must_use]
+    pub fn clip_editor_min_view_len(&self, width_px: f32) -> f64 {
+        let max_px_per_beat = f64::from(self.arrange_zoom_range().1);
+        (f64::from(width_px) / max_px_per_beat).max(MIN_AUDIO_EDITOR_VIEW_LEN_BEATS)
     }
 
     /// `zoom` を [`Self::arrange_zoom_range`] に収める。

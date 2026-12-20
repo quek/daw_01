@@ -143,6 +143,7 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     ("clearScaleChanges", editing::daw_clear_scale_changes, 0),
     ("toggleSnapOnDraw", editing::daw_toggle_snap_on_draw, 0),
     ("appSetArrangeView", editing::daw_app_set_arrange_view, 2),
+    ("appOpenAudioEditor", editing::daw_app_open_audio_editor, 4),
     ("toggleSnapLiveInput", editing::daw_toggle_snap_live_input, 0),
     ("appPreviewPitch", editing::daw_app_preview_pitch, 2),
     ("toggleVirtualKeyboard", editing::daw_toggle_virtual_keyboard, 0),

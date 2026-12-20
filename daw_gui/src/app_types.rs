@@ -1096,10 +1096,10 @@ pub(crate) const PREVIEW_VELOCITY: u8 = 100;
 /// でも余裕。 `on_tick`（30Hz ≒ 33ms 間隔）が経過判定する。
 pub(crate) const PANIC_REINIT_DELAY: std::time::Duration = std::time::Duration::from_millis(80);
 
-/// Audio Editor zoom の最小 view span (beats)。 1/64 拍 = 約 0.015 beats。
-/// これ未満は描画上意味がなく `view_len` を 0 に近づけると `beats_per_px`
-/// が発散するので clamp。
-pub const MIN_AUDIO_EDITOR_VIEW_LEN_BEATS: f64 = 1.0 / 64.0;
+/// クリップエディタ (Audio / Automation Editor) の表示幅の下限 (拍)。`view_len` を 0 に近づけると
+/// `beats_per_px` が発散するのを止めるだけの床。寄れる限界はアレンジと同じ「1 サンプル =
+/// [`ARRANGE_MAX_PX_PER_SAMPLE`] px」 で、エディタの幅から出す ([`AppData::clip_editor_min_view_len`])。
+pub const MIN_AUDIO_EDITOR_VIEW_LEN_BEATS: f64 = 1e-6;
 
 /// Phase 2 PR-C: 進行中の plugin-FX bounce の追跡 entry。
 /// `AudioCommand::BounceClipFxOnline` 発火時に `AppData::pending_clip_fx_bounce

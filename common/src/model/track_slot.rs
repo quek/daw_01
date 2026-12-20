@@ -41,13 +41,14 @@ mod tests {
 
     /// 1 (グループ) > 2 (子) / 3 (最上位)。
     fn song() -> Song {
-        let mut song = Song::default();
-        song.tracks = vec![
-            Track { id: 1, ..Track::default() },
-            Track { id: 2, parent_group_id: Some(1), ..Track::default() },
-            Track { id: 3, ..Track::default() },
-        ];
-        song
+        Song {
+            tracks: vec![
+                Track { id: 1, ..Track::default() },
+                Track { id: 2, parent_group_id: Some(1), ..Track::default() },
+                Track { id: 3, ..Track::default() },
+            ],
+            ..Song::default()
+        }
     }
 
     fn insert(song: &mut Song, slot: TrackSlot) -> (usize, Option<u32>) {
