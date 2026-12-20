@@ -29,6 +29,9 @@
 //!
 //! 名前と置き場が違うだけで手順は同じ ([`ENGINE_FILE`] / [`EDITOR_FILES`] / [`default_install_roots`])。
 //! - ヘッドレスエンジンは `run` (拡張子なし)。エンジン単体の配布 (`voicevox_engine-linux-*`) を展開したもの。
+//! - distro のパッケージ (nixpkgs の `voicevox-engine` ほか) はエンジンを PATH 上の `voicevox-engine` として置く
+//!   ([`PACKAGED_ENGINE_FILE`])。nixpkgs のエディタ (`voicevox`) は store 内のエンジンを直接指していてエディタの
+//!   置き場からは辿れないので、PATH を探す ([`engine_on_path`])。
 //! - エディタは AppImage (`VOICEVOX.AppImage`)。公式インストーラの置き場は `~/.voicevox/`
 //!   (`voicevox/build/linux/installer_linux.template.sh` の `APP_DIR=${APP_DIR:-$HOME/.voicevox}`)。エンジン同梱版の
 //!   エンジンは AppImage の中にあって直接は起こせないので、エンジン単体も VVPP の既定エンジン
@@ -76,6 +79,18 @@ const ENGINE_FILE: &str = "run.exe";
 #[cfg(not(windows))]
 const ENGINE_FILE: &str = "run";
 
+/// distro のパッケージが PATH に置くヘッドレスエンジンの名前 (module doc の Linux)。
+#[cfg(not(windows))]
+const PACKAGED_ENGINE_FILE: &str = "voicevox-engine";
+
+fn is_engine_name(name: &str) -> bool {
+    #[cfg(not(windows))]
+    if name == PACKAGED_ENGINE_FILE {
+        return true;
+    }
+    name.eq_ignore_ascii_case(ENGINE_FILE)
+}
+
 /// GUI エディタのファイル名 (どれか)。
 #[cfg(windows)]
 const EDITOR_FILES: &[&str] = &["VOICEVOX.exe"];
@@ -99,6 +114,7 @@ pub fn engine_path_config_file() -> Option<PathBuf> {
 /// 4. **デフォルト install root 候補** (優先順、 実体の有無は [`derive_engine`] が判定):
 ///     - `%LOCALAPPDATA%\Programs\VOICEVOX\` (ユーザー領域インストール)
 ///     - `C:\Program Files\VOICEVOX\` (system インストール)
+/// 5. Linux: PATH 上の `voicevox-engine` ([`engine_on_path`])
 ///
 /// 1/2 の値は「VOICEVOX の所在」(install root / `VOICEVOX.exe` / `run.exe` の
 /// いずれか) として解釈し、 [`derive_engine`] で headless engine を導出する。
@@ -156,6 +172,11 @@ pub fn resolve_engine_path() -> Option<ResolvedEngine> {
             return Some(engine);
         }
     }
+    if let Some(exe) = engine_on_path() {
+        let engine = ResolvedEngine::Headless(exe);
+        tracing::info!(?engine, "resolved VOICEVOX via PATH");
+        return Some(engine);
+    }
     if let Some(engine) = &editor_fallback {
         tracing::info!(?engine, "no headless VOICEVOX engine found; falling back to the editor");
     }
@@ -202,7 +223,7 @@ fn vvpp_engine_in(vvpp_root: &Path, uuid: &str) -> Option<PathBuf> {
 fn derive_engine(input: &Path) -> Option<ResolvedEngine> {
     if input.is_file() {
         let name = input.file_name().and_then(|s| s.to_str()).unwrap_or("");
-        if name.eq_ignore_ascii_case(ENGINE_FILE) {
+        if is_engine_name(name) {
             return Some(ResolvedEngine::Headless(input.to_path_buf()));
         }
         // VOICEVOX.exe 等 → まず同階層から headless engine を探す。
@@ -259,6 +280,19 @@ fn default_install_roots() -> Vec<PathBuf> {
 #[cfg(not(windows))]
 fn default_install_roots() -> Vec<PathBuf> {
     dirs::home_dir().map(|home| home.join(".voicevox")).into_iter().collect()
+}
+
+/// PATH 上の distro パッケージのエンジン ([`PACKAGED_ENGINE_FILE`])。
+#[cfg(not(windows))]
+fn engine_on_path() -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|dir| dir.join(PACKAGED_ENGINE_FILE))
+        .find(|exe| exe.is_file())
+}
+
+#[cfg(windows)]
+fn engine_on_path() -> Option<PathBuf> {
+    None
 }
 
 /// このエンジンに `--use_gpu` を付けてよいか (module doc)。Windows の配布は DirectML 版で常に可。Linux は

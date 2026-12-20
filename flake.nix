@@ -17,7 +17,14 @@
   outputs = { nixpkgs, fenix, ... }:
     let
       system = "x86_64-linux";
-      pkgs = nixpkgs.legacyPackages.${system};
+      # unfree は VOICEVOX のエンジン (voicevox-engine) が引く core / onnxruntime / 音声ライブラリだけ許す。
+      pkgs = import nixpkgs {
+        inherit system;
+        config.allowUnfreePredicate = pkg: builtins.elem (nixpkgs.lib.getName pkg) [
+          "voicevox-core"
+          "voicevox-onnxruntime"
+        ];
+      };
       fx = fenix.packages.${system};
       toolchain = fx.combine [
         fx.stable.cargo
@@ -86,6 +93,9 @@
           wl-clipboard
           # 入れ子の X の clipboard の検査: X 側の copy / paste 役。
           xclip
+          # 歌声合成のエンジン。daw_gui は localhost:50021 が空いていれば PATH の `voicevox-engine` を起こす
+          # (daw_gui/src/voicevox_engine.rs の engine_on_path)。
+          voicevox-engine
         ];
         buildInputs = with pkgs; [
           alsa-lib # cpal / midir (ALSA)
