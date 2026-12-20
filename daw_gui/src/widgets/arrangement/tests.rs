@@ -1423,7 +1423,7 @@
     fn clip_text_color_polarity_is_theme_independent() {
         let bright_clip = Color::rgb(0.95, 0.80, 0.35);
         let dark_clip = Color::rgb(0.10, 0.12, 0.18);
-        for id in ["dark", "light"] {
+        for &(id, _) in crate::theme::BUILTIN_THEMES {
             let theme = crate::theme::Theme::builtin(id).unwrap();
             let p = &theme.core;
             let style = ArrangementStyle::from_theme(&theme);
@@ -1904,7 +1904,7 @@
         let dark_clip = Color::rgb(0.10, 0.12, 0.18);
         let bright_clip = Color::rgb(0.95, 0.80, 0.35); // 既定パレットのアンバー相当
         let lane_bg = Color::rgb(0.06, 0.07, 0.09);
-        for id in ["dark", "light"] {
+        for &(id, _) in crate::theme::BUILTIN_THEMES {
             let theme = crate::theme::Theme::builtin(id).unwrap();
             let p = &theme.core;
             for selected in [false, true] {
@@ -1930,7 +1930,7 @@
     #[test]
     fn fade_colors_are_opposite_polarity_and_follow_clip_fill() {
         let lum = |c: Color| daw_ui_core::color::relative_luminance(c.r, c.g, c.b);
-        for id in ["dark", "light"] {
+        for &(id, _) in crate::theme::BUILTIN_THEMES {
             let theme = crate::theme::Theme::builtin(id).unwrap();
             let p = &theme.core;
             let style = ArrangementStyle::from_theme(&theme);

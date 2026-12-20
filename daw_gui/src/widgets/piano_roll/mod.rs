@@ -1209,7 +1209,7 @@ mod tests {
     /// 白鍵 row より明るくなったり、白鍵行のラベルが背景に溶けて消えたりする。
     #[test]
     fn row_shading_and_label_polarity_hold_in_every_builtin_theme() {
-        for id in ["dark", "light"] {
+        for &(id, _) in crate::theme::BUILTIN_THEMES {
             let theme = theme_of(id);
             let p = &theme.core;
             let style = PianoRollStyle::from_theme(&theme);

@@ -161,7 +161,7 @@ palette! {
 pub const CONTROL_FONT_PX: f32 = 12.0;
 
 /// 組込みテーマの id と表示名 (設定画面の並び順もこの順)。
-pub const BUILTIN_THEMES: &[(&str, &str)] = &[("dark", "ダーク"), ("light", "ライト")];
+pub const BUILTIN_THEMES: &[(&str, &str)] = &[("dark", "ダーク"), ("light", "ライト"), ("black", "ブラック")];
 
 /// 既定テーマ id (初回起動 / 保存された id が見つからないときのフォールバック)。
 pub const DEFAULT_THEME_ID: &str = "dark";
@@ -204,6 +204,7 @@ impl Theme {
         let (core, daw) = match id {
             "dark" => (Palette::dark(), DawColors::dark()),
             "light" => (Palette::light(), DawColors::light()),
+            "black" => black_colors(),
             _ => return None,
         };
         let name = BUILTIN_THEMES
@@ -213,6 +214,58 @@ impl Theme {
             .unwrap_or_else(|| id.to_string());
         Some(Self { id: id.to_string(), name, source: ThemeSource::Builtin, core: Arc::new(core), daw })
     }
+}
+
+/// 組込み「ブラック」: ダークを土台に、面を純黒寄りの無彩色へ、アクセントを緑へ差し替える
+/// (ダークの寒色スレートから青みを抜く)。書かなかったトークン (meter / waveform / 意味色 / 極性固定インク) は
+/// ダークのまま。値は [`srgb`] で画面上の見た目から書く。
+fn black_colors() -> (Palette, DawColors) {
+    let mut c = Palette::dark();
+    // 面 (elevation): 床が真っ黒、panel / control の順に持ち上げる。
+    c.window_bg = srgb(0.000, 0.000, 0.000);
+    c.inset_bg = srgb(0.020, 0.020, 0.020);
+    c.inset_bg_hover = srgb(0.070, 0.070, 0.070);
+    c.header = srgb(0.039, 0.039, 0.039);
+    c.panel = srgb(0.055, 0.055, 0.055);
+    c.panel_raised = srgb(0.082, 0.082, 0.082);
+    c.control = srgb(0.110, 0.110, 0.110);
+    c.control_hover = srgb(0.157, 0.157, 0.157);
+    c.control_active = srgb(0.200, 0.200, 0.200);
+    c.border = srgb(0.165, 0.165, 0.165);
+    c.border_hover = srgb(0.255, 0.255, 0.255);
+    c.text = srgb(0.910, 0.910, 0.910);
+    c.text_dim = srgb(0.620, 0.620, 0.620);
+    c.text_faint = srgb(0.420, 0.420, 0.420);
+    // アクセント: 緑。上に載る文字は `ink_on_accent` (= 暗インク) が自動で選ぶ。
+    c.accent = srgb(0.180, 0.800, 0.400);
+    c.accent_wash = srgba(0.180, 0.800, 0.400, 0.20);
+    // 明るい緑の塗り (選択行 / menu hover) の上の文字。ダークの暗インク (濃いグレー) では緑の上で沈むので純黒。
+    c.ink_on_bright = srgb(0.0, 0.0, 0.0);
+    c.border_focus = srgb(0.180, 0.800, 0.400);
+    c.focus_ring = srgb(0.450, 0.900, 0.600);
+    c.marquee_fill = srgba(0.180, 0.800, 0.400, 0.18);
+    c.marquee_border = srgba(0.300, 0.880, 0.500, 0.85);
+    c.scrub_drag_bg = srgb(0.090, 0.290, 0.160);
+    // 無彩色のグリッド / スクロールバー / つまみ / 暗転。
+    c.grid_line = srgba(1.0, 1.0, 1.0, 0.08);
+    c.grid_line_strong = srgba(1.0, 1.0, 1.0, 0.18);
+    c.grid_line_faint = srgba(1.0, 1.0, 1.0, 0.045);
+    c.scrollbar_track = srgba(1.0, 1.0, 1.0, 0.04);
+    c.scrollbar_thumb = srgba(1.0, 1.0, 1.0, 0.40);
+    c.scrollbar_thumb_hover = srgba(1.0, 1.0, 1.0, 0.65);
+    c.handle = srgb(0.850, 0.850, 0.850);
+    c.handle_active = srgb(1.000, 1.000, 1.000);
+    c.backdrop = srgba(0.0, 0.0, 0.0, 0.70);
+    // 行を沈める overlay は純黒に (ダークの値は床より明るい寒色チントで、黒い床の上では逆に行を明るくする)。
+    c.row_dim_ink = srgba(0.0, 0.0, 0.0, 0.40);
+
+    let mut d = DawColors::dark();
+    // 未着色クリップの既定も緑系 (アクセントと揃える)。
+    d.clip_default = srgb(0.110, 0.380, 0.200);
+    d.clip_default_border = srgb(0.180, 0.560, 0.310);
+    d.highlight_ring = srgb(0.910, 0.910, 0.910);
+    d.highlight_glow = srgba(0.910, 0.910, 0.910, 0.22);
+    (c, d)
 }
 
 /// テーマファイルの中身。全フィールド省略可 (= ダークをそのまま使う)。
@@ -268,7 +321,7 @@ pub fn load_theme_file(path: &Path) -> anyhow::Result<Theme> {
     let file: ThemeFile = serde_json::from_str(&text)?;
     let base_id = file.base.as_deref().unwrap_or(DEFAULT_THEME_ID);
     let base = Theme::builtin(base_id).ok_or_else(|| {
-        anyhow::anyhow!("未知のベーステーマ \"{base_id}\" (使えるのは dark / light)")
+        anyhow::anyhow!("未知のベーステーマ \"{base_id}\" (使えるのは dark / light / black)")
     })?;
 
     let id = path
@@ -389,6 +442,7 @@ mod tests {
         assert!(Theme::builtin("nope").is_none());
         assert!(Theme::builtin("dark").unwrap().core.is_dark());
         assert!(!Theme::builtin("light").unwrap().core.is_dark());
+        assert!(Theme::builtin("black").unwrap().core.is_dark());
     }
 
     /// 「ベース + 差分」 の要: **書かなかった色はベースから継承する**。
@@ -448,7 +502,7 @@ mod tests {
     fn video_canvas_stays_dark_in_every_builtin_theme() {
         // 映像の外側は書き出し動画の黒背景と対であり、`--smoke-test` の
         // near-black 判定の前提でもある。ライトで明色に倒してはいけない。
-        for id in ["dark", "light"] {
+        for (id, _) in BUILTIN_THEMES {
             let t = Theme::builtin(id).unwrap();
             assert_eq!(t.daw.video_canvas_bg, DawColors::dark().video_canvas_bg, "theme={id}");
         }

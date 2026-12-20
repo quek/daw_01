@@ -1213,7 +1213,7 @@ mod tests {
     #[test]
     fn follow_actions_button_states_are_distinguishable_in_both_themes() {
         use daw_ui_core::theme::contrast_ratio;
-        for id in ["dark", "light"] {
+        for &(id, _) in crate::theme::BUILTIN_THEMES {
             let theme = crate::theme::Theme::builtin(id).expect("組み込みテーマ");
             let live = style_follow_actions(&theme, true);
             let gray = style_follow_actions(&theme, false);

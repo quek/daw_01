@@ -81,7 +81,7 @@ mod tests {
     /// (ダーク / ライト)。箱の間の空白では「—」と次のコード。コードの無い曲は幅を取らない。
     #[test]
     fn shows_the_chord_at_the_playhead_and_the_next_one() {
-        for theme in ["dark", "light"] {
+        for &(theme, _) in crate::theme::BUILTIN_THEMES {
             let mut app = crate::test_support::headless_app();
             app.handle_event(crate::app::AppEvent::SetTheme(theme.to_string()));
             let (_, next_x) = render(&mut app);
