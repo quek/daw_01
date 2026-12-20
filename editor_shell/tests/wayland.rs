@@ -55,6 +55,74 @@ fn toplevel_pixels_click_and_close() {
     assert_eq!(h.wait_exit(T), Some(0), "wl-shell は最後まで生きている (harness の 4 = 先に終わった)");
 }
 
+/// override-redirect ではないメニュー (LSP Plugins: _NET_WM_WINDOW_TYPE が NORMAL 先頭、WM_TRANSIENT_FOR で親子) も
+/// popup として X の位置に出る。サブメニューは親メニューの子で、親側の toplevel は増えない。
+#[test]
+#[ignore = "make test-wayland"]
+fn managed_menus_are_popups_at_their_x_position() {
+    require_headless();
+    let mut h = harness(&format!(
+        "{CLIENT} --title menus --size 400x300 --fixed --menu --popup 300,50,150,200,cc3333 --popup 450,80,120,150,33cc33"
+    ));
+    h.expect("READY", T);
+    h.expect("MAPPED", T);
+    h.expect("POPUP", T);
+    let sub: u32 = h.expect("POPUP", T).split(' ').nth(1).unwrap().parse().unwrap();
+    let view = wait_view_titled("menus", T);
+    let (x, y, _, _) = rect(&view);
+    std::thread::sleep(Duration::from_millis(300));
+    let views = find_views(&sway_tree(), &|n| n["app_id"] == editor_shell_app_id());
+    assert_eq!(views.len(), 1, "メニューが toplevel になっている: {views:?}");
+    let shot = screenshot("menus");
+    assert_eq!(pixel(x + 350, y + 100), rgb(0xcc3333), "メニュー (親の中) ({})", shot.display());
+    assert_eq!(pixel(x + 430, y + 240), rgb(0xcc3333), "メニュー (親の外)");
+    assert_eq!(pixel(x + 500, y + 150), rgb(0x33cc33), "サブメニュー");
+
+    vptr(VPTR, &ops(&[("abs", x + 500, y + 150), ("click", 272, 0), ("sleep", 100, 0)]));
+    assert_eq!(h.expect("BUTTON", T), format!("BUTTON {sub} 50 70"));
+
+    kill_titled("menus");
+    h.expect("DELETE", T);
+    assert_eq!(h.wait_exit(T), Some(0), "wl-shell が途中で終わった");
+}
+
+/// 画面の右端からはみ出すサブメニューは親メニューの左へ折り返す (Slide だけだと親メニューに重なる)。X 窓も
+/// 折り返した位置へ動き、クリックはサブメニューに届く。
+#[test]
+#[ignore = "make test-wayland"]
+fn submenu_flips_left_at_the_screen_edge() {
+    require_headless();
+    let mut h = harness(&format!(
+        "{CLIENT} --title edge --size 400x300 --fixed --menu --popup-after-ms 1500 \
+         --popup 300,50,150,200,cc3333 --popup 450,80,120,150,33cc33"
+    ));
+    h.expect("READY", T);
+    h.expect("MAPPED", T);
+    wait_view_titled("edge", T);
+    // toplevel の右端を画面の右端から 50 px に置く (サブメニューは 120 px はみ出す)。
+    let screen_w = rect(&sway_tree()).2;
+    let st = Command::new("swaymsg")
+        .args(["-q", &format!("[title=\"edge\"] move position {} 100", screen_w - 450)])
+        .status()
+        .unwrap();
+    assert!(st.success());
+    h.expect("POPUP", T);
+    let sub: u32 = h.expect("POPUP", T).split(' ').nth(1).unwrap().parse().unwrap();
+    let (x, y, _, _) = rect(&wait_view_titled("edge", T));
+    assert_eq!(x, screen_w - 450, "toplevel を動かせていない");
+    std::thread::sleep(Duration::from_millis(300));
+    let shot = screenshot("edge");
+    assert_eq!(pixel(x + 350, y + 100), rgb(0xcc3333), "メニュー ({})", shot.display());
+    assert_eq!(pixel(x + 240, y + 150), rgb(0x33cc33), "サブメニューが親メニューの左に折り返していない");
+
+    vptr(VPTR, &ops(&[("abs", x + 240, y + 150), ("click", 272, 0), ("sleep", 100, 0)]));
+    assert_eq!(h.expect("BUTTON", T), format!("BUTTON {sub} 60 70"), "X 窓が折り返した位置へ動いていない");
+
+    kill_titled("edge");
+    h.expect("DELETE", T);
+    assert_eq!(h.wait_exit(T), Some(0), "wl-shell が途中で終わった");
+}
+
 /// popup の木の規則 1: 子が載ったまま親の popup を下ろす / popup を開いたままエディタを閉じる、の後も
 /// 接続 B が切れず、次の窓を出せる。
 #[test]

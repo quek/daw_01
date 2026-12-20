@@ -29,10 +29,10 @@ impl Dispatch2<wl_pointer::WlPointer, Shell> for PtrData {
                 tracing::debug!(serial, surface_x, surface_y, "parent pointer enter");
                 s.p.enter_serial = Some(serial);
                 s.pointer_target = s.target_of(&surface);
-                if let Some(t) = &s.pointer_target
-                    && !t.is_override_redirect()
+                if let Some(xid) = s.pointer_target.as_ref().map(|t| t.window_id())
+                    && s.is_toplevel(xid)
                 {
-                    s.last_toplevel = Some(t.window_id());
+                    s.last_toplevel = Some(xid);
                 }
                 s.pointer_motion(surface_x, surface_y, 0);
             }
@@ -149,7 +149,7 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for KbData {
                 if let Some(t) = &target {
                     // X の focus を移す (JUCE のメニューは X の FocusIn / FocusOut で開閉が決まる。§6.4)。
                     let _ = t.set_activated(true);
-                    if !t.is_override_redirect() {
+                    if s.is_toplevel(t.window_id()) {
                         s.last_toplevel = Some(t.window_id());
                     }
                 }
@@ -178,6 +178,9 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for KbData {
     }
 }
 
+/// 先頭から pread で読む。wlroots は keyboard ごとに 1 つの fd を全 client へ何度も渡すので、file offset は共有
+/// されている (read() だと 2 回目以降が空になり BadKeymap)。仕様も v7 から「受け手は MAP_PRIVATE で mmap」で、
+/// offset に依存する読み方を禁じている。
 fn read_keymap(fd: std::os::fd::OwnedFd, size: u32) -> std::io::Result<String> {
     let mut buf = Vec::new();
     std::fs::File::from(fd).take(u64::from(size).min(KEYMAP_MAX)).read_to_end(&mut buf)?;

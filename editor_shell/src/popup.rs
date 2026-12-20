@@ -19,11 +19,23 @@ use smithay_client_toolkit::shell::xdg::window::{Window, WindowDecorations};
 use smithay_client_toolkit::shell::xdg::XdgPositioner;
 use tracing::warn;
 use x11rb::connection::Connection as _;
-use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _};
+use x11rb::protocol::xproto::{AtomEnum, ConfigureWindowAux, ConnectionExt as _};
 
 use crate::EDITOR_APP_ID;
 use crate::shell::Shell;
 use crate::wire_str::{TITLE_MAX, wire_str};
+
+x11rb::atom_manager! {
+    /// 窓の型の判定 ([`Shell::positions_itself`]) に使う atom。
+    pub(crate) MenuAtoms: MenuAtomsCookie {
+        _NET_WM_WINDOW_TYPE,
+        _NET_WM_WINDOW_TYPE_MENU,
+        _NET_WM_WINDOW_TYPE_POPUP_MENU,
+        _NET_WM_WINDOW_TYPE_DROPDOWN_MENU,
+        _NET_WM_WINDOW_TYPE_COMBO,
+        _NET_WM_WINDOW_TYPE_TOOLTIP,
+    }
+}
 
 pub(crate) enum Role {
     Toplevel(Window),
@@ -92,11 +104,48 @@ impl Shell {
         let Some(nested) = x11.wl_surface() else {
             return;
         };
-        if x11.is_override_redirect() {
+        if self.positions_itself(x11) {
             self.show_popup(x11, nested);
         } else {
             self.show_toplevel(x11, nested);
         }
+    }
+
+    /// 位置を自分で決める窓 (= 親側では popup にする): override-redirect か、_NET_WM_WINDOW_TYPE にメニュー類を含む
+    /// managed 窓。LSP Plugins のメニューは managed で、型を `NORMAL, MENU, POPUP_MENU` の順に並べる。smithay の
+    /// `X11Surface::window_type` は最初に分かった型 (NORMAL) しか返さないので、リスト全体を自分で読む。
+    pub(crate) fn positions_itself(&self, x11: &X11Surface) -> bool {
+        x11.is_override_redirect() || self.is_menu_like(x11.window_id())
+    }
+
+    fn is_menu_like(&self, xid: u32) -> bool {
+        let (Some(conn), Some(a)) = (&self.x_conn, &self.menu_atoms) else {
+            return false;
+        };
+        let reply = match conn.get_property(false, xid, a._NET_WM_WINDOW_TYPE, AtomEnum::ATOM, 0, 32) {
+            Ok(cookie) => cookie.reply(),
+            Err(e) => Err(e.into()),
+        };
+        let reply = match reply {
+            Ok(r) => r,
+            Err(e) => {
+                warn!(%e, xid, "_NET_WM_WINDOW_TYPE を読めない");
+                return false;
+            }
+        };
+        let menu = [
+            a._NET_WM_WINDOW_TYPE_MENU,
+            a._NET_WM_WINDOW_TYPE_POPUP_MENU,
+            a._NET_WM_WINDOW_TYPE_DROPDOWN_MENU,
+            a._NET_WM_WINDOW_TYPE_COMBO,
+            a._NET_WM_WINDOW_TYPE_TOOLTIP,
+        ];
+        reply.value32().is_some_and(|mut types| types.any(|t| menu.contains(&t)))
+    }
+
+    /// 親側で toplevel として出している X 窓か (popup ではない)。
+    pub(crate) fn is_toplevel(&self, xid: u32) -> bool {
+        self.wins.iter().any(|w| w.xid == xid && w.popup_parent().is_none())
     }
 
     fn show_toplevel(&mut self, x11: &X11Surface, nested: NestedSurface) {
@@ -124,7 +173,7 @@ impl Shell {
 
     fn show_popup(&mut self, x11: &X11Surface, nested: NestedSurface) {
         let geo = x11.last_configure();
-        let Some(parent_idx) = self.popup_parent_for(&geo) else {
+        let Some(parent_idx) = self.popup_parent_of(x11, &geo) else {
             // 規則 4: 親が map されるまで保留する。
             if !self.pending_popups.iter().any(|p| p == x11) {
                 self.pending_popups.push(x11.clone());
@@ -160,6 +209,15 @@ impl Shell {
             has_content: false,
             last_configured_size: None,
         });
+    }
+
+    /// popup の親: WM_TRANSIENT_FOR が入れ子で map されている窓を指していればそれ (サブメニュー → 親メニュー)。
+    /// まだ親側に出ていなければ None (保留)。指していなければ [`Self::popup_parent_for`]。
+    fn popup_parent_of(&self, x11: &X11Surface, geo: &Rectangle<i32, Logical>) -> Option<usize> {
+        match x11.is_transient_for() {
+            Some(t) if self.mapped.contains(&t) => self.wins.iter().position(|w| w.xid == t && w.has_content),
+            _ => self.popup_parent_for(geo),
+        }
     }
 
     /// popup の親: 重なっている一番上の popup、無ければ直近に hover / focus した toplevel、それも無ければ最後の
@@ -292,17 +350,29 @@ impl Shell {
 }
 
 fn set_positioner(p: &XdgPositioner, rel: (i32, i32), size: (i32, i32), parent: (i32, i32)) {
+    use xdg_positioner::{Anchor, ConstraintAdjustment as C, Gravity};
     p.set_size(size.0.max(1), size.1.max(1));
     // 規則 3: anchor rect は親の window geometry の外に出せない。
-    let ax = rel.0.clamp(0, (parent.0 - 1).max(0));
     let ay = rel.1.clamp(0, (parent.1 - 1).max(0));
-    p.set_anchor_rect(ax, ay, 1, 1);
-    p.set_anchor(xdg_positioner::Anchor::TopLeft);
-    p.set_gravity(xdg_positioner::Gravity::BottomRight);
-    p.set_offset(rel.0 - ax, rel.1 - ay);
-    p.set_constraint_adjustment(
-        xdg_positioner::ConstraintAdjustment::SlideX | xdg_positioner::ConstraintAdjustment::SlideY,
-    );
+    // 親の右 (左) に丸ごと出る popup (サブメニュー) は、親の幅いっぱいの anchor rect の右端 (左端) に付ける。
+    // 画面の端からはみ出したら FlipX で親の反対側へ折り返す (Slide だけだと親に重なる)。
+    let (ax, aw, anchor, gravity) = if rel.0 >= parent.0 {
+        (0, parent.0.max(1), Anchor::TopRight, Gravity::BottomRight)
+    } else if rel.0 + size.0 <= 0 {
+        (0, parent.0.max(1), Anchor::TopLeft, Gravity::BottomLeft)
+    } else {
+        (rel.0.clamp(0, (parent.0 - 1).max(0)), 1, Anchor::TopLeft, Gravity::BottomRight)
+    };
+    p.set_anchor_rect(ax, ay, aw, 1);
+    p.set_anchor(anchor);
+    p.set_gravity(gravity);
+    let ox = match anchor {
+        Anchor::TopRight => rel.0 - (ax + aw),
+        _ if gravity == Gravity::BottomLeft => rel.0 + size.0 - ax,
+        _ => rel.0 - ax,
+    };
+    p.set_offset(ox, rel.1 - ay);
+    p.set_constraint_adjustment(C::FlipX | C::SlideX | C::SlideY);
 }
 
 fn apply_size_hints(window: &Window, x11: &X11Surface) {

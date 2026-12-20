@@ -3,12 +3,14 @@
 //!
 //! ```text
 //! es_test_client [--size WxH] [--color RRGGBB] [--title <s>] [--title-nul] [--title-long]
-//!                [--fixed] [--popup X,Y,W,H[,RRGGBB]]... [--popup-after-ms N]
+//!                [--fixed] [--popup X,Y,W,H[,RRGGBB]]... [--menu] [--popup-after-ms N]
 //!                [--unmap-popups-after-ms N] [--exit-after-ms N] [--xdnd-target | --xdnd-reject]
 //! ```
 //! `--popup` は toplevel の左上からの位置に override-redirect の窓を出す (2 つ目以降は 1 つ前の popup の上に重なる
 //! 位置に置けば cascade になる)。`--unmap-popups-after-ms` は popup を作った順 (下から) に N ms おきに unmap する
 //! (上に子が載ったまま親を下ろす = popup の木の規則 1 の試験)。`--exit-after-ms` は N ms 後に自分で終わる。
+//! `--menu` は popup を LSP Plugins のメニューと同じ形にする: override-redirect ではない managed 窓で、
+//! _NET_WM_WINDOW_TYPE = NORMAL, MENU, POPUP_MENU、WM_TRANSIENT_FOR = 1 つ前の窓 (最初は toplevel)、大きさ固定。
 
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -38,6 +40,7 @@ mod linux {
         color: u32,
         title: Vec<u8>,
         fixed: bool,
+        menu: bool,
         popups: Vec<(i16, i16, u16, u16, u32)>,
         popup_after_ms: u64,
         unmap_popups_after_ms: Option<u64>,
@@ -52,6 +55,7 @@ mod linux {
             color: 0x3366cc,
             title: b"es_test_client".to_vec(),
             fixed: false,
+            menu: false,
             popups: Vec::new(),
             popup_after_ms: 300,
             unmap_popups_after_ms: None,
@@ -71,6 +75,7 @@ mod linux {
                 "--title-nul" => a.title = b"before\0after".to_vec(),
                 "--title-long" => a.title = vec![b'L'; 8192],
                 "--fixed" => a.fixed = true,
+                "--menu" => a.menu = true,
                 "--xdnd-target" => a.xdnd = Some(true),
                 "--xdnd-reject" => a.xdnd = Some(false),
                 "--popup-after-ms" => a.popup_after_ms = it.next().unwrap_or_default().parse().unwrap(),
@@ -110,12 +115,7 @@ mod linux {
         let delete = conn.intern_atom(false, b"WM_DELETE_WINDOW")?.reply()?.atom;
         conn.change_property32(PropMode::REPLACE, win, protocols, AtomEnum::ATOM, &[delete])?;
         if args.fixed {
-            let mut hints = WmSizeHints::new();
-            let (w, h) = (i32::from(args.size.0), i32::from(args.size.1));
-            hints.min_size = Some((w, h));
-            hints.max_size = Some((w, h));
-            hints.size = Some((WmSizeHintsSpecification::ProgramSpecified, w, h));
-            hints.set_normal_hints(&conn, win)?;
+            fix_size(&conn, win, args.size)?;
         }
         let mut xdnd = args.xdnd.map(|accept| crate::xdnd::Target::new(&conn, win, accept)).transpose()?;
         conn.map_window(win)?;
@@ -147,6 +147,25 @@ mod linux {
         }
     }
 
+    fn fix_size(conn: &impl Connection, win: Window, size: (u16, u16)) -> Result<(), Box<dyn std::error::Error>> {
+        let mut hints = WmSizeHints::new();
+        let (w, h) = (i32::from(size.0), i32::from(size.1));
+        hints.min_size = Some((w, h));
+        hints.max_size = Some((w, h));
+        hints.size = Some((WmSizeHintsSpecification::ProgramSpecified, w, h));
+        hints.set_normal_hints(conn, win)?;
+        Ok(())
+    }
+
+    /// `--menu` の窓の属性 (LSP Plugins のメニューを xprop で読んだもの)。
+    fn make_menu(conn: &impl Connection, id: Window, transient_for: Window, size: (u16, u16)) -> Result<(), Box<dyn std::error::Error>> {
+        let atom = |n: &[u8]| -> Result<u32, Box<dyn std::error::Error>> { Ok(conn.intern_atom(false, n)?.reply()?.atom) };
+        let types = [atom(b"_NET_WM_WINDOW_TYPE_NORMAL")?, atom(b"_NET_WM_WINDOW_TYPE_MENU")?, atom(b"_NET_WM_WINDOW_TYPE_POPUP_MENU")?];
+        conn.change_property32(PropMode::REPLACE, id, atom(b"_NET_WM_WINDOW_TYPE")?, AtomEnum::ATOM, &types)?;
+        conn.change_property32(PropMode::REPLACE, id, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[transient_for])?;
+        fix_size(conn, id, size)
+    }
+
     /// map の後の台本 (popup を出す → 指定があれば下ろす → 指定があれば終わる)。続けるなら true。
     fn after_mapped(conn: &impl Connection, root: Window, win: Window, args: &Args) -> Result<bool, Box<dyn std::error::Error>> {
         std::thread::sleep(std::time::Duration::from_millis(args.popup_after_ms));
@@ -174,10 +193,13 @@ mod linux {
             let id = conn.generate_id()?;
             let aux = CreateWindowAux::new()
                 .background_pixel(color)
-                .override_redirect(1)
+                .override_redirect(u32::from(!args.menu))
                 .event_mask(EventMask::BUTTON_PRESS | EventMask::EXPOSURE);
             let (rx, ry) = (origin.dst_x + x, origin.dst_y + y);
             conn.create_window(0, id, root, rx, ry, w, h, 0, WindowClass::INPUT_OUTPUT, 0, &aux)?;
+            if args.menu {
+                make_menu(conn, id, ids.last().copied().unwrap_or(win), (w, h))?;
+            }
             conn.map_window(id)?;
             conn.flush()?;
             say(format!("POPUP {id}"));

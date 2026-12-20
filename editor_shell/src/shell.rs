@@ -79,6 +79,8 @@ pub(crate) struct Shell {
     pub axis: Option<smithay::input::pointer::AxisFrame>,
     /// override-redirect 窓を動かすための :N への接続 (XWM の接続は外に出ないので別に持つ)。
     pub x_conn: Option<x11rb::rust_connection::RustConnection>,
+    /// `x_conn` で intern した窓の型の atom (`popup.rs`)。
+    pub menu_atoms: Option<crate::popup::MenuAtoms>,
     pub handle: LoopHandle<'static, Shell>,
     signal: LoopSignal,
     pub link: Link,
@@ -145,6 +147,7 @@ fn run(
         incoming: None,
         axis: None,
         x_conn: None,
+        menu_atoms: None,
         handle: handle.clone(),
         signal: event_loop.get_signal(),
         link,
@@ -240,7 +243,13 @@ impl Shell {
         info!(display_number, "XWM started");
         self.xwm = Some(wm);
         match x11rb::rust_connection::RustConnection::connect(Some(&format!(":{display_number}"))) {
-            Ok((conn, _)) => self.x_conn = Some(conn),
+            Ok((conn, _)) => {
+                match crate::popup::MenuAtoms::new(&conn).map_err(x11rb::errors::ReplyError::from).and_then(|c| c.reply()) {
+                    Ok(a) => self.menu_atoms = Some(a),
+                    Err(e) => warn!(%e, "窓の型の atom を intern できない (managed のメニューが toplevel になる)"),
+                }
+                self.x_conn = Some(conn);
+            }
             Err(e) => warn!(%e, "popup を動かす X の接続を作れない"),
         }
         bridge_ime(display_number);

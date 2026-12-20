@@ -29,9 +29,12 @@ impl XwmHandler for Shell {
             warn!(%e, "X 窓を map できない");
             return;
         }
-        let (sw, sh) = self.screen_size();
         let mut geo = window.last_configure();
-        geo.loc = (((sw - geo.size.w) / 2).max(0), ((sh - geo.size.h) / 2).max(0)).into();
+        // メニュー類は client が置いた位置のまま (親側では popup として、その位置の差で出す)。
+        if !self.positions_itself(&window) {
+            let (sw, sh) = self.screen_size();
+            geo.loc = (((sw - geo.size.w) / 2).max(0), ((sh - geo.size.h) / 2).max(0)).into();
+        }
         if let Err(e) = window.configure(geo) {
             warn!(%e, "X 窓を置けない");
         }
@@ -64,14 +67,18 @@ impl XwmHandler for Shell {
         &mut self,
         _xwm: XwmId,
         window: X11Surface,
-        _x: Option<i32>,
-        _y: Option<i32>,
+        x: Option<i32>,
+        y: Option<i32>,
         w: Option<u32>,
         h: Option<u32>,
         _reorder: Option<Reorder>,
     ) {
-        // 大きさは認め、位置は動かさない (rootless の X の位置は WM が決める)。
+        // 大きさは認め、位置は動かさない (rootless の X の位置は WM が決める)。メニュー類だけは位置も認める。
         let mut geo = window.last_configure();
+        if self.positions_itself(&window) {
+            geo.loc.x = x.unwrap_or(geo.loc.x);
+            geo.loc.y = y.unwrap_or(geo.loc.y);
+        }
         if let Some(w) = w {
             geo.size.w = i32::try_from(w).unwrap_or(i32::MAX).min(MAX_X_SIZE);
         }
