@@ -381,10 +381,8 @@ impl App {
         let area = waveform_area(screen);
         let bar_y = toolbar_y(screen);
 
-        // 1 frame に 1 回だけ take_input する。`take_input` 内部で `take_frame` が呼ばれ
-        // `primary_just_pressed`/`just_released` がリセットされるため、ここで取った
+        // 1 frame に 1 回だけ take_input し (理由は `InputAccumulator::take_input` の doc)、ここで取った
         // snapshot を drag/wheel 処理にも、Ui::frame (button click 検出含む) にも使い回す。
-        // (apply_pending_input で別途 take_frame すると button が click を検出できない)
         let input = self.input.take_input();
         let pointer = input.pointer;
 

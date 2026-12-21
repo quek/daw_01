@@ -1,5 +1,6 @@
 //! 入力状態 — `AppEvent` を蓄積してフレーム毎に Ui に渡す形にする。
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 
 use daw_ui_platform::{AppEvent, ElementState, KeyEvent, Modifiers, MouseButton, PhysicalPosition, ScrollDelta};
@@ -84,12 +85,28 @@ pub struct FrameInput {
     /// M8 Phase 32: 現在 hover 中の file 一覧 (None = hover なし)。
     /// drop target highlight に使う。consume されない (read-only)。
     pub file_hover: Option<(f32, f32)>,
+    /// ボタンの変化の後に pointer が動いてから届いた event が、次のフレームへ持ち越されている
+    /// ([`InputAccumulator`] の doc)。`UiHost::frame` はこれが立っていると次のフレームを起こす。
+    pub input_backlog: bool,
 }
 
 /// 連続フレームをまたいで保持する入力状態。
 ///
-/// 6 つの bool は primary / secondary の press / release transition + 押下中の
-/// canonical な pointer state で、`PointerFrame` と同じ理由で `struct_excessive_bools` は allow。
+/// **ボタンの変化 (press / release) は、それが起きた位置と同じフレームに載せる。** 変化が積まれた
+/// 後に pointer が動いたら (位置の違う移動 / 窓から出た)、その event から先は **種類を問わず全部**
+/// `backlog` に順に溜め、次の `take_frame` の後に取り込み直す。描画が重いと「離す → 別の場所へ
+/// 動かす」が同じフレームに入り、1 つの `pos` に畳むと release のフレームが離した後の位置を
+/// 指す。ドラッグ系 widget はそこを「離した位置」として値を確定するので、離した後の移動まで
+/// ドラッグ量に足されていた (数値欄のドラッグで変調の深さが下限に張り付いた)。
+///
+/// - 動いていなければ分けない: 同じ位置の press + release (速いクリック) は今まで通り 1 フレーム。
+///   連打で backlog が伸びて入力が遅れ続けることもない。
+/// - 持ち越し始めたらキー / IME / 修飾キー / file drag も持ち越す: pointer より後に押したキーが、
+///   pointer より前のフレームで (古い選択やフォーカスに) 効かないように順序を保つ。
+/// - 持ち越し中の連続した移動は最後の 1 つに畳む (backlog の長さはボタンの変化の数で決まる)。
+///
+/// bool は primary / secondary の press / release transition + 押下中 (`PointerFrame` と同じ
+/// canonical な pointer state) と file drag の有無で、`struct_excessive_bools` は allow。
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Default)]
 pub struct InputAccumulator {
@@ -116,6 +133,8 @@ pub struct InputAccumulator {
     file_drag_active: bool,
     /// file drag の最後の位置。pointer とは別に持つ (drag 中は OS が pointer を握る)。
     file_drag_pos: Option<(f32, f32)>,
+    /// このフレームのボタンの変化の後に pointer が動いてから届いた event (型の doc)。
+    backlog: VecDeque<AppEvent>,
 }
 
 impl InputAccumulator {
@@ -125,6 +144,10 @@ impl InputAccumulator {
 
     /// プラットフォームから受け取ったイベントを取り込む。
     pub fn ingest(&mut self, ev: &AppEvent) {
+        if !self.backlog.is_empty() || (self.has_button_transition() && self.moves_pointer(ev)) {
+            self.defer(ev);
+            return;
+        }
         match ev {
             AppEvent::PointerMoved(PhysicalPosition { x, y }) => {
                 self.cur_pos = Some((*x as f32, *y as f32));
@@ -227,8 +250,39 @@ impl InputAccumulator {
         }
     }
 
+    /// `ev` が pointer の位置を変えるか (ボタンの変化の後なら次のフレームへ持ち越す起点)。
+    fn moves_pointer(&self, ev: &AppEvent) -> bool {
+        match ev {
+            AppEvent::PointerMoved(PhysicalPosition { x, y }) => self.cur_pos != Some((*x as f32, *y as f32)),
+            AppEvent::PointerLeft => self.cur_pos.is_some(),
+            _ => false,
+        }
+    }
+
+    /// 次のフレームへ持ち越す。続けて来た移動は最後の 1 つだけ残す (途中の位置はどのフレームにも載らない)。
+    fn defer(&mut self, ev: &AppEvent) {
+        if matches!(ev, AppEvent::PointerMoved(_))
+            && let Some(last @ AppEvent::PointerMoved(_)) = self.backlog.back_mut()
+        {
+            *last = ev.clone();
+            return;
+        }
+        self.backlog.push_back(ev.clone());
+    }
+
+    fn has_button_transition(&self) -> bool {
+        self.pending_just_pressed
+            || self.pending_just_released
+            || self.pending_secondary_just_pressed
+            || self.pending_secondary_just_released
+    }
+
     /// フレーム頭で pointer snapshot を取り、just_pressed/just_released とスクロール累積をリセット。
-    pub fn take_frame(&mut self) -> PointerFrame {
+    /// 持ち越していた event は snapshot の後に取り込み直す (また変化が来ればそこで止まる)。
+    /// 2 つ目の値は、取り込み直した event があったか (まだどのフレームにも載っていないので、
+    /// 次のフレームが要る)。
+    fn take_frame(&mut self) -> (PointerFrame, bool) {
+        let carried = !self.backlog.is_empty();
         let frame = PointerFrame {
             pos: self.cur_pos,
             primary_just_pressed: self.pending_just_pressed,
@@ -245,23 +299,17 @@ impl InputAccumulator {
         self.pending_secondary_just_pressed = false;
         self.pending_secondary_just_released = false;
         self.accumulated_scroll = (0.0, 0.0);
-        frame
-    }
-
-    /// このフレーム分の蓄積されたキー入力イベントを取り出す。
-    /// 取り出すと内部のバッファは空になる (フレーム間で持ち越さない)。
-    pub fn take_keyboard_events(&mut self) -> Vec<KeyEvent> {
-        std::mem::take(&mut self.pending_keys)
-    }
-
-    /// このフレーム分の蓄積された IME イベントを取り出す。
-    pub fn take_ime_events(&mut self) -> Vec<ImeEvent> {
-        std::mem::take(&mut self.pending_ime)
+        for ev in std::mem::take(&mut self.backlog) {
+            self.ingest(&ev);
+        }
+        (frame, carried)
     }
 
     /// pointer / keyboard / ime / file drop をまとめて取り出す。`UiHost::frame` への引数として渡す。
+    /// **1 フレームに 1 回だけ呼ぶ**。持ち越した event は呼ぶたびに次の snapshot へ進むので、2 回
+    /// 呼ぶと持ち越した press / release が 2 回目の側に載り、1 回目を読んだ処理が見落とす。
     pub fn take_input(&mut self) -> FrameInput {
-        let pointer = self.take_frame();
+        let (pointer, input_backlog) = self.take_frame();
         let file_drop = if self.pending_file_drops.is_empty() {
             None
         } else {
@@ -278,10 +326,106 @@ impl InputAccumulator {
         };
         FrameInput {
             pointer,
-            keyboard: self.take_keyboard_events(),
-            ime: self.take_ime_events(),
+            keyboard: std::mem::take(&mut self.pending_keys),
+            ime: std::mem::take(&mut self.pending_ime),
             file_drop,
             file_hover,
+            input_backlog,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn moved(x: f64, y: f64) -> AppEvent {
+        AppEvent::PointerMoved(PhysicalPosition { x, y })
+    }
+
+    fn left(state: ElementState) -> AppEvent {
+        AppEvent::PointerInput { button: MouseButton::Left, state }
+    }
+
+    /// 描画が重く「押す → 動かす → 離す → 別の場所へ動かす」が 1 フレームに入っても、
+    /// ボタンの変化ごとにフレームを分け、各変化のフレームはその時点の位置を指す。
+    #[test]
+    fn button_transitions_split_frames_at_their_own_position() {
+        let mut acc = InputAccumulator::new();
+        for ev in [
+            moved(10.0, 10.0),
+            left(ElementState::Pressed),
+            moved(30.0, 10.0),
+            left(ElementState::Released),
+            moved(300.0, 300.0),
+        ] {
+            acc.ingest(&ev);
+        }
+
+        let f1 = acc.take_input();
+        assert_eq!(f1.pointer.pos, Some((10.0, 10.0)));
+        assert!(f1.pointer.primary_just_pressed && f1.pointer.primary_pressed);
+        assert!(f1.input_backlog);
+
+        let f2 = acc.take_input();
+        assert_eq!(f2.pointer.pos, Some((30.0, 10.0)), "release のフレームは離した位置");
+        assert!(f2.pointer.primary_just_released && !f2.pointer.primary_pressed);
+        assert!(f2.input_backlog);
+
+        let f3 = acc.take_input();
+        assert_eq!(f3.pointer.pos, Some((300.0, 300.0)));
+        assert!(!f3.pointer.primary_just_pressed && !f3.pointer.primary_just_released);
+        assert!(!f3.input_backlog);
+    }
+
+    /// 動かずに押して離す (速いクリック) は今まで通り 1 フレームに載る。連打しても溜まらない。
+    #[test]
+    fn click_without_move_stays_in_one_frame() {
+        let mut acc = InputAccumulator::new();
+        acc.ingest(&moved(5.0, 5.0));
+        for _ in 0..3 {
+            acc.ingest(&left(ElementState::Pressed));
+            acc.ingest(&left(ElementState::Released));
+        }
+        let f = acc.take_input();
+        assert!(f.pointer.primary_just_pressed && f.pointer.primary_just_released);
+        assert!(!f.pointer.primary_pressed);
+        assert!(!f.input_backlog);
+    }
+
+    /// 持ち越し始めたら、後から押したキーも同じ順で次のフレームへ (pointer より前に効かない)。
+    /// 持ち越し中の連続した移動は最後の 1 つに畳む。
+    #[test]
+    fn keys_after_deferred_move_follow_it() {
+        let mut acc = InputAccumulator::new();
+        acc.ingest(&moved(5.0, 5.0));
+        acc.ingest(&left(ElementState::Pressed));
+        acc.ingest(&left(ElementState::Released));
+        for i in 0..50 {
+            acc.ingest(&moved(100.0 + f64::from(i), 100.0));
+        }
+        acc.ingest(&AppEvent::ModifiersChanged(Modifiers { ctrl: true, ..Modifiers::default() }));
+        assert_eq!(acc.backlog.len(), 2, "移動 50 回は 1 つに畳む");
+
+        let f1 = acc.take_input();
+        assert_eq!(f1.pointer.pos, Some((5.0, 5.0)));
+        assert!(!f1.pointer.modifiers.ctrl, "後から押した Ctrl は click のフレームに付かない");
+        assert!(f1.input_backlog);
+
+        let f2 = acc.take_input();
+        assert_eq!(f2.pointer.pos, Some((149.0, 100.0)));
+        assert!(f2.pointer.modifiers.ctrl);
+        assert!(!f2.input_backlog);
+    }
+
+    /// ボタンの変化が無ければ移動は今まで通り 1 フレームに畳む (持ち越さない)。
+    #[test]
+    fn moves_without_transition_coalesce() {
+        let mut acc = InputAccumulator::new();
+        acc.ingest(&moved(1.0, 1.0));
+        acc.ingest(&moved(2.0, 2.0));
+        let f = acc.take_input();
+        assert_eq!(f.pointer.pos, Some((2.0, 2.0)));
+        assert!(!f.input_backlog);
     }
 }

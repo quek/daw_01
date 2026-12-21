@@ -497,6 +497,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
         F: for<'a> FnOnce(&'a M, &mut Ui<'a, M>),
     {
         let pointer = input.pointer;
+        let input_backlog = input.input_backlog;
         let edits = self.frame_to_edits_with_fonts(&*model, scene, screen, input, font_system, f);
         let had_edits = !edits.is_empty();
 
@@ -532,9 +533,11 @@ impl<M: ?Sized + 'static> UiHost<M> {
             req(self.last_text_document.as_ref());
         }
 
-        // 自動 redraw の発火条件: edits / focus 変化 / widget からの request_redraw (最後だけが抑止の対象)。
+        // 自動 redraw の発火条件: edits / focus 変化 / 持ち越した pointer の event / widget からの
+        // request_redraw (最後だけが抑止の対象)。
         if had_edits
             || self.focus_changed_in_last_frame
+            || input_backlog
             || (self.redraw_requested_in_last_frame && !self.redraw_suppressed)
         {
             (self.redraw_request)();
@@ -549,7 +552,8 @@ impl<M: ?Sized + 'static> UiHost<M> {
     /// - 戻り値の `Vec<Edit<M>>` は **apply されていない**。 caller が `apply` を呼ぶ責任を負う。
     ///   並びがそのまま適用順: prelude ([`Ui::push_prelude_edit`](crate::edit)、push 順) → 通常
     ///   ([`Ui::push_edit`]、push 順)。 caller は並べ替えずに先頭から apply すること。
-    /// - **自動 `request_redraw` は呼ばれない**。 caller が edits 検出時に手動で
+    /// - **自動 `request_redraw` は呼ばれない**。 caller が edits 検出時と、渡した
+    ///   [`FrameInput::input_backlog`] が立っているとき (持ち越した入力が残っている) に手動で
     ///   `WindowBackend::request_redraw` を呼ぶ責任を負う。
     /// - undo/redo / clipboard write / dialog 同期実行 など `Edit` 以外の副作用は
     ///   **発火しない** (transient フィールドは累積せず冒頭で `clear()` されるので leak はないが、
@@ -589,7 +593,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
         F: for<'a> FnOnce(&'a M, &mut Ui<'a, M>),
     {
         let mut edits: Vec<Edit<M>> = Vec::new();
-        let FrameInput { pointer, keyboard, ime, file_drop, file_hover } = input;
+        let FrameInput { pointer, keyboard, ime, file_drop, file_hover, input_backlog: _ } = input;
         let mut keyboard_events = keyboard;
         let mut ime_events = ime;
 

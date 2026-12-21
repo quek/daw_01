@@ -17,8 +17,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use daw_ui_core::{
-    ChannelLayout, InputAccumulator, SampleSlices, UiHost, ViewportState1D, WaveformRenderMode,
-    WaveformSource, WaveformStyle, WaveformView,
+    ChannelLayout, FrameInput, InputAccumulator, PointerFrame, SampleSlices, UiHost, ViewportState1D,
+    WaveformRenderMode, WaveformSource, WaveformStyle, WaveformView,
 };
 use daw_ui_platform::{
     AppEvent, AppHost, ElementState, Modifiers, PhysicalSize, ScrollDelta,
@@ -174,9 +174,8 @@ impl App {
         }
     }
 
-    fn apply_pending_input(&mut self, screen: PhysicalSize) {
+    fn apply_pending_input(&mut self, screen: PhysicalSize, pointer: PointerFrame) {
         let area = waveform_area(screen);
-        let pointer = self.input.take_frame();
 
         // --- drag 開始 ---
         if pointer.primary_just_pressed
@@ -247,11 +246,10 @@ impl App {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn build_ui(&mut self) {
+    fn build_ui(&mut self, input: FrameInput) {
         self.scene.clear();
         let screen = self.renderer.size();
         let area = waveform_area(screen);
-        let input = self.input.take_input();
 
         // pending_click を消費して cursor 移動 + selection 解除
         if let Some(click_px) = self.pending_click.take() {
@@ -444,9 +442,11 @@ impl AppHost for App {
     fn on_render(&mut self) -> bool {
         let now = Instant::now();
         let screen = self.renderer.size();
-        self.apply_pending_input(screen);
+        // 1 フレームに 1 回だけ take_input する (理由は `InputAccumulator::take_input` の doc)。
+        let input = self.input.take_input();
+        self.apply_pending_input(screen, input.pointer);
         self.last_frame_start = Some(now);
-        self.build_ui();
+        self.build_ui(input);
         if let Err(e) = self.renderer.render(&self.scene) {
             eprintln!("render error: {e}");
         }
