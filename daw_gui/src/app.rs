@@ -207,6 +207,7 @@ impl AppData {
                 sampler_seconds: app_config.sampler_seconds,
                 render_ahead: app_config.render_ahead,
                 mixer_launcher_rows: app_config.mixer_launcher_rows,
+                screen_overlay_visible: app_config.screen_overlay_visible,
                 // r.md #113: 仮想鍵盤の位置 / オクターブ / ベロシティ (load 側でクランプ済)。
                 virtual_keyboard_rect: app_config.virtual_keyboard_pos.map(|[x, y]| daw_ui_renderer::Rect { x, y, w: 0.0, h: 0.0 }),
                 virtual_keyboard_base_pitch: app_config.virtual_keyboard_base_pitch,
@@ -1448,14 +1449,8 @@ impl AppData {
             AppEvent::AddTextClipAt { track, start_beat } => {
                 self.add_text_clip_to_track(track, start_beat);
             }
-            AppEvent::TogglePreviewWindow => {
-                self.ui_prefs.preview_window_visible = !self.ui_prefs.preview_window_visible;
-                self.ui_ephemeral.status_message = if self.ui_prefs.preview_window_visible {
-                    "Video preview: 表示".into()
-                } else {
-                    "Video preview: 非表示".into()
-                };
-            }
+            AppEvent::TogglePreviewWindow => self.toggle_preview_window(),
+            AppEvent::ToggleScreenOverlay => self.toggle_screen_overlay(),
             AppEvent::OpenExportMp4Dialog => {
                 self.open_export_range_picker(ExportRangeKind::Mp4);
             }

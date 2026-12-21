@@ -115,6 +115,7 @@ pub mod subprocess;
 #[cfg(test)]
 pub mod test_ffmpeg;
 pub mod theme;
+pub mod video_compositor;
 pub mod video_fx;
 pub mod view;
 /// r.md #113: 仮想鍵盤の配列 (どの PC キーが何半音か) の SSoT。

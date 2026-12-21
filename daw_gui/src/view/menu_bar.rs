@@ -285,6 +285,7 @@ pub fn draw<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) {
                 AppEvent::CloseAllPluginEditors,
             );
             event_item(m, "Video Preview", "daw.toggle_preview_window", AppEvent::TogglePreviewWindow);
+            event_item(m, "映像を画面に重ねる", "daw.toggle_screen_overlay", AppEvent::ToggleScreenOverlay);
             // resource monitor (r.md #3): status bar 常駐メーターの on/off (永続化)
             // と、 詳細パネルの開閉。
             m.item("Toggle Resource Monitor", |ui| {

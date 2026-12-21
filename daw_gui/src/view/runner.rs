@@ -30,6 +30,7 @@ use winit::window::{WindowAttributes, WindowId};
 use crate::app::{AppData, AppEvent, ClipKey};
 use crate::app_event_sender::{AppEventReceiver, AppEventSender};
 use crate::launcher_time::RowTimeline;
+use crate::video_compositor::CachedRingSlot;
 
 mod os_file_drag;
 mod preview_events;
@@ -188,7 +189,7 @@ struct RunnerState {
     /// docs/plan_video_perf.md P4: latest decoded ring snapshot per
     /// source. Populated by `drain_preview_worker_results` from the
     /// worker's `DecodedRing` messages; consulted by
-    /// `drive_preview_playback` to pick the ring slot whose
+    /// `build_frame_plan` to pick the ring slot whose
     /// `target_micros` is nearest to the current playhead. Frames are
     /// not stored here directly — only `(target_micros, slot_idx)`
     /// pairs — because the actual GPU textures live in
@@ -197,11 +198,17 @@ struct RunnerState {
         common::model::VideoSourceId,
         Vec<CachedRingSlot>,
     >,
+    /// この瞬間に映すもの (`drive_video_plan` が映像の fps で組み直す)。preview と本体の
+    /// 重ね表示が同じものを描く (`docs/plan_daw_screen_mv.md` P1)。
+    video_plan: crate::video_compositor::FramePlan,
+    /// 本体の画面に映像トラックを重ねる合成の資源 (main renderer の Device 上)。
+    /// `ui_prefs.screen_overlay_visible` の間だけ `Some` (`sync_screen_overlay`)。
+    screen_compositor: Option<crate::video_compositor::VideoCompositor>,
     /// `AppData::ui_ephemeral.project_generation` のうち、GPU 側の解放を
     /// 済ませた世代 (`release_project_scoped_gpu_state`)。
     released_project_generation: u64,
     /// docs/plan_video.md P5 perf: 直近に preview decode を駆動した時刻。
-    /// `drive_preview_playback` を `Song.video_framerate` Hz に throttle
+    /// `drive_video_plan` を `Song.video_framerate` Hz に throttle
     /// する基準。 main loop は vsync で 60fps+ 回るが、 video preview は
     /// project framerate (typically 30fps) を超えて更新する意味がないので、
     /// 余剰呼び出しを skip して同期 decode の負荷を半減する。 background
@@ -487,35 +494,6 @@ fn handle_group_drag(
     }
 }
 
-/// docs/plan_video_perf.md P4: metadata for one slot in a cached ring
-/// snapshot. The decoded frame's actual GPU texture lives in
-/// `PreviewWindowState::frame_textures` keyed by
-/// `(source_id, slot_idx)` — this struct is the lookup index the
-/// composite pass uses to find it.
-#[derive(Debug, Clone, Copy)]
-struct CachedRingSlot {
-    /// Source-side time the slot was decoded for. Used by
-    /// `nearest_ring_slot` to pick the slot closest to the current
-    /// playhead's `source_micros`.
-    target_micros: u64,
-    /// Slot index paired with `source_id` to key the GPU texture cache.
-    /// Always 0 with the libav BGRA sink (1-frame-latest per source).
-    slot_idx: u8,
-    /// Cached for the composite pass — avoids round-trip to
-    /// `frame_textures` just to read width/height.
-    width: u32,
-    height: u32,
-}
-
-/// docs/plan_video_perf.md P4: pick the slot whose `target_micros` is
-/// closest to the requested `target`. `slots` is assumed
-/// `target_micros`-ascending (= `drain_preview_worker_results`
-/// sort-by-keys before insert). Returns `None` for an empty slice;
-/// the composite pass treats that as "no frame available, skip
-/// layer".
-fn nearest_ring_slot(slots: &[CachedRingSlot], target: u64) -> Option<CachedRingSlot> {
-    slots.iter().min_by_key(|s| s.target_micros.abs_diff(target)).copied()
-}
 
 /// preview window 内で `project_resolution` を letterbox 配置したときの
 /// 描画区域 `(x, y, w, h)` (= aspect-fit、 px 単位)。 PiP rect の
@@ -948,6 +926,8 @@ impl Runner {
             preview_geometry,
             playback_worker: crate::video_playback_worker::PreviewDecodeWorker::new(),
             cached_rings: std::collections::HashMap::new(),
+            video_plan: crate::video_compositor::FramePlan::default(),
+            screen_compositor: None,
             released_project_generation: 0,
             last_preview_drive_at: None,
             // 60 uploads ≈ 2 seconds at 30fps preview, mirroring the
@@ -1220,10 +1200,18 @@ impl Runner {
         let main_result = if state.renderer.is_live() {
             Ok(())
         } else {
-            state
+            let r = state
                 .renderer
                 .recreate()
-                .map_err(|e| format!("Renderer::recreate: {e}"))
+                .map_err(|e| format!("Renderer::recreate: {e}"));
+            // 重ね表示の texture / 効果エンジンは旧 device のもの。画像は下の
+            // `rebuild_gpu_derived_caches` が、動画フレームは次の decode が戻す。
+            if r.is_ok()
+                && let Some(screen) = state.screen_compositor.as_mut()
+            {
+                screen.forget_gpu();
+            }
+            r
         };
 
         if let (Ok(()), Ok(())) = (&preview_result, &main_result) {
@@ -1273,6 +1261,7 @@ impl Runner {
         self.sync_preview_window(event_loop);
 
         let Some(state) = self.state.as_mut() else { return false };
+        Self::sync_screen_overlay(state);
         let now = Instant::now();
         // この frame の overlay / clip スピナー / engine 未接続判定が
         // すべて同じ時刻を読むよう、frame 冒頭で 1 度だけ確定する (5s 境界の食い違い回避)。
@@ -1394,8 +1383,8 @@ impl Runner {
             // window's frame_texture. When the playhead lands inside a
             // video clip, decode the corresponding source_micros frame
             // and re-upload; otherwise clear so the placeholder shows.
-            if state.preview.is_some() {
-                Self::drive_preview_playback(state);
+            if state.preview.is_some() || state.screen_compositor.is_some() {
+                Self::drive_video_plan(state);
             }
 
             // preview 窓はここでは描かず、再描画を頼むだけにする。描くのは preview 自身の
@@ -1404,7 +1393,7 @@ impl Runner {
             // 隠れている (タイル型 WM で同じフレームの裏に回る等) 間は描画そのものが来ない。
             // ここで直接 `render` すると、frame callback の来ない surface で FIFO の acquire が
             // 待たされ、main のフレームごと止まる。描く中身 (合成レイヤー / 動画フレーム) は
-            // 上の `drive_preview_playback` が preview の state に置いてあるので、遅れて描いても
+            // 上の `drive_video_plan` が runner の state に置いてあるので、遅れて描いても
             // そのときの最新が出る。同じ要求は 1 回の `RedrawRequested` に畳まれる (r.md #49 の
             // 「main の 1 フレームに preview を 2 回描く」は起きない)。
             //
@@ -1471,6 +1460,18 @@ impl Runner {
         // `flush_song_sync` より前 — 閉じる側の副作用 (変調の割り当て確定など) も
         // このフレームの LoadSong に載る。
         crate::view::scrub_gesture::sweep(&mut state.app);
+
+        // 映像トラックを UI の上に重ねる (`docs/plan_daw_screen_mv.md` P1)。UI の後に push するので
+        // 最前面に出て、入力は UI の widget にそのまま届く (= クリックは素通し)。
+        if gpu_live && let Some(compositor) = state.screen_compositor.as_mut() {
+            let composites = compositor.resolve(&state.video_plan);
+            let res = state.video_plan.project_resolution;
+            let project_box = crate::video_compositor::aspect_fit_rect(
+                (screen.width as f32, screen.height as f32),
+                (res.0 as f32, res.1 as f32),
+            );
+            compositor.draw(&mut state.renderer, &mut state.scene, &composites, &state.video_plan, project_box);
+        }
 
         // 子プロセス sync の pull 一本化 (docs/plan_arch_refactor.md §7.5): この frame の
         // user_event dispatch と ui.frame 内の view Edit がすべて適用された後・render の
@@ -1653,6 +1654,24 @@ impl Runner {
     /// Throttled to `Song.video_framerate` (typical 30fps). The main
     /// loop runs at vsync; throttling avoids spamming the worker with
     /// requests that would just overwrite each other.
+    /// 本体の重ね表示の合成資源を `ui_prefs.screen_overlay_visible` に合わせて作る / 捨てる。
+    /// 作ったときは画像をディスクから読み直す (CPU 側の staging は upload 済みで捨ててある。
+    /// preview を後から開いたときと同じ経路で、冪等)。
+    fn sync_screen_overlay(state: &mut RunnerState) {
+        match (state.app.ui_prefs.screen_overlay_visible, state.screen_compositor.is_some()) {
+            (true, false) => {
+                state.screen_compositor = Some(crate::video_compositor::VideoCompositor::new());
+                state.app.begin_asset_decode("重ね表示用の画像を読込中");
+            }
+            (false, true) => {
+                if let Some(mut compositor) = state.screen_compositor.take() {
+                    compositor.clear_all(&mut state.renderer);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// `AppData.pending_image_uploads` を drain し、staging された BGRA を
     /// **main / preview の両 renderer へそれぞれアップロード**する。
     ///
@@ -1718,20 +1737,22 @@ impl Runner {
             state.renderer.upload_texture_bgra(main_handle, bgra);
             // preview: 合成用 (開いていれば)。preview 側は自前 map が SSoT。全フレームを上げる。
             if let Some(preview) = state.preview.as_mut() {
-                preview.upload_image_bgra(image_source_id, &pixels);
+                preview.compositor.upload_image_bgra(&mut preview.renderer, image_source_id, &pixels);
+            }
+            // 本体の重ね表示 (`docs/plan_daw_screen_mv.md` P1)。サムネイル用の `image_texture_cache` とは
+            // 別に、アニメーションの全フレームを持つ。
+            if let Some(screen) = state.screen_compositor.as_mut() {
+                screen.upload_image_bgra(&mut state.renderer, image_source_id, &pixels);
             }
         }
     }
 
-    fn drive_preview_playback(state: &mut RunnerState) {
+    fn drive_video_plan(state: &mut RunnerState) {
         // Step 1: always drain results first, even on throttled
         // frames. Decoded frames are precious — uploading them is
         // cheap (GPU memcpy) and keeps the texture fresh.
         Self::drain_preview_worker_results(state);
 
-        let Some(preview) = state.preview.as_mut() else {
-            return;
-        };
         // Throttle the request side. Use a small floor (24fps =
         // ~41ms) so a malformed project framerate (0 / NaN) still
         // permits some decoding.
@@ -1748,185 +1769,25 @@ impl Runner {
         state.last_preview_drive_at = Some(now);
 
         let Some(playhead_beat) = state.app.cur.transport.playhead_beat else {
-            preview.set_track_composites(Vec::new());
+            state.video_plan = crate::video_compositor::FramePlan::default();
+            return;
+        };
+        // 何を映すかは 1 回だけ組み、preview と本体の重ね表示が同じものを描く
+        // (`docs/plan_daw_screen_mv.md` P1)。
+        state.video_plan = crate::video_compositor::build_frame_plan(
+            &state.app,
+            &state.cached_rings,
+            &state.playback_worker,
+            playhead_beat,
+        );
+        let Some(preview) = state.preview.as_mut() else {
             return;
         };
         let song = state.app.cur.song_doc.song();
         let mods = state.app.cur.transport.mod_plane.as_ref();
-        // r.md #87: 「どの行が今なにを、どの拍で映すか」の解決器。映像 / 画像 / 字幕 /
-        // グループ変換 / 映像効果が全部これを通る (書き出しは `render_video` が
-        // `LauncherSidecar` から差した `RowTimeline::with_running`)。
-        // engine の走行状態を差す (フォローアクションで移った先まで絵が追う)。
-        // publish されていない行は `RowTimeline` が `Song.launcher` へ倒す。
         let running = state.app.launcher_running_rows();
         let rows = RowTimeline::with_running(0.0, playhead_beat, &running);
-        let active = {
-            let tempo = state.app.tempo_map_cached();
-            crate::video_playback::VideoPlaybackEngine::active_sources_with_tempo(song, tempo.as_ref(), &rows)
-        };
-        let project_dir = state
-            .app
-            .cur.song_doc.file_path
-            .as_ref()
-            .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
-
-        // Ask the worker to decode the center frame of each active source (the
-        // libav BGRA sink is 1-frame-latest). Skipped when no video is active
-        // (= the worker has nothing to decode), so an image-only / text-only
-        // project doesn't request empty decodes.
-        if !active.is_empty() {
-            for frame_info in &active {
-                let Some(abs_path) = song
-                    .media
-                    .video_sources
-                    .get(&frame_info.video_source_id)
-                    .and_then(|s| s.path.resolve(project_dir.as_deref()))
-                else {
-                    tracing::warn!(
-                        video_source_id = frame_info.video_source_id,
-                        "video path unresolved (unsaved project + ProjectRelative?), \
-                         skipping layer"
-                    );
-                    continue;
-                };
-                state.playback_worker.request(
-                    frame_info.video_source_id,
-                    abs_path,
-                    frame_info.source_micros,
-                );
-            }
-        }
-
-        // 動画フレーム / PiP 画像 / テキストを
-        // **owning track ごと** に 1 枚の RGBA「トラック合成画」へ集約する。各 track の
-        // 視覚アイテムを bucket に集め、track 順 (= z 順) に 1 TrackComposite として
-        // preview に渡す。立ち絵 group の子画像は親 group の bucket へ吸収 (approach X)。
-        // 効果も配置 transform も無い track は消費側が合成往復せず直接描く (plain track の
-        // fast-path = 回帰なし・クリスプ・無コスト)。これで spatial 効果 (blur/歪み) が
-        // 個別素材でなく「トラックの最終見た目 1 枚」に正しくかかる。
-        use crate::group_compose::CompositeItem;
-        let (proj_w, proj_h) = song.video_resolution;
-        let canvas = (proj_w.max(1) as f32, proj_h.max(1) as f32);
-        let mut buckets: std::collections::HashMap<u32, Vec<CompositeItem>> =
-            std::collections::HashMap::new();
-
-        // 動画フレーム → owning track の bucket (canvas 内 aspect-fit normalized)。
-        for frame_info in active {
-            let Some(ring) = state.cached_rings.get(&frame_info.video_source_id) else {
-                continue; // worker hasn't produced a ring yet
-            };
-            let Some(slot) = nearest_ring_slot(ring, frame_info.source_micros) else {
-                continue; // ring is empty (= all slots failed to decode)
-            };
-            let key = (frame_info.video_source_id, slot.slot_idx);
-            let Some((handle, _w, _h)) = preview.frame_textures.get(&key).copied() else {
-                continue; // texture not yet imported for this slot
-            };
-            let dest = crate::group_compose::aspect_fit_norm(
-                canvas,
-                (slot.width as f32, slot.height as f32),
-            );
-            buckets.entry(frame_info.owning_track_id).or_default().push(
-                CompositeItem::Quad {
-                    texture: handle,
-                    dest,
-                    alpha: frame_info.alpha,
-                    rotation_radians: 0.0,
-                    flip_h: false,
-                    flip_v: false,
-                },
-            );
-        }
-
-        // v19 (docs/plan_tachie_group_transform.md §5.6): visual group の active
-        // transform を 1 回解決（group track id → resolved transform）。gate は
-        // `group_has_visual_content`。transform / lane 未設定の visual group も identity
-        // として含む。export と同一述語（SSoT）。
         let active_groups = crate::group_compose::active_visual_groups(song, &rows, mods);
-
-        // PiP 画像 → 親が active group ならその group bucket へ吸収、さもなくば owning
-        // track の bucket。
-        let image_frames = {
-            let tempo = state.app.tempo_map_cached();
-            crate::image_compose::active_image_sources_at(song, &rows, mods, tempo.as_ref())
-        };
-        for frame_info in image_frames {
-            // **preview 自身の** texture を引く。`image_texture_cache` は main renderer 用
-            // なので、ここで使うと renderer 間で id が別名衝突する (r.md #42 レビュー指摘)。
-            // アニメーション画像はイベント開始からの経過秒でフレームを選ぶ。
-            let Some(handle) = preview
-                .image_textures
-                .get(&frame_info.image_source_id)
-                .and_then(|t| t.handle_at(frame_info.anim_secs))
-            else {
-                continue; // texture not yet uploaded
-            };
-            let dims = song
-                .media.image_sources
-                .get(&frame_info.image_source_id)
-                .map(|s| (s.width, s.height))
-                .unwrap_or((0, 0));
-            if dims.0 == 0 || dims.1 == 0 {
-                continue;
-            }
-            let target_track = song
-                .track_by_id(frame_info.owning_track_id)
-                .and_then(|t| t.parent_group_id)
-                .filter(|g| active_groups.contains_key(g))
-                .unwrap_or(frame_info.owning_track_id);
-            buckets.entry(target_track).or_default().push(CompositeItem::Quad {
-                texture: handle,
-                dest: (frame_info.x, frame_info.y, frame_info.w, frame_info.h),
-                alpha: frame_info.alpha,
-                rotation_radians: frame_info.rotation_radians,
-                flip_h: frame_info.flip_h,
-                flip_v: frame_info.flip_v,
-            });
-        }
-
-        // テキスト → owning track の bucket (合成画に焼き込んで track 効果を乗せる)。
-        let text_frames = crate::text_compose::active_text_sources_at(song, &rows, mods);
-        for tf in text_frames {
-            buckets.entry(tf.owning_track_id).or_default().push(CompositeItem::Text(tf));
-        }
-
-        // track 順 (bottom→top = rev) に TrackComposite を構築。group track は
-        // 吸収した子 + group affine、通常 track は自分の視覚アイテム + identity 配置。
-        // 選択中 group は children 空でも bounding box 用に emit。
-        let mut composites: Vec<crate::group_compose::TrackComposite> = Vec::new();
-        // r.md #131: 実効的に無効なトラックは合成しない (選択中の Transform の枠も出さない = GPU パスを回さない)。
-        for (track, _) in song.tracks.iter().zip(song.effectively_enabled_mask()).rev().filter(|&(_, on)| on) {
-            let items = buckets.remove(&track.id).unwrap_or_default();
-            // 配置 transform は **どのトラックでも** Transform device から
-            // 解決（立ち絵 group も通常トラックも統一）。device が無ければ None = identity 配置。
-            let transform = crate::video_fx::resolve_track_transform(song, track, &rows, mods);
-            let selected = state.app.cursor_track_id() == Some(track.id);
-            if items.is_empty() && !(transform.is_some() && selected) {
-                continue;
-            }
-            let fx = crate::video_fx::resolve_track_effects(song, track, &rows, mods);
-            composites.push(crate::group_compose::TrackComposite {
-                track_id: track.id,
-                items,
-                transform,
-                fx,
-                selected,
-            });
-        }
-        // 時間系効果（ノイズ/スキャンライン等）の `P.time`（秒）。
-        // preview/export 一致のため wall-clock でなく song 時間。 tempo automation
-        // がある曲は積分写像 (constant-bpm 線形だと export = TempoMap 積分と
-        // 効果進行がズレる。 映像 source 時間の A4 と同じ扱い)。
-        let fx_secs = state.app.song_beat_to_seconds(playhead_beat);
-        preview.fx_engine.set_time(fx_secs as f32);
-        preview.set_track_composites(composites);
-        // マスター映像チェーン（master_fx_chain の映像 device）を解決して渡す。
-        // 空でなければ preview が全トラック合成画を master canvas 1 枚に集約してから適用する。
-        preview.set_master_fx(crate::video_fx::resolve_master_effects(song, &rows, mods));
-        // PiP rect の normalized 座標は project_resolution の letterbox
-        // 内で展開される (= window resize しても画像 aspect が崩れない)。
-        // Song.video_resolution を毎 frame 同期。
-        preview.set_project_resolution(song.video_resolution);
 
         // `docs/plan_image_overlay.md` §4 P5: 選択中 image event の
         // PiP rect を preview window 上に縁取り + handle で描画する。
@@ -1987,9 +1848,6 @@ impl Runner {
         if rings.is_empty() {
             return;
         }
-        let Some(preview) = state.preview.as_mut() else {
-            return; // preview window closed; drop the results.
-        };
         for ring in rings {
             let source_id = ring.source_id;
             let mut cached: Vec<CachedRingSlot> = Vec::with_capacity(ring.slots.len());
@@ -2003,7 +1861,13 @@ impl Runner {
                     slot.frame.height,
                     0_u8,
                 );
-                preview.upload_frame(source_id, slot_idx, &slot.frame);
+                // texture は窓 (Device) ごと。開いている側すべてへ同じ key で上げる。
+                if let Some(preview) = state.preview.as_mut() {
+                    preview.compositor.upload_frame(&mut preview.renderer, source_id, slot_idx, &slot.frame);
+                }
+                if let Some(screen) = state.screen_compositor.as_mut() {
+                    screen.upload_frame(&mut state.renderer, source_id, slot_idx, &slot.frame);
+                }
                 cached.push(CachedRingSlot {
                     target_micros: slot.target_micros,
                     slot_idx,
@@ -2173,8 +2037,12 @@ impl Runner {
         // preview 側のフレーム / 画像テクスチャ (`(source_id, slot)` keyed) と、
         // それを指す ring スナップショットは対で捨てる。
         if let Some(preview) = state.preview.as_mut() {
-            preview.clear_all();
+            preview.compositor.clear_all(&mut preview.renderer);
         }
+        if let Some(screen) = state.screen_compositor.as_mut() {
+            screen.clear_all(&mut state.renderer);
+        }
+        state.video_plan = crate::video_compositor::FramePlan::default();
         state.cached_rings.clear();
     }
 }

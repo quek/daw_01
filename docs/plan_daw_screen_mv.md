@@ -1,0 +1,99 @@
+# DAW の画面そのものを MV にする
+
+2026-12-21 にユーザーと確定した方針。映像トラックの合成結果 (立ち絵・画像・字幕・動画・映像効果) を
+DAW 本体の画面に透過で重ね、その画面をオフラインで書き出して MV にする。Reaper 風の動画編集で MV を
+作る代わりに、DAW を操作している画面ごと見せる。
+
+## 1. 確定した見せ方
+
+| 項目 | 決定 |
+|---|---|
+| 書き出し | オフライン。プロジェクトの fps で DAW 画面を 1 コマずつ描いてエンコードする。実時間の画面録画は OBS で足りるので作らない |
+| 画面の状態 | 最初は書き出しを始めた時点の画面で固定する (再生ヘッドとスクロールの追従だけ動く)。後で「カメラ」レーン (§5) へ広げる |
+| 重ねるもの | 今の映像トラックをそのまま使う (Transform・opacity・オートメーション)。DAW 画面がキャンバス。Video Preview 窓は残す |
+| 解像度 | 書き出しではプロジェクトの解像度で DAW 画面を描き直し、UI はその大きさに並び直す。編集中は「書き出しと同じ大きさで表示」に切り替えられる |
+| 編集中の操作 | 重ねた絵へのクリックは素通しにする。ショートカットで「配置編集モード」に入ると枠とハンドルが出てドラッグで直せる。表示の出し入れもショートカット |
+| 可視化 | ソノグラム・波形 (流れる表示) とスペクトラム・オシロ (その瞬間の表示)。映像トラックに置ける新しいクリップの種類。映す音は可視化ごとにトラックかマスター (エフェクトとフェーダーの後) |
+| 歌詞 | 漢字の歌詞が正本。ノートのかな歌詞はそこから流し込む。字幕はフレーズ 1 行のカラオケ風 |
+
+## 2. 今の作り (2026-12-22 時点)
+
+- 合成の SSoT は `group_compose::composite_and_place` で、preview (`view/preview_window.rs`) と書き出し
+  (`render_video.rs`) が共用する。GPU への依存は `video_fx::VideoFxRenderer` trait (window の `Renderer` と
+  `OffscreenRenderer` の両方が実装) で抽象化されている。
+- preview は自分の窓と wgpu Device を持つ。動画フレーム (`frame_textures`) と画像 (`image_textures`) の
+  texture はその Device にある。画像は main の Renderer にもサムネイル用に upload 済み (`drain_image_uploads`)。
+- main 窓は `UiHost::frame_with_fonts` で `state.scene` を組み、`Renderer::render` で描く
+  (`view/runner.rs` `render_frame`)。
+- 書き出しの音は `AudioCommand::ExportWav` の freewheel。動画側が live の shmem を読めないものは sidecar
+  (`.modenv` / `.launcher`) に焼く。
+- 音の取り出しは `scope_bridge` (master) と `device_scope_bridge` (device 単位、16 slot) の shmem リング。
+
+## 3. キャンバスの座標
+
+- 位置は今と同じ正規化座標 (0〜1)。基準の箱 (`project_box`) は、**UI の領域にプロジェクトの縦横比で
+  収めた箱** とする (preview の letterbox と同じ計算)。こうすると書き出し (UI = プロジェクト解像度 = 箱が
+  画面全体) と編集中で相対位置が一致する。
+- 「書き出しと同じ大きさで表示」を ON にすると、UI 自体をプロジェクト解像度で組んで窓に縮小表示し、
+  箱 = UI 全体になる。OFF のとき、窓の縦横比がプロジェクトと違えば、箱の外の UI には絵が乗らない。
+
+## 4. 段階
+
+各段階は動く状態で commit する。
+
+### P1 — 本体の画面に重ねて描く (2026-12-22 実装)
+
+- preview から「合成の状態」(`frame_textures` / `image_textures` / `track_composites` / `master_fx` /
+  `fx_engine` / `project_resolution`) を `VideoCompositor` に切り出す。描き先は `VideoFxRenderer`。
+  preview と main 窓がそれぞれ 1 つ持つ (texture は Device ごとに別)。
+- main 窓は `ui.frame` の後に、合成結果を `state.scene` の最前面へ push する。入力は UI に届くので、
+  クリックは構造的に素通しになる。
+- 動画フレームの upload 先を preview と main の両方にする (preview が閉じていても main で出る)。
+- 表示の出し入れは `Shift+F12` (View メニュー「映像を画面に重ねる」、`AppConfig::screen_overlay_visible` に保存、
+  既定は OFF)。script からは `daw.appSetScreenOverlayVisible(on)`。
+- 実装: `daw_gui/src/video_compositor.rs` (`FramePlan` / `build_frame_plan` / `VideoCompositor`)。runner は
+  `drive_video_plan` で plan を組み、`sync_screen_overlay` で合成の資源を作る / 捨て、`render_frame` で UI の後に描く。
+
+### P2 — 配置編集モード
+
+- shortcut で入る。最前面の daw-ui の widget 層として、選択中の映像トラックの枠とハンドルを出し、
+  preview と同じ drag 計算 (`group_hit_test` / `handle_group_drag` / `handle_preview_drag`) を使う。
+  モード中は、枠の外のクリックも UI に渡さない。
+
+### P3 — 画面の書き出し
+
+- 書き出し中は main の Renderer (UI の texture が有効な Device) で、プロジェクト解像度の UI を
+  `composite_scene_to_texture` に描き、readback して今のエンコーダに渡す。音は先に `ExportWav` で書く。
+- 再生ヘッドは書き出しの時刻に置き、スクロールの追従は live の再生と同じ経路で動かす。UI の状態は
+  書き出しを始めた時点のもの。
+- 「書き出しと同じ大きさで表示」の切り替え。
+
+### P4 — 可視化 (ソノグラム・波形・スペクトラム・オシロ)
+
+- `ClipContent` に可視化を足す (映す音 = `Track(id)` / `Master`、表示の種類、色・時間幅・周波数軸・
+  背景の透明度。オートメーション可)。
+- live: `device_scope_bridge` と同じ流儀のトラック単位のリングを足す。
+- 書き出し: `ExportWav` の freewheel で、可視化が映すトラックの音を sidecar に焼く。
+
+### P5 — 漢字の歌詞 (モデル)
+
+- 歌声クリップに表示用の歌詞の本文を持たせる (正本)。書式: 1 行 = 1 フレーズ、ルビは `明日(あした)`、
+  メリスマは `ー`。
+- 読みは VOICEVOX の `/audio_query` (talk) から取り、ルビで上書きする。モーラ列をノートと前から
+  突き合わせ、ノートのかな歌詞へ流し込む (`edit_song` 経由)。合わない箇所は印を付け、勝手に割り当てない。
+- ノートのかなを直接直したら本文へ書き戻す (かなの部分は本文を、漢字の読みの一部はルビを書き換える)。
+
+### P6 — 歌詞シートのパネルとピアノロール
+
+- パネル: 歌声トラックを選び、クリップを曲順に縦に並べ、見出しの下に歌詞の入力欄。不一致は波線、
+  カーソル行のノートを PR / アレンジャーで光らせる。
+- PR: ノートの上に漢字と読みを添える。
+
+### P7 — 歌詞の字幕
+
+- 映像トラックに置ける歌詞クリップ (映す歌声トラックを指す)。フレーズ 1 行、歌う位置に合わせて
+  カラオケ風に塗り替える。`ー` は出さず前の文字の塗り替えを伸ばす。見た目は今の字幕と同じ設定。
+
+## 5. 後回し
+
+- カメラ レーン: 開くパネル・スクロール・ズームを時刻つきで置く。

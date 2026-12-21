@@ -111,6 +111,9 @@ pub struct UiPrefs {
     pub render_ahead: bool,
     /// Mixer の格子の行数 (`AppConfig::mixer_launcher_rows`、境目のドラッグで変える)。
     pub mixer_launcher_rows: u32,
+    /// 映像トラックを本体の画面に重ねて描くか (`AppConfig::screen_overlay_visible`、
+    /// `docs/plan_daw_screen_mv.md` P1)。runner が見て合成の資源を作る / 捨てる。
+    pub screen_overlay_visible: bool,
 
     /// r.md #113: 仮想鍵盤ウィンドウの位置 (app_config で永続)。 `None` = 未配置
     /// (初回は画面中央下)。 サイズは固定なので rect の w / h は描画側が決める。

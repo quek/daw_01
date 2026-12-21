@@ -1354,6 +1354,8 @@ pub enum AppEvent {
     /// destroys it. P4 only opens an empty placeholder window — actual
     /// video frame composite arrives in P5/P7.
     TogglePreviewWindow,
+    /// 映像トラックを本体の画面に重ねて描くかを切り替える (`docs/plan_daw_screen_mv.md` P1)。
+    ToggleScreenOverlay,
 
     /// File menu → "Export Video..." (`docs/plan_video.md` P8). Opens
     /// a save dialog for the output mp4 path + a second open dialog

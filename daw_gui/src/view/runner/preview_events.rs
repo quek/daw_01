@@ -249,7 +249,7 @@ fn render_preview(state: &mut RunnerState) {
     let Some(preview) = state.preview.as_mut() else {
         return;
     };
-    match preview.render(&state.app.theme) {
+    match preview.render(&state.app.theme, &state.video_plan) {
         Ok(()) => state.preview_error_log.reset(),
         // 復旧は main のフレームが `is_live` を見て始めるので、main を起こすだけ。
         // ここで preview の再描画は頼まない (消失中に preview がスピンする)。

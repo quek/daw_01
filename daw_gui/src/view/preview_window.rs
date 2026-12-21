@@ -22,13 +22,15 @@ use std::sync::Arc;
 
 use daw_ui_platform::WindowBackend;
 use daw_ui_renderer::{
-    Color, GlyphArea, HAlign, RenderError, Renderer, Scene, TextureHandle, TexturedQuad, VAlign,
+    Color, GlyphArea, HAlign, RenderError, Renderer, Scene, VAlign,
 };
 use winit::dpi::LogicalSize;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{WindowAttributes, WindowId};
 
 use daw_ui_platform::WinitWindow;
+
+use crate::video_compositor::aspect_fit_rect;
 
 /// Per-window state owned by the runner while the preview is visible.
 /// Dropped (= destroys the OS window) when `AppData.preview_window_visible`
@@ -37,41 +39,9 @@ pub struct PreviewWindowState {
     pub window: Arc<WinitWindow>,
     pub renderer: Renderer<WinitWindow>,
     pub scene: Scene,
-    /// Per-`VideoSourceId` GPU texture the worker's decoded BGRA frame is
-    /// uploaded into. The main thread creates the `TextureHandle` on the first
-    /// frame (or a dimension change) and re-uses it for every subsequent frame
-    /// of the same source. Keyed by `(VideoSourceId, slot_idx)`; with the libav
-    /// BGRA sink `slot_idx` is always 0 (the per-slot lookahead ring was for the
-    /// removed HW zero-copy path). `(handle, width, height)`; widths/heights are
-    /// source-native (capped by the preview downscale), the composite pass
-    /// aspect-fits each layer independently. `clear_all` releases everything
-    /// when the preview window destructs.
-    pub frame_textures: std::collections::HashMap<
-        (common::model::VideoSourceId, u8),
-        (TextureHandle, u32, u32),
-    >,
-    /// docs/plan_image_overlay.md §P3: per-`ImageSourceId` GPU textures
-    /// backing the PiP overlay path. The import path uploads each image
-    /// once via `upload_image_bgra` (every frame of an animated image)
-    /// and the handles stay valid for the lifetime of the preview window.
-    pub image_textures: std::collections::HashMap<
-        common::model::ImageSourceId,
-        crate::image_frames::ImageTextures,
-    >,
-    /// トラック合成画リスト。runner が毎 frame
-    /// 構築し、bottom→top (track z 順) に並ぶ。各 `TrackComposite` は 1 トラックの
-    /// 動画 / PiP 画像 / テキストを `items` に持ち、`render` が:
-    /// - 効果も配置 transform も無ければ items を直接描く (plain track の fast-path)、
-    /// - さもなくば `composite_scene_to_texture` で 1 枚へ合成 → track 効果チェーンを
-    ///   `apply_chain` → 配置 transform (identity = canvas 全体 / group affine) で 1 quad push。
-    ///
-    /// 空 = placeholder text を表示。旧 `composite_layers`/`group_layers`/`text_layers` を統合。
-    pub track_composites: Vec<crate::group_compose::TrackComposite>,
-    /// マスター映像チェーン（`Song.master_fx_chain` の映像 device を
-    /// 解決した実効効果）。空でなければ `render` が全トラック合成画を project
-    /// 解像度の master canvas 1 枚に集約 → これをチェーン順 `apply_chain` → screen へ配置。
-    /// runner が毎 frame `set_master_fx` で更新。
-    pub master_fx: Vec<crate::video_fx::ResolvedEffect>,
+    /// 合成の資源 (この窓の Device 上の texture と効果エンジン)。描く中身は runner が持つ
+    /// [`FramePlan`](crate::video_compositor::FramePlan) (本体の窓と共有)。
+    pub compositor: crate::video_compositor::VideoCompositor,
     /// `docs/plan_image_automation.md` §5 / `plan_image_overlay.md` §4
     /// P5: 選択中 image event の PiP rect (normalized 0..=1)。 `Some`
     /// なら render pass が縁取り + 4 corner handle + center handle を
@@ -88,17 +58,6 @@ pub struct PreviewWindowState {
     /// 親 group の移動 / 回転 / スケールにハンドルが追従）。group の子でない
     /// 通常 image / text overlay は `None`（= `CanvasMap::project` 恒等写像）。
     pub selection_group_transform: Option<common::model::GroupTransform>,
-    /// `Song.video_resolution` の最新値 (width, height)。 PiP rect の
-    /// normalized 0..=1 座標を「window 全体」 ではなく「project
-    /// resolution が letterbox 配置された区域」 内で展開するために使う。
-    /// runner が毎 frame で `set_project_resolution` を呼んで更新。
-    /// preview window がリサイズされても画像 PiP の aspect ratio は
-    /// project resolution に固定される (= 動画と同じ aspect-fit 動作)。
-    pub project_resolution: (u32, u32),
-    /// docs/plan_video_fx.md: トラック映像効果の GPU 実行基盤。
-    /// `render` が composite layer / group layer の texture へ
-    /// チェーン順適用する (pipeline cache + ping-pong pool を frame 跨ぎ保持)。
-    pub fx_engine: crate::video_fx::VideoFxEngine,
 }
 
 // (r.md #8 F) 旧 `CompositeLayer` struct はここで定義のみで crate 内で一度も構築
@@ -172,28 +131,11 @@ impl PreviewWindowState {
             window: dwin,
             renderer,
             scene: Scene::new(),
-            frame_textures: std::collections::HashMap::new(),
-            image_textures: std::collections::HashMap::new(),
-            track_composites: Vec::new(),
-            master_fx: Vec::new(),
+            compositor: crate::video_compositor::VideoCompositor::new(),
             selection_overlay: None,
             selection_rotation_radians: 0.0,
             selection_group_transform: None,
-            // 初期値は scale_to_fit_on_screen に渡された initial_size。
-            // runner が `set_project_resolution` で `Song.video_resolution`
-            // に同期させる前に preview window が描画されても、 1920x1080
-            // 既定値があれば最初の 1 frame だけ少しズレるだけで以降は
-            // 正しい aspect になる。
-            project_resolution: initial_size,
-            fx_engine: crate::video_fx::VideoFxEngine::new(),
         })
-    }
-
-    /// `Song.video_resolution` を毎 frame 同期。 preview composite が
-    /// 画像 PiP の normalized 座標をこの解像度比で letterbox 配置するため、
-    /// runner が `set_composite_layers` の隣で呼ぶ。
-    pub fn set_project_resolution(&mut self, resolution: (u32, u32)) {
-        self.project_resolution = resolution;
     }
 
     /// Update the PiP selection overlay (= 縁取り + corner / center
@@ -213,103 +155,6 @@ impl PreviewWindowState {
         self.selection_overlay = overlay;
         self.selection_rotation_radians = rotation_radians;
         self.selection_group_transform = group_transform;
-    }
-
-    /// docs/plan_image_overlay.md §P3: upload a freshly-decoded image
-    /// into its dedicated `(ImageSourceId)` GPU textures (1 per frame for
-    /// an animated image). Idempotent — re-uploading the same id replaces
-    /// the existing textures (= reimport-after-edit case).
-    pub fn upload_image_bgra(
-        &mut self,
-        source_id: common::model::ImageSourceId,
-        pixels: &crate::image_frames::ImagePixels,
-    ) {
-        if let Some(old) = self.image_textures.remove(&source_id) {
-            for h in old.frames {
-                self.renderer.destroy_texture(h);
-            }
-        }
-        let frames = pixels
-            .frames
-            .iter()
-            .map(|bgra| {
-                let handle = self.renderer.create_texture_bgra(pixels.width, pixels.height);
-                self.renderer.upload_texture_bgra(handle, bgra);
-                handle
-            })
-            .collect();
-        self.image_textures.insert(
-            source_id,
-            crate::image_frames::ImageTextures { frames, timing: pixels.timing.clone() },
-        );
-    }
-
-    /// Upload a freshly-decoded BGRA frame into the `(source_id, slot_idx)`
-    /// cache entry. Reuses the existing `TextureHandle` when the dimensions
-    /// match (= hot path during playback); on a dimension change (= rare, would
-    /// mean the project's video sources were re-imported) destroys and
-    /// re-creates the texture for that slot.
-    ///
-    /// libav decodes every source to a system-memory BGRA8 frame — there is one
-    /// decode path now; the old zero-copy D3D11 `Shared` import went away with
-    /// Media Foundation (`docs/plan_video_decode_unify.md`). The BGRA sink is
-    /// 1-frame-latest, so the worker only ever fills slot 0.
-    pub fn upload_frame(
-        &mut self,
-        source_id: common::model::VideoSourceId,
-        slot_idx: u8,
-        frame: &crate::video_playback::DecodedFrame,
-    ) -> Option<TextureHandle> {
-        let key = (source_id, slot_idx);
-        let recreate = match self.frame_textures.get(&key) {
-            Some((_, w, h)) => *w != frame.width || *h != frame.height,
-            None => true,
-        };
-        if recreate {
-            if let Some((old, _, _)) = self.frame_textures.remove(&key) {
-                self.renderer.destroy_texture(old);
-            }
-            let h = self.renderer.create_texture_bgra(frame.width, frame.height);
-            self.frame_textures.insert(key, (h, frame.width, frame.height));
-        }
-        let handle = self
-            .frame_textures
-            .get(&key)
-            .map(|(h, _, _)| *h)
-            .expect("just inserted");
-        self.renderer.upload_texture_bgra(handle, &frame.bgra);
-        Some(handle)
-    }
-
-    /// Drop every cached frame texture and clear the composite list
-    /// (= called when the preview window is about to be destroyed so
-    /// the GPU side releases everything cleanly).
-    pub fn clear_all(&mut self) {
-        for (_, (h, _, _)) in self.frame_textures.drain() {
-            self.renderer.destroy_texture(h);
-        }
-        for (_, textures) in self.image_textures.drain() {
-            for h in textures.frames {
-                self.renderer.destroy_texture(h);
-            }
-        }
-        self.track_composites.clear();
-    }
-
-    /// トラック合成画リストを毎 frame 更新。runner が
-    /// `render` の前に bottom→top (track z 順) で渡す。旧
-    /// `set_composite_layers`/`set_group_layers`/`set_text_layers` を統合。
-    pub fn set_track_composites(
-        &mut self,
-        composites: Vec<crate::group_compose::TrackComposite>,
-    ) {
-        self.track_composites = composites;
-    }
-
-    /// マスター映像チェーンの解決済み効果を毎 frame 更新（runner）。
-    /// 空でなければ `render` が master canvas 1 枚に集約してから適用する。
-    pub fn set_master_fx(&mut self, fx: Vec<crate::video_fx::ResolvedEffect>) {
-        self.master_fx = fx;
     }
 
     /// `winit::WindowId` for routing `WindowEvent`s in the runner.
@@ -334,8 +179,8 @@ impl PreviewWindowState {
     /// - `frame_textures` / `image_textures`: 旧 device の handle なので `destroy` せずに
     ///   捨てる (死んだ store に触るだけで無意味。実体は旧 device と一緒に解放される)。
     ///   動画フレームは次の decode で、画像は `pending_image_uploads` の再投入で戻る。
-    /// - `fx_engine`: pool / pipeline / feedback history がすべて旧 device のものなので
-    ///   個別に片付けようとせず [`VideoFxEngine::new`] で丸ごと差し替える。
+    /// - 効果エンジン: pool / pipeline / feedback history がすべて旧 device のものなので
+    ///   丸ごと差し替える ([`VideoCompositor::forget_gpu`](crate::video_compositor::VideoCompositor::forget_gpu))。
     ///
     /// # Errors
     /// wgpu 再初期化に失敗 (= まだ GPU が戻っていない)。caller は backoff して再試行する。
@@ -343,11 +188,7 @@ impl PreviewWindowState {
         self.renderer
             .recreate()
             .map_err(|e| format!("preview Renderer::recreate: {e}"))?;
-        self.frame_textures.clear();
-        self.image_textures.clear();
-        self.fx_engine = crate::video_fx::VideoFxEngine::new();
-        self.track_composites.clear();
-        self.master_fx.clear();
+        self.compositor.forget_gpu();
         Ok(())
     }
 
@@ -368,16 +209,16 @@ impl PreviewWindowState {
     /// # Errors
     /// 描画できなかった理由 ([`RenderError`])。`DeviceLost` なら caller (runner) が
     /// [`Self::recreate_gpu`] を含む復旧シーケンスを駆動する。
-    pub fn render(&mut self, theme: &crate::theme::Theme) -> Result<(), RenderError> {
+    pub fn render(
+        &mut self,
+        theme: &crate::theme::Theme,
+        plan: &crate::video_compositor::FramePlan,
+    ) -> Result<(), RenderError> {
         // GPU 消失中は合成も効果適用も全部無駄 (かつ死んだ device を触る) なので、
         // scene を組む前に抜ける。復旧は runner が駆動する。
         if !self.renderer.is_live() {
             return Err(RenderError::DeviceLost);
         }
-        // 前 frame の効果 target を解放 (前 frame は末尾の render() で sample 済み)。
-        // これで今 frame の apply_chain が同寸でも別 target を払い出し、レイヤー間衝突を防ぐ
-        // (gui_01 CompositePool::end_cycle を render 冒頭で呼ぶのと同 idiom)。
-        self.fx_engine.end_frame(&mut self.renderer);
         self.scene.clear();
         let daw = &theme.daw;
         let screen = self.renderer.size();
@@ -403,15 +244,15 @@ impl PreviewWindowState {
         // が preview window 内で letterbox 配置された区域」 内の座標として
         // 扱う。 これで window resize しても画像 aspect ratio は project
         // 比 (= 動画 letterbox と同じ) に固定される。
+        let res = plan.project_resolution;
         let project_box = aspect_fit_rect(
             (screen.width as f32, screen.height as f32),
-            (
-                self.project_resolution.0 as f32,
-                self.project_resolution.1 as f32,
-            ),
+            (res.0 as f32, res.1 as f32),
         );
 
-        if self.track_composites.is_empty() {
+        let composites = self.compositor.resolve(plan);
+        self.compositor.draw(&mut self.renderer, &mut self.scene, &composites, plan, project_box);
+        if composites.is_empty() {
             // No content — show the P4 placeholder text so the user knows the
             // window is alive but waiting on a clip / playhead.
             // 「1 文字 9px」 の概算幅で中央を出すと実 advance (16 * 0.527 = 8.44px)
@@ -432,101 +273,17 @@ impl PreviewWindowState {
                 )
             });
         } else {
-            // トラック合成画を bottom→top に描く。borrow 分離のため
-            // 一旦 take して iterate。runner が毎 frame 再設定するので take しても問題ない。
-            let composites = std::mem::take(&mut self.track_composites);
-            let master_fx = std::mem::take(&mut self.master_fx);
-            if master_fx.is_empty() {
-                // 通常: 各トラック合成画を screen project_box へ直接描く（fast-path 含む）。
-                for tc in &composites {
-                    self.draw_track_composite(tc, project_box, daw);
-                }
-            } else {
-                // master 映像チェーン。全トラック合成画を project 解像度の
-                // master canvas 1 枚に集約 → master fx をチェーン順適用 → screen project_box へ
-                // 配置（export と同一 SSoT）。overlay は UI なので master fx の対象外、合成後に
-                // screen 座標で別途描く。
-                let (pw, ph) = self.project_resolution;
-                let (pw, ph) = (pw.max(1), ph.max(1));
-                let content_box = (0.0, 0.0, pw as f32, ph as f32);
-                let mut content = Scene::new();
-                for tc in &composites {
-                    crate::group_compose::composite_and_place(
-                        tc,
-                        content_box,
-                        self.project_resolution,
-                        &mut self.renderer,
-                        &mut self.fx_engine,
-                        &mut content,
-                    );
-                }
-                match self.renderer.composite_scene_to_texture(&content, pw, ph) {
-                    Ok(handle) => {
-                        let handle = self.fx_engine.apply_chain(
-                            &mut self.renderer,
-                            handle,
-                            pw,
-                            ph,
-                            &master_fx,
-                            crate::video_fx::MASTER_CHAIN_KEY,
-                        );
-                        self.scene.push_textured_quad(TexturedQuad {
-                            rect: daw_ui_renderer::Rect::new(
-                                project_box.0,
-                                project_box.1,
-                                project_box.2,
-                                project_box.3,
-                            ),
-                            texture: handle,
-                            alpha: 1.0,
-                            uv_min: (0.0, 0.0),
-                            uv_max: (1.0, 1.0),
-                            clip_rect: None,
-                            rotation_radians: 0.0,
-                            rotation_pivot: None,
-                        });
-                    }
-                    Err(e) => tracing::warn!(error = %e, "master 映像 composite 失敗"),
-                }
-                // 選択中トラックの Transform overlay を screen 座標で（master fx 後）。
-                for tc in &composites {
-                    if tc.selected && let Some(t) = tc.transform {
-                        self.draw_group_overlay(&t, project_box, daw);
-                    }
+            // 選択中 group / Transform は bounding box + handle を描く (preview のみ)。
+            // overlay は UI なので master fx の対象外、合成後に screen 座標で描く。
+            for tc in &composites {
+                if tc.selected && let Some(t) = tc.transform {
+                    self.draw_group_overlay(&t, project_box, daw);
                 }
             }
-            self.track_composites = composites;
-            self.master_fx = master_fx;
         }
-        self.draw_selection_overlay(screen.width as f32, screen.height as f32, daw);
+        self.draw_selection_overlay(project_box, daw);
 
         self.renderer.render(&self.scene)
-    }
-
-    /// 1 トラック合成画を描く。効果も配置
-    /// transform も無ければ items を直接 screen px へ描く (plain track の fast-path =
-    /// 現状維持・クリスプ・無コスト)。さもなくば items を canvas へ 1 枚合成 →
-    /// track 効果チェーンを `apply_chain` → 配置 transform (identity = canvas 全体 /
-    /// group affine = approach X) で 1 quad push。
-    fn draw_track_composite(
-        &mut self,
-        tc: &crate::group_compose::TrackComposite,
-        project_box: (f32, f32, f32, f32),
-        daw: &crate::theme::DawColors,
-    ) {
-        // 合成 + 配置は preview / export 共通の SSoT 経路（byte parity）。
-        crate::group_compose::composite_and_place(
-            tc,
-            project_box,
-            self.project_resolution,
-            &mut self.renderer,
-            &mut self.fx_engine,
-            &mut self.scene,
-        );
-        // 選択中 group / Transform は bounding box + handle を描く（preview のみ）。
-        if tc.selected && let Some(t) = tc.transform {
-            self.draw_group_overlay(&t, project_box, daw);
-        }
     }
 
     /// 選択中 group / Transform の bounding box + anchor 十字 + rotate/scale ハンドルを
@@ -611,16 +368,12 @@ impl PreviewWindowState {
     /// 旋回で `selection_rotation_radians` を反映 (= 画像と一緒に回る)。
     /// 4 corner handle / center handle / rotate handle 位置も同様に
     /// 回転後座標で描画 (`docs/plan_image_automation.md` rotation)。
-    fn draw_selection_overlay(&mut self, sw: f32, sh: f32, daw: &crate::theme::DawColors) {
+    fn draw_selection_overlay(&mut self, project_box: (f32, f32, f32, f32), daw: &crate::theme::DawColors) {
         let Some((nx, ny, nw, nh)) = self.selection_overlay else {
             return;
         };
         // PiP rect は project_resolution の letterbox 内座標系 (画像
         // 描画と同 idiom)。 window resize しても画像と縁取りが一致する。
-        let project_box = aspect_fit_rect(
-            (sw, sh),
-            (self.project_resolution.0 as f32, self.project_resolution.1 as f32),
-        );
         // 選択中 clip が active visual group の子なら group 空間へ写像する
         // （= 縁取り / ハンドルが親 group の移動・回転・スケールに追従）。
         // group の子でなければ恒等写像（canvas == project_box）で従来どおり。
@@ -724,27 +477,6 @@ impl PreviewWindowState {
                 clip_rect: None,
             });
         }
-    }
-}
-
-/// Letterbox `src` into `dst`, centering with black bars on whichever
-/// axis has slack. Returns `(x, y, w, h)` in destination coordinates.
-fn aspect_fit_rect(dst: (f32, f32), src: (f32, f32)) -> (f32, f32, f32, f32) {
-    let (dw, dh) = dst;
-    let (sw, sh) = src;
-    if sw <= 0.0 || sh <= 0.0 || dw <= 0.0 || dh <= 0.0 {
-        return (0.0, 0.0, dw.max(0.0), dh.max(0.0));
-    }
-    let dst_aspect = dw / dh;
-    let src_aspect = sw / sh;
-    if src_aspect >= dst_aspect {
-        // Source is wider — pillar-fit (top/bottom black bars).
-        let h = dw / src_aspect;
-        (0.0, (dh - h) * 0.5, dw, h)
-    } else {
-        // Source is taller — letterbox (left/right black bars).
-        let w = dh * src_aspect;
-        ((dw - w) * 0.5, 0.0, w, dh)
     }
 }
 

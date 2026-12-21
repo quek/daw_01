@@ -122,7 +122,7 @@ impl AppData {
         // preview の画像テクスチャは上で捨てられ、CPU 側の staging は upload 済みで
         // 残っていない。開いている preview にこのタブの画像を出すため、ディスクから
         // 読み直す (preview を後から開いたときと同じ経路。冪等)。
-        if self.ui_prefs.preview_window_visible {
+        if self.ui_prefs.preview_window_visible || self.ui_prefs.screen_overlay_visible {
             self.begin_asset_decode("プレビュー用の画像を読込中");
         }
         // 積算ラウドネスは「いま聴いている曲」のもの。別の曲の値を引き継がない。
