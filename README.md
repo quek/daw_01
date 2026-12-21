@@ -6,6 +6,14 @@ VOICEVOX 歌声合成を組み込んだ Rust 製 DAW。クリップベースの�
 
 設計の正本は [DESIGN.md](DESIGN.md)、開発時の不変条件は [CLAUDE.md](CLAUDE.md)。
 
+## デモ動画
+
+歌声合成と歌詞の書き換え、映像プレビューと口パク、プラグインのエディタ、音に合わせたモジュレーション、
+セッションビューのフォローアクション、ミキサー内蔵の Comp / EQ、65 トラック・2 万ノートの曲の表示を
+実際に操作して見せる (約 2 分 40 秒、YouTube)。
+
+[![daw_01 デモ動画](https://img.youtube.com/vi/hOjKUfFUxmE/maxresdefault.jpg)](https://youtu.be/hOjKUfFUxmE)
+
 ## スクリーンショット
 
 アレンジメント (クリップ / オートメーションレーン) + ミキサー + マスターの計測 + 映像プレビュー。
