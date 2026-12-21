@@ -1,0 +1,19 @@
+# デモ動画の撮影用の仮想入力 (scripts/demo_video/README.md)。実行 exe ではないので make build / release には入らない。
+[package]
+name = "vinput"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Linux でだけ中身を持つ (src/main.rs)。
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client.workspace = true
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+
+[lints]
+workspace = true

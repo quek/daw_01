@@ -6,6 +6,8 @@ members = [
     "daw_audio",
     "daw_plugin_host",
     "editor_shell",
+    # デモ動画の撮影用の仮想入力 (scripts/demo_video/README.md)
+    "scripts/demo_video/vinput",
     "ara-sys",
     "signalsmith-sys",
     # UI ライブラリ (旧 gui_01 / daw-ui)。daw_01/ui/ に統合 (subtree merge, 履歴保持)。
