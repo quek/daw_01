@@ -94,7 +94,7 @@ pub struct FrameInput {
 ///
 /// **ボタンの変化 (press / release) は、それが起きた位置と同じフレームに載せる。** 変化が積まれた
 /// 後に pointer が動いたら (位置の違う移動 / 窓から出た)、その event から先は **種類を問わず全部**
-/// `backlog` に順に溜め、次の `take_frame` の後に取り込み直す。描画が重いと「離す → 別の場所へ
+/// `backlog` に順に溜め、次の `take_input` で取り出した後に取り込み直す。描画が重いと「離す → 別の場所へ
 /// 動かす」が同じフレームに入り、1 つの `pos` に畳むと release のフレームが離した後の位置を
 /// 指す。ドラッグ系 widget はそこを「離した位置」として値を確定するので、離した後の移動まで
 /// ドラッグ量に足されていた (数値欄のドラッグで変調の深さが下限に張り付いた)。
@@ -104,6 +104,11 @@ pub struct FrameInput {
 /// - 持ち越し始めたらキー / IME / 修飾キー / file drag も持ち越す: pointer より後に押したキーが、
 ///   pointer より前のフレームで (古い選択やフォーカスに) 効かないように順序を保つ。
 /// - 持ち越し中の連続した移動は最後の 1 つに畳む (backlog の長さはボタンの変化の数で決まる)。
+///
+/// **修飾キーも同じ**: フレームの修飾キーは 1 つ (`PointerFrame::modifiers`) で、ショートカット・
+/// Ctrl+クリック・Ctrl+ホイールはそれで読む。押したキー / ボタンの変化 / ホイールが積まれた後に
+/// 修飾キーが変わったら、そこから先を持ち越す。畳むと「Ctrl を押す → Tab → Ctrl を離す」が
+/// 1 フレームに入ったとき、Tab が Ctrl なしで照合される (Ctrl+Tab がランチャーの Tab になった)。
 ///
 /// bool は primary / secondary の press / release transition + 押下中 (`PointerFrame` と同じ
 /// canonical な pointer state) と file drag の有無で、`struct_excessive_bools` は allow。
@@ -122,7 +127,7 @@ pub struct InputAccumulator {
     /// 直近の `AppEvent::ModifiersChanged` で受け取った修飾キー状態。
     /// フレームをまたいで持続する (next ModifiersChanged まで現状維持)。
     modifiers: Modifiers,
-    /// このフレーム内に蓄積されたスクロール量 (物理 px、`take_frame` で reset)。
+    /// このフレーム内に蓄積されたスクロール量 (物理 px、`take_input` で reset)。
     accumulated_scroll: (f32, f32),
     /// M8 Phase 32: このフレームに drop された file 群 (`take_input` で `FrameInput::file_drop` に
     /// 移される)。winit は file を 1 つずつ通知するのでここで蓄積。
@@ -144,7 +149,10 @@ impl InputAccumulator {
 
     /// プラットフォームから受け取ったイベントを取り込む。
     pub fn ingest(&mut self, ev: &AppEvent) {
-        if !self.backlog.is_empty() || (self.has_button_transition() && self.moves_pointer(ev)) {
+        if !self.backlog.is_empty()
+            || (self.has_button_transition() && self.moves_pointer(ev))
+            || (self.reads_modifiers() && self.changes_modifiers(ev))
+        {
             self.defer(ev);
             return;
         }
@@ -259,6 +267,18 @@ impl InputAccumulator {
         }
     }
 
+    /// `ev` が修飾キーの状態を変えるか。
+    fn changes_modifiers(&self, ev: &AppEvent) -> bool {
+        matches!(ev, AppEvent::ModifiersChanged(m) if *m != self.modifiers)
+    }
+
+    /// このフレームに、今の修飾キーと組みで読まれる入力 (押したキー / ボタンの変化 / ホイール) が積まれているか。
+    fn reads_modifiers(&self) -> bool {
+        self.has_button_transition()
+            || self.accumulated_scroll != (0.0, 0.0)
+            || self.pending_keys.iter().any(|k| k.state == ElementState::Pressed)
+    }
+
     /// 次のフレームへ持ち越す。続けて来た移動は最後の 1 つだけ残す (途中の位置はどのフレームにも載らない)。
     fn defer(&mut self, ev: &AppEvent) {
         if matches!(ev, AppEvent::PointerMoved(_))
@@ -277,13 +297,15 @@ impl InputAccumulator {
             || self.pending_secondary_just_released
     }
 
-    /// フレーム頭で pointer snapshot を取り、just_pressed/just_released とスクロール累積をリセット。
-    /// 持ち越していた event は snapshot の後に取り込み直す (また変化が来ればそこで止まる)。
-    /// 2 つ目の値は、取り込み直した event があったか (まだどのフレームにも載っていないので、
-    /// 次のフレームが要る)。
-    fn take_frame(&mut self) -> (PointerFrame, bool) {
-        let carried = !self.backlog.is_empty();
-        let frame = PointerFrame {
+    /// pointer / keyboard / ime / file drop をまとめて取り出す。`UiHost::frame` への引数として渡す。
+    /// フレームに載せる分を全部取り出してリセットしてから、持ち越していた event を取り込み直す
+    /// (また区切りが来ればそこで止まる)。取り込み直すのは必ず取り出した後: 先にすると、持ち越した
+    /// キー / IME / file drop が今のフレームの側に載る。
+    ///
+    /// **1 フレームに 1 回だけ呼ぶ**。持ち越した event は呼ぶたびに次の snapshot へ進むので、2 回
+    /// 呼ぶと持ち越した press / release が 2 回目の側に載り、1 回目を読んだ処理が見落とす。
+    pub fn take_input(&mut self) -> FrameInput {
+        let pointer = PointerFrame {
             pos: self.cur_pos,
             primary_just_pressed: self.pending_just_pressed,
             primary_just_released: self.pending_just_released,
@@ -299,17 +321,6 @@ impl InputAccumulator {
         self.pending_secondary_just_pressed = false;
         self.pending_secondary_just_released = false;
         self.accumulated_scroll = (0.0, 0.0);
-        for ev in std::mem::take(&mut self.backlog) {
-            self.ingest(&ev);
-        }
-        (frame, carried)
-    }
-
-    /// pointer / keyboard / ime / file drop をまとめて取り出す。`UiHost::frame` への引数として渡す。
-    /// **1 フレームに 1 回だけ呼ぶ**。持ち越した event は呼ぶたびに次の snapshot へ進むので、2 回
-    /// 呼ぶと持ち越した press / release が 2 回目の側に載り、1 回目を読んだ処理が見落とす。
-    pub fn take_input(&mut self) -> FrameInput {
-        let (pointer, input_backlog) = self.take_frame();
         let file_drop = if self.pending_file_drops.is_empty() {
             None
         } else {
@@ -324,20 +335,26 @@ impl InputAccumulator {
         } else {
             None
         };
-        FrameInput {
+        let input = FrameInput {
             pointer,
             keyboard: std::mem::take(&mut self.pending_keys),
             ime: std::mem::take(&mut self.pending_ime),
             file_drop,
             file_hover,
-            input_backlog,
+            // 取り込み直す分は、まだどのフレームにも載っていない (次のフレームが要る)。
+            input_backlog: !self.backlog.is_empty(),
+        };
+        for ev in std::mem::take(&mut self.backlog) {
+            self.ingest(&ev);
         }
+        input
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use daw_ui_platform::PhysicalKey;
 
     fn moved(x: f64, y: f64) -> AppEvent {
         AppEvent::PointerMoved(PhysicalPosition { x, y })
@@ -405,17 +422,73 @@ mod tests {
             acc.ingest(&moved(100.0 + f64::from(i), 100.0));
         }
         acc.ingest(&AppEvent::ModifiersChanged(Modifiers { ctrl: true, ..Modifiers::default() }));
-        assert_eq!(acc.backlog.len(), 2, "移動 50 回は 1 つに畳む");
+        acc.ingest(&key(PhysicalKey::Escape, ElementState::Pressed));
+        assert_eq!(acc.backlog.len(), 3, "移動 50 回は 1 つに畳む");
 
         let f1 = acc.take_input();
         assert_eq!(f1.pointer.pos, Some((5.0, 5.0)));
         assert!(!f1.pointer.modifiers.ctrl, "後から押した Ctrl は click のフレームに付かない");
+        assert!(f1.keyboard.is_empty(), "後から押したキーは click のフレームに載らない");
         assert!(f1.input_backlog);
 
         let f2 = acc.take_input();
         assert_eq!(f2.pointer.pos, Some((149.0, 100.0)));
         assert!(f2.pointer.modifiers.ctrl);
+        assert_eq!(f2.keyboard.len(), 1);
         assert!(!f2.input_backlog);
+    }
+
+    fn ctrl(on: bool) -> AppEvent {
+        AppEvent::ModifiersChanged(Modifiers { ctrl: on, ..Modifiers::default() })
+    }
+
+    fn key(k: PhysicalKey, state: ElementState) -> AppEvent {
+        AppEvent::Keyboard(KeyEvent { state, text: None, physical_key: k, repeat: false })
+    }
+
+    /// 「Ctrl を押す → Tab → Ctrl を離す」が 1 フレームに入っても、Tab は Ctrl と同じフレームに載る。
+    #[test]
+    fn modifier_release_after_key_goes_to_next_frame() {
+        let mut acc = InputAccumulator::new();
+        acc.ingest(&ctrl(true));
+        acc.ingest(&key(PhysicalKey::Tab, ElementState::Pressed));
+        acc.ingest(&key(PhysicalKey::Tab, ElementState::Released));
+        acc.ingest(&ctrl(false));
+
+        let f1 = acc.take_input();
+        assert!(f1.pointer.modifiers.ctrl, "Tab は Ctrl を押したまま照合される");
+        assert_eq!(f1.keyboard.len(), 2);
+        assert!(f1.input_backlog);
+
+        let f2 = acc.take_input();
+        assert!(!f2.pointer.modifiers.ctrl);
+        assert!(f2.keyboard.is_empty());
+        assert!(!f2.input_backlog);
+    }
+
+    /// Ctrl+ホイールの直後に Ctrl を離しても、そのホイールは Ctrl つきのフレームに載る。
+    #[test]
+    fn modifier_release_after_scroll_goes_to_next_frame() {
+        let mut acc = InputAccumulator::new();
+        acc.ingest(&ctrl(true));
+        acc.ingest(&AppEvent::Scroll(ScrollDelta::Lines { x: 0.0, y: -1.0 }));
+        acc.ingest(&ctrl(false));
+        let f1 = acc.take_input();
+        assert!(f1.pointer.modifiers.ctrl);
+        assert!(f1.pointer.scroll_delta.1 < 0.0);
+        assert!(!acc.take_input().pointer.modifiers.ctrl);
+    }
+
+    /// 修飾キーを先に押してからキーを押すのは、今まで通り 1 フレーム。
+    #[test]
+    fn modifier_press_before_key_stays_in_one_frame() {
+        let mut acc = InputAccumulator::new();
+        acc.ingest(&ctrl(true));
+        acc.ingest(&key(PhysicalKey::Tab, ElementState::Pressed));
+        let f = acc.take_input();
+        assert!(f.pointer.modifiers.ctrl);
+        assert_eq!(f.keyboard.len(), 1);
+        assert!(!f.input_backlog);
     }
 
     /// ボタンの変化が無ければ移動は今まで通り 1 フレームに畳む (持ち越さない)。
