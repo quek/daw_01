@@ -18,6 +18,12 @@ v() { for l in "$@"; do echo "$l" >&3; done; }
 sleep 0.6
 vw() { local id="sync$RANDOM$RANDOM"; v "$@" "sleep 0 $id"; until grep -q "ok sleep 0 $id" "$S/vin.log"; do sleep 0.02; done; }
 
+# 場面ごとのホイールの回数 (rehearse で撮って合わせる)
+SESS_ROW=${SESS_ROW:-8}     # セッションビューで行を高くする Alt+ホイール
+STRESS_ROW=${STRESS_ROW:-20} # 波形を拡大する前に行を高くする Alt+ホイール
+ZOOM_Y=${ZOOM_Y:-250}       # 拡大の中心にするトラックの y
+ZOOM_N=${ZOOM_N:-175}       # サンプル単位まで寄る Ctrl+ホイール
+
 M=$S/demo.marks
 now() { date +%s%3N; }
 cap() { echo "CAP $(now) $*" >> "$M"; }
@@ -113,8 +119,10 @@ vw "key f12"; sleep 0.6
 cap "Space|セッションビュー — ランチャーはアレンジの左と、ミキサーの上部に"
 vw "abs 150 1000" "click 272" "sleep 200" "key space"; mark SESS
 sleep 2.5
-cap "Tab|ランチャーだけの表示に広げる"
-vw "key tab"; sleep 0.6
+cap "Tab|エディタを閉じ (Alt+B)、行を高くして (Alt+ホイール)、ランチャーだけの表示に"
+vw "key b alt"; sleep 0.5
+vw "abs 1200 200" "hold alt"; for i in $(seq $SESS_ROW); do vw "wheel -1" "sleep 40"; done; vw "release"
+sleep 0.3; vw "key tab"; sleep 0.6
 # 列幅はポインタの下の列を基準に広がる。格子の左端に置いて「歌」の列を左に残す
 vw "abs 712 300" "hold ctrl"; for i in $(seq 10); do vw "wheel -1" "sleep 40"; done; vw "release"
 sleep 0.8; shot sess0
@@ -122,8 +130,10 @@ cap "Follow|フォローアクション — 16 拍で「間奏」へ、8 拍で�
 sleep 5.5; shot sess1
 sleep 4.5; shot sess2
 vw "key space"; sleep 0.5
-vw "hold ctrl"; for i in $(seq 10); do vw "wheel 1" "sleep 10"; done; vw "release"
-vw "abs 150 1000" "click 272" "sleep 200" "key tab" "sleep 200" "key tab"; sleep 0.8; shot sess3
+vw "abs 712 300" "hold ctrl"; for i in $(seq 10); do vw "wheel 1" "sleep 10"; done; vw "release"
+vw "abs 150 1000" "click 272" "sleep 200" "key tab" "sleep 200" "key tab"; sleep 0.5
+vw "abs 1200 200" "hold alt"; for i in $(seq $SESS_ROW); do vw "wheel 1" "sleep 10"; done; vw "release"
+vw "abs 150 1000" "click 272" "sleep 200" "key b alt"; sleep 0.8; shot sess3
 # --- 8. ミキサー内蔵の Comp / EQ
 cap "クリック|全チャンネルに Comp / EQ を内蔵 — 帯のクリックで全 ch 一斉に開く"
 drag 990 556 0 484 6
@@ -142,20 +152,28 @@ vw "key space"; sleep 0.4
 mark ZOOMOFF
 # --- 9. 大量のトラック
 cap "Ctrl+Tab|別タブに 65 トラック・513 クリップ・2 万ノートの曲"
-vw "abs 150 1000" "click 272" "sleep 200" "key tab ctrl"; sleep 1.5
+vw "abs 150 1000" "click 272" "sleep 200" "key tab ctrl"; sleep 1.0
+# ミキサー (B) とエディタ (Alt+B) を閉じて、アレンジに画面を使う
+vw "key b" "sleep 300" "key b alt"; sleep 0.6
 vw "key space"; sleep 0.8
 vw "abs 1100 400" "sleep 100"; for i in $(seq 30); do vw "wheel 1" "sleep 55"; done
 sleep 0.4; shot many
 for i in $(seq 30); do vw "wheel -1" "sleep 25"; done; sleep 0.5
-cap "Ctrl+ホイール|サンプル単位まで拡大 — 波形は 1/16 ずつ間引いた LOD から描く"
-vw "hold ctrl"; for i in $(seq 115); do vw "wheel -1" "sleep 25"; done; vw "release"
-sleep 1.8; shot zoom
-vw "hold ctrl"; for i in $(seq 115); do vw "wheel 1" "sleep 10"; done; vw "release"
-sleep 0.8
+cap "Ctrl+ホイール|サンプル単位まで拡大 — 寄ると 1 サンプルずつ折れ線で描く"
+vw "abs 1100 $ZOOM_Y" "hold alt"; for i in $(seq $STRESS_ROW); do vw "wheel -1" "sleep 40"; done; vw "release"
+vw "hold ctrl"; for i in $(seq $ZOOM_N); do vw "wheel -1" "sleep 15"; done; vw "release"
+sleep 2.2; shot zoom
+cap "Ctrl+ホイール|引くと 1/16 ずつ縮めた波形の階層 (LOD) から描く — 長い曲でも重くならない"
+vw "hold ctrl"; for i in $(seq $ZOOM_N); do vw "wheel 1" "sleep 20"; done; vw "release"
+sleep 0.8; shot zoomout
+vw "hold alt"; for i in $(seq $STRESS_ROW); do vw "wheel 1" "sleep 10"; done; vw "release"
+sleep 0.6
 cap "ダブルクリック|2 万ノートのピアノロール — 見えている範囲だけを二分探索で描く"
-vw "abs 1000 221" "sleep 300" "click 272" "sleep 100" "click 272"; sleep 1.5
+vw "abs 1000 221" "sleep 300" "click 272" "sleep 100" "click 272"; sleep 1.0
+# アレンジを畳んで (Ctrl+Alt+B) ピアノロールに画面を使う
+vw "abs 150 1000" "click 272" "sleep 200" "key b ctrl alt"; sleep 1.0; shot stresspr0
 # ノートは 64 小節まで。初めは 1〜37 小節が見えていて、1 ノッチ ≒ 1.25 小節 (この拡大率)
-vw "abs 1000 950" "hold shift"; for i in $(seq 20); do vw "wheel 1" "sleep 45"; done; vw "release"
+vw "abs 1000 600" "hold shift"; for i in $(seq 20); do vw "wheel 1" "sleep 45"; done; vw "release"
 sleep 0.5; shot stresspr
 cap "60fps|表示が同じなら描画命令を使い回す — 実 GPU では操作中も 60fps (この録画はソフトウェア描画)"
 vw "hold ctrl"; for i in $(seq 8); do vw "wheel -1" "sleep 60"; done; vw "release"
