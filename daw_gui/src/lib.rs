@@ -57,6 +57,7 @@ pub mod event_tabs;
 pub mod event_virtual_keyboard;
 /// r.md #158: トラックインスペクタの帯の開閉 / 表示 / 幅。
 pub mod event_inspector;
+pub mod event_video_view;
 pub mod handler;
 pub mod audio_source_cache;
 pub mod automation_label;
@@ -115,6 +116,7 @@ pub mod subprocess;
 #[cfg(test)]
 pub mod test_ffmpeg;
 pub mod theme;
+pub mod placement_edit;
 pub mod video_compositor;
 pub mod video_fx;
 pub mod view;

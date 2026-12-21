@@ -54,11 +54,19 @@ DAW 本体の画面に透過で重ね、その画面をオフラインで書き�
 - 実装: `daw_gui/src/video_compositor.rs` (`FramePlan` / `build_frame_plan` / `VideoCompositor`)。runner は
   `drive_video_plan` で plan を組み、`sync_screen_overlay` で合成の資源を作る / 捨て、`render_frame` で UI の後に描く。
 
-### P2 — 配置編集モード
+### P2 — 配置編集モード (2026-12-22 実装)
 
-- shortcut で入る。最前面の daw-ui の widget 層として、選択中の映像トラックの枠とハンドルを出し、
-  preview と同じ drag 計算 (`group_hit_test` / `handle_group_drag` / `handle_preview_drag`) を使う。
-  モード中は、枠の外のクリックも UI に渡さない。
+- `Alt+F12` (View メニュー「映像の配置を編集」、script は `daw.appSetPlacementEdit(on)`) で入る / 出る。入ると
+  重ね表示も ON にする。session-only (`UiEphemeral::placement_edit`)。
+- モード中は本体の窓のマウスボタンを全部配置編集が受ける (何も無い所のクリックで下の UI を動かさない)。
+  pointer の移動とホイールは UI にも流す。キー (ショートカット) はふだんどおり。
+- 選択中クリップ (画像 / 字幕) のハンドル → 選択中トラックの Transform の枠 → 下にある絵の順に当てる。
+  絵をクリックすると、画像 / 字幕ならそのクリップ、動画 / Transform 配置のトラックならそのトラックを選ぶ。
+  同じ当たり判定をプレビュー窓でも使う (プレビュー窓でも絵のクリックで選べるようになった)。
+- 実装: `daw_gui/src/placement_edit.rs` (`PlacementEditor` / 当たり判定 / ドラッグ / 枠の描画)。選択枠は
+  `FramePlan::selection` に載り、プレビューと本体が同じ値を描く。
+- 目印: モード中はキャンバス (書き出される範囲) の外周を描く。キャンバスいっぱいの Transform の枠は窓の縁に
+  重なって見えにくい (ハンドルも縁)。
 
 ### P3 — 画面の書き出し
 

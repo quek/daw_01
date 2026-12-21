@@ -53,6 +53,9 @@ pub enum ModRackHover {
 }
 
 pub struct UiEphemeral {
+    /// 配置編集モード (`Alt+F12`、`docs/plan_daw_screen_mv.md` P2)。runner が本体の窓の pointer を
+    /// 配置編集へ回す。session-only。
+    pub placement_edit: bool,
     /// プロジェクトが切り替わるたびに +1 される世代印。
     ///
     /// GPU テクスチャ (`video_texture_cache` / `image_texture_cache`)・

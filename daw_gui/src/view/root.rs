@@ -544,6 +544,15 @@ fn play_from_automation_editor_event(
     Some(AppEvent::PlayFromCursor { beat: clip_start + beat })
 }
 
+/// 映像の見え方: Video Preview 窓 (F12) / 本体の画面への重ね表示 (Shift+F12) / 配置編集モード (Alt+F12)
+/// (`docs/plan_daw_screen_mv.md`)。
+fn video_view_shortcuts(ui: &mut Ui<'_, AppData>) {
+    use crate::event_video_view::VideoViewEvent as V;
+    on_shortcut(ui, "daw.toggle_preview_window", AppEvent::VideoView(V::TogglePreviewWindow));
+    on_shortcut(ui, "daw.toggle_screen_overlay", AppEvent::VideoView(V::ToggleScreenOverlay));
+    on_shortcut(ui, "daw.toggle_placement_edit", AppEvent::VideoView(V::TogglePlacementEdit));
+}
+
 /// `name` の shortcut が押されたら `event` を発火する (`dispatch_shortcuts` で最も多い形)。
 fn on_shortcut(ui: &mut Ui<'_, AppData>, name: &'static str, event: AppEvent) {
     if ui.take_shortcut(name) {
@@ -1073,10 +1082,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
 
     // ----- Help -----
     on_shortcut(ui, "daw.toggle_help", AppEvent::ToggleHelp);
-    // ----- ビデオプレビューウィンドウ (F12) -----
-    on_shortcut(ui, "daw.toggle_preview_window", AppEvent::TogglePreviewWindow);
-    // ----- 映像トラックの重ね表示 (Shift+F12、docs/plan_daw_screen_mv.md P1) -----
-    on_shortcut(ui, "daw.toggle_screen_overlay", AppEvent::ToggleScreenOverlay);
+    video_view_shortcuts(ui);
     // Phase 2 PR-D 段階 1: Audio Editor 開いているとき Ctrl+D で
     // 選択中 event を Duplicate。 audio_editor_clip is None のときは
     // 消費しない (= 既存 D / Alt+D の clip duplicate と紛らわしくない

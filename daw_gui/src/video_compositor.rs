@@ -41,6 +41,8 @@ pub(crate) fn nearest_ring_slot(slots: &[CachedRingSlot], target: u64) -> Option
 pub enum PlanItem {
     Video { key: (VideoSourceId, u8), dest: (f32, f32, f32, f32), alpha: f32 },
     Image {
+        /// 配置編集のクリックで選ぶクリップ。
+        clip: crate::app::ClipKey,
         source: ImageSourceId,
         anim_secs: f64,
         dest: (f32, f32, f32, f32),
@@ -72,6 +74,8 @@ pub struct FramePlan {
     pub fx_secs: f32,
     /// `Song.video_resolution`。正規化座標はこの縦横比の箱の中で展開する。
     pub project_resolution: (u32, u32),
+    /// 選択中のクリップ (画像 / 字幕) の枠 (配置編集の描画と当たり判定が読む)。
+    pub selection: Option<crate::placement_edit::SelectionOverlay>,
 }
 
 impl FramePlan {
@@ -173,6 +177,7 @@ pub(crate) fn build_frame_plan(
             .filter(|g| active_groups.contains_key(g))
             .unwrap_or(frame_info.owning_track_id);
         buckets.entry(target_track).or_default().push(PlanItem::Image {
+            clip: crate::app::ClipKey { track_id: frame_info.owning_track_id, clip_id: frame_info.clip_id },
             source: frame_info.image_source_id,
             anim_secs: frame_info.anim_secs,
             dest: (frame_info.x, frame_info.y, frame_info.w, frame_info.h),
@@ -202,8 +207,10 @@ pub(crate) fn build_frame_plan(
         tracks.push(PlanTrack { track_id: track.id, items, transform, fx, selected });
     }
 
+    let selection = crate::placement_edit::selection_overlay(app, &active_groups);
     FramePlan {
         tracks,
+        selection,
         master_fx: crate::video_fx::resolve_master_effects(song, &rows, mods),
         // preview / export 一致のため wall-clock でなく曲の時間 (テンポ積分)。
         fx_secs: app.song_beat_to_seconds(playhead_beat) as f32,
@@ -325,7 +332,7 @@ impl VideoCompositor {
                 flip_h: false,
                 flip_v: false,
             },
-            PlanItem::Image { source, anim_secs, dest, alpha, rotation_radians, flip_h, flip_v } => CompositeItem::Quad {
+            PlanItem::Image { source, anim_secs, dest, alpha, rotation_radians, flip_h, flip_v, .. } => CompositeItem::Quad {
                 texture: self.image_textures.get(source)?.handle_at(*anim_secs)?,
                 dest: *dest,
                 alpha: *alpha,

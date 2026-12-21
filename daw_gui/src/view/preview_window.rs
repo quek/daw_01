@@ -42,22 +42,6 @@ pub struct PreviewWindowState {
     /// 合成の資源 (この窓の Device 上の texture と効果エンジン)。描く中身は runner が持つ
     /// [`FramePlan`](crate::video_compositor::FramePlan) (本体の窓と共有)。
     pub compositor: crate::video_compositor::VideoCompositor,
-    /// `docs/plan_image_automation.md` §5 / `plan_image_overlay.md` §4
-    /// P5: 選択中 image event の PiP rect (normalized 0..=1)。 `Some`
-    /// なら render pass が縁取り + 4 corner handle + center handle を
-    /// composite の上に push する。 `None` ならオーバーレイなし。
-    /// runner が毎 frame で `set_selection_overlay` を呼んで更新。
-    pub selection_overlay: Option<(f32, f32, f32, f32)>,
-    /// 選択中 image event の rotation_radians (= 縁取り + rotate handle
-    /// 描画時に rect を回転させて表示する)。 lane override 値が乗った
-    /// 結果が入る (= runner 経由)。
-    pub selection_rotation_radians: f32,
-    /// 選択中 clip が active visual group の子のとき、その親 group の解決済み
-    /// transform（`docs/plan_tachie_group_transform.md` option A）。`Some` なら
-    /// 選択オーバーレイを `CanvasMap::group` で group 空間へ写像して描く（=
-    /// 親 group の移動 / 回転 / スケールにハンドルが追従）。group の子でない
-    /// 通常 image / text overlay は `None`（= `CanvasMap::project` 恒等写像）。
-    pub selection_group_transform: Option<common::model::GroupTransform>,
 }
 
 // (r.md #8 F) 旧 `CompositeLayer` struct はここで定義のみで crate 内で一度も構築
@@ -132,29 +116,7 @@ impl PreviewWindowState {
             renderer,
             scene: Scene::new(),
             compositor: crate::video_compositor::VideoCompositor::new(),
-            selection_overlay: None,
-            selection_rotation_radians: 0.0,
-            selection_group_transform: None,
         })
-    }
-
-    /// Update the PiP selection overlay (= 縁取り + corner / center
-    /// handle 描画用)。 `None` で消す。 normalized 0..=1 座標。
-    /// `rotation_radians` は縁取りと rotate handle を回転表示するため
-    /// (= drag 中に視覚 feedback)。 `0.0` で axis-aligned 表示。
-    /// `group_transform` は選択中 clip が active visual group の子のときその
-    /// 親 group の解決済み transform（= 子枠を group 空間へ写像）。group の子で
-    /// なければ `None`（= 恒等写像で従来どおり）。overlay と同じパスで毎 frame
-    /// セットして SSoT を保つ。
-    pub fn set_selection_overlay(
-        &mut self,
-        overlay: Option<(f32, f32, f32, f32)>,
-        rotation_radians: f32,
-        group_transform: Option<common::model::GroupTransform>,
-    ) {
-        self.selection_overlay = overlay;
-        self.selection_rotation_radians = rotation_radians;
-        self.selection_group_transform = group_transform;
     }
 
     /// `winit::WindowId` for routing `WindowEvent`s in the runner.
@@ -272,211 +234,11 @@ impl PreviewWindowState {
                     daw.video_placeholder_text,
                 )
             });
-        } else {
-            // 選択中 group / Transform は bounding box + handle を描く (preview のみ)。
-            // overlay は UI なので master fx の対象外、合成後に screen 座標で描く。
-            for tc in &composites {
-                if tc.selected && let Some(t) = tc.transform {
-                    self.draw_group_overlay(&t, project_box, daw);
-                }
-            }
         }
-        self.draw_selection_overlay(project_box, daw);
+        // 選択の枠とハンドル (本体の配置編集モードと同じ描画)。
+        crate::placement_edit::draw_selection(&mut self.scene, plan, project_box, daw);
 
         self.renderer.render(&self.scene)
-    }
-
-    /// 選択中 group / Transform の bounding box + anchor 十字 + rotate/scale ハンドルを
-    /// 描く。描画 quad と同一の [`group_quad_params`](crate::group_compose::group_quad_params)
-    /// を使うので位置は完全一致（近似なし）。
-    fn draw_group_overlay(
-        &mut self,
-        t: &common::model::GroupTransform,
-        project_box: (f32, f32, f32, f32),
-        daw: &crate::theme::DawColors,
-    ) {
-        let (rx, ry, rw, rh, rot, px, py, _alpha) =
-            crate::group_compose::group_quad_params(t, project_box);
-        if rw <= 0.0 || rh <= 0.0 {
-            return;
-        }
-        let pivx = rx + px;
-        let pivy = ry + py;
-        let (sin_r, cos_r) = rot.sin_cos();
-        let rotate_pt = |sx: f32, sy: f32| -> [f32; 2] {
-            let lx = sx - pivx;
-            let ly = sy - pivy;
-            [pivx + lx * cos_r - ly * sin_r, pivy + lx * sin_r + ly * cos_r]
-        };
-        let c0 = rotate_pt(rx, ry);
-        let c1 = rotate_pt(rx + rw, ry);
-        let c2 = rotate_pt(rx + rw, ry + rh);
-        let c3 = rotate_pt(rx, ry + rh);
-        // 親グループの範囲枠。暗い映像面の上に置く極性固定トークン (r.md #48)。
-        let stroke = daw.video_group_outline;
-        let edges = vec![
-            daw_ui_renderer::LineSegment { a: c0, b: c1, color: stroke },
-            daw_ui_renderer::LineSegment { a: c1, b: c2, color: stroke },
-            daw_ui_renderer::LineSegment { a: c2, b: c3, color: stroke },
-            daw_ui_renderer::LineSegment { a: c3, b: c0, color: stroke },
-        ];
-        self.scene.push_lines(daw_ui_renderer::LineBatch {
-            segments: std::sync::Arc::from(edges),
-            line_width_px: 2.0,
-            clip_rect: None,
-        });
-        // anchor marker: pivot（= 回転・スケール中心）に小さな十字。
-        const AH: f32 = 7.0;
-        let cross = vec![
-            daw_ui_renderer::LineSegment { a: [pivx - AH, pivy], b: [pivx + AH, pivy], color: stroke },
-            daw_ui_renderer::LineSegment { a: [pivx, pivy - AH], b: [pivx, pivy + AH], color: stroke },
-        ];
-        self.scene.push_lines(daw_ui_renderer::LineBatch {
-            segments: std::sync::Arc::from(cross),
-            line_width_px: 2.0,
-            clip_rect: None,
-        });
-        // rotate handle: 上辺中点から外側 24px（runner の group_hit_test の Rotate 判定位置と一致）。
-        let top_mid = rotate_pt(rx + rw * 0.5, ry);
-        let rot_knob = rotate_pt(rx + rw * 0.5, ry - 24.0);
-        self.scene.push_lines(daw_ui_renderer::LineBatch {
-            segments: std::sync::Arc::from(vec![daw_ui_renderer::LineSegment {
-                a: top_mid,
-                b: rot_knob,
-                color: stroke,
-            }]),
-            line_width_px: 2.0,
-            clip_rect: None,
-        });
-        // handle ノブ（rotate + 4 corner scale）を小四角で描画（box 角 = Resize 判定位置）。
-        const KNOB: f32 = 9.0;
-        for [hx, hy] in [rot_knob, c0, c1, c2, c3] {
-            self.scene.push_rect(daw_ui_renderer::RectCommand {
-                rect: daw_ui_renderer::Rect::new(hx - KNOB * 0.5, hy - KNOB * 0.5, KNOB, KNOB),
-                fill: stroke,
-                border: Color::TRANSPARENT,
-                border_width: 0.0,
-                radius: [2.0; 4],
-                clip_rect: None,
-            });
-        }
-    }
-
-    /// `selection_overlay` を screen px に変換し、 縁取り + 4 corner +
-    /// center + rotate handle を scene に push する。 `selection
-    /// _overlay` が `None` ならただ早期 return。 縁取りは rect 中心
-    /// 旋回で `selection_rotation_radians` を反映 (= 画像と一緒に回る)。
-    /// 4 corner handle / center handle / rotate handle 位置も同様に
-    /// 回転後座標で描画 (`docs/plan_image_automation.md` rotation)。
-    fn draw_selection_overlay(&mut self, project_box: (f32, f32, f32, f32), daw: &crate::theme::DawColors) {
-        let Some((nx, ny, nw, nh)) = self.selection_overlay else {
-            return;
-        };
-        // PiP rect は project_resolution の letterbox 内座標系 (画像
-        // 描画と同 idiom)。 window resize しても画像と縁取りが一致する。
-        // 選択中 clip が active visual group の子なら group 空間へ写像する
-        // （= 縁取り / ハンドルが親 group の移動・回転・スケールに追従）。
-        // group の子でなければ恒等写像（canvas == project_box）で従来どおり。
-        let map = match self.selection_group_transform {
-            Some(t) => crate::group_compose::CanvasMap::group(&t, project_box),
-            None => crate::group_compose::CanvasMap::project(project_box),
-        };
-        // rect 中心 = 子 PiP 中心を canvas→screen 写像。half 寸法は canvas 軸上の
-        // 長さ（group の非一様 scale を含む）。総回転 = group 軸回転 + 子自身の
-        // 回転。child rotation = 0 + group なら厳密に回転長方形（shear なし）。
-        let (cx, cy) = map.to_screen(nx + nw * 0.5, ny + nh * 0.5);
-        let rw = nw * map.size.0;
-        let rh = nh * map.size.1;
-        let rot = map.rotation + self.selection_rotation_radians;
-        let (sin_r, cos_r) = rot.sin_cos();
-        // (cx 基準の local x, y) → screen の (px, py)。
-        let rotate = |lx: f32, ly: f32| -> (f32, f32) {
-            (cx + lx * cos_r - ly * sin_r, cy + lx * sin_r + ly * cos_r)
-        };
-        let half_w = rw * 0.5;
-        let half_h = rh * 0.5;
-        // 4 corner (回転前 local → 回転後 screen)。
-        let nw_p = rotate(-half_w, -half_h);
-        let ne_p = rotate(half_w, -half_h);
-        let se_p = rotate(half_w, half_h);
-        let sw_p = rotate(-half_w, half_h);
-        // 縁取り 4 edge を line で描画。 push_lines は 1 batch で
-        // 複数 segment OK。 LineSegment の field は `a: [f32; 2]` /
-        // `b: [f32; 2]` / `color`。
-        // 選択枠。暗い映像面の上の極性固定トークン (r.md #48)。
-        let stroke_color = daw.video_selection_stroke;
-        const STROKE_W: f32 = 2.0;
-        let edge_pts: Vec<daw_ui_renderer::LineSegment> = vec![
-            daw_ui_renderer::LineSegment {
-                a: [nw_p.0, nw_p.1],
-                b: [ne_p.0, ne_p.1],
-                color: stroke_color,
-            },
-            daw_ui_renderer::LineSegment {
-                a: [ne_p.0, ne_p.1],
-                b: [se_p.0, se_p.1],
-                color: stroke_color,
-            },
-            daw_ui_renderer::LineSegment {
-                a: [se_p.0, se_p.1],
-                b: [sw_p.0, sw_p.1],
-                color: stroke_color,
-            },
-            daw_ui_renderer::LineSegment {
-                a: [sw_p.0, sw_p.1],
-                b: [nw_p.0, nw_p.1],
-                color: stroke_color,
-            },
-        ];
-        self.scene.push_lines(daw_ui_renderer::LineBatch {
-            segments: std::sync::Arc::from(edge_pts),
-            line_width_px: STROKE_W,
-            clip_rect: None,
-        });
-        // rotate handle: 上辺中点から外側 24 px (= 回転前 (0, -half_h
-        // - 24))。 line で center と繋ぐ。
-        const ROTATE_OFFSET: f32 = 24.0;
-        let rotate_p = rotate(0.0, -half_h - ROTATE_OFFSET);
-        let top_mid = rotate(0.0, -half_h);
-        let rot_line = daw_ui_renderer::LineBatch {
-            segments: std::sync::Arc::from(vec![daw_ui_renderer::LineSegment {
-                a: [top_mid.0, top_mid.1],
-                b: [rotate_p.0, rotate_p.1],
-                color: stroke_color,
-            }]),
-            line_width_px: STROKE_W,
-            clip_rect: None,
-        };
-        self.scene.push_lines(rot_line);
-        // Corner / center / rotate handle (= 6 個)。 handle 自体は
-        // axis-aligned rect で描画 (= 回転後の中心位置に小 square)。
-        const HANDLE: f32 = 10.0;
-        // 選択ハンドルと、その縁取り (映像の上で必ず立つ純黒)。両テーマ同値の極性固定トークン。
-        let handle_color = daw.video_handle;
-        let handle_border = daw.video_handle_border;
-        let handle_centers = [
-            nw_p,
-            ne_p,
-            sw_p,
-            se_p,
-            (cx, cy),
-            rotate_p,
-        ];
-        for (hx, hy) in handle_centers {
-            self.scene.push_rect(daw_ui_renderer::RectCommand {
-                rect: daw_ui_renderer::Rect::new(
-                    hx - HANDLE * 0.5,
-                    hy - HANDLE * 0.5,
-                    HANDLE,
-                    HANDLE,
-                ),
-                fill: handle_color,
-                border: handle_border,
-                border_width: 1.0,
-                radius: [2.0; 4],
-                clip_rect: None,
-            });
-        }
     }
 }
 

@@ -190,7 +190,7 @@ pub fn spawn_orchestrator(fixture: PathBuf, proxy: AppEventSender) {
 
             // Phase 3: open the preview window. Sync pass on the next
             // frame's `sync_preview_window`.
-            if proxy.send_event(AppEvent::TogglePreviewWindow).is_err() {
+            if proxy.send_event(AppEvent::VideoView(crate::event_video_view::VideoViewEvent::TogglePreviewWindow)).is_err() {
                 fail("event loop closed before TogglePreviewWindow could be sent");
             }
             thread::sleep(Duration::from_millis(800));
@@ -294,7 +294,7 @@ pub fn spawn_text_overlay_orchestrator(proxy: AppEventSender) {
 
             // Phase 3: preview window 開く。 sync_preview_window が次
             // frame で window 生成。
-            if proxy.send_event(AppEvent::TogglePreviewWindow).is_err() {
+            if proxy.send_event(AppEvent::VideoView(crate::event_video_view::VideoViewEvent::TogglePreviewWindow)).is_err() {
                 fail("event loop closed before TogglePreviewWindow could be sent");
             }
             thread::sleep(Duration::from_millis(800));

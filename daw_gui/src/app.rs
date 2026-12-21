@@ -230,6 +230,7 @@ impl AppData {
                 sampler_secs_editing: false,
                 pending_clipboard_write: None,
                 resource_panel_open: false,
+                placement_edit: false,
                 undo_history_follow_pos: 0,
                 plugin_picker_entries,
                 plugin_picker_visible: Vec::new(),
@@ -1449,8 +1450,7 @@ impl AppData {
             AppEvent::AddTextClipAt { track, start_beat } => {
                 self.add_text_clip_to_track(track, start_beat);
             }
-            AppEvent::TogglePreviewWindow => self.toggle_preview_window(),
-            AppEvent::ToggleScreenOverlay => self.toggle_screen_overlay(),
+            AppEvent::VideoView(ev) => self.handle_video_view_event(ev),
             AppEvent::OpenExportMp4Dialog => {
                 self.open_export_range_picker(ExportRangeKind::Mp4);
             }

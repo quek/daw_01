@@ -27,9 +27,8 @@ use winit::event::{Ime as WinitIme, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{WindowAttributes, WindowId};
 
-use crate::app::{AppData, AppEvent, ClipKey};
+use crate::app::{AppData, AppEvent};
 use crate::app_event_sender::{AppEventReceiver, AppEventSender};
-use crate::launcher_time::RowTimeline;
 use crate::video_compositor::CachedRingSlot;
 
 mod os_file_drag;
@@ -221,19 +220,11 @@ struct RunnerState {
     /// confirm whether the 0.25x playback bottleneck sits in decode
     /// (worker side) or upload (main thread, this side).
     preview_upload_log_remaining: u32,
-    /// `docs/plan_image_overlay.md` §4 P5: preview window 上の cursor
-    /// 位置 (logical px、 window 左上原点)。 `WindowEvent::CursorMoved`
-    /// で更新、 drag 中に delta 計算で使う。 cursor が window 外なら
-    /// `None`。 session-only (Undo 不要)。
-    preview_cursor: Option<(f32, f32)>,
-    /// PiP rect の drag 操作中ステート (session-only)。 `Some` は
-    /// mouse button down 後 → release までの間だけ。 release で `None`
-    /// に戻す。 drag 中の cursor delta を `start_rect` に積み上げて
-    /// AppEvent::SetClipImage{X/Y/W/H} を毎フレーム発火する。
-    preview_drag: Option<PreviewDragState>,
-    /// 立ち絵 group box を preview 上で drag 中の状態（clip drag とは別経路、
-    /// `docs/plan_tachie_group_transform.md` §5.5）。
-    preview_group_drag: Option<GroupDragState>,
+    /// Video Preview 窓の配置編集 (PiP / Transform の枠のドラッグ、`placement_edit`)。
+    preview_editor: crate::placement_edit::PlacementEditor,
+    /// 本体の窓の配置編集モード (`ui_ephemeral.placement_edit` の間だけ pointer を受ける、
+    /// `docs/plan_daw_screen_mv.md` P2)。
+    screen_editor: crate::placement_edit::PlacementEditor,
     /// r.md #42: GPU 復旧の状態。`None` = 正常。
     gpu_recovery: Option<GpuRecovery>,
     /// main window の render error ログのレート制限 (秒 1 行 + 抑制件数)。
@@ -320,418 +311,6 @@ impl RenderErrorLog {
     }
 }
 
-/// preview window 上で PiP rect を drag 中の状態 (`docs/plan_image_
-/// overlay.md` §4 P5)。 cursor delta を normalized 0..=1 に変換して
-/// event の x/y/w/h に積む。
-#[derive(Debug, Clone, Copy)]
-struct PreviewDragState {
-    mode: PreviewDragMode,
-    /// drag 開始時の cursor 位置 (preview window 内 logical px)。
-    start_cursor: (f32, f32),
-    /// drag 開始時の event rect (normalized 0..=1)。 cursor delta を
-    /// この値に加減して新 rect を作る (= 累積誤差なし)。
-    start_rect: (f32, f32, f32, f32),
-    /// drag 開始時の rotation_radians (radians)。 Rotate mode で
-    /// cursor 角度との差分を取って新 rotation を計算する。
-    start_rotation_radians: f32,
-    /// drag 開始時の「rect 中心から cursor への角度」 (radians)。
-    /// Rotate mode で `current_angle - start_cursor_angle + start
-    /// _rotation` で新 rotation を出す。
-    start_cursor_angle: f32,
-    /// 操作中の image clip。 drag 中に selected_clip が切り替えられても
-    /// 当初の clip を編集対象として保持。
-    target: crate::app::ClipKey,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PreviewDragMode {
-    /// rect 全体を平行移動。
-    Move,
-    /// corner handle を引っ張ってサイズ変更。 corner: 0=NW / 1=NE /
-    /// 2=SW / 3=SE。
-    Resize { corner: u8 },
-    /// 上辺中点から 24 px 外側の rotate handle を引っ張って回転。
-    Rotate,
-}
-
-/// preview window 上で立ち絵 group box を drag 中の状態
-/// (`docs/plan_tachie_group_transform.md` §5.5)。clip drag (`PreviewDragState`)
-/// とは別経路: target は track id、編集対象は base `GroupTransform`。
-#[derive(Debug, Clone, Copy)]
-struct GroupDragState {
-    mode: PreviewDragMode,
-    start_cursor: (f32, f32),
-    /// drag 開始時の base transform（cursor delta をこれに積む = 累積誤差なし）。
-    start_transform: common::model::GroupTransform,
-    target_track_id: u32,
-    /// drag 開始時の pivot（= anchor）screen 位置。Rotate / Resize の中心。
-    pivot_screen: (f32, f32),
-    /// Rotate 用: 開始時の pivot→cursor 角度。
-    start_cursor_angle: f32,
-    /// Resize 用: 開始時の pivot→cursor 距離（uniform scale の基準）。
-    start_pivot_dist: f32,
-}
-
-/// 立ち絵 group box の handle hit-test（任意 pivot 回転に対応）。`transform`
-/// は base、`project_box` は letterbox 区域。`group_quad_params` と同一の
-/// rect / pivot / rotation を使うので overlay 描画と完全一致する。
-fn group_hit_test(
-    transform: &common::model::GroupTransform,
-    project_box: (f32, f32, f32, f32),
-    cursor: (f32, f32),
-) -> Option<PreviewDragMode> {
-    let (rx, ry, rw, rh, rot, px, py, _) =
-        crate::group_compose::group_quad_params(transform, project_box);
-    let pivx = rx + px;
-    let pivy = ry + py;
-    let (sin_r, cos_r) = rot.sin_cos();
-    let rotate = |sx: f32, sy: f32| -> (f32, f32) {
-        let lx = sx - pivx;
-        let ly = sy - pivy;
-        (pivx + lx * cos_r - ly * sin_r, pivy + lx * sin_r + ly * cos_r)
-    };
-    // rotate handle（上辺中点から 24 px 外側、回転前 y を引いてから回転）と 4 隅を、描画順
-    // (`PreviewWindowState::draw_group_overlay` = 回転 → NW → NE → SE → SW) に並べる。
-    let handles = [
-        (PreviewDragMode::Rotate, rotate(rx + rw * 0.5, ry - 24.0), HandleHit::Circle),
-        (PreviewDragMode::Resize { corner: 0 }, rotate(rx, ry), HandleHit::Square),
-        (PreviewDragMode::Resize { corner: 1 }, rotate(rx + rw, ry), HandleHit::Square),
-        (PreviewDragMode::Resize { corner: 3 }, rotate(rx + rw, ry + rh), HandleHit::Square),
-        (PreviewDragMode::Resize { corner: 2 }, rotate(rx, ry + rh), HandleHit::Square),
-    ];
-    if let Some(mode) = nearest_handle(cursor, &handles) {
-        return Some(mode);
-    }
-    let (curx, cury) = cursor;
-    // body: cursor を pivot 基準で逆回転して unrotated rect に内外判定。
-    let lx = (curx - pivx) * cos_r + (cury - pivy) * sin_r;
-    let ly = -(curx - pivx) * sin_r + (cury - pivy) * cos_r;
-    if lx >= -px && lx <= rw - px && ly >= -py && ly <= rh - py {
-        return Some(PreviewDragMode::Move);
-    }
-    None
-}
-
-/// preview の選択枠のハンドルの当たり判定の形 (半径 / 半辺はどちらも [`HANDLE_HIT_R`])。
-#[derive(Debug, Clone, Copy)]
-enum HandleHit {
-    /// 中心からの距離で当てる (回転ハンドル)。
-    Circle,
-    /// 回転後の中心を囲む軸平行の正方形で当てる (4 隅)。
-    Square,
-}
-
-/// ハンドルの当たり判定の半径 / 半辺 (px)。描画 (10 px 角) より少し広めで端を掴みやすく。
-const HANDLE_HIT_R: f32 = 14.0;
-
-/// **描画順** に並んだ `handles` のうち、当たり判定の中にある近い 1 つ (同じ距離なら後に描いたハンドル、
-/// `daw_ui_core::NearestHit`)。枠を小さく縮めると隅どうし / 隅と回転ハンドルの当たりが重なるので、
-/// 先に並べたハンドルを常に優先しない。
-fn nearest_handle(
-    cursor: (f32, f32),
-    handles: &[(PreviewDragMode, (f32, f32), HandleHit)],
-) -> Option<PreviewDragMode> {
-    let (curx, cury) = cursor;
-    handles
-        .iter()
-        .filter(|&&(_, (hx, hy), shape)| match shape {
-            HandleHit::Circle => (curx - hx).hypot(cury - hy) <= HANDLE_HIT_R,
-            HandleHit::Square => (curx - hx).abs() <= HANDLE_HIT_R && (cury - hy).abs() <= HANDLE_HIT_R,
-        })
-        .map(|&(mode, (hx, hy), _)| (mode, (curx - hx).hypot(cury - hy)))
-        .collect::<daw_ui_core::NearestHit<_>>()
-        .best()
-        .map(|(mode, _)| mode)
-}
-
-/// group drag delta を base transform に積んで `SetGroupTransformField` を発火。
-/// Move=位置(x/y)、Rotate=pivot 周り回転、Resize=pivot 中心の uniform scale。
-/// scale の非一様や anchor は inspector の数値で編集する。
-fn handle_group_drag(
-    proxy: &AppEventSender,
-    drag: &GroupDragState,
-    cursor: (f32, f32),
-    screen: (f32, f32),
-    project_resolution: (u32, u32),
-) {
-    use common::model::GroupTransformParam as G;
-    let t = drag.start_transform;
-    let project_box = preview_project_box(screen, project_resolution);
-    let send = |param: G, value: f32| {
-        let _ = proxy.send_event(AppEvent::SetGroupTransformField {
-            track_id: drag.target_track_id,
-            param,
-            value,
-        });
-    };
-    match drag.mode {
-        PreviewDragMode::Move => {
-            let dx = (cursor.0 - drag.start_cursor.0) / project_box.2.max(1.0);
-            let dy = (cursor.1 - drag.start_cursor.1) / project_box.3.max(1.0);
-            send(G::X, t.x + dx);
-            send(G::Y, t.y + dy);
-        }
-        PreviewDragMode::Rotate => {
-            let cur_angle =
-                (cursor.1 - drag.pivot_screen.1).atan2(cursor.0 - drag.pivot_screen.0);
-            send(
-                G::Rotation,
-                t.rotation_radians + (cur_angle - drag.start_cursor_angle),
-            );
-        }
-        PreviewDragMode::Resize { .. } => {
-            // pivot（anchor）中心の uniform scale。pivot→cursor 距離比で倍率。
-            let d1 =
-                (cursor.0 - drag.pivot_screen.0).hypot(cursor.1 - drag.pivot_screen.1);
-            let ratio = if drag.start_pivot_dist > 1.0 {
-                d1 / drag.start_pivot_dist
-            } else {
-                1.0
-            };
-            send(G::ScaleX, (t.scale_x * ratio).clamp(0.1, 10.0));
-            send(G::ScaleY, (t.scale_y * ratio).clamp(0.1, 10.0));
-        }
-    }
-}
-
-
-/// preview window 内で `project_resolution` を letterbox 配置したときの
-/// 描画区域 `(x, y, w, h)` (= aspect-fit、 px 単位)。 PiP rect の
-/// normalized 0..=1 はこの box 内で展開する。 描画 / hit-test / drag delta
-/// が同 box を使うので window resize でも一致が保たれる。
-fn preview_project_box(
-    screen: (f32, f32),
-    project_resolution: (u32, u32),
-) -> (f32, f32, f32, f32) {
-    let (sw, sh) = screen;
-    let (pw, ph) = project_resolution;
-    if sw <= 0.0 || sh <= 0.0 || pw == 0 || ph == 0 {
-        return (0.0, 0.0, sw.max(0.0), sh.max(0.0));
-    }
-    let dst_aspect = sw / sh;
-    let src_aspect = pw as f32 / ph as f32;
-    if src_aspect >= dst_aspect {
-        let h = sw / src_aspect;
-        (0.0, (sh - h) * 0.5, sw, h)
-    } else {
-        let w = sh * src_aspect;
-        ((sw - w) * 0.5, 0.0, w, sh)
-    }
-}
-
-/// `docs/plan_image_overlay.md` §4 P5: 5 個の handle (NW/NE/SW/SE +
-/// 中央) と PiP rect 内部に対し hit-test を行い、 drag mode を返す。
-/// rect 外 / handle 外なら `None`。 corner handle の hit-box 半径は
-/// 描画サイズ (10 px) より少し広めの 14 px (= 端を掴みやすく)。
-fn hit_test_handles(
-    overlay: (f32, f32, f32, f32),
-    child_rotation_radians: f32,
-    map: &crate::group_compose::CanvasMap,
-    cursor: (f32, f32),
-) -> Option<PreviewDragMode> {
-    let (nx, ny, nw, nh) = overlay;
-    // 子 PiP を canvas→screen 写像（通常 image は project_box 恒等、active
-    // group の子は親 group の affine）。描画 (`draw_selection_overlay`) と
-    // 同じ `CanvasMap` を使うので hit box が縁取り・ハンドルと完全一致する。
-    let (cx0, cy0) = map.to_screen(nx + nw * 0.5, ny + nh * 0.5);
-    let rw = nw * map.size.0;
-    let rh = nh * map.size.1;
-    // 総回転 = group 軸回転 + 子自身の回転。
-    let (sin_r, cos_r) = (map.rotation + child_rotation_radians).sin_cos();
-    let rotate_point = |lx: f32, ly: f32| -> (f32, f32) {
-        (cx0 + lx * cos_r - ly * sin_r, cy0 + lx * sin_r + ly * cos_r)
-    };
-    let half_w = rw * 0.5;
-    let half_h = rh * 0.5;
-    let (curx, cury) = cursor;
-    // 4 corner handles (回転後座標) と Rotate handle (上辺中点から 24 px 外側) を、描画順
-    // (`PreviewWindowState::draw_selection_overlay` = NW → NE → SW → SE → 中央 → 回転) に並べる。
-    let handles = [
-        (PreviewDragMode::Resize { corner: 0 }, rotate_point(-half_w, -half_h), HandleHit::Square), // NW
-        (PreviewDragMode::Resize { corner: 1 }, rotate_point(half_w, -half_h), HandleHit::Square), // NE
-        (PreviewDragMode::Resize { corner: 2 }, rotate_point(-half_w, half_h), HandleHit::Square), // SW
-        (PreviewDragMode::Resize { corner: 3 }, rotate_point(half_w, half_h), HandleHit::Square), // SE
-        (PreviewDragMode::Rotate, rotate_point(0.0, -half_h - 24.0), HandleHit::Circle),
-    ];
-    if let Some(mode) = nearest_handle(cursor, &handles) {
-        return Some(mode);
-    }
-    // 内部 rect (= move handle)。 rotation を逆変換して cursor を rect
-    // local 系に持ち込み、 axis-aligned 内外判定する。
-    let lx = (curx - cx0) * cos_r + (cury - cy0) * sin_r;
-    let ly = -(curx - cx0) * sin_r + (cury - cy0) * cos_r;
-    if lx.abs() <= half_w && ly.abs() <= half_h {
-        return Some(PreviewDragMode::Move);
-    }
-    None
-}
-
-/// drag delta を `start_rect` (normalized 0..=1) に積んで AppEvent::
-/// SetClipImage{X/Y/W/H} を発火する。 lane 経由の override は handler
-/// 側で「ImageEvent.field を直接書く」 動作で、 lane があれば lane
-/// が override し続ける (= drag の見た目変化は lane を無効化しない限り
-/// 隠れる)。 P5.3 段階では「lane があれば現在 playhead に point を
-/// 打つ」 までは実装しないので、 lane がある field は drag が無視される
-/// 形になる (P5 完了後のフォロー)。
-fn handle_preview_drag(
-    app: &AppData,
-    proxy: &AppEventSender,
-    drag: &PreviewDragState,
-    cursor: (f32, f32),
-    map: &crate::group_compose::CanvasMap,
-) {
-    // cursor の screen delta を canvas-norm の子 PiP delta に逆写像する。
-    // 通常 image は project_box 恒等写像（従来どおり）、active group の子は
-    // 親 group の affine（回転 + 非一様 scale）を除去する。2 点の `from_screen`
-    // の差を取るので pivot まわりの平行移動は相殺され、delta だけが残る。
-    let (cu, cv) = map.from_screen(cursor.0, cursor.1);
-    let (su, sv) = map.from_screen(drag.start_cursor.0, drag.start_cursor.1);
-    let dx = cu - su;
-    let dy = cv - sv;
-    let (sx0, sy0, sw0, sh0) = drag.start_rect;
-    let (nx, ny, nw, nh) = match drag.mode {
-        PreviewDragMode::Move => {
-            // rect 全体を平行移動。 rect が画面外に出ないよう x/y を
-            // [0, 1-w] / [0, 1-h] で clamp。 w/h は不変。
-            let new_x = (sx0 + dx).clamp(0.0, (1.0 - sw0).max(0.0));
-            let new_y = (sy0 + dy).clamp(0.0, (1.0 - sh0).max(0.0));
-            (new_x, new_y, sw0, sh0)
-        }
-        PreviewDragMode::Resize { corner } => {
-            // 各 corner で「対辺を固定して反対側を引っ張る」 動作。
-            // 例: SE handle は x/y 不変、 w/h を増減。 NW handle は
-            // x/y も移動 + w/h を反方向に増減。
-            const MIN: f32 = 0.01; // 1% 未満には縮められない (= 視認可能性)
-            match corner {
-                0 => {
-                    // NW
-                    let nx = (sx0 + dx).clamp(0.0, sx0 + sw0 - MIN);
-                    let ny = (sy0 + dy).clamp(0.0, sy0 + sh0 - MIN);
-                    let nw = (sx0 + sw0) - nx;
-                    let nh = (sy0 + sh0) - ny;
-                    (nx, ny, nw, nh)
-                }
-                1 => {
-                    // NE
-                    let ny = (sy0 + dy).clamp(0.0, sy0 + sh0 - MIN);
-                    let nw = (sw0 + dx).clamp(MIN, 1.0 - sx0);
-                    let nh = (sy0 + sh0) - ny;
-                    (sx0, ny, nw, nh)
-                }
-                2 => {
-                    // SW
-                    let nx = (sx0 + dx).clamp(0.0, sx0 + sw0 - MIN);
-                    let nw = (sx0 + sw0) - nx;
-                    let nh = (sh0 + dy).clamp(MIN, 1.0 - sy0);
-                    (nx, sy0, nw, nh)
-                }
-                _ => {
-                    // SE
-                    let nw = (sw0 + dx).clamp(MIN, 1.0 - sx0);
-                    let nh = (sh0 + dy).clamp(MIN, 1.0 - sy0);
-                    (sx0, sy0, nw, nh)
-                }
-            }
-        }
-        PreviewDragMode::Rotate => {
-            // Rotate mode: cursor の rect 中心からの角度差分で子の rotation を
-            // 更新。rect 中心は `CanvasMap` で写像（group 空間なら group affine
-            // 適用後の中心）。group_rot は drag 中一定なので角度差分はそのまま
-            // 子 rotation の差分になる。
-            let (nx0, ny0, nw0, nh0) = drag.start_rect;
-            let (cx0, cy0) = map.to_screen(nx0 + nw0 * 0.5, ny0 + nh0 * 0.5);
-            let cur_angle = (cursor.1 - cy0).atan2(cursor.0 - cx0);
-            let new_rotation = drag.start_rotation_radians
-                + (cur_angle - drag.start_cursor_angle);
-            // 値が変わったときだけ発火 (= 0.001 rad ≒ 0.057° 未満は skip)。
-            // Move/Resize と同じく **model の現値** と比較する (drag 開始値と
-            // 比較すると静止カーソルでも同値イベントを再発火し続ける)。
-            // 同 idiom で image / text どちらかの SetClip*Rotation を撃つ。
-            let kind = preview_drag_target_kind(app, drag.target);
-            let cur_rot =
-                preview_pip_geometry(app, drag.target).map_or(drag.start_rotation_radians, |(_, rot)| rot);
-            if (new_rotation - cur_rot).abs() > 1e-3 {
-                let ev = match kind {
-                    PreviewDragTargetKind::Text => AppEvent::SetClipTextRotation {
-                        target: drag.target,
-                        value: new_rotation,
-                    },
-                    _ => AppEvent::SetClipImageRotation {
-                        target: drag.target,
-                        value: new_rotation,
-                    },
-                };
-                let _ = proxy.send_event(ev);
-            }
-            return;
-        }
-    };
-    // 値が変わった field だけ AppEvent を発火 (= 無駄な undo step を
-    // 発生させない)。 比べる現値は確定先と同じ片から読む ([`preview_pip_geometry`])。
-    let target = drag.target;
-    let kind = preview_drag_target_kind(app, target);
-    let Some(((cx, cy, cw, ch), _)) = preview_pip_geometry(app, target) else {
-        return;
-    };
-    let send = |ev: AppEvent| {
-        let _ = proxy.send_event(ev);
-    };
-    if (nx - cx).abs() > 1e-5 {
-        send(match kind {
-            PreviewDragTargetKind::Text => AppEvent::SetClipTextX { target, value: nx },
-            _ => AppEvent::SetClipImageX { target, value: nx },
-        });
-    }
-    if (ny - cy).abs() > 1e-5 {
-        send(match kind {
-            PreviewDragTargetKind::Text => AppEvent::SetClipTextY { target, value: ny },
-            _ => AppEvent::SetClipImageY { target, value: ny },
-        });
-    }
-    if (nw - cw).abs() > 1e-5 {
-        send(match kind {
-            PreviewDragTargetKind::Text => AppEvent::SetClipTextW { target, value: nw },
-            _ => AppEvent::SetClipImageW { target, value: nw },
-        });
-    }
-    if (nh - ch).abs() > 1e-5 {
-        send(match kind {
-            PreviewDragTargetKind::Text => AppEvent::SetClipTextH { target, value: nh },
-            _ => AppEvent::SetClipImageH { target, value: nh },
-        });
-    }
-}
-
-/// docs/plan_text_overlay.md §4 P6: preview drag target の clip kind
-/// (image / text)。 `BeginImagePiPDrag` vs `BeginTextPiPDrag` 等、 同
-/// idiom の event を分岐するのに使う。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PreviewDragTargetKind {
-    Image,
-    Text,
-}
-
-/// preview の PiP 枠が映す clip `target` の rect `(x, y, w, h)` と回転。 drag が確定する
-/// `SetClipImage*` / `SetClipText*` と Inspector の値と同じく、**編集が効く片** (窓に見えている最初の
-/// ひと続き、`handler::clip_window`) から読む — content の先頭 event を読むと、分割の片のクリップで
-/// 枠と drag の起点が別の片の値になる。 image / text clip でない / 見えている片が無ければ `None`。
-fn preview_pip_geometry(app: &AppData, target: ClipKey) -> Option<((f32, f32, f32, f32), f32)> {
-    app.image_first_event(target, |e| ((e.x, e.y, e.w, e.h), e.rotation_radians))
-        .or_else(|| app.text_first_event(target, |e| ((e.x, e.y, e.w, e.h), e.rotation_radians)))
-}
-
-fn preview_drag_target_kind(app: &AppData, target: ClipKey) -> PreviewDragTargetKind {
-    let content = app
-        .cur.song_doc.song()
-        .track_by_id(target.track_id)
-        .and_then(|t| t.clip_by_id(target.clip_id))
-        .and_then(|c| app.cur.song_doc.song().clip_contents.get(&c.content_id));
-    match content {
-        Some(common::model::ClipContent::Text(_)) => PreviewDragTargetKind::Text,
-        _ => PreviewDragTargetKind::Image,
-    }
-}
-
 struct Runner {
     attrs: Option<WindowAttributes>,
     build_app: Option<Box<dyn FnOnce(AppEventSender) -> AppData + Send>>,
@@ -781,6 +360,37 @@ impl Runner {
         {
             self.dispatch_platform_event(PlatformEvent::PointerMoved(pos));
         }
+    }
+
+    /// 本体の窓の pointer 移動を配置編集へ (`docs/plan_daw_screen_mv.md` P2)。UI にもそのまま流す
+    /// (hover とホイールの宛先はふだんどおり)。
+    fn placement_pointer_moved(&mut self, cursor: (f32, f32)) {
+        let Some(rs) = self.state.as_mut() else { return };
+        if !rs.app.ui_ephemeral.placement_edit && !rs.screen_editor.is_dragging() {
+            return;
+        }
+        let project_box = screen_project_box(rs);
+        rs.screen_editor.pointer_moved(&rs.app, &self.proxy, cursor, project_box, rs.video_plan.selection.as_ref());
+    }
+
+    /// 本体の窓のボタンを配置編集が受けたら `true` (UI へ流さない)。配置編集モードの間はボタンを全部受ける
+    /// (何も無い所のクリックで下の UI を動かさない)。モードを抜けた後でも、続いているドラッグは離すまで受ける。
+    fn placement_pointer_button(&mut self, button: daw_ui_platform::MouseButton, state: winit::event::ElementState) -> bool {
+        let Some(rs) = self.state.as_mut() else { return false };
+        let pressed = state == winit::event::ElementState::Pressed;
+        if !pressed && rs.screen_editor.is_dragging() {
+            rs.screen_editor.pointer_released(&rs.app, &self.proxy);
+            return true;
+        }
+        if !rs.app.ui_ephemeral.placement_edit {
+            return false;
+        }
+        if pressed && button == daw_ui_platform::MouseButton::Left {
+            let project_box = screen_project_box(rs);
+            rs.screen_editor.pointer_pressed(&rs.app, &self.proxy, project_box, &rs.video_plan, true);
+            rs.window.request_redraw();
+        }
+        true
     }
 
     /// Linux: pointer が本体窓の外か (押している間は外の位置も届く)。`os_file_drag` の判定に使う。
@@ -933,9 +543,8 @@ impl Runner {
             // 60 uploads ≈ 2 seconds at 30fps preview, mirroring the
             // per-decode log budget in `VideoPlaybackEngine`.
             preview_upload_log_remaining: 60,
-            preview_cursor: None,
-            preview_drag: None,
-            preview_group_drag: None,
+            preview_editor: crate::placement_edit::PlacementEditor::default(),
+            screen_editor: crate::placement_edit::PlacementEditor::default(),
             gpu_recovery: None,
             render_error_log: RenderErrorLog::default(),
             preview_error_log: RenderErrorLog::default(),
@@ -1020,6 +629,7 @@ impl Runner {
             }
             WindowEvent::PointerMoved { position, primary: true, .. } => {
                 self.note_pointer_outside(position.x, position.y);
+                self.placement_pointer_moved((position.x as f32, position.y as f32));
                 self.dispatch_platform_event(PlatformEvent::PointerMoved(PhysicalPosition {
                     x: position.x,
                     y: position.y,
@@ -1036,10 +646,16 @@ impl Runner {
                 }));
             }
             WindowEvent::PointerLeft { primary: true, .. } => {
+                if let Some(rs) = self.state.as_mut() {
+                    rs.screen_editor.pointer_left();
+                }
                 self.dispatch_platform_event(PlatformEvent::PointerLeft);
             }
             WindowEvent::PointerButton { state, button, primary: true, .. } => {
                 let Some(button) = map_button_source(&button) else { return };
+                if self.placement_pointer_button(button, state) {
+                    return;
+                }
                 self.own_dragged_files.clear();
                 self.note_pointer_button(button, state);
                 self.sync_pointer_from_os();
@@ -1471,6 +1087,12 @@ impl Runner {
                 (res.0 as f32, res.1 as f32),
             );
             compositor.draw(&mut state.renderer, &mut state.scene, &composites, &state.video_plan, project_box);
+            // 配置編集モード: 書き出される範囲の外周と、選択の枠とハンドル。
+            if state.app.ui_ephemeral.placement_edit {
+                let daw = &state.app.theme.daw;
+                crate::placement_edit::draw_canvas_frame(&mut state.scene, project_box, daw);
+                crate::placement_edit::draw_selection(&mut state.scene, &state.video_plan, project_box, daw);
+            }
         }
 
         // 子プロセス sync の pull 一本化 (docs/plan_arch_refactor.md §7.5): この frame の
@@ -1780,61 +1402,6 @@ impl Runner {
             &state.playback_worker,
             playhead_beat,
         );
-        let Some(preview) = state.preview.as_mut() else {
-            return;
-        };
-        let song = state.app.cur.song_doc.song();
-        let mods = state.app.cur.transport.mod_plane.as_ref();
-        let running = state.app.launcher_running_rows();
-        let rows = RowTimeline::with_running(0.0, playhead_beat, &running);
-        let active_groups = crate::group_compose::active_visual_groups(song, &rows, mods);
-
-        // `docs/plan_image_overlay.md` §4 P5: 選択中 image event の
-        // PiP rect を preview window 上に縁取り + handle で描画する。
-        // selected_clip が ClipContent::Image でなければ overlay は
-        // `None` (= 非表示)。 lane override が effective なときは event
-        // の生値ではなく resolve 後の rect を表示するため image_compose
-        // と同じパスで「現在 frame の解決後 rect」 を再計算するのが
-        // 理想だが、 frame collect は既に終わっており、 ここでは event
-        // の生値ベースで縁取りを置く (= lane drag P5.3 で recording に
-        // 切り替えた瞬間に event 値が override される動作で OK)。
-        // docs/plan_text_overlay.md §4 P6: text clip も同 idiom で
-        // overlay 縁取り + handle を出す。 値は drag の確定先と同じ片から読む
-        // ([`preview_pip_geometry`])。
-        let overlay_info = state
-            .app
-            .selected_clip_ref()
-            .and_then(|cref| {
-                let track = song.track_by_id(cref.track_id)?;
-                let clip = track.clip_by_id(cref.clip_id)?;
-                // (talk/v26) 字幕 (`builtin.video.subtitle`) device が刺さっている
-                // トラックの Text だけ画面に出る (`text_compose` の表示 gate と一致)。
-                // 出ない Text の選択枠 (縁取り + handle) を preview に出すと「刺して
-                // ないのに枠が出る」混乱になるので gate する (`docs/plan_voicevox_talk.md`)。
-                let hidden_text = song.clip_contents.get(&clip.content_id)?.text_events().is_some()
-                    && !track.has_subtitle_device();
-                if hidden_text { None } else { preview_pip_geometry(&state.app, cref) }
-            });
-        let (overlay_rect, rotation) = match overlay_info {
-            Some((r, rot)) => (Some(r), rot),
-            None => (None, 0.0),
-        };
-        // option A（plan_tachie_group_transform.md）: 選択中 clip が active
-        // visual group の子（image）なら親 group の解決済み transform を渡し、
-        // 選択オーバーレイを group 空間へ写像して追従させる。text overlay は
-        // group 合成パス（`set_text_layers` 別経路）に乗らないので写像しない。
-        // 判定条件（owning track の parent_group_id ∈ active_groups）は子を
-        // group へ bucket する partition（上の image_frames ループ）と同一。
-        let selection_group = state.app.selected_clip_ref().and_then(|cref| {
-            let track = song.track_by_id(cref.track_id)?;
-            let clip = track.clip_by_id(cref.clip_id)?;
-            let content = song.clip_contents.get(&clip.content_id)?;
-            // text overlay は group 合成パスに乗らないので image の子のみ写像。
-            content.image_events()?;
-            let gid = track.parent_group_id?;
-            active_groups.get(&gid).copied()
-        });
-        preview.set_selection_overlay(overlay_rect, rotation, selection_group);
     }
 
     /// docs/plan_video_perf.md P4: drain the worker's ring snapshots
@@ -2047,6 +1614,13 @@ impl Runner {
     }
 }
 
+/// 本体の窓でプロジェクトの縦横比に収めた箱 (重ね表示の描画と同じ計算)。
+fn screen_project_box(state: &RunnerState) -> (f32, f32, f32, f32) {
+    let size = state.renderer.size();
+    let res = state.video_plan.project_resolution;
+    crate::video_compositor::aspect_fit_rect((size.width as f32, size.height as f32), (res.0 as f32, res.1 as f32))
+}
+
 /// r.md #42: GPU 再初期化が [`GPU_RECOVERY_GIVEUP`] 以上失敗し続けたときに
 /// 「保存して再起動してください」 を伝える **OS 描画の**メッセージボックス。
 ///
@@ -2144,43 +1718,5 @@ mod tests {
             prev = d;
         }
         assert_eq!(gpu_retry_backoff(3), gpu_retry_backoff(100), "上限で頭打ち");
-    }
-
-    /// 20px 角まで縮めた PiP では 4 隅のハンドルの当たり箱 (±14px) が重なる。重なりを押すと **近い隅** を掴む
-    /// (先に判定した NW ではない)。rect は screen (500, 500)〜(520, 520)。
-    #[test]
-    fn overlapping_image_handles_grab_the_nearest_corner() {
-        let map = crate::group_compose::CanvasMap::project((0.0, 0.0, 1000.0, 1000.0));
-        let overlay = (0.5, 0.5, 0.02, 0.02);
-        for (cursor, corner) in [((512.0, 512.0), 3), ((508.0, 512.0), 2), ((512.0, 508.0), 1), ((508.0, 508.0), 0)] {
-            let mode = hit_test_handles(overlay, 0.0, &map, cursor);
-            assert!(
-                matches!(mode, Some(PreviewDragMode::Resize { corner: c }) if c == corner),
-                "{cursor:?}: 近い隅 {corner} を掴む (got {mode:?})"
-            );
-        }
-    }
-
-    /// group の枠でも同じ: 回転ハンドル (上辺中点の 24px 上) と NW 隅の当たりが重なる所では近い方を掴む。
-    /// group rect は (500, 500)〜(520, 520)、回転ハンドルは (510, 476)。
-    #[test]
-    fn overlapping_group_handles_grab_the_nearest_one() {
-        let transform = common::model::GroupTransform {
-            x: 0.0,
-            y: 0.0,
-            scale_x: 0.02,
-            scale_y: 0.02,
-            anchor_x: 0.0,
-            anchor_y: 0.0,
-            rotation_radians: 0.0,
-            ..common::model::GroupTransform::default()
-        };
-        let project_box = (500.0, 500.0, 1000.0, 1000.0);
-        // NW 隅に 12.1px / 回転ハンドルに 13.9px。
-        let mode = group_hit_test(&transform, project_box, (505.0, 489.0));
-        assert!(matches!(mode, Some(PreviewDragMode::Resize { .. })), "近い NW 隅を掴む (got {mode:?})");
-        // 回転ハンドルに 11.7px / NW 隅に 14.3px。
-        let mode = group_hit_test(&transform, project_box, (506.0, 487.0));
-        assert!(matches!(mode, Some(PreviewDragMode::Rotate)), "近い回転ハンドルを掴む (got {mode:?})");
     }
 }

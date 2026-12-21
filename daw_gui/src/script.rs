@@ -85,6 +85,7 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     ("appSetRenderAhead", daw_app_set_render_ahead, 1),
     ("appSetPreviewWindowVisible", daw_app_set_preview_window_visible, 1),
     ("appSetScreenOverlayVisible", daw_app_set_screen_overlay_visible, 1),
+    ("appSetPlacementEdit", daw_app_set_placement_edit, 1),
     // ----- r.md #156: 設定 window (開閉 / カテゴリ / ページの項目) -----
     ("appSetSettingsOpen", settings::daw_app_set_settings_open, 1),
     ("appSetSettingsCategory", settings::daw_app_set_settings_category, 1),
@@ -626,25 +627,37 @@ fn daw_app_stop(_this: &JsValue, _args: &[JsValue], _ctx: &mut Context) -> JsRes
 }
 
 /// `daw.appSetPreviewWindowVisible(on)` — Video Preview 窓を開く / 閉じる (F12 と同じ
-/// `AppEvent::TogglePreviewWindow`。もう望みの状態なら何もしない)。窓が実際にできる / 消えるのは
+/// `VideoViewEvent::TogglePreviewWindow`。もう望みの状態なら何もしない)。窓が実際にできる / 消えるのは
 /// runner の次のフレーム (`sync_preview_window`) なので、`--gui` でなければ窓は出ない。
 fn daw_app_set_preview_window_visible(_this: &JsValue, args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
     let on = args.get_or_undefined(0).to_boolean();
     with_app(move |app, _side, _io| {
         if app.ui_prefs.preview_window_visible != on {
-            app.handle_event(AppEvent::TogglePreviewWindow);
+            app.handle_event(AppEvent::VideoView(crate::event_video_view::VideoViewEvent::TogglePreviewWindow));
         }
     });
     Ok(JsValue::undefined())
 }
 
 /// `daw.appSetScreenOverlayVisible(on)` — 映像トラックを本体の画面に重ねる / 重ねない (Shift+F12 と同じ
-/// `AppEvent::ToggleScreenOverlay`。もう望みの状態なら何もしない)。`docs/plan_daw_screen_mv.md` P1。
+/// `VideoViewEvent::ToggleScreenOverlay`。もう望みの状態なら何もしない)。`docs/plan_daw_screen_mv.md` P1。
 fn daw_app_set_screen_overlay_visible(_this: &JsValue, args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
     let on = args.get_or_undefined(0).to_boolean();
     with_app(move |app, _side, _io| {
         if app.ui_prefs.screen_overlay_visible != on {
-            app.handle_event(AppEvent::ToggleScreenOverlay);
+            app.handle_event(AppEvent::VideoView(crate::event_video_view::VideoViewEvent::ToggleScreenOverlay));
+        }
+    });
+    Ok(JsValue::undefined())
+}
+
+/// `daw.appSetPlacementEdit(on)` — 配置編集モードに入る / 出る (Alt+F12 と同じ
+/// `VideoViewEvent::TogglePlacementEdit`。もう望みの状態なら何もしない)。`docs/plan_daw_screen_mv.md` P2。
+fn daw_app_set_placement_edit(_this: &JsValue, args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
+    let on = args.get_or_undefined(0).to_boolean();
+    with_app(move |app, _side, _io| {
+        if app.ui_ephemeral.placement_edit != on {
+            app.handle_event(AppEvent::VideoView(crate::event_video_view::VideoViewEvent::TogglePlacementEdit));
         }
     });
     Ok(JsValue::undefined())

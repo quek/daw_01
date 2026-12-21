@@ -1347,15 +1347,8 @@ pub enum AppEvent {
     /// `AppEvent::ImportVideo`.
     OpenImportVideoDialog,
 
-    /// Toggle the video preview window's visibility (`docs/plan_video.md`
-    /// P4). When `AppData.preview_window_visible` flips to `true` the
-    /// runner creates a second `winit::Window` + `Renderer` pair; flipping
-    /// back to `false` (= user closed the window or re-toggled the menu)
-    /// destroys it. P4 only opens an empty placeholder window — actual
-    /// video frame composite arrives in P5/P7.
-    TogglePreviewWindow,
-    /// 映像トラックを本体の画面に重ねて描くかを切り替える (`docs/plan_daw_screen_mv.md` P1)。
-    ToggleScreenOverlay,
+    /// 本体の画面への重ね表示と配置編集モード (`docs/plan_daw_screen_mv.md` P1 / P2)。「1 arm = 1 サブ enum」。
+    VideoView(crate::event_video_view::VideoViewEvent),
 
     /// File menu → "Export Video..." (`docs/plan_video.md` P8). Opens
     /// a save dialog for the output mp4 path + a second open dialog
