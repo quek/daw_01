@@ -4,13 +4,14 @@ daw_01 の機能を 1 場面ずつ実際に操作して見せるデモ動画 (19
 sway headless の中で録って合成する。ユーザーの画面には窓を出さない。
 
 ```bash
-make release
 nix develop -c nix shell --impure --expr 'with import <nixpkgs> {};
   [ (python3.withPackages (p: [ p.pillow ])) ffmpeg wf-recorder libxkbcommon ]' \
   -c scripts/demo_video/run.sh "<雪 のプロジェクトフォルダ>" [record|rehearse]
 ```
 
 - 出力は `target/demo_video/daw_01_demo.mp4` (置き場は `DEMO_WORK` で変えられる)。
+- `--script` 付きの daw_gui と子プロセスは、run.sh が `DEMO_WORK` の下の専用の target に作る
+  (初回は release ビルド 1 回分かかる)。
 - `rehearse` は無音で同じ操作を流し、要所の画面を `target/demo_video/shot_*.png` に撮るだけ。
   座標合わせに使う。
 - 素材の曲は作者ローカルの「20261220 雪」。元のフォルダは読むだけで、`prepare.py` がコピーに
@@ -34,8 +35,6 @@ nix develop -c nix shell --impure --expr 'with import <nixpkgs> {};
 ## 罠
 
 - 操作の座標は雪の画面割りに合わせた決め打ち。UI か曲が変わったら `rehearse` の画像で合わせ直す。
-- ドラッグは離したあとに待つ。描画が重いと、離す操作と次の移動が同じフレームに入る。
-  その場合、移動までドラッグとして加算される (`inner.sh` の `drag`)。
 - 雪の Vox はランチャーのセルが鳴らしている。声やキャラを変えるときは、アレンジのクリップではなく
   鳴っているセルを選ぶ。
 - 録音が録画より数十 ms 先行する。合成では `DEMO_AV_SEC` (既定 0.035) で補正する。

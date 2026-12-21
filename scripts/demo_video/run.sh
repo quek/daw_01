@@ -14,7 +14,6 @@ REPO=$(cd "$HERE/../.." && pwd)
 SRC=${1:?usage: run.sh <雪 のプロジェクトフォルダ> [record|rehearse]}
 MODE=${2:-record}
 WORK=${DEMO_WORK:-$REPO/target/demo_video}
-DAW_GUI=${DAW_GUI:-$REPO/target/release/daw_gui}
 SINK=daw_demo_sink
 
 die() { echo "demo_video: $*" >&2; exit 1; }
@@ -23,11 +22,16 @@ need=(sway grim xkbcli python3 cargo ffmpeg)
 [ "$MODE" = record ] && need+=(wf-recorder pw-record pw-cli pw-dump curl)
 for t in "${need[@]}"; do command -v "$t" >/dev/null || die "$t が無い (README.md の nix shell の中で回す)"; done
 python3 -c 'import PIL' 2>/dev/null || die "python3 に Pillow が無い"
-[ -x "$DAW_GUI" ] || die "$DAW_GUI が無い (make release)"
 [ -d "$SRC" ] || die "$SRC が無い"
 
 mkdir -p "$WORK"
-(cd "$REPO" && cargo build --quiet --release -p vinput)
+# --script には script feature が要る (make release の daw_gui には無い)。子プロセスは daw_gui の隣から
+# 起こされるので 3 本とも、専用の target に作る (target/release を script 付きで上書きすると、
+# 普段の make release が feature の違いで毎回作り直しになる)。
+(cd "$REPO" && make --no-print-directory fetch-ffmpeg >/dev/null &&
+  cargo build --quiet --release -p daw_gui -p daw_audio -p daw_plugin_host -p vinput \
+    --features daw_gui/script --target-dir "$WORK/target")
+DAW_GUI=$WORK/target/release/daw_gui
 xkbcli compile-keymap --layout us > "$WORK/us.xkb"
 
 # --- プロジェクトの用意 -------------------------------------------------------
@@ -80,7 +84,7 @@ fi
 
 # --- 録画 (私設の sway headless の中) ------------------------------------------
 rec=0; [ "$MODE" = record ] && rec=1
-"$REPO/scripts/wl_headless.sh" "$HERE/inner.sh" "$WORK" "$rec" "$DAW_GUI" "$HERE" "$REPO/target/release/vinput"
+"$REPO/scripts/wl_headless.sh" "$HERE/inner.sh" "$WORK" "$rec" "$DAW_GUI" "$HERE" "$WORK/target/release/vinput"
 [ "$MODE" = record ] || { echo "rehearse 完了: $WORK/shot_*.png"; exit 0; }
 
 python3 -I "$HERE/compose.py" "$WORK"

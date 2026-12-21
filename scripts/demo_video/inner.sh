@@ -24,12 +24,11 @@ cap() { echo "CAP $(now) $*" >> "$M"; }
 capoff() { echo "CAPOFF $(now)" >> "$M"; }
 mark() { echo "$1 $(now)" >> "$M"; }
 shot() { grim "$S/shot_$1.png"; }
-# 離したあと待つ: 描画が重いと離す操作と次の移動が同じフレームに入り、移動までドラッグに足される
 drag() { # x y dx dy steps
   local x=$1 y=$2 dx=$3 dy=$4 n=$5
   vw "abs $x $y" "sleep 250" "down 272" "sleep 120"
   for i in $(seq "$n"); do vw "abs $((x + dx * i / n)) $((y + dy * i / n))" "sleep 35"; done
-  vw "sleep 150" "up 272" "sleep 400"
+  vw "sleep 150" "up 272"
 }
 : > "$M"
 if [ "$REC" = 1 ]; then
@@ -42,7 +41,18 @@ else
   "$DAW_GUI" --script "$S/demo.js" --gui --mute > "$S/demo.log" 2>&1 &
 fi
 pid=$!
-until grep -q "STEP ready" "$S/demo.log"; do sleep 0.05; done
+# daw_gui が先に終わったら (script feature 無しのビルド等) 待ち続けずに止める
+wait_step() {
+  until grep -q "STEP $1" "$S/demo.log"; do
+    if ! kill -0 $pid 2>/dev/null; then
+      echo "inner: daw_gui が終了した ($S/demo.log)" >&2
+      [ -n "${rec:-}" ] && kill $rec $wfr
+      exit 1
+    fi
+    sleep 0.05
+  done
+}
+wait_step ready
 mark START
 sleep 1.2
 # --- 1. 映像プレビューと再生
@@ -147,7 +157,7 @@ vw "abs 150 1000" "click 272" "sleep 200" "key tab ctrl"; sleep 1.0
 # --- 10. テーマ
 cap "Ctrl+P|テーマは JSON で差し替え — dark → light"
 vw "abs 150 1000" "sleep 200" "click 272" "sleep 400" "key p ctrl"
-until grep -q "STEP themed" "$S/demo.log"; do sleep 0.05; done
+wait_step themed
 sleep 2.0; shot theme
 vw "key p ctrl"; sleep 0.6; vw "abs 150 1000" "sleep 200" "click 272"; sleep 0.6
 # --- 11. ショートカット一覧
