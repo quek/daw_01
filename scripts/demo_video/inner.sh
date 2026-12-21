@@ -83,6 +83,8 @@ cap "キャラ|同じ歌を別の声で — 中国うさぎ → ずんだもん"
 vw "abs 214 262" "sleep 300" "click 272" "sleep 900" "abs 160 308" "sleep 400" "click 272"
 sleep 3.0; shot zunda
 vw "abs 1500 1040" "key space"; mark VOX3; sleep 5.2; vw "key space"; sleep 0.5
+cap "Ctrl+Z|元に戻す — 声は中国うさぎに"
+vw "key z ctrl"; sleep 1.5; shot unzunda
 # --- 5. プラグイン
 cap "GUI|CLAP / VST3 / LV2 をホスト — エディタは本体の子窓に (Wayland)"
 vw "key esc" "sleep 300" "abs 400 216" "sleep 200" "click 272"
@@ -110,11 +112,18 @@ vw "key f12"; sleep 0.6
 # --- 7. セッションビュー
 cap "Space|セッションビュー — ランチャーはアレンジの左と、ミキサーの上部に"
 vw "abs 150 1000" "click 272" "sleep 200" "key space"; mark SESS
-sleep 3.0
+sleep 2.5
+cap "Tab|ランチャーだけの表示に広げる"
+vw "key tab"; sleep 0.6
+# 列幅はポインタの下の列を基準に広がる。格子の左端に置いて「歌」の列を左に残す
+vw "abs 712 300" "hold ctrl"; for i in $(seq 10); do vw "wheel -1" "sleep 40"; done; vw "release"
+sleep 0.8; shot sess0
 cap "Follow|フォローアクション — 16 拍で「間奏」へ、8 拍で「歌」へ自動で切り替わる"
-sleep 6.0; shot sess1
+sleep 5.5; shot sess1
 sleep 4.5; shot sess2
 vw "key space"; sleep 0.5
+vw "hold ctrl"; for i in $(seq 10); do vw "wheel 1" "sleep 10"; done; vw "release"
+vw "abs 150 1000" "click 272" "sleep 200" "key tab" "sleep 200" "key tab"; sleep 0.8; shot sess3
 # --- 8. ミキサー内蔵の Comp / EQ
 cap "クリック|全チャンネルに Comp / EQ を内蔵 — 帯のクリックで全 ch 一斉に開く"
 drag 990 556 0 484 6
@@ -145,15 +154,17 @@ vw "hold ctrl"; for i in $(seq 115); do vw "wheel 1" "sleep 10"; done; vw "relea
 sleep 0.8
 cap "ダブルクリック|2 万ノートのピアノロール — 見えている範囲だけを二分探索で描く"
 vw "abs 1000 221" "sleep 300" "click 272" "sleep 100" "click 272"; sleep 1.5
-vw "abs 1000 950" "hold shift"; for i in $(seq 40); do vw "wheel 1" "sleep 45"; done; vw "release"
+# ノートは 64 小節まで。初めは 1〜37 小節が見えていて、1 ノッチ ≒ 1.25 小節 (この拡大率)
+vw "abs 1000 950" "hold shift"; for i in $(seq 20); do vw "wheel 1" "sleep 45"; done; vw "release"
 sleep 0.5; shot stresspr
 cap "60fps|表示が同じなら描画命令を使い回す — 実 GPU では操作中も 60fps (この録画はソフトウェア描画)"
-vw "hold ctrl"; for i in $(seq 12); do vw "wheel -1" "sleep 60"; done; vw "release"
-sleep 0.5
-vw "hold shift"; for i in $(seq 25); do vw "wheel 1" "sleep 45"; done; vw "release"
-sleep 1.5
+vw "hold ctrl"; for i in $(seq 8); do vw "wheel -1" "sleep 60"; done; vw "release"
+sleep 0.5; shot stresspr1
+vw "hold shift"; for i in $(seq 25); do vw "wheel -1" "sleep 45"; done; vw "release"
+sleep 1.5; shot stresspr2
 vw "key space"; sleep 0.4
-vw "abs 150 1000" "click 272" "sleep 200" "key tab ctrl"; sleep 1.0
+cap "Ctrl+Tab|雪のタブへ戻る"
+vw "abs 150 1000" "click 272" "sleep 200" "key tab ctrl"; sleep 1.5
 # --- 10. テーマ
 cap "Ctrl+P|テーマは JSON で差し替え — dark → light"
 vw "abs 150 1000" "sleep 200" "click 272" "sleep 400" "key p ctrl"
