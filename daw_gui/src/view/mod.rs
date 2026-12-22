@@ -35,6 +35,7 @@ pub mod chord_extract_modal;
 pub mod font_picker;
 /// r.md #87: クリップランチャーのキーボード操作と widget イベントの流し込み。
 pub mod launcher_keys;
+pub mod lyric_sheet_tab;
 pub mod midi_capture_tab;
 pub mod sampler_tab;
 /// ランチャー widget の intent を `AppEvent` へ橋渡しする (view → handler の唯一の口)。

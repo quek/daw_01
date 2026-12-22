@@ -10,6 +10,7 @@ impl AppData {
         match ev {
             LyricEvent::SetClipText { clip, text } => self.set_clip_lyric_text(clip, text),
             LyricEvent::ReadingsLoaded { readings, .. } => self.apply_lyric_readings(&readings),
+            LyricEvent::SelectTrack(id) => self.select_track(id),
         }
     }
 

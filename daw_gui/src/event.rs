@@ -1748,7 +1748,9 @@ impl AppEvent {
             E::SetNoteLaneValues { lane: common::model::PianoRollLane::Velocity, .. } => "ベロシティ変更",
             E::SetNoteLaneValues { lane: common::model::PianoRollLane::Probability, .. } => "発音確率変更",
             E::SetNotesMuted { .. } => "ノートミュート",
-            E::SetNoteLyrics(..) | E::Lyrics(..) => "歌詞編集",
+            E::SetNoteLyrics(..) | E::Lyrics(crate::event_lyrics::LyricEvent::SetClipText { .. } | crate::event_lyrics::LyricEvent::ReadingsLoaded { .. }) => {
+                "歌詞編集"
+            }
             E::QuantizeSelectedNotes { .. } => "ノートをクオンタイズ",
             E::QuantizePitchesToScale(..) => "ピッチをスケールに補正",
 

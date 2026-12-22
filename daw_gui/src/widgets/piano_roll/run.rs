@@ -975,11 +975,11 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
 
         let visible_owned: Vec<Note> = visible.to_vec();
         let style_copy = *style;
-        let view_copy = view;
         // selected は heavy 内 borrow 不可なので Vec を所有権渡しで closure に取り込む
         let selected_set: HashSet<NoteId> = selected.iter().copied().collect();
         let drag_overlay_clone = drag_overlay.clone();
-        let lyric_editing_for_draw = lyric_editing;
+        // `docs/plan_daw_screen_mv.md` P6: 歌詞の本文の漢字 (ノートの上に添える)。
+        let kanji = super::kanji::kanji_labels(app, &shown);
         // M9 Phase 45f: drag overlay の Resize min_len は snap unit に合わせる。
         // release 側 / 集合クランプと **同じ `drag_min_len`** を通す (r.md #64 の SSoT)。
         // 下限そのものは model の `MIN_NOTE_LEN_BEATS` (r.md #68 同件、`drag_min_len` 参照)。
@@ -1050,8 +1050,8 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         ui.heavy(("piano_roll_inner", &id), move |hctx| {
             // === cached(): viewport_key 一致時に skip される背景レイヤ ===
             hctx.cached(viewport_key, |hctx| {
-                draw_grid_background(hctx, grid, kbd, view_copy, &style_copy, key_names.as_deref());
-                harmony.draw_guide(hctx, view_copy, grid, &style_copy);
+                draw_grid_background(hctx, grid, kbd, view, &style_copy, key_names.as_deref());
+                harmony.draw_guide(hctx, view, grid, &style_copy);
                 hctx.ui_mut().bar_beat_grid(
                     ("pr_grid", id_for_inner),
                     grid,
@@ -1069,8 +1069,8 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                         ruler_style_pr,
                     );
                 }
-                draw_notes(hctx, &visible_owned, view_copy, grid, &style_copy);
-                harmony.draw_marks(hctx, &visible_owned, view_copy, grid, &style_copy);
+                draw_notes(hctx, &visible_owned, view, grid, &style_copy);
+                harmony.draw_marks(hctx, &visible_owned, view, grid, &style_copy);
             });
 
             // === cached の外: 動的 overlay (selection / 下段レーン / drag preview / lyric / cursor / playhead) ===
@@ -1083,7 +1083,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                     hctx,
                     &visible_owned,
                     &selected_set,
-                    view_copy,
+                    view,
                     &style_copy,
                     lane_drag_overlay.as_ref().map(|(kind, ids, v)| (*kind, ids.as_slice(), *v)),
                 );
@@ -1094,13 +1094,13 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                     hctx,
                     &visible_owned,
                     &selected_set,
-                    view_copy,
+                    view,
                     grid,
                     &style_copy,
                 );
             }
             // r.md #163: 発音確率 < 100% の印 (ノート右上)。 selection overlay の後 = 選択中でも隠れない。
-            lane::draw_probability_marks(hctx, &visible_owned, &selected_set, view_copy, grid, &style_copy);
+            lane::draw_probability_marks(hctx, &visible_owned, &selected_set, view, grid, &style_copy);
             // M14 Phase 59: lyric 描画 (selection overlay より後 = 黄色 fill に隠れない、
             // 編集中 note は text_input overlay に譲る)。 font_size は note 高さスケール。
             //
@@ -1112,18 +1112,19 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             draw_lyrics(
                 hctx,
                 &visible_owned,
-                view_copy,
+                view,
                 grid,
                 &style_copy,
                 &selected_set,
-                lyric_editing_for_draw,
+                lyric_editing,
             );
+            super::kanji::draw_kanji(hctx, &kanji, &visible_owned, view, grid, &style_copy);
             // drag preview (drag 中の shifted rect)
             if let Some((nd, bd, pd)) = drag_overlay_clone {
                 draw_drag_preview(
                     hctx,
                     &nd,
-                    view_copy,
+                    view,
                     grid,
                     &style_copy,
                     bd,
@@ -1159,13 +1160,13 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             // arrangement と完全同 helper (`crate::widgets::ruler_ops::draw_loop_band`)、 daw_01 が
             // ruler_h > 0 + loop_range Some を渡したときのみ表示される。
             if ruler_h > 0.0
-                && let Some(range) = loop_drag_preview_range.or(view_copy.loop_range)
+                && let Some(range) = loop_drag_preview_range.or(view.loop_range)
             {
                 crate::widgets::ruler_ops::draw_loop_band(
                     hctx,
                     range,
-                    view_copy.start_beat,
-                    view_copy.len_beats,
+                    view.start_beat,
+                    view.len_beats,
                     ruler,
                     loop_band_color,
                     loop_handle_color,
@@ -1174,13 +1175,13 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             }
             // r.md #121: ホーム印 (ruler 下辺の ▽)。 loop band の上、 playhead 線の奥。
             if ruler_h > 0.0
-                && let Some(home) = view_copy.home_beat
+                && let Some(home) = view.home_beat
             {
                 crate::widgets::ruler_ops::draw_home_marker(
                     hctx,
                     home,
-                    view_copy.start_beat,
-                    view_copy.len_beats,
+                    view.start_beat,
+                    view.len_beats,
                     ruler,
                     style_copy.playhead_color,
                 );
@@ -1188,16 +1189,16 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             // 時間範囲の帯は **ノートより手前・playhead より奥**。 範囲がノートを部分的に
             // 覆っているとき、どこからどこまでが範囲かが見える。
             if let Some((range, ref pitches)) = time_range {
-                draw_time_range_overlay(hctx, grid, view_copy, range, pitches, &style_copy);
+                draw_time_range_overlay(hctx, grid, view, range, pitches, &style_copy);
             }
             // M9 Phase 45c: playhead 線 (time で動くので cache 対象外、毎フレーム描画)。
             // 範囲外なら描画スキップ。grid と vel_area を縦断する 1 本。
-            if let Some(b) = view_copy.playhead_beat
-                && b >= view_copy.start_beat
-                && b <= view_copy.start_beat + view_copy.len_beats
+            if let Some(b) = view.playhead_beat
+                && b >= view.start_beat
+                && b <= view.start_beat + view.len_beats
             {
-                let beat_to_px = f64::from(grid.w) / view_copy.len_beats.max(1e-6);
-                let x = grid.x + ((b - view_copy.start_beat) * beat_to_px) as f32;
+                let beat_to_px = f64::from(grid.w) / view.len_beats.max(1e-6);
+                let x = grid.x + ((b - view.start_beat) * beat_to_px) as f32;
                 let y_top = grid.y;
                 let y_bottom = vel_area.y + vel_area.h;
                 draw_playhead_line(

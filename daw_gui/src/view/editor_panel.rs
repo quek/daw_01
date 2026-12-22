@@ -13,7 +13,7 @@ use crate::app::{AppData, AppEvent};
 use crate::view::{audio_editor, automation_editor};
 
 /// タブの並び (タブの index ↔ [`EditorTab`] の SSoT)。
-const TABS: [EditorTab; 3] = [EditorTab::Clip, EditorTab::Sampler, EditorTab::MidiCapture];
+const TABS: [EditorTab; 4] = [EditorTab::Clip, EditorTab::Sampler, EditorTab::MidiCapture, EditorTab::Lyrics];
 
 pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     let prev_tab = TABS.iter().position(|&t| t == app.cur.view.panels.editor_tab).unwrap_or(0);
@@ -53,6 +53,10 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         });
         tabs.tab("MIDI Capture", |ui, pane| {
             crate::view::midi_capture_tab::draw(app, ui, pane);
+        });
+        // `docs/plan_daw_screen_mv.md` P6: 歌声トラックの歌詞の本文。
+        tabs.tab("歌詞", |ui, pane| {
+            crate::view::lyric_sheet_tab::draw(app, ui, pane);
         });
     });
 

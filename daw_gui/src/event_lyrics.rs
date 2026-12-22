@@ -11,6 +11,8 @@ use crate::app::ClipKey;
 pub enum LyricEvent {
     /// 歌声クリップの歌詞の本文を置き換え、ノートへ流し込む (読みの分からない漢字は VOICEVOX に聞く)。
     SetClipText { clip: ClipKey, text: String },
+    /// 歌詞タブで歌声トラックを選ぶ (トラックの選択を移す)。
+    SelectTrack(u32),
     /// VOICEVOX から漢字の読みが届いた `(漢字の並び, ひらがな)`。発注したタブへ配る。
     ReadingsLoaded { project: ProjectKey, readings: Vec<(String, String)> },
 }
@@ -20,7 +22,7 @@ impl LyricEvent {
     pub fn project(&self) -> Option<ProjectKey> {
         match self {
             LyricEvent::ReadingsLoaded { project, .. } => Some(*project),
-            LyricEvent::SetClipText { .. } => None,
+            LyricEvent::SetClipText { .. } | LyricEvent::SelectTrack(_) => None,
         }
     }
 }

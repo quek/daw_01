@@ -1162,7 +1162,7 @@ mod tests {
         assert!(!legacy.mixer_open && legacy.clip_editor_shown(), "{legacy:?}");
         assert!((legacy.editor_frac - 0.4).abs() < 1e-6);
 
-        let future = load_with_view("future.daw", serde_json::json!({ "panels": { "editor_open": true, "editor_tab": "Lyrics" } }));
+        let future = load_with_view("future.daw", serde_json::json!({ "panels": { "editor_open": true, "editor_tab": "Storyboard" } }));
         assert_eq!(future.editor_tab, EditorTab::Clip, "知らないタブはクリップのタブ");
         assert!(future.editor_open);
         let default = PanelLayout::default();
