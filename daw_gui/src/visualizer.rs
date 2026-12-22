@@ -119,11 +119,12 @@ impl VisRenderer {
         let mut img = VisImage { width: w, height: h, bgra: vec![0; (w * h * 4) as usize] };
         let sr = sample_rate.max(1) as f32;
         let st = vis.style;
+        let sh = Shades::new(st.rgb, st.bg_opacity);
         match vis.kind {
-            VisualizerKind::Sonogram => self.draw_sonogram(&mut img, vis.device_id, &st, samples, end, sr),
-            VisualizerKind::Waveform => draw_flowing_wave(&mut img, &st, samples, sr),
-            VisualizerKind::Spectrum => self.draw_spectrum(&mut img, &st, samples, sr),
-            VisualizerKind::Oscilloscope => draw_scope(&mut img, &st, samples, sr),
+            VisualizerKind::Sonogram => self.draw_sonogram(&mut img, vis.device_id, &st, &sh, samples, end, sr),
+            VisualizerKind::Waveform => draw_flowing_wave(&mut img, &st, &sh, samples, sr),
+            VisualizerKind::Spectrum => self.draw_spectrum(&mut img, &st, &sh, samples, sr),
+            VisualizerKind::Oscilloscope => draw_scope(&mut img, &st, &sh, samples, sr),
         }
         img
     }
@@ -161,7 +162,8 @@ impl VisRenderer {
         self.scratch_out.iter().map(|c| c.norm() * norm).collect()
     }
 
-    fn draw_sonogram(&mut self, img: &mut VisImage, device_id: u64, st: &VisStyle, samples: &[f32], end: u64, sr: f32) {
+    #[allow(clippy::too_many_arguments)]
+    fn draw_sonogram(&mut self, img: &mut VisImage, device_id: u64, st: &VisStyle, sh: &Shades, samples: &[f32], end: u64, sr: f32) {
         let (w, h) = (img.width, img.height);
         let hop = ((st.span_secs * sr / w as f32) as u64).max(1);
         let n = (hop as usize * 2).next_power_of_two().clamp(512, 2048);
@@ -194,20 +196,20 @@ impl VisRenderer {
         for (k, rows) in &cache.cols {
             let x = (k - k_start) as u32;
             for (y, v) in rows.iter().enumerate() {
-                put(img, x, y as u32, st.rgb, *v, st.bg_opacity);
+                put(img, x, y as u32, sh.at(*v));
             }
         }
         // まだ列の無い左端は背景だけ。
         let filled_from = cache.cols.front().map_or(w, |(k, _)| (k - k_start) as u32);
         for x in 0..filled_from.min(w) {
             for y in 0..h {
-                put(img, x, y, st.rgb, 0.0, st.bg_opacity);
+                put(img, x, y, sh.at(0.0));
             }
         }
         self.sono.insert(device_id, cache);
     }
 
-    fn draw_spectrum(&mut self, img: &mut VisImage, st: &VisStyle, samples: &[f32], sr: f32) {
+    fn draw_spectrum(&mut self, img: &mut VisImage, st: &VisStyle, sh: &Shades, samples: &[f32], sr: f32) {
         let (w, h) = (img.width, img.height);
         let n = MAX_FFT;
         let mags = self.spectrum_at(samples, 0, n, st.gain);
@@ -217,7 +219,7 @@ impl VisRenderer {
             let top = ((1.0 - v) * h as f32) as u32;
             for y in 0..h {
                 let on = y >= top && v > 0.0;
-                put(img, x, y, st.rgb, if on { 1.0 } else { 0.0 }, st.bg_opacity);
+                put(img, x, y, if on { sh.fg } else { sh.bg });
             }
         }
     }
@@ -243,7 +245,7 @@ fn intensity(mag: f32) -> f32 {
 }
 
 /// 流れる波形: 横 = 時間 (右端がいま)、列ごとの最大振幅を中心から上下に描く。
-fn draw_flowing_wave(img: &mut VisImage, st: &VisStyle, samples: &[f32], sr: f32) {
+fn draw_flowing_wave(img: &mut VisImage, st: &VisStyle, sh: &Shades, samples: &[f32], sr: f32) {
     let (w, h) = (img.width, img.height);
     let span = (st.span_secs * sr) as usize;
     let per_col = (span / w as usize).max(1);
@@ -254,13 +256,13 @@ fn draw_flowing_wave(img: &mut VisImage, st: &VisStyle, samples: &[f32], sr: f32
         let mid = i64::from(h / 2);
         for y in 0..h {
             let on = (i64::from(y) - mid).abs() <= half && peak > 0.0;
-            put(img, x, y, st.rgb, if on { 1.0 } else { 0.0 }, st.bg_opacity);
+            put(img, x, y, if on { sh.fg } else { sh.bg });
         }
     }
 }
 
 /// オシロ: 直近 `span` の波形をそのまま (列ごとの min..max を縦に結ぶ)。
-fn draw_scope(img: &mut VisImage, st: &VisStyle, samples: &[f32], sr: f32) {
+fn draw_scope(img: &mut VisImage, st: &VisStyle, sh: &Shades, samples: &[f32], sr: f32) {
     let (w, h) = (img.width, img.height);
     let span = ((st.span_secs * sr) as usize).max(w as usize);
     let per_col = (span / w as usize).max(1);
@@ -278,7 +280,7 @@ fn draw_scope(img: &mut VisImage, st: &VisStyle, samples: &[f32], sr: f32) {
         prev = Some(to_y(0.5 * (lo + hi)));
         for y in 0..h {
             let on = y >= y0 && y <= y1;
-            put(img, x, y, st.rgb, if on { 1.0 } else { 0.0 }, st.bg_opacity);
+            put(img, x, y, if on { sh.fg } else { sh.bg });
         }
     }
 }
@@ -295,18 +297,40 @@ fn column_minmax(samples: &[f32], from_end: usize, len: usize, gain: f32) -> Opt
     Some((lo * gain, hi * gain))
 }
 
-/// 前景 (`rgb`、不透明度 `a`) を背景 (黒、不透明度 `bg`) の上に置いた 1 px (straight alpha の BGRA)。
-fn put(img: &mut VisImage, x: u32, y: u32, rgb: [f32; 3], a: f32, bg: f32) {
-    let out_a = a + bg * (1.0 - a);
-    let i = ((y * img.width + x) * 4) as usize;
-    let Some(px) = img.bgra.get_mut(i..i + 4) else { return };
-    if out_a <= 0.0 {
-        px.copy_from_slice(&[0, 0, 0, 0]);
-        return;
+/// 強さ 0..1 → 1 px の色 (BGRA、straight alpha) の表: 前景 `rgb` (不透明度 = 強さ) を背景 (黒、不透明度 `bg`)
+/// の上に置いた色を 256 段で持つ。全 pixel で合成の式を解くと 1 枚 1 ms 近くかかっていた (表を引くだけにする)。
+struct Shades {
+    table: [[u8; 4]; 256],
+    /// 強さ 0 / 1 (塗る / 塗らないの 2 値で描く種類が使う)。
+    bg: [u8; 4],
+    fg: [u8; 4],
+}
+
+impl Shades {
+    fn new(rgb: [f32; 3], bg: f32) -> Self {
+        let mut table = [[0u8; 4]; 256];
+        for (i, px) in table.iter_mut().enumerate() {
+            let a = i as f32 / 255.0;
+            let out_a = a + bg * (1.0 - a);
+            if out_a > 0.0 {
+                let k = a / out_a;
+                let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                *px = [to_u8(rgb[2] * k), to_u8(rgb[1] * k), to_u8(rgb[0] * k), to_u8(out_a)];
+            }
+        }
+        Self { bg: table[0], fg: table[255], table }
     }
-    let k = a / out_a;
-    let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    px.copy_from_slice(&[to_u8(rgb[2] * k), to_u8(rgb[1] * k), to_u8(rgb[0] * k), to_u8(out_a)]);
+
+    fn at(&self, a: f32) -> [u8; 4] {
+        self.table[(a.clamp(0.0, 1.0) * 255.0).round() as usize]
+    }
+}
+
+fn put(img: &mut VisImage, x: u32, y: u32, px: [u8; 4]) {
+    let i = ((y * img.width + x) * 4) as usize;
+    if let Some(dst) = img.bgra.get_mut(i..i + 4) {
+        dst.copy_from_slice(&px);
+    }
 }
 
 /// 可視化の絵の合成アイテム (帯 [`VIS_DEST`] に不透明度 1 で置く。透明度は絵の背景と Transform が持つ)。
@@ -326,7 +350,10 @@ pub fn vis_item(texture: daw_ui_renderer::TextureHandle) -> crate::group_compose
 /// (WAV のサンプル 0 = 出力フレーム 0)。
 #[derive(Default)]
 pub(crate) struct VisExport {
-    samples: HashMap<u64, Vec<f32>>,
+    /// device id → 全曲の mono (i16 のまま持つ。f32 にすると 4 分の曲で 1 台 46 MB)。
+    samples: HashMap<u64, Vec<i16>>,
+    /// 描く窓だけを f32 にした作業域。
+    window: Vec<f32>,
     sample_rate: u32,
     renderer: VisRenderer,
     textures: HashMap<u64, (daw_ui_renderer::TextureHandle, u32, u32)>,
@@ -343,12 +370,8 @@ impl VisExport {
                 return None;
             }
         };
-        let samples = sidecar
-            .taps
-            .into_iter()
-            .map(|(id, s)| (id, s.into_iter().map(|x| f32::from(x) / f32::from(i16::MAX)).collect()))
-            .collect();
-        Some(Self { samples, sample_rate: sidecar.sample_rate, renderer: VisRenderer::default(), textures: HashMap::new() })
+        let samples = sidecar.taps.into_iter().collect();
+        Some(Self { samples, window: Vec::new(), sample_rate: sidecar.sample_rate, renderer: VisRenderer::default(), textures: HashMap::new() })
     }
 
     /// 出力の先頭から `frame_secs` 秒の `vis` の絵を `canvas` の texture に描いて、その合成アイテムを返す。
@@ -362,7 +385,12 @@ impl VisExport {
         let all = self.samples.get(&vis.device_id).map_or(&[][..], Vec::as_slice);
         let end = (frame_secs.max(0.0) * f64::from(self.sample_rate)) as u64;
         let stop = usize::try_from(end).unwrap_or(usize::MAX).min(all.len());
-        let image = self.renderer.render(vis, &all[..stop], end, self.sample_rate.max(1), project_res);
+        // 描くのに要るのは末尾の「この可視化の時間幅 + FFT の窓」だけ。
+        let need = (vis.style.span_secs * self.sample_rate as f32) as usize + 2 * MAX_FFT;
+        let start = stop.saturating_sub(need);
+        self.window.clear();
+        self.window.extend(all[start..stop].iter().map(|&x| f32::from(x) / f32::from(i16::MAX)));
+        let image = self.renderer.render(vis, &self.window, end, self.sample_rate.max(1), project_res);
         let handle = match self.textures.get(&vis.device_id) {
             Some(&(h, w, ht)) if (w, ht) == (image.width, image.height) => h,
             _ => {
