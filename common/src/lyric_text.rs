@@ -188,14 +188,30 @@ impl ReadingQuery {
     }
 
     /// 返った読み (カタカナ可) から漢字の部分の読み (ひらがな)。送り仮名で終わっていなければ全体。
+    ///
+    /// VOICEVOX の読みは発音どおりなので、送り仮名とは字が違うことがある (助詞「は」→ ワ、「へ」→ エ、「を」→ オ、
+    /// 伸ばす音 → ー)。末尾から 1 字ずつ発音で突き合わせる (字で比べると「温もりは」の 温 が ぬくもりわ になっていた)。
     #[must_use]
     pub fn strip(&self, reading: &str) -> String {
-        let r = to_hiragana(reading);
-        match r.strip_suffix(&self.okurigana) {
-            Some(head) if !head.is_empty() => head.to_string(),
-            _ => r,
-        }
+        let r: Vec<char> = to_hiragana(reading).chars().collect();
+        let oku: Vec<char> = self.okurigana.chars().collect();
+        let matched = oku.len() < r.len() && r.iter().rev().zip(oku.iter().rev()).all(|(&a, &b)| same_sound(a, b));
+        let keep = if matched { r.len() - oku.len() } else { r.len() };
+        r[..keep].iter().collect()
     }
+}
+
+/// 読み (発音) の 1 字 `heard` が、書かれたかな `written` と同じ音か。
+fn same_sound(heard: char, written: char) -> bool {
+    let spoken = match written {
+        'は' => 'わ',
+        'へ' => 'え',
+        'を' => 'お',
+        'ぢ' => 'じ',
+        'づ' => 'ず',
+        c => c,
+    };
+    heard == written || heard == spoken || (heard == 'ー' && matches!(written, 'あ' | 'い' | 'う' | 'え' | 'お'))
 }
 
 /// 読みを VOICEVOX に聞く必要のある漢字 (ルビが無く、表に無いもの。鍵の重複なし)。
@@ -460,6 +476,14 @@ mod tests {
         let q = missing_readings("あ雪い雪", &BTreeMap::new());
         assert_eq!(q.len(), 1);
         assert_eq!((q[0].text(), q[0].strip("ユキイ")), ("雪い".to_string(), "ゆき".to_string()));
+        // 読みは発音どおりに返る: 助詞の「は」はワ、伸ばす音はー。送り仮名とは発音で突き合わせる。
+        let q = missing_readings("温もりは", &BTreeMap::new());
+        assert_eq!(q[0].strip("ヌクモリワ"), "ぬく");
+        let q = missing_readings("通う", &BTreeMap::new());
+        assert_eq!(q[0].strip("カヨー"), "かよ");
+        // 送り仮名と合わなければ全体 (読みを削りすぎない)。
+        let q = missing_readings("雪い", &BTreeMap::new());
+        assert_eq!(q[0].strip("ユキガ"), "ゆきが");
     }
 
     #[test]
