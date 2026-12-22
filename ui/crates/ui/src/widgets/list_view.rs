@@ -138,15 +138,16 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                         radius: [style_copy.radius; 4],
                         clip_rect: None,
                     });
+                    // 行の click は press もその行で始まっていたときだけ (scrollbar の
+                    // thumb や他 widget のドラッグの終わりを行選択にしない、 r.md #122)。 行の中身より先に
+                    // 名乗る — press は後勝ちなので、 行の中のボタンを押したら行の click にならない。
+                    if ui.primary_click(wid.child((b"row", i)), inside).clicked {
+                        clicked.set(Some(i));
+                    }
                     row(ui, item, i, row_rect, is_sel);
 
                     if inside {
                         hovered.set(Some(i));
-                    }
-                    // 行の click は press もその行で始まっていたときだけ (scrollbar の
-                    // thumb や他 widget のドラッグの終わりを行選択にしない、 r.md #122)。
-                    if ui.primary_click(wid.child((b"row", i)), inside).clicked {
-                        clicked.set(Some(i));
                     }
                 }
             },
@@ -257,6 +258,62 @@ mod tests {
 
         assert_eq!(resp_hovered.get(), Some(1));
         assert_eq!(resp_clicked.get(), Some(1));
+    }
+
+    /// 行の中のボタンを押したらボタンの click で、行の click にはならない。
+    #[test]
+    fn a_button_inside_a_row_takes_the_click_from_the_row() {
+        let mut host: UiHost<()> = UiHost::no_redraw();
+        let mut scene = Scene::new();
+        let screen = PhysicalSize { width: 800, height: 600 };
+        let style = ListViewStyle::from_palette(&Palette::dark());
+        let rect = Rect { x: 0.0, y: 0.0, w: 200.0, h: 200.0 };
+        let mut click_at = |x: f32| {
+            let pos = Some((x, 10.0));
+            let press = PointerFrame { pos, primary_just_pressed: true, primary_pressed: true, ..Default::default() };
+            let release = PointerFrame { pos, primary_just_released: true, ..Default::default() };
+            let mut result = (false, None);
+            for pointer in [press, release] {
+                host.frame_to_edits(&(), &mut scene, screen, FrameInput { pointer, ..Default::default() }, |(), ui| {
+                    let mut button = false;
+                    let r = ui.list_view("lv", rect, &[0u32], None, &style, |ui, _, _, row, _| {
+                        button = ui.button_at_clicked("b", "x", Rect { x: 150.0, w: 40.0, ..row });
+                    });
+                    result = (button, r.clicked);
+                });
+            }
+            result
+        };
+        assert_eq!(click_at(170.0), (true, None));
+        assert_eq!(click_at(20.0), (false, Some(0)));
+    }
+
+    /// 枠の外へはみ出した行の中のボタンは、見えないので押せない。
+    #[test]
+    fn a_button_in_the_hidden_part_of_a_row_is_not_clickable() {
+        let mut host: UiHost<()> = UiHost::no_redraw();
+        let mut scene = Scene::new();
+        let screen = PhysicalSize { width: 800, height: 600 };
+        let style = ListViewStyle { row_height: 40.0, row_gap: 0.0, ..ListViewStyle::from_palette(&Palette::dark()) };
+        // 3 行目 (y = 80..120) は枠の下端 (y = 100) をまたぐ。
+        let rect = Rect { x: 0.0, y: 0.0, w: 200.0, h: 100.0 };
+        for (y, want) in [(95.0, true), (110.0, false)] {
+            let pointer = PointerFrame {
+                pos: Some((50.0, y)),
+                primary_just_pressed: true,
+                primary_just_released: true,
+                ..PointerFrame::default()
+            };
+            let hit = Cell::new(false);
+            host.frame_to_edits(&(), &mut scene, screen, FrameInput { pointer, ..FrameInput::default() }, |(), ui| {
+                ui.list_view("lv", rect, &[0u32, 1, 2, 3], None, &style, |ui, _, i, row, _| {
+                    if ui.button_at_clicked(("b", i), "x", row) {
+                        hit.set(true);
+                    }
+                });
+            });
+            assert_eq!(hit.get(), want, "y={y}");
+        }
     }
 
     #[test]

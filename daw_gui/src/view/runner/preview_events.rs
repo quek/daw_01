@@ -80,6 +80,7 @@ impl Runner {
                     (position.x as f32, position.y as f32),
                     project_box,
                     state.video_plan.selection.as_ref(),
+                    state.input.latest_modifiers().shift,
                 );
             }
             WindowEvent::PointerLeft { primary: true, .. } => state.preview_editor.pointer_left(),

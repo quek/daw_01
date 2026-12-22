@@ -257,15 +257,7 @@ fn cell_payload(
 /// 運んでいるトラック群を envelope に写す (plugin state は Song に保存済みのもの)。
 /// グループを掴んだら **子トラックごと** 運ぶ (アレンジ内の並べ替えと同じ)。
 fn track_payload(app: &AppData, ids: &[u32]) -> Option<ProjectTransferPayload> {
-    let mut with_children: Vec<u32> = Vec::new();
-    for id in ids {
-        for t in app.collect_track_subtree_ids(*id) {
-            if !with_children.contains(&t) {
-                with_children.push(t);
-            }
-        }
-    }
-    let copy = app.collect_track_copies(&with_children);
+    let copy = app.collect_track_copies(&app.subtree_ids_in_song_order(ids));
     if copy.tracks.is_empty() {
         return None;
     }

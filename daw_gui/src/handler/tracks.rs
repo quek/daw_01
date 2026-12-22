@@ -61,7 +61,7 @@ impl AppData {
         if track_ids.is_empty() {
             return;
         }
-        if !self.song_has_plugin() {
+        if !self.tracks_have_plugin(&track_ids) {
             self.copy_tracks_inner(&track_ids);
             return;
         }
@@ -119,8 +119,13 @@ impl AppData {
     /// `scenes` (コピー元の列の並び) も一緒に載せる — セルの着地列を決める唯一の
     /// 手がかり ([`crate::clipboard::TracksCopy`])。
     pub(crate) fn collect_track_copies(&self, track_ids: &[u32]) -> crate::clipboard::TracksCopy {
+        Self::track_copies_of(self.cur.song_doc.song(), track_ids)
+    }
+
+    /// [`Self::collect_track_copies`] の本体。開いていない Song (トラックプリセット) からも組み立てる。
+    pub(crate) fn track_copies_of(song: &common::model::Song, track_ids: &[u32]) -> crate::clipboard::TracksCopy {
         let mut out: Vec<crate::clipboard::TrackCopy> = Vec::new();
-        for t in self.cur.song_doc.song().tracks.iter() {
+        for t in &song.tracks {
             if !track_ids.contains(&t.id) {
                 continue;
             }
@@ -137,9 +142,8 @@ impl AppData {
             for cid in cids {
                 if seen.insert(cid) {
                     // 写しから content を作る貼り付け / 独立複製は、audio の take を元の編集から始める。
-                    let song = self.cur.song_doc.song();
                     let content = song.clip_contents.get(&cid).map(|c| c.copied_from(song.project_id, cid)).unwrap_or_default();
-                    let name = self.cur.song_doc.song().clip_content_names.get(&cid).cloned();
+                    let name = song.clip_content_names.get(&cid).cloned();
                     contents.push(crate::clipboard::ContentEntry {
                         content_id: cid,
                         content,
@@ -155,7 +159,8 @@ impl AppData {
         }
         crate::clipboard::TracksCopy {
             tracks: out,
-            scenes: self.cur.song_doc.song().scenes.iter().map(|s| s.id).collect(),
+            scenes: song.scenes.iter().map(|s| s.id).collect(),
+            mod_sources: song.mod_sources.iter().filter(|m| track_ids.contains(&m.owner_track_id)).cloned().collect(),
         }
     }
 
@@ -191,6 +196,7 @@ impl AppData {
         let crate::clipboard::TracksCopy {
             mut tracks,
             scenes: src_scenes,
+            mod_sources,
         } = payload;
         // 取り込みは **貼り先のフォルダ基準** で (`media_for_import` の doc)。
         let imported = self.media_for_import(media);
@@ -204,11 +210,7 @@ impl AppData {
         let Some((new_ids, dropped)) = self.edit_song(|song| {
             let same_project = src_pid == song.project_id;
             // 別プロジェクトからなら媒体を先に取り込む (content の source_id を張り替える)。
-            let media_remap = if same_project {
-                common::model::MediaRemap::default()
-            } else {
-                song.import_media(media)
-            };
+            let media_remap = (!same_project).then(|| song.import_media(media));
             // drop 先の親 group context と挿入 index (above_track の直上)。
             let drop_parent = song.track_by_id(above_track).and_then(|t| t.parent_group_id);
             let insert_idx = song
@@ -216,7 +218,7 @@ impl AppData {
                 .unwrap_or(song.tracks.len());
             // paste は content 流用ポリシー (same_project で現存 content はリンク共有)。
             let mut built =
-                Self::build_pasted_tracks(song, &tracks, same_project, false, drop_parent, &media_remap);
+                Self::build_pasted_tracks(song, &tracks, &mod_sources, media_remap.as_ref(), false, drop_parent);
             Self::remap_pasted_scenes(song, &mut built, &src_scenes, same_project);
             let new_ids: Vec<u32> = built.iter().map(|(_, t)| t.id).collect();
             // above_track の直上に order 昇順を維持して連続挿入。
@@ -248,6 +250,8 @@ impl AppData {
         let n = new_ids.len();
         self.set_track_selection(new_ids.clone());
         self.restore_plugins_for_tracks(&new_ids);
+        // 歌声トラックを連れて来なかった口トラックの生成物は、元の曲の歌のタイミングで口だけ動く。
+        self.reap_orphan_lipsync();
         self.reanchor_audio_editor(audio_editor_key);
         self.resize_track_peak_display();
         if src_pid != self.cur.song_doc.song().project_id {
@@ -258,21 +262,24 @@ impl AppData {
 
     /// paste / duplicate 共通の remap エンジン。`tracks` (order 昇順前提) から新 id
     /// で track を組み立てて返す (`(元 track id, 組み立て済み track)` の列。 挿入は
-    /// caller が行う)。`same_project` = 元と同一 project (集合外の track/content 参照を
-    /// 据え置くか drop するかの判定)。`force_independent_content` = true なら content を
+    /// caller が行う)。`foreign` = 別 project の写しのとき、取り込んだ素材の id の表 (`None` = 元と同一 project:
+    /// 集合外の track/content 参照を据え置く)。`force_independent_content` = true なら content を
     /// 常に新採番 (独立複製 / Alt+D 相当)、 false なら same_project で現存する content は
     /// 流用 (リンク共有 / D 相当)。`drop_parent` = 集合内にも据え置き対象にも無い parent
     /// の落とし先 (paste は above_track の group、 duplicate は None で top-level 維持)。
     /// device は常に新 id を採番する (走行中の plugin instance は共有不可、 state だけ
-    /// clone して host で新インスタンス化)。
+    /// clone して host で新インスタンス化)。`mod_sources` = 写しが運んできたモジュレーター (貼り先に無いものだけ足す)。
     pub(crate) fn build_pasted_tracks(
         song: &mut common::model::Song,
         tracks: &[crate::clipboard::TrackCopy],
-        same_project: bool,
+        mod_sources: &[common::model::ModSource],
+        foreign: Option<&common::model::MediaRemap>,
         force_independent_content: bool,
         drop_parent: Option<u32>,
-        media_remap: &common::model::MediaRemap,
     ) -> Vec<(u32, common::model::Track)> {
+        let same_project = foreign.is_none();
+        let no_media = common::model::MediaRemap::default();
+        let media_remap = foreign.unwrap_or(&no_media);
         // 1) 新 track id を全件先に採番し old→new remap を作る (集合内参照解決用)。
         let mut track_remap: std::collections::HashMap<u32, u32> =
             std::collections::HashMap::new();
@@ -296,15 +303,21 @@ impl AppData {
                 if content_remap.contains_key(&ce.content_id) {
                     continue;
                 }
+                // 歌声トラックごと切り取った歌詞の字幕は、現存していても元 (消えた歌声) を指したまま。
+                let lost_singer = ce.content.text_events().into_iter().flatten().filter_map(|e| e.lyric_track).any(|old| {
+                    track_remap.contains_key(&old) && song.track_by_id(old).is_none()
+                });
                 let new_cid = if !force_independent_content
                     && same_project
+                    && !lost_singer
                     && song.clip_contents.contains_key(&ce.content_id)
                 {
                     ce.content_id
                 } else {
-                    let mut content = ce.content.clone();
-                    content.remap_media(media_remap);
-                    song.alloc_content(content, ce.name.clone().unwrap_or_default())
+                    let name = ce.name.clone().unwrap_or_default();
+                    song.import_content(&ce.content, name, media_remap, |song, id| {
+                        Self::resolve_pasted_track(song, &track_remap, same_project, id)
+                    })
                 };
                 content_remap.insert(ce.content_id, new_cid);
             }
@@ -312,25 +325,21 @@ impl AppData {
 
         // 3) 各 track を組み立て (参照 remap + content remap)。
         let mut built: Vec<(u32, common::model::Track)> = Vec::with_capacity(tracks.len());
+        // 集合全体の device / chain の old → new (モジュレーターの入力が chain を指すのを解く)。
+        let mut node_remap: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
         for tc in tracks {
             let mut t = tc.track.clone();
             t.id = *track_remap.get(&tc.track.id).unwrap();
-            t.parent_group_id = match t.parent_group_id {
-                Some(old) if track_remap.contains_key(&old) => Some(track_remap[&old]),
-                Some(old) if same_project && song.track_by_id(old).is_some() => Some(old),
-                _ => drop_parent,
-            };
+            let resolve = |song: &common::model::Song, old| Self::resolve_pasted_track(song, &track_remap, same_project, old);
+            t.parent_group_id = t.parent_group_id.and_then(|old| resolve(song, old)).or(drop_parent);
             // 宛先を集合内の新 id へ貼り替え、解決できない send (別プロジェクト / 居ない宛先) は落とす。
             // 生き残った send は安定 id ごと clone されるので lane は自動で追従する。落とした send の
             // SendGain のレーン / 変調は、この編集の後の不変条件 (`Song::prune_dangling_param_targets`) が
             // 同じ undo step で落とす (ここで個別に掃除しない)。
             t.sends.retain_mut(|s| {
-                if let Some(&new) = track_remap.get(&s.dest_track_id) {
-                    s.dest_track_id = new;
-                    true
-                } else {
-                    same_project && song.track_by_id(s.dest_track_id).is_some()
-                }
+                let dest = resolve(song, s.dest_track_id);
+                s.dest_track_id = dest.unwrap_or(s.dest_track_id);
+                dest.is_some()
             });
             // v29: device の安定 id は Song-global unique が不変条件。 clone
             // した devices の id を再採番し、 track 内 automation lane /
@@ -349,6 +358,7 @@ impl AppData {
                     *id = new_id;
                 });
                 Self::remap_pasted_device_refs(&mut t, &device_remap);
+                node_remap.extend(device_remap);
             }
             // ARA のアーカイブは元の content / 素材の id で書かれたまま運ばれてくる。 目次の今の id をこのトラックの
             // クリップが指す新しい id へ移し、載せたときに自分の状態として restore する (`ara_ids::remap_archive_contents`)。
@@ -358,11 +368,11 @@ impl AppData {
                 }
             });
             Self::resolve_pasted_aux_refs(song, &track_remap, same_project, &mut t);
-            t.lipsync_target_track = match t.lipsync_target_track {
-                Some(old) if track_remap.contains_key(&old) => Some(track_remap[&old]),
-                Some(old) if same_project && song.track_by_id(old).is_some() => Some(old),
-                _ => None,
-            };
+            t.lipsync_target_track = t.lipsync_target_track.and_then(|old| resolve(song, old));
+            // 口パクの割り当ては画像の id なので、別プロジェクトからは取り込んだ先の id へ (取り込めなければ未割当)。
+            if !same_project && let Some(map) = &mut t.mouth_map {
+                map.remap_ids(|id| media_remap.image.get(&id).copied().unwrap_or(0));
+            }
             // v35 (r.md #87): content の張り替えは `all_clips_mut` (= arrangement +
             // launcher のセル) を通す。セルを落とすと、独立複製 (Alt+D) でセルだけが
             // 元トラックと content を共有したまま残り、片方の編集がもう片方へ漏れる。
@@ -388,8 +398,20 @@ impl AppData {
         //    (`ModRoutingDepth` は「その変調が置かれているトラック」に載る規約
         //    = `Song::mod_routing_owner` だが、track ごとに分けて解くと集合内の
         //    別トラックを指す形を黙って落とすので、表は set スコープで持つ)。
-        Self::rehome_pasted_modulation(song, &mut built, same_project);
+        let imported = Self::import_mod_sources(song, mod_sources, same_project, &track_remap, &node_remap);
+        Self::rehome_pasted_modulation(song, &mut built, same_project, &imported);
         built
+    }
+
+    /// 写しの中のトラック参照 `old` の貼り先 (parent / sends / sidechain / 口パク / 歌詞の字幕で共通の規則):
+    /// 集合内は新 id へ、集合外は同じプロジェクトに居るときだけ据え置き、ほかは `None`。
+    fn resolve_pasted_track(
+        song: &common::model::Song,
+        track_remap: &std::collections::HashMap<u32, u32>,
+        same_project: bool,
+        old: u32,
+    ) -> Option<u32> {
+        track_remap.get(&old).copied().or_else(|| song.kept_track(same_project, old))
     }
 
     /// [`Self::build_pasted_tracks`] step 3.5: 複製した device / chain の新 id へ、track 内の
@@ -439,12 +461,7 @@ impl AppData {
         same_project: bool,
         t: &mut common::model::Track,
     ) {
-        let resolve = |old: u32| -> Option<u32> {
-            if let Some(&new) = track_remap.get(&old) {
-                return Some(new);
-            }
-            (same_project && song.track_by_id(old).is_some()).then_some(old)
-        };
+        let resolve = |old: u32| Self::resolve_pasted_track(song, track_remap, same_project, old);
         // 集合内 (= この track の Parallel) の chain id。 closure が `t.devices` を可変借用する
         // 前に集めておく。
         let own_chains: std::collections::HashSet<u64> = {
@@ -488,12 +505,12 @@ impl AppData {
     ///
     /// 2 つの id 空間を見る:
     ///
-    /// - `source_id` (→ `Song.mod_sources[*].id`) … モジュレーター本体は Song 直下で
-    ///   payload に載らないので、集合内へ貼り替える先が無い。sends / lipsync と同じ
-    ///   規約で「`same_project` かつ実在」だけ残す。**別プロジェクトでは必ず落とす** —
-    ///   据え置くと、たまたま同じ id の**無関係なモジュレーター**に結線される。
-    /// - `ModSourceParam { source_id }` を **指す** lane / routing … こちらは
-    ///   `same_project` でも必ず落とす。モジュレーターが複製されない以上、コピーは
+    /// - `source_id` (→ `Song.mod_sources[*].id`) … `imported` ([`Self::import_mod_sources`] が足したもの、
+    ///   写しの id → 貼り先の id) で解き、載っていなければ同じプロジェクトに実在するときだけ据え置く。
+    ///   ほかは落とす (据え置くと、たまたま同じ id の **無関係なモジュレーター**に結線される)。
+    /// - `ModSourceParam { source_id }` を **指す** lane / routing … 足したモジュレーターへは同じ表で
+    ///   張り替え、ほかは必ず落とす。モジュレーターが
+    ///   複製されない以上、コピーは
     ///   元と**同じ 1 個のモジュレーターの同じツマミ**を指す重複でしかない。
     ///   `mod_graph::build_plan` は `ModSourceParam` の辺を `all_mod_routings()` から
     ///   **置き場に関係なく**集め、`mod_tick` がそれを加算するので、残すと複製する
@@ -514,20 +531,27 @@ impl AppData {
         song: &mut common::model::Song,
         built: &mut [(u32, common::model::Track)],
         same_project: bool,
+        imported: &std::collections::HashMap<u32, u32>,
     ) {
         use common::model::AutomationTarget as T;
-        // 別プロジェクトからはモジュレーターを 1 つも持ち込めない (= 全滅)。
-        let live_sources: std::collections::HashSet<u32> = if same_project {
-            song.mod_sources.iter().map(|m| m.id).collect()
-        } else {
-            std::collections::HashSet::new()
+        let source_resolves = |target: &mut T| {
+            let T::ModSourceParam { source_id, .. } = target else { return true };
+            let Some(&new) = imported.get(source_id) else { return false };
+            *source_id = new;
+            true
         };
-        // モジュレーター自身のツマミを指すものは、集合に本体が来ない以上ただの重複。
-        let targets_a_modulator = |target: &T| matches!(target, T::ModSourceParam { .. });
+        let live: std::collections::HashSet<u32> =
+            song.mod_sources.iter().filter(|_| same_project).map(|m| m.id).collect();
         for (_, t) in built.iter_mut() {
-            t.mod_routings
-                .retain(|r| live_sources.contains(&r.source_id) && !targets_a_modulator(&r.target));
-            t.automation_lanes.retain(|l| !targets_a_modulator(&l.target));
+            t.mod_routings.retain_mut(|r| {
+                match imported.get(&r.source_id) {
+                    Some(&new) => r.source_id = new,
+                    None if live.contains(&r.source_id) => {}
+                    None => return false,
+                }
+                source_resolves(&mut r.target)
+            });
+            t.automation_lanes.retain_mut(|l| source_resolves(&mut l.target));
         }
         // 生き残った変調にだけ新 id を配る (落とした分の id を消費しない)。
         let mut routing_remap: std::collections::HashMap<u32, u32> =
@@ -555,6 +579,46 @@ impl AppData {
             t.mod_routings.retain_mut(|r| depth_resolves(&mut r.target));
             t.automation_lanes.retain_mut(|l| depth_resolves(&mut l.target));
         }
+    }
+
+    /// 写しが運んできたモジュレーターのうち貼り先に無いもの (別プロジェクト / 切り取って元が消えた) を `song` に
+    /// 新しい id で足す。戻り値 = 写しの id → 新しい id。帰属トラックが集合に無いものは足さない。envelope follower の
+    /// 入力は集合内のトラック / chain へ張り替え、集合外は同じプロジェクトに居るときだけ保つ。
+    fn import_mod_sources(
+        song: &mut common::model::Song,
+        mod_sources: &[common::model::ModSource],
+        same_project: bool,
+        track_remap: &std::collections::HashMap<u32, u32>,
+        node_remap: &std::collections::HashMap<u64, u64>,
+    ) -> std::collections::HashMap<u32, u32> {
+        use common::model::TapSource;
+        let mut remap = std::collections::HashMap::new();
+        for src in mod_sources {
+            if same_project && song.mod_sources.iter().any(|m| m.id == src.id) {
+                continue;
+            }
+            let Some(&owner_track_id) = track_remap.get(&src.owner_track_id) else { continue };
+            let id = song.alloc_mod_source_id();
+            remap.insert(src.id, id);
+            let mut new = common::model::ModSource { id, owner_track_id, ..src.clone() };
+            if let Some(slot) = new.follower_tap_mut()
+                && let Some(tap) = slot
+            {
+                let source = match tap.source {
+                    TapSource::Track(t) => Self::resolve_pasted_track(song, track_remap, same_project, t).map(TapSource::Track),
+                    TapSource::Chain(c) => {
+                        let kept = (same_project && song.chain_by_id(c).is_some()).then_some(c);
+                        node_remap.get(&c).copied().or(kept).map(TapSource::Chain)
+                    }
+                };
+                match source {
+                    Some(source) => tap.source = source,
+                    None => *slot = None,
+                }
+            }
+            song.mod_sources.push(new);
+        }
+        remap
     }
 
     /// v35 (r.md #87): 組み立て済みトラックのランチャーのセルを、**貼り先の列**へ
@@ -712,18 +776,7 @@ impl AppData {
             .map(|&r| (r, self.collect_track_subtree_ids(r)))
             .collect();
         // 複製対象の全 id を song 順に (serialize と built の対応付けはこの順)。
-        let full: std::collections::HashSet<u32> = root_subtrees
-            .iter()
-            .flat_map(|(_, s)| s.iter().copied())
-            .collect();
-        let full_ordered: Vec<u32> = self
-            .cur.song_doc
-            .song()
-            .tracks
-            .iter()
-            .map(|t| t.id)
-            .filter(|id| full.contains(id))
-            .collect();
+        let full_ordered = self.subtree_ids_in_song_order(&roots);
         let copies = self.collect_track_copies(&full_ordered);
         if copies.tracks.is_empty() {
             return;
@@ -734,7 +787,7 @@ impl AppData {
             // same_project=true (元と同一 project)、 独立/リンクは force_independent で
             // 切替、 drop_parent=None で top-level は top-level のまま (group child は
             // 元 parent を継承)。
-            let mut built = Self::build_pasted_tracks(song, &copies.tracks, true, !linked, None, &common::model::MediaRemap::default());
+            let mut built = Self::build_pasted_tracks(song, &copies.tracks, &copies.mod_sources, None, !linked, None);
             // 同一プロジェクトなので列はそのまま解ける (= 実質 no-op) が、複製も
             // 貼り付けと同じ 1 本を通す — 列を消した直後に複製した場合も、規則が
             // 2 本に割れずに済む。
@@ -783,6 +836,7 @@ impl AppData {
         }
         self.set_track_selection(new_ids.clone());
         self.restore_plugins_for_tracks(&new_ids);
+        self.reap_orphan_lipsync();
         self.resize_track_peak_display();
         self.ui_ephemeral.status_message = format!("複製: {} トラック", new_ids.len());
     }
@@ -908,6 +962,12 @@ impl AppData {
             .get(removed_min_idx)
             .or_else(|| tracks.last())
             .map(|t| t.id)
+    }
+
+    /// `ids` のトラックを、グループなら子孫ごと、曲の並び順で (重複なし)。
+    pub(crate) fn subtree_ids_in_song_order(&self, ids: &[u32]) -> Vec<u32> {
+        let full: std::collections::HashSet<u32> = ids.iter().flat_map(|&id| self.collect_track_subtree_ids(id)).collect();
+        self.cur.song_doc.song().tracks.iter().map(|t| t.id).filter(|id| full.contains(id)).collect()
     }
 
     /// Return `root_id` plus every descendant track that points at it
@@ -1134,6 +1194,7 @@ mod launcher_track_paste_tests {
                 contents: vec![ContentEntry { content_id: cid, content, name: None }],
             }],
             scenes: scenes.to_vec(),
+            mod_sources: Vec::new(),
         }
     }
 
@@ -1145,7 +1206,7 @@ mod launcher_track_paste_tests {
         let mut dst = Song::default();
         dst.push_scene();
 
-        let mut built = AppData::build_pasted_tracks(&mut dst, &copies.tracks, false, false, None, &common::model::MediaRemap::default());
+        let mut built = AppData::build_pasted_tracks(&mut dst, &copies.tracks, &[], Some(&common::model::MediaRemap::default()), false, None);
         AppData::remap_pasted_scenes(&mut dst, &mut built, &copies.scenes, false);
 
         // 元で 3 列目 (index 2) だったので、貼り先も 3 列目まで実体化して着地する。
@@ -1173,7 +1234,7 @@ mod launcher_track_paste_tests {
         let copies = copies_of(&src, tid, cid, &scenes);
         for same in [false, true] {
             let mut dst = if same { src.clone() } else { Song::default() };
-            let built = AppData::build_pasted_tracks(&mut dst, &copies.tracks, same, false, None, &common::model::MediaRemap::default());
+            let built = AppData::build_pasted_tracks(&mut dst, &copies.tracks, &[], (!same).then_some(&common::model::MediaRemap::default()), false, None);
             let t = &built[0].1;
             let want = if same { basis.clone() } else { ClipChordBasis::default() };
             assert_eq!((&t.clips[0].chord_basis, &t.session_clips[0].clip.chord_basis), (&want, &want), "same={same}");
@@ -1188,7 +1249,7 @@ mod launcher_track_paste_tests {
         copies.scenes = vec![scenes[0]];
         let mut dst = Song::default();
 
-        let mut built = AppData::build_pasted_tracks(&mut dst, &copies.tracks, false, false, None, &common::model::MediaRemap::default());
+        let mut built = AppData::build_pasted_tracks(&mut dst, &copies.tracks, &[], Some(&common::model::MediaRemap::default()), false, None);
         AppData::remap_pasted_scenes(&mut dst, &mut built, &copies.scenes, false);
 
         assert!(built[0].1.session_clips.is_empty(), "解けない列のセルは残さない");
@@ -1200,7 +1261,7 @@ mod launcher_track_paste_tests {
         let (mut song, tid, cid, scenes) = song_with_cell();
         let copies = copies_of(&song, tid, cid, &scenes);
         // 同一プロジェクトの独立複製 (Alt+D) = force_independent_content。
-        let mut built = AppData::build_pasted_tracks(&mut song, &copies.tracks, true, true, None, &common::model::MediaRemap::default());
+        let mut built = AppData::build_pasted_tracks(&mut song, &copies.tracks, &[], None, true, None);
         AppData::remap_pasted_scenes(&mut song, &mut built, &copies.scenes, true);
 
         let cell = &built[0].1.session_clips[0];

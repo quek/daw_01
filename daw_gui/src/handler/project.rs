@@ -1313,6 +1313,12 @@ impl AppData {
         self.cur.song_doc.song().all_plugins().next().is_some()
     }
 
+    /// `track_ids` のトラックに plugin が載っているか (写す前に最新の plugin state を取りに行く要否)。
+    pub(crate) fn tracks_have_plugin(&self, track_ids: &[u32]) -> bool {
+        let mut tracks = self.cur.song_doc.song().tracks.iter().filter(|t| track_ids.contains(&t.id));
+        tracks.any(|t| common::model::plugins(&t.devices).next().is_some())
+    }
+
     /// `RequestAllStates` 待ちの request を [`AppData::pending_state_queue`]
     /// に積む。 queue が空 (= 現在 in-flight なし) なら同時に
     /// `RequestAllStates` を 1 発送る。 既に in-flight なら積むだけで

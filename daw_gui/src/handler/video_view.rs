@@ -12,6 +12,10 @@ impl AppData {
             VideoViewEvent::ToggleScreenOverlay => self.toggle_screen_overlay(),
             VideoViewEvent::TogglePlacementEdit => self.toggle_placement_edit(),
             VideoViewEvent::SelectTrack(track_id) => self.select_track(track_id),
+            VideoViewEvent::ToggleAspectLock => {
+                self.ui_prefs.aspect_locked = !self.ui_prefs.aspect_locked;
+                self.persist_app_config();
+            }
             VideoViewEvent::ToggleExportSizeView => {
                 let on = !self.ui_ephemeral.export_size_view;
                 self.ui_ephemeral.export_size_view = on;

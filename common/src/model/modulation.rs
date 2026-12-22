@@ -258,6 +258,15 @@ impl ModSource {
         }
     }
 
+    /// RT がそのまま使う値を値域内へ (ファイル / クリップボードから来たもの)。
+    pub fn sanitize(&mut self) {
+        match &mut self.kind {
+            ModSourceKind::Lfo(c) => c.sanitize(),
+            ModSourceKind::Adsr(c) => c.sanitize(),
+            _ => {}
+        }
+    }
+
     /// envelope follower の tap を可変借用 (generator は `None`)。
     pub fn follower_tap_mut(&mut self) -> Option<&mut Option<AudioTap>> {
         if let ModSourceKind::EnvelopeFollower { tap, .. } = &mut self.kind {

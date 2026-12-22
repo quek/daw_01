@@ -44,6 +44,9 @@ pub const FIELD_FADE_OUT: &str = "フェードアウト";
 pub const FIELD_OPACITY: &str = "不透明度";
 pub const FIELD_ROTATION: &str = "回転 °";
 pub const FIELD_FLIP: &str = "反転";
+pub const FIELD_ASPECT: &str = "縦横比";
+pub const TOGGLE_ASPECT_LOCK: &str = "固定";
+pub const ASPECT_NATIVE: &str = "元に戻す";
 pub const TOGGLE_FLIP_H: &str = "左右";
 pub const TOGGLE_FLIP_V: &str = "上下";
 /// 歌声 (VOICEVOX の歌唱クリップの声)。
@@ -148,6 +151,7 @@ pub const FORM_LABELS: &[&str] = &[
     FIELD_OPACITY,
     FIELD_ROTATION,
     FIELD_FLIP,
+    FIELD_ASPECT,
     FIELD_LINE,
     FIELD_TEXT,
     FIELD_CHARACTER,

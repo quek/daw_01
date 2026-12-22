@@ -86,6 +86,8 @@ pub struct AppConfig {
     pub mixer_launcher_rows: u32,
     /// 映像トラックを本体の画面に重ねて描くか (`docs/plan_daw_screen_mv.md` P1)。default = false。
     pub screen_overlay_visible: bool,
+    /// 画像 / Transform の大きさを変えるとき縦横比を保つか (インスペクタの「縦横比 固定」)。default = true。
+    pub aspect_locked: bool,
 }
 
 impl AppConfig {
@@ -142,6 +144,7 @@ impl AppConfig {
             midi_controllers_off: midi.controllers.iter().cloned().collect(),
             mixer_launcher_rows: prefs.mixer_launcher_rows,
             screen_overlay_visible: prefs.screen_overlay_visible,
+            aspect_locked: prefs.aspect_locked,
         }
     }
 
@@ -188,6 +191,7 @@ impl Default for AppConfig {
             midi_controllers_off: Vec::new(),
             mixer_launcher_rows: crate::view::mixer_launcher::DEFAULT_ROWS,
             screen_overlay_visible: false,
+            aspect_locked: true,
         }
     }
 }
@@ -280,6 +284,7 @@ mod tests {
             midi_controllers_off: Vec::new(),
             mixer_launcher_rows: 5,
             screen_overlay_visible: true,
+            aspect_locked: false,
         };
         save(&path, &cfg).unwrap();
         let loaded = load(&path);

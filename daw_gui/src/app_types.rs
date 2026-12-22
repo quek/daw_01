@@ -1419,6 +1419,8 @@ pub enum PendingStateRequest {
     /// plugin を host から降ろす履歴ジャンプ (undo / redo / 履歴リストの行) と、往復待ちの要求の後に来た履歴ジャンプ。
     /// 最新の state を live と履歴の全 Song に書き戻してから動かす (`handler::history`)。
     HistoryJump(crate::state::HistoryJump),
+    /// トラックプリセットの保存。state 書き戻し後の live song から `track_ids` を書き出す (Song 不変)。
+    SaveTrackPreset(crate::state::track_preset::SaveTrackPreset),
     /// copy (Ctrl+C)。state 書き戻し後の live song から対象を最新 plugin state
     /// 込みで serialize して `pending_clipboard_write` に積むだけ (Song 不変)。
     /// **undo snapshot は積まない** (copy は履歴を汚さない) ので `Deferred` とは

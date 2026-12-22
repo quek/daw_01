@@ -1367,6 +1367,15 @@ impl MouthMap {
         [self.a, self.i, self.u, self.e, self.o, self.n, self.closed].into_iter()
     }
 
+    /// 割当済みの slot の id を `f` で張り替える (未割当の `0` はそのまま)。
+    pub fn remap_ids(&mut self, mut f: impl FnMut(ImageSourceId) -> ImageSourceId) {
+        for id in [&mut self.a, &mut self.i, &mut self.u, &mut self.e, &mut self.o, &mut self.n, &mut self.closed] {
+            if *id != 0 {
+                *id = f(*id);
+            }
+        }
+    }
+
     /// いずれかの slot に割当がある (= 口パクを生成する意味がある)。
     pub fn is_configured(&self) -> bool {
         self.all_ids().any(|id| id != 0)

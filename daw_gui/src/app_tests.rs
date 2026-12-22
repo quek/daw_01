@@ -1106,7 +1106,7 @@ mod track_duplicate_tests {
         let before = song.clip_contents.len();
         let tc = copy_of(&song, tid, cid);
         // linked = force_independent_content=false。
-        let built = AppData::build_pasted_tracks(&mut song, &[tc], true, false, None, &common::model::MediaRemap::default());
+        let built = AppData::build_pasted_tracks(&mut song, &[tc], &[], None, false, None);
         assert_eq!(built.len(), 1);
         let (src, t) = &built[0];
         assert_eq!(*src, tid);
@@ -1124,7 +1124,7 @@ mod track_duplicate_tests {
         let before = song.clip_contents.len();
         let tc = copy_of(&song, tid, cid);
         // independent = force_independent_content=true。
-        let built = AppData::build_pasted_tracks(&mut song, &[tc], true, true, None, &common::model::MediaRemap::default());
+        let built = AppData::build_pasted_tracks(&mut song, &[tc], &[], None, true, None);
         let (_, t) = &built[0];
         assert_ne!(t.clips[0].content_id, cid, "独立コピーは新 content_id");
         assert_eq!(song.clip_contents.len(), before + 1, "content が 1 件増える");
@@ -1149,7 +1149,7 @@ mod track_duplicate_tests {
             TrackCopy { order: 0, track: song.track_by_id(gid).unwrap().clone(), contents: vec![] },
             TrackCopy { order: 1, track: song.track_by_id(child).unwrap().clone(), contents: vec![] },
         ];
-        let built = AppData::build_pasted_tracks(&mut song, &tcs, true, true, None, &common::model::MediaRemap::default());
+        let built = AppData::build_pasted_tracks(&mut song, &tcs, &[], None, true, None);
         let new_group = built[0].1.id;
         assert_ne!(new_group, gid);
         assert_eq!(built[1].1.parent_group_id, Some(new_group), "child は複製後の group を指す");
@@ -1175,7 +1175,7 @@ mod track_duplicate_tests {
             track: song.track_by_id(child).unwrap().clone(),
             contents: vec![],
         };
-        let built = AppData::build_pasted_tracks(&mut song, &[tc], true, true, None, &common::model::MediaRemap::default());
+        let built = AppData::build_pasted_tracks(&mut song, &[tc], &[], None, true, None);
         assert_eq!(built[0].1.parent_group_id, Some(gid), "同じ group 内に残る");
     }
 
@@ -1223,7 +1223,7 @@ mod track_duplicate_tests {
         };
 
         // 同一プロジェクト: 集合内は新 id へ、集合外は実在するので据え置き。
-        let built = AppData::build_pasted_tracks(&mut song, std::slice::from_ref(&tc), true, true, None, &common::model::MediaRemap::default());
+        let built = AppData::build_pasted_tracks(&mut song, std::slice::from_ref(&tc), &[], None, true, None);
         let new_id = built[0].1.id;
         assert_eq!(
             built[0].1.devices[0].as_plugin().unwrap().aux_outputs,
@@ -1236,7 +1236,7 @@ mod track_duplicate_tests {
 
         // 別プロジェクト: 集合外の id は解決できない。**据え置くと無関係なトラックへ
         // 音が流れる**ので落とす。
-        let built = AppData::build_pasted_tracks(&mut song, &[tc], false, true, None, &common::model::MediaRemap::default());
+        let built = AppData::build_pasted_tracks(&mut song, &[tc], &[], Some(&common::model::MediaRemap::default()), true, None);
         let new_id = built[0].1.id;
         assert_eq!(
             built[0].1.devices[0].as_plugin().unwrap().aux_outputs,
@@ -1401,6 +1401,60 @@ mod image_flip_tests {
         assert_eq!(flips(&app, key), vec![(true, false), (true, false)]);
         app.handle_event(AppEvent::Undo);
         assert_eq!(flips(&app, key), vec![(false, false), (false, false)]);
+    }
+
+    /// 幅を変えると高さも同じ倍率で変わり、「元に戻す」は歪んだ画像を中心を動かさず本来の比率へ戻す。
+    #[test]
+    fn image_size_keeps_the_aspect_and_native_aspect_is_restored() {
+        let (mut app, key) = build_app_with_image_clip();
+        app.edit_song(|song| {
+            song.video_resolution = (1000, 500);
+            let content_id = song.clip_by_key(key).unwrap().content_id;
+            let events = song.clip_contents.get_mut(&content_id).unwrap().image_events_mut().unwrap();
+            let sources: Vec<_> = events
+                .iter_mut()
+                .map(|e| {
+                    (e.x, e.y, e.w, e.h) = (0.2, 0.2, 0.4, 0.2);
+                    e.source_id
+                })
+                .collect();
+            for id in sources {
+                let path = common::model::ImageSourcePath::Absolute("a.png".into());
+                let source = common::model::ImageSource { path, name: String::new(), width: 100, height: 100, format: "Png".into() };
+                song.media.image_sources.insert(id, source);
+            }
+        });
+        let rect = |app: &AppData| app.image_first_event(key, |e| [e.x, e.y, e.w, e.h]).unwrap();
+        let near = |a: [f32; 4], b: [f32; 4]| assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-5), "{a:?} != {b:?}");
+
+        app.handle_event(AppEvent::ScaleClipImage { target: key, axis: crate::event::ImageAxis::Width, value: 0.6 });
+        near(rect(&app), [0.2, 0.2, 0.6, 0.3]);
+        app.handle_event(AppEvent::Undo);
+        near(rect(&app), [0.2, 0.2, 0.4, 0.2]);
+
+        // 正方形の画像は、横長 2:1 の画面では正規化の高さが幅の 2 倍。
+        app.handle_event(AppEvent::BroadcastDiscreteClipEdit { targets: vec![key], edit: DiscreteClipEdit::ImageNativeAspect });
+        near(rect(&app), [0.2, 0.0, 0.4, 0.8]);
+    }
+
+    /// Transform の拡大は、比率を保つ編集なら片方の値からもう片方が決まり、1 手で戻る。
+    #[test]
+    fn scaling_a_transform_keeps_its_aspect() {
+        let mut app = crate::test_support::headless_app();
+        app.edit_song(|song| {
+            let gt = common::model::GroupTransform { scale_x: 1.0, scale_y: 2.0, ..Default::default() };
+            song.tracks = vec![common::model::Track { id: 5, group_transform: Some(gt), ..common::model::Track::default() }];
+        });
+        let scale = |app: &AppData| {
+            let gt = app.cur.song_doc.song().track_by_id(5).unwrap().group_transform.unwrap();
+            (gt.scale_x, gt.scale_y)
+        };
+        app.handle_event(AppEvent::ScaleGroupTransform { track_id: 5, axis: crate::event::ImageAxis::Height, value: 3.0 });
+        assert_eq!(scale(&app), (1.5, 3.0));
+        app.handle_event(AppEvent::ScaleGroupTransform { track_id: 5, axis: crate::event::ImageAxis::Width, value: 9.0 });
+        assert_eq!(scale(&app), (5.0, 10.0), "片方が端に着いたら両方止まる");
+        app.handle_event(AppEvent::Undo);
+        assert_eq!(scale(&app), (1.5, 3.0));
     }
 }
 

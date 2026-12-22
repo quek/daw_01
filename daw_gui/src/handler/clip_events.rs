@@ -376,6 +376,74 @@ impl AppData {
         self.resync_clip_image_event_edit_buffers(target);
     }
 
+    /// discrete トグル/ドロップダウンを選択全クリップへ一括適用。
+    /// 1 イベント = 1 undo snapshot (is_undoable)、 ここで per-clip setter を
+    /// ループする。 各 setter は variant-safe なので種別違いは no-op。
+    pub(crate) fn broadcast_discrete_clip_edit(&mut self, targets: &[ClipKey], edit: DiscreteClipEdit) {
+        for &t in targets {
+            match edit {
+                DiscreteClipEdit::Reversed(v) => self.set_clip_audio_event_reversed(t, v),
+                // inspector の "Mute" トグルも clip-level `Clip.muted` に一本化。
+                DiscreteClipEdit::Muted(v) => self.set_clip_muted(t, v),
+                DiscreteClipEdit::StretchMode(m) => {
+                    self.set_clip_audio_event_stretch_mode(t, m);
+                }
+                DiscreteClipEdit::FadeCurve(edge, c) => match (edge, self.is_image_clip(t)) {
+                    (FadeEdgeKind::In, true) => self.set_clip_image_event_fade_in_curve(t, c),
+                    (FadeEdgeKind::In, false) => self.set_clip_audio_event_fade_in_curve(t, c),
+                    (FadeEdgeKind::Out, true) => self.set_clip_image_event_fade_out_curve(t, c),
+                    (FadeEdgeKind::Out, false) => self.set_clip_audio_event_fade_out_curve(t, c),
+                },
+                DiscreteClipEdit::ImageNativeAspect => self.restore_clip_image_aspect(t),
+                DiscreteClipEdit::ImageFlipH(v) => self.set_clip_image_event_flip_h(t, v),
+                DiscreteClipEdit::ImageFlipV(v) => self.set_clip_image_event_flip_v(t, v),
+                DiscreteClipEdit::TextAlign(a) => self.set_clip_text_event_align(t, a),
+                DiscreteClipEdit::TextFadeCurve(edge, c) => match edge {
+                    FadeEdgeKind::In => self.set_clip_text_event_fade_in_curve(t, c),
+                    FadeEdgeKind::Out => self.set_clip_text_event_fade_out_curve(t, c),
+                },
+            }
+        }
+    }
+
+    /// 幅 / 高さを `value` にし、もう片方も同じ倍率で変える。どちらかが 0..1 を外れる倍率にはしない。
+    /// 大きさが潰れていて (0) 比率の分からない画像は、`axis` だけを変える。
+    pub(crate) fn scale_clip_image(&mut self, target: ClipKey, axis: crate::event::ImageAxis, value: f32) {
+        self.mutate_image_events_in_clip(target, |e| {
+            let (w, h) = (e.w, e.h);
+            let side = match axis {
+                crate::event::ImageAxis::Width => &mut e.w,
+                crate::event::ImageAxis::Height => &mut e.h,
+            };
+            if w <= 0.0 || h <= 0.0 {
+                *side = value.clamp(0.0, 1.0);
+                return;
+            }
+            let scale = (value / *side).max(crate::placement_edit::min_scale(w, h)).min(1.0 / w.max(h));
+            (e.w, e.h) = (w * scale, h * scale);
+        });
+        self.resync_clip_image_event_edit_buffers(target);
+    }
+
+    /// 高さを、今の幅に対する画像本来の縦横比に合わせる (画面からはみ出すなら幅ごと縮める)。中心は動かさない。
+    pub(crate) fn restore_clip_image_aspect(&mut self, target: ClipKey) {
+        let song = self.cur.song_doc.song();
+        let res = song.video_resolution;
+        let sizes: std::collections::HashMap<_, _> =
+            song.media.image_sources.iter().map(|(id, s)| (*id, (s.width, s.height))).collect();
+        self.mutate_image_events_in_clip(target, |e| {
+            let Some(&size) = sizes.get(&e.source_id) else { return };
+            // 画面に収めた形 = 元の縦横比での (幅, 高さ)。それを今の幅へ揃える。
+            let (_, _, fit_w, fit_h) = crate::app_types::aspect_fit_pip_rect(res, size);
+            let scale = if e.w > 0.0 { (e.w / fit_w).min(1.0 / fit_w.max(fit_h)) } else { 1.0 };
+            let (w, h) = (fit_w * scale, fit_h * scale);
+            e.x = (e.x + (e.w - w) * 0.5).clamp(0.0, 1.0 - w);
+            e.y = (e.y + (e.h - h) * 0.5).clamp(0.0, 1.0 - h);
+            (e.w, e.h) = (w, h);
+        });
+        self.resync_clip_image_event_edit_buffers(target);
+    }
+
     pub(crate) fn set_clip_image_event_opacity(&mut self, target: ClipKey, value: f32) {
         let value = value.clamp(0.0, 1.0);
         self.mutate_image_events_in_clip(target, |e| e.opacity = value);

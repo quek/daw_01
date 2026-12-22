@@ -10,8 +10,10 @@ use daw_ui_renderer::Rect;
 
 use common::model::FadeCurve;
 
+use super::vocab;
 use super::layout::{FORM_AUTO_W, FORM_GAP, FORM_LABEL_W, FORM_ROW_H, FORM_ROW_PITCH, LABEL_FONT};
 use crate::app::{AppData, AppEvent, ClipKey, DiscreteClipEdit, InspectorScrubField};
+use crate::event_video_view::VideoViewEvent;
 
 /// 欄の列の x。帯の中なら `cols(area.x + PAD, area.w - 2 * PAD)`、Rack の行の直下 (Par / SC / 出力) なら
 /// [`cols_nested`]。
@@ -117,6 +119,27 @@ pub(super) fn auto_toggle(
     edit: impl FnOnce(bool) -> Edit<AppData>,
 ) {
     ui.toggle_button_at(id, "A", c.auto(y), on, &super::toggle_automate_style(&app.theme), edit);
+}
+
+/// 縦横比: [固定] (大きさの 2 つの欄と配置編集のドラッグが比率を保つ。画像と Transform で共通の設定) [元に戻す] (押すと `native`)。
+pub(super) fn aspect_row(
+    ui: &mut Ui<'_, AppData>,
+    app: &AppData,
+    id: impl std::hash::Hash + Copy,
+    c: &FormCols,
+    y: f32,
+    native: impl FnOnce() -> Edit<AppData>,
+) -> f32 {
+    label(ui, app, (id, "aspect_label"), vocab::FIELD_ASPECT, c, y);
+    let style = super::toggle_audio_style(&app.theme);
+    let locked = app.ui_prefs.aspect_locked;
+    ui.toggle_button_at((id, "aspect_lock"), vocab::TOGGLE_ASPECT_LOCK, c.value_part(y, 2, 0), locked, &style, |_| {
+        Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::VideoView(VideoViewEvent::ToggleAspectLock)))
+    });
+    if ui.button_at_clicked((id, "aspect_native"), vocab::ASPECT_NATIVE, c.value_part(y, 2, 1)) {
+        ui.push_edit(native());
+    }
+    y + FORM_ROW_PITCH
 }
 
 /// 選んでいるクリップ全部へ 1 つの離散編集を送る `Edit` (ミュート / 伸縮 / カーブ / 揃え…)。

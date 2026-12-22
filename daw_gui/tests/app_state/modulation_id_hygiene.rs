@@ -235,6 +235,7 @@ fn payload_with_routing(name: &str, source_id: u32) -> TracksCopy {
     TracksCopy {
         tracks: vec![TrackCopy { order: 0, track, contents: Vec::new() }],
         scenes: Vec::new(),
+        mod_sources: Vec::new(),
     }
 }
 

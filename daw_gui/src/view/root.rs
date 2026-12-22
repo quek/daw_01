@@ -213,6 +213,9 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     // Modal: send 宛先トラックピッカー。app.cur.peph.send_picker == Some(..) のとき開く。
     track_picker::draw(app, ui, screen);
 
+    // Modal: トラックプリセットの保存 / 一覧。
+    crate::view::track_preset_dialog::draw(app, ui);
+
     // Modal: recovery (起動時 or Open 時に検出された autosave 候補)。
     // app.ui_ephemeral.show_recovery_modal を internal で監視するため常時呼び。
     recovery_modal::draw(app, ui, screen);
@@ -1152,6 +1155,7 @@ fn dispatch_escape_key(app: &AppData, ui: &mut Ui<'_, AppData>) {
     if !app.ui_ephemeral.is_plugin_picker_open
         && app.ui_ephemeral.font_picker_target.is_none()
         && app.cur.peph.send_picker.is_none()
+        && app.ui_ephemeral.track_preset_dialog.is_none()
         && !pianoroll_lyric_editing
         // r.md #157: コードのポップアップは自分で Esc を取って閉じる (`view::chord_popup`)。
         && app.cur.peph.chord_band.popup.is_none()

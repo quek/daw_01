@@ -12,6 +12,7 @@ use super::super::form::{self, FadeRowSpec};
 use super::super::layout::FORM_ROW_PITCH;
 use super::super::{scrub_style, toggle_audio_style, vocab};
 use super::ClipFields;
+use crate::event::ImageAxis;
 use crate::app::{AppData, AppEvent, ClipKey, DiscreteClipEdit, FadeEdgeKind, InspectorImageEventSummary, InspectorScrubField};
 
 /// 位置・大きさ・不透明度・回転の 6 欄 (上から この順)。
@@ -58,10 +59,12 @@ fn pip_key(p: ImageBuiltinParam) -> InspectorScrubField {
     }
 }
 
-/// 編集 (回転は度 → radians、handler が -π..π に wrap)。
-fn pip_event(p: ImageBuiltinParam, target: ClipKey, v: f64) -> AppEvent {
+/// 編集 (回転は度 → radians、handler が -π..π に wrap)。`locked` なら幅と高さは縦横比を保って一緒に変わる。
+fn pip_event(p: ImageBuiltinParam, target: ClipKey, v: f64, locked: bool) -> AppEvent {
     let value = v as f32;
     match p {
+        ImageBuiltinParam::W if locked => AppEvent::ScaleClipImage { target, axis: ImageAxis::Width, value },
+        ImageBuiltinParam::H if locked => AppEvent::ScaleClipImage { target, axis: ImageAxis::Height, value },
         ImageBuiltinParam::X => AppEvent::SetClipImageX { target, value },
         ImageBuiltinParam::Y => AppEvent::SetClipImageY { target, value },
         ImageBuiltinParam::W => AppEvent::SetClipImageW { target, value },
@@ -95,6 +98,7 @@ pub(super) fn draw_image_fields(
     // 0..1 の欄 (位置 / 大きさ / 不透明度) は細かい送り。回転は度 (range は modulation の色帯用、handler は wrap)。
     let unit = ScrubableNumberStyle { sensitivity: 0.004, range: Some((0.0, 1.0)), ..scrub_style(&app.theme) };
     let degrees = ScrubableNumberStyle { sensitivity: 1.0, range: Some((-180.0, 180.0)), ..scrub_style(&app.theme) };
+    let locked = app.ui_prefs.aspect_locked;
     let opacity_default = f64::from(ImageEvent::default().opacity);
     for p in PIP_FIELDS {
         let (style, fmt, default) = match p {
@@ -119,7 +123,7 @@ pub(super) fn draw_image_fields(
             style,
             pip_key(p),
             f.mod_owner(),
-            move |t, v| pip_event(p, t, v),
+            move |t, v| pip_event(p, t, v, locked),
         );
         // 「A」: この欄のレーンを足す / 外す (`docs/plan_image_automation.md` §4.1)。
         let on = pip_automated(summary, p);
@@ -132,6 +136,9 @@ pub(super) fn draw_image_fields(
                 });
             })
         });
+        if p == ImageBuiltinParam::H {
+            y = form::aspect_row(ui, app, "inspector_image", c, y, || form::broadcast(DiscreteClipEdit::ImageNativeAspect));
+        }
     }
 
     let max_beats = summary.fade_max_beats;

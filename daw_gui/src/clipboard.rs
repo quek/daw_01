@@ -110,6 +110,21 @@ impl ClipboardPayload {
         }
     }
 
+    /// payload が使う素材の写し。`song` = 写し元、`project_dir` = そのフォルダ (パスを絶対にする)。
+    #[must_use]
+    pub fn media_manifest(&self, song: &common::model::Song, project_dir: Option<&std::path::Path>) -> MediaManifest {
+        let mut media = song.media_manifest_with(self.clip_contents(), self.mouth_images());
+        media.absolutize(project_dir);
+        media
+    }
+
+    /// payload が content を経由せずに指す画像 (トラックの口パクの割り当て)。
+    fn mouth_images(&self) -> Vec<common::model::ImageSourceId> {
+        let ClipboardPayload::Tracks(t) = self else { return Vec::new() };
+        let maps = t.tracks.iter().filter_map(|tc| tc.track.mouth_map.as_ref());
+        maps.flat_map(common::model::MouthMap::all_ids).filter(|id| *id != 0).collect()
+    }
+
     /// payload が運ぶ audio event の全部 (写した take の Melodyne の編集を取っておくため)。
     #[must_use]
     pub fn audio_events(&self) -> Vec<&AudioEvent> {
@@ -387,6 +402,10 @@ pub struct TracksCopy {
     /// 「解けない列」の sentinel ([`sanitize_tracks`] が重複を潰すのに使う)。
     #[serde(default)]
     pub scenes: Vec<u32>,
+    /// `tracks` に帰属するモジュレーター (`Song.mod_sources` の写し)。別プロジェクトへ貼るときだけ使う
+    /// (同じプロジェクトでは元のモジュレーターを指したまま)。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mod_sources: Vec<common::model::ModSource>,
 }
 
 /// 正規化済みトラックまるごと。`track` は raw (旧 legacy field は skip_serializing で
@@ -717,6 +736,7 @@ pub fn sanitize_tracks(mut payload: TracksCopy) -> TracksCopy {
             *id = 0;
         }
     }
+    payload.mod_sources.iter_mut().for_each(common::model::ModSource::sanitize);
     for tc in &mut payload.tracks {
         tc.track
             .clips
@@ -891,7 +911,7 @@ mod tests {
         let copy_of = |track: common::model::Track| {
             ClipboardEnvelope::new(
                 (3, 1),
-                ClipboardPayload::Tracks(TracksCopy { tracks: vec![TrackCopy { order: 0, track, contents: Vec::new() }], scenes: Vec::new() }),
+                ClipboardPayload::Tracks(TracksCopy { tracks: vec![TrackCopy { order: 0, track, contents: Vec::new() }], scenes: Vec::new(), mod_sources: Vec::new() }),
             )
         };
         let natives = |env: &ClipboardEnvelope| -> Vec<NativeDevice> {

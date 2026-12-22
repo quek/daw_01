@@ -14,6 +14,7 @@ use common::model::ChordFollow;
 
 use crate::app::{AppData, AppEvent, ColorPickerTarget};
 use crate::event_chord::ChordFollowEvent;
+use crate::event_track_preset::TrackPresetEvent;
 use crate::state::{RenameSurface, RenameTarget};
 use crate::view::checked;
 
@@ -35,11 +36,15 @@ enum TrackMenuItem {
     FreezePitch,
     /// r.md #131: 「無効化」/「有効化」(右クリックしたトラックの状態で文言が変わる)。
     ToggleEnabled,
+    /// 選択トラック (グループは子ごと) を名前を付けて保存する。
+    SavePreset,
+    /// 保存したプリセットの一覧を開き、右クリックしたトラックの上へ足す。
+    InsertPreset,
     Delete,
 }
 
 impl TrackMenuItem {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 16] = [
         Self::Rename,
         Self::DuplicateUnique,
         Self::DuplicateShared,
@@ -53,6 +58,8 @@ impl TrackMenuItem {
         Self::FollowChords(ChordFollow::Scale),
         Self::FreezePitch,
         Self::ToggleEnabled,
+        Self::SavePreset,
+        Self::InsertPreset,
         Self::Delete,
     ];
 
@@ -70,6 +77,8 @@ impl TrackMenuItem {
             }
             Self::FreezePitch => "鳴る音で確定".into(),
             Self::ToggleEnabled => if state.enabled { "無効化" } else { "有効化" }.into(),
+            Self::SavePreset => "トラックをプリセットに保存...".into(),
+            Self::InsertPreset => "トラックプリセットを追加...".into(),
             Self::Delete => "Delete".into(),
         }
     }
@@ -88,7 +97,7 @@ struct TrackMenuState {
 }
 
 /// track header の右クリックメニュー (Rename / 複製 / 色 / 移調に追従 / コードに追従 / 鳴る音で確定 / 無効化 /
-/// Delete) と改名 overlay。
+/// プリセット / Delete) と改名 overlay。
 ///
 /// rename 対象は安定 ID で直接持つ (index 経由の解決はしない = reorder/delete で
 /// 別 track にすり替わらない、 SSoT)。
@@ -108,7 +117,7 @@ pub(crate) fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, resp: &ArrangementRe
 pub(crate) fn menu(app: &AppData, ui: &mut Ui<'_, AppData>, surface: RenameSurface, track_id: u32, rect: Rect) {
     let id = ("track_menu", surface, track_id);
     let open_at = ui.take_secondary_click_in_rect(rect);
-    // 右クリックも開いたメニューも無いフレームは何もしない (見えている行ごとに毎フレーム 14 本のラベルを組まない)。
+    // 右クリックも開いたメニューも無いフレームは何もしない (見えている行ごとに毎フレーム 16 本のラベルを組まない)。
     if open_at.is_none() && !ui.is_context_menu_open(id) {
         return;
     }
@@ -175,6 +184,8 @@ fn apply(
         TrackMenuItem::ToggleEnabled => {
             app.handle_event(AppEvent::SetTracksEnabled { track_ids: target_ids(app), enabled: !state.enabled });
         }
+        TrackMenuItem::SavePreset => app.handle_event(AppEvent::TrackPreset(TrackPresetEvent::Save { track_ids: target_ids(app) })),
+        TrackMenuItem::InsertPreset => app.handle_event(AppEvent::TrackPreset(TrackPresetEvent::Browse { above: Some(track_id) })),
         TrackMenuItem::Delete => app.handle_event(AppEvent::DeleteTracks(target_ids(app))),
     }
 }

@@ -207,9 +207,8 @@ fn paste_one(
                     let id = if same_project && song.clip_contents.contains_key(&c.content_id) {
                         c.content_id
                     } else {
-                        let mut content = c.content.clone();
-                        content.remap_media(media_remap);
-                        song.alloc_content(content, c.name.clone().unwrap_or_default())
+                        let name = c.name.clone().unwrap_or_default();
+                        song.import_content(&c.content, name, media_remap, |song, id| song.kept_track(same_project, id))
                     };
                     remap.insert(c.content_id, id);
                     id

@@ -150,6 +150,7 @@ impl AppData {
     pub(crate) fn close_transient_ui(&mut self) {
         self.ui_ephemeral.is_plugin_picker_open = false;
         self.ui_ephemeral.font_picker_target = None;
+        self.ui_ephemeral.track_preset_dialog = None;
         self.cur.peph.send_picker = None;
         self.ui_ephemeral.export_range_picker = None;
         self.ui_ephemeral.show_recovery_modal = false;

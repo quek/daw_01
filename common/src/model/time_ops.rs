@@ -225,9 +225,7 @@ impl Song {
             let new = if same_project && song.clip_contents.contains_key(&cid) {
                 cid
             } else if let Some((content, name)) = copy.contents.get(&cid) {
-                let mut content = content.clone();
-                content.remap_media(&media_remap);
-                song.alloc_content(content, name.clone())
+                song.import_content(content, name.clone(), &media_remap, |song, id| song.kept_track(same_project, id))
             } else if same_project {
                 // 写しにも現物にも無い (未採番 content の手組み Song 等)。 同じプロジェクト
                 // なら id をそのまま共有する (旧 `duplicate_section` と同じ)。

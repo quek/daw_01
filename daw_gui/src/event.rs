@@ -411,6 +411,8 @@ pub enum AppEvent {
         param: common::model::GroupTransformParam,
         value: f32,
     },
+    /// 拡大 X / Y (`axis`) を `value` にし、もう片方も同じ倍率で変える (縦横比を保つ)。
+    ScaleGroupTransform { track_id: u32, axis: ImageAxis, value: f32 },
     /// preview drag 終了（非 undoable、begin に snapshot あり）。
     EndGroupTransformDrag,
 
@@ -1349,6 +1351,8 @@ pub enum AppEvent {
 
     /// 本体の画面への重ね表示と配置編集モード (`docs/plan_daw_screen_mv.md` P1 / P2)。「1 arm = 1 サブ enum」。
     VideoView(crate::event_video_view::VideoViewEvent),
+    /// トラックプリセット (`docs/plan_track_preset.md`)。
+    TrackPreset(crate::event_track_preset::TrackPresetEvent),
     /// 歌詞の本文 (`docs/plan_daw_screen_mv.md` P5 / P6)。
     Lyrics(crate::event_lyrics::LyricEvent),
 
@@ -1490,6 +1494,8 @@ pub enum AppEvent {
     SetClipImageY { target: ClipKey, value: f32 },
     SetClipImageW { target: ClipKey, value: f32 },
     SetClipImageH { target: ClipKey, value: f32 },
+    /// 幅 / 高さ (`axis`) を `value` にし、もう片方も同じ倍率で変える (縦横比を保つ)。
+    ScaleClipImage { target: ClipKey, axis: ImageAxis, value: f32 },
     SetClipImageOpacity { target: ClipKey, value: f32 },
     /// `value` は radians 単位 (= 内部単位)。 inspector は degree で
     /// 入力するが commit で radians に変換してから発火する。
@@ -1807,11 +1813,13 @@ impl AppEvent {
             | E::SetClipImageY { .. }
             | E::SetClipImageW { .. }
             | E::SetClipImageH { .. }
+            | E::ScaleClipImage { .. }
             | E::SetClipImageOpacity { .. }
             | E::SetClipImageRotation { .. } => "画像変形",
 
             // ---- トラック ----
             E::AddInstrumentTrack => "トラック追加",
+            E::TrackPreset(_) => "トラックプリセットを追加",
             E::AddSendToNewTrack { .. } => "新規トラックへ送る",
             E::GroupSelectedTracks { .. } => "トラックをグループ化",
             E::UngroupTracks { .. } => "グループ解除",
@@ -1919,7 +1927,7 @@ impl AppEvent {
             | E::RemoveGroupAutomationLane { .. } => "オートメーションレーン削除",
 
             // ---- 立ち絵グループ変形 ----
-            E::BeginGroupTransformDrag | E::SetGroupTransformField { .. } => "グループ変形",
+            E::BeginGroupTransformDrag | E::SetGroupTransformField { .. } | E::ScaleGroupTransform { .. } => "グループ変形",
 
             // ---- スケール ----
             E::SetScaleAtPlayhead { .. } => "スケール変更",
@@ -2021,11 +2029,20 @@ pub enum DiscreteClipEdit {
     Muted(bool),
     StretchMode(common::model::StretchMode),
     FadeCurve(FadeEdgeKind, common::model::FadeCurve),
+    /// 画像の高さを、今の幅に対する元の縦横比に合わせる (中心は動かさない)。
+    ImageNativeAspect,
     /// r.md #98: 画像の左右 / 上下反転 (`ImageEvent.flip_h` / `flip_v`)。
     ImageFlipH(bool),
     ImageFlipV(bool),
     TextAlign(common::model::TextAlign),
     TextFadeCurve(FadeEdgeKind, common::model::FadeCurve),
+}
+
+/// 画像の幅 / 高さ ([`AppEvent::ScaleClipImage`]) と Transform の拡大 X / Y ([`AppEvent::ScaleGroupTransform`])。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageAxis {
+    Width,
+    Height,
 }
 
 /// Audio Editor の event trim 側 (左端 / 右端) marker。 `SetAudioEventTrim`

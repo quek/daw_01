@@ -83,7 +83,7 @@ impl PlacementEditor {
         self.clip_drag.is_some() || self.group_drag.is_some()
     }
 
-    /// pointer の移動。ドラッグ中なら値を送る。
+    /// pointer の移動。ドラッグ中なら値を送る。`shift` = 角のドラッグで縦横比の扱いを反対にする。
     pub fn pointer_moved(
         &mut self,
         app: &AppData,
@@ -91,6 +91,7 @@ impl PlacementEditor {
         cursor: (f32, f32),
         project_box: (f32, f32, f32, f32),
         selection: Option<&SelectionOverlay>,
+        shift: bool,
     ) {
         self.cursor = Some(cursor);
         if let Some(drag) = self.clip_drag {
@@ -100,10 +101,10 @@ impl PlacementEditor {
                 || crate::group_compose::CanvasMap::project(project_box),
                 |s| s.canvas_map(project_box),
             );
-            handle_clip_drag(app, proxy, &drag, cursor, &map);
+            handle_clip_drag(app, proxy, &drag, cursor, &map, shift);
         }
         if let Some(gdrag) = self.group_drag {
-            handle_group_drag(proxy, &gdrag, cursor);
+            handle_group_drag(proxy, &gdrag, cursor, app.ui_prefs.aspect_locked != shift);
         }
     }
 
@@ -232,7 +233,7 @@ impl PlacementEditor {
             parent,
             pivot_screen: (pivx, pivy),
             start_cursor_angle: (cursor.1 - pivy).atan2(cursor.0 - pivx),
-            start_pivot_dist: (cursor.0 - pivx).hypot(cursor.1 - pivy),
+            rotation: inner.rotation,
         });
         let _ = proxy.send_event(AppEvent::BeginGroupTransformDrag);
         true
@@ -410,8 +411,8 @@ struct GroupDrag {
     pivot_screen: (f32, f32),
     /// Rotate 用: 開始時の pivot→cursor 角度。
     start_cursor_angle: f32,
-    /// Resize 用: 開始時の pivot→cursor 距離（uniform scale の基準）。
-    start_pivot_dist: f32,
+    /// Resize 用: 画面上の枠の回転 (親の分も含む)。
+    rotation: f32,
 }
 
 /// Transform で置いたトラックの枠の handle hit-test（任意 pivot 回転に対応）。`m` はその中身の写像
@@ -482,7 +483,7 @@ fn nearest_handle(
 /// group drag delta を base transform に積んで `SetGroupTransformField` を発火。
 /// Move=位置(x/y)、Rotate=pivot 周り回転、Resize=pivot 中心の uniform scale。
 /// scale の非一様や anchor は inspector の数値で編集する。
-fn handle_group_drag(proxy: &AppEventSender, drag: &GroupDrag, cursor: (f32, f32)) {
+fn handle_group_drag(proxy: &AppEventSender, drag: &GroupDrag, cursor: (f32, f32), keep_aspect: bool) {
     use common::model::GroupTransformParam as G;
     let t = drag.start_transform;
     let send = |param: G, value: f32| {
@@ -509,21 +510,48 @@ fn handle_group_drag(proxy: &AppEventSender, drag: &GroupDrag, cursor: (f32, f32
             );
         }
         DragMode::Resize { .. } => {
-            // pivot（anchor）中心の uniform scale。pivot→cursor 距離比で倍率。
-            let d1 =
-                (cursor.0 - drag.pivot_screen.0).hypot(cursor.1 - drag.pivot_screen.1);
-            let ratio = if drag.start_pivot_dist > 1.0 {
-                d1 / drag.start_pivot_dist
-            } else {
-                1.0
-            };
-            send(G::ScaleX, (t.scale_x * ratio).clamp(0.1, 10.0));
-            send(G::ScaleY, (t.scale_y * ratio).clamp(0.1, 10.0));
+            let from_pivot = |c: (f32, f32)| (c.0 - drag.pivot_screen.0, c.1 - drag.pivot_screen.1);
+            let (from, to) = (from_pivot(drag.start_cursor), from_pivot(cursor));
+            let (x, y) = scaled_by_drag((t.scale_x, t.scale_y), from, to, drag.rotation, keep_aspect);
+            send(G::ScaleX, x);
+            send(G::ScaleY, y);
         }
     }
 }
 
 
+
+/// Transform の拡大の範囲 (欄と同じ)。
+const SCALE_RANGE: (f32, f32) = (0.1, 10.0);
+
+/// 拡大 X / Y を同じ倍率 `ratio` で変える。片方が範囲の端に着いたら両方止まる (比率は崩さない)。
+pub(crate) fn scale_uniformly((x, y): (f32, f32), ratio: f32) -> (f32, f32) {
+    let (small, large) = (x.min(y).max(f32::EPSILON), x.max(y).max(f32::EPSILON));
+    // 最初から範囲の外にあるものを、触っただけで動かさない。
+    let ratio = ratio.max((SCALE_RANGE.0 / small).min(1.0)).min((SCALE_RANGE.1 / large).max(1.0));
+    (x * ratio, y * ratio)
+}
+
+/// 枠の角を pivot から見て `from` から `to` (画面 px) へ引いたときの拡大 X / Y。`keep_aspect` なら pivot からの
+/// 距離の比で両方を、そうでなければ `rotation` だけ回った枠の軸ごとに変える。
+fn scaled_by_drag(
+    (x, y): (f32, f32),
+    from: (f32, f32),
+    to: (f32, f32),
+    rotation: f32,
+    keep_aspect: bool,
+) -> (f32, f32) {
+    // 基準が pivot に近すぎる軸は倍率が決まらないので変えない。
+    let ratio = |to: f32, from: f32| if from.abs() > 1.0 { to / from } else { 1.0 };
+    if keep_aspect {
+        return scale_uniformly((x, y), ratio(to.0.hypot(to.1), from.0.hypot(from.1)));
+    }
+    let (sin, cos) = rotation.sin_cos();
+    let local = |(px, py): (f32, f32)| (px * cos + py * sin, py * cos - px * sin);
+    let (from, to) = (local(from), local(to));
+    let one = |v: f32, r: f32| (v * r).clamp(SCALE_RANGE.0, SCALE_RANGE.1);
+    (one(x, ratio(to.0, from.0)), one(y, ratio(to.1, from.1)))
+}
 
 /// `docs/plan_image_overlay.md` §4 P5: 5 個の handle (NW/NE/SW/SE +
 /// 中央) と PiP rect 内部に対し hit-test を行い、 drag mode を返す。
@@ -572,6 +600,72 @@ fn hit_test_handles(
     None
 }
 
+/// 配置編集と幅 / 高さの欄で縮められる下限 (キャンバスの 1%、視認可能性)。
+const MIN_SIDE: f32 = 0.01;
+
+/// 縦横比を保って縮めるときの倍率の下限: 短い方の辺が [`MIN_SIDE`]。最初からそれより細いものは今の大きさ
+/// (下限のせいで大きくなることはない)。
+pub(crate) fn min_scale(w: f32, h: f32) -> f32 {
+    (MIN_SIDE / w.min(h)).min(1.0)
+}
+
+/// `rotation` だけ回した rect の角 `corner` を、キャンバス上で `(dx, dy)` 引っ張った rect ([`resize_rect`] の回転対応)。
+/// `canvas` = キャンバスの画面上の大きさ (px、回転は px の空間で起きる)。画面上で対角の隅が動かない。
+fn resize_rotated_rect(
+    start: (f32, f32, f32, f32),
+    rotation: f32,
+    corner: u8,
+    (dx, dy): (f32, f32),
+    canvas: (f32, f32),
+    keep_aspect: bool,
+) -> (f32, f32, f32, f32) {
+    let keep = keep_aspect.then_some(canvas);
+    if rotation == 0.0 {
+        return resize_rect(start, corner, (dx, dy), keep, true);
+    }
+    let (sin, cos) = rotation.sin_cos();
+    let (px, py) = (dx * canvas.0, dy * canvas.1);
+    let local = ((px * cos + py * sin) / canvas.0, (py * cos - px * sin) / canvas.1);
+    let (x, y, w, h) = resize_rect(start, corner, local, keep, false);
+    // 絵は中心のまわりに回るので、中心の移動も絵の軸に沿わせる (px で回して戻す)。
+    let (sx, sy, sw, sh) = start;
+    let (mx, my) = ((x + w * 0.5 - sx - sw * 0.5) * canvas.0, (y + h * 0.5 - sy - sh * 0.5) * canvas.1);
+    let cx = sx + sw * 0.5 + (mx * cos - my * sin) / canvas.0;
+    let cy = sy + sh * 0.5 + (mx * sin + my * cos) / canvas.1;
+    (cx - w * 0.5, cy - h * 0.5, w, h)
+}
+
+/// 角 `corner` を正規化座標で `(dx, dy)` 引っ張った rect。対角の隅は動かない。`fit` = 画面 (0..=1) からはみ出させない
+/// (回した絵は枠の軸が画面の端と揃わないので、大きさだけ画面までにする)。
+/// `keep_aspect` = 縦横比を保つ。中身はキャンバスの画面上の大きさ (px) で、pointer を元の対角線へ見た目どおりに
+/// 射影するのに使う。
+fn resize_rect(
+    (x, y, w, h): (f32, f32, f32, f32),
+    corner: u8,
+    (dx, dy): (f32, f32),
+    keep_aspect: Option<(f32, f32)>,
+    fit: bool,
+) -> (f32, f32, f32, f32) {
+    // 0=NW / 1=NE / 2=SW / 3=SE。
+    let (left, top) = (corner.is_multiple_of(2), corner < 2);
+    let (max_w, max_h) = if fit {
+        (if left { x + w } else { 1.0 - x }, if top { y + h } else { 1.0 - y })
+    } else {
+        (1.0, 1.0)
+    };
+    let (dw, dh) = (if left { -dx } else { dx }, if top { -dy } else { dy });
+    let (nw, nh) = match keep_aspect {
+        Some((cw, ch)) if w > 0.0 && h > 0.0 => {
+            let (a, b) = ((w * cw).powi(2), (h * ch).powi(2));
+            let scale = 1.0 + (dw / w * a + dh / h * b) / (a + b).max(f32::EPSILON);
+            let scale = scale.max(min_scale(w, h)).min((max_w / w).min(max_h / h));
+            (w * scale, h * scale)
+        }
+        _ => ((w + dw).min(max_w).max(MIN_SIDE.min(w)), (h + dh).min(max_h).max(MIN_SIDE.min(h))),
+    };
+    (if left { x + w - nw } else { x }, if top { y + h - nh } else { y }, nw, nh)
+}
+
 /// drag delta を `start_rect` (normalized 0..=1) に積んで AppEvent::
 /// SetClipImage{X/Y/W/H} を発火する。 lane 経由の override は handler
 /// 側で「ImageEvent.field を直接書く」 動作で、 lane があれば lane
@@ -585,6 +679,7 @@ fn handle_clip_drag(
     drag: &ClipDrag,
     cursor: (f32, f32),
     map: &crate::group_compose::CanvasMap,
+    shift: bool,
 ) {
     // cursor の screen delta を canvas-norm の子 PiP delta に逆写像する。
     // 通常 image は project_box 恒等写像（従来どおり）、active group の子は
@@ -604,40 +699,12 @@ fn handle_clip_drag(
             (new_x, new_y, sw0, sh0)
         }
         DragMode::Resize { corner } => {
-            // 各 corner で「対辺を固定して反対側を引っ張る」 動作。
-            // 例: SE handle は x/y 不変、 w/h を増減。 NW handle は
-            // x/y も移動 + w/h を反方向に増減。
-            const MIN: f32 = 0.01; // 1% 未満には縮められない (= 視認可能性)
-            match corner {
-                0 => {
-                    // NW
-                    let nx = (sx0 + dx).clamp(0.0, sx0 + sw0 - MIN);
-                    let ny = (sy0 + dy).clamp(0.0, sy0 + sh0 - MIN);
-                    let nw = (sx0 + sw0) - nx;
-                    let nh = (sy0 + sh0) - ny;
-                    (nx, ny, nw, nh)
-                }
-                1 => {
-                    // NE
-                    let ny = (sy0 + dy).clamp(0.0, sy0 + sh0 - MIN);
-                    let nw = (sw0 + dx).clamp(MIN, 1.0 - sx0);
-                    let nh = (sy0 + sh0) - ny;
-                    (sx0, ny, nw, nh)
-                }
-                2 => {
-                    // SW
-                    let nx = (sx0 + dx).clamp(0.0, sx0 + sw0 - MIN);
-                    let nw = (sx0 + sw0) - nx;
-                    let nh = (sh0 + dy).clamp(MIN, 1.0 - sy0);
-                    (nx, sy0, nw, nh)
-                }
-                _ => {
-                    // SE
-                    let nw = (sw0 + dx).clamp(MIN, 1.0 - sx0);
-                    let nh = (sh0 + dy).clamp(MIN, 1.0 - sy0);
-                    (sx0, sy0, nw, nh)
-                }
-            }
+            // 画像は「縦横比 固定」に従い (Shift で反対)、字幕の枠は自由 (Shift で保つ)。
+            let keep = match drag_target_kind(app, drag.target) {
+                DragTargetKind::Image => app.ui_prefs.aspect_locked != shift,
+                DragTargetKind::Text => shift,
+            };
+            resize_rotated_rect(drag.start_rect, drag.start_rotation_radians, corner, (dx, dy), map.size, keep)
         }
         DragMode::Rotate => {
             // Rotate mode: cursor の rect 中心からの角度差分で子の rotation を
@@ -938,6 +1005,73 @@ mod tests {
                 "{cursor:?}: 近い隅 {corner} を掴む (got {mode:?})"
             );
         }
+    }
+
+    /// 縦横比を保つと、どの角でも対角の隅が動かず比率が変わらない。画面の端で止まるときも比率のまま。
+    #[test]
+    fn resizing_with_the_aspect_kept_pins_the_opposite_corner() {
+        let start = (0.4, 0.4, 0.2, 0.1);
+        let canvas = Some((1920.0, 1080.0));
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
+        for (corner, sx, sy) in [(0, -1.0, -1.0), (1, 1.0, -1.0), (2, -1.0, 1.0), (3, 1.0, 1.0)] {
+            // 対角線に沿って 1.5 倍 / 横だけ / 端を越える大きさ。
+            for (dx, dy) in [(0.1, 0.05), (0.1, 0.0), (5.0, 5.0), (-5.0, -5.0)] {
+                let (x, y, w, h) = resize_rect(start, corner, (dx * sx, dy * sy), canvas, true);
+                assert!(near(w / h, 2.0), "corner {corner}: {w} x {h}");
+                let pinned = |c: u8, r: (f32, f32, f32, f32)| (if c.is_multiple_of(2) { r.0 + r.2 } else { r.0 }, if c < 2 { r.1 + r.3 } else { r.1 });
+                let (a, b) = (pinned(corner, start), pinned(corner, (x, y, w, h)));
+                assert!(near(a.0, b.0) && near(a.1, b.1), "corner {corner}: {a:?} -> {b:?}");
+                assert!(x >= -1e-6 && y >= -1e-6 && x + w <= 1.0 + 1e-6 && y + h <= 1.0 + 1e-6);
+            }
+        }
+        let (_, _, w, h) = resize_rect(start, 3, (0.1, 0.05), canvas, true);
+        assert!(near(w, 0.3) && near(h, 0.15), "対角線に沿えば pointer に付いてくる");
+        assert_eq!(resize_rect(start, 3, (0.1, 0.0), None, true).3, 0.1, "保たないときは横だけ変わる");
+        // 最初から下限より細い画像を縮めようとして、大きくならない。
+        let (_, _, w, h) = resize_rect((0.0, 0.5, 1.0, 0.0046), 3, (-0.5, 0.0), canvas, true);
+        assert!(near(w, 1.0) && near(h, 0.0046), "{w} x {h}");
+    }
+
+    /// 回した絵の角も、画面で見えている向きに付いてくる: 掴んだ角は pointer の所へ、対角の隅は動かない。
+    #[test]
+    fn a_rotated_corner_follows_the_pointer() {
+        let map = CanvasMap::project((0.0, 0.0, 1600.0, 900.0));
+        let start = (0.4, 0.4, 0.2, 0.2);
+        // 画面上の隅 (描画と同じ: 中心のまわりに px で回す)。
+        let corner_at = |(x, y, w, h): (f32, f32, f32, f32), rot: f32, c: u8| {
+            let (cx, cy) = map.to_screen(x + w * 0.5, y + h * 0.5);
+            let lx = w * 800.0 * if c.is_multiple_of(2) { -1.0 } else { 1.0 };
+            let ly = h * 450.0 * if c < 2 { -1.0 } else { 1.0 };
+            (cx + lx * rot.cos() - ly * rot.sin(), cy + lx * rot.sin() + ly * rot.cos())
+        };
+        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01;
+        for rot in [std::f32::consts::FRAC_PI_2, std::f32::consts::PI, 0.7] {
+            for c in 0..4 {
+                let (from, pin) = (corner_at(start, rot, c), corner_at(start, rot, 3 - c));
+                // 対角線に沿って 1.25 倍になる所まで引く。
+                let to = (from.0 + (from.0 - pin.0) * 0.25, from.1 + (from.1 - pin.1) * 0.25);
+                let delta = ((to.0 - from.0) / 1600.0, (to.1 - from.1) / 900.0);
+                for keep in [true, false] {
+                    let r = resize_rotated_rect(start, rot, c, delta, map.size, keep);
+                    assert!(near(corner_at(r, rot, c), to), "rot {rot} corner {c} keep {keep}: {r:?}");
+                    assert!(near(corner_at(r, rot, 3 - c), pin), "rot {rot} corner {c} keep {keep}: {r:?}");
+                }
+            }
+        }
+    }
+
+    /// Transform の枠: 比率を保つなら両方が同じ倍率で範囲の端でも崩れず、保たないなら回した枠の軸ごとに変わる。
+    #[test]
+    fn transform_corner_keeps_or_frees_the_aspect() {
+        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4;
+        let start = (1.0, 2.0);
+        assert!(near(scaled_by_drag(start, (100.0, 50.0), (200.0, 100.0), 0.0, true), (2.0, 4.0)));
+        assert!(near(scaled_by_drag(start, (100.0, 50.0), (9000.0, 4500.0), 0.0, true), (5.0, 10.0)), "端でも 1:2");
+        assert!(near(scaled_by_drag(start, (100.0, 50.0), (200.0, 50.0), 0.0, false), (2.0, 2.0)), "横だけ");
+        // 90° 回した枠では、画面の縦が枠の横。
+        let quarter = std::f32::consts::FRAC_PI_2;
+        assert!(near(scaled_by_drag(start, (-50.0, 100.0), (-50.0, 200.0), quarter, false), (2.0, 2.0)));
+        assert!(near(scale_uniformly((20.0, 1.0), 1.0), (20.0, 1.0)), "範囲の外でも触っただけでは動かない");
     }
 
     /// group の枠でも同じ: 回転ハンドル (上辺中点の 24px 上) と NW 隅の当たりが重なる所では近い方を掴む。

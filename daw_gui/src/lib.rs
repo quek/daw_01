@@ -59,6 +59,8 @@ pub mod event_virtual_keyboard;
 pub mod event_inspector;
 pub mod event_lyrics;
 pub mod event_video_view;
+pub mod event_track_preset;
+pub mod track_preset_store;
 pub mod handler;
 pub mod audio_source_cache;
 pub mod automation_label;

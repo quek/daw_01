@@ -114,6 +114,8 @@ pub struct UiPrefs {
     /// 映像トラックを本体の画面に重ねて描くか (`AppConfig::screen_overlay_visible`、
     /// `docs/plan_daw_screen_mv.md` P1)。runner が見て合成の資源を作る / 捨てる。
     pub screen_overlay_visible: bool,
+    /// 画像 / Transform の大きさを変えるとき縦横比を保つか (`AppConfig::aspect_locked`)。配置編集のドラッグでは Shift で反対になる。
+    pub aspect_locked: bool,
 
     /// r.md #113: 仮想鍵盤ウィンドウの位置 (app_config で永続)。 `None` = 未配置
     /// (初回は画面中央下)。 サイズは固定なので rect の w / h は描画側が決める。

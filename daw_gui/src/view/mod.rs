@@ -83,6 +83,7 @@ pub mod virtual_keyboard;
 pub mod window_placement;
 pub mod track_inspector;
 pub mod track_picker;
+pub mod track_preset_dialog;
 pub mod transport;
 mod transport_chord;
 pub mod voicevox_overlay;

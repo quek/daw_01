@@ -147,6 +147,17 @@ impl InputAccumulator {
         Self::default()
     }
 
+    /// 受け取った中で最新の修飾キー (まだフレームへ渡していない分も含む)。フレームを通さず platform の event を
+    /// 直接さばくホスト側のドラッグが使う。
+    #[must_use]
+    pub fn latest_modifiers(&self) -> Modifiers {
+        self.backlog
+            .iter()
+            .rev()
+            .find_map(|ev| if let AppEvent::ModifiersChanged(m) = ev { Some(*m) } else { None })
+            .unwrap_or(self.modifiers)
+    }
+
     /// プラットフォームから受け取ったイベントを取り込む。
     pub fn ingest(&mut self, ev: &AppEvent) {
         if !self.backlog.is_empty()

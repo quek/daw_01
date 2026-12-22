@@ -208,6 +208,7 @@ impl AppData {
                 render_ahead: app_config.render_ahead,
                 mixer_launcher_rows: app_config.mixer_launcher_rows,
                 screen_overlay_visible: app_config.screen_overlay_visible,
+                aspect_locked: app_config.aspect_locked,
                 // r.md #113: 仮想鍵盤の位置 / オクターブ / ベロシティ (load 側でクランプ済)。
                 virtual_keyboard_rect: app_config.virtual_keyboard_pos.map(|[x, y]| daw_ui_renderer::Rect { x, y, w: 0.0, h: 0.0 }),
                 virtual_keyboard_base_pitch: app_config.virtual_keyboard_base_pitch,
@@ -231,6 +232,7 @@ impl AppData {
                 pending_clipboard_write: None,
                 resource_panel_open: false,
                 placement_edit: false,
+                track_preset_dialog: None,
                 capturing_screen: false,
                 export_size_view: false,
                 undo_history_follow_pos: 0,
@@ -806,6 +808,7 @@ impl AppData {
                 // track.group_transform を毎フレーム直接読むので resync 不要。
                 self.set_group_transform_field(track_id, param, value);
             }
+            AppEvent::ScaleGroupTransform { track_id, axis, value } => self.scale_group_transform(track_id, axis, value),
             AppEvent::EndGroupTransformDrag => {
                 self.cur.song_doc.end_gesture(GestureOwner::GroupTransformDrag);
             }
@@ -1453,6 +1456,7 @@ impl AppData {
                 self.add_text_clip_to_track(track, start_beat);
             }
             AppEvent::VideoView(ev) => self.handle_video_view_event(ev),
+            AppEvent::TrackPreset(ev) => self.handle_track_preset_event(ev),
             AppEvent::Lyrics(ev) => self.handle_lyric_event(ev),
             AppEvent::OpenExportMp4Dialog => self.open_export_range_picker(ExportRangeKind::Mp4),
             AppEvent::FileDialogResult { kind, paths } => {
@@ -1581,21 +1585,12 @@ impl AppData {
                     self.set_clip_audio_event_fade_out_beats(target, beats);
                 }
             }
-            AppEvent::SetClipImageX { target, value } => {
-                self.set_clip_image_event_x(target, value);
-            }
-            AppEvent::SetClipImageY { target, value } => {
-                self.set_clip_image_event_y(target, value);
-            }
-            AppEvent::SetClipImageW { target, value } => {
-                self.set_clip_image_event_w(target, value);
-            }
-            AppEvent::SetClipImageH { target, value } => {
-                self.set_clip_image_event_h(target, value);
-            }
-            AppEvent::SetClipImageOpacity { target, value } => {
-                self.set_clip_image_event_opacity(target, value);
-            }
+            AppEvent::SetClipImageX { target, value } => self.set_clip_image_event_x(target, value),
+            AppEvent::SetClipImageY { target, value } => self.set_clip_image_event_y(target, value),
+            AppEvent::SetClipImageW { target, value } => self.set_clip_image_event_w(target, value),
+            AppEvent::SetClipImageH { target, value } => self.set_clip_image_event_h(target, value),
+            AppEvent::ScaleClipImage { target, axis, value } => self.scale_clip_image(target, axis, value),
+            AppEvent::SetClipImageOpacity { target, value } => self.set_clip_image_event_opacity(target, value),
             AppEvent::SetClipImageRotation { target, value } => {
                 self.set_clip_image_event_rotation_radians(target, value);
             }
@@ -1741,44 +1736,7 @@ impl AppData {
                     });
                 }
             }
-            AppEvent::BroadcastDiscreteClipEdit { targets, edit } => {
-                // discrete トグル/ドロップダウンを選択全クリップへ一括適用。
-                // 1 イベント = 1 undo snapshot (is_undoable)、 ここで per-clip setter を
-                // ループする。 各 setter は variant-safe なので種別違いは no-op。
-                for &t in &targets {
-                    match edit {
-                        DiscreteClipEdit::Reversed(v) => self.set_clip_audio_event_reversed(t, v),
-                        // inspector の "Mute" トグルも clip-level `Clip.muted` に一本化。
-                        DiscreteClipEdit::Muted(v) => self.set_clip_muted(t, v),
-                        DiscreteClipEdit::StretchMode(m) => {
-                            self.set_clip_audio_event_stretch_mode(t, m);
-                        }
-                        DiscreteClipEdit::FadeCurve(edge, c) => match edge {
-                            FadeEdgeKind::In => {
-                                if self.is_image_clip(t) {
-                                    self.set_clip_image_event_fade_in_curve(t, c);
-                                } else {
-                                    self.set_clip_audio_event_fade_in_curve(t, c);
-                                }
-                            }
-                            FadeEdgeKind::Out => {
-                                if self.is_image_clip(t) {
-                                    self.set_clip_image_event_fade_out_curve(t, c);
-                                } else {
-                                    self.set_clip_audio_event_fade_out_curve(t, c);
-                                }
-                            }
-                        },
-                        DiscreteClipEdit::ImageFlipH(v) => self.set_clip_image_event_flip_h(t, v),
-                        DiscreteClipEdit::ImageFlipV(v) => self.set_clip_image_event_flip_v(t, v),
-                        DiscreteClipEdit::TextAlign(a) => self.set_clip_text_event_align(t, a),
-                        DiscreteClipEdit::TextFadeCurve(edge, c) => match edge {
-                            FadeEdgeKind::In => self.set_clip_text_event_fade_in_curve(t, c),
-                            FadeEdgeKind::Out => self.set_clip_text_event_fade_out_curve(t, c),
-                        },
-                    }
-                }
-            }
+            AppEvent::BroadcastDiscreteClipEdit { targets, edit } => self.broadcast_discrete_clip_edit(&targets, edit),
             AppEvent::SplitJoin(ev) => self.handle_split_join_event(ev),
             AppEvent::Clipboard(ev) => self.handle_clipboard_event(ev),
             AppEvent::Range(ev) => self.handle_range_event(ev),

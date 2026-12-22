@@ -15,9 +15,7 @@ impl AppData {
         &self,
         payload: crate::clipboard::ClipboardPayload,
     ) -> crate::clipboard::ClipboardEnvelope {
-        let song = self.cur.song_doc.song();
-        let mut media = song.media_manifest_for(payload.clip_contents());
-        media.absolutize(self.project_dir().as_deref());
+        let media = payload.media_manifest(self.cur.song_doc.song(), self.project_dir().as_deref());
         crate::clipboard::ClipboardEnvelope::new(self.clipboard_source(), payload).with_media(media)
     }
 

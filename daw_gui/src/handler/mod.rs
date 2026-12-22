@@ -130,6 +130,7 @@ pub mod tabs;
 pub mod tick;
 /// r.md #131: トラックの無効化 / 有効化 (編集の口と plugin host の追従)。
 pub mod track_enable;
+pub mod track_preset;
 pub mod tracks;
 pub mod transport;
 /// 取り込み / 生成したメディアの置き場の解決と、未保存の文書の置き場の持ち主 (`crate::unsaved_place`)。

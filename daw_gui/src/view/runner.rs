@@ -377,7 +377,7 @@ impl Runner {
             return;
         }
         let project_box = export_view::screen_project_box(rs);
-        rs.screen_editor.pointer_moved(&rs.app, &self.proxy, cursor, project_box, rs.video_plan.selection.as_ref());
+        rs.screen_editor.pointer_moved(&rs.app, &self.proxy, cursor, project_box, rs.video_plan.selection.as_ref(), rs.input.latest_modifiers().shift);
     }
 
     /// 本体の窓のボタンを配置編集が受けたら `true` (UI へ流さない)。配置編集モードの間はボタンを全部受ける

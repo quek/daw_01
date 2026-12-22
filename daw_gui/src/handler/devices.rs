@@ -1125,6 +1125,7 @@ impl AppData {
                 self.execute_deferred_edit(edit);
                 self.cur.song_doc.leave_own_gesture(gesture);
             }
+            PendingStateRequest::SaveTrackPreset(req) => self.write_track_preset(&req),
             PendingStateRequest::CopyToClipboard(req) => {
                 // copy は Song 不変なので undo を積まない。最新 state
                 // 込みで serialize して pending_clipboard_write に積むだけ。

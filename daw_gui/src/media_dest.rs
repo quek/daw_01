@@ -71,12 +71,12 @@ impl MediaPool {
         self.unsaved_root(dirs).join(doc.to_string())
     }
 
-    /// `abs` がこのプールの未保存の置き場にあるなら、文書 `own` へ運ぶ方法。置き場の外
-    /// (bundle / 外部ファイル) なら `None`。
+    /// `abs` がこのプールの未保存の置き場にあるなら、文書 `own` へ運ぶ方法。トラックプリセットの中のものも、
+    /// 上書き / 削除で消えるので複製する。どちらでもなければ (bundle / 外部ファイル) `None`。
     pub fn transfer_mode(self, abs: &Path, dirs: &AppDirs, own: DocId) -> Option<TransferMode> {
         if abs.starts_with(self.unsaved_dir(dirs, own)) {
             Some(TransferMode::Move)
-        } else if abs.starts_with(self.unsaved_root(dirs)) {
+        } else if abs.starts_with(self.unsaved_root(dirs)) || abs.starts_with(dirs.track_presets_dir()) {
             Some(TransferMode::Copy)
         } else {
             None

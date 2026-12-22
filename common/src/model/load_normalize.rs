@@ -83,11 +83,7 @@ impl Song {
         // r.md #116 / #117: LFO の Shape / Jitter / Smooth / Delay / Fade In と ADSR の時定数も RT が
         // そのまま使う (GUI の編集は clamp 済だが LoadSong は素通し)。
         for m in &mut self.mod_sources {
-            match &mut m.kind {
-                ModSourceKind::Lfo(c) => c.sanitize(),
-                ModSourceKind::Adsr(c) => c.sanitize(),
-                _ => {}
-            }
+            m.sanitize();
         }
     }
 

@@ -59,6 +59,8 @@ pub struct UiEphemeral {
     /// 画面ごとの書き出しが書き出し用の UI を組んでいる最中 (進捗の modal など、書き出しに映さない
     /// ものを描かない)。runner (`view::runner::screen_export`) がそのフレームの間だけ立てる。
     pub capturing_screen: bool,
+    /// トラックプリセットの保存 / 一覧のダイアログ。`None` = 閉じている。
+    pub track_preset_dialog: Option<crate::state::track_preset::TrackPresetDialog>,
     /// 書き出しサイズで表示 (`docs/plan_daw_screen_mv.md` P3): 窓の UI もプロジェクト解像度で組み、窓に
     /// 収めて出す (画面ごとの書き出しと同じ配置で編集できる)。session-only。
     pub export_size_view: bool,

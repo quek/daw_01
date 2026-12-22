@@ -474,6 +474,26 @@ impl AppData {
         });
     }
 
+    /// 拡大 X / Y を `value` にし、もう片方も同じ倍率で変える。どちらかが範囲を外れる倍率にはしない。
+    pub(crate) fn scale_group_transform(&mut self, track_id: u32, axis: crate::event::ImageAxis, value: f32) {
+        use common::model::GroupTransformParam as G;
+        let Some(track) = self.cur.song_doc.song().track_by_id(track_id) else { return };
+        let gt = track.group_transform.unwrap_or_default();
+        let from = match axis {
+            crate::event::ImageAxis::Width => gt.scale_x,
+            crate::event::ImageAxis::Height => gt.scale_y,
+        };
+        let (x, y) = crate::placement_edit::scale_uniformly((gt.scale_x, gt.scale_y), value / from);
+        // 触った欄を後に書く (最後に触ったパラメーターとして残るのは後の方)。
+        let fields = match axis {
+            crate::event::ImageAxis::Width => [(G::ScaleY, y), (G::ScaleX, x)],
+            crate::event::ImageAxis::Height => [(G::ScaleX, x), (G::ScaleY, y)],
+        };
+        for (param, value) in fields {
+            self.set_group_transform_field(track_id, param, value);
+        }
+    }
+
     /// group track が「visual group」か（§5.6 派生判定）。subtree に image /
     /// video / text 表示 clip を持つ track が 1 つでもある、または既に
     /// `group_transform` データを持つなら true。inspector / 合成の gate。

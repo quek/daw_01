@@ -15,7 +15,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AudioSource, AudioSourceId, AudioSourcePath, ClipContent, ImageSource, ImageSourceId,
+    AudioSource, AudioSourceId, AudioSourcePath, ClipContent, ContentId, ImageSource, ImageSourceId,
     ImageSourcePath, Song, VideoSource, VideoSourceId, VideoSourcePath,
 };
 
@@ -144,12 +144,44 @@ impl ClipContent {
 }
 
 impl Song {
+    /// 写しの content `copied` をこの Song の新しい content として取り込む (貼り付けの共通口)。素材の id は `remap` で、
+    /// 歌詞の字幕が指す歌声トラックは `resolve_track` で貼り先のものにする (解けなければ本文の字幕に戻す)。
+    pub fn import_content(
+        &mut self,
+        copied: &ClipContent,
+        name: String,
+        remap: &MediaRemap,
+        resolve_track: impl Fn(&Self, u32) -> Option<u32>,
+    ) -> ContentId {
+        let mut content = copied.clone();
+        content.remap_media(remap);
+        for ev in content.text_events_mut().into_iter().flatten() {
+            ev.lyric_track = ev.lyric_track.and_then(|id| resolve_track(self, id));
+        }
+        self.alloc_content(content, name)
+    }
+
+    /// 集合の外のトラック `id` への参照を貼った後も保てるか: 同じプロジェクトに居るときだけ。
+    #[must_use]
+    pub fn kept_track(&self, same_project: bool, id: u32) -> Option<u32> {
+        (same_project && self.track_by_id(id).is_some()).then_some(id)
+    }
+
     /// `contents` が参照する媒体の写し (この Song のテーブルから引く。無い id は落とす)。
     pub fn media_manifest_for<'a>(
         &self,
         contents: impl IntoIterator<Item = &'a ClipContent>,
     ) -> MediaManifest {
-        let (mut audio, mut video, mut image) = (Vec::new(), Vec::new(), Vec::new());
+        self.media_manifest_with(contents, Vec::new())
+    }
+
+    /// [`Self::media_manifest_for`] に、content を経由しない画像 `image` (口パクの `Track.mouth_map`) も足した写し。
+    pub fn media_manifest_with<'a>(
+        &self,
+        contents: impl IntoIterator<Item = &'a ClipContent>,
+        mut image: Vec<ImageSourceId>,
+    ) -> MediaManifest {
+        let (mut audio, mut video) = (Vec::new(), Vec::new());
         for c in contents {
             c.collect_media_ids(&mut audio, &mut video, &mut image);
         }
@@ -202,7 +234,9 @@ impl Song {
                 .map(|(id, _)| *id);
             let id = existing.unwrap_or_else(|| {
                 let id = self.alloc_video_source_id();
-                self.media.video_sources.insert(id, src.clone());
+                // 抜き出した音声への控えも、一緒に取り込んだものだけを新しい id で指す。
+                let audio_source_id = src.audio_source_id.and_then(|a| remap.audio.get(&a).copied());
+                self.media.video_sources.insert(id, VideoSource { audio_source_id, ..src.clone() });
                 id
             });
             remap.video.insert(*old, id);
@@ -236,6 +270,19 @@ mod tests {
             events: vec![AudioEvent { source_id, ..AudioEvent::default() }],
             next_event_id: 2,
         })
+    }
+
+    /// 歌詞の字幕が指す歌声トラックは、解けたときだけ残る (別の曲の同じ番号のトラックの歌詞を出さない)。
+    #[test]
+    fn imported_lyrics_drop_a_track_of_another_song() {
+        use crate::model::{TextContent, TextEvent, Track};
+        let mut song = Song { tracks: vec![Track { id: 7, ..Track::default() }], ..Song::default() };
+        let event = TextEvent { lyric_track: Some(7), ..TextEvent::default() };
+        let copied = ClipContent::Text(TextContent { events: vec![event] });
+        for (same, want) in [(true, Some(7)), (false, None)] {
+            let id = song.import_content(&copied, String::new(), &MediaRemap::default(), |song, id| song.kept_track(same, id));
+            assert_eq!(song.clip_contents[&id].text_events().unwrap()[0].lyric_track, want);
+        }
     }
 
     #[test]

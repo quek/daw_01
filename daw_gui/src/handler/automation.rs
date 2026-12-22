@@ -818,9 +818,8 @@ impl AppData {
                         if same_project && song.clip_contents.contains_key(&cc.content_id) {
                             cc.content_id
                         } else {
-                            let mut content = cc.content.clone();
-                            content.remap_media(&media_remap);
-                            song.alloc_content(content, cc.name.clone().unwrap_or_default())
+                            let name = cc.name.clone().unwrap_or_default();
+                            song.import_content(&cc.content, name, &media_remap, |song, id| song.kept_track(same_project, id))
                         };
                     content_remap.insert(cc.content_id, resolved);
                     resolved

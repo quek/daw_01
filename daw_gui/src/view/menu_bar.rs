@@ -193,6 +193,11 @@ pub fn draw<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) {
                     app.handle_event(AppEvent::OpenImportMidiDialog)
                 }));
             });
+            m.item("トラックプリセットを追加...", |ui| {
+                ui.push_edit(Edit::mutate(|app: &mut AppData| {
+                    app.handle_event(AppEvent::TrackPreset(crate::event_track_preset::TrackPresetEvent::Browse { above: None }))
+                }));
+            });
             // Text クリップは File メニューではなく、 アレンジの空きレーン右クリック →
             // "Text クリップ" で生成する (docs/plan_text_clip_creation.md)。 text トラックは
             // 存在せず、 他 clip と同じくタイムライン上で生成する。

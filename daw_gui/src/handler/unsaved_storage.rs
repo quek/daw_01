@@ -37,17 +37,19 @@ impl AppData {
     }
 
     /// 別の文書から運んできた媒体の写し (clipboard / タブ間ドラッグ) のうち、**別の文書の未保存の
-    /// 置き場** にあるものをこの文書の置き場 (保存済みなら bundle) へ複製し、写しのパスを張り替える。
+    /// 置き場** かトラックプリセットの中にあるものをこの文書の置き場 (保存済みなら bundle) へ複製し、写しのパスを張り替える。
     ///
     /// 置き場の持ち主はその文書だけ (保存で自分の bundle へ移し、閉じたら消す) なので、パスを
     /// 借りたまま取り込むと、持ち主の保存 / 破棄で貼り先の音源が消える。複製できなかったもの
-    /// (元が既に無い) はパスを変えない (decode が「見つからない」を出す)。
-    pub(crate) fn adopt_foreign_unsaved_media(&mut self, media: &mut MediaManifest) {
-        let Some(dirs) = self.ui_prefs.app_dirs.clone() else { return };
+    /// (元が既に無い) はパスを変えない (decode が「見つからない」を出す)。戻り値 = 複製が
+    /// 要るものを全部複製できたか。
+    pub(crate) fn adopt_foreign_unsaved_media(&mut self, media: &mut MediaManifest) -> bool {
+        let Some(dirs) = self.ui_prefs.app_dirs.clone() else { return true };
         let own = self.cur.song_doc.unsaved.id();
         let saved = self.project_dir().is_some();
         // 自分の置き場のもの (Move) は、未保存なら自分の持ち物のまま。保存済みなら置き場はもう
         // 使わない (保存後に出来上がった Bounce の出力など) ので bundle へ運ぶ。
+        let mut all_copied = true;
         let foreign = |pool: MediaPool, abs: &Path| match pool.transfer_mode(abs, &dirs, own) {
             Some(TransferMode::Copy) => true,
             Some(TransferMode::Move) => saved,
@@ -55,29 +57,36 @@ impl AppData {
         };
         for (_, a) in &mut media.audio {
             let AudioSourcePath::Absolute(abs) = &a.path else { continue };
-            let Some(pool) = MediaPool::of_unsaved_audio(abs, &dirs).filter(|p| foreign(*p, abs)) else {
+            let pool = MediaPool::of_unsaved_audio(abs, &dirs).unwrap_or(MediaPool::Samples);
+            if !foreign(pool, abs) {
                 continue;
-            };
-            if let Some((dest, name)) = self.copy_into_own_storage(abs, pool) {
-                a.path = dest.audio_path(&name);
+            }
+            match self.copy_into_own_storage(abs, pool) {
+                Some((dest, name)) => a.path = dest.audio_path(&name),
+                None => all_copied = false,
             }
         }
         for (_, v) in &mut media.video {
             let VideoSourcePath::Absolute(abs) = &v.path else { continue };
-            if foreign(MediaPool::Samples, abs)
-                && let Some((dest, name)) = self.copy_into_own_storage(abs, MediaPool::Samples)
-            {
-                v.path = dest.video_path(&name);
+            if !foreign(MediaPool::Samples, abs) {
+                continue;
+            }
+            match self.copy_into_own_storage(abs, MediaPool::Samples) {
+                Some((dest, name)) => v.path = dest.video_path(&name),
+                None => all_copied = false,
             }
         }
         for (_, i) in &mut media.image {
             let ImageSourcePath::Absolute(abs) = &i.path else { continue };
-            if foreign(MediaPool::Images, abs)
-                && let Some((dest, name)) = self.copy_into_own_storage(abs, MediaPool::Images)
-            {
-                i.path = dest.image_path(&name);
+            if !foreign(MediaPool::Images, abs) {
+                continue;
+            }
+            match self.copy_into_own_storage(abs, MediaPool::Images) {
+                Some((dest, name)) => i.path = dest.image_path(&name),
+                None => all_copied = false,
             }
         }
+        all_copied
     }
 
     /// `src` をこの文書の `pool` の置き場へ同じ名前で複製する (名前は内容 hash / 一意な Bounce 名

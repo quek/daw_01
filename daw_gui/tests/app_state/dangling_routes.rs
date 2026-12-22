@@ -138,6 +138,7 @@ fn pasting_a_track_drops_sends_without_a_destination_with_their_gain_lanes() {
     let payload = daw_gui::clipboard::TracksCopy {
         tracks: vec![daw_gui::clipboard::TrackCopy { order: 0, track, contents: Vec::new() }],
         scenes: Vec::new(),
+        mod_sources: Vec::new(),
     };
     let pid = app.cur.song_doc.song().project_id;
     // 同じプロジェクトとして貼る: 777 は居ない、`dest` は居る。

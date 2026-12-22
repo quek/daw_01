@@ -23,6 +23,7 @@ pub mod voicevox;
 pub mod media;
 pub mod recording;
 pub mod ui_prefs;
+pub mod track_preset;
 pub mod ui_ephemeral;
 pub mod activity;
 /// r.md #87: クリップランチャーの session-only な UI 状態。

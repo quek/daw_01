@@ -3,6 +3,7 @@
 //! `device_panel/mod.rs` が順に呼ぶセクションの 1 つ (contract は同 mod の doc)。
 use super::super::*;
 use super::PanelCtx;
+use crate::event::ImageAxis;
 
 pub(super) fn draw_group_transform(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: PanelCtx) -> f32 {
     let mut y = ctx.y;
@@ -19,6 +20,7 @@ pub(super) fn draw_group_transform(app: &AppData, ui: &mut Ui<'_, AppData>, ctx:
         // 変調の持ち主 (このグループのトラック) はパネルにつき 1 回だけ解決する。
         let owner = crate::view::native_device::ParamOwner::resolve(app.cur.song_doc.song(), track_id);
 
+        let locked = app.ui_prefs.aspect_locked;
         for param in crate::app::GROUP_PARAMS {
             use common::model::GroupTransformParam as G;
             let idx = crate::app::group_param_index(param);
@@ -107,7 +109,7 @@ pub(super) fn draw_group_transform(app: &AppData, ui: &mut Ui<'_, AppData>, ctx:
                 default,
                 fmt,
                 &style,
-                move |v| set_group_field_edit(track_id, param, v),
+                move |v| set_group_field_edit(track_id, param, v, locked),
                 None,
                 g_modulation,
             );
@@ -134,6 +136,12 @@ pub(super) fn draw_group_transform(app: &AppData, ui: &mut Ui<'_, AppData>, ctx:
                 toggle_group_automation_edit(param, auto_on)
             });
             y += layout::FORM_ROW_PITCH;
+            if param == G::ScaleY {
+                // 元の比率 = 拡大 X と Y が同じ。X に揃える。
+                y = form::aspect_row(ui, app, (device_id, "group"), &c, y, || {
+                    set_group_field_edit(track_id, G::ScaleY, gt.scale_x.into(), false)
+                });
+            }
         }
     }
     y
@@ -141,19 +149,30 @@ pub(super) fn draw_group_transform(app: &AppData, ui: &mut Ui<'_, AppData>, ctx:
 
 /// group transform の 1 param 値変更 `Edit`。
 /// **Rotation だけ degree 入力 → radians** (表示単位と保存単位が違うのはここだけ)。
+/// `locked` なら拡大 X と Y は比率を保って一緒に変わる。
 #[allow(clippy::cast_possible_truncation)]
 fn set_group_field_edit(
     track_id: u32,
     param: common::model::GroupTransformParam,
     v: f64,
+    locked: bool,
 ) -> Edit<AppData> {
+    use common::model::GroupTransformParam as G;
+    let axis = match param {
+        G::ScaleX if locked => Some(ImageAxis::Width),
+        G::ScaleY if locked => Some(ImageAxis::Height),
+        _ => None,
+    };
     let value = if matches!(param, common::model::GroupTransformParam::Rotation) {
         (v as f32).to_radians()
     } else {
         v as f32
     };
     Edit::mutate(move |app: &mut AppData| {
-        app.handle_event(AppEvent::SetGroupTransformField { track_id, param, value });
+        app.handle_event(match axis {
+            Some(axis) => AppEvent::ScaleGroupTransform { track_id, axis, value },
+            None => AppEvent::SetGroupTransformField { track_id, param, value },
+        });
     })
 }
 
