@@ -101,7 +101,7 @@ impl PlacementEditor {
     }
 
     /// 左ボタンの押下。選択中のクリップのハンドル → 選択中トラックの Transform の枠の順に当て、当たれば
-    /// ドラッグを始める。`pick` なら、どちらにも当たらないとき下にある絵のトラック / クリップを選ぶ。
+    /// ドラッグを始める。どちらにも当たらないときは下にある絵のトラック / クリップを選ぶ。
     /// 何かを始めた / 選んだら `true`。
     pub fn pointer_pressed(
         &mut self,
@@ -109,7 +109,6 @@ impl PlacementEditor {
         proxy: &AppEventSender,
         project_box: (f32, f32, f32, f32),
         plan: &FramePlan,
-        pick: bool,
     ) -> bool {
         let Some(cursor) = self.cursor else {
             return false;
@@ -118,9 +117,6 @@ impl PlacementEditor {
             || self.begin_group_drag(app, proxy, cursor, project_box)
         {
             return true;
-        }
-        if !pick {
-            return false;
         }
         match pick_visual(plan, project_box, cursor) {
             Some(Pick::Clip(target)) => {

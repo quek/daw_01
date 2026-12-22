@@ -27,7 +27,6 @@ const FLOOR_DB: f32 = -80.0;
 #[derive(Debug, Clone, PartialEq)]
 pub struct VisualizerFrame {
     pub device_id: u64,
-    pub owning_track_id: u32,
     pub kind: VisualizerKind,
     pub style: VisStyle,
 }
@@ -151,8 +150,7 @@ impl VisRenderer {
         let pad = n - src.len();
         for (i, x) in src.iter().enumerate() {
             let k = pad + i;
-            let win = 0.5 - 0.5 * (std::f32::consts::TAU * k as f32 / n as f32).cos();
-            self.scratch_in[k] = x * gain * win;
+            self.scratch_in[k] = x * gain * crate::master_meter::settings::SpectrumWindow::Hann.coefficient(k, n);
         }
         self.scratch_out.resize(n / 2 + 1, Complex::default());
         if plan.process(&mut self.scratch_in, &mut self.scratch_out).is_err() {
@@ -401,7 +399,13 @@ pub struct VisLive {
     history: HashMap<u64, (Vec<f32>, u64)>,
     sample_rate: u32,
     renderer: VisRenderer,
+    /// device id → 最後に描いた絵とその条件。音が進まず見た目も同じ (停止中など) なら同じ `Arc` を返し、
+    /// compositor の `Arc::ptr_eq` で texture の upload を省かせる。
+    shown: HashMap<u64, (ShownKey, Arc<VisImage>)>,
 }
+
+/// 絵が同じになる条件 (履歴の末尾・種類・見た目・キャンバス)。
+type ShownKey = (u64, VisualizerKind, VisStyle, (u32, u32));
 
 impl VisLive {
     /// 届いた分を履歴へ足す (`project` 以外の slot は読み捨てる)。
@@ -424,14 +428,23 @@ impl VisLive {
     }
 
     /// `vis` のいまの絵 (まだ音が届いていなければ無音として描く)。
-    pub fn image(&mut self, vis: &VisualizerFrame, canvas: (u32, u32)) -> VisImage {
+    pub fn image(&mut self, vis: &VisualizerFrame, canvas: (u32, u32)) -> Arc<VisImage> {
         let (hist, end) = self.history.get(&vis.device_id).map_or((&[][..], 0), |(h, e)| (h.as_slice(), *e));
-        self.renderer.render(vis, hist, end, self.sample_rate.max(1), canvas)
+        let key = (end, vis.kind, vis.style, canvas);
+        if let Some((k, img)) = self.shown.get(&vis.device_id)
+            && *k == key
+        {
+            return Arc::clone(img);
+        }
+        let img = Arc::new(self.renderer.render(vis, hist, end, self.sample_rate.max(1), canvas));
+        self.shown.insert(vis.device_id, (key, Arc::clone(&img)));
+        img
     }
 
     /// いま映している device だけを残す。
     pub fn retain(&mut self, live: impl Fn(u64) -> bool) {
         self.history.retain(|id, _| live(*id));
+        self.shown.retain(|id, _| live(*id));
         self.renderer.retain(live);
     }
 }
@@ -449,7 +462,7 @@ mod tests {
     fn sonogram_lights_the_tone_row() {
         let sr = 48_000u32;
         let samples: Vec<f32> = (0..sr).map(|i| (std::f32::consts::TAU * 1000.0 * i as f32 / sr as f32).sin() * 0.5).collect();
-        let vis = VisualizerFrame { device_id: 1, owning_track_id: 1, kind: VisualizerKind::Sonogram, style: style() };
+        let vis = VisualizerFrame { device_id: 1, kind: VisualizerKind::Sonogram, style: style() };
         let img = VisRenderer::default().render(&vis, &samples, u64::from(sr), sr, (1920, 1080));
         let (w, h) = (img.width, img.height);
         let x = w - 2;

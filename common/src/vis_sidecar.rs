@@ -23,12 +23,6 @@ impl VisSidecar {
         wav.with_extension("vis")
     }
 
-    /// `device_id` の列 (無ければ `None`)。
-    #[must_use]
-    pub fn samples(&self, device_id: u64) -> Option<&[i16]> {
-        self.taps.iter().find(|(id, _)| *id == device_id).map(|(_, s)| s.as_slice())
-    }
-
     pub fn write(&self, path: &Path) -> io::Result<()> {
         let mut f = io::BufWriter::new(std::fs::File::create(path)?);
         f.write_all(&MAGIC.to_le_bytes())?;

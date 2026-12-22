@@ -2,15 +2,15 @@
 //! (= 1 フレーズ) と、そのうち歌い終えた文字数 (wipe の位置) を出す。本文とノートの対応は
 //! [`crate::lyric_text::align`] (流し込み・歌詞タブ・ピアノロールの漢字と同じ 1 本)。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
-use crate::lyric_text::{UnitKind, align, parse};
+use crate::lyric_text::{UnitKind, align};
 use crate::model::{MidiContent, Note};
 
 /// 行を歌い出しの何拍前から出すか。
-pub const LEAD_BEATS: f64 = 1.0;
+const LEAD_BEATS: f64 = 1.0;
 /// 行を歌い終えてから何拍残すか (次の行が出ればそちらに替わる)。
-pub const HOLD_BEATS: f64 = 1.0;
+const HOLD_BEATS: f64 = 1.0;
 
 /// いま出す行。
 #[derive(Debug, Clone, PartialEq)]
@@ -34,25 +34,31 @@ pub fn karaoke_at(content: &MidiContent, beat: f64) -> Option<KaraokeLine> {
     if text.is_empty() {
         return None;
     }
-    let lines = parse(text);
     let al = align(text, &content.lyric_readings, &content.notes);
     let notes: HashMap<u32, &Note> = content.notes.iter().map(|n| (n.id, n)).collect();
     // (行, かたまり) ごとの歌う区間 = 受けたノートの最初の頭から最後の終わりまで。
-    let mut spans: HashMap<(usize, usize), (f64, f64)> = HashMap::new();
-    for &(id, s) in &al.pairs {
-        let (Some(slot), Some(n)) = (al.slots.get(s), notes.get(&id)) else { continue };
-        let (s0, e0) = (n.start_beat, n.start_beat + n.duration_beats);
-        spans.entry((slot.line, slot.unit)).and_modify(|(a, b)| (*a, *b) = (a.min(s0), b.max(e0))).or_insert((s0, e0));
+    let spans: BTreeMap<(usize, usize), (f64, f64)> = al
+        .unit_notes()
+        .into_iter()
+        .filter_map(|(k, ids)| {
+            let span = ids.iter().filter_map(|id| notes.get(id)).map(|n| (n.start_beat, n.start_beat + n.duration_beats));
+            span.reduce(|(a, b), (c, d)| (a.min(c), b.max(d))).map(|sp| (k, sp))
+        })
+        .collect();
+    // 行の区間 (BTreeMap は行順なので、行ごとに畳む)。
+    let mut line_spans: Vec<(usize, (f64, f64))> = Vec::new();
+    for (&(li, _), &(s, e)) in &spans {
+        match line_spans.last_mut() {
+            Some((l, (ls, le))) if *l == li => (*ls, *le) = (ls.min(s), le.max(e)),
+            _ => line_spans.push((li, (s, e))),
+        }
     }
     // 歌い出しが `beat + LEAD_BEATS` までに来ている最後の行。
-    let line_span = |li: usize| {
-        spans.iter().filter(|((l, _), _)| *l == li).map(|(_, v)| *v).reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))
-    };
-    let (li, (_, end)) = (0..lines.len()).rev().filter_map(|li| line_span(li).map(|sp| (li, sp))).find(|(_, (s, _))| *s - LEAD_BEATS <= beat)?;
+    let &(li, (_, end)) = line_spans.iter().rev().find(|(_, (s, _))| *s - LEAD_BEATS <= beat)?;
     if beat > end + HOLD_BEATS {
         return None;
     }
-    let line = &lines[li];
+    let line = al.lines.get(li)?;
     let mut out = String::new();
     let mut pieces: Vec<Piece> = Vec::new();
     for (ui, u) in line.units.iter().enumerate() {

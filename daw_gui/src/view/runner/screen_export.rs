@@ -172,16 +172,7 @@ impl ScreenExport {
         );
         scene.primitives.insert(
             0,
-            Primitive::Texture(TexturedQuad {
-                rect: Rect::new(x, y, w, h),
-                texture,
-                alpha: 1.0,
-                uv_min: (0.0, 0.0),
-                uv_max: (1.0, 1.0),
-                clip_rect: None,
-                rotation_radians: 0.0,
-                rotation_pivot: None,
-            }),
+            Primitive::Texture(TexturedQuad::new(Rect::new(x, y, w, h), texture)),
         );
     }
 }

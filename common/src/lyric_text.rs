@@ -76,9 +76,9 @@ fn parse_line(text: &str, range: Range<usize>) -> Vec<LyricUnit> {
             units.push(LyricUnit { kind: UnitKind::Melisma, base: pos..end_of(k + 1), ruby: None });
             k += 1;
         } else if is_kana(ch) {
-            // 拗音・促音の小書きは直前と 1 モーラ。
+            // 拗音・促音の小書きは直前と 1 モーラ (漢字の読みを割る `split_into_morae` と同じ規則)。
             let mut e = k + 1;
-            while e < chars.len() && is_small_kana(chars[e].1) {
+            while e < chars.len() && crate::voicevox::is_small_kana(chars[e].1) {
                 e += 1;
             }
             units.push(LyricUnit { kind: UnitKind::Kana, base: pos..end_of(e), ruby: None });
@@ -120,13 +120,6 @@ fn is_prolonged(ch: char) -> bool {
 
 fn is_kana(ch: char) -> bool {
     matches!(ch, '\u{3041}'..='\u{3096}' | '\u{30A1}'..='\u{30FA}')
-}
-
-fn is_small_kana(ch: char) -> bool {
-    matches!(
-        ch,
-        'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'ゃ' | 'ゅ' | 'ょ' | 'ゎ' | 'ァ' | 'ィ' | 'ゥ' | 'ェ' | 'ォ' | 'ャ' | 'ュ' | 'ョ' | 'ヮ'
-    )
 }
 
 fn is_skip(ch: char) -> bool {
@@ -232,6 +225,8 @@ pub fn missing_readings(text: &str, readings: &BTreeMap<String, String>) -> Vec<
 /// 本文とノートの対応。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Alignment {
+    /// 本文を割った行 ([`parse`] の結果。`MoraSlot::line` / `unit` はこれを指す)。
+    pub lines: Vec<LyricLine>,
     /// 本文のモーラ (読みが分かったところまで、本文順)。
     pub slots: Vec<MoraSlot>,
     /// `(ノートの id, slots の位置)` (ノートの時刻順)。
@@ -246,18 +241,35 @@ pub struct Alignment {
 
 impl Alignment {
     /// ノート `note_id` のモーラ。
-    #[must_use]
-    pub fn slot_of(&self, note_id: u32) -> Option<&MoraSlot> {
+    fn slot_of(&self, note_id: u32) -> Option<&MoraSlot> {
         self.pairs.iter().find(|(id, _)| *id == note_id).and_then(|(_, s)| self.slots.get(*s))
+    }
+
+    /// かたまり `(行, かたまり)` ごとに、そのモーラを受けたノートの id (ノートの時刻順)。
+    /// カラオケの塗り (`lyric_karaoke`) とピアノロールの漢字が共通に使う。
+    #[must_use]
+    pub fn unit_notes(&self) -> BTreeMap<(usize, usize), Vec<u32>> {
+        let mut out: BTreeMap<(usize, usize), Vec<u32>> = BTreeMap::new();
+        for &(id, s) in &self.pairs {
+            if let Some(slot) = self.slots.get(s) {
+                out.entry((slot.line, slot.unit)).or_default().push(id);
+            }
+        }
+        out
+    }
+
+    /// かたまり `(行, かたまり)` の本文の範囲。
+    #[must_use]
+    pub fn unit(&self, line: usize, unit: usize) -> Option<&LyricUnit> {
+        self.lines.get(line)?.units.get(unit)
     }
 }
 
 /// 本文 `text` と `notes` を前から突き合わせる。ノートは時刻順 (同時刻は音の高い順 = 主旋律が先)。
 #[must_use]
 pub fn align(text: &str, readings: &BTreeMap<String, String>, notes: &[Note]) -> Alignment {
-    let lines = parse(text);
-    let mut al = Alignment::default();
-    'outer: for (li, line) in lines.iter().enumerate() {
+    let mut al = Alignment { lines: parse(text), ..Alignment::default() };
+    'outer: for (li, line) in al.lines.iter().enumerate() {
         for (ui, u) in line.units.iter().enumerate() {
             let Some(morae) = unit_morae(text, u, readings) else {
                 al.unresolved = Some((li, ui));
@@ -282,8 +294,7 @@ pub fn align(text: &str, readings: &BTreeMap<String, String>, notes: &[Note]) ->
 }
 
 /// 本文から流し込んだ結果、歌詞が変わるノート `(id, 新しい歌詞)`。
-#[must_use]
-pub fn lyric_updates(al: &Alignment, notes: &[Note]) -> Vec<(u32, String)> {
+fn lyric_updates(al: &Alignment, notes: &[Note]) -> Vec<(u32, String)> {
     al.pairs
         .iter()
         .filter_map(|&(id, s)| {
@@ -331,11 +342,9 @@ pub fn write_back_all(content: &mut crate::model::MidiContent, edits: &[(u32, St
 
 /// ノートのかなを直接直したとき、本文をどう書き換えるか。かなのかたまりは本文のかなを、漢字の読みの
 /// 一部はルビを書き換える (ルビが無ければ今の読みでルビを付けてから)。対応の無いノートは `None`。
-#[must_use]
-pub fn write_back(text: &str, readings: &BTreeMap<String, String>, al: &Alignment, note_id: u32, kana: &str) -> Option<String> {
+fn write_back(text: &str, readings: &BTreeMap<String, String>, al: &Alignment, note_id: u32, kana: &str) -> Option<String> {
     let slot = al.slot_of(note_id)?;
-    let line = parse(text).into_iter().nth(slot.line)?;
-    let u = line.units.get(slot.unit)?;
+    let u = al.unit(slot.line, slot.unit)?;
     let mut out = text.to_string();
     match u.kind {
         UnitKind::Kana | UnitKind::Melisma => out.replace_range(u.base.clone(), kana),
@@ -353,18 +362,6 @@ pub fn write_back(text: &str, readings: &BTreeMap<String, String>, al: &Alignmen
     Some(out)
 }
 
-/// 表示用: かたまりごとの `(表示の文字, 読み)` (読みは漢字だけ。分からなければ空)。
-#[must_use]
-pub fn display_units(text: &str, line: &LyricLine, readings: &BTreeMap<String, String>) -> Vec<(String, String)> {
-    line.units
-        .iter()
-        .map(|u| {
-            let reading = if u.kind == UnitKind::Kanji { unit_morae(text, u, readings).map(|m| m.concat()).unwrap_or_default() } else { String::new() };
-            (text[u.base.clone()].to_string(), reading)
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,11 +376,11 @@ mod tests {
 
     #[test]
     fn ルビと読みの表とメリスマでモーラが並ぶ() {
-        let text = "雪降る 街(まち)ー\nきゃっと";
+        let text = "雪降る 街(まち)ー\nきゃっと"; // 促音は直前と 1 モーラ (`split_into_morae` と同じ)
         let r = readings(&[("雪降", "ゆきふ")]);
-        let al = align(text, &r, &notes(10));
+        let al = align(text, &r, &notes(9));
         let kana: Vec<&str> = al.slots.iter().map(|s| s.kana.as_str()).collect();
-        assert_eq!(kana, ["ゆ", "き", "ふ", "る", "ま", "ち", "ー", "きゃ", "っ", "と"]);
+        assert_eq!(kana, ["ゆ", "き", "ふ", "る", "ま", "ち", "ー", "きゃっ", "と"]);
         assert!(al.extra_notes.is_empty() && al.extra_morae.is_empty() && al.unresolved.is_none());
     }
 

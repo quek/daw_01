@@ -85,6 +85,14 @@ impl FramePlan {
     pub fn is_empty(&self) -> bool {
         self.tracks.is_empty()
     }
+
+    /// 大きさ `size` の面にプロジェクトの縦横比で収めた箱 `(x, y, w, h)` (正規化座標はこの中で展開する)。
+    /// 描画と当たり判定が同じこの 1 本を通る。
+    #[must_use]
+    pub fn project_box(&self, size: daw_ui_platform::PhysicalSize) -> (f32, f32, f32, f32) {
+        let res = self.project_resolution;
+        aspect_fit_rect((size.width as f32, size.height as f32), (res.0 as f32, res.1 as f32))
+    }
 }
 
 /// 再生ヘッド `playhead_beat` で映すものを組み、動画の decode を worker へ頼む。
@@ -205,7 +213,7 @@ pub(crate) fn build_frame_plan(
         // 可視化は合成画の上 (動画 / 画像 / 字幕の後) に置く。
         for v in crate::video_fx::resolve_track_visualizers(song, track, &rows, mods) {
             vis_ids.push(v.device_id);
-            let image = std::sync::Arc::new(vis.image(&v, song.video_resolution));
+            let image = vis.image(&v, song.video_resolution);
             items.push(PlanItem::Vis { device_id: v.device_id, image });
         }
         // 配置 transform はどのトラックでも Transform device から解決 (device が無ければ identity)。

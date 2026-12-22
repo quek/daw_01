@@ -30,7 +30,6 @@ use winit::window::{WindowAttributes, WindowId};
 
 use daw_ui_platform::WinitWindow;
 
-use crate::video_compositor::aspect_fit_rect;
 
 /// Per-window state owned by the runner while the preview is visible.
 /// Dropped (= destroys the OS window) when `AppData.preview_window_visible`
@@ -206,11 +205,7 @@ impl PreviewWindowState {
         // が preview window 内で letterbox 配置された区域」 内の座標として
         // 扱う。 これで window resize しても画像 aspect ratio は project
         // 比 (= 動画 letterbox と同じ) に固定される。
-        let res = plan.project_resolution;
-        let project_box = aspect_fit_rect(
-            (screen.width as f32, screen.height as f32),
-            (res.0 as f32, res.1 as f32),
-        );
+        let project_box = plan.project_box(screen);
 
         self.compositor.sync_visualizers(&mut self.renderer, plan);
         let composites = self.compositor.resolve(plan);

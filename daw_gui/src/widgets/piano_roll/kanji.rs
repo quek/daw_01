@@ -32,24 +32,10 @@ pub(super) fn kanji_labels(app: &AppData, shown: &[ClipKey]) -> Vec<KanjiLabel> 
         }
         let index_of: HashMap<u32, usize> = c.notes.iter().enumerate().map(|(i, n)| (n.id, i)).collect();
         let al = common::lyric_text::align(&c.lyric_text, &c.lyric_readings, &c.notes);
-        let lines = common::lyric_text::parse(&c.lyric_text);
-        // (行, かたまり) ごとに、そのモーラを受けたノートの最初と最後。
-        let mut spans: Vec<((usize, usize), NoteId, NoteId)> = Vec::new();
-        for &(note_id, s) in &al.pairs {
-            let (Some(slot_info), Some(&idx)) = (al.slots.get(s), index_of.get(&note_id)) else { continue };
-            let unit = (slot_info.line, slot_info.unit);
-            let is_kanji = lines.get(unit.0).and_then(|l| l.units.get(unit.1)).is_some_and(|u| u.kind == UnitKind::Kanji);
-            if !is_kanji {
-                continue;
-            }
-            let packed = AppData::pack_note_id(slot, idx);
-            match spans.last_mut() {
-                Some((u, _, last)) if *u == unit => *last = packed,
-                _ => spans.push((unit, packed, packed)),
-            }
-        }
-        for ((li, ui), first, last) in spans {
-            let Some(u) = lines.get(li).and_then(|l| l.units.get(ui)) else { continue };
+        for ((li, ui), ids) in al.unit_notes() {
+            let Some(u) = al.unit(li, ui).filter(|u| u.kind == UnitKind::Kanji) else { continue };
+            let packed = |id: &u32| index_of.get(id).map(|&i| AppData::pack_note_id(slot, i));
+            let (Some(first), Some(last)) = (ids.first().and_then(packed), ids.last().and_then(packed)) else { continue };
             let reading = common::lyric_text::unit_morae(&c.lyric_text, u, &c.lyric_readings).map(|m| m.concat()).unwrap_or_default();
             out.push(KanjiLabel { first, last, text: format!("{}({reading})", &c.lyric_text[u.base.clone()]).into() });
         }
@@ -71,7 +57,8 @@ pub(super) fn draw_kanji<M: ?Sized + 'static>(
     }
     let color = hctx.palette().text;
     let font_size = style.lyric_font_px.min(11.0);
-    let rect_of = |id: NoteId| visible.iter().find(|n| n.id == id).map(|n| note_to_rect(n, view, grid));
+    let by_id: HashMap<NoteId, &Note> = visible.iter().map(|n| (n.id, n)).collect();
+    let rect_of = |id: NoteId| by_id.get(&id).map(|n| note_to_rect(n, view, grid));
     for l in labels {
         let (Some(a), Some(b)) = (rect_of(l.first), rect_of(l.last)) else { continue };
         let top = a.y - font_size * 1.25;

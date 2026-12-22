@@ -86,16 +86,7 @@ impl ExportView {
         scene.push_rect(RectCommand::uniform_radius(backdrop, Color::rgb(0.0, 0.0, 0.0), 0.0));
         let (x, y, aw, ah) = self.area;
         for texture in std::iter::once(base).chain(popup) {
-            scene.push_textured_quad(TexturedQuad {
-                rect: Rect::new(x, y, aw, ah),
-                texture,
-                alpha: 1.0,
-                uv_min: (0.0, 0.0),
-                uv_max: (1.0, 1.0),
-                clip_rect: None,
-                rotation_radians: 0.0,
-                rotation_pivot: None,
-            });
+            scene.push_textured_quad(TexturedQuad::new(Rect::new(x, y, aw, ah), texture));
         }
     }
 }
@@ -107,11 +98,7 @@ pub(super) fn draw_screen_overlay(state: &mut super::RunnerState, canvas: Physic
     let Some(compositor) = state.screen_compositor.as_mut() else { return };
     compositor.sync_visualizers(&mut state.renderer, &state.video_plan);
     let composites = compositor.resolve(&state.video_plan);
-    let res = state.video_plan.project_resolution;
-    let project_box = crate::video_compositor::aspect_fit_rect(
-        (canvas.width as f32, canvas.height as f32),
-        (res.0 as f32, res.1 as f32),
-    );
+    let project_box = state.video_plan.project_box(canvas);
     compositor.draw(&mut state.renderer, &mut state.scene, &composites, &state.video_plan, project_box);
     if state.app.ui_ephemeral.placement_edit {
         let daw = &state.app.theme.daw;
@@ -122,7 +109,5 @@ pub(super) fn draw_screen_overlay(state: &mut super::RunnerState, canvas: Physic
 
 /// 本体の窓でプロジェクトの縦横比に収めた箱 (重ね表示の描画と同じ計算)。
 pub(super) fn screen_project_box(state: &super::RunnerState) -> (f32, f32, f32, f32) {
-    let size = state.renderer.size();
-    let res = state.video_plan.project_resolution;
-    crate::video_compositor::aspect_fit_rect((size.width as f32, size.height as f32), (res.0 as f32, res.1 as f32))
+    state.video_plan.project_box(state.renderer.size())
 }

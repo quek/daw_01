@@ -31,9 +31,8 @@ impl VisRecorder {
         let ids = song
             .tracks
             .iter()
-            .flat_map(|t| common::model::plugins(&t.devices))
-            .filter(|p| !p.bypassed && common::video_fx::visualizer_kind(&p.plugin_id).is_some())
-            .map(|p| p.id);
+            .flat_map(|t| common::video_fx::active_visualizers(&t.devices))
+            .map(|(p, _)| p.id);
         let mut n = 0;
         for (slot, id) in watch.iter_mut().zip(ids) {
             *slot = id;

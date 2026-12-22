@@ -10,7 +10,6 @@ impl AppData {
         match ev {
             LyricEvent::SetClipText { clip, text } => self.set_clip_lyric_text(clip, text),
             LyricEvent::ReadingsLoaded { readings, .. } => self.apply_lyric_readings(&readings),
-            LyricEvent::SelectTrack(id) => self.select_track(id),
             LyricEvent::SetSubtitleTrack { clips, track } => {
                 for clip in clips {
                     self.mutate_text_events_in_clip(clip, |e| e.lyric_track = track);
@@ -90,14 +89,19 @@ impl AppData {
                 if c.lyric_text.is_empty() {
                     continue;
                 }
+                // 届いた読みを使う本文だけ流し込み直す (他のクリップのノートには触らない)。
                 let missing = common::lyric_text::missing_readings(&c.lyric_text, &c.lyric_readings);
+                let mut got = false;
                 for (surface, reading) in readings {
                     if missing.iter().any(|q| &q.surface == surface) {
                         c.lyric_readings.insert(surface.clone(), reading.clone());
-                        changed = true;
+                        got = true;
                     }
                 }
-                changed |= common::lyric_text::apply(c);
+                if got {
+                    common::lyric_text::apply(c);
+                    changed = true;
+                }
             }
             changed
         });

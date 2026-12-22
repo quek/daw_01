@@ -226,7 +226,7 @@ pub(super) fn emit_followers(
 
 /// `docs/plan_daw_screen_mv.md` P4: 可視化 device ごとに `ScopeTap` を末尾に積む。映す音は device を置いた
 /// トラックの post-fader、「Master を映す」(param 0 の値。自動化は見ない) なら master のバス
-/// (master の映像効果は音を通さないので master fx の前の和)。bypass 中の device は積まない。
+/// (master の映像効果は音を通さないので master fx の前の和)。映らない device は積まない (`active_visualizers`)。
 pub(super) fn emit_scope_taps(
     song: &Song,
     id_to_idx: &HashMap<u32, u32>,
@@ -234,9 +234,7 @@ pub(super) fn emit_scope_taps(
     nodes: &mut Vec<NodeOp>,
 ) {
     for track in &song.tracks {
-        let visualizers = common::model::plugins(&track.devices)
-            .filter(|inst| !inst.bypassed && common::video_fx::visualizer_kind(&inst.plugin_id).is_some());
-        for inst in visualizers {
+        for (inst, _) in common::video_fx::active_visualizers(&track.devices) {
             let src = if watches_master(track, inst.id) {
                 Some(BufRef::Master)
             } else {

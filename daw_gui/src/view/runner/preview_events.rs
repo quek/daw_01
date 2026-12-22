@@ -91,7 +91,7 @@ impl Runner {
             } => {
                 // プレビュー窓は編集専用なので、絵のクリックでの選択も常に効かせる。
                 let project_box = preview_project_box(preview, &state.video_plan);
-                state.preview_editor.pointer_pressed(&state.app, &self.proxy, project_box, &state.video_plan, true);
+                state.preview_editor.pointer_pressed(&state.app, &self.proxy, project_box, &state.video_plan);
             }
             WindowEvent::PointerButton {
                 button: winit::event::ButtonSource::Mouse(winit::event::MouseButton::Left),
@@ -108,9 +108,7 @@ fn preview_project_box(
     preview: &crate::view::preview_window::PreviewWindowState,
     plan: &crate::video_compositor::FramePlan,
 ) -> (f32, f32, f32, f32) {
-    let size = preview.renderer.size();
-    let res = plan.project_resolution;
-    crate::video_compositor::aspect_fit_rect((size.width as f32, size.height as f32), (res.0 as f32, res.1 as f32))
+    plan.project_box(preview.renderer.size())
 }
 
 /// preview を描く唯一の場所 (main のフレームは `request_redraw` するだけ。`render_frame` のコメント参照)。

@@ -1026,57 +1026,57 @@ const VIS_MASTER: VideoFxParam =
     VideoFxParam { id: 0, key: "master", name: "Master を映す", kind: ParamKind::Bool { default: false } };
 const VIS_HUE: VideoFxParam = VideoFxParam {
     id: 0,
-    key: "hue",
+    key: vis_param::HUE,
     name: "色相",
     kind: ParamKind::Scalar { min: 0.0, max: 360.0, default: 190.0, unit: Unit::Deg },
 };
 const VIS_SAT: VideoFxParam = VideoFxParam {
     id: 0,
-    key: "saturation",
+    key: vis_param::SATURATION,
     name: "彩度",
     kind: ParamKind::Scalar { min: 0.0, max: 1.0, default: 0.7, unit: Unit::None },
 };
 const VIS_BRIGHT: VideoFxParam = VideoFxParam {
     id: 0,
-    key: "brightness",
+    key: vis_param::BRIGHTNESS,
     name: "明るさ",
     kind: ParamKind::Scalar { min: 0.0, max: 1.0, default: 1.0, unit: Unit::None },
 };
 const VIS_FMIN: VideoFxParam = VideoFxParam {
     id: 0,
-    key: "freq_min",
+    key: vis_param::FREQ_MIN,
     name: "下の周波数 (Hz)",
     kind: ParamKind::LogScalar { min: 20.0, max: 2000.0, default: 40.0, unit: Unit::None },
 };
 const VIS_FMAX: VideoFxParam = VideoFxParam {
     id: 0,
-    key: "freq_max",
+    key: vis_param::FREQ_MAX,
     name: "上の周波数 (Hz)",
     kind: ParamKind::LogScalar { min: 1000.0, max: 20000.0, default: 14000.0, unit: Unit::None },
 };
 const VIS_BG: VideoFxParam = VideoFxParam {
     id: 0,
-    key: "bg_opacity",
+    key: vis_param::BG_OPACITY,
     name: "背景の不透明度",
     kind: ParamKind::Scalar { min: 0.0, max: 1.0, default: 0.0, unit: Unit::Pct },
 };
 const VIS_GAIN: VideoFxParam = VideoFxParam {
     id: 0,
-    key: "gain_db",
+    key: vis_param::GAIN_DB,
     name: "ゲイン (dB)",
     kind: ParamKind::Scalar { min: -24.0, max: 24.0, default: 0.0, unit: Unit::None },
 };
 /// 流れる種類の時間幅 (秒)。
 const VIS_SPAN_FLOW: VideoFxParam = VideoFxParam {
     id: 0,
-    key: "span",
+    key: vis_param::SPAN,
     name: "時間幅 (秒)",
     kind: ParamKind::LogScalar { min: 0.5, max: 30.0, default: 6.0, unit: Unit::None },
 };
 /// オシロの窓 (秒)。
 const VIS_SPAN_SCOPE: VideoFxParam = VideoFxParam {
     id: 0,
-    key: "span",
+    key: vis_param::SPAN,
     name: "窓 (秒)",
     kind: ParamKind::LogScalar { min: 0.005, max: 0.2, default: 0.03, unit: Unit::None },
 };
@@ -1152,13 +1152,26 @@ const OSCILLOSCOPE: VideoFxDef = VideoFxDef {
 /// `plugin_id` が可視化 device ならその種類。
 #[must_use]
 pub fn visualizer_kind(plugin_id: &str) -> Option<VisualizerKind> {
-    match plugin_id {
-        "builtin.video.vis_sonogram" => Some(VisualizerKind::Sonogram),
-        "builtin.video.vis_waveform" => Some(VisualizerKind::Waveform),
-        "builtin.video.vis_spectrum" => Some(VisualizerKind::Spectrum),
-        "builtin.video.vis_oscilloscope" => Some(VisualizerKind::Oscilloscope),
-        _ => None,
-    }
+    [
+        (SONOGRAM.id, VisualizerKind::Sonogram),
+        (WAVEFORM.id, VisualizerKind::Waveform),
+        (SPECTRUM.id, VisualizerKind::Spectrum),
+        (OSCILLOSCOPE.id, VisualizerKind::Oscilloscope),
+    ]
+    .into_iter()
+    .find_map(|(id, kind)| (id == plugin_id).then_some(kind))
+}
+
+/// トラックの device 列 `devices` の、映す (= 音を写す) 可視化 device と種類。bypass 中と、bypass 中の
+/// Parallel の中は除く。engine の tap (compile)・書き出しの録音・GUI の `SetDeviceScopes`・映像の解決が
+/// この 1 本を通る (どれかがずれると slot の上限を映らない device が奪う)。
+pub fn active_visualizers(
+    devices: &[crate::model::Device],
+) -> impl Iterator<Item = (&crate::model::PluginInstance, VisualizerKind)> {
+    crate::model::plugins(devices).filter_map(move |inst| {
+        let kind = visualizer_kind(&inst.plugin_id)?;
+        (!inst.bypassed && !crate::model::bypassed_by_parallel(devices, inst.id)).then_some((inst, kind))
+    })
 }
 
 static BUILTIN_VIDEO_FX: &[VideoFxDef] = &[

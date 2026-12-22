@@ -72,7 +72,7 @@ fn draw_header(app: &AppData, ui: &mut Ui<'_, AppData>, header: Rect, vocals: &[
         && let Some(t) = vocals.get(i)
     {
         let id = t.id;
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::Lyrics(LyricEvent::SelectTrack(id)))));
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.select_track(id)));
     }
     let pending = app.voicevox.lyric_reading_inflight.len();
     let hint = if pending > 0 {
@@ -120,7 +120,6 @@ fn draw_sheet(app: &AppData, ui: &mut Ui<'_, AppData>, s: &Sheet<'_>, at: Rect) 
     ui.label_at(("lyric_sheet_heading", s.clip.clip_id), &heading, at.x, at.y + 6.0, FONT, if bad { p.text_error } else { p.text });
     let mut y = at.y + HEADING_H;
     let lines = raw_lines(&c.lyric_text);
-    let parsed = common::lyric_text::parse(&c.lyric_text);
     let input_w = (at.w * 0.55).max(120.0);
     let mut start = 0usize;
     for i in 0..=lines.len() {
@@ -138,7 +137,7 @@ fn draw_sheet(app: &AppData, ui: &mut Ui<'_, AppData>, s: &Sheet<'_>, at: Rect) 
             ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::Lyrics(LyricEvent::SetClipText { clip, text }))));
         }
         if i < lines.len() {
-            let parsed_idx = parsed.iter().position(|l| l.range.start == start);
+            let parsed_idx = al.lines.iter().position(|l| l.range.start == start);
             let (reading, bad) = line_reading(c, &al, parsed_idx);
             let color = if bad { p.text_error } else { p.text_dim };
             ui.label_at(("lyric_sheet_reading", s.clip.clip_id, i), &reading, rect.x + rect.w + PAD * 2.0, y + 7.0, FONT, color);
@@ -184,7 +183,8 @@ fn sheet_status(al: &Alignment, c: &MidiContent) -> (String, bool) {
 fn line_reading(c: &MidiContent, al: &Alignment, parsed_idx: Option<usize>) -> (String, bool) {
     let Some(li) = parsed_idx else { return (String::new(), false) };
     if al.unresolved.is_some_and(|(l, _)| l <= li) {
-        let pending: Vec<String> = common::lyric_text::parse(&c.lyric_text)
+        let pending: Vec<String> = al
+            .lines
             .get(li)
             .map(|l| {
                 l.units

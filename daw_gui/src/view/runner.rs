@@ -394,7 +394,7 @@ impl Runner {
         }
         if pressed && button == daw_ui_platform::MouseButton::Left {
             let project_box = export_view::screen_project_box(rs);
-            rs.screen_editor.pointer_pressed(&rs.app, &self.proxy, project_box, &rs.video_plan, true);
+            rs.screen_editor.pointer_pressed(&rs.app, &self.proxy, project_box, &rs.video_plan);
             rs.window.request_redraw();
         }
         true

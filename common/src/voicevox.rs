@@ -493,7 +493,7 @@ pub fn split_into_morae(text: &str) -> Vec<String> {
     out
 }
 
-fn is_small_kana(ch: char) -> bool {
+pub(crate) fn is_small_kana(ch: char) -> bool {
     matches!(
         ch,
         // ひらがな小書き
