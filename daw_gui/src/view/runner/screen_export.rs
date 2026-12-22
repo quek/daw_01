@@ -2,7 +2,8 @@
 //!
 //! 本体の窓の `Renderer` で、UI をプロジェクト解像度で組み直して 1 フレームずつ描き、映像トラックの絵
 //! ([`VideoLayers`]、MP4 書き出しと同じ口) を上に重ねて読み戻し、encoder へ流す。UI を組むのには
-//! `AppData` が要るので main thread で回す (1 回の窓のフレームで [`FRAME_BUDGET`] だけ進める)。
+//! `AppData` が要るので main thread で回す (event loop の 1 周で [`FRAME_BUDGET`] だけ進める)。窓のフレームに
+//! 相乗りしない: フォーカスが無い (省電力) / 窓が隠れている (compositor が描かせない) 間も同じ速さで進む。
 //! 窓の renderer を使うのは、UI が窓の device に上げた texture (サムネイル等) をそのまま描けるから。
 //!
 //! 画面の状態は書き出しを始めたときのまま (書き出し中は進捗の modal が操作を止める)。動くのは
@@ -16,15 +17,18 @@ use std::time::{Duration, Instant};
 use common::model::Song;
 use common::protocol::ProjectKey;
 use daw_ui_core::{FrameInput, UiHost};
-use daw_ui_platform::{PhysicalSize, WinitWindow};
+use daw_ui_platform::{PhysicalSize, WindowBackend, WinitWindow};
 use daw_ui_renderer::{Primitive, Rect, RectCommand, Renderer, Scene, TextureHandle, TexturedQuad};
 
+use winit::event_loop::{ActiveEventLoop, ControlFlow};
+
+use super::Runner;
 use crate::app::{AppData, AppEvent};
 use crate::export_layers::VideoLayers;
 use crate::render_video::EncoderWorker;
 use crate::state::transport::ScreenExportRequest;
 
-/// 窓の 1 フレームで書き出しに使う時間。超えたら窓を 1 回描いて (進捗とキャンセルを生かして) 続ける。
+/// event loop の 1 周で書き出しに使う時間。超えたら event を捌いて窓を描き (進捗とキャンセルを生かして) 続ける。
 const FRAME_BUDGET: Duration = Duration::from_millis(60);
 
 /// 書き出し 1 回分の状態。
@@ -102,6 +106,8 @@ impl ScreenExport {
 
     /// 1 フレームを描いて encoder へ渡す。
     fn render_one(&mut self, app: &mut AppData, renderer: &mut Renderer<WinitWindow>) -> Result<(), String> {
+        // 窓が隠れていると `render` (合成先の区切り) が来ない。1 コマごとに区切らないと VRAM を使い切る。
+        renderer.end_composite_cycle();
         let secs = self.next_frame as f64 / f64::from(self.framerate);
         let beat = self.layers.beat_at(secs);
         // 再生中のように見せる: 再生位置を置き、追従スクロールを効かせる (`follow_playhead` は再生中だけ動く)。
@@ -184,8 +190,35 @@ impl ScreenExport {
     }
 }
 
-/// 窓の 1 フレームごとに呼ぶ: 要求が来ていれば始め、走っていれば [`FRAME_BUDGET`] だけ進め、終わったら畳む。
-pub(super) fn drive(slot: &mut Option<ScreenExport>, app: &mut AppData, renderer: &mut Renderer<WinitWindow>) {
+impl Runner {
+    /// 画面の書き出しを進める (`about_to_wait` = event loop の 1 周ごと)。走っている間は待たずに回り続け、終われば待ちへ戻す。
+    pub(super) fn drive_screen_export(&mut self, event_loop: &dyn ActiveEventLoop) {
+        let Some(state) = self.state.as_mut() else { return };
+        if state.screen_export.is_none() && state.app.cur.transport.screen_export_request.is_none() {
+            return;
+        }
+        if !state.renderer.is_live() {
+            // 走っている分は中止して作り直す (要求だけなら、復旧のあとで始まる)。
+            if state.screen_export.is_some() {
+                self.begin_gpu_recovery(event_loop);
+            }
+            return;
+        }
+        Self::sync_gpu_uploads(state);
+        drive(&mut state.screen_export, &mut state.app, &mut state.renderer);
+        state.window.request_redraw();
+        if state.screen_export.is_some() {
+            event_loop.set_control_flow(ControlFlow::Poll);
+        } else {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            // 終了の待ちが張った期限を消したので張り直す (終了中でなければ何もしない)。
+            self.drive_shutdown(event_loop);
+        }
+    }
+}
+
+/// 要求が来ていれば始め、走っていれば [`FRAME_BUDGET`] だけ進め、終わったら畳む。
+fn drive(slot: &mut Option<ScreenExport>, app: &mut AppData, renderer: &mut Renderer<WinitWindow>) {
     if slot.is_none() {
         let Some(req) = app.cur.transport.screen_export_request.take() else { return };
         let project = req.project;

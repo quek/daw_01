@@ -29,7 +29,9 @@ impl ApplicationHandler for RunnerHandle {
     }
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         // Windows の wake は高負荷で落ちうる (winit #3687)。取りこぼしはここで拾う。
-        self.0.borrow_mut().drain_app_events(event_loop);
+        let mut runner = self.0.borrow_mut();
+        runner.drain_app_events(event_loop);
+        runner.drive_screen_export(event_loop);
     }
 }
 

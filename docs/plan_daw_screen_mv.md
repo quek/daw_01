@@ -73,7 +73,8 @@ DAW 本体の画面に透過で重ね、その画面をオフラインで書き�
 - 入口: File → Export Screen Video... (映像の書き出し設定を「DAW の画面ごと書き出す」入りで開く)。
   Export Video... の設定にも同じチェックがある。音は今までどおり先に `ExportWav` (sidecar 込み) で書き、
   終わったら `AppData::start_video_stage` が画面ごとなら `TransportState::screen_export_request` を置く。
-- runner (`view/runner/screen_export.rs`) が要求を拾い、窓の 1 フレームあたり 60ms ぶん書き出しを進める。
+- runner (`view/runner/screen_export.rs`) が要求を拾い、event loop の 1 周 (`about_to_wait`) ごとに 60ms ぶん書き出しを進める
+  (窓のフレームには乗せない。省電力や窓が隠れている間に止まるため)。
   1 フレーム = 書き出し用の `UiHost` (窓のものと別) でプロジェクト解像度の UI を組む → 映像トラックの絵を
   上に重ねる → 窓の `Renderer::composite_scene_to_texture` → `Renderer::read_texture_rgba` (daw-ui に追加。
   BGRA の surface は RGBA へ並べ替え) → `EncoderWorker`。UI が窓の device に上げた texture (サムネイル等) を

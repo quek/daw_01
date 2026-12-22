@@ -953,9 +953,7 @@ impl<W: WindowBackend + Send + Sync + 'static> Renderer<W> {
         // 防ぐ。 ここで in-use を解除しても、 この frame で sample される composite target は handle
         // 経由で texture_store から引かれる (= destroy されない限り valid)、 かつ end_cycle は
         // idle>閾値 の **未使用** target しか destroy しないので base pass の sampling は壊れない。
-        if let Some(gpu) = self.gpu.as_mut() {
-            gpu.composite_pool.end_cycle(&mut gpu.texture_store);
-        }
+        self.end_composite_cycle();
 
         // 1. サーフェステクスチャ取得 (wgpu 29 は CurrentSurfaceTexture enum を返す)。
         let Some((frame, reconfigure_after_present)) = self.acquire_frame()? else {
@@ -1111,6 +1109,15 @@ impl<W: WindowBackend + Send + Sync + 'static> Renderer<W> {
             gpu.surface.configure(&gpu.device, &gpu.config);
         }
         Ok(())
+    }
+
+    /// 窓を描かずに 1 フレーム進める ([`Self::composite_scene_to_texture`] を窓の外の書き出しで回す) ときの、合成先の
+    /// 区切り。[`Self::render`] が冒頭でするのと同じ。呼ばないと合成先が使い回されず、フレームごとに増え続ける。
+    /// 前のフレームの handle は、次に合成するまで中身も有効。
+    pub fn end_composite_cycle(&mut self) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.composite_pool.end_cycle(&mut gpu.texture_store);
+        }
     }
 
     /// M14 Phase 93 (daw_01 #063): composite target pool を即座に空にする (全 target を destroy)。

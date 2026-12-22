@@ -880,6 +880,19 @@ impl Runner {
         ));
     }
 
+    /// `AppData` が溜めた GPU の仕事 (破棄 / サムネイル / 画像) を renderer へ流す。UI を組む前に呼ぶ
+    /// (窓のフレームと、画面の書き出しの前)。
+    fn sync_gpu_uploads(state: &mut RunnerState) {
+        // 別プロジェクトに切り替わったら GPU 側の Song スコープ状態も捨てる。handle で表現できない preview 側
+        // (frame textures / decode ring) を世代印で破棄する経路 (main renderer の texture は下の破棄予約)。
+        Self::release_project_scoped_gpu_state(state);
+        // AppData 側で参照を捨てた texture の解放。upload の **前** に流して解放と確保の順序を固定する。
+        Self::drain_texture_destroys(&mut state.app, &mut state.renderer);
+        // 動画のサムネイル (docs/plan_video.md P3.5)。画像は main / preview の双方へ (preview の有無に依らない)。
+        Self::drain_video_thumbnail_uploads(&mut state.app, &mut state.renderer);
+        Self::drain_image_uploads(state);
+    }
+
     fn render_frame(&mut self, event_loop: &dyn ActiveEventLoop) -> bool {
         // docs/plan_video.md P4: sync the preview window lifecycle
         // with `AppData.preview_window_visible` BEFORE everything
@@ -987,25 +1000,7 @@ impl Runner {
         let mut device_lost = !gpu_live;
 
         if gpu_live {
-            // 別プロジェクトに切り替わったら GPU 側の Song スコープ状態も捨てる。
-            // handle で表現できない preview 側 (frame textures / decode ring) を
-            // 世代印で破棄する経路 (main renderer のテクスチャは下の破棄予約が担当)。
-            Self::release_project_scoped_gpu_state(state);
-            // AppData 側で参照を捨てた main renderer の texture を実際に解放する
-            // (AppData は Renderer を持てないので破棄予約経由。upload の **前**に流して
-            // 解放と確保の順序を固定する)。
-            Self::drain_texture_destroys(&mut state.app, &mut state.renderer);
-
-            // docs/plan_video.md P3.5: drain pending video thumbnail
-            // uploads BEFORE this frame's `ui.frame()` so the arrangement
-            // view can read the resulting `TextureHandle` immediately.
-            // First frame after import shows the thumbnail with one
-            // frame's latency (= imports landing during a frame are
-            // queued for the next frame's drain).
-            Self::drain_video_thumbnail_uploads(&mut state.app, &mut state.renderer);
-            // 画像も同じ frame で main / preview 双方へ upload する (preview の有無に
-            // 依らず arrangement のサムネイルが出るように)。
-            Self::drain_image_uploads(state);
+            Self::sync_gpu_uploads(state);
 
             // P5: drive playback decode + upload into the preview
             // window's frame_texture. When the playhead lands inside a
@@ -1014,7 +1009,6 @@ impl Runner {
             if state.preview.is_some() || state.screen_compositor.is_some() {
                 video_plan::drive_video_plan(state);
             }
-            screen_export::drive(&mut state.screen_export, &mut state.app, &mut state.renderer);
 
             // preview 窓はここでは描かず、再描画を頼むだけにする。描くのは preview 自身の
             // `RedrawRequested` (`handle_preview_window_event`) だけ。winit (Wayland) は
