@@ -61,7 +61,16 @@ impl AppData {
     /// 表示 (r.md #158)・スクロールの位置が全部同じ 1 本で効く — model の木をたどって「開いている Par」から
     /// 決めると、スクロールで外れた Par にも engine が計算し続け、上限ぶんの枠を見えている Par から奪っていた。
     pub fn wanted_device_scopes(&self) -> Vec<u64> {
-        self.cur.peph.inspector_visible_eq_scopes.clone()
+        let mut ids = self.cur.peph.inspector_visible_eq_scopes.clone();
+        // `docs/plan_daw_screen_mv.md` P4: 可視化 device は常に (絵は preview / 重ね表示のどちらでも出る。
+        // 音は engine が 1 buffer ぶん slot へ写すだけ)。slot が足りなければ engine が先頭から取る。
+        let song = self.cur.song_doc.song();
+        for p in song.tracks.iter().flat_map(|t| common::model::plugins(&t.devices)) {
+            if !p.bypassed && common::video_fx::visualizer_kind(&p.plugin_id).is_some() && !ids.contains(&p.id) {
+                ids.push(p.id);
+            }
+        }
+        ids
     }
 
     /// [`Self::wanted_device_scopes`] が前回送った集合と違えば `SetDeviceScopes` を送って覚える。

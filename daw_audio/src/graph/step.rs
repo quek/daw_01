@@ -213,7 +213,7 @@ impl<'a> RenderCtx<'a> {
             ("follower_drive.col_of_slot", at(*col_of_slot)),
             ("follower_drive.eff", at(*eff)),
             ("rows", at(*rows)),
-            ("native_io.scopes.bridge", scopes.map_or(0, |s| at(s.bridge))),
+            ("native_io.scopes.sink", scopes.map_or(0, |s| at(s.sink))),
             ("native_io.scopes.watch", scopes.map_or(0, |s| at(s.watch))),
             ("native_io.input", input.map_or(0, at)),
             ("native_io.chord_audition", chord_audition.map_or(0, at)),
@@ -245,6 +245,11 @@ impl<'a> RenderCtx<'a> {
             return Some(unsafe { &*self.master_program });
         }
         ((owner as usize) < self.n_programs).then(|| unsafe { &*self.programs.add(owner as usize) })
+    }
+
+    /// master のバスを読む (`Resources::access` で master を読む手だけ)。
+    unsafe fn master(&self) -> (&'a [f32], &'a [f32]) {
+        unsafe { (std::slice::from_raw_parts(self.master_l, self.n), std::slice::from_raw_parts(self.master_r, self.n)) }
     }
 
     unsafe fn master_mut(&self) -> (&'a mut [f32], &'a mut [f32]) {
@@ -466,6 +471,18 @@ unsafe fn run_node(ctx: &RenderCtx<'_>, op: &NodeOp, sync: Option<PairLease<'_>>
                     return;
                 };
                 advance_follower(fs, src_l, src_r, n, *slot, p.follower_drive, p.sample_rate);
+            }
+            // `docs/plan_daw_screen_mv.md` P4: 可視化 device が映す音を scope (live) / 記録 (書き出し) へ。
+            NodeOp::ScopeTap { src, device_id } => {
+                let Some(scopes) = p.native_io.scopes else { return };
+                let (l, r) = match src {
+                    BufRef::Master => ctx.master(),
+                    _ => match ctx.tap(*src) {
+                        Some(lr) => lr,
+                        None => return,
+                    },
+                };
+                crate::graph::native::write_scope_tap(Some(scopes), *device_id, l, r, n);
             }
         }
     }

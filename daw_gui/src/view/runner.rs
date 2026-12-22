@@ -35,6 +35,7 @@ mod os_file_drag;
 mod preview_events;
 mod export_view;
 mod screen_export;
+mod video_plan;
 mod wake;
 use crate::view::shortcuts::daw_shortcut_map;
 use daw_ui_platform::WinitWindow;
@@ -202,6 +203,8 @@ struct RunnerState {
     /// この瞬間に映すもの (`drive_video_plan` が映像の fps で組み直す)。preview と本体の
     /// 重ね表示が同じものを描く (`docs/plan_daw_screen_mv.md` P1)。
     video_plan: crate::video_compositor::FramePlan,
+    /// `docs/plan_daw_screen_mv.md` P4: 可視化の音の履歴と絵の器 (plan を組むときに使う)。
+    vis_live: crate::visualizer::VisLive,
     /// 本体の画面に映像トラックを重ねる合成の資源 (main renderer の Device 上)。
     /// `ui_prefs.screen_overlay_visible` の間だけ `Some` (`sync_screen_overlay`)。
     screen_compositor: Option<crate::video_compositor::VideoCompositor>,
@@ -541,6 +544,7 @@ impl Runner {
             playback_worker: crate::video_playback_worker::PreviewDecodeWorker::new(),
             cached_rings: std::collections::HashMap::new(),
             video_plan: crate::video_compositor::FramePlan::default(),
+            vis_live: crate::visualizer::VisLive::default(),
             screen_compositor: None,
             released_project_generation: 0,
             last_preview_drive_at: None,
@@ -1005,7 +1009,7 @@ impl Runner {
             // video clip, decode the corresponding source_micros frame
             // and re-upload; otherwise clear so the placeholder shows.
             if state.preview.is_some() || state.screen_compositor.is_some() {
-                Self::drive_video_plan(state);
+                video_plan::drive_video_plan(state);
             }
             screen_export::drive(&mut state.screen_export, &mut state.app, &mut state.renderer);
 
@@ -1365,102 +1369,6 @@ impl Runner {
             if let Some(screen) = state.screen_compositor.as_mut() {
                 screen.upload_image_bgra(&mut state.renderer, image_source_id, &pixels);
             }
-        }
-    }
-
-    fn drive_video_plan(state: &mut RunnerState) {
-        // Step 1: always drain results first, even on throttled
-        // frames. Decoded frames are precious — uploading them is
-        // cheap (GPU memcpy) and keeps the texture fresh.
-        Self::drain_preview_worker_results(state);
-
-        // Throttle the request side. Use a small floor (24fps =
-        // ~41ms) so a malformed project framerate (0 / NaN) still
-        // permits some decoding.
-        let frame_interval_ms = {
-            let fps = state.app.cur.song_doc.song().video_framerate.max(1.0);
-            (1000.0 / fps).round().max(33.0) as u64
-        };
-        let now = Instant::now();
-        if let Some(last) = state.last_preview_drive_at
-            && now.duration_since(last).as_millis() < frame_interval_ms as u128
-        {
-            return;
-        }
-        state.last_preview_drive_at = Some(now);
-
-        let Some(playhead_beat) = state.app.cur.transport.playhead_beat else {
-            state.video_plan = crate::video_compositor::FramePlan::default();
-            return;
-        };
-        // 何を映すかは 1 回だけ組み、preview と本体の重ね表示が同じものを描く
-        // (`docs/plan_daw_screen_mv.md` P1)。
-        state.video_plan = crate::video_compositor::build_frame_plan(
-            &state.app,
-            &state.cached_rings,
-            &state.playback_worker,
-            playhead_beat,
-        );
-    }
-
-    /// docs/plan_video_perf.md P4: drain the worker's ring snapshots
-    /// and upload each ring slot into the preview window's
-    /// per-`(source_id, slot_idx)` texture cache, then record the
-    /// ring slot metadata in `state.cached_rings` so the composite
-    /// pass can pick the slot nearest to the current playhead.
-    /// Idempotent / cheap when the worker is idle.
-    fn drain_preview_worker_results(state: &mut RunnerState) {
-        let rings = state.playback_worker.drain_results();
-        if rings.is_empty() {
-            return;
-        }
-        for ring in rings {
-            let source_id = ring.source_id;
-            let mut cached: Vec<CachedRingSlot> = Vec::with_capacity(ring.slots.len());
-            for slot in &ring.slots {
-                let t_upload_start = std::time::Instant::now();
-                // libav is a 1-frame-latest BGRA sink, so the worker only fills
-                // slot 0 (docs/plan_video_decode_unify.md).
-                let (frame_bytes, w, h, slot_idx) = (
-                    slot.frame.bgra.len(),
-                    slot.frame.width,
-                    slot.frame.height,
-                    0_u8,
-                );
-                // texture は窓 (Device) ごと。開いている側すべてへ同じ key で上げる。
-                if let Some(preview) = state.preview.as_mut() {
-                    preview.compositor.upload_frame(&mut preview.renderer, source_id, slot_idx, &slot.frame);
-                }
-                if let Some(screen) = state.screen_compositor.as_mut() {
-                    screen.upload_frame(&mut state.renderer, source_id, slot_idx, &slot.frame);
-                }
-                cached.push(CachedRingSlot {
-                    target_micros: slot.target_micros,
-                    slot_idx,
-                    width: w,
-                    height: h,
-                });
-                if slot.target_micros > 0 && state.preview_upload_log_remaining > 0 {
-                    state.preview_upload_log_remaining =
-                        state.preview_upload_log_remaining.saturating_sub(1);
-                    let upload_ms = t_upload_start.elapsed().as_millis() as u64;
-                    tracing::info!(
-                        video_source_id = source_id,
-                        source_micros = slot.target_micros,
-                        variant = "bgra",
-                        slot_idx,
-                        width = w,
-                        height = h,
-                        frame_bytes,
-                        upload_ms,
-                        "preview upload timing"
-                    );
-                }
-            }
-            // Keep cached slots ordered by `target_micros` so the
-            // nearest-slot binary search in `nearest_ring_slot` works.
-            cached.sort_by_key(|s| s.target_micros);
-            state.cached_rings.insert(source_id, cached);
         }
     }
 

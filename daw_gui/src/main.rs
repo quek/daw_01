@@ -390,7 +390,8 @@ fn run_gui(
             );
             // resource monitor (r.md #3): per-plugin CPU の直接読み出し用に
             // MetricsBridge ハンドルを AppData へ持たせる。
-            app.ipc.metrics_bridge = Some(Arc::clone(&metrics));
+            app.ipc.shm.metrics = Some(Arc::clone(&metrics));
+            app.ipc.shm.device_scope = Some(Arc::clone(&device_scope));
             app.audio_device.info = Some(device_info.clone());
             // 前回の終了で持ち越した未保存のプロジェクトを開き直す (検証用の起動は隔離 root なので何も無い)。
             app.reopen_held_over_docs();

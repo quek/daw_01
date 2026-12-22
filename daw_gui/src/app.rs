@@ -155,7 +155,7 @@ impl AppData {
             ipc: IpcState {
                 sample_rate,
                 metrics: common::metrics_bridge::ResourceMetrics::default(),
-                metrics_bridge: None,
+                shm: crate::state::ipc::ShmHandles::default(),
                 plugin_us: std::collections::HashMap::new(),
                 plugin_db,
                 audio_tx: Some(audio_tx),

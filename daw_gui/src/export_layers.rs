@@ -64,6 +64,8 @@ pub(crate) struct VideoLayers {
     has_tempo_automation: bool,
     start_beat: f64,
     start_secs: f64,
+    /// `docs/plan_daw_screen_mv.md` P4: 可視化の音 (`.vis` sidecar) と絵の器。sidecar が無ければ無音で描く。
+    vis: crate::visualizer::VisExport,
 }
 
 impl VideoLayers {
@@ -104,6 +106,7 @@ impl VideoLayers {
             tempo_map,
             start_beat,
             start_secs,
+            vis: crate::visualizer::VisExport::load(audio_wav).unwrap_or_default(),
         }
     }
 
@@ -154,6 +157,7 @@ impl VideoLayers {
             out.0,
             out.1,
             scene,
+            &mut |vis, canvas| self.vis.item(vis, frame_secs, song.video_resolution, canvas),
         );
     }
 
@@ -168,6 +172,7 @@ impl VideoLayers {
             }
         }
         self.fx_engine.clear(canvas);
+        self.vis.release(canvas);
     }
 }
 
@@ -231,6 +236,8 @@ fn build_frame_scene<R: ExportCanvas>(
     out_w: u32,
     out_h: u32,
     scene: &mut Scene,
+    // 可視化 device 1 つの絵を描いて合成アイテムにする口 (`VisExport::item`)。
+    vis_item: &mut dyn FnMut(&crate::visualizer::VisualizerFrame, &mut R) -> crate::group_compose::CompositeItem,
 ) {
     // 前 frame の効果 target を解放 (前 frame は submit_readback で sample 済み)。
     // 今 frame の apply_chain が同寸でも別 target を払い出し、レイヤー間衝突を防ぐ。
@@ -334,7 +341,11 @@ fn build_frame_scene<R: ExportCanvas>(
     // byte parity)。export は選択オーバーレイ無し。
     let project_box = (0.0, 0.0, out_w as f32, out_h as f32);
     for track in song.tracks.iter().rev() {
-        let items = buckets.remove(&track.id).unwrap_or_default();
+        let mut items = buckets.remove(&track.id).unwrap_or_default();
+        // 可視化は合成画の上 (preview の `build_frame_plan` と同じ並び)。
+        for v in crate::video_fx::resolve_track_visualizers(song, track, rows, mod_plane) {
+            items.push(vis_item(&v, canvas));
+        }
         if items.is_empty() {
             continue; // export は overlay 不要なので空 bucket は skip。
         }

@@ -25,6 +25,7 @@ pub mod metrics_bridge;
 pub mod mod_graph;
 pub mod mod_plane;
 pub mod mod_sidecar;
+pub mod vis_sidecar;
 pub mod model;
 pub mod modulators;
 pub mod note_value;

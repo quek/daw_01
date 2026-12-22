@@ -24,6 +24,7 @@ impl AppData {
         let _ = std::fs::remove_file(
             common::launcher_sidecar::LauncherSidecar::sidecar_path(&wav),
         );
+        let _ = std::fs::remove_file(common::vis_sidecar::VisSidecar::sidecar_path(&wav));
         let _ = std::fs::remove_file(&wav);
     }
 

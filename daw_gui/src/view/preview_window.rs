@@ -212,6 +212,7 @@ impl PreviewWindowState {
             (res.0 as f32, res.1 as f32),
         );
 
+        self.compositor.sync_visualizers(&mut self.renderer, plan);
         let composites = self.compositor.resolve(plan);
         self.compositor.draw(&mut self.renderer, &mut self.scene, &composites, plan, project_box);
         if composites.is_empty() {

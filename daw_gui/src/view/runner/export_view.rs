@@ -105,6 +105,7 @@ impl ExportView {
 /// 選択の枠とハンドルも描く。
 pub(super) fn draw_screen_overlay(state: &mut super::RunnerState, canvas: PhysicalSize) {
     let Some(compositor) = state.screen_compositor.as_mut() else { return };
+    compositor.sync_visualizers(&mut state.renderer, &state.video_plan);
     let composites = compositor.resolve(&state.video_plan);
     let res = state.video_plan.project_resolution;
     let project_box = crate::video_compositor::aspect_fit_rect(

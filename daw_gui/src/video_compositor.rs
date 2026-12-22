@@ -52,6 +52,9 @@ pub enum PlanItem {
         flip_v: bool,
     },
     Text(crate::text_compose::ActiveTextFrame),
+    /// `docs/plan_daw_screen_mv.md` P4: 可視化の絵 (CPU で描いた BGRA。窓ごとの texture へは
+    /// [`VideoCompositor::sync_visualizers`] が上げる)。
+    Vis { device_id: u64, image: std::sync::Arc<crate::visualizer::VisImage> },
 }
 
 /// 1 トラック分 ([`TrackComposite`] の texture 抜き)。
@@ -91,6 +94,7 @@ pub(crate) fn build_frame_plan(
     app: &AppData,
     rings: &HashMap<VideoSourceId, Vec<CachedRingSlot>>,
     worker: &PreviewDecodeWorker,
+    vis: &mut crate::visualizer::VisLive,
     playhead_beat: f64,
 ) -> FramePlan {
     let song = app.cur.song_doc.song();
@@ -195,8 +199,15 @@ pub(crate) fn build_frame_plan(
 
     // track 順 (bottom→top = rev)。r.md #131: 実効的に無効なトラックは合成しない。
     let mut tracks = Vec::new();
+    let mut vis_ids = Vec::new();
     for (track, _) in song.tracks.iter().zip(song.effectively_enabled_mask()).rev().filter(|&(_, on)| on) {
-        let items = buckets.remove(&track.id).unwrap_or_default();
+        let mut items = buckets.remove(&track.id).unwrap_or_default();
+        // 可視化は合成画の上 (動画 / 画像 / 字幕の後) に置く。
+        for v in crate::video_fx::resolve_track_visualizers(song, track, &rows, mods) {
+            vis_ids.push(v.device_id);
+            let image = std::sync::Arc::new(vis.image(&v, song.video_resolution));
+            items.push(PlanItem::Vis { device_id: v.device_id, image });
+        }
         // 配置 transform はどのトラックでも Transform device から解決 (device が無ければ identity)。
         let transform = crate::video_fx::resolve_track_transform(song, track, &rows, mods);
         let selected = app.cursor_track_id() == Some(track.id);
@@ -207,6 +218,7 @@ pub(crate) fn build_frame_plan(
         tracks.push(PlanTrack { track_id: track.id, items, transform, fx, selected });
     }
 
+    vis.retain(|id| vis_ids.contains(&id));
     let selection = crate::placement_edit::selection_overlay(app, &active_groups);
     FramePlan {
         tracks,
@@ -226,6 +238,8 @@ pub struct VideoCompositor {
     image_textures: HashMap<ImageSourceId, ImageTextures>,
     /// 映像効果の pipeline cache + target pool (frame を跨いで持つ)。
     fx_engine: VideoFxEngine,
+    /// 可視化の絵 (device id → texture と、上げた絵)。絵が替わったら上げ直す。
+    vis_textures: HashMap<u64, (TextureHandle, std::sync::Arc<crate::visualizer::VisImage>)>,
 }
 
 impl Default for VideoCompositor {
@@ -236,7 +250,42 @@ impl Default for VideoCompositor {
 
 impl VideoCompositor {
     pub fn new() -> Self {
-        Self { frame_textures: HashMap::new(), image_textures: HashMap::new(), fx_engine: VideoFxEngine::new() }
+        Self {
+            frame_textures: HashMap::new(),
+            image_textures: HashMap::new(),
+            fx_engine: VideoFxEngine::new(),
+            vis_textures: HashMap::new(),
+        }
+    }
+
+    /// `plan` の可視化の絵をこの窓の texture へ上げる (替わったものだけ)。映さなくなった device の texture は捨てる。
+    pub fn sync_visualizers(&mut self, renderer: &mut Renderer<WinitWindow>, plan: &FramePlan) {
+        let mut live = Vec::new();
+        for item in plan.tracks.iter().flat_map(|t| &t.items) {
+            let PlanItem::Vis { device_id, image } = item else { continue };
+            live.push(*device_id);
+            match self.vis_textures.get_mut(device_id) {
+                Some((_, shown)) if std::sync::Arc::ptr_eq(shown, image) => {}
+                Some((handle, shown)) if (shown.width, shown.height) == (image.width, image.height) => {
+                    renderer.upload_texture_bgra(*handle, &image.bgra);
+                    *shown = std::sync::Arc::clone(image);
+                }
+                _ => {
+                    if let Some((old, _)) = self.vis_textures.remove(device_id) {
+                        renderer.destroy_texture(old);
+                    }
+                    let handle = renderer.create_texture_bgra(image.width, image.height);
+                    renderer.upload_texture_bgra(handle, &image.bgra);
+                    self.vis_textures.insert(*device_id, (handle, std::sync::Arc::clone(image)));
+                }
+            }
+        }
+        let stale: Vec<u64> = self.vis_textures.keys().copied().filter(|id| !live.contains(id)).collect();
+        for id in stale {
+            if let Some((handle, _)) = self.vis_textures.remove(&id) {
+                renderer.destroy_texture(handle);
+            }
+        }
     }
 
     /// 画像を (アニメーションなら全フレーム) 上げる。同じ id の再 upload は差し替え。
@@ -291,6 +340,9 @@ impl VideoCompositor {
                 renderer.destroy_texture(h);
             }
         }
+        for (_, (h, _)) in self.vis_textures.drain() {
+            renderer.destroy_texture(h);
+        }
     }
 
     /// GPU device が作り直された後。旧 device の handle は destroy せずに捨てる
@@ -298,6 +350,7 @@ impl VideoCompositor {
     pub fn forget_gpu(&mut self) {
         self.frame_textures.clear();
         self.image_textures.clear();
+        self.vis_textures.clear();
         self.fx_engine = VideoFxEngine::new();
     }
 
@@ -341,6 +394,7 @@ impl VideoCompositor {
                 flip_v: *flip_v,
             },
             PlanItem::Text(tf) => CompositeItem::Text(tf.clone()),
+            PlanItem::Vis { device_id, .. } => crate::visualizer::vis_item(self.vis_textures.get(device_id)?.0),
         })
     }
 

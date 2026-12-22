@@ -954,8 +954,8 @@ fn pdc_two_track_impulse_aligns_at_master_with_loaded_latency_plugin() {
                     *frames as usize,
                 );
             }
-            NodeOp::EnvelopeFollow { .. } => {
-                // followers produce only control-rate scalars; they do
+            NodeOp::EnvelopeFollow { .. } | NodeOp::ScopeTap { .. } => {
+                // followers / scope taps only observe; they do
                 // not affect the audio output exercised by this test.
             }
         }
@@ -2609,7 +2609,9 @@ fn op_tracks(op: &NodeOp) -> Vec<u32> {
         }
         NodeOp::MixSend { src, dst, src_track_idx, .. } => buf(src).into_iter().chain(buf(dst)).chain([*src_track_idx]).collect(),
         NodeOp::ApplyDelay { buf: b, .. } => buf(b).into_iter().collect(),
-        NodeOp::SidechainTap { src, .. } | NodeOp::EnvelopeFollow { src, .. } => buf(src).into_iter().collect(),
+        NodeOp::SidechainTap { src, .. } | NodeOp::EnvelopeFollow { src, .. } | NodeOp::ScopeTap { src, .. } => {
+            buf(src).into_iter().collect()
+        }
         NodeOp::NativeSidechainTap { src, owner, .. } => buf(src).into_iter().chain([*owner]).collect(),
         NodeOp::ParallelOutTap { dst_track, .. } => vec![*dst_track],
     }

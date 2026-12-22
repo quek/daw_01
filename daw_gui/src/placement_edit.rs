@@ -252,6 +252,8 @@ fn pick_visual(plan: &FramePlan, project_box: (f32, f32, f32, f32), cursor: (f32
         for item in track.items.iter().rev() {
             let (dest, rotation, pick) = match item {
                 PlanItem::Video { dest, .. } => (*dest, 0.0, Pick::Track(track.track_id)),
+                // 可視化は Transform で動かす (トラックを選ぶ)。
+                PlanItem::Vis { .. } => (crate::visualizer::VIS_DEST, 0.0, Pick::Track(track.track_id)),
                 PlanItem::Image { dest, rotation_radians, clip, .. } => (*dest, *rotation_radians, Pick::Clip(*clip)),
                 PlanItem::Text(tf) => (
                     (tf.x, tf.y, tf.w, tf.h),

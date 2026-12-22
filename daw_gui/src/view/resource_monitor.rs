@@ -181,7 +181,7 @@ fn draw_contents(app: &AppData, ui: &mut Ui<'_, AppData>, panel: Rect) {
         Rect { x: px + PANEL_W - 96.0, y: py + 4.0, w: 62.0, h: 18.0 },
         || {
             Edit::mutate(|app: &mut AppData| {
-                if let Some(mb) = &app.ipc.metrics_bridge {
+                if let Some(mb) = &app.ipc.shm.metrics {
                     mb.reset_xrun();
                 }
                 // 即時反映 (次の poll tick で bridge の 0 を読み直す)。

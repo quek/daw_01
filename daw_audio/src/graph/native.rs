@@ -202,8 +202,21 @@ impl NativeIo<'_> {
 /// device scope の書き先と、各 slot が見る device id。
 #[derive(Clone, Copy)]
 pub struct DeviceScopeTap<'a> {
-    pub bridge: &'a DeviceScopeBridgeHandle,
+    pub sink: &'a dyn ScopeSink,
     pub watch: &'a [u64; MAX_DEVICE_SCOPES],
+}
+
+/// device scope の書き先。live は `device_scope_bridge` (shmem のリング、RT は atomic store だけ)、
+/// 書き出しは可視化の sidecar の記録 (`crate::export_vis::VisRecorder`)。
+pub trait ScopeSink: Sync {
+    /// slot `k` へ 1 buffer ぶんの `(L, R)` を書く。
+    fn write_block(&self, k: usize, l: &[f32], r: &[f32]);
+}
+
+impl ScopeSink for DeviceScopeBridgeHandle {
+    fn write_block(&self, k: usize, l: &[f32], r: &[f32]) {
+        DeviceScopeBridgeHandle::write_block(self, k, l, r);
+    }
 }
 
 /// `ChainOp::Native` 1 つを現在のバスへ適用する (audio 置換・MIDI 素通し)。
@@ -305,10 +318,16 @@ fn resolve_values(ctx: &ProgramCtx<'_>, dev: &NativeDevice, owner: u32) -> Nativ
 
 /// device scope の対象なら、この device の最終出力 (bypass 中は素通しの音) を書く。
 fn write_scope(ctx: &ProgramCtx<'_>, device_id: u64, l: &[f32], r: &[f32], n: usize) {
-    let Some(tap) = ctx.native.scopes else { return };
+    write_scope_tap(ctx.native.scopes, device_id, l, r, n);
+}
+
+/// `scopes` の slot のうち `device_id` を見るものへ書く (内蔵 device の出力 / 可視化の `NodeOp::ScopeTap`)。
+pub(crate) fn write_scope_tap(scopes: Option<DeviceScopeTap<'_>>, device_id: u64, l: &[f32], r: &[f32], n: usize) {
+    let Some(tap) = scopes else { return };
+    let n = n.min(l.len()).min(r.len());
     for (k, id) in tap.watch.iter().enumerate() {
         if *id == device_id {
-            tap.bridge.write_block(k, &l[..n], &r[..n]);
+            tap.sink.write_block(k, &l[..n], &r[..n]);
         }
     }
 }

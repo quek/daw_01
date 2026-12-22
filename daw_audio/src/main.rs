@@ -40,6 +40,7 @@ mod dsp_golden;
 mod engine;
 mod engine_shared;
 mod export;
+mod export_vis;
 mod graph;
 mod launcher;
 mod metronome;

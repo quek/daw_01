@@ -86,14 +86,27 @@ DAW 本体の画面に透過で重ね、その画面をオフラインで書き�
 - 書き出しサイズで表示: View → 書き出しサイズで表示 (`Ctrl+F12`、session-only)。窓の UI もプロジェクト解像度
   で組み、合成した 1 枚 (popup は別の 1 枚) を窓に収める。pointer は UI の座標へ写し、IME の位置は窓へ戻す
   (`view/runner/export_view.rs`)。
-- 未対応: メーター / スペクトラム等は書き出し中は動かない (live の値しか無い)。P4 の可視化が sidecar で埋める。
+- 未対応: メーター / スペクトラム等の UI は書き出し中は動かない (live の値しか無い)。動く絵が要るなら P4 の可視化を置く。
 
-### P4 — 可視化 (ソノグラム・波形・スペクトラム・オシロ)
+### P4 — 可視化 (ソノグラム・波形・スペクトラム・オシロ) (2026-12-22 実装)
 
-- `ClipContent` に可視化を足す (映す音 = `Track(id)` / `Master`、表示の種類、色・時間幅・周波数軸・
-  背景の透明度。オートメーション可)。
-- live: `device_scope_bridge` と同じ流儀のトラック単位のリングを足す。
-- 書き出し: `ExportWav` の freewheel で、可視化が映すトラックの音を sidecar に焼く。
+- **映像効果の device にした** (当初案の `ClipContent` ではなく)。`common::video_fx` の
+  `VideoFxCategory::Visualize` に 4 種 (`builtin.video.vis_{sonogram,waveform,spectrum,oscilloscope}`)。
+  param (色相・彩度・明るさ・時間幅・周波数の上下・背景の不透明度・ゲイン) は他の映像効果と同じく
+  インスペクタの param パネルで触り、オートメーション / 変調が効く。置き場所は Transform で動かす
+  (絵はトラックの合成画の下 1/4 の帯 `visualizer::VIS_DEST`)。理由: param 面・自動化・配置を既存の
+  映像効果の仕組みがそのまま持っている。
+- 映す音: 置いたトラックの post-fader。param 0「Master を映す」(lane の既定値、自動化は見ない) が on なら
+  master のバス (master fx の前の和)。engine は compile で可視化 device ごとに `NodeOp::ScopeTap` を
+  schedule の末尾に積み、`device_scope_bridge` の slot へ書く (内蔵 device の scope と同じ口。
+  `ScopeSink` で書き先を差し替えられる)。GUI は可視化 device の id を常に `SetDeviceScopes` に入れる。
+- live: UI スレッドが slot を直接読み (`visualizer::VisLive`、device ごとの mono 履歴 30 秒)、
+  `build_frame_plan` が CPU で BGRA を描いて `PlanItem::Vis` に入れる。窓ごとの texture へは
+  `VideoCompositor::sync_visualizers` が上げる。
+- 書き出し: 音声の freewheel が同じ `ScopeTap` の書き先を `export_vis::VisRecorder` に差し、WAV と同じ窓で
+  記録して `.vis` sidecar (`common::vis_sidecar`) を WAV の隣に書く。動画の後段は `VisExport` が出力
+  フレームの時刻で sidecar を引き、live と同じ `VisRenderer` で描く。
+- 未対応: 書き出しの先頭では過去の音が無いので、流れる種類は右から流れ込む (範囲の前の音は記録しない)。
 
 ### P5 — 漢字の歌詞 (モデル)
 

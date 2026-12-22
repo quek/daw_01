@@ -223,3 +223,38 @@ pub(super) fn emit_followers(
     }
     (follower_slots, follower_keys)
 }
+
+/// `docs/plan_daw_screen_mv.md` P4: 可視化 device ごとに `ScopeTap` を末尾に積む。映す音は device を置いた
+/// トラックの post-fader、「Master を映す」(param 0 の値。自動化は見ない) なら master のバス
+/// (master の映像効果は音を通さないので master fx の前の和)。bypass 中の device は積まない。
+pub(super) fn emit_scope_taps(
+    song: &Song,
+    id_to_idx: &HashMap<u32, u32>,
+    chain_map: &ChainMap,
+    nodes: &mut Vec<NodeOp>,
+) {
+    for track in &song.tracks {
+        let visualizers = common::model::plugins(&track.devices)
+            .filter(|inst| !inst.bypassed && common::video_fx::visualizer_kind(&inst.plugin_id).is_some());
+        for inst in visualizers {
+            let src = if watches_master(track, inst.id) {
+                Some(BufRef::Master)
+            } else {
+                tap_bufref_for(&common::model::AudioTap::post_fader(track.id), id_to_idx, chain_map)
+            };
+            if let Some(src) = src {
+                nodes.push(NodeOp::ScopeTap { src, device_id: inst.id });
+            }
+        }
+    }
+}
+
+/// 可視化 device `device_id` の「Master を映す」が on か (lane の既定値。無ければ param の既定 = off)。
+fn watches_master(track: &Track, device_id: u64) -> bool {
+    let target = common::model::AutomationTarget::PluginParam {
+        device_id,
+        param_id: common::video_fx::vis_param::MASTER,
+        legacy_device_index: None,
+    };
+    track.automation_lanes.iter().find(|l| l.target == target).is_some_and(|l| l.default_value >= 0.5)
+}

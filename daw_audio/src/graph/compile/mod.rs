@@ -239,6 +239,7 @@ pub fn compile_schedule(
     // docs/plan_modulation.md §3/§5: per-`ModSource` envelope follower (末尾に emit)。
     let (follower_slots, follower_keys) =
         emit::emit_followers(song, sample_rate, &topo.id_to_idx, &chain_map, &mut compensated.nodes);
+    emit::emit_scope_taps(song, &topo.id_to_idx, &chain_map, &mut compensated.nodes);
 
     let mut schedule = Schedule {
         graph: RenderGraph::build(song, &compensated.nodes, &topo.enabled),

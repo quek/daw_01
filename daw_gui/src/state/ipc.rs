@@ -17,6 +17,15 @@ pub struct DeviceParamKey {
     pub param_id: u32,
 }
 
+/// UI スレッドが直接読む shmem のハンドル (poller スレッドが読む分は `main.rs` の `PollerHandles`)。
+#[derive(Default)]
+pub struct ShmHandles {
+    /// MetricsBridge (xrun カウンタのクリア用)。
+    pub metrics: Option<Arc<common::metrics_bridge::MetricsBridgeHandle>>,
+    /// `docs/plan_daw_screen_mv.md` P4: 可視化の絵が読む device scope (EQ の scope は poller が読む)。
+    pub device_scope: Option<Arc<common::device_scope_bridge::DeviceScopeBridgeHandle>>,
+}
+
 pub struct IpcState {
     // PDC の入力となる「plugin が報告した latency」 は daw_gui では **持たない**。
     // plugin_host からの `PluginEvent::PluginLatencyChanged` を
@@ -29,8 +38,8 @@ pub struct IpcState {
     /// (DSP/xrun/buffer) / sysinfo スレッド (CPU/mem) / runner (fps) が別々に
     /// 更新し、 status bar 常駐メーターと詳細パネルが読む。
     pub metrics: common::metrics_bridge::ResourceMetrics,
-    /// MetricsBridge ハンドル (xrun カウンタのクリア用)。 GUI mode のみ `Some`、 script / test は `None`。
-    pub metrics_bridge: Option<Arc<common::metrics_bridge::MetricsBridgeHandle>>,
+    /// UI スレッドが直接読む daw_audio との shmem。GUI mode のみ `Some`、script / test は `None`。
+    pub shm: ShmHandles,
     /// per-plugin の直近 `process()` 時間 (μs、instance token キー)。poller が plugin host の計測面から読んで
     /// `MetricsTick` で届ける (枠の割り当て / 解放は plugin host の仕事で、GUI は読むだけ)。
     pub plugin_us: std::collections::HashMap<common::protocol::InstanceToken, u32>,

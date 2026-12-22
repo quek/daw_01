@@ -275,7 +275,7 @@ pub(crate) fn export_wav(
         )
     };
 
-    let RenderOutcome { frames_written, env_sidecar, launcher_sidecar, cancelled } =
+    let RenderOutcome { frames_written, env_sidecar, launcher_sidecar, vis_sidecar, cancelled } =
         render_result?;
 
     // User aborted mid-render: discard the partial WAV (don't finalize —
@@ -314,6 +314,14 @@ pub(crate) fn export_wav(
             path = %launcher_sidecar_path.display(),
             "failed to write launcher sidecar"
         );
+    }
+
+    // `docs/plan_daw_screen_mv.md` P4: 可視化の音も同じ best-effort (読めなければ動画側は無音の絵)。
+    if let Some(vis) = vis_sidecar {
+        let vis_path = common::vis_sidecar::VisSidecar::sidecar_path(&path);
+        if let Err(e) = vis.write(&vis_path) {
+            tracing::warn!(error = %e, path = %vis_path.display(), "failed to write visualizer sidecar");
+        }
     }
 
     writer
@@ -541,6 +549,8 @@ struct RenderOutcome {
     /// r.md #87: 動画書き出しが差す走行状態の遷移列 (`write_video_sidecars` が
     /// false のときは空)。
     launcher_sidecar: common::launcher_sidecar::LauncherSidecar,
+    /// `docs/plan_daw_screen_mv.md` P4: 可視化 device が映す音 (`write_video_sidecars` で可視化があるときだけ)。
+    vis_sidecar: Option<common::vis_sidecar::VisSidecar>,
     /// `true` = ユーザーが中断した (`AudioCommand::CancelExport`)。
     cancelled: bool,
 }
@@ -571,6 +581,8 @@ struct Walk {
     /// (= GUI が active gesture を持たない、 transport が freewheel)。
     recording_lanes: std::collections::HashSet<(u32, common::model::AutomationTarget)>,
     tables: BufferTables,
+    /// `docs/plan_daw_screen_mv.md` P4: 可視化 device が映す音の記録 (動画の前段で可視化があるときだけ)。
+    vis: Option<crate::export_vis::VisRecorder>,
 }
 
 /// buffer ごとに読み直す表 (live の notify thread が見るのと同じ wait-free の snapshot。この走査は off-RT なので
@@ -683,8 +695,12 @@ impl Walk {
             master_gain,
             &mut self.master_limiter,
             // r.md #129: 書き出しは「聴き方・見方」を持たない = SC Listen の音も device scope への
-            // 書き込みも WAV に乗らない (構造的な保証)。
-            crate::graph::NativeIo::default(),
+            // 書き込みも WAV に乗らない (構造的な保証)。scope の書き先だけは可視化の記録へ差す
+            // (`docs/plan_daw_screen_mv.md` P4。音には触らない)。
+            crate::graph::NativeIo {
+                scopes: self.vis.as_ref().map(crate::export_vis::VisRecorder::tap),
+                ..crate::graph::NativeIo::default()
+            },
         )
     }
 }
@@ -893,6 +909,7 @@ fn render_loop(
         launcher,
         recording_lanes: std::collections::HashSet::new(),
         tables: BufferTables::load(engine_shared, project),
+        vis: write_video_sidecars.then(|| crate::export_vis::VisRecorder::for_song(song, sample_rate)).flatten(),
     });
     // グローバルローンチ量子化は engine と同じ値を使う (セルの `Global` の解決先)。
     // r.md #87: 生成と同じく `Song` が SSoT (engine.rs の同名変数と同じ理由)。
@@ -924,6 +941,7 @@ fn render_loop(
                 frames_written,
                 env_sidecar,
                 launcher_sidecar: launcher_sidecar.finish(),
+                vis_sidecar: None,
                 cancelled: true,
             });
         }
@@ -984,6 +1002,9 @@ fn render_loop(
             playhead_beats,
             playhead,
         };
+        if let Some(vis) = &w.vis {
+            vis.begin_block(playhead, write_start);
+        }
         match w.render(engine_shared, project, sample_rate, frames, &transport) {
             PoolRun::Finished => {}
             // 描き切れなかった buffer を無音で書いて成功にしない。
@@ -1075,6 +1096,7 @@ fn render_loop(
         frames_written,
         env_sidecar,
         launcher_sidecar: launcher_sidecar.finish(),
+        vis_sidecar: walk.vis.take().map(crate::export_vis::VisRecorder::finish),
         cancelled: false,
     })
 }

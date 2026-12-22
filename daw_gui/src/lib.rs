@@ -120,6 +120,7 @@ pub mod theme;
 pub mod placement_edit;
 pub mod video_compositor;
 pub mod video_fx;
+pub mod visualizer;
 pub mod view;
 /// r.md #113: 仮想鍵盤の配列 (どの PC キーが何半音か) の SSoT。
 pub mod virtual_keyboard;

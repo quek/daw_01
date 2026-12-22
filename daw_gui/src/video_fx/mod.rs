@@ -249,8 +249,10 @@ fn resolve_video_chain(
         let Some(def) = def_by_id(&inst.plugin_id) else {
             continue;
         };
-        if def.category == VideoFxCategory::Transform {
-            continue; // 配置 device は apply_chain 非対象（合成段で GroupTransform として消費）。
+        // 配置 device は合成段で GroupTransform として、可視化 device は絵の素材として消費する
+        // (どちらも apply_chain の shader ではない)。
+        if matches!(def.category, VideoFxCategory::Transform | VideoFxCategory::Visualize) {
+            continue;
         }
         let params = resolve_device_real_params(
             song, row_track, lanes, mod_routings, inst.id, def, rows, mod_plane,
@@ -278,6 +280,40 @@ fn bypassed_by_parallel(devices: &[common::model::Device], plugin_id: u64) -> bo
         }
     }
     false
+}
+
+/// トラックの可視化 device (`docs/plan_daw_screen_mv.md` P4) を、このフレームの実値で解決する。bypass 中
+/// (と bypass 中の Parallel の中) は映さない。
+#[must_use]
+pub fn resolve_track_visualizers(
+    song: &Song,
+    track: &Track,
+    rows: &RowTimeline<'_>,
+    mod_plane: common::mod_plane::ModPlaneRef<'_>,
+) -> Vec<crate::visualizer::VisualizerFrame> {
+    common::model::plugins(&track.devices)
+        .filter(|inst| !inst.bypassed && !bypassed_by_parallel(&track.devices, inst.id))
+        .filter_map(|inst| {
+            let kind = common::video_fx::visualizer_kind(&inst.plugin_id)?;
+            let def = def_by_id(&inst.plugin_id)?;
+            let params = resolve_device_real_params(
+                song,
+                track.id,
+                &track.automation_lanes,
+                &track.mod_routings,
+                inst.id,
+                def,
+                rows,
+                mod_plane,
+            );
+            Some(crate::visualizer::VisualizerFrame {
+                device_id: inst.id,
+                owning_track_id: track.id,
+                kind,
+                style: crate::visualizer::VisStyle::from_params(def, &params),
+            })
+        })
+        .collect()
 }
 
 /// トラックの video device チェーンを解決して [`ResolvedEffect`] 列を返す。
