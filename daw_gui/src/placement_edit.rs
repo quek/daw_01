@@ -8,6 +8,8 @@
 use common::model::GroupTransform;
 use daw_ui_renderer::{Color, Scene};
 
+use crate::group_compose::CanvasMap;
+
 use crate::app::{AppData, AppEvent, ClipKey};
 use crate::app_event_sender::AppEventSender;
 use crate::event_video_view::VideoViewEvent;
@@ -15,32 +17,26 @@ use crate::launcher_time::RowTimeline;
 use crate::video_compositor::{FramePlan, PlanItem};
 
 /// 選択中のクリップ (画像 / 字幕) の枠。`FramePlan` に載り、描画と当たり判定が同じ値を読む。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct SelectionOverlay {
     pub target: ClipKey,
     /// 正規化座標の `(x, y, w, h)`。
     pub rect: (f32, f32, f32, f32),
     pub rotation_radians: f32,
-    /// 選択中のクリップが立ち絵 group の子なら、その group の解決済み transform (枠を group 空間へ写す)。
-    pub group: Option<GroupTransform>,
+    /// クリップのトラックと、その親グループたちの解決済み Transform (外側から順)。枠を合成画と同じ所へ写す。
+    pub transforms: Vec<GroupTransform>,
 }
 
 impl SelectionOverlay {
-    /// canvas → screen の写像 (group の子なら親 group の affine を合成)。描画・当たり判定・ドラッグで共有する。
-    pub fn canvas_map(&self, project_box: (f32, f32, f32, f32)) -> crate::group_compose::CanvasMap {
-        match self.group {
-            Some(t) => crate::group_compose::CanvasMap::group(&t, project_box),
-            None => crate::group_compose::CanvasMap::project(project_box),
-        }
+    /// canvas → screen の写像 (Transform を外側から順に合成)。描画・当たり判定・ドラッグで共有する。
+    pub fn canvas_map(&self, project_box: (f32, f32, f32, f32)) -> CanvasMap {
+        self.transforms.iter().fold(CanvasMap::project(project_box), |m, t| m.child(t))
     }
 }
 
 /// 選択中のクリップの枠を組む (`build_frame_plan` が呼ぶ)。出ない字幕 (字幕 device の無いトラックの Text) には
 /// 枠を出さない (`text_compose` の表示 gate と一致)。
-pub(crate) fn selection_overlay(
-    app: &AppData,
-    active_groups: &std::collections::HashMap<u32, GroupTransform>,
-) -> Option<SelectionOverlay> {
+pub(crate) fn selection_overlay(app: &AppData, rows: &RowTimeline<'_>) -> Option<SelectionOverlay> {
     let target = app.selected_clip_ref()?;
     let song = app.cur.song_doc.song();
     let track = song.track_by_id(target.track_id)?;
@@ -50,12 +46,27 @@ pub(crate) fn selection_overlay(
         return None;
     }
     let (rect, rotation_radians) = pip_geometry(app, target)?;
-    // 立ち絵 group の子 (画像) なら親 group の affine へ写す。字幕は group 合成に乗らないので写さない。
-    let group = content
-        .image_events()
-        .and(track.parent_group_id)
-        .and_then(|gid| active_groups.get(&gid).copied());
-    Some(SelectionOverlay { target, rect, rotation_radians, group })
+    let transforms = transform_chain(app, target.track_id, true, rows);
+    Some(SelectionOverlay { target, rect, rotation_radians, transforms })
+}
+
+/// `track_id` (`include_self` なら自分も) と親グループたちの解決済み Transform を外側から順に。Transform の無い
+/// グループは恒等なので飛ばす。親子の循環はトラック数で打ち切る。
+fn transform_chain(app: &AppData, track_id: u32, include_self: bool, rows: &RowTimeline<'_>) -> Vec<GroupTransform> {
+    let song = app.cur.song_doc.song();
+    let mods = app.cur.transport.mod_plane.as_ref();
+    let mut chain = Vec::new();
+    let mut cur = song.track_by_id(track_id);
+    if !include_self {
+        cur = cur.and_then(|t| t.parent_group_id).and_then(|p| song.track_by_id(p));
+    }
+    for _ in 0..=song.tracks.len() {
+        let Some(t) = cur else { break };
+        chain.extend(crate::video_fx::resolve_track_transform(song, t, rows, mods));
+        cur = t.parent_group_id.and_then(|p| song.track_by_id(p));
+    }
+    chain.reverse();
+    chain
 }
 
 /// 1 つの窓の配置編集の状態 (session-only)。
@@ -92,7 +103,7 @@ impl PlacementEditor {
             handle_clip_drag(app, proxy, &drag, cursor, &map);
         }
         if let Some(gdrag) = self.group_drag {
-            handle_group_drag(proxy, &gdrag, cursor, project_box);
+            handle_group_drag(proxy, &gdrag, cursor);
         }
     }
 
@@ -206,16 +217,19 @@ impl PlacementEditor {
         else {
             return false;
         };
-        let Some(mode) = group_hit_test(&transform, project_box, cursor) else {
+        // 親グループの中に居れば、枠は親たちの変形を通った所に出る (合成画と同じ写像)。
+        let parent = transform_chain(app, track_id, false, &rows).iter().fold(CanvasMap::project(project_box), |m, t| m.child(t));
+        let inner = parent.child(&transform);
+        let Some(mode) = group_hit_test(&inner, cursor) else {
             return false;
         };
-        let (rx, ry, _rw, _rh, _rot, px, py, _) = crate::group_compose::group_quad_params(&transform, project_box);
-        let (pivx, pivy) = (rx + px, ry + py);
+        let (pivx, pivy) = inner.pivot;
         self.group_drag = Some(GroupDrag {
             mode,
             start_cursor: cursor,
             start_transform: transform,
             target_track_id: track_id,
+            parent,
             pivot_screen: (pivx, pivy),
             start_cursor_angle: (cursor.1 - pivy).atan2(cursor.0 - pivx),
             start_pivot_dist: (cursor.0 - pivx).hypot(cursor.1 - pivy),
@@ -234,17 +248,25 @@ enum Pick {
     Track(u32),
 }
 
-/// `cursor` の下にある一番上の絵。Transform で配置したトラックは枠全体で、それ以外は各アイテムの矩形
-/// (回転込み) で当てる。
+/// `cursor` の下にある一番上の絵。Transform で置いたトラックは丸ごと 1 つ (中の絵に当たっても、枠に当たっても
+/// そのトラック) で、その中でも自分の Transform を持つ子 (入れ子のグループ) は子が先に取る。Transform の外の絵は
+/// 各アイテムの矩形 (回転込み) で当てる。
 fn pick_visual(plan: &FramePlan, project_box: (f32, f32, f32, f32), cursor: (f32, f32)) -> Option<Pick> {
-    let map = crate::group_compose::CanvasMap::project(project_box);
-    for track in plan.tracks.iter().rev() {
-        if let Some(t) = track.transform {
-            if matches!(group_hit_test(&t, project_box, cursor), Some(DragMode::Move)) {
-                return Some(Pick::Track(track.track_id));
-            }
-            continue;
-        }
+    pick_in(&plan.tracks, &CanvasMap::project(project_box), None, cursor)
+}
+
+/// `tracks` (bottom→top、写像 `map` の中) のうち `cursor` の下の一番上。`owner` は囲んでいる Transform のトラック。
+fn pick_in(
+    tracks: &[crate::video_compositor::PlanTrack],
+    map: &CanvasMap,
+    owner: Option<u32>,
+    cursor: (f32, f32),
+) -> Option<Pick> {
+    for track in tracks.iter().rev() {
+        let (inner, owner) = match track.transform {
+            Some(t) => (map.child(&t), Some(track.track_id)),
+            None => (*map, owner),
+        };
         for item in track.items.iter().rev() {
             let (dest, rotation, pick) = match item {
                 PlanItem::Video { dest, .. } => (*dest, 0.0, Pick::Track(track.track_id)),
@@ -256,10 +278,17 @@ fn pick_visual(plan: &FramePlan, project_box: (f32, f32, f32, f32), cursor: (f32
                     tf.rotation_radians,
                     Pick::Clip(ClipKey { track_id: tf.owning_track_id, clip_id: tf.clip_id }),
                 ),
+                PlanItem::Track(child) => match pick_in(std::slice::from_ref(child.as_ref()), &inner, owner, cursor) {
+                    Some(pick) => return Some(pick),
+                    None => continue,
+                },
             };
-            if rect_contains(&map, dest, rotation, cursor) {
-                return Some(pick);
+            if rect_contains(&inner, dest, rotation, cursor) {
+                return Some(owner.map_or(pick, Pick::Track));
             }
+        }
+        if track.transform.is_some() && matches!(group_hit_test(&inner, cursor), Some(DragMode::Move)) {
+            return Some(Pick::Track(track.track_id));
         }
     }
     None
@@ -288,15 +317,29 @@ pub(crate) fn draw_selection(
     project_box: (f32, f32, f32, f32),
     daw: &crate::theme::DawColors,
 ) {
-    for track in &plan.tracks {
-        if track.selected
-            && let Some(t) = track.transform
-        {
-            draw_group_outline(scene, &t, project_box, daw);
-        }
-    }
+    draw_track_outlines(scene, &plan.tracks, &CanvasMap::project(project_box), daw);
     if let Some(sel) = &plan.selection {
         draw_clip_selection(scene, sel, project_box, daw);
+    }
+}
+
+/// 選択中の Transform 配置のトラックの枠 (入れ子なら親たちの写像を通す)。
+fn draw_track_outlines(
+    scene: &mut Scene,
+    tracks: &[crate::video_compositor::PlanTrack],
+    map: &CanvasMap,
+    daw: &crate::theme::DawColors,
+) {
+    for track in tracks {
+        let inner = track.transform.map_or(*map, |t| map.child(&t));
+        if track.selected && track.transform.is_some() {
+            draw_group_outline(scene, &inner, daw);
+        }
+        for item in &track.items {
+            if let PlanItem::Track(child) = item {
+                draw_track_outlines(scene, std::slice::from_ref(child.as_ref()), &inner, daw);
+            }
+        }
     }
 }
 
@@ -361,6 +404,8 @@ struct GroupDrag {
     /// drag 開始時の base transform（cursor delta をこれに積む = 累積誤差なし）。
     start_transform: common::model::GroupTransform,
     target_track_id: u32,
+    /// 親グループたちの写像 (位置の移動量を親の中身の座標へ戻す)。
+    parent: CanvasMap,
     /// drag 開始時の pivot（= anchor）screen 位置。Rotate / Resize の中心。
     pivot_screen: (f32, f32),
     /// Rotate 用: 開始時の pivot→cursor 角度。
@@ -369,18 +414,11 @@ struct GroupDrag {
     start_pivot_dist: f32,
 }
 
-/// 立ち絵 group box の handle hit-test（任意 pivot 回転に対応）。`transform`
-/// は base、`project_box` は letterbox 区域。`group_quad_params` と同一の
-/// rect / pivot / rotation を使うので overlay 描画と完全一致する。
-fn group_hit_test(
-    transform: &common::model::GroupTransform,
-    project_box: (f32, f32, f32, f32),
-    cursor: (f32, f32),
-) -> Option<DragMode> {
-    let (rx, ry, rw, rh, rot, px, py, _) =
-        crate::group_compose::group_quad_params(transform, project_box);
-    let pivx = rx + px;
-    let pivy = ry + py;
+/// Transform で置いたトラックの枠の handle hit-test（任意 pivot 回転に対応）。`m` はその中身の写像
+/// ([`CanvasMap::child`]、描画 quad と同じ rect / pivot / rotation) なので overlay 描画と一致する。
+fn group_hit_test(m: &CanvasMap, cursor: (f32, f32)) -> Option<DragMode> {
+    let ((rx, ry), (rw, rh), rot, (pivx, pivy)) = (m.origin, m.size, m.rotation, m.pivot);
+    let (px, py) = (pivx - rx, pivy - ry);
     let (sin_r, cos_r) = rot.sin_cos();
     let rotate = |sx: f32, sy: f32| -> (f32, f32) {
         let lx = sx - pivx;
@@ -444,12 +482,7 @@ fn nearest_handle(
 /// group drag delta を base transform に積んで `SetGroupTransformField` を発火。
 /// Move=位置(x/y)、Rotate=pivot 周り回転、Resize=pivot 中心の uniform scale。
 /// scale の非一様や anchor は inspector の数値で編集する。
-fn handle_group_drag(
-    proxy: &AppEventSender,
-    drag: &GroupDrag,
-    cursor: (f32, f32),
-    project_box: (f32, f32, f32, f32),
-) {
+fn handle_group_drag(proxy: &AppEventSender, drag: &GroupDrag, cursor: (f32, f32)) {
     use common::model::GroupTransformParam as G;
     let t = drag.start_transform;
     let send = |param: G, value: f32| {
@@ -461,8 +494,9 @@ fn handle_group_drag(
     };
     match drag.mode {
         DragMode::Move => {
-            let dx = (cursor.0 - drag.start_cursor.0) / project_box.2.max(1.0);
-            let dy = (cursor.1 - drag.start_cursor.1) / project_box.3.max(1.0);
+            let (u0, v0) = drag.parent.from_screen(drag.start_cursor.0, drag.start_cursor.1);
+            let (u1, v1) = drag.parent.from_screen(cursor.0, cursor.1);
+            let (dx, dy) = (u1 - u0, v1 - v0);
             send(G::X, t.x + dx);
             send(G::Y, t.y + dy);
         }
@@ -708,19 +742,8 @@ fn drag_target_kind(app: &AppData, target: ClipKey) -> DragTargetKind {
 /// 選択中 group / Transform の bounding box + anchor 十字 + rotate/scale ハンドルを
 /// 描く。描画 quad と同一の [`group_quad_params`](crate::group_compose::group_quad_params)
 /// を使うので位置は完全一致（近似なし）。
-pub(crate) fn draw_group_outline(
-    scene: &mut Scene,
-    t: &common::model::GroupTransform,
-    project_box: (f32, f32, f32, f32),
-    daw: &crate::theme::DawColors,
-) {
-    let (rx, ry, rw, rh, rot, px, py, _alpha) =
-        crate::group_compose::group_quad_params(t, project_box);
-    if rw <= 0.0 || rh <= 0.0 {
-        return;
-    }
-    let pivx = rx + px;
-    let pivy = ry + py;
+pub(crate) fn draw_group_outline(scene: &mut Scene, m: &CanvasMap, daw: &crate::theme::DawColors) {
+    let ((rx, ry), (rw, rh), rot, (pivx, pivy)) = (m.origin, m.size, m.rotation, m.pivot);
     let (sin_r, cos_r) = rot.sin_cos();
     let rotate_pt = |sx: f32, sy: f32| -> [f32; 2] {
         let lx = sx - pivx;
@@ -931,12 +954,12 @@ mod tests {
             rotation_radians: 0.0,
             ..common::model::GroupTransform::default()
         };
-        let project_box = (500.0, 500.0, 1000.0, 1000.0);
+        let m = CanvasMap::project((500.0, 500.0, 1000.0, 1000.0)).child(&transform);
         // NW 隅に 12.1px / 回転ハンドルに 13.9px。
-        let mode = group_hit_test(&transform, project_box, (505.0, 489.0));
+        let mode = group_hit_test(&m, (505.0, 489.0));
         assert!(matches!(mode, Some(DragMode::Resize { .. })), "近い NW 隅を掴む (got {mode:?})");
         // 回転ハンドルに 11.7px / NW 隅に 14.3px。
-        let mode = group_hit_test(&transform, project_box, (506.0, 487.0));
+        let mode = group_hit_test(&m, (506.0, 487.0));
         assert!(matches!(mode, Some(DragMode::Rotate)), "近い回転ハンドルを掴む (got {mode:?})");
     }
 }

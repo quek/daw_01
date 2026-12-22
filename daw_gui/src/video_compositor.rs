@@ -55,6 +55,8 @@ pub enum PlanItem {
     /// `docs/plan_daw_screen_mv.md` P4: 可視化の絵 (CPU で描いた BGRA。窓ごとの texture へは
     /// [`VideoCompositor::sync_visualizers`] が上げる)。
     Vis { device_id: u64, image: std::sync::Arc<crate::visualizer::VisImage> },
+    /// グループの子トラック ([`CompositeItem::Track`])。
+    Track(Box<PlanTrack>),
 }
 
 /// 1 トラック分 ([`TrackComposite`] の texture 抜き)。
@@ -84,6 +86,18 @@ pub struct FramePlan {
 impl FramePlan {
     pub fn is_empty(&self) -> bool {
         self.tracks.is_empty()
+    }
+
+    /// 木の全アイテム (子トラックの中まで)。
+    pub fn items(&self) -> impl Iterator<Item = &PlanItem> {
+        let mut stack: Vec<&PlanItem> = self.tracks.iter().rev().flat_map(|t| t.items.iter().rev()).collect();
+        std::iter::from_fn(move || {
+            let item = stack.pop()?;
+            if let PlanItem::Track(child) = item {
+                stack.extend(child.items.iter().rev());
+            }
+            Some(item)
+        })
     }
 
     /// 大きさ `size` の面にプロジェクトの縦横比で収めた箱 `(x, y, w, h)` (正規化座標はこの中で展開する)。
@@ -164,11 +178,7 @@ pub(crate) fn build_frame_plan(
         });
     }
 
-    // v19 (docs/plan_tachie_group_transform.md §5.6): visual group の active transform を 1 回解決。
-    // export と同一述語 (SSoT)。
-    let active_groups = crate::group_compose::active_visual_groups(song, &rows, mods);
-
-    // PiP 画像 → 親が active group ならその group bucket へ吸収、さもなくば owning track の bucket。
+    // PiP 画像 → owning track の bucket (グループの変形は木の上の親がかける)。
     let image_frames = {
         let tempo = app.tempo_map_cached();
         crate::image_compose::active_image_sources_at(song, &rows, mods, tempo.as_ref())
@@ -183,12 +193,7 @@ pub(crate) fn build_frame_plan(
         if dims.0 == 0 || dims.1 == 0 {
             continue;
         }
-        let target_track = song
-            .track_by_id(frame_info.owning_track_id)
-            .and_then(|t| t.parent_group_id)
-            .filter(|g| active_groups.contains_key(g))
-            .unwrap_or(frame_info.owning_track_id);
-        buckets.entry(target_track).or_default().push(PlanItem::Image {
+        buckets.entry(frame_info.owning_track_id).or_default().push(PlanItem::Image {
             clip: crate::app::ClipKey { track_id: frame_info.owning_track_id, clip_id: frame_info.clip_id },
             source: frame_info.image_source_id,
             anim_secs: frame_info.anim_secs,
@@ -205,11 +210,12 @@ pub(crate) fn build_frame_plan(
         buckets.entry(tf.owning_track_id).or_default().push(PlanItem::Text(tf));
     }
 
-    // track 順 (bottom→top = rev)。r.md #131: 実効的に無効なトラックは合成しない。
-    let mut tracks = Vec::new();
+    // グループの木 (bottom→top)。子トラックは親の合成画の中に入り、親の Transform と効果が子孫全体にかかる。
+    // r.md #131: 実効的に無効なトラックは合成しない (`nest_tracks`)。
     let mut vis_ids = Vec::new();
-    for (track, _) in song.tracks.iter().zip(song.effectively_enabled_mask()).rev().filter(|&(_, on)| on) {
-        let mut items = buckets.remove(&track.id).unwrap_or_default();
+    let tracks = crate::group_compose::nest_tracks(song, |track, children| {
+        let mut items: Vec<PlanItem> = children.into_iter().map(|c| PlanItem::Track(Box::new(c))).collect();
+        items.extend(buckets.remove(&track.id).unwrap_or_default());
         // 可視化は合成画の上 (動画 / 画像 / 字幕の後) に置く。
         for v in crate::video_fx::resolve_track_visualizers(song, track, &rows, mods) {
             vis_ids.push(v.device_id);
@@ -220,14 +226,14 @@ pub(crate) fn build_frame_plan(
         let transform = crate::video_fx::resolve_track_transform(song, track, &rows, mods);
         let selected = app.cursor_track_id() == Some(track.id);
         if items.is_empty() && !(transform.is_some() && selected) {
-            continue;
+            return None;
         }
         let fx = crate::video_fx::resolve_track_effects(song, track, &rows, mods);
-        tracks.push(PlanTrack { track_id: track.id, items, transform, fx, selected });
-    }
+        Some(PlanTrack { track_id: track.id, items, transform, fx, selected })
+    });
 
     vis.retain(|id| vis_ids.contains(&id));
-    let selection = crate::placement_edit::selection_overlay(app, &active_groups);
+    let selection = crate::placement_edit::selection_overlay(app, &rows);
     FramePlan {
         tracks,
         selection,
@@ -269,7 +275,7 @@ impl VideoCompositor {
     /// `plan` の可視化の絵をこの窓の texture へ上げる (替わったものだけ)。映さなくなった device の texture は捨てる。
     pub fn sync_visualizers(&mut self, renderer: &mut Renderer<WinitWindow>, plan: &FramePlan) {
         let mut live = Vec::new();
-        for item in plan.tracks.iter().flat_map(|t| &t.items) {
+        for item in plan.items() {
             let PlanItem::Vis { device_id, image } = item else { continue };
             live.push(*device_id);
             match self.vis_textures.get_mut(device_id) {
@@ -364,23 +370,16 @@ impl VideoCompositor {
 
     /// plan をこの窓の texture へ引き当てる。texture がまだ無いアイテムは落とす。
     pub fn resolve(&self, plan: &FramePlan) -> Vec<TrackComposite> {
-        plan.tracks
-            .iter()
-            .filter_map(|t| {
-                let items: Vec<CompositeItem> = t.items.iter().filter_map(|item| self.resolve_item(item)).collect();
-                // texture 待ちで空になったトラックは、plan を組むときと同じ述語で落とす。
-                if items.is_empty() && !(t.transform.is_some() && t.selected) {
-                    return None;
-                }
-                Some(TrackComposite {
-                    track_id: t.track_id,
-                    items,
-                    transform: t.transform,
-                    fx: t.fx.clone(),
-                    selected: t.selected,
-                })
-            })
-            .collect()
+        plan.tracks.iter().filter_map(|t| self.resolve_track(t)).collect()
+    }
+
+    fn resolve_track(&self, t: &PlanTrack) -> Option<TrackComposite> {
+        let items: Vec<CompositeItem> = t.items.iter().filter_map(|item| self.resolve_item(item)).collect();
+        // texture 待ちで空になったトラックは、plan を組むときと同じ述語で落とす。
+        if items.is_empty() && !(t.transform.is_some() && t.selected) {
+            return None;
+        }
+        Some(TrackComposite { track_id: t.track_id, items, transform: t.transform, fx: t.fx.clone(), selected: t.selected })
     }
 
     fn resolve_item(&self, item: &PlanItem) -> Option<CompositeItem> {
@@ -403,6 +402,7 @@ impl VideoCompositor {
             },
             PlanItem::Text(tf) => CompositeItem::Text(tf.clone()),
             PlanItem::Vis { device_id, .. } => crate::visualizer::vis_item(self.vis_textures.get(device_id)?.0),
+            PlanItem::Track(child) => CompositeItem::Track(Box::new(self.resolve_track(child)?)),
         })
     }
 

@@ -302,11 +302,7 @@ fn build_frame_scene<R: ExportCanvas>(
         });
     }
 
-    // active visual groups (preview と同一 gate `active_visual_groups`、SSoT)。
-    // mod_plane は render_mp4 が baked env sidecar から sample (空 = 変調なし)。
-    let active_groups = crate::group_compose::active_visual_groups(song, rows, mod_plane);
-
-    // PiP 画像 → 親が active group ならその group bucket へ吸収、さもなくば owning track bucket。
+    // PiP 画像 → owning track bucket (グループの変形は木の上の親がかける。preview と同じ)。
     let image_layers =
         crate::image_compose::active_image_sources_at(song, rows, mod_plane, source_tempo);
     for layer in image_layers {
@@ -316,12 +312,7 @@ fn build_frame_scene<R: ExportCanvas>(
         else {
             continue; // not decoded / failed import
         };
-        let target_track = song
-            .track_by_id(layer.owning_track_id)
-            .and_then(|t| t.parent_group_id)
-            .filter(|g| active_groups.contains_key(g))
-            .unwrap_or(layer.owning_track_id);
-        buckets.entry(target_track).or_default().push(CompositeItem::Quad {
+        buckets.entry(layer.owning_track_id).or_default().push(CompositeItem::Quad {
             texture,
             dest: (layer.x, layer.y, layer.w, layer.h),
             alpha: layer.alpha,
@@ -337,30 +328,27 @@ fn build_frame_scene<R: ExportCanvas>(
         buckets.entry(tf.owning_track_id).or_default().push(CompositeItem::Text(tf));
     }
 
-    // track 順 (bottom→top = rev) に共通 composite_and_place で描く (preview と同一 SSoT、
-    // byte parity)。export は選択オーバーレイ無し。
+    // グループの木 (bottom→top) を共通 composite_and_place で描く (preview と同一 SSoT、byte parity)。
+    // export は選択オーバーレイ無し。
     let project_box = (0.0, 0.0, out_w as f32, out_h as f32);
-    for track in song.tracks.iter().rev() {
-        let mut items = buckets.remove(&track.id).unwrap_or_default();
+    let roots = crate::group_compose::nest_tracks(song, |track, children| {
+        let mut items: Vec<CompositeItem> = children.into_iter().map(|c| CompositeItem::Track(Box::new(c))).collect();
+        items.extend(buckets.remove(&track.id).unwrap_or_default());
         // 可視化は合成画の上 (preview の `build_frame_plan` と同じ並び)。
         for v in crate::video_fx::resolve_track_visualizers(song, track, rows, mod_plane) {
             items.push(vis_item(&v, canvas));
         }
         if items.is_empty() {
-            continue; // export は overlay 不要なので空 bucket は skip。
+            return None; // export は overlay 不要なので空 bucket は skip。
         }
         // 配置 transform は Transform device から解決（preview と同一 SSoT）。
         let transform = crate::video_fx::resolve_track_transform(song, track, rows, mod_plane);
         let fx = crate::video_fx::resolve_track_effects(song, track, rows, mod_plane);
-        let tc = crate::group_compose::TrackComposite {
-            track_id: track.id,
-            items,
-            transform,
-            fx,
-            selected: false,
-        };
+        Some(crate::group_compose::TrackComposite { track_id: track.id, items, transform, fx, selected: false })
+    });
+    for tc in &roots {
         crate::group_compose::composite_and_place(
-            &tc,
+            tc,
             project_box,
             (out_w, out_h),
             canvas,

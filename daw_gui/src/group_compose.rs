@@ -43,6 +43,9 @@ pub enum CompositeItem {
     /// テキストオーバーレイ（canvas-normalized rect + project-px font）。合成画へ
     /// 焼き込むことで track 効果がテキストにも乗る（plan_video_fx §3）。
     Text(crate::text_compose::ActiveTextFrame),
+    /// グループの子トラックの合成画。親の合成画の中へ子の配置・効果を済ませた 1 枚として積み、
+    /// 親の効果と配置 (Transform の位置・回転・拡大・不透明度) は子孫全体へ 1 回かかる。
+    Track(Box<TrackComposite>),
 }
 
 /// 1 トラックの視覚合成（plan_video_fx §3 の「トラック合成画」）。動画 + PiP 画像 +
@@ -190,71 +193,35 @@ pub fn group_has_visual_content(song: &Song, group_track_id: u32) -> bool {
     false
 }
 
-/// §5.6 合成 / 選択オーバーレイの gate（preview / export 共有 SSoT）。visual
-/// グループ（[`is_group_track`] かつ [`group_has_visual_content`]）の effective
-/// transform を解決して返す。[`group_active_transform`] と違い、transform も lane も
-/// 未設定の visual グループも **identity** として含める（= グループ化直後の立ち絵も
-/// 合成され、選択時にバウンディングボックスが出る）。純 audio バスは除外。
-pub fn active_visual_groups(
-    song: &Song,
-    rows: &RowTimeline<'_>,
-    mod_plane: common::mod_plane::ModPlaneRef<'_>,
-) -> std::collections::HashMap<u32, GroupTransform> {
-    use std::collections::{HashMap, HashSet};
-
-    // 親→子の隣接を 1pass で構築（O(N)）。`is_group_track` の per-track O(N) 線形
-    // 走査と、`group_has_visual_content` の per-track BFS を排して O(tracks^3) を畳む。
-    // adjacency の key 集合 = group track（= 誰かに親として指されている track）。
-    let mut group_ids: HashSet<u32> = HashSet::new();
-    for t in &song.tracks {
-        if let Some(pid) = t.parent_group_id {
-            group_ids.insert(pid);
-        }
-    }
-
-    // 各 track が visual clip を直に持つかを 1 回だけ判定（合計 O(全 clip)）。
-    // 直に持つ track から `parent_group_id` チェーンを上に辿り、その track 自身と
-    // 全祖先 group を「subtree に visual clip あり」とマーク（cycle 安全に hop 上限）。
-    // これで `group_has_visual_content` の descendant BFS（root は self の clip も検査）
-    // を、全 group ぶん 1 度の上昇伝播で解く。
-    let by_id: HashMap<u32, &Track> = song.tracks.iter().map(|t| (t.id, t)).collect();
-    // r.md #131: 実効的に無効なトラックは映像の実行系に居ない — その clip は subtree の中身に数えず、無効な group は
-    // 合成しない (無効 group の子も実効的に無効なので、group の合成画は常に空 = GPU パスを回さない)。
+/// トラックを親グループの木に組む (bottom→top)。`make(track, children)` は子 (bottom→top、組んだもの) を受け取って
+/// そのトラックの節を返す (何も映さないなら `None`)。実効的に無効なトラックは子孫ごと入れない (r.md #131)。
+/// 親子が循環していても止まる (深さをトラック数で打ち切る)。
+pub(crate) fn nest_tracks<T>(song: &Song, mut make: impl FnMut(&Track, Vec<T>) -> Option<T>) -> Vec<T> {
+    use std::collections::HashMap;
     let enabled = song.effectively_enabled_mask();
-    let mut subtree_has_clip: HashSet<u32> = HashSet::new();
-    for (t, _) in song.tracks.iter().zip(&enabled).filter(|&(_, &on)| on) {
-        if !track_has_visual_clip(t, song) {
-            continue;
-        }
-        let mut cur = Some(t.id);
-        let mut hops = 0;
-        while let Some(id) = cur {
-            if !subtree_has_clip.insert(id) {
-                break; // 既訪 → 以遠の祖先も既に塗られている。
-            }
-            hops += 1;
-            if hops > song.tracks.len() + 1 {
-                break; // cycle 安全弁。
-            }
-            cur = by_id.get(&id).and_then(|t| t.parent_group_id);
+    let on: Vec<&Track> = song.tracks.iter().zip(&enabled).filter(|&(_, &e)| e).map(|(t, _)| t).collect();
+    let mut children: HashMap<u32, Vec<&Track>> = HashMap::new();
+    let mut roots = Vec::new();
+    for &t in &on {
+        match t.parent_group_id.filter(|p| on.iter().any(|o| o.id == *p)) {
+            Some(p) => children.entry(p).or_default().push(t),
+            None => roots.push(t),
         }
     }
-
-    let mut out = HashMap::new();
-    for (track, _) in song.tracks.iter().zip(&enabled).filter(|&(_, &on)| on) {
-        if !group_ids.contains(&track.id) {
-            continue; // group track でない。
-        }
-        // visual グループ判定（§5.6）: group 自身が group_transform を持つ、または
-        // subtree（自身を含む）に visual clip がある。
-        let visual = track.group_transform.is_some() || subtree_has_clip.contains(&track.id);
-        if !visual {
-            continue;
-        }
-        let gt = group_active_transform(track, song, rows, mod_plane).unwrap_or_default();
-        out.insert(track.id, gt);
+    fn build<'a, T>(
+        t: &'a Track,
+        children: &std::collections::HashMap<u32, Vec<&'a Track>>,
+        depth: usize,
+        make: &mut impl FnMut(&Track, Vec<T>) -> Option<T>,
+    ) -> Option<T> {
+        let kids = match children.get(&t.id) {
+            Some(kids) if depth > 0 => kids.iter().rev().filter_map(|k| build(k, children, depth - 1, make)).collect(),
+            _ => Vec::new(),
+        };
+        make(t, kids)
     }
-    out
+    let depth = song.tracks.len();
+    roots.iter().rev().filter_map(|t| build(t, &children, depth, &mut make)).collect()
 }
 
 /// 解決済み group transform を、合成済み 1 枚にかける `TexturedQuad` の
@@ -329,15 +296,18 @@ impl CanvasMap {
         }
     }
 
-    /// active group の子用。`group_quad_params` の rect / pivot / rotation を
-    /// 合成する（= 描画 quad と完全一致）。
-    pub fn group(t: &GroupTransform, project_box: (f32, f32, f32, f32)) -> Self {
-        let (rx, ry, rw, rh, rot, px, py, _) = group_quad_params(t, project_box);
+    /// この写像の中に置いた Transform `t` のトラックの中身の写像。子の回転は親の中身の px で解くので、親の拡大が
+    /// 一様 (scale_x == scale_y) なら描画と完全一致する。非一様なら実際の絵は剪断され、写像は回転長方形で近似する。
+    pub fn child(&self, t: &GroupTransform) -> Self {
+        let (rx, ry, rw, rh, rot, px, py, _) = group_quad_params(t, (0.0, 0.0, self.size.0, self.size.1));
+        // 子の pivot (親の中身の px) を画面へ写し、回転前の原点は pivot からの相対位置を保つ。
+        let (lpx, lpy) = (rx + px, ry + py);
+        let pivot = self.to_screen(lpx / self.size.0, lpy / self.size.1);
         Self {
-            origin: (rx, ry),
+            origin: (pivot.0 - px, pivot.1 - py),
             size: (rw.max(1.0), rh.max(1.0)),
-            rotation: rot,
-            pivot: (rx + px, ry + py),
+            rotation: self.rotation + rot,
+            pivot,
         }
     }
 
@@ -493,6 +463,7 @@ pub(crate) fn composite_and_place<R: VideoFxRenderer>(
                     ));
                 }
                 CompositeItem::Text(tf) => push_text_glyph(scene, tf, project_box, pscale),
+                CompositeItem::Track(child) => composite_and_place(child, project_box, proj_res, renderer, fx_engine, scene),
             }
         }
         return;
@@ -526,6 +497,10 @@ pub(crate) fn composite_and_place<R: VideoFxRenderer>(
             }
             CompositeItem::Text(tf) => {
                 push_text_glyph(&mut sub, tf, (0.0, 0.0, cw as f32, ch as f32), canvas_scale);
+            }
+            // 子の合成は親の合成画より先に GPU へ出る (`fx_composite_scene` は即 submit) ので、親の 1 枚から引ける。
+            CompositeItem::Track(child) => {
+                composite_and_place(child, (0.0, 0.0, cw as f32, ch as f32), proj_res, renderer, fx_engine, &mut sub);
             }
         }
     }
@@ -732,7 +707,7 @@ mod tests {
         t.anchor_y = 0.7;
         t.rotation_radians = 0.5;
         let pb = (0.0, 0.0, 400.0, 300.0);
-        let m = CanvasMap::group(&t, pb);
+        let m = CanvasMap::project(pb).child(&t);
         // canvas-norm のアンカー (= 子 PiP が乗る canvas の anchor) は group の
         // pivot へ写る（回転・スケールの中心 = quad の pivot）。
         let (ax, ay) = m.to_screen(t.anchor_x, t.anchor_y);
@@ -763,9 +738,38 @@ mod tests {
         let lx = (rx + rw) - pivx;
         let ly = (ry + rh) - pivy;
         let expect = (pivx + lx * cos_r - ly * sin_r, pivy + lx * sin_r + ly * cos_r);
-        let m = CanvasMap::group(&t, pb);
+        let m = CanvasMap::project(pb).child(&t);
         let got = m.to_screen(1.0, 1.0);
         assert!((got.0 - expect.0).abs() < 1e-3 && (got.1 - expect.1).abs() < 1e-3);
+    }
+
+    /// 入れ子のグループ: 子の中身の点は「子の合成画の中の位置 → 親の合成画の中の位置 → 画面」と 2 段で描かれる。
+    /// 入れ子の写像 (`child` の `child`) がその 2 段と同じ所へ写すこと (枠とハンドルが絵に重なる保証)。
+    #[test]
+    fn nested_canvas_map_matches_two_stage_drawing() {
+        let mut outer = ident();
+        outer.x = 0.05;
+        outer.scale_x = 0.8;
+        outer.scale_y = 0.8; // 親の非一様拡大は子の回転を剪断する (写像は回転長方形のまま = 近似) ので一様で見る
+        outer.anchor_x = 0.2;
+        outer.rotation_radians = 0.4;
+        let mut inner = ident();
+        inner.y = 0.1;
+        inner.scale_x = 1.3;
+        inner.scale_y = 0.9;
+        inner.anchor_y = 0.8;
+        inner.rotation_radians = -0.7;
+        let pb = (10.0, 20.0, 640.0, 360.0);
+        let canvas = (1280.0_f32, 720.0_f32); // 親の合成画の px (書き出し解像度相当、画面とは別の大きさ)
+        let nested = CanvasMap::project(pb).child(&outer).child(&inner);
+        let outer_on_screen = CanvasMap::project(pb).child(&outer);
+        let inner_in_canvas = CanvasMap::project((0.0, 0.0, canvas.0, canvas.1)).child(&inner);
+        for &(u, v) in &[(0.0, 0.0), (1.0, 0.0), (0.3, 0.9), (0.7, 0.4)] {
+            let (cx, cy) = inner_in_canvas.to_screen(u, v);
+            let want = outer_on_screen.to_screen(cx / canvas.0, cy / canvas.1);
+            let got = nested.to_screen(u, v);
+            assert!((got.0 - want.0).abs() < 1e-2 && (got.1 - want.1).abs() < 1e-2, "({u},{v}): {got:?} vs {want:?}");
+        }
     }
 
     #[test]
@@ -845,19 +849,6 @@ mod tests {
         (song, group_id)
     }
 
-    #[test]
-    fn visual_group_is_active_without_transform() {
-        // §5.6 回帰: group_transform / lane が未設定でも、image 子を持つ visual
-        // group は active（identity transform）として合成 / overlay gate に乗る。
-        // これが false に戻ると「グループ選択しても水色ハンドルが出ない」 バグ。
-        let (song, group_id) = song_with_group(true);
-        assert!(is_group_track(&song, group_id));
-        assert!(group_has_visual_content(&song, group_id));
-        let active = active_visual_groups(&song, &RowTimeline::preview(0.0), common::mod_plane::ModPlaneRef::default());
-        let gt = active.get(&group_id).expect("visual group must be active");
-        assert_eq!(*gt, GroupTransform::default(), "未設定なら identity");
-    }
-
     /// r.md #87: グループの変形オートメーションもレーン行の主導権に従う。
     /// レーン行をランチャーへ渡すと、セルのカーブが `group_transform` を動かす。
     #[test]
@@ -920,7 +911,6 @@ mod tests {
         let (song, group_id) = song_with_group(false);
         assert!(is_group_track(&song, group_id));
         assert!(!group_has_visual_content(&song, group_id));
-        assert!(!active_visual_groups(&song, &RowTimeline::preview(0.0), common::mod_plane::ModPlaneRef::default()).contains_key(&group_id));
     }
 
     /// r.md #98: 反転は UV の端を入れ替えるだけ (texture は 1 つのまま)。
