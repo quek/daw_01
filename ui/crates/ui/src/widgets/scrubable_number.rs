@@ -956,7 +956,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
             // pad_x)。 旧実装は text_input が font 14 / pad 8 固定だったため、
             // click した瞬間に文字サイズと位置が跳ね、 狭い欄では入力が欄からはみ出していた。
             let inner_style =
-                TextInputStyle { font_size: style.font_size, pad_x: style.pad_x };
+                TextInputStyle { font_size: style.font_size, pad_x: style.pad_x, ..TextInputStyle::default() };
             let inner_resp = self.text_input_at_focused(
                 inner_id,
                 rect,

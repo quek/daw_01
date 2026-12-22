@@ -1,6 +1,9 @@
 //! `text_input` ウィジェット — 1 行テキスト編集 (UTF-8 / IME / OS 標準 selection)。
 //!
-//! - **Focus 取得時に全選択** (click / programmatic / `text_input_at_focused` 統一、F2 rename 標準挙動)
+//! - **Focus 取得時に全選択** (click / programmatic / `text_input_at_focused` 統一、F2 rename 標準挙動)。
+//!   `TextInputStyle::select_all_on_focus = false` の欄はクリックでは全選択せず、下のマウス操作になる
+//! - **マウス** (focus 中の欄): 押した位置にカーソル、ドラッグで範囲選択、Shift+クリックで選択を伸ばす、
+//!   ダブルクリックで同じ字種の並びを選ぶ
 //! - **anchor + cursor の 2 点 selection** (egui `CCursorRange` 流、anchor==cursor で no-selection)
 //! - **Shift+Arrow** で anchor 固定 cursor のみ動かして範囲拡張、修飾なし矢印で collapse / 移動
 //! - **Ctrl+A** で全選択、文字入力 / Backspace / Delete / IME Commit / Paste は **すべて
@@ -75,6 +78,10 @@ pub(crate) struct TextInputState {
     /// rect で clip するので、 これが無いと欄からはみ出した入力が単に見えなくなる。
     /// focus を失ったら 0 に戻して先頭から見せる。
     scroll_x: f32,
+    /// マウスで決めた選択 `(anchor, cursor)`。欄に入れるのは [`Ui::text_input_sync_focus`]。
+    mouse_selection: Option<(usize, usize)>,
+    /// 押したままドラッグして選択を伸ばしている間の、固定する端 (byte 位置)。
+    drag_anchor: Option<usize>,
 }
 
 /// `text` の `from` 位置から左方向に直近の char 境界を返す (`from` が境界ならそのまま返す)。
@@ -93,6 +100,30 @@ fn next_char_boundary(text: &str, from: usize) -> usize {
         i += 1;
     }
     i
+}
+
+/// `at` にある文字と同じ字種が続く範囲 (ダブルクリックで選ぶ「単語」。日本語は辞書を使わず字種で切る)。
+fn word_range(text: &str, at: usize) -> (usize, usize) {
+    #[derive(PartialEq)]
+    enum Class {
+        Space,
+        Hiragana,
+        Katakana,
+        Word,
+        Other,
+    }
+    let class = |c: char| match c {
+        c if c.is_whitespace() => Class::Space,
+        '\u{3041}'..='\u{309F}' => Class::Hiragana,
+        '\u{30A0}'..='\u{30FF}' => Class::Katakana,
+        c if c.is_alphanumeric() || c == '_' => Class::Word,
+        _ => Class::Other,
+    };
+    let at = prev_char_boundary(text, at);
+    let Some(here) = text[at..].chars().next().map(class) else { return (at, at) };
+    let start = text[..at].char_indices().rev().take_while(|(_, c)| class(*c) == here).last().map_or(at, |(i, _)| i);
+    let end = text[at..].char_indices().find(|(_, c)| class(*c) != here).map_or(text.len(), |(i, _)| at + i);
+    (start, end)
 }
 
 /// 範囲削除 ([min, max)) 一発。`cursor == anchor` (no-selection) なら何もせず false を返す。
@@ -126,11 +157,16 @@ pub struct TextInputStyle {
     /// rect 左端からテキスト開始までの内側余白 (px)。 cursor / 選択矩形 / IME 候補位置も
     /// この原点から測る。
     pub pad_x: f32,
+    /// クリックで focus を取ったとき全選択するか (名前の変更など、打ち直すのが普通の欄)。`false` の欄は最初の
+    /// 押下からカーソルを置き、そのままドラッグで選べる (長い文の一部を直す欄)。focus 中はどちらの欄も同じ。
+    pub select_all_on_focus: bool,
+    /// Enter で確定したら focus を放すか (確定したことが見える)。
+    pub blur_on_enter: bool,
 }
 
 impl Default for TextInputStyle {
     fn default() -> Self {
-        Self { font_size: 14.0, pad_x: 8.0 }
+        Self { font_size: 14.0, pad_x: 8.0, select_all_on_focus: true, blur_on_enter: false }
     }
 }
 
@@ -193,6 +229,91 @@ fn is_typing_press(k: &daw_ui_platform::KeyEvent) -> bool {
 }
 
 impl<'a, M: ?Sized + 'static> Ui<'a, M> {
+    /// 欄のマウス操作: focus の取得と、カーソル / 選択 (`mouse_selection` に置く)。
+    ///
+    /// 全選択する欄 (`select_all_on_focus`) が focus を持っていない間は、クリック (release) で focus を取るだけ。
+    /// それ以外は押した所にカーソルを置き、ドラッグで選択を伸ばす。Shift を押していれば今の選択を伸ばし、
+    /// ダブルクリックは同じ字種の並びを選ぶ。
+    fn text_input_pointer(&mut self, wid: WidgetId, text: &str, rect: Rect, style: &TextInputStyle, inside: bool) {
+        let pointer = self.pointer;
+        let clicked = self.primary_click(wid, inside).clicked;
+        let had_focus = self.widget_state::<TextInputState>(wid).last_focused;
+        if !had_focus && style.select_all_on_focus {
+            if clicked {
+                self.set_focus(wid);
+            }
+            return;
+        }
+        if self.press_owner() != Some(wid) {
+            return;
+        }
+        let Some((x, _)) = pointer.pos else { return };
+        if pointer.primary_just_pressed && inside {
+            let double = self.take_double_click_press_in_rect(rect).is_some();
+            let (shown, caret, under) = self.text_input_hit(wid, text, rect, style, x);
+            let state: &mut TextInputState = self.widget_state(wid);
+            if double {
+                state.drag_anchor = None;
+                state.mouse_selection = Some(word_range(&shown, under));
+            } else {
+                let anchor = if pointer.modifiers.shift && had_focus { state.anchor_byte } else { caret };
+                state.drag_anchor = Some(anchor);
+                state.mouse_selection = Some((anchor, caret));
+            }
+            self.set_focus(wid);
+        } else if let Some(anchor) = self.widget_state::<TextInputState>(wid).drag_anchor {
+            let (_, caret, _) = self.text_input_hit(wid, text, rect, style, x);
+            self.widget_state::<TextInputState>(wid).mouse_selection = Some((anchor, caret));
+        }
+        if pointer.primary_just_released {
+            self.widget_state::<TextInputState>(wid).drag_anchor = None;
+            // 欄の外で離しても focus は残す (host は誰も名乗らない release で focus を外す)。
+            self.set_focus(wid);
+        }
+    }
+
+    /// x (px) の下にある `(表示中の文, 一番近い文字の境目, x を含む文字の始まり)`。focus 中は編集中の文と
+    /// 横スクロールで、そうでなければ `text` で測る (描画と同じ原点 `rect.x + pad_x - scroll_x`)。
+    fn text_input_hit(&mut self, wid: WidgetId, text: &str, rect: Rect, style: &TextInputStyle, x: f32) -> (String, usize, usize) {
+        let (shown, scroll_x) = {
+            let state: &mut TextInputState = self.widget_state(wid);
+            if state.last_focused { (state.buffer_text.clone(), state.scroll_x) } else { (text.to_string(), 0.0) }
+        };
+        let rel = x - (rect.x + style.pad_x) + scroll_x;
+        let (mut caret, mut best, mut under) = (0usize, rel.abs(), 0usize);
+        for (i, c) in shown.char_indices() {
+            let end = i + c.len_utf8();
+            let w = self.measure_text(&shown[..end], style.font_size);
+            if (w - rel).abs() < best {
+                (caret, best) = (end, (w - rel).abs());
+            }
+            if w <= rel && end < shown.len() {
+                under = end;
+            }
+        }
+        (shown, caret, under)
+    }
+
+    /// focus を取ったフレームなら buffer を `text` で初期化して全選択し、マウスで決めた選択があれば入れる
+    /// (変換中は動かさない)。
+    fn text_input_sync_focus(&mut self, wid: WidgetId, text: &str, was_focused: bool) {
+        if !was_focused {
+            return;
+        }
+        let state: &mut TextInputState = self.widget_state(wid);
+        if !state.last_focused {
+            state.buffer_text = text.to_string();
+            state.anchor_byte = 0;
+            state.cursor_byte = state.buffer_text.len();
+        }
+        if let Some((anchor, cursor)) = state.mouse_selection.take()
+            && state.preedit.is_empty()
+        {
+            state.anchor_byte = prev_char_boundary(&state.buffer_text, anchor);
+            state.cursor_byte = prev_char_boundary(&state.buffer_text, cursor);
+        }
+    }
+
     /// アプリ共通の操作 widget 文字サイズ ([`Ui::control_font_size`]) で組んだ
     /// [`TextInputStyle`]。`TextInputStyle::default()` はライブラリ単体の見た目
     /// (14px) なので、アプリの通常欄はこちらを使う (daw_01 r.md #103)。
@@ -220,13 +341,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         let pointer = self.pointer;
         let inside = pointer.pos.is_some_and(|(px, py)| rect.contains(px, py));
 
-        // click 判定 (button と同じ `primary_click`)。
-        let click = self.primary_click(wid, inside).clicked;
-
-        // Click inside → focus 取得 (cursor / anchor は下の gained_focus 検知で全選択する)。
-        if click {
-            self.set_focus(wid);
-        }
+        self.text_input_pointer(wid, text, rect, style, inside);
 
         // Press が rect 外で発生 + 自分が focus を持っていたら自己 blur。
         // これで「外をクリック → 次の入力イベントを待たずに枠線が即座に消える」になる。
@@ -251,15 +366,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         // click / programmatic focus / `text_input_at_focused` を 1 箇所で処理 (F2 rename 標準挙動)。
         // `buffer_text` は focus 中の source-of-truth で、 gained_focus でのみ `text` 引数から
         // 初期化、 typing で mutate される。 `!was_focused` のとき `text` 引数表示 (controlled)。
-        {
-            let state: &mut TextInputState = self.widget_state(wid);
-            let prev = state.last_focused;
-            if was_focused && !prev {
-                state.buffer_text = text.to_string();
-                state.anchor_byte = 0;
-                state.cursor_byte = state.buffer_text.len();
-            }
-        }
+        self.text_input_sync_focus(wid, text, was_focused);
 
         // 表示 / working buffer の source-of-truth を決定 (M14 Phase 59):
         // - was_focused: state.buffer_text (uncontrolled、 typing で mutate)
@@ -555,7 +662,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 state.composing_last_frame = false;
             }
         }
-        if escape_pressed {
+        if escape_pressed || (committed && style.blur_on_enter) {
             self.clear_focus_if_focused(wid);
         }
         // 次フレームの gained_focus / `lost_focus_elsewhere` の基準 = この呼び出しの終わりに focus を持っているか。
@@ -978,7 +1085,7 @@ mod tests {
         let screen = PhysicalSize { width: 800, height: 600 };
         // 欄より確実に長い文字列。 focus 取得で cursor は末尾に置かれる。
         let long = "abcdefghijklmnopqrstuvwxyz0123456789";
-        let style = TextInputStyle { font_size: 10.0, pad_x: 4.0 };
+        let style = TextInputStyle { font_size: 10.0, pad_x: 4.0, ..TextInputStyle::default() };
         let rect = Rect { x: 10.0, y: 10.0, w: 30.0, h: 16.0 };
 
         let mut total_w = 0.0_f32;
@@ -1240,6 +1347,75 @@ mod tests {
             keyboard: keys,
             ..Default::default()
         }
+    }
+
+    /// マウス操作の列を "abc あいう" の欄に流し、最後に X を打った後の文を返す。`(文字の境目, 押し始め, 離した)`
+    /// を 1 フレームずつ。境目は `text` の byte 位置で、その x に pointer を置く (`None` = 欄の右の外)。
+    fn mouse_then_type(select_all_on_focus: bool, steps: &[(Option<usize>, bool, bool)], shift_from: usize) -> String {
+        let mut host: UiHost<()> = UiHost::no_redraw();
+        let mut scene = Scene::new();
+        let screen = PhysicalSize { width: 800, height: 600 };
+        let rect = Rect { x: 10.0, y: 10.0, w: 200.0, h: 28.0 };
+        let style = TextInputStyle { select_all_on_focus, ..TextInputStyle::default() };
+        let out: Arc<Mutex<String>> = Arc::new(Mutex::new("abc あいう".into()));
+        let xs: Arc<Mutex<Vec<(usize, f32)>>> = Arc::default();
+        let mut run = |input: FrameInput| {
+            let (o, xs) = (out.clone(), xs.clone());
+            let text = out.lock().unwrap().clone();
+            host.frame(&mut (), &mut scene, screen, input, |(), ui| {
+                let ends = text.char_indices().map(|(i, _)| i).chain([text.len()]);
+                *xs.lock().unwrap() = ends.map(|i| (i, rect.x + style.pad_x + ui.measure_text(&text[..i], style.font_size))).collect();
+                ui.text_input_at("ti", rect, &text, &style, move |new| {
+                    *o.lock().unwrap() = new;
+                    Edit::mutate(|()| {})
+                });
+            });
+        };
+        run(FrameInput::default());
+        let mut held = false;
+        for (n, &(at, press, release)) in steps.iter().enumerate() {
+            let x = at.map_or(400.0, |at| xs.lock().unwrap().iter().find(|(i, _)| *i == at).unwrap().1 + 0.5);
+            held = (held || press) && !release;
+            run(FrameInput {
+                pointer: PointerFrame {
+                    pos: Some((x, 20.0)),
+                    primary_pressed: held,
+                    primary_just_pressed: press,
+                    primary_just_released: release,
+                    modifiers: Modifiers { shift: n >= shift_from, ..Default::default() },
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        }
+        run(FrameInput::default());
+        run(frame_with_keys(vec![key_pressed_text(PhysicalKey::Char('X'), "X")], Modifiers::default()));
+        out.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn click_places_caret() {
+        // 全選択しない欄は最初のクリックから、する欄は focus を取った後のクリックで。
+        assert_eq!(mouse_then_type(false, &[(Some(2), true, true)], 99), "abXc あいう");
+        assert_eq!(mouse_then_type(true, &[(Some(2), true, true)], 99), "X");
+        let twice = [(Some(10), true, true), (None, false, false), (Some(2), true, true)];
+        assert_eq!(mouse_then_type(true, &twice, 99), "abXc あいう");
+    }
+
+    #[test]
+    fn drag_selects_a_range() {
+        // 左→右、右→左、欄の外で離す (選択と focus が残る)。
+        assert_eq!(mouse_then_type(false, &[(Some(1), true, false), (Some(7), false, false), (Some(7), false, true)], 99), "aXいう");
+        assert_eq!(mouse_then_type(false, &[(Some(7), true, false), (Some(1), false, false), (Some(1), false, true)], 99), "aXいう");
+        assert_eq!(mouse_then_type(false, &[(Some(4), true, false), (None, false, false), (None, false, true)], 99), "abc X");
+    }
+
+    #[test]
+    fn shift_click_extends_and_double_click_selects_a_word() {
+        let far = [(Some(1), true, true), (None, false, false), (Some(3), true, true)];
+        assert_eq!(mouse_then_type(false, &far, 2), "aX あいう");
+        assert_eq!(mouse_then_type(false, &[(Some(7), true, true), (Some(7), true, true)], 99), "abc X");
+        assert_eq!(mouse_then_type(false, &[(Some(1), true, true), (Some(1), true, true)], 99), "X あいう");
     }
 
     /// Frame 1 (focus 取得 + 全選択 + typing_focus 立て) を回す helper。

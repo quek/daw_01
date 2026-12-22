@@ -11,7 +11,7 @@ use std::collections::HashSet;
 
 use common::lyric_text::{Alignment, UnitKind};
 use common::model::{ClipContent, MidiContent};
-use daw_ui_core::{Edit, Ui};
+use daw_ui_core::{Edit, TextInputStyle, Ui};
 use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent, ClipKey};
@@ -126,7 +126,8 @@ fn draw_sheet(app: &AppData, ui: &mut Ui<'_, AppData>, s: &Sheet<'_>, at: Rect) 
         let line = lines.get(i).copied().unwrap_or("");
         ui.label_at(("lyric_sheet_num", s.clip.clip_id, i), &if i < lines.len() { format!("{}", i + 1) } else { "+".into() }, at.x, y + 7.0, FONT, p.text_dim);
         let rect = Rect { x: at.x + NUM_W, y: y + 2.0, w: input_w, h: ROW_H - 4.0 };
-        let style = ui.text_input_style();
+        // 長い行の一部を直す欄なので、クリックで全選択せず、その位置にカーソルを置く。Enter で確定して抜ける。
+        let style = TextInputStyle { select_all_on_focus: false, blur_on_enter: true, ..ui.text_input_style() };
         let resp = ui.text_input_at(("lyric_sheet_line", s.clip.clip_id, i), rect, line, &style, |_| Edit::mutate(|_: &mut AppData| {}));
         if (resp.committed || resp.blurred)
             && let Some(new) = resp.committed_text
