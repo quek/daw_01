@@ -68,13 +68,25 @@ DAW 本体の画面に透過で重ね、その画面をオフラインで書き�
 - 目印: モード中はキャンバス (書き出される範囲) の外周を描く。キャンバスいっぱいの Transform の枠は窓の縁に
   重なって見えにくい (ハンドルも縁)。
 
-### P3 — 画面の書き出し
+### P3 — 画面の書き出し (2026-12-22 実装)
 
-- 書き出し中は main の Renderer (UI の texture が有効な Device) で、プロジェクト解像度の UI を
-  `composite_scene_to_texture` に描き、readback して今のエンコーダに渡す。音は先に `ExportWav` で書く。
-- 再生ヘッドは書き出しの時刻に置き、スクロールの追従は live の再生と同じ経路で動かす。UI の状態は
-  書き出しを始めた時点のもの。
-- 「書き出しと同じ大きさで表示」の切り替え。
+- 入口: File → Export Screen Video... (映像の書き出し設定を「DAW の画面ごと書き出す」入りで開く)。
+  Export Video... の設定にも同じチェックがある。音は今までどおり先に `ExportWav` (sidecar 込み) で書き、
+  終わったら `AppData::start_video_stage` が画面ごとなら `TransportState::screen_export_request` を置く。
+- runner (`view/runner/screen_export.rs`) が要求を拾い、窓の 1 フレームあたり 60ms ぶん書き出しを進める。
+  1 フレーム = 書き出し用の `UiHost` (窓のものと別) でプロジェクト解像度の UI を組む → 映像トラックの絵を
+  上に重ねる → 窓の `Renderer::composite_scene_to_texture` → `Renderer::read_texture_rgba` (daw-ui に追加。
+  BGRA の surface は RGBA へ並べ替え) → `EncoderWorker`。UI が窓の device に上げた texture (サムネイル等) を
+  そのまま描けるので窓の renderer を使う。1080p で約 35 fps。
+- 映像トラックの絵は MP4 書き出しと同じ `export_layers::VideoLayers` (同期 decode・sidecar の変調 /
+  ランチャー)。MP4 書き出しもこれと `EncoderWorker` に載せ替えた (絵の出方を 2 本に割らない)。
+- 再生位置は各フレームの時刻に置き、`is_playing` を立てて `follow_playhead` を通す (追従スクロールは live と
+  同じ経路)。終わったら再生位置 / 再生中か / アレンジの横スクロールを戻す。書き出し中の窓は、いま書いた
+  フレームの縮小と進捗の modal だけ (`ui_ephemeral.capturing_screen` の間は書き出しの UI に modal を描かない)。
+- 書き出しサイズで表示: View → 書き出しサイズで表示 (`Ctrl+F12`、session-only)。窓の UI もプロジェクト解像度
+  で組み、合成した 1 枚 (popup は別の 1 枚) を窓に収める。pointer は UI の座標へ写し、IME の位置は窓へ戻す
+  (`view/runner/export_view.rs`)。
+- 未対応: メーター / スペクトラム等は書き出し中は動かない (live の値しか無い)。P4 の可視化が sidecar で埋める。
 
 ### P4 — 可視化 (ソノグラム・波形・スペクトラム・オシロ)
 

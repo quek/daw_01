@@ -222,7 +222,10 @@ impl TextureStore {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            // COPY_SRC: 合成した画を CPU へ読み戻す口 (`Renderer::read_texture_rgba`、DAW 画面の書き出し)。
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         // sampling 用 view (store の bind_group 内、 寿命 = entry と同じ)

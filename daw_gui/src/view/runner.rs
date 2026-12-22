@@ -33,6 +33,8 @@ use crate::video_compositor::CachedRingSlot;
 
 mod os_file_drag;
 mod preview_events;
+mod export_view;
+mod screen_export;
 mod wake;
 use crate::view::shortcuts::daw_shortcut_map;
 use daw_ui_platform::WinitWindow;
@@ -225,6 +227,8 @@ struct RunnerState {
     /// 本体の窓の配置編集モード (`ui_ephemeral.placement_edit` の間だけ pointer を受ける、
     /// `docs/plan_daw_screen_mv.md` P2)。
     screen_editor: crate::placement_edit::PlacementEditor,
+    /// 走っている画面ごとの書き出し (`docs/plan_daw_screen_mv.md` P3)。
+    screen_export: Option<screen_export::ScreenExport>,
     /// r.md #42: GPU 復旧の状態。`None` = 正常。
     gpu_recovery: Option<GpuRecovery>,
     /// main window の render error ログのレート制限 (秒 1 行 + 抑制件数)。
@@ -369,7 +373,7 @@ impl Runner {
         if !rs.app.ui_ephemeral.placement_edit && !rs.screen_editor.is_dragging() {
             return;
         }
-        let project_box = screen_project_box(rs);
+        let project_box = export_view::screen_project_box(rs);
         rs.screen_editor.pointer_moved(&rs.app, &self.proxy, cursor, project_box, rs.video_plan.selection.as_ref());
     }
 
@@ -386,7 +390,7 @@ impl Runner {
             return false;
         }
         if pressed && button == daw_ui_platform::MouseButton::Left {
-            let project_box = screen_project_box(rs);
+            let project_box = export_view::screen_project_box(rs);
             rs.screen_editor.pointer_pressed(&rs.app, &self.proxy, project_box, &rs.video_plan, true);
             rs.window.request_redraw();
         }
@@ -545,6 +549,7 @@ impl Runner {
             preview_upload_log_remaining: 60,
             preview_editor: crate::placement_edit::PlacementEditor::default(),
             screen_editor: crate::placement_edit::PlacementEditor::default(),
+            screen_export: None,
             gpu_recovery: None,
             render_error_log: RenderErrorLog::default(),
             preview_error_log: RenderErrorLog::default(),
@@ -1002,6 +1007,7 @@ impl Runner {
             if state.preview.is_some() || state.screen_compositor.is_some() {
                 Self::drive_video_plan(state);
             }
+            screen_export::drive(&mut state.screen_export, &mut state.app, &mut state.renderer);
 
             // preview 窓はここでは描かず、再描画を頼むだけにする。描くのは preview 自身の
             // `RedrawRequested` (`handle_preview_window_event`) だけ。winit (Wayland) は
@@ -1027,7 +1033,14 @@ impl Runner {
 
         let screen = state.renderer.size();
         state.scene.clear();
-        let input = state.input.take_input();
+        let exporting = state.screen_export.is_some();
+        // 書き出しサイズで表示: UI はプロジェクト解像度で組み、pointer を UI の座標へ写す (`export_view`)。
+        let export_view = (!exporting).then(|| export_view::ExportView::for_frame(&state.app, screen)).flatten();
+        let ui_screen = export_view.map_or(screen, |v| v.ui_size());
+        let mut input = state.input.take_input();
+        if let Some(v) = &export_view {
+            v.map_input(&mut input);
+        }
 
         // r.md #48: テーマの SSoT は `AppData.theme`。 UiHost へは **毎フレーム無条件に**
         // 同じ Arc を流し込む (同一なら no-op)。 こうしておけば「テーマを変えたのに
@@ -1062,13 +1075,21 @@ impl Runner {
         state.ui.frame_with_fonts(
             &mut state.app,
             &mut state.scene,
-            screen,
+            ui_screen,
             input,
             state.renderer.font_system_mut(),
             |app, ui| {
-                crate::view::root::build_root(app, ui, screen);
+                // 画面ごとの書き出し中は進捗の modal だけ (下に書いたフレームを敷く)。
+                if exporting {
+                    crate::view::export_overlay::draw(app, ui, screen);
+                } else {
+                    crate::view::root::build_root(app, ui, ui_screen);
+                }
             },
         );
+        if let Some(ex) = state.screen_export.as_ref() {
+            ex.draw_window_backdrop(&mut state.scene, screen);
+        }
 
         // undo bracket の寿命回収 (`view::scrub_gesture`): このフレームで所有者が
         // 自分を描き直さなかった (= 欄が画面から消えた) なら gesture を閉じる。
@@ -1079,20 +1100,8 @@ impl Runner {
 
         // 映像トラックを UI の上に重ねる (`docs/plan_daw_screen_mv.md` P1)。UI の後に push するので
         // 最前面に出て、入力は UI の widget にそのまま届く (= クリックは素通し)。
-        if gpu_live && let Some(compositor) = state.screen_compositor.as_mut() {
-            let composites = compositor.resolve(&state.video_plan);
-            let res = state.video_plan.project_resolution;
-            let project_box = crate::video_compositor::aspect_fit_rect(
-                (screen.width as f32, screen.height as f32),
-                (res.0 as f32, res.1 as f32),
-            );
-            compositor.draw(&mut state.renderer, &mut state.scene, &composites, &state.video_plan, project_box);
-            // 配置編集モード: 書き出される範囲の外周と、選択の枠とハンドル。
-            if state.app.ui_ephemeral.placement_edit {
-                let daw = &state.app.theme.daw;
-                crate::placement_edit::draw_canvas_frame(&mut state.scene, project_box, daw);
-                crate::placement_edit::draw_selection(&mut state.scene, &state.video_plan, project_box, daw);
-            }
+        if gpu_live && !exporting {
+            export_view::draw_screen_overlay(state, ui_screen);
         }
 
         // 子プロセス sync の pull 一本化 (docs/plan_arch_refactor.md §7.5): この frame の
@@ -1112,6 +1121,9 @@ impl Runner {
         // 1 段進める。
 
         if gpu_live {
+            if let Some(v) = &export_view {
+                v.present(&mut state.renderer, &mut state.scene, state.app.theme.core.window_bg);
+            }
             match state.renderer.render(&state.scene) {
                 Ok(()) => state.render_error_log.reset(),
                 Err(e) if e.is_device_lost() => device_lost = true,
@@ -1137,30 +1149,17 @@ impl Runner {
         state.app.sync_device_scopes(); // r.md #129: 開いている EQ Par のスペクトラム要求 (差分だけ送る)
 
         // IME 差分反映。
-        match (state.ime_enabled, state.ui.ime_request()) {
-            (false, Some(area)) => {
+        let ime_area = state.ui.ime_request().map(|a| export_view.map_or(a, |v| v.window_rect(a)));
+        if let Some(area) = ime_area {
+            if !state.ime_enabled {
                 state.window.set_ime_allowed(true);
-                state.window.set_ime_cursor_area(
-                    f64::from(area.x),
-                    f64::from(area.y),
-                    f64::from(area.w),
-                    f64::from(area.h),
-                );
                 state.ime_enabled = true;
             }
-            (true, Some(area)) => {
-                state.window.set_ime_cursor_area(
-                    f64::from(area.x),
-                    f64::from(area.y),
-                    f64::from(area.w),
-                    f64::from(area.h),
-                );
-            }
-            (true, None) => {
-                state.window.set_ime_allowed(false);
-                state.ime_enabled = false;
-            }
-            (false, None) => {}
+            let (x, y, w, h) = (f64::from(area.x), f64::from(area.y), f64::from(area.w), f64::from(area.h));
+            state.window.set_ime_cursor_area(x, y, w, h);
+        } else if state.ime_enabled {
+            state.window.set_ime_allowed(false);
+            state.ime_enabled = false;
         }
 
         // r.md #42: device lost を検出したらここで復旧を開始する (`state` の borrow を
@@ -1614,12 +1613,6 @@ impl Runner {
     }
 }
 
-/// 本体の窓でプロジェクトの縦横比に収めた箱 (重ね表示の描画と同じ計算)。
-fn screen_project_box(state: &RunnerState) -> (f32, f32, f32, f32) {
-    let size = state.renderer.size();
-    let res = state.video_plan.project_resolution;
-    crate::video_compositor::aspect_fit_rect((size.width as f32, size.height as f32), (res.0 as f32, res.1 as f32))
-}
 
 /// r.md #42: GPU 再初期化が [`GPU_RECOVERY_GIVEUP`] 以上失敗し続けたときに
 /// 「保存して再起動してください」 を伝える **OS 描画の**メッセージボックス。

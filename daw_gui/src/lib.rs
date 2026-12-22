@@ -82,6 +82,7 @@ pub mod import_video;
 pub mod libav_decoder;
 pub mod libav_encoder;
 pub mod render_video;
+pub(crate) mod export_layers;
 pub mod video_playback;
 pub mod video_playback_worker;
 pub mod job;

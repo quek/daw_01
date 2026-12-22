@@ -34,7 +34,7 @@ const PANEL_H: f32 = 248.0;
 /// Mp4 は範囲に加えて解像度 / fps の dropdown 行を最下段に持つので背が高い。
 /// dropdown の popup は panel 下端より下 (= 暗転 overlay、 widget 無し) に開くため、
 /// ボタン行を dropdown 行の **上** に置く (popup と button の z / 入力衝突を構造的に回避)。
-const PANEL_H_MP4: f32 = 258.0;
+const PANEL_H_MP4: f32 = 292.0;
 const PAD: f32 = 18.0;
 const ROW_H: f32 = 26.0;
 const FIELD_W: f32 = 130.0;
@@ -107,6 +107,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
     let is_mp4 = matches!(kind, ExportRangeKind::Mp4);
     let resolution = picker.resolution;
     let framerate = picker.framerate;
+    let screen = picker.screen;
     // 押せるプリセット (対象が実在するもの) を modal を組む前に解決しておく
     // (closure の中では `app` を借りたままにできないため)。
     let available: [bool; 4] = std::array::from_fn(|i| {
@@ -278,9 +279,20 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
                         app.handle_event(AppEvent::SetExportFramerate(f))
                     }));
                 }
+                // DAW の画面ごと書き出す (`docs/plan_daw_screen_mv.md` P3)。解像度の行の下。
+                screen_checkbox(ui, Rect { x: panel.x + PAD, y: dd_y + ROW_H + 8.0, w: PANEL_W - PAD * 2.0, h: ROW_H }, screen);
             }
         },
     );
+}
+
+/// 「DAW の画面ごと書き出す」のチェック (`docs/plan_daw_screen_mv.md` P3)。
+fn screen_checkbox(ui: &mut Ui<'_, AppData>, rect: Rect, screen: bool) {
+    ui.checkbox_at("exr_screen", rect, screen, "DAW の画面ごと書き出す", |on| {
+        Edit::mutate(move |app: &mut AppData| {
+            app.handle_event(AppEvent::VideoView(crate::event_video_view::VideoViewEvent::SetExportScreen(on)));
+        })
+    });
 }
 
 /// 1 行 = ラベル + scrubable な **小節.拍** フィールド + 単位ヒント。 内部値は拍

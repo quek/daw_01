@@ -15,4 +15,10 @@ pub enum VideoViewEvent {
     TogglePlacementEdit,
     /// 配置編集で、動画 / Transform 配置のトラックの絵をクリックした: そのトラックを選ぶ。
     SelectTrack(u32),
+    /// File → Export Screen Video...: 「DAW の画面ごと」を入れた状態で映像の書き出し設定を開く (P3)。
+    OpenScreenExport,
+    /// View → 書き出しサイズで表示 (P3)。
+    ToggleExportSizeView,
+    /// 映像の書き出し設定の「DAW の画面ごと書き出す」。
+    SetExportScreen(bool),
 }

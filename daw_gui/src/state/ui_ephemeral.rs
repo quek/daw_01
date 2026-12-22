@@ -56,6 +56,12 @@ pub struct UiEphemeral {
     /// 配置編集モード (`Alt+F12`、`docs/plan_daw_screen_mv.md` P2)。runner が本体の窓の pointer を
     /// 配置編集へ回す。session-only。
     pub placement_edit: bool,
+    /// 画面ごとの書き出しが書き出し用の UI を組んでいる最中 (進捗の modal など、書き出しに映さない
+    /// ものを描かない)。runner (`view::runner::screen_export`) がそのフレームの間だけ立てる。
+    pub capturing_screen: bool,
+    /// 書き出しサイズで表示 (`docs/plan_daw_screen_mv.md` P3): 窓の UI もプロジェクト解像度で組み、窓に
+    /// 収めて出す (画面ごとの書き出しと同じ配置で編集できる)。session-only。
+    pub export_size_view: bool,
     /// プロジェクトが切り替わるたびに +1 される世代印。
     ///
     /// GPU テクスチャ (`video_texture_cache` / `image_texture_cache`)・

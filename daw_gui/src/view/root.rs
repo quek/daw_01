@@ -230,7 +230,9 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     crate::view::chord_extract_modal::draw(app, ui, screen);
 
     // Overlay: WAV / Video export 中の進捗 + Cancel。app.cur.transport.export_stage を監視。
-    export_overlay::draw(app, ui, screen);
+    if !app.ui_ephemeral.capturing_screen {
+        export_overlay::draw(app, ui, screen);
+    }
 
     // Overlay: F1 ショートカット / マウス操作一覧。app.ui_prefs.is_help_open と
     // 同期。最前面に出すため他の modal / overlay より後に描く。
@@ -551,6 +553,7 @@ fn video_view_shortcuts(ui: &mut Ui<'_, AppData>) {
     on_shortcut(ui, "daw.toggle_preview_window", AppEvent::VideoView(V::TogglePreviewWindow));
     on_shortcut(ui, "daw.toggle_screen_overlay", AppEvent::VideoView(V::ToggleScreenOverlay));
     on_shortcut(ui, "daw.toggle_placement_edit", AppEvent::VideoView(V::TogglePlacementEdit));
+    on_shortcut(ui, "daw.toggle_export_size_view", AppEvent::VideoView(V::ToggleExportSizeView));
 }
 
 /// `name` の shortcut が押されたら `event` を発火する (`dispatch_shortcuts` で最も多い形)。

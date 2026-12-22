@@ -201,7 +201,7 @@ fn watchdog_suppressed_during_export_then_fires_after() {
     app.cur.transport.pending_video_export = Some(daw_gui::state::transport::PendingVideoExport {
         path: std::path::PathBuf::from("C:/out.mp4"),
         range_beats: None,
-        dims: ((1920, 1080), 30.0),
+        opts: daw_gui::state::transport::VideoExportOpts { resolution: (1920, 1080), framerate: 30.0, screen: false },
     });
     app.poll_state_roundtrip_watchdog(far_future());
     assert!(

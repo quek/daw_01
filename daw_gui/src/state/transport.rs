@@ -25,7 +25,7 @@ pub enum PendingRender {
     /// Export WAV の保存先を選んだ後 ([`crate::app::AppData::export_wav_to`])。
     Wav { path: std::path::PathBuf, range: Option<(f64, f64)> },
     /// Export Video の保存先を選んだ後 ([`crate::app::AppData::action_begin_export_mp4`])。
-    Video { output_path: std::path::PathBuf, range_beats: Option<(f64, f64)>, resolution: (u32, u32), framerate: f32 },
+    Video { output_path: std::path::PathBuf, range_beats: Option<(f64, f64)>, opts: VideoExportOpts },
     /// 範囲ラウドネス解析 ([`crate::app::AppData::begin_loudness_analysis`])。
     Loudness { range: Option<(f64, f64)> },
     /// Bounce In Place / with FX ([`crate::app::AppData::request_bounce`])。`label` = 発注した操作の履歴ラベル。
@@ -61,6 +61,29 @@ impl PendingRender {
     }
 }
 
+/// export ダイアログで選んだ映像の書き出し設定 (per-export。Song / preview には永続しない)。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VideoExportOpts {
+    /// 出力解像度 `(w, h)`。
+    pub resolution: (u32, u32),
+    pub framerate: f32,
+    /// DAW の画面ごと書き出す (`docs/plan_daw_screen_mv.md` P3)。`false` = 映像トラックだけ。
+    pub screen: bool,
+}
+
+/// DAW の画面ごとの書き出し (`docs/plan_daw_screen_mv.md` P3) の要求。音声の前段が終わったら
+/// [`crate::app::AppData::begin_screen_export`] が置き、runner (`view::runner::screen_export`) が拾って回す
+/// (UI を描くのは窓の renderer なので、AppData の handler からは始められない)。
+#[derive(Debug, Clone)]
+pub struct ScreenExportRequest {
+    pub project: common::protocol::ProjectKey,
+    pub path: std::path::PathBuf,
+    /// 前段が書いた音声 (隣に sidecar)。`None` = 映像だけ。
+    pub audio_wav: Option<std::path::PathBuf>,
+    pub range_beats: Option<(f64, f64)>,
+    pub opts: VideoExportOpts,
+}
+
 /// 1 ステップ video export の後段 ([`TransportState::pending_video_export`])。音声 render と
 /// 同時に立ち、`ExportWavComplete` でまとめて取り出す。
 #[derive(Debug, Clone)]
@@ -70,9 +93,7 @@ pub struct PendingVideoExport {
     /// **拍** レンジ `(start_beat, end_beat)`。`RenderConfig::with_range_beats` へ渡す (音声 temp WAV も
     /// 同じ窓に trim 済みなので A/V が揃う)。 `None` = 全曲。
     pub range_beats: Option<(f64, f64)>,
-    /// 出力解像度 `(w, h)` と fps。export ダイアログで選んだ per-export override (Song / preview には
-    /// 永続しない)。
-    pub dims: ((u32, u32), f32),
+    pub opts: VideoExportOpts,
 }
 
 /// r.md #129 (§11.1): GR を出す内蔵 device の GR 表示値 (**正の減衰量 dB**)。
@@ -256,6 +277,8 @@ pub struct TransportState {
     /// `ExportWavComplete` でこの設定の video export（+ WAV mux）を開始する。
     /// `None` = 音声レンダリング待ちでない。
     pub pending_video_export: Option<PendingVideoExport>,
+    /// 画面ごとの書き出しの要求 (runner が拾うまで)。
+    pub screen_export_request: Option<ScreenExportRequest>,
     /// 自動レンダリングした音声 temp WAV。video export 完了後に削除する。
     pub export_temp_wav: Option<std::path::PathBuf>,
     /// a WAV export request held while the plugin host reinitialises
@@ -295,6 +318,7 @@ impl TransportState {
             export_progress_at: None,
             export_cancel: None,
             pending_video_export: None,
+            screen_export_request: None,
             export_temp_wav: None,
             pending_export: None,
         }

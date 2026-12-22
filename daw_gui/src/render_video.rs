@@ -23,12 +23,10 @@
 //!   duration). Real-time hiccup acceptable for offline render.
 //! - wgpu sRGB linear blend (matches preview).
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use common::model::{ImageSourceId, Song, VideoSourceId};
-use common::tempo_map::TempoMap;
-use daw_ui_renderer::{OffscreenRenderer, Rect, RenderError, Scene, TextureHandle, TexturedQuad};
+use common::model::Song;
+use daw_ui_renderer::{OffscreenRenderer, RenderError, Scene};
 
 /// export 中の描画エラーをユーザー向けメッセージにする (r.md #42)。
 ///
@@ -43,8 +41,11 @@ fn export_error(e: &RenderError, frame_index: u64) -> String {
     }
 }
 
-use crate::launcher_time::RowTimeline;
-use crate::video_playback::VideoPlaybackEngine;
+
+/// 既定の映像 bitrate (bps)。~5 Mbit/s は 1080p の MV に十分 (YouTube にほぼ透明、約 40 MB / 分)。
+pub(crate) const DEFAULT_VIDEO_BITRATE: u32 = 5_000_000;
+/// 既定の AAC bitrate (bps)。YouTube / SoundCloud へ上げる音楽の定番。
+pub(crate) const DEFAULT_AUDIO_BITRATE: u32 = 192_000;
 
 /// Render configuration. All fields are derived from `Song` except
 /// `output_path` / `audio_wav_path` which the caller supplies from
@@ -94,8 +95,8 @@ impl<'a> RenderConfig<'a> {
             project_dir: None,
             output_path,
             audio_wav_path: None,
-            video_bitrate: 5_000_000,
-            audio_bitrate: 192_000,
+            video_bitrate: DEFAULT_VIDEO_BITRATE,
+            audio_bitrate: DEFAULT_AUDIO_BITRATE,
             range_beats: None,
             output_resolution: None,
             output_framerate: None,
@@ -189,87 +190,13 @@ pub fn render_mp4_cancellable(
         return Err(format!("invalid project bpm {}", cfg.song.bpm));
     }
 
-    // In-process libav encoder (NVENC H.264 + optional AAC) → mp4 mux,
-    // replacing the MF sink writer (docs/plan_video_export_libav.md). The
-    // audio spec is probed from the optional export WAV; its samples are
-    // streamed in after the video loop (the muxer interleaves by DTS).
-    let audio_spec = if let Some(wav_path) = cfg.audio_wav_path {
-        let spec = hound::WavReader::open(wav_path)
-            .map_err(|e| format!("open audio wav {}: {e}", wav_path.display()))?
-            .spec();
-        if spec.sample_format != hound::SampleFormat::Float || spec.bits_per_sample != 32 {
-            return Err(format!(
-                "audio wav must be PCM Float32 (got {:?} {}-bit)",
-                spec.sample_format, spec.bits_per_sample
-            ));
-        }
-        if spec.channels == 0 || spec.sample_rate == 0 {
-            return Err(format!(
-                "audio wav has invalid channels={} sample_rate={}",
-                spec.channels, spec.sample_rate
-            ));
-        }
-        Some(crate::libav_encoder::AudioSpec {
-            sample_rate: spec.sample_rate,
-            channels: spec.channels as u32,
-            bitrate: cfg.audio_bitrate,
-        })
-    } else {
-        None
-    };
-
-    // Encode on a dedicated worker thread so the GPU composite + readback of
-    // frame N+1 overlaps the NVENC encode + mux of frame N (Phase 2, daw_01
-    // side; the readback async-overlap itself awaits the gui_01 API). The libav
-    // encoder is not `Send`, so it is created and owned entirely on the worker —
-    // the main thread only ships RGBA buffers over a bounded channel (which also
-    // back-pressures if the encoder ever falls behind).
-    enum EncCmd {
-        Video(Vec<u8>),
-        FinishWithAudio(Option<PathBuf>),
-    }
-    let (cmd_tx, cmd_rx) = std::sync::mpsc::sync_channel::<EncCmd>(3);
-    let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
-    let enc_output = cfg.output_path.to_path_buf();
-    let video_bitrate = cfg.video_bitrate;
-    let enc_handle = std::thread::spawn(move || -> Result<(), String> {
-        let mut encoder = match crate::libav_encoder::LibavEncoder::new(
-            &enc_output,
-            out_w,
-            out_h,
-            framerate,
-            video_bitrate,
-            audio_spec,
-        ) {
-            Ok(e) => {
-                let _ = init_tx.send(Ok(()));
-                e
-            }
-            Err(e) => {
-                let _ = init_tx.send(Err(e.clone()));
-                return Err(e);
-            }
-        };
-        while let Ok(cmd) = cmd_rx.recv() {
-            match cmd {
-                EncCmd::Video(rgba) => encoder.push_video_rgba(&rgba)?,
-                EncCmd::FinishWithAudio(wav) => {
-                    if let Some(w) = wav {
-                        push_wav_audio(&mut encoder, &w)?;
-                    }
-                    return encoder.finish();
-                }
-            }
-        }
-        // Channel closed before a Finish command = user cancel: drop the
-        // encoder without writing the trailer.
-        Ok(())
-    });
-    // Surface a constructor failure (e.g. no usable encoder) before the loop.
-    init_rx
-        .recv()
-        .map_err(|_| "encoder thread died during init".to_string())?
-        .map_err(|e| format!("libav encoder init: {e}"))?;
+    let encoder = EncoderWorker::spawn(
+        cfg.output_path,
+        (out_w, out_h),
+        framerate,
+        (cfg.video_bitrate, cfg.audio_bitrate),
+        cfg.audio_wav_path,
+    )?;
 
     // OffscreenRenderer: own its wgpu device + pipelines independent
     // from the main daw_gui window. Canvas is exactly project
@@ -277,60 +204,6 @@ pub fn render_mp4_cancellable(
     let mut offscreen = OffscreenRenderer::new(out_w, out_h)
         .map_err(|e| format!("OffscreenRenderer::new({out_w}x{out_h}): {e:?}"))?;
     tracing::info!(out_w, out_h, "export: OffscreenRenderer created");
-    // Per-source GPU texture caches. Video texture is uploaded fresh
-    // each frame (= BGRA bytes from the CPU decoder); image texture is
-    // uploaded once at startup and reused for every frame the layer is
-    // visible.
-    let mut video_textures: HashMap<VideoSourceId, (TextureHandle, u32, u32)> = HashMap::new();
-    let mut image_textures: HashMap<ImageSourceId, crate::image_frames::ImageTextures> =
-        HashMap::new();
-
-    // docs/plan_image_overlay.md §P3: decode each project image once
-    // up-front (= keyed by ImageSourceId), upload to persistent
-    // wgpu textures (1 per frame for an animated image), then push a
-    // textured-quad per frame the image is visible. The typical MV has
-    // < 10 images, each < 4 MB at 1080p, so keeping all of them resident
-    // in GPU memory is fine.
-    for (image_source_id, source) in &cfg.song.media.image_sources {
-        let Some(abs) = source.path.resolve(cfg.project_dir) else {
-            tracing::warn!(
-                image_source_id,
-                path = ?source.path,
-                "image is project-relative but project_dir is None; skipping"
-            );
-            continue;
-        };
-        // decode は取り込み / preview と同じ口 (BGRA8 のフレーム列)。
-        match crate::image_frames::decode_image_pixels(&abs) {
-            Ok(pixels) => {
-                let frames = pixels
-                    .frames
-                    .iter()
-                    .map(|bgra| {
-                        let handle = offscreen.create_texture_bgra(pixels.width, pixels.height);
-                        offscreen.upload_texture_bgra(handle, bgra);
-                        handle
-                    })
-                    .collect();
-                image_textures.insert(
-                    *image_source_id,
-                    crate::image_frames::ImageTextures { frames, timing: pixels.timing },
-                );
-            }
-            Err(e) => tracing::warn!(
-                image_source_id,
-                path = %abs.display(),
-                error = %e,
-                "image decode failed; skipping layer"
-            ),
-        }
-    }
-
-    // In-process libav software decoder (docs/plan_video_export_libav.md
-    // Phase 3): decodes every source — incl. 10-bit H.264 / HEVC / AV1 — to
-    // BGRA8 with avcodec + swscale. Replaces the MF SW decode + ffmpeg.exe
-    // fallback, which silently dropped 10-bit video in the export's SW path.
-    let mut decoder = crate::libav_decoder::LibavVideoDecoder::new();
     // render only the chosen beat window (default = whole song).
     // `start_beat` becomes output frame 0; the audio WAV muxed in is already
     // trimmed to the same window starting at its own sample 0, so A/V stay
@@ -338,15 +211,14 @@ pub fn render_mp4_cancellable(
     // しないのが要点 — r.md #32、下記関数の doc 参照)。
     let (start_beat, end_beat) =
         resolve_render_window(cfg.range_beats, common::timing::song_end_beat(cfg.song));
-    // M2 (r.md #8): frame↔beat は tempo automation を積分する `TempoMap` で写像する
-    // (audio export・preview と同一)。 constant-bpm 換算のままだと SongTempo curve の
-    // ある曲で映像が tempo 積分済みの audio から drift する (A/V desync)。
-    let tempo_map = TempoMap::from_song(cfg.song);
-    // 映像 source 時間の写像はテンポカーブのある曲だけ表で引く (無い曲は定数 BPM の経路で、プレビューと同じ)。
-    let source_tempo = common::tempo_map::has_tempo_automation(cfg.song).then_some(&tempo_map);
-    let start_secs = tempo_map.beat_to_seconds(start_beat);
-    let window_seconds = tempo_map.beat_to_seconds(end_beat) - start_secs;
-    let total_frames = (window_seconds * f64::from(framerate)).ceil() as u64;
+    let mut layers = crate::export_layers::VideoLayers::new(
+        cfg.song,
+        cfg.project_dir,
+        cfg.audio_wav_path,
+        start_beat,
+        &mut offscreen,
+    );
+    let total_frames = frame_count(layers.window_seconds(end_beat), framerate);
     let mut scene = Scene::new();
     // Opaque black backdrop — matches the pre-P2 CPU path (= the canvas
     // was cleared to (0,0,0,255) before any blit). Letterboxed video
@@ -368,36 +240,7 @@ pub fn render_mp4_cancellable(
     // submitted readback (its GPU copy ran during iteration N-1). We submit
     // frame N without blocking, then collect N-1 and hand it to the encode
     // worker. So composite+submit(N) ∥ GPU readback(N-1) ∥ worker encode(N-2)
-    // overlap — a 3-stage pipeline with the Phase 2a encode worker.
-    // docs/plan_modulation.md §7: load the baked modulation env sidecar written
-    // next to the audio WAV, so visual modulation renders the same as the live
-    // preview. Absent / unreadable → empty (no modulation, curve/base only).
-    let mod_sidecar = cfg
-        .audio_wav_path
-        .map(common::mod_sidecar::ModEnvSidecar::sidecar_path)
-        .and_then(|p| common::mod_sidecar::ModEnvSidecar::read(&p).ok())
-        .unwrap_or_default();
-    let mut mod_plane_buf = common::mod_plane::ModPlane::default();
-    // r.md #87 §3.6: 音声書き出しが焼いた **行ごとの走行状態の遷移列** を読む。
-    // フォローアクションでどこの列へ移ったかを決めているのは daw_audio の
-    // `LauncherRuntime` で、GUI 側に同じ式は無い。これを差さないと
-    // 「音は Scene2 へ移ったのに絵は Scene1 を延々ループ」になる。
-    // 無い / 読めない (単体 WAV 書き出し・クリップ bounce は `.launcher` を
-    // 書かない) → 空 = 走行状態なしで、下の `RowTimeline` が `Song.launcher`
-    // (= 範囲の先頭で一斉に撃った状態) へ倒れる = 従来と同じ絵。
-    let launcher_sidecar = cfg
-        .audio_wav_path
-        .map(common::launcher_sidecar::LauncherSidecar::sidecar_path)
-        .and_then(|p| common::launcher_sidecar::LauncherSidecar::read(&p).ok())
-        .unwrap_or_default();
-    // フレームごとに使い回す 2 本 (sidecar の行状態 → `RowTimeline` の入力形)。
-    let mut launcher_states_buf: Vec<common::launcher_sidecar::LauncherRowState> = Vec::new();
-    let mut launcher_rows_buf: Vec<crate::launcher_time::RunningRow> = Vec::new();
-    // トラック映像効果の GPU 実行基盤 (preview と同一の VideoFxEngine)。
-    // pipeline cache + ping-pong pool を frame 跨ぎ保持。export 終了で offscreen
-    // と共に drop (= pool target も解放)。
-    let mut fx_engine = crate::video_fx::VideoFxEngine::new();
-
+    // overlap — a 3-stage pipeline with the encode worker.
     let mut pending = None;
     for frame_index in 0..total_frames {
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
@@ -409,51 +252,21 @@ pub fn render_mp4_cancellable(
         // Output frame 0 maps to `start_beat` (= the window origin), so a
         // range export starts compositing at the chosen position.
         let frame_seconds = frame_index as f64 / f64::from(framerate);
-        let playhead_beat = tempo_map.seconds_to_beat(start_secs + frame_seconds);
-        // docs/plan_modulation.md §7: sample the baked follower envelopes at
-        // this frame's beat (step / sample-and-hold), same composition as live.
-        mod_sidecar.sample_at(playhead_beat, &mut mod_plane_buf);
-        // r.md #87 (計画書 Q9 / §2.5): 書き出しは「範囲の先頭で今の `Track.launcher`
-        // を一斉に撃った」状態から始まり、以降はフォローアクションが決定的に進む。
-        // その遷移列は sidecar が持っているので、このフレームの拍で差す
-        // (= 音と絵が同じ 1 本の走行を見る)。sidecar が空なら `running` も空で、
-        // `RowTimeline` は `origin_beat = start_beat` + `Song.launcher` へ倒れる。
-        launcher_sidecar.sample_at(playhead_beat, &mut launcher_states_buf);
-        launcher_rows_buf.clear();
-        launcher_rows_buf.extend(
-            launcher_states_buf.iter().copied().map(crate::launcher_time::RunningRow::from),
-        );
-        let rows = RowTimeline::with_running(start_beat, playhead_beat, &launcher_rows_buf);
         scene.primitives.clear();
-        build_frame_scene(
-            cfg.song,
-            cfg.project_dir,
-            &mut decoder,
-            &mut offscreen,
-            &mut fx_engine,
-            &mut video_textures,
-            &image_textures,
-            &rows,
-            source_tempo,
-            start_secs + frame_seconds,
-            mod_plane_buf.as_ref(),
-            out_w,
-            out_h,
-            &mut scene,
-        );
+        layers.push_frame(cfg.song, cfg.project_dir, &mut offscreen, frame_seconds, (out_w, out_h), &mut scene);
         // Submit frame N's composite + readback without blocking (poll せず即
         // return)。reusing `scene` next iteration is fine — submit captures it.
         let next = offscreen
             .submit_readback(&scene)
             .map_err(|e| export_error(&e, frame_index))?;
         // Collect + hand off the previous frame (its GPU readback overlapped
-        // this iteration's composite). A send error means the encode worker
-        // died mid-stream; its real error is surfaced by `join` below.
+        // this iteration's composite). A push failure means the encode worker
+        // died mid-stream; its real error is surfaced by `finish` below.
         if let Some(prev) = pending.take() {
             let rgba = offscreen
                 .finish_readback(prev)
                 .map_err(|e| export_error(&e, frame_index))?;
-            if cmd_tx.send(EncCmd::Video(rgba)).is_err() {
+            if !encoder.push(rgba) {
                 break;
             }
         }
@@ -466,45 +279,145 @@ pub fn render_mp4_cancellable(
         let rgba = offscreen
             .finish_readback(prev)
             .map_err(|e| export_error(&e, total_frames.saturating_sub(1)))?;
-        let _ = cmd_tx.send(EncCmd::Video(rgba));
+        encoder.push(rgba);
     }
 
     // Release every cached GPU texture before `offscreen` drops (cancel /
     // 正常終了の両方で実行)、 wgpu device shutdown がクリーンな texture store
     // を見るように。
-    for (_, (handle, _, _)) in video_textures.drain() {
-        offscreen.destroy_texture(handle);
-    }
-    for (_, textures) in image_textures.drain() {
-        for handle in textures.frames {
-            offscreen.destroy_texture(handle);
-        }
-    }
+    layers.release(&mut offscreen);
 
     if cancelled {
-        // partial mp4 は finalize せず破棄する（trailer 未書き込み = 壊れた
-        // 中途ファイルを残さない）。worker は channel close で encoder を drop
-        // （trailer なし）→ join 後に削除。
-        drop(cmd_tx);
-        let _ = enc_handle.join();
-        let _ = std::fs::remove_file(cfg.output_path);
+        encoder.cancel(cfg.output_path);
         return Err("export cancelled".to_string());
     }
-
-    // Normal end: tell the worker to stream the WAV audio into the AAC encoder
-    // and write the mp4 trailer, then join and propagate any encode error.
-    let audio_wav = cfg.audio_wav_path.map(Path::to_path_buf);
-    let _ = cmd_tx.send(EncCmd::FinishWithAudio(audio_wav));
-    drop(cmd_tx);
-    enc_handle
-        .join()
-        .map_err(|_| "encoder thread panicked".to_string())?
-        .map_err(|e| format!("export encode: {e}"))?;
+    encoder.finish(cfg.audio_wav_path)?;
 
     on_progress(total_frames, total_frames);
     Ok(RenderStats {
         frames_written: total_frames,
         output_path: cfg.output_path.to_path_buf(),
+    })
+}
+
+/// 書き出し窓の秒数を出力フレーム数にする (端数は 1 フレームに切り上げる)。
+pub(crate) fn frame_count(window_seconds: f64, framerate: f32) -> u64 {
+    (window_seconds * f64::from(framerate)).ceil().max(0.0) as u64
+}
+
+/// 映像の encode と mux を別スレッドで回す口 (in-process libav: NVENC H.264 + 任意で AAC → mp4、
+/// docs/plan_video_export_libav.md)。フレーム N+1 の合成 / 読み戻しとフレーム N の encode を重ねる。
+/// libav の encoder は `Send` でないので、作るのも持つのも worker 側で、呼び出し側は RGBA を
+/// 有界 channel で渡すだけ (encoder が遅れたら channel が背圧をかける)。
+pub(crate) struct EncoderWorker {
+    tx: std::sync::mpsc::SyncSender<EncCmd>,
+    handle: std::thread::JoinHandle<Result<(), String>>,
+}
+
+enum EncCmd {
+    Video(Vec<u8>),
+    FinishWithAudio(Option<PathBuf>),
+}
+
+impl EncoderWorker {
+    /// encoder を作って worker を起こす。`audio_wav` (PCM Float32) があれば AAC の spec をそこから取る
+    /// (中身は [`Self::finish`] で流す)。`bitrates` = (映像, 音声) bps。
+    pub(crate) fn spawn(
+        output: &Path,
+        (out_w, out_h): (u32, u32),
+        framerate: f32,
+        (video_bitrate, audio_bitrate): (u32, u32),
+        audio_wav: Option<&Path>,
+    ) -> Result<Self, String> {
+        let audio_spec = audio_wav.map(|w| probe_audio_spec(w, audio_bitrate)).transpose()?;
+        let (tx, rx) = std::sync::mpsc::sync_channel::<EncCmd>(3);
+        let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
+        let enc_output = output.to_path_buf();
+        let handle = std::thread::spawn(move || -> Result<(), String> {
+            let made = crate::libav_encoder::LibavEncoder::new(
+                &enc_output,
+                out_w,
+                out_h,
+                framerate,
+                video_bitrate,
+                audio_spec,
+            );
+            let _ = init_tx.send(made.as_ref().map(|_| ()).map_err(Clone::clone));
+            run_encoder(made?, &rx)
+        });
+        // Surface a constructor failure (e.g. no usable encoder) before the loop.
+        init_rx
+            .recv()
+            .map_err(|_| "encoder thread died during init".to_string())?
+            .map_err(|e| format!("libav encoder init: {e}"))?;
+        Ok(Self { tx, handle })
+    }
+
+    /// 1 フレーム (RGBA8、行 stride `width * 4`) を渡す。worker が死んでいたら `false`
+    /// (本当のエラーは [`Self::finish`] が返す)。
+    pub(crate) fn push(&self, rgba: Vec<u8>) -> bool {
+        self.tx.send(EncCmd::Video(rgba)).is_ok()
+    }
+
+    /// 音声を流して trailer を書き、worker の終わりを待つ。
+    pub(crate) fn finish(self, audio_wav: Option<&Path>) -> Result<(), String> {
+        let _ = self.tx.send(EncCmd::FinishWithAudio(audio_wav.map(Path::to_path_buf)));
+        drop(self.tx);
+        self.handle
+            .join()
+            .map_err(|_| "encoder thread panicked".to_string())?
+            .map_err(|e| format!("export encode: {e}"))
+    }
+
+    /// 中止: trailer を書かずに encoder を捨て、途中の mp4 を消す (壊れた中途ファイルを残さない)。
+    pub(crate) fn cancel(self, output: &Path) {
+        drop(self.tx);
+        let _ = self.handle.join();
+        let _ = std::fs::remove_file(output);
+    }
+}
+
+/// encoder worker の本体: フレームを encode し、Finish で音声を流して trailer を書く。
+/// Finish の前に channel が閉じたら中止で、trailer を書かずに encoder を捨てる。
+fn run_encoder(
+    mut encoder: crate::libav_encoder::LibavEncoder,
+    rx: &std::sync::mpsc::Receiver<EncCmd>,
+) -> Result<(), String> {
+    while let Ok(cmd) = rx.recv() {
+        match cmd {
+            EncCmd::Video(rgba) => encoder.push_video_rgba(&rgba)?,
+            EncCmd::FinishWithAudio(wav) => {
+                if let Some(w) = wav {
+                    push_wav_audio(&mut encoder, &w)?;
+                }
+                return encoder.finish();
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 書き出し WAV の spec を AAC の入力 spec にする (PCM Float32 だけを受ける)。
+fn probe_audio_spec(wav_path: &Path, bitrate: u32) -> Result<crate::libav_encoder::AudioSpec, String> {
+    let spec = hound::WavReader::open(wav_path)
+        .map_err(|e| format!("open audio wav {}: {e}", wav_path.display()))?
+        .spec();
+    if spec.sample_format != hound::SampleFormat::Float || spec.bits_per_sample != 32 {
+        return Err(format!(
+            "audio wav must be PCM Float32 (got {:?} {}-bit)",
+            spec.sample_format, spec.bits_per_sample
+        ));
+    }
+    if spec.channels == 0 || spec.sample_rate == 0 {
+        return Err(format!(
+            "audio wav has invalid channels={} sample_rate={}",
+            spec.channels, spec.sample_rate
+        ));
+    }
+    Ok(crate::libav_encoder::AudioSpec {
+        sample_rate: spec.sample_rate,
+        channels: u32::from(spec.channels),
+        bitrate,
     })
 }
 
@@ -544,191 +457,6 @@ pub struct RenderStats {
     pub output_path: PathBuf,
 }
 
-/// Build the `Scene` for one output frame by walking active video +
-/// image layers and pushing one textured-quad per layer. 「どの行が今
-/// 何を映すか」は `rows` ([`RowTimeline`]) が解く — preview と同じ 1 本
-/// (r.md #87)。Bottom-up
-/// order (= `active_*_sources_at` returns `z_index` ascending) drives
-/// gui_01's call-order interleave so the top track wins at
-/// `alpha = 1.0` and crossfades blend at intermediate alphas. Image
-/// rotation is preserved through `TexturedQuad.rotation_radians`
-/// (gui_01 #047) so the export now matches preview rotation byte-for-
-/// byte.
-#[allow(clippy::too_many_arguments)]
-fn build_frame_scene(
-    song: &Song,
-    project_dir: Option<&Path>,
-    decoder: &mut crate::libav_decoder::LibavVideoDecoder,
-    offscreen: &mut OffscreenRenderer,
-    fx_engine: &mut crate::video_fx::VideoFxEngine,
-    video_textures: &mut HashMap<VideoSourceId, (TextureHandle, u32, u32)>,
-    image_textures: &HashMap<ImageSourceId, crate::image_frames::ImageTextures>,
-    rows: &RowTimeline<'_>,
-    source_tempo: Option<&TempoMap>,
-    playhead_secs: f64,
-    mod_plane: common::mod_plane::ModPlaneRef<'_>,
-    out_w: u32,
-    out_h: u32,
-    scene: &mut Scene,
-) {
-    // 前 frame の効果 target を解放 (前 frame は submit_readback で sample 済み)。
-    // 今 frame の apply_chain が同寸でも別 target を払い出し、レイヤー間衝突を防ぐ。
-    fx_engine.end_frame(offscreen);
-    // 時間系効果の P.time（秒）。preview と同じ song 時間 (tempo 積分済み、
-    // caller の frame→秒がそのまま真値) を渡して時間系効果も一致させる。
-    fx_engine.set_time(playhead_secs as f32);
-    // 動画 / PiP 画像 / テキストを owning track
-    // ごとに 1 枚へ合成する (preview と同一の per-track composite。byte parity)。各 track の
-    // 視覚アイテムを bucket に集め、track 順 (z 順) に共通の composite_and_place で描く。
-    use crate::group_compose::CompositeItem;
-    let canvas = (out_w.max(1) as f32, out_h.max(1) as f32);
-    let mut buckets: HashMap<u32, Vec<CompositeItem>> = HashMap::new();
-
-    // 動画フレーム (in-process libav software decode → BGRA texture) → owning track bucket。
-    let video_layers = VideoPlaybackEngine::active_sources_with_tempo(song, source_tempo, rows);
-    for layer in video_layers {
-        let Some(path) =
-            song.media.video_sources.get(&layer.video_source_id).and_then(|s| s.path.resolve(project_dir))
-        else {
-            continue;
-        };
-        // decode errors はログのみ (黙って黒くしない。10-bit で MF/ffmpeg.exe が踏んだ罠)。
-        let frame = match decoder.decode_at(layer.video_source_id, &path, layer.source_micros) {
-            Ok(f) => f,
-            Err(e) => {
-                tracing::warn!(
-                    video_source_id = layer.video_source_id,
-                    source_micros = layer.source_micros,
-                    error = %e,
-                    "export: video decode failed; layer skipped"
-                );
-                continue;
-            }
-        };
-        let (bgra, width, height) = (&frame.bgra, frame.width, frame.height);
-        // Get-or-create the per-source BGRA texture, recreating on dimension change。
-        let recreate = match video_textures.get(&layer.video_source_id) {
-            Some((_, w, h)) => *w != width || *h != height,
-            None => true,
-        };
-        if recreate {
-            if let Some((old, _, _)) = video_textures.remove(&layer.video_source_id) {
-                offscreen.destroy_texture(old);
-            }
-            let handle = offscreen.create_texture_bgra(width, height);
-            video_textures.insert(layer.video_source_id, (handle, width, height));
-        }
-        let texture = video_textures
-            .get(&layer.video_source_id)
-            .map(|(h, _, _)| *h)
-            .expect("just inserted");
-        offscreen.upload_texture_bgra(texture, bgra);
-        let dest = crate::group_compose::aspect_fit_norm(canvas, (width as f32, height as f32));
-        buckets.entry(layer.owning_track_id).or_default().push(CompositeItem::Quad {
-            texture,
-            dest,
-            alpha: layer.alpha,
-            rotation_radians: 0.0,
-            flip_h: false,
-            flip_v: false,
-        });
-    }
-
-    // active visual groups (preview と同一 gate `active_visual_groups`、SSoT)。
-    // mod_plane は render_mp4 が baked env sidecar から sample (空 = 変調なし)。
-    let active_groups = crate::group_compose::active_visual_groups(song, rows, mod_plane);
-
-    // PiP 画像 → 親が active group ならその group bucket へ吸収、さもなくば owning track bucket。
-    let image_layers =
-        crate::image_compose::active_image_sources_at(song, rows, mod_plane, source_tempo);
-    for layer in image_layers {
-        // アニメーション画像はイベント開始からの経過秒でフレームを選ぶ (preview と同じ)。
-        let Some(texture) =
-            image_textures.get(&layer.image_source_id).and_then(|t| t.handle_at(layer.anim_secs))
-        else {
-            continue; // not decoded / failed import
-        };
-        let target_track = song
-            .track_by_id(layer.owning_track_id)
-            .and_then(|t| t.parent_group_id)
-            .filter(|g| active_groups.contains_key(g))
-            .unwrap_or(layer.owning_track_id);
-        buckets.entry(target_track).or_default().push(CompositeItem::Quad {
-            texture,
-            dest: (layer.x, layer.y, layer.w, layer.h),
-            alpha: layer.alpha,
-            rotation_radians: layer.rotation_radians,
-            flip_h: layer.flip_h,
-            flip_v: layer.flip_v,
-        });
-    }
-
-    // テキスト → owning track bucket (合成画に焼き込んで track 効果を乗せる)。
-    let text_layers = crate::text_compose::active_text_sources_at(song, rows, mod_plane);
-    for tf in text_layers {
-        buckets.entry(tf.owning_track_id).or_default().push(CompositeItem::Text(tf));
-    }
-
-    // track 順 (bottom→top = rev) に共通 composite_and_place で描く (preview と同一 SSoT、
-    // byte parity)。export は選択オーバーレイ無し。
-    let project_box = (0.0, 0.0, out_w as f32, out_h as f32);
-    for track in song.tracks.iter().rev() {
-        let items = buckets.remove(&track.id).unwrap_or_default();
-        if items.is_empty() {
-            continue; // export は overlay 不要なので空 bucket は skip。
-        }
-        // 配置 transform は Transform device から解決（preview と同一 SSoT）。
-        let transform = crate::video_fx::resolve_track_transform(song, track, rows, mod_plane);
-        let fx = crate::video_fx::resolve_track_effects(song, track, rows, mod_plane);
-        let tc = crate::group_compose::TrackComposite {
-            track_id: track.id,
-            items,
-            transform,
-            fx,
-            selected: false,
-        };
-        crate::group_compose::composite_and_place(
-            &tc,
-            project_box,
-            (out_w, out_h),
-            offscreen,
-            fx_engine,
-            scene,
-        );
-    }
-
-    // マスター映像チェーン。全トラック合成後の scene を 1 枚の master
-    // canvas へ集約 → master fx をチェーン順適用 → scene を master 1 quad で置換（preview と
-    // 同一 SSoT）。空なら何もしない。
-    let master_fx = crate::video_fx::resolve_master_effects(song, rows, mod_plane);
-    if !master_fx.is_empty() {
-        match offscreen.composite_scene_to_texture(scene, out_w, out_h) {
-            Ok(handle) => {
-                let handle = fx_engine.apply_chain(
-                    offscreen,
-                    handle,
-                    out_w,
-                    out_h,
-                    &master_fx,
-                    crate::video_fx::MASTER_CHAIN_KEY,
-                );
-                scene.primitives.clear();
-                scene.push_textured_quad(TexturedQuad {
-                    rect: Rect::new(0.0, 0.0, out_w as f32, out_h as f32),
-                    texture: handle,
-                    alpha: 1.0,
-                    uv_min: (0.0, 0.0),
-                    uv_max: (1.0, 1.0),
-                    clip_rect: None,
-                    rotation_radians: 0.0,
-                    rotation_pivot: None,
-                });
-            }
-            Err(e) => tracing::warn!(error = %e, "master 映像 composite 失敗 (export)"),
-        }
-    }
-}
-
 /// 書き出す拍窓 `[start_beat, end_beat)` を解決する。output frame 0 が
 /// `start_beat` に対応し、muxed audio WAV も同じ窓に trim 済みなので A/V が揃う。
 ///
@@ -746,7 +474,7 @@ fn build_frame_scene(
 /// (content は beat 260 まで在るのに映像が 24s で凍結)。
 ///
 /// `None` は全曲 = `[0, song_end_beat)` (`common::timing::song_end_beat`)。
-fn resolve_render_window(range_beats: Option<(f64, f64)>, song_end_beat: f64) -> (f64, f64) {
+pub(crate) fn resolve_render_window(range_beats: Option<(f64, f64)>, song_end_beat: f64) -> (f64, f64) {
     // 負値・NaN/Inf を 0 に潰す (GUI も検証済みだが防御)。`f64::max` は
     // 非 NaN 側を返すので NaN.max(0.0) == 0.0。
     let sane = |b: f64| if b.is_finite() { b.max(0.0) } else { 0.0 };

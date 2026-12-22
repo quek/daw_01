@@ -12,6 +12,20 @@ impl AppData {
             VideoViewEvent::ToggleScreenOverlay => self.toggle_screen_overlay(),
             VideoViewEvent::TogglePlacementEdit => self.toggle_placement_edit(),
             VideoViewEvent::SelectTrack(track_id) => self.select_track(track_id),
+            VideoViewEvent::ToggleExportSizeView => {
+                let on = !self.ui_ephemeral.export_size_view;
+                self.ui_ephemeral.export_size_view = on;
+                self.ui_ephemeral.status_message =
+                    if on { "書き出しサイズで表示: ON" } else { "書き出しサイズで表示: OFF" }.into();
+            }
+            VideoViewEvent::OpenScreenExport => {
+                self.open_export_range_picker_with(crate::app::ExportRangeKind::Mp4, true);
+            }
+            VideoViewEvent::SetExportScreen(on) => {
+                if let Some(p) = self.ui_ephemeral.export_range_picker.as_mut() {
+                    p.screen = on;
+                }
+            }
         }
     }
 
@@ -53,5 +67,30 @@ impl AppData {
             self.ui_ephemeral.placement_edit = false;
         }
         self.persist_app_config();
+    }
+
+    /// 画面ごとの書き出しの後段を runner へ渡す (`docs/plan_daw_screen_mv.md` P3)。音声の前段が終わったところ
+    /// (`ExportWavComplete`) から呼ぶ。進捗 / 完了は runner が `ExportProgress` / `ExportFinished` で返す。
+    pub(crate) fn begin_screen_export(
+        &mut self,
+        path: std::path::PathBuf,
+        audio_wav: Option<std::path::PathBuf>,
+        range_beats: Option<(f64, f64)>,
+        opts: crate::state::transport::VideoExportOpts,
+    ) {
+        if self.cur.transport.export_stage.is_some() {
+            self.ui_ephemeral.status_message = "Video export を実行中です".into();
+            return;
+        }
+        self.cur.transport.export_cancel = Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        self.cur.transport.export_stage = Some(crate::app::ExportStage::VideoRender { done: 0, total: 0 });
+        self.ui_ephemeral.status_message = format!("画面の書き出し開始: {}", path.display());
+        self.cur.transport.screen_export_request = Some(crate::state::transport::ScreenExportRequest {
+            project: self.pk(),
+            path,
+            audio_wav,
+            range_beats,
+            opts,
+        });
     }
 }

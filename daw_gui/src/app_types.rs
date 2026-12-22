@@ -772,6 +772,8 @@ pub struct ExportRangePicker {
     /// video export の出力フレームレート。 picker を開いた時点で
     /// `Song.video_framerate` を seed し、 dropdown で変更する。 `Wav` では未使用。
     pub framerate: f32,
+    /// DAW の画面ごと書き出すか (`docs/plan_daw_screen_mv.md` P3)。`Mp4` だけ。
+    pub screen: bool,
 }
 
 /// クリップ 1 つの住所。**daw_gui 独自の index ベース `ClipRef` は廃止**し、
@@ -1331,8 +1333,7 @@ pub enum FileDialogKind {
     /// `(w, h)` と fps (= picker で選んだ per-export override)。
     ExportMp4 {
         range_beats: Option<(f64, f64)>,
-        resolution: (u32, u32),
-        framerate: f32,
+        opts: crate::state::transport::VideoExportOpts,
     },
     /// WAV 書き出し。 レンジピッカーで選んだ書き出し窓 (**拍**)。 `None` = 全曲。
     /// 拍→サンプル換算は daw_audio 側 SSoT が行う (r.md #54)。
