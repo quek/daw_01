@@ -25,11 +25,10 @@ pub(super) fn on_escape(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
 
         // ---- per-frame emit していた session: anchor へ戻す ----
         if let Some(tv) = state.track_volume_drag.take() {
-            let amp = MeterScale::default().frac_to_amp(tv.anchor_volume.clamp(0.0, 1.0));
-            let track = tv.track_id;
-            edits.push(Edit::mutate(move |app: &mut AppData| {
-                app.handle_event(AppEvent::SetTrackVolume { track, amp });
-            }));
+            // 動かしていなければ何も流していない (書き戻すと undo が 1 step 増えることがある)。
+            if tv.value != tv.initial {
+                edits.push(header_fader::set_volume(tv.track_id, tv.initial));
+            }
         }
         if let Some(rd) = state.automation_lane_resize_drag.take() {
             edits.push(Edit::mutate(move |app: &mut AppData| {

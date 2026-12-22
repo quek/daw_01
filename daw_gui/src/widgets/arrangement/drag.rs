@@ -11,7 +11,7 @@ pub(super) fn advance(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     emit_row_height(ui, f);
     emit_header_w(ui, f);
     emit_playhead(ui, f);
-    emit_track_volume(ui, f);
+    header_fader::advance(ui, f);
 }
 
 /// release フレームで winit が pointer を press 位置へ巻き戻す現象への対処。
@@ -43,7 +43,7 @@ pub(super) fn accept_release_pos(is_release: bool, axes: RewindAxes) -> bool {
     }
 }
 
-/// 14 個の session の `last_mouse` / `last_alt` / `last_ctrl` / `last_shift` を更新する。
+/// 音量フェーダー ([`header_fader::advance`]) 以外の 13 個の session の `last_mouse` / `last_alt` / `last_ctrl` / `last_shift` を更新する。
 ///
 /// drag 中なら continuation frame で `last_mouse` / `last_alt` (および各 drag の last_*) を
 /// update。 **release frame の `last_alt` は update しない** — 同 frame に
@@ -54,7 +54,7 @@ pub(super) fn accept_release_pos(is_release: bool, axes: RewindAxes) -> bool {
 /// ように見える)。 その判定 (`accept_release_pos`) の **軸は対象ごとに 4 通りに割れている**
 /// ので、 `RewindAxes` で受ける。 規則自体は 1 つも変えていない。
 ///
-/// `ui.widget_state(f.wid)` を 1 度だけ取り、 その `&mut ArrangementState` で 14 個を順に
+/// `ui.widget_state(f.wid)` を 1 度だけ取り、 その `&mut ArrangementState` で 13 個を順に
 /// 処理する。 **`push_edit` をこのブロック内で呼ばない** (borrow が閉じていない)。
 #[allow(clippy::too_many_lines)]
 fn update_sessions(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
@@ -128,11 +128,6 @@ fn update_sessions(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
         if accept_release_pos(is_release, RewindAxes::X { cur: px, anchor: tr.anchor_mouse_x }) {
             tr.last_mouse_x = px;
         }
-    }
-    if let Some(ref mut tv) = state.track_volume_drag
-        && accept_release_pos(is_release, RewindAxes::X { cur: px, anchor: tv.anchor_mouse_x })
-    {
-        tv.last_mouse_x = px;
     }
     // M14 Phase 63j (#024): playhead_drag continuation で last_mouse_x を track。
     // release frame は session を後段で `take()` するため update 不要
@@ -586,38 +581,6 @@ fn emit_playhead(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
             let v_beat = beat;
             Edit::mutate(move |app: &mut AppData| {
                 app.seek_playhead_to(v_beat);
-            })
-        });
-    }
-}
-
-/// M10 Phase 49: track volume drag 中の per-frame live update。
-/// release frame は Mutate 発火を抑制し、release ブロックの Undoable Edit に任せる
-/// (= fader_at の `suppress_mutate_on_release` と同パターン)。
-/// 同値発火を抑えるため `last_emitted_volume` と差分比較。
-fn emit_track_volume(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
-    let Some((px, _py)) = f.pointer.pos else { return };
-    if f.pointer.primary_just_released {
-        return;
-    }
-    let mut volume_emit: Option<(u32, f32, f32)> = None;
-    {
-        let state: &mut ArrangementState = ui.widget_state(f.wid);
-        if let Some(ref mut tv) = state.track_volume_drag {
-            let next = volume_from_mouse_x(px, tv.band_rect.x, tv.band_rect.w);
-            if (next - tv.last_emitted_volume).abs() > 1e-4 {
-                volume_emit = Some((tv.track_id, tv.anchor_volume, next));
-                tv.last_emitted_volume = next;
-            }
-        }
-    }
-    if let Some((track, _prev, next)) = volume_emit {
-        ui.push_edit({
-            let v_track = track;
-            let v_next = next;
-            Edit::mutate(move |app: &mut AppData| {
-                let amp = MeterScale::default().frac_to_amp(v_next.clamp(0.0, 1.0));
-                app.handle_event(AppEvent::SetTrackVolume { track: v_track, amp });
             })
         });
     }

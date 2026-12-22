@@ -77,65 +77,6 @@ fn draw_track_marks(ui: &mut Ui<'_, AppData>, t: &ArrangementTrack, name: Rect, 
     })
 }
 
-/// volume band の 0dB 目印。 band を縦に横切る 1px 線を、 band より上下 1px ずつ長く引く
-/// (fill / 溝のどちらの上でも「目盛り」と読めるように、 band の外へ少しはみ出させる)。
-/// 位置は fill と同じ `MeterScale::default()` の写像 (= drag の `frac_to_amp` と同じ曲線)。
-fn draw_volume_band_zero_mark(ui: &mut Ui<'_, AppData>, track_id: u32, band: Rect, style: &ArrangementStyle) {
-    let x = (band.x + band.w * MeterScale::default().db_to_frac(0.0)).round();
-    ui.panel(
-        ("arr_tvol_zero", track_id),
-        Rect { x, y: band.y - 1.0, w: 1.0, h: band.h + 2.0 },
-        style.track_volume_band_zero,
-        0.0,
-    );
-}
-
-/// volume band を drag している間だけ出す dB 読み出し (fill の先端の真上に小さなチップ)。
-///
-/// band には数字を置く高さが無いので、 mixer のフェーダーのように「今いくつか」が
-/// 見えない。 drag 中だけ、 fill の先端に追従する小さなチップに `+0.0 dB` 形式で出す
-/// (Live の track header ボリュームの drag 中表示と同じ)。 チップは行の中に clamp する。
-fn draw_volume_band_readout(ui: &mut Ui<'_, AppData>, row: Rect, band: Rect, frac: f32) {
-    const FONT: f32 = 10.0;
-    let db = MeterScale::default().frac_to_db(frac.clamp(0.0, 1.0));
-    let text: Arc<str> = if db.is_finite() && db > -60.0 {
-        Arc::from(format!("{db:+.1} dB"))
-    } else {
-        Arc::from("-inf dB")
-    };
-    #[allow(clippy::cast_precision_loss)]
-    let w = text.chars().count() as f32 * FONT * 0.62 + 6.0;
-    let h = FONT * 1.3 + 2.0;
-    let tip_x = band.x + band.w * frac.clamp(0.0, 1.0);
-    let chip = Rect {
-        x: (tip_x - w * 0.5).clamp(row.x, (row.x + row.w - w).max(row.x)),
-        y: (band.y - h - 2.0).max(row.y),
-        w,
-        h,
-    };
-    let p = ui.palette();
-    let (bg, fg) = (p.inset_bg, p.text);
-    let border = p.border;
-    ui.push_rect(RectCommand {
-        rect: chip,
-        fill: bg,
-        border,
-        border_width: 1.0,
-        radius: [2.0; 4],
-        clip_rect: Some(row),
-    });
-    ui.push_text(GlyphArea {
-        text,
-        left: chip.x + 3.0,
-        top: chip.y + 1.0,
-        font_size: FONT,
-        line_height: FONT * 1.3,
-        color: fg,
-        clip_rect: Some(chip),
-        ..GlyphArea::default()
-    });
-}
-
 /// この 1 フレームで検出した header の click (loop 内で `push_edit` すると複数発行に
 /// なるため、 loop 後に 1 度だけ発行する — 旧 `clicked_track_for_select` /
 /// `disclosure_clicked`)。
@@ -298,6 +239,18 @@ fn draw_rows_inner(
         // この indent に追従させるため、 strip 描画の前に indent を確定する。
         let indent = f32::from(t.depth) * style.indent_px;
 
+        let row_for_layout =
+            Rect { x: row.x + indent, y: row.y, w: (row.w - indent).max(2.0), h: row.h };
+        let band_h = if matches!(t.kind, TrackKind::Video) {
+            // M14 Phase 72 (#044): video track は volume band を非描画。
+            0.0
+        } else {
+            style.track_volume_band_h
+        };
+        let layout = header_row_layout(row_for_layout, band_h);
+        let name_rect = layout.name_rect;
+        let [m_rect, s_rect, r_rect] = layout.buttons;
+
         // M14 Phase 87 (daw_01 #059): track color strip。 Some(c) のとき header の (indent 後の)
         // 左端に縦ストライプを背景の上から描く (selected/group/video 背景と色衝突しない)。
         // None は strip 非描画 = 既存挙動完全互換。
@@ -324,50 +277,26 @@ fn draw_rows_inner(
             // chain 帯と同じ)。 group の disclosure と重なる分は `commit_clicks` で disclosure 優先。
             let hit = Rect { x: strip.x, y: strip.y, w: strip.w + 4.0, h: strip.h };
             let inside = !ui.has_open_popups()
-                && pointer.pos.is_some_and(|(rx, ry)| hit.contains(rx, ry));
+                && pointer.pos.is_some_and(|(rx, ry)| {
+                    hit.contains(rx, ry) && !layout.fader.is_some_and(|r| r.grab.contains(rx, ry))
+                });
             if ui.primary_click(WidgetId::ROOT.child((b"arr_color_strip", t.id)), inside).clicked {
                 clicks.color_strip = Some((t.id, strip));
             }
         }
 
-        let row_for_layout =
-            Rect { x: row.x + indent, y: row.y, w: (row.w - indent).max(2.0), h: row.h };
-        let band_h = if matches!(t.kind, TrackKind::Video) {
-            // M14 Phase 72 (#044): video track は volume band を非描画。
-            0.0
-        } else {
-            style.track_volume_band_h
-        };
-        let layout = header_row_layout(row_for_layout, band_h);
-        let name_rect = layout.name_rect;
-        let [m_rect, s_rect, r_rect] = layout.buttons;
         draw_header_meter(ui, t, layout.meter_rect);
 
-        // M10 Phase 47b: track volume band 描画。
-        // drag 中の track はその drag session の last_mouse_x で preview volume を計算 (リアルタイム feedback)。
-        if let Some(band) = layout.volume_band {
-            let dragging_this = live.track_volume.as_ref().filter(|tv| tv.track_id == t.id);
-            let display_v = if let Some(tv) = dragging_this {
-                volume_from_mouse_x(tv.last_mouse_x, tv.band_rect.x, tv.band_rect.w)
-            } else {
-                // stored amp → frac (band と同じ MeterScale 空間)。 +6dB 側も
-                // 正しい fill 位置で描く (r.md #11)。
-                MeterScale::default().amp_to_frac(t.volume)
-            };
-            ui.panel(("arr_tvol_track", t.id), band, style.track_volume_band_track, 0.0);
-            let fill_w = band.w * display_v;
-            if fill_w > 0.0 {
-                ui.panel(
-                    ("arr_tvol_fill", t.id),
-                    Rect { x: band.x, y: band.y, w: fill_w, h: band.h },
-                    style.track_volume_band_fill,
-                    0.0,
-                );
+        // 音量フェーダー。値はドラッグ中なら session、そうでなければ model。
+        let fader_drag = live.track_volume.filter(|tv| tv.track_id == t.id).map(|tv| tv.value);
+        if let Some(header_fader::FaderRects { band, grab }) = layout.fader {
+            let hovered = !ui.has_open_popups()
+                && f.hover_pos.is_some_and(|(x, y)| header_pane.contains(x, y) && grab.contains(x, y));
+            if hovered && !pointer.primary_pressed {
+                ui.set_cursor(CursorIcon::EwResize);
             }
-            draw_volume_band_zero_mark(ui, t.id, band, style);
-            if dragging_this.is_some() {
-                draw_volume_band_readout(ui, row, band, display_v);
-            }
+            let frac = fader_drag.unwrap_or_else(|| MeterScale::default().amp_to_frac(t.volume));
+            header_fader::draw(ui, t.id, band, frac, hovered || fader_drag.is_some(), style);
         }
 
         // M14 Phase 63c (#016): group disclosure — group track のみ描画 + click で
@@ -486,7 +415,7 @@ fn draw_rows_inner(
                 || s_rect.contains(dcx, dcy)
                 || r_rect.contains(dcx, dcy)
                 || (!t.automation_lanes.is_empty() && layout.lane_disc_rect.contains(dcx, dcy))
-                || layout.volume_band.is_some_and(|b| b.contains(dcx, dcy))
+                || layout.fader.is_some_and(|r| r.grab.contains(dcx, dcy))
                 // M14 Phase 118 follow-up: group の broad zone は header / lanes 境界まで届くので、
                 // header 幅 splitter (#091) の hot zone も除外して rename と resize を分離する。
                 || header_resize_splitter_at(f.rect, f.header_w, style, dcx, dcy);
@@ -555,6 +484,10 @@ fn draw_rows_inner(
             ui.push_lines(hatch);
         }
 
+        if let (Some(fader), Some(frac)) = (layout.fader, fader_drag) {
+            header_fader::draw_readout(ui, row, fader.band, frac);
+        }
+
         // Response.track_header_rects に積む
         response.track_header_rects.push((t.id, row));
 
@@ -576,7 +509,7 @@ fn draw_rows_inner(
                     && !button_zones.iter().any(|b| b.contains(rx, ry))
                     && !(is_group && disclosure_rect.contains(rx, ry))
                     && (t.automation_lanes.is_empty() || !layout.lane_disc_rect.contains(rx, ry))
-                    && !layout.volume_band.is_some_and(|b| b.contains(rx, ry))
+                    && !layout.fader.is_some_and(|r| r.grab.contains(rx, ry))
             });
         if ui.primary_click(WidgetId::ROOT.child((b"arr_track_row", t.id)), inside).clicked {
             clicks.clicked_track = Some(t.id);

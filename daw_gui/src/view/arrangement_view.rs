@@ -235,8 +235,8 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     // undo に積まれず、 mixer フェーダーと同じ「Undo がクリップ移動まで巻き戻る」 症状になる。
     // r.md #129 (§7.6): 所有者は面つき。**ドラッグ中だけ**申告する — 離したフレームでは申告しない
     // ので、そのフレーム末の sweep が End を出す (全トラックの非ドラッグを毎フレーム申告すると、
-    // Mixer フェーダーが握っている同じ Volume を閉じてしまう)。 widget は press のフレームに
-    // クリック位置へ飛ぶ値を既に積んでいるが、 申告 (Begin) は prelude キューで値より先に効く。
+    // Mixer フェーダーが握っている同じ Volume を閉じてしまう)。 widget は同じフレームに
+    // 値を既に積んでいることがあるが、 申告 (Begin) は prelude キューで値より先に効く。
     if let Some(t) = resp.dragging_track_volume {
         crate::view::param_gesture::push_param_gesture(
             ui,

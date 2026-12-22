@@ -185,6 +185,7 @@ pub(super) fn hover(
 /// header resize > lane/row resize (+ r.md #73 の区間 bend drag) > drag 種別 > reorder >
 /// volume > hover zone > hover section zone > **区間 bend hover (Ns)** >
 /// splitter hover (Ns) > header splitter hover (Ew) > automation clip zone。
+/// 音量フェーダーの hover (Ew) だけは、行のレイアウトを持つ `header::draw_rows` が後から上書きする。
 ///
 /// **`automation_lane_resize_drag` / `track_row_resize_drag` / `header_resize_drag` は
 /// `ui.widget_state` から直接読む** — この読みは `sessions::take` の release take より後に

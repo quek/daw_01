@@ -60,7 +60,6 @@ pub(super) struct ReleasedSessions {
     pub lane_resize: Option<AutomationLaneResizeDragSession>,
     pub section_drag: Option<SectionDragSession>,
     pub loop_drag: Option<LoopDragSession>,
-    pub track_volume: Option<TrackVolumeDragSession>,
     /// `(source_track_ids, parent, anchor_after)`。 `resolve_track_drop` で解決済。
     pub pending_drop: Option<(Vec<u32>, Option<u32>, Option<u32>)>,
     /// `pending_drop` の hash。 release フレームの optimistic preview で cache miss を強制するため
@@ -206,17 +205,16 @@ pub(super) fn take(
         h.wrapping_mul(0x100_0000_01B3)
     });
 
-    // M10 Phase 47b: track volume drag session の overlay 用 clone と release 取り出し。
+    // 音量フェーダーの session の overlay 用 clone。
     live.track_volume = {
         let state: &mut ArrangementState = ui.widget_state(wid);
         state.track_volume_drag
     };
-    released.track_volume = if pointer.primary_just_released {
+    // 離したフレームの値も `header_fader::advance` が流し終えているので、捨てるだけ。
+    if pointer.primary_just_released {
         let state: &mut ArrangementState = ui.widget_state(wid);
-        state.track_volume_drag.take()
-    } else {
-        None
-    };
+        state.track_volume_drag = None;
+    }
 
     // M14 Phase 63j (#024): playhead_drag は release frame で take して discard。
     // continuous emit は per-frame block で完了済、 release 専用 commit は不要。

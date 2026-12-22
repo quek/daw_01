@@ -68,7 +68,6 @@ pub(super) fn commit_releases(
         lane_resize: lane_resize_drag_release,
         section_drag: section_drag_release,
         loop_drag: loop_drag_release,
-        track_volume: track_volume_release,
         pending_drop,
         // `viewport_key` に混ぜるための hash で、 読むのは `render::dispatch` (`Overlays` 経由)。
         // release commit 側の消費者はいない。
@@ -748,18 +747,6 @@ pub(super) fn commit_releases(
             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                 app.handle_event(AppEvent::SetTrackParent { track_ids, parent_id, anchor_after });
             }));
-        }
-
-        // ---- M10 Phase 47b+49: track volume drag release → 最終値を 1 度 commit ----
-        // drag 中は per-frame Mutate で live update 済 (mixer fader と挙動同期)。
-        // S4a: release frame は forward の Mutate を 1 度発行 (undo はアプリ層 SongDoc)。
-        // (このファイルは S4b で daw_gui/src/widgets/ へ移設 + 全面書き換え予定。ここは Undoable
-        //  variant 削除で compile を通すための最小変換。)
-        if let Some(tv) = track_volume_release {
-            let end = volume_from_mouse_x(tv.last_mouse_x, tv.band_rect.x, tv.band_rect.w);
-            if (end - tv.anchor_volume).abs() > 1e-4 {
-                ui.push_edit({ let v_track = tv.track_id; let v_next = end; Edit::mutate(move |app: &mut AppData| { let amp = MeterScale::default().frac_to_amp(v_next.clamp(0.0, 1.0)); app.handle_event(AppEvent::SetTrackVolume { track: v_track, amp }); }) });
-            }
         }
 
         // ---- wheel: Ctrl=zoom_x / Alt=zoom_y (row_h) / Shift=scroll_x / plain=track_top ----

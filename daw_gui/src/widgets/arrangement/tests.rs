@@ -1032,48 +1032,38 @@
     }
 
     // M10 Phase 47b: track header volume
+    /// 音量フェーダー: 押しただけでは変わらず、つかんだ所からの差だけ動く。Ctrl は 1/10 で、
+    /// 途中で押し離ししても値が飛ばない。離したフレームに戻った座標は拾わない。
     #[test]
-    fn volume_from_mouse_x_basic() {
-        // band_x=100, band_w=200 → mouse=100 → 0.0、200 → 0.5、300 → 1.0
-        assert!((volume_from_mouse_x(100.0, 100.0, 200.0) - 0.0).abs() < 1e-6);
-        assert!((volume_from_mouse_x(200.0, 100.0, 200.0) - 0.5).abs() < 1e-6);
-        assert!((volume_from_mouse_x(300.0, 100.0, 200.0) - 1.0).abs() < 1e-6);
+    fn header_fader_moves_relative_to_the_grab() {
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
+        let mut tv = TrackVolumeDragSession::new(1, 0.5, 300.0, false, 200.0);
+        tv.advance(300.0, false, false);
+        assert!(near(tv.value, 0.5), "押しただけ");
+        tv.advance(320.0, false, false);
+        assert!(near(tv.value, 0.6), "20/200 だけ上がる");
+        tv.advance(320.0, true, false);
+        assert!(near(tv.value, 0.6), "Ctrl を押した瞬間は動かない");
+        tv.advance(340.0, true, false);
+        assert!(near(tv.value, 0.61), "Ctrl は 1/10");
+        tv.advance(300.0, false, true);
+        assert!(near(tv.value, 0.61), "release frame の巻き戻し");
     }
 
+    /// 既定の帯は M/S/R を縮めずに収まる 36px の行から出て、つかめる範囲はボタンに掛からず
+    /// 行からも出ない。
     #[test]
-    fn volume_from_mouse_x_clamps_outside() {
-        assert!((volume_from_mouse_x(50.0, 100.0, 200.0) - 0.0).abs() < 1e-6);
-        assert!((volume_from_mouse_x(500.0, 100.0, 200.0) - 1.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn volume_from_mouse_x_zero_width_safe() {
-        assert!((volume_from_mouse_x(100.0, 100.0, 0.0) - 0.0).abs() < 1e-6);
-        assert!((volume_from_mouse_x(100.0, 100.0, -10.0) - 0.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn header_row_layout_hides_band_at_default_row_h() {
-        // default row_h=32 → inner_h=24、btn=20 + gap=2 + band=4 = 26 > 24 → 非表示
-        let row = Rect { x: 0.0, y: 0.0, w: 200.0, h: 32.0 };
-        let layout = header_row_layout(row, 4.0);
-        assert!(layout.volume_band.is_none(), "default 32px row では band 非表示 (progressive disclosure)");
-    }
-
-    #[test]
-    fn header_row_layout_shows_band_when_large_enough() {
-        // row_h=34 → inner_h=26 = 20+2+4 → ぎりぎり表示
-        let row = Rect { x: 0.0, y: 0.0, w: 200.0, h: 34.0 };
-        let layout = header_row_layout(row, 4.0);
-        assert!(layout.volume_band.is_some(), "row_h=34 で band 表示開始");
-
-        // row_h=48 で十分余裕あり
-        let row = Rect { x: 0.0, y: 0.0, w: 200.0, h: 48.0 };
-        let layout = header_row_layout(row, 4.0);
-        assert!(layout.volume_band.is_some(), "row_h=48 で band 表示");
-        let band = layout.volume_band.unwrap();
-        assert!((band.h - 4.0).abs() < 1e-6, "band の高さ = volume_band_h");
-        assert!(band.y > layout.buttons[0].y, "band は buttons の下に来る");
+    fn header_fader_appears_from_36px_and_grabs_wider_than_it_looks() {
+        let style = test_style();
+        let row = |h| Rect { x: 0.0, y: 0.0, w: 200.0, h };
+        assert!(header_row_layout(row(35.0), style.track_volume_band_h).fader.is_none());
+        for h in [36.0, 48.0, 120.0] {
+            let layout = header_row_layout(row(h), style.track_volume_band_h);
+            let header_fader::FaderRects { band, grab } = layout.fader.expect("36px から出る");
+            assert!(grab.h > band.h, "{h}: 見た目より広い");
+            assert!(grab.y >= layout.buttons[0].y + layout.buttons[0].h, "{h}: M/S/R に掛からない");
+            assert!(grab.y + grab.h <= h, "{h}: 行から出ない");
+        }
     }
 
     #[test]
@@ -1081,7 +1071,7 @@
         // band_h=0 → 常に非表示 (disable)
         let row = Rect { x: 0.0, y: 0.0, w: 200.0, h: 100.0 };
         let layout = header_row_layout(row, 0.0);
-        assert!(layout.volume_band.is_none(), "band_h=0 で disable");
+        assert!(layout.fader.is_none(), "band_h=0 で disable");
     }
 
     /// ヘッダ右端のレベルメーターは行高 / ヘッダ幅に関係なく常に確保され、 名前帯・M/S/R・
@@ -1096,7 +1086,7 @@
             assert!((m.x + m.w - (row.x + row.w - 4.0)).abs() < 1e-3, "{w}x{h}: 右端 pad に接していない");
             let mut others = vec![layout.name_rect, layout.lane_disc_rect];
             others.extend(layout.buttons);
-            others.extend(layout.volume_band);
+            others.extend(layout.fader.map(|r| r.band));
             for o in others.into_iter().filter(|o| o.w > 0.0) {
                 assert!(o.x + o.w <= m.x + 1e-3, "{w}x{h}: {o:?} がメーター {m:?} と重なる");
             }

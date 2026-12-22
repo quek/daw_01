@@ -96,6 +96,8 @@ mod frame;
 use frame::*;
 pub use frame::arrangement_state_id;
 mod header;
+mod header_fader;
+use header_fader::TrackVolumeDragSession;
 // r.md #87: クリップランチャー (セッションビュー) の帯。 既存 4 ファイルが 1,000 行
 // budget に近いので **新規コードはここへ足さず** `launcher/` 配下に分けて置く
 // (不変条件 9)。 帯の型は caller が読むので選んで re-export する。 走行中セルの再生位置の見せ方
@@ -334,7 +336,7 @@ pub struct ArrangementTrack {
     /// 編集操作は変わらない (効くのは有効に戻してから)。
     pub disabled: bool,
     pub clips: Vec<ClipView>,
-    /// M10 Phase 47b: track volume (`0.0..=1.0`、`1.0` で unity)。
+    /// 音量 (amp、`1.0` で unity)。再生中はオートメーションレーンの値 (ミキサーのフェーダーと同じ)。
     /// track header rect 内 buttons の下に horizontal slider band として描画される (`row_h` 余裕がある時のみ)。
     /// 将来 `ClipView.volume` を再導入する場合は `effective = track.volume * clip.volume` の乗算 (DAW 標準)。
     pub volume: f32,
@@ -1119,9 +1121,8 @@ pub struct ArrangementStyle {
     /// この色で塗り重ねて「どの group に入るか」 を肯定的に示す (Cubase の緑矢印に相当)。 半透明推奨
     /// (背景の名前 / button が透けるように)。 top-level drop では描かれない。
     pub reorder_group_highlight: Color,
-    /// M10 Phase 47b: track header bottom band slider の縦幅 (px、`0.0` で disable)。
-    /// 必要 row_h の目安は `pad*2 + btn_h + gap + band_h` (default で `4*2 + 20 + 2 + 4 = 34px`、
-    /// 32px row では非表示 = progressive disclosure。Phase 48 縦ズームで row_h を上げると表示される)。
+    /// 音量フェーダーの帯の高さ (px、`0.0` で disable)。必要な row_h は
+    /// `pad*2 + btn_h + gap + band_h` (default で `4*2 + 20 + 2 + 6 = 36px`)、低い行では出さない。
     pub track_volume_band_h: f32,
     /// volume band の trough (背景) 色。
     pub track_volume_band_track: Color,
@@ -1415,7 +1416,7 @@ impl ArrangementStyle {
             reorder_drag_alpha: 0.6,
             // group 行に accent を薄く乗せて nest 先を示す (drop indicator と同じ選択の色言語)。
             reorder_group_highlight: p.accent.with_alpha(0.22),
-            track_volume_band_h: 4.0,
+            track_volume_band_h: 6.0,
             // 溝は「沈んで見える」 ことが意味なので、 header 面の上に極性固定の暗い scrim を敷く
             // (fill = accent との明度差がどちらのテーマでも保たれる)。
             track_volume_band_track: p.scrim.with_alpha(0.45),
@@ -1701,22 +1702,6 @@ struct TrackReorderSession {
 
 // `PlayheadDragSession` は M14 Phase 69 (#041) で
 // `crate::widgets::ruler_ops` に extract (piano_roll と共有)。
-
-/// M10 Phase 47b: track header の bottom band slider drag による volume 編集セッション。
-#[derive(Clone, Copy, Debug)]
-struct TrackVolumeDragSession {
-    track_id: u32,
-    anchor_volume: f32,
-    /// drag 開始時の band rect (mouse_x → 0..1 マップに使用、release frame に view が変化しても安定)。
-    band_rect: Rect,
-    /// press 時 mouse x (release frame の巻き戻し検知用、 `ClipDragSession.anchor_mouse` と同 idiom)。
-    anchor_mouse_x: f32,
-    /// drag 中の最終 mouse x 位置 (release frame の `pointer.pos` に頼らない保険)。
-    last_mouse_x: f32,
-    /// M10 Phase 49: drag 中に最後に発火した volume 値 (毎 frame 同値発火を抑制)。
-    /// drag 開始時は `anchor_volume` で初期化、各 frame で current `next` と差分があれば Mutate 発火 + 更新。
-    last_emitted_volume: f32,
-}
 
 /// M14 Phase 63k (#025): audio_edit clip 上の inline 編集 drag session。
 /// press 時に grip 種別から `AudioDragKind` を確定、 sticky direction lock は continuation で

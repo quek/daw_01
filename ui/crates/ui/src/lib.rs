@@ -13,6 +13,7 @@
 pub mod click;
 pub mod clipboard;
 pub mod color;
+mod double_click;
 pub mod drag_drop;
 pub mod edit;
 pub mod floating;

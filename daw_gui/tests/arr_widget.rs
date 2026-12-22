@@ -1146,8 +1146,8 @@ fn glyph_center(scene: &Scene, text: &str) -> Option<(f32, f32)> {
     })
 }
 
-/// header pane 内に描かれた volume band (`arr_tvol_track` の細い帯) の中心。
-/// 行内の他の rect とは **高さ** で切り分ける (band は数 px、行背景 / ボタンは桁違いに高い)。
+/// header pane 内に描かれた volume band (`arr_tvol_track` の帯) の中心。
+/// 行内の他の rect とは **高さ** で切り分ける (帯は 6px、行背景 / ボタンは 20px 以上)。
 /// 同じく薄い rect にヘッダメーターの 0dB 目印 (1px × メーター幅) があるので、
 /// 薄い rect のうち **最も幅の広いもの** を帯とみなす。
 fn volume_band_center(scene: &Scene, row_top: f32) -> Option<(f32, f32)> {
@@ -1156,7 +1156,7 @@ fn volume_band_center(scene: &Scene, row_top: f32) -> Option<(f32, f32)> {
         .iter()
         .filter_map(|p| match p {
             Primitive::Rect(c)
-                if c.rect.h < 8.0
+                if c.rect.h < 12.0
                     && c.rect.x + c.rect.w <= HEADER_W + 0.5
                     && c.rect.y > row_top
                     && c.rect.y < row_top + ROW_H =>
@@ -1234,7 +1234,7 @@ fn header_volume_band_drag_changes_track_volume() {
     add_midi_track_with_clip(&mut app, 1, 1, 0.0, 4.0);
     let before = track_volume_of(&app, 1);
     let mut host = UiHost::no_redraw();
-    // band の実位置は production が描いた帯から引く (行内で高さが桁違いに小さい rect)。
+    // band の実位置は production が描いた帯から引く (行内のボタンより低い rect)。
     let scene = drive_scene(&mut host, &mut app, PointerFrame::default());
     let (bx, by) = volume_band_center(&scene, track0_y() - ROW_H * 0.5)
         .expect("track 0 の volume band が描かれている");
@@ -1243,6 +1243,47 @@ fn header_volume_band_drag_changes_track_volume() {
     drive(&mut host, &mut app, release(header_right(HEADER_W) - 10.0, by, no_mods()));
     let after = track_volume_of(&app, 1);
     assert!(after > before, "右へ引いたら音量が上がる: before={before} after={after}");
+}
+
+/// フェーダーのダブルクリックは 0dB。1 打目が 1px ぶれても効き、大きく引いた直後のつかみ直しでは効かない。
+#[test]
+fn header_fader_double_click_resets_to_unity() {
+    let (mut app, _a, _p) = build_app_with_header(HEADER_W);
+    add_midi_track_with_clip(&mut app, 1, 1, 0.0, 4.0);
+    app.handle_event(daw_gui::app::AppEvent::SetTrackVolume { track: 1, amp: 0.25 });
+    let mut host = UiHost::no_redraw();
+    let scene = drive_scene(&mut host, &mut app, PointerFrame::default());
+    let (bx, by) = volume_band_center(&scene, track0_y() - ROW_H * 0.5).expect("フェーダーが描かれている");
+    let mut click = |app: &mut AppData, from: f32, to: f32| {
+        drive(&mut host, app, press(from, by, no_mods()));
+        drive(&mut host, app, hold(to, by, no_mods()));
+        drive(&mut host, app, release(to, by, no_mods()));
+    };
+    click(&mut app, bx, bx - 20.0);
+    let dragged = track_volume_of(&app, 1);
+    assert!(dragged < 0.25);
+    click(&mut app, bx - 20.0, bx - 20.0);
+    assert_eq!(track_volume_of(&app, 1), dragged, "ドラッグ直後のつかみ直しはダブルクリックではない");
+    // 上の click が 1 打目になるので、次の press がダブルクリック。
+    click(&mut app, bx - 19.0, bx - 19.0);
+    assert_eq!(track_volume_of(&app, 1), 1.0, "1px ずれても 0dB に戻る");
+}
+
+/// 再生中に音量レーンが効いているトラックは、聴こえている音量からドラッグが始まる (静的な値へ飛ばない)。
+#[test]
+fn header_fader_drag_starts_from_the_automated_volume() {
+    let (mut app, _a, _p) = build_app_with_header(HEADER_W);
+    add_midi_track_with_clip(&mut app, 1, 1, 0.0, 4.0);
+    add_bend_lane(&mut app, (0.1, 0.1), AutomationCurve::Linear);
+    app.cur.transport.is_playing = true;
+    app.cur.transport.playhead_beat = Some(1.0);
+    let mut host = UiHost::no_redraw();
+    let scene = drive_scene(&mut host, &mut app, PointerFrame::default());
+    let (bx, by) = volume_band_center(&scene, track0_y() - ROW_H * 0.5).expect("フェーダーが描かれている");
+    drive(&mut host, &mut app, press(bx, by, no_mods()));
+    drive(&mut host, &mut app, hold(bx + 1.0, by, no_mods()));
+    let volume = track_volume_of(&app, 1);
+    assert!(volume < 0.4, "静的な 1.0 ではなくレーンの値の近くから動く: {volume}");
 }
 
 /// track 行の catch-all click → そのトラックが選択される。

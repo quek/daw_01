@@ -17,7 +17,7 @@ use super::*;
 ///
 /// r.md #43 review: popup (右クリックメニュー) が開いている frame は header の
 /// press 経路を丸ごと止める。 menu item の press が背後の行に届き
-/// **volume band drag が起動して離した位置の音量に飛ぶ** / reorder session が
+/// **volume band drag が起動して音量が変わる** / reorder session が
 /// 始まる (release 側の選択ガードだけでは塞げない press 側の同件)。
 ///
 /// **`f.header_w > 0.0` を落とさない** — `header_w == 0` のときは header pane 幅が 0 で、
@@ -89,24 +89,10 @@ fn track_row(
         style.track_volume_band_h
     };
     let layout = header_row_layout(row, band_h);
-    if let Some(band) = layout.volume_band
-        && band.contains(px, py)
+    if let Some(fader) = layout.fader
+        && fader.grab.contains(px, py)
     {
-        // band は frac 空間 (0..1 = MeterScale 上の位置)。 stored amp を
-        // frac に写して anchor にすることで、 release の frac 比較 /
-        // 描画と整合する (r.md #11。 旧 `amp.clamp(0,1)` は amp を frac と
-        // 誤用し、 +6dB 側で頭打ち + release で fill が飛んでいた)。
-        let av = MeterScale::default().amp_to_frac(t.volume);
-        let track_id = t.id;
-        let state: &mut ArrangementState = ui.widget_state(f.wid);
-        state.track_volume_drag = Some(TrackVolumeDragSession {
-            track_id,
-            anchor_volume: av,
-            band_rect: band,
-            anchor_mouse_x: px,
-            last_mouse_x: px,
-            last_emitted_volume: av,
-        });
+        header_fader::press(ui, f, t, fader.grab, px);
         claim.session = true;
     } else {
         let in_small_button = layout.buttons.iter().any(|b| b.contains(px, py));

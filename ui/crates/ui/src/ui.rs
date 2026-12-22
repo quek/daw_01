@@ -153,12 +153,8 @@ pub struct UiHost<M: ?Sized + 'static> {
     /// 末尾で `last_frame_stats` に転記)。
     current_cache_hits: u32,
     current_cache_misses: u32,
-    /// M9 P1-4: 直近 click (primary_just_released frame) の `(時刻, x, y)`。
-    /// `take_double_click_in_rect` でダブルクリック判定に使う。
-    /// is_double と判定したら次フレーム以降の連続 click 誤動作防止のため None にクリア。
-    last_click: Option<(std::time::Instant, f32, f32)>,
-    /// M9 P1-4: ダブルクリック判定の閾値 `(時間, 位置 px)`。default 400ms / 5px。
-    double_click_threshold: (std::time::Duration, f32),
+    /// ダブルクリックの検出。閾値の default は 400ms / 5px。
+    double_click: crate::double_click::DoubleClickTracker,
     /// daw_01 r.md #35: 右ボタン press 位置。release frame に「移動したか」を判定して
     /// **右クリック (= context menu)** と **右ドラッグ** (矩形選択 / daw_01 のピアノロールの右ドラッグ削除)
     /// を区別するために保持する。
@@ -264,8 +260,10 @@ impl<M: ?Sized + 'static> UiHost<M> {
             last_frame_stats: FrameStats::default(),
             current_cache_hits: 0,
             current_cache_misses: 0,
-            last_click: None,
-            double_click_threshold: (std::time::Duration::from_millis(400), 5.0),
+            double_click: crate::double_click::DoubleClickTracker::new(
+                std::time::Duration::from_millis(400),
+                5.0,
+            ),
             secondary_press_pos: None,
             last_typing_focus: false,
             injected_shortcuts: Vec::new(),
@@ -302,7 +300,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
     /// M9 P1-4: ダブルクリック判定の閾値を変更 (default: 400ms / 5px)。
     /// `Ui::take_double_click_in_rect` の判定に使う。
     pub fn set_double_click_threshold(&mut self, ms: u64, px: f32) {
-        self.double_click_threshold = (std::time::Duration::from_millis(ms), px);
+        self.double_click.set_threshold(std::time::Duration::from_millis(ms), px);
     }
 
     /// M9 Phase 43: 直近フレームの統計 (debug overlay 用)。
@@ -731,52 +729,10 @@ impl<M: ?Sized + 'static> UiHost<M> {
         self.current_cache_hits = 0;
         self.current_cache_misses = 0;
 
-        // M9 P1-4: ダブルクリック判定。primary_just_released で前回 click との時間/位置 diff を見て、
-        // threshold 内なら `pending_double_click` を Some に立てる。同 frame 内で
-        // `Ui::take_double_click_in_rect(rect)` が rect.contains で 1 度だけ消費する。
-        // press ベースの double-click 検出。release ベース (下) と独立で、かつ
-        // `last_click` を **変更しない** (read-only)。 double-click の 2 度目の press フレームで
-        // Some を立て、piano_roll widget が `take_double_click_press_in_rect` で消費して
-        // 「ダブルクリックのボタンを放さずに drag → note 長を決める」セッションを開始する
-        // (Bitwig 流)。release を待つと drag detection が手遅れになるため press 時に取る。
-        // **必ず release ベースより先に評価する**: 同一フレームに press+release が両方立つ単発
-        // クリック (press_just + released_just) で、release ベースが先に `last_click` を今フレームの
-        // 値に更新してしまうと、 直後の press 判定が「自分自身」を相手に double 成立してしまう。
-        // press を先に評価すれば last_click は前フレーム由来の値のままなので誤検出しない。
-        // last_click を触らないので、別フレームの真の double-click では press (こちら) と release (下)
-        // の両方が立つが、消費者が別 (press=piano_roll / release=arrangement 等) なので衝突しない。
-        // last_click のクリア (triple-click 抑制) は従来どおり release ベース側が担う。
-        let mut pending_double_click_press: Option<(f32, f32)> = None;
-        if pointer.primary_just_pressed
-            && let Some((px, py)) = pointer.pos
-        {
-            let now = std::time::Instant::now();
-            let (max_dur, max_px) = self.double_click_threshold;
-            let is_double = self.last_click.is_some_and(|(t, lx, ly)| {
-                now.duration_since(t) < max_dur && (px - lx).hypot(py - ly) < max_px
-            });
-            if is_double {
-                pending_double_click_press = Some((px, py));
-            }
-        }
-
-        let mut pending_double_click: Option<(f32, f32)> = None;
-        if pointer.primary_just_released
-            && let Some((px, py)) = pointer.pos
-        {
-            let now = std::time::Instant::now();
-            let (max_dur, max_px) = self.double_click_threshold;
-            let is_double = self.last_click.is_some_and(|(t, lx, ly)| {
-                now.duration_since(t) < max_dur && (px - lx).hypot(py - ly) < max_px
-            });
-            if is_double {
-                pending_double_click = Some((px, py));
-                // 連続 3 click 誤動作防止のため last_click を None に
-                self.last_click = None;
-            } else {
-                self.last_click = Some((now, px, py));
-            }
-        }
+        let crate::double_click::DoubleClicks {
+            press: mut pending_double_click_press,
+            release: mut pending_double_click,
+        } = self.double_click.update(&pointer);
 
         // daw_01 r.md #35: 右ボタンの **click (= context menu)** と **drag** の分離。
         // press 位置を覚えておき、release frame に移動量が double-click 閾値の px 未満なら
@@ -790,7 +746,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
         if pointer.secondary_just_released {
             if let Some((sx, sy)) = self.secondary_press_pos.take()
                 && let Some((px, py)) = pointer.pos
-                && (px - sx).hypot(py - sy) < self.double_click_threshold.1
+                && (px - sx).hypot(py - sy) < self.double_click.max_px()
             {
                 // anchor は press 位置。 release 位置は最大 5px ずれるので、 menu が
                 // 「押した場所」 に出る方が自然 (Explorer / REAPER と同じ)。
@@ -1689,8 +1645,8 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     ///
     /// 判定: 直前の `primary_just_released` から `UiHost::set_double_click_threshold`
     /// (default 400ms / 5px) 内に再度 release され、かつ release 位置が `rect` 内なら
-    /// `Some((x, y))` を返す。同 frame 内で 2 度目の `take_double_click_in_rect` を呼んでも
-    /// 同 rect の double-click は再消費されない (1 frame で 1 度だけ Some)。
+    /// `Some((x, y))` を返す。途中で閾値以上動いた (= ドラッグ) release は click に数えない。
+    /// 同 frame 内で 2 度目の `take_double_click_in_rect` を呼んでも同 rect の double-click は再消費されない (1 frame で 1 度だけ Some)。
     ///
     /// release ベース (drag と区別しやすい)、UiHost-level global state なので「同時に 2 つの
     /// widget で double-click 中」のようなケースは扱わない (real DAW で発生しない前提)。

@@ -104,6 +104,8 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
     let enabled = app.cur.song_doc.song().effectively_enabled_mask();
     // r.md #130: 移調に実効的に追従するか (追従しないトラックはヘッダに印)。
     let follows = app.cur.song_doc.song().follows_transpose_mask();
+    let live_scope = app.live_param_scope();
+    let volume_target = common::model::AutomationTarget::TrackBuiltin(common::model::TrackBuiltinParam::Volume);
     let tracks: Vec<ArrangementTrack> = app
         .cur.song_doc
         .song()
@@ -138,7 +140,8 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
             // で frac 位置に直す)。 ここで amp_to_frac すると run.rs 側と合わせて **二重変換** になり、
             // +6dB へ上げたフェーダーが release で 0dB 位置へ部分的に戻っていた (drag 中は mouse frac
             // 直描画なので露呈せず、 停止中の静的表示だけがずれる = 「スケールが違う」 症状)。 amp を素通し。
-            volume: t.volume,
+            // 再生中はレーンの値 = 聴こえている音量。フェーダーは相対移動なので、静的な値を渡すとつかんだ瞬間に飛ぶ。
+            volume: app.live_lane_value(&live_scope, crate::view::native_device::ParamOwner::of_track(t), &volume_target, t.volume),
             // mixer strip (`TrackMixEntry.peak_l_raw`) と同じ表示値 (弾道済み) を同じ index で引く。
             peak: app
                 .cur.transport
@@ -532,7 +535,7 @@ pub(super) fn data_generation(tracks: &[ArrangementTrack]) -> u64 {
         t.id.hash(&mut h);
         t.name.hash(&mut h);
         (t.muted, t.solo, t.armed).hash(&mut h);
-        t.volume.to_bits().hash(&mut h);
+        // 音量は混ぜない: 読むのは cache の外で描くヘッダだけで、再生中は毎フレーム変わり得る。
         t.parent_id.hash(&mut h);
         t.depth.hash(&mut h);
         (t.collapsed, t.automation_lanes_collapsed).hash(&mut h);

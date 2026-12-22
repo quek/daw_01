@@ -218,7 +218,6 @@ fn mixer_帯と_rack_par_に同じ_thr_を描いても_mixer_のドラッグは�
     assert_eq!(app.cur.song_doc.undo_depth(), depth + 1, "1 ドラッグ = 1 undo step");
 }
 
-/// ヘッダ音量帯は press のフレームにクリック位置へ飛ぶ値を出す (申告は widget の後)。
 #[test]
 fn mixer_が見えている状態でアレンジのヘッダ音量を動かしても途切れず_undo_は_1_step() {
     let mut app = build_app();
@@ -226,13 +225,13 @@ fn mixer_が見えている状態でアレンジのヘッダ音量を動かし�
     let track = first_track(&app);
     let target = AutomationTarget::TrackBuiltin(TrackBuiltinParam::Volume);
 
-    // ヘッダの音量帯 (arrangement::header の `track_volume_band_track` 色の細い帯)。最初のトラック行。
+    // ヘッダの音量帯 (arrangement::header の `track_volume_band_track` 色の帯)。最初のトラック行。
     let scene = settle(&mut host, &mut app);
     assert!(first_strip_x(&scene) < f32::MAX, "Mixer の strip が見えている前提");
     let band_color = app.theme.core.scrim.with_alpha(0.45);
     let band = scene
         .iter_rects()
-        .filter(|r| r.fill == band_color && r.rect.h < 8.0)
+        .filter(|r| r.fill == band_color && r.rect.h < 12.0)
         .min_by(|a, b| a.rect.y.total_cmp(&b.rect.y))
         .expect("アレンジのヘッダに音量帯が描かれる")
         .rect;

@@ -1999,6 +1999,38 @@ fn take_double_click_in_rect_threshold_change_works() {
     });
 }
 
+/// ドラッグの直後に同じ場所を押しても、ダブルクリックではない。離したフレームの座標が
+/// press 位置へ巻き戻っていても同じ。数 px の手ぶれは click のまま。
+#[test]
+fn double_click_does_not_count_a_drag_as_the_first_click() {
+    let screen = PhysicalSize { width: 400, height: 300 };
+    let rect = Rect { x: 0.0, y: 0.0, w: 400.0, h: 300.0 };
+    let second_press_is_double = |moved_to: f32, released_at: f32| {
+        let mut host: UiHost<()> = UiHost::no_redraw();
+        let mut scene = Scene::new();
+        let pointer = |x: f32, just: bool| FrameInput {
+            pointer: PointerFrame {
+                pos: Some((x, 50.0)),
+                primary_just_pressed: just,
+                primary_pressed: true,
+                ..PointerFrame::default()
+            },
+            ..Default::default()
+        };
+        host.frame_to_edits(&(), &mut scene, screen, pointer(50.0, true), |(), _ui| {});
+        host.frame_to_edits(&(), &mut scene, screen, pointer(moved_to, false), |(), _ui| {});
+        host.frame_to_edits(&(), &mut scene, screen, release_at(released_at, 50.0), |(), _ui| {});
+        let mut double = false;
+        host.frame_to_edits(&(), &mut scene, screen, pointer(released_at, true), |(), ui| {
+            double = ui.take_double_click_press_in_rect(rect).is_some();
+        });
+        double
+    };
+    assert!(second_press_is_double(52.0, 52.0), "手ぶれ");
+    assert!(!second_press_is_double(90.0, 90.0), "ドラッグ");
+    assert!(!second_press_is_double(90.0, 50.0), "巻き戻った release");
+}
+
 #[test]
 fn take_double_click_in_rect_triple_click_does_not_double_fire() {
     // 3 連続 release で「2 度目で double-click 成立 → 3 度目は double-click にならない」

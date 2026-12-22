@@ -722,16 +722,6 @@ pub(super) fn lane_pane_cap_px(lanes_h: f32) -> u16 {
     u16::try_from(pane).unwrap_or(u16::MAX)
 }
 
-/// M10 Phase 47b: `mouse_x` から band 内の volume 値 (`0.0..=1.0`) を計算。
-/// `band_w <= 0` で `0.0` を返す (ガード)。
-#[must_use]
-pub fn volume_from_mouse_x(mouse_x: f32, band_x: f32, band_w: f32) -> f32 {
-    if band_w <= 0.0 {
-        return 0.0;
-    }
-    ((mouse_x - band_x) / band_w).clamp(0.0, 1.0)
-}
-
 /// M14 Phase 101 (daw_01 #072): track header drag を reorder に昇格させる最小移動量 (px)。
 /// これ未満は click (= トラック選択) 扱い。 pending_drop (commit) と reorder_overlay (描画) が
 /// **同じ閾値**を使うことで preview と commit の発火条件が一致する。
@@ -952,17 +942,17 @@ pub(super) fn resolve_track_drop(
     ReorderDrop { gap, depth, parent, anchor_after, droppable: droppable_depth.is_some() }
 }
 
-/// track header 1 行内のレイアウト (Name button + 3 small buttons + 任意の volume band + lane disclosure)。
+/// track header 1 行内のレイアウト (Name button + 3 small buttons + 任意の音量フェーダー + lane disclosure)。
 /// `name_rect` (= drag start zone & text area)、`buttons` (= [M, S, R]、Phase 68 で R button = Record-arm 追加。
-/// Phase 47c で ↑/↓/× は drag&drop + Delete shortcut に置換され削除済)、`volume_band` は inner 下部に band 用の
+/// Phase 47c で ↑/↓/× は drag&drop + Delete shortcut に置換され削除済)、`fader` は inner 下部に band 用の
 /// 余裕がある時のみ `Some` (Phase 47b)、`lane_disc_rect` は M14 Phase 63n-2 で R button の **右** に予約された
 /// lane disclosure (`+`/`-` icon) 用の rect (track_row 全体の右端、 automation_lanes が空でも常に layout に
 /// 含めて名前領域を一定にする)。
 pub(super) struct HeaderRowLayout {
     pub(super) name_rect: Rect,
     pub(super) buttons: [Rect; 3],
-    /// M10 Phase 47b: track volume band rect (`row_h` 余裕がある時のみ Some)。
-    pub(super) volume_band: Option<Rect>,
+    /// 音量フェーダー (`row_h` 余裕がある時のみ Some)。
+    pub(super) fader: Option<header_fader::FaderRects>,
     /// M14 Phase 63n-2 (#028): lane disclosure (`+`/`-` toggle) の hit zone + 描画 rect。
     /// `automation_lanes` が空の track でも layout 上の幅は確保 (= 名前領域が track 間で一定)、
     /// 空 lane の track では描画されないが click も反応しない (caller が `lanes.is_empty()` で判定)。
@@ -1051,20 +1041,15 @@ pub(super) fn header_row_layout(row: Rect, volume_band_h: f32) -> HeaderRowLayou
         ZERO_RECT
     };
     // band 表示条件: band_h > 0 && buttons の下に gap + band 分が収まる (progressive disclosure)。
-    // default (`track_volume_band_h=4` / `gap=2`) なら inner.h >= 26 (= row_h >= 34) で表示。
+    // 出る行高は `ArrangementStyle::track_volume_band_h` の doc。
     let band_h = volume_band_h.max(0.0);
     let band_gap = 2.0_f32;
-    let volume_band = if band_h > 0.0 && btn_h + band_gap + band_h <= inner.h {
-        Some(Rect {
-            x: inner.x,
-            y: inner.y + btn_h + band_gap,
-            w: inner.w,
-            h: band_h,
-        })
-    } else {
-        None
-    };
-    HeaderRowLayout { name_rect, buttons, volume_band, lane_disc_rect, meter_rect }
+    let btn_bottom = inner.y + btn_h;
+    let fader = (band_h > 0.0 && btn_h + band_gap + band_h <= inner.h).then(|| {
+        let band = Rect { y: btn_bottom + band_gap, h: band_h, ..inner };
+        header_fader::FaderRects::new(band, btn_bottom, row)
+    });
+    HeaderRowLayout { name_rect, buttons, fader, lane_disc_rect, meter_rect }
 }
 
 /// M14 Phase 63c (#016): group disclosure アイコンの hit / 描画 rect。
