@@ -25,7 +25,7 @@ use self::rect::{RectPipeline, RectRun};
 use self::text_effect::TextEffectCompositor;
 use self::texture::{TexturePipeline, TextureRun};
 use crate::fonts::FontAssets;
-use crate::scene::{GlyphArea, LineBatch, Primitive, Rect, RectCommand, TexturedQuad};
+use crate::scene::{GlyphArea, LineBatch, Primitive, Rect, RectCommand, TextHighlight, TexturedQuad};
 use crate::texture_store::TextureStore;
 
 /// M14 Phase 78 (daw_01 #049): scene primitive を walk して effect 付き `Primitive::Glyph` を
@@ -53,61 +53,111 @@ pub fn prepare_text_effects<'p>(
 ) -> Cow<'p, [Primitive]> {
     if !primitives
         .iter()
-        .any(|p| matches!(p, Primitive::Glyph(area) if area.has_effects()))
+        .any(|p| matches!(p, Primitive::Glyph(area) if area.has_effects() || area.highlight.is_some()))
     {
         return Cow::Borrowed(primitives);
     }
     let mut out = Vec::with_capacity(primitives.len());
     for p in primitives {
-        match p {
-            Primitive::Glyph(area) if area.has_effects() => {
-                if let Some((handle, x, y, w, h)) = compositor.render_effect(
-                    device,
-                    queue,
-                    encoder,
-                    fonts,
-                    texture_store,
-                    texture_sampler,
-                    texture_bgl,
-                    area,
-                ) {
-                    // M14 Phase 122 (daw_01 #097): box 指定時は **box 中心** を旋回中心にする
-                    // (daw_01 の TextEvent.rotation は box 中心を旋回中心とする仕様)。 pivot は
-                    // quad 左上 (x, y) を原点とした相対座標。 box 未指定の軸は rect 中心 (= 従来の
-                    // `None` pivot と同値) に落とす。 `box_width` / `box_height` が **両方 None** の
-                    // ときだけ pivot 自体を `None` にするので、 box 無しは byte 完全互換。
-                    let rotation_pivot = if area.box_width.is_some() || area.box_height.is_some() {
-                        let px = match area.box_width.filter(|v| v.is_finite()) {
-                            Some(bw) => area.left + bw * 0.5 - x,
-                            None => w * 0.5,
-                        };
-                        let py = match area.box_height.filter(|v| v.is_finite()) {
-                            Some(bh) => area.top + bh * 0.5 - y,
-                            None => h * 0.5,
-                        };
-                        Some((px, py))
-                    } else {
-                        None
-                    };
-                    out.push(Primitive::Texture(TexturedQuad {
-                        rect: Rect::new(x, y, w, h),
-                        texture: handle,
-                        alpha: 1.0,
-                        uv_min: (0.0, 0.0),
-                        uv_max: (1.0, 1.0),
-                        clip_rect: area.clip_rect,
-                        rotation_radians: text_effect::normalize_finite(area.rotation_radians),
-                        rotation_pivot,
-                    }));
-                } else {
-                    // compositor が None を返したら (= text 0 サイズ等) plain Glyph に fallback。
-                    out.push(p.clone());
-                }
+        // highlight (カラオケの wipe) は境目で 2 枚 (塗った側 / 残り) に割り、それぞれを effect / plain に流す。
+        if let Primitive::Glyph(area) = p
+            && let Some(hl) = area.highlight
+        {
+            for part in split_highlight(area, hl, compositor, fonts) {
+                let part = Primitive::Glyph(part);
+                push_substituted(&part, &mut out, compositor, device, queue, encoder, fonts, texture_store, texture_sampler, texture_bgl);
             }
-            other => out.push(other.clone()),
+        } else {
+            push_substituted(p, &mut out, compositor, device, queue, encoder, fonts, texture_store, texture_sampler, texture_bgl);
         }
     }
     Cow::Owned(out)
+}
+
+/// 1 primitive を `out` へ: effect 付きの Glyph は offscreen で焼いた Texture に置き換え、他はそのまま。
+#[allow(clippy::too_many_arguments)]
+fn push_substituted(
+    p: &Primitive,
+    out: &mut Vec<Primitive>,
+    compositor: &mut TextEffectCompositor,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    encoder: &mut wgpu::CommandEncoder,
+    fonts: &mut FontAssets,
+    texture_store: &mut TextureStore,
+    texture_sampler: &wgpu::Sampler,
+    texture_bgl: &wgpu::BindGroupLayout,
+) {
+    match p {
+        Primitive::Glyph(area) if area.has_effects() => {
+            if let Some((handle, x, y, w, h)) = compositor.render_effect(
+                device,
+                queue,
+                encoder,
+                fonts,
+                texture_store,
+                texture_sampler,
+                texture_bgl,
+                area,
+            ) {
+                // M14 Phase 122 (daw_01 #097): box 指定時は **box 中心** を旋回中心にする
+                // (daw_01 の TextEvent.rotation は box 中心を旋回中心とする仕様)。 pivot は
+                // quad 左上 (x, y) を原点とした相対座標。 box 未指定の軸は rect 中心 (= 従来の
+                // `None` pivot と同値) に落とす。 `box_width` / `box_height` が **両方 None** の
+                // ときだけ pivot 自体を `None` にするので、 box 無しは byte 完全互換。
+                let rotation_pivot = if area.box_width.is_some() || area.box_height.is_some() {
+                    let px = match area.box_width.filter(|v| v.is_finite()) {
+                        Some(bw) => area.left + bw * 0.5 - x,
+                        None => w * 0.5,
+                    };
+                    let py = match area.box_height.filter(|v| v.is_finite()) {
+                        Some(bh) => area.top + bh * 0.5 - y,
+                        None => h * 0.5,
+                    };
+                    Some((px, py))
+                } else {
+                    None
+                };
+                out.push(Primitive::Texture(TexturedQuad {
+                    rect: Rect::new(x, y, w, h),
+                    texture: handle,
+                    alpha: 1.0,
+                    uv_min: (0.0, 0.0),
+                    uv_max: (1.0, 1.0),
+                    clip_rect: area.clip_rect,
+                    rotation_radians: text_effect::normalize_finite(area.rotation_radians),
+                    rotation_pivot,
+                }));
+            } else {
+                // compositor が None を返したら (= text 0 サイズ等) plain Glyph に fallback。
+                out.push(p.clone());
+            }
+        }
+        other => out.push(other.clone()),
+    }
+}
+
+/// [`GlyphArea::highlight`] を境目の x で 2 枚に割る: 左 = highlight の色、右 = 本来の色。どちらも
+/// `clip_rect` で切る (元の clip と交差)。
+fn split_highlight(
+    area: &GlyphArea,
+    hl: TextHighlight,
+    compositor: &mut TextEffectCompositor,
+    fonts: &mut FontAssets,
+) -> [GlyphArea; 2] {
+    // 縁・影・回転のはみ出しも含めて切れるよう、縦と外側は十分に広く取る。
+    const FAR: f32 = 1.0e6;
+    let x = compositor.highlight_x(&mut fonts.font_system, area, hl.upto_chars);
+    let clip = |r: Rect| Some(area.clip_rect.map_or(r, |c| c.intersect(r)));
+    let sung = GlyphArea {
+        color: hl.color,
+        outline_color: hl.outline_color,
+        clip_rect: clip(Rect::new(-FAR, -FAR, x + FAR, 2.0 * FAR)),
+        highlight: None,
+        ..area.clone()
+    };
+    let rest = GlyphArea { clip_rect: clip(Rect::new(x, -FAR, FAR, 2.0 * FAR)), highlight: None, ..area.clone() };
+    [sung, rest]
 }
 
 /// 1 つの primitive run handle (どの pipeline で render するか + 各 pipeline の run 情報)。

@@ -735,6 +735,21 @@ impl TextEffectCompositor {
 
     /// glyphon Buffer::layout_runs で text bounding box を取得 (= measure)。
     fn measure_text(&mut self, font_system: &mut FontSystem, area: &GlyphArea) -> (f32, f32) {
+        // M14 Phase 122 (daw_01 #097): measure を glyph path と同一の SSoT helper に委譲。
+        super::glyph::measure_layout(self.layout_buffer(font_system, area))
+    }
+
+    /// [`GlyphArea::highlight`] の境目の画面 x: 描画原点 (box + align) + 先頭 `upto_chars` 文字の advance。
+    /// 折り返さない buffer で測る (effect path と同じ。plain path も単一行なら同じ位置)。
+    pub(crate) fn highlight_x(&mut self, font_system: &mut FontSystem, area: &GlyphArea, upto_chars: f32) -> f32 {
+        let buffer = self.layout_buffer(font_system, area);
+        let (tw, th) = super::glyph::measure_layout(buffer);
+        let prefix = super::glyph::prefix_advance(buffer, &area.text, upto_chars);
+        area.aligned_origin(tw, th).0 + prefix
+    }
+
+    /// 折り返さない layout buffer (cache 付き)。
+    fn layout_buffer(&mut self, font_system: &mut FontSystem, area: &GlyphArea) -> &glyphon::Buffer {
         let key = buffer_cache_key(area);
         let frame = self.frame_counter;
         let cached = self.buffer_cache.entry(key).or_insert_with(|| {
@@ -747,8 +762,7 @@ impl TextEffectCompositor {
             CachedBuffer { buffer: buf, last_seen_frame: frame }
         });
         cached.last_seen_frame = frame;
-        // M14 Phase 122 (daw_01 #097): measure を glyph path と同一の SSoT helper に委譲。
-        super::glyph::measure_layout(&cached.buffer)
+        &cached.buffer
     }
 
     #[allow(clippy::too_many_arguments)]

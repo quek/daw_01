@@ -24,6 +24,7 @@ pub mod meter;
 pub mod metrics_bridge;
 pub mod mod_graph;
 pub mod mod_plane;
+pub mod lyric_karaoke;
 pub mod lyric_text;
 pub mod mod_sidecar;
 pub mod vis_sidecar;

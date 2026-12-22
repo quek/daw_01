@@ -1,0 +1,128 @@
+//! 歌詞の字幕 (カラオケ、`docs/plan_daw_screen_mv.md` P7): 歌声クリップの本文から、いま出す 1 行
+//! (= 1 フレーズ) と、そのうち歌い終えた文字数 (wipe の位置) を出す。本文とノートの対応は
+//! [`crate::lyric_text::align`] (流し込み・歌詞タブ・ピアノロールの漢字と同じ 1 本)。
+
+use std::collections::HashMap;
+
+use crate::lyric_text::{UnitKind, align, parse};
+use crate::model::{MidiContent, Note};
+
+/// 行を歌い出しの何拍前から出すか。
+pub const LEAD_BEATS: f64 = 1.0;
+/// 行を歌い終えてから何拍残すか (次の行が出ればそちらに替わる)。
+pub const HOLD_BEATS: f64 = 1.0;
+
+/// いま出す行。
+#[derive(Debug, Clone, PartialEq)]
+pub struct KaraokeLine {
+    /// 表示する文字 (ルビと `ー` は出さない)。
+    pub text: String,
+    /// 先頭から何文字目まで歌ったか (小数はその文字の途中)。
+    pub sung_chars: f32,
+}
+
+/// 表示の 1 かたまり: 文字数と、歌う区間 (ノートの無いかたまりは `None` = 前が終われば済み)。
+struct Piece {
+    chars: usize,
+    span: Option<(f64, f64)>,
+}
+
+/// `content` の content-local 拍 `beat` で出す行。本文が無い / 歌う行の外なら `None`。
+#[must_use]
+pub fn karaoke_at(content: &MidiContent, beat: f64) -> Option<KaraokeLine> {
+    let text = &content.lyric_text;
+    if text.is_empty() {
+        return None;
+    }
+    let lines = parse(text);
+    let al = align(text, &content.lyric_readings, &content.notes);
+    let notes: HashMap<u32, &Note> = content.notes.iter().map(|n| (n.id, n)).collect();
+    // (行, かたまり) ごとの歌う区間 = 受けたノートの最初の頭から最後の終わりまで。
+    let mut spans: HashMap<(usize, usize), (f64, f64)> = HashMap::new();
+    for &(id, s) in &al.pairs {
+        let (Some(slot), Some(n)) = (al.slots.get(s), notes.get(&id)) else { continue };
+        let (s0, e0) = (n.start_beat, n.start_beat + n.duration_beats);
+        spans.entry((slot.line, slot.unit)).and_modify(|(a, b)| (*a, *b) = (a.min(s0), b.max(e0))).or_insert((s0, e0));
+    }
+    // 歌い出しが `beat + LEAD_BEATS` までに来ている最後の行。
+    let line_span = |li: usize| {
+        spans.iter().filter(|((l, _), _)| *l == li).map(|(_, v)| *v).reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))
+    };
+    let (li, (_, end)) = (0..lines.len()).rev().filter_map(|li| line_span(li).map(|sp| (li, sp))).find(|(_, (s, _))| *s - LEAD_BEATS <= beat)?;
+    if beat > end + HOLD_BEATS {
+        return None;
+    }
+    let line = &lines[li];
+    let mut out = String::new();
+    let mut pieces: Vec<Piece> = Vec::new();
+    for (ui, u) in line.units.iter().enumerate() {
+        let span = spans.get(&(li, ui)).copied();
+        if u.kind == UnitKind::Melisma {
+            // `ー` は出さず、直前の文字の wipe を伸ばす。
+            match pieces.last_mut() {
+                Some(p) => p.span = span.map(|(s, e)| p.span.map_or((s, e), |(ps, pe)| (ps.min(s), pe.max(e)))).or(p.span),
+                None => pieces.push(Piece { chars: 0, span }),
+            }
+            continue;
+        }
+        let base = &text[u.base.clone()];
+        out.push_str(base);
+        pieces.push(Piece { chars: base.chars().count(), span });
+    }
+    Some(KaraokeLine { text: out, sung_chars: sung_chars(&pieces, beat) })
+}
+
+/// 歌い終えた文字数: 済んだかたまりの文字数 + 歌っている途中のかたまりの割合。
+fn sung_chars(pieces: &[Piece], beat: f64) -> f32 {
+    let mut sung = 0.0_f64;
+    for p in pieces {
+        match p.span {
+            Some((s, _)) if beat <= s => break,
+            Some((s, e)) if beat < e => {
+                sung += p.chars as f64 * (beat - s) / (e - s).max(1e-9);
+                break;
+            }
+            _ => sung += p.chars as f64,
+        }
+    }
+    sung as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 1 拍ずつのノート `n` 個 (`gap` 拍目から先は 4 拍空ける)。
+    fn content(text: &str, n: usize, gap: usize) -> MidiContent {
+        let notes = (0..n)
+            .map(|i| {
+                let start = i as f64 + if i >= gap { 4.0 } else { 0.0 };
+                Note { id: i as u32 + 1, start_beat: start, duration_beats: 1.0, pitch: 60, ..Note::default() }
+            })
+            .collect();
+        MidiContent { notes, lyric_text: text.to_string(), ..Default::default() }
+    }
+
+    #[test]
+    fn 行は歌い出しの少し前に替わり_歌い終えて少しで消える() {
+        // 1 行目 = 拍 0..3、2 行目 = 拍 7..9。
+        let c = content("あいう\nえお", 5, 3);
+        assert_eq!(karaoke_at(&c, -0.5).map(|k| k.text), Some("あいう".into()));
+        assert_eq!(karaoke_at(&c, -1.5), None, "歌い出しの LEAD より前は出さない");
+        assert_eq!(karaoke_at(&c, 3.5).map(|k| k.text), Some("あいう".into()), "歌い終えて HOLD の間は残す");
+        assert_eq!(karaoke_at(&c, 4.5), None, "次の行の LEAD まで空く");
+        assert_eq!(karaoke_at(&c, 6.2).map(|k| k.text), Some("えお".into()));
+    }
+
+    #[test]
+    fn wipe_はノートの時刻で進み_漢字は読みのノート全体_ーは前の文字を伸ばす() {
+        let c = content("雪(ゆき)ーあ", 4, 99);
+        // 雪 = 拍 0..2 (ゆ・き)、ー = 拍 2..3 で雪を伸ばす、あ = 拍 3..4。
+        let k = karaoke_at(&c, 1.5).unwrap();
+        assert_eq!(k.text, "雪あ", "ルビと ー は出さない");
+        assert!((k.sung_chars - 0.5).abs() < 1e-6, "{}", k.sung_chars);
+        assert!((karaoke_at(&c, 3.0).unwrap().sung_chars - 1.0).abs() < 1e-6);
+        assert!((karaoke_at(&c, 3.5).unwrap().sung_chars - 1.5).abs() < 1e-6);
+        assert!((karaoke_at(&c, 4.5).unwrap().sung_chars - 2.0).abs() < 1e-6);
+    }
+}

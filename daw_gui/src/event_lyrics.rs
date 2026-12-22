@@ -13,6 +13,8 @@ pub enum LyricEvent {
     SetClipText { clip: ClipKey, text: String },
     /// 歌詞タブで歌声トラックを選ぶ (トラックの選択を移す)。
     SelectTrack(u32),
+    /// 字幕クリップ `clips` を歌詞の字幕にする (`Some(歌声トラック)`) / 本文の字幕に戻す (`None`)。
+    SetSubtitleTrack { clips: Vec<ClipKey>, track: Option<u32> },
     /// VOICEVOX から漢字の読みが届いた `(漢字の並び, ひらがな)`。発注したタブへ配る。
     ReadingsLoaded { project: ProjectKey, readings: Vec<(String, String)> },
 }
@@ -22,7 +24,7 @@ impl LyricEvent {
     pub fn project(&self) -> Option<ProjectKey> {
         match self {
             LyricEvent::ReadingsLoaded { project, .. } => Some(*project),
-            LyricEvent::SetClipText { .. } | LyricEvent::SelectTrack(_) => None,
+            LyricEvent::SetClipText { .. } | LyricEvent::SelectTrack(_) | LyricEvent::SetSubtitleTrack { .. } => None,
         }
     }
 }

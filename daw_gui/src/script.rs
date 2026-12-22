@@ -92,6 +92,7 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     ("appExportStateJson", video::daw_app_export_state_json, 0),
     ("appSetClipLyricText", lyrics::daw_app_set_clip_lyric_text, 3),
     ("appClipLyricsJson", lyrics::daw_app_clip_lyrics_json, 2),
+    ("appSetSubtitleLyricTrack", lyrics::daw_app_set_subtitle_lyric_track, 3),
     // ----- r.md #156: 設定 window (開閉 / カテゴリ / ページの項目) -----
     ("appSetSettingsOpen", settings::daw_app_set_settings_open, 1),
     ("appSetSettingsCategory", settings::daw_app_set_settings_category, 1),

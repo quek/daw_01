@@ -58,6 +58,8 @@ pub(super) fn draw_subtitle(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ClipFie
     }
     y += FORM_ROW_PITCH;
 
+    y = lyric_source_row(app, ui, f, y);
+
     for (label, field) in [
         (vocab::FIELD_X, TextNumField::X),
         (vocab::FIELD_Y, TextNumField::Y),
@@ -98,6 +100,31 @@ pub(super) fn draw_subtitle(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ClipFie
     band::details(app, ui, c.label_x, w, y, InspectorDetail::SubtitleStyle, vocab::DETAIL_SUBTITLE_STYLE, |ui, y| {
         draw_style_details(app, ui, f, &summary, y)
     })
+}
+
+/// 歌詞: 「本文」(字幕の文字をそのまま出す) か、歌声トラックの歌詞をカラオケで出すか
+/// (`TextEvent::lyric_track`、`docs/plan_daw_screen_mv.md` P7)。選んでいる字幕全部を畳む (割れていれば空)。
+fn lyric_source_row(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ClipFields<'_, '_>, y: f32) -> f32 {
+    let c = &f.c;
+    form::label(ui, app, "inspector_text_lyric_label", vocab::FIELD_LYRIC_SOURCE, c, y);
+    let song = app.cur.song_doc.song();
+    let vocals: Vec<(u32, &str)> = song.tracks.iter().filter(|t| t.is_voicevox_vocal()).map(|t| (t.id, t.name.as_str())).collect();
+    let mut labels: Vec<&str> = vec!["(本文)"];
+    labels.extend(vocals.iter().map(|(_, n)| *n));
+    let current = f.sel.fold_eq(|cl| app.text_first_run_of(cl.clip).map(|(e, _)| e.lyric_track));
+    let idx = match current {
+        Some(None) => 0,
+        Some(Some(id)) => vocals.iter().position(|(v, _)| *v == id).map_or(usize::MAX, |i| i + 1),
+        None => usize::MAX,
+    };
+    if let Some(picked) = ui.dropdown("inspector_text_lyric_dropdown", c.value(y), &labels, idx) {
+        let track = picked.checked_sub(1).and_then(|i| vocals.get(i)).map(|(id, _)| *id);
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+            let clips = app.inspector_target_refs();
+            app.handle_event(AppEvent::Lyrics(crate::event_lyrics::LyricEvent::SetSubtitleTrack { clips, track }));
+        }));
+    }
+    y + FORM_ROW_PITCH
 }
 
 /// text num field を選んでいる字幕全部で畳む (割れていれば `None` = 「—」)。

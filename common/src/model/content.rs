@@ -1462,6 +1462,11 @@ pub struct TextEvent {
     /// 読み上げの判定は [`TextEvent::starts_reading`] 1 本を通す。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub continuation: bool,
+    /// `docs/plan_daw_screen_mv.md` P7: **歌詞の字幕**。`Some(歌声トラックの id)` なら `text` の代わりに、
+    /// そのトラックでいま鳴っている歌声クリップの本文の 1 行を出し、歌った所まで wipe する
+    /// (`common::lyric_karaoke`)。読み上げはしない ([`Self::starts_reading`])。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lyric_track: Option<u32>,
 }
 
 impl TextEvent {
@@ -1470,7 +1475,7 @@ impl TextEvent {
     /// 全部これを通る (どれか 1 つでも続きの片を読むと、切り口ごとに同じ文を読み直す)。
     #[must_use]
     pub fn starts_reading(&self) -> bool {
-        !self.text.is_empty() && !self.continuation
+        !self.text.is_empty() && !self.continuation && self.lyric_track.is_none()
     }
 }
 
@@ -1504,6 +1509,7 @@ impl Default for TextEvent {
             fade_in_lead_beats: 0.0,
             fade_out_trail_beats: 0.0,
             continuation: false,
+            lyric_track: None,
         }
     }
 }

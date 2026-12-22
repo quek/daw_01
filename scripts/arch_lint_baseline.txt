@@ -282,7 +282,6 @@ FN-NESTING | ui/crates/examples/sample_editor/src/main.rs::App::build_ui        
 FN-NESTING | ui/crates/renderer/src/device.rs::Renderer::acquire_frame                              | 7/20  | daw-ui core。未起票
 FN-NESTING | ui/crates/ui/src/widgets/list_view.rs::Ui::list_view                                   | 7/18  | daw-ui core。未起票
 FN-NESTING | ui/crates/ui/src/widgets/color_picker.rs::Ui::color_picker                             | 7/19  | daw-ui core。未起票
-FN-NESTING | ui/crates/renderer/src/pipelines/mod.rs::prepare_text_effects                          | 7/18  | daw-ui core。未起票
 FN-NESTING | ui/crates/ui/src/widgets/waveform.rs::peak_in_raw                                      | 7/16  | daw-ui core。未起票
 FN-NESTING | ui/crates/renderer/src/pipelines/texture.rs::TexturePipeline::new                      | 7/15  | daw-ui core。未起票
 FN-NESTING | ui/crates/platform/src/winit_backend.rs::WinitWindow[WindowBackend]::set_text_input_document | 7/9 | daw-ui core。未起票

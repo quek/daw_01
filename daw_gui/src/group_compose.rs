@@ -15,7 +15,7 @@
 //! render_video が、[`GroupChildQuad`] / [`GroupLayer`] を受け取って行う。
 
 use common::model::{AutomationTarget, GroupTransform, GroupTransformParam, Song, Track};
-use daw_ui_renderer::{Color, GlyphArea, Rect, Scene, TextureHandle, TexturedQuad, VAlign};
+use daw_ui_renderer::{Color, GlyphArea, Rect, Scene, TextHighlight, TextureHandle, TexturedQuad, VAlign};
 
 use crate::launcher_time::RowTimeline;
 use crate::video_fx::{VideoFxEngine, VideoFxRenderer};
@@ -591,18 +591,12 @@ pub(crate) fn push_text_glyph(
     let rh = tf.h * box_xywh.3;
     let font_size = (tf.font_size_px * font_scale).max(1.0);
     let line_height = font_size * 1.2;
-    let fill = Color::rgba(
-        tf.fill_color[0],
-        tf.fill_color[1],
-        tf.fill_color[2],
-        tf.fill_color[3] * tf.alpha,
-    );
-    let outline = Color::rgba(
-        tf.outline_color[0],
-        tf.outline_color[1],
-        tf.outline_color[2],
-        tf.outline_color[3] * tf.alpha,
-    );
+    let rgba = |c: [f32; 4], k: f32| Color::rgba(c[0] * k, c[1] * k, c[2] * k, c[3] * tf.alpha);
+    let (fill, outline) = (rgba(tf.fill_color, 1.0), rgba(tf.outline_color, 1.0));
+    // 歌詞の字幕 (P7): 歌った所 = 塗り色 / 縁の色、まだの所 = それを暗くした色。
+    const UNSUNG: f32 = 0.45;
+    let highlight = tf.sung_chars.map(|upto_chars| TextHighlight { upto_chars, color: fill, outline_color: outline });
+    let fill = if highlight.is_some() { rgba(tf.fill_color, UNSUNG) } else { fill };
     let shadow = Color::rgba(
         tf.shadow_color[0],
         tf.shadow_color[1],
@@ -634,6 +628,7 @@ pub(crate) fn push_text_glyph(
         box_height: Some(rh),
         align_h: crate::text_compose::halign_for(tf.align),
         align_v: VAlign::Center,
+        highlight,
     });
 }
 

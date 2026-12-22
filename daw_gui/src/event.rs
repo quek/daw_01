@@ -1751,6 +1751,7 @@ impl AppEvent {
             E::SetNoteLyrics(..) | E::Lyrics(crate::event_lyrics::LyricEvent::SetClipText { .. } | crate::event_lyrics::LyricEvent::ReadingsLoaded { .. }) => {
                 "歌詞編集"
             }
+            E::Lyrics(crate::event_lyrics::LyricEvent::SetSubtitleTrack { .. }) => "字幕の歌詞",
             E::QuantizeSelectedNotes { .. } => "ノートをクオンタイズ",
             E::QuantizePitchesToScale(..) => "ピッチをスケールに補正",
 

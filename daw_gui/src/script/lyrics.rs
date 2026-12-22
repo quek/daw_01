@@ -1,5 +1,5 @@
 //! 歌詞の本文の script API (`docs/plan_daw_screen_mv.md` P5): 本文を置く (`daw.appSetClipLyricText`) /
-//! 本文・読み・ノートの歌詞を見る (`daw.appClipLyricsJson`)。人の操作と同じ `LyricEvent` を通す。
+//! 本文・読み・ノートの歌詞を見る (`daw.appClipLyricsJson`) / 字幕を歌詞の字幕にする (`daw.appSetSubtitleLyricTrack`、P7)。人の操作と同じ `LyricEvent` を通す。
 
 use boa_engine::{js_string, Context, JsArgs, JsResult, JsValue};
 
@@ -41,4 +41,17 @@ pub(super) fn daw_app_clip_lyrics_json(_this: &JsValue, args: &[JsValue], ctx: &
         serde_json::json!({ "text": c.lyric_text, "readings": c.lyric_readings, "lyrics": lyrics }).to_string()
     });
     Ok(JsValue::from(js_string!(json)))
+}
+
+/// `daw.appSetSubtitleLyricTrack(trackId, clipId, vocalTrackId)` — 字幕クリップを歌声トラックの歌詞の字幕にする
+/// (`vocalTrackId` が負なら本文の字幕に戻す)。
+pub(super) fn daw_app_set_subtitle_lyric_track(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let clip = clip_key(args, ctx)?;
+    let vocal = args.get_or_undefined(2).to_number(ctx)?;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let track = (vocal >= 0.0).then_some(vocal as u32);
+    with_app(move |app, _side, _io| {
+        app.handle_event(AppEvent::Lyrics(crate::event_lyrics::LyricEvent::SetSubtitleTrack { clips: vec![clip], track }));
+    });
+    Ok(JsValue::undefined())
 }
