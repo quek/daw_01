@@ -9,7 +9,7 @@ impl AppData {
     pub(crate) fn handle_lyric_event(&mut self, ev: LyricEvent) {
         match ev {
             LyricEvent::SetClipText { clip, text } => self.set_clip_lyric_text(clip, text),
-            LyricEvent::ReadingsLoaded { readings, .. } => self.apply_lyric_readings(&readings),
+            LyricEvent::ReadingsLoaded { readings, queried, .. } => self.apply_lyric_readings(&readings, &queried),
             LyricEvent::SetSubtitleTrack { clips, track } => {
                 for clip in clips {
                     self.mutate_text_events_in_clip(clip, |e| e.lyric_track = track);
@@ -45,7 +45,8 @@ impl AppData {
             _ => None,
         }) {
             for q in common::lyric_text::missing_readings(&c.lyric_text, &c.lyric_readings) {
-                if !self.voicevox.lyric_reading_inflight.contains(&q.surface) && !queries.iter().any(|o| o.surface == q.surface) {
+                let asking = self.voicevox.lyric_reading_inflight.get(&q.surface).is_some_and(|t| t.elapsed() < crate::state::voicevox::LYRIC_READING_RETRY);
+                if !asking && !queries.iter().any(|o| o.surface == q.surface) {
                     queries.push(q);
                 }
             }
@@ -55,7 +56,9 @@ impl AppData {
         }
         tracing::info!(count = queries.len(), "lyric: VOICEVOX に読みを聞く");
         self.ensure_voicevox_engine();
-        self.voicevox.lyric_reading_inflight.extend(queries.iter().map(|q| q.surface.clone()));
+        let now = std::time::Instant::now();
+        self.voicevox.lyric_reading_inflight.extend(queries.iter().map(|q| (q.surface.clone(), now)));
+        let queried: Vec<String> = queries.iter().map(|q| q.surface.clone()).collect();
         let proxy = self.ipc.event_proxy.clone();
         let project = self.pk();
         std::thread::spawn(move || {
@@ -70,14 +73,15 @@ impl AppData {
                     }
                 })
                 .collect();
-            proxy.send(AppEvent::Lyrics(LyricEvent::ReadingsLoaded { project, readings }));
+            proxy.send(AppEvent::Lyrics(LyricEvent::ReadingsLoaded { project, readings, queried }));
         });
     }
 
-    /// 届いた読みを、その漢字を使っている本文の表に入れて流し込み直す。
-    fn apply_lyric_readings(&mut self, readings: &[(String, String)]) {
-        tracing::info!(count = readings.len(), "lyric: 読みが届いた");
-        for (surface, _) in readings {
+    /// 届いた読みを、その漢字を使っている本文の表に入れて流し込み直す。聞いたもの (`queried`、読めなかった
+    /// ものも) は問い合わせ中から外す (次の編集で聞き直す)。
+    fn apply_lyric_readings(&mut self, readings: &[(String, String)], queried: &[String]) {
+        tracing::info!(count = readings.len(), asked = queried.len(), "lyric: 読みが届いた");
+        for surface in queried {
             self.voicevox.lyric_reading_inflight.remove(surface);
         }
         if readings.is_empty() {

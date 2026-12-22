@@ -65,7 +65,7 @@ impl AppData {
         // `docs/plan_daw_screen_mv.md` P4: 可視化 device は常に (絵は preview / 重ね表示のどちらでも出る。
         // 音は engine が 1 buffer ぶん slot へ写すだけ)。slot が足りなければ engine が先頭から取る。
         let song = self.cur.song_doc.song();
-        for (p, _) in song.tracks.iter().flat_map(|t| common::video_fx::active_visualizers(&t.devices)) {
+        for (p, _) in song.tracks.iter().flat_map(|t| common::video_fx::active_visualizers(song, t)) {
             if !ids.contains(&p.id) {
                 ids.push(p.id);
             }

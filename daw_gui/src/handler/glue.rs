@@ -79,6 +79,9 @@ struct Fragments {
     video_events: Vec<common::model::VideoEvent>,
     image_events: Vec<common::model::ImageEvent>,
     text_events: Vec<common::model::TextEvent>,
+    /// `docs/plan_daw_screen_mv.md` P5: 歌詞の本文 `(クリップの開始, 本文)` と読みの表 (結合では曲順に行を足す)。
+    lyric_texts: Vec<(f64, String)>,
+    lyric_readings: std::collections::BTreeMap<String, String>,
 }
 
 /// clip 1 つの kind。`Track.clips` から辿れない variant は `None`。
@@ -130,6 +133,10 @@ fn collect_fragments(song: &Song, refs: &[ClipKey], combined_start: f64) -> Frag
         let shift = clip.content_origin_beat() - combined_start;
         match content {
             ClipContent::Midi(midi) => {
+                if !midi.lyric_text.is_empty() {
+                    frags.lyric_texts.push((clip.start_beat, midi.lyric_text.clone()));
+                    frags.lyric_readings.extend(midi.lyric_readings.iter().map(|(k, v)| (k.clone(), v.clone())));
+                }
                 // sequencer と同じ gate: 発音開始が窓内の note だけ、長さは窓末尾で clamp
                 // (= 実際に鳴っている姿、`Clip::sounding_note_len`)。
                 for note in &midi.notes {
@@ -196,10 +203,15 @@ fn merged_content(kind: GlueKind, frags: Fragments) -> (ClipContent, common::mod
                 n.id = id;
             }
             basis = basis.normalized();
+            // 歌詞の本文はクリップの曲順に行を続ける (同じ本文のリンクを並べて結合したら同じ行が続く)。
+            let mut texts = frags.lyric_texts;
+            texts.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let lyric_text = texts.into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("\n");
             ClipContent::Midi(MidiContent {
                 next_note_id: notes.len() as u32 + 1,
                 notes,
-                ..Default::default()
+                lyric_text,
+                lyric_readings: frags.lyric_readings,
             })
         }
     };

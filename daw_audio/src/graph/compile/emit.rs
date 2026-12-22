@@ -234,7 +234,7 @@ pub(super) fn emit_scope_taps(
     nodes: &mut Vec<NodeOp>,
 ) {
     for track in &song.tracks {
-        for (inst, _) in common::video_fx::active_visualizers(&track.devices) {
+        for (inst, _) in common::video_fx::active_visualizers(song, track) {
             let src = if watches_master(track, inst.id) {
                 Some(BufRef::Master)
             } else {

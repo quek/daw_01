@@ -797,6 +797,9 @@ impl Runner {
         }
         let now = Instant::now();
         tracing::warn!("gpu device lost — 復旧を開始します");
+        if let Some(ex) = state.screen_export.take() {
+            ex.abort_gpu_lost(&mut state.app, &mut state.renderer);
+        }
         state.app.ui_ephemeral.status_message = "GPU を再初期化しています…".into();
         state.gpu_recovery = Some(GpuRecovery {
             lost_at: now,

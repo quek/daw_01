@@ -43,6 +43,10 @@ pub(super) fn daw_app_export_video(_this: &JsValue, args: &[JsValue], ctx: &mut 
     #[allow(clippy::cast_possible_truncation)]
     let framerate = args.get_or_undefined(5).to_number(ctx)? as f32;
     let screen = args.get_or_undefined(6).to_boolean();
+    if screen && !super::host::is_gui() {
+        // 画面の書き出しは runner のフレームが進める (headless では始まらず、終わりも来ない)。
+        return Err(boa_engine::JsNativeError::error().with_message("appExportVideo: screen=true は --gui のときだけ").into());
+    }
     with_app(move |app, _side, _io| {
         let opts = crate::state::transport::VideoExportOpts { resolution, framerate, screen };
         app.action_begin_export_mp4(path, Some((start, end)), opts);

@@ -71,6 +71,9 @@ impl MidiContent {
     /// 返り値は後ろの片ごとの `(元のノートの id, 片の id)` (r.md #159: 置いた時点のコードの記録を片へ写す
     /// `Song::copy_note_basis` に渡す)。割ったノートの数は元の id の数。
     pub fn split_notes(&mut self, mut cuts: impl FnMut(&Note) -> Vec<f64>, min_piece: f64) -> Vec<(u32, u32)> {
+        // 歌詞の本文があれば、割る前の対応で片の数だけ本文に「ー」を足す (`lyric_text::insert_melismas`)。
+        let before = (!self.lyric_text.is_empty())
+            .then(|| crate::lyric_text::align(&self.lyric_text, &self.lyric_readings, &self.notes));
         let mut pieces: Vec<Note> = Vec::new();
         let mut pairs: Vec<(u32, u32)> = Vec::new();
         for i in 0..self.notes.len() {
@@ -95,6 +98,18 @@ impl MidiContent {
         if !pairs.is_empty() {
             self.notes.extend(pieces);
             self.notes.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
+        }
+        if let Some(al) = before {
+            let mut counts: Vec<(u32, usize)> = Vec::new();
+            for &(orig, _) in &pairs {
+                match counts.last_mut() {
+                    Some((id, n)) if *id == orig => *n += 1,
+                    _ => counts.push((orig, 1)),
+                }
+            }
+            if let Some(text) = crate::lyric_text::insert_melismas(&self.lyric_text, &self.lyric_readings, &al, &counts) {
+                self.lyric_text = text;
+            }
         }
         pairs
     }

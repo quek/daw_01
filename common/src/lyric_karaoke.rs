@@ -8,9 +8,9 @@ use crate::lyric_text::{UnitKind, align};
 use crate::model::{MidiContent, Note};
 
 /// 行を歌い出しの何拍前から出すか。
-const LEAD_BEATS: f64 = 1.0;
+pub const LEAD_BEATS: f64 = 1.0;
 /// 行を歌い終えてから何拍残すか (次の行が出ればそちらに替わる)。
-const HOLD_BEATS: f64 = 1.0;
+pub const HOLD_BEATS: f64 = 1.0;
 
 /// いま出す行。
 #[derive(Debug, Clone, PartialEq)]
@@ -53,8 +53,11 @@ pub fn karaoke_at(content: &MidiContent, beat: f64) -> Option<KaraokeLine> {
             _ => line_spans.push((li, (s, e))),
         }
     }
-    // 歌い出しが `beat + LEAD_BEATS` までに来ている最後の行。
-    let &(li, (_, end)) = line_spans.iter().rev().find(|(_, (s, _))| *s - LEAD_BEATS <= beat)?;
+    // 歌い出しが `beat + LEAD_BEATS` までに来ている最後の行。ただし前の行をまだ歌っている間は前の行
+    // (続けて歌うフレーズで、前の行の終わりの塗りを飛ばさない)。
+    let k = line_spans.iter().rposition(|(_, (s, _))| *s - LEAD_BEATS <= beat)?;
+    let k = if k > 0 && beat < line_spans[k - 1].1.1 { k - 1 } else { k };
+    let (li, (_, end)) = line_spans[k];
     if beat > end + HOLD_BEATS {
         return None;
     }
@@ -118,6 +121,10 @@ mod tests {
         assert_eq!(karaoke_at(&c, 3.5).map(|k| k.text), Some("あいう".into()), "歌い終えて HOLD の間は残す");
         assert_eq!(karaoke_at(&c, 4.5), None, "次の行の LEAD まで空く");
         assert_eq!(karaoke_at(&c, 6.2).map(|k| k.text), Some("えお".into()));
+        // 続けて歌う行: 1 行目 = 拍 0..3、2 行目 = 拍 3..5。1 行目を歌い終えるまで替えない。
+        let c = content("あいう\nえお", 5, 99);
+        assert_eq!(karaoke_at(&c, 2.5).map(|k| k.text), Some("あいう".into()));
+        assert_eq!(karaoke_at(&c, 3.0).map(|k| k.text), Some("えお".into()));
     }
 
     #[test]

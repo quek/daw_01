@@ -20,6 +20,9 @@ pub struct VoicevoxEngineSlot {
     pub shutting_down: bool,
 }
 
+/// 読みの問い合わせの答えを待つ上限 (engine の起動待ちを含む)。過ぎれば同じ漢字を聞き直せる。
+pub const LYRIC_READING_RETRY: std::time::Duration = std::time::Duration::from_secs(120);
+
 pub struct VoicevoxState {
     /// VOICEVOX engine `/singers` の結果。 起動時に background thread が
     /// `AppEvent::SingersLoaded` で投入する。 engine 未起動 / fetch 失敗時は
@@ -44,8 +47,10 @@ pub struct VoicevoxState {
     /// 起動時 auto-launch せず、 Vocal track 選択 / Synth ボタン押下等で初めて
     /// `ensure_voicevox_engine()` が `true` にして background spawn する。
     pub voicevox_launch_attempted: bool,
-    /// `docs/plan_daw_screen_mv.md` P5: 読みを VOICEVOX に聞いている最中の漢字の並び (二重に聞かない)。
-    pub lyric_reading_inflight: std::collections::HashSet<String>,
+    /// `docs/plan_daw_screen_mv.md` P5: 読みを VOICEVOX に聞いている最中の漢字の並びと聞いた時刻 (二重に
+    /// 聞かない)。答えが返れば (失敗も) 消す。答えを受けるタブが閉じられて返らなくても、
+    /// [`LYRIC_READING_RETRY`] 経てば聞き直せる (この表はアプリ全体で 1 つ)。
+    pub lyric_reading_inflight: std::collections::HashMap<String, std::time::Instant>,
 }
 
 impl VoicevoxState {
@@ -62,7 +67,7 @@ impl VoicevoxState {
             talk_speakers: Vec::new(),
             spawned_engine: Arc::new(std::sync::Mutex::new(VoicevoxEngineSlot::default())),
             voicevox_launch_attempted: false,
-            lyric_reading_inflight: std::collections::HashSet::new(),
+            lyric_reading_inflight: std::collections::HashMap::new(),
         }
     }
 }

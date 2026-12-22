@@ -183,16 +183,22 @@ pub fn active_text_sources_at(
     out
 }
 
-/// 歌声トラック `track_id` でいま鳴っているクリップの本文の、いま出す行 (`common::lyric_karaoke`)。
-/// ランチャーが握る行もアレンジ行も同じ [`RowTimeline::track_scan`] で見る (映像 / 字幕と同じ 1 本)。
+/// 歌声トラック `track_id` のクリップの本文の、いま出す行 (`common::lyric_karaoke`)。いま鳴っているクリップを
+/// 先に見て、無ければ歌い出しの少し前 / 歌い終えた少し後のクリップも見る (クリップの端でも先に出し、
+/// 少し残す)。ランチャーが握る行もアレンジ行も同じ [`RowTimeline::track_scan`] で見る (映像 / 字幕と同じ 1 本)。
 fn lyric_line_at(song: &Song, rows: &RowTimeline<'_>, track_id: u32) -> Option<common::lyric_karaoke::KaraokeLine> {
+    use common::lyric_karaoke::{HOLD_BEATS, LEAD_BEATS};
     let track = song.tracks.iter().find(|t| t.id == track_id)?;
     let scan = rows.track_scan(track)?;
-    let clip = scan.clips.iter().find(|c| scan.clip_beat >= c.start_beat && scan.clip_beat < c.start_beat + c.length_beats)?;
-    let common::model::ClipContent::Midi(content) = song.clip_contents.get(&clip.content_id)? else {
-        return None;
-    };
-    common::lyric_karaoke::karaoke_at(content, clip.song_to_content_beat(scan.clip_beat))
+    let b = scan.clip_beat;
+    let inside = |c: &&common::model::Clip| b >= c.start_beat && b < c.start_beat + c.length_beats;
+    let near = |c: &&common::model::Clip| b >= c.start_beat - LEAD_BEATS && b < c.start_beat + c.length_beats + HOLD_BEATS;
+    scan.clips.iter().filter(inside).chain(scan.clips.iter().filter(|c| !inside(c) && near(c))).find_map(|clip| {
+        let common::model::ClipContent::Midi(content) = song.clip_contents.get(&clip.content_id)? else {
+            return None;
+        };
+        common::lyric_karaoke::karaoke_at(content, clip.song_to_content_beat(b))
+    })
 }
 
 /// `common::model::TextAlign` を gui_01 renderer の `HAlign` へ写す

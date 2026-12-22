@@ -341,16 +341,21 @@ pub fn write_back_all(content: &mut crate::model::MidiContent, edits: &[(u32, St
 }
 
 /// ノートのかなを直接直したとき、本文をどう書き換えるか。かなのかたまりは本文のかなを、漢字の読みの
-/// 一部はルビを書き換える (ルビが無ければ今の読みでルビを付けてから)。対応の無いノートは `None`。
+/// 一部はルビを書き換える (ルビが無ければ今の読みでルビを付けてから)。対応の無いノート・かなが変わって
+/// いない・1 モーラでない (本文に書くとモーラの数がずれて後ろのノートが全部ずれる) なら `None`。
 fn write_back(text: &str, readings: &BTreeMap<String, String>, al: &Alignment, note_id: u32, kana: &str) -> Option<String> {
     let slot = al.slot_of(note_id)?;
+    let kana = to_hiragana(kana);
+    if kana == slot.kana || crate::voicevox::split_into_morae(&kana).len() != 1 {
+        return None;
+    }
     let u = al.unit(slot.line, slot.unit)?;
     let mut out = text.to_string();
     match u.kind {
-        UnitKind::Kana | UnitKind::Melisma => out.replace_range(u.base.clone(), kana),
+        UnitKind::Kana | UnitKind::Melisma => out.replace_range(u.base.clone(), &kana),
         UnitKind::Kanji => {
             let mut morae = unit_morae(text, u, readings)?;
-            *morae.get_mut(slot.mora_in_unit)? = to_hiragana(kana);
+            *morae.get_mut(slot.mora_in_unit)? = kana;
             let reading: String = morae.concat();
             match &u.ruby {
                 Some(r) => out.replace_range(r.clone(), &reading),
@@ -360,6 +365,47 @@ fn write_back(text: &str, readings: &BTreeMap<String, String>, al: &Alignment, n
         UnitKind::Skip => return None,
     }
     Some(out)
+}
+
+/// ノートを割って後ろに `ー` の片ができたとき、本文の対応する所に `ー` を足した本文。`splits` は
+/// `(割ったノートの id, 足した片の数)`。かなのかたまりはその後ろに、漢字の読みの途中はルビに足す
+/// (ルビが無ければ今の読みでルビを付けてから)。足さないと、片の数だけ後ろのノートの対応がずれる。
+/// 対応の無いノートは何もしない。何も変わらなければ `None`。
+#[must_use]
+pub fn insert_melismas(text: &str, readings: &BTreeMap<String, String>, al: &Alignment, splits: &[(u32, usize)]) -> Option<String> {
+    // かたまりごとに (かたまりの中のモーラ, 足す数)。本文の後ろから書き換えるので位置がずれない。
+    let mut by_unit: BTreeMap<(usize, usize), Vec<(usize, usize)>> = BTreeMap::new();
+    for &(id, n) in splits {
+        if let Some(slot) = al.slot_of(id).filter(|_| n > 0) {
+            by_unit.entry((slot.line, slot.unit)).or_default().push((slot.mora_in_unit, n));
+        }
+    }
+    let mut out = text.to_string();
+    let mark = crate::voicevox::PROLONGED_SOUND_MARK.to_string();
+    for (&(li, ui), adds) in by_unit.iter().rev() {
+        let Some(u) = al.unit(li, ui) else { continue };
+        match u.kind {
+            UnitKind::Kana | UnitKind::Melisma => {
+                let n: usize = adds.iter().map(|(_, n)| n).sum();
+                out.insert_str(u.base.end, &mark.repeat(n));
+            }
+            UnitKind::Kanji => {
+                let Some(morae) = unit_morae(text, u, readings) else { continue };
+                let mut reading = String::new();
+                for (mi, m) in morae.iter().enumerate() {
+                    reading.push_str(m);
+                    let n: usize = adds.iter().filter(|(k, _)| *k == mi).map(|(_, n)| n).sum();
+                    reading.push_str(&mark.repeat(n));
+                }
+                match &u.ruby {
+                    Some(r) => out.replace_range(r.clone(), &reading),
+                    None => out.insert_str(u.base.end, &format!("({reading})")),
+                }
+            }
+            UnitKind::Skip => {}
+        }
+    }
+    (out != text).then_some(out)
 }
 
 #[cfg(test)]
@@ -372,6 +418,27 @@ mod tests {
 
     fn readings(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs.iter().map(|(a, b)| ((*a).to_string(), (*b).to_string())).collect()
+    }
+
+    #[test]
+    fn 割った片の分だけ本文に伸ばしを足し_後ろの対応がずれない() {
+        let r = readings(&[("雪", "ゆき")]);
+        let text = "あ雪う";
+        let al = align(text, &r, &notes(4));
+        // ノート 1 (あ) を 2 片、ノート 3 (雪の「き」) を 1 片割る。
+        let t = insert_melismas(text, &r, &al, &[(1, 2), (3, 1)]).unwrap();
+        assert_eq!(t, "あーー雪(ゆきー)う");
+        let kana: Vec<String> = align(&t, &r, &notes(7)).slots.iter().map(|s| s.kana.clone()).collect();
+        assert_eq!(kana, ["あ", "ー", "ー", "ゆ", "き", "ー", "う"]);
+    }
+
+    #[test]
+    fn 変えていないかなと_2_モーラ以上のかなは本文へ書き戻さない() {
+        let r = readings(&[("明日", "あした")]);
+        let al = align("明日ハレ", &r, &notes(5));
+        assert_eq!(write_back("明日ハレ", &r, &al, 1, "あ"), None, "同じかな (ルビを付けない)");
+        assert_eq!(write_back("明日ハレ", &r, &al, 5, "レ"), None, "カタカナのまま同じ");
+        assert_eq!(write_back("明日ハレ", &r, &al, 5, "ゆき"), None, "2 モーラ");
     }
 
     #[test]

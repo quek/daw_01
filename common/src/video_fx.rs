@@ -1152,22 +1152,21 @@ const OSCILLOSCOPE: VideoFxDef = VideoFxDef {
 /// `plugin_id` が可視化 device ならその種類。
 #[must_use]
 pub fn visualizer_kind(plugin_id: &str) -> Option<VisualizerKind> {
-    [
-        (SONOGRAM.id, VisualizerKind::Sonogram),
-        (WAVEFORM.id, VisualizerKind::Waveform),
-        (SPECTRUM.id, VisualizerKind::Spectrum),
-        (OSCILLOSCOPE.id, VisualizerKind::Oscilloscope),
-    ]
-    .into_iter()
-    .find_map(|(id, kind)| (id == plugin_id).then_some(kind))
+    use VisualizerKind as K;
+    [(SONOGRAM.id, K::Sonogram), (WAVEFORM.id, K::Waveform), (SPECTRUM.id, K::Spectrum), (OSCILLOSCOPE.id, K::Oscilloscope)]
+        .into_iter()
+        .find_map(|(id, kind)| (id == plugin_id).then_some(kind))
 }
 
-/// トラックの device 列 `devices` の、映す (= 音を写す) 可視化 device と種類。bypass 中と、bypass 中の
-/// Parallel の中は除く。engine の tap (compile)・書き出しの録音・GUI の `SetDeviceScopes`・映像の解決が
-/// この 1 本を通る (どれかがずれると slot の上限を映らない device が奪う)。
-pub fn active_visualizers(
-    devices: &[crate::model::Device],
-) -> impl Iterator<Item = (&crate::model::PluginInstance, VisualizerKind)> {
+/// トラック `track` の、映す (= 音を写す) 可視化 device と種類。無効のトラック (親の無効を含む) と、
+/// bypass 中と bypass 中の Parallel の中は除く。engine の tap (compile)・書き出しの録音・GUI の
+/// `SetDeviceScopes`・映像の解決 (preview / 書き出し) がこの 1 本を通る (どれかがずれると、映らない
+/// device が slot の上限を奪う / preview と書き出しで映るものが変わる)。
+pub fn active_visualizers<'a>(
+    song: &crate::model::Song,
+    track: &'a crate::model::Track,
+) -> impl Iterator<Item = (&'a crate::model::PluginInstance, VisualizerKind)> {
+    let devices: &[crate::model::Device] = if song.track_effectively_enabled(track.id) { &track.devices } else { &[] };
     crate::model::plugins(devices).filter_map(move |inst| {
         let kind = visualizer_kind(&inst.plugin_id)?;
         (!inst.bypassed && !crate::model::bypassed_by_parallel(devices, inst.id)).then_some((inst, kind))

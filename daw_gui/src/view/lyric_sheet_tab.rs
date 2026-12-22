@@ -74,7 +74,7 @@ fn draw_header(app: &AppData, ui: &mut Ui<'_, AppData>, header: Rect, vocals: &[
         let id = t.id;
         ui.push_edit(Edit::mutate(move |app: &mut AppData| app.select_track(id)));
     }
-    let pending = app.voicevox.lyric_reading_inflight.len();
+    let pending = app.voicevox.lyric_reading_inflight.values().filter(|t| t.elapsed() < crate::state::voicevox::LYRIC_READING_RETRY).count();
     let hint = if pending > 0 {
         format!("VOICEVOX に読みを問い合わせ中 ({pending})…")
     } else {

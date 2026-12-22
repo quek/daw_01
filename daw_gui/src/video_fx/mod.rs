@@ -271,7 +271,7 @@ pub fn resolve_track_visualizers(
     rows: &RowTimeline<'_>,
     mod_plane: common::mod_plane::ModPlaneRef<'_>,
 ) -> Vec<crate::visualizer::VisualizerFrame> {
-    common::video_fx::active_visualizers(&track.devices)
+    common::video_fx::active_visualizers(song, track)
         .filter_map(|(inst, kind)| {
             let def = def_by_id(&inst.plugin_id)?;
             let params = resolve_device_real_params(

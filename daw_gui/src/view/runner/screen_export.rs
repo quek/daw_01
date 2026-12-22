@@ -163,6 +163,13 @@ impl ScreenExport {
         });
     }
 
+    /// GPU が失われた: 旧 device の texture を (作り直す前に) 捨てて、書き出しを失敗で終える
+    /// (作り直した後に続けると、旧 device の handle が新しい texture と取り違えられる)。
+    pub(super) fn abort_gpu_lost(self, app: &mut AppData, renderer: &mut Renderer<WinitWindow>) {
+        tracing::warn!(done = self.next_frame, total = self.total_frames, "screen export: GPU lost");
+        self.finish(app, renderer, Err("GPU が失われたため画面の書き出しを中止しました".to_string()));
+    }
+
     /// 書き出し中の窓: いま書いたフレームを窓に合わせて縮小して敷く (進捗の modal はこの上に UI が描く)。
     pub(super) fn draw_window_backdrop(&self, scene: &mut Scene, screen: PhysicalSize) {
         let Some(texture) = self.last_frame else { return };
