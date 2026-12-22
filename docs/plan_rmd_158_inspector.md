@@ -289,7 +289,7 @@ pub fn resize_handle(&mut self, id: impl Hash, rect: Rect, axis: Orientation) ->
 | `audio.rs` | 伸縮・ゲイン・パン・ピッチ・フォルマント・フェード | `audio_event_section.rs` |
 | `image.rs` | X/Y/W/H/不透明度/回転 (A つき)・フェード・反転 | `image_event_section.rs` |
 | `voice.rs` | 歌声の声 (キャラ / スタイル / 取り直す) | `device_panel/clip_voice.rs` |
-| `talk.rs` | 読み上げ (ここから読む / +字幕デバイス / 話者 / スケール 4 つ) | `device_panel/talk.rs` |
+| `talk.rs` | 読み上げ (ここから読む / 話者 / スケール 4 つ) | `device_panel/talk.rs` |
 | `subtitle.rs` | 字幕 (フォント / 揃え / 位置 / 大きさ / 不透明度 / フェード、詳細に塗り・縁・影・回転) | `device_panel/text_event.rs` |
 | `launch.rs` | セルのローンチ (小見出し「ローンチ」) と列の帯の中身 | `launch_section.rs` |
 | `voice_picker.rs` | キャラ → スタイルの 2 段 dropdown (下の注) | 新規 |
@@ -549,7 +549,7 @@ pub struct InspectorTitle {
 | 編集面 | 移動元 | 移動先 | 移した後に消すもの |
 |---|---|---|---|
 | 歌声の声 (キャラ / スタイル / 取り直す) | `device_panel/clip_voice.rs:7-163` (VOICEVOX の Par、gate :14-24) | `clip_band/voice.rs` (MIDI クリップの帯、`track.is_voicevox_vocal()` のとき、小見出し「歌声」) | `clip_voice.rs`、`device_panel/mod.rs:21, 53`、見出し「Clip Voice」(:47-54) |
-| 読み上げ (ここから読む / +字幕デバイス / セリフ / 話者 / スケール) | `device_panel/talk.rs:7-314` (VOICEVOX の Par、gate :17-34) | `clip_band/talk.rs` (テキストクリップの帯、VOICEVOX があるとき、小見出し「読み上げ」)。セリフはクリップの帯の先頭の本文の欄 1 本 | `talk.rs`、`device_panel/mod.rs:25, 54`、`talk.rs:93-96` の「字幕があればセリフを隠す」二重表示よけ (本文の欄が 1 本になるので不要)、`InspectorScrubField::Talk` の `device_id` |
+| 読み上げ (ここから読む / セリフ / 話者 / スケール。+字幕デバイスは字幕の欄へ移した) | `device_panel/talk.rs:7-314` (VOICEVOX の Par、gate :17-34) | `clip_band/talk.rs` (テキストクリップの帯、VOICEVOX があるとき、小見出し「読み上げ」)。セリフはクリップの帯の先頭の本文の欄 1 本 | `talk.rs`、`device_panel/mod.rs:25, 54`、`talk.rs:93-96` の「字幕があればセリフを隠す」二重表示よけ (本文の欄が 1 本になるので不要)、`InspectorScrubField::Talk` の `device_id` |
 | 字幕 (ミュート / 文字 / フォント / 揃え / 数値 25 / カーブ 2) | `device_panel/text_event.rs:7-427` (字幕デバイスの Par、gate :23-31) | `clip_band/subtitle.rs` (テキストクリップの帯、字幕デバイスがあるとき、小見出し「字幕」)。ミュートは共通の「再生」行、文字は本文の欄、細かい数値は詳細 `SubtitleStyle`、フェードは `form::fade_row` | `text_event.rs`、`device_panel/mod.rs:26, 52`、字幕デバイスの Par ボタン (`chain_rows.rs:198-206`)、`handler/devices.rs:509-519` の字幕の分岐、`InspectorScrubField::Text` の `device_id`、`DiscreteClipEdit::TextMuted` を使う欄 |
 | 音声 (Audio Event) | `audio_event_section.rs` (最上位) | `clip_band/audio.rs` | 改名して移す (`git mv` で履歴を残す) |
 | 画像 (Image Event) | `image_event_section.rs` (最上位) | `clip_band/image.rs`。PiP の 6 行は欄の表を回す loop にして、手で写した 6 本をやめる (`draw_pip_rows` 260 ncloc が縮む) | 同上 |

@@ -2,16 +2,16 @@
 //! クリップの帯へ移した。
 //!
 //! VOICEVOX を持つトラックの Text クリップを選んでいるとき、小見出し「読み上げ」の下に
-//! 「ここから読む」・字幕デバイスを足すボタン (無いとき)・話者 (キャラ → talk のスタイル)・
+//! 「ここから読む」・話者 (キャラ → talk のスタイル)・
 //! 読み上げのスケール 4 つ (話速 / 音高 / 抑揚 / 音量) を出す。セリフ (本文) は帯の先頭の 1 本 (`mod.rs`)。
 //! 声は `Clip::speaker_id` を talk のスタイルとして流用 (`SetClipVoice` で焼き込み)、スケールは `Clip::talk`。
 //! 話者とスケールは選んでいる読み上げクリップ全部へ書く (値が割れていれば「—」/ 空の dropdown)。宛先の絞り込みは
 //! `AppData::is_voice_target` の 1 本で、編集が起きたときに解決する。
-//! 「ここから読む」と字幕デバイスは代表クリップ (とそのトラック) のもの。
+//! 「ここから読む」は代表クリップのもの。
 
 use daw_ui_core::{Edit, ScrubableNumberFormat, Ui};
 
-use common::model::{ChainRef, TalkParams};
+use common::model::TalkParams;
 
 use super::super::form;
 use super::super::layout::FORM_ROW_PITCH;
@@ -19,7 +19,6 @@ use super::super::{band, push_scrub_bracket, scrub_style, toggle_audio_style, vo
 use super::ClipFields;
 use super::voice_picker::{VoicePick, draw_voice_pick, same_voice};
 use crate::app::{AppData, AppEvent, InspectorScrubField, TalkParamKind};
-use crate::event_device::DeviceEvent;
 use crate::handler::inspector_selection::VoiceKind;
 
 /// (欄名, 編集する項目, 値の取り出し, dblclick で戻す値)。
@@ -77,23 +76,6 @@ pub(super) fn draw_talk(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ClipFields<
                 Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::SetClipTextReads { clip, reads: !reads }))
             },
         );
-        y += FORM_ROW_PITCH;
-    }
-
-    // 字幕デバイスが無い = 画面に出ない。ワンクリックで足す (Q10)。足す先は代表クリップの居るトラック
-    // (カーソルのトラックではない — クリップを選んだまま別のトラックのヘッダを押していても取り違えない)。
-    if !rep.track.has_subtitle_device() {
-        form::label(ui, app, "inspector_talk_subtitle_label", vocab::SUB_SUBTITLE, c, y);
-        if ui.button_at_clicked("inspector_talk_add_subtitle", vocab::ADD_SUBTITLE_DEVICE, c.value(y)) {
-            let chain = ChainRef::Track(rep.key.track_id);
-            ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                app.handle_event(AppEvent::Device(DeviceEvent::AddPlugin {
-                    chain,
-                    id: common::plugin_db::SUBTITLE_ID.to_string(),
-                    open_gui: false,
-                }));
-            }));
-        }
         y += FORM_ROW_PITCH;
     }
 

@@ -1,14 +1,15 @@
 //! 字幕 (`builtin.video.subtitle` が映す Text クリップの見た目、`docs/plan_text_overlay.md` §4 P5)。r.md #158 で
 //! 字幕デバイスの Par からクリップの帯へ移した (旧「Text Event」)。
 //!
-//! 字幕デバイスを持つトラックの Text クリップを選んでいるとき、小見出し「字幕」の下にフォント / 揃え /
+//! Text クリップを選んでいるとき、トラックに字幕デバイスが無ければ小見出し「字幕」の下に足すボタンを、あれば歌詞の出どころ / フォント / 揃え /
 //! 位置 / 大きさ / 不透明度 / フェードを出し、めったに触らない塗り・縁・影・回転は詳細「字幕の細かい設定」
 //! (最初は畳む) に入れる。文字 (本文) とミュートは帯の先頭の行 (`mod.rs`)。数値欄の値は選んでいるクリップ
 //! 全部を畳んだ値 (割れていれば「—」)、編集は全部へ送る。
 
 use daw_ui_core::{Edit, ScrubableNumberFormat, ScrubableNumberStyle, Ui};
+use daw_ui_renderer::Rect;
 
-use common::model::{EventFade, FadeCurve, TextAlign, TextBuiltinParam, TextEvent};
+use common::model::{ChainRef, EventFade, FadeCurve, TextAlign, TextBuiltinParam, TextEvent};
 
 use super::super::form::{self, FadeRowSpec};
 use super::super::layout::FORM_ROW_PITCH;
@@ -18,17 +19,37 @@ use crate::app::{
     AppData, AppEvent, DiscreteClipEdit, FadeEdgeKind, InspectorScrubField, InspectorTextEventSummary, TextNumField,
     text_event_num_value, text_num_to_builtin,
 };
+use crate::event_device::DeviceEvent;
 use crate::state::inspector_view::InspectorDetail;
 
 const ALIGN_LABELS: &[&str] = &["左", "中央", "右"];
 
-/// 小見出し「字幕」以下。字幕デバイスを持つトラックの Text クリップでなければ何も描かない。
+/// 小見出し「字幕」以下。字幕デバイスの無いトラックの Text クリップは画面に出ないので、足すボタンだけを出す。
 pub(super) fn draw_subtitle(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ClipFields<'_, '_>, y: f32) -> f32 {
-    let Some(summary) = app.inspector_text_event_summary(f.rep).filter(|_| f.rep.track.has_subtitle_device()) else {
+    let Some(summary) = app.inspector_text_event_summary(f.rep) else {
         return y;
     };
     let (c, w) = (&f.c, f.w);
     let mut y = band::sub_heading(app, ui, "inspector_subtitle_head", c.label_x, w, y + 2.0, vocab::SUB_SUBTITLE, None);
+
+    // 足す先は代表クリップの居るトラック (カーソルのトラックではない — クリップを選んだまま別のトラックの
+    // ヘッダを押していても取り違えない)。
+    if !f.rep.track.has_subtitle_device() {
+        let rect = Rect { x: c.label_x, w, ..c.value(y) };
+        if ui.button_at_clicked("inspector_add_subtitle", vocab::ADD_SUBTITLE_DEVICE, rect) {
+            let chain = ChainRef::Track(f.rep.key.track_id);
+            ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+                app.handle_event(AppEvent::Device(DeviceEvent::AddPlugin {
+                    chain,
+                    id: common::plugin_db::SUBTITLE_ID.to_string(),
+                    open_gui: false,
+                }));
+            }));
+        }
+        return y + FORM_ROW_PITCH;
+    }
+
+    y = lyric_source_row(app, ui, f, y);
 
     // フォント: ボタンで font picker を開く (検索付き、↑↓ / ホバーでキャンバスにライブプレビュー)。
     form::label(ui, app, "inspector_text_font_label", vocab::FIELD_FONT, c, y);
@@ -57,8 +78,6 @@ pub(super) fn draw_subtitle(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ClipFie
         ui.push_edit(form::broadcast(DiscreteClipEdit::TextAlign(align)));
     }
     y += FORM_ROW_PITCH;
-
-    y = lyric_source_row(app, ui, f, y);
 
     for (label, field) in [
         (vocab::FIELD_X, TextNumField::X),

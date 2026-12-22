@@ -1023,13 +1023,12 @@ fn split_discrete_values_fold_like_mute() {
     assert_eq!((reversed(a), reversed(b)), (Some(true), Some(true)), "割れていれば押すと全部オン");
 }
 
-/// 読み上げの「+ 字幕デバイス」は、クリップの居るトラックに足す (クリップを選んだまま別のトラックのヘッダを押して
+/// 字幕の「+ 字幕デバイス」は歌声の無いトラックでも出て、クリップの居るトラックに足す (クリップを選んだまま別のトラックのヘッダを押して
 /// いても、カーソルのトラックには足さない)。1 undo step。
 #[test]
 fn add_subtitle_device_goes_to_the_clip_track() {
     let mut h = Harness::with_builtins();
     let t0 = h.track(0);
-    h.add_builtin(t0, BUILTIN_ID_VOICEVOX);
     let line = TextEvent { text: "あ".to_string(), event_length_beats: 4.0, ..TextEvent::default() };
     let clip = place(&mut h.app, t0, 0.0, ClipContent::Text(TextContent { events: vec![line] }), "");
     h.app.handle_event(AppEvent::SelectClip { target: clip, additive: false });
@@ -1045,6 +1044,8 @@ fn add_subtitle_device_goes_to_the_clip_track() {
     assert!(has(t0), "クリップの居るトラックに足す");
     assert!(!has(t1), "カーソルのトラックには足さない");
     assert_eq!(h.app.cur.song_doc.undo_depth(), undo + 1, "1 undo step");
+    let scene = h.settle();
+    one(&h, &scene, vocab::FIELD_LYRIC_SOURCE);
 }
 
 /// クリップの帯の数値欄の変調 (◉ を待ち受けて欄をドラッグ) は、値の書き込み先と同じ代表クリップの居るトラックに付く
