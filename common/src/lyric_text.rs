@@ -217,6 +217,30 @@ fn same_sound(heard: char, written: char) -> bool {
 /// 読みを VOICEVOX に聞く必要のある漢字 (ルビが無く、表に無いもの。鍵の重複なし)。
 #[must_use]
 pub fn missing_readings(text: &str, readings: &BTreeMap<String, String>) -> Vec<ReadingQuery> {
+    reading_queries(text).into_iter().filter(|q| !readings.contains_key(&q.surface)).collect()
+}
+
+/// 読みの表から、送り仮名ごと入ってしまった読みを直す (`strip` が字で比べていた頃の不具合で、助詞「は」がワで
+/// 返ると 温 = ぬくもりわ のように残った)。その形 = 末尾が送り仮名と発音では合うが字では合わない読みだけを、
+/// 送り仮名を外した読みにする。直したら `true`。
+pub fn repair_readings(text: &str, readings: &mut BTreeMap<String, String>) -> bool {
+    let mut changed = false;
+    for q in reading_queries(text) {
+        let Some(stored) = readings.get_mut(&q.surface) else { continue };
+        if stored.ends_with(&q.okurigana) {
+            continue;
+        }
+        let fixed = q.strip(stored);
+        if fixed != *stored {
+            *stored = fixed;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// ルビの無い漢字ごとに、VOICEVOX に聞く文 (最初に出た所の送り仮名つき。鍵の重複なし)。
+fn reading_queries(text: &str) -> Vec<ReadingQuery> {
     let mut out: Vec<ReadingQuery> = Vec::new();
     for line in parse(text) {
         for (k, u) in line.units.iter().enumerate() {
@@ -224,7 +248,7 @@ pub fn missing_readings(text: &str, readings: &BTreeMap<String, String>) -> Vec<
                 continue;
             }
             let surface = &text[u.base.clone()];
-            if readings.contains_key(surface) || out.iter().any(|o| o.surface == surface) {
+            if out.iter().any(|o| o.surface == surface) {
                 continue;
             }
             let okurigana: String = line.units[k + 1..]
@@ -326,6 +350,7 @@ pub fn apply(content: &mut crate::model::MidiContent) -> bool {
     if content.lyric_text.is_empty() {
         return false;
     }
+    repair_readings(&content.lyric_text, &mut content.lyric_readings);
     let al = align(&content.lyric_text, &content.lyric_readings, &content.notes);
     let updates = lyric_updates(&al, &content.notes);
     for (id, kana) in &updates {
@@ -484,6 +509,14 @@ mod tests {
         // 送り仮名と合わなければ全体 (読みを削りすぎない)。
         let q = missing_readings("雪い", &BTreeMap::new());
         assert_eq!(q[0].strip("ユキガ"), "ゆきが");
+    }
+
+    #[test]
+    fn 送り仮名ごと入った読みは直し_正しい読みには触らない() {
+        let mut r = readings(&[("温", "ぬくもりわ"), ("雪", "ゆき"), ("通", "かよー")]);
+        assert!(repair_readings("温もりは 雪き 通う", &mut r));
+        assert_eq!(r, readings(&[("温", "ぬく"), ("雪", "ゆき"), ("通", "かよ")]));
+        assert!(!repair_readings("温もりは 雪き 通う", &mut r), "直した後は何もしない");
     }
 
     #[test]

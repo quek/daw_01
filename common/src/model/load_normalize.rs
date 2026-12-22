@@ -138,7 +138,17 @@ impl Song {
         // カバレッジ補完の前 (窓を縮めてから覆う長さを決めるため)。
         let resolved = self.resolve_clip_overlaps();
         self.ensure_overlay_event_coverage();
+        self.repair_lyric_readings();
         Ok(resolved)
+    }
+
+    /// 送り仮名ごと入ってしまった歌詞の読み (`lyric_text::repair_readings`) を直し、直した本文はノートへ流し直す。
+    fn repair_lyric_readings(&mut self) {
+        for c in self.clip_contents.values_mut().filter_map(super::ClipContent::midi_mut) {
+            if !c.lyric_text.is_empty() && crate::lyric_text::repair_readings(&c.lyric_text, &mut c.lyric_readings) {
+                crate::lyric_text::apply(c);
+            }
+        }
     }
 
     /// 全トラックのクリップの重なりを上書き規則で解消する
