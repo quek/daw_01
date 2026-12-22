@@ -745,6 +745,8 @@ impl AppData {
                 set_lyrics_in(&mut c.notes, items) | text_changed
             });
         });
+        // 本文が変わると、助詞の「は」「へ」を聞いた文節も変わりうる。
+        self.request_lyric_readings();
     }
 
 }

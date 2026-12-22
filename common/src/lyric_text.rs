@@ -9,6 +9,8 @@
 //!   VOICEVOX の `/audio_query` で取った読み ([`crate::model::MidiContent::lyric_readings`])。
 //! - `ー` はメリスマ (直前の母音を伸ばすノート)。
 //! - 空白・句読点・括弧は表示だけでノートを取らない。
+//! - 助詞の「は」「へ」は「わ」「え」、お段の長音の「う」(そうだよ) は「お」と、発音どおりに歌う。どれに当たるかは
+//!   VOICEVOX の読みで決める ([`spoken_kana`])。字のまま歌わせたい所はカタカナ (ハ / ヘ / ウ) で書く。
 //!
 //! ノートとの対応は**前から順に** 1 モーラ = 1 ノート (時刻順)。読みが分からない漢字に当たったら
 //! そこで止める (その先を勝手に割り当てない)。余ったモーラ / ノートは印として返す。
@@ -201,8 +203,13 @@ impl ReadingQuery {
     }
 }
 
-/// 読み (発音) の 1 字 `heard` が、書かれたかな `written` と同じ音か。
+/// 読み (発音) の 1 字 `heard` が、書かれたかな `written` と同じ音か。長音は「そう」→ ソオ、「せい」→ セエ と返る。
 fn same_sound(heard: char, written: char) -> bool {
+    same_letter_sound(heard, written) || matches!((heard, written), ('お', 'う') | ('え', 'い'))
+}
+
+/// [`same_sound`] から長音の書き分け (う / お、い / え) を除いたもの。
+fn same_letter_sound(heard: char, written: char) -> bool {
     let spoken = match written {
         'は' => 'わ',
         'へ' => 'え',
@@ -214,20 +221,133 @@ fn same_sound(heard: char, written: char) -> bool {
     heard == written || heard == spoken || (heard == 'ー' && matches!(written, 'あ' | 'い' | 'う' | 'え' | 'お'))
 }
 
-/// 読みを VOICEVOX に聞く必要のある漢字 (ルビが無く、表に無いもの。鍵の重複なし)。
+/// 読みを VOICEVOX に聞く必要のある漢字 (ルビが無いもの) と、書き方と発音が違うかもしれないかなを含む文節
+/// ([`phrases_to_hear`]。鍵は文節そのもの、読みは全体の発音)。表に無いものだけ、鍵の重複なし。
 #[must_use]
 pub fn missing_readings(text: &str, readings: &BTreeMap<String, String>) -> Vec<ReadingQuery> {
-    reading_queries(text).into_iter().filter(|q| !readings.contains_key(&q.surface)).collect()
+    let mut out = reading_queries(text);
+    for line in parse(text) {
+        for (surface, _) in phrases_to_hear(text, &line) {
+            if !out.iter().any(|q| q.surface == surface) {
+                out.push(ReadingQuery { surface, okurigana: String::new() });
+            }
+        }
+    }
+    out.retain(|q| !readings.contains_key(&q.surface));
+    out
+}
+
+/// 書き方と発音が違うことのあるかな (ひらがなの「は」「へ」「う」) と、違うときの音。
+fn spoken_form(base: &str) -> Option<(char, &'static str)> {
+    match base {
+        "は" => Some(('わ', "わ")),
+        "へ" => Some(('え', "え")),
+        "う" => Some(('お', "お")),
+        _ => None,
+    }
+}
+
+/// 行を空白・句読点で切った並びのうち [`spoken_form`] のあるかなを含むもの: `(VOICEVOX に聞く文 = 読みの表の鍵, かたまりの番号)`。
+/// ルビは外して漢字のまま、`ー` は除いて聞く (発音は文の形で決まる)。
+fn phrases_to_hear(text: &str, line: &LyricLine) -> Vec<(String, Vec<usize>)> {
+    let ids: Vec<usize> = (0..line.units.len()).filter(|&k| line.units[k].kind != UnitKind::Melisma).collect();
+    ids.split(|&k| line.units[k].kind == UnitKind::Skip)
+        .filter(|run| run.iter().any(|&k| spoken_form(&text[line.units[k].base.clone()]).is_some()))
+        .map(|run| (run.iter().map(|&k| &text[line.units[k].base.clone()]).collect(), run.to_vec()))
+        .collect()
+}
+
+/// 行の中で書き方と違う音に読まれたかな: かたまりの番号 → 歌う音 (わ / え / お)。まだ聞いていない文節、返った発音と
+/// 本文が突き合わない文節のものは入らない (字のまま歌う)。
+fn spoken_kana(text: &str, line: &LyricLine, readings: &BTreeMap<String, String>) -> BTreeMap<usize, &'static str> {
+    let mut out = BTreeMap::new();
+    for (phrase, ids) in phrases_to_hear(text, line) {
+        let Some(heard) = readings.get(&phrase) else { continue };
+        let heard: Vec<char> = heard.chars().collect();
+        let parts: Vec<PhrasePart> = ids
+            .iter()
+            .map(|&k| {
+                let u = &line.units[k];
+                if u.kind == UnitKind::Kanji {
+                    let known = unit_morae(text, u, readings).map_or(1, |m| m.concat().chars().count());
+                    PhrasePart::Kanji(known.max(1))
+                } else {
+                    PhrasePart::Kana(to_hiragana(&text[u.base.clone()]).chars().collect())
+                }
+            })
+            .collect();
+        let mut at = vec![0; parts.len()];
+        if !match_phrase(&parts, &heard, 0, 0, &mut at, &mut std::collections::HashSet::new()) {
+            continue;
+        }
+        for (&k, &pos) in ids.iter().zip(&at) {
+            if let Some((sound, kana)) = spoken_form(&text[line.units[k].base.clone()])
+                && heard[pos] == sound
+            {
+                out.insert(k, kana);
+            }
+        }
+    }
+    out
+}
+
+/// 文節の中の 1 かたまり。
+enum PhrasePart {
+    /// 書かれたかな (発音で突き合わせる)。
+    Kana(Vec<char>),
+    /// 漢字 (1 字以上の何とでも合う。中身は分かっている読みの字数 = 最初に試す長さ)。
+    Kanji(usize),
+}
+
+/// `parts[k..]` を発音 `heard[pos..]` に余りなく割り当て、各かたまりの始まりを `at` に入れる。`dead` は
+/// 合わないと分かった `(k, pos)` (同じ所を何度も試さない)。
+fn match_phrase(
+    parts: &[PhrasePart],
+    heard: &[char],
+    k: usize,
+    pos: usize,
+    at: &mut [usize],
+    dead: &mut std::collections::HashSet<(usize, usize)>,
+) -> bool {
+    let Some(part) = parts.get(k) else { return pos == heard.len() };
+    if dead.contains(&(k, pos)) {
+        return false;
+    }
+    at[k] = pos;
+    let rest = heard.len() - pos;
+    let ok = match part {
+        PhrasePart::Kana(w) => {
+            w.len() <= rest
+                && w.iter().zip(&heard[pos..]).all(|(&w, &h)| same_sound(h, w))
+                && match_phrase(parts, heard, k + 1, pos + w.len(), at, dead)
+        }
+        PhrasePart::Kanji(known) => {
+            let mut lens: Vec<usize> = (1..=rest).collect();
+            lens.sort_by_key(|n| n.abs_diff(*known));
+            lens.into_iter().any(|n| match_phrase(parts, heard, k + 1, pos + n, at, dead))
+        }
+    };
+    if !ok {
+        dead.insert((k, pos));
+    }
+    ok
 }
 
 /// 読みの表から、送り仮名ごと入ってしまった読みを直す (`strip` が字で比べていた頃の不具合で、助詞「は」がワで
 /// 返ると 温 = ぬくもりわ のように残った)。その形 = 末尾が送り仮名と発音では合うが字では合わない読みだけを、
-/// 送り仮名を外した読みにする。直したら `true`。
+/// 送り仮名を外した読みにする。長音の違い (「行こう」の 行 = いこお) は、送り仮名が 1 字だと正しい読み (潤う の
+/// うるお) と区別できないので 2 字以上のときだけ見る。直したら `true`。
 pub fn repair_readings(text: &str, readings: &mut BTreeMap<String, String>) -> bool {
     let mut changed = false;
     for q in reading_queries(text) {
         let Some(stored) = readings.get_mut(&q.surface) else { continue };
         if stored.ends_with(&q.okurigana) {
+            continue;
+        }
+        if let (Some(heard), Some(written)) = (stored.chars().last(), q.okurigana.chars().last())
+            && q.okurigana.chars().count() < 2
+            && !same_letter_sound(heard, written)
+        {
             continue;
         }
         let fixed = q.strip(stored);
@@ -310,7 +430,12 @@ impl Alignment {
 pub fn align(text: &str, readings: &BTreeMap<String, String>, notes: &[Note]) -> Alignment {
     let mut al = Alignment { lines: parse(text), ..Alignment::default() };
     'outer: for (li, line) in al.lines.iter().enumerate() {
+        let spoken = spoken_kana(text, line, readings);
         for (ui, u) in line.units.iter().enumerate() {
+            if let Some(kana) = spoken.get(&ui) {
+                al.slots.push(MoraSlot { line: li, unit: ui, mora_in_unit: 0, kana: (*kana).to_string() });
+                continue;
+            }
             let Some(morae) = unit_morae(text, u, readings) else {
                 al.unresolved = Some((li, ui));
                 break 'outer;
@@ -393,6 +518,15 @@ fn write_back(text: &str, readings: &BTreeMap<String, String>, al: &Alignment, n
     let u = al.unit(slot.line, slot.unit)?;
     let mut out = text.to_string();
     match u.kind {
+        // 発音で歌っているかなを字のままに直したら、カタカナで書いて固定する。
+        UnitKind::Kana if kana == text[u.base.clone()] => {
+            let fixed = match kana.as_str() {
+                "は" => "ハ",
+                "へ" => "ヘ",
+                _ => "ウ",
+            };
+            out.replace_range(u.base.clone(), fixed);
+        }
         UnitKind::Kana | UnitKind::Melisma => out.replace_range(u.base.clone(), &kana),
         UnitKind::Kanji => {
             let mut morae = unit_morae(text, u, readings)?;
@@ -509,6 +643,59 @@ mod tests {
         // 送り仮名と合わなければ全体 (読みを削りすぎない)。
         let q = missing_readings("雪い", &BTreeMap::new());
         assert_eq!(q[0].strip("ユキガ"), "ゆきが");
+    }
+
+    /// 本文を流し込んだかな (ノートは足りている)。
+    fn sung(text: &str, r: &BTreeMap<String, String>) -> String {
+        align(text, r, &notes(40)).slots.iter().map(|s| s.kana.as_str()).collect()
+    }
+
+    /// 読みは実際に VOICEVOX が返したもの。
+    #[test]
+    fn 助詞と長音は発音どおりに歌う() {
+        let r = readings(&[
+            ("温", "ぬく"),
+            ("温もりは", "ぬくもりわ"),
+            ("はるははなやか", "はるわはなやか"),
+            ("空", "そら"),
+            ("空へ飛ぶ", "そらえとぶ"),
+            ("飛", "と"),
+            ("へや", "へや"),
+            ("そうだよきみは", "そおだよきみわ"),
+        ]);
+        assert_eq!(sung("温もりは", &r), "ぬくもりわ");
+        assert_eq!(sung("温(ぬく)もりはー", &r), "ぬくもりわー", "ルビと伸ばしがあっても同じ文節");
+        assert_eq!(sung("はるははなやか へや", &r), "はるわはなやかへや");
+        assert_eq!(sung("空へ飛ぶ", &r), "そらえとぶ");
+        assert_eq!(sung("そうだよきみは", &r), "そおだよきみわ", "お段の長音も発音で");
+        assert_eq!(sung("おもうままに", &readings(&[("おもうままに", "おもうままに")])), "おもうままに", "長音でない「う」はそのまま");
+        assert_eq!(sung("温もりハ", &r), "ぬくもりは", "カタカナは字のまま");
+        // まだ聞いていない文節は字のままで、聞く対象に入る。
+        assert_eq!(sung("きみは", &r), "きみは");
+        let q = missing_readings("きみは 温もりは", &r);
+        assert_eq!(q.iter().map(ReadingQuery::text).collect::<Vec<_>>(), ["きみは"]);
+        assert_eq!(q[0].strip("キミワ"), "きみわ");
+        // 読みの分からない漢字があっても、発音と突き合えば決まる。
+        let line = &parse("今日は寒い")[0];
+        let heard = readings(&[("今日は寒い", "きょおわさむい")]);
+        assert_eq!(spoken_kana("今日は寒い", line, &heard).into_values().collect::<Vec<_>>(), ["わ"]);
+    }
+
+    #[test]
+    fn 助詞のわをはに直すとカタカナで固定される() {
+        let r = readings(&[("きみは", "きみわ")]);
+        let al = align("きみは", &r, &notes(3));
+        assert_eq!(write_back("きみは", &r, &al, 3, "わ"), None);
+        assert_eq!(write_back("きみは", &r, &al, 3, "は").as_deref(), Some("きみハ"));
+    }
+
+    #[test]
+    fn 送り仮名の長音は発音で外し_直すのは区別できるときだけ() {
+        let q = missing_readings("行こう", &BTreeMap::new());
+        assert_eq!(q[0].strip("イコオ"), "い");
+        let mut r = readings(&[("行", "いこお"), ("潤", "うるお")]);
+        assert!(repair_readings("行こう 潤う", &mut r));
+        assert_eq!(r, readings(&[("行", "い"), ("潤", "うるお")]));
     }
 
     #[test]

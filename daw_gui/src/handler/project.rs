@@ -722,6 +722,8 @@ impl AppData {
         self.resync_song_edit_texts();
         // r.md #165: 待つもの (plugin の応答 / asset decode) が何も無ければ、ここで一覧が確定する。
         self.settle_load_report();
+        // 歌詞の本文に、まだ聞いていない読み (漢字 / 助詞の「は」「へ」) があれば聞く。
+        self.request_lyric_readings();
     }
 
     /// 消えた / 移動したファイルを Open Recent / Recently Saved から外す (Reaper と同じ:
