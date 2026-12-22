@@ -12,9 +12,6 @@ use crate::app_types::*;
 use crate::state::*;
 
 impl AppData {
-    /// 現在の表示状態 (ズーム / スクロール / 行高 / スナップ等 + per-clip view) を
-    /// `ViewState` にスナップショットする。 save / autosave 時に呼ぶ。 per-clip map は
-    /// 現存しないクリップの orphan entry を GC して書き出す。
     /// r.md #110: 保存する折り畳み Parallel / chain — 現存するものだけ、id 順。
     fn persisted_collapsed_parallel_nodes(&self) -> Vec<u64> {
         let song = self.cur.song_doc.song();
@@ -29,6 +26,18 @@ impl AppData {
         v
     }
 
+    /// 保存する畳んだグループ — 現存するものだけ、id 順。
+    fn persisted_collapsed_groups(&self) -> Vec<u32> {
+        let song = self.cur.song_doc.song();
+        let mut v: Vec<u32> =
+            self.cur.view.collapsed_groups.iter().copied().filter(|id| song.track_by_id(*id).is_some()).collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// 現在の表示状態 (ズーム / スクロール / 行高 / スナップ等 + per-clip view) を
+    /// `ViewState` にスナップショットする。 save / autosave 時に呼ぶ。 per-clip map は
+    /// 現存しないクリップの orphan entry を GC して書き出す。
     pub fn snapshot_view_state(&self) -> common::model::ViewState {
         let mut expanded: Vec<u32> = self.cur.view.expanded_automation_tracks.iter().copied().collect();
         expanded.sort_unstable();
@@ -116,6 +125,7 @@ impl AppData {
             master_row_automation_expanded: self.cur.view.master_row_automation_expanded,
             hidden_automation_lanes,
             collapsed_parallel_nodes: self.persisted_collapsed_parallel_nodes(),
+            collapsed_groups: self.persisted_collapsed_groups(),
             arrange_snap_enabled: self.cur.view.arrange_snap_enabled,
             arrange_snap_choice: self.cur.view.arrange_snap_choice,
             pianoroll_snap_enabled: self.cur.view.pianoroll_snap_enabled,
@@ -205,6 +215,8 @@ impl AppData {
             .collect();
         self.cur.view.expanded_automation_tracks = v.expanded_automation_tracks.into_iter().collect();
         self.cur.view.collapsed_parallel_nodes = v.collapsed_parallel_nodes.into_iter().collect();
+        self.cur.view.collapsed_groups =
+            v.collapsed_groups.into_iter().filter(|id| self.cur.song_doc.song().track_by_id(*id).is_some()).collect();
         // r.md #129 (Q18): 開いている Par。現存して Par を持つ device の分だけ入れる (保存と同じ
         // `rack_panel_key_valid`。r.md #158 より前のファイルの字幕デバイスの鍵はここで落ちる)。
         let open_rack_panels: Vec<common::model::RackPanelKey> =

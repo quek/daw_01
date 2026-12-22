@@ -292,8 +292,8 @@ pub struct ProjectView {
     /// (= 子を持つ) かつこの set に含まれていれば子孫の row を hide。
     /// **arrangement と mixer が共有する SSoT** で、 反転は
     /// `AppEvent::ToggleGroupCollapsed` の 1 経路のみ (r.md #74)。
-    /// session-only: プロジェクト load / New で clear、 track 削除 / ungroup /
-    /// undo-redo 後の照合で生存 id へ prune。 save / Undo 対象外。
+    /// `ViewState` に保存する (dirty は立てない・Undo 対象外)。track 削除 / ungroup / undo-redo 後の照合で
+    /// 生存 id へ prune。
     pub collapsed_groups: std::collections::HashSet<u32>,
     /// Mixer 帯の組み込み Comp のセクションを開いているか (**全 ch 一括**、
     /// `docs/plan_channel_strip.md` §4)。既定は折り畳み。

@@ -129,6 +129,10 @@ pub struct ViewState {
     /// 「見方の都合」 なので dirty は立てないが保存する。 save 時に sort、消えた id は落とす。
     #[serde(default)]
     pub collapsed_parallel_nodes: Vec<u64>,
+    /// 畳んでいるグループトラックの track_id (アレンジとミキサー共通。既定は展開、畳んだものだけ持つ)。
+    /// 「見方の都合」なので dirty は立てないが保存する。save 時に sort、消えた id は落とす。
+    #[serde(default)]
+    pub collapsed_groups: Vec<u32>,
     /// r.md #129 Q18: 開いている Rack Par (plugin / 映像 FX / VOICEVOX / 字幕 / Transform / Native /
     /// Limiter)。「見方の都合」なので dirty は立てないが保存する。save 時に sort、存在しない device は落とす。
     #[serde(default)]

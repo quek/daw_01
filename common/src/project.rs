@@ -1085,6 +1085,7 @@ mod tests {
             launcher_scene_col_w: 96.0,
             launcher_scroll_scene: 2.5,
             collapsed_parallel_nodes: vec![11],
+            collapsed_groups: vec![3, 8],
             open_rack_panels: vec![
                 crate::model::RackPanelKey::Device(7),
                 crate::model::RackPanelKey::MasterLimiter,

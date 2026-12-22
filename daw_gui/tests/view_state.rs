@@ -100,6 +100,9 @@ fn view_state_snapshot_restore_roundtrips() {
     app.cur.view.panels = panels;
     app.cur.view.master_row_automation_expanded = true;
     app.cur.view.expanded_automation_tracks.insert(2);
+    // 畳んだグループ (消えたトラックの残骸は保存しない)。
+    let group = app.cur.song_doc.song().tracks[0].id;
+    app.cur.view.collapsed_groups.extend([group, 9999]);
     let pv = PianoRollViewState { zoom_x: 111.0, zoom_y: 20.0, top_pitch: 70, scroll_beat: 2.0 };
     app.cur.view.piano_roll_views.insert(key_a, pv);
     // ループ (ON/OFF + 範囲) も表示状態と同じ扱いで往復する。
@@ -115,8 +118,10 @@ fn view_state_snapshot_restore_roundtrips() {
     let folds = app.cur.view.inspector_folds.clone();
 
     let snap = app.snapshot_view_state();
+    assert_eq!(snap.collapsed_groups, vec![group]);
 
     // すべて別の値へ壊してから restore。
+    app.cur.view.collapsed_groups.clear();
     app.cur.view.arrange_zoom_x = 999.0;
     app.cur.view.arrange_scroll_beat = 0.0;
     app.cur.view.panels = common::model::PanelLayout::default();
@@ -129,6 +134,7 @@ fn view_state_snapshot_restore_roundtrips() {
 
     let loop_region = snap.loop_region;
     app.restore_view_state(Some(snap), loop_region, Vec::new());
+    assert!(app.cur.view.collapsed_groups.contains(&group), "畳んだグループが戻る");
 
     assert_eq!(app.cur.view.arrange_zoom_x, 50.0);
     assert_eq!(app.cur.view.arrange_scroll_beat, 7.0);
