@@ -381,6 +381,7 @@ impl AppData {
                 common::model::ClipContent::Midi(common::model::MidiContent {
                     next_note_id: n_notes as u32 + 1,
                     notes,
+                    ..Default::default()
                 }),
                 name.clone(),
             );

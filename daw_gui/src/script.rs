@@ -21,6 +21,7 @@ mod chord_tools;
 mod editing;
 mod host;
 mod launcher;
+mod lyrics;
 mod midi;
 mod native_device;
 mod settings;
@@ -89,6 +90,8 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     ("appSetPlacementEdit", video::daw_app_set_placement_edit, 1),
     ("appExportVideo", video::daw_app_export_video, 7),
     ("appExportStateJson", video::daw_app_export_state_json, 0),
+    ("appSetClipLyricText", lyrics::daw_app_set_clip_lyric_text, 3),
+    ("appClipLyricsJson", lyrics::daw_app_clip_lyrics_json, 2),
     // ----- r.md #156: 設定 window (開閉 / カテゴリ / ページの項目) -----
     ("appSetSettingsOpen", settings::daw_app_set_settings_open, 1),
     ("appSetSettingsCategory", settings::daw_app_set_settings_category, 1),

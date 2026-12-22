@@ -1453,6 +1453,7 @@ impl AppData {
                 self.add_text_clip_to_track(track, start_beat);
             }
             AppEvent::VideoView(ev) => self.handle_video_view_event(ev),
+            AppEvent::Lyrics(ev) => self.handle_lyric_event(ev),
             AppEvent::OpenExportMp4Dialog => self.open_export_range_picker(ExportRangeKind::Mp4),
             AppEvent::FileDialogResult { kind, paths } => {
                 self.handle_file_dialog_result(kind, paths);
@@ -1859,9 +1860,7 @@ impl AppData {
             AppEvent::SetClipVoice { clips, speaker_id, singer_name, style_name } => {
                 self.set_clip_voice(&clips, speaker_id, singer_name, style_name);
             }
-            AppEvent::RefetchSingers => {
-                self.spawn_fetch_singers();
-            }
+            AppEvent::RefetchSingers => self.spawn_fetch_singers(),
             AppEvent::SpeakersLoaded(speakers) => {
                 tracing::info!(count = speakers.len(), "VOICEVOX talk speakers loaded");
                 self.voicevox.talk_speakers = speakers;

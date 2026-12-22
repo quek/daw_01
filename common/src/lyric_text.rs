@@ -1,0 +1,425 @@
+//! 歌詞の本文 (漢字かな交じり) とノートのかな歌詞の対応 (`docs/plan_daw_screen_mv.md` P5)。
+//!
+//! 本文 ([`crate::model::MidiContent::lyric_text`]) が表示の正本で、ノートの `lyric` (1 モーラのかな) は
+//! 本文から流し込む。書式:
+//!
+//! - 1 行 = 1 フレーズ (空行は無視)。
+//! - かなは 1 モーラずつノートへ (拗音は 1 モーラ — [`crate::voicevox::split_into_morae`])。
+//! - 漢字 (かな以外の文字の並び) の読みは、直後のルビ `明日(あした)` / `明日（あした）` か、無ければ
+//!   VOICEVOX の `/audio_query` で取った読み ([`crate::model::MidiContent::lyric_readings`])。
+//! - `ー` はメリスマ (直前の母音を伸ばすノート)。
+//! - 空白・句読点・括弧は表示だけでノートを取らない。
+//!
+//! ノートとの対応は**前から順に** 1 モーラ = 1 ノート (時刻順)。読みが分からない漢字に当たったら
+//! そこで止める (その先を勝手に割り当てない)。余ったモーラ / ノートは印として返す。
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use crate::model::Note;
+
+/// 本文の 1 かたまり。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LyricUnit {
+    pub kind: UnitKind,
+    /// 本文での表示部分 (ルビ付きならルビの前の部分) の byte 範囲。
+    pub base: Range<usize>,
+    /// ルビの中身 (括弧を除く) の byte 範囲。
+    pub ruby: Option<Range<usize>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitKind {
+    /// かな 1 モーラ。
+    Kana,
+    /// 漢字などの並び (読みはルビか読みの表)。
+    Kanji,
+    /// `ー` (直前の母音を伸ばす 1 ノート)。
+    Melisma,
+    /// 空白・句読点 (ノートを取らない)。
+    Skip,
+}
+
+/// 本文の 1 行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LyricLine {
+    /// 行の byte 範囲 (改行を除く)。
+    pub range: Range<usize>,
+    pub units: Vec<LyricUnit>,
+}
+
+/// 本文を行とかたまりに割る。
+#[must_use]
+pub fn parse(text: &str) -> Vec<LyricLine> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    for line in text.split('\n') {
+        let range = start..start + line.len();
+        start = range.end + 1;
+        let units = parse_line(text, range.clone());
+        if units.iter().any(|u| u.kind != UnitKind::Skip) {
+            lines.push(LyricLine { range, units });
+        }
+    }
+    lines
+}
+
+fn parse_line(text: &str, range: Range<usize>) -> Vec<LyricUnit> {
+    let line = &text[range.clone()];
+    let chars: Vec<(usize, char)> = line.char_indices().map(|(i, c)| (range.start + i, c)).collect();
+    let end_of = |k: usize| chars.get(k).map_or(range.end, |(i, _)| *i);
+    let mut units = Vec::new();
+    let mut k = 0;
+    while k < chars.len() {
+        let (pos, ch) = chars[k];
+        if is_prolonged(ch) {
+            units.push(LyricUnit { kind: UnitKind::Melisma, base: pos..end_of(k + 1), ruby: None });
+            k += 1;
+        } else if is_kana(ch) {
+            // 拗音・促音の小書きは直前と 1 モーラ。
+            let mut e = k + 1;
+            while e < chars.len() && is_small_kana(chars[e].1) {
+                e += 1;
+            }
+            units.push(LyricUnit { kind: UnitKind::Kana, base: pos..end_of(e), ruby: None });
+            k = e;
+        } else if is_skip(ch) {
+            units.push(LyricUnit { kind: UnitKind::Skip, base: pos..end_of(k + 1), ruby: None });
+            k += 1;
+        } else {
+            let mut e = k + 1;
+            while e < chars.len() && is_kanji_like(chars[e].1) {
+                e += 1;
+            }
+            let base = pos..end_of(e);
+            let (ruby, next) = parse_ruby(&chars, e, range.end);
+            units.push(LyricUnit { kind: UnitKind::Kanji, base, ruby });
+            k = next;
+        }
+    }
+    units
+}
+
+/// `chars[k]` から `(よみ)` / `（よみ）` が始まればその中身の範囲と次の位置。
+fn parse_ruby(chars: &[(usize, char)], k: usize, line_end: usize) -> (Option<Range<usize>>, usize) {
+    let Some(&(_, open)) = chars.get(k) else { return (None, k) };
+    let close = match open {
+        '(' => ')',
+        '（' => '）',
+        _ => return (None, k),
+    };
+    let Some(off) = chars[k + 1..].iter().position(|(_, c)| *c == close) else { return (None, k) };
+    let c = k + 1 + off;
+    let inner_start = chars.get(k + 1).map_or(line_end, |(i, _)| *i);
+    (Some(inner_start..chars[c].0), c + 1)
+}
+
+fn is_prolonged(ch: char) -> bool {
+    matches!(ch, 'ー' | 'ｰ' | '〜' | '～')
+}
+
+fn is_kana(ch: char) -> bool {
+    matches!(ch, '\u{3041}'..='\u{3096}' | '\u{30A1}'..='\u{30FA}')
+}
+
+fn is_small_kana(ch: char) -> bool {
+    matches!(
+        ch,
+        'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'ゃ' | 'ゅ' | 'ょ' | 'ゎ' | 'ァ' | 'ィ' | 'ゥ' | 'ェ' | 'ォ' | 'ャ' | 'ュ' | 'ョ' | 'ヮ'
+    )
+}
+
+fn is_skip(ch: char) -> bool {
+    ch.is_whitespace()
+        || ch.is_ascii_punctuation()
+        || matches!(ch, '、' | '。' | '，' | '．' | '！' | '？' | '「' | '」' | '『' | '』' | '・' | '…' | '♪' | '（' | '）')
+}
+
+fn is_kanji_like(ch: char) -> bool {
+    !is_kana(ch) && !is_prolonged(ch) && !is_skip(ch) && ch != '(' && ch != '（'
+}
+
+/// カタカナ → ひらがな (それ以外はそのまま)。
+#[must_use]
+pub fn to_hiragana(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '\u{30A1}'..='\u{30F6}' => char::from_u32(c as u32 - 0x60).unwrap_or(c),
+            _ => c,
+        })
+        .collect()
+}
+
+/// 1 モーラの置き場所 (どの行のどのかたまりの何モーラ目か) と、ノートへ流すかな。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoraSlot {
+    pub line: usize,
+    pub unit: usize,
+    pub mora_in_unit: usize,
+    pub kana: String,
+}
+
+/// かたまり `u` の読みのモーラ列。読みが分からない漢字は `None`。
+#[must_use]
+pub fn unit_morae(text: &str, u: &LyricUnit, readings: &BTreeMap<String, String>) -> Option<Vec<String>> {
+    match u.kind {
+        UnitKind::Skip => Some(Vec::new()),
+        UnitKind::Melisma => Some(vec![crate::voicevox::PROLONGED_SOUND_MARK.to_string()]),
+        UnitKind::Kana => Some(vec![to_hiragana(&text[u.base.clone()])]),
+        UnitKind::Kanji => {
+            let reading = match &u.ruby {
+                Some(r) => to_hiragana(&text[r.clone()]),
+                None => readings.get(&text[u.base.clone()])?.clone(),
+            };
+            Some(crate::voicevox::split_into_morae(&reading))
+        }
+    }
+}
+
+/// 読みを VOICEVOX に聞く漢字の並び。読みは送り仮名で変わる (「降る」と「降り」) ので、直後のかなも
+/// 付けて聞き ([`ReadingQuery::text`])、返った読みの末尾から送り仮名を外して表に入れる
+/// ([`ReadingQuery::strip`])。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadingQuery {
+    /// 表の鍵 (漢字の並び)。
+    pub surface: String,
+    /// 直後のかな (ひらがな)。
+    pub okurigana: String,
+}
+
+impl ReadingQuery {
+    /// VOICEVOX に渡す文。
+    #[must_use]
+    pub fn text(&self) -> String {
+        format!("{}{}", self.surface, self.okurigana)
+    }
+
+    /// 返った読み (カタカナ可) から漢字の部分の読み (ひらがな)。送り仮名で終わっていなければ全体。
+    #[must_use]
+    pub fn strip(&self, reading: &str) -> String {
+        let r = to_hiragana(reading);
+        match r.strip_suffix(&self.okurigana) {
+            Some(head) if !head.is_empty() => head.to_string(),
+            _ => r,
+        }
+    }
+}
+
+/// 読みを VOICEVOX に聞く必要のある漢字 (ルビが無く、表に無いもの。鍵の重複なし)。
+#[must_use]
+pub fn missing_readings(text: &str, readings: &BTreeMap<String, String>) -> Vec<ReadingQuery> {
+    let mut out: Vec<ReadingQuery> = Vec::new();
+    for line in parse(text) {
+        for (k, u) in line.units.iter().enumerate() {
+            if u.kind != UnitKind::Kanji || u.ruby.is_some() {
+                continue;
+            }
+            let surface = &text[u.base.clone()];
+            if readings.contains_key(surface) || out.iter().any(|o| o.surface == surface) {
+                continue;
+            }
+            let okurigana: String = line.units[k + 1..]
+                .iter()
+                .take_while(|n| n.kind == UnitKind::Kana)
+                .map(|n| to_hiragana(&text[n.base.clone()]))
+                .collect();
+            out.push(ReadingQuery { surface: surface.to_string(), okurigana });
+        }
+    }
+    out
+}
+
+/// 本文とノートの対応。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Alignment {
+    /// 本文のモーラ (読みが分かったところまで、本文順)。
+    pub slots: Vec<MoraSlot>,
+    /// `(ノートの id, slots の位置)` (ノートの時刻順)。
+    pub pairs: Vec<(u32, usize)>,
+    /// 読みが分からずに止まったかたまり `(行, かたまり)`。
+    pub unresolved: Option<(usize, usize)>,
+    /// 対応するモーラの無いノート (本文が足りない / 読みで止まった先)。
+    pub extra_notes: Vec<u32>,
+    /// 対応するノートの無いモーラ (`slots` の位置)。
+    pub extra_morae: Vec<usize>,
+}
+
+impl Alignment {
+    /// ノート `note_id` のモーラ。
+    #[must_use]
+    pub fn slot_of(&self, note_id: u32) -> Option<&MoraSlot> {
+        self.pairs.iter().find(|(id, _)| *id == note_id).and_then(|(_, s)| self.slots.get(*s))
+    }
+}
+
+/// 本文 `text` と `notes` を前から突き合わせる。ノートは時刻順 (同時刻は音の高い順 = 主旋律が先)。
+#[must_use]
+pub fn align(text: &str, readings: &BTreeMap<String, String>, notes: &[Note]) -> Alignment {
+    let lines = parse(text);
+    let mut al = Alignment::default();
+    'outer: for (li, line) in lines.iter().enumerate() {
+        for (ui, u) in line.units.iter().enumerate() {
+            let Some(morae) = unit_morae(text, u, readings) else {
+                al.unresolved = Some((li, ui));
+                break 'outer;
+            };
+            for (mi, kana) in morae.into_iter().enumerate() {
+                al.slots.push(MoraSlot { line: li, unit: ui, mora_in_unit: mi, kana });
+            }
+        }
+    }
+    let mut order: Vec<&Note> = notes.iter().collect();
+    order.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat).then(b.pitch.cmp(&a.pitch)));
+    for (k, n) in order.iter().enumerate() {
+        if k < al.slots.len() {
+            al.pairs.push((n.id, k));
+        } else {
+            al.extra_notes.push(n.id);
+        }
+    }
+    al.extra_morae = (order.len()..al.slots.len()).collect();
+    al
+}
+
+/// 本文から流し込んだ結果、歌詞が変わるノート `(id, 新しい歌詞)`。
+#[must_use]
+pub fn lyric_updates(al: &Alignment, notes: &[Note]) -> Vec<(u32, String)> {
+    al.pairs
+        .iter()
+        .filter_map(|&(id, s)| {
+            let kana = &al.slots.get(s)?.kana;
+            let n = notes.iter().find(|n| n.id == id)?;
+            (n.lyric.as_deref() != Some(kana.as_str())).then(|| (id, kana.clone()))
+        })
+        .collect()
+}
+
+/// 本文と読みの表から `content` のノートへ歌詞を流し込む。変えたら `true`。
+pub fn apply(content: &mut crate::model::MidiContent) -> bool {
+    if content.lyric_text.is_empty() {
+        return false;
+    }
+    let al = align(&content.lyric_text, &content.lyric_readings, &content.notes);
+    let updates = lyric_updates(&al, &content.notes);
+    for (id, kana) in &updates {
+        if let Some(n) = content.notes.iter_mut().find(|n| n.id == *id) {
+            n.lyric = Some(kana.clone());
+        }
+    }
+    !updates.is_empty()
+}
+
+/// ノートの歌詞を `(id, 歌詞)` で直したときに、本文へ書き戻す (本文が空なら何もしない)。書き戻せない
+/// ノート (対応が無い) は本文を変えない。本文を変えたら `true`。
+pub fn write_back_all(content: &mut crate::model::MidiContent, edits: &[(u32, String)]) -> bool {
+    let mut changed = false;
+    for (id, kana) in edits {
+        if content.lyric_text.is_empty() {
+            break;
+        }
+        // 本文を書き換えるとモーラの並びが変わりうるので 1 件ずつ対応を取り直す。
+        let al = align(&content.lyric_text, &content.lyric_readings, &content.notes);
+        if let Some(text) = write_back(&content.lyric_text, &content.lyric_readings, &al, *id, kana)
+            && text != content.lyric_text
+        {
+            content.lyric_text = text;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// ノートのかなを直接直したとき、本文をどう書き換えるか。かなのかたまりは本文のかなを、漢字の読みの
+/// 一部はルビを書き換える (ルビが無ければ今の読みでルビを付けてから)。対応の無いノートは `None`。
+#[must_use]
+pub fn write_back(text: &str, readings: &BTreeMap<String, String>, al: &Alignment, note_id: u32, kana: &str) -> Option<String> {
+    let slot = al.slot_of(note_id)?;
+    let line = parse(text).into_iter().nth(slot.line)?;
+    let u = line.units.get(slot.unit)?;
+    let mut out = text.to_string();
+    match u.kind {
+        UnitKind::Kana | UnitKind::Melisma => out.replace_range(u.base.clone(), kana),
+        UnitKind::Kanji => {
+            let mut morae = unit_morae(text, u, readings)?;
+            *morae.get_mut(slot.mora_in_unit)? = to_hiragana(kana);
+            let reading: String = morae.concat();
+            match &u.ruby {
+                Some(r) => out.replace_range(r.clone(), &reading),
+                None => out.insert_str(u.base.end, &format!("({reading})")),
+            }
+        }
+        UnitKind::Skip => return None,
+    }
+    Some(out)
+}
+
+/// 表示用: かたまりごとの `(表示の文字, 読み)` (読みは漢字だけ。分からなければ空)。
+#[must_use]
+pub fn display_units(text: &str, line: &LyricLine, readings: &BTreeMap<String, String>) -> Vec<(String, String)> {
+    line.units
+        .iter()
+        .map(|u| {
+            let reading = if u.kind == UnitKind::Kanji { unit_morae(text, u, readings).map(|m| m.concat()).unwrap_or_default() } else { String::new() };
+            (text[u.base.clone()].to_string(), reading)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn notes(n: usize) -> Vec<Note> {
+        (0..n).map(|i| Note { id: i as u32 + 1, start_beat: i as f64, duration_beats: 1.0, pitch: 60, ..Note::default() }).collect()
+    }
+
+    fn readings(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs.iter().map(|(a, b)| ((*a).to_string(), (*b).to_string())).collect()
+    }
+
+    #[test]
+    fn ルビと読みの表とメリスマでモーラが並ぶ() {
+        let text = "雪降る 街(まち)ー\nきゃっと";
+        let r = readings(&[("雪降", "ゆきふ")]);
+        let al = align(text, &r, &notes(10));
+        let kana: Vec<&str> = al.slots.iter().map(|s| s.kana.as_str()).collect();
+        assert_eq!(kana, ["ゆ", "き", "ふ", "る", "ま", "ち", "ー", "きゃ", "っ", "と"]);
+        assert!(al.extra_notes.is_empty() && al.extra_morae.is_empty() && al.unresolved.is_none());
+    }
+
+    #[test]
+    fn 読みが分からない漢字で止まり先を割り当てない() {
+        let al = align("あ雪い", &BTreeMap::new(), &notes(3));
+        assert_eq!(al.unresolved, Some((0, 1)));
+        assert_eq!(al.pairs, [(1, 0)]);
+        assert_eq!(al.extra_notes, [2, 3]);
+        let q = missing_readings("あ雪い雪", &BTreeMap::new());
+        assert_eq!(q.len(), 1);
+        assert_eq!((q[0].text(), q[0].strip("ユキイ")), ("雪い".to_string(), "ゆき".to_string()));
+    }
+
+    #[test]
+    fn かなを直すと本文へ_漢字の読みはルビへ書き戻す() {
+        let r = readings(&[("明日", "あした")]);
+        let text = "明日はれ";
+        let al = align(text, &r, &notes(5));
+        // 「は」(4 番目のノート) を「が」に。
+        assert_eq!(write_back(text, &r, &al, 4, "が").as_deref(), Some("明日がれ"));
+        // 「し」(2 番目) を「す」に → ルビが付く。
+        assert_eq!(write_back(text, &r, &al, 2, "す").as_deref(), Some("明日(あすた)はれ"));
+        let text2 = "明日(あした)";
+        let al2 = align(text2, &r, &notes(3));
+        assert_eq!(write_back(text2, &r, &al2, 3, "だ").as_deref(), Some("明日(あしだ)"));
+    }
+
+    #[test]
+    fn 余ったノートとモーラに印が付く() {
+        let al = align("あいう", &BTreeMap::new(), &notes(2));
+        assert_eq!(al.extra_morae, [2]);
+        let al = align("あ", &BTreeMap::new(), &notes(2));
+        assert_eq!(al.extra_notes, [2]);
+        let mut ns = notes(2);
+        ns[0].lyric = Some("あ".into());
+        assert_eq!(lyric_updates(&align("あい", &BTreeMap::new(), &ns), &ns), [(2, "い".to_string())]);
+    }
+}

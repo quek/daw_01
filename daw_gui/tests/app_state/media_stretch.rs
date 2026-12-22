@@ -183,7 +183,7 @@ fn 画像クリップの伸縮はアニメーションの速度を変える() {
 #[test]
 fn 左端を_trim_したクリップの伸縮は隠れている中身を窓へ出さない() {
     let note = |id, start_beat| Note { id, start_beat, duration_beats: 0.5, pitch: 60, velocity: 100, ..Note::default() };
-    let content = ClipContent::Midi(MidiContent { notes: vec![note(1, 0.0), note(2, 3.0)], next_note_id: 3 });
+    let content = ClipContent::Midi(MidiContent { notes: vec![note(1, 0.0), note(2, 3.0)], next_note_id: 3, ..Default::default() });
     let mut app = app_with_clip(content, 4.0, 8.0);
     // 窓を [6, 12) に: content 0 拍のノートは隠れ、3 拍のノートは song 7 拍で鳴る。
     app.handle_event(AppEvent::ResizeClip { target: CLIP, start_beat: 6.0, length: 6.0, stretch: false });

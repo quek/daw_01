@@ -622,6 +622,7 @@ impl AppData {
                 common::model::ClipContent::Midi(common::model::MidiContent {
                     notes: vec![],
                     next_note_id: 1,
+                    ..Default::default()
                 }),
             );
             let track = &mut song.tracks[track_idx];

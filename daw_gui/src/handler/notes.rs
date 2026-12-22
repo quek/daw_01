@@ -734,7 +734,16 @@ impl AppData {
             (*id, lyric.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string))
         });
         self.for_each_note_clip_group(normalised, |app, _slot, r, items| {
-            app.edit_song_checked(|song| song.notes_in_clip_mut(r).is_some_and(|notes| set_lyrics_in(notes, items)));
+            app.edit_song_checked(|song| {
+                let Some(c) = super::lyric_text::midi_content_mut(song, r) else { return false };
+                // `docs/plan_daw_screen_mv.md` P5: 歌詞の本文があれば、直したかなを本文へ書き戻す (本文が正本)。
+                let edits: Vec<(u32, String)> = items
+                    .iter()
+                    .filter_map(|(i, lyric)| Some((c.notes.get(*i)?.id, lyric.clone()?)))
+                    .collect();
+                let text_changed = common::lyric_text::write_back_all(c, &edits);
+                set_lyrics_in(&mut c.notes, items) | text_changed
+            });
         });
     }
 
@@ -840,7 +849,7 @@ mod tests {
             song.tracks.clear();
             song.scale_changes.push(ScaleChange { beat: 0.0, root: 0, scale: Scale::Major });
             let note = |id, start_beat, pitch| Note { id, start_beat, duration_beats: 1.0, pitch, velocity: 100, ..Note::default() };
-            let midi = |notes| ClipContent::Midi(MidiContent { notes, next_note_id: 3 });
+            let midi = |notes| ClipContent::Midi(MidiContent { notes, next_note_id: 3, ..Default::default() });
             song.clip_contents.insert(101, midi(vec![note(1, 0.5, 61), note(2, 2.5, 63)]));
             song.clip_contents.insert(102, midi(vec![note(1, 0.5, 61)]));
             let clip = |id, start_beat, content_id| Clip { id, start_beat, length_beats: 4.0, content_id, ..Clip::default() };

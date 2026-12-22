@@ -216,6 +216,43 @@ pub fn query_talk_phonemes(
     parse_talk_phonemes(&body, scales.speed_scale)
 }
 
+/// `docs/plan_daw_screen_mv.md` P5: `text` の読み (カタカナ、ポーズを除くモーラの `text` の連結)。
+/// blocking、応答は talk query と同じ鍵でディスクキャッシュする (既定の talk 声で聞く。読みは声に依らない)。
+pub fn query_reading(text: &str) -> Result<String> {
+    let speaker = common::voicevox::DEFAULT_TALK_SPEAKER_ID;
+    let cache = VoiceVoxDiskCache::production();
+    let key = key_for_talk_query(text, speaker);
+    let body = match cache.as_ref().and_then(|c| c.get(key, CacheKind::Json)).and_then(|b| String::from_utf8(b).ok()) {
+        Some(hit) => hit,
+        None => {
+            let client = reqwest::blocking::Client::builder().timeout(QUERY_HTTP_TIMEOUT).build()?;
+            let url = format!("{}/audio_query?speaker={}&text={}", VOICEVOX_URL, speaker, urlencoding_encode(text));
+            let resp = client.post(&url).send().context("audio_query request failed")?;
+            let status = resp.status();
+            let body = resp.text().context("reading audio_query response")?;
+            if !status.is_success() {
+                anyhow::bail!("audio_query returned {}: {}", status, body.chars().take(200).collect::<String>());
+            }
+            if let Some(c) = cache.as_ref() {
+                c.put(key, CacheKind::Json, body.as_bytes());
+            }
+            body
+        }
+    };
+    parse_reading(&body)
+}
+
+fn parse_reading(body: &str) -> Result<String> {
+    let json: serde_json::Value = serde_json::from_str(body).context("parsing audio_query JSON")?;
+    let phrases = json["accent_phrases"].as_array().ok_or_else(|| anyhow::anyhow!("audio_query response has no accent_phrases"))?;
+    Ok(phrases
+        .iter()
+        .filter_map(|p| p["moras"].as_array())
+        .flatten()
+        .filter_map(|m| m["text"].as_str())
+        .collect())
+}
+
 /// `/audio_query` 応答 JSON (`accent_phrases[].moras[]` + post phoneme length + pause_mora)
 /// を `Vec<Phoneme>` へ変換する純粋関数。各モーラは子音 (あれば) + 母音の 2 phoneme に展開し、
 /// 長さ (秒) を `FRAME_RATE` × `1/speed` で frame へ。末尾に `postPhonemeLength` 由来の

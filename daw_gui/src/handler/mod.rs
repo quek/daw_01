@@ -115,6 +115,7 @@ pub mod section_event;
 pub mod sc_listen;
 pub mod device_mix;
 pub mod follow_global;
+pub mod lyric_text;
 pub mod select_all;
 pub mod selection_view;
 pub mod view_follow;

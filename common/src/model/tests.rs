@@ -456,6 +456,7 @@ fn split_clips_at_は窓を割り跨ぐノートだけを切る() {
                 },
             ],
             next_note_id: 3,
+            ..Default::default()
         }),
     );
     let track = Track {
@@ -510,6 +511,7 @@ fn split_clips_at_は跨ぐノートを切って後半を鳴らせるように�
                 probability: 100,
             }],
             next_note_id: 2,
+            ..Default::default()
         }),
         String::new(),
     );
@@ -572,6 +574,7 @@ fn split_content_at_は共有されている_content_を_fork_する() {
                 probability: 100,
             }],
             next_note_id: 2,
+            ..Default::default()
         }),
         String::new(),
     );
@@ -2873,6 +2876,7 @@ fn split_content_at_は跨ぐノートを二つに割る() {
                 Note { id: 2, start_beat: 8.0, duration_beats: 2.0, pitch: 62, ..Note::default() },
             ],
             next_note_id: 3,
+            ..Default::default()
         }),
         String::new(),
     );

@@ -49,7 +49,7 @@ fn app_with_midi(clips: &[(u32, f64, f64)], notes: Vec<Note>) -> AppData {
     app.edit_song(move |song| {
         let next_note_id = notes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
         let cid = song.alloc_content(
-            ClipContent::Midi(MidiContent { notes, next_note_id }),
+            ClipContent::Midi(MidiContent { notes, next_note_id, ..Default::default() }),
             String::new(),
         );
         song.tracks[0].clips = clips

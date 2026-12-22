@@ -254,7 +254,7 @@ fn midi_clip(app: &mut AppData, track_id: u32, start: f64) -> u32 {
     app.edit_song(|song| {
         let note = Note { id: 1, start_beat: 0.0, duration_beats: 1.0, pitch: 60, velocity: 100, lyric: None, muted: false, probability: 100 };
         let content_id =
-            song.alloc_content(ClipContent::Midi(MidiContent { notes: vec![note], next_note_id: 2 }), "phrase".into());
+            song.alloc_content(ClipContent::Midi(MidiContent { notes: vec![note], next_note_id: 2, ..Default::default() }), "phrase".into());
         let track = song.track_by_id_mut(track_id).expect("track");
         track.place_clip(Clip { start_beat: start, length_beats: 4.0, content_id, ..Clip::default() })
     })

@@ -50,7 +50,7 @@ fn app_with_clips(specs: &[(u32, f64, f64)]) -> AppData {
                 })
                 .collect();
             let cid = song.alloc_content(
-                ClipContent::Midi(MidiContent { next_note_id: notes.len() as u32 + 1, notes }),
+                ClipContent::Midi(MidiContent { next_note_id: notes.len() as u32 + 1, notes, ..Default::default() }),
                 String::new(),
             );
             song.tracks[0].clips.push(Clip {

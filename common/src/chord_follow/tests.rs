@@ -24,7 +24,7 @@ fn song_with(tracks: &[(u32, ChordFollow, Vec<Note>)]) -> Song {
     for (id, mode, notes) in tracks {
         let content_id = song.alloc_content_id();
         let next_note_id = notes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
-        song.clip_contents.insert(content_id, ClipContent::Midi(MidiContent { notes: notes.clone(), next_note_id }));
+        song.clip_contents.insert(content_id, ClipContent::Midi(MidiContent { notes: notes.clone(), next_note_id, ..Default::default() }));
         let clip = Clip { id: 100 + id, start_beat: 0.0, length_beats: 16.0, content_id, ..Clip::default() };
         song.tracks.push(Track { id: *id, follow_chords: *mode, clips: vec![clip], ..Track::default() });
     }

@@ -483,6 +483,14 @@ impl ClipContent {
         }
     }
 
+    /// `Midi` の中身 (歌詞の本文を含む)。他は `None`。
+    pub fn midi_mut(&mut self) -> Option<&mut MidiContent> {
+        match self {
+            ClipContent::Midi(m) => Some(m),
+            _ => None,
+        }
+    }
+
     /// Mutably borrow the notes vec for a `Midi` variant. Other
     /// variants return `None`.
     pub fn notes_mut(&mut self) -> Option<&mut Vec<Note>> {
@@ -615,6 +623,15 @@ pub struct MidiContent {
     /// v29: `Note::id` の per-content allocator。`0` は sentinel、`1` から。
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub next_note_id: u32,
+    /// `docs/plan_daw_screen_mv.md` P5: 歌詞の本文 (漢字かな交じり、表示の正本)。書式は
+    /// [`crate::lyric_text`] (1 行 = 1 フレーズ、ルビ `明日(あした)`、メリスマ `ー`)。空 = 本文なし
+    /// (ノートのかな歌詞だけで歌う、従来どおり)。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lyric_text: String,
+    /// 本文の漢字の読み (ルビの無い漢字の並び → ひらがな)。VOICEVOX の `/audio_query` から取った値を
+    /// 保存しておく (engine が無くても漢字とノートの対応を引けるように。ルビが優先)。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub lyric_readings: std::collections::BTreeMap<String, String>,
 }
 
 impl MidiContent {

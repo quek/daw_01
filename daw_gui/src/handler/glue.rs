@@ -199,6 +199,7 @@ fn merged_content(kind: GlueKind, frags: Fragments) -> (ClipContent, common::mod
             ClipContent::Midi(MidiContent {
                 next_note_id: notes.len() as u32 + 1,
                 notes,
+                ..Default::default()
             })
         }
     };

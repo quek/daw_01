@@ -264,7 +264,7 @@ mod tests {
 
     fn midi(ids: &[u32], next: u32) -> ClipContent {
         let notes = ids.iter().map(|&id| Note { id, duration_beats: 1.0, pitch: 60, ..Note::default() }).collect();
-        ClipContent::Midi(MidiContent { notes, next_note_id: next })
+        ClipContent::Midi(MidiContent { notes, next_note_id: next, ..Default::default() })
     }
 
     fn song_with_track() -> Song {

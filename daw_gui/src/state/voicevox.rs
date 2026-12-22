@@ -44,6 +44,8 @@ pub struct VoicevoxState {
     /// 起動時 auto-launch せず、 Vocal track 選択 / Synth ボタン押下等で初めて
     /// `ensure_voicevox_engine()` が `true` にして background spawn する。
     pub voicevox_launch_attempted: bool,
+    /// `docs/plan_daw_screen_mv.md` P5: 読みを VOICEVOX に聞いている最中の漢字の並び (二重に聞かない)。
+    pub lyric_reading_inflight: std::collections::HashSet<String>,
 }
 
 impl VoicevoxState {
@@ -60,6 +62,7 @@ impl VoicevoxState {
             talk_speakers: Vec::new(),
             spawned_engine: Arc::new(std::sync::Mutex::new(VoicevoxEngineSlot::default())),
             voicevox_launch_attempted: false,
+            lyric_reading_inflight: std::collections::HashSet::new(),
         }
     }
 }
