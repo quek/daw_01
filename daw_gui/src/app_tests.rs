@@ -61,6 +61,7 @@ mod lipsync_fingerprint_tests {
             ClipContent::Midi(MidiContent {
                 notes: vec![note(60, 100, 0.0, 1.0, "ら")],
                 next_note_id: 2,
+                ..Default::default()
             }),
         );
         let vocal = track_with(|t| {
@@ -552,7 +553,7 @@ mod note_duplicate_tests {
             n.id = i as u32 + 1;
         }
         let next_note_id = notes.len() as u32 + 1;
-        MidiContent { notes, next_note_id }
+        MidiContent { notes, next_note_id, ..Default::default() }
     }
 
     /// 複製 index 群 `new` の note id が全て非 0 かつ互いに / 元 (先頭 base 件) と

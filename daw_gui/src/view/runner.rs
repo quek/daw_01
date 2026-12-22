@@ -27,12 +27,15 @@ use winit::event::{Ime as WinitIme, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{WindowAttributes, WindowId};
 
-use crate::app::{AppData, AppEvent, ClipKey};
+use crate::app::{AppData, AppEvent};
 use crate::app_event_sender::{AppEventReceiver, AppEventSender};
-use crate::launcher_time::RowTimeline;
+use crate::video_compositor::CachedRingSlot;
 
 mod os_file_drag;
 mod preview_events;
+mod export_view;
+mod screen_export;
+mod video_plan;
 mod wake;
 use crate::view::shortcuts::daw_shortcut_map;
 use daw_ui_platform::WinitWindow;
@@ -188,7 +191,7 @@ struct RunnerState {
     /// docs/plan_video_perf.md P4: latest decoded ring snapshot per
     /// source. Populated by `drain_preview_worker_results` from the
     /// worker's `DecodedRing` messages; consulted by
-    /// `drive_preview_playback` to pick the ring slot whose
+    /// `build_frame_plan` to pick the ring slot whose
     /// `target_micros` is nearest to the current playhead. Frames are
     /// not stored here directly — only `(target_micros, slot_idx)`
     /// pairs — because the actual GPU textures live in
@@ -197,11 +200,19 @@ struct RunnerState {
         common::model::VideoSourceId,
         Vec<CachedRingSlot>,
     >,
+    /// この瞬間に映すもの (`drive_video_plan` が映像の fps で組み直す)。preview と本体の
+    /// 重ね表示が同じものを描く (`docs/plan_daw_screen_mv.md` P1)。
+    video_plan: crate::video_compositor::FramePlan,
+    /// `docs/plan_daw_screen_mv.md` P4: 可視化の音の履歴と絵の器 (plan を組むときに使う)。
+    vis_live: crate::visualizer::VisLive,
+    /// 本体の画面に映像トラックを重ねる合成の資源 (main renderer の Device 上)。
+    /// `ui_prefs.screen_overlay_visible` の間だけ `Some` (`sync_screen_overlay`)。
+    screen_compositor: Option<crate::video_compositor::VideoCompositor>,
     /// `AppData::ui_ephemeral.project_generation` のうち、GPU 側の解放を
     /// 済ませた世代 (`release_project_scoped_gpu_state`)。
     released_project_generation: u64,
     /// docs/plan_video.md P5 perf: 直近に preview decode を駆動した時刻。
-    /// `drive_preview_playback` を `Song.video_framerate` Hz に throttle
+    /// `drive_video_plan` を `Song.video_framerate` Hz に throttle
     /// する基準。 main loop は vsync で 60fps+ 回るが、 video preview は
     /// project framerate (typically 30fps) を超えて更新する意味がないので、
     /// 余剰呼び出しを skip して同期 decode の負荷を半減する。 background
@@ -214,19 +225,13 @@ struct RunnerState {
     /// confirm whether the 0.25x playback bottleneck sits in decode
     /// (worker side) or upload (main thread, this side).
     preview_upload_log_remaining: u32,
-    /// `docs/plan_image_overlay.md` §4 P5: preview window 上の cursor
-    /// 位置 (logical px、 window 左上原点)。 `WindowEvent::CursorMoved`
-    /// で更新、 drag 中に delta 計算で使う。 cursor が window 外なら
-    /// `None`。 session-only (Undo 不要)。
-    preview_cursor: Option<(f32, f32)>,
-    /// PiP rect の drag 操作中ステート (session-only)。 `Some` は
-    /// mouse button down 後 → release までの間だけ。 release で `None`
-    /// に戻す。 drag 中の cursor delta を `start_rect` に積み上げて
-    /// AppEvent::SetClipImage{X/Y/W/H} を毎フレーム発火する。
-    preview_drag: Option<PreviewDragState>,
-    /// 立ち絵 group box を preview 上で drag 中の状態（clip drag とは別経路、
-    /// `docs/plan_tachie_group_transform.md` §5.5）。
-    preview_group_drag: Option<GroupDragState>,
+    /// Video Preview 窓の配置編集 (PiP / Transform の枠のドラッグ、`placement_edit`)。
+    preview_editor: crate::placement_edit::PlacementEditor,
+    /// 本体の窓の配置編集モード (`ui_ephemeral.placement_edit` の間だけ pointer を受ける、
+    /// `docs/plan_daw_screen_mv.md` P2)。
+    screen_editor: crate::placement_edit::PlacementEditor,
+    /// 走っている画面ごとの書き出し (`docs/plan_daw_screen_mv.md` P3)。
+    screen_export: Option<screen_export::ScreenExport>,
     /// r.md #42: GPU 復旧の状態。`None` = 正常。
     gpu_recovery: Option<GpuRecovery>,
     /// main window の render error ログのレート制限 (秒 1 行 + 抑制件数)。
@@ -313,447 +318,6 @@ impl RenderErrorLog {
     }
 }
 
-/// preview window 上で PiP rect を drag 中の状態 (`docs/plan_image_
-/// overlay.md` §4 P5)。 cursor delta を normalized 0..=1 に変換して
-/// event の x/y/w/h に積む。
-#[derive(Debug, Clone, Copy)]
-struct PreviewDragState {
-    mode: PreviewDragMode,
-    /// drag 開始時の cursor 位置 (preview window 内 logical px)。
-    start_cursor: (f32, f32),
-    /// drag 開始時の event rect (normalized 0..=1)。 cursor delta を
-    /// この値に加減して新 rect を作る (= 累積誤差なし)。
-    start_rect: (f32, f32, f32, f32),
-    /// drag 開始時の rotation_radians (radians)。 Rotate mode で
-    /// cursor 角度との差分を取って新 rotation を計算する。
-    start_rotation_radians: f32,
-    /// drag 開始時の「rect 中心から cursor への角度」 (radians)。
-    /// Rotate mode で `current_angle - start_cursor_angle + start
-    /// _rotation` で新 rotation を出す。
-    start_cursor_angle: f32,
-    /// 操作中の image clip。 drag 中に selected_clip が切り替えられても
-    /// 当初の clip を編集対象として保持。
-    target: crate::app::ClipKey,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PreviewDragMode {
-    /// rect 全体を平行移動。
-    Move,
-    /// corner handle を引っ張ってサイズ変更。 corner: 0=NW / 1=NE /
-    /// 2=SW / 3=SE。
-    Resize { corner: u8 },
-    /// 上辺中点から 24 px 外側の rotate handle を引っ張って回転。
-    Rotate,
-}
-
-/// preview window 上で立ち絵 group box を drag 中の状態
-/// (`docs/plan_tachie_group_transform.md` §5.5)。clip drag (`PreviewDragState`)
-/// とは別経路: target は track id、編集対象は base `GroupTransform`。
-#[derive(Debug, Clone, Copy)]
-struct GroupDragState {
-    mode: PreviewDragMode,
-    start_cursor: (f32, f32),
-    /// drag 開始時の base transform（cursor delta をこれに積む = 累積誤差なし）。
-    start_transform: common::model::GroupTransform,
-    target_track_id: u32,
-    /// drag 開始時の pivot（= anchor）screen 位置。Rotate / Resize の中心。
-    pivot_screen: (f32, f32),
-    /// Rotate 用: 開始時の pivot→cursor 角度。
-    start_cursor_angle: f32,
-    /// Resize 用: 開始時の pivot→cursor 距離（uniform scale の基準）。
-    start_pivot_dist: f32,
-}
-
-/// 立ち絵 group box の handle hit-test（任意 pivot 回転に対応）。`transform`
-/// は base、`project_box` は letterbox 区域。`group_quad_params` と同一の
-/// rect / pivot / rotation を使うので overlay 描画と完全一致する。
-fn group_hit_test(
-    transform: &common::model::GroupTransform,
-    project_box: (f32, f32, f32, f32),
-    cursor: (f32, f32),
-) -> Option<PreviewDragMode> {
-    let (rx, ry, rw, rh, rot, px, py, _) =
-        crate::group_compose::group_quad_params(transform, project_box);
-    let pivx = rx + px;
-    let pivy = ry + py;
-    let (sin_r, cos_r) = rot.sin_cos();
-    let rotate = |sx: f32, sy: f32| -> (f32, f32) {
-        let lx = sx - pivx;
-        let ly = sy - pivy;
-        (pivx + lx * cos_r - ly * sin_r, pivy + lx * sin_r + ly * cos_r)
-    };
-    // rotate handle（上辺中点から 24 px 外側、回転前 y を引いてから回転）と 4 隅を、描画順
-    // (`PreviewWindowState::draw_group_overlay` = 回転 → NW → NE → SE → SW) に並べる。
-    let handles = [
-        (PreviewDragMode::Rotate, rotate(rx + rw * 0.5, ry - 24.0), HandleHit::Circle),
-        (PreviewDragMode::Resize { corner: 0 }, rotate(rx, ry), HandleHit::Square),
-        (PreviewDragMode::Resize { corner: 1 }, rotate(rx + rw, ry), HandleHit::Square),
-        (PreviewDragMode::Resize { corner: 3 }, rotate(rx + rw, ry + rh), HandleHit::Square),
-        (PreviewDragMode::Resize { corner: 2 }, rotate(rx, ry + rh), HandleHit::Square),
-    ];
-    if let Some(mode) = nearest_handle(cursor, &handles) {
-        return Some(mode);
-    }
-    let (curx, cury) = cursor;
-    // body: cursor を pivot 基準で逆回転して unrotated rect に内外判定。
-    let lx = (curx - pivx) * cos_r + (cury - pivy) * sin_r;
-    let ly = -(curx - pivx) * sin_r + (cury - pivy) * cos_r;
-    if lx >= -px && lx <= rw - px && ly >= -py && ly <= rh - py {
-        return Some(PreviewDragMode::Move);
-    }
-    None
-}
-
-/// preview の選択枠のハンドルの当たり判定の形 (半径 / 半辺はどちらも [`HANDLE_HIT_R`])。
-#[derive(Debug, Clone, Copy)]
-enum HandleHit {
-    /// 中心からの距離で当てる (回転ハンドル)。
-    Circle,
-    /// 回転後の中心を囲む軸平行の正方形で当てる (4 隅)。
-    Square,
-}
-
-/// ハンドルの当たり判定の半径 / 半辺 (px)。描画 (10 px 角) より少し広めで端を掴みやすく。
-const HANDLE_HIT_R: f32 = 14.0;
-
-/// **描画順** に並んだ `handles` のうち、当たり判定の中にある近い 1 つ (同じ距離なら後に描いたハンドル、
-/// `daw_ui_core::NearestHit`)。枠を小さく縮めると隅どうし / 隅と回転ハンドルの当たりが重なるので、
-/// 先に並べたハンドルを常に優先しない。
-fn nearest_handle(
-    cursor: (f32, f32),
-    handles: &[(PreviewDragMode, (f32, f32), HandleHit)],
-) -> Option<PreviewDragMode> {
-    let (curx, cury) = cursor;
-    handles
-        .iter()
-        .filter(|&&(_, (hx, hy), shape)| match shape {
-            HandleHit::Circle => (curx - hx).hypot(cury - hy) <= HANDLE_HIT_R,
-            HandleHit::Square => (curx - hx).abs() <= HANDLE_HIT_R && (cury - hy).abs() <= HANDLE_HIT_R,
-        })
-        .map(|&(mode, (hx, hy), _)| (mode, (curx - hx).hypot(cury - hy)))
-        .collect::<daw_ui_core::NearestHit<_>>()
-        .best()
-        .map(|(mode, _)| mode)
-}
-
-/// group drag delta を base transform に積んで `SetGroupTransformField` を発火。
-/// Move=位置(x/y)、Rotate=pivot 周り回転、Resize=pivot 中心の uniform scale。
-/// scale の非一様や anchor は inspector の数値で編集する。
-fn handle_group_drag(
-    proxy: &AppEventSender,
-    drag: &GroupDragState,
-    cursor: (f32, f32),
-    screen: (f32, f32),
-    project_resolution: (u32, u32),
-) {
-    use common::model::GroupTransformParam as G;
-    let t = drag.start_transform;
-    let project_box = preview_project_box(screen, project_resolution);
-    let send = |param: G, value: f32| {
-        let _ = proxy.send_event(AppEvent::SetGroupTransformField {
-            track_id: drag.target_track_id,
-            param,
-            value,
-        });
-    };
-    match drag.mode {
-        PreviewDragMode::Move => {
-            let dx = (cursor.0 - drag.start_cursor.0) / project_box.2.max(1.0);
-            let dy = (cursor.1 - drag.start_cursor.1) / project_box.3.max(1.0);
-            send(G::X, t.x + dx);
-            send(G::Y, t.y + dy);
-        }
-        PreviewDragMode::Rotate => {
-            let cur_angle =
-                (cursor.1 - drag.pivot_screen.1).atan2(cursor.0 - drag.pivot_screen.0);
-            send(
-                G::Rotation,
-                t.rotation_radians + (cur_angle - drag.start_cursor_angle),
-            );
-        }
-        PreviewDragMode::Resize { .. } => {
-            // pivot（anchor）中心の uniform scale。pivot→cursor 距離比で倍率。
-            let d1 =
-                (cursor.0 - drag.pivot_screen.0).hypot(cursor.1 - drag.pivot_screen.1);
-            let ratio = if drag.start_pivot_dist > 1.0 {
-                d1 / drag.start_pivot_dist
-            } else {
-                1.0
-            };
-            send(G::ScaleX, (t.scale_x * ratio).clamp(0.1, 10.0));
-            send(G::ScaleY, (t.scale_y * ratio).clamp(0.1, 10.0));
-        }
-    }
-}
-
-/// docs/plan_video_perf.md P4: metadata for one slot in a cached ring
-/// snapshot. The decoded frame's actual GPU texture lives in
-/// `PreviewWindowState::frame_textures` keyed by
-/// `(source_id, slot_idx)` — this struct is the lookup index the
-/// composite pass uses to find it.
-#[derive(Debug, Clone, Copy)]
-struct CachedRingSlot {
-    /// Source-side time the slot was decoded for. Used by
-    /// `nearest_ring_slot` to pick the slot closest to the current
-    /// playhead's `source_micros`.
-    target_micros: u64,
-    /// Slot index paired with `source_id` to key the GPU texture cache.
-    /// Always 0 with the libav BGRA sink (1-frame-latest per source).
-    slot_idx: u8,
-    /// Cached for the composite pass — avoids round-trip to
-    /// `frame_textures` just to read width/height.
-    width: u32,
-    height: u32,
-}
-
-/// docs/plan_video_perf.md P4: pick the slot whose `target_micros` is
-/// closest to the requested `target`. `slots` is assumed
-/// `target_micros`-ascending (= `drain_preview_worker_results`
-/// sort-by-keys before insert). Returns `None` for an empty slice;
-/// the composite pass treats that as "no frame available, skip
-/// layer".
-fn nearest_ring_slot(slots: &[CachedRingSlot], target: u64) -> Option<CachedRingSlot> {
-    slots.iter().min_by_key(|s| s.target_micros.abs_diff(target)).copied()
-}
-
-/// preview window 内で `project_resolution` を letterbox 配置したときの
-/// 描画区域 `(x, y, w, h)` (= aspect-fit、 px 単位)。 PiP rect の
-/// normalized 0..=1 はこの box 内で展開する。 描画 / hit-test / drag delta
-/// が同 box を使うので window resize でも一致が保たれる。
-fn preview_project_box(
-    screen: (f32, f32),
-    project_resolution: (u32, u32),
-) -> (f32, f32, f32, f32) {
-    let (sw, sh) = screen;
-    let (pw, ph) = project_resolution;
-    if sw <= 0.0 || sh <= 0.0 || pw == 0 || ph == 0 {
-        return (0.0, 0.0, sw.max(0.0), sh.max(0.0));
-    }
-    let dst_aspect = sw / sh;
-    let src_aspect = pw as f32 / ph as f32;
-    if src_aspect >= dst_aspect {
-        let h = sw / src_aspect;
-        (0.0, (sh - h) * 0.5, sw, h)
-    } else {
-        let w = sh * src_aspect;
-        ((sw - w) * 0.5, 0.0, w, sh)
-    }
-}
-
-/// `docs/plan_image_overlay.md` §4 P5: 5 個の handle (NW/NE/SW/SE +
-/// 中央) と PiP rect 内部に対し hit-test を行い、 drag mode を返す。
-/// rect 外 / handle 外なら `None`。 corner handle の hit-box 半径は
-/// 描画サイズ (10 px) より少し広めの 14 px (= 端を掴みやすく)。
-fn hit_test_handles(
-    overlay: (f32, f32, f32, f32),
-    child_rotation_radians: f32,
-    map: &crate::group_compose::CanvasMap,
-    cursor: (f32, f32),
-) -> Option<PreviewDragMode> {
-    let (nx, ny, nw, nh) = overlay;
-    // 子 PiP を canvas→screen 写像（通常 image は project_box 恒等、active
-    // group の子は親 group の affine）。描画 (`draw_selection_overlay`) と
-    // 同じ `CanvasMap` を使うので hit box が縁取り・ハンドルと完全一致する。
-    let (cx0, cy0) = map.to_screen(nx + nw * 0.5, ny + nh * 0.5);
-    let rw = nw * map.size.0;
-    let rh = nh * map.size.1;
-    // 総回転 = group 軸回転 + 子自身の回転。
-    let (sin_r, cos_r) = (map.rotation + child_rotation_radians).sin_cos();
-    let rotate_point = |lx: f32, ly: f32| -> (f32, f32) {
-        (cx0 + lx * cos_r - ly * sin_r, cy0 + lx * sin_r + ly * cos_r)
-    };
-    let half_w = rw * 0.5;
-    let half_h = rh * 0.5;
-    let (curx, cury) = cursor;
-    // 4 corner handles (回転後座標) と Rotate handle (上辺中点から 24 px 外側) を、描画順
-    // (`PreviewWindowState::draw_selection_overlay` = NW → NE → SW → SE → 中央 → 回転) に並べる。
-    let handles = [
-        (PreviewDragMode::Resize { corner: 0 }, rotate_point(-half_w, -half_h), HandleHit::Square), // NW
-        (PreviewDragMode::Resize { corner: 1 }, rotate_point(half_w, -half_h), HandleHit::Square), // NE
-        (PreviewDragMode::Resize { corner: 2 }, rotate_point(-half_w, half_h), HandleHit::Square), // SW
-        (PreviewDragMode::Resize { corner: 3 }, rotate_point(half_w, half_h), HandleHit::Square), // SE
-        (PreviewDragMode::Rotate, rotate_point(0.0, -half_h - 24.0), HandleHit::Circle),
-    ];
-    if let Some(mode) = nearest_handle(cursor, &handles) {
-        return Some(mode);
-    }
-    // 内部 rect (= move handle)。 rotation を逆変換して cursor を rect
-    // local 系に持ち込み、 axis-aligned 内外判定する。
-    let lx = (curx - cx0) * cos_r + (cury - cy0) * sin_r;
-    let ly = -(curx - cx0) * sin_r + (cury - cy0) * cos_r;
-    if lx.abs() <= half_w && ly.abs() <= half_h {
-        return Some(PreviewDragMode::Move);
-    }
-    None
-}
-
-/// drag delta を `start_rect` (normalized 0..=1) に積んで AppEvent::
-/// SetClipImage{X/Y/W/H} を発火する。 lane 経由の override は handler
-/// 側で「ImageEvent.field を直接書く」 動作で、 lane があれば lane
-/// が override し続ける (= drag の見た目変化は lane を無効化しない限り
-/// 隠れる)。 P5.3 段階では「lane があれば現在 playhead に point を
-/// 打つ」 までは実装しないので、 lane がある field は drag が無視される
-/// 形になる (P5 完了後のフォロー)。
-fn handle_preview_drag(
-    app: &AppData,
-    proxy: &AppEventSender,
-    drag: &PreviewDragState,
-    cursor: (f32, f32),
-    map: &crate::group_compose::CanvasMap,
-) {
-    // cursor の screen delta を canvas-norm の子 PiP delta に逆写像する。
-    // 通常 image は project_box 恒等写像（従来どおり）、active group の子は
-    // 親 group の affine（回転 + 非一様 scale）を除去する。2 点の `from_screen`
-    // の差を取るので pivot まわりの平行移動は相殺され、delta だけが残る。
-    let (cu, cv) = map.from_screen(cursor.0, cursor.1);
-    let (su, sv) = map.from_screen(drag.start_cursor.0, drag.start_cursor.1);
-    let dx = cu - su;
-    let dy = cv - sv;
-    let (sx0, sy0, sw0, sh0) = drag.start_rect;
-    let (nx, ny, nw, nh) = match drag.mode {
-        PreviewDragMode::Move => {
-            // rect 全体を平行移動。 rect が画面外に出ないよう x/y を
-            // [0, 1-w] / [0, 1-h] で clamp。 w/h は不変。
-            let new_x = (sx0 + dx).clamp(0.0, (1.0 - sw0).max(0.0));
-            let new_y = (sy0 + dy).clamp(0.0, (1.0 - sh0).max(0.0));
-            (new_x, new_y, sw0, sh0)
-        }
-        PreviewDragMode::Resize { corner } => {
-            // 各 corner で「対辺を固定して反対側を引っ張る」 動作。
-            // 例: SE handle は x/y 不変、 w/h を増減。 NW handle は
-            // x/y も移動 + w/h を反方向に増減。
-            const MIN: f32 = 0.01; // 1% 未満には縮められない (= 視認可能性)
-            match corner {
-                0 => {
-                    // NW
-                    let nx = (sx0 + dx).clamp(0.0, sx0 + sw0 - MIN);
-                    let ny = (sy0 + dy).clamp(0.0, sy0 + sh0 - MIN);
-                    let nw = (sx0 + sw0) - nx;
-                    let nh = (sy0 + sh0) - ny;
-                    (nx, ny, nw, nh)
-                }
-                1 => {
-                    // NE
-                    let ny = (sy0 + dy).clamp(0.0, sy0 + sh0 - MIN);
-                    let nw = (sw0 + dx).clamp(MIN, 1.0 - sx0);
-                    let nh = (sy0 + sh0) - ny;
-                    (sx0, ny, nw, nh)
-                }
-                2 => {
-                    // SW
-                    let nx = (sx0 + dx).clamp(0.0, sx0 + sw0 - MIN);
-                    let nw = (sx0 + sw0) - nx;
-                    let nh = (sh0 + dy).clamp(MIN, 1.0 - sy0);
-                    (nx, sy0, nw, nh)
-                }
-                _ => {
-                    // SE
-                    let nw = (sw0 + dx).clamp(MIN, 1.0 - sx0);
-                    let nh = (sh0 + dy).clamp(MIN, 1.0 - sy0);
-                    (sx0, sy0, nw, nh)
-                }
-            }
-        }
-        PreviewDragMode::Rotate => {
-            // Rotate mode: cursor の rect 中心からの角度差分で子の rotation を
-            // 更新。rect 中心は `CanvasMap` で写像（group 空間なら group affine
-            // 適用後の中心）。group_rot は drag 中一定なので角度差分はそのまま
-            // 子 rotation の差分になる。
-            let (nx0, ny0, nw0, nh0) = drag.start_rect;
-            let (cx0, cy0) = map.to_screen(nx0 + nw0 * 0.5, ny0 + nh0 * 0.5);
-            let cur_angle = (cursor.1 - cy0).atan2(cursor.0 - cx0);
-            let new_rotation = drag.start_rotation_radians
-                + (cur_angle - drag.start_cursor_angle);
-            // 値が変わったときだけ発火 (= 0.001 rad ≒ 0.057° 未満は skip)。
-            // Move/Resize と同じく **model の現値** と比較する (drag 開始値と
-            // 比較すると静止カーソルでも同値イベントを再発火し続ける)。
-            // 同 idiom で image / text どちらかの SetClip*Rotation を撃つ。
-            let kind = preview_drag_target_kind(app, drag.target);
-            let cur_rot =
-                preview_pip_geometry(app, drag.target).map_or(drag.start_rotation_radians, |(_, rot)| rot);
-            if (new_rotation - cur_rot).abs() > 1e-3 {
-                let ev = match kind {
-                    PreviewDragTargetKind::Text => AppEvent::SetClipTextRotation {
-                        target: drag.target,
-                        value: new_rotation,
-                    },
-                    _ => AppEvent::SetClipImageRotation {
-                        target: drag.target,
-                        value: new_rotation,
-                    },
-                };
-                let _ = proxy.send_event(ev);
-            }
-            return;
-        }
-    };
-    // 値が変わった field だけ AppEvent を発火 (= 無駄な undo step を
-    // 発生させない)。 比べる現値は確定先と同じ片から読む ([`preview_pip_geometry`])。
-    let target = drag.target;
-    let kind = preview_drag_target_kind(app, target);
-    let Some(((cx, cy, cw, ch), _)) = preview_pip_geometry(app, target) else {
-        return;
-    };
-    let send = |ev: AppEvent| {
-        let _ = proxy.send_event(ev);
-    };
-    if (nx - cx).abs() > 1e-5 {
-        send(match kind {
-            PreviewDragTargetKind::Text => AppEvent::SetClipTextX { target, value: nx },
-            _ => AppEvent::SetClipImageX { target, value: nx },
-        });
-    }
-    if (ny - cy).abs() > 1e-5 {
-        send(match kind {
-            PreviewDragTargetKind::Text => AppEvent::SetClipTextY { target, value: ny },
-            _ => AppEvent::SetClipImageY { target, value: ny },
-        });
-    }
-    if (nw - cw).abs() > 1e-5 {
-        send(match kind {
-            PreviewDragTargetKind::Text => AppEvent::SetClipTextW { target, value: nw },
-            _ => AppEvent::SetClipImageW { target, value: nw },
-        });
-    }
-    if (nh - ch).abs() > 1e-5 {
-        send(match kind {
-            PreviewDragTargetKind::Text => AppEvent::SetClipTextH { target, value: nh },
-            _ => AppEvent::SetClipImageH { target, value: nh },
-        });
-    }
-}
-
-/// docs/plan_text_overlay.md §4 P6: preview drag target の clip kind
-/// (image / text)。 `BeginImagePiPDrag` vs `BeginTextPiPDrag` 等、 同
-/// idiom の event を分岐するのに使う。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PreviewDragTargetKind {
-    Image,
-    Text,
-}
-
-/// preview の PiP 枠が映す clip `target` の rect `(x, y, w, h)` と回転。 drag が確定する
-/// `SetClipImage*` / `SetClipText*` と Inspector の値と同じく、**編集が効く片** (窓に見えている最初の
-/// ひと続き、`handler::clip_window`) から読む — content の先頭 event を読むと、分割の片のクリップで
-/// 枠と drag の起点が別の片の値になる。 image / text clip でない / 見えている片が無ければ `None`。
-fn preview_pip_geometry(app: &AppData, target: ClipKey) -> Option<((f32, f32, f32, f32), f32)> {
-    app.image_first_event(target, |e| ((e.x, e.y, e.w, e.h), e.rotation_radians))
-        .or_else(|| app.text_first_event(target, |e| ((e.x, e.y, e.w, e.h), e.rotation_radians)))
-}
-
-fn preview_drag_target_kind(app: &AppData, target: ClipKey) -> PreviewDragTargetKind {
-    let content = app
-        .cur.song_doc.song()
-        .track_by_id(target.track_id)
-        .and_then(|t| t.clip_by_id(target.clip_id))
-        .and_then(|c| app.cur.song_doc.song().clip_contents.get(&c.content_id));
-    match content {
-        Some(common::model::ClipContent::Text(_)) => PreviewDragTargetKind::Text,
-        _ => PreviewDragTargetKind::Image,
-    }
-}
-
 struct Runner {
     attrs: Option<WindowAttributes>,
     build_app: Option<Box<dyn FnOnce(AppEventSender) -> AppData + Send>>,
@@ -803,6 +367,37 @@ impl Runner {
         {
             self.dispatch_platform_event(PlatformEvent::PointerMoved(pos));
         }
+    }
+
+    /// 本体の窓の pointer 移動を配置編集へ (`docs/plan_daw_screen_mv.md` P2)。UI にもそのまま流す
+    /// (hover とホイールの宛先はふだんどおり)。
+    fn placement_pointer_moved(&mut self, cursor: (f32, f32)) {
+        let Some(rs) = self.state.as_mut() else { return };
+        if !rs.app.ui_ephemeral.placement_edit && !rs.screen_editor.is_dragging() {
+            return;
+        }
+        let project_box = export_view::screen_project_box(rs);
+        rs.screen_editor.pointer_moved(&rs.app, &self.proxy, cursor, project_box, rs.video_plan.selection.as_ref());
+    }
+
+    /// 本体の窓のボタンを配置編集が受けたら `true` (UI へ流さない)。配置編集モードの間はボタンを全部受ける
+    /// (何も無い所のクリックで下の UI を動かさない)。モードを抜けた後でも、続いているドラッグは離すまで受ける。
+    fn placement_pointer_button(&mut self, button: daw_ui_platform::MouseButton, state: winit::event::ElementState) -> bool {
+        let Some(rs) = self.state.as_mut() else { return false };
+        let pressed = state == winit::event::ElementState::Pressed;
+        if !pressed && rs.screen_editor.is_dragging() {
+            rs.screen_editor.pointer_released(&rs.app, &self.proxy);
+            return true;
+        }
+        if !rs.app.ui_ephemeral.placement_edit {
+            return false;
+        }
+        if pressed && button == daw_ui_platform::MouseButton::Left {
+            let project_box = export_view::screen_project_box(rs);
+            rs.screen_editor.pointer_pressed(&rs.app, &self.proxy, project_box, &rs.video_plan);
+            rs.window.request_redraw();
+        }
+        true
     }
 
     /// Linux: pointer が本体窓の外か (押している間は外の位置も届く)。`os_file_drag` の判定に使う。
@@ -948,14 +543,17 @@ impl Runner {
             preview_geometry,
             playback_worker: crate::video_playback_worker::PreviewDecodeWorker::new(),
             cached_rings: std::collections::HashMap::new(),
+            video_plan: crate::video_compositor::FramePlan::default(),
+            vis_live: crate::visualizer::VisLive::default(),
+            screen_compositor: None,
             released_project_generation: 0,
             last_preview_drive_at: None,
             // 60 uploads ≈ 2 seconds at 30fps preview, mirroring the
             // per-decode log budget in `VideoPlaybackEngine`.
             preview_upload_log_remaining: 60,
-            preview_cursor: None,
-            preview_drag: None,
-            preview_group_drag: None,
+            preview_editor: crate::placement_edit::PlacementEditor::default(),
+            screen_editor: crate::placement_edit::PlacementEditor::default(),
+            screen_export: None,
             gpu_recovery: None,
             render_error_log: RenderErrorLog::default(),
             preview_error_log: RenderErrorLog::default(),
@@ -1040,6 +638,7 @@ impl Runner {
             }
             WindowEvent::PointerMoved { position, primary: true, .. } => {
                 self.note_pointer_outside(position.x, position.y);
+                self.placement_pointer_moved((position.x as f32, position.y as f32));
                 self.dispatch_platform_event(PlatformEvent::PointerMoved(PhysicalPosition {
                     x: position.x,
                     y: position.y,
@@ -1056,10 +655,16 @@ impl Runner {
                 }));
             }
             WindowEvent::PointerLeft { primary: true, .. } => {
+                if let Some(rs) = self.state.as_mut() {
+                    rs.screen_editor.pointer_left();
+                }
                 self.dispatch_platform_event(PlatformEvent::PointerLeft);
             }
             WindowEvent::PointerButton { state, button, primary: true, .. } => {
                 let Some(button) = map_button_source(&button) else { return };
+                if self.placement_pointer_button(button, state) {
+                    return;
+                }
                 self.own_dragged_files.clear();
                 self.note_pointer_button(button, state);
                 self.sync_pointer_from_os();
@@ -1192,6 +797,9 @@ impl Runner {
         }
         let now = Instant::now();
         tracing::warn!("gpu device lost — 復旧を開始します");
+        if let Some(ex) = state.screen_export.take() {
+            ex.abort_gpu_lost(&mut state.app, &mut state.renderer);
+        }
         state.app.ui_ephemeral.status_message = "GPU を再初期化しています…".into();
         state.gpu_recovery = Some(GpuRecovery {
             lost_at: now,
@@ -1220,10 +828,18 @@ impl Runner {
         let main_result = if state.renderer.is_live() {
             Ok(())
         } else {
-            state
+            let r = state
                 .renderer
                 .recreate()
-                .map_err(|e| format!("Renderer::recreate: {e}"))
+                .map_err(|e| format!("Renderer::recreate: {e}"));
+            // 重ね表示の texture / 効果エンジンは旧 device のもの。画像は下の
+            // `rebuild_gpu_derived_caches` が、動画フレームは次の decode が戻す。
+            if r.is_ok()
+                && let Some(screen) = state.screen_compositor.as_mut()
+            {
+                screen.forget_gpu();
+            }
+            r
         };
 
         if let (Ok(()), Ok(())) = (&preview_result, &main_result) {
@@ -1273,6 +889,7 @@ impl Runner {
         self.sync_preview_window(event_loop);
 
         let Some(state) = self.state.as_mut() else { return false };
+        Self::sync_screen_overlay(state);
         let now = Instant::now();
         // この frame の overlay / clip スピナー / engine 未接続判定が
         // すべて同じ時刻を読むよう、frame 冒頭で 1 度だけ確定する (5s 境界の食い違い回避)。
@@ -1394,9 +1011,10 @@ impl Runner {
             // window's frame_texture. When the playhead lands inside a
             // video clip, decode the corresponding source_micros frame
             // and re-upload; otherwise clear so the placeholder shows.
-            if state.preview.is_some() {
-                Self::drive_preview_playback(state);
+            if state.preview.is_some() || state.screen_compositor.is_some() {
+                video_plan::drive_video_plan(state);
             }
+            screen_export::drive(&mut state.screen_export, &mut state.app, &mut state.renderer);
 
             // preview 窓はここでは描かず、再描画を頼むだけにする。描くのは preview 自身の
             // `RedrawRequested` (`handle_preview_window_event`) だけ。winit (Wayland) は
@@ -1404,7 +1022,7 @@ impl Runner {
             // 隠れている (タイル型 WM で同じフレームの裏に回る等) 間は描画そのものが来ない。
             // ここで直接 `render` すると、frame callback の来ない surface で FIFO の acquire が
             // 待たされ、main のフレームごと止まる。描く中身 (合成レイヤー / 動画フレーム) は
-            // 上の `drive_preview_playback` が preview の state に置いてあるので、遅れて描いても
+            // 上の `drive_video_plan` が runner の state に置いてあるので、遅れて描いても
             // そのときの最新が出る。同じ要求は 1 回の `RedrawRequested` に畳まれる (r.md #49 の
             // 「main の 1 フレームに preview を 2 回描く」は起きない)。
             //
@@ -1422,7 +1040,14 @@ impl Runner {
 
         let screen = state.renderer.size();
         state.scene.clear();
-        let input = state.input.take_input();
+        let exporting = state.screen_export.is_some();
+        // 書き出しサイズで表示: UI はプロジェクト解像度で組み、pointer を UI の座標へ写す (`export_view`)。
+        let export_view = (!exporting).then(|| export_view::ExportView::for_frame(&state.app, screen)).flatten();
+        let ui_screen = export_view.map_or(screen, |v| v.ui_size());
+        let mut input = state.input.take_input();
+        if let Some(v) = &export_view {
+            v.map_input(&mut input);
+        }
 
         // r.md #48: テーマの SSoT は `AppData.theme`。 UiHost へは **毎フレーム無条件に**
         // 同じ Arc を流し込む (同一なら no-op)。 こうしておけば「テーマを変えたのに
@@ -1457,13 +1082,21 @@ impl Runner {
         state.ui.frame_with_fonts(
             &mut state.app,
             &mut state.scene,
-            screen,
+            ui_screen,
             input,
             state.renderer.font_system_mut(),
             |app, ui| {
-                crate::view::root::build_root(app, ui, screen);
+                // 画面ごとの書き出し中は進捗の modal だけ (下に書いたフレームを敷く)。
+                if exporting {
+                    crate::view::export_overlay::draw(app, ui, screen);
+                } else {
+                    crate::view::root::build_root(app, ui, ui_screen);
+                }
             },
         );
+        if let Some(ex) = state.screen_export.as_ref() {
+            ex.draw_window_backdrop(&mut state.scene, screen);
+        }
 
         // undo bracket の寿命回収 (`view::scrub_gesture`): このフレームで所有者が
         // 自分を描き直さなかった (= 欄が画面から消えた) なら gesture を閉じる。
@@ -1471,6 +1104,12 @@ impl Runner {
         // `flush_song_sync` より前 — 閉じる側の副作用 (変調の割り当て確定など) も
         // このフレームの LoadSong に載る。
         crate::view::scrub_gesture::sweep(&mut state.app);
+
+        // 映像トラックを UI の上に重ねる (`docs/plan_daw_screen_mv.md` P1)。UI の後に push するので
+        // 最前面に出て、入力は UI の widget にそのまま届く (= クリックは素通し)。
+        if gpu_live && !exporting {
+            export_view::draw_screen_overlay(state, ui_screen);
+        }
 
         // 子プロセス sync の pull 一本化 (docs/plan_arch_refactor.md §7.5): この frame の
         // user_event dispatch と ui.frame 内の view Edit がすべて適用された後・render の
@@ -1489,6 +1128,9 @@ impl Runner {
         // 1 段進める。
 
         if gpu_live {
+            if let Some(v) = &export_view {
+                v.present(&mut state.renderer, &mut state.scene, state.app.theme.core.window_bg);
+            }
             match state.renderer.render(&state.scene) {
                 Ok(()) => state.render_error_log.reset(),
                 Err(e) if e.is_device_lost() => device_lost = true,
@@ -1514,30 +1156,17 @@ impl Runner {
         state.app.sync_device_scopes(); // r.md #129: 開いている EQ Par のスペクトラム要求 (差分だけ送る)
 
         // IME 差分反映。
-        match (state.ime_enabled, state.ui.ime_request()) {
-            (false, Some(area)) => {
+        let ime_area = state.ui.ime_request().map(|a| export_view.map_or(a, |v| v.window_rect(a)));
+        if let Some(area) = ime_area {
+            if !state.ime_enabled {
                 state.window.set_ime_allowed(true);
-                state.window.set_ime_cursor_area(
-                    f64::from(area.x),
-                    f64::from(area.y),
-                    f64::from(area.w),
-                    f64::from(area.h),
-                );
                 state.ime_enabled = true;
             }
-            (true, Some(area)) => {
-                state.window.set_ime_cursor_area(
-                    f64::from(area.x),
-                    f64::from(area.y),
-                    f64::from(area.w),
-                    f64::from(area.h),
-                );
-            }
-            (true, None) => {
-                state.window.set_ime_allowed(false);
-                state.ime_enabled = false;
-            }
-            (false, None) => {}
+            let (x, y, w, h) = (f64::from(area.x), f64::from(area.y), f64::from(area.w), f64::from(area.h));
+            state.window.set_ime_cursor_area(x, y, w, h);
+        } else if state.ime_enabled {
+            state.window.set_ime_allowed(false);
+            state.ime_enabled = false;
         }
 
         // r.md #42: device lost を検出したらここで復旧を開始する (`state` の borrow を
@@ -1653,6 +1282,24 @@ impl Runner {
     /// Throttled to `Song.video_framerate` (typical 30fps). The main
     /// loop runs at vsync; throttling avoids spamming the worker with
     /// requests that would just overwrite each other.
+    /// 本体の重ね表示の合成資源を `ui_prefs.screen_overlay_visible` に合わせて作る / 捨てる。
+    /// 作ったときは画像をディスクから読み直す (CPU 側の staging は upload 済みで捨ててある。
+    /// preview を後から開いたときと同じ経路で、冪等)。
+    fn sync_screen_overlay(state: &mut RunnerState) {
+        match (state.app.ui_prefs.screen_overlay_visible, state.screen_compositor.is_some()) {
+            (true, false) => {
+                state.screen_compositor = Some(crate::video_compositor::VideoCompositor::new());
+                state.app.begin_asset_decode("重ね表示用の画像を読込中");
+            }
+            (false, true) => {
+                if let Some(mut compositor) = state.screen_compositor.take() {
+                    compositor.clear_all(&mut state.renderer);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// `AppData.pending_image_uploads` を drain し、staging された BGRA を
     /// **main / preview の両 renderer へそれぞれアップロード**する。
     ///
@@ -1718,319 +1365,13 @@ impl Runner {
             state.renderer.upload_texture_bgra(main_handle, bgra);
             // preview: 合成用 (開いていれば)。preview 側は自前 map が SSoT。全フレームを上げる。
             if let Some(preview) = state.preview.as_mut() {
-                preview.upload_image_bgra(image_source_id, &pixels);
+                preview.compositor.upload_image_bgra(&mut preview.renderer, image_source_id, &pixels);
             }
-        }
-    }
-
-    fn drive_preview_playback(state: &mut RunnerState) {
-        // Step 1: always drain results first, even on throttled
-        // frames. Decoded frames are precious — uploading them is
-        // cheap (GPU memcpy) and keeps the texture fresh.
-        Self::drain_preview_worker_results(state);
-
-        let Some(preview) = state.preview.as_mut() else {
-            return;
-        };
-        // Throttle the request side. Use a small floor (24fps =
-        // ~41ms) so a malformed project framerate (0 / NaN) still
-        // permits some decoding.
-        let frame_interval_ms = {
-            let fps = state.app.cur.song_doc.song().video_framerate.max(1.0);
-            (1000.0 / fps).round().max(33.0) as u64
-        };
-        let now = Instant::now();
-        if let Some(last) = state.last_preview_drive_at
-            && now.duration_since(last).as_millis() < frame_interval_ms as u128
-        {
-            return;
-        }
-        state.last_preview_drive_at = Some(now);
-
-        let Some(playhead_beat) = state.app.cur.transport.playhead_beat else {
-            preview.set_track_composites(Vec::new());
-            return;
-        };
-        let song = state.app.cur.song_doc.song();
-        let mods = state.app.cur.transport.mod_plane.as_ref();
-        // r.md #87: 「どの行が今なにを、どの拍で映すか」の解決器。映像 / 画像 / 字幕 /
-        // グループ変換 / 映像効果が全部これを通る (書き出しは `render_video` が
-        // `LauncherSidecar` から差した `RowTimeline::with_running`)。
-        // engine の走行状態を差す (フォローアクションで移った先まで絵が追う)。
-        // publish されていない行は `RowTimeline` が `Song.launcher` へ倒す。
-        let running = state.app.launcher_running_rows();
-        let rows = RowTimeline::with_running(0.0, playhead_beat, &running);
-        let active = {
-            let tempo = state.app.tempo_map_cached();
-            crate::video_playback::VideoPlaybackEngine::active_sources_with_tempo(song, tempo.as_ref(), &rows)
-        };
-        let project_dir = state
-            .app
-            .cur.song_doc.file_path
-            .as_ref()
-            .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
-
-        // Ask the worker to decode the center frame of each active source (the
-        // libav BGRA sink is 1-frame-latest). Skipped when no video is active
-        // (= the worker has nothing to decode), so an image-only / text-only
-        // project doesn't request empty decodes.
-        if !active.is_empty() {
-            for frame_info in &active {
-                let Some(abs_path) = song
-                    .media
-                    .video_sources
-                    .get(&frame_info.video_source_id)
-                    .and_then(|s| s.path.resolve(project_dir.as_deref()))
-                else {
-                    tracing::warn!(
-                        video_source_id = frame_info.video_source_id,
-                        "video path unresolved (unsaved project + ProjectRelative?), \
-                         skipping layer"
-                    );
-                    continue;
-                };
-                state.playback_worker.request(
-                    frame_info.video_source_id,
-                    abs_path,
-                    frame_info.source_micros,
-                );
+            // 本体の重ね表示 (`docs/plan_daw_screen_mv.md` P1)。サムネイル用の `image_texture_cache` とは
+            // 別に、アニメーションの全フレームを持つ。
+            if let Some(screen) = state.screen_compositor.as_mut() {
+                screen.upload_image_bgra(&mut state.renderer, image_source_id, &pixels);
             }
-        }
-
-        // 動画フレーム / PiP 画像 / テキストを
-        // **owning track ごと** に 1 枚の RGBA「トラック合成画」へ集約する。各 track の
-        // 視覚アイテムを bucket に集め、track 順 (= z 順) に 1 TrackComposite として
-        // preview に渡す。立ち絵 group の子画像は親 group の bucket へ吸収 (approach X)。
-        // 効果も配置 transform も無い track は消費側が合成往復せず直接描く (plain track の
-        // fast-path = 回帰なし・クリスプ・無コスト)。これで spatial 効果 (blur/歪み) が
-        // 個別素材でなく「トラックの最終見た目 1 枚」に正しくかかる。
-        use crate::group_compose::CompositeItem;
-        let (proj_w, proj_h) = song.video_resolution;
-        let canvas = (proj_w.max(1) as f32, proj_h.max(1) as f32);
-        let mut buckets: std::collections::HashMap<u32, Vec<CompositeItem>> =
-            std::collections::HashMap::new();
-
-        // 動画フレーム → owning track の bucket (canvas 内 aspect-fit normalized)。
-        for frame_info in active {
-            let Some(ring) = state.cached_rings.get(&frame_info.video_source_id) else {
-                continue; // worker hasn't produced a ring yet
-            };
-            let Some(slot) = nearest_ring_slot(ring, frame_info.source_micros) else {
-                continue; // ring is empty (= all slots failed to decode)
-            };
-            let key = (frame_info.video_source_id, slot.slot_idx);
-            let Some((handle, _w, _h)) = preview.frame_textures.get(&key).copied() else {
-                continue; // texture not yet imported for this slot
-            };
-            let dest = crate::group_compose::aspect_fit_norm(
-                canvas,
-                (slot.width as f32, slot.height as f32),
-            );
-            buckets.entry(frame_info.owning_track_id).or_default().push(
-                CompositeItem::Quad {
-                    texture: handle,
-                    dest,
-                    alpha: frame_info.alpha,
-                    rotation_radians: 0.0,
-                    flip_h: false,
-                    flip_v: false,
-                },
-            );
-        }
-
-        // v19 (docs/plan_tachie_group_transform.md §5.6): visual group の active
-        // transform を 1 回解決（group track id → resolved transform）。gate は
-        // `group_has_visual_content`。transform / lane 未設定の visual group も identity
-        // として含む。export と同一述語（SSoT）。
-        let active_groups = crate::group_compose::active_visual_groups(song, &rows, mods);
-
-        // PiP 画像 → 親が active group ならその group bucket へ吸収、さもなくば owning
-        // track の bucket。
-        let image_frames = {
-            let tempo = state.app.tempo_map_cached();
-            crate::image_compose::active_image_sources_at(song, &rows, mods, tempo.as_ref())
-        };
-        for frame_info in image_frames {
-            // **preview 自身の** texture を引く。`image_texture_cache` は main renderer 用
-            // なので、ここで使うと renderer 間で id が別名衝突する (r.md #42 レビュー指摘)。
-            // アニメーション画像はイベント開始からの経過秒でフレームを選ぶ。
-            let Some(handle) = preview
-                .image_textures
-                .get(&frame_info.image_source_id)
-                .and_then(|t| t.handle_at(frame_info.anim_secs))
-            else {
-                continue; // texture not yet uploaded
-            };
-            let dims = song
-                .media.image_sources
-                .get(&frame_info.image_source_id)
-                .map(|s| (s.width, s.height))
-                .unwrap_or((0, 0));
-            if dims.0 == 0 || dims.1 == 0 {
-                continue;
-            }
-            let target_track = song
-                .track_by_id(frame_info.owning_track_id)
-                .and_then(|t| t.parent_group_id)
-                .filter(|g| active_groups.contains_key(g))
-                .unwrap_or(frame_info.owning_track_id);
-            buckets.entry(target_track).or_default().push(CompositeItem::Quad {
-                texture: handle,
-                dest: (frame_info.x, frame_info.y, frame_info.w, frame_info.h),
-                alpha: frame_info.alpha,
-                rotation_radians: frame_info.rotation_radians,
-                flip_h: frame_info.flip_h,
-                flip_v: frame_info.flip_v,
-            });
-        }
-
-        // テキスト → owning track の bucket (合成画に焼き込んで track 効果を乗せる)。
-        let text_frames = crate::text_compose::active_text_sources_at(song, &rows, mods);
-        for tf in text_frames {
-            buckets.entry(tf.owning_track_id).or_default().push(CompositeItem::Text(tf));
-        }
-
-        // track 順 (bottom→top = rev) に TrackComposite を構築。group track は
-        // 吸収した子 + group affine、通常 track は自分の視覚アイテム + identity 配置。
-        // 選択中 group は children 空でも bounding box 用に emit。
-        let mut composites: Vec<crate::group_compose::TrackComposite> = Vec::new();
-        // r.md #131: 実効的に無効なトラックは合成しない (選択中の Transform の枠も出さない = GPU パスを回さない)。
-        for (track, _) in song.tracks.iter().zip(song.effectively_enabled_mask()).rev().filter(|&(_, on)| on) {
-            let items = buckets.remove(&track.id).unwrap_or_default();
-            // 配置 transform は **どのトラックでも** Transform device から
-            // 解決（立ち絵 group も通常トラックも統一）。device が無ければ None = identity 配置。
-            let transform = crate::video_fx::resolve_track_transform(song, track, &rows, mods);
-            let selected = state.app.cursor_track_id() == Some(track.id);
-            if items.is_empty() && !(transform.is_some() && selected) {
-                continue;
-            }
-            let fx = crate::video_fx::resolve_track_effects(song, track, &rows, mods);
-            composites.push(crate::group_compose::TrackComposite {
-                track_id: track.id,
-                items,
-                transform,
-                fx,
-                selected,
-            });
-        }
-        // 時間系効果（ノイズ/スキャンライン等）の `P.time`（秒）。
-        // preview/export 一致のため wall-clock でなく song 時間。 tempo automation
-        // がある曲は積分写像 (constant-bpm 線形だと export = TempoMap 積分と
-        // 効果進行がズレる。 映像 source 時間の A4 と同じ扱い)。
-        let fx_secs = state.app.song_beat_to_seconds(playhead_beat);
-        preview.fx_engine.set_time(fx_secs as f32);
-        preview.set_track_composites(composites);
-        // マスター映像チェーン（master_fx_chain の映像 device）を解決して渡す。
-        // 空でなければ preview が全トラック合成画を master canvas 1 枚に集約してから適用する。
-        preview.set_master_fx(crate::video_fx::resolve_master_effects(song, &rows, mods));
-        // PiP rect の normalized 座標は project_resolution の letterbox
-        // 内で展開される (= window resize しても画像 aspect が崩れない)。
-        // Song.video_resolution を毎 frame 同期。
-        preview.set_project_resolution(song.video_resolution);
-
-        // `docs/plan_image_overlay.md` §4 P5: 選択中 image event の
-        // PiP rect を preview window 上に縁取り + handle で描画する。
-        // selected_clip が ClipContent::Image でなければ overlay は
-        // `None` (= 非表示)。 lane override が effective なときは event
-        // の生値ではなく resolve 後の rect を表示するため image_compose
-        // と同じパスで「現在 frame の解決後 rect」 を再計算するのが
-        // 理想だが、 frame collect は既に終わっており、 ここでは event
-        // の生値ベースで縁取りを置く (= lane drag P5.3 で recording に
-        // 切り替えた瞬間に event 値が override される動作で OK)。
-        // docs/plan_text_overlay.md §4 P6: text clip も同 idiom で
-        // overlay 縁取り + handle を出す。 値は drag の確定先と同じ片から読む
-        // ([`preview_pip_geometry`])。
-        let overlay_info = state
-            .app
-            .selected_clip_ref()
-            .and_then(|cref| {
-                let track = song.track_by_id(cref.track_id)?;
-                let clip = track.clip_by_id(cref.clip_id)?;
-                // (talk/v26) 字幕 (`builtin.video.subtitle`) device が刺さっている
-                // トラックの Text だけ画面に出る (`text_compose` の表示 gate と一致)。
-                // 出ない Text の選択枠 (縁取り + handle) を preview に出すと「刺して
-                // ないのに枠が出る」混乱になるので gate する (`docs/plan_voicevox_talk.md`)。
-                let hidden_text = song.clip_contents.get(&clip.content_id)?.text_events().is_some()
-                    && !track.has_subtitle_device();
-                if hidden_text { None } else { preview_pip_geometry(&state.app, cref) }
-            });
-        let (overlay_rect, rotation) = match overlay_info {
-            Some((r, rot)) => (Some(r), rot),
-            None => (None, 0.0),
-        };
-        // option A（plan_tachie_group_transform.md）: 選択中 clip が active
-        // visual group の子（image）なら親 group の解決済み transform を渡し、
-        // 選択オーバーレイを group 空間へ写像して追従させる。text overlay は
-        // group 合成パス（`set_text_layers` 別経路）に乗らないので写像しない。
-        // 判定条件（owning track の parent_group_id ∈ active_groups）は子を
-        // group へ bucket する partition（上の image_frames ループ）と同一。
-        let selection_group = state.app.selected_clip_ref().and_then(|cref| {
-            let track = song.track_by_id(cref.track_id)?;
-            let clip = track.clip_by_id(cref.clip_id)?;
-            let content = song.clip_contents.get(&clip.content_id)?;
-            // text overlay は group 合成パスに乗らないので image の子のみ写像。
-            content.image_events()?;
-            let gid = track.parent_group_id?;
-            active_groups.get(&gid).copied()
-        });
-        preview.set_selection_overlay(overlay_rect, rotation, selection_group);
-    }
-
-    /// docs/plan_video_perf.md P4: drain the worker's ring snapshots
-    /// and upload each ring slot into the preview window's
-    /// per-`(source_id, slot_idx)` texture cache, then record the
-    /// ring slot metadata in `state.cached_rings` so the composite
-    /// pass can pick the slot nearest to the current playhead.
-    /// Idempotent / cheap when the worker is idle.
-    fn drain_preview_worker_results(state: &mut RunnerState) {
-        let rings = state.playback_worker.drain_results();
-        if rings.is_empty() {
-            return;
-        }
-        let Some(preview) = state.preview.as_mut() else {
-            return; // preview window closed; drop the results.
-        };
-        for ring in rings {
-            let source_id = ring.source_id;
-            let mut cached: Vec<CachedRingSlot> = Vec::with_capacity(ring.slots.len());
-            for slot in &ring.slots {
-                let t_upload_start = std::time::Instant::now();
-                // libav is a 1-frame-latest BGRA sink, so the worker only fills
-                // slot 0 (docs/plan_video_decode_unify.md).
-                let (frame_bytes, w, h, slot_idx) = (
-                    slot.frame.bgra.len(),
-                    slot.frame.width,
-                    slot.frame.height,
-                    0_u8,
-                );
-                preview.upload_frame(source_id, slot_idx, &slot.frame);
-                cached.push(CachedRingSlot {
-                    target_micros: slot.target_micros,
-                    slot_idx,
-                    width: w,
-                    height: h,
-                });
-                if slot.target_micros > 0 && state.preview_upload_log_remaining > 0 {
-                    state.preview_upload_log_remaining =
-                        state.preview_upload_log_remaining.saturating_sub(1);
-                    let upload_ms = t_upload_start.elapsed().as_millis() as u64;
-                    tracing::info!(
-                        video_source_id = source_id,
-                        source_micros = slot.target_micros,
-                        variant = "bgra",
-                        slot_idx,
-                        width = w,
-                        height = h,
-                        frame_bytes,
-                        upload_ms,
-                        "preview upload timing"
-                    );
-                }
-            }
-            // Keep cached slots ordered by `target_micros` so the
-            // nearest-slot binary search in `nearest_ring_slot` works.
-            cached.sort_by_key(|s| s.target_micros);
-            state.cached_rings.insert(source_id, cached);
         }
     }
 
@@ -2173,11 +1514,16 @@ impl Runner {
         // preview 側のフレーム / 画像テクスチャ (`(source_id, slot)` keyed) と、
         // それを指す ring スナップショットは対で捨てる。
         if let Some(preview) = state.preview.as_mut() {
-            preview.clear_all();
+            preview.compositor.clear_all(&mut preview.renderer);
         }
+        if let Some(screen) = state.screen_compositor.as_mut() {
+            screen.clear_all(&mut state.renderer);
+        }
+        state.video_plan = crate::video_compositor::FramePlan::default();
         state.cached_rings.clear();
     }
 }
+
 
 /// r.md #42: GPU 再初期化が [`GPU_RECOVERY_GIVEUP`] 以上失敗し続けたときに
 /// 「保存して再起動してください」 を伝える **OS 描画の**メッセージボックス。
@@ -2276,43 +1622,5 @@ mod tests {
             prev = d;
         }
         assert_eq!(gpu_retry_backoff(3), gpu_retry_backoff(100), "上限で頭打ち");
-    }
-
-    /// 20px 角まで縮めた PiP では 4 隅のハンドルの当たり箱 (±14px) が重なる。重なりを押すと **近い隅** を掴む
-    /// (先に判定した NW ではない)。rect は screen (500, 500)〜(520, 520)。
-    #[test]
-    fn overlapping_image_handles_grab_the_nearest_corner() {
-        let map = crate::group_compose::CanvasMap::project((0.0, 0.0, 1000.0, 1000.0));
-        let overlay = (0.5, 0.5, 0.02, 0.02);
-        for (cursor, corner) in [((512.0, 512.0), 3), ((508.0, 512.0), 2), ((512.0, 508.0), 1), ((508.0, 508.0), 0)] {
-            let mode = hit_test_handles(overlay, 0.0, &map, cursor);
-            assert!(
-                matches!(mode, Some(PreviewDragMode::Resize { corner: c }) if c == corner),
-                "{cursor:?}: 近い隅 {corner} を掴む (got {mode:?})"
-            );
-        }
-    }
-
-    /// group の枠でも同じ: 回転ハンドル (上辺中点の 24px 上) と NW 隅の当たりが重なる所では近い方を掴む。
-    /// group rect は (500, 500)〜(520, 520)、回転ハンドルは (510, 476)。
-    #[test]
-    fn overlapping_group_handles_grab_the_nearest_one() {
-        let transform = common::model::GroupTransform {
-            x: 0.0,
-            y: 0.0,
-            scale_x: 0.02,
-            scale_y: 0.02,
-            anchor_x: 0.0,
-            anchor_y: 0.0,
-            rotation_radians: 0.0,
-            ..common::model::GroupTransform::default()
-        };
-        let project_box = (500.0, 500.0, 1000.0, 1000.0);
-        // NW 隅に 12.1px / 回転ハンドルに 13.9px。
-        let mode = group_hit_test(&transform, project_box, (505.0, 489.0));
-        assert!(matches!(mode, Some(PreviewDragMode::Resize { .. })), "近い NW 隅を掴む (got {mode:?})");
-        // 回転ハンドルに 11.7px / NW 隅に 14.3px。
-        let mode = group_hit_test(&transform, project_box, (506.0, 487.0));
-        assert!(matches!(mode, Some(PreviewDragMode::Rotate)), "近い回転ハンドルを掴む (got {mode:?})");
     }
 }

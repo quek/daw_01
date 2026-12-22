@@ -203,6 +203,11 @@ pub fn draw<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) {
                     app.handle_event(AppEvent::OpenExportMp4Dialog)
                 }));
             });
+            m.item("Export Screen Video...", |ui| {
+                ui.push_edit(Edit::mutate(|app: &mut AppData| {
+                    app.handle_event(AppEvent::VideoView(crate::event_video_view::VideoViewEvent::OpenScreenExport))
+                }));
+            });
             m.item("Export MIDI...", |ui| {
                 ui.push_edit(Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::ExportMidi)));
             });
@@ -284,7 +289,10 @@ pub fn draw<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) {
                 "daw.close_all_plugin_editors",
                 AppEvent::CloseAllPluginEditors,
             );
-            event_item(m, "Video Preview", "daw.toggle_preview_window", AppEvent::TogglePreviewWindow);
+            event_item(m, "Video Preview", "daw.toggle_preview_window", AppEvent::VideoView(crate::event_video_view::VideoViewEvent::TogglePreviewWindow));
+            event_item(m, "映像を画面に重ねる", "daw.toggle_screen_overlay", AppEvent::VideoView(crate::event_video_view::VideoViewEvent::ToggleScreenOverlay));
+            event_item(m, "映像の配置を編集", "daw.toggle_placement_edit", AppEvent::VideoView(crate::event_video_view::VideoViewEvent::TogglePlacementEdit));
+            event_item(m, "書き出しサイズで表示", "daw.toggle_export_size_view", AppEvent::VideoView(crate::event_video_view::VideoViewEvent::ToggleExportSizeView));
             // resource monitor (r.md #3): status bar 常駐メーターの on/off (永続化)
             // と、 詳細パネルの開閉。
             m.item("Toggle Resource Monitor", |ui| {

@@ -239,7 +239,7 @@ fn resolve_video_chain(
     // (映像を並列合成はしない、`docs/plan_parallel.md` §6.4)。 bypass 中の Parallel は
     // 中身ごと外れる。
     for inst in common::model::plugins(devices) {
-        if bypassed_by_parallel(devices, inst.id) {
+        if common::model::bypassed_by_parallel(devices, inst.id) {
             continue;
         }
         // r.md #105: bypass 中の映像 FX は解決しない (= 音声 chain の素通しと同じ)。
@@ -249,8 +249,10 @@ fn resolve_video_chain(
         let Some(def) = def_by_id(&inst.plugin_id) else {
             continue;
         };
-        if def.category == VideoFxCategory::Transform {
-            continue; // 配置 device は apply_chain 非対象（合成段で GroupTransform として消費）。
+        // 配置 device は合成段で GroupTransform として、可視化 device は絵の素材として消費する
+        // (どちらも apply_chain の shader ではない)。
+        if matches!(def.category, VideoFxCategory::Transform | VideoFxCategory::Visualize) {
+            continue;
         }
         let params = resolve_device_real_params(
             song, row_track, lanes, mod_routings, inst.id, def, rows, mod_plane,
@@ -260,24 +262,35 @@ fn resolve_video_chain(
     out
 }
 
-/// `plugin_id` の plugin が bypass 中の Parallel の中に居るか (Parallel の bypass は中身に
-/// 継承される — 音声側は compile が Parallel ごと落とすので、映像側もそれに揃える)。
-fn bypassed_by_parallel(devices: &[common::model::Device], plugin_id: u64) -> bool {
-    for d in devices {
-        if let common::model::Device::Parallel(r) = d {
-            let inside = r
-                .chains
-                .iter()
-                .any(|c| common::model::device_in(&c.devices, plugin_id).is_some());
-            if inside {
-                if r.bypassed {
-                    return true;
-                }
-                return r.chains.iter().any(|c| bypassed_by_parallel(&c.devices, plugin_id));
-            }
-        }
-    }
-    false
+/// トラックの可視化 device (`docs/plan_daw_screen_mv.md` P4) を、このフレームの実値で解決する。bypass 中
+/// (と bypass 中の Parallel の中) は映さない。
+#[must_use]
+pub fn resolve_track_visualizers(
+    song: &Song,
+    track: &Track,
+    rows: &RowTimeline<'_>,
+    mod_plane: common::mod_plane::ModPlaneRef<'_>,
+) -> Vec<crate::visualizer::VisualizerFrame> {
+    common::video_fx::active_visualizers(song, track)
+        .filter_map(|(inst, kind)| {
+            let def = def_by_id(&inst.plugin_id)?;
+            let params = resolve_device_real_params(
+                song,
+                track.id,
+                &track.automation_lanes,
+                &track.mod_routings,
+                inst.id,
+                def,
+                rows,
+                mod_plane,
+            );
+            Some(crate::visualizer::VisualizerFrame {
+                device_id: inst.id,
+                kind,
+                style: crate::visualizer::VisStyle::from_params(def, &params),
+            })
+        })
+        .collect()
 }
 
 /// トラックの video device チェーンを解決して [`ResolvedEffect`] 列を返す。
@@ -334,7 +347,7 @@ pub fn resolve_track_transform(
 ) -> Option<GroupTransform> {
     let has_transform_device = track
         .plugins()
-        .any(|d| d.plugin_id == common::video_fx::TRANSFORM_ID && !d.bypassed && !bypassed_by_parallel(&track.devices, d.id));
+        .any(|d| d.plugin_id == common::video_fx::TRANSFORM_ID && !d.bypassed && !common::model::bypassed_by_parallel(&track.devices, d.id));
     if !has_transform_device {
         return None;
     }

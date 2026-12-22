@@ -84,6 +84,8 @@ pub struct AppConfig {
     /// Mixer の格子の行数 (境目のドラッグで変える、`docs/plan_midi_devices_launchpad.md` Q6)。「この人の画面の
     /// 使い方」なので app_config。`load` が範囲に畳む。
     pub mixer_launcher_rows: u32,
+    /// 映像トラックを本体の画面に重ねて描くか (`docs/plan_daw_screen_mv.md` P1)。default = false。
+    pub screen_overlay_visible: bool,
 }
 
 impl AppConfig {
@@ -139,6 +141,7 @@ impl AppConfig {
             midi_inputs_off: midi.inputs.iter().cloned().collect(),
             midi_controllers_off: midi.controllers.iter().cloned().collect(),
             mixer_launcher_rows: prefs.mixer_launcher_rows,
+            screen_overlay_visible: prefs.screen_overlay_visible,
         }
     }
 
@@ -184,6 +187,7 @@ impl Default for AppConfig {
             midi_inputs_off: Vec::new(),
             midi_controllers_off: Vec::new(),
             mixer_launcher_rows: crate::view::mixer_launcher::DEFAULT_ROWS,
+            screen_overlay_visible: false,
         }
     }
 }
@@ -275,6 +279,7 @@ mod tests {
             midi_inputs_off: vec!["ESI MIDIMATE eX".into()],
             midi_controllers_off: Vec::new(),
             mixer_launcher_rows: 5,
+            screen_overlay_visible: true,
         };
         save(&path, &cfg).unwrap();
         let loaded = load(&path);

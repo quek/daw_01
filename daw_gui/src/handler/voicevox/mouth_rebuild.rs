@@ -610,6 +610,7 @@ mod mouth_cell_tests {
                     ..Default::default()
                 }],
                 next_note_id: 2,
+                ..Default::default()
             }),
         );
         song.tracks = vec![

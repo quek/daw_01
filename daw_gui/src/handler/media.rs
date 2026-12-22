@@ -858,6 +858,7 @@ impl AppData {
                         ClipContent::Midi(common::model::MidiContent {
                             next_note_id: ptrack.notes.len() as u32 + 1,
                             notes: ptrack.notes.clone(),
+                            ..Default::default()
                         }),
                         content_name,
                     );

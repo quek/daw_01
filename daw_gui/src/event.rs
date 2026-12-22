@@ -1347,13 +1347,10 @@ pub enum AppEvent {
     /// `AppEvent::ImportVideo`.
     OpenImportVideoDialog,
 
-    /// Toggle the video preview window's visibility (`docs/plan_video.md`
-    /// P4). When `AppData.preview_window_visible` flips to `true` the
-    /// runner creates a second `winit::Window` + `Renderer` pair; flipping
-    /// back to `false` (= user closed the window or re-toggled the menu)
-    /// destroys it. P4 only opens an empty placeholder window — actual
-    /// video frame composite arrives in P5/P7.
-    TogglePreviewWindow,
+    /// 本体の画面への重ね表示と配置編集モード (`docs/plan_daw_screen_mv.md` P1 / P2)。「1 arm = 1 サブ enum」。
+    VideoView(crate::event_video_view::VideoViewEvent),
+    /// 歌詞の本文 (`docs/plan_daw_screen_mv.md` P5 / P6)。
+    Lyrics(crate::event_lyrics::LyricEvent),
 
     /// File menu → "Export Video..." (`docs/plan_video.md` P8). Opens
     /// a save dialog for the output mp4 path + a second open dialog
@@ -1719,6 +1716,7 @@ impl AppEvent {
         match self {
             AppEvent::Audio(ev) => ev.project(),
             AppEvent::Plugin(ev) => ev.project(),
+            AppEvent::Lyrics(ev) => ev.project(),
             // daw_gui 内の background スレッド (asset decode / 映像 render / 口パク合成) が
             // 返す結果も、発注したタブへ配る (子プロセスの event と同じ扱い)。
             AppEvent::AssetDecodeTick { project }
@@ -1750,7 +1748,10 @@ impl AppEvent {
             E::SetNoteLaneValues { lane: common::model::PianoRollLane::Velocity, .. } => "ベロシティ変更",
             E::SetNoteLaneValues { lane: common::model::PianoRollLane::Probability, .. } => "発音確率変更",
             E::SetNotesMuted { .. } => "ノートミュート",
-            E::SetNoteLyrics(..) => "歌詞編集",
+            E::SetNoteLyrics(..) | E::Lyrics(crate::event_lyrics::LyricEvent::SetClipText { .. } | crate::event_lyrics::LyricEvent::ReadingsLoaded { .. }) => {
+                "歌詞編集"
+            }
+            E::Lyrics(crate::event_lyrics::LyricEvent::SetSubtitleTrack { .. }) => "字幕の歌詞",
             E::QuantizeSelectedNotes { .. } => "ノートをクオンタイズ",
             E::QuantizePitchesToScale(..) => "ピッチをスケールに補正",
 

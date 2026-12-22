@@ -75,6 +75,26 @@ pub(crate) fn measure_layout(buffer: &Buffer) -> (f32, f32) {
     (max_w, total_h)
 }
 
+/// 先頭 `upto_chars` 文字 (小数は その glyph 幅の途中) までの advance (単一行。行をまたぐ文字列は
+/// 最初の行だけを見る)。文字数を越えれば行の幅。合字などで 1 glyph が複数文字を持つときは等分する。
+pub(crate) fn prefix_advance(buffer: &Buffer, text: &str, upto_chars: f32) -> f32 {
+    let Some(run) = buffer.layout_runs().next() else { return 0.0 };
+    if !upto_chars.is_finite() || upto_chars <= 0.0 {
+        return 0.0;
+    }
+    let whole = upto_chars.floor() as usize;
+    let Some((byte, _)) = text.char_indices().nth(whole) else { return run.line_w };
+    let frac = upto_chars - whole as f32;
+    run.glyphs
+        .iter()
+        .find(|g| g.start <= byte && byte < g.end)
+        .map_or(run.line_w, |g| {
+            let chars = text.get(g.start..g.end).map_or(1, |s| s.chars().count().max(1));
+            let before = text.get(g.start..byte).map_or(0, |s| s.chars().count());
+            g.x + g.w * (before as f32 + frac) / chars as f32
+        })
+}
+
 /// 1 つの "run" を識別する handle。`renderers` pool 内の index を指す。
 #[derive(Debug, Clone, Copy)]
 pub struct GlyphRun {

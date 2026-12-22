@@ -299,7 +299,7 @@ mod tests {
         let (a, b) = (ClipKey { track_id: 1, clip_id: 1 }, ClipKey { track_id: 1, clip_id: 2 });
         app.edit_song(|song| {
             song.tracks.clear();
-            let midi = |notes| ClipContent::Midi(MidiContent { notes, next_note_id: 3 });
+            let midi = |notes| ClipContent::Midi(MidiContent { notes, next_note_id: 3, ..Default::default() });
             song.clip_contents.insert(101, midi(vec![note(1, 1.0, 60), note(2, 2.6, 62)]));
             song.clip_contents.insert(102, midi(vec![note(1, 0.4, 64)]));
             let clip = |id, start_beat, content_offset_beats, content_id| Clip {
@@ -357,7 +357,7 @@ mod tests {
         app.edit_song(|song| {
             song.tracks.clear();
             let notes = vec![note(1, 0.3, 60), note(2, 0.6, 62)];
-            song.clip_contents.insert(101, ClipContent::Midi(MidiContent { notes, next_note_id: 3 }));
+            song.clip_contents.insert(101, ClipContent::Midi(MidiContent { notes, next_note_id: 3, ..Default::default() }));
             let clip = |id, start_beat, content_offset_beats| Clip {
                 id,
                 start_beat,

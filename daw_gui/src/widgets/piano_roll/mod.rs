@@ -49,6 +49,7 @@ mod chord_strip;
 mod draw;
 mod erase;
 mod harmony;
+mod kanji;
 mod key_names;
 pub use key_names::KeyNames;
 mod lane;

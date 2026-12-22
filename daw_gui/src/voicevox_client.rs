@@ -178,16 +178,31 @@ pub fn query_talk_phonemes(
     speaker_id: u32,
     scales: &TalkParams,
 ) -> Result<Vec<Phoneme>> {
+    talk_query(text, speaker_id, |body| match parse_talk_phonemes(body, scales.speed_scale) {
+        Ok(ph) if !ph.is_empty() => Ok(ph),
+        Ok(_) => anyhow::bail!("audio_query response has no phonemes"),
+        Err(e) => Err(e),
+    })
+}
+
+/// `docs/plan_daw_screen_mv.md` P5: `text` の読み (カタカナ、ポーズを除くモーラの `text` の連結)。
+/// blocking、応答は talk query と同じ鍵でディスクキャッシュする (既定の talk 声で聞く。読みは声に依らない)。
+pub fn query_reading(text: &str) -> Result<String> {
+    talk_query(text, common::voicevox::DEFAULT_TALK_SPEAKER_ID, parse_reading)
+}
+
+/// `/audio_query` (talk) の応答を `parse` して返す。応答はディスクキャッシュする (`key_for_talk_query`)。
+/// 歌唱側と同じ規則: キャッシュの hit は `parse` できて初めて採用する (壊れたエントリを信じると
+/// その文が永久に引けない)。
+fn talk_query<T>(text: &str, speaker_id: u32, parse: impl Fn(&str) -> Result<T>) -> Result<T> {
     let cache = VoiceVoxDiskCache::production();
     let key = key_for_talk_query(text, speaker_id);
-    // 歌唱側と同じ規則: hit は parse できて初めて採用する (壊れたエントリを信じると
-    // その Text クリップの口パクが永久に生成できない)。
     if let Some(hit) = cache.as_ref().and_then(|c| c.get(key, CacheKind::Json))
         && let Ok(body) = String::from_utf8(hit)
     {
-        match parse_talk_phonemes(&body, scales.speed_scale) {
-            Ok(ph) if !ph.is_empty() => return Ok(ph),
-            _ => tracing::warn!("voicevox cache: 壊れた talk query を無視して再取得"),
+        match parse(&body) {
+            Ok(v) => return Ok(v),
+            Err(_) => tracing::warn!("voicevox cache: 壊れた talk query を無視して再取得"),
         }
     }
 
@@ -213,7 +228,18 @@ pub fn query_talk_phonemes(
     if let Some(c) = cache.as_ref() {
         c.put(key, CacheKind::Json, body.as_bytes());
     }
-    parse_talk_phonemes(&body, scales.speed_scale)
+    parse(&body)
+}
+
+fn parse_reading(body: &str) -> Result<String> {
+    let json: serde_json::Value = serde_json::from_str(body).context("parsing audio_query JSON")?;
+    let phrases = json["accent_phrases"].as_array().ok_or_else(|| anyhow::anyhow!("audio_query response has no accent_phrases"))?;
+    Ok(phrases
+        .iter()
+        .filter_map(|p| p["moras"].as_array())
+        .flatten()
+        .filter_map(|m| m["text"].as_str())
+        .collect())
 }
 
 /// `/audio_query` 応答 JSON (`accent_phrases[].moras[]` + post phoneme length + pause_mora)

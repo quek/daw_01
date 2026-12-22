@@ -356,7 +356,7 @@ mod tests {
         let cid = song.alloc_content_id();
         song.clip_contents.insert(
             cid,
-            ClipContent::Midi(MidiContent { notes: vec![note(60, 100, 0.0, 1.0), note(126, 100, 1.0, 1.0)], next_note_id: 1 }),
+            ClipContent::Midi(MidiContent { notes: vec![note(60, 100, 0.0, 1.0), note(126, 100, 1.0, 1.0)], next_note_id: 1, ..Default::default() }),
         );
         for (id, follow) in [(1, true), (2, false)] {
             song.tracks.push(crate::app::track_with(|t| {
@@ -394,6 +394,7 @@ mod tests {
             ClipContent::Midi(MidiContent {
                 notes: vec![note(60, 100, 0.0, 1.0)], // C4 quarter note at beat 0
                 next_note_id: 1,
+                ..Default::default()
             }),
         );
         let track = crate::app::track_with(|t| {

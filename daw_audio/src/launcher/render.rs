@@ -368,6 +368,7 @@ mod tests {
                     Note { id: 2, start_beat: 2.0, duration_beats: 0.5, pitch: 64, ..Note::default() },
                 ],
                 next_note_id: 3,
+                ..Default::default()
             }),
         );
         let mut track = Track { id: 1, next_clip_id: 10, ..Track::default() };
@@ -445,6 +446,7 @@ mod tests {
                     ..Note::default()
                 }],
                 next_note_id: 2,
+                ..Default::default()
             }),
         );
         let src = RowTimeSource::uniform(RowKey::track(1), cell_phase(0.0));
@@ -600,6 +602,7 @@ mod tests {
                     ..Note::default()
                 }],
                 next_note_id: 2,
+                ..Default::default()
             }),
         );
         let mut out = Vec::with_capacity(256);
@@ -640,7 +643,7 @@ mod tests {
             .map(|((s, pitch), id)| Note { id, start_beat: s, duration_beats: 0.5, pitch, ..Note::default() })
             .collect();
         let next_note_id = u32::try_from(notes.len()).unwrap_or(0) + 1;
-        MidiContent { notes, next_note_id }
+        MidiContent { notes, next_note_id, ..Default::default() }
     }
 
     /// r.md #157: セルのノートは、撃ったときの **曲の playhead の位置** のコードに追従する (セルの拍ではない)。
@@ -693,7 +696,7 @@ mod tests {
         let mut song = song_with_cell();
         let cid = song.tracks[0].session_clips[0].clip.content_id;
         let melody = Note { id: 1, start_beat: 0.0, duration_beats: 1.0, pitch: 64, ..Note::default() };
-        song.clip_contents.insert(cid, ClipContent::Midi(MidiContent { notes: vec![melody], next_note_id: 2 }));
+        song.clip_contents.insert(cid, ClipContent::Midi(MidiContent { notes: vec![melody], next_note_id: 2, ..Default::default() }));
         song.tracks[0].follow_chords = ChordFollow::Parallel;
         let id = song.place_chord(ChordEvent::new(8.0, 4.0, Chord::new(2, ChordKind::Major))).expect("box");
         let lineage = song.chord_by_id(id).expect("box").lineage;
@@ -782,6 +785,7 @@ mod tests {
             ClipContent::Midi(MidiContent {
                 notes: vec![Note { id: 1, start_beat: 0.0, duration_beats: 4.0, pitch: 60, ..Note::default() }],
                 next_note_id: 2,
+                ..Default::default()
             }),
         );
         let src = RowTimeSource::uniform(RowKey::track(1), cell_phase(0.0));
@@ -1005,6 +1009,7 @@ mod tests_support {
                     Note { id: 2, start_beat: 2.0, duration_beats: 2.0, pitch: 64, ..Note::default() },
                 ],
                 next_note_id: 3,
+                ..Default::default()
             }),
         );
         let s1 = song.push_scene();

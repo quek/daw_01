@@ -598,6 +598,7 @@ mod tests {
                     probability: 100,
                 }],
                 next_note_id: 2,
+                ..Default::default()
             }),
         );
         song.tracks.push(track(|t| {
@@ -1424,6 +1425,7 @@ mod tests {
                     },
                 ],
                 next_note_id: 3,
+                ..Default::default()
             }),
         );
         song.tracks.push(track(|t| {

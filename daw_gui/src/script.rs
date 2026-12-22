@@ -21,10 +21,12 @@ mod chord_tools;
 mod editing;
 mod host;
 mod launcher;
+mod lyrics;
 mod midi;
 mod native_device;
 mod settings;
 mod tabs;
+mod video;
 
 pub use host::{ScriptAttach, ScriptIo, ScriptStarter, prepare_gui, run_scripted};
 use host::{HOST, ScriptHost, device_id_at_app, with_app, with_host};
@@ -84,6 +86,13 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     ("appSetBpm", daw_app_set_bpm, 1),
     ("appSetRenderAhead", daw_app_set_render_ahead, 1),
     ("appSetPreviewWindowVisible", daw_app_set_preview_window_visible, 1),
+    ("appSetScreenOverlayVisible", video::daw_app_set_screen_overlay_visible, 1),
+    ("appSetPlacementEdit", video::daw_app_set_placement_edit, 1),
+    ("appExportVideo", video::daw_app_export_video, 7),
+    ("appExportStateJson", video::daw_app_export_state_json, 0),
+    ("appSetClipLyricText", lyrics::daw_app_set_clip_lyric_text, 3),
+    ("appClipLyricsJson", lyrics::daw_app_clip_lyrics_json, 2),
+    ("appSetSubtitleLyricTrack", lyrics::daw_app_set_subtitle_lyric_track, 3),
     // ----- r.md #156: 設定 window (開閉 / カテゴリ / ページの項目) -----
     ("appSetSettingsOpen", settings::daw_app_set_settings_open, 1),
     ("appSetSettingsCategory", settings::daw_app_set_settings_category, 1),
@@ -625,13 +634,13 @@ fn daw_app_stop(_this: &JsValue, _args: &[JsValue], _ctx: &mut Context) -> JsRes
 }
 
 /// `daw.appSetPreviewWindowVisible(on)` — Video Preview 窓を開く / 閉じる (F12 と同じ
-/// `AppEvent::TogglePreviewWindow`。もう望みの状態なら何もしない)。窓が実際にできる / 消えるのは
+/// `VideoViewEvent::TogglePreviewWindow`。もう望みの状態なら何もしない)。窓が実際にできる / 消えるのは
 /// runner の次のフレーム (`sync_preview_window`) なので、`--gui` でなければ窓は出ない。
 fn daw_app_set_preview_window_visible(_this: &JsValue, args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
     let on = args.get_or_undefined(0).to_boolean();
     with_app(move |app, _side, _io| {
         if app.ui_prefs.preview_window_visible != on {
-            app.handle_event(AppEvent::TogglePreviewWindow);
+            app.handle_event(AppEvent::VideoView(crate::event_video_view::VideoViewEvent::TogglePreviewWindow));
         }
     });
     Ok(JsValue::undefined())

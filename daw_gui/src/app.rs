@@ -155,7 +155,7 @@ impl AppData {
             ipc: IpcState {
                 sample_rate,
                 metrics: common::metrics_bridge::ResourceMetrics::default(),
-                metrics_bridge: None,
+                shm: crate::state::ipc::ShmHandles::default(),
                 plugin_us: std::collections::HashMap::new(),
                 plugin_db,
                 audio_tx: Some(audio_tx),
@@ -207,6 +207,7 @@ impl AppData {
                 sampler_seconds: app_config.sampler_seconds,
                 render_ahead: app_config.render_ahead,
                 mixer_launcher_rows: app_config.mixer_launcher_rows,
+                screen_overlay_visible: app_config.screen_overlay_visible,
                 // r.md #113: 仮想鍵盤の位置 / オクターブ / ベロシティ (load 側でクランプ済)。
                 virtual_keyboard_rect: app_config.virtual_keyboard_pos.map(|[x, y]| daw_ui_renderer::Rect { x, y, w: 0.0, h: 0.0 }),
                 virtual_keyboard_base_pitch: app_config.virtual_keyboard_base_pitch,
@@ -229,6 +230,9 @@ impl AppData {
                 sampler_secs_editing: false,
                 pending_clipboard_write: None,
                 resource_panel_open: false,
+                placement_edit: false,
+                capturing_screen: false,
+                export_size_view: false,
                 undo_history_follow_pos: 0,
                 plugin_picker_entries,
                 plugin_picker_visible: Vec::new(),
@@ -1448,17 +1452,9 @@ impl AppData {
             AppEvent::AddTextClipAt { track, start_beat } => {
                 self.add_text_clip_to_track(track, start_beat);
             }
-            AppEvent::TogglePreviewWindow => {
-                self.ui_prefs.preview_window_visible = !self.ui_prefs.preview_window_visible;
-                self.ui_ephemeral.status_message = if self.ui_prefs.preview_window_visible {
-                    "Video preview: 表示".into()
-                } else {
-                    "Video preview: 非表示".into()
-                };
-            }
-            AppEvent::OpenExportMp4Dialog => {
-                self.open_export_range_picker(ExportRangeKind::Mp4);
-            }
+            AppEvent::VideoView(ev) => self.handle_video_view_event(ev),
+            AppEvent::Lyrics(ev) => self.handle_lyric_event(ev),
+            AppEvent::OpenExportMp4Dialog => self.open_export_range_picker(ExportRangeKind::Mp4),
             AppEvent::FileDialogResult { kind, paths } => {
                 self.handle_file_dialog_result(kind, paths);
             }
@@ -1864,9 +1860,7 @@ impl AppData {
             AppEvent::SetClipVoice { clips, speaker_id, singer_name, style_name } => {
                 self.set_clip_voice(&clips, speaker_id, singer_name, style_name);
             }
-            AppEvent::RefetchSingers => {
-                self.spawn_fetch_singers();
-            }
+            AppEvent::RefetchSingers => self.spawn_fetch_singers(),
             AppEvent::SpeakersLoaded(speakers) => {
                 tracing::info!(count = speakers.len(), "VOICEVOX talk speakers loaded");
                 self.voicevox.talk_speakers = speakers;

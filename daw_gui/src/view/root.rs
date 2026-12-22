@@ -230,7 +230,9 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     crate::view::chord_extract_modal::draw(app, ui, screen);
 
     // Overlay: WAV / Video export 中の進捗 + Cancel。app.cur.transport.export_stage を監視。
-    export_overlay::draw(app, ui, screen);
+    if !app.ui_ephemeral.capturing_screen {
+        export_overlay::draw(app, ui, screen);
+    }
 
     // Overlay: F1 ショートカット / マウス操作一覧。app.ui_prefs.is_help_open と
     // 同期。最前面に出すため他の modal / overlay より後に描く。
@@ -544,6 +546,23 @@ fn play_from_automation_editor_event(
     Some(AppEvent::PlayFromCursor { beat: clip_start + beat })
 }
 
+/// 映像の見え方: Video Preview 窓 (F12) / 本体の画面への重ね表示 (Shift+F12) / 配置編集モード (Alt+F12)
+/// (`docs/plan_daw_screen_mv.md`)。
+fn video_view_shortcuts(ui: &mut Ui<'_, AppData>) {
+    use crate::event_video_view::VideoViewEvent as V;
+    on_shortcut(ui, "daw.toggle_preview_window", AppEvent::VideoView(V::TogglePreviewWindow));
+    on_shortcut(ui, "daw.toggle_screen_overlay", AppEvent::VideoView(V::ToggleScreenOverlay));
+    on_shortcut(ui, "daw.toggle_placement_edit", AppEvent::VideoView(V::TogglePlacementEdit));
+    on_shortcut(ui, "daw.toggle_export_size_view", AppEvent::VideoView(V::ToggleExportSizeView));
+}
+
+/// `name` の shortcut が押されたら `event` を発火する (`dispatch_shortcuts` で最も多い形)。
+fn on_shortcut(ui: &mut Ui<'_, AppData>, name: &'static str, event: AppEvent) {
+    if ui.take_shortcut(name) {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(event)));
+    }
+}
+
 /// `ShortcutMap` ルックアップで判定済みの shortcut name を pull して AppEvent / undo
 /// 要求に変換する。`Ui::take_shortcut` は 1 度だけ消費するので、各 name について
 /// この関数で一括処理する。`app` は immut で受けて、コピーや状態判定のみで使う
@@ -566,11 +585,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     // 事故が起きない — 解析だけがこの保護を欠いていた。plugin の読み込み待ちで解析の開始を
     // 待っている間も同じ (Esc = 預かった解析を捨てる)。
     if app.loudness_in_progress() {
-        if ui.take_shortcut("escape") {
-            ui.push_edit(Edit::mutate(|app: &mut AppData| {
-                app.handle_event(AppEvent::CancelLoudnessAnalysis)
-            }));
-        }
+        on_shortcut(ui, "escape", AppEvent::CancelLoudnessAnalysis);
         return;
     }
     // 編集面 arbiter (clipboard / delete / `Z` zoom / `R` loop が共有)。 関数冒頭で
@@ -591,22 +606,10 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     let zoom_automation = matches!(surface, Some(EditSurface::AutomationClips));
 
     // ----- Transport -----
-    if ui.take_shortcut("daw.play_toggle") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::PlayToggle)
-        }));
-    }
+    on_shortcut(ui, "daw.play_toggle", AppEvent::PlayToggle);
     // r.md #118: Shift+Space = 停止した位置から再生を続ける (Live)。
-    if ui.take_shortcut("daw.play_continue") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::PlayContinue)
-        }));
-    }
-    if ui.take_shortcut("daw.toggle_loop") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::ToggleLoop)
-        }));
-    }
+    on_shortcut(ui, "daw.play_continue", AppEvent::PlayContinue);
+    on_shortcut(ui, "daw.toggle_loop", AppEvent::ToggleLoop);
     if ui.take_shortcut("daw.loop_selected_clip") {
         // r.md #128: ポインタが Arranger (section 帯) の上にあるときだけ、選択クリップでは
         // なく **選択アレンジパート** の範囲をループする。 クリップレーンの上では section が
@@ -691,49 +694,21 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     // 「再 synth したい」 場合は notes 編集すれば trigger される。
 
     // ----- File -----
-    if ui.take_shortcut("new") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::New)
-        }));
-    }
+    on_shortcut(ui, "new", AppEvent::New);
     // `docs/plan_project_tabs.md` §5.3: タブの切替 / 閉じる。ドラッグ中の Ctrl+Tab は
     // handler 側がアレンジの運搬に昇格させる (Q10)。
-    if ui.take_shortcut("daw.tab_next") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::Tab(TabEvent::Next))
-        }));
-    }
-    if ui.take_shortcut("daw.tab_prev") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::Tab(TabEvent::Prev))
-        }));
-    }
+    on_shortcut(ui, "daw.tab_next", AppEvent::Tab(TabEvent::Next));
+    on_shortcut(ui, "daw.tab_prev", AppEvent::Tab(TabEvent::Prev));
     if ui.take_shortcut("daw.tab_close") {
         ui.push_edit(Edit::mutate(|app: &mut AppData| {
             let key = app.pk();
             app.handle_event(AppEvent::Tab(TabEvent::Close(key)))
         }));
     }
-    if ui.take_shortcut("open") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::Open)
-        }));
-    }
-    if ui.take_shortcut("save") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::Save)
-        }));
-    }
-    if ui.take_shortcut("save_as") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::SaveAs)
-        }));
-    }
-    if ui.take_shortcut("daw.export_wav") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::ExportWav)
-        }));
-    }
+    on_shortcut(ui, "open", AppEvent::Open);
+    on_shortcut(ui, "save", AppEvent::Save);
+    on_shortcut(ui, "save_as", AppEvent::SaveAs);
+    on_shortcut(ui, "daw.export_wav", AppEvent::ExportWav);
     // r.md #61: Ctrl+Q。File > 終了 / ✕ / Alt+F4 と同じ `AppEvent::Quit` に合流する。
     if ui.take_shortcut("quit") {
         tracing::info!("quit shortcut (Ctrl+Q) taken");
@@ -744,22 +719,10 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     // ----- Edit -----
     // undo/redo は daw_gui の SongDoc snapshot が SSoT (AppEvent::Undo/Redo → song_doc.undo())。
     // lib 側 undo は S4a で撤去したので、ここで shortcut を拾って自前 undo に流すのが最終形。
-    if ui.take_shortcut("undo") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::Undo)
-        }));
-    }
-    if ui.take_shortcut("redo") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::Redo)
-        }));
-    }
+    on_shortcut(ui, "undo", AppEvent::Undo);
+    on_shortcut(ui, "redo", AppEvent::Redo);
     // r.md #29: Ctrl+Alt+Z で編集履歴パネルを開閉。
-    if ui.take_shortcut("daw.toggle_undo_history") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::ToggleUndoHistory)
-        }));
-    }
+    on_shortcut(ui, "daw.toggle_undo_history", AppEvent::ToggleUndoHistory);
     // r.md #113: K で仮想鍵盤 window を開閉 (K は鍵盤の音のキーではないので、 開いている
     // 間も横取りされず閉じられる)。
     if ui.take_shortcut("daw.toggle_virtual_keyboard") {
@@ -770,37 +733,17 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
         }));
     }
     // r.md #50: M (と Ctrl+Alt+M = REAPER の Master Track トグルと同キー) でマスターパネルを開閉。
-    if ui.take_shortcut("daw.toggle_master_panel") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::ToggleMasterPanel)
-        }));
-    }
+    on_shortcut(ui, "daw.toggle_master_panel", AppEvent::ToggleMasterPanel);
     // r.md #158: I で画面左のインスペクタを開閉 (Logic Pro の I と同キー)。
-    if ui.take_shortcut("daw.toggle_inspector") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::Inspector(crate::event_inspector::InspectorEvent::ToggleVisible))
-        }));
-    }
+    on_shortcut(ui, "daw.toggle_inspector", AppEvent::Inspector(crate::event_inspector::InspectorEvent::ToggleVisible));
     dispatch_panel_keys(ui);
     // r.md #55: Ctrl+Shift+W で開いているプラグインエディタ窓を全部閉じる。
     // 転送対象なので、エディタ窓にフォーカスがある状態で押しても同じ経路に合流する。
-    if ui.take_shortcut("daw.close_all_plugin_editors") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::CloseAllPluginEditors)
-        }));
-    }
+    on_shortcut(ui, "daw.close_all_plugin_editors", AppEvent::CloseAllPluginEditors);
     // r.md #48: Ctrl+, で設定を開閉 (Edit メニュー「設定...」 と同じイベント)。
-    if ui.take_shortcut("daw.toggle_settings") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::ToggleSettings)
-        }));
-    }
+    on_shortcut(ui, "daw.toggle_settings", AppEvent::ToggleSettings);
     // r.md #54: Ctrl+L で範囲ラウドネス解析 (Tools メニューと同じイベント)。
-    if ui.take_shortcut("daw.analyze_loudness") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::AnalyzeLoudness)
-        }));
-    }
+    on_shortcut(ui, "daw.analyze_loudness", AppEvent::AnalyzeLoudness);
     // ----- Clipboard / Delete (統一 arbiter) -----
     // ポインタが乗っている編集面 → なければ選択優先順、で対象面を一意に決める
     // (grill-me 2026-06-11)。copy / cut / paste / delete が同じ arbiter を共有。
@@ -823,16 +766,8 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     // Home / End: プレイヘッドをタイムラインの端へ移動 (r.md #10)。 typing 中は
     // `typing_only` 宣言で抑止され text_input のカーソル移動になるので、
     // ここに来るのは非 typing 時のみ。 seek は handler が停止/再生とも面倒を見る。
-    if ui.take_shortcut("daw.goto_timeline_home") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::GotoTimelineHome)
-        }));
-    }
-    if ui.take_shortcut("daw.goto_timeline_end") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::GotoTimelineEnd)
-        }));
-    }
+    on_shortcut(ui, "daw.goto_timeline_home", AppEvent::GotoTimelineHome);
+    on_shortcut(ui, "daw.goto_timeline_end", AppEvent::GotoTimelineEnd);
 
     // Alt+F: 再生追従スクロールの方式を循環 (OFF → 連続 → ページ)。
     if ui.take_shortcut("daw.cycle_arrange_follow") {
@@ -1149,17 +1084,8 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     }
 
     // ----- Help -----
-    if ui.take_shortcut("daw.toggle_help") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::ToggleHelp)
-        }));
-    }
-    // ----- ビデオプレビューウィンドウ (F12) -----
-    if ui.take_shortcut("daw.toggle_preview_window") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::TogglePreviewWindow)
-        }));
-    }
+    on_shortcut(ui, "daw.toggle_help", AppEvent::ToggleHelp);
+    video_view_shortcuts(ui);
     // Phase 2 PR-D 段階 1: Audio Editor 開いているとき Ctrl+D で
     // 選択中 event を Duplicate。 audio_editor_clip is None のときは
     // 消費しない (= 既存 D / Alt+D の clip duplicate と紛らわしくない
@@ -1195,11 +1121,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     }
     // B12 (r.md #8): 選択オーディオクリップを auto-warp (transient を拍グリッドに整列)。
     // arrangement / audio editor どちらの選択でも可 (handler が audio 以外は no-op)。
-    if ui.take_shortcut("daw.auto_warp_clip") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::AutoWarpSelectedClip)
-        }));
-    }
+    on_shortcut(ui, "daw.auto_warp_clip", AppEvent::AutoWarpSelectedClip);
     // modal が開いている間は escape を消費しない (modal 側で close する)。
     // 優先度: track rename → clip rename → Audio Editor close → CloseHelp。
     dispatch_escape_key(app, ui);

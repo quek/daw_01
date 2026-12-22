@@ -842,7 +842,7 @@ fn live_の窓の間に_callback_のスタックを使い回しても_生き残�
                            \"graph\", \"rig\", \"plugin_refs\", \"audio_renderer\", \"recording_lanes\", \"mod_plane.ids\", \
                            \"mod_plane.col_of\", \"mod_plane.values\", \"mod_plane.depth_ids\", \"mod_plane.depth_col_of\", \
                            \"mod_plane.depths\", \"mod_plane.nodes\", \"follower_drive.spans\", \
-                           \"follower_drive.col_of_slot\", \"follower_drive.eff\", \"rows\", \"native_io.scopes.bridge\", \
+                           \"follower_drive.col_of_slot\", \"follower_drive.eff\", \"rows\", \"native_io.scopes.sink\", \
                            \"native_io.scopes.watch\", \"native_io.input\", \"native_io.chord_audition\"] が呼び側のスレッドのスタック")]
 fn 器が呼び側のスタックを指したまま_in_flight_を返すと_スタックに居る物を全部名指しして止める() {
     let mut song = chain_song(1);
@@ -906,7 +906,7 @@ fn 器が呼び側のスタックを指したまま_in_flight_を返すと_ス�
         rows: &rows,
         native_io: crate::graph::NativeIo {
             sc_listen: 0,
-            scopes: Some(crate::graph::DeviceScopeTap { bridge: &scope_bridge, watch: &scope_watch }),
+            scopes: Some(crate::graph::DeviceScopeTap { sink: &scope_bridge, watch: &scope_watch }),
             input: Some(&input_stage),
             chord_audition: Some(&chord_audition),
             ..Default::default()

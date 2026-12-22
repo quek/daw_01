@@ -210,7 +210,7 @@ fn notes(pitches: &[u8], lyrics: Option<&[&str]>) -> ClipContent {
             ..Note::default()
         })
         .collect();
-    ClipContent::Midi(MidiContent { notes, next_note_id: pitches.len() as u32 + 1 })
+    ClipContent::Midi(MidiContent { notes, next_note_id: pitches.len() as u32 + 1, ..Default::default() })
 }
 
 /// 曲全体の device id (Parallel の chain も含む)。

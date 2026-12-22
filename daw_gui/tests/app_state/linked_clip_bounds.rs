@@ -159,6 +159,7 @@ fn left_trim_of_a_midi_clip_hides_notes_without_moving_them() {
                     Note { id: 2, start_beat: 4.0, duration_beats: 1.0, pitch: 64, velocity: 100, lyric: None, muted: false, probability: 100 },
                 ],
                 next_note_id: 3,
+                ..Default::default()
             }),
             "midi".to_string(),
         );

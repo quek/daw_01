@@ -643,7 +643,7 @@ fn native_ops_and_sidechain_staging_do_not_allocate() {
     let mut watch = [0u64; MAX_DEVICE_SCOPES];
     watch[3] = 23;
     bridge.set_slot(3, ProjectKey(1), 23);
-    let io = NativeIo { sc_listen: 21, scopes: Some(DeviceScopeTap { bridge: &bridge, watch: &watch }), ..NativeIo::default() };
+    let io = NativeIo { sc_listen: 21, scopes: Some(DeviceScopeTap { sink: &bridge, watch: &watch }), ..NativeIo::default() };
     let refs: PluginRefs = HashMap::new();
     let rec = HashSet::new();
     let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);

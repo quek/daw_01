@@ -279,6 +279,18 @@ pub struct GlyphArea {
     /// M14 Phase 122 (daw_01 #097): 垂直アライメント。 default `Top` = `top` 原点 (現行)。
     /// `box_height == None` のときは無視される。
     pub align_v: VAlign,
+    /// 先頭から途中までを別の色で塗る (カラオケの wipe)。`None` で全体が `color` (既存挙動)。
+    pub highlight: Option<TextHighlight>,
+}
+
+/// [`GlyphArea::highlight`]: 先頭から `upto_chars` 文字目 (小数は glyph 幅の途中) までを `color` /
+/// `outline_color` で描き、残りを area 本来の色で描く。境目は実 glyph の位置で決める (renderer が測る)。
+/// 回転のある area では境目を回転前の画面座標の縦線で切る。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextHighlight {
+    pub upto_chars: f32,
+    pub color: Color,
+    pub outline_color: Color,
 }
 
 impl GlyphArea {
@@ -313,6 +325,7 @@ impl GlyphArea {
             box_height: None,
             align_h: HAlign::Left,
             align_v: VAlign::Top,
+            highlight: None,
         }
     }
 
@@ -398,6 +411,7 @@ impl Default for GlyphArea {
             box_height: None,
             align_h: HAlign::Left,
             align_v: VAlign::Top,
+            highlight: None,
         }
     }
 }

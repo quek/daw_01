@@ -131,7 +131,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             Rect { x: badge_x + main_w, y: badge_y, w: badge_w - main_w, h: badge_h },
             || {
                 Edit::mutate(|app: &mut AppData| {
-                    if let Some(mb) = &app.ipc.metrics_bridge {
+                    if let Some(mb) = &app.ipc.shm.metrics {
                         mb.reset_xrun();
                     }
                     app.ipc.metrics.xrun_count = 0;

@@ -57,6 +57,9 @@ pub enum VideoFxCategory {
     Time,
     /// 座標変換 (Transform 一本化、docs/plan_video_fx.md §5)。
     Transform,
+    /// 音の可視化 (ソノグラム / 波形 / スペクトラム / オシロ、`docs/plan_daw_screen_mv.md` P4)。効果ではなく
+    /// 絵を生む device で、パスを持たない (トラックの合成画に 1 枚の絵として入る)。
+    Visualize,
 }
 
 impl VideoFxCategory {
@@ -72,6 +75,7 @@ impl VideoFxCategory {
             Self::Noise => "Noise / Texture",
             Self::Time => "Time / Feedback",
             Self::Transform => "Transform",
+            Self::Visualize => "Visualizer",
         }
     }
 
@@ -88,6 +92,7 @@ impl VideoFxCategory {
             Self::Noise => "video-noise",
             Self::Time => "video-time",
             Self::Transform => "video-transform",
+            Self::Visualize => "video-visualizer",
         }
     }
 }
@@ -272,6 +277,12 @@ impl VideoFxDef {
     #[must_use]
     pub fn param(&self, param_id: u32) -> Option<&'static VideoFxParam> {
         self.params.iter().find(|p| p.id == param_id)
+    }
+
+    /// `key` の param の並びの位置 (resolve した実値の列の index と同じ)。
+    #[must_use]
+    pub fn param_index(&self, key: &str) -> Option<usize> {
+        self.params.iter().position(|p| p.key == key)
     }
 }
 
@@ -971,8 +982,204 @@ fn effect(uv: vec2<f32>, src: vec4<f32>) -> vec4<f32> {
     needs_history: true,
 };
 
+// ============================================================================
+// 音の可視化 (`docs/plan_daw_screen_mv.md` P4)
+// ============================================================================
+//
+// 映すのは device を置いたトラックの post-fader の音 (「Master を映す」で master)。絵は daw_gui の
+// `visualizer` が CPU で描き、トラックの合成画の下 1/4 の帯に入る (Transform で動かす)。live は
+// `device_scope_bridge` の slot (この device の id)、書き出しは `vis_sidecar` から同じ音を読む。
+
+/// 可視化の種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisualizerKind {
+    /// 流れるソノグラム (横 = 時間、縦 = 周波数)。
+    Sonogram,
+    /// 流れる波形 (横 = 時間、縦 = 振幅の包絡)。
+    Waveform,
+    /// 瞬間のスペクトラム。
+    Spectrum,
+    /// 瞬間の波形 (オシロスコープ)。
+    Oscilloscope,
+}
+
+/// 可視化の param。`master` は 4 種とも id 0 (engine が音の取り口を決めるのに読む)。他は種類ごとに
+/// 並びが違うので key で引く ([`VideoFxDef::param_index`])。
+pub mod vis_param {
+    pub const MASTER: u32 = 0;
+    pub const HUE: &str = "hue";
+    pub const SATURATION: &str = "saturation";
+    pub const BRIGHTNESS: &str = "brightness";
+    pub const SPAN: &str = "span";
+    pub const FREQ_MIN: &str = "freq_min";
+    pub const FREQ_MAX: &str = "freq_max";
+    pub const BG_OPACITY: &str = "bg_opacity";
+    pub const GAIN_DB: &str = "gain_db";
+}
+
+/// `base` の id を `id` に替える (可視化の 4 種で同じ param を別の並びに置くため)。
+const fn with_id(id: u32, base: VideoFxParam) -> VideoFxParam {
+    VideoFxParam { id, ..base }
+}
+
+const VIS_MASTER: VideoFxParam =
+    VideoFxParam { id: 0, key: "master", name: "Master を映す", kind: ParamKind::Bool { default: false } };
+const VIS_HUE: VideoFxParam = VideoFxParam {
+    id: 0,
+    key: vis_param::HUE,
+    name: "色相",
+    kind: ParamKind::Scalar { min: 0.0, max: 360.0, default: 190.0, unit: Unit::Deg },
+};
+const VIS_SAT: VideoFxParam = VideoFxParam {
+    id: 0,
+    key: vis_param::SATURATION,
+    name: "彩度",
+    kind: ParamKind::Scalar { min: 0.0, max: 1.0, default: 0.7, unit: Unit::None },
+};
+const VIS_BRIGHT: VideoFxParam = VideoFxParam {
+    id: 0,
+    key: vis_param::BRIGHTNESS,
+    name: "明るさ",
+    kind: ParamKind::Scalar { min: 0.0, max: 1.0, default: 1.0, unit: Unit::None },
+};
+const VIS_FMIN: VideoFxParam = VideoFxParam {
+    id: 0,
+    key: vis_param::FREQ_MIN,
+    name: "下の周波数 (Hz)",
+    kind: ParamKind::LogScalar { min: 20.0, max: 2000.0, default: 40.0, unit: Unit::None },
+};
+const VIS_FMAX: VideoFxParam = VideoFxParam {
+    id: 0,
+    key: vis_param::FREQ_MAX,
+    name: "上の周波数 (Hz)",
+    kind: ParamKind::LogScalar { min: 1000.0, max: 20000.0, default: 14000.0, unit: Unit::None },
+};
+const VIS_BG: VideoFxParam = VideoFxParam {
+    id: 0,
+    key: vis_param::BG_OPACITY,
+    name: "背景の不透明度",
+    kind: ParamKind::Scalar { min: 0.0, max: 1.0, default: 0.0, unit: Unit::Pct },
+};
+const VIS_GAIN: VideoFxParam = VideoFxParam {
+    id: 0,
+    key: vis_param::GAIN_DB,
+    name: "ゲイン (dB)",
+    kind: ParamKind::Scalar { min: -24.0, max: 24.0, default: 0.0, unit: Unit::None },
+};
+/// 流れる種類の時間幅 (秒)。
+const VIS_SPAN_FLOW: VideoFxParam = VideoFxParam {
+    id: 0,
+    key: vis_param::SPAN,
+    name: "時間幅 (秒)",
+    kind: ParamKind::LogScalar { min: 0.5, max: 30.0, default: 6.0, unit: Unit::None },
+};
+/// オシロの窓 (秒)。
+const VIS_SPAN_SCOPE: VideoFxParam = VideoFxParam {
+    id: 0,
+    key: vis_param::SPAN,
+    name: "窓 (秒)",
+    kind: ParamKind::LogScalar { min: 0.005, max: 0.2, default: 0.03, unit: Unit::None },
+};
+
+const SONOGRAM: VideoFxDef = VideoFxDef {
+    id: "builtin.video.vis_sonogram",
+    name: "Sonogram",
+    category: VideoFxCategory::Visualize,
+    params: &[
+        VIS_MASTER,
+        with_id(1, VIS_HUE),
+        with_id(2, VIS_SAT),
+        with_id(3, VIS_BRIGHT),
+        with_id(4, VIS_SPAN_FLOW),
+        with_id(5, VIS_FMIN),
+        with_id(6, VIS_FMAX),
+        with_id(7, VIS_BG),
+        with_id(8, VIS_GAIN),
+    ],
+    passes: &[],
+    needs_history: false,
+};
+const WAVEFORM: VideoFxDef = VideoFxDef {
+    id: "builtin.video.vis_waveform",
+    name: "Waveform",
+    category: VideoFxCategory::Visualize,
+    params: &[
+        VIS_MASTER,
+        with_id(1, VIS_HUE),
+        with_id(2, VIS_SAT),
+        with_id(3, VIS_BRIGHT),
+        with_id(4, VIS_SPAN_FLOW),
+        with_id(5, VIS_BG),
+        with_id(6, VIS_GAIN),
+    ],
+    passes: &[],
+    needs_history: false,
+};
+const SPECTRUM: VideoFxDef = VideoFxDef {
+    id: "builtin.video.vis_spectrum",
+    name: "Spectrum",
+    category: VideoFxCategory::Visualize,
+    params: &[
+        VIS_MASTER,
+        with_id(1, VIS_HUE),
+        with_id(2, VIS_SAT),
+        with_id(3, VIS_BRIGHT),
+        with_id(4, VIS_FMIN),
+        with_id(5, VIS_FMAX),
+        with_id(6, VIS_BG),
+        with_id(7, VIS_GAIN),
+    ],
+    passes: &[],
+    needs_history: false,
+};
+const OSCILLOSCOPE: VideoFxDef = VideoFxDef {
+    id: "builtin.video.vis_oscilloscope",
+    name: "Oscilloscope",
+    category: VideoFxCategory::Visualize,
+    params: &[
+        VIS_MASTER,
+        with_id(1, VIS_HUE),
+        with_id(2, VIS_SAT),
+        with_id(3, VIS_BRIGHT),
+        with_id(4, VIS_SPAN_SCOPE),
+        with_id(5, VIS_BG),
+        with_id(6, VIS_GAIN),
+    ],
+    passes: &[],
+    needs_history: false,
+};
+
+/// `plugin_id` が可視化 device ならその種類。
+#[must_use]
+pub fn visualizer_kind(plugin_id: &str) -> Option<VisualizerKind> {
+    use VisualizerKind as K;
+    [(SONOGRAM.id, K::Sonogram), (WAVEFORM.id, K::Waveform), (SPECTRUM.id, K::Spectrum), (OSCILLOSCOPE.id, K::Oscilloscope)]
+        .into_iter()
+        .find_map(|(id, kind)| (id == plugin_id).then_some(kind))
+}
+
+/// トラック `track` の、映す (= 音を写す) 可視化 device と種類。無効のトラック (親の無効を含む) と、
+/// bypass 中と bypass 中の Parallel の中は除く。engine の tap (compile)・書き出しの録音・GUI の
+/// `SetDeviceScopes`・映像の解決 (preview / 書き出し) がこの 1 本を通る (どれかがずれると、映らない
+/// device が slot の上限を奪う / preview と書き出しで映るものが変わる)。
+pub fn active_visualizers<'a>(
+    song: &crate::model::Song,
+    track: &'a crate::model::Track,
+) -> impl Iterator<Item = (&'a crate::model::PluginInstance, VisualizerKind)> {
+    let devices: &[crate::model::Device] = if song.track_effectively_enabled(track.id) { &track.devices } else { &[] };
+    crate::model::plugins(devices).filter_map(move |inst| {
+        let kind = visualizer_kind(&inst.plugin_id)?;
+        (!inst.bypassed && !crate::model::bypassed_by_parallel(devices, inst.id)).then_some((inst, kind))
+    })
+}
+
 static BUILTIN_VIDEO_FX: &[VideoFxDef] = &[
     TRANSFORM,
+    // 音の可視化
+    SONOGRAM,
+    WAVEFORM,
+    SPECTRUM,
+    OSCILLOSCOPE,
     // 色補正 / グレード
     COLOR_GRADE,
     HUE_TEMP,
@@ -1036,7 +1243,7 @@ mod tests {
             );
             // Transform は配置 device で GPU パスを持たない（apply_chain 非対象）。
             assert!(
-                !d.passes.is_empty() || d.category == VideoFxCategory::Transform,
+                !d.passes.is_empty() || matches!(d.category, VideoFxCategory::Transform | VideoFxCategory::Visualize),
                 "{} has no passes",
                 d.id
             );

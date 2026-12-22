@@ -88,8 +88,8 @@ impl AppData {
         tracing::info!(render = render.name(), "plugin loads and state round-trips settled; starting the offline render");
         match render {
             PendingRender::Wav { path, range } => self.export_wav_to(path, range),
-            PendingRender::Video { output_path, range_beats, resolution, framerate } => {
-                self.action_begin_export_mp4(output_path, range_beats, resolution, framerate);
+            PendingRender::Video { output_path, range_beats, opts } => {
+                self.action_begin_export_mp4(output_path, range_beats, opts);
             }
             PendingRender::Loudness { range } => self.begin_loudness_analysis(range),
             PendingRender::Bounce { target, mode, label } => match self.live_clip_key(target) {

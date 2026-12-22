@@ -76,7 +76,7 @@ impl AppData {
                             None => self.cur.transport.export_temp_wav.clone(),
                         };
                         // 音声と同じ拍範囲 + picker で選んだ解像度 / fps で video を render する。
-                        self.action_export_mp4(pending.path, wav, pending.range_beats, Some(pending.dims));
+                        self.start_video_stage(pending, wav);
                     }
                 } else if cancelled {
                     self.ui_ephemeral.status_message = "WAV 書き出しをキャンセルしました".into();

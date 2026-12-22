@@ -65,6 +65,7 @@ fn sing_content(song: &mut common::model::Song, lyric: &str) -> common::model::C
                 probability: 100,
             }],
             next_note_id: 2,
+            ..Default::default()
         }),
     );
     cid

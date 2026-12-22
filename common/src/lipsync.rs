@@ -933,6 +933,7 @@ mod tests {
                         ..Default::default()
                     }],
                     next_note_id: 2,
+                    ..Default::default()
                 }),
             );
             cid

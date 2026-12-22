@@ -240,7 +240,7 @@ impl Resources {
                     writes.extend(self.scratch(d));
                 }
             }
-            NodeOp::EnvelopeFollow { src, .. } => reads.extend(self.buf(*src)),
+            NodeOp::EnvelopeFollow { src, .. } | NodeOp::ScopeTap { src, .. } => reads.extend(self.buf(*src)),
         }
         // 読んで書く資源は「書く」として数える (自分自身への辺を張らない)。
         reads.retain(|r| !writes.contains(r));

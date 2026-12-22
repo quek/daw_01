@@ -157,7 +157,7 @@ fn 歌唱の片を動かしても隠れている前後のノートを歌わな�
         probability: 100,
     };
     let notes = vec![note(1, 0.0, 3.0, "あ"), note(2, 4.0, 2.0, "い"), note(3, 6.0, 2.0, "う")];
-    let (mut app, mut rx) = vocal_app(ClipContent::Midi(MidiContent { notes, next_note_id: 4 }), 8.0);
+    let (mut app, mut rx) = vocal_app(ClipContent::Midi(MidiContent { notes, next_note_id: 4, ..Default::default() }), 8.0);
     let mut last = Default::default();
     let sung = |entries: &[NoteMetadata]| {
         let mut v: Vec<(f64, f64, String)> =

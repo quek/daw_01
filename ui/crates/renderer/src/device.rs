@@ -729,6 +729,84 @@ impl<W: WindowBackend + Send + Sync + 'static> Renderer<W> {
         ))
     }
 
+    /// [`Self::composite_scene_to_texture`] が返した texture を CPU へ読み戻し、RGBA8 (sRGB encoded、
+    /// 行 stride `width * 4`) で返す (**同期**: GPU の完了を待つ)。surface format が BGRA なら
+    /// RGBA へ並べ替える。窓の UI をそのまま動画へ書き出す経路 (daw_01 の DAW 画面の書き出し) 用で、
+    /// UI が窓の device に上げた texture (サムネイル等) を同じ device のまま描けるのが要点。
+    ///
+    /// # Errors
+    /// GPU 消失中は [`RenderError::DeviceLost`]、未知の handle / 4 byte でない format / map 失敗は
+    /// [`RenderError::Readback`]。
+    pub fn read_texture_rgba(&mut self, handle: TextureHandle) -> Result<Vec<u8>, RenderError> {
+        let Some(gpu) = self.gpu.as_ref().filter(|g| !g.is_lost()) else {
+            return Err(RenderError::DeviceLost);
+        };
+        let texture = gpu
+            .texture_store
+            .raw_texture(handle)
+            .ok_or_else(|| RenderError::Readback("read_texture_rgba: unknown handle".into()))?;
+        let format = texture.format();
+        let bgra = matches!(
+            format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        );
+        if !bgra
+            && !matches!(format, wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb)
+        {
+            return Err(RenderError::Readback(format!("read_texture_rgba: unsupported format {format:?}")));
+        }
+        let (width, height) = (texture.width(), texture.height());
+        let unpadded = width * 4;
+        let padded = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("daw-ui texture readback"),
+            size: u64::from(padded) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("daw-ui texture readback") });
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        );
+        let submission = gpu.queue.submit(std::iter::once(encoder.finish()));
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        gpu.device
+            .poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: None })
+            .map_err(|e| RenderError::Readback(format!("texture readback poll: {e:?}")))?;
+        rx.recv()
+            .map_err(|e| RenderError::Readback(format!("texture readback recv: {e:?}")))?
+            .map_err(|e| RenderError::Readback(format!("texture readback map: {e:?}")))?;
+        let mut out = Vec::with_capacity((unpadded * height) as usize);
+        {
+            let view = staging.slice(..).get_mapped_range();
+            for row in 0..height {
+                let s = (row * padded) as usize;
+                out.extend_from_slice(&view[s..s + unpadded as usize]);
+            }
+        }
+        staging.unmap();
+        if bgra {
+            for px in out.as_chunks_mut::<4>().0 {
+                px.swap(0, 2);
+            }
+        }
+        Ok(out)
+    }
+
     /// surface 由来の失敗を記録し、 返すべきエラーを決める。
     ///
     /// 連続失敗が [`surface_failure_escalates`] の閾値を超えたら **device lost 相当**に

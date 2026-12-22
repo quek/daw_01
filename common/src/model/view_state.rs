@@ -211,6 +211,7 @@ fn lenient_editor_tab<'de, D: serde::Deserializer<'de>>(d: D) -> Result<EditorTa
     Ok(match String::deserialize(d)?.as_str() {
         "Sampler" => EditorTab::Sampler,
         "MidiCapture" => EditorTab::MidiCapture,
+        "Lyrics" => EditorTab::Lyrics,
         _ => EditorTab::Clip,
     })
 }
@@ -224,6 +225,8 @@ pub enum EditorTab {
     /// Global Sampler (`docs/plan_global_sampler.md`)。
     Sampler,
     MidiCapture,
+    /// 歌詞シート (`docs/plan_daw_screen_mv.md` P6)。
+    Lyrics,
 }
 
 /// r.md #163: piano_roll 下段のレーン ([`ViewState::piano_roll_lane`]) が見せて編集する値。

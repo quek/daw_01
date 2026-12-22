@@ -163,6 +163,9 @@ pub enum NodeOp {
     /// 外へ出るときは必ず `follower_keys[slot]` (= `ModSource::id`) に変換する**
     /// (`common/src/mod_plane.rs`、アーキ不変条件 1)。
     EnvelopeFollow { src: BufRef, slot: u32 },
+    /// `docs/plan_daw_screen_mv.md` P4: 可視化 device `device_id` が映す音 (`src` = トラックの post-fader /
+    /// master のバス) を device scope の slot へ書く。schedule の末尾 (全部の音が確定した後) に積む。
+    ScopeTap { src: BufRef, device_id: u64 },
 }
 
 /// PDC delay line の stable identity (`docs/plan_arch_refactor.md` §5 D:

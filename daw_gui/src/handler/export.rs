@@ -24,6 +24,7 @@ impl AppData {
         let _ = std::fs::remove_file(
             common::launcher_sidecar::LauncherSidecar::sidecar_path(&wav),
         );
+        let _ = std::fs::remove_file(common::vis_sidecar::VisSidecar::sidecar_path(&wav));
         let _ = std::fs::remove_file(&wav);
     }
 
@@ -49,6 +50,11 @@ impl AppData {
     /// で `kind` に応じた既存の export action (file dialog) を起動する。 Ardour /
     /// REAPER の time-selection export と同じ「範囲を指定して書き出す」 UX。
     pub(crate) fn open_export_range_picker(&mut self, kind: ExportRangeKind) {
+        self.open_export_range_picker_with(kind, false);
+    }
+
+    /// `screen` = DAW の画面ごと書き出すチェックの初期値 (Mp4 だけ意味を持つ)。
+    pub(crate) fn open_export_range_picker_with(&mut self, kind: ExportRangeKind, screen: bool) {
         // engine の offline render は同時に 1 本。走っている / 読み込み待ちで開始を待っている描画があれば、範囲と
         // 保存先を選ばせる前に断る (選ばせてから断ると入力が無駄になる)。
         let what = match kind {
@@ -73,6 +79,7 @@ impl AppData {
             // 変更した値は per-export override として確定時に運ばれる。
             resolution: self.cur.song_doc.song().video_resolution,
             framerate: self.cur.song_doc.song().video_framerate,
+            screen,
         });
     }
 
@@ -96,10 +103,13 @@ impl AppData {
             // r.md #54: ファイルを書かないのでダイアログ無しでそのまま走る。
             ExportRangeKind::Loudness => self.begin_loudness_analysis(range_beats),
             ExportRangeKind::Mp4 => {
-                // picker で選んだ出力解像度 / fps を後段へ運ぶ。
-                let resolution = picker.resolution;
-                let framerate = picker.framerate;
-                self.action_open_export_mp4_dialog(range_beats, resolution, framerate);
+                // picker で選んだ出力解像度 / fps / 画面ごとかを後段へ運ぶ。
+                let opts = crate::state::transport::VideoExportOpts {
+                    resolution: picker.resolution,
+                    framerate: picker.framerate,
+                    screen: picker.screen,
+                };
+                self.action_open_export_mp4_dialog(range_beats, opts);
             }
         }
     }
@@ -352,8 +362,7 @@ impl AppData {
     pub(crate) fn action_open_export_mp4_dialog(
         &mut self,
         range_beats: Option<(f64, f64)>,
-        resolution: (u32, u32),
-        framerate: f32,
+        opts: crate::state::transport::VideoExportOpts,
     ) {
         if self.refuse_render_while_another("Video export") {
             return;
@@ -378,7 +387,7 @@ impl AppData {
         self.spawn_file_dialog(
             dialog,
             FileDialogMode::Save,
-            FileDialogKind::ExportMp4 { range_beats, resolution, framerate },
+            FileDialogKind::ExportMp4 { range_beats, opts },
         );
     }
 
@@ -393,8 +402,7 @@ impl AppData {
         &mut self,
         output_path: PathBuf,
         range_beats: Option<(f64, f64)>,
-        resolution: (u32, u32),
-        framerate: f32,
+        opts: crate::state::transport::VideoExportOpts,
     ) {
         // audio engine が死んでいる (audio_tx=None) と前段の音声 render が
         // start できず ExportWavComplete が来ない → overlay 永久ロック。
@@ -408,7 +416,7 @@ impl AppData {
             return;
         }
         if self.offline_render_must_wait() {
-            return self.defer_render(PendingRender::Video { output_path, range_beats, resolution, framerate });
+            return self.defer_render(PendingRender::Video { output_path, range_beats, opts });
         }
         let temp_wav = std::env::temp_dir()
             .join(format!("daw01_export_audio_{}.wav", std::process::id()));
@@ -417,7 +425,7 @@ impl AppData {
         self.cur.transport.pending_video_export = Some(crate::state::transport::PendingVideoExport {
             path: output_path,
             range_beats,
-            dims: (resolution, framerate),
+            opts,
         });
         self.cur.transport.export_temp_wav = Some(temp_wav.clone());
         // 前段 = 音声 freewheel。daw_audio の `ExportWavProgress` で determinate
@@ -504,12 +512,12 @@ impl AppData {
                     self.open_path_in_tab(path);
                 }
             }
-            FileDialogKind::ExportMp4 { range_beats, resolution, framerate } => {
+            FileDialogKind::ExportMp4 { range_beats, opts } => {
                 // 二重起動ガードを解除し、 Some なら export フロー開始。
                 self.ui_ephemeral.export_dialog_open = false;
                 match paths.into_iter().next() {
                     Some(output_path) => {
-                        self.action_begin_export_mp4(output_path, range_beats, resolution, framerate)
+                        self.action_begin_export_mp4(output_path, range_beats, opts)
                     }
                     None => {
                         self.ui_ephemeral.status_message =
@@ -593,6 +601,21 @@ impl AppData {
     /// （= 旧挙動でハングと誤認されていた）。進捗は `ExportProgress`、完了は
     /// `ExportFinished` を `event_proxy` 経由で送り、 UI が進捗オーバーレイ +
     /// Cancel を出す。
+    /// 音声の前段が終わった映像の書き出しの後段を始める: 画面ごと (runner が回す) か、映像トラックだけ
+    /// (render スレッド) か。
+    pub(crate) fn start_video_stage(
+        &mut self,
+        pending: crate::state::transport::PendingVideoExport,
+        wav: Option<PathBuf>,
+    ) {
+        let opts = pending.opts;
+        if opts.screen {
+            self.begin_screen_export(pending.path, wav, pending.range_beats, opts);
+        } else {
+            self.action_export_mp4(pending.path, wav, pending.range_beats, Some((opts.resolution, opts.framerate)));
+        }
+    }
+
     pub(crate) fn action_export_mp4(
         &mut self,
         output_path: PathBuf,

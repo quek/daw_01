@@ -46,6 +46,7 @@ fn add_loaded_vocal_track(app: &mut daw_gui::app::AppData) {
             ClipContent::Midi(MidiContent {
                 notes: vec![note(60, 0.0, 1.0, "ら"), note(62, 1.0, 1.0, "ら")],
                 next_note_id: 3,
+                ..Default::default()
             }),
         );
         let mut track = Track::default();

@@ -1518,7 +1518,7 @@ fn native_io_for_buffer<'a>(
                 *header = (key, id);
             }
         }
-        DeviceScopeTap { bridge: ds.bridge, watch }
+        DeviceScopeTap { sink: ds.bridge, watch }
     });
     NativeIo { sc_listen, scopes, delta, input: None, chord_audition: None }
 }

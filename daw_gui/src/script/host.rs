@@ -600,6 +600,12 @@ where
     })
 }
 
+/// `--gui` (窓と runner がある) か。画面の書き出しのように runner のフレームが進める処理は headless では
+/// 終わらないので、呼び手が断る。
+pub(super) fn is_gui() -> bool {
+    with_host(|h| matches!(h.link, Link::Gui(_)))
+}
+
 /// app に触る 1 手 ([`ScriptHost::with_app`])。
 pub(super) fn with_app<R, F>(f: F) -> R
 where

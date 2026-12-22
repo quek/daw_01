@@ -63,6 +63,8 @@ pub const TOGGLE_READ_HERE: &str = "ここから読む";
 pub const ADD_SUBTITLE_DEVICE: &str = "+ 字幕デバイス (画面に出す)";
 pub const FIELD_FONT: &str = "フォント";
 pub const FIELD_ALIGN: &str = "揃え";
+/// 字幕の出どころ (本文 / 歌声トラックの歌詞、`docs/plan_daw_screen_mv.md` P7)。
+pub const FIELD_LYRIC_SOURCE: &str = "歌詞";
 pub const FIELD_FONT_SIZE: &str = "大きさ px";
 /// 字幕の詳細 (最初は畳む)。
 pub const DETAIL_SUBTITLE_STYLE: &str = "字幕の細かい設定";
@@ -154,6 +156,7 @@ pub const FORM_LABELS: &[&str] = &[
     SUB_SUBTITLE,
     FIELD_FONT,
     FIELD_ALIGN,
+    FIELD_LYRIC_SOURCE,
     FIELD_FONT_SIZE,
     FIELD_OUTLINE_W,
     FIELD_OFFSET_X,

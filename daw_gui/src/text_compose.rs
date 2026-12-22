@@ -66,6 +66,11 @@ pub struct ActiveTextFrame {
     /// この text event の owning track id。トラック合成画へ
     /// 振り分ける（同一トラックの動画 / PiP / テキストを 1 枚へ）ために使う。
     pub owning_track_id: u32,
+    /// この字幕を持つクリップ (`owning_track_id` 上)。配置編集のクリックで選ぶのに使う。
+    pub clip_id: u32,
+    /// 歌詞の字幕 (`TextEvent::lyric_track`) の、先頭から歌い終えた文字数 (カラオケの wipe)。
+    /// 歌った所は塗り色、まだの所は塗り色を暗くした色で描く (`group_compose::push_text_glyph`)。
+    pub sung_chars: Option<f32>,
 }
 
 /// Walk the song bottom-up and return one `ActiveTextFrame` per text
@@ -132,6 +137,14 @@ pub fn active_text_sources_at(
                 if event.muted {
                     continue;
                 }
+                // P7: 歌詞の字幕は本文の代わりに、歌声トラックでいま歌っている行を出す (無ければ何も出さない)。
+                let (text, sung_chars) = match event.lyric_track {
+                    None => (Arc::from(event.text.as_str()), None),
+                    Some(tid) => match lyric_line_at(song, rows, tid) {
+                        Some(k) => (Arc::from(k.text.as_str()), Some(k.sung_chars)),
+                        None => continue,
+                    },
+                };
                 let env = event_alpha_envelope(event, clip_local);
                 let resolved = resolve_text_fields(track, song, rows, event, mod_plane);
                 let alpha = resolved.opacity * env;
@@ -139,7 +152,7 @@ pub fn active_text_sources_at(
                     continue;
                 }
                 out.push(ActiveTextFrame {
-                    text: Arc::from(event.text.as_str()),
+                    text,
                     font_family: Arc::from(event.font_family.as_str()),
                     font_size_px: resolved.font_size_px,
                     x: resolved.x,
@@ -157,6 +170,8 @@ pub fn active_text_sources_at(
                     shadow_blur_px: resolved.shadow_blur_px,
                     z_index,
                     owning_track_id: track.id,
+                    clip_id: clip.id,
+                    sung_chars,
                 });
                 track_emitted = true;
             }
@@ -166,6 +181,24 @@ pub fn active_text_sources_at(
         }
     }
     out
+}
+
+/// 歌声トラック `track_id` のクリップの本文の、いま出す行 (`common::lyric_karaoke`)。いま鳴っているクリップを
+/// 先に見て、無ければ歌い出しの少し前 / 歌い終えた少し後のクリップも見る (クリップの端でも先に出し、
+/// 少し残す)。ランチャーが握る行もアレンジ行も同じ [`RowTimeline::track_scan`] で見る (映像 / 字幕と同じ 1 本)。
+fn lyric_line_at(song: &Song, rows: &RowTimeline<'_>, track_id: u32) -> Option<common::lyric_karaoke::KaraokeLine> {
+    use common::lyric_karaoke::{HOLD_BEATS, LEAD_BEATS};
+    let track = song.tracks.iter().find(|t| t.id == track_id)?;
+    let scan = rows.track_scan(track)?;
+    let b = scan.clip_beat;
+    let inside = |c: &&common::model::Clip| b >= c.start_beat && b < c.start_beat + c.length_beats;
+    let near = |c: &&common::model::Clip| b >= c.start_beat - LEAD_BEATS && b < c.start_beat + c.length_beats + HOLD_BEATS;
+    scan.clips.iter().filter(inside).chain(scan.clips.iter().filter(|c| !inside(c) && near(c))).find_map(|clip| {
+        let common::model::ClipContent::Midi(content) = song.clip_contents.get(&clip.content_id)? else {
+            return None;
+        };
+        common::lyric_karaoke::karaoke_at(content, clip.song_to_content_beat(b))
+    })
 }
 
 /// `common::model::TextAlign` を gui_01 renderer の `HAlign` へ写す

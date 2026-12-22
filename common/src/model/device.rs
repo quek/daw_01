@@ -986,6 +986,24 @@ pub fn device_in(devices: &[Device], id: u64) -> Option<&Device> {
     None
 }
 
+/// `plugin_id` の plugin が bypass 中の Parallel の中に居るか (Parallel の bypass は中身に
+/// 継承される — 音声側は compile が Parallel ごと落とすので、映像側・可視化もそれに揃える)。
+#[must_use]
+pub fn bypassed_by_parallel(devices: &[Device], plugin_id: u64) -> bool {
+    for d in devices {
+        if let Device::Parallel(r) = d {
+            let inside = r.chains.iter().any(|c| device_in(&c.devices, plugin_id).is_some());
+            if inside {
+                if r.bypassed {
+                    return true;
+                }
+                return r.chains.iter().any(|c| bypassed_by_parallel(&c.devices, plugin_id));
+            }
+        }
+    }
+    false
+}
+
 /// [`device_in`] の可変版。
 pub fn device_in_mut(devices: &mut [Device], id: u64) -> Option<&mut Device> {
     for d in devices {
