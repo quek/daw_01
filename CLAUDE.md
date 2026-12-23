@@ -40,7 +40,8 @@ make fetch-ffmpeg   # third_party/ffmpeg 取得 (gitignore なので fresh machi
 特定 crate / test だけなら `cargo check -p <crate>` / `cargo test -p <crate> --test <name>` に
 絞ってよい。避けるのは `--workspace` の無条件多用。
 
-**Linux** は `nix develop` (flake.nix) の中で同じ make を打つ (FFmpeg / binding / C のライブラリは flake が渡す)。
+**Linux** は flake.nix の dev shell の中で同じ make を打つ (FFmpeg / binding / C のライブラリは flake が渡す)。
+**Claude は `direnv exec . make ...` で打つ** (nixpkgs は OS の版)。素の `nix develop` は `flake.lock` の版なので、混ぜるとビルドし直しになる。
 **Windows は保守対象外** (2026-12-20〜)。`#[cfg(windows)]` のコードは残すが検査しない。壊れた所は Windows で
 作業するときにそこで直す。
 詳細と Windows との違いは [docs/linux.md](docs/linux.md)。

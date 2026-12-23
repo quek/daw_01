@@ -26,6 +26,18 @@ make test           # 全件 (一部は daw_gui を headless で起動する —
 make clippy
 ```
 
+### direnv と、OS の nixpkgs を引き継ぐ理由
+
+direnv があれば、repo に入るだけで dev shell が有効になる (`.envrc`。初回は `direnv allow`、worktree ごとに要る)。
+NixOS なら `programs.direnv.enable = true;` で入る。hook の無いところ (スクリプト等) からは `direnv exec . make build`。
+
+**direnv 経由の nixpkgs は `flake.lock` の版ではなく OS の版** (`.envrc` の `--override-input`)。OS から入れたプラグインや
+GPU のドライバーを自分のプロセスに dlopen するので、daw_01 の glibc / libstdc++ が OS より古いと `GLIBC_* not found` で
+読めない。OS を更新したら dev shell は次に入ったとき作り直される。exe は glibc の場所を焼き込むので `make build` し直す。
+
+素の `nix develop` は `flake.lock` の版のまま。OS の更新で daw_01 のビルドが壊れたときの戻り先。両者を行き来すると、
+C のライブラリの場所が変わるぶんビルドし直しになる。
+
 flake が用意するもの:
 
 - Rust の最新の stable (fenix。flake.lock の fenix の rev で版が固定され、`nix flake update fenix` で上がる)。
@@ -40,7 +52,7 @@ flake が用意するもの:
 
 `FFMPEG_BINDING_PATH` は shell に入った checkout を指す (別の worktree へ移ったら、そこで `nix develop` し直す)。
 daw_gui の exe は FFmpeg の置き場 (nix store) を rpath に焼くので、`nix-collect-garbage` で消えたら `cargo clean -p
-daw_gui` してビルドし直す (dev shell は GC root にならない)。
+daw_gui` してビルドし直す (`nix develop` の dev shell は GC root にならない。direnv の方は `.direnv/` が GC root になる)。
 
 ### Windows
 
