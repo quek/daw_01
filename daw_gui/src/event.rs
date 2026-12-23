@@ -350,7 +350,7 @@ pub enum AppEvent {
     /// [`AppData::automation_point_quantize_grid`](crate::app::AppData::automation_point_quantize_grid)
     /// で決める (点のドラッグと同じアレンジのスナップ設定。スナップ OFF でも同じ)。
     QuantizeSelectedAutomationPoints { grid_beats: f64 },
-    /// 右クリック menu「Make Unique」 → 共有中 (`refcount >= 2`) の
+    /// 右クリック menu「独立化」 → 共有中 (`refcount >= 2`) の
     /// automation clip の content を deep clone (新 `ContentId`)、独立化。
     /// 既に独立 clip の場合は status_message で通知。MIDI clip 用
     /// `MakeClipUnique(ClipKey)` と同 idiom の lane 版。
@@ -695,7 +695,7 @@ pub enum AppEvent {
     /// 範囲がアクティブなときの Delete: 範囲の境界で分割し、範囲部分だけを消す
     /// (`docs/plan_range_selection.md` §8)。時間は詰めない。
     DeleteTimeSelection,
-    /// 右クリック「Make Unique」 — 共有 clip を独立化。 refcount==1 の場合は
+    /// 右クリック「独立化」 — 共有 clip を独立化 (選択に入っていれば選択全部)。 refcount==1 の場合は
     /// no-op (§3.6)。
     MakeClipUnique(ClipKey),
 
@@ -1543,14 +1543,14 @@ pub enum AppEvent {
     /// fx_chain) を通さない、 source の events を mix しただけの
     /// snapshot。 同 ContentId を共有していた linked clip も同じ新
     /// content に置換される (= 既存 ContentId を上書き)。
+    /// アレンジのクリップ / セルのどちらでもよく、`target` が選択に入っていれば選択全部 (1 undo step)。
     BounceClipInPlace(ClipKey),
 
     // ---- Bounce (with FX) — Phase 2 PR-C --------------------------------
     /// audio clip を **plugin chain 込み** で render し、 結果を **新 track**
     /// に新 audio clip として配置 (`docs/plan_audio_followup.md` PR-C)。
     /// async (= IPC freewheel render → AudioEvent::BounceClipFxComplete)。
-    /// `is_undoable` には入れず、 完了通知 handler 内で
-    /// `push_undo_snapshot` を明示呼び出し (= 1 完了 = 1 Undo step)。
+    /// 対象の決まり方と undo は [`Self::BounceClipInPlace`] と同じ。
     BounceClipWithFx(ClipKey),
 
     // ---- multi-clip drag batch (Phase 2 PR-B) ---------------------------

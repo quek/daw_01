@@ -4,7 +4,7 @@
 //! ```text
 //! es_test_client [--size WxH] [--color RRGGBB] [--title <s>] [--title-nul] [--title-long]
 //!                [--fixed] [--popup X,Y,W,H[,RRGGBB]]... [--menu] [--popup-after-ms N]
-//!                [--unmap-popups-after-ms N] [--exit-after-ms N] [--xdnd-target | --xdnd-reject]
+//!                [--unmap-popups-after-ms N] [--exit-after-ms N] [--xdnd-target | --xdnd-reject] [--child-of WM_CLASS]
 //! ```
 //! `--popup` は toplevel の左上からの位置に override-redirect の窓を出す (2 つ目以降は 1 つ前の popup の上に重なる
 //! 位置に置けば cascade になる)。`--unmap-popups-after-ms` は popup を作った順 (下から) に N ms おきに unmap する
@@ -47,6 +47,8 @@ mod linux {
         exit_after_ms: Option<u64>,
         /// XDND の受け手 (Some(true) = 受ける、Some(false) = 拒む)。
         xdnd: Option<bool>,
+        /// この WM_CLASS の窓の子として出す (ホストの窓に埋め込まれたプラグインの画面の役)。
+        child_of: Option<String>,
     }
 
     fn parse() -> Args {
@@ -61,6 +63,7 @@ mod linux {
             unmap_popups_after_ms: None,
             exit_after_ms: None,
             xdnd: None,
+            child_of: None,
         };
         let mut it = std::env::args().skip(1);
         while let Some(k) = it.next() {
@@ -78,6 +81,7 @@ mod linux {
                 "--title-long" => a.title = vec![b'L'; 8192],
                 "--fixed" => a.fixed = true,
                 "--menu" => a.menu = true,
+                "--child-of" => a.child_of = it.next(),
                 "--xdnd-target" => a.xdnd = Some(true),
                 "--xdnd-reject" => a.xdnd = Some(false),
                 "--popup-after-ms" => {
@@ -120,6 +124,10 @@ mod linux {
         let args = parse();
         let (conn, screen_num) = x11rb::connect(None)?;
         let screen = &conn.setup().roots[screen_num];
+        let parent = match &args.child_of {
+            Some(class) => find_by_class(&conn, screen.root, class)?.ok_or("親の窓が無い")?,
+            None => screen.root,
+        };
         let win = conn.generate_id()?;
         let mask = EventMask::EXPOSURE
             | EventMask::BUTTON_PRESS
@@ -131,7 +139,7 @@ mod linux {
         conn.create_window(
             0,
             win,
-            screen.root,
+            parent,
             0,
             0,
             args.size.0,
@@ -192,6 +200,29 @@ mod linux {
                 _ => {}
             }
         }
+    }
+
+    /// `root` の子孫から、WM_CLASS の名前のどれかが `class` の窓を探す。
+    fn find_by_class(
+        conn: &impl Connection,
+        root: Window,
+        class: &str,
+    ) -> Result<Option<Window>, Box<dyn std::error::Error>> {
+        let mut queue = vec![root];
+        while let Some(w) = queue.pop() {
+            let prop = conn
+                .get_property(false, w, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256)?
+                .reply()?;
+            if prop
+                .value
+                .split(|&b| b == 0)
+                .any(|name| name == class.as_bytes())
+            {
+                return Ok(Some(w));
+            }
+            queue.extend(conn.query_tree(w)?.reply()?.children);
+        }
+        Ok(None)
     }
 
     fn fix_size(

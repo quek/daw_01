@@ -16,6 +16,7 @@ use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent, ImportTrackTarget};
 use crate::state::{LauncherFocus, RenameSurface, RenameTarget};
+use crate::view::clip_menu::{self, ClipMenuTarget};
 use crate::event_launcher::{
     ArrangementClipRef as EvClipRef, CellToArrangerDrop as EvCellToArranger,
     ClipToCellDrop as EvClipToCell, LauncherCellKey as EvCellKey, LauncherCellMove as EvCellMove,
@@ -25,6 +26,7 @@ use crate::widgets::arrangement::{
     ArrangementClipRef as WidgetClipRef, ArrangementResponse, ArrangementRowKey, ClipCopyMode,
     LauncherCellKey, LauncherIntent,
 };
+use crate::widgets::arrangement::launcher::LAUNCH_HIT_W;
 use crate::widgets::select_modifier::SelectModifier;
 
 /// widget の行キー → handler の行キー。
@@ -301,41 +303,40 @@ pub(crate) fn cell_slot_at(
     Some((row, scene_index))
 }
 
-/// セル (クリップ有り) の右クリックメニュー。
-const CELL_MENU: &[&str] = &["ピアノロール / エディタで開く", "色...", "独立化", "削除"];
-
 /// 空セルの右クリックメニュー。
 const EMPTY_CELL_MENU: &[&str] = &["空のクリップを作る"];
 
-/// セルの右クリックメニューを重ねる (widget は rect を返すだけ)。
-///
-/// これが無いと、セルに対してできるのは「撃つ / 選ぶ / ダブルクリック」だけで、
-/// **削除・色・独立化をポインタから実行する手段が無い** (アレンジのクリップには
-/// 全部あるので、同じ操作が帯だけできない非対称になっていた)。
-pub(crate) fn cell_overlays(ui: &mut Ui<'_, AppData>, resp: &ArrangementResponse) {
+/// セルの右クリックメニューと改名の入力欄を重ねる (widget は rect を返すだけ)。
+pub(crate) fn cell_overlays(app: &AppData, ui: &mut Ui<'_, AppData>, resp: &ArrangementResponse) {
     for (key, rect) in &resp.launcher.cell_rects {
-        cell_menu(ui, cell_of(*key), row_of(key.row), key.scene_index as usize, *rect);
+        let surface = RenameSurface::Header;
+        cell_menu(app, ui, cell_of(*key), row_of(key.row), key.scene_index as usize, *rect, surface);
     }
 }
 
-/// セル 1 つの右クリックメニュー。ランチャー帯と Mixer の格子 (`view::mixer_launcher`) が **この 1 本**を使う
-/// (面ごとに項目を並べると、片方にだけ項目が増える)。`cell` = `None` は空セル (中身を作るだけ。列が
-/// プレースホルダなら handler が実体化する)。
+/// セル 1 つの右クリックメニューと改名の入力欄。ランチャー帯と Mixer の格子 (`view::mixer_launcher`) が
+/// **この 1 本**を使う。中身のあるセルの項目はアレンジのクリップと共通 (`clip_menu`)。`cell` = `None` は空セル
+/// (中身を作るだけ。列がプレースホルダなら handler が実体化する)。
 pub(crate) fn cell_menu(
+    app: &AppData,
     ui: &mut Ui<'_, AppData>,
     cell: Option<EvCellKey>,
     row: LauncherRow,
     scene_index: usize,
     rect: Rect,
+    surface: RenameSurface,
 ) {
-    match cell {
-        None => ui.context_menu_for(rect, EMPTY_CELL_MENU, move |idx, ui| {
+    let Some(cell) = cell else {
+        ui.context_menu_for(rect, EMPTY_CELL_MENU, move |idx, ui| {
             ui.push_edit(empty_cell_menu_edit(idx, row, scene_index));
-        }),
-        Some(cell) => ui.context_menu_for(rect, CELL_MENU, move |idx, ui| {
-            ui.push_edit(cell_menu_edit(idx, cell, rect));
-        }),
-    }
+        });
+        return;
+    };
+    let target = ClipMenuTarget::Cell(cell);
+    clip_menu::menu(ui, target, surface, rect);
+    // 左端の ▶ は空けておく (改名中の click で撃たない)。
+    let input = Rect { x: rect.x + LAUNCH_HIT_W, w: (rect.w - LAUNCH_HIT_W).max(0.0), h: rect.h.min(18.0), ..rect };
+    clip_menu::draw_rename_input(app, ui, target, surface, input);
 }
 
 /// [`EMPTY_CELL_MENU`] の選択 → 適用する編集。
@@ -344,28 +345,6 @@ fn empty_cell_menu_edit(idx: usize, row: LauncherRow, scene_index: usize) -> Edi
         if idx == 0 {
             app.handle_event(AppEvent::Launcher(LauncherEvent::CreateCell { row, scene_index }));
         }
-    })
-}
-
-/// [`CELL_MENU`] の選択 → 適用する編集。
-fn cell_menu_edit(idx: usize, cell: EvCellKey, rect: Rect) -> Edit<AppData> {
-    Edit::mutate(move |app: &mut AppData| match idx {
-        0 => app.handle_event(AppEvent::Launcher(LauncherEvent::OpenCellEditor(cell))),
-        // 色は既存のカラーピッカーへ (クリップと同じ対象種別)。
-        1 => match cell {
-            EvCellKey::Track(k) => {
-                app.open_color_picker(crate::app::ColorPickerTarget::Clip(k), rect);
-            }
-            EvCellKey::Lane(k) => {
-                app.open_color_picker(crate::app::ColorPickerTarget::AutomationClip(k), rect);
-            }
-        },
-        2 => match cell {
-            EvCellKey::Track(k) => app.handle_event(AppEvent::MakeClipUnique(k)),
-            EvCellKey::Lane(k) => app.handle_event(AppEvent::MakeAutomationClipUnique(k)),
-        },
-        3 => app.handle_event(AppEvent::Launcher(LauncherEvent::DeleteCells(vec![cell]))),
-        _ => {}
     })
 }
 

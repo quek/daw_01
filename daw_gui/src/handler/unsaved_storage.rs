@@ -379,7 +379,7 @@ mod tests {
         let in_place = import(&mut app, &wav);
         let track = &app.cur.song_doc.song().tracks[0];
         let key = ClipKey { track_id: track.id, clip_id: track.clips[0].id };
-        app.start_clip_bounce(key, BounceMode::InPlace, "Bounce In Place");
+        app.bounce_clips(key, BounceMode::InPlace);
         let out = app.cur.pipc.pending_clip_fx_bounce.as_ref().expect("bounce started").out_path.clone();
         assert!(out.starts_with(MediaPool::Bounce.unsaved_dir(&dirs, id)), "{}", out.display());
 
@@ -404,6 +404,81 @@ mod tests {
             }
         }
         assert!(!place_exists(&dirs, id), "置き場は消えた: {}", app.ui_ephemeral.status_message);
+    }
+
+    /// 2 つ選んだ Bounce の、1 つ目が焼けて 2 つ目を焼いている状態。返すのは 2 つのクリップ。
+    fn bounce_two_and_finish_the_first(app: &mut AppData) -> [ClipKey; 2] {
+        let track_id = app.cur.song_doc.song().tracks[0].id;
+        app.edit_song(|song| {
+            let mut second = song.tracks[0].clips[0].clone();
+            (second.id, second.start_beat) = (0, 32.0);
+            second.content_id = song.fork_content(second.content_id);
+            song.tracks[0].place_clip(second);
+        });
+        let keys = [0, 1].map(|i| ClipKey { track_id, clip_id: app.cur.song_doc.song().tracks[0].clips[i].id });
+        app.handle_event(crate::app::AppEvent::SetTimeSelection {
+            start_beat: 0.0,
+            end_beat: 64.0,
+            lanes: vec![common::model::LaneRef::Track(track_id)],
+        });
+        app.bounce_clips(keys[0], BounceMode::InPlace);
+        finish_render(app, keys[0]);
+        keys
+    }
+
+    fn finish_render(app: &mut AppData, key: ClipKey) {
+        let pending = app.cur.pipc.pending_clip_fx_bounce.as_ref().expect("rendering");
+        assert_eq!(pending.source, key);
+        let out = pending.out_path.clone();
+        write_wav(&out);
+        app.handle_bounce_clip_fx_complete(out, key.track_id, key.clip_id, None, 4_800);
+    }
+
+    /// 焼いている間に別のフォルダへ Save As しても、焼いた音は新しい bundle の中に在る。
+    #[test]
+    fn save_as_during_a_bounce_brings_the_baked_audio_along() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wav = tmp.path().join("ride.wav");
+        write_wav(&wav);
+        let mut app = headless_app_with_data_root(AppDirs::under(tmp.path().join("appdata")).root());
+        import(&mut app, &wav);
+        save(&mut app, &tmp.path().join("a").join("p.daw"));
+        let keys = bounce_two_and_finish_the_first(&mut app);
+        let moved = tmp.path().join("b");
+        save(&mut app, &moved.join("p.daw"));
+        finish_render(&mut app, keys[1]);
+        let song = app.cur.song_doc.song();
+        for key in keys {
+            let content = &song.clip_contents[&song.clip_by_key(key).unwrap().content_id];
+            let common::model::ClipContent::Audio(audio) = content else { panic!("audio") };
+            let path = song.media.audio_sources[&audio.events[0].source_id].path.resolve(Some(&moved)).unwrap();
+            assert!(path.starts_with(moved.join("bounce")) && path.exists(), "{}", path.display());
+        }
+    }
+
+    /// 残りを待つ間に編集されたクリップには、焼いた音を置かない (編集を古い音で上書きしない)。残りは置く。
+    #[test]
+    fn a_clip_edited_while_the_rest_waits_keeps_the_edit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wav = tmp.path().join("ride.wav");
+        write_wav(&wav);
+        let mut app = headless_app_with_data_root(AppDirs::under(tmp.path().join("appdata")).root());
+        import(&mut app, &wav);
+        let keys = bounce_two_and_finish_the_first(&mut app);
+        // 描画中は Song が凍るので、合成 / 読み込み待ちと同じく描画の外で編集する。
+        let rendering = app.cur.pipc.pending_clip_fx_bounce.take();
+        app.edit_song(|song| song.track_by_id_mut(keys[0].track_id).unwrap().clip_by_id_mut(keys[0].clip_id).unwrap().start_beat = 1.0);
+        app.cur.pipc.pending_clip_fx_bounce = rendering;
+        let contents = |app: &AppData| {
+            let song = app.cur.song_doc.song();
+            keys.map(|k| song.clip_contents[&song.clip_by_key(k).unwrap().content_id].clone())
+        };
+        let before = contents(&app);
+        finish_render(&mut app, keys[1]);
+        let after = contents(&app);
+        assert_eq!(before[0], after[0], "編集したクリップは元のまま");
+        assert_ne!(before[1], after[1], "もう片方は焼いた音になる");
+        assert!(app.ui_ephemeral.status_message.contains("待つ間に編集された"), "{}", app.ui_ephemeral.status_message);
     }
 
     #[test]

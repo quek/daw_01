@@ -92,10 +92,10 @@ impl AppData {
                 self.action_begin_export_mp4(output_path, range_beats, opts);
             }
             PendingRender::Loudness { range } => self.begin_loudness_analysis(range),
-            PendingRender::Bounce { target, mode, label } => match self.live_clip_key(target) {
-                Some(target) => self.request_bounce(target, mode, label),
-                None => self.ui_ephemeral.status_message = "Bounce: 対象クリップが消えたため中止しました".into(),
-            },
+            PendingRender::Bounce { target } => {
+                let started = self.request_bounce(target);
+                self.continue_bounce(started);
+            }
             PendingRender::Glue { sel, label } => self.glue_selection(sel, label),
         }
     }
@@ -105,6 +105,9 @@ impl AppData {
         let Some(render) = self.cur.transport.pending_render.take_if(|r| which(r)) else {
             return false;
         };
+        if matches!(render, PendingRender::Bounce { .. }) {
+            self.abort_bounce();
+        }
         self.ui_ephemeral.status_message = format!("{}をキャンセルしました", render.name());
         true
     }

@@ -1,7 +1,8 @@
 //! r.md #141: daw_01 の中のドラッグを **OS のファイルドラッグ** (OLE `DoDragDrop` + `CF_HDROP`) に
 //! 切り替えて、別プロセスの窓 (daw_plugin_host が出すプラグインのエディタ窓 / Explorer) へ素材ファイルを
 //! 渡す。受け取る側から見ると Explorer から落とされたのと同じデータになる。Linux (Wayland) は winit の
-//! `start_drag` (`view/runner/os_file_drag.rs`) で、ここは「窓の外で押している」の判定だけを持つ。
+//! `start_drag` (`view/runner/os_file_drag.rs`) で、ここは押下の状態だけを持つ: いつ始めるか ([`should_start_drag`]) と、
+//! 「窓の外で押している」([`cursor_over_foreign_window`]。プラグインの窓の上の操作の推定にも使う)。
 //!
 //! - **呼ぶのは本体窓のスレッドだけ。** winit がそのスレッドで `OleInitialize` 済み
 //!   (winit `platform_impl/windows/window.rs` の `OleInitialize`)。`DoDragDrop` はモーダルループで、
@@ -20,11 +21,18 @@ mod pointer {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     static MAIN_DOWN: AtomicBool = AtomicBool::new(false);
+    /// この押下でまだ OS のドラッグを始めていない。
+    static MAIN_FRESH: AtomicBool = AtomicBool::new(false);
     static MAIN_OUTSIDE: AtomicBool = AtomicBool::new(false);
     static EDITOR_DOWN: AtomicBool = AtomicBool::new(false);
 
     pub fn set_main_down(down: bool) {
         MAIN_DOWN.store(down, Ordering::Relaxed);
+        MAIN_FRESH.store(down, Ordering::Relaxed);
+    }
+
+    pub fn take_fresh_press() -> bool {
+        MAIN_FRESH.swap(false, Ordering::Relaxed)
     }
 
     pub fn set_main_outside(outside: bool) {
@@ -60,6 +68,22 @@ pub fn set_main_pointer_outside(outside: bool) {
 #[cfg(target_os = "linux")]
 pub fn set_editor_pointer(down: bool) {
     pointer::set_editor(down);
+}
+
+/// アレンジのクリップ / セルのドラッグを、いま OS のドラッグにするか。
+///
+/// Windows はカーソルが別プロセスの窓の上に出たとき。Wayland は動かし始め (1 回の押下に 1 度だけ true): 押している間の
+/// pointer は本体窓のもので、上に重なったプラグインのエディタの上にいても本体窓の中の位置しか届かず、
+/// 出たことを知る手段が無い (docs/plan_wayland_native.md §16 決定 5)。winit の `start_drag` は keyboard focus のある seat を
+/// 使うので、エディタから本体窓へ focus が移るのを待つ (`main_focused`)。
+pub fn should_start_drag(main_focused: bool) -> bool {
+    #[cfg(target_os = "linux")]
+    return main_focused && pointer::take_fresh_press();
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = main_focused;
+        cursor_over_foreign_window()
+    }
 }
 
 /// カーソルの下が **自分以外のプロセスの窓** で、かつ実際のマウスの主ボタンが押されているか。

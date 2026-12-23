@@ -259,6 +259,7 @@ impl AppData {
         // 読み込み待ちで預かった描画も畳む: plugin host が落ちると読み込みの帳簿ごと消え、この event の終わりに
         // (読み込みが空に見えて) 走り出してしまう。走っている描画を中止するのと同じ規則。
         let mut aborted = self.cur.transport.pending_render.take().is_some();
+        aborted |= self.abort_bounce();
         // `J` (Glue) の焼き込みも同じ offline render を使う。 自前の後始末
         // (出力ファイルの削除 + bookend + engine song 復元) を持っているので、
         // pending を落とすだけでなくそちらへ委ねる。
@@ -266,15 +267,6 @@ impl AppData {
             self.abort_glue_bake(
                 "音声エンジンが切断されたため Glue の焼き込みを中止しました".into(),
             );
-            aborted = true;
-        }
-        if self.cur.pipc.pending_clip_fx_bounce.take().is_some()
-            || self.cur.pipc.pending_vocal_synth_bounce.take().is_some()
-        {
-            self.send_plugin(PluginCommand::SetRenderMode(
-                common::protocol::RenderMode::Realtime,
-            ));
-            self.restore_engine_song_after_bounce();
             aborted = true;
         }
         aborted

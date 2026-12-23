@@ -267,20 +267,18 @@ fn track_payload(app: &AppData, ids: &[u32]) -> Option<ProjectTransferPayload> {
     Some(ProjectTransferPayload { envelope, grab_beat_offset: 0.0, grab_track_offset: 0 })
 }
 
-// r.md #141: クリップの Move ドラッグ (アレンジ) / セルのドラッグ (セッションビュー) で
-// **カーソルが daw_01 の窓の外** (別プロセスの窓 — daw_plugin_host のプラグインのエディタ窓 /
-// Explorer など) に出たら、移動を取り消して OS のファイルドラッグに切り替える。
-// 渡すのは素材ファイルそのもの (Explorer から落とすのと同じ)。
+// r.md #141: クリップの Move ドラッグ (アレンジ) / セルのドラッグ (セッションビュー) を OS のファイルドラッグにして、
+// 別プロセスの窓 (daw_plugin_host のプラグインのエディタ窓 / ファイラなど) へ素材ファイルそのものを渡す。
+// いつ始めるかは [`crate::os_file_drag::should_start_drag`]。
 //
-// エディタ窓は daw_01 の窓に重なって出るので、winit の座標 (マウスを capture しているので
-// 窓の外でも届く) では判定できない。OS にカーソルの下の窓の持ち主を聞く
-// ([`crate::os_file_drag::cursor_over_foreign_window`])。
+// - Windows: 窓の外へ出たとき。移動の session はここで捨てる。
+// - Wayland: 動かし始め。**session は残す** — 自分の窓の上では今までどおりクリップの移動で、runner が OS の
+//   ドラッグの位置と結末を pointer の入力に写す (`view/runner/os_file_drag.rs`)。
 //
 // どちらの session も press の時点で張られるので、クリックのぶれ (各 session の短クリック判定と
 // 同じ閾値) の内側では切り替えない — エディタ窓の縁のそばを押しただけで素材が渡らないように。
 
-/// [`promote`] の後・`drag::advance` の前に呼ぶ。切り替えたフレームは session が消えて
-/// いるので、以降の continuation / release は何もしない (= クリップは元の位置に残る)。
+/// [`promote`] の後・`drag::advance` の前に呼ぶ。
 pub(super) fn promote_to_os_file_drag(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     let pos = f.pointer.pos;
     let beyond = |anchor: (f32, f32), last: (f32, f32), slop: f32| {
@@ -308,13 +306,14 @@ pub(super) fn promote_to_os_file_drag(app: &AppData, ui: &mut Ui<'_, AppData>, f
         }
     };
     // オートメーションのセルだけ → 渡すものが無いので OS に聞くまでもない。
-    if keys.is_empty() || !crate::os_file_drag::cursor_over_foreign_window() {
+    if keys.is_empty() || !crate::os_file_drag::should_start_drag(app.activity.main_focused) {
         return;
     }
     // 素材ファイルを持たないクリップ (MIDI / 映像 ...) だけなら窓の中のドラッグを続ける。
     if app.clips_audio_source_ids(&keys).is_empty() {
         return;
     }
+    #[cfg(not(target_os = "linux"))]
     {
         let st: &mut ArrangementState = ui.widget_state(f.wid);
         st.clip_drag = None;

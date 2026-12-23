@@ -91,8 +91,7 @@ impl AppData {
     /// クリップの右クリック「コードを抽出…」: 対象は、右クリックしたクリップが選択に入っていれば選択の
     /// クリップ全部、でなければそのクリップだけ (Auto-Fade 等の「選択に効く」項目と同じ読み方)。
     pub(crate) fn open_chord_extract_dialog(&mut self, target: crate::app::ClipKey) {
-        let selected = self.selected_clip_refs();
-        let keys = if selected.contains(&target) { selected } else { vec![target] };
+        let keys = self.clip_targets(target);
         let clips = keys.into_iter().map(|k| (k.track_id, k.clip_id)).collect();
         self.handle_event(crate::event::AppEvent::ChordTool(ChordToolEvent::OpenExtractDialog { clips }));
     }

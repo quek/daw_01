@@ -5,7 +5,7 @@
 //! ここに id ↔ index の変換層は無い (トラックの index が要る箇所だけ
 //! `Song::track_index_by_id` を通す)。
 
-use crate::widgets::arrangement::{live_clip_key, ArrangementResponse};
+use crate::widgets::arrangement::ArrangementResponse;
 use daw_ui_core::{Edit, ScrubableNumberStyle, ToggleButtonStyle, Ui};
 use daw_ui_renderer::{Color, Rect, RectCommand};
 
@@ -14,6 +14,7 @@ use crate::event_device::DeviceEvent;
 use crate::event_section::SectionEvent;
 use crate::state::{RenameSurface, RenameTarget};
 use crate::theme::Theme;
+use crate::view::clip_menu::{self, ClipMenuTarget};
 use crate::view::{track_color, track_gap};
 use crate::view::snap::{self, SNAP_LABELS};
 
@@ -205,8 +206,8 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     crate::view::launcher_bridge::dispatch(app, ui, &resp);
     // シーン見出しの右クリックメニュー / inline rename (widget は rect だけを返す)。
     crate::view::launcher_bridge::scene_overlays(app, ui, &resp);
-    // セルの右クリックメニュー (開く / 色 / 独立化 / 削除)。
-    crate::view::launcher_bridge::cell_overlays(ui, &resp);
+    // セルの右クリックメニューと改名の入力欄。
+    crate::view::launcher_bridge::cell_overlays(app, ui, &resp);
 
     // gui_01 #068 連動ハイライト: 今フレームの hovered clip の content_id を
     // 次フレームの active group 計算用に保持 (変化時のみ Edit を発火、 毎フレーム
@@ -248,85 +249,10 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         );
     }
 
-    // gui_01 #020 (M14 Phase 63f): clip 上の右クリックメニュー (Make Unique)。
-    // widget が `clip_rects: Vec<(ClipKey, Rect)>` を返してくれるので、
-    // track_header_rects と同じパターンで context_menu_for を重ねる。
-    // refcount==1 の clip では `MakeClipUnique` handler が「すでに独立 clip」
-    // status_message を出すだけなので、 context menu はすべての clip に
-    // 同形で出す (条件分岐で項目を省くと UX が分かりにくい)。
-    //
-    // Phase 1 PR4: audio clip の波形描画も同 loop で重ね描き。
-    // Ui::arrangement が描いた clip rect の上に `Ui::waveform` を配置し、
-    // ContentId が `ClipContent::Audio` の場合だけ rect 内に波形を表示する。
-    // gui_01 #023 で drop position が取れるようになったらここに resolve
-    // ロジックも追加する (PR4 範囲外)。
-    // Phase 2 PR5: Auto-Fade / Auto-Crossfade を context_menu に追加
-    // (`docs/plan_audio_clip.md` §3.5)。 選択 clip 群に対して動くので、
-    // 右クリックされた clip 自体の selection を変える/変えないは handler
-    // 側に任せる (= MakeClipUnique も同 pattern)。
+    // クリップの右クリックメニュー (セルと共通、`clip_menu`) と、クリップの上に重ねる表示。
     for (clip_key, rect) in &resp.clip_rects {
-        let key = *clip_key;
-        // color_picker の anchor 用に clip rect を Copy で捕捉 (closure へ move)。
-        let menu_rect = *rect;
-        ui.context_menu_for(
-            *rect,
-            &[
-                "Rename",
-                "Make Unique",
-                "Auto-Fade",
-                "Auto-Crossfade",
-                "Reverse",
-                "Bounce In Place",
-                "Bounce (with FX)",
-                "色...",
-                "コードを抽出…",
-                "鳴る音で確定",
-            ],
-            move |idx, ui| {
-                ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                    let Some(target) = live_clip_key(app, key) else {
-                        return;
-                    };
-                    match idx {
-                        // 右クリック対象 clip を inline rename (track rename の
-                        // clip 版、 F2 でも起動)。
-                        0 => app.handle_event(AppEvent::BeginRename {
-                            target: RenameTarget::Clip(target),
-                            surface: RenameSurface::Header,
-                        }),
-                        1 => app.handle_event(AppEvent::MakeClipUnique(target)),
-                        // 「共有を一括選択」 は撤去した — リンク先は曲のあちこちに
-                        // 散らばっており、選択が単一の時間範囲になった今は表現できない
-                        // (`docs/plan_range_selection.md` §9)。
-                        2 => app.handle_event(AppEvent::AutoFadeSelectedClips),
-                        3 => app.handle_event(AppEvent::AutoCrossfadeSelectedClips),
-                        // Reverse は右クリック対象 clip 1 つだけを toggle
-                        // (Auto-Fade と違って selection 全体ではなく当該
-                        // clip のみ。 Bitwig clip メニューでも同様)。
-                        4 => app.handle_event(AppEvent::ToggleClipReversed(target)),
-                        // Bounce In Place: Pre-FX (= plugin chain 通さず)、
-                        // 当該 clip の content を 1 event の baked audio に
-                        // 置換 (= 元 track 内で同 path)。 Phase 2 PR9
-                        // (`docs/plan_audio_clip.md` §3.8)。
-                        5 => app.handle_event(AppEvent::BounceClipInPlace(target)),
-                        // Bounce (with FX): plugin chain を **通した** 結果を
-                        // **新 track + 新 Clip** に書き出す (元 clip は不変)。
-                        // async (= IPC freewheel render → 完了通知)。
-                        // Phase 2 PR-C (`docs/plan_audio_followup.md`)。
-                        6 => app.handle_event(AppEvent::BounceClipWithFx(target)),
-                        // v18 (`docs/plan_track_clip_color.md`): color_picker を開く
-                        // (anchor = 右クリックした clip rect)。個別 clip 色の上書き。
-                        // 「トラック色に戻す」 (継承へ) は Ableton と同様に track 側
-                        // context menu (= 全 clip 一括) に置く。
-                        7 => app.open_color_picker(ColorPickerTarget::Clip(target), menu_rect),
-                        // r.md #157: 選択に入っていれば選択のクリップ全部、でなければこのクリップ。
-                        8 => app.open_chord_extract_dialog(target),
-                        9 => app.freeze_clip_pitch(target),
-                        _ => {}
-                    }
-                }));
-            },
-        );
+        let menu_target = ClipMenuTarget::Arranged(*clip_key);
+        clip_menu::menu(ui, menu_target, RenameSurface::Header, *rect);
         // S4b Phase C: audio 波形 / MIDI ノートプレビューは widget が同一レイアウトパスで
         // clip クローム (ラベル帯) と一緒に描く (共有 inset `CLIP_CONTENT_INSET_TOP`)。旧
         // 旧 app 側 clip 波形 / MIDI overlay の rect + hardcode inset 重ね描きは撤去。
@@ -344,7 +270,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
 
         // 改名中はこの clip rect の上端に入力欄を重ねる。
         let input_rect = Rect { x: rect.x + 2.0, y: rect.y + 2.0, w: (rect.w - 4.0).max(0.0), h: 18.0 };
-        crate::view::rename_input::draw(app, ui, RenameTarget::Clip(key), RenameSurface::Header, input_rect);
+        clip_menu::draw_rename_input(app, ui, menu_target, RenameSurface::Header, input_rect);
     }
 
     // gui_01 #028 (M14 Phase 63n-2): automation point 上の右クリック →
@@ -501,7 +427,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     }
 
     // gui_01 #028 (M14 Phase 63n-3): automation clip 上の右クリック →
-    // Make Unique / Delete / 色... / レーン色に戻す。 ただし上で point popup を先に register してい
+    // 独立化 / 削除 / 色... / レーン色に戻す。 ただし上で point popup を先に register してい
     // て、 同 frame で右クリックが **point rect 上** だったら clip popup の
     // 登録を skip する (= 同位置で 2 つの popup が同時 open する bug 回避)。
     // r.md #35: context menu は右ボタン **release** (かつ移動 4px 未満) で開くようになったので、
@@ -518,7 +444,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             let menu_rect = *rect;
             ui.context_menu_for(
                 *rect,
-                &["Make Unique", "Delete", "色...", "レーン色に戻す"],
+                &["独立化", "削除", "色...", "レーン色に戻す"],
                 move |idx, ui| {
                     ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                         let model_key = common::model::AutomationClipKey {

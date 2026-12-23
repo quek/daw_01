@@ -126,6 +126,8 @@ pub struct ProjectIpc {
     /// 配置。 path / source_track / source_clip は IPC echo back と
     /// pending entry を identifier 照合するために保持。
     pub pending_clip_fx_bounce: Option<PendingClipFxBounce>,
+    /// Bounce 1 回ぶん (選んだクリップ全部) の残りと、焼き終えて置くのを待っているもの。
+    pub bounce_batch: Option<crate::handler::bounce_batch::BounceBatch>,
     /// `J` (Glue) の焼き込みが進行中なら `Some` (`docs/plan_glue_bake.md`)。
     /// clip bounce と同じ offline render を共有するので**同時には走らせない**
     /// (どちらかが `Some` の間は新規を受け付けない)。トラックを 1 本ずつ焼き、
@@ -852,7 +854,8 @@ pub struct ProjectEphemeral {
 
 /// 改名の入力欄を出す面 ([`InlineRename::surface`])。トラック名と列見出しは 2 か所 (アレンジ / ランチャーの帯と
 /// Mixer) に同じ対象が出るので、始めた面にだけ入力欄を出す (両方に出すと、後から描いた方がフォーカスを取り、押した
-/// 覚えの無い方の欄で打つことになる)。対象が 1 か所にしか出ないもの (セクション / クリップ / chain) は `Header`。
+/// 覚えの無い方の欄で打つことになる)。ランチャーのセルも帯と Mixer の格子の両方に出る。対象が 1 か所にしか出ないもの
+/// (セクション / アレンジのクリップ / chain) は `Header`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RenameSurface {
     /// アレンジのトラックヘッダ / ランチャーの帯 (ダブルクリック / 右クリックメニューの Rename / カーソルが Mixer の外の F2)。
@@ -1049,6 +1052,7 @@ impl ProjectState {
                 key_names_shown_device: None,
                 loaded_devices: std::collections::HashMap::new(),
                 pending_clip_fx_bounce: None,
+                bounce_batch: None,
                 pending_glue_bake: None,
                 pending_vocal_synth_bounce: None,
                 pending_vocal_synth_export: std::collections::HashSet::new(),

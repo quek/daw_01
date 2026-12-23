@@ -121,7 +121,7 @@ pub fn run(init: RunnerInit) -> Result<RunnerOutcome, winit::error::EventLoopErr
         diag_window_max_dt: std::time::Duration::ZERO,
         fps_window_start: Instant::now(),
         fps_window_frames: 0,
-        own_dragged_files: Vec::new(),
+        own_drag: os_file_drag::OwnDrag::default(),
     };
     // 0.31 の `run_app` は handler を `Box` で受けて返さない。結末の取り出しと、`run_app` が
     // `Err` で戻った (compositor の crash / ログアウト) ときの窓の状態の保存のために、
@@ -351,9 +351,8 @@ struct Runner {
     /// per-frame dt ではなく本数 ÷ 経過時間で出す (`render_frame` のコメント参照)。
     fps_window_start: Instant,
     fps_window_frames: u32,
-    /// r.md #141: 直近の OS ファイルドラッグで出したファイル。自窓に戻ってきた file イベントを
-    /// 捨てるのに使い、次の本物のマウスボタン入力で空にする (`runner/os_file_drag.rs`)。
-    own_dragged_files: Vec<std::path::PathBuf>,
+    /// r.md #141: 自分が出している OS のファイルドラッグ (`runner/os_file_drag.rs`)。
+    own_drag: os_file_drag::OwnDrag,
 }
 
 impl Runner {
@@ -608,6 +607,10 @@ impl Runner {
             self.handle_preview_window_event(event);
             return;
         }
+        #[cfg(target_os = "linux")]
+        if self.own_drag_event(&event) {
+            return;
+        }
         // OS の file drag は `FileDragTracker` が中立 event にする。位置は drag の event が運ぶ
         // (drag 中は OS が pointer を握るので `PointerMoved` は来ない。r.md #66)。
         let mut drag_events = Vec::new();
@@ -646,8 +649,7 @@ impl Runner {
             }
             // 0.31 は Entered の後に Moved を送らない。Entered の位置を Moved として流す。
             WindowEvent::PointerEntered { position, primary: true, .. } => {
-                // 自分の OS ドラッグが終わって pointer が窓に戻った: 以後の file drag は他のアプリのもの。
-                self.own_dragged_files.clear();
+                self.own_drag.pointer_is_back();
                 self.dispatch_platform_event(PlatformEvent::PointerEntered);
                 self.dispatch_platform_event(PlatformEvent::PointerMoved(PhysicalPosition {
                     x: position.x,
@@ -665,7 +667,7 @@ impl Runner {
                 if self.placement_pointer_button(button, state) {
                     return;
                 }
-                self.own_dragged_files.clear();
+                self.own_drag.pointer_is_back();
                 self.note_pointer_button(button, state);
                 self.sync_pointer_from_os();
                 self.dispatch_platform_event(PlatformEvent::PointerInput {

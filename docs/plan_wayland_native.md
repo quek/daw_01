@@ -945,6 +945,14 @@ owner は 1 つ (本体) で全エディタ共通なので、設計の per-xid �
 piano roll の warp は「lock → hint → 次の present で commit → その次の present の前に unlock」の状態機械 (`WinitWindow::set_cursor_position` / `pre_present_notify`)。
 検証: `x_clipboard_reaches_a_wayland_app` / `wayland_clipboard_reaches_an_x_app` (sway に keyboard が無いので wtype の仮想 keyboard を張る)。
 **未確認**: warp が実際に当たるか (sway / niri の実機)、窓の外へのドラッグを実機のファイラで受けられるか、エディタ ↔ 本体の drag と修飾キー (§8.2)。
+**2026-12-23 に入れた `OwnDragSession`** (§8.2、決定 5): それまでは「本体窓の外へ出たら `start_drag`」のままで、本体窓に重なったエディタへは
+ドラッグが始まらなかった (Redux へ落とせない)。今は動かし始めに `start_drag` し、本体窓の上の drag の位置と drop を pointer の移動と release に、
+それ以外の終わり方を移動の取り消し (`UiHost::cancel_drag`) に写す (`view/runner/os_file_drag.rs`)。winit の `start_drag` は keyboard focus のある
+seat を使うので、本体窓が focus を得るまで待つ。検証: `clip_drag_hands_the_file_to_a_window_over_the_arrangement` (sway headless)。
+**2026-12-23 に入れた子窓への中継** (`daw_plugin_host/src/editor_dnd_linux.rs`): smithay の `X11Surface: DndFocus` は top-level の `XdndAware` しか見ないが、
+`XdndAware` を名乗るのは容れ物ではなくプラグインの子窓 (Redux で実測) なので、ドロップがどこにも届かなかった。容れ物が受け手として名乗り、カーソルの下の
+一番深い `XdndAware` の子窓へ Enter / Position / Leave / Drop を、返事の Status / Finished をドラッグ元へ中継する。
+検証: `a_drag_reaches_the_plugins_child_window` と、実物の Redux への drop (sway headless)。
 **意図して入れていない**: Wayland 専用への切り替え (決定 8) と X11 の撤去。P6 / P7 の実機の sign-off の前に X11 へ逃げる道を消さない。切り替えは
 `DAW01_WINDOW_BACKEND` の既定を `wayland` にするだけの変更なので、sign-off の直後に 1 commit でできる。
 

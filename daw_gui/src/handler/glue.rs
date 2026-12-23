@@ -426,9 +426,15 @@ impl AppData {
         self.send_plugin(common::protocol::PluginCommand::SetRenderMode(
             common::protocol::RenderMode::Realtime,
         ));
-        let Some(done) = self.cur.pipc.pending_glue_bake.take() else {
+        let Some(mut done) = self.cur.pipc.pending_glue_bake.take() else {
             return true;
         };
+        // 焼いている間に別のフォルダへ Save As していれば、WAV を今の bundle へ移す。
+        if let Err(e) = done.jobs.iter_mut().try_for_each(|j| self.settle_render_output(&mut j.out_path, &j.source_path)) {
+            self.cur.pipc.pending_glue_bake = Some(done);
+            self.abort_glue_bake(format!("Glue: {e}"));
+            return true;
+        }
         let baked: BTreeMap<u32, GlueBakeJob> =
             done.jobs.into_iter().map(|j| (j.track_id, j)).collect();
         self.apply_glue(&done.sel, &baked, done.label);

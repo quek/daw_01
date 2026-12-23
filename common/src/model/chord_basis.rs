@@ -529,7 +529,7 @@ impl Song {
     /// 焼いた音は書いた音なので、写した記録から動かすと元の素材と同じ量だけ動く。ただしオーディオは全体を平行移動する
     /// だけなので、焼く前と後で鳴りが揃うのは平行移動 / ベースだけ (最寄りのコード音 / スケールで構成音だけが寄って
     /// いた旋律は、焼いた後は全体が根音の差で動く)。箱の下で鳴っていた基準が複数あれば、鳴る長さがいちばん長いもの。
-    /// 元を置き換える前に呼ぶ。
+    /// セルは記録を読まない (曲の位置を持たない) ので、素材に数えない。元を置き換える前に呼ぶ。
     #[must_use]
     pub fn baked_chord_basis(&self, keys: &[ClipKey], baked: &Clip, event: &AudioEvent) -> ClipChordBasis {
         let tempo = TempoMap::from_song(self);
@@ -538,7 +538,8 @@ impl Song {
         // 自分の和音は素材 (トラックのアレンジ / セル) ごとに 1 回だけ検出する (同じトラックのクリップを束ねる Glue)。
         let mut own: HashMap<crate::chord_follow::OwnScope, Vec<SourceChord>> = HashMap::new();
         for key in keys {
-            if let Some(src) = self.clip_by_key(*key) {
+            let arranged = self.track_by_id(key.track_id).and_then(|t| t.clips.iter().find(|c| c.id == key.clip_id));
+            if let Some(src) = arranged {
                 self.add_moved_basis(&tempo, *key, src, &mut own, &mut weights);
             }
         }

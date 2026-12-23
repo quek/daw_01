@@ -261,6 +261,7 @@ impl AppData {
             if app.cur.pipc.pending_glue_bake.is_some() {
                 app.abort_glue_bake("タブを閉じたので Glue の焼き込みを中止しました".into());
             }
+            app.abort_bounce();
             // `ClosePluginShmem` × device → `UnloadProject` の順 (host が unmapped shmem を
             // 踏まないための順序は `teardown_all_loaded_plugins` が守る)。
             app.teardown_all_loaded_plugins();

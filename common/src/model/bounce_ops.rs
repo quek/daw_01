@@ -58,6 +58,7 @@ impl Song {
         // 元どおり鳴らさない。
         if !self.track_sounds_own_clips(track_id) {
             kept.clips.clear();
+            kept.session_clips.clear();
         }
         let mut isolated = self.clone();
         isolated.tracks = vec![kept];
@@ -66,6 +67,42 @@ impl Song {
         isolated.song_mod_routings.retain(|r| r.target != AutomationTarget::SongTranspose);
         isolated.chord_follow_enabled = false;
         isolated.prune_dangling_refs();
+        Some(isolated)
+    }
+
+    /// クリップ `key` (アレンジのクリップ / ランチャーのセル) を焼くための Song。描く範囲は `Clip::song_window`
+    /// (セルは曲頭から)。
+    ///
+    /// アレンジのクリップは [`Self::isolated_track`] のまま。セルは**そのセルを撃った状態**にする — 走査が live と同じ
+    /// 経路で鳴らすので、歌声 (セルごとの合成区間) もそのまま鳴る。オートメーションのレーンは、シーンを撃ったときと
+    /// 同じく同じ列のセルを鳴らし、無ければ止める (アレンジの曲頭のオートメーションはこのセルと関係が無い)。
+    /// 1 周だけ焼くので、ループとフォローアクションは切る。
+    ///
+    /// クリップの mute は外す (トラックの mute と同じく、mute 済みのクリップでも中身を焼く)。
+    #[must_use]
+    pub fn isolated_clip(&self, key: ClipKey) -> Option<Song> {
+        let mut isolated = self.isolated_track(key.track_id)?;
+        if let Some(clip) = isolated.track_by_id_mut(key.track_id)?.clip_by_id_mut(key.clip_id) {
+            clip.muted = false;
+        }
+        let Some(scene_id) = self.track_by_id(key.track_id)?.session_clip_by_id(key.clip_id).map(|c| c.scene_id) else {
+            return Some(isolated);
+        };
+        let track = isolated.track_by_id_mut(key.track_id)?;
+        track.launcher = RowPlayback::LauncherStopped;
+        if let Some(cell) = track.session_clips.iter_mut().find(|c| c.clip.id == key.clip_id) {
+            cell.launch.looping = false;
+            cell.launch.follow = FollowAction::default();
+            track.launcher = RowPlayback::Launcher { clip_id: key.clip_id };
+        }
+        for lane in &mut track.automation_lanes {
+            lane.launcher = RowPlayback::LauncherStopped;
+            // レーンのセルは自分の長さで回り続ける (短ければ繰り返す) ので、ループの設定は触らない。
+            if let Some(cell) = lane.session_clips.iter_mut().find(|c| c.scene_id == scene_id) {
+                cell.launch.follow = FollowAction::default();
+                lane.launcher = RowPlayback::Launcher { clip_id: cell.clip.id };
+            }
+        }
         Some(isolated)
     }
 
@@ -163,8 +200,9 @@ impl Song {
         (source_id, AudioContent { events: vec![event], next_event_id: 2 })
     }
 
-    /// Bounce with FX の結果 (`clip` = 焼いた content を指すクリップ) を新しいトラックに置き、焼いた元クリップ
-    /// (`source`) を mute する。新しいトラックの id を返す (元クリップが無ければ `None`)。
+    /// Bounce with FX の結果 `baked` (トラック `track_id` の元クリップの id と、焼いた content を指すクリップ) を
+    /// 新しいトラック 1 本に置き、焼いた元クリップを mute する。新しいトラックの id を返す (元クリップが 1 つも
+    /// 無ければ `None`)。
     ///
     /// **元トラックは mute しない** — 他のクリップも、group の子 / send / パラアウトから流れてくる音もそのまま
     /// 鳴り、焼いたクリップの音だけが新しいトラックへ移る (どのトラックでも同じ規則)。
@@ -183,10 +221,20 @@ impl Song {
     ///   コードトラックへの追従のモード (r.md #157 `follow_chords`) も同じく写す。
     /// - 元トラックを読む配線 (SC / follower) は付け替えない — 元トラックは鳴り続けるので、付け替えると残りの音を
     ///   失う。
-    pub fn place_bounce_with_fx(&mut self, source: ClipKey, name: String, clip: Clip) -> Option<u32> {
-        let src_idx = self.track_index_by_id(source.track_id)?;
-        self.tracks[src_idx].clip_by_id_mut(source.clip_id)?.muted = true;
-        let insert_at = self.subtree_end(source.track_id).unwrap_or(src_idx) + 1;
+    ///
+    /// ランチャーのセルは、新しいトラックの**同じ列**にセルとして置き、発火の設定と、いま握っている主導権
+    /// (停止 → 再生と書き出しが鳴らすセル) を写す ([`bounced_cell_launch`])。
+    pub fn place_bounce_with_fx(&mut self, track_id: u32, name: String, mut baked: Vec<(u32, Clip)>) -> Option<u32> {
+        let src_idx = self.track_index_by_id(track_id)?;
+        baked.retain(|(id, _)| self.tracks[src_idx].clip_by_id(*id).is_some());
+        if baked.is_empty() {
+            return None;
+        }
+        let baked_ids: Vec<u32> = baked.iter().map(|(id, _)| *id).collect();
+        for id in &baked_ids {
+            self.tracks[src_idx].clip_by_id_mut(*id)?.muted = true;
+        }
+        let insert_at = self.subtree_end(track_id).unwrap_or(src_idx) + 1;
         let id = self.alloc_track_id();
         let (automation_lanes, mod_routings) = self.copy_fader_stage(src_idx);
         let src = &self.tracks[src_idx];
@@ -208,7 +256,18 @@ impl Song {
             follow_chords: src.follow_chords,
             ..Track::default()
         };
-        track.place_clip(clip);
+        for (source_id, clip) in baked {
+            let Some(cell) = src.session_clip_by_id(source_id) else {
+                track.place_clip(clip);
+                continue;
+            };
+            let clip = Clip { id: track.alloc_clip_id(), start_beat: 0.0, ..clip };
+            if src.launcher == (RowPlayback::Launcher { clip_id: source_id }) {
+                track.launcher = RowPlayback::Launcher { clip_id: clip.id };
+            }
+            let launch = bounced_cell_launch(src, cell, &baked_ids);
+            track.put_session_clip(SessionClip { scene_id: cell.scene_id, clip, launch });
+        }
         self.tracks.insert(insert_at.min(self.tracks.len()), track);
         Some(id)
     }
@@ -287,9 +346,29 @@ impl Song {
 
 /// クリップ `c` が content `content_id` を窓 `window` (content-local 拍) で見ているか ([`Song::replace_window_content`] が
 /// 一緒に置き換えるクリップの判定。r.md #159 の記録の写し `Song::baked_window_bases` も同じこれを通す)。
-pub(crate) fn shows_window(c: &Clip, content_id: ContentId, window: (f64, f64)) -> bool {
+#[must_use]
+pub fn shows_window(c: &Clip, content_id: ContentId, window: (f64, f64)) -> bool {
     let (lo, hi) = c.content_window();
     c.content_id == content_id && (lo - window.0).abs() <= 1e-9 && (hi - window.1).abs() <= 1e-9
+}
+
+/// Bounce with FX で新しいトラックへ写す、セル `cell` (`track` の行) の発火の設定。`baked` = 一緒に焼いたクリップ。
+///
+/// 行のセルを全部焼いたのでなければ、新しい行には移り先のセルが無い。**別のセルへ移る**フォローアクションを
+/// そのまま写すと焼いたセルの間だけで巡回し、元の行が次のセルへ移った後も焼いた音が残るので、そこでは止める。
+fn bounced_cell_launch(track: &Track, cell: &SessionClip, baked: &[u32]) -> LaunchSettings {
+    let mut launch = cell.launch.clone();
+    if !track.session_clips.iter().all(|c| baked.contains(&c.clip.id)) {
+        for action in [&mut launch.follow.a, &mut launch.follow.b] {
+            use FollowActionKind as F;
+            *action = match *action {
+                keep @ (F::NoAction | F::Stop | F::PlayAgain) => keep,
+                F::Jump { scene_id } if scene_id == cell.scene_id => F::PlayAgain,
+                F::Previous | F::Next | F::First | F::Last | F::Any | F::Other | F::Jump { .. } => F::Stop,
+            };
+        }
+    }
+    launch
 }
 
 #[cfg(test)]
@@ -298,6 +377,18 @@ mod tests {
 
     fn track(id: u32) -> Track {
         Track { id, ..Track::default() }
+    }
+
+    /// mute 済みのクリップを選んで焼いても無音にならない (In Place だと中身が無音に置き換わる)。
+    #[test]
+    fn isolated_clip_plays_a_muted_clip() {
+        let mut song = Song::default();
+        let tid = song.alloc_track_id();
+        let mut t = track(tid);
+        t.place_clip(Clip { muted: true, length_beats: 1.0, ..Clip::default() });
+        let key = ClipKey { track_id: tid, clip_id: t.clips[0].id };
+        song.tracks = vec![t];
+        assert!(!song.isolated_clip(key).expect("isolated").clip_by_key(key).expect("clip").muted);
     }
 
     /// `isolated_track` が決めるのは「どのトラックを描くか」だけ: 他トラックと、それを指す参照 (SC / send /
@@ -427,7 +518,7 @@ mod tests {
 
         let content_id = song.alloc_content(ClipContent::Audio(AudioContent::default()), "baked".into());
         let clip = Clip { start_beat: 1.0, length_beats: 2.0, content_id, ..Clip::default() };
-        let id = song.place_bounce_with_fx(ClipKey { track_id: src, clip_id: source_clip }, "FX".into(), clip).expect("placed");
+        let id = song.place_bounce_with_fx(src, "FX".into(), vec![(source_clip, clip)]).expect("placed");
         song.enforce_edit_invariants();
 
         let order: Vec<u32> = song.tracks.iter().map(|t| t.id).collect();

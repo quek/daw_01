@@ -47,6 +47,7 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
+use crate::editor_dnd_linux::DndRelay;
 use crate::plugin_instance::EditorSizer;
 
 const RESIZE_TARGET: &str = "editor_resize";
@@ -187,6 +188,8 @@ struct X11 {
     /// 窓ごとに今掛けている grab。掴み直しは差分だけ ([`set_key_grabs`])。
     key_grabs: RefCell<Vec<(Window, Vec<GrabbedKey>)>>,
     editors: RefCell<Vec<Rc<EditorShared>>>,
+    /// 容れ物に来たドラッグをプラグインの子窓へ渡す。
+    dnd: DndRelay,
 }
 
 /// X server に掛けた passive grab 1 つ (keycode, 修飾の mask)。
@@ -272,6 +275,7 @@ impl X11 {
         let (root, root_visual, root_depth, background) =
             (screen.root, screen.root_visual, screen.root_depth, screen.black_pixel);
         let atoms = Atoms::new(&conn).map_err(|e| e.to_string())?.reply().map_err(|e| e.to_string())?;
+        let dnd = DndRelay::new(&conn).map_err(|e| e.to_string())?;
         let xinput = query_xinput(&conn);
         let detectable_repeat = request_detectable_auto_repeat(&conn);
         select_keyboard_changes(&conn);
@@ -293,6 +297,7 @@ impl X11 {
             detectable_repeat,
             key_grabs: RefCell::new(Vec::new()),
             editors: RefCell::new(Vec::new()),
+            dnd,
         })
     }
 
@@ -563,6 +568,7 @@ impl EditorWindow {
             x.conn.change_property32(PropMode::REPLACE, window, a.WM_PROTOCOLS, AtomEnum::ATOM, &[a.WM_DELETE_WINDOW])?;
             x.conn.change_property32(PropMode::REPLACE, window, a._NET_WM_PID, AtomEnum::CARDINAL, &[std::process::id()])?;
             x.conn.change_property8(PropMode::REPLACE, window, AtomEnum::WM_CLASS, AtomEnum::STRING, b"daw_plugin_host\0daw_01\0")?;
+            x.dnd.announce(&x.conn, window)?;
             match owner {
                 OwnerBinding::OwnedBy(owner_window) => {
                     let owner_window = u32::try_from(owner_window).unwrap_or(0);
@@ -904,6 +910,8 @@ fn handle_event(x: &X11, event: Event) {
                 && let Some(shared) = x.find(e.window)
             {
                 shared.close_requested.set(true);
+            } else if x.find(e.window).is_some() {
+                x.dnd.handle(&x.conn, x.root, &e);
             }
         }
         Event::MapNotify(e) => {

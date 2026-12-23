@@ -40,6 +40,8 @@ mod module_cache;
 #[cfg(windows)]
 mod editor_window;
 #[cfg(target_os = "linux")]
+mod editor_dnd_linux;
+#[cfg(target_os = "linux")]
 #[path = "editor_window_linux.rs"]
 mod editor_window;
 mod loop_wake;

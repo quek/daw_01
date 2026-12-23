@@ -114,7 +114,7 @@ pub(super) const MIN_BOTH_PANE_W: f32 =
 pub(super) const LAUNCH_BTN_W: f32 = 16.0;
 
 /// r.md #143: セルの ▶ を押せる範囲の幅 (px、縦はセルいっぱい)。[`layout::launch_hit_rect`]。
-pub(super) const LAUNCH_HIT_W: f32 = 20.0;
+pub(crate) const LAUNCH_HIT_W: f32 = 20.0;
 
 /// セル / シーン見出しの角丸 (px)。
 pub(super) const CELL_RADIUS: f32 = 3.0;

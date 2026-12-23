@@ -1421,7 +1421,7 @@ pub(crate) mod tests {
         let baked_path = dir.join("baked.wav");
         let engine = Arc::new(EngineShared::new());
         let project = Arc::new(ProjectShared::new(common::protocol::ProjectKey(1), 0));
-        let isolated = song.isolated_track(source.track_id).expect("isolated");
+        let isolated = song.isolated_clip(source).expect("isolated");
         let span = RenderSpan::RangeWarm { start_beat: window.0, end_beat: window.1 };
         let scope = RenderScope::PostFx;
         let max = common::process_data::MAX_FRAMES;
@@ -1437,7 +1437,7 @@ pub(crate) mod tests {
         let (_, content) = bounced.add_baked_audio(wav, window, clip.content_offset_beats);
         let content_id = bounced.alloc_content(common::model::ClipContent::Audio(content), "baked".into());
         let baked = common::model::Clip { content_id, ..clip };
-        bounced.place_bounce_with_fx(source, "FX".into(), baked).expect("placed");
+        bounced.place_bounce_with_fx(source.track_id, "FX".into(), vec![(source.clip_id, baked)]).expect("placed");
         bounced.enforce_edit_invariants();
         bounced
     }
@@ -1475,6 +1475,37 @@ pub(crate) mod tests {
             assert_same_sound(&case, &render_mix(&song, 1.0, 3.0), &render_mix(&bounced, 1.0, 3.0));
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// ランチャーのセルもアレンジのクリップと同じように焼ける: 撃ったセルを 2 周鳴らした mix が、焼いた後も同じ。
+    /// 焼いた音は新しいトラックの同じ列にセルとして入り、元が鳴っていれば鳴っている状態も引き継ぐ。アレンジには別の
+    /// 音 (曲頭から 4 拍、セルは 2 拍) を置いてあるので、アレンジを焼くと長さも音量も合わない。
+    #[test]
+    fn bounce_with_fx_of_a_cell_sounds_like_the_cell() {
+        use common::model::{AudioEvent, Clip, ClipContent, LaunchSettings, RowPlayback, SessionClip};
+        let dir = bounce_temp_dir("cell");
+        // Comp は掛けない: ループの 2 周目は、元なら 1 周目の GR を引き継ぎ、焼いた音なら頭から掛かり直す。
+        let (mut song, source) = bounce_source_song(&dir, 0.5, -0.6, false);
+        let mut quiet = song.content_by_key(source).expect("content").clone();
+        if let ClipContent::Audio(a) = &mut quiet {
+            a.events = vec![AudioEvent { gain_db: -20.0, ..a.events[0].clone() }];
+        }
+        let quiet = song.alloc_content(quiet, "arrangement".into());
+        let scene_id = song.push_scene();
+        let track = song.track_by_id_mut(source.track_id).expect("track");
+        let clip = Clip { start_beat: 0.0, ..track.clips.remove(0) };
+        track.place_clip(Clip { id: 0, length_beats: 4.0, content_id: quiet, ..clip.clone() });
+        track.put_session_clip(SessionClip { scene_id, clip, launch: LaunchSettings::default() });
+        track.launcher = RowPlayback::Launcher { clip_id: source.clip_id };
+        song.enforce_edit_invariants();
+
+        let bounced = bounce_with_fx(&song, source, &dir);
+        assert_same_sound("セル", &render_mix(&song, 0.0, 4.0), &render_mix(&bounced, 0.0, 4.0));
+        let placed = &bounced.tracks[1];
+        assert!(placed.clips.is_empty(), "アレンジには置かない");
+        assert_eq!(placed.session_clips.iter().map(|c| c.scene_id).collect::<Vec<_>>(), vec![scene_id]);
+        assert!(bounced.clip_by_key(source).expect("元のセル").muted);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 元トラックは mute せず焼いたクリップだけを mute するので、そのトラックを通るほかの音 (group の子 / 受けた send /

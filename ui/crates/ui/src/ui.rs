@@ -81,6 +81,8 @@ pub struct UiHost<M: ?Sized + 'static> {
     /// `frame()` が自動で次フレーム redraw を要求するので、利用者がこの値を query する
     /// 必要は **ない** (互換性のため公開しているだけ)。
     focus_changed_in_last_frame: bool,
+    /// [`UiHost::cancel_drag`] の予約 (次の `frame()` が消費する)。
+    cancel_drag_requested: bool,
     /// 直前の `frame()` で `Ui::request_ime` が呼ばれたときの cursor 領域。
     /// アプリは on_render の終わりにこの値を見て winit の `set_ime_cursor_area` /
     /// `set_ime_allowed` を呼ぶ。`None` のフレームでは IME を無効化する。
@@ -237,6 +239,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             control_font_size: DEFAULT_CONTROL_FONT_SIZE,
             state: HashMap::new(),
             focused: None,
+            cancel_drag_requested: false,
             focus_changed_in_last_frame: false,
             last_ime_request: None,
             last_text_document: None,
@@ -274,6 +277,12 @@ impl<M: ?Sized + 'static> UiHost<M> {
             wheel_claims: [Vec::new(), Vec::new()],
             _m: PhantomData,
         }
+    }
+
+    /// 進行中の drag を、次の `frame()` で「ボタンを押したまま Esc」と同じ形で取り消す
+    /// ([`Ui::drag_cancel_requested`])。OS のドラッグが窓の外で終わったときに使う。
+    pub fn cancel_drag(&mut self) {
+        self.cancel_drag_requested = true;
     }
 
     /// r.md #48: 有効な色パレットを差し替える。**変わったら `true`** を返すので、
@@ -602,11 +611,12 @@ impl<M: ?Sized + 'static> UiHost<M> {
         // には届かない — キャンセルしたいのはドラッグであって、選択や窓ではない。
         // 運搬中の札 (widget を跨ぐ drag) も同時に捨てる。
         // 右ボタンも同じ (r.md #162: ピアノロールの右ドラッグ削除)。
-        let drag_cancel = (pointer.primary_pressed || pointer.secondary_pressed)
+        let esc_while_pressed = (pointer.primary_pressed || pointer.secondary_pressed)
             && keyboard_events.iter().any(|ev| {
                 ev.physical_key == PhysicalKey::Escape
                     && matches!(ev.state, daw_ui_platform::ElementState::Pressed)
             });
+        let drag_cancel = std::mem::take(&mut self.cancel_drag_requested) || esc_while_pressed;
         if drag_cancel {
             keyboard_events.retain(|ev| ev.physical_key != PhysicalKey::Escape);
             self.drag_payload = None;

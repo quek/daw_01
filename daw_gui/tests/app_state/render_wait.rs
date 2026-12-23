@@ -128,8 +128,8 @@ fn 読み込み待ちの_bounce_は再生を妨げず_読み込み中の_plugin_
     let bounce = position(&msgs, |m| matches!(m, AudioCommand::BounceClipFxOnline { .. })).expect("Bounce が始まる");
     assert!(play < bounce, "預かった順に出す: {msgs:?}");
     assert!(app.cur.transport.pending_render.is_none());
-    let pending = app.cur.pipc.pending_clip_fx_bounce.as_ref().expect("焼いている");
-    assert_eq!(pending.label, "バウンス", "完了は Bounce を押した操作の名前で積む");
+    assert!(app.cur.pipc.pending_clip_fx_bounce.is_some(), "焼いている");
+    assert_eq!(app.cur.pipc.bounce_batch.as_ref().expect("Bounce の途中").label, "バウンス", "完了は Bounce を押した操作の名前で積む");
 }
 
 /// 読み込み待ちで預かった再生は、停止を押したら取り消す — 読み込みが後から確定しても (ここでは読み込み中の plugin を

@@ -19,6 +19,17 @@ function expectEq(actual, expected, label) {
   }
 }
 
+// 条件を満たす song になるまで待つ (焼き込みは非同期)。
+function waitSong(label, done) {
+  let snapshot = null;
+  for (let elapsed = 0; elapsed < 30000; elapsed += 200) {
+    snapshot = JSON.parse(daw.inspectSongJson());
+    if (done(snapshot)) return snapshot;
+    daw.sleepMs(200);
+  }
+  fail(label + " が終わらない");
+}
+
 const wavPath = daw.scriptArgs.wav;
 if (!wavPath) fail("--arg wav=<path> が渡っていない");
 
@@ -249,16 +260,7 @@ if (path1 === path2) {
 function glueTrack1AndWait(label) {
   daw.setTimeSelection(0.0, 4.0, JSON.stringify([1]));
   daw.dispatchGlue();
-  let snapshot = null;
-  let elapsed = 0;
-  while (elapsed < 30000) {
-    snapshot = JSON.parse(daw.inspectSongJson());
-    if (snapshot.tracks[0].clips.length === 1) break;
-    daw.sleepMs(200);
-    elapsed += 200;
-  }
-  expectEq(snapshot.tracks[0].clips.length, 1, label + " で Glue 後のクリップ数");
-  return snapshot;
+  return waitSong(label + " の Glue", (x) => x.tracks[0].clips.length === 1);
 }
 
 // 保存形の内蔵 device (`{"Native": {...}}`) で `kind` の組み込みを探す (r.md #129)。
@@ -360,17 +362,10 @@ expectSameLoudness(
 // (volume / pan) は焼かずに新しいトラックへ写す (`Song::place_bounce_with_fx`)。焼く段がフェーダーを含むと、写した
 // フェーダーでもう一度掛かる (pan 中央で -3 dB、volume 0.5 で -6 dB)。device チェーンを焼かないと Comp が消える。
 function bounceWithFxAndWait(label) {
+  // 選択に入っているクリップは全部焼かれるので、クリップ 1 だけを選んでおく。
+  daw.setTimeSelection(0.0, 2.0, JSON.stringify([1]));
   daw.dispatchBounceWithFx(JSON.stringify({ track_id: 1, clip_id: 1 }));
-  let snapshot = null;
-  let elapsed = 0;
-  while (elapsed < 30000) {
-    snapshot = JSON.parse(daw.inspectSongJson());
-    if (snapshot.tracks.length === 2) break;
-    daw.sleepMs(200);
-    elapsed += 200;
-  }
-  expectEq(snapshot.tracks.length, 2, label + " で Bounce 後のトラック数");
-  return snapshot;
+  return waitSong(label + " の Bounce", (x) => x.tracks.length === 2);
 }
 
 for (const [volume, pan] of [[1.0, 0.0], [1.0, -0.6], [0.5, 0.0]]) {
@@ -402,3 +397,53 @@ for (const [volume, pan] of [[1.0, 0.0], [1.0, -0.6], [0.5, 0.0]]) {
     fail(label + ": ピークが変わった: before=" + fxBefore.sample_peak_dbfs + " after=" + fxAfter.sample_peak_dbfs + "。" + hint);
   }
 }
+
+// ---- 11. ランチャーのセルの Bounce (with FX) も元と同じ音で鳴ること ----
+// 撃ったセル (2 拍ループ) を 2 周ぶん測る。アレンジを焼いてしまうと無音 (アレンジは空) になる。
+const withCell = JSON.parse(JSON.stringify(withComp));
+withCell.scenes = [{ id: 1 }];
+withCell.next_scene_id = 2;
+withCell.tracks[0].clips = [];
+withCell.tracks[0].session_clips = [
+  { scene_id: 1, clip: { id: 1, name: "cell", start_beat: 0.0, length_beats: 2.0, content_id: 1 } },
+];
+withCell.tracks[0].launcher = { Launcher: { clip_id: 1 } };
+daw.appLoadSongJson(JSON.stringify(withCell));
+daw.sleepMs(300);
+const cellBefore = JSON.parse(daw.analyzeLoudnessJson(0.0, 4.0, 60000));
+if (cellBefore.integrated_lufs === null) fail("セルの song が無音");
+s = bounceWithFxAndWait("セルの Bounce (with FX)");
+expectEq((s.tracks[1].clips || []).length, 0, "セルの Bounce はアレンジに置かない");
+expectEq(s.tracks[1].session_clips.length, 1, "セルの Bounce が置いたセル");
+expectEq(s.tracks[1].session_clips[0].scene_id, 1, "焼いたセルの列");
+expectSameLoudness(
+  cellBefore,
+  JSON.parse(daw.analyzeLoudnessJson(0.0, 4.0, 60000)),
+  "セルの Bounce (with FX)",
+  "セルではなくアレンジを焼いている / 主導権を写していない を疑う",
+);
+
+// ---- 12. 複数のクリップを選んだ Bounce は全部を焼き、1 回の undo で戻ること ----
+// リンクでない 2 クリップを選び、片方を対象に Bounce する (右クリックしたものが選択に入っている)。
+daw.appLoadSongJson(JSON.stringify(withComp));
+daw.sleepMs(300);
+const multiBefore = JSON.parse(daw.analyzeLoudnessJson(0.0, 4.0, 60000));
+daw.setTimeSelection(0.0, 4.0, JSON.stringify([1]));
+daw.dispatchBounceWithFx(JSON.stringify({ track_id: 1, clip_id: 2 }));
+s = waitSong("複数の Bounce (with FX)", (x) => x.tracks.length > 1);
+expectEq(s.tracks.length, 2, "同じトラックのクリップは 1 本の新しいトラックにまとまる");
+expectEq(s.tracks[1].clips.length, 2, "選んだクリップが全部焼ける");
+expectEq(s.tracks[0].clips.filter((c) => c.muted).length, 2, "元のクリップは全部 mute");
+expectSameLoudness(multiBefore, JSON.parse(daw.analyzeLoudnessJson(0.0, 4.0, 60000)), "複数の Bounce (with FX)", "");
+daw.appUndo();
+s = JSON.parse(daw.inspectSongJson());
+expectEq(s.tracks.length, 1, "1 回の undo で新しいトラックが消える");
+expectEq(s.tracks[0].clips.filter((c) => c.muted).length, 0, "1 回の undo で mute も戻る");
+
+daw.setTimeSelection(0.0, 4.0, JSON.stringify([1]));
+daw.dispatchBounceInPlace(JSON.stringify({ track_id: 1, clip_id: 1 }));
+s = waitSong("複数の Bounce In Place", (x) =>
+  x.tracks[0].clips.every((c) => x.clip_contents[String(c.content_id)].events[0].source_id !== 1),
+);
+expectEq(s.tracks[0].clips.length, 2, "In Place はクリップの数を変えない");
+expectSameLoudness(multiBefore, JSON.parse(daw.analyzeLoudnessJson(0.0, 4.0, 60000)), "複数の Bounce In Place", "");

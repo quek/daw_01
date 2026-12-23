@@ -302,7 +302,17 @@ fn dispatch_rename_key(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_active: bo
         return;
     }
     let arrangement = app.arrangement_shown();
-    if arrangement && let Some(clip) = app.selected_clip_ref() {
+    // セルを選んでいれば、最後に触った面 (見えていなければもう片方) のセルに入力欄を出す。
+    if app.has_live_launcher_cells() {
+        let last = app.cur.launcher.focus_pane;
+        let shown = [last, last.other()].into_iter().find(|p| app.launcher_pane_shown(*p));
+        if let (Some(pane), Some(clip)) = (shown, app.selected_clip_ref()) {
+            let surface = pane.surface();
+            let target = RenameTarget::Clip(clip);
+            ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::BeginRename { target, surface })));
+            return;
+        }
+    } else if arrangement && let Some(clip) = app.selected_clip_ref() {
         let target = RenameTarget::Clip(clip);
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
             app.handle_event(AppEvent::BeginRename { target, surface: RenameSurface::Header });

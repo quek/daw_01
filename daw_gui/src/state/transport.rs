@@ -28,8 +28,8 @@ pub enum PendingRender {
     Video { output_path: std::path::PathBuf, range_beats: Option<(f64, f64)>, opts: VideoExportOpts },
     /// 範囲ラウドネス解析 ([`crate::app::AppData::begin_loudness_analysis`])。
     Loudness { range: Option<(f64, f64)> },
-    /// Bounce In Place / with FX ([`crate::app::AppData::request_bounce`])。`label` = 発注した操作の履歴ラベル。
-    Bounce { target: common::model::ClipKey, mode: crate::app_types::BounceMode, label: &'static str },
+    /// Bounce In Place / with FX ([`crate::app::AppData::request_bounce`])。どう焼くかは `BounceBatch` が持つ。
+    Bounce { target: common::model::ClipKey },
     /// `J` の audio 焼き込み ([`crate::app::AppData::glue_selection`])。`sel` = `J` を押した時点の範囲。
     Glue { sel: common::model::TimeSelection, label: &'static str },
 }

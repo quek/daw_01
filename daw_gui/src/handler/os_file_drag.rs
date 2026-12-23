@@ -55,7 +55,11 @@ impl AppData {
             }
         }
         if paths.is_empty() {
-            self.ui_ephemeral.status_message = "ドラッグ: 渡せる素材ファイルがありません".to_owned();
+            // Wayland は動かし始めに毎回ここへ来る (窓の中の移動はそのまま続く) ので黙っている。
+            #[cfg(not(target_os = "linux"))]
+            {
+                self.ui_ephemeral.status_message = "ドラッグ: 渡せる素材ファイルがありません".to_owned();
+            }
             return;
         }
         self.ui_ephemeral.pending_os_file_drag = paths;

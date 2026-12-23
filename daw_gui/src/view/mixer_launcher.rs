@@ -395,7 +395,7 @@ fn draw_cell(
             send(ui, LauncherEvent::CreateCell { row, scene_index });
         }
         if col.takes_cells {
-            crate::view::launcher_bridge::cell_menu(ui, None, row, scene_index, r);
+            crate::view::launcher_bridge::cell_menu(app, ui, None, row, scene_index, r, crate::state::RenameSurface::Mixer);
         }
         return;
     };
@@ -443,7 +443,7 @@ fn draw_cell(
     if !ui.has_open_popups() && ui.take_double_click_in_rect(body).is_some() {
         send(ui, LauncherEvent::OpenCellEditor(key));
     }
-    crate::view::launcher_bridge::cell_menu(ui, Some(key), row, scene_index, r);
+    crate::view::launcher_bridge::cell_menu(app, ui, Some(key), row, scene_index, r, crate::state::RenameSurface::Mixer);
 }
 
 /// このフレームに掴んでいるセル (掴んだセル, ドラッグ)。行き先は全部の列を描いた後で決める

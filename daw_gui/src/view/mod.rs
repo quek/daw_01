@@ -32,6 +32,8 @@ pub mod shutdown_overlay;
 pub mod export_range_modal;
 /// r.md #157: 「コードを抽出…」の設定ダイアログ。
 pub mod chord_extract_modal;
+/// クリップの右クリックメニュー (アレンジのクリップとランチャーのセルで共通)。
+pub(crate) mod clip_menu;
 pub mod font_picker;
 /// r.md #87: クリップランチャーのキーボード操作と widget イベントの流し込み。
 pub mod launcher_keys;

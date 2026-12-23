@@ -59,7 +59,7 @@ exec scripts/wl_headless.sh bash -c '
     cargo test -p daw_plugin_host --test editor_shell_nested "$@" -- --ignored --test-threads=1
     # daw_gui 本体 (winit の Wayland backend) への外のアプリからの D&D。daw_gui を起動する検査なので、
     # 3 exe を揃えてある (make test-wayland の前提条件 build) のが前提。
-    cargo test -p daw_gui --test wayland_dnd -- --ignored --test-threads=1
+    cargo test -p daw_gui --features script --test wayland_dnd -- --ignored --test-threads=1
     cargo test -p daw_gui --test wayland_clipboard -- --ignored --test-threads=1
     cargo test -p daw_gui --test wayland_smoke -- --ignored --test-threads=1
 ' test_wayland "${surge[@]}"

@@ -1702,10 +1702,10 @@ impl AppData {
                 self.set_clip_audio_event_reversed(target, !cur);
             }
             AppEvent::BounceClipInPlace(target) => {
-                self.bounce_clip_in_place(target);
+                self.bounce_clips(target, BounceMode::InPlace);
             }
             AppEvent::BounceClipWithFx(target) => {
-                self.bounce_clip_with_fx(target);
+                self.bounce_clips(target, BounceMode::WithFx);
             }
             AppEvent::SetClipFadeBeatsBatch(entries) => {
                 for (target, edge, beats) in &entries {

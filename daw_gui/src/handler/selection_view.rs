@@ -254,6 +254,13 @@ impl AppData {
         self.cur.song_doc.song().clip_by_key(key).map(|_| key)
     }
 
+    /// クリップの右クリックメニューが効く相手: `target` が選択に入っていれば選択のクリップ全部、でなければ `target` だけ。
+    #[must_use]
+    pub(crate) fn clip_targets(&self, target: ClipKey) -> Vec<ClipKey> {
+        let selected = self.selected_clip_refs();
+        if selected.contains(&target) { selected } else { vec![target] }
+    }
+
     /// 対象 (代表) クリップ = **範囲の先頭に最も近い**交差クリップ ([`Self::selected_clips`] の先頭と同じ 1 本)。
     ///
     /// 旧「最後にクリックした anchor」 の後継。 選択の SSoT が範囲 1 本になったので

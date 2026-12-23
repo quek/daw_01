@@ -175,3 +175,32 @@ fn editor_becomes_a_child_of_the_daw_gui_main_window() {
         std::panic::resume_unwind(e);
     }
 }
+
+/// 外からエディタへのドラッグは、`XdndAware` を名乗るのが容れ物ではなく**埋め込まれた子窓**でも届く (Redux / JUCE の形)。
+/// プラグインの画面の役は、容れ物の子として出した試験用の X client。
+#[test]
+#[ignore = "make test-wayland"]
+fn a_drag_reaches_the_plugins_child_window() {
+    require_headless();
+    let vptr_bin = std::env::var("ES_VPTR").expect("ES_VPTR (scripts/test_wayland.sh)");
+    let client = std::path::Path::new(&vptr_bin).with_file_name("es_test_client");
+    let mut host = selftest(40);
+    host.expect("editor-selftest: attached", T);
+    wait_for(T, editor_view).expect("エディタの toplevel が出ない");
+    let xwayland = child_pids(host.child.id(), "Xwayland")[0];
+    let cmdline = std::fs::read_to_string(format!("/proc/{xwayland}/cmdline")).unwrap();
+    let display = cmdline.split('\0').find(|a| a.starts_with(':')).expect("Xwayland の display").to_owned();
+    let mut plugin = Proc::spawn(
+        Command::new(client)
+            .env("DISPLAY", display)
+            .args(["--child-of", "daw_plugin_host", "--size", "400x300", "--xdnd-target"]),
+    );
+    plugin.expect("MAPPED", T);
+
+    let file = std::path::PathBuf::from(std::env::var_os("WL_HEADLESS_DIR").unwrap()).join("sample.wav");
+    std::fs::write(&file, "x").unwrap();
+    let (ex, ey, ..) = float_at(EDITOR_APP_ID, 400, 100);
+    let (_source, grab) = dragon_source(&file, 20, 20);
+    drag(&vptr_bin, grab, (ex + 200, ey + 150));
+    assert_eq!(plugin.expect("DROP", T), format!("DROP file://{}", file.display()));
+}

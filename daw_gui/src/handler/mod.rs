@@ -11,6 +11,7 @@ pub mod automation_editor;
 pub mod automation_lanes;
 pub mod automation_points_clipboard;
 pub mod bounce;
+pub mod bounce_batch;
 /// r.md #129: `Q` の宛先 (Mixer 帯 / マスターパネルの hover → device / Limiter)。
 pub mod bypass_target;
 /// r.md #157: コードトラックの入口 (`AppEvent::Chord` / `ChordFollow` / `ChordTool`)。

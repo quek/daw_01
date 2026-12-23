@@ -64,8 +64,7 @@ impl AppData {
     /// クリップの右クリック「鳴る音で確定」: 対象は、右クリックしたクリップが選択に入っていれば選択の
     /// クリップ全部、でなければそのクリップだけ (ノートは全部。「コードを抽出…」と同じ読み方)。
     pub(crate) fn freeze_clip_pitch(&mut self, target: ClipKey) {
-        let selected = self.selected_clip_refs();
-        let keys = if selected.contains(&target) { selected } else { vec![target] };
+        let keys = self.clip_targets(target);
         let targets = keys
             .into_iter()
             .map(|k| FreezeTarget { track_id: k.track_id, clip_id: k.clip_id, note_ids: Vec::new() })

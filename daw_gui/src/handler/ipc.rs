@@ -260,14 +260,8 @@ impl AppData {
                 // 落とすと `ClipKey` が index の住所を持つことになり、 合成中に
                 // クリップが 1 つ増減しただけで bounce が別のクリップに当たる。
                 if let Some(p) = self.cur.pipc.pending_vocal_synth_bounce.take() {
-                    let key = ClipKey { track_id: p.track_id, clip_id: p.clip_id };
-                    match self.live_clip_key(key) {
-                        Some(target) => self.start_clip_bounce(target, p.mode, p.label),
-                        None => {
-                            self.ui_ephemeral.status_message =
-                                "Bounce: 対象クリップが消えたため中止しました".into();
-                        }
-                    }
+                    let started = self.start_clip_bounce(p.target);
+                    self.continue_bounce(started);
                     // r.md #130: 合成待ちの間は書いた音で送っていた。render に進めなかったら移調込みへ戻す
                     // (進んだなら焼いている間は書いた音のままなので差分キャッシュが何も送らない)。
                     self.sync_vocal_metadata();

@@ -266,7 +266,26 @@ impl AppData {
             .pending_glue_bake
             .iter()
             .flat_map(|p| p.jobs.iter().map(|j| j.out_path.as_path()));
-        bounce.into_iter().chain(glue)
+        let baked = self.cur.pipc.bounce_batch.iter().flat_map(|b| b.baked_paths());
+        bounce.into_iter().chain(baked).chain(glue)
+    }
+
+    /// 焼き終えた WAV `out` を、いま `source` が指す場所へ合わせる。bundle 相対の参照は、焼いている間に別のフォルダへ
+    /// Save As すると別の場所を指す (Save As が複製するのは song に載った参照だけ) ので、実体を移す。
+    pub(crate) fn settle_render_output(
+        &self,
+        out: &mut PathBuf,
+        source: &common::model::AudioSourcePath,
+    ) -> Result<(), String> {
+        let Some(now) = source.resolve(self.project_dir().as_deref()).filter(|p| p != out) else { return Ok(()) };
+        let moved = now
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            // 別の filesystem なら rename できない。
+            .and_then(|()| std::fs::rename(&*out, &now).or_else(|_| std::fs::copy(&*out, &now).map(drop)));
+        moved.map_err(|e| format!("焼いた WAV を {} へ移せません: {e}", now.display()))?;
+        *out = now;
+        Ok(())
     }
 
     /// [`Self::in_flight_render_paths`] のうち bundle 内のもの (project-relative)。

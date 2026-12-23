@@ -979,7 +979,7 @@ pub(super) fn commit_releases(
             if let Some((hit_key, _)) =
                 clip_hit(visible_tracks, press_tops, view, lanes, cx, cy, style.resize_handle_px)
             {
-                ui.push_edit({ let v_key = hit_key; Edit::mutate(move |app: &mut AppData| { if let Some(target) = live_clip_key(app, v_key) { app.handle_event(AppEvent::SelectClip { target, additive: false }); if app.is_audio_clip(target) { app.handle_event(AppEvent::OpenAudioEditor(target)); } else { app.show_piano_roll(); } } }) });
+                ui.push_edit({ let v_key = hit_key; Edit::mutate(move |app: &mut AppData| { if let Some(target) = live_clip_key(app, v_key) { app.open_arranged_clip(target); } }) });
             } else if let Some((pt_key, _)) = automation_point_at(
                 visible_tracks,
                 press_tops,

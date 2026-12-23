@@ -1123,41 +1123,22 @@ pub enum BounceMode {
     WithFx,
 }
 
+/// 描画中の 1 クリップ。どう焼くか・どの操作かは `BounceBatch` が持つ。
 #[derive(Debug, Clone)]
 pub struct PendingClipFxBounce {
-    /// In Place (同位置置換) か With FX (新トラック) か。
-    pub mode: BounceMode,
-    pub source_track: u32,
-    pub source_clip: u32,
-    /// 完了時に song を書き換える対象の stable id。 `source_track` / `source_clip`
-    /// は bounce 開始時の index で IPC echo の照合専用 — bounce 中の編集 (トラック
-    /// 削除 / 並べ替え / クリップ移動) で stale になり得るため、 song の書き換え
-    /// (WithFx の元トラック mute / InPlace の content 置換) はこちらで解決する。
-    pub source_track_id: u32,
-    pub source_content_id: common::model::ContentId,
+    pub source: ClipKey,
+    /// 焼き始めたときのクリップと中身。置くときに変わっていれば結果を捨てる (焼いた音が今の中身と違う)。
+    pub clip: common::model::Clip,
+    pub content: common::model::ClipContent,
+    pub clip_name: String,
     pub out_path: PathBuf,
     pub source_path: common::model::AudioSourcePath,
-    pub clip_name: String,
-    pub clip_length_beats: f64,
-    pub start_beat: f64,
-    /// r.md #44: bounce 元 clip の内容窓 offset。 bounce 結果 (single event) を
-    /// この位置に置くことで、窓 `[offset, offset + length)` と event が一致する。
-    pub content_offset_beats: f64,
-    /// bounce を発注した操作の履歴ラベル (完了を運ぶ IPC event の名前で積まない)。
-    pub label: &'static str,
 }
 
-/// 歌唱 bounce の合成待ち (`PrepareVocalSynth` → `VocalSynthReady`) の退避 entry。
-/// 待ち中の編集で clip index が動いても正しい clip へ bounce できるよう stable id
-/// で保持し、 `VocalSynthReady` 受信時に現在の `ClipKey` へ解決してから
-/// `start_clip_bounce` する。
+/// 歌唱 bounce の合成待ち (`PrepareVocalSynth` → `VocalSynthReady`)。
 #[derive(Debug, Clone, Copy)]
 pub struct PendingVocalSynthBounce {
-    pub track_id: u32,
-    pub clip_id: u32,
-    pub mode: BounceMode,
-    /// bounce を発注した操作の履歴ラベル ([`PendingClipFxBounce::label`] へ引き継ぐ)。
-    pub label: &'static str,
+    pub target: ClipKey,
 }
 
 /// `Z` キーの段階ズームが復元用に積む arrangement の view 状態スナップショット。

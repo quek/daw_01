@@ -146,6 +146,7 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     ("dispatchSplit", daw_dispatch_split, 1),
     ("dispatchGlue", daw_dispatch_glue, 0),
     ("dispatchBounceWithFx", daw_dispatch_bounce_with_fx, 1),
+    ("dispatchBounceInPlace", daw_dispatch_bounce_in_place, 1),
     ("dispatchRenameClip", daw_dispatch_rename_clip, 2),
     // ----- Phase 7 B5 Scale & Root API ------------------------------
     ("setScaleAtPlayhead", editing::daw_set_scale_at_playhead, 2),
@@ -1247,18 +1248,21 @@ fn daw_dispatch_glue(
 
 // Bounce (with FX): production のクリップ右クリック "Bounce (with FX)" と同じ AppEvent。
 // 完了 (新トラックの追加) は非同期なので、呼び手が `inspectSongJson` で待つ。
-fn daw_dispatch_bounce_with_fx(
-    _this: &JsValue,
-    args: &[JsValue],
-    ctx: &mut Context,
-) -> JsResult<JsValue> {
+fn daw_dispatch_bounce_with_fx(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    dispatch_clip_event("dispatchBounceWithFx", args, ctx, AppEvent::BounceClipWithFx)
+}
+
+/// 第 1 引数の `ClipKey` (JSON) を `event` にして流す。
+fn dispatch_clip_event(name: &str, args: &[JsValue], ctx: &mut Context, event: fn(ClipKey) -> AppEvent) -> JsResult<JsValue> {
     let ref_json = arg_to_string(args, 0, ctx)?;
-    let target: ClipKey = serde_json::from_str(&ref_json)
-        .map_err(|e| js_native(format!("dispatchBounceWithFx: parse: {e}")))?;
-    with_app(move |app, _side, _io| {
-        app.handle_event(AppEvent::BounceClipWithFx(target));
-    });
+    let target: ClipKey = serde_json::from_str(&ref_json).map_err(|e| js_native(format!("{name}: parse: {e}")))?;
+    with_app(move |app, _side, _io| app.handle_event(event(target)));
     Ok(JsValue::undefined())
+}
+
+// Bounce In Place: 同じく右クリックの "Bounce In Place"。
+fn daw_dispatch_bounce_in_place(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    dispatch_clip_event("dispatchBounceInPlace", args, ctx, AppEvent::BounceClipInPlace)
 }
 
 // clip rename: production の右クリック "Rename" / F2 と同じ AppEvent 列

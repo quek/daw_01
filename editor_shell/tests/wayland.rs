@@ -287,64 +287,6 @@ fn editor_shell_app_id() -> &'static str {
     "io.github.quek.daw_01.PluginEditor"
 }
 
-fn ops(list: &[(&str, i64, i64)]) -> Vec<String> {
-    let mut v = Vec::new();
-    for &(op, a, b) in list {
-        v.push(op.to_string());
-        v.push(a.to_string());
-        if op == "abs" {
-            v.push(b.to_string());
-        }
-    }
-    v
-}
-
-/// Wayland のドラッグ元 (dragon-drop、GTK3) を起こし、左上へ寄せる。返り値は掴む点 (画面の座標)。
-fn dragon_source(file: &std::path::Path) -> (Proc, (i64, i64)) {
-    let p = Proc::spawn(
-        Command::new("dragon-drop")
-            .env("GDK_BACKEND", "wayland")
-            .arg(file),
-    );
-    let find = || find_views(&sway_tree(), &|n| n["app_id"] == "dragon-drop").pop();
-    wait_for(T, find).expect("dragon-drop の窓が出ない");
-    let st = Command::new("swaymsg")
-        .args([
-            "-q",
-            "[app_id=\"dragon-drop\"] floating enable, move position 20 20",
-        ])
-        .status()
-        .unwrap();
-    assert!(st.success());
-    let v = wait_for(T, || find().filter(|v| rect(v).0 == 20)).expect("dragon-drop が動かない");
-    let (x, y, _, h) = rect(&v);
-    (p, (x + 50, y + h / 2))
-}
-
-/// `from` で押して `to` まで動かして離す。GTK が drag を始めるよう、押した後に少しずつ動かす。
-fn drag(from: (i64, i64), to: (i64, i64)) {
-    let mut o = ops(&[
-        ("abs", from.0, from.1),
-        ("sleep", 200, 0),
-        ("down", 272, 0),
-        ("sleep", 100, 0),
-    ]);
-    for i in 1..=6 {
-        let (x, y) = (
-            from.0 + (to.0 - from.0) * i / 6,
-            from.1 + (to.1 - from.1) * i / 6,
-        );
-        o.extend(ops(&[("abs", x, y), ("sleep", 120, 0)]));
-    }
-    o.extend(ops(&[
-        ("abs", to.0 + 3, to.1 + 3),
-        ("sleep", 300, 0),
-        ("up", 272, 0),
-        ("sleep", 300, 0),
-    ]));
-    vptr(VPTR, &o);
-}
-
 fn drop_file() -> std::path::PathBuf {
     let p = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("wayland")
@@ -366,8 +308,8 @@ fn wayland_drag_drops_uri_list_on_x_window() {
     h.expect("READY", T);
     h.expect("MAPPED", T);
     let (x, y, w, hh) = rect(&wait_view_titled("xdnd", T));
-    let (_src, grab) = dragon_source(&file);
-    drag(grab, (x + w / 2, y + hh / 2));
+    let (_src, grab) = dragon_source(&file, 20, 20);
+    drag(VPTR, grab, (x + w / 2, y + hh / 2));
     // GTK は move 用の `DELETE` も並べる。
     let enter = h.expect("XDND_ENTER", T);
     assert!(
@@ -416,10 +358,10 @@ fn wayland_drag_failures_keep_parent_connection() {
     let reject = place("reject", 100, 300);
     let plain = place("plain", 480, 300);
     let accept = place("accept", 860, 300);
-    let (_src, grab) = dragon_source(&file);
-    drag(grab, reject);
+    let (_src, grab) = dragon_source(&file, 20, 20);
+    drag(VPTR, grab, reject);
     h.expect("XDND_DROP_REJECTED", T);
-    drag(grab, plain);
+    drag(VPTR, grab, plain);
     // 落とさずに戻る: accept の窓の上を通ってドラッグ元へ戻して離す。
     let mut o = ops(&[
         ("abs", grab.0, grab.1),
@@ -439,7 +381,7 @@ fn wayland_drag_failures_keep_parent_connection() {
     o.extend(ops(&[("up", 272, 0), ("sleep", 300, 0)]));
     vptr(VPTR, &o);
     h.expect("XDND_LEAVE", T);
-    drag(grab, accept);
+    drag(VPTR, grab, accept);
     assert_eq!(
         h.expect("DROP", T),
         format!("DROP file://{}", file.display())
@@ -452,29 +394,6 @@ fn wayland_drag_failures_keep_parent_connection() {
         Some(0),
         "wl-shell が途中で終わった (接続 B の致命的なエラー?)"
     );
-}
-
-/// Wayland の落とし先 (dragon-drop --target、GTK3)。出力は `--print-path` で stdout へ。
-fn dragon_target(x: i64, y: i64) -> (Proc, (i64, i64)) {
-    let p = Proc::spawn(
-        Command::new("dragon-drop")
-            .env("GDK_BACKEND", "wayland")
-            .args(["--target", "--print-path"]),
-    );
-    let find = || find_views(&sway_tree(), &|n| n["app_id"] == "dragon-drop").pop();
-    wait_for(T, find).expect("dragon-drop (target) の窓が出ない");
-    let st = Command::new("swaymsg")
-        .args([
-            "-q",
-            &format!("[app_id=\"dragon-drop\"] floating enable, move position {x} {y}"),
-        ])
-        .status()
-        .unwrap();
-    assert!(st.success());
-    let v =
-        wait_for(T, || find().filter(|v| rect(v).0 == x)).expect("dragon-drop (target) が動かない");
-    let (vx, vy, vw, vh) = rect(&v);
-    (p, (vx + vw / 2, vy + vh / 2))
 }
 
 /// エディタ (X) → 外 (Wayland): X のプラグインの drag が、窓の外へ出た時点で親の drag に渡り、Wayland の落とし先に
@@ -495,7 +414,7 @@ fn x_drag_is_handed_off_to_a_wayland_target() {
     .expect("X の drag 元");
     let (x, y, w, hh) = rect(&src);
     let (mut target, to) = dragon_target(900, 600);
-    drag((x + 50, y + hh / 2), to);
+    drag(VPTR, (x + 50, y + hh / 2), to);
     let got = target.expect("/", T);
     assert_eq!(got, file.display().to_string());
     let _ = w;
@@ -519,7 +438,7 @@ fn x_drag_released_over_nothing_keeps_parent_connection() {
     let (x, y, _, hh) = rect(&src);
     let grab = (x + 50, y + hh / 2);
     // 何もない所 (窓の外) で離す。
-    drag(grab, (1200, 100));
+    drag(VPTR, grab, (1200, 100));
     std::thread::sleep(Duration::from_millis(500));
     assert!(
         h.child.try_wait().unwrap().is_none(),
@@ -527,7 +446,7 @@ fn x_drag_released_over_nothing_keeps_parent_connection() {
     );
     // その後、受け手へ落とせる。
     let (mut target, to) = dragon_target(900, 600);
-    drag(grab, to);
+    drag(VPTR, grab, to);
     assert_eq!(target.expect("/", T), file.display().to_string());
 }
 

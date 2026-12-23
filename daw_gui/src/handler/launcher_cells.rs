@@ -238,10 +238,22 @@ impl AppData {
         self.select_launcher_cell(cell, SelectModifier::Single, self.cur.launcher.focus_pane);
         match cell {
             LauncherCellKey::Lane(key) => self.open_automation_editor(key),
-            LauncherCellKey::Track(key) if self.is_audio_clip(key) => {
-                self.handle_event(AppEvent::OpenAudioEditor(key));
-            }
-            LauncherCellKey::Track(_) => self.show_piano_roll(),
+            LauncherCellKey::Track(key) => self.open_clip_editor(key),
+        }
+    }
+
+    /// アレンジのクリップのダブルクリック / メニューの「エディタで開く」: 選択してからその編集面を開く。
+    pub(crate) fn open_arranged_clip(&mut self, key: ClipKey) {
+        self.handle_event(AppEvent::SelectClip { target: key, additive: false });
+        self.open_clip_editor(key);
+    }
+
+    /// 中身の種類に合う編集面 (選択は呼び手が済ませる)。
+    fn open_clip_editor(&mut self, key: ClipKey) {
+        if self.is_audio_clip(key) {
+            self.handle_event(AppEvent::OpenAudioEditor(key));
+        } else {
+            self.show_piano_roll();
         }
     }
 
@@ -775,7 +787,7 @@ pub(crate) fn row_accepts(cell_is_track_row: bool, row: LauncherRow) -> bool {
 /// 生存確認はこの 1 本だけを通す — 「アレンジのクリップにも居ればよい」 と
 /// 緩めると、セルをアレンジのレーンへ運んだ (= セルは消えてクリップになった) 後も
 /// 選択にセル key が残り、インスペクタが存在しないセルのローンチ設定を出す。
-fn cell_exists(song: &Song, cell: LauncherCellKey) -> bool {
+pub(crate) fn cell_exists(song: &Song, cell: LauncherCellKey) -> bool {
     scene_of(song, cell).is_some()
 }
 

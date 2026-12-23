@@ -282,21 +282,15 @@ fn 取り寄せが終わらなければ_undo_は適用しない() {
 
 /// クリップの bounce を 1 本走らせている状態にする (engine の offline render を占有 = Song の凍結中)。
 fn start_bounce(app: &mut AppData) {
-    use daw_gui::app_types::{BounceMode, PendingClipFxBounce};
-    let source_track_id = app.cur.song_doc.song().tracks[0].id;
-    app.cur.pipc.pending_clip_fx_bounce = Some(PendingClipFxBounce {
-        mode: BounceMode::InPlace,
-        source_track: 0,
-        source_clip: 0,
-        source_track_id,
-        source_content_id: 0,
+    use common::model::{AudioContent, Clip, ClipContent, ClipKey};
+    let track_id = app.cur.song_doc.song().tracks[0].id;
+    app.cur.pipc.pending_clip_fx_bounce = Some(daw_gui::app_types::PendingClipFxBounce {
+        source: ClipKey { track_id, clip_id: 0 },
+        clip: Clip::default(),
+        content: ClipContent::Audio(AudioContent::default()),
+        clip_name: String::new(),
         out_path: std::path::PathBuf::new(),
         source_path: common::model::AudioSourcePath::Generated { id: 1 },
-        clip_name: String::new(),
-        clip_length_beats: 1.0,
-        start_beat: 0.0,
-        content_offset_beats: 0.0,
-        label: "バウンス",
     });
 }
 

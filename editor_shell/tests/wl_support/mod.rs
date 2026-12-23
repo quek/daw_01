@@ -195,3 +195,67 @@ pub fn alive(pid: u32) -> bool {
     std::path::Path::new(&format!("/proc/{pid}")).exists()
         && !std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.contains(") Z "))
 }
+
+/// `es_vptr` の引数 (`abs` だけ 2 引数)。
+pub fn ops(list: &[(&str, i64, i64)]) -> Vec<String> {
+    let mut v = Vec::new();
+    for &(op, a, b) in list {
+        v.push(op.to_string());
+        v.push(a.to_string());
+        if op == "abs" {
+            v.push(b.to_string());
+        }
+    }
+    v
+}
+
+/// `from` で押して `to` まで動かして離す。GTK が drag を始めるよう、押した後に少しずつ動かす。
+pub fn drag(vptr_bin: &str, from: (i64, i64), to: (i64, i64)) {
+    let mut o = ops(&[
+        ("abs", from.0, from.1),
+        ("sleep", 200, 0),
+        ("down", 272, 0),
+        ("sleep", 100, 0),
+    ]);
+    for i in 1..=6 {
+        let (x, y) = (
+            from.0 + (to.0 - from.0) * i / 6,
+            from.1 + (to.1 - from.1) * i / 6,
+        );
+        o.extend(ops(&[("abs", x, y), ("sleep", 120, 0)]));
+    }
+    o.extend(ops(&[
+        ("abs", to.0 + 3, to.1 + 3),
+        ("sleep", 300, 0),
+        ("up", 272, 0),
+        ("sleep", 300, 0),
+    ]));
+    vptr(vptr_bin, &o);
+}
+
+/// app_id が `app_id` の窓を浮かせて (`x`, `y`) へ動かし、動いた後の矩形を返す。
+pub fn float_at(app_id: &str, x: i64, y: i64) -> (i64, i64, i64, i64) {
+    let timeout = Duration::from_secs(20);
+    let find = || find_views(&sway_tree(), &|n| n["app_id"] == app_id).pop();
+    wait_for(timeout, find).unwrap_or_else(|| panic!("{app_id} の窓が出ない"));
+    let command = format!("[app_id=\"{app_id}\"] floating enable, move position {x} {y}");
+    let st = Command::new("swaymsg").args(["-q", &command]).status().unwrap();
+    assert!(st.success());
+    let view = wait_for(timeout, || find().filter(|v| rect(v).0 == x));
+    rect(&view.unwrap_or_else(|| panic!("{app_id} が動かない")))
+}
+
+/// Wayland のドラッグ元 (dragon-drop、GTK3) を起こして (`x`, `y`) へ寄せる。返り値は掴む点 (画面の座標)。
+pub fn dragon_source(file: &std::path::Path, x: i64, y: i64) -> (Proc, (i64, i64)) {
+    let p = Proc::spawn(Command::new("dragon-drop").env("GDK_BACKEND", "wayland").arg(file));
+    let (x, y, _, h) = float_at("dragon-drop", x, y);
+    (p, (x + 50, y + h / 2))
+}
+
+/// Wayland の落とし先 (dragon-drop --target、GTK3)。出力は `--print-path` で stdout へ。
+pub fn dragon_target(x: i64, y: i64) -> (Proc, (i64, i64)) {
+    let args = ["--target", "--print-path"];
+    let p = Proc::spawn(Command::new("dragon-drop").env("GDK_BACKEND", "wayland").args(args));
+    let (x, y, w, h) = float_at("dragon-drop", x, y);
+    (p, (x + w / 2, y + h / 2))
+}

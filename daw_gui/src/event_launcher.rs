@@ -76,6 +76,24 @@ pub enum LauncherPane {
 }
 
 impl LauncherPane {
+    /// 改名の入力欄などを出す面。
+    #[must_use]
+    pub fn surface(self) -> crate::state::RenameSurface {
+        match self {
+            Self::Band => crate::state::RenameSurface::Header,
+            Self::Mixer => crate::state::RenameSurface::Mixer,
+        }
+    }
+
+    /// [`Self::surface`] の逆。
+    #[must_use]
+    pub fn of_surface(surface: crate::state::RenameSurface) -> Self {
+        match surface {
+            crate::state::RenameSurface::Header => Self::Band,
+            crate::state::RenameSurface::Mixer => Self::Mixer,
+        }
+    }
+
     /// もう片方の面。
     #[must_use]
     pub fn other(self) -> Self {

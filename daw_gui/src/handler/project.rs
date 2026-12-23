@@ -130,12 +130,11 @@ impl AppData {
         // 進行中 bounce / Glue の焼き込みの完了通知を新 project に適用しない
         // (放置すると、前の曲の選択拍で新しい曲のクリップが削除され、前の曲の音を
         // 指すクリップが置かれる = 開いた直後の曲が黙って壊れる)。
-        self.cur.pipc.pending_clip_fx_bounce = None;
-        self.cur.pipc.pending_vocal_synth_bounce = None;
         // 読み込み待ちで預かった描画も前の曲のもの (前の曲の clip / 範囲 / 書き出し先)。まだ何も始めていないので捨てる。
         if let Some(render) = self.cur.transport.pending_render.take() {
             self.ui_ephemeral.status_message = format!("プロジェクトを切り替えたので{}を中止しました", render.name());
         }
+        self.abort_bounce();
         if self.cur.pipc.pending_glue_bake.is_some() {
             self.abort_glue_bake(
                 "プロジェクトを切り替えたので Glue の焼き込みを中止しました".into(),

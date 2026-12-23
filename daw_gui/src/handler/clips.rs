@@ -176,10 +176,7 @@ impl AppData {
     /// まとめて 1 undo step。 既に全て独立なら `edit_song_checked` の no-op 検出で
     /// dirty 化しない。
     pub(crate) fn make_clip_unique(&mut self, target: ClipKey) {
-        // 対象集合: 複数選択があれば選択全体を、 無ければ右クリックした clip 単体を
-        // 独立化する (Auto-Fade / Auto-Crossfade と同じ「選択集合に効く」idiom)。
-        let selected = self.selected_clip_refs();
-        let targets: Vec<ClipKey> = if selected.is_empty() { vec![target] } else { selected };
+        let targets = self.clip_targets(target);
         // status message 用: 「他と共有していて独立化される」clip 数を編集前に数える。
         // (逐次 fork では共有群の最後の 1 つは fork せず独立になるので、 fork 回数だと
         // 1 つ少なく報告してしまう。 元の refcount で「独立化される clip」を数える。)
