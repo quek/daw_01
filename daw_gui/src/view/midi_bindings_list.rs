@@ -1,7 +1,7 @@
 //! MIDI Learn の割り当て一覧。トランスポートの「Learn」ボタンを右クリックすると、その直下に
 //! `Song::midi_bindings` を 1 行ずつ出す (入力 / チャンネル / 宛先の言葉と、その 1 件を消す ×)。
 //!
-//! `open_overlay` (`chord_popup` / `resource_monitor` と同じ) なので、開いている間も再生と shortcut は
+//! `open_overlay` (`chord_popup` と同じ) なので、開いている間も再生と shortcut は
 //! 背景に通り、背景への click は通さない。外クリック / Esc / Learn の上のもう 1 度の右クリックで閉じる
 //! ([`ListState`])。開閉は daw-ui の popup 状態だけが持つ (Song にも session にも載せない — 見方の都合)。
 

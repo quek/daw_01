@@ -15,7 +15,7 @@ use common::model::{Song, Track};
 use crate::graph::BufRef;
 use crate::graph::program::{ChainProgram, ChainScratch, ParallelScratch};
 use crate::graph::schedule::MASTER_OWNER;
-use crate::mixer::TrackScratch;
+use crate::mixer::TrackOut;
 
 /// Resolve a tap `BufRef` (PostFader / PostFx / PreFx / chain / Parallel) to its
 /// `(L, R)` buffers. Returns `None` for a non-tap `BufRef` or out-of-range
@@ -25,7 +25,7 @@ use crate::mixer::TrackScratch;
 /// 読む資源だけを借りる — `graph::step::RenderCtx`)。
 pub(super) fn resolve_tap<'a>(
     src: BufRef,
-    scratch: impl FnOnce(u32) -> Option<&'a TrackScratch>,
+    scratch: impl FnOnce(u32) -> Option<&'a TrackOut>,
     // r.md #110: chain / Parallel 入力の tap は program の scratch から引く。
     program: impl FnOnce(u32) -> Option<&'a ChainProgram>,
 ) -> Option<(&'a [f32], &'a [f32])> {
@@ -62,7 +62,7 @@ pub(super) fn program_tap_owner(src: BufRef) -> Option<u32> {
 }
 
 /// track scratch 系の tap (PostFader / PostFx / PreFx) の信号 (`s` = その track の scratch)。
-pub(super) fn resolve_scratch_tap(s: &TrackScratch, src: BufRef) -> Option<(&[f32], &[f32])> {
+pub(super) fn resolve_scratch_tap(s: &TrackOut, src: BufRef) -> Option<(&[f32], &[f32])> {
     Some(match src {
         BufRef::TrackScratch(_) => (s.track_l.as_slice(), s.track_r.as_slice()),
         BufRef::PreFaderScratch(_) => (s.pre_fader_l.as_slice(), s.pre_fader_r.as_slice()),
@@ -105,7 +105,7 @@ pub(super) fn resolve_program_tap<'a>(
 /// stale samples from a previous buffer don't leak. `scratch(i)` は src の scratch を引く
 /// (`target_idx` 自身は引かない)。
 pub(super) fn mix_into<'a>(
-    target: &mut TrackScratch,
+    target: &mut TrackOut,
     target_idx: u32,
     srcs: &[(BufRef, f32)],
     n: usize,
@@ -114,7 +114,7 @@ pub(super) fn mix_into<'a>(
     // group-with-instrument: keep the instrument's own main output written by
     // the pass-1 prefix before summing the children).
     clear: bool,
-    scratch: impl Fn(u32) -> Option<&'a TrackScratch>,
+    scratch: impl Fn(u32) -> Option<&'a TrackOut>,
 ) {
     let n = n.min(target.track_l.len()).min(target.track_r.len());
     if clear {
@@ -150,7 +150,7 @@ pub(super) fn mix_into_master<'a>(
     master_l: &mut [f32],
     master_r: &mut [f32],
     n: usize,
-    scratch: impl Fn(u32) -> Option<&'a TrackScratch>,
+    scratch: impl Fn(u32) -> Option<&'a TrackOut>,
 ) {
     let n = n.min(master_l.len()).min(master_r.len());
     for (src, gain) in srcs {
@@ -184,9 +184,9 @@ pub(super) fn mix_into_master<'a>(
 /// `SendGain` automation apply without recompiling.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn mix_send_into(
-    dst_scratch: &mut TrackScratch,
+    dst_scratch: &mut TrackOut,
     dst_idx: u32,
-    src_scratch: &TrackScratch,
+    src_scratch: &TrackOut,
     pre_fader: bool,
     song: &Song,
     // `song` と同じ snapshot の索引 (send と SendGain の lane を引く)。

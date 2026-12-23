@@ -247,7 +247,6 @@ FN-NESTING | daw_plugin_host/src/plugin_scan.rs::scan_system                    
 #    いつ消えるか: **未起票**。#76 の完了報告でユーザーへ起票を提案する。
 FN-NESTING | daw_audio/src/audio_clip_renderer.rs::render_audio_events    | 9/64 | audio graph。未起票
 FN-NESTING | daw_audio/src/sequencer.rs::collect_events_for_buffer        | 7/6 | audio graph。未起票
-FN-NESTING | daw_audio/src/engine.rs::ProjectRt::render_buffer          | 7/22 | audio graph。未起票。 r.md #129 (プロジェクトタブ) で `LocalState::process_buffer` → `ProjectRt::render_buffer` に改名 (デバイス側の加算は `DeviceRt::process_buffer` へ分離、28 → 22)。
 
 # 7. 映像 / メディアパイプライン (GPU 効果チェイン / デコード / 立ち絵合成 / preview)。
 #    `for source` → `for pass` → `if 有効` → `for param` と下がる。

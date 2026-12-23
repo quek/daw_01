@@ -156,7 +156,7 @@ pub fn executable_tracks(song: &Song, loading_devices: &LoadingDevices, scope: R
 /// 呼び出し元は `main.rs` の publish 経路 (receive スレッド) と `export.rs`
 /// のみ。 RT パス (audio callback) は wait-free SPSC (`rtrb`) 経由に
 /// pre-compiled な `RtBundle` を pop して swap-in するだけで、 この alloc は
-/// RT から完全に消えている (`LocalState::refresh_bundle` 参照)。
+/// RT から完全に消えている (`ProjectRt::install_bundle` 参照)。
 ///
 /// `scope` = どの処理段を通すか (live / 書き出しは `RenderScope::Mix`)。通さない段は program の形で表す
 /// (device の op を出さない / Parallel の混ぜ方 / `ChainProgram::fader` / `Schedule::master_stage`) ので、
@@ -248,6 +248,7 @@ pub fn compile_schedule(
         delay_lines: compensated.delay_lines,
         delay_keys: compensated.delay_keys,
         input_delay_per_track,
+        follower_hists: follower_slots.iter().map(|_| Default::default()).collect(),
         follower_slots,
         follower_keys,
         track_programs: built.into_iter().map(|b| b.program).collect(),
@@ -262,8 +263,10 @@ pub fn compile_schedule(
         master_limiter_latency,
         master_stage: scope.master(),
         state_keys: Default::default(),
+        meter_bufs: Vec::new(),
     };
     schedule.index_state_keys();
+    schedule.reserve_meter_bufs();
     Ok(schedule)
 }
 

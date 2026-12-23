@@ -1,5 +1,4 @@
-//! 先読みの検査。描画スレッドは起こさず、「コールバック 1 回 → 描画スレッドが起きて 1 回分の仕事」を同じスレッドで
-//! 交互に回す (本番の順序と同じで、決定的)。
+//! デバイスのコールバック 1 回ぶんの検査。先読みするときは本物の worker pool に手を流す。
 
 use std::collections::HashMap;
 
@@ -22,8 +21,7 @@ const CH: usize = 2;
 const KEY: ProjectKey = ProjectKey(1);
 
 struct Rig {
-    stage: OutputStage,
-    worker: RenderThread,
+    renderer: OutputRenderer,
     bridge: Arc<AudioBridgeHandle>,
     shared: Arc<SharedState>,
     project: Arc<ProjectShared>,
@@ -41,7 +39,12 @@ fn rig(tag: &str, ahead: bool) -> Rig {
     let (_cmd_tx, cmd_rx) = EngineCommandSender::channel();
     let (mut project_tx, project_rx) = rtrb::RingBuffer::new(8);
     let (project_recycle_tx, project_recycle_rx) = rtrb::RingBuffer::new(8);
-    let (device_tx, device_rx) = rtrb::RingBuffer::new(4);
+    let (mut device_tx, device_rx) = rtrb::RingBuffer::new(4);
+    let worker_bridge =
+        common::worker_bridge::WorkerBridgeHandle::create(&format!("daw01_test_ahead_wb_{tag}_{pid}")).unwrap();
+    let pool = crate::audio_worker::AudioWorkerPool::new(3).unwrap();
+    let worker = Arc::new(crate::engine::WorkerRig::new(Some(pool), Vec::new(), 3, worker_bridge));
+    device_tx.push(crate::engine::DeviceBundle { worker: Some(worker), sampler: None }).ok().unwrap();
     let (device_recycle_tx, device_recycle_rx) = rtrb::RingBuffer::new(4);
     std::mem::forget((project_recycle_rx, device_tx, device_recycle_rx));
     let local = DeviceRt::new(
@@ -92,13 +95,9 @@ fn rig(tag: &str, ahead: bool) -> Rig {
         device_scope,
         SR,
         CH,
-        // 入力の無いデバイス。
-        crate::device::monitor::monitor_pair(common::audio_device::ChannelRange::default(), 1).1,
     );
-    let (stage, worker) = OutputStage::new(renderer);
     Rig {
-        stage,
-        worker,
+        renderer,
         bridge,
         shared,
         project,
@@ -146,15 +145,12 @@ fn bundle(song: &Arc<Song>) -> RtBundle {
 }
 
 impl Rig {
-    /// コールバック 1 回と、それに起こされた描画スレッドの 1 回分。
+    /// コールバック 1 回。検査は実時間より速く回すので、先読みの手が終わるのを待ってから次へ進む。
     fn cycle(&mut self) {
-        self.stage.on_callback(&mut self.buf, self.device_frame);
+        let input = InputBlock::new(&[], 0, self.buf.len() / CH, Default::default(), self.device_frame);
+        self.renderer.render(&mut self.buf, input);
         self.device_frame += FRAMES as u64;
-        self.worker.step();
-    }
-
-    fn renderer_on_callback(&self) -> bool {
-        self.stage.inline.is_some()
+        std::thread::sleep(std::time::Duration::from_micros(300));
     }
 
     fn published_playhead(&self) -> u64 {
@@ -178,7 +174,6 @@ fn second_click_offset(ahead: bool) -> i64 {
     for _ in 0..4 {
         r.cycle();
     }
-    assert_eq!(r.renderer_on_callback(), !ahead, "停止中なので望みどおりの描き手になっている");
     r.play();
     // 渡した音を並べる (L だけ)。クリックの頭 = 1000 サンプル以上の無音の後の最初の非ゼロ。
     let mut silent_run = usize::MAX;
@@ -213,54 +208,73 @@ fn 先読みしても再生位置は渡している音と揃う() {
     let off = second_click_offset(false);
     let on = second_click_offset(true);
     assert!((0..=2).contains(&off), "先読みしないとき再生位置はコールバックの末尾 (クリックの立ち上がりの丸め込み): {off}");
-    assert_eq!(on, off, "先読みでもずれない (2 周期分を遅らせて publish している)");
+    assert_eq!(on, off, "先読みでもずれない (出すブロックの位置を publish している)");
 }
 
-/// 描き手の切り替えは停止中だけ。再生中に設定を変えても次の停止まで待ち、止まったら替わる。戻すときは描き溜めを出し切る。
+/// 先読みは再生中に切り替えても音も位置も途切れない (溜めてある分から順に出す)。
 #[test]
-fn 描き手は停止中にだけ替わる() {
+fn 先読みは再生中に切り替えても位置が跳ばない() {
     let mut r = rig("switch", false);
     for _ in 0..4 {
         r.cycle();
     }
-    assert!(r.renderer_on_callback());
     r.play();
     for _ in 0..4 {
         r.cycle();
     }
-    r.shared.render_ahead_wanted.store(true, Ordering::Release);
-    for _ in 0..20 {
-        r.cycle();
-        assert!(r.renderer_on_callback(), "再生中は替えない");
+    let mut last = r.published_playhead();
+    for ahead in [true, false, true] {
+        r.shared.render_ahead_wanted.store(ahead, Ordering::Release);
+        for _ in 0..20 {
+            r.cycle();
+            let now = r.published_playhead();
+            assert_eq!(now, last + FRAMES as u64, "先読み {ahead} へ替えた");
+            last = now;
+        }
     }
-    r.stop();
-    for _ in 0..4 {
-        r.cycle();
-    }
-    assert!(!r.renderer_on_callback(), "止まったら描画スレッドへ渡る");
-
-    r.play();
-    for _ in 0..4 {
-        r.cycle();
-    }
-    r.shared.render_ahead_wanted.store(false, Ordering::Release);
-    for _ in 0..20 {
-        r.cycle();
-        assert!(!r.renderer_on_callback(), "再生中は替えない");
-    }
-    r.stop();
-    for _ in 0..(RENDER_AHEAD_PERIODS + 2) {
-        r.cycle();
-    }
-    assert!(r.renderer_on_callback(), "止まったらコールバックへ戻る");
-    assert!(r.stage.cons.is_empty(), "描き溜めは出し切ってから自分で描く");
 }
 
-/// コールバックと描画スレッドの 1 回分は、先読みの有無・切り替えを含めて確保も解放もしない
+/// 止めたら描き溜めを捨て、聞こえていた所のすぐ後で止まる (先に計画した位置まで進まない)。seek も同じで、
+/// 次に聞こえるのは飛び先から。
+#[test]
+fn 先読み中の停止と_seek_は聞こえている位置で効く() {
+    let mut r = rig("stop", true);
+    for _ in 0..4 {
+        r.cycle();
+    }
+    r.play();
+    for _ in 0..60 {
+        r.cycle();
+    }
+    let heard = r.published_playhead();
+    assert!(r.project.playhead.load(Ordering::Acquire) > heard + 4 * FRAMES as u64, "前提: 先まで描き溜めている");
+    r.stop();
+    for _ in 0..8 {
+        r.cycle();
+    }
+    assert_eq!(r.published_playhead(), heard + FRAMES as u64, "fade-out の 1 ブロックだけ進んで止まる");
+    assert_eq!(r.project.playhead.load(Ordering::Acquire), heard + FRAMES as u64);
+
+    r.play();
+    for _ in 0..60 {
+        r.cycle();
+    }
+    r.project.pending_seek.store(1_000_000, Ordering::Release);
+    let mut seen = Vec::new();
+    for _ in 0..60 {
+        r.cycle();
+        seen.push(r.published_playhead());
+    }
+    let first = seen.iter().position(|&p| p >= 1_000_000).expect("飛ばない");
+    assert_eq!(seen[first], 1_000_000 + FRAMES as u64, "飛び先の頭から聞こえる");
+    assert!(seen[first..].windows(2).all(|w| w[1] == w[0] + FRAMES as u64), "飛んだ後は途切れない: {seen:?}");
+}
+
+/// コールバックは、先読みの有無・切り替え・停止と再開を含めて確保も解放もしない
 /// (`cargo test -p daw_audio --features rt-assert`)。
 #[cfg(feature = "rt-assert")]
 #[test]
-fn コールバックと描画スレッドは確保しない() {
+fn コールバックは確保しない() {
     let mut r = rig("rt", true);
     // 初回の便の取り込みなどの温まりは検査の外。
     for _ in 0..8 {
@@ -271,27 +285,16 @@ fn コールバックと描画スレッドは確保しない() {
         r.cycle();
     }
     assert_no_alloc::assert_no_alloc(|| {
-        for _ in 0..50 {
-            r.cycle();
-        }
-        r.stop();
-        r.shared.render_ahead_wanted.store(false, Ordering::Release);
-        for _ in 0..8 {
-            r.cycle();
-        }
-        r.play();
-        for _ in 0..50 {
-            r.cycle();
-        }
-        r.stop();
-        r.shared.render_ahead_wanted.store(true, Ordering::Release);
-        for _ in 0..8 {
-            r.cycle();
-        }
-        r.play();
-        for _ in 0..50 {
-            r.cycle();
+        for ahead in [true, false, true] {
+            r.shared.render_ahead_wanted.store(ahead, Ordering::Release);
+            for _ in 0..50 {
+                r.cycle();
+            }
+            r.stop();
+            for _ in 0..8 {
+                r.cycle();
+            }
+            r.play();
         }
     });
-    assert!(!r.renderer_on_callback(), "最後は先読みに戻っている");
 }

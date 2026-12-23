@@ -156,6 +156,14 @@ pub struct ModPlan {
 }
 
 impl ModPlan {
+    /// ノート起点のソースがあるか (値面を作るのに、トラックが直前に鳴らしたノートが要る)。
+    #[must_use]
+    pub fn reads_notes(&self) -> bool {
+        self.nodes.iter().any(|n| n.kind.is_per_note() || n.retrigger == RetriggerMode::Note)
+    }
+}
+
+impl ModPlan {
     /// `source_id` の slot。
     #[must_use]
     pub fn slot_of(&self, source_id: u32) -> Option<u16> {

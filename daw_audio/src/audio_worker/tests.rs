@@ -269,7 +269,7 @@ fn pool(rig: &WorkerRig) -> &AudioWorkerPool {
 
 /// 文脈を持ったまま走っている runner が居る。
 fn window_open(rig: &WorkerRig) -> bool {
-    pool(rig).window_open()
+    pool(rig).live_open() || pool(rig).lane_open(super::EXPORT_LANE)
 }
 
 /// 窓が閉じるまで待つ (有界)。
@@ -360,7 +360,7 @@ impl Live {
         let (project_recycle_tx, project_recycle_rx) = rtrb::RingBuffer::new(8);
         let (mut device_tx, device_rx) = rtrb::RingBuffer::new(4);
         let (device_recycle_tx, device_recycle_rx) = rtrb::RingBuffer::new(4);
-        let dev = DeviceRt::new(
+        let mut dev = DeviceRt::new(
             common::process_data::MAX_FRAMES,
             cmd_rx,
             engine,
@@ -369,6 +369,8 @@ impl Live {
             device_rx,
             device_recycle_tx,
         );
+        // 描き切るまで待つ (先読みすると、進みが止まったと分かる前に callback が無音で戻る)。先読みの形は別の検査で見る。
+        dev.render_ahead = false;
         device_tx.push(DeviceBundle { worker: Some(Arc::clone(rig)), sampler: None }).ok().unwrap();
         let pid = std::process::id();
         Self {
@@ -519,8 +521,8 @@ fn 窓が開いている間_live_は_project_にも_rig_にも触らず_閉じ�
     }
     live.reap(&mut tab);
     assert!(
-        live.project(key).expect("project").scratch.iter().all(|s| s.state.pending_preview.is_empty()),
-        "窓の間の project へ鍵盤プレビューを積んだ (生き残りが読む scratch を書き換えた)"
+        live.project(key).expect("project").pipe.previews_waiting() == 0,
+        "窓の間の project へ鍵盤プレビューを積んだ (生き残りが読む器を書き換えうる)"
     );
     assert!(window_open(&old_rig.upgrade().expect("窓の間に rig を返した (生き残りが slot / bridge を使っている)")));
     assert_eq!(tab.shared.playhead.load(Ordering::Acquire), playhead, "窓の間に transport を進めた (project の資源を再利用した)");
@@ -534,6 +536,8 @@ fn 窓が開いている間_live_は_project_にも_rig_にも触らず_閉じ�
         host.calls_on(1) <= calls_at_stall + 1,
         "動き出した生き残りが、見捨てられた buffer の残りの plugin を叩いた (窓が長引く)"
     );
+    // 1 回目は流してあったブロックを出し切り、2 回目で便と rig を差し込む。
+    live.callback();
     live.callback();
     live.reap(&mut tab);
     assert!(old_rig.upgrade().is_none(), "窓が閉じても rig を off-thread へ返さない");
@@ -545,51 +549,65 @@ fn 窓が開いている間_live_は_project_にも_rig_にも触らず_閉じ�
     drop(host);
 }
 
-/// 描き切った後、見直しの途中で止められた worker が文脈を持ったままでも、callback は期限で戻り (RT で無限に回らない)、
-/// 窓を開けたまま project を凍結する。worker は止めずに、止められた worker が持つ印 (`inside`) だけを立てて作る —
-/// 「全 job を終えてから `inside` を下ろすまで」の数命令の間を OS の suspend では狙えないため。
+/// 先読みしている間に runner が止まっても同じ: callback は 1 回も長く止まらずに無音で戻り、進みの止まった pool を
+/// 見捨てて project を凍結し、窓が閉じたら再開する。
 #[test]
-fn 描き切った後に文脈を手放さない_worker_が居ても_callback_は期限で戻る() {
-    let (rig, host) = pooled_rig("finished", [ms(2), ms(2)]);
+fn 先読み中の_stall_でも_callback_は待たされずに戻る() {
+    let (rig, host) = pooled_rig("ahead", [ms(1), ms(1)]);
     let plugins = plugins(1..=8);
-    let mut live = Live::new("finished", &rig);
+    let mut live = Live::new("ahead", &rig);
+    live.dev.render_ahead = true;
     let key = ProjectKey(1);
     let mut tab = live.open(key);
     tab.bundle_tx.push(bundle(&Arc::new(chain_song(4)), &plugins.refs)).ok().unwrap();
-    pool(&rig).shared.inside.fetch_add(1, Ordering::SeqCst);
+    tab.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+    host.hold.store(true, Ordering::SeqCst);
+    host.suspend_next.store(true, Ordering::SeqCst);
+    let until = Instant::now() + ms(10_000);
+    let mut longest = Duration::ZERO;
+    while !pool(&rig).is_stalled() {
+        assert!(Instant::now() < until, "進みの止まった pool を見捨てない");
+        let t = Instant::now();
+        live.callback();
+        longest = longest.max(t.elapsed());
+        std::thread::sleep(ms(2));
+    }
+    // 1 周期 5.3 ms。手伝って取った手 (plugin 4 つ × 1 ms) と検査機の揺れの分だけ緩める。
+    assert!(longest < ms(200), "callback が止まった runner を待った: {longest:?}");
     live.callback();
-    assert!(pool(&rig).is_stalled(), "文脈を手放さない worker を待ち続けた、または窓を開けずに戻った");
-    assert!(live.project(key).is_some_and(ProjectRt::in_window), "窓の開いた project を凍結しない");
-    assert!(host.calls_on(0) + host.calls_on(1) >= 8, "前提: グラフは描き切った");
-    pool(&rig).shared.inside.fetch_sub(1, Ordering::SeqCst);
+    assert!(live.project(key).is_some_and(ProjectRt::is_frozen), "止まった runner が触る project を凍結しない");
+    host.hold.store(false, Ordering::SeqCst);
+    wait_window_closed(&rig);
     live.callback();
-    assert!(live.project(key).is_some_and(|p| !p.in_window()), "窓が閉じても再開しない");
+    assert!(live.project(key).is_some_and(|p| !p.is_frozen()), "窓が閉じても再開しない");
     live.reap(&mut tab);
     drop(host);
 }
 
-/// 描き切った後、見直しの途中の worker (文脈を持ったまま) は期限まで待つ — すぐに stall にすると、生きた worker の
-/// ために pool を捨てて plugin host を立て直すことになる。
+/// callback がしばらく来ない間 (デバイスの一時停止) に進みが無いのは stall ではない: 札で留めた手 (生で弾くトラック) が
+/// 残っていても、戻ってきた callback は続きから描く。
 #[test]
-fn 描き切った後の見直しの途中の_worker_は期限まで待つ() {
-    let (rig, host) = pooled_rig("recheck", [ms(2), ms(2)]);
+fn callback_が途絶えた後に戻っても_stall_にしない() {
+    let (rig, host) = pooled_rig("absent", [ms(1), ms(1)]);
     let plugins = plugins(1..=8);
-    let mut live = Live::new("recheck", &rig);
-    let key = ProjectKey(1);
-    let mut tab = live.open(key);
-    tab.bundle_tx.push(bundle(&Arc::new(chain_song(4)), &plugins.refs)).ok().unwrap();
-    pool(&rig).shared.inside.fetch_add(1, Ordering::SeqCst);
-    let release = {
-        let rig = Arc::clone(&rig);
-        std::thread::spawn(move || {
-            std::thread::sleep(ms(200));
-            pool(&rig).shared.inside.fetch_sub(1, Ordering::SeqCst);
-        })
-    };
-    live.callback();
-    release.join().unwrap();
-    assert!(!pool(&rig).is_stalled(), "期限の前に手放す worker を待たずに stall にした");
-    assert!(live.project(key).is_some_and(|p| !p.in_window()), "描き切った project を凍結した");
+    let mut live = Live::new("absent", &rig);
+    live.dev.render_ahead = true;
+    let mut song = chain_song(4);
+    song.tracks[0].armed = true;
+    let mut tab = live.open(ProjectKey(1));
+    tab.bundle_tx.push(bundle(&Arc::new(song), &plugins.refs)).ok().unwrap();
+    tab.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+    for _ in 0..20 {
+        live.callback();
+        std::thread::sleep(ms(5));
+    }
+    assert!(window_open(&rig), "前提: 留めた手が残っている");
+    std::thread::sleep(ms(1_300));
+    for _ in 0..20 {
+        live.callback();
+        std::thread::sleep(ms(5));
+    }
+    assert!(!pool(&rig).is_stalled(), "来なかった時間を、進みの止まった時間に数えた");
     live.reap(&mut tab);
     drop(host);
 }
@@ -598,18 +616,18 @@ fn 描き切った後の見直しの途中の_worker_は期限まで待つ() {
 /// まだ触りうる。project が持つ rig の参照ごと残る。
 #[test]
 fn 窓の開いたまま_device_rt_を落としても_project_を解放しない() {
-    let (rig, host) = pooled_rig("drop", [ms(2), ms(2)]);
+    let (rig, host) = pooled_rig("drop", [ms(20), ms(2)]);
     let plugins = plugins(1..=8);
     let mut live = Live::new("drop", &rig);
     let mut tab = live.open(ProjectKey(1));
     tab.bundle_tx.push(bundle(&Arc::new(chain_song(4)), &plugins.refs)).ok().unwrap();
-    pool(&rig).shared.inside.fetch_add(1, Ordering::SeqCst);
-    live.callback();
-    assert!(pool(&rig).is_stalled(), "前提: 窓が開いた");
+    host.hold.store(true, Ordering::SeqCst);
+    stall_live(&mut live, &tab, &rig, &host);
     live.reap(&mut tab);
     drop(live);
     assert_eq!(Arc::strong_count(&rig), 2, "窓の開いた project を解放した (rig の参照が残らない)");
-    pool(&rig).shared.inside.fetch_sub(1, Ordering::SeqCst);
+    host.hold.store(false, Ordering::SeqCst);
+    wait_window_closed(&rig);
     drop(host);
 }
 
@@ -633,13 +651,7 @@ fn 窓の外の_project_は今までどおり扱う() {
     }
     live.callback();
     assert!(live.dev.any_rolling() && live.dev.any_playing(), "再生中の project を止まっているとみなした");
-    let p = live.project(key).expect("project");
-    assert!(p.bus_l[0] != 0.0 && p.bus_r[0] != 0.0, "前提: 鳴っている");
-    assert_eq!(
-        (&live.dev.master_l[..FRAMES], &live.dev.master_r[..FRAMES]),
-        (&p.bus_l[..FRAMES], &p.bus_r[..FRAMES]),
-        "デバイスの出力が project の bus の和でない"
-    );
+    assert!(live.dev.master_l[0] != 0.0 && live.dev.master_r[0] != 0.0, "project の音がデバイスの出力に出ない");
     assert_eq!(live.dev.shared.last_buffer_frames.load(Ordering::Acquire), FRAMES as u32, "buffer の長さを publish しない");
     // 書き出しの予約中は描かないが、playhead は publish し、コマンドは届く (積まれたまま次の描画を待つ)。
     live.dev.shared.export_running.store(true, Ordering::SeqCst);
@@ -648,7 +660,7 @@ fn 窓の外の_project_は今までどおり扱う() {
     live.callback();
     let p = live.project(key).expect("project");
     assert_eq!(live.bridge.project(p.telemetry_slot).playhead_samples(), 12_345, "書き出しの予約中に playhead を publish しない");
-    assert_eq!(p.scratch[0].state.pending_preview.len(), 1, "窓の外の project へコマンドが届かない");
+    assert_eq!(p.pipe.previews_waiting(), 1, "窓の外の project へコマンドが届かない");
     live.reap(&mut tab);
     drop(host);
 }
@@ -831,20 +843,22 @@ fn live_の窓の間に_callback_のスタックを使い回しても_生き残�
     drop(host);
 }
 
-/// 窓の規則の口 (`in_flight`) そのもの: 器の referent が呼び側のスレッドのスタックに居る文脈で InFlight を返したら
-/// 止め、スタックに居る物を残らず名指しする (debug build)。スタックの範囲の取り方や比較が崩れて口が黙って素通り
-/// する形と、`RenderCtx::referents` の列の項目が 0 や heap の番地にすり替わる形を捕まえる。referent 32 個のうち
-/// `Schedule` の `Vec` の中身 5 個 (track の program / delay line / follower / node / 入力遅延) は型の上で heap なので
-/// 置けず、残り 27 個を全部スタックに置く。
+/// 「流す文脈が指す物は進行役のスタックに無い」の検査 (`off_stack`) そのもの: スタックに居る物を残らず名指しする
+/// (debug build)。スタックの範囲の取り方や比較が崩れて黙って素通りする形と、`RenderCtx::referents` の項目が 0 や heap の
+/// 番地にすり替わる形を捕まえる。`Schedule` の `Vec` の中身 5 個 (track の program / delay line / follower / node /
+/// 入力遅延) は型の上で heap なので置けず、残りを全部スタックに置く。
 #[cfg(debug_assertions)]
 #[test]
-#[should_panic(expected = "[\"song\", \"index\", \"scratch\", \"master_program\", \"master_l\", \"master_r\", \"solo\", \
-                           \"graph\", \"rig\", \"plugin_refs\", \"audio_renderer\", \"recording_lanes\", \"mod_plane.ids\", \
-                           \"mod_plane.col_of\", \"mod_plane.values\", \"mod_plane.depth_ids\", \"mod_plane.depth_col_of\", \
-                           \"mod_plane.depths\", \"mod_plane.nodes\", \"follower_drive.spans\", \
-                           \"follower_drive.col_of_slot\", \"follower_drive.eff\", \"rows\", \"native_io.scopes.sink\", \
-                           \"native_io.scopes.watch\", \"native_io.input\", \"native_io.chord_audition\"] が呼び側のスレッドのスタック")]
-fn 器が呼び側のスタックを指したまま_in_flight_を返すと_スタックに居る物を全部名指しして止める() {
+#[should_panic(expected = "[\"song\", \"index\", \"scratch\", \"outs\", \"master_midi_a\", \"master_midi_b\", \
+                           \"master_limiter\", \"meters\", \"events.previews\", \"events.live\", \"events.monitored\", \
+                           \"cancelled\", \"master_program\", \"master_l\", \"master_r\", \"graph\", \"rig\", \
+                           \"plugin_refs\", \"audio_renderer\", \"recording_lanes\", \"mod_plane.ids\", \
+                           \"mod_plane.col_of\", \"mod_plane.values\", \"mod_plane.depth_ids\", \
+                           \"mod_plane.depth_col_of\", \"mod_plane.depths\", \"mod_plane.nodes\", \
+                           \"follower_drive.spans\", \"follower_drive.col_of_slot\", \"follower_drive.eff\", \"rows\", \
+                           \"native_io.scopes.sink\", \"native_io.scopes.watch\", \"native_io.input\", \
+                           \"native_io.chord_audition\"] が進行役のスレッドのスタック")]
+fn 器が進行役のスタックを指したまま流すと_スタックに居る物を全部名指しして止める() {
     let mut song = chain_song(1);
     song.mod_sources = vec![common::model::ModSource {
         id: 1,
@@ -912,20 +926,35 @@ fn 器が呼び側のスタックを指したまま_in_flight_を返すと_ス�
             ..Default::default()
         },
         transpose: 0,
+        master_gain: 1.0,
     };
-    let ctx = crate::graph::step::RenderCtx::new(
-        &song,
-        &index,
-        &mut schedule,
-        &mut scratch,
-        &mut master_l,
-        &mut master_r,
-        &refs,
-        Some(&renderer),
-        Some(&rig),
-        params,
-    );
-    let _ = super::in_flight(&ctx);
+    let mut outs = [(); 3].map(|()| crate::mixer::TrackOut::new());
+    let mut limiter = crate::native_dsp::MasterLimiterState::new();
+    let mut meters = crate::graph::step::MasterMeters::new();
+    let previews = [(0u32, crate::sequencer::NoteTransition::Off { note_id: 1, key: 60 })];
+    let live = crate::graph::step::LiveNotes::with_capacity(1);
+    let monitored = [0u32];
+    let cancelled = AtomicBool::new(false);
+    let io = crate::graph::step::BlockIo {
+        outs: &mut outs,
+        master_l: &mut master_l,
+        master_r: &mut master_r,
+        meters: &mut meters,
+        events: crate::graph::step::BlockEvents {
+            previews: &previews,
+            live: Some(&live),
+            monitored: &monitored,
+            ..crate::graph::step::BlockEvents::default()
+        },
+        cancelled: Some(&cancelled),
+        due: 0,
+        next_slot: None,
+    };
+    let runs = (scratch.as_mut_ptr(), scratch.len());
+    let (sched, lim) = (&raw mut schedule, &raw mut limiter);
+    // SAFETY: 全部この関数の local で、流さない。
+    let ctx = unsafe { crate::graph::step::RenderCtx::new(&song, &index, sched, runs, io, lim, &refs, Some(&renderer), Some(&rig), params) };
+    super::off_stack(&ctx);
 }
 
 /// 呼び側のスタックの、callback が使った辺りを塗り潰す (器がスタックを指していれば、生き残りは壊れた値を読む)。

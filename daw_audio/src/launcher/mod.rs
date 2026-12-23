@@ -47,7 +47,7 @@ pub mod render;
 pub mod runtime;
 pub mod sidecar;
 
-pub use runtime::{LaunchRequest, LauncherGrowth, LauncherRuntime};
+pub use runtime::{LaunchRequest, LauncherBlock, LauncherGrowth, LauncherRuntime};
 
 // 発火拍 / ループ端の丸め誤差を吸収する幅 (拍)。**GUI と engine で同じ値を使う**
 // ため定数の SSoT は `common::model` 側 1 本 — 以前はここと
@@ -374,6 +374,16 @@ impl RowSourceTable {
     #[must_use]
     pub fn capacity(&self) -> (usize, usize) {
         (self.sources.capacity(), self.offsets.capacity())
+    }
+
+    /// `src` の中身を写す (容量を超えた行は `Arranger` に倒れる — [`Self::with_capacity`] と同じ約束)。
+    pub fn copy_from(&mut self, src: &Self) {
+        self.clear();
+        let rows = src.sources.len().min(self.sources.capacity());
+        self.sources.extend_from_slice(&src.sources[..rows]);
+        let groups = src.offsets.len().min(self.offsets.capacity());
+        self.offsets.extend_from_slice(&src.offsets[..groups]);
+        self.master_group = src.master_group;
     }
 
     pub fn clear(&mut self) {

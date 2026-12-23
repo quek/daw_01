@@ -887,11 +887,12 @@ fn run_worker(
     // RT スケジューリング so we don't lose the device buffer deadline (Windows: TIME_CRITICAL + MMCSS "Pro Audio" /
     // Linux: rtkit — `common::rt_thread`)。Reverts on Drop.
     let _rt = common::rt_thread::promote(&format!("plugin worker {idx}"));
-    // **各物理コアの 1 本目の論理 CPU の集合** に制限する (`common::cpu_topology` の module doc に
-    // 実測)。worker 同士が SMT sibling に乗り合わせると同じ `process()` が伸びて「CPU 50% で xrun」に
-    // なる。1 本ずつ特定の CPU に固定はしない — worker がコアより多いと、空いたコアに移れない。
-    // `DAW_PIN_WORKERS=0` で制限を外せる (A/B と、制限が合わない環境の逃げ道)。
-    if std::env::var("DAW_PIN_WORKERS").as_deref() != Ok("0") {
+    common::cpu_topology::spare_one_cpu();
+    // Windows は **各物理コアの 1 本目の論理 CPU の集合** に制限する (`common::cpu_topology` の module doc に実測)。
+    // worker 同士が SMT sibling に乗り合わせると同じ `process()` が伸びる。1 本ずつ特定の CPU に固定はしない —
+    // worker がコアより多いと、空いたコアに移れない。
+    #[cfg(windows)]
+    if common::cpu_topology::pinning_enabled() {
         let mask = common::cpu_topology::one_logical_per_core_mask();
         let ok = common::cpu_topology::restrict_current_thread_to(mask);
         tracing::info!(worker_idx = idx, mask = format!("{mask:#x}"), ok, "plugin worker restricted to one logical CPU per core");
@@ -912,10 +913,9 @@ fn run_worker(
     let Some(channel) = bridge.bridge().channels.get(idx as usize) else { return };
     // 直前に終えた依頼と、次の依頼を回って待つ時間 (直前の buffer 周期から)。
     let mut last = channel.host_start(generation);
-    let mut spin = std::time::Duration::ZERO;
 
     // 次の依頼を待つ (`None` = shutdown)。
-    while let Some((request, token)) = channel.wait_request(generation, last, wake, spin, &shutdown) {
+    while let Some((request, token)) = channel.wait_request(generation, last, wake, common::worker_bridge::SPIN, &shutdown) {
         last = request;
 
         // dispatch-critical section を、 観測可能な操作の **前** に開く
@@ -953,7 +953,6 @@ fn run_worker(
         // shmem 由来の `frames` を clamp (信頼境界の外なので防御)。
         let n = (pd.frames as usize).min(common::process_data::MAX_FRAMES);
         let frames = n as u32;
-        spin = common::worker_bridge::spin_budget(frames, pd.sample_rate);
 
         // Decode events_in → TimedNoteEvent / TimedParamEvent。
         events_in.clear();

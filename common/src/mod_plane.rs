@@ -327,6 +327,22 @@ impl ModTickPlane {
         }
     }
 
+    /// `src` の中身を写す (容量内なら確保は起きない)。描き溜めるブロックごとに面を持つため。
+    pub fn copy_from(&mut self, src: &Self) {
+        fn copy<T: Copy>(dst: &mut Vec<T>, src: &[T]) {
+            dst.clear();
+            dst.extend_from_slice(src);
+        }
+        copy(&mut self.ids, &src.ids);
+        copy(&mut self.col_of, &src.col_of);
+        copy(&mut self.values, &src.values);
+        copy(&mut self.depth_ids, &src.depth_ids);
+        copy(&mut self.depth_col_of, &src.depth_col_of);
+        copy(&mut self.depths, &src.depths);
+        self.lead = src.lead;
+        self.first_sample = src.first_sample;
+    }
+
     pub fn set_lead(&mut self, lead: u32) {
         self.lead = lead.max(1);
     }

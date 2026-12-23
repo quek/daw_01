@@ -20,7 +20,7 @@ use crate::graph::{
     execute_schedule_post_dispatch, run_chain_program,
 };
 use crate::launcher::{RowSourceTable, TrackRows};
-use crate::mixer::{MAX_EVENTS, TrackScratch};
+use crate::mixer::{MAX_EVENTS, TrackOut};
 use crate::mod_tick::FollowerDrive;
 use crate::native_dsp::{NativeBlock, NativeDsp};
 
@@ -116,14 +116,14 @@ fn slot_of(p: &ChainProgram, id: u64) -> usize {
     p.natives.iter().position(|ns| ns.device_id == id).expect("native slot")
 }
 
-fn scratches(n: usize) -> Vec<TrackScratch> {
-    (0..n).map(|_| TrackScratch::new()).collect()
+fn scratches(n: usize) -> Vec<TrackOut> {
+    (0..n).map(|_| TrackOut::new()).collect()
 }
 
 /// pass 2 (`execute_schedule_post_dispatch`) を 1 buffer 走らせる。pass 1 の出力は呼び側が scratch に置く。
 fn post_dispatch(
     sched: &mut Schedule,
-    scratch: &mut [TrackScratch],
+    scratch: &mut [TrackOut],
     song: &Song,
     n: usize,
     rec: &HashSet<(u32, AutomationTarget)>,
@@ -258,7 +258,7 @@ fn bypass_crossfades_then_settles_bit_exact_and_restarts_from_a_reset_dsp() {
 }
 
 /// `NativeSidechainTap` の staging だけを本番と同じ手 (`graph::step::run_step`) で 1 buffer 走らせる。確保しない。
-fn stage_native_taps(sched: &mut Schedule, scratch: &mut [TrackScratch], song: &Song, index: &SongIndex, n: usize) {
+fn stage_native_taps(sched: &mut Schedule, outs: &mut [TrackOut], song: &Song, index: &SongIndex, n: usize) {
     let refs: PluginRefs = HashMap::new();
     let rec = HashSet::new();
     let rows = RowSourceTable::default();
@@ -277,8 +277,22 @@ fn stage_native_taps(sched: &mut Schedule, scratch: &mut [TrackScratch], song: &
         rows: &rows,
         native_io: NativeIo::default(),
         transpose: 0,
+        master_gain: 1.0,
     };
-    let ctx = crate::graph::step::RenderCtx::new(song, index, sched, scratch, &mut ml, &mut mr, &refs, None, None, params);
+    let mut meters = crate::graph::step::MasterMeters::default();
+    let io = crate::graph::step::BlockIo {
+        outs,
+        master_l: &mut ml,
+        master_r: &mut mr,
+        meters: &mut meters,
+        events: crate::graph::step::BlockEvents::default(),
+        cancelled: None,
+        due: 0,
+        next_slot: None,
+    };
+    let none = (std::ptr::null_mut(), 0);
+    // SAFETY: 走らせるのは staging の op だけで、走行状態 (0 本) と limiter には触らない。
+    let ctx = unsafe { crate::graph::step::RenderCtx::new(song, index, sched, none, io, std::ptr::null_mut(), &refs, None, None, params) };
     crate::graph::step::run_nodes_for_test(&ctx, |op| matches!(op, NodeOp::NativeSidechainTap { .. }));
 }
 
@@ -649,7 +663,8 @@ fn native_ops_and_sidechain_staging_do_not_allocate() {
     let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
     let (mut midi_a, mut midi_b) = (Vec::with_capacity(MAX_EVENTS), Vec::with_capacity(MAX_EVENTS));
     let (song_index, bypassed_index) = (SongIndex::build(&song), SongIndex::build(&bypassed));
-    let mut step = |b: usize, song: &Song, index: &SongIndex, scratch: &mut Vec<TrackScratch>, sched: &mut Schedule| {
+    let mut run = crate::mixer::TrackScratch::new();
+    let mut step = |b: usize, song: &Song, index: &SongIndex, scratch: &mut Vec<TrackOut>, sched: &mut Schedule| {
         scratch[0].track_l[..n].copy_from_slice(&x);
         scratch[0].track_r[..n].copy_from_slice(&x);
         stage_native_taps(sched, scratch, song, index, n);
@@ -679,8 +694,9 @@ fn native_ops_and_sidechain_staging_do_not_allocate() {
         apply_listen_override(p, &mut l, &mut r, n);
         // PreFx tap (自トラック Pre-FX を読む Comp 21) を持つ track の pass 1 全体。
         crate::graph::process_track_owned(
-            1, &song.tracks[1], &mut scratch[1], p, &refs, None, None, SR, n as u32, true, Some(song), index, false, false, 0,
+            1, &song.tracks[1], &mut run, &mut scratch[1], p, &refs, None, None, SR, n as u32, true, Some(song), index, false, false, 0,
             &rec, 120.0, b as f64, LoopRegion::default(), ModTickPlaneRef::default(), TrackRows::default(), io, 0,
+            crate::graph::step::BlockEvents::default(),
         );
     };
     step(0, &song, &song_index, &mut scratch, &mut sched); // warm-up

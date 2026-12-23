@@ -53,9 +53,9 @@ pub struct MetricsBridge {
     // DSP load は合計しか言わないので、「グラフ自身の仕事」と「plugin_host の
     // 完了待ち」を分けて持つ。daw_audio が buffer ごとに足し込み、daw_gui が
     // poll で `swap(0)` して「直近の窓の合計」として読む (dsp_load_peak と同じ作法)。
-    /// グラフを流し終えるまでの壁時計の合計 (ns)。
+    /// callback が描画に使った時間の合計 (ns)。
     pub graph_wall_ns: AtomicU64,
-    /// 全 runner が 1 手の中にいた時間の合計 (ns)。`/ wall` が実効並列度。
+    /// 全 runner が 1 手の中にいた時間の合計 (ns)。実効並列度は [`GraphBreakdown::concurrency`]。
     pub graph_busy_ns: AtomicU64,
     /// そのうち plugin の完了待ちの合計 (ns)。`busy - dispatch` がグラフ自身の仕事。
     pub graph_dispatch_ns: AtomicU64,
@@ -75,18 +75,16 @@ pub struct MetricsBridge {
 
     /// デバイスが飢えた回数 (累積、monotonic)。callback が受け取ったフレーム数が開始直後の回
     /// (= デバイスのバッファ全体) 以上だった回 = デバイスが前の回までの音を出し切っていた。
-    /// `xrun_count` は描き方 (callback 内で描く / 描画スレッドが先に描く) で定義が違うので、
-    /// 両者を同じ物差しで比べるための指標。
+    /// `xrun_count` (engine がブロックを間に合わせられなかった回) と違い、デバイスの側から見た音切れ。
     pub starve_count: AtomicU64,
 
-    /// 今の描き手が先読みの描画スレッドか (0/1)。描いた回ごとに daw_audio が書く。`xrun_count` / DSP load の
-    /// 意味がこれで変わる (先読みでは xrun = リングが空だった回、load = 描画スレッドの 1 回の時間 ÷ 周期) ので、
-    /// 計測と検査が「設定を送った」でなく「実際に替わった」を確かめるために読む。
+    /// 先のブロックを描き溜めているか (0/1)。callback ごとに daw_audio が書く。計測と検査が「設定を送った」でなく
+    /// 「実際に替わった」を確かめるために読む。
     pub render_ahead: AtomicU32,
 
     /// r.md #156: デバイスの入力を出力のコールバックへ合わせるときに **捨てた** / **無音で埋めた** フレーム数
-    /// (累積、monotonic)。OS 標準で入力と出力が別デバイス (時計が別) のときと、描き手が遅れた後に増える。
-    /// ASIO (入出力が同じコールバック) で先読みしないなら 0 のまま。
+    /// (累積、monotonic)。OS 標準で入力と出力が別デバイス (時計が別) のときに増える。
+    /// 入出力が同じコールバックなら 0 のまま。
     pub input_dropped_frames: AtomicU64,
     pub input_filled_frames: AtomicU64,
 }
@@ -122,15 +120,13 @@ impl GraphBreakdown {
         self.busy_ns.saturating_sub(self.dispatch_ns)
     }
 
-    /// 実効並列度 (= `busy / wall`)。1 buffer も流れていなければ 0。
+    /// 実効並列度 = 同時に手の中にいた runner の平均の数 (`busy / 流れた実時間`)。1 buffer も流れていなければ 0。
+    ///
+    /// `wall` (callback の中にいた時間) では割らない — 先読みの手は callback の外で走る。
     #[must_use]
-    pub fn concurrency(&self) -> f32 {
-        if self.wall_ns == 0 {
-            return 0.0;
-        }
-        #[allow(clippy::cast_precision_loss)]
-        let v = self.busy_ns as f32 / self.wall_ns as f32;
-        v
+    pub fn concurrency(&self, buffer_secs: f32) -> f32 {
+        let elapsed_ns = self.buffers as f32 * buffer_secs * 1e9;
+        if elapsed_ns > 0.0 { self.busy_ns as f32 / elapsed_ns } else { 0.0 }
     }
 }
 
@@ -273,7 +269,7 @@ impl MetricsBridgeHandle {
         self.bridge().input_filled_frames.load(Ordering::Relaxed)
     }
 
-    /// daw_audio (RT): 今の描き手を記録 ([`MetricsBridge::render_ahead`])。変わったときだけ書く。
+    /// daw_audio (RT): 描き溜めているかを記録 ([`MetricsBridge::render_ahead`])。変わったときだけ書く。
     pub fn set_render_ahead(&self, ahead: bool) {
         let v = u32::from(ahead);
         let a = &self.bridge().render_ahead;

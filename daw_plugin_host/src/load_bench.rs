@@ -32,7 +32,7 @@
 //! - `shadow` — `par` の各スレッドに **相方スレッド** を 1 本足す。out-of-process
 //!   ホスティングでは 1 プラグインの同時実行に 2 スレッド要る (依頼して完了を待つ
 //!   audio runner + `process()` を回す plugin-host worker)。相方は依頼が出ている間
-//!   `spin_budget` ぶん回り、間に合わなければ寝る。`shadow` あり / なしの差が
+//!   `worker_bridge::SPIN` ぶん回り、間に合わなければ寝る。`shadow` あり / なしの差が
 //!   **「完了を待つだけのスレッドがいくら取るか」** の下限になる。
 //!
 //!   **限界: 実機の runner より大人しい。** 実機の runner は待つだけでなくグラフの手
@@ -364,7 +364,7 @@ fn run_parallel_bench(
             });
             if shadow {
                 let flags = &pairs[i];
-                scope.spawn(move || shadow_runner(frames, rt, flags));
+                scope.spawn(move || shadow_runner(rt, flags));
             }
         }
     });
@@ -441,12 +441,11 @@ struct ShadowFlags {
 
 /// 実機の audio runner と同じ待ち方をする相方スレッド。
 ///
-/// 依頼 (`busy`) が出たら [`common::worker_bridge::spin_budget`] ぶん回り、間に合わ
+/// 依頼 (`busy`) が出たら [`common::worker_bridge::SPIN`] ぶん回り、間に合わ
 /// なければ寝る。**待つだけで 1 コアを占有はしない**が、スレッドは実在してスケジューラの
 /// 取り合いには入る — その寄与を測るためだけに居る。
-fn shadow_runner(frames: u32, rt: bool, flags: &ShadowFlags) {
+fn shadow_runner(rt: bool, flags: &ShadowFlags) {
     let _rt = if rt { common::rt_thread::promote("load bench shadow") } else { None };
-    let spin = common::worker_bridge::spin_budget(frames, 48_000);
     while !flags.done.load(Ordering::Acquire) {
         if !flags.busy.load(Ordering::Acquire) {
             // 次の依頼を待つ (実機の runner も次の job まで寝ている)。
@@ -454,7 +453,7 @@ fn shadow_runner(frames: u32, rt: bool, flags: &ShadowFlags) {
             continue;
         }
         // 依頼が出ている間: まず回って待つ。
-        let until = Instant::now() + spin;
+        let until = Instant::now() + common::worker_bridge::SPIN;
         while flags.busy.load(Ordering::Acquire) && Instant::now() < until {
             std::hint::spin_loop();
         }

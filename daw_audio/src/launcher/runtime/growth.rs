@@ -11,6 +11,8 @@ use super::*;
 pub struct LauncherGrowth {
     pub(super) rows: Vec<RowRuntime>,
     pub(super) table: RowSourceTable,
+    /// 描き溜めるブロックごとの写し。
+    pub(crate) blocks: Vec<LauncherBlock>,
 }
 
 impl LauncherGrowth {
@@ -23,12 +25,16 @@ impl LauncherGrowth {
 
     #[must_use]
     pub fn with_capacity(rows: usize, groups: usize) -> Self {
-        Self { rows: Vec::with_capacity(rows), table: RowSourceTable::with_capacity(rows, groups) }
+        Self {
+            rows: Vec::with_capacity(rows),
+            table: RowSourceTable::with_capacity(rows, groups),
+            blocks: (0..crate::graph::render_graph::BLOCK_SLOTS).map(|_| LauncherBlock::with_capacity(rows, groups)).collect(),
+        }
     }
 }
 
 impl LauncherRuntime {
-    /// 大きい器を差し込む (audio thread、`refresh_bundle`)。走行状態の行は要素ごと move で移し、
+    /// 大きい器を差し込む (audio thread、`install_bundle`)。走行状態の行は要素ごと move で移し、
     /// 供給元テーブルは毎 buffer 作り直すので空の器と入れ替えるだけ。戻り値 = 押し出した旧器
     /// (recycle で off-thread に落とす)。今より小さい器は差し込まずそのまま返す。
     ///

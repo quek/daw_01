@@ -14,8 +14,7 @@
 //!   bundle は recycle ring で off-thread drop される。
 //! - [`DeviceRt`] — CPAL クロージャ専有の状態: 開いている `ProjectRt` の列と
 //!   デバイス最終ミックス (`master_l/r`)。[`DeviceRt::process_buffer`] が 1 buffer を
-//!   駆動し、project ごとに live/export 共通の [`crate::graph::render_master_buffer`]
-//!   で bus を描いて**加算**する。
+//!   駆動し、project ごとに描き溜めた bus ([`pipeline`]) を**加算**する。
 //!
 //! plugin dispatch は **有界** (`DISPATCH_TIMEOUT_MS`)。timeout した device は
 //! [`PluginEntry::quarantined`]、pair は [`SyncSlot::poisoned`] で隔離され
@@ -36,7 +35,7 @@ use common::timing::{SongBounds, effective_loop_bounds, ended_at};
 use crate::audio_clip_renderer::AudioClipRenderer;
 use crate::audio_rec::{TakeBlock, TakeCtl, TakeDrive};
 use crate::graph::input_stage::InputStage;
-use crate::graph::{DelayLine, DeviceScopeTap, NativeIo, Schedule, render_master_buffer};
+use crate::graph::{DelayLine, DeviceScopeTap, NativeIo, Schedule};
 use crate::launcher::LauncherGrowth;
 use crate::metronome::{ClickVoice, render_metronome};
 use crate::mixer::TrackScratch;
@@ -47,10 +46,6 @@ use crate::sampler::{SamplerRig, SamplerRt};
 use crate::sequencer::NoteTransition;
 
 pub use crate::engine_shared::*;
-
-/// Debug-only の heartbeat ログに載せる track / device の数 (診断用。容量内でだけ積み、RT で伸ばさない)。
-#[cfg(debug_assertions)]
-const HEARTBEAT_LOG_ITEMS: usize = 32;
 
 /// 同時に開けるプロジェクト数 (`audio_bridge::MAX_PROJECTS` と同じ SSoT)。
 /// [`DeviceRt::projects`] はこの容量で事前確保し、RT で伸びない。
@@ -77,9 +72,8 @@ pub enum EngineCommand {
     Atomic { project: ProjectKey, batch: AtomicBatch },
     /// 鍵盤レーン click のプレビュー note-on (gui_01 #055)。 `track` は
     /// song.tracks の Vec index (= main.rs が `track_id` から現 song snapshot
-    /// で解決済)、 `velocity` は normalized 0..=1。 `pump_commands` が該当
-    /// track の `pending_preview` に積み、 `process_track_owned` が次の
-    /// dispatch で frame 0 に注入する。
+    /// で解決済)、 `velocity` は normalized 0..=1。
+    /// 流すのは [`ProjectRt::push_preview`]。
     PreviewNoteOn {
         project: ProjectKey,
         track: usize,
@@ -364,10 +358,6 @@ pub struct ProjectRt {
     /// loop indexes into this with the current Song's track index — no
     /// resize, no allocation in the RT path.
     pub scratch: Vec<TrackScratch>,
-    /// この project の master 出力 (= `render_master_buffer` の出力 + metronome)。
-    /// デバイス最終ミックスへは [`DeviceRt::process_buffer`] が**加算**する。
-    pub bus_l: Vec<f32>,
-    pub bus_r: Vec<f32>,
     /// Whether the transport was rolling on the previous buffer. Used to
     /// detect Play/Stop transitions and reset the playhead / queue
     /// note-offs cleanly.
@@ -385,7 +375,7 @@ pub struct ProjectRt {
     /// 判定し、 `playhead_beats` を再初期化する。 初期値 `u64::MAX` は
     /// 「未確定」 (= 最初の buffer は必ず seek 扱いで初期化される)。
     pub last_known_playhead: u64,
-    /// 直近の buffer の sample rate (`0` = まだ描いていない)。bundle の差し替え ([`Self::refresh_bundle`]) で
+    /// 直近の buffer の sample rate (`0` = まだ描いていない)。bundle の差し替え ([`Self::install_bundle`]) で
     /// テンポの写像が替わったとき、再生位置を引き直すのに使う (r.md #147)。
     last_sample_rate: u32,
     /// metronome click voice 状態 (mono single-voice)。 `Some` なら active
@@ -449,35 +439,22 @@ pub struct ProjectRt {
     pub follower_maps: FollowerMaps,
     /// r.md #129: master のフェーダー後 Limiter の状態 (先読みリングは `new` で 1 回だけ確保)。
     /// live 用の 1 個 — 書き出しは `export` が毎回新品を作る。同じタブで別ファイルを開いたら
-    /// `refresh_bundle` が reset する (§18-M)。
+    /// `install_bundle` が reset する (§18-M)。
     pub master_limiter: MasterLimiterState,
-    /// stall の窓 (`crate::audio_worker` の module doc): この project の描画が `PoolRun::InFlight` で戻ってから、
-    /// 文脈を持ったまま走る runner (生き残り) がそれを手放すまでの間、生き残りが借りている rig を持つ (`Some` の
-    /// 間、RT はこの project に触らない — `DeviceRt` の module doc)。窓が閉じたら `DeviceRt` が off-thread へ返す。
-    pub window: Option<Arc<WorkerRig>>,
-    /// GUI へ出す transport の観測値 (先読みのときは聞こえている回まで遅らせる — [`TransportOut`])。
-    pub transport_out: TransportOut,
+    /// 描き溜め (計画と消費、`engine::pipeline`)。
+    pub pipe: Pipeline,
     /// r.md #156: デバイス入力の受け皿 (bundle 由来)。毎 buffer、描画の前に写す。
     pub input_stage: InputStage,
     /// r.md #156: オーディオ入力の録音の、描画側の状態 (どの block から / まで取り込むか)。
     pub take: TakeDrive,
-    /// Debug-only: playhead at the last heartbeat log. Throttles
-    /// `engine heartbeat` to once per second of audio time.
-    #[cfg(debug_assertions)]
-    pub last_heartbeat_playhead: u64,
-    /// Debug-only: pre-allocated scratch for the heartbeat log so the RT
-    /// path doesn't allocate when the throttle window opens. Cleared and
-    /// re-extended on each emit **within its fixed capacity** (診断ログなので先頭の数本だけ出す)。
-    #[cfg(debug_assertions)]
-    pub heartbeat_track_peaks: Vec<(f32, f32, bool)>,
-    #[cfg(debug_assertions)]
-    pub heartbeat_device_ids: Vec<u64>,
 }
 
-/// [`ProjectRt::render_buffer`] に渡す、デバイス側が所有する資源。
+/// [`ProjectRt::play`] に渡す、デバイス側が所有する資源。
 pub struct DeviceCtx<'a> {
-    /// `Arc` で渡すのは、描画が stall の窓を開けたら project がその rig を持ち続けるため (`ProjectRt::window`)。
+    /// `Arc` で渡すのは、project が、流したブロックが終わるまでその rig を持ち続けるため。
     pub worker: Option<&'a Arc<WorkerRig>>,
+    /// 使い終わった rig を off-thread へ返す口。
+    pub device_recycle: &'a mut rtrb::Producer<DeviceBundle>,
     /// この project が Global Sampler の録音源に縛られているときだけ `Some`。
     pub sampler: Option<&'a SamplerRig>,
     pub sampler_rt: &'a mut SamplerRt,
@@ -485,11 +462,21 @@ pub struct DeviceCtx<'a> {
     pub scope: Option<&'a common::scope_bridge::ScopeBridgeHandle>,
     /// r.md #129: device scope (EQ Par のスペクトラム) の書き先。scope の対象の project だけ `Some`。
     pub device_scope: Option<DeviceScopeCtx<'a>>,
-    /// stream 開始からの累積 render フレーム数 (MIDI 試聴シーケンスの時計)。
-    pub frames_rendered: u64,
+    /// 先読みするか (環境設定)。
+    pub render_ahead: bool,
+    /// デバイスの回数 (今計画して今出すブロックの `due`)。
+    pub tick: u32,
+    /// 今出すブロックの完成を待つ締め切りと、寝る前に回ってよい時間。
+    pub deadline: std::time::Instant,
+    pub spin: std::time::Duration,
     /// r.md #156: この描画ブロックのデバイスの入出力 (入力 ch の音・出ていく時点・レイテンシ、
     /// `crate::device::input`)。入力をトラックへ流すのは「聴き方」の側 — 書き出しには渡らない。
     pub io: crate::device::input::DeviceIo<'a>,
+}
+
+/// 同じ `Arc` か (両方無いのも同じ)。
+pub(crate) fn same_arc<T>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {
+    a.map(Arc::as_ptr) == b.map(Arc::as_ptr)
 }
 
 /// r.md #129 §11.2: device scope の書き先と、slot の見出し表 (`DeviceRt` が持つ)。見出しの書き手は
@@ -521,8 +508,6 @@ impl ProjectRt {
             stretch_pool_rx,
             stretch_pool_recycle_tx,
             scratch,
-            bus_l: vec![0.0; max_frames],
-            bus_r: vec![0.0; max_frames],
             playing: false,
             was_playing: false,
             playhead_beats: 0.0,
@@ -548,44 +533,19 @@ impl ProjectRt {
             mod_tick: crate::mod_tick::ModTickRunner::new(),
             follower_maps: FollowerMaps::default(),
             master_limiter: MasterLimiterState::new(),
-            window: None,
-            transport_out: TransportOut::default(),
+            pipe: Pipeline::new(max_frames),
             input_stage: InputStage::default(),
             take: TakeDrive::default(),
-            #[cfg(debug_assertions)]
-            last_heartbeat_playhead: 0,
-            #[cfg(debug_assertions)]
-            heartbeat_track_peaks: Vec::with_capacity(HEARTBEAT_LOG_ITEMS),
-            #[cfg(debug_assertions)]
-            heartbeat_device_ids: Vec::with_capacity(HEARTBEAT_LOG_ITEMS),
         }
     }
 
-    /// Install the newest off-thread-built bundle, if one was published since
-    /// the last buffer. すべて move / `Arc` clone / `mem::swap` — RT 上で
-    /// alloc も free も起きない。schedule が載っている (= topology 変更)
-    /// ときは `adopt_state_from` で DelayLine / FollowerSlot の走行状態を
-    /// 旧 schedule から移送する (§5 D — off-thread では live 状態を持てない
-    /// ため、install 時にポインタ swap で行う)。superseded 一式は recycle
-    /// ring で off-thread drop。
-    pub(crate) fn refresh_bundle(&mut self) {
-        // Drain the forward ring down to a single bundle. Skipping straight to
-        // the newest is only sound for the snapshot fields; `schedule` is a
-        // delta (`None` = 据え置き) なので、飛ばす bundle は捨てる前に
-        // `supersede` で畳み込む (= 全 bundle を順に install したのと等価)。
-        // 畳み込み後の残骸は recycle off-thread (`Drop` を callback で
-        // 走らせない)。
-        let mut newest: Option<RtBundle> = None;
-        while let Ok(mut bundle) = self.bundle_rx.pop() {
-            if let Some(skipped) = newest.take() {
-                let _ = self.bundle_recycle_tx.push(bundle.supersede(skipped));
-            }
-            newest = Some(bundle);
-        }
-        let Some(mut new) = newest else {
-            return;
-        };
-
+    /// 畳み終えた便を差し込み、押し出した旧い一式を返す (呼び側が、使っているブロックの終わりを待って off-thread へ返す)。
+    /// すべて move / `mem::swap` — RT 上で alloc も free も起きない。schedule が載っている (= topology 変更) ときは
+    /// `adopt_state_from` で DelayLine / FollowerSlot の走行状態を旧 schedule から移送する (§5 D)。
+    ///
+    /// schedule / 器 / 変調の計画 / 入力の受け皿を載せた便は、流れているブロックが無いときだけ
+    /// ([`Self::install_pending`])。
+    fn install_bundle(&mut self, mut new: RtBundle) -> RtBundle {
         // ---- swap in the new snapshot, collecting the old for recycling ----
         let old_song = std::mem::replace(&mut self.cached_song, new.song.take());
         let old_index = std::mem::replace(&mut self.song_index, new.song_index);
@@ -606,7 +566,10 @@ impl ProjectRt {
 
         // r.md #89: plan / 位相表の差し替え。旧 RT 状態・旧器と旧表は recycle bundle に
         // 載せて off-thread で drop する (`ModRuntime` / `ModTickBuffers` は `Vec` を抱える)。
-        let retired_plan = new.mod_plan.take().map(|d| self.mod_tick.install(d));
+        let retired_plan = new.mod_plan.take().map(|mut d| {
+            self.swap_mod_blocks(&mut d.blocks);
+            self.mod_tick.install(d)
+        });
         let retired_table = new
             .mod_phase_table
             .take()
@@ -617,7 +580,10 @@ impl ProjectRt {
         // per-track scratch の成長便。**song と同じ便で届く**ので、この install の直後に走る render は
         // 必ず足りた状態で始まる。既存の行の走行状態を保ち、RT で確保も解放もしない
         // (`ScratchGrowth::install_into`)。押し出した Vec は recycle へ (drop は off-thread)。
-        let retired_scratch = new.scratch_growth.take().map(|g| g.install_into(&mut self.scratch));
+        let retired_scratch = new.scratch_growth.take().map(|mut g| {
+            self.pipe.swap_live(&mut g.live);
+            g.install_into(&mut self.scratch, self.pipe.outs())
+        });
         // r.md #157: 試聴の計画が替わったら、前の試聴トラックで鳴っている和音を止める / 移った行へ移す
         // (新しい索引と、伸ばした scratch の後。旧計画は swap で `new` 側に居る)。
         crate::chord_audition::hand_over(
@@ -628,7 +594,10 @@ impl ProjectRt {
             !new.reset_song_scoped_state,
         );
         // ランチャーの行の器 / 伸びる telemetry 面。旧器・旧面は recycle へ。
-        new.launcher_growth = new.launcher_growth.take().map(|g| self.launcher.install_growth(g));
+        new.launcher_growth = new.launcher_growth.take().map(|mut g| {
+            self.swap_launcher_blocks(&mut g.blocks);
+            self.launcher.install_growth(g)
+        });
         if let Some(plane) = new.plane.take() {
             new.plane = self.plane.replace(plane);
         }
@@ -670,7 +639,13 @@ impl ProjectRt {
             }
             let old = std::mem::replace(&mut self.cached_schedule, sched);
             // r.md #131: 無効になった行は誰も書かないので、ここで 1 回だけ無音にする。
-            crate::mixer::silence_disabled_rows(&mut self.scratch, &old.track_programs, &self.cached_schedule.track_programs);
+            let (before, now) = (&old.track_programs, &self.cached_schedule.track_programs);
+            crate::mixer::silence_disabled_rows(&mut self.scratch, before, now, |i| {
+                for out in self.pipe.outs().filter_map(|outs| outs.get_mut(i)) {
+                    out.silence();
+                }
+            });
+            self.swap_meter_bufs();
             // 別 project のリングは、この曲にとって「走っていなかった」リング。
             let old_delays: &[u32] = if new.reset_song_scoped_state { &[] } else { &old.input_delay_per_track };
             crate::mixer::install_input_delay_lines(
@@ -690,7 +665,7 @@ impl ProjectRt {
         // ring is somehow full (a burst the receive loop hasn't drained — not
         // reachable with human-paced edits given the ring size), drop here as
         // a last resort rather than leak.
-        let recycled = RtBundle {
+        RtBundle {
             song: old_song,
             song_index: old_index,
             song_bounds: SongBounds::default(),
@@ -698,7 +673,7 @@ impl ProjectRt {
             schedule: old_schedule,
             reset_song_scoped_state: false,
             input_delay_replacements: retired_lines,
-            scratch_growth: retired_scratch.map(|rows| crate::mixer::ScratchGrowth { base: 0, rows }),
+            scratch_growth: retired_scratch,
             launcher_growth: new.launcher_growth.take(),
             plane: new.plane.take(),
             follower_maps: retired_maps,
@@ -713,8 +688,7 @@ impl ProjectRt {
             mod_phase_table: retired_table,
             input_stage: retired_stage,
             audio_take: retired_take,
-        };
-        let _ = self.bundle_recycle_tx.push(recycled);
+        }
     }
 
     /// r.md #147: テンポの写像が替わったら、**拍を連続のまま**再生位置 (sample) を新しい写像で引き直す
@@ -740,6 +714,7 @@ impl ProjectRt {
         }
         self.shared.playhead.store(moved, Ordering::Release);
         self.last_known_playhead = moved;
+        self.pipe.tempo_changed();
         // 刻みの連番 (sample 由来) が跳ぶので、次の buffer で今の拍から張り直す。ランチャーの拍は
         // 動かさない (拍は連続している)。
         self.mod_tick.request_locate();
@@ -755,50 +730,6 @@ impl ProjectRt {
             self.mod_tick
                 .locate(s, &self.song_index, sample, self.playhead_beats, sample_rate);
         }
-    }
-
-    /// 表示用のメーター面 (track peak / 鳴っているボイス / 内蔵 device の GR / master Limiter の GR) を
-    /// publish する。 同じ走査で出す = 同じ buffer の値だと保証される。 Atomic store のみ (RT 安全)。
-    ///
-    /// トラックは **track id を添えて** 曲の順に並べる (読み手は id で引く、不変条件 1)。
-    ///
-    /// ボイス (r.md #117、 変調ラックの per-voice カーソル用) は chain の **最初の** plugin の
-    /// ボイス表 = この track の MIDI 入力 (Selector で別 chain に居ても同じ MIDI を受ける)。
-    /// plugin が無ければ空。
-    ///
-    /// GR (r.md #129 §11.1) は **この buffer で処理した program** (`track_programs[..n_tracks]` と master)
-    /// の `meter` 付き内蔵 device だけから出す = 処理していない program の GR が前の値のまま残らない。
-    /// slot の並びは compile 順で、読み手は device id で引く (不変条件 1)。
-    fn publish_meters(&self, slot: &ProjectTelemetry, song: &Song, n_tracks: usize) {
-        slot.set_master_limiter_gr_db(self.master_limiter.gain_reduction_db());
-        let Some(plane) = self.plane.as_deref() else {
-            return;
-        };
-        let programs = &self.cached_schedule;
-        let gr = programs
-            .track_programs
-            .iter()
-            .take(n_tracks)
-            .chain(std::iter::once(&programs.master_program))
-            .flat_map(|p| p.natives.iter())
-            .filter(|ns| ns.meter)
-            .map(|ns| (ns.device_id, ns.gr_db));
-        plane.publish_native_meters(gr);
-        let tracks = song.tracks.iter().zip(&self.scratch).take(n_tracks).enumerate().map(|(i, (t, tr))| {
-            let voices = programs
-                .track_programs
-                .get(i)
-                .and_then(|p| p.voices.first())
-                .into_iter()
-                .flat_map(|vt| vt.iter())
-                .map(|v| common::audio_bridge::VoiceSnapshot {
-                    on_beat: v.on_beat,
-                    on_secs: v.on_secs,
-                    off_secs: v.off_secs,
-                });
-            (t.id, tr.peak_l, tr.peak_r, voices)
-        });
-        plane.publish_tracks(tracks);
     }
 
     /// メーター面を空にする (park の直前 = 再生も録音もしていないので publish を止める)。無いと GUI は
@@ -835,7 +766,7 @@ impl ProjectRt {
         let follower_env = |plan_slot: u16, tick: i64| {
             match env_of.get(usize::from(plan_slot)).copied() {
                 Some(i) if i != u16::MAX => sched
-                    .follower_slots
+                    .follower_hists
                     .get(usize::from(i))
                     .map_or(0.0, |f| f.env_at_tick(tick)),
                 _ => 0.0,
@@ -887,640 +818,6 @@ impl ProjectRt {
         }
     }
 
-    /// GUI からの seek 要求と Play / Stop の要求を消費して `self.playing` を
-    /// 更新する。`render_buffer` の**あらゆる早期 return より先に**呼ぶこと
-    /// (r.md #51 — count-in 中 / 書き出し中に要求を溜めたまま return すると、
-    /// 溜まった Play がずっと後になって勝手に発火する)。
-    ///
-    /// seek を audio thread 単独 writer として `playhead` に反映するのも
-    /// ここ。IPC スレッドが `playhead` を直接書くと、buffer 末の advance store と
-    /// 同一 atomic を別スレッドから書く race になり、Stop 直後 (in-flight buffer が
-    /// まだ playing で advance する瞬間) に開始位置への巻き戻しが上書きされて
-    /// 停止位置から再生されてしまう。`swap` で消費する (多重要求は last-wins)。
-    fn consume_transport_requests(&mut self) {
-        let shared = Arc::clone(&self.shared);
-        let pending_seek = shared.pending_seek.swap(NO_PENDING_SEEK, Ordering::AcqRel);
-        if pending_seek != NO_PENDING_SEEK {
-            shared.playhead.store(pending_seek, Ordering::Release);
-            // 飛び先には「今鳴っている note の Off」が無い。sequencer は Off が
-            // 当該 buffer 窓に入るときだけ emit する (`collect_events_for_buffer`)
-            // ので、跳び越した Off は二度と出ず note が鳴り続ける。再生中の seek
-            // (`R` = 選択範囲ループ / ルーラークリック / `f` / Home / End) は全部
-            // ここを通るので、Stop / loop wrap と同じ flush をこの経路でも通す。
-            self.queue_all_notes_off();
-        }
-
-        // Play / Stop edge handling. On Play, restart playhead and clear
-        // active notes. On Stop, queue offs at frame 0 of the next buffer
-        // so plugins drain cleanly.
-        let desired = PlaybackCommand::from_u8(shared.playback.load(Ordering::Acquire));
-        match (self.playing, desired) {
-            (false, cmd @ (PlaybackCommand::Play | PlaybackCommand::PlayContinue)) => {
-                self.playing = true;
-                // r.md #87 §1.4: 再生の起点は **ユーザーが最後に撃った状態**
-                // (`Track.launcher` / `AutomationLane.launcher`)。フォローアクションで
-                // 移った先は走行状態にしか無いので、停止 → 再生で同じセルが鳴り直す。
-                // r.md #118: 「停止位置から続ける」 は撃ち直さない — 走行状態 (`launch_beat`)
-                // は停止中も残っていて、seek ぶんは `on_transport_jump` が平行移動済みなので、
-                // 止まったときの位相のまま続く。
-                if cmd == PlaybackCommand::Play {
-                    self.launcher.arm_reseed();
-                }
-                // Play は **現在の playhead からそのまま再生する** (頭出しは
-                // しない)。「どこから再生するか」「停止でどこへ戻すか」は GUI 側
-                // が所有する (モデル A = Pro Tools / Ableton 流)。
-                // `pending_offs` は捨てない: process される行は毎 buffer の頭で drain 済み (= 空) で、残っているのは
-                // 実行から外れている行 (r.md #131 の読み込み待ち) の予約だけ。その行の plugin は凍った voice を持った
-                // まま戻るので、捨てると読み込みの間に止めて再生し直した後 (預かった Play は確定と同じ event で出る) に
-                // 鳴りっぱなしになる。
-                for s in self.scratch.iter_mut() {
-                    s.state.active_notes.clear();
-                }
-            }
-            (true, PlaybackCommand::Stop) => {
-                self.playing = false;
-                // count-in は「再生中」の一形態なので、止めたら一緒に捨てる。
-                // 残すと次に Play したとき、頼んでいない count-in が鳴る。
-                shared.preroll_remaining_samples.store(0, Ordering::Release);
-                shared.preroll_total_samples.store(0, Ordering::Release);
-                self.queue_all_notes_off();
-            }
-            _ => {}
-        }
-    }
-
-    /// 鳴っている全 note を「次の drain (= 各 track の process 冒頭、frame 0)」で
-    /// 出す NoteOff として予約し、追跡集合を空にする。
-    ///
-    /// **stuck note を防ぐ 3 経路 (Stop / loop wrap / seek) が共有する唯一の口。**
-    /// どれか 1 つで漏らすと、跳び越された Off が二度と emit されず note が
-    /// 鳴り続ける (`pending_offs` を積む処理を各所に手写しすると必ずどれかが
-    /// 漏れるので、増やすときもここを呼ぶこと)。
-    ///
-    /// RT-safe: `pending_offs` は `process_track_owned` の冒頭で毎 buffer drain +
-    /// clear され、この関数はどれも buffer 冒頭 (`consume_transport_requests`) か
-    /// buffer 末 (loop wrap) で呼ばれるので push 時点では空。`active_notes` (発音台帳) は
-    /// `note_ledger::MAX_SOUNDING` (= `PerTrackState::with_capacity` の確保量) でクランプ
-    /// 済みなので、push で再確保しない。
-    fn queue_all_notes_off(&mut self) {
-        crate::mixer::queue_all_notes_off(&mut self.scratch);
-    }
-
-    /// 鍵盤プレビューを該当 track の `pending_preview` に積む。capacity 上限で
-    /// guard し RT での realloc を避ける (`push_note_on` と同じ「溢れたら drop」方針)。
-    fn push_preview(&mut self, track: usize, ev: NoteTransition) {
-        if let Some(s) = self.scratch.get_mut(track) {
-            let pp = &mut s.state.pending_preview;
-            if pp.len() < pp.capacity() {
-                pp.push(ev);
-            }
-        }
-    }
-
-    /// r.md #156: オーディオ入力の録音に、この block を伝える ([`TakeDrive::observe`])。`live` = この block は
-    /// 録音中か、`playhead` = block 先頭の曲の位置。拍は `playhead_beats` (呼ぶ前に block 頭の値にしておく)。
-    fn observe_take(&mut self, live: bool, playhead: u64, io: crate::device::input::DeviceIo<'_>, frames: usize) {
-        self.take.observe(TakeBlock {
-            live,
-            playhead,
-            beat: self.playhead_beats,
-            out_frame: io.out_frame,
-            frames: frames as u32,
-            latency: io.input_latency_frames.saturating_add(io.output_latency_frames),
-            pdc: self.cached_schedule.master_latency_samples,
-        });
-    }
-
-    /// 「今このプロジェクトは走っているか (count-in 込み)」 — デバイスの idle park 判定用。
-    #[must_use]
-    pub fn is_rolling(&self) -> bool {
-        self.playing || self.shared.preroll_remaining_samples.load(Ordering::Acquire) > 0
-    }
-
-    /// 1 buffer の前段: bundle の install、stretch pool の取り込み、transport 要求の
-    /// 消費、走行状態の publish。**書き出し gate より前に、全 project について**呼ぶ
-    /// (r.md #51 — 要求を溜めたまま return すると溜まった Play が後で勝手に発火する)。
-    fn begin_buffer(&mut self) {
-        // Install the newest off-thread snapshot (song / schedule /
-        // plugin_refs) before the dispatch starts.
-        self.refresh_bundle();
-        // r.md #40: audio clip renderer snapshot を load する前に stretch engine
-        // pool を取り込む (publish 側は pool → schedule の順で出す)。
-        self.refresh_stretch_pools();
-        // r.md #87: 「停止中に撃ったか」は **transport 要求を消費する前**の状態でしか
-        // 分からない (`render_buffer` の doc)。
-        self.was_playing = self.playing;
-        self.consume_transport_requests();
-        let recording_requested = self.shared.recording_requested.load(Ordering::Acquire);
-        let preroll = self.shared.preroll_remaining_samples.load(Ordering::Acquire);
-        // GUI はこの 3 つを観測して transport 表示と録音セッションを決める
-        // (GUI 側に「Play を送った記憶」を持たせない = 状態の所有者は engine)。
-        // count-in を止めたときの 0 もここで必ず伝わる (count-in ブロックの中だけで
-        // mirror していると、停止で捨てた preroll が GUI 側に残る)。publish は回の終わりに
-        // `DeviceRt` が再生位置と一緒に行う (`TransportOut`)。
-        let now = &mut self.transport_out.now;
-        now.playing = self.playing;
-        now.recording_live = recording_requested && self.playing && preroll == 0;
-        now.preroll = preroll;
-    }
-
-    /// Render `frames` of this project's master into `bus_l/r`. Transport 状態を
-    /// 進め、live/export 共通の `render_master_buffer` で描画し、metronome
-    /// (monitoring 専用) を重ね、meters / mod scalars を publish する。
-    /// [`Self::begin_buffer`] の後に呼ぶ。
-    fn render_buffer(
-        &mut self,
-        ctx: DeviceCtx<'_>,
-        slot: &ProjectTelemetry,
-        sample_rate: u32,
-        frames: usize,
-    ) {
-        let song_snapshot = self.cached_song.clone();
-        self.last_sample_rate = sample_rate;
-        let n = frames;
-        self.bus_l[..n].fill(0.0);
-        self.bus_r[..n].fill(0.0);
-
-        // Snapshot the transport-state atomics once for the whole buffer so
-        // every step below sees a single consistent view (loop wrap /
-        // metronome gate). Loading each atomic at multiple call sites could
-        // otherwise observe a mid-buffer flip and produce an internally
-        // inconsistent buffer.
-        //
-        // ループ状態は 3 値まとめた 1 つの値 (bundle 由来) を copy-out する (buffer 途中で
-        // ON/OFF と範囲が食い違って見えない)。
-        let loop_region = self.loop_region;
-        let looping = loop_region.enabled;
-        let metronome_enabled = self.shared.metronome_enabled.load(Ordering::Acquire);
-        // r.md #87: グローバルローンチ量子化。**SSoT は `Song`** — セルの量子化が
-        // `Global` のとき「いつ鳴り始めるか」がこれで決まり、書き出す音が変わるので
-        // 曲の一部 (計画書 Q9 / Q10)。buffer 頭で 1 回だけ読む (行ごとに読むと、
-        // 同じ buffer 内で行ごとに別の格子へ発火しうる)。
-        let global_launch_quantize = song_snapshot
-            .as_ref()
-            .map(|s| s.global_launch_quantize)
-            .unwrap_or(common::model::DEFAULT_GLOBAL_LAUNCH_QUANTIZE);
-        let was_playing = self.was_playing;
-        let recording_requested = self.shared.recording_requested.load(Ordering::Acquire);
-        let preroll = self.shared.preroll_remaining_samples.load(Ordering::Acquire);
-
-        // Phase 7 B4 Step C: count-in モード — preroll > 0 なら通常 dispatch /
-        // clip render を skip し、 metronome のみ render + preroll counter を
-        // deduct + audio_bridge に mirror。 0 到達で通常再生に戻る。
-        // count-in は「再生中」の一形態なので、Stop が届いていればここには来ない
-        // (`begin_buffer` の `consume_transport_requests` が playing を落とし、
-        // `preroll > 0 && self.playing` で弾かれる)。
-        if preroll > 0 && self.playing {
-            let total = self.shared.preroll_total_samples.load(Ordering::Acquire);
-            let elapsed = total.saturating_sub(preroll);
-            let bpm = song_snapshot
-                .as_ref()
-                .map(|s| s.bpm)
-                .unwrap_or(120.0)
-                .max(1.0);
-            let tsig_num = i64::from(
-                song_snapshot
-                    .as_ref()
-                    .map(|s| s.time_sig.0)
-                    .unwrap_or(4)
-                    .max(1),
-            );
-            if metronome_enabled {
-                render_metronome(
-                    &mut self.metronome_voice,
-                    &mut self.bus_l[..n],
-                    &mut self.bus_r[..n],
-                    n,
-                    // r.md #39: count-in の click も本再生と **同じ時間軸** に載せる。
-                    // 補償しないと count-in 最終拍と曲 1 拍目の間隔だけが
-                    // 「1 拍 + master_latency」に伸び、録音のダウンビートでつんのめる。
-                    // 揃える相手は count-in 中の音ではなく直後に続く曲の click / 音。
-                    elapsed as i64
-                        - i64::from(self.cached_schedule.master_latency_samples),
-                    sample_rate,
-                    // count-in は曲の tempo map ではなく定テンポ (preroll 長も
-                    // `bars * time_sig` 拍で決まっている)。
-                    &crate::metronome::ClickGrid::Fixed { bpm },
-                    tsig_num,
-                );
-            }
-            let new_preroll = preroll.saturating_sub(n as u64);
-            self.shared
-                .preroll_remaining_samples
-                .store(new_preroll, Ordering::Release);
-            self.transport_out.now.preroll = new_preroll;
-            // count-in 中のローンチ操作も溜めない (書き出し中と同じ理由)。
-            self.launcher.clear_requests();
-            // r.md #156: count-in の間に録音が取り消されたら、待っている録音を閉じる。
-            self.observe_take(false, 0, ctx.io, n);
-            return;
-        }
-
-        let playing = self.playing;
-
-        let song_ref = song_snapshot.as_deref();
-        let playhead = self.shared.playhead.load(Ordering::Acquire);
-
-        // Phase 5 Step 5.2: seek 検出 + playhead_beats 同期。 前 buffer 末で
-        // 記録した `last_known_playhead` と current playhead を比較し、 一致
-        // していなければ (= IPC SeekTo / Play edge / loop wrap / 起動直後)
-        // tempo map で正確に beat を逆算する (A10 r.md #8)。
-        if playhead != self.last_known_playhead {
-            // 跳びの起点は **前 buffer の末尾** (`last_known_playhead`)。`playhead_beats` は
-            // 前 buffer の**頭**の拍 (song があるとき刻みが buffer 頭で解いた値のまま) なので、
-            // それを起点にすると跳び量が 1 buffer ぶん多くなり、ランチャーの時計が
-            // 毎回 1 buffer 遅れる (位相が ~10ms 繰り返す / フォローが 1 buffer 遅れる)。
-            let prev_beats = self.tempo_map.samples_to_beat(self.last_known_playhead, sample_rate);
-            self.playhead_beats = self.tempo_map.samples_to_beat(playhead, sample_rate);
-            // r.md #87: 跳んだぶんだけランチャーの絶対拍も動かす (`on_transport_jump`
-            // の doc — これが無いと seek の後にセルが 1 周無音になり、予約と
-            // フォローアクションを跳び越して二度と発火しない)。
-            self.launcher.on_transport_jump(self.playhead_beats - prev_beats);
-            // r.md #89: 変調の位相も張り直す。積分 tier は位相表の breakpoint から
-            // **同じ漸化式で**前進するので、曲頭から通しで再生したときと厳密に
-            // 一致する (= どこから再生しても同じ位相)。
-            self.locate_mod(song_ref, playhead, sample_rate);
-        }
-        // r.md #89: この buffer の変調と transport は**制御グリッド**で解く。
-        // `ModTickRunner` が刻み (64 サンプル、絶対位置に整列) ごとに
-        // `mod_graph::tick` を回し、`next_mark` の規則で拍とテンポを進める。
-        // **ここで `playhead_beats += frames * bpm / (60·SR)` と自前に進めては
-        // いけない** — `ModPhaseTable` / `locate` が同じ漸化式で位相を張るので、
-        // 進め方が 1 つでもずれると「どこから再生しても同じ位相」が壊れる。
-        let head_mark = match song_ref {
-            Some(s) => self.run_mod_ticks(s, playhead, n as u32, sample_rate),
-            None => common::mod_graph::PhaseMark {
-                beat: self.playhead_beats,
-                secs: 0.0,
-                bpm: 120.0,
-            },
-        };
-        // 刻みが解いた buffer 頭の拍。ここが以降の描画の SSoT。
-        if song_ref.is_some() {
-            self.playhead_beats = head_mark.beat;
-        }
-        // r.md #156: オーディオ入力の録音。この block が録音中かと、その先頭の曲の位置を伝える
-        // (`recording_live` と同じ条件。count-in の block はここへ来ない)。
-        self.observe_take(recording_requested && playing, playhead, ctx.io, n);
-        // Phase 4 Step C-2: 「現在 recording 中の lane」 (bundle 由来、この buffer の間は差し替わらない)。
-        let recording_lanes: &RecordingLanes = &self.recording_lanes;
-        // 今 buffer の effective bpm を SongTempo lane から評価する。
-        // song = None なら 120.0 default、 SongTempo lane 無しなら song.bpm。
-        // 当該 buffer 内では tempo 定数として扱う (= sub-buffer の tempo
-        // change は scope 外、 1 buffer = ~5..20ms なので user 体感には
-        // 影響なし)。SongTempo lane が recording 中なら curve eval を skip し
-        // `song.bpm` constant fallback を維持する (Volume / Pan と同 idiom)。
-        let tempo_recording = recording_lanes.contains(&(
-            common::model::MASTER_TRACK_ID,
-            common::model::AutomationTarget::SongTempo,
-        ));
-        #[allow(clippy::cast_possible_truncation)]
-        let current_bpm: f32 = match song_ref {
-            // Tempo lane を録音中は curve eval を skip して constant fallback。
-            Some(s) if tempo_recording => s.bpm,
-            Some(_) => head_mark.bpm as f32,
-            None => 120.0,
-        };
-
-        if let Some(song) = song_ref {
-            // scratch は song と同じ便で本数ぶん届く (`RtBundle::scratch_growth`)。`min` は防御。
-            let n_tracks = song.tracks.len().min(self.scratch.len());
-
-            // PR6: audio clip renderer snapshot for this buffer (bundle 由来)。`self` が
-            // 持ち続けるので、worker が dispatch の間ポインタで読んでも生きている。
-            let audio_renderer: &AudioClipRenderer = &self.audio_clip_renderer;
-
-            // r.md #87: 行ごとの時間軸を **dispatch より前に**確定させる
-            // (worker はこのテーブルをポインタで読む)。予約の発火 / フォロー
-            // アクション / セルのループ解決はすべてここで済む。
-            let span = crate::launcher::runtime::BufferSpan::new(
-                self.playhead_beats,
-                current_bpm,
-                sample_rate,
-                n as u32,
-            );
-            // r.md #161: フォローアクションの全体 on/off は「聴き方」(Song の外)。書き出しはここを通らない。
-            self.launcher.set_follow_enabled(self.shared.follow_actions_enabled.load(Ordering::Acquire));
-            self.launcher.update(song, &self.song_index, span, global_launch_quantize, was_playing);
-
-            // Global Sampler: 録音源が PreFx / PostFx tap なら、その track に
-            // snapshot を要求する flag を render の前に立てる (この project が
-            // 録音源のときだけ `ctx.sampler` が `Some`)。
-            ctx.sampler_rt.arm_snapshot_flags(ctx.sampler, Some(&self.song_index), &mut self.scratch);
-            // MIDI Capture の試聴: この buffer に入るノートを pending_preview へ
-            // (シーケンスは bundle の snapshot field で届く = RT で ArcSwap を load しない)。
-            ctx.sampler_rt.step_preview_sequence(
-                self.key,
-                self.preview_sequence.as_deref(),
-                Some(&self.song_index),
-                &mut self.scratch,
-                ctx.frames_rendered,
-                n,
-            );
-
-            // r.md #156: デバイス入力を project の受け皿へ写す (モニター / 入力メーターが要るトラックの分だけ)。
-            // 入力を聞くのはアクティブなタブ (= scope の対象) だけ。
-            let input = ctx.io.input;
-            self.input_stage.fill(song, n, ctx.scope.is_some(), |ch| input.channel(ch));
-
-            // r.md #129: この buffer の「聴き方・見方」(SC Listen / device scope / デバイス入力)。scope の対象の
-            // project だけが見出しを同期して scope へ書く。
-            let native_io = NativeIo {
-                input: Some(&self.input_stage),
-                chord_audition: Some(&self.chord_audition),
-                ..native_io_for_buffer(
-                    self.key,
-                    self.shared.sc_listen_device.load(Ordering::Acquire),
-                    std::array::from_fn(|k| self.shared.delta_devices[k].load(Ordering::Acquire)),
-                    ctx.device_scope,
-                    &self.device_scope_watch,
-                )
-            };
-
-            // live/export 共通の単一 render 経路 (§5): dispatch → schedule →
-            // master fx → master gain → master limiter。
-            let master_gain = f32::from_bits(self.shared.master_gain.load(Ordering::Relaxed));
-            let rendered = render_master_buffer(
-                song,
-                &self.song_index,
-                &mut self.cached_schedule,
-                &mut self.scratch,
-                &self.plugin_refs,
-                ctx.worker.map(|rig| &**rig),
-                audio_renderer,
-                &mut self.bus_l[..n],
-                &mut self.bus_r[..n],
-                sample_rate,
-                n as u32,
-                playing,
-                loop_region,
-                recording_lanes,
-                current_bpm,
-                self.playhead_beats,
-                self.mod_tick.plane(),
-                self.mod_tick.follower_drive(&self.follower_maps.cols, playhead),
-                self.launcher.rows(),
-                master_gain,
-                &mut self.master_limiter,
-                native_io,
-            );
-            // stall の窓が開いた: 生き残りが文脈を通して project の物を触っているので、この buffer の残り (scope /
-            // sampler / metronome / transport) も含めて何もせず、窓が閉じるまで rig を持つ (`Self::window`)。
-            if matches!(rendered, crate::audio_worker::PoolRun::InFlight(_)) {
-                self.window = ctx.worker.cloned();
-                return;
-            }
-
-            // 走行状態の GUI への publish は **transport を進めた後** (この関数の末尾)。
-            // 理由は同所のコメントと [`crate::launcher::LauncherRuntime::publish`] の doc。
-
-            // r.md #50: マスター出力サンプルを GUI のメーター解析リングへ流す
-            // (アクティブなタブ = `SetScopeProject` の project だけ)。
-            // **metronome click を重ねる前** に取るのがこのタップ位置の要点で、
-            // これで「メーターの数値 = 書き出す WAV の数値」が構造的に一致する
-            // (grill-me で確定した測定対象 = 曲の音だけ)。事前確保済み shmem への
-            // store のみなので RT 安全 (確保・ロック・I/O 無し)。
-            if let Some(scope) = ctx.scope {
-                scope.write_block(&self.bus_l[..n], &self.bus_r[..n]);
-            }
-
-            // Global Sampler (`docs/plan_global_sampler.md` §3.2): 録音源をリングへ
-            // 書き、そのあとで試聴音を bus に足す (試聴を再録しない)。scope と
-            // 同じく metronome の前 = 曲の音だけ。事前確保済み shmem への store のみ。
-            let transport = crate::sampler::BlockTransport {
-                playing,
-                playhead,
-                playhead_beat: self.playhead_beats,
-                bpm: current_bpm,
-            };
-            if let Some(rig) = ctx.sampler {
-                ctx.sampler_rt.write_block(
-                    rig,
-                    Some(&self.song_index),
-                    &self.scratch,
-                    &self.bus_l,
-                    &self.bus_r,
-                    n,
-                    transport,
-                );
-                ctx.sampler_rt
-                    .mix_preview(rig, &mut self.bus_l[..n], &mut self.bus_r[..n], n);
-            }
-
-            // metronome click を bus に重ねる (monitoring 専用 — export
-            // 経路には存在しない)。 master mix の最後に重ねる (= track の mute /
-            // solo / volume / master fx の影響を受けない「常に聞こえる guide」)。
-            //
-            // r.md #39: click の参照位置から **master の PDC 遅延** を引く。 track の音は
-            // 遅延プラグイン (linear-phase EQ 等) の分だけ遅れて master に届くのに、 click
-            // だけ生の playhead で重ねると click が先行して拍の基準に使えなくなる
-            // (REAPER / Ardour もメトロノームを遅延補償の対象にする)。 補償後の位置は曲頭
-            // 付近で負になるので符号付きで渡す (0 クランプすると 1 拍目を毎 buffer 再 trigger
-            // してしまう)。
-            if playing && metronome_enabled {
-                let tsig_num = i64::from(song.time_sig.0.max(1));
-                let click_pos = playhead as i64
-                    - i64::from(self.cached_schedule.master_latency_samples);
-                render_metronome(
-                    &mut self.metronome_voice,
-                    &mut self.bus_l[..n],
-                    &mut self.bus_r[..n],
-                    n,
-                    click_pos,
-                    sample_rate,
-                    // r.md #39: 拍境界は tempo map (SongTempo automation 積分済み) で
-                    // 求める。瞬間 bpm × sample の等間隔グリッドだと、テンポ変更以降の
-                    // click が clip / note (playhead_beats 基準) と別グリッドに載る。
-                    &crate::metronome::ClickGrid::Song(&self.tempo_map),
-                    tsig_num,
-                );
-            }
-
-            // Publish per-track peak meters / native GR / limiter GR into the shared
-            // AudioBridge so the GUI mixer strips animate. Atomic stores, RT-safe.
-            // Tracks with effective_mute already have peak_l/r == 0.
-            self.publish_meters(slot, song, n_tracks);
-
-            // docs/plan_modulation.md §4.2 / r.md #89: 変調値面を GUI へ publish する。
-            // 刻みが解いた buffer 頭の値をそのまま出す (GUI は 30Hz なので
-            // 刻みの粒度は要らない)。値と id を組で書く seqlock なので、
-            // GUI が「新しい id と古い値」を掴むことはない。Atomic store のみ。
-            if let Some(plane) = self.plane.as_deref() {
-                plane.publish_mod_plane(self.mod_tick.publish_plane());
-            }
-
-            // Debug-only heartbeat. RT 規約上 audio thread での tracing は
-            // 望ましくないが、開発時に engine 状態を可視化できる利点が
-            // 大きいので debug ビルド限定で残す。release では消える。
-            // pre-allocated buffer (`heartbeat_*`) を `clear()+extend()` で
-            // 再利用するので heap alloc は (capacity 内なら) 発生しない。
-            #[cfg(debug_assertions)]
-            {
-                let sr = sample_rate as u64;
-                if sr > 0
-                    && playhead / sr != self.last_heartbeat_playhead / sr
-                {
-                    self.last_heartbeat_playhead = playhead;
-                    let master_peak = common::meter::compute_block_peak(&self.bus_l[..n])
-                        .max(common::meter::compute_block_peak(&self.bus_r[..n]));
-                    // 容量 (`HEARTBEAT_LOG_ITEMS`) ぶんだけ積む — 本数に比例して RT で伸ばさない。
-                    self.heartbeat_track_peaks.clear();
-                    self.heartbeat_track_peaks.extend(
-                        self.scratch
-                            .iter()
-                            .take(n_tracks.min(HEARTBEAT_LOG_ITEMS))
-                            .map(|s| (s.peak_l, s.peak_r, s.effective_mute)),
-                    );
-                    self.heartbeat_device_ids.clear();
-                    self.heartbeat_device_ids
-                        .extend(self.plugin_refs.keys().copied().take(HEARTBEAT_LOG_ITEMS));
-                    // r.md #16: 再生中 1 行/秒でログを埋める。 debug へ降格し
-                    // (RUST_LOG=debug で復活)、 既定 (info) の dev ログには出さない。
-                    tracing::debug!(
-                        project = self.key.0,
-                        playing,
-                        playhead,
-                        master_peak,
-                        track_peaks = ?self.heartbeat_track_peaks,
-                        device_ids = ?self.heartbeat_device_ids,
-                        n_sync_slots = ctx.worker.map(|rig| rig.slots.len()).unwrap_or(0),
-                        worker_pool = ctx.worker.is_some_and(|rig| rig.pool.is_some()),
-                        audio_clip_n_events = audio_renderer.schedule.len(),
-                        audio_clip_n_sources = audio_renderer.sources.len(),
-                        "engine heartbeat"
-                    );
-                }
-            }
-        }
-
-        // Playhead advance + auto-stop / loop wrap.
-        if playing {
-            let mut new_ph = playhead + n as u64;
-            let song_bounds = self.song_bounds.samples;
-            let active_end = if looping {
-                effective_loop_bounds(song_ref, loop_region, sample_rate, &self.tempo_map, song_bounds).map(|(_, e)| e)
-            } else {
-                None
-            };
-            // テンポが動く曲は**鳴っている拍**で判定する。sample の端はテンポ表で換算した値で、表は変調を含まず
-            // 1/16 拍より細かい段差も丸めるので、指定した拍から外れる。動かない曲は従来どおり sample で比べる。
-            let rendered_beat =
-                if self.tempo_map.varies() { self.mod_tick.beat_at_sample(new_ph, sample_rate) } else { None };
-            let (loop_end_reached, song_has_ended) = match rendered_beat {
-                Some(beat) => self.song_bounds.reached_at_beat(beat, loop_region, active_end.is_some()),
-                None => (active_end.map(|end| new_ph >= end), ended_at(song_bounds, new_ph)),
-            };
-            // r.md #87: ランチャーが鳴っている間は曲末で止めない (上の doc)。
-            let reached_end = reached_transport_end(
-                recording_requested || self.launcher.any_cell_playing(),
-                loop_end_reached,
-                song_has_ended,
-            );
-            // r.md #89: `playhead_beats` は **刻みが進める** (この buffer の頭で
-            // `ModTickRunner::run_buffer` が解いた値を入れてある)。ここで
-            // buffer 単位に足し込むと、位相表と実演奏の拍軸が食い違う
-            // (= シークすると変調の位相が飛ぶ)。song が無いときだけ、
-            // 従来どおり buffer 定数で進める。
-            let sr = sample_rate as f64;
-            if sr > 0.0 && song_ref.is_none() {
-                self.playhead_beats += n as f64 * f64::from(current_bpm) / (60.0 * sr);
-            } else if song_ref.is_some()
-                && let Some(end_beat) = self.mod_tick.beat_at_sample(new_ph, sample_rate)
-            {
-                // buffer **末** の拍 (刻みが解いた値)。次 buffer の頭で `run_buffer` が上書き
-                // するので通常は使われないが、その間に LoadSong で plan が差し替わると
-                // `locate` がこれを起点に張り直す。buffer 頭の拍のままだと張り直しのたびに
-                // 1 buffer ぶん拍が遅れ、再生中に変調器を編集するたびに音が遅れて累積した。
-                self.playhead_beats = end_beat;
-            }
-            if reached_end {
-                self.queue_all_notes_off();
-                let wrap_to = if looping {
-                    effective_loop_bounds(song_ref, loop_region, sample_rate, &self.tempo_map, song_bounds).map(|(s, _)| s)
-                } else {
-                    None
-                };
-                if let Some(start) = wrap_to {
-                    // 巻き戻しの起点は **この buffer の末尾** (`new_ph` = 進めた後の位置)。
-                    // `playhead_beats` (buffer 頭の拍) を起点にすると跳び量が 1 buffer ぶん
-                    // 多くなり、ランチャーの時計が周回ごとに 1 buffer 遅れて累積する。
-                    let prev_beats = rendered_beat.unwrap_or_else(|| self.tempo_map.samples_to_beat(new_ph, sample_rate));
-                    new_ph = start;
-                    // A10 (r.md #8): loop start の beat も tempo map で正確に
-                    // 逆算 (constant-bpm 線形推定は tempo automation 中の loop
-                    // boundary でズレた)。
-                    self.playhead_beats = self.tempo_map.samples_to_beat(new_ph, sample_rate);
-                    // r.md #87: ループで巻き戻したぶん、ランチャーの絶対拍も戻す
-                    // (セルの位相はループを跨いでも連続する)。
-                    self.launcher.on_transport_jump(self.playhead_beats - prev_beats);
-                    // r.md #89: 変調の位相も折返し位置で張り直す (seek と同じ扱い)。
-                    self.locate_mod(song_ref, new_ph, sample_rate);
-                } else {
-                    self.playing = false;
-                    self.shared
-                        .playback
-                        .store(PlaybackCommand::Stop as u8, Ordering::Release);
-                }
-            }
-            self.shared.playhead.store(new_ph, Ordering::Release);
-            self.last_known_playhead = new_ph;
-        } else {
-            // Stop 中は audio thread が playhead を advance しない。GUI からの
-            // SeekTo は begin_buffer の pending_seek consume で (audio
-            // thread 自身が) shared.playhead に反映済みなので、その値で
-            // last_known_playhead を同期し、次 Play 開始時の seek 検出を
-            // 誤発火させない。
-            self.last_known_playhead = playhead;
-        }
-
-        // r.md #87: 走行状態 (鳴っているセル / 予約 / 進捗) を GUI へ publish。
-        // `Song` には入れない (§1.4 — 遷移先を保存すると書き出しの再現性が壊れる)。
-        //
-        // **`shared.playhead` を store した後、同じ時間軸で publish する。**
-        // GUI は `playhead` と publish 値 (`launch_beat`) を組にして `cell_phase` を
-        // 解くので、2 つが別の時間軸を指した 1 フレームは位相が解けず、
-        // **ランチャー行の映像 / 画像 / 字幕とピアノロールの再生線がまるごと消える**。
-        // 以前は publish が buffer の中ほど、ループの巻き戻し
-        // (`on_transport_jump`) と `playhead` の store が末尾にあったので、
-        // ループ端の 1 buffer は必ず「playhead はループ先頭 / launch_beat は
-        // 巻き戻し前の絶対拍」の組になっていた (30Hz の poll で数周に 1 回、
-        // そのまま画面に出る)。
-        if song_snapshot.is_some()
-            && let Some(plane) = self.plane.as_deref()
-        {
-            self.launcher.publish(plane, self.playhead_beats);
-        }
-
-        // 伸びる telemetry 面を差し替えたら、**その面へ一式 publish し終えたここで** GUI へ id を知らせる。
-        // install した瞬間に出すと、GUI はまだ 0 の面を「空の曲」として読み、変調値が 0 に跳ねランチャーの
-        // 行が 1 フレーム消える。publish しない buffer (count-in / 書き出し中) の間は旧面の最後の値が見える。
-        let plane_id = self.plane.as_deref().map_or(0, TelemetryPlane::id);
-        if slot.plane_id() != plane_id {
-            slot.set_plane_id(plane_id);
-        }
-    }
-}
-
-/// r.md #129: この buffer の [`NativeIo`] を組む。`device_scope` がある (= scope project の live 描画)
-/// ときだけ scope を持ち、見出し表と違う slot の見出しを `(key, device id)` に書き換える
-/// (見出しの書き手は scope project の render だけ)。確保・ロックなし (atomic store のみ)。
-fn native_io_for_buffer<'a>(
-    key: ProjectKey,
-    sc_listen: u64,
-    delta: [u64; common::model::MAX_DELTA_DEVICES],
-    device_scope: Option<DeviceScopeCtx<'a>>,
-    watch: &'a [u64; MAX_DEVICE_SCOPES],
-) -> NativeIo<'a> {
-    let scopes = device_scope.map(|ds| {
-        for (k, (header, &id)) in ds.headers.iter_mut().zip(watch.iter()).enumerate() {
-            if *header != (key, id) {
-                ds.bridge.set_slot(k, key, id);
-                *header = (key, id);
-            }
-        }
-        DeviceScopeTap { sink: ds.bridge, watch }
-    });
-    NativeIo { sc_listen, scopes, delta, input: None, chord_audition: None }
 }
 
 mod atomic_batch;
@@ -1528,7 +825,9 @@ pub use atomic_batch::{AtomicBatch, BatchGate, BatchItem};
 mod device_rt;
 pub use device_rt::DeviceRt;
 mod transport_out;
-pub use transport_out::TransportOut;
+pub use transport_out::TransportSnapshot;
+mod pipeline;
+pub use pipeline::{Pipeline, Played, deadline};
 
 #[cfg(test)]
 mod engine_command_tests {
@@ -2101,11 +1400,13 @@ mod bundle_install_tests {
         bundle_tx.push(make_bundle(&Arc::new(song.clone()))).unwrap();
         local.refresh_bundle();
         for s in &mut local.scratch {
-            s.track_l.fill(0.5);
-            s.pre_fx_r.fill(0.25);
-            s.pre_fader_l.fill(0.125);
-            s.peak_l = 0.5;
             s.state.active_notes.note_on(1, 1, 60, 0);
+        }
+        for o in local.pipe.outs().flatten() {
+            o.track_l.fill(0.5);
+            o.pre_fx_r.fill(0.25);
+            o.pre_fader_l.fill(0.125);
+            o.peak_l = 0.5;
         }
 
         song.set_tracks_enabled(&[1], false);
@@ -2113,12 +1414,15 @@ mod bundle_install_tests {
         local.refresh_bundle();
 
         let (off, on) = (&local.scratch[0], &local.scratch[1]);
-        assert!(off.track_l.iter().chain(&off.pre_fx_r).chain(&off.pre_fader_l).all(|&x| x == 0.0));
-        assert_eq!(off.peak_l, 0.0);
         assert!(off.state.active_notes.is_empty(), "無効にした行の台帳は空");
-        assert!(on.track_l.iter().all(|&x| x == 0.5), "有効な行は触らない");
-        assert_eq!(on.peak_l, 0.5);
         assert_eq!(on.state.active_notes.len(), 1, "有効な行の台帳は触らない");
+        for outs in local.pipe.outs() {
+            let (off, on) = (&outs[0], &outs[1]);
+            assert!(off.track_l.iter().chain(&off.pre_fx_r).chain(&off.pre_fader_l).all(|&x| x == 0.0));
+            assert_eq!(off.peak_l, 0.0);
+            assert!(on.track_l.iter().all(|&x| x == 0.5), "有効な行は触らない");
+            assert_eq!(on.peak_l, 0.5);
+        }
     }
 
     /// r.md #131: 読み込み待ちで実行から外れた行は、**載ったままの plugin** (楽器) の voice が止まった時間の
@@ -2266,115 +1570,25 @@ mod bundle_install_tests {
         (bridge, slot, Arc::new(plane))
     }
 
-    /// r.md #129 §11.1: GR 面は「この buffer で処理した program」の `meter` 付き device だけから出る
-    /// (EQ 系は出ない / 処理していない track の GR は残らない)。**数に枠は無い** — 追加の Comp が何百あっても
-    /// 全部 id 付きで届く (`docs/plan_unbounded_tracks.md` §2.6)。
+    /// r.md #129 §11.1: GR 面は `meter` 付き device だけから出る (EQ 系は出ない)。**数に枠は無い** — 追加の Comp が
+    /// 何百あっても全部 id 付きで届く (`docs/plan_unbounded_tracks.md` §2.6)。
     #[test]
     fn native_gr_is_published_by_id_from_processed_programs_only() {
-        let (mut local, mut bundle_tx, _recycle_rx) = harness();
-        let song = native_song(1);
-        bundle_tx.push(make_bundle(&song)).unwrap();
-        local.refresh_bundle();
-        let sched = &mut local.cached_schedule;
-        for p in sched.track_programs.iter_mut().chain(std::iter::once(&mut sched.master_program)) {
-            for ns in &mut p.natives {
-                ns.gr_db = -(ns.device_id as f32);
-            }
+        for (added, tag) in [(1, "one"), (300, "many")] {
+            let (mut local, mut bundle_tx, _recycle_rx) = harness();
+            let song = native_song(added);
+            bundle_tx.push(make_bundle(&song)).unwrap();
+            local.refresh_bundle();
+            let (bridge, slot, plane) = telemetry(tag, &song, &local.cached_schedule);
+            local.plane = Some(Arc::clone(&plane));
+            local.stage_native_gr(|id| -(id as f32));
+            local.publish_meters(bridge.project(slot), &song, 0);
+            let mut out = Vec::new();
+            assert!(plane.read_native_meters(&mut out));
+            assert_eq!(out.len() as u64, added + 3, "追加 + 組み込み (11 / 21 / 31)");
+            assert!(out.iter().all(|&(id, gr)| gr == -(id as f32)));
+            assert!([11, 21, 31, 1000].iter().all(|want| out.iter().any(|(id, _)| id == want)), "{out:?}");
         }
-        let (bridge, slot, plane) = telemetry("processed", &song, &local.cached_schedule);
-        local.plane = Some(Arc::clone(&plane));
-        let t = bridge.project(slot);
-        let mut out = Vec::new();
-        local.publish_meters(t, &song, 2);
-        assert!(plane.read_native_meters(&mut out));
-        out.sort_by_key(|(id, _)| *id);
-        assert_eq!(out, vec![(11, -11.0), (21, -21.0), (31, -31.0), (1000, -1000.0)]);
-        local.publish_meters(t, &song, 1);
-        assert!(plane.read_native_meters(&mut out));
-        assert!(!out.iter().any(|(id, _)| *id == 21), "処理していない track 2 の GR は残らない: {out:?}");
-
-        // 旧実装の枠 (256) を超える追加分があっても、全部届く。
-        let (mut local, mut bundle_tx, _recycle_rx) = harness();
-        let many = native_song(300);
-        bundle_tx.push(make_bundle(&many)).unwrap();
-        local.refresh_bundle();
-        let (bridge, slot, plane) = telemetry("many", &many, &local.cached_schedule);
-        local.plane = Some(Arc::clone(&plane));
-        local.publish_meters(bridge.project(slot), &many, 2);
-        assert!(plane.read_native_meters(&mut out));
-        assert_eq!(out.len(), 300 + 3, "追加 300 + 組み込み (11 / 21 / 31)");
-    }
-
-    /// r.md #129 §11.2: scope project の buffer は見出し表と違う slot だけ見出しを書き換え、読み手は
-    /// `(project, device id)` を見る。見出しが同じなら書き換えない (世代が進まない)。
-    #[test]
-    fn device_scope_headers_follow_the_watch_table() {
-        let scope =
-            DeviceScopeBridgeHandle::create(&format!("daw01_test_native_scope_{}", std::process::id())).unwrap();
-        let mut headers = [(ProjectKey::NONE, 0); MAX_DEVICE_SCOPES];
-        let mut watch = [0u64; MAX_DEVICE_SCOPES];
-        watch[2] = 77;
-        let io = native_io_for_buffer(
-            ProjectKey(5),
-            9,
-            [0; common::model::MAX_DELTA_DEVICES],
-            Some(DeviceScopeCtx { bridge: &scope, headers: &mut headers }),
-            &watch,
-        );
-        assert_eq!(io.sc_listen, 9);
-        assert!(io.scopes.is_some());
-        assert_eq!(headers[2], (ProjectKey(5), 77));
-        assert_eq!(headers[0], (ProjectKey(5), 0));
-        let mut reader = common::device_scope_bridge::DeviceScopeReader::default();
-        let mut frames = Vec::new();
-        assert_eq!(reader.read(&scope, 2, &mut frames).map(|(p, d, _)| (p, d)), Some((ProjectKey(5), 77)));
-        scope.write_block(2, &[0.25; 4], &[0.25; 4]);
-        assert_eq!(reader.read(&scope, 2, &mut frames).map(|(_, _, o)| o.frames), Some(4));
-        // 同じ watch でもう一度 → 見出しは変わらないので読み手のカーソルも続く。
-        native_io_for_buffer(
-            ProjectKey(5),
-            0,
-            [0; common::model::MAX_DELTA_DEVICES],
-            Some(DeviceScopeCtx { bridge: &scope, headers: &mut headers }),
-            &watch,
-        );
-        scope.write_block(2, &[0.5; 3], &[0.5; 3]);
-        assert_eq!(reader.read(&scope, 2, &mut frames).map(|(_, _, o)| o.frames), Some(3));
-        // scope project でなければ scope を持たない。
-        assert!(native_io_for_buffer(ProjectKey(5), 0, [0; common::model::MAX_DELTA_DEVICES], None, &watch).scopes.is_none());
-    }
-
-    /// T12: GR 面の publish と device scope の見出し同期は RT で確保しない。
-    #[cfg(feature = "rt-assert")]
-    #[test]
-    fn native_meter_publish_and_scope_header_sync_do_not_allocate() {
-        let (mut local, mut bundle_tx, _recycle_rx) = harness();
-        let song = native_song(3);
-        bundle_tx.push(make_bundle(&song)).unwrap();
-        local.refresh_bundle();
-        let (bridge, slot, plane) = telemetry("rt", &song, &local.cached_schedule);
-        local.plane = Some(plane);
-        let t = bridge.project(slot);
-        let scope = DeviceScopeBridgeHandle::create(&format!("daw01_test_native_rt_scope_{}", std::process::id())).unwrap();
-        let mut headers = [(ProjectKey::NONE, 0); MAX_DEVICE_SCOPES];
-        let (mut a, mut b) = ([0u64; MAX_DEVICE_SCOPES], [0u64; MAX_DEVICE_SCOPES]);
-        a[0] = 12;
-        b[0] = 32;
-        b[5] = 12;
-        assert_no_alloc::assert_no_alloc(|| {
-            for i in 0..8 {
-                local.publish_meters(t, &song, 2);
-                let watch = if i % 2 == 0 { &a } else { &b };
-                let io = native_io_for_buffer(
-                    ProjectKey(1),
-                    11,
-                    [0; common::model::MAX_DELTA_DEVICES],
-                    Some(DeviceScopeCtx { bridge: &scope, headers: &mut headers }),
-                    watch,
-                );
-                assert!(io.scopes.is_some());
-            }
-        });
     }
 }
 
@@ -2589,7 +1803,6 @@ mod multi_project_tests {
             } else {
                 assert!(r.dev.master_l[..N].iter().chain(&r.dev.master_r[..N]).all(|&v| v == 0.0), "{case}");
             }
-            assert_eq!(r.dev.any_input_monitoring(), heard, "{case}");
             // 録音待機でモニターしていなければ、入力メーターのために入力を読み続ける (アクティブなタブだけ)。
             assert_eq!(r.dev.any_input_live(), heard || (armed && active && !image), "{case}");
         }

@@ -58,12 +58,8 @@ pub struct InputSlot {
 impl InputSlot {
     /// 入力を `l` / `r` へ足す (クリップの音と同じ所)。
     pub fn mix_into(&self, l: &mut [f32], r: &mut [f32]) {
-        for (d, s) in l.iter_mut().zip(&self.l) {
-            *d += *s;
-        }
-        for (d, s) in r.iter_mut().zip(&self.r) {
-            *d += *s;
-        }
+        crate::mixer::add_into(l, &self.l);
+        crate::mixer::add_into(r, &self.r);
     }
 }
 
@@ -109,7 +105,17 @@ impl InputStage {
     ///
     /// `listening` = この project が入力を聞く番か (アクティブなタブだけ。背景のタブは録音待機のトラックが
     /// あっても入力を流さない — 見えていないタブのチェーンを通った入力音が混ざらない。MIDI 入力と同じ)。
-    pub fn fill<'a>(&mut self, song: &Song, frames: usize, listening: bool, channel: impl Fn(u16) -> Option<&'a [f32]>) {
+    ///
+    /// `held` = このブロックで入力をチェーンへ流すと決めたトラック (計画したときの曲で決まる)。計画の後でモニターが
+    /// 切られていても、このブロックには今の入力を渡す。
+    pub fn fill<'a>(
+        &mut self,
+        song: &Song,
+        frames: usize,
+        listening: bool,
+        held: &[u32],
+        channel: impl Fn(u16) -> Option<&'a [f32]>,
+    ) {
         for slot in &mut self.slots {
             // 曲と受け皿は同じ便で届くが、食い違っていたら流さない (別のトラックへ入力を流さない)。
             let track = song
@@ -118,7 +124,7 @@ impl InputStage {
                 .filter(|t| listening && t.input.audio_channels() == Some((slot.left, slot.right)));
             slot.monitor = track.is_some_and(|t| t.monitors_audio_input());
             slot.metered = track.is_some_and(|t| t.armed) && !slot.monitor;
-            if !slot.monitor && !slot.metered {
+            if !slot.monitor && !slot.metered && !held.contains(&slot.track_idx) {
                 continue;
             }
             stage(&mut slot.l, channel(slot.left), frames);
@@ -136,12 +142,6 @@ impl InputStage {
     pub fn slot(&self, track_idx: u32) -> Option<&InputSlot> {
         let i = self.slots.binary_search_by_key(&track_idx, |s| s.track_idx).ok()?;
         self.slots.get(i)
-    }
-
-    /// 誰かが入力をモニターしているか (直近に写した buffer)。モニターの音は先読みに遅らせない。
-    #[must_use]
-    pub fn any_monitoring(&self) -> bool {
-        self.slots.iter().any(|s| s.monitor)
     }
 
     /// 誰かがデバイス入力を使っているか (モニターか入力メーター。直近に写した buffer)。使っている間は

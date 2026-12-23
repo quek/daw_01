@@ -149,8 +149,7 @@ async fn main() -> Result<()> {
     // r.md #156: オーディオ入力の録音。recv loop の口と、デバイスのコールバックへ差し込む tap。
     let (rec_hub, rec_tap) = audio_rec::channel();
 
-    // 描き手 (engine の RT の状態一式)。持ち主は常に 1 本のスレッド (コールバックか先読みの描画スレッド。
-    // 切り替えは `OutputStage` が停止中に行う — `output_render` の module doc)。
+    // engine の RT の状態一式。持ち主はデバイスのコールバック。
     let local = DeviceRt::new(
         common::process_data::MAX_FRAMES,
         cmd_rx,
@@ -159,11 +158,6 @@ async fn main() -> Result<()> {
         project_recycle_tx,
         device_rx,
         device_recycle_tx,
-    );
-    // r.md #156: デバイスの入力をコールバックから描き手へ渡す ring (運ぶのは開いている入力 ch)。
-    let (monitor_feed, monitor_input) = device::monitor::monitor_pair(
-        device_info.active_inputs,
-        (output_render::RENDER_AHEAD_PERIODS + 2) * common::process_data::MAX_FRAMES,
     );
     let renderer = output_render::OutputRenderer::new(
         local,
@@ -174,17 +168,15 @@ async fn main() -> Result<()> {
         Arc::clone(&device_scope),
         session.sample_rate,
         device::callback::OUT_CHANNELS,
-        monitor_input,
     );
-    let stage = output_render::OutputStage::spawn(renderer).context("failed to spawn audio render thread")?;
     // r.md #156: 録音の取り出し口 (デバイスのコールバックのスレッドで、描画の後に毎回呼ばれる)。
     let input_tap: Box<dyn device::input::InputTap> = Box::new(rec_tap);
     let callback = device::callback::EngineCallback::new(
-        stage,
+        renderer,
         input_tap,
         Arc::clone(&engine_shared),
         session.mute_output,
-        monitor_feed,
+        device_info.active_inputs,
     );
 
     // Split the pipe so the receive loop can keep reading while the
@@ -252,7 +244,7 @@ async fn main() -> Result<()> {
 
     // (r.md #61) ここから graceful teardown。待ちはどれも有界:
     //   1. notify thread を止めて join する (poll 周期 100ms が上限)。
-    //   2. 制御スレッドに stream を止めてデバイスを閉じさせ、描き手 (描画スレッド) を片付けさせる
+    //   2. 制御スレッドに stream を止めてデバイスを閉じさせ、engine を片付けさせる
     //      (`DeviceControl::shutdown`。「解放できた」を表すログは制御スレッドの `audio stream released`)。
     if let Some(notify) = notify {
         notify.stop_and_join();
@@ -585,7 +577,6 @@ async fn recv_loop(
                     rl.shared.idle_silent_samples.store(0, Ordering::Release);
                 }
             }
-            // 描き手の切り替えは描き手を持っているスレッドが停止中に行う (`output_render`)。ここは望みの反映だけ。
             AudioCommand::SetRenderAhead(on) => {
                 tracing::info!(on, "render-ahead preference");
                 rl.shared.render_ahead_wanted.store(on, Ordering::Release);

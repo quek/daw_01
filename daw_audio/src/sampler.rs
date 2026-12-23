@@ -17,7 +17,7 @@ use common::song_index::SongIndex;
 use common::protocol::{PreviewNote, ProjectKey, SamplerSource};
 use common::sampler_ring::{SEGMENT_RESYNC_FRAMES, SamplerRingHandle, SegmentInfo, wall_clock_ns};
 
-use crate::mixer::TrackScratch;
+use crate::mixer::TrackOut;
 use crate::sequencer::NoteTransition;
 
 /// recv loop が組み、bundle で RT へ渡す 1 世代ぶんのリング。
@@ -138,33 +138,14 @@ impl SamplerRt {
         self.preview = None;
     }
 
-    /// 録音源の track に pre-fx / pre-fader snapshot を要求する flag を立てる
-    /// (`Song` に無い tap なので compile 時に焼く `ChainProgram::snapshot_*` では拾えない)。render の前に呼ぶ。
-    pub fn arm_snapshot_flags(
-        &mut self,
-        rig: Option<&SamplerRig>,
-        // 今の song の索引 (track id → 位置。`None` = song 未ロード)。
-        tracks: Option<&SongIndex>,
-        scratch: &mut [TrackScratch],
-    ) {
-        // **毎 buffer 全部下ろしてから立て直す** (`docs/plan_project_tabs.md` §5.5)。
-        // 「直前に立てた行」を 1 つだけ覚えて次の buffer で下ろす形だと、タブが複数
-        // あるときに *別 project の* scratch を下ろしてしまい、録音源の行は立ったまま
-        // 残る (毎 buffer 要らない snapshot を取り続ける)。bool を 32 個書くだけ。
-        for s in scratch.iter_mut() {
-            s.force_prefx_snapshot = false;
-            s.force_prefader_snapshot = false;
-        }
-        let Some(rig) = rig else { return };
-        let SamplerSource::Track { tap, .. } = rig.source else { return };
+    /// 録音源が track の PreFx / PostFx のとき、snapshot を取らせる (track index, 点)
+    /// (`Song` に無い tap なので compile 時に焼く `ChainProgram::snapshot_*` では拾えない)。ブロックを流す前に解く。
+    #[must_use]
+    pub fn snapshot_request(rig: Option<&SamplerRig>, tracks: Option<&SongIndex>) -> Option<(u32, TapPoint)> {
+        let SamplerSource::Track { tap, .. } = rig?.source else { return None };
         // r.md #110: chain source は Global Sampler の対象外 (picker が track だけを出す)。
-        let Some(idx) = tracks.and_then(|x| tap.source_track().and_then(|t| x.track_pos(t))) else { return };
-        let Some(s) = scratch.get_mut(idx) else { return };
-        match tap.tap_point {
-            TapPoint::PreFx => s.force_prefx_snapshot = true,
-            TapPoint::PostFx => s.force_prefader_snapshot = true,
-            TapPoint::PostFader => {}
-        }
+        let idx = tracks?.track_pos(tap.source_track()?)?;
+        (tap.tap_point != TapPoint::PostFader).then_some((idx as u32, tap.tap_point))
     }
 
     /// 録音源の 1 buffer をリングへ書き、必要ならセグメントを押す。
@@ -173,7 +154,7 @@ impl SamplerRt {
         &mut self,
         rig: &SamplerRig,
         tracks: Option<&SongIndex>,
-        scratch: &[TrackScratch],
+        outs: &[TrackOut],
         master_l: &[f32],
         master_r: &[f32],
         n: usize,
@@ -207,7 +188,7 @@ impl SamplerRt {
             SamplerSource::Track { tap, .. } => {
                 let bufs = tracks
                     .and_then(|x| tap.source_track().and_then(|t| x.track_pos(t)))
-                    .and_then(|i| scratch.get(i))
+                    .and_then(|i| outs.get(i))
                     .map(|s| match tap.tap_point {
                         TapPoint::PostFader => (&s.track_l[..n], &s.track_r[..n]),
                         TapPoint::PostFx => (&s.pre_fader_l[..n], &s.pre_fader_r[..n]),
@@ -252,7 +233,7 @@ impl SamplerRt {
         project: ProjectKey,
         seq: Option<&PreviewSequence>,
         tracks: Option<&SongIndex>,
-        scratch: &mut [TrackScratch],
+        out: &mut Vec<(u32, NoteTransition)>,
         frames_rendered: u64,
         n: usize,
     ) {
@@ -261,7 +242,7 @@ impl SamplerRt {
             // **持ち主のタブの buffer でだけ畳む。** 試聴していない別タブの buffer で
             // 消すと、毎 buffer 走行状態が捨てられて頭から鳴り直す。
             if owner == Some(project) && (self.seq_cursor.is_some() || !self.seq_active.is_empty()) {
-                self.release_all(tracks, scratch);
+                self.release_all(tracks, out);
                 self.seq_cursor = None;
             }
             if let Some(slot) = self.seq_done.iter_mut().find(|s| s.is_some_and(|(p, _)| p == project)) {
@@ -280,16 +261,16 @@ impl SamplerRt {
             Some((p, g, started, next)) if p == project && g == seq.generation => (g, started, next),
             _ => {
                 // 新しいシーケンス: 鳴っている前のノートは消してから始める。
-                self.release_all(tracks, scratch);
+                self.release_all(tracks, out);
                 (seq.generation, frames_rendered, 0)
             }
         };
         let block_end = frames_rendered + n as u64;
         // まず期限の来た off を出す (同 frame の on より前に)。
-        self.release_due(tracks, scratch, block_end);
+        self.release_due(tracks, out, block_end);
         // track は毎 buffer 安定 id から解く。消えていれば鳴らさず終える。
         let Some(track_idx) = tracks.and_then(|x| x.track_pos(seq.track_id)) else {
-            self.release_all(tracks, scratch);
+            self.release_all(tracks, out);
             self.seq_cursor = None;
             self.mark_seq_done(project, seq.generation);
             return;
@@ -303,14 +284,13 @@ impl SamplerRt {
             if self.seq_active.len() >= self.seq_active.capacity() {
                 continue;
             }
-            let Some(s) = scratch.get_mut(track_idx) else { continue };
-            let pp = &mut s.state.pending_preview;
-            if pp.len() < pp.capacity() {
-                pp.push(NoteTransition::On {
+            if out.len() < out.capacity() {
+                let on = NoteTransition::On {
                     note_id: PREVIEW_SEQ_NOTE_ID,
                     key: note.pitch,
                     velocity: f64::from(note.velocity) / 127.0,
-                });
+                };
+                out.push((track_idx as u32, on));
                 self.seq_active
                     .push((at + note.duration_frames.max(1), seq.track_id, note.pitch));
             }
@@ -338,12 +318,12 @@ impl SamplerRt {
         }
     }
 
-    fn release_due(&mut self, tracks: Option<&SongIndex>, scratch: &mut [TrackScratch], block_end: u64) {
+    fn release_due(&mut self, tracks: Option<&SongIndex>, out: &mut Vec<(u32, NoteTransition)>, block_end: u64) {
         let mut i = 0;
         while i < self.seq_active.len() {
             let (off_at, track_id, pitch) = self.seq_active[i];
             if off_at < block_end {
-                push_off(tracks, scratch, track_id, pitch);
+                push_off(tracks, out, track_id, pitch);
                 self.seq_active.swap_remove(i);
             } else {
                 i += 1;
@@ -351,9 +331,9 @@ impl SamplerRt {
         }
     }
 
-    fn release_all(&mut self, tracks: Option<&SongIndex>, scratch: &mut [TrackScratch]) {
+    fn release_all(&mut self, tracks: Option<&SongIndex>, out: &mut Vec<(u32, NoteTransition)>) {
         for &(_, track_id, pitch) in &self.seq_active {
-            push_off(tracks, scratch, track_id, pitch);
+            push_off(tracks, out, track_id, pitch);
         }
         self.seq_active.clear();
     }
@@ -431,16 +411,10 @@ pub fn handle_project_command(
 /// 採番域のどちらとも衝突しない sentinel。
 const PREVIEW_SEQ_NOTE_ID: u32 = u32::MAX - 1;
 
-fn push_off(tracks: Option<&SongIndex>, scratch: &mut [TrackScratch], track_id: u32, pitch: u8) {
+fn push_off(tracks: Option<&SongIndex>, out: &mut Vec<(u32, NoteTransition)>, track_id: u32, pitch: u8) {
     let Some(idx) = tracks.and_then(|x| x.track_pos(track_id)) else { return };
-    if let Some(s) = scratch.get_mut(idx) {
-        let pp = &mut s.state.pending_preview;
-        if pp.len() < pp.capacity() {
-            pp.push(NoteTransition::Off {
-                note_id: PREVIEW_SEQ_NOTE_ID,
-                key: pitch,
-            });
-        }
+    if out.len() < out.capacity() {
+        out.push((idx as u32, NoteTransition::Off { note_id: PREVIEW_SEQ_NOTE_ID, key: pitch }));
     }
 }
 
@@ -476,12 +450,9 @@ mod tests {
         BlockTransport { playing, playhead, playhead_beat: playhead as f64, bpm: 120.0 }
     }
 
-    /// `pending_preview` の中身を取り出す (容量は残す = RT の「溢れたら drop」条件を
-    /// 壊さない。`mem::take` だと capacity 0 の Vec が残って以後 push されない)。
-    fn take_events(s: &mut TrackScratch) -> Vec<NoteTransition> {
-        let v = s.state.pending_preview.clone();
-        s.state.pending_preview.clear();
-        v
+    /// 出たノートを取り出す (容量は残す = RT の「溢れたら drop」条件を壊さない)。
+    fn take_events(out: &mut Vec<(u32, NoteTransition)>) -> Vec<NoteTransition> {
+        out.drain(..).map(|(_, ev)| ev).collect()
     }
 
     #[test]
@@ -489,7 +460,7 @@ mod tests {
         let r = rig(10);
         let mut rt = SamplerRt::new();
         let l = [0.0f32; 10];
-        let scratch: Vec<TrackScratch> = Vec::new();
+        let scratch: Vec<TrackOut> = Vec::new();
         // 最初の buffer (停止) → 1 件
         rt.write_block(&r, None, &scratch, &l, &l, 10, transport(false, 0));
         // 停止のまま → 増えない
@@ -515,7 +486,7 @@ mod tests {
         let r = rig(10);
         let mut rt = SamplerRt::new();
         let l = [0.5f32; 10];
-        let scratch: Vec<TrackScratch> = Vec::new();
+        let scratch: Vec<TrackOut> = Vec::new();
         r.ring.set_paused(true);
         rt.write_block(&r, None, &scratch, &l, &l, 10, transport(false, 0));
         assert_eq!(r.ring.write_frames(), 0);
@@ -529,7 +500,7 @@ mod tests {
         let r = rig(10);
         let mut rt = SamplerRt::new();
         let one = [1.0f32; 100];
-        let scratch: Vec<TrackScratch> = Vec::new();
+        let scratch: Vec<TrackOut> = Vec::new();
         rt.write_block(&r, None, &scratch, &one, &one, 100, transport(false, 0));
         rt.set_preview(10, 30); // 20 frames、フェードは total/2 = 10
         let mut ml = [0.0f32; 16];
@@ -563,7 +534,7 @@ mod tests {
     fn preview_sequence_emits_on_then_off_at_offsets() {
         let song = song();
         let mut rt = SamplerRt::new();
-        let mut scratch = vec![TrackScratch::new()];
+        let mut out = Vec::with_capacity(16);
         let seq = PreviewSequence {
             track_id: 1,
             notes: vec![
@@ -573,27 +544,27 @@ mod tests {
             generation: 1,
         };
         // buffer 0: [0, 32) → note 60 on
-        rt.step_preview_sequence(PK, Some(&seq), Some(&SongIndex::build(&song)), &mut scratch, 0, 32);
-        let ev = take_events(&mut scratch[0]);
+        rt.step_preview_sequence(PK, Some(&seq), Some(&SongIndex::build(&song)), &mut out, 0, 32);
+        let ev = take_events(&mut out);
         assert!(matches!(ev.as_slice(), [NoteTransition::On { key: 60, .. }]));
         // buffer 1: [32, 64) → 60 off (期限 25) と 62 on
-        rt.step_preview_sequence(PK, Some(&seq), Some(&SongIndex::build(&song)), &mut scratch, 32, 32);
-        let ev = take_events(&mut scratch[0]);
+        rt.step_preview_sequence(PK, Some(&seq), Some(&SongIndex::build(&song)), &mut out, 32, 32);
+        let ev = take_events(&mut out);
         assert!(matches!(
             ev.as_slice(),
             [NoteTransition::Off { key: 60, .. }, NoteTransition::On { key: 62, .. }]
         ));
         // buffer 2: 62 off (期限 45) → 完了
-        rt.step_preview_sequence(PK, Some(&seq), Some(&SongIndex::build(&song)), &mut scratch, 64, 32);
-        let ev = take_events(&mut scratch[0]);
+        rt.step_preview_sequence(PK, Some(&seq), Some(&SongIndex::build(&song)), &mut out, 64, 32);
+        let ev = take_events(&mut out);
         assert!(matches!(ev.as_slice(), [NoteTransition::Off { key: 62, .. }]));
         assert!(rt.seq_cursor.is_none());
         // 同じ generation が bundle に残っていても先頭からやり直さない (無限ループ防止)
-        rt.step_preview_sequence(PK, Some(&seq), Some(&SongIndex::build(&song)), &mut scratch, 96, 32);
-        assert!(scratch[0].state.pending_preview.is_empty());
+        rt.step_preview_sequence(PK, Some(&seq), Some(&SongIndex::build(&song)), &mut out, 96, 32);
+        assert!(out.is_empty());
         // 停止要求で鳴っているものが無ければ何も出ない
-        rt.step_preview_sequence(PK, None, Some(&SongIndex::build(&song)), &mut scratch, 128, 32);
-        assert!(scratch[0].state.pending_preview.is_empty());
+        rt.step_preview_sequence(PK, None, Some(&SongIndex::build(&song)), &mut out, 128, 32);
+        assert!(out.is_empty());
     }
 
     /// `docs/plan_project_tabs.md` §5.5: 走行状態は装置に 1 つで、この関数は
@@ -603,7 +574,7 @@ mod tests {
     fn preview_sequence_survives_other_tabs_buffers() {
         let song = song();
         let mut rt = SamplerRt::new();
-        let mut scratch = vec![TrackScratch::new()];
+        let mut out = Vec::with_capacity(16);
         let seq = PreviewSequence {
             track_id: 1,
             notes: vec![
@@ -612,15 +583,15 @@ mod tests {
             ],
             generation: 1,
         };
-        rt.step_preview_sequence(PK, Some(&seq), Some(&SongIndex::build(&song)), &mut scratch, 0, 32);
-        take_events(&mut scratch[0]);
+        rt.step_preview_sequence(PK, Some(&seq), Some(&SongIndex::build(&song)), &mut out, 0, 32);
+        take_events(&mut out);
         // 別タブの buffer (試聴していない) が挟まる。
-        rt.step_preview_sequence(OTHER, None, Some(&SongIndex::build(&song)), &mut scratch, 0, 32);
-        assert!(scratch[0].state.pending_preview.is_empty(), "別タブの buffer は何も出さない");
+        rt.step_preview_sequence(OTHER, None, Some(&SongIndex::build(&song)), &mut out, 0, 32);
+        assert!(out.is_empty(), "別タブの buffer は何も出さない");
         assert!(rt.seq_cursor.is_some(), "持ち主の走行状態が残る");
         // 持ち主の次の buffer は続きから (60 の off と 62 の on)。頭から鳴り直さない。
-        rt.step_preview_sequence(PK, Some(&seq), Some(&SongIndex::build(&song)), &mut scratch, 32, 32);
-        let ev = take_events(&mut scratch[0]);
+        rt.step_preview_sequence(PK, Some(&seq), Some(&SongIndex::build(&song)), &mut out, 32, 32);
+        let ev = take_events(&mut out);
         assert!(matches!(
             ev.as_slice(),
             [NoteTransition::Off { key: 60, .. }, NoteTransition::On { key: 62, .. }]
@@ -631,16 +602,16 @@ mod tests {
     fn preview_sequence_stop_releases_active_notes() {
         let song = song();
         let mut rt = SamplerRt::new();
-        let mut scratch = vec![TrackScratch::new()];
+        let mut out = Vec::with_capacity(16);
         let seq = PreviewSequence {
             track_id: 1,
             notes: vec![PreviewNote { offset_frames: 0, duration_frames: 1000, pitch: 60, velocity: 100 }],
             generation: 7,
         };
-        rt.step_preview_sequence(PK, Some(&seq), Some(&SongIndex::build(&song)), &mut scratch, 0, 32);
-        scratch[0].state.pending_preview.clear();
-        rt.step_preview_sequence(PK, None, Some(&SongIndex::build(&song)), &mut scratch, 32, 32);
-        let ev = take_events(&mut scratch[0]);
+        rt.step_preview_sequence(PK, Some(&seq), Some(&SongIndex::build(&song)), &mut out, 0, 32);
+        out.clear();
+        rt.step_preview_sequence(PK, None, Some(&SongIndex::build(&song)), &mut out, 32, 32);
+        let ev = take_events(&mut out);
         assert!(matches!(ev.as_slice(), [NoteTransition::Off { key: 60, .. }]));
     }
 }

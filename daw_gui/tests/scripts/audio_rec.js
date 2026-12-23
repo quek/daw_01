@@ -13,7 +13,7 @@
 //            保存して開き直して再生。入力は RAMP (ch ごとに振幅の違うのこぎり波)
 //   loop     ループ録音: 後の周が前の周を上書きする
 //   loopback 位置の補正: 鳴らしたクリックを LOOPBACK で録り、録れた位置が曲の位置と一致する
-//   ahead    入力をモニターしている間は先読みを使わず、やめたら先読みへ戻る
+//   ahead    先読みのまま、モニターの音が聞こえる
 //
 // 共通の引数: dir=<書いてよいフォルダ>、renderAhead=0|1 (先読み。省略 = 環境設定のまま)、
 // bufferFrames=<合成デバイスのバッファ長。省略 = 既定>、sampleRate=<合成デバイスのレート。省略 = 48000>
@@ -440,7 +440,7 @@ function stageLoopback() {
   check(tab.path !== null && !tab.dirty, "保存できていない: " + JSON.stringify(tab));
 }
 
-// ---- 段 "ahead": 入力をモニターしている間は先読みを使わない ------------------------
+// ---- 段 "ahead": 先読みのまま、モニターの音が聞こえる ------------------------------
 // 引数: renderAhead=1 (先読み on で始める)。
 function stageAhead() {
   const renderAhead = () => JSON.parse(daw.perfJson()).renderAhead;
@@ -453,16 +453,15 @@ function stageAhead() {
   daw.setTrackInput(1, "stereo", 0);
   daw.sleepMs(500);
   check(renderAhead() === true, "モニターしていないのに先読みをやめた");
-  // 自動 + 録音待機 = モニターが効く → コールバックの中で描く (描き溜めのぶん遅らせない)。
+  // 自動 + 録音待機 = モニターが効く。そのトラックだけ先読みせず、ほかは先読みを続ける。
   daw.toggleTrackArmed(1);
   daw.sleepMs(500);
-  check(renderAhead() === false, "モニター中も先読みで描いている");
+  check(renderAhead() === true, "モニター中に先読みをやめた");
   const db = daw.masterPeakDbfs(300);
   check(dbNear(db, RAMP_DB), "モニターの音が聞こえない: " + db);
-  // モニターをやめたら先読みへ戻る。
   daw.setTrackMonitor(1, "off");
   daw.sleepMs(500);
-  check(renderAhead() === true, "モニターをやめても先読みへ戻らない");
+  check(daw.masterPeakDbfs(300) === null, "モニターをやめても聞こえる");
 }
 
 const stages = { old: stageOld, ramp: stageRamp, loop: stageLoop, loopback: stageLoopback, ahead: stageAhead };

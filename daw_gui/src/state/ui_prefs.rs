@@ -60,6 +60,8 @@ pub struct UiPrefs {
     // -------- Grid snap state --------
     /// status bar の常駐メーター表示 on/off (app_config.json で永続化)。
     pub resource_monitor_enabled: bool,
+    /// 詳細パネルの位置 (`None` = 右上)。
+    pub resource_panel_pos: Option<[f32; 2]>,
 
     /// r.md #29: 編集履歴 window が開いているか (app_config で永続、 再起動を跨いで
     /// 復元)。 View メニュー / Ctrl+Alt+Z / Esc / ✕ で toggle。

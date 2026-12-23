@@ -1,5 +1,9 @@
 # 1 buffer の処理を依存グラフで並列に流す (bus のプラグインを 1 スレッドに詰まらせない)
 
+> **live の流し方はその後変わった** (2026-12-23): 1 buffer ずつでなく複数ブロックを重ねて流す。窓 (`inside`) と
+> `gate::in_flight` は無くなり、完了は job の残数で見る。今の形は [plan_anticipative_render.md](plan_anticipative_render.md)。
+> 依存の求め方 (直列トレースとの突き合わせ) はここのまま。
+
 ## 0. 現状と根
 
 `render_master_buffer` は 2 段:

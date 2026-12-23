@@ -11,6 +11,7 @@
 
 use super::delay_line::DelayLine;
 use super::program::ChainProgram;
+use super::render_graph::BLOCK_SLOTS;
 
 /// Reference to a stereo audio buffer.
 ///
@@ -184,12 +185,17 @@ pub enum DelayKey {
     BusScAlign { track_id: u32 },
 }
 
+/// 1 ブロックの、内蔵 device の `(device id, GR dB)`。
+pub type MeterBuf = Vec<(u64, f32)>;
+
 /// Compiled, immutable execution plan. Compiled **off the RT thread**
 /// (`main.rs` の publish 経路 / export) and delivered to the audio thread
 /// inside an `RtBundle` via a wait-free SPSC ring; the RT thread swaps it
 /// in with zero allocation and ships the superseded one back for
 /// off-thread disposal.
 pub struct Schedule {
+    /// [`Self::reserve_meter_bufs`] (`(program の持ち主, ブロックごとの器)`)。
+    pub meter_bufs: Vec<(u32, Vec<MeterBuf>)>,
     /// Ordered list of node ops to execute this buffer.
     pub nodes: Vec<NodeOp>,
     /// PDC delay-line pool (PR3). Indexed by `NodeOp::ApplyDelay::line_idx`.
@@ -223,6 +229,8 @@ pub struct Schedule {
     /// (`crate::mod_tick::eval_plane`)。再 compile 時は `adopt_state_from` が
     /// 同じ stable id で走行状態を移送する。
     pub follower_slots: Vec<super::follower::FollowerSlot>,
+    /// `follower_slots` と平行な、変調が読む envelope の記録。
+    pub follower_hists: Vec<super::follower::FollowerHist>,
     /// `follower_slots` と平行な stable `ModSource::id` (§5 D 状態移送用)。
     /// `0` は未採番 sentinel (移送対象外)。
     pub follower_keys: Vec<u32>,
@@ -389,6 +397,18 @@ impl SoloTables {
 }
 
 impl Schedule {
+    /// GR を publish する内蔵 device が [`crate::mixer::MAX_TRACK_METERS`] を越える program の、描き溜めるブロックごとの
+    /// 器を用意する (off-RT。差し込みが slot の器と入れ替える)。
+    pub fn reserve_meter_bufs(&mut self) {
+        let owners = self.track_programs.iter().enumerate().map(|(i, p)| (i as u32, p));
+        self.meter_bufs = owners
+            .chain([(MASTER_OWNER, &self.master_program)])
+            .map(|(owner, p)| (owner, p.natives.iter().filter(|ns| ns.meter).count()))
+            .filter(|&(_, n)| n > crate::mixer::MAX_TRACK_METERS)
+            .map(|(owner, n)| (owner, (0..BLOCK_SLOTS).map(|_| Vec::with_capacity(n)).collect()))
+            .collect();
+    }
+
     /// GR を publish する内蔵 device の数 (track の program + master)。telemetry 面の容量の要求
     /// (`docs/plan_unbounded_tracks.md` §3)。
     #[must_use]
@@ -403,11 +423,13 @@ impl Schedule {
 
     pub fn empty() -> Self {
         Self {
+            meter_bufs: Vec::new(),
             nodes: Vec::new(),
             delay_lines: Vec::new(),
             delay_keys: Vec::new(),
             input_delay_per_track: Vec::new(),
             follower_slots: Vec::new(),
+            follower_hists: Vec::new(),
             follower_keys: Vec::new(),
             master_latency_samples: 0,
             master_limiter_latency: false,
@@ -427,7 +449,7 @@ impl Schedule {
     /// stable key で引き継ぐ。delay 長が変わった line は移送されず
     /// ゼロ初期化のまま (= リセット)。
     ///
-    /// **RT thread 上で呼ばれる** (`LocalState::refresh_bundle` の install
+    /// **RT thread 上で呼ばれる** (`ProjectRt::install_bundle` の install
     /// 時)。live の走行状態 (ring の音声履歴 / env) は RT だけが持つので、
     /// off-thread では移送できない — ここで行う操作は `Vec` の `mem::swap`
     /// (ポインタ交換) と f32 コピーだけで、alloc / free / lock は無い。
@@ -449,6 +471,7 @@ impl Schedule {
             }
             if let Some(j) = old.state_keys.followers.find_near(&old.follower_keys, *key, hint) {
                 self.follower_slots[i].adopt_state_from(&old.follower_slots[j]);
+                self.follower_hists[i].copy_from(&old.follower_hists[j]);
                 hint = j + 1;
             }
         }

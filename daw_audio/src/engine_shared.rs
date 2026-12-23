@@ -60,12 +60,11 @@ pub struct SharedState {
     /// park すべき状態に達した。CPAL コールバックが立て、notify thread が
     /// `Stream::pause()` を実行する (コールバック内から stream は触れない)。
     pub park_requested: AtomicBool,
-    /// 先読み (`crate::output_render`) をしたいか。daw_gui が `AudioCommand::SetRenderAhead` で書き、
-    /// 描き手を持っているスレッドが **停止中に** 読んで描き手を替える (再生中は次の停止まで待つ)。
-    /// 起動時は true (環境設定の既定と同じ) — daw_gui の最初の報告が届けば、それに従って停止中に替わる。
+    /// 先読み (`crate::engine::pipeline`) をしたいか。daw_gui が `AudioCommand::SetRenderAhead` で書き、
+    /// callback が毎回読む。起動時は true (環境設定の既定と同じ)。
     pub render_ahead_wanted: AtomicBool,
     /// r.md #156: 開いているデバイスの入力 / 出力レイテンシ (frames、`AudioDeviceInfo` と同じ値)。デバイスを
-    /// 開く側 (`crate::device`) が開いた・開き直したときに書き、描き手が毎 buffer 読んで `DeviceIo` に載せる。
+    /// 開く側 (`crate::device`) が開いた・開き直したときに書き、callback が毎回読んで `DeviceIo` に載せる。
     pub input_latency_frames: AtomicU32,
     pub output_latency_frames: AtomicU32,
 }
@@ -253,9 +252,9 @@ pub struct PairLease<'a> {
 }
 
 impl<'a> PairLease<'a> {
-    /// この buffer でこの runner が使う pair。buffer の途中で poison されたら、残りの plugin は呼び側の gate が弾く
-    /// (借り替えは次の buffer の頭の [`WorkerRig::heal`] — 1 buffer の中で 1 runner が timeout まで待つのは高々 1 回)。
-    /// pool が stall した (master がこの buffer を見捨てた) 後は `None` — 動き出した生き残りは手の中の残りの plugin を
+    /// この手でこの runner が使う pair。手の途中で poison されたら、手の残りの plugin は呼び側の gate が弾く
+    /// (借り替えは次の手の頭の [`WorkerRig::lease`] — 1 つの手の中で timeout まで待つのは高々 1 回)。
+    /// pool が stall した (流れを見捨てた) 後は `None` — 動き出した生き残りは手の中の残りの plugin を
     /// 叩かない (窓を長引かせず、立て直される host へ捨てる buffer の依頼を送らない。`crate::audio_worker`)。
     pub fn slot(&self) -> Option<&'a SyncSlot> {
         if self.rig.pool.as_ref().is_some_and(AudioWorkerPool::is_stalled) {
@@ -291,10 +290,13 @@ pub struct WorkerRig {
     pub pool: Option<AudioWorkerPool>,
     /// pair の全部 (runner の数 + 予備 `common::worker_bridge::SPARE_PAIRS`)。
     pub slots: Vec<SyncSlot>,
-    /// runner ごとに今借りている pair (`slots` の添字)。書き手は [`Self::heal`] だけ (runner が走っていない間)。
+    /// runner ごとに今借りている pair (`slots` の添字)。書き手はその runner だけ ([`Self::lease`])。
     leases: Vec<AtomicU32>,
-    /// どの runner も借りていない、使える pair の bit (`slots` の添字)。書き手は [`Self::heal`] だけ。
+    /// どの runner も借りていない、使える pair の bit (`slots` の添字)。下ろすのは借りる runner、立てるのは
+    /// [`Self::heal`]。
     free_pairs: AtomicU64,
+    /// runner が手放した、poison された pair の bit。立てるのは手放した runner、下ろすのは [`Self::heal`]。
+    zombie_pairs: AtomicU64,
     /// poison された pair を借りたまま、空きが無くて借り替えられなかった runner がいる。
     degraded: AtomicBool,
     /// shmem mapping を保持 (`slots[*].sync.channel` の backing)。
@@ -318,6 +320,7 @@ impl WorkerRig {
             slots,
             leases: (0..runners).map(|r| AtomicU32::new(r as u32)).collect(),
             free_pairs: AtomicU64::new(free_pairs),
+            zombie_pairs: AtomicU64::new(0),
             degraded: AtomicBool::new(false),
             bridge,
             stall_notified: AtomicBool::new(false),
@@ -325,47 +328,63 @@ impl WorkerRig {
         }
     }
 
-    /// runner `runner` (callback スレッド = 0、audio worker i = i + 1) の依頼口。
+    /// runner `runner` (callback スレッド = 0、audio worker i = i + 1) の依頼口。**手の頭で、その runner 自身が呼ぶ。**
+    ///
+    /// 借りている pair が poison されている (host の worker がまだ timeout した依頼の中に居る) なら、空いている pair に
+    /// 借り替える — そうしないと、たまたまその runner に回った **無関係な** plugin まで通知なしで素通しになる。
+    /// ブロックは切れ目なく重なって流れるので、「誰も走っていない間」に進行役が借り替えることはできない。
     #[must_use]
     pub fn lease(&self, runner: usize) -> PairLease<'_> {
+        if let Some(lease) = self.leases.get(runner) {
+            let old = lease.load(Ordering::Relaxed);
+            if self.slots.get(old as usize).is_some_and(|s| s.poisoned.load(Ordering::Acquire))
+                && let Some(pair) = self.take_free_pair()
+            {
+                lease.store(pair, Ordering::Release);
+                self.zombie_pairs.fetch_or(1u64 << old, Ordering::AcqRel);
+            }
+        }
         PairLease { rig: self, runner }
     }
 
-    /// buffer の頭 (runner が走っていない間に 1 スレッドだけ) で呼ぶ:
-    /// 1. timeout した依頼を host が終えた pair の poison を下ろし、どの runner も借りていなければ空きに戻す。
-    /// 2. poison された pair (host の worker がまだ timeout した依頼の中に居る) を借りている runner を、空いている
-    ///    pair に借り替える — そうしないと、たまたまその runner に回った **無関係な** plugin まで通知なしで素通しになる。
-    /// 3. 空きが無くて借り替えられなかった runner が居るかを [`Self::is_degraded`] に書く。
+    fn take_free_pair(&self) -> Option<u32> {
+        let mut free = self.free_pairs.load(Ordering::Acquire);
+        while free != 0 {
+            let pair = free.trailing_zeros();
+            match self.free_pairs.compare_exchange_weak(free, free & !(1u64 << pair), Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return Some(pair),
+                Err(now) => free = now,
+            }
+        }
+        None
+    }
+
+    /// 進行役が回の頭で呼ぶ (runner が走っていてよい):
+    /// 1. timeout した依頼を host が終えた pair の poison を下ろし、手放されていた物は空きに戻す。
+    /// 2. poison された pair を借りたまま借り替えられない runner が居るかを [`Self::is_degraded`] に書く。
     ///
     /// poison された pair が無ければ atomic の読みだけ。RT: 確保・ロックなし。
     pub fn heal(&self) {
-        let mut free = self.free_pairs.load(Ordering::Relaxed);
+        // 先に読む: この後で手放された pair は次の回に戻す。
+        let zombies = self.zombie_pairs.load(Ordering::Acquire);
         for (p, slot) in self.slots.iter().enumerate() {
-            if slot.poisoned.load(Ordering::Acquire) && slot.sync.idle() {
-                slot.poisoned.store(false, Ordering::Release);
-                if p < 64 && !self.leases.iter().any(|l| l.load(Ordering::Relaxed) as usize == p) {
-                    free |= 1u64 << p;
+            if slot.poisoned.load(Ordering::Acquire) {
+                if !slot.sync.idle() {
+                    continue;
                 }
+                slot.poisoned.store(false, Ordering::Release);
+            }
+            if p < 64 && zombies & (1u64 << p) != 0 {
+                self.zombie_pairs.fetch_and(!(1u64 << p), Ordering::AcqRel);
+                self.free_pairs.fetch_or(1u64 << p, Ordering::AcqRel);
             }
         }
-        let mut stuck = false;
-        for lease in &self.leases {
-            let poisoned = self
-                .slots
-                .get(lease.load(Ordering::Relaxed) as usize)
-                .is_some_and(|s| s.poisoned.load(Ordering::Acquire));
-            if !poisoned {
-                continue;
-            }
-            if free == 0 {
-                stuck = true;
-                continue;
-            }
-            let pair = free.trailing_zeros();
-            free &= !(1u64 << pair);
-            lease.store(pair, Ordering::Relaxed);
-        }
-        self.free_pairs.store(free, Ordering::Relaxed);
+        let stuck = self.free_pairs.load(Ordering::Acquire) == 0
+            && self.leases.iter().any(|l| {
+                self.slots
+                    .get(l.load(Ordering::Acquire) as usize)
+                    .is_some_and(|s| s.poisoned.load(Ordering::Acquire))
+            });
         self.degraded.store(stuck, Ordering::Release);
     }
 
@@ -817,8 +836,7 @@ mod pair_lease_tests {
         rig.slots.iter().position(|s| std::ptr::eq(s, slot)).expect("pair")
     }
 
-    /// 詰まった pair を借りていた runner は次の buffer の頭で予備に借り替え (無関係な plugin を素通しにしない)、
-    /// buffer の途中では借り替えない (1 buffer に timeout 待ちは 1 回)。予備が尽きたら degraded になる。host が依頼を
+    /// 詰まった pair を借りていた runner は次の手の頭で予備に借り替える (無関係な plugin を素通しにしない)。予備が尽きたら degraded になる。host が依頼を
     /// 終えた pair は空きに戻り、次に詰まった runner が使える。
     #[test]
     fn 詰まった_pair_は予備に借り替え_終われば空きに戻る() {
@@ -826,9 +844,8 @@ mod pair_lease_tests {
         assert_eq!((pair_of(&rig, 0), pair_of(&rig, 1)), (0, 1));
 
         hang(&rig, 0);
-        assert_eq!(pair_of(&rig, 0), 0, "buffer の途中では借り替えない");
+        assert_eq!(pair_of(&rig, 0), 2, "次の手の頭で予備に借り替える");
         rig.heal();
-        assert_eq!(pair_of(&rig, 0), 2, "buffer の頭で予備に借り替える");
         assert!(!rig.is_degraded());
 
         hang(&rig, 1);

@@ -130,7 +130,7 @@ impl WorkerSyncRef {
     /// Hand an instance to the matching plugin-host worker and wait (bounded)
     /// until `process()` finishes. The caller must have already populated
     /// the `ProcessData` for that instance (frames / events_in / buffer_in).
-    /// `spin` = 寝る前に回って待つ時間 ([`crate::worker_bridge::spin_budget`])。See the module-level poisoning
+    /// `spin` = 寝る前に回って待つ時間 ([`crate::worker_bridge::SPIN`])。See the module-level poisoning
     /// contract for what `TimedOut` obliges the caller to do.
     ///
     /// RT から呼ぶので失敗も値で返す (エラー文字列を組まない = 確保しない)。

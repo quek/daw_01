@@ -146,10 +146,9 @@ fn ループ録音は後の周が前の周を上書きする() {
     run_stage("loop", &[("dir", &js_path(dir.path())), ("sampleRate", "44100")]);
 }
 
-/// 先読み on でも、入力をモニターしている間はコールバックの中で描く (モニターの音を描き溜めのぶん遅らせない)。
-/// モニターをやめたら先読みへ戻る (script が見る)。
+/// 先読み on のまま、モニター中のトラックの入力が聞こえ、やめたら聞こえなくなる (script が見る)。
 #[test]
-fn 入力をモニターしている間は先読みを使わない() {
+fn 先読みのままモニターの音が聞こえる() {
     let dir = tempfile::tempdir().expect("tempdir");
     run_stage("ahead", &[("dir", &js_path(dir.path())), ("renderAhead", "1")]);
 }

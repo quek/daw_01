@@ -1,24 +1,24 @@
 //! デバイスのコールバックが呼ぶ **たった 1 つの入口** ([`EngineCallback`])。
 //!
 //! OS 標準 (cpal) / ASIO / 合成のどの backend も、自分の形式の buffer を「入力 = planar f32」「出力 = stereo
-//! interleave f32」に直してここを呼ぶだけ。描画 (先読みを含む `OutputStage`)・入力の取り出し・`mute_output`・
+//! interleave f32」に直してここを呼ぶだけ。描画 (`OutputRenderer`)・入力の取り出し・`mute_output`・
 //! RT スケジューリングの確認 (MMCSS / rtkit) は backend ごとに書かない (`docs/plan_audio_io.md`「描画の入口は 1 つ」。
 //! Linux の OS 標準が開くときに昇格の結果を待つのは別の話 — `super::system` の `settle_realtime`)。
 //!
 //! [`EngineCallback`] は stream より長生きする: backend は [`CallbackSlot`] を借りるだけなので、ドライバー側の
-//! 変更で stream を組み直しても、描き手・描き溜め・録音の取り出し口・時計はそのまま続く。
+//! 変更で stream を組み直しても、engine・録音の取り出し口・時計はそのまま続く。
 //!
 //! RT: 確保・ブロックするロック・I/O をしない (slot は `try_lock` — 取れなければ無音)。
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
+use common::audio_device::ChannelRange;
 use common::process_data::MAX_FRAMES;
 
 use super::input::{InputBlock, InputTap};
-use super::monitor::MonitorFeed;
 use crate::engine::EngineShared;
-use crate::output_render::OutputStage;
+use crate::output_render::OutputRenderer;
 
 /// 出力は常に stereo (デバイスのどの ch へ置くかは backend の仕事)。
 pub const OUT_CHANNELS: usize = 2;
@@ -54,14 +54,14 @@ pub fn run(slot: &CallbackSlot, input: &[f32], stride: usize, out: &mut [f32], p
 }
 
 pub struct EngineCallback {
-    stage: OutputStage,
+    stage: OutputRenderer,
     tap: Box<dyn InputTap>,
     engine_shared: Arc<EngineShared>,
     /// `AudioSession::mute_output`: 描いた後、デバイスへ渡す直前に無音へ差し替える (メーター / scope は描画の中で
     /// 既に書かれているので、検査は値を読める)。
     mute_output: bool,
-    /// 描き手へ入力を渡す ring (運ぶ ch = backend が渡してくる入力 ch。stream を組み直しても変えない)。
-    monitor: MonitorFeed,
+    /// backend が渡してくる入力 ch (stream を組み直しても変えない)。
+    channels: ChannelRange,
     /// コールバックに届いたフレームの通し番号 (`super::input` の時計)。
     device_frame: u64,
     /// RT スケジューリングを確かめ済みのスレッド (stream を組み直すとコールバックのスレッドが替わる)。
@@ -70,13 +70,13 @@ pub struct EngineCallback {
 
 impl EngineCallback {
     pub fn new(
-        stage: OutputStage,
+        stage: OutputRenderer,
         tap: Box<dyn InputTap>,
         engine_shared: Arc<EngineShared>,
         mute_output: bool,
-        monitor: MonitorFeed,
+        channels: ChannelRange,
     ) -> Self {
-        Self { stage, tap, engine_shared, mute_output, monitor, device_frame: 0, rt_thread: 0 }
+        Self { stage, tap, engine_shared, mute_output, channels, device_frame: 0, rt_thread: 0 }
     }
 }
 
@@ -84,14 +84,15 @@ impl DeviceCallback for EngineCallback {
     fn process(&mut self, input: &[f32], stride: usize, out: &mut [f32], pre_mute: Option<&mut [f32]>) {
         self.check_rt_thread();
         let frames = out.len() / OUT_CHANNELS;
-        let whole = InputBlock::new(input, stride, frames, self.monitor.channels(), self.device_frame);
-        // デバイスの 1 回が `MAX_FRAMES` を超えるときは割って描く (engine の作業場は `MAX_FRAMES` ぶん)。
+        let whole = InputBlock::new(input, stride, frames, self.channels, self.device_frame);
+        // デバイスの 1 回が `MAX_FRAMES` を超えるときは割って描く (engine の作業場は `MAX_FRAMES` ぶん)。長さを揃えて
+        // 割る — 描き溜めたブロックの長さが次の回と食い違うと、モニターの入力が揃わない。
+        let part = frames.div_ceil(frames.div_ceil(MAX_FRAMES).max(1));
         let mut done = 0;
         while done < frames {
-            let n = (frames - done).min(MAX_FRAMES);
+            let n = (frames - done).min(part);
             let block = whole.part(done, n);
-            self.monitor.push(&block);
-            self.stage.on_callback(&mut out[done * OUT_CHANNELS..(done + n) * OUT_CHANNELS], self.device_frame);
+            self.stage.render(&mut out[done * OUT_CHANNELS..(done + n) * OUT_CHANNELS], block);
             // 録音の取り出しは描画の後 (`InputTap` の順番の保証)。
             self.tap.capture(&block);
             self.device_frame += n as u64;

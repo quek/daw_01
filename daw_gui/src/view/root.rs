@@ -58,6 +58,8 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     // 揃えること — ずれると、見えている窓と click を受ける窓が食い違う。
     let floating_ok = !app.loudness_in_progress();
     if floating_ok {
+        // resource monitor (r.md #3) の詳細パネル。
+        resource_monitor::reserve(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
         undo_history::reserve(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
         // r.md #48: 設定 window も同じ true-floating 機構 (背景を暗転しないので、
         // テーマを選んだ瞬間に背後の全画面が切り替わるのを見ながら選べる)。
@@ -177,15 +179,12 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     status_bar::draw(app, ui, status_rect);
     crate::view::automation_editor::clear_stale_target(app, ui);
 
-    // resource monitor (r.md #3): 詳細パネル (non-modal overlay)。 開いている時だけ
-    // 描画する。 modal より前に呼ぶので、 modal が出れば自然に隠れる (意図どおり)。
-    resource_monitor::draw(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
-
     // Undo 履歴 window (r.md #29): inline な true-floating window の本体描画
     // (背景描画の後 = z-order 最前面)。 pointer 占有予約は build_root 冒頭の
     // `undo_history::reserve`。
     // r.md #54: 走査中は描かない (reserve と対) — 暗転の下に操作可能な窓を残さない。
     if !app.loudness_in_progress() {
+        resource_monitor::draw(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
         undo_history::draw(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
 
         // 設定 window (r.md #48): 同上、 背景描画の後 = z-order 最前面。

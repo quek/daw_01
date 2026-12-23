@@ -19,7 +19,7 @@
 
 use std::sync::atomic::Ordering;
 
-use common::model::{LoopRegion, ParamStoreAt, Song, Track};
+use common::model::{LoopRegion, ParamStoreAt, Song, TapPoint, Track};
 use common::plugin_ref::{DISPATCH_TIMEOUT_MS, DispatchOutcome};
 use common::process_data::EventKind;
 use common::song_index::SongIndex;
@@ -29,12 +29,12 @@ use crate::audio_worker::PoolRun;
 use crate::engine::{PairLease, PluginEntry, PluginRefs, SyncSlot, WorkerRig};
 use crate::graph::native::{NativeIo, apply_listen_override};
 use crate::graph::program::Pass1Role;
-use crate::graph::step::{BufferParams, RenderCtx, run_step};
+use crate::graph::step::{BlockEvents, BlockIo, BufferParams, MasterParts, RenderCtx, run_serial};
 use crate::graph::{ChainProgram, ProgramCtx, Schedule, run_chain_program};
 use crate::launcher::{RowSourceTable, TrackRows};
 use common::mod_plane::ModTickPlaneRef;
 use crate::mod_tick::FollowerDrive;
-use crate::mixer::{TrackScratch, apply_strip, pass_strip};
+use crate::mixer::{TrackOut, TrackScratch, apply_strip, pass_strip};
 use crate::native_dsp::MasterLimiterState;
 use crate::sequencer::{NoteTransition, TimedNoteEvent};
 
@@ -53,7 +53,6 @@ pub(super) fn pair_usable(slot: &SyncSlot, entry: &PluginEntry) -> bool {
 /// まだ走っているかもしれず、別の slot から同じ device を叩くと並行 process になる。
 /// 通知は RT からは行わない — flag を notify スレッド (`main.rs`) が poll して
 /// `AudioEvent::PluginUnresponsive` を 1 回だけ送る。 RT-safe: atomic store のみ。
-/// `frames` / `sample_rate` は完了を回って待つ時間 (buffer 周期に比例) を決める。
 ///
 /// **待った時間は `lease` 経由で内訳へ記録する** (`crate::graph::profile`)。
 /// ここが「グラフ自身の仕事」と「他プロセスの完了待ち」の境目そのものなので、
@@ -63,12 +62,9 @@ pub(super) fn dispatch_bounded(
     lease: PairLease<'_>,
     slot: &SyncSlot,
     entry: &PluginEntry,
-    frames: u32,
-    sample_rate: u32,
 ) -> bool {
-    let spin = common::worker_bridge::spin_budget(frames, sample_rate);
     let started = std::time::Instant::now();
-    let outcome = slot.sync.dispatch(entry.plugin_ref.token, spin, DISPATCH_TIMEOUT_MS);
+    let outcome = slot.sync.dispatch(entry.plugin_ref.token, common::worker_bridge::SPIN, DISPATCH_TIMEOUT_MS);
     lease.record_dispatch_wait(started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
     match outcome {
         DispatchOutcome::Done => true,
@@ -131,7 +127,7 @@ pub fn set_pd_transport(
 /// single device chain (Reaper 流 serial port connection), dispatches every
 /// plugin via the assigned worker pair, then applies the mixer strip
 /// (equal-power pan + volume + mute/solo). The post-fader audio ends
-/// up in `scratch.track_l/r` along with the peak meter info.
+/// up in `out.track_l/r` along with the peak meter info.
 ///
 /// Master accumulation into the bus happens **outside** this function
 /// (schedule の `Mix` op) so concurrent workers never race on the same
@@ -153,6 +149,7 @@ pub fn process_track_owned(
     track_idx: u32,
     song_track: &Track,
     scratch: &mut TrackScratch,
+    out: &mut TrackOut,
     // r.md #110: この track の展開済み device 列 (`Schedule::track_programs[track_idx]`)。
     program: &mut ChainProgram,
     plugin_refs: &PluginRefs,
@@ -192,6 +189,8 @@ pub fn process_track_owned(
     // r.md #130: この buffer の曲の移調量 (半音)。このトラックが追従しなければここで 0 にする
     // (実効的な追従は祖先グループまで辿った値を索引が持つ)。
     song_transpose: i32,
+    // このブロックの頭で起きること (一括消音 / プレビューのノート …)。
+    events: BlockEvents<'_>,
 ) {
     let n = frames as usize;
     let transpose = if index.follows_transpose(track_idx as usize) { song_transpose } else { 0 };
@@ -237,20 +236,27 @@ pub fn process_track_owned(
         // r.md #131: 無効トラックの手は直列トレースに載らない (`RenderGraph::build`) ので本来ここへは来ない。
         // 来ても何も処理せず無音にする (bus と同じ)。
         Pass1Role::Bus | Pass1Role::Disabled => {
-            scratch.track_l[..n].fill(0.0);
-            scratch.track_r[..n].fill(0.0);
-            scratch.peak_l = 0.0;
-            scratch.peak_r = 0.0;
-            scratch.effective_mute = false;
+            out.track_l[..n].fill(0.0);
+            out.track_r[..n].fill(0.0);
+            out.peak_l = 0.0;
+            out.peak_r = 0.0;
+            out.effective_mute = false;
             return;
         }
     };
     let op_end = if skip_strip { program.pass1_end } else { program.ops.len() };
+    if events.flush_notes {
+        crate::mixer::queue_notes_off(scratch);
+    }
+    if events.clear_ledger {
+        scratch.state.active_notes.clear();
+    }
+    let sampler_tap = events.sampler_tap.filter(|&(t, _)| t == track_idx).map(|(_, tap)| tap);
 
     // ---- Sequencer: assemble this buffer's MIDI bus ----
     scratch.midi_bus_a.clear();
     // RT 安全: `midi_bus_a` の容量 (`MAX_EVENTS`) を超える分は捨てる (再確保しない)。 供給元
-    // (pending_offs / pending_preview / sequencer) は各々 `MAX_EVENTS` 以下だが、 合算は超えうる。
+    // (pending_offs / プレビュー / sequencer) は各々 `MAX_EVENTS` 以下だが、 合算は超えうる。
     let bus_cap = scratch.midi_bus_a.capacity();
     for &(note_id, key) in scratch.state.pending_offs.iter().take(bus_cap) {
         // stuck note flush。 note-on と同じ note_id を載せる (CLAP / VST3 は id 一致で
@@ -263,16 +269,14 @@ pub fn process_track_owned(
     scratch.state.pending_offs.clear();
     // r.md #157: 再生中のコードの試聴の止める予約 (一括消音 / 試聴トラックの差し替え)。積めない分は次の buffer へ。
     crate::chord_audition::drain_release(&mut scratch.chord_audition, &mut scratch.midi_bus_a);
-    // 鍵盤レーン click のプレビュー note (engine の pump_commands が該当 track の
-    // pending_preview に積む)。 transport に関係なく frame 0 で 1 回注入する
-    // (instrument dispatch は playing で gate されないので停止中でも発音する)。
-    // collect_events_for_buffer より前に push し、 playing 時は同 buffer の
-    // sort (CLAP の time 昇順 / 同 time は Off→On) に乗せる。
-    let room = bus_cap.saturating_sub(scratch.midi_bus_a.len());
-    for &ev in scratch.state.pending_preview.iter().take(room) {
-        scratch.midi_bus_a.push(TimedNoteEvent { time: 0, event: ev });
+    // 鍵盤プレビューの note (`ProjectRt::push_preview`)。transport に関係なく frame 0 で注入する (instrument dispatch は
+    // playing で gate されないので停止中でも発音する)。sequencer より前に push し、同 buffer の sort に乗せる。
+    let live = events.live.map_or(&[][..], |l| l.notes());
+    for &(_, event) in events.previews.iter().chain(live).filter(|&&(t, _)| t == track_idx) {
+        if scratch.midi_bus_a.len() < bus_cap {
+            scratch.midi_bus_a.push(TimedNoteEvent { time: 0, event });
+        }
     }
-    scratch.state.pending_preview.clear();
     if playing {
         crate::launcher::render::collect_row_midi(
             song,
@@ -307,8 +311,8 @@ pub fn process_track_owned(
     // ---- Track audio output (cleared every buffer) ----
     // 毎 buffer ゼロから組み立てる。直後に audio clip を加算し、その後 device chain が
     // port 構成に従って audio を上書き / 加算していく。
-    scratch.track_l[..n].fill(0.0);
-    scratch.track_r[..n].fill(0.0);
+    out.track_l[..n].fill(0.0);
+    out.track_r[..n].fill(0.0);
 
     // ---- v23 single-chain: serial port connection (Reaper 流) -----------
     // 役割判定はしない。track の MIDI (notes, midi_bus_a) と audio (clips) を
@@ -322,8 +326,8 @@ pub fn process_track_owned(
             renderer,
             track_idx as usize,
             rows.track(),
-            &mut scratch.track_l[..n],
-            &mut scratch.track_r[..n],
+            &mut out.track_l[..n],
+            &mut out.track_r[..n],
             playhead_beats,
             current_bpm,
             sample_rate,
@@ -340,16 +344,17 @@ pub fn process_track_owned(
     }
     // r.md #156: モニター中のデバイス入力を、クリップの音と同じ所 (チェーンの入口) へ足す。再生していなくても
     // 流す。書き出しは `NativeIo::default()` (入力なし) なので焼き込まれない。
-    let input_slot = native_io.input.and_then(|stage| stage.slot(track_idx));
-    if let Some(slot) = input_slot.filter(|s| s.monitor) {
-        slot.mix_into(&mut scratch.track_l[..n], &mut scratch.track_r[..n]);
+    if events.monitored.contains(&track_idx)
+        && let Some(slot) = native_io.input.and_then(|stage| stage.slot(track_idx))
+    {
+        slot.mix_into(&mut out.track_l[..n], &mut out.track_r[..n]);
     }
     // PR4.5 sidechain plugin-internal alignment: main 信号を遅延させて sidechain
     // source と musical time を揃える。capacity は edit-time 確保済 (RT で再確保なし)。
     if input_delay_samples > 0 {
         scratch.input_delay_line.step_in_place(
-            &mut scratch.track_l[..n],
-            &mut scratch.track_r[..n],
+            &mut out.track_l[..n],
+            &mut out.track_r[..n],
             input_delay_samples as usize,
         );
     }
@@ -361,10 +366,10 @@ pub fn process_track_owned(
     // the summed bus before the suffix FX, captured in pass 2
     // (`run_group_fx_chain`), so skip the pass-1 capture here.
     // r.md #129 §18-B: 「誰かが読むか」は compile 時に焼いた値 (RT で Song を歩かない)。
-    let captured_prefx = !skip_strip && (scratch.force_prefx_snapshot || program.snapshot_pre_fx);
+    let captured_prefx = !skip_strip && (sampler_tap == Some(TapPoint::PreFx) || program.snapshot_pre_fx);
     if captured_prefx {
-        scratch.pre_fx_l[..n].copy_from_slice(&scratch.track_l[..n]);
-        scratch.pre_fx_r[..n].copy_from_slice(&scratch.track_r[..n]);
+        out.pre_fx_l[..n].copy_from_slice(&out.track_l[..n]);
+        out.pre_fx_r[..n].copy_from_slice(&out.track_r[..n]);
     }
     let snapshot_post_fx = program.snapshot_post_fx;
 
@@ -384,7 +389,7 @@ pub fn process_track_owned(
         recording_lanes,
         mod_plane,
         rows,
-        own_pre_fx: captured_prefx.then_some((&scratch.pre_fx_l[..], &scratch.pre_fx_r[..])),
+        own_pre_fx: captured_prefx.then_some((&out.pre_fx_l[..], &out.pre_fx_r[..])),
         native: native_io,
         index,
         owner: ParamStoreAt::Track(track_idx),
@@ -392,8 +397,8 @@ pub fn process_track_owned(
     run_chain_program(
         program,
         0..op_end,
-        &mut scratch.track_l,
-        &mut scratch.track_r,
+        &mut out.track_l,
+        &mut out.track_r,
         &mut scratch.midi_bus_a,
         &mut scratch.midi_bus_b,
         &ctx,
@@ -410,10 +415,10 @@ pub fn process_track_owned(
         // the parent's scratch — the parent's clearing `Mix` then sums only the
         // children. 楽器兼バス mode (port 0 unrouted) keeps main for `MixAdditive`.
         if main_to_child {
-            scratch.track_l[..n].fill(0.0);
-            scratch.track_r[..n].fill(0.0);
-            scratch.peak_l = 0.0;
-            scratch.peak_r = 0.0;
+            out.track_l[..n].fill(0.0);
+            out.track_r[..n].fill(0.0);
+            out.peak_l = 0.0;
+            out.peak_r = 0.0;
         }
         return;
     }
@@ -421,7 +426,7 @@ pub fn process_track_owned(
     // ---- PostFx 点: SC Listen の置換 (r.md #129 K25d) ----
     // トラックのチェーン出力を、Listen 中の Comp の検出信号で置き換える。後段の device 自体は
     // 普通に走っていて状態も保たれる。pre-fader tap より前なので send / SC にも同じ音が流れる。
-    apply_listen_override(program, &mut scratch.track_l, &mut scratch.track_r, n);
+    apply_listen_override(program, &mut out.track_l, &mut out.track_r, n);
 
     // ---- Pre-fader send tap ----
     // A pre-fader send reads the post-fx, pre-strip signal. Snapshot it
@@ -429,15 +434,15 @@ pub fn process_track_owned(
     // §6: a PostFx aux-input route or mod source also reads this snapshot, so
     // capture it for those too. Only copied when something actually needs it
     // (`ChainProgram::snapshot_post_fx` は pre-fader send を含めて compile 時に焼いた値)。
-    if scratch.force_prefader_snapshot || snapshot_post_fx {
-        scratch.pre_fader_l[..n].copy_from_slice(&scratch.track_l[..n]);
-        scratch.pre_fader_r[..n].copy_from_slice(&scratch.track_r[..n]);
+    if sampler_tap == Some(TapPoint::PostFx) || snapshot_post_fx {
+        out.pre_fader_l[..n].copy_from_slice(&out.track_l[..n]);
+        out.pre_fader_r[..n].copy_from_slice(&out.track_r[..n]);
     }
 
     // ---- Mixer strip + peak meter ----
     // 焼き込みの program (`RenderScope::Sources` / `PostFx`) はフェーダーの段を通さない。
     if !program.fader {
-        pass_strip(scratch, n);
+        pass_strip(out, n);
         return;
     }
     let muted = song_track.muted;
@@ -463,12 +468,7 @@ pub fn process_track_owned(
         recording_lanes,
         mod_plane,
     );
-    apply_strip(scratch, n, muted, effective_mute);
-    // r.md #156: 録音待機中でモニターしていないトラックは、メーターに入力レベルを出す (音は流さない)。
-    if let Some(slot) = input_slot.filter(|s| s.metered) {
-        scratch.peak_l = scratch.peak_l.max(slot.peak_l);
-        scratch.peak_r = scratch.peak_r.max(slot.peak_r);
-    }
+    apply_strip(out, &scratch.volume_per_sample, &scratch.pan_per_sample, n, muted, effective_mute);
 }
 
 /// master bus の audio fx chain を直列 process する。 全 track mix 後に
@@ -540,7 +540,7 @@ pub fn process_master_fx_chain(
 #[allow(clippy::too_many_arguments)]
 pub fn execute_schedule_post_dispatch(
     schedule: &mut Schedule,
-    scratch: &mut [TrackScratch],
+    outs: &mut [TrackOut],
     master_l: &mut [f32],
     master_r: &mut [f32],
     n: usize,
@@ -578,9 +578,25 @@ pub fn execute_schedule_post_dispatch(
         native_io,
         // pass 2 の op は移調を読まない (移調は pass 1 のノート / クリップだけに効く)。
         transpose: 0,
+        master_gain: 1.0,
     };
     let index = SongIndex::build(song);
-    let ctx = RenderCtx::new(song, &index, schedule, scratch, master_l, master_r, plugin_refs, None, None, params);
+    let mut scratch: Vec<TrackScratch> = outs.iter().map(|_| TrackScratch::new()).collect();
+    let mut limiter = MasterLimiterState::new();
+    let mut meters = crate::graph::step::MasterMeters::new();
+    let io = BlockIo {
+        outs,
+        master_l,
+        master_r,
+        meters: &mut meters,
+        events: crate::graph::step::BlockEvents::default(),
+        cancelled: None,
+        due: 0,
+        next_slot: None,
+    };
+    let runs = (scratch.as_mut_ptr(), scratch.len());
+    // SAFETY: 全部この関数の local か引数で、描き終えるまで誰も触らない。
+    let ctx = unsafe { RenderCtx::new(song, &index, schedule, runs, io, &raw mut limiter, plugin_refs, None, None, params) };
     crate::graph::step::run_nodes_for_test(&ctx, |_| true);
 }
 
@@ -596,6 +612,7 @@ pub(super) fn run_group_fx_chain(
     song: &Song,
     index: &SongIndex,
     scratch: &mut TrackScratch,
+    out: &mut TrackOut,
     program: &mut ChainProgram,
     plugin_refs: &PluginRefs,
     worker_sync: Option<PairLease<'_>>,
@@ -621,6 +638,7 @@ pub(super) fn run_group_fx_chain(
     rows: TrackRows<'_>,
     // r.md #129: 「聴き方・見方」(SC Listen / device scope)。書き出しは既定値。
     native_io: NativeIo<'_>,
+    events: BlockEvents<'_>,
 ) {
     let n = frames as usize;
     // r.md #129: 純粋な bus はここが program の実行開始。GWI (`start_op > 0`) は pass 1 で
@@ -636,10 +654,11 @@ pub(super) fn run_group_fx_chain(
     // instrument prefix already ran), which is the right pre-FX tap point.
     // 「誰かが読むか」は compile 時に焼いた値 (r.md #129 §18-B)。`BusScAlign` の遅延はこの
     // snapshot より前に掛かっているので、自トラック Pre-FX を読む SC も揃う。
-    let captured_prefx = scratch.force_prefx_snapshot || program.snapshot_pre_fx;
+    let sampler_tap = events.sampler_tap.filter(|&(t, _)| t == track_idx).map(|(_, tap)| tap);
+    let captured_prefx = sampler_tap == Some(TapPoint::PreFx) || program.snapshot_pre_fx;
     if captured_prefx {
-        scratch.pre_fx_l[..n].copy_from_slice(&scratch.track_l[..n]);
-        scratch.pre_fx_r[..n].copy_from_slice(&scratch.track_r[..n]);
+        out.pre_fx_l[..n].copy_from_slice(&out.track_l[..n]);
+        out.pre_fx_r[..n].copy_from_slice(&out.track_r[..n]);
     }
     let snapshot_post_fx = program.snapshot_post_fx;
 
@@ -659,7 +678,7 @@ pub(super) fn run_group_fx_chain(
         recording_lanes,
         mod_plane,
         rows,
-        own_pre_fx: captured_prefx.then_some((&scratch.pre_fx_l[..], &scratch.pre_fx_r[..])),
+        own_pre_fx: captured_prefx.then_some((&out.pre_fx_l[..], &out.pre_fx_r[..])),
         native: native_io,
         index,
         owner: ParamStoreAt::Track(track_idx),
@@ -668,27 +687,27 @@ pub(super) fn run_group_fx_chain(
     run_chain_program(
         program,
         start_op..len,
-        &mut scratch.track_l,
-        &mut scratch.track_r,
+        &mut out.track_l,
+        &mut out.track_r,
         &mut scratch.midi_bus_a,
         &mut scratch.midi_bus_b,
         &ctx,
     );
 
     // ---- PostFx 点: SC Listen の置換 (r.md #129 K25d、leaf と同じ位置) ----
-    apply_listen_override(program, &mut scratch.track_l, &mut scratch.track_r, n);
+    apply_listen_override(program, &mut out.track_l, &mut out.track_r, n);
 
     // ---- Pre-fader send tap (bus / return source) ----
     // A pre-fader send from this bus reads its post-fx, pre-strip signal. PostFx の tap /
     // mod source も同じ snapshot を読む (r.md #129 §18-C: 以前は leaf だけがこの条件を持っていた)。
-    if scratch.force_prefader_snapshot || snapshot_post_fx {
-        scratch.pre_fader_l[..n].copy_from_slice(&scratch.track_l[..n]);
-        scratch.pre_fader_r[..n].copy_from_slice(&scratch.track_r[..n]);
+    if sampler_tap == Some(TapPoint::PostFx) || snapshot_post_fx {
+        out.pre_fader_l[..n].copy_from_slice(&out.track_l[..n]);
+        out.pre_fader_r[..n].copy_from_slice(&out.track_r[..n]);
     }
 
     // 焼き込みの program (`RenderScope::Sources` / `PostFx`) はフェーダーの段を通さない (leaf と同じ)。
     if !program.fader {
-        pass_strip(scratch, n);
+        pass_strip(out, n);
         return;
     }
     let muted = song_track.muted;
@@ -715,7 +734,7 @@ pub(super) fn run_group_fx_chain(
         // r.md #129 §18-A: group / return の volume / pan にも変調を効かせる (leaf と同じ値面)。
         mod_plane,
     );
-    apply_strip(scratch, n, muted, effective_mute);
+    apply_strip(out, &scratch.volume_per_sample, &scratch.pan_per_sample, n, muted, effective_mute);
 }
 
 /// r.md #89: 1 つの envelope follower を進める。
@@ -725,8 +744,8 @@ pub(super) fn run_group_fx_chain(
 /// 従来経路 — **変調していないソースのコストはゼロのまま**。
 pub(super) fn advance_follower(
     fs: &mut super::follower::FollowerSlot,
-    src_l: &[f32],
-    src_r: &[f32],
+    hist: &super::follower::FollowerHist,
+    (src_l, src_r): (&[f32], &[f32]),
     n: usize,
     slot: u32,
     drive: FollowerDrive<'_>,
@@ -738,7 +757,7 @@ pub(super) fn advance_follower(
             .get(slot as usize)
             .is_some_and(|c| *c != u16::MAX);
     if !driven {
-        fs.process_block(src_l, src_r, n, drive.first_sample);
+        fs.process_block(hist, src_l, src_r, n, drive.first_sample);
         return;
     }
     for span in drive.spans {
@@ -749,6 +768,7 @@ pub(super) fn advance_follower(
         let b = (a + span.frames as usize).min(n);
         if a < b {
             fs.process_block(
+                hist,
                 &src_l[a..b],
                 &src_r[a..b],
                 b - a,
@@ -758,195 +778,43 @@ pub(super) fn advance_follower(
     }
 }
 
-/// live (CPAL callback 経由の `ProjectRt::render_buffer`) と offline export
-/// (`export::render_loop`) が共有する「1 buffer を master へ描く」単一経路
-/// (`docs/plan_arch_refactor.md` §5):
+/// master の段 (直列トレースの最後の手、`Step::Master`): fx chain (組み込み Bus Comp / Tone EQ を含む) → SC Listen →
+/// 音量 → Limiter。全 track mix 後に通すので、master に挿した limiter / EQ が WAV にも乗る。
 ///
-/// 1. master バスをゼロ初期化
-/// 2. 依存グラフ (track 本体 → group mix / PDC / send / sidechain / bus の chain / follower) を worker pool で
-///    並列に、無ければ直列に流す (`docs/plan_parallel_graph.md`)
-/// 4. master fx chain (組み込み Bus Comp / Tone EQ を含む) → master の SC Listen
-/// 5. master gain
-/// 6. master limiter (フェーダーの後、先読み遅延は compile 時に焼いた値で決まる)
-///
-/// metronome / panic declick 等 **monitoring 専用** の処理はここに入れない
-/// (live 側にだけ存在する)。live と export の違いは `native_io` (聴き方・見方) だけで、
-/// export は `NativeIo::default()` を渡す。RT-safe: 確保・ロック・I/O なし。
-///
-/// 戻り値は worker pool の結果 (pool が無ければ常に `Finished`)。**[`PoolRun::InFlight`] なら、渡した物
-/// (曲・索引・schedule・scratch・master バス・plugin の表・renderer・rig と、`recording_lanes` / `mod_plane` /
-/// `follower_drive` / `rows` / `native_io` が指す物) を、窓が閉じる (`AudioWorkerPool::window_open` が false) まで
-/// 解放も再利用もしてはならない** — 文脈を持ったまま走る runner が居る (`audio_worker` の module doc)。そのとき
-/// master バスには何も書いていない。呼び側は窓が閉じる前に戻りうるので、これらは呼び側のスレッドのスタックに
-/// 置かない (heap の持ち主の中に置き、閉じないまま諦めるならその持ち主を忘れる形でだけ leak する — 同 module doc)。
-#[allow(clippy::too_many_arguments)]
-pub fn render_master_buffer(
-    song: &Song,
-    // `song` と同じ snapshot の索引 (RT が lane / routing / node を id や target で探さないため)。
-    index: &SongIndex,
-    schedule: &mut Schedule,
-    scratch: &mut [TrackScratch],
-    plugin_refs: &PluginRefs,
-    worker: Option<&WorkerRig>,
-    audio_renderer: &AudioClipRenderer,
-    master_l: &mut [f32],
-    master_r: &mut [f32],
-    sample_rate: u32,
-    frames: u32,
-    playing: bool,
-    loop_region: LoopRegion,
-    recording_lanes: &std::collections::HashSet<(u32, common::model::AutomationTarget)>,
-    current_bpm: f32,
-    playhead_beats: f64,
-    mod_plane: ModTickPlaneRef<'_>,
-    // r.md #89: フォロワーの刻みごとの係数 (`ModTickRunner::follower_drive`)。
-    follower_drive: FollowerDrive<'_>,
-    // r.md #87: 行ごとの時間軸の供給元。**live と export は同じ経路** (不変条件 6)
-    // なので、両方がここへ同じ形で渡す。空なら全部アレンジ = 従来の挙動。
-    rows: &RowSourceTable,
-    master_gain: f32,
-    // r.md #129: master のフェーダー後 Limiter の状態。live は `ProjectRt`、書き出しは毎回新品。
-    master_limiter: &mut MasterLimiterState,
-    // r.md #129: 「聴き方・見方」(SC Listen / device scope)。書き出しは既定値。
-    native_io: NativeIo<'_>,
-) -> PoolRun {
-    let n = (frames as usize).min(master_l.len()).min(master_r.len());
-    let frames = n as u32;
-    master_l[..n].fill(0.0);
-    master_r[..n].fill(0.0);
-
-    // r.md #131: 無効トラックの solo は数えない (表が compile 時に焼いた有効 / 無効を読む)。
-    let any_solo = schedule.solo.any_solo(song);
-    // solo の透過はこの buffer の solo から 1 回だけ解く (表を読む手が走る前)。solo が無ければ誰も読まない。
-    if any_solo {
-        schedule.solo.resolve(song);
+/// bounce (`RenderScope::PostFx` / `Sources`) は通さない = 合流をそのまま出力する (compile 時に焼いた値)。
+pub(super) fn run_master_stage(ctx: &RenderCtx<'_>, m: MasterParts<'_>, sync: Option<PairLease<'_>>) {
+    let (p, n) = (ctx.params, m.l.len());
+    if !m.enabled {
+        return;
     }
-    // r.md #130: 曲の移調量は buffer 頭で 1 回だけ解く (track ごとに解くと同じ buffer で別の値を見うる)。
-    // live と書き出しが同じここを通るので、WAV / ラウドネス解析も移調込み (不変条件 6)。
-    let transpose = crate::automation::resolve_song_transpose(
-        song,
-        index.song_store(song),
-        playhead_beats,
-        recording_lanes,
-        mod_plane,
-    );
-    let params = BufferParams {
-        sample_rate,
-        frames,
-        playing,
-        any_solo,
-        recording_lanes,
-        current_bpm,
-        playhead_beats,
-        loop_region,
-        mod_plane,
-        follower_drive,
-        rows,
-        native_io,
-        transpose,
-    };
-
-    // ---- 依存グラフ: track 本体 / 合流 / PDC / send / sidechain / bus の chain / follower ----
-    // (`docs/plan_parallel_graph.md`)。worker pool があればグラフで並列に、無ければ直列トレースの順に流す
-    // (どちらも同じ `run_step`、結果は bit 一致)。
-    let pool = worker.and_then(|rig| rig.pool.as_ref());
-    // timeout した依頼を host が終えた pair を空きに戻す (runner が走る前 = 1 スレッドだけ)。
-    if let Some(rig) = worker {
-        rig.heal();
-    }
-    // グラフの壁時計は **並列 / 直列の両経路を覆う 1 箇所**で測る (`crate::graph::profile`)。
-    // 経路ごとに測ると、片方だけ計測が抜けたまま「内訳が合わない」ことになる。
-    let graph_started = std::time::Instant::now();
-    let ran: PoolRun = {
-        let ctx = RenderCtx::new(
-            song,
-            index,
-            schedule,
-            scratch,
-            &mut master_l[..n],
-            &mut master_r[..n],
-            plugin_refs,
-            Some(audio_renderer),
-            worker,
-            params,
-        );
-        match pool {
-            Some(pool) => pool.run(ctx),
-            None => {
-                let profile = ctx.rig.map(|rig| &rig.profile);
-                for &step in &ctx.graph.trace {
-                    let started = std::time::Instant::now();
-                    run_step(&ctx, step, 0);
-                    if let Some(pf) = profile {
-                        pf.add_step(0, started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
-                    }
-                }
-                PoolRun::Finished
-            }
-        }
-    };
-    if let Some(rig) = worker {
-        rig.profile
-            .add_buffer(graph_started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
-    }
-    // 生き残りが文脈を持っている (窓が開いている): 渡した物には何も書かずに戻る — master の段も通さない
-    // (`PoolRun::InFlight` の契約。呼び側は窓が閉じるまで渡した物を解放も再利用もしない)。
-    if matches!(ran, PoolRun::InFlight(_)) {
-        return ran;
-    }
-    // stall した pool はこの buffer を描き切っていない (plan §4: stalled = 無音)。途中までの track 出力 / 合流を
-    // master の段へ流すと耳障りな stuck tone になるので、scratch と master を明示的に 0 にする
-    // (RT-safe: 事前確保済みの buffer への fill のみ)。
-    if ran == PoolRun::Stalled {
-        for ts in scratch.iter_mut() {
-            ts.track_l[..n].fill(0.0);
-            ts.track_r[..n].fill(0.0);
-        }
-        master_l[..n].fill(0.0);
-        master_r[..n].fill(0.0);
-    }
-
-    // bounce (`RenderScope::PostFx` / `Sources`) は master の段を通さない = 合流をそのまま出力する
-    // (compile 時に焼いた値。master の fx chain の op も Limiter の遅延も焼いていない)。
-    if !schedule.master_stage {
-        return ran;
-    }
-
-    // ---- master fx chain ----
-    // 全 track mix 後に直列 process。 live/export 両経路で通るので、 master に
-    // 挿した limiter / EQ が WAV にも乗る (旧 export は素通りだった)。 r.md #129: 組み込みの
-    // Bus Comp / Tone EQ もこの chain の device として走る (既定の位置は先頭)。
     process_master_fx_chain(
-        &mut schedule.master_program,
-        &mut schedule.master_midi_a,
-        &mut schedule.master_midi_b,
-        &mut master_l[..n],
-        &mut master_r[..n],
-        plugin_refs,
-        worker.map(|rig| rig.lease(0)),
-        sample_rate,
-        frames,
-        playing,
-        Some(song),
-        index,
-        current_bpm,
-        playhead_beats,
-        loop_region,
-        recording_lanes,
-        mod_plane,
-        rows.master_rows(),
-        native_io,
+        m.program,
+        m.midi_a,
+        m.midi_b,
+        m.l,
+        m.r,
+        ctx.plugin_refs,
+        sync,
+        p.sample_rate,
+        p.frames,
+        p.playing,
+        Some(ctx.song),
+        ctx.index,
+        p.current_bpm,
+        p.playhead_beats,
+        p.loop_region,
+        p.recording_lanes,
+        p.mod_plane,
+        p.rows.master_rows(),
+        p.native_io,
     );
     // r.md #129: master の PostFx 点 = fx chain の後、master gain の前。
-    apply_listen_override(&mut schedule.master_program, &mut master_l[..n], &mut master_r[..n], n);
+    apply_listen_override(m.program, m.l, m.r, n);
 
     // ---- master gain ----
-    // session の master volume。 live は従来 CPAL interleave 段で掛けていたが、
-    // export が素通りだったため単一経路のここへ移動 (§5 live/export 統一)。
-    if (master_gain - 1.0).abs() > f32::EPSILON {
-        for i in 0..n {
-            master_l[i] *= master_gain;
-            master_r[i] *= master_gain;
+    if (p.master_gain - 1.0).abs() > f32::EPSILON {
+        for s in m.l.iter_mut().chain(m.r.iter_mut()) {
+            *s *= p.master_gain;
         }
     }
 
@@ -956,16 +824,128 @@ pub fn render_master_buffer(
     // buffer 頭で解決する。先読み遅延を通すかは compile 時に焼いた値 (PDC の会計と同じ) で決まり、
     // 遅延を焼いてある間は解決値が OFF でも遅延だけを通す。
     let limiter = crate::automation::resolve_master_limiter(
-        song,
-        index.song_store(song),
-        rows.master_rows(),
-        playhead_beats,
-        recording_lanes,
-        mod_plane,
+        ctx.song,
+        ctx.index.song_store(ctx.song),
+        p.rows.master_rows(),
+        p.playhead_beats,
+        p.recording_lanes,
+        p.mod_plane,
     );
     #[allow(clippy::cast_precision_loss)]
-    let sr_f32 = sample_rate as f32;
-    master_limiter.process(&limiter, schedule.master_limiter_latency, &mut master_l[..n], &mut master_r[..n], n, sr_f32);
+    let sr_f32 = p.sample_rate as f32;
+    m.limiter.process(&limiter, m.limiter_latency, m.l, m.r, n, sr_f32);
+    m.meters.limiter_gr_db = m.limiter.gain_reduction_db();
+    crate::mixer::capture_native_gr(&mut m.meters.native_gr, m.program);
+}
+
+/// 1 ブロックの描画の文脈を組む — live (`ProjectRt`) と書き出し ([`render_master_buffer`]) が共有する唯一の入口
+/// (不変条件 6)。master バスを空にし、solo の透過と曲の移調を buffer 頭で 1 回だけ解く (`params.any_solo` /
+/// `params.transpose` はここで埋める)。RT-safe: 確保・ロック・I/O なし。
+///
+/// r.md #131: 無効トラックの solo は数えない (表が compile 時に焼いた有効 / 無効を読む)。
+/// r.md #130: 移調を track ごとに解くと、同じ buffer で別の値を見うる。
+///
+/// # Safety
+/// [`RenderCtx::new`] と同じ。solo の表は進行役だけが触る (手は `io.outs` に写した解を読む)。
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn prepare_block<'a>(
+    song: &'a Song,
+    index: &'a SongIndex,
+    schedule: *mut Schedule,
+    scratch: (*mut TrackScratch, usize),
+    io: BlockIo<'a>,
+    limiter: *mut MasterLimiterState,
+    plugin_refs: &'a PluginRefs,
+    audio_renderer: &'a AudioClipRenderer,
+    rig: Option<&'a WorkerRig>,
+    mut params: BufferParams<'a>,
+) -> RenderCtx<'a> {
+    io.master_l.fill(0.0);
+    io.master_r.fill(0.0);
+    // SAFETY: 呼び側の契約 (この表に触るのは進行役だけ)。
+    let solo = unsafe { &mut (*schedule).solo };
+    params.any_solo = solo.any_solo(song);
+    if params.any_solo {
+        solo.resolve(song);
+        for (i, out) in io.outs.iter_mut().enumerate().take(song.tracks.len()) {
+            (out.contributor_soloed, out.ancestor_soloed) = solo.of(i as u32);
+        }
+    }
+    params.transpose = crate::automation::resolve_song_transpose(
+        song,
+        index.song_store(song),
+        params.playhead_beats,
+        params.recording_lanes,
+        params.mod_plane,
+    );
+    // SAFETY: 呼び側の契約。
+    unsafe { RenderCtx::new(song, index, schedule, scratch, io, limiter, plugin_refs, Some(audio_renderer), rig, params) }
+}
+
+/// 1 ブロックだけを描き切る (書き出し・ラウドネス解析・bounce)。live はブロックを重ねて流す (`engine::pipeline`) が、
+/// 文脈の組み方 ([`prepare_block`]) も手 (`run_step`) も同じ。
+///
+/// metronome / panic declick 等 **monitoring 専用** の処理はここに入れない。export は `NativeIo::default()` を渡す。
+///
+/// 戻り値は worker pool の結果 (pool が無ければ常に `Finished`)。**[`PoolRun::InFlight`] なら、渡した物の全部を、
+/// `AudioWorkerPool::lane_open` が false になるまで解放も再利用もしてはならない** (`audio_worker` の module doc の
+/// 「窓」。渡す物は呼び側のスレッドのスタックに置かない)。
+#[allow(clippy::too_many_arguments)]
+pub fn render_master_buffer(
+    song: &Song,
+    // `song` と同じ snapshot の索引 (RT が lane / routing / node を id や target で探さないため)。
+    index: &SongIndex,
+    schedule: &mut Schedule,
+    scratch: &mut [TrackScratch],
+    io: BlockIo<'_>,
+    // r.md #129: master のフェーダー後 Limiter の状態。live は `ProjectRt`、書き出しは毎回新品。
+    master_limiter: &mut MasterLimiterState,
+    plugin_refs: &PluginRefs,
+    worker: Option<&WorkerRig>,
+    audio_renderer: &AudioClipRenderer,
+    params: BufferParams<'_>,
+) -> PoolRun {
+    // timeout した依頼を host が終えた pair を空きに戻す。
+    if let Some(rig) = worker {
+        rig.heal();
+    }
+    let started = std::time::Instant::now();
+    let (outs, l, r) = ((io.outs.as_mut_ptr(), io.outs.len()), io.master_l.as_mut_ptr(), io.master_r.as_mut_ptr());
+    let n = io.master_l.len().min(io.master_r.len());
+    // SAFETY: 渡した可変参照はこの関数が独占していて、窓の間の契約は呼び側が守る (上の doc)。
+    let ctx = unsafe {
+        prepare_block(
+            song,
+            index,
+            schedule,
+            (scratch.as_mut_ptr(), scratch.len()),
+            io,
+            master_limiter,
+            plugin_refs,
+            audio_renderer,
+            worker,
+            params,
+        )
+    };
+    let ran = match worker.and_then(|rig| rig.pool.as_ref()) {
+        Some(pool) => pool.run(ctx),
+        None => {
+            run_serial(&ctx);
+            PoolRun::Finished
+        }
+    };
+    if let Some(rig) = worker {
+        rig.profile.add_buffer(started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
+    }
+    // stall した pool はこのブロックを描き切っていない (stalled = 無音)。
+    if ran == PoolRun::Stalled {
+        // SAFETY: 文脈を持つ runner は居ない (`PoolRun::Stalled`) ので、借りた物はこの関数だけの物。
+        unsafe {
+            std::slice::from_raw_parts_mut(outs.0, outs.1).iter_mut().for_each(TrackOut::silence);
+            std::slice::from_raw_parts_mut(l, n).fill(0.0);
+            std::slice::from_raw_parts_mut(r, n).fill(0.0);
+        }
+    }
     ran
 }
 
@@ -1035,7 +1015,7 @@ mod sidechain_tests {
 
     /// PR4 Sidechain engine-handler test: 実 plugin を立てなくても、
     /// `execute_schedule_post_dispatch` の `NodeOp::SidechainTap` ハンドラ
-    /// が source TrackScratch の signal を `pd.buffer_aux_in[port]` に正しく
+    /// が source TrackOut の signal を `pd.buffer_aux_in[port]` に正しく
     /// copy することを直接検証する。 ProcessData は heap に Box で置き、
     /// `PluginEntry` を手書きして plugin_refs に登録する (v29: 安定 device id)。
     #[test]
@@ -1076,7 +1056,7 @@ mod sidechain_tests {
         assert!(schedule.nodes.iter().any(|op| matches!(op, NodeOp::SidechainTap { .. })));
 
         const FRAMES: usize = 64;
-        let mut scratch: Vec<TrackScratch> = song.tracks.iter().map(|_| TrackScratch::new()).collect();
+        let mut scratch: Vec<TrackOut> = song.tracks.iter().map(|_| TrackOut::new()).collect();
         for i in 0..FRAMES {
             scratch[0].track_l[i] = (i as f32) * 0.1;
             scratch[0].track_r[i] = -(i as f32) * 0.1;
@@ -1153,7 +1133,7 @@ mod sidechain_tests {
         let mut schedule = compile_schedule_for_test(&song, 48_000, 0).unwrap();
 
         const FRAMES: usize = 16;
-        let mut scratch: Vec<TrackScratch> = song.tracks.iter().map(|_| TrackScratch::new()).collect();
+        let mut scratch: Vec<TrackOut> = song.tracks.iter().map(|_| TrackOut::new()).collect();
         scratch[0].track_l[0] = 1.0;
         let mut master_l = vec![0.0f32; FRAMES];
         let mut master_r = vec![0.0f32; FRAMES];
@@ -1236,7 +1216,7 @@ mod send_tests {
     }
 
     /// track 0 の send (`send_id`) を track 1 の scratch へ足す (`mix_send_into` を 1 回)。
-    fn send_0_to_1(scratch: &mut [TrackScratch], pre_fader: bool, song: &Song, send_id: u32, any_solo: bool) {
+    fn send_0_to_1(scratch: &mut [TrackOut], pre_fader: bool, song: &Song, send_id: u32, any_solo: bool) {
         let [src, dst] = scratch.get_disjoint_mut([0, 1]).expect("2 本");
         crate::graph::mix::mix_send_into(
             dst,
@@ -1264,7 +1244,7 @@ mod send_tests {
     #[test]
     fn post_fader_send_accumulates_src_times_gain() {
         let song = song_with_send(0.5, SendMode::PostFader, true);
-        let mut scratch: Vec<TrackScratch> = (0..4).map(|_| TrackScratch::new()).collect();
+        let mut scratch: Vec<TrackOut> = (0..4).map(|_| TrackOut::new()).collect();
         for i in 0..FRAMES {
             scratch[0].track_l[i] = (i as f32) * 0.1;
             scratch[0].track_r[i] = -(i as f32) * 0.1;
@@ -1284,7 +1264,7 @@ mod send_tests {
     #[test]
     fn disabled_send_contributes_silence() {
         let song = song_with_send(0.5, SendMode::PostFader, false);
-        let mut scratch: Vec<TrackScratch> = (0..4).map(|_| TrackScratch::new()).collect();
+        let mut scratch: Vec<TrackOut> = (0..4).map(|_| TrackOut::new()).collect();
         for i in 0..FRAMES {
             scratch[0].track_l[i] = 1.0;
             scratch[1].track_l[i] = 3.0;
@@ -1300,7 +1280,7 @@ mod send_tests {
     fn explicitly_muted_source_send_contributes_silence() {
         let mut song = song_with_send(1.0, SendMode::PostFader, true);
         song.tracks[0].muted = true; // explicit mute kills the send
-        let mut scratch: Vec<TrackScratch> = (0..4).map(|_| TrackScratch::new()).collect();
+        let mut scratch: Vec<TrackOut> = (0..4).map(|_| TrackOut::new()).collect();
         for i in 0..FRAMES {
             scratch[0].track_l[i] = 1.0;
             scratch[1].track_l[i] = 3.0;
@@ -1321,8 +1301,8 @@ mod send_tests {
             let mut song = song_with_send(1.0, SendMode::PostFader, true);
             song.tracks[0].solo = solo_src; // Vocal (source)
             song.tracks[1].solo = solo_dest; // Reverb return (dest)
-            let mut scratch: Vec<TrackScratch> =
-                (0..4).map(|_| TrackScratch::new()).collect();
+            let mut scratch: Vec<TrackOut> =
+                (0..4).map(|_| TrackOut::new()).collect();
             scratch[0].track_l[0] = 0.5;
             send_0_to_1(&mut scratch, false, &song, SEND_ID, true);
             scratch[1].track_l[0]
@@ -1352,7 +1332,7 @@ mod send_tests {
     #[test]
     fn pre_fader_send_reads_pre_fader_buffer() {
         let song = song_with_send(1.0, SendMode::PreFader, true);
-        let mut scratch: Vec<TrackScratch> = (0..4).map(|_| TrackScratch::new()).collect();
+        let mut scratch: Vec<TrackOut> = (0..4).map(|_| TrackOut::new()).collect();
         for i in 0..FRAMES {
             scratch[0].track_l[i] = 9.0; // post-fader — must be ignored
             scratch[0].track_r[i] = 9.0;
@@ -1374,7 +1354,7 @@ mod send_tests {
     #[test]
     fn unknown_send_id_contributes_silence() {
         let song = song_with_send(1.0, SendMode::PostFader, true);
-        let mut scratch: Vec<TrackScratch> = (0..4).map(|_| TrackScratch::new()).collect();
+        let mut scratch: Vec<TrackOut> = (0..4).map(|_| TrackOut::new()).collect();
         scratch[0].track_l[0] = 1.0;
         scratch[1].track_l[0] = 3.0;
         send_0_to_1(&mut scratch, false, &song, 999, false);
@@ -1491,6 +1471,55 @@ mod render_master_tests {
         t
     }
 
+    /// 1 ブロックを直列で描く。
+    fn render_block(
+        song: &Song,
+        scratch: &mut [TrackScratch],
+        (l, r): (&mut [f32], &mut [f32]),
+        recording_lanes: &std::collections::HashSet<(u32, common::model::AutomationTarget)>,
+        master_gain: f32,
+    ) {
+        let mut schedule = compile_schedule_for_test(song, 48_000, 0).unwrap();
+        let mut outs: Vec<TrackOut> = song.tracks.iter().map(|_| TrackOut::new()).collect();
+        let ran = render_master_buffer(
+            song,
+            &SongIndex::build(song),
+            &mut schedule,
+            scratch,
+            BlockIo {
+                outs: &mut outs,
+                master_l: l,
+                master_r: r,
+                meters: &mut crate::graph::step::MasterMeters::new(),
+                events: crate::graph::step::BlockEvents::default(),
+                cancelled: None,
+                due: 0,
+                next_slot: None,
+            },
+            &mut MasterLimiterState::new(),
+            &HashMap::new(),
+            None,
+            &crate::audio_clip_renderer::AudioClipRenderer::empty(),
+            BufferParams {
+                sample_rate: 48_000,
+                frames: 64,
+                playing: true,
+                any_solo: false,
+                recording_lanes,
+                current_bpm: 120.0,
+                playhead_beats: 0.0,
+                loop_region: LoopRegion::default(),
+                mod_plane: ModTickPlaneRef::default(),
+                follower_drive: FollowerDrive::default(),
+                rows: &RowSourceTable::default(),
+                native_io: NativeIo::default(),
+                transpose: 0,
+                master_gain,
+            },
+        );
+        assert_eq!(ran, PoolRun::Finished);
+    }
+
     /// master gain が render 経路内で適用される (= export にも乗る)。
     /// track 出力は無音 (plugin なし / clip なし) なので、 gain 適用の検証は
     /// scratch に事前注入した信号を master Mix が拾う形で行う…はできない
@@ -1503,36 +1532,10 @@ mod render_master_tests {
             tracks: vec![track(|t| t.id = 1)],
             ..Song::default()
         };
-        let mut schedule = compile_schedule_for_test(&song, 48_000, 0).unwrap();
         let mut scratch: Vec<TrackScratch> = song.tracks.iter().map(|_| TrackScratch::new()).collect();
         let mut master_l = vec![7.0f32; 64]; // 前 buffer の残骸 — clear されるべき
         let mut master_r = vec![7.0f32; 64];
-        let plugin_refs: PluginRefs = HashMap::new();
-        let renderer = crate::audio_clip_renderer::AudioClipRenderer::empty();
-        let _ = render_master_buffer(
-            &song,
-            &SongIndex::build(&song),
-            &mut schedule,
-            &mut scratch,
-            &plugin_refs,
-            None,
-            &renderer,
-            &mut master_l,
-            &mut master_r,
-            48_000,
-            64,
-            true,
-            LoopRegion::default(),
-            &std::collections::HashSet::new(),
-            120.0,
-            0.0,
-            ModTickPlaneRef::default(),
-            FollowerDrive::default(),
-            &RowSourceTable::default(),
-            0.5,
-            &mut MasterLimiterState::new(),
-            NativeIo::default(),
-        );
+        render_block(&song, &mut scratch, (&mut master_l, &mut master_r), &std::collections::HashSet::new(), 0.5);
         assert!(master_l.iter().all(|&v| v == 0.0), "master must be cleared+silent");
         assert!(master_r.iter().all(|&v| v == 0.0));
     }
@@ -1570,33 +1573,9 @@ mod render_master_tests {
             }),
         ];
         let render = |song: &Song, recording: &std::collections::HashSet<(u32, AutomationTarget)>| {
-            let mut schedule = compile_schedule_for_test(song, 48_000, 0).unwrap();
             let mut scratch: Vec<TrackScratch> = song.tracks.iter().map(|_| TrackScratch::new()).collect();
             let (mut l, mut r) = (vec![0.0f32; 64], vec![0.0f32; 64]);
-            let _ = render_master_buffer(
-                song,
-                &SongIndex::build(song),
-                &mut schedule,
-                &mut scratch,
-                &HashMap::new(),
-                None,
-                &crate::audio_clip_renderer::AudioClipRenderer::empty(),
-                &mut l,
-                &mut r,
-                48_000,
-                64,
-                true,
-                LoopRegion::default(),
-                recording,
-                120.0,
-                0.0,
-                ModTickPlaneRef::default(),
-                FollowerDrive::default(),
-                &RowSourceTable::default(),
-                1.0,
-                &mut MasterLimiterState::new(),
-                NativeIo::default(),
-            );
+            render_block(song, &mut scratch, (&mut l, &mut r), recording, 1.0);
             scratch.iter().take(3).map(|s| s.state.active_notes.iter().map(|n| n.key).collect()).collect::<Vec<Vec<u8>>>()
         };
         let none = std::collections::HashSet::new();
@@ -1638,33 +1617,9 @@ mod render_master_tests {
             .collect();
         song.place_chord(ChordEvent::new(0.0, 4.0, Chord::new(9, ChordKind::Minor)));
         let render = |song: &Song| {
-            let mut schedule = compile_schedule_for_test(song, 48_000, 0).unwrap();
             let mut scratch: Vec<TrackScratch> = song.tracks.iter().map(|_| TrackScratch::new()).collect();
             let (mut l, mut r) = (vec![0.0f32; 64], vec![0.0f32; 64]);
-            let _ = render_master_buffer(
-                song,
-                &SongIndex::build(song),
-                &mut schedule,
-                &mut scratch,
-                &HashMap::new(),
-                None,
-                &crate::audio_clip_renderer::AudioClipRenderer::empty(),
-                &mut l,
-                &mut r,
-                48_000,
-                64,
-                true,
-                LoopRegion::default(),
-                &std::collections::HashSet::new(),
-                120.0,
-                0.0,
-                ModTickPlaneRef::default(),
-                FollowerDrive::default(),
-                &RowSourceTable::default(),
-                1.0,
-                &mut MasterLimiterState::new(),
-                NativeIo::default(),
-            );
+            render_block(song, &mut scratch, (&mut l, &mut r), &std::collections::HashSet::new(), 1.0);
             scratch
                 .iter()
                 .map(|s| {

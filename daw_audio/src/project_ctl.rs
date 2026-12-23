@@ -271,11 +271,7 @@ impl BundlePublisher {
     /// `song` の索引 / 曲の範囲 / テンポ表。直近の便と同じ song (同じ `Arc`) なら作り直さずに共有する — 再配送
     /// (plugin の shmem を開いた / ループ範囲を変えた …) のたびに曲の大きさに比例する構築を繰り返さない。
     fn song_derived(&mut self, song: Option<&Arc<common::model::Song>>, sample_rate: u32) -> &SongDerived {
-        let same_song = |d: &SongDerived| match (d.song.as_ref(), song) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        };
+        let same_song = |d: &SongDerived| crate::engine::same_arc(d.song.as_ref(), song);
         match &mut self.derived {
             Some(d) if same_song(d) => {
                 if d.sample_rate != sample_rate {
@@ -366,7 +362,7 @@ impl BundlePublisher {
         // newest の push の間に RT が drain すると **newest が旧 parked より先に** RT へ届き、delta
         // (`schedule` / 成長便の並び `ScratchGrowth::base`) の順序が逆転して、成長便の間が抜けたまま戻らない。
         // `schedule` は snapshot ではなく delta なので、捨てる前に `supersede` で newest へ畳み込む
-        // (RT 側 `refresh_bundle` の coalescing と同じ規約)。畳み込み後の残骸だけを drop する — off-thread。
+        // (RT 側 `receive_bundles` の coalescing と同じ規約)。畳み込み後の残骸だけを drop する — off-thread。
         if let Some(older) = self.parked.take() {
             drop(bundle.supersede(older));
             self.parked = Some(bundle);

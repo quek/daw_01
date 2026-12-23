@@ -177,63 +177,68 @@ fn 依存の無い_bus_同士は別々の_job_で同時に走れる() {
     let (g1, r1, b) = (group_fx(4), group_fx(6), job_with(Step::Process(1)));
     assert!(!reach[g1 as usize][r1 as usize] && !reach[r1 as usize][g1 as usize], "G1 と R1 が直列化されている");
     assert!(!reach[b as usize][r1 as usize], "leaf B が R1 を待たせている");
-    assert!(g.roots.len() >= song.tracks.len(), "track 本体は全部最初から走れる: roots {}", g.roots.len());
+    let has_pred = |j: u32| (0..g.job_count() as u32).any(|i| i != j && g.succs_of(i).contains(&j));
+    assert!((0..song.tracks.len() as u32).all(|t| !has_pred(job_with(Step::Process(t)))), "track 本体は全部最初から走れる");
 }
 
-struct NoPark {
-    master: bool,
-}
-
-impl Park for NoPark {
-    fn is_master(&self) -> bool {
-        self.master
+/// `reset` → `finish` の順に、手元の待ち行列で `blocks` 個のブロックを重ねて流す。戻り値 = 走った順の `(ブロック, job)`。
+/// `newest` = 走れる物のうち一番新しい物を選ぶ (先のブロックをできるだけ先に走らせる意地悪な順)。
+fn run_blocks(g: &RenderGraph, blocks: usize, newest: bool) -> Vec<(usize, u32)> {
+    let jobs = g.job_count() as u32;
+    let mut ready = Vec::new();
+    for b in 0..blocks {
+        g.reset(b, b == 0);
     }
-    fn wake(&self, _: u32) {}
-    fn wake_master(&self) {}
-    fn finished(&self) {}
-    fn park(&self, _: &RenderGraph) -> bool {
-        panic!("1 スレッドなら寝る場面は無い");
+    for b in 0..blocks {
+        ready.extend((0..jobs).filter(|&j| g.release(b, j)).map(|j| (b, j)));
     }
+    let mut order = Vec::new();
+    while !ready.is_empty() {
+        let at = if newest { ready.len() - 1 } else { 0 };
+        let (b, j) = ready.remove(at);
+        order.push((b, j));
+        g.finish(b, j, (b + 1 < blocks).then_some(b + 1), |slot, k| ready.push((slot, k)));
+    }
+    order
 }
 
-/// master バスへ書く job は callback スレッドだけが取る: worker が取れるものを全部流しても master の合流は残り、
-/// callback スレッドがそれを (それだけを) 流して終わる。
+/// 重ねて流しても、全 job が 1 回ずつ、ブロックの中と次のブロックへの辺の順で走る。
 #[test]
-fn master_バスへの合流は_callback_スレッドだけが流す() {
-    let (song, lat) = busy_song();
-    let sched = compile_schedule(&song, &lat, &LoadingDevices::new(), 48_000, 256, RenderScope::Mix).expect("compile");
-    let (g, nodes) = (&sched.graph, &sched.nodes);
-    let writes_master =
-        |j: u32| g.steps(j).iter().any(|s| matches!(s, Step::Node(k) if matches!(nodes[*k as usize], NodeOp::Mix { dst: BufRef::Master, .. })));
-    g.begin();
-    let mut by_worker = Vec::new();
-    drain(g, &NoPark { master: false }, &mut |j| by_worker.push(j));
-    assert!(!g.is_done() && !by_worker.is_empty());
-    assert!(by_worker.iter().all(|&j| !writes_master(j)), "worker が master の合流を取った");
-    let mut by_master = Vec::new();
-    drain(g, &NoPark { master: true }, &mut |j| by_master.push(j));
-    assert!(g.is_done());
-    assert!(!by_master.is_empty() && by_master.iter().all(|&j| writes_master(j)), "callback スレッドに残ったのは合流だけ: {by_master:?}");
-}
-
-/// 1 スレッドで job を取り合う実行 (`run_graph`) が、全 job を 1 回ずつ、辺の順を守って流す。
-#[test]
-fn 待ち行列は全_job_を辺の順に_1_回ずつ流す() {
+fn 重ねて流しても全_job_を辺の順に_1_回ずつ流す() {
+    const BLOCKS: usize = 5;
     let (song, lat) = busy_song();
     let sched = compile_schedule(&song, &lat, &LoadingDevices::new(), 48_000, 256, RenderScope::Mix).expect("compile");
     let g = &sched.graph;
-    for _ in 0..3 {
-        g.begin();
-        let mut done = vec![false; g.job_count()];
-        let mut order = Vec::new();
-        assert!(run_graph(g, &NoPark { master: true }, |j| {
-            assert!(!std::mem::replace(&mut done[j as usize], true), "job {j} が 2 回");
-            order.push(j);
-        }));
-        assert!(done.iter().all(|&d| d));
-        let at: HashMap<u32, usize> = order.iter().enumerate().map(|(i, j)| (*j, i)).collect();
-        for j in 0..g.job_count() as u32 {
-            assert!(g.succs_of(j).iter().all(|s| at[&j] < at[s]), "job {j} が後続より後に走った");
+    for newest in [false, true] {
+        let order = run_blocks(g, BLOCKS, newest);
+        assert_eq!(order.len(), BLOCKS * g.job_count(), "走らない job か 2 回走った job がある");
+        let at: HashMap<(usize, u32), usize> = order.iter().enumerate().map(|(i, x)| (*x, i)).collect();
+        assert_eq!(at.len(), order.len(), "同じ job が 2 回");
+        for (&(b, j), &i) in &at {
+            assert!(g.succs_of(j).iter().all(|&k| i < at[&(b, k)]), "job {j} がブロック内の後続より後に走った");
+            assert!(
+                b + 1 == BLOCKS || g.next_succs_of(j).iter().all(|&k| i < at[&(b + 1, k)]),
+                "job {j} が次のブロックの後続より後に走った"
+            );
         }
+        if newest {
+            let last_of_first = at.iter().filter(|((b, _), _)| *b == 0).map(|(_, i)| *i).max().unwrap();
+            assert!(order[..last_of_first].iter().any(|(b, _)| *b >= 1), "先のブロックがまったく先行しない");
+        }
+    }
+}
+
+/// **ブロックをまたぐ正しさの根拠**: 2 ブロック続けた直列トレースで、前のブロックの手と次のブロックの手が同じ走行状態
+/// (ブロックごとの器でない物) を奪い合うなら、グラフでも必ず前のブロックが先。同じトラックの `Process` で確かめる。
+#[test]
+fn 同じトラックの処理はブロックをまたいで順に走る() {
+    let (song, lat) = busy_song();
+    let sched = compile_schedule(&song, &lat, &LoadingDevices::new(), 48_000, 256, RenderScope::Mix).expect("compile");
+    let g = &sched.graph;
+    let order = run_blocks(g, 4, true);
+    for t in 0..song.tracks.len() as u32 {
+        let Some(job) = g.process_job(t) else { continue };
+        let blocks: Vec<usize> = order.iter().filter(|(_, j)| *j == job).map(|(b, _)| *b).collect();
+        assert_eq!(blocks, vec![0, 1, 2, 3], "track {t}");
     }
 }

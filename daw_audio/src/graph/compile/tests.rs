@@ -2353,7 +2353,7 @@ fn op_labels(p: &crate::graph::ChainProgram) -> Vec<String> {
 /// pass 2 を 1 buffer 走らせる (pass 1 の出力は呼び側が scratch に置く)。
 fn run_post_dispatch(
     sched: &mut Schedule,
-    scratch: &mut [crate::mixer::TrackScratch],
+    scratch: &mut [crate::mixer::TrackOut],
     song: &Song,
     n: usize,
     io: crate::graph::NativeIo<'_>,
@@ -2467,7 +2467,7 @@ fn a_return_native_comp_aligns_its_bus_input_to_the_sidechain_with_bus_sc_align(
             .any(|op| matches!(op, NodeOp::ApplyDelay { buf: BufRef::TrackScratch(1), frames: L, .. })));
         assert_eq!(sched.input_delay_per_track[2], 0, "pass 2 の consumer は input delay を使わない");
         // pass 1 の結果を置く: S は自分の latency ぶん遅れて出る、A は遅れない。
-        let mut scratch: Vec<crate::mixer::TrackScratch> = (0..3).map(|_| crate::mixer::TrackScratch::new()).collect();
+        let mut scratch: Vec<crate::mixer::TrackOut> = (0..3).map(|_| crate::mixer::TrackOut::new()).collect();
         scratch[0].track_l[L as usize] = 1.0;
         scratch[0].track_r[L as usize] = 1.0;
         scratch[1].track_l[0] = 1.0;
@@ -2547,7 +2547,7 @@ fn a_post_fx_tap_on_a_group_reads_this_buffers_chain_output() {
     assert!(sched.track_programs[0].snapshot_post_fx, "PostFx の tap があれば group も snapshot を取る");
     assert!(!sched.track_programs[1].snapshot_post_fx);
     let x: Vec<f32> = (0..n).map(|i| (i as f32 * 0.37).sin() * 0.5).collect();
-    let mut scratch: Vec<crate::mixer::TrackScratch> = (0..3).map(|_| crate::mixer::TrackScratch::new()).collect();
+    let mut scratch: Vec<crate::mixer::TrackOut> = (0..3).map(|_| crate::mixer::TrackOut::new()).collect();
     scratch[1].track_l[..n].copy_from_slice(&x);
     scratch[1].track_r[..n].copy_from_slice(&x);
     run_post_dispatch(&mut sched, &mut scratch, &song, n, crate::graph::NativeIo::default());

@@ -11,13 +11,12 @@
 //!
 //! 依頼と完了は **共有メモリ上の番号** で受け渡す ([`WorkerChannel`])。audio 側は token を置いて依頼番号を進め、
 //! host 側は依頼番号が進んだのを見て `process()` を呼び、終えた番号を書く。どちらも相手を **少しの間回って待ち**
-//! (buffer 周期に比例した短い時間、[`spin_budget`])、間に合わなければ自分の event で寝る。寝る側は「寝る」印を
+//! ([`SPIN`])、間に合わなければ自分の event で寝る。寝る側は「寝る」印を
 //! 立ててから番号を見直し、起こす側は番号を書いてから印を読んで、立っていたときだけ event を signal する
 //! (Dekker 型: どちらかが必ず相手を見る)。
 //!
-//! 1 つの chain の plugin は同じ pair に続けて依頼されるので、依頼の間隔 (audio 側の内蔵 device や合流) も
-//! plugin の処理そのものも、多くは回っている間に終わる — 1 往復ごとに 2 回の kernel event と 2 回のスレッドの
-//! 起床 (~10 µs) を払わない。寝ている相手を起こすときだけ event を使う。
+//! 1 つの chain の plugin は同じ pair に続けて依頼されるので、依頼の間隔は多くの場合回っている間に終わる。寝ている
+//! 相手を起こすときだけ event を使う。
 //!
 //! # 世代
 //!
@@ -37,24 +36,19 @@ use crate::protocol::InstanceToken;
 
 /// Hard cap on workers. CPU core counts above this are extremely rare for
 /// audio workloads (2026: typical desktop is 4–24 cores).
-pub const MAX_WORKERS: usize = 32;
+pub const MAX_WORKERS: usize = 48;
 
 /// runner の数に上乗せする予備の pair の数。timeout した依頼の中に host の worker が居る pair (poisoned) を借りていた
 /// runner が借り替える先 (host がその依頼を終えれば pair は空きに戻る)。同時に詰まる plugin がこの数を越えて
 /// 残るときだけ、その runner に回った plugin が素通しになり、持続すれば plugin_host を立て直す。
 pub const SPARE_PAIRS: u32 = 2;
 
-/// 回って待つ時間 = buffer 周期の 1/100 (256 frame @ 48 kHz で ~53 µs、1024 frame で ~213 µs)。1 往復の event と
-/// 起床 (~10 µs) より十分長く、相手の core を奪い続けるほどは長くない。値は共有メモリ由来 (信頼境界の外) でも
-/// あるので、どんな値でも [`MAX_SPIN`] で頭打ちにする。
-#[must_use]
-pub fn spin_budget(frames: u32, sample_rate: u32) -> Duration {
-    let micros = u64::from(frames) * 1_000_000 / u64::from(sample_rate.max(1)) / 100;
-    Duration::from_micros(micros).min(MAX_SPIN)
-}
-
-/// [`spin_budget`] の上限 (8 kHz で最大 buffer を回しても超えない程度)。
-pub const MAX_SPIN: Duration = Duration::from_millis(2);
+/// 寝る前に回って待つ時間。chain の中で続く依頼の間隔 (内蔵 device の処理や合流) だけを拾う長さ。
+///
+/// トラックを先に描き溜める (`docs/plan_anticipative_render.md`) ので、起床の遅れ (~10 µs) は締め切りに響かない。一方、
+/// 回っている間は plugin に使える CPU を奪う: buffer 周期の 1/100 (53 µs) 回っていた頃は、CPU を使い切る曲で処理量が
+/// 1 割以上落ちた (実測は同文書)。
+pub const SPIN: Duration = Duration::from_micros(5);
 
 /// 1 組の worker pair (audio worker i ↔ plugin-host worker i) の受け渡し口。pair ごとに cache line を分ける。
 #[repr(C, align(64))]

@@ -1096,6 +1096,8 @@ mod rt_assert_tests {
         // 1 buffer 目は行の生成 (`Vec::push`) を含むので検査の外で回す。
         rt.update(&song, &index, BufferSpan::new(0.0, 120.0, 48_000, 512), LaunchQuantize::Off, true);
 
+        let mut block = crate::launcher::LauncherBlock::with_capacity(rows as usize, rows as usize);
+
         // 以降が定常。セル発火 / シーン発火 / フォローアクションの遷移 /
         // ループ端を何度も跨ぐ描画を、まとめて 1 つの検査に入れる。
         assert_no_alloc::assert_no_alloc(|| {
@@ -1119,7 +1121,8 @@ mod rt_assert_tests {
                 }
                 let span = BufferSpan::new(beat, 120.0, 48_000, 512);
                 rt.update(&song, &index, span, LaunchQuantize::Off, true);
-                rt.publish(telemetry, span.start_beat);
+                rt.snapshot_shown(&mut block);
+                block.publish(telemetry, span.start_beat);
                 let src = rt.rows().track_row(0);
                 out.clear();
                 // r.md #130: 移調を途中で何度も変えて、鳴っている note の鳴らし直しも検査に入れる。

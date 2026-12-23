@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 pub struct AppConfig {
     /// status bar のリソースモニター常駐表示を出すか。 default = true。
     pub resource_monitor_enabled: bool,
+    /// resource monitor の詳細パネルの位置 `[x, y]` (`None` = 未配置)。
+    pub resource_panel_pos: Option<[f32; 2]>,
     /// **オートメーションをクリップに追従させるか** (`docs/plan_range_selection.md` §5)。
     /// プロジェクトではなく**この人の作業のしかた**なのでアプリ設定側に持つ
     /// (Cubase の *Automation Follows Events* も環境設定)。 default = true。
@@ -67,7 +69,7 @@ pub struct AppConfig {
     pub virtual_keyboard_base_pitch: u8,
     /// r.md #113: 仮想鍵盤の打鍵ベロシティ `1..=127`。 `load` で範囲に畳む。
     pub virtual_keyboard_velocity: u8,
-    /// 出力の先読み (描画スレッドが 2 周期分を先に描き、重い 1 回を前の回の余りで吸収する)。
+    /// 出力の先読み (各トラックを約 0.1 秒先まで描き溜め、CPU を使い切っても音切れしないようにする)。
     /// 曲ではなく **この PC の処理能力への対処** なので app_config。default = true。
     pub render_ahead: bool,
     /// r.md #156: 開きたいオーディオデバイス (ドライバーの種類・デバイス・レート・バッファ・ch)。曲ではなく
@@ -112,6 +114,7 @@ impl AppConfig {
     ) -> Self {
         Self {
             resource_monitor_enabled: prefs.resource_monitor_enabled,
+            resource_panel_pos: prefs.resource_panel_pos,
             automation_follows_clips: prefs.automation_follows_clips,
             undo_history_open: prefs.undo_history_open,
             undo_history_rect: prefs.undo_history_rect.map(|r| [r.x, r.y, r.w, r.h]),
@@ -164,6 +167,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             resource_monitor_enabled: true,
+            resource_panel_pos: None,
             automation_follows_clips: true,
             undo_history_open: false,
             undo_history_rect: None,
@@ -246,6 +250,7 @@ mod tests {
         let path = dir.path().join("app_config.json");
         let cfg = AppConfig {
             resource_monitor_enabled: false,
+            resource_panel_pos: Some([50.0, 60.0]),
             automation_follows_clips: false,
             undo_history_open: true,
             undo_history_rect: Some([10.0, 20.0, 260.0, 360.0]),
@@ -289,6 +294,7 @@ mod tests {
         save(&path, &cfg).unwrap();
         let loaded = load(&path);
         assert!(!loaded.resource_monitor_enabled);
+        assert_eq!(loaded.resource_panel_pos, Some([50.0, 60.0]));
         assert!(loaded.undo_history_open);
         assert_eq!(loaded.undo_history_rect, Some([10.0, 20.0, 260.0, 360.0]));
         assert_eq!(loaded.theme, "light");

@@ -17,6 +17,14 @@ impl<'a> From<SessionCells<'a>> for RowCells<'a> {
 }
 
 impl RowCells<'_> {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        match self.0.cells {
+            CellSlice::Track(v) => v.is_empty(),
+            CellSlice::Lane(v) => v.is_empty(),
+        }
+    }
+
     /// `clip.id` でセルを引く (行の中で一意)。
     #[must_use]
     pub fn find_by_clip(&self, clip_id: u32) -> Option<CellRef> {

@@ -809,29 +809,22 @@ impl Bootstrap {
 /// なので「論理コア数」をそのまま runner 数にすると、実際に立つスレッドはその 2 倍になる。
 /// 旧実装は `論理コア - 1` で、32 論理 (物理 16) のマシンで 60 スレッドが高優先度で並んでいた。
 ///
-/// 実測 (2026-09-21、Ryzen 9 5950X = 物理 16 / 論理 32、Analog Lab V 40 本、480 frame、
-/// plugin_host worker は各コアの 1 本目に制限 = `common::cpu_topology`。GUI あり・File→Open → Space で
-/// 再生し、master が鳴っていることを毎窓で確認。1 回 ≈ 3,000 buffer):
+/// 既定は **論理コア数の 5/4** (1 本も空けられない小さい PC では 3/4)。各トラックを先に描き溜める (`docs/plan_anticipative_render.md`) ので、runner が多くて個々の
+/// `process()` が延びても周期の締め切りは割れず、使える CPU の量だけが効く。依頼した側は完了まで寝て待つので、
+/// CPU を取り合うのは実質 1 本に 1 スレッド。論理コア数より少し多いのは、受け渡しの合間に空く CPU を埋めるため
+/// (RT worker は 1 本の CPU を空けておくので、GUI は止まらない: `common::cpu_topology::spare_one_cpu`)。実測の表は同文書。
 ///
-/// ```text
-/// runners  xrun/秒 (各回)
-///      16  3.66  2.61
-///      24  1.41  1.83  1.24  1.63  0.52   <- 最良
-///      30  2.45  2.78
-/// ```
-///
-/// 16 に絞ると worker の CPU が依頼の合間に空く (runner は依頼の前後にも仕事がある)、30 に増やすと
-/// 取り合いが増える。24 = **論理コアの 3/4** を既定にする。
-///
-/// **この数字は 1 台・1 プラグイン・1 曲での実測**なので、環境で最適は動く。
-/// `DAW_AUDIO_WORKERS` で上書きできる (そのための逃げ道を残してある)。
+/// `DAW_AUDIO_WORKERS` で上書きできる。
 fn pick_worker_count() -> u32 {
     let n = std::env::var("DAW_AUDIO_WORKERS")
         .ok()
         .and_then(|v| v.parse::<u32>().ok())
         .unwrap_or_else(|| {
             std::thread::available_parallelism()
-                .map(|n| (n.get() as u32 * 3 / 4).max(1))
+                .map(|n| {
+                    let spares = n.get() >= common::cpu_topology::MIN_CPUS_TO_SPARE;
+                    (n.get() as u32 * if spares { 5 } else { 3 } / 4).max(1)
+                })
                 .unwrap_or(2)
         });
     n.clamp(1, common::worker_bridge::MAX_WORKERS as u32 - common::worker_bridge::SPARE_PAIRS)

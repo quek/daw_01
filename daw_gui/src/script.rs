@@ -648,7 +648,7 @@ fn daw_app_set_preview_window_visible(_this: &JsValue, args: &[JsValue], _ctx: &
 
 /// `daw.appSetRenderAhead(on)` — 設定窓の「先読み」チェックボックスと同じ `AppEvent::SetRenderAhead`。
 /// app_config.json に永続するのは人の操作と同じだが、`--script` の起動は隔離 root なのでユーザーの設定は変わらない。
-/// 効くのは停止中 (再生中なら次の停止で)。実際に替わったかは `perfJson().renderAhead` で確かめる。
+/// 再生中でもすぐ効く。実際に替わったかは `perfJson().renderAhead` で確かめる。
 fn daw_app_set_render_ahead(_this: &JsValue, args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
     let on = args.get_or_undefined(0).to_boolean();
     with_app(move |app, _side, _io| app.handle_event(AppEvent::SetRenderAhead(on)));

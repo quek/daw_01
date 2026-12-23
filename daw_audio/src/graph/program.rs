@@ -1006,7 +1006,7 @@ fn run_plugin(
             pd.aux_in_active[port] = 1;
         }
     }
-    if !super::execute::dispatch_bounded(lease, ws, entry, ctx.frames, ctx.sample_rate) {
+    if !super::execute::dispatch_bounded(lease, ws, entry) {
         return false;
     }
     // ---- outputs ----

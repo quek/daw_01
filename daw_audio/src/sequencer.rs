@@ -43,13 +43,6 @@ pub struct PerTrackState {
     /// NoteOffs `(note_id, key)` that must fire at frame 0 of the *next* buffer (after
     /// Stop / clip-end) so notes don't hang.
     pub pending_offs: Vec<(u32, u8)>,
-    /// 鍵盤レーン click のプレビュー note (on/off)。 engine の `pump_commands`
-    /// が `EngineCommand::PreviewNote*` を受けてここに積み、
-    /// `process_track_owned` が frame 0 で `midi_bus_a` に注入して clear する。
-    /// transport に関係なく注入されるので停止中でも発音する。 `active_notes`
-    /// とは独立 (= sequencer の note 追跡を汚さない)。 lifecycle は GUI 所有
-    /// (= mouse release で note-off を送る、 held-value + caller diff)。
-    pub pending_preview: Vec<NoteTransition>,
     /// r.md #117: この track の device chain 入力で **最後に鳴った** note-on の起点 (と、 その
     /// note-off の秒)。 `Note` 起点のソースを **global** に落とすときの「最新ノート」。
     /// `process_track_owned` が毎 buffer `midi_bus_a` から更新し、 engine が刻みごとに
@@ -65,7 +58,6 @@ impl PerTrackState {
         Self {
             active_notes: NoteLedger::default(),
             pending_offs: Vec::with_capacity(cap),
-            pending_preview: Vec::with_capacity(cap),
             latest_note: None,
             latest_id: (0, 0),
         }

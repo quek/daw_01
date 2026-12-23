@@ -261,6 +261,52 @@ impl BufferSpan {
     }
 }
 
+/// 表示に出す 1 行の状態。
+#[derive(Debug, Clone, Copy)]
+struct ShownRow {
+    key: RowKey,
+    phase: RowPhase,
+    queued: Option<(QueueTarget, f64)>,
+}
+
+/// 1 ブロックぶんの写し。ブロックを重ねて流すと走行状態は先のブロックまで進んでいるので、手が読む供給元も表示も、
+/// ブロックごとの写しから出す。
+#[derive(Debug, Default)]
+pub struct LauncherBlock {
+    pub rows: RowSourceTable,
+    shown: Vec<ShownRow>,
+}
+
+impl LauncherBlock {
+    #[must_use]
+    pub fn with_capacity(rows: usize, groups: usize) -> Self {
+        Self { rows: RowSourceTable::with_capacity(rows, groups), shown: Vec::with_capacity(rows) }
+    }
+
+    /// 走行状態を publish する (表示専用、`Song` には入れない)。
+    ///
+    /// `beat` は **同時に publish する再生位置と同じ瞬間の song 拍**を渡すこと。GUI は publish 値 (`launch_beat`) と
+    /// 再生位置を組にして位相を解くので、2 つが別の時間軸を指した 1 フレームは `cell_phase` が `None` を返し、
+    /// **ランチャー行の映像 / 画像 / 字幕とピアノロールの再生線がまるごと消える**。
+    pub fn publish(&self, bridge: &common::audio_bridge::TelemetryPlane, beat: f64) {
+        use common::audio_bridge as ab;
+        for (slot, row) in self.shown.iter().enumerate() {
+            let (state, clip_id, progress, launch_beat) = row_display(row.phase, beat);
+            let queued = match row.queued.map(|q| q.0) {
+                Some(QueueTarget::Cell(id)) => id,
+                Some(QueueTarget::Stop) => ab::LAUNCHER_QUEUED_STOP,
+                Some(QueueTarget::Arranger) => ab::LAUNCHER_QUEUED_ARRANGER,
+                None => 0,
+            };
+            // **発火拍もそのまま渡す。** GUI のカウントダウンはこれを引くだけで、量子化境界を GUI 側で解き直さない
+            // (シーンのフォローアクション由来の予約はグローバル量子化を迂回するので、解き直すと必ず食い違う)。
+            let queued_at = row.queued.map_or(0.0, |q| q.1);
+            bridge.set_launcher_row(slot, row.key.packed(), state, clip_id, queued, queued_at, progress, launch_beat);
+        }
+        bridge.clear_launcher_rows_from(self.shown.len());
+    }
+}
+
 /// ランチャーの走行状態一式。`LocalState` (live) と `export.rs` (書き出し) が
 /// **同じ型**を持つ — 片方だけ挙動が違うと Q9 の「聴こえた通りに書き出す」が壊れる。
 /// 例外は r.md #161 のフォローアクションの全体 off だけ (聴き方の都合で、書き出しには焼き込まない。
@@ -286,6 +332,8 @@ pub struct LauncherRuntime {
     /// **毎周同じ目が出る** (r.md #155: `Any` が自分を引いたセル / 列は二度と動かない)。
     /// 書き出しは跳ばないので常に 0 = 「同じ起点から同じ遷移列」(Q9) は変わらない。
     jumped_beats: f64,
+    /// [`Self::has_cells`]。
+    has_cells: bool,
     /// r.md #161: クリップと列のフォローアクションを発火させるか ([`Self::set_follow_enabled`])。
     follow_enabled: bool,
 }
@@ -320,6 +368,7 @@ impl LauncherRuntime {
             last_project_id: 0,
             reseed: true,
             jumped_beats: 0.0,
+            has_cells: false,
             follow_enabled: true,
         }
     }
@@ -456,7 +505,7 @@ impl LauncherRuntime {
         let song = SongRef { song, index };
         if song.project_id != self.last_project_id {
             // プロジェクトが変わると track_id / clip.id は 1 から採り直されるので、
-            // 走行状態は全部無効 (`refresh_bundle` の reset と同じ理由)。
+            // 走行状態は全部無効 (`install_bundle` の reset と同じ理由)。
             self.rows.clear();
             self.inbox.clear();
             self.disarm_scene();
@@ -488,40 +537,25 @@ impl LauncherRuntime {
         &self.table
     }
 
-    /// 走行状態を publish する (表示専用、`Song` には入れない)。
-    ///
-    /// `beat` は **`ProjectShared::playhead` と同じ瞬間の song 拍**を渡すこと。
-    /// GUI は publish 値 (`launch_beat`) と `playhead` を組にして位相を解くので、
-    /// 2 つが別の時間軸を指した 1 フレームは `cell_phase` が `None` を返し、
-    /// **ランチャー行の映像 / 画像 / 字幕とピアノロールの再生線がまるごと消える**
-    /// (ループ巻き戻し直後の buffer で実際に起きていた)。呼び側は transport の
-    /// advance / 巻き戻しを済ませてからここへ来る。
-    pub fn publish(&self, bridge: &common::audio_bridge::TelemetryPlane, beat: f64) {
-        use common::audio_bridge as ab;
-        for (slot, row) in self.rows.iter().enumerate() {
-            let (state, clip_id, progress, launch_beat) = row_display(row.phase, beat);
-            let queued = match row.queued.map(|q| q.target) {
-                Some(QueueTarget::Cell(id)) => id,
-                Some(QueueTarget::Stop) => ab::LAUNCHER_QUEUED_STOP,
-                Some(QueueTarget::Arranger) => ab::LAUNCHER_QUEUED_ARRANGER,
-                None => 0,
-            };
-            // **発火拍もそのまま渡す。** GUI のカウントダウンはこれを引くだけで、
-            // 量子化境界を GUI 側で解き直さない (シーンのフォローアクション由来の
-            // 予約はグローバル量子化を迂回するので、解き直すと必ず食い違う)。
-            let queued_at = row.queued.map_or(0.0, |q| q.at_beat);
-            bridge.set_launcher_row(
-                slot,
-                row.key.packed(),
-                state,
-                clip_id,
-                queued,
-                queued_at,
-                progress,
-                launch_beat,
-            );
-        }
-        bridge.clear_launcher_rows_from(self.rows.len());
+    /// 今の行の状態を `block` へ写す ([`LauncherBlock::publish`] が表示へ出す)。ブロックの末尾の transport へ進めた
+    /// (ループの折返しも済ませた) 後に呼ぶ。RT 安全: 容量内の写しだけ。
+    pub fn snapshot_shown(&self, block: &mut LauncherBlock) {
+        block.shown.clear();
+        let room = block.shown.capacity();
+        let rows = self.rows.iter().take(room);
+        block.shown.extend(rows.map(|r| ShownRow { key: r.key, phase: r.phase, queued: r.queued.map(|q| (q.target, q.at_beat)) }));
+    }
+
+    /// 直近の `update` の曲にセルが 1 つでもあるか (= いつ撃たれてもおかしくない)。
+    #[must_use]
+    pub fn has_cells(&self) -> bool {
+        self.has_cells
+    }
+
+    /// 起点から後にトランスポートが跳んだ量の累計 (拍)。
+    #[must_use]
+    pub fn jumped_beats(&self) -> f64 {
+        self.jumped_beats
     }
 
     // ---- 内部 ---------------------------------------------------------------
@@ -1000,15 +1034,19 @@ impl LauncherRuntime {
         self.table.clear();
         // 走行状態の行は `Song` の行と同じ並び (`sync_rows`) なので、先頭から進むカーソルで引く。
         let mut cursor = 0;
+        let mut has_cells = false;
         for (ti, track) in s.tracks.iter().enumerate() {
             self.table.begin_track();
             let cells = index.track_cells(s, ti).map(RowCells::from);
+            has_cells |= cells.is_some_and(|c| !c.is_empty());
             let src = self.solve(song, span, global_q, RowKey::track(track.id), cells, &mut cursor);
             self.table.push(src);
             let at = ParamStoreAt::Track(u32::try_from(ti).unwrap_or(u32::MAX));
             for (li, lane) in track.automation_lanes.iter().enumerate() {
                 let key = RowKey::lane(track.id, lane.id);
-                let src = self.solve(song, span, global_q, key, lane_cells(lane, at, li), &mut cursor);
+                let cells = lane_cells(lane, at, li);
+                has_cells |= cells.is_some_and(|c| !c.is_empty());
+                let src = self.solve(song, span, global_q, key, cells, &mut cursor);
                 self.table.push(src);
             }
         }
@@ -1017,9 +1055,12 @@ impl LauncherRuntime {
         self.table.begin_master();
         for (li, lane) in s.song_lanes.iter().enumerate() {
             let key = RowKey::lane(common::model::MASTER_TRACK_ID, lane.id);
-            let src = self.solve(song, span, global_q, key, lane_cells(lane, ParamStoreAt::Song, li), &mut cursor);
+            let cells = lane_cells(lane, ParamStoreAt::Song, li);
+            has_cells |= cells.is_some_and(|c| !c.is_empty());
+            let src = self.solve(song, span, global_q, key, cells, &mut cursor);
             self.table.push(src);
         }
+        self.has_cells = has_cells;
         // `row_at` が「次のトラックの先頭」で範囲外を判定できるよう番兵を置く。
         self.table.begin_track();
     }

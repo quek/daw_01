@@ -151,7 +151,7 @@ mod tests {
             }
         );
         assert_eq!(s.engine_ns(), 160, "engine = busy - dispatch");
-        assert!((s.concurrency() - 0.4).abs() < 1e-6);
+        assert!((s.concurrency(1e-9 * s.wall_ns as f32 / s.buffers as f32) - 0.4).abs() < 1e-6);
         assert_eq!(p.take(), GraphBreakdown::default(), "take で 0 に戻る");
     }
 }

@@ -2,10 +2,10 @@
 //!
 //! 1 回の録音 ([`TakeCtl`]) を 3 つのスレッドが分担する:
 //!
-//! - **描画側** (`ProjectRt::render_buffer`、[`TakeDrive`]): 録音が始まった / 終わった block を知っている。
+//! - **描画側** (`engine::pipeline` の消費、[`TakeDrive`]): 録音が始まった / 終わった block を知っている。
 //!   その block の出力がデバイスへ渡る時刻 (`out_frame`) に入出力のレイテンシを足して「デバイスの
 //!   どのフレームから / までを取り込むか」を決め、曲の位置が飛んだ所 (ループの折り返し・seek) を
-//!   区間の表に書く。先読みぶんは `out_frame` に織り込まれている。
+//!   区間の表に書く。ブロックを出す回に決めるので、描き溜めは時刻に影響しない。
 //! - **tap** (デバイスのコールバック、[`RecorderTap`]): 届いたままの入力から、その範囲を wait-free の
 //!   ring へ出す。先読みに遅らされない。
 //! - **書き手** ([`writer`]): ring を WAV (32-bit float) へ書き、終わったら結果を GUI へ返す。
@@ -183,6 +183,12 @@ impl TakeDrive {
         self.phase = Phase::Closed;
     }
 
+    /// 今の録音の終わりが届いている。
+    #[must_use]
+    pub fn stop_requested(&self) -> bool {
+        self.ctl.as_ref().is_some_and(|c| c.stop_requested())
+    }
+
     /// 1 block ぶん進める。確保・ロックなし (atomic の store だけ)。
     pub fn observe(&mut self, block: TakeBlock) {
         let Some(ctl) = &self.ctl else { return };
@@ -200,7 +206,7 @@ impl TakeDrive {
             // count-in の取り消し等: 始まる前に終わった。
             Phase::Armed if ctl.stop_requested() => self.close(),
             // デバイスの時計が戻った (stream の作り直し) ら、そこで打ち切る。
-            Phase::Rolling if !block.live || ctl.stop_requested() || block.out_frame < self.next_out => self.close(),
+            Phase::Rolling if !block.live || block.out_frame < self.next_out => self.close(),
             Phase::Rolling => {
                 // 曲の位置かデバイスの時計が飛んだ (ループの折り返し / seek / 描画が止まっていた): 新しい区間。
                 if block.playhead != self.next_playhead || block.out_frame != self.next_out {

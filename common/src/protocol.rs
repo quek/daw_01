@@ -662,8 +662,8 @@ pub enum AudioCommand {
     /// 出力が無音か、を engine だけが知っているため)。GUI は「窓がアクティブか」という
     /// 事実だけを運ぶ。
     SetAppActive(bool),
-    /// 出力の先読み (描画スレッドが 2 周期分を先に描く) をするか。環境設定 (PC ごと) の値で、daw_gui が起動時・
-    /// daw_audio の再起動後・設定を変えたときに送る。engine は **停止中に** 描き手を替える (再生中は次の停止まで待つ)。
+    /// 出力の先読み (各トラックを先のブロックまで描き溜める) をするか。環境設定 (PC ごと) の値で、daw_gui が起動時・
+    /// daw_audio の再起動後・設定を変えたときに送る。再生中でもすぐ効く。
     SetRenderAhead(bool),
     /// r.md #156: **開くオーディオデバイス**。handshake の一部で、`Ack` の直後・`Session` の前に必ず 1 回だけ送る。
     /// daw_audio はこれでデバイスを開き (開けなければ OS 標準の既定デバイスへ戻し)、[`AudioEvent::DeviceInfo`] を
@@ -798,7 +798,7 @@ pub enum AudioCommand {
     SamplerPreviewStop,
     /// MIDI Capture の試聴: `track_id` のインストへノート列を送る。`offset_frames`
     /// は受信時点からのフレーム数。engine は buffer 頭で「この buffer に入る
-    /// ノート」を `pending_preview` に注入する (= buffer 精度)。
+    /// ノート」を鍵盤で弾いたのと同じ口へ流す (= buffer 精度)。
     PreviewSequence { project: ProjectKey, track_id: u32, notes: Vec<PreviewNote> },
     /// 走行中の `PreviewSequence` を止め、鳴っているノートを消音する。
     PreviewSequenceStop { project: ProjectKey },

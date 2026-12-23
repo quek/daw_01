@@ -411,7 +411,12 @@ const LIVE_EXIT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(
 /// 抜けなければ描画しない (live と並んで同じ plugin を叩くくらいなら書き出しを失敗させる)。
 fn wait_for_live_exit(engine_shared: &EngineShared) -> Result<()> {
     let deadline = std::time::Instant::now() + LIVE_EXIT_TIMEOUT;
-    while engine_shared.live_rendering.load(Ordering::SeqCst) {
+    // 回を抜けた後も、流した先のブロックの手は走っている。予約を見た callback は新しく流さないので、残りが終わるのを待つ。
+    let in_flight = || {
+        let rig = engine_shared.worker.load_full(); // arch-lint: allow-arcswap-load (off-RT: 書き出しの走査スレッド)
+        rig.as_deref().and_then(|r| r.pool.as_ref()).is_some_and(|p| p.live_open())
+    };
+    while engine_shared.live_rendering.load(Ordering::SeqCst) || in_flight() {
         if std::time::Instant::now() >= deadline {
             anyhow::bail!(
                 "live audio callback did not finish its buffer within {LIVE_EXIT_TIMEOUT:?}"
@@ -433,7 +438,7 @@ const WINDOW_CLOSE_TIMEOUT: std::time::Duration = LIVE_EXIT_TIMEOUT;
 fn wait_window_closed(rig: &WorkerRig, timeout: std::time::Duration) {
     let Some(pool) = rig.pool.as_ref() else { return };
     let deadline = std::time::Instant::now() + timeout;
-    while pool.window_open() && std::time::Instant::now() < deadline {
+    while pool.lane_open(crate::audio_worker::EXPORT_LANE) && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
@@ -566,6 +571,8 @@ struct Walk {
     song_index: common::song_index::SongIndex,
     schedule: Schedule,
     scratch: Vec<TrackScratch>,
+    outs: Vec<crate::mixer::TrackOut>,
+    meters: crate::graph::step::MasterMeters,
     master_l: Vec<f32>,
     master_r: Vec<f32>,
     /// r.md #129: master Limiter の状態は **書き出しごとに新品** (= 決定論的)。内蔵 device の状態も
@@ -645,7 +652,7 @@ impl std::ops::DerefMut for WalkOwner {
 
 impl Drop for WalkOwner {
     fn drop(&mut self) {
-        if self.0.window_open() {
+        if self.0.lane_open() {
             return;
         }
         // SAFETY: 中身を落とすのはここだけで、この後 `self.0` に触らない。
@@ -655,8 +662,8 @@ impl Drop for WalkOwner {
 
 impl Walk {
     /// 最後の描画 ([`Self::render`]) の stall の窓がまだ開いている (文脈を持ったまま走る runner が居る)。
-    fn window_open(&self) -> bool {
-        self.tables.worker.as_deref().and_then(|rig| rig.pool.as_ref()).is_some_and(|pool| pool.window_open())
+    fn lane_open(&self) -> bool {
+        self.tables.worker.as_deref().and_then(|rig| rig.pool.as_ref()).is_some_and(|pool| pool.lane_open(crate::audio_worker::EXPORT_LANE))
     }
 
     /// 1 buffer を live と同一の単一 render 経路 (§5: dispatch → schedule → master fx → master gain) で `master_l` /
@@ -676,30 +683,42 @@ impl Walk {
             &self.song_index,
             &mut self.schedule,
             &mut self.scratch,
+            crate::graph::step::BlockIo {
+                outs: &mut self.outs,
+                master_l: &mut self.master_l[..frames],
+                master_r: &mut self.master_r[..frames],
+                meters: &mut self.meters,
+                events: crate::graph::step::BlockEvents::default(),
+                cancelled: None,
+                due: 0,
+                next_slot: None,
+            },
+            &mut self.master_limiter,
             &self.tables.plugin_refs,
             self.tables.worker.as_deref(),
             &self.tables.audio_renderer,
-            &mut self.master_l[..frames],
-            &mut self.master_r[..frames],
-            sample_rate,
-            frames as u32,
-            t.playing,
-            // export (freewheel render) は loop しない。
-            common::model::LoopRegion::default(),
-            &self.recording_lanes,
-            t.bpm,
-            t.playhead_beats,
-            self.mod_tick.plane(),
-            self.mod_tick.follower_drive(&self.follower_cols, t.playhead),
-            self.launcher.rows(),
-            master_gain,
-            &mut self.master_limiter,
-            // r.md #129: 書き出しは「聴き方・見方」を持たない = SC Listen の音も device scope への
-            // 書き込みも WAV に乗らない (構造的な保証)。scope の書き先だけは可視化の記録へ差す
-            // (`docs/plan_daw_screen_mv.md` P4。音には触らない)。
-            crate::graph::NativeIo {
-                scopes: self.vis.as_ref().map(crate::export_vis::VisRecorder::tap),
-                ..crate::graph::NativeIo::default()
+            crate::graph::step::BufferParams {
+                sample_rate,
+                frames: frames as u32,
+                playing: t.playing,
+                any_solo: false,
+                recording_lanes: &self.recording_lanes,
+                current_bpm: t.bpm,
+                playhead_beats: t.playhead_beats,
+                // export (freewheel render) は loop しない。
+                loop_region: common::model::LoopRegion::default(),
+                mod_plane: self.mod_tick.plane(),
+                follower_drive: self.mod_tick.follower_drive(&self.follower_cols, t.playhead),
+                rows: self.launcher.rows(),
+                // r.md #129: 書き出しは「聴き方・見方」を持たない = SC Listen の音も device scope への
+                // 書き込みも WAV に乗らない (構造的な保証)。scope の書き先だけは可視化の記録へ差す
+                // (`docs/plan_daw_screen_mv.md` P4。音には触らない)。
+                native_io: crate::graph::NativeIo {
+                    scopes: self.vis.as_ref().map(crate::export_vis::VisRecorder::tap),
+                    ..crate::graph::NativeIo::default()
+                },
+                transpose: 0,
+                master_gain,
             },
         )
     }
@@ -901,6 +920,8 @@ fn render_loop(
         song_index,
         schedule,
         scratch,
+        outs: song.tracks.iter().map(|_| crate::mixer::TrackOut::new()).collect(),
+        meters: crate::graph::step::MasterMeters::new(),
         master_l: vec![0.0; max_frames],
         master_r: vec![0.0; max_frames],
         master_limiter: crate::native_dsp::MasterLimiterState::new(),
@@ -966,7 +987,7 @@ fn render_loop(
             let follower_env = |plan_slot: u16, tick: i64| {
                 match env_of.get(usize::from(plan_slot)).copied() {
                     Some(i) if i != u16::MAX => sched
-                        .follower_slots
+                        .follower_hists
                         .get(usize::from(i))
                         .map_or(0.0, |f| f.env_at_tick(tick)),
                     _ => 0.0,
@@ -1009,7 +1030,7 @@ fn render_loop(
             PoolRun::Finished => {}
             // 描き切れなかった buffer を無音で書いて成功にしない。
             PoolRun::Stalled => anyhow::bail!("worker pool stalled while rendering offline"),
-            PoolRun::InFlight(_) => {
+            PoolRun::InFlight => {
                 // 文脈を持ったまま走る runner (生き残り) が居る (`render_master_buffer` の doc): 窓が閉じるのを有界に
                 // 待ってから失敗で戻る。文脈が指す物 (全部 `walk` の中) は、窓が閉じていなければ持ち主の drop が忘れる
                 // (`WalkOwner`) — 解放すると生き残りが解放済みに触り、待ち続けると書き出しの予約を持ったまま live が
@@ -1102,7 +1123,7 @@ fn render_loop(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1434,7 +1455,7 @@ mod tests {
         }
     }
 
-    fn bounce_temp_dir(case: &str) -> std::path::PathBuf {
+    pub(crate) fn bounce_temp_dir(case: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("daw01_bounce_fx_parity_{}_{case}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
@@ -1760,18 +1781,14 @@ mod tests {
         assert_eq!((want.l.len(), first_diff), (got.l.len(), None), "{what}");
     }
 
-    /// 1 buffer の処理を依存グラフで worker pool に流しても直列と bit 一致する (`docs/plan_parallel_graph.md`)。
-    /// 入れ子の group と return の chain、post / pre fader の send、内蔵 Comp のサイドチェイン (bus で消費する
-    /// pass 2 の consumer と leaf が次 buffer で消費する pass 1 の consumer)、PDC の遅延、envelope follower を含む曲を、
-    /// runner の数を変えて何度流しても同じ音になる。
-    #[test]
-    fn bus_を含む曲を_pool_で並列に流しても直列と_bit_一致する() {
+    /// 入れ子の group と return の chain、post / pre fader の send、内蔵 Comp のサイドチェイン、PDC の遅延、envelope
+    /// follower を含む曲と、device の報告 latency。
+    pub(crate) fn busy_song(dir: &std::path::Path) -> (Song, crate::graph::DeviceLatencies) {
         use common::model::{
             AudioTap, AuxInputRoute, Device, FollowerConfig, ModSource, ModSourceKind, NativeDevice, NativeKind,
             PluginInstance, Send, SendMode,
         };
-        let dir = bounce_temp_dir("pool_busy_graph");
-        let (mut song, content) = source_only_song(&dir);
+        let (mut song, content) = source_only_song(dir);
         push_tracks(&mut song, 8, content, &[0, 1, 2, 3, 5]);
         let ids: Vec<u32> = song.tracks.iter().map(|t| t.id).collect();
         let comp = |id: u64, tap: AudioTap| {
@@ -1815,7 +1832,17 @@ mod tests {
         song.enforce_edit_invariants();
         let mut latencies = crate::graph::DeviceLatencies::new();
         latencies.insert(9004, 300);
+        (song, latencies)
+    }
 
+    /// 1 buffer の処理を依存グラフで worker pool に流しても直列と bit 一致する (`docs/plan_parallel_graph.md`)。
+    /// 入れ子の group と return の chain、post / pre fader の send、内蔵 Comp のサイドチェイン (bus で消費する
+    /// pass 2 の consumer と leaf が次 buffer で消費する pass 1 の consumer)、PDC の遅延、envelope follower を含む曲を、
+    /// runner の数を変えて何度流しても同じ音になる。
+    #[test]
+    fn bus_を含む曲を_pool_で並列に流しても直列と_bit_一致する() {
+        let dir = bounce_temp_dir("pool_busy_graph");
+        let (song, latencies) = busy_song(&dir);
         let loading = crate::graph::LoadingDevices::new();
         let sched = compile_schedule(&song, &latencies, &loading, BOUNCE_SR, common::process_data::MAX_FRAMES as u32, RenderScope::Mix)
             .expect("compile");

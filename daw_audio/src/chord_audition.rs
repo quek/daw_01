@@ -11,7 +11,7 @@
 //!   鍵盤は track scratch の [`ChordAuditionVoices`] (固定長、確保なし) が持つ。止める口は 3 つ:
 //!   - 箱の終わり / 次の箱の頭 ([`emit`])。
 //!   - 一括消音 ([`ChordAuditionVoices::release_all`]): 停止 / ループ / seek / 行の無効化 (`mixer::queue_notes_off`)。
-//!     **再生位置の飛びは必ずこれを通る** (`ProjectRt::queue_all_notes_off` の doc) ので、窓の頭を予測して飛びを
+//!     **再生位置の飛びは必ずこれを通る** (`crate::mixer::queue_all_notes_off` の doc) ので、窓の頭を予測して飛びを
 //!     推し量らない — テンポのランプ / 段差で予測が外れ、同じ箱を毎 buffer 鳴らし直していた。
 //!   - 計画の差し替え ([`hand_over`]): 試聴トラックを替えた / 無くした (前のトラックで止める)、トラックの並びが
 //!     変わった (行は位置で持つので、鳴っている状態を移った先の行へ移す)。
@@ -339,7 +339,7 @@ pub fn drain_release(voices: &mut ChordAuditionVoices, bus: &mut Vec<TimedNoteEv
     }
 }
 
-/// 計画の差し替え (`ProjectRt::refresh_bundle`、新しい Song の索引と scratch の成長便を差し込んだ後): 前の試聴トラック
+/// 計画の差し替え (`ProjectRt::install_pending`、新しい Song の索引と scratch の成長便を差し込んだ後): 前の試聴トラック
 /// (`old`) の行で鳴っている状態を始末する。鳴っている状態は行 (位置) が持ち、行の楽器はトラックについて動くので:
 /// - 前の試聴トラックが今も居る → 状態を今の行へ移す。試聴トラックのままなら鳴り続け (同じ箱を鳴らし直さない)、
 ///   試聴トラックでなくなったなら止める予約にする (その行の楽器へ Off が届く)。

@@ -109,11 +109,10 @@ event 名は **generation** 込みで、旧世代の依頼や signal が新 pool
   drop-oldest (最新編集優先)。
 - CPAL callback スレッドは初回に MMCSS Pro Audio へ自前 join (cpal の boost に
   依存しない、RT 優先度ポリシーの SSoT は自プロセス)。
-- **出力の先読み** (`daw_audio/src/output_render.rs`、環境設定で on / off、既定 on): 描き手は
-  CPAL callback の中か、2 周期分を先にリングへ描く描画スレッド (callback と同じ優先度) の**どちらか 1 つ**。
-  切り替えは描き手を持っているスレッドが停止中に自分で渡す (再生中は次の停止まで待つ)。先読み中は GUI へ出す
-  transport (再生位置・走行・count-in・録音してよいか) を 2 周期分遅らせ、聞こえている音と揃える
-  (`engine::TransportOut`)。メーター類は描いた時点のまま (20 ms 程度先行、30 Hz の表示では見えない)。
+- **出力の先読み** (`daw_audio/src/engine/pipeline.rs`、環境設定で on / off、既定 on): 同じ依存グラフを複数ブロック重ねて
+  worker pool に流し、各トラックが自分の前のブロックさえ終われば先へ進む (再生中は約 100 ms 先まで)。進行役は callback だけで、
+  transport・メーター・録音の範囲はブロックを**出す回**に確定する = 画面は聞こえている音と揃う。入力モニター中 / 鍵盤で弾いている
+  トラックだけは先読みしない。設計と実測は [docs/plan_anticipative_render.md](docs/plan_anticipative_render.md)。
 
 ### daw_audio エンジン
 

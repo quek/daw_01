@@ -1,28 +1,23 @@
-//! resource monitor 詳細パネル (r.md #3): status bar クリックで開く非モーダルな
-//! floating overlay。 全体指標 (DSP / system CPU / FPS / メモリ / xrun / buffer) +
-//! トラック別・プラグイン別の CPU 内訳。
+//! resource monitor 詳細パネル (r.md #3): status bar クリックで開閉する floating window。 全体指標
+//! (DSP / system CPU / FPS / メモリ / xrun / buffer) + トラック別・プラグイン別の CPU 内訳。
 //!
-//! daw-ui の `popup_layer` + `open_popup(modal=true, capture_input=false)` で実装する。
-//! これにより:
-//! - panel は z-order 最前面 (deferred buffer) に描かれる
-//! - **panel の裏に隠れた widget (arrangement 等) の click は抑制される** (modal=true)
-//!   = panel 上クリックが背後に突き抜けない
-//! - 背景の他領域 (transport の再生ボタン等) は操作可能・暗転なし (capture_input=false)
-//! - panel 外 click / Esc で閉じる
-//!
-//! 開閉状態は `AppData.resource_panel_open` を SSoT とし、 毎フレーム popup の
-//! open/close と同期する (menu_picker と同じ idiom)。
+//! 編集履歴 window と同じ **true-floating** (`Ui::reserve_floating_region` / `Ui::with_floating_region`):
+//! 開いたまま背後を操作できる。 幅は固定、 高さは内容で決まり、 タイトルバードラッグで移動、 位置は app_config。
+//! 閉じるのは ✕ / Esc / status bar のもう 1 度のクリック。
 
-use daw_ui_core::{Edit, Ui};
+use daw_ui_core::{DragKind, Edit, Ui};
 use daw_ui_renderer::{Color, Rect};
 use crate::theme::Theme;
 
 use crate::app::{resolve_plugin_name, AppData, AppEvent};
-use crate::view::floating_window::PANEL_TOP;
+use crate::view::floating_window::{self, PANEL_TOP, TITLE_H};
 
 const ROW_H: f32 = 18.0;
 const PANEL_W: f32 = 360.0;
-const PANEL_ID: &str = "resource_panel";
+/// タイトルバー右端のボタン (Clear xr / ✕) の領域の幅。
+const TITLE_BUTTONS_W: f32 = 100.0;
+/// floating window としての id (`reserve_floating_region` / `with_floating_region` の対)。
+const REGION_ID: &str = "resource_panel";
 
 /// DSP / CPU load (0..1) を緑→黄→赤で色分け。 閾値は `metrics_bridge` の SSoT、
 /// 色は meter ramp (色相固定・明度可変) の SSoT。
@@ -40,7 +35,8 @@ pub fn load_color(theme: &Theme, load: f32) -> Color {
     }
 }
 
-/// 内容 (全体指標 + track/plugin 行数) からパネル rect を決める。 右側固定。
+/// 内容 (全体指標 + track/plugin 行数) から大きさを決め、 保存位置 (未配置なら右上) に置く。
+/// reserve / draw の両方が同じ基準として使う。
 fn panel_rect(app: &AppData, screen: Rect) -> Rect {
     let n_tracks = app.cur.song_doc.song().tracks.len();
     let n_plugins: usize = app
@@ -57,41 +53,40 @@ fn panel_rect(app: &AppData, screen: Rect) -> Rect {
     let overall_h = ROW_H * 4.0;
     let list_h = ROW_H * (n_tracks + n_plugins) as f32;
     let ph = (header_h + overall_h + 16.0 + list_h + 12.0).min(screen.h - PANEL_TOP - 16.0);
-    Rect {
-        x: screen.x + screen.w - PANEL_W - 16.0,
-        y: PANEL_TOP,
-        w: PANEL_W,
-        h: ph,
+    let [x, y] = app.ui_prefs.resource_panel_pos.unwrap_or([screen.x + screen.w - PANEL_W - 16.0, PANEL_TOP]);
+    floating_window::clamp_to_screen(Rect { x, y, w: PANEL_W, h: ph }, screen, PANEL_W, ph)
+}
+
+/// build_root の **背景 widget 描画より前** に呼ぶ (pointer の占有予約)。
+pub fn reserve(app: &AppData, ui: &mut Ui<'_, AppData>, screen: Rect) {
+    if app.ui_ephemeral.resource_panel_open {
+        ui.reserve_floating_region(REGION_ID, panel_rect(app, screen));
     }
 }
 
+/// build_root の **末尾近く** (背景描画の後 = z-order 最前面) に呼ぶ。
 pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, screen: Rect) {
-    let rect = panel_rect(app, screen);
-
-    // AppData.resource_panel_open (SSoT) ↔ overlay open 状態を同期。
-    // `open_overlay` = pointer は masking する (panel 上クリックが背後の arrangement に
-    // 突き抜けない) が、 keyboard / shortcut は background に通す (Space 再生等が有効)。
-    // backdrop (暗転) も描かないので非暗転。 panel 外クリック / Esc で閉じる。
-    let open_in_ui = ui.is_overlay_open(PANEL_ID);
-    if app.ui_ephemeral.resource_panel_open && !open_in_ui {
-        ui.open_overlay(PANEL_ID);
-    } else if !app.ui_ephemeral.resource_panel_open && open_in_ui {
-        ui.close_overlay(PANEL_ID);
+    if app.ui_ephemeral.resource_panel_open {
+        ui.with_floating_region(REGION_ID, |ui| draw_window(app, ui, screen));
     }
-    if !ui.is_overlay_open(PANEL_ID) {
-        return;
-    }
-    // anchor (= panel rect) を最新化 — 外クリック判定 (panel 外 = dismiss) の基準。
-    ui.update_popup_anchor(("overlay", PANEL_ID), rect);
+}
 
-    ui.popup_layer(("overlay", PANEL_ID), |ui| {
-        draw_contents(app, ui, rect);
-    });
-
-    // panel 外クリック / Esc で閉じた → SSoT を同期して閉じる。
-    if app.ui_ephemeral.resource_panel_open && !ui.is_overlay_open(PANEL_ID) {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| app.ui_ephemeral.resource_panel_open = false));
+fn draw_window(app: &AppData, ui: &mut Ui<'_, AppData>, screen: Rect) {
+    let committed = panel_rect(app, screen);
+    let mut rect = committed;
+    // ---- タイトルバードラッグ = 移動 (右のボタンの領域は除外) ----
+    let title_drag = Rect { w: PANEL_W - TITLE_BUTTONS_W, h: TITLE_H, ..committed };
+    if let Some(d) = ui.take_drag_in_rect("resmon_move", title_drag) {
+        let moved = Rect { x: committed.x + d.delta.0, y: committed.y + d.delta.1, ..committed };
+        rect = floating_window::clamp_to_screen(moved, screen, committed.w, committed.h);
+        if matches!(d.kind, DragKind::Released) {
+            ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+                app.ui_prefs.resource_panel_pos = Some([rect.x, rect.y]);
+                app.persist_app_config();
+            }));
+        }
     }
+    draw_contents(app, ui, rect);
 }
 
 /// ラベル + load バー (幅 = load、 色 = `load_color`) + % 数値の 1 行。
@@ -169,7 +164,7 @@ fn draw_contents(app: &AppData, ui: &mut Ui<'_, AppData>, panel: Rect) {
     ui.panel("resmon_panel_bg", panel, p.panel, 6.0);
     ui.panel(
         "resmon_titlebar",
-        Rect { x: px, y: py, w: PANEL_W, h: 24.0 },
+        Rect { x: px, y: py, w: PANEL_W, h: TITLE_H },
         p.header,
         6.0,
     );
@@ -244,7 +239,7 @@ fn draw_contents(app: &AppData, ui: &mut Ui<'_, AppData>, panel: Rect) {
     y += ROW_H;
     // グラフの内訳 (`daw_audio::graph::profile`)。DSP load が高いときに、それが
     // **グラフ自身の仕事**なのか **plugin_host の完了待ち**なのかはここでしか分からない
-    // (直す場所が違う)。`x` は実効並列度 = busy / wall。
+    // (直す場所が違う)。`x` は実効並列度 (同時に手の中にいた runner の平均)。
     let g = &m.graph;
     let per_buffer_ms = |ns: u64| {
         if g.buffers == 0 { 0.0 } else { ns as f64 / g.buffers as f64 / 1e6 }
@@ -252,11 +247,11 @@ fn draw_contents(app: &AppData, ui: &mut Ui<'_, AppData>, panel: Rect) {
     ui.label_at(
         "resmon_o_graph",
         &format!(
-            "graph {:.2} ms   自分 {:.2}   plugin 待ち {:.1}   並列 {:.1}x",
+            "callback {:.2} ms  自分 {:.2}  plugin 待ち {:.1}  並列 {:.1}x",
             per_buffer_ms(g.wall_ns),
             per_buffer_ms(g.engine_ns()),
             per_buffer_ms(g.dispatch_ns),
-            g.concurrency(),
+            g.concurrency(period_us / 1e6),
         ),
         px + 12.0,
         y + 3.0,

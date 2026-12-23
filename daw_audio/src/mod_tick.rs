@@ -111,6 +111,59 @@ impl ModTickBuffers {
     }
 }
 
+/// 1 ブロックぶんの値面の写し ([`ModTickRunner::snapshot_into`])。ブロックを重ねて流すと、走行体の面は先のブロックの
+/// 値に進んでいるので、手はブロックごとの写しを読む。
+#[derive(Debug, Default)]
+pub struct ModBlock {
+    plane: ModTickPlane,
+    eff: Vec<FollowerEff>,
+    n_cols: usize,
+    spans: Vec<TickSpan>,
+}
+
+impl ModBlock {
+    /// `plan` を走らせるのに要る器 (off-thread)。
+    #[must_use]
+    pub fn for_plan(plan: &ModPlan) -> Self {
+        let (n, d) = (plan.nodes.len(), plan.depth_groups.len());
+        Self {
+            plane: ModTickPlane::with_capacity(n, d, MAX_TICKS_PER_BUFFER),
+            eff: Vec::with_capacity(n * MAX_TICKS_PER_BUFFER),
+            n_cols: 0,
+            spans: Vec::with_capacity(MAX_TICKS_PER_BUFFER),
+        }
+    }
+
+    #[must_use]
+    pub fn plane<'a>(&'a self, plan: &'a ModPlan) -> ModTickPlaneRef<'a> {
+        self.plane.as_ref().with_nodes(&plan.nodes)
+    }
+
+    #[must_use]
+    pub fn follower_drive<'a>(&'a self, col_of_slot: &'a [u16], first_sample: u64) -> FollowerDrive<'a> {
+        FollowerDrive { spans: &self.spans, first_sample, col_of_slot, eff: &self.eff, n_cols: self.n_cols }
+    }
+
+    /// GUI へ出す 1 点の面 (ブロックの頭の値) を `dst` へ写す。
+    pub fn publish_into(&self, plan: &ModPlan, dst: &mut ModPlane) {
+        publish_plane(&self.plane, plan, dst);
+    }
+}
+
+/// 値面の頭の行を、id つきの 1 点の面へ写す。
+fn publish_plane(plane: &ModTickPlane, plan: &ModPlan, dst: &mut ModPlane) {
+    dst.clear();
+    let row = plane.as_ref().row(0);
+    for (i, id) in plan.slot_ids.iter().enumerate() {
+        dst.push(*id, row.values.get(i).copied().unwrap_or(0.0));
+    }
+    // r.md #89 Q9: 深さの実効値も一緒に出す — GUI の深さリング / 到達値表示が
+    // 「動いている深さ」を見られないと、ラックの表示と音が食い違う。
+    for (i, g) in plan.depth_groups.iter().enumerate() {
+        dst.push_depth(g.routing_id, row.depths.get(i).copied().unwrap_or(g.base_depth));
+    }
+}
+
 /// 係数が **動く** フォロワーの plan slot (plan 順)。動かす経路は変調の辺と automation lane の
 /// 2 つ (r.md #89 Q4)。lane を数えないと「レーンで Attack を描いたのに compile 時の係数のまま
 /// 鳴る」になる。
@@ -267,7 +320,7 @@ impl ModTickRunner {
     /// (`self.plan = plan` の代入で旧 `Arc` を落とすと、最後の参照だったときに
     /// `Vec<ModNode>` / 各 `in_edges` / MSEG の `points` が RT で free される)。
     pub fn install(&mut self, delivery: ModPlanDelivery) -> ModPlanDelivery {
-        let ModPlanDelivery { plan, rt, mut bufs } = delivery;
+        let ModPlanDelivery { plan, rt, mut bufs, blocks } = delivery;
         std::mem::swap(&mut self.plane, &mut bufs.plane);
         std::mem::swap(&mut self.row, &mut bufs.row);
         std::mem::swap(&mut self.depth_row, &mut bufs.depth_row);
@@ -281,7 +334,7 @@ impl ModTickRunner {
         self.plane.reset(&[], &[], MOD_TICK_FRAMES);
         self.follower_eff.clear();
         self.first_tick = i64::MIN;
-        ModPlanDelivery { plan: old_plan, rt: std::mem::replace(&mut self.rt, rt), bufs }
+        ModPlanDelivery { plan: old_plan, rt: std::mem::replace(&mut self.rt, rt), bufs, blocks }
     }
 
     /// 位相表を差し替える (旧表を返す — 呼び出し側が recycle する)。
@@ -550,22 +603,25 @@ impl ModTickRunner {
         }
     }
 
+    /// 描き溜めたブロックの、GUI へ出す 1 点の面。
+    pub fn publish_block(&mut self, block: &ModBlock) -> &ModPlane {
+        block.publish_into(&self.plan, &mut self.publish);
+        &self.publish
+    }
+
+    /// この buffer の値面を `dst` へ写す (RT 安全: 器は同じ plan の大きさ)。
+    pub fn snapshot_into(&self, dst: &mut ModBlock) {
+        dst.plane.copy_from(&self.plane);
+        dst.eff.clear();
+        dst.eff.extend_from_slice(&self.follower_eff);
+        dst.n_cols = self.follower_cols.len();
+        dst.spans.clear();
+        dst.spans.extend_from_slice(&self.spans);
+    }
+
     /// GUI / sidecar へ出す 1 点の面 (buffer 頭の値)。
     pub fn publish_plane(&mut self) -> &ModPlane {
-        self.publish.clear();
-        let row = self.plane.as_ref().row(0);
-        for (i, id) in self.plan.slot_ids.iter().enumerate() {
-            self.publish
-                .push(*id, row.values.get(i).copied().unwrap_or(0.0));
-        }
-        // r.md #89 Q9: 深さの実効値も一緒に出す — GUI の深さリング / 到達値表示が
-        // 「動いている深さ」を見られないと、ラックの表示と音が食い違う。
-        for (i, g) in self.plan.depth_groups.iter().enumerate() {
-            self.publish.push_depth(
-                g.routing_id,
-                row.depths.get(i).copied().unwrap_or(g.base_depth),
-            );
-        }
+        publish_plane(&self.plane, &self.plan, &mut self.publish);
         &self.publish
     }
 }

@@ -19,7 +19,8 @@ use common::mod_graph::{ModPhaseTable, ModPlan, ModRuntime, build_plan};
 use common::model::Song;
 use common::protocol::ProjectKey;
 
-use crate::mod_tick::ModTickBuffers;
+use crate::graph::render_graph::BLOCK_SLOTS;
+use crate::mod_tick::{ModBlock, ModTickBuffers};
 
 /// RT へ配送する 1 組 (評価計画と、それに合わせて確保済みの RT 状態と器)。
 ///
@@ -31,6 +32,8 @@ pub struct ModPlanDelivery {
     pub plan: Arc<ModPlan>,
     pub rt: ModRuntime,
     pub bufs: ModTickBuffers,
+    /// 描き溜めるブロックごとの値面の器 (書き出しは使わない)。
+    pub blocks: Vec<ModBlock>,
 }
 
 impl ModPlanDelivery {
@@ -40,7 +43,8 @@ impl ModPlanDelivery {
         let mut rt = ModRuntime::default();
         rt.install(&plan);
         let bufs = ModTickBuffers::for_plan(&plan);
-        Self { plan, rt, bufs }
+        let blocks = (0..BLOCK_SLOTS).map(|_| ModBlock::for_plan(&plan)).collect();
+        Self { plan, rt, bufs, blocks }
     }
 }
 

@@ -5,6 +5,8 @@
 //! buffers). `compile_schedule` bakes the coefficients from `FollowerConfig`
 //! once; the audio thread only runs the per-sample one-pole math each buffer.
 
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
+
 use common::dsp::finite_or_zero;
 use common::model::{BandFilter, FollowerConfig, FollowerMode};
 
@@ -89,11 +91,64 @@ pub struct FollowerSlot {
     /// Running smoothed envelope (`>= 0`). Persists across buffers; reset to
     /// `0` only when the schedule is recompiled.
     pub env: f32,
-    /// 刻み境界ごとの envelope (絶対刻み番号 % [`FOLLOWER_HIST`] で引く)。
-    /// 変調はここを [`FOLLOWER_LAG_TICKS`] だけ遡って読む。
-    hist: [f32; FOLLOWER_HIST],
-    /// `hist` に書いた最新の絶対刻み番号 (`i64::MIN` = まだ 1 つも無い)。
-    hist_tick: i64,
+}
+
+/// 刻み境界ごとの envelope の記録。変調はここを [`FOLLOWER_LAG_TICKS`] だけ遡って読む。
+///
+/// 書くのは follower を進める手、読むのは次のブロックを計画する側 — 計画する側は、読む刻みを書くブロックが終わって
+/// いれば、その後のブロックがまだ書いている間でも読む (`engine::pipeline`)。だから走行状態と分けて atomic で持つ。
+#[derive(Debug)]
+pub struct FollowerHist {
+    /// 絶対刻み番号 % [`FOLLOWER_HIST`] で引く (f32 の bit)。
+    env: [AtomicU32; FOLLOWER_HIST],
+    /// 書いた最新の絶対刻み番号 (`i64::MIN` = まだ 1 つも無い)。
+    tick: AtomicI64,
+}
+
+impl Default for FollowerHist {
+    fn default() -> Self {
+        Self { env: std::array::from_fn(|_| AtomicU32::new(0)), tick: AtomicI64::new(i64::MIN) }
+    }
+}
+
+impl FollowerHist {
+    fn record(&self, tick: i64, env: f32) {
+        self.env[(tick as usize) % FOLLOWER_HIST].store(env.to_bits(), Ordering::Relaxed);
+        self.tick.store(tick, Ordering::Relaxed);
+    }
+
+    /// 非有限の記録を 0 にする。
+    fn scrub(&self) {
+        for v in self.env.iter().filter(|v| !f32::from_bits(v.load(Ordering::Relaxed)).is_finite()) {
+            v.store(0, Ordering::Relaxed);
+        }
+    }
+
+    /// 再 compile を跨いで記録を引き継ぐ (RT 安全: 写すだけ)。
+    pub fn copy_from(&self, old: &Self) {
+        for (d, s) in self.env.iter().zip(&old.env) {
+            d.store(s.load(Ordering::Relaxed), Ordering::Relaxed);
+        }
+        self.tick.store(old.tick.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+
+    /// 絶対刻み `tick` 時点の envelope。
+    ///
+    /// 記録の窓 (直近 [`FOLLOWER_HIST`] 刻み) の外なら、記録した中でいちばん近い刻みの値。**走行中の envelope へは
+    /// 倒さない** — 「今どこまで音を通したか」= buffer の切り方が滲み出て、live と書き出しが食い違う。
+    #[must_use]
+    #[inline]
+    pub fn env_at_tick(&self, tick: i64) -> f32 {
+        let newest = self.tick.load(Ordering::Relaxed);
+        if tick < 0 || newest == i64::MIN {
+            // 曲頭より前 / まだ 1 つも記録が無い = 無音。
+            return 0.0;
+        }
+        #[allow(clippy::cast_possible_wrap)]
+        let cap = FOLLOWER_HIST as i64;
+        let t = tick.clamp((newest - cap + 1).max(0), newest);
+        f32::from_bits(self.env[(t as usize) % FOLLOWER_HIST].load(Ordering::Relaxed))
+    }
 }
 
 impl FollowerSlot {
@@ -106,8 +161,6 @@ impl FollowerSlot {
             rectify: cfg.rectify,
             band: cfg.band_filter.as_ref().map(|f| Band::new(f, sample_rate)),
             env: 0.0,
-            hist: [0.0; FOLLOWER_HIST],
-            hist_tick: i64::MIN,
         }
     }
 
@@ -140,8 +193,6 @@ impl FollowerSlot {
     /// 踏む問題が消える。RT-safe: f32 コピーのみ。
     pub fn adopt_state_from(&mut self, old: &FollowerSlot) {
         self.env = old.env;
-        self.hist = old.hist;
-        self.hist_tick = old.hist_tick;
         if let (Some(nb), Some(ob)) = (self.band.as_mut(), old.band.as_ref()) {
             nb.lp_hp = ob.lp_hp;
             nb.lp = ob.lp;
@@ -153,14 +204,14 @@ impl FollowerSlot {
     /// optional band filter → pre-gain → rectify → attack/release one-pole.
     /// RT-safe: pure arithmetic over the provided slices, no alloc / lock.
     /// `first_sample` は `l[0]` の **絶対 song サンプル位置** — 刻み境界を跨ぐたびに
-    /// その時点の envelope を [`Self::hist`] へ記録するために要る (境界は絶対位置で
+    /// その時点の envelope を `hist` へ記録するために要る (境界は絶対位置で
     /// 決まるので、buffer の切り方に依存しない)。
     ///
     /// 非有限の検出値は 0 とみなし、状態 (envelope / 帯域フィルタ) が非有限なら block 末に
     /// 無音へ戻す (`docs/plan_rack_native_devices.md` §12.2 の検出器の規則) — 状態は再 compile を
     /// 跨いで引き継がれるので、1 サンプルの inf が曲を開き直すまで変調を NaN に固着させる。
     #[inline]
-    pub fn process_block(&mut self, l: &[f32], r: &[f32], n: usize, first_sample: u64) {
+    pub fn process_block(&mut self, hist: &FollowerHist, l: &[f32], r: &[f32], n: usize, first_sample: u64) {
         let n = n.min(l.len()).min(r.len());
         let tick_frames = u64::from(crate::mod_tick::MOD_TICK_FRAMES);
         let mut env = self.env;
@@ -183,14 +234,13 @@ impl FollowerSlot {
             if boundary.is_multiple_of(tick_frames) {
                 #[allow(clippy::cast_possible_wrap)]
                 let tick = (boundary / tick_frames) as i64;
-                self.hist[(tick as usize) % FOLLOWER_HIST] = env;
-                self.hist_tick = tick;
+                hist.record(tick, env);
             }
         }
         self.env = env;
         if !env.is_finite() {
             self.env = 0.0;
-            self.hist.iter_mut().filter(|v| !v.is_finite()).for_each(|v| *v = 0.0);
+            hist.scrub();
         }
         if let Some(b) = self.band.as_mut()
             && !(b.lp_hp.is_finite() && b.lp.is_finite())
@@ -198,27 +248,6 @@ impl FollowerSlot {
             b.lp_hp = 0.0;
             b.lp = 0.0;
         }
-    }
-
-    /// 絶対刻み `tick` 時点の envelope。
-    ///
-    /// 記録の窓 (直近 [`FOLLOWER_HIST`] 刻み) の外なら直近値へ倒す — シーク直後や
-    /// 再生開始直後は履歴が無いので、そこだけ「今の値」で始まる。
-    #[must_use]
-    #[inline]
-    pub fn env_at_tick(&self, tick: i64) -> f32 {
-        // **窓の外でも buffer 非依存の値へ倒す。** ここで走行中の `self.env` を返すと
-        // 「今どこまで音を通したか」= buffer の切り方が滲み出て、live と書き出しが
-        // 食い違う (この関数はそれを消すためにある)。
-        if tick < 0 || self.hist_tick == i64::MIN {
-            // 曲頭より前 / まだ 1 つも記録が無い = 無音。
-            return 0.0;
-        }
-        #[allow(clippy::cast_possible_wrap)]
-        let cap = FOLLOWER_HIST as i64;
-        // 記録済みの窓へクランプ (端は「記録した中でいちばん近い刻み」)。
-        let t = tick.clamp((self.hist_tick - cap + 1).max(0), self.hist_tick);
-        self.hist[(t as usize) % FOLLOWER_HIST]
     }
 }
 
@@ -249,6 +278,7 @@ mod tests {
         let sig: Vec<f32> = (0..n).map(|i| if i % 800 < 100 { 0.9 } else { 0.0 }).collect();
         let run = |chunks: &[usize]| {
             let mut fs = FollowerSlot::from_config(&cfg(), sr);
+            let hist = FollowerHist::default();
             let mut seen: Vec<(i64, f32)> = Vec::new();
             let mut at = 0usize;
             for &c in chunks {
@@ -260,10 +290,10 @@ mod tests {
                 let first_tick = (at / TICK) as i64;
                 let last_tick = ((end - 1) / TICK) as i64;
                 for k in first_tick..=last_tick {
-                    seen.push((k, fs.env_at_tick(k - FOLLOWER_LAG_TICKS)));
+                    seen.push((k, hist.env_at_tick(k - FOLLOWER_LAG_TICKS)));
                 }
                 // 2) そのあとで音を通す。
-                fs.process_block(&sig[at..end], &sig[at..end], end - at, at as u64);
+                fs.process_block(&hist, &sig[at..end], &sig[at..end], end - at, at as u64);
                 at = end;
             }
             seen
@@ -291,9 +321,10 @@ mod tests {
             for poison in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
                 let c = FollowerConfig { attack_ms: 1.0, release_ms: 10.0, band_filter, ..FollowerConfig::default() };
                 let mut fs = FollowerSlot::from_config(&c, sr);
+                let hist = FollowerHist::default();
                 let mut at = 0u64;
                 let run = |fs: &mut FollowerSlot, at: &mut u64, sig: &[f32]| {
-                    fs.process_block(sig, sig, sig.len(), *at);
+                    fs.process_block(&hist, sig, sig, sig.len(), *at);
                     *at += sig.len() as u64;
                 };
                 let mut hit = vec![0.5f32; block];
@@ -305,7 +336,7 @@ mod tests {
                 let label = format!("band={} poison={poison}", band_filter.is_some());
                 let tick = (at / TICK as u64) as i64 - 1;
                 assert!(fs.env.is_finite() && fs.env.abs() < 1e-3, "{label}: 無音で 0 へ戻る ({})", fs.env);
-                assert!(fs.env_at_tick(tick).is_finite(), "{label}");
+                assert!(hist.env_at_tick(tick).is_finite(), "{label}");
                 let tone: Vec<f32> = (0..block).map(|i| 0.8 * (i as f32 * 0.0125).sin()).collect();
                 for _ in 0..20 {
                     run(&mut fs, &mut at, &tone);

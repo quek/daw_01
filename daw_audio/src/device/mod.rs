@@ -5,7 +5,7 @@
 //! - backend 3 種 ([`system`] = OS 標準 / [`asio_device`] = ASIO / [`synthetic`] = 合成): 自分の形式の buffer を
 //!   f32 に直して [`callback`] (engine の入口。全 backend 共通) を呼ぶだけ。
 //! - [`input`]: RT でデバイスの入力 ch の音を読む口 (録音の取り出しと、描画の中のモニター)。
-//! - [`monitor`] / [`convert`]: 入力を別スレッドへ渡す ring、sample 形式の変換。
+//! - [`monitor`] / [`convert`]: 別デバイスの入力を渡す ring、sample 形式の変換。
 //! - [`enumerate`]: この PC のデバイスの列挙 (開かない)。
 
 #[cfg(all(windows, target_pointer_width = "64"))]

@@ -23,7 +23,7 @@ daw_gui  ── AudioDeviceConfig ─▶ daw_audio (handshake: Hello → Ack →
                                    └ device::control (制御スレッド。デバイスに触るのはここだけ)
                                        └ Backend: system (cpal) / asio_device / synthetic
                                            └ コールバック ─▶ device::callback::run ─▶ EngineCallback
-                                                              (OutputStage・InputTap・MonitorFeed・時計)
+                                                              (OutputStage・InputTap・時計)
 ```
 
 - 型は `common/src/audio_device.rs` (望み = `AudioDeviceConfig`、実際 = `AudioDeviceInfo`、一覧 = `AudioDeviceList`)。
@@ -49,14 +49,13 @@ daw_gui  ── AudioDeviceConfig ─▶ daw_audio (handshake: Hello → Ack →
 ## 3. 時計と入力の渡し方 (`device::input` / `device::monitor`)
 
 - 時計は 1 つ: **コールバックに届いたフレームの通し番号** (`device_frame`)。stream が止まっている間は進まない。
-- 描画には「このブロックの先頭がデバイスへ渡る時点の通し番号」(`DeviceIo::out_frame`) を渡す。先読みしていても
-  同じ物差しになる (描き溜めに積んだ量 + 描き溜めを通らずに出した量)。
-- コールバックは入力を ring に積む。描き手は **通し番号で** 取り出す (`MonitorInput::take`): 欲しい位置より古い分は
-  捨て、まだ届いていない分は無音で埋める。捨てた / 埋めたフレームは metrics に数える
-  (`input_dropped_frames` / `input_filled_frames`)。同じ時計のデバイス (ASIO / 合成) の定常運転では 0 のまま。
-  **先読みを切り替えた直後は 2 周期ぶん 1 回だけ出る** (描く位置が 2 周期ずれるため)。
-- OS 標準で入力と出力が別デバイスのときは時計が別なので、番号ではなく溜まり具合で合わせる
-  (`take_unsynced`: 足りなければ無音、溜まり過ぎたら古い方を捨てる)。
+- 描画には「このブロックの先頭がデバイスへ渡る時点の通し番号」(`DeviceIo::out_frame`) を渡す。入力とモニターは
+  ブロックを出す回に扱うので、先読みしていても同じ物差しになる。
+- 描画はコールバックの中で走るので、入力は同じ回の物をそのまま渡す。モニターするトラックだけ、ブロックを出す回まで
+  手を留めておく ([plan_anticipative_render.md](plan_anticipative_render.md) §3)。
+- OS 標準で入力と出力が別デバイスのときだけ、入力のコールバックから ring で渡す。時計が別なので溜まり具合で合わせる
+  (`MonitorInput::take_unsynced`: 足りなければ無音、溜まり過ぎたら古い方を捨て、metrics の `input_filled_frames` /
+  `input_dropped_frames` に数える)。
 - 入力のフレーム D は、出力のフレーム `D − 入力レイテンシ − 出力レイテンシ` と同時に鳴っていた音。
   レイテンシは `AudioDeviceInfo` と同じ値を `DeviceIo` で RT にも渡す。
 

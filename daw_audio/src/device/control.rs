@@ -412,7 +412,7 @@ impl Control {
         }
     }
 
-    /// デバイスを閉じ、engine (描き手・描画スレッド) を片付ける。
+    /// デバイスを閉じ、engine (`OutputRenderer`) を片付ける。
     fn close(&mut self) {
         if let Some(backend) = self.backend.as_mut()
             && self.running

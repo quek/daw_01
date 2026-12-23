@@ -177,6 +177,7 @@ impl AppData {
                 // アプリ設定 (`AppConfig`) から復元する。
                 automation_follows_clips: app_config.automation_follows_clips,
                 resource_monitor_enabled: app_config.resource_monitor_enabled,
+                resource_panel_pos: app_config.resource_panel_pos,
                 // r.md #29: 編集履歴 window の開閉/位置/サイズを app_config から復元。
                 undo_history_open: app_config.undo_history_open,
                 undo_history_rect: app_config
