@@ -114,7 +114,7 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     // (運んでいるクリップを別タブへ持ち込む、Q10)。
     ShortcutDef { name: "daw.tab_next", keys: &["Ctrl+Tab"], category: ShortcutCategory::File, description: "次のプロジェクトタブへ", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.tab_prev", keys: &["Ctrl+Shift+Tab"], category: ShortcutCategory::File, description: "前のプロジェクトタブへ", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
-    ShortcutDef { name: "daw.tab_close", keys: &["Ctrl+W"], category: ShortcutCategory::File, description: "プロジェクトタブを閉じる (プラグインのエディタの中ではそのエディタを閉じる)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    ShortcutDef { name: "daw.tab_close", keys: &["Ctrl+W"], category: ShortcutCategory::File, description: "プロジェクトタブを閉じる (プラグインのエディタではその窓)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "save", keys: &["Ctrl+S"], category: ShortcutCategory::File, description: "保存", hidden: false, forward_from_external_window: true, typing_only: false, repeatable: false },
     ShortcutDef { name: "save_as", keys: &["Ctrl+Shift+S"], category: ShortcutCategory::File, description: "名前を付けて保存", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.export_wav", keys: &["Ctrl+E"], category: ShortcutCategory::File, description: "WAV 書き出し", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
@@ -169,8 +169,8 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     ShortcutDef { name: "daw.add_plugin", keys: &["T"], category: ShortcutCategory::Track, description: "選択トラックにプラグインを追加 (マスターではエフェクト)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.group_tracks", keys: &["Ctrl+G"], category: ShortcutCategory::Track, description: "選択トラックをグループ化", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.ungroup_tracks", keys: &["Alt+G"], category: ShortcutCategory::Track, description: "グループを解除", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
-    ShortcutDef { name: "daw.toggle_track_solo", keys: &["S"], category: ShortcutCategory::Track, description: "カーソル直下のトラックをソロ切替。素早く 2 回 (S S) でそのトラックだけをソロ", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
-    ShortcutDef { name: "daw.toggle_mute", keys: &["Q"], category: ShortcutCategory::Track, description: "選択/カーソル下のクリップ・ノート・プラグイン・オートメーションレーンをミュート (バイパス) 切替。トラックヘッダ / ミキサーのストリップ上ではトラックの無効化", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    ShortcutDef { name: "daw.toggle_track_solo", keys: &["S"], category: ShortcutCategory::Track, description: "カーソル下のトラックをソロ切替 (素早く 2 回でそのトラックだけ)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    ShortcutDef { name: "daw.toggle_mute", keys: &["Q"], category: ShortcutCategory::Track, description: "選択 / カーソル下のものをミュート・バイパス切替 (トラックは無効化)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     // ----- クリップ・ノート -----
     ShortcutDef { name: "daw.duplicate_clip_shared", keys: &["D"], category: ShortcutCategory::ClipNote, description: "クリップ/トラックを複製 (共有・リンク)。ノート選択中はノート複製", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.duplicate_clip_unique", keys: &["Alt+D"], category: ShortcutCategory::ClipNote, description: "クリップ/トラックを複製 (独立コピー)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
@@ -180,7 +180,7 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     ShortcutDef { name: "daw.split_at_grid", keys: &["Shift+E"], category: ShortcutCategory::ClipNote, description: "グリッド線ごとにクリップ / ノートを分割", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.glue_selected_clips", keys: &["J"], category: ShortcutCategory::ClipNote, description: "範囲を 1 クリップに結合 (ピアノロールでは同じ音のノートを結合)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.rename_clip", keys: &["F2"], category: ShortcutCategory::ClipNote, description: "クリップ / トラック名を変更", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
-    ShortcutDef { name: "daw.quantize", keys: &["Ctrl+U"], category: ShortcutCategory::ClipNote, description: "選択ノートの始まり / 選択したオートメーションの点を格子に揃える (最後に選んだ方。スナップ OFF でも選んでいる分割)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    ShortcutDef { name: "daw.quantize", keys: &["Ctrl+U"], category: ShortcutCategory::ClipNote, description: "選択ノートの始まり / オートメーションの点を格子に揃える", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.quantize_pitches_to_scale", keys: &["Shift+P"], category: ShortcutCategory::ClipNote, description: "選択ノートの音程をスケールに補正", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "add_note", keys: &["Insert"], category: ShortcutCategory::ClipNote, description: "ノートを追加 (ピアノロール)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "piano_roll.edit_lyric", keys: &["L"], category: ShortcutCategory::ClipNote, description: "歌詞を編集 (ピアノロールでノート 1 つ選択中)", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: false },
@@ -199,8 +199,8 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     ShortcutDef { name: "daw.nudge_note_right_fine", keys: &["Alt+Right"], category: ShortcutCategory::ClipNote, description: "選択ノートを微小量 右へ (スナップ無効)", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: true },
     ShortcutDef { name: "daw.nudge_note_shorter", keys: &["Ctrl+Left"], category: ShortcutCategory::ClipNote, description: "選択ノートをグリッド 1 つ分 短く", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: true },
     ShortcutDef { name: "daw.nudge_note_longer", keys: &["Ctrl+Right"], category: ShortcutCategory::ClipNote, description: "選択ノートをグリッド 1 つ分 長く", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: true },
-    ShortcutDef { name: "daw.nudge_note_up", keys: &["Up"], category: ShortcutCategory::ClipNote, description: "選択ノートを半音上へ (スケール表示中はスケール音 1 つ上へ) / 選択したコードを半音上へ移調", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: true },
-    ShortcutDef { name: "daw.nudge_note_down", keys: &["Down"], category: ShortcutCategory::ClipNote, description: "選択ノートを半音下へ (スケール表示中はスケール音 1 つ下へ) / 選択したコードを半音下へ移調", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: true },
+    ShortcutDef { name: "daw.nudge_note_up", keys: &["Up"], category: ShortcutCategory::ClipNote, description: "選択ノートを半音 (スケール表示中はスケール音) 上へ / コードを半音上へ", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: true },
+    ShortcutDef { name: "daw.nudge_note_down", keys: &["Down"], category: ShortcutCategory::ClipNote, description: "選択ノートを半音 (スケール表示中はスケール音) 下へ / コードを半音下へ", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: true },
     ShortcutDef { name: "daw.nudge_note_octave_up", keys: &["Shift+Up"], category: ShortcutCategory::ClipNote, description: "選択ノートを 1 オクターブ上へ", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: true },
     ShortcutDef { name: "daw.nudge_note_octave_down", keys: &["Shift+Down"], category: ShortcutCategory::ClipNote, description: "選択ノートを 1 オクターブ下へ", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: true },
     // ----- オートメーション -----
@@ -283,11 +283,17 @@ pub fn daw_shortcut_map() -> ShortcutMap {
 /// 表示だけ古いまま残るのを防ぐ)。
 #[must_use]
 pub fn shortcut_hint(name: &str) -> Option<String> {
-    SHORTCUTS
-        .iter()
-        .find(|d| d.name == name)
-        .and_then(|d| d.keys.first())
-        .map(|k| (*k).to_string())
+    find(name).and_then(|d| d.keys.first()).map(|k| (*k).to_string())
+}
+
+/// 一覧に出す説明文 (同じことをするボタンの吹き出しに使う)。
+#[must_use]
+pub fn description(name: &str) -> Option<&'static str> {
+    find(name).map(|d| d.description)
+}
+
+fn find(name: &str) -> Option<&'static ShortcutDef> {
+    SHORTCUTS.iter().find(|d| d.name == name)
 }
 
 /// プラグインのエディタ窓で押したとき、そのエディタだけを閉じるキー。本体窓の同じキーはプロジェクトタブを閉じる

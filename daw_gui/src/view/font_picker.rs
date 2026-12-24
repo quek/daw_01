@@ -49,7 +49,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
 
             ui.label_at(
                 "fp_title",
-                "Select Font",
+                "フォントを選ぶ",
                 panel.x + pad,
                 panel.y + pad,
                 16.0,
@@ -61,7 +61,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
             // (二重発火回避のためここでは Edit を出さない、 plugin_picker #015 と同じ)。
             if ui.button_at_clicked(
                 "fp_close",
-                "x",
+                "\u{2715}",
                 Rect { x: close_x, y: panel.y + pad - 2.0, w: close_w, h: 24.0 },
             ) {
                 ui.close_modal("font_picker");
@@ -98,7 +98,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
             if app.ui_ephemeral.font_picker_query.is_empty() {
                 ui.label_at(
                     "fp_search_hint",
-                    "Filter fonts  (e.g. gothic)",
+                    "フォント名で絞り込む  (例: gothic)",
                     search_rect.x + 8.0,
                     search_rect.y + 6.0,
                     13.0,

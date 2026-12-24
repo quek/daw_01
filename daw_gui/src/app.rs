@@ -938,11 +938,11 @@ impl AppData {
             AppEvent::StartMidiLearn(target) => {
                 self.cur.recording.midi_learn_target = Some(target);
                 self.ui_ephemeral.status_message =
-                    "MIDI Learn: 次の CC を bind します...".to_string();
+                    "MIDI Learn: 割り当てる MIDI のつまみを動かしてください".to_string();
             }
             AppEvent::CancelMidiLearn => {
                 self.cur.recording.midi_learn_target = None;
-                self.ui_ephemeral.status_message = "MIDI Learn cancel".to_string();
+                self.ui_ephemeral.status_message = "MIDI Learn を取り消しました".to_string();
             }
             AppEvent::RemoveMidiBinding(binding) => self.remove_midi_binding(&binding),
             AppEvent::Midi(ev) => self.handle_midi_event(ev),

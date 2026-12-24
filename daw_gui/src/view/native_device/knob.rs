@@ -38,7 +38,7 @@ const VALUE_FONT: f32 = 10.0;
 /// 数値欄の左余白 (52px 幅に `-12.5 dB` が収まる詰め方)。
 const VALUE_PAD_X: f32 = 2.0;
 /// 沈めた (dimmed) つまみ / 数値欄に被せる面の色の不透明度。
-const DIM_ALPHA: f32 = 0.55;
+const DIM_ALPHA: f32 = 0.25;
 
 /// [`native_knob`] / [`native_knob_with_value`] の引数。
 pub struct NativeKnobSpec<'a> {
@@ -304,7 +304,7 @@ fn value_style(app: &AppData, target: &AutomationTarget, unit: &'static str) -> 
 }
 
 /// 載っている面の色を半透明に被せて沈める (触れるまま = 触ると自動で ON になる入口として残す)。
-fn dim(ui: &mut Ui<'_, AppData>, rect: Rect, surface_bg: Color, radius: f32) {
+pub(crate) fn dim(ui: &mut Ui<'_, AppData>, rect: Rect, surface_bg: Color, radius: f32) {
     ui.push_rect(RectCommand {
         rect,
         fill: surface_bg.with_alpha(DIM_ALPHA),

@@ -50,7 +50,7 @@ impl AppData {
     pub(crate) fn add_automation_from_last_touched(&mut self) {
         let Some(touched) = self.cur.peph.last_touched_param.clone() else {
             self.ui_ephemeral.status_message =
-                "No parameter touched yet — drag any knob first".into();
+                "まだ何も触っていません。レーンを作りたいつまみを先に動かしてください".into();
             return;
         };
         // r.md #129 (§7.7): 持ち主は target の束縛先が決める (device を他トラックへ運んだ後でも、
@@ -60,7 +60,7 @@ impl AppData {
         let song = self.cur.song_doc.song();
         let Some(owner) = touched_param_owner(&self.cur.song_doc, &touched) else {
             self.cur.peph.last_touched_param = None;
-            self.ui_ephemeral.status_message = "Last-touched parameter was removed".into();
+            self.ui_ephemeral.status_message = "最後に触れたパラメータは削除されています".into();
             return;
         };
         let existing = song
@@ -83,7 +83,7 @@ impl AppData {
             });
             self.expand_automation_of(owner);
             self.ui_ephemeral.status_message = format!(
-                "Automation lane '{}' は既に存在します",
+                "オートメーションレーン「{}」は既にあります",
                 touched.display_name
             );
             return;
@@ -97,7 +97,7 @@ impl AppData {
         }
         self.expand_automation_of(owner);
         self.ui_ephemeral.status_message = format!(
-            "Added automation lane: {}",
+            "オートメーションレーンを追加: {}",
             touched.display_name
         );
     }

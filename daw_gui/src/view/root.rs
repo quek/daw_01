@@ -259,8 +259,8 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     draw_device_drag_preview(app, ui);
     // Global Sampler / MIDI Capture の範囲を運んでいる最中のチップ (同じ理由で最後)。
     crate::view::sampler_tab::draw_drag_chip(app, ui);
-    // タブ帯の tooltip (帯の直下 = transport の上に出るので最後)。
-    tab_strip::draw_tooltip(app, ui, tab_rect);
+    // 部品の説明とタブのパスの吹き出し (隣の部品の上に出るので最後)。
+    crate::view::hint::draw(app, ui);
     // §5.6: タブをまたいで運んでいるクリップ / トラックのチップ。
     draw_project_xfer_preview(app, ui);
 }
@@ -1184,8 +1184,6 @@ fn dispatch_escape_key(app: &AppData, ui: &mut Ui<'_, AppData>) {
             ui.push_edit(Edit::mutate(|app: &mut AppData| {
                 app.cur.peph.editing_automation_point = None;
             }));
-        } else if ui.is_context_menu_open(crate::view::automation_editor::POINT_MENU_ID) {
-            ui.close_context_menu(crate::view::automation_editor::POINT_MENU_ID);
         } else if tab1_shown && app.cur.peph.audio_editor_clip.is_some() {
             ui.push_edit(Edit::mutate(|app: &mut AppData| {
                 app.handle_event(AppEvent::CloseAudioEditor)

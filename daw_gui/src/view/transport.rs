@@ -16,7 +16,7 @@ use crate::app::{AppData, AppEvent};
 use crate::event_launcher::LauncherEvent;
 use crate::theme::Theme;
 use crate::view::checked;
-use crate::view::icons;
+use crate::view::{hint, icons};
 use crate::app::ParamSurface;
 use crate::view::param_gesture::push_param_gesture;
 
@@ -336,14 +336,16 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     // (running `x` を使わず area 右端から逆算するので、 左側に何ボタンが増減しても常に
     // 右端に張り付く)。 ラベルは "!"、 背景は他ボタンと同じ中立色 (`style_panic`)。
     // click で `AppEvent::Panic` を発火 (再生停止 + 全 plugin 再初期化)。
+    let panic_rect = Rect { x: panic_left(area), y: cy, w: PANIC_W, h: bh };
     ui.toggle_button_at(
         "transport_panic",
         "!",
-        Rect { x: panic_left(area), y: cy, w: PANIC_W, h: bh },
+        panic_rect,
         false,
         &style_panic(&app.theme),
         |_| Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::Panic)),
     );
+    hint::show(ui, panic_rect, "パニック: 再生を止めて、全プラグインを初期化し直す");
 }
 
 /// テンポ / 拍子 / キー (スケール)。 バー左端のまとまり。
@@ -663,14 +665,16 @@ fn draw_playback_buttons(
     // Play/Stop: icon (▶ / ■) + 緑色 toggle。 再生中は緑 LED で active 強調。
     let play_w = 36.0;
     let play_active = app.cur.transport.is_playing;
+    let play_rect = Rect { x, y: cy, w: play_w, h: bh };
     ui.toggle_button_at(
         "transport_play",
         if play_active { "\u{25A0}" } else { "\u{25B6}" },
-        Rect { x, y: cy, w: play_w, h: bh },
+        play_rect,
         play_active,
         &style_play(&app.theme),
         |_| Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::PlayToggle)),
     );
+    hint::show_shortcut(ui, play_rect, "daw.play_toggle");
     x += play_w + 6.0;
 
     // Phase 7 B4 Step C/D (2026-05-13): MIDI 録音 toggle。 active で armed
@@ -702,10 +706,11 @@ fn draw_playback_buttons(
     } else {
         style_record(&app.theme)
     };
+    let rec_rect = Rect { x, y: cy, w: rec_w, h: bh };
     ui.toggle_button_at(
         "transport_record",
         rec_label,
-        Rect { x, y: cy, w: rec_w, h: bh },
+        rec_rect,
         rec_active,
         &rec_style,
         move |_| {
@@ -714,20 +719,23 @@ fn draw_playback_buttons(
             })
         },
     );
+    hint::show(ui, rec_rect, "録音: 録音待機 (R) のトラックとコード帯に録る");
     x += rec_w + 6.0;
 
     // Loop toggle: 絵 + 色のコンパクトボタン。 active 時 blue に染まる。
     let loop_w = 36.0;
     let loop_active = app.cur.transport.loop_region.enabled;
+    let loop_rect = Rect { x, y: cy, w: loop_w, h: bh };
     icons::toggle_button(
         ui,
         "transport_loop",
         icons::LOOP,
-        Rect { x, y: cy, w: loop_w, h: bh },
+        loop_rect,
         loop_active,
         &style_loop(&app.theme),
         |_| Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::ToggleLoop)),
     );
+    hint::show_shortcut(ui, loop_rect, "daw.toggle_loop");
     x += loop_w + 12.0;
 
     // 再生追従スクロール (Follow): クリックごとに Off → 連続 → ページ を循環する
@@ -735,15 +743,17 @@ fn draw_playback_buttons(
     // 付けない (ユーザー指定)。Loop の隣に置き再生のまとまりにする。再生中に手動で
     // 横スクロール / ズームすると app 側で自動的に Off へ落ちる。
     let follow_w = 36.0;
+    let follow_rect = Rect { x, y: cy, w: follow_w, h: bh };
     icons::toggle_button(
         ui,
         "transport_follow",
         follow_icon(app.cur.view.arrange_follow),
-        Rect { x, y: cy, w: follow_w, h: bh },
+        follow_rect,
         false, // 色を付けない (ユーザー指定) ので active 強調はしない
         &style_follow(&app.theme),
         |_| Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::CycleArrangeFollow)),
     );
+    hint::show_shortcut(ui, follow_rect, "daw.cycle_arrange_follow");
     x + follow_w + 12.0
 }
 
@@ -793,9 +803,10 @@ fn draw_recording_controls(
         .iter()
         .position(|(m, _)| *m == app.cur.recording.recording_mode)
         .unwrap_or(0);
+    let rec_mode_rect = Rect { x, y: cy, w: rec_mode_w, h: bh };
     if let Some(idx) = ui.dropdown(
         "transport_rec_mode",
-        Rect { x, y: cy, w: rec_mode_w, h: bh },
+        rec_mode_rect,
         REC_LABELS.as_slice(),
         cur_rec_idx,
     ) && let Some((mode, _)) = RECORDING_MODES.get(idx)
@@ -805,6 +816,7 @@ fn draw_recording_controls(
             app.handle_event(AppEvent::SetRecordingMode(mode_copy))
         }));
     }
+    hint::show(ui, rec_mode_rect, "オートメーションの書き込み方 (Read は書き込まない)");
     x += rec_mode_w + 12.0;
 
     // Phase 7 B3 (2026-05-13): メトロノーム on/off toggle。 audio thread
@@ -828,6 +840,7 @@ fn draw_recording_controls(
         },
     );
     count_in_context_menu(app, ui, metro_rect);
+    hint::show(ui, metro_rect, "メトロノーム (右クリックでカウントイン)");
     // Record button は r.md #52 で再生ボタンの右隣へ移した (この上には無い)。
     x += metro_w + 12.0;
 
@@ -837,10 +850,11 @@ fn draw_recording_controls(
     // "Snap Live" = 9 字 * 12 * 0.527 = 57.0px。
     let snap_live_w = 64.0;
     let snap_live_active = app.cur.recording.snap_live_input;
+    let snap_live_rect = Rect { x, y: cy, w: snap_live_w, h: bh };
     ui.toggle_button_at(
         "transport_snap_live",
         "Snap Live",
-        Rect { x, y: cy, w: snap_live_w, h: bh },
+        snap_live_rect,
         snap_live_active,
         &style_rec_mode(&app.theme),
         move |_| {
@@ -849,6 +863,7 @@ fn draw_recording_controls(
             })
         },
     );
+    hint::show(ui, snap_live_rect, "MIDI 録音の音程をスケールに合わせる");
     x += snap_live_w + 12.0;
 
     // Phase 7 B1-M Step 2 (2026-05-13): MIDI Learn toggle button。 inactive
@@ -900,6 +915,7 @@ fn draw_recording_controls(
     );
     // 右クリック: 割り当ての一覧 (ボタンの直下)。
     crate::view::midi_bindings_list::draw(app, ui, learn_rect);
+    hint::show(ui, learn_rect, "MIDI Learn: ボタンに出ているパラメータを、次に動かす MIDI のつまみに割り当てる (右クリックで一覧)");
     // PR-V4: 旧「Synth (V)」 ボタンは削除。 builtin VOICEVOX plugin が
     // 歌詞 / notes 変更時に自動 synth する (= sync_vocal_metadata 経由)。
 
@@ -953,9 +969,10 @@ fn draw_launcher_controls(
     let q_w = 76.0;
     let cur = app.global_launch_quantize();
     let cur_idx = GLOBAL_QUANTIZE_CHOICES.iter().position(|(q, _)| *q == cur).unwrap_or(0);
+    let q_rect = Rect { x, y: cy, w: q_w, h: bh };
     if let Some(i) = ui.dropdown(
         "transport_launch_quantize",
-        Rect { x, y: cy, w: q_w, h: bh },
+        q_rect,
         GLOBAL_QUANTIZE_LABELS.as_slice(),
         cur_idx,
     ) && let Some((q, _)) = GLOBAL_QUANTIZE_CHOICES.get(i)
@@ -965,6 +982,7 @@ fn draw_launcher_controls(
             app.handle_event(AppEvent::Launcher(LauncherEvent::SetGlobalQuantize(q)));
         }));
     }
+    hint::show(ui, q_rect, "ランチャーのクリップ / シーンを鳴らし始めるタイミング");
     x += q_w + 12.0;
     draw_follow_actions_toggle(app, ui, area, x, cy, bh)
 }
@@ -990,10 +1008,11 @@ fn draw_follow_actions_toggle(
     }
     let available = app.cur.song_doc.song().has_follow_actions();
     let on = app.follow_actions_enabled();
+    let follow_actions_rect = Rect { x, y: cy, w: FOLLOW_ACTIONS_W, h: bh };
     ui.toggle_button_at(
         "transport_follow_actions",
         "Follow",
-        Rect { x, y: cy, w: FOLLOW_ACTIONS_W, h: bh },
+        follow_actions_rect,
         available && on,
         &style_follow_actions(&app.theme, available),
         move |_| {
@@ -1002,6 +1021,7 @@ fn draw_follow_actions_toggle(
             })
         },
     );
+    hint::show(ui, follow_actions_rect, "フォローアクション全体の ON / OFF (設定したクリップかシーンがあるときだけ押せる)");
     end
 }
 

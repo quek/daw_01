@@ -64,7 +64,7 @@ pub(super) fn draw(ui: &mut Ui<'_, AppData>, pg: &mut Page<'_>) {
         // ユーザーテーマは出どころ (ファイル名) を右に dim で添える。
         if let ThemeSource::User(path) = &theme.source {
             let file = path.file_name().and_then(|s| s.to_str()).unwrap_or_default().to_string();
-            let dim = if is_current { p.ink_on_accent() } else { p.text_faint };
+            let dim = if is_current { p.ink_on_accent() } else { p.text_dim };
             // 右寄せ位置は実測幅で決める (固定幅近似だと日本語ファイル名でずれる)。
             let w = ui.measure_text(&file, 10.0);
             ui.label_at(
@@ -92,7 +92,7 @@ pub(super) fn draw(ui: &mut Ui<'_, AppData>, pg: &mut Page<'_>) {
     // 「テーマの置き場所」の案内。ユーザーが自分でテーマを増やせることを画面上で示す。
     let hint = app.ui_prefs.app_dirs.as_ref().map_or_else(
         || "テーマの追加先が未設定です".to_string(),
-        |d| format!("テーマ追加: {}\\*.json (開き直すと反映)", d.themes_dir().display()),
+        |d| format!("テーマ追加: {} (開き直すと反映)", d.themes_dir().join("*.json").display()),
     );
     pg.hint(ui, "theme_dir", &hint);
 }

@@ -25,7 +25,7 @@ use common::model::{
     RackPanelKey, Song, ToneEqBand,
 };
 use daw_ui_core::{NeedleMeterStyle, NeedleScale, Ui};
-use daw_ui_renderer::{Color, Rect, RectCommand};
+use daw_ui_renderer::{Color, Rect};
 
 use crate::app::{AppData, ParamSurface};
 use crate::handler::bypass_target::BypassTarget;
@@ -211,14 +211,7 @@ fn dim_if_off(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect, on: bool) {
     if on {
         return;
     }
-    ui.push_rect(RectCommand {
-        rect,
-        fill: Color { a: 0.6, ..app.theme.core.panel_raised },
-        border: Color::TRANSPARENT,
-        border_width: 0.0,
-        radius: [2.0; 4],
-        clip_rect: None,
-    });
+    crate::view::native_device::knob::dim(ui, rect, app.theme.core.panel_raised, 2.0);
 }
 
 // ---------------------------------------------------------------------------

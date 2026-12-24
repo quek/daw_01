@@ -55,7 +55,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
             // タイトル + Rescan / Close
             ui.label_at(
                 "pp_title",
-                "Select Plugin",
+                "プラグインを選ぶ",
                 panel.x + pad,
                 panel.y + pad,
                 16.0,
@@ -68,7 +68,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
             let is_rescanning = app.ipc.is_rescanning;
             ui.button_at(
                 "pp_rescan",
-                if is_rescanning { "Rescanning" } else { "Rescan" },
+                if is_rescanning { "スキャン中" } else { "再スキャン" },
                 Rect { x: rescan_x, y: panel.y + pad - 2.0, w: rescan_w, h: 24.0 },
                 || Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::RescanPluginDb)),
             );
@@ -78,7 +78,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
             // 経路では Edit を発行しない (二重発火回避)。 gui_01 conversation #015 参照。
             if ui.button_at_clicked(
                 "pp_close",
-                "x",
+                "\u{2715}",
                 Rect { x: close_x, y: panel.y + pad - 2.0, w: close_w, h: 24.0 },
             ) {
                 ui.close_modal("plugin_picker");
@@ -122,7 +122,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
             if app.ui_ephemeral.plugin_picker_query.is_empty() {
                 ui.label_at(
                     "pp_search_hint",
-                    "Filter by name / vendor  (v/i/f/m + space = type)",
+                    "名前 / メーカーで絞り込む  (v / i / f / m + Space で種類)",
                     search_rect.x + 8.0,
                     search_rect.y + 6.0,
                     13.0,

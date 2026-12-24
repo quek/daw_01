@@ -39,7 +39,7 @@ const ROW_H: f32 = 21.0;
 const SECTION_GAP: f32 = 14.0;
 const COL_GAP: f32 = 26.0;
 /// キー / ジェスチャ表記の列幅 (説明はこの右から始まる)。
-const KEY_COL_W: f32 = 178.0;
+const KEY_COL_W: f32 = 196.0;
 const N_COLS: usize = 2;
 
 /// マウス操作のカテゴリ。
@@ -101,7 +101,7 @@ static MOUSE_GESTURES: &[MouseGestureDef] = &[
     MouseGestureDef { category: MouseCategory::PianoRoll, gesture: "ドラッグ (下部レーン)", description: "ベロシティ / 発音確率を変更 (レーン左で切り替え)" },
     MouseGestureDef { category: MouseCategory::PianoRoll, gesture: "ダブルクリック (下部レーン)", description: "ベロシティ / 発音確率を既定値に戻す" },
     // オートメーション
-    MouseGestureDef { category: MouseCategory::Automation, gesture: "ダブルクリック (クリップの名前帯 / セル)", description: "Automation Editor で開く" },
+    MouseGestureDef { category: MouseCategory::Automation, gesture: "ダブルクリック (帯 / セル)", description: "Automation Editor で開く" },
     MouseGestureDef { category: MouseCategory::Automation, gesture: "ダブルクリック (空き)", description: "ポイントを追加" },
     MouseGestureDef { category: MouseCategory::Automation, gesture: "ダブルクリック (点)", description: "値を入力" },
     MouseGestureDef { category: MouseCategory::Automation, gesture: "ドラッグ (点)", description: "ポイントを移動" },
@@ -222,9 +222,9 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, screen: PhysicalSize) {
     let sh = screen.height as f32;
     // 説明列の実効幅 = (pw - PAD*2) / N_COLS - COL_GAP - KEY_COL_W。 旧 1180px 上限では
     // 364px しか取れず、 最長の説明 2 件 (412px) が画面がどれだけ広くても必ず末尾省略
-    // されて最後まで読めなかった。 1400px 上限なら 474px 取れて全項目が省略なしで入る
+    // されて最後まで読めなかった。 1440px 上限なら 476px 取れて全項目が省略なしで入る
     // (狭いウィンドウでは従来どおり sw*0.94 で縮み、 溢れた分は ellipsis に落ちる)。
-    let pw = (sw * 0.94).min(1400.0);
+    let pw = (sw * 0.94).min(1440.0);
     let ph = (sh * 0.92).min(920.0);
 
     ui.modal(

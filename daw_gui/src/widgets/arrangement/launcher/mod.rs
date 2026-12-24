@@ -384,7 +384,7 @@ pub(crate) struct LauncherCellView {
     /// 共有 (linked) セル。名前の左に `⇌` を描く。
     pub linked: bool,
     /// r.md #91: 共有グループ「連動ハイライト」 (`ArrangementClip::in_active_group` と同じ契約)。
-    /// `true` かつ `linked` のとき、アレンジのクリップと同じ glow wash + 明るい枠を重ねる
+    /// `true` かつ `linked` のとき、アレンジのクリップと同じ明るい枠を重ねる
     /// (= 「今 hover / 選択している共有グループの member」)。caller が
     /// `{選択 clip / セル} ∪ {hover 中の clip / セル}` の content 集合から毎フレーム立てる。
     /// hover 由来で毎フレーム変わるが、帯は cached を張らないので cache key の心配は無い。

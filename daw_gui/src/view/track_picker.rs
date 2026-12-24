@@ -81,7 +81,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
             // 次フレームで CloseSendPicker を 1 度発火する (二重発火回避)。
             if ui.button_at_clicked(
                 "sp_close",
-                "x",
+                "\u{2715}",
                 Rect { x: close_x, y: panel.y + pad - 2.0, w: close_w, h: 24.0 },
             ) {
                 ui.close_modal("send_picker");

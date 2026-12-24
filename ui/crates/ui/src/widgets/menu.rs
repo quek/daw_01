@@ -218,7 +218,7 @@ pub(crate) fn draw_items_popup<'a, M: ?Sized + 'static>(
                 top: item_rect.y + (MENU_ITEM_H - MENU_FONT * 1.2) * 0.5,
                 font_size: MENU_FONT,
                 line_height: MENU_FONT * 1.2,
-                color: p.text,
+                color: if hovered { p.ink_on_accent() } else { p.text },
                 clip_rect: Some(Rect {
                     x: item_rect.x + MENU_PAD_X,
                     y: item_rect.y,
@@ -403,7 +403,6 @@ pub(crate) fn draw_menu_entries<'a, M: ?Sized + 'static>(
     let hover_pos = hover_pos_in_popup(pointer.pos, popup_rect, scroll.dragging);
 
     let mut return_action: Option<MenuItemAction<'a, M>> = None;
-    let arrow_color = p.text_dim;
     let entries_len = entries.len();
 
     // entry ごとに高さが違う (Separator) ので、`i * MENU_ITEM_H` ではなく
@@ -493,7 +492,8 @@ pub(crate) fn draw_menu_entries<'a, M: ?Sized + 'static>(
         };
 
         // hover highlight (enabled な item のみ; disabled / sub-menu は別)
-        if hovered && item_enabled {
+        let highlighted = hovered && item_enabled;
+        if highlighted {
             ui.push_rect(RectCommand {
                 rect: item_rect,
                 fill: p.accent,
@@ -503,8 +503,12 @@ pub(crate) fn draw_menu_entries<'a, M: ?Sized + 'static>(
                 clip_rect: None,
             });
         }
-        // text 色: enabled なら通常色、disabled なら灰色
-        let text_color = if item_enabled { p.text } else { p.text_faint };
+        // text 色: enabled なら通常色、disabled なら灰色。accent で塗った行は、その上で読める色。
+        let (text_color, arrow_color) = if highlighted {
+            (p.ink_on_accent(), p.ink_on_accent())
+        } else {
+            (if item_enabled { p.text } else { p.text_faint }, p.text_dim)
+        };
         // 右端の shortcut hint / ▶ マーカーが占める幅を先に確定し、 label はその
         // 手前までに収める。 実 advance で測るので CJK ラベル (日本語メニュー) でも
         // 正しい (旧実装は clip も ellipsis も無く、 長いラベルが hint / ▶ の上に
@@ -818,7 +822,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 // M14 Phase 120 (daw_01 #095): top-level が (action click / outside-click / toggle /
                 // 隣 menu 切替 の) いずれかの経路で閉じている frame は、 hover open された cascade
                 // sub-popup を道連れに閉じる。 さもなくば cascade が orphan して anchor 内入力を遮断し
-                // 続ける (Esc / 外 click でも dismiss 経路が走らず居残るのを ≤1 frame で回収する safety
+                // 続ける (外 click でも dismiss 経路が走らず居残るのを ≤1 frame で回収する safety
                 // net)。 popup が皆無の idle frame は cascade も存在し得ないので `has_open_popups()` で
                 // 早期 skip し、 closed menu 毎フレームの id_path `format!` alloc を avoid する (orphan は
                 // 必ず open_popups 非空なので拾い損ねない)。
@@ -894,7 +898,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     /// 任意座標に programmatic にコンテキストメニューを開く。`context_menu_for` の
     /// 「右クリック検出を caller 側が済ませた」版で、`open_at` が `Some(pos)` の frame に
     /// `pos` を anchor (画面下端 / 右端 clamp 込み、flip しない DAW 標準) にメニューを開く。
-    /// 以後は item 選択 / メニュー外 click まで描画を維持する (immediate-mode、**毎フレーム
+    /// 以後は item 選択 / メニュー外 click / Esc まで描画を維持する (immediate-mode、**毎フレーム
     /// 呼ぶ**)。
     ///
     /// `arrangement` の `SecondaryClickEmpty` 等、**既に検出済みのイベント**に応じてメニューを
@@ -949,11 +953,6 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     pub fn is_context_menu_open(&self, id: impl std::hash::Hash) -> bool {
         self.is_popup_open(("context_menu_at", &id))
     }
-
-    /// `context_menu_at(id, ..)` のメニューを閉じる (Esc の振り分けなど、持ち主の外から閉じる口)。
-    pub fn close_context_menu(&mut self, id: impl std::hash::Hash) {
-        self.close_popup(("context_menu_at", &id));
-    }
 }
 
 #[cfg(test)]
@@ -964,6 +963,33 @@ mod tests {
     use crate::ui::UiHost;
     use daw_ui_platform::PhysicalSize;
     use daw_ui_renderer::Scene;
+
+    /// Esc は開いているメニューだけを閉じ、背後の Esc (選択解除など) には渡らない。閉じた後の Esc は渡る。
+    #[test]
+    fn escape_closes_an_open_context_menu_and_is_consumed() {
+        let mut host: UiHost<()> = UiHost::no_redraw();
+        let mut scene = Scene::new();
+        let screen = PhysicalSize { width: 400, height: 300 };
+        let mut frame = |open: bool, esc: bool| {
+            let mut got = (false, false);
+            let press = daw_ui_platform::KeyEvent {
+                state: daw_ui_platform::ElementState::Pressed,
+                text: None,
+                physical_key: daw_ui_platform::PhysicalKey::Escape,
+                repeat: false,
+            };
+            let input = FrameInput { keyboard: esc.then_some(press).into_iter().collect(), ..FrameInput::default() };
+            host.frame_to_edits(&(), &mut scene, screen, input, |(), ui| {
+                let at = open.then_some((10.0, 10.0));
+                ui.context_menu_at("m", at, &["a"], |_, _| {});
+                got = (ui.is_context_menu_open("m"), ui.take_shortcut("escape"));
+            });
+            got
+        };
+        assert_eq!(frame(true, false), (true, false));
+        assert_eq!(frame(false, true), (false, false), "メニューが閉じ、Esc は消費される");
+        assert_eq!(frame(false, true), (false, true), "メニューが無ければ Esc は背後へ届く");
+    }
 
     /// item_with で disabled な item を作って menu_bar 経由で開き、click しても Edit が発行されない。
     #[test]

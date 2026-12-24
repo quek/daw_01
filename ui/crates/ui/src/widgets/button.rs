@@ -194,7 +194,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 top: ty,
                 font_size,
                 line_height: line_h,
-                color: p.text,
+                color: if visual_pressed { p.ink_on_accent() } else { p.text },
                 clip_rect: truncated.then_some(rect),
                 ..GlyphArea::default()
             });

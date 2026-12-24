@@ -245,7 +245,7 @@ fn a_key_on_an_unresolvable_target_adds_nothing() {
     assert_eq!(app.cur.song_doc.undo_depth(), depth);
     assert!(!app.cur.song_doc.is_dirty());
     assert!(app.cur.peph.last_touched_param.is_none());
-    assert!(app.ui_ephemeral.status_message.contains("removed"), "{}", app.ui_ephemeral.status_message);
+    assert!(app.ui_ephemeral.status_message.contains("削除されています"), "{}", app.ui_ephemeral.status_message);
 
     let c2 = add_native(&mut app, t0, NativeKind::Comp, false);
     dev(&mut app, DeviceEvent::NativeEdit { device_id: c2, edit: NativeEdit::param(thr(), -20.0) });

@@ -77,7 +77,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     );
     draw_seconds_ruler(app, ui, body, RULER_H, |secs_ago| {
         axis.frame_to_x(st.write_frames.saturating_sub((secs_ago * f64::from(sr)) as u64))
-    }, capacity as f64 / f64::from(sr.max(1)));
+    }, capacity as f64 / f64::from(sr.max(1)), st.write_frames as f64 / f64::from(sr.max(1)));
     draw_waveform(app, ui, wave, &axis);
 
     // 波形上のホイールで位相をずらす (1 notch = 1/16 周)。折り返し点をまたぐ範囲を
@@ -416,7 +416,8 @@ pub(crate) fn draw_bar_lines(
     }
 }
 
-/// 下端の秒目盛 (「-10s」…「0」)。`to_x(secs_ago)`。
+/// 下端の秒目盛 (「-10s」…「0」)。`to_x(secs_ago)`。`span_secs` = 1 周の長さ、`recorded_secs` = 今までに録れた長さ
+/// (それより古い秒は存在しないので目盛を打たない)。
 pub(crate) fn draw_seconds_ruler(
     app: &AppData,
     ui: &mut Ui<'_, AppData>,
@@ -424,6 +425,7 @@ pub(crate) fn draw_seconds_ruler(
     ruler_h: f32,
     to_x: impl Fn(f64) -> f32,
     span_secs: f64,
+    recorded_secs: f64,
 ) {
     let p = &app.theme.core;
     let ruler = Rect { x: body.x, y: body.y + body.h - ruler_h, w: body.w, h: ruler_h };
@@ -440,7 +442,7 @@ pub(crate) fn draw_seconds_ruler(
     let mut lines = Vec::new();
     let mut k = 0.0;
     let mut i = 0;
-    while k <= span_secs {
+    while k < span_secs && k <= recorded_secs {
         let x = to_x(k);
         lines.push(LineSegment { a: [x, ruler.y], b: [x, ruler.y + 4.0], color: p.text_dim });
         let text = if k == 0.0 { "0".to_string() } else { format!("-{k:.0}s") };

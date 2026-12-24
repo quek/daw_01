@@ -294,7 +294,7 @@ pub struct ClipView {
     /// 描画、 `Audio` なら field 自体が無視される (= caller が kind と clip 種別を一致させる責任)。
     pub thumbnail: Option<ClipThumbnail>,
     /// M14 Phase 96 (daw_01 #068) / Phase 114 (#086): 共有グループ「連動ハイライト」フラグ。 `true` の
-    /// とき widget が selection (黄塗り) とは **別レイヤ** の強調 (glow wash + bright thick border) を
+    /// とき widget が selection (黄塗り) とは **別レイヤ** の強調 (bright thick border) を
     /// 重ねる (= 「今アクティブな共有グループの member」)。 M14 Phase 114 (#086) で強調色は hue 由来から
     /// **identity-neutral な `ArrangementStyle::share_group_active_color`** に変更 (clip fill が user 指定
     /// 色になったため hue wash だと喧嘩する。 hover 中は 1 グループのみ強調 = 色で区別する必要が無い)。
@@ -1162,21 +1162,15 @@ pub struct ArrangementStyle {
     pub share_group_link_glyph: char,
     // ---- M14 Phase 96 (daw_01 #068) / Phase 114 (#086): 共有グループ連動ハイライト (active group 強調) ----
     /// M14 Phase 114 (daw_01 #086): `ClipView.in_active_group == true` の clip に重ねる強調色
-    /// (glow wash + bright thick border 共通)。 旧 hue 由来から **identity-neutral な中立色** に変更
+    /// (太枠の色)。面には何も被せない (被せるとクリップ名と中身が沈んで読めない)。 旧 hue 由来から **identity-neutral な中立色** に変更
     /// (clip fill が user 指定色になったので hue wash だと喧嘩する、 hover 中は 1 グループのみ強調 = 色で
     /// 区別する必要が無い)。 既定は DAW トークンの `highlight_ring` (ダークでは明中立色、ライトでは
-    /// 暗中立色 = 明るい clip の上でも枠が沈まない)。 glow wash はこの RGB を
-    /// `share_group_active_glow_alpha` で、 border はこの色を不透明で描く。
+    /// 暗中立色 = 明るい clip の上でも枠が沈まない)。
     pub share_group_active_color: Color,
     /// active group 強調の outline 太さ (px)。 透明 fill + この太さの bright border を clip rect に
     /// 重ねる (= clip 名 / fill を隠さず枠だけ強調)。 default = 2.5 で通常 `clip_border_w` (1.0) /
     /// `clip_selected_border_w` (2.0) より太くして「束ねられている」 印象を出す。
     pub share_group_active_border_w: f32,
-    /// active group 強調の glow wash alpha (`[0.0, 1.0]`)。 `share_group_active_color` の bright 中立色を
-    /// この alpha で clip 全体に敷いて「明るくする」 表現にする (= selection の黄塗りとは別レイヤ)。
-    /// default = 0.22 で clip 名の可読性を保ちつつ強調が分かる。 `0.0` で glow なし = bright border のみ
-    /// (= ring のみの強調にしたい theme 向け)。
-    pub share_group_active_glow_alpha: f32,
     // ---- M14 Phase 63k (#025): audio clip inline 編集 (fade) ----
     // r.md #73: クリップ中央を横切る dB ハンドル線とその上下ドラッグは**撤去した**
     // (`audio_db_*` トークン一式 / `AudioDragKind::Gain` / `AudioGripHit::GainHandleBand`)。
@@ -1440,11 +1434,9 @@ impl ArrangementStyle {
             share_group_link_glyph: '⇌',
             // M14 Phase 96 (daw_01 #068) / Phase 114 (#086): active group 強調 — identity-neutral な
             // 中立色 (`highlight_ring`。 ダーク = 明中立 / ライト = 暗中立)。 border は
-            // clip_selected_border_w (2.0) より太い 2.5、 glow wash は名前可読性を保つ 0.22 alpha
-            // (= `highlight_glow` と同じ alpha)。 selection の黄塗りとは別レイヤの強調。
+            // clip_selected_border_w (2.0) より太い 2.5。 selection の黄塗りとは別レイヤの強調。
             share_group_active_color: d.highlight_ring,
             share_group_active_border_w: 2.5,
-            share_group_active_glow_alpha: 0.22,
             // M14 Phase 63k (#025): audio clip 編集 default — Bitwig spec §3.5/§3.6 と整合。
             // dB handle / fade envelope は波形と clip 色の上に乗るので極性固定インク。
             // ±4 px hit 帯、 端から 24 px margin、 0.25 dB/px、 ±24 dB 範囲、 12×12 の fade grip、

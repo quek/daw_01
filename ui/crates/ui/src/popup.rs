@@ -292,6 +292,46 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         }
     }
 
+    /// resource monitor (r.md #3): 非モーダルな overlay panel を開く。 pointer は
+    /// masking する (panel 上の click が背後の widget に突き抜けない) が、 keyboard /
+    /// shortcut は background に通す (= Space 再生等が効く)。 暗転 backdrop も描かない
+    /// (描画は呼び出し側の `popup_layer` 内に委ねる)。 Performance パネル等の「再生を
+    /// 止めず最前面に重ねる panel」用。 panel 外 click で閉じるのは menu と同じ。
+    /// Esc は呼び出し側が受けて閉じる (menu と違い自動では閉じない)。
+    /// anchor は呼び出し側が `update_popup_anchor(("overlay", id), panel_rect)` で更新する。
+    pub fn open_overlay(&mut self, id: impl std::hash::Hash) {
+        self.open_popup_inner(
+            ("overlay", &id),
+            Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+            true,
+            true,
+            false,
+        );
+    }
+
+    /// overlay panel を閉じる。
+    pub fn close_overlay(&mut self, id: impl std::hash::Hash) {
+        self.close_popup(("overlay", &id));
+    }
+
+    /// overlay panel が開いているか。
+    #[must_use]
+    pub fn is_overlay_open(&self, id: impl std::hash::Hash) -> bool {
+        self.is_popup_open(("overlay", &id))
+    }
+
+    /// 開いているメニュー / dropdown を Esc でまとめて閉じる (フレームの頭で 1 回)。Esc はここで消費する =
+    /// 背後の選択解除や、dropdown を出した dialog まで一緒に閉じない。dialog / overlay は対象外。
+    pub(crate) fn close_menus_on_escape(&mut self) {
+        let is_menu = |s: &PopupOpenState| !s.capture_input;
+        if self.open_popups.values().any(is_menu) && self.take_shortcut_raw("escape") {
+            // サブメニューは、親を開いた時点で外れた後の focus (None) を持つことがある。覚えている方へ戻す。
+            let prev_focus = self.open_popups.values().filter(|s| is_menu(s)).find_map(|s| s.prev_focus);
+            self.open_popups.retain(|_, s| !is_menu(s));
+            self.restore_focus(prev_focus);
+        }
+    }
+
     /// 今フレーム持ち主に呼ばれなかった popup (context menu / dropdown) を閉じる (build closure を
     /// 走らせたあとに 1 度)。
     ///

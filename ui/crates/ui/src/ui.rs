@@ -862,6 +862,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             hit_clip: None,
             _m: PhantomData,
         };
+        ui.close_menus_on_escape();
         f(model, &mut ui);
         ui.close_popups_without_owner();
 
@@ -1247,33 +1248,6 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         self.open_popup_inner(id, anchor, modal, false, false);
     }
 
-    /// resource monitor (r.md #3): 非モーダルな overlay panel を開く。 pointer は
-    /// masking する (panel 上の click が背後の widget に突き抜けない) が、 keyboard /
-    /// shortcut は background に通す (= Space 再生等が効く)。 暗転 backdrop も描かない
-    /// (描画は呼び出し側の `popup_layer` 内に委ねる)。 Performance パネル等の「再生を
-    /// 止めず最前面に重ねる panel」用。 panel 外 click / Esc で閉じる挙動は menu と同じ。
-    /// anchor は呼び出し側が `update_popup_anchor(("overlay", id), panel_rect)` で更新する。
-    pub fn open_overlay(&mut self, id: impl std::hash::Hash) {
-        self.open_popup_inner(
-            ("overlay", &id),
-            Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
-            true,
-            true,
-            false,
-        );
-    }
-
-    /// overlay panel を閉じる。
-    pub fn close_overlay(&mut self, id: impl std::hash::Hash) {
-        self.close_popup(("overlay", &id));
-    }
-
-    /// overlay panel が開いているか。
-    #[must_use]
-    pub fn is_overlay_open(&self, id: impl std::hash::Hash) -> bool {
-        self.is_popup_open(("overlay", &id))
-    }
-
     /// M14 Phase 94 (daw_01 #065): `capture_input` を指定して popup を開く内部 API。
     /// `Ui::open_modal` が `capture_input = true` で呼ぶ。 M14 Phase 114 (daw_01 #087): `color_picker`
     /// も `capture_input = true` で開く (SV/Hue drag の press を背景 widget に先取りされないため)。
@@ -1330,9 +1304,14 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     pub fn close_popup(&mut self, id: impl std::hash::Hash) {
         let wid = WidgetId::ROOT.child((b"popup", &id));
         if let Some(state) = self.open_popups.remove(&wid) {
-            self.pending_focus = state.prev_focus;
-            self.focus_changed_this_frame = true;
+            self.restore_focus(state.prev_focus);
         }
+    }
+
+    /// popup を閉じた後始末: 開く前の focus に戻す。
+    pub(crate) fn restore_focus(&mut self, prev: Option<WidgetId>) {
+        self.pending_focus = prev;
+        self.focus_changed_this_frame = true;
     }
 
     /// popup が現在開いているか。
@@ -1438,8 +1417,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 // arrangement の SecondaryClickEmpty を発火する余地を残し、close-old / open-new を
                 // 成立させる (右クリックの dismiss は「閉じる」 のみで gesture を奪わない)。
                 self.open_popups.remove(&wid);
-                self.pending_focus = state.prev_focus;
-                self.focus_changed_this_frame = true;
+                self.restore_focus(state.prev_focus);
                 if state.modal && !secondary_outside {
                     self.consume_pointer_click();
                 }

@@ -69,7 +69,7 @@ fn browse_body(app: &AppData, ui: &mut Ui<'_, AppData>, panel: Rect, d: &BrowseD
     let (x, w) = (panel.x + PAD, panel.w - PAD * 2.0);
     ui.label_at("tp_title", "トラックプリセットを追加", x, panel.y + PAD, 16.0, p.text);
     let close = Rect { x: panel.x + panel.w - PAD - 32.0, y: panel.y + PAD - 2.0, w: 32.0, h: 24.0 };
-    if ui.button_at_clicked("tp_close", "x", close) {
+    if ui.button_at_clicked("tp_close", "\u{2715}", close) {
         // x は行の改名 / 確認の途中でもダイアログごと閉じる (`Close` だけだと途中の操作をやめるだけ)。
         ui.push_edit(send(Ev::CancelRowAction));
         ui.push_edit(send(Ev::Close));

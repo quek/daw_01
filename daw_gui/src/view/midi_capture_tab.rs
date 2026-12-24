@@ -76,6 +76,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         RULER_H,
         |secs_ago| axis.frame_to_x(now.saturating_sub((secs_ago * 1e9) as u64)),
         f64::from(app.sampler_seconds()),
+        now as f64 / 1e9,
     );
     draw_notes(app, ui, grid, &axis, now);
 

@@ -332,6 +332,12 @@ fn push_selection_ring(ui: &mut Ui<'_, AppData>, view: &View, r: Rect) {
     }
 }
 
+/// `r` の中で縦中央になる 1 行ぶんの矩形 (`label_at_clipped` は矩形の左上から描く)。
+fn text_row(r: Rect) -> Rect {
+    let h = (FONT * 1.2).min(r.h);
+    Rect { y: r.y + (r.h - h) * 0.5, h, ..r }
+}
+
 fn push_box(ui: &mut Ui<'_, AppData>, rect: Rect, fill: Color, border: Color, clip: Rect) {
     ui.push_rect(RectCommand {
         rect,
@@ -411,12 +417,10 @@ fn draw_cell(
     let glyph_color = if queued && view.blink { p.meter_green } else { ink };
     ui.push_lines(icons::play_triangle(launch, glyph_color, Some(r)));
     let label = Rect { x: launch.x + launch.w, w: (r.w - launch.w - 2.0).max(0.0), ..r };
-    ui.label_at_clipped(("mixer_launcher_name", row, scene_index), &cell_label(view, cell), label, FONT, ink);
+    ui.label_at_clipped(("mixer_launcher_name", row, scene_index), &cell_label(view, cell), text_row(label), FONT, ink);
     // r.md #91: 共有グループの連動ハイライト (ランチャー帯と同じ印・同じ順 = 走行 / 選択の枠より前)。
     if cell.linked && cell.in_active_group {
-        for rect in crate::widgets::arrangement::share_group::active_group_overlay_rects(r, &view.style, Some(r)) {
-            ui.push_rect(rect);
-        }
+        ui.push_rect(crate::widgets::arrangement::share_group::active_group_overlay_rect(r, &view.style, Some(r)));
     }
     if col.live.playback.playing_clip_id() == Some(cell.clip_id) {
         let ring = p.adapt_on(fill, p.meter_green);
@@ -551,7 +555,7 @@ fn draw_band(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, col: &ColView
             push_box(ui, body, c.color, Color::TRANSPARENT, clip);
             let ink = p.ink_for(c.color);
             let text = Rect { x: body.x + 4.0, w: (body.w - 4.0).max(0.0), ..body };
-            ui.label_at_clipped(("mixer_launcher_band", row), &cell_label(view, c), text, FONT, ink);
+            ui.label_at_clipped(("mixer_launcher_band", row), &cell_label(view, c), text_row(text), FONT, ink);
             if let Some(t) = col.live.progress {
                 push_progress(app, ui, body, c.color, t, clip);
             }
@@ -607,7 +611,7 @@ pub fn draw_scene_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, r
             let launch = Rect { w: LAUNCH_W, ..r };
             ui.push_lines(icons::play_triangle(launch, ink, Some(r)));
             let label = Rect { x: launch.x + launch.w, w: (r.w - launch.w).max(0.0), ..r };
-            ui.label_at_clipped(("mixer_launcher_scene_name", scene.id), &scene.name, label, FONT, ink);
+            ui.label_at_clipped(("mixer_launcher_scene_name", scene.id), &scene.name, text_row(label), FONT, ink);
             press_launch(
                 ui,
                 WidgetId::ROOT.child((b"mixer_launcher_scene", scene.id)),
@@ -621,7 +625,7 @@ pub fn draw_scene_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, r
     }
     let band = Rect { x: rect.x + 2.0, y: rect.y + grid_h + 1.0, w: rect.w - 4.0, h: BAND_H - 2.0 };
     push_box(ui, band, p.header, p.border, rect);
-    ui.label_at_clipped("mixer_launcher_stop_all", "■ 全停止", Rect { x: band.x + 6.0, ..band }, FONT, p.text);
+    ui.label_at_clipped("mixer_launcher_stop_all", "■ 全停止", text_row(Rect { x: band.x + 6.0, ..band }), FONT, p.text);
     let inside = !ui.has_open_popups() && ui.pointer().pos.is_some_and(|(x, y)| band.contains(x, y));
     if ui.primary_click(WidgetId::ROOT.child(b"mixer_launcher_stop_all"), inside).clicked {
         let immediate = ui.pointer().modifiers.alt;

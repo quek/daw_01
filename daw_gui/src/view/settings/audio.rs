@@ -160,7 +160,7 @@ fn draw_notice(ui: &mut Ui<'_, AppData>, pg: &mut Page<'_>) {
             }
             Some(reason) => (format!("{reason} — 「{}」で動いています", info.output_name), p.text_error),
             None if dev.listing && dev.devices.is_none() => {
-                ("デバイスの一覧を取得しています…".to_string(), p.text_faint)
+                ("デバイスの一覧を取得しています…".to_string(), p.text_dim)
             }
             None => (String::new(), p.text_faint),
         },

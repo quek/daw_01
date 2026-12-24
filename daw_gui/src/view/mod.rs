@@ -1,6 +1,7 @@
 // gui_01 (daw-ui) ベースの view モジュール群。
 
 pub mod about;
+pub(crate) mod hint;
 pub mod main_export;
 #[cfg(target_os = "linux")]
 pub mod wayland_activation;

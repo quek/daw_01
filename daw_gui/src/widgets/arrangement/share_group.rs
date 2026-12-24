@@ -9,7 +9,7 @@ use super::*;
 
 /// M14 Phase 96 (daw_01 #068): 共有グループ「連動ハイライト」overlay。
 /// `clip.in_active_group == true` かつ `share_group_color.is_some()` の clip に、 selection
-/// (黄塗り) とは **別レイヤ** の強調 (glow wash + bright thick border) を重ねる。
+/// (黄塗り) とは **別レイヤ** の強調 (bright thick border) を重ねる。
 /// M14 Phase 114 (daw_01 #086): 強調色は **identity-neutral** な `share_group_active_color` に変更
 /// (旧: グループ hue を流用)。 #086 で clip fill が user 指定色になったため、 hue wash だと user の色と
 /// 喧嘩する。 hover 中は 1 グループしか強調しないので色でグループを区別する必要は無い。
@@ -86,20 +86,18 @@ pub(super) fn draw_active_group_overlay<M: ?Sized + 'static>(
     }
 }
 
-/// 共有グループ「連動ハイライト」の印 1 つ分 (glow wash + 明るい中立枠) を heavy 層へ積む
-/// ([`active_group_overlay_rects`] の矩形をそのまま)。
+/// 共有グループ「連動ハイライト」の印 1 つ分 (明るい中立枠) を heavy 層へ積む
+/// ([`active_group_overlay_rect`] の矩形をそのまま)。
 pub(super) fn push_active_group_overlay<M: ?Sized + 'static>(
     hctx: &mut HeavyCtx<'_, '_, M>,
     r: Rect,
     style: &ArrangementStyle,
     clip_rect: Option<Rect>,
 ) {
-    for rect in active_group_overlay_rects(r, style, clip_rect) {
-        hctx.push_rect(rect);
-    }
+    hctx.push_rect(active_group_overlay_rect(r, style, clip_rect));
 }
 
-/// 共有グループ「連動ハイライト」の印 1 つ分の矩形 (glow wash + 明るい中立枠)。
+/// 共有グループ「連動ハイライト」の印 1 つ分の矩形 (明るい中立枠)。
 ///
 /// アレンジのクリップ / automation clip / ランチャー帯のセル / Mixer の格子のセルが **同じこの 1 本** を
 /// 使う (r.md #91): 面が違っても「同じ content を共有している」印は 1 つで、 style トークン
@@ -108,32 +106,19 @@ pub(super) fn push_active_group_overlay<M: ?Sized + 'static>(
 /// M14 Phase 114 (daw_01 #086): 強調色は **identity-neutral** な `share_group_active_color`
 /// (bright 中立色)。 #086 で clip fill が user 指定色になったため、 旧 hue wash だと
 /// ユーザの選んだ色と喧嘩する (hover 中は 1 グループしか強調しない = どのグループかを色で
-/// 区別する必要が無い)。 selection の黄塗りとは別レイヤの「明度上げ + 明るい中立枠」。
-pub(crate) fn active_group_overlay_rects(
+/// 区別する必要が無い)。 selection の黄塗りとは別レイヤの「明るい中立枠」。
+pub(crate) fn active_group_overlay_rect(
     r: Rect,
     style: &ArrangementStyle,
     clip_rect: Option<Rect>,
-) -> impl Iterator<Item = RectCommand> {
-    let radius = [style.clip_radius; 4];
-    // (1) glow wash: neutral color を低 alpha で clip 全体に敷いて「明るくする」。 alpha=0 なら
-    //     no-op (= ring のみの強調)。 透明 fill push を避けるため alpha>0 の時だけ積む。
-    let glow = (style.share_group_active_glow_alpha > 0.0).then_some(RectCommand {
-        rect: r,
-        fill: Color { a: style.share_group_active_glow_alpha, ..style.share_group_active_color },
-        border: Color::TRANSPARENT,
-        border_width: 0.0,
-        radius,
-        clip_rect,
-    });
-    // (2) bright thick border: 同 neutral color を太枠で outline。 透明 fill なので
-    //     clip 名 / 既存 fill は隠さず、 枠だけ強調 (= 「束ねられている」 印象)。
-    let ring = (style.share_group_active_border_w > 0.0).then_some(RectCommand {
+) -> RectCommand {
+    // 枠だけを重ねる。面に色を被せるとクリップ名と中身が沈んで読めない。
+    RectCommand {
         rect: r,
         fill: Color::TRANSPARENT,
         border: style.share_group_active_color,
         border_width: style.share_group_active_border_w,
-        radius,
+        radius: [style.clip_radius; 4],
         clip_rect,
-    });
-    glow.into_iter().chain(ring)
+    }
 }

@@ -143,9 +143,9 @@ impl Page<'_> {
         );
     }
 
-    /// 説明文 (faint の小さい文字)。幅に合わせて折り返す。
+    /// 説明文 (小さい文字)。幅に合わせて折り返す。
     pub(super) fn hint(&mut self, ui: &mut Ui<'_, AppData>, id: &'static str, text: &str) {
-        let color = self.app.theme.core.text_faint;
+        let color = self.app.theme.core.text_dim;
         self.wrapped(ui, id, text, (HINT_FONT, HINT_LINE_H), color);
         self.y += ROW_GAP;
     }

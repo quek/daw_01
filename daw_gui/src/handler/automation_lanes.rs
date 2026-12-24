@@ -55,7 +55,7 @@ impl AppData {
                 .remove(&common::model::AutomationLaneKey { track: track_id, lane: lane_id });
             self.cur.view.expanded_automation_tracks.insert(track_id);
             self.ui_ephemeral.status_message = format!(
-                "Image Automation lane '{}' は既に存在します",
+                "オートメーションレーン「{}」は既にあります",
                 automation_target_display_name(&target)
             );
             return;
@@ -119,7 +119,7 @@ impl AppData {
         }
         self.cur.view.expanded_automation_tracks.insert(track_id);
         self.ui_ephemeral.status_message = format!(
-            "Added image automation lane: {}",
+            "オートメーションレーンを追加: {}",
             automation_target_display_name(&target)
         );
     }
@@ -329,13 +329,13 @@ impl AppData {
         });
         if !removed {
             self.ui_ephemeral.status_message = format!(
-                "Image Automation: {} lane が見つかりません",
+                "オートメーションレーン「{}」が見つかりません",
                 automation_target_display_name(&target)
             );
             return;
         }
         self.ui_ephemeral.status_message = format!(
-            "Image Automation lane '{}' を削除しました",
+            "オートメーションレーンを削除: {}",
             automation_target_display_name(&target)
         );
     }
@@ -373,7 +373,7 @@ impl AppData {
                 .remove(&common::model::AutomationLaneKey { track: track_id, lane: lane_id });
             self.cur.view.expanded_automation_tracks.insert(track_id);
             self.ui_ephemeral.status_message = format!(
-                "Group Automation lane '{}' は既に存在します",
+                "オートメーションレーン「{}」は既にあります",
                 automation_target_display_name(&target)
             );
             return;
@@ -400,7 +400,7 @@ impl AppData {
         }
         self.cur.view.expanded_automation_tracks.insert(track_id);
         self.ui_ephemeral.status_message = format!(
-            "Added group automation lane: {}",
+            "オートメーションレーンを追加: {}",
             automation_target_display_name(&target)
         );
     }
@@ -425,13 +425,13 @@ impl AppData {
         });
         if !removed {
             self.ui_ephemeral.status_message = format!(
-                "Group Automation: {} lane が見つかりません",
+                "オートメーションレーン「{}」が見つかりません",
                 automation_target_display_name(&target)
             );
             return;
         }
         self.ui_ephemeral.status_message = format!(
-            "Group Automation lane '{}' を削除しました",
+            "オートメーションレーンを削除: {}",
             automation_target_display_name(&target)
         );
     }
@@ -798,7 +798,7 @@ impl AppData {
                 .remove(&common::model::AutomationLaneKey { track: track_id, lane: lane_id });
             self.cur.view.expanded_automation_tracks.insert(track_id);
             self.ui_ephemeral.status_message = format!(
-                "Text Automation lane '{}' は既に存在します",
+                "オートメーションレーン「{}」は既にあります",
                 automation_target_display_name(&target)
             );
             return;
@@ -831,7 +831,7 @@ impl AppData {
         }
         self.cur.view.expanded_automation_tracks.insert(track_id);
         self.ui_ephemeral.status_message = format!(
-            "Added text automation lane: {}",
+            "オートメーションレーンを追加: {}",
             automation_target_display_name(&target)
         );
     }
@@ -858,13 +858,13 @@ impl AppData {
         });
         if !removed {
             self.ui_ephemeral.status_message = format!(
-                "Text Automation: {} lane が見つかりません",
+                "オートメーションレーン「{}」が見つかりません",
                 automation_target_display_name(&target)
             );
             return;
         }
         self.ui_ephemeral.status_message = format!(
-            "Text Automation lane '{}' を削除しました",
+            "オートメーションレーンを削除: {}",
             automation_target_display_name(&target)
         );
     }

@@ -752,7 +752,7 @@ fn draw_filled_cell(
     }
     let selected = is_cell_selected(f, key);
     // r.md #91: 共有グループの連動ハイライト。アレンジの `draw_active_group_overlay` と
-    // 同じ語彙 (glow wash + 明るい中立枠) を、同じ style トークンで重ねる — 面が違っても
+    // 同じ語彙 (明るい中立枠) を、同じ style トークンで重ねる — 面が違っても
     // 「同じ content を共有している」印は 1 つ。走行リング / 選択リングより **前** に描く
     // (選択中の member は選択枠が優先、非選択の member がこの強調の主役 = アレンジと同じ順)。
     if cell.linked && cell.in_active_group {

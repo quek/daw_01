@@ -5,7 +5,7 @@
 //! ダブルクリック = 新しいタブ、ドラッグ = 並べ替え、右クリック = メニュー。
 //!
 //! タブ帯は状態を持たない (タブの集合と並びは `AppData::tabs` が SSoT)。hover の
-//! 経過時間 (tooltip / spring-loaded 切替) とドラッグ中の並べ替え位置だけを daw-ui の
+//! 経過時間 (spring-loaded 切替) とドラッグ中の並べ替え位置だけを daw-ui の
 //! retained `widget_state` に置く。
 //!
 //! §5.6 (タブをまたぐ D&D): クリップ / トラックを運んでいる最中にタブの上へ
@@ -43,8 +43,6 @@ const CLOSE_MIN_TAB_W: f32 = 52.0;
 const FONT: f32 = 12.0;
 /// ドラッグ並べ替えとみなす移動量。
 const DRAG_THRESHOLD: f32 = 4.0;
-/// tooltip が出るまでの hover 時間。
-const TOOLTIP_DELAY: Duration = Duration::from_millis(600);
 /// D&D 中にタブの上へ留まると切り替わるまでの時間 (spring-loaded、Q10)。
 pub const SPRING_LOAD: Duration = Duration::from_millis(500);
 
@@ -105,7 +103,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         .and_then(|(px, py)| tabs.iter().find(|(_, r)| r.contains(px, py)).map(|(k, _)| *k));
     let xfer_dragging = ui.dragging_kind() == Some(PROJECT_XFER_DRAG_KIND);
 
-    // ---- hover の経過時間 (tooltip / spring-loaded) ----
+    // ---- hover の経過時間 (spring-loaded) ----
     let (hover_since, sprung) = {
         let st: &mut TabStripState = ui.widget_state(state_id());
         match (hovered_key, st.hover) {
@@ -133,14 +131,12 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             app.handle_event(AppEvent::Tab(TabEvent::Switch(k)));
         }));
     }
-    // hover の**経過で何かが変わる間だけ**描き続ける (tooltip が出るまで / spring-loaded で
-    // 切り替わるまで)。出たあとも要求し続けると、タブの上にポインタを置いたままにしただけで
+    // hover の**経過で何かが変わる間だけ**描き続ける (spring-loaded で切り替わるまで)。出たあとも要求し続けると、タブの上にポインタを置いたままにしただけで
     // アイドル省電力 (r.md #49) が効かなくなる。
     if let Some((k, since)) = hover_since {
         let waited = now.duration_since(since);
-        let tooltip_pending = waited < TOOLTIP_DELAY;
         let spring_pending = xfer_dragging && k != app.pk() && sprung != Some(k) && waited < SPRING_LOAD;
-        if tooltip_pending || spring_pending {
+        if spring_pending {
             ui.request_redraw();
         }
     }
@@ -188,6 +184,10 @@ fn draw_tab(
     let Some(ps) = app.tab(key) else { return };
     let active = key == app.pk();
     let hovered = hovered_key == Some(key);
+    // 名前が省略されるので、フルパスを吹き出しで出す。
+    crate::view::hint::show_with(ui, rect, || {
+        Some(ps.song_doc.file_path.as_ref().map_or("未保存のプロジェクト".into(), |p| p.display().to_string().into()))
+    });
     // タブが細いときは ✕ を出さない (出すと名前が 1 文字も残らない)。閉じるのは
     // 右クリックメニュー / Ctrl+W で足りる。
     let has_close = rect.w >= CLOSE_MIN_TAB_W;
@@ -315,36 +315,4 @@ fn indicator_x(tabs: &[(ProjectKey, Rect)], to: usize) -> f32 {
         Some((_, r)) => r.x - TAB_GAP * 0.5,
         None => tabs.last().map_or(0.0, |(_, r)| r.x + r.w + TAB_GAP * 0.5),
     }
-}
-
-/// tooltip (フルパス)。root の **最後** に描く (帯の直下は transport なので、帯の中で
-/// 描くと上書きされる)。hover が [`TOOLTIP_DELAY`] を超えたタブについて出す。
-pub fn draw_tooltip(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
-    if area.h <= 0.0 || ui.pointer().primary_pressed || ui.dragging_kind().is_some() {
-        return;
-    }
-    let hover = {
-        let st: &mut TabStripState = ui.widget_state(state_id());
-        st.hover
-    };
-    let Some((key, since)) = hover else { return };
-    if app.ui_ephemeral.frame_now.duration_since(since) < TOOLTIP_DELAY {
-        return;
-    }
-    let Some(ps) = app.tab(key) else { return };
-    let Some((_, rect)) = layout(app, area).into_iter().find(|(k, _)| *k == key) else {
-        return;
-    };
-    let text = ps
-        .song_doc
-        .file_path
-        .as_ref()
-        .map_or_else(|| "未保存のプロジェクト".to_string(), |p| p.display().to_string());
-    let core = &app.theme.core;
-    let w = ui.measure_text(&text, 11.0) + 16.0;
-    let screen_w = ui.screen().width as f32;
-    let x = rect.x.min((screen_w - w - 4.0).max(0.0));
-    let tip = Rect { x, y: rect.y + rect.h + 4.0, w, h: 20.0 };
-    ui.panel_with_border("tab_tooltip_bg", tip, core.panel_raised, core.border, 1.0, 3.0);
-    ui.label_at("tab_tooltip", &text, tip.x + 8.0, tip.y + 4.0, 11.0, core.text);
 }
