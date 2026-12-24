@@ -217,7 +217,7 @@ fn style_panic(theme: &Theme) -> ToggleButtonStyle {
 /// Click (metronome) toggle の icon ボタンスタイル。 active 時は Ableton 流の
 /// bright yellow 背景 + 暗インク (= `on_text_color = Some(ink_on_bright)`)、 inactive は
 /// 中立面 + `text` 。 record (赤) / loop (青) / play (緑) / automation (橙) と
-/// 意味的に区別。 label は ♬ (16 分音符 ×2、 細かい beat 感)。
+/// 意味的に区別。 絵は [`crate::view::metronome_icon`]。
 /// gui_01 #051 (state-dependent text color) landing で実現。
 ///
 /// on 面 (`solo`) は明るい黄なので、その上のインクは `text` (テーマ従属 = ダークでは
@@ -810,23 +810,26 @@ fn draw_recording_controls(
     // Phase 7 B3 (2026-05-13): メトロノーム on/off toggle。 audio thread
     // が beat 境界ごとに internal click 音 (sine, accent: downbeat 880Hz /
     // 他 440Hz, 40ms decay, peak -12 dB) を master mix に重ねる。 default
-    // off、 session-only state (project save には含めない)。 icon = ♬ (16 分
-    // 音符 ×2、 細かい beat 感)、 active 時は黄 LED 風で 「click 鳴動中」 を強調。
+    // off、 session-only state (project save には含めない)。 active 時は黄 LED 風で 「click 鳴動中」 を強調。
     let metro_w = 36.0;
     let metro_active = app.cur.transport.metronome_enabled;
     let metro_rect = Rect { x, y: cy, w: metro_w, h: bh };
+    let metro_style = style_click(&app.theme);
     ui.toggle_button_at(
         "transport_metronome",
-        "\u{266C}",
+        "",
         metro_rect,
         metro_active,
-        &style_click(&app.theme),
+        &metro_style,
         move |_| {
             Edit::mutate(move |app: &mut AppData| {
                 app.handle_event(AppEvent::SetMetronomeEnabled(!metro_active))
             })
         },
     );
+    let metro_ink =
+        if metro_active { app.theme.core.ink_for(metro_style.on_color) } else { metro_style.text_color };
+    crate::view::metronome_icon::draw(ui, metro_rect, metro_ink);
     count_in_context_menu(app, ui, metro_rect);
     // Record button は r.md #52 で再生ボタンの右隣へ移した (この上には無い)。
     x += metro_w + 12.0;
