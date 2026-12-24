@@ -113,7 +113,7 @@
 - **操作** (Arranger 帯・クリップと同じ感触): 空きのダブルクリックで 1 小節の箱のポップアップを開く (範囲選択があればその長さ。
   置くのはコードを選んだとき、下の「ポップアップ」) /
   箱のドラッグで移動 (複数選択は相対位置を保つ) / 端のドラッグで伸縮 (Studio One: 境界の下半分は隣と連動、上半分は単独。
-  Alt ドラッグで複数選択を比例伸縮) / Ctrl+ドラッグで複製 / Cut・Copy・Paste (OS クリップボード、`ChordTrackEvent::PlaceMany`) /
+  Shift ドラッグで複数選択を比例伸縮) / Ctrl+ドラッグで複製 / Cut・Copy・Paste (OS クリップボード、`ChordTrackEvent::PlaceMany`) /
   Delete / 矩形・Shift・Ctrl の選択 (`state/selection.rs`、Delete 等は last-selection-wins) / snap は既存の `view.snap`。
 - **ポップアップ** (Q4): `open_overlay` 系 (再生継続)。文字入力は `common::chord_name::parse_chord`、読めない間は確定しない。
   r.md #159: 空きのダブルクリック / Tab で開くのは**置く前の箱** (`PopupTarget::Draft`、曲にはまだ無く、帯にはゴーストの枠)。

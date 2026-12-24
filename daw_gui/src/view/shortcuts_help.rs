@@ -97,6 +97,7 @@ static MOUSE_GESTURES: &[MouseGestureDef] = &[
     MouseGestureDef { category: MouseCategory::PianoRoll, gesture: "ドラッグ", description: "ノートを移動" },
     MouseGestureDef { category: MouseCategory::PianoRoll, gesture: "Ctrl+ドラッグ", description: "ノートを複製" },
     MouseGestureDef { category: MouseCategory::PianoRoll, gesture: "ドラッグ (端)", description: "ノートの長さを変更" },
+    MouseGestureDef { category: MouseCategory::PianoRoll, gesture: "Shift+ドラッグ (端)", description: "選択ノート全体を伸縮 (反対側の端は固定。Alt で吸着なし)" },
     MouseGestureDef { category: MouseCategory::PianoRoll, gesture: "ドラッグ (下部レーン)", description: "ベロシティ / 発音確率を変更 (レーン左で切り替え)" },
     MouseGestureDef { category: MouseCategory::PianoRoll, gesture: "ダブルクリック (下部レーン)", description: "ベロシティ / 発音確率を既定値に戻す" },
     // オートメーション

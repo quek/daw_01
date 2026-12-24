@@ -1,7 +1,7 @@
 //! 帯の入力 (press / 継続 / release / ダブルクリック / 右クリック / カーソル)。
 //!
 //! - 箱: 中央のドラッグで移動 (選択に含まれれば選択ごと、相対位置を保つ)、Ctrl+ドラッグで複製、
-//!   端のドラッグで伸縮 (下半分は接している隣と境界ごと、Alt は選択全体の比例伸縮)、
+//!   端のドラッグで伸縮 (下半分は接している隣と境界ごと、Shift は選択全体の比例伸縮)、
 //!   短クリックで選択 (Shift = 範囲 / Ctrl = 切替)。
 //! - 空き: ドラッグで範囲にかかる箱を選ぶ (Shift = 足す / Ctrl = 切替)、短クリックで選択を外す、
 //!   ダブルクリックで 1 小節 (時間範囲があればその長さ) の箱を作ってポップアップを開く。
@@ -100,7 +100,7 @@ pub(super) fn press(ui: &mut Ui<'_, AppData>, app: &AppData, f: &ArrangementFram
             EdgeMode::Single
         } else {
             let lower_half = py >= f.chord_rect.y + f.chord_rect.h * 0.5;
-            super::gesture::edge_mode(f.chord, b, grab, lower_half, m.alt, selected)
+            super::gesture::edge_mode(f.chord, b, grab, lower_half)
         };
         // 選択の外の箱を素で掴んだら、その場でその箱だけを選ぶ (クリップと同じ)。
         if !in_selection && !m.shift && !m.ctrl {
@@ -116,6 +116,7 @@ pub(super) fn press(ui: &mut Ui<'_, AppData>, app: &AppData, f: &ArrangementFram
             last_mouse: (px, py),
             last_alt: m.alt,
             last_ctrl: m.ctrl,
+            last_shift: m.shift,
             press_shift: m.shift,
             press_ctrl: m.ctrl,
         })
@@ -163,6 +164,7 @@ pub(super) fn advance(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
         if !is_release {
             d.last_alt = p.modifiers.alt;
             d.last_ctrl = p.modifiers.ctrl;
+            d.last_shift = p.modifiers.shift;
         }
     }
     if let Some(r) = s.range.as_mut()

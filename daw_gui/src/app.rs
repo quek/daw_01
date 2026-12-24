@@ -1015,6 +1015,9 @@ impl AppData {
             AppEvent::ResizeNotes(entries) => {
                 self.resize_notes(&entries);
             }
+            AppEvent::StretchNotes(entries) => {
+                self.set_note_spans(&entries);
+            }
             AppEvent::SetNoteSelection(targets) => {
                 self.set_note_selection(&(targets));
                 if !self.selected_note_ids().is_empty() {
@@ -1062,13 +1065,13 @@ impl AppData {
                 self.nudge_selected_notes_pitch(octave, steps);
             }
             AppEvent::OpenPluginPicker { chain } => {
-                self.ui_ephemeral.plugin_picker_target = chain;
-                self.ui_ephemeral.plugin_picker_query.clear();
-                self.refresh_picker_visible();
                 if !self.has_plugin_insert_target(chain) {
                     self.ui_ephemeral.status_message = "プラグインを追加するトラックを選んでください".into();
                     return;
                 }
+                self.ui_ephemeral.plugin_picker_target = chain;
+                self.ui_ephemeral.plugin_picker_query.clear();
+                self.refresh_picker_visible();
                 self.ui_ephemeral.is_plugin_picker_open = true;
             }
             AppEvent::ClosePluginPicker => {

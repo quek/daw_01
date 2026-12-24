@@ -412,34 +412,36 @@ impl AppData {
         );
     }
 
+    /// 端ドラッグの長さ変更。最後の長さは次に描くノートの既定長になる。
     pub(crate) fn resize_notes(&mut self, entries: &[(u32, f64, f64)]) {
+        self.set_note_spans(entries);
+        if let Some(&(_, _, duration)) = entries.last() {
+            self.cur.view.last_note_duration_beats =
+                duration.max(common::model::MIN_NOTE_LEN_BEATS);
+        }
+    }
+
+    /// 各ノートの `(packed id, start, 長さ)` を書き換える。
+    pub(crate) fn set_note_spans(&mut self, entries: &[(u32, f64, f64)]) {
         // packed id を所属クリップごとに分配してリサイズ。`start` は view が
         // 各 note の所属クリップ clip-local に戻している。
         self.for_each_note_clip_group(
             entries.iter().map(|&(id, start, dur)| (id, (start, dur))),
             |app, slot, r, items| {
-                let updates: Vec<(usize, f64, f64)> =
-                    items.iter().map(|&(local, (s, d))| (local, s, d)).collect();
+                let updates = items.to_vec();
                 // リサイズした note を勝者として重なり解消。既存選択 (packed) は
                 // edit_clip_notes が remap で追従。
-                app.edit_clip_notes(slot, r, move |notes| {
-                    let mut winners = Vec::with_capacity(updates.len());
-                    for (local, start, duration) in updates {
-                        if let Some(note) = notes.get_mut(local) {
-                            note.start_beat = start.max(0.0);
-                            note.duration_beats =
-                                duration.max(common::model::MIN_NOTE_LEN_BEATS);
-                            winners.push(local as u32);
-                        }
-                    }
-                    winners
+                app.edit_clip_notes(slot, r, |notes| {
+                    let mut set = |(local, (start, duration)): (usize, (f64, f64))| {
+                        let note = notes.get_mut(local)?;
+                        note.start_beat = start.max(0.0);
+                        note.duration_beats = duration.max(common::model::MIN_NOTE_LEN_BEATS);
+                        Some(local as u32)
+                    };
+                    updates.into_iter().filter_map(&mut set).collect()
                 });
             },
         );
-        if let Some(&(_, _, duration)) = entries.last() {
-            self.cur.view.last_note_duration_beats =
-                duration.max(common::model::MIN_NOTE_LEN_BEATS);
-        }
     }
 
     /// ピアノロールの D = **範囲を 1 つ後ろへ複製**する

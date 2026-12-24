@@ -4,6 +4,7 @@
 //! 位置の snap は「掴んだ端の絶対位置を grid に乗せ、その差を全員に足す」 (ui/CLAUDE.md の
 //! 絶対位置 snap)。Alt は snap を外す (他のドラッグと同じ)。
 
+use crate::widgets::span_stretch::SpanStretch;
 use super::{ChordBox, ChordLaneView};
 use common::snap::SnapConfig;
 
@@ -18,15 +19,13 @@ pub(super) enum Grab {
     Right,
 }
 
-/// 端のドラッグの種類 (press で決まる)。
+/// 端のドラッグの種類 (press で決まる)。Shift の比例伸縮は別 ([`ChordDrag::is_stretch`])。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum EdgeMode {
     /// 掴んだ箱だけ (かかった隣は上書き規則で削られる)。
     Single,
     /// 境界の下半分: 接している隣の箱 `(id, start, len)` も境界ごと動く (Studio One)。
     Linked((u32, f64, f64)),
-    /// Alt: 選択全体を、掴んだ端の反対側の外端を軸に比例伸縮する。
-    Proportional,
 }
 
 /// 箱のドラッグ 1 回。
@@ -36,7 +35,7 @@ pub(super) struct ChordDrag {
     /// 掴んだ箱と press 時の範囲。
     pub id: u32,
     pub anchor: (f64, f64),
-    /// 一緒に動く箱 (Move / Proportional) の press 時の範囲 `(id, start, len)`。掴んだ箱を含む。
+    /// 一緒に動く箱 (Move / 比例伸縮) の press 時の範囲 `(id, start, len)`。掴んだ箱を含む。
     pub targets: Vec<(u32, f64, f64)>,
     pub edge: EdgeMode,
     pub anchor_mouse: (f32, f32),
@@ -44,6 +43,7 @@ pub(super) struct ChordDrag {
     /// release フレームの modifier は ModifiersChanged の先行で落ちうるので、継続フレームの値を持つ。
     pub last_alt: bool,
     pub last_ctrl: bool,
+    pub last_shift: bool,
     /// press 時の Shift / Ctrl (短クリックの選択の解決に使う)。
     pub press_shift: bool,
     pub press_ctrl: bool,
@@ -91,10 +91,16 @@ impl ChordDrag {
         s.snap.snap_delta_at_pivot(pivot, raw, self.last_alt, s.zoom)
     }
 
-    /// 動かしていない (= 短クリック) とみなすか。端は常に確定する (ui/CLAUDE.md の閾値の規則)。
+    /// 選択全体の比例伸縮か (Shift + 端のドラッグ。クリップ / ノートと同じ)。Shift は押し直しに追従する。
+    fn is_stretch(&self) -> bool {
+        self.grab != Grab::Move && self.last_shift && self.targets.len() > 1
+    }
+
+    /// 動かしていない (= 短クリック) とみなすか。端は常に確定する (ui/CLAUDE.md の閾値の規則)。比例伸縮は除く —
+    /// 格子に乗っていない端は触れただけで吸着し、それが倍率になって全体が動く。
     pub fn is_click(&self) -> bool {
         let d = (self.last_mouse.0 - self.anchor_mouse.0).abs() + (self.last_mouse.1 - self.anchor_mouse.1).abs();
-        self.grab == Grab::Move && !self.last_alt && d < 4.0
+        (self.grab == Grab::Move || self.is_stretch()) && !self.last_alt && d < 4.0
     }
 
     pub fn resolve(&self, s: Scale<'_>) -> Resolved {
@@ -113,10 +119,29 @@ impl ChordDrag {
         }
     }
 
+    /// 比例伸縮。右端を掴めば選択の左端が、左端を掴めば選択の右端が動かない軸になり、掴んだ箱の端がポインタに付く。
+    fn stretch(&self, s: Scale<'_>) -> Vec<(u32, f64, f64)> {
+        let right = self.grab == Grab::Right;
+        let edge = if right { self.anchor.0 + self.anchor.1 } else { self.anchor.0 };
+        let delta = if self.is_click() { 0.0 } else { self.snapped_delta(s) };
+        let spans = self.targets.iter().map(|&(_, start, len)| (start, len, 0.0));
+        let Some(stretch) = SpanStretch::new(spans, right, edge, delta, MIN_LEN) else {
+            return self.targets.clone();
+        };
+        let place = |&(id, start, len): &(u32, f64, f64)| {
+            let (start, len) = stretch.apply(start, len);
+            (id, start, len)
+        };
+        self.targets.iter().map(place).collect()
+    }
+
     /// 端の新しい位置。どの箱も「縮めて残す長さ」(`MIN_LEN`、もともとそれより短い箱はその長さ) を割らない —
     /// 境界の可動域を `[lo, hi]` とし、今の位置 `cur` は必ず含める (`MIN_LEN` 未満の箱の端を掴んだだけで箱が
     /// 伸び縮みしない / 連動の隣が長さ 0 以下になって `place_chord` に断られない)。
     fn resolve_edge(&self, s: Scale<'_>) -> Vec<(u32, f64, f64)> {
+        if self.is_stretch() {
+            return self.stretch(s);
+        }
         let (start, len) = self.anchor;
         let end = start + len;
         // 境界 `cur` を `[lo + keep(左の長さ), hi - keep(右の長さ)]` に収める (`cur` は常に可動域の中)。
@@ -125,7 +150,6 @@ impl ChordDrag {
             b.clamp(min, max)
         };
         match (self.edge, self.grab) {
-            (EdgeMode::Proportional, grab) => proportional(&self.targets, grab, self.raw_delta(s)),
             (EdgeMode::Linked((nid, ns, nl)), Grab::Right) => {
                 let b = clamp(end + self.snapped_delta(s), end, start, ns + nl);
                 vec![(self.id, start, b - start), (nid, b, ns + nl - b)]
@@ -139,29 +163,6 @@ impl ChordDrag {
                 vec![(self.id, ns, end - ns)]
             }
             (_, _) => vec![(self.id, start, (len + self.snapped_delta(s)).max(MIN_LEN.min(len)))],
-        }
-    }
-}
-
-/// Alt の比例伸縮。右端を掴めば選択の左端が、左端を掴めば選択の右端が動かない軸になる。
-fn proportional(targets: &[(u32, f64, f64)], grab: Grab, raw: f64) -> Vec<(u32, f64, f64)> {
-    let lo = targets.iter().map(|t| t.1).fold(f64::INFINITY, f64::min);
-    let hi = targets.iter().map(|t| t.1 + t.2).fold(f64::NEG_INFINITY, f64::max);
-    let extent = hi - lo;
-    if extent <= 0.0 {
-        return Vec::new();
-    }
-    let shortest = targets.iter().map(|t| t.2).fold(f64::INFINITY, f64::min);
-    // 一番短い箱が MIN_LEN を割らない、左へ伸ばしても 0 を割らない倍率に詰める。
-    let min_scale = MIN_LEN / shortest;
-    match grab {
-        Grab::Right => {
-            let scale = ((extent + raw) / extent).max(min_scale);
-            targets.iter().map(|&(id, st, l)| (id, lo + (st - lo) * scale, l * scale)).collect()
-        }
-        _ => {
-            let scale = ((extent - raw) / extent).max(min_scale).min(hi / extent);
-            targets.iter().map(|&(id, st, l)| (id, hi - (hi - st) * scale, l * scale)).collect()
         }
     }
 }
@@ -190,12 +191,7 @@ pub(super) fn edge_mode(
     grabbed: &ChordBox,
     grab: Grab,
     lower_half: bool,
-    alt: bool,
-    selected: &[u32],
 ) -> EdgeMode {
-    if alt && selected.len() > 1 && selected.contains(&grabbed.id) {
-        return EdgeMode::Proportional;
-    }
     if !lower_half {
         return EdgeMode::Single;
     }
@@ -223,6 +219,7 @@ mod tests {
             last_mouse: (100.0 + dx_px, 0.0),
             last_alt: false,
             last_ctrl: false,
+            last_shift: false,
             press_shift: false,
             press_ctrl: false,
         }

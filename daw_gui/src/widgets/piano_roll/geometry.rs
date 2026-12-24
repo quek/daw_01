@@ -4,6 +4,7 @@
 
 #![allow(clippy::too_many_arguments)]
 
+use crate::widgets::span_stretch::SpanStretch;
 use super::*;
 
 /// **選択集合に共通の delta** を、集合のどれか 1 つが `[lo, hi]` を出る分だけ縮める
@@ -72,7 +73,7 @@ pub(crate) fn clamp_shared_pitch_delta(
 /// (別々に書くと overlay と確定値がずれる)。
 /// r.md #68 同件: 下限そのものも **model と共有** する (`MIN_NOTE_LEN` =
 /// `common::model::MIN_NOTE_LEN_BEATS`)。 ここが `0.05` だった頃は、 handler 側
-/// (`AppData::resize_notes` / `add_note`) が別の下限に clamp するため、
+/// (`AppData::set_note_spans` / `add_note`) が別の下限に clamp するため、
 /// snap off (Alt) でその下限未満まで縮めるとゴーストより長く確定していた。
 /// `ResizeLeft` では start だけ見えたとおりに確定して長さが伸ばされるので、
 /// **固定していたはずの右端が動く**。 ドラッグ作成 ([`note_create_geometry`]) も同じ値を使う。
@@ -334,7 +335,7 @@ pub(super) fn note_hit_in(
     hit
 }
 
-/// 絶対位置 snap で計算した note drag の beat delta (overlay と release commit で共有)。
+/// 絶対位置 snap で計算した note drag の beat delta (選択全体の伸縮は [`resolve_stretch`])。
 /// anchor 0 の編集対象端 (Move=start / ResizeRight=end / ResizeLeft=start) の絶対位置を
 /// snap → その差分を全 anchor に適用 (相対関係維持 + anchor 0 が grid に着地)。 anchors が
 /// 空のときは raw を返す (defensive)。
@@ -345,7 +346,7 @@ pub(super) fn note_hit_in(
 /// 位置の下限は **各 note の content-local 0** (`anchor.min_start_beat`) — model 側
 /// (`set_note_positions`) が content-local 拍を 0 で clamp するので、 widget の下限も
 /// song-absolute 0 ではなくそこに合わせないと handler 側で結局潰れる。
-pub(super) fn compute_note_drag_beat_delta(
+fn compute_note_drag_beat_delta(
     nd: &NoteDragSession,
     raw_beat_delta: f64,
     snap: &SnapConfig,
@@ -393,37 +394,101 @@ pub(super) fn compute_note_drag_beat_delta(
     }
 }
 
-/// drag preview の shifted note geometry を計算 (drag 中の表示用、元 Note は不変)。
-/// kind に応じて start_beat / pitch / len_beats を delta で更新した tuple を返す
-/// (Note を返さないのは Note が `Arc<str>` lyric を持つので Copy できないため、
-/// drag preview で必要な geometry 3 つだけ返す)。
-pub(super) fn drag_preview_geometry(
-    anchor: NoteDragAnchor,
-    kind: NoteDragKind,
-    beat_delta: f64,
-    pitch_delta: i32,
-    min_len: f64,
-    view: PianoRollView,
-    last_alt: bool,
-) -> (f64, f64, u8) {
-    match kind {
-        NoteDragKind::Move => (
-            (anchor.start_beat + beat_delta).max(0.0),
-            anchor.len_beats,
-            apply_pitch_drag_delta(anchor.pitch, pitch_delta, view, last_alt),
-        ),
-        NoteDragKind::ResizeRight => (
-            anchor.start_beat,
-            (anchor.len_beats + beat_delta).max(min_len),
-            anchor.pitch,
-        ),
-        NoteDragKind::ResizeLeft => {
-            let max_start = anchor.start_beat + anchor.len_beats - min_len;
-            let new_start = (anchor.start_beat + beat_delta).clamp(0.0, max_start);
-            let actual_delta = new_start - anchor.start_beat;
-            (new_start, (anchor.len_beats - actual_delta).max(min_len), anchor.pitch)
+/// drag が各ノートに与える写像。描画・試聴・確定が同じ値を使う (見えたとおりに確定する)。
+#[derive(Clone, Copy, Debug)]
+pub(super) enum NoteDragMap {
+    Move { beat_delta: f64, pitch_delta: i32 },
+    ResizeLeft { beat_delta: f64, min_len: f64 },
+    ResizeRight { beat_delta: f64, min_len: f64 },
+    /// 選択全体の伸縮 (Shift + 端ドラッグ)。
+    Stretch(SpanStretch),
+}
+
+impl NoteDragMap {
+    /// ポインタの位置 (`nd.last_mouse`) と修飾キー (`nd.last_*`) から決める。
+    pub(super) fn resolve(
+        nd: &NoteDragSession,
+        view: PianoRollView,
+        grid: Rect,
+        beat_per_px: f64,
+        zoom_x_px_per_beat: f32,
+    ) -> Self {
+        let raw = f64::from(nd.last_mouse.0 - nd.anchor_mouse.0) * beat_per_px;
+        if let Some(stretch) = resolve_stretch(nd, raw, &view.snap, zoom_x_px_per_beat) {
+            return Self::Stretch(stretch);
+        }
+        let min_len = drag_min_len(view, nd.last_alt, zoom_x_px_per_beat);
+        let beat_delta = compute_note_drag_beat_delta(nd, raw, &view.snap, zoom_x_px_per_beat, min_len);
+        match nd.kind {
+            NoteDragKind::Move => Self::Move {
+                beat_delta,
+                pitch_delta: compute_pitch_drag_delta(nd, view, grid, nd.last_mouse.1 - nd.anchor_mouse.1),
+            },
+            NoteDragKind::ResizeLeft => Self::ResizeLeft { beat_delta, min_len },
+            NoteDragKind::ResizeRight => Self::ResizeRight { beat_delta, min_len },
         }
     }
+
+    /// drag 後の `(start_beat, len_beats, pitch)`。
+    pub(super) fn apply(self, a: &NoteDragAnchor, view: PianoRollView, last_alt: bool) -> (f64, f64, u8) {
+        match self {
+            Self::Move { beat_delta, pitch_delta } => (
+                (a.start_beat + beat_delta).max(0.0),
+                a.len_beats,
+                apply_pitch_drag_delta(a.pitch, pitch_delta, view, last_alt),
+            ),
+            Self::ResizeRight { beat_delta, min_len } => {
+                (a.start_beat, (a.len_beats + beat_delta).max(min_len), a.pitch)
+            }
+            Self::ResizeLeft { beat_delta, min_len } => {
+                // 頭にある `min_len` より短いノートでは max_start が負になる (`clamp` は panic する)。
+                let max_start = a.start_beat + a.len_beats - min_len;
+                let new_start = (a.start_beat + beat_delta).min(max_start).max(0.0);
+                (new_start, (a.len_beats - (new_start - a.start_beat)).max(min_len), a.pitch)
+            }
+            Self::Stretch(stretch) => {
+                let (start, len) = stretch.apply(a.start_beat, a.len_beats);
+                (start, len.max(MIN_NOTE_LEN), a.pitch)
+            }
+        }
+    }
+
+    /// 動かすノートと、その drag 後の `(start_beat, len_beats, pitch)`。伸縮はノートごとに動く量が違うので、同じ
+    /// ノートの写しを除く ([`NoteDragAnchor::linked_dup`])。
+    pub(super) fn placed(
+        self,
+        nd: &NoteDragSession,
+        view: PianoRollView,
+    ) -> impl Iterator<Item = (&NoteDragAnchor, (f64, f64, u8))> {
+        nd.anchors
+            .iter()
+            .filter(move |a| !(matches!(self, Self::Stretch(_)) && a.linked_dup))
+            .map(move |a| (a, self.apply(a, view, nd.last_alt)))
+    }
+}
+
+/// `nd` が選択全体の伸縮なら、その写像。掴んだノートの端を格子に吸着させる。長さの下限は格子ではなく
+/// [`MIN_NOTE_LEN`] — 格子と同じ長さのノートが並ぶフレーズも縮められるようにする。
+fn resolve_stretch(
+    nd: &NoteDragSession,
+    raw_beat_delta: f64,
+    snap: &SnapConfig,
+    zoom_x_px_per_beat: f32,
+) -> Option<SpanStretch> {
+    if !nd.is_stretch() {
+        return None;
+    }
+    let grabbed = nd.anchors.iter().find(|a| a.id == nd.grabbed)?;
+    let right = matches!(nd.kind, NoteDragKind::ResizeRight);
+    let edge = if right { grabbed.start_beat + grabbed.len_beats } else { grabbed.start_beat };
+    // 格子に乗っていない端は、動かさなくても吸着で動く。倍率になると全体が大きく変わるので、click の間は動かさない。
+    let delta = if nd.is_click() {
+        0.0
+    } else {
+        snap.snap_delta_at_pivot(edge, raw_beat_delta, nd.last_alt, zoom_x_px_per_beat)
+    };
+    let spans = nd.anchors.iter().filter(|a| !a.linked_dup).map(|a| (a.start_beat, a.len_beats, a.min_start_beat));
+    SpanStretch::new(spans, right, edge, delta, MIN_NOTE_LEN)
 }
 
 /// note_create session の現在の `(start_beat, len_beats, pitch)` を計算

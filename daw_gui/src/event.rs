@@ -714,6 +714,8 @@ pub enum AppEvent {
     SetNotePositions(Vec<(u32, f64, u8)>),
     SetNoteSelection(Vec<u32>),
     ResizeNotes(Vec<(u32, f64, f64)>),
+    /// 選択ノート全体の伸縮 (Shift + 端ドラッグ)。中身は [`Self::ResizeNotes`] と同じ `(id, start, len)`。
+    StretchNotes(Vec<(u32, f64, f64)>),
     DeleteSelectedNotes,
     /// r.md #162: 指定したノート (packed note id) を消す。 ピアノロールの右ドラッグ削除が
     /// 離したときに 1 回だけ発行する (undo 1 回)。 選択には触らない — 選択は範囲からの導出
@@ -1752,6 +1754,7 @@ impl AppEvent {
             E::SetNotePositions(..)
             | E::NudgeSelectedNoteTime { .. }
             | E::NudgeSelectedNotePitch { .. } => "ノート移動",
+            E::StretchNotes(..) => "ノートの伸縮",
             E::ResizeNotes(..) | E::NudgeSelectedNoteLength { .. } => "ノート長さ変更",
             E::DeleteSelectedNotes | E::DeleteNotes(..) => "ノート削除",
             E::DuplicateSelectedNotes | E::CopyNotes(..) => "ノート複製",

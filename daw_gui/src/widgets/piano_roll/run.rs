@@ -207,23 +207,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             } else {
                 vec![hit_id]
             };
-            let anchors: Vec<NoteDragAnchor> = drag_ids
-                .iter()
-                .filter_map(|id_target| {
-                    notes.iter().find(|n| n.id == *id_target).map(|n| NoteDragAnchor {
-                        id: n.id,
-                        start_beat: n.start_beat,
-                        pitch: n.pitch,
-                        len_beats: n.len_beats,
-                        // 所属クリップの content 原点 = この note の content-local 拍 0
-                        // (集合クランプの下限、r.md #67)。範囲外は 0 (defensive)。
-                        min_start_beat: clip_starts
-                            .get(AppData::note_id_clip_slot(n.id))
-                            .copied()
-                            .unwrap_or(0.0),
-                    })
-                })
-                .collect();
+            let anchors = note_drag::drag_anchors(app, &shown, notes, &drag_ids, hit_id, &clip_starts);
             if !anchors.is_empty() {
                 let press_alt = pointer.modifiers.alt;
                 let press_ctrl = pointer.modifiers.ctrl;
@@ -696,34 +680,17 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
 
         // drag 中の delta (pointer から計算)。beat_delta は f64、pitch_delta は i32 (Highlight/Linear:
         // 半音単位、 Fold: scale degree 単位 — `apply_pitch_drag_delta` で吸収)。
-        // M9 Phase 45f: anchor 0 の掴んだ端を `view.snap.snap_delta_at_pivot` で絶対位置に吸着させ、
-        // その差分を全 anchor に適用 (相対関係維持)。 alt 押下で snap 一時無効化。
-        // alt は drag state の `last_alt` を真値とし、 `pointer.modifiers.alt` を直接見ない
-        // (release frame の commit と必ず同一値で確定するため)。
-        let drag_overlay: Option<(NoteDragSession, f64, i32)> = drag_session
+        // 確定 (release) と同じ [`NoteDragMap::resolve`] を通す。
+        let drag_overlay: Option<(NoteDragSession, NoteDragMap)> = drag_session
             .as_ref()
-            .and_then(|nd| pointer.pos.map(|p| (nd.clone(), p)))
-            .map(|(nd, (px, py))| {
-                let dx = px - nd.anchor_mouse.0;
-                let dy = py - nd.anchor_mouse.1;
-                let raw = f64::from(dx) * beat_per_px;
-                // 絶対位置 snap (詳細は `compute_note_drag_beat_delta` 参照、 arrangement と同パターン)。
-                let beat_delta = compute_note_drag_beat_delta(
-                    &nd,
-                    raw,
-                    &view.snap,
-                    zoom_x_px_per_beat,
-                    drag_min_len(view, nd.last_alt, zoom_x_px_per_beat),
-                );
-                let pitch_delta = compute_pitch_drag_delta(&nd, view, grid, dy);
-                (nd, beat_delta, pitch_delta)
-            });
+            .filter(|_| pointer.pos.is_some())
+            .map(|nd| (nd.clone(), NoteDragMap::resolve(nd, view, grid, beat_per_px, zoom_x_px_per_beat)));
 
         // 掴んでいるノートの試聴 (離したフレームは None = 消音)。
         let dragged_notes = drag_overlay
             .as_ref()
             .filter(|_| pointer.primary_pressed)
-            .and_then(|(nd, bd, pd)| audition::dragged_notes(nd, *bd, *pd, view));
+            .and_then(|(nd, map)| audition::dragged_notes(nd, *map, view));
 
         // ----- Response 初期値 + hover 計算 -----
         let mut response = PianoRollResponse {
@@ -981,13 +948,6 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         let drag_overlay_clone = drag_overlay.clone();
         // `docs/plan_daw_screen_mv.md` P6: 歌詞の本文の漢字 (ノートの上に添える)。
         let kanji = super::kanji::kanji_labels(app, &shown);
-        // M9 Phase 45f: drag overlay の Resize min_len は snap unit に合わせる。
-        // release 側 / 集合クランプと **同じ `drag_min_len`** を通す (r.md #64 の SSoT)。
-        // 下限そのものは model の `MIN_NOTE_LEN_BEATS` (r.md #68 同件、`drag_min_len` 参照)。
-        // alt 真値は drag session の `last_alt` (overlay と release commit が必ず同一 unit で確定する)。
-        // overlay 不在時 (drag していない) は min_len 自体使われないので alt = false で適当に初期化。
-        let drag_overlay_alt = drag_overlay.as_ref().is_some_and(|(nd, _, _)| nd.last_alt);
-        let drag_overlay_min_len: f64 = drag_min_len(view, drag_overlay_alt, zoom_x_px_per_beat);
         // (M14 Phase 64 / daw_01 #018) レーン drag preview: drag 中なら target の柱を current pointer.y →
         // 絶対値で描画 override。 None のときはノートの値で通常描画。
         let lane_drag_overlay = lane_drag_session.as_ref().and_then(|d| lane.preview(d, style.velocity_head_radius_px));
@@ -1121,17 +1081,8 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             );
             super::kanji::draw_kanji(hctx, &kanji, &visible_owned, view, grid, &style_copy);
             // drag preview (drag 中の shifted rect)
-            if let Some((nd, bd, pd)) = drag_overlay_clone {
-                draw_drag_preview(
-                    hctx,
-                    &nd,
-                    view,
-                    grid,
-                    &style_copy,
-                    bd,
-                    pd,
-                    drag_overlay_min_len,
-                );
+            if let Some((nd, map)) = drag_overlay_clone {
+                draw_drag_preview(hctx, &nd, view, grid, &style_copy, map);
             }
             // note_create preview (作成中の note を selection ghost 色で描画)。
             if let Some(r) = note_create_preview {
@@ -1316,135 +1267,12 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             }
         }
 
-        // ----- drag release → Move / Resize Edit 発行 -----
-        // M9 Phase 60: anchor 0 の掴んだ端を `view.snap.snap_delta_at_pivot` で絶対位置に吸着させ、
-        // その差分を全 anchor に適用。 Resize の min_len は snap unit に合わせる (下限は `drag_min_len` 参照)。
-        // **alt は drag 中の最終 `nd.last_alt` を真値とする** — release frame の `pointer.modifiers.alt`
-        // は OS event 順序 (ModifiersChanged が MouseInput(Released) より先に届く) によって false に
-        // 化けることがあるため信用しない。 `last_alt` は continuation frame で更新され release frame
-        // では `allow_update = false` で保持されるので OS event 順序に依存しない。 overlay の snap
-        // 判定とも同一値で確定し、 「release で grid に飛ぶ」 不整合が起きない。
+        // ----- drag release → Move / Resize / Stretch Edit 発行 -----
+        // overlay と同じ [`NoteDragMap`] で確定する。位置と修飾キーは `nd.last_*` が真値 — release frame の
+        // `pointer` は press 位置に戻る / ModifiersChanged が先に届くことがあるため見ない。
         if let Some(nd) = drag_release {
-            let release_alt = nd.last_alt;
-            // pointer.pos に頼らず `nd.last_mouse` を使う (winit release frame で pointer.pos が
-            // press 位置に戻る既存問題、 arrangement と同パターン)。
-            let dx = nd.last_mouse.0 - nd.anchor_mouse.0;
-            let dy = nd.last_mouse.1 - nd.anchor_mouse.1;
-            let raw = f64::from(dx) * beat_per_px;
-            // 絶対位置 snap (overlay と一貫)。
-            let min_len = drag_min_len(view, release_alt, zoom_x_px_per_beat);
-            let beat_delta =
-                compute_note_drag_beat_delta(&nd, raw, &view.snap, zoom_x_px_per_beat, min_len);
-            // pitch も overlay と同一 helper で確定する。 Fold mode では 1 行 =
-            // 1 scale degree なので、 ここだけ半音換算 (dy × pitch_per_px) にすると
-            // ghost で見た位置と別の pitch に commit してしまう。
-            let pitch_delta = compute_pitch_drag_delta(&nd, view, grid, dy);
-
-            match nd.kind {
-                NoteDragKind::Move => {
-                    let mut deltas: Vec<MoveDelta> = Vec::new();
-                    for a in &nd.anchors {
-                        // M14 Phase 70b / daw_01 #042 follow-up: release commit も `nd.last_alt` を
-                        // 渡して overlay / 試聴と完全同 helper 経由。 alt で snap 無効も一致。
-                        let (new_start, _, new_pitch) =
-                            drag_preview_geometry(*a, nd.kind, beat_delta, pitch_delta, min_len, view, release_alt);
-                        if (new_start - a.start_beat).abs() > 1e-6 || new_pitch != a.pitch
-                        {
-                            deltas.push((a.id, a.start_beat, a.pitch, new_start, new_pitch));
-                        }
-                    }
-                    if !deltas.is_empty() {
-                        // d.3 = next_start_beat は song-absolute → 各 note の所属クリップ (clip_slot =
-                        // packed id 上位 8bit) の clip-local へ。d.0 は packed のまま handler が decode する。
-                        let entries: Vec<(u32, f64, u8)> = deltas
-                            .iter()
-                            .map(|d| {
-                                let off = clip_starts
-                                    .get(AppData::note_id_clip_slot(d.0))
-                                    .copied()
-                                    .unwrap_or(0.0);
-                                (d.0, d.3 - off, d.4)
-                            })
-                            .collect();
-                        // M14 Phase 83 / daw_01 #054: Ctrl 保持なら複製 (元据え置き = CopyNotes)、
-                        // そうでなければ移動 (SetNotePositions)。 `nd.last_ctrl` は overlay と同じ
-                        // careful-update 値なので copy ghost を見て release した結果と必ず一致する。
-                        let copy = nd.last_ctrl;
-                        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                            if copy {
-                                app.handle_event(AppEvent::CopyNotes(entries.clone()));
-                            } else {
-                                app.handle_event(AppEvent::SetNotePositions(entries.clone()));
-                            }
-                        }));
-                    }
-                }
-                NoteDragKind::ResizeRight => {
-                    let mut deltas: Vec<ResizeDelta> = Vec::new();
-                    for a in &nd.anchors {
-                        let new_len = (a.len_beats + beat_delta).max(min_len);
-                        if (new_len - a.len_beats).abs() > 1e-6 {
-                            deltas.push((
-                                a.id,
-                                a.start_beat,
-                                a.len_beats,
-                                a.start_beat,
-                                new_len,
-                            ));
-                        }
-                    }
-                    if !deltas.is_empty() {
-                        let entries: Vec<(u32, f64, f64)> = deltas
-                            .iter()
-                            .map(|d| {
-                                let off = clip_starts
-                                    .get(AppData::note_id_clip_slot(d.0))
-                                    .copied()
-                                    .unwrap_or(0.0);
-                                (d.0, d.3 - off, d.4)
-                            })
-                            .collect();
-                        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                            app.handle_event(AppEvent::ResizeNotes(entries.clone()));
-                        }));
-                    }
-                }
-                NoteDragKind::ResizeLeft => {
-                    let mut deltas: Vec<ResizeDelta> = Vec::new();
-                    for a in &nd.anchors {
-                        let max_start = a.start_beat + a.len_beats - min_len;
-                        let new_start = (a.start_beat + beat_delta).clamp(0.0, max_start);
-                        let actual_delta = new_start - a.start_beat;
-                        let new_len = (a.len_beats - actual_delta).max(min_len);
-                        if (new_start - a.start_beat).abs() > 1e-6
-                            || (new_len - a.len_beats).abs() > 1e-6
-                        {
-                            deltas.push((
-                                a.id,
-                                a.start_beat,
-                                a.len_beats,
-                                new_start,
-                                new_len,
-                            ));
-                        }
-                    }
-                    if !deltas.is_empty() {
-                        let entries: Vec<(u32, f64, f64)> = deltas
-                            .iter()
-                            .map(|d| {
-                                let off = clip_starts
-                                    .get(AppData::note_id_clip_slot(d.0))
-                                    .copied()
-                                    .unwrap_or(0.0);
-                                (d.0, d.3 - off, d.4)
-                            })
-                            .collect();
-                        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                            app.handle_event(AppEvent::ResizeNotes(entries.clone()));
-                        }));
-                    }
-                }
-            }
+            let map = NoteDragMap::resolve(&nd, view, grid, beat_per_px, zoom_x_px_per_beat);
+            note_drag::commit(ui, &nd, map, view);
         }
 
         // ----- レーン drag release → SetNoteLaneValues 発行 (M14 Phase 64 / daw_01 #018、r.md #163) -----

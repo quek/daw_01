@@ -603,9 +603,7 @@ pub(super) fn draw_drag_preview<M: ?Sized + 'static>(
     view: PianoRollView,
     grid: Rect,
     style: &PianoRollStyle,
-    beat_delta: f64,
-    pitch_delta: i32,
-    min_len: f64,
+    map: NoteDragMap,
 ) {
     // M14 Phase 83 / daw_01 #054: Ctrl 保持の copy drag は ghost を clone 色 (緑系) で描き、
     // move drag (黄) と視覚区別する。`nd.last_ctrl` は release commit と同じ careful-update 値。
@@ -614,9 +612,7 @@ pub(super) fn draw_drag_preview<M: ?Sized + 'static>(
     } else {
         (style.note_selected_fill, style.note_selected_border)
     };
-    for a in &nd.anchors {
-        let (start_beat, len_beats, pitch) =
-            drag_preview_geometry(*a, nd.kind, beat_delta, pitch_delta, min_len, view, nd.last_alt);
+    for (_, (start_beat, len_beats, pitch)) in map.placed(nd, view) {
         let r = note_geometry_to_rect(start_beat, len_beats, pitch, view, grid);
         let x_left = r.x.max(grid.x);
         let x_right = (r.x + r.w).min(grid.x + grid.w);

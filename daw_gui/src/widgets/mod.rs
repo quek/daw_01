@@ -14,6 +14,7 @@ pub(crate) mod chord_colors;
 pub mod piano_roll;
 pub mod ruler_ops;
 pub mod select_modifier;
+pub(crate) mod span_stretch;
 pub mod time_grid;
 
 /// r.md #142: 無効トラックの面 (アレンジの行 / ヘッダ / ランチャーのセル / ミキサーの strip) に重ねる斜線。

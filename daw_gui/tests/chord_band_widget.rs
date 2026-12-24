@@ -15,7 +15,7 @@ use common::model::{Chord, ChordEvent, ChordKind, Clip, ClipContent, MidiContent
 use common::protocol::{AudioCommand, PluginCommand};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
-use daw_gui::app::{AppData, track_with};
+use daw_gui::app::{AppData, AppEvent, track_with};
 use daw_gui::dispatcher::{BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher};
 use daw_gui::widgets::arrangement::arrangement;
 use daw_ui_core::{FrameInput, PointerFrame, UiHost};
@@ -359,14 +359,50 @@ fn dropping_a_midi_file_on_the_band_places_its_chords() {
     assert_eq!(song.tracks.len(), tracks_before, "アレンジの取り込みへは流れない");
 }
 
-/// Alt+端のドラッグ (複数選択) は選択全体を比例伸縮する (右端を掴めば左端が軸)。
+/// Shift+端のドラッグ (複数選択) は選択全体を比例伸縮する (右端を掴めば左端が軸)。格子に吸着し、触れただけでは動かない。
 #[test]
-fn alt_edge_drag_scales_the_selection() {
+fn shift_edge_drag_scales_the_selection() {
     let (mut app, _a, _p) = build_app();
     let a = place(&mut app, 0.0, 2.0, 0);
     let b = place(&mut app, 2.0, 2.0, 5);
     app.cur.selection.selected_chord_ids = vec![a, b];
     // 2 個目の右端 (x=256) を +4 拍 → 範囲 4 拍が 8 拍へ (2 倍)。
-    drag(&mut app, (4.0 * ZOOM - 2.0, UPPER_Y), (8.0 * ZOOM - 2.0, UPPER_Y), m(false, false, true));
+    drag(&mut app, (4.0 * ZOOM - 2.0, UPPER_Y), (8.0 * ZOOM - 2.0, UPPER_Y), m(false, true, false));
     assert_eq!(layout(&app), vec![(0.0, 4.0, 0), (4.0, 4.0, 5)]);
+    // Alt だけなら比例伸縮にならない (掴んだ箱の端だけが動く)。
+    app.handle_event(AppEvent::Undo);
+    drag(&mut app, (4.0 * ZOOM - 2.0, UPPER_Y), (8.0 * ZOOM - 2.0, UPPER_Y), m(false, false, true));
+    assert_eq!(layout(&app), vec![(0.0, 2.0, 0), (2.0, 6.0, 5)]);
+    app.handle_event(AppEvent::Undo);
+
+    app.cur.view.arrange_snap_enabled = true;
+    // 1 拍の格子に対し 0.1 拍ずれた位置で離しても、端は拍 8 に乗る。
+    drag(&mut app, (4.0 * ZOOM - 2.0, UPPER_Y), (8.1 * ZOOM - 2.0, UPPER_Y), m(false, true, false));
+    assert_eq!(layout(&app), vec![(0.0, 4.0, 0), (4.0, 4.0, 5)]);
+    // 格子に乗っていない端を Shift+クリックしただけでは動かない。
+    app.edit_song(|song| song.chords[1].len_beats = 3.9);
+    let before = layout(&app);
+    app.cur.selection.selected_chord_ids = vec![a, b];
+    let at = (7.9 * ZOOM - 2.0, UPPER_Y);
+    drag(&mut app, at, at, m(false, true, false));
+    assert_eq!(layout(&app), before);
+}
+
+/// 比例伸縮はドラッグ中の Shift に追従し、離したフレームで Shift が先に落ちても直前の状態で確定する。
+#[test]
+fn stretch_follows_shift_during_the_drag() {
+    let (from, to) = ((4.0 * ZOOM - 2.0, UPPER_Y), (8.0 * ZOOM - 2.0, UPPER_Y));
+    let shift = m(false, true, false);
+    for (at_press, held, want) in [
+        (none(), shift, vec![(0.0, 4.0, 0), (4.0, 4.0, 5)]),
+        (shift, none(), vec![(0.0, 2.0, 0), (2.0, 6.0, 5)]),
+    ] {
+        let (mut app, _a, _p) = build_app();
+        app.cur.selection.selected_chord_ids = vec![place(&mut app, 0.0, 2.0, 0), place(&mut app, 2.0, 2.0, 5)];
+        let mut host = UiHost::no_redraw();
+        drive(&mut host, &mut app, press(from.0, from.1, at_press));
+        drive(&mut host, &mut app, hold(to.0, to.1, held));
+        drive(&mut host, &mut app, release(to.0, to.1, none()));
+        assert_eq!(layout(&app), want);
+    }
 }

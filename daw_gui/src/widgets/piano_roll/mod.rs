@@ -12,7 +12,7 @@
 //! - **Edit 発行はインライン**: 各 interaction site が `ui.push_edit(Edit::mutate(|app| ...))` を
 //!   直接発行する (`app.handle_event(AppEvent::X)` / `app.seek_playhead_to(..)` へ流す)。
 //! - **commit-by-release**: drag 中は library が overlay 描画、release frame で初めて
-//!   `SetNotePositions` / `ResizeNotes` / `SetLoopRange` 等を発行する。
+//!   `SetNotePositions` / `ResizeNotes` / `StretchNotes` / `SetLoopRange` 等を発行する。
 //! - **座標系**: widget は song-absolute 拍で動き、note 書き戻し出口で `clip_start` を減算する
 //!   (note は共有 content のため clip-local 保持)。
 //!
@@ -54,6 +54,7 @@ mod kanji;
 mod key_names;
 pub use key_names::KeyNames;
 mod lane;
+mod note_drag;
 use lane::{LaneDragSession, NoteLane};
 mod press_ruler;
 use draw::*;
@@ -124,13 +125,6 @@ pub struct NoteStyle {
     pub locked: bool,
 }
 
-/// move helper の delta タプル: (id, prev_start_beat, prev_pitch, next_start_beat, next_pitch)。
-pub type MoveDelta = (NoteId, f64, u8, f64, u8);
-
-/// resize helper の delta タプル: (id, prev_start_beat, prev_len_beats, next_start_beat, next_len_beats)。
-/// ResizeRight (右端 drag) は prev_start == next_start、ResizeLeft (左端 drag) は両方変わる。
-pub type ResizeDelta = (NoteId, f64, f64, f64, f64);
-
 /// note drag の種別 (hit-test 結果)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoteDragKind {
@@ -175,7 +169,7 @@ pub enum PianoRollScaleMode {
     /// octave root に圧縮されて、 row 0 = pitch_top **以下** の最も近い in-scale pitch。 既存 note が
     /// out-of-scale なら上下隣の in-scale 行の中間に 0.5 row 高さで描画 (= データは触らず描画のみ変換、
     /// Ableton 流)。 click / drag y → pitch は in-scale 行 only に snap (= widget が emit する
-    /// `MoveDelta.next_pitch` は必ず in-scale)。
+    /// 移動先の pitch は必ず in-scale)。
     Fold,
 }
 
@@ -941,6 +935,9 @@ struct NoteDragAnchor {
     /// 潰れる」 ずれになる (小節 5 から始まるクリップで顕著)。 複数クリップ同時表示では
     /// note ごとに原点が違うので anchor 単位で持つ。
     min_start_beat: f64,
+    /// 同じ content を見せる別のクリップにも出ている同じノートの写し (掴んだクリップの側、無ければ先のものを
+    /// 本体とする)。
+    linked_dup: bool,
 }
 
 /// ノートを packed id で掴む drag (移動・長さ / 下段レーン / 右ドラッグ削除) の、press 時の Song の編集世代と
@@ -1003,18 +1000,24 @@ struct NoteDragSession {
     last_ctrl: bool,
     /// (r.md #35) drag 中の最終 shift 状態。 `last_ctrl` と完全同型の careful-update で保持し、
     /// 短 click 格下げ時の選択 modifier (Shift = 範囲選択) を release frame の生読みに
-    /// 依存せず確定させる (arrangement の `ClipDragSession.last_shift` と同 idiom)。
+    /// 依存せず確定させる。端ドラッグでは選択全体の伸縮になる ([`Self::is_stretch`]) (arrangement の `ClipDragSession.last_shift` と同 idiom)。
     last_shift: bool,
 }
 
 impl NoteDragSession {
+    /// 選択ノート全体の伸縮か (Shift + 端ドラッグ。アレンジの Shift + クリップの端と同じ)。実体が
+    /// 1 つだけなら普通の長さ変更と同じなので含めない。Shift は押し直しに追従する (`last_shift`)。
+    fn is_stretch(&self) -> bool {
+        !matches!(self.kind, NoteDragKind::Move) && self.last_shift && self.anchors.iter().filter(|a| !a.linked_dup).nth(1).is_some()
+    }
+
     /// いま離したら移動ではなく click (選択) になるか。閾値は **mouse jitter を ignore する程度** (4px)。
-    ///   - Resize (Left/Right) は常に commit (resize handle 上 click は意味なし)
-    ///   - Move + Alt なしのみ jitter 閾値で短 click 化 (click=selection / drag=移動 の区別)
+    ///   - Resize (Left/Right) は常に commit (resize handle 上 click は意味なし)。選択全体の伸縮は除く
+    ///   - Move / 伸縮 + Alt なしのみ jitter 閾値で短 click 化 (click=selection / drag=移動 の区別)
     ///   - Alt 押下中は Move でも閾値 skip (raw 微調整の明示意図)
     fn is_click(&self) -> bool {
         let dist = (self.last_mouse.0 - self.anchor_mouse.0).abs() + (self.last_mouse.1 - self.anchor_mouse.1).abs();
-        matches!(self.kind, NoteDragKind::Move) && !self.last_alt && dist < 4.0
+        (matches!(self.kind, NoteDragKind::Move) || self.is_stretch()) && !self.last_alt && dist < 4.0
     }
 }
 
@@ -1024,7 +1027,7 @@ impl NoteDragSession {
 const NOTE_CREATE_DRAG_PX: f32 = 4.0;
 
 /// r.md #68 同件: ノート長の下限は **model と共有** する
-/// (`AppData::add_note` / `resize_notes` の clamp と同じ値)。
+/// (`AppData::add_note` / `set_note_spans` の clamp と同じ値)。
 /// widget 側だけ別リテラル (旧: `0.05`) を持つと、 snap off (Alt) の端 drag /
 /// ドラッグ作成で「ゴーストより長く確定する」 = preview ≠ commit になる。
 const MIN_NOTE_LEN: f64 = common::model::MIN_NOTE_LEN_BEATS;

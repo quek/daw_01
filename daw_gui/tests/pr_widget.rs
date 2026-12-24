@@ -18,7 +18,7 @@ use common::model::{Clip, ClipContent, ContentId, MidiContent, Note};
 use common::protocol::{AudioCommand, PluginCommand};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
-use daw_gui::app::{track_with, AppData};
+use daw_gui::app::{track_with, AppData, AppEvent};
 use daw_gui::dispatcher::{
     BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher,
 };
@@ -330,6 +330,149 @@ fn note_right_edge_drag_resizes() {
         "len 1.0 → 2.0: got {}",
         notes[0].duration_beats
     );
+}
+
+/// `from` 拍の端を `mods` 付きで `to` 拍へドラッグする。
+fn drag_edge(app: &mut AppData, from: f64, to: f64, pitch: u8, mods: Modifiers) {
+    let mut host = UiHost::<AppData>::no_redraw();
+    let y = pitch_y(pitch);
+    drive_pointer(&mut host, app, press(beat_x(from), y, mods));
+    drive_pointer(&mut host, app, hold(beat_x(to), y, mods));
+    drive_pointer(&mut host, app, release(beat_x(to), y, mods));
+}
+
+/// 2 音 (`[2,3)` `[4,5)`) を選んだ状態。
+fn app_with_two_selected_notes() -> AppData {
+    let (mut app, _a, _p) = build_app();
+    setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 100), mk_note(62, 4.0, 1.0, 100)]);
+    app.handle_event(AppEvent::SetNoteSelection(vec![0, 1]));
+    app
+}
+
+/// トラック 1 のクリップ 10 (頭 0) と、トラック 2 のクリップ 20 (頭 4、`linked` なら 10 と同じ content) を
+/// 並べて表示し、全ノートを選んだ状態。
+fn app_with_two_clips(first: Vec<Note>, second: Vec<Note>, linked: bool) -> AppData {
+    let (mut app, _a, _p) = build_app();
+    setup_clip(&mut app, 1, 10, first);
+    app.edit_song(|song| {
+        let content_id = if linked {
+            song.tracks[0].clips[0].content_id
+        } else {
+            let cid = song.alloc_content_id();
+            song.clip_contents.insert(cid, ClipContent::Midi(MidiContent { notes: second, ..MidiContent::default() }));
+            cid
+        };
+        song.tracks.push(track_with(|t| {
+            t.id = 2;
+            t.clips = vec![Clip { id: 20, content_id, start_beat: 4.0, length_beats: 12.0, ..Clip::default() }];
+        }));
+    });
+    let keys = [(1, 10), (2, 20)].map(|(track_id, clip_id)| common::model::ClipKey { track_id, clip_id });
+    for key in keys {
+        app.cur.view.piano_roll_views.insert(key, common::model::PianoRollViewState::default());
+    }
+    app.handle_event(AppEvent::SetClipSelection(keys.to_vec()));
+    assert_eq!(app.shown_pianoroll_clips(), keys, "2 つとも表示する");
+    // 複数表示の自動フィットを止め、px → 拍の換算を既定のズームに固定する。
+    app.cur.peph.pending_pianoroll_fit = false;
+    app.cur.view.multi_clip_view_key = keys.to_vec();
+    app.cur.view.multi_clip_view = common::model::PianoRollViewState::default();
+    let all = keys.iter().zip(0u32..).flat_map(|(key, slot)| {
+        let count = clip_notes(&app, key.track_id, key.clip_id).len() as u32;
+        (0..count).map(move |i| (slot << 24) | i)
+    });
+    let all: Vec<u32> = all.collect();
+    app.handle_event(AppEvent::SetNoteSelection(all.clone()));
+    assert_eq!(app.selected_note_ids(), all);
+    app
+}
+
+fn assert_spans(app: &AppData, track: u32, clip: u32, want: &[(f64, f64)]) {
+    let got: Vec<_> = clip_notes(app, track, clip).iter().map(|n| (n.start_beat, n.duration_beats)).collect();
+    let close = got.len() == want.len()
+        && got.iter().zip(want).all(|(g, w)| (g.0 - w.0).abs() < 1e-3 && (g.1 - w.1).abs() < 1e-3);
+    assert!(close, "got {got:?}, want {want:?}");
+}
+
+const SHIFT: Modifiers = Modifiers { shift: true, ..Modifiers::empty() };
+
+/// Shift + 端ドラッグは選択全体を伸縮する: 反対側の端は動かず、開始と長さが同じ比率で変わる。
+#[test]
+fn shift_edge_drag_stretches_the_whole_selection() {
+    let after = |from, to, pitch, mods| {
+        let mut app = app_with_two_selected_notes();
+        drag_edge(&mut app, from, to, pitch, mods);
+        app
+    };
+    // 右端 5 → 8: 先頭 2 を固定して 2 倍。
+    let mut app = after(5.0, 8.0, 62, SHIFT);
+    assert_spans(&app, 1, 10, &[(2.0, 2.0), (6.0, 2.0)]);
+    assert_eq!(app.selected_note_ids(), vec![0, 1], "選択は残る");
+    app.handle_event(AppEvent::Undo);
+    assert_spans(&app, 1, 10, &[(2.0, 1.0), (4.0, 1.0)]);
+    // 途中のノートの右端 3 → 4 でも、掴んだ端がポインタに付いてくる (2 倍)。
+    assert_spans(&after(3.0, 4.0, 60, SHIFT), 1, 10, &[(2.0, 2.0), (6.0, 2.0)]);
+    // 左端 2 → 3.5: 末尾 5 を固定して半分。
+    assert_spans(&after(2.0, 3.5, 60, SHIFT), 1, 10, &[(3.5, 0.5), (4.5, 0.5)]);
+    // 左端をクリップの頭より前へ引いても、頭で止まり比率は保つ (5/3 倍)。
+    assert_spans(&after(2.0, -0.5, 60, SHIFT), 1, 10, &[(0.0, 5.0 / 3.0), (10.0 / 3.0, 5.0 / 3.0)]);
+    // Shift 無しは従来どおり各ノートの長さだけが同じ量変わる。
+    assert_spans(&after(5.0, 6.0, 62, no_mods()), 1, 10, &[(2.0, 2.0), (4.0, 2.0)]);
+}
+
+/// 縮めて 2 つ目のクリップの頭 (4) を割る倍率にはならない (1 音だけ頭で止まって比率が崩れない)。
+#[test]
+fn stretch_across_clips_stops_at_every_clip_head() {
+    let mut app = app_with_two_clips(vec![mk_note(60, 0.0, 1.0, 100)], vec![mk_note(62, 1.0, 1.0, 100)], false);
+    drag_edge(&mut app, 6.0, 1.0, 62, SHIFT);
+    assert_spans(&app, 1, 10, &[(0.0, 0.8)]);
+    assert_spans(&app, 2, 20, &[(0.0, 0.8)]);
+}
+
+/// 同じ content を 2 つ表示して両方選んでも、掴んだ側の見え方で伸縮する。実体が 1 音なら普通の長さ変更。
+#[test]
+fn stretch_counts_a_linked_note_once() {
+    let mut app = app_with_two_clips(vec![mk_note(60, 0.0, 1.0, 100), mk_note(62, 2.0, 1.0, 100)], Vec::new(), true);
+    // クリップ 20 (頭 4) の 2 音目の右端 7 → 5.5 (半分): 軸は同じクリップの 1 音目の頭 (4)。
+    drag_edge(&mut app, 7.0, 5.5, 62, SHIFT);
+    assert_spans(&app, 2, 20, &[(0.0, 0.5), (1.0, 0.5)]);
+
+    let mut app = app_with_two_clips(vec![mk_note(60, 0.0, 1.0, 100)], Vec::new(), true);
+    drag_edge(&mut app, 5.0, 6.0, 60, SHIFT);
+    assert_spans(&app, 2, 20, &[(0.0, 2.0)]);
+}
+
+/// ロック中のトラックのノートは軸にならない。
+#[test]
+fn stretch_ignores_notes_of_a_locked_track() {
+    let second = vec![mk_note(62, 0.0, 1.0, 100), mk_note(64, 2.0, 1.0, 100)];
+    let mut app = app_with_two_clips(vec![mk_note(60, 0.0, 1.0, 100)], second, false);
+    app.handle_event(AppEvent::TogglePianoRollTrackLock(1));
+    drag_edge(&mut app, 7.0, 5.5, 64, SHIFT);
+    assert_spans(&app, 1, 10, &[(0.0, 1.0)]);
+    assert_spans(&app, 2, 20, &[(0.0, 0.5), (1.0, 0.5)]);
+}
+
+/// 格子に乗っていない端を Shift+クリックしただけでは伸縮しない。
+#[test]
+fn shift_click_on_an_off_grid_edge_does_not_stretch() {
+    let (mut app, _a, _p) = build_app();
+    app.cur.view.pianoroll_snap_enabled = true;
+    let notes = vec![(2.0, 0.6), (4.0, 1.0)];
+    setup_clip(&mut app, 1, 10, notes.iter().map(|&(s, l)| mk_note(60, s, l, 100)).collect());
+    app.handle_event(AppEvent::SetNoteSelection(vec![0, 1]));
+    drag_edge(&mut app, 2.6, 2.6, 60, SHIFT);
+    assert_spans(&app, 1, 10, &notes);
+}
+
+/// クリップの頭にある、格子より短いノートの左端を掴んでも落ちない。
+#[test]
+fn left_edge_of_a_short_note_at_the_head_can_be_grabbed() {
+    let (mut app, _a, _p) = build_app();
+    app.cur.view.pianoroll_snap_enabled = true;
+    setup_clip(&mut app, 1, 10, vec![mk_note(60, 0.0, 0.2, 100)]);
+    drag_edge(&mut app, 0.0, 0.1, 60, no_mods());
+    assert_eq!(clip_notes(&app, 1, 10).len(), 1);
 }
 
 #[test]

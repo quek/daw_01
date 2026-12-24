@@ -1,6 +1,6 @@
 //! ピアノロールの試聴: 押している鍵盤 / 掴んでいるノートを、前フレームの値と違うときだけ app へ伝える。
 
-use super::geometry::drag_preview_geometry;
+use super::geometry::NoteDragMap;
 use super::*;
 use crate::app::{AppData, AppEvent};
 use crate::state::{DragCommit, NoteDragAudition};
@@ -9,8 +9,7 @@ use crate::state::{DragCommit, NoteDragAudition};
 /// 鳴らさない。
 pub(super) fn dragged_notes(
     nd: &NoteDragSession,
-    beat_delta: f64,
-    pitch_delta: i32,
+    map: NoteDragMap,
     view: PianoRollView,
 ) -> Option<NoteDragAudition> {
     if !matches!(nd.kind, NoteDragKind::Move) {
@@ -21,8 +20,7 @@ pub(super) fn dragged_notes(
         if click {
             return (a.id, a.start_beat - a.min_start_beat, a.pitch);
         }
-        let (start, _, pitch) =
-            drag_preview_geometry(*a, nd.kind, beat_delta, pitch_delta, MIN_NOTE_LEN, view, nd.last_alt);
+        let (start, _, pitch) = map.apply(a, view, nd.last_alt);
         (a.id, start - a.min_start_beat, pitch)
     };
     let is_grabbed = |a: &&NoteDragAnchor| a.id == nd.grabbed;
