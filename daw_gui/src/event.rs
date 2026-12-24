@@ -1007,8 +1007,9 @@ pub enum AppEvent {
     ResetTrackClipColors { track: u32 },
     ToggleTrackMute(u32),
     ToggleTrackSolo(u32),
-    /// r.md #146: 全トラックのソロを解除する (Shift+S)。Undo 対象。
-    ClearAllSolo,
+    /// `S` キーの 1 打 (対象 = カーソル直下のトラック)。1 打目はソロ切替、同じトラックへの素早い
+    /// 2 打目はエクスクルーシブソロ (そのトラックだけをソロ)。2 打で 1 undo step。
+    SoloKeyTap(u32),
     /// Mixer 帯の組み込み Comp / EQ セクションの開閉 (**全 ch 一括**、`docs/plan_channel_strip.md` §4)。
     /// 見方の都合なので `ProjectView` (session-only) に持ち、dirty を立てず Undo にも
     /// 積まない (`collapsed_groups` と同じ扱い)。
@@ -1862,8 +1863,7 @@ impl AppEvent {
             E::SetTrackVolume { .. } => "音量変更",
             E::SetTrackPan { .. } => "パン変更",
             E::ToggleTrackMute(..) => "ミュート切替",
-            E::ToggleTrackSolo(..) => "ソロ切替",
-            E::ClearAllSolo => "全ソロ解除",
+            E::ToggleTrackSolo(..) | E::SoloKeyTap(..) => "ソロ切替",
             E::SetMasterGain(..) => "マスターゲイン変更",
             E::AddSend { .. } => "センド追加",
             E::RemoveSend { .. } => "センド削除",

@@ -1032,6 +1032,13 @@ impl SongDoc {
         };
     }
 
+    /// 現在 dispatch 中 event の編集を、以前の event の step (`step` = その event の [`Self::event_scope`]) の
+    /// 続きにする (S S の 2 打目)。間に別の編集や undo が挟まっていれば新しい step になる。
+    /// Begin/End bracket の最中は bracket が優先 ([`Self::use_stream_scope`] と同じ)。
+    pub fn rejoin_step(&mut self, step: EditScope) {
+        self.event_scope = self.ambient_gesture().map_or(step, EditScope::Gesture);
+    }
+
     fn alloc_gesture(&mut self) -> u64 {
         let id = self.next_gesture_id;
         self.next_gesture_id += 1;

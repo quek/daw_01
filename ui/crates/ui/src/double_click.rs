@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 
 use crate::input::PointerFrame;
 
+/// ダブルクリックとみなす間隔の既定。app 側の「素早い 2 度押し」(キー等) も同じ長さに揃えるため公開する。
+pub const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
+
 /// 今フレームに成立したダブルクリックの位置。
 pub(crate) struct DoubleClicks {
     /// 2 度目の press。

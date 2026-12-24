@@ -8,6 +8,7 @@ use crate::event_device::DeviceEvent;
 use std::sync::{Arc};
 use common::model::{InstrumentSource, MAX_TRACK_GAIN, SendMode};
 use common::protocol::AudioCommand;
+use daw_ui_core::DOUBLE_CLICK_INTERVAL;
 
 impl AppData {
     pub(crate) fn set_master_gain(&mut self, gain: f32) {
@@ -615,37 +616,52 @@ impl AppData {
         self.send_audio(msg);
     }
 
-    pub(crate) fn toggle_track_solo(&mut self, track_id: u32) {
+    /// 戻り値 = 実際に切り替わったか (トラックが無い / 書き出し中の拒否は false)。
+    pub(crate) fn toggle_track_solo(&mut self, track_id: u32) -> bool {
         let Some(Some(solo)) = self.edit_song(|song| {
             let t = song.tracks.iter_mut().find(|t| t.id == track_id)?;
             t.solo = !t.solo;
             // toggle なので値は必ず変化する → edit_song が epoch を bump (autosave)。
             Some(t.solo)
         }) else {
-            return;
+            return false;
         };
         let msg = AudioCommand::SetTrackSolo { project: self.pk(), track: track_id, solo };
         self.send_audio(msg);
+        true
     }
 
-    /// r.md #146: ソロ中のトラックを全部解除する。1 本もソロでなければ何もしない (undo を積まない)。
-    pub(crate) fn clear_all_solo(&mut self) {
-        if !self.cur.song_doc.song().tracks.iter().any(|t| t.solo) {
-            return;
+    /// `S` キーの 1 打。1 打目は待たずにソロを切り替え、同じトラックへの [`DOUBLE_CLICK_INTERVAL`] 以内の
+    /// 2 打目はエクスクルーシブソロにする。2 打目は 1 打目の undo step に入る (undo 1 回で押す前に戻る)。
+    pub(crate) fn solo_key_tap(&mut self, track_id: u32) {
+        let now = std::time::Instant::now();
+        // 2 打目で消費する (3 打目は新しい 1 打目)。
+        let first = (self.cur.peph.solo_tap.take())
+            .filter(|f| f.track == track_id && now.duration_since(f.at) < DOUBLE_CLICK_INTERVAL);
+        if let Some(first) = first {
+            self.cur.song_doc.rejoin_step(first.step);
+            self.exclusive_solo(track_id);
+        } else if self.toggle_track_solo(track_id) {
+            let step = self.cur.song_doc.event_scope();
+            self.cur.peph.solo_tap = Some(crate::state::SoloTap { track: track_id, at: now, step });
         }
-        let Some(cleared) = self.edit_song(|song| {
-            let mut ids = Vec::new();
-            for t in song.tracks.iter_mut().filter(|t| t.solo) {
-                t.solo = false;
-                ids.push(t.id);
+    }
+
+    /// `track_id` だけをソロにし、他のトラックのソロを全部外す。engine へはフレーム末の `flush_song_sync` が
+    /// 1 回の差し替えで届ける (1 本ずつ送ると、途中のソロの組み合わせが鳴る)。
+    fn exclusive_solo(&mut self, track_id: u32) {
+        self.edit_song_checked(|song| {
+            if song.track_by_id(track_id).is_none() {
+                return false;
             }
-            ids
-        }) else {
-            return;
-        };
-        for track in cleared {
-            self.send_audio(AudioCommand::SetTrackSolo { project: self.pk(), track, solo: false });
-        }
+            let mut changed = false;
+            for t in &mut song.tracks {
+                let solo = t.id == track_id;
+                changed |= t.solo != solo;
+                t.solo = solo;
+            }
+            changed
+        });
     }
 
     pub(crate) fn toggle_track_armed(&mut self, track_id: u32) {

@@ -264,7 +264,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             current_cache_hits: 0,
             current_cache_misses: 0,
             double_click: crate::double_click::DoubleClickTracker::new(
-                std::time::Duration::from_millis(400),
+                crate::double_click::DOUBLE_CLICK_INTERVAL,
                 5.0,
             ),
             secondary_press_pos: None,
@@ -1820,7 +1820,8 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     /// 1 フレームに複数回積まれうる。 [`Self::take_shortcut`] は 1 回しか消費しないので、
     /// 押しっぱなしの適用量が **フレームレート次第で目減りする** (60fps なら repeat の
     /// 一部を取りこぼす)。 nudge のように「届いた回数ぶん適用する」 操作はこちらを使う
-    /// (daw_01 r.md #67)。 非 repeatable な shortcut では戻り値は 0 か 1。
+    /// (daw_01 r.md #67)。 非 repeatable な shortcut でも、1 フレームに
+    /// 2 打入れば 2 を返す。
     pub fn take_shortcut_count(&mut self, name: &'static str) -> usize {
         if self.keyboard_blocked_by_modal() {
             return 0;

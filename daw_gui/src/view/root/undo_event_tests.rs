@@ -155,3 +155,49 @@ fn delete_removes_selected_sections_in_its_own_named_step() {
     undo_keeps_prior_edit(&mut app, before);
     assert_eq!(app.cur.song_doc.song().sections.len(), 1);
 }
+
+fn tap_s(app: &mut AppData, track: u32) {
+    app.cur.peph.arrange_hovered_track = Some(track);
+    press(app, PhysicalKey::Char('S'), Modifiers::empty(), None);
+}
+
+fn soloed(app: &AppData) -> Vec<u32> {
+    app.cur.song_doc.song().tracks.iter().filter(|t| t.solo).map(|t| t.id).collect()
+}
+
+#[test]
+fn double_tap_s_solos_only_that_track_in_one_undo_step() {
+    // 押す前に対象がソロでも、ソロでなくても、結果は同じ。
+    for initially in [vec![1], vec![1, 2]] {
+        let mut app = app_with_two_tracks();
+        app.edit_song(|s| s.tracks.iter_mut().for_each(|t| t.solo = initially.contains(&t.id)));
+        let before = prior_edit(&mut app);
+
+        tap_s(&mut app, 2);
+        tap_s(&mut app, 2);
+
+        assert_eq!(soloed(&app), [2]);
+        assert_one_named_step(&app, before, "ソロ切替");
+        undo_keeps_prior_edit(&mut app, before);
+        assert_eq!(soloed(&app), initially, "undo 1 回で 2 打とも戻る");
+    }
+}
+
+#[test]
+fn separate_s_taps_just_toggle() {
+    let mut app = app_with_two_tracks();
+    // 別のトラックへの 2 打目。
+    tap_s(&mut app, 1);
+    tap_s(&mut app, 2);
+    assert_eq!(soloed(&app), [1, 2]);
+    // 間の空いた 2 打目。
+    let tap = app.cur.peph.solo_tap.as_mut().expect("直前の 1 打");
+    tap.at = tap.at.checked_sub(std::time::Duration::from_secs(1)).unwrap();
+    tap_s(&mut app, 2);
+    assert_eq!(soloed(&app), [1]);
+    // S S の後の 3 打目は新しい 1 打目 = 切替。
+    tap_s(&mut app, 2);
+    assert_eq!(soloed(&app), [2]);
+    tap_s(&mut app, 2);
+    assert!(soloed(&app).is_empty());
+}

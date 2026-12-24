@@ -565,6 +565,8 @@ pub struct ProjectEphemeral {
     /// が毎フレーム更新 (arrangement の `arrange_hovered_track` と同 idiom)。S キーで
     /// マウス直下のストリップを solo するために `dispatch_shortcuts` が読む。
     pub mixer_hovered_track: Option<u32>,
+    /// `S` キーの直前の 1 打 (S S = エクスクルーシブソロの判定、`AppData::solo_key_tap`)。
+    pub solo_tap: Option<SoloTap>,
     /// r.md #129: Mixer 帯の組み込み Comp / EQ のセクションで、いまカーソルが乗っている device id
     /// (常設帯 (GR / カーブ) と開いているセクションの両方)。`Q` がこれを見て、トラックの mute
     /// ではなく **その device の bypass** を切り替える (`handler::bypass_target`)。
@@ -850,6 +852,15 @@ pub struct ProjectEphemeral {
     pub send_picker: Option<SendPickerState>,
     /// r.md #157: コードトラックの帯のポップアップ / 右クリックメニュー / 帯の位置の mirror。
     pub chord_band: crate::state::chord_band::ChordBandEphemeral,
+}
+
+/// ソロを切り替えた `S` キーの 1 打 ([`ProjectEphemeral::solo_tap`])。
+#[derive(Debug, Clone, Copy)]
+pub struct SoloTap {
+    pub track: u32,
+    pub at: std::time::Instant,
+    /// その 1 打の undo step (2 打目が入る先)。
+    pub step: crate::state::EditScope,
 }
 
 /// 改名の入力欄を出す面 ([`InlineRename::surface`])。トラック名と列見出しは 2 か所 (アレンジ / ランチャーの帯と
@@ -1149,6 +1160,7 @@ impl ProjectState {
                 launcher_pane_rect: daw_ui_renderer::Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
                 launcher_grid_rect: daw_ui_renderer::Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
                 mixer_hovered_track: None,
+                solo_tap: None,
                 mixer_hovered_native: None,
                 inspector_hovered_row: None,
                 inspector_hovered_mod: None,

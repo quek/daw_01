@@ -14,6 +14,7 @@ pub mod click;
 pub mod clipboard;
 pub mod color;
 mod double_click;
+pub use double_click::DOUBLE_CLICK_INTERVAL;
 pub mod drag_drop;
 pub mod edit;
 pub mod floating;

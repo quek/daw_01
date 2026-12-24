@@ -899,7 +899,8 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
 
     // ----- Track solo (S): piano roll + arrangement / mixer -----
     // S キーで「マウス直下のトラック」を solo toggle する (mixer / arrangement の
-    // S ボタンと同じ ToggleTrackSolo を発火)。 対象 track は pointer の位置で決まる:
+    // S ボタンと同じ切替)。 同じトラックへの素早い 2 打目 (S S) はエクスクルーシブソロ
+    // (判定は `AppData::solo_key_tap`)。 対象 track は pointer の位置で決まる:
     // - piano roll active (= pointer がエディタの段の上 + クリップのタブ。 audio
     //   editor は MIDI 編集文脈ではないので除外): **編集対象 clip**
     //   (`pianoroll_target_clip` = 新規ノートの所属先・凡例の強調行) の所属 track。
@@ -912,7 +913,9 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     //   同じトラック行を返し、 ruler / master 行 / トラック外は None で no-op。
     //   いずれも選択トラックではなく「カーソルがあるトラック」を solo する。
     // text_input focus 中は gui_01 が単キーを抑制するので rename / 歌詞編集中は発火しない。
-    if ui.take_shortcut("daw.toggle_track_solo") {
+    // 1 フレームに 2 打入っても取りこぼさないよう、届いた回数ぶん流す。
+    let solo_taps = ui.take_shortcut_count("daw.toggle_track_solo");
+    if solo_taps > 0 {
         let target_track_id = if let Some(key) = automation_editor_active {
             // 編集しているレーンのトラック (マスター行はソロが無い)。
             (key.track != common::model::MASTER_TRACK_ID).then_some(key.track)
@@ -931,13 +934,11 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
         };
         if let Some(track_id) = target_track_id {
             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                app.handle_event(AppEvent::ToggleTrackSolo(track_id));
+                for _ in 0..solo_taps {
+                    app.handle_event(AppEvent::SoloKeyTap(track_id));
+                }
             }));
         }
-    }
-    // r.md #146: 全ソロ解除 (カーソル位置に依らない)。
-    if ui.take_shortcut("daw.clear_all_solo") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::ClearAllSolo)));
     }
 
     // ----- Mute (Q) -----
