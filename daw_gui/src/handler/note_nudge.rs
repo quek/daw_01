@@ -187,7 +187,7 @@ impl AppData {
         self.set_note_positions(&entries);
         self.follow_nudged_notes();
         // 重なり解消でノートが消えると番号がずれるので、動かした後の選択から引き直す。
-        let moved: Vec<u32> = self.editable_selected_notes().iter().map(|&(id, ..)| id).collect();
+        let moved = self.selected_note_ids();
         self.audition_nudged_notes(&moved);
     }
 

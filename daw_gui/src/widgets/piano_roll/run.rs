@@ -1339,11 +1339,10 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 NoteDragKind::Move => {
                     let mut deltas: Vec<MoveDelta> = Vec::new();
                     for a in &nd.anchors {
-                        let new_start = (a.start_beat + beat_delta).max(0.0);
                         // M14 Phase 70b / daw_01 #042 follow-up: release commit も `nd.last_alt` を
-                        // 渡して overlay と完全同 helper 経由。 alt で snap 無効も両者一致。
-                        let new_pitch =
-                            apply_pitch_drag_delta(a.pitch, pitch_delta, view, release_alt);
+                        // 渡して overlay / 試聴と完全同 helper 経由。 alt で snap 無効も一致。
+                        let (new_start, _, new_pitch) =
+                            drag_preview_geometry(*a, nd.kind, beat_delta, pitch_delta, min_len, view, release_alt);
                         if (new_start - a.start_beat).abs() > 1e-6 || new_pitch != a.pitch
                         {
                             deltas.push((a.id, a.start_beat, a.pitch, new_start, new_pitch));

@@ -1,6 +1,6 @@
 //! ピアノロールの試聴: 押している鍵盤 / 掴んでいるノートを、前フレームの値と違うときだけ app へ伝える。
 
-use super::geometry::apply_pitch_drag_delta;
+use super::geometry::drag_preview_geometry;
 use super::*;
 use crate::app::{AppData, AppEvent};
 use crate::state::{DragCommit, NoteDragAudition};
@@ -21,11 +21,13 @@ pub(super) fn dragged_notes(
         if click {
             return (a.id, a.start_beat - a.min_start_beat, a.pitch);
         }
-        let start = (a.start_beat + beat_delta).max(0.0) - a.min_start_beat;
-        (a.id, start, apply_pitch_drag_delta(a.pitch, pitch_delta, view, nd.last_alt))
+        let (start, _, pitch) =
+            drag_preview_geometry(*a, nd.kind, beat_delta, pitch_delta, MIN_NOTE_LEN, view, nd.last_alt);
+        (a.id, start - a.min_start_beat, pitch)
     };
-    let (grabbed, rest): (Vec<_>, Vec<_>) = nd.anchors.iter().partition(|a| a.id == nd.grabbed);
-    let notes = grabbed.into_iter().chain(rest).map(place).collect();
+    let is_grabbed = |a: &&NoteDragAnchor| a.id == nd.grabbed;
+    let grabbed = nd.anchors.iter().filter(is_grabbed);
+    let notes = grabbed.chain(nd.anchors.iter().filter(|a| !is_grabbed(a))).map(place).collect();
     let commit = match (click, nd.last_ctrl) {
         (true, _) => DragCommit::InPlace,
         (false, true) => DragCommit::Copy,
@@ -50,7 +52,7 @@ pub(super) fn sync(
     }
     if dragged.as_ref() != rec.drag_audition.as_ref().map(|a| &a.notes) {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.handle_event(AppEvent::NoteDragAudition(dragged.clone()));
+            app.handle_event(AppEvent::NoteDragAudition(dragged));
         }));
     }
 }

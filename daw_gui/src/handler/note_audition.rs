@@ -14,7 +14,9 @@ use common::model::{ClipKey, Note};
 use crate::handler::chord_follow_view::ClipSoundingKeys;
 use crate::state::{AppData, DragAuditionState, DragCommit, HeldPreview, NoteDragAudition};
 
+use super::note_selection::NoteEntry;
 use super::notes::NUDGE_AUDITION_LEN;
+use crate::note_ops::resolve_note_overlaps;
 
 /// 同時に鳴らす鍵盤の上限。engine が 1 ブロックに受けるプレビューは 256 件 (`engine::pipeline::MAX_PREVIEWS`) で、
 /// 溢れると消音ごと捨てられて音が残る。1 回の鳴らし直しは最大でこの 2 倍 (消音 + 発音) なので、2048 フレームの
@@ -23,6 +25,8 @@ const MAX_AUDITION_KEYS: usize = 20;
 
 /// 鳴らす 1 音と velocity。
 type Sound = (HeldPreview, u8);
+/// 解決したノートと、差し替える `(content-local 拍, pitch)`。
+type Entry = NoteEntry<Option<(f64, u8)>>;
 
 impl AppData {
     /// ドラッグで掴んでいるノートの発音を `next` に合わせる (`None` = 離した)。
@@ -32,7 +36,10 @@ impl AppData {
             self.expire_nudge_audition(true);
         }
         let prev = self.cur.recording.drag_audition.take().map(|a| a.held).unwrap_or_default();
-        let sounds = next.as_ref().map(|n| self.drag_audition_sounds(n)).unwrap_or_default();
+        let sounds = next
+            .as_ref()
+            .map(|d| self.audition_sounds(d.notes.iter().map(|&(id, beat, pitch)| (id, Some((beat, pitch)))), d.commit))
+            .unwrap_or_default();
         let held = self.replace_held_previews(prev, &sounds);
         self.cur.recording.drag_audition = next.map(|notes| DragAuditionState { notes, held });
     }
@@ -54,17 +61,12 @@ impl AppData {
     }
 
     /// [`Self::audition_nudged_notes`] が鳴らした試聴音を、期限が来ていれば消音する
-    /// (`on_tick` から毎ティック呼ばれる)。`force` は停止 / 曲差し替え / 終了時の即時消音。
+    /// (`on_tick` から毎ティック呼ばれる)。`force` は曲の差し替えと、ドラッグの試聴を始めるときの即時消音。
     pub(crate) fn expire_nudge_audition(&mut self, force: bool) {
         let now = std::time::Instant::now();
         if let Some((held, _)) = self.cur.recording.nudge_audition.take_if(|(_, due)| force || now >= *due) {
             self.replace_held_previews(held, &[]);
         }
-    }
-
-    /// 掴んでいるノートを今の位置で離したときに鳴る音。
-    fn drag_audition_sounds(&self, drag: &NoteDragAudition) -> Vec<Sound> {
-        self.audition_sounds(drag.notes.iter().map(|&(id, beat, pitch)| (id, Some((beat, pitch)))), drag.commit)
     }
 
     /// ノート `(packed id, 差し替える (content-local 拍, pitch))` が鳴らす音。先頭が主役で、上限で切るときも必ず残す。
@@ -75,61 +77,58 @@ impl AppData {
         commit: DragCommit,
     ) -> Vec<Sound> {
         let shown = self.shown_pianoroll_clips();
-        let song = self.cur.song_doc.song();
-        // クリップごとの、差し替えたノート (local index 付き。ロック中は `None`)。
-        let mut clips: HashMap<ClipKey, Option<Vec<(usize, Note)>>> = HashMap::new();
-        let mut order: Vec<(ClipKey, Note)> = Vec::new();
-        for (id, at) in notes {
-            let Some((key, local)) = Self::decode_note_id_in(&shown, id) else { continue };
-            let Some(placed) = clips
-                .entry(key)
-                .or_insert_with(|| (!self.is_pianoroll_clip_locked_in(&shown, key)).then(Vec::new))
-            else {
-                continue;
-            };
-            let Some(mut note) = song.clip_by_key(key).and_then(|c| song.clip_notes(c).get(local)).cloned() else {
-                continue;
-            };
-            if let Some((beat, pitch)) = at {
-                // 動いていないノートは確定で送られない = Snap on Draw も掛からない。
-                let moved = (beat - note.start_beat).abs() > 1e-6 || pitch != note.pitch;
-                note.start_beat = beat;
-                note.pitch = if moved && commit == DragCommit::Move {
-                    self.drawn_note_pitch(key, beat, pitch)
-                } else {
-                    pitch
-                };
-            }
-            placed.push((local, note.clone()));
-            order.push((key, note));
-        }
-        let keys: HashMap<ClipKey, ClipSoundingKeys<'_>> = clips
-            .iter()
-            .filter_map(|(&key, placed)| Some((key, self.keys_after_drag(key, placed.as_ref()?, commit)?)))
-            .collect();
-
+        let entries = self.resolve_note_entries(&shown, notes);
+        let mut keys: HashMap<ClipKey, Option<ClipSoundingKeys<'_>>> = HashMap::new();
         let mut sounds: Vec<Sound> = Vec::new();
         // コード追従まで解いた (移調の前の) 鍵盤。移調は同じトラックの中で組を変えないので、ここで重複を落とす。
         let mut seen: HashSet<(u32, u8)> = HashSet::new();
-        for (clip, note) in order {
+        for e in &entries {
             if sounds.len() >= MAX_AUDITION_KEYS {
                 break;
             }
-            let track_id = clip.track_id;
-            let Some(followed) = keys.get(&clip).and_then(|k| k.key(&note)) else { continue };
-            if !seen.insert((track_id, followed)) {
+            let clip = shown[e.slot];
+            let Some(note) = self.placed_note(&shown, e, commit) else { continue };
+            let clip_keys = keys.entry(clip).or_insert_with(|| self.keys_after_drag(&shown, clip, &entries, commit));
+            let Some(followed) = clip_keys.as_ref().and_then(|k| k.key(&note)) else { continue };
+            if !seen.insert((clip.track_id, followed)) {
                 continue;
             }
-            if let Some(key) = self.transposed_preview_key(track_id, followed) {
-                sounds.push((HeldPreview { track_id, pitch: note.pitch, key: Some(key) }, note.velocity));
+            if let Some(key) = self.transposed_preview_key(clip.track_id, followed) {
+                let held = HeldPreview { track_id: clip.track_id, pitch: note.pitch, key: Some(key) };
+                sounds.push((held, note.velocity));
             }
         }
         sounds
     }
 
-    /// クリップ `key` のノートを `placed` のとおり確定した後の、鳴る鍵盤の読み口。コード追従は自分の和音を基準に
-    /// 動かすので、追従するトラックでは動かした後のノートで和音を検出し直す。
-    fn keys_after_drag(&self, key: ClipKey, placed: &[(usize, Note)], commit: DragCommit) -> Option<ClipSoundingKeys<'_>> {
+    /// `e` のノートを、確定 (`set_note_positions` / `copy_notes`) が書く形にしたもの。
+    fn placed_note(&self, shown: &[ClipKey], e: &Entry, commit: DragCommit) -> Option<Note> {
+        let song = self.cur.song_doc.song();
+        let mut note = song.clip_notes(song.clip_by_key(shown[e.slot])?).get(e.local)?.clone();
+        let Some((beat, pitch)) = e.payload else { return Some(note) };
+        // 動いていないノートは確定で送られない = Snap on Draw も掛からない。
+        let moved = (beat - note.start_beat).abs() > 1e-6 || pitch != note.pitch;
+        note.start_beat = beat;
+        note.pitch = pitch;
+        match commit {
+            // linked clip で共有するノートの確定は、代表のクリップの位置のスケールで寄せる。
+            DragCommit::Move if moved => note.pitch = self.drawn_note_pitch(shown[e.rep_slot], beat, pitch),
+            // 複製は新しい id = 置いた時点のコードの記録を持たない。
+            DragCommit::Copy => note.id = u32::MAX,
+            DragCommit::Move | DragCommit::InPlace => {}
+        }
+        Some(note)
+    }
+
+    /// `entries` を確定した後の、クリップ `key` の鳴る鍵盤の読み口。コード追従は自分の和音を基準に動かすので、
+    /// 追従するトラックでは確定後のノート (重なり解消込み) で和音を検出し直す。
+    fn keys_after_drag(
+        &self,
+        shown: &[ClipKey],
+        key: ClipKey,
+        entries: &[Entry],
+        commit: DragCommit,
+    ) -> Option<ClipSoundingKeys<'_>> {
         let now = self.clip_sounding_keys(key.track_id, key.clip_id)?;
         if commit == DragCommit::InPlace || !now.is_active() {
             return Some(now);
@@ -137,13 +136,19 @@ impl AppData {
         let song = self.cur.song_doc.song();
         let clip = song.clip_by_key(key)?;
         let mut notes = song.clip_notes(clip).to_vec();
-        for (local, note) in placed {
-            if commit == DragCommit::Copy {
-                notes.push(note.clone());
+        let mut winners = Vec::new();
+        for e in entries.iter().filter(|e| shown[e.slot] == key) {
+            let Some(note) = self.placed_note(shown, e, commit) else { continue };
+            let at = if commit == DragCommit::Copy {
+                notes.push(note);
+                notes.len() - 1
             } else {
-                notes[*local] = note.clone();
-            }
+                notes[e.local] = note;
+                e.local
+            };
+            winners.push(u32::try_from(at).unwrap_or(u32::MAX));
         }
+        resolve_note_overlaps(&mut notes, &winners);
         Some(ClipSoundingKeys::with(song, key.track_id, clip, &notes, &clip.chord_basis.notes))
     }
 

@@ -591,29 +591,40 @@ mod tests {
         assert_eq!(app.preview_key(track_id, 65), Some(64), "演奏入力 (ステップ入力の先が無い) は playhead の Am へ寄る");
     }
 
-    /// 和音を丸ごとドラッグしている間の試聴は、離した後に鳴る音と同じ (自分の和音も動かした後で検出し直す)。
+    /// ドラッグ中の試聴は、離した後に鳴る音と同じ (自分の和音を、重なり解消まで済んだ確定後のノートで検出し直す)。
     #[test]
-    fn drag_audition_sounds_what_the_committed_chord_sounds() {
+    fn drag_audition_sounds_what_the_commit_plays() {
         use crate::state::{DragCommit, NoteDragAudition};
+        // `(動かすノートの index, 先の pitch)`。2 つ目は E を G に重ねる = 和音の G が消える。
+        let cases: [&[(usize, u8)]; 2] = [&[(0, 65), (1, 69), (2, 72)], &[(1, 67)]];
         for mode in [ChordFollow::Parallel, ChordFollow::Narrow] {
-            let mut app = crate::test_support::headless_app();
-            let (track_id, clips) = linked_triads(&mut app, mode);
-            app.set_clip_selection(vec![crate::app::ClipKey { track_id, clip_id: clips[0] }]);
-            let moved: Vec<(u32, f64, u8)> =
-                [65u8, 69, 72].iter().zip(0usize..).map(|(&p, i)| (AppData::pack_note_id(0, i), 0.0, p)).collect();
-            app.set_note_drag_audition(Some(NoteDragAudition { notes: moved.clone(), commit: DragCommit::Move }));
-            let held = &app.cur.recording.drag_audition.as_ref().expect("鳴っている").held;
-            let mut heard: Vec<u8> = held.iter().filter_map(|h| h.key).collect();
-            heard.sort_unstable();
-            app.set_note_positions(&moved);
-            let song = app.cur.song_doc.song();
-            let clip = song.track_by_id(track_id).and_then(|t| t.clip_by_id(clips[0])).expect("clip");
-            let keys = app.clip_sounding_keys(track_id, clips[0]).expect("keys");
-            let mut played: Vec<u8> = song.clip_notes(clip).iter().filter_map(|n| keys.key(n)).collect();
-            played.sort_unstable();
-            assert_eq!(heard, played, "{mode:?}");
-            if mode == ChordFollow::Parallel {
-                assert_ne!(played, vec![65, 69, 72], "前提: 追従で書いた音から動く");
+            for case in cases {
+                for commit in [DragCommit::Move, DragCommit::Copy] {
+                    let mut app = crate::test_support::headless_app();
+                    let (track_id, clips) = linked_triads(&mut app, mode);
+                    // 箱を書き換えて、置いた時点のコードの記録を持たせる (複製は引き継がない)。
+                    app.edit_song(|song| song.place_chord(ChordEvent::new(0.0, 4.0, Chord::new(2, ChordKind::Minor))));
+                    app.set_clip_selection(vec![crate::app::ClipKey { track_id, clip_id: clips[0] }]);
+                    let notes: Vec<(u32, f64, u8)> =
+                        case.iter().map(|&(i, p)| (AppData::pack_note_id(0, i), 0.0, p)).collect();
+                    app.set_note_drag_audition(Some(NoteDragAudition { notes: notes.clone(), commit }));
+                    let held = &app.cur.recording.drag_audition.as_ref().expect("鳴っている").held;
+                    let mut heard: Vec<u8> = held.iter().filter_map(|h| h.key).collect();
+                    heard.sort_unstable();
+                    match commit {
+                        DragCommit::Copy => app.copy_notes(&notes),
+                        _ => app.set_note_positions(&notes),
+                    }
+                    let song = app.cur.song_doc.song();
+                    let clip = song.track_by_id(track_id).and_then(|t| t.clip_by_id(clips[0])).expect("clip");
+                    let keys = app.clip_sounding_keys(track_id, clips[0]).expect("keys");
+                    // 置いた先の高さのノート (= 動いた / 増えたもの) が鳴らす音。
+                    let placed = song.clip_notes(clip).iter().filter(|n| case.iter().any(|&(_, p)| p == n.pitch));
+                    let mut played: Vec<u8> = placed.filter_map(|n| keys.key(n)).collect();
+                    played.sort_unstable();
+                    played.dedup();
+                    assert_eq!(heard, played, "{mode:?} {commit:?} {case:?}");
+                }
             }
         }
     }
