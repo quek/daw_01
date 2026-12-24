@@ -234,6 +234,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                     kind,
                     anchor_mouse: (px, py),
                     anchors,
+                    grabbed: hit_id,
                     last_mouse: (px, py),
                     last_alt: press_alt,
                     last_ctrl: press_ctrl,
@@ -681,15 +682,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 // dist 判定 / delta 計算は両者とも `nd.last_mouse` を真値とする (pointer.pos の
                 // winit-bug 化を上の continuation block で吸収済み)。 click 短縮は pointer.pos
                 // ではなく last_mouse 基準。
-                // 短 click 化 (drag → click 格下げ) の閾値は **mouse jitter を ignore する程度** (4px)。
-                //   - Resize (Left/Right) は常に commit (resize handle 上 click は意味なし)
-                //   - Move + Alt なしのみ jitter 閾値で短 click 化 (click=selection / drag=移動 の区別)
-                //   - Alt 押下中は Move でも閾値 skip (raw 微調整の明示意図)
-                let dist = (nd.last_mouse.0 - nd.anchor_mouse.0).abs()
-                    + (nd.last_mouse.1 - nd.anchor_mouse.1).abs();
-                let is_move = matches!(nd.kind, NoteDragKind::Move);
-                let demote = is_move && !nd.last_alt && dist < 4.0;
-                if demote {
+                if nd.is_click() {
                     (None, pointer.pos.map(|p| (p, nd.last_ctrl, nd.last_shift)))
                 } else {
                     (Some(nd), None)
@@ -722,6 +715,12 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 let pitch_delta = compute_pitch_drag_delta(&nd, view, grid, dy);
                 (nd, beat_delta, pitch_delta)
             });
+
+        // 掴んでいるノートの試聴 (離したフレームは None = 消音)。
+        let dragged_notes = drag_overlay
+            .as_ref()
+            .filter(|_| pointer.primary_pressed)
+            .and_then(|(nd, bd, pd)| audition::dragged_notes(nd, *bd, *pd, view));
 
         // ----- Response 初期値 + hover 計算 -----
         let mut response = PianoRollResponse {
@@ -1661,15 +1660,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             }));
         }
 
-        // gui_01 #055: 鍵盤レーン click のピッチプレビュー。前フレーム値 (recording.preview_note の
-        // pitch) と差分し、変化した frame だけ PreviewPitchChanged を発火。鳴らす track は描画中 clip の track。
-        if response.keyboard_active_pitch != app.cur.recording.preview_note.map(|h| h.pitch) {
-            let track_id = target.track_id;
-            let pitch = response.keyboard_active_pitch;
-            ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                app.handle_event(AppEvent::PreviewPitchChanged { track_id, pitch });
-            }));
-        }
+        audition::sync(app, ui, target.track_id, response.keyboard_active_pitch, dragged_notes);
 
         // ノート paste の配置位置。grid 上のポインタを **clip-local** snapped beat にして毎フレーム
         // mirror。view.start_beat は song-absolute なので clip_origin_beat を引いて clip-local に変換 (grid 外は None)。

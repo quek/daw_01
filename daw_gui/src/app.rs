@@ -531,6 +531,7 @@ impl AppData {
                     .and_then(|p| self.cur.song_doc.song().track_by_id(track_id).map(|t| (t.id, p)));
                 self.set_keyboard_lane_preview(next);
             }
+            AppEvent::NoteDragAudition(next) => self.set_note_drag_audition(next),
             AppEvent::LoopSelectedClipToggle { automation, sections } => {
                 self.loop_selected_clip_toggle(automation, sections);
             }

@@ -338,20 +338,7 @@ impl AppData {
         // Phase 7 B5 (`docs/plan_scale.html` §5.1): Snap on Draw。
         // scale_changes が空なら scale_at が None → unwrap_or で raw pitch
         // 維持 = 機能 OFF と同じ挙動。
-        let pitch = if self.cur.view.snap_on_draw {
-            let clip_start_beat = self
-                .cur.song_doc.song()
-                .clip_by_key(key)
-                .map(common::model::Clip::content_origin_beat)
-                .unwrap_or(0.0);
-            let global_beat = clip_start_beat + start_beat;
-            self.cur.song_doc.song()
-                .scale_at(global_beat)
-                .map(|sc| sc.snap(pitch))
-                .unwrap_or(pitch)
-        } else {
-            pitch
-        };
+        let pitch = self.drawn_note_pitch(key, start_beat, pitch);
         let Some(Some(selected)) = self.edit_song(|song| {
             let content =
                 midi_content_in_clip_mut(song, key)?;
@@ -383,32 +370,30 @@ impl AppData {
         self.cur.view.last_note_duration_beats = duration;
     }
 
+    /// クリップ `key` の content-local 拍 `beat` に `pitch` で置いたノートが実際に取る pitch (Snap on Draw なら
+    /// その位置のスケールへ寄せる)。追加・移動の確定と、ドラッグ中の試聴が同じこれを引く。
+    pub(crate) fn drawn_note_pitch(&self, key: ClipKey, beat: f64, pitch: u8) -> u8 {
+        if !self.cur.view.snap_on_draw {
+            return pitch;
+        }
+        let song_beat = self.clip_start_beat_of(key) + beat.max(0.0);
+        self.cur.song_doc.song().scale_at(song_beat).map_or(pitch, |sc| sc.snap(pitch))
+    }
+
     pub(crate) fn set_note_positions(&mut self, entries: &[(u32, f64, u8)]) {
         // entries の `u32` は packed note id (clip_slot|local index)。所属クリップ
         // ごとに分配し、各クリップ内 local index で位置を書き換える。`beat` は view が既に
         // 各 note の所属クリップ clip-local に戻している (per-note offset)。
-        let snap_on_draw = self.cur.view.snap_on_draw;
         self.for_each_note_clip_group(
             entries.iter().map(|&(id, beat, pitch)| (id, (beat, pitch))),
             |app, slot, r, items| {
                 // Phase 7 B5 (`docs/plan_scale.html` §5.1): Snap on Draw を note 移動
                 // (y-drag で pitch 変更) にも適用。snap 計算は immutable phase で済ませる。
                 // Fold mode のときは widget が既に in-scale pitch を push しているので
-                // idempotent。各 note の所属クリップ (`r`) の start_beat で song-absolute 化する。
-                let clip_start = app.clip_start_beat_of(r);
+                // idempotent。
                 let snapped: Vec<(usize, f64, u8)> = items
                     .iter()
-                    .map(|&(local, (beat, pitch))| {
-                        let new_pitch = if snap_on_draw {
-                            app.cur.song_doc.song()
-                                .scale_at(clip_start + beat.max(0.0))
-                                .map(|sc| sc.snap(pitch))
-                                .unwrap_or(pitch)
-                        } else {
-                            pitch
-                        };
-                        (local, beat, new_pitch)
-                    })
+                    .map(|&(local, (beat, pitch))| (local, beat, app.drawn_note_pitch(r, beat, pitch)))
                     .collect();
                 // 移動した note を勝者として重なり解消。既存選択 (packed) を
                 // edit_clip_notes が当該クリップ分だけ remap で追従させる。

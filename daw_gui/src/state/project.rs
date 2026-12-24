@@ -1031,6 +1031,7 @@ impl ProjectState {
                 last_sent_recording_lanes: std::collections::HashSet::new(),
                 preview_note: None,
                 nudge_audition: None,
+                drag_audition: None,
                 step_cursor_beat: 0.0,
                 step_size_beats: DEFAULT_NOTE_DURATION,
                 snap_live_input: false,

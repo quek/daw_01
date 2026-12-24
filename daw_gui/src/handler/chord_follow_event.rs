@@ -591,6 +591,33 @@ mod tests {
         assert_eq!(app.preview_key(track_id, 65), Some(64), "演奏入力 (ステップ入力の先が無い) は playhead の Am へ寄る");
     }
 
+    /// 和音を丸ごとドラッグしている間の試聴は、離した後に鳴る音と同じ (自分の和音も動かした後で検出し直す)。
+    #[test]
+    fn drag_audition_sounds_what_the_committed_chord_sounds() {
+        use crate::state::{DragCommit, NoteDragAudition};
+        for mode in [ChordFollow::Parallel, ChordFollow::Narrow] {
+            let mut app = crate::test_support::headless_app();
+            let (track_id, clips) = linked_triads(&mut app, mode);
+            app.set_clip_selection(vec![crate::app::ClipKey { track_id, clip_id: clips[0] }]);
+            let moved: Vec<(u32, f64, u8)> =
+                [65u8, 69, 72].iter().zip(0usize..).map(|(&p, i)| (AppData::pack_note_id(0, i), 0.0, p)).collect();
+            app.set_note_drag_audition(Some(NoteDragAudition { notes: moved.clone(), commit: DragCommit::Move }));
+            let held = &app.cur.recording.drag_audition.as_ref().expect("鳴っている").held;
+            let mut heard: Vec<u8> = held.iter().filter_map(|h| h.key).collect();
+            heard.sort_unstable();
+            app.set_note_positions(&moved);
+            let song = app.cur.song_doc.song();
+            let clip = song.track_by_id(track_id).and_then(|t| t.clip_by_id(clips[0])).expect("clip");
+            let keys = app.clip_sounding_keys(track_id, clips[0]).expect("keys");
+            let mut played: Vec<u8> = song.clip_notes(clip).iter().filter_map(|n| keys.key(n)).collect();
+            played.sort_unstable();
+            assert_eq!(heard, played, "{mode:?}");
+            if mode == ChordFollow::Parallel {
+                assert_ne!(played, vec![65, 69, 72], "前提: 追従で書いた音から動く");
+            }
+        }
+    }
+
     /// r.md #159 Q2: ステップ入力では、モニターで聴く音 = 書く音 = 再生の音 (MIDI 入力でも仮想鍵盤でも): モニターも
     /// playhead ではなく書く位置 (カーソル) のコードへ寄せる。セルへのステップ入力は 3 つとも弾いた音。
     #[test]

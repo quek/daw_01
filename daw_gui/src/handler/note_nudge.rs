@@ -1,5 +1,5 @@
 //! handler::note_nudge — r.md #67: カーソルキーによるノート編集 (移動 / 伸縮 / 音程) と、
-//! ナッジ後の追従スクロール・試聴。
+//! ナッジ後の追従スクロール (試聴は `handler/note_audition.rs`)。
 //!
 //! `handler/notes.rs` から切り出した `impl AppData` メソッド群 (挙動は元と同一、不変条件 9 の
 //! サイズ budget)。
@@ -8,8 +8,6 @@ use crate::app_types::*;
 use crate::event::*;
 
 use common::model::MIN_NOTE_LEN_BEATS;
-
-use super::notes::NUDGE_AUDITION_LEN;
 
 impl AppData {
     /// カーソルキー 1 押しが動かす拍数。
@@ -188,7 +186,9 @@ impl AppData {
         self.cur.song_doc.use_stream_scope(StreamGesture::NoteNudgeMove);
         self.set_note_positions(&entries);
         self.follow_nudged_notes();
-        self.audition_anchor_note();
+        // 重なり解消でノートが消えると番号がずれるので、動かした後の選択から引き直す。
+        let moved: Vec<u32> = self.editable_selected_notes().iter().map(|&(id, ..)| id).collect();
+        self.audition_nudged_notes(&moved);
     }
 
     /// 動かした選択が画面外へ出たらピアノロールをスクロールして追う。
@@ -251,59 +251,5 @@ impl AppData {
             .and_then(|t| t.clip_by_id(r.clip_id))?;
         let n = self.cur.song_doc.song().clip_notes(clip).get(local)?;
         Some((r, n.clone()))
-    }
-
-    /// 音程が変わったとき、アンカーの 1 音を短く鳴らす (Cubase の Acoustic Feedback 相当)。
-    ///
-    /// 鍵盤レーンのプレビュー (`recording.preview_note`) は **押している間ずっと鳴らす**
-    /// held-value なので流用できない (widget が毎フレーム差分して即 note-off を送ってしまう)。
-    /// こちらは時間で自動消音する one-shot として別枠で持ち、`on_tick` が消音する。
-    ///
-    /// 実際に pitch が変わったときだけ発音する = 端で止まっているときや、
-    /// キーリピートで同じ音に留まるときは鳴らさない (「押しっぱなしで連打」 を防ぐ)。
-    fn audition_anchor_note(&mut self) {
-        let Some((r, note)) = self.anchor_selected_note() else {
-            return;
-        };
-        let pitch = note.pitch;
-        // 鳴らすのは **そのノート自身のトラック** の音源 (複数クリップ表示では対象クリップと
-        // 別トラックのノートを掴んでいることがある)。
-        let Some(track_id) = self
-            .cur.song_doc
-            .song()
-            .track_by_id(r.track_id)
-            .map(|t| t.id)
-        else {
-            return;
-        };
-        if let Some((prev, _)) = self.cur.recording.nudge_audition {
-            if prev.track_id == track_id && prev.pitch == pitch {
-                return; // 同じ音のまま = 鳴らし直さない
-            }
-            self.release_held_preview(prev);
-        }
-        // r.md #130 / #157: 鳴らすのはノートの位置のコードへの追従 + 移調込みの鍵盤 (演奏入力と違い playhead の
-        // コードには寄せない)。消音用に送った鍵盤を控える。
-        let key = self.note_preview_key(track_id, r.clip_id, &note);
-        if let Some(k) = key {
-            self.send_preview_key_on(track_id, k, PREVIEW_VELOCITY);
-        }
-        self.cur.recording.nudge_audition = Some((
-            crate::state::HeldPreview { track_id, pitch, key },
-            std::time::Instant::now() + NUDGE_AUDITION_LEN,
-        ));
-    }
-
-    /// [`Self::audition_anchor_note`] が鳴らした試聴音を、期限が来ていれば消音する
-    /// (`on_tick` から毎ティック呼ばれる)。`force` は停止 / 曲差し替え / 終了時の即時消音。
-    pub(crate) fn expire_nudge_audition(&mut self, force: bool) {
-        let Some((held, due)) = self.cur.recording.nudge_audition else {
-            return;
-        };
-        if !force && std::time::Instant::now() < due {
-            return;
-        }
-        self.cur.recording.nudge_audition = None;
-        self.release_held_preview(held);
     }
 }

@@ -44,6 +44,7 @@ use crate::widgets::ruler_ops::{
 use crate::widgets::time_grid::{BarBeatGridStyle, GridLines, TimeGridExt, TimeRulerStyle};
 
 pub(crate) mod view_build;
+mod audition;
 mod cancel;
 mod chord_strip;
 mod draw;
@@ -985,6 +986,8 @@ struct NoteDragSession {
     /// drag 開始時のマウス位置 (screen)。
     anchor_mouse: (f32, f32),
     anchors: Vec<NoteDragAnchor>,
+    /// 掴んだノート (`anchors` のどれか)。試聴の主役 (上限で切るときも残す)。
+    grabbed: NoteId,
     /// drag 中の最終 pointer 位置 (M9 Phase 60、 arrangement.rs と同パターン)。
     /// winit は release frame で `pointer.pos` を press 位置に戻すことがあり、 そのまま delta
     /// 計算すると beat_delta = 0 で commit されない / 「元に戻る」 ように見える bug への対策。
@@ -1005,6 +1008,17 @@ struct NoteDragSession {
     /// 短 click 格下げ時の選択 modifier (Shift = 範囲選択) を release frame の生読みに
     /// 依存せず確定させる (arrangement の `ClipDragSession.last_shift` と同 idiom)。
     last_shift: bool,
+}
+
+impl NoteDragSession {
+    /// いま離したら移動ではなく click (選択) になるか。閾値は **mouse jitter を ignore する程度** (4px)。
+    ///   - Resize (Left/Right) は常に commit (resize handle 上 click は意味なし)
+    ///   - Move + Alt なしのみ jitter 閾値で短 click 化 (click=selection / drag=移動 の区別)
+    ///   - Alt 押下中は Move でも閾値 skip (raw 微調整の明示意図)
+    fn is_click(&self) -> bool {
+        let dist = (self.last_mouse.0 - self.anchor_mouse.0).abs() + (self.last_mouse.1 - self.anchor_mouse.1).abs();
+        matches!(self.kind, NoteDragKind::Move) && !self.last_alt && dist < 4.0
+    }
 }
 
 /// 空白ダブルクリック作成で「ドラッグした」と判定する左右いずれかの最小移動量 (px)。

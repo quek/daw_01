@@ -237,6 +237,81 @@ fn note_center_drag_moves_note() {
     assert_eq!(notes[0].pitch, 60, "pitch 不変 (水平移動)");
 }
 
+/// 送られた試聴の `(on か, track, 鍵盤)`。
+fn previews(rx: &mut UnboundedReceiver<AudioCommand>) -> Vec<(bool, u32, u8)> {
+    std::iter::from_fn(|| rx.try_recv().ok())
+        .filter_map(|c| match c {
+            AudioCommand::PreviewNoteOn { track_id, pitch, .. } => Some((true, track_id, pitch)),
+            AudioCommand::PreviewNoteOff { track_id, pitch, .. } => Some((false, track_id, pitch)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 選んだノートを掴んでいる間は全部が鳴り、高さが変わったときだけ鳴らし直し、離すと全部止まる。
+#[test]
+fn 掴んでいるノートがドラッグ中に全部鳴る() {
+    let (mut app, mut audio, _p) = build_app();
+    setup_clip(&mut app, 1, 10, vec![mk_note(64, 2.0, 1.0, 100), mk_note(60, 2.0, 1.0, 100)]);
+    app.handle_event(daw_gui::app::AppEvent::SetNoteSelection(vec![0, 1]));
+    let mut host = UiHost::<AppData>::no_redraw();
+    previews(&mut audio);
+    drive_pointer(&mut host, &mut app, press(216.0, pitch_y(60), no_mods()));
+    assert_eq!(previews(&mut audio), vec![(true, 1, 64), (true, 1, 60)]);
+    drive_pointer(&mut host, &mut app, hold(280.0, pitch_y(60), no_mods()));
+    assert_eq!(previews(&mut audio), vec![], "横に動かしただけでは鳴り直さない");
+    drive_pointer(&mut host, &mut app, hold(280.0, pitch_y(62), no_mods()));
+    let mut got = previews(&mut audio);
+    got.sort_unstable();
+    assert_eq!(got, vec![(false, 1, 60), (false, 1, 64), (true, 1, 62), (true, 1, 66)]);
+    drive_pointer(&mut host, &mut app, release(280.0, pitch_y(62), no_mods()));
+    let mut got = previews(&mut audio);
+    got.sort_unstable();
+    assert_eq!(got, vec![(false, 1, 62), (false, 1, 66)]);
+    let mut pitches: Vec<u8> = clip_notes(&app, 1, 10).iter().map(|n| n.pitch).collect();
+    pitches.sort_unstable();
+    assert_eq!(pitches, vec![62, 66], "鳴った高さで確定する");
+}
+
+/// ↑ で動かしたときも選んだノートが全部鳴る。
+#[test]
+fn カーソルキーで動かしたノートが全部鳴る() {
+    let (mut app, mut audio, _p) = build_app();
+    setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 100), mk_note(64, 2.0, 1.0, 100), mk_note(67, 4.0, 1.0, 100)]);
+    app.handle_event(daw_gui::app::AppEvent::SetNoteSelection(vec![0, 1, 2]));
+    previews(&mut audio);
+    let up = || daw_gui::app::AppEvent::NudgeSelectedNotePitch { octave: false, steps: 1 };
+    app.handle_event(up());
+    let mut got = previews(&mut audio);
+    got.sort_unstable();
+    assert_eq!(got, vec![(true, 1, 61), (true, 1, 65), (true, 1, 68)]);
+    app.handle_event(up());
+    let got = previews(&mut audio);
+    assert_eq!(got.iter().filter(|p| !p.0).count(), 3, "前の音は全部止める");
+    assert_eq!(got.iter().filter(|p| p.0).count(), 3);
+}
+
+/// Esc でドラッグをやめたら音も止まり、ボタンを押したままでも鳴り直さない。長さのドラッグは鳴らさない。
+#[test]
+fn ドラッグの試聴は_esc_で止まり長さの変更では鳴らない() {
+    let (mut app, mut audio, _p) = build_app();
+    setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 100)]);
+    let mut host = UiHost::<AppData>::no_redraw();
+    let y = pitch_y(60);
+    previews(&mut audio);
+    drive_pointer(&mut host, &mut app, press(216.0, y, no_mods()));
+    let mut esc = pointer_input(hold(216.0, y, no_mods()));
+    esc.keyboard = vec![key(PhysicalKey::Escape)];
+    drive(&mut host, &mut app, esc);
+    drive_pointer(&mut host, &mut app, hold(216.0, y, no_mods()));
+    assert_eq!(previews(&mut audio), vec![(true, 1, 60), (false, 1, 60)]);
+    drive_pointer(&mut host, &mut app, release(216.0, y, no_mods()));
+    drive_pointer(&mut host, &mut app, press(247.0, y, no_mods()));
+    drive_pointer(&mut host, &mut app, hold(311.0, y, no_mods()));
+    drive_pointer(&mut host, &mut app, release(311.0, y, no_mods()));
+    assert_eq!(previews(&mut audio), vec![]);
+}
+
 #[test]
 fn note_right_edge_drag_resizes() {
     let (mut app, _a, _p) = build_app();

@@ -156,6 +156,9 @@ pub enum AppEvent {
     /// `pitch` は今フレームの押下 pitch (`None` = release / 鍵盤外)。 handler が前回
     /// `preview_note` と差分して note-on/off IPC を送る。 Undo 対象外。
     PreviewPitchChanged { track_id: u32, pitch: Option<u8> },
+    /// ピアノロールで掴んでいるノートの試聴。値が変わったフレームだけ widget が送る (`None` = 離した)。
+    /// Undo 対象外。
+    NoteDragAudition(Option<crate::state::NoteDragAudition>),
     /// gui_01 #018 (M14 Phase 64) / r.md #163: piano_roll 下段のレーン (ベロシティ / 発音確率) の drag で
     /// 1 batch 更新。表示中の note (**packed note id**) を `(id, 値)` で一括書き換え。1 drag = 1 Undo step。
     SetNoteLaneValues { lane: common::model::PianoRollLane, values: Vec<(u32, u8)> },

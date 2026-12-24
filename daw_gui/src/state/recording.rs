@@ -37,6 +37,32 @@ pub struct HeldPreview {
     pub key: Option<u8>,
 }
 
+/// ピアノロールで掴んで動かしているノート (試聴用、`AppEvent::NoteDragAudition`)。
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoteDragAudition {
+    /// `(packed note id, content-local の開始拍, pitch)`。拍と pitch は離したときに確定する値。先頭が掴んだノート。
+    pub notes: Vec<(u32, f64, u8)>,
+    pub commit: DragCommit,
+}
+
+/// ノートのドラッグをいま離すと何が起きるか。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DragCommit {
+    /// 何も動かない (click)。
+    InPlace,
+    /// 移動 (Snap on Draw が掛かる)。
+    Move,
+    /// 複製 (Ctrl)。元のノートは残り、Snap on Draw は掛からない。
+    Copy,
+}
+
+/// [`NoteDragAudition`] と、それで鳴らしている音。
+#[derive(Debug, Clone, PartialEq)]
+pub struct DragAuditionState {
+    pub notes: NoteDragAudition,
+    pub held: Vec<HeldPreview>,
+}
+
 pub struct RecordingState {
     /// Phase 4 (`docs/plan_automation.md` §6): automation recording mode。
     /// transport bar の 4 way toggle (Read / Touch / Latch / Write) で切替。
@@ -154,7 +180,9 @@ pub struct RecordingState {
     /// キー操作由来の発音を載せると 1 フレームで消えてしまう。 こちらは時間で自動消音する
     /// one-shot (`AppData::expire_nudge_audition` が `on_tick` から回収)。
     /// session-only / Undo 対象外。
-    pub nudge_audition: Option<(HeldPreview, std::time::Instant)>,
+    pub nudge_audition: Option<(Vec<HeldPreview>, std::time::Instant)>,
+    /// ピアノロールで掴んでいるノートの発音 (`handler::note_audition`)。session-only / Undo 対象外。
+    pub drag_audition: Option<DragAuditionState>,
 
     pub step_cursor_beat: f64,
     pub step_size_beats: f64,

@@ -7,7 +7,7 @@
 //! - 演奏プレビュー (MIDI 入力モニター / 仮想鍵盤 / 鍵盤レーン) が鳴らす鍵盤 ([`AppData::preview_key`]。弾いた音が
 //!   行く先のコードへ寄せる — 録音とモニターだけなら playhead、ステップ入力の先ならカーソル、セルなら寄せない:
 //!   [`AppData::live_input_landing`])、MIDI Capture の試聴 (置く位置が決まっていないので移調だけ)、既にあるノートの
-//!   試聴 (ナッジ) が鳴らす鍵盤 ([`AppData::note_preview_key`]、ノートの位置のコード)。**台帳には送った鍵盤を持つ**
+//!   試聴 (ナッジ) が鳴らす鍵盤 (`handler::note_audition`、ノートの位置のコード)。**台帳には送った鍵盤を持つ**
 //!   — 生の pitch を持って消音時に移調し直すと、押している間に移調が変わったとき別の鍵盤を止めにいく。
 //! - ヘッダの「追従しない」印 ([`AppData::track_shows_no_transpose_mark`])
 
@@ -127,20 +127,6 @@ impl AppData {
         common::chord_follow::TrackChordFollow::of(song, track_id).live_key(pitch, song_beat)
     }
 
-    /// 既にあるノート (トラック `track_id` のクリップ `clip_id` の `note`) の試聴で **いま鳴らす鍵盤**: ノートの位置の
-    /// コードへの追従 (ピアノロールの薄い枠と同じ [`ClipSoundingKeys`]) + 移調。演奏入力の [`Self::preview_key`]
-    /// (playhead のコードへ寄せる) とは別の口 — 書いてあるノートはその位置で鳴る音を聴かせる。ランチャーのセルの
-    /// ノートは曲の位置を持たないので書いた音 (+ 移調)。
-    ///
-    /// [`ClipSoundingKeys`]: crate::handler::chord_follow_view::ClipSoundingKeys
-    pub(crate) fn note_preview_key(&self, track_id: u32, clip_id: u32, note: &common::model::Note) -> Option<u8> {
-        let followed = match self.clip_sounding_keys(track_id, clip_id) {
-            Some(keys) => keys.key(note)?,
-            None => note.pitch,
-        };
-        self.transposed_preview_key(track_id, followed)
-    }
-
     /// [`Self::preview_key`] の **移調だけ** (コードへの追従なし)。コードの試聴 (r.md #157 Q7) は書いた音で鳴らすので
     /// こちらを使う。
     pub(crate) fn transposed_preview_key(&self, track_id: u32, pitch: u8) -> Option<u8> {
@@ -168,7 +154,7 @@ impl AppData {
         Some(key)
     }
 
-    /// 解いた鍵盤 `key` をそのまま鳴らす ([`Self::send_preview_on`] / 既にあるノートの試聴 [`Self::note_preview_key`])。
+    /// 解いた鍵盤 `key` をそのまま鳴らす ([`Self::send_preview_on`] / 既にあるノートの試聴 `handler::note_audition`)。
     pub(crate) fn send_preview_key_on(&self, track_id: u32, key: u8, velocity: u8) {
         // VOICEVOX のトラックは、その高さの 1 音を先に用意させる (歌声は合成済みのノートしか持たない)。
         self.prepare_vocal_key_preview(track_id, key);

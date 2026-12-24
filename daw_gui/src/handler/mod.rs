@@ -29,6 +29,7 @@ pub mod chord_follow_view;
 pub mod chord_tool_event;
 /// r.md #157: コードの試聴 (試聴トラックへ voicing どおりのプレビュー音)。
 pub mod chord_audition;
+pub mod note_audition;
 /// r.md #157: オーディオ音源からのコード検出の発注と回収。
 pub mod chord_audio;
 /// r.md #157: MIDI 鍵盤で弾いた和音をコードに (帯の録音 / Instrument Input)。
