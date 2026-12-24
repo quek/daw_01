@@ -9,23 +9,32 @@
 //!
 //! `Ui::modal` + `button_at_clicked` パターン (recovery_modal と同形)。
 //! Esc / 外クリック / ✕ ボタンはすべて `DirtyGuardCancel` を発火し、
-//! 操作を取りやめる。
+//! 操作を取りやめる。 Y = 保存して続行、 N = 保存せず続行 (キーは `shortcuts::SHORTCUTS` が正本)。
 
 use daw_ui_core::{Edit, ModalStyle, Ui};
 use daw_ui_platform::PhysicalSize;
 use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent, DirtyGuardAction};
+use crate::view::shortcuts::{CONFIRM_NO, CONFIRM_YES, shortcut_hint};
 
 const PANEL_W: f32 = 460.0;
 const PANEL_H: f32 = 176.0;
 const PAD: f32 = 16.0;
 const TITLE_H: f32 = 28.0;
 const BTN_H: f32 = 28.0;
-/// 「保存して終了」「保存して続行」 は長いので幅広に。 他 2 つは同幅。
-const BTN_SAVE_W: f32 = 136.0;
-const BTN_W: f32 = 116.0;
+/// 「保存して〜 (Y)」「保存せず〜 (N)」 は長いので幅広に。
+const BTN_ANSWER_W: f32 = 152.0;
+const BTN_CANCEL_W: f32 = 108.0;
 const BTN_GAP: f32 = 8.0;
+
+/// ボタンの文言に、同じ答えを選べるキーを添える。
+fn with_key(label: &str, shortcut: &str) -> String {
+    match shortcut_hint(shortcut) {
+        Some(key) => format!("{label} ({key})"),
+        None => label.to_string(),
+    }
+}
 
 pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
     let Some(action) = app.ui_ephemeral.dirty_guard.as_ref() else {
@@ -51,8 +60,8 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
         DirtyGuardAction::Quit(_) => "終了する前に保存しますか？",
         DirtyGuardAction::CloseTabs(_) => "タブを閉じる前に保存しますか？",
     };
-    let save_label = format!("保存して{verb}");
-    let discard_label = format!("保存せず{verb}");
+    let save_label = with_key(&format!("保存して{verb}"), CONFIRM_YES);
+    let discard_label = with_key(&format!("保存せず{verb}"), CONFIRM_NO);
 
     // 表示用プロジェクト名 (未保存新規は "Untitled")。 = いま破棄しようとしている
     // (未保存変更を持つ) プロジェクト。
@@ -103,15 +112,16 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
             // ボタン行 (下部、 右寄せ)。 左から「保存して〜」「保存せず〜」
             // 「キャンセル」。 主要操作 (保存) を左端に置く。
             let btn_y = panel.y + panel.h - PAD - BTN_H;
-            let cancel_x = panel.x + panel.w - PAD - BTN_W;
-            let discard_x = cancel_x - BTN_GAP - BTN_W;
-            let save_x = discard_x - BTN_GAP - BTN_SAVE_W;
+            let cancel_x = panel.x + panel.w - PAD - BTN_CANCEL_W;
+            let discard_x = cancel_x - BTN_GAP - BTN_ANSWER_W;
+            let save_x = discard_x - BTN_GAP - BTN_ANSWER_W;
 
             if ui.button_at_clicked(
                 "dg_save",
                 &save_label,
-                Rect { x: save_x, y: btn_y, w: BTN_SAVE_W, h: BTN_H },
-            ) {
+                Rect { x: save_x, y: btn_y, w: BTN_ANSWER_W, h: BTN_H },
+            ) || ui.take_shortcut(CONFIRM_YES)
+            {
                 // **ここで `close_modal` を呼ばない。** 呼ぶと `Ui::modal` の close 検出が
                 // 同じフレームに `on_close` (= `DirtyGuardCancel`) を積み、それが
                 // **この edit の後** に走る。終了シーケンスの「保存せず終了」は次の未保存タブの
@@ -127,8 +137,9 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
             if ui.button_at_clicked(
                 "dg_discard",
                 &discard_label,
-                Rect { x: discard_x, y: btn_y, w: BTN_W, h: BTN_H },
-            ) {
+                Rect { x: discard_x, y: btn_y, w: BTN_ANSWER_W, h: BTN_H },
+            ) || ui.take_shortcut(CONFIRM_NO)
+            {
                 // `close_modal` は呼ばない (上の理由。閉じるのは状態が SSoT)。
                 ui.push_edit(Edit::mutate(|app: &mut AppData| {
                     app.handle_event(AppEvent::DirtyGuardDiscard)
@@ -138,7 +149,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
             if ui.button_at_clicked(
                 "dg_cancel",
                 "キャンセル",
-                Rect { x: cancel_x, y: btn_y, w: BTN_W, h: BTN_H },
+                Rect { x: cancel_x, y: btn_y, w: BTN_CANCEL_W, h: BTN_H },
             ) {
                 // `close_modal` は呼ばない (上の理由。閉じるのは状態が SSoT)。
                 ui.push_edit(Edit::mutate(|app: &mut AppData| {

@@ -98,6 +98,11 @@ pub struct ShortcutDef {
 /// モーダルを開いている間は背後の面が `take_shortcut` で取れない (daw-ui の guard) ので、取り合いにはならない。
 pub const ENTER: &str = "enter";
 
+/// 保存の確認に「はい」(保存する) と答えるキーの shortcut 名。
+pub const CONFIRM_YES: &str = "daw.confirm_yes";
+/// 保存の確認に「いいえ」(保存しない) と答えるキーの shortcut 名。
+pub const CONFIRM_NO: &str = "daw.confirm_no";
+
 /// 全キーボードショートカット。カテゴリ順 = 一覧の表示順。
 ///
 /// ここに 1 行足すだけで「キー登録」と「F1 一覧」の両方に反映される。
@@ -121,6 +126,9 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     //   あるときだけ text_input へ譲る理由が無い。
     // - `repeatable`: 終了は離散コマンド。押しっぱなしで連発する意味が無い。
     ShortcutDef { name: "quit", keys: &["Ctrl+Q"], category: ShortcutCategory::File, description: "終了", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    // 保存の確認 (`dirty_guard_modal`) だけが取る。
+    ShortcutDef { name: CONFIRM_YES, keys: &["Y"], category: ShortcutCategory::File, description: "保存の確認: 保存して閉じる / 終了", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    ShortcutDef { name: CONFIRM_NO, keys: &["N"], category: ShortcutCategory::File, description: "保存の確認: 保存せず閉じる / 終了", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     // ----- 編集 -----
     ShortcutDef { name: "undo", keys: &["Ctrl+Z"], category: ShortcutCategory::Edit, description: "元に戻す", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "redo", keys: &["Ctrl+Shift+Z", "Ctrl+Y"], category: ShortcutCategory::Edit, description: "やり直し", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
