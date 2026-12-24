@@ -1,9 +1,10 @@
 ---
 name: review
 description: |
-  変更箇所のリアルタイム安全性・パフォーマンス・セキュリティレビューを行い、問題を修正する。
+  変更箇所のリアルタイム安全性・パフォーマンス・セキュリティのレビューと、`/simplify`
+  (重複・単純化・効率・修正の深さ) を行い、問題を修正する。
   commit の前に回す (`/implement` の「commit まで」から呼ぶ。明示的に `/review` でも呼べる)。
-allowed-tools: Read, Grep, Glob, Edit, Bash(git diff *), Bash(git ls-files *), Bash(make clippy), Bash(make arch-lint), Bash(cargo check -p *), Bash(cargo clippy -p *), Bash(cargo test -p *), Agent
+allowed-tools: Read, Grep, Glob, Edit, Bash(git diff *), Bash(git ls-files *), Bash(make clippy), Bash(make arch-lint), Bash(cargo check -p *), Bash(cargo clippy -p *), Bash(cargo test -p *), Agent, Skill(simplify)
 ---
 
 # 変更のレビュー (daw_01)
@@ -25,7 +26,8 @@ git ls-files --others --exclude-standard     # まだ add していない新規�
 
 読むのは、変更を書いた文脈を持たない subagent 1 体にやらせる (書いた本人は自分の意図で読み補ってしまう)。
 渡すのは変更 (diff と上の新規ファイル) と下の観点だけにし、見つけたものは件数を絞らず重要度と確信度を付けて
-全部返させる。返ってきた指摘は、本番の経路で実際に起きるかを自分で確かめてから直す。
+全部返させる。**同じターンで Skill から `/simplify` も回す** (重複・単純化・効率・修正の深さは観点が別なので、
+上の subagent に混ぜて済ませない。差分が小さくても省かない)。返ってきた指摘は、両方が揃ってから、本番の経路で実際に起きるかを自分で確かめてから直す。
 
 **再生スレッドに至る経路** (`daw_audio/src` の CPAL callback と worker、そこから呼ばれる `common/src` の関数、
 `daw_plugin_host/src` の `process()` に至る経路) を含むなら:
@@ -70,7 +72,7 @@ git ls-files --others --exclude-standard     # まだ add していない新規�
 
 ### 4. 報告
 
-直した内容を箇条書きで報告する。問題がなければ「問題なし」。
+直した内容を、レビューと `/simplify` に分けて箇条書きで報告する。問題がなければ「問題なし」。
 
 ## 対象外
 
