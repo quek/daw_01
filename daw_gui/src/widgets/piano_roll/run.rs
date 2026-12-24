@@ -269,10 +269,15 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             && pointer.primary_just_pressed
             && vel_h > 0.0
             && ui.widget_state::<PianoRollState>(wid).note_drag.is_none()
-            && let Some(at) = pointer.pos.filter(|&(px, py)| vel_area.contains(px, py))
+            && let Some(at) = pointer.pos.filter(|&(px, py)| lane.outer().contains(px, py))
             && let Some(session) = lane.press(visible, notes, selected, view, style, at, IdStamp::of(app, &shown))
         {
-            ui.widget_state::<PianoRollState>(wid).lane_drag = Some(session);
+            // ダブルクリックは既定値に戻すだけで、drag は始めない。
+            if ui.take_double_click_press_in_rect(lane.outer()).is_some() {
+                lane.reset(ui, &session);
+            } else {
+                ui.widget_state::<PianoRollState>(wid).lane_drag = Some(session);
+            }
         }
 
         // ----- drag continue (描画用 delta を計算) + release 検出 -----
@@ -988,7 +993,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         let drag_overlay_min_len: f64 = drag_min_len(view, drag_overlay_alt, zoom_x_px_per_beat);
         // (M14 Phase 64 / daw_01 #018) レーン drag preview: drag 中なら target の柱を current pointer.y →
         // 絶対値で描画 override。 None のときはノートの値で通常描画。
-        let lane_drag_overlay = lane_drag_session.as_ref().map(|d| lane.preview(d, style.velocity_head_radius_px));
+        let lane_drag_overlay = lane_drag_session.as_ref().and_then(|d| lane.preview(d, style.velocity_head_radius_px));
 
         // (M14 Phase 69 / daw_01 #041) loop drag overlay の preview range も snap 適用済
         // (commit と同一値で確定、 release 時の「カクッ」 ずれを回避)。 alt は session の `last_alt`
@@ -1212,6 +1217,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         });
         chord_strip::draw(app, ui, chord_lane, kbd.x, view);
         lane::draw_switch(ui, lane_switch, lane.kind);
+        lane.draw_readout(ui, lane_drag_session.as_ref(), style.velocity_head_radius_px);
 
         // ----- shortcut: Insert (note 追加) / Delete (selected 削除) -----
         // M14 Phase 59: editing_mode 中は global shortcut が typing_focus で抑制される

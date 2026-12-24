@@ -594,6 +594,57 @@ fn velocity_lane_drag_sets_velocity() {
     assert!(vel > 100, "velocity が上がる (40 → ~116): got {vel}");
 }
 
+/// 表示の先頭のノートの頭は、レーンの左の余白へはみ出して丸ごと見え、はみ出した側も掴める。
+#[test]
+fn velocity_lane_shows_and_grabs_the_whole_head_of_the_first_note() {
+    let (mut app, _a, _p) = build_app();
+    setup_clip(&mut app, 1, 10, vec![mk_note(60, 0.0, 1.0, 40)]);
+    let mut host = UiHost::<AppData>::no_redraw();
+    let scene = drive(&mut host, &mut app, FrameInput::default());
+    let head = scene
+        .iter_rects()
+        .find(|r| r.rect.w == 8.0 && r.rect.h == 8.0 && (r.rect.x + 4.0 - beat_x(0.0)).abs() < 0.01 && r.rect.y > 540.0)
+        .expect("先頭のノートの頭");
+    let clip = head.clip_rect.expect("レーンに閉じる");
+    assert!(clip.x <= head.rect.x, "頭の左半分が切れない: clip={clip:?} head={:?}", head.rect);
+
+    drive_pointer(&mut host, &mut app, press(beat_x(0.0) - 3.0, 590.0, no_mods()));
+    drive_pointer(&mut host, &mut app, hold(beat_x(0.0) - 3.0, VEL_Y_HIGH, no_mods()));
+    drive_pointer(&mut host, &mut app, release(beat_x(0.0) - 3.0, VEL_Y_HIGH, no_mods()));
+    assert!(clip_notes(&app, 1, 10)[0].velocity > 100);
+}
+
+/// 掴んでいる間は値が出て (動かすまでは今の値)、離すと消える。
+#[test]
+fn velocity_lane_drag_shows_the_value() {
+    let (mut app, _a, _p) = build_app();
+    setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 40)]);
+    let mut host = UiHost::<AppData>::no_redraw();
+    let shows = |scene: &Scene, text: &str| scene.iter_glyphs().any(|t| t.text.as_ref() == text);
+    let scene = drive(&mut host, &mut app, pointer_input(press(184.0, 590.0, no_mods())));
+    assert!(shows(&scene, "40"), "押しただけなら今の値");
+    let scene = drive(&mut host, &mut app, pointer_input(hold(184.0, 500.0, no_mods())));
+    assert!(shows(&scene, "127"), "動かしている値 (上端)");
+    drive_pointer(&mut host, &mut app, release(184.0, 500.0, no_mods()));
+    assert_eq!(clip_notes(&app, 1, 10)[0].velocity, 127, "表示した値で確定する");
+    let scene = drive(&mut host, &mut app, FrameInput::default());
+    assert!(!shows(&scene, "127"), "離したら消える");
+}
+
+/// ダブルクリックで既定値に戻る (1 Undo step)。
+#[test]
+fn velocity_lane_double_click_resets_to_default() {
+    let (mut app, _a, _p) = build_app();
+    setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 40)]);
+    let mut host = UiHost::<AppData>::no_redraw();
+    let undo_before = app.cur.song_doc.undo_depth();
+    click(&mut host, &mut app, 184.0, 590.0);
+    assert_eq!(clip_notes(&app, 1, 10)[0].velocity, 40, "1 回目では変わらない");
+    click(&mut host, &mut app, 184.0, 590.0);
+    assert_eq!(clip_notes(&app, 1, 10)[0].velocity, common::model::DEFAULT_NOTE_VELOCITY);
+    assert_eq!(app.cur.song_doc.undo_depth(), undo_before + 1);
+}
+
 /// #33 再現: 単一クリップで複数ノートを marquee 選択 → velocity ドラッグ。
 /// 選択した全ノートの velocity が変わるべき。「一部しか」再現の観測用。
 #[test]

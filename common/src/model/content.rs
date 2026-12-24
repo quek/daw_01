@@ -1558,6 +1558,9 @@ pub struct Note {
     pub probability: u8,
 }
 
+/// 描いて足したノートの [`Note::velocity`]。レーンのダブルクリックが戻す先でもある。
+pub const DEFAULT_NOTE_VELOCITY: u8 = 100;
+
 /// r.md #163: [`Note::probability`] の既定値 (必ず鳴る)。
 pub const FULL_NOTE_PROBABILITY: u8 = 100;
 

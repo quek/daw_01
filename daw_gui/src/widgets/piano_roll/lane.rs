@@ -1,5 +1,6 @@
 //! r.md #163: piano_roll 下段のレーン — ノートの **ベロシティ** か **発音確率** を、同じロリポップ・同じドラッグの規則
-//! (押した柱が選択に入っていれば選択ノートをまとめて / 絶対値 / 3px 未満は何もしない / Esc で捨てる) で見せて編集する
+//! (押した柱が選択に入っていれば選択ノートをまとめて / 絶対値 / 3px 未満は何もしない / Esc で捨てる /
+//! ダブルクリックで既定値に戻す) で見せて編集する
 //! (旧 velocity lane、M14 Phase 64 / daw_01 #018)。どちらを出すかはレーン左 (鍵盤の真下) の切り替えで選ぶ
 //! (`AppData::cur.view.piano_roll_lane`。見方の都合なので dirty は立てない)。
 //!
@@ -7,11 +8,12 @@
 //! (掴めない、印も出さない)。表示中のクリップが全部歌唱トラックなら、切り替えごと出さずにベロシティを出す
 //! ([`NoteLane::for_shown`])。
 
-use common::model::{FULL_NOTE_PROBABILITY, PianoRollLane};
+use common::model::{DEFAULT_NOTE_VELOCITY, FULL_NOTE_PROBABILITY, PianoRollLane};
 use daw_ui_core::ToggleButtonStyle;
 
 use super::*;
 use crate::app::{AppData, AppEvent, ClipKey};
+use crate::view::automation_value_input::draw_value_chip;
 
 /// 下段レーン 1 フレーム分: 何を見せるか (`kind`) と、描く / 掴む矩形 (`area`、レイアウト SSoT は `view_build`)。
 #[derive(Clone, Copy, Debug)]
@@ -33,10 +35,19 @@ pub(super) struct LaneDragSession {
     /// 影響範囲 (target) と、押した時点のそれぞれの値。押した柱が選択に入っていれば選択全部 (このレーンに
     /// 出ないノートを除く)、入っていなければその 1 本。press 時に固定し、drag 中の選択の変化には追従しない。
     anchor_values: Vec<(NoteId, u8)>,
+    /// 押した柱のノートの、押した時点の値 (動かし始めるまで現値の表示に出す)。
+    grabbed_value: u8,
     /// 押した位置 (screen px)。短い click の判定の基準。
     pub(super) anchor_mouse: (f32, f32),
     /// drag 中の最終 pointer 位置 (winit が release frame で pos を press 位置へ巻き戻す対策、note drag と同じ)。
     pub(super) last_mouse: (f32, f32),
+}
+
+impl LaneDragSession {
+    /// 3px 以上動かしたか。未満は click として値を変えない (preview も確定も同じ判定)。
+    fn moved(&self) -> bool {
+        (self.last_mouse.0 - self.anchor_mouse.0).abs() + (self.last_mouse.1 - self.anchor_mouse.1).abs() >= 3.0
+    }
 }
 
 impl NoteLane {
@@ -47,9 +58,23 @@ impl NoteLane {
     pub(super) fn for_shown(app: &AppData, shown: &[ClipKey], area: Rect, kbd: Rect) -> (Self, Option<Rect>) {
         let song = app.cur.song_doc.song();
         let applies = shown.iter().any(|r| song.track_by_id(r.track_id).is_some_and(|t| !t.is_voicevox_vocal()));
-        let switch = switch_rect(area, kbd.x, kbd.w).filter(|_| applies);
+        let switch = switch_rect(area, kbd.x, kbd.w - HEAD_MARGIN).filter(|_| applies);
         let kind = if switch.is_some() { app.cur.view.piano_roll_lane } else { PianoRollLane::Velocity };
         (Self { kind, area }, switch)
+    }
+
+    /// 描く / 掴める矩形: `area` に左の余白 ([`HEAD_MARGIN`]) を足したもの。拍 → x の写像は `area` のまま
+    /// (グリッドと揃える) なので、表示の先頭のノートの頭はこの余白へはみ出して丸ごと見える。
+    pub(super) fn outer(self) -> Rect {
+        Rect { x: self.area.x - HEAD_MARGIN, w: self.area.w + HEAD_MARGIN, ..self.area }
+    }
+
+    /// ダブルクリックで戻す値。
+    fn default_value(self) -> u8 {
+        match self.kind {
+            PianoRollLane::Velocity => DEFAULT_NOTE_VELOCITY,
+            PianoRollLane::Probability => FULL_NOTE_PROBABILITY,
+        }
     }
 
     /// 値の上端 (頭がレーンの上端に来る値)。
@@ -166,10 +191,12 @@ impl NoteLane {
             .filter_map(|id| notes.iter().find(|n| n.id == *id && !n.style.locked))
             .filter_map(|n| Some((n.id, self.value(n)?)))
             .collect();
-        (!anchor_values.is_empty()).then_some(LaneDragSession {
+        let grabbed_value = anchor_values.iter().find(|(id, _)| *id == hit_id)?.1;
+        Some(LaneDragSession {
             stamp,
             kind: self.kind,
             anchor_values,
+            grabbed_value,
             anchor_mouse: at,
             last_mouse: at,
         })
@@ -181,20 +208,41 @@ impl NoteLane {
         Self { kind: d.kind, ..self }
     }
 
-    /// drag 中の preview: 押したときの種類、target、pointer.y の値。
-    pub(super) fn preview(self, d: &LaneDragSession, head_r: f32) -> (PianoRollLane, Vec<NoteId>, u8) {
+    /// drag 中の preview: 押したときの種類、target、pointer.y の値。動かし始めるまで (= 離しても値が
+    /// 変わらない間) は `None`。
+    pub(super) fn preview(self, d: &LaneDragSession, head_r: f32) -> Option<(PianoRollLane, Vec<NoteId>, u8)> {
         let ids = d.anchor_values.iter().map(|&(id, _)| id).collect();
-        (d.kind, ids, self.pressed(d).value_from_y(d.last_mouse.1, head_r))
+        d.moved().then(|| (d.kind, ids, self.pressed(d).value_from_y(d.last_mouse.1, head_r)))
+    }
+
+    /// 掴んでいる間、値をカーソルのそばに出す。
+    pub(super) fn draw_readout(self, ui: &mut Ui<'_, AppData>, d: Option<&LaneDragSession>, head_r: f32) {
+        let Some(d) = d else { return };
+        let v = if d.moved() { self.pressed(d).value_from_y(d.last_mouse.1, head_r) } else { d.grabbed_value };
+        let text = match d.kind {
+            PianoRollLane::Velocity => v.to_string(),
+            PianoRollLane::Probability => format!("{v}%"),
+        };
+        // レーンの上下を越えて引いても、値の付いている高さに留める。
+        let y = d.last_mouse.1.clamp(self.area.y, self.area.y + self.area.h);
+        draw_value_chip(ui, "pr_lane_drag_readout", &text, (d.last_mouse.0, y), 0.0);
     }
 
     /// release: 3px 以上動かしていれば、押したときと値が変わった target を 1 batch で確定する
     /// (`SetNoteLaneValues`、1 drag = 1 Undo step)。3px 未満は誤操作として何もしない。
     pub(super) fn release(self, ui: &mut Ui<'_, AppData>, d: &LaneDragSession, head_r: f32) {
-        let dist = (d.last_mouse.0 - d.anchor_mouse.0).abs() + (d.last_mouse.1 - d.anchor_mouse.1).abs();
-        if dist < 3.0 {
-            return;
+        if d.moved() {
+            Self::commit(ui, d, self.pressed(d).value_from_y(d.last_mouse.1, head_r));
         }
-        let v = self.pressed(d).value_from_y(d.last_mouse.1, head_r);
+    }
+
+    /// ダブルクリック: drag と同じ target を既定値に戻す (フェーダーと同じ操作、1 Undo step)。
+    pub(super) fn reset(self, ui: &mut Ui<'_, AppData>, d: &LaneDragSession) {
+        Self::commit(ui, d, self.pressed(d).default_value());
+    }
+
+    /// target のうち、押したときと値が変わるものを `v` にする。
+    fn commit(ui: &mut Ui<'_, AppData>, d: &LaneDragSession, v: u8) {
         let values: Vec<(NoteId, u8)> =
             d.anchor_values.iter().filter(|&&(_, anchor)| anchor != v).map(|&(id, _)| (id, v)).collect();
         if values.is_empty() {
@@ -219,8 +267,9 @@ impl NoteLane {
         style: &PianoRollStyle,
         drag: Option<(PianoRollLane, &[NoteId], u8)>,
     ) {
+        let outer = self.outer();
         hctx.push_rect(RectCommand {
-            rect: self.area,
+            rect: outer,
             fill: style.velocity_lane_bg,
             border: Color::TRANSPARENT,
             border_width: 0.0,
@@ -243,7 +292,7 @@ impl NoteLane {
             };
             let cx = self.stem_x(n, view);
             // レーンの外は skip (visible は端に半分はみ出る note も含み得る)。
-            if cx + r < self.area.x || cx - r > self.area.x + self.area.w {
+            if cx + r < outer.x || cx - r > self.area.x + self.area.w {
                 return;
             }
             let head_y = self.head_y(value, r);
@@ -260,15 +309,15 @@ impl NoteLane {
                 };
                 (if has_selection { base.with_alpha(style.velocity_unselected_alpha) } else { base }, None)
             };
-            // 柱: 頭の中心からレーンの下端まで。view 先頭の note では左半分がレーン外 (鍵盤の真下の切り替え) へ
-            // 出るので、レーンに閉じる (selection overlay の `clip_rect: Some(grid)` と同じ SSoT)。
+            // 柱: 頭の中心からレーンの下端まで。左へスクロールアウトする note が鍵盤の真下の切り替えに
+            // 被らないよう、余白込みのレーンに閉じる。
             hctx.push_rect(RectCommand {
                 rect: Rect { x: cx - stem_w * 0.5, y: head_y, w: stem_w, h: (bottom - head_y).max(0.0) },
                 fill,
                 border: Color::TRANSPARENT,
                 border_width: 0.0,
                 radius: [0.0; 4],
-                clip_rect: Some(self.area),
+                clip_rect: Some(outer),
             });
             // 頭: 直径 2r の角丸 = 円。選択中は輪を付ける。
             hctx.push_rect(RectCommand {
@@ -277,7 +326,7 @@ impl NoteLane {
                 border: ring.unwrap_or(Color::TRANSPARENT),
                 border_width: if ring.is_some() { 1.5 } else { 0.0 },
                 radius: [r; 4],
-                clip_rect: Some(self.area),
+                clip_rect: Some(outer),
             });
         };
         for n in visible.iter().filter(|n| !selected.contains(&n.id)) {
@@ -306,6 +355,8 @@ pub(super) fn draw_switch(ui: &mut Ui<'_, AppData>, rect: Option<Rect>, current:
     }
 }
 
+/// レーンの左に空ける余白 (px): 表示の先頭のノートの頭の半径 (`velocity_head_radius_px`) + 1。
+const HEAD_MARGIN: f32 = 5.0;
 /// 切り替えの 2 つのボタンの間隔 (px)。
 const SWITCH_GAP: f32 = 4.0;
 /// 切り替えをガターに置くときの内側の余白 (px)。

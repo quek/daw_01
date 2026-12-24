@@ -90,6 +90,18 @@ pub(crate) fn draw_drag_readout(
     let desc = crate::automation_value::automation_value_display(target, plugin_range);
     let plain = common::automation::norm_to_plain_ranged(target, value_norm, plugin_range);
     let text = desc.format_with_unit(plain);
+    draw_value_chip(ui, "automation_point_drag_readout", &text, cursor, top);
+}
+
+/// ドラッグ中の現値のチップ (カーソルの右上、`top` より上へは出さない)。オートメーションの点と
+/// ピアノロールの下段レーンが使う。
+pub(crate) fn draw_value_chip(
+    ui: &mut Ui<'_, AppData>,
+    id: &'static str,
+    text: &str,
+    cursor: (f32, f32),
+    top: f32,
+) {
     let (cx, cy) = cursor;
     let pad = 4.0_f32;
     #[allow(clippy::cast_precision_loss)]
@@ -102,7 +114,7 @@ pub(crate) fn draw_drag_readout(
     };
     // 読み値は不透明に近いクローム面 (`panel`) のチップに載せる = 背景は
     // パレット自身の面なので、 文字は極性固定インクでなく `text` でよい。
-    let p = &app.theme.core;
+    let p = ui.palette();
     ui.push_rect(RectCommand {
         rect: label_rect,
         fill: p.panel.with_alpha(0.92),
@@ -112,8 +124,8 @@ pub(crate) fn draw_drag_readout(
         clip_rect: None,
     });
     ui.label_at(
-        "automation_point_drag_readout",
-        &text,
+        id,
+        text,
         label_rect.x + pad,
         label_rect.y + 2.0,
         11.0,

@@ -351,7 +351,7 @@ impl AppData {
                 start_beat,
                 duration_beats: duration,
                 pitch,
-                velocity: 100,
+                velocity: common::model::DEFAULT_NOTE_VELOCITY,
                 lyric: None,
                 muted: false,
                 probability: common::model::FULL_NOTE_PROBABILITY,
