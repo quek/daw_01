@@ -168,6 +168,9 @@ pub struct UiHost<M: ?Sized + 'static> {
     /// `pending_shortcuts` に積まず `keyboard_events`
     /// に残し、focused widget が `Ui::take_typing_shortcut(name)` で拾えるようにする。
     last_typing_focus: bool,
+    /// 直近の打鍵が shortcut として消費されたキー。文字キーなら、押しっぱなしの repeat を入力欄へ渡さない
+    /// (shortcut が開いた入力欄に、そのキー自身が連打で入るのを防ぐ)。次の打鍵で更新する。
+    shortcut_held_key: Option<PhysicalKey>,
     /// daw_01 r.md #36: **キーボードイベントを伴わずに** 次フレームで発火させる shortcut 名。
     ///
     /// OS フォーカスが別プロセスの窓 (= プラグインエディタ) にあるときは winit の
@@ -269,6 +272,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             ),
             secondary_press_pos: None,
             last_typing_focus: false,
+            shortcut_held_key: None,
             injected_shortcuts: Vec::new(),
             text_metrics: TextMetrics::new(),
             owned_font_system: None,
@@ -684,7 +688,18 @@ impl<M: ?Sized + 'static> UiHost<M> {
         // (text_input が `take_typing_shortcut("paste")` で受け取る前に provider から取り出す)。
         let mut typing_paste_pending = false;
         keyboard_events.retain(|ev| {
-            if let Some(name) = self.shortcut_map.matches(ev, modifiers) {
+            let matched = self.shortcut_map.matches(ev, modifiers);
+            if matches!(ev.state, daw_ui_platform::ElementState::Pressed) {
+                if !ev.repeat {
+                    self.shortcut_held_key = None;
+                } else if self.shortcut_held_key == Some(ev.physical_key)
+                    && matches!(ev.physical_key, PhysicalKey::Char(_) | PhysicalKey::Digit(_) | PhysicalKey::Space)
+                    && !matched.is_some_and(|name| self.shortcut_map.allows_repeat(name))
+                {
+                    return false;
+                }
+            }
+            if let Some(name) = matched {
                 // OS auto-repeat (押しっぱなし) は **原則 global shortcut にしない**。 shortcut は
                 // Delete / D / E のような離散コマンドに bind されるので、 repeat で連射されると
                 // 「Delete 長押しでトラックが次々消える」 類の破壊的挙動になる (daw_01 r.md #43)。
@@ -713,6 +728,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
                     true
                 } else {
                     pending_shortcuts.push(name);
+                    self.shortcut_held_key = Some(ev.physical_key);
                     false
                 }
             } else {

@@ -884,6 +884,52 @@ fn repeat_fires_only_for_declared_repeatable_shortcuts() {
     assert!(!discrete.get(), "非 repeatable な shortcut は auto-repeat で発火しない");
 }
 
+/// shortcut として消費したキーの押しっぱなしは、その shortcut が開いた入力欄に文字として届かない。
+/// 入力欄で打ち直した同じキーの repeat は従来どおり届く。
+#[test]
+fn held_shortcut_key_does_not_type_into_the_field_it_opened() {
+    use daw_ui_platform::{ElementState, KeyEvent, PhysicalKey};
+
+    let mut host: UiHost<()> = UiHost::no_redraw();
+    host.shortcut_map_mut().bind("test.open", "T");
+    let screen = PhysicalSize { width: 800, height: 600 };
+    let typed = std::cell::RefCell::new(String::new());
+    let mut frame = |repeat: Option<bool>| {
+        let mut scene = Scene::new();
+        let keyboard = repeat
+            .map(|repeat| KeyEvent {
+                state: ElementState::Pressed,
+                text: Some("t".into()),
+                physical_key: PhysicalKey::Char('T'),
+                repeat,
+            })
+            .into_iter()
+            .collect();
+        host.frame_to_edits(&(), &mut scene, screen, FrameInput { keyboard, ..Default::default() }, |(), ui| {
+            let _ = ui.take_shortcut("test.open");
+            ui.text_input_at_focused(
+                "field",
+                Rect { x: 10.0, y: 10.0, w: 100.0, h: 24.0 },
+                "",
+                &TextInputStyle::default(),
+                |new| {
+                    *typed.borrow_mut() = new;
+                    Edit::mutate(|(): &mut ()| {})
+                },
+            );
+        });
+    };
+    frame(Some(false)); // 開く打鍵 (shortcut が消費)
+    frame(None);
+    frame(Some(true));
+    frame(Some(true));
+    assert_eq!(*typed.borrow(), "", "開いた打鍵の repeat は入らない");
+    frame(Some(false));
+    assert_eq!(*typed.borrow(), "t", "打ち直しは入る");
+    frame(Some(true));
+    assert_eq!(*typed.borrow(), "tt", "入力欄で打ったキーの repeat は入る");
+}
+
 /// (daw_01 r.md #67) 矢印のような **非 char キー** を shortcut に bind すると、
 /// 宣言しない限り typing 中も global 消費されて text_input のカーソル移動が死ぬ
 /// (`bare_char_key` の逃がしに該当しないため)。 `set_typing_only` の宣言でそれを防ぐ。

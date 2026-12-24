@@ -62,7 +62,7 @@ fn build_app(
     let (plugin_tx, plugin_rx) = mpsc::unbounded_channel();
     let event_dispatcher: Arc<dyn BackgroundDispatcher> = RecordingDispatcher::new();
     let job_dispatcher: Arc<dyn JobDispatcher> = Arc::new(NoopJobDispatcher);
-    let app = AppData::new(
+    let mut app = AppData::new(
         audio_tx,
         plugin_tx,
         None,
@@ -74,6 +74,7 @@ fn build_app(
         None,
         48_000, // (A1 r.md #8) test sample rate
     );
+    app.cur.selection.selected_track_ids = vec![app.cur.song_doc.song().tracks[0].id];
     (app, audio_rx, plugin_rx)
 }
 

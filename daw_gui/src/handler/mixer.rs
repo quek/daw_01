@@ -163,15 +163,25 @@ impl AppData {
     /// なので、トラックと device は 1 undo step。master 宛て (master の chain で picker を開いた / cursor が master) は
     /// そのまま master に挿し、トラックは足さない。
     fn plugin_insert_chain(&mut self, picker_target: Option<common::model::ChainRef>) -> Option<common::model::ChainRef> {
-        let song = self.cur.song_doc.song();
-        let exists = |c: &common::model::ChainRef| song.chain_devices(*c).is_some();
-        let existing = picker_target
-            .filter(exists)
-            .or_else(|| self.cursor_track_id().map(common::model::ChainRef::Track).filter(exists));
-        if existing.is_some() || !song.tracks.is_empty() {
+        let existing = self.existing_insert_chain(picker_target);
+        if existing.is_some() || !self.cur.song_doc.song().tracks.is_empty() {
             return existing;
         }
         self.action_add_instrument_track().map(common::model::ChainRef::Track)
+    }
+
+    /// [`Self::plugin_insert_chain`] のうち、トラックを足さずに決まる分。
+    fn existing_insert_chain(&self, picker_target: Option<common::model::ChainRef>) -> Option<common::model::ChainRef> {
+        let song = self.cur.song_doc.song();
+        let exists = |c: &common::model::ChainRef| song.chain_devices(*c).is_some();
+        picker_target
+            .filter(exists)
+            .or_else(|| self.cursor_track_id().map(common::model::ChainRef::Track).filter(exists))
+    }
+
+    /// picker で選んだ device を挿せるか ([`Self::plugin_insert_chain`] が宛先を返すか)。挿せない picker は開かない。
+    pub(crate) fn has_plugin_insert_target(&self, picker_target: Option<common::model::ChainRef>) -> bool {
+        self.existing_insert_chain(picker_target).is_some() || self.cur.song_doc.song().tracks.is_empty()
     }
 
     // PR-V4: 旧 VOICEVOX synth path (begin_vocal_synth /

@@ -201,3 +201,18 @@ fn separate_s_taps_just_toggle() {
     tap_s(&mut app, 2);
     assert!(soloed(&app).is_empty());
 }
+
+/// `T` は選択トラック宛ての plugin picker を開く。挿す先が無い (トラックはあるが未選択) ときは開かない。
+#[test]
+fn t_opens_the_plugin_picker_only_when_there_is_a_target() {
+    let mut app = app_with_two_tracks();
+    app.cur.selection.selected_track_ids.clear();
+    press(&mut app, PhysicalKey::Char('T'), Modifiers::empty(), None);
+    assert!(!app.ui_ephemeral.is_plugin_picker_open);
+    assert_eq!(app.ui_ephemeral.status_message, "プラグインを追加するトラックを選んでください");
+
+    app.cur.selection.selected_track_ids = vec![2];
+    press(&mut app, PhysicalKey::Char('T'), Modifiers::empty(), None);
+    assert!(app.ui_ephemeral.is_plugin_picker_open);
+    assert_eq!(app.ui_ephemeral.plugin_picker_target, None, "挿す先はカーソルのトラック");
+}

@@ -574,6 +574,15 @@ fn on_shortcut(ui: &mut Ui<'_, AppData>, name: &'static str, event: AppEvent) {
     }
 }
 
+/// T: カーソルのトラック (master を含む) へ足す plugin picker を開く。挿す先の有無は handler が見る。
+/// 改名中 (入力欄が画面外へ出ると typing lock が外れる)、マウスで何かを掴んでいる間、メニューが開いている間は開かない。
+fn add_plugin_shortcut(app: &AppData, ui: &mut Ui<'_, AppData>) {
+    let pressed = ui.take_shortcut("daw.add_plugin");
+    if pressed && !app.cur.inline_rename_active() && !ui.pointer().primary_pressed && !ui.has_open_popups() {
+        ui.push_edit(Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::OpenPluginPicker { chain: None })));
+    }
+}
+
 /// `ShortcutMap` ルックアップで判定済みの shortcut name を pull して AppEvent / undo
 /// 要求に変換する。`Ui::take_shortcut` は 1 度だけ消費するので、各 name について
 /// この関数で一括処理する。`app` は immut で受けて、コピーや状態判定のみで使う
@@ -694,11 +703,8 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
         }
     }
     // Ctrl+T: 新規トラックを末尾に追加 (vocal は instrument に VOICEVOX を挿して作る)。
-    if ui.take_shortcut("daw.add_track") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::AddInstrumentTrack);
-        }));
-    }
+    on_shortcut(ui, "daw.add_track", AppEvent::AddInstrumentTrack);
+    add_plugin_shortcut(app, ui);
     // PR-V4: daw.synthesize_vocal shortcut は無効化 (builtin VOICEVOX
     // plugin が自動 synth するため explicit trigger 不要)。 user が
     // shortcut を押しても sync_vocal_metadata で再 flush が走るので、

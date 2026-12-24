@@ -1065,6 +1065,10 @@ impl AppData {
                 self.ui_ephemeral.plugin_picker_target = chain;
                 self.ui_ephemeral.plugin_picker_query.clear();
                 self.refresh_picker_visible();
+                if !self.has_plugin_insert_target(chain) {
+                    self.ui_ephemeral.status_message = "プラグインを追加するトラックを選んでください".into();
+                    return;
+                }
                 self.ui_ephemeral.is_plugin_picker_open = true;
             }
             AppEvent::ClosePluginPicker => {
