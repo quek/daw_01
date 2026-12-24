@@ -149,6 +149,20 @@ impl SnapConfig {
         }
     }
 
+    /// `raw` を含むマスの左の線 (`raw` 以下で最大の grid 線)。クリックした場所に物を置くとき用:
+    /// [`Self::snap_beat`] の最寄り丸めだと、マスの右半分を押すと隣のマスに置かれる。
+    #[must_use]
+    pub fn snap_beat_to_cell_start(&self, raw: f64, alt_pressed: bool, zoom_x_px_per_beat: f32) -> f64 {
+        if alt_pressed {
+            return raw;
+        }
+        match self.beat_unit(zoom_x_px_per_beat) {
+            // px → beat の換算誤差で、線の真上が 1 つ前のマスに落ちないよう僅かに右へ寄せる。
+            Some(unit) => (raw / unit + 1e-4).floor() * unit,
+            None => raw,
+        }
+    }
+
     /// drag の移動量を **絶対位置で** snap する: 掴んだ端 `pivot` を `raw_delta` だけ動かした
     /// 位置を grid に吸着させ、その差分を返す。複数選択は全 anchor にこの差分を足す
     /// (anchor 0 が grid に乗り、相対関係は保たれる)。delta 自体を丸めると、既に grid から

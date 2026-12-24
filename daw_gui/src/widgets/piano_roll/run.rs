@@ -304,7 +304,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             let raw_start = (view.start_beat + f64::from(px - grid.x) * beat_per_px).max(0.0);
             let start_beat = view
                 .snap
-                .snap_beat(raw_start, press_alt, zoom_x_px_per_beat)
+                .snap_beat_to_cell_start(raw_start, press_alt, zoom_x_px_per_beat)
                 .max(0.0);
             // Insert / 旧 dbl-click 作成と同じ ceil 逆写像 (#012)。Fold mode も RowGeometry が吸収。
             let geom = RowGeometry::compute(view, grid);
@@ -1227,7 +1227,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             // single frame の click なので drag state は関与せず、 直接 `pointer.modifiers.alt` を読む。
             let start_beat = view
                 .snap
-                .snap_beat(raw_start, pointer.modifiers.alt, zoom_x_px_per_beat)
+                .snap_beat_to_cell_start(raw_start, pointer.modifiers.alt, zoom_x_px_per_beat)
                 .max(0.0);
             // M14 Phase 70 / daw_01 #042: RowGeometry 経由で Fold mode も対応 (Fold では
             // y_to_pitch_f が在 row index → in-scale pitch を返すので、 ceil で確実に in-scale)。

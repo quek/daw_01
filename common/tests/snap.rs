@@ -389,3 +389,21 @@ fn straight_div_1_vs_bars_count_1_at_4_4_match() {
     let b_unit = bars.beat_unit(64.0).expect("active");
     assert!((s_unit - b_unit).abs() < 1e-9, "4/4 では一致、 got s={s_unit} b={b_unit}");
 }
+
+/// クリックした場所に物を置くときは、マスのどこを押してもそのマスの左の線から始まる。
+#[test]
+fn cell_start_never_jumps_to_the_next_cell() {
+    let cfg = SnapConfig {
+        mode: SnapMode::Straight { div: 16 },
+        enabled: true,
+        min_beat_unit: 1.0 / 128.0,
+        time_sig: (4, 4),
+    };
+    // 線の真上 (換算誤差で僅かに手前に出た値も) / マスの左寄り / 右端の手前 → どれも 1.0
+    for raw in [1.0, 1.0 - 1e-6, 1.05, 1.24] {
+        let got = cfg.snap_beat_to_cell_start(raw, false, 64.0);
+        assert!((got - 1.0).abs() < 1e-9, "raw {raw} → {got}");
+    }
+    // Alt は吸着なし
+    assert!((cfg.snap_beat_to_cell_start(1.24, true, 64.0) - 1.24).abs() < 1e-12);
+}

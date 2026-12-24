@@ -185,10 +185,12 @@ fn clip_notes(app: &AppData, track_id: u32, clip_id: u32) -> Vec<Note> {
 fn insert_shortcut_adds_note_at_cursor() {
     let (mut app, _a, _p) = build_app();
     setup_clip(&mut app, 1, 10, vec![]);
+    app.cur.view.pianoroll_snap_enabled = true; // 既定の 1/16 (0.25 拍)
     let mut host = UiHost::<AppData>::no_redraw();
     host.shortcut_map_mut().bind("add_note", "Insert");
     let mut input = pointer_input(PointerFrame {
-        pos: Some((beat_x(2.0), pitch_y(60))),
+        // マスの右寄り (最寄り丸めなら次の線へ飛ぶ位置) を指しても、そのマスの左の線から始まる。
+        pos: Some((beat_x(2.2), pitch_y(60))),
         ..PointerFrame::default()
     });
     input.keyboard = vec![key(PhysicalKey::Insert)];
@@ -203,8 +205,9 @@ fn insert_shortcut_adds_note_at_cursor() {
 fn double_click_empty_creates_note() {
     let (mut app, _a, _p) = build_app();
     setup_clip(&mut app, 1, 10, vec![]);
+    app.cur.view.pianoroll_snap_enabled = true; // 既定の 1/16 (0.25 拍)
     let mut host = UiHost::<AppData>::no_redraw();
-    let x = beat_x(3.0);
+    let x = beat_x(3.2); // マスの右寄り。始まりはそのマスの左の線 (3.0)
     let y = pitch_y(64);
     // Frame1: 1 度目 click (release) → UiHost が last_click 記録。
     drive_pointer(&mut host, &mut app, release(x, y, no_mods()));
