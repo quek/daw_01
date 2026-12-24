@@ -55,7 +55,9 @@ PRUNE_NAMES = frozenset((
 # Pruned by path relative to the scan root: other worktrees are separate
 # checkouts with their own arch-lint run, so scanning them from here would
 # report another branch's litter as this branch's problem.
-PRUNE_RELPATHS = (os.path.join(".claude", "worktrees"),)
+# `.direnv` is nix-direnv's cache: `flake-inputs/` holds only symlinks to store
+# directories, which os.walk reports as (not followed) dirs, so it looks empty.
+PRUNE_RELPATHS = (os.path.join(".claude", "worktrees"), ".direnv")
 
 # A checkout of this repository has hundreds of directories. Seeing almost none
 # means the walk did not actually run (wrong root, permissions, a broken
@@ -168,6 +170,7 @@ def self_test():
         # Must be pruned even though it is empty.
         os.makedirs(os.path.join(tmp, "target", "debug", "empty"))
         os.makedirs(os.path.join(tmp, ".claude", "worktrees", "wt", "empty"))
+        os.makedirs(os.path.join(tmp, ".direnv", "flake-inputs"))
         with open(os.path.join(tmp, ".claude", "settings.json"), "w",
                   encoding="utf-8") as fh:
             fh.write("{}\n")
