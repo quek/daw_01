@@ -65,8 +65,10 @@ if command -v tasklist >/dev/null 2>&1; then
     pattern="^$APP([.]exe)?[[:space:]]"
 elif command -v pgrep >/dev/null 2>&1; then
     how="pgrep"
-    listing="$(pgrep -a . 2>/dev/null || pgrep -l . 2>/dev/null)"
-    pattern="(^|[[:space:]/])$APP([[:space:]]|$)"
+    # `-l` は「PID 実行ファイル名」だけを出す。引数まで見る `-a` にすると、引数に名前があるだけのプロセス
+    # (`cargo test -p daw_gui` / エディタ / 検査を呼んだ shell 自身) を起動中と誤判定する。
+    listing="$(pgrep -l . 2>/dev/null)"
+    pattern="^[0-9]+[[:space:]]+$APP$"
 elif command -v ps >/dev/null 2>&1; then
     how="ps"
     # comm= はコマンド名だけを出すので、grep 自身のコマンドラインに引っかからない。
