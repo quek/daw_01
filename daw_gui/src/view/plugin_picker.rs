@@ -9,12 +9,12 @@ use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent, PluginCategory};
 
-const PANEL_W: f32 = 520.0;
+const PANEL_W: f32 = 560.0;
 const PANEL_H: f32 = 460.0;
 const TITLE_H: f32 = 36.0;
 const SEARCH_H: f32 = 26.0;
 
-/// 種別タグ (楽器 / FX / MIDI / 映像 / 内蔵) の色。分類色はテーマの `daw.tag_*` が SSoT
+/// 種別タグ (INST / FX / MIDI / 映像 / 内蔵) の色。分類色はテーマの `daw.tag_*` が SSoT
 /// (ライトでは同じ色相のまま暗く沈む)。内蔵 device は audio FX なので FX と同じ色。
 fn tag_color(category: PluginCategory, theme: &crate::theme::Theme) -> daw_ui_renderer::Color {
     match category {
@@ -216,17 +216,14 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
                         10.0,
                         format_color,
                     );
-                    // 種別タグ (楽器 / FX / MIDI / 映像): 混合リストで選ぶ前に行き先が分かる。
+                    // 種別タグ (INST / FX / MIDI / 映像 / 内蔵)。名乗っている種別を全部並べる。
                     // 分類色はテーマの `daw.tag_*` が SSoT (ライトでは同じ色相のまま暗く沈む)。
-                    let tag_color = if is_selected { p.ink_on_accent() } else { tag_color(entry.category, &app.theme) };
-                    ui.label_at(
-                        ("pp_row_tag", i),
-                        entry.category.tag(),
-                        row_rect.x + row_rect.w - 250.0,
-                        row_rect.y + 6.0,
-                        10.0,
-                        tag_color,
-                    );
+                    let mut tag_x = row_rect.x + row_rect.w - 290.0;
+                    for (k, &category) in entry.categories.iter().enumerate() {
+                        let color = if is_selected { p.ink_on_accent() } else { tag_color(category, &app.theme) };
+                        ui.label_at(("pp_row_tag", i, k), category.tag(), tag_x, row_rect.y + 6.0, 10.0, color);
+                        tag_x += ui.measure_text(category.tag(), 10.0) + 6.0;
+                    }
                 },
             );
             if let Some(idx) = resp.clicked

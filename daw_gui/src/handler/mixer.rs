@@ -736,8 +736,8 @@ impl AppData {
     pub(crate) fn refresh_picker_visible(&mut self) {
         // master bus は audio FX と **映像効果** を持てる (Wave1: master 映像
         // チェーン = master_fx_chain の video device を最終合成 1 枚に apply_chain)。master
-        // 選択中は FX / Video のみ出す (instrument / midi-fx は master に挿せない)。通常
-        // トラックは全カテゴリ混合で見せ、種別は選択時に features から自動振り分け。
+        // 選択中は FX / Video を名乗るものだけ出す (instrument / midi-fx だけのものは master に
+        // 挿せない)。通常トラックは全種別を混ぜて見せる。
         // Transform 配置 device は master には出さない (master は全画面 = 配置の意味が薄く、
         // master group_transform の受け皿も無い)。
         let master = self.cursor_track_id() == Some(common::model::MASTER_TRACK_ID);
@@ -751,11 +751,11 @@ impl AppData {
             .iter()
             .filter(|e| {
                 !master
-                    || (matches!(e.category, PluginCategory::Fx | PluginCategory::Video | PluginCategory::Native)
+                    || (e.categories.iter().any(|c| matches!(c, PluginCategory::Fx | PluginCategory::Video | PluginCategory::Native))
                         // master には Transform 配置 device を出さない (全画面 master に配置は無意味)。
                         && e.id != common::video_fx::TRANSFORM_ID)
             })
-            .filter(|e| category.is_none_or(|c| e.category.matches_filter(c)))
+            .filter(|e| category.is_none_or(|want| e.categories.iter().any(|c| c.matches_filter(want))))
             .filter(|e| {
                 query.is_empty()
                     || crate::fuzzy::subsequence_match(&e.name, query)

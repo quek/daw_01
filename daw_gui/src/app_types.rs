@@ -96,16 +96,13 @@ pub struct PluginPickEntry {
     pub vendor: String,
     pub features: Vec<String>,
     pub format_label: String,
-    /// `features` から導出した行き先カテゴリ (種別タグ表示 + 自動振り分け用)。
-    pub category: PluginCategory,
+    /// 名乗っている種別 (1 つ以上、表示順)。種別タグの表示と絞り込み用。
+    pub categories: Vec<PluginCategory>,
 }
 
-/// 統合プラグインピッカー (`docs/plan_unified_plugin_picker.md`): プラグインの
-/// `features` から導出する「行き先カテゴリ」。優先順 **note-effect > instrument >
-/// audio-effect**、 どの主カテゴリも名乗らなければ `Fx` に倒す (= 未分類は FX
-/// チェーンへ)。 VST3 の note-effect は Phase B (scan 時 bus 探り) で `features` に
-/// `"note-effect"` が乗るまで判定不可なので、 現状 VST3 は instrument / audio-effect
-/// の二択。
+/// 統合プラグインピッカー (`docs/plan_unified_plugin_picker.md`) の種別。種別タグの表示と絞り込みに使う
+/// (置き場所は決めない — チェーンは port を順に直結するだけ)。1 つの plugin が複数の種別を名乗ることがあるので
+/// (VCV Rack 2 の CLAP は楽器 + FX + MIDI FX)、[`Self::of_entry`] は名乗っているものを全部返す。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PluginCategory {
     Instrument,
@@ -121,30 +118,32 @@ pub enum PluginCategory {
 }
 
 impl PluginCategory {
-    /// DB entry の行き先カテゴリ。映像 device かは **port 構成が SSoT** ([`PortConfig::is_video`]) —
+    /// DB entry の種別 (1 つ以上、表示順)。映像 device かは **port 構成が SSoT** ([`PortConfig::is_video`]) —
     /// feature tag では判定しない (字幕は `video-effect` を名乗らず `video-overlay` なので、
     /// tag で見ると FX に落ちて `v ` で絞れなかった)。映像は audio/note の前に判定 (排他)。
-    pub fn of_entry(e: &common::plugin_db::PluginEntry) -> Self {
-        if port_config_of(e).is_video() { Self::Video } else { Self::from_features(&e.features) }
+    pub fn of_entry(e: &common::plugin_db::PluginEntry) -> Vec<Self> {
+        if port_config_of(e).is_video() { vec![Self::Video] } else { Self::from_features(&e.features) }
     }
 
-    /// audio / note 系 plugin の行き先を `features` から導出する (映像は [`Self::of_entry`] が先に拾う)。
-    pub fn from_features(features: &[String]) -> Self {
-        let has = |k: &str| features.iter().any(|f| f == k);
-        if has("note-effect") {
-            Self::MidiFx
-        } else if has("instrument") {
-            Self::Instrument
-        } else {
-            // "audio-effect" も、 どの主カテゴリも持たない未分類も FX チェーンへ。
-            Self::Fx
+    /// audio / note 系 plugin が `features` で名乗っている種別を全部、INST → FX → MIDI の順で返す
+    /// (映像は [`Self::of_entry`] が先に拾う)。どの種別も名乗らなければ `Fx`。
+    pub fn from_features(features: &[String]) -> Vec<Self> {
+        let mut found: Vec<Self> =
+            [("instrument", Self::Instrument), ("audio-effect", Self::Fx), ("note-effect", Self::MidiFx)]
+                .into_iter()
+                .filter(|(tag, _)| features.iter().any(|f| f == tag))
+                .map(|(_, category)| category)
+                .collect();
+        if found.is_empty() {
+            found.push(Self::Fx);
         }
+        found
     }
 
     /// ピッカー行に出す種別タグ。
     pub fn tag(self) -> &'static str {
         match self {
-            Self::Instrument => "楽器",
+            Self::Instrument => "INST",
             Self::Fx => "FX",
             Self::MidiFx => "MIDI",
             Self::Video => "映像",
@@ -210,7 +209,7 @@ impl PluginPickEntry {
             vendor: "daw_01".to_string(),
             features: vec!["audio-effect".to_string(), "native".to_string()],
             format_label: "builtin".to_string(),
-            category: PluginCategory::Native,
+            categories: vec![PluginCategory::Native],
         }
     }
 
@@ -223,7 +222,7 @@ impl PluginPickEntry {
             vendor: "daw_01".to_string(),
             features: vec!["audio-effect".to_string(), "parallel".to_string()],
             format_label: "builtin".to_string(),
-            category: PluginCategory::Fx,
+            categories: vec![PluginCategory::Fx],
         }
     }
 
@@ -238,7 +237,7 @@ impl PluginPickEntry {
             vendor: e.vendor.clone(),
             features: e.features.clone(),
             format_label: e.format.as_str().to_string(),
-            category: PluginCategory::of_entry(e),
+            categories: PluginCategory::of_entry(e),
         }
     }
 }

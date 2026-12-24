@@ -1020,31 +1020,22 @@ mod plugin_category_tests {
         xs.iter().map(|s| s.to_string()).collect()
     }
 
+    /// 名乗っている種別を全部、features の順に依らず INST → FX → MIDI の順で返す。何も名乗らなければ FX。
     #[test]
-    fn routing_priority_and_fallback() {
-        // 統合ピッカーの自動振り分け規則: 優先順 note-effect > instrument >
-        // audio-effect、 どの主カテゴリも無ければ FX チェーンへ (plan_unified_plugin_picker.md)。
-        let cases: &[(&[&str], PluginCategory)] = &[
-            (&["instrument", "synthesizer"], PluginCategory::Instrument),
-            (&["audio-effect"], PluginCategory::Fx),
-            (&["audio-effect", "reverb"], PluginCategory::Fx),
-            (&["note-effect"], PluginCategory::MidiFx),
-            // 音を出す方が勝つ: instrument は audio-effect に優先 (features 順非依存)。
-            (&["instrument", "audio-effect"], PluginCategory::Instrument),
-            (&["audio-effect", "instrument"], PluginCategory::Instrument),
-            // note-effect は最優先 (features 順非依存)。
-            (&["note-effect", "instrument"], PluginCategory::MidiFx),
-            (&["instrument", "note-effect"], PluginCategory::MidiFx),
-            // 未分類 (主カテゴリ無し / 空) は FX チェーンへ倒す。
-            (&[], PluginCategory::Fx),
-            (&["reverb"], PluginCategory::Fx),
+    fn every_declared_category_is_listed() {
+        use PluginCategory::{Fx, Instrument, MidiFx};
+        let cases: &[(&[&str], &[PluginCategory])] = &[
+            (&["instrument", "synthesizer"], &[Instrument]),
+            (&["audio-effect", "reverb"], &[Fx]),
+            (&["note-effect"], &[MidiFx]),
+            (&["note-effect", "instrument"], &[Instrument, MidiFx]),
+            // VCV Rack 2 の CLAP。
+            (&["instrument", "audio-effect", "note-effect", "stereo"], &[Instrument, Fx, MidiFx]),
+            (&[], &[Fx]),
+            (&["reverb"], &[Fx]),
         ];
         for (features, expected) in cases {
-            assert_eq!(
-                PluginCategory::from_features(&feats(features)),
-                *expected,
-                "features = {features:?}",
-            );
+            assert_eq!(PluginCategory::from_features(&feats(features)), *expected, "features = {features:?}");
         }
     }
 
@@ -1058,7 +1049,7 @@ mod plugin_category_tests {
             .collect();
         assert!(video.iter().any(|e| e.id == common::plugin_db::SUBTITLE_ID));
         for e in &video {
-            assert_eq!(PluginCategory::of_entry(e), PluginCategory::Video, "{}", e.id);
+            assert_eq!(PluginCategory::of_entry(e), [PluginCategory::Video], "{}", e.id);
         }
     }
 }
