@@ -17,7 +17,7 @@ use common::protocol::ProjectKey;
 use crate::app::{
     ARRANGE_PX_PER_BEAT, ARRANGE_TRACK_HEIGHT, ArrLabelCache, ArrangeViewSnapshot,
     ArrangeZoomAnchor, AutomationPointKeyRef, ClipKey, ColorPickerTarget, DEFAULT_NOTE_DURATION,
-    LoadedDeviceInfo, PendingClipFxBounce, PendingStateRequest, PendingVocalSynthBounce,
+    LoadedDeviceInfo, PendingStateRequest, PendingVocalSynthBounce,
     PluginParamsPanelCache, SendPickerState, TempoMapCache,
     TouchedParam, VocalSynthStatus, track_with,
 };
@@ -125,7 +125,7 @@ pub struct ProjectIpc {
     /// BounceClipFxComplete` 受信で `None` に戻す + 新 track / 新 clip
     /// 配置。 path / source_track / source_clip は IPC echo back と
     /// pending entry を identifier 照合するために保持。
-    pub pending_clip_fx_bounce: Option<PendingClipFxBounce>,
+    pub pending_clip_fx_bounce: Option<crate::handler::bounce_batch::PendingClipFxBounce>,
     /// Bounce 1 回ぶん (選んだクリップ全部) の残りと、焼き終えて置くのを待っているもの。
     pub bounce_batch: Option<crate::handler::bounce_batch::BounceBatch>,
     /// `J` (Glue) の焼き込みが進行中なら `Some` (`docs/plan_glue_bake.md`)。

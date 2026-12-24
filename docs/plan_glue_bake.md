@@ -29,7 +29,7 @@ Bounce In Place との役割の重なりは許容する — Bounce は 1 クリ�
 ## 3. 何を焼くか (= pre-FX)
 
 `Song::isolated_track(track_id)` が組む「そのトラックだけ」の song を engine に `LoadSong`
-してから、`BounceClipFxOnline { scope: RenderScope::Sources }` で範囲を render する。
+してから、`BounceClipFxOnline { scope: RenderScope::Sources { .. } }` で範囲を render する。
 **Song は書き換えず、どの段を通すかは scope が compile で program の形に焼く**
 (Song を書き換えて処理を消すと、音源を含む Parallel などが正確に焼けない)。焼くのは**素材の音だけ**:
 
@@ -45,11 +45,21 @@ Bounce In Place との役割の重なりは許容する — Bounce は 1 クリ�
   ままだと offline 走査はセルの音を再現し、アレンジのクリップが鳴らない
 - clip / event の mute は**そのまま効く** (= 聞こえている音を焼く)
 
+**音声入力も持つ楽器** (VCV Rack 2 等。`PluginInstance::hybrid_instrument`) が主役のトラックは例外:
+port だけで見ると「加工する device」なので、上の規則のままではノートを焼いても無音になる。ノートはチェーンの
+頭からその楽器までを再生と同じに全部通して焼き (`RenderScope::Sources { through_instrument: true }`)、
+焼いた event に `AudioEvent::after_instrument` を立てて**楽器の直後から**流す (`ChainOp::AfterInstrument`。頭から
+流すと楽器の音声入力に入って元の音にならない)。普通のオーディオクリップは今までどおり頭から入るので、同じ
+プラグインを加工に使っている曲の音は変わらない。経路を決めるのは `common::model::BakeRoute`、位置は
+`after_instrument_index`。焼いた後も楽器は動き続けるので、ノート無しで鳴り続けるパッチ (ドローン等) は焼いた音と
+重なる (Bitwig と同じ)。
+
 Bounce (with FX) は同じ isolate で `RenderScope::PostFx` (device チェーンまで) を焼き、
 フェーダーから先は新しいトラックへ写す。規則の正本は `common/src/model/bounce_ops.rs`。
 
 走査は cold (`RenderSpan::RangeCold`) = 「範囲の頭で再生を押した音」。plugin を通さない
 ので tail を積み上げる意味がなく、トラック数ぶん曲頭から空走査するのを避ける。
+楽器まで通すとき (`through_instrument`) だけは plugin の状態が要るので曲頭から走る (warm)。
 
 焼いた WAV の登録と、それを指す event の組み立ては `Song::add_baked_audio` が SSoT
 (bounce と共通)。**source 範囲は書き出し窓ちょうどに切り、`StretchMode` は `Raw`** —
@@ -60,7 +70,7 @@ Bounce (with FX) は同じ isolate で `RenderScope::PostFx` (device チェー�
 1. `action_glue_selected_clips` — 選択範囲 × レーンから**トラックごとの kind** を判定
    (song は変更しない)。audio のトラックだけ render job を作る。
 2. job を **1 本ずつ順に** engine へ (`LoadSong(isolated)` → `SetRenderMode(Offline)` →
-   `BounceClipFxOnline { warm: false }`)。完了通知ごとに次の job を撃つ。
+   `BounceClipFxOnline { warm: <楽器まで通すときだけ true> }`)。完了通知ごとに次の job を撃つ。
 3. 全 job 完了 → **1 回の `edit_song`** で
    境界 split → 範囲内 clip の除去 → 焼いた WAV を指す 1 clip の配置 → 非 audio トラックの
    従来 merge、をまとめて行う。したがって `J` は **1 undo step**。

@@ -1122,18 +1122,6 @@ pub enum BounceMode {
     WithFx,
 }
 
-/// 描画中の 1 クリップ。どう焼くか・どの操作かは `BounceBatch` が持つ。
-#[derive(Debug, Clone)]
-pub struct PendingClipFxBounce {
-    pub source: ClipKey,
-    /// 焼き始めたときのクリップと中身。置くときに変わっていれば結果を捨てる (焼いた音が今の中身と違う)。
-    pub clip: common::model::Clip,
-    pub content: common::model::ClipContent,
-    pub clip_name: String,
-    pub out_path: PathBuf,
-    pub source_path: common::model::AudioSourcePath,
-}
-
 /// 歌唱 bounce の合成待ち (`PrepareVocalSynth` → `VocalSynthReady`)。
 #[derive(Debug, Clone, Copy)]
 pub struct PendingVocalSynthBounce {

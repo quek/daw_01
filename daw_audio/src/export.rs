@@ -1434,7 +1434,7 @@ pub(crate) mod tests {
             sample_rate: BOUNCE_SR,
             frames: outcome.frames,
         };
-        let (_, content) = bounced.add_baked_audio(wav, window, clip.content_offset_beats);
+        let (_, content) = bounced.add_baked_audio(wav, window, clip.content_offset_beats, false);
         let content_id = bounced.alloc_content(common::model::ClipContent::Audio(content), "baked".into());
         let baked = common::model::Clip { content_id, ..clip };
         bounced.place_bounce_with_fx(source.track_id, "FX".into(), vec![(source.clip_id, baked)]).expect("placed");

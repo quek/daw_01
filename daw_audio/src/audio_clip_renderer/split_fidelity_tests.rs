@@ -169,6 +169,7 @@ fn render(song: &Song, source: &Arc<AudioSourceBuffer>, beats: f64, block: usize
                     event_l: &mut event_l,
                     event_r: &mut event_r,
                     render_seq: &mut state.render_seq,
+                    after_instrument: None,
                 },
             );
         }
@@ -457,6 +458,7 @@ fn 片の引き継ぎと_fade_ランプは_audio_thread_で確保しない() {
                     event_l: &mut event_l,
                     event_r: &mut event_r,
                     render_seq: &mut render_seq,
+                    after_instrument: None,
                 },
             );
         }

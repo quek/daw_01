@@ -157,14 +157,20 @@ pub enum RenderScope {
     /// device / 内蔵 device / Parallel の分割と混ぜ (chain の gain / pan / mute / solo・出力 trim・
     /// gain match) / フェーダー / master を通さない。Bounce In Place / Glue — 焼いた音は元のトラックへ
     /// 戻り、再生時にこれらの段をもう一度通るので、焼く側で通すと二重に掛かる。
-    Sources,
+    ///
+    /// `through_instrument`: 音声入力も持つ楽器 (`PluginInstance::hybrid_instrument`) が主役のトラックで、
+    /// チェーンの頭からその楽器までを再生と同じに全部通す (後ろは上の規則のまま)。焼いた音は楽器の直後から
+    /// 流す (`AudioEvent::after_instrument`) ので、楽器までの段は二重に掛からない。決めるのは
+    /// `common::model::BakeRoute`。
+    Sources { through_instrument: bool },
 }
 
 impl RenderScope {
-    /// 音声入力を持つ device と内蔵 device を通すか。
+    /// 音声入力を持つ device と内蔵 device を通すか。`through_instrument` の楽器までの区間はこの答えの外
+    /// (`daw_audio::graph::program_build::scoped_devices` が device ごとの scope を返す)。
     #[must_use]
     pub fn track_fx(self) -> bool {
-        !matches!(self, Self::Sources)
+        !matches!(self, Self::Sources { .. })
     }
 
     /// トラックのフェーダー (volume / pan / mute / solo) を掛けるか。
@@ -548,7 +554,7 @@ pub enum AudioCommand {
     ///
     /// `warm` = 曲頭から走査するか。 plugin chain を通す bounce は tail /
     /// sidechain / パラメータランプが `start_beat` 時点で積み上がっている必要が
-    /// あるので `true`。 insert を外して素材だけを焼く Glue は「その位置で再生を
+    /// あるので `true`。 楽器を通さず素材だけを焼く Glue は「その位置で再生を
     /// 押した音」が欲しいので `false` (= 範囲頭から cold で走る。 曲頭からの空走査を
     /// トラック数ぶん繰り返さない)。
     BounceClipFxOnline {

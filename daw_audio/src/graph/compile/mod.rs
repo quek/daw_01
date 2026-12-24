@@ -38,7 +38,7 @@ use common::model::{AudioTap, Song, TapPoint, TapSource};
 use common::protocol::RenderScope;
 
 use super::program::Pass1Role;
-use super::program_build::{BuiltProgram, ChainLatency, build_program, plugin_in_scope};
+use super::program_build::{BuiltProgram, ChainLatency, build_program, plugin_in_scope, scoped_devices};
 use super::render_graph::RenderGraph;
 use super::schedule::{BufRef, MASTER_OWNER, NodeOp, Schedule};
 use deps::Topology;
@@ -137,7 +137,13 @@ pub type LoadingDevices = HashSet<u64>;
 /// 鳴り方が変わらないので待たない。compile と、live の組み直しの要否 (`SetLoadingDevices`) が同じここを引く。
 #[must_use]
 pub fn executable_tracks(song: &Song, loading_devices: &LoadingDevices, scope: RenderScope) -> Vec<bool> {
-    song.executable_mask(|p| loading_devices.contains(&p.id) && plugin_in_scope(p, scope))
+    let held: HashSet<u64> = (song.tracks.iter())
+        .flat_map(|t| scoped_devices(&t.devices, scope))
+        .flat_map(|(d, scope)| common::model::plugins(std::slice::from_ref(d)).map(move |p| (p, scope)))
+        .filter(|&(p, scope)| loading_devices.contains(&p.id) && plugin_in_scope(p, scope))
+        .map(|(p, _)| p.id)
+        .collect();
+    song.executable_mask(|p| held.contains(&p.id))
 }
 
 /// Compile a `Schedule` from `song`. PR2 supports the group hierarchy:
@@ -234,6 +240,9 @@ pub fn compile_schedule(
     let non_sc_input = pdc::non_sc_input_latencies(song, &topo, &path_latency);
     let (input_delay_per_track, bus_sc_delay) =
         compute_sc_delays(song, &taps, &path_latency, &track_chain_latency, &non_sc_input);
+    for (b, &delay) in built.iter_mut().zip(&input_delay_per_track) {
+        b.program.align_after_instrument(delay);
+    }
     let mut compensated = pdc::insert_delay_compensation(song, nodes, &path_latency, &bus_sc_delay);
 
     // docs/plan_modulation.md §3/§5: per-`ModSource` envelope follower (末尾に emit)。

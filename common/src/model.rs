@@ -375,7 +375,10 @@ pub use window_edit::{Crossfade, edit_run, edit_runs, joined_run, piece_runs, ru
 /// v50 (r.md #163): ノートの発音確率 ([`Note::probability`])。旧ファイルは `serde(default)` の 100% (= 必ず鳴る)
 /// で読める (migration 不要)。新ファイルを旧ビルドで開くと確率が黙って捨てられ、確率を下げたノートが毎回鳴る
 /// (保存し直すと消える) ので、版を上げて gate で弾く。
-pub const CURRENT_VERSION: u32 = 50;
+/// v51: 主役の楽器の出力を焼いた音の印 (`AudioEvent::after_instrument`) と、音声入力も持つ楽器の印
+/// (`PluginInstance::hybrid_instrument`)。知らない版は印を捨て、焼いた音を楽器の音声入力へ流して鳴り方が変わるので、
+/// 版の gate で断る。serde default なので migration は不要。
+pub const CURRENT_VERSION: u32 = 51;
 
 /// Stable id for shared clip content (notes). Allocated by
 /// `Song::alloc_content_id` and referenced by `Clip::content_id`.

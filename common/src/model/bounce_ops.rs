@@ -3,7 +3,8 @@
 //! ([`crate::protocol::RenderScope`]) と、描いた WAV を **どこへ置くか** の対応をここが持つ:
 //!
 //! - Bounce In Place / Glue: `RenderScope::Sources` (素材の音) を元のトラックのクリップへ戻す。再生時に
-//!   トラックの device / フェーダー / master をもう一度通る。
+//!   トラックの device / フェーダー / master をもう一度通る。音声入力も持つ楽器が主役なら、その楽器までを
+//!   通して焼き、楽器の直後から流す ([`BakeRoute`])。
 //! - Bounce with FX: `RenderScope::PostFx` (device チェーンを通した音) を新しいトラックに置き、焼いた元クリップを
 //!   mute する ([`Song::place_bounce_with_fx`])。PostFx 点から後ろ (フェーダーと、そこから先の配線) は
 //!   焼かずに元トラックから写す。
@@ -24,7 +25,83 @@ pub struct BakedWav {
     pub frames: u64,
 }
 
+/// `d` (Parallel の中も含む) に `pick` が居るか。`live_only` なら bypass 中の device を数えない。
+fn holds_plugin(d: &Device, live_only: bool, pick: fn(&PluginInstance) -> bool) -> bool {
+    if live_only && d.bypassed() {
+        return false;
+    }
+    match d {
+        Device::Plugin(p) => pick(p),
+        Device::Native(_) => false,
+        Device::Parallel(r) => r.chains.iter().flat_map(|c| &c.devices).any(|d| holds_plugin(d, live_only, pick)),
+    }
+}
+
+fn is_hybrid(p: &PluginInstance) -> bool {
+    p.hybrid_instrument
+}
+
+/// 焼いた楽器の音 (`AudioEvent::after_instrument`) がチェーンに入る位置: 音声入力も持つ楽器を含む最初の
+/// top-level device の**次**の index。`None` = 居ない (チェーンの頭から流す)。鳴っている楽器を優先し、全部
+/// bypass 中でも位置は保つ。
+#[must_use]
+pub fn after_instrument_index(devices: &[Device]) -> Option<usize> {
+    let first = |live_only| devices.iter().position(|d| holds_plugin(d, live_only, is_hybrid));
+    first(true).or_else(|| first(false)).map(|i| i + 1)
+}
+
+/// 元のトラックへ戻す焼き込み (Bounce In Place / Glue) の、焼く範囲と戻す位置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BakeRoute {
+    /// `RenderScope::Sources::through_instrument`。
+    pub through_instrument: bool,
+    /// 焼いた event の `AudioEvent::after_instrument`。
+    pub after_instrument: bool,
+}
+
+impl BakeRoute {
+    /// `contents` (1 トラックのクリップの中身) を焼くときの経路。
+    ///
+    /// - ノート: 主役 (鳴っている最初の楽器) が音声入力も持つなら、そこまで通して直後へ戻す。音声入力の無い楽器の
+    ///   後ろに居るなら加工役なので、従来どおり素材だけを焼く。
+    /// - オーディオ: 楽器を通さず、元と同じ位置へ戻す。焼いた音と普通の音が混ざっていれば位置が 1 つに
+    ///   決まらないので、楽器まで通して直後へ揃える。
+    #[must_use]
+    pub fn of<'a>(devices: &[Device], contents: impl IntoIterator<Item = &'a ClipContent>) -> Self {
+        let (mut notes, mut plain, mut baked) = (false, false, false);
+        for content in contents {
+            match content {
+                ClipContent::Audio(a) => {
+                    baked |= a.events.iter().any(|e| e.after_instrument);
+                    plain |= a.events.iter().any(|e| !e.after_instrument);
+                }
+                _ => notes = true,
+            }
+        }
+        let is_instrument = |p: &PluginInstance| {
+            is_hybrid(p) || (p.ports.has_note_input && p.ports.has_audio_output && !p.ports.has_audio_input)
+        };
+        let lead_is_hybrid =
+            || devices.iter().find(|d| holds_plugin(d, true, is_instrument)).is_some_and(|d| holds_plugin(d, true, is_hybrid));
+        let through_notes = notes && lead_is_hybrid();
+        plain |= notes && !through_notes;
+        let through = through_notes || (plain && baked && after_instrument_index(devices).is_some());
+        Self { through_instrument: through, after_instrument: through || (baked && !plain) }
+    }
+
+    #[must_use]
+    pub fn scope(self) -> crate::protocol::RenderScope {
+        crate::protocol::RenderScope::Sources { through_instrument: self.through_instrument }
+    }
+}
+
 impl Song {
+    /// トラック `track_id` の `contents` を焼く経路 ([`BakeRoute::of`])。
+    #[must_use]
+    pub fn bake_route<'a>(&self, track_id: u32, contents: impl IntoIterator<Item = &'a ClipContent>) -> BakeRoute {
+        BakeRoute::of(self.track_by_id(track_id).map_or(&[], |t| &t.devices), contents)
+    }
+
     /// offline render 用に「そのトラックだけ」を描く Song を組む。**決めるのはどのトラックを描くかだけ** —
     /// どの処理段を通すか (master の fx / 音量 / Limiter、トラックの fx / 内蔵 device / Parallel の混ぜ /
     /// フェーダー) は `BounceClipFxOnline::scope` (`RenderScope`) が engine の compile で program の形に焼く。
@@ -154,6 +231,7 @@ impl Song {
     ///
     /// - `window` = 焼いた song 絶対拍の範囲 `[start, end)`。
     /// - `event_start_in_clip_beats` = content 内でこの event を置く位置 (clip の窓の起点)。
+    /// - `after_instrument` = 主役の楽器の直後から流す音か ([`BakeRoute`])。
     ///
     /// **`source_end_frames` は「書き出し窓ちょうど」に切る。** render は減衰 tail の
     /// ぶん窓より長く書く (`RenderWindow::resolve` の `TAIL_MAX_SECONDS`、無音でも
@@ -172,6 +250,7 @@ impl Song {
         wav: BakedWav,
         window: (f64, f64),
         event_start_in_clip_beats: f64,
+        after_instrument: bool,
     ) -> (AudioSourceId, AudioContent) {
         let sr = wav.sample_rate;
         let window_frames = crate::automation::beats_to_samples(self, sr, window.1)
@@ -195,6 +274,7 @@ impl Song {
             source_start_frames: 0,
             source_end_frames: window_frames.min(wav.frames).max(1),
             stretch_mode: StretchMode::Raw,
+            after_instrument,
             ..AudioEvent::default()
         };
         (source_id, AudioContent { events: vec![event], next_event_id: 2 })
@@ -377,6 +457,44 @@ mod tests {
 
     fn track(id: u32) -> Track {
         Track { id, ..Track::default() }
+    }
+
+    /// 焼き込みの経路: 音声入力も持つ楽器が主役のときだけ、ノートを楽器まで通して焼き、直後へ戻す。
+    #[test]
+    fn bake_route_follows_the_lead_instrument_and_where_the_audio_came_from() {
+        use crate::port_config::PortConfig;
+        let plugin = |hybrid_instrument, bypassed, ports| {
+            let p = PluginInstance::with_ports("p".into(), crate::plugin_format::PluginFormat::Clap, ports);
+            Device::Plugin(PluginInstance { hybrid_instrument, bypassed, ..p })
+        };
+        let through_audio = PortConfig { has_note_input: true, has_audio_input: true, has_audio_output: true, ..PortConfig::default() };
+        let rack = |bypassed| plugin(true, bypassed, through_audio);
+        let fx = || plugin(false, false, through_audio);
+        let synth = |bypassed| plugin(false, bypassed, PortConfig { has_audio_input: false, ..through_audio });
+        let notes = ClipContent::Midi(MidiContent::default());
+        let audio = |marks: &[bool]| {
+            let events = marks.iter().map(|&after_instrument| AudioEvent { after_instrument, ..AudioEvent::default() }).collect();
+            ClipContent::Audio(AudioContent { events, ..AudioContent::default() })
+        };
+        let of = |devices: &[Device], c: &[&ClipContent]| {
+            let r = BakeRoute::of(devices, c.iter().copied());
+            (r.through_instrument, r.after_instrument)
+        };
+        let (plain, baked, mixed) = (audio(&[false]), audio(&[true]), audio(&[false, true]));
+        assert_eq!(of(&[fx(), rack(false), fx()], &[&notes]), (true, true));
+        assert_eq!(of(&[synth(false), rack(false)], &[&notes]), (false, false), "音声入力の無い楽器の後ろは加工役");
+        assert_eq!(of(&[synth(true), rack(false)], &[&notes]), (true, true), "bypass 中の楽器は数えない");
+        assert_eq!(of(&[fx()], &[&notes]), (false, false));
+        assert_eq!(of(&[rack(false)], &[&plain]), (false, false));
+        assert_eq!(of(&[rack(false)], &[&baked, &baked]), (false, true));
+        assert_eq!(of(&[rack(false)], &[&mixed]), (true, true));
+        assert_eq!(of(&[rack(false)], &[&plain, &baked]), (true, true));
+        assert_eq!(of(&[], &[&mixed]), (false, false));
+        assert_eq!(of(&[synth(false), rack(false)], &[&notes, &baked]), (true, true));
+
+        assert_eq!(after_instrument_index(&[fx(), rack(true), rack(false), fx()]), Some(3), "鳴っている方");
+        assert_eq!(after_instrument_index(&[fx(), rack(true)]), Some(2), "全部 bypass 中でも位置は保つ");
+        assert_eq!(after_instrument_index(&[fx(), synth(false)]), None);
     }
 
     /// mute 済みのクリップを選んで焼いても無音にならない (In Place だと中身が無音に置き換わる)。

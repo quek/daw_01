@@ -136,6 +136,8 @@ pub struct RenderedEvent {
     /// 色が玉突きして発音中の clip が別エンジンに移り、`sms_output_seek` の
     /// 内部 `reset` = OLA テール破棄でプツッと鳴る。 アーキ不変条件 #1)。
     pub needs_engine: bool,
+    /// 主役の楽器の直後から流す (`AudioEvent::after_instrument`)。[`ClipRenderState::after_instrument`] へ描く。
+    pub after_instrument: bool,
     /// source の native 長 / event の配置長 の比
     /// (= `native_secs / event_secs`、 nominal bpm 基準)。 `1.0` で「source を
     /// そのまま」 (= trim、 native rate)。 `< 1.0` で event slot の方が長い → source
@@ -596,6 +598,7 @@ fn push_clip_events(
             stream_key: u64::from(event.source_id),
             // 判定は schedule 完成後 (`count_engines_per_track`)。
             needs_engine: false,
+            after_instrument: event.after_instrument,
             stretch_ratio,
             nominal_bpm: song.bpm,
             fade_in_beats: event.fade_in_beats.max(0.0),
@@ -865,6 +868,9 @@ pub struct ClipRenderState<'a> {
     /// buffer ごとに増える連番。 同じ buffer 内で 2 つの発音が同じエンジンを
     /// 掴むのを防ぐ (`acquire_engine`)。 実体は `TrackScratch` にある。
     pub render_seq: &'a mut u64,
+    /// [`RenderedEvent::after_instrument`] の event の行き先 (`track_l/r` と同じ長さ、`ChainProgram::after_instrument`)。
+    /// `None` = 音声入力も持つ楽器が居ない → 他の event と同じバスへ足す。
+    pub after_instrument: Option<(&'a mut [f32], &'a mut [f32])>,
 }
 
 /// Mix every audio event for `track_idx` into `track_l/track_r` for the
@@ -923,6 +929,10 @@ pub fn render_audio_events<'p>(
         if event.end_beat <= playhead_beats {
             continue;
         }
+        let (track_l, track_r) = match &mut state.after_instrument {
+            Some((l, r)) if event.after_instrument => (&mut **l, &mut **r),
+            _ => (&mut *track_l, &mut *track_r),
+        };
         let Some(buffer) = renderer.sources.get(&event.source_id) else {
             continue;
         };
@@ -1718,6 +1728,7 @@ mod render_tests {
             follows_chords: false,
             stream_key: 1,
             needs_engine: false,
+            after_instrument: false,
             stretch_ratio: stretch_ratio_for(source_frames, source_sr, LEN_BEATS, BPM),
             nominal_bpm: BPM,
             fade_in_beats: 0.0,
@@ -1770,6 +1781,7 @@ mod render_tests {
                     event_l: &mut event_l,
                     event_r: &mut event_r,
                     render_seq: &mut render_seq,
+                    after_instrument: None,
                 },
             );
             out_l.extend_from_slice(&l);
@@ -1813,6 +1825,7 @@ mod render_tests {
                 follows_chords: false,
                 stream_key: 1,
                 needs_engine: false,
+                after_instrument: false,
                 stretch_ratio: 1.0,
                 nominal_bpm: BPM,
                 fade_in_beats: 0.0,
@@ -1858,6 +1871,7 @@ mod render_tests {
                         event_l: &mut event_l,
                         event_r: &mut event_r,
                         render_seq: &mut render_seq,
+                        after_instrument: None,
                     },
                 );
                 out.extend_from_slice(&l);
@@ -1923,6 +1937,7 @@ mod render_tests {
                 follows_chords: false,
                 stream_key: 1,
                 needs_engine: false,
+                after_instrument: false,
                 stretch_ratio: 1.0,
                 nominal_bpm: BPM,
                 fade_in_beats: 0.0,
@@ -1967,6 +1982,7 @@ mod render_tests {
                         event_l: &mut event_l,
                         event_r: &mut event_r,
                         render_seq: &mut render_seq,
+                        after_instrument: None,
                     },
                 );
                 out.extend_from_slice(&l);
@@ -2230,6 +2246,7 @@ mod render_tests {
                 event_l: &mut event_l,
                 event_r: &mut event_r,
                 render_seq: &mut seq,
+                after_instrument: None,
             };
             render_audio_events(&renderer, 0, 0, &mut l, &mut r, out.len() as f64 / spb, BPM, ENGINE_SR, 512, shift_at(buf), state);
             out.extend_from_slice(&l);
@@ -2344,6 +2361,7 @@ mod render_tests {
             follows_chords: false,
             stream_key: 1,
             needs_engine: false,
+            after_instrument: false,
             stretch_ratio: 1.0,
             nominal_bpm: BPM,
             fade_in_beats: 0.0,
@@ -2694,6 +2712,7 @@ mod render_tests {
             follows_chords,
             stream_key: 1,
             needs_engine: false,
+            after_instrument: false,
             stretch_ratio: stretch_ratio_for(source_frames, 48_000, LEN_BEATS, BPM),
             nominal_bpm: BPM,
             fade_in_beats: 0.0,
@@ -2756,6 +2775,7 @@ mod render_tests {
                         event_l: &mut event_l,
                         event_r: &mut event_r,
                         render_seq: &mut render_seq,
+                        after_instrument: None,
                     },
                 );
             }
@@ -2952,6 +2972,7 @@ mod wave_span_binding_tests {
             follows_chords: false,
             stream_key: 1,
             needs_engine: false,
+            after_instrument: false,
             stretch_ratio: stretch_ratio_for(
                 event.source_window_frames(),
                 source_sr,
@@ -3012,6 +3033,7 @@ mod wave_span_binding_tests {
                     event_l: &mut event_l,
                     event_r: &mut event_r,
                     render_seq: &mut render_seq,
+                    after_instrument: None,
                 },
             );
             r.out.extend_from_slice(&l);

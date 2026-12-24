@@ -313,6 +313,12 @@ pub fn process_track_owned(
     // port 構成に従って audio を上書き / 加算していく。
     out.track_l[..n].fill(0.0);
     out.track_r[..n].fill(0.0);
+    // 主役の楽器の直後から流す音 (`ChainOp::AfterInstrument` が合流させる)。
+    let mut after_instrument = program.after_instrument.as_mut().map(|(l, r)| (&mut l[..n], &mut r[..n]));
+    if let Some((l, r)) = &mut after_instrument {
+        l.fill(0.0);
+        r.fill(0.0);
+    }
 
     // ---- v23 single-chain: serial port connection (Reaper 流) -----------
     // 役割判定はしない。track の MIDI (notes, midi_bus_a) と audio (clips) を
@@ -339,6 +345,7 @@ pub fn process_track_owned(
                 event_l: &mut scratch.stretch_out_l,
                 event_r: &mut scratch.stretch_out_r,
                 render_seq: &mut scratch.clip_render_seq,
+                after_instrument,
             },
         );
     }

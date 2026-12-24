@@ -7,9 +7,23 @@ use std::sync::Arc;
 
 use common::model::{AudioSourceId, BakedWav, Clip, ClipContent, ClipKey, Song, shows_window};
 
-use crate::app_types::{BounceMode, PendingClipFxBounce};
+use crate::app_types::BounceMode;
 use crate::audio_source_cache::AudioSourceBuffer;
 use crate::state::*;
+
+/// 描画中の 1 クリップ。どう焼くか・どの操作かは `BounceBatch` が持つ。
+#[derive(Debug, Clone)]
+pub struct PendingClipFxBounce {
+    pub source: ClipKey,
+    /// 焼き始めたときのクリップと中身。置くときに変わっていれば結果を捨てる (焼いた音が今の中身と違う)。
+    pub clip: Clip,
+    pub content: ClipContent,
+    pub clip_name: String,
+    pub out_path: std::path::PathBuf,
+    pub source_path: common::model::AudioSourcePath,
+    /// 焼いた音を主役の楽器の直後から流すか (`common::model::BakeRoute`)。
+    pub after_instrument: bool,
+}
 
 /// 焼き終えて、置くのを待っている 1 つ。
 pub struct BakedClip {
@@ -237,7 +251,7 @@ fn is_unchanged(song: &Song, p: &PendingClipFxBounce) -> bool {
 fn add_baked(song: &mut Song, b: &BakedClip, sample_rate: u32) -> (AudioSourceId, common::model::AudioContent) {
     let (p, c) = (&b.clip, &b.clip.clip);
     let wav = BakedWav { path: p.source_path.clone(), sample_rate, frames: b.frames };
-    song.add_baked_audio(wav, (c.start_beat, c.start_beat + c.length_beats), c.content_offset_beats)
+    song.add_baked_audio(wav, (c.start_beat, c.start_beat + c.length_beats), c.content_offset_beats, p.after_instrument)
 }
 
 /// In Place: 元クリップの content を置換 (= flat 化)。同じ窓を見る linked clip も追従し、別の窓を見る

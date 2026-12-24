@@ -284,13 +284,14 @@ fn 取り寄せが終わらなければ_undo_は適用しない() {
 fn start_bounce(app: &mut AppData) {
     use common::model::{AudioContent, Clip, ClipContent, ClipKey};
     let track_id = app.cur.song_doc.song().tracks[0].id;
-    app.cur.pipc.pending_clip_fx_bounce = Some(daw_gui::app_types::PendingClipFxBounce {
+    app.cur.pipc.pending_clip_fx_bounce = Some(daw_gui::handler::bounce_batch::PendingClipFxBounce {
         source: ClipKey { track_id, clip_id: 0 },
         clip: Clip::default(),
         content: ClipContent::Audio(AudioContent::default()),
         clip_name: String::new(),
         out_path: std::path::PathBuf::new(),
         source_path: common::model::AudioSourcePath::Generated { id: 1 },
+        after_instrument: false,
     });
 }
 

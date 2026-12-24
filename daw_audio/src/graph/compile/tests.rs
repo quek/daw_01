@@ -614,7 +614,7 @@ fn render_scope_shapes_the_master_stage_and_track_faders() {
     // master fx 1 つ = Mix の段 (r.md #151) で挟んだ 3 op。
     assert_eq!(shape(RenderScope::Mix), (true, 3, true, 512 + 2048 + look, true));
     assert_eq!(shape(RenderScope::PostFx), (false, 0, false, 512, false), "PostFx 点まで (fx は数え、フェーダーは掛けない)");
-    assert_eq!(shape(RenderScope::Sources), (false, 0, false, 0, false), "音声入力を持つ fx も数えない");
+    assert_eq!(shape(RenderScope::Sources { through_instrument: false }), (false, 0, false, 0, false), "音声入力を持つ fx も数えない");
 }
 
 /// r.md #39: `master_latency_samples` は master **出力** の遅延量なので、
@@ -2345,7 +2345,7 @@ fn op_labels(p: &crate::graph::ChainProgram) -> Vec<String> {
             ChainOp::ChainBegin { .. } => Some("CB".into()),
             ChainOp::ChainEnd { .. } => Some("CE".into()),
             ChainOp::ParallelEnd { .. } => Some("RE".into()),
-            ChainOp::MixBegin { .. } | ChainOp::MixEnd { .. } => None,
+            ChainOp::MixBegin { .. } | ChainOp::MixEnd { .. } | ChainOp::AfterInstrument { .. } => None,
         })
         .collect()
 }
@@ -2749,7 +2749,7 @@ fn 読み込みを待たせるのはその描画で鳴らす_plugin_だけ() {
     };
     assert_eq!(held(RenderScope::Mix), vec![true, true, false], "bypass 中の plugin は待たない");
     assert_eq!(held(RenderScope::PostFx), vec![true, true, false]);
-    assert_eq!(held(RenderScope::Sources), vec![false, true, false], "素材の scope は FX を待たず、音源は待つ");
+    assert_eq!(held(RenderScope::Sources { through_instrument: false }), vec![false, true, false], "素材の scope は FX を待たず、音源は待つ");
 }
 
 /// 無効トラックを読む側 / 無効トラックへ送る側は **無音 / 変調なし**: send (無効な送り元 / 無効な return)、

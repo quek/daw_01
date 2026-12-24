@@ -96,6 +96,7 @@ impl AppData {
         // 役割導出の入力 (= ports)。append する device に持たせ、LoadSong で
         // daw_audio に運ぶ (= daw_audio が DB なしに役割を導出できる SSoT)。
         let ports = port_config_of(entry);
+        let hybrid_instrument = crate::handler::devices::is_hybrid_instrument(entry, ports);
         let is_voicevox = entry_id.as_str() == common::plugin_db::BUILTIN_ID_VOICEVOX;
         // 音源トラック化 / Transform の既定値 / 有効かどうかは、cursor ではなく **挿す chain の持ち主** のトラックで
         // 決める (picker を別トラックの chain で開いていても、宛先を持つ `AddPlugin` でも取り違えない)。
@@ -127,6 +128,7 @@ impl AppData {
 
         let new_device = common::model::PluginInstance {
             id: device_id,
+            hybrid_instrument,
             ..common::model::PluginInstance::with_ports(entry_id, entry_format, ports)
         };
         // r.md #129 (Q6): 挿す位置は組み込みの手前。closure の中 (実行時の Song) で解決する。

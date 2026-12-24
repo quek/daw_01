@@ -100,7 +100,15 @@ pub enum ChainOp {
     /// (= この段が無いのと同じ音)。
     /// `delay`: 原音を device の latency に揃える `(delay_lines の index, frames)`。遅延 0 は `None`。
     MixEnd { depth: u32, device_id: u64, delay: Option<(u32, u32)> },
+    /// 主役の楽器の直後 (`common::model::after_instrument_index`、必ず top-level): 焼いた楽器の音
+    /// (`ChainProgram::after_instrument`) をバスへ足す。`latency` = ここまでの device 列の latency、
+    /// `delay` = それに track の input delay を足して揃える `(delay_lines の index, frames)`
+    /// ([`ChainProgram::align_after_instrument`])。
+    AfterInstrument { latency: u32, delay: Option<(u32, u32)> },
 }
+
+/// [`ChainOp::AfterInstrument`] の遅延線の `ChainProgram::delay_keys` (device / chain の id と衝突しない)。
+const AFTER_INSTRUMENT_KEY: u64 = u64::MAX;
 
 /// Parallel 1 つぶんの RT scratch。
 pub struct ParallelScratch {
@@ -285,6 +293,9 @@ pub struct ChainProgram {
     pub mix_dry: Vec<MixScratch>,
     /// r.md #151: Mix の per-sample ramp (automation + 変調)。op は直列なので 1 本。`mix_dry` が空なら確保しない。
     pub mix_ramp: Vec<f32>,
+    /// 主役の楽器の直後から流すクリップの音 (`RenderedEvent::after_instrument`、`MAX_FRAMES`)。pass 1 が毎 buffer
+    /// 描き直し、[`ChainOp::AfterInstrument`] が読む。その op が無ければ `None`。
+    pub after_instrument: Option<(Vec<f32>, Vec<f32>)>,
     /// この track の Pre-FX / PostFx (pre-fader) の snapshot を誰かが読むか。compile 時に焼く
     /// (RT で Song を歩いて判定しない、§18-B)。PostFx は pre-fader send も含む。
     pub snapshot_pre_fx: bool,
@@ -326,6 +337,7 @@ impl ChainProgram {
             native_dry_r: Vec::new(),
             mix_dry: Vec::new(),
             mix_ramp: Vec::new(),
+            after_instrument: None,
             snapshot_pre_fx: false,
             snapshot_post_fx: false,
             fader: true,
@@ -343,6 +355,20 @@ impl ChainProgram {
             voices: KeyIndex::build(self.voices.iter().map(|v| v.device_id)),
             natives: KeyIndex::build(self.natives.iter().map(|n| n.device_id)),
         };
+    }
+
+    /// [`ChainOp::AfterInstrument`] の音を、頭からチェーンを通ってきた音に揃える (off-thread。track の input delay は
+    /// program を組んだ後に決まるので、compile が最後に呼ぶ)。
+    pub fn align_after_instrument(&mut self, input_delay: u32) {
+        let found = self.ops.iter_mut().find_map(|op| match op {
+            ChainOp::AfterInstrument { latency, delay } => Some((latency.saturating_add(input_delay), delay)),
+            _ => None,
+        });
+        let Some((frames @ 1.., delay)) = found else { return };
+        *delay = Some((self.delay_lines.len() as u32, frames));
+        self.delay_lines.push(DelayLine::with_capacity(frames as usize + 1));
+        self.delay_keys.push(AFTER_INSTRUMENT_KEY);
+        self.state_keys.delay = KeyIndex::build(self.delay_keys.iter().copied());
     }
 
     /// 再 compile 跨ぎの状態移送 (`Schedule::adopt_state_from` と同じ契約、RT 上で
@@ -468,6 +494,7 @@ pub fn run_chain_program(
         mix_dry,
         mix_ramp,
         listen_pending,
+        after_instrument,
         ..
     } = program;
     let track_id = *track_id;
@@ -654,6 +681,16 @@ pub fn run_chain_program(
                 let delta = ctx.native.is_delta(*device_id);
                 let m = n.min(mix_ramp.len());
                 apply_device_mix(&mut bus_l[..m], &mut bus_r[..m], &ms.dry_l, &ms.dry_r, &mix_ramp[..m], delta);
+            }
+            ChainOp::AfterInstrument { delay, .. } => {
+                let Some((l, r)) = after_instrument.as_mut() else { continue };
+                if let Some((line_idx, frames)) = delay
+                    && let Some(line) = delay_lines.get_mut(*line_idx as usize)
+                {
+                    line.step_in_place(&mut l[..n], &mut r[..n], *frames as usize);
+                }
+                crate::mixer::add_into(&mut bus_l[..n], &l[..n]);
+                crate::mixer::add_into(&mut bus_r[..n], &r[..n]);
             }
         }
     }
@@ -1230,7 +1267,7 @@ mod tests {
             let input = ramp(64);
             let mut midi = Vec::with_capacity(MAX_EVENTS);
             let mut bus = input.clone();
-            run_scoped(song, RenderScope::Sources, &DeviceLatencies::new(), 64, &mut bus, &mut midi);
+            run_scoped(song, RenderScope::Sources { through_instrument: false }, &DeviceLatencies::new(), 64, &mut bus, &mut midi);
             assert_eq!(bus, input, "{name}: 入力そのまま");
             let mut mixed = input.clone();
             run(song, 64, &mut mixed, &mut midi);
@@ -1255,9 +1292,30 @@ mod tests {
         let input = ramp(16);
         let mut bus = input.clone();
         let mut midi = Vec::with_capacity(MAX_EVENTS);
-        run_scoped(&song, RenderScope::Sources, &lat, 16, &mut bus, &mut midi);
+        run_scoped(&song, RenderScope::Sources { through_instrument: false }, &lat, 16, &mut bus, &mut midi);
         let delayed: Vec<f32> = (0..16).map(|i| if i < 4 { 0.0 } else { input.0[i - 4] }).collect();
         assert_eq!(bus.0, delayed, "音源の chain (latency 4) に揃えて 4 sample 遅れる");
+    }
+
+    /// `AfterInstrument`: 焼いた音は遅延を揃えてバスへ足され、手前の段 (gain 0.5 の Parallel) を通らない。
+    #[test]
+    fn after_instrument_audio_skips_the_devices_before_it() {
+        let hybrid = Device::Plugin(common::model::PluginInstance {
+            id: 5,
+            hybrid_instrument: true,
+            ..common::model::PluginInstance::new("rack".into(), common::plugin_format::PluginFormat::Clap)
+        });
+        let song = song_with(vec![parallel(10, vec![ParallelChain { gain: 0.5, ..chain(11, vec![hybrid]) }])]);
+        let mut program =
+            build_program(&song.tracks[0].devices, 1, None, &DeviceLatencies::new(), &HashSet::new(), RenderScope::Mix, 48_000).program;
+        program.align_after_instrument(2);
+        let (l, r) = program.after_instrument.as_mut().unwrap();
+        l[..8].fill(10.0);
+        r[..8].fill(20.0);
+        let mut bus = ramp(8);
+        run_block(&mut program, &song, NativeIo::default(), 8, &mut bus, &mut Vec::with_capacity(MAX_EVENTS));
+        let want = |k: f32, baked: f32| (0..8).map(|i| k * i as f32 + if i < 2 { 0.0 } else { baked }).collect::<Vec<_>>();
+        assert_eq!(bus, (want(0.5, 10.0), want(-0.5, 20.0)));
     }
 
     #[test]

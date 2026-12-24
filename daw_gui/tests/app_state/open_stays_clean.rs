@@ -237,6 +237,48 @@ fn load_response_ports_matching_the_saved_copy_stay_clean() {
     assert!(!app.cur.song_doc.is_dirty(), "保存された写しと同じなら '*' は付かない");
 }
 
+/// 音声入力も持つ楽器 (VCV Rack 2 等) は、読み込みの確定時に DB の名乗りから印が付く (焼き込みの境界が引く)。
+/// 印は曲に保存され、付いた後の曲は開いただけで `*` にならない。音声入力の無い楽器には付かない。
+#[test]
+fn a_hybrid_instrument_is_marked_on_load_and_then_stays_clean() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut round = 0;
+    let (mut app, _audio_rx, _plugin_rx, _dispatcher) = support::build_app();
+    let mut db = (**app.ipc.plugin_db.as_ref().unwrap()).clone();
+    let index = db.entries().iter().position(|e| e.id == "test.fx").unwrap();
+    db.update_entry(index, |e| e.features = vec!["instrument".into(), "audio-effect".into()]);
+    app.ipc.plugin_db = Some(std::sync::Arc::new(db));
+    let ports =
+        PortConfig { has_note_input: true, has_audio_input: true, has_audio_output: true, ..PortConfig::default() };
+    let plugin_index = app
+        .edit_song(|song| {
+            let devices = &mut song.tracks[0].devices;
+            devices.push(Device::Plugin(PluginInstance {
+                id: 5004,
+                ..PluginInstance::with_ports("test.fx".into(), PluginFormat::Clap, ports)
+            }));
+            (common::model::plugins(devices).count() - 1) as u32
+        })
+        .expect("edit_song");
+    // 保存して開き直し、`ports` を報告する読み込みの応答を届ける。戻り値 = (印, dirty)。
+    // 開いているファイルを開き直すとそのタブへ移るだけなので、毎回別の名前にする。
+    let mut reopen = |ports: PortConfig| {
+        round += 1;
+        let proj = dir.path().join(format!("hybrid{round}.daw"));
+        common::project::save(&proj, app.cur.song_doc.song()).expect("write project file");
+        app.cur.song_doc.mark_saved();
+        app.handle_event(AppEvent::OpenRecent(proj));
+        let track_id = app.cur.song_doc.song().tracks[0].id;
+        support::fake_plugin_loaded_with_ports(&mut app, track_id, plugin_index, "test.fx", Some(ports));
+        let marked = app.cur.song_doc.song().plugin_by_id(5004).unwrap().hybrid_instrument;
+        (marked, app.cur.song_doc.is_dirty())
+    };
+    assert_eq!(reopen(ports), (true, true), "印の無い曲には読み込みの確定で付く");
+    assert_eq!(reopen(ports), (true, false), "印は保存され、次からは clean");
+    let no_input = PortConfig { has_audio_input: false, ..ports };
+    assert!(!reopen(no_input).0, "音声入力の無い楽器は port で分かる");
+}
+
 /// r.md #129 F-G3: v38 (内蔵ストリップ時代) の曲を開いた直後も clean。migration が組み込み native を
 /// 補い、レーンの住所を実 id に書き換えるのは **読み込みの一部** で、編集ではない。新規タブも同じ。
 #[test]

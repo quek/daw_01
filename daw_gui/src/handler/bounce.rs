@@ -3,7 +3,7 @@
 //! app.rs から機械分割した `impl AppData` メソッド群 (挙動は元と同一)。
 use crate::state::*;
 use crate::app_types::*;
-use crate::handler::bounce_batch::mode_name;
+use crate::handler::bounce_batch::{PendingClipFxBounce, mode_name};
 use std::path::{PathBuf};
 use common::protocol::{AudioCommand, PluginCommand, RenderScope};
 
@@ -118,12 +118,16 @@ impl AppData {
             return Err("Bounce: clip 長が 0 です".into());
         }
         // In Place は元のクリップを置き換える = 焼いた音が再生時にトラックの fx / フェーダーをもう一度通るので、
-        // 素材の音だけを焼く。With FX は別トラックに置いて元をミュートし、フェーダーとそこから先は元トラックから
+        // 素材の音だけを焼く (音声入力も持つ楽器が主役なら、そこまで通して直後へ戻す)。
+        // With FX は別トラックに置いて元をミュートし、フェーダーとそこから先は元トラックから
         // 写すので、device チェーンまで (`common::model::bounce_ops`)。どちらも master の段は通さない
         // (再生時に master をもう一度通る)。
-        let (infix, scope) = match mode {
-            BounceMode::InPlace => ("", RenderScope::Sources),
-            BounceMode::WithFx => ("_fx", RenderScope::PostFx),
+        let (infix, scope, after_instrument) = match mode {
+            BounceMode::InPlace => {
+                let route = song.bake_route(target.track_id, [&content]);
+                ("", route.scope(), route.after_instrument)
+            }
+            BounceMode::WithFx => ("_fx", RenderScope::PostFx, false),
         };
         let Some((out_path, source_path)) = self.bounce_output_path(&clip_name, infix) else {
             return Err(self.ui_ephemeral.status_message.clone());
@@ -137,6 +141,7 @@ impl AppData {
             clip_name,
             out_path: out_path.clone(),
             source_path,
+            after_instrument,
         });
         // SetRenderMode(Offline) → LoadSong(isolated) → BounceClipFxOnline。完了通知で
         // Realtime に戻し、restore_engine_song_after_bounce が full song を再 LoadSong

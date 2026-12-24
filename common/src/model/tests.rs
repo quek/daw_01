@@ -1520,7 +1520,8 @@ fn current_version_is_pinned() {
     // (旧ファイルの `audio_chords` は `project::drop_audio_chords_without_chordal` が捨てる)。
     // v49 (r.md #161): `BindingTarget::ToggleFollowActions` (旧ファイルには存在しない)。
     // v50 (r.md #163): `Note.probability` (serde default の 100% で読める)。
-    assert_eq!(CURRENT_VERSION, 50);
+    // v51: `AudioEvent.after_instrument` / `PluginInstance.hybrid_instrument` (serde default の false で読める)。
+    assert_eq!(CURRENT_VERSION, 51);
 }
 
 #[test]

@@ -10,12 +10,18 @@ use common::model::InstrumentSource;
 use common::plugin_format::PluginFormat;
 use common::protocol::{AudioCommand, PlatformWindowHandle, PluginCommand, SlotState};
 
+/// `PluginInstance::hybrid_instrument` の決め方: 楽器と名乗り、main の音声入力も持つ。
+pub(crate) fn is_hybrid_instrument(e: &common::plugin_db::PluginEntry, ports: common::port_config::PortConfig) -> bool {
+    ports.has_audio_input && PluginCategory::of_entry(e).contains(&PluginCategory::Instrument)
+}
+
 /// `SlotPluginLoaded` で chain[i] を作り直すときの instance。 **load が権威を持つ
 /// 値だけを差し替え、 それ以外はユーザー所有の既存値を全部温存する**:
 /// - 差し替える: `id` (安定 device id、 `with_ports` は sentinel 0 で作る)、
 ///   `plugin_id`、 `aux_output_count` (plugin が報告した aux 出力数)、 `ports`
 ///   (解決規則は `PortConfig::resolve` 一本。 DB を優先すると DB と保存値が食い違う
-///   環境で load 応答のたびに書き換わり「開いただけで `*`」)。
+///   環境で load 応答のたびに書き換わり「開いただけで `*`」)、`hybrid_instrument`
+///   (DB の名乗り。DB に無ければ既存値)。
 /// - 温存する: `state` / `aux_inputs` / `aux_outputs` (sidechain / パラアウト配線) /
 ///   `ara_archive` (r.md #5) / `send_all_keys_to_plugin` (r.md #36) / `bypassed`
 ///   (r.md #105) / `format`。 `..prev.clone()` で **field を列挙しない** — 旧実装は
@@ -52,13 +58,13 @@ fn reloaded_instance(
     aux_output_count: u8,
     aux_input_count: u8,
     instance_ports: Option<common::port_config::PortConfig>,
-    db_ports: Option<common::port_config::PortConfig>,
+    db_entry: Option<&common::plugin_db::PluginEntry>,
 ) -> common::model::PluginInstance {
     use common::port_config::PortConfig;
     // 読み込んだ instance が報告した port 構成が正。保存された写し (と plugin DB) は、
     // instance から分からないときの代わりでしかない — 写しは port の調べが失敗していた頃の値で
     // 固まることがあり、そのままだと note が届かない楽器になる (Renoise Redux で実際に起きた)。
-    let ports = |existing: PortConfig| instance_ports.unwrap_or_else(|| PortConfig::resolve(existing, db_ports));
+    let ports = |existing: PortConfig| instance_ports.unwrap_or_else(|| PortConfig::resolve(existing, db_entry.map(port_config_of)));
     let base = match prev {
         Some(p) => common::model::PluginInstance { plugin_id, ports: ports(p.ports), ..p.clone() },
         None => common::model::PluginInstance::with_ports(
@@ -67,7 +73,8 @@ fn reloaded_instance(
             ports(PortConfig::default()),
         ),
     };
-    common::model::PluginInstance { id: device_id, aux_output_count, aux_input_count, ..base }
+    let hybrid_instrument = db_entry.map_or(base.hybrid_instrument, |e| is_hybrid_instrument(e, base.ports));
+    common::model::PluginInstance { id: device_id, aux_output_count, aux_input_count, hybrid_instrument, ..base }
 }
 
 impl AppData {
@@ -205,10 +212,7 @@ impl AppData {
 
         // resolve ports from the plugin DB (役割導出の入力)。 不在なら既存値を
         // 引き継ぐ (= reconcile 由来の再 load で既存 instance がある場合)。
-        let db_ports = self
-            .ipc.plugin_db
-            .as_ref()
-            .and_then(|db| db.find_by_id(&id).map(port_config_of));
+        let db = self.ipc.plugin_db.clone();
 
         // 単一デバイスチェーン: master は `master_fx_chain`、 通常 track は
         // `Track.devices` に flat な device index で reconcile する。
@@ -234,14 +238,15 @@ impl AppData {
                 let Some(slot) = song.plugin_by_id_mut(device_id) else {
                     return false;
                 };
+                let db_entry = db.as_ref().and_then(|db| db.find_by_id(&id));
                 let inst = reloaded_instance(
                     Some(&*slot),
                     device_id,
-                    id,
+                    id.clone(),
                     aux_output_count,
                     aux_input_count,
                     instance_ports,
-                    db_ports,
+                    db_entry,
                 );
                 // no-op 検出 (r.md #9): 再構築結果が既存と同一なら epoch を bump
                 // させない (= dirty 化 / 冗長な LoadSong 再送をしない)。 内容が本当に

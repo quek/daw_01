@@ -114,6 +114,11 @@ pub struct PluginInstance {
     /// 音声入力を持つ device だけが意味を持つ。automation / 変調の対象 (`TrackBuiltinParam::DeviceMix`)。
     #[serde(default = "super::device_mix::full", skip_serializing_if = "super::device_mix::is_full")]
     pub mix: f32,
+    /// **音声入力も持つ楽器** (VCV Rack 2 等): 自分を楽器と名乗り、main の音声入力も持つ。port だけではエフェクトと
+    /// 見分けが付かないので、名乗りをここに写す (daw_gui が読み込み確定時にプラグイン DB から決める)。音声入力の
+    /// 無い楽器は port で分かるので立てない。焼き込みの境界 ([`super::after_instrument_index`]) が引く。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hybrid_instrument: bool,
 }
 
 impl PluginInstance {
@@ -154,6 +159,7 @@ impl PluginInstance {
             send_all_keys_to_plugin: false,
             bypassed: false,
             mix: 1.0,
+            hybrid_instrument: false,
         }
     }
 
@@ -184,7 +190,8 @@ impl bincode::Encode for PluginInstance {
         self.send_all_keys_to_plugin.encode(encoder)?;
         self.bypassed.encode(encoder)?;
         self.aux_input_count.encode(encoder)?;
-        self.mix.encode(encoder)
+        self.mix.encode(encoder)?;
+        self.hybrid_instrument.encode(encoder)
     }
 }
 
@@ -208,6 +215,7 @@ impl<Ctx> bincode::Decode<Ctx> for PluginInstance {
             bypassed: bincode::Decode::decode(decoder)?,
             aux_input_count: bincode::Decode::decode(decoder)?,
             mix: bincode::Decode::decode(decoder)?,
+            hybrid_instrument: bincode::Decode::decode(decoder)?,
         })
     }
 }

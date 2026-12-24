@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use common::model::{Device, TapPoint, TapSource};
+use common::model::{Device, TapPoint, TapSource, after_instrument_index};
 use common::protocol::RenderScope;
 
 use super::compile::DeviceLatencies;
@@ -49,10 +49,21 @@ pub struct ChainSlot {
 
 /// plugin の op を出すか: bypass 中は出さない。`scope` がトラックの fx を通さない (`RenderScope::Sources`) なら、
 /// 音声入力を持つ device (= 入ってくる音を加工する) も出さない — 音源 (音声入力を持たない device) は残す。
+/// トラックの device に効く scope は [`scoped_devices`] で引く。
 /// op と latency の会計はどちらもこれを引く (出さない device の latency を PDC に数えない)。
 /// r.md #131: 読み込み中の plugin がトラックを待たせるかもこれを引く (`compile::executable_tracks`)。
 pub(crate) fn plugin_in_scope(p: &common::model::PluginInstance, scope: RenderScope) -> bool {
     !p.bypassed && (scope.track_fx() || !p.ports.has_audio_input)
+}
+
+/// トラックの top-level の `devices` と、それぞれに効く scope。`RenderScope::Sources::through_instrument` は頭から
+/// 主役の楽器までを With FX と同じに (混ぜも内蔵 device も) 通すので、そこだけ `PostFx`。
+pub(crate) fn scoped_devices(devices: &[Device], scope: RenderScope) -> impl Iterator<Item = (&Device, RenderScope)> {
+    let through = match scope {
+        RenderScope::Sources { through_instrument: true } => after_instrument_index(devices).unwrap_or(0),
+        _ => 0,
+    };
+    devices.iter().enumerate().map(move |(i, d)| (d, if i < through { RenderScope::PostFx } else { scope }))
 }
 
 /// `devices` (bypass 中と `scope` の外は除く) の直列 latency。Parallel は chain の最大。
@@ -114,10 +125,22 @@ pub fn build_program(
     };
     let mut acc = 0u32;
     let mut pass1_end: Option<usize> = None;
-    for (i, d) in devices.iter().enumerate() {
+    // master はクリップを鳴らさない。
+    let after_instrument = after_instrument_index(devices).filter(|_| track_id != common::model::MASTER_TRACK_ID);
+    // main を子トラックへ出す楽器は、pass 1 の終わりに自分のバスを空にする。焼いた音はその後 (pass 2) に足す。
+    let after_split = split_top.filter(|_| common::model::paraout_main_to_child(devices));
+    let after_instrument = after_instrument.map(|at| at.max(after_split.map_or(0, |s| s as usize)));
+    for (i, (d, device_scope)) in scoped_devices(devices, scope).enumerate() {
+        b.scope = device_scope;
         acc = acc.saturating_add(b.emit_device(d, acc));
-        if split_top == Some(i as u32 + 1) {
-            pass1_end = Some(b.program.ops.len());
+        let split_here = split_top == Some(i as u32 + 1);
+        let before_op = b.program.ops.len();
+        if after_instrument == Some(i + 1) {
+            b.program.ops.push(ChainOp::AfterInstrument { latency: acc, delay: None });
+            b.program.after_instrument = Some((vec![0.0; MAX_FRAMES], vec![0.0; MAX_FRAMES]));
+        }
+        if split_here {
+            pass1_end = Some(if after_split.is_some() { before_op } else { b.program.ops.len() });
         }
     }
     let len = program.ops.len();
@@ -370,6 +393,7 @@ mod tests {
                 },
                 ChainOp::ParallelEnd { parallel_slot, .. } => format!("RE{parallel_slot}"),
                 ChainOp::Native { device_id, .. } => format!("N{device_id}"),
+                ChainOp::AfterInstrument { latency, .. } => format!("AI{latency}"),
                 ChainOp::MixBegin { depth, .. } => format!("MB{depth}"),
                 ChainOp::MixEnd { depth, delay, .. } => match delay {
                     Some((_, f)) => format!("ME{depth}d{f}"),
@@ -410,7 +434,7 @@ mod tests {
         assert_eq!(b.latency, 164, "Mix の段は latency を足さない");
         assert_eq!(b.program.mix_dry.len(), 2, "退避先は入れ子の深さぶん");
         assert_eq!(b.program.delay_keys, vec![2, 3, 10]);
-        let sources = build_program(&devices, 7, None, &lat, &HashSet::new(), RenderScope::Sources, 48_000);
+        let sources = build_program(&devices, 7, None, &lat, &HashSet::new(), RenderScope::Sources { through_instrument: false }, 48_000);
         assert!(all_op_kinds(&sources.program).iter().all(|k| !k.starts_with('M')));
     }
 
@@ -536,7 +560,7 @@ mod tests {
         assert_eq!(mix.latency, 7 + 100 + 1040, "前提: Mix は全部数える");
         assert!(mix.program.fader && !mix.program.parallels[0].sources);
 
-        let b = build_program(&devices, 7, None, &lat, &HashSet::new(), RenderScope::Sources, 48_000);
+        let b = build_program(&devices, 7, None, &lat, &HashSet::new(), RenderScope::Sources { through_instrument: false }, 48_000);
         assert_eq!(
             op_kinds(&b.program),
             vec!["P1", "RB0", "CB0", "P3", "CE0", "CB1", "CE1d40", "CB2", "CE2d40", "RE0", "RB1", "CB3", "P6", "CE3", "CB4", "CE4", "RE1"],
@@ -559,6 +583,52 @@ mod tests {
             .collect();
         assert_eq!(input_delays, vec![Some(40), None], "入力を音源 chain の latency に揃える (0 なら無し)");
         assert!(b.program.delay_keys.contains(&10), "入力の遅延は Parallel id で状態を移送する");
+    }
+
+    /// 音声入力も持つ楽器 (`hybrid_instrument`) が主役のトラック: 焼いた音はその楽器の直後に、そこまでの latency と
+    /// track の input delay ぶん遅れて入る (どの scope でも)。楽器まで通す焼き込みは、楽器までを全部通し、後ろの
+    /// 加工は通さない。
+    #[test]
+    fn hybrid_instrument_is_rendered_through_and_its_baked_audio_joins_right_after_it() {
+        use common::model::{NativeDevice, NativeKind};
+        use common::port_config::PortConfig;
+        let fx_ports = PortConfig { has_audio_input: true, has_audio_output: true, ..PortConfig::default() };
+        let hybrid = |id: u64, hybrid_instrument: bool| {
+            let p = PluginInstance::with_ports(format!("p{id}"), PluginFormat::Clap, fx_ports);
+            Device::Plugin(PluginInstance { id, hybrid_instrument, ..p })
+        };
+        let comp = |id| Device::Native(NativeDevice::new_builtin(NativeKind::Comp, id));
+        let devices = vec![comp(30), parallel(10, vec![(11, vec![hybrid(1, true)])]), hybrid(2, false), comp(31)];
+        let lat: DeviceLatencies = [(1, 5), (2, 100)].into();
+        let build = |scope| build_program(&devices, 7, None, &lat, &HashSet::new(), scope, 48_000);
+
+        let mut mix = build(RenderScope::Mix);
+        assert_eq!(op_kinds(&mix.program), ["N30", "RB0", "CB0", "P1", "CE0", "RE0", "AI5", "P2", "N31"]);
+        mix.program.align_after_instrument(3);
+        let delay = mix.program.ops.iter().find_map(|op| match op {
+            ChainOp::AfterInstrument { delay, .. } => *delay,
+            _ => None,
+        });
+        assert_eq!(delay.map(|(_, frames)| frames), Some(8));
+
+        let through = build(RenderScope::Sources { through_instrument: true });
+        assert_eq!(op_kinds(&through.program), ["N30", "RB0", "CB0", "P1", "CE0", "RE0", "AI5"]);
+        assert_eq!(through.latency, 5);
+        assert!(!through.program.parallels[0].sources, "楽器を含む Parallel の混ぜも焼く");
+        assert_eq!(build(RenderScope::Sources { through_instrument: false }).latency, 0);
+
+        // マルチアウト: 楽器の main が自分のバスに残るなら pass 1 で (子の遅延に揃う前に) 足す。main を子へ出すなら、
+        // pass 1 の終わりにバスが空になるので pass 2 で足す。
+        let pass1 = |port: usize| {
+            let mut devices = devices.clone();
+            let route = common::model::AuxOutputRoute { dest_track: 9 };
+            devices[2].as_plugin_mut().unwrap().aux_outputs = (0..=port).map(|k| (k == port).then_some(route)).collect();
+            let p = build_program(&devices, 7, Some(3), &lat, &HashSet::new(), RenderScope::Mix, 48_000).program;
+            let at = p.ops.iter().position(|op| matches!(op, ChainOp::AfterInstrument { .. })).unwrap();
+            at < p.pass1_end
+        };
+        assert!(pass1(1));
+        assert!(!pass1(0));
     }
 
     #[test]

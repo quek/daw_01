@@ -154,7 +154,14 @@ pub fn render_row_audio<'p>(
             sample_rate,
             seg_frames,
             seg_pitch,
-            state,
+            &mut ClipRenderState {
+                repitch_accum: state.repitch_accum,
+                engines: state.engines,
+                event_l: state.event_l,
+                event_r: state.event_r,
+                render_seq: state.render_seq,
+                after_instrument: state.after_instrument.as_mut().map(|(l, r)| (&mut l[a..b], &mut r[a..b])),
+            },
         );
     });
 }
@@ -1148,6 +1155,7 @@ mod rt_assert_tests {
                         event_l: &mut event_l,
                         event_r: &mut event_r,
                         render_seq: &mut render_seq,
+                        after_instrument: None,
                     },
                 );
                 beat += 512.0 * 120.0 / (60.0 * 48_000.0);

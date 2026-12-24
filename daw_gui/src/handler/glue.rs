@@ -18,6 +18,8 @@ pub struct GlueBakeJob {
     pub track_id: u32,
     pub out_path: std::path::PathBuf,
     pub source_path: common::model::AudioSourcePath,
+    /// どこまで通して焼き、どこへ戻すか。
+    pub route: common::model::BakeRoute,
     /// 新 content の名前 (= 範囲の最も早いクリップの名前)。
     pub name: String,
     /// render 済み frames (完了通知で埋まる)。
@@ -324,8 +326,12 @@ impl AppData {
             let Some((out_path, source_path)) = self.bounce_output_path(&name, "_glue") else {
                 return;
             };
+            let song = self.cur.song_doc.song();
+            let contents = refs_by_track.get(&track_id).into_iter().flatten();
+            let contents = contents.filter_map(|r| song.clip_contents.get(&song.clip_by_key(*r)?.content_id));
             jobs.push(GlueBakeJob {
                 track_id,
+                route: song.bake_route(track_id, contents),
                 out_path,
                 source_path,
                 name,
@@ -353,11 +359,11 @@ impl AppData {
         let Some(job) = pending.jobs.get(index) else {
             return false;
         };
-        let (track_id, path) = (job.track_id, job.out_path.clone());
+        let (track_id, path, route) = (job.track_id, job.out_path.clone(), job.route);
         if end_beat <= start_beat {
             return false;
         }
-        // 素材の音だけを焼く (`RenderScope::Sources`、`docs/plan_glue_bake.md` §3): 焼いた音は元のトラックへ
+        // 素材の音だけを焼く (楽器まで通すかは `BakeRoute`。`RenderScope::Sources`、`docs/plan_glue_bake.md` §3): 焼いた音は元のトラックへ
         // 戻り、再生時にトラックの fx / フェーダーと master をもう一度通る。
         let Some(isolated) = self.cur.song_doc.song().isolated_track(track_id) else {
             return false;
@@ -379,9 +385,9 @@ impl AppData {
             source_clip: 0,
             start_beat,
             end_beat,
-            // 素材だけの render なので曲頭から積み上げる意味が無い (= 範囲頭から cold)。
-            warm: false,
-            scope: common::protocol::RenderScope::Sources,
+            // 素材だけの render なので曲頭から積み上げる意味が無い (= 範囲頭から cold)。楽器を通すときは要る。
+            warm: route.through_instrument,
+            scope: route.scope(),
         });
         true
     }
@@ -578,14 +584,14 @@ impl AppData {
         };
         let (start, len) = (sel.start_beat, sel.len_beats());
         let window = (sel.start_beat, sel.end_beat);
-        let name = job.name.clone();
+        let (name, after_instrument) = (job.name.clone(), job.route.after_instrument);
         let clip_ids: Vec<u32> = refs.iter().map(|r| r.clip_id).collect();
         let refs = refs.to_vec();
         let placed = self.edit_song(move |song| {
             song.track_by_id(track_id)?;
             // 焼き込み結果は範囲ちょうどを覆う 1 event (窓は先頭から)。tail の切り落としと
             // Raw 固定の理由は `Song::add_baked_audio` (bounce と共通の SSoT) が持つ。
-            let (source_id, content) = song.add_baked_audio(wav, window, 0.0);
+            let (source_id, content) = song.add_baked_audio(wav, window, 0.0, after_instrument);
             let event = content.events.first().cloned()?;
             let content_id = song.alloc_content(ClipContent::Audio(content), name);
             let mut clip = Clip {

@@ -370,6 +370,12 @@ impl Default for GroupTransform {
     }
 }
 
+/// [`Track::paraout_main_to_child`] の device 列版。
+#[must_use]
+pub fn paraout_main_to_child(devices: &[Device]) -> bool {
+    any_plugin(devices, &mut |d| matches!(d.aux_outputs.first(), Some(Some(_))))
+}
+
 impl Track {
     /// r.md #156: いまオーディオ入力の音をデバイスチェーンへ流すか (入力がオーディオで、モニターが
     /// オン、または自動で録音待機中)。engine の流し込みはここ 1 本を読む。
@@ -508,7 +514,7 @@ impl Track {
     /// signal and sums children on top (instrument-bus, `MixAdditive`). Decided
     /// purely from explicit routing data (`aux_outputs[0]`), no role heuristic.
     pub fn paraout_main_to_child(&self) -> bool {
-        any_plugin(&self.devices, &mut |d| matches!(d.aux_outputs.first(), Some(Some(_))))
+        paraout_main_to_child(&self.devices)
     }
 
     /// Allocate a new stable clip id, bumping the per-track counter.

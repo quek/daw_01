@@ -867,6 +867,13 @@ pub struct AudioEvent {
 
     pub reversed: bool,
     pub muted: bool,
+    /// この音はトラックの **主役の楽器の出力を焼いたもの** — チェーンの頭ではなく、音声入力も持つ楽器
+    /// ([`super::after_instrument_index`]) の直後から流す (頭から流すと楽器の音声入力に入り、元の音にならない)。
+    /// 焼き込み ([`super::BakeRoute`]) だけが立てる。そういう楽器の居ないトラックでは頭から流れる。
+    /// device id ではなく印なのは、content がトラックの複製・貼り付け先と共有されるため (id は元のトラックの
+    /// device を指すので、写した先の楽器に入ってしまう)。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub after_instrument: bool,
 
     /// Auto-detected transient frame positions (`source_start_frames` 起点、
     /// `StretchMode::Slice` の slice trigger 位置)。 Slice 切替時に daw_gui が
@@ -914,6 +921,7 @@ impl Default for AudioEvent {
             fade_out_trail_beats: 0.0,
             reversed: false,
             muted: false,
+            after_instrument: false,
             onsets: Vec::new(),
             beat_markers: Vec::new(),
         }
