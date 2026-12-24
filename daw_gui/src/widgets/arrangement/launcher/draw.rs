@@ -18,6 +18,7 @@ use daw_ui_core::color::composite_over;
 use daw_ui_core::theme::Palette;
 
 use super::cell_curve::cell_content_map;
+use crate::view::icons;
 
 /// 可変背景の上に置く標識の材料。
 #[derive(Clone, Copy, Debug)]
@@ -1017,18 +1018,7 @@ fn push_launch_glyph(
     if striped {
         push_muted_hatch(hctx, btn, btn, ind.ink.with_alpha(0.55), 3.0, 1.0);
     }
-    let ink = ind.ink;
-    let size = (btn.h * 0.8).min(btn.w);
-    hctx.push_text(GlyphArea {
-        text: "▶".into(),
-        left: btn.x + (btn.w - size) * 0.5,
-        top: btn.y + (btn.h - size * 1.2) * 0.5,
-        font_size: size,
-        line_height: size * 1.2,
-        color: ink,
-        clip_rect: Some(btn),
-        ..GlyphArea::default()
-    });
+    hctx.push_lines(icons::play_triangle(btn, ind.ink, None));
 }
 
 /// ■ (Stop Clips)。**グリフではなく矩形で描く** — 記号の有無をフォントに依存させると、
@@ -1036,14 +1026,7 @@ fn push_launch_glyph(
 /// (`arrangement/header.rs` が `▽` / `▷` で踏んだのと同じ罠)。
 fn push_stop_glyph(hctx: &mut HeavyCtx<'_, '_, AppData>, btn: Rect, ind: Indicator) {
     push_rounded(hctx, btn, ind.chip, Color::TRANSPARENT, 2.0);
-    let s = (btn.w * 0.55).max(3.0);
-    push_rounded(
-        hctx,
-        Rect { x: btn.x + (btn.w - s) * 0.5, y: btn.y + (btn.h - s) * 0.5, w: s, h: s },
-        ind.ink,
-        Color::TRANSPARENT,
-        0.0,
-    );
+    push_rounded(hctx, icons::stop_square(btn), ind.ink, Color::TRANSPARENT, 0.0);
 }
 
 /// ▶| (Switch Playback to Arranger)。`lit` でランチャー主導の行を強調する。
@@ -1059,17 +1042,7 @@ fn push_return_glyph(
     // そのまま背景として渡すと、明るい面の上で寄せ足りずに沈む)。
     let accent =
         if lit { hctx.palette().adapt_on(ind.eff_bg, style.playhead_color) } else { ind.ink };
-    let size = (btn.h * 0.7).min(btn.w * 0.7);
-    hctx.push_text(GlyphArea {
-        text: "▶".into(),
-        left: btn.x + 1.0,
-        top: btn.y + (btn.h - size * 1.2) * 0.5,
-        font_size: size,
-        line_height: size * 1.2,
-        color: accent,
-        clip_rect: Some(btn),
-        ..GlyphArea::default()
-    });
+    hctx.push_lines(icons::play_triangle(Rect { w: btn.w - 3.0, ..btn }, accent, None));
     // 右端の縦棒で「アレンジ (右) へ返す」を表す。
     push_rounded(
         hctx,

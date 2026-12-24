@@ -294,7 +294,9 @@ pub(crate) fn cell_rect(rects: &LauncherRects, row_top: f32, row_h: f32, col: us
 pub(crate) fn launch_button_rect(cell: Rect, style: &ArrangementStyle) -> Rect {
     let band = clip_content_inset_top(style).min(cell.h);
     let s = LAUNCH_BTN_W.min(band).min(cell.h - 2.0).min(cell.w - 2.0).max(4.0);
-    Rect { x: cell.x + 1.0, y: cell.y + (band - s) * 0.5, w: s, h: s }
+    // 押せる範囲の中央 (選択の枠にかからない)。狭いセルでは端に寄せて収める。
+    let x = ((LAUNCH_HIT_W.min(cell.w * 0.5) - s) * 0.5).max(1.0);
+    Rect { x: cell.x + x, y: cell.y + (band - s) * 0.5, w: s, h: s }
 }
 
 /// セルの ▶ を **押せる範囲** (r.md #143): セル左端の `LAUNCH_HIT_W` 幅 × セルの縦いっぱい。記号

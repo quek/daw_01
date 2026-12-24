@@ -16,6 +16,7 @@ use crate::app::{AppData, AppEvent};
 use crate::event_launcher::LauncherEvent;
 use crate::theme::Theme;
 use crate::view::checked;
+use crate::view::icons;
 use crate::app::ParamSurface;
 use crate::view::param_gesture::push_param_gesture;
 
@@ -143,21 +144,19 @@ fn style_transport_button(theme: &Theme) -> ToggleButtonStyle {
 }
 
 /// 再生追従スクロール (Follow) ボタンのスタイル。色は付けない (ユーザー指定) ＝
-/// 追従中も Off も同じ中立色で、状態は label の記号だけで示す。クリックごとに
+/// 追従中も Off も同じ中立色で、状態は絵だけで示す。クリックごとに
 /// Off → 連続 → ページ を循環する (= `Alt+F` と同じ `CycleArrangeFollow`)。
 fn style_follow(theme: &Theme) -> ToggleButtonStyle {
     ToggleButtonStyle { on_color: theme.core.control, ..style_transport_button(theme) }
 }
 
-/// 追従方式を表す記号 (Follow ボタンの label)。色なしの単色グリフ (ユーザー指定):
-/// ⊘=OFF / ➡=連続スクロール / ⇥=ページめくり (arrow-to-bar = 端でページ送り)。
-/// いずれもカラー絵文字でない (VS16 を付けない) ので単色描画される。
-fn follow_glyph(mode: common::model::FollowMode) -> &'static str {
+/// 追従方式を表す絵 (Follow ボタン)。色では区別しない (ユーザー指定)。
+fn follow_icon(mode: common::model::FollowMode) -> icons::Icon {
     use common::model::FollowMode;
     match mode {
-        FollowMode::Off => "\u{2298}",    // ⊘
-        FollowMode::Scroll => "\u{27A1}", // ➡ (VS16 無し = 単色)
-        FollowMode::Page => "\u{21E5}",   // ⇥
+        FollowMode::Off => icons::FOLLOW_OFF,
+        FollowMode::Scroll => icons::FOLLOW_SCROLL,
+        FollowMode::Page => icons::FOLLOW_PAGE,
     }
 }
 
@@ -190,8 +189,7 @@ fn style_rec_mode(theme: &Theme) -> ToggleButtonStyle {
 }
 
 /// Loop toggle の icon ボタンスタイル。 active 時に Ableton 流の blue 系に染め、
-/// off 時は灰。 record (赤) / automation (橙) と意味的に区別する。 font_size は
-/// 矢印 glyph ⟳ が button (28 px) 内で視認できるよう 16 に拡張。
+/// off 時は灰。 record (赤) / automation (橙) と意味的に区別する。
 fn style_loop(theme: &Theme) -> ToggleButtonStyle {
     // on_color は from_palette 既定の `accent` そのまま (= Ableton 流の blue)。
     style_transport_button(theme)
@@ -217,7 +215,7 @@ fn style_panic(theme: &Theme) -> ToggleButtonStyle {
 /// Click (metronome) toggle の icon ボタンスタイル。 active 時は Ableton 流の
 /// bright yellow 背景 + 暗インク (= `on_text_color = Some(ink_on_bright)`)、 inactive は
 /// 中立面 + `text` 。 record (赤) / loop (青) / play (緑) / automation (橙) と
-/// 意味的に区別。 絵は [`crate::view::metronome_icon`]。
+/// 意味的に区別。 絵は [`icons::METRONOME`]。
 /// gui_01 #051 (state-dependent text color) landing で実現。
 ///
 /// on 面 (`solo`) は明るい黄なので、その上のインクは `text` (テーマ従属 = ダークでは
@@ -718,12 +716,13 @@ fn draw_playback_buttons(
     );
     x += rec_w + 6.0;
 
-    // Loop toggle: icon (⟳) + 色のコンパクトボタン。 active 時 blue に染まる。
+    // Loop toggle: 絵 + 色のコンパクトボタン。 active 時 blue に染まる。
     let loop_w = 36.0;
     let loop_active = app.cur.transport.loop_region.enabled;
-    ui.toggle_button_at(
+    icons::toggle_button(
+        ui,
         "transport_loop",
-        "\u{27F3}",
+        icons::LOOP,
         Rect { x, y: cy, w: loop_w, h: bh },
         loop_active,
         &style_loop(&app.theme),
@@ -732,13 +731,14 @@ fn draw_playback_buttons(
     x += loop_w + 12.0;
 
     // 再生追従スクロール (Follow): クリックごとに Off → 連続 → ページ を循環する
-    // (= Alt+F と同じ CycleArrangeFollow)。状態は label の単色記号だけで示し、色は
+    // (= Alt+F と同じ CycleArrangeFollow)。状態は絵だけで示し、色は
     // 付けない (ユーザー指定)。Loop の隣に置き再生のまとまりにする。再生中に手動で
     // 横スクロール / ズームすると app 側で自動的に Off へ落ちる。
     let follow_w = 36.0;
-    ui.toggle_button_at(
+    icons::toggle_button(
+        ui,
         "transport_follow",
-        follow_glyph(app.cur.view.arrange_follow),
+        follow_icon(app.cur.view.arrange_follow),
         Rect { x, y: cy, w: follow_w, h: bh },
         false, // 色を付けない (ユーザー指定) ので active 強調はしない
         &style_follow(&app.theme),
@@ -814,22 +814,19 @@ fn draw_recording_controls(
     let metro_w = 36.0;
     let metro_active = app.cur.transport.metronome_enabled;
     let metro_rect = Rect { x, y: cy, w: metro_w, h: bh };
-    let metro_style = style_click(&app.theme);
-    ui.toggle_button_at(
+    icons::toggle_button(
+        ui,
         "transport_metronome",
-        "",
+        icons::METRONOME,
         metro_rect,
         metro_active,
-        &metro_style,
+        &style_click(&app.theme),
         move |_| {
             Edit::mutate(move |app: &mut AppData| {
                 app.handle_event(AppEvent::SetMetronomeEnabled(!metro_active))
             })
         },
     );
-    let metro_ink =
-        if metro_active { app.theme.core.ink_for(metro_style.on_color) } else { metro_style.text_color };
-    crate::view::metronome_icon::draw(ui, metro_rect, metro_ink);
     count_in_context_menu(app, ui, metro_rect);
     // Record button は r.md #52 で再生ボタンの右隣へ移した (この上には無い)。
     x += metro_w + 12.0;

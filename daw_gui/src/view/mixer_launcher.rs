@@ -28,6 +28,7 @@ use daw_ui_renderer::{Color, Rect, RectCommand};
 use crate::app::{AppData, AppEvent};
 use crate::event_launcher::{LauncherCellKey, LauncherEvent, LauncherPane, LauncherRow};
 use crate::handler::launcher::LauncherRowLive;
+use crate::view::icons;
 use crate::view::mixer_columns::{MixerColumn, MixerColumns};
 use crate::view::track_color;
 use crate::widgets::arrangement::ArrangementStyle;
@@ -408,7 +409,7 @@ fn draw_cell(
     let queued = col.live.queued.is_some_and(|(id, _)| id == cell.clip_id);
     // ▶: 予約中は点滅 (押しても変化が無いと「押せていない」としか読めない)。
     let glyph_color = if queued && view.blink { p.meter_green } else { ink };
-    ui.label_at_clipped(("mixer_launcher_play", row, scene_index), "▶", launch, FONT, glyph_color);
+    ui.push_lines(icons::play_triangle(launch, glyph_color, Some(r)));
     let label = Rect { x: launch.x + launch.w, w: (r.w - launch.w - 2.0).max(0.0), ..r };
     ui.label_at_clipped(("mixer_launcher_name", row, scene_index), &cell_label(view, cell), label, FONT, ink);
     // r.md #91: 共有グループの連動ハイライト (ランチャー帯と同じ印・同じ順 = 走行 / 選択の枠より前)。
@@ -559,7 +560,7 @@ fn draw_band(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, col: &ColView
     }
     // ■: ランチャーが握っている行だけ (アレンジ主導の行を止めると、鳴っていたアレンジまで黙る)。
     if col.live.playback.is_launcher() {
-        ui.label_at_clipped(("mixer_launcher_stop", row), "■", stop, FONT, p.text);
+        push_box(ui, icons::stop_square(stop), p.text, Color::TRANSPARENT, clip);
         let inside = !ui.has_open_popups() && ui.pointer().pos.is_some_and(|(x, y)| stop.contains(x, y) && clip.contains(x, y));
         if ui.primary_click(WidgetId::ROOT.child((b"mixer_launcher_stop", row)), inside).clicked {
             let immediate = ui.pointer().modifiers.alt;
@@ -604,7 +605,7 @@ pub fn draw_scene_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, r
             push_box(ui, r, scene.color, Color::TRANSPARENT, rect);
             let ink = p.ink_for(scene.color);
             let launch = Rect { w: LAUNCH_W, ..r };
-            ui.label_at_clipped(("mixer_launcher_scene_play", scene.id), "▶", launch, FONT, ink);
+            ui.push_lines(icons::play_triangle(launch, ink, Some(r)));
             let label = Rect { x: launch.x + launch.w, w: (r.w - launch.w).max(0.0), ..r };
             ui.label_at_clipped(("mixer_launcher_scene_name", scene.id), &scene.name, label, FONT, ink);
             press_launch(
