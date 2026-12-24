@@ -756,7 +756,17 @@ impl AppData {
         mut f: impl FnMut(&mut common::model::AudioEvent),
     ) -> bool {
         let song = self.cur.song_doc.song();
-        let secs_per_beat = 60.0 / f64::from(song.bpm.max(1.0));
+        // クリップの窓の中の平均テンポで測る (テンポカーブのある曲でも、窓ちょうどの event の終わりが合う)。
+        let secs_per_beat = song.clip_by_key(target).filter(|c| c.length_beats > 0.0).map_or_else(
+            || 60.0 / f64::from(song.bpm.max(1.0)),
+            |c| {
+                let (a, b) = c.song_window();
+                let at = |beat| common::automation::beats_to_samples(song, 1_000_000, beat);
+                #[allow(clippy::cast_precision_loss)]
+                let micros = at(b).saturating_sub(at(a)) as f64;
+                micros / 1e6 / c.length_beats
+            },
+        );
         let native_fpb: std::collections::HashMap<common::model::AudioSourceId, f64> = song
             .media
             .audio_sources

@@ -87,10 +87,13 @@ impl AppData {
         // overlay clip (image / video / text) は「clip 長 = 表示長」が
         // 不変条件。 Audio/Midi では no-op、 overlay の末尾 event だけ窓の末尾
         // (`offset + length`) まで extend する (extend-only / idempotent)。
+        // audio は窓の端で隠れていた take の尻 (焼き込みの余韻) を見せる。
         // 共有 content を伸ばすが extend-only なので linked clip は自分の窓で
         // clamp され無害 (`ensure_event_covers_clip` の契約)。
         self.edit_song(|song| {
             if let Some(content) = song.clip_contents.get_mut(&content_id) {
+                let prev_end = new_offset - (new_start_beat - prev_start_beat) + prev_length_beats;
+                content.reveal_take_tail(prev_end, new_offset + new_length_beats);
                 content.ensure_event_covers_clip(new_offset + new_length_beats);
             }
         });

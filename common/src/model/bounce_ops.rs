@@ -233,12 +233,12 @@ impl Song {
     /// - `event_start_in_clip_beats` = content 内でこの event を置く位置 (clip の窓の起点)。
     /// - `after_instrument` = 主役の楽器の直後から流す音か ([`BakeRoute`])。
     ///
-    /// **`source_end_frames` は「書き出し窓ちょうど」に切る。** render は減衰 tail の
-    /// ぶん窓より長く書く (`RenderWindow::resolve` の `TAIL_MAX_SECONDS`、無音でも
-    /// 最低 0.5 秒) ので、ファイル長をそのまま載せると伸縮比
-    /// (= source 秒 / event 秒、`stretch_ratio_for`) が 1.0 を超え、**置換後のクリップが
-    /// 速く鳴る** (120BPM の 4 拍で実測 +25%)。拍→サンプル換算は engine が窓を
-    /// 決めたのと同じ SSoT (`beats_to_samples` = tempo automation の積分) を通す。
+    /// **見えている長さは窓ちょうど、減衰 tail は take の隠れた尻** (`take_tail_beats`)。 render は窓の後ろに tail を
+    /// 書く (`RenderWindow::resolve` の `TAIL_MAX_SECONDS` まで)。 隠れているので逆再生・フェード・複製は窓の端が基準の
+    /// ままで、クリップを伸ばすと鳴る ([`ClipContent::reveal_take_tail`])。
+    /// tail の拍は窓の中の速さ (窓の frame / 窓の拍) で測る — take の伸縮率が窓の中と揃い、テンポ追従へ切り替えても
+    /// 窓の頭と終わりがそのまま合う (テンポカーブのある曲で tail のテンポが違っても、窓の中身を動かさない)。
+    /// 拍↔サンプル換算は engine が窓を決めたのと同じ SSoT (tempo automation の積分) を通す。
     ///
     /// **`stretch_mode` は `Raw`。** 焼いた音は「そのときの tempo で描いた実時間の
     /// 波形」なので、拍に対して線形に読み直す `Stretch` を通すと、テンポカーブのある曲で
@@ -255,6 +255,9 @@ impl Song {
         let sr = wav.sample_rate;
         let window_frames = crate::automation::beats_to_samples(self, sr, window.1)
             .saturating_sub(crate::automation::beats_to_samples(self, sr, window.0));
+        let window_beats = window.1 - window.0;
+        #[allow(clippy::cast_precision_loss)]
+        let tail_beats = wav.frames.saturating_sub(window_frames) as f64 * window_beats / window_frames.max(1) as f64;
         let source_id = self.alloc_audio_source_id();
         let source = AudioSource {
             path: wav.path,
@@ -270,9 +273,10 @@ impl Song {
             id: 1,
             source_id,
             event_start_in_clip_beats,
-            event_length_beats: window.1 - window.0,
+            event_length_beats: window_beats,
+            take_tail_beats: tail_beats,
             source_start_frames: 0,
-            source_end_frames: window_frames.min(wav.frames).max(1),
+            source_end_frames: wav.frames.max(1),
             stretch_mode: StretchMode::Raw,
             after_instrument,
             ..AudioEvent::default()
@@ -457,6 +461,18 @@ mod tests {
 
     fn track(id: u32) -> Track {
         Track { id, ..Track::default() }
+    }
+
+    /// 焼いた event は窓ちょうどに見え、減衰 tail を take の隠れた尻に持つ。伸縮比は 1 のまま。
+    #[test]
+    fn baked_event_keeps_the_decay_tail_hidden_at_native_speed() {
+        let mut song = Song { bpm: 120.0, ..Song::default() };
+        let wav = BakedWav { path: AudioSourcePath::Generated { id: 1 }, sample_rate: 48_000, frames: 96_000 + 36_000 };
+        let (_, content) = song.add_baked_audio(wav, (8.0, 12.0), 2.0, false);
+        let e = &content.events[0];
+        assert_eq!((e.event_start_in_clip_beats, e.source_start_frames, e.source_end_frames), (2.0, 0, 132_000));
+        assert_eq!(e.event_length_beats, 4.0);
+        assert!((e.take_tail_beats - 1.5).abs() < 1e-9, "tail 0.75 秒: {}", e.take_tail_beats);
     }
 
     /// 焼き込みの経路: 音声入力も持つ楽器が主役のときだけ、ノートを楽器まで通して焼き、直後へ戻す。

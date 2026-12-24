@@ -58,12 +58,12 @@ fn set_len(slot: &mut f64, beats: f64) -> bool {
 }
 
 /// セル 1 つの長さを `beats` にする。実際に変わったら
-/// `(content_id, 窓の末尾)` を返す (呼び側が overlay の event 長を補完する)。
+/// `(content_id, 元の窓の末尾, 新しい窓の末尾)` を返す (呼び側が event 長を補完する)。
 fn resize_cell(
     song: &mut Song,
     cell: LauncherCellKey,
     beats: f64,
-) -> Option<(common::model::ContentId, f64)> {
+) -> Option<(common::model::ContentId, f64, f64)> {
     match cell {
         LauncherCellKey::Track(k) => {
             let c = song
@@ -71,8 +71,9 @@ fn resize_cell(
                 .session_clips
                 .iter_mut()
                 .find(|c| c.clip.id == k.clip_id)?;
+            let prev_end = c.clip.content_offset_beats + c.clip.length_beats;
             set_len(&mut c.clip.length_beats, beats)
-                .then_some((c.clip.content_id, c.clip.content_offset_beats + beats))
+                .then_some((c.clip.content_id, prev_end, c.clip.content_offset_beats + beats))
         }
         LauncherCellKey::Lane(k) => {
             let c = song
@@ -80,8 +81,9 @@ fn resize_cell(
                 .session_clips
                 .iter_mut()
                 .find(|c| c.clip.id == k.clip)?;
+            let prev_end = c.clip.content_offset_beats + c.clip.length_beats;
             set_len(&mut c.clip.length_beats, beats)
-                .then_some((c.clip.content_id, c.clip.content_offset_beats + beats))
+                .then_some((c.clip.content_id, prev_end, c.clip.content_offset_beats + beats))
         }
     }
 }
@@ -209,14 +211,15 @@ impl AppData {
         let cells = cells.to_vec();
         self.edit_song_checked(|song| {
             // content の可変借用がセルの可変借用と重なるので、先に
-            // 「(content_id, 窓の末尾)」を集めてから content を触る。
-            let covers: Vec<(common::model::ContentId, f64)> =
+            // 「(content_id, 元の窓の末尾, 新しい窓の末尾)」を集めてから content を触る。
+            let covers: Vec<(common::model::ContentId, f64, f64)> =
                 cells.iter().filter_map(|c| resize_cell(song, *c, beats)).collect();
             if covers.is_empty() {
                 return false;
             }
-            for (content_id, window_end) in covers {
+            for (content_id, prev_end, window_end) in covers {
                 if let Some(content) = song.clip_contents.get_mut(&content_id) {
+                    content.reveal_take_tail(prev_end, window_end);
                     content.ensure_event_covers_clip(window_end);
                 }
             }

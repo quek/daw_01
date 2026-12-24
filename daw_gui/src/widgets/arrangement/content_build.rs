@@ -34,6 +34,16 @@ pub(super) struct StretchPreview {
     factor: f64,
 }
 
+/// ゴーストの中身に掛ける、確定処理と同じ編集。
+#[derive(Clone, Copy, Debug)]
+pub(super) enum GhostEdit {
+    /// Shift + 端 drag。
+    Stretch(StretchPreview),
+    /// 右へ伸ばす trim: 窓の末尾が `prev_end` から `new_end` (content-local 拍) へ動く
+    /// ([`ClipContent::reveal_take_tail`])。
+    Reveal { prev_end: f64, new_end: f64 },
+}
+
 /// この drag が time-stretch (Shift + 端 drag) なら、その倍率 (= 新しい長さ ÷ 元の長さ)。
 ///
 /// Shift が効くのは端 drag だけ (`release.rs` は Resize の arm でしか `stretch: nd.last_shift`
@@ -110,13 +120,13 @@ pub(super) fn build_clip_content(
     map
 }
 
-/// **Shift + 端 drag (= time-stretch) のときだけ** 差し替わるゴーストの中身。
+/// **確定後の中身が base と変わる端 drag** (time-stretch / 隠れた take の尻を見せる伸ばし) だけ差し替わるゴーストの中身。
 ///
 /// r.md #68: ゴーストは base の中身を「別のスケールで」 描くのではなく、
-/// **確定後の中身そのもの** を描く。 トリム / 移動では確定後の中身は base と
+/// **確定後の中身そのもの** を描く。 それ以外のトリム / 移動では確定後の中身は base と
 /// **完全に同一** (中身は 1px も動かない) なので、ここは空を返し、描画側は
 /// `clip_content` をそのまま使う (= 毎フレームの span 再計算を増やさない)。
-/// time-stretch のときだけ、確定処理と同じ `ClipContent::apply_time_stretch` を掛けた内容を返す。
+/// 差し替えるときは、確定処理と同じ編集 ([`GhostEdit`]) を掛けた内容を返す。
 pub(super) fn build_stretch_ghost_content(
     app: &AppData,
     tempo_map: &TempoMap,
@@ -140,9 +150,10 @@ pub(super) fn build_stretch_ghost_content(
             beat_delta,
             min_len,
         );
-        let Some(factor) = stretch_factor(nd, a, new_len) else {
+        let factor = stretch_factor(nd, a, new_len);
+        if factor.is_none() && (nd.kind != ClipDragKind::ResizeRight || new_len <= a.len_beats) {
             continue;
-        };
+        }
         // **base と定義域を揃える**。 ゴーストの窓の起点は描画側が `visible_tracks` から引いた
         // `ClipView::content_offset_beats` で決まるので、 ここだけ model から直接引いて中身を
         // 出すと、 drag 中に track がスクロールで見えなくなった瞬間に「中身はあるのに起点が
@@ -164,40 +175,59 @@ pub(super) fn build_stretch_ghost_content(
         let Some(mc) = mt.clips.iter().find(|mc| mc.id == a.key.clip_id) else {
             continue;
         };
-        let stretch = StretchPreview { new_start, factor };
-        if let Some(content) = build_one(app, tempo_map, mc, Some(stretch), &mut spans) {
+        let edit = match factor {
+            Some(factor) => GhostEdit::Stretch(StretchPreview { new_start, factor }),
+            None => GhostEdit::Reveal {
+                prev_end: mc.content_offset_beats + mc.length_beats,
+                new_end: mc.content_offset_beats + new_len,
+            },
+        };
+        if let Some(content) = build_one(app, tempo_map, mc, Some(edit), &mut spans) {
             map.insert(a.key, content);
         }
     }
     map
 }
 
-/// clip 1 件の中身を組む。 `stretch` を渡すと time-stretch 後の内容になる。
+/// clip 1 件の中身を組む。 `edit` を渡すとその編集を掛けた後の内容になる (編集で変わらなければ `None`)。
 ///
 /// `spans` は使い回しバッファ (毎フレーム全 event ぶん確保しないため)。
 pub(super) fn build_one(
     app: &AppData,
     tempo_map: &TempoMap,
     mc: &Clip,
-    stretch: Option<StretchPreview>,
+    edit: Option<GhostEdit>,
     spans: &mut Vec<WaveSpan>,
 ) -> Option<ClipContentDraw> {
     let base = app.cur.song_doc.song().clip_contents.get(&mc.content_id)?;
-    // stretch preview のときだけ、確定 (`stretch_clip_content`) と同じ 1 本を複製に掛ける
+    // 確定 (`stretch_clip_content` / `resize_clip`) と同じ 1 本を複製に掛ける
     // (take の軸の伸縮と Raw→Stretch の昇格まで揃えないと、 span の張る範囲が確定後と食い違う)。
     // base は借用のまま。
-    let stretched = stretch.map(|st| {
-        let mut c = base.clone();
-        c.apply_time_stretch(st.factor);
-        c
-    });
-    let content = stretched.as_ref().unwrap_or(base);
+    let edited = match edit {
+        None => None,
+        Some(GhostEdit::Stretch(st)) => {
+            let mut c = base.clone();
+            c.apply_time_stretch(st.factor);
+            Some(c)
+        }
+        Some(GhostEdit::Reveal { prev_end, new_end }) => {
+            if !matches!(base, ClipContent::Audio(_)) {
+                return None;
+            }
+            let mut c = base.clone();
+            if !c.reveal_take_tail(prev_end, new_end) {
+                return None;
+            }
+            Some(c)
+        }
+    };
+    let content = edited.as_ref().unwrap_or(base);
     // content 原点 (content-local 拍 0 の song 拍)。 span の tempo 評価位置はここを基準に出す。
     // trim では不変、 stretch では窓の起点が倍率ぶん動く (`resize_ghost_offset` と同じ量)。
-    let content_origin = stretch.map_or_else(
-        || mc.content_origin_beat(),
-        |st| st.new_start - mc.content_offset_beats * st.factor,
-    );
+    let content_origin = match edit {
+        Some(GhostEdit::Stretch(st)) => st.new_start - mc.content_offset_beats * st.factor,
+        _ => mc.content_origin_beat(),
+    };
     match content {
         ClipContent::Audio(_) => {
             // r.md #41: clip 内の **全** audio event を、 engine と同じ時間写像

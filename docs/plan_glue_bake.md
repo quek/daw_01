@@ -62,7 +62,8 @@ Bounce (with FX) は同じ isolate で `RenderScope::PostFx` (device チェー�
 楽器まで通すとき (`through_instrument`) だけは plugin の状態が要るので曲頭から走る (warm)。
 
 焼いた WAV の登録と、それを指す event の組み立ては `Song::add_baked_audio` が SSoT
-(bounce と共通)。**source 範囲は書き出し窓ちょうどに切り、`StretchMode` は `Raw`** —
+(bounce と共通)。**event は書き出し窓ちょうどに見え、窓の後ろの減衰 tail は take の隠れた尻に持ち
+(クリップを伸ばすと鳴る)、`StretchMode` は `Raw`** —
 理由は同関数の doc。
 
 ## 4. 手順 (1 undo step / 全か無か)

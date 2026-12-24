@@ -30,6 +30,32 @@ impl ClipContent {
         copy.record_copied_from(project_id, content);
         copy
     }
+
+    /// クリップの窓の末尾を content-local 拍 `prev_end` から `new_end` へ伸ばしたとき、`prev_end` まで鳴っていた audio
+    /// event の take の隠れた尻 (焼き込みの余韻など) を `new_end` まで見せる。 見せたものがあれば true。
+    ///
+    /// 出すのは take の中の素材だけで、source の残りへは伸ばさない。 `prev_end` より手前で終わっていた event は、
+    /// 見えていた無音をそのまま保つ。 次の event の頭で止める。 audio 以外は何もしない。
+    pub fn reveal_take_tail(&mut self, prev_end: f64, new_end: f64) -> bool {
+        const EPS: f64 = 1e-6;
+        let ClipContent::Audio(audio) = self else { return false };
+        let starts: Vec<f64> = audio.events.iter().map(|e| e.event_start_in_clip_beats).collect();
+        let mut revealed = false;
+        for e in &mut audio.events {
+            let (start, end) = (e.event_start_in_clip_beats, e.event_start_in_clip_beats + e.event_length_beats);
+            if start >= prev_end || end < prev_end - EPS {
+                continue;
+            }
+            let next = starts.iter().copied().filter(|&s| s > start && s >= end - EPS).fold(new_end, f64::min);
+            let grow = (next - end).min(e.take_tail_beats);
+            if grow > EPS {
+                e.event_length_beats += grow;
+                e.take_tail_beats -= grow;
+                revealed = true;
+            }
+        }
+        revealed
+    }
 }
 
 impl AudioEvent {

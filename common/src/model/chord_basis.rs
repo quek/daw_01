@@ -547,6 +547,11 @@ impl Song {
         if weights.is_empty() {
             return out;
         }
+        // 隠れている減衰 tail も、同じ箱の下にある分は記録する (クリップを伸ばして出したとき、tail だけ移調が外れない)。
+        let tail = event.take_tail_beats;
+        let baked = &Clip { length_beats: baked.length_beats + tail, ..baked.clone() };
+        let event =
+            &AudioEvent { event_length_beats: event.event_length_beats + tail, take_tail_beats: 0.0, ..event.clone() };
         let (w0, w1) = baked.song_window();
         let first = self.chords.partition_point(|c| c.end_beat() <= w0);
         for c in self.chords[first..].iter().take_while(|c| c.start_beat < w1) {

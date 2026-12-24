@@ -16,6 +16,7 @@
 mod support;
 
 mod ara_copy;
+mod baked_tail;
 mod clip_rename;
 mod dangling_routes;
 mod default_track_names;

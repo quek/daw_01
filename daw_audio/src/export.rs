@@ -1477,6 +1477,28 @@ pub(crate) mod tests {
         }
     }
 
+    /// 焼いたクリップを伸ばすと、隠れていた減衰 tail (リバーブの余韻) が鳴る。伸ばさなければ鳴らない。
+    #[test]
+    fn extending_a_bounced_clip_plays_its_decay_tail() {
+        use common::model::{Device, NativeDevice, NativeKind};
+        let dir = bounce_temp_dir("tail");
+        let (mut song, source) = bounce_source_song(&dir, 1.0, 0.0, false);
+        let reverb = song.alloc_device_id();
+        let track = song.track_by_id_mut(source.track_id).expect("track");
+        track.devices.push(Device::Native(NativeDevice::new_added(NativeKind::Reverb, reverb, 1)));
+        let mut bounced = bounce_with_fx(&song, source, &dir);
+        let after_clip = |song: &Song| peak(&render_mix(song, 3.1, 3.6));
+        assert!(after_clip(&bounced) < 1e-6, "窓の外は鳴らない");
+        let clip = bounced.tracks.iter_mut().filter(|t| t.id != source.track_id).flat_map(|t| &mut t.clips).next();
+        let clip = clip.expect("baked clip");
+        let (content_id, (_, end)) = (clip.content_id, clip.content_window());
+        clip.length_beats += 2.0;
+        let content = bounced.clip_contents.get_mut(&content_id).expect("baked content");
+        assert!(content.reveal_take_tail(end, end + 2.0), "隠れた余韻がある");
+        assert!(after_clip(&bounced) > 1e-3, "余韻: {}", after_clip(&bounced));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// ランチャーのセルもアレンジのクリップと同じように焼ける: 撃ったセルを 2 周鳴らした mix が、焼いた後も同じ。
     /// 焼いた音は新しいトラックの同じ列にセルとして入り、元が鳴っていれば鳴っている状態も引き継ぐ。アレンジには別の
     /// 音 (曲頭から 4 拍、セルは 2 拍) を置いてあるので、アレンジを焼くと長さも音量も合わない。
