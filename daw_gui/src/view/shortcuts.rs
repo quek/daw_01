@@ -114,7 +114,7 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     // (運んでいるクリップを別タブへ持ち込む、Q10)。
     ShortcutDef { name: "daw.tab_next", keys: &["Ctrl+Tab"], category: ShortcutCategory::File, description: "次のプロジェクトタブへ", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.tab_prev", keys: &["Ctrl+Shift+Tab"], category: ShortcutCategory::File, description: "前のプロジェクトタブへ", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
-    ShortcutDef { name: "daw.tab_close", keys: &["Ctrl+W"], category: ShortcutCategory::File, description: "プロジェクトタブを閉じる", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    ShortcutDef { name: "daw.tab_close", keys: &["Ctrl+W"], category: ShortcutCategory::File, description: "プロジェクトタブを閉じる (プラグインのエディタの中ではそのエディタを閉じる)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "save", keys: &["Ctrl+S"], category: ShortcutCategory::File, description: "保存", hidden: false, forward_from_external_window: true, typing_only: false, repeatable: false },
     ShortcutDef { name: "save_as", keys: &["Ctrl+Shift+S"], category: ShortcutCategory::File, description: "名前を付けて保存", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.export_wav", keys: &["Ctrl+E"], category: ShortcutCategory::File, description: "WAV 書き出し", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
@@ -290,19 +290,33 @@ pub fn shortcut_hint(name: &str) -> Option<String> {
         .map(|k| (*k).to_string())
 }
 
-/// r.md #36: `forward_from_external_window` が立った行を
-/// `(Win32 chord, shortcut 名)` に展開する。
+/// プラグインのエディタ窓で押したとき、そのエディタだけを閉じるキー。本体窓の同じキーはプロジェクトタブを閉じる
+/// (どちらも「前面のものを閉じる」)。効き先が窓で変わるので [`SHORTCUTS`] の行にはしない。
+const CLOSE_FOCUSED_EDITOR_KEY: &str = "Ctrl+W";
+
+/// プラグインのエディタ窓から転送されてきたキーの意味。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForwardedKey {
+    /// 本体窓で押したのと同じ shortcut。
+    Shortcut(&'static str),
+    /// キーが押されたエディタを閉じる。
+    CloseEditor,
+}
+
+/// r.md #36: `forward_from_external_window` が立った行と [`CLOSE_FOCUSED_EDITOR_KEY`] を
+/// `(Win32 chord, 意味)` に展開する。
 ///
 /// **キー表記 → Win32 仮想キーの変換はここ 1 箇所だけ**。 plugin-host には chord
 /// (数値) しか渡さないので、 向こう側に「Space = 再生」 のような意味論が漏れない。
 /// 逆向き (plugin-host から返ってきた chord → shortcut 名) も同じ表から引く。
 #[must_use]
-pub fn forwarded_editor_chords() -> Vec<(common::protocol::KeyChord, &'static str)> {
+pub fn forwarded_editor_chords() -> Vec<(common::protocol::KeyChord, ForwardedKey)> {
     let mut out = Vec::new();
+    out.extend(chord_from_spec(CLOSE_FOCUSED_EDITOR_KEY).map(|c| (c, ForwardedKey::CloseEditor)));
     for def in SHORTCUTS.iter().filter(|d| d.forward_from_external_window) {
         for &spec in def.keys {
             if let Some(chord) = chord_from_spec(spec) {
-                out.push((chord, def.name));
+                out.push((chord, ForwardedKey::Shortcut(def.name)));
             } else {
                 // 表記を増やしたのに変換表を更新し忘れた場合は転送されないだけで
                 // 済むが、 気づけないので警告を残す (テストでも固定してある)。
@@ -465,7 +479,7 @@ mod tests {
     // -------- r.md #36: プラグインエディタ窓からの転送 -----------------------
 
     /// 転送対象は Space (再生 / 停止)、Shift+Space (停止点から再開、r.md #118)、Ctrl+S (保存)、
-    /// Ctrl+Shift+W (エディタ窓を全部閉じる) の 4 つだけ。
+    /// Ctrl+Shift+W (エディタ窓を全部閉じる)、Ctrl+W (そのエディタを閉じる) の 5 つだけ。
     ///
     /// 素の英数字キー (P / R / F / S / D / …) を足すとプラグイン自身のショートカットと
     /// 衝突する。 Home / End / Delete / Ctrl+X / Ctrl+C / Ctrl+V / Ctrl+A / 矢印は
@@ -478,8 +492,18 @@ mod tests {
     /// 衝突しない。
     #[test]
     fn forwarded_set_is_transport_save_and_close_editors() {
-        let names: Vec<&str> = forwarded_editor_chords().into_iter().map(|(_, n)| n).collect();
-        assert_eq!(names, vec!["save", "daw.play_toggle", "daw.play_continue", "daw.close_all_plugin_editors"]);
+        use ForwardedKey::{CloseEditor, Shortcut};
+        let keys: Vec<ForwardedKey> = forwarded_editor_chords().into_iter().map(|(_, k)| k).collect();
+        assert_eq!(
+            keys,
+            vec![
+                CloseEditor,
+                Shortcut("save"),
+                Shortcut("daw.play_toggle"),
+                Shortcut("daw.play_continue"),
+                Shortcut("daw.close_all_plugin_editors"),
+            ]
+        );
     }
 
     /// 転送 chord は Win32 仮想キーに正しく変換されている
@@ -489,12 +513,12 @@ mod tests {
         let chords = forwarded_editor_chords();
         let space = chords
             .iter()
-            .find(|(_, n)| *n == "daw.play_toggle")
+            .find(|(_, n)| *n == ForwardedKey::Shortcut("daw.play_toggle"))
             .expect("play_toggle が転送対象")
             .0;
         assert_eq!(space.vk, 0x20, "VK_SPACE");
         assert!(!space.ctrl && !space.shift && !space.alt);
-        let save = chords.iter().find(|(_, n)| *n == "save").expect("save が転送対象").0;
+        let save = chords.iter().find(|(_, n)| *n == ForwardedKey::Shortcut("save")).expect("save が転送対象").0;
         assert_eq!(save.vk, u16::from(b'S'), "VK_S");
         assert!(save.ctrl && !save.shift && !save.alt);
     }
@@ -520,7 +544,7 @@ mod tests {
         let chords = forwarded_editor_chords();
         let mut seen = std::collections::HashSet::new();
         for (c, name) in &chords {
-            assert!(seen.insert(*c), "chord {c:?} が重複 ({name})");
+            assert!(seen.insert(*c), "chord {c:?} が重複 ({name:?})");
         }
     }
 }

@@ -493,6 +493,42 @@ fn wayland_clipboard_reaches_an_x_app() {
     kill_titled("cb2");
 }
 
+/// キーを押したまま focus が別の窓へ移っても、そのキーは移った先の窓に届かず、離した後の次の押下はまた届く
+/// (Ctrl+W でエディタを閉じると、押したまま次のエディタへ focus が移る)。
+#[test]
+#[ignore = "make test-wayland"]
+fn a_key_held_across_a_focus_change_is_not_pressed_again() {
+    require_headless();
+    let focus = |title: &str| {
+        let ok = Command::new("swaymsg").arg(format!("[title=\"^{title}$\"] focus")).status().unwrap().success();
+        assert!(ok, "{title} に focus できない");
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    let mut h = harness(&format!(
+        "{CLIENT} --title keys-a --size 300x200 --fixed & exec {CLIENT} --title keys-b --size 300x200 --fixed"
+    ));
+    h.expect("READY", T);
+    wait_view_titled("keys-a", T);
+    wait_view_titled("keys-b", T);
+    focus("keys-a");
+    // w を 1.5 秒押し、その間に b へ移る。続けて x を打つ。b に届くのは x だけ。
+    let typed = Command::new("wtype").args(["-s", "500", "-P", "w", "-s", "1500", "-p", "w", "-s", "300", "x"]).spawn();
+    let _typed = KillOnDrop(typed.expect("wtype (nix develop の中で回す)"));
+    // `KEY <xid> <keycode>`
+    let mut key = || {
+        let line = h.expect("KEY", T);
+        let mut words = line.split(' ').skip(1).map(str::to_owned);
+        (words.next().unwrap(), words.next().unwrap())
+    };
+    let (a, held) = key();
+    focus("keys-b");
+    // a が受けた自動リピートの行は読み飛ばす。
+    let next = std::iter::repeat_with(&mut key).find(|(win, _)| *win != a).unwrap().1;
+    assert_ne!(next, held, "押したままの w が、移った先の窓でもう一度押された");
+    kill_titled("keys-a");
+    kill_titled("keys-b");
+}
+
 /// 私設の sway headless には keyboard が無く、seat が keyboard の capability を持たない (= focus も selection も成り立たない)。
 /// wtype が仮想 keyboard を作って 60 秒保つ (drop で止める)。
 fn virtual_keyboard() -> KillOnDrop {

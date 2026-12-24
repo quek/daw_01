@@ -3,6 +3,7 @@
 //! `Runner` の private field を触るので子モジュール。
 
 use super::*;
+use crate::view::shortcuts::ForwardedKey;
 
 /// winit へ渡す handler。`run_app` は handler の所有を取るので、`run` が結末を読めるよう
 /// `Runner` は共有で持つ。winit の callback は再入しない (Windows の drag ループ中の
@@ -75,13 +76,21 @@ impl Runner {
         // shortcut レイヤへ注入する。 これで着地点は `root.rs` の `take_shortcut` =
         // メインウィンドウで押した場合と完全に同一経路になり、 AppEvent の変換表も
         // 第 2 の dispatch も増えない。
-        if let AppEvent::Plugin(common::protocol::PluginEvent::EditorKey { chord, .. }) = event {
-            if let Some((_, name)) = crate::view::shortcuts::forwarded_editor_chords()
+        if let AppEvent::Plugin(common::protocol::PluginEvent::EditorKey { device, chord }) = event {
+            let key = crate::view::shortcuts::forwarded_editor_chords()
                 .into_iter()
                 .find(|(c, _)| *c == chord)
-            {
-                state.ui.inject_shortcut(name);
-                state.window.request_redraw();
+                .map(|(_, key)| key);
+            match key {
+                Some(ForwardedKey::Shortcut(name)) => {
+                    state.ui.inject_shortcut(name);
+                    state.window.request_redraw();
+                }
+                // 窓は plugin_host の持ち物。閉じた後の帳簿は ✕ と同じく `SlotGuiClosed` で合わせる。
+                Some(ForwardedKey::CloseEditor) => {
+                    state.app.send_plugin(common::protocol::PluginCommand::CloseSlotGui { device });
+                }
+                None => {}
             }
             return;
         }

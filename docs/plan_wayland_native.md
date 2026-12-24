@@ -392,7 +392,7 @@ Wayland だけ) の写し方。
 | 場面 | 扱い |
 |---|---|
 | エディタを開く | **token を使わない**。親付けを最初の commit の前に済ませるので、各 compositor の map 時の方針でエディタが focus を取る: niri は token が無ければ `ActivateWindow::Smart` で、親付きの窓は「map の時点で親が active なら」activate する [verified: niri `handlers/compositor.rs:153-206`、`layout/workspace.rs:644-645`]。mutter は親の transient を通す [verified: `window.c:2020-2159`]。KWin は FSP が Low 以下なら map で activate する [verified: `activation.cpp:636-653`]。プラグインのロード中にユーザーが別のアプリへ移っていれば、エディタは focus を奪わない (望ましい挙動)。 |
-| エディタを閉じる (R13) | **何もしない** (決定 6: compositor に任せる)。token は作らず、daw_gui も activate しない。niri は残っている別のエディタ (floating) へ focus を移す [verified: niri `layout/floating.rs:510-519`]。残りが無いときは tiling の側 (本体) へ戻る [inferred]。mutter は閉じた窓の祖先 (本体) へ移す [verified: `workspace.c:1593-1631`]。KWin は P5 で観察して記録する。focus が別のエディタへ移っても、ホストへ回す chord (`SHORTCUTS` の `forward_from_external_window`: Space / Shift+Space / Ctrl+S / Ctrl+Shift+W) は決定 7 に従ってホストが取る (R18)。それ以外のキーはそのプラグインに届く。Windows は今のまま本体へ戻す |
+| エディタを閉じる (R13) | **何もしない** (決定 6: compositor に任せる)。token は作らず、daw_gui も activate しない。niri は残っている別のエディタ (floating) へ focus を移す [verified: niri `layout/floating.rs:510-519`]。残りが無いときは tiling の側 (本体) へ戻る [inferred]。mutter は閉じた窓の祖先 (本体) へ移す [verified: `workspace.c:1593-1631`]。KWin は P5 で観察して記録する。focus が別のエディタへ移っても、ホストへ回す chord (daw_gui の `forwarded_editor_chords`: Space / Shift+Space / Ctrl+S / Ctrl+Shift+W と、そのエディタを閉じる Ctrl+W) は決定 7 に従ってホストが取る (R18)。それ以外のキーはそのプラグインに届く。Windows は今のまま本体へ戻す |
 | 2 つ目の起動で前面へ | session (launcher が設定する `XDG_ACTIVATION_TOKEN`)。2 つ目のプロセスが既存の socket で token を送り、1 つ目が activate する。token が無ければ `request_user_attention` |
 
 - daw_gui の activate には guest queue が要る: winit 0.31 の Wayland の `focus_window` は no-op [verified: winit-wayland

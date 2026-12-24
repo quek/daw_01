@@ -2,7 +2,7 @@
 //! (Xwayland の client scale は 1、X の座標 = buffer の px。§6.5)。
 
 use smithay::backend::input::{Axis, AxisSource, ButtonState, InputTime, KeyState};
-use smithay::input::keyboard::{FilterResult, Keycode};
+use smithay::input::keyboard::{FilterResult, KeyboardHandle, Keycode, Keysym};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent};
 use smithay::utils::SERIAL_COUNTER;
 use smithay::xwayland::X11Surface;
@@ -176,6 +176,67 @@ impl Shell {
 
 pub(crate) struct KbData;
 
+/// 入れ子の seat だけのキーの記録を変える (X の窓に focus が無い間に呼ぶので、どの窓にも届かない)。
+fn set_key_state(s: &mut Shell, kb: &KeyboardHandle<Shell>, code: Keycode, state: KeyState) {
+    let serial = SERIAL_COUNTER.next_serial();
+    kb.input::<(), _>(s, code, state, serial, InputTime::from_millis(0), |_, _, _| FilterResult::Forward);
+}
+
+impl Shell {
+    /// 親の focus が離れた (親の leave / focus のある窓を下ろした)。以後のキーの release はこちらへ来ないので、全部
+    /// 離したことにする。押されたままと覚えていると、次に focus が来たときにそのキーの押下が「もう押されている」として
+    /// 捨てられ、Ctrl などは押していないのに効き続ける。
+    pub(crate) fn drop_key_focus(&mut self) {
+        let Some(kb) = self.seat.get_keyboard() else { return };
+        if let Some(t) = kb.current_focus() {
+            let _ = t.set_activated(false);
+        }
+        kb.set_focus(self, None, SERIAL_COUNTER.next_serial());
+        for code in kb.pressed_keys() {
+            set_key_state(self, &kb, code, KeyState::Released);
+        }
+    }
+
+    /// `xids` のどれかが keyboard focus を持っているか。
+    pub(crate) fn key_focus_in(&self, xids: &[u32]) -> bool {
+        let focus = self.seat.get_keyboard().and_then(|kb| kb.current_focus());
+        focus.is_some_and(|t| xids.contains(&t.window_id()))
+    }
+}
+
+/// 押している間だけ効く修飾キー (CapsLock や配列の切り替えのように、押し直すと状態が変わるものは含めない)。
+fn is_held_modifier(sym: Keysym) -> bool {
+    matches!(
+        sym,
+        Keysym::Shift_L | Keysym::Shift_R | Keysym::Control_L | Keysym::Control_R | Keysym::Alt_L | Keysym::Alt_R
+            | Keysym::Meta_L | Keysym::Meta_R | Keysym::Super_L | Keysym::Super_R | Keysym::Hyper_L | Keysym::Hyper_R
+            | Keysym::ISO_Level3_Shift | Keysym::ISO_Level5_Shift | Keysym::Mode_switch
+    )
+}
+
+/// focus が来た時点で押されているキーのうち、修飾キーだけを引き継ぐ (Ctrl を押したまま移ってきて W、が効く)。
+/// 他のキーは引き継がない — Xwayland はそれを新しい押下として X の窓へ流すので、Ctrl+W で閉じた次のエディタまで
+/// 閉じる。
+fn press_held_modifiers(s: &mut Shell, kb: &KeyboardHandle<Shell>, keys: &[u8]) {
+    let held: Vec<Keycode> = keys
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|k| Keycode::new(u32::from_ne_bytes(*k).saturating_add(8)))
+        .collect();
+    let modifiers: Vec<Keycode> = kb.with_xkb_state(s, |ctx| {
+        let Ok(xkb) = ctx.xkb().lock() else { return Vec::new() };
+        let layout = xkb.active_layout();
+        let is_modifier = |code: &Keycode| {
+            xkb.raw_syms_for_key_in_layout(*code, layout).iter().any(|&sym| is_held_modifier(sym))
+        };
+        held.iter().copied().filter(is_modifier).collect()
+    });
+    for code in modifiers {
+        set_key_state(s, kb, code, KeyState::Pressed);
+    }
+}
+
 impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for KbData {
     fn event(
         &self,
@@ -209,6 +270,8 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for KbData {
             } => {
                 tracing::trace!(?keys, "parent keyboard enter");
                 s.p.kb_serial = Some(serial);
+                // 前の focus の leave が来なかったとき (壊れた surface への leave は compositor によって届かない) の保険。
+                s.drop_key_focus();
                 let target = s.target_of(&surface);
                 if let Some(t) = &target {
                     // X の focus を移す (JUCE のメニューは X の FocusIn / FocusOut で開閉が決まる。§6.4)。
@@ -217,15 +280,11 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for KbData {
                         s.last_toplevel = Some(t.window_id());
                     }
                 }
+                press_held_modifiers(s, &kb, &keys);
                 kb.set_focus(s, target, SERIAL_COUNTER.next_serial());
                 s.flush_pending_selection();
             }
-            E::Leave { .. } => {
-                if let Some(t) = kb.current_focus() {
-                    let _ = t.set_activated(false);
-                }
-                kb.set_focus(s, None, SERIAL_COUNTER.next_serial());
-            }
+            E::Leave { .. } => s.drop_key_focus(),
             E::Key {
                 serial,
                 time,

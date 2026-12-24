@@ -1,5 +1,5 @@
 //! editor_shell の試験用 X client (`make test-wayland` と手での確認用)。既知の色の窓を出し、届いた入力を
-//! 1 行ずつ stdout に書く: `MAPPED <xid>` / `BUTTON <x> <y>` / `KEY <keycode>` / `DELETE` / `POPUP <xid>`。
+//! 1 行ずつ stdout に書く: `MAPPED <xid>` / `BUTTON <x> <y>` / `KEY <xid> <keycode>` / `DELETE` / `POPUP <xid>`。
 //!
 //! ```text
 //! es_test_client [--size WxH] [--color RRGGBB] [--title <s>] [--title-nul] [--title-long]
@@ -190,7 +190,7 @@ mod linux {
                 Event::ButtonPress(e) => {
                     say(format!("BUTTON {} {} {}", e.event, e.event_x, e.event_y))
                 }
-                Event::KeyPress(e) => say(format!("KEY {}", e.detail)),
+                Event::KeyPress(e) => say(format!("KEY {} {}", e.event, e.detail)),
                 Event::ClientMessage(e)
                     if e.type_ == protocols && e.data.as_data32()[0] == delete =>
                 {

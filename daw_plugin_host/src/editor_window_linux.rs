@@ -705,10 +705,10 @@ impl Drop for EditorWindow {
         self.x11.editors.borrow_mut().retain(|e| !Rc::ptr_eq(e, &self.shared));
         // passive grab は窓と一緒に消える。
         self.x11.key_grabs.borrow_mut().retain(|(w, _)| *w != self.shared.window);
+        // 押している最中に窓が消えると、その release は届かない (他のエディタが残っていても同じ — Ctrl+W)。
+        self.x11.held_keys.borrow_mut().clear();
         if self.x11.editors.borrow().is_empty() {
             self.x11.watch(false);
-            // 押している最中に窓が消えると、その release は届かない。
-            self.x11.held_keys.borrow_mut().clear();
         }
         if !self.shared.destroyed.get() {
             let _ = self.x11.conn.destroy_window(self.shared.window);

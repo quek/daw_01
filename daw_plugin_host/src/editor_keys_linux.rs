@@ -1,5 +1,5 @@
 //! Linux の「エディタ窓で拾ったキーをホスト (daw_gui) へ返す」の口 (r.md #36)。何を返すか (daw_gui の
-//! `SHORTCUTS` の `forward_from_external_window` = Space / Shift+Space / Ctrl+S / Ctrl+Shift+W) と、デバイスごとの
+//! `forwarded_editor_chords` = Space / Shift+Space / Ctrl+S / Ctrl+W / Ctrl+Shift+W) と、デバイスごとの
 //! 逃げ道 (「全キーをプラグインへ」= [`PluginCommand::SetEditorSendAllKeys`]) は Windows 版 (`editor_keys.rs`) と同じ。
 //!
 //! # Windows と違うところ: プラグインより先にホストが取る

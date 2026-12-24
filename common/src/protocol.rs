@@ -1324,7 +1324,8 @@ pub enum PluginEvent {
     ChildDisconnected,
     /// r.md #36: プラグインエディタ窓でキーが押され、 **プラグインがそれを消化しなかった**
     /// ので daw_gui へ返す。 daw_gui は自分の `SHORTCUTS` で chord → shortcut 名を解決し、
-    /// メインウィンドウで押されたのと同じ経路 (`take_shortcut`) に合流させる。
+    /// メインウィンドウで押されたのと同じ経路 (`take_shortcut`) に合流させる。Ctrl+W だけは
+    /// `device` のエディタを閉じる (`ForwardedKey::CloseEditor`)。
     ///
     /// 「消化しなかった」 の判定根拠 (`daw_plugin_host::editor_keys` 参照):
     /// - JUCE / iPlug2 は未消化キーを親 / ルート HWND (= 我々のエディタ窓) へ転送する規約を

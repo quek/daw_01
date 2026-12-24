@@ -304,6 +304,10 @@ impl Shell {
                 doomed.push(w.xid);
             }
         }
+        // 窓と一緒に surface も壊すので、その surface への leave は届かないことがある (押していたキーが固着する)。
+        if self.key_focus_in(&doomed) {
+            self.drop_key_focus();
+        }
         let mut survivors = Vec::new();
         for i in (0..self.wins.len()).rev() {
             if doomed.contains(&self.wins[i].xid) {
