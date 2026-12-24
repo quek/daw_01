@@ -1032,7 +1032,7 @@ activation・IME を含まない)、WDL の bridge と delegate で 6,809、wini
 
 ## 15. テスト基盤
 
-- **`make test-wayland`** (新、P1): 前提条件は `preflight-no-app` / `gates` / `build` (daw_gui と子 exe を起こすため)。中身は `scripts/test_wayland.sh`。
+- **`make test-wayland`** (新、P1): 前提条件は `preflight-same-build` / `gates` / `build` (daw_gui と子 exe を起こすため)。中身は `scripts/test_wayland.sh`。
   - テストは `#[ignore = "make test-wayland"]` とし、`-- --ignored` を付けて回す (`make test-real-vst3` と同じ型)。何もしなければ editor_shell /
     daw_plugin_host の sway のテストは `CARGO_BIN_EXE_daw_gui` を含まないので `make test-nolaunch` に入ってしまう。
   - **前提 (sway / grim / Xwayland / dragon-drop など) が欠けていれば落とす**。skip で緑にしない (Makefile の原則)。`make test` の最後では `--if-configured` で、

@@ -671,7 +671,10 @@ pub enum AudioCommand {
     ///
     /// **動いている daw_audio のデバイスは替えない** — 設定を変えたら daw_gui が daw_audio を再起動し、新しい
     /// プロセスにこれを送る (`docs/plan_audio_io.md`「切り替え」)。設定の所有者は daw_gui (`app_config.json`)。
-    OpenDevice { config: crate::audio_device::AudioDeviceConfig },
+    ///
+    /// `real_devices` = 実物のデバイスを開いてよいか。`false` (ユーザーの DAW と並んで走る検証用の起動) なら、OS 標準の
+    /// 既定も、開けないときに戻る先も、音の出ない合成デバイスにする。
+    OpenDevice { config: crate::audio_device::AudioDeviceConfig, real_devices: bool },
     /// r.md #156: この PC のオーディオデバイスを列挙する。返事は [`AudioEvent::AudioDevices`]。
     ListAudioDevices,
     /// r.md #156: 開いているデバイスのコントロールパネル (ASIO ドライバーの設定画面) を開く。無ければ何もしない。

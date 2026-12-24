@@ -24,7 +24,7 @@ mod system;
 use std::ffi::c_void;
 use std::sync::{Arc, OnceLock};
 
-use common::audio_device::{AudioDeviceConfig, AudioDeviceInfo, AudioDriverKind, AudioInputDevice};
+use common::audio_device::{AudioDeviceConfig, AudioDeviceInfo, AudioDriverKind};
 use common::metrics_bridge::MetricsBridgeHandle;
 
 use callback::CallbackSlot;
@@ -40,6 +40,8 @@ pub struct OpenCtx {
     /// ASIO の `sysRef` に渡す窓 (制御スレッドの隠し窓の HWND)。ASIO の無い OS では null で、読まれない。
     #[cfg_attr(not(all(windows, target_pointer_width = "64")), allow(dead_code))]
     pub sys_window: *mut c_void,
+    /// 実物のデバイスを開いてよいか (`AudioCommand::OpenDevice`)。
+    pub real_devices: bool,
 }
 
 /// 開いているデバイス。**制御スレッドの上でだけ触る**。drop でデバイスを閉じる。
@@ -99,7 +101,8 @@ impl Backend {
 }
 
 /// 設定のデバイスを開く (まだ鳴らさない)。**必ず何かを開いて返す**: 設定どおりに開けなければ OS 標準の既定の
-/// 出力へ戻し、それも無ければ音の出ない合成デバイスで engine だけ動かす。戻した理由は
+/// 出力へ戻し、それも無ければ音の出ない合成デバイスで engine だけ動かす ([`OpenCtx::real_devices`] が false なら、既定も
+/// 戻る先もはじめから合成デバイス)。戻した理由は
 /// `AudioDeviceInfo::fallback_reason` に入れる (保存された設定は daw_gui のもので、ここでは変えない)。
 pub fn open(config: &AudioDeviceConfig, ctx: &OpenCtx) -> (Backend, AudioDeviceInfo) {
     let reason = match open_configured(config, ctx) {
@@ -107,10 +110,7 @@ pub fn open(config: &AudioDeviceConfig, ctx: &OpenCtx) -> (Backend, AudioDeviceI
         Err(reason) => reason,
     };
     tracing::warn!(%reason, "audio device did not open as configured; falling back");
-    let is_plain_default = config.driver == AudioDriverKind::System
-        && config.system_output.is_none()
-        && config.system_input == AudioInputDevice::None;
-    let reason = if is_plain_default {
+    let reason = if config.is_os_default() || !ctx.real_devices {
         reason
     } else {
         match system::open(&AudioDeviceConfig::default(), ctx) {
@@ -121,11 +121,10 @@ pub fn open(config: &AudioDeviceConfig, ctx: &OpenCtx) -> (Backend, AudioDeviceI
             Err(e) => format!("{reason} / OS 標準の既定デバイスも開けません: {e}"),
         }
     };
-    let null = AudioDeviceConfig { synthetic_device: Some(synthetic::NULL.to_string()), ..Default::default() };
-    match synthetic::open(&null, ctx) {
-        Ok((device, mut info)) => {
+    match open_null(ctx) {
+        Ok((backend, mut info)) => {
             info.fallback_reason = Some(reason);
-            (Backend::Synthetic(device), info)
+            (backend, info)
         }
         // スレッドも作れない。デバイスなしで返す (engine は描かないが、プロセスは生きて理由を伝える)。
         Err(e) => {
@@ -138,7 +137,20 @@ pub fn open(config: &AudioDeviceConfig, ctx: &OpenCtx) -> (Backend, AudioDeviceI
     }
 }
 
+/// 音の出ない合成デバイス。
+fn open_null(ctx: &OpenCtx) -> Result<(Backend, AudioDeviceInfo), String> {
+    let config = AudioDeviceConfig::synthetic(common::audio_device::synthetic::NULL);
+    synthetic::open(&config, ctx).map(|(d, info)| (Backend::Synthetic(d), info))
+}
+
 fn open_configured(config: &AudioDeviceConfig, ctx: &OpenCtx) -> Result<(Backend, AudioDeviceInfo), String> {
+    if !ctx.real_devices && config.driver != AudioDriverKind::Synthetic {
+        return if config.is_os_default() {
+            open_null(ctx)
+        } else {
+            Err("検証用の起動は実物のデバイスを開きません (開くなら --realtime)".to_string())
+        };
+    }
     match config.driver {
         AudioDriverKind::System => system::open(config, ctx).map(|(d, info)| (Backend::System(d), info)),
         #[cfg(all(windows, target_pointer_width = "64"))]

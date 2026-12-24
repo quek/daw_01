@@ -24,6 +24,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
+use crate::background_run::RunProfile;
 use common::audio_bridge::{AudioBridgeHandle, CHANNELS, DEFAULT_SAMPLE_RATE, MAX_FRAMES, shmem_id};
 use common::audio_device::{AudioDeviceConfig, AudioDeviceInfo};
 use common::metrics_bridge::{MetricsBridgeHandle, metrics_shmem_id};
@@ -200,6 +201,8 @@ pub struct ChildSupervisor {
     /// `AppData::audio_device.config` で、これは「次に起こす daw_audio へ渡す写し」
     /// ([`Self::set_device_config`])。crash からの respawn も同じデバイスを開き直す。
     device_config: std::sync::Mutex<AudioDeviceConfig>,
+    /// [`RunProfile::background`]。起こし直す子にも同じ条件を渡す。
+    background: bool,
     /// r.md #156: 今の audio pipe loop の「こちらが終わらせるところ」flag (`audio_pipe_loop` の `retiring`)。
     /// respawn のたびに新しい loop 用の flag へ差し替える。
     audio_retiring: std::sync::Mutex<Arc<std::sync::atomic::AtomicBool>>,
@@ -477,13 +480,14 @@ impl ChildSupervisor {
         };
         let pipe_for_spawn = pipe.clone();
         let job = self.job.clone();
+        let background = self.background;
         self.rt_handle.block_on(async move {
             let server = Server::bind(&pipe_for_spawn)?;
-            let mut child = crate::subprocess::spawn_sibling(binary, [&pipe_for_spawn], &job)?;
+            let mut child = crate::subprocess::spawn_sibling(binary, [&pipe_for_spawn], &job, background)?;
             let handshake_result = tokio::time::timeout(timeout, async {
                 match kind {
                     ChildKind::Audio => {
-                        let (info, server) = handshake_audio(server, &device_config).await?;
+                        let (info, server) = handshake_audio(server, &device_config, !background).await?;
                         Ok((Some(info), server))
                     }
                     ChildKind::PluginHost => {
@@ -578,7 +582,7 @@ fn retire_child(rt: &tokio::runtime::Handle, kind: ChildKind, mut child: Child) 
 /// 完全に同一なのでこの 1 関数でカバー。
 ///
 /// `device_config`: daw_audio に開かせるオーディオデバイス (r.md #156。`app_config.json` の値)。
-pub fn bootstrap_subprocess(mute_output: bool, device_config: AudioDeviceConfig) -> Result<Bootstrap> {
+pub fn bootstrap_subprocess(profile: RunProfile, device_config: AudioDeviceConfig) -> Result<Bootstrap> {
     let job = Arc::new(JobHandle::new()?);
     let rt = Runtime::new().context("failed to create tokio runtime")?;
 
@@ -594,7 +598,7 @@ pub fn bootstrap_subprocess(mute_output: bool, device_config: AudioDeviceConfig)
         sample_rate: DEFAULT_SAMPLE_RATE,
         max_frames: MAX_FRAMES,
         channels: CHANNELS as u16,
-        mute_output,
+        mute_output: profile.mute_output,
     };
     let bridge = Arc::new(
         AudioBridgeHandle::create(&session.shmem_id).context("failed to create audio shmem")?,
@@ -619,7 +623,7 @@ pub fn bootstrap_subprocess(mute_output: bool, device_config: AudioDeviceConfig)
     );
     tracing::info!(?session, "created audio session handles");
 
-    let n_runners = pick_worker_count();
+    let n_runners = pick_worker_count(profile.background);
     let worker_bridge_shmem_id = common::plugin_ref::worker_bridge_shmem_id(pid);
     let worker_bridge = common::worker_bridge::WorkerBridgeHandle::create(&worker_bridge_shmem_id)
         .context("failed to create worker_bridge shmem")?;
@@ -628,7 +632,7 @@ pub fn bootstrap_subprocess(mute_output: bool, device_config: AudioDeviceConfig)
     tracing::info!(n_runners, n_pairs = pool_state.spec.n_pairs, "created plugin worker pool handles (generation 1)");
 
     let (audio_child, plugin_child, mut audio_server, mut plugin_server, device_info) =
-        rt.block_on(spawn_and_handshake(&job, &device_config))?;
+        rt.block_on(spawn_and_handshake(&job, &device_config, profile.background))?;
     // A1 (r.md #8): daw_audio が開いたデバイスの実レートを session の SSoT にする。
     // どのデバイスも開けなかった (0) なら DEFAULT_SAMPLE_RATE のまま。
     if device_info.sample_rate > 0 {
@@ -681,6 +685,7 @@ pub fn bootstrap_subprocess(mute_output: bool, device_config: AudioDeviceConfig)
         job: job.clone(),
         session: std::sync::Mutex::new(session.clone()),
         device_config: std::sync::Mutex::new(device_config),
+        background: profile.background,
         audio_retiring: std::sync::Mutex::new(audio_retiring),
         n_runners,
         worker_bridge_shmem_id: worker_bridge_shmem_id.clone(),
@@ -814,11 +819,12 @@ impl Bootstrap {
 /// CPU を取り合うのは実質 1 本に 1 スレッド。論理コア数より少し多いのは、受け渡しの合間に空く CPU を埋めるため
 /// (RT worker は 1 本の CPU を空けておくので、GUI は止まらない: `common::cpu_topology::spare_one_cpu`)。実測の表は同文書。
 ///
-/// `DAW_AUDIO_WORKERS` で上書きできる。
-fn pick_worker_count() -> u32 {
+/// 検証用の起動は `background_run::WORKERS` 本。`DAW_AUDIO_WORKERS` で上書きできる。
+fn pick_worker_count(background: bool) -> u32 {
     let n = std::env::var("DAW_AUDIO_WORKERS")
         .ok()
         .and_then(|v| v.parse::<u32>().ok())
+        .or_else(|| background.then_some(crate::background_run::WORKERS))
         .unwrap_or_else(|| {
             std::thread::available_parallelism()
                 .map(|n| {
@@ -874,6 +880,7 @@ fn build_worker_pool_state(
 async fn spawn_and_handshake(
     job: &JobHandle,
     device_config: &AudioDeviceConfig,
+    background: bool,
 ) -> Result<(Child, Child, ParentStream, ParentStream, AudioDeviceInfo)> {
     let pid = std::process::id();
     let audio_pipe = common::ipc::endpoint(pid, ChildKind::Audio)?;
@@ -882,8 +889,8 @@ async fn spawn_and_handshake(
     let audio_server = Server::bind(&audio_pipe)?;
     let plugin_server = Server::bind(&plugin_pipe)?;
 
-    let audio_child = crate::subprocess::spawn_sibling("daw_audio", [&audio_pipe], job)?;
-    let plugin_child = crate::subprocess::spawn_sibling("daw_plugin_host", [&plugin_pipe], job)?;
+    let audio_child = crate::subprocess::spawn_sibling("daw_audio", [&audio_pipe], job, background)?;
+    let plugin_child = crate::subprocess::spawn_sibling("daw_plugin_host", [&plugin_pipe], job, background)?;
 
     // respawn 側 (5s timeout) と同様、 handshake 前に子が crash / hang すると
     // ここが無限ブロックし GUI が起動しないまま固まる。 初回起動は AV スキャン
@@ -894,7 +901,7 @@ async fn spawn_and_handshake(
         AUDIO_HANDSHAKE_TIMEOUT,
         async {
             tokio::try_join!(
-                handshake_audio(audio_server, device_config),
+                handshake_audio(audio_server, device_config, !background),
                 handshake_plugin(plugin_server),
             )
         },
@@ -919,6 +926,7 @@ async fn spawn_and_handshake(
 async fn handshake_audio(
     server: Server,
     device_config: &AudioDeviceConfig,
+    real_devices: bool,
 ) -> Result<(AudioDeviceInfo, ParentStream)> {
     let mut server = server.accept().await?;
     let hello: AudioEvent = read_msg(&mut server).await?;
@@ -937,7 +945,7 @@ async fn handshake_audio(
         .into());
     }
     write_msg(&mut server, &AudioCommand::Ack).await?;
-    write_msg(&mut server, &AudioCommand::OpenDevice { config: device_config.clone() }).await?;
+    write_msg(&mut server, &AudioCommand::OpenDevice { config: device_config.clone(), real_devices }).await?;
     match read_msg::<_, AudioEvent>(&mut server).await? {
         AudioEvent::DeviceInfo(info) => Ok((*info, server)),
         other => anyhow::bail!("expected DeviceInfo from daw_audio, got {:?}", other),

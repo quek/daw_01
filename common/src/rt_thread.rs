@@ -22,6 +22,19 @@
 //! [`rttime_demotions`] で数え、RT の外で warn する。handler は昇格する口 ([`promote`] /
 //! [`check_callback_thread`]) が入れるので、プロセスごとに呼び忘れることはない。
 
+/// これが `1` のプロセスは、音を描くスレッドを実時間スケジューリングへ入れない (Linux だけ)。ユーザーが使っている DAW と
+/// 並んで走る検証用の起動 (`daw_gui::background_run`) と、cargo から起こすもの全部 (`.cargo/config.toml` の `[env]`。
+/// daw_gui は子へ渡す値を自分で決めるので、`make run` の DAW は RT に入る) に立つ。
+pub const NO_REALTIME_ENV: &str = "DAW01_NO_REALTIME";
+
+static NO_REALTIME: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// [`NO_REALTIME_ENV`] を読んで覚える。[`check_callback_thread`] は RT の中なので環境を読まない — コールバックを持つ
+/// プロセスは、起動の頭で 1 回呼んでおく。
+pub fn init_from_env() -> bool {
+    *NO_REALTIME.get_or_init(|| std::env::var_os(NO_REALTIME_ENV).is_some_and(|v| v == "1"))
+}
+
 /// 実時間スケジューリングに入れた印。作ったスレッドの上で落とすと元に戻る (既に入っていたスレッドでは何もしない)。
 /// 戻すのは「呼んだスレッド」なので、別のスレッドへ渡せない (`!Send`)。
 pub struct RtGuard {
@@ -48,7 +61,8 @@ impl Drop for RtGuard {
 }
 
 /// 呼んだスレッドを実時間スケジューリングへ入れる (自分で作ったスレッドの頭で 1 回。RT の中から呼ばない)。
-/// `None` = OS (MMCSS / rtkit) が断った (`label` と理由を warn 済み。普通の優先度のまま動く)。
+/// `None` = OS (MMCSS / rtkit) が断った (`label` と理由を warn 済み。普通の優先度のまま動く) か、
+/// [`NO_REALTIME_ENV`] で入れないことにしている。
 /// 既に入っているスレッド (ASIO ドライバーのコールバック等) は失敗ではなく、何もしない印を返す。
 ///
 /// Windows は加えて `THREAD_PRIORITY_TIME_CRITICAL` に上げる (失敗は `label` 付きで warn して続ける)。
@@ -70,6 +84,9 @@ pub fn promote(label: &str) -> Option<RtGuard> {
     #[cfg(target_os = "linux")]
     {
         rttime::install_guard();
+        if init_from_env() {
+            return None;
+        }
         match linux::promote_current_thread() {
             Ok(how) => Some(RtGuard { how, _not_send: std::marker::PhantomData }),
             Err(why) => {
@@ -110,7 +127,8 @@ pub fn check_callback_thread() -> CallbackRt {
         // cpal が rtkit で入れたスレッドにも SIGXCPU の handler が要る (呼ぶのはスレッドごとに 1 回なので、
         // 最初の 1 回の `sigaction` だけが system call)。
         rttime::install_guard();
-        if linux::is_realtime() { CallbackRt::Ok } else { CallbackRt::NotRealtime }
+        // 入れないと決めた起動では「入っていない」は異常ではない (cpal はこの指定を知らずに入れるので、上の handler は要る)。
+        if NO_REALTIME.get() == Some(&true) || linux::is_realtime() { CallbackRt::Ok } else { CallbackRt::NotRealtime }
     }
 }
 

@@ -1,5 +1,5 @@
 //! r.md #157 (`docs/plan_chord_track.md` §3.2): オーディオクリップのコードトラックへの追従を **daw_audio の
-//! 書き出しまで通して** 確かめる end-to-end (daw_audio を spawn して audio device を開く = `make test` の起動あり target)。
+//! 書き出しまで通して** 確かめる end-to-end (daw_audio を spawn する = `make test` の起動あり target)。
 //!
 //! `tests/scripts/chord_follow_audio.js` が 440 Hz のサイン波のクリップにコード C / F / A (2 秒ずつ) を当て、
 //! 置いただけ / 素材が Am を弾いている / コード列を書き換えた / 曲全体のスイッチ Off の 4 通りで書き出す。ここ (harness) は WAV の区間ごとの

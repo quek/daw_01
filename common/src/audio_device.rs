@@ -32,6 +32,9 @@ pub mod synthetic {
     /// フレーム遅らせたもの (他の入力 ch は無音)。申告レイテンシは入力 [`LOOPBACK_INPUT_LATENCY`]、出力
     /// [`LOOPBACK_OUTPUT_LATENCY`] + バッファ 1 枚ぶん (実機と同じく、出力レイテンシはバッファを含む)。
     pub const LOOPBACK: &str = "loopback";
+    /// 入力の無い、音の出ないデバイス。出力デバイスが 1 つも開けないときの最後の受け皿と、検証用の起動の既定
+    /// (`AudioCommand::OpenDevice` の `real_devices` = false)。
+    pub const NULL: &str = "null";
     /// `LOOPBACK` の入力レイテンシ (frames)。
     pub const LOOPBACK_INPUT_LATENCY: u32 = 64;
     /// `LOOPBACK` の出力レイテンシのうち、バッファ 1 枚ぶんを除いた分 (frames)。
@@ -119,6 +122,20 @@ pub struct AudioDeviceConfig {
 }
 
 impl AudioDeviceConfig {
+    /// 合成のデバイス `id` ([`synthetic`] の定数) を、既定のレート・バッファで。
+    #[must_use]
+    pub fn synthetic(id: &str) -> Self {
+        Self { driver: AudioDriverKind::Synthetic, synthetic_device: Some(id.to_string()), ..Default::default() }
+    }
+
+    /// 何も選んでいない = OS 標準の既定の出力を、入力なしで。
+    #[must_use]
+    pub fn is_os_default(&self) -> bool {
+        self.driver == AudioDriverKind::System
+            && self.system_output.is_none()
+            && self.system_input == AudioInputDevice::None
+    }
+
     /// デバイスが替わる変更の後に、そのデバイスに依る項目 (バッファサイズ・ch) を「デバイスの既定」へ戻す。
     /// サンプルレートは残す (替えた先でも同じレートを望むのが普通。開けなければ既定へ落ちる)。
     fn reset_device_dependent(&mut self) {

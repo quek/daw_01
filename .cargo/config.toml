@@ -30,6 +30,9 @@
 [env]
 FFMPEG_LIBS_DIR = { value = "third_party/ffmpeg/lib", relative = true }
 FFMPEG_BINDING_PATH = { value = "daw_gui/ffmpeg/binding_ffmpeg_7.1.rs", relative = true }
+# テストが作る音のスレッドを、使用中の DAW と並ぶ RT に入れない (common/src/rt_thread.rs の NO_REALTIME_ENV)。
+# cargo 経由で RT の計測をするときは DAW01_NO_REALTIME=0 を付ける。
+DAW01_NO_REALTIME = "1"
 
 # リンカを MSVC link.exe → 同梱の LLD (rust-lld) に切り替える。最終リンク (特に LTO 有り) が
 # 大幅に速くなり、runtime コストはゼロ。rust-lld.exe は sysroot の

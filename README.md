@@ -52,9 +52,9 @@ make license-check  # ライセンス表示の機械検査 (下記)
 make audit          # 依存の脆弱性 / 供給網攻撃の検査 (network 要)
 ```
 
-`make test` / `make run` は **daw_gui が起動中だと前提条件チェックで止まる**
-(`scripts/preflight_no_running_app.sh`)。テストの一部が daw_gui 本体を subprocess として
-起動して audio device を開くので、DAW を開いたまま回すと再生が壊れるため。
+`make run` は **daw_gui が起動中だと前提条件チェックで止まる** (`scripts/preflight_no_running_app.sh`)。
+`make test` はテストの一部が daw_gui 本体を起動するが、実物の audio device を開かないので release 版の DAW を開いたまま
+回せる (止まるのは、この repo の `target/debug` の DAW が起動中のときだけ)。
 
 対象は Linux (x86_64、Wayland)。Windows (x86_64-pc-windows-msvc) のコードは残っているが保守対象外で、検査していない。CPU は x86-64-v3 (AVX2、Intel
 Haswell / AMD Excavator 以降) が必要 (`.cargo/config.toml` の `target-cpu`、それより古い CPU では起動しない)。

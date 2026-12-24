@@ -22,7 +22,7 @@ repo 直下の `flake.nix` が開発環境の SSoT。入ってから make を打
 nix develop
 make build          # 3 exe
 make run            # daw_gui を起動 (窓が出る)
-make test           # 全件 (一部は daw_gui を headless で起動する — CLAUDE.md)
+make test           # 全件 (一部は daw_gui を headless で起動する。release 版の DAW は起動したままでよい — CLAUDE.md)
 make clippy
 ```
 

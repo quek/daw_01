@@ -244,9 +244,8 @@ device が gate する。歌唱 wav 先頭の leading rest 分は配置側で補
 
 ## 検証
 
-- `make test` (テスト保有 package のみ。**一部の target が daw_gui 本体を subprocess 起動して
-  audio device を開く** ので、DAW を開いたまま回さない。`scripts/preflight_no_running_app.sh` が
-  止める。起動を伴わない範囲だけなら `make test-nolaunch`) / `make clippy` / `make check`
+- `make test` (テスト保有 package のみ。一部の target が daw_gui 本体を subprocess 起動するが、使用中の DAW と
+  並んで走れる形にしてある — `daw_gui/src/background_run.rs`。起動を伴わない範囲だけなら `make test-nolaunch`) / `make clippy` / `make check`
 - **`make arch-lint`**: アーキテクチャ不変条件 (CLAUDE.md 参照) の機械検査
 - `daw_gui --smoke-test <fixture.mp4>`: video preview の visual regression
   (build/test/clippy をすり抜ける描画破壊を pixel capture で検出)

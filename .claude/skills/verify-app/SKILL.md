@@ -19,7 +19,7 @@ allowed-tools: Read, Grep, Glob, Bash
 2. **二重起動しない** (`feedback_no_duplicate_app_launch`): 対話起動の 2 つ目は single-instance gate
    (`daw_gui/src/single_instance.rs`) が既存の窓を前面化して即終了させるので、新しいビルドを確かめている
    つもりで**既存 (古いビルド) の窓を見る**ことになる (ログ `daw_gui already running; brought the existing
-   window to front, exiting`)。`--script` / `--smoke-test` は gate の対象外で、audio device を奪い合いうる。
+   window to front, exiting`)。`--script` / `--smoke-test` は gate の対象外 (`--realtime` か、`--mute` 無しの `--gui` を付けると実物の audio device を開く)。
    gate が入る前は IPC を奪い合って入力不能 (「何もクリックできない」) になった。起動前に必ずプロセス確認 (下記 §2)。
 3. **自分で起動する** (`feedback_launch_app_for_verification`): ユーザーに「起動して」と頼まず、
    `run_in_background` で自分が起動する。ただし振る舞いの目視 (メニュー hover 等 UI 操作が要る
@@ -41,7 +41,7 @@ allowed-tools: Read, Grep, Glob, Bash
 
 ### 2. 二重起動チェック
 
-**専用のコマンドを書かず、`make run` / `make test` と同じ判定器を使う** (SSoT。PowerShell は
+**専用のコマンドを書かず、`make run` と同じ判定器を使う** (SSoT。PowerShell は
 使わない — `feedback_no_powershell_cross_platform`)。
 
 ```bash

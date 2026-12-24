@@ -153,7 +153,7 @@ pub fn disable_editor_shell() {
 }
 
 /// 同じディレクトリの子 (daw_audio / daw_plugin_host) を `job` の中に起こす。tokio runtime の中から呼ぶこと。
-pub fn spawn_sibling<I, S>(name: &str, args: I, job: &crate::job::JobHandle) -> Result<Child>
+pub fn spawn_sibling<I, S>(name: &str, args: I, job: &crate::job::JobHandle, background: bool) -> Result<Child>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -168,6 +168,8 @@ where
         let mode = if EDITOR_SHELL_DISABLED.load(std::sync::atomic::Ordering::Relaxed) { "none" } else { "nested" };
         cmd.args(["--editor-shell", mode]);
     }
+    // 人の起動と `--realtime` は本番の条件。cargo が立てた値を引き継がせず、必ずこちらで決める。
+    cmd.env(common::rt_thread::NO_REALTIME_ENV, if background { "1" } else { "0" });
     // launcher の activation token は本体窓の前面化のための 1 回きりの値。子へ渡さない
     // (winit の `reset_activation_token_env` は `env::remove_var` でマルチスレッドでは安全でないので使わない)。
     cmd.env_remove("XDG_ACTIVATION_TOKEN").env_remove("DESKTOP_STARTUP_ID");

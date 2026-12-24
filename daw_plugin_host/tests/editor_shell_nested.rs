@@ -138,6 +138,7 @@ fn editor_becomes_a_child_of_the_daw_gui_main_window() {
     let log_path = std::path::PathBuf::from(std::env::var_os("WL_HEADLESS_DIR").unwrap()).join("daw_gui_owner.log");
     let log_file = std::fs::File::create(&log_path).unwrap();
     let mut gui = Command::new(&gui_exe)
+        .arg("--background")
         .env("RUST_LOG", "info")
         .env_remove("DISPLAY")
         .stdout(log_file.try_clone().unwrap())

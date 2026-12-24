@@ -1,21 +1,24 @@
 #!/usr/bin/env bash
 # 実行系 make target の前提条件チェック: daw_gui が起動していたら止める。
 #
-# 使い方: bash scripts/preflight_no_running_app.sh [呼び出し元の target 名]
+# 使い方: bash scripts/preflight_no_running_app.sh [--same-build] [呼び出し元の target 名]
 #         DAW01_SKIP_PREFLIGHT=1 を付けると検査を飛ばす (下記「迂回」参照)。
 #
 # なぜ要るか
 # ----------
-# `make test` は `--features daw_gui/script` を付けて daw_gui の全 test target を回す。
-# その中の一部 (基準: `grep -l CARGO_BIN_EXE_daw_gui daw_gui/tests/*.rs`) は
-# **daw_gui 本体を subprocess として起動**し、それが daw_audio / daw_plugin_host まで
-# spawn して audio device を開く。`--script` は窓を出さず single-instance gate も
-# 素通りするので、実機を触っている最中に回すと **誰も気付かないまま** audio device を
-# 奪い合う。`make run` の二重起動も止める (対話起動は single-instance gate が 2 つ目を既存の窓の前面化だけで
+# `make test-real-audio` は実物の audio device を開くので、使用中の DAW の再生に影響しうる。
+# `make run` の二重起動も止める (対話起動は single-instance gate が 2 つ目を既存の窓の前面化だけで
 # 終わらせるので、新しくビルドした方ではなく古い窓を見て確かめたつもりになる。起動中は build も ERROR 5 で落ちうる)。
 #
-# これは Claude だけの問題ではない。**ユーザーが DAW を開いたまま手で `make test` を
+# これは Claude だけの問題ではない。**ユーザーが DAW を開いたまま手で `make test-real-audio` を
 # 打っても同じことが起きる**。だから知識を Makefile 側に置く。
+#
+# --same-build
+# ------------
+# `make test` 等は、起動中の DAW と並べて走る (音の出ない合成デバイス・低い優先度・隔離したデータ —
+# `daw_gui/src/background_run.rs`)。止めるのは、起動中の DAW が **この repo の target/debug の exe** のときだけ:
+# テストの前の build が子 exe を差し替え、DAW が子を起こし直したときに版が食い違う。exe の場所を読めない環境
+# (/proc の無い OS) では従来どおり止める。
 #
 # 迂回
 # ----
@@ -30,6 +33,11 @@
 # (memory: reference_msys_make_traps の reference_make_argv_backslash_loss 節 / 偽グリーンを作らない)。
 set -u
 
+same_build=0
+if [ "${1:-}" = "--same-build" ]; then
+    same_build=1
+    shift
+fi
 caller="${1:-make}"
 # DAW01_PREFLIGHT_APP は検査対象のプロセス名を差し替える口。この検査自身を
 # 「必ず居るプロセス名」で試して**実際に止まること**を確かめるために要る
@@ -86,13 +94,27 @@ if printf '%s\n' "$listing" | grep -qiE "$pattern"; then
     running="$APP"
 fi
 
+if [ -n "$running" ] && [ "$same_build" = 1 ] && [ -d /proc/self ] && command -v pgrep >/dev/null 2>&1; then
+    debug_dir="$(cd "$(dirname "$0")/.." && pwd -P)/target/debug/"
+    running=""
+    for pid in $(pgrep -x "$APP"); do
+        # 読めない (= 別ユーザー等) なら場所が分からないので止める側に倒す。直前に終わったプロセスは数えない。
+        exe="$(readlink "/proc/$pid/exe" 2>/dev/null)" || { [ -d "/proc/$pid" ] && running="$APP"; continue; }
+        case "$exe" in "$debug_dir"*) running="$APP" ;; esac
+    done
+    [ -n "$running" ] || printf 'preflight: %s が起動中ですが、別のビルドなので並べて走らせます (%s)\n' "$APP" "$caller"
+fi
+
 if [ -n "$running" ]; then
     printf 'preflight: [中止] %s が起動しています (%s で検出)。\n' "$APP" "$how" >&2
     printf '\n' >&2
-    printf '  %s は daw_gui を起動するテスト / 実行を含みます。2 つ目のインスタンスが立ち上がり、\n' "$caller" >&2
-    printf '  audio device を奪い合って、開いているプロジェクトの再生が壊れます。\n' >&2
-    printf '  (script モードのテストは窓を出さず single-instance gate も素通りするので、\n' >&2
-    printf '   起動したことに気付けません)\n' >&2
+    if [ "$same_build" = 1 ]; then
+        printf '  起動中の DAW はこの repo の target/debug の exe です。%s のビルドが子プロセスの exe を差し替え、\n' "$caller" >&2
+        printf '  DAW が子を起こし直したときに版が食い違います (release 版なら起動したまま回せます)。\n' >&2
+    else
+        printf '  %s は 2 つ目の daw_gui を起動し、実物の audio device を開きます。\n' "$caller" >&2
+        printf '  開いているプロジェクトの再生に影響します。\n' >&2
+    fi
     printf '\n' >&2
     printf '  どうすればよいか:\n' >&2
     printf '    1. daw_gui を閉じてから実行し直す (自分で kill しないこと)\n' >&2

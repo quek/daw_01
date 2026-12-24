@@ -7,7 +7,7 @@
 //! - `LOOPBACK`: 入力 ch 0 / 1 = 出力 L / R (`mute_output` で消す前) を「入力レイテンシ + 出力レイテンシ」
 //!   フレーム遅らせたもの。出力レイテンシは実機と同じくバッファ 1 枚ぶんを含む (同じコールバックで出した音が
 //!   そのコールバックの入力に戻ることは無い)。
-//! - [`NULL`]: 入力なし。出力デバイスが 1 つも開けないときの最後の受け皿 (engine を動かし続ける)。
+//! - `NULL`: 入力なし。出力デバイスが 1 つも開けないときの最後の受け皿 (engine を動かし続ける) と、検証用の起動の既定。
 //!
 //! 時計は「呼んだフレーム数」。スレッドが遅れても後からまとめて呼ばない (先読みの描き溜めを一気に空に
 //! しない) ので、壁時計より遅れることはあるが、フレームは飛ばない。
@@ -24,9 +24,6 @@ use common::audio_device::{
 use super::callback::{self, CallbackSlot, OUT_CHANNELS};
 use super::{Change, OpenCtx};
 
-/// 入力の無い合成デバイス (設定からは選べない)。
-pub const NULL: &str = "null";
-
 /// ドライバー起点の開き直し (ASIO の reset 要求) を通す検査用。入力は `RAMP` と同じで、動き出した
 /// [`REOPEN_AFTER`] 後に「開き直し」を 1 回だけ求める (プロセスにつき 1 回)。開いた回数が名前に入るので、
 /// 開き直しが起きたことをデバイス情報から読める。
@@ -40,6 +37,8 @@ const SAMPLE_RATES: [u32; 3] = [44_100, 48_000, 96_000];
 const BUFFER_SIZES: [u32; 6] = [64, 128, 256, 512, 1024, 2048];
 const DEFAULT_SAMPLE_RATE: u32 = 48_000;
 const DEFAULT_BUFFER_FRAMES: u32 = 128;
+/// `NULL` は聴く人がいないので、コールバックの回数を減らす (PipeWire の既定の quantum と同じ)。
+const NULL_BUFFER_FRAMES: u32 = 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -70,7 +69,7 @@ pub fn open(config: &AudioDeviceConfig, ctx: &OpenCtx) -> Result<(SyntheticDevic
     let mode = match id {
         synthetic::RAMP => Mode::Ramp,
         synthetic::LOOPBACK => Mode::Loopback,
-        NULL => Mode::Null,
+        synthetic::NULL => Mode::Null,
         REOPEN => {
             let opens = REOPEN_OPENS.fetch_add(1, Ordering::Relaxed) + 1;
             name = format!("Synthetic ({id} #{opens})");
@@ -80,7 +79,8 @@ pub fn open(config: &AudioDeviceConfig, ctx: &OpenCtx) -> Result<(SyntheticDevic
         other => return Err(format!("合成デバイス「{other}」はありません")),
     };
     let sample_rate = config.sample_rate.filter(|r| SAMPLE_RATES.contains(r)).unwrap_or(DEFAULT_SAMPLE_RATE);
-    let frames = config.buffer_frames.filter(|f| BUFFER_SIZES.contains(f)).unwrap_or(DEFAULT_BUFFER_FRAMES);
+    let default_frames = if mode == Mode::Null { NULL_BUFFER_FRAMES } else { DEFAULT_BUFFER_FRAMES };
+    let frames = config.buffer_frames.filter(|f| BUFFER_SIZES.contains(f)).unwrap_or(default_frames);
     let inputs = if mode == Mode::Null { 0 } else { synthetic::INPUT_CHANNELS };
     let active = config.input_channels.unwrap_or(ChannelRange { first: 0, count: inputs }).clamped(inputs);
     let (input_latency, output_latency) = match mode {
@@ -323,6 +323,7 @@ mod tests {
             slot: Arc::new(Mutex::new(None)),
             metrics: Arc::new(OnceLock::new()),
             sys_window: std::ptr::null_mut(),
+            real_devices: false,
         };
         let (mut device, info) = open(config, &ctx).unwrap();
         let log = Arc::new(Mutex::new(Log {

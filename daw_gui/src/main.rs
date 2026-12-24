@@ -17,6 +17,7 @@ use winit::icon::{Icon, RgbaIcon};
 use winit::window::WindowAttributes;
 
 use daw_gui::app::{AppData, AppEvent};
+use daw_gui::background_run::RunProfile;
 use daw_gui::bootstrap::{Bootstrap, bootstrap_subprocess};
 use daw_gui::dispatcher::{JobHandleDispatcher, WinitDispatcher};
 #[cfg(feature = "script")]
@@ -46,9 +47,15 @@ struct CliArgs {
     /// (script は別スレッド、app に触る手は event loop へ送る = `crate::script` module doc)。
     /// 無ければ従来どおり headless (winit 無し)。
     gui: bool,
-    /// `--mute`: `--script --gui` の出力を無音にする (窓あり + 実機と同じ条件で、スピーカーは鳴らさない検査用)。
+    /// `--mute`: `--script --gui` を無音にする (窓ありの検査用。背景で走るので、実機と同じ条件が要るなら `--realtime` も)。
     /// headless の `--script` は常に無音なので、`--gui` と一緒に使う。
     mute: bool,
+    /// `--realtime`: 検証用の起動を本番と同じ条件 (実物のオーディオデバイス・RT スケジューリング・worker の数) で走らせる。
+    /// 既定では、ユーザーが使っている daw_gui と同時に走れるよう背景にする ([`daw_gui::background_run`])。
+    realtime: bool,
+    /// `--background`: 人の起動と同じ形 (single-instance・保存先とも) のまま背景で走らせ、実機の MIDI 機器も開かない。
+    /// 私設の compositor の中で本体の窓を検査するテスト用。
+    background: bool,
 }
 
 fn parse_args() -> Result<CliArgs> {
@@ -60,6 +67,8 @@ fn parse_args() -> Result<CliArgs> {
     let mut smoke_test_text = false;
     let mut gui = false;
     let mut mute = false;
+    let mut realtime = false;
+    let mut background = false;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -103,10 +112,16 @@ fn parse_args() -> Result<CliArgs> {
             "--mute" => {
                 mute = true;
             }
+            "--realtime" => {
+                realtime = true;
+            }
+            "--background" => {
+                background = true;
+            }
             "--help" | "-h" => {
                 println!(
                     "daw_gui [--script <path.js>] [--output <path.wav>] [--arg KEY=VALUE]... \
-                     [--smoke-test <fixture.mp4>] [--smoke-test-text] [--gui [--mute]]"
+                     [--smoke-test <fixture.mp4>] [--smoke-test-text] [--gui [--mute]] [--realtime | --background]"
                 );
                 std::process::exit(0);
             }
@@ -118,6 +133,9 @@ fn parse_args() -> Result<CliArgs> {
     }
     if script.is_some() && (smoke_test.is_some() || smoke_test_text) {
         anyhow::bail!("--script and --smoke-test[-text] are mutually exclusive");
+    }
+    if realtime && background {
+        anyhow::bail!("--realtime and --background are mutually exclusive");
     }
     if gui && script.is_none() {
         anyhow::bail!("--gui は --script と一緒に使う (通常起動はもともと GUI)");
@@ -136,6 +154,8 @@ fn parse_args() -> Result<CliArgs> {
         smoke_test_text,
         gui,
         mute,
+        realtime,
+        background,
     })
 }
 
@@ -217,6 +237,16 @@ fn main() -> Result<std::process::ExitCode> {
         None
     };
 
+    // 音を聴く起動 (人の起動と、`--mute` 無しの `--script --gui`) 以外は背景で走らせ、窓なしの script と `--mute` は無音。
+    let audible = interactive || (cli.gui && !cli.mute);
+    let profile = RunProfile {
+        mute_output: cli.script.is_some() && !audible,
+        background: cli.background || (!audible && !cli.realtime),
+    };
+    if profile.background {
+        daw_gui::background_run::lower_priority();
+    }
+
     // per-user データ root。検証用の起動 (`--script` / `--smoke-test[-text]`) はユーザーが使って
     // いる daw_gui と並んで走るので、recent / recovery / 取り込みキャッシュを一時 root に隔離する
     // (`IsolatedAppDirs` の doc)。drop で消えるので main の終わりまで持つ。
@@ -232,14 +262,13 @@ fn main() -> Result<std::process::ExitCode> {
     };
 
     // r.md #156: 開くオーディオデバイスは app_config から (`AppData::new` が読むのと同じファイル)。検証用の起動は
-    // 隔離 root なので既定 (OS 標準の既定デバイス) で始まり、ユーザーが保存した実機のドライバーを勝手に開かない。
+    // 隔離 root なので既定 (OS 標準の既定デバイス。背景なら音の出ない合成デバイス) で始まり、ユーザーが保存した実機の
+    // ドライバーを勝手に開かない。
     let device_config = app_dirs
         .as_ref()
         .map(|d| daw_gui::app_config::load(d.app_config()).audio_device)
         .unwrap_or_default();
-    // 窓の無い script 起動 (テスト) はスピーカーを鳴らさない。`--script --gui` は実機と同じ条件を見るので鳴らす
-    // (`--mute` を付けたときだけ無音)。
-    let bootstrap = bootstrap_subprocess((cli.script.is_some() && !cli.gui) || cli.mute, device_config)?;
+    let bootstrap = bootstrap_subprocess(profile, device_config)?;
 
     if let (Some(script_path), false) = (cli.script.as_ref(), cli.gui) {
         tracing::info!(script = %script_path.display(), "headless script mode");
@@ -264,6 +293,9 @@ fn main() -> Result<std::process::ExitCode> {
     // `singleton` は run_gui (= event loop) が返るまで保持し、 ゲートを握り続ける。前面化の要求の受け口だけを
     // 取り出して event loop 側へ渡す。
     let raise_listener = singleton.as_mut().and_then(daw_gui::single_instance::Guard::raise_listener);
+    // 人が使う起動だけが実機の MIDI 機器を開く。検証用の起動が開くと、起動中のユーザーの daw_gui が使っている
+    // Launchpad を DAW モードに入れ直して LED を上書きし、終わるときに Standalone へ戻す。
+    let opens_midi_devices = interactive && !profile.background;
     let code = run_gui(
         bootstrap,
         cli.smoke_test,
@@ -271,6 +303,7 @@ fn main() -> Result<std::process::ExitCode> {
         raise_listener,
         app_dirs,
         cli.script.map(|path| GuiScript { path, output: cli.output, extra: cli.extra }),
+        opens_midi_devices,
     )?;
     Ok(std::process::ExitCode::from(code))
 }
@@ -297,11 +330,9 @@ fn run_gui(
     raise_listener: Option<daw_gui::single_instance::RaiseListener>,
     app_dirs: Option<common::app_dirs::AppDirs>,
     gui_script: Option<GuiScript>,
+    opens_midi_devices: bool,
 ) -> Result<u8> {
     tracing::info!("opening main window");
-    // 人が使う起動だけが実機の MIDI 機器を開く。smoke test / `--script --gui` が開くと、起動中のユーザーの
-    // daw_gui が使っている Launchpad を DAW モードに入れ直して LED を上書きし、終わるときに Standalone へ戻す。
-    let opens_midi_devices = gui_script.is_none() && smoke_test_fixture.is_none() && !smoke_test_text;
 
     // GUI mode で必要な channel/handle を `Bootstrap` から取り出す。
     // private keep-alive (子プロセス / Win32 Handle / shmem) は `bootstrap`

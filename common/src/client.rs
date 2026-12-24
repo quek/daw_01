@@ -98,12 +98,12 @@ fn validate_session(s: &AudioSession) -> Result<()> {
 }
 
 /// daw_audio: 次のメッセージが `AudioCommand::OpenDevice` であることを期待して読む (r.md #156: 開くデバイスは
-/// handshake で届く)。
-pub async fn read_open_device(client: &mut ChildStream) -> Result<AudioDeviceConfig> {
+/// handshake で届く)。2 つ目は「実物のデバイスを開いてよいか」。
+pub async fn read_open_device(client: &mut ChildStream) -> Result<(AudioDeviceConfig, bool)> {
     match read_msg::<_, AudioCommand>(client).await? {
-        AudioCommand::OpenDevice { config } => {
-            tracing::info!(?config, "received audio device config");
-            Ok(config)
+        AudioCommand::OpenDevice { config, real_devices } => {
+            tracing::info!(?config, real_devices, "received audio device config");
+            Ok((config, real_devices))
         }
         other => anyhow::bail!("expected OpenDevice, got {:?}", other),
     }

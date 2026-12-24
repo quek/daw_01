@@ -1,4 +1,4 @@
-.PHONY: help build run test test-nolaunch test-rt test-real-vst3 test-wayland preflight-no-app gates clippy license-check audit arch-lint clean release run-release fmt check fetch-ffmpeg fetch-ffmpeg-force ffmpeg-mirror test-worktree-rm worktree-rm-gate worktree-rm worktree-rm-merged
+.PHONY: help build run test test-nolaunch test-rt test-real-vst3 test-real-audio test-wayland preflight-no-app preflight-same-build gates clippy license-check audit arch-lint clean clean-keep-release target-size-notice release run-release fmt check fetch-ffmpeg fetch-ffmpeg-force ffmpeg-mirror test-worktree-rm worktree-rm-gate worktree-rm worktree-rm-merged
 
 # ライセンス検査スクリプト用の Python (stdlib のみ)。Windows の公式インストーラは
 # `python`、Linux / macOS は `python3` が正なので、あるほうを使う。
@@ -206,7 +206,7 @@ TEST_PKGS_NO_GUI := $(patsubst %,-p %,$(filter-out daw_gui,$(TEST_PKG_NAMES)))
 # **手書きの列挙にしない。** 判定基準は 1 つだけ:
 #   grep -l CARGO_BIN_EXE_daw_gui daw_gui/tests/*.rs
 # これに当たる target は daw_gui 本体を `--script` で subprocess 起動し、daw_audio /
-# daw_plugin_host まで spawn して audio device を開く。名前は基準ではない
+# daw_plugin_host まで spawn する。名前は基準ではない
 # (pdc_real_vst3 / sidechain_real_vst3 は smoke が付かないのに起動し、arr_widget /
 # pr_widget / font_picker は起動しない)。ここは grep -L (= 当たらない側) で反転して取る。
 # **手で列挙しないこと。** 列挙にするとテストが増減した瞬間に静かにズレる。
@@ -259,6 +259,8 @@ help:
 	@echo "  make fetch-ffmpeg-force  third_party/ffmpeg を取り直す"
 	@echo "  make ffmpeg-mirror ミラー用の成果物を dist/ffmpeg-mirror/ に用意 (上げはしない)"
 	@echo "  make clean         target/ を削除"
+	@echo "  make clean-keep-release  release の実行に要る 3 exe だけを残して target/ を空にする (大きくなりすぎると make が知らせる)"
+	@echo "  make test-real-audio 実物の出力デバイスを開く検査 (DAW を閉じて回す。test の最後でも、閉じていれば回る)"
 	@echo "  make test-worktree-rm         削除ツールの回帰テスト (約 25 秒。worktree-rm* は削除ツールかテストが前回の合格から変わったときだけ回す)"
 	@echo "  make worktree-rm NAME=<name>   マージ済み worktree を安全に削除 (junction 安全 + ロック解除 + branch 削除)"
 	@echo "  make worktree-rm-merged       マージ済み worktree を全部削除"
@@ -279,7 +281,7 @@ fetch-ffmpeg-force:
 ffmpeg-mirror:
 	$(BASH) "$(CURDIR)/scripts/prepare_ffmpeg_mirror.sh"
 
-build: fetch-ffmpeg
+build: target-size-notice fetch-ffmpeg
 	cargo build $(RUN_PKGS)
 
 # `cargo run -p daw_gui` は daw_gui だけを選んだビルドになるが、依存の feature が `build` と揃っているので
@@ -287,7 +289,7 @@ build: fetch-ffmpeg
 run: preflight-no-app build
 	cargo run -p daw_gui
 
-release: fetch-ffmpeg
+release: target-size-notice fetch-ffmpeg
 	cargo build --release $(RUN_PKGS)
 
 run-release: preflight-no-app release
@@ -298,6 +300,14 @@ run-release: preflight-no-app release
 preflight-no-app:
 	@$(BASH) "$(CURDIR)/scripts/preflight_no_running_app.sh" "$(MAKECMDGOALS)"
 
+# テスト用: DAW が起動していても、この repo の target/debug の exe でなければ通す (テストは背景で走るので並んでよい —
+# `daw_gui/src/background_run.rs`。debug の exe だけは build が子 exe を差し替え、起こし直しで版が食い違う)。
+preflight-same-build:
+	@$(BASH) "$(CURDIR)/scripts/preflight_no_running_app.sh" --same-build "$(MAKECMDGOALS)"
+
+# テストを、使用中の DAW より後回しにして走らせる (音のスレッドを RT に入れないのは .cargo/config.toml の [env])。
+BACKGROUND := nice -n 10
+
 # daw_gui/script を有効化して --script 系 smoke テスト (required-features 宣言済み) も
 # 含めて全件回す。TEST_PKGS 以外 (#[test] 0 個の examples + ara-sys) はスキップする。
 # build 依存は必須: script smoke は実 daw_gui.exe を spawn し、それが daw_audio.exe /
@@ -305,15 +315,19 @@ preflight-no-app:
 # 生成を保証しない (テストハーネス版のみ) ので、クリーンな target では build なしだと
 # 「daw_audio.exe が見つかりません」で落ちる (2026-07-03 の cargo clean 後に発覚)。
 # preflight は **prerequisite に置く**。recipe の 1 行目に置くと build / test-rt が先に
-# 走ってしまい、実機が動いている最中に 40 秒ビルドしてから止まる (2026-08-22 に実測)。
-# build 自体も daw_gui 起動中は ERROR 5 で落ちうるので、先に止めるのが正しい。
+# 走ってしまい、40 秒ビルドしてから止まる (2026-08-22 に実測)。
 # PATH に target/debug を足すのは daw_gui の doctest のため: doctest の exe は一時ディレクトリから
 # 起動され、cargo 1.100 からは FFmpeg DLL のある target/debug が PATH に入らない (exe が
 # 「avcodec-61.dll が見つからない」で起動できず、テスト名も出さずに `doctest failed` で落ちる)。
-test: preflight-no-app gates build test-rt
-	PATH="$(CURDIR)/target/debug:$$PATH" cargo test $(TEST_PKGS) --features daw_gui/script
-	@$(BASH) "$(CURDIR)/scripts/test_real_vst3.sh" --if-configured
-	@$(BASH) "$(CURDIR)/scripts/test_wayland.sh" --if-configured
+test: preflight-same-build gates build test-rt
+	PATH="$(CURDIR)/target/debug:$$PATH" $(BACKGROUND) cargo test $(TEST_PKGS) --features daw_gui/script
+	@$(BACKGROUND) $(BASH) "$(CURDIR)/scripts/test_real_vst3.sh" --if-configured
+	@$(BACKGROUND) $(BASH) "$(CURDIR)/scripts/test_wayland.sh" --if-configured
+	@$(BASH) "$(CURDIR)/scripts/test_real_audio.sh" --if-free
+
+# 実物の既定の出力デバイスを開く検査 (`#[ignore]`)。ほかの検査と違って起動中の DAW と並べない。
+test-real-audio: preflight-no-app build
+	@$(BASH) "$(CURDIR)/scripts/test_real_audio.sh"
 
 # 実物の VST3 (商用プラグイン) を読む検査。`#[ignore]` なので素の `cargo test` では回らない。
 # 対象と env の対応・`-- --ignored` の付け方は scripts/test_real_vst3.sh が SSoT
@@ -333,21 +347,21 @@ ifeq ($(shell test -e "$(MELDA_VST3_DIR)/Dynamics/MCompressor.vst3" && echo y),y
 DAW01_TEST_VST3_MCOMPRESSOR ?= $(MELDA_VST3_DIR)/Dynamics/MCompressor.vst3
 export DAW01_TEST_VST3_MCOMPRESSOR
 endif
-test-real-vst3: preflight-no-app build
-	@$(BASH) "$(CURDIR)/scripts/test_real_vst3.sh"
+test-real-vst3: preflight-same-build build
+	@$(BACKGROUND) $(BASH) "$(CURDIR)/scripts/test_real_vst3.sh"
 
 # プラグインエディタの入れ子 compositor (editor_shell / `--editor-shell nested`) の検査。私設の sway headless の中で回す
 # (ユーザーの session と daw_gui には触らない)。`#[ignore]` なので素の `cargo test` では回らない。前提と env の扱いは
 # scripts/test_wayland.sh が SSoT (欠けていれば落ちる。`make test` の最後は「そろっている分だけ回し、残りを表示」)。
 # Surge XT の 2 段メニューの検査は `make test-wayland DAW01_TEST_CLAP_SURGE=<Surge XT.clap>`。
-test-wayland: preflight-no-app gates build
-	@$(BASH) "$(CURDIR)/scripts/test_wayland.sh"
+test-wayland: preflight-same-build gates build
+	@$(BACKGROUND) $(BASH) "$(CURDIR)/scripts/test_wayland.sh"
 
-# 起動を伴わない検証だけを回す。`make test` が前提条件で止まる状況 (実機を触っている
-# 最中) でも安全に通せる。対象 target は上の DAW_GUI_SAFE_TESTS が基準から導く。
+# 起動を伴わない検証だけを回す。`make test` が前提条件で止まる状況 (この repo の debug の DAW が
+# 起動中) でも安全に通せる。対象 target は上の DAW_GUI_SAFE_TESTS が基準から導く。
 test-nolaunch: gates test-rt
-	cargo test $(TEST_PKGS_NO_GUI)
-	cargo test -p daw_gui --features daw_gui/script --lib --bins $(DAW_GUI_SAFE_TESTS)
+	$(BACKGROUND) cargo test $(TEST_PKGS_NO_GUI)
+	$(BACKGROUND) cargo test -p daw_gui --features daw_gui/script --lib --bins $(DAW_GUI_SAFE_TESTS)
 
 # RT (audio thread) の無確保検査。 `rt-assert` は非 default feature なので、
 # 上の `test` の feature 集合ではテストが **コンパイルすらされない**。
@@ -360,7 +374,7 @@ test-nolaunch: gates test-rt
 # - `signalsmith-sys/alloc-count` (vendored C++ エンジンの確保を検出。
 #   Rust の allocator フックは C++ の確保を **一切見られない**)
 test-rt:
-	cargo test -p daw_audio --features rt-assert
+	$(BACKGROUND) cargo test -p daw_audio --features rt-assert
 
 # `--all-targets` = lib / bin に加えて **test / bench / example** も lint する。
 # これが無いと `#[cfg(test)]` がコンパイルされず、テストコードの lint が
@@ -436,7 +450,7 @@ AUDIT_STAMP := $(shell git rev-parse --git-path daw01_audit_ok 2>/dev/null)
 # 内部で cargo (cargo metadata / cargo-deny) を起動し、**cargo が Cargo.lock を正規化して
 # 書き戻す**。後ろに置くと「lock を汚してから gates を打つ」テストが自分で証拠を消して
 # 緑になる (2026-08-29 に実際に踏んだ。canary が発火せず、原因は検査ではなく順序だった)。
-gates:
+gates: target-size-notice
 	@[ -n "$(PYTHON)" ] || { echo "ERROR: python が見つかりません。make gates PYTHON=/path/to/python3" >&2; exit 1; }
 	@"$(PYTHON)" scripts/lockfile_guard.py
 	@if ! git diff --quiet HEAD -- Cargo.lock 2>/dev/null; then \
@@ -475,6 +489,19 @@ fmt:
 
 clean:
 	cargo clean
+
+# release の実行に要るもの (3 exe。ライブラリは target/ の外) だけを残して target/ を空にする。release の中間成果物も
+# 消えるので、次は release も debug も最初からのビルドになる。起動中の DAW が target/debug の exe なら止まる。
+# CACHEDIR.TAG は「バックアップしなくてよい」の印で、cargo は target/ を新しく作るときにしか書かない。
+clean-keep-release: preflight-same-build
+	[ ! -d "$(CURDIR)/target/release" ] || find "$(CURDIR)/target/release" -mindepth 1 -maxdepth 1 \
+	  $(foreach p,$(filter-out -p,$(RUN_PKGS)),! -name $(p)) -exec rm -rf {} +
+	[ ! -d "$(CURDIR)/target" ] || find "$(CURDIR)/target" -mindepth 1 -maxdepth 1 \
+	  ! -name release ! -name CACHEDIR.TAG -exec rm -rf {} +
+
+# cargo は古い成果物を自分では消さない。大きくなりすぎたら知らせる (止めない)。
+target-size-notice:
+	@$(BASH) "$(CURDIR)/scripts/target_size_notice.sh"
 
 # cleanup_worktree.sh は「bash の絶対パス」+「script の絶対パス」で起動する。理由 (2026-06-21):
 #   素の cmd.exe では PATH 上の最初の `bash` が WSL の C:\Windows\System32\bash.exe に解決される

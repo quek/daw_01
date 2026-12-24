@@ -107,14 +107,14 @@ if (info.sampleRates.indexOf(info.sampleRate) < 0 || info.bufferSizes.indexOf(in
   throw new Error("実際のレート / バッファが候補に無い: " + JSON.stringify(info));
 }
 
-// この PC に無いドライバー: OS 標準の既定デバイスで動き、理由が出る。選んだ設定は消えない。
+// この PC に無いドライバー: 既定のデバイス (背景の起動では合成) で動き、理由が出る。選んだ設定は消えない。
 info = daw.setAudioDevice({
   driver: "asio",
   id: "{00000000-0000-0000-0000-000000000000}",
   device: "No Such ASIO Driver",
 });
 s = state();
-expectEq(info.driver, "system", "開けなければ OS 標準で動く");
+expectEq(info.driver, "synthetic", "開けなければ既定のデバイスで動く");
 expectEq(s.audioDevice.problem, info.fallbackReason, "ページに出す理由 = engine が報告した理由");
 if (!s.audioDevice.problem || info.outputName.length < 1) {
   throw new Error("理由と、実際に開いているデバイスの名前がある: " + JSON.stringify(info));

@@ -1,5 +1,5 @@
 //! r.md #161: フォローアクションの全体 on/off を **daw_audio の再生と書き出しまで通して** 確かめる end-to-end
-//! (daw_audio を spawn して audio device を開く = `make test` の起動あり target)。
+//! (daw_audio を spawn する = `make test` の起動あり target)。
 //!
 //! `tests/scripts/follow_global.js` が、440 Hz のセル A (1 周したら「次」) と 880 Hz のセル B を置いた行で
 //! 「off の間は発火しない / on に戻すと次の境界から / engine を作り直しても off のまま」を engine の走行状態で

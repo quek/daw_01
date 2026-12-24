@@ -10,7 +10,8 @@
 //  - engine がそのレートとバッファで回っている (metrics 面の値 = 実際のコールバックの値)。
 //  - 再生すると再生位置が進む (= コールバックが engine を呼んでいる)。
 //
-// 引数なしで回るのは、どの PC にもあるもの (OS 標準の既定・合成デバイス・存在しないデバイス) だけ。
+// 引数なしで回るのは、どの PC にもあるもの (既定・合成デバイス・存在しないデバイス) だけ。検証用の起動の「既定」は音の
+// 出ない合成デバイスで、`--realtime --arg real=1` なら OS 標準の実物 (`make test-real-audio`)。
 // `--arg asio=<名前>|<名前>` を渡すと、その ASIO ドライバーにも切り替える (ドライバーは排他のことが多いので、
 // 使用中の実機を指さないこと)。
 
@@ -74,12 +75,14 @@ function verify(step, info, want) {
   if (daw.transportState().playing) fail(step, "Stop で止まらない", info);
 }
 
+const DEFAULT_DRIVER = daw.scriptArgs.real === "1" ? "system" : "synthetic";
+
 // stream が定常運転に入るまで待つ。
 daw.sleepMs(1000);
 
-// ---- 0. 起動直後: OS 標準の既定 (検証用の起動は隔離した設定なので、保存された実機は開かない) ----
+// ---- 0. 起動直後: 既定 (検証用の起動は隔離した設定なので、保存された実機は開かない) ----
 const start = daw.audioDeviceInfo();
-verify("start", start, { driver: "system", fallback: false, inputs: 0 });
+verify("start", start, { driver: DEFAULT_DRIVER, fallback: false, inputs: 0 });
 
 const list = daw.audioDevices();
 daw.log(`devices: ${JSON.stringify(list)}`);
@@ -134,7 +137,7 @@ for (const name of asio) {
   verify(`asio ${name}`, info, { driver: "asio", fallback: false });
   if (!info.hasControlPanel) fail(`asio ${name}`, "コントロールパネルが無いことになっている", info);
   // 既定へ戻してから次へ (ドライバーを続けて開き直す経路と、ASIO → 標準 → ASIO の経路の両方を通す)。
-  verify(`asio ${name} → system`, daw.setAudioDevice({}), { driver: "system", fallback: false, inputs: 0 });
+  verify(`asio ${name} → system`, daw.setAudioDevice({}), { driver: DEFAULT_DRIVER, fallback: false, inputs: 0 });
 }
 if (asio.length >= 2) {
   // ASIO から別の ASIO へ直接。
@@ -142,19 +145,19 @@ if (asio.length >= 2) {
   verify("asio → asio (2)", daw.setAudioDevice({ driver: "asio", device: asio[1] }), { driver: "asio", fallback: false });
 }
 
-// ---- 6. 保存されたデバイスがこの PC に無い: OS 標準の既定へ戻り、理由が付く ----
+// ---- 6. 保存されたデバイスがこの PC に無い: 既定へ戻り、理由が付く ----
 const missingAsio = daw.setAudioDevice({
   driver: "asio",
   id: "{00000000-0000-0000-0000-000000000000}",
   device: "No Such ASIO Driver",
 });
-verify("missing asio", missingAsio, { driver: "system", fallback: true, inputs: 0 });
+verify("missing asio", missingAsio, { driver: DEFAULT_DRIVER, fallback: true, inputs: 0 });
 
 const missingOutput = daw.setAudioDevice({ driver: "system", id: "no-such-endpoint", device: "No Such Output" });
-verify("missing output", missingOutput, { driver: "system", fallback: true, inputs: 0 });
+verify("missing output", missingOutput, { driver: DEFAULT_DRIVER, fallback: true, inputs: 0 });
 
 const missingSynthetic = daw.setAudioDevice({ driver: "synthetic", device: "no-such" });
-verify("missing synthetic", missingSynthetic, { driver: "system", fallback: true, inputs: 0 });
+verify("missing synthetic", missingSynthetic, { driver: DEFAULT_DRIVER, fallback: true, inputs: 0 });
 
 // ---- 7. 既定へ戻す ----
-verify("back to default", daw.setAudioDevice({}), { driver: "system", fallback: false, inputs: 0 });
+verify("back to default", daw.setAudioDevice({}), { driver: DEFAULT_DRIVER, fallback: false, inputs: 0 });

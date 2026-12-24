@@ -27,12 +27,14 @@ make run            # daw_gui をビルド × 起動
 make test           # テストを持つ package のみ (daw_gui を起動する。下記)
 make test-nolaunch  # そのうち daw_gui を起動しない target だけ
 make test-real-vst3 DAW01_TEST_VST3_<名前>=<.vst3>  # 実物の VST3 の検査 (#[ignore]。env は make の引数で)
+make test-real-audio  # 実物の出力デバイスを開く検査 (#[ignore]。DAW を閉じて回す。`make test` の最後は閉じていれば回し、起動中なら「回していない」と出す)
 make test-wayland   # Linux: 入れ子のエディタ (editor_shell) を私設の sway headless で検査 (#[ignore]。nolaunch の target に入るが回るのはここだけ)
 make clippy         # -D warnings
 make check          # 型検査のみ
 make arch-lint      # アーキテクチャ不変条件の機械検査
 make gates          # 常設ゲート (clippy / test / test-nolaunch の前提条件)
 make license-check  # ライセンス表示 (REUSE / GPLv3 互換性)
+make clean-keep-release  # release の 3 exe だけを残して target/ を空にする (target/ が大きくなりすぎると make が知らせる)
 make audit          # 依存の脆弱性・供給網攻撃 (network 要)
 make fetch-ffmpeg   # third_party/ffmpeg 取得 (gitignore なので fresh machine で必須)
 ```
@@ -62,10 +64,11 @@ make fetch-ffmpeg   # third_party/ffmpeg 取得 (gitignore なので fresh machi
 ### `make test` は daw_gui を起動する
 
 `daw_gui/tests/` の一部は **daw_gui 本体を `--script` で subprocess 起動**し、daw_audio /
-daw_plugin_host まで spawn して audio device を開く。窓を出さず single-instance gate も素通り
-するので **起動したことに誰も気付けない** (スピーカーは鳴らない — 窓なしの `--script` は
-`AudioSession::mute_output` で無音を出す。`--script --gui` は鳴る)。実機を触っている最中に回すと、開いているプロジェクトの
-再生を壊す。
+daw_plugin_host まで spawn する。**ユーザーの DAW と並べて走ってよい**: 窓を出さず、データ・IPC は起動ごとに隔離し、
+既定で「背景」(音の出ない合成デバイス・RT スケジューリングなし・nice・worker 4 本) になる
+(正本は `daw_gui/src/background_run.rs`)。負荷の計測のように本番と同じ条件が要る `--script` には `--realtime` を付ける
+(実物のデバイスを開く。`--script --gui` は `--mute` が無ければ背景にならず、音も鳴る)。
+本体を人の起動と同じ形 (`--script` なし) で起こすテストには `--background` を付ける。
 
 - **判定基準は 1 つだけ**: `grep -l CARGO_BIN_EXE_daw_gui daw_gui/tests/*.rs` (ディレクトリ形式の target
   `daw_gui/tests/<name>/main.rs` は配下全体を `grep -rl`)。**名前で判断しない**
@@ -80,8 +83,10 @@ daw_plugin_host まで spawn して audio device を開く。窓を出さず sin
 - **全件 (`make test` / `make test-nolaunch`) は自分の判断で回さない**。変更に関係する target を
   `cargo test -p <crate> --test <name>` / `--lib <filter>` で名指しで回し、全件が要ると判断したら
   回す前に一言断る。全件は統合後に 1 回 ([[feedback_gates_cadence]])。
-- `make test` / `make run` / `make run-release` は `scripts/preflight_no_running_app.sh` が前提条件で
-  止める (ユーザーが手で打っても効く)。迂回は `DAW01_SKIP_PREFLIGHT=1`。
+- `scripts/preflight_no_running_app.sh` が前提条件で止める (ユーザーが手で打っても効く): `make run` /
+  `make run-release` / `make test-real-audio` は DAW が起動していれば、`make test` / `test-real-vst3` / `test-wayland` は
+  起動中の DAW がこの repo の `target/debug` の exe のときだけ (ビルドが子 exe を差し替える)。
+  迂回は `DAW01_SKIP_PREFLIGHT=1`。
 
 ### ビルドと検証の区別
 

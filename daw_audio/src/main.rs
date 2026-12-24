@@ -73,7 +73,7 @@ const DEVICE_RING_CAP: usize = 8;
 #[tokio::main]
 async fn main() -> Result<()> {
     let _log_guard = common::logging::init_tracing_for("daw_audio");
-    tracing::info!("daw_audio started");
+    tracing::info!(no_realtime = common::rt_thread::init_from_env(), "daw_audio started");
     common::client::outlive_session_signals();
     common::shmem::reclaim_orphans();
 
@@ -92,9 +92,9 @@ async fn main() -> Result<()> {
     // r.md #156: 親が「開くデバイス」を渡してくる。開いたデバイスを報告し、その実レートが
     // session.sample_rate の SSoT になる (A1 r.md #8: engine はハードウェアのレートで動く)。
     // デバイスに触るのは制御スレッドだけ (`device::control`)。ここは結果を待つ (有界)。まだ鳴らさない。
-    let device_config = common::client::read_open_device(&mut pipe).await?;
+    let (device_config, real_devices) = common::client::read_open_device(&mut pipe).await?;
     let device = device::control::DeviceControl::spawn().context("failed to spawn the audio device control thread")?;
-    let device_info = tokio::task::block_in_place(|| device.open(device_config))?;
+    let device_info = tokio::task::block_in_place(|| device.open(device_config, real_devices))?;
     common::client::send_device_info(&mut pipe, &device_info).await?;
     tracing::info!(?device_info, "daw_audio handshake complete");
 

@@ -44,7 +44,7 @@ if [ "$REC" = 1 ]; then
   wfr=$!; mark VREC
   "$DAW_GUI" --script "$S/demo.js" --gui > "$S/demo.log" 2>&1 &
 else
-  "$DAW_GUI" --script "$S/demo.js" --gui --mute > "$S/demo.log" 2>&1 &
+  "$DAW_GUI" --script "$S/demo.js" --gui --mute --realtime > "$S/demo.log" 2>&1 &
 fi
 pid=$!
 # daw_gui が先に終わったら (script feature 無しのビルド等) 待ち続けずに止める

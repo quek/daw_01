@@ -60,7 +60,7 @@ pub struct Install {
 }
 
 enum Request {
-    Open { config: Box<AudioDeviceConfig>, reply: SyncSender<AudioDeviceInfo> },
+    Open { config: Box<AudioDeviceConfig>, real_devices: bool, reply: SyncSender<AudioDeviceInfo> },
     Install(Box<Install>),
     ControlPanel,
     /// park の要求が取り下げられた。周期を待たずに追従する。
@@ -97,9 +97,9 @@ impl DeviceControl {
     }
 
     /// 設定のデバイスを開く (まだ鳴らさない)。必ず何かが開く (`super::open`)。待ちは [`OPEN_TIMEOUT`] まで。
-    pub fn open(&self, config: AudioDeviceConfig) -> anyhow::Result<AudioDeviceInfo> {
+    pub fn open(&self, config: AudioDeviceConfig, real_devices: bool) -> anyhow::Result<AudioDeviceInfo> {
         let (reply, opened) = mpsc::sync_channel(1);
-        self.send(Request::Open { config: Box::new(config), reply });
+        self.send(Request::Open { config: Box::new(config), real_devices, reply });
         opened
             .recv_timeout(OPEN_TIMEOUT)
             .map_err(|e| anyhow::anyhow!("audio device did not open within {OPEN_TIMEOUT:?}: {e}"))
@@ -219,6 +219,7 @@ fn run(rx: &Receiver<Request>, wake: &Event) {
         sys_window,
         backend: None,
         config: AudioDeviceConfig::default(),
+        real_devices: false,
         info: AudioDeviceInfo::default(),
         shared: None,
         events: None,
@@ -255,6 +256,8 @@ struct Control {
     backend: Option<Backend>,
     /// 開いたときの設定 (開き直しに使う)。
     config: AudioDeviceConfig,
+    /// 実物のデバイスを開いてよいか ([`OpenCtx::real_devices`])。開き直しでも同じ。
+    real_devices: bool,
     info: AudioDeviceInfo,
     /// engine をつないだ後に `Some`。
     shared: Option<Arc<SharedState>>,
@@ -269,15 +272,21 @@ struct Control {
 
 impl Control {
     fn ctx(&self) -> OpenCtx {
-        OpenCtx { slot: Arc::clone(&self.slot), metrics: Arc::clone(&self.metrics), sys_window: self.sys_window }
+        OpenCtx {
+            slot: Arc::clone(&self.slot),
+            metrics: Arc::clone(&self.metrics),
+            sys_window: self.sys_window,
+            real_devices: self.real_devices,
+        }
     }
 
     fn handle(&mut self, request: Request) {
         match request {
-            Request::Open { config, reply } => {
+            Request::Open { config, real_devices, reply } => {
                 // 開き直すなら、先に古い方を閉じる (同じデバイスを二重に開かない)。
                 self.backend = None;
                 self.running = false;
+                self.real_devices = real_devices;
                 let (backend, info) = super::open(&config, &self.ctx());
                 self.backend = Some(backend);
                 self.config = *config;

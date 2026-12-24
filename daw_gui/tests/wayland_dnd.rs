@@ -41,7 +41,7 @@ impl Drop for Gui {
 }
 
 fn spawn_gui() -> Gui {
-    spawn_gui_with(&[])
+    spawn_gui_with(&["--background".to_owned()])
 }
 
 fn spawn_gui_with(args: &[String]) -> Gui {
@@ -158,6 +158,7 @@ fn second_launch_hands_its_activation_token_to_the_first() {
     std::thread::sleep(Duration::from_secs(3));
 
     let second = Command::new(env!("CARGO_BIN_EXE_daw_gui"))
+        .arg("--background")
         .env("XDG_ACTIVATION_TOKEN", "daw01-test-token")
         .env_remove("DISPLAY")
         .output()
