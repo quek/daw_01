@@ -20,8 +20,10 @@ use daw_ui_core::{
     ChannelLayout, DragKind, Edit, SampleSlices, Ui, WaveformInk,
     WaveformRenderMode, WaveformSegment, WaveformSource, WaveformStyle, WaveformView, WidgetId,
 };
-use daw_ui_renderer::{LineBatch, LineSegment, Rect};
+use daw_ui_renderer::{Color, LineBatch, LineSegment, Rect, RectCommand};
 
+use common::snap::SnapConfig;
+use crate::view::clip_ruler;
 use crate::app::{AppData, AppEvent, AudioEventTrimSide, MIN_AUDIO_EDITOR_VIEW_LEN_BEATS};
 
 /// common な mono / stereo source 用の borrowed-plane スタック配列サイズ。
@@ -163,7 +165,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         None => {
             ui.label_at(
                 "audio_editor_empty",
-                "(Audio Editor: 表示する clip が選択されていません)",
+                "クリップが選ばれていません",
                 area.x + 12.0,
                 area.y + 18.0,
                 12.0,
@@ -185,41 +187,14 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     };
 
     // ----- Header (clip 名 + length + close button) -------------------
-    let pad = 12.0;
-    let header_h = 24.0_f32;
-    let ruler_h = 20.0;
-    let close_w = 60.0;
-    // タイトルは Close ボタンの手前まで。 clip 名は任意長なので素の label_at では
-    // ボタンの上に重なる。
-    ui.label_at_clipped(
-        "audio_editor_title",
-        &format!(
-            "Audio Editor — {} ({:.2} beats)",
-            app.cur.song_doc.song().content_name(clip.content_id),
-            clip.length_beats
-        ),
-        Rect {
-            x: area.x + pad,
-            y: area.y + 6.0,
-            w: (area.w - pad * 2.0 - close_w - 8.0).max(1.0),
-            h: 14.0 * 1.2,
-        },
-        14.0,
-        p.text,
-    );
-    // header 帯 (高さ header_h) の内側に収める。 旧実装は y = area.y + 4 に
-    // 高さ header_h のボタンを置いていたので下端 4px が header の外へ出て、
-    // 直後に描かれるルーラーの不透明背景に角丸と枠線が塗り潰され、 さらに
-    // その 4px 帯の click が「ボタン + ルーラー seek」 の二重発火になっていた。
-    let close_rect = Rect {
-        x: area.x + area.w - pad - close_w,
-        y: area.y + 2.0,
-        w: close_w,
-        h: (header_h - 4.0).max(1.0),
+    let (pad, header_h, ruler_h) = (clip_ruler::PAD, clip_ruler::HEADER_H, clip_ruler::RULER_H);
+    let name = match app.cur.song_doc.song().content_name(clip.content_id) {
+        "" => "音声クリップ",
+        name => name,
     };
-    ui.button_at("audio_editor_close", "Close", close_rect, || {
-        Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::CloseAudioEditor))
-    });
+    if clip_ruler::draw_header(ui, "audio_editor", area, name, clip.length_beats) {
+        ui.push_edit(Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::CloseAudioEditor)));
+    }
 
     // ----- View state (scroll / zoom) ------------------------------------
     // `audio_editor_view_start_beat` / `audio_editor_view_len_beats` は
@@ -244,16 +219,18 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         w: (area.w - pad * 2.0).max(0.0),
         h: ruler_h,
     };
-    crate::view::clip_ruler::draw(
+    let ruler_view = clip_ruler::RulerView {
+        start_song: clip.content_to_song_beat(view_start_beat),
+        len_beats: view_len_beats,
+    };
+    clip_ruler::draw(
         app,
         ui,
         ("audio_editor", clip.id),
         ruler_rect,
-        crate::view::clip_ruler::RulerView {
-            start_song: clip.content_to_song_beat(view_start_beat),
-            len_beats: view_len_beats,
-        },
-        true,
+        ruler_view,
+        // セルは曲の上に居ないので、seek / ループ範囲の操作は出さない (Automation Editor と同じ)。
+        !app.cur.song_doc.song().is_session_clip(target),
     );
 
     // ----- Waveform area --------------------------------------------
@@ -267,6 +244,12 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         return;
     }
 
+    // 波形の無い所 (無音・event の隙間) も編集面だと分かるように、地とグリッドを敷く。
+    let grid_style = crate::widgets::arrangement::ArrangementStyle::from_theme(&app.theme);
+    // event の移動 / トリムは吸着しないので、スナップの細分線は出さない (線に合うと読めてしまう)。
+    let snap = SnapConfig { enabled: false, ..crate::view::snap::arrange_snap_config(app) };
+    clip_ruler::draw_grid(app, ui, "audio_editor", wf_area, ruler_view, snap, &grid_style);
+
     // ----- Multi-event 対応 (Phase 2 PR-D 段階 1) ---------------------
     // events.iter().enumerate() で各 event ごとに rect を分割描画。
     // event の rect = wf_area を `(event_start / clip.length_beats)` 〜
@@ -276,7 +259,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     if audio.events.is_empty() {
         ui.label_at(
             "audio_editor_no_event",
-            "(空の audio content — event がありません)",
+            "音声が入っていません",
             wf_area.x + 4.0,
             wf_area.y + 8.0,
             11.0,
@@ -298,7 +281,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     let clip_id = clip.id;
     let min_view_len = app.clip_editor_min_view_len(wf_area.w);
     let wheel_zoom = |sy: f32, frac: f64| {
-        crate::view::clip_ruler::wheel_zoom(view_start_beat, view_len_beats, total_beats, sy, frac, min_view_len)
+        clip_ruler::wheel_zoom(view_start_beat, view_len_beats, total_beats, sy, frac, min_view_len)
     };
 
     // ----- Wheel scroll / zoom (Bitwig 流) -------------------------------
@@ -368,12 +351,6 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     // 最前面に出す (`PendingGhost` の doc 参照)。
     let mut pending_ghost: Option<PendingGhost> = None;
     for (idx, event) in audio.events.iter().enumerate() {
-        let Some(buffer) = app.cur.media.audio_source_cache.get(event.source_id) else {
-            // 当該 event は decode 待ち / missing source → 透けて見える
-            // 範囲だけマーカー描画 (= 他 event は描く)。
-            continue;
-        };
-
         // event rect (view 範囲を wf_area 全幅にマップ、 view 外 event は
         // [0,1] clamp で端に貼り付く)。 zoom 中も view_start_beat /
         // view_len_beats が更新されているので毎フレーム正しく追従。
@@ -394,6 +371,19 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             w: ((evt_x_end_clamped - evt_x_start_clamped) * wf_area.w).max(2.0),
             h: wf_area.h,
         };
+        let is_selected = selected_set.contains(&idx);
+        // 画面の端で切れている側には枠の線を引かない (そこで片が終わっているように見える)。
+        let cut = (evt_norm_start < 0.0, evt_norm_end > 1.0);
+        let Some(buffer) = app.cur.media.audio_source_cache.get(event.source_id) else {
+            // 波形を出せない片。空白のままだと「無音」と見分けが付かない。
+            push_event_frame(ui, event_rect, cut, is_selected, wf_area);
+            let text = if app.audio_decode_pending() { "音声を読み込み中..." } else { "音声ファイルを読めません (ファイルの場所を確認してください)" };
+            let r = Rect { x: event_rect.x + 8.0, y: event_rect.y + 8.0, w: event_rect.w - 16.0, h: 12.0 * 1.2 };
+            if r.w > 0.0 {
+                ui.label_at_clipped(("audio_editor_unavailable", idx), text, r, 12.0, p.text_dim);
+            }
+            continue;
+        };
         event_rects.push((idx, event_rect));
 
         // SampleSlices::Planar 用の borrowed-plane。 common な mono/stereo は
@@ -411,12 +401,11 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             planes_fallback = buffer.samples.iter().map(Vec::as_slice).collect();
             &planes_fallback
         };
-        let is_selected = selected_set.contains(&idx);
         // r.md #48: 波形インクは **テーマではなく「何の上に描くか」** で決まる。
-        // Audio Editor は clip 色を敷かず素の panel 面に描くので、 その panel を
+        // Audio Editor は clip 色を敷かず編集面の地に描くので、 その色を
         // `waveform_for` に渡して明暗を選ばせる (旧実装は暗背景用の色を無条件に
         // 選んでいたので、 ライトテーマでは波形が背景に溶けて消えていた)。
-        let wf_bg = p.panel;
+        let wf_bg = grid_style.automation_lane_bg;
         let fg = if is_selected {
             p.waveform_for(wf_bg, WaveformInk::Selected).with_alpha(0.95)
         } else {
@@ -515,42 +504,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             });
         }
 
-        // Selection border (= 選択中のみ視認できる枠)。 1 px 太い線で
-        // 上下左右を marker。 push_rect で半透明帯にしても良いが、
-        // border の方が波形を遮らない。
-        if is_selected {
-            let border_color = p.selection_warm.with_alpha(0.85);
-            ui.push_lines(LineBatch {
-                segments: Arc::from(vec![
-                    // top
-                    LineSegment {
-                        a: [event_rect.x, event_rect.y],
-                        b: [event_rect.x + event_rect.w, event_rect.y],
-                        color: border_color,
-                    },
-                    // bottom
-                    LineSegment {
-                        a: [event_rect.x, event_rect.y + event_rect.h],
-                        b: [event_rect.x + event_rect.w, event_rect.y + event_rect.h],
-                        color: border_color,
-                    },
-                    // left
-                    LineSegment {
-                        a: [event_rect.x, event_rect.y],
-                        b: [event_rect.x, event_rect.y + event_rect.h],
-                        color: border_color,
-                    },
-                    // right
-                    LineSegment {
-                        a: [event_rect.x + event_rect.w, event_rect.y],
-                        b: [event_rect.x + event_rect.w, event_rect.y + event_rect.h],
-                        color: border_color,
-                    },
-                ]),
-                line_width_px: 1.5,
-                clip_rect: Some(wf_area),
-            });
-        }
+        push_event_frame(ui, event_rect, cut, is_selected, wf_area);
 
         // ----- r.md #41: slice 境界 (transient) マーカー -----
         // Slice mode は onset ごとに音が切り替わるので、 「どこで切れているか」 を
@@ -893,11 +847,11 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         // が担う (press frame に consume_pointer_click 済 + event_rect 全域を
         // center+grip でカバー)。 別途の take_primary_press_in_rect は不要。
 
-        // 右クリック context menu。 Duplicate / Delete / Add From Source...
+        // 右クリック context menu。
         let evt_end_beats = event.event_start_in_clip_beats + event.event_length_beats;
         ui.context_menu_for(
             event_rect,
-            &["Duplicate", "Delete", "Add From Source..."],
+            &["複製", "削除", "ファイルから追加..."],
             move |menu_idx, ui| {
                 ui.push_edit(Edit::mutate(move |app: &mut AppData| match menu_idx {
                     0 => {
@@ -1062,35 +1016,51 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         }
     }
 
-    // Source meta (= 選択中 event の source 情報)。 Phase 4+ で
-    // Inspector の Source 行 (`docs/plan_audio_clip.md` §3.9) として
-    // 出す予定だが、 当面は Audio Editor 内 footer に出して視認性を
-    // 確保する。 multi-event のときは選択中 event の source を参照。
-    let footer_event = anchor_idx
-        .and_then(|i| audio.events.get(i))
-        .or(audio.events.first());
-    if let Some(footer_event) = footer_event
-        && let Some(audio_source) = app.cur.song_doc.song().media.audio_sources.get(&footer_event.source_id)
-    {
-        let meta = format!(
-            "{}  {} Hz · {} ch · {} frames  ({} events)",
-            match &audio_source.path {
-                common::model::AudioSourcePath::ProjectRelative(p) => p.display().to_string(),
-                common::model::AudioSourcePath::Absolute(p) => p.display().to_string(),
-                common::model::AudioSourcePath::Generated { id } => format!("Generated #{id}"),
-            },
-            audio_source.sample_rate,
-            audio_source.channels,
-            audio_source.frames,
-            audio.events.len(),
-        );
-        ui.label_at(
-            "audio_editor_meta",
-            &meta,
-            area.x + pad,
-            area.y + area.h - 18.0,
-            10.0,
-            p.text,
-        );
-    }
+    draw_source_info(app, ui, audio, anchor_idx, Rect { x: area.x + pad, y: area.y + area.h - 18.0, w: area.w - pad * 2.0, h: 12.0 });
+}
+
+/// 選択中 (無ければ先頭) の event の音源の情報を下端に出す。
+fn draw_source_info(
+    app: &AppData,
+    ui: &mut Ui<'_, AppData>,
+    audio: &common::model::AudioContent,
+    anchor_idx: Option<usize>,
+    rect: Rect,
+) {
+    use common::model::AudioSourcePath;
+    let Some(event) = anchor_idx.and_then(|i| audio.events.get(i)).or(audio.events.first()) else { return };
+    let Some(source) = app.cur.song_doc.song().media.audio_sources.get(&event.source_id) else { return };
+    let path = match &source.path {
+        AudioSourcePath::ProjectRelative(p) | AudioSourcePath::Absolute(p) => p.display().to_string(),
+        AudioSourcePath::Generated { id } => format!("生成した音声 #{id}"),
+    };
+    let channels = match source.channels {
+        1 => "モノラル".to_string(),
+        2 => "ステレオ".to_string(),
+        n => format!("{n} ch"),
+    };
+    #[allow(clippy::cast_precision_loss)]
+    let secs = source.frames as f64 / f64::from(source.sample_rate.max(1));
+    let pieces = if audio.events.len() > 1 { format!("  ·  このクリップに {} 片", audio.events.len()) } else { String::new() };
+    let text = format!("{path}  ·  {secs:.1} 秒  ·  {} Hz  ·  {channels}{pieces}", source.sample_rate);
+    ui.label_at_clipped("audio_editor_meta", &text, rect, 10.0, app.theme.core.text_dim);
+}
+
+/// event の枠。選択していなくても薄く出す (隣り合う片の境目と、掴める範囲が分かるように)。
+/// `cut` = 左 / 右が表示範囲の外へ続いているか。その側の線は `clip` の外へ逃がす。
+fn push_event_frame(ui: &mut Ui<'_, AppData>, rect: Rect, cut: (bool, bool), selected: bool, clip: Rect) {
+    const OUT: f32 = 4.0;
+    let p = ui.palette();
+    let (border, border_width) =
+        if selected { (p.selection_warm.with_alpha(0.85), 1.5) } else { (p.text_dim.with_alpha(0.45), 1.0) };
+    let left = if cut.0 { OUT } else { 0.0 };
+    let right = if cut.1 { OUT } else { 0.0 };
+    ui.push_rect(RectCommand {
+        rect: Rect { x: rect.x - left, w: rect.w + left + right, ..rect },
+        fill: Color::TRANSPARENT,
+        border,
+        border_width,
+        radius: [0.0; 4],
+        clip_rect: Some(clip),
+    });
 }

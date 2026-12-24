@@ -16,25 +16,19 @@ use std::sync::Arc;
 
 use common::model::{AutomationClipKey, AutomationCurve, AutomationTarget};
 use common::snap::SnapConfig;
-use common::time::{TimeDisplay, TimeMapping};
-use daw_ui_core::{Edit, Ui, ViewportState1D, WidgetId};
+use daw_ui_core::{Edit, Ui, WidgetId};
 use daw_ui_platform::Modifiers;
 use daw_ui_renderer::{Color, LineBatch, LineSegment, Rect, RectCommand};
 
 use crate::app::{AppData, AppEvent, AutomationPointKeyRef, MoveAutomationPointEntry};
 use crate::view::arrangement_view::{CURVE_MENU_ITEMS, apply_curve_menu_choice};
 use crate::view::automation_value_input;
-use crate::view::clip_ruler::{self, RulerView};
+use crate::view::clip_ruler::{self, RulerView, HEADER_H, PAD, RULER_H};
 use crate::view::{snap, track_color};
 use crate::widgets::arrangement::curve::{self, LaneValueMap};
 use crate::widgets::arrangement::ArrangementStyle;
 use crate::widgets::select_modifier::{SelectModifier, range_ordered};
-use crate::widgets::time_grid::{BarBeatGridStyle, GridLines, TimeGridExt};
 
-const PAD: f32 = 12.0;
-const HEADER_H: f32 = 24.0;
-const RULER_H: f32 = 20.0;
-const CLOSE_W: f32 = 60.0;
 /// 値域の上下の余白。上端 / 下端の点の丸が切れず、掴める。
 const PLOT_V_PAD: f32 = 10.0;
 /// 押して離すまでの移動がこれ未満なら、ドラッグではなくクリック (レーンと同じ閾値)。
@@ -45,7 +39,6 @@ pub const POINT_MENU_ID: &str = "automation_editor_point_menu";
 /// 面の配置。テストが画面座標を出すのにも使う。
 #[derive(Clone, Copy, Debug)]
 pub struct EditorLayout {
-    pub close: Rect,
     pub ruler: Rect,
     /// ドラッグ / ダブルクリックを受ける領域。
     pub body: Rect,
@@ -60,12 +53,6 @@ impl EditorLayout {
         let body_y = area.y + HEADER_H + RULER_H;
         let body = Rect { x: area.x + PAD, y: body_y, w, h: (area.h - HEADER_H - RULER_H - PAD).max(0.0) };
         Self {
-            close: Rect {
-                x: area.x + area.w - PAD - CLOSE_W,
-                y: area.y + 2.0,
-                w: CLOSE_W,
-                h: (HEADER_H - 4.0).max(1.0),
-            },
             ruler: Rect { x: area.x + PAD, y: area.y + HEADER_H, w, h: RULER_H },
             body,
             plot: Rect {
@@ -113,6 +100,10 @@ struct Frame<'a> {
 }
 
 impl Frame<'_> {
+    fn ruler_view(&self) -> RulerView {
+        RulerView { start_song: self.clip_start + self.view_start, len_beats: self.view_len }
+    }
+
     #[allow(clippy::cast_possible_truncation)]
     fn beat_to_x(&self, beat: f64) -> f32 {
         self.layout.plot.x + ((beat - self.view_start) * self.px_per_beat) as f32
@@ -671,34 +662,35 @@ fn wheel(ui: &mut Ui<'_, AppData>, fr: &Frame<'_>) {
 // 描画
 // ============================================================
 
-fn draw_grid(app: &AppData, ui: &mut Ui<'_, AppData>, fr: &Frame<'_>) {
-    let song = app.cur.song_doc.song();
-    let mapping = TimeMapping {
-        sample_rate: 48_000.0,
-        tempo_bpm: f64::from(song.bpm.max(1.0)),
-        time_sig: (song.time_sig.0.max(1), song.time_sig.1.max(1)),
-        display: TimeDisplay::BarBeat,
-    };
-    let spb = mapping.samples_per_beat();
-    let viewport = ViewportState1D::new((fr.clip_start + fr.view_start) * spb, fr.view_len.max(1e-6) * spb);
-    #[allow(clippy::cast_possible_truncation)]
-    let zoom = fr.px_per_beat as f32;
-    let p = &app.theme.core;
-    let lines = GridLines::from_snap(
-        &fr.snap,
-        zoom,
-        snap::subgrid_interval_beats(fr.snap, zoom),
-        p.grid_line.with_alpha(0.5),
-        fr.style.beat_line_width_px,
-    );
-    let grid_style = BarBeatGridStyle {
-        bar_color: fr.style.bar_line,
-        beat_color: fr.style.beat_line,
-        bar_line_width: fr.style.bar_line_width_px,
-        beat_line_width: fr.style.beat_line_width_px,
-        ..BarBeatGridStyle::from_palette(p)
-    };
-    ui.bar_beat_grid("automation_editor_grid", fr.layout.body, mapping, viewport, grid_style, lines);
+/// 縦の値の目安: 上端・下端の値を左に、レーンの既定値 (横線) の値を右に出す。面が小さくて重なるものは出さない。
+fn draw_value_scale(app: &AppData, ui: &mut Ui<'_, AppData>, fr: &Frame<'_>) {
+    const FONT: f32 = 10.0;
+    const H: f32 = FONT * 1.2;
+    const GAP: f32 = 2.0;
+    let (body, plot) = (fr.layout.body, fr.layout.plot);
+    if body.h < (H + GAP) * 3.0 {
+        return;
+    }
+    let desc = crate::automation_value::automation_value_display(fr.target, fr.map.plugin_range);
+    let text_of = |norm: f32| desc.format_with_unit(fr.map.to_plain(norm));
+    let color = app.theme.core.text_dim;
+    let (max, min) = (text_of(1.0), text_of(0.0));
+    let left_w = ui.measure_text(&max, FONT).max(ui.measure_text(&min, FONT)) + 6.0;
+    if left_w > body.w {
+        return;
+    }
+    ui.label_at("automation_editor_max", &max, body.x + 6.0, body.y + GAP, FONT, color);
+    ui.label_at("automation_editor_min", &min, body.x + 6.0, body.y + body.h - H - GAP, FONT, color);
+
+    let text = format!("既定 {}", text_of(fr.default_norm));
+    let w = ui.measure_text(&text, FONT) + 6.0;
+    if left_w + 8.0 + w > body.w {
+        return;
+    }
+    // 線の上に置く。上端に近ければ線の下。
+    let line_y = fr.map.norm_to_y(fr.default_norm);
+    let y = if line_y - H - GAP < plot.y { line_y + GAP } else { line_y - H - GAP };
+    ui.label_at("automation_editor_default", &text, body.x + body.w - w, y, FONT, color);
 }
 
 /// 点列を折れ線にして押す (`curve::flatten_segment` 1 本で形を出す)。
@@ -811,15 +803,8 @@ fn push_points(app: &AppData, ui: &mut Ui<'_, AppData>, fr: &Frame<'_>, points: 
 fn draw_body(app: &AppData, ui: &mut Ui<'_, AppData>, fr: &Frame<'_>, session: Option<&Session>) {
     let body = fr.layout.body;
     let p = &app.theme.core;
-    ui.push_rect(RectCommand {
-        rect: body,
-        fill: fr.style.automation_lane_bg,
-        border: Color::TRANSPARENT,
-        border_width: 0.0,
-        radius: [0.0; 4],
-        clip_rect: Some(body),
-    });
-    draw_grid(app, ui, fr);
+    clip_ruler::draw_grid(app, ui, "automation_editor", body, fr.ruler_view(), fr.snap, &fr.style);
+    draw_value_scale(app, ui, fr);
     // レーンの既定値 (クリップの外 / セルが鳴っていないときの値)。
     let default_y = fr.map.norm_to_y(fr.default_norm);
     ui.push_lines(LineBatch {
@@ -855,10 +840,13 @@ fn draw_body(app: &AppData, ui: &mut Ui<'_, AppData>, fr: &Frame<'_>, session: O
     push_points(app, ui, fr, &points);
 
     if points.is_empty() {
+        // 左右の端は値の目安が使うので、中央に出す。
+        let hint = "ダブルクリックで点を追加";
+        let w = ui.measure_text(hint, 12.0);
         ui.label_at(
             "automation_editor_empty",
-            "ダブルクリックで点を追加",
-            body.x + 8.0,
+            hint,
+            body.x + ((body.w - w) * 0.5).max(0.0),
             body.y + 8.0,
             12.0,
             p.text_dim,
@@ -899,21 +887,9 @@ fn draw_header(app: &AppData, ui: &mut Ui<'_, AppData>, fr: &Frame<'_>, area: Re
         .map_or_else(String::new, |c| song.content_name(c.content_id).to_string());
     let label = app.automation_target_label(fr.target);
     let subject = if name.is_empty() { label } else { format!("{label} / {name}") };
-    ui.label_at_clipped(
-        "automation_editor_title",
-        &format!("Automation Editor — {subject} ({:.2} beats)", fr.clip_len),
-        Rect {
-            x: area.x + PAD,
-            y: area.y + 6.0,
-            w: (area.w - PAD * 2.0 - CLOSE_W - 8.0).max(1.0),
-            h: 14.0 * 1.2,
-        },
-        14.0,
-        app.theme.core.text,
-    );
-    ui.button_at("automation_editor_close", "Close", fr.layout.close, || {
-        Edit::mutate(|app: &mut AppData| app.close_automation_editor())
-    });
+    if clip_ruler::draw_header(ui, "automation_editor", area, &subject, fr.clip_len) {
+        ui.push_edit(Edit::mutate(|app: &mut AppData| app.close_automation_editor()));
+    }
 }
 
 /// 点の右クリックメニュー (1 枚)。右クリックした位置に一番近い点に効く。
@@ -1003,7 +979,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         ui,
         "automation_editor",
         fr.layout.ruler,
-        RulerView { start_song: fr.clip_start + fr.view_start, len_beats: fr.view_len },
+        fr.ruler_view(),
         !fr.is_cell,
     );
     let editing = app

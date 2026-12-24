@@ -358,7 +358,7 @@ pub(super) enum ClipContentDraw {
 /// clip 名 + (share clip なら) 名前左の link glyph を描く共通 helper (audio / video 経路で共有)。
 /// `text_color` は呼び出し側が実 fill から `clip_text_color_for` で導出済を渡す。 `has_link == true` で
 /// `share_group_link_glyph` (⇌) を clip 名と 1 つの text run に統合して描く。 文字を描けない小ささ
-/// (`r.w <= 24` or `r.h <= clip_text_size + 2`) では何も描かない。
+/// ([`clip_label_fits`]) では何も描かない。
 pub(super) fn draw_clip_label<M: ?Sized + 'static>(
     hctx: &mut HeavyCtx<'_, '_, M>,
     r: Rect,
@@ -367,7 +367,7 @@ pub(super) fn draw_clip_label<M: ?Sized + 'static>(
     text_color: Color,
     style: &ArrangementStyle,
 ) {
-    if !(r.w > 24.0 && r.h > style.clip_text_size + 2.0) {
+    if !clip_label_fits(r, style) {
         return;
     }
     // M14 Phase 126 (daw_01 #104): share clip の link glyph (⇌) と clip 名を 1 つの text run に統合。
@@ -1014,6 +1014,7 @@ pub(super) fn draw_video_clip<M: ?Sized + 'static>(
     // r.md #94: 敷き詰めの実体はランチャーのセルと共通の `draw_thumbnail_tiles`。
     if let Some(thumb) = clip.thumbnail {
         draw_thumbnail_tiles(hctx, r, r.intersect(lanes), map, thumb);
+        draw_name_plate(hctx, r, r.intersect(lanes), r, (fill, style.track_background_video), style);
     }
     // muted は thumbnail の上に斜線ハッチを重ねる (label の下)。
     if clip.muted {

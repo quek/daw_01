@@ -698,13 +698,13 @@ pub enum ExportRangeKind {
 }
 
 impl ExportRangeKind {
-    /// ピッカーのタイトル。
+    /// 利用者に見せる操作名。ピッカーのタイトルと、状態の文言が使う。
     #[must_use]
-    pub fn title(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
-            Self::Wav => "WAV 書き出し範囲",
-            Self::Mp4 => "Video 書き出し設定",
-            Self::Loudness => "ラウドネス解析の範囲",
+            Self::Wav => "WAV 書き出し",
+            Self::Mp4 => "動画の書き出し",
+            Self::Loudness => "ラウドネス解析",
         }
     }
 

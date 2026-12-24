@@ -57,7 +57,7 @@ impl AppData {
                         // 前段（音声）でキャンセル → video export 全体を中止し、
                         // 映像 render には進まない。
                         self.remove_export_temp_wav();
-                        self.ui_ephemeral.status_message = "Video export をキャンセルしました".into();
+                        self.ui_ephemeral.status_message = "動画の書き出しをキャンセルしました".into();
                     } else {
                         // 1 ステップ video export の音声レンダリング完了 → video
                         // export を開始（音声失敗時は映像のみで続行）。

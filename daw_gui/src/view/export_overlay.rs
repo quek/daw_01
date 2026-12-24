@@ -53,9 +53,9 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
         || matches!(stage, Some(ExportStage::VideoRender { .. }))
         || matches!(waiting, Some(PendingRender::Video { .. }));
     let title = if is_video {
-        "Video export 中..."
+        "動画を書き出し中..."
     } else {
-        "WAV 書き出し中..."
+        "WAV を書き出し中..."
     };
     // 中断は Cancel / ESC のみ (外クリック・Esc の即閉じは無効) なので、
     // パレット既定の modal から閉じ方 2 つだけ倒す。

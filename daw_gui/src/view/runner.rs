@@ -1233,7 +1233,7 @@ impl Runner {
                         tracing::error!(error = %e, "preview window create failed");
                         state.app.ui_prefs.preview_window_visible = false;
                         state.app.ui_ephemeral.status_message =
-                            format!("Video preview の作成に失敗: {e}");
+                            format!("映像プレビューの窓を開けません: {e}");
                     }
                 }
             }

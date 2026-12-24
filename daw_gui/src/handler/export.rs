@@ -57,17 +57,12 @@ impl AppData {
     pub(crate) fn open_export_range_picker_with(&mut self, kind: ExportRangeKind, screen: bool) {
         // engine の offline render は同時に 1 本。走っている / 読み込み待ちで開始を待っている描画があれば、範囲と
         // 保存先を選ばせる前に断る (選ばせてから断ると入力が無駄になる)。
-        let what = match kind {
-            ExportRangeKind::Wav => "WAV 書き出し",
-            ExportRangeKind::Mp4 => "Video export",
-            ExportRangeKind::Loudness => "ラウドネス解析",
-        };
-        if self.refuse_render_while_another(what) {
+        if self.refuse_render_while_another(kind.name()) {
             return;
         }
         // video export の保存先ダイアログが開いている間は二重起動しない。
         if matches!(kind, ExportRangeKind::Mp4) && self.ui_ephemeral.export_dialog_open {
-            self.ui_ephemeral.status_message = "Video export を実行中です".into();
+            self.ui_ephemeral.status_message = "動画の書き出しを実行中です".into();
             return;
         }
         let (start_beat, end_beat) = self.default_export_range();
@@ -164,7 +159,7 @@ impl AppData {
                 "音声エンジンが利用できないため WAV 書き出しを開始できません".into();
             return;
         }
-        if self.refuse_render_while_another("WAV 書き出し") {
+        if self.refuse_render_while_another(ExportRangeKind::Wav.name()) {
             return;
         }
         if self.offline_render_must_wait() {
@@ -285,7 +280,7 @@ impl AppData {
             Some(ExportStage::VideoRender { .. }) => {
                 if let Some(flag) = &self.cur.transport.export_cancel {
                     flag.store(true, std::sync::atomic::Ordering::Relaxed);
-                    self.ui_ephemeral.status_message = "Video export をキャンセル中...".into();
+                    self.ui_ephemeral.status_message = "動画の書き出しをキャンセル中...".into();
                 }
             }
             // 音声 freewheel は daw_audio プロセス。IPC で cancel を送り、
@@ -356,11 +351,11 @@ impl AppData {
         range_beats: Option<(f64, f64)>,
         opts: crate::state::transport::VideoExportOpts,
     ) {
-        if self.refuse_render_while_another("Video export") {
+        if self.refuse_render_while_another(ExportRangeKind::Mp4.name()) {
             return;
         }
         if self.ui_ephemeral.export_dialog_open {
-            self.ui_ephemeral.status_message = "Video export を実行中です".into();
+            self.ui_ephemeral.status_message = "動画の書き出しを実行中です".into();
             return;
         }
         let default_name = self
@@ -373,7 +368,7 @@ impl AppData {
         let dialog = rfd::FileDialog::new()
             .add_filter("MP4 Video", &["mp4"])
             .set_file_name(&default_name)
-            .set_title("Export Video to MP4...");
+            .set_title("動画の書き出し先");
         self.ui_ephemeral.export_dialog_open = true;
         self.ui_ephemeral.status_message = "保存先を選択中...".into();
         self.spawn_file_dialog(
@@ -401,10 +396,10 @@ impl AppData {
         // 開始前にガードする（標準 WAV export と同じ防御）。
         if self.ipc.audio_tx.is_none() {
             self.ui_ephemeral.status_message =
-                "音声エンジンが利用できないため Video export を開始できません".into();
+                "音声エンジンが利用できないため動画の書き出しを開始できません".into();
             return;
         }
-        if self.refuse_render_while_another("Video export") {
+        if self.refuse_render_while_another(ExportRangeKind::Mp4.name()) {
             return;
         }
         if self.offline_render_must_wait() {
@@ -513,7 +508,7 @@ impl AppData {
                     }
                     None => {
                         self.ui_ephemeral.status_message =
-                            "Video export をキャンセルしました".into();
+                            "動画の書き出しをキャンセルしました".into();
                     }
                 }
             }
@@ -621,7 +616,7 @@ impl AppData {
         // `ExportWavComplete` ハンドラが先に `export_stage` を None に戻してから
         // 呼ぶので通る。
         if self.cur.transport.export_stage.is_some() {
-            self.ui_ephemeral.status_message = "Video export を実行中です".into();
+            self.ui_ephemeral.status_message = "動画の書き出しを実行中です".into();
             return;
         }
         let project_dir = self
@@ -636,7 +631,7 @@ impl AppData {
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.cur.transport.export_cancel = Some(cancel.clone());
         self.cur.transport.export_stage = Some(ExportStage::VideoRender { done: 0, total: 0 });
-        self.ui_ephemeral.status_message = format!("Video export 開始: {}", output_path.display());
+        self.ui_ephemeral.status_message = format!("動画の書き出しを開始: {}", output_path.display());
         std::thread::spawn(move || {
             // video の render 窓も拍範囲に合わせる (audio temp WAV は
             // 既に同じ窓に trim 済み → frame 0 で A/V が揃う)。

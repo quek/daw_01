@@ -39,9 +39,9 @@ impl PendingRender {
     #[must_use]
     pub fn name(&self) -> &'static str {
         match self {
-            Self::Wav { .. } => "WAV 書き出し",
-            Self::Video { .. } => "Video export",
-            Self::Loudness { .. } => "ラウドネス解析",
+            Self::Wav { .. } => crate::app::ExportRangeKind::Wav.name(),
+            Self::Video { .. } => crate::app::ExportRangeKind::Mp4.name(),
+            Self::Loudness { .. } => crate::app::ExportRangeKind::Loudness.name(),
             Self::Bounce { .. } => "Bounce",
             Self::Glue { .. } => "Glue",
         }

@@ -1,14 +1,16 @@
-//! クリップ編集面 (Audio Editor / Automation Editor) の ruler。
-//! 曲全体の絶対 bar 番号を出し、arrangement と同じ操作で seek / ループ範囲を動かす。
+//! クリップ編集面 (Audio Editor / Automation Editor) が共有する見出し・ruler・グリッド。
+//! ruler は曲全体の絶対 bar 番号を出し、arrangement と同じ操作で seek / ループ範囲を動かす。
 
 use std::hash::Hash;
 
+use common::snap::SnapConfig;
 use common::time::{TimeDisplay, TimeMapping};
 use daw_ui_core::{DragKind, Edit, Ui, ViewportState1D};
 use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent};
-use crate::widgets::time_grid::{TimeGridExt, TimeRulerStyle};
+use crate::widgets::arrangement::ArrangementStyle;
+use crate::widgets::time_grid::{BarBeatGridStyle, GridLines, TimeGridExt, TimeRulerStyle};
 
 /// クリップ編集面の Ctrl+wheel ズーム。窓の中で `frac` (0..1、ポインタの位置) にある拍を保ったまま、窓の長さを
 /// `exp(sy·0.005)` 分の 1 にする (`total` 拍のクリップの中に収める)。戻り値は新しい `(start, len)`。
@@ -42,15 +44,7 @@ pub(crate) fn draw(
     }
     let RulerView { start_song, len_beats } = view;
     let p = &app.theme.core;
-    let song = app.cur.song_doc.song();
-    let mapping = TimeMapping {
-        sample_rate: f64::from(app.ipc.sample_rate),
-        tempo_bpm: f64::from(song.bpm),
-        time_sig: song.time_sig,
-        display: TimeDisplay::BarBeat,
-    };
-    let spb = mapping.samples_per_beat();
-    let viewport = ViewportState1D { view_start: start_song * spb, view_len: len_beats * spb };
+    let (mapping, viewport) = mapping_and_viewport(app, view);
     ui.time_ruler(("clip_ruler", id), rect, mapping, viewport, TimeRulerStyle::from_palette(p));
     if !interactive {
         return;
@@ -110,4 +104,83 @@ pub(crate) fn draw(
             app.seek_playhead_to(cur_beat);
         }));
     }
+}
+
+/// `view` を ruler とグリッドの座標に写す (2 つは必ず同じ範囲を指す)。
+fn mapping_and_viewport(app: &AppData, view: RulerView) -> (TimeMapping, ViewportState1D) {
+    let song = app.cur.song_doc.song();
+    let mapping = TimeMapping {
+        sample_rate: f64::from(app.ipc.sample_rate.max(1)),
+        tempo_bpm: f64::from(song.bpm.max(1.0)),
+        time_sig: (song.time_sig.0.max(1), song.time_sig.1.max(1)),
+        display: TimeDisplay::BarBeat,
+    };
+    let spb = mapping.samples_per_beat();
+    (mapping, ViewportState1D::new(view.start_song * spb, view.len_beats.max(1e-6) * spb))
+}
+
+/// 編集面の左右の余白。
+pub(crate) const PAD: f32 = 12.0;
+/// 見出しの行の高さ。直下が ruler。
+pub(crate) const HEADER_H: f32 = 24.0;
+pub(crate) const RULER_H: f32 = 20.0;
+
+/// 面 `area` の上端の行に、見出し (`subject` = 何を開いているか、長さ) と右端の「閉じる」を出す。
+/// 閉じるを押したら `true`。長い名前はボタンの手前で省略する。
+pub(crate) fn draw_header(
+    ui: &mut Ui<'_, AppData>,
+    id: &'static str,
+    area: Rect,
+    subject: &str,
+    len_beats: f64,
+) -> bool {
+    // ボタンは見出しの行の内側に収める。はみ出すと直後の ruler に塗り潰され、その帯の click が
+    // 「ボタン + ruler の seek」の二重発火になる。
+    const CLOSE_W: f32 = 60.0;
+    let close = Rect { x: area.x + area.w - PAD - CLOSE_W, y: area.y + 2.0, w: CLOSE_W, h: HEADER_H - 4.0 };
+    // 端数があるときだけ小数を出す (16.00 → 16)。
+    let len = format!("{len_beats:.2}");
+    let len = len.trim_end_matches('0').trim_end_matches('.');
+    let color = ui.palette().text;
+    let x = area.x + PAD;
+    ui.label_at_clipped(
+        (id, "title"),
+        &format!("{subject}  ({len} 拍)"),
+        Rect { x, y: area.y + 6.0, w: (close.x - 8.0 - x).max(1.0), h: 14.0 * 1.2 },
+        14.0,
+        color,
+    );
+    ui.button_at_clicked((id, "close"), "閉じる", close)
+}
+
+/// 編集面の地と小節 / 拍のグリッド (ruler と同じ範囲)。`snap` = この面の操作が掛けるスナップ (細分線を決める)。
+pub(crate) fn draw_grid(
+    app: &AppData,
+    ui: &mut Ui<'_, AppData>,
+    id: &'static str,
+    body: Rect,
+    view: RulerView,
+    snap: SnapConfig,
+    style: &ArrangementStyle,
+) {
+    ui.panel((id, "bg"), body, style.automation_lane_bg, 0.0);
+    let (mapping, viewport) = mapping_and_viewport(app, view);
+    #[allow(clippy::cast_possible_truncation)]
+    let zoom = (f64::from(body.w) / view.len_beats.max(1e-6)) as f32;
+    let p = &app.theme.core;
+    let lines = GridLines::from_snap(
+        &snap,
+        zoom,
+        crate::view::snap::subgrid_interval_beats(snap, zoom),
+        style.sub_line,
+        style.sub_line_width_px,
+    );
+    let grid_style = BarBeatGridStyle {
+        bar_color: style.bar_line,
+        beat_color: style.beat_line,
+        bar_line_width: style.bar_line_width_px,
+        beat_line_width: style.beat_line_width_px,
+        ..BarBeatGridStyle::from_palette(p)
+    };
+    ui.bar_beat_grid((id, "grid"), body, mapping, viewport, grid_style, lines);
 }

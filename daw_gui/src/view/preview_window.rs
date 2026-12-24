@@ -211,8 +211,7 @@ impl PreviewWindowState {
         let composites = self.compositor.resolve(plan);
         self.compositor.draw(&mut self.renderer, &mut self.scene, &composites, plan, project_box);
         if composites.is_empty() {
-            // No content — show the P4 placeholder text so the user knows the
-            // window is alive but waiting on a clip / playhead.
+            // 何も映らない理由を出す (窓が壊れているのではなく、再生位置に映像が無い)。
             // 「1 文字 9px」 の概算幅で中央を出すと実 advance (16 * 0.527 = 8.44px)
             // とずれて左に寄る。 GlyphArea の box + align に任せて renderer 側の
             // 実測センタリングを使う (Ui を持たない窓なので measure_text は呼べない)。
@@ -222,7 +221,7 @@ impl PreviewWindowState {
                 align_h: HAlign::Center,
                 align_v: VAlign::Center,
                 ..GlyphArea::new(
-                    "Video Preview".into(),
+                    "この位置に映像はありません".into(),
                     0.0,
                     0.0,
                     16.0,

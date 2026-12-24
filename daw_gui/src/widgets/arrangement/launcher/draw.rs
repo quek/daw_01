@@ -709,11 +709,12 @@ fn draw_filled_cell(
     // 空白が残る (Bitwig のセルは ▶ の裏にもノートが見える)。縦は名前帯の下から
     // (アレンジのクリップと同じ `clip_content_inset_top`)。
     let map = cell_content_map(r, cell);
-    // r.md #94: video / image のサムネイルはアレンジのクリップと同じ順 — fill の上、
+    // r.md #94: video / image のサムネイルはアレンジのクリップと同じ順 — fill の上 (名前の帯はその直後)、
     // muted ハッチとラベルの **下** (`draw_video_clip`)。 波形 / MIDI はハッチの上に
     // 描く (アレンジでも content パスがハッチの上に来る) ので、ハッチはこの間に挟む。
     if let (Some(thumb), Some(map)) = (cell.thumbnail, map) {
         draw_thumbnail_tiles(hctx, r, r.intersect(f.launcher.grid), map, thumb);
+        draw_name_plate(hctx, r, r.intersect(f.launcher.grid), label, (fill, f.style.bg), f.style);
     }
     if cell.muted {
         push_muted_hatch(

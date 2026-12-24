@@ -11,6 +11,7 @@
 //! `draw.rs` から分離 (ファイル budget、 不変条件 9)。
 
 use super::*;
+use daw_ui_core::color::composite_over;
 
 /// 1 つの clip に敷くサムネイルタイルの上限。
 ///
@@ -105,8 +106,8 @@ pub(super) fn thumbnail_tiling(
 /// 範囲 (`r ∩ レーン / 格子`、 これで切り抜く)、 `map` = content-local 拍 → 画面 x。
 /// 位相は content 原点に固定する ([`thumbnail_tiling`]) ので、 呼び出し側の map が
 /// ズーム由来でも「窓をセル幅に引き伸ばした」 ものでも、 トリムで絵が滑らない性質は
-/// 同じに保たれる。 fill / muted ハッチ / ラベルは描かない — それらは面ごとの描画順
-/// (fill → サムネイル → ハッチ → ラベル) を持つ呼び出し側の責務。
+/// 同じに保たれる。 fill / 名前の帯 / muted ハッチ / ラベルは描かない — それらは面ごとの描画順
+/// (fill → サムネイル → 名前の帯 → ハッチ → ラベル) を持つ呼び出し側の責務。
 #[allow(clippy::cast_precision_loss)]
 pub(super) fn draw_thumbnail_tiles<M: ?Sized + 'static>(
     hctx: &mut HeavyCtx<'_, '_, M>,
@@ -130,4 +131,33 @@ pub(super) fn draw_thumbnail_tiles<M: ?Sized + 'static>(
             rotation_pivot: None,
         });
     }
+}
+
+/// クリップ名を描ける大きさか。名前 ([`draw_clip_label`]) と、その下の帯 ([`draw_name_plate`]) が同じ条件を使う。
+pub(super) fn clip_label_fits(label: Rect, style: &ArrangementStyle) -> bool {
+    label.w > 24.0 && label.h > style.clip_text_size + 2.0
+}
+
+/// サムネイルの上の名前が読めるように、名前の行にクリップの色の帯を敷く (絵は何色でも来るので、文字色だけでは
+/// 必ずどこかで沈む)。色は文字色を決めるのと同じ「`fill` を `lane_bg` に重ねた実効色」(ミュート中の薄い fill でも
+/// 絵が透けない)。`label` = 名前を置く矩形。絵の直後、ハッチと名前の前に呼ぶ。
+pub(super) fn draw_name_plate<M: ?Sized + 'static>(
+    hctx: &mut HeavyCtx<'_, '_, M>,
+    r: Rect,
+    visible: Rect,
+    label: Rect,
+    (fill, lane_bg): (Color, Color),
+    style: &ArrangementStyle,
+) {
+    if !clip_label_fits(label, style) {
+        return;
+    }
+    hctx.push_rect(RectCommand {
+        rect: Rect { h: (clip_content_inset_top(style) + 2.0).min(r.h), ..r },
+        fill: composite_over(fill, lane_bg).with_alpha(0.85),
+        border: Color::TRANSPARENT,
+        border_width: 0.0,
+        radius: [style.clip_radius, style.clip_radius, 0.0, 0.0],
+        clip_rect: Some(visible),
+    });
 }

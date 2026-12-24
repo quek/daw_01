@@ -341,17 +341,17 @@ impl AppData {
         position_in_clip_beats: f64,
     ) {
         if !self.is_audio_clip(target) {
-            self.ui_ephemeral.status_message = "Audio Editor: 対象 clip が audio ではないため event 追加できません".into();
+            self.ui_ephemeral.status_message = "音声クリップではないので、音声を追加できません".into();
             return;
         }
-        let Some(dest) = self.media_dest(crate::media_dest::MediaPool::Samples, "Audio event 追加")
+        let Some(dest) = self.media_dest(crate::media_dest::MediaPool::Samples, "音声の追加")
         else {
             return;
         };
         let imported = match import_audio::import_one(&path, &dest) {
             Ok(i) => i,
             Err(e) => {
-                self.ui_ephemeral.status_message = format!("Audio event 追加 失敗: {}: {e}", path.display());
+                self.ui_ephemeral.status_message = format!("音声を追加できません: {}: {e}", path.display());
                 return;
             }
         };
@@ -408,7 +408,7 @@ impl AppData {
         if self.cur.peph.clip_edit_buffer_target == Some(target) {
             self.resync_clip_audio_event_edit_buffers(target);
         }
-        self.ui_ephemeral.status_message = format!("Audio event 追加: {display_name}");
+        self.ui_ephemeral.status_message = format!("音声を追加: {display_name}");
     }
 
     /// Audio Editor の event 選択集合を `indices` で置き換える。 重複を

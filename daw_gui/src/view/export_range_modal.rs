@@ -13,7 +13,7 @@
 //! `AppData::export_range_picker` が `Some` の間だけ描画する。 start / end は
 //! `scrubable_number_at` (drag-to-edit + click-to-type) で編集し、 clamp /
 //! validation は `AppData::handle_event` 側 (SetExportRangeStart / End) が SSoT。
-//! 「Export...」 で `ConfirmExportRange` (file dialog へ)、 「キャンセル」 / ESC で
+//! 「書き出す...」 で `ConfirmExportRange` (file dialog へ)、 「キャンセル」 / ESC で
 //! `CancelExportRange`。 進捗オーバーレイ (`export_overlay`) と同じく
 //! `close_on_escape: false` でフラッシュを避け、 body 内で ESC を拾う。
 
@@ -31,10 +31,8 @@ use crate::theme::Palette;
 // に描かれ、 解像度の縦型 / 正方形プリセットが枠と ▼ アローを突き抜けていた。
 const PANEL_W: f32 = 440.0;
 const PANEL_H: f32 = 248.0;
-/// Mp4 は範囲に加えて解像度 / fps の dropdown 行を最下段に持つので背が高い。
-/// dropdown の popup は panel 下端より下 (= 暗転 overlay、 widget 無し) に開くため、
-/// ボタン行を dropdown 行の **上** に置く (popup と button の z / 入力衝突を構造的に回避)。
-const PANEL_H_MP4: f32 = 292.0;
+/// Mp4 は範囲に加えて解像度 / fps とチェックの行を持つので背が高い。
+const PANEL_H_MP4: f32 = 312.0;
 const PAD: f32 = 18.0;
 const ROW_H: f32 = 26.0;
 const FIELD_W: f32 = 130.0;
@@ -113,6 +111,10 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
     let available: [bool; 4] = std::array::from_fn(|i| {
         app.export_range_from_source(ExportRangeSource::ALL[i]).is_some()
     });
+    let secs = (app.song_beat_to_seconds(end_beat) - app.song_beat_to_seconds(start_beat)).max(0.0);
+    // 先に 0.1 秒へ丸めてから分と秒に分ける (後で丸めると 59.96 秒が 0:60.0 になる)。
+    let tenths = (secs * 10.0).round();
+    let length = format!("{}:{:04.1}", (tenths / 600.0).floor(), (tenths % 600.0) / 10.0);
     let panel_size = if is_mp4 { (PANEL_W, PANEL_H_MP4) } else { (PANEL_W, PANEL_H) };
 
     // 閉じるのは Export / キャンセル / ESC (body で拾う) のみなので、 パレット既定の
@@ -131,7 +133,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
         move |ui, panel| {
             // 文字が乗るのは modal panel (= パレットのクローム面) なので本文インクは `text`。
             let p = ui.palette();
-            ui.label_at("exr_title", kind.title(), panel.x + PAD, panel.y + PAD, 16.0, p.text);
+            ui.label_at("exr_title", kind.name(), panel.x + PAD, panel.y + PAD, 16.0, p.text);
 
             // ESC = キャンセル (close_on_escape: false なので body で拾う → フラッシュ回避)。
             if ui.take_shortcut("escape") {
@@ -157,14 +159,8 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
                 // 押せてしまうと、失敗の理由が status bar = この modal の暗転
                 // backdrop の裏に出て読めない (「押せるのに効かない」の典型)。
                 if !available[i] {
-                    ui.label_at(
-                        ("exr_src_off", i),
-                        source.label(),
-                        r.x + 6.0,
-                        r.y + 5.0,
-                        13.0,
-                        p.text_faint,
-                    );
+                    let w = ui.measure_text(source.label(), 12.0);
+                    ui.label_at(("exr_src_off", i), source.label(), r.x + (r.w - w) * 0.5, r.y + 6.0, 12.0, p.text_faint);
                     continue;
                 }
                 if ui.button_at_clicked(("exr_src", i), source.label(), r) {
@@ -211,15 +207,17 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
                 },
             );
 
+            // ---- 範囲の長さ (小節.拍 だけだと時間が分からない) ----
+            let len_y = row1_y + ROW_H + 10.0;
+            ui.label_at("exr_len_label", "長さ", panel.x + PAD, len_y, 13.0, p.text);
+            let len_x = panel.x + PAD + LABEL_W;
+            ui.label_at("exr_len", &length, len_x, len_y, 13.0, p.text);
+            // WAV は範囲の後ろに残響の余韻を書き足す (`daw_audio::export` の tail)。
+            let hint = if matches!(kind, ExportRangeKind::Wav) { "分:秒 (+ 余韻)" } else { "分:秒" };
+            ui.label_at("exr_len_hint", hint, len_x + FIELD_W + 12.0, len_y + 1.0, 12.0, p.text_dim);
+
             // ---- ボタン行 (右: 確定 / 左: キャンセル) ----
-            // Mp4 は dropdown 行を最下段に置く (popup が panel 下端より下の
-            // 暗転領域に開けるよう、 button より下に widget を置かない)。 ボタンは終了行
-            // の直下に上げる。 Wav は従来どおり panel 最下部。
-            let btn_y = if is_mp4 {
-                row1_y + ROW_H + 16.0
-            } else {
-                panel.y + panel.h - PAD - BTN_H
-            };
+            let btn_y = panel.y + panel.h - PAD - BTN_H;
             let export_x = panel.x + panel.w - PAD - BTN_W;
             if ui.button_at_clicked(
                 "exr_confirm",
@@ -241,12 +239,12 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
                 }));
             }
 
-            // ---- 出力解像度 / fps (Mp4 のみ、 最下段に side-by-side) ----
-            // dropdown を最後に描く + panel 下端 (widget 無し) に popup を開かせるので、
-            // popup と他 widget の z / 入力衝突が起きない。 popup は modal の z 上で出る
-            // (modal body と同じ popup_buffer の後方 = 最前面)。
+            // ---- 出力解像度 / fps / 画面ごと (Mp4 のみ、長さとボタン行の間) ----
+            // dropdown の一覧はボタン行に重なるので、ほかの widget を全部描いた後に描く。
             if is_mp4 {
-                let dd_y = btn_y + BTN_H + 16.0;
+                let dd_y = len_y + 26.0;
+                // DAW の画面ごと書き出す (`docs/plan_daw_screen_mv.md` P3)。解像度の行の下。
+                screen_checkbox(ui, Rect { x: panel.x + PAD, y: dd_y + ROW_H + 8.0, w: PANEL_W - PAD * 2.0, h: ROW_H }, screen);
                 // 解像度
                 ui.label_at("exr_res_label", "解像度", panel.x + PAD, dd_y + 6.0, 13.0, p.text);
                 let res_labels: Vec<&str> =
@@ -279,8 +277,6 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
                         app.handle_event(AppEvent::SetExportFramerate(f))
                     }));
                 }
-                // DAW の画面ごと書き出す (`docs/plan_daw_screen_mv.md` P3)。解像度の行の下。
-                screen_checkbox(ui, Rect { x: panel.x + PAD, y: dd_y + ROW_H + 8.0, w: PANEL_W - PAD * 2.0, h: ROW_H }, screen);
             }
         },
     );

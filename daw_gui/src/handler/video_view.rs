@@ -52,9 +52,9 @@ impl AppData {
     fn toggle_preview_window(&mut self) {
         self.ui_prefs.preview_window_visible = !self.ui_prefs.preview_window_visible;
         self.ui_ephemeral.status_message = if self.ui_prefs.preview_window_visible {
-            "Video preview: 表示".into()
+            "映像プレビュー: 表示".into()
         } else {
-            "Video preview: 非表示".into()
+            "映像プレビュー: 非表示".into()
         };
     }
 
@@ -83,12 +83,12 @@ impl AppData {
         opts: crate::state::transport::VideoExportOpts,
     ) {
         if self.cur.transport.export_stage.is_some() {
-            self.ui_ephemeral.status_message = "Video export を実行中です".into();
+            self.ui_ephemeral.status_message = "動画の書き出しを実行中です".into();
             return;
         }
         self.cur.transport.export_cancel = Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
         self.cur.transport.export_stage = Some(crate::app::ExportStage::VideoRender { done: 0, total: 0 });
-        self.ui_ephemeral.status_message = format!("画面の書き出し開始: {}", path.display());
+        self.ui_ephemeral.status_message = format!("画面の書き出しを開始: {}", path.display());
         self.cur.transport.screen_export_request = Some(crate::state::transport::ScreenExportRequest {
             project: self.pk(),
             path,

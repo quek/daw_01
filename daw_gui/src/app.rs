@@ -1409,7 +1409,7 @@ impl AppData {
                 self.ui_ephemeral.status_message = if was_loudness {
                     "ラウドネス解析をキャンセルしました".into()
                 } else {
-                    "Export をキャンセルしました".into()
+                    "書き出しをキャンセルしました".into()
                 };
             }
             // -------- ラウドネス解析 (r.md #54) --------
@@ -1514,15 +1514,15 @@ impl AppData {
                 match result {
                     Ok(path) => {
                         self.ui_ephemeral.status_message =
-                            format!("Video export 完了: {}", path.display());
+                            format!("動画の書き出しが完了: {}", path.display());
                     }
                     Err(e) if e == "export cancelled" => {
                         self.ui_ephemeral.status_message =
-                            "Video export をキャンセルしました".into();
+                            "動画の書き出しをキャンセルしました".into();
                     }
                     Err(e) => {
                         tracing::error!(error = %e, "export failed");
-                        self.ui_ephemeral.status_message = format!("Video export 失敗: {e}");
+                        self.ui_ephemeral.status_message = format!("動画の書き出しに失敗: {e}");
                     }
                 }
             }
