@@ -2851,3 +2851,31 @@ fn 無効トラックの_solo_は数えない() {
     sched.solo.resolve(&song);
     assert!(!sched.solo.of(0).0, "無効な子からは透過が流れ込まない");
 }
+
+/// 楽器 (latency 100) + FX (latency 40) の Pre-FX を読む: 揃える遅延は楽器までの 100 + 1 buffer。入力を受けるバスは
+/// ノートを受けないので、楽器を挿してあってもチェーンの頭 (合流した音)。
+#[test]
+fn pre_fx_tap_sits_after_the_instrument_and_counts_only_its_latency() {
+    const BUF: u32 = 512;
+    let mut lat = DeviceLatencies::new();
+    let fx = latency_chain(&mut lat, 11, 40);
+    lat.insert(10, 100);
+    let synth = Device::Plugin(PluginInstance { id: 10, ..PluginInstance::with_ports("test.synth".into(), PluginFormat::Clap, instrument_ports()) });
+    let comp = native_sc(common::model::NativeKind::Comp, 20, 1, common::model::TapPoint::PreFx);
+    let mut song = Song {
+        tracks: vec![
+            track(|t| (t.id, t.devices) = (1, [vec![synth], fx].concat())),
+            track(|t| (t.id, t.devices) = (2, vec![comp])),
+        ],
+        ..Song::default()
+    };
+    let compile = |song: &Song| compile_schedule(song, &lat, &LoadingDevices::new(), 48_000, BUF, RenderScope::Mix).unwrap();
+    let sched = compile(&song);
+    assert!(sched.track_programs[0].pre_fx_op > 0);
+    assert_eq!(sched.input_delay_per_track[1], 100 + BUF);
+
+    song.tracks.push(track(|t| (t.id, t.parent_group_id) = (3, Some(1))));
+    let sched = compile(&song);
+    assert_eq!(sched.track_programs[0].pre_fx_op, 0);
+    assert_eq!(sched.input_delay_per_track[1], BUF);
+}

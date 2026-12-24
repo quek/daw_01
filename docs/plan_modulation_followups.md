@@ -12,6 +12,8 @@ device chain 適用前)** だけ未実装。現状 `compile.rs::tap_bufref` が 
 
 ### 1.1 SSoT — 捕捉点
 
+> 2026-12-24: 捕捉点は「楽器の直後・最初の FX の前」に変わった（`common::model::pre_fx_index`）。以下は当時の設計。
+
 `process_track_owned` の信号の流れ (engine.rs):
 1. `track_l/r` を clear → audio clip を加算 (1291-1303)
 2. input-delay (sidechain alignment) (1306-1312)

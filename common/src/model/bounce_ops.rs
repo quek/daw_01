@@ -41,13 +41,40 @@ fn is_hybrid(p: &PluginInstance) -> bool {
     p.hybrid_instrument
 }
 
+/// `pick` の plugin を含む最初の top-level device の index。鳴っている方を優先し、全部 bypass 中でも位置は保つ。
+fn lead_index(devices: &[Device], pick: fn(&PluginInstance) -> bool) -> Option<usize> {
+    let first = |live_only| devices.iter().position(|d| holds_plugin(d, live_only, pick));
+    first(true).or_else(|| first(false))
+}
+
 /// 焼いた楽器の音 (`AudioEvent::after_instrument`) がチェーンに入る位置: 音声入力も持つ楽器を含む最初の
-/// top-level device の**次**の index。`None` = 居ない (チェーンの頭から流す)。鳴っている楽器を優先し、全部
-/// bypass 中でも位置は保つ。
+/// top-level device の**次**の index ([`lead_index`])。`None` = 居ない (チェーンの頭から流す)。
 #[must_use]
 pub fn after_instrument_index(devices: &[Device]) -> Option<usize> {
-    let first = |live_only| devices.iter().position(|d| holds_plugin(d, live_only, is_hybrid));
-    first(true).or_else(|| first(false)).map(|i| i + 1)
+    lead_index(devices, is_hybrid).map(|i| i + 1)
+}
+
+/// ノートを音にする device か (音声入力も持つ楽器を含む)。
+fn is_instrument(p: &PluginInstance) -> bool {
+    is_hybrid(p) || (p.ports.has_note_input && p.ports.has_audio_output && !p.ports.has_audio_input)
+}
+
+/// トラックの Pre-FX の点 ([`TapPoint::PreFx`]): 楽器の直後・最初の FX の手前にあたる top-level の index。`0` = 楽器が
+/// 居ない (チェーンの頭)。
+///
+/// 最初の楽器 ([`lead_index`]) から、入ってくる音を加工しない device (音声入力の無い楽器・MIDI FX・bypass 中の
+/// plugin / Parallel) が続く間は進める — 重ねた音源は全部入る。音声入力も持つ楽器が別の楽器の後ろに居れば加工役なので
+/// 手前で止まる ([`BakeRoute::of`] と同じ見方)。その楽器の焼いた音 ([`after_instrument_index`]) も入らない。
+/// 内蔵 device は bypass 中でも止まる (オートメーションで鳴り出す)。
+#[must_use]
+pub fn pre_fx_index(devices: &[Device]) -> usize {
+    let Some(lead) = lead_index(devices, is_instrument) else { return 0 };
+    let leaves_audio = |d: &&Device| match d {
+        Device::Plugin(p) => p.bypassed || !(p.ports.has_audio_input && p.ports.has_audio_output),
+        Device::Parallel(r) => r.bypassed,
+        Device::Native(_) => false,
+    };
+    lead + 1 + devices.iter().skip(lead + 1).take_while(leaves_audio).count()
 }
 
 /// 元のトラックへ戻す焼き込み (Bounce In Place / Glue) の、焼く範囲と戻す位置。
@@ -78,9 +105,6 @@ impl BakeRoute {
                 _ => notes = true,
             }
         }
-        let is_instrument = |p: &PluginInstance| {
-            is_hybrid(p) || (p.ports.has_note_input && p.ports.has_audio_output && !p.ports.has_audio_input)
-        };
         let lead_is_hybrid =
             || devices.iter().find(|d| holds_plugin(d, true, is_instrument)).is_some_and(|d| holds_plugin(d, true, is_hybrid));
         let through_notes = notes && lead_is_hybrid();
@@ -511,6 +535,15 @@ mod tests {
         assert_eq!(after_instrument_index(&[fx(), rack(true), rack(false), fx()]), Some(3), "鳴っている方");
         assert_eq!(after_instrument_index(&[fx(), rack(true)]), Some(2), "全部 bypass 中でも位置は保つ");
         assert_eq!(after_instrument_index(&[fx(), synth(false)]), None);
+
+        assert_eq!(pre_fx_index(&[fx()]), 0, "楽器が居なければチェーンの頭");
+        assert_eq!(pre_fx_index(&[fx(), synth(false), fx()]), 2);
+        assert_eq!(pre_fx_index(&[rack(false), fx()]), 1);
+        assert_eq!(pre_fx_index(&[synth(false), synth(false), fx(), synth(false)]), 2, "重ねた楽器は全部入る");
+        assert_eq!(pre_fx_index(&[synth(false), plugin(false, true, through_audio), synth(false), fx()]), 3, "bypass 中の FX は加工しない");
+        assert_eq!(pre_fx_index(&[synth(false), rack(false), fx()]), 1, "楽器の後ろの音声入力持ちは加工役");
+        assert_eq!(pre_fx_index(&[synth(true), fx(), rack(false)]), 3, "鳴っている方");
+        assert_eq!(pre_fx_index(&[rack(true), fx()]), 1, "全部 bypass 中でも位置は保つ");
     }
 
     /// mute 済みのクリップを選んで焼いても無音にならない (In Place だと中身が無音に置き換わる)。

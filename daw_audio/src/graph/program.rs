@@ -52,8 +52,8 @@ use common::mod_plane::ModTickPlaneRef;
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChainOp {
     /// plugin を現在のバスへ dispatch する (bypass 中の device は compile が落とす)。
-    /// `own_prefx_ports`: bit k = aux 入力 port k が **自 track の Pre-FX** (この buffer の
-    /// device chain 入力そのもの) を key にする。 他 track / chain の tap は schedule の
+    /// `own_prefx_ports`: bit k = aux 入力 port k が **自 track の Pre-FX** (この device が
+    /// その点より手前なら、チェーンの頭の音) を key にする。 他 track / chain の tap は schedule の
     /// `SidechainTap` が事前に staging するが、 自 track の Pre-FX は同じ pass の snapshot を
     /// ここで直接載せる (lag 0、依存辺なし)。
     Plugin {
@@ -274,6 +274,9 @@ pub struct ChainProgram {
     /// 通常は `ops.len()`。group-with-instrument では instrument prefix の終端で、
     /// `[pass1_end..]` は pass 2 (`ProcessGroupFx`) が走らせる。
     pub pass1_end: usize,
+    /// トラックの Pre-FX (`TapPoint::PreFx`) を取る点: この op の手前 (必ず top-level の device の境目)。
+    /// `common::model::pre_fx_index` を役割に合わせたもの (`BuiltProgram::set_pass1_role`)。
+    pub pre_fx_op: usize,
     pub parallels: Vec<ParallelScratch>,
     pub chains: Vec<ChainScratch>,
     /// 並列 PDC の delay line (`ChainOp::ChainEnd::delay` / `ChainOp::ParallelEnd::input_delay` の index)。
@@ -327,6 +330,7 @@ impl ChainProgram {
             pass1_role: Pass1Role::Leaf,
             ops: Vec::new(),
             pass1_end: 0,
+            pre_fx_op: 0,
             parallels: Vec::new(),
             chains: Vec::new(),
             delay_lines: Vec::new(),
@@ -433,6 +437,7 @@ impl ChainProgram {
 }
 
 /// [`run_chain_program`] に渡す、buffer 全体で共通の文脈。
+#[derive(Clone, Copy)]
 pub struct ProgramCtx<'a> {
     pub song: Option<&'a Song>,
     pub plugin_refs: &'a PluginRefs,
@@ -448,7 +453,7 @@ pub struct ProgramCtx<'a> {
     pub mod_plane: ModTickPlaneRef<'a>,
     pub rows: TrackRows<'a>,
     /// この pass で捕捉した所有 track の Pre-FX snapshot (`ChainOp::Plugin::own_prefx_ports`
-    /// の key)。 捕捉していない pass (master / group-with-instrument の pass 1) は `None`。
+    /// の key)。Pre-FX の点より手前の区間ではチェーンの頭の音 (`execute::run_track_chain`)。 捕捉していない pass (master / group-with-instrument の pass 1) は `None`。
     pub own_pre_fx: Option<(&'a [f32], &'a [f32])>,
     /// r.md #129: 「聴き方・見方」(SC Listen / device scope)。書き出しは既定値。
     pub native: NativeIo<'a>,
@@ -1132,6 +1137,14 @@ mod tests {
         }
     }
 
+    fn hybrid(id: u64) -> Device {
+        Device::Plugin(common::model::PluginInstance {
+            id,
+            hybrid_instrument: true,
+            ..common::model::PluginInstance::new("rack".into(), common::plugin_format::PluginFormat::Clap)
+        })
+    }
+
     fn song_with(devices: Vec<Device>) -> Song {
         let t = Track { id: 1, devices, ..Track::default() };
         Song {
@@ -1168,6 +1181,14 @@ mod tests {
         bus: &mut (Vec<f32>, Vec<f32>),
         midi: &mut Vec<TimedNoteEvent>,
     ) {
+        let mut midi_b = Vec::with_capacity(MAX_EVENTS);
+        let len = program.ops.len();
+        with_ctx(song, native, frames, |ctx| {
+            run_chain_program(program, 0..len, &mut bus.0, &mut bus.1, midi, &mut midi_b, ctx);
+        });
+    }
+
+    fn with_ctx(song: &Song, native: NativeIo<'_>, frames: u32, f: impl FnOnce(&ProgramCtx<'_>)) {
         let refs: PluginRefs = std::collections::HashMap::new();
         let lanes = HashSet::new();
         let ctx = ProgramCtx {
@@ -1188,9 +1209,22 @@ mod tests {
             index: &SongIndex::build(song),
             owner: ParamStoreAt::Track(0),
         };
-        let mut midi_b = Vec::with_capacity(MAX_EVENTS);
+        f(&ctx);
+    }
+
+    /// Pre-FX の snapshot は楽器の直後 (焼いた楽器の音も入る)・後ろの FX (gain 0.5 の Parallel) の手前の音。
+    #[test]
+    fn pre_fx_snapshot_holds_the_instrument_sound_before_the_fx() {
+        let song = song_with(vec![hybrid(5), parallel(10, vec![ParallelChain { gain: 0.5, ..chain(11, vec![]) }])]);
+        let mut program =
+            build_program(&song.tracks[0].devices, 1, None, &DeviceLatencies::new(), &HashSet::new(), RenderScope::Mix, 48_000).program;
+        program.after_instrument.as_mut().unwrap().0[..8].fill(10.0);
+        let (mut out, mut scratch) = (crate::mixer::TrackOut::new(), crate::mixer::TrackScratch::new());
         let len = program.ops.len();
-        run_chain_program(program, 0..len, &mut bus.0, &mut bus.1, midi, &mut midi_b, &ctx);
+        with_ctx(&song, NativeIo::default(), 8, |ctx| {
+            crate::graph::execute::run_track_chain(&mut program, 0..len, &mut out, &mut scratch, true, ctx);
+        });
+        assert_eq!((out.pre_fx_l[..8].to_vec(), out.track_l[..8].to_vec()), (vec![10.0; 8], vec![5.0; 8]));
     }
 
     /// r.md #151: Mix は原音とエフェクト後の線形補間、Δ は「エフェクト後 − 原音」に Mix を掛けたもの。
@@ -1300,12 +1334,7 @@ mod tests {
     /// `AfterInstrument`: 焼いた音は遅延を揃えてバスへ足され、手前の段 (gain 0.5 の Parallel) を通らない。
     #[test]
     fn after_instrument_audio_skips_the_devices_before_it() {
-        let hybrid = Device::Plugin(common::model::PluginInstance {
-            id: 5,
-            hybrid_instrument: true,
-            ..common::model::PluginInstance::new("rack".into(), common::plugin_format::PluginFormat::Clap)
-        });
-        let song = song_with(vec![parallel(10, vec![ParallelChain { gain: 0.5, ..chain(11, vec![hybrid]) }])]);
+        let song = song_with(vec![parallel(10, vec![ParallelChain { gain: 0.5, ..chain(11, vec![hybrid(5)]) }])]);
         let mut program =
             build_program(&song.tracks[0].devices, 1, None, &DeviceLatencies::new(), &HashSet::new(), RenderScope::Mix, 48_000).program;
         program.align_after_instrument(2);

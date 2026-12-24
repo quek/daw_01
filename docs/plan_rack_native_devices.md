@@ -990,7 +990,7 @@ pub(crate) fn sweep_param_gestures(app: &mut AppData);
 
 | TapPoint | 定義 |
 |---|---|
-| `PreFx` | device チェーンに入る前（変更なし） |
+| `PreFx` | 楽器の直後・最初の FX の前（`common::model::pre_fx_index`。2026-12-24 に変更。それまではチェーンに入る前） |
 | `PostFx` | トラックの device チェーン全体を**並び順どおりに通った後**、フェーダーの前。チェーンには組み込みも含む |
 | `PostFader` | 変更なし |
 

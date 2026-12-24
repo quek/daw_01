@@ -209,10 +209,10 @@ lock・alloc なし。`resolve_image_fields`（image_compose.rs:208-241）/ `gro
 |---|---|---|
 | PostFader | `TrackScratch(i)` | 既存。旧 sidechain の既定 |
 | PostFx（fader 前） | `PreFaderScratch(i)` | 既存。pre-fader snapshot guard が要る |
-| PreFx（素の音） | **新規 snapshot** | device chain 適用前の per-track buffer を新設 |
+| PreFx（楽器の直後・FX の前） | **新規 snapshot** | 位置は `common::model::pre_fx_index`（楽器の無いトラックとバスではチェーンの頭） |
 
-- PreFx は新スナップショット点。track の音源（clip/notes）を device chain に通す **前** の
-  per-track buffer を確保し、`ProcessTrack` 開始時にコピー。`MAX_TRACKS` 分の固定領域。
+- PreFx は新スナップショット点（2026-12-24 に「チェーンの頭」から楽器の直後へ変更）。track の音源（clip/notes）を **FX に通す前** の
+  per-track buffer を確保し、チェーンの実行中、その点でコピー（`execute.rs` の `run_track_chain`）。`MAX_TRACKS` 分の固定領域。
 - PostFx/PreFx を使うタップがあるとき、pre-fader snapshot guard（engine.rs:1385-1394）の述語を
   「PreFader send を持つ」→「PreFader send **または** Pre/PostFx タップ/フォロワーの source」に拡張。
 

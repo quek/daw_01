@@ -366,18 +366,10 @@ pub fn process_track_owned(
         );
     }
 
-    // docs/plan_modulation_followups.md §1: snapshot the **pre-FX** signal (the
-    // raw audio clip / input before the device chain) for any PreFx tap / mod
-    // source. Guarded so untouched tracks skip the memcpy — RT-safe. For a
-    // group-with-instrument prefix (`skip_strip`) the meaningful pre-FX tap is
-    // the summed bus before the suffix FX, captured in pass 2
-    // (`run_group_fx_chain`), so skip the pass-1 capture here.
+    // Pre-FX の snapshot (楽器の直後) は `run_track_chain` が取る。楽器兼 group の prefix (`skip_strip`) では取らない —
+    // 点は合流した後なので、pass 2 (`run_group_fx_chain`) が取る。
     // r.md #129 §18-B: 「誰かが読むか」は compile 時に焼いた値 (RT で Song を歩かない)。
     let captured_prefx = !skip_strip && (sampler_tap == Some(TapPoint::PreFx) || program.snapshot_pre_fx);
-    if captured_prefx {
-        out.pre_fx_l[..n].copy_from_slice(&out.track_l[..n]);
-        out.pre_fx_r[..n].copy_from_slice(&out.track_r[..n]);
-    }
     let snapshot_post_fx = program.snapshot_post_fx;
 
     // ---- device chain (r.md #110: 展開済み program を 1 本の walker で走らせる) ----
@@ -396,20 +388,12 @@ pub fn process_track_owned(
         recording_lanes,
         mod_plane,
         rows,
-        own_pre_fx: captured_prefx.then_some((&out.pre_fx_l[..], &out.pre_fx_r[..])),
+        own_pre_fx: None,
         native: native_io,
         index,
         owner: ParamStoreAt::Track(track_idx),
     };
-    run_chain_program(
-        program,
-        0..op_end,
-        &mut out.track_l,
-        &mut out.track_r,
-        &mut scratch.midi_bus_a,
-        &mut scratch.midi_bus_b,
-        &ctx,
-    );
+    run_track_chain(program, 0..op_end, out, scratch, captured_prefx, &ctx);
 
     // パラアウト (docs/plan_paraout.md): a parallel-out source's pass-1 work
     // ends here — its output buses are in `buffer_aux_out` (and, for 楽器兼バス
@@ -476,6 +460,38 @@ pub fn process_track_owned(
         mod_plane,
     );
     apply_strip(out, &scratch.volume_per_sample, &scratch.pan_per_sample, n, muted, effective_mute);
+}
+
+/// トラック / バスの device チェーン `program.ops[range]` を走らせ、Pre-FX の点 (`ChainProgram::pre_fx_op`) の音を
+/// `out.pre_fx_l/r` に取る (`capture`)。
+///
+/// 自トラックの Pre-FX を読む device が点より手前 (楽器自身も含む) に居れば、まだ無い音なので、代わりに区間の頭の音を渡す。
+pub(super) fn run_track_chain(
+    program: &mut ChainProgram,
+    range: std::ops::Range<usize>,
+    out: &mut TrackOut,
+    scratch: &mut TrackScratch,
+    capture: bool,
+    ctx: &ProgramCtx<'_>,
+) {
+    let (midi_a, midi_b) = (&mut scratch.midi_bus_a, &mut scratch.midi_bus_b);
+    if !capture {
+        run_chain_program(program, range, &mut out.track_l, &mut out.track_r, midi_a, midi_b, ctx);
+        return;
+    }
+    let n = ctx.frames as usize;
+    let at = program.pre_fx_op.clamp(range.start, range.end);
+    let mut segment = |part| {
+        out.pre_fx_l[..n].copy_from_slice(&out.track_l[..n]);
+        out.pre_fx_r[..n].copy_from_slice(&out.track_r[..n]);
+        let ctx = ProgramCtx { own_pre_fx: Some((&out.pre_fx_l[..], &out.pre_fx_r[..])), ..*ctx };
+        run_chain_program(program, part, &mut out.track_l, &mut out.track_r, midi_a, midi_b, &ctx);
+    };
+    if range.start < at {
+        segment(range.start..at);
+    }
+    // 空の区間でも snapshot は取る。
+    segment(at..range.end);
 }
 
 /// master bus の audio fx chain を直列 process する。 全 track mix 後に
@@ -654,19 +670,11 @@ pub(super) fn run_group_fx_chain(
         program.listen_pending = None;
     }
 
-    // docs/plan_modulation_followups.md §1: a group's pre-FX signal = the summed
-    // children before its own device chain. Capture for any PreFx tap / mod
-    // source (guarded — untouched groups skip the memcpy). For a
-    // group-with-instrument this is the summed bus *before the suffix FX* (the
-    // instrument prefix already ran), which is the right pre-FX tap point.
+    // group の Pre-FX = 子の合流 (楽器兼 group は、楽器の音と焼いた音も合わせた後)。`run_track_chain` が取る。
     // 「誰かが読むか」は compile 時に焼いた値 (r.md #129 §18-B)。`BusScAlign` の遅延はこの
     // snapshot より前に掛かっているので、自トラック Pre-FX を読む SC も揃う。
     let sampler_tap = events.sampler_tap.filter(|&(t, _)| t == track_idx).map(|(_, tap)| tap);
     let captured_prefx = sampler_tap == Some(TapPoint::PreFx) || program.snapshot_pre_fx;
-    if captured_prefx {
-        out.pre_fx_l[..n].copy_from_slice(&out.track_l[..n]);
-        out.pre_fx_r[..n].copy_from_slice(&out.track_r[..n]);
-    }
     let snapshot_post_fx = program.snapshot_post_fx;
 
     // r.md #110: bus の device 列も同じ walker。summed audio を入力に、MIDI バスは空
@@ -685,21 +693,13 @@ pub(super) fn run_group_fx_chain(
         recording_lanes,
         mod_plane,
         rows,
-        own_pre_fx: captured_prefx.then_some((&out.pre_fx_l[..], &out.pre_fx_r[..])),
+        own_pre_fx: None,
         native: native_io,
         index,
         owner: ParamStoreAt::Track(track_idx),
     };
     let len = program.ops.len();
-    run_chain_program(
-        program,
-        start_op..len,
-        &mut out.track_l,
-        &mut out.track_r,
-        &mut scratch.midi_bus_a,
-        &mut scratch.midi_bus_b,
-        &ctx,
-    );
+    run_track_chain(program, start_op..len, out, scratch, captured_prefx, &ctx);
 
     // ---- PostFx 点: SC Listen の置換 (r.md #129 K25d、leaf と同じ位置) ----
     apply_listen_override(program, &mut out.track_l, &mut out.track_r, n);

@@ -1541,11 +1541,11 @@ pub enum AppEvent {
     /// `SetClipReversed` を呼ぶのと等価で、 全 event に broadcast。
     ToggleClipReversed(ClipKey),
 
-    /// Bounce In Place (Pre-FX、 `docs/plan_audio_clip.md` §3.8)。
+    /// Bounce In Place (素材の音、 `docs/plan_audio_clip.md` §3.8)。
     /// `target` clip 内の全 events を offline mix して 1 つの WAV
     /// (stereo 32-bit float) に書き出し、 新 `AudioSource` を採番して
     /// Song.audio_sources に追加、 `ClipContent::Audio { events: [新
-    /// 1 event] }` に置換する。 Pre-FX = plugin chain (instrument /
+    /// 1 event] }` に置換する。 素材の音 = plugin chain (instrument /
     /// fx_chain) を通さない、 source の events を mix しただけの
     /// snapshot。 同 ContentId を共有していた linked clip も同じ新
     /// content に置換される (= 既存 ContentId を上書き)。

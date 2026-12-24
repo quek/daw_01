@@ -22,8 +22,9 @@ use super::*;
     Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, Encode, Decode,
 )]
 pub enum TapPoint {
-    /// device chain 適用前の素の音 (`pre_fx_l/r` snapshot として捕捉。
-    /// engine.rs `resolve_tap_buf` / `any_pre_fx_tap` が消費)。
+    /// 楽器の直後・最初の FX の手前 ([`super::pre_fx_index`])。楽器の居ないトラックと、入力を受けるバスでは
+    /// device chain の頭。chain source では Parallel 入力 (`pre_fx_l/r` snapshot として捕捉。
+    /// 誰かが読むかは daw_audio の `ChainProgram::snapshot_pre_fx`)。
     PreFx,
     /// device chain 適用後・ fader 前 (`PreFaderScratch`)。
     PostFx,

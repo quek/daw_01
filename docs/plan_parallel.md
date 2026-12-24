@@ -163,9 +163,9 @@ pub struct ChainProgram { pub ops: Vec<ChainOp>, pub pass1_end: usize }
   staging 規則)。依存グラフの自己辺にはしない (cycle ではない)。他 track の chain は所有
   track と同じ扱い。
 
-### 4.3b 自 track の入力 (Pre-FX) を SC の key にする
+### 4.3b 自 track の Pre-FX を SC の key にする
 
-source 候補に「このトラックの入力 (Pre-FX)」 (= `TapSource::Track(自 track)` + `PreFx` 固定)。
+source 候補に「このトラック (Pre-FX)」 (= `TapSource::Track(自 track)` + `PreFx` 固定)。
 他 track / chain の tap は schedule の `SidechainTap` (1 buffer lag、`compute_input_delays` で
 main を揃える) だが、 自 track の Pre-FX は **同じ pass で捕捉した `pre_fx_l/r` snapshot を
 `run_plugin` が直接 aux port に載せる** (`ChainOp::Plugin::own_prefx_ports`、lag 0、依存辺なし、
@@ -340,7 +340,7 @@ Rack
 - 実機で決めた変更: 容器の呼称 Rack → **Parallel** (見出しの「Rack」= track の device 列)、Parallel /
   chain の個別開閉 (▶/▼、枠なし)、展開中 chain の中身はその行の直下・`+ chain` は一番下、
   chain / Parallel の自動色 (色相差最大)、chain 行の x、chain 行の色帯を device 行の帯と揃える、
-  「このトラックの入力 (Pre-FX)」を SC の source に (§4.3b)、chain を全部消した Parallel は素通し、
+  「このトラック (Pre-FX)」を SC の source に (§4.3b)、chain を全部消した Parallel は素通し、
   chain の gain / pan を load 時に値域へ。
 - `drag_list` は掴めない行でも click を返す (chain 行の選択に必要だった)。
 - 保留: device 間の任意点を tap にする案は Live / Bitwig に無いので見送り (ユーザー判断)。

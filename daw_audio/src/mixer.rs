@@ -29,9 +29,9 @@ pub struct TrackOut {
     /// `ChainProgram::snapshot_post_fx`). `MAX_FRAMES` long, allocated once.
     pub pre_fader_l: Vec<f32>,
     pub pre_fader_r: Vec<f32>,
-    /// **Pre-FX** snapshot of this track's signal (the raw audio clip /
-    /// input *before* the device chain runs). Written by
-    /// `process_track_owned` / `run_group_fx_chain` only when a
+    /// **Pre-FX** snapshot of this track's signal (after the instrument,
+    /// before the first FX: `ChainProgram::pre_fx_op`). Written by
+    /// `execute::run_track_chain` only when a
     /// `TapPoint::PreFx` tap / mod source reads this track
     /// (`ChainProgram::snapshot_pre_fx`), and read by a `SidechainTap` /
     /// `NativeSidechainTap` / `EnvelopeFollow` resolving `BufRef::PreFxScratch`

@@ -92,7 +92,7 @@ fn tap_bufref_for(tap: &AudioTap, id_to_idx: &HashMap<u32, u32>, chains: &ChainM
 /// tap point to the source scratch buffer. `PostFader` = the track's final
 /// output (`TrackScratch`); `PostFx` = after the **whole device chain in its
 /// order** (r.md #129: 組み込みの Comp / EQ も device) but before the volume/pan
-/// fader (`PreFaderScratch`); `PreFx` = the raw signal before the device chain
+/// fader (`PreFaderScratch`); `PreFx` = after the instrument, before the first FX
 /// (`PreFxScratch`). The snapshots are captured only when a tap actually needs
 /// them (`ChainProgram::snapshot_*`, baked at compile time).
 fn tap_bufref(tap_point: common::model::TapPoint, src_idx: u32) -> BufRef {
@@ -209,15 +209,16 @@ pub fn compile_schedule(
     // pass 1 の役割を program に焼く (RT の `process_track_owned` が Song を歩かない)。
     let roles = topo.bus_flags.iter().zip(&topo.gwi_split).zip(&topo.enabled);
     for ((b, track), ((&bus, gwi), &on)) in built.iter_mut().zip(&song.tracks).zip(roles) {
-        b.program.pass1_role = match (on, gwi, bus) {
+        b.set_pass1_role(match (on, gwi, bus) {
             (false, _, _) => Pass1Role::Disabled,
             (true, Some(_), _) => Pass1Role::GroupWithInstrument { main_to_child: track.paraout_main_to_child() },
             (true, None, true) => Pass1Role::Bus,
             (true, None, false) => Pass1Role::Leaf,
-        };
+        });
     }
     // solo の透過規則の表 (「子 / send 元が solo なら bus も透過」と folder solo。RT で配線を歩かない)。
     let solo = topo.solo_tables(song);
+    let pre_fx_latency: Vec<u32> = built.iter().map(|b| b.pre_fx_latency).collect();
     let taps = TapCtx {
         song,
         id_to_idx: &topo.id_to_idx,
@@ -225,6 +226,7 @@ pub fn compile_schedule(
         chains: &chain_map,
         bus_flags: &topo.bus_flags,
         gwi_split: &topo.gwi_split,
+        pre_fx_latency: &pre_fx_latency,
         buffer_frames,
     };
     // ---- path latency の依存辺の post-order = 実行順 (循環はここで弾く) ----

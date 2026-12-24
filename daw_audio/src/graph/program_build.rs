@@ -3,13 +3,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use common::model::{Device, TapPoint, TapSource, after_instrument_index};
+use common::model::{Device, TapPoint, TapSource, after_instrument_index, pre_fx_index};
 use common::protocol::RenderScope;
 
 use super::compile::DeviceLatencies;
 use super::delay_line::DelayLine;
 use super::native::NativeScratch;
-use super::program::{ChainOp, ChainProgram, ChainScratch, MixScratch, ParallelScratch};
+use super::program::{ChainOp, ChainProgram, ChainScratch, MixScratch, ParallelScratch, Pass1Role};
 use crate::mixer::MAX_FRAMES;
 
 /// chain の tap 点ごとの **track chain 起点からの相対 latency** (samples)。
@@ -29,6 +29,10 @@ pub struct BuiltProgram {
     pub program: ChainProgram,
     /// この device 列全体の latency (= 旧 `chain_latency`)。
     pub latency: u32,
+    /// 列の頭から Pre-FX の点 (`ChainProgram::pre_fx_op`) までの latency。
+    pub pre_fx_latency: u32,
+    /// 列の頭から pass 1 の終わり (`ChainProgram::pass1_end`) までの latency。
+    pass1_latency: u32,
     /// chain id → tap 点別 latency。
     pub chain_latency: HashMap<u64, ChainLatency>,
     /// chain id → slot 情報 (tap の `BufRef` 解決用)。
@@ -36,6 +40,25 @@ pub struct BuiltProgram {
     /// r.md #129: 内蔵 device id → `ChainProgram::natives` の slot。op が出た device だけが載る
     /// (bypass 中の Parallel の中の native には op も slot も無い) ので、SC の tap を出せるかの判定にも使う。
     pub native_slots: HashMap<u64, u32>,
+}
+
+impl BuiltProgram {
+    /// pass 1 の役割を焼き、Pre-FX の点を役割に合わせる (off-RT)。
+    /// - 入力を受けるバスはノートを受けない = 楽器が鳴らないので、チェーンの頭 (合流した音)。
+    /// - 楽器兼 group は pass 2 の頭 = 子と合流した音 (後ろの楽器はノートを受けない)。main を子へ出す楽器の焼いた音は
+    ///   そこで足すので、その直後。
+    pub fn set_pass1_role(&mut self, role: Pass1Role) {
+        self.program.pass1_role = role;
+        match role {
+            Pass1Role::Bus => (self.program.pre_fx_op, self.pre_fx_latency) = (0, 0),
+            Pass1Role::GroupWithInstrument { .. } => {
+                let head = self.program.pass1_end;
+                let joins = matches!(self.program.ops.get(head), Some(ChainOp::AfterInstrument { .. }));
+                (self.program.pre_fx_op, self.pre_fx_latency) = (head + usize::from(joins), self.pass1_latency);
+            }
+            Pass1Role::Leaf | Pass1Role::Disabled => {}
+        }
+    }
 }
 
 /// chain の program 内の位置。 `output` = r.md #112 `Split` でこの chain が受ける出力番号
@@ -124,12 +147,14 @@ pub fn build_program(
         mix_depth: 0,
     };
     let mut acc = 0u32;
-    let mut pass1_end: Option<usize> = None;
+    let mut pass1_end: Option<(usize, u32)> = None;
     // master はクリップを鳴らさない。
     let after_instrument = after_instrument_index(devices).filter(|_| track_id != common::model::MASTER_TRACK_ID);
     // main を子トラックへ出す楽器は、pass 1 の終わりに自分のバスを空にする。焼いた音はその後 (pass 2) に足す。
     let after_split = split_top.filter(|_| common::model::paraout_main_to_child(devices));
     let after_instrument = after_instrument.map(|at| at.max(after_split.map_or(0, |s| s as usize)));
+    let pre_fx = pre_fx_index(devices);
+    let mut pre_fx_latency = 0;
     for (i, (d, device_scope)) in scoped_devices(devices, scope).enumerate() {
         b.scope = device_scope;
         acc = acc.saturating_add(b.emit_device(d, acc));
@@ -140,11 +165,16 @@ pub fn build_program(
             b.program.after_instrument = Some((vec![0.0; MAX_FRAMES], vec![0.0; MAX_FRAMES]));
         }
         if split_here {
-            pass1_end = Some(if after_split.is_some() { before_op } else { b.program.ops.len() });
+            pass1_end = Some((if after_split.is_some() { before_op } else { b.program.ops.len() }, acc));
+        }
+        if pre_fx == i + 1 {
+            b.program.pre_fx_op = b.program.ops.len();
+            pre_fx_latency = acc;
         }
     }
     let len = program.ops.len();
-    program.pass1_end = pass1_end.unwrap_or(len).min(len);
+    let (pass1_end, pass1_latency) = pass1_end.unwrap_or((len, acc));
+    program.pass1_end = pass1_end.min(len);
     // crossfade の dry 退避は内蔵 device が 1 つでもあるときだけ (op は直列なので 1 組)。
     if !program.natives.is_empty() {
         program.native_dry_l = vec![0.0; MAX_FRAMES];
@@ -157,6 +187,8 @@ pub fn build_program(
     BuiltProgram {
         program,
         latency: acc,
+        pre_fx_latency,
+        pass1_latency,
         chain_latency,
         chain_slots,
         native_slots,
@@ -629,6 +661,30 @@ mod tests {
         };
         assert!(pass1(1));
         assert!(!pass1(0));
+    }
+
+    /// 楽器兼 group の Pre-FX は合流した直後 (pass 2 の頭。main を子へ出すなら、焼いた音を足した後)。後ろに別の楽器が
+    /// 居ても動かない。同じ配線でも子の居ない leaf は楽器の直後のまま。
+    #[test]
+    fn a_group_with_instrument_taps_pre_fx_where_the_children_join() {
+        use common::port_config::PortConfig;
+        let synth_ports = PortConfig { has_note_input: true, has_audio_output: true, ..PortConfig::default() };
+        let synth = |id| Device::Plugin(PluginInstance { id, ..PluginInstance::with_ports("s".into(), PluginFormat::Clap, synth_ports) });
+        let fx = Device::Native(common::model::NativeDevice::new_builtin(common::model::NativeKind::Comp, 30));
+        let lat: DeviceLatencies = [(1, 5), (2, 100)].into();
+        for port in [0usize, 1] {
+            let mut drum = synth(1);
+            let p = drum.as_plugin_mut().unwrap();
+            let route = common::model::AuxOutputRoute { dest_track: 9 };
+            (p.bypassed, p.hybrid_instrument) = (true, true);
+            p.aux_outputs = (0..=port).map(|k| (k == port).then_some(route)).collect();
+            let devices = [drum, fx.clone(), synth(2)];
+            let mut b = build_program(&devices, 7, Some(1), &lat, &HashSet::new(), RenderScope::Mix, 48_000);
+            assert_eq!(b.program.pre_fx_op, b.program.ops.len(), "leaf: 鳴っている楽器の直後");
+            b.set_pass1_role(Pass1Role::GroupWithInstrument { main_to_child: port == 0 });
+            let next = b.program.ops.iter().position(|op| matches!(op, ChainOp::MixBegin { device_id: 30, .. })).unwrap();
+            assert_eq!((b.program.pre_fx_op, b.pre_fx_latency), (next, 0), "port {port}");
+        }
     }
 
     #[test]

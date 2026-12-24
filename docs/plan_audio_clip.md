@@ -59,7 +59,7 @@ Bitwig はすべて時間変化する point 列 (= clip 内 automation 相当)�
 ### 1.4 Clip menu 機能 (採用するもの)
 - **Consolidate (Glue)**: 隣接 clip を merge (= `J` shortcut)
 - **Reverse**: 逆再生 (audio event の `reversed` flag)
-- **Bounce In Place (Pre-FX)** / **Bounce**: 処理結果を新 audio clip に書き出し
+- **Bounce In Place (素材の音)** / **Bounce**: 処理結果を新 audio clip に書き出し
 - **Normalize**: 0 dB 近傍まで gain を持ち上げる (non-destructive、 Phase 3)
 - **Auto-Fade** / **Auto-Crossfade**: 全選択 / 隣接間に短 fade (Phase 2)
 

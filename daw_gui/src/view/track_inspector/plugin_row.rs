@@ -241,7 +241,7 @@ pub(super) fn draw_sidechain_panel(
             }));
         }
         let tap_rect = Rect { x: c.value_x + src_w + FORM_GAP, w: tap_w, ..c.value(y) };
-        // 自 track の入力を key にする port は Pre-FX 固定 (dropdown を出さない)。
+        // 自 track を key にする port は Pre-FX 固定 (dropdown を出さない)。
         if port.source == app.cursor_track_id().map(TapSource::Track) {
             let h = LABEL_FONT * 1.2;
             let r = Rect { x: tap_rect.x + 6.0, y: y + (tap_rect.h - h) * 0.5, h, ..tap_rect };

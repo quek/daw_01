@@ -57,6 +57,8 @@ pub(super) struct TapCtx<'a> {
     pub(super) bus_flags: &'a [bool],
     /// song-track index → group-with-instrument の top-level 分割点 (`Topology::gwi_split`)。
     pub(super) gwi_split: &'a [Option<u32>],
+    /// song-track index → device チェーンの頭から Pre-FX の点までの latency (`BuiltProgram::pre_fx_latency`)。
+    pub(super) pre_fx_latency: &'a [u32],
     /// engine が 1 buffer で処理するフレーム数 (pass 1 の staging lag)。
     pub(super) buffer_frames: u32,
 }
@@ -103,35 +105,25 @@ fn tap_owner_idx(tap: &AudioTap, id_to_idx: &HashMap<u32, u32>, chains: &ChainMa
     }
 }
 
-/// chain source の「所有 track の chain 起点からの相対 latency」 (track source は 0 =
-/// 所有 track の path latency がそのまま)。
-fn tap_chain_rel_latency(tap: &AudioTap, chains: &ChainMap) -> u32 {
-    match tap.source {
-        TapSource::Track(_) => 0,
-        TapSource::Chain(c) => chains.get(&c).map_or(0, |loc| match tap.tap_point {
-            TapPoint::PreFx => loc.lat.parallel_input,
-            TapPoint::PostFx => loc.lat.post_fx,
-            TapPoint::PostFader => loc.lat.post_fader,
-        }),
-    }
-}
-
-/// tap の source 側の絶対 latency (path latency 系): track source は所有 track の
-/// path latency、chain source は所有 track の入力 latency + chain までの相対 latency。
+/// tap の source 側の絶対 latency (path latency 系) = 所有 track の入力 latency + チェーンの頭から tap 点までの latency。
 fn tap_source_latency(
     tap: &AudioTap,
     src_idx: u32,
     path_latency: &[u32],
     track_chain_latency: &[u32],
-    chains: &ChainMap,
+    taps: &TapCtx<'_>,
 ) -> u32 {
-    let src_path = path_latency[src_idx as usize];
-    match tap.source {
-        TapSource::Track(_) => src_path,
-        TapSource::Chain(_) => src_path
-            .saturating_sub(track_chain_latency[src_idx as usize])
-            .saturating_add(tap_chain_rel_latency(tap, chains)),
-    }
+    let i = src_idx as usize;
+    let to_tap = match (tap.source, tap.tap_point) {
+        (TapSource::Track(_), TapPoint::PreFx) => taps.pre_fx_latency[i],
+        (TapSource::Track(_), TapPoint::PostFx | TapPoint::PostFader) => track_chain_latency[i],
+        (TapSource::Chain(c), point) => taps.chains.get(&c).map_or(0, |loc| match point {
+            TapPoint::PreFx => loc.lat.parallel_input,
+            TapPoint::PostFx => loc.lat.post_fx,
+            TapPoint::PostFader => loc.lat.post_fader,
+        }),
+    };
+    path_latency[i].saturating_sub(track_chain_latency[i]).saturating_add(to_tap)
 }
 
 /// r.md #131: 実効的に有効なトラック (`enabled`) と master の chain 上の consumer (無効トラックの consumer は
@@ -283,7 +275,7 @@ pub(super) fn sidechain_input_latency(
                 continue;
             }
             path_of(src_idx, cache);
-            let l = tap_source_latency(&route.tap, src_idx, cache, track_chain_latency, taps.chains)
+            let l = tap_source_latency(&route.tap, src_idx, cache, track_chain_latency, taps)
                 .saturating_add(lag);
             sidechain_input = sidechain_input.max(l);
         }
@@ -327,7 +319,7 @@ pub(super) fn compute_sc_delays(
                 if src_idx == idx {
                     continue;
                 }
-                let l = tap_source_latency(&route.tap, src_idx, path_latency, track_chain_latency, taps.chains);
+                let l = tap_source_latency(&route.tap, src_idx, path_latency, track_chain_latency, taps);
                 match pass {
                     ScPass::Pass1 => pass1 = pass1.max(l.saturating_add(taps.buffer_frames)),
                     ScPass::Pass2 => pass2 = pass2.max(l),

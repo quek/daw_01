@@ -275,7 +275,7 @@ impl Song {
 
     /// device `device_id` の aux 入力 `port` を `source` へ配線する (plugin と native 共通の唯一の口)。
     ///
-    /// - 自トラックを source にできるのは Pre-FX (device チェーンの入力) だけ (他は feedback)。
+    /// - 自トラックを source にできるのは Pre-FX (楽器の直後) だけ (他は feedback)。
     /// - tap 点は既存の配線から引き継ぐ。
     /// - Structural で循環する配線は拒否して false。
     ///

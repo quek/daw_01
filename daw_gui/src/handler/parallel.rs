@@ -616,7 +616,7 @@ impl AppData {
             .collect()
     }
 
-    /// `device_id` の sidechain (aux 入力) の source 候補 = 「—」 + **このトラックの入力 (Pre-FX)** +
+    /// `device_id` の sidechain (aux 入力) の source 候補 = 「—」 + **このトラック (Pre-FX)** +
     /// 他 track + 同 track の Parallel 内 chain。 自 track は Pre-FX だけ (出力側は feedback)。
     ///
     /// r.md #129 (§10.13): 配線すると依存が循環する行き先 (例: 子トラックの Comp から親 group) は
@@ -633,7 +633,7 @@ impl AppData {
             v.insert(
                 1,
                 SidechainSourceChoice {
-                    label: "このトラックの入力 (Pre-FX)".into(),
+                    label: "このトラック (Pre-FX)".into(),
                     source: Some(TapSource::Track(tid)),
                 },
             );
