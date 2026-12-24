@@ -2,7 +2,7 @@
 //!
 //! bindgen は C++ の enum の基底型を MSVC では `int` (`i32`)・gcc / clang では `unsigned int` (`u32`) にする
 //! (`vst3::support::DefaultEnumType`)。一方 SDK の API と構造体は enum ではなく typedef の `int32`
-//! (`MediaType` / `BusDirection` / `BusType` / `ProcessSetup::processMode` / `IBStream::seek` の `mode` …) で
+//! (`MediaType` / `BusDirection` / `ProcessSetup::processMode` / `IBStream::seek` の `mode` …) で
 //! 受け渡すので、enum の定数をそのまま渡すと Linux で型が合わない。値はどれも小さい非負数で、どちらの基底型でも
 //! 同じ値になる。
 
@@ -10,7 +10,7 @@ use vst3::Steinberg::IBStream_::IStreamSeekMode_;
 use vst3::Steinberg::Vst::Event_::EventTypes_;
 use vst3::Steinberg::Vst::ProcessContext_::StatesAndFlags_;
 use vst3::Steinberg::Vst::{
-    BusDirection, BusDirections_, BusType, BusTypes_, MediaType, MediaTypes_, ProcessModes_, SymbolicSampleSizes_,
+    BusDirection, BusDirections_, MediaType, MediaTypes_, ProcessModes_, SymbolicSampleSizes_,
 };
 use vst3::Steinberg::{int32, uint32};
 
@@ -19,8 +19,6 @@ pub const EVENT: MediaType = MediaTypes_::kEvent as MediaType;
 
 pub const INPUT: BusDirection = BusDirections_::kInput as BusDirection;
 pub const OUTPUT: BusDirection = BusDirections_::kOutput as BusDirection;
-
-pub const BUS_AUX: BusType = BusTypes_::kAux as BusType;
 
 /// `ProcessSetup::processMode` / `ProcessData::processMode`。
 pub const PROCESS_REALTIME: int32 = ProcessModes_::kRealtime as int32;

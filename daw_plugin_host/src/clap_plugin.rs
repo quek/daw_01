@@ -51,8 +51,7 @@ use common::protocol::RenderMode;
 use crate::audio_thread::as_audio_thread;
 use crate::clap_host::Host;
 use crate::clap_ports::{
-    GetExtFn, query_aux_input_channels, query_aux_output_channels, query_output_channel_count,
-    query_port_channel_count,
+    GetExtFn, query_extra_port_channels, query_output_channel_count, query_port_channel_count,
 };
 use crate::module_cache::{ClapModule, ModuleCache};
 use crate::plugin_instance::{
@@ -335,7 +334,8 @@ impl AudioProcessorHalf for ClapAudioHalf {
         // Assemble the clap_audio_buffer arrays — main port first, then aux
         // ports (pre-allocated Vec reuse; no RT alloc).
         self.process_input_bufs.clear();
-        if self.input_channels > 0 {
+        // 後続の port があれば 0ch の先頭も渡す (添字 = 宣言順を保つ)。
+        if self.input_channels > 0 || !self.aux_input_channels.is_empty() {
             self.process_input_bufs.push(clap_audio_buffer {
                 data32: self.input_ptrs.as_mut_ptr(),
                 data64: std::ptr::null_mut(),
@@ -354,7 +354,8 @@ impl AudioProcessorHalf for ClapAudioHalf {
             });
         }
         self.process_output_bufs.clear();
-        if self.output_channels > 0 {
+        // 後続の port があれば 0ch の先頭も渡す (添字 = 宣言順を保つ)。
+        if self.output_channels > 0 || !self.aux_output_channels.is_empty() {
             self.process_output_bufs.push(clap_audio_buffer {
                 data32: self.output_ptrs.as_mut_ptr(),
                 data64: std::ptr::null_mut(),
@@ -689,8 +690,8 @@ impl ClapPlugin {
         log_note_ports(plugin_ptr, get_ext);
         let input_channels = query_port_channel_count(plugin_ptr, get_ext, true);
         let output_channels = query_output_channel_count(plugin_ptr, get_ext);
-        let aux_input_channels = query_aux_input_channels(plugin_ptr, get_ext);
-        let aux_output_channels = query_aux_output_channels(plugin_ptr, get_ext);
+        let aux_input_channels = query_extra_port_channels(plugin_ptr, get_ext, true);
+        let aux_output_channels = query_extra_port_channels(plugin_ptr, get_ext, false);
         tracing::info!(
             input_channels,
             output_channels,

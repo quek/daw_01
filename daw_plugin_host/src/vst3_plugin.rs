@@ -244,7 +244,8 @@ impl AudioProcessorHalf for Vst3AudioHalf {
 
         // --- Assemble AudioBusBuffers (main + aux inputs / main + extras).
         self.process_input_bufs.clear();
-        if self.input_channels > 0 {
+        // 後続の port があれば 0ch の先頭も渡す (添字 = 宣言順を保つ)。
+        if self.input_channels > 0 || !self.aux_input_channels.is_empty() {
             self.process_input_bufs.push(AudioBusBuffers {
                 numChannels: self.input_channels as i32,
                 silenceFlags: 0,
@@ -263,7 +264,8 @@ impl AudioProcessorHalf for Vst3AudioHalf {
             });
         }
         self.process_output_bufs.clear();
-        if self.output_channels > 0 {
+        // 後続の port があれば 0ch の先頭も渡す (添字 = 宣言順を保つ)。
+        if self.output_channels > 0 || !self.extra_output_channels.is_empty() {
             self.process_output_bufs.push(AudioBusBuffers {
                 numChannels: self.output_channels as i32,
                 silenceFlags: 0,
@@ -649,8 +651,8 @@ impl Vst3Plugin {
 
         let input_channels = main_audio_bus_channel_count(&component, vst3_enums::INPUT);
         let output_channels = main_audio_bus_channel_count(&component, vst3_enums::OUTPUT);
-        let aux_input_channels = aux_input_bus_channels(&component);
-        let extra_output_channels = output_bus_extra_channels(&component);
+        let aux_input_channels = extra_bus_channels(&component, vst3_enums::INPUT);
+        let extra_output_channels = extra_bus_channels(&component, vst3_enums::OUTPUT);
         tracing::info!(
             input_channels,
             output_channels,
@@ -827,36 +829,6 @@ fn arrangement_for_bus(
     }
 }
 
-/// PR4 sidechain: enumerate `kAux` input buses' channel counts.
-fn aux_input_bus_channels(component: &ComPtr<IComponent>) -> Vec<u32> {
-    use vst3::Steinberg::Vst::BusInfo;
-    let count = unsafe { component.getBusCount(vst3_enums::AUDIO, vst3_enums::INPUT) };
-    let mut aux: Vec<u32> = Vec::new();
-    for i in 0..count {
-        let mut info: BusInfo = unsafe { std::mem::zeroed() };
-        let res = unsafe {
-            component.getBusInfo(vst3_enums::AUDIO, vst3_enums::INPUT, i, &mut info)
-        };
-        if res != vst3::Steinberg::kResultOk {
-            continue;
-        }
-        if info.busType == vst3_enums::BUS_AUX {
-            if aux.len() >= common::process_data::MAX_AUX_IN {
-                tracing::warn!(
-                    bus_index = i,
-                    cap = common::process_data::MAX_AUX_IN,
-                    "VST3 plugin declared more aux input buses than the host caps to"
-                );
-                break;
-            }
-            let ch = (info.channelCount.max(0) as u32)
-                .min(common::process_data::MAX_CHANNELS as u32);
-            aux.push(ch);
-        }
-    }
-    aux
-}
-
 /// `busType == Main` の最初の audio bus の channel count を返す。
 fn main_audio_bus_channel_count(
     component: &ComPtr<IComponent>,
@@ -888,15 +860,16 @@ fn main_audio_bus_channel_count(
     }
 }
 
-/// Channel counts of every output bus *after* index 0.
-fn output_bus_extra_channels(component: &ComPtr<IComponent>) -> Vec<u32> {
+/// Channel counts of every audio bus in `dir` *after* index 0. `numInputs` / `numOutputs` は
+/// 宣言された bus の総数と一致させるので、host が配線できる数で切り詰めない (余りは無音 / 捨てる)。
+fn extra_bus_channels(component: &ComPtr<IComponent>, dir: BusDirection) -> Vec<u32> {
     use vst3::Steinberg::Vst::BusInfo;
-    let count = unsafe { component.getBusCount(vst3_enums::AUDIO, vst3_enums::OUTPUT) };
+    let count = unsafe { component.getBusCount(vst3_enums::AUDIO, dir) };
     let mut extra: Vec<u32> = Vec::new();
     for i in 1..count {
         let mut info: BusInfo = unsafe { std::mem::zeroed() };
         let res = unsafe {
-            component.getBusInfo(vst3_enums::AUDIO, vst3_enums::OUTPUT, i, &mut info)
+            component.getBusInfo(vst3_enums::AUDIO, dir, i, &mut info)
         };
         extra.push(if res == kResultOk { info.channelCount.max(0) as u32 } else { 0 });
     }

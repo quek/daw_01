@@ -1,10 +1,10 @@
 //! CLAP `audio-ports` 拡張への問い合わせ (main / aux の channel 数)。`clap_plugin.rs` から機械的に切り出した
-//! (挙動は元と同一、サイズ budget = 不変条件 9)。
+//! (サイズ budget = 不変条件 9)。
 
 use std::ffi::{c_char, c_void};
 
 use clap_sys::ext::audio_ports::{
-    CLAP_AUDIO_PORT_IS_MAIN, CLAP_EXT_AUDIO_PORTS, clap_audio_port_info, clap_plugin_audio_ports,
+    CLAP_EXT_AUDIO_PORTS, clap_audio_port_info, clap_plugin_audio_ports,
 };
 use clap_sys::plugin::clap_plugin;
 
@@ -15,83 +15,38 @@ pub(crate) fn query_output_channel_count(plugin: *const clap_plugin, get_ext: Ge
     query_port_channel_count(plugin, get_ext, false)
 }
 
-/// PR4 sidechain: enumerate the plugin's `is_main=false` input ports and
-/// return their channel counts in declaration order (capped at MAX_AUX_IN).
-pub(crate) fn query_aux_input_channels(plugin: *const clap_plugin, get_ext: GetExtFn) -> Vec<u32> {
+/// 先頭 (= main として扱う port 0) より後ろの全 port の channel 数を、宣言順で返す。
+///
+/// **件数も channel 数も切り詰めない**: `clap_process.audio_inputs` / `audio_outputs` は
+/// `clap_plugin_audio_ports->count()` と同じ個数で、添字が `get()` に対応しなければならない
+/// (`clap/process.h`)。減らすと、個数を見ない plugin が範囲外を読む。host が配線できる数
+/// (`MAX_AUX_IN` / `MAX_AUX_OUT`) を超えた入力は無音、出力は捨てる。
+pub(crate) fn query_extra_port_channels(
+    plugin: *const clap_plugin,
+    get_ext: GetExtFn,
+    is_input: bool,
+) -> Vec<u32> {
     let ext_ptr =
         unsafe { get_ext(plugin, CLAP_EXT_AUDIO_PORTS.as_ptr()) } as *const clap_plugin_audio_ports;
     if ext_ptr.is_null() {
         return Vec::new();
     }
     let ext = unsafe { &*ext_ptr };
-    let Some(count_fn) = ext.count else {
+    let (Some(count_fn), Some(get)) = (ext.count, ext.get) else {
         return Vec::new();
     };
-    let Some(get) = ext.get else {
-        return Vec::new();
-    };
-    let port_count = unsafe { count_fn(plugin, true) };
-    let mut aux: Vec<u32> = Vec::new();
-    for i in 0..port_count {
-        let mut info = std::mem::MaybeUninit::<clap_audio_port_info>::zeroed();
-        let ok = unsafe { get(plugin, i, true, info.as_mut_ptr()) };
-        if !ok {
-            continue;
-        }
-        let info = unsafe { info.assume_init() };
-        if info.flags & CLAP_AUDIO_PORT_IS_MAIN == 0 {
-            if aux.len() >= common::process_data::MAX_AUX_IN {
-                tracing::warn!(
-                    port_index = i,
-                    cap = common::process_data::MAX_AUX_IN,
-                    "plugin declared more aux input ports than the host caps to"
-                );
-                break;
+    let port_count = unsafe { count_fn(plugin, is_input) };
+    (1..port_count)
+        .map(|i| {
+            let mut info = std::mem::MaybeUninit::<clap_audio_port_info>::zeroed();
+            // 取れない port も飛ばさない (以降の添字がずれる)。
+            if unsafe { get(plugin, i, is_input, info.as_mut_ptr()) } {
+                unsafe { info.assume_init() }.channel_count
+            } else {
+                0
             }
-            // shmem aux buffer は MAX_CHANNELS plane しか持たないので clamp。
-            aux.push(info.channel_count.min(common::process_data::MAX_CHANNELS as u32));
-        }
-    }
-    aux
-}
-
-/// パラアウト: enumerate the plugin's `is_main=false` **output** ports
-/// (capped at MAX_AUX_OUT). Symmetric to `query_aux_input_channels`.
-pub(crate) fn query_aux_output_channels(plugin: *const clap_plugin, get_ext: GetExtFn) -> Vec<u32> {
-    let ext_ptr =
-        unsafe { get_ext(plugin, CLAP_EXT_AUDIO_PORTS.as_ptr()) } as *const clap_plugin_audio_ports;
-    if ext_ptr.is_null() {
-        return Vec::new();
-    }
-    let ext = unsafe { &*ext_ptr };
-    let Some(count_fn) = ext.count else {
-        return Vec::new();
-    };
-    let Some(get) = ext.get else {
-        return Vec::new();
-    };
-    let port_count = unsafe { count_fn(plugin, false) };
-    let mut aux: Vec<u32> = Vec::new();
-    for i in 0..port_count {
-        let mut info = std::mem::MaybeUninit::<clap_audio_port_info>::zeroed();
-        let ok = unsafe { get(plugin, i, false, info.as_mut_ptr()) };
-        if !ok {
-            continue;
-        }
-        let info = unsafe { info.assume_init() };
-        if info.flags & CLAP_AUDIO_PORT_IS_MAIN == 0 {
-            if aux.len() >= common::process_data::MAX_AUX_OUT {
-                tracing::warn!(
-                    port_index = i,
-                    cap = common::process_data::MAX_AUX_OUT,
-                    "plugin declared more aux output ports than the host caps to"
-                );
-                break;
-            }
-            aux.push(info.channel_count.min(common::process_data::MAX_CHANNELS as u32));
-        }
-    }
-    aux
+        })
+        .collect()
 }
 
 /// Queries the plugin's first audio port in the given direction. Returns `0`
@@ -125,4 +80,29 @@ pub(crate) fn query_port_channel_count(
         return if is_input { 0 } else { 2 };
     }
     unsafe { info.assume_init() }.channel_count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// VCV Rack と同じ形: 入力 8 port。5 番目だけ `get` に失敗し、最後は 4ch。
+    unsafe extern "C" fn count(_: *const clap_plugin, _: bool) -> u32 {
+        8
+    }
+    unsafe extern "C" fn get(_: *const clap_plugin, i: u32, _: bool, info: *mut clap_audio_port_info) -> bool {
+        unsafe { (*info).channel_count = if i == 7 { 4 } else { 2 } };
+        i != 5
+    }
+    static PORTS: clap_plugin_audio_ports = clap_plugin_audio_ports { count: Some(count), get: Some(get) };
+    unsafe extern "C" fn get_ext(_: *const clap_plugin, _: *const c_char) -> *const c_void {
+        std::ptr::from_ref(&PORTS).cast()
+    }
+
+    #[test]
+    fn every_declared_port_after_the_first_is_kept_in_order() {
+        let ports = query_extra_port_channels(std::ptr::null(), get_ext, true);
+        assert_eq!(ports, [2, 2, 2, 2, 0, 2, 4]);
+        assert!(ports.len() > common::process_data::MAX_AUX_IN);
+    }
 }

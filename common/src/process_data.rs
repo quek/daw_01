@@ -41,13 +41,13 @@ pub const MAX_RT_EVENT_BUFFER: usize = MAX_EVENTS + MAX_PARAM_MODS;
 /// the host reserves shmem for. 1 covers the typical "single sidechain
 /// trigger" use case (compressor / gate / ducker); we allocate one
 /// extra slot (= 2) to leave room for plugins that expose 2 separate
-/// keying inputs without a host upgrade.
+/// keying inputs without a host upgrade. Further declared ports are fed silence.
 pub const MAX_AUX_IN: usize = 2;
 /// パラアウト (`docs/plan_paraout.md`): how many `is_main=false` aux **output**
 /// ports per plugin the host reserves shmem for. 16 covers a full multi-out
 /// drum instrument (MeldaProduction MDrummer = main + 15 stereo part buses;
 /// VCV Rack; Battery / Geist); plugins that declare more have the extras
-/// ignored (the host warns at load). Symmetric to `MAX_AUX_IN`. Cost:
+/// discarded (the plugin still gets every declared port). Symmetric to `MAX_AUX_IN`. Cost:
 /// `16 * 2ch * 1024f * 4B = 128 KB`/plugin (妥当)。 Bumping this is an ABI
 /// break (shmem layout) → `make build` (3 exe を揃える)。
 pub const MAX_AUX_OUT: usize = 16;
