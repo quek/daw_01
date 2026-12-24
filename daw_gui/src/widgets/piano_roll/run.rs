@@ -270,14 +270,12 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             && vel_h > 0.0
             && ui.widget_state::<PianoRollState>(wid).note_drag.is_none()
             && let Some(at) = pointer.pos.filter(|&(px, py)| lane.outer().contains(px, py))
-            && let Some(session) = lane.press(visible, notes, selected, view, style, at, IdStamp::of(app, &shown))
+            && let Some(mut session) = lane.press(visible, notes, selected, view, style, at, IdStamp::of(app, &shown))
         {
-            // ダブルクリックは既定値に戻すだけで、drag は始めない。
-            if ui.take_double_click_press_in_rect(lane.outer()).is_some() {
-                lane.reset(ui, &session);
-            } else {
-                ui.widget_state::<PianoRollState>(wid).lane_drag = Some(session);
-            }
+            let double = ui.take_double_click_press_in_rect(lane.outer()).is_some();
+            let state: &mut PianoRollState = ui.widget_state(wid);
+            session.reset = std::mem::take(&mut state.lane_clicked) && double;
+            state.lane_drag = Some(session);
         }
 
         // ----- drag continue (描画用 delta を計算) + release 検出 -----
@@ -743,7 +741,6 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             response.hovered_zone = Some(hover_kind);
         }
         response.dragging = drag_session.as_ref().map(|nd| nd.kind);
-        response.lane_dragging = lane_drag_session.is_some();
         // 作成 session 中は creating=true (caller の wheel 無効化用)。
         response.creating = note_create_session.is_some();
         // (M14 Phase 84 / daw_01 #055) 鍵盤レーン press 中の pitch を held-value で返す。
@@ -1217,7 +1214,9 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         });
         chord_strip::draw(app, ui, chord_lane, kbd.x, view);
         lane::draw_switch(ui, lane_switch, lane.kind);
-        lane.draw_readout(ui, lane_drag_session.as_ref(), style.velocity_head_radius_px);
+        // 離したフレームには出さない (click は Edit を積まず、次のフレームが来るまで画面に残る)。
+        let held = lane_drag_session.as_ref().filter(|_| !pointer.primary_just_released);
+        lane.draw_readout(ui, held, style.velocity_head_radius_px, area);
 
         // ----- shortcut: Insert (note 追加) / Delete (selected 削除) -----
         // M14 Phase 59: editing_mode 中は global shortcut が typing_focus で抑制される
@@ -1453,6 +1452,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // pointer.pos を press 位置に巻き戻す対策)。 3px 未満は no-op。
         if let Some(d) = lane_drag_release {
             lane.release(ui, &d, style.velocity_head_radius_px);
+            ui.widget_state::<PianoRollState>(wid).lane_clicked = d.is_click();
         }
 
         // ----- note_create release → Add 発行 (作成 + 長さ確定を 1 undo step に) -----

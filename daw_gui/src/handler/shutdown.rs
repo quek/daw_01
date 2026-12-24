@@ -144,14 +144,20 @@ impl AppData {
         self.close_transient_ui();
     }
 
-    /// 終了に入るときに畳む一時 UI。ここに挙げ忘れても **数秒だけ古いパネルが
-    /// 見えるだけ** (操作は `handle_event` の gate が全部落とす) なので、
-    /// 「列挙漏れ = 永久ロック」の失敗モードにはならない。
-    pub(crate) fn close_transient_ui(&mut self) {
+    /// 文字を打つ picker / dialog を畳む。未保存の確認を出すときにも呼ぶ — 開いたままだと入力欄が
+    /// フォーカスを持ち続け、確認の Y / N がそこへ文字として入る。
+    pub(crate) fn close_pickers(&mut self) {
         self.ui_ephemeral.is_plugin_picker_open = false;
         self.ui_ephemeral.font_picker_target = None;
         self.ui_ephemeral.track_preset_dialog = None;
         self.cur.peph.send_picker = None;
+    }
+
+    /// 終了に入るときに畳む一時 UI。ここに挙げ忘れても **数秒だけ古いパネルが
+    /// 見えるだけ** (操作は `handle_event` の gate が全部落とす) なので、
+    /// 「列挙漏れ = 永久ロック」の失敗モードにはならない。
+    pub(crate) fn close_transient_ui(&mut self) {
+        self.close_pickers();
         self.ui_ephemeral.export_range_picker = None;
         self.ui_ephemeral.show_recovery_modal = false;
         self.ui_prefs.is_help_open = false;

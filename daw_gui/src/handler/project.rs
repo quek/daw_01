@@ -1141,6 +1141,7 @@ impl AppData {
             // 待ち行列の再評価 (`advance_state_queue`) は背景タブ宛の応答からも来る。待っている間に別のタブへ
             // 切り替えられていても、聞くのはこのタブのこと。
             self.activate_visited_tab();
+            self.close_pickers();
             self.ui_ephemeral.dirty_guard = Some(action);
         } else {
             self.perform_guard_action(action);

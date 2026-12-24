@@ -1,15 +1,12 @@
-//! 未保存変更がある状態で「現在のプロジェクトを破棄する操作」 (= 終了 / New /
-//! Open / Open Recent) を行おうとしたときの確認モーダル。
-//! ふつうの DAW (Ableton / Bitwig / Logic 等) と同じく「保存して続行 /
-//! 保存せず続行 / キャンセル」 の 3 択をユーザーに選ばせる。
+//! 未保存変更があるタブを閉じる / アプリを終了するときの確認モーダル。
+//! ふつうの DAW (Ableton / Bitwig / Logic 等) と同じく「保存して閉じる (終了) /
+//! 保存せず閉じる (終了) / キャンセル」 の 3 択をユーザーに選ばせる。
 //!
-//! 旧 `close_confirm_modal` (終了専用) を一般化し、 `AppData::dirty_guard`
-//! (`Option<DirtyGuardAction>`) が `Some` の間モーダルを出す。 終了
-//! (`Quit`) のときは文言が「終了」、 New / Open のときは「続行」 になる。
+//! `AppData::dirty_guard` (`Option<DirtyGuardAction>`) が `Some` の間モーダルを出す。
 //!
 //! `Ui::modal` + `button_at_clicked` パターン (recovery_modal と同形)。
 //! Esc / 外クリック / ✕ ボタンはすべて `DirtyGuardCancel` を発火し、
-//! 操作を取りやめる。 Y = 保存して続行、 N = 保存せず続行 (キーは `shortcuts::SHORTCUTS` が正本)。
+//! 操作を取りやめる。 Y = 保存する、 N = 保存しない (キーは `shortcuts::SHORTCUTS` が正本)。
 
 use daw_ui_core::{Edit, ModalStyle, Ui};
 use daw_ui_platform::PhysicalSize;

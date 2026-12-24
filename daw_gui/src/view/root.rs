@@ -219,8 +219,7 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     // app.ui_ephemeral.show_recovery_modal を internal で監視するため常時呼び。
     recovery_modal::draw(app, ui, screen);
 
-    // Modal: 未保存変更ありで「プロジェクトを破棄する操作」 (終了 / New /
-    // Open / Open Recent) をしようとしたときの「保存して続行 / 保存せず続行 /
+    // Modal: 未保存変更のあるタブを閉じる / 終了するときの「保存する / 保存しない /
     // キャンセル」 確認。 app.ui_ephemeral.dirty_guard を監視。
     dirty_guard_modal::draw(app, ui, screen);
 

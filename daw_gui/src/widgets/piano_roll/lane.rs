@@ -13,7 +13,7 @@ use daw_ui_core::ToggleButtonStyle;
 
 use super::*;
 use crate::app::{AppData, AppEvent, ClipKey};
-use crate::view::automation_value_input::draw_value_chip;
+use crate::view::value_chip;
 
 /// 下段レーン 1 フレーム分: 何を見せるか (`kind`) と、描く / 掴む矩形 (`area`、レイアウト SSoT は `view_build`)。
 #[derive(Clone, Copy, Debug)]
@@ -37,6 +37,9 @@ pub(super) struct LaneDragSession {
     anchor_values: Vec<(NoteId, u8)>,
     /// 押した柱のノートの、押した時点の値 (動かし始めるまで現値の表示に出す)。
     grabbed_value: u8,
+    /// ダブルクリックの 2 度目の press か。`true` なら pointer によらず既定値にする (確定は drag と同じ release、
+    /// Esc で捨てるのも同じ)。
+    pub(super) reset: bool,
     /// 押した位置 (screen px)。短い click の判定の基準。
     pub(super) anchor_mouse: (f32, f32),
     /// drag 中の最終 pointer 位置 (winit が release frame で pos を press 位置へ巻き戻す対策、note drag と同じ)。
@@ -44,9 +47,10 @@ pub(super) struct LaneDragSession {
 }
 
 impl LaneDragSession {
-    /// 3px 以上動かしたか。未満は click として値を変えない (preview も確定も同じ判定)。
-    fn moved(&self) -> bool {
-        (self.last_mouse.0 - self.anchor_mouse.0).abs() + (self.last_mouse.1 - self.anchor_mouse.1).abs() >= 3.0
+    /// 動かしたのが 3px 未満 = 値を変えない click。
+    pub(super) fn is_click(&self) -> bool {
+        let (dx, dy) = (self.last_mouse.0 - self.anchor_mouse.0, self.last_mouse.1 - self.anchor_mouse.1);
+        !self.reset && dx.abs() + dy.abs() < 3.0
     }
 }
 
@@ -145,7 +149,9 @@ impl NoteLane {
         let mut head: Option<(f32, bool, NoteId)> = None;
         for n in visible.iter().filter(|n| !n.style.locked) {
             let Some(value) = self.value(n) else { continue };
-            if (cx - self.stem_x(n, view)).abs() > half_w {
+            let x = self.stem_x(n, view);
+            // 左へスクロールアウトして頭が見えない柱は掴まない。
+            if (cx - x).abs() > half_w || x + head_r < self.outer().x {
                 continue;
             }
             hit = Some(n.id);
@@ -197,6 +203,7 @@ impl NoteLane {
             kind: self.kind,
             anchor_values,
             grabbed_value,
+            reset: false,
             anchor_mouse: at,
             last_mouse: at,
         })
@@ -208,41 +215,38 @@ impl NoteLane {
         Self { kind: d.kind, ..self }
     }
 
-    /// drag 中の preview: 押したときの種類、target、pointer.y の値。動かし始めるまで (= 離しても値が
-    /// 変わらない間) は `None`。
-    pub(super) fn preview(self, d: &LaneDragSession, head_r: f32) -> Option<(PianoRollLane, Vec<NoteId>, u8)> {
-        let ids = d.anchor_values.iter().map(|&(id, _)| id).collect();
-        d.moved().then(|| (d.kind, ids, self.pressed(d).value_from_y(d.last_mouse.1, head_r)))
+    /// いま離したら確定する値。`None` = 値を変えない (click)。preview / 読み値 / 確定はどれもここから引く。
+    fn dragged_value(self, d: &LaneDragSession, head_r: f32) -> Option<u8> {
+        let lane = self.pressed(d);
+        if d.reset {
+            return Some(lane.default_value());
+        }
+        (!d.is_click()).then(|| lane.value_from_y(d.last_mouse.1, head_r))
     }
 
-    /// 掴んでいる間、値をカーソルのそばに出す。
-    pub(super) fn draw_readout(self, ui: &mut Ui<'_, AppData>, d: Option<&LaneDragSession>, head_r: f32) {
+    /// drag 中の preview: 押したときの種類、target、値。
+    pub(super) fn preview(self, d: &LaneDragSession, head_r: f32) -> Option<(PianoRollLane, Vec<NoteId>, u8)> {
+        let v = self.dragged_value(d, head_r)?;
+        Some((d.kind, d.anchor_values.iter().map(|&(id, _)| id).collect(), v))
+    }
+
+    /// 掴んでいる間、値をカーソルのそば (`pane` の中) に出す。
+    pub(super) fn draw_readout(self, ui: &mut Ui<'_, AppData>, d: Option<&LaneDragSession>, head_r: f32, pane: Rect) {
         let Some(d) = d else { return };
-        let v = if d.moved() { self.pressed(d).value_from_y(d.last_mouse.1, head_r) } else { d.grabbed_value };
+        let v = self.dragged_value(d, head_r).unwrap_or(d.grabbed_value);
         let text = match d.kind {
             PianoRollLane::Velocity => v.to_string(),
             PianoRollLane::Probability => format!("{v}%"),
         };
         // レーンの上下を越えて引いても、値の付いている高さに留める。
         let y = d.last_mouse.1.clamp(self.area.y, self.area.y + self.area.h);
-        draw_value_chip(ui, "pr_lane_drag_readout", &text, (d.last_mouse.0, y), 0.0);
+        value_chip::draw(ui, "pr_lane_drag_readout", &text, (d.last_mouse.0, y), pane);
     }
 
-    /// release: 3px 以上動かしていれば、押したときと値が変わった target を 1 batch で確定する
-    /// (`SetNoteLaneValues`、1 drag = 1 Undo step)。3px 未満は誤操作として何もしない。
+    /// release: 押したときと値が変わった target を 1 batch で確定する (`SetNoteLaneValues`、1 drag = 1 Undo
+    /// step)。click は何もしない。
     pub(super) fn release(self, ui: &mut Ui<'_, AppData>, d: &LaneDragSession, head_r: f32) {
-        if d.moved() {
-            Self::commit(ui, d, self.pressed(d).value_from_y(d.last_mouse.1, head_r));
-        }
-    }
-
-    /// ダブルクリック: drag と同じ target を既定値に戻す (フェーダーと同じ操作、1 Undo step)。
-    pub(super) fn reset(self, ui: &mut Ui<'_, AppData>, d: &LaneDragSession) {
-        Self::commit(ui, d, self.pressed(d).default_value());
-    }
-
-    /// target のうち、押したときと値が変わるものを `v` にする。
-    fn commit(ui: &mut Ui<'_, AppData>, d: &LaneDragSession, v: u8) {
+        let Some(v) = self.dragged_value(d, head_r) else { return };
         let values: Vec<(NoteId, u8)> =
             d.anchor_values.iter().filter(|&&(_, anchor)| anchor != v).map(|&(id, _)| (id, v)).collect();
         if values.is_empty() {
@@ -355,8 +359,10 @@ pub(super) fn draw_switch(ui: &mut Ui<'_, AppData>, rect: Option<Rect>, current:
     }
 }
 
-/// レーンの左に空ける余白 (px): 表示の先頭のノートの頭の半径 (`velocity_head_radius_px`) + 1。
-const HEAD_MARGIN: f32 = 5.0;
+/// ロリポップの頭 (丸) の半径 (px、`PianoRollStyle::velocity_head_radius_px` の値)。
+pub(super) const HEAD_RADIUS: f32 = 4.0;
+/// レーンの左に空ける余白 (px)。表示の先頭のノートの頭がはみ出す分 + 1。
+const HEAD_MARGIN: f32 = HEAD_RADIUS + 1.0;
 /// 切り替えの 2 つのボタンの間隔 (px)。
 const SWITCH_GAP: f32 = 4.0;
 /// 切り替えをガターに置くときの内側の余白 (px)。

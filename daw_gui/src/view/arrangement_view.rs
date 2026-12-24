@@ -422,7 +422,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             &target,
             drag.value_norm,
             drag.cursor,
-            area.y,
+            area,
         );
     }
 

@@ -88,6 +88,7 @@ pub mod track_picker;
 pub mod track_preset_dialog;
 pub mod transport;
 mod transport_chord;
+pub(crate) mod value_chip;
 pub mod voicevox_overlay;
 
 /// 右クリックメニューの排他選択項目に ✓ を付けたラベルを作る

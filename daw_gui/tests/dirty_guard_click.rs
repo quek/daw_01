@@ -26,15 +26,6 @@ use daw_ui_renderer::Scene;
 const W: u32 = 1400;
 const H: u32 = 900;
 
-// `view::dirty_guard_modal` のレイアウト定数のミラー (panel は画面中央)。
-const PANEL_W: f32 = 460.0;
-const PANEL_H: f32 = 176.0;
-const PAD: f32 = 16.0;
-const BTN_H: f32 = 28.0;
-const BTN_ANSWER_W: f32 = 152.0;
-const BTN_CANCEL_W: f32 = 108.0;
-const BTN_GAP: f32 = 8.0;
-
 fn build_app() -> (AppData, UnboundedReceiver<AudioCommand>, UnboundedReceiver<PluginCommand>) {
     let (audio_tx, audio_rx) = mpsc::unbounded_channel();
     let (plugin_tx, plugin_rx) = mpsc::unbounded_channel();
@@ -54,17 +45,21 @@ fn build_app() -> (AppData, UnboundedReceiver<AudioCommand>, UnboundedReceiver<P
     (app, audio_rx, plugin_rx)
 }
 
-fn frame(host: &mut UiHost<AppData>, app: &mut AppData, p: PointerFrame) {
+fn frame(host: &mut UiHost<AppData>, app: &mut AppData, input: FrameInput) -> Scene {
     let mut scene = Scene::new();
     let screen = PhysicalSize { width: W, height: H };
-    let input = FrameInput { pointer: p, ..FrameInput::default() };
     host.frame(app, &mut scene, screen, input, |app, ui| {
         daw_gui::view::root::build_root(app, ui, screen);
     });
+    scene
+}
+
+fn frame_pointer(host: &mut UiHost<AppData>, app: &mut AppData, pointer: PointerFrame) {
+    frame(host, app, FrameInput { pointer, ..FrameInput::default() });
 }
 
 fn click(host: &mut UiHost<AppData>, app: &mut AppData, x: f32, y: f32) {
-    frame(
+    frame_pointer(
         host,
         app,
         PointerFrame {
@@ -74,7 +69,7 @@ fn click(host: &mut UiHost<AppData>, app: &mut AppData, x: f32, y: f32) {
             ..PointerFrame::default()
         },
     );
-    frame(
+    frame_pointer(
         host,
         app,
         PointerFrame {
@@ -84,17 +79,13 @@ fn click(host: &mut UiHost<AppData>, app: &mut AppData, x: f32, y: f32) {
         },
     );
     // release で積んだ edit を反映させる idle frame。
-    frame(host, app, PointerFrame { pos: Some((x, y)), ..PointerFrame::default() });
+    frame_pointer(host, app, PointerFrame { pos: Some((x, y)), ..PointerFrame::default() });
 }
 
-/// 「保存せず終了」ボタンの中心。
-fn discard_button_center() -> (f32, f32) {
-    let panel_x = ((W as f32) - PANEL_W) * 0.5;
-    let panel_y = ((H as f32) - PANEL_H) * 0.5;
-    let btn_y = panel_y + PANEL_H - PAD - BTN_H;
-    let cancel_x = panel_x + PANEL_W - PAD - BTN_CANCEL_W;
-    let discard_x = cancel_x - BTN_GAP - BTN_ANSWER_W;
-    (discard_x + BTN_ANSWER_W * 0.5, btn_y + BTN_H * 0.5)
+/// 「保存せず終了」ボタンの文字の上の 1 点。
+fn discard_button(scene: &Scene) -> (f32, f32) {
+    let label = scene.iter_glyphs().chain(scene.iter_popup_glyphs()).find(|g| g.text.starts_with("保存せず終了")).expect("ボタンの文字");
+    (label.left + label.font_size, label.top + label.font_size * 0.5)
 }
 
 #[test]
@@ -118,8 +109,8 @@ fn 保存せず終了を押すと次の未保存タブの確認が続けて出�
     );
 
     // モーダルを 1 フレーム描いてから、実際にボタンを click する。
-    frame(&mut host, &mut app, PointerFrame::default());
-    let (x, y) = discard_button_center();
+    let scene = frame(&mut host, &mut app, FrameInput::default());
+    let (x, y) = discard_button(&scene);
     click(&mut host, &mut app, x, y);
 
     assert_eq!(app.pk(), b, "次の未保存タブへ進む");
@@ -132,7 +123,7 @@ fn 保存せず終了を押すと次の未保存タブの確認が続けて出�
     assert!(!app.tab(a).unwrap().song_doc.is_dirty(), "答えたタブはもう聞かれない");
 
     // 2 つ目も「保存せず終了」→ 残りは clean なので終了シーケンスへ入る。
-    frame(&mut host, &mut app, PointerFrame::default());
+    frame(&mut host, &mut app, FrameInput::default());
     click(&mut host, &mut app, x, y);
 
     assert!(app.ui_ephemeral.dirty_guard.is_none(), "確認は残らない");
@@ -141,21 +132,14 @@ fn 保存せず終了を押すと次の未保存タブの確認が続けて出�
 
 /// 文字キーを 1 回押す (shortcut の登録は本番の表)。
 fn press(host: &mut UiHost<AppData>, app: &mut AppData, c: char) {
-    let mut scene = Scene::new();
-    let screen = PhysicalSize { width: W, height: H };
-    let input = FrameInput {
-        keyboard: vec![KeyEvent {
-            state: ElementState::Pressed,
-            text: Some(c.to_ascii_lowercase().to_string()),
-            physical_key: PhysicalKey::Char(c),
-            repeat: false,
-        }],
-        ..FrameInput::default()
+    let key = KeyEvent {
+        state: ElementState::Pressed,
+        text: Some(c.to_ascii_lowercase().to_string()),
+        physical_key: PhysicalKey::Char(c),
+        repeat: false,
     };
-    host.frame(app, &mut scene, screen, input, |app, ui| {
-        daw_gui::view::root::build_root(app, ui, screen);
-    });
-    frame(host, app, PointerFrame::default());
+    frame(host, app, FrameInput { keyboard: vec![key], ..FrameInput::default() });
+    frame(host, app, FrameInput::default());
 }
 
 #[test]
@@ -176,7 +160,7 @@ fn 保存の確認は_y_と_n_で答えられる() {
 
     app.handle_event(AppEvent::Quit(QuitRequest::USER));
     assert_eq!(app.pk(), a);
-    frame(&mut host, &mut app, PointerFrame::default());
+    frame(&mut host, &mut app, FrameInput::default());
 
     press(&mut host, &mut app, 'Y');
     assert!(path.exists(), "Y で保存される");
@@ -187,4 +171,23 @@ fn 保存の確認は_y_と_n_で答えられる() {
     press(&mut host, &mut app, 'N');
     assert!(app.ui_ephemeral.dirty_guard.is_none());
     assert!(app.shutdown.is_shutting_down(), "N で保存せず終了へ進む");
+}
+
+/// 検索欄にフォーカスのある picker を開いたまま終了しようとしても、Y / N が検索欄へ文字として入らない。
+#[test]
+fn 検索欄を開いたままでも_n_で答えられる() {
+    let (mut app, _audio_rx, _plugin_rx) = build_app();
+    let mut host: UiHost<AppData> =
+        UiHost::no_redraw().with_shortcut_map(daw_gui::view::shortcuts::daw_shortcut_map());
+    app.cur.song_doc.normalize(|_| {});
+    app.ui_ephemeral.is_plugin_picker_open = true;
+    frame(&mut host, &mut app, FrameInput::default());
+    press(&mut host, &mut app, 'A');
+    assert_eq!(app.ui_ephemeral.plugin_picker_query, "a", "前提: 検索欄が文字を受けている");
+
+    app.handle_event(AppEvent::Quit(QuitRequest::USER));
+    frame(&mut host, &mut app, FrameInput::default());
+    press(&mut host, &mut app, 'N');
+    assert_eq!(app.ui_ephemeral.plugin_picker_query, "a", "検索欄へは入らない");
+    assert!(app.shutdown.is_shutting_down(), "N で終了へ進む");
 }

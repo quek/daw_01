@@ -353,9 +353,6 @@ pub struct PianoRollResponse {
     /// (M14 Phase 59 / daw_01 #017) 直近 commit frame で「note 数より入力モーラが多くて
     /// 捨てた数」。0 なら通常、`>0` なら daw_01 で status bar / toast 表示等に使える。
     pub lyric_overflow_morae: usize,
-    /// (M14 Phase 64 / daw_01 #018、r.md #163) 下段レーン (ベロシティ / 発音確率) の drag が active か。
-    /// `true` のとき drag preview がレーンに出ており、release で `SetNoteLaneValues` 発行 (drag<3px は no-op)。
-    pub lane_dragging: bool,
     /// (M14 Phase 84 / daw_01 #055) 鍵盤レーンを押している間、カーソルが乗っているキーの
     /// pitch (MIDI note number)。押していない / 鍵盤外 / 編集 mode 中は `None`。押下中に別キーへ
     /// drag するとフレームごとに最新キーへ追従 (glissando)。grid 側の note 編集 / rect select とは
@@ -627,7 +624,7 @@ impl PianoRollStyle {
             velocity_lane_bg: p.panel,
             velocity_bar_color: p.accent,
             velocity_bar_width_px: 2.0,
-            velocity_head_radius_px: 4.0,
+            velocity_head_radius_px: lane::HEAD_RADIUS,
             velocity_unselected_alpha: 0.35,
             // 歌詞は velocity / クリップ色で塗られた note の上に乗る = 可変背景。 note fill は
             // 明るい側なので極性固定の暗インク (テーマで反転させるとライトで消える)。
@@ -1111,6 +1108,9 @@ pub(crate) struct PianoRollState {
     /// (M14 Phase 64 / daw_01 #018、r.md #163) 下段レーン (ベロシティ / 発音確率) の drag session。
     /// レーンでの press → release で完結。 note_drag と同時には active にならない。
     lane_drag: Option<LaneDragSession>,
+    /// 直前の下段レーンの press が、値を変えない click で終わったか。ダブルクリックで既定値に戻すのはこのときだけ
+    /// (daw-ui のダブルクリックは 5px 未満の移動を click に数えるので、小さいドラッグの直後に掴み直すと当たる)。
+    lane_clicked: bool,
     /// (M14 Phase 69 / daw_01 #041) ruler 上の plain (= Shift 非保持) click / drag による
     /// playhead seek session。 press / continuation で `SetPlayheadBeat` を逐次発火、
     /// release で take して discard (commit-by-release 無し、 arrangement #024 と同 idiom)。

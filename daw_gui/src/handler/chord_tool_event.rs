@@ -2,7 +2,6 @@
 
 use common::chord_voicing::Voicing;
 
-use crate::app_types::PREVIEW_VELOCITY;
 use crate::event_chord::ChordToolEvent;
 use crate::state::AppData;
 
@@ -19,7 +18,7 @@ impl AppData {
                 // ここでも引く。script からも通る口なので widget の絞り込みに頼らない)。
                 self.edit_song_checked(|song| {
                     !song.track_is_pure_group(track_id)
-                        && song.chords_to_clip(&chord_ids, track_id, voicing, PREVIEW_VELOCITY).is_some()
+                        && song.chords_to_clip(&chord_ids, track_id, voicing, common::model::DEFAULT_NOTE_VELOCITY).is_some()
                 });
             }
             ChordToolEvent::ExtractFromClips { clips, window_beats } => {

@@ -966,7 +966,7 @@ fn draw_point_overlays(
     if let Some(Session::Point(d)) = session
         && let Some(&(_, _, v)) = point_moves(fr, d).iter().find(|(i, _, _)| *i == d.idx)
     {
-        automation_value_input::draw_drag_readout(app, ui, fr.target, v, d.last, area.y);
+        automation_value_input::draw_drag_readout(app, ui, fr.target, v, d.last, area);
     }
 }
 

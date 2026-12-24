@@ -621,14 +621,19 @@ fn velocity_lane_drag_shows_the_value() {
     setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 40)]);
     let mut host = UiHost::<AppData>::no_redraw();
     let shows = |scene: &Scene, text: &str| scene.iter_glyphs().any(|t| t.text.as_ref() == text);
+    let scene = drive(&mut host, &mut app, FrameInput::default());
+    assert!(!shows(&scene, "40") && !shows(&scene, "127"));
     let scene = drive(&mut host, &mut app, pointer_input(press(184.0, 590.0, no_mods())));
     assert!(shows(&scene, "40"), "押しただけなら今の値");
+    let scene = drive(&mut host, &mut app, pointer_input(release(184.0, 590.0, no_mods())));
+    assert!(!shows(&scene, "40"), "離したフレームで消える (次のフレームが来るとは限らない)");
+
+    drive_pointer(&mut host, &mut app, press(184.0, 580.0, no_mods()));
     let scene = drive(&mut host, &mut app, pointer_input(hold(184.0, 500.0, no_mods())));
     assert!(shows(&scene, "127"), "動かしている値 (上端)");
-    drive_pointer(&mut host, &mut app, release(184.0, 500.0, no_mods()));
-    assert_eq!(clip_notes(&app, 1, 10)[0].velocity, 127, "表示した値で確定する");
-    let scene = drive(&mut host, &mut app, FrameInput::default());
+    let scene = drive(&mut host, &mut app, pointer_input(release(184.0, 500.0, no_mods())));
     assert!(!shows(&scene, "127"), "離したら消える");
+    assert_eq!(clip_notes(&app, 1, 10)[0].velocity, 127, "表示した値で確定する");
 }
 
 /// ダブルクリックで既定値に戻る (1 Undo step)。
@@ -643,6 +648,38 @@ fn velocity_lane_double_click_resets_to_default() {
     click(&mut host, &mut app, 184.0, 590.0);
     assert_eq!(clip_notes(&app, 1, 10)[0].velocity, common::model::DEFAULT_NOTE_VELOCITY);
     assert_eq!(app.cur.song_doc.undo_depth(), undo_before + 1);
+}
+
+/// 小さいドラッグ (3px 以上 5px 未満) の直後に掴み直しても、ダブルクリックとみなして既定値へ戻さない。
+#[test]
+fn velocity_lane_regrab_after_a_small_drag_does_not_reset() {
+    let (mut app, _a, _p) = build_app();
+    setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 40)]);
+    let mut host = UiHost::<AppData>::no_redraw();
+    drive_pointer(&mut host, &mut app, press(184.0, 580.0, no_mods()));
+    drive_pointer(&mut host, &mut app, hold(184.0, 576.0, no_mods()));
+    drive_pointer(&mut host, &mut app, release(184.0, 576.0, no_mods()));
+    let dragged = clip_notes(&app, 1, 10)[0].velocity;
+    assert_ne!(dragged, 40, "前提: 4px のドラッグで値が確定する");
+    click(&mut host, &mut app, 184.0, 576.0);
+    assert_eq!(clip_notes(&app, 1, 10)[0].velocity, dragged);
+}
+
+/// ダブルクリックの 2 度目を押したまま grid へ動かして離しても、grid のクリックにならない (選択を変えない)。
+#[test]
+fn velocity_lane_double_click_released_over_the_grid_keeps_the_selection() {
+    let (mut app, _a, _p) = build_app();
+    setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 40)]);
+    let mut host = UiHost::<AppData>::no_redraw();
+    click(&mut host, &mut app, 216.0, pitch_y(60));
+    let selected = app.selected_note_ids();
+    assert_eq!(selected.len(), 1, "前提: ノートを選択した");
+    click(&mut host, &mut app, 184.0, 590.0);
+    drive_pointer(&mut host, &mut app, press(184.0, 590.0, no_mods()));
+    drive_pointer(&mut host, &mut app, hold(500.0, 200.0, no_mods()));
+    drive_pointer(&mut host, &mut app, release(500.0, 200.0, no_mods()));
+    assert_eq!(app.selected_note_ids(), selected);
+    assert_eq!(clip_notes(&app, 1, 10)[0].velocity, common::model::DEFAULT_NOTE_VELOCITY);
 }
 
 /// #33 再現: 単一クリップで複数ノートを marquee 選択 → velocity ドラッグ。
