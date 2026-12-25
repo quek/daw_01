@@ -558,25 +558,13 @@ impl AppData {
         let values: Vec<f32> = def
             .params
             .iter()
-            .map(|p| {
-                let target = common::model::AutomationTarget::PluginParam {
-                    device_id,
-                    param_id: p.id,
-                    legacy_device_index: None,
-                };
-                // base = lane default_value、無ければ manifest default（実レンジ表示）。
-                let norm = lanes
-                    .iter()
-                    .find(|l| l.target == target)
-                    .map_or_else(|| p.kind.default_norm(), |l| l.default_value);
-                p.kind.norm_to_real(norm)
-            })
+            .map(|p| p.kind.norm_to_real(common::video_fx::param_base(device, p, lanes)))
             .collect();
         Some(VideoFxParamsInspector { track_id, device_id, def, values })
     }
 
     /// 値保持用レーン (`default_value` だけを持つ) の値を `owner` (track か master) の store に書く
-    /// (plugin / 映像 FX の Par の値の SSoT)。無ければ作り、**隠した状態で始める** (触っただけで
+    /// (plugin の Par の値の SSoT)。無ければ作り、**隠した状態で始める** (触っただけで
     /// アレンジに行が増えない。非表示は見方の都合なので Song ではなく view に持つ)。
     /// 置き場の分岐は `Song::param_stores_mut` / `push_lane` 1 か所 (r.md #129)。
     ///
@@ -610,9 +598,9 @@ impl AppData {
         }
     }
 
-    /// 内蔵映像 FX param を 1 つ編集（パネルの scrubable から）。値の SSoT は
-    /// `PluginParam` lane の `default_value`（0..=1 norm、`video_fx` モジュール doc）。lane が
-    /// 無ければ値保持用（`visible=false`・curve 無し）を作る。master は `song_lanes`。
+    /// 内蔵映像 FX param を 1 つ編集（パネルの scrubable から）。値の持ち主は device
+    /// (`PluginInstance::video_params`、0..=1 norm)。その param の lane があれば lane の値が優先されるので、
+    /// lane の `default_value` にも書く。
     pub(crate) fn set_video_fx_param(&mut self, device_id: u64, param_id: u32, value_real: f32) {
         use common::model::AutomationTarget;
         // lane の所有者 (track / master) は device_id から毎回引き直す
@@ -633,7 +621,18 @@ impl AppData {
             param_id,
             legacy_device_index: None,
         };
-        self.write_param_lane_default(track_id, target.clone(), norm);
+        self.edit_song_checked(|song| {
+            let mut changed = false;
+            if let Some(device) = song.plugin_by_id_mut(device_id) {
+                changed |= device.video_params.insert(param_id, norm) != Some(norm);
+            }
+            if let Some((lanes, _)) = song.param_stores_mut(track_id)
+                && let Some(lane) = lanes.iter_mut().find(|l| l.target == target)
+            {
+                changed |= std::mem::replace(&mut lane.default_value, norm) != norm;
+            }
+            changed
+        });
         // 「A」キー (last_touched_param) で automation lane を可視化/curve 化できる。
         self.cur.peph.last_touched_param = Some(TouchedParam {
             track_id,

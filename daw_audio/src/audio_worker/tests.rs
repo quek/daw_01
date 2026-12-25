@@ -703,7 +703,7 @@ fn 書き出しは窓が閉じるまで資源を手放さず_stall_を失敗と�
             common::process_data::MAX_FRAMES,
             crate::export::RenderSpan::RangeCold { start_beat: 0.0, end_beat: 16.0 },
             common::protocol::RenderScope::Mix,
-            false,
+            common::protocol::WavExportKind::Audio,
             |_, _| {},
         )
         .is_ok()
@@ -782,7 +782,7 @@ fn 書き出しの窓が期限の内に閉じなければ_器の指す物を番�
                 common::process_data::MAX_FRAMES,
                 crate::export::RenderSpan::RangeCold { start_beat: 0.0, end_beat: 16.0 },
                 common::protocol::RenderScope::Mix,
-                false,
+                common::protocol::WavExportKind::Audio,
                 ms(50),
                 |_, _| {},
             )

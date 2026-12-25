@@ -202,6 +202,7 @@ fn watchdog_suppressed_during_export_then_fires_after() {
         path: std::path::PathBuf::from("C:/out.mp4"),
         range_beats: None,
         opts: daw_gui::state::transport::VideoExportOpts { resolution: (1920, 1080), framerate: 30.0, screen: false },
+        rendering_lead: false,
     });
     app.poll_state_roundtrip_watchdog(far_future());
     assert!(
@@ -282,6 +283,21 @@ fn watchdog_does_not_fire_after_roundtrip_completes() {
     );
 }
 
+/// plugin の再初期化を待っている間のキャンセルは、返事が来たところで、まだ送っていない書き出しごと畳む (送って
+/// しまうと、engine が書き出しの頭でキャンセルの印を消すので完走する)。返事までは画面をロックしたままにする。
+#[test]
+fn cancel_while_plugins_reinit_drops_the_stashed_export() {
+    let (mut app, _plugin_rx, mut audio_rx) = build_app_with_audio();
+    app.cur.transport.export_stage = Some(ExportStage::AudioRender { done: 0, total: 0 });
+    app.cur.transport.pending_export =
+        Some((std::path::PathBuf::from("/nonexistent/out.wav"), None, common::protocol::WavExportKind::VideoLead));
+    app.handle_event(AppEvent::CancelExport);
+    assert!(app.cur.transport.export_stage.is_some(), "返事が来るまで次の書き出しを始めさせない");
+    app.handle_event(AppEvent::Plugin(PluginEvent::PluginsReinitDone { project: Some(app.pk()) }));
+    assert!(app.cur.transport.pending_export.is_none() && app.cur.transport.export_stage.is_none());
+    assert!(!drain(&mut audio_rx).iter().any(|m| matches!(m, AudioCommand::ExportWav { .. })));
+}
+
 /// review finding (export gate): `PluginsReinitDone` は export 自身のハンドシェイク
 /// 返信 (ReinitAllPlugins 応答) なのに、 export gate
 /// (handle_event 冒頭) の whitelist から漏れていて drop されていた。 begin_wav_export は
@@ -295,7 +311,7 @@ fn plugins_reinit_done_passes_export_gate_and_fires_export_wav() {
     let (mut app, _plugin_rx, mut audio_rx) = build_app_with_audio();
     // 音声 freewheel 前段を模す: export_stage 立て + reinit 完了待ちの stashed export。
     app.cur.transport.export_stage = Some(ExportStage::AudioRender { done: 0, total: 0 });
-    app.cur.transport.pending_export = Some((std::path::PathBuf::from("C:/out.wav"), None, false));
+    app.cur.transport.pending_export = Some((std::path::PathBuf::from("C:/out.wav"), None, common::protocol::WavExportKind::Audio));
     let _ = drain(&mut audio_rx);
 
     // host の reinit 完了通知。 gate を通過 → handler が pending_export を撃つ。

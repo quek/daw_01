@@ -229,9 +229,14 @@ impl Spectrum {
     fn run(&mut self, samples: &[Vec<f32>], start: usize) -> Option<f32> {
         #[allow(clippy::cast_precision_loss)]
         let inv_ch = 1.0 / samples.len().max(1) as f32;
+        self.run_with(|j| samples.iter().map(|ch| ch.get(start + j).copied().unwrap_or(0.0)).sum::<f32>() * inv_ch)
+    }
+
+    /// [`Self::run`] の本体。`sample(j)` = 窓の `j` 番目のサンプル。
+    fn run_with(&mut self, sample: impl Fn(usize) -> f32) -> Option<f32> {
         let mut sq = 0.0f32;
         for (j, x) in self.input.iter_mut().enumerate() {
-            let s: f32 = samples.iter().map(|ch| ch.get(start + j).copied().unwrap_or(0.0)).sum::<f32>() * inv_ch;
+            let s = sample(j);
             sq += s * s;
             *x = s * self.window[j];
         }
@@ -244,6 +249,32 @@ impl Spectrum {
             *m = c.norm();
         }
         Some(rms)
+    }
+}
+
+/// 1 つの窓の chroma (倍音を差し引いた、pitch class ごとの強さ) を測る器。可視化 (`crate::visualizer`) が使う。
+pub(crate) struct ChromaMeter {
+    spectrum: Spectrum,
+}
+
+impl ChromaMeter {
+    pub(crate) fn new(sample_rate: u32) -> Self {
+        let len = fft_len_for(sample_rate);
+        Self { spectrum: Spectrum::new(&mut RealFftPlanner::new(), len, sample_rate) }
+    }
+
+    /// `samples` の末尾の窓の chroma (足りない過去は無音)。
+    pub(crate) fn measure(&mut self, samples: &[f32]) -> [f32; 12] {
+        let len = self.spectrum.input.len();
+        let pad = len.saturating_sub(samples.len());
+        let tail = &samples[samples.len().saturating_sub(len)..];
+        let mut frame = Frame::default();
+        if self.spectrum.run_with(|j| j.checked_sub(pad).map_or(0.0, |i| tail[i])).is_some() {
+            fill_chroma(spectral_peaks(&self.spectrum.mags, self.spectrum.bin_hz), &mut frame);
+        }
+        // Hann 窓の振幅 → full scale の正弦波が 1.0。
+        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+        frame.chroma.map(|c| c as f32 * 4.0 / len as f32)
     }
 }
 

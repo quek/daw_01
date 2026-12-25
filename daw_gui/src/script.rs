@@ -539,7 +539,7 @@ fn daw_export_wav(
             // scripting API は全曲 export (レンジ指定は GUI 専用)。
             range: None,
             // standalone WAV (video render なし) なので modulation sidecar は不要。
-            write_mod_sidecar: false,
+            kind: common::protocol::WavExportKind::Audio,
         };
         h.with_app(move |app, _, _| app.send_audio(export));
         h.pump_until(
@@ -766,7 +766,7 @@ fn daw_export_wav_range(_this: &JsValue, args: &[JsValue], ctx: &mut Context) ->
             project,
             path: PathBuf::from(path_str),
             range: Some((start, end)),
-            write_mod_sidecar: false,
+            kind: common::protocol::WavExportKind::Audio,
         };
         h.with_app(move |app, _, _| app.send_audio(export));
         h.pump_until(

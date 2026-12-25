@@ -79,7 +79,11 @@ impl Song {
         self.master_limiter.sanitize();
         // r.md #151: device の Mix も RT が snapshot からそのまま使う (Parallel は上、内蔵 device は
         // `NativeDevice::sanitize`)。
-        self.for_each_plugin_mut(&mut |p| p.mix = device_mix::sanitize(p.mix));
+        self.for_each_plugin_mut(&mut |p| {
+            p.mix = device_mix::sanitize(p.mix);
+            // 内蔵映像効果の値: 持っていない param (この欄が無かった頃のファイル / 後から足した param) を既定値で埋める。
+            crate::video_fx::complete_params(&p.plugin_id, &mut p.video_params);
+        });
         // r.md #116 / #117: LFO の Shape / Jitter / Smooth / Delay / Fade In と ADSR の時定数も RT が
         // そのまま使う (GUI の編集は clamp 済だが LoadSong は素通し)。
         for m in &mut self.mod_sources {

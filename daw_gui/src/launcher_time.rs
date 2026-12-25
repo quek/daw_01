@@ -246,6 +246,12 @@ impl<'a> RowTimeline<'a> {
         }
     }
 
+    /// 再生位置 (拍)。
+    #[must_use]
+    pub fn playhead_beat(&self) -> f64 {
+        self.playhead_beat
+    }
+
     /// `Song` の主導権に走行状態を重ねた、この行の今の状態。走行状態に載っていない
     /// 行は `Song` の主導権 + `origin_beat` で解く ([`RunningRow`] の契約)。
     fn row_state(&self, row: RowId, saved: RowPlayback) -> RowState {

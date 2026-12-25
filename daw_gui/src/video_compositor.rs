@@ -55,6 +55,8 @@ pub enum PlanItem {
     /// `docs/plan_daw_screen_mv.md` P4: 可視化の絵 (CPU で描いた BGRA。窓ごとの texture へは
     /// [`VideoCompositor::sync_visualizers`] が上げる)。
     Vis { device_id: u64, image: std::sync::Arc<crate::visualizer::VisImage> },
+    /// 音に反応する抽象図形 ([`CompositeItem::Figure`])。
+    Figure { device_id: u64, frame: std::sync::Arc<crate::visualizer::figure::FigureFrame> },
     /// グループの子トラック ([`CompositeItem::Track`])。
     Track(Box<PlanTrack>),
 }
@@ -213,14 +215,18 @@ pub(crate) fn build_frame_plan(
     // グループの木 (bottom→top)。子トラックは親の合成画の中に入り、親の Transform と効果が子孫全体にかかる。
     // r.md #131: 実効的に無効なトラックは合成しない (`nest_tracks`)。
     let mut vis_ids = Vec::new();
+    // preview / export 一致のため wall-clock でなく曲の時間 (テンポ積分)。
+    let song_secs = app.song_beat_to_seconds(playhead_beat);
     let tracks = crate::group_compose::nest_tracks(song, |track, children| {
         let mut items: Vec<PlanItem> = children.into_iter().map(|c| PlanItem::Track(Box::new(c))).collect();
         items.extend(buckets.remove(&track.id).unwrap_or_default());
         // 可視化は合成画の上 (動画 / 画像 / 字幕の後) に置く。
         for v in crate::video_fx::resolve_track_visualizers(song, track, &rows, mods) {
             vis_ids.push(v.device_id);
-            let image = vis.image(&v, song.video_resolution);
-            items.push(PlanItem::Vis { device_id: v.device_id, image });
+            items.push(match vis.picture(&v, song_secs, song.video_resolution) {
+                crate::visualizer::VisPicture::Image(image) => PlanItem::Vis { device_id: v.device_id, image },
+                crate::visualizer::VisPicture::Figure(frame) => PlanItem::Figure { device_id: v.device_id, frame },
+            });
         }
         // 配置 transform はどのトラックでも Transform device から解決 (device が無ければ identity)。
         let transform = crate::video_fx::resolve_track_transform(song, track, &rows, mods);
@@ -238,8 +244,7 @@ pub(crate) fn build_frame_plan(
         tracks,
         selection,
         master_fx: crate::video_fx::resolve_master_effects(song, &rows, mods),
-        // preview / export 一致のため wall-clock でなく曲の時間 (テンポ積分)。
-        fx_secs: app.song_beat_to_seconds(playhead_beat) as f32,
+        fx_secs: song_secs as f32,
         project_resolution: song.video_resolution,
     }
 }
@@ -357,6 +362,7 @@ impl VideoCompositor {
         for (_, (h, _)) in self.vis_textures.drain() {
             renderer.destroy_texture(h);
         }
+        self.fx_engine.clear(renderer);
     }
 
     /// GPU device が作り直された後。旧 device の handle は destroy せずに捨てる
@@ -402,6 +408,9 @@ impl VideoCompositor {
             },
             PlanItem::Text(tf) => CompositeItem::Text(tf.clone()),
             PlanItem::Vis { device_id, .. } => crate::visualizer::vis_item(self.vis_textures.get(device_id)?.0),
+            PlanItem::Figure { device_id, frame } => {
+                CompositeItem::Figure { device_id: *device_id, frame: std::sync::Arc::clone(frame) }
+            }
             PlanItem::Track(child) => CompositeItem::Track(Box::new(self.resolve_track(child)?)),
         })
     }

@@ -4,12 +4,13 @@
 use super::super::*;
 use super::PanelCtx;
 use crate::event_device::DeviceEvent;
+use common::video_fx::ParamKind;
 
 pub(super) fn draw_video_fx_params(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: PanelCtx) -> f32 {
     let mut y = ctx.y;
     // 内蔵映像 FX のパラメータ調整パネル（チェーン行の "Par" ボタンで開閉）。
     // 各 param を scrubable_number で実レンジ表示 + per-control 変調（Ranged domain で kick→効果）。
-    // 値の SSoT は PluginParam lane の default_value（`SetVideoFxParam` が格納）。
+    // 値の持ち主は device (`PluginInstance::video_params`、`SetVideoFxParam` が格納)。
     // 効果の名前の見出しは描かない (行の名前と同じ、r.md #158 仕様 9)。
     if let Some(view) = app.inspector_video_fx_params(ctx.device_id) {
         let device_id = view.device_id;
@@ -27,8 +28,34 @@ pub(super) fn draw_video_fx_params(app: &AppData, ui: &mut Ui<'_, AppData>, ctx:
             #[allow(clippy::cast_precision_loss)]
             let y = rows_top + i as f32 * pitch;
             let value = f64::from(view.values[i]);
+            let target = AutomationTarget::PluginParam {
+                device_id,
+                param_id: param.id,
+                legacy_device_index: None,
+            };
             let (min, max) = param.kind.range();
             let (min, max) = (f64::from(min), f64::from(max));
+            let domain = crate::app::ModControlDomain::Ranged { min, max, log: param.kind.is_log() };
+            let mod_build = owner.map(|o| build_mod(app, target.clone(), value, domain, o));
+            // オン / オフは押して切り替える。変調を繋ぐ間と繋いだ後は、深さを見て動かせる数値欄のまま。
+            let modulated = mod_build.as_ref().is_some_and(crate::view::modulation::ModBuild::is_active);
+            if matches!(param.kind, ParamKind::Bool { .. }) && !modulated {
+                form::label(ui, app, (device_id, i, "vfx_label"), param.name, &c, y);
+                let on = value >= 0.5;
+                let text = if on { "オン" } else { "オフ" };
+                let param_id = param.id;
+                ui.toggle_button_at((device_id, i, "vfx_toggle"), text, c.value(y), on, &super::super::toggle_audio_style(&app.theme), move |on| {
+                    set_video_fx_param_edit(device_id, param_id, f64::from(u8::from(on)))
+                });
+                continue;
+            }
+            // シードは数字の横に「振り直す」を置く (押すたびに別の図形)。
+            let is_seed = matches!(param.kind, ParamKind::Seed { .. });
+            let field = if is_seed { c.value_part(y, 2, 0) } else { c.value(y) };
+            if is_seed && ui.button_at_clicked((device_id, i, "vfx_reseed"), vocab::RESEED, c.value_part(y, 2, 1)) {
+                let next = crate::video_fx::random_seed(Some(view.values[i]));
+                ui.push_edit(set_video_fx_param_edit(device_id, param.id, f64::from(next)));
+            }
             let default_real = f64::from(param.kind.norm_to_real(param.kind.default_norm()));
             #[allow(clippy::cast_possible_truncation)]
             let sens = (((max - min) / 220.0).max(0.0001)) as f32;
@@ -38,21 +65,14 @@ pub(super) fn draw_video_fx_params(app: &AppData, ui: &mut Ui<'_, AppData>, ctx:
                 range: Some((min, max)),
                 ..scrub_style(&app.theme)
             };
-            let target = AutomationTarget::PluginParam {
-                device_id,
-                param_id: param.id,
-                legacy_device_index: None,
-            };
-            let domain = crate::app::ModControlDomain::Ranged { min, max, log: param.kind.is_log() };
-            let mod_build = owner.map(|o| build_mod(app, target.clone(), value, domain, o));
             let modulation = mod_build.as_ref().map(|m| m.modulation());
             let param_id = param.id;
             let resp = ui.scrubable_number_at(
                 (device_id, i, "vfx_scrub"),
-                c.value(y),
+                field,
                 value,
                 default_real,
-                ScrubableNumberFormat::Decimal(3),
+                if is_seed { ScrubableNumberFormat::Integer } else { ScrubableNumberFormat::Decimal(3) },
                 &style,
                 move |v| set_video_fx_param_edit(device_id, param_id, v),
                 None,

@@ -2,15 +2,23 @@
 //! BGRA の絵に描く。可視化 device (`common::video_fx::VisualizerKind`) を置いたトラックの合成画に、下 1/4 の帯
 //! ([`VIS_DEST`]) として入る (Transform で動かす)。
 //!
+//! 抽象図形 (`docs/plan_vis_figures.md`、`VisualizerKind::is_figure`) は画面全体に GPU で描く: CPU は音の特徴
+//! ([`analysis`]) から描くもの ([`figure`]) を組むだけで、描画 ([`gpu`]) は合成のとき (`group_compose`)。
+//!
 //! 音は「いまの時刻で終わる mono の列」で受ける。live は `device_scope_bridge` の slot から ([`VisLive`])、
 //! 書き出しは `common::vis_sidecar` から (`export_layers::VideoLayers`)。描くのは同じ [`VisRenderer`] なので
 //! live と書き出しで同じ絵になる。ソノグラムの列は絶対サンプル位置で区切ってキャッシュする (毎フレーム
 //! 増えた列だけ FFT する)。
 
+pub mod analysis;
+pub mod figure;
+pub mod gpu;
+
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use common::video_fx::{VideoFxDef, VisualizerKind, vis_param};
+use figure::{FigureFrame, FigureStyle};
 use realfft::num_complex::Complex;
 use realfft::{RealFftPlanner, RealToComplex};
 
@@ -28,7 +36,53 @@ const FLOOR_DB: f32 = -80.0;
 pub struct VisualizerFrame {
     pub device_id: u64,
     pub kind: VisualizerKind,
-    pub style: VisStyle,
+    pub style: VisLook,
+}
+
+/// 種類ごとの見た目の param。
+#[derive(Debug, Clone, PartialEq)]
+pub enum VisLook {
+    Meter(VisStyle),
+    Figure(Box<FigureStyle>),
+}
+
+impl VisLook {
+    #[must_use]
+    pub fn from_params(kind: VisualizerKind, def: &VideoFxDef, params: &[f32]) -> Self {
+        if kind.is_figure() {
+            Self::Figure(Box::new(FigureStyle::from_params(def, params)))
+        } else {
+            Self::Meter(VisStyle::from_params(def, params))
+        }
+    }
+
+    /// 描くのに遡る音の長さ (秒、FFT の窓を除く)。
+    fn span_secs(&self) -> f32 {
+        match self {
+            Self::Meter(st) => st.span_secs,
+            Self::Figure(_) => analysis::READ_SECS,
+        }
+    }
+}
+
+/// `inst` の絵が遡る音の長さ (秒)。カーブで動く場合は lane の既定値で見積もる。
+pub(crate) fn lookback_secs(
+    inst: &common::model::PluginInstance,
+    kind: VisualizerKind,
+    lanes: &[common::model::AutomationLane],
+) -> f64 {
+    let Some(def) = common::video_fx::def_by_id(&inst.plugin_id) else { return 0.0 };
+    let params: Vec<f32> =
+        def.params.iter().map(|p| p.kind.norm_to_real(common::video_fx::param_base(inst, p, lanes))).collect();
+    // FFT の窓のぶんを足す。
+    f64::from(VisLook::from_params(kind, def, &params).span_secs()) + 0.5
+}
+
+/// 描いた (計器) / 描くものを組んだ (抽象図形) 1 フレーム。`Arc` が同じなら絵も同じ。
+#[derive(Debug, Clone)]
+pub enum VisPicture {
+    Image(Arc<VisImage>),
+    Figure(Arc<FigureFrame>),
 }
 
 /// 見た目の param (実値)。種類に無い param は既定値。
@@ -110,21 +164,45 @@ pub struct VisRenderer {
     sono: HashMap<u64, SonoCache>,
     scratch_in: Vec<f32>,
     scratch_out: Vec<Complex<f32>>,
+    /// 抽象図形の音の解析 (device ごと)。
+    analyzers: HashMap<u64, analysis::Analyzer>,
 }
 
 impl VisRenderer {
-    /// `vis` を描く。`samples` は絶対サンプル `end` で終わる mono の列 (足りない過去は無音として扱う)。
-    pub fn render(&mut self, vis: &VisualizerFrame, samples: &[f32], end: u64, sample_rate: u32, canvas: (u32, u32)) -> VisImage {
+    /// `vis` の 1 フレーム。`samples` は絶対サンプル `end` で終わる mono の列 (足りない過去は無音として扱う)、
+    /// `song_secs` は曲の時刻 (抽象図形の動きの時計)。
+    pub fn picture(
+        &mut self,
+        vis: &VisualizerFrame,
+        samples: &[f32],
+        end: u64,
+        sample_rate: u32,
+        song_secs: f64,
+        canvas: (u32, u32),
+    ) -> VisPicture {
+        match &vis.style {
+            VisLook::Meter(st) => VisPicture::Image(Arc::new(self.render(vis, st, samples, end, sample_rate, canvas))),
+            VisLook::Figure(st) => {
+                let an = self.analyzers.entry(vis.device_id).or_default();
+                an.anchor(song_secs, end, sample_rate);
+                an.update(samples, end, sample_rate, vis.kind == VisualizerKind::Chord);
+                VisPicture::Figure(Arc::new(figure::build(vis.kind, st, an, song_secs, canvas)))
+            }
+        }
+    }
+
+    fn render(&mut self, vis: &VisualizerFrame, st: &VisStyle, samples: &[f32], end: u64, sample_rate: u32, canvas: (u32, u32)) -> VisImage {
         let (w, h) = image_size(canvas);
         let mut img = VisImage { width: w, height: h, bgra: vec![0; (w * h * 4) as usize] };
         let sr = sample_rate.max(1) as f32;
-        let st = vis.style;
         let sh = Shades::new(st.rgb, st.bg_opacity);
         match vis.kind {
-            VisualizerKind::Sonogram => self.draw_sonogram(&mut img, vis.device_id, &st, &sh, samples, end, sr),
-            VisualizerKind::Waveform => draw_flowing_wave(&mut img, &st, &sh, samples, sr),
-            VisualizerKind::Spectrum => self.draw_spectrum(&mut img, &st, &sh, samples, sr),
-            VisualizerKind::Oscilloscope => draw_scope(&mut img, &st, &sh, samples, sr),
+            VisualizerKind::Sonogram => self.draw_sonogram(&mut img, vis.device_id, st, &sh, samples, end, sr),
+            VisualizerKind::Waveform => draw_flowing_wave(&mut img, st, &sh, samples, sr),
+            VisualizerKind::Spectrum => self.draw_spectrum(&mut img, st, &sh, samples, sr),
+            VisualizerKind::Oscilloscope => draw_scope(&mut img, st, &sh, samples, sr),
+            // 抽象図形は `picture` が GPU 用に組む。
+            _ => {}
         }
         img
     }
@@ -132,6 +210,7 @@ impl VisRenderer {
     /// 使われなくなった device のキャッシュを捨てる。
     pub fn retain(&mut self, live: impl Fn(u64) -> bool) {
         self.sono.retain(|id, _| live(*id));
+        self.analyzers.retain(|id, _| live(*id));
     }
 
     fn plan(&mut self, n: usize) -> Arc<dyn RealToComplex<f32>> {
@@ -347,13 +426,15 @@ pub fn vis_item(texture: daw_ui_renderer::TextureHandle) -> crate::group_compose
 }
 
 /// 書き出し: 音声書き出しが WAV の隣に置いた `.vis` sidecar から、出力フレームの時刻で終わる音を引いて描く
-/// (WAV のサンプル 0 = 出力フレーム 0)。
+/// (WAV のサンプル 0 = 出力フレーム 0。その前の `lead` も使うので、曲の途中からの書き出しでも絵が続きから始まる)。
 #[derive(Default)]
 pub(crate) struct VisExport {
     /// device id → 全曲の mono (i16 のまま持つ。f32 にすると 4 分の曲で 1 台 46 MB)。
     samples: HashMap<u64, Vec<i16>>,
     /// 描く窓だけを f32 にした作業域。
     window: Vec<f32>,
+    /// 列の先頭にある、出力のサンプル 0 より前のサンプル数。
+    lead: u64,
     sample_rate: u32,
     renderer: VisRenderer,
     textures: HashMap<u64, (daw_ui_renderer::TextureHandle, u32, u32)>,
@@ -370,27 +451,47 @@ impl VisExport {
                 return None;
             }
         };
-        let samples = sidecar.taps.into_iter().collect();
-        Some(Self { samples, window: Vec::new(), sample_rate: sidecar.sample_rate, renderer: VisRenderer::default(), textures: HashMap::new() })
+        let mut samples: HashMap<u64, Vec<i16>> = sidecar.taps.into_iter().collect();
+        // 曲の途中からの書き出しなら、範囲の直前の音を前に継ぎ足す。
+        let mut lead = 0;
+        if let Some(before) = common::vis_sidecar::VisSidecar::read(&common::vis_sidecar::VisSidecar::lead_path(audio_wav?)).ok()
+            && before.sample_rate == sidecar.sample_rate
+        {
+            lead = before.range_len;
+            let n = usize::try_from(lead).unwrap_or(0);
+            for (id, mut tap) in before.taps {
+                let Some(main) = samples.get_mut(&id) else { continue };
+                tap.resize(n, 0); // 余韻を捨てる (範囲の頭に揃える)。
+                tap.append(main);
+                *main = tap;
+            }
+        }
+        Some(Self { samples, window: Vec::new(), lead, sample_rate: sidecar.sample_rate, renderer: VisRenderer::default(), textures: HashMap::new() })
     }
 
-    /// 出力の先頭から `frame_secs` 秒の `vis` の絵を `canvas` の texture に描いて、その合成アイテムを返す。
+    /// 出力の先頭から `frame_secs` 秒 (曲の `song_secs` 秒) の `vis` の絵を `canvas` の texture に描いて、その合成アイテムを返す。
     pub(crate) fn item<R: crate::export_layers::ExportCanvas>(
         &mut self,
         vis: &VisualizerFrame,
         frame_secs: f64,
+        song_secs: f64,
         project_res: (u32, u32),
         canvas: &mut R,
     ) -> crate::group_compose::CompositeItem {
         let all = self.samples.get(&vis.device_id).map_or(&[][..], Vec::as_slice);
-        let end = (frame_secs.max(0.0) * f64::from(self.sample_rate)) as u64;
+        let end = self.lead + (frame_secs.max(0.0) * f64::from(self.sample_rate)) as u64;
         let stop = usize::try_from(end).unwrap_or(usize::MAX).min(all.len());
         // 描くのに要るのは末尾の「この可視化の時間幅 + FFT の窓」だけ。
-        let need = (vis.style.span_secs * self.sample_rate as f32) as usize + 2 * MAX_FFT;
+        let need = (vis.style.span_secs() * self.sample_rate as f32) as usize + 2 * MAX_FFT;
         let start = stop.saturating_sub(need);
         self.window.clear();
         self.window.extend(all[start..stop].iter().map(|&x| f32::from(x) / f32::from(i16::MAX)));
-        let image = self.renderer.render(vis, &self.window, end, self.sample_rate.max(1), project_res);
+        let image = match self.renderer.picture(vis, &self.window, end, self.sample_rate.max(1), song_secs, project_res) {
+            VisPicture::Image(image) => image,
+            VisPicture::Figure(frame) => {
+                return crate::group_compose::CompositeItem::Figure { device_id: vis.device_id, frame };
+            }
+        };
         let handle = match self.textures.get(&vis.device_id) {
             Some(&(h, w, ht)) if (w, ht) == (image.width, image.height) => h,
             _ => {
@@ -429,11 +530,11 @@ pub struct VisLive {
     renderer: VisRenderer,
     /// device id → 最後に描いた絵とその条件。音が進まず見た目も同じ (停止中など) なら同じ `Arc` を返し、
     /// compositor の `Arc::ptr_eq` で texture の upload を省かせる。
-    shown: HashMap<u64, (ShownKey, Arc<VisImage>)>,
+    shown: HashMap<u64, (ShownKey, VisPicture)>,
 }
 
-/// 絵が同じになる条件 (履歴の末尾・種類・見た目・キャンバス)。
-type ShownKey = (u64, VisualizerKind, VisStyle, (u32, u32));
+/// 絵が同じになる条件 (履歴の末尾・種類・見た目・キャンバス・曲の時刻 (抽象図形だけ、秒の bit 列))。
+type ShownKey = (u64, VisualizerKind, VisLook, (u32, u32), u64);
 
 impl VisLive {
     /// 届いた分を履歴へ足す (`project` 以外の slot は読み捨てる)。
@@ -455,18 +556,28 @@ impl VisLive {
         }
     }
 
-    /// `vis` のいまの絵 (まだ音が届いていなければ無音として描く)。
-    pub fn image(&mut self, vis: &VisualizerFrame, canvas: (u32, u32)) -> Arc<VisImage> {
+    /// `vis` のいまの絵 (まだ音が届いていなければ無音として描く)。`song_secs` = 再生位置の曲の時刻。
+    pub fn picture(&mut self, vis: &VisualizerFrame, song_secs: f64, canvas: (u32, u32)) -> VisPicture {
         let (hist, end) = self.history.get(&vis.device_id).map_or((&[][..], 0), |(h, e)| (h.as_slice(), *e));
-        let key = (end, vis.kind, vis.style, canvas);
-        if let Some((k, img)) = self.shown.get(&vis.device_id)
+        let clock = if vis.kind.is_figure() { song_secs.to_bits() } else { 0 };
+        let key = (end, vis.kind, vis.style.clone(), canvas, clock);
+        let last = self.shown.get(&vis.device_id);
+        if let Some((k, picture)) = last
             && *k == key
         {
-            return Arc::clone(img);
+            return picture.clone();
         }
-        let img = Arc::new(self.renderer.render(vis, hist, end, self.sample_rate.max(1), canvas));
-        self.shown.insert(vis.device_id, (key, Arc::clone(&img)));
-        img
+        let mut picture = self.renderer.picture(vis, hist, end, self.sample_rate.max(1), song_secs, canvas);
+        // 停止中 (曲の時刻が進まない) で音も無いなら、図形は止める: 前の `Arc` を返して GPU に描き直させない。
+        if let (VisPicture::Figure(new), Some((k, VisPicture::Figure(old)))) = (&picture, last)
+            && new.silent
+            && old.silent
+            && (k.1, &k.2, k.3, k.4) == (key.1, &key.2, key.3, key.4)
+        {
+            picture = VisPicture::Figure(Arc::clone(old));
+        }
+        self.shown.insert(vis.device_id, (key, picture.clone()));
+        picture
     }
 
     /// いま映している device だけを残す。
@@ -490,8 +601,8 @@ mod tests {
     fn sonogram_lights_the_tone_row() {
         let sr = 48_000u32;
         let samples: Vec<f32> = (0..sr).map(|i| (std::f32::consts::TAU * 1000.0 * i as f32 / sr as f32).sin() * 0.5).collect();
-        let vis = VisualizerFrame { device_id: 1, kind: VisualizerKind::Sonogram, style: style() };
-        let img = VisRenderer::default().render(&vis, &samples, u64::from(sr), sr, (1920, 1080));
+        let vis = VisualizerFrame { device_id: 1, kind: VisualizerKind::Sonogram, style: VisLook::Meter(style()) };
+        let img = VisRenderer::default().render(&vis, &style(), &samples, u64::from(sr), sr, (1920, 1080));
         let (w, h) = (img.width, img.height);
         let x = w - 2;
         let alpha_at = |y: u32| img.bgra[((y * w + x) * 4 + 3) as usize];

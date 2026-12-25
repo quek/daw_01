@@ -146,9 +146,13 @@ impl AppData {
             T::NativeParam { device_id, param } => doc.native_by_id(*device_id)?.param(*param).map(f64::from),
             T::MasterLimiter(p) => Some(f64::from(song.master_limiter.param(*p))),
             T::TrackBuiltin(param) => track_builtin_value(doc, owner, param),
-            // plugin の値は Song に無い。GUI の cache (`PluginParamValueChanged` / ノブ操作で更新) を引く。
+            // plugin の値は Song に無い (内蔵映像効果を除く)。GUI の cache (`PluginParamValueChanged` / ノブ操作で更新) を引く。
             T::PluginParam { device_id, param_id, .. } => {
-                doc.plugin_by_id(*device_id)?;
+                let inst = doc.plugin_by_id(*device_id)?;
+                // 内蔵映像効果の値は device が持つ (host に居ないので cache には来ない)。
+                if let Some(param) = common::video_fx::def_by_id(&inst.plugin_id).and_then(|def| def.param(*param_id)) {
+                    return Some(common::video_fx::device_param(inst, param));
+                }
                 self.cur.pipc
                     .plugin_param_values
                     .get(&DeviceParamKey { device_id: *device_id, param_id: *param_id })

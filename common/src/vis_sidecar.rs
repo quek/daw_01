@@ -7,12 +7,14 @@
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-const MAGIC: u32 = 0x5649_5331; // "VIS1"
+const MAGIC: u32 = 0x5649_5332; // "VIS2"
 
 /// 1 本の書き出しぶん。
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct VisSidecar {
     pub sample_rate: u32,
+    /// 書き出し範囲ちょうどの長さ (サンプル)。列はその後ろに減衰の余韻も持つ。
+    pub range_len: u64,
     /// `(可視化 device の id, mono の i16 列)`。
     pub taps: Vec<(u64, Vec<i16>)>,
 }
@@ -23,10 +25,17 @@ impl VisSidecar {
         wav.with_extension("vis")
     }
 
+    /// `wav` の範囲の**直前**だけを書き出した記録の置き場所 (曲の途中からの動画書き出し)。
+    #[must_use]
+    pub fn lead_path(wav: &Path) -> PathBuf {
+        wav.with_extension("lead.vis")
+    }
+
     pub fn write(&self, path: &Path) -> io::Result<()> {
         let mut f = io::BufWriter::new(std::fs::File::create(path)?);
         f.write_all(&MAGIC.to_le_bytes())?;
         f.write_all(&self.sample_rate.to_le_bytes())?;
+        f.write_all(&self.range_len.to_le_bytes())?;
         f.write_all(&u32::try_from(self.taps.len()).unwrap_or(u32::MAX).to_le_bytes())?;
         for (id, samples) in &self.taps {
             f.write_all(&id.to_le_bytes())?;
@@ -49,6 +58,8 @@ impl VisSidecar {
         }
         c.read_exact(&mut b4)?;
         let sample_rate = u32::from_le_bytes(b4);
+        c.read_exact(&mut b8)?;
+        let range_len = u64::from_le_bytes(b8);
         c.read_exact(&mut b4)?;
         let n_taps = u32::from_le_bytes(b4) as usize;
         let mut taps = Vec::new();
@@ -70,7 +81,7 @@ impl VisSidecar {
             }
             taps.push((id, samples));
         }
-        Ok(Self { sample_rate, taps })
+        Ok(Self { sample_rate, range_len, taps })
     }
 }
 
@@ -91,7 +102,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("vis_sidecar_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.vis");
-        let s = VisSidecar { sample_rate: 48_000, taps: vec![(7, vec![0, 100, -100]), (9, vec![])] };
+        let s = VisSidecar { sample_rate: 48_000, range_len: 2, taps: vec![(7, vec![0, 100, -100]), (9, vec![])] };
         s.write(&path).unwrap();
         assert_eq!(VisSidecar::read(&path).unwrap(), s);
         let _ = std::fs::remove_dir_all(&dir);

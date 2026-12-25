@@ -43,6 +43,8 @@ pub enum CompositeItem {
     /// テキストオーバーレイ（canvas-normalized rect + project-px font）。合成画へ
     /// 焼き込むことで track 効果がテキストにも乗る（plan_video_fx §3）。
     Text(crate::text_compose::ActiveTextFrame),
+    /// 音に反応する抽象図形 (画面全体。描くのは合成のとき — 置く px 数が決まってから)。
+    Figure { device_id: u64, frame: std::sync::Arc<crate::visualizer::figure::FigureFrame> },
     /// グループの子トラックの合成画。親の合成画の中へ子の配置・効果を済ませた 1 枚として積み、
     /// 親の効果と配置 (Transform の位置・回転・拡大・不透明度) は子孫全体へ 1 回かかる。
     Track(Box<TrackComposite>),
@@ -415,6 +417,24 @@ fn item_quad(
     }
 }
 
+/// 抽象図形を `rect` (px) いっぱいに置く。描く解像度は置く大きさまで (`limit` を超えない) — 小さい preview で
+/// プロジェクトの解像度ぶん描かない。
+fn push_figure<R: VideoFxRenderer>(
+    scene: &mut Scene,
+    renderer: &mut R,
+    fx_engine: &mut VideoFxEngine,
+    device_id: u64,
+    frame: &std::sync::Arc<crate::visualizer::figure::FigureFrame>,
+    rect: (f32, f32, f32, f32),
+    limit: (u32, u32),
+) {
+    let px = |v: f32, max: u32| (v.round().max(1.0) as u32).min(max.max(1));
+    let place = (px(rect.2, limit.0), px(rect.3, limit.1));
+    if let Some(texture) = fx_engine.figures.draw(renderer, device_id, frame, place) {
+        scene.push_textured_quad(item_quad(Rect::new(rect.0, rect.1, rect.2, rect.3), texture, 1.0, 0.0, false, false));
+    }
+}
+
 /// 1 [`TrackComposite`] を `scene` に描く
 /// **preview / export 共通の SSoT 経路**。
 ///
@@ -463,6 +483,9 @@ pub(crate) fn composite_and_place<R: VideoFxRenderer>(
                     ));
                 }
                 CompositeItem::Text(tf) => push_text_glyph(scene, tf, project_box, pscale),
+                CompositeItem::Figure { device_id, frame } => {
+                    push_figure(scene, renderer, fx_engine, *device_id, frame, project_box, proj_res);
+                }
                 CompositeItem::Track(child) => composite_and_place(child, project_box, proj_res, renderer, fx_engine, scene),
             }
         }
@@ -497,6 +520,9 @@ pub(crate) fn composite_and_place<R: VideoFxRenderer>(
             }
             CompositeItem::Text(tf) => {
                 push_text_glyph(&mut sub, tf, (0.0, 0.0, cw as f32, ch as f32), canvas_scale);
+            }
+            CompositeItem::Figure { device_id, frame } => {
+                push_figure(&mut sub, renderer, fx_engine, *device_id, frame, (0.0, 0.0, cw as f32, ch as f32), (cw, ch));
             }
             // 子の合成は親の合成画より先に GPU へ出る (`fx_composite_scene` は即 submit) ので、親の 1 枚から引ける。
             CompositeItem::Track(child) => {

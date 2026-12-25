@@ -231,3 +231,18 @@ fn can_activate_counts_enabled_on_lanes_and_routings() {
     dev.bypassed = false;
     assert!(dev.can_activate(&[], &[]));
 }
+
+/// 映像プラグインの値は、触っていない param も含めて `Device` の JSON を往復する (保存した曲がそのまま開く)。
+#[test]
+fn video_params_survive_the_project_file() {
+    let mut inst = PluginInstance::with_ports(
+        "builtin.video.vis_orb".into(),
+        crate::plugin_format::PluginFormat::Builtin,
+        crate::port_config::PortConfig::default(),
+    );
+    assert!(inst.video_params.len() > 5, "挿した時点で全部の値を持つ");
+    inst.video_params.insert(1, 0.25);
+    let saved = serde_json::to_string(&Device::Plugin(inst.clone())).expect("serialize");
+    let Device::Plugin(loaded) = serde_json::from_str(&saved).expect("deserialize") else { panic!("plugin のはず") };
+    assert_eq!(loaded.video_params, inst.video_params);
+}

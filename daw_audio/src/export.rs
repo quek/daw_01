@@ -35,7 +35,7 @@ use std::sync::atomic::Ordering;
 use anyhow::{Context, Result};
 use common::loudness_report::{LoudnessCollector, LoudnessReport};
 use common::model::Song;
-use common::protocol::RenderScope;
+use common::protocol::{RenderScope, WavExportKind};
 use hound::{SampleFormat, WavSpec, WavWriter};
 
 use crate::audio_clip_renderer::AudioClipRenderer;
@@ -184,7 +184,7 @@ pub fn run_export(
     max_frames: usize,
     span: RenderSpan,
     scope: RenderScope,
-    write_video_sidecars: bool,
+    kind: WavExportKind,
     on_progress: impl FnMut(u64, u64),
 ) -> Result<ExportOutcome> {
     export_wav(
@@ -196,7 +196,7 @@ pub fn run_export(
         max_frames,
         span,
         scope,
-        write_video_sidecars,
+        kind,
         WINDOW_CLOSE_TIMEOUT,
         on_progress,
     )
@@ -214,12 +214,13 @@ pub(crate) fn export_wav(
     max_frames: usize,
     span: RenderSpan,
     scope: RenderScope,
-    write_video_sidecars: bool,
+    kind: WavExportKind,
     window_close_timeout: std::time::Duration,
     on_progress: impl FnMut(u64, u64),
 ) -> Result<ExportOutcome> {
+    let write_video_sidecars = kind.writes_sidecars();
     let song = Arc::new(song);
-    let win = RenderWindow::resolve(&song, sample_rate, span, true)?;
+    let win = RenderWindow::resolve(&song, sample_rate, span, kind.renders_tail())?;
     let (write_start, write_end, walk_start, total_samples) =
         (win.write_start, win.write_end, win.walk_start, win.total_samples);
     // docs/plan_modulation.md §7: derive the modulation sidecar path up front,
@@ -1117,7 +1118,7 @@ fn render_loop(
         frames_written,
         env_sidecar,
         launcher_sidecar: launcher_sidecar.finish(),
-        vis_sidecar: walk.vis.take().map(crate::export_vis::VisRecorder::finish),
+        vis_sidecar: walk.vis.take().map(|vis| vis.finish(write_end.saturating_sub(write_start))),
         cancelled: false,
     })
 }
@@ -1426,7 +1427,7 @@ pub(crate) mod tests {
         let scope = RenderScope::PostFx;
         let max = common::process_data::MAX_FRAMES;
         let outcome =
-            run_export(baked_path.clone(), engine, project, isolated, BOUNCE_SR, max, span, scope, false, |_, _| {})
+            run_export(baked_path.clone(), engine, project, isolated, BOUNCE_SR, max, span, scope, WavExportKind::Audio, |_, _| {})
                 .expect("bake");
         let mut bounced = song.clone();
         let wav = common::model::BakedWav {
@@ -1796,7 +1797,7 @@ pub(crate) mod tests {
             common::process_data::MAX_FRAMES,
             RenderSpan::RangeCold { start_beat: 0.0, end_beat: 4.0 },
             RenderScope::Mix,
-            false,
+            WavExportKind::Audio,
             |_, _| {
                 buffers += 1;
                 match buffers {
