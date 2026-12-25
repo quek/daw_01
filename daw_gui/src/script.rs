@@ -16,6 +16,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow};
 mod audio_device;
 mod audio_rec;
+mod camera;
 mod chords;
 mod chord_tools;
 mod editing;
@@ -90,6 +91,9 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     ("appSetPlacementEdit", video::daw_app_set_placement_edit, 1),
     ("appExportVideo", video::daw_app_export_video, 7),
     ("appExportStateJson", video::daw_app_export_state_json, 0),
+    ("appSetScreenLayout", camera::daw_app_set_screen_layout, 1),
+    ("appPutShot", camera::daw_app_put_shot, 2),
+    ("cameraJson", camera::daw_camera_json, 0),
     ("appSetClipLyricText", lyrics::daw_app_set_clip_lyric_text, 3),
     ("appClipLyricsJson", lyrics::daw_app_clip_lyrics_json, 2),
     ("appSetSubtitleLyricTrack", lyrics::daw_app_set_subtitle_lyric_track, 3),

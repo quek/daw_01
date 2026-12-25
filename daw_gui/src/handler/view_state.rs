@@ -9,14 +9,14 @@
 //! ものだけ (memory `project_dirty_flag_rule`)。
 
 use crate::app_types::*;
+use crate::state::camera::ViewBase;
 use crate::state::*;
 
 impl AppData {
     /// r.md #110: 保存する折り畳み Parallel / chain — 現存するものだけ、id 順。
-    fn persisted_collapsed_parallel_nodes(&self) -> Vec<u64> {
+    fn persisted_collapsed_parallel_nodes(&self, base: &ViewBase) -> Vec<u64> {
         let song = self.cur.song_doc.song();
-        let mut v: Vec<u64> = self
-            .cur.view
+        let mut v: Vec<u64> = base
             .collapsed_parallel_nodes
             .iter()
             .copied()
@@ -27,10 +27,10 @@ impl AppData {
     }
 
     /// 保存する畳んだグループ — 現存するものだけ、id 順。
-    fn persisted_collapsed_groups(&self) -> Vec<u32> {
+    fn persisted_collapsed_groups(&self, base: &ViewBase) -> Vec<u32> {
         let song = self.cur.song_doc.song();
         let mut v: Vec<u32> =
-            self.cur.view.collapsed_groups.iter().copied().filter(|id| song.track_by_id(*id).is_some()).collect();
+            base.collapsed_groups.iter().copied().filter(|id| song.track_by_id(*id).is_some()).collect();
         v.sort_unstable();
         v
     }
@@ -38,11 +38,14 @@ impl AppData {
     /// 現在の表示状態 (ズーム / スクロール / 行高 / スナップ等 + per-clip view) を
     /// `ViewState` にスナップショットする。 save / autosave 時に呼ぶ。 per-clip map は
     /// 現存しないクリップの orphan entry を GC して書き出す。
+    ///
+    /// カメラのショットを画面に当てている間は、ショットが書き換える項目を退避した元の値から採る。
     pub fn snapshot_view_state(&self) -> common::model::ViewState {
-        let mut expanded: Vec<u32> = self.cur.view.expanded_automation_tracks.iter().copied().collect();
+        let base = self.persistent_view();
+        let mut expanded: Vec<u32> = base.expanded_automation_tracks.iter().copied().collect();
         expanded.sort_unstable();
         let mut piano_roll_views: Vec<(common::model::ClipKey, common::model::PianoRollViewState)> =
-            self.cur.view.piano_roll_views
+            base.piano_roll_views
                 .iter()
                 .filter(|(k, _)| self.live_clip_key(**k).is_some())
                 .map(|(k, v)| (*k, *v))
@@ -51,8 +54,8 @@ impl AppData {
         let mut audio_editor_views: Vec<(
             common::model::ClipKey,
             common::model::AudioEditorViewState,
-        )> = self
-            .cur.view.audio_editor_views
+        )> = base
+            .audio_editor_views
             .iter()
             .filter(|(k, _)| self.live_clip_key(**k).is_some())
             .map(|(k, v)| (*k, *v))
@@ -61,8 +64,8 @@ impl AppData {
         let mut automation_editor_views: Vec<(
             common::model::AutomationClipKey,
             common::model::AudioEditorViewState,
-        )> = self
-            .cur.view.automation_editor_views
+        )> = base
+            .automation_editor_views
             .iter()
             .filter(|(k, _)| {
                 self.cur.song_doc.song()
@@ -74,8 +77,7 @@ impl AppData {
         automation_editor_views.sort_by_key(|(k, _)| (k.track, k.lane, k.clip));
         // Fit / `Z` 縦ズームが張った lane 行高。**現存するレーンの分だけ**書き出し
         // (消えたレーンの orphan を溜めない)、キー順で並べて save 差分を安定させる。
-        let mut lane_row_overrides: Vec<(common::model::AutomationLaneKey, u16)> = self
-            .cur.view
+        let mut lane_row_overrides: Vec<(common::model::AutomationLaneKey, u16)> = base
             .automation_lane_row_overrides
             .iter()
             .filter(|(k, _)| {
@@ -83,16 +85,15 @@ impl AppData {
             })
             .map(|(k, v)| (*k, *v))
             .collect();
-        lane_row_overrides.sort_unstable_by_key(|(k, _)| (k.track, k.lane));
+        lane_row_overrides.sort_unstable_by_key(|(k, _)| *k);
         // 隠しレーンも同じ規則 (現存するレーンだけ、キー順)。
-        let mut hidden_automation_lanes: Vec<common::model::AutomationLaneKey> = self
-            .cur.view
+        let mut hidden_automation_lanes: Vec<common::model::AutomationLaneKey> = base
             .hidden_automation_lanes
             .iter()
             .filter(|k| self.cur.song_doc.song().automation_lane_by_key(k.track, k.lane).is_some())
             .copied()
             .collect();
-        hidden_automation_lanes.sort_unstable_by_key(|k| (k.track, k.lane));
+        hidden_automation_lanes.sort_unstable();
         // r.md #65: エディタ窓のジオメトリ。per-clip view と同じく **現存する
         // device の分だけ**を書き出し (削除済み device の orphan を溜めない)、
         // device_id 昇順で並べて save 差分を安定させる。
@@ -107,25 +108,25 @@ impl AppData {
         // r.md #129 (Q18): 開いている Par。現存して Par を持つ device の分だけ (`rack_panel_key_valid`)、キー順
         // (`BTreeSet` の順) で save 差分を安定させる。
         let open_rack_panels: Vec<common::model::RackPanelKey> =
-            self.cur.view.open_rack_panels.iter().copied().filter(|k| self.rack_panel_key_valid(*k)).collect();
+            base.open_rack_panels.iter().copied().filter(|k| self.rack_panel_key_valid(*k)).collect();
         common::model::ViewState {
-            arrange_zoom_x: self.cur.view.arrange_zoom_x,
-            panels: self.cur.view.panels,
-            arrange_scroll_beat: self.cur.view.arrange_scroll_beat,
-            arrange_follow: self.cur.view.arrange_follow,
+            arrange_zoom_x: base.arrange_zoom_x,
+            panels: base.panels,
+            arrange_scroll_beat: base.arrange_scroll_beat,
+            arrange_follow: base.arrange_follow,
             // 再生ループ (ON/OFF + 範囲) は transport が live SSoT。 ここへ書くことで
             // 「dirty は立てないが保存される」 (= ズーム / スクロールと同じ扱い)。
             loop_region: self.cur.transport.loop_region,
-            arrange_track_top: self.cur.view.arrange_track_top,
-            arrange_track_row_h: self.cur.view.arrange_track_row_h,
-            arrange_header_w: self.cur.view.arrange_header_w,
-            track_row_overrides: self.cur.view.track_row_overrides.clone(),
+            arrange_track_top: base.arrange_track_top,
+            arrange_track_row_h: base.arrange_track_row_h,
+            arrange_header_w: base.arrange_header_w,
+            track_row_overrides: base.track_row_overrides.clone(),
             expanded_automation_tracks: expanded,
             automation_lane_row_overrides: lane_row_overrides,
-            master_row_automation_expanded: self.cur.view.master_row_automation_expanded,
+            master_row_automation_expanded: base.master_row_automation_expanded,
             hidden_automation_lanes,
-            collapsed_parallel_nodes: self.persisted_collapsed_parallel_nodes(),
-            collapsed_groups: self.persisted_collapsed_groups(),
+            collapsed_parallel_nodes: self.persisted_collapsed_parallel_nodes(&base),
+            collapsed_groups: self.persisted_collapsed_groups(&base),
             arrange_snap_enabled: self.cur.view.arrange_snap_enabled,
             arrange_snap_choice: self.cur.view.arrange_snap_choice,
             pianoroll_snap_enabled: self.cur.view.pianoroll_snap_enabled,
@@ -147,8 +148,8 @@ impl AppData {
             launcher_scroll_scene: self.cur.view.launcher_scroll_scene,
             open_rack_panels,
             // r.md #158: インスペクタの帯 / 詳細の開閉 (id の文字列、`BTreeSet` の順で差分を安定させる)。
-            inspector_collapsed: self.cur.view.inspector_folds.collapsed_ids(),
-            inspector_open_details: self.cur.view.inspector_folds.open_detail_ids(),
+            inspector_collapsed: base.inspector_folds.collapsed_ids(),
+            inspector_open_details: base.inspector_folds.open_detail_ids(),
             chord_lane_hidden: !self.cur.view.chord_band.visible,
             chord_notation: self.cur.view.chord_band.notation,
             chord_tools: self.cur.chord_tools.view,
@@ -205,9 +206,8 @@ impl AppData {
         self.cur.view.arrange_scroll_beat = v.arrange_scroll_beat.max(0.0);
         self.cur.view.arrange_follow = v.arrange_follow;
         self.cur.view.arrange_track_top = v.arrange_track_top.max(0.0);
-        self.cur.view.arrange_track_row_h =
-            v.arrange_track_row_h.clamp(MIN_ARRANGE_ROW_H, MAX_ARRANGE_ROW_H);
-        self.cur.view.arrange_header_w = v.arrange_header_w.clamp(80.0, 480.0);
+        self.cur.view.arrange_track_row_h = clamp_arrange_row_h(v.arrange_track_row_h);
+        self.cur.view.arrange_header_w = clamp_arrange_header_w(v.arrange_header_w);
         self.cur.view.track_row_overrides = v
             .track_row_overrides
             .into_iter()

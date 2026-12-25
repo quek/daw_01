@@ -1361,6 +1361,8 @@ pub enum AppEvent {
     TrackPreset(crate::event_track_preset::TrackPresetEvent),
     /// 歌詞の本文 (`docs/plan_daw_screen_mv.md` P5 / P6)。
     Lyrics(crate::event_lyrics::LyricEvent),
+    /// カメラのレーン (`docs/plan_daw_screen_mv.md` §5)。
+    Camera(crate::event_camera::CameraEvent),
 
     /// File menu → "Export Video..." (`docs/plan_video.md` P8). Opens
     /// a save dialog for the output mp4 path + a second open dialog
@@ -1780,6 +1782,7 @@ impl AppEvent {
             E::Clipboard(ev) => ev.undo_label(),
             E::Range(ev) => ev.undo_label(),
             E::Section(ev) => ev.undo_label(),
+            E::Camera(ev) => ev.undo_label(),
             E::Chord(ev) => ev.undo_label(),
             E::ChordFollow(ev) => ev.undo_label(),
             E::ChordTool(ev) => ev.undo_label(),

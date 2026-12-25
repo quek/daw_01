@@ -6,8 +6,9 @@
 //! 相乗りしない: フォーカスが無い (省電力) / 窓が隠れている (compositor が描かせない) 間も同じ速さで進む。
 //! 窓の renderer を使うのは、UI が窓の device に上げた texture (サムネイル等) をそのまま描けるから。
 //!
-//! 画面の状態は書き出しを始めたときのまま (書き出し中は進捗の modal が操作を止める)。動くのは
-//! 再生位置と、追従スクロール (`follow_playhead`) が動かすスクロールだけ。書き出し用の
+//! カメラのショット (`Song.camera`) があれば、その時刻のショットを画面に当てる (§5.3)。無ければ画面の状態は書き出しを
+//! 始めたときのまま (書き出し中は進捗の modal が操作を止める) で、動くのは再生位置と追従スクロール
+//! (`follow_playhead`) だけ。元の見方は `ProjectState::view_base` に退避し、終わったら戻す。書き出し用の
 //! [`UiHost`] は窓のものと別に持つ (widget の状態を窓と混ぜない)。書き出し中の窓には、いま書いた
 //! フレームの縮小と進捗の modal だけを描く ([`ScreenExport::draw_window`])。
 
@@ -31,6 +32,10 @@ use crate::state::transport::ScreenExportRequest;
 /// event loop の 1 周で書き出しに使う時間。超えたら event を捌いて窓を描き (進捗とキャンセルを生かして) 続ける。
 const FRAME_BUDGET: Duration = Duration::from_millis(60);
 
+/// ショットが替わったところで、寸法が落ち着くまで捨てるフレームの上限 (1 枚目で段とパネル、2 枚目で行の高さ、
+/// 3 枚目で縦の位置が決まり、次の 1 枚で変わらないことを確かめる)。
+const MAX_SETTLE_FRAMES: usize = 8;
+
 /// 書き出し 1 回分の状態。
 pub(super) struct ScreenExport {
     project: ProjectKey,
@@ -49,8 +54,10 @@ pub(super) struct ScreenExport {
     next_frame: u64,
     /// 窓に出す、最後に書いたフレーム。
     last_frame: Option<TextureHandle>,
-    /// 書き出しの前の再生位置 / 再生中か / アレンジの横スクロール (終わったら戻す)。
-    saved: (Option<f64>, bool, f64),
+    /// いま画面に当てているショット (`Shot::id`)。外側の `None` = まだ 1 コマも描いていない。
+    shot: Option<Option<u32>>,
+    /// 書き出しの前の再生位置 / 再生中か (終わったら戻す)。
+    saved: (Option<f64>, bool),
 }
 
 impl ScreenExport {
@@ -82,7 +89,8 @@ impl ScreenExport {
         let mut ui = UiHost::<AppData>::no_redraw();
         ui.set_control_font_size(crate::theme::CONTROL_FONT_PX);
         let t = &app.cur.transport;
-        let saved = (t.playhead_beat, t.is_playing, app.cur.view.arrange_scroll_beat);
+        let saved = (t.playhead_beat, t.is_playing);
+        app.hold_view_base();
         tracing::info!(out_w = out.0, out_h = out.1, total_frames, start_beat, end_beat, "screen export: start");
         Ok(Self {
             project: req.project,
@@ -100,6 +108,7 @@ impl ScreenExport {
             total_frames,
             next_frame: 0,
             last_frame: None,
+            shot: None,
             saved,
         })
     }
@@ -113,15 +122,13 @@ impl ScreenExport {
         // 再生中のように見せる: 再生位置を置き、追従スクロールを効かせる (`follow_playhead` は再生中だけ動く)。
         app.cur.transport.playhead_beat = Some(beat);
         app.cur.transport.is_playing = true;
-        app.follow_playhead();
-        let size = PhysicalSize { width: self.out.0, height: self.out.1 };
-        self.ui.set_palette(app.theme.core.clone());
-        self.scene.clear();
-        app.ui_ephemeral.capturing_screen = true;
-        self.ui.frame_with_fonts(app, &mut self.scene, size, FrameInput::default(), renderer.font_system_mut(), |app, ui| {
-            crate::view::root::build_root(app, ui, size);
-        });
-        app.ui_ephemeral.capturing_screen = false;
+        let id = self.song.camera.shot_at(beat).map(|s| s.id);
+        if self.shot != Some(id) {
+            self.settle(app, renderer, beat);
+            self.shot = Some(id);
+        }
+        self.place(app, beat);
+        self.build_ui(app, renderer);
         // 合成先は透明で clear されるので、窓の背景色 (panel の隙間の色) を一番下に敷く。
         let full = Rect::new(0.0, 0.0, self.out.0 as f32, self.out.1 as f32);
         self.scene
@@ -144,13 +151,50 @@ impl ScreenExport {
         Ok(())
     }
 
+    /// 書き出しの解像度で UI を組む (`self.scene` に積む)。
+    fn build_ui(&mut self, app: &mut AppData, renderer: &mut Renderer<WinitWindow>) {
+        let size = PhysicalSize { width: self.out.0, height: self.out.1 };
+        self.ui.set_palette(app.theme.core.clone());
+        self.scene.clear();
+        app.ui_ephemeral.capturing_screen = true;
+        self.ui.frame_with_fonts(app, &mut self.scene, size, FrameInput::default(), renderer.font_system_mut(), |app, ui| {
+            crate::view::root::build_root(app, ui, size);
+        });
+        app.ui_ephemeral.capturing_screen = false;
+    }
+
+    /// 時刻 `beat` の横の位置を置く: ショットがあればその方式、無ければ手元の追従スクロール。
+    fn place(&self, app: &mut AppData, beat: f64) {
+        match self.song.camera.shot_at(beat) {
+            Some(shot) => app.place_shot(shot, beat),
+            None => app.follow_playhead(),
+        }
+    }
+
+    /// 1 コマ目とカットの直後: ショットを当て、前のフレームの寸法に依る値が動かなくなるまでフレームを捨てる
+    /// (しないと、カットの最初の数コマに途中の配置が映る)。
+    fn settle(&mut self, app: &mut AppData, renderer: &mut Renderer<WinitWindow>, beat: f64) {
+        let mut before = None;
+        for _ in 0..MAX_SETTLE_FRAMES {
+            if let Some(shot) = self.song.camera.shot_at(beat) {
+                app.apply_shot_look(&shot.look);
+            }
+            self.place(app, beat);
+            self.build_ui(app, renderer);
+            let now = app.layout_probe();
+            if before.as_ref() == Some(&now) {
+                return;
+            }
+            before = Some(now);
+        }
+        tracing::warn!(beat, "screen export: 画面の寸法が落ち着かないまま書き出します");
+    }
+
     /// 書き出しの後片付け: 画面の状態を戻し、texture を捨て、encoder を閉じる (trailer と音声は別スレッドで
     /// 書き、終わったら `ExportFinished` を送る)。`result` が `Err` なら途中の mp4 を消す。
     fn finish(mut self, app: &mut AppData, renderer: &mut Renderer<WinitWindow>, result: Result<(), String>) {
-        let (playhead, playing, scroll) = self.saved;
-        app.cur.transport.playhead_beat = playhead;
-        app.cur.transport.is_playing = playing;
-        app.cur.view.arrange_scroll_beat = scroll;
+        // タブが替わっていても、書き出しを始めたタブへ戻す (再生位置は `drive` が 1 周ごとに戻している)。
+        app.with_project(self.project, |app| app.release_view_base());
         self.layers.release(renderer);
         let Some(encoder) = self.encoder.take() else { return };
         let (project, output, wav) = (self.project, self.output, self.audio_wav);
@@ -232,7 +276,8 @@ fn drive(slot: &mut Option<ScreenExport>, app: &mut AppData, renderer: &mut Rend
     }
     let Some(ex) = slot.as_mut() else { return };
     // 書き出し中にタブが替わったら (操作は modal が止めているが念のため) 中止する。
-    let outcome = if app.pk() != ex.project {
+    // 同じタブの曲が差し替わったときも同じ (退避した見方は差し替えが捨てる)。
+    let outcome = if app.pk() != ex.project || app.cur.view_base.is_none() {
         Some(Err("書き出し中にプロジェクトが切り替わりました".to_string()))
     } else if app.cur.transport.export_cancel.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
         Some(Err("export cancelled".to_string()))
@@ -250,9 +295,9 @@ fn drive(slot: &mut Option<ScreenExport>, app: &mut AppData, renderer: &mut Rend
         app.handle_event(AppEvent::ExportProgress { project: ex.project, done: ex.next_frame, total: ex.total_frames });
         outcome
     };
-    let (playhead, playing, _) = ex.saved;
-    app.cur.transport.playhead_beat = playhead;
-    app.cur.transport.is_playing = playing;
+    if app.pk() == ex.project {
+        (app.cur.transport.playhead_beat, app.cur.transport.is_playing) = ex.saved;
+    }
     if let Some(result) = outcome
         && let Some(ex) = slot.take()
     {

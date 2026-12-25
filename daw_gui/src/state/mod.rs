@@ -39,6 +39,8 @@ pub mod virtual_keyboard;
 pub mod audio_device;
 /// MIDI 機器 (入力デバイスの ON/OFF / コントローラー)。
 pub mod midi_devices;
+/// カメラのショットを当てている間に退避しておく元の見方。
+pub mod camera;
 /// r.md #157: コードトラックの帯の表示状態とポップアップ。
 pub mod chord_band;
 /// r.md #157: コードの試聴 / voicing / 検出 / 録音の、タブごとの状態。

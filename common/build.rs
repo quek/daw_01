@@ -22,6 +22,8 @@ const WIRE_SOURCES: &[&str] = &[
     // model.rs から切り出した `Section` (Song.sections として LoadSong の wire を渡る)。
     // 帯を動かすロジック (section_ops.rs) は wire に載らないので登録しない。
     "src/model/sections.rs",
+    // カメラのレーン (Song.camera)。中身は wire に載せない (手書き bincode が 0 byte) が、その形をここで見張る。
+    "src/model/camera.rs",
     // r.md #157: コードトラックの型 (Song.chords / Song.audio_chords / Track.follow_chords として
     // LoadSong の wire を渡る)。編集ロジック (chord_ops.rs) と評価 (chord_follow.rs) は登録しない。
     "src/model/chords.rs",

@@ -37,6 +37,7 @@ impl AppData {
     /// GPU テクスチャ) は「id + 実体」で同一性が決まるので、`project_id` が
     /// 変わったときだけ捨てる (同 project の読み直しで再 decode しない)。
     pub(crate) fn reset_song_scoped_state(&mut self) {
+        self.release_view_base();
         // r.md #51: 走っているものを畳む。 録音セッションを閉じないと、新しい曲で
         // Rec が点灯したまま (かつ engine 側は曲末 auto-stop が抑止されたまま) になる。
         // モニター音も、新 Song に無い track id 宛の note-off が残らないよう全部止める。
@@ -247,12 +248,17 @@ impl AppData {
         // 組み立ては `AppConfig` の定義の隣 (= app_config.rs)。網羅 literal なので
         // field を 1 つ足すたびにここが太る (サイズ budget)、かつ「保存する / しない」の
         // 判断は AppConfig 側の関心。
-        let cfg = crate::app_config::AppConfig::from_prefs(
+        let mut cfg = crate::app_config::AppConfig::from_prefs(
             &self.ui_prefs,
             self.theme.id.clone(),
             self.audio_device.config.clone(),
             &self.midi.disabled,
         );
+        // ショットを当てている間は、パネルの見え方だけ元の値を書く。
+        // 設定は全タブ共通なので、見えていないタブが退避していてもそれを使う。
+        if let Some(base) = std::iter::once(&self.cur).chain(&self.tabs.parked).find_map(|p| p.view_base.as_ref()) {
+            base.write_panels(&mut cfg);
+        }
         if let Err(e) = crate::app_config::save(dirs.app_config(), &cfg) {
             tracing::warn!(error = ?e, "failed to save app_config");
         }

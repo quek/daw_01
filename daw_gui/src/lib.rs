@@ -58,6 +58,7 @@ pub mod event_tabs;
 pub mod event_virtual_keyboard;
 /// r.md #158: トラックインスペクタの帯の開閉 / 表示 / 幅。
 pub mod event_inspector;
+pub mod event_camera;
 pub mod event_lyrics;
 pub mod event_video_view;
 pub mod event_track_preset;

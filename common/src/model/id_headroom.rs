@@ -90,6 +90,23 @@ fn renumber<'a>(ids: impl Iterator<Item = &'a mut u32>) -> u32 {
     next
 }
 
+/// 指すものが選択などの session 状態だけの id (セクション / カメラのショット): 上限に近ければ並び順に詰め直す。
+/// そうでなければ未採番 (`0`) と重複を採り直す (読み込みでこれらの id を正す口はここだけ)。
+fn ensure_session_ids<T>(counter: &mut u32, items: &mut [T], id: impl Fn(&mut T) -> &mut u32) {
+    if raise(counter, items.iter_mut().map(|t| *id(t)).max()) {
+        *counter = renumber(items.iter_mut().map(&id));
+        return;
+    }
+    let mut seen = std::collections::HashSet::new();
+    for t in items {
+        let slot = id(t);
+        if *slot == 0 || !seen.insert(*slot) {
+            *slot = super::ids::take_next_id(counter);
+            seen.insert(*slot);
+        }
+    }
+}
+
 /// 読み込みを拒む理由: 外から指される id 空間の番号が上限に近すぎる。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdSpaceExhausted {
@@ -121,7 +138,8 @@ impl Song {
         // ARA のアーカイブはクリップの中身・音声素材・音声の event の id を中に持つ (見られない)。
         let ara = self.all_plugins().any(|p| p.ara_archive.is_some());
         self.ensure_song_id_headroom(empty, ara)?;
-        self.ensure_section_ids();
+        ensure_session_ids(&mut self.ids.next_section_id, &mut self.sections, |s| &mut s.id);
+        ensure_session_ids(&mut self.ids.next_shot_id, &mut self.camera.shots, |s| &mut s.id);
         for track in &mut self.tracks {
             track.ensure_id_headroom(empty)?;
         }
@@ -177,23 +195,6 @@ impl Song {
         refuse_if(settle(&mut ids.next_mod_routing_id, max_mod_routing, e, false), || "変調の割り当て".into())?;
         refuse_if(settle(&mut ids.next_scene_id, max_scene, e, false), || "シーン".into())?;
         Ok(())
-    }
-
-    /// セクションの id: 指すものは選択などの session 状態だけなので、上限に近ければ並び順に詰め直す。そうでなければ
-    /// 未採番 (`0`) と重複を採り直す (読み込みでセクションの id を正す口はここだけ)。
-    fn ensure_section_ids(&mut self) {
-        if raise(&mut self.ids.next_section_id, self.sections.iter().map(|s| s.id).max()) {
-            self.ids.next_section_id = renumber(self.sections.iter_mut().map(|s| &mut s.id));
-            return;
-        }
-        let mut seen = std::collections::HashSet::new();
-        for s in &mut self.sections {
-            if s.id == 0 || !seen.insert(s.id) {
-                s.id = self.ids.next_section_id.max(1);
-                self.ids.next_section_id = s.id + 1;
-                seen.insert(s.id);
-            }
-        }
     }
 }
 

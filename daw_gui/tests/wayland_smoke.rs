@@ -11,11 +11,7 @@ use std::process::Command;
 #[ignore = "make test-wayland"]
 fn smoke_test_passes_on_the_wayland_backend() {
     wl_support::require_headless();
-    // plugin DB を空で置き、起動時の全プラグインの scan を避ける。
-    let data = std::path::PathBuf::from(std::env::var_os("XDG_DATA_HOME").expect("XDG_DATA_HOME (wl_headless.sh)"))
-        .join("daw_01");
-    std::fs::create_dir_all(&data).unwrap();
-    std::fs::write(data.join("plugin_database.json"), r#"{"entries":[]}"#).unwrap();
+    wl_support::write_empty_plugin_db();
 
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/smoke_test.mp4");
     let out = Command::new(env!("CARGO_BIN_EXE_daw_gui"))

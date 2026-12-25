@@ -88,6 +88,10 @@ tempfile.workspace = true
 # 「--script requires --features script」で必ず落ちる。`make test` が
 # `--features daw_gui/script` を付けて全件実行する (Makefile が SSoT)。
 [[test]]
+name = "screen_export_camera"
+required-features = ["script"]
+
+[[test]]
 name = "wayland_dnd"
 required-features = ["script"]
 

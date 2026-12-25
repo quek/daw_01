@@ -262,8 +262,7 @@ impl AppData {
         const MARGIN_PX: f32 = 24.0;
         let beat = beat.max(0.0);
         let zoom = self.cur.view.arrange_zoom_x.max(f32::MIN_POSITIVE);
-        let lanes_w = self.cur.peph.last_arrange_lanes_size.0;
-        let visible = f64::from(lanes_w / zoom); // lanes_w 0 → 0
+        let visible = self.arrange_visible_beats();
         let margin = f64::from(MARGIN_PX / zoom);
         let scroll = if at_start || visible <= 0.0 {
             beat - margin

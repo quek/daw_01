@@ -1127,13 +1127,11 @@ impl AppData {
                 // 表示できるようにする)。 viewport 高はここでは未知なので大きめに取り、
                 // 実描画時は lanes 高さと min を取って絶対に visible 数 0 にならない構造で
                 // 描画側 (`view_build` の `tracks_visible`) が吸収する。
-                self.cur.view.arrange_track_row_h =
-                    h.clamp(MIN_ARRANGE_ROW_H, MAX_ARRANGE_ROW_H);
+                self.cur.view.arrange_track_row_h = clamp_arrange_row_h(h);
             }
             AppEvent::SetArrangeHeaderW(w) => {
-                // track 名が読める下限と lanes を潰さない上限で clamp。 widget は
-                // 毎フレーム `view.header_w` としてこの値を読むので即反映される。
-                self.cur.view.arrange_header_w = w.clamp(80.0, 480.0);
+                // widget は毎フレーム `view.header_w` としてこの値を読むので即反映される。
+                self.cur.view.arrange_header_w = clamp_arrange_header_w(w);
             }
             AppEvent::SetArrangeZoom(zoom) => {
                 self.cur.view.arrange_zoom_x = self.clamp_arrange_zoom(zoom);
@@ -1468,6 +1466,7 @@ impl AppData {
             AppEvent::VideoView(ev) => self.handle_video_view_event(ev),
             AppEvent::TrackPreset(ev) => self.handle_track_preset_event(ev),
             AppEvent::Lyrics(ev) => self.handle_lyric_event(ev),
+            AppEvent::Camera(ev) => self.handle_camera_event(ev),
             AppEvent::OpenExportMp4Dialog => self.open_export_range_picker(ExportRangeKind::Mp4),
             AppEvent::FileDialogResult { kind, paths } => {
                 self.handle_file_dialog_result(kind, paths);

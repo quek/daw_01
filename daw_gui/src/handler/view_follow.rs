@@ -90,14 +90,18 @@ impl AppData {
         if !self.cur.peph.arrange_drag_active
             && let Some(ph) = self.cur.transport.playhead_beat
         {
-            // 可視幅は前フレームの描画値 (`last_arrange_lanes_size.0`)。
-            let visible = f64::from(self.cur.peph.last_arrange_lanes_size.0 / self.cur.view.arrange_zoom_x.max(1.0));
+            let visible = self.arrange_visible_beats();
             if let Some(new_scroll) =
                 Self::follow_scroll_beat(mode, ph, self.cur.view.arrange_scroll_beat, visible)
             {
                 self.cur.view.arrange_scroll_beat = new_scroll;
             }
         }
+        self.follow_clip_editor_if_shown(mode);
+    }
+
+    /// クリップのエディタが見えていて、その中をドラッグしていなければ追従させる。
+    pub(crate) fn follow_clip_editor_if_shown(&mut self, mode: FollowMode) {
         if self.cur.view.panels.clip_editor_shown() && !self.cur.peph.clip_editor_drag_active {
             self.follow_clip_editor(mode);
         }

@@ -44,6 +44,9 @@ pub struct IdAllocators {
     /// v47 (r.md #157): コードトラックの箱 [`crate::model::ChordEvent`] の採番。`0` は未採番 sentinel。
     #[serde(default)]
     pub next_chord_id: u32,
+    /// v52: カメラのショット [`crate::model::Shot`] の採番。`0` は未採番 sentinel。
+    #[serde(default)]
+    pub next_shot_id: u32,
 }
 
 /// 採番の規則 (SSoT): `counter` の値を払い出して次へ進める。`0` は「未採番」sentinel なので
@@ -85,6 +88,7 @@ impl IdAllocators {
             next_mod_routing_id,
             next_scene_id,
             next_chord_id,
+            next_shot_id,
         } = other;
         self.next_track_id = self.next_track_id.max(*next_track_id);
         self.next_device_id = self.next_device_id.max(*next_device_id);
@@ -98,6 +102,7 @@ impl IdAllocators {
         self.next_mod_routing_id = self.next_mod_routing_id.max(*next_mod_routing_id);
         self.next_scene_id = self.next_scene_id.max(*next_scene_id);
         self.next_chord_id = self.next_chord_id.max(*next_chord_id);
+        self.next_shot_id = self.next_shot_id.max(*next_shot_id);
     }
 }
 

@@ -116,6 +116,7 @@ impl Song {
     pub fn normalize_after_load(&mut self) -> Result<bool, IdSpaceExhausted> {
         self.ensure_project_id();
         self.sanitize_ranges();
+        self.camera.sanitize();
         // 採番の counter を使用中の最大 + 1 以上へ上げ、上限に近い id 空間を詰め直す / 拒む。後段の採番
         // (未採番 / 重複の採り直し) は counter が上限から遠い前提で数えるので、それより先。要素の無い空間は
         // ここでは拒まず、dangling な参照を掃除した後の 2 回目で `1` へ戻す (`id_headroom` の module doc)。

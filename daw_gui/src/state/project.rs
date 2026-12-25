@@ -960,6 +960,8 @@ pub struct ProjectState {
     pub pvv: ProjectVoicevox,
     /// View 構成 (zoom / scroll / snap / panel)。
     pub view: ProjectView,
+    /// カメラのショットを画面に当てている間 (画面ごとの書き出し) の、元の見方。
+    pub view_base: Option<super::camera::ViewBase>,
     /// 一時 UI 状態 (hover / rename / scrub / テクスチャキャッシュ)。
     pub peph: ProjectEphemeral,
 }
@@ -1102,6 +1104,7 @@ impl ProjectState {
                 voicevox_metadata_sent: std::collections::HashMap::new(),
                 priority_sent: std::collections::HashMap::new(),
             },
+            view_base: None,
             view: ProjectView {
                 collapsed_groups: std::collections::HashSet::new(),
                 strip_comp_open: false,

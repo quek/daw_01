@@ -30,6 +30,12 @@ impl AppData {
         (f64::from(width_px) / max_px_per_beat).max(MIN_AUDIO_EDITOR_VIEW_LEN_BEATS)
     }
 
+    /// アレンジに見えている拍数。幅は前フレームの描画値 (まだ描いていなければ 0)。
+    #[must_use]
+    pub fn arrange_visible_beats(&self) -> f64 {
+        f64::from(self.cur.peph.last_arrange_lanes_size.0 / self.cur.view.arrange_zoom_x.max(f32::MIN_POSITIVE))
+    }
+
     /// `zoom` を [`Self::arrange_zoom_range`] に収める。
     #[must_use]
     pub fn clamp_arrange_zoom(&self, zoom: f32) -> f32 {

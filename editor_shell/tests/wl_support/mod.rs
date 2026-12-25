@@ -18,6 +18,16 @@ pub fn require_headless() {
     );
 }
 
+/// 私設の data dir (`wl_headless.sh` が隔離した `XDG_DATA_HOME`) に空の plugin DB を置き、daw_gui の起動時の全プラグインの
+/// scan (十数秒) を避ける。builtin は読み込み時に足される。ユーザーの DB を上書きしないよう、私設の sway の中だけ。
+pub fn write_empty_plugin_db() {
+    require_headless();
+    let data = std::path::PathBuf::from(std::env::var_os("XDG_DATA_HOME").expect("XDG_DATA_HOME (wl_headless.sh)"))
+        .join("daw_01");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("plugin_database.json"), r#"{"entries":[]}"#).unwrap();
+}
+
 /// `cond` が Some を返すまで最大 `timeout` 待つ。
 pub fn wait_for<T>(timeout: Duration, mut cond: impl FnMut() -> Option<T>) -> Option<T> {
     let end = Instant::now() + timeout;

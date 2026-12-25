@@ -229,3 +229,24 @@ fn broken_panel_heights_are_sanitized_on_restore() {
     assert_eq!(app.cur.view.panels.mixer_frac, common::model::DEFAULT_TIER_FRAC);
     assert_eq!(app.cur.view.panels.editor_frac, common::model::TIER_FRAC_RANGE.1);
 }
+
+/// カメラのショットを画面に当てている間の保存は、ショットの画面ではなく退避した元の見方を書く。
+#[test]
+fn snapshot_uses_the_held_view_while_a_shot_is_applied() {
+    let (mut app, _rx) = build_two_clip_app();
+    app.cur.view.piano_roll_views.insert(CLIP_A, common::model::PianoRollViewState::default());
+    let before = app.snapshot_view_state();
+    app.cur.view_base = Some(daw_gui::state::camera::ViewBase::capture(&app));
+
+    app.cur.view.arrange_scroll_beat += 12.0;
+    app.cur.view.arrange_zoom_x *= 2.0;
+    app.cur.view.arrange_follow = common::model::FollowMode::Off;
+    app.cur.view.panels.mixer_open = !app.cur.view.panels.mixer_open;
+    app.cur.view.collapsed_groups.insert(1);
+    app.cur.view.expanded_automation_tracks.insert(2);
+    app.cur.view.piano_roll_views.clear();
+    assert_eq!(app.snapshot_view_state(), before);
+
+    app.cur.view_base = None;
+    assert_ne!(app.snapshot_view_state(), before);
+}
