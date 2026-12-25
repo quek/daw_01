@@ -590,6 +590,7 @@ fn paste_devices_inserts_before_selection() {
             order: 0,
             source_track: t0,
             device: PluginInstance::new("test.fx".into(), PluginFormat::Clap).into(),
+            params: Vec::new(),
         }]
     };
 

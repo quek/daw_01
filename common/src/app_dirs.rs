@@ -79,6 +79,11 @@ impl AppDirs {
         self.root.join("track_presets")
     }
 
+    /// `<root>\fm4_presets\` — 内蔵 FM シンセの自分の音色。1 件 1 ファイル (`<id>.json`、`daw_gui::fm4_preset_store`)。
+    pub fn fm4_presets_dir(&self) -> PathBuf {
+        self.root.join("fm4_presets")
+    }
+
     /// `<root>\themes\` — ユーザーが追加したテーマ (`*.json`) の置き場 (r.md #48)。
     /// ここに置いたファイルが設定画面のテーマ一覧に出る。ディレクトリが無くてもよい
     /// (= 組込みテーマだけになる)。

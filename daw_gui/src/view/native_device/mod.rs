@@ -24,7 +24,10 @@ use crate::app::ParamSurface;
 
 pub use curve::{CurveAxes, CurveBand, CurveHandle, CurveLook, EqCurveSource, HandleAxes, curve_handles, draw_eq_curve};
 pub use gr::{LIMITER_GR_SEGMENTS, draw_gr_horizontal, draw_gr_segments, draw_gr_vertical, gr_text};
-pub use knob::{NativeKnobResponse, NativeKnobSpec, limiter_knob, native_knob, native_knob_with_value};
+pub use knob::{
+    NativeKnobResponse, NativeKnobSpec, PluginKnobSpec, limiter_knob, native_knob, native_knob_with_value, plugin_knob_with_value,
+    plugin_param_event,
+};
 
 /// OFF (bypass) の device の表示 (EQ カーブの線とスペクトラム / GR メーターの溝と塗り) の不透明度の倍率。
 /// 形は変えずに薄くする (Q9)。部品ごとに持つと OFF の見え方が面ごとに割れるので 1 か所に置く。

@@ -16,6 +16,8 @@ pub mod chord_voicing;
 pub mod cpu_topology;
 pub mod device_scope_bridge;
 pub mod dsp;
+pub mod fm4;
+pub mod fm4_presets;
 pub mod launcher_sidecar;
 pub mod logging;
 pub mod loudness;

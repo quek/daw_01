@@ -182,7 +182,7 @@ pub(super) fn details<'u>(
 /// 補助表示 (Delay の実効 ms など)。返り値 = 小見出しの下の y。内蔵 device の Par の小見出し
 /// (`native_panel::cell::section_label`) もこれを通す (同じ描き方を 2 本持たない)。
 #[allow(clippy::too_many_arguments)]
-pub(super) fn sub_heading(
+pub(crate) fn sub_heading(
     app: &AppData,
     ui: &mut Ui<'_, AppData>,
     id: impl std::hash::Hash + Copy,

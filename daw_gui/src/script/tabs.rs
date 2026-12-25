@@ -143,6 +143,25 @@ pub(super) fn daw_app_set_plugin_param(_this: &JsValue, args: &[JsValue], ctx: &
     Ok(JsValue::undefined())
 }
 
+/// `daw.appStepFm4Preset(trackId, deviceIndex, by)` — 内蔵 FM シンセの音色を前後へ送る (画面の ◀ ▶ と同じ)。
+pub(super) fn daw_app_step_fm4_preset(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let track = u32::try_from_js(args.get_or_undefined(0), ctx)?;
+    let index = u32::try_from_js(args.get_or_undefined(1), ctx)?;
+    let by = i32::try_from_js(args.get_or_undefined(2), ctx)?;
+    let ok = with_app(move |app, _side, _io| {
+        let Some(device_id) = super::device_id_at_app(app, track, index) else {
+            return false;
+        };
+        let step = crate::event_fm4_preset::Fm4PresetEvent::Step { device_id, by };
+        app.handle_event(crate::app::AppEvent::Device(crate::event_device::DeviceEvent::Fm4Preset(step)));
+        true
+    });
+    if !ok {
+        return Err(js_native(format!("appStepFm4Preset: no device at (track {track}, index {index})")));
+    }
+    Ok(JsValue::undefined())
+}
+
 /// `daw.metricsJson()` — engine の負荷 (`MetricsBridge`、resource monitor と同じ面):
 /// `{dspLoadAvg, xrunCount, bufferFrames, sampleRate}`。`docs/plan_project_tabs.md` §7 の
 /// 「1 タブのコストは変更前と同等」を headless で実測するための口。

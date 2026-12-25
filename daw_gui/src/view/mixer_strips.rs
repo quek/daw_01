@@ -755,7 +755,7 @@ fn draw_strip(
     let pan_target = AutomationTarget::TrackBuiltin(TrackBuiltinParam::Pan);
     let knob_value = plain_to_norm(&pan_target, f64::from(pan));
     let pan_mod =
-        owner.map(|o| build_mod(app, pan_target.clone(), f64::from(knob_value), ModControlDomain::Norm, o));
+        owner.map(|o| build_mod(app, pan_target.clone(), f64::from(knob_value), ModControlDomain::Norm(None), o));
     let pan_resp = ui.knob_at(
         ("mixer_strip_pan", layout_idx),
         Rect { x: knob_x, y, w: KNOB_SIZE, h: KNOB_SIZE },

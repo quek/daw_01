@@ -1,9 +1,13 @@
-//! フローティング窓 (設定 / ラウドネスレポート / Undo 履歴 / 仮想鍵盤 / リソースモニタ) が共有する
-//! 寸法と配置の規則。窓ごとに違うのは既定 / 最小サイズと初期位置だけ。
+//! フローティング窓 (設定 / ラウドネスレポート / Undo 履歴 / 仮想鍵盤 / リソースモニタ / FM シンセ) が共有する
+//! 寸法・枠・配置の規則。窓ごとに違うのは既定 / 最小サイズと初期位置だけ。
 
-use daw_ui_renderer::Rect;
+use std::hash::Hash;
+
+use daw_ui_core::{Edit, Palette, Ui};
+use daw_ui_renderer::{Rect, RectCommand};
 
 use super::root::{MENU_H, TRANSPORT_H};
+use crate::app::AppData;
 
 /// 初期表示位置の上端 (メニューバー + トランスポートの下に 8px)。
 pub(crate) const PANEL_TOP: f32 = MENU_H + TRANSPORT_H + 8.0;
@@ -31,4 +35,28 @@ pub(crate) fn clamp_to_screen(r: Rect, screen: Rect, min_w: f32, min_h: f32) -> 
     let x = r.x.clamp(screen.x + 60.0 - w, screen.x + screen.w - 60.0);
     let y = r.y.clamp(screen.y + MENU_H, (screen.y + screen.h - TITLE_H).max(screen.y + MENU_H));
     Rect { x, y, w, h }
+}
+
+/// 背景・枠・タイトルバー・✕。
+pub(crate) fn draw_chrome(
+    ui: &mut Ui<'_, AppData>,
+    p: &Palette,
+    id: impl Hash + Copy,
+    rect: Rect,
+    title: &str,
+    close: impl FnOnce(&mut AppData) + Send + 'static,
+) {
+    ui.push_rect(RectCommand {
+        rect,
+        fill: p.panel,
+        border: p.border,
+        border_width: 1.0,
+        radius: [6.0; 4],
+        clip_rect: None,
+    });
+    ui.panel((id, "title_bar"), Rect { h: TITLE_H, ..rect }, p.header, 6.0);
+    let title_rect = Rect { x: rect.x + 12.0, y: rect.y + 7.0, w: rect.w - CLOSE_W - 16.0, h: 16.0 };
+    ui.label_at_clipped((id, "title"), title, title_rect, 13.0, p.text);
+    let close_rect = Rect { x: rect.x + rect.w - CLOSE_W, y: rect.y + 4.0, w: 20.0, h: 18.0 };
+    ui.button_at((id, "close"), "\u{2715}", close_rect, move || Edit::mutate(close));
 }

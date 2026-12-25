@@ -77,6 +77,7 @@ impl AppData {
         self.cur.peph.clip_create_menu = None;
         self.cur.peph.section_menu = None;
         self.cur.peph.send_picker = None;
+        self.cur.peph.fm4_preset = crate::state::fm4_preset::Fm4PresetUi::default();
         self.cur.cancel_inline_renames();
 
         // -- 開いているエディタ / インスペクタの対象 ------------------------
@@ -118,6 +119,8 @@ impl AppData {
         self.cur.view.multi_clip_view_key.clear();
         self.cur.view.collapsed_groups.clear();
         self.cur.view.open_rack_panels.clear();
+        self.cur.view.device_windows.clear();
+        self.cur.view.fm4_selected_env.clear();
         self.cur.view.inspector_folds = crate::state::inspector_view::InspectorFolds::default();
 
         // -- 子プロセスに関する帳簿 (すべて device_id keyed) ----------------

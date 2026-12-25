@@ -557,8 +557,9 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                         PhysicalKey::Enter | PhysicalKey::NumpadEnter => {
                             // daw_01 #067: composition 確定 Enter は IME が消費したものとみなし
                             // commit に昇格させない。素の Enter は従来どおり commit。
+                            // 長押しのリピートも確定にしない (確定で出た確認を、見る前に通してしまう)。
                             composition_key_this_frame = true;
-                            if !composition_active {
+                            if !composition_active && !ev.repeat {
                                 committed = true;
                             }
                         }

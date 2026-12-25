@@ -50,7 +50,8 @@ pub(super) fn draw_plugin_params(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: P
                 param_id: row.id,
                 legacy_device_index: None,
             };
-            let domain = crate::app::ModControlDomain::Ranged { min, max, log: false };
+            // 表示値 = レーンの値 (実値)。
+            let domain = crate::app::ModControlDomain::Plain { to_model: |v| v, to_display: |v| v };
             let mod_build = owner.map(|o| build_mod(app, target.clone(), row.value_real, domain, o));
             let modulation = mod_build.as_ref().map(|m| m.modulation());
             let param_id = row.id;
@@ -81,6 +82,18 @@ pub(super) fn draw_plugin_params(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: P
                 scrub_key,
                 resp.dragging || resp.editing_text,
             );
+            // オートメーションの録音 (Touch / Latch / Write) に「いま掴んでいる」を伝える。録音中の engine は、値を自分で
+            // 持つ plugin へはレーンの値を送らない (plugin の窓での操作を上書きしない) ので、そちらでは録らない。
+            if view.song_owns_values {
+                crate::view::param_gesture::push_param_gesture(
+                    ui,
+                    app,
+                    crate::app::ParamSurface::Rack,
+                    track_id,
+                    target.clone(),
+                    resp.dragging,
+                );
+            }
             // 変調 depth ドラッグの falling edge で host 再同期。
             mod_widget::push_mod_depth_bracket(
                 ui,

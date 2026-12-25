@@ -508,7 +508,7 @@ impl AppData {
     }
 
     /// [`Self::par_device_node`] の plugin 版。
-    fn plugin_node(&self, device_id: u64) -> Option<(&common::model::PluginInstance, u32)> {
+    pub(crate) fn plugin_node(&self, device_id: u64) -> Option<(&common::model::PluginInstance, u32)> {
         let (device, owner) = self.par_device_node(device_id)?;
         Some((device.as_plugin()?, owner))
     }
@@ -582,32 +582,51 @@ impl AppData {
     ///
     /// r.md #129: 束縛先が解決しなければ Song を編集しない (積むと enforce が同じ編集の中で消し、中身の無い undo
     /// step と `*` だけが残る)。値が変わらない書き込みも undo を積まない。
-    fn write_param_lane_default(&mut self, owner: u32, target: common::model::AutomationTarget, norm: f64) {
+    fn write_param_lane_default(&mut self, owner: u32, target: common::model::AutomationTarget, value: f64) {
+        self.write_param_lane_defaults(owner, vec![(target, value)]);
+    }
+
+    /// [`Self::write_param_lane_default`] を 1 回の編集でまとめて行う (音色の読み込み)。何か変えたら `true`。
+    pub(crate) fn write_param_lane_defaults(
+        &mut self,
+        owner: u32,
+        mut writes: Vec<(common::model::AutomationTarget, f64)>,
+    ) -> bool {
         // 既にあるレーンは enforce を通って残っている = 解決済みなので、判定は作るときだけ (scrub の毎フレームで
         // node 表を作り直さない)。
         let song = self.cur.song_doc.song();
         let Some((lanes, _)) = song.param_stores(owner) else {
-            return;
+            return false;
         };
-        if !lanes.iter().any(|l| l.target == target) && !song.param_target_resolves(&target, owner) {
-            return;
-        }
-        let mut created = None;
-        self.edit_song_checked(|song| {
-            let Some((lanes, _)) = song.param_stores_mut(owner) else {
-                return false;
-            };
-            if let Some(lane) = lanes.iter_mut().find(|l| l.target == target) {
-                return std::mem::replace(&mut lane.default_value, norm) != norm;
-            }
-            created = song
-                .push_lane(owner, common::model::AutomationLane::new(target, norm))
-                .map(|lane| common::model::AutomationLaneKey { track: owner, lane });
-            created.is_some()
+        writes.retain(|(target, value)| {
+            lanes.iter().any(|l| l.target == *target)
+                || (song.param_target_resolves(target, owner) && !self.is_unwritten_default(target, *value))
         });
-        if let Some(key) = created {
-            self.cur.view.hidden_automation_lanes.insert(key);
-        }
+        let mut created = Vec::new();
+        let changed = self.edit_song_checked(|song| {
+            let mut changed = false;
+            for (target, value) in writes {
+                let Some((lanes, _)) = song.param_stores_mut(owner) else {
+                    return false;
+                };
+                if let Some(lane) = lanes.iter_mut().find(|l| l.target == target) {
+                    changed |= std::mem::replace(&mut lane.default_value, value) != value;
+                } else if let Some(lane) = song.push_lane(owner, common::model::AutomationLane::new(target, value)) {
+                    created.push(common::model::AutomationLaneKey { track: owner, lane });
+                }
+            }
+            changed || !created.is_empty()
+        });
+        self.cur.view.hidden_automation_lanes.extend(created);
+        changed
+    }
+
+    /// `value` が、まだ 1 度も書いていない plugin param の既定値そのものか (書いても何も変わらない)。値を自分で持つ
+    /// 外部 plugin は、既定値を書くことにも意味がある (今の値が既定値とは限らない) ので内蔵だけ。
+    fn is_unwritten_default(&self, target: &common::model::AutomationTarget, value: f64) -> bool {
+        let common::model::AutomationTarget::PluginParam { device_id, param_id, .. } = target else { return false };
+        self.plugin_node(*device_id).is_some_and(|(p, _)| p.song_owns_param_values())
+            && self.plugin_param_info(*device_id, *param_id).is_some_and(|i| i.default_value == value)
     }
 
     /// 内蔵映像 FX param を 1 つ編集（パネルの scrubable から）。値の SSoT は
@@ -653,19 +672,21 @@ impl AppData {
     /// 行は param 表の全 param ぶんあるので、device ごとに [`PluginParamsPanelCache`] (Song + param 表 +
     /// plugin DB の世代) に載せ、毎フレーム組み直さない。カーソルトラックの gate だけは毎回見る。
     pub fn inspector_plugin_params(&self, device_id: u64) -> Option<std::rc::Rc<PluginParamsInspector>> {
-        let panel = {
-            let mut cache = self.cur.peph.plugin_params_panels.borrow_mut();
-            if !self.host_derived_key_is_current(cache.key.as_ref()) {
-                cache.panels.clear();
-                cache.key = Some(self.host_derived_key());
-            }
-            cache
-                .panels
-                .entry(device_id)
-                .or_insert_with(|| self.build_plugin_params_inspector(device_id).map(std::rc::Rc::new))
-                .clone()
-        }?;
-        (self.cursor_track_id() == Some(panel.track_id)).then_some(panel)
+        self.plugin_params_panel(device_id).filter(|p| self.cursor_track_id() == Some(p.track_id))
+    }
+
+    /// どのトラックの device でも返す版 (浮かぶ画面はカーソルを移しても開いたまま)。
+    pub(crate) fn plugin_params_panel(&self, device_id: u64) -> Option<std::rc::Rc<PluginParamsInspector>> {
+        let mut cache = self.cur.peph.plugin_params_panels.borrow_mut();
+        if !self.host_derived_key_is_current(cache.key.as_ref()) {
+            cache.panels.clear();
+            cache.key = Some(self.host_derived_key());
+        }
+        cache
+            .panels
+            .entry(device_id)
+            .or_insert_with(|| self.build_plugin_params_inspector(device_id).map(std::rc::Rc::new))
+            .clone()
     }
 
     /// [`Self::inspector_plugin_params`] の中身 (カーソルトラックの gate を除く)。
@@ -675,8 +696,7 @@ impl AppData {
         if device.ports.is_video() {
             return None; // 映像 device: 映像 FX は専用セクション (video_fx)、字幕は Par を持たない (r.md #158)。
         }
-        // param 行: lane default_value (無ければ info.default_value を正規化) を
-        // 実レンジへ。 HIDDEN は出さない。レーンは param id で 1 回だけ引ける形にする
+        // param 行: lane default_value (無ければ info.default_value)。 HIDDEN は出さない。レーンは param id で 1 回だけ引ける形にする
         // (param ごとにレーン列を探さない。同じ target のレーンが複数あれば先頭)。
         let lanes = self.cur.song_doc.song().param_stores(track_id).map_or(&[][..], |(l, _)| l);
         let mut lane_defaults: std::collections::HashMap<u32, f64> = std::collections::HashMap::new();
@@ -687,7 +707,7 @@ impl AppData {
                 lane_defaults.entry(param_id).or_insert(lane.default_value);
             }
         }
-        let infos = self.cur.pipc.plugin_params.get(&device_id).unwrap_or_default();
+        let infos = self.plugin_param_infos(device_id);
         let params: Vec<PluginParamRow> = infos
             .iter()
             .filter(|p| p.flags & common::protocol::plugin_param_flags::HIDDEN == 0)
@@ -701,13 +721,14 @@ impl AppData {
         Some(PluginParamsInspector {
             track_id,
             device_id,
+            song_owns_values: device.song_owns_param_values(),
             params,
         })
     }
 
     /// 汎用 plugin param を 1 つ編集 (「⚙」パネルの scrubable から)。 値の
-    /// SSoT は `PluginParam` lane の `default_value` (0..=1 norm)。 実レンジ↔norm は
-    /// host が送った `PluginParamInfo` の min/max。 lane が無ければ値保持用
+    /// SSoT は `PluginParam` lane の `default_value` (カーブの点と同じ **実値**。engine も plugin host も
+    /// 変換しない)。値域は host が送った `PluginParamInfo` の min/max。 lane が無ければ値保持用
     /// (`visible=false`) を作る。 master は `song_lanes`。 音への反映 (host push) は
     /// scrub 終端で inspector が `flush_song_sync` を呼ぶ (RT 安全)。
     /// r.md #71 (プラグインのコピー / 移動): 旧 `set_plugin_param_on_track` との
@@ -722,21 +743,19 @@ impl AppData {
         let Some((_, track_id)) = self.par_device_node(device_id) else {
             return;
         };
-        let Some(info) = self.cur.pipc.plugin_params.info(device_id, param_id) else {
+        let Some(info) = self.plugin_param_info(device_id, param_id) else {
             return;
         };
-        let span = info.max_value - info.min_value;
-        let norm = if span.abs() < f64::EPSILON {
-            0.0
-        } else {
-            ((value_real - info.min_value) / span).clamp(0.0, 1.0)
-        };
+        let value = value_real.min(info.max_value).max(info.min_value);
         let target = AutomationTarget::PluginParam {
             device_id,
             param_id,
             legacy_device_index: None,
         };
-        self.write_param_lane_default(track_id, target.clone(), norm);
+        let value = if self.param_is_whole(&target) { value.round() } else { value };
+        self.write_param_lane_default(track_id, target.clone(), value);
+        // GUI の無い plugin は自分から値を報告しない。録音・`A` キーが今の値を読めるように書いておく。
+        self.cur.pipc.plugin_param_values.insert(DeviceParamKey { device_id, param_id }, value);
         // r.md #160: undo で Song だけが戻っても plugin の値は動いたまま残るので、閉じるときに state を比べる。
         self.note_plugin_value_written(device_id);
         // 表示名は `automation_target_label` 1 本に寄せる (r.md #72 / #78)。
@@ -1165,18 +1184,14 @@ impl AppData {
 
 }
 
-/// plugin の Par の 1 param 行。値は値保持レーンの `default_value` (`lane_default`、0..=1 norm)、無ければ plugin の
-/// 既定値を実レンジで出す。
+/// plugin の Par の 1 param 行。値は値保持レーンの `default_value` (`lane_default`)、無ければ plugin の
+/// 既定値。
 fn plugin_param_row(p: &common::protocol::PluginParamInfo, lane_default: Option<f64>) -> PluginParamRow {
     use common::protocol::plugin_param_flags as F;
-    let span = p.max_value - p.min_value;
-    let norm = lane_default.unwrap_or_else(|| {
-        if span.abs() < f64::EPSILON { 0.0 } else { ((p.default_value - p.min_value) / span).clamp(0.0, 1.0) }
-    });
     PluginParamRow {
         id: p.id,
         name: p.name.clone(),
-        value_real: p.min_value + norm * span,
+        value_real: lane_default.unwrap_or(p.default_value),
         default_real: p.default_value,
         min: p.min_value,
         max: p.max_value,

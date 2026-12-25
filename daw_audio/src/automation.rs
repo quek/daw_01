@@ -13,10 +13,10 @@ use common::automation::apply_modulation_over;
 use common::mod_plane::ModTickPlaneRef;
 use common::model::{AutomationTarget, MasterLimiterSettings, NativeDevice, Song, TrackBuiltinParam};
 use common::process_data::ProcessData;
-use common::song_index::{ParamStore, ParamSubject, SongIndex, TargetRoutings};
+use common::song_index::{LaneView, ParamStore, ParamSubject, SongIndex, TargetRoutings};
 
 use crate::engine_shared::RecordingLanes;
-use crate::launcher::TrackRows;
+use crate::launcher::{RowPhase, TrackRows};
 use crate::launcher::render::{lane_value, phase_at_frame};
 
 /// `owner` の置き場の `target` を録音中か (録音中はカーブを評価せずノブの値を素通しする)。
@@ -356,6 +356,9 @@ pub fn fill_pd_param_events(
     mod_plane: ModTickPlaneRef<'_>,
     // r.md #117: この plugin の鳴っているノート (per-note 変調の評価点)。 `None` = ノート無し。
     voices: Option<&crate::graph::voices::VoiceTable>,
+    // `PluginInstance::song_owns_param_values`。plugin が値を持たないので、カーブを読まない間 (録音中・レーン
+    // 無効) もつまみの値 (`default_value`) を送り続ける。
+    song_owns_values: bool,
 ) {
     if frames == 0 || current_bpm <= 0.0 || sample_rate == 0 {
         return;
@@ -365,6 +368,18 @@ pub fn fill_pd_param_events(
         return;
     }
     let subject = ParamSubject::Plugin(device_id);
+    const SUB_FRAMES: u32 = crate::mod_tick::MOD_TICK_FRAMES;
+    // r.md #87: レーン行の供給元 (`rows.lane`) がランチャー主導ならセルのカーブ。
+    let value_at = |view: LaneView<'_>, f: u32| {
+        let beat = playhead_beats + f64::from(f) * beats_per_frame;
+        lane_value(view, &song.clip_contents, phase_at_frame(rows.lane(view.pos), f), beat)
+    };
+    // buffer の途中で値が変わりうるか (アレンジ主導でクリップが無ければ、つまみの値のまま)。
+    let moves = |view: LaneView<'_>| {
+        let src = rows.lane(view.pos);
+        !(view.lane.clips.is_empty() && src.head == RowPhase::Arranger && src.tail == RowPhase::Arranger)
+    };
+    let mut moving = 0usize;
     for view in store.lanes_of(subject) {
         let lane = view.lane;
         let AutomationTarget::PluginParam { param_id, .. } = lane.target else {
@@ -378,6 +393,11 @@ pub fn fill_pd_param_events(
         // 旧実装は plugin param 側にこの skip が無く、 write が read のまま /
         // touch が半分しか効かないバグだった。
         if !lane.enabled || is_recording(recording_lanes, track_id, &lane.target) {
+            // 同じ target の有効なレーンがあれば、値はそちらが決める。
+            let decides = lane.enabled || store.enabled_lane(&lane.target).is_none();
+            if song_owns_values && decides {
+                pd.push_param(0, param_id, lane.default_value);
+            }
             continue;
         }
         // automation curve 値 (絶対値)。モジュレーションは下で正規化オフセットを
@@ -388,27 +408,35 @@ pub fn fill_pd_param_events(
         // たびに frame offset 付きで push_param する (= sample-accurate)。 旧実装は
         // frame 0 の 1 回のみで、 速い automation が階段状 (zipper) になっていた。
         // 静的セグメントは値不変なので 1 event に縮退 (events_in=256 を無駄に食わない)。
-        // push_param は満杯時 drop のみ (panic なし) なので RT 安全。
         //
         // r.md #89: 刻み幅の SSoT は `crate::mod_tick::MOD_TICK_FRAMES`。automation の
         // サブバッファ刻みと変調の制御グリッドは **同じ格子でなければならない**
         // (設計正本 §2.2) — 別々の 64 を持つと、片方を変えたときに黙って食い違う。
-        const SUB_FRAMES: u32 = crate::mod_tick::MOD_TICK_FRAMES;
-        // r.md #87: このレーン行の供給元 (ランチャー主導ならセルのカーブ)。
-        let src = rows.lane(view.pos);
-        let mut f = 0u32;
-        let mut last_v = f64::NAN;
-        loop {
-            let beat_at_f = playhead_beats + f64::from(f) * beats_per_frame;
-            let v = lane_value(view, &song.clip_contents, phase_at_frame(src, f), beat_at_f);
-            if last_v.is_nan() || (v - last_v).abs() > 1e-6 {
-                pd.push_param(f, param_id, v);
-                last_v = v;
+        //
+        // 枠 (`events_in`) はノートと全レーンで分け合う。先に全レーンの frame 0 を積み、動くレーンの続きは残りに
+        // 収まるように刻みを間引く (どのレーンも必ず値が届き、最後の刻みまで追う)。
+        pd.push_param(0, param_id, value_at(view, 0));
+        moving += usize::from(moves(view));
+    }
+    let n_steps = frames.div_ceil(SUB_FRAMES) as usize - 1;
+    let room = (common::process_data::MAX_EVENTS - pd.n_events_in as usize).checked_div(moving).unwrap_or(0);
+    if n_steps > 0 && room > 0 {
+        for view in store.lanes_of(subject) {
+            let AutomationTarget::PluginParam { param_id, .. } = view.lane.target else {
+                continue;
+            };
+            if !view.lane.enabled || !moves(view) || is_recording(recording_lanes, track_id, &view.lane.target) {
+                continue;
             }
-            if f + SUB_FRAMES >= frames {
-                break;
+            let mut last_v = value_at(view, 0);
+            for step in (0..n_steps).filter(|&s| sends_tick(s, n_steps, room)) {
+                let f = (step as u32 + 1) * SUB_FRAMES;
+                let v = value_at(view, f);
+                if (v - last_v).abs() > 1e-6 {
+                    pd.push_param(f, param_id, v);
+                    last_v = v;
+                }
             }
-            f += SUB_FRAMES;
         }
     }
 
@@ -652,6 +680,7 @@ mod tests {
             recording_lanes,
             mod_plane,
             None,
+            false,
         );
     }
 
@@ -1146,7 +1175,7 @@ mod tests {
         let mut pd = ProcessData::empty();
         let store = owner_store(&song, &index, 7);
         let empty = empty_recording_lanes();
-        fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, frames, &empty, plane, Some(&voices));
+        fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, frames, &empty, plane, Some(&voices), false);
         assert_eq!(pd.param_mods_dropped, 0, "リングが溢れた");
         let last = plane.starts(frames).last().expect("刻みがある");
         for p in 0..20u32 {
@@ -1203,7 +1232,7 @@ mod tests {
         let mut pd = ProcessData::empty();
         let index = SongIndex::build(&song);
         let store = owner_store(&song, &index, 7);
-        fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, 128, &empty, plane, Some(&voices));
+        fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, 128, &empty, plane, Some(&voices), false);
         // global (最新ノート = 面の値、 ここでは面が空なので 0) は従来どおり別に積まれる。
         let mods: Vec<_> = pd.param_mods_iter().copied().filter(|m| !m.is_global()).collect();
         let at0 = |nid: i32| mods.iter().find(|m| m.note_id == nid && m.time == 0).map(|m| m.value).expect("frame 0 の mod");
@@ -1215,7 +1244,7 @@ mod tests {
         // ボイス無し → per-note なし。 source バイパス → なし。
         let per_note = |pd: &ProcessData| pd.param_mods_iter().filter(|m| !m.is_global()).count();
         let mut pd = ProcessData::empty();
-        fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, 128, &empty, plane, None);
+        fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, 128, &empty, plane, None, false);
         assert_eq!(per_note(&pd), 0);
         song.mod_sources[0].enabled = false;
         let plan = common::mod_graph::build_plan(&song, 2, |b| b);
@@ -1223,7 +1252,7 @@ mod tests {
         let index = SongIndex::build(&song);
         let store = owner_store(&song, &index, 7);
         let mut pd = ProcessData::empty();
-        fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, 128, &empty, plane, Some(&voices));
+        fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, 128, &empty, plane, Some(&voices), false);
         assert_eq!(per_note(&pd), 0, "バイパス中の source は per-note も出さない");
     }
 
@@ -1253,6 +1282,52 @@ mod tests {
         rec.insert((track_id, target));
         pd_params(&mut pd2, &song, track_id, DEVICE_ID, SR, 120.0, 0.0, 64, &rec, &[]);
         assert_eq!(pd2.n_events_in, 0, "recording lane curve must be suppressed");
+
+        // 内蔵プラグインは自分の値を持たないので、カーブの代わりにつまみの値 (レーンの既定値 0.5) を受け取る。
+        let index = SongIndex::build(&song);
+        let store = owner_store(&song, &index, track_id);
+        let plane = ModTickPlaneRef::new(&[], &[], 64);
+        let mut pd3 = ProcessData::empty();
+        fill_pd_param_events(&mut pd3, &song, track_id, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.0, 64, &rec, plane, None, true);
+        assert_eq!(pd3.n_events_in, 1);
+        assert_eq!(pd3.events_in[0].value, 0.5);
+    }
+
+    /// 動くレーンが多くて枠に収まらない buffer でも、全レーンの頭の値が届き、動くレーンは最後の刻みまで追う。
+    #[test]
+    fn many_moving_lanes_all_reach_the_plugin() {
+        let mut song = one_plugin_param_lane_song();
+        let base = song.tracks[0].automation_lanes[0].clone();
+        let content = base.clips[0].content_id;
+        song.clip_contents.insert(
+            content,
+            ClipContent::Automation(AutomationContent {
+                points: [(1, 0.0, 0.0), (2, 4.0, 1.0)]
+                    .map(|(id, time_beat, value)| AutomationPoint { id, time_beat, value, ..Default::default() })
+                    .to_vec(),
+                next_point_id: 3,
+            }),
+        );
+        song.tracks[0].automation_lanes = (0..60u32)
+            .map(|i| {
+                let mut lane = base.clone();
+                lane.id = i + 1;
+                lane.target = AutomationTarget::PluginParam { device_id: DEVICE_ID, param_id: i, legacy_device_index: None };
+                if i >= 40 {
+                    lane.clips.clear();
+                }
+                lane
+            })
+            .collect();
+        let mut pd = ProcessData::empty();
+        pd_params(&mut pd, &song, 7, DEVICE_ID, SR, 120.0, 0.0, 1024, &empty_recording_lanes(), &[]);
+        let events = &pd.events_in[..pd.n_events_in as usize];
+        assert!(events.len() < common::process_data::MAX_EVENTS);
+        for id in 0..60 {
+            let times: Vec<u32> = events.iter().filter(|e| e.param_id == id).map(|e| e.time).collect();
+            assert_eq!(times.first(), Some(&0), "param {id}");
+            assert_eq!(times.last(), Some(if id < 40 { &960 } else { &0 }), "param {id}: {times:?}");
+        }
     }
 
     /// r.md #8 再監査: master fx (`MASTER_TRACK_ID`) の PluginParam automation は

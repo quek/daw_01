@@ -38,7 +38,7 @@ pub const WHEEL_ACTIVE_MS: u64 = 400;
 const MOVE_EPSILON: f32 = 1e-3;
 
 /// 動かせる軸。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct XyAxes {
     pub x: bool,
     pub y: bool,
@@ -48,6 +48,12 @@ impl XyAxes {
     pub const BOTH: Self = Self { x: true, y: true };
     pub const HORIZONTAL: Self = Self { x: true, y: false };
     pub const VERTICAL: Self = Self { x: false, y: true };
+
+    /// `from` から `to` へ動いた軸。
+    #[must_use]
+    pub fn moved(from: (f32, f32), to: (f32, f32)) -> Self {
+        Self { x: (to.0 - from.0).abs() > MOVE_EPSILON, y: (to.1 - from.1).abs() > MOVE_EPSILON }
+    }
 }
 
 /// 点の見た目。
@@ -89,6 +95,8 @@ pub struct XyPointResponse {
     pub hovered: bool,
     /// この点を掴んでいる (press からの一連、動かしていなくても `true`)。
     pub dragging: bool,
+    /// 掴んでから動いた軸 (離すまで立ったまま)。
+    pub moved: XyAxes,
     /// このフレームのホイール量 (notch 単位、上 = 正)。マウスホイールの 1 行 = 1.0 で、入力層が
     /// 行を px に換算する `input::LINE_HEIGHT_PX` で戻す (トラックパッドは小数になる)。
     pub wheel: f32,
@@ -104,6 +112,7 @@ struct Drag {
     anchor_pointer: (f32, f32),
     anchor_value: (f32, f32),
     ctrl: bool,
+    moved: XyAxes,
     /// 直近に表示した位置 (再 anchor の基準)。
     last: (f32, f32),
 }
@@ -147,14 +156,14 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
 
         // ---- press / continue / release / Esc ----
         let mut emit: Option<(f32, f32)> = None;
-        let (dragging, displayed) = {
+        let (dragging, moved, displayed) = {
             let state: &mut XyPointState = self.widget_state(wid);
             if taken {
                 state.drag = None;
             }
             if pressed_here && let Some(p) = pointer.pos {
                 state.drag =
-                    Some(Drag { start: pos, anchor_pointer: p, anchor_value: pos, ctrl: pointer.modifiers.ctrl, last: pos });
+                    Some(Drag { start: pos, anchor_pointer: p, anchor_value: pos, ctrl: pointer.modifiers.ctrl, moved: XyAxes::default(), last: pos });
             }
             if drag_cancel && let Some(d) = state.drag.take() {
                 emit = Some(d.start);
@@ -177,15 +186,18 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                     moved(axes.y, d.anchor_value.1, d.anchor_pointer.1, p.1, pos.1, bounds.y, bounds.y + bounds.h),
                 );
                 d.last = displayed;
-                if (displayed.0 - pos.0).abs() > MOVE_EPSILON || (displayed.1 - pos.1).abs() > MOVE_EPSILON {
+                let step = XyAxes::moved(pos, displayed);
+                d.moved = XyAxes { x: d.moved.x || step.x, y: d.moved.y || step.y };
+                if step != XyAxes::default() {
                     emit = Some(displayed);
                 }
             }
             let dragging = state.drag.is_some();
+            let moved = state.drag.map_or(XyAxes::default(), |d| d.moved);
             if pointer.primary_just_released {
                 state.drag = None;
             }
-            (dragging, displayed)
+            (dragging, moved, displayed)
         };
         if let Some(p) = emit {
             self.push_edit(on_change(p));
@@ -226,7 +238,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             clip_rect: None,
         });
 
-        XyPointResponse { position: displayed, hovered, dragging, wheel, wheel_active }
+        XyPointResponse { position: displayed, hovered, dragging, moved, wheel, wheel_active }
     }
 }
 

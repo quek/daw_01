@@ -61,6 +61,7 @@ impl AppData {
             return;
         };
 
+        self.hide_value_lanes(dest_track, &outcome.value_lanes);
         // lane の再キーに伴う session 状態の写し替え (B-4)。
         for &(src_track, old_lane, dst_track, new_lane) in &outcome.lane_remap {
             let from = common::model::AutomationLaneKey { track: src_track, lane: old_lane };
@@ -264,6 +265,7 @@ impl AppData {
                 order: out.len(),
                 source_track,
                 device: dev.clone(),
+                params: song.carried_params(source_track, dev),
             });
         }
         if out.is_empty() {
@@ -358,11 +360,16 @@ impl AppData {
             // 持ち込んだサイドチェインのうち依存が循環するものは落とす (§5.9)。
             let dropped = song.drop_cyclic_aux_routes(&node_ids_of(&created));
             apply_dest_side_effects(song, dest_track, &created);
-            (created, dropped)
+            let mut lanes: Vec<u32> = Vec::new();
+            for (dev, dc) in created.iter().zip(&ordered) {
+                lanes.extend(song.place_carried_params(dest_track, dev, &dc.params));
+            }
+            (created, dropped, lanes)
         });
-        let Some((created, dropped)) = created else {
+        let Some((created, dropped, lanes)) = created else {
             return 0;
         };
+        self.hide_value_lanes(dest_track, &lanes);
         self.note_dropped_cyclic_routes(dropped);
         // r.md #131: 無効トラックへの貼り付けは Song に置くだけで host へ載せない。
         let created_plugins: Vec<common::model::PluginInstance> =
@@ -379,6 +386,14 @@ impl AppData {
         let n = created.len();
         self.set_device_selection(created.iter().map(Device::id).collect());
         n
+    }
+
+    /// 値を持つためだけのレーンを隠した状態で始める (`write_param_lane_default` と同じ)。
+    pub(crate) fn hide_value_lanes(&mut self, track: u32, lanes: &[u32]) {
+        self.cur
+            .view
+            .hidden_automation_lanes
+            .extend(lanes.iter().map(|&lane| common::model::AutomationLaneKey { track, lane }));
     }
 
     /// 貼り付け / コピー / 運搬で持ち込んだサイドチェインのうち、依存が循環するので落とした本数を status に出す
@@ -445,6 +460,8 @@ struct RelocateOutcome {
     moved_nodes: Vec<u64>,
     /// コピーで新規に作った device (中の plugin を host へ実体化する対象)。
     created: Vec<Device>,
+    /// コピーした device の値を持つレーン (落とし先のトラック)。隠して始める。
+    value_lanes: Vec<u32>,
     /// 依存が循環するので落としたサイドチェイン配線の本数 (status に出す)。
     dropped_routes: usize,
 }
@@ -491,15 +508,18 @@ fn relocate_in_song(
         moved_devices: Vec::new(),
         moved_nodes: Vec::new(),
         created: Vec::new(),
+        value_lanes: Vec::new(),
         dropped_routes: 0,
     };
 
     if copy {
         let mut copies: Vec<Device> = Vec::new();
+        let mut params: Vec<Vec<common::model::CarriedParam>> = Vec::new();
         for &(id, src_track, _, _) in &targets {
             let Some(src) = song.device_by_id(id) else {
                 continue;
             };
+            params.push(song.carried_params(src_track, src));
             let mut dev = src.clone();
             let cross = src_track != dest_track;
             common::model::for_each_plugin_mut(std::slice::from_mut(&mut dev), &mut |inst| {
@@ -522,6 +542,9 @@ fn relocate_in_song(
         outcome.dropped_routes = song.drop_cyclic_aux_routes(&node_ids_of(&copies));
         // 副作用は **dest 側だけ** (src はそのまま残るので降ろさない)。
         apply_dest_side_effects(song, dest_track, &copies);
+        for (dev, params) in copies.iter().zip(&params) {
+            outcome.value_lanes.extend(song.place_carried_params(dest_track, dev, params));
+        }
         outcome.result_ids = copies.iter().map(Device::id).collect();
         outcome.created = copies;
         return Some(outcome);

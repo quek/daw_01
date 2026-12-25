@@ -247,6 +247,8 @@ pub struct ScrubableNumberStyle {
     /// `Log` にすると **ドラッグ / modulation 帯 / live tick の位置がすべて**同じ対数軸を
     /// 通る (片方だけ対数にすると、 掴んだ場所と帯の伸び方が食い違う)。
     pub curve: ScrubCurve,
+    /// 整数だけを取る値。 ドラッグ中の表示も、 確定する値 (ドラッグ / 入力) も四捨五入する。
+    pub whole: bool,
     /// 数値の後ろに描く単位 (`"Hz"` / `"ms"` / `"dB"`)。 空文字列で描かない。
     ///
     /// 数値と同じインクの薄い版で描く (DAW 慣習: 単位は数値より弱い)。 **text input
@@ -289,6 +291,7 @@ impl ScrubableNumberStyle {
             sensitivity: 0.5,
             range: None,
             curve: ScrubCurve::Linear,
+            whole: false,
             unit: "",
             read_only: false,
         }
@@ -460,10 +463,11 @@ fn parse_value(text: &str, format: ScrubableNumberFormat) -> Option<f64> {
         }
         ScrubableNumberFormat::SignificantZeroLabeled { zero, .. } => {
             if !zero.is_empty() && trimmed.eq_ignore_ascii_case(zero) {
-                Some(0.0)
-            } else {
-                trimmed.parse::<f64>().ok()
+                return Some(0.0);
             }
+            // 数で書いたラベル ("0.5") は、同じ数の別の書き方 (".5" / "0.50") でも受ける。
+            let parsed = trimmed.parse::<f64>().ok()?;
+            Some(if zero.parse::<f64>().ok() == Some(parsed) { 0.0 } else { parsed })
         }
         ScrubableNumberFormat::BarBeat { beats_per_bar } => parse_bar_beat(trimmed, beats_per_bar),
         ScrubableNumberFormat::SignedLabeled { neg, pos, center, scale } => {
@@ -856,6 +860,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         }
 
         // ---- 表示値の決定 ----
+        let settle = |v: f64| if style.whole { v.round() } else { v };
         // base 数値テキスト: reset > base scrub (depth-edit gesture 中は抑止) > value。
         // drag 分岐は `DRAG_THRESHOLD_PX` 超のみ (= doc の「合成 >= 4px → scrub 開始」)。
         // gate しないと click-to-edit の手ぶれ 1-3px でも per-frame on_change が発火し、
@@ -866,7 +871,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
             && !anchor.depth_drag
             && drag_distance >= DRAG_THRESHOLD_PX
         {
-            clamp_opt(base_from_drag(anchor, px, py, style.sensitivity, log_map), style.range)
+            settle(clamp_opt(base_from_drag(anchor, px, py, style.sensitivity, log_map), style.range))
         } else {
             value
         };
@@ -977,9 +982,10 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
                 // (`labeled_value`)。それ以外は clamp_opt (反転 / 非有限 range で panic しない)。
                 let final_value = match format.labeled_value() {
                     Some(labeled) if (parsed - labeled).abs() <= f64::EPSILON => labeled,
-                    _ => clamp_opt(parsed, style.range),
+                    _ => settle(clamp_opt(parsed, style.range)),
                 };
-                if (final_value - value).abs() > f64::EPSILON {
+                // 触っただけで離れた欄は動かさない (表示の桁で丸めた文字を読み戻すと、値がわずかにずれる)。
+                if *text != value_str && (final_value - value).abs() > f64::EPSILON {
                     self.push_edit(on_change(final_value));
                 }
                 committed = true;

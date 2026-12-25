@@ -151,6 +151,7 @@ impl AppData {
         self.ui_ephemeral.font_picker_target = None;
         self.ui_ephemeral.track_preset_dialog = None;
         self.cur.peph.send_picker = None;
+        self.cur.peph.fm4_preset = crate::state::fm4_preset::Fm4PresetUi::default();
     }
 
     /// 終了に入るときに畳む一時 UI。ここに挙げ忘れても **数秒だけ古いパネルが

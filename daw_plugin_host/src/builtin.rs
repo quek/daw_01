@@ -23,13 +23,14 @@
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
-use common::plugin_db::{BUILTIN_ID_SILENCE, BUILTIN_ID_VOICEVOX};
+use common::plugin_db::{BUILTIN_ID_FM4, BUILTIN_ID_SILENCE, BUILTIN_ID_VOICEVOX};
 use common::protocol::RenderMode;
 
 use crate::plugin_instance::{
     AudioHalf, AudioProcessorHalf, AuxInputBuf, HostCallbacks, LoadedPlugin, TimedNoteEvent,
 };
 
+mod fm4;
 mod voicevox;
 mod voicevox_key_preview;
 mod voicevox_render;
@@ -52,6 +53,7 @@ pub fn load_builtin(
     }
     match uri {
         BUILTIN_ID_SILENCE => Ok(Box::new(Silence::new()) as Box<dyn LoadedPlugin>),
+        BUILTIN_ID_FM4 => Ok(Box::new(fm4::Fm4::new()) as Box<dyn LoadedPlugin>),
         BUILTIN_ID_VOICEVOX => Ok(Box::new(VoicevoxBuiltin::new(
             callbacks.on_vocal_synth_status.clone(),
         )) as Box<dyn LoadedPlugin>),

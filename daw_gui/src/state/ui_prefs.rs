@@ -142,6 +142,8 @@ pub struct UiPrefs {
     /// 「永続化しない」 (未保存プロジェクトへは取り込めない) を意味し、 実ユーザー状態を
     /// 汚染しない (= dispatcher と同じ DI パターン)。
     pub app_dirs: Option<common::app_dirs::AppDirs>,
+    /// 内蔵 FM シンセの自分の音色 (`app_dirs.fm4_presets_dir()` の写し。一覧を開く / 変えるたびに読み直す)。
+    pub fm4_presets: Vec<crate::fm4_preset_store::UserPreset>,
     /// 「最近開いたファイル」 (= Open ダイアログ / OpenRecent 経由で読み込んだ
     /// .daw)。 File メニュー「Open Recent ►」 に表示。 永続化先は
     /// `app_dirs.recent()` (= `%LOCALAPPDATA%/daw_01/recent.json`)。

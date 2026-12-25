@@ -78,7 +78,7 @@ pub use widgets::checkbox::CheckboxResponse;
 pub use widgets::color_picker::{ColorPickerResponse, ColorPickerStyle};
 pub use widgets::fader::FaderResponse;
 pub use widgets::heavy::HeavyCtx;
-pub use widgets::list_view::{ListViewResponse, ListViewStyle};
+pub use widgets::list_view::{ListViewResponse, ListViewStyle, reveal_offset};
 pub use widgets::menu::MenuItemSpec;
 pub use widgets::modal::ModalStyle;
 pub use widgets::knob::{KnobResponse, KnobStyle};

@@ -10,6 +10,8 @@
 pub enum ParamSurface {
     MixerStrip,
     Rack,
+    /// 本体窓の中に浮かぶ、内蔵シンセの画面 (Rack の Par と同時に開ける)。
+    DeviceWindow,
     MasterPanel,
     Transport,
     ArrangementHeader,

@@ -254,9 +254,8 @@ pub struct Event {
 pub enum EventKind {
     NoteOn = 1,
     NoteOff = 2,
-    /// Absolute parameter value (automation / direct set). `value` is in the
-    /// daw's parameter domain (plugin host converts per-format to CLAP plain /
-    /// VST3 normalized).
+    /// Absolute parameter value (automation / direct set). `value` は plugin が申告した `min_value..=max_value`
+    /// の実値で、誰も変換しない (VST3 は 0..=1 を申告する)。
     ParamValue = 3,
     /// r.md #117: plugin がボイスを閉じた通知 (CLAP `CLAP_EVENT_NOTE_END`、 `events_out` のみ)。
     /// engine はこれで per-note 変調のボイス表からノートを外す。 VST3 には無い。

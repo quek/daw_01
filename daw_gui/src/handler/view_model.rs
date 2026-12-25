@@ -450,7 +450,7 @@ impl AppData {
         else {
             return None;
         };
-        let info = self.cur.pipc.plugin_params.info(*device_id, *param_id)?;
+        let info = self.plugin_param_info(*device_id, *param_id)?;
         (info.max_value > info.min_value).then_some((info.min_value, info.max_value))
     }
 
@@ -532,7 +532,7 @@ impl AppData {
             let param = def.param(param_id)?;
             return Some(format!("{device}: {}", param.name));
         }
-        let info = self.cur.pipc.plugin_params.info(device_id, param_id)?;
+        let info = self.plugin_param_info(device_id, param_id)?;
         if info.name.is_empty() {
             return None;
         }
@@ -595,6 +595,20 @@ impl AppData {
         Some(format!("{kind_label} {ordinal}"))
     }
 
+    /// `target` の値 `base` (plain) に、今掛かっている変調を足した値。変調が割り当たっていなければ `None`。
+    pub fn modulated_plain(
+        &self,
+        owner: crate::view::native_device::ParamOwner<'_>,
+        target: &common::model::AutomationTarget,
+        base: f64,
+    ) -> Option<f64> {
+        if !owner.routings.iter().any(|r| r.enabled && r.target == *target) {
+            return None;
+        }
+        let plane = self.cur.transport.mod_plane.as_ref();
+        common::automation::modulated_value_with_plane(target, base, owner.routings, plane, self.plugin_param_range(target))
+    }
+
     /// `target` のコントロール 1 個ぶんの変調の表示データ。`owner` は target の lane / routing の持ち主
     /// (r.md #129 §7.7) で、**面を描き始めるときに 1 回だけ解決した** ものを渡す (つまみごとに木を
     /// 引き直さない、`ParamOwner` の doc)。描画中の Song は不変なので同じスナップショットから解決した
@@ -646,15 +660,7 @@ impl AppData {
         }
         // Live tick only when this target actually has modulation (otherwise the
         // modulated value equals the base and the tick is redundant noise).
-        let live_display = (!entries.is_empty()).then(|| {
-            let live_model = common::automation::apply_modulation_with_plane(
-                target,
-                model_base,
-                routings,
-                self.cur.transport.mod_plane.as_ref(),
-            );
-            domain.to_display(target, live_model)
-        });
+        let live_display = self.modulated_plain(owner, target, model_base).map(|v| domain.to_display(target, v));
         InspectorModData { entries, live_display, armed, track_id, base_norm }
     }
 

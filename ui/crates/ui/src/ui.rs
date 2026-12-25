@@ -1276,6 +1276,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 dismiss_on_outside_click: true,
                 scroll_offset: 0.0,
                 scroll_drag: None,
+                window: self.floating.drawing(),
             },
         );
     }
@@ -1498,7 +1499,9 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     /// `pointer_raw` を返し、それ以外 (= non-capturing popup や、body 内で既に raw へ
     /// swap 済) では消費 (`consume_pointer_click`) を反映した `self.pointer` を返す。
     fn popup_pointer(&self) -> PointerFrame {
-        if self.modal_capturing && !self.drawing_in_popup {
+        // 背景の popup の外 click は、floating window の上でも見る (`self.pointer` は窓の予約で隠れている)。
+        let hidden_by_window = !self.drawing_in_popup && self.floating.background_masked();
+        if hidden_by_window || (self.modal_capturing && !self.drawing_in_popup) {
             self.pointer_raw
         } else {
             self.pointer
@@ -2250,6 +2253,12 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         }
         let pointer = self.pointer;
         let modifiers = pointer.modifiers;
+        // 描かれていない間に離された (release を見ていない) session は続けない。 他の窓の上では `self.pointer` が
+        // 隠れるので、 ボタンの状態は生の pointer で見る。
+        if !self.pointer_raw.primary_pressed && !self.pointer_raw.primary_just_released && self.state.contains_key(&wid) {
+            let state: &mut DragInRectState = self.widget_state(wid);
+            state.anchor = None;
+        }
 
         // press → anchor 記録 (rect 内のみ)。 already_active なら start を上書きしない。
         let just_started = {

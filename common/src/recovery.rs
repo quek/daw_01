@@ -27,7 +27,8 @@ const HELD_OVER_FILE: &str = "held_over.txt";
 /// (`import_cache/<id>/` / `bounce_cache/<id>/`、`daw_gui::unsaved_place`)、置き場の
 /// **使用中ロック** (`recovery/<id>.lock`) の名前をそろえる。recovery から復元した文書は
 /// ファイル名の id を引き継ぐので、復元前に取り込んだ素材の置き場もそのまま自分のものになる。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(into = "String", try_from = "String")]
 pub struct DocId(uuid::Uuid);
 
 impl DocId {
@@ -57,6 +58,19 @@ impl DocId {
     pub fn of_lock_file(lock: &Path) -> Option<Self> {
         let name = lock.file_name()?.to_str()?;
         Self::parse(name.strip_suffix(LOCK_SUFFIX)?)
+    }
+}
+
+impl From<DocId> for String {
+    fn from(id: DocId) -> Self {
+        id.to_string()
+    }
+}
+
+impl TryFrom<String> for DocId {
+    type Error = String;
+    fn try_from(s: String) -> Result<Self, String> {
+        Self::parse(&s).ok_or_else(|| format!("invalid id: {s}"))
     }
 }
 

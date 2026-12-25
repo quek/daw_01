@@ -256,9 +256,8 @@ pub struct AutomationPoint {
     pub time_beat: f64,
     /// Plain (non-normalized) value in the target's native units. For
     /// volume that's `0.0..=2.0` (or whatever the GUI exposes), for a
-    /// CLAP plugin parameter it's `min_value..=max_value`. The audio
-    /// engine converts to `0.0..=1.0` per format right before sending
-    /// to the plugin.
+    /// CLAP plugin parameter it's `min_value..=max_value`. Sent to the
+    /// plugin as is.
     pub value: f64,
     /// Interpolation strategy for the line *into* this point from the
     /// previous one. The first point's curve is meaningless.

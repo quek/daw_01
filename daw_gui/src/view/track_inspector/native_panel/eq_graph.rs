@@ -19,8 +19,6 @@ use crate::view::native_device::{
 
 /// ホイール 1 notch あたりの Q の倍率の指数 (`Q *= 2^(notch / 8)`)。
 const Q_OCTAVES_PER_NOTCH: f32 = 1.0 / 8.0;
-/// 点の座標が「動いた」とみなす最小差 (px)。
-const MOVE_EPSILON: f32 = 1e-3;
 
 /// カーブ側で動かしている param の集合。下の段のつまみの `external_drag` に渡し、つまみ・点・ホイールの
 /// ジェスチャーを 1 本に OR する。
@@ -93,8 +91,7 @@ fn moved_params(band: CurveBand, axes: HandleAxes) -> impl Iterator<Item = Nativ
 
 /// 点を `from` から `to` へ動かした編集。変わった軸だけを 1 イベントに入れる。
 fn point_edit(id: u64, band: CurveBand, axes: CurveAxes, rect: Rect, from: (f32, f32), to: (f32, f32)) -> Edit<AppData> {
-    let moved_x = (to.0 - from.0).abs() > MOVE_EPSILON;
-    let moved_y = (to.1 - from.1).abs() > MOVE_EPSILON;
+    let XyAxes { x: moved_x, y: moved_y } = XyAxes::moved(from, to);
     let mut params: Vec<(NativeParamId, f32)> = Vec::with_capacity(2);
     match band {
         CurveBand::Eq(b) => {

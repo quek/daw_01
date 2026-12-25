@@ -671,7 +671,7 @@ fn draw_value_scale(app: &AppData, ui: &mut Ui<'_, AppData>, fr: &Frame<'_>) {
     if body.h < (H + GAP) * 3.0 {
         return;
     }
-    let desc = crate::automation_value::automation_value_display(fr.target, fr.map.plugin_range);
+    let desc = app.value_display(fr.target);
     let text_of = |norm: f32| desc.format_with_unit(fr.map.to_plain(norm));
     let color = app.theme.core.text_dim;
     let (max, min) = (text_of(1.0), text_of(0.0));

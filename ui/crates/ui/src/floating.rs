@@ -8,6 +8,9 @@
 //! pointer の下にある窓のうち一番上の 1 つだけが pointer を受け、その下に隠れた窓は受けない。
 //! 押したボタンは、押し始めた窓が離すまで持ち続ける (タイトルバーを掴んで別の窓の上を通っても、
 //! ドラッグが止まったり、通り道の窓が反応したりしない)。
+//!
+//! 背景の widget が開いた popup (メニュー / dropdown) は、どの窓よりも手前に描かれる。pointer がその上にある間は
+//! 窓でなく popup が受ける。窓の上 (popup の外) を押したら、popup は閉じる。
 
 use std::hash::Hash;
 
@@ -34,6 +37,26 @@ pub(crate) struct FloatingFrame {
     /// pointer の配り先。最初の [`Ui::with_floating_region`] で 1 回だけ決める
     /// (それまでに全部の窓の予約が済んでいること)。
     routing: Option<Routing>,
+    /// 予約で背景の pointer を隠した。
+    masked: bool,
+    /// いま中身を描いている窓 ([`Ui::with_floating_region`] の中)。
+    drawing: Option<WidgetId>,
+}
+
+impl FloatingFrame {
+    pub(crate) fn drawing(&self) -> Option<WidgetId> {
+        self.drawing
+    }
+
+    /// 背景を描いていて、その pointer が窓の予約で隠れている。
+    pub(crate) fn background_masked(&self) -> bool {
+        self.masked && self.drawing.is_none()
+    }
+}
+
+/// pointer を受ける「窓」としての、背景が開いた popup。
+fn background_popup_id() -> WidgetId {
+    WidgetId::ROOT.child(b"floating_background_popup")
 }
 
 /// このフレームの pointer の配り先。
@@ -51,6 +74,10 @@ struct Routing {
 /// 背景で押し始めた / 押していないなら `None`。
 #[derive(Debug, Default)]
 struct FloatingPress(Option<WidgetId>);
+
+fn floating_press_id() -> WidgetId {
+    WidgetId::ROOT.child(b"floating_press")
+}
 
 fn region_id(id: impl Hash) -> WidgetId {
     WidgetId::ROOT.child((b"floating_region", &id))
@@ -83,10 +110,11 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         }
         debug_assert!(self.floating.routing.is_none(), "floating window の予約は、どの窓を描くよりも前に済ませる");
         self.floating.regions.push(FloatingRegion { id, rect, exclusive });
-        if !self.pointer_raw.pos.is_some_and(|(x, y)| rect.contains(x, y)) {
+        if !self.pointer_raw.pos.is_some_and(|(x, y)| rect.contains(x, y)) || self.over_background_popup() {
             return;
         }
         self.pointer = masked_pointer(self.pointer_raw);
+        self.floating.masked = true;
         // `pending_secondary_click` / `pending_double_click` は **生 pointer 由来**
         // (フレーム冒頭で `pointer_raw` から算出) なので、`self.pointer` を mask
         // しただけでは素通りする。落とさないと予約領域の上で右クリックした瞬間に
@@ -106,6 +134,17 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         }
     }
 
+    /// pointer が、背景の開いた popup の上にあるか (窓が押したままのボタンを持っている間は、その窓が優先)。
+    fn over_background_popup(&mut self) -> bool {
+        let Some((x, y)) = self.pointer_raw.pos else { return false };
+        if !self.open_popups.values().any(|p| p.window.is_none() && p.anchor.contains(x, y)) {
+            return false;
+        }
+        let pressing = self.pointer_raw.primary_just_pressed;
+        let FloatingPress(held) = self.widget_state(floating_press_id());
+        pressing || held.is_none_or(|h| h == background_popup_id())
+    }
+
     /// [`Ui::reserve_floating_region`] とペア。 floating window 自身の描画をこの closure 内で行う。
     /// 窓の中の widget は **raw pointer** を読む (背後 mask を一時解除) ので drag / click / scroll が
     /// 効く。 ただし pointer が自分より上の窓の下に隠れているとき、 別の窓が押したままのボタンを
@@ -113,8 +152,8 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     /// 操作不可のまま)。
     pub fn with_floating_region<R>(&mut self, id: impl Hash, f: impl FnOnce(&mut Self) -> R) -> R {
         let saved = self.pointer;
+        let wid = region_id(id);
         if !self.modal_capturing {
-            let wid = region_id(id);
             let routing = self.floating_routing();
             let raw = self.pointer_raw;
             self.pointer = if routing.owner.is_none_or(|owner| owner == wid) {
@@ -125,7 +164,9 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 masked_pointer(raw)
             };
         }
+        let outer = self.floating.drawing.replace(wid);
         let r = f(self);
+        self.floating.drawing = outer;
         self.pointer = saved;
         r
     }
@@ -136,7 +177,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             return routing;
         }
         let raw = self.pointer_raw;
-        let top = raw.pos.and_then(|(x, y)| {
+        let top = if self.over_background_popup() { Some(background_popup_id()) } else { raw.pos.and_then(|(x, y)| {
             self.floating
                 .regions
                 .iter()
@@ -144,8 +185,8 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 .filter(|(_, region)| region.rect.contains(x, y))
                 .max_by_key(|(order, region)| (region.exclusive, *order))
                 .map(|(_, region)| region.id)
-        });
-        let FloatingPress(held) = self.widget_state(WidgetId::ROOT.child(b"floating_press"));
+        }) };
+        let FloatingPress(held) = self.widget_state(floating_press_id());
         let mut released = None;
         if raw.primary_just_pressed {
             // release も同じフレームに入っていて、 前の持ち主が居た = 離してすぐ押し直した。
@@ -268,6 +309,36 @@ mod tests {
         assert!(background.pos.is_none());
         assert!(lower.pos.is_none());
         assert_eq!(upper.pos, Some((80.0, 50.0)));
+    }
+
+    /// 背景の開いた popup が窓に重なった所は popup が受け、窓は受けない。窓の、popup の外を押すと popup は閉じ、
+    /// その押しは窓に届かない。
+    #[test]
+    fn background_popup_is_above_the_windows() {
+        let mut host: UiHost<()> = UiHost::no_redraw();
+        let popup = Rect { x: 20.0, y: 20.0, w: 30.0, h: 30.0 };
+        let run = |host: &mut UiHost<()>, pointer: PointerFrame, open: bool| {
+            let mut scene = Scene::new();
+            let seen = Cell::new((None, false, false));
+            let input = FrameInput { pointer, ..FrameInput::default() };
+            let _ = host.frame_to_edits(&(), &mut scene, PhysicalSize { width: 400, height: 400 }, input, |(), ui| {
+                ui.reserve_floating_region("lower", LOWER);
+                if open {
+                    ui.open_popup("menu", popup, true);
+                }
+                let in_popup = Cell::new(None);
+                ui.popup_layer("menu", |ui| in_popup.set(Some(ui.pointer().primary_just_pressed)));
+                let window = ui.with_floating_region("lower", |ui| ui.pointer().primary_just_pressed);
+                seen.set((in_popup.get(), window, ui.has_open_popups()));
+            });
+            seen.get()
+        };
+        let _ = run(&mut host, PointerFrame::default(), true);
+        assert_eq!(run(&mut host, press_at((30.0, 30.0)), false), (Some(true), false, true), "popup の項目が受ける");
+        let _ = run(&mut host, release_at((30.0, 30.0)), false);
+        assert_eq!(run(&mut host, press_at((80.0, 80.0)), false), (None, false, false), "外を押すと閉じるだけ");
+        let _ = run(&mut host, release_at((80.0, 80.0)), false);
+        assert_eq!(run(&mut host, press_at((80.0, 80.0)), false), (None, true, false));
     }
 
     /// 離してすぐ別の窓を押し直したのが 1 フレームに入っても、前の持ち主には release が届く。

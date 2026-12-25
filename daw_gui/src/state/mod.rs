@@ -23,6 +23,7 @@ pub mod voicevox;
 pub mod media;
 pub mod recording;
 pub mod ui_prefs;
+pub mod fm4_preset;
 pub mod track_preset;
 pub mod ui_ephemeral;
 pub mod activity;

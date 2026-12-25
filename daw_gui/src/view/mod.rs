@@ -47,6 +47,8 @@ pub mod load_overlay;
 /// r.md #165: 開いたときに読み込めなかったものの一覧。
 pub mod load_report_modal;
 pub(crate) mod floating_window;
+/// 内蔵 FM シンセの画面 (Rack の Par / 本体窓の中に浮かぶ画面)。
+pub mod fm4;
 pub mod loudness_report;
 pub mod master_panel;
 pub mod master_strip_ui;

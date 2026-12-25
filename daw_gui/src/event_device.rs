@@ -24,8 +24,8 @@ pub enum DeviceEvent {
     /// `value_real` は表示の実レンジ値 → lane の保存値 (0..=1) へ逆写像して格納。
     SetVideoFxParam { device_id: u64, param_id: u32, value_real: f32 },
     /// 埋め込み GUI を持たない plugin の「⚙」インライン param パネルで
-    /// param を 1 つ編集。 `value_real` は表示の実レンジ値 → host が送った
-    /// `PluginParamInfo` の min/max で lane `default_value` (0..=1) へ逆写像。
+    /// param を 1 つ編集。 `value_real` は実値で、host が送った `PluginParamInfo` の
+    /// min/max に収めてそのまま lane `default_value` に入れる。
     /// scrubable の per-frame 発火なので **非 undoable** (`BeginInspectorScrub`
     /// で 1 undo step に bracket)。
     SetPluginParam { device_id: u64, param_id: u32, value_real: f64 },
@@ -134,6 +134,10 @@ pub enum DeviceEvent {
     ToggleDeviceDelta { device_id: u64 },
     /// Par の開閉 (見方の都合、Song に書かない)。
     ToggleRackPanel(RackPanelKey),
+    /// 内蔵シンセの浮かぶ画面の開閉 (`ProjectView::device_windows`)。
+    ToggleDeviceWindow { device_id: u64 },
+    /// 内蔵 FM シンセの音色の一覧・読み込み・保存。
+    Fm4Preset(crate::event_fm4_preset::Fm4PresetEvent),
 }
 
 impl DeviceEvent {
@@ -171,6 +175,7 @@ impl DeviceEvent {
             E::SetParallelSplit { .. } => "Parallel の分割",
             E::SetVideoFxParam { .. } => "映像FX変更",
             E::SetPluginParam { .. } => "プラグインパラメータ変更",
+            E::Fm4Preset(_) => "音色の読み込み",
             E::SetSidechainSource { .. } | E::SetAuxInputTapPoint { .. } => "サイドチェイン設定",
             E::SetPluginSendAllKeys { .. } => "プラグインへのキー送出設定",
             E::SetDevicesBypassed { bypassed: true, .. } => "デバイスを無効化",
@@ -198,6 +203,7 @@ impl DeviceEvent {
             | E::SelectDevice { .. }
             | E::ReloadDevice { .. }
             | E::ToggleParallelNodeCollapsed { .. }
+            | E::ToggleDeviceWindow { .. }
             | E::ToggleRackPanel(_) => crate::state::song_doc::GENERIC_UNDO_LABEL,
         }
     }

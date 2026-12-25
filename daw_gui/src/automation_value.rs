@@ -15,9 +15,11 @@
 //! の SSoT であるのと対称に、ここは plain↔display の SSoT。
 
 use common::model::{
-    AutomationTarget, GroupTransformParam, ImageBuiltinParam, TextBuiltinParam, TrackBuiltinParam,
+    AutomationTarget, GroupTransformParam, ImageBuiltinParam, ParamRange, TextBuiltinParam, TrackBuiltinParam,
 };
-use daw_ui_core::ScrubableNumberFormat;
+use daw_ui_core::{ScrubCurve, ScrubableNumberFormat};
+
+use crate::app::AppData;
 
 /// **pan / balance の数値表記** (`"L50"` / `"C"` / `"R100"`)。 内部値は `-1.0..=1.0`、
 /// 表示は左右それぞれ 0..100 の整数 (参照 DAW の慣習: REAPER `100%L..100%R`、Live `50L`)。
@@ -50,6 +52,11 @@ pub struct AutomationValueDisplay {
     pub format: ScrubableNumberFormat,
     /// 表示単位での `(min, max)` (clamp 用)。
     pub range: (f64, f64),
+    /// 数値欄をドラッグするときの目盛と、その範囲 (表示単位)。`range` と違うのは、対数目盛に載らない OFF (0) を
+    /// 下端に持つ値だけ (ドラッグは載る範囲で動かし、OFF は打って入れる)。
+    pub scrub: (ScrubCurve, (f64, f64)),
+    /// 整数だけを取る ([`AppData::param_is_whole`])。
+    pub whole: bool,
     /// plain (model) → display (人間可読)。
     pub to_display: fn(f64) -> f64,
     /// display → plain (`to_display` の逆)。
@@ -165,14 +172,67 @@ pub fn automation_value_display(
     target: &AutomationTarget,
     plugin_range: Option<(f64, f64)>,
 ) -> AutomationValueDisplay {
-    let (unit, format, to_display, from_display) = display_units(target);
-    let (lo, hi) = common::automation::target_range(target, plugin_range).display_range();
-    AutomationValueDisplay { unit, format, range: (to_display(lo), to_display(hi)), to_display, from_display }
+    describe(display_units(target), common::automation::target_range(target, plugin_range))
+}
+
+/// (単位ラベル, 書式, plain → 表示, 表示 → plain)。
+type Units = (&'static str, ScrubableNumberFormat, fn(f64) -> f64, fn(f64) -> f64);
+
+fn describe((unit, format, to_display, from_display): Units, plain: ParamRange) -> AutomationValueDisplay {
+    let shown = |(lo, hi): (f64, f64)| (to_display(lo), to_display(hi));
+    let range = shown(plain.display_range());
+    let scrub = match plain {
+        ParamRange::Log { lo, hi } | ParamRange::LogWithOff { lo, hi } => (ScrubCurve::Log, shown((lo, hi))),
+        ParamRange::Linear { .. } | ParamRange::Toggle | ParamRange::Stepped { .. } => (ScrubCurve::Linear, range),
+    };
+    AutomationValueDisplay { unit, format, range, scrub, whole: false, to_display, from_display }
+}
+
+impl AppData {
+    /// `target` の表示の決まり。[`automation_value_display`] に、プラグインの実 min/max と、内蔵シンセの単位を足したもの
+    /// (`PluginParam` を含みうる場所はこちらを呼ぶ)。
+    #[must_use]
+    pub fn value_display(&self, target: &AutomationTarget) -> AutomationValueDisplay {
+        let range = self.plugin_param_range(target);
+        if let AutomationTarget::PluginParam { device_id, param_id, .. } = target
+            && self.is_fm4(*device_id)
+        {
+            let display = fm4_display(*param_id, common::automation::target_range(target, range));
+            return AutomationValueDisplay { whole: self.param_is_whole(target), ..display };
+        }
+        automation_value_display(target, range)
+    }
+}
+
+/// 内蔵 FM シンセのパラメーターの表示。時間は対数に写した値で持つので、ミリ秒で見せて欄も対数目盛で動かす。
+fn fm4_display(param: u32, plain: ParamRange) -> AutomationValueDisplay {
+    use ScrubableNumberFormat as F;
+    use common::fm4::{self, OpParam as P};
+    if let Some((_, stage)) = fm4::env_of(param) {
+        if stage == P::Sustain {
+            return describe(("%", F::Decimal(1), id, id), plain);
+        }
+        let d = describe(("ms", F::Significant { digits: 3 }, fm4::env_ms, fm4::env_ms_to_value), plain);
+        return AutomationValueDisplay { scrub: (ScrubCurve::Log, d.range), ..d };
+    }
+    let units: Units = match fm4::op_of(param) {
+        Some((_, P::Ratio)) => ("", F::SignificantZeroLabeled { digits: 3, zero: "0.5" }, id, id),
+        Some((_, P::Fine)) => ("", F::Decimal(3), id, id),
+        Some((_, P::Detune)) => ("c", F::Decimal(1), id, id),
+        None if param == fm4::FILTER_CUTOFF => {
+            let d = describe(("Hz", F::Significant { digits: 3 }, fm4::cutoff_hz, fm4::cutoff_hz_to_value), plain);
+            return AutomationValueDisplay { scrub: (ScrubCurve::Log, d.range), ..d };
+        }
+        None if matches!(param, fm4::ALGORITHM | fm4::FILTER_TYPE | fm4::FILTER_SLOPE) => ("", F::Integer, id, id),
+        None if param == fm4::FILTER_KEY => ("%", F::Decimal(1), id, id),
+        None if param == fm4::PITCH => ("st", F::Decimal(2), id, id),
+        Some(_) | None => ("", F::Decimal(1), id, id),
+    };
+    describe(units, plain)
 }
 
 /// `target` の (単位ラベル, 書式, plain → 表示, 表示 → plain)。`_` を書かない網羅 match。
-#[allow(clippy::type_complexity)]
-fn display_units(target: &AutomationTarget) -> (&'static str, ScrubableNumberFormat, fn(f64) -> f64, fn(f64) -> f64) {
+fn display_units(target: &AutomationTarget) -> Units {
     use AutomationTarget as T;
     use ScrubableNumberFormat as F;
     match target {

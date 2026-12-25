@@ -188,7 +188,7 @@ fn draw_window(app: &AppData, ui: &mut Ui<'_, AppData>, screen: Rect) {
 
     rect = clamp_to_screen(rect, screen);
 
-    draw_chrome(app, ui, rect);
+    floating_window::draw_chrome(ui, &app.theme.core, "settings", rect, "設定", |app| app.handle_event(AppEvent::ToggleSettings));
     let areas = layout(rect);
     draw_sidebar(app, ui, areas.sidebar);
     draw_page(app, ui, areas.page);
@@ -201,32 +201,6 @@ fn draw_window(app: &AppData, ui: &mut Ui<'_, AppData>, screen: Rect) {
             app.persist_app_config();
         }));
     }
-}
-
-/// 背景 + 枠 + タイトルバー + ✕。
-fn draw_chrome(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
-    let p = &app.theme.core;
-    ui.push_rect(RectCommand {
-        rect,
-        fill: p.panel,
-        border: p.border,
-        border_width: 1.0,
-        radius: [6.0; 4],
-        clip_rect: None,
-    });
-    ui.panel(
-        "settings_titlebar",
-        Rect { x: rect.x, y: rect.y, w: rect.w, h: TITLE_H },
-        p.header,
-        6.0,
-    );
-    ui.label_at("settings_title", "設定", rect.x + 12.0, rect.y + 7.0, 13.0, p.text);
-    ui.button_at(
-        "settings_close",
-        "\u{2715}",
-        Rect { x: rect.x + rect.w - CLOSE_W, y: rect.y + 4.0, w: 20.0, h: 18.0 },
-        || Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::ToggleSettings)),
-    );
 }
 
 /// 左のカテゴリの一覧。選んでいる行は accent、click でそのカテゴリのページへ替える。

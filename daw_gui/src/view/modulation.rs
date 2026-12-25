@@ -90,11 +90,12 @@ pub(crate) fn build_mod(
         let track_id = d.track_id;
         let base_norm = d.base_norm;
         let edit_target = target.clone();
+        let plugin_range = app.plugin_param_range(&target);
         let f: OnModChange = Box::new(move |new_depth_display: f64| {
             // 表示 depth → model 正規化 depth (affine / 回転 / log すべてここで逆変換)。
             let reach_model = domain.to_model(&edit_target, display_base + new_depth_display);
             let reach_norm =
-                f64::from(common::automation::plain_to_norm(&edit_target, reach_model));
+                f64::from(common::automation::plain_to_norm_ranged(&edit_target, reach_model, plugin_range));
             #[allow(clippy::cast_possible_truncation)]
             let norm_depth = (reach_norm - base_norm).clamp(-1.0, 1.0) as f32;
             let t = edit_target.clone();

@@ -62,6 +62,8 @@ pub mod event_lyrics;
 pub mod event_video_view;
 pub mod event_track_preset;
 pub mod track_preset_store;
+pub mod event_fm4_preset;
+pub mod fm4_preset_store;
 pub mod handler;
 pub mod audio_source_cache;
 pub mod automation_label;

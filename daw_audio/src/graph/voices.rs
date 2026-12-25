@@ -94,13 +94,14 @@ impl VoiceTable {
         }
     }
 
-    /// plugin の `NoteEnd`: ボイスを表から外す。
-    pub fn note_end(&mut self, note_id: u32, key: u8) {
+    /// plugin の `NoteEnd`: ボイスを表から外す。`end_secs` 以降に鳴らし直した同じノートは、終わった方ではないので残す。
+    pub fn note_end(&mut self, note_id: u32, key: u8, end_secs: f64) {
         let held = &self.voices[..self.len];
         let idx = held
             .iter()
             .position(|x| x.note_id == note_id && x.key == key)
-            .or_else(|| held.iter().position(|x| x.off_secs.is_some() && x.key == key));
+            .or_else(|| held.iter().position(|x| x.off_secs.is_some() && x.key == key))
+            .filter(|&i| held[i].on_secs < end_secs);
         if let Some(i) = idx {
             self.remove_at(i);
         }
@@ -150,7 +151,9 @@ mod tests {
         t.note_off(0, 64, 2.0);
         assert_eq!(t.iter().find(|v| v.note_id == 2).unwrap().off_secs, Some(1.0), "離した後は上書きしない");
         // NoteEnd で消える。 余韻の期限でも消える。
-        t.note_end(2, 64);
+        t.note_end(2, 64, 0.25);
+        assert_eq!(t.len(), 2, "終わりの報告より後に鳴らし直したノートは残る");
+        t.note_end(2, 64, 1.5);
         assert_eq!(t.len(), 1);
         t.note_off(1, 60, 3.0);
         t.expire(3.0 + VOICE_TAIL_SECS);

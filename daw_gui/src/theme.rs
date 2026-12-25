@@ -92,6 +92,15 @@ palette! {
         /// カーブエディタのノード drag (珊瑚)。
         node_drag: Color::rgb(0.95, 0.45, 0.40), srgb(0.753, 0.157, 0.118);
 
+        // ===== 内蔵 FM シンセのオペレーター (OP1〜OP4) =====
+
+        fm_op1: Color::rgb(0.32, 0.62, 1.00), srgb(0.106, 0.388, 0.804);
+        fm_op2: Color::rgb(1.00, 0.55, 0.20), srgb(0.741, 0.341, 0.024);
+        fm_op3: Color::rgb(0.32, 0.80, 0.42), srgb(0.082, 0.494, 0.239);
+        fm_op4: Color::rgb(0.76, 0.52, 1.00), srgb(0.494, 0.243, 0.780);
+        /// そのフィルター。
+        fm_filter: Color::rgb(0.95, 0.45, 0.62), srgb(0.733, 0.153, 0.361);
+
         // ===== ミキサー =====
 
         /// 内蔵チャンネルストリップの EQ カーブ線 (docs/plan_channel_strip.md §3)。
@@ -194,6 +203,14 @@ pub struct Theme {
 impl Default for Theme {
     fn default() -> Self {
         Self::builtin(DEFAULT_THEME_ID).expect("既定テーマは常に存在する")
+    }
+}
+
+impl DawColors {
+    /// 内蔵 FM シンセのエンベロープ `env` (`common::fm4::env_param`: OP1〜OP4、フィルター) の色。
+    #[must_use]
+    pub fn fm_env(&self, env: usize) -> Color {
+        [self.fm_op1, self.fm_op2, self.fm_op3, self.fm_op4, self.fm_filter][env]
     }
 }
 

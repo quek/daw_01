@@ -562,9 +562,31 @@ where
     if routings.clone().next().is_none() {
         return base;
     }
-    let offset = modulation_offset_norm_over(routings, scalar, depth);
-    let norm_eff = (plain_to_norm(target, base) + offset).clamp(0.0, 1.0);
-    norm_to_plain(target, norm_eff)
+    offset_plain(target, base, modulation_offset_norm_over(routings, scalar, depth), None)
+}
+
+/// plain 値 `base` に正規化領域のずれ `offset` を足した plain 値。
+fn offset_plain(target: &AutomationTarget, base: f64, offset: f32, plugin_range: Option<(f64, f64)>) -> f64 {
+    let norm_eff = (plain_to_norm_ranged(target, base, plugin_range) + offset).clamp(0.0, 1.0);
+    norm_to_plain_ranged(target, norm_eff, plugin_range)
+}
+
+/// `target` に掛かっている変調を足した今の値 (画面の「今の値」)。`target` を指す有効な routing が無ければ `None`。
+/// `plugin_range` は `PluginParam` の実 min/max。
+#[must_use]
+pub fn modulated_value_with_plane(
+    target: &AutomationTarget,
+    base: f64,
+    routings: &[ModRouting],
+    plane: ModPlaneRef<'_>,
+    plugin_range: Option<(f64, f64)>,
+) -> Option<f64> {
+    routings.iter().any(|r| r.enabled && &r.target == target).then(|| {
+        let offset = modulation_offset_norm_with(target, routings, |id| plane.scalar_opt(id), |r| {
+            plane.depth(r.id).unwrap_or(r.depth)
+        });
+        offset_plain(target, base, offset, plugin_range)
+    })
 }
 
 /// [`apply_modulation`] resolving modulator scalars from an **id キーの値面**
@@ -825,6 +847,26 @@ mod tests {
             value: v,
             curve,
         }
+    }
+
+    /// プラグイン param の「今の値」は、その param の実 min/max の幅に対する割合で動く (値域 0..=100 の 80 に
+    /// 深さ 0.1 なら 90。値域を渡さず 0..=1 とみなすと上端に張り付く)。
+    #[test]
+    fn modulated_value_uses_the_real_range_of_a_plugin_param() {
+        let target = AutomationTarget::PluginParam { device_id: 7, param_id: 3, legacy_device_index: None };
+        let routing = ModRouting {
+            id: 1,
+            target: target.clone(),
+            source_id: 5,
+            depth: 0.1,
+            polarity: crate::model::Polarity::Unipolar,
+            enabled: true,
+        };
+        let mut plane = crate::mod_plane::ModPlane::with_capacity(1, 0);
+        plane.push(5, 1.0);
+        let at = |routings: &[ModRouting]| modulated_value_with_plane(&target, 80.0, routings, plane.as_ref(), Some((0.0, 100.0)));
+        assert!((at(&[routing]).unwrap() - 90.0).abs() < 1e-3);
+        assert_eq!(at(&[]), None, "変調が無ければ印も出さない");
     }
 
     #[test]

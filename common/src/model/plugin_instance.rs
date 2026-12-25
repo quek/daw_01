@@ -119,11 +119,34 @@ pub struct PluginInstance {
     /// 無い楽器は port で分かるので立てない。焼き込みの境界 ([`super::after_instrument_index`]) が引く。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hybrid_instrument: bool,
+    /// 内蔵シンセに最後に読み込んだ音色 (名前の表示と「変えたか」の印のためだけ。鳴らす値はレーンが持つ)。`None` =
+    /// 挿したまま。値の写しを持つので、音色のファイルを消しても曲の側は変わらない。wire (LoadSong) には載せない。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<Box<LoadedPreset>>,
+}
+
+/// [`PluginInstance::preset`]。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoadedPreset {
+    /// 自分の音色の id (付属の音色は `None` で、名前が住所)。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<crate::recovery::DocId>,
+    /// 読み込んだときの名前。自分の音色は今の名前を `id` で引き、これはファイルが無いときに出す。
+    pub name: String,
+    /// 読み込んだときの値 (添字 = param id)。
+    pub values: Vec<f32>,
 }
 
 impl PluginInstance {
     pub fn new(plugin_id: String, format: PluginFormat) -> Self {
         Self::with_ports(plugin_id, format, crate::port_config::PortConfig::default())
+    }
+
+    /// param の値を Song の `PluginParam` レーンだけが持つか (内蔵のもの)。`false` = plugin 自身が値を持ち、`state`
+    /// で保存する (レーンは上書きするだけ)。
+    #[must_use]
+    pub fn song_owns_param_values(&self) -> bool {
+        self.format == PluginFormat::Builtin
     }
 
     /// プラグインが今書いた ARA アーカイブ (中にある object の今の persistent id `ids`) で置き換える。
@@ -160,6 +183,7 @@ impl PluginInstance {
             bypassed: false,
             mix: 1.0,
             hybrid_instrument: false,
+            preset: None,
         }
     }
 
@@ -167,7 +191,7 @@ impl PluginInstance {
 
 /// wire (bincode / IPC) 表現は手書きで、`state` / `ara_archive` の MB 級 blob を
 /// **構造的に除外**する (`docs/plan_arch_refactor.md` §2)。 アーカイブの読み替え表 `ara_archive_ids` も
-/// アーカイブと一緒に `SetupAraDocument` が運ぶので載せない (表示名 `name` も、engine は使わないので載せない)。
+/// アーカイブと一緒に `SetupAraDocument` が運ぶので載せない (表示名 `name` も、engine は使わないので載せない。音色の名前 `preset` も同じ)。
 /// ドキュメント (serde / JSON 保存) は `state` / `ara_archive` を base64 で保持し、blob が必要な IPC
 /// 操作は専用メッセージ (`SetSlotPlugin.initial_state` /
 /// `SetupAraDocument.archive` / `AllPluginStates`) が個別に運ぶ。これで
@@ -216,6 +240,7 @@ impl<Ctx> bincode::Decode<Ctx> for PluginInstance {
             aux_input_count: bincode::Decode::decode(decoder)?,
             mix: bincode::Decode::decode(decoder)?,
             hybrid_instrument: bincode::Decode::decode(decoder)?,
+            preset: None,
         })
     }
 }

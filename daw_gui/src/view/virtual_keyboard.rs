@@ -104,7 +104,7 @@ fn draw_window(app: &AppData, ui: &mut Ui<'_, AppData>, screen: Rect) {
         commit |= matches!(d.kind, DragKind::Released);
     }
 
-    draw_chrome(app, ui, rect);
+    floating_window::draw_chrome(ui, &app.theme.core, "vkbd", rect, "仮想鍵盤", |app| app.handle_event(AppEvent::VirtualKeyboard(E::Toggle)));
     draw_controls(app, ui, rect);
     draw_keys(app, ui, rect);
 
@@ -113,26 +113,6 @@ fn draw_window(app: &AppData, ui: &mut Ui<'_, AppData>, screen: Rect) {
             app.handle_event(AppEvent::VirtualKeyboard(E::SetRect(rect)));
         }));
     }
-}
-
-fn draw_chrome(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
-    let p = &app.theme.core;
-    ui.push_rect(RectCommand {
-        rect,
-        fill: p.panel,
-        border: p.border,
-        border_width: 1.0,
-        radius: [6.0; 4],
-        clip_rect: None,
-    });
-    ui.panel("vkbd_titlebar", Rect { x: rect.x, y: rect.y, w: rect.w, h: TITLE_H }, p.header, 6.0);
-    ui.label_at("vkbd_title", "仮想鍵盤", rect.x + 12.0, rect.y + 7.0, 13.0, p.text);
-    ui.button_at(
-        "vkbd_close",
-        "\u{2715}",
-        Rect { x: rect.x + rect.w - CLOSE_W, y: rect.y + 4.0, w: 20.0, h: 18.0 },
-        || Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::VirtualKeyboard(E::Toggle))),
-    );
 }
 
 /// 上段: `Oct [−] C3 [+]   Vel [100]   → R: <宛先>`。

@@ -126,6 +126,7 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     ("appCloseGuardJson", tabs::daw_app_close_guard_json, 0),
     ("pluginParamsJson", tabs::daw_plugin_params_json, 2),
     ("appSetPluginParam", tabs::daw_app_set_plugin_param, 4),
+    ("appStepFm4Preset", tabs::daw_app_step_fm4_preset, 3),
     ("metricsJson", tabs::daw_metrics_json, 0),
     ("pendingPluginLoadsJson", daw_pending_plugin_loads, 0),
     // ----- PR7 follow-up (JS test infra) ----------------------------
@@ -317,9 +318,10 @@ fn daw_set_slot_plugin(
         "vst3" => PluginFormat::Vst3,
         // path = `.lv2` bundle のディレクトリ、id = plugin の URI。
         "lv2" => PluginFormat::Lv2,
+        "builtin" => PluginFormat::Builtin,
         s => {
             return Err(JsNativeError::range()
-                .with_message(format!("invalid format {s:?}; expected 'clap', 'vst3' or 'lv2'"))
+                .with_message(format!("invalid format {s:?}; expected 'clap', 'vst3', 'lv2' or 'builtin'"))
                 .into());
         }
     };

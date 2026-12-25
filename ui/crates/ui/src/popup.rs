@@ -75,6 +75,8 @@ pub struct PopupOpenState {
     /// 掴んでいる間は item の hover / click を抑止する (thumb を掴んだまま item 上で離しても
     /// 選択されない)。
     pub(crate) scroll_drag: Option<BarGrab>,
+    /// 開いた floating window (背景から開いたなら `None`、[`crate::floating`])。
+    pub(crate) window: Option<WidgetId>,
 }
 
 impl PopupOpenState {

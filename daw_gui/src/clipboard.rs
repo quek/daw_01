@@ -213,7 +213,7 @@ pub fn cells_from_clips(clips: &[ClipCopy]) -> Vec<LauncherCellCopy> {
 }
 
 /// 正規化済み device。`order` は選択群内の相対順 (上から 0,1,2...) で、貼り付けで
-/// 相対順を保つ。`device.id` は **0 に落として運ぶ** (貼り先で必ず新採番する)。
+/// 相対順を保つ。`device.id` は読み込むときに **0 に落とす** (貼り先で必ず新採番する)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeviceCopy {
     pub order: usize,
@@ -223,6 +223,9 @@ pub struct DeviceCopy {
     pub source_track: u32,
     /// plugin か Parallel (中身ごと)。 r.md #110。
     pub device: common::model::Device,
+    /// 値を Song のレーンが持つ plugin (内蔵) のつまみの値。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<common::model::CarriedParam>,
 }
 
 /// 正規化済みオートメーション点。`value_norm` は target 非依存の 0..=1 normalized
@@ -862,6 +865,7 @@ mod tests {
                 order: 0,
                 source_track: 3,
                 device: inst.into(),
+                params: Vec::new(),
             }]),
         );
         let json = env.to_json().unwrap();
@@ -891,6 +895,7 @@ mod tests {
                 aux_outputs: vec![None; 200],
                 ..common::model::PluginInstance::new(plugin_id.into(), PluginFormat::Clap)
             }),
+            params: Vec::new(),
         };
         let out = sanitize_devices(vec![dev("test.comp", 99), dev("", 1)]);
         assert_eq!(out.len(), 1, "plugin_id が空の device は捨てる");

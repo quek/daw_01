@@ -184,7 +184,7 @@ pub(super) fn draw_native_expansions(app: &AppData, ui: &mut Ui<'_, AppData>, ct
 /// Par の面を塗り、余白の press を名乗る (`full` = 行幅いっぱいの展開。中身は `expansion_inset(full)`)。面は
 /// 帯の本文と同じ `panel` (行の背景を Par にかけないので、見た目は「背景なし」と揃う) — 塗るのは、つまみの
 /// リングのくり抜き色を行の hover に左右されない固定の面にするため。戻り値 = 面の色。
-fn draw_panel_bg(app: &AppData, ui: &mut Ui<'_, AppData>, key: RackPanelKey, full: Rect, popup_open: bool) -> daw_ui_renderer::Color {
+pub(super) fn draw_panel_bg(app: &AppData, ui: &mut Ui<'_, AppData>, key: RackPanelKey, full: Rect, popup_open: bool) -> daw_ui_renderer::Color {
     let bg = app.theme.core.panel;
     ui.panel(wid(ParamSurface::Rack, key, "panel_bg", ()), Rect { h: (full.h - 1.0).max(0.0), ..expansion_inset(full) }, bg, 2.0);
     claim_expansion_press(ui, full, ("par", key), popup_open);

@@ -9,7 +9,7 @@
 /// r.md #158: plugin 行の `Out▾` で直下に開く出力 (パラアウト) のパネル。
 mod aux_out_panel;
 /// r.md #158: 帯 (見出し / 詳細 / 小見出し)。
-mod band;
+pub(crate) mod band;
 mod chain_list;
 /// chain list の chain 行 / 操作行と、 Parallel ヘッダ行と共有する disclosure / 改名欄。
 mod chain_row;

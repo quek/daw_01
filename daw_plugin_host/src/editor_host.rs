@@ -41,7 +41,7 @@ impl PluginHost {
         };
         let plugin = &mut rec.plugin;
         if !plugin.gui_is_embed_supported() {
-            tracing::warn!(plugin = %plugin.name(), "plugin does not support embedded win32 gui");
+            tracing::warn!(plugin = %plugin.name(), "plugin does not support an embedded gui");
             return Ok(None);
         }
         // CLAP embedded GUI sequence per gui.h:

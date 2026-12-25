@@ -6,7 +6,7 @@
 //! `Song::track_index_by_id` を通す)。
 
 use crate::widgets::arrangement::ArrangementResponse;
-use daw_ui_core::{Edit, ScrubableNumberStyle, ToggleButtonStyle, Ui};
+use daw_ui_core::{Edit, ScrubCurve, ScrubableNumberStyle, ToggleButtonStyle, Ui};
 use daw_ui_renderer::{Color, Rect, RectCommand};
 
 use crate::app::{AppData, AppEvent, ClipKey, ColorPickerTarget, ImportTrackTarget, InsertAt};
@@ -354,11 +354,12 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             .cur.song_doc.song()
             .automation_lane_by_key(lk.track, lk.lane)
             .map_or(0.0, |l| l.default_value);
-        let plugin_range = app.plugin_param_range(&target);
-        let desc = crate::automation_value::automation_value_display(&target, plugin_range);
+        let desc = app.value_display(&target);
         let display_value = (desc.to_display)(default_value);
-        let span = (desc.range.1 - desc.range.0).abs();
-        // 256 px ドラッグで表示レンジ全体 (BPM 1 px = 0.5 BPM 相当の感覚)。
+        // この欄にはつまみが無いので、OFF (0) を下端に持つ値は線形のまま動かす (下へ引き切ると OFF)。
+        let (curve, scrub_range) = if desc.scrub.1 == desc.range { desc.scrub } else { (ScrubCurve::Linear, desc.range) };
+        // 256 px ドラッグで表示レンジ全体 (BPM 1 px = 0.5 BPM 相当の感覚)。対数目盛の感度は正規化した幅で測る。
+        let span = if curve == ScrubCurve::Log { 1.0 } else { (scrub_range.1 - scrub_range.0).abs() };
         #[allow(clippy::cast_possible_truncation)]
         let sensitivity = ((span / 256.0).max(1e-4)) as f32;
         let style = ScrubableNumberStyle {
@@ -370,7 +371,9 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             radius: 3.0,
             font_size: 11.0,
             sensitivity,
-            range: Some(desc.range),
+            range: Some(scrub_range),
+            curve,
+            whole: desc.whole,
             ..ScrubableNumberStyle::from_palette(p)
         };
         let target_for_change = target.clone();

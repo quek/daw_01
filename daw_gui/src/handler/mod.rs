@@ -108,6 +108,9 @@ pub mod recovery;
 pub mod rename;
 /// r.md #129: Rack の Par パネルの開閉 (見方の都合)。
 pub mod rack_view;
+/// 本体窓の中に浮かぶ内蔵シンセの画面の開閉と、内蔵シンセの param の表。
+pub mod device_window;
+pub mod fm4_preset;
 /// オフライン描画を plugin の読み込みの確定まで待たせる門と、読み込み待ちの要求 (再生 A7 を含む) を出す唯一の口。
 pub mod render_wait;
 pub mod save_bundle;

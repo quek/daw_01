@@ -60,6 +60,8 @@ pub enum ChainOp {
         device_id: u64,
         ports: PortConfig,
         own_prefx_ports: u8,
+        /// `PluginInstance::song_owns_param_values`。
+        song_owns_values: bool,
         /// r.md #117: この plugin のボイス表 (`ChainProgram::voices` の index)。
         voice_slot: u32,
     },
@@ -508,10 +510,10 @@ pub fn run_chain_program(
     let mut midi_replaced = false;
     for op in &ops[start..end] {
         match op {
-            ChainOp::Plugin { device_id, ports, own_prefx_ports, voice_slot } => {
+            ChainOp::Plugin { device_id, ports, own_prefx_ports, song_owns_values, voice_slot } => {
                 let vt = voices.get_mut(*voice_slot as usize);
                 if run_plugin(
-                    *device_id, *ports, *own_prefx_ports, track_id, bus_l, bus_r, midi_a, midi_b, n, ctx, vt,
+                    *device_id, *ports, *own_prefx_ports, *song_owns_values, track_id, bus_l, bus_r, midi_a, midi_b, n, ctx, vt,
                 ) {
                     midi_replaced = true;
                 }
@@ -948,6 +950,7 @@ fn run_plugin(
     device_id: u64,
     ports: PortConfig,
     own_prefx_ports: u8,
+    song_owns_values: bool,
     track_id: u32,
     bus_l: &mut [f32],
     bus_r: &mut [f32],
@@ -1030,6 +1033,7 @@ fn run_plugin(
             ctx.recording_lanes,
             ctx.mod_plane,
             voices.as_deref().filter(|v| !v.is_empty()),
+            song_owns_values,
         );
     }
     if ports.has_audio_input {
@@ -1057,7 +1061,7 @@ fn run_plugin(
         let n_out = pd.n_events_out as usize;
         for ev in &pd.events_out[..n_out.min(pd.events_out.len())] {
             if ev.kind == EventKind::NoteEnd {
-                vt.note_end(ev.note_id, ev.key);
+                vt.note_end(ev.note_id, ev.key, secs0 + f64::from(ev.time) / sr);
             }
         }
     }

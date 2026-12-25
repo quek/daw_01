@@ -132,6 +132,6 @@ impl AppData {
     /// 定義で、編集の直後に device を実体化する口 (コピー / 貼り付け / 再読込 / 窓を開く) が無効トラックへ
     /// 載せないために使う。
     pub(crate) fn is_live_device(&self, device_id: u64) -> bool {
-        self.cur.song_doc.song().live_plugins().any(|p| p.id == device_id)
+        self.plugin_node(device_id).is_some_and(|(_, owner)| self.cur.song_doc.song().track_effectively_enabled(owner))
     }
 }

@@ -2,31 +2,31 @@
 //!
 //! 旧 `strip_sections::strip_knob` と `master_strip_ui::master_knob` を 1 本にしたもの。値の住所は
 //! オートメーション / 変調の target (`NativeParam{device_id, param}` / `MasterLimiter(Ceiling)`) と
-//! 同じなので、ノブ専用の値配管を作らず既存の口をそのまま通す:
+//! 同じなので (内蔵シンセは `PluginParam`)、ノブ専用の値配管を作らず既存の口をそのまま通す:
 //!
 //! | 役割 | 口 |
 //! |---|---|
-//! | 正規化 | `common::automation::{plain_to_norm, norm_to_plain}` |
+//! | 正規化 | `common::automation::{plain_to_norm_ranged, norm_to_plain_ranged}` |
 //! | 表示値 (再生中はレーン値) | `AppData::live_native_param` / `live_lane_value` |
 //! | 変調の帯と深さドラッグ | `view::modulation::build_mod` / `push_mod_depth_bracket` |
 //! | undo 1 step + 録音 | `view::param_gesture::push_param_gesture` (1 面・1 param につき 1 回) |
-//! | 数値の書式と値域 | `automation_value::automation_value_display` |
-//! | 編集 (自動 ON + 値 IPC) | `DeviceEvent::NativeEdit` / `DeviceEvent::MasterLimiterEdit` |
+//! | 数値の書式と値域 | `AppData::value_display` / `automation_value_display` |
+//! | 編集 (自動 ON + 値 IPC) | `DeviceEvent::NativeEdit` / `MasterLimiterEdit` / `SetPluginParam` |
 
 use std::hash::Hash;
 
-use common::automation::{norm_to_plain, plain_to_norm, target_range};
+use common::automation::{norm_to_plain_ranged, plain_to_norm, plain_to_norm_ranged};
 use common::model::{
     AutomationTarget, BusCompParam, EqParam, MasterLimiterParam, NativeDevice, NativeParamId,
-    ParamRange, RackPanelKey,
+    RackPanelKey,
 };
 use daw_ui_core::widgets::knob::KNOB_UNITS_PER_PX;
 use daw_ui_core::{Edit, KnobStyle, ScrubCurve, ScrubableNumberStyle, Ui};
 use daw_ui_renderer::{Color, Rect, RectCommand};
 
 use super::{ParamOwner, wid};
-use crate::app::{AppData, AppEvent, ModControlDomain, ParamSurface};
-use crate::automation_value::automation_value_display;
+use crate::app::{AppData, AppEvent, ModControlDomain, ParamSurface, PluginParamRow};
+use crate::automation_value::{AutomationValueDisplay, automation_value_display};
 use crate::event_device::DeviceEvent;
 use crate::event_native::{MasterLimiterEdit, NativeEdit};
 use crate::handler::view_model::LiveParamScope;
@@ -116,6 +116,9 @@ pub fn limiter_knob(
         owner: ParamOwner::master(song),
         panel: RackPanelKey::MasterLimiter,
         key: param,
+        range: None,
+        display: automation_value_display(&target, None),
+        style: native_style(&target),
         target,
         plain,
         default_plain: param.default_plain(),
@@ -128,7 +131,62 @@ pub fn limiter_knob(
     draw_param_knob(app, ui, core, value_rect)
 }
 
-/// つまみ 1 個分の解決済みの記述 (native と Limiter で共有する)。
+/// 内蔵シンセ (`PluginInstance::song_owns_param_values`) のつまみ + 数値欄の引数。
+pub struct PluginKnobSpec<'a> {
+    pub surface: ParamSurface,
+    pub owner: ParamOwner<'a>,
+    pub device_id: u64,
+    pub param: &'a PluginParamRow,
+    /// 表示する値 (実値、live)。
+    pub plain: f32,
+    pub rect: Rect,
+    pub value_rect: Rect,
+    pub surface_bg: Color,
+    /// 同じ面で同じ param を動かす別 widget のドラッグ状態 ([`NativeKnobSpec::external_drag`])。
+    pub external_drag: bool,
+}
+
+/// 内蔵シンセのつまみ + 数値欄。値の書き方・変調・録音・undo は内蔵 device と同じ 1 本を通る。
+pub fn plugin_knob_with_value(app: &AppData, ui: &mut Ui<'_, AppData>, spec: &PluginKnobSpec<'_>) {
+    let (device_id, param_id) = (spec.device_id, spec.param.id);
+    let target = AutomationTarget::PluginParam { device_id, param_id, legacy_device_index: None };
+    let range = Some((spec.param.min, spec.param.max));
+    // 正負に振れる値は 0 から左右へ伸ばす。吸着先は既定値なので、既定値が 0 のときだけ吸着させる。
+    let style = if spec.param.min < 0.0 {
+        KnobStyle {
+            arc_origin: plain_to_norm_ranged(&target, 0.0, range),
+            detent: spec.param.default_real == 0.0,
+            ..KnobStyle::BIPOLAR
+        }
+    } else {
+        KnobStyle::UNIPOLAR
+    };
+    let core = KnobCore {
+        surface: spec.surface,
+        owner: spec.owner,
+        panel: RackPanelKey::Device(device_id),
+        key: param_id,
+        display: app.value_display(&target),
+        target,
+        range,
+        style,
+        plain: spec.plain,
+        default_plain: spec.param.default_real as f32,
+        rect: spec.rect,
+        surface_bg: spec.surface_bg,
+        dimmed: false,
+        external_drag: spec.external_drag,
+        event: move |v| plugin_param_event(device_id, param_id, v),
+    };
+    draw_param_knob(app, ui, core, Some(spec.value_rect));
+}
+
+/// 内蔵シンセの値の書き込み (実値)。
+pub fn plugin_param_event(device_id: u64, param_id: u32, value: f32) -> AppEvent {
+    AppEvent::Device(DeviceEvent::SetPluginParam { device_id, param_id, value_real: f64::from(value) })
+}
+
+/// つまみ 1 個分の解決済みの記述 (native / Limiter / 内蔵シンセで共有する)。
 struct KnobCore<'a, K, E> {
     surface: ParamSurface,
     /// lane / routing の持ち主 (解決済み。変調の帯もこれから引き、つまみごとに木を引き直さない)。
@@ -137,6 +195,11 @@ struct KnobCore<'a, K, E> {
     /// widget id の部品内の鍵 (`NativeParamId` / `MasterLimiterParam`)。
     key: K,
     target: AutomationTarget,
+    /// `PluginParam` の実 min/max (それ以外の target は `None`)。
+    range: Option<(f64, f64)>,
+    display: AutomationValueDisplay,
+    /// 値弧の起点と吸着 (面の色は `surface_bg`)。
+    style: KnobStyle,
     /// 表示する plain 値 (live)。
     plain: f32,
     default_plain: f32,
@@ -158,12 +221,16 @@ fn native_core<'a>(
     let default_plain = param.default_plain()?;
     dev.param(param)?;
     let device_id = dev.id;
+    let target = AutomationTarget::NativeParam { device_id, param };
     Some(KnobCore {
         surface: spec.surface,
         owner: spec.owner,
         panel: RackPanelKey::Device(device_id),
         key: param,
-        target: AutomationTarget::NativeParam { device_id, param },
+        range: None,
+        display: automation_value_display(&target, None),
+        style: native_style(&target),
+        target,
         plain: app.live_native_param(spec.scope, spec.owner, dev, param),
         default_plain,
         rect: spec.rect,
@@ -185,19 +252,20 @@ where
     E: Fn(f32) -> AppEvent + Copy + Send + 'static,
 {
     let target = &core.target;
-    let norm = plain_to_norm(target, f64::from(core.plain));
-    let default_norm = plain_to_norm(target, f64::from(core.default_plain));
-    let m = build_mod(app, target.clone(), f64::from(norm), ModControlDomain::Norm, core.owner);
+    let (range, desc) = (core.range, core.display);
+    let norm = plain_to_norm_ranged(target, f64::from(core.plain), range);
+    let default_norm = plain_to_norm_ranged(target, f64::from(core.default_plain), range);
+    let m = build_mod(app, target.clone(), f64::from(norm), ModControlDomain::Norm(range), core.owner);
     let event = core.event;
     let knob = ui.knob_at(
         wid(core.surface, core.panel, "knob", core.key),
         core.rect,
         norm,
         default_norm,
-        &knob_style(target, core.surface_bg),
+        &KnobStyle { surface: Some(core.surface_bg), ..core.style },
         {
             let target = target.clone();
-            move |v| dispatch(event(norm_to_plain(&target, v) as f32))
+            move |v| dispatch(event(norm_to_plain_ranged(&target, v, range) as f32))
         },
         Some(m.modulation()),
     );
@@ -209,21 +277,21 @@ where
     let knob_plain = if (knob.displayed_value - norm).abs() <= f32::EPSILON {
         f64::from(core.plain)
     } else {
-        norm_to_plain(target, knob.displayed_value)
+        let plain = norm_to_plain_ranged(target, knob.displayed_value, range);
+        if desc.whole { plain.round() } else { plain }
     };
 
     let field = value_rect.map(|r| {
-        let desc = automation_value_display(target, None);
         let resp = ui.scrubable_number_at(
             wid(core.surface, core.panel, "value", core.key),
             r,
-            knob_plain,
-            f64::from(core.default_plain),
+            (desc.to_display)(knob_plain),
+            (desc.to_display)(f64::from(core.default_plain)),
             desc.format,
-            &value_style(app, target, desc.unit),
+            &value_style(app, &desc),
             // 表示レンジの SSoT (`AutomationValueDisplay`) を通してから plain へ落とす。数値入力の確定と
             // ダブルクリックは 1 イベントで完結する (それ自体が 1 undo step)。
-            move |v| dispatch(event(desc.clamp_plain(v) as f32)),
+            move |v| dispatch(event((desc.from_display)(v.clamp(desc.range.0, desc.range.1)) as f32)),
             None,
             // 変調の帯と深さドラッグはつまみ 1 つに集約する (同じ変調を 2 か所で編集させない)。
             None,
@@ -248,13 +316,13 @@ where
     NativeKnobResponse {
         hovered: knob.hovered || field.as_ref().is_some_and(|f| f.hovered),
         dragging: knob.dragging || field_dragging,
-        displayed_plain: field.as_ref().map_or(knob_plain, |f| f.displayed_value),
+        displayed_plain: field.as_ref().map_or(knob_plain, |f| (desc.from_display)(f.displayed_value)),
     }
 }
 
 /// 値弧の起点。ゲイン系 (EQ Gain / Tone EQ / Bus Comp Makeup) は 0 dB から左右へ伸ばして 0 dB に
 /// 吸着させ、それ以外は左端 (7 時) から伸ばす。
-fn knob_style(target: &AutomationTarget, surface_bg: Color) -> KnobStyle {
+fn native_style(target: &AutomationTarget) -> KnobStyle {
     let gain = matches!(
         target,
         AutomationTarget::NativeParam {
@@ -265,27 +333,24 @@ fn knob_style(target: &AutomationTarget, surface_bg: Color) -> KnobStyle {
         }
     );
     // 0 dB は値域の中央とは限らない (Bus Comp Makeup は -5..+15 dB で 0.25)。
-    let base = if gain {
+    if gain {
         KnobStyle { arc_origin: plain_to_norm(target, 0.0), ..KnobStyle::BIPOLAR }
     } else {
         KnobStyle::UNIPOLAR
-    };
-    KnobStyle { surface: Some(surface_bg), ..base }
+    }
 }
 
 /// 数値欄の style。ドラッグの感度はつまみと同じ「値域全体を 250px」に揃える
 /// (対数の値域は正規化領域で動かす)。
-fn value_style(app: &AppData, target: &AutomationTarget, unit: &'static str) -> ScrubableNumberStyle {
+fn value_style(app: &AppData, display: &AutomationValueDisplay) -> ScrubableNumberStyle {
     let p = &app.theme.core;
-    let (range, curve, sensitivity) = match target_range(target, None) {
-        // `LogWithOff` の OFF (0) は対数目盛に載らないので、欄のドラッグは lo..hi で動かす。
-        // OFF はつまみを左へ回し切る / ダブルクリック (既定値) / 欄に "OFF" か "0" を打つ
-        // (書式がラベルで名指しする値は確定時に range へ clamp されない、`labeled_value`)。
-        ParamRange::Log { lo, hi } | ParamRange::LogWithOff { lo, hi } => ((lo, hi), ScrubCurve::Log, KNOB_UNITS_PER_PX),
-        r @ (ParamRange::Linear { .. } | ParamRange::Toggle | ParamRange::Stepped { .. }) => {
-            let (lo, hi) = r.display_range();
-            ((lo, hi), ScrubCurve::Linear, (hi - lo) as f32 * KNOB_UNITS_PER_PX)
-        }
+    // `LogWithOff` の OFF (0) は対数目盛に載らないので、欄のドラッグは載る範囲で動かす。
+    // OFF はつまみを左へ回し切る / ダブルクリック (既定値) / 欄に "OFF" か "0" を打つ
+    // (書式がラベルで名指しする値は確定時に range へ clamp されない、`labeled_value`)。
+    let (curve, (lo, hi)) = display.scrub;
+    let sensitivity = match curve {
+        ScrubCurve::Log => KNOB_UNITS_PER_PX,
+        ScrubCurve::Linear => (hi - lo) as f32 * KNOB_UNITS_PER_PX,
     };
     ScrubableNumberStyle {
         bg_color_hovered: p.control,
@@ -293,9 +358,10 @@ fn value_style(app: &AppData, target: &AutomationTarget, unit: &'static str) -> 
         font_size: VALUE_FONT,
         pad_x: VALUE_PAD_X,
         sensitivity,
-        range: Some(range),
+        range: Some((lo, hi)),
         curve,
-        unit,
+        whole: display.whole,
+        unit: display.unit,
         // ◉ (変調の待受) 中につまみを触ると深さのドラッグになる。数値欄は変調を持たないので、
         // 同じ操作で値そのものが動かないよう読み取り専用にする。
         read_only: app.cur.peph.armed_mod_source.is_some(),

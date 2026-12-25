@@ -58,7 +58,30 @@ pub struct ListViewResponse {
     pub clicked: Option<usize>,
 }
 
+/// 1 軸のスクロールで、範囲 `lo..hi` が窓 `off..off + view` に入るように動かした後の `off` (入っていれば
+/// そのまま)。範囲が窓より広ければ `lo` (先頭) を見せる。選んだものを追うスクロールの 1 本 (単位は
+/// px でも列数でもよい)。
+#[must_use]
+pub fn reveal_offset(off: f32, view: f32, lo: f32, hi: f32) -> f32 {
+    if lo < off {
+        lo
+    } else if hi > off + view {
+        (hi - view).min(lo)
+    } else {
+        off
+    }
+}
+
 impl<'a, M: ?Sized + 'static> Ui<'a, M> {
+    /// [`Self::list_view`] の `index` 行目が見えるところまで送る (見えていれば動かさない)。同じ `id` / `rect` / `style` の
+    /// `list_view` より前に呼ぶ。
+    pub fn reveal_list_row(&mut self, id: impl Hash, rect: Rect, index: usize, style: &ListViewStyle) {
+        let area = (b"list_view", &id);
+        let top = index as f32 * (style.row_height + style.row_gap);
+        let (x, y) = self.scroll_offset(area);
+        self.set_scroll_offset(area, (x, reveal_offset(y, rect.h, top, top + style.row_height)));
+    }
+
     /// `scroll_area` 上の virtual list。各 row は `row` callback で描画する。
     ///
     /// 戻り値の `hovered` / `clicked` は library が自動判定 (row callback が独自に

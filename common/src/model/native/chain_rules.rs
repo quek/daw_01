@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use super::super::{
     AutomationLane, AutomationTarget, BindingTarget, ChainRef, Device, IdAllocators, MASTER_TRACK_ID, ModRouting,
-    NativeDevice, NativeKind, Song, TapSource, device_in, for_each_node_id_mut,
+    NativeDevice, NativeKind, Song, TapSource, device_in, for_each_node_id_mut, plugins,
 };
 
 /// [`Song::assign_native_ordinals`] の番号の決め方。
@@ -19,6 +19,16 @@ pub enum OrdinalPolicy {
     Fresh,
     /// 今の番号が 1 以上で空いていれば保つ、それ以外は空き番号 (トラックを跨ぐ移動)。
     KeepIfFree,
+}
+
+/// コピーで運ぶ param の値 1 つ。[`super::super::PluginInstance::song_owns_param_values`] の plugin は値が device の中に無い
+/// ので、device と一緒に持って行く。
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CarriedParam {
+    /// 運ぶ device の中で何番目の plugin か ([`plugins`] の順。id は貼り先で振り直すので使えない)。
+    pub plugin: usize,
+    pub param_id: u32,
+    pub value: f64,
 }
 
 /// 種類ごとの使用中の番号。
@@ -381,6 +391,46 @@ impl Song {
             n.sanitize();
         });
         self.assign_native_ordinals(dest_owner, devices, OrdinalPolicy::Fresh);
+    }
+
+    /// `owner` に居る `device` をコピーするとき、一緒に運ぶ param の値。
+    #[must_use]
+    pub fn carried_params(&self, owner: u32, device: &Device) -> Vec<CarriedParam> {
+        let lanes = self.param_stores(owner).map_or(&[][..], |(lanes, _)| lanes);
+        let mut out: Vec<CarriedParam> = Vec::new();
+        for (plugin, inst) in plugins(std::slice::from_ref(device)).enumerate() {
+            if !inst.song_owns_param_values() {
+                continue;
+            }
+            for lane in lanes {
+                if let AutomationTarget::PluginParam { device_id, param_id, .. } = lane.target
+                    && device_id == inst.id
+                    // 同じ target のレーンが複数あれば先頭 (Par の表示と同じ)。
+                    && !out.iter().any(|c| c.plugin == plugin && c.param_id == param_id)
+                {
+                    out.push(CarriedParam { plugin, param_id, value: lane.default_value });
+                }
+            }
+        }
+        out
+    }
+
+    /// [`Self::carried_params`] を、`owner` に置いたコピー `device` (新しい id を振った後) の値保持用レーンにする。
+    /// 戻り値 = 作ったレーンの id。
+    pub fn place_carried_params(&mut self, owner: u32, device: &Device, carried: &[CarriedParam]) -> Vec<u32> {
+        let ids: Vec<Option<u64>> = plugins(std::slice::from_ref(device))
+            .map(|p| p.song_owns_param_values().then_some(p.id))
+            .collect();
+        carried
+            .iter()
+            .filter(|c| c.value.is_finite())
+            .filter_map(|c| {
+                let device_id = (*ids.get(c.plugin)?)?;
+                let target =
+                    AutomationTarget::PluginParam { device_id, param_id: c.param_id, legacy_device_index: None };
+                self.push_lane(owner, AutomationLane::new(target, c.value))
+            })
+            .collect()
     }
 
     /// `id` が組み込み native か。

@@ -72,6 +72,8 @@ impl AppData {
             DeviceEvent::SetDeviceMix { device_id, mix } => self.set_device_mix(device_id, mix),
             DeviceEvent::ToggleDeviceDelta { device_id } => self.toggle_device_delta(device_id),
             DeviceEvent::ToggleRackPanel(key) => self.toggle_rack_panel(key),
+            DeviceEvent::ToggleDeviceWindow { device_id } => self.toggle_device_window(device_id),
+            DeviceEvent::Fm4Preset(ev) => self.handle_fm4_preset_event(ev),
         }
     }
 }

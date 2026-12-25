@@ -216,6 +216,7 @@ impl AppData {
                 virtual_keyboard_velocity: app_config.virtual_keyboard_velocity,
                 is_help_open: false,
                 is_about_open: false,
+                fm4_presets: crate::fm4_preset_store::load(app_dirs.as_ref()),
                 app_dirs,
                 recent_files,
                 recent_saved,

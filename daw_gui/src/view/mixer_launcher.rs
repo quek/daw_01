@@ -749,7 +749,7 @@ pub fn follow_ring(
 /// 格子の行 `first..last` (シーンの表示位置) が見えるまで縦にスクロールする。
 fn reveal_rows(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, first: usize, last: usize) {
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let next = crate::widgets::reveal_offset(view.first_row as f32, view.rows as f32, first as f32, last as f32) as usize;
+    let next = daw_ui_core::reveal_offset(view.first_row as f32, view.rows as f32, first as f32, last as f32) as usize;
     if next != app.cur.view.mixer_launcher_scroll {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| app.cur.view.mixer_launcher_scroll = next));
     }
@@ -758,7 +758,7 @@ fn reveal_rows(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, first: usiz
 /// 横スクロール `(id, 窓の幅)` を、中身の x 範囲 `(x0, x1)` が見えるまで動かす (Mixer の横スクロールの追従の 1 本)。
 pub(crate) fn reveal_x(ui: &mut Ui<'_, AppData>, (scroll_id, viewport_w): (&str, f32), (x0, x1): (f32, f32)) {
     let (off_x, off_y) = ui.scroll_offset(scroll_id);
-    let next = crate::widgets::reveal_offset(off_x, viewport_w, x0, x1);
+    let next = daw_ui_core::reveal_offset(off_x, viewport_w, x0, x1);
     if (next - off_x).abs() > 0.5 {
         ui.set_scroll_offset(scroll_id, (next.max(0.0), off_y));
     }

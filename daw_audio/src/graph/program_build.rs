@@ -267,6 +267,7 @@ impl Builder<'_> {
                     device_id: p.id,
                     ports: p.ports,
                     own_prefx_ports: own_prefx_ports(p, self.program.track_id),
+                    song_owns_values: p.song_owns_param_values(),
                     voice_slot,
                 });
                 self.latencies.get(&p.id).copied().unwrap_or(0)

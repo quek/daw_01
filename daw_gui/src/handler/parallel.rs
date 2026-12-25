@@ -122,7 +122,8 @@ impl AppData {
 
     /// chain を複製 (中身ごと、 id は新採番、 内蔵は追加分として番号を振り直す)。 直後に挿す。
     pub(crate) fn duplicate_parallel_chain(&mut self, chain_id: u64) {
-        self.edit_song_checked(move |song| {
+        let mut value_lanes: (u32, Vec<u32>) = (0, Vec::new());
+        self.edit_song_checked(|song| {
             let Some(owner) = song.chain_owner_track(ChainRef::Chain(chain_id)) else {
                 return false;
             };
@@ -131,6 +132,7 @@ impl AppData {
             };
             let parallel_id = parallel.id;
             let mut copy = chain.clone();
+            let params: Vec<_> = chain.devices.iter().map(|d| song.carried_params(owner, d)).collect();
             copy.name = format!("{} copy", chain.name);
             song.prepare_device_copies(owner, &mut copy.devices);
             copy.id = song.alloc_device_id();
@@ -140,9 +142,15 @@ impl AppData {
             };
             copy.color = Some(auto_color(&chain_colors(&parallel.chains), &ancestors));
             let at = parallel.chains.iter().position(|c| c.id == chain_id).map_or(parallel.chains.len(), |i| i + 1);
+            let devices = copy.devices.clone();
             parallel.chains.insert(at, copy);
+            value_lanes.0 = owner;
+            for (dev, params) in devices.iter().zip(&params) {
+                value_lanes.1.extend(song.place_carried_params(owner, dev, params));
+            }
             true
         });
+        self.hide_value_lanes(value_lanes.0, &value_lanes.1);
         // 複製した plugin を host に実体化する (`paste_devices` と同じ経路)。
         // r.md #131: 無効トラックの中の複製は host へ載せない (`live_plugins`)。
         // 複製で増えたのは host にも応答待ちにも失敗にも居ない device だけ (応答待ちを頼み直さない。失敗した device の
@@ -571,11 +579,7 @@ impl AppData {
     pub fn chain_entry_for(&self, p: &common::model::PluginInstance) -> ChainEntry {
         use common::plugin_format::PluginFormat;
         let has_embedded_gui = self.has_embedded_gui(p.format, &p.plugin_id);
-        let has_params = self
-            .cur.pipc
-            .plugin_params
-            .get(&p.id)
-            .is_some_and(|v| !v.is_empty());
+        let has_params = !self.plugin_param_infos(p.id).is_empty();
         let is_voicevox =
             p.format == PluginFormat::Builtin && p.plugin_id == common::plugin_db::BUILTIN_ID_VOICEVOX;
         ChainEntry {

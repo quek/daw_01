@@ -263,9 +263,12 @@ pub(super) fn draw_chain_list(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rec
 }
 
 /// plugin / 映像 FX / VOICEVOX の Par パネルの高さ。前フレームの実測 (lag-by-one、 実測 0 もそのまま
-/// 使う)、まだ測っていなければ 1 度描かせて実測させるための仮の高さ。 内蔵 device の Par は種類で
+/// 使う)、まだ測っていなければ 1 度描かせて実測させるための仮の高さ。 内蔵シンセと内蔵 device の Par は種類で
 /// 決まる ([`layout::panel_height`]) ので測らない。
 pub(super) fn panel_height(app: &AppData, device_id: u64) -> f32 {
+    if app.is_fm4(device_id) {
+        return crate::view::fm4::layout::COMPACT_H;
+    }
     app.cur
         .peph
         .rack_panel_heights

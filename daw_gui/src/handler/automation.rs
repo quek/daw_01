@@ -254,10 +254,17 @@ impl AppData {
     /// 復活する閉ループ)。
     pub(crate) fn set_lane_default(&mut self, track_id: u32, lane_id: u32, next_norm: f32) {
         let range = self.lane_plugin_range(track_id, lane_id);
+        let whole = self
+            .cur
+            .song_doc
+            .song()
+            .automation_lane_by_key(track_id, lane_id)
+            .is_some_and(|l| self.param_is_whole(&l.target));
         let Some(Some(target)) = self.edit_song(|song| {
             let lane = song.automation_lane_by_key_mut(track_id, lane_id)?;
             let target = lane.target.clone();
-            lane.default_value = common::automation::norm_to_plain_ranged(&target, next_norm, range);
+            let value = common::automation::norm_to_plain_ranged(&target, next_norm, range);
+            lane.default_value = if whole { value.round() } else { value };
             Some(target)
         }) else {
             return;

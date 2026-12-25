@@ -66,7 +66,11 @@ fn reloaded_instance(
     // 固まることがあり、そのままだと note が届かない楽器になる (Renoise Redux で実際に起きた)。
     let ports = |existing: PortConfig| instance_ports.unwrap_or_else(|| PortConfig::resolve(existing, db_entry.map(port_config_of)));
     let base = match prev {
-        Some(p) => common::model::PluginInstance { plugin_id, ports: ports(p.ports), ..p.clone() },
+        Some(p) => {
+            // 別の plugin に替わったら、前のものの音色の名前は意味が無い。
+            let preset = p.preset.clone().filter(|_| p.plugin_id == plugin_id);
+            common::model::PluginInstance { plugin_id, ports: ports(p.ports), preset, ..p.clone() }
+        }
         None => common::model::PluginInstance::with_ports(
             plugin_id,
             PluginFormat::Clap,
@@ -523,11 +527,8 @@ impl AppData {
             return;
         }
         // 埋め込み GUI を持たない plugin (VOICEVOX builtin / GUI 無し CLAP・VST3) は
-        // editor window を開けない。 代わりにインスペクタ内の汎用 param パネル (Par) を
-        // トグルする。判定は `has_embedded_gui` (plugin DB が SSoT) の 1 箇所。
-        let has_embedded_gui =
-            device.is_some_and(|d| self.has_embedded_gui(d.format, &d.plugin_id));
-        if !has_embedded_gui {
+        // editor window を開けない。 代わりにインスペクタ内の param パネル (Par) をトグルする。
+        if !self.device_has_editor_window(device_id) {
             self.toggle_rack_panel(common::model::RackPanelKey::Device(device_id));
             return;
         }
@@ -547,6 +548,12 @@ impl AppData {
         self.open_slot_gui(device_id);
     }
 
+    /// `device_id` が自分のエディタ窓を開ける plugin か (`has_embedded_gui` = plugin DB が SSoT)。
+    fn device_has_editor_window(&self, device_id: u64) -> bool {
+        let song = self.cur.song_doc.song();
+        song.plugin_by_id(device_id).is_some_and(|d| !d.ports.is_video() && self.has_embedded_gui(d.format, &d.plugin_id))
+    }
+
     /// 指定 device のプラグイン GUI を embedded container window で開く。
     /// 既に開いていれば何もしない (重複 open 防止)。窓は plugin_host が作る
     /// (Windows: Win32 の top-level / Linux: X11 の top-level)。`toggle_slot_gui` (手動トグル) と plugin 追加時の自動
@@ -564,7 +571,7 @@ impl AppData {
             "open_slot_gui"
         );
         // r.md #131: 無効トラックの device は host に居ないので窓を開けない (インスペクタは「無効中」を出す)。
-        if !self.is_live_device(device_id) {
+        if !self.is_live_device(device_id) || !self.device_has_editor_window(device_id) {
             return;
         }
         {
@@ -602,7 +609,8 @@ impl AppData {
                 .ui_ephemeral
                 .main_window
                 .and_then(|w| PlatformWindowHandle::from_raw(w.raw()));
-            if owner_main_window.is_none() {
+            // Wayland の親は `owner_foreign_handle` で渡す (`main_window` は常に無い)。
+            if owner_main_window.is_none() && self.ui_ephemeral.main_window_foreign_handle.is_none() {
                 // 起きるのは本体窓の生成前だけ (frame loop 由来の open では起きない)。
                 // plugin-host 側は owner 無し + TOOLWINDOW 無しで開くので、
                 // 「Alt+Tab から消えたのに潜る」状態にはならない。
@@ -657,6 +665,13 @@ impl AppData {
         format!("Plugin — {label} [{}]", Self::tab_label(&self.cur))
     }
 
+    /// 内蔵シンセの浮かぶ画面のタイトル (`"<device 名> — <トラック名>"`)。本体窓の中なので曲名は要らない。
+    pub(crate) fn device_window_title(&self, device_id: u64) -> String {
+        self.plugin_node(device_id).map_or_else(String::new, |(p, track_id)| {
+            format!("{} — {}", self.resolve_name(p), self.cur.song_doc.song().track_display_name(track_id))
+        })
+    }
+
     /// `cur` のタブで開いているエディタ窓のタイトルを今の Song / プロジェクト名から作り直し、
     /// 最後に送ったものと違う窓にだけ `SetSlotGuiTitle` を送る (差分が無ければ何も送らない)。
     /// 未命名トラックの表示名は並び順の番号 (r.md #133) なので、上にトラックを足す・並べ替える・
@@ -686,7 +701,16 @@ impl AppData {
             return;
         }
         for device_id in std::mem::take(&mut self.cur.pipc.gui_open_requests) {
-            self.open_slot_gui(device_id);
+            if self.device_has_editor_window(device_id) {
+                self.open_slot_gui(device_id);
+                continue;
+            }
+            // 窓の無い plugin は、内蔵 device を挿したときと同じく Par を開く (手で開いた後かもしれないので
+            // トグルしない)。
+            let key = common::model::RackPanelKey::Device(device_id);
+            if self.rack_panel_key_valid(key) {
+                self.cur.view.open_rack_panels.insert(key);
+            }
         }
     }
 

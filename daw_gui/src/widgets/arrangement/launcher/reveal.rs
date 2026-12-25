@@ -7,7 +7,7 @@
 use super::*;
 
 use crate::event_launcher::LauncherPane;
-use crate::widgets::reveal_offset;
+use daw_ui_core::reveal_offset;
 
 /// シーン `first..last` (表示位置、列数) と画面の縦範囲 `rows` (行の上端〜下端) が帯の格子に見えるまで、横 (シーン) と
 /// 縦 (アレンジの縦スクロール `arrange_track_top`) をスクロールする。`rows` が `None` なら縦は動かさない。

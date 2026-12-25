@@ -316,6 +316,12 @@ pub struct ProjectView {
     /// Native / Limiter)。Par は行ごとに独立して何枚でも開ける。「見方の都合」なので dirty は
     /// 立てないが `ViewState.open_rack_panels` で保存する (存在しない device は保存時に落とす)。
     pub open_rack_panels: std::collections::BTreeSet<common::model::RackPanelKey>,
+    /// 開いている内蔵シンセの浮かぶ画面 (device_id、下から上)。開閉は保存しない (外部プラグインの窓と同じ。位置は
+    /// 同じ `plugin_editor_windows` が覚える)。
+    pub device_windows: Vec<crate::handler::device_window::DeviceWindow>,
+    /// 内蔵 FM シンセの Par でエンベロープを見ている行 (`common::fm4::env_param` の添字。device_id ごと、無ければ OP1)。
+    /// session-only。
+    pub fm4_selected_env: std::collections::HashMap<u64, usize>,
     /// r.md #158: インスペクタの帯と「詳細」の開閉 (種類ごとに共通、全トラック共通)。「見方の都合」なので
     /// dirty は立てないが `ViewState.inspector_collapsed` / `inspector_open_details` で保存する。
     pub inspector_folds: crate::state::inspector_view::InspectorFolds,
@@ -852,6 +858,8 @@ pub struct ProjectEphemeral {
     pub send_picker: Option<SendPickerState>,
     /// r.md #157: コードトラックの帯のポップアップ / 右クリックメニュー / 帯の位置の mirror。
     pub chord_band: crate::state::chord_band::ChordBandEphemeral,
+    /// 内蔵 FM シンセの音色の一覧 / 保存の画面。
+    pub fm4_preset: crate::state::fm4_preset::Fm4PresetUi,
 }
 
 /// ソロを切り替えた `S` キーの 1 打 ([`ProjectEphemeral::solo_tap`])。
@@ -1102,6 +1110,8 @@ impl ProjectState {
                 mixer_launcher_open: false,
                 mixer_launcher_scroll: 0,
                 open_rack_panels: std::collections::BTreeSet::new(),
+                device_windows: Vec::new(),
+                fm4_selected_env: std::collections::HashMap::new(),
                 inspector_folds: crate::state::inspector_view::InspectorFolds::default(),
                 expanded_automation_tracks: std::collections::HashSet::new(),
                 collapsed_parallel_nodes: std::collections::HashSet::new(),
@@ -1217,6 +1227,7 @@ impl ProjectState {
                 clip_text_font_family_edit_text: String::new(),
                 send_picker: None,
                 chord_band: crate::state::chord_band::ChordBandEphemeral::default(),
+                fm4_preset: crate::state::fm4_preset::Fm4PresetUi::default(),
             },
         }
     }

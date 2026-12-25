@@ -516,15 +516,17 @@ pub enum ModControlDomain {
     /// 表示値 == target の model plain 値。`to_model`/`to_display` で変換
     /// (恒等 = image/group pos、回転 = deg↔rad)。
     Plain { to_model: fn(f64) -> f64, to_display: fn(f64) -> f64 },
-    /// 表示値 == target の正規化 0..=1 (knob のトラック位置 = `plain_to_norm`)。
-    Norm,
+    /// 表示値 == target の正規化 0..=1 (knob のトラック位置 = `plain_to_norm`)。中身は
+    /// `PluginParam` の実 min/max ([`AppData::plugin_param_range`]。それ以外の target は `None`)。
+    Norm(Option<(f64, f64)>),
     /// 表示値 == フェーダーの正規化トラック位置 0..=1 (dB taper、gui_01 #110)。
     /// volume(amp) ↔ frac を `scale` (= フェーダーに渡すのと同じ `MeterScale`) の
     /// dB↔frac 写像で橋渡しする。model depth は従来どおり線形 (volume/2) 空間に
     /// 留まる (engine の `fill_track_param_ramps` がその空間で消費するため)。
     FaderDb(daw_ui_core::MeterScale),
     /// 映像 FX param。表示は実レンジ (`min`..`max`、`log` なら対数)、
-    /// model は正規化 0..=1 (`PluginParam` は `plain==norm` なので model==norm)。
+    /// model は正規化 0..=1 (映像 FX の `PluginParam` レーンは正規化で持つ。host の param 表を持つ plugin は実値なので
+    /// [`Self::Plain`] を使う)。
     /// `to_model` = 実値→norm、`to_display` = norm→実値 ([`common::video_fx::ParamKind`]
     /// と同写像)。インスペクタの video FX param スクラブ + per-control 変調で使う。
     Ranged { min: f64, max: f64, log: bool },
@@ -536,13 +538,13 @@ impl ModControlDomain {
     pub fn to_model(self, target: &common::model::AutomationTarget, display: f64) -> f64 {
         match self {
             ModControlDomain::Plain { to_model, .. } => to_model(display),
-            ModControlDomain::Norm => common::automation::norm_to_plain(target, display as f32),
+            ModControlDomain::Norm(range) => common::automation::norm_to_plain_ranged(target, display as f32, range),
             // frac → volume amp。 `MeterScale::frac_to_amp` に一本化 (r.md #11):
             // 直接ドラッグ (arrangement band / mixer) と同じ変換を使い、 最下端
             // (frac 0) で確実に無音 (amp 0) にする。 旧インライン
             // `10^(frac_to_db/20)` は下端で −60dB の残留 gain を出していた。
             ModControlDomain::FaderDb(scale) => f64::from(scale.frac_to_amp(display as f32)),
-            // 実値 → norm (PluginParam は model==norm)。
+            // 実値 → norm (映像 FX は model==norm)。
             ModControlDomain::Ranged { min, max, log } => {
                 if log && min > 0.0 && max > 0.0 && display > 0.0 {
                     ((display / min).ln() / (max / min).ln()).clamp(0.0, 1.0)
@@ -559,7 +561,7 @@ impl ModControlDomain {
     pub fn to_display(self, target: &common::model::AutomationTarget, model: f64) -> f64 {
         match self {
             ModControlDomain::Plain { to_display, .. } => to_display(model),
-            ModControlDomain::Norm => f64::from(common::automation::plain_to_norm(target, model)),
+            ModControlDomain::Norm(range) => f64::from(common::automation::plain_to_norm_ranged(target, model, range)),
             // volume amp → frac。 `MeterScale::amp_to_frac` に一本化 (r.md #11、
             // volume<=0 は −∞dB = frac 下端)。
             ModControlDomain::FaderDb(scale) => f64::from(scale.amp_to_frac(model as f32)),
@@ -942,7 +944,9 @@ pub struct VideoFxParamsInspector {
 pub struct PluginParamsInspector {
     pub track_id: u32,
     pub device_id: u64,
-    /// 汎用 plugin param 行 (lane default_value を実レンジ化した現値つき)。
+    /// `PluginInstance::song_owns_param_values`。
+    pub song_owns_values: bool,
+    /// 汎用 plugin param 行 (lane default_value = 現値つき)。
     pub params: Vec<PluginParamRow>,
 }
 

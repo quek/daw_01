@@ -38,8 +38,7 @@ pub(crate) fn draw_value_input(
         }));
         return;
     };
-    let plugin_range = app.plugin_param_range(&target);
-    let desc = crate::automation_value::automation_value_display(&target, plugin_range);
+    let desc = app.value_display(&target);
     let cur = app.automation_point_value(&edit_key).unwrap_or(0.0);
     let prefill = desc.format_number(cur);
     let edit_resp = ui.text_input_at_focused(
@@ -87,7 +86,7 @@ pub(crate) fn draw_drag_readout(
     area: Rect,
 ) {
     let plugin_range = app.plugin_param_range(target);
-    let desc = crate::automation_value::automation_value_display(target, plugin_range);
+    let desc = app.value_display(target);
     let plain = common::automation::norm_to_plain_ranged(target, value_norm, plugin_range);
     let text = desc.format_with_unit(plain);
     super::value_chip::draw(ui, "automation_point_drag_readout", &text, cursor, area);

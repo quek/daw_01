@@ -146,9 +146,13 @@ impl AppData {
             T::NativeParam { device_id, param } => doc.native_by_id(*device_id)?.param(*param).map(f64::from),
             T::MasterLimiter(p) => Some(f64::from(song.master_limiter.param(*p))),
             T::TrackBuiltin(param) => track_builtin_value(doc, owner, param),
-            // plugin の値は Song に無い。GUI の cache (`PluginParamValueChanged` / ノブ操作で更新) を引く。
             T::PluginParam { device_id, param_id, .. } => {
-                doc.plugin_by_id(*device_id)?;
+                let inst = doc.plugin_by_id(*device_id)?;
+                if inst.song_owns_param_values() {
+                    return self.song_owned_param_value(owner, inst, target, *param_id);
+                }
+                // それ以外の plugin の値は Song に無い。GUI の cache (`PluginParamValueChanged` / つまみの操作で
+                // 更新) を引く。
                 self.cur.pipc
                     .plugin_param_values
                     .get(&DeviceParamKey { device_id: *device_id, param_id: *param_id })
@@ -171,6 +175,26 @@ impl AppData {
                 song.all_mod_routings().find(|r| r.id == *routing_id).map(|r| f64::from(r.depth))
             }
         }
+    }
+
+    /// Song のレーンが値を持つ plugin (内蔵) の param の現在値。レーンが無ければ既定値。
+    fn song_owned_param_value(
+        &self,
+        owner: u32,
+        inst: &common::model::PluginInstance,
+        target: &AutomationTarget,
+        param_id: u32,
+    ) -> Option<f64> {
+        let (lanes, _) = self.cur.song_doc.song().param_stores(owner)?;
+        lanes
+            .iter()
+            .find(|l| l.target == *target)
+            .map(|l| l.default_value)
+            .or_else(|| self.plugin_param_info(inst.id, param_id).map(|i| i.default_value))
+            .or_else(|| {
+                let def = common::video_fx::def_by_id(&inst.plugin_id)?;
+                def.param(param_id).map(|p| p.kind.default_norm())
+            })
     }
 
     /// 新しいレーンの `default_value` (plain)。`target_plain_value` が値を出せない住所は
@@ -379,6 +403,110 @@ mod tests {
         app.add_automation_from_last_touched();
         let bus_target = AutomationTarget::NativeParam { device_id: bus, param: bus_thr };
         assert_eq!(lane_default(&app, MASTER_TRACK_ID, &bus_target), Some(-12.0), "master の device は song_lanes");
+    }
+
+    /// `track` に FM4 (値を Song のレーンだけが持つ内蔵音源) を挿し、host の param 表が届いた状態にする。
+    fn add_fm4(app: &mut AppData, track: u32) -> u64 {
+        use common::model::PluginInstance;
+        let id = app
+            .edit_song(|song| {
+                let mut inst = PluginInstance::new(
+                    common::plugin_db::BUILTIN_ID_FM4.into(),
+                    common::plugin_format::PluginFormat::Builtin,
+                );
+                inst.id = song.alloc_device_id();
+                let id = inst.id;
+                song.track_by_id_mut(track).expect("track").devices.insert(0, Device::Plugin(inst));
+                id
+            })
+            .expect("FM4");
+        app.cur.pipc.plugin_params.insert(id, common::fm4::param_infos());
+        id
+    }
+
+    fn fm4_param(device_id: u64, param_id: u32) -> AutomationTarget {
+        AutomationTarget::PluginParam { device_id, param_id, legacy_device_index: None }
+    }
+
+    /// Par のつまみ・レーン見出し・MIDI は、同じ値を同じ単位 (実値) でレーンに書く。
+    #[test]
+    fn every_way_of_setting_a_plugin_param_stores_the_real_value() {
+        let mut app = crate::test_support::headless_app();
+        let t = app.cur.song_doc.song().tracks[0].id;
+        let fm4 = add_fm4(&mut app, t);
+        let target = fm4_param(fm4, common::fm4::PITCH); // -24..=24
+        app.cur.selection.selected_track_ids = vec![t];
+        let shown = |app: &AppData| {
+            app.inspector_plugin_params(fm4).expect("Par").params[common::fm4::PITCH as usize].value_real
+        };
+
+        device(&mut app, DeviceEvent::SetPluginParam { device_id: fm4, param_id: common::fm4::PITCH, value_real: 12.0 });
+        assert_eq!((lane_default(&app, t, &target), shown(&app)), (Some(12.0), 12.0));
+
+        let lane = app.cur.song_doc.song().track_by_id(t).expect("t").automation_lanes[0].id;
+        app.set_lane_default(t, lane, 0.25);
+        assert_eq!((lane_default(&app, t, &target), shown(&app)), (Some(-12.0), -12.0));
+
+        let binding = BindingTarget::PluginParam { device_id: fm4, param_id: common::fm4::PITCH, legacy_device_index: None, legacy_track: None };
+        app.apply_midi_value_to_target(binding, 127);
+        assert_eq!((lane_default(&app, t, &target), shown(&app)), (Some(24.0), 24.0));
+    }
+
+    /// 内蔵音源のコピー・貼り付けは音色ごと運ぶ (値が device の外 = レーンにある)。作ったレーンは隠れている。
+    #[test]
+    fn copying_a_builtin_synth_carries_its_values() {
+        let mut app = crate::test_support::headless_app();
+        let (t1, t2) = two_tracks(&mut app);
+        let fm4 = add_fm4(&mut app, t1);
+        device(&mut app, DeviceEvent::SetPluginParam { device_id: fm4, param_id: common::fm4::VOLUME, value_real: 33.0 });
+
+        let carried = |app: &AppData, what: &str| {
+            let (lanes, _) = app.cur.song_doc.song().param_stores(t2).expect("t2");
+            let lane = lanes.last().expect(what);
+            let AutomationTarget::PluginParam { device_id, param_id, .. } = lane.target else { panic!("{what}") };
+            assert_eq!((param_id, lane.default_value), (common::fm4::VOLUME, 33.0), "{what}");
+            assert_ne!(device_id, fm4, "{what}: 新しい device のレーン");
+            let key = common::model::AutomationLaneKey { track: t2, lane: lane.id };
+            assert!(app.cur.view.hidden_automation_lanes.contains(&key), "{what}: 隠して始める");
+            lanes.len()
+        };
+        app.relocate_devices_inner(&RelocateDevices {
+            device_ids: vec![fm4],
+            dest: ChainRef::Track(t2),
+            dest_index: InsertAt::Default,
+            copy: true,
+        });
+        assert_eq!(carried(&app, "コピー"), 1);
+
+        app.copy_devices_inner(&[fm4]);
+        let json = app.ui_ephemeral.pending_clipboard_write.take().expect("クリップボード");
+        let env = crate::clipboard::ClipboardEnvelope::from_json(&json).expect("読める");
+        let crate::clipboard::ClipboardPayload::Devices(devices) = env.payload else { panic!("device") };
+        assert_eq!(app.paste_devices(crate::clipboard::sanitize_devices(devices), t2), 1);
+        assert_eq!(carried(&app, "貼り付け"), 2);
+    }
+
+    /// 自分の画面を持たない内蔵音源でも、つまみの動きを録音でき、`A` キーのレーンは今の値から始まる。
+    #[test]
+    fn builtin_synth_knobs_record_and_undone_values_fall_back_to_the_default() {
+        let mut app = crate::test_support::headless_app();
+        let t = app.cur.song_doc.song().tracks[0].id;
+        let fm4 = add_fm4(&mut app, t);
+        let target = fm4_param(fm4, common::fm4::VOLUME);
+        device(&mut app, DeviceEvent::SetPluginParam { device_id: fm4, param_id: common::fm4::VOLUME, value_real: 40.0 });
+        app.cur.recording.recording_mode = RecordingMode::Touch;
+        app.cur.transport.is_playing = true;
+        app.handle_event(AppEvent::ParamGestureBegin { surface: ParamSurface::Rack, track_id: t, target: target.clone() });
+        assert_eq!(app.record_automation_points_for_tick(1.0), 1);
+        let song = app.cur.song_doc.song();
+        let lane = song.track_by_id(t).expect("t").automation_lanes.iter().find(|l| l.target == target).expect("lane");
+        let common::model::ClipContent::Automation(curve) = &song.clip_contents[&lane.clips[0].content_id] else {
+            panic!("curve")
+        };
+        assert_eq!(curve.points[0].value, 40.0);
+
+        // レーンの無い param (最初の操作を undo した後と同じ) は既定値。
+        assert_eq!(app.target_plain_value(t, &fm4_param(fm4, common::fm4::ALGORITHM)), Some(5.0));
     }
 
     /// A-2 (T20 / §18-S): Touch で再生中の gesture は、内蔵 device / SendGain / ChainGain でも点を打つ。

@@ -140,28 +140,7 @@ fn draw_window(app: &AppData, ui: &mut Ui<'_, AppData>, screen: Rect) {
 
 fn draw_chrome_and_list(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
     let p = &app.theme.core;
-    // 背景 + 枠 + タイトルバー + ✕。
-    ui.push_rect(RectCommand {
-        rect,
-        fill: p.panel,
-        border: p.border,
-        border_width: 1.0,
-        radius: [6.0; 4],
-        clip_rect: None,
-    });
-    ui.panel(
-        "undohist_titlebar",
-        Rect { x: rect.x, y: rect.y, w: rect.w, h: TITLE_H },
-        p.header,
-        6.0,
-    );
-    ui.label_at("undohist_title", "編集履歴", rect.x + 12.0, rect.y + 7.0, 13.0, p.text);
-    ui.button_at(
-        "undohist_close",
-        "\u{2715}",
-        Rect { x: rect.x + rect.w - CLOSE_W, y: rect.y + 4.0, w: 20.0, h: 18.0 },
-        || Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::ToggleUndoHistory)),
-    );
+    floating_window::draw_chrome(ui, p, "undohist", rect, "編集履歴", |app| app.handle_event(AppEvent::ToggleUndoHistory));
 
     // リスト領域 (タイトル下、 右端と下端はリサイズ帯のぶん残す)。
     // 右端 RESIZE_MARGIN を空けないと、 scroll_area の縦スクロールバー

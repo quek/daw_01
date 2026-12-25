@@ -58,6 +58,8 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     // 揃えること — ずれると、見えている窓と click を受ける窓が食い違う。
     let floating_ok = !app.loudness_in_progress();
     if floating_ok {
+        // 内蔵シンセの画面 (他の窓より下)。
+        crate::view::fm4::window::reserve(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
         // resource monitor (r.md #3) の詳細パネル。
         resource_monitor::reserve(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
         undo_history::reserve(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
@@ -146,6 +148,7 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     // gui_01 widget (piano_roll 等) は `take_shortcut` を消費する側面があるため、先に root レベルで shortcut を
     // 捌いて広域の挙動を確定させる。widget 描画時には消費済みになり、widget 内蔵の同名 shortcut handler は no-op
     // に縮退する。
+    crate::view::fm4::preset::take_keys(app, ui);
     dispatch_shortcuts(app, ui, tiers.mixer, tiers.editor);
     // アレンジを畳んでいる間は描かない (高さ 0)。描かない間は、アレンジの widget が毎フレーム書き直していた
     // ポインタ直下の状態 / 帯の rect を空にする (古い値でキーの宛先がもう見えない場所を指さないように)。
@@ -175,6 +178,7 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     crate::view::color_picker_overlay::render(app, ui);
     // r.md #157: コードのポップアップ (コードの帯の箱の直下)。アレンジを畳んでいる間も呼ぶ (帯が無いので閉じる)。
     crate::view::chord_popup::draw(app, ui);
+    crate::view::fm4::preset::draw(app, ui);
 
     status_bar::draw(app, ui, status_rect);
     crate::view::automation_editor::clear_stale_target(app, ui);
@@ -184,6 +188,7 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     // `undo_history::reserve`。
     // r.md #54: 走査中は描かない (reserve と対) — 暗転の下に操作可能な窓を残さない。
     if !app.loudness_in_progress() {
+        crate::view::fm4::window::draw(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
         resource_monitor::draw(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
         undo_history::draw(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
 
@@ -1174,6 +1179,8 @@ fn dispatch_escape_key(app: &AppData, ui: &mut Ui<'_, AppData>) {
         && !pianoroll_lyric_editing
         // r.md #157: コードのポップアップは自分で Esc を取って閉じる (`view::chord_popup`)。
         && app.cur.peph.chord_band.popup.is_none()
+        // 音色の一覧と保存の画面も同じ (`view::fm4::preset`)。
+        && !app.cur.peph.fm4_preset.is_open()
         && ui.take_shortcut("escape")
     {
         if app.cur.inline_rename_active() {
@@ -1231,6 +1238,9 @@ fn dispatch_escape_key(app: &AppData, ui: &mut Ui<'_, AppData>) {
             ui.push_edit(Edit::mutate(|app: &mut AppData| {
                 app.handle_event(AppEvent::ToggleSettings)
             }));
+        } else if let Some(w) = app.shown_device_windows().next_back() {
+            // 内蔵シンセの画面は一番上の 1 枚ずつ閉じる (同順)。
+            ui.push_edit(Edit::mutate(move |app: &mut AppData| app.toggle_device_window(w.device_id)));
         } else if app.cur.selection.time.is_some()
             || !app.cur.selection.selected_launcher_cells.is_empty()
             // 空セルに居るランチャーの焦点 (選択集合は空でも選択と同じ枠が出ている) も Esc で外す。

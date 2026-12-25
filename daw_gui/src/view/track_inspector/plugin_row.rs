@@ -9,8 +9,9 @@
 use daw_ui_core::{Edit, Ui};
 use daw_ui_renderer::Rect;
 
-use crate::app::{AppData, AppEvent, ChainEntry};
+use crate::app::{AppData, AppEvent, ChainEntry, ParamSurface};
 use crate::event_device::DeviceEvent;
+use crate::view::fm4;
 use common::model::{RackPanelKey, TapPoint, TapSource};
 
 use super::chain_list::{ROW_H, RowCtx, draw_row_name, panel_height};
@@ -18,7 +19,7 @@ use super::layout::{
     FAIL_REASON_H, FORM_GAP, FORM_ROW_PITCH, LABEL_FONT, PAR_PAD, ROW_NAME_X, expansion_inset, expansion_rect, form_block_h,
 };
 use super::mix_knob::MIX_COL_W;
-use super::native_row::claim_expansion_press;
+use super::native_row::{claim_expansion_press, draw_panel_bg};
 use super::{aux_out_panel, device_panel, form, vocab};
 
 /// SC パネルの高さ (port ごとに欄 1 行)。
@@ -70,6 +71,21 @@ pub(super) fn draw_plugin_expansions(app: &AppData, ui: &mut Ui<'_, AppData>, ct
     let key = RackPanelKey::Device(device_id);
     if app.rack_panel_open(key) {
         let rect = full(above, panel_height(app, device_id));
+        if app.is_fm4(device_id) {
+            // スクロールで隠れている間は組み立てない (掴んだまま送っている間は、ジェスチャーを切らないよう描く)。
+            let hidden = ui.current_clip_rect().is_some_and(|c| c.intersect(rect).h <= 0.0);
+            if hidden && ui.press_owner().is_none() {
+                return;
+            }
+            let bg = draw_panel_bg(app, ui, key, rect, ctx.popup_open);
+            if stacked {
+                expansion_rule(app, ui, ("par", key), rect);
+            }
+            if let Some(panel) = fm4::Panel::new(app, device_id, ParamSurface::Rack, ctx.scope, bg) {
+                fm4::draw_compact(app, ui, &panel, expansion_inset(rect));
+            }
+            return;
+        }
         claim_expansion_press(ui, rect, ("par", key), ctx.popup_open);
         if stacked {
             expansion_rule(app, ui, ("par", key), rect);
@@ -111,7 +127,7 @@ const BTN_X_W: f32 = 26.0;
 const BTN_KEYS_W: f32 = 26.0;
 const BTN_SC_W: f32 = 34.0;
 
-/// plugin 行: 名前 (+ オフの札) + [Out▾] [SC▾] [⌨] [Par | GUI | 再読込] [Mix] [x]。
+/// plugin 行: 名前 (+ オフの札) + [Out▾] [SC▾] [⌨] [GUI (内蔵シンセ)] [Par | GUI | 再読込] [Mix] [x]。
 pub(super) fn draw_plugin_row(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: &RowCtx<'_>, i: usize, entry: &ChainEntry, row: Rect) {
     let p = &app.theme.core;
     let device_id = entry.device_id;
@@ -149,6 +165,17 @@ pub(super) fn draw_plugin_row(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: &Row
             Edit::mutate(move |app: &mut AppData| {
                 if !popup_open {
                     app.handle_event(AppEvent::Device(DeviceEvent::ToggleSlotGui { device_id }));
+                }
+            })
+        });
+    }
+    // [GUI] (内蔵シンセ): 本体窓の中に浮かぶ大きな画面。[Par] は行の直下。
+    if !failed && !ctx.disabled && app.is_fm4(device_id) {
+        let open = app.device_window_open(device_id);
+        ui.toggle_button_at(("inspector_row_window", device_id), "GUI", col.take(BTN_GUI_W), open, &ctx.keys_style, move |_| {
+            Edit::mutate(move |app: &mut AppData| {
+                if !popup_open {
+                    app.handle_event(AppEvent::Device(DeviceEvent::ToggleDeviceWindow { device_id }));
                 }
             })
         });
