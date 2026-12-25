@@ -191,6 +191,10 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     // r.md #54: 走査中は描かない (reserve と対) — 暗転の下に操作可能な窓を残さない。
     if !app.loudness_in_progress() {
         crate::view::fm4::window::draw(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
+    }
+    // 作業用の窓。画面ごとの書き出しには映さない (`docs/plan_daw_screen_mv.md` §5.3)。
+    let tool_windows = !app.ui_ephemeral.capturing_screen;
+    if tool_windows && !app.loudness_in_progress() {
         resource_monitor::draw(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
         undo_history::draw(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
 
@@ -201,7 +205,9 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     }
 
     // ラウドネスレポート window (r.md #54): 同上。走査中はここで暗転も描く。
-    loudness_report::draw(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
+    if tool_windows {
+        loudness_report::draw(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
+    }
 
     // Modal: plugin picker。draw 関数内で modal の open/close を app.ui_ephemeral.is_plugin_picker_open
     // と同期させる (常時呼び、内部で is_modal_open / open_modal を管理)。
