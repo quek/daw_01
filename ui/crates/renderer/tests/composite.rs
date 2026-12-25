@@ -665,3 +665,25 @@ fn stale_pending_after_cache_clear_errors() {
         px(&bytes, 8, 4, 4)
     );
 }
+
+/// 半透明の絵は、合成を 1 回通しても直接貼ったのと同じ明るさになる (premultiplied のまま返すと alpha が 2 回掛かり、
+/// 50% の白が 188 でなく 138 になる)。
+#[test]
+fn composite_keeps_translucent_brightness() {
+    let Some(mut r) = try_renderer(8, 8) else { return };
+    let tex = r.create_texture(8, 8);
+    r.upload_texture_rgba(tex, &[255u8, 255, 255, 128].repeat(64));
+    let quad = |t| daw_ui_renderer::TexturedQuad::new(Rect::new(0.0, 0.0, 8.0, 8.0), t);
+    let on_black = |r: &mut OffscreenRenderer, t| {
+        let mut base = Scene::new();
+        base.clear_color = Color::BLACK.to_wgpu();
+        base.push_textured_quad(quad(t));
+        px(&r.render_to_rgba(&base).expect("render"), 8, 4, 4)
+    };
+    let direct = on_black(&mut r, tex);
+    let mut child = Scene::new();
+    child.push_textured_quad(quad(tex));
+    let composed = r.composite_scene_to_texture(&child, 8, 8).expect("composite");
+    let via = on_black(&mut r, composed);
+    assert!(direct.0.abs_diff(via.0) <= 2, "直接 {direct:?} / 合成経由 {via:?}");
+}
