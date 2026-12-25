@@ -19,7 +19,7 @@ use std::f32::consts::PI;
 use common::chord_name::{kind_suffix, note_name, parse_chord};
 use common::model::{Chord, ChordEvent, ChordKind, Spelling, Tensions};
 use daw_ui_core::widgets::toggle_button::ToggleButtonStyle;
-use daw_ui_core::{Edit, Ui, WidgetId};
+use daw_ui_core::{Edit, TextInputStyle, Ui, WidgetId};
 use daw_ui_platform::PhysicalKey;
 use daw_ui_renderer::Rect;
 
@@ -64,6 +64,10 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>) {
     if app.cur.chord_tools.played.is_some_and(|(_, seq)| seq != popup.played_seen) {
         ui.push_edit(Edit::mutate(|app: &mut AppData| app.chord_popup_take_played()));
     }
+    // 開いたまま曲の側でコードが変わった (Ctrl+Z など) → 打ち換えていない入力欄は追いかける。
+    if !popup.typed && popup.box_id().is_some() && app.chord_entry_text(&ev.chord, ev.start_beat) != popup.text {
+        ui.push_edit(Edit::mutate(|app: &mut AppData| app.refresh_chord_popup_text()));
+    }
     let (id, rev, typed, text, candidate) = (popup.box_id(), popup.rev, popup.typed, popup.text.clone(), popup.candidate);
     ui.popup_layer(("overlay", OVERLAY_ID), |ui| {
         let p = &app.theme.core;
@@ -95,8 +99,10 @@ fn text_row(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect, (id, rev, typed
     let p = &app.theme.core;
     let input_id = ("chord_popup_text", id, rev);
     let wid = WidgetId::ROOT.child((b"text_input", &input_id));
+    // 修飾キー付きの矢印は、欄の中の単語移動 / 選択。
+    let mods = ui.pointer().modifiers;
     let keys: &[PhysicalKey] =
-        if typed { &[PhysicalKey::Tab] } else { &[PhysicalKey::ArrowLeft, PhysicalKey::ArrowRight, PhysicalKey::Tab] };
+        if typed || mods.ctrl || mods.shift || mods.alt { &[PhysicalKey::Tab] } else { &[PhysicalKey::ArrowLeft, PhysicalKey::ArrowRight, PhysicalKey::Tab] };
     for k in ui.take_focused_key_presses(wid, keys) {
         let key = k.physical_key;
         ui.push_edit(Edit::mutate(move |app: &mut AppData| match key {
@@ -106,7 +112,9 @@ fn text_row(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect, (id, rev, typed
         }));
     }
     let input = Rect { x: rect.x + PAD, y: rect.y + PAD, w: 180.0, h: ROW_H };
-    let resp = ui.text_input_at_focused(input_id, input, text, &ui.text_input_style(), |new| {
+    // ボタンで選んだコードは曲に入っているので、打ち換えるまでの Ctrl+Z は曲へ。
+    let style = TextInputStyle { undo_to_app_until_edited: true, ..ui.text_input_style() };
+    let resp = ui.text_input_at_focused(input_id, input, text, &style, |new| {
         Edit::mutate(move |app: &mut AppData| app.chord_popup_typed(new))
     });
     // 開いている間は欄が keyboard を持つ。ポップアップの地 (ボタンでも欄でもない所) を押すと欄は自分で focus を外すが、

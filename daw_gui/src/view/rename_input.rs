@@ -6,6 +6,7 @@ use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent};
 use crate::state::{RenameSurface, RenameTarget};
+use crate::view::inline_field::{self, InlineField};
 
 /// `target` を `surface` の面で編集中なら `rect` に入力欄を重ねる (初回 show で focus + 全選択)。描いたら `true`。
 ///
@@ -22,8 +23,10 @@ pub(crate) fn draw(
     let Some(text) = app.cur.peph.renaming(target, surface) else {
         return false;
     };
-    let resp = ui.text_input_at_focused(("inline_rename", target, surface), rect, text, &ui.text_input_style(), |text| {
-        Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::RenameTextChanged { target, text }))
+    let resp = inline_field::draw(ui, InlineField::Rename, rect, |ui| {
+        ui.text_input_at_focused(("inline_rename", target, surface), rect, text, &ui.text_input_style(), |text| {
+            Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::RenameTextChanged { target, text }))
+        })
     });
     if resp.committed || resp.blurred {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::CommitRename(target))));

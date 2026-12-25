@@ -225,8 +225,17 @@ sub-pixel quad / TSF / wgpu 29.x の offscreen・uniform / text_input のタイ�
   (= 汎用 UI ライブラリがドメイン知識を持つ)。 属性は binding の性質なので登録側が持つ。
 
 ### text_input の buffer 動作 (uncontrolled)
-- **`text_input_at` は `was_focused == true` 中は `TextInputState.buffer_text` を source-of-truth にする** (uncontrolled mode)。`text` 引数は **gained_focus 時の初期値** としてのみ使われ、 focus 中の typing は buffer を mutate する (毎フレーム reset しない)。 これにより piano_roll の歌詞 inline 編集 (#017) など「commit するまで model に書かない」 UX が caller boilerplate なしで実現可能。
+- **`text_input_at` は `was_focused == true` 中は `TextInputState.editor` ([`text_edit.rs`](crates/ui/src/text_edit.rs) の編集モデル) を source-of-truth にする** (uncontrolled mode)。`text` 引数は **gained_focus 時の初期値** としてのみ使われ、 focus 中の typing は buffer を mutate する (毎フレーム reset しない)。 これにより piano_roll の歌詞 inline 編集 (#017) など「commit するまで model に書かない」 UX が caller boilerplate なしで実現可能。
 - **focus 中に外部から `text` 引数が変わっても buffer は反映しない** (= ユーザの typing が消えない)。 controlled 動作 (per-keystroke の model 更新) を望むなら caller が on_change で model 更新する既存パターンで OK (text == buffer なので挙動完全互換)。
+- **元に戻す / やり直しは欄の中だけの履歴**: 入力中の Ctrl+Z / Ctrl+Y は欄が取り、戻すものが無くてもアプリ側へは
+  落とさない (`undo` / `redo` は typing-only)。履歴は focus を取るたびに空から始まる。文の変更は必ず
+  `TextEditor::replace` を通す (履歴の記録がここにある)。Enter の後も focus が残る欄は、続けて押した Ctrl+Z が欄に
+  効く。確定して終わる欄は `TextInputStyle::blur_on_enter`、確定すると次の欄が続けて開く欄は
+  `undo_to_app_until_edited` (打つまでの Ctrl+Z はアプリへ) を立てる。
+- **他の widget の上に重ねる欄は floating region に入れる** (daw_gui は `view/inline_field.rs`)。後から描く欄だけでは、
+  先に描いた widget が同じ press を読み、欄の中のドラッグで下のクリップが動く。
+- **文字の x は [`CaretStops`](crates/ui/src/caret_stops.rs) から引く** (文を 1 回だけ shape)。頭からの部分文字列を
+  文字数ぶん `measure_text` すると 2 乗の手間になる (500 字の欄の最初のクリックが 52ms → 0.2ms)。
 - **再表示時の state stale**: 同一 widget id を invisible 期間後に再 show する場合、 `state.last_focused == true` (前 session の終了状態) が残ると gained_focus が発火せず buffer / 全選択 reset が走らない。 `text_input_at_focused` は `was_widget_visible_last_frame == false` 時に `state.last_focused = false` を強制 reset することで対処済 (歌詞編集の「分配済 1 文字 + 全選択」 を保証)。
 - **lyric 描画は cached の外**: piano_roll の lyric は `draw_lyrics` 独立 fn で selection overlay の **後** に描画 (cached 内 `draw_notes` で描くと selection の黄色 fill に隠れるため)。 `font_size = (note_h * 0.75).clamp(7.0, lyric_font_px)` で note 高さスケール、 `lyric_font_px` は MAX cap として解釈。
 

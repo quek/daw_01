@@ -2,67 +2,52 @@
 //!
 //! - **Focus 取得時に全選択** (click / programmatic / `text_input_at_focused` 統一、F2 rename 標準挙動)。
 //!   `TextInputStyle::select_all_on_focus = false` の欄はクリックでは全選択せず、下のマウス操作になる
-//! - **マウス** (focus 中の欄): 押した位置にカーソル、ドラッグで範囲選択、Shift+クリックで選択を伸ばす、
-//!   ダブルクリックで同じ字種の並びを選ぶ
-//! - **anchor + cursor の 2 点 selection** (egui `CCursorRange` 流、anchor==cursor で no-selection)
-//! - **Shift+Arrow** で anchor 固定 cursor のみ動かして範囲拡張、修飾なし矢印で collapse / 移動
-//! - **Ctrl+A** で全選択、文字入力 / Backspace / Delete / IME Commit / Paste は **すべて
-//!   `replace_range(min..max, new)` 1 形式** に正規化して selection を範囲削除 → insert で完結
-//! - **Ctrl+C / Ctrl+V / Ctrl+X** で OS clipboard 経由の cut/copy/paste
-//! - **Delete** で selection あれば範囲削除、なければ cursor 後 1 char 削除
-//! - **Enter / Escape** は既存通り (Response.committed / 自己 blur)
-//! - **IME preedit/commit** は selection を末尾 collapse + 範囲 replace
+//! - **マウス** (focus 中の欄。[`pointer`]): 押した位置にカーソル、ドラッグで範囲選択 (欄の外まで引くと横に送る)、
+//!   Shift+クリックで選択を伸ばす、ダブルクリックで単語 (そのままドラッグで単語ごと)、トリプルクリックで行
+//! - **キー** ([`keys`]): 矢印 / Home / End でカーソル、Ctrl+矢印で単語ごと、Shift を足すと選択。
+//!   Backspace / Delete、Ctrl を足すと単語ごと。Enter / Escape は確定 / 自己 blur
+//! - **shortcut**: 元に戻す / やり直し (欄の中だけの履歴。focus を取るたびに空から始まる)、全選択、
+//!   カット / コピー / ペースト (Shift+Delete / Ctrl+Insert / Shift+Insert も)
+//! - **IME preedit/commit** は選択を消して差し込む
 //!
-//! shortcut layer 衝突 (piano_roll / arrangement の `take_shortcut("delete")` 等) は
-//! `Ui::set_typing_focus(true)` + `take_typing_shortcut(name)` で回避する (M14 Phase 57)。
+//! 文の変更と履歴は [`crate::text_edit::TextEditor`]、文字と x の対応は [`crate::caret_stops::CaretStops`] が持つ。
+//! shortcut layer との衝突 (piano_roll / arrangement の `take_shortcut("delete")` 等) は `Ui::set_typing_focus(true)`
+//! で避ける: typing-only と宣言された shortcut は、入力中は消費されずに欄へ届く。
 
+use std::borrow::Cow;
 use std::hash::Hash;
 
-use daw_ui_platform::{ElementState, PhysicalKey};
 use daw_ui_renderer::{Color, GlyphArea, LineBatch, LineSegment, Rect, RectCommand};
 
+use crate::caret_stops::CaretStops;
 use crate::edit::Edit;
 use crate::id::WidgetId;
-use crate::input::ImeEvent;
 use crate::scenegraph::hash_inputs;
+use crate::text_edit::TextEditor;
 use crate::ui::Ui;
+
+mod keys;
+mod pointer;
+
+use keys::KeyOutcome;
+use pointer::DragSelect;
 
 /// text_input の永続状態。
 #[derive(Debug, Default)]
 pub(crate) struct TextInputState {
-    /// cursor の byte 位置 (selection の primary 端、Shift+Arrow で動く方)。
-    /// char 境界に揃っていることを保証する。
-    cursor_byte: usize,
-    /// selection の anchor 端 (Shift+Arrow で固定される方)。
-    /// `anchor_byte == cursor_byte` で no-selection、不等で selection あり。
-    anchor_byte: usize,
+    /// focus 中に編集している文とカーソル・履歴 (focus 中の source-of-truth。uncontrolled)。
+    ///
+    /// focus を取ったフレームに `text` 引数で始め、以後 focus を失うまで `text` 引数は見ない。だから
+    /// 「確定するまで model に書かない」欄 (歌詞 / 改名 / 数値) が、caller の自前 buffer なしで書ける。
+    /// focus 中に外から model が変わっても、打っている文が勝つ。
+    editor: TextEditor,
     /// IME 変換中の preedit テキスト。空文字列なら preedit 中ではない。
-    /// model.text には反映されず、描画のときに cursor 位置に挿入表示する。
+    /// 文には入れず、描画のときに cursor 位置に挿入表示する。
     preedit: String,
     /// 前フレームの **呼び出しの終わり** に focus を持っていたか (Esc / 自分で検知した blur の後の値)。
     /// `was_focused == true && last_focused == false` で「focus 取得」と判定し全選択する。
     /// `last_focused == true` なのに今は focus が無ければ「外で失った」(`blurred` に載せる)。
     last_focused: bool,
-    /// **(M14 Phase 59)** focus 中の編集 buffer (uncontrolled mode の source-of-truth)。
-    ///
-    /// 設計理由 (CLAUDE.md「ユーザに同じ workaround を書かせる API は設計欠陥」):
-    /// - 旧設計: 毎フレーム `working = text.to_string()` で reset、 caller の on_change で都度 model 書き戻す
-    ///   (= controlled)。 「commit するまで model に書かない」 (= rename / lyric / dialog input / search)
-    ///   UX では caller が自前 buffer を持って on_change で writeback する boilerplate が必要だった。
-    /// - 新設計: `was_focused == true` の間は `state.buffer_text` を source-of-truth にし、
-    ///   typing で buffer を mutate、 frame 末に書き戻す。 `gained_focus` (= `last_focused == false`
-    ///   から `was_focused == true` に変わった frame) で `text` 引数の値で初期化 + 全選択。
-    ///   `!was_focused` のときは text 引数をそのまま表示 (controlled、 既存挙動と完全互換)。
-    ///
-    /// 効果:
-    /// - 既存 controlled callers (daw_01 #013 rename 等): 各 keystroke で on_change → caller が
-    ///   model 更新 → 次 frame text 引数 = model 値 = buffer 値、 となり挙動完全互換
-    /// - uncontrolled callers (piano_roll 歌詞 inline 編集 等): on_change を no-op にしても
-    ///   buffer に typed text が蓄積、 commit (Enter) で `committed_text` が正しい final text を返す
-    /// - 唯一の挙動差: focus 中に **外部から `text` 引数が変わった場合** (= caller の on_change
-    ///   経由ではなく、 別経路で model が変化)、 buffer が ignore する (= ユーザの typing が勝つ)。
-    ///   undo/redo 中の rename 等のレアケース、 むしろ「ユーザの typing が消えない」 方が直感的。
-    buffer_text: String,
     /// **(daw_01 #067)** 直前フレームに IME composition 活動 (Commit/Preedit/ReplaceRange/
     /// SetSelection) があり、その確定/取消 key (Enter/Esc) の KeyEvent が **次フレームに割れて
     /// 届く**可能性があるか。立っている間の Enter/Esc は composition 操作とみなし
@@ -80,64 +65,22 @@ pub(crate) struct TextInputState {
     scroll_x: f32,
     /// マウスで決めた選択 `(anchor, cursor)`。欄に入れるのは [`Ui::text_input_sync_focus`]。
     mouse_selection: Option<(usize, usize)>,
-    /// 押したままドラッグして選択を伸ばしている間の、固定する端 (byte 位置)。
-    drag_anchor: Option<usize>,
+    /// 押したままドラッグして選択を伸ばしている間の、伸ばし方。
+    drag: Option<DragSelect>,
+    /// いま見せている文の、文字の境目と x (文が変わるまで使い回す)。
+    layout: CaretStops,
 }
 
-/// `text` の `from` 位置から左方向に直近の char 境界を返す (`from` が境界ならそのまま返す)。
-fn prev_char_boundary(text: &str, from: usize) -> usize {
-    let mut i = from.min(text.len());
-    while i > 0 && !text.is_char_boundary(i) {
-        i -= 1;
+impl TextInputState {
+    /// 変換中の文字をカーソルの所に挟んだ、見せる文。
+    fn composed(&self) -> Cow<'_, str> {
+        let text = self.editor.text();
+        if self.preedit.is_empty() {
+            return Cow::Borrowed(text);
+        }
+        let (before, after) = text.split_at(self.editor.cursor());
+        Cow::Owned([before, &self.preedit, after].concat())
     }
-    i
-}
-
-/// `text` の `from` 位置から右方向に直近の char 境界を返す (`from` が境界ならそのまま返す)。
-fn next_char_boundary(text: &str, from: usize) -> usize {
-    let mut i = from.min(text.len());
-    while i < text.len() && !text.is_char_boundary(i) {
-        i += 1;
-    }
-    i
-}
-
-/// `at` にある文字と同じ字種が続く範囲 (ダブルクリックで選ぶ「単語」。日本語は辞書を使わず字種で切る)。
-fn word_range(text: &str, at: usize) -> (usize, usize) {
-    #[derive(PartialEq)]
-    enum Class {
-        Space,
-        Hiragana,
-        Katakana,
-        Word,
-        Other,
-    }
-    let class = |c: char| match c {
-        c if c.is_whitespace() => Class::Space,
-        '\u{3041}'..='\u{309F}' => Class::Hiragana,
-        '\u{30A0}'..='\u{30FF}' => Class::Katakana,
-        c if c.is_alphanumeric() || c == '_' => Class::Word,
-        _ => Class::Other,
-    };
-    let at = prev_char_boundary(text, at);
-    let Some(here) = text[at..].chars().next().map(class) else { return (at, at) };
-    let start = text[..at].char_indices().rev().take_while(|(_, c)| class(*c) == here).last().map_or(at, |(i, _)| i);
-    let end = text[at..].char_indices().find(|(_, c)| class(*c) != here).map_or(text.len(), |(i, _)| at + i);
-    (start, end)
-}
-
-/// 範囲削除 ([min, max)) 一発。`cursor == anchor` (no-selection) なら何もせず false を返す。
-/// 削除すると `cursor = anchor = min` に collapse する。
-fn delete_range(working: &mut String, cursor: &mut usize, anchor: &mut usize) -> bool {
-    let lo = (*cursor).min(*anchor);
-    let hi = (*cursor).max(*anchor);
-    if lo == hi {
-        return false;
-    }
-    working.replace_range(lo..hi, "");
-    *cursor = lo;
-    *anchor = lo;
-    true
 }
 
 /// `text_input_at` のタイポグラフィと内側余白。
@@ -162,11 +105,14 @@ pub struct TextInputStyle {
     pub select_all_on_focus: bool,
     /// Enter で確定したら focus を放すか (確定したことが見える)。
     pub blur_on_enter: bool,
+    /// まだ何も打っていない間の Ctrl+Z / Ctrl+Y をアプリへ渡すか。確定すると次の欄が続けて開く欄 (歌詞 / コード) で、
+    /// いま確定したものをすぐ取り消せるようにする。1 文字でも打てば欄の中だけの履歴に効く。
+    pub undo_to_app_until_edited: bool,
 }
 
 impl Default for TextInputStyle {
     fn default() -> Self {
-        Self { font_size: 14.0, pad_x: 8.0, select_all_on_focus: true, blur_on_enter: false }
+        Self { font_size: 14.0, pad_x: 8.0, select_all_on_focus: true, blur_on_enter: false, undo_to_app_until_edited: false }
     }
 }
 
@@ -175,6 +121,11 @@ impl TextInputStyle {
     #[must_use]
     fn line_height(self) -> f32 {
         self.font_size * 1.2
+    }
+
+    /// `rect` のうち文が見える幅。
+    fn visible_w(self, rect: Rect) -> f32 {
+        (rect.w - self.pad_x * 2.0).max(1.0)
     }
 }
 
@@ -220,98 +171,40 @@ pub struct TextInputResponse {
     pub typed: bool,
 }
 
-/// 「打った」([`TextInputResponse::typed`]) に数えるキー入力か。キーの解放と修飾キー単独 (文字を持たない
-/// `Other`) は数えない — 打ち終えてマウスへ手を移した後の解放や、Ctrl+click のための Ctrl で
-/// カーソルを隠さないため。
-fn is_typing_press(k: &daw_ui_platform::KeyEvent) -> bool {
-    matches!(k.state, ElementState::Pressed)
-        && (k.text.is_some() || !matches!(k.physical_key, PhysicalKey::Other(_)))
-}
-
-impl<'a, M: ?Sized + 'static> Ui<'a, M> {
-    /// 欄のマウス操作: focus の取得と、カーソル / 選択 (`mouse_selection` に置く)。
-    ///
-    /// 全選択する欄 (`select_all_on_focus`) が focus を持っていない間は、クリック (release) で focus を取るだけ。
-    /// それ以外は押した所にカーソルを置き、ドラッグで選択を伸ばす。Shift を押していれば今の選択を伸ばし、
-    /// ダブルクリックは同じ字種の並びを選ぶ。
-    fn text_input_pointer(&mut self, wid: WidgetId, text: &str, rect: Rect, style: &TextInputStyle, inside: bool) {
-        let pointer = self.pointer;
-        let clicked = self.primary_click(wid, inside).clicked;
-        let had_focus = self.widget_state::<TextInputState>(wid).last_focused;
-        if !had_focus && style.select_all_on_focus {
-            if clicked {
-                self.set_focus(wid);
-            }
-            return;
-        }
-        if self.press_owner() != Some(wid) {
-            return;
-        }
-        let Some((x, _)) = pointer.pos else { return };
-        if pointer.primary_just_pressed && inside {
-            let double = self.take_double_click_press_in_rect(rect).is_some();
-            let (shown, caret, under) = self.text_input_hit(wid, text, rect, style, x);
-            let state: &mut TextInputState = self.widget_state(wid);
-            if double {
-                state.drag_anchor = None;
-                state.mouse_selection = Some(word_range(&shown, under));
-            } else {
-                let anchor = if pointer.modifiers.shift && had_focus { state.anchor_byte } else { caret };
-                state.drag_anchor = Some(anchor);
-                state.mouse_selection = Some((anchor, caret));
-            }
-            self.set_focus(wid);
-        } else if let Some(anchor) = self.widget_state::<TextInputState>(wid).drag_anchor {
-            let (_, caret, _) = self.text_input_hit(wid, text, rect, style, x);
-            self.widget_state::<TextInputState>(wid).mouse_selection = Some((anchor, caret));
-        }
-        if pointer.primary_just_released {
-            self.widget_state::<TextInputState>(wid).drag_anchor = None;
-            // 欄の外で離しても focus は残す (host は誰も名乗らない release で focus を外す)。
-            self.set_focus(wid);
-        }
-    }
-
-    /// x (px) の下にある `(表示中の文, 一番近い文字の境目, x を含む文字の始まり)`。focus 中は編集中の文と
-    /// 横スクロールで、そうでなければ `text` で測る (描画と同じ原点 `rect.x + pad_x - scroll_x`)。
-    fn text_input_hit(&mut self, wid: WidgetId, text: &str, rect: Rect, style: &TextInputStyle, x: f32) -> (String, usize, usize) {
-        let (shown, scroll_x) = {
-            let state: &mut TextInputState = self.widget_state(wid);
-            if state.last_focused { (state.buffer_text.clone(), state.scroll_x) } else { (text.to_string(), 0.0) }
-        };
-        let rel = x - (rect.x + style.pad_x) + scroll_x;
-        let (mut caret, mut best, mut under) = (0usize, rel.abs(), 0usize);
-        for (i, c) in shown.char_indices() {
-            let end = i + c.len_utf8();
-            let w = self.measure_text(&shown[..end], style.font_size);
-            if (w - rel).abs() < best {
-                (caret, best) = (end, (w - rel).abs());
-            }
-            if w <= rel && end < shown.len() {
-                under = end;
-            }
-        }
-        (shown, caret, under)
-    }
-
-    /// focus を取ったフレームなら buffer を `text` で初期化して全選択し、マウスで決めた選択があれば入れる
+impl<M: ?Sized + 'static> Ui<'_, M> {
+    /// focus を取ったフレームなら編集モデルを `text` で始めて全選択し、マウスで決めた選択があれば入れる
     /// (変換中は動かさない)。
-    fn text_input_sync_focus(&mut self, wid: WidgetId, text: &str, was_focused: bool) {
-        if !was_focused {
-            return;
-        }
+    ///
+    /// `undo_to_app_until_edited` の欄は、打つまでは `text` の変化も追う: アプリ側の undo で値が戻ったのに古い文を
+    /// 見せ続けると、閉じるときの確定がその undo を打ち消してしまう。
+    fn text_input_sync_focus(&mut self, wid: WidgetId, text: &str, style: &TextInputStyle) {
         let state: &mut TextInputState = self.widget_state(wid);
-        if !state.last_focused {
-            state.buffer_text = text.to_string();
-            state.anchor_byte = 0;
-            state.cursor_byte = state.buffer_text.len();
+        let follow = style.undo_to_app_until_edited
+            && state.preedit.is_empty()
+            && state.editor.is_untouched()
+            && state.editor.text() != text;
+        if !state.last_focused || follow {
+            state.editor.begin(text);
+            state.preedit.clear();
         }
         if let Some((anchor, cursor)) = state.mouse_selection.take()
             && state.preedit.is_empty()
         {
-            state.anchor_byte = prev_char_boundary(&state.buffer_text, anchor);
-            state.cursor_byte = prev_char_boundary(&state.buffer_text, cursor);
+            state.editor.select(anchor, cursor);
         }
+    }
+
+    /// `state.layout` を、いま見せる文 (focus 中は変換中の文字を挟んだ編集中の文、そうでなければ `text`) のものにする。
+    /// 文が前と同じなら shape しない。
+    fn text_input_layout(&mut self, wid: WidgetId, text: &str, focused: bool, font_size: f32) {
+        let state: &mut TextInputState = self.widget_state(wid);
+        let shown = if focused { state.composed() } else { Cow::Borrowed(text) };
+        if state.layout.is_for(&shown, font_size) {
+            return;
+        }
+        let shown = shown.into_owned();
+        let stops = self.text_metrics.caret_stops(&mut *self.font_system, &shown, font_size);
+        self.widget_state::<TextInputState>(wid).layout = CaretStops { text: shown, font_size, stops };
     }
 
     /// アプリ共通の操作 widget 文字サイズ ([`Ui::control_font_size`]) で組んだ
@@ -325,7 +218,6 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     /// 矩形指定で 1 行 text_input を描画 + キー入力処理。
     /// 編集が起きたら `on_change(new_text)` を Edit 列に積む。
     /// `style` は font_size / 内側余白 ([`TextInputStyle`])。
-    #[allow(clippy::too_many_lines)]
     pub fn text_input_at<F>(
         &mut self,
         id: impl Hash,
@@ -347,7 +239,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         // これで「外をクリック → 次の入力イベントを待たずに枠線が即座に消える」になる。
         // daw_01 #112: この click 由来の focus loss を `blurred` として Response に載せ、
         // 値編集 caller が「外 click で確定」できるようにする。 Esc 由来の focus 解除
-        // (下の `escape_pressed` 経路) では blurred を立てない (Esc は cancel)。
+        // (下の `escaped` 経路) では blurred を立てない (Esc は cancel)。
         let blurred = pointer.primary_just_pressed && !inside && self.is_focused(wid);
         if blurred {
             self.clear_focus_if_focused(wid);
@@ -362,454 +254,113 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         // pending_focus を clear 済みでも drain できる。
         let was_focused = self.is_focused(wid) || blurred;
 
-        // gained_focus 検知 + 全選択 + buffer_text 初期化 (M14 Phase 59)。
-        // click / programmatic focus / `text_input_at_focused` を 1 箇所で処理 (F2 rename 標準挙動)。
-        // `buffer_text` は focus 中の source-of-truth で、 gained_focus でのみ `text` 引数から
-        // 初期化、 typing で mutate される。 `!was_focused` のとき `text` 引数表示 (controlled)。
-        self.text_input_sync_focus(wid, text, was_focused);
-
-        // 表示 / working buffer の source-of-truth を決定 (M14 Phase 59):
-        // - was_focused: state.buffer_text (uncontrolled、 typing で mutate)
-        // - !was_focused: text 引数 (controlled、 caller が source-of-truth)
-        // 後段の typing 処理で buffer_text が変化したら、 frame 末に再 read して描画 / IME /
-        // committed_text に反映するため `mut` で持つ。
-        let mut displayed_text: String = if was_focused {
-            let state: &mut TextInputState = self.widget_state(wid);
-            state.buffer_text.clone()
+        // focus 中は編集モデル (uncontrolled)、そうでなければ `text` 引数 (controlled) を見せる。
+        let keys = if was_focused {
+            self.text_input_sync_focus(wid, text, style);
+            self.text_input_keys(wid)
         } else {
-            text.to_string()
+            KeyOutcome::default()
         };
-
-        // フォーカス中の shortcut + IME + キー入力処理。selection を考慮して
-        // 文字入力 / Backspace / Delete / IME Commit / Paste は全部
-        // `replace_range(min..max, new)` 1 形式に正規化する。
-        let mut new_text: Option<String> = None;
-        let mut committed = false;
-        let mut escape_pressed = false;
-        let mut nav_up = false;
-        let mut nav_down = false;
-        let mut typed = false;
-        if was_focused {
-            // typing-only shortcut (前フレームに `set_typing_focus(true)` を出していたフレームで
-            // shortcut layer から keyboard_events に残してある) を先に拾う。
-            let select_all_pressed = self.take_typing_shortcut("select_all");
-            let delete_pressed = self.take_typing_shortcut("delete");
-            let cut_pressed = self.take_typing_shortcut("cut");
-            let copy_pressed = self.take_typing_shortcut("copy");
-            let paste_pressed = self.take_typing_shortcut("paste");
-            let pasted_text = if paste_pressed {
-                self.take_clipboard_paste()
-            } else {
-                None
-            };
-
-            let ime_events = self.take_ime_events_if_focused(wid);
-            let key_events = self.take_keyboard_events_if_focused(wid);
-            let mods = pointer.modifiers;
-            let edited = select_all_pressed
-                || delete_pressed
-                || cut_pressed
-                || copy_pressed
-                || paste_pressed
-                || !ime_events.is_empty();
-            let any_input = edited || !key_events.is_empty();
-            typed = edited || key_events.iter().any(is_typing_press);
-
-            if any_input {
-                let state: &mut TextInputState = self.widget_state(wid);
-                // M14 Phase 59: working は state.buffer_text (focus 中の source-of-truth)
-                // から開始。 旧設計の毎フレーム `text` reset を廃止し、 typing が frame 跨ぎで
-                // 蓄積されるように。 frame 末で state.buffer_text に書き戻す。
-                let mut working = state.buffer_text.clone();
-                let mut cursor = state.cursor_byte.min(working.len());
-                let mut anchor = state.anchor_byte.min(working.len());
-                let mut changed = false;
-                let mut clipboard_write: Option<String> = None;
-
-                // daw_01 #067: composition 確定/取消の Enter/Esc を rename commit/cancel に
-                // 昇格させないための guard (詳細は TextInputState.composing_last_frame)。
-                let preedit_was_active = !state.preedit.is_empty();
-                let prev_composing = state.composing_last_frame;
-                let ime_activity = !ime_events.is_empty();
-                let mut composition_key_this_frame = false;
-                let composition_active = preedit_was_active || ime_activity || prev_composing;
-
-                // IME 先: preedit 開始時に selection を範囲削除して collapse、
-                // commit は (preedit 経由で既に collapse 済みのはずだが念のため) 再度範囲削除して insert。
-                for ev in ime_events {
-                    match ev {
-                        ImeEvent::Preedit { text: pre, .. } => {
-                            if state.preedit.is_empty()
-                                && delete_range(&mut working, &mut cursor, &mut anchor)
-                            {
-                                changed = true;
-                            }
-                            state.preedit = pre;
-                        }
-                        ImeEvent::Commit(committed_text) => {
-                            state.preedit.clear();
-                            if delete_range(&mut working, &mut cursor, &mut anchor) {
-                                changed = true;
-                            }
-                            if !committed_text.is_empty() {
-                                working.insert_str(cursor, &committed_text);
-                                cursor += committed_text.len();
-                                anchor = cursor;
-                                changed = true;
-                            }
-                        }
-                        // M15: OS text store (TSF) 由来の任意 range 置換 (まぜ書き変換結果 /
-                        // 再変換)。selection ではなく明示 range を `replace_range` で書き換える。
-                        ImeEvent::ReplaceRange { start_byte, end_byte, text: rep, new_cursor } => {
-                            state.preedit.clear();
-                            let len = working.len();
-                            let mut lo = start_byte.min(len);
-                            let mut hi = end_byte.min(len);
-                            if lo > hi {
-                                std::mem::swap(&mut lo, &mut hi);
-                            }
-                            // ACP→byte 変換は char 境界を保証するが、防御的に丸める。
-                            lo = prev_char_boundary(&working, lo);
-                            hi = next_char_boundary(&working, hi);
-                            working.replace_range(lo..hi, &rep);
-                            cursor = prev_char_boundary(&working, new_cursor.min(working.len()));
-                            anchor = cursor;
-                            changed = true;
-                        }
-                        // M15: text store (TSF) からの selection 変更 (text 不変)。
-                        ImeEvent::SetSelection { anchor_byte, cursor_byte } => {
-                            state.preedit.clear();
-                            let len = working.len();
-                            anchor = prev_char_boundary(&working, anchor_byte.min(len));
-                            cursor = prev_char_boundary(&working, cursor_byte.min(len));
-                            // text 不変なので changed は立てない (cursor/anchor のみ更新)。
-                        }
-                    }
-                }
-
-                // 通常キー (preedit 中は KeyEvent::text の文字挿入は IME に取られる想定で空が多い)。
-                for ev in key_events {
-                    if !matches!(ev.state, ElementState::Pressed) {
-                        continue;
-                    }
-                    match ev.physical_key {
-                        PhysicalKey::Backspace => {
-                            if delete_range(&mut working, &mut cursor, &mut anchor) {
-                                changed = true;
-                            } else if cursor > 0 {
-                                let prev = prev_char_boundary(&working, cursor - 1);
-                                working.replace_range(prev..cursor, "");
-                                cursor = prev;
-                                anchor = prev;
-                                changed = true;
-                            }
-                        }
-                        PhysicalKey::ArrowLeft => {
-                            if mods.shift {
-                                // selection 拡張: anchor 固定で cursor だけ左移動。
-                                if cursor > 0 {
-                                    cursor = prev_char_boundary(&working, cursor - 1);
-                                }
-                            } else if cursor != anchor {
-                                // selection を min に collapse。
-                                let lo = cursor.min(anchor);
-                                cursor = lo;
-                                anchor = lo;
-                            } else if cursor > 0 {
-                                cursor = prev_char_boundary(&working, cursor - 1);
-                                anchor = cursor;
-                            }
-                        }
-                        PhysicalKey::ArrowRight => {
-                            if mods.shift {
-                                if cursor < working.len() {
-                                    cursor = next_char_boundary(&working, cursor + 1);
-                                }
-                            } else if cursor != anchor {
-                                let hi = cursor.max(anchor);
-                                cursor = hi;
-                                anchor = hi;
-                            } else if cursor < working.len() {
-                                cursor = next_char_boundary(&working, cursor + 1);
-                                anchor = cursor;
-                            }
-                        }
-                        // Home / End (daw_01 r.md #10): 単一行なので行頭 (offset 0) /
-                        // 行末 (len) へカーソル移動。 Shift で anchor 固定の選択拡張
-                        // (ArrowLeft/Right と同 idiom)。 text は変えないので changed 無し。
-                        // これらは `ShortcutMap::set_typing_only` 宣言で typing 中 global seek を
-                        // 抑止した上で widget に届く (抑止しないとプレイヘッドが飛ぶ)。
-                        PhysicalKey::Home => {
-                            cursor = 0;
-                            if !mods.shift {
-                                anchor = 0;
-                            }
-                        }
-                        PhysicalKey::End => {
-                            cursor = working.len();
-                            if !mods.shift {
-                                anchor = cursor;
-                            }
-                        }
-                        // M14 Phase 57 (daw_01 #016): NumpadEnter も commit 扱い。
-                        // DAW の数値入力 (BPM / time_sig / 拍数 / ピッチ等) でテンキー Enter を
-                        // 多用する慣習 (Cubase / REAPER / Logic 全部 numpad Enter で commit)。
-                        PhysicalKey::Enter | PhysicalKey::NumpadEnter => {
-                            // daw_01 #067: composition 確定 Enter は IME が消費したものとみなし
-                            // commit に昇格させない。素の Enter は従来どおり commit。
-                            composition_key_this_frame = true;
-                            if !composition_active {
-                                committed = true;
-                            }
-                        }
-                        PhysicalKey::Escape => {
-                            // daw_01 #067 (副次): composition 取消 Esc を rename cancel に波及させない。
-                            composition_key_this_frame = true;
-                            if !composition_active {
-                                escape_pressed = true;
-                            }
-                        }
-                        // (M14 Phase 86 / daw_01 #057) ↑↓ は text_input 単一行では未使用なので
-                        // edge を Response に積んで caller に委譲 (type-ahead picker / combobox 用)。
-                        // keyboard_events から消費されるが ev.text は無いので text への影響なし。
-                        PhysicalKey::ArrowUp => {
-                            nav_up = true;
-                        }
-                        PhysicalKey::ArrowDown => {
-                            nav_down = true;
-                        }
-                        _ => {
-                            if let Some(input_text) = &ev.text {
-                                let filtered: String =
-                                    input_text.chars().filter(|c| !c.is_control()).collect();
-                                if !filtered.is_empty() {
-                                    delete_range(&mut working, &mut cursor, &mut anchor);
-                                    working.insert_str(cursor, &filtered);
-                                    cursor += filtered.len();
-                                    anchor = cursor;
-                                    changed = true;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // typing-only shortcut の処理 (key 処理後)。
-                if select_all_pressed {
-                    anchor = 0;
-                    cursor = working.len();
-                }
-                if cut_pressed || copy_pressed {
-                    let lo = cursor.min(anchor);
-                    let hi = cursor.max(anchor);
-                    if lo != hi {
-                        clipboard_write = Some(working[lo..hi].to_string());
-                        if cut_pressed {
-                            working.replace_range(lo..hi, "");
-                            cursor = lo;
-                            anchor = lo;
-                            changed = true;
-                        }
-                    }
-                }
-                if paste_pressed
-                    && let Some(p) = pasted_text
-                {
-                    let filtered: String = p.chars().filter(|c| !c.is_control()).collect();
-                    if delete_range(&mut working, &mut cursor, &mut anchor) {
-                        changed = true;
-                    }
-                    if !filtered.is_empty() {
-                        working.insert_str(cursor, &filtered);
-                        cursor += filtered.len();
-                        anchor = cursor;
-                        changed = true;
-                    }
-                }
-                if delete_pressed {
-                    if delete_range(&mut working, &mut cursor, &mut anchor) {
-                        changed = true;
-                    } else if cursor < working.len() {
-                        let next = next_char_boundary(&working, cursor + 1);
-                        working.replace_range(cursor..next, "");
-                        // cursor / anchor は変わらない (削除された分が後ろに詰まる)
-                        anchor = cursor;
-                        changed = true;
-                    }
-                }
-
-                if changed {
-                    new_text = Some(working.clone());
-                }
-                state.cursor_byte = cursor.min(working.len());
-                state.anchor_byte = anchor.min(working.len());
-                // M14 Phase 59: buffer_text に書き戻す (frame 跨ぎの source-of-truth)
-                state.buffer_text.clone_from(&working);
-                // daw_01 #067: composition 活動があり、その確定/取消 key が **この frame に
-                // 来ていない** ときだけ次フレーム guard を立てる (batched なら false)。
-                state.composing_last_frame = ime_activity && !composition_key_this_frame;
-                // displayed_text も typing 後の値に更新 (描画 / IME / committed_text 用)
-                displayed_text = working;
-                if let Some(s) = clipboard_write {
-                    self.set_clipboard_text(s);
-                }
-            } else {
-                // (review) guard は「次に割れて届く 1 frame」 限定。 無入力 frame で
-                // 必ず false に落とす — 落とさないと、 Enter を伴わない IME 確定
-                // (マウス候補クリック / 自動確定) の後、 何秒後でも最初の submit
-                // Enter / Esc が 1 回無視される。
-                let state: &mut TextInputState = self.widget_state(wid);
-                state.composing_last_frame = false;
-            }
-        }
-        if escape_pressed || (committed && style.blur_on_enter) {
+        if keys.escaped || (keys.committed && style.blur_on_enter) {
             self.clear_focus_if_focused(wid);
         }
         // 次フレームの gained_focus / `lost_focus_elsewhere` の基準 = この呼び出しの終わりに focus を持っているか。
         // Esc と自分で検知した blur はここで落ちるので、 次フレームに 2 度目の合図を出さない。
         self.widget_state::<TextInputState>(wid).last_focused = self.is_focused(wid);
 
-        // 描画用 cursor + anchor + preedit を state から取り出す。
-        // M14 Phase 59: cursor / anchor の clamp は displayed_text (= focus 中 buffer_text、
-        // 非 focus 中 text 引数) の長さに対して行う。
-        let (cursor_byte_for_draw, anchor_byte_for_draw, preedit_for_draw) = {
-            let state: &mut TextInputState = self.widget_state(wid);
-            (
-                state.cursor_byte.min(displayed_text.len()),
-                state.anchor_byte.min(displayed_text.len()),
-                state.preedit.clone(),
-            )
-        };
-
-        // 横スクロール: cursor が欄の内側に収まるよう最小限だけずらす (= OS / ブラウザの
-        // 1 行入力欄と同じ規則)。 非 focus では 0 に戻して先頭を見せる。 テキストは rect で
-        // clip されるので、 これが無いと欄より長い入力が「打っているのに見えない」 になる
-        // (piano_roll の note 幅 lyric 欄 / mixer strip の 30px pan 欄)。
-        //
-        // **非 focus では一切 measure しない**: text_input は picker の検索欄のように
-        // 「常に描かれているが focus されていない」 使い方が普通で、 そこで毎フレーム
-        // shape を走らせるのは無駄 (scroll は focus 中の cursor 追従にしか要らない)。
-        let scroll_x = if was_focused {
-            let preedit_w = self.measure_text(&preedit_for_draw, style.font_size);
-            let caret_rel = self.measure_text(
-                displayed_text.get(..cursor_byte_for_draw).unwrap_or(""),
-                style.font_size,
-            ) + preedit_w;
-            let total_w = self.measure_text(&displayed_text, style.font_size) + preedit_w;
-            let visible_w = (rect.w - style.pad_x * 2.0).max(1.0);
-            let state: &mut TextInputState = self.widget_state(wid);
-            let mut sx = state.scroll_x;
-            if caret_rel < sx {
-                sx = caret_rel;
-            } else if caret_rel > sx + visible_w {
-                sx = caret_rel - visible_w;
-            }
-            // 末尾を消した後に空白だけが見えている状態を作らない。
-            state.scroll_x = sx.clamp(0.0, (total_w - visible_w).max(0.0));
-            state.scroll_x
-        } else {
-            let state: &mut TextInputState = self.widget_state(wid);
-            state.scroll_x = 0.0;
-            0.0
-        };
-
-        // 描画。M4 Phase 11: with_widget_node で input_hash キャッシュ。
-        // text / cursor / anchor / preedit / focused が同じなら描画スキップ可。
-        let input_hash = hash_inputs((
-            b"text_input",
-            rect.x.to_bits(),
-            rect.y.to_bits(),
-            rect.w.to_bits(),
-            rect.h.to_bits(),
-            displayed_text.as_str(),
-            cursor_byte_for_draw as u64,
-            anchor_byte_for_draw as u64,
-            preedit_for_draw.as_str(),
-            was_focused,
-            // tuple の Hash impl は 12 要素までなので、 タイポグラフィ系はまとめて畳む。
-            (style.font_size.to_bits(), style.pad_x.to_bits(), scroll_x.to_bits()),
-        ));
-        let preedit_str = preedit_for_draw.clone();
-        let displayed_for_draw = displayed_text.clone();
-        let style_copy = *style;
-        self.with_widget_node(wid, input_hash, |ui| {
-            draw_text_input(
-                ui,
-                rect,
-                &displayed_for_draw,
-                was_focused,
-                cursor_byte_for_draw,
-                anchor_byte_for_draw,
-                &preedit_str,
-                style_copy,
-                scroll_x,
-            );
-        });
-
-        // フォーカス中なら IME 候補ウィンドウ位置を要求する (cursor 直下)。
         if was_focused {
-            let pad_x = style.pad_x;
-            let font_size = style.font_size;
-            let prefix = displayed_text.get(..cursor_byte_for_draw).unwrap_or("");
-            let cursor_x = rect.x + pad_x - scroll_x
-                + self.measure_text(prefix, font_size)
-                + self.measure_text(&preedit_for_draw, font_size);
-            // 描画側 (`draw_text_input`) と同じ caret 幾何 (= 行の高さを rect 中央に置く)。
-            let caret = caret_rect(rect, *style, cursor_x);
-            self.request_ime(caret);
-            // M15: text store (TSF) に text + selection + caret を publish。rtry のまぜ書き
-            // GetText / MS-IME 再変換がアプリのテキストを読めるようにする。preedit 中は selection
-            // を collapse 済みなので displayed の cursor/anchor をそのまま渡す。
-            // E1 (r.md #8): 各文字境界の (x, byte) を測って publish。GetACPFromPoint の
-            // 逆 hit-test (点→ACP、MS-IME マウス再変換) に使う。caret_x と同じ
-            // `rect.x + pad_x + 累積幅` 座標系。1 文字ずつ累積するので kerning は無視するが
-            // (O(n)、focused field のみ)、再変換の単語選択には十分。
-            let char_boundaries = {
-                let mut bounds = Vec::with_capacity(displayed_text.len() + 1);
-                let mut x = rect.x + pad_x - scroll_x;
-                let mut byte = 0usize;
-                bounds.push((x, byte));
-                let mut buf = [0u8; 4];
-                for c in displayed_text.chars() {
-                    x += self.measure_text(c.encode_utf8(&mut buf), font_size);
-                    byte += c.len_utf8();
-                    bounds.push((x, byte));
-                }
-                bounds
-            };
-            self.publish_text_document(
-                &displayed_text,
-                anchor_byte_for_draw,
-                cursor_byte_for_draw,
-                caret,
-                char_boundaries,
-            );
-            // M8 Phase 30: typing 中フラグを立てて、修飾なし shortcut の global 発動を抑制可能に。
-            self.set_typing_focus(true);
+            self.text_input_show_focused(wid, rect, text, style);
+        } else {
+            // focus の無い欄は毎フレーム描かれるので、測りも複製もしない。
+            self.widget_state::<TextInputState>(wid).scroll_x = 0.0;
+            self.text_input_draw(wid, rect, style, Shown { text, ..Shown::default() });
         }
 
-        // commit frame では「確定時点の working buffer の最終値」を返す。 Enter (committed) と
-        // blur (外 click, blurred) は両方 was_focused=true で入力処理を通している (上記 #112) ため、
-        // displayed_text は typing / batched IME を反映した buffer。 そのまま返せばよい。
-        // 外で失った focus は既に focus が無い (displayed_text は `text` 引数) ので、 前フレームまでの buffer を返す。
-        let committed_text = (committed || blurred)
-            .then(|| displayed_text.clone())
-            .or_else(|| lost_focus_elsewhere.then(|| self.widget_state::<TextInputState>(wid).buffer_text.clone()));
-
-        if let Some(t) = new_text {
-            let edit = on_change(t);
+        // 確定時点の文。 Enter / 外 click / 外で失った focus のどれも、正本は編集モデル (typing と、同じフレームに
+        // 届いた IME の確定を反映済み)。
+        let state: &mut TextInputState = self.widget_state(wid);
+        let committed_text =
+            (keys.committed || blurred || lost_focus_elsewhere).then(|| state.editor.text().to_string());
+        if keys.changed {
+            let edit = on_change(state.editor.text().to_string());
             self.push_edit(edit);
         }
 
         TextInputResponse {
             focused: was_focused,
-            committed,
+            committed: keys.committed,
             committed_text,
             blurred: blurred || lost_focus_elsewhere,
-            nav_up,
-            nav_down,
-            typed,
+            nav_up: keys.nav_up,
+            nav_down: keys.nav_down,
+            typed: keys.typed,
         }
+    }
+
+    /// focus 中の欄を描き、IME と OS の text store に位置と文を伝える。
+    fn text_input_show_focused(&mut self, wid: WidgetId, rect: Rect, text: &str, style: &TextInputStyle) {
+        self.text_input_layout(wid, text, true, style.font_size);
+        let visible_w = style.visible_w(rect);
+        let state: &mut TextInputState = self.widget_state(wid);
+        // 描く間だけ借り出す (下で戻す)。
+        let layout = std::mem::take(&mut state.layout);
+        let (anchor, cursor) = (state.editor.anchor(), state.editor.cursor());
+        let preedit_len = state.preedit.len();
+        let caret_x = layout.x_of(cursor + preedit_len);
+
+        // 横スクロール: cursor が欄の内側に収まるよう最小限だけずらす (= OS / ブラウザの 1 行入力欄と同じ規則)。
+        // テキストは rect で clip するので、これが無いと欄より長い入力が「打っているのに見えない」になる。
+        // 末尾を消した後に空白だけが見えている状態も作らない。
+        let shifted = if caret_x < state.scroll_x { caret_x } else { state.scroll_x.max(caret_x - visible_w) };
+        let scroll_x = shifted.clamp(0.0, (layout.width() - visible_w).max(0.0));
+        state.scroll_x = scroll_x;
+
+        let (lo, hi) = state.editor.selection();
+        let doc_text = state.editor.text().to_string();
+        let shown = Shown {
+            text: &layout.text,
+            focused: true,
+            scroll_x,
+            caret_x,
+            selection: if preedit_len == 0 { ordered(layout.x_of(lo), layout.x_of(hi)) } else { (0.0, 0.0) },
+            preedit: if preedit_len == 0 { (0.0, 0.0) } else { ordered(layout.x_of(cursor), caret_x) },
+        };
+        self.text_input_draw(wid, rect, style, shown);
+
+        // IME 候補ウィンドウの位置 (cursor 直下)。描画側と同じ caret 幾何。
+        let origin = rect.x + style.pad_x - scroll_x;
+        let caret = caret_rect(rect, *style, origin + caret_x);
+        self.request_ime(caret);
+        // M15: text store (TSF) に text + selection + caret を publish。rtry のまぜ書き GetText / MS-IME 再変換が
+        // アプリのテキストを読めるようにする。各境目の x は GetACPFromPoint の逆 hit-test (点→ACP) に使う (E1 / r.md #8)。
+        // 変換中の文字は文に入っていないので、境目からも外して後ろを詰める。
+        let boundaries = layout
+            .stops
+            .iter()
+            .filter(|&&(b, _)| preedit_len == 0 || b <= cursor || b > cursor + preedit_len)
+            .map(|&(b, x)| (origin + x, if b <= cursor { b } else { b - preedit_len }))
+            .collect();
+        self.publish_text_document(doc_text, anchor, cursor, caret, boundaries);
+        // M8 Phase 30: typing 中フラグを立てて、修飾なし shortcut の global 発動を抑制可能に。
+        self.set_typing_focus(true);
+        let state: &mut TextInputState = self.widget_state(wid);
+        state.layout = layout;
+        if style.undo_to_app_until_edited && preedit_len == 0 && state.editor.is_untouched() {
+            self.pass_undo_to_app();
+        }
+    }
+
+    /// 見た目が前フレームと同じなら描画を再利用する (M4 Phase 11 の `with_widget_node`)。
+    fn text_input_draw(&mut self, wid: WidgetId, rect: Rect, style: &TextInputStyle, shown: Shown<'_>) {
+        let input_hash = hash_inputs((
+            b"text_input",
+            [rect.x, rect.y, rect.w, rect.h, style.font_size, style.pad_x].map(f32::to_bits),
+            shown.text,
+            shown.focused,
+            [shown.scroll_x, shown.caret_x].map(f32::to_bits),
+            [shown.selection.0, shown.selection.1, shown.preedit.0, shown.preedit.1].map(f32::to_bits),
+        ));
+        self.with_widget_node(wid, input_hash, |ui| draw_text_input(ui, rect, *style, shown));
     }
 
     /// 自分の知らないところで失った focus か: 前フレームの終わりに持っていたのに、 今は持っていない
@@ -901,62 +452,47 @@ fn caret_rect(rect: Rect, style: TextInputStyle, cursor_x: f32) -> Rect {
     Rect { x: cursor_x, y: rect.y + (rect.h - h) * 0.5, w: 1.0, h }
 }
 
-// text / focus / cursor / anchor / preedit / style / scroll は各々独立した描画入力で、
-// struct にまとめても呼び出しが 1 段深くなるだけ (`draw_scrubable_number` と同じ判断)。
-#[allow(clippy::too_many_arguments)]
-fn draw_text_input<M: ?Sized + 'static>(
-    ui: &mut Ui<'_, M>,
-    rect: Rect,
-    text: &str,
+/// 欄の中に見せるもの。x は文の先頭からの px (描くときに余白と横スクロールを足す)。
+#[derive(Debug, Clone, Copy, Default)]
+struct Shown<'t> {
+    text: &'t str,
     focused: bool,
-    cursor_byte: usize,
-    anchor_byte: usize,
-    preedit: &str,
-    style: TextInputStyle,
     scroll_x: f32,
-) {
+    caret_x: f32,
+    /// 選択範囲の左右の端 (等しければ選択なし)。
+    selection: (f32, f32),
+    /// 変換中の文字の左右の端 (等しければ変換中でない)。
+    preedit: (f32, f32),
+}
+
+/// 左右の順にした 2 つの x (右から左へ書く字では、文の後ろの方が左に来る)。
+fn ordered(a: f32, b: f32) -> (f32, f32) {
+    (a.min(b), a.max(b))
+}
+
+fn draw_text_input<M: ?Sized + 'static>(ui: &mut Ui<'_, M>, rect: Rect, style: TextInputStyle, shown: Shown<'_>) {
     // 背景。 palette の寿命は host の `'a` なので、 以下の `ui.push_*` (= `&mut`) と衝突しない。
     let p = ui.palette();
-    let bg_fill = p.inset_bg;
-    let border = if focused { p.border_focus } else { p.border };
+    let border = if shown.focused { p.border_focus } else { p.border };
     ui.push_rect(RectCommand {
         rect,
-        fill: bg_fill,
+        fill: p.inset_bg,
         border,
         border_width: 1.5,
         radius: [3.0; 4],
         clip_rect: None,
     });
 
-    // テキスト + preedit。preedit は cursor 位置に挿入して表示する。
-    let pad_x = style.pad_x;
-    let font_size = style.font_size;
     let line_h = style.line_height();
     // 横スクロール分だけ内容を左へ。 rect で clip するので欄の外へは出ない。
-    let tx = rect.x + pad_x - scroll_x;
+    let tx = rect.x + style.pad_x - shown.scroll_x;
     let ty = rect.y + (rect.h - line_h) * 0.5;
 
-    // M14 Phase 58: prefix / preedit の x advance を **glyphon と同じ shape** で実測。
-    // 旧 `approx_text_width` (ASCII 7px / CJK 14px の固定概算) は proportional system font
-    // の "m" (~11px) や "i" (~4px) で実 advance と大きくずれていた。
-    let prefix = text.get(..cursor_byte).unwrap_or("");
-    let suffix = text.get(cursor_byte..).unwrap_or("");
-    let prefix_w = ui.measure_text(prefix, font_size);
-    let preedit_w = ui.measure_text(preedit, font_size);
-
-    // M14 Phase 57: 選択範囲の半透明矩形 (背景の上、テキストの下に積む)。
-    // preedit 中は selection は collapse 済みなので考慮不要。focus 喪失時は描画しない。
-    let sel_lo = cursor_byte.min(anchor_byte);
-    let sel_hi = cursor_byte.max(anchor_byte);
-    if focused && sel_lo != sel_hi && preedit.is_empty() {
-        let lo_str = text.get(..sel_lo).unwrap_or("");
-        let hi_str = text.get(..sel_hi).unwrap_or("");
-        let sel_lo_w = ui.measure_text(lo_str, font_size);
-        let sel_hi_w = ui.measure_text(hi_str, font_size);
-        let sel_x = tx + sel_lo_w;
-        let sel_w = sel_hi_w - sel_lo_w;
+    // 選択範囲の半透明矩形 (背景の上、テキストの下に積む)。
+    let (sel_lo, sel_hi) = shown.selection;
+    if sel_hi > sel_lo {
         ui.push_rect(RectCommand {
-            rect: Rect { x: sel_x, y: ty, w: sel_w, h: line_h },
+            rect: Rect { x: tx + sel_lo, y: ty, w: sel_hi - sel_lo, h: line_h },
             fill: p.accent.with_alpha(0.45),
             border: Color::TRANSPARENT,
             border_width: 0.0,
@@ -965,68 +501,38 @@ fn draw_text_input<M: ?Sized + 'static>(
         });
     }
 
-    // テキスト全体 (prefix + preedit + suffix) を 1 つの GlyphArea で描画する。
-    // glyphon の自動レイアウトに任せれば、フォントの実 advance に基づいて正確に並ぶ
-    // (proportional でも monospace でも OK)。preedit の色分けは GlyphArea が単色なので
-    // 諦め、代わりに下線で区別する。
-    let combined = if preedit.is_empty() {
-        text.to_string()
-    } else {
-        let mut s = String::with_capacity(text.len() + preedit.len());
-        s.push_str(prefix);
-        s.push_str(preedit);
-        s.push_str(suffix);
-        s
-    };
-    if !combined.is_empty() {
+    // 変換中の文字も含めた全体を 1 つの GlyphArea で描く (glyphon が実 advance で並べる)。GlyphArea は単色なので、
+    // 変換中の文字は色でなく下線で区別する。
+    if !shown.text.is_empty() {
         ui.push_text(GlyphArea {
-            text: combined.into(),
+            text: shown.text.into(),
             left: tx,
             top: ty,
-            font_size,
+            font_size: style.font_size,
             line_height: line_h,
             color: p.text,
-            // 欄に収まらない長さを打ったとき、 グリフを欄の外へ流さない (この widget は
-            // 横スクロールを持たないので溢れた分は見えなくなる)。 mixer strip のような
-            // 狭い欄では、 溢れたグリフが隣の strip の上に重なって描かれてしまう。
+            // 欄に収まらないグリフを隣の widget の上に流さない (mixer strip のような狭い欄)。
             clip_rect: Some(rect),
             ..GlyphArea::default()
         });
     }
 
-    // preedit の下線 (位置は実 measure)。 縦位置は **テキスト行の下端** に置く
-    // (旧 `rect.h - 4.0` は font 14 / 高さ 28px の欄前提で、 font を下げると
-    // 下線が文字の上に重なる)。
-    if !preedit.is_empty() {
-        let pre_x = tx + prefix_w;
-        let underline_y = (ty + line_h - 1.0).min(rect.y + rect.h - 1.0);
+    let mut line = |a: [f32; 2], b: [f32; 2], color: Color| {
         ui.push_lines(LineBatch {
-            segments: vec![LineSegment {
-                a: [pre_x, underline_y],
-                b: [pre_x + preedit_w, underline_y],
-                // IME composition (preedit) 専用の下線マーカー。 警告色でも選択色でもない
-                // composition affordance なので、 専用トークンを持つ (r.md #48)。
-                color: p.ime_preedit_underline,
-            }]
-            .into(),
+            segments: vec![LineSegment { a, b, color }].into(),
             line_width_px: 1.5,
             clip_rect: Some(rect),
         });
+    };
+    // 変換中の下線 (IME 専用の色。r.md #48)。 縦位置は **テキスト行の下端** (font を下げても文字に重ならない)。
+    let (pre_lo, pre_hi) = shown.preedit;
+    if pre_hi > pre_lo {
+        let y = (ty + line_h - 1.0).min(rect.y + rect.h - 1.0);
+        line([tx + pre_lo, y], [tx + pre_hi, y], p.ime_preedit_underline);
     }
-
-    // カーソル (フォーカス中のみ、preedit があれば末尾)。
-    if focused {
-        let caret = caret_rect(rect, style, tx + prefix_w + preedit_w);
-        ui.push_lines(LineBatch {
-            segments: vec![LineSegment {
-                a: [caret.x, caret.y],
-                b: [caret.x, caret.y + caret.h],
-                color: p.text,
-            }]
-            .into(),
-            line_width_px: 1.5,
-            clip_rect: Some(rect),
-        });
+    if shown.focused {
+        let caret = caret_rect(rect, style, tx + shown.caret_x);
+        line([caret.x, caret.y], [caret.x, caret.y + caret.h], p.text);
     }
 }
 
@@ -1313,7 +819,7 @@ mod tests {
     use daw_ui_platform::{ElementState, KeyEvent, Modifiers, PhysicalKey};
 
     use crate::clipboard::ClipboardProvider;
-    use crate::input::PointerFrame;
+    use crate::input::{ImeEvent, PointerFrame};
 
     /// テスト用 clipboard provider (Arc<Mutex<...>> で内容を共有して assertion で確認できる)。
     struct MemClipboard {
@@ -1503,7 +1009,7 @@ mod tests {
         scene.clear();
 
         // Frame 3: Ctrl+A → 全選択 (typing-only shortcut なので keyboard_events に残り、
-        // text_input が take_typing_shortcut("select_all") で受ける)。
+        // text_input に届く)。
         let ctrl = Modifiers { ctrl: true, ..Modifiers::empty() };
         let _ = run_input_frame(
             &mut host,
@@ -1841,7 +1347,6 @@ mod tests {
     /// 置換する。selection (focus で全選択) ではなく `[3..12]` を狙って置換できることを確認。
     #[test]
     fn replace_range_rewrites_arbitrary_range_for_mazegaki() {
-        use crate::input::ImeEvent;
 
         let mut host: UiHost<()> = UiHost::no_redraw();
         let mut scene = Scene::new();
@@ -1872,7 +1377,6 @@ mod tests {
     /// `ReplaceRange` の境界 clamp: 範囲外 byte を渡しても panic せず末尾に丸める。
     #[test]
     fn replace_range_clamps_out_of_range() {
-        use crate::input::ImeEvent;
 
         let mut host: UiHost<()> = UiHost::no_redraw();
         let mut scene = Scene::new();
@@ -1924,7 +1428,6 @@ mod tests {
     /// Commit と Enter が同 frame (batched) → Enter は commit に昇格しない。
     #[test]
     fn ime_commit_enter_same_frame_does_not_commit() {
-        use crate::input::ImeEvent;
 
         let mut host: UiHost<()> = UiHost::no_redraw();
         let mut scene = Scene::new();
@@ -1946,7 +1449,6 @@ mod tests {
     /// Commit と Enter が別 frame に割れても (frame 跨ぎ guard) → Enter は commit しない。
     #[test]
     fn ime_commit_then_split_enter_does_not_commit() {
-        use crate::input::ImeEvent;
 
         let mut host: UiHost<()> = UiHost::no_redraw();
         let mut scene = Scene::new();
@@ -1976,7 +1478,6 @@ mod tests {
     /// (daw_01 提案の単純 1-frame bool だと誤抑制する箇所を refine で回避していることの検証)。
     #[test]
     fn deliberate_enter_after_batched_commit_commits() {
-        use crate::input::ImeEvent;
 
         let mut host: UiHost<()> = UiHost::no_redraw();
         let mut scene = Scene::new();
@@ -2095,7 +1596,6 @@ mod tests {
     /// skip すると確定文字が buffer に取り込まれず空/古いまま commit される regression を防ぐ。
     #[test]
     fn batched_ime_commit_with_click_outside_commits_confirmed_text() {
-        use crate::input::ImeEvent;
 
         let mut host: UiHost<()> = UiHost::no_redraw();
         let mut scene = Scene::new();
@@ -2231,5 +1731,283 @@ mod tests {
         scene.clear();
         let shown = resp_after(&mut host, &mut scene, screen, true, false, FrameInput::default());
         assert!(!shown.blurred, "前フレームに描かれていなければ blurred=false");
+    }
+
+    // ============================================================================
+    // 一般的な入力欄の編集操作 (元に戻す / 単語ごと / トリプルクリック / 端のドラッグ / 貼り付け)
+    // ============================================================================
+
+    /// 1 つの欄を実際の使い方どおりに回す。確定するまで model に書かない欄 (`text` は変わらない)。
+    struct Field {
+        host: UiHost<()>,
+        scene: Scene,
+        clipboard: Arc<Mutex<Option<String>>>,
+        rect: Rect,
+        style: TextInputStyle,
+        initial: String,
+        /// 直近の `on_change` に渡った文。
+        text: String,
+        /// 欄が消費せず、アプリの shortcut として届いたもの。
+        leaked: Vec<&'static str>,
+    }
+
+    const CTRL: Modifiers = Modifiers { ctrl: true, shift: false, alt: false, logo: false };
+    const SHIFT: Modifiers = Modifiers { ctrl: false, shift: true, alt: false, logo: false };
+    const CTRL_SHIFT: Modifiers = Modifiers { ctrl: true, shift: true, alt: false, logo: false };
+
+    impl Field {
+        /// focus を取り、カーソルを文の末尾に置いた欄 (選択なし)。
+        fn new(initial: &str) -> Self {
+            let clipboard: Arc<Mutex<Option<String>>> = Arc::default();
+            let host = UiHost::no_redraw().with_clipboard(MemClipboard { text: clipboard.clone() });
+            let rect = Rect { x: 10.0, y: 10.0, w: 200.0, h: 28.0 };
+            let mut f = Self { host, scene: Scene::new(), clipboard, rect, style: TextInputStyle { select_all_on_focus: false, ..TextInputStyle::default() }, initial: initial.into(), text: initial.into(), leaked: Vec::new() };
+            f.frame(FrameInput::default());
+            f.key(PhysicalKey::End, Modifiers::default());
+            f
+        }
+
+        fn frame(&mut self, input: FrameInput) {
+            self.scene.clear();
+            let style = self.style;
+            let changed: Arc<Mutex<Option<String>>> = Arc::default();
+            let mut leaked = Vec::new();
+            self.host.frame(&mut (), &mut self.scene, PhysicalSize { width: 800, height: 600 }, input, |(), ui| {
+                let out = changed.clone();
+                ui.text_input_at_focused("f", self.rect, &self.initial, &style, move |new| {
+                    *out.lock().unwrap() = Some(new);
+                    Edit::mutate(|()| {})
+                });
+                leaked.extend(["undo", "redo", "copy", "paste", "cut", "select_all", "delete"].into_iter().filter(|n| ui.take_shortcut(n)));
+            });
+            self.leaked.extend(leaked);
+            if let Some(new) = changed.lock().unwrap().take() {
+                self.text = new;
+            }
+        }
+
+        fn key(&mut self, key: PhysicalKey, mods: Modifiers) {
+            self.frame(frame_with_keys(vec![key_pressed(key)], mods));
+        }
+
+        fn ctrl(&mut self, c: char) {
+            self.key(PhysicalKey::Char(c), CTRL);
+        }
+
+        fn type_str(&mut self, s: &str) {
+            for c in s.chars() {
+                self.frame(frame_with_keys(vec![key_pressed_text(PhysicalKey::Other(0), &c.to_string())], Modifiers::default()));
+            }
+        }
+
+        fn mouse(&mut self, x: f32, press: bool, release: bool) {
+            let pointer = PointerFrame {
+                pos: Some((x, 20.0)),
+                primary_just_pressed: press,
+                primary_just_released: release,
+                primary_pressed: !release,
+                ..Default::default()
+            };
+            self.frame(FrameInput { pointer, ..Default::default() });
+        }
+
+        fn click(&mut self, x: f32) {
+            self.mouse(x, true, true);
+        }
+
+        /// 描かれている文の左端の x (横に送ると小さくなる)。
+        fn text_left(&self) -> f32 {
+            self.scene.iter_glyphs().next().expect("文が描かれている").left
+        }
+
+        /// 選択して残っている文 (コピーして確かめる)。
+        fn selected(&mut self) -> Option<String> {
+            *self.clipboard.lock().unwrap() = None;
+            self.ctrl('C');
+            self.clipboard.lock().unwrap().clone()
+        }
+    }
+
+    #[test]
+    fn ctrl_z_and_ctrl_y_edit_the_field_not_the_document() {
+        let mut f = Field::new("ab");
+        f.type_str("cd ef");
+        f.ctrl('Z');
+        assert_eq!(f.text, "abcd ");
+        f.ctrl('Z');
+        assert_eq!(f.text, "ab");
+        // 戻すものが尽きても、曲の元に戻すには落とさない。
+        f.ctrl('Z');
+        f.ctrl('Y');
+        assert_eq!(f.text, "abcd ");
+        f.key(PhysicalKey::Char('Z'), CTRL_SHIFT);
+        assert_eq!(f.text, "abcd ef");
+        assert!(f.leaked.is_empty(), "{:?}", f.leaked);
+    }
+
+    #[test]
+    fn holding_ctrl_z_repeats() {
+        let mut f = Field::new("");
+        f.type_str("a b c");
+        for repeat in [false, true, true] {
+            let ev = KeyEvent { repeat, ..key_pressed(PhysicalKey::Char('Z')) };
+            f.frame(frame_with_keys(vec![ev], CTRL));
+        }
+        assert_eq!(f.text, "");
+    }
+
+    #[test]
+    fn undo_history_starts_empty_each_time_the_field_gets_focus() {
+        let mut f = Field::new("ab");
+        f.type_str("c");
+        f.key(PhysicalKey::Escape, Modifiers::default());
+        f.click(150.0);
+        f.ctrl('Z');
+        assert_eq!(f.selected(), None);
+        f.type_str("X");
+        assert_eq!(f.text, "abX", "確定しなかった編集も履歴も残らない");
+    }
+
+    #[test]
+    fn ctrl_arrows_and_ctrl_deletes_work_word_by_word() {
+        let mut f = Field::new("foo bar baz");
+        f.key(PhysicalKey::ArrowLeft, CTRL);
+        f.key(PhysicalKey::ArrowLeft, CTRL_SHIFT);
+        assert_eq!(f.selected().as_deref(), Some("bar "));
+        f.key(PhysicalKey::ArrowRight, CTRL);
+        f.key(PhysicalKey::Backspace, CTRL);
+        assert_eq!(f.text, "foo  baz");
+        f.key(PhysicalKey::Home, Modifiers::default());
+        f.key(PhysicalKey::Delete, CTRL);
+        assert_eq!(f.text, "  baz");
+        assert_eq!(f.leaked, [] as [&str; 0]);
+    }
+
+    /// 左の余白を押したままにしても、文が送られて選択が伸びたりしない。
+    #[test]
+    fn holding_in_the_padding_does_not_scroll_or_select() {
+        let mut f = Field::new(&"abc ".repeat(40));
+        f.mouse(13.0, true, false);
+        for _ in 0..20 {
+            f.mouse(13.0, false, false);
+        }
+        f.mouse(13.0, false, true);
+        assert_eq!(f.selected(), None);
+    }
+
+    /// `undo_to_app_until_edited` の欄は、打つまでは Ctrl+Z をアプリへ渡し、打った後は自分で使う。
+    #[test]
+    fn untouched_field_can_hand_undo_to_the_app() {
+        let mut f = Field::new("foo");
+        f.style.undo_to_app_until_edited = true;
+        f.frame(FrameInput::default());
+        f.ctrl('Z');
+        assert_eq!(f.leaked, ["undo"]);
+        // アプリの undo で値が変わったら、打っていない欄はそれを見せる (選択は全体のまま)。
+        f.initial = "bar".into();
+        f.frame(FrameInput::default());
+        assert_eq!(f.selected().as_deref(), Some("bar"));
+        f.key(PhysicalKey::End, Modifiers::default());
+        f.type_str("x");
+        f.ctrl('Z');
+        f.ctrl('Z');
+        assert_eq!((f.text.as_str(), f.leaked.as_slice()), ("bar", ["undo"].as_slice()));
+    }
+
+    #[test]
+    fn triple_click_selects_the_line_and_word_drag_grows_by_words() {
+        let mut f = Field::new("foo bar baz");
+        f.click(20.0);
+        f.click(20.0);
+        assert_eq!(f.selected().as_deref(), Some("foo"));
+        f.click(20.0);
+        assert_eq!(f.selected().as_deref(), Some("foo bar baz"));
+
+        let mut f = Field::new("foo bar baz");
+        let origin = f.rect.x + TextInputStyle::default().pad_x;
+        let char_w = {
+            let mut fonts = daw_ui_renderer::fonts::new_font_system();
+            crate::text_metrics::TextMetrics::new().measure_advance(&mut fonts, "foo bar baz", 14.0) / 11.0
+        };
+        let at = |i: f32| origin + char_w * i;
+        f.click(at(5.0));
+        f.mouse(at(5.0), true, false);
+        f.mouse(at(9.0), false, false);
+        assert_eq!(f.selected().as_deref(), Some("bar baz"), "右へ引くと次の単語まで");
+        f.mouse(at(1.0), false, false);
+        assert_eq!(f.selected().as_deref(), Some("foo bar"), "左へ引いても始めの単語は残る");
+    }
+
+    #[test]
+    fn dragging_past_the_edge_scrolls_until_the_end() {
+        let long = "abcdefghij".repeat(10);
+        let mut f = Field::new(&long);
+        f.key(PhysicalKey::Home, Modifiers::default());
+        let start = f.text_left();
+        f.mouse(20.0, true, false);
+        f.mouse(230.0, false, false);
+        let first = f.text_left();
+        assert!(first < start && start - first <= 18.0, "1 フレームに少しずつ送る: {start} → {first}");
+        // マウスを止めたままでも、フレームが進めば端まで届く。
+        for _ in 0..400 {
+            f.mouse(230.0, false, false);
+        }
+        assert!(f.selected().is_some_and(|s| long.ends_with(&s) && s.len() > 90));
+    }
+
+    #[test]
+    fn paste_keeps_one_line_and_the_old_insert_keys_work() {
+        let mut f = Field::new("x");
+        *f.clipboard.lock().unwrap() = Some("一行目\r\n二行目\t末\n".into());
+        f.ctrl('V');
+        assert_eq!(f.text, "x一行目二行目末");
+        f.ctrl('Z');
+        assert_eq!(f.text, "x", "貼り付けは 1 段で戻る");
+        *f.clipboard.lock().unwrap() = Some("P".into());
+        f.key(PhysicalKey::Insert, SHIFT);
+        assert_eq!(f.text, "xP");
+        f.ctrl('A');
+        f.key(PhysicalKey::Delete, SHIFT);
+        assert_eq!(f.text, "");
+        assert_eq!(f.clipboard.lock().unwrap().as_deref(), Some("xP"));
+    }
+
+    #[test]
+    fn unreadable_clipboard_leaves_the_selection_alone() {
+        let mut f = Field::new("keep");
+        f.ctrl('A');
+        f.ctrl('V');
+        assert_eq!(f.text, "keep");
+        assert_eq!(f.selected().as_deref(), Some("keep"));
+    }
+
+    /// 割り当ての無い Ctrl+1 / Alt+1 は、OS が文字を付けて届けても打ち込みにしない。AltGr (Ctrl+Alt) は文字。
+    #[test]
+    fn command_modified_characters_are_not_typed() {
+        let mut f = Field::new("");
+        let key = || vec![key_pressed_text(PhysicalKey::Digit(1), "1")];
+        f.frame(frame_with_keys(key(), CTRL));
+        f.frame(frame_with_keys(key(), Modifiers { alt: true, ..Modifiers::default() }));
+        assert_eq!(f.text, "");
+        f.frame(frame_with_keys(key(), Modifiers { ctrl: true, alt: true, ..Modifiers::default() }));
+        assert_eq!(f.text, "1");
+    }
+
+    #[test]
+    fn ime_commit_undoes_as_one_step_and_restores_the_selection() {
+        let mut f = Field::new("古い");
+        f.ctrl('A');
+        let ime = |ev| FrameInput { ime: vec![ev], ..FrameInput::default() };
+        // 変換の終わりの合図 (空の preedit) だけでは、選択に触らない。
+        f.frame(ime(ImeEvent::Preedit { text: String::new(), cursor: None }));
+        assert_eq!(f.selected().as_deref(), Some("古い"));
+        f.frame(ime(ImeEvent::Preedit { text: "あた".into(), cursor: None }));
+        f.ctrl('Z');
+        assert_eq!(f.text, "", "変換中は履歴を動かさない");
+        f.frame(ime(ImeEvent::Commit("新しい".into())));
+        assert_eq!(f.text, "新しい");
+        f.ctrl('Z');
+        assert_eq!(f.text, "古い");
+        assert_eq!(f.selected().as_deref(), Some("古い"));
     }
 }

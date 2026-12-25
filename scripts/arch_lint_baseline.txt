@@ -156,10 +156,6 @@ FN-BUDGET | daw_gui/src/view/root.rs::dispatch_shortcuts                        
 # C. プロセス境界の実装 (IPC 受信ループ / オーディオグラフ構築)。
 #    いつ消えるか: **未起票**。
 
-# D. daw-ui (ui/crates) の widget。IME / 選択 / スクロールを 1 関数で抱えている。
-#    いつ消えるか: **未起票**。
-FN-BUDGET | ui/crates/ui/src/widgets/text_input.rs::Ui::text_input_at | 371 | daw-ui core。未起票
-
 # --- FN-NESTING (インデント 6 段) 77 件--------------------------------------
 # 計測値は `最大段数/6 段以上の行数` の 2 成分。**深さが据え置きでも、6 段以上の行が
 # 増えたら新規違反**になる (深さだけを天井にすると、baseline 済みの関数が「深いまま
@@ -270,7 +266,6 @@ FN-NESTING | common/src/project.rs::migrate_legacy_clip_content | 7/3 | モデ�
 #    `if hover` → `if drag` → `for item` → `if 選択` と下がる。examples は
 #    サンプルなので分割の優先度は低いが、同じ閾値で測る (非対称を作らないため)。
 #    いつ消えるか: **未起票**。#76 の完了報告でユーザーへ起票を提案する。
-FN-NESTING | ui/crates/ui/src/widgets/text_input.rs::Ui::text_input_at                              | 9/141 | daw-ui core。未起票
 FN-NESTING | ui/crates/ui/src/widgets/reorderable_list.rs::Ui::reorderable_list_core                | 8/85 | daw-ui core。未起票
 FN-NESTING | ui/crates/examples/mixer/src/main.rs::App::build_ui                                    | 9/91  | daw-ui example。未起票
 FN-NESTING | ui/crates/examples/automation/src/main.rs::App::build_ui                               | 9/9   | daw-ui example。未起票

@@ -1332,6 +1332,7 @@ dependencies = [
  "daw-ui-renderer",
  "taffy",
  "trybuild",
+ "unicode-segmentation",
 ]
 
 [[package]]

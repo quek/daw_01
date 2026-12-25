@@ -166,8 +166,10 @@ pub struct UiHost<M: ?Sized + 'static> {
     /// M14 Phase 57: 前フレームに `Ui::set_typing_focus(true)` が立ったか。立っていた場合、
     /// 今フレーム冒頭の shortcut layer は `ShortcutMap::is_typing_only(name)` な name を
     /// `pending_shortcuts` に積まず `keyboard_events`
-    /// に残し、focused widget が `Ui::take_typing_shortcut(name)` で拾えるようにする。
+    /// に残し、focused widget へ届くようにする。
     last_typing_focus: bool,
+    /// 前フレームに [`Ui::pass_undo_to_app`] が呼ばれたか (立っていれば undo / redo は入力中でもアプリへ届く)。
+    last_undo_to_app: bool,
     /// 直近の打鍵が shortcut として消費されたキー。文字キーなら、押しっぱなしの repeat を入力欄へ渡さない
     /// (shortcut が開いた入力欄に、そのキー自身が連打で入るのを防ぐ)。次の打鍵で更新する。
     shortcut_held_key: Option<PhysicalKey>,
@@ -272,6 +274,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             ),
             secondary_press_pos: None,
             last_typing_focus: false,
+            last_undo_to_app: false,
             shortcut_held_key: None,
             injected_shortcuts: Vec::new(),
             text_metrics: TextMetrics::new(),
@@ -667,11 +670,11 @@ impl<M: ?Sized + 'static> UiHost<M> {
         // `shortcut_map.matches` で走査、マッチした events を取り除いて name を
         // `pending_shortcuts` に積む。**前フレームに `set_typing_focus(true)` が立って
         // いれば**、`ShortcutMap::is_typing_only(name)` な name は global 消費を抑制し、
-        // `keyboard_events` に残して focused widget が `take_typing_shortcut(name)` で拾える
-        // ようにする。
+        // `keyboard_events` に残して focused widget へ届く。
         // text_input が後で `take_keyboard_events_if_focused` で取るのは shortcut 後の残り。
         let modifiers = pointer.modifiers;
         let typing_lock = self.last_typing_focus;
+        let undo_to_app = self.last_undo_to_app;
         // resource monitor (r.md #3): keyboard 遮断は capture_keyboard も要求する
         // (= overlay panel は pointer だけ mask、 Space 等の shortcut は background に通す)。
         let modal_capturing_keyboard = self.open_popups.values().any(PopupOpenState::is_dialog);
@@ -684,9 +687,6 @@ impl<M: ?Sized + 'static> UiHost<M> {
         // 解決は済んでいるので typing 調停は通さない (OS フォーカスが daw_gui の外にある間に
         // 押されたキーなので、 こちらのテキスト欄は入力対象ではない)。
         let mut pending_shortcuts: Vec<&'static str> = std::mem::take(&mut self.injected_shortcuts);
-        // typing 中に keyboard_events に残された paste shortcut があれば clipboard を read する
-        // (text_input が `take_typing_shortcut("paste")` で受け取る前に provider から取り出す)。
-        let mut typing_paste_pending = false;
         keyboard_events.retain(|ev| {
             let matched = self.shortcut_map.matches(ev, modifiers);
             if matches!(ev.state, daw_ui_platform::ElementState::Pressed) {
@@ -721,10 +721,8 @@ impl<M: ?Sized + 'static> UiHost<M> {
                 ) && !modifiers.ctrl
                     && !modifiers.alt
                     && !modifiers.logo;
-                if typing_lock && (self.shortcut_map.is_typing_only(name) || bare_char_key) {
-                    if name == "paste" {
-                        typing_paste_pending = true;
-                    }
+                let undo_for_app = undo_to_app && matches!(name, "undo" | "redo");
+                if typing_lock && !undo_for_app && (self.shortcut_map.is_typing_only(name) || bare_char_key) {
                     true
                 } else {
                     pending_shortcuts.push(name);
@@ -736,11 +734,10 @@ impl<M: ?Sized + 'static> UiHost<M> {
             }
         });
 
-        // M8 Phase 31 / M14 Phase 57: clipboard paste — paste shortcut が global / typing どちらの
-        // 経路にあっても provider から read しておく。1 フレーム内で paste と他の shortcut が
-        // 同時に発生しても、paste の取り出しは 1 度限り。
+        // M8 Phase 31: paste shortcut が global に発火したら provider から read しておく。1 フレーム内で paste と他の
+        // shortcut が同時に発生しても、paste の取り出しは 1 度限り。入力中の paste は欄が自分で読む。
         let pending_clipboard_paste: Option<String> =
-            if pending_shortcuts.contains(&"paste") || typing_paste_pending {
+            if pending_shortcuts.contains(&"paste") {
                 self.clipboard.as_mut().and_then(|c| c.get_text())
             } else {
                 None
@@ -758,6 +755,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
         let crate::double_click::DoubleClicks {
             press: mut pending_double_click_press,
             release: mut pending_double_click,
+            triple_press: pending_triple_click_press,
         } = self.double_click.update(&pointer);
 
         // daw_01 r.md #35: 右ボタンの **click (= context menu)** と **drag** の分離。
@@ -786,6 +784,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
         self.seen_widgets.clear();
         let mut redraw_requested = false;
         let mut typing_focus = false;
+        let mut undo_to_app = false;
         let mut focus_order: Vec<(WidgetId, Rect)> = Vec::new();
 
         // M14 Phase 94 (daw_01 #065): 「真のモーダル」。`capture_input == true` な modal popup が
@@ -839,6 +838,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             file_hover,
             pending_shortcuts: &mut pending_shortcuts,
             typing_focus: &mut typing_focus,
+            undo_to_app: &mut undo_to_app,
             text_metrics: &mut self.text_metrics,
             font_system,
             shortcut_map: &self.shortcut_map,
@@ -853,6 +853,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             last_frame_stats: self.last_frame_stats,
             pending_double_click: &mut pending_double_click,
             pending_double_click_press: &mut pending_double_click_press,
+            pending_triple_click_press,
             pending_secondary_click: &mut pending_secondary_click,
             drag_payload: &mut self.drag_payload,
             pointer_claims: &mut self.pointer_claims,
@@ -925,6 +926,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
         // M14 Phase 57: 次フレームの shortcut layer (typing-only shortcut の global 抑制)
         // のために、今フレームに `Ui::set_typing_focus(true)` が立ったかを記録。
         self.last_typing_focus = typing_focus;
+        self.last_undo_to_app = undo_to_app;
         // ui が drop して scene の borrow が外れた後で、popup buffer を Scene の popup pass 用
         // フィールドに移す (renderer は base pass の後に popup pass で再描画する設計、
         // pipeline 順 rect→line→glyph 起因の z-order 問題を解消)。
@@ -1074,6 +1076,8 @@ pub struct Ui<'a, M: ?Sized + 'static> {
     /// text_input 等が focus 中に呼ぶ。修飾なし shortcut の判定で使う (現状は記録のみ、
     /// shortcut layer 自体は frame 頭で済ませる KISS 設計)。
     pub(crate) typing_focus: &'a mut bool,
+    /// [`Ui::pass_undo_to_app`] の宣言。
+    pub(crate) undo_to_app: &'a mut bool,
     /// M14 Phase 58: text shape による実 advance 計算器 (`Ui::measure_text` 経由でアクセス)。
     pub(crate) text_metrics: &'a mut TextMetrics,
     /// 測定用 FontSystem (frame ごとに注入される)。`Ui::measure_text` が `text_metrics` と
@@ -1117,6 +1121,8 @@ pub struct Ui<'a, M: ?Sized + 'static> {
     /// `take_double_click_press_in_rect(rect)` が rect.contains で 1 度だけ消費する。
     /// release ベースの `pending_double_click` と独立 (押下のまま drag を始める用)。
     pub(crate) pending_double_click_press: &'a mut Option<(f32, f32)>,
+    /// このフレームに成立した、ダブルクリックに続く 3 度目の press の座標 (無ければ `None`)。
+    pub(crate) pending_triple_click_press: Option<(f32, f32)>,
     // ---- daw_01 r.md #35: 右クリック (drag でない) ----
     /// このフレームで「右ボタンを押して動かさずに離した」が判定されていれば press 位置。
     /// `take_secondary_click_in_rect(rect)` が rect.contains で 1 度だけ消費する。
@@ -1690,6 +1696,15 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         }
     }
 
+    /// `rect` 内で発生した「triple-click の 3 度目の press」を 1 度だけ消費する (閾値はダブルクリックと同じ)。
+    /// ダブルクリックを取る API とは独立で、3 度目の press はダブルクリックには数えない。
+    pub fn take_triple_click_press_in_rect(&mut self, rect: Rect) -> Option<(f32, f32)> {
+        if self.pointer_blocked_by_modal_popup() {
+            return None;
+        }
+        self.pending_triple_click_press.take_if(|p| rect.contains(p.0, p.1))
+    }
+
     // ============================================================
     // M14 Phase 63l: caller 側 view 用 rect-based primary press 取得 (daw_01 #026)
     // ============================================================
@@ -1837,41 +1852,10 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         }
     }
 
-    /// M14 Phase 57: typing-only shortcut (前フレームの `set_typing_focus(true)` で global
-    /// 消費が抑制された name) を `keyboard_events` から消費する。focused text widget が
-    /// `Ctrl+A` / `Delete` / `Ctrl+X/C/V` 等を `take_shortcut` ではなくこの API で取り出す。
-    ///
-    /// 一致条件: `shortcut_map.matches(ev, modifiers) == Some(name)` の **最初の Pressed**
-    /// event を `keyboard_events` から remove して true を返す。同じ name を続けて呼ぶと
-    /// 2 度目以降は false (`take_shortcut` と同じ pull モデル)。
-    ///
-    /// `ShortcutMap::is_typing_only(name)` が false な name (例: `undo`) を渡しても false を返す。
-    /// これは「typing-only に分類されない shortcut は global path で `take_shortcut(name)`
-    /// から取るべき」というポリシー強制のため。
-    pub fn take_typing_shortcut(&mut self, name: &'static str) -> bool {
-        // M14 Phase 94 (daw_01 #065): 真のモーダル中は background の text_input を遮断。
-        if self.keyboard_blocked_by_modal() {
-            return false;
-        }
-        if !self.shortcut_map.is_typing_only(name) {
-            return false;
-        }
-        let mods = self.pointer.modifiers;
-        let pos = self.keyboard_events.iter().position(|ev| {
-            matches!(ev.state, daw_ui_platform::ElementState::Pressed)
-                && self.shortcut_map.matches(ev, mods) == Some(name)
-        });
-        if let Some(i) = pos {
-            self.keyboard_events.remove(i);
-            true
-        } else {
-            false
-        }
-    }
-
     /// M14 Phase 58: `text` を `font_size` で shape したときの **末尾までの x advance** を返す。
     /// proportional font (system default の Segoe UI / Helvetica 等) の実 advance に基づくので、
-    /// text_input の cursor / selection の x 位置計算に使うと pixel-accurate。
+    /// ラベルの幅合わせに使う。カーソルを置く場所のように **1 つの文の途中の x がいくつも要る** 所では、部分文字列を
+    /// 何度も測らず `TextMetrics::caret_stops` を使う (文字数の 2 乗の手間になる)。
     /// 空文字列なら 0.0。
     ///
     /// 測る `cosmic_text::FontSystem` は frame ごとに注入される。daw_gui の runner は
@@ -1950,6 +1934,12 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         (Cow::Owned(display), best_w)
     }
 
+    /// 入力中 (`set_typing_focus(true)`) でも、次フレームの undo / redo をアプリへ届ける。まだ何も打っていない欄が
+    /// 毎フレーム宣言する ([`crate::TextInputStyle::undo_to_app_until_edited`])。
+    pub(crate) fn pass_undo_to_app(&mut self) {
+        *self.undo_to_app = true;
+    }
+
     /// text_input 等の typing widget が focus 中に呼ぶ。修飾なし shortcut (Space 等) を
     /// 抑制する目的だが、現状の実装は shortcut layer が frame 頭で済ませているため、
     /// このフラグはまだ参照されていない (M9 で typing_focus を見て修飾なし shortcut を
@@ -2008,8 +1998,9 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     // M8 Phase 31: clipboard
     // ============================================================
 
-    /// このフレームに paste shortcut (Ctrl+V) が triggered されていれば OS clipboard から
-    /// 読み出した text を返す。同フレームに 2 度目の呼び出しは None。
+    /// このフレームに paste shortcut (Ctrl+V) が **global に** 発火していれば OS clipboard から
+    /// 読み出した text を返す。同フレームに 2 度目の呼び出しは None。入力中 (`set_typing_focus(true)`) の Ctrl+V は
+    /// キーのまま focus 中の widget に届くので、ここには来ない (widget が `read_clipboard_text` で読む)。
     /// clipboard provider 未設定時 / clipboard 操作失敗時は None。
     pub fn take_clipboard_paste(&mut self) -> Option<String> {
         // M14 Phase 94 (daw_01 #065): 真のモーダル中は background の paste 取得を遮断。
@@ -2326,7 +2317,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     /// 呼ぶ想定 (last-call-wins、 modal 中の background は遮断)。
     pub fn publish_text_document(
         &mut self,
-        text: &str,
+        text: String,
         anchor_byte: usize,
         cursor_byte: usize,
         caret: Rect,
@@ -2338,7 +2329,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             return;
         }
         self.text_document = Some(TextDocument {
-            text: text.to_string(),
+            text,
             selection: (anchor_byte, cursor_byte),
             caret_rect: RectPx { x: caret.x, y: caret.y, w: caret.w, h: caret.h },
             char_boundaries,

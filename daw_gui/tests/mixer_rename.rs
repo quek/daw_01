@@ -314,3 +314,60 @@ fn 改名中のトラックを消すと改名も終わる() {
     app.handle_event(AppEvent::DeleteTracks(vec![id]));
     assert_eq!(renaming(&app), None);
 }
+
+/// クリップの上に重ねた改名の入力欄を押して引いても、下のクリップは動かない (欄の中の文字を選ぶ操作)。
+/// ダブルクリックも単語を選ぶだけで、クリップのエディタは開かない。
+#[test]
+fn クリップの入力欄の中のマウス操作は下のクリップに届かない() {
+    let mut app = build_app();
+    let mut host = host();
+    app.handle_event(AppEvent::CreateClip { track: 0, start_beat: 0.0 });
+    let track = &app.cur.song_doc.song().tracks[0];
+    let clip = daw_gui::app::ClipKey { track_id: track.id, clip_id: track.clips[0].id };
+    let start = |app: &AppData| app.cur.song_doc.song().tracks[0].clips[0].start_beat;
+    app.handle_event(AppEvent::BeginRename { target: RenameTarget::Clip(clip), surface: RenameSurface::Header });
+    idle(&mut host, &mut app);
+    let scene = run(&mut host, &mut app, PointerFrame::default(), typed("Wq"));
+    let field = scene.iter_glyphs().find(|g| g.text.as_ref() == "Wq").expect("入力欄が出る");
+    let from = (field.left + 4.0, field.top + 6.0);
+    let to = (from.0 + 200.0, from.1);
+    let panels = app.cur.view.panels;
+
+    press(&mut host, &mut app, from);
+    run(&mut host, &mut app, PointerFrame { pos: Some(to), primary_pressed: true, ..PointerFrame::default() }, Vec::new());
+    release(&mut host, &mut app, to);
+    click(&mut host, &mut app, from);
+    click(&mut host, &mut app, from);
+    idle(&mut host, &mut app);
+    assert!(app.cur.peph.inline_rename.is_some(), "改名は続いている");
+    assert_eq!(start(&app), 0.0, "クリップは動かない");
+    assert_eq!(app.cur.view.panels, panels, "エディタは開かない");
+    // 単語が選ばれているので、打つと置き換わる。
+    run(&mut host, &mut app, PointerFrame::default(), typed("New"));
+    run(&mut host, &mut app, PointerFrame::default(), key(PhysicalKey::Enter));
+    idle(&mut host, &mut app);
+    app.handle_event(AppEvent::BeginRename { target: RenameTarget::Clip(clip), surface: RenameSurface::Header });
+    assert_eq!(app.cur.peph.inline_rename.as_ref().map(|r| r.text.as_str()), Some("New"));
+}
+
+/// 改名の入力欄の上に重なったメニューの項目も押せる (欄が項目の pointer を奪わない)。
+#[test]
+fn 入力欄に重なったメニューの項目が押せる() {
+    let mut app = build_app();
+    let mut host = host();
+    let (rects, _) = begin_on_second(&mut host, &mut app);
+    idle(&mut host, &mut app);
+    // 左の strip の名前の右端で開くと、メニューは 2 本目の入力欄の上に掛かる。
+    let (x, y) = name_of(rects[0]);
+    let at = (x + STRIP_WIDTH * 0.5 - 6.0, y - 8.0);
+    run(&mut host, &mut app, PointerFrame { pos: Some(at), secondary_just_pressed: true, ..PointerFrame::default() }, Vec::new());
+    run(&mut host, &mut app, PointerFrame { pos: Some(at), secondary_just_released: true, ..PointerFrame::default() }, Vec::new());
+    let scene = idle(&mut host, &mut app);
+    let field = Rect { x: rects[1].x, y: y - 12.0, w: STRIP_WIDTH, h: 24.0 };
+    let covers = |g: &&daw_ui_renderer::GlyphArea| field.contains(field.x + 20.0, g.top + 4.0);
+    let top = scene.iter_popup_glyphs().find(covers).expect("メニューの項目が入力欄の上に掛かる").top;
+    let pos = (field.x + 20.0, top + 4.0);
+    run(&mut host, &mut app, PointerFrame { pos: Some(pos), ..PointerFrame::default() }, Vec::new());
+    click(&mut host, &mut app, pos);
+    assert_eq!(idle(&mut host, &mut app).iter_popup_glyphs().count(), 0, "項目が click を受けてメニューが閉じる");
+}

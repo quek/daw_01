@@ -208,7 +208,7 @@ impl AppData {
     }
 
     /// 入力欄を今のコード名で出し直す (世代を進めて欄を作り直す)。
-    fn refresh_chord_popup_text(&mut self) {
+    pub(crate) fn refresh_chord_popup_text(&mut self) {
         let Some(id) = self.chord_popup_id() else { return };
         let Some(c) = self.cur.song_doc.song().chord_by_id(id).cloned() else { return };
         let text = self.chord_entry_text(&c.chord, c.start_beat);
