@@ -21,7 +21,7 @@ use clap_sys::events::{
     clap_event_note, clap_input_events, clap_output_events,
 };
 use clap_sys::events::{
-    CLAP_EVENT_DONT_RECORD, CLAP_EVENT_PARAM_GESTURE_BEGIN, CLAP_EVENT_PARAM_GESTURE_END, CLAP_EVENT_PARAM_MOD,
+    CLAP_EVENT_DONT_RECORD, CLAP_EVENT_PARAM_GESTURE_BEGIN, CLAP_EVENT_PARAM_GESTURE_END,
     CLAP_EVENT_PARAM_VALUE, CLAP_EVENT_TRANSPORT, CLAP_TRANSPORT_HAS_BEATS_TIMELINE,
     CLAP_TRANSPORT_HAS_SECONDS_TIMELINE, CLAP_TRANSPORT_HAS_TEMPO,
     CLAP_TRANSPORT_HAS_TIME_SIGNATURE, CLAP_TRANSPORT_IS_LOOP_ACTIVE, CLAP_TRANSPORT_IS_PLAYING,
@@ -50,6 +50,7 @@ use common::protocol::RenderMode;
 
 use crate::audio_thread::as_audio_thread;
 use crate::clap_host::Host;
+use crate::clap_params::{ClapParamFeed, ClapParamMeta, PARAM_EVENTS_CAP};
 use crate::clap_ports::{
     GetExtFn, query_extra_port_channels, query_output_channel_count, query_port_channel_count,
 };
@@ -60,26 +61,8 @@ use crate::plugin_instance::{
 };
 use crate::process_scaffold::{
     self, TransportBlock, alloc_planar, alloc_planar_ports, copy_aux_inputs_planar,
-    copy_input_planar, fold_mod_offset, refresh_ptrs, refresh_ptrs_ports,
+    copy_input_planar, refresh_ptrs, refresh_ptrs_ports,
 };
-
-/// Cached per-param metadata needed on the audio thread to convert a
-/// normalized modulation offset. Built once at load.
-#[derive(Clone, Copy)]
-struct ClapParamMeta {
-    min: f64,
-    max: f64,
-    /// `CLAP_PARAM_IS_MODULATABLE` — eligible for non-destructive `param_mod`.
-    modulatable: bool,
-    /// r.md #117: `CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID` — ノート単位の `param_mod` を受ける。
-    per_note: bool,
-    /// r.md #117: この param 宛の per-note mod が **今の buffer** にあるか (`process_epoch` の値。
-    /// 一致 = ある)。 buffer 頭の 1 pass で立て、 global mod を捨てる判定に使う (event ごとに
-    /// 全 event を走査する O(n²) を避ける)。
-    per_note_epoch: u64,
-    /// r.md #160: `CLAP_PARAM_IS_READONLY` — plugin が出すだけの値 (メーター)。値が動いても中身の変更ではない。
-    readonly: bool,
-}
 
 // ====================================================================
 // Audio half
@@ -112,22 +95,10 @@ pub struct ClapAudioHalf {
     process_output_bufs: Vec<clap_audio_buffer>,
     /// Pre-allocated input note event buffer; filled per call.
     pending_events: Vec<clap_event_note>,
-    /// Pre-allocated input parameter event buffer (absolute values).
-    pending_param_events: Vec<clap_event_param_value>,
-    /// Pre-allocated `CLAP_EVENT_PARAM_MOD` buffer (modulatable params).
-    pending_param_mods: Vec<clap_event_param_mod>,
-    /// Per-param `(min, max, modulatable)` cached at load so process() can
-    /// convert a normalized modulation offset without main-thread calls.
-    param_meta: std::collections::HashMap<u32, ClapParamMeta>,
-    /// r.md #117: `process()` の通し番号 (`ClapParamMeta::per_note_epoch` の比較相手)。 0 始まりで
-    /// 最初の buffer は 1 なので、 初期値 0 の印はどの buffer にも一致しない。
-    process_epoch: u64,
+    /// 入力の param event (automation / 変調)。
+    params: ClapParamFeed,
     /// [`AudioProcessorHalf::set_ara_idle`]。
     ara_idle: bool,
-    /// Last absolute value the host sent per param (base for the
-    /// non-modulatable fold path). Seeded with defaults at load — process()
-    /// only updates existing keys (no RT heap alloc).
-    last_param_value: std::collections::HashMap<u32, f64>,
     /// Pre-allocated time-ascending merge order over the three event
     /// streams (CLAP requires `in_events` sorted by `header.time`).
     event_order: Vec<EventOrderRef>,
@@ -144,115 +115,12 @@ pub struct ClapAudioHalf {
     collected_user_edit: bool,
     /// r.md #160: エディタ窓が開いている間 (`HostCallbacks::editor_session` の写し)。
     editor_session: crate::user_edit::EditorSession,
-    /// r.md #140: プラグインの窓で掴まれている param (出力 event の gesture から立てる)。
-    gestures: process_scaffold::GestureHold,
 }
 
 // SAFETY: the raw plugin pointer is only used for the CLAP audio-thread API
 // (`process`) under the AudioHalf exclusive-access contract; the buffers are
 // plain owned data.
 unsafe impl Send for ClapAudioHalf {}
-
-/// `clap_event_param_value` の header (time だけ違う)。
-fn param_value_header(time: u32) -> clap_event_header {
-    clap_event_header {
-        size: std::mem::size_of::<clap_event_param_value>() as u32,
-        time,
-        space_id: CLAP_CORE_EVENT_SPACE_ID,
-        type_: CLAP_EVENT_PARAM_VALUE,
-        flags: 0,
-    }
-}
-
-impl ClapAudioHalf {
-    /// `ParamEventKind::Mod` 1 件を CLAP の event に変換して積む。 modulatable param には
-    /// 非破壊の `param_mod` (amount = offset·(max−min))、 それ以外は base に畳んだ絶対値。
-    ///
-    /// r.md #117: ノート宛 (`note_id >= 0`) は per-note 対応 param にだけ送る。 対応 param には
-    /// 同 buffer に per-note が 1 件でもあれば global を捨てる (二重掛けしない)。
-    fn push_mod_event(&mut self, ev: &crate::plugin_instance::TimedParamEvent) {
-        let Some(meta) = self.param_meta.get(&ev.param_id).copied() else {
-            return; // unknown param id — nothing to modulate
-        };
-        let per_note = ev.note_id >= 0;
-        // per-note を受けられる param = modulatable かつ per-note 対応。 片方だけ立った矛盾した
-        // flag では global を捨てず、 per-note も送らない (変調が全消えしない)。
-        let per_note_ok = meta.modulatable && meta.per_note;
-        if per_note && !per_note_ok {
-            return;
-        }
-        if !per_note && per_note_ok && meta.per_note_epoch == self.process_epoch {
-            return;
-        }
-        // r.md #140: ユーザーが窓で掴んでいる間は変調を止める。modulatable は amount 0 を送って
-        // 基準値 (= 手で動かしている値) をそのまま鳴らし、それ以外は畳んだ絶対値を書かない。
-        let held = self.gestures.is_held(ev.param_id);
-        if held && !meta.modulatable {
-            return;
-        }
-        let amount = if held { 0.0 } else { ev.value * (meta.max - meta.min) };
-        if meta.modulatable {
-            self.pending_param_mods.push(clap_event_param_mod {
-                header: clap_event_header {
-                    size: std::mem::size_of::<clap_event_param_mod>() as u32,
-                    time: ev.time,
-                    space_id: CLAP_CORE_EVENT_SPACE_ID,
-                    type_: CLAP_EVENT_PARAM_MOD,
-                    flags: 0,
-                },
-                param_id: ev.param_id,
-                cookie: std::ptr::null_mut(),
-                // 宛先は note_id だけで特定する。 key / channel / port は wildcard (`-1`) —
-                // `PER_KEY` / `PER_CHANNEL` 非対応の param に具体値を送る根拠が spec に無い
-                // (events.h: "-1 meaning wildcard")。 note_id は host が振った一意 id なので
-                // これで十分。
-                note_id: ev.note_id,
-                port_index: -1,
-                channel: -1,
-                key: -1,
-                amount,
-            });
-        } else {
-            // No CLAP modulation channel: fold into an absolute value over the
-            // cached base (plain units).
-            let base = self.last_param_value.get(&ev.param_id).copied().unwrap_or(meta.min);
-            let value = fold_mod_offset(base, amount, meta.min, meta.max);
-            self.pending_param_events.push(clap_event_param_value {
-                header: param_value_header(ev.time),
-                param_id: ev.param_id,
-                cookie: std::ptr::null_mut(),
-                note_id: -1,
-                port_index: -1,
-                channel: -1,
-                key: -1,
-                value,
-            });
-        }
-    }
-
-    /// r.md #140: プラグインが今の `process()` で出した param の出力 event (ユーザーが窓のノブを動かした)
-    /// を変調側へ反映する。値は非 modulatable param を畳む基準値になり (でないと次の刻みで「古い基準値 +
-    /// 変調」に戻される)、gesture の間は変調を止める。同じ buffer の中の順序は失われているので
-    /// begin → 値 → end の順に当てる (クリック 1 回で 3 つが同じ buffer に来ても掴みっぱなしにならない)。
-    fn track_plugin_param_edits(&mut self) {
-        for &id in &self.collected_out_param_touches {
-            self.gestures.begin(id);
-        }
-        for &(id, value) in &self.collected_out_param_values {
-            if let Some(slot) = self.last_param_value.get_mut(&id) {
-                *slot = value;
-            }
-        }
-        for &id in &self.collected_out_param_releases {
-            self.gestures.end(id);
-        }
-        // r.md #160: 値を出しただけではユーザーの変更と限らない (内部の変調 / host の書き込みへの反応)。
-        // 窓が開いていて直前に入力があったときだけ数える。atomic の読み書きと `Instant::now()` だけ。
-        if std::mem::take(&mut self.out_value_edited) && self.editor_session.should_report() {
-            self.collected_user_edit = true;
-        }
-    }
-}
 
 impl AudioProcessorHalf for ClapAudioHalf {
     fn process(
@@ -283,42 +151,7 @@ impl AudioProcessorHalf for ClapAudioHalf {
             e.header.time = ev.time;
             self.pending_events.push(e);
         }
-        // Param events → clap_event_param_value / clap_event_param_mod.
-        // `ParamEventKind::Mod` events carry a *normalized* offset: on
-        // modulatable params we emit a non-destructive PARAM_MOD (amount =
-        // offset·(max−min)); non-modulatable params get the offset folded
-        // into an absolute value over the cached base (scaffold helpers).
-        use crate::plugin_instance::ParamEventKind;
-        self.pending_param_events.clear();
-        self.pending_param_mods.clear();
-        // r.md #117: per-note mod が届いた param に今の buffer の印を付ける (1 pass、 確保なし)。
-        // `push_mod_event` はこの印で「global を捨てるか」 を O(1) で判定する。
-        self.process_epoch = self.process_epoch.wrapping_add(1);
-        for ev in param_events.iter().filter(|e| e.kind == ParamEventKind::Mod && e.note_id >= 0) {
-            if let Some(meta) = self.param_meta.get_mut(&ev.param_id) {
-                meta.per_note_epoch = self.process_epoch;
-            }
-        }
-        for ev in param_events {
-            // base は **時刻順に 1 件ずつ**進める (buffer 末の automation 値を
-            // 全刻みの Mod の base に使わない — r.md #89)。
-            process_scaffold::advance_param_base(&mut self.last_param_value, ev);
-            match ev.kind {
-                ParamEventKind::Value => {
-                    self.pending_param_events.push(clap_event_param_value {
-                        header: param_value_header(ev.time),
-                        param_id: ev.param_id,
-                        cookie: std::ptr::null_mut(),
-                        note_id: -1,
-                        port_index: -1,
-                        channel: -1,
-                        key: -1,
-                        value: ev.value,
-                    });
-                }
-                ParamEventKind::Mod => self.push_mod_event(ev),
-            }
-        }
+        self.params.queue(param_events, frames);
         self.collected_out_notes.clear();
 
         // Copy inputs / aux inputs into pre-allocated planar buffers and
@@ -385,14 +218,14 @@ impl AudioProcessorHalf for ClapAudioHalf {
                 idx: idx as u32,
             });
         }
-        for (idx, e) in self.pending_param_events.iter().enumerate() {
+        for (idx, e) in self.params.values.iter().enumerate() {
             self.event_order.push(EventOrderRef {
                 time: e.header.time,
                 stream: EventStream::Param,
                 idx: idx as u32,
             });
         }
-        for (idx, e) in self.pending_param_mods.iter().enumerate() {
+        for (idx, e) in self.params.mods.iter().enumerate() {
             self.event_order.push(EventOrderRef {
                 time: e.header.time,
                 stream: EventStream::ParamMod,
@@ -404,8 +237,8 @@ impl AudioProcessorHalf for ClapAudioHalf {
 
         let event_view = EventListView {
             notes: &self.pending_events,
-            params: &self.pending_param_events,
-            param_mods: &self.pending_param_mods,
+            params: &self.params.values,
+            param_mods: &self.params.mods,
             order: &self.event_order,
         };
         let in_events = clap_input_events {
@@ -421,7 +254,7 @@ impl AudioProcessorHalf for ClapAudioHalf {
             param_touches: std::ptr::from_mut(&mut self.collected_out_param_touches),
             param_values: std::ptr::from_mut(&mut self.collected_out_param_values),
             param_releases: std::ptr::from_mut(&mut self.collected_out_param_releases),
-            param_meta: std::ptr::from_ref(&self.param_meta),
+            param_meta: std::ptr::from_ref(&self.params.meta),
             value_edited: std::ptr::from_mut(&mut self.out_value_edited),
         };
         let out_events = clap_output_events {
@@ -461,7 +294,16 @@ impl AudioProcessorHalf for ClapAudioHalf {
 
         let process = unsafe { (*self.plugin).process }.context("plugin.process is null")?;
         let status = as_audio_thread(|| unsafe { process(self.plugin, &process_ctx) });
-        self.track_plugin_param_edits();
+        self.params.track_plugin_edits(
+            &self.collected_out_param_touches,
+            &self.collected_out_param_values,
+            &self.collected_out_param_releases,
+        );
+        // r.md #160: 値を出しただけではユーザーの変更と限らない (内部の変調 / host の書き込みへの反応)。
+        // 窓が開いていて直前に入力があったときだけ数える。atomic の読み書きと `Instant::now()` だけ。
+        if std::mem::take(&mut self.out_value_edited) && self.editor_session.should_report() {
+            self.collected_user_edit = true;
+        }
         Ok(status)
     }
 
@@ -516,7 +358,7 @@ impl AudioProcessorHalf for ClapAudioHalf {
 
     fn on_activate(&mut self, _sample_rate: f64, max_frames: u32) {
         let mf = max_frames as usize;
-        self.gestures.clear();
+        self.params.gestures.clear();
         (self.input_buffers, self.input_ptrs) = alloc_planar(self.input_channels as usize, mf);
         (self.output_buffers, self.output_ptrs) = alloc_planar(self.output_channels as usize, mf);
         (self.aux_input_buffers, self.aux_input_ptrs) =
@@ -532,6 +374,10 @@ impl AudioProcessorHalf for ClapAudioHalf {
         self.output_ptrs.clear();
         self.aux_output_buffers.clear();
         self.aux_output_ptrs.clear();
+    }
+
+    fn set_param_bases(&mut self, values: &[(u32, f64)]) {
+        self.params.set_bases(values);
     }
 
     fn set_processing(&mut self, on: bool) {
@@ -737,26 +583,20 @@ impl ClapPlugin {
         // thread, before the instance is ever published) so process() never
         // allocates.
         let infos = enumerate_clap_params(plugin_ptr, params_ext);
-        let mut param_meta = std::collections::HashMap::with_capacity(infos.len());
-        let mut last_param_value = std::collections::HashMap::with_capacity(infos.len());
-        for info in &infos {
-            let modulatable =
-                info.flags & common::protocol::plugin_param_flags::MODULATABLE != 0;
-            let per_note =
-                info.flags & common::protocol::plugin_param_flags::MODULATABLE_PER_NOTE_ID != 0;
-            param_meta.insert(
-                info.id,
-                ClapParamMeta {
-                    min: info.min_value,
-                    max: info.max_value,
-                    modulatable,
-                    per_note,
-                    per_note_epoch: 0,
-                    readonly: info.flags & common::protocol::plugin_param_flags::READONLY != 0,
-                },
+        let params = ClapParamFeed::new(infos.iter().map(|info| {
+            use common::protocol::plugin_param_flags as f;
+            let has = |flag| info.flags & flag != 0;
+            let value = clap_param_value(plugin_ptr, params_ext, info.id).unwrap_or(info.default_value);
+            let range = (info.min_value, info.max_value);
+            let meta = ClapParamMeta::new(
+                value,
+                range,
+                has(f::MODULATABLE),
+                has(f::MODULATABLE_PER_NOTE_ID),
+                has(f::READONLY),
             );
-            last_param_value.insert(info.id, info.default_value);
-        }
+            (info.id, meta)
+        }));
 
         // パラアウト port 数 = 1 (main) + aux bus 数 (multi-out のみ)。
         let paraout_port_count = if aux_output_channels.is_empty() {
@@ -786,14 +626,9 @@ impl ClapPlugin {
             // Capacity sized so 64 events from the song plus MIDI FX
             // expansion never allocate on the audio thread.
             pending_events: Vec::with_capacity(256),
-            pending_param_events: Vec::with_capacity(256),
-            // r.md #89: 制御グリッド化で 1 buffer 最大 `MAX_PARAM_MODS` 件届く。
-            pending_param_mods: Vec::with_capacity(common::process_data::MAX_PARAM_MODS),
-            param_meta,
-            process_epoch: 0,
+            params,
             ara_idle: false,
-            last_param_value,
-            event_order: Vec::with_capacity(common::process_data::MAX_RT_EVENT_BUFFER),
+            event_order: Vec::with_capacity(common::process_data::MAX_EVENTS + 2 * PARAM_EVENTS_CAP),
             collected_out_notes: Vec::with_capacity(256),
             collected_out_param_touches: Vec::with_capacity(64),
             collected_out_param_values: Vec::with_capacity(256),
@@ -801,7 +636,6 @@ impl ClapPlugin {
             out_value_edited: false,
             collected_user_edit: false,
             editor_session: host.callbacks.editor_session.clone(),
-            gestures: Default::default(),
         }));
 
         Ok(Some(Self {
@@ -827,6 +661,12 @@ impl ClapPlugin {
             audio,
             _module: module,
         }))
+    }
+
+    /// プラグインが今持っている param の値。
+    #[cfg(test)]
+    pub fn param_now(&self, id: u32) -> Option<f64> {
+        clap_param_value(self.plugin, self.params_ext, id)
     }
 
     /// Loads a plugin in the file. If `target_id` is non-empty, selects that
@@ -1071,6 +911,12 @@ impl LoadedPlugin for ClapPlugin {
         };
         let ok = unsafe { load(self.plugin, &stream) };
         anyhow::ensure!(ok, "plugin_state.load returned false");
+        let values: Vec<(u32, f64)> = enumerate_clap_params(self.plugin, self.params_ext)
+            .iter()
+            .filter_map(|p| Some((p.id, clap_param_value(self.plugin, self.params_ext, p.id)?)))
+            .collect();
+        // SAFETY: state の読み込みは publish 前 (`LoadedPlugin::state_load`)。
+        unsafe { self.audio.get() }.set_param_bases(&values);
         Ok(())
     }
 
@@ -1380,6 +1226,14 @@ impl Drop for ClapPlugin {
 // Param enumeration (free fn — load-time seeding + trait method の SSoT)
 // ====================================================================
 
+/// param の今の値 (plugin-main thread)。
+fn clap_param_value(plugin: *const clap_plugin, params: Option<*const clap_plugin_params>, id: u32) -> Option<f64> {
+    // SAFETY: `params` は plugin の extension (load 時に null を除いてある)。plugin-main thread。
+    let get = unsafe { &*params? }.get_value?;
+    let mut value = 0.0;
+    (unsafe { get(plugin, id, &raw mut value) } && value.is_finite()).then_some(value)
+}
+
 /// Enumerate every parameter the plugin exposes via `clap_plugin_params`.
 /// Called on the plugin-main thread.
 fn enumerate_clap_params(
@@ -1526,8 +1380,8 @@ struct OutEventCollector {
     param_touches: *mut Vec<u32>,
     param_values: *mut Vec<(u32, f64)>,
     param_releases: *mut Vec<u32>,
-    /// r.md #160: 読み取り専用の param を見分ける (`ClapAudioHalf::param_meta`)。
-    param_meta: *const std::collections::HashMap<u32, ClapParamMeta>,
+    /// r.md #160: 読み取り専用の param を見分ける (`ClapParamFeed::meta`)。
+    param_meta: *const process_scaffold::ParamMap<ClapParamMeta>,
     /// r.md #160: 記録してよい・読み取り専用でない値が来たら立てる (`ClapAudioHalf::out_value_edited`)。
     value_edited: *mut bool,
 }
@@ -2023,108 +1877,7 @@ fn clap_plugin_port_config(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugin_instance::{ParamEventKind, TimedParamEvent, TransportContext};
-
-    /// plugin 無しの audio half (`push_mod_event` / `track_plugin_param_edits` だけを回す)。
-    /// param 1 = 非 modulatable、param 2 = modulatable。どちらも 0..=10、基準値 2。
-    fn mod_half() -> ClapAudioHalf {
-        let meta = |modulatable| ClapParamMeta {
-            min: 0.0,
-            max: 10.0,
-            modulatable,
-            per_note: false,
-            per_note_epoch: 0,
-            readonly: false,
-        };
-        ClapAudioHalf {
-            plugin: std::ptr::null(),
-            processing: true,
-            input_channels: 0,
-            output_channels: 0,
-            aux_input_channels: Vec::new(),
-            aux_output_channels: Vec::new(),
-            input_buffers: Vec::new(),
-            input_ptrs: Vec::new(),
-            output_buffers: Vec::new(),
-            output_ptrs: Vec::new(),
-            aux_input_buffers: Vec::new(),
-            aux_input_ptrs: Vec::new(),
-            aux_output_buffers: Vec::new(),
-            aux_output_ptrs: Vec::new(),
-            process_input_bufs: Vec::new(),
-            process_output_bufs: Vec::new(),
-            pending_events: Vec::new(),
-            pending_param_events: Vec::new(),
-            pending_param_mods: Vec::new(),
-            param_meta: [(1, meta(false)), (2, meta(true))].into_iter().collect(),
-            process_epoch: 0,
-            ara_idle: false,
-            last_param_value: [(1, 2.0), (2, 2.0)].into_iter().collect(),
-            event_order: Vec::new(),
-            collected_out_notes: Vec::new(),
-            collected_out_param_touches: Vec::new(),
-            collected_out_param_values: Vec::new(),
-            collected_out_param_releases: Vec::new(),
-            out_value_edited: false,
-            collected_user_edit: false,
-            editor_session: Default::default(),
-            gestures: Default::default(),
-        }
-    }
-
-    /// `(param_id, 値)` の列。
-    type Written = Vec<(u32, f64)>;
-
-    /// 1 buffer ぶんの変調 (offset +0.1 = 1.0 plain) を積み、書いた値 / amount を返す。
-    fn modulate(h: &mut ClapAudioHalf) -> (Written, Written) {
-        h.pending_param_events.clear();
-        h.pending_param_mods.clear();
-        for id in [1, 2] {
-            h.push_mod_event(&TimedParamEvent::global(0, id, 0.1, ParamEventKind::Mod));
-        }
-        (
-            h.pending_param_events.iter().map(|e| (e.param_id, e.value)).collect(),
-            h.pending_param_mods.iter().map(|e| (e.param_id, e.amount)).collect(),
-        )
-    }
-
-    /// r.md #140: プラグインの窓でノブを掴んでいる間は変調を書かず、離した後はユーザーの値を基準に再開する。
-    #[test]
-    fn plugin_window_gesture_pauses_modulation_and_rebases() {
-        let mut h = mod_half();
-        let (values, mods) = modulate(&mut h);
-        assert_eq!(values, vec![(1, 3.0)], "掴む前: 非 modulatable は基準値 2 + 変調 1 の絶対値");
-        assert_eq!(mods, vec![(2, 1.0)], "掴む前: modulatable は param_mod");
-
-        // ユーザーが窓で両方のノブを掴んで 7 へ動かした (プラグインの出力 event)。
-        h.collected_out_param_touches.extend([1, 2]);
-        h.collected_out_param_values.extend([(1, 7.0), (2, 7.0)]);
-        h.track_plugin_param_edits();
-        let (values, mods) = modulate(&mut h);
-        assert!(values.is_empty(), "掴んでいる間は絶対値で上書きしない: {values:?}");
-        assert_eq!(mods, vec![(2, 0.0)], "掴んでいる間の modulatable は変調 0 (手の値をそのまま鳴らす)");
-
-        // 離した。
-        h.collected_out_param_touches.clear();
-        h.collected_out_param_values.clear();
-        h.collected_out_param_releases.extend([1, 2]);
-        h.track_plugin_param_edits();
-        let (values, mods) = modulate(&mut h);
-        assert_eq!(values, vec![(1, 8.0)], "離した後: 新しい基準値 7 + 変調 1");
-        assert_eq!(mods, vec![(2, 1.0)], "離した後: modulatable の変調が戻る");
-    }
-
-    /// クリック 1 回 (begin / 値 / end が同じ buffer) でも掴みっぱなしにならず、値は基準値に入る。
-    #[test]
-    fn gesture_within_one_buffer_does_not_stick() {
-        let mut h = mod_half();
-        h.collected_out_param_touches.push(1);
-        h.collected_out_param_values.push((1, 5.0));
-        h.collected_out_param_releases.push(1);
-        h.track_plugin_param_edits();
-        let (values, _) = modulate(&mut h);
-        assert_eq!(values, vec![(1, 6.0)]);
-    }
+    use crate::plugin_instance::TransportContext;
 
     fn ctx() -> TransportContext {
         TransportContext {

@@ -42,7 +42,7 @@ use crate::graph::DelayLine;
 use crate::graph::band_split::Splitter;
 use crate::graph::native::{NativeIo, NativeScratch};
 use crate::graph::schedule::KeyIndex;
-use crate::graph::voices::VoiceTable;
+use crate::graph::voices::{VoiceTable, path_through};
 use crate::launcher::TrackRows;
 use crate::mixer::{MAX_EVENTS, MAX_FRAMES};
 use crate::sequencer::{NoteTransition, TimedNoteEvent};
@@ -65,6 +65,8 @@ pub enum ChainOp {
         /// r.md #117: この plugin のボイス表 (`ChainProgram::voices` の index)。
         voice_slot: u32,
     },
+    /// 鳴らさない plugin (バイパス中)。届かない note-off を覚えるだけ (`VoiceTable::skip`)。
+    SkipNotes { voice_slot: u32 },
     ParallelBegin { parallel_slot: u32 },
     /// `output`: この chain が受ける `Split` の出力番号 (`Split::output_of`)。 `None` = Parallel
     /// 入力そのもの。 compile 時に chain の並び順から決める。
@@ -126,6 +128,9 @@ pub struct ParallelScratch {
     /// MIDI を置換した chain の出力を集めたもの。
     pub merged_midi: Vec<TimedNoteEvent>,
     pub any_midi_replaced: bool,
+    /// 入力 / 出力のノートの経路 (`voices::path_through`)。
+    pub in_path: u64,
+    pub out_path: u64,
     /// 出力 trim の per-sample ramp (automation + 変調)。
     pub out_gain_ramp: Vec<f32>,
     /// gain match の状態: 入力 / 出力の mean square (一次 IIR)、 現在掛けている match gain。
@@ -163,6 +168,8 @@ impl ParallelScratch {
             sum_r: vec![0.0; MAX_FRAMES],
             merged_midi: Vec::with_capacity(MAX_EVENTS),
             any_midi_replaced: false,
+            in_path: 0,
+            out_path: 0,
             out_gain_ramp: vec![1.0; MAX_FRAMES],
             in_ms: 0.0,
             out_ms: 0.0,
@@ -301,6 +308,9 @@ pub struct ChainProgram {
     /// 主役の楽器の直後から流すクリップの音 (`RenderedEvent::after_instrument`、`MAX_FRAMES`)。pass 1 が毎 buffer
     /// 描き直し、[`ChainOp::AfterInstrument`] が読む。その op が無ければ `None`。
     pub after_instrument: Option<(Vec<f32>, Vec<f32>)>,
+    /// いま MIDI バスにあるノートの経路 (`voices::path_through`)。op の列を回す前に
+    /// 呼び側が決める (トラックのノートなら 0、ノートの来ない段は `voices::NO_NOTES`)。列を分けて回しても続きから。
+    pub note_path: u64,
     /// この track の Pre-FX / PostFx (pre-fader) の snapshot を誰かが読むか。compile 時に焼く
     /// (RT で Song を歩いて判定しない、§18-B)。PostFx は pre-fader send も含む。
     pub snapshot_pre_fx: bool,
@@ -344,6 +354,7 @@ impl ChainProgram {
             mix_dry: Vec::new(),
             mix_ramp: Vec::new(),
             after_instrument: None,
+            note_path: 0,
             snapshot_pre_fx: false,
             snapshot_post_fx: false,
             fader: true,
@@ -466,6 +477,11 @@ pub struct ProgramCtx<'a> {
 }
 
 impl<'a> ProgramCtx<'a> {
+    /// buffer の頭の絶対秒 (ボイスの起点と同じ軸)。
+    fn buffer_secs(&self) -> f64 {
+        self.mod_plane.first_sample() as f64 / f64::from(self.sample_rate.max(1))
+    }
+
     /// 持ち主の lane / routing の置き場 (`song` が無ければ空)。
     #[must_use]
     pub fn owner_store(&self) -> ParamStore<'a> {
@@ -502,6 +518,7 @@ pub fn run_chain_program(
         mix_ramp,
         listen_pending,
         after_instrument,
+        note_path: path,
         ..
     } = program;
     let track_id = *track_id;
@@ -513,9 +530,15 @@ pub fn run_chain_program(
             ChainOp::Plugin { device_id, ports, own_prefx_ports, song_owns_values, voice_slot } => {
                 let vt = voices.get_mut(*voice_slot as usize);
                 if run_plugin(
-                    *device_id, *ports, *own_prefx_ports, *song_owns_values, track_id, bus_l, bus_r, midi_a, midi_b, n, ctx, vt,
+                    *device_id, *ports, *own_prefx_ports, *song_owns_values, track_id, bus_l, bus_r, midi_a, midi_b, n, ctx, vt, *path,
                 ) {
                     midi_replaced = true;
+                    *path = path_through(*path, *device_id);
+                }
+            }
+            ChainOp::SkipNotes { voice_slot } => {
+                if let Some(vt) = voices.get_mut(*voice_slot as usize) {
+                    vt.skip(*path, ctx.buffer_secs(), midi_a);
                 }
             }
             ChainOp::ParallelBegin { parallel_slot } => {
@@ -527,6 +550,7 @@ pub fn run_chain_program(
                 rs.sum_r[..n].fill(0.0);
                 rs.merged_midi.clear();
                 rs.any_midi_replaced = false;
+                (rs.in_path, rs.out_path) = (*path, *path);
                 let parallel_id = rs.parallel_id;
                 let parallel = ctx.song.and_then(|s| ctx.index.parallel(s, parallel_id));
                 // chain の solo は Parallel ごとに buffer 頭で 1 回だけ見る (`ChainEnd` ごとに全 chain を舐めない)。
@@ -553,7 +577,7 @@ pub fn run_chain_program(
                     None => {}
                 }
             }
-            ChainOp::ChainBegin { parallel_slot, output, .. } => {
+            ChainOp::ChainBegin { parallel_slot, chain_slot, output } => {
                 let Some(rs) = parallels.get(*parallel_slot as usize) else { continue };
                 match output.and_then(|k| rs.split.as_ref()?.output(k)) {
                     // 素材の音だけ: 入力は `ParallelEnd` で 1 回だけ足すので、chain には配らない。
@@ -573,8 +597,14 @@ pub fn run_chain_program(
                 // r.md #114: Selector は MIDI もアクティブ chain だけ (note-off は note-on を受けた
                 // chain へ)。 他の配り方は全 chain が同じ MIDI を受ける。
                 match (output, rs.split.as_ref()) {
-                    (Some(k), Some(Splitter::Selector(sel))) => sel.copy_midi_for(*k, &rs.in_midi, midi_a),
-                    _ => copy_midi(midi_a, &rs.in_midi),
+                    (Some(k), Some(Splitter::Selector(sel))) => {
+                        sel.copy_midi_for(*k, &rs.in_midi, midi_a);
+                        *path = path_through(rs.in_path, chains.get(*chain_slot as usize).map_or(0, |c| c.chain_id));
+                    }
+                    _ => {
+                        copy_midi(midi_a, &rs.in_midi);
+                        *path = rs.in_path;
+                    }
                 }
                 // ここから chain の区間。置換フラグは chain ごとに立て直す。
                 midi_replaced = false;
@@ -621,6 +651,7 @@ pub fn run_chain_program(
                 if midi_replaced {
                     append_midi(&mut rs.merged_midi, midi_a);
                     rs.any_midi_replaced = true;
+                    rs.out_path = path_through(rs.out_path, *path);
                 }
             }
             ChainOp::ParallelEnd { parallel_slot, parallel_id, input_delay } => {
@@ -652,6 +683,7 @@ pub fn run_chain_program(
                 }
                 // 外側の chain から見ると「この Parallel が MIDI を置換したか」。
                 midi_replaced = rs.any_midi_replaced;
+                *path = rs.out_path;
             }
             ChainOp::Native { native_slot, .. } => {
                 let Some(ns) = natives.get_mut(*native_slot as usize) else { continue };
@@ -958,22 +990,23 @@ fn run_plugin(
     midi_b: &mut Vec<TimedNoteEvent>,
     n: usize,
     ctx: &ProgramCtx<'_>,
-    voices: Option<&mut VoiceTable>,
+    mut voices: Option<&mut VoiceTable>,
+    note_path: u64,
 ) -> bool {
-    let Some(entry) = ctx.plugin_refs.get(&device_id) else {
-        return false;
-    };
-    let Some(lease) = ctx.worker_sync else {
-        return false;
-    };
-    let Some(ws) = lease.slot() else {
-        return false;
-    };
     // quarantine / poison gate — 通らない device は pd にも触らない
     // (並行 process との race 回避、`execute.rs` 冒頭の contract 参照)。
-    if !super::execute::pair_usable(ws, entry) {
+    let usable = ctx.plugin_refs.get(&device_id).and_then(|entry| {
+        let lease = ctx.worker_sync?;
+        let ws = lease.slot()?;
+        super::execute::pair_usable(ws, entry).then_some((entry, lease, ws))
+    });
+    let secs0 = ctx.buffer_secs();
+    let Some((entry, lease, ws)) = usable else {
+        if let Some(vt) = voices {
+            vt.skip(note_path, secs0, midi_a);
+        }
         return false;
-    }
+    };
     let pd = entry.plugin_ref.data_mut();
     pd.prepare();
     pd.frames = ctx.frames;
@@ -992,14 +1025,13 @@ fn run_plugin(
     // 溢れで NoteOff を落とさない)。
     // r.md #117: この plugin が受けるノートをボイス表に記録する (per-note 変調の起点)。
     let sr = f64::from(ctx.sample_rate.max(1));
-    let first_sample = ctx.mod_plane.first_sample();
-    let secs0 = first_sample as f64 / sr;
     let beats_per_frame = f64::from(ctx.current_bpm) / (60.0 * sr);
-    let mut voices = voices;
-    if let Some(vt) = voices.as_deref_mut() {
-        vt.expire(secs0);
-    }
     if ports.has_note_input {
+        if let Some(vt) = voices.as_deref_mut() {
+            // 期限で捨てる前に、届いていない note-off を送る。
+            vt.hear(note_path, secs0, |v| pd.push_note_off(0, v.key, v.channel, v.note_id));
+            vt.expire(secs0);
+        }
         for ev in midi_a.iter() {
             let t = f64::from(ev.time);
             match ev.event {
@@ -1497,6 +1529,55 @@ mod tests {
         let tap = &program.chains[1].post_fx_l;
         assert!((tap[3] - 0.5).abs() < 1e-5, "4 sample 目で半分: {}", tap[3]);
         assert!((tap[7] - 1.0).abs() < 1e-5 && (tap[15] - 1.0).abs() < 1e-5, "8 sample で全部: {tap:?}");
+    }
+
+    /// 渡されない plugin (ここでは worker が居ないので全部) も、鳴っているノートの note-off を覚える。Selector の中は経路が
+    /// 別 = Parallel ごとバイパスされると、どの chain へ note-off が来るか分からなくなるので全部。
+    #[test]
+    fn note_offs_that_do_not_reach_a_plugin_are_remembered() {
+        let synth = || {
+            let mut d = hybrid(2);
+            d.as_plugin_mut().unwrap().ports.has_note_input = true;
+            d
+        };
+        let off = |note_id, key| TimedNoteEvent { time: 3, event: crate::sequencer::NoteTransition::Off { note_id, key } };
+        // `heard` で届けたノート 1・2・3 (鍵 61・62・63) のうち、`events` の後に送るもの。
+        let owed = |device: Device, heard: u64, events: &[TimedNoteEvent]| {
+            let song = song_with(vec![device]);
+            let mut p =
+                build_program(&song.tracks[0].devices, 1, None, &DeviceLatencies::new(), &HashSet::new(), RenderScope::Mix, 48_000).program;
+            p.voices[0].hear(heard, 0.0, |_| {});
+            for id in 1..=3 {
+                p.voices[0].note_on(id, 60 + id as u8, 0, 0.0, 0.0, 1.0);
+            }
+            let mut midi = Vec::with_capacity(MAX_EVENTS);
+            midi.extend_from_slice(events);
+            run_block(&mut p, &song, NativeIo::default(), 8, &mut ramp(8), &mut midi);
+            let mut got = Vec::new();
+            for _ in 0..2 {
+                p.voices[0].hear(heard, 1.0, |v| got.push(v.note_id));
+            }
+            got
+        };
+        let bypassed = |mut d: Device| {
+            d.set_bypassed(true);
+            d
+        };
+        let selector = || {
+            let mut d = parallel(10, vec![chain(11, vec![synth()]), chain(12, vec![])]);
+            d.as_parallel_mut().unwrap().split = common::model::Split::DEFAULT_SELECTOR;
+            d
+        };
+        let in_chain_11 = path_through(0, 11);
+        // 3 は鍵を変えて鳴らし直された (新しい鍵の note-off では前の鍵は止まらない)。
+        let events = [off(1, 61), off(3, 70)];
+        assert_eq!(owed(synth(), 0, &events), [1], "読み込み中・隔離中");
+        assert_eq!(owed(bypassed(synth()), 0, &events), [1]);
+        assert_eq!(owed(bypassed(parallel(10, vec![chain(11, vec![synth()])])), 0, &events), [1]);
+        assert_eq!(owed(synth(), 5, &[]), [1, 2, 3], "手前の MIDI を作る plugin が変わった");
+        assert_eq!(owed(bypassed(synth()), 0, &[off(common::process_data::NOTE_ID_NONE, 62)]), [2], "番号の無い note-off は鍵で");
+        assert_eq!(owed(selector(), in_chain_11, &events), [1]);
+        assert_eq!(owed(bypassed(selector()), in_chain_11, &[]), [1, 2, 3]);
     }
 
     /// gain match: 空 chain 2 本 (和 = 2x) でも、 一定振幅を数秒流せば出力は入力と同じ

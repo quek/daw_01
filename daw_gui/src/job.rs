@@ -56,6 +56,19 @@ impl JobHandle {
     }
 }
 
+/// [`JobHandle::spawn_std`] の子が終わったか。**回収しない** ([`kill_with_descendants`] が後で要る)。
+pub fn has_exited(child: &mut std::process::Child) -> std::io::Result<bool> {
+    imp::has_exited(child)
+}
+
+/// [`JobHandle::spawn_std`] の、まだ回収していない子を、子孫 (子の process group を抜けていないもの) ごと殺して回収する。
+/// 子がもう終わっていれば残った子孫だけ。Windows では子だけ。
+pub fn kill_with_descendants(child: &mut std::process::Child) {
+    imp::kill_descendants(child);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 impl Drop for JobHandle {
     fn drop(&mut self) {
         // 明示 `close()` を忘れた経路 (panic / script mode の早期 return) の保険。
@@ -88,6 +101,13 @@ mod imp {
     // handle をデリファレンスすることは無い。
     unsafe impl Send for Job {}
     unsafe impl Sync for Job {}
+
+    pub fn has_exited(child: &mut std::process::Child) -> std::io::Result<bool> {
+        child.try_wait().map(|status| status.is_some())
+    }
+
+    /// 子孫は job を閉じるときに死ぬ。
+    pub fn kill_descendants(_: &std::process::Child) {}
 
     impl Job {
         pub fn new() -> Result<Self> {
@@ -184,6 +204,33 @@ mod imp {
         pidfd: OwnedFd,
     }
 
+    pub fn has_exited(child: &std::process::Child) -> std::io::Result<bool> {
+        // SAFETY: siginfo_t は全 0 が有効な値。
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: `WNOWAIT` = 回収せずに見るだけ、`WNOHANG` = 待たない。
+        let res = unsafe {
+            libc::waitid(libc::P_PID, child.id(), &raw mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT)
+        };
+        if res != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: waitid が埋めた (まだ終わっていなければ 0 のまま)。
+        Ok(unsafe { info.si_pid() } != 0)
+    }
+
+    /// `child` は回収前であること: 回収するまで pid = pgid が別のプロセスの番号になることは無い。
+    pub fn kill_descendants(child: &std::process::Child) {
+        if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+            kill_group(pid);
+        }
+    }
+
+    /// 子の process group ([`enter_job`] で主 = 子) ごと SIGKILL。`pid` がまだその子の番号である間だけ呼ぶ。
+    fn kill_group(pid: libc::pid_t) {
+        // SAFETY: signal を送るだけ。
+        unsafe { libc::kill(-pid, libc::SIGKILL) };
+    }
+
     impl Member {
         fn track(pid: u32) -> std::io::Result<Self> {
             let pid = libc::pid_t::try_from(pid).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
@@ -202,8 +249,7 @@ mod imp {
         /// 終わっていれば pidfd 宛てだけ (何も起きない)。
         fn kill(&self) {
             if !self.exited() {
-                // SAFETY: 生きている主の pgid (= pid) へ送るだけ。
-                unsafe { libc::kill(-self.pid, libc::SIGKILL) };
+                kill_group(self.pid);
             }
             // SAFETY: pidfd 宛て (pid の再利用と無関係)。group を作れなかった子 (setpgid の前に死んだ等) の保険。
             unsafe {

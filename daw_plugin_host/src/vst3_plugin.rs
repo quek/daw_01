@@ -49,11 +49,12 @@ use crate::plugin_instance::{
 };
 use crate::process_scaffold::{
     self, TransportBlock, alloc_planar, alloc_planar_ports, copy_aux_inputs_planar,
-    copy_input_planar, fold_mod_offset, refresh_ptrs, refresh_ptrs_ports,
+    copy_input_planar, refresh_ptrs, refresh_ptrs_ports,
 };
 use crate::vst3_events::{Vst3InEventList, Vst3OutEventList};
 use crate::vst3_host::{Vst3ComponentHandler, Vst3HostApp, Vst3PlugFrame};
-use crate::{gui_param_edits::GuiParamEditQueue, vst3_params::Vst3InParamChanges};
+use crate::gui_param_edits::GuiParamEditQueue;
+use crate::vst3_params::{ParamFold, Vst3InParamChanges};
 use crate::{vst3_enums, vst3_stream::{Vst3ReadStream, Vst3WriteStream}};
 
 // ====================================================================
@@ -99,12 +100,8 @@ pub struct Vst3AudioHalf {
     in_event_list: ComWrapper<Vst3InEventList>,
     out_event_list: ComWrapper<Vst3OutEventList>,
     in_param_changes: ComWrapper<Vst3InParamChanges>,
-    /// Last absolute normalized value sent per param (mod-fold base).
-    /// Seeded with defaults at load → no RT allocation.
-    param_mod_base: std::collections::HashMap<u32, f64>,
-    /// Pre-allocated scratch: `param_events` with `Mod` offsets folded into
-    /// absolute `Value`s.
-    folded_param_events: Vec<crate::plugin_instance::TimedParamEvent>,
+    /// automation / 変調 / 窓の編集を、プラグインへ渡す値の列に畳む。
+    params: ParamFold,
     /// GUI → DSP parameter-edit bridge (shared with `Vst3ComponentHandler`).
     gui_param_edits: Arc<GuiParamEditQueue>,
     /// Pre-allocated scratch for `gui_param_edits.drain_latest`.
@@ -167,61 +164,12 @@ impl AudioProcessorHalf for Vst3AudioHalf {
         self.in_event_list.set_events(&self.in_event_buffer);
         self.collected_out_notes.clear();
 
-        // --- Parameter changes: automation lane values + GUI edits.
-        // VST3 has no modulation channel, so `ParamEventKind::Mod` offsets
-        // are folded into absolute normalized values over the cached base
-        // (scaffold pre-pass + fold — same helpers as CLAP's fold path).
-        use crate::plugin_instance::ParamEventKind;
-
-        // r.md #4: drain GUI-originated edits (controller `performEdit`,
-        // queued by `Vst3ComponentHandler` on the UI thread) and feed them
-        // to the processor at sample offset 0.
+        // --- Parameter changes: GUI edits (r.md #4: controller `performEdit`, queued by
+        // `Vst3ComponentHandler` on the UI thread) + automation / modulation.
         self.gui_edit_scratch.clear();
         self.gui_param_edits.drain_latest(&mut self.gui_edit_scratch);
-
-        for &(id, val) in &self.gui_edit_scratch {
-            if let Some(slot) = self.param_mod_base.get_mut(&id) {
-                *slot = val;
-            }
-        }
-
-        self.folded_param_events.clear();
-        // GUI edits first, at sample offset 0, so a non-automated knob turn
-        // reaches the DSP; automation events follow in ascending time order
-        // (VST3 `IParamValueQueue` requires non-decreasing offsets).
-        for &(id, val) in &self.gui_edit_scratch {
-            self.folded_param_events.push(crate::plugin_instance::TimedParamEvent::global(
-                0,
-                id,
-                val,
-                ParamEventKind::Value,
-            ));
-        }
-        for ev in param_events {
-            // r.md #117: VST3 にはノート単位の param 変調が無い (global だけ効く)。
-            if ev.kind == ParamEventKind::Mod && ev.note_id >= 0 {
-                continue;
-            }
-            // base は **時刻順に 1 件ずつ**進める (buffer 末の値を全刻みに使わない)。
-            process_scaffold::advance_param_base(&mut self.param_mod_base, ev);
-            match ev.kind {
-                ParamEventKind::Value => self.folded_param_events.push(*ev),
-                // r.md #140: ユーザーが窓で掴んでいる間は畳んだ値を書かない (手の値が届く)。
-                ParamEventKind::Mod if self.gui_param_edits.gestures.is_held(ev.param_id) => {}
-                ParamEventKind::Mod => {
-                    let base = self.param_mod_base.get(&ev.param_id).copied().unwrap_or(0.0);
-                    // VST3 params are normalized 0..=1 ⇒ offset_scaled == offset.
-                    let value = fold_mod_offset(base, ev.value, 0.0, 1.0);
-                    self.folded_param_events.push(crate::plugin_instance::TimedParamEvent::global(
-                        ev.time,
-                        ev.param_id,
-                        value,
-                        ParamEventKind::Value,
-                    ));
-                }
-            }
-        }
-        if self.in_param_changes.set_changes(&self.folded_param_events) {
+        let folded = self.params.fold(&self.gui_edit_scratch, param_events, &self.gui_param_edits.gestures);
+        if self.in_param_changes.set_changes(folded) {
             // RT path: raise the flag only; the log happens once in
             // `stop_processing()` on the main half.
             self.param_pool_overflowed.store(true, Ordering::Relaxed);
@@ -397,6 +345,10 @@ impl AudioProcessorHalf for Vst3AudioHalf {
         out.append(&mut self.collected_out_notes);
     }
 
+    fn set_param_bases(&mut self, values: &[(u32, f64)]) {
+        self.params.set_bases(values);
+    }
+
     fn set_ara_idle(&mut self, idle: bool) {
         self.ara_idle = idle;
     }
@@ -518,6 +470,12 @@ pub struct Vst3Plugin {
 unsafe impl Send for Vst3Plugin {}
 
 impl Vst3Plugin {
+    /// controller が今持っている param の値。
+    #[cfg(test)]
+    pub fn param_now(&self, id: u32) -> Option<f64> {
+        vst3_param_values(&self.controller).into_iter().find(|v| v.0 == id).map(|v| v.1)
+    }
+
     /// `module` は [`ModuleCache`](crate::module_cache::ModuleCache) が持つ **パス単位で
     /// 共有された** モジュール。`LoadLibrary` / `InitDll` / `GetPluginFactory` はそこで
     /// 1 回だけ済んでいるので、ここは factory からインスタンスを作るところから始まる。
@@ -661,13 +619,10 @@ impl Vst3Plugin {
             "VST3 audio bus channel counts"
         );
 
-        // Seed the modulation base cache with every param's default
+        // Seed the modulation base cache with every param's current value
         // (normalized) so the audio-thread fold never allocates.
-        let infos = enumerate_vst3_params(&controller);
-        let mut param_mod_base = std::collections::HashMap::with_capacity(infos.len());
-        for info in &infos {
-            param_mod_base.insert(info.id, info.default_value.clamp(0.0, 1.0));
-        }
+        let mut params = ParamFold::default();
+        params.set_bases(&vst3_param_values(&controller));
 
         // パラアウト port 数 = 1 (main) + extra bus 数 (multi-out のみ)。
         let paraout_port_count = if extra_output_channels.is_empty() {
@@ -704,11 +659,7 @@ impl Vst3Plugin {
             in_event_list: ComWrapper::new(Vst3InEventList::new()),
             out_event_list: ComWrapper::new(Vst3OutEventList::new()),
             in_param_changes: ComWrapper::new(Vst3InParamChanges::new()),
-            param_mod_base,
-            // MAX_EVENTS (256) automation/mod events + up to 64 folded-in
-            // GUI edits → never reallocs on the RT path.
-            // r.md #89: 制御グリッド化で param mod は 1 buffer 最大 `MAX_PARAM_MODS` 件。
-            folded_param_events: Vec::with_capacity(common::process_data::MAX_RT_EVENT_BUFFER),
+            params,
             gui_param_edits: Arc::clone(&gui_param_edits),
             gui_edit_scratch: Vec::with_capacity(64),
             param_pool_overflowed: Arc::clone(&param_pool_overflowed),
@@ -924,8 +875,12 @@ fn transfer_component_state(
         );
         return;
     }
-    let bytes = write.take_buffer();
-    let read = ComWrapper::new(Vst3ReadStream::new(&bytes));
+    set_controller_state(controller, &write.take_buffer());
+}
+
+/// component の state (`IComponent::getState` の byte 列) を controller へ渡す (best-effort)。
+fn set_controller_state(controller: &ComPtr<IEditController>, bytes: &[u8]) {
+    let read = ComWrapper::new(Vst3ReadStream::new(bytes));
     let Some(read_ibstream) = read.to_com_ptr::<IBStream>() else {
         tracing::warn!("Vst3ReadStream has no IBStream; cannot transfer component state");
         return;
@@ -963,6 +918,15 @@ fn create_instance<I: Interface>(
         return None;
     }
     unsafe { ComPtr::<I>::from_raw(obj as *mut I) }
+}
+
+/// 全 param の今の値 (normalized、plugin-main thread)。
+fn vst3_param_values(controller: &ComPtr<IEditController>) -> Vec<(u32, f64)> {
+    enumerate_vst3_params(controller)
+        .iter()
+        .map(|p| (p.id, unsafe { controller.getParamNormalized(p.id) }))
+        .map(|(id, value)| (id, if value.is_finite() { value } else { 0.0 }))
+        .collect()
 }
 
 /// VST3 param 一覧を `IEditController` から列挙 (plugin-main thread)。
@@ -1446,6 +1410,13 @@ impl LoadedPlugin for Vst3Plugin {
             "IComponent::setState -> {:#x}",
             res
         );
+        // controller は component の state を自分では知らない (`ivsteditcontroller.h`: host が渡す)。渡さないと窓のつまみも
+        // `getParamNormalized` も既定値のまま。
+        if self.controller_separate {
+            set_controller_state(&self.controller, data);
+        }
+        // SAFETY: state の読み込みは publish 前 (`LoadedPlugin::state_load`)。
+        unsafe { self.audio_half.get() }.set_param_bases(&vst3_param_values(&self.controller));
         Ok(())
     }
 

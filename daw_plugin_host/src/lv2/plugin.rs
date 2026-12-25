@@ -235,7 +235,7 @@ impl Lv2Plugin {
     /// # Safety
     /// [`AudioHalf::get`] と同じ: registry に出す前か、外して quiesce した区間だけ。
     #[allow(clippy::mut_from_ref)] // UnsafeCell 経由。契約は Safety 節。
-    unsafe fn audio_half_mut(&self) -> &mut Lv2AudioHalf {
+    pub(super) unsafe fn audio_half_mut(&self) -> &mut Lv2AudioHalf {
         // `audio` の中身は load で入れた `Lv2AudioHalf` (trait object の data pointer がその実体)。
         let half: *mut dyn AudioProcessorHalf = unsafe { self.audio.get() };
         unsafe { &mut *half.cast::<Lv2AudioHalf>() }

@@ -95,7 +95,7 @@ impl TrackOut {
     pub fn capture_meters(&mut self, program: &crate::graph::ChainProgram) {
         capture_native_gr(&mut self.native_gr, program);
         self.voices.clear();
-        let voices = program.voices.first().into_iter().flat_map(|vt| vt.iter());
+        let voices = program.voices.iter().find(|vt| vt.dispatched).into_iter().flat_map(|vt| vt.iter());
         let room = self.voices.capacity();
         self.voices.extend(voices.take(room).map(|v| common::audio_bridge::VoiceSnapshot {
             on_beat: v.on_beat,

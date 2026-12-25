@@ -28,3 +28,10 @@ fn fm4_sounds_in_export_and_follows_knob_and_undo() {
     assert!((0.03..1.0).contains(&preset_peak) && preset != default, "音色が音に効いていない (peak {preset_peak})");
     assert!(read(".back.wav") == default, "音色を undo しても音が戻らない");
 }
+
+/// 発音中にバイパスし、その間に終わったノートは、戻したときに止まる (判定は script の中)。
+#[test]
+fn a_note_that_ended_while_bypassed_does_not_hang() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    rv::run_script(env!("CARGO_BIN_EXE_daw_gui"), "bypass_stuck_note.js", &dir.path().join("unused.wav"), &[]);
+}

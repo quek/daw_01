@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use crate::plugin_instance::{AuxInputBuf, ParamEventKind, TimedParamEvent, TransportContext};
+use crate::plugin_instance::{AuxInputBuf, TransportContext};
 
 // ====================================================================
 // planar buffer copy (入力 copy / aux 入力 copy / pointer refresh)
@@ -193,26 +193,29 @@ impl TransportBlock {
 }
 
 // ====================================================================
-// modulation folding (base cache pre-pass + fold)
+// modulation folding
 // ====================================================================
 
-/// Pre-pass: この buffer の絶対 Value events で base-value cache を更新する。
-/// 後段の Mod folding が (unstable な time sort 順に依存せず) 最新 base を
-/// 見られるようにする。cache は load 時に全 param の default で seed 済み
-/// なので、ここでは既存 key の更新のみ (= RT heap alloc なし)。
-/// r.md #89: **1 イベントぶんだけ** base を進める。
-///
-/// buffer 全体を先に畳んでから Mod を畳むと、どの刻みの Mod も「buffer 末の
-/// automation 値」を base にする。automation と変調を同じ param に併用すると、
-/// プラグインには「その時刻の automation 値」と「buffer 末 + 変調」が刻みごとに
-/// 交互に届く = 48kHz で 750Hz のジッパーになる。イベント列を時刻順に舐めながら
-/// この関数で進めれば、Mod は **その時刻までの** automation 値に畳まれる。
-#[inline]
-pub fn advance_param_base(cache: &mut HashMap<u32, f64>, ev: &TimedParamEvent) {
-    if ev.kind == ParamEventKind::Value
-        && let Some(slot) = cache.get_mut(&ev.param_id)
-    {
-        *slot = ev.value;
+/// param id で引く表。RT で変調の event ごとに引くので、既定の SipHash (外部入力の衝突攻撃に耐えるための費用) は使わない。
+pub type ParamMap<V> = HashMap<u32, V, std::hash::BuildHasherDefault<ParamIdHasher>>;
+
+/// `u32` 1 つだけを混ぜる ([`ParamMap`])。
+#[derive(Default)]
+pub struct ParamIdHasher(u64);
+
+impl std::hash::Hasher for ParamIdHasher {
+    fn write_u32(&mut self, id: u32) {
+        // hashbrown は上位 7 bit と下位を使う。連番でも hash 値の id でも、両方に散らす。
+        let x = u64::from(id).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        self.0 = x ^ (x >> 32);
+    }
+
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("ParamMap の key は u32");
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
     }
 }
 
@@ -270,6 +273,55 @@ impl GestureHold {
         for s in &self.slots {
             s.store(0, std::sync::atomic::Ordering::Release);
         }
+    }
+}
+
+/// 変調中の param の台帳。engine は変調中の param を毎 buffer 送ってくるので、来なくなった param = 変調が外れた。
+/// プラグインに残った最後の変調を戻すために使う。
+///
+/// 印 (`seen` = 最後に変調が来た buffer の番号) は param ごとの表の側に置き、変調の event を捌くときに引いた行へ
+/// そのまま書く (台帳のために引き直さない)。変調が無い間の費用は空の列を 1 回見るだけ。
+pub struct ModLedger {
+    epoch: u64,
+    /// 直前の buffer で変調が来ていた param (`seen` がその番号)。
+    active: Vec<u32>,
+}
+
+impl Default for ModLedger {
+    fn default() -> Self {
+        // 1 buffer に届く param は `MAX_PARAM_MODS` 以下。直前の分と今の分が同時に居る。
+        Self { epoch: 1, active: Vec::with_capacity(2 * common::process_data::MAX_PARAM_MODS) }
+    }
+}
+
+impl ModLedger {
+    /// buffer の頭。`seen` の初期値 0 はどの buffer の番号にも、その 1 つ前にも一致しない。
+    pub fn begin(&mut self) -> u64 {
+        self.epoch += 1;
+        self.epoch
+    }
+
+    /// 今の buffer の番号。
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// `param_id` に変調が来た。
+    #[inline]
+    pub fn mark(&mut self, param_id: u32, seen: &mut u64) {
+        if *seen != self.epoch {
+            if *seen + 1 != self.epoch {
+                self.active.push(param_id);
+            }
+            *seen = self.epoch;
+        }
+    }
+
+    /// buffer の event を捌き終えた後。`still(param, 今の番号)` は「今の buffer でも来たか」を返し、来ていなければ
+    /// 変調を外す。
+    pub fn settle(&mut self, mut still: impl FnMut(u32, u64) -> bool) {
+        let epoch = self.epoch;
+        self.active.retain(|&id| still(id, epoch));
     }
 }
 
@@ -374,53 +426,6 @@ mod tests {
         assert!(TransportBlock::derive(&c, 48_000.0).cycle_active);
         c.loop_end_beats = 4.0;
         assert!(!TransportBlock::derive(&c, 48_000.0).cycle_active);
-    }
-
-    #[test]
-    fn base_cache_updates_existing_keys_only() {
-        let mut cache = HashMap::from([(1u32, 0.5f64)]);
-        let evs = [
-            TimedParamEvent::global(0, 1, 0.9, ParamEventKind::Value),
-            // 未知 param は insert しない (RT alloc 回避)。
-            TimedParamEvent::global(0, 2, 0.1, ParamEventKind::Value),
-            // Mod は base を動かさない。
-            TimedParamEvent::global(0, 1, -0.2, ParamEventKind::Mod),
-        ];
-        for ev in &evs {
-            advance_param_base(&mut cache, ev);
-        }
-        assert_eq!(cache.len(), 1);
-        assert_eq!(cache[&1], 0.9);
-    }
-
-    /// r.md #89: **Mod は「その時刻までの」automation 値に畳む。**
-    ///
-    /// buffer 全体を先に畳んでから Mod を処理すると、どの刻みの Mod も buffer 末の
-    /// automation 値を base にしてしまい、プラグインには「その時刻の automation 値」と
-    /// 「buffer 末 + 変調」が刻みごとに交互に届く (= ジッパー)。
-    #[test]
-    fn modは同時刻までのautomation値に畳まれる() {
-        let mut cache = HashMap::from([(1u32, 0.0f64)]);
-        // 刻み 0 で automation 0.2、刻み 512 で 0.9。各刻みに Mod +0.05。
-        let evs = [
-            TimedParamEvent::global(0, 1, 0.2, ParamEventKind::Value),
-            TimedParamEvent::global(0, 1, 0.05, ParamEventKind::Mod),
-            TimedParamEvent::global(512, 1, 0.9, ParamEventKind::Value),
-            TimedParamEvent::global(512, 1, 0.05, ParamEventKind::Mod),
-        ];
-        let mut folded = Vec::new();
-        for ev in &evs {
-            advance_param_base(&mut cache, ev);
-            if ev.kind == ParamEventKind::Mod {
-                folded.push(fold_mod_offset(cache[&1], ev.value, 0.0, 1.0));
-            }
-        }
-        // 期待値: 刻み 0 は 0.2+0.05、刻み 512 は 0.9+0.05 (buffer 末の 0.9 を
-        // 刻み 0 にも使っていた頃は [0.95, 0.95] になっていた)。
-        assert!(
-            (folded[0] - 0.25).abs() < 1e-9 && (folded[1] - 0.95).abs() < 1e-9,
-            "各 Mod はその時刻の automation 値に乗る: {folded:?}"
-        );
     }
 
     #[test]

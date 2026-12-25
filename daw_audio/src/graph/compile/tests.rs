@@ -2345,7 +2345,9 @@ fn op_labels(p: &crate::graph::ChainProgram) -> Vec<String> {
             ChainOp::ChainBegin { .. } => Some("CB".into()),
             ChainOp::ChainEnd { .. } => Some("CE".into()),
             ChainOp::ParallelEnd { .. } => Some("RE".into()),
-            ChainOp::MixBegin { .. } | ChainOp::MixEnd { .. } | ChainOp::AfterInstrument { .. } => None,
+            ChainOp::MixBegin { .. } | ChainOp::MixEnd { .. } | ChainOp::AfterInstrument { .. } | ChainOp::SkipNotes { .. } => {
+                None
+            }
         })
         .collect()
 }

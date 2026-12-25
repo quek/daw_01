@@ -169,3 +169,16 @@ fn ui_control_write_reaches_dsp_and_daw() {
     assert_eq!(p.control_value(param.id), Some(target));
     assert_eq!(*seen.lock().unwrap(), vec![(param.id, f64::from(target))]);
 }
+
+/// 変調の割り当てを消す (= 変調の event が来なくなる) と、つまみは元の値に戻る。
+#[test]
+fn dropped_modulation_returns_the_port_to_its_value() {
+    let mut p = load(EPIANO, 48_000.0);
+    start(&mut p, 48_000.0);
+    process(&p, &[], &[TimedParamEvent::global(0, EPIANO_DECAY, 0.25, ParamEventKind::Value)], &[]);
+    let control = |p: &Lv2Plugin| unsafe { p.audio_half_mut() }.control_port(EPIANO_DECAY);
+    process(&p, &[], &[TimedParamEvent::global(0, EPIANO_DECAY, 0.5, ParamEventKind::Mod)], &[]);
+    assert_eq!(control(&p), 0.75);
+    process(&p, &[], &[], &[]);
+    assert_eq!(control(&p), 0.25);
+}

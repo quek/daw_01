@@ -31,6 +31,9 @@ const CHILD_CREATION_FLAGS: u32 = if cfg!(debug_assertions) { 0 } else { CREATE_
 /// これを回避する。 `cmd` の stdout / stderr / creation_flags は本関数が設定する。
 /// timeout / spawn 失敗 / I/O 異常はすべて `None`。
 ///
+/// 待ちは必ず有界: 子が起こした孫 (プラグインが出したエラーのダイアログ等) は stdout を引き継ぐので、子が終わっても
+/// パイプは閉じないことがある。読み取りは [`DRAIN_GRACE`] で見切り、残った孫は殺す。
+///
 /// 子は `job` (daw_gui の job — `crate::job`) の中に起こす。入れないと daw_gui を閉じても子が残り、
 /// scan / probe を最後まで続けてしまう (scan は最長 `TIMEOUT` = 120 s)。job が閉じた後 (終了処理) は
 /// 起こさずに `None` を返す。
@@ -55,39 +58,45 @@ fn run_capture_stdout(
     };
     // stdout を take して専用スレッドで drain する (pipe-buffer deadlock 回避)。
     let stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut s = String::new();
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
         let mut stdout = stdout;
-        let _ = stdout.read_to_string(&mut s);
-        s
-    });
-    let start = Instant::now();
-    let mut timed_out = false;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) => {
-                if start.elapsed() > timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    tracing::warn!(label, "child process timed out");
-                    timed_out = true;
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                timed_out = true;
+        let mut chunk = [0; 16 * 1024];
+        while let Ok(n @ 1..) = stdout.read(&mut chunk) {
+            if tx.send(chunk[..n].to_vec()).is_err() {
                 break;
             }
         }
+    });
+    let start = Instant::now();
+    let exited = loop {
+        match crate::job::has_exited(&mut child) {
+            Ok(false) if start.elapsed() <= timeout => std::thread::sleep(Duration::from_millis(10)),
+            result => break matches!(result, Ok(true)),
+        }
+    };
+    // 終わった子が書いた分はもうパイプにある。閉じる (= 読み切った) か、見切りの時間まで受け取る。
+    let mut out = Vec::new();
+    if exited {
+        let deadline = Instant::now() + DRAIN_GRACE;
+        while Instant::now() < deadline
+            && let Ok(chunk) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            out.extend(chunk);
+        }
     }
-    // reader は子の stdout が閉じると (正常終了 or kill) 必ず戻る。
-    let out = reader.join().ok();
-    if timed_out { None } else { out }
+    // 残っている孫も片付ける (パイプが閉じて、読むスレッドも終わる)。
+    crate::job::kill_with_descendants(&mut child);
+    if !exited {
+        tracing::warn!(label, "child process timed out");
+        return None;
+    }
+    // 雑音 (プラグインが stdout に書いたもの) に壊れた文字があっても、呼び元は行ごとに読み飛ばせる。
+    Some(String::from_utf8_lossy(&out).into_owned())
 }
+
+/// 終わった子の stdout を読み切るのを待つ上限 (孫がパイプを握っているときだけ、ここまで待つ)。
+const DRAIN_GRACE: Duration = Duration::from_secs(1);
 
 /// daw_plugin_host を `--probe-vst3` / `--probe-clap` 使い捨て
 /// プロセスとして起動し、 プラグインの port 構成 (note in/out・audio out) を読む。
@@ -199,6 +208,30 @@ fn binary_path_with_ext(dir: &Path, name: &str, exe_ext: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 孫が stdout を握ったまま残っても待ち続けない (VCV Rack のエラーのダイアログが、起動時の走査を止めていた)。
+    /// 残った孫は殺す。
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_grandchild_holding_stdout_does_not_block() {
+        let job = crate::dispatcher::JobHandleDispatcher::new(std::sync::Arc::new(crate::job::JobHandle::new().unwrap()));
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        for (rest, timeout, expected) in [("printf 'x\\377'", 10_000, Some("x\u{fffd}")), ("wait", 500, None)] {
+            let mut cmd = std::process::Command::new("sh");
+            cmd.arg("-c").arg(format!("sleep 20 & echo $! > '{}'; {rest}", pid_file.display()));
+            let start = Instant::now();
+            let out = run_capture_stdout(cmd, Duration::from_millis(timeout), "test", &job);
+            assert_eq!(out.as_deref(), expected);
+            let pid = std::fs::read_to_string(&pid_file).unwrap();
+            // 殺された孫は init が回収するまで zombie で残りうる。
+            let alive = || std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).is_ok_and(|s| !s.contains(") Z "));
+            while alive() {
+                assert!(start.elapsed() < Duration::from_secs(8), "孫が残っている");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
 
     #[test]
     fn appends_extension_when_non_empty() {

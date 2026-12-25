@@ -10,6 +10,7 @@ use super::compile::DeviceLatencies;
 use super::delay_line::DelayLine;
 use super::native::NativeScratch;
 use super::program::{ChainOp, ChainProgram, ChainScratch, MixScratch, ParallelScratch, Pass1Role};
+use super::voices::VoiceTable;
 use crate::mixer::MAX_FRAMES;
 
 /// chain の tap 点ごとの **track chain 起点からの相対 latency** (samples)。
@@ -259,10 +260,13 @@ impl Builder<'_> {
         match d {
             Device::Plugin(p) => {
                 if !plugin_in_scope(p, self.scope) {
+                    if p.bypassed {
+                        self.skip_notes(d);
+                    }
                     return 0;
                 }
                 let voice_slot = self.program.voices.len() as u32;
-                self.program.voices.push(crate::graph::voices::VoiceTable::new(p.id));
+                self.program.voices.push(VoiceTable::new(p.id, true));
                 self.program.ops.push(ChainOp::Plugin {
                     device_id: p.id,
                     ports: p.ports,
@@ -289,10 +293,24 @@ impl Builder<'_> {
                 // chain を全部消した Parallel は Live / Bitwig と同じく素通し (op を出さない =
                 // 何も無いのと同じ)。 bypass も同じ。
                 if r.bypassed || r.chains.is_empty() {
+                    self.skip_notes(d);
                     return 0;
                 }
                 self.emit_parallel(r, prefix)
             }
+        }
+    }
+
+    /// 鳴らさない device (バイパス中): 中の、ノートを受ける plugin に届かない note-off を覚える op だけを出す。
+    fn skip_notes(&mut self, d: &Device) {
+        match d {
+            Device::Plugin(p) if p.ports.has_note_input => {
+                let voice_slot = self.program.voices.len() as u32;
+                self.program.voices.push(VoiceTable::new(p.id, false));
+                self.program.ops.push(ChainOp::SkipNotes { voice_slot });
+            }
+            Device::Plugin(_) | Device::Native(_) => {}
+            Device::Parallel(r) => r.chains.iter().flat_map(|c| &c.devices).for_each(|d| self.skip_notes(d)),
         }
     }
 
@@ -418,6 +436,7 @@ mod tests {
             .iter()
             .map(|op| match op {
                 ChainOp::Plugin { device_id, .. } => format!("P{device_id}"),
+                ChainOp::SkipNotes { voice_slot } => format!("S{voice_slot}"),
                 ChainOp::ParallelBegin { parallel_slot } => format!("RB{parallel_slot}"),
                 ChainOp::ChainBegin { chain_slot, .. } => format!("CB{chain_slot}"),
                 ChainOp::ChainEnd { chain_slot, delay, .. } => match delay {

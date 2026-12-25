@@ -21,6 +21,7 @@ mod plugin_paths;
 mod plugin_scan;
 mod vst3_scan;
 mod clap_host;
+mod clap_params;
 mod clap_plugin;
 mod clap_ports;
 mod editor_host;
@@ -52,6 +53,8 @@ mod plugin_thread;
 mod process_scaffold;
 mod process_server;
 mod startup;
+#[cfg(all(test, target_os = "linux"))]
+mod surge_tests;
 mod quiesce;
 mod selftest;
 mod shell_link;

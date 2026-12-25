@@ -1166,7 +1166,7 @@ mod tests {
         }));
         let plan = common::mod_graph::build_plan(&song, 1, |b| b);
         let plane = ModTickPlaneRef::new(&plan.slot_ids, &[], 64).with_nodes(&plan.nodes);
-        let mut voices = VoiceTable::new(DEVICE_ID);
+        let mut voices = VoiceTable::new(DEVICE_ID, true);
         for v in 0..16u32 {
             voices.note_on(100 + v, 60, 0, -f64::from(v) * 0.01, 0.0, 1.0);
         }
@@ -1226,7 +1226,7 @@ mod tests {
         let plan = common::mod_graph::build_plan(&song, 1, |b| b);
         let plane = ModTickPlaneRef::new(&plan.slot_ids, &[], 64).with_nodes(&plan.nodes);
         // 2 ボイス: note 100 は beat 0 から、 note 101 は beat 0.25 から。 buffer 頭 = 0.5 拍。
-        let mut voices = VoiceTable::new(DEVICE_ID);
+        let mut voices = VoiceTable::new(DEVICE_ID, true);
         voices.note_on(100, 60, 0, 0.0, 0.0, 1.0);
         voices.note_on(101, 64, 0, 0.25, 0.125, 1.0);
         let mut pd = ProcessData::empty();

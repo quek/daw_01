@@ -562,6 +562,10 @@ pub trait AudioProcessorHalf: Send {
     /// region ができれば次の `process()` から届く。
     fn set_ara_idle(&mut self, _idle: bool) {}
 
+    /// param の今の値 (変調を畳む基準値、変調を外したときに戻す値) を入れ直す。読み込んだ state の値が既定値と違う
+    /// ので、main half が読み込みのたびに渡す。Quiesced window / publish 前のみ。
+    fn set_param_bases(&mut self, _values: &[(u32, f64)]) {}
+
     /// Mirror of the main half's processing gate (defensive check inside
     /// `process()`). Quiesced window のみ。
     fn set_processing(&mut self, _on: bool) {}

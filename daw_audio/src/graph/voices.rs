@@ -3,8 +3,15 @@
 //! その plugin が受けた note-on / note-off を `run_plugin` が記録し、 per-note 変調の評価点
 //! (`fill_pd_param_events`) が「鳴っているノート = 起点 (拍 / 秒) + note-off の秒」 を読む。
 //! 終了は plugin の `NoteEnd` 通知 (CLAP) / note-off から [`VOICE_TAIL_SECS`] 経過 (VST3 など
-//! 通知が無い plugin) / 同じ note_id の再 note-on。 容量 [`MAX_VOICES`]、 溢れたら最古を捨てる。
+//! 通知が無い plugin) / 同じ note_id の再 note-on。 容量 [`MAX_VOICES`]、 溢れたら離し終えた最古を捨てる。
+//!
+//! plugin に届かなかった note-off (バイパス中・読み込み中・隔離中に来たもの) は [`VoiceTable::skip`] が覚え、次に渡せる
+//! buffer の頭で [`VoiceTable::hear`] が送る。送らないと鳴りっぱなしになる。
 //! RT 規約: 固定長配列のみ (確保・ロック・I/O なし)。 再 compile 跨ぎは device id で移送。
+
+use common::process_data::NOTE_ID_NONE;
+
+use crate::sequencer::{NoteTransition, TimedNoteEvent};
 
 /// 1 plugin あたり同時に追うノート数。
 pub const MAX_VOICES: usize = 64;
@@ -23,13 +30,34 @@ pub struct Voice {
     /// note-off の絶対秒 (`None` = 押している)。
     pub off_secs: Option<f64>,
     pub velocity: f32,
+    /// note-off を plugin にまだ送れていない。
+    unheard: bool,
     /// 追加順 (奪う候補 = 最小)。
     seq: u64,
 }
 
+/// ノートの経路 = どの plugin / chain を通ってきたか。トラックのノートがそのまま届く所は 0。経路が変わると、前の経路で
+/// 届けたノートの note-off はもう来ない。
+#[must_use]
+pub fn path_through(path: u64, id: u64) -> u64 {
+    // splitmix64 の混ぜ。`| 1` で 0 と重ならない。
+    let mut x = path.rotate_left(17) ^ id.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    (x ^ (x >> 27)) | 1
+}
+
+/// ノートが来ない所 (他のトラックの音を受ける段) の経路。前にここへ届けたノートの note-off も来ない。
+pub const NO_NOTES: u64 = u64::MAX;
+
 /// plugin 1 つぶんのボイス表。
 pub struct VoiceTable {
     pub device_id: u64,
+    /// この program がこの plugin を dispatch する (`false` = バイパス中)。
+    pub dispatched: bool,
+    /// 表のノートを届けたときの経路 ([`path_through`])。
+    heard_path: u64,
+    /// [`Voice::unheard`] が居る。
+    any_unheard: bool,
     voices: [Voice; MAX_VOICES],
     len: usize,
     next_seq: u64,
@@ -43,12 +71,21 @@ const EMPTY_VOICE: Voice = Voice {
     on_secs: 0.0,
     off_secs: None,
     velocity: 0.0,
+    unheard: false,
     seq: 0,
 };
 
 impl VoiceTable {
-    pub fn new(device_id: u64) -> Self {
-        Self { device_id, voices: [EMPTY_VOICE; MAX_VOICES], len: 0, next_seq: 0 }
+    pub fn new(device_id: u64, dispatched: bool) -> Self {
+        Self {
+            device_id,
+            dispatched,
+            heard_path: 0,
+            any_unheard: false,
+            voices: [EMPTY_VOICE; MAX_VOICES],
+            len: 0,
+            next_seq: 0,
+        }
     }
 
     /// 鳴っているノート (追加順)。
@@ -64,16 +101,18 @@ impl VoiceTable {
         self.len == 0
     }
 
-    /// note-on: 同じ `note_id` が居れば置き換え (再トリガ)、 満杯なら最古を捨てる。
+    /// note-on: 同じ `note_id` が居れば置き換え (再トリガ)、 満杯なら最古を捨てる (離し終えたものから。
+    /// 押しているノートを捨てると、届いていない note-off を覚えられない)。
     pub fn note_on(&mut self, note_id: u32, key: u8, channel: u8, on_beat: f64, on_secs: f64, velocity: f32) {
-        let v = Voice { note_id, key, channel, on_beat, on_secs, off_secs: None, velocity, seq: self.next_seq };
+        let v = Voice { note_id, key, channel, on_beat, on_secs, off_secs: None, velocity, unheard: false, seq: self.next_seq };
         self.next_seq = self.next_seq.wrapping_add(1);
         if let Some(i) = self.voices[..self.len].iter().position(|x| x.note_id == note_id && x.key == key) {
             self.voices[i] = v;
             return;
         }
         if self.len == MAX_VOICES {
-            let oldest = (0..self.len).min_by_key(|&i| self.voices[i].seq).unwrap_or(0);
+            let released = |v: &Voice| v.off_secs.is_some() && !v.unheard;
+            let oldest = (0..self.len).min_by_key(|&i| (!released(&self.voices[i]), self.voices[i].seq)).unwrap_or(0);
             self.remove_at(oldest);
         }
         self.voices[self.len] = v;
@@ -91,6 +130,50 @@ impl VoiceTable {
             .or_else(|| held.iter().position(|x| x.off_secs.is_none() && x.key == key));
         if let Some(i) = idx {
             self.voices[i].off_secs = Some(off_secs);
+        }
+    }
+
+    /// plugin に渡す buffer の頭 (ノートを積む前)。届いていない note-off と、経路が変わってもう来ない note-off を `off` へ
+    /// 渡す。`path` = ノートが今ここへ来る経路。
+    pub fn hear(&mut self, path: u64, now_secs: f64, mut off: impl FnMut(&Voice)) {
+        if self.heard_path != path {
+            self.lose_all(now_secs);
+            self.heard_path = path;
+        }
+        if std::mem::take(&mut self.any_unheard) {
+            for v in self.voices[..self.len].iter_mut().filter(|v| v.unheard) {
+                v.unheard = false;
+                v.off_secs = Some(now_secs);
+                off(v);
+            }
+        }
+    }
+
+    /// plugin に渡さない buffer。ここまで来た `events` のうち、この plugin で鳴っているノートの note-off を覚える。
+    pub fn skip(&mut self, path: u64, now_secs: f64, events: &[TimedNoteEvent]) {
+        if self.is_empty() {
+            return;
+        }
+        if self.heard_path != path {
+            self.lose_all(now_secs);
+            return;
+        }
+        for ev in events {
+            let NoteTransition::Off { note_id, key } = ev.event else { continue };
+            // 番号の無い note-off は、その鍵の全ノート (CLAP の wildcard)。
+            let ends = |v: &Voice| v.off_secs.is_none() && v.key == key && (v.note_id == note_id || note_id == NOTE_ID_NONE);
+            for v in self.voices[..self.len].iter_mut().filter(|v| ends(v)) {
+                (v.off_secs, v.unheard) = (Some(now_secs), true);
+                self.any_unheard = true;
+            }
+        }
+    }
+
+    /// 押している全ノートの note-off を「届いていない」にする。
+    fn lose_all(&mut self, now_secs: f64) {
+        for v in self.voices[..self.len].iter_mut().filter(|v| v.off_secs.is_none()) {
+            (v.off_secs, v.unheard) = (Some(now_secs), true);
+            self.any_unheard = true;
         }
     }
 
@@ -125,6 +208,8 @@ impl VoiceTable {
 
     /// 再 compile 跨ぎの移送 (RT 上、 コピーのみ)。
     pub fn adopt_state_from(&mut self, old: &Self) {
+        self.heard_path = old.heard_path;
+        self.any_unheard = old.any_unheard;
         self.voices = old.voices;
         self.len = old.len;
         self.next_seq = old.next_seq;
@@ -137,7 +222,7 @@ mod tests {
 
     #[test]
     fn note_on_off_end_and_expire_keep_the_table_consistent() {
-        let mut t = VoiceTable::new(7);
+        let mut t = VoiceTable::new(7, true);
         t.note_on(1, 60, 0, 0.0, 0.0, 1.0);
         t.note_on(2, 64, 0, 0.5, 0.25, 0.5);
         assert_eq!(t.len(), 2);
@@ -164,7 +249,7 @@ mod tests {
 
     #[test]
     fn full_table_steals_the_oldest_voice() {
-        let mut t = VoiceTable::new(1);
+        let mut t = VoiceTable::new(1, true);
         for i in 0..MAX_VOICES as u32 {
             t.note_on(100 + i, (i % 128) as u8, 0, f64::from(i), 0.0, 1.0);
         }
@@ -172,5 +257,9 @@ mod tests {
         assert_eq!(t.len(), MAX_VOICES);
         assert!(t.iter().all(|v| v.note_id != 100), "最古 (100) が奪われた");
         assert!(t.iter().any(|v| v.note_id == 999));
+        // 離し終えたものがあれば、押しているものより先に捨てる。
+        t.note_off(150, 50, 1.0);
+        t.note_on(1000, 1, 0, 100.0, 0.0, 1.0);
+        assert!(t.iter().all(|v| v.note_id != 150) && t.iter().any(|v| v.note_id == 101));
     }
 }

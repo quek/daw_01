@@ -393,6 +393,7 @@ pub fn process_track_owned(
         index,
         owner: ParamStoreAt::Track(track_idx),
     };
+    program.note_path = 0;
     run_track_chain(program, 0..op_end, out, scratch, captured_prefx, &ctx);
 
     // パラアウト (docs/plan_paraout.md): a parallel-out source's pass-1 work
@@ -553,6 +554,7 @@ pub fn process_master_fx_chain(
         owner: ParamStoreAt::Song,
     };
     let len = program.ops.len();
+    program.note_path = super::voices::NO_NOTES;
     run_chain_program(program, 0..len, master_l, master_r, midi_a, midi_b, &ctx);
 }
 
@@ -699,6 +701,7 @@ pub(super) fn run_group_fx_chain(
         owner: ParamStoreAt::Track(track_idx),
     };
     let len = program.ops.len();
+    program.note_path = super::voices::NO_NOTES;
     run_track_chain(program, start_op..len, out, scratch, captured_prefx, &ctx);
 
     // ---- PostFx 点: SC Listen の置換 (r.md #129 K25d、leaf と同じ位置) ----
