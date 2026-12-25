@@ -15,8 +15,8 @@ use crate::handler::device_window::DeviceWindow;
 use crate::handler::view_model::LiveParamScope;
 use crate::view::floating_window::{self, CLOSE_W, PANEL_TOP, TITLE_H};
 
-const W: f32 = LARGE_W;
-const H: f32 = TITLE_H + LARGE_H;
+pub(crate) const W: f32 = LARGE_W;
+pub(crate) const H: f32 = TITLE_H + LARGE_H;
 /// 初めて開くときにずらす量 (2 枚目が 1 枚目を隠さない)。
 const CASCADE: f32 = 28.0;
 
@@ -26,9 +26,9 @@ fn region_id(app: &AppData, device_id: u64) -> impl std::hash::Hash + use<> {
 
 /// 画面の矩形 (動かしていなければ、開いたときのインスペクタの右)。
 #[must_use]
-pub fn window_rect(app: &AppData, window: DeviceWindow, screen: Rect) -> Rect {
-    let (x, y) = match app.cur.view.plugin_editor_windows.get(&window.device_id) {
-        Some(g) => (g.x as f32, g.y as f32),
+pub fn window_rect(window: DeviceWindow, screen: Rect) -> Rect {
+    let (x, y) = match window.pos {
+        Some(pos) => pos,
         None => {
             let shift = CASCADE * window.cascade as f32;
             // 狭い本体窓では、全体が見える所まで左 / 上へ寄せる。
@@ -54,7 +54,7 @@ pub fn reserve(app: &AppData, ui: &mut Ui<'_, AppData>, screen: Rect) {
         if ui.is_dropdown_open(super::filter_type_id(app, ParamSurface::DeviceWindow, w.device_id)) {
             ui.reserve_floating_region_exclusive(id, screen);
         } else {
-            ui.reserve_floating_region(id, window_rect(app, w, screen));
+            ui.reserve_floating_region(id, window_rect(w, screen));
         }
     }
 }
@@ -74,7 +74,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, screen: Rect) {
 
 fn draw_window(app: &AppData, ui: &mut Ui<'_, AppData>, w: DeviceWindow, on_top: bool, scope: &LiveParamScope, screen: Rect) {
     let device_id = w.device_id;
-    let committed = window_rect(app, w, screen);
+    let committed = window_rect(w, screen);
     let pointer = ui.pointer();
     if !on_top && pointer.primary_just_pressed && pointer.pos.is_some_and(|(x, y)| committed.contains(x, y)) {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| app.raise_device_window(device_id)));
@@ -88,7 +88,7 @@ fn draw_window(app: &AppData, ui: &mut Ui<'_, AppData>, w: DeviceWindow, on_top:
         if matches!(d.kind, DragKind::Released) && d.delta != (0.0, 0.0) {
             let geometry = EditorWindowGeometry { x: rect.x as i32, y: rect.y as i32, width: W as u32, height: H as u32 };
             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                app.cur.view.plugin_editor_windows.insert(device_id, geometry);
+                app.move_device_window(device_id, geometry);
             }));
         }
     }

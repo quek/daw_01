@@ -108,6 +108,7 @@ impl AppData {
             S::Sections => sections && arrangement,
             S::Devices => devices,
             S::Chords => arrangement && !self.live_chord_ids().is_empty(),
+            S::Shots => arrangement && self.cur.view.look.camera_lane && self.selected_shot().is_some(),
         };
         // 1. **最後に選んだ面**がまだ非空ならそれ ([[feedback_selection_action_last_wins]])。
         //
@@ -212,6 +213,10 @@ impl AppData {
                 device_ids: self.live_device_ids(),
             }),
             EditSurface::Chords => AppEvent::Chord(crate::event_chord::ChordTrackEvent::Delete { ids: self.live_chord_ids() }),
+            EditSurface::Shots => {
+                let Some(id) = self.selected_shot() else { return };
+                AppEvent::Camera(crate::event_camera::CameraEvent::DeleteShot { id })
+            }
         };
         self.handle_event(event);
     }
@@ -441,10 +446,10 @@ impl AppData {
         // 複数表示は共有 viewport (`multi_clip_view`、song-absolute scroll)、
         // 単一は per-clip 永続 state (clip-local scroll) を返す。
         if self.shown_pianoroll_clips().len() >= 2 {
-            self.cur.view.multi_clip_view
+            self.cur.view.look.multi_clip_view
         } else {
             self.pianoroll_target_clip()
-                .and_then(|k| self.cur.view.piano_roll_views.get(&k).copied())
+                .and_then(|k| self.cur.view.look.piano_roll_views.get(&k).copied())
                 .unwrap_or_default()
         }
     }
@@ -455,23 +460,45 @@ impl AppData {
     /// と同じ分岐 (`shown_pianoroll_clips().len() >= 2`) を使い、scroll/zoom/top_pitch の編集が
     /// 表示と同じ viewport に書かれることを保証する。選択クリップが無いときは `None` (no-op)。
     pub(crate) fn piano_roll_view_entry(&mut self) -> Option<&mut common::model::PianoRollViewState> {
-        if self.shown_pianoroll_clips().len() >= 2 {
-            return Some(&mut self.cur.view.multi_clip_view);
+        self.piano_roll_view_entry_in(&self.shown_pianoroll_clips())
+    }
+
+    /// [`Self::piano_roll_view_entry`] の、表示集合を引いてある版。
+    pub(crate) fn piano_roll_view_entry_in(
+        &mut self,
+        shown: &[ClipKey],
+    ) -> Option<&mut common::model::PianoRollViewState> {
+        if shown.len() >= 2 {
+            return Some(&mut self.cur.view.look.multi_clip_view);
         }
-        let key = self.pianoroll_target_clip()?;
-        Some(self.cur.view.piano_roll_views.entry(key).or_default())
+        let key = self.pianoroll_target_in(shown)?;
+        Some(self.cur.view.look.piano_roll_views.entry(key).or_default())
     }
 
     /// ピアノロールの `scroll_beat` の原点 (song 拍)。複数表示は song 原点 (0)、単一表示は
     /// **対象クリップの窓の開始** (`clip.start_beat`。content 原点ではない — 左端を trim した
     /// クリップでは両者がずれる。r.md #44)。`piano_roll::view_build` の view 原点と同じ規則。
     pub(crate) fn pianoroll_scroll_origin(&self) -> f64 {
-        if self.shown_pianoroll_clips().len() >= 2 {
+        self.pianoroll_origin_in(&self.shown_pianoroll_clips())
+    }
+
+    /// [`Self::pianoroll_scroll_origin`] の、表示集合を引いてある版。
+    pub(crate) fn pianoroll_origin_in(&self, shown: &[ClipKey]) -> f64 {
+        if shown.len() >= 2 {
             return 0.0;
         }
-        self.pianoroll_target_clip()
+        self.pianoroll_target_in(shown)
             .and_then(|k| self.cur.song_doc.song().clip_by_key(k))
             .map_or(0.0, |c| c.start_beat)
+    }
+
+    /// 表示中のクリップ全部を覆う範囲 (`start_beat` の軸)。
+    pub(crate) fn pianoroll_window_in(&self, shown: &[ClipKey]) -> (f64, f64) {
+        let song = self.cur.song_doc.song();
+        shown.iter().filter_map(|k| song.clip_by_key(*k)).map(|c| c.song_window()).fold(
+            (f64::INFINITY, f64::NEG_INFINITY),
+            |(lo, hi), (a, b)| (lo.min(a), hi.max(b)),
+        )
     }
 
     /// ピアノロール横スクロールを書く (`>= 0`)。手動か端オートスクロールかの区別 (追従の解除) は呼び側。
@@ -506,7 +533,7 @@ impl AppData {
     pub fn audio_editor_view_state(&self) -> common::model::AudioEditorViewState {
         self.cur.peph.audio_editor_clip
             .and_then(|r| self.live_clip_key(r))
-            .and_then(|k| self.cur.view.audio_editor_views.get(&k).copied())
+            .and_then(|k| self.cur.view.look.audio_editor_views.get(&k).copied())
             .unwrap_or_default()
     }
 
@@ -677,7 +704,11 @@ impl AppData {
     /// ポインタが動くだけ)。
     #[must_use]
     pub fn pianoroll_target_clip(&self) -> Option<ClipKey> {
-        let shown = self.shown_pianoroll_clips();
+        self.pianoroll_target_in(&self.shown_pianoroll_clips())
+    }
+
+    /// [`Self::pianoroll_target_clip`] の、表示集合 (`shown_pianoroll_clips`) を引いてある版。
+    pub(crate) fn pianoroll_target_in(&self, shown: &[ClipKey]) -> Option<ClipKey> {
         if let Some(focus) = self.cur.peph.pianoroll_focus_clip
             && shown.contains(&focus)
         {
@@ -859,7 +890,7 @@ impl AppData {
         Some(PianoRollScale {
             root: sc.root,
             in_scale_mask: sc.scale.pitch_class_mask(),
-            mode: if self.cur.view.piano_roll_fold {
+            mode: if self.cur.view.look.piano_roll_fold {
                 PianoRollScaleMode::Fold
             } else {
                 PianoRollScaleMode::Highlight
@@ -1060,7 +1091,7 @@ impl AppData {
         self.cur.recording.step_cursor_beat = 0.0;
         if jump_view
             && let Some(p) = self.selected_clip_ref()
-            && !self.cur.view.piano_roll_views.contains_key(&p)
+            && !self.cur.view.look.piano_roll_views.contains_key(&p)
         {
             self.fit_piano_roll_to_clip();
         }
@@ -1128,20 +1159,20 @@ impl AppData {
         } else {
             let span_pitch = (i32::from(hi) - i32::from(lo) + 4).max(4);
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
-            let z = (grid_h / span_pitch as f32).clamp(6.0, 40.0);
+            let z = crate::app_types::clamp_piano_roll_zoom_y(grid_h / span_pitch as f32);
             ((i32::from(hi) + 2).clamp(11, 127) as u8, z)
         };
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
         let fitted = common::model::PianoRollViewState {
             scroll_beat: (sel.start_beat - 1.0 - origin).max(0.0) as f32,
-            zoom_x: (f64::from(grid_w) / span_beats).clamp(8.0, 400.0) as f32,
+            zoom_x: crate::app_types::clamp_piano_roll_zoom_x((f64::from(grid_w) / span_beats) as f32),
             top_pitch,
             zoom_y,
         };
         if multi {
-            self.cur.view.multi_clip_view = fitted;
+            self.cur.view.look.multi_clip_view = fitted;
         } else {
-            self.cur.view.piano_roll_views.insert(shown[0], fitted);
+            self.cur.view.look.piano_roll_views.insert(shown[0], fitted);
         }
     }
 
@@ -1206,7 +1237,7 @@ impl AppData {
             .max(1.0);
             common::model::PianoRollViewState {
                 scroll_beat: start.max(0.0) as f32,
-                zoom_x: (f64::from(grid_w) / span).clamp(8.0, 400.0) as f32,
+                zoom_x: crate::app_types::clamp_piano_roll_zoom_x((f64::from(grid_w) / span) as f32),
                 top_pitch: 84,
                 zoom_y: 14.0,
             }
@@ -1215,16 +1246,16 @@ impl AppData {
             let span_pitch = (i32::from(max_pitch) - i32::from(min_pitch) + 4).max(4);
             common::model::PianoRollViewState {
                 scroll_beat: (min_beat - 1.0).max(0.0) as f32,
-                zoom_x: (f64::from(grid_w) / span_beats).clamp(8.0, 400.0) as f32,
+                zoom_x: crate::app_types::clamp_piano_roll_zoom_x((f64::from(grid_w) / span_beats) as f32),
                 top_pitch: (i32::from(max_pitch) + 2).clamp(11, 127) as u8,
-                zoom_y: (grid_h / span_pitch as f32).clamp(6.0, 40.0),
+                zoom_y: crate::app_types::clamp_piano_roll_zoom_y(grid_h / span_pitch as f32),
             }
         };
 
         if multi {
-            self.cur.view.multi_clip_view = fitted;
+            self.cur.view.look.multi_clip_view = fitted;
         } else if let Some(key) = self.pianoroll_target_clip() {
-            self.cur.view.piano_roll_views.insert(key, fitted);
+            self.cur.view.look.piano_roll_views.insert(key, fitted);
         }
     }
 
@@ -1246,7 +1277,7 @@ impl AppData {
         let mut cursor = parent;
         let mut hops = 0u8;
         while let Some(pid) = cursor {
-            if self.cur.view.collapsed_groups.contains(&pid) {
+            if self.cur.view.look.collapsed_groups.contains(&pid) {
                 return true;
             }
             hops += 1;
@@ -1288,8 +1319,8 @@ impl AppData {
         };
 
         let span_beats = (max_beat - min_beat + 4.0).max(4.0);
-        self.cur.view.arrange_scroll_beat = (min_beat - 2.0).max(0.0);
-        self.cur.view.arrange_zoom_x = self.clamp_arrange_zoom((f64::from(lanes_w) / span_beats) as f32);
+        self.cur.view.look.arrange_scroll_beat = (min_beat - 2.0).max(0.0);
+        self.cur.view.look.arrange_zoom_x = self.clamp_arrange_zoom((f64::from(lanes_w) / span_beats) as f32);
         self.fit_arrange_rows();
     }
 
@@ -1305,9 +1336,9 @@ impl AppData {
         }
         #[allow(clippy::cast_precision_loss)]
         let n = self.cur.song_doc.song().scenes.len().max(1) as f32;
-        self.cur.view.launcher_scene_col_w =
+        self.cur.view.look.launcher_scene_col_w =
             (grid_w / n).clamp(LAUNCHER_MIN_COL_W, LAUNCHER_MAX_COL_W);
-        self.cur.view.launcher_scroll_scene = 0.0;
+        self.cur.view.look.launcher_scroll_scene = 0.0;
         self.fit_arrange_rows();
     }
 
@@ -1356,7 +1387,7 @@ impl AppData {
             ((lanes_h - f32::from(lane_px) * lane_count as f32) / track_row_count as f32)
                 .max(MIN_ARRANGE_ROW_H)
         };
-        self.cur.view.arrange_track_row_h = row_h;
+        self.cur.view.look.arrange_track_row_h = row_h;
         // 「全 track / lane を上端から収める」 のが fit の定義なので:
         //   - 縦スクロールを 0 に戻す (怠ると row 高だけ縮んで track_top が残り、
         //     全 track が viewport 上方へ押し出されて見えなくなる = ユーザー報告のバグ)。
@@ -1368,13 +1399,13 @@ impl AppData {
         //     張り直す (model height_px は保存対象なので汚さない)。 これで「track だけ
         //     縮んで automation レーンが高いまま」 を解消。 Z 拡大の残り override も
         //     ここで上書きされる。 splitter resize / fresh Z で個別に解除される。
-        self.cur.view.arrange_track_top = 0.0;
-        self.cur.view.track_row_overrides.clear();
+        self.cur.view.look.arrange_track_top = 0.0;
+        self.cur.view.look.track_row_overrides.clear();
         self.cur.peph.arrange_zoom_history.clear();
         self.cur.peph.arrange_zoom_anchor = None;
-        self.cur.view.automation_lane_row_overrides.clear();
+        self.cur.view.look.automation_lane_row_overrides.clear();
         for k in fit_lane_keys {
-            self.cur.view.automation_lane_row_overrides.insert(k, lane_px);
+            self.cur.view.look.automation_lane_row_overrides.insert(k, lane_px);
         }
         // ここから先の override は fit が所有する (Z が捨ててよいものは無い)。
         self.cur.peph.zoom_lane_fill = None;
@@ -1410,7 +1441,7 @@ impl AppData {
             auto_points = self.cur.selection.selected_automation_points.len(),
             last_face = ?self.cur.selection.last_edit_select,
             hovered_lane = ?self.cur.peph.arrange_hovered_automation_lane,
-            lane_overrides = self.cur.view.automation_lane_row_overrides.len(),
+            lane_overrides = self.cur.view.look.automation_lane_row_overrides.len(),
             lane_fill = ?self.cur.peph.zoom_lane_fill,
             "Z: zoom to selection"
         );
@@ -1457,7 +1488,7 @@ impl AppData {
         // が持つ。 fit は自分で clear + 張り直し、 `X` は履歴の snapshot
         // (`lane_row_overrides` 込み) を丸ごと復元するので、そちらの後始末は不要。
         if let Some(key) = self.cur.peph.zoom_lane_fill.take() {
-            self.cur.view.automation_lane_row_overrides.remove(&key);
+            self.cur.view.look.automation_lane_row_overrides.remove(&key);
         }
         let snap = self.capture_arrange_view();
         self.cur.peph.arrange_zoom_history.push(snap);
@@ -1465,8 +1496,8 @@ impl AppData {
         // clip が canvas 幅の ~92% を占めるよう左右に proportional padding
         // (短い clip でも極端に拡大しすぎないよう最小 0.5 beat)。
         let pad = (span * 0.04).max(0.5);
-        self.cur.view.arrange_scroll_beat = (min_start - pad).max(0.0);
-        self.cur.view.arrange_zoom_x = self.clamp_arrange_zoom((f64::from(lanes_w) / (span + pad * 2.0)) as f32);
+        self.cur.view.look.arrange_scroll_beat = (min_start - pad).max(0.0);
+        self.cur.view.look.arrange_zoom_x = self.clamp_arrange_zoom((f64::from(lanes_w) / (span + pad * 2.0)) as f32);
         true
     }
 
@@ -1502,10 +1533,10 @@ impl AppData {
             // 変わらないので content_top はそのままレーン上端の絶対 y。
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let lane_px = lanes_h.clamp(MIN_ARRANGE_ROW_H, f32::from(u16::MAX)) as u16;
-            self.cur.view.automation_lane_row_overrides.insert(lane_key, lane_px);
+            self.cur.view.look.automation_lane_row_overrides.insert(lane_key, lane_px);
             // 「この 1 行は Z が広げた」と記録する (次の fresh な Z が捨てる対象)。
             self.cur.peph.zoom_lane_fill = Some(lane_key);
-            self.cur.view.arrange_track_top = content_top.max(0.0);
+            self.cur.view.look.arrange_track_top = content_top.max(0.0);
             return true;
         }
         // 通常 clip 選択: 選択 track 群 (と、 その track が展開している automation lane) が
@@ -1545,9 +1576,9 @@ impl AppData {
             .sum();
         let snap = self.capture_arrange_view();
         self.cur.peph.arrange_zoom_history.push(snap);
-        self.cur.view.track_row_overrides.clear();
-        self.cur.view.arrange_track_row_h = row_h;
-        self.cur.view.arrange_track_top = track_top;
+        self.cur.view.look.track_row_overrides.clear();
+        self.cur.view.look.arrange_track_row_h = row_h;
+        self.cur.view.look.arrange_track_top = track_top;
         true
     }
 
@@ -1657,12 +1688,12 @@ impl AppData {
     /// 現在の arrangement view 状態を snapshot (ズーム履歴 push 用)。
     pub(crate) fn capture_arrange_view(&self) -> ArrangeViewSnapshot {
         ArrangeViewSnapshot {
-            zoom_x: self.cur.view.arrange_zoom_x,
-            scroll_beat: self.cur.view.arrange_scroll_beat,
-            row_h: self.cur.view.arrange_track_row_h,
-            track_top: self.cur.view.arrange_track_top,
-            row_overrides: self.cur.view.track_row_overrides.clone(),
-            lane_row_overrides: self.cur.view.automation_lane_row_overrides.clone(),
+            zoom_x: self.cur.view.look.arrange_zoom_x,
+            scroll_beat: self.cur.view.look.arrange_scroll_beat,
+            row_h: self.cur.view.look.arrange_track_row_h,
+            track_top: self.cur.view.look.arrange_track_top,
+            row_overrides: self.cur.view.look.track_row_overrides.clone(),
+            lane_row_overrides: self.cur.view.look.automation_lane_row_overrides.clone(),
         }
     }
 
@@ -1672,12 +1703,12 @@ impl AppData {
         // X (zoom back / fit) は明示的な view 操作なので再生中は追従を解除する。
         self.cancel_follow_on_manual_view_change();
         if let Some(v) = self.cur.peph.arrange_zoom_history.pop() {
-            self.cur.view.arrange_zoom_x = v.zoom_x;
-            self.cur.view.arrange_scroll_beat = v.scroll_beat;
-            self.cur.view.arrange_track_row_h = v.row_h;
-            self.cur.view.arrange_track_top = v.track_top;
-            self.cur.view.track_row_overrides = v.row_overrides;
-            self.cur.view.automation_lane_row_overrides = v.lane_row_overrides;
+            self.cur.view.look.arrange_zoom_x = v.zoom_x;
+            self.cur.view.look.arrange_scroll_beat = v.scroll_beat;
+            self.cur.view.look.arrange_track_row_h = v.row_h;
+            self.cur.view.look.arrange_track_top = v.track_top;
+            self.cur.view.look.track_row_overrides = v.row_overrides;
+            self.cur.view.look.automation_lane_row_overrides = v.lane_row_overrides;
             // 復元した行高は snapshot の持ち物 (Z が捨ててよいものは無い)。
             self.cur.peph.zoom_lane_fill = None;
         } else {

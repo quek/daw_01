@@ -805,7 +805,7 @@ pub(super) fn commit_releases(
                     #[allow(clippy::cast_possible_truncation)]
                     let new_top =
                         (abs_pos * f64::from(new_h) - f64::from(my - lanes.y)).max(0.0) as f32;
-                    ui.push_edit({ let v_t = new_top; Edit::mutate(move |app: &mut AppData| { app.cur.view.arrange_track_top = v_t.max(0.0); }) });
+                    ui.push_edit({ let v_t = new_top; Edit::mutate(move |app: &mut AppData| { app.cur.view.look.arrange_track_top = v_t.max(0.0); }) });
                 }
                 ui.push_edit({ let v_h = new_h; Edit::mutate(move |app: &mut AppData| { app.handle_event(AppEvent::SetArrangeTrackRowH(v_h)); }) });
 
@@ -862,7 +862,7 @@ pub(super) fn commit_releases(
                 // と同じ「入力層の px delta をそのまま使う」 に揃える (1 ノッチ ≈ 40px ≈ 1 行)。
                 if dy.abs() > 0.0 {
                     let new_top = (view.track_top - dy).max(0.0);
-                    ui.push_edit({ let v_t = new_top; Edit::mutate(move |app: &mut AppData| { app.cur.view.arrange_track_top = v_t.max(0.0); }) });
+                    ui.push_edit({ let v_t = new_top; Edit::mutate(move |app: &mut AppData| { app.cur.view.look.arrange_track_top = v_t.max(0.0); }) });
                 }
             }
         }

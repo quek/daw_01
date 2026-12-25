@@ -113,6 +113,7 @@ impl AppData {
     /// preview GPU 状態 / マスターメーター積算 / 旧タブの id を指す一時 UI)。
     fn on_active_tab_changed(&mut self) {
         let key = self.cur.key;
+        self.camera_after_tab_change();
         self.send_audio(AudioCommand::SetScopeProject { project: key });
         self.activity.active_project.store(key.0, Ordering::Release);
         // preview 窓のフレームテクスチャ / decode ring は別 project の映像なので捨てる

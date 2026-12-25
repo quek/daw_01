@@ -119,18 +119,18 @@ impl AppData {
             .automation_lane_by_key(key.track, key.lane)?
             .clip_by_id(key.clip)?
             .length_beats;
-        let (start, len) = clamp_view(self.cur.view.automation_editor_views.get(&key).copied(), clip_len);
+        let (start, len) = clamp_view(self.cur.view.look.automation_editor_views.get(&key).copied(), clip_len);
         Some((start, len, clip_len))
     }
 
     pub fn set_automation_editor_view(&mut self, key: AutomationClipKey, start_beat: f64, len_beats: f64) {
-        self.cur.view.automation_editor_views.insert(key, AudioEditorViewState { start_beat, len_beats });
+        self.cur.view.look.automation_editor_views.insert(key, AudioEditorViewState { start_beat, len_beats });
     }
 
     /// 全体表示へ戻す (`daw.fit_view`)。
     pub fn fit_automation_editor(&mut self) {
         if let Some(key) = self.automation_editor_target() {
-            self.cur.view.automation_editor_views.remove(&key);
+            self.cur.view.look.automation_editor_views.remove(&key);
         }
     }
 
@@ -196,15 +196,14 @@ impl AppData {
         self.cur
             .song_doc
             .song()
-            .automation_lane_by_key(key.track, key.lane)
-            .is_some_and(|l| l.session_clips.iter().any(|c| c.clip.id == key.clip))
+            .is_session_automation_clip(key)
     }
 
     /// この点の数値入力欄を Automation Editor が出すか (エディタの段に見えているときだけ)。
     /// そうでなければレーン側 (`arrangement_view`) が出す。
     #[must_use]
     pub fn automation_editor_owns_point(&self, k: AutomationPointKeyRef) -> bool {
-        self.cur.view.panels.clip_editor_shown()
+        self.cur.view.look.panels.clip_editor_shown()
             && self.automation_editor_target()
                 == Some(AutomationClipKey { track: k.track_id, lane: k.lane_id, clip: k.clip_id })
     }
@@ -212,7 +211,7 @@ impl AppData {
     /// ポインタ下のクリップと拍 (窓ローカル)。Automation Editor の本体の上にいるときだけ `Some`。
     #[must_use]
     pub fn automation_editor_hover(&self) -> Option<(AutomationClipKey, f64)> {
-        if !self.cur.view.panels.clip_editor_shown() {
+        if !self.cur.view.look.panels.clip_editor_shown() {
             return None;
         }
         Some((self.automation_editor_target()?, self.cur.peph.automation_editor_hover_beat?))

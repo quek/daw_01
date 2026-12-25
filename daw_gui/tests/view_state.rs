@@ -87,8 +87,8 @@ fn view_state_snapshot_restore_roundtrips() {
     let key_a = app.live_clip_key(CLIP_A).expect("clip A は解決できる");
 
     // 代表的な表示状態を仕込む。
-    app.cur.view.arrange_zoom_x = 50.0;
-    app.cur.view.arrange_scroll_beat = 7.0;
+    app.cur.view.look.arrange_zoom_x = 50.0;
+    app.cur.view.look.arrange_scroll_beat = 7.0;
     let panels = common::model::PanelLayout {
         mixer_open: false,
         editor_open: true,
@@ -97,14 +97,14 @@ fn view_state_snapshot_restore_roundtrips() {
         mixer_frac: 0.2,
         editor_frac: 0.5,
     };
-    app.cur.view.panels = panels;
-    app.cur.view.master_row_automation_expanded = true;
-    app.cur.view.expanded_automation_tracks.insert(2);
+    app.cur.view.look.panels = panels;
+    app.cur.view.look.master_row_automation_expanded = true;
+    app.cur.view.look.expanded_automation_tracks.insert(2);
     // 畳んだグループ (消えたトラックの残骸は保存しない)。
     let group = app.cur.song_doc.song().tracks[0].id;
-    app.cur.view.collapsed_groups.extend([group, 9999]);
+    app.cur.view.look.collapsed_groups.extend([group, 9999]);
     let pv = PianoRollViewState { zoom_x: 111.0, zoom_y: 20.0, top_pitch: 70, scroll_beat: 2.0 };
-    app.cur.view.piano_roll_views.insert(key_a, pv);
+    app.cur.view.look.piano_roll_views.insert(key_a, pv);
     // ループ (ON/OFF + 範囲) も表示状態と同じ扱いで往復する。
     app.handle_event(AppEvent::SetLoopRange { start: 3.0, end: 11.0 });
     app.handle_event(AppEvent::ToggleLoop);
@@ -115,34 +115,34 @@ fn view_state_snapshot_restore_roundtrips() {
         app.handle_event(AppEvent::Inspector(InspectorEvent::ToggleBand(InspectorBand::Modulation)));
         app.handle_event(AppEvent::Inspector(InspectorEvent::ToggleDetail(InspectorDetail::SubtitleStyle)));
     }
-    let folds = app.cur.view.inspector_folds.clone();
+    let folds = app.cur.view.look.inspector_folds.clone();
 
     let snap = app.snapshot_view_state();
     assert_eq!(snap.collapsed_groups, vec![group]);
 
     // すべて別の値へ壊してから restore。
-    app.cur.view.collapsed_groups.clear();
-    app.cur.view.arrange_zoom_x = 999.0;
-    app.cur.view.arrange_scroll_beat = 0.0;
-    app.cur.view.panels = common::model::PanelLayout::default();
-    app.cur.view.master_row_automation_expanded = false;
-    app.cur.view.expanded_automation_tracks.clear();
-    app.cur.view.piano_roll_views.clear();
-    app.cur.view.inspector_folds = daw_gui::state::inspector_view::InspectorFolds::default();
+    app.cur.view.look.collapsed_groups.clear();
+    app.cur.view.look.arrange_zoom_x = 999.0;
+    app.cur.view.look.arrange_scroll_beat = 0.0;
+    app.cur.view.look.panels = common::model::PanelLayout::default();
+    app.cur.view.look.master_row_automation_expanded = false;
+    app.cur.view.look.expanded_automation_tracks.clear();
+    app.cur.view.look.piano_roll_views.clear();
+    app.cur.view.look.inspector_folds = daw_gui::state::inspector_view::InspectorFolds::default();
     app.handle_event(AppEvent::SetLoopRange { start: 0.0, end: 0.0 });
     app.handle_event(AppEvent::ToggleLoop);
 
     let loop_region = snap.loop_region;
     app.restore_view_state(Some(snap), loop_region, Vec::new());
-    assert!(app.cur.view.collapsed_groups.contains(&group), "畳んだグループが戻る");
+    assert!(app.cur.view.look.collapsed_groups.contains(&group), "畳んだグループが戻る");
 
-    assert_eq!(app.cur.view.arrange_zoom_x, 50.0);
-    assert_eq!(app.cur.view.arrange_scroll_beat, 7.0);
-    assert_eq!(app.cur.view.panels, panels, "右カラムの段 (開閉 / タブ / 畳み / 高さ) も往復する");
-    assert!(app.cur.view.master_row_automation_expanded);
-    assert!(app.cur.view.expanded_automation_tracks.contains(&2));
+    assert_eq!(app.cur.view.look.arrange_zoom_x, 50.0);
+    assert_eq!(app.cur.view.look.arrange_scroll_beat, 7.0);
+    assert_eq!(app.cur.view.look.panels, panels, "右カラムの段 (開閉 / タブ / 畳み / 高さ) も往復する");
+    assert!(app.cur.view.look.master_row_automation_expanded);
+    assert!(app.cur.view.look.expanded_automation_tracks.contains(&2));
     assert_eq!(
-        app.cur.view.piano_roll_views.get(&key_a).copied(),
+        app.cur.view.look.piano_roll_views.get(&key_a).copied(),
         Some(pv),
         "per-clip piano roll view が復元される"
     );
@@ -151,7 +151,7 @@ fn view_state_snapshot_restore_roundtrips() {
         common::model::LoopRegion { enabled: true, start_beat: 3.0, end_beat: 11.0 },
         "ループ (ON/OFF + 範囲) も往復する"
     );
-    assert_eq!(app.cur.view.inspector_folds, folds, "インスペクタの帯 / 詳細の開閉も往復する");
+    assert_eq!(app.cur.view.look.inspector_folds, folds, "インスペクタの帯 / 詳細の開閉も往復する");
 }
 
 /// r.md #65: プラグインエディタ窓のジオメトリはプロジェクト単位で往復し、
@@ -206,16 +206,16 @@ fn plugin_editor_geometry_roundtrips_and_drops_orphans() {
 fn restore_none_clears_per_clip_but_keeps_globals() {
     let (mut app, _rx) = build_two_clip_app();
     let key_a = app.live_clip_key(CLIP_A).expect("clip A は解決できる");
-    app.cur.view.arrange_zoom_x = 42.0;
-    app.cur.view.piano_roll_views.insert(key_a, PianoRollViewState::default());
+    app.cur.view.look.arrange_zoom_x = 42.0;
+    app.cur.view.look.piano_roll_views.insert(key_a, PianoRollViewState::default());
 
     app.restore_view_state(None, common::model::LoopRegion::default(), Vec::new());
 
     assert!(
-        app.cur.view.piano_roll_views.is_empty(),
+        app.cur.view.look.piano_roll_views.is_empty(),
         "旧ファイルでも前プロジェクトの per-clip view は漏らさずクリア"
     );
-    assert_eq!(app.cur.view.arrange_zoom_x, 42.0, "globals は現状維持 (従来挙動)");
+    assert_eq!(app.cur.view.look.arrange_zoom_x, 42.0, "globals は現状維持 (従来挙動)");
 }
 
 /// 壊れた段の高さ (NaN / 範囲外) は読み込みで受け付ける範囲へ寄せる (段が消える / 画面を埋めるのを防ぐ)。
@@ -226,25 +226,25 @@ fn broken_panel_heights_are_sanitized_on_restore() {
     let panels = common::model::PanelLayout { mixer_frac: f32::NAN, editor_frac: 5.0, ..Default::default() };
     let v = common::model::ViewState { panels, ..Default::default() };
     app.restore_view_state(Some(v), common::model::LoopRegion::default(), Vec::new());
-    assert_eq!(app.cur.view.panels.mixer_frac, common::model::DEFAULT_TIER_FRAC);
-    assert_eq!(app.cur.view.panels.editor_frac, common::model::TIER_FRAC_RANGE.1);
+    assert_eq!(app.cur.view.look.panels.mixer_frac, common::model::DEFAULT_TIER_FRAC);
+    assert_eq!(app.cur.view.look.panels.editor_frac, common::model::TIER_FRAC_RANGE.1);
 }
 
 /// カメラのショットを画面に当てている間の保存は、ショットの画面ではなく退避した元の見方を書く。
 #[test]
 fn snapshot_uses_the_held_view_while_a_shot_is_applied() {
     let (mut app, _rx) = build_two_clip_app();
-    app.cur.view.piano_roll_views.insert(CLIP_A, common::model::PianoRollViewState::default());
+    app.cur.view.look.piano_roll_views.insert(CLIP_A, common::model::PianoRollViewState::default());
     let before = app.snapshot_view_state();
-    app.cur.view_base = Some(daw_gui::state::camera::ViewBase::capture(&app));
+    app.cur.view_base = Some(daw_gui::state::camera::ScreenState::capture(&app.cur));
 
-    app.cur.view.arrange_scroll_beat += 12.0;
-    app.cur.view.arrange_zoom_x *= 2.0;
-    app.cur.view.arrange_follow = common::model::FollowMode::Off;
-    app.cur.view.panels.mixer_open = !app.cur.view.panels.mixer_open;
-    app.cur.view.collapsed_groups.insert(1);
-    app.cur.view.expanded_automation_tracks.insert(2);
-    app.cur.view.piano_roll_views.clear();
+    app.cur.view.look.arrange_scroll_beat += 12.0;
+    app.cur.view.look.arrange_zoom_x *= 2.0;
+    app.cur.view.look.arrange_follow = common::model::FollowMode::Off;
+    app.cur.view.look.panels.mixer_open = !app.cur.view.look.panels.mixer_open;
+    app.cur.view.look.collapsed_groups.insert(1);
+    app.cur.view.look.expanded_automation_tracks.insert(2);
+    app.cur.view.look.piano_roll_views.clear();
     assert_eq!(app.snapshot_view_state(), before);
 
     app.cur.view_base = None;

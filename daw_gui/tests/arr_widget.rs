@@ -82,17 +82,18 @@ fn build_app_with_header(
         48_000,
     );
     // 決定的な pixel→beat 変換のため view 由来の ui_prefs を固定。
-    app.cur.view.arrange_header_w = header_w;
-    app.cur.view.arrange_zoom_x = ZOOM;
-    app.cur.view.arrange_scroll_beat = 0.0;
-    app.cur.view.arrange_track_row_h = ROW_H;
-    app.cur.view.arrange_track_top = 0.0;
+    app.cur.view.look.arrange_header_w = header_w;
+    app.cur.view.look.arrange_zoom_x = ZOOM;
+    app.cur.view.look.arrange_scroll_beat = 0.0;
+    app.cur.view.look.arrange_track_row_h = ROW_H;
+    app.cur.view.look.arrange_track_top = 0.0;
     app.cur.view.arrange_snap_enabled = false;
     // r.md #87: 帯は畳んだ状態で回す (このファイルはアレンジ側の回帰網)。
-    app.cur.view.launcher_layout = common::model::LauncherLayout::ArrangerOnly;
+    app.cur.view.look.launcher_layout = common::model::LauncherLayout::ArrangerOnly;
     // r.md #157: コードトラックの帯も隠す (帯の interaction は `chord_band_widget.rs`)。
     // 出したままだと lanes が帯の高さ 20px ぶん下がり、このファイルの y 定数が全部ずれる。
-    app.cur.view.chord_band.visible = false;
+    app.cur.view.look.chord_band.visible = false;
+    app.cur.view.look.camera_lane = false;
     (app, audio_rx, plugin_rx)
 }
 
@@ -755,7 +756,7 @@ fn video_clip_thumbnails_tile_across_the_visible_range() {
     // 2 回目はカリング範囲が変わるので、cached 層が scroll で再構築されないと
     // タイルが古い可視域のまま残る (= viewport_key に start_beat が入っている前提の回帰)。
     for (scroll, what) in [(0.0_f64, "先頭が画面内"), (20.0, "先頭が画面外")] {
-        app.cur.view.arrange_scroll_beat = scroll;
+        app.cur.view.look.arrange_scroll_beat = scroll;
         let tiles = tiles_now(&mut host, &mut app);
         assert!(tiles.len() >= 2, "{what}: 可視域がタイルで埋まる: got {} 枚", tiles.len());
         // 全タイル同寸 (= クリップ長でも位置でも大きさが変わらない)。
@@ -1089,7 +1090,7 @@ fn add_expanded_automation_lane(app: &mut AppData, track_id: u32, lane_id: u32) 
             });
         }
     });
-    app.cur.view.expanded_automation_tracks.insert(track_id);
+    app.cur.view.look.expanded_automation_tracks.insert(track_id);
 }
 
 const AUTOMATION_CONTENT_ID: ContentId = 901;
@@ -1368,7 +1369,7 @@ fn header_master_row_click_selects_master() {
 #[test]
 fn header_lane_disclosure_click_collapses_lanes() {
     let (mut app, _a, _p) = app_with_lane(HEADER_W);
-    assert!(app.cur.view.expanded_automation_tracks.contains(&1), "前提: 展開されている");
+    assert!(app.cur.view.look.expanded_automation_tracks.contains(&1), "前提: 展開されている");
     let mut host = UiHost::no_redraw();
     // `layout.lane_disc_rect` の位置は production が描いた `-` (展開中の disclosure) から引く
     // (右端は今はレベルメーターが占めるので座標の当て推量では届かない)。
@@ -1377,7 +1378,7 @@ fn header_lane_disclosure_click_collapses_lanes() {
     drive(&mut host, &mut app, press(x, y, no_mods()));
     drive(&mut host, &mut app, release(x, y, no_mods()));
     assert!(
-        !app.cur.view.expanded_automation_tracks.contains(&1),
+        !app.cur.view.look.expanded_automation_tracks.contains(&1),
         "lane disclosure の click で畳まれる"
     );
 }
@@ -1466,11 +1467,11 @@ fn row_splitter_inside_clip_does_not_start_clip_drag() {
     drive(&mut host, &mut app, hold(x + 3.0 * ZOOM, y + 25.0, no_mods()));
     drive(&mut host, &mut app, release(x + 3.0 * ZOOM, y + 25.0, no_mods()));
     assert_eq!(clip_start(&app, 1, 1), start_before, "clip は動かない");
-    let row_h = app.cur.view.track_row_overrides.get(&1).copied().unwrap_or(0);
+    let row_h = app.cur.view.look.track_row_overrides.get(&1).copied().unwrap_or(0);
     assert!(
         f32::from(row_h) > ROW_H,
         "行の高さだけが伸びる: {:?}",
-        app.cur.view.track_row_overrides
+        app.cur.view.look.track_row_overrides
     );
 }
 
@@ -1490,9 +1491,9 @@ fn header_splitter_in_arranger_band_does_not_start_section_drag() {
     drive(&mut host, &mut app, release(bx + 59.0, SEC_Y, no_mods()));
     assert_eq!(section_start(&app, 1), start_before, "section は動かない");
     assert!(
-        app.cur.view.arrange_header_w > HEADER_W + 1.0,
+        app.cur.view.look.arrange_header_w > HEADER_W + 1.0,
         "header 幅だけが広がる: {}",
-        app.cur.view.arrange_header_w
+        app.cur.view.look.arrange_header_w
     );
 }
 
@@ -1512,9 +1513,9 @@ fn header_splitter_in_ruler_does_not_seek_playhead() {
     drive(&mut host, &mut app, release(bx + 59.0, ruler_y, no_mods()));
     assert_eq!(app.cur.transport.playhead_beat, before, "playhead は動かない");
     assert!(
-        app.cur.view.arrange_header_w > HEADER_W + 1.0,
+        app.cur.view.look.arrange_header_w > HEADER_W + 1.0,
         "header 幅だけが広がる: {}",
-        app.cur.view.arrange_header_w
+        app.cur.view.look.arrange_header_w
     );
 }
 
@@ -1726,7 +1727,7 @@ fn add_bend_lane(app: &mut AppData, values: (f64, f64), curve: AutomationCurve) 
             }];
         }
     });
-    app.cur.view.expanded_automation_tracks.insert(1);
+    app.cur.view.look.expanded_automation_tracks.insert(1);
 }
 
 fn app_with_bend_lane(
@@ -1989,7 +1990,7 @@ fn 名前帯のダブルクリックで_automation_editor_が開き本体では�
 
     double(&mut app, x, clip_rect.y + 3.0);
     assert_eq!(app.automation_editor_target(), Some(key), "名前帯で開く");
-    assert!(app.cur.view.panels.clip_editor_shown());
+    assert!(app.cur.view.look.panels.clip_editor_shown());
     assert_eq!(dots(&app), before + 1, "名前帯では点を足さない");
 }
 
@@ -2300,8 +2301,8 @@ fn app_with_launcher(
     pane_w: f32,
 ) -> (AppData, UnboundedReceiver<AudioCommand>, UnboundedReceiver<PluginCommand>) {
     let (mut app, a, p) = build_app_with_header(header_w);
-    app.cur.view.launcher_layout = common::model::LauncherLayout::Both;
-    app.cur.view.launcher_width = pane_w;
+    app.cur.view.look.launcher_layout = common::model::LauncherLayout::Both;
+    app.cur.view.look.launcher_width = pane_w;
     (app, a, p)
 }
 
@@ -2405,7 +2406,7 @@ fn launcher_shift_wheel_reaches_placeholder_scenes_beyond_the_real_ones() {
 fn dragging_a_clip_into_the_launcher_pane_does_not_autoscroll_the_lanes() {
     let (mut app, _a, _p) = app_with_launcher(HEADER_W, 200.0);
     // scroll_beat > 0 で始める: 0 だと下限クランプが症状を隠す。
-    app.cur.view.arrange_scroll_beat = 8.0;
+    app.cur.view.look.arrange_scroll_beat = 8.0;
     add_midi_track_with_clip(&mut app, 1, 1, 8.0, 4.0);
     let mut host = UiHost::no_redraw();
     let r = drive_response(&mut host, &mut app, PointerFrame::default());
@@ -2420,12 +2421,12 @@ fn dragging_a_clip_into_the_launcher_pane_does_not_autoscroll_the_lanes() {
     // lanes の中で 20px 動かして drag を成立させる (端 zone には入らない)。
     let r = drive_response(&mut host, &mut app, hold(grab_x - 20.0, y, no_mods()));
     assert!(r.dragging.is_some(), "クリップの drag が始まっていない");
-    assert!((app.cur.view.arrange_scroll_beat - 8.0).abs() < 1e-9, "中央では動かない");
+    assert!((app.cur.view.look.arrange_scroll_beat - 8.0).abs() < 1e-9, "中央では動かない");
     // 正の対照: lanes の**内側**の左端 hot-zone では動く (= drag が生きていて端スクロールが効く)。
     for _ in 0..3 {
         drive(&mut host, &mut app, hold(lanes.x + 2.0, y, no_mods()));
     }
-    let after_inside = app.cur.view.arrange_scroll_beat;
+    let after_inside = app.cur.view.look.arrange_scroll_beat;
     assert!(after_inside < 8.0, "レーン内側の端で端スクロールしていない: {after_inside}");
     // 帯の上で静止 (数フレーム) → もう動かない。
     let px = pane.x + pane.w * 0.5;
@@ -2433,10 +2434,10 @@ fn dragging_a_clip_into_the_launcher_pane_does_not_autoscroll_the_lanes() {
         drive(&mut host, &mut app, hold(px, y, no_mods()));
     }
     assert!(
-        (app.cur.view.arrange_scroll_beat - after_inside).abs() < 1e-9,
+        (app.cur.view.look.arrange_scroll_beat - after_inside).abs() < 1e-9,
         "帯の上で横スクロールし続けた: {} → {}",
         after_inside,
-        app.cur.view.arrange_scroll_beat
+        app.cur.view.look.arrange_scroll_beat
     );
     drive(&mut host, &mut app, release(px, y, no_mods()));
 }
@@ -2533,7 +2534,7 @@ fn launcher_empty_cell_double_click_reports_create_cell() {
 fn アレンジのクリップのダブルクリックは帯を出していてもピアノロールを開く() {
     let (mut app, _a, _p) = app_with_launcher(HEADER_W, 240.0);
     add_midi_track_with_clip(&mut app, 1, 1, 0.0, 4.0);
-    app.cur.view.panels = common::model::PanelLayout { mixer_open: true, editor_open: false, ..Default::default() };
+    app.cur.view.look.panels = common::model::PanelLayout { mixer_open: true, editor_open: false, ..Default::default() };
     let mut host = UiHost::no_redraw();
     let r0 = drive_response(&mut host, &mut app, PointerFrame::default());
     let (_, rect) = r0.clip_rects.first().copied().expect("アレンジのクリップ rect が返る");
@@ -2546,8 +2547,8 @@ fn アレンジのクリップのダブルクリックは帯を出していて�
     ] {
         drive_response(&mut host, &mut app, p);
     }
-    assert!(app.cur.view.panels.clip_editor_shown(), "エディタの段がクリップのタブで開く");
-    assert!(app.cur.view.panels.mixer_open, "Mixer は閉じない");
+    assert!(app.cur.view.look.panels.clip_editor_shown(), "エディタの段がクリップのタブで開く");
+    assert!(app.cur.view.look.panels.mixer_open, "Mixer は閉じない");
 }
 
 /// セル (クリップ有り) のダブルクリック → `OpenCellEditor` の意図。
@@ -2558,7 +2559,7 @@ fn セルのダブルクリックは編集面を開く意図を出す() {
     let (mut app, _a, _p) = app_with_launcher(HEADER_W, 240.0);
     add_midi_track_with_clip(&mut app, 1, 1, 0.0, 4.0);
     add_session_cell(&mut app, 1, 9, 4.0);
-    app.cur.view.panels = common::model::PanelLayout { mixer_open: true, editor_open: false, ..Default::default() };
+    app.cur.view.look.panels = common::model::PanelLayout { mixer_open: true, editor_open: false, ..Default::default() };
     let mut host = UiHost::no_redraw();
     let r0 = drive_response(&mut host, &mut app, PointerFrame::default());
     let (_, rect) = r0

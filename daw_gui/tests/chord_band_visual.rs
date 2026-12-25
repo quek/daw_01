@@ -61,9 +61,9 @@ fn shoot(renderer: &mut OffscreenRenderer, theme: &str) -> Vec<u8> {
     app.handle_event(AppEvent::SetTheme(theme.to_string()));
     let first = populate(&mut app);
     // 3 箱 (12 拍) が帯に収まるよう、ランチャー帯を畳んで 1 拍 = 24px にする。
-    app.cur.view.launcher_layout = common::model::LauncherLayout::ArrangerOnly;
-    app.cur.view.arrange_zoom_x = 24.0;
-    app.cur.view.arrange_scroll_beat = 0.0;
+    app.cur.view.look.launcher_layout = common::model::LauncherLayout::ArrangerOnly;
+    app.cur.view.look.arrange_zoom_x = 24.0;
+    app.cur.view.look.arrange_scroll_beat = 0.0;
     let mut host: UiHost<AppData> = UiHost::no_redraw();
     if host.set_palette(app.theme.core.clone()) {
         host.invalidate_scene_cache();
@@ -171,9 +171,9 @@ fn up_and_down_keys_transpose_the_selected_boxes() {
     use daw_ui_platform::{ElementState, KeyEvent, Modifiers, PhysicalKey};
     let (mut app, _rx) = build_app();
     populate(&mut app);
-    app.cur.view.launcher_layout = common::model::LauncherLayout::ArrangerOnly;
-    app.cur.view.arrange_zoom_x = 24.0;
-    app.cur.view.arrange_scroll_beat = 0.0;
+    app.cur.view.look.launcher_layout = common::model::LauncherLayout::ArrangerOnly;
+    app.cur.view.look.arrange_zoom_x = 24.0;
+    app.cur.view.look.arrange_scroll_beat = 0.0;
     let mut host: UiHost<AppData> = UiHost::no_redraw();
     *host.shortcut_map_mut() = daw_gui::view::shortcuts::daw_shortcut_map();
     let screen = PhysicalSize { width: W, height: H };

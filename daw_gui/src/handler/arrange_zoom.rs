@@ -33,7 +33,7 @@ impl AppData {
     /// アレンジに見えている拍数。幅は前フレームの描画値 (まだ描いていなければ 0)。
     #[must_use]
     pub fn arrange_visible_beats(&self) -> f64 {
-        f64::from(self.cur.peph.last_arrange_lanes_size.0 / self.cur.view.arrange_zoom_x.max(f32::MIN_POSITIVE))
+        f64::from(self.cur.peph.last_arrange_lanes_size.0 / self.cur.view.look.arrange_zoom_x.max(f32::MIN_POSITIVE))
     }
 
     /// `zoom` を [`Self::arrange_zoom_range`] に収める。

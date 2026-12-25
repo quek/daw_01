@@ -72,9 +72,9 @@ const SECTION_TITLES: [&str; 4] = ["MASTER", "スペクトラム", "オシロス
 /// パネルが占める幅 (閉じているときは 0)。`root.rs` のレイアウト計算が使う。
 #[must_use]
 pub fn panel_width(app: &AppData) -> f32 {
-    if app.ui_prefs.master_panel_open {
+    if app.ui_prefs.side.master_panel_open {
         app.ui_prefs
-            .master_panel_w
+            .side.master_panel_w
             .clamp(MASTER_PANEL_MIN_W, MASTER_PANEL_MAX_W)
     } else {
         0.0
@@ -114,7 +114,7 @@ fn publish_master_panel_hover(app: &AppData, ui: &mut Ui<'_, AppData>, hovered: 
 }
 
 fn draw_panel<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) -> Option<BypassTarget> {
-    if !app.ui_prefs.master_panel_open || rect.w < 1.0 {
+    if !app.ui_prefs.side.master_panel_open || rect.w < 1.0 {
         // パネルを閉じたら、開いたままのメニューも一緒に畳む
         // (描かれない popup が残ると不可視の入力デッドゾーンになる)。
         for id in MENU_IDS {
@@ -152,7 +152,7 @@ fn draw_panel<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) -> Opt
     };
     // セクション 4 つ + 境界 3 本。
     let avail = (content.h - SECTION_HANDLE_H * 3.0).max(1.0);
-    let heights = section_heights(app.ui_prefs.master_panel_sections, avail);
+    let heights = section_heights(app.ui_prefs.side.master_panel_sections, avail);
     let total: f32 = heights.iter().sum::<f32>() + SECTION_HANDLE_H * 3.0;
     if total > content.h + 0.5 {
         // 画面が低すぎて最低高が入らない: 縦スクロールで全部見せる。

@@ -147,8 +147,8 @@ impl Song {
             .collect();
         out.chords = self.chords_cropped(a, b);
         let mut camera = self.camera.clone();
-        camera.split_at(a, || 0);
-        camera.split_at(b, || 0);
+        camera.split_at(self, a, || 0);
+        camera.split_at(self, b, || 0);
         out.shots = camera
             .shots
             .into_iter()
@@ -201,7 +201,7 @@ impl Song {
         }
         self.sections.retain(|s| s.len_beats > f64::EPSILON);
         let close = self.ripple_timeline_with(b, -len, false);
-        self.camera.drop_redundant(&made);
+        self.drop_redundant_shots(&made);
         self.ensure_scale_changes_sorted();
         self.normalize_sections();
         Some(close)
@@ -212,7 +212,7 @@ impl Song {
     /// `len` ぶん伸びる。`len <= 0` なら `None`。
     pub fn insert_time(&mut self, at: f64, len: f64) -> Option<Ripple> {
         let (open, made) = self.open_time(at, len)?;
-        self.camera.drop_redundant(&made);
+        self.drop_redundant_shots(&made);
         Some(open)
     }
 
@@ -255,7 +255,6 @@ impl Song {
             }
             self.camera.sort();
         }
-        self.camera.drop_redundant(&made);
         // 別プロジェクトからなら媒体を先に取り込む (content の source_id を張り替える)。
         let media_remap =
             if same_project { MediaRemap::default() } else { self.import_media(&copy.media) };
@@ -312,21 +311,12 @@ impl Song {
             section_ids.push(id);
             self.sections.push(Section { id, start_beat: s.start_beat + at, ..s.clone() });
         }
+        self.drop_redundant_shots(&made);
         self.ensure_scale_changes_sorted();
         self.ensure_automation_points_sorted();
         self.normalize_sections();
         self.normalize_chords();
         Some(PastedTime { ripple, section_ids })
-    }
-
-    /// カメラのショットを各時刻で割り、置いた写しの id を返す (ショットが無ければ何もしない)。`0.0` で割るのは、最初の
-    /// ショットが動いたり消えたりしても、それより前の区間の見た目を保つため。
-    pub(super) fn split_shots_at(&mut self, beats: &[f64]) -> Vec<u32> {
-        let Self { camera, ids, .. } = self;
-        beats
-            .iter()
-            .filter_map(|&b| camera.split_at(b, || super::ids::take_next_id(&mut ids.next_shot_id)))
-            .collect()
     }
 
     /// `[a, b)` を直後 (`b`) に時間ごと複製する (Live の Duplicate Time)。

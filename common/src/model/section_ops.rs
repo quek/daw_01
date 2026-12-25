@@ -375,7 +375,7 @@ impl Song {
             self.camera.shots.push(s);
         }
         self.camera.sort();
-        self.camera.drop_redundant(&made_shots);
+        self.drop_redundant_shots(&made_shots);
         // 6. 帯を dest2 に置き直す。
         self.sections.push(Section {
             id: sec.id,

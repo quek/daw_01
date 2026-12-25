@@ -50,12 +50,14 @@ pub(super) struct BuiltArrangement {
     /// r.md #157: コードトラックの帯の高さ (隠していれば 0) とビュー。
     pub chord_lane_h: f32,
     pub chord: super::run::chord_lane::ChordLaneView,
+    /// カメラのレーンの帯の高さ (隠していれば 0)。
+    pub camera_lane_h: f32,
 }
 
-/// ruler より下・lanes より上に積む帯 (Arranger 帯 + コードトラックの帯) の高さ。
+/// ruler より下・lanes より上に積む帯 (Arranger 帯 + コードトラックの帯 + カメラのレーン) の高さ。
 /// lanes の高さを式で出す所 (`tracks_visible` / `lane_h_bounds`) はこれを引く。
 fn head_bands_h(app: &AppData) -> f32 {
-    SECTION_LANE_H + super::run::chord_lane::lane_h(app)
+    SECTION_LANE_H + super::run::chord_lane::lane_h(app) + super::run::camera_lane::lane_h(app)
 }
 
 /// `AppData` から widget 入力を組み立てる (旧 `arrangement_view::draw` L106-568)。
@@ -94,8 +96,8 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
     let lane_build_data = LaneBuildData {
         song: app.cur.song_doc.song(),
         refcount_by_content: &refcount_by_content,
-        lane_height_overrides: &app.cur.view.automation_lane_row_overrides,
-        hidden_lanes: &app.cur.view.hidden_automation_lanes,
+        lane_height_overrides: &app.cur.view.look.automation_lane_row_overrides,
+        hidden_lanes: &app.cur.view.look.hidden_automation_lanes,
         content_names: &labels.content_names,
         active_groups: &active_groups,
         lane_h_bounds: lane_h_bounds(area, head_bands_h(app)),
@@ -207,7 +209,7 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
                 .collect(),
             parent_id: t.parent_group_id,
             depth: compute_depth(t.id),
-            collapsed: app.cur.view.collapsed_groups.contains(&t.id),
+            collapsed: app.cur.view.look.collapsed_groups.contains(&t.id),
             automation_lanes_collapsed: !app.automation_lanes_expanded(t.id),
             automation_lanes: build_arrangement_automation_lanes(
                 t,
@@ -215,7 +217,7 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
                 &|tgt| app.plugin_param_range(tgt),
                 &|tgt| labels.lane_node_label(tgt),
             ),
-            row_h: app.cur.view.track_row_overrides.get(&t.id).copied(),
+            row_h: app.cur.view.look.track_row_overrides.get(&t.id).copied(),
             color: Some(track_color::to_renderer(track_color::effective_track_color(t))),
             marks: super::header::TrackMarks::of(app, t, follows[track_idx]),
         })
@@ -233,37 +235,37 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
 
     let selected_tracks: Vec<u32> = app.cur.selection.selected_track_ids.clone();
 
-    let zoom = app.cur.view.arrange_zoom_x.max(1.0);
-    let row_h = app.cur.view.arrange_track_row_h.max(1.0);
+    let zoom = app.cur.view.look.arrange_zoom_x.max(1.0);
+    let row_h = app.cur.view.look.arrange_track_row_h.max(1.0);
     // r.md #87: アレンジのレーンの幅は **ランチャー帯を引いた残り**。 ここが帯を
     // 引き忘れると、 描画と hit-test は自分同士では揃うのに `view.len_beats` の分母
     // だけ広く、 `arrange_zoom_x` の 1 拍あたり px と実際の描画が食い違う (auto-fit が
     // 毎回わずかに外す形で出る)。 帯幅の式は `resolve_pane_w_raw` の 1 本だけ。
     let launcher_pane_w = super::launcher::layout::resolve_pane_w_raw(
-        app.cur.view.launcher_layout,
-        app.cur.view.launcher_width,
-        (area.w - app.cur.view.arrange_header_w).max(1.0),
+        app.cur.view.look.launcher_layout,
+        app.cur.view.look.launcher_width,
+        (area.w - app.cur.view.look.arrange_header_w).max(1.0),
         app.cur.song_doc.song().any_launcher_owned_row(),
     );
-    let lanes_w = (area.w - app.cur.view.arrange_header_w - launcher_pane_w).max(1.0);
+    let lanes_w = (area.w - app.cur.view.look.arrange_header_w - launcher_pane_w).max(1.0);
     let loop_range = app.cur.transport.loop_region.range();
     let data_generation = data_generation(&tracks);
 
     // r.md #53: 表示原点はデバイスピクセル境界に載せる (`clip_to_rect` が使うのと同じ
     // `beat_to_px` で丸めるので、スクロール中は全アイテムが整数 px の剛体平行移動になる)。
-    let scroll_beat_raw = app.cur.view.arrange_scroll_beat;
+    let scroll_beat_raw = app.cur.view.look.arrange_scroll_beat;
     let view = ArrangementView {
         start_beat: pixel_snapped_scroll_beat(scroll_beat_raw, lanes_w, zoom),
         scroll_beat_raw,
         len_beats: view_len_beats(lanes_w, zoom),
         zoom_range: app.arrange_zoom_range(),
-        track_top: app.cur.view.arrange_track_top,
+        track_top: app.cur.view.look.arrange_track_top,
         // r.md #63: 分母は「行が実際に描かれる高さ」 = ruler と Arranger 帯を除いた lanes 高さ。
         // ここは heavy cache キーにしか使わないが、 `area.h - RULER_H` のままだと同じ誤式の
         // 3 つ目のコピーとして残り、 次に誰かが「lanes の高さ」 としてコピーする種になる。
         tracks_visible: ((area.h - RULER_H - head_bands_h(app)) / row_h).max(1.0),
         track_row_h: row_h,
-        header_w: app.cur.view.arrange_header_w,
+        header_w: app.cur.view.look.arrange_header_w,
         ruler_h: RULER_H,
         playhead_beat: app.cur.transport.playhead_beat,
         home_beat: app.cur.transport.home_beat,
@@ -364,6 +366,7 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
         launcher,
         chord_lane_h: super::run::chord_lane::lane_h(app),
         chord: super::run::chord_lane::build_view(app),
+        camera_lane_h: super::run::camera_lane::lane_h(app),
     }
 }
 

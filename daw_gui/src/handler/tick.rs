@@ -45,7 +45,7 @@ impl AppData {
     pub(crate) fn refresh_key_names_on_show(&mut self) {
         // クリップのタブは Automation Editor / Audio Editor / Piano Roll のどれかを描く
         // (`view::editor_panel::draw` と同じ順)。ピアノロールが見えているときだけ「出している」。
-        let piano_roll_shown = self.cur.view.panels.clip_editor_shown()
+        let piano_roll_shown = self.cur.view.look.panels.clip_editor_shown()
             && self.cur.peph.audio_editor_clip.is_none()
             && self.automation_editor_target().is_none();
         let shown = piano_roll_shown
@@ -380,7 +380,8 @@ impl AppData {
             song.push_lane(owner, lane).is_some()
         });
         let content_id = content_id?;
-        self.expand_automation_of(owner);
+        // 録音が開いたのであって、手で開いたのではない (カメラは外れない)。
+        self.edit_look_everywhere(|look| look.expand_automation(owner));
         // 新規作成した clip は窓 offset 0 なので原点 = clip_start。
         Some((clip_start, content_id))
     }

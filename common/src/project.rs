@@ -1093,6 +1093,7 @@ mod tests {
             inspector_collapsed: vec!["clip.audio".into(), "track.rack".into()],
             inspector_open_details: vec!["detail.launch_midi".into()],
             chord_lane_hidden: true,
+            camera_lane_hidden: true,
             chord_notation: crate::chord_name::ChordNotation::Roman,
             chord_tools: crate::model::ChordToolsView {
                 audition_track: Some(3),

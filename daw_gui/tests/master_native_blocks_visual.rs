@@ -34,7 +34,7 @@ fn build_app() -> AppData {
     let event_dispatcher: Arc<dyn BackgroundDispatcher> = RecordingDispatcher::new();
     let job_dispatcher: Arc<dyn JobDispatcher> = Arc::new(NoopJobDispatcher);
     let app = AppData::new(audio_tx, plugin_tx, None, None, event_dispatcher, job_dispatcher, None, None, 48_000);
-    assert!(app.ui_prefs.master_panel_open, "既定でマスターパネルが開いている前提");
+    assert!(app.ui_prefs.side.master_panel_open, "既定でマスターパネルが開いている前提");
     app
 }
 

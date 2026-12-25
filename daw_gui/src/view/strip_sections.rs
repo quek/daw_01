@@ -104,8 +104,8 @@ struct BandCtx<'a> {
 #[must_use]
 pub fn head_height(app: &AppData) -> f32 {
     THUMB_H
-        + if app.cur.view.strip_comp_open { COMP_H } else { 0.0 }
-        + if app.cur.view.strip_eq_open { EQ_H } else { 0.0 }
+        + if app.cur.view.look.strip_comp_open { COMP_H } else { 0.0 }
+        + if app.cur.view.look.strip_eq_open { EQ_H } else { 0.0 }
 }
 
 /// 帯を描く。`rect` は strip 全体の矩形で、上端から [`head_height`] 分を使う。
@@ -133,8 +133,8 @@ pub fn draw_head<'a>(
     let mut y = rect.y;
     for section in order {
         let (open, h, dev) = match section {
-            StripSection::Comp => (app.cur.view.strip_comp_open, COMP_H, comp),
-            StripSection::Eq => (app.cur.view.strip_eq_open, EQ_H, eq),
+            StripSection::Comp => (app.cur.view.look.strip_comp_open, COMP_H, comp),
+            StripSection::Eq => (app.cur.view.look.strip_eq_open, EQ_H, eq),
         };
         if !open {
             continue;

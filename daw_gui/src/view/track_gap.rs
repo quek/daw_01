@@ -42,7 +42,7 @@ fn fold_lane_rows(rows: impl IntoIterator<Item = (ArrangementRowKey, Rect)>) -> 
 /// 勝手にトラックが増えたりする。ここは culling 前の `resp.rows` から組むので、
 /// 画面外の行が着地先になったクリップも落ちない。
 pub(crate) fn track_bands(app: &AppData, resp: &ArrangementResponse) -> Vec<(u32, Rect)> {
-    let origin = resp.lanes_rect.y - app.cur.view.arrange_track_top;
+    let origin = resp.lanes_rect.y - app.cur.view.look.arrange_track_top;
     fold_lane_rows(resp.rows.iter().map(|row| {
         let r = Rect {
             x: resp.lanes_rect.x,

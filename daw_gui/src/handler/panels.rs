@@ -11,28 +11,28 @@ use crate::app::AppData;
 impl AppData {
     /// エディタの段を開いて `tab` を見せる (閉じていれば開く。Mixer はそのまま)。
     pub(crate) fn show_editor_tab(&mut self, tab: EditorTab) {
-        let p = &mut self.cur.view.panels;
+        let p = &mut self.cur.view.look.panels;
         p.editor_open = true;
         p.editor_tab = tab;
     }
 
     /// `B`: Mixer の段を開閉する。
     pub(crate) fn toggle_mixer_panel(&mut self) {
-        self.cur.view.panels.mixer_open = !self.cur.view.panels.mixer_open;
+        self.cur.view.look.panels.mixer_open = !self.cur.view.look.panels.mixer_open;
         self.unfold_arrangement_if_alone();
     }
 
     /// `Alt+B`: エディタの段を開閉する (開くと前に見ていたタブ)。
     pub(crate) fn toggle_editor_panel(&mut self) {
-        self.cur.view.panels.editor_open = !self.cur.view.panels.editor_open;
+        self.cur.view.look.panels.editor_open = !self.cur.view.look.panels.editor_open;
         self.unfold_arrangement_if_alone();
     }
 
     /// View メニューの Sampler / MIDI Capture: そのタブを見せていれば閉じ、それ以外 (閉じている / 別のタブ) なら
     /// そのタブで開く (`B` と同じ「見えていれば閉じる」)。
     pub(crate) fn toggle_editor_tab(&mut self, tab: EditorTab) {
-        if self.cur.view.panels.editor_shows(tab) {
-            self.cur.view.panels.editor_open = false;
+        if self.cur.view.look.panels.editor_shows(tab) {
+            self.cur.view.look.panels.editor_open = false;
             self.unfold_arrangement_if_alone();
         } else {
             self.show_editor_tab(tab);
@@ -42,7 +42,7 @@ impl AppData {
     /// 下の段が全部閉じたら「畳む」をやめる (アレンジが右カラムの全高で見えているのに畳む指定だけが残ると、次に
     /// クリップを開いた瞬間にポインタの下からアレンジが消える)。
     fn unfold_arrangement_if_alone(&mut self) {
-        let p = &mut self.cur.view.panels;
+        let p = &mut self.cur.view.look.panels;
         if !(p.mixer_open || p.editor_open) {
             p.arrangement_collapsed = false;
         }
@@ -52,7 +52,7 @@ impl AppData {
     /// ドラッグしている間も畳まない (描かなくなった widget はドラッグの離しを見られず、戻したときに古い掴みで確定する)。
     pub(crate) fn toggle_arrangement_collapsed(&mut self) {
         let dragging = self.cur.peph.arrange_drag_active || self.cur.peph.arrange_xfer_drag_active;
-        let p = &mut self.cur.view.panels;
+        let p = &mut self.cur.view.look.panels;
         if p.arrangement_hidden() {
             p.arrangement_collapsed = false;
         } else if !(p.mixer_open || p.editor_open) {
@@ -109,7 +109,7 @@ impl AppData {
     /// アレンジにしか出ないもの (範囲 / アレンジのクリップと点 / セクション / コード) が見えているか。
     #[must_use]
     pub(crate) fn arrangement_shown(&self) -> bool {
-        !self.cur.view.panels.arrangement_hidden()
+        !self.cur.view.look.panels.arrangement_hidden()
     }
 
     /// ランチャーのセル / シーンが見えているか (アレンジのランチャー帯か、Mixer の格子)。
@@ -126,15 +126,15 @@ impl AppData {
         use crate::event_launcher::LauncherPane;
         match pane {
             LauncherPane::Band => {
-                self.arrangement_shown() && self.cur.view.launcher_layout != common::model::LauncherLayout::ArrangerOnly
+                self.arrangement_shown() && self.cur.view.look.launcher_layout != common::model::LauncherLayout::ArrangerOnly
             }
-            LauncherPane::Mixer => self.cur.view.panels.mixer_open && self.cur.view.mixer_launcher_open,
+            LauncherPane::Mixer => self.cur.view.look.panels.mixer_open && self.cur.view.look.mixer_launcher_open,
         }
     }
 
     /// トラックが見えているか (アレンジのヘッダか、Mixer の strip)。
     #[must_use]
     pub(crate) fn tracks_shown(&self) -> bool {
-        self.arrangement_shown() || self.cur.view.panels.mixer_open
+        self.arrangement_shown() || self.cur.view.look.panels.mixer_open
     }
 }

@@ -30,21 +30,21 @@ impl AppData {
     pub fn handle_inspector_event(&mut self, ev: InspectorEvent) {
         match ev {
             InspectorEvent::ToggleBand(band) => {
-                self.cur.view.inspector_folds.toggle_band(band);
+                self.cur.view.look.inspector_folds.toggle_band(band);
             }
             InspectorEvent::ToggleDetail(detail) => {
-                self.cur.view.inspector_folds.toggle_detail(detail);
+                self.cur.view.look.inspector_folds.toggle_detail(detail);
             }
             InspectorEvent::ToggleVisible => {
-                self.ui_prefs.inspector_open = !self.ui_prefs.inspector_open;
+                self.ui_prefs.side.inspector_open = !self.ui_prefs.side.inspector_open;
                 self.persist_app_config();
             }
             // ドラッグ中は状態だけ更新し、release でまとめてディスクへ書く
             // (`SetMasterPanelWidth` と同じ commit-on-release)。
             InspectorEvent::SetWidth { w, commit } => {
                 let next = clamp_inspector_w(w);
-                if (next - self.ui_prefs.inspector_w).abs() >= 0.5 {
-                    self.ui_prefs.inspector_w = next;
+                if (next - self.ui_prefs.side.inspector_w).abs() >= 0.5 {
+                    self.ui_prefs.side.inspector_w = next;
                 }
                 if commit {
                     self.persist_app_config();
@@ -56,6 +56,6 @@ impl AppData {
     /// 帯が開いているか (種類ごとに共通)。
     #[must_use]
     pub fn inspector_band_open(&self, band: InspectorBand) -> bool {
-        self.cur.view.inspector_folds.band_open(band)
+        self.cur.view.look.inspector_folds.band_open(band)
     }
 }

@@ -2,7 +2,7 @@
 //! (押した柱が選択に入っていれば選択ノートをまとめて / 絶対値 / 3px 未満は何もしない / Esc で捨てる /
 //! ダブルクリックで既定値に戻す) で見せて編集する
 //! (旧 velocity lane、M14 Phase 64 / daw_01 #018)。どちらを出すかはレーン左 (鍵盤の真下) の切り替えで選ぶ
-//! (`AppData::cur.view.piano_roll_lane`。見方の都合なので dirty は立てない)。
+//! (`AppData::cur.view.look.piano_roll_lane`。見方の都合なので dirty は立てない)。
 //!
 //! 発音確率は VOICEVOX の歌唱ノートには効かない (事前合成) ので、歌唱トラックのノートは確率のレーンに出さない
 //! (掴めない、印も出さない)。表示中のクリップが全部歌唱トラックなら、切り替えごと出さずにベロシティを出す
@@ -56,14 +56,14 @@ impl LaneDragSession {
 
 impl NoteLane {
     /// 表示中のクリップ (`shown`) に発音確率の効くもの (歌唱でないトラック) があり、レーン左 (鍵盤 `kbd` の真下) に
-    /// 切り替えを置ける ([`switch_rect`]) なら、保存された切り替え (`AppData::cur.view.piano_roll_lane`) どおり。
+    /// 切り替えを置ける ([`switch_rect`]) なら、保存された切り替え (`AppData::cur.view.look.piano_roll_lane`) どおり。
     /// どちらかが欠けたらベロシティ (切り替えが見えないのに確率を出すと、何の値か分からず戻す手段も無い)。
     /// 2 つ目は出す切り替えの矩形。
     pub(super) fn for_shown(app: &AppData, shown: &[ClipKey], area: Rect, kbd: Rect) -> (Self, Option<Rect>) {
         let song = app.cur.song_doc.song();
         let applies = shown.iter().any(|r| song.track_by_id(r.track_id).is_some_and(|t| !t.is_voicevox_vocal()));
         let switch = switch_rect(area, kbd.x, kbd.w - HEAD_MARGIN).filter(|_| applies);
-        let kind = if switch.is_some() { app.cur.view.piano_roll_lane } else { PianoRollLane::Velocity };
+        let kind = if switch.is_some() { app.cur.view.look.piano_roll_lane } else { PianoRollLane::Velocity };
         (Self { kind, area }, switch)
     }
 
@@ -354,7 +354,7 @@ pub(super) fn draw_switch(ui: &mut Ui<'_, AppData>, rect: Option<Rect>, current:
     {
         let r = Rect { y: rect.y + (rect.h + SWITCH_GAP) * 0.5 * i as f32, h: (rect.h - SWITCH_GAP) * 0.5, ..rect };
         ui.toggle_button_at(("pr_lane_switch", i), label, r, current == kind, &style, move |_| {
-            Edit::mutate(move |app: &mut AppData| app.cur.view.piano_roll_lane = kind)
+            Edit::mutate(move |app: &mut AppData| app.cur.view.look.piano_roll_lane = kind)
         });
     }
 }

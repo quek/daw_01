@@ -163,11 +163,11 @@ fn session_only_image_clip_cell_shows_its_thumbnail() {
     // 1. セッションだけに居るクリップのセルにサムネイルが出る。
     let mut app = build_app();
     populate(&mut app, texture, false);
-    assert_eq!(app.cur.view.launcher_layout, LauncherLayout::Both, "既定は帯とレーンの両方");
+    assert_eq!(app.cur.view.look.launcher_layout, LauncherLayout::Both, "既定は帯とレーンの両方");
     let with_pane = render_and_count(&mut renderer, &app, "session_only_both");
 
     // 2. 対照: 同じ song で帯を畳むと消える (= 1 の色は帯のセルから出ていた)。
-    app.cur.view.launcher_layout = LauncherLayout::ArrangerOnly;
+    app.cur.view.look.launcher_layout = LauncherLayout::ArrangerOnly;
     let without_pane = render_and_count(&mut renderer, &app, "session_only_arranger_only");
 
     assert_eq!(without_pane, 0, "帯を畳めば texture 色は 1px も出ない (アレンジに同 content は無い)");

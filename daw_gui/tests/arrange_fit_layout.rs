@@ -78,6 +78,9 @@ fn fill_tracks(app: &mut AppData, n: usize) -> Vec<u32> {
     app.cur.song_doc.song().tracks.iter().map(|t| t.id).collect()
 }
 
+/// カメラのレーンの帯の高さ (`run/camera_lane.rs`)。
+const CAMERA_LANE_H: f32 = 20.0;
+
 /// フィット後の最下段の行の下端と、lanes 領域の下端。
 fn content_bottom_and_lanes_bottom(resp: &ArrangementResponse, track_top: f32) -> (f32, f32) {
     let last = resp.rows.last().expect("master 行が必ず居るので行は 1 つ以上");
@@ -85,7 +88,7 @@ fn content_bottom_and_lanes_bottom(resp: &ArrangementResponse, track_top: f32) -
     (content_bottom, resp.lanes_rect.y + resp.lanes_rect.h)
 }
 
-/// widget が分割する縦の並びは ruler → Arranger 帯 → コードトラックの帯 (r.md #157) → lanes で、
+/// widget が分割する縦の並びは ruler → Arranger 帯 → コードトラックの帯 (r.md #157) → カメラのレーン → lanes で、
 /// 隙間も重なりも無い。(帯が実在し lanes がその下から始まる = 「帯を引き忘れると帯の高さぶんずれる」の前提)
 #[test]
 fn lanes_は_arranger_帯とコードの帯の直下から始まる() {
@@ -101,12 +104,13 @@ fn lanes_は_arranger_帯とコードの帯の直下から始まる() {
         resp.arranger_rect,
     );
     assert!(
-        (resp.lanes_rect.y - (chord.y + chord.h)).abs() < 1e-3,
-        "lanes はコードの帯の直下 (chord={chord:?} lanes={:?})",
+        (resp.lanes_rect.y - (chord.y + chord.h + CAMERA_LANE_H)).abs() < 1e-3,
+        "lanes はコードの帯とカメラの帯の直下 (chord={chord:?} lanes={:?})",
         resp.lanes_rect,
     );
     // 帯を隠すと lanes は Arranger 帯の直下へ詰まる。
-    app.cur.view.chord_band.visible = false;
+    app.cur.view.look.chord_band.visible = false;
+    app.cur.view.look.camera_lane = false;
     let resp = drive(&mut host, &mut app);
 
     assert!(resp.arranger_rect.h > 0.0, "Arranger 帯は常に確保される");
@@ -146,14 +150,14 @@ fn fit_は最下段の行の下端を_lanes_の下端に合わせる() {
         app.handle_event(AppEvent::FitArrangeToContent);
         let resp = drive(&mut host, &mut app); // フィット後のレイアウト
 
-        assert_eq!(app.cur.view.arrange_track_top, 0.0, "fit は先頭行を上端に置く");
+        assert_eq!(app.cur.view.look.arrange_track_top, 0.0, "fit は先頭行を上端に置く");
         assert_eq!(
             resp.rows.len(),
             track_count + 1,
             "行は master 1 + track {track_count}",
         );
         let (content_bottom, lanes_bottom) =
-            content_bottom_and_lanes_bottom(&resp, app.cur.view.arrange_track_top);
+            content_bottom_and_lanes_bottom(&resp, app.cur.view.look.arrange_track_top);
         assert!(
             (content_bottom - lanes_bottom).abs() < 1e-3,
             "track {track_count} 本: 最下段の下端 {content_bottom} が lanes 下端 {lanes_bottom} と一致しない",
@@ -182,7 +186,7 @@ fn fit_は展開_automation_lane_があっても下端を揃える() {
         }
     });
     for id in track_ids.iter().take(2) {
-        app.cur.view.expanded_automation_tracks.insert(*id);
+        app.cur.view.look.expanded_automation_tracks.insert(*id);
     }
 
     let mut host = UiHost::no_redraw();
@@ -192,7 +196,7 @@ fn fit_は展開_automation_lane_があっても下端を揃える() {
 
     assert_eq!(resp.rows.len(), 6 + 1 + 2, "master 1 + track 6 + 展開 lane 2");
     let (content_bottom, lanes_bottom) =
-        content_bottom_and_lanes_bottom(&resp, app.cur.view.arrange_track_top);
+        content_bottom_and_lanes_bottom(&resp, app.cur.view.look.arrange_track_top);
     assert!(
         (content_bottom - lanes_bottom).abs() < 1e-3,
         "最下段の下端 {content_bottom} が lanes 下端 {lanes_bottom} と一致しない",

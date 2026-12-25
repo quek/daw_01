@@ -6,7 +6,11 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{AutomationLaneKey, FollowMode, PanelLayout, RackPanelKey};
+use super::{
+    AutomationClipKey, AutomationLaneKey, ClipKey, FollowMode, LaneRef, LauncherLayout, PanelLayout, PianoRollLane,
+    RackPanelKey,
+};
+use crate::chord_name::ChordNotation;
 
 /// 曲に 1 本のカメラのレーン。`shots` は `start_beat` 昇順で、同じ時刻には 1 つ (`CameraTrack::put`)。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -40,6 +44,103 @@ pub enum ShotRow {
     /// トラックの行 (master の行は `MASTER_TRACK_ID`)。
     Track(u32),
     Lane(AutomationLaneKey),
+}
+
+/// ショットが指すアレンジのクリップ / ランチャーのセル。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShotClip {
+    /// このトラックの、ショットの頭にあるクリップ。適用するときに引くので、分割 / Glue / 複製で id が替わっても外れない。
+    AtHead(u32),
+    /// ショットの頭に掛かっていないクリップ。
+    Clip(ClipKey),
+    Cell(ClipKey),
+}
+
+/// ショットが指すオートメーションのクリップ ([`ShotClip`] のレーン版)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShotAutomationClip {
+    AtHead(AutomationLaneKey),
+    Clip(AutomationClipKey),
+    Cell(AutomationClipKey),
+}
+
+/// ショットが覚えるアレンジの時間範囲の選択 ([`super::TimeSelection`])。ピアノロールとインスペクタの対象はここから決まる。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShotSelection {
+    /// 両端。**ショットの頭からの差** (拍)。
+    pub start_beats: f64,
+    pub end_beats: f64,
+    /// アレンジの行だけ (エディタの中の行は、そのクリップのトラックに直して入れる)。
+    pub lanes: Vec<LaneRef>,
+}
+
+/// ショットが覚えるランチャーのセルの選択。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShotCell {
+    Track(ClipKey),
+    Lane(AutomationClipKey),
+}
+
+/// クリップのエディタの横の範囲 (拍)。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ShotSpan {
+    /// 左端。アレンジのクリップは曲の時間での**ショットの頭からの差** ([`ShotLook::left_beats`] と同じ)、セルは窓の頭からの拍。
+    pub left_beats: f64,
+    pub visible_beats: f64,
+}
+
+/// クリップのエディタが見せているもの。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ShotClipEditor {
+    /// 並べるクリップは選択 ([`ShotLook::selection`] / [`ShotLook::selected_cells`]) が決める。
+    PianoRoll {
+        /// 並べたうち、新しいノートの入り先のクリップ。
+        clip: ShotClip,
+        span: ShotSpan,
+        top_pitch: u8,
+        visible_pitches: f32,
+    },
+    Audio { clip: ShotClip, span: ShotSpan },
+    Automation { clip: ShotAutomationClip, span: ShotSpan },
+}
+
+/// 本体の中に開いている内蔵シンセの画面 (下から上)。大きさは固定なので、位置だけを動ける範囲 (本体の画面から
+/// 自分の大きさを引いた分) に対する割合で持つ。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ShotDeviceWindow {
+    pub device_id: u64,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Mixer の段の見え方。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShotMixer {
+    pub comp_open: bool,
+    pub eq_open: bool,
+    pub sends_open: bool,
+    pub launcher_open: bool,
+    /// クリップの格子の、最初に見えている行。
+    pub launcher_row: usize,
+    /// 一番左に見えている列と、その列のうち左へ隠れている割合。
+    pub left_column: Option<(ShotRow, f32)>,
+}
+
+impl Default for ShotMixer {
+    fn default() -> Self {
+        Self { comp_open: false, eq_open: false, sends_open: true, launcher_open: false, launcher_row: 0, left_column: None }
+    }
+}
+
+/// ランチャー帯の見え方 ([`super::ViewState`] の同名の項目)。
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShotLauncher {
+    pub layout: LauncherLayout,
+    pub width: f32,
+    pub scene_col_w: f32,
+    pub scroll_scene: f32,
 }
 
 /// ショットが覚える画面の状態。解像度に依らない形で持つ: 横は拍、行の高さと縦の位置はレーン領域や行に対する割合。
@@ -83,6 +184,26 @@ pub struct ShotLook {
     pub master_panel_open: bool,
     pub master_panel_w: f32,
     pub master_panel_sections: [f32; 4],
+    /// インスペクタの縦の位置 (px)。
+    pub inspector_scroll: f32,
+    // ---- 帯 / ランチャー / Mixer ----
+    pub chord_lane: bool,
+    pub chord_notation: ChordNotation,
+    pub camera_lane: bool,
+    pub launcher: ShotLauncher,
+    pub mixer: ShotMixer,
+    // ---- クリップのエディタ ----
+    pub selection: Option<ShotSelection>,
+    pub selected_cells: Vec<ShotCell>,
+    pub clip_editor: Option<ShotClipEditor>,
+    pub piano_roll_fold: bool,
+    pub piano_roll_chord_guide: bool,
+    pub piano_roll_lane: PianoRollLane,
+    pub audio_editor_gain: f32,
+    // ---- 内蔵シンセの画面 ----
+    pub device_windows: Vec<ShotDeviceWindow>,
+    /// Par でエンベロープを見ているオペレーター (device ごと)。
+    pub selected_envelopes: Vec<(u64, usize)>,
 }
 
 impl Default for ShotLook {
@@ -111,6 +232,21 @@ impl Default for ShotLook {
             master_panel_open: false,
             master_panel_w: 240.0,
             master_panel_sections: [0.25; 4],
+            inspector_scroll: 0.0,
+            chord_lane: true,
+            chord_notation: ChordNotation::default(),
+            camera_lane: true,
+            launcher: ShotLauncher::default(),
+            mixer: ShotMixer::default(),
+            selection: None,
+            selected_cells: Vec::new(),
+            clip_editor: None,
+            piano_roll_fold: false,
+            piano_roll_chord_guide: true,
+            piano_roll_lane: PianoRollLane::default(),
+            audio_editor_gain: 1.0,
+            device_windows: Vec::new(),
+            selected_envelopes: Vec::new(),
         }
     }
 }

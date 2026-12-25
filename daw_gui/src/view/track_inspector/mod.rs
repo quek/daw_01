@@ -214,8 +214,8 @@ fn scrub_field(
 /// (`master_panel::panel_width` と同じ形)。
 #[must_use]
 pub fn panel_width(app: &AppData) -> f32 {
-    if app.ui_prefs.inspector_open {
-        crate::handler::inspector_view::clamp_inspector_w(app.ui_prefs.inspector_w)
+    if app.ui_prefs.side.inspector_open {
+        crate::handler::inspector_view::clamp_inspector_w(app.ui_prefs.side.inspector_w)
     } else {
         0.0
     }
@@ -252,7 +252,7 @@ struct InspectorHover {
 }
 
 fn draw_panel(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> InspectorHover {
-    if !app.ui_prefs.inspector_open || area.w < 1.0 {
+    if !app.ui_prefs.side.inspector_open || area.w < 1.0 {
         // 隠したら、開いていた dropdown の一覧は持ち主が描かれないフレームの末尾で daw-ui が閉じる
         // (`Ui::close_popups_without_owner`)。右クリックメニューも同じ。
         return InspectorHover::default();
@@ -291,11 +291,17 @@ fn draw_panel(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> InspectorH
     let content_h = app.cur.peph.inspector_body_h.max(floor).max(1.0);
     let measured_body_h = std::cell::Cell::new(0.0_f32);
     let mut hover = InspectorHover::default();
+    // 位置の持ち主は `ScreenLook` (カメラのショットが当てる)。床で伸ばした高さより下へ送っても、`scroll_area` が詰める。
+    let stored = app.cur.view.look.inspector_scroll;
+    ui.set_scroll_offset("inspector_body", (0.0, stored));
     let offset = ui.scroll_area("inspector_body", vp, (vp.w, content_h), |ui, scroll_off| {
         let top = body_top - scroll_off.1;
         let y = draw_bands(app, ui, &sel, content, top + BAND_GAP, &title.main, &mut hover);
         measured_body_h.set(y - top);
     });
+    if (offset.1 - stored).abs() > f32::EPSILON {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.cur.view.look.inspector_scroll = offset.1));
+    }
     // 測定した本文の実高さと床を次フレーム用に保存 (変化時のみ edit を積む)。
     let measured = measured_body_h.get();
     if (app.cur.peph.inspector_body_h - measured).abs() > 0.5 {

@@ -33,19 +33,19 @@ pub(super) fn daw_app_set_screen_layout(_this: &JsValue, args: &[JsValue], ctx: 
                 app.handle_event(ev);
             }
         };
-        let now = app.ui_prefs.inspector_open;
+        let now = app.ui_prefs.side.inspector_open;
         toggle(app, l.inspector, now, AppEvent::Inspector(crate::event_inspector::InspectorEvent::ToggleVisible));
-        let now = app.ui_prefs.master_panel_open;
+        let now = app.ui_prefs.side.master_panel_open;
         toggle(app, l.master_panel, now, AppEvent::ToggleMasterPanel);
-        let now = app.cur.view.panels.mixer_open;
+        let now = app.cur.view.look.panels.mixer_open;
         toggle(app, l.mixer, now, AppEvent::ToggleMixerPanel);
-        let now = app.cur.view.panels.editor_open;
+        let now = app.cur.view.look.panels.editor_open;
         toggle(app, l.editor, now, AppEvent::ToggleEditorPanel);
         if let Some(h) = l.row_h {
             app.handle_event(AppEvent::SetArrangeTrackRowH(h));
         }
         if let Some(top) = l.track_top {
-            app.cur.view.arrange_track_top = top.max(0.0);
+            app.cur.view.look.arrange_track_top = top.max(0.0);
         }
         if let Some(id) = l.track {
             app.handle_event(AppEvent::VideoView(crate::event_video_view::VideoViewEvent::SelectTrack(id)));
@@ -80,11 +80,26 @@ pub(super) fn daw_app_put_shot(_this: &JsValue, args: &[JsValue], ctx: &mut Cont
     placed.map(JsValue::from).map_err(|e| js_native(format!("appPutShot: {e}")))
 }
 
+/// `daw.appSeek(beat)` — ルーラーを押したのと同じシーク。
+pub(super) fn daw_app_seek(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let beat = args.get_or_undefined(0).to_number(ctx)?;
+    with_app(move |app, _side, _io| app.seek_playhead_to(beat));
+    Ok(JsValue::undefined())
+}
+
+/// `daw.appToggleCamera()` — カメラの ON / OFF (`Shift+C` と同じ)。
+pub(super) fn daw_app_toggle_camera(_this: &JsValue, _args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
+    with_app(|app, _side, _io| app.handle_event(AppEvent::Camera(CameraEvent::ToggleCamera)));
+    Ok(JsValue::undefined())
+}
+
 /// `daw.cameraJson()` — `{ shots: [...], view: {...} }`: 曲のショットと、今の画面の見方 (書き出しの前後で比べる)。
 pub(super) fn daw_camera_json(_this: &JsValue, _args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
     let json = with_app(|app, _side, _io| {
-        let view = crate::state::camera::ViewBase::capture(app);
+        let (view, side) = (&app.cur.view.look, app.ui_prefs.side);
         serde_json::json!({
+            "mode": format!("{:?}", app.cur.camera.mode),
+            "applied": app.cur.camera.applied.as_ref().filter(|a| a.settle.is_none()).map(|a| a.shot.id),
             "shots": app.cur.song_doc.song().camera.shots,
             "view": {
                 "zoom": view.arrange_zoom_x,
@@ -93,9 +108,9 @@ pub(super) fn daw_camera_json(_this: &JsValue, _args: &[JsValue], _ctx: &mut Con
                 "trackTop": view.arrange_track_top,
                 "rowH": view.arrange_track_row_h,
                 "panels": view.panels,
-                "inspector": view.inspector_open,
-                "masterPanel": view.master_panel_open,
-                "tracks": view.selected_track_ids,
+                "inspector": side.inspector_open,
+                "masterPanel": side.master_panel_open,
+                "tracks": app.cur.selection.selected_track_ids,
             },
         })
         .to_string()

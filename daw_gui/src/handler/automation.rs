@@ -203,13 +203,13 @@ impl AppData {
     pub(crate) fn all_automation_lanes_visible(&self) -> Option<bool> {
         let song = self.cur.song_doc.song();
         song.all_automation_lanes().next()?;
-        let all_visible = self.cur.view.hidden_automation_lanes.is_empty();
+        let all_visible = self.cur.view.look.hidden_automation_lanes.is_empty();
         let all_expanded = song
             .tracks
             .iter()
             .filter(|t| !t.automation_lanes.is_empty())
-            .all(|t| self.cur.view.expanded_automation_tracks.contains(&t.id))
-            && (song.song_lanes.is_empty() || self.cur.view.master_row_automation_expanded);
+            .all(|t| self.cur.view.look.expanded_automation_tracks.contains(&t.id))
+            && (song.song_lanes.is_empty() || self.cur.view.look.master_row_automation_expanded);
         Some(all_visible && all_expanded)
     }
 
@@ -225,11 +225,11 @@ impl AppData {
         };
         let show = !all_visible;
         if show {
-            self.cur.view.hidden_automation_lanes.clear();
+            self.cur.view.look.hidden_automation_lanes.clear();
         } else {
             let keys: Vec<common::model::AutomationLaneKey> =
                 self.cur.song_doc.song().all_automation_lane_keys().collect();
-            self.cur.view.hidden_automation_lanes.extend(keys);
+            self.cur.view.look.hidden_automation_lanes.extend(keys);
         }
         if show {
             let song = self.cur.song_doc.song();
@@ -240,9 +240,9 @@ impl AppData {
                 .map(|t| t.id)
                 .collect();
             let has_song_lanes = !song.song_lanes.is_empty();
-            self.cur.view.expanded_automation_tracks.extend(with_lanes);
+            self.cur.view.look.expanded_automation_tracks.extend(with_lanes);
             if has_song_lanes {
-                self.cur.view.master_row_automation_expanded = true;
+                self.cur.view.look.master_row_automation_expanded = true;
             }
         }
     }
@@ -287,7 +287,7 @@ impl AppData {
     pub(crate) fn set_lane_height(&mut self, track_id: u32, lane_id: u32, next_px: u16) {
         // ユーザーが明示的に lane を resize した = `Z` 縦ズームの一時拡大 (session
         // override) を破棄して model 高さに制御を戻す。
-        self.cur.view.automation_lane_row_overrides
+        self.cur.view.look.automation_lane_row_overrides
             .remove(&common::model::AutomationLaneKey { track: track_id, lane: lane_id });
         self.edit_song_checked(|song| {
             if let Some(lane) = song.automation_lane_by_key_mut(track_id, lane_id) {

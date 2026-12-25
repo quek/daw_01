@@ -125,6 +125,7 @@ pub mod select_all;
 pub mod selection_view;
 pub mod view_follow;
 pub mod camera;
+pub mod camera_look;
 /// r.md #156: 設定 window の開閉と、左のカテゴリの切り替え。
 pub mod settings;
 /// r.md #61: 終了シーケンスの実行 (子プロセス teardown の待ち合わせ)。

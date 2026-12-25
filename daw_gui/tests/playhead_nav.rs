@@ -168,7 +168,7 @@ fn home_end_scroll_arrange_to_reveal_target() {
     let (mut app, _a, _p) = app_with_clips(); // clips at 4, 12
     // 可視 4 拍 (200px / 50px-per-beat) にして端寄せを観測可能にする。
     app.cur.peph.last_arrange_lanes_size = (200.0, 400.0);
-    app.cur.view.arrange_zoom_x = 50.0;
+    app.cur.view.look.arrange_zoom_x = 50.0;
     let (first, end) = bounds(&app);
     assert!(end - first > 4.0, "content が可視幅(4拍)より広い前提");
 
@@ -177,18 +177,18 @@ fn home_end_scroll_arrange_to_reveal_target() {
     // Home → 先頭 (first) が左端付近。
     app.handle_event(AppEvent::GotoTimelineHome);
     assert!(
-        (app.cur.view.arrange_scroll_beat - (first - margin)).abs() < 1e-3,
+        (app.cur.view.look.arrange_scroll_beat - (first - margin)).abs() < 1e-3,
         "Home は先頭を左端付近へ (scroll={})",
-        app.cur.view.arrange_scroll_beat
+        app.cur.view.look.arrange_scroll_beat
     );
 
     // End → 終端 (end) が右端付近 (scroll = end - visible(4) + margin)。
     app.handle_event(AppEvent::GotoTimelineEnd);
     let expected = (end - 4.0 + margin).max(0.0);
     assert!(
-        (app.cur.view.arrange_scroll_beat - expected).abs() < 1e-3,
+        (app.cur.view.look.arrange_scroll_beat - expected).abs() < 1e-3,
         "End は終端を右端付近へ (scroll={}, expected={expected})",
-        app.cur.view.arrange_scroll_beat
+        app.cur.view.look.arrange_scroll_beat
     );
 }
 

@@ -16,6 +16,8 @@ pub struct DeviceWindow {
     pub cascade: usize,
     /// 開いたときのインスペクタの幅。まだ動かしていない画面はこの右隣に出す (後でインスペクタの幅を変えても動かない)。
     pub beside_w: f32,
+    /// 左上の位置 (px)。まだ動かしていなければ `None`。
+    pub pos: Option<(f32, f32)>,
 }
 
 impl AppData {
@@ -56,28 +58,40 @@ impl AppData {
     pub(crate) fn toggle_device_window(&mut self, device_id: u64) {
         let open = self.device_window_open(device_id);
         let beside_w = crate::view::track_inspector::panel_width(self);
-        let windows = &mut self.cur.view.device_windows;
+        // 位置は外部プラグインの窓と同じ置き場でプロジェクトに残る。
+        let pos = self.cur.view.plugin_editor_windows.get(&device_id).map(|g| (g.x as f32, g.y as f32));
+        let windows = &mut self.cur.view.look.device_windows;
         windows.retain(|w| w.device_id != device_id);
         if !open {
             let cascade = (0..).find(|n| windows.iter().all(|w| w.cascade != *n)).unwrap_or(0);
-            windows.push(DeviceWindow { device_id, cascade, beside_w });
+            windows.push(DeviceWindow { device_id, cascade, beside_w, pos });
         }
     }
 
     #[must_use]
     pub fn device_window_open(&self, device_id: u64) -> bool {
-        self.cur.view.device_windows.iter().any(|w| w.device_id == device_id)
+        self.cur.view.look.device_windows.iter().any(|w| w.device_id == device_id)
     }
 
     /// いま描く浮かぶ画面 (下から上)。消えた device・無効なトラックの device は飛ばす (undo で戻れば、また出る)。
     pub fn shown_device_windows(&self) -> impl DoubleEndedIterator<Item = DeviceWindow> + '_ {
         let shown = |w: &DeviceWindow| self.is_fm4(w.device_id) && self.is_live_device(w.device_id);
-        self.cur.view.device_windows.iter().copied().filter(shown)
+        self.cur.view.look.device_windows.iter().copied().filter(shown)
+    }
+
+    /// 動かした画面の位置を決める。カメラが画面を持っている間はその場限りで、プロジェクトには残さない。
+    pub(crate) fn move_device_window(&mut self, device_id: u64, geometry: common::model::EditorWindowGeometry) {
+        if let Some(w) = self.cur.view.look.device_windows.iter_mut().find(|w| w.device_id == device_id) {
+            w.pos = Some((geometry.x as f32, geometry.y as f32));
+        }
+        if self.cur.view_base.is_none() {
+            self.cur.view.plugin_editor_windows.insert(device_id, geometry);
+        }
     }
 
     /// 押した画面を一番上へ。
     pub(crate) fn raise_device_window(&mut self, device_id: u64) {
-        let windows = &mut self.cur.view.device_windows;
+        let windows = &mut self.cur.view.look.device_windows;
         if let Some(i) = windows.iter().position(|w| w.device_id == device_id) {
             windows[i..].rotate_left(1);
         }
@@ -86,7 +100,7 @@ impl AppData {
     /// FM シンセの Par でエンベロープを見ている行 (`common::fm4::env_param` の添字)。
     #[must_use]
     pub fn fm4_selected_env(&self, device_id: u64) -> usize {
-        self.cur.view.fm4_selected_env.get(&device_id).copied().unwrap_or(0)
+        self.cur.view.look.fm4_selected_env.get(&device_id).map_or(0, |i| (*i).min(common::fm4::ENVS - 1))
     }
 }
 
@@ -117,7 +131,7 @@ mod tests {
             app.drain_pending_gui_opens();
             let asked = std::iter::from_fn(|| rx.try_recv().ok()).any(|c| matches!(c, PluginCommand::OpenSlotGuiEmbedded { .. }));
             assert_eq!(asked, has_window, "{id}");
-            assert_eq!(app.cur.view.open_rack_panels.contains(&RackPanelKey::Device(device_id)), !has_window, "{id}");
+            assert_eq!(app.cur.view.look.open_rack_panels.contains(&RackPanelKey::Device(device_id)), !has_window, "{id}");
         }
     }
 }

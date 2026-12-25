@@ -118,7 +118,7 @@ fn add_automation_lane(app: &mut AppData) {
             }];
         }));
     });
-    app.cur.view.expanded_automation_tracks.insert(1);
+    app.cur.view.look.expanded_automation_tracks.insert(1);
 }
 
 fn frame(p: PointerFrame) -> FrameInput {
@@ -469,7 +469,7 @@ fn add_bend_lane(app: &mut AppData) {
             }];
         }));
     });
-    app.cur.view.expanded_automation_tracks.insert(1);
+    app.cur.view.look.expanded_automation_tracks.insert(1);
 }
 
 fn pointer_at(x: f32, y: f32, m: Modifiers) -> PointerFrame {

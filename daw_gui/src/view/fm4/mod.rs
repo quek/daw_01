@@ -271,7 +271,7 @@ fn select_pressed_row(app: &AppData, ui: &mut Ui<'_, AppData>, panel: &Panel<'_>
     let device_id = panel.device_id;
     if env != app.fm4_selected_env(device_id) {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.cur.view.fm4_selected_env.insert(device_id, env);
+            app.cur.view.look.fm4_selected_env.insert(device_id, env);
         }));
     }
 }

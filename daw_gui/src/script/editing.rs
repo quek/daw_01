@@ -95,7 +95,7 @@ pub(super) fn daw_app_set_arrange_view(
     let applied = with_app(move |app, _side, _io| {
         app.handle_event(AppEvent::SetArrangeZoom(zoom));
         app.handle_event(AppEvent::SetArrangeScroll(scroll));
-        app.cur.view.arrange_zoom_x
+        app.cur.view.look.arrange_zoom_x
     });
     Ok(JsValue::from(f64::from(applied)))
 }

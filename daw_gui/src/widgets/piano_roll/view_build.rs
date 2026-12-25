@@ -447,12 +447,12 @@ mod tests {
                 .collect()
         };
 
-        app.cur.view.panels.editor_open = false;
+        app.cur.view.look.panels.editor_open = false;
         assert!(asked(&mut app).is_empty(), "閉じている間は頼まない");
         app.show_editor_tab(common::model::EditorTab::Clip);
         assert_eq!(asked(&mut app), vec![2], "最初の音源の分を頼む");
         assert!(asked(&mut app).is_empty(), "出したままなら頼み直さない");
-        app.cur.view.panels.editor_open = false;
+        app.cur.view.look.panels.editor_open = false;
         assert!(asked(&mut app).is_empty());
         app.show_editor_tab(common::model::EditorTab::Clip);
         assert_eq!(asked(&mut app), vec![2], "開き直したらまた頼む");

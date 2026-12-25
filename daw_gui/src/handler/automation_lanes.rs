@@ -50,10 +50,10 @@ impl AppData {
             }
         });
         if let Some(lane_id) = found_id {
-            self.cur.view
+            self.cur.view.look
                 .hidden_automation_lanes
                 .remove(&common::model::AutomationLaneKey { track: track_id, lane: lane_id });
-            self.cur.view.expanded_automation_tracks.insert(track_id);
+            self.cur.view.look.expanded_automation_tracks.insert(track_id);
             self.ui_ephemeral.status_message = format!(
                 "オートメーションレーン「{}」は既にあります",
                 automation_target_display_name(&target)
@@ -117,7 +117,7 @@ impl AppData {
         if !__applied {
             return;
         }
-        self.cur.view.expanded_automation_tracks.insert(track_id);
+        self.cur.view.look.expanded_automation_tracks.insert(track_id);
         self.ui_ephemeral.status_message = format!(
             "オートメーションレーンを追加: {}",
             automation_target_display_name(&target)
@@ -368,10 +368,10 @@ impl AppData {
             }
         });
         if let Some(lane_id) = found_id {
-            self.cur.view
+            self.cur.view.look
                 .hidden_automation_lanes
                 .remove(&common::model::AutomationLaneKey { track: track_id, lane: lane_id });
-            self.cur.view.expanded_automation_tracks.insert(track_id);
+            self.cur.view.look.expanded_automation_tracks.insert(track_id);
             self.ui_ephemeral.status_message = format!(
                 "オートメーションレーン「{}」は既にあります",
                 automation_target_display_name(&target)
@@ -398,7 +398,7 @@ impl AppData {
         if !__applied {
             return;
         }
-        self.cur.view.expanded_automation_tracks.insert(track_id);
+        self.cur.view.look.expanded_automation_tracks.insert(track_id);
         self.ui_ephemeral.status_message = format!(
             "オートメーションレーンを追加: {}",
             automation_target_display_name(&target)
@@ -599,13 +599,13 @@ impl AppData {
                 };
                 if let Some(lane) = lanes.iter_mut().find(|l| l.target == target) {
                     changed |= std::mem::replace(&mut lane.default_value, value) != value;
-                } else if let Some(lane) = song.push_lane(owner, common::model::AutomationLane::new(target, value)) {
-                    created.push(common::model::AutomationLaneKey { track: owner, lane });
+                } else if let Some(lane) = song.push_value_lane(owner, common::model::AutomationLane::new(target, value)) {
+                    created.push(lane);
                 }
             }
             changed || !created.is_empty()
         });
-        self.cur.view.hidden_automation_lanes.extend(created);
+        self.hide_value_lanes(owner, &created);
         changed
     }
 
@@ -811,10 +811,10 @@ impl AppData {
             }
         });
         if let Some(lane_id) = found_id {
-            self.cur.view
+            self.cur.view.look
                 .hidden_automation_lanes
                 .remove(&common::model::AutomationLaneKey { track: track_id, lane: lane_id });
-            self.cur.view.expanded_automation_tracks.insert(track_id);
+            self.cur.view.look.expanded_automation_tracks.insert(track_id);
             self.ui_ephemeral.status_message = format!(
                 "オートメーションレーン「{}」は既にあります",
                 automation_target_display_name(&target)
@@ -847,7 +847,7 @@ impl AppData {
         if !__applied {
             return;
         }
-        self.cur.view.expanded_automation_tracks.insert(track_id);
+        self.cur.view.look.expanded_automation_tracks.insert(track_id);
         self.ui_ephemeral.status_message = format!(
             "オートメーションレーンを追加: {}",
             automation_target_display_name(&target)

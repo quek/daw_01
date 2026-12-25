@@ -150,7 +150,7 @@ pub(super) fn details<'u>(
 ) -> f32 {
     let p = &app.theme.core;
     let row = Rect { x, y, w, h: DETAIL_ROW_H };
-    let open = app.cur.view.inspector_folds.detail_open(key);
+    let open = app.cur.view.look.inspector_folds.detail_open(key);
     let inside = !ui.has_open_popups() && ui.pointer().pos.is_some_and(|(px, py)| row.contains(px, py));
     if ui.primary_click(WidgetId::ROOT.child(("inspector_detail_row", key)), inside).clicked {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {

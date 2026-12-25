@@ -88,7 +88,7 @@ fn added_device_edits_stay_local_and_master_touches_are_owned_by_master() {
     let added = app.cur.selection.selected_device_ids[0];
     let dev = *app.cur.song_doc.song().native_by_id(added).expect("追加分");
     assert!(!dev.builtin && dev.ordinal == 2, "追加分は番号 2");
-    assert!(app.cur.view.open_rack_panels.contains(&common::model::RackPanelKey::Device(added)));
+    assert!(app.cur.view.look.open_rack_panels.contains(&common::model::RackPanelKey::Device(added)));
     // 追加分は組み込みの手前 (Q6)。
     let devices = &app.cur.song_doc.song().tracks[0].devices;
     let pos = |id| devices.iter().position(|d| d.id() == id).unwrap();
@@ -286,7 +286,7 @@ fn toggling_strip_sections_does_not_dirty_the_song() {
     assert!(!app.cur.song_doc.is_dirty());
     app.handle_event(AppEvent::ToggleStripSection(StripSection::Eq));
     app.handle_event(AppEvent::ToggleStripSection(StripSection::Comp));
-    assert!(app.cur.view.strip_eq_open && app.cur.view.strip_comp_open);
+    assert!(app.cur.view.look.strip_eq_open && app.cur.view.look.strip_comp_open);
     assert!(!app.cur.song_doc.is_dirty(), "見方の都合で `*` が立ってはいけない");
 }
 

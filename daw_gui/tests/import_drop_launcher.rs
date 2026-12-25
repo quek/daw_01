@@ -80,11 +80,11 @@ fn fixture(layout: LauncherLayout) -> Fixture {
         }
         song.ids.next_track_id = 3;
     });
-    app.cur.view.arrange_header_w = HEADER_W;
-    app.cur.view.arrange_scroll_beat = 0.0;
-    app.cur.view.arrange_track_top = 0.0;
-    app.cur.view.launcher_layout = layout;
-    app.cur.view.launcher_width = PANE_W;
+    app.cur.view.look.arrange_header_w = HEADER_W;
+    app.cur.view.look.arrange_scroll_beat = 0.0;
+    app.cur.view.look.arrange_track_top = 0.0;
+    app.cur.view.look.launcher_layout = layout;
+    app.cur.view.look.launcher_width = PANE_W;
     let wav = write_wav(proj.path(), "loop.wav", 48_000);
     Fixture {
         app,

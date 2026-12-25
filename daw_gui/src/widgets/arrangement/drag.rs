@@ -355,7 +355,7 @@ fn edge_autoscroll(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
             ui.push_edit({
                 let v_t = new_top;
                 Edit::mutate(move |app: &mut AppData| {
-                    app.cur.view.arrange_track_top = v_t.max(0.0);
+                    app.cur.view.look.arrange_track_top = v_t.max(0.0);
                 })
             });
         }

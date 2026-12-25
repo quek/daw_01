@@ -202,7 +202,7 @@ impl AppData {
         self.send_track_removal_ipc(plan);
         self.forget_removed_track_devices(plan);
         let song = self.cur.song_doc.song();
-        self.cur.view.collapsed_groups.retain(|id| song.track_by_id(*id).is_some());
+        self.cur.view.look.collapsed_groups.retain(|id| song.track_by_id(*id).is_some());
         // 範囲は「区間 × 行」しか持たないので、消えた行 (トラック / 生成物のクリップ) を落とすだけ。
         self.prune_selection_lanes();
         self.reanchor_audio_editor(audio_editor_key);

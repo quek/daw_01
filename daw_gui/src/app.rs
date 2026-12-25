@@ -195,13 +195,8 @@ impl AppData {
                 loudness_report_rect: app_config
                     .loudness_report_rect
                     .map(|[x, y, w, h]| daw_ui_renderer::Rect { x, y, w, h }),
-                // r.md #50: マスターパネルの開閉 / 幅 / セクション配分 / メーター設定。
-                master_panel_open: app_config.master_panel_open,
-                master_panel_w: app_config.master_panel_w,
-                master_panel_sections: app_config.master_panel_sections,
-                // r.md #158: トラックインスペクタの表示 / 幅 (load 側でクランプ済)。
-                inspector_open: app_config.inspector_open,
-                inspector_w: app_config.inspector_w,
+                side: app_config.side_panels(),
+                side_base: None,
                 meter_settings: app_config.meter,
                 // r.md #75: VOICEVOX 合成の塊の長さ (秒)。load 側でクランプ済。
                 voicevox_chunk_secs: app_config.voicevox_chunk_secs,
@@ -236,6 +231,7 @@ impl AppData {
                 placement_edit: false,
                 track_preset_dialog: None,
                 capturing_screen: false,
+                screen_size: (0.0, 0.0),
                 export_size_view: false,
                 undo_history_follow_pos: 0,
                 plugin_picker_entries,
@@ -579,7 +575,7 @@ impl AppData {
             AppEvent::SetSettingsCategory(category) => self.set_settings_category(category),
             // r.md #50: 画面右端のマスターパネルの開閉 (View メニュー / M / Ctrl+Alt+M)。
             AppEvent::ToggleMasterPanel => {
-                self.ui_prefs.master_panel_open = !self.ui_prefs.master_panel_open;
+                self.ui_prefs.side.master_panel_open = !self.ui_prefs.side.master_panel_open;
                 self.sync_meter_control();
                 self.persist_app_config();
             }
@@ -589,9 +585,9 @@ impl AppData {
             AppEvent::SetMasterPanelWidth { w, commit } => {
                 use crate::handler::master_panel::{MASTER_PANEL_MAX_W, MASTER_PANEL_MIN_W};
                 let next = w.clamp(MASTER_PANEL_MIN_W, MASTER_PANEL_MAX_W);
-                let changed = (next - self.ui_prefs.master_panel_w).abs() >= 0.5;
+                let changed = (next - self.ui_prefs.side.master_panel_w).abs() >= 0.5;
                 if changed {
-                    self.ui_prefs.master_panel_w = next;
+                    self.ui_prefs.side.master_panel_w = next;
                 }
                 if commit {
                     self.persist_app_config();
@@ -610,10 +606,10 @@ impl AppData {
                 ];
                 let changed = !next
                     .iter()
-                    .zip(self.ui_prefs.master_panel_sections.iter())
+                    .zip(self.ui_prefs.side.master_panel_sections.iter())
                     .all(|(a, b)| (a - b).abs() < 1e-4);
                 if changed {
-                    self.ui_prefs.master_panel_sections = next;
+                    self.ui_prefs.side.master_panel_sections = next;
                 }
                 if commit {
                     self.persist_app_config();
@@ -657,18 +653,18 @@ impl AppData {
             AppEvent::ToggleGroupCollapsed { track_id } => {
                 // r.md #74: arrangement / mixer 両方の group disclosure が
                 // ここに合流する (`collapsed_groups` が 2 ビュー共通の SSoT)。
-                if !self.cur.view.collapsed_groups.insert(track_id) {
-                    self.cur.view.collapsed_groups.remove(&track_id);
+                if !self.cur.view.look.collapsed_groups.insert(track_id) {
+                    self.cur.view.look.collapsed_groups.remove(&track_id);
                 }
             }
             AppEvent::ToggleTrackAutomationCollapsed { track_id } => {
                 // gui_01 #034 (Phase 63n-10): master row の expansion は
                 // 通常 track の set とは別 SSoT。
                 if track_id == common::model::MASTER_TRACK_ID {
-                    self.cur.view.master_row_automation_expanded =
-                        !self.cur.view.master_row_automation_expanded;
-                } else if !self.cur.view.expanded_automation_tracks.insert(track_id) {
-                    self.cur.view.expanded_automation_tracks.remove(&track_id);
+                    self.cur.view.look.master_row_automation_expanded =
+                        !self.cur.view.look.master_row_automation_expanded;
+                } else if !self.cur.view.look.expanded_automation_tracks.insert(track_id) {
+                    self.cur.view.look.expanded_automation_tracks.remove(&track_id);
                 }
             }
             AppEvent::SetLaneEnabled {
@@ -698,7 +694,7 @@ impl AppData {
                 prev_px: _,
                 next_px,
             } => {
-                self.cur.view.track_row_overrides.insert(track_id, next_px);
+                self.cur.view.look.track_row_overrides.insert(track_id, next_px);
             }
             AppEvent::AddAutomationPoint {
                 track_id,
@@ -1113,13 +1109,13 @@ impl AppData {
                 self.finish_rescan();
             }
             AppEvent::SetArrangeScroll(scroll) => {
-                self.cur.view.arrange_scroll_beat = scroll.max(0.0);
+                self.cur.view.look.arrange_scroll_beat = scroll.max(0.0);
                 // 再生中の手動横スクロールは追従を解除する (ユーザー選択の挙動)。
                 self.cancel_follow_on_manual_view_change();
             }
             // ドラッグの端オートスクロールは view を動かすだけ (追従は解除しない)。
             AppEvent::AutoScrollArrange(scroll) => {
-                self.cur.view.arrange_scroll_beat = scroll.max(0.0);
+                self.cur.view.look.arrange_scroll_beat = scroll.max(0.0);
             }
             AppEvent::CycleArrangeFollow => self.cycle_arrange_follow(),
             AppEvent::SetArrangeTrackRowH(h) => {
@@ -1127,14 +1123,14 @@ impl AppData {
                 // 表示できるようにする)。 viewport 高はここでは未知なので大きめに取り、
                 // 実描画時は lanes 高さと min を取って絶対に visible 数 0 にならない構造で
                 // 描画側 (`view_build` の `tracks_visible`) が吸収する。
-                self.cur.view.arrange_track_row_h = clamp_arrange_row_h(h);
+                self.cur.view.look.arrange_track_row_h = clamp_arrange_row_h(h);
             }
             AppEvent::SetArrangeHeaderW(w) => {
                 // widget は毎フレーム `view.header_w` としてこの値を読むので即反映される。
-                self.cur.view.arrange_header_w = clamp_arrange_header_w(w);
+                self.cur.view.look.arrange_header_w = clamp_arrange_header_w(w);
             }
             AppEvent::SetArrangeZoom(zoom) => {
-                self.cur.view.arrange_zoom_x = self.clamp_arrange_zoom(zoom);
+                self.cur.view.look.arrange_zoom_x = self.clamp_arrange_zoom(zoom);
                 // 再生中の手動ズームは追従を解除する (ユーザー選択の挙動)。
                 self.cancel_follow_on_manual_view_change();
             }
@@ -1151,12 +1147,12 @@ impl AppData {
             AppEvent::SetPianoRollZoomX(zoom) => {
                 self.cancel_follow_on_manual_view_change();
                 if let Some(v) = self.piano_roll_view_entry() {
-                    v.zoom_x = zoom.clamp(8.0, 400.0);
+                    v.zoom_x = crate::app_types::clamp_piano_roll_zoom_x(zoom);
                 }
             }
             AppEvent::SetPianoRollZoomY(zoom) => {
                 if let Some(v) = self.piano_roll_view_entry() {
-                    v.zoom_y = zoom.clamp(6.0, 40.0);
+                    v.zoom_y = crate::app_types::clamp_piano_roll_zoom_y(zoom);
                 }
             }
             AppEvent::SetLoopRange { start, end } => {
@@ -1254,7 +1250,7 @@ impl AppData {
                 self.toggle_strip_section(section);
             }
             AppEvent::ToggleSendsBand => {
-                self.cur.view.sends_band_open = !self.cur.view.sends_band_open;
+                self.cur.view.look.sends_band_open = !self.cur.view.look.sends_band_open;
             }
             // メーター / 走行状態 / 変調値面はアクティブなタブの slot だけ読む。届いた
             // 時点で切り替わっていたら (1 tick の窓) 捨てる — 別タブの値を混ぜない。
@@ -1912,7 +1908,7 @@ impl AppData {
                 self.cur.recording.snap_live_input = !self.cur.recording.snap_live_input;
             }
             AppEvent::ToggleFoldToScale => {
-                self.cur.view.piano_roll_fold = !self.cur.view.piano_roll_fold;
+                self.cur.view.look.piano_roll_fold = !self.cur.view.look.piano_roll_fold;
             }
         }
     }

@@ -877,6 +877,8 @@ pub enum EditSurface {
     /// r.md #157: コードトラックの帯の箱 (`SelectionState::selected_chord_ids`)。帯で明示的に
     /// 選んだときだけ立つ (fallback には入れない)。
     Chords,
+    /// カメラのレーンのショット (`CameraState::selected`)。帯で明示的に選んだときだけ立つ。
+    Shots,
 }
 
 /// gui_01 #028: `MoveAutomationPoints` 用の 1 point delta。`value_norm`
@@ -1082,6 +1084,18 @@ pub const MAX_ARRANGE_ROW_H: f32 = 2000.0;
 #[must_use]
 pub fn clamp_arrange_row_h(h: f32) -> f32 {
     h.clamp(MIN_ARRANGE_ROW_H, MAX_ARRANGE_ROW_H)
+}
+
+/// ピアノロールの横ズーム (px/拍) を有効範囲へ収める。
+#[must_use]
+pub fn clamp_piano_roll_zoom_x(z: f32) -> f32 {
+    z.clamp(8.0, 400.0)
+}
+
+/// ピアノロールの縦ズーム (px/半音) を有効範囲へ収める。
+#[must_use]
+pub fn clamp_piano_roll_zoom_y(z: f32) -> f32 {
+    z.clamp(6.0, 40.0)
 }
 
 /// アレンジのヘッダの幅を、track 名が読める下限と lanes を潰さない上限に収める。

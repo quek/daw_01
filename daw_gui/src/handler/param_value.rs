@@ -68,7 +68,7 @@ impl AppData {
             .and_then(|(lanes, _)| lanes.iter().find(|l| l.target == touched.target).map(|l| l.id));
         if let Some(lane_id) = existing {
             // 既存 lane を visible / enabled = true に戻して expand。
-            self.cur.view
+            self.cur.view.look
                 .hidden_automation_lanes
                 .remove(&common::model::AutomationLaneKey { track: owner, lane: lane_id });
             self.edit_song_checked(|song| {
@@ -104,11 +104,7 @@ impl AppData {
 
     /// `owner` (track id か `MASTER_TRACK_ID`) のオートメーション行を開く。
     pub(crate) fn expand_automation_of(&mut self, owner: u32) {
-        if owner == common::model::MASTER_TRACK_ID {
-            self.cur.view.master_row_automation_expanded = true;
-        } else {
-            self.cur.view.expanded_automation_tracks.insert(owner);
-        }
+        self.cur.view.look.expand_automation(owner);
     }
 
     /// 「最後に触ったパラメーター」を記録する唯一の口 (`A` キー / MIDI Learn の的)。
@@ -467,7 +463,7 @@ mod tests {
             assert_eq!((param_id, lane.default_value), (common::fm4::VOLUME, 33.0), "{what}");
             assert_ne!(device_id, fm4, "{what}: 新しい device のレーン");
             let key = common::model::AutomationLaneKey { track: t2, lane: lane.id };
-            assert!(app.cur.view.hidden_automation_lanes.contains(&key), "{what}: 隠して始める");
+            assert!(app.cur.view.look.hidden_automation_lanes.contains(&key), "{what}: 隠して始める");
             lanes.len()
         };
         app.relocate_devices_inner(&RelocateDevices {

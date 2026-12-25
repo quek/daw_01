@@ -54,14 +54,14 @@ fn build_app() -> (AppData, UnboundedReceiver<AudioCommand>, UnboundedReceiver<P
         None,
         48_000,
     );
-    app.cur.view.arrange_header_w = 0.0;
-    app.cur.view.arrange_track_row_h = 50.0;
-    app.cur.view.arrange_track_top = 0.0;
+    app.cur.view.look.arrange_header_w = 0.0;
+    app.cur.view.look.arrange_track_row_h = 50.0;
+    app.cur.view.look.arrange_track_top = 0.0;
     // 帯を出す (このファイルは帯側の当たり判定の回帰網)。
-    app.cur.view.launcher_layout = LauncherLayout::Both;
-    app.cur.view.launcher_width = 320.0;
-    app.cur.view.launcher_scene_col_w = 96.0;
-    app.cur.view.launcher_scroll_scene = 0.0;
+    app.cur.view.look.launcher_layout = LauncherLayout::Both;
+    app.cur.view.look.launcher_width = 320.0;
+    app.cur.view.look.launcher_scene_col_w = 96.0;
+    app.cur.view.look.launcher_scroll_scene = 0.0;
     // 2 トラック / 実シーン 1 本 (右側はプレースホルダ列になる) / セル 1 個。
     app.edit_song(|song| {
         song.tracks.clear();

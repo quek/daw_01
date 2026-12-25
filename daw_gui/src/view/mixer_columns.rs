@@ -65,7 +65,7 @@ impl MixerColumns {
         let mut tracks = Vec::new();
         let mut master = Vec::new();
         let (mut x, mut master_x) = (0.0, STRIP_GAP);
-        let grid_open = app.cur.view.mixer_launcher_open;
+        let grid_open = app.cur.view.look.mixer_launcher_open;
         let rows = app.launcher_rows_in(LauncherPane::Mixer).into_iter();
         for row in rows.filter(|r| grid_open || matches!(r, LauncherRow::Track(_))) {
             match row {

@@ -150,7 +150,7 @@ mod tests {
         app.open_chord_menu(Some(id), (0.0, 0.0));
         let t1 = app.cur.song_doc.song().tracks[0].id;
         app.handle_event(AppEvent::ChordTool(ChordToolEvent::SetAuditionTrack(Some(t1))));
-        app.cur.view.chord_band.visible = false;
+        app.cur.view.look.chord_band.visible = false;
 
         // 新しい曲: 別の位置に、同じ id の箱がある。
         let mut song = app.cur.song_doc.song().clone();
@@ -166,6 +166,6 @@ mod tests {
         assert_eq!(app.chord_popup_id(), None);
         assert_eq!(app.cur.peph.chord_band.menu, None);
         assert_eq!(app.cur.chord_tools.view.audition_track, None, "旧ファイルは試聴トラックを持ち越さない");
-        assert!(app.cur.view.chord_band.visible, "旧ファイルは帯を既定 (表示) で出す");
+        assert!(app.cur.view.look.chord_band.visible, "旧ファイルは帯を既定 (表示) で出す");
     }
 }

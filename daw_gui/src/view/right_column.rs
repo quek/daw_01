@@ -101,7 +101,7 @@ pub(crate) fn layout(rect: Rect, p: &PanelLayout, mixer_extra: f32) -> Tiers {
 /// press を中身の widget に先に取らせない)。ドラッグ中は掴んだ位置から解いた段で描く (Edit の適用を待つ
 /// 1 フレームの遅れを見せない)。境目そのものは中身の後に [`draw_handles`] で描く。
 pub(crate) fn begin(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) -> Tiers {
-    let p = app.cur.view.panels;
+    let p = app.cur.view.look.panels;
     let extra = if p.mixer_open { crate::view::mixer_strips::extra_head_height(app) } else { 0.0 };
     let tiers = layout(rect, &p, extra);
     let origin_id = WidgetId::ROOT.child(b"right_column_drag_origin");
@@ -139,7 +139,7 @@ pub(crate) fn begin(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) -> Tier
     let tiers = if next == p {
         tiers
     } else {
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.cur.view.panels = next));
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.cur.view.look.panels = next));
         layout(rect, &next, extra)
     };
     Tiers { dragging, ..tiers }

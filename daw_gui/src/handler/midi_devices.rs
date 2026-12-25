@@ -186,7 +186,7 @@ impl AppData {
     /// LED を揃えるたびに呼ぶので、`track_mix` (自動化の値まで解く) は通らない。
     pub(crate) fn surface_track_ids(&self) -> Vec<u32> {
         let song = self.cur.song_doc.song();
-        let collapsed = &self.cur.view.collapsed_groups;
+        let collapsed = &self.cur.view.look.collapsed_groups;
         if collapsed.is_empty() {
             return song.tracks.iter().map(|t| t.id).collect();
         }
@@ -286,7 +286,7 @@ impl AppData {
         self.cur.key.0.hash(&mut h);
         self.cur.song_doc.sync_epoch().hash(&mut h);
         (self.cur.transport.is_playing, &self.cur.selection.selected_track_ids).hash(&mut h);
-        let mut collapsed: Vec<u32> = self.cur.view.collapsed_groups.iter().copied().collect();
+        let mut collapsed: Vec<u32> = self.cur.view.look.collapsed_groups.iter().copied().collect();
         collapsed.sort_unstable();
         collapsed.hash(&mut h);
         // 録音待機 / ミュート / ソロ / 音量などは編集の epoch を通らない口もあるので、値そのものを入れる。

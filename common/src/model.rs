@@ -56,6 +56,7 @@ pub use audio_take::TAKE_ORIGIN_DEPTH;
 pub use automation::*;
 pub use bounce_ops::*;
 pub use camera::*;
+pub use camera_ops::editor_left;
 pub use chord_basis::{AudioBasisSpan, AudioEventBasis};
 pub use chords::*;
 pub use record_ops::RecordedWav;

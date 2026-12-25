@@ -36,7 +36,7 @@ impl Rig {
         let events: Arc<dyn BackgroundDispatcher> = RecordingDispatcher::new();
         let jobs: Arc<dyn JobDispatcher> = Arc::new(NoopJobDispatcher);
         let mut app = AppData::new(audio_tx, plugin_tx, None, None, events, jobs, None, None, 48_000);
-        app.cur.view.launcher_layout = LauncherLayout::Both;
+        app.cur.view.look.launcher_layout = LauncherLayout::Both;
         let track = app.cur.song_doc.song().tracks[0].id;
         for scene_index in 0..2 {
             app.handle_event(AppEvent::Launcher(LauncherEvent::CreateCell { row: LauncherRow::Track(track), scene_index }));
@@ -178,8 +178,8 @@ fn f2_はセルが見えているときだけセルの改名を始める() {
         let mut rig = Rig::new();
         let key = ClipKey { track_id: rig.track, clip_id: rig.cells()[0] };
         rig.app.cur.selection.selected_launcher_cells = vec![LauncherCellKey::Track(key)];
-        rig.app.cur.view.mixer_launcher_open = false;
-        rig.app.cur.view.launcher_layout = layout;
+        rig.app.cur.view.look.mixer_launcher_open = false;
+        rig.app.cur.view.look.launcher_layout = layout;
         let f2 = KeyEvent { state: ElementState::Pressed, text: None, physical_key: PhysicalKey::F(2), repeat: false };
         let mut scene = Scene::new();
         let input = FrameInput { keyboard: vec![f2], ..FrameInput::default() };

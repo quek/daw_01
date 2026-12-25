@@ -294,6 +294,8 @@ pub fn draw<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) {
                 "daw.close_all_plugin_editors",
                 AppEvent::CloseAllPluginEditors,
             );
+            event_item(m, "カメラ (ショットに合わせて画面を切り替える)", "daw.toggle_camera", AppEvent::Camera(crate::event_camera::CameraEvent::ToggleCamera));
+            event_item(m, "カメラのレーン", "daw.toggle_camera_lane", AppEvent::Camera(crate::event_camera::CameraEvent::ToggleLane));
             event_item(m, "Video Preview", "daw.toggle_preview_window", AppEvent::VideoView(crate::event_video_view::VideoViewEvent::TogglePreviewWindow));
             event_item(m, "映像を画面に重ねる", "daw.toggle_screen_overlay", AppEvent::VideoView(crate::event_video_view::VideoViewEvent::ToggleScreenOverlay));
             event_item(m, "映像の配置を編集", "daw.toggle_placement_edit", AppEvent::VideoView(crate::event_video_view::VideoViewEvent::TogglePlacementEdit));

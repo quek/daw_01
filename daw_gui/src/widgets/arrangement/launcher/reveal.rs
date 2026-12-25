@@ -25,10 +25,10 @@ pub(super) fn reveal(ui: &mut Ui<'_, AppData>, app: &AppData, f: &ArrangementFra
     if (next_scroll - scroll).abs() < f32::EPSILON && dy == 0.0 {
         return;
     }
-    let track_top = app.cur.view.arrange_track_top + dy;
+    let track_top = app.cur.view.look.arrange_track_top + dy;
     ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-        app.cur.view.launcher_scroll_scene = next_scroll.max(0.0);
-        app.cur.view.arrange_track_top = track_top.max(0.0);
+        app.cur.view.look.launcher_scroll_scene = next_scroll.max(0.0);
+        app.cur.view.look.arrange_track_top = track_top.max(0.0);
     }));
 }
 

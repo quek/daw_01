@@ -301,9 +301,9 @@ impl AppData {
             E::SetFollowActionsEnabled(on) => self.request_follow_actions_enabled(on),
 
             // ---- 表示 ----
-            E::SetLayout(l) => self.cur.view.launcher_layout = l,
+            E::SetLayout(l) => self.cur.view.look.launcher_layout = l,
             E::CycleLayout => {
-                self.cur.view.launcher_layout = self.cur.view.launcher_layout.cycle();
+                self.cur.view.look.launcher_layout = self.cur.view.look.launcher_layout.cycle();
             }
 
             // ---- 選択とフォーカス ----
@@ -914,9 +914,9 @@ impl AppData {
     #[must_use]
     pub fn automation_lanes_expanded(&self, track_id: u32) -> bool {
         if track_id == MASTER_TRACK_ID {
-            self.cur.view.master_row_automation_expanded
+            self.cur.view.look.master_row_automation_expanded
         } else {
-            self.cur.view.expanded_automation_tracks.contains(&track_id)
+            self.cur.view.look.expanded_automation_tracks.contains(&track_id)
         }
     }
 
@@ -938,7 +938,7 @@ impl AppData {
             .iter()
             .filter(|l| l.target.accepts_launcher_cells())
             .map(move |l| common::model::AutomationLaneKey { track: track_id, lane: l.id })
-            .filter(|k| !self.cur.view.hidden_automation_lanes.contains(k))
+            .filter(|k| !self.cur.view.look.hidden_automation_lanes.contains(k))
     }
 
     /// 列 id の表示順リスト。

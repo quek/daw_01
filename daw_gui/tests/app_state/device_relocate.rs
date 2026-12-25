@@ -189,7 +189,7 @@ fn move_across_tracks_rekeys_lane_row_override() {
     let dev = add_plugin(&mut app, t0, "test.fx");
     let lane = add_plugin_param_lane(&mut app, t0, dev);
     let from = AutomationLaneKey { track: t0, lane };
-    app.cur.view.automation_lane_row_overrides.insert(from, 123);
+    app.cur.view.look.automation_lane_row_overrides.insert(from, 123);
 
     app.handle_event(AppEvent::Device(DeviceEvent::RelocateDevices(RelocateDevices {
         device_ids: vec![dev],
@@ -217,11 +217,11 @@ fn move_across_tracks_rekeys_lane_row_override() {
         .id;
     let to = AutomationLaneKey { track: t1, lane: new_lane };
     assert!(
-        !app.cur.view.automation_lane_row_overrides.contains_key(&from),
+        !app.cur.view.look.automation_lane_row_overrides.contains_key(&from),
         "旧キーは消える"
     );
     assert_eq!(
-        app.cur.view.automation_lane_row_overrides.get(&to).copied(),
+        app.cur.view.look.automation_lane_row_overrides.get(&to).copied(),
         Some(123),
         "新キーへ写る"
     );

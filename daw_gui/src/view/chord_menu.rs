@@ -50,7 +50,7 @@ pub(crate) fn draw(app: &AppData, ui: &mut Ui<'_, AppData>) {
     // 挿入位置 = 右クリックした拍 (帯と同じ snap)。
     let lane = band.lane;
     let snap = crate::view::snap::arrange_snap_config(app);
-    let at = snap.snap_beat(lane.beat_of(pos.0).max(0.0), false, app.cur.view.arrange_zoom_x).max(0.0);
+    let at = snap.snap_beat(lane.beat_of(pos.0).max(0.0), false, app.cur.view.look.arrange_zoom_x).max(0.0);
     let items: &[&str] = if target.is_some() { &BOX_ITEMS } else { &EMPTY_ITEMS };
     ui.context_menu_at("arrange_chord_menu", open_at, items, move |idx, ui| {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {

@@ -224,7 +224,7 @@ impl Harness {
 
     fn window_rect(&self, device_id: u64) -> Rect {
         let window = self.app.shown_device_windows().find(|w| w.device_id == device_id).expect("開いている画面");
-        window::window_rect(&self.app, window, SCREEN_RECT)
+        window::window_rect(window, SCREEN_RECT)
     }
 
     /// 開いている画面 (下から上)。
@@ -603,7 +603,7 @@ fn stepping_presets_leaves_automation_and_modulation_alone() {
     // 値を持つだけのレーンはアレンジに出さない。
     for lane in &track.automation_lanes {
         let key = common::model::AutomationLaneKey { track: track.id, lane: lane.id };
-        assert!(h.app.cur.view.hidden_automation_lanes.contains(&key));
+        assert!(h.app.cur.view.look.hidden_automation_lanes.contains(&key));
     }
     // 曲と一緒に保存され、開き直しても名前が残る。
     let json = serde_json::to_string(h.app.cur.song_doc.song()).unwrap();
@@ -715,7 +715,7 @@ fn shots() {
         h.dev(DeviceEvent::ToggleRackPanel(RackPanelKey::Device(id)));
         h.dev(DeviceEvent::SetPluginParam { device_id: id, param_id: fm4::op_param(0, OpParam::Release), value_real: 100.0 });
         h.dev(DeviceEvent::SetPluginParam { device_id: id, param_id: fm4::PITCH, value_real: -24.0 });
-        h.app.cur.view.fm4_selected_env.insert(id, 1);
+        h.app.cur.view.look.fm4_selected_env.insert(id, 1);
         h.dev(DeviceEvent::SetPluginParam { device_id: id, param_id: fm4::FILTER_TYPE, value_real: 4.0 });
         h.modulate(id, fm4::env_param(FILTER_ENV, OpParam::Decay), 0.2);
         h.modulate(id, fm4::op_param(1, OpParam::Sustain), 0.4);
@@ -724,13 +724,13 @@ fn shots() {
             if h.app.device_window_open(id) != window {
                 h.dev(DeviceEvent::ToggleDeviceWindow { device_id: id });
             }
-            h.app.ui_prefs.inspector_w = width;
+            h.app.ui_prefs.side.inspector_w = width;
             let scene = h.settle();
             let rgba = renderer.render_to_rgba(&scene).expect("render");
             image::save_buffer(dir.join(format!("{theme}_{name}.png")), &rgba, W, H, image::ColorType::Rgba8).expect("png");
         }
-        h.app.ui_prefs.inspector_w = 360.0;
-        h.app.cur.view.fm4_selected_env.insert(id, FILTER_ENV);
+        h.app.ui_prefs.side.inspector_w = 360.0;
+        h.app.cur.view.look.fm4_selected_env.insert(id, FILTER_ENV);
         h.dev(DeviceEvent::SetPluginParam { device_id: id, param_id: fm4::FILTER_TYPE, value_real: 0.0 });
         let rgba = renderer.render_to_rgba(&h.settle()).expect("render");
         image::save_buffer(dir.join(format!("{theme}_filter_off.png")), &rgba, W, H, image::ColorType::Rgba8).expect("png");

@@ -43,6 +43,9 @@ pub(super) struct ArrangementFrame<'a> {
     /// r.md #157: コードトラックの帯 (Arranger 帯の直下、lanes 幅) と見出し側。隠していれば高さ 0。
     pub chord_rect: Rect,
     pub chord_header_rect: Rect,
+    /// カメラのレーンの帯 (コードトラックの帯の直下) とその見出し。
+    pub camera_rect: Rect,
+    pub camera_header_rect: Rect,
     /// r.md #157: 帯の 1 フレーム分のビュー。
     pub chord: &'a run::chord_lane::ChordLaneView,
     pub lanes: Rect,
@@ -128,7 +131,8 @@ pub(super) fn build<'a>(
     let arranger_lane_h = view.arranger_lane_h.max(0.0);
     // r.md #157: コードトラックの帯も同じ head に積む (縦スクロールしても上に残る)。
     let chord_lane_h = built.chord_lane_h.max(0.0);
-    let head_h = ruler_h + arranger_lane_h + chord_lane_h;
+    let camera_lane_h = built.camera_lane_h.max(0.0);
+    let head_h = ruler_h + arranger_lane_h + chord_lane_h + camera_lane_h;
     let lanes_h = (rect.h - head_h).max(1.0);
     // r.md #87: ヘッダとアレンジのレーンの **間**にランチャー帯を 1 本挟む
     // (Bitwig のハイブリッドレイアウト)。 帯幅は `ui_prefs` + `LauncherLayout` から
@@ -155,6 +159,8 @@ pub(super) fn build<'a>(
     let chord_y = rect.y + ruler_h + arranger_lane_h;
     let chord_rect = Rect { x: lanes_x, y: chord_y, w: lanes_w, h: chord_lane_h };
     let chord_header_rect = Rect { x: rect.x, y: chord_y, w: header_w, h: chord_lane_h };
+    let camera_rect = Rect { y: chord_y + chord_lane_h, h: camera_lane_h, ..chord_rect };
+    let camera_header_rect = Rect { y: chord_y + chord_lane_h, h: camera_lane_h, ..chord_header_rect };
     let lanes =Rect { x: lanes_x, y: rect.y + head_h, w: lanes_w, h: lanes_h };
     let content_below_ruler = Rect {
         x: rect.x,
@@ -220,6 +226,8 @@ pub(super) fn build<'a>(
         arranger_header_rect,
         chord_rect,
         chord_header_rect,
+        camera_rect,
+        camera_header_rect,
         chord: &built.chord,
         lanes,
         header_w,

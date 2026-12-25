@@ -435,6 +435,18 @@ impl<M: ?Sized + 'static> UiHost<M> {
         self.set_cursor_request = Some(sink);
     }
 
+    /// 直近のフレームで、文字の入力欄に focus があったか。
+    #[must_use]
+    pub fn is_typing(&self) -> bool {
+        self.last_typing_focus
+    }
+
+    /// 開いている popup (メニュー / ダイアログ) があるか。
+    #[must_use]
+    pub fn has_open_popups(&self) -> bool {
+        !self.open_popups.is_empty()
+    }
+
     /// 直前の `frame()` 呼び出しでフォーカスが変化したか。
     /// `frame()` が自動で `redraw_request` を呼ぶので、利用者がこの値を query して
     /// 再描画する必要は **ない** (互換性のため公開しているだけ)。

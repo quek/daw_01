@@ -262,6 +262,9 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
     let grid_h = ml::grid_height(app);
     // ホイールは横スクロールより先に取る (格子の上の縦ホイールは行のスクロール)。
     ml::take_wheel(app, ui, &lview, Rect { x: area.x, y: area.y, w: area.w, h: grid_h });
+    // 位置の持ち主は `ScreenLook` (カメラのショットが当てる)。下の追従はこの上から動かす。
+    let stored_x = app.cur.view.look.mixer_scroll_x;
+    ui.set_scroll_offset(STRIPS_SCROLL_ID, (stored_x, 0.0));
     ml::follow_ring(app, ui, &lview, &cols, STRIPS_SCROLL_ID, scroll_w);
     ml::follow_focus(app, ui, &lview, &cols, (STRIPS_SCROLL_ID, scroll_w), (MASTER_LANES_SCROLL_ID, master_w));
     let head_clip = Rect { x: scroll_x, y: area.y, w: scroll_w, h: launcher_head };
@@ -278,7 +281,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
         _ => None,
     });
     reveal_renaming_strip(ui, renaming, &cols, scroll_w);
-    ui.scroll_area(STRIPS_SCROLL_ID, scroll_rect, (content_w, area.h), |ui, offset| {
+    let (new_x, _) = ui.scroll_area(STRIPS_SCROLL_ID, scroll_rect, (content_w, area.h), |ui, offset| {
         scroll_off.set(offset.0);
         for (i, entry) in strips.iter().enumerate() {
             let Some(col) = cols.track(i) else {
@@ -336,6 +339,9 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect, column_h: f32) 
             draw_lane_name(app, ui, col, name_band_y);
         }
     });
+    if (new_x - stored_x).abs() > f32::EPSILON {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.cur.view.look.mixer_scroll_x = new_x));
+    }
     // マスターのレーンの列 (固定域。収まらなければこの中だけ横スクロール)。
     let master = Rect { x: scroll_x + scroll_w, y: area.y, w: master_w, h: area.h };
     let master_off = std::cell::Cell::new(0.0_f32);
@@ -530,7 +536,7 @@ fn draw_track_strip(
     // group strip は折り畳み disclosure を出す。collapsed 状態は
     // arrangement と共通の collapsed_groups を引く。
     let group_collapsed = if entry.is_group {
-        Some(app.cur.view.collapsed_groups.contains(&track_id))
+        Some(app.cur.view.look.collapsed_groups.contains(&track_id))
     } else {
         None
     };
@@ -950,7 +956,7 @@ fn sends_rows_height(rows: usize) -> f32 {
 /// トラックでも帯の中をスクロールせずに全部見える。
 #[must_use]
 pub fn sends_rows(app: &AppData) -> usize {
-    if !app.cur.view.sends_band_open {
+    if !app.cur.view.look.sends_band_open {
         return 0;
     }
     app.cur.song_doc.song().tracks.iter().map(|t| t.sends.len()).max().unwrap_or(0)
@@ -1028,7 +1034,7 @@ fn draw_sends_section(
 fn draw_sends_header(app: &AppData, ui: &mut Ui<'_, AppData>, track_id: u32, rect: Rect, y: f32) {
     let inner_x = rect.x + SEND_PAD;
     let inner_w = rect.w - SEND_PAD * 2.0;
-    let collapsed = !app.cur.view.sends_band_open;
+    let collapsed = !app.cur.view.look.sends_band_open;
     ui.button_at(
         ("mixer_sends_disclosure", track_id as usize),
         disclosure_glyph(collapsed, RevealAxis::Block),

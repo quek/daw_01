@@ -36,13 +36,14 @@ fn build_app() -> (AppData, UnboundedReceiver<AudioCommand>, UnboundedReceiver<P
     let job_dispatcher: Arc<dyn JobDispatcher> = Arc::new(NoopJobDispatcher);
     let mut app =
         AppData::new(audio_tx, plugin_tx, None, None, event_dispatcher, job_dispatcher, None, None, 48_000);
-    app.cur.view.arrange_header_w = 0.0;
-    app.cur.view.arrange_zoom_x = ZOOM;
-    app.cur.view.arrange_scroll_beat = 0.0;
-    app.cur.view.arrange_track_row_h = 50.0;
-    app.cur.view.arrange_track_top = 0.0;
+    app.cur.view.look.arrange_header_w = 0.0;
+    app.cur.view.look.arrange_zoom_x = ZOOM;
+    app.cur.view.look.arrange_scroll_beat = 0.0;
+    app.cur.view.look.arrange_track_row_h = 50.0;
+    app.cur.view.look.arrange_track_top = 0.0;
     app.cur.view.arrange_snap_enabled = false;
-    app.cur.view.launcher_layout = common::model::LauncherLayout::ArrangerOnly;
+    app.cur.view.look.launcher_layout = common::model::LauncherLayout::ArrangerOnly;
+    app.cur.view.look.camera_lane = false;
     (app, audio_rx, plugin_rx)
 }
 
@@ -166,7 +167,7 @@ fn range_drag_selects_and_delete_removes_only_the_selection() {
 #[test]
 fn header_buttons_toggle_follow_and_visibility() {
     let (mut app, _a, _p) = build_app();
-    app.cur.view.arrange_header_w = 160.0;
+    app.cur.view.look.arrange_header_w = 160.0;
     let mut host = UiHost::no_redraw();
     let click = |host: &mut UiHost<AppData>, app: &mut AppData, x: f32, y: f32| {
         drive(host, app, press(x, y, none()));
@@ -179,7 +180,7 @@ fn header_buttons_toggle_follow_and_visibility() {
     assert_eq!(app.cur.song_doc.song().chord_follow_enabled, !before, "`追従` で Song のスイッチが切り替わる");
     // Arranger 帯の見出しの右端の `コード` (幅 38)。
     click(&mut host, &mut app, 125.0, 29.0);
-    assert!(!app.cur.view.chord_band.visible, "帯が隠れる");
+    assert!(!app.cur.view.look.chord_band.visible, "帯が隠れる");
     drive(&mut host, &mut app, hold(700.0, 500.0, none()));
     assert_eq!(app.cur.peph.chord_band.lane.rect.h, 0.0, "隠した帯は高さ 0");
 }
@@ -189,7 +190,7 @@ fn header_buttons_toggle_follow_and_visibility() {
 fn settings_menu_switches_the_notation() {
     use common::chord_name::ChordNotation;
     let (mut app, _a, _p) = build_app();
-    app.cur.view.arrange_header_w = 160.0;
+    app.cur.view.look.arrange_header_w = 160.0;
     place(&mut app, 0.0, 4.0, 9);
     let mut host = UiHost::no_redraw();
     let click = |host: &mut UiHost<AppData>, app: &mut AppData, x: f32, y: f32| {
@@ -200,7 +201,7 @@ fn settings_menu_switches_the_notation() {
     // `▾` (x∈[128,146)) を押すとメニューがその下に開く。項目は 24px / 行で 3 行目が「ローマ数字」。
     click(&mut host, &mut app, 137.0, 48.0);
     click(&mut host, &mut app, 150.0, 58.0 + 24.0 * 2.0 + 12.0);
-    assert_eq!(app.cur.view.chord_band.notation, ChordNotation::Roman, "メニューの項目で表記が切り替わる");
+    assert_eq!(app.cur.view.look.chord_band.notation, ChordNotation::Roman, "メニューの項目で表記が切り替わる");
     let chord = app.cur.song_doc.song().chords[0].chord;
     let key = app.cur.song_doc.song().scale_at(0.0);
     assert_eq!(key, None);

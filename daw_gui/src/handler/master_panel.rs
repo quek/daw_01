@@ -30,7 +30,7 @@ impl AppData {
             return;
         };
         c.settings = self.ui_prefs.meter_settings;
-        c.active = self.ui_prefs.master_panel_open;
+        c.active = self.ui_prefs.side.master_panel_open;
     }
 
     /// 積算ラウドネス一式 (I / LRA / 最大 M / 最大 S / 最大 TP) とピーク保持 /

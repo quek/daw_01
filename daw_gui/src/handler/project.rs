@@ -37,6 +37,7 @@ impl AppData {
     /// GPU テクスチャ) は「id + 実体」で同一性が決まるので、`project_id` が
     /// 変わったときだけ捨てる (同 project の読み直しで再 decode しない)。
     pub(crate) fn reset_song_scoped_state(&mut self) {
+        self.cur.camera = crate::state::camera::CameraState::default();
         self.release_view_base();
         // r.md #51: 走っているものを畳む。 録音セッションを閉じないと、新しい曲で
         // Rec が点灯したまま (かつ engine 側は曲末 auto-stop が抑止されたまま) になる。
@@ -114,15 +115,15 @@ impl AppData {
         // ViewState を持たない旧 .daw では `restore_view_state` が早期 return
         // するので、ここで消さないと前 project の値が適用され続ける。
         self.cur.view.locked_pr_tracks.clear();
-        self.cur.view.expanded_automation_tracks.clear();
-        self.cur.view.hidden_automation_lanes.clear();
-        self.cur.view.track_row_overrides.clear();
-        self.cur.view.multi_clip_view_key.clear();
-        self.cur.view.collapsed_groups.clear();
-        self.cur.view.open_rack_panels.clear();
-        self.cur.view.device_windows.clear();
-        self.cur.view.fm4_selected_env.clear();
-        self.cur.view.inspector_folds = crate::state::inspector_view::InspectorFolds::default();
+        self.cur.view.look.expanded_automation_tracks.clear();
+        self.cur.view.look.hidden_automation_lanes.clear();
+        self.cur.view.look.track_row_overrides.clear();
+        self.cur.view.look.multi_clip_view_key.clear();
+        self.cur.view.look.collapsed_groups.clear();
+        self.cur.view.look.open_rack_panels.clear();
+        self.cur.view.look.device_windows.clear();
+        self.cur.view.look.fm4_selected_env.clear();
+        self.cur.view.look.inspector_folds = crate::state::inspector_view::InspectorFolds::default();
 
         // -- 子プロセスに関する帳簿 (すべて device_id keyed) ----------------
         // teardown_all_loaded_plugins が消し損ねる分をここで確実に落とす。
@@ -222,7 +223,7 @@ impl AppData {
         // override も旧 project の lane key を指すので一緒に破棄。
         self.cur.peph.arrange_zoom_history.clear();
         self.cur.peph.arrange_zoom_anchor = None;
-        self.cur.view.automation_lane_row_overrides.clear();
+        self.cur.view.look.automation_lane_row_overrides.clear();
         // r.md #10: 別 project の `Home` 2 段トグル state を持ち越さない
         // (= 新 project 最初の Home は先頭クリップ位置から始める)。
         self.cur.peph.home_toggle_at_first = false;
@@ -248,27 +249,20 @@ impl AppData {
         // 組み立ては `AppConfig` の定義の隣 (= app_config.rs)。網羅 literal なので
         // field を 1 つ足すたびにここが太る (サイズ budget)、かつ「保存する / しない」の
         // 判断は AppConfig 側の関心。
-        let mut cfg = crate::app_config::AppConfig::from_prefs(
+        let cfg = crate::app_config::AppConfig::from_prefs(
             &self.ui_prefs,
             self.theme.id.clone(),
             self.audio_device.config.clone(),
             &self.midi.disabled,
         );
-        // ショットを当てている間は、パネルの見え方だけ元の値を書く。
-        // 設定は全タブ共通なので、見えていないタブが退避していてもそれを使う。
-        if let Some(base) = std::iter::once(&self.cur).chain(&self.tabs.parked).find_map(|p| p.view_base.as_ref()) {
-            base.write_panels(&mut cfg);
-        }
         if let Err(e) = crate::app_config::save(dirs.app_config(), &cfg) {
             tracing::warn!(error = ?e, "failed to save app_config");
         }
     }
 
-    /// `audio_editor_key` は song を差し替える **前** に退避した安定 `ClipKey`
-    /// (`AppData::audio_editor_target_key`)。 audio editor の対象は positional な
-    /// `ClipKey` なので、 これで貼り直さないと index が詰まって別クリップを指す。
-    pub(crate) fn after_undo_redo(&mut self, audio_editor_key: Option<common::model::ClipKey>) {
-        // (epoch bump / gesture chain 切断は SongDoc::undo/redo が実施済み。)
+    /// 曲から消えたもの (トラック / クリップ / セクション …) を指す選択・改名・開いているエディタを落とす。Undo / Redo の
+    /// 後と、退避していた画面へ戻した後に呼ぶ。`audio_editor_key` = 開いていた audio editor の対象。
+    pub(crate) fn drop_dead_song_refs(&mut self, audio_editor_key: Option<common::model::ClipKey>) {
         // selected_clip が undo 後も存在するなら維持、消えていれば None。
         // (常に None にすると undo のたびにピアノロールがプレースホルダに戻ってしまう)
         // stable ClipKey 保持なので並べ替え / undo を跨いでも追従する。 clip が
@@ -280,27 +274,28 @@ impl AppData {
         // `prune_selection_lanes` が落とす。 旧実装は positional な note index を
         // 選択に持っていた時代の名残で clear しており、undo のたびに範囲ごと消えて
         // **ピアノロールが閉じていた** (実機で報告)。
-        // (review) automation point 選択 (`point_idx` positional) と inline 編集中
-        // point も undo でずれるため clear (notes / audio events と同じ扱い)。
+        // (review) automation point 選択 (`point_idx` positional) は曲の編集でずれるため clear。
         self.cur.selection.selected_automation_points.clear();
-        self.cur.peph.editing_automation_point = None;
         // audio_editor_clip は安定 id (`ClipKey`) なので、undo で track/clip の
         // 並びが詰まっても別 clip を指すことは無い。残る失敗は「対象そのものが
         // 消える / audio でなくなる」なので、退避した key で引き直して解決不能なら
         // 閉じる (track 削除経路と共通のガード = `reanchor_audio_editor`)。
         self.reanchor_audio_editor(audio_editor_key);
-        // inline rename は全部取り消す (undo で対象が消えれば commit 先が無くなり、入力欄も描かれなくなる)。
-        self.cur.cancel_inline_renames();
         // 削除/undo で消えた section id を選択から除外。
         self.cur.selection.selected_section_ids
             .retain(|id| self.cur.song_doc.song().sections.iter().any(|s| s.id == *id));
-        // selected_track_ids: undo で track が消えていたら除外。 残りが
-        // 空なら「最後の track をカーソル」 にフォールバック (UI が
+        // selected_track_ids: 消えた track を除外 (master は `tracks` に居ない)。 それで
+        // 空になったら「最後の track をカーソル」 にフォールバック (UI が
         // 完全選択ゼロでフリーズしないため)。
         let live_ids: std::collections::HashSet<u32> =
             self.cur.song_doc.song().tracks.iter().map(|t| t.id).collect();
-        self.cur.selection.selected_track_ids.retain(|id| live_ids.contains(id));
-        if self.cur.selection.selected_track_ids.is_empty()
+        let had_tracks = !self.cur.selection.selected_track_ids.is_empty();
+        self.cur
+            .selection
+            .selected_track_ids
+            .retain(|id| live_ids.contains(id) || *id == common::model::MASTER_TRACK_ID);
+        if had_tracks
+            && self.cur.selection.selected_track_ids.is_empty()
             && let Some(last) = self.cur.song_doc.song().tracks.last()
         {
             let id = last.id;
@@ -315,10 +310,23 @@ impl AppData {
             }
         }
         // collapsed_groups も track が消えていたら除外。
-        self.cur.view.collapsed_groups.retain(|id| live_ids.contains(id));
+        self.cur.view.look.collapsed_groups.retain(|id| live_ids.contains(id));
         // undo/redo は `edit_song` を通らないので、消えた id を指す session 状態 (device 選択 / Listen /
         // Learn 待ち / last touched) の掃除をここで同じ口から呼ぶ。
         self.reconcile_song_refs();
+    }
+
+    /// `audio_editor_key` は song を差し替える **前** に退避した安定 `ClipKey`
+    /// (`AppData::audio_editor_target_key`)。 audio editor の対象は positional な
+    /// `ClipKey` なので、 これで貼り直さないと index が詰まって別クリップを指す。
+    pub(crate) fn after_undo_redo(&mut self, audio_editor_key: Option<common::model::ClipKey>) {
+        // (epoch bump / gesture chain 切断は SongDoc::undo/redo が実施済み。)
+        self.drop_dead_song_refs(audio_editor_key);
+        // inline 編集中の point は index で指しているのでずれる。改名は全部取り消す (undo で対象が消えれば commit 先が
+        // 無くなり、入力欄も描かれなくなる)。
+        self.cur.peph.editing_automation_point = None;
+        self.cur.cancel_inline_renames();
+        self.accept_camera_screen();
         self.resize_track_peak_display();
         // Undo / Redo は plugin_host / audio engine の plugin
         // load 状態に直接 IPC を発行しないので、 ここで Song と

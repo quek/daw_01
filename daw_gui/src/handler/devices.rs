@@ -709,7 +709,7 @@ impl AppData {
             // トグルしない)。
             let key = common::model::RackPanelKey::Device(device_id);
             if self.rack_panel_key_valid(key) {
-                self.cur.view.open_rack_panels.insert(key);
+                self.cur.view.look.open_rack_panels.insert(key);
             }
         }
     }

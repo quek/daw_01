@@ -18,16 +18,16 @@ use crate::state::AppData;
 impl AppData {
     /// `DeviceEvent::ToggleRackPanel`。閉じたら実測高も捨てる (次に開いたとき測り直す)。
     pub(crate) fn toggle_rack_panel(&mut self, key: RackPanelKey) {
-        if self.cur.view.open_rack_panels.remove(&key) {
+        if self.cur.view.look.open_rack_panels.remove(&key) {
             self.cur.peph.rack_panel_heights.remove(&key);
         } else {
-            self.cur.view.open_rack_panels.insert(key);
+            self.cur.view.look.open_rack_panels.insert(key);
         }
     }
 
     /// `key` の Par が開いているか。
     pub fn rack_panel_open(&self, key: RackPanelKey) -> bool {
-        self.cur.view.open_rack_panels.contains(&key)
+        self.cur.view.look.open_rack_panels.contains(&key)
     }
 
     /// `key` が「開いている Par」として覚えてよい鍵か: 現存する device で、Par を持つもの (字幕デバイスは
@@ -48,7 +48,7 @@ impl AppData {
     pub(crate) fn close_rack_panels_of(&mut self, ids: &[u64]) {
         for &id in ids {
             let key = RackPanelKey::Device(id);
-            self.cur.view.open_rack_panels.remove(&key);
+            self.cur.view.look.open_rack_panels.remove(&key);
             self.cur.peph.rack_panel_heights.remove(&key);
         }
     }

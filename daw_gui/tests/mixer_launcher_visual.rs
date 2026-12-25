@@ -56,7 +56,7 @@ fn build_app(theme: &str) -> AppData {
     song.ensure_ids();
     song.ensure_clip_contents();
     app.cur.song_doc.replace_song(song);
-    app.cur.view.panels = common::model::PanelLayout { mixer_open: true, editor_open: false, ..Default::default() };
+    app.cur.view.look.panels = common::model::PanelLayout { mixer_open: true, editor_open: false, ..Default::default() };
     app
 }
 
@@ -110,7 +110,7 @@ fn 格子を開いてもストリップは動かず_セルはストリップの�
     for theme in ["dark", "light"] {
         let mut app = build_app(theme);
         let (closed, _) = render(&mut renderer, &app, &format!("{theme}_closed"));
-        app.cur.view.mixer_launcher_open = true;
+        app.cur.view.look.mixer_launcher_open = true;
         app.handle_event(AppEvent::Midi(MidiEvent::ControllerConnected(Arc::from("virtual"))));
         let (open, rgba) = render(&mut renderer, &app, &format!("{theme}_open"));
 
@@ -190,7 +190,7 @@ fn 空セルを選ぶと選択と同じ枠が出る() {
     let band_h = daw_gui::view::mixer_launcher::BAND_H;
     for theme in ["dark", "light"] {
         let mut app = build_app(theme);
-        app.cur.view.mixer_launcher_open = true;
+        app.cur.view.look.mixer_launcher_open = true;
         // トラック 1 / シーン 1 (= 1 本目のストリップの列、格子の 1 行目) は空セル。
         let modifier = daw_gui::widgets::select_modifier::SelectModifier::Single;
         let ev = LauncherEvent::SelectSlot { row: LauncherRow::Track(1), scene_index: 0, modifier, pane: LauncherPane::Mixer };
@@ -240,8 +240,8 @@ fn 矢印で外へ出た焦点を帯と_mixer_の格子が追ってスクロー�
             song.push_lane(common::model::MASTER_TRACK_ID, common::model::AutomationLane::new(volume.clone(), 1.0));
         }
     });
-    app.cur.view.master_row_automation_expanded = true;
-    app.cur.view.mixer_launcher_open = true;
+    app.cur.view.look.master_row_automation_expanded = true;
+    app.cur.view.look.mixer_launcher_open = true;
     let modifier = daw_gui::widgets::select_modifier::SelectModifier::Single;
     let ev = LauncherEvent::SelectSlot { row: LauncherRow::Track(1), scene_index: 0, modifier, pane: LauncherPane::Mixer };
     app.handle_event(AppEvent::Launcher(ev));
@@ -263,7 +263,7 @@ fn 矢印で外へ出た焦点を帯と_mixer_の格子が追ってスクロー�
     let scene = frame(&mut app);
     // 焦点はシーンの位置 15 (= 16 番目)。それが最下行に来るまで送る。
     let rows = daw_gui::view::mixer_launcher::DEFAULT_ROWS as usize;
-    assert_eq!(app.cur.view.mixer_launcher_scroll, 15 + 1 - rows, "格子の行が焦点まで");
+    assert_eq!(app.cur.view.look.mixer_launcher_scroll, 15 + 1 - rows, "格子の行が焦点まで");
     let outer = daw_gui::widgets::arrangement::ArrangementStyle::from_theme(&app.theme).clip_selected_border.to_srgb8();
     let rings: Vec<_> = scene.iter_rects().filter(|r| r.fill.a == 0.0 && r.border.to_srgb8() == outer).map(|r| r.rect).collect();
     let cell_h = daw_gui::view::mixer_launcher::CELL_H - 2.0;
@@ -271,13 +271,13 @@ fn 矢印で外へ出た焦点を帯と_mixer_の格子が追ってスクロー�
     assert!(rings.iter().any(|r| r.h > cell_h + 4.0), "帯に焦点の枠が見えない: {rings:?}");
 
     // 追うのは動かした直後だけ: その後に利用者が焦点の外へスクロールしても戻さない。
-    app.cur.view.mixer_launcher_scroll = 0;
-    app.cur.view.launcher_scroll_scene = 0.0;
-    app.cur.view.arrange_track_top = 0.0;
+    app.cur.view.look.mixer_launcher_scroll = 0;
+    app.cur.view.look.launcher_scroll_scene = 0.0;
+    app.cur.view.look.arrange_track_top = 0.0;
     frame(&mut app);
     frame(&mut app);
-    assert_eq!(app.cur.view.mixer_launcher_scroll, 0, "格子の行を戻した");
-    assert_eq!((app.cur.view.launcher_scroll_scene, app.cur.view.arrange_track_top), (0.0, 0.0), "帯のスクロールを戻した");
+    assert_eq!(app.cur.view.look.mixer_launcher_scroll, 0, "格子の行を戻した");
+    assert_eq!((app.cur.view.look.launcher_scroll_scene, app.cur.view.look.arrange_track_top), (0.0, 0.0), "帯のスクロールを戻した");
 
     // T20 の右は、固定域に並ぶマスターのレーンの列。その右端 (最後のレーン) まで → で動かすと、固定域が横に追う。
     app.handle_event(AppEvent::Launcher(LauncherEvent::MoveFocus { dx: MASTER_LANES, dy: 0, extend: false }));
@@ -329,9 +329,9 @@ fn build_app_with_lanes(theme: &str) -> AppData {
     song.ensure_ids();
     song.ensure_clip_contents();
     app.cur.song_doc.replace_song(song);
-    app.cur.view.expanded_automation_tracks.insert(2);
-    app.cur.view.master_row_automation_expanded = true;
-    app.cur.view.mixer_launcher_open = true;
+    app.cur.view.look.expanded_automation_tracks.insert(2);
+    app.cur.view.look.master_row_automation_expanded = true;
+    app.cur.view.look.mixer_launcher_open = true;
     app
 }
 
@@ -388,7 +388,7 @@ fn 開いているレーンはトラックの右隣とシーンの列の左隣�
 
         // 格子 (マトリクス) を畳む: レーンを開いたままでも、レーンの列はトラックの右隣にもマスターの位置にも (常設の帯
         // にも) 出ず、ストリップは詰めて並ぶ。開き直すと元の並びに戻る。
-        app.cur.view.mixer_launcher_open = false;
+        app.cur.view.look.mixer_launcher_open = false;
         let cols = daw_gui::view::mixer_columns::MixerColumns::new(&app);
         assert!(
             cols.master.is_empty() && cols.scrolled.len() == cols.track_count(),
@@ -396,20 +396,20 @@ fn 開いているレーンはトラックの右隣とシーンの列の左隣�
         );
         let (grid_closed, _) = render(&mut renderer, &app, &format!("{theme}_lanes_grid_closed"));
         let grid_closed = strip_tops(&grid_closed);
-        app.cur.view.mixer_launcher_open = true;
+        app.cur.view.look.mixer_launcher_open = true;
         assert_eq!(strip_tops(&render(&mut renderer, &app, &format!("{theme}_lanes_reopened")).0), strips, "[{theme}] 開き直すと元の並び");
 
         // Volume レーンだけ隠す: その列は消え、Pan の列のぶんだけストリップの並びが空いたまま。
         let volume = common::model::AutomationLaneKey { track: 2, lane: 1 };
-        app.cur.view.hidden_automation_lanes.insert(volume);
+        app.cur.view.look.hidden_automation_lanes.insert(volume);
         let (hidden, rgba) = render(&mut renderer, &app, &format!("{theme}_lanes_hidden"));
         assert!(columns_of_color(&rgba, lane_row_y, [255, 0, 255]).is_empty(), "[{theme}] 隠したレーンの列が残っている");
         let hidden = strip_tops(&hidden);
 
         // レーンを畳む: 列は全部消え、ストリップは等間隔に戻る。
-        app.cur.view.hidden_automation_lanes.clear();
-        app.cur.view.expanded_automation_tracks.clear();
-        app.cur.view.master_row_automation_expanded = false;
+        app.cur.view.look.hidden_automation_lanes.clear();
+        app.cur.view.look.expanded_automation_tracks.clear();
+        app.cur.view.look.master_row_automation_expanded = false;
         let (folded, rgba) = render(&mut renderer, &app, &format!("{theme}_lanes_folded"));
         let folded = strip_tops(&folded);
         assert!(columns_of_color(&rgba, master_row_y, [0, 255, 0]).is_empty(), "[{theme}] 畳んだマスターのレーンの列が残っている");

@@ -149,6 +149,9 @@ pub struct ViewState {
     /// r.md #157: コードトラックの帯を隠しているか (既定は表示)。「見方の都合」。
     #[serde(default)]
     pub chord_lane_hidden: bool,
+    /// カメラのレーンの帯を隠しているか。
+    #[serde(default)]
+    pub camera_lane_hidden: bool,
     /// r.md #157: コード名の表記 (音名 / 数字 / ローマ数字)。「見方の都合」。
     #[serde(default)]
     pub chord_notation: crate::chord_name::ChordNotation,

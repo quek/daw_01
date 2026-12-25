@@ -80,3 +80,22 @@ fn shots_drive_the_exported_screen() {
     assert_eq!(saved["view"]["arrange_zoom_x"], 33.0);
     assert_eq!(saved["view"]["panels"]["mixer_open"], true);
 }
+
+/// カメラ ON の間、窓の画面がショットに従う (手で動かすと外れ、シーク / 再生で戻り、OFF で元の画面へ戻る)。
+/// 判定は script の中。
+#[test]
+#[ignore = "make test-wayland"]
+fn the_camera_follows_the_shots_in_the_window() {
+    wl_support::write_empty_plugin_db();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts/camera_live.js");
+    let run = Command::new(env!("CARGO_BIN_EXE_daw_gui"))
+        .arg("--script")
+        .arg(&script)
+        .args(["--gui", "--mute"])
+        .env("RUST_LOG", "info")
+        .env_remove("DISPLAY")
+        .output()
+        .expect("spawn daw_gui");
+    let log = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+    assert!(run.status.success(), "script failed: {:?}\n{log}", run.status);
+}

@@ -1075,6 +1075,17 @@ impl Runner {
                 .flatten(),
         );
 
+        state.app.ui_ephemeral.screen_size = (ui_screen.width as f32, ui_screen.height as f32);
+        // カメラのショットを画面に当てる (書き出し中は書き出しが自分で当てる)。
+        let camera_moving = !exporting && {
+            let p = &input.pointer;
+            let hold = crate::handler::camera::CameraHold {
+                pointer: p.primary_pressed || p.primary_just_pressed || p.primary_just_released,
+                busy: state.ui.is_typing() || state.ui.has_open_popups(),
+            };
+            state.app.drive_camera(hold)
+        };
+
         state.ui.frame_with_fonts(
             &mut state.app,
             &mut state.scene,
@@ -1190,7 +1201,7 @@ impl Runner {
         // r.md #51: 「走っているか」は `should_keep_rendering` と同じ
         // `transport_rolling()` で判定する (述語を 2 つ持たない)。
         let state = self.state.as_ref().expect("render_frame 内で state は生存");
-        keep && (state.app.transport_rolling() || state.app.voicevox_animating(now))
+        keep && (camera_moving || state.app.transport_rolling() || state.app.voicevox_animating(now))
     }
 
     /// docs/plan_video.md P4: keep the preview window in sync with

@@ -93,6 +93,8 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     ("appExportStateJson", video::daw_app_export_state_json, 0),
     ("appSetScreenLayout", camera::daw_app_set_screen_layout, 1),
     ("appPutShot", camera::daw_app_put_shot, 2),
+    ("appToggleCamera", camera::daw_app_toggle_camera, 0),
+    ("appSeek", camera::daw_app_seek, 1),
     ("cameraJson", camera::daw_camera_json, 0),
     ("appSetClipLyricText", lyrics::daw_app_set_clip_lyric_text, 3),
     ("appClipLyricsJson", lyrics::daw_app_clip_lyrics_json, 2),

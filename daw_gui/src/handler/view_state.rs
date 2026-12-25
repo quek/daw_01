@@ -9,12 +9,12 @@
 //! ものだけ (memory `project_dirty_flag_rule`)。
 
 use crate::app_types::*;
-use crate::state::camera::ViewBase;
+use crate::state::camera::ScreenLook;
 use crate::state::*;
 
 impl AppData {
     /// r.md #110: 保存する折り畳み Parallel / chain — 現存するものだけ、id 順。
-    fn persisted_collapsed_parallel_nodes(&self, base: &ViewBase) -> Vec<u64> {
+    fn persisted_collapsed_parallel_nodes(&self, base: &ScreenLook) -> Vec<u64> {
         let song = self.cur.song_doc.song();
         let mut v: Vec<u64> = base
             .collapsed_parallel_nodes
@@ -27,7 +27,7 @@ impl AppData {
     }
 
     /// 保存する畳んだグループ — 現存するものだけ、id 順。
-    fn persisted_collapsed_groups(&self, base: &ViewBase) -> Vec<u32> {
+    fn persisted_collapsed_groups(&self, base: &ScreenLook) -> Vec<u32> {
         let song = self.cur.song_doc.song();
         let mut v: Vec<u32> =
             base.collapsed_groups.iter().copied().filter(|id| song.track_by_id(*id).is_some()).collect();
@@ -41,7 +41,7 @@ impl AppData {
     ///
     /// カメラのショットを画面に当てている間は、ショットが書き換える項目を退避した元の値から採る。
     pub fn snapshot_view_state(&self) -> common::model::ViewState {
-        let base = self.persistent_view();
+        let base = self.cur.view_base.as_ref().map_or(&self.cur.view.look, |b| &b.look);
         let mut expanded: Vec<u32> = base.expanded_automation_tracks.iter().copied().collect();
         expanded.sort_unstable();
         let mut piano_roll_views: Vec<(common::model::ClipKey, common::model::PianoRollViewState)> =
@@ -125,16 +125,16 @@ impl AppData {
             automation_lane_row_overrides: lane_row_overrides,
             master_row_automation_expanded: base.master_row_automation_expanded,
             hidden_automation_lanes,
-            collapsed_parallel_nodes: self.persisted_collapsed_parallel_nodes(&base),
-            collapsed_groups: self.persisted_collapsed_groups(&base),
+            collapsed_parallel_nodes: self.persisted_collapsed_parallel_nodes(base),
+            collapsed_groups: self.persisted_collapsed_groups(base),
             arrange_snap_enabled: self.cur.view.arrange_snap_enabled,
             arrange_snap_choice: self.cur.view.arrange_snap_choice,
             pianoroll_snap_enabled: self.cur.view.pianoroll_snap_enabled,
             pianoroll_snap_choice: self.cur.view.pianoroll_snap_choice,
-            piano_roll_fold: self.cur.view.piano_roll_fold,
+            piano_roll_fold: base.piano_roll_fold,
             snap_on_draw: self.cur.view.snap_on_draw,
-            piano_roll_chord_guide: self.cur.view.piano_roll_chord_guide,
-            piano_roll_lane: self.cur.view.piano_roll_lane,
+            piano_roll_chord_guide: base.piano_roll_chord_guide,
+            piano_roll_lane: base.piano_roll_lane,
             snap_live_input: self.cur.recording.snap_live_input,
             piano_roll_views,
             audio_editor_views,
@@ -142,16 +142,17 @@ impl AppData {
             plugin_editor_windows,
             // r.md #87: ランチャー帯の見せ方 / 幅 / 列幅 / 横スクロール。
             // 「見方の都合」なので保存はするが dirty は立てない。
-            launcher_layout: self.cur.view.launcher_layout,
-            launcher_width: self.cur.view.launcher_width,
-            launcher_scene_col_w: self.cur.view.launcher_scene_col_w,
-            launcher_scroll_scene: self.cur.view.launcher_scroll_scene,
+            launcher_layout: base.launcher_layout,
+            launcher_width: base.launcher_width,
+            launcher_scene_col_w: base.launcher_scene_col_w,
+            launcher_scroll_scene: base.launcher_scroll_scene,
             open_rack_panels,
             // r.md #158: インスペクタの帯 / 詳細の開閉 (id の文字列、`BTreeSet` の順で差分を安定させる)。
             inspector_collapsed: base.inspector_folds.collapsed_ids(),
             inspector_open_details: base.inspector_folds.open_detail_ids(),
-            chord_lane_hidden: !self.cur.view.chord_band.visible,
-            chord_notation: self.cur.view.chord_band.notation,
+            chord_lane_hidden: !base.chord_band.visible,
+            camera_lane_hidden: !base.camera_lane,
+            chord_notation: base.chord_band.notation,
             chord_tools: self.cur.chord_tools.view,
         }
     }
@@ -177,18 +178,18 @@ impl AppData {
         loop_region: common::model::LoopRegion,
         hidden_automation_lanes: Vec<common::model::AutomationLaneKey>,
     ) {
-        self.cur.view.piano_roll_views.clear();
-        self.cur.view.audio_editor_views.clear();
-        self.cur.view.automation_editor_views.clear();
+        self.cur.view.look.piano_roll_views.clear();
+        self.cur.view.look.audio_editor_views.clear();
+        self.cur.view.look.automation_editor_views.clear();
         // r.md #65: 別プロジェクトの窓位置が漏れないよう per-clip view と同様に先にクリア。
         self.cur.view.plugin_editor_windows.clear();
         // r.md #129 (Q18): 開いている Par も同じ (`view = None` の旧ファイルでも前プロジェクトを持ち越さない)。
-        self.cur.view.open_rack_panels.clear();
+        self.cur.view.look.open_rack_panels.clear();
         // r.md #158: インスペクタの帯の開閉も同じ (旧ファイルは「帯は全部開・詳細は閉」で開く)。
-        self.cur.view.inspector_folds = crate::state::inspector_view::InspectorFolds::default();
+        self.cur.view.look.inspector_folds = crate::state::inspector_view::InspectorFolds::default();
         self.set_loop_region(loop_region);
         // 消えたレーンのキーは捨てる (`automation_lane_row_overrides` と同じ)。
-        self.cur.view.hidden_automation_lanes = hidden_automation_lanes
+        self.cur.view.look.hidden_automation_lanes = hidden_automation_lanes
             .into_iter()
             .filter(|k| self.cur.song_doc.song().automation_lane_by_key(k.track, k.lane).is_some())
             .collect();
@@ -196,38 +197,39 @@ impl AppData {
             // r.md #157: ViewState を持たない旧ファイル。コードの道具の設定 (試聴トラックは track id) と帯の表示は
             // 前のプロジェクトのものを持ち越さず既定に戻す (`Some` の経路は下で保存値を入れる)。
             self.restore_chord_tools_view(common::model::ChordToolsView::default());
-            self.cur.view.chord_band = crate::state::chord_band::ChordBandView::default();
+            self.cur.view.look.chord_band = crate::state::chord_band::ChordBandView::default();
+            self.cur.view.look.camera_lane = true;
             return;
         };
         let max_choice = (crate::view::snap::SNAP_LABELS.len() as u8).saturating_sub(1);
-        self.cur.view.arrange_zoom_x = self.clamp_arrange_zoom(v.arrange_zoom_x);
+        self.cur.view.look.arrange_zoom_x = self.clamp_arrange_zoom(v.arrange_zoom_x);
         // 右カラムの段。壊れた高さ (NaN / 範囲外) は既定値へ寄せる (段が消える / 画面を埋めるのを防ぐ)。
-        self.cur.view.panels = v.panels.sanitized();
-        self.cur.view.arrange_scroll_beat = v.arrange_scroll_beat.max(0.0);
-        self.cur.view.arrange_follow = v.arrange_follow;
-        self.cur.view.arrange_track_top = v.arrange_track_top.max(0.0);
-        self.cur.view.arrange_track_row_h = clamp_arrange_row_h(v.arrange_track_row_h);
-        self.cur.view.arrange_header_w = clamp_arrange_header_w(v.arrange_header_w);
-        self.cur.view.track_row_overrides = v
+        self.cur.view.look.panels = v.panels.sanitized();
+        self.cur.view.look.arrange_scroll_beat = v.arrange_scroll_beat.max(0.0);
+        self.cur.view.look.arrange_follow = v.arrange_follow;
+        self.cur.view.look.arrange_track_top = v.arrange_track_top.max(0.0);
+        self.cur.view.look.arrange_track_row_h = clamp_arrange_row_h(v.arrange_track_row_h);
+        self.cur.view.look.arrange_header_w = clamp_arrange_header_w(v.arrange_header_w);
+        self.cur.view.look.track_row_overrides = v
             .track_row_overrides
             .into_iter()
             .map(|(k, h)| (k, h.max(16)))
             .collect();
-        self.cur.view.expanded_automation_tracks = v.expanded_automation_tracks.into_iter().collect();
-        self.cur.view.collapsed_parallel_nodes = v.collapsed_parallel_nodes.into_iter().collect();
-        self.cur.view.collapsed_groups =
+        self.cur.view.look.expanded_automation_tracks = v.expanded_automation_tracks.into_iter().collect();
+        self.cur.view.look.collapsed_parallel_nodes = v.collapsed_parallel_nodes.into_iter().collect();
+        self.cur.view.look.collapsed_groups =
             v.collapsed_groups.into_iter().filter(|id| self.cur.song_doc.song().track_by_id(*id).is_some()).collect();
         // r.md #129 (Q18): 開いている Par。現存して Par を持つ device の分だけ入れる (保存と同じ
         // `rack_panel_key_valid`。r.md #158 より前のファイルの字幕デバイスの鍵はここで落ちる)。
         let open_rack_panels: Vec<common::model::RackPanelKey> =
             v.open_rack_panels.into_iter().filter(|k| self.rack_panel_key_valid(*k)).collect();
-        self.cur.view.open_rack_panels = open_rack_panels.into_iter().collect();
+        self.cur.view.look.open_rack_panels = open_rack_panels.into_iter().collect();
         // r.md #158: 知らない id (新しい版が足した帯) は捨てる。
-        self.cur.view.inspector_folds =
+        self.cur.view.look.inspector_folds =
             crate::state::inspector_view::InspectorFolds::from_ids(&v.inspector_collapsed, &v.inspector_open_details);
         // レーン行高は `after_song_replaced` が前 project ぶんを消した後にここで入れ直す
         // (消えたレーンのキーは捨てる)。下限だけ効かせるのは `track_row_overrides` と同じ。
-        self.cur.view.automation_lane_row_overrides = v
+        self.cur.view.look.automation_lane_row_overrides = v
             .automation_lane_row_overrides
             .into_iter()
             .filter(|(k, _)| {
@@ -235,34 +237,35 @@ impl AppData {
             })
             .map(|(k, h)| (k, h.max(16)))
             .collect();
-        self.cur.view.master_row_automation_expanded = v.master_row_automation_expanded;
+        self.cur.view.look.master_row_automation_expanded = v.master_row_automation_expanded;
         self.cur.view.arrange_snap_enabled = v.arrange_snap_enabled;
         self.cur.view.arrange_snap_choice = v.arrange_snap_choice.min(max_choice);
         self.cur.view.pianoroll_snap_enabled = v.pianoroll_snap_enabled;
         self.cur.view.pianoroll_snap_choice = v.pianoroll_snap_choice.min(max_choice);
-        self.cur.view.piano_roll_fold = v.piano_roll_fold;
+        self.cur.view.look.piano_roll_fold = v.piano_roll_fold;
         self.cur.view.snap_on_draw = v.snap_on_draw;
-        self.cur.view.piano_roll_chord_guide = v.piano_roll_chord_guide;
-        self.cur.view.piano_roll_lane = v.piano_roll_lane;
+        self.cur.view.look.piano_roll_chord_guide = v.piano_roll_chord_guide;
+        self.cur.view.look.piano_roll_lane = v.piano_roll_lane;
         self.cur.recording.snap_live_input = v.snap_live_input;
         self.restore_chord_tools_view(v.chord_tools);
         // r.md #87: ランチャー帯。負の値 / NaN は「未設定」へ潰し、widget の既定幅に任せる
         // (壊れた保存値で帯が消える / 画面外へ飛ぶのを防ぐ)。
-        self.cur.view.launcher_layout = v.launcher_layout;
-        self.cur.view.chord_band.visible = !v.chord_lane_hidden;
-        self.cur.view.chord_band.notation = v.chord_notation;
-        self.cur.view.launcher_width = sanitize_launcher_px(v.launcher_width);
-        self.cur.view.launcher_scene_col_w = sanitize_launcher_px(v.launcher_scene_col_w);
-        self.cur.view.launcher_scroll_scene =
+        self.cur.view.look.launcher_layout = v.launcher_layout;
+        self.cur.view.look.chord_band.visible = !v.chord_lane_hidden;
+        self.cur.view.look.camera_lane = !v.camera_lane_hidden;
+        self.cur.view.look.chord_band.notation = v.chord_notation;
+        self.cur.view.look.launcher_width = sanitize_launcher_px(v.launcher_width);
+        self.cur.view.look.launcher_scene_col_w = sanitize_launcher_px(v.launcher_scene_col_w);
+        self.cur.view.look.launcher_scroll_scene =
             if v.launcher_scroll_scene.is_finite() { v.launcher_scroll_scene.max(0.0) } else { 0.0 };
         // 選択 (時間範囲) は session-only なので復元しない
         // (`docs/plan_range_selection.md` §2.3)。
         for (k, mut pv) in v.piano_roll_views {
-            pv.zoom_x = pv.zoom_x.clamp(8.0, 400.0);
-            pv.zoom_y = pv.zoom_y.clamp(6.0, 40.0);
+            pv.zoom_x = crate::app_types::clamp_piano_roll_zoom_x(pv.zoom_x);
+            pv.zoom_y = crate::app_types::clamp_piano_roll_zoom_y(pv.zoom_y);
             pv.top_pitch = pv.top_pitch.clamp(11, 127);
             pv.scroll_beat = pv.scroll_beat.max(0.0);
-            self.cur.view.piano_roll_views.insert(k, pv);
+            self.cur.view.look.piano_roll_views.insert(k, pv);
         }
         for (k, mut av) in v.audio_editor_views {
             // r.md #44: start_beat は content-local 軸で、左端を外へ伸ばした clip では
@@ -271,12 +274,12 @@ impl AppData {
                 av.start_beat = 0.0;
             }
             av.len_beats = av.len_beats.max(0.0);
-            self.cur.view.audio_editor_views.insert(k, av);
+            self.cur.view.look.audio_editor_views.insert(k, av);
         }
         // 値域は描画側がクリップ長で clamp する。ここは壊れた値だけ落とす。
         for (k, v) in v.automation_editor_views {
             if v.start_beat.is_finite() && v.len_beats.is_finite() && v.len_beats > 0.0 {
-                self.cur.view.automation_editor_views.insert(k, v);
+                self.cur.view.look.automation_editor_views.insert(k, v);
             }
         }
         // r.md #65: エディタ窓のジオメトリ。現存しない device の stale entry は捨てる。

@@ -1,7 +1,7 @@
 //! エディタの段 (右カラムの一番下、`view::right_column`): クリップのエディタ / Sampler / MIDI Capture を切り替える
 //! タブ + 中身。Mixer は上の別の段なので、クリップを開いても Mixer は消えない (Bitwig / Live と同じ)。
 //!
-//! gui_01 の `Ui::tab_view_with_state` を使う。どのタブかは `app.cur.view.panels.editor_tab` (閉じても覚えている)、
+//! gui_01 の `Ui::tab_view_with_state` を使う。どのタブかは `app.cur.view.look.panels.editor_tab` (閉じても覚えている)、
 //! widget には `&mut usize` で渡す。タブクリックで `*selected` が書き換わるので、変化があれば
 //! `AppEvent::SelectEditorTab` で AppData に反映する。閉じているときは root が呼ばない (`Alt+B` で開閉)。
 
@@ -16,7 +16,7 @@ use crate::view::{audio_editor, automation_editor};
 const TABS: [EditorTab; 4] = [EditorTab::Clip, EditorTab::Sampler, EditorTab::MidiCapture, EditorTab::Lyrics];
 
 pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
-    let prev_tab = TABS.iter().position(|&t| t == app.cur.view.panels.editor_tab).unwrap_or(0);
+    let prev_tab = TABS.iter().position(|&t| t == app.cur.view.look.panels.editor_tab).unwrap_or(0);
     let mut tab_idx = prev_tab;
 
     // Phase 2 PR6: audio clip ダブルクリックで `audio_editor_clip` が

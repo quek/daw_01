@@ -137,7 +137,7 @@ fn both_open() -> PanelLayout {
 #[test]
 fn dragging_up_to_collapse_keeps_the_remembered_heights() {
     let mut app = build_app();
-    app.cur.view.panels = both_open();
+    app.cur.view.look.panels = both_open();
     let mut host: UiHost<AppData> = UiHost::no_redraw();
     let scene = drive(&mut host, &mut app, hover((2.0, 2.0)));
     let handles = handle_centers(&scene, &app);
@@ -150,7 +150,7 @@ fn dragging_up_to_collapse_keeps_the_remembered_heights() {
         drive(&mut host, &mut app, hold((x, cur)));
     }
     drive(&mut host, &mut app, release((x, cur)));
-    let p = app.cur.view.panels;
+    let p = app.cur.view.look.panels;
     assert!(p.arrangement_collapsed, "上端まで引いたら畳む: {p:?}");
     assert_eq!((p.mixer_frac, p.editor_frac), (0.3, 0.3), "覚えている高さは掴んだときのまま");
 }
@@ -159,7 +159,7 @@ fn dragging_up_to_collapse_keeps_the_remembered_heights() {
 #[test]
 fn dragging_down_from_collapsed_follows_the_pointer() {
     let mut app = build_app();
-    app.cur.view.panels = PanelLayout { arrangement_collapsed: true, ..both_open() };
+    app.cur.view.look.panels = PanelLayout { arrangement_collapsed: true, ..both_open() };
     let mut host: UiHost<AppData> = UiHost::no_redraw();
     let scene = drive(&mut host, &mut app, hover((2.0, 2.0)));
     let (x, y) = handle_centers(&scene, &app)[0];
@@ -167,7 +167,7 @@ fn dragging_down_from_collapsed_follows_the_pointer() {
     drive(&mut host, &mut app, hold((x, y + 150.0)));
     drive(&mut host, &mut app, hold((x, y + 300.0)));
     drive(&mut host, &mut app, release((x, y + 300.0)));
-    assert!(!app.cur.view.panels.arrangement_collapsed);
+    assert!(!app.cur.view.look.panels.arrangement_collapsed);
     let scene = drive(&mut host, &mut app, hover((2.0, 2.0)));
     let moved = handle_centers(&scene, &app)[0].1;
     assert!((moved - (y + 300.0)).abs() < 1.0, "境目はポインタの位置 ({} → {moved})", y + 300.0);
@@ -177,14 +177,14 @@ fn dragging_down_from_collapsed_follows_the_pointer() {
 #[test]
 fn pressing_a_handle_without_moving_changes_nothing() {
     let mut app = build_app();
-    app.cur.view.panels = PanelLayout { mixer_frac: 0.6, editor_frac: 0.5, ..both_open() };
-    let before = app.cur.view.panels;
+    app.cur.view.look.panels = PanelLayout { mixer_frac: 0.6, editor_frac: 0.5, ..both_open() };
+    let before = app.cur.view.look.panels;
     let mut host: UiHost<AppData> = UiHost::no_redraw();
     let scene = drive(&mut host, &mut app, hover((2.0, 2.0)));
     for at in handle_centers(&scene, &app) {
         drive(&mut host, &mut app, press(at));
         drive(&mut host, &mut app, release(at));
-        assert_eq!(app.cur.view.panels, before, "{at:?} を押しただけ");
+        assert_eq!(app.cur.view.look.panels, before, "{at:?} を押しただけ");
     }
 }
 
@@ -192,7 +192,7 @@ fn pressing_a_handle_without_moving_changes_nothing() {
 #[test]
 fn a_handle_released_while_hidden_does_not_follow_the_pointer() {
     let mut app = build_app();
-    app.cur.view.panels = both_open();
+    app.cur.view.look.panels = both_open();
     let mut host: UiHost<AppData> = UiHost::no_redraw();
     let scene = drive(&mut host, &mut app, hover((2.0, 2.0)));
     let (x, y) = handle_centers(&scene, &app)[1];
@@ -203,11 +203,11 @@ fn a_handle_released_while_hidden_does_not_follow_the_pointer() {
     drive(&mut host, &mut app, release((x, y - 30.0)));
     app.handle_event(AppEvent::ToggleEditorPanel);
     drive(&mut host, &mut app, hover((x, y - 30.0)));
-    let settled = app.cur.view.panels;
+    let settled = app.cur.view.look.panels;
     for dy in [60.0, 120.0] {
         drive(&mut host, &mut app, hover((x, y - dy)));
     }
-    assert_eq!(app.cur.view.panels, settled, "押していないのに境目が付いてこない");
+    assert_eq!(app.cur.view.look.panels, settled, "押していないのに境目が付いてこない");
 }
 
 /// クリップを開いてエディタの段を出しても Mixer は残り、エディタはその下に出る (Bitwig / Live と同じ)。
@@ -215,7 +215,7 @@ fn a_handle_released_while_hidden_does_not_follow_the_pointer() {
 #[test]
 fn opening_the_editor_keeps_the_mixer_above_it() {
     let mut app = build_app();
-    app.cur.view.panels = PanelLayout { mixer_open: true, editor_open: false, ..PanelLayout::default() };
+    app.cur.view.look.panels = PanelLayout { mixer_open: true, editor_open: false, ..PanelLayout::default() };
     let n = app.track_mix().len();
     let before = strips(&frame(&app, "mixer"), n);
     assert_eq!(before.len(), n, "Mixer のストリップが出る: {before:?}");
@@ -237,7 +237,7 @@ fn opening_the_editor_keeps_the_mixer_above_it() {
 #[test]
 fn collapsing_the_arrangement_gives_its_room_to_the_mixer() {
     let mut app = build_app();
-    app.cur.view.panels = PanelLayout { mixer_open: true, editor_open: false, ..PanelLayout::default() };
+    app.cur.view.look.panels = PanelLayout { mixer_open: true, editor_open: false, ..PanelLayout::default() };
     let n = app.track_mix().len();
     let shown = frame(&app, "arrangement_shown");
     assert!(!glyph_tops(&shown, "Snap").is_empty(), "前提: アレンジのツールバーが出ている");

@@ -121,7 +121,7 @@ impl AppData {
         // 丸めて得をする場面が無く、拍の刻みで丸めるとサンプル単位まで拡大したときに数百 px の
         // 動きを見落とす。
         mix(self.cur.transport.playhead_beat.map_or(u64::MAX, |b| b.to_bits()));
-        mix(self.cur.view.arrange_scroll_beat.to_bits());
+        mix(self.cur.view.look.arrange_scroll_beat.to_bits());
         // r.md #50: マスターパネルの全メーター (ピーク / VU / ラウドネス /
         // スペクトラム / オシロ / ゴニオ) は解析器が 1 つのダイジェストに畳んで
         // よこす。解析器側で表示解像度に量子化してあるので、無音になれば必ず
@@ -195,7 +195,7 @@ impl AppData {
         }
         // Global Sampler / MIDI Capture タブ: 見えているときだけ時間軸の進みを混ぜる。
         // 閉じていれば `Sampler(Tick)` は画面を変えないので描き直さない。
-        let panels = self.cur.view.panels;
+        let panels = self.cur.view.look.panels;
         match panels.editor_open.then_some(panels.editor_tab) {
             Some(common::model::EditorTab::Sampler) => {
                 // 波形は 1 バケツ (`BUCKET_FRAMES`) 単位でしか変わらない。

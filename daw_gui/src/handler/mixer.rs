@@ -410,9 +410,9 @@ impl AppData {
     pub(crate) fn toggle_strip_section(&mut self, section: StripSection) {
         match section {
             StripSection::Comp => {
-                self.cur.view.strip_comp_open = !self.cur.view.strip_comp_open;
+                self.cur.view.look.strip_comp_open = !self.cur.view.look.strip_comp_open;
             }
-            StripSection::Eq => self.cur.view.strip_eq_open = !self.cur.view.strip_eq_open,
+            StripSection::Eq => self.cur.view.look.strip_eq_open = !self.cur.view.look.strip_eq_open,
         }
     }
 
