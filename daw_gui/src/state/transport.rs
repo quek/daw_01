@@ -94,6 +94,8 @@ pub struct PendingVideoExport {
     /// 同じ窓に trim 済みなので A/V が揃う)。 `None` = 全曲。
     pub range_beats: Option<(f64, f64)>,
     pub opts: VideoExportOpts,
+    /// いま走っているのは範囲の**直前**の書き出し (可視化に渡す音を録るためだけ)。終わったら範囲の本番へ進む。
+    pub rendering_lead: bool,
 }
 
 /// r.md #129 (§11.1): GR を出す内蔵 device の GR 表示値 (**正の減衰量 dB**)。
@@ -287,6 +289,9 @@ pub struct TransportState {
     /// as `AudioCommand::ExportWav` on `AppEvent::PluginsReinitDone`. Tuple is
     /// `(path, range_frames, write_mod_sidecar)`.
     pub pending_export: Option<PendingExport>,
+    /// 音声の書き出しのキャンセルが押された。`AudioCommand::CancelExport` が効かない間 (plugin の再初期化待ち・動画の
+    /// 直前の書き出しの完了と行き違ったとき) に押された分を、次の区切りで畳むための印。
+    pub export_cancel_requested: bool,
 }
 
 impl TransportState {
@@ -321,6 +326,7 @@ impl TransportState {
             screen_export_request: None,
             export_temp_wav: None,
             pending_export: None,
+            export_cancel_requested: false,
         }
     }
 }

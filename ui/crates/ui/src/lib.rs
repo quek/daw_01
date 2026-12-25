@@ -10,6 +10,7 @@
 //! - メッセージ型は導入しない (Edit は enum + `Box<dyn FnOnce>`)
 //! - derive マクロは禁止 (Lens 不要、ユーザは手書きクロージャでアクセサを書く)
 
+mod caret_stops;
 pub mod click;
 pub mod clipboard;
 pub mod color;
@@ -26,6 +27,7 @@ pub mod layout;
 pub mod popup;
 pub mod scenegraph;
 pub mod shortcut;
+mod text_edit;
 pub mod text_metrics;
 pub mod theme;
 pub mod ui;

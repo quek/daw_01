@@ -111,7 +111,7 @@ DAW 本体の画面に透過で重ね、その画面をオフラインで書き�
 - 書き出し: 音声の freewheel が同じ `ScopeTap` の書き先を `export_vis::VisRecorder` に差し、WAV と同じ窓で
   記録して `.vis` sidecar (`common::vis_sidecar`) を WAV の隣に書く。動画の後段は `VisExport` が出力
   フレームの時刻で sidecar を引き、live と同じ `VisRenderer` で描く。
-- 未対応: 書き出しの先頭では過去の音が無いので、流れる種類は右から流れ込む (範囲の前の音は記録しない)。
+- 書き出しの先頭でも絵は続きから始まる: 可視化が遡る分だけ範囲の直前を先に書き出し、その記録を継ぎ足す (`visualizer_lead_range`)。
 
 ### P5 — 漢字の歌詞 (モデル) (2026-12-22 実装)
 

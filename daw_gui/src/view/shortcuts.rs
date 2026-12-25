@@ -75,10 +75,10 @@ pub struct ShortcutDef {
     pub forward_from_external_window: bool,
     /// `true` の行は **テキスト入力中は global 発火させない** (daw-ui core の
     /// `ShortcutMap::set_typing_only`)。 入力欄が focus されているフレームでは shortcut 層が
-    /// 消費せず、 text_input が `take_typing_shortcut` で拾う。
+    /// 消費せず、 text_input に届く。
     ///
     /// 立てるべきなのは「テキスト編集中は編集側の意味になるキー」:
-    /// Ctrl+A / Delete / Ctrl+X / Ctrl+C / Ctrl+V、 Home / End / **矢印** のような
+    /// Ctrl+A / Delete / Ctrl+X / Ctrl+C / Ctrl+V / Ctrl+Z / Ctrl+Y、 Home / End / **矢印** のような
     /// 非 char のカーソル移動キー、 素キーの mode-toggle (`L` = 歌詞編集)。
     ///
     /// 非 char キー (矢印 / Home / End) は core の `bare_char_key` 判定に該当しないので、
@@ -130,8 +130,8 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     ShortcutDef { name: CONFIRM_YES, keys: &["Y"], category: ShortcutCategory::File, description: "保存の確認: 保存して閉じる / 終了", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: CONFIRM_NO, keys: &["N"], category: ShortcutCategory::File, description: "保存の確認: 保存せず閉じる / 終了", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     // ----- 編集 -----
-    ShortcutDef { name: "undo", keys: &["Ctrl+Z"], category: ShortcutCategory::Edit, description: "元に戻す", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
-    ShortcutDef { name: "redo", keys: &["Ctrl+Shift+Z", "Ctrl+Y"], category: ShortcutCategory::Edit, description: "やり直し", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    ShortcutDef { name: "undo", keys: &["Ctrl+Z"], category: ShortcutCategory::Edit, description: "元に戻す", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: false },
+    ShortcutDef { name: "redo", keys: &["Ctrl+Shift+Z", "Ctrl+Y"], category: ShortcutCategory::Edit, description: "やり直し", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: false },
     ShortcutDef { name: "daw.toggle_undo_history", keys: &["Ctrl+Alt+Z"], category: ShortcutCategory::Edit, description: "編集履歴パネルを開く / 閉じる", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     // r.md #48: 設定 (テーマ選択)。REAPER の Options > Preferences と同じ Ctrl+P。
     ShortcutDef { name: "daw.toggle_settings", keys: &["Ctrl+P"], category: ShortcutCategory::Edit, description: "設定を開く / 閉じる", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
@@ -182,7 +182,7 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     ShortcutDef { name: "daw.rename_clip", keys: &["F2"], category: ShortcutCategory::ClipNote, description: "クリップ / トラック名を変更", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.quantize", keys: &["Ctrl+U"], category: ShortcutCategory::ClipNote, description: "選択ノートの始まり / オートメーションの点を格子に揃える", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.quantize_pitches_to_scale", keys: &["Shift+P"], category: ShortcutCategory::ClipNote, description: "選択ノートの音程をスケールに補正", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
-    ShortcutDef { name: "add_note", keys: &["Insert"], category: ShortcutCategory::ClipNote, description: "ノートを追加 (ピアノロール)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    ShortcutDef { name: "add_note", keys: &["Insert"], category: ShortcutCategory::ClipNote, description: "ノートを追加 (ピアノロール)", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: false },
     ShortcutDef { name: "piano_roll.edit_lyric", keys: &["L"], category: ShortcutCategory::ClipNote, description: "歌詞を編集 (ピアノロールでノート 1 つ選択中)", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: false },
     // ----- r.md #67: カーソルキーでノートを編集 (ピアノロール、 ノート選択中のみ) -----
     // 無修飾 = 位置 / Ctrl = そのノート自身の量 (長さ) / Shift = 大きいステップ /
@@ -476,7 +476,7 @@ mod tests {
             assert_eq!(m.allows_repeat(def.name), def.repeatable, "{} repeatable", def.name);
         }
         // 旧 `is_typing_only_shortcut` がハードコードしていた集合が宣言側へ移っている。
-        for name in ["select_all", "delete", "cut", "copy", "paste", "piano_roll.edit_lyric",
+        for name in ["select_all", "delete", "cut", "copy", "paste", "undo", "redo", "add_note", "piano_roll.edit_lyric",
                      "daw.goto_timeline_home", "daw.goto_timeline_end"] {
             assert!(m.is_typing_only(name), "{name} は typing_only のまま維持");
         }

@@ -123,6 +123,11 @@ pub struct PluginInstance {
     /// 挿したまま。値の写しを持つので、音色のファイルを消しても曲の側は変わらない。wire (LoadSong) には載せない。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<Box<LoadedPreset>>,
+    /// 内蔵映像効果 (`builtin.video.*`) の全 param の値 (param id → 0..=1)。他の device では空。挿したとき
+    /// ([`Self::with_ports`]) と読み込み時に全部埋めるので、既定値のままの param も保存される。`PluginParam` の lane が
+    /// あれば lane の値が優先 (`crate::video_fx::param_base`)。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", with = "param_pairs")]
+    pub video_params: std::collections::BTreeMap<u32, f64>,
 }
 
 /// [`PluginInstance::preset`]。
@@ -137,12 +142,29 @@ pub struct LoadedPreset {
     pub values: Vec<f32>,
 }
 
+/// 番号 → 値の表を `[[番号, 値], ..]` で保存する。`Device` は untagged の fallback を持つので、JSON の object にすると
+/// 文字列になった番号の key を数へ戻せず、保存した曲が開けなくなる。
+mod param_pairs {
+    use std::collections::BTreeMap;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(map: &BTreeMap<u32, f64>, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(map)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<u32, f64>, D::Error> {
+        Ok(Vec::<(u32, f64)>::deserialize(d)?.into_iter().collect())
+    }
+}
+
 impl PluginInstance {
     pub fn new(plugin_id: String, format: PluginFormat) -> Self {
         Self::with_ports(plugin_id, format, crate::port_config::PortConfig::default())
     }
 
-    /// param の値を Song の `PluginParam` レーンだけが持つか (内蔵のもの)。`false` = plugin 自身が値を持ち、`state`
+    /// param の値を Song が持つか (内蔵のもの)。`PluginParam` レーンが持ち、映像効果だけはレーンが無ければ
+    /// [`Self::video_params`] が持つ。`false` = plugin 自身が値を持ち、`state`
     /// で保存する (レーンは上書きするだけ)。
     #[must_use]
     pub fn song_owns_param_values(&self) -> bool {
@@ -166,6 +188,8 @@ impl PluginInstance {
         format: PluginFormat,
         ports: crate::port_config::PortConfig,
     ) -> Self {
+        let mut video_params = std::collections::BTreeMap::new();
+        crate::video_fx::complete_params(&plugin_id, &mut video_params);
         Self {
             id: 0,
             plugin_id,
@@ -184,6 +208,7 @@ impl PluginInstance {
             mix: 1.0,
             hybrid_instrument: false,
             preset: None,
+            video_params,
         }
     }
 
@@ -198,7 +223,8 @@ impl PluginInstance {
 /// `LoadSong` は plugin state / ARA アーカイブの肥大に依らず常に小さく、
 /// 16MB wire 上限に構造的に到達しない。encode / decode の field 順は一致
 /// させること (id → plugin_id → format → aux_inputs → aux_outputs →
-/// aux_output_count → ports → send_all_keys_to_plugin → bypassed → aux_input_count → mix)。
+/// aux_output_count → ports → send_all_keys_to_plugin → bypassed → aux_input_count → mix →
+/// hybrid_instrument → video_params)。
 impl bincode::Encode for PluginInstance {
     fn encode<E: bincode::enc::Encoder>(
         &self,
@@ -215,7 +241,8 @@ impl bincode::Encode for PluginInstance {
         self.bypassed.encode(encoder)?;
         self.aux_input_count.encode(encoder)?;
         self.mix.encode(encoder)?;
-        self.hybrid_instrument.encode(encoder)
+        self.hybrid_instrument.encode(encoder)?;
+        self.video_params.encode(encoder)
     }
 }
 
@@ -241,6 +268,7 @@ impl<Ctx> bincode::Decode<Ctx> for PluginInstance {
             mix: bincode::Decode::decode(decoder)?,
             hybrid_instrument: bincode::Decode::decode(decoder)?,
             preset: None,
+            video_params: bincode::Decode::decode(decoder)?,
         })
     }
 }

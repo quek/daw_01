@@ -126,11 +126,15 @@ impl AppData {
             self.send_set_slot_plugin(device_id, &entry_id, None);
         }
 
-        let new_device = common::model::PluginInstance {
+        let mut new_device = common::model::PluginInstance {
             id: device_id,
             hybrid_instrument,
             ..common::model::PluginInstance::with_ports(entry_id, entry_format, ports)
         };
+        // シードを持つ映像効果は、挿すたびに別の絵にする。
+        if let Some(seed) = common::video_fx::def_by_id(&new_device.plugin_id).and_then(|def| def.seed_param()) {
+            new_device.video_params.insert(seed.id, seed.kind.real_to_norm(crate::video_fx::random_seed(None)));
+        }
         // r.md #129 (Q6): 挿す位置は組み込みの手前。closure の中 (実行時の Song) で解決する。
         self.edit_song(move |song| {
             let added_transform = new_device.plugin_id == common::video_fx::TRANSFORM_ID;

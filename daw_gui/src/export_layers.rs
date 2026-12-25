@@ -157,7 +157,7 @@ impl VideoLayers {
             out.0,
             out.1,
             scene,
-            &mut |vis, canvas| self.vis.item(vis, frame_secs, song.video_resolution, canvas),
+            &mut |vis, canvas| self.vis.item(vis, frame_secs, self.start_secs + frame_secs, song.video_resolution, canvas),
         );
     }
 

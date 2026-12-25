@@ -46,6 +46,8 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
         0.0,
     );
 
+    // 重ねて出している入力欄 (改名など)。予約の順が重なりの下からなので、窓より先に。
+    crate::view::inline_field::reserve(ui);
     // r.md #29: 編集履歴 window が開いていれば、 その rect 分だけ背後の pointer を
     // 占有する予約を **背景 widget 描画より前** に行う (= window の上の click が
     // アレンジ等に漏れず、 window の外は通常操作できる true floating)。 本体描画は

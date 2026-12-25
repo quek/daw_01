@@ -658,7 +658,7 @@ async fn recv_loop(
                 break;
             }
             // オフライン描画 (エンジン全体で 1 本)。材料は対象 project から。
-            AudioCommand::ExportWav { project, path, range, write_mod_sidecar } => {
+            AudioCommand::ExportWav { project, path, range, kind } => {
                 let Some(ctl) = projects.get(&project) else {
                     tracing::warn!(project = project.0, "ExportWav for an unknown project; ignored");
                     continue;
@@ -670,7 +670,7 @@ async fn recv_loop(
                     &rl.out_tx,
                     path,
                     range,
-                    write_mod_sidecar,
+                    kind,
                 );
             }
             AudioCommand::AnalyzeLoudness { project, range } => {

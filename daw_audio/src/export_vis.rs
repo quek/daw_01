@@ -56,14 +56,15 @@ impl VisRecorder {
         self.skip.store(skip, Ordering::Relaxed);
     }
 
-    pub(crate) fn finish(self) -> VisSidecar {
+    /// `range_len` = 書き出し範囲ちょうどのサンプル数 (余韻を除く)。
+    pub(crate) fn finish(self, range_len: u64) -> VisSidecar {
         let taps = self
             .watch
             .iter()
             .zip(self.slots)
             .map(|(id, m)| (*id, m.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)))
             .collect();
-        VisSidecar { sample_rate: self.sample_rate, taps }
+        VisSidecar { sample_rate: self.sample_rate, range_len, taps }
     }
 }
 

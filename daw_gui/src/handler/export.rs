@@ -5,7 +5,12 @@ use crate::state::*;
 use crate::app_types::*;
 use crate::event::*;
 use std::path::{Path, PathBuf};
-use common::protocol::{AudioCommand, PluginCommand};
+use common::protocol::{AudioCommand, PluginCommand, WavExportKind};
+
+/// 範囲の直前の書き出しの置き場所。隣の `.vis` が [`common::vis_sidecar::VisSidecar::lead_path`] になる。
+fn lead_wav(wav: &Path) -> PathBuf {
+    wav.with_extension("lead.wav")
+}
 
 impl AppData {
     /// 動画書き出しの前段で作った **temp 一式** (WAV + その隣の sidecar) を消す。
@@ -18,14 +23,53 @@ impl AppData {
         let Some(wav) = self.cur.transport.export_temp_wav.take() else {
             return;
         };
-        let _ = std::fs::remove_file(
-            common::mod_sidecar::ModEnvSidecar::sidecar_path(&wav),
-        );
-        let _ = std::fs::remove_file(
-            common::launcher_sidecar::LauncherSidecar::sidecar_path(&wav),
-        );
-        let _ = std::fs::remove_file(common::vis_sidecar::VisSidecar::sidecar_path(&wav));
-        let _ = std::fs::remove_file(&wav);
+        for wav in [lead_wav(&wav), wav] {
+            let _ = std::fs::remove_file(
+                common::mod_sidecar::ModEnvSidecar::sidecar_path(&wav),
+            );
+            let _ = std::fs::remove_file(
+                common::launcher_sidecar::LauncherSidecar::sidecar_path(&wav),
+            );
+            let _ = std::fs::remove_file(common::vis_sidecar::VisSidecar::sidecar_path(&wav));
+            let _ = std::fs::remove_file(&wav);
+        }
+    }
+
+    /// 曲の途中からの動画書き出しで、可視化が遡る音を録るために先に書き出す範囲 (拍)。要らなければ `None`。
+    ///
+    /// 範囲の書き出しは「その位置で再生を押した音」にするため範囲の頭から走る (前から走らせると、鳴り残りが混ざる)。
+    /// 前の音は別に 1 回書き出して録り、plugin は本番の前にもう一度初期化する。
+    fn visualizer_lead_range(&self, range: Option<(f64, f64)>) -> Option<(f64, f64)> {
+        let (start, _) = range.filter(|(start, _)| *start > 0.0)?;
+        let song = self.cur.song_doc.song();
+        let secs = song
+            .tracks
+            .iter()
+            .flat_map(|t| common::video_fx::active_visualizers(song, t).map(move |v| (t, v)))
+            .map(|(t, (inst, kind))| crate::visualizer::lookback_secs(inst, kind, &t.automation_lanes))
+            .fold(0.0, f64::max);
+        let from = (self.song_beat_to_seconds(start) - secs).max(0.0);
+        let song_at = |s: f64| common::tempo_map::TempoMap::from_song(song).seconds_to_beat(s);
+        (secs > 0.0).then(|| (song_at(from).clamp(0.0, start), start)).filter(|(a, b)| b > a)
+    }
+
+    /// 範囲の直前の書き出しが終わった: 範囲の本番を始める。直前の書き出しでなければ `false`。失敗していたら、前の音は
+    /// 無かったものとして進む (可視化の出だしが無音から始まるだけで、音は変わらない)。
+    pub(crate) fn begin_main_export_after_lead(&mut self, error: Option<&str>) -> bool {
+        let (Some(pending), Some(wav)) = (&mut self.cur.transport.pending_video_export, &self.cur.transport.export_temp_wav) else {
+            return false;
+        };
+        if !std::mem::take(&mut pending.rendering_lead) {
+            return false;
+        }
+        if let Some(error) = error {
+            tracing::warn!(error, "visualizer lead render failed; visualizers start from silence");
+        }
+        let (wav, range) = (wav.clone(), pending.range_beats);
+        self.cur.transport.export_stage = Some(ExportStage::AudioRender { done: 0, total: 0 });
+        self.cur.transport.export_progress_at = Some(std::time::Instant::now());
+        self.begin_wav_export(wav, range, WavExportKind::Video);
+        true
     }
 
     /// レンジピッカーを開くときの既定範囲 (拍)。 ループ範囲が設定されていれば
@@ -176,7 +220,7 @@ impl AppData {
         // (on PluginsReinitDone) ExportWav。begin_wav_export が再生停止 /
         // LoadSong / SetRenderMode(Offline) / 全 plugin 再初期化を行う。
         // modulation は音に焼き込み済みなので `.modenv` sidecar は書かない。
-        self.begin_wav_export(path, range, false);
+        self.begin_wav_export(path, range, WavExportKind::Audio);
     }
 
     /// begin an offline WAV export the right way — stop playback,
@@ -191,7 +235,7 @@ impl AppData {
         &mut self,
         path: std::path::PathBuf,
         range: Option<(f64, f64)>,
-        write_mod_sidecar: bool,
+        kind: WavExportKind,
     ) {
         // 書き出しは freewheel render。 先に停止する (live dispatch と export
         // dispatch が同じ plugin host worker slot で衝突するのを防ぐ)。
@@ -209,7 +253,8 @@ impl AppData {
         ));
         // 全 plugin を deactivate→activate でクリーンにしてから export する。
         // 完了 (`PluginsReinitDone`) で stashed export を発火。
-        self.cur.transport.pending_export = Some((path, range, write_mod_sidecar));
+        self.cur.transport.pending_export = Some((path, range, kind));
+        self.cur.transport.export_cancel_requested = false;
 
         // r.md #75: 合成が終わる前に render すると部分ミックスが焼かれる (フレーズ単位で
         // 逐次 publish するようになったため)。全 VOICEVOX device に最新メタデータを
@@ -304,7 +349,13 @@ impl AppData {
         if self.abort_vocal_synth_export_gate("書き出しをキャンセルしました") {
             return;
         }
-        self.send_audio(common::protocol::AudioCommand::CancelExport);
+        // plugin の再初期化を待っている間は `ExportWav` をまだ送っていないので、engine への cancel は効かない。
+        // 再初期化の返事が来るまで画面はロックしたままにして、そこで畳む (先に解くと、次に始めた書き出しを
+        // 古い返事が発火させてしまう)。
+        self.cur.transport.export_cancel_requested = true;
+        if self.cur.transport.pending_export.is_none() {
+            self.send_audio(common::protocol::AudioCommand::CancelExport);
+        }
         self.ui_ephemeral.status_message = "書き出しをキャンセル中...".into();
     }
 
@@ -407,13 +458,18 @@ impl AppData {
         }
         let temp_wav = std::env::temp_dir()
             .join(format!("daw01_export_audio_{}.wav", std::process::id()));
+        let lead = self.visualizer_lead_range(range_beats);
         // 音声 render 完了後に始める video render へ、 範囲と picker で選んだ
         // 出力解像度 / fps を per-export override として持ち越す。
         self.cur.transport.pending_video_export = Some(crate::state::transport::PendingVideoExport {
             path: output_path,
             range_beats,
             opts,
+            rendering_lead: lead.is_some(),
         });
+        self.cur.transport.export_temp_wav = Some(temp_wav.clone());
+        // 前に中断した書き出しの残り (直前の音の記録など) を、この書き出しのものと取り違えない。
+        self.remove_export_temp_wav();
         self.cur.transport.export_temp_wav = Some(temp_wav.clone());
         // 前段 = 音声 freewheel。daw_audio の `ExportWavProgress` で determinate
         // 進捗が来る（旧構造では indeterminate「音声レンダリング中」だった）。
@@ -424,7 +480,10 @@ impl AppData {
         // stop → reinit plugins → ExportWav (begin_wav_export 経由)。 video render が
         // `.modenv` sidecar を sample して modulation を再現するので、 ここだけ
         // sidecar を書く。
-        self.begin_wav_export(temp_wav, range_beats, true);
+        match lead {
+            Some(lead) => self.begin_wav_export(lead_wav(&temp_wav), Some(lead), WavExportKind::VideoLead),
+            None => self.begin_wav_export(temp_wav, range_beats, WavExportKind::Video),
+        }
     }
 
     /// 音声 freewheel フェーズ (`AudioRender`) を強制終了する。daw_audio が
@@ -443,9 +502,10 @@ impl AppData {
         self.cur.transport.export_stage = None;
         self.cur.transport.export_progress_at = None;
         self.cur.transport.pending_video_export = None;
-        if let Some(t) = self.cur.transport.export_temp_wav.take() {
-            let _ = std::fs::remove_file(&t);
-        }
+        // 再初期化の返事が後から来ても、畳んだ書き出しを始めない。
+        self.cur.transport.pending_export = None;
+        self.cur.transport.export_cancel_requested = false;
+        self.remove_export_temp_wav();
         // daw_audio がまだ生きている (= watchdog が slow render を hang と誤検出した
         // ケース等) 場合、freewheel を止めて export_running を落とさせる。落とさないと
         // CPAL callback が無音を書き続け「再生しても音が出ない」状態になる。crash 時は

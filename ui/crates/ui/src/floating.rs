@@ -41,6 +41,9 @@ pub(crate) struct FloatingFrame {
     masked: bool,
     /// いま中身を描いている窓 ([`Ui::with_floating_region`] の中)。
     drawing: Option<WidgetId>,
+    /// 背景から隠したダブルクリック (release で成立 / press で成立)。pointer を受ける窓にだけ見せる。
+    double_click: Option<(f32, f32)>,
+    double_click_press: Option<(f32, f32)>,
 }
 
 impl FloatingFrame {
@@ -127,10 +130,10 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             *self.pending_secondary_click = None;
         }
         if inside(self.pending_double_click) {
-            *self.pending_double_click = None;
+            self.floating.double_click = self.pending_double_click.take();
         }
         if inside(self.pending_double_click_press) {
-            *self.pending_double_click_press = None;
+            self.floating.double_click_press = self.pending_double_click_press.take();
         }
     }
 
@@ -153,10 +156,15 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     pub fn with_floating_region<R>(&mut self, id: impl Hash, f: impl FnOnce(&mut Self) -> R) -> R {
         let saved = self.pointer;
         let wid = region_id(id);
+        let mut owns = false;
         if !self.modal_capturing {
             let routing = self.floating_routing();
             let raw = self.pointer_raw;
-            self.pointer = if routing.owner.is_none_or(|owner| owner == wid) {
+            owns = routing.owner == Some(wid);
+            self.pointer = if routing.owner.is_none() && self.hit_clip.is_some() {
+                // スクロールする領域の中に描く窓 (改名の入力欄など): 領域の外の press は clip 済みのまま読む。
+                saved
+            } else if owns || routing.owner.is_none() {
                 raw
             } else if routing.released == Some(wid) {
                 PointerFrame { primary_just_pressed: false, primary_pressed: false, ..raw }
@@ -165,10 +173,22 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             };
         }
         let outer = self.floating.drawing.replace(wid);
+        if owns {
+            self.swap_floating_double_clicks();
+        }
         let r = f(self);
+        if owns {
+            self.swap_floating_double_clicks();
+        }
         self.floating.drawing = outer;
         self.pointer = saved;
         r
+    }
+
+    /// 背景から隠したダブルクリックと、いま widget が読むものを入れ替える (窓に入るときと出るとき)。
+    fn swap_floating_double_clicks(&mut self) {
+        std::mem::swap(self.pending_double_click, &mut self.floating.double_click);
+        std::mem::swap(self.pending_double_click_press, &mut self.floating.double_click_press);
     }
 
     /// このフレームの pointer の配り先。 フレームに 1 回だけ決める。
@@ -360,5 +380,24 @@ mod tests {
         assert!(background.pos.is_none());
         assert!(lower.primary_just_pressed, "全体を予約した窓が受ける");
         assert!(!upper.primary_just_pressed && upper.pos.is_none(), "後から予約した窓でも受けない");
+    }
+
+    /// 窓の上のダブルクリックは背景には見えず、その窓の中の widget に届く。
+    #[test]
+    fn double_click_reaches_the_window_but_not_the_background() {
+        let mut host: UiHost<()> = UiHost::no_redraw();
+        let screen = PhysicalSize { width: 400, height: 400 };
+        let seen = Cell::new((false, false));
+        for _ in 0..2 {
+            let pointer = PointerFrame { primary_just_released: true, ..press_at((20.0, 50.0)) };
+            let input = FrameInput { pointer, ..FrameInput::default() };
+            let _ = host.frame_to_edits(&(), &mut Scene::new(), screen, input, |(), ui| {
+                ui.reserve_floating_region("lower", LOWER);
+                let background = ui.take_double_click_press_in_rect(LOWER).is_some();
+                let window = ui.with_floating_region("lower", |ui| ui.take_double_click_press_in_rect(LOWER).is_some());
+                seen.set((background, window));
+            });
+        }
+        assert_eq!(seen.get(), (false, true));
     }
 }

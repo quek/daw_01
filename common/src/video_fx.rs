@@ -21,6 +21,10 @@
 //! - 効果実行基盤は保存値 `v` (0..=1) を `min + v*(max-min)` に展開して uniform に流す。
 //! - インスペクタは `min..=max` を `unit` 付きで表示し、スクラブで 0..=1 へ逆写像する。
 //!
+//! 値の持ち主は device ([`crate::model::PluginInstance::video_params`]、全 param ぶん。挿したとき既定値で埋めて保存する
+//! ので、後から既定値を変えても保存済みの曲の絵は変わらない)。`PluginParam` の lane があればその値が優先
+//! ([`param_base`])。
+//!
 //! ## WGSL effect-body 規約
 //!
 //! [`VideoFxPass::wgsl`] は **effect 関数 1 個のみ**を含む断片で、効果実行基盤が
@@ -36,6 +40,10 @@
 //!
 //! ハーネス生成と GPU 実行は効果実行基盤側 (gui_01 #111 landing 後) が担う。本モジュールは
 //! データ (型 + カタログ) のみを持ち、wgpu 依存を持たない。
+
+mod visualize;
+pub use visualize::{VisualizerKind, active_visualizers, vis_param, visualizer_kind};
+use visualize::{CHORD, FLOW, LISSAJOUS, ORB, OSCILLOSCOPE, PARTICLES, RADIAL, RIPPLES, SONOGRAM, SPECTRUM, TERRAIN, WAVEFORM};
 
 /// 効果カテゴリ (docs/plan_video_fx.md §4 / §6 の ISF タクソノミー)。
 /// プラグインピッカのカテゴリ別ブラウザと feature タグに使う。
@@ -132,7 +140,13 @@ pub enum ParamKind {
     },
     /// オン/オフ。シェーダには 0.0/1.0 として渡る。
     Bool { default: bool },
+    /// シード: 0..=[`SEED_MAX`] の整数。絵の「形の種」で、値の大小に意味は無い (インスペクタは振り直すボタンを出し、
+    /// device を挿すときも振る)。
+    Seed { default: u16 },
 }
+
+/// [`ParamKind::Seed`] の最大値。
+pub const SEED_MAX: u16 = 999;
 
 impl ParamKind {
     /// 実レンジ `(min, max)`。Bool は `(0.0, 1.0)`。効果実行基盤が
@@ -142,6 +156,7 @@ impl ParamKind {
         match *self {
             Self::Scalar { min, max, .. } | Self::LogScalar { min, max, .. } => (min, max),
             Self::Bool { .. } => (0.0, 1.0),
+            Self::Seed { .. } => (0.0, f32::from(SEED_MAX)),
         }
     }
 
@@ -170,6 +185,7 @@ impl ParamKind {
                     0.0
                 }
             }
+            Self::Seed { default } => f64::from(default.min(SEED_MAX)) / f64::from(SEED_MAX),
         }
     }
 
@@ -182,6 +198,7 @@ impl ParamKind {
             Self::LogScalar { min, max, .. } if min > 0.0 && max > 0.0 => {
                 min * (max / min).powf(n)
             }
+            Self::Seed { .. } => (n * f32::from(SEED_MAX)).round(),
             _ => {
                 let (min, max) = self.range();
                 min + n * (max - min)
@@ -283,6 +300,12 @@ impl VideoFxDef {
     #[must_use]
     pub fn param_index(&self, key: &str) -> Option<usize> {
         self.params.iter().position(|p| p.key == key)
+    }
+
+    /// シードの param (あれば 1 つ)。
+    #[must_use]
+    pub fn seed_param(&self) -> Option<&'static VideoFxParam> {
+        self.params.iter().find(|p| matches!(p.kind, ParamKind::Seed { .. }))
     }
 }
 
@@ -701,6 +724,79 @@ fn effect(uv: vec2<f32>, src: vec4<f32>) -> vec4<f32> {
     needs_history: false,
 };
 
+/// 万華鏡: 絵を `segments` 個の扇に折り返す。何にでも掛かる (可視化の図形・写真・動画)。
+const KALEIDOSCOPE: VideoFxDef = VideoFxDef {
+    id: "builtin.video.kaleidoscope",
+    name: "Kaleidoscope",
+    category: VideoFxCategory::Distort,
+    params: &[
+        VideoFxParam {
+            id: 0,
+            key: "segments",
+            name: "Segments",
+            kind: ParamKind::Scalar { min: 2.0, max: 24.0, default: 8.0, unit: Unit::None },
+        },
+        VideoFxParam {
+            id: 1,
+            key: "rotation",
+            name: "Rotation",
+            kind: ParamKind::Scalar { min: 0.0, max: 360.0, default: 0.0, unit: Unit::Deg },
+        },
+        VideoFxParam {
+            id: 2,
+            key: "spin",
+            name: "Spin",
+            kind: ParamKind::Scalar { min: -90.0, max: 90.0, default: 6.0, unit: Unit::Deg },
+        },
+        VideoFxParam {
+            id: 3,
+            key: "zoom",
+            name: "Zoom",
+            kind: ParamKind::LogScalar { min: 0.25, max: 4.0, default: 1.0, unit: Unit::None },
+        },
+        VideoFxParam {
+            id: 4,
+            key: "offset_x",
+            name: "Offset X",
+            kind: ParamKind::Scalar { min: -1.0, max: 1.0, default: 0.12, unit: Unit::None },
+        },
+        VideoFxParam {
+            id: 5,
+            key: "offset_y",
+            name: "Offset Y",
+            kind: ParamKind::Scalar { min: -1.0, max: 1.0, default: 0.0, unit: Unit::None },
+        },
+        VideoFxParam {
+            id: 6,
+            key: "mix",
+            name: "Mix",
+            kind: ParamKind::Scalar { min: 0.0, max: 1.0, default: 1.0, unit: Unit::Pct },
+        },
+    ],
+    passes: &[VideoFxPass {
+        kind: PassKind::Simple,
+        wgsl: r#"
+fn effect(uv: vec2<f32>, src: vec4<f32>) -> vec4<f32> {
+    // 短い辺の半分を 1 とする座標 (縦長でも扇が歪まない)。
+    let unit = 0.5 * min(P.resolution.x, P.resolution.y);
+    let p = (uv - 0.5) * P.resolution / unit;
+    let wedge = 6.28318531 / max(round(P.segments), 2.0);
+    let turn = radians(P.rotation);
+    // 折り目を回す (絵の取り出し口は Spin で別に回るので、模様そのものが変わっていく)。
+    var a = atan2(p.y, p.x) - turn;
+    a = abs(a - wedge * round(a / wedge));
+    let pick = a + radians(P.spin) * P.time;
+    let q = vec2<f32>(cos(pick), sin(pick)) * length(p) / max(P.zoom, 0.01) + vec2<f32>(P.offset_x, P.offset_y);
+    // 絵の外は鏡のように折り返す。
+    let w = q * unit / P.resolution + 0.5;
+    let folded = 1.0 - abs(1.0 - (w - 2.0 * floor(w * 0.5)));
+    return mix(src, sample(folded), P.mix);
+}
+"#,
+    }],
+    needs_history: false,
+};
+
 /// クロマキー（色抜き）。キー色との距離が小さい画素を透明にする（グリーンバック等）。
 const CHROMA_KEY: VideoFxDef = VideoFxDef {
     id: "builtin.video.chroma_key",
@@ -982,197 +1078,6 @@ fn effect(uv: vec2<f32>, src: vec4<f32>) -> vec4<f32> {
     needs_history: true,
 };
 
-// ============================================================================
-// 音の可視化 (`docs/plan_daw_screen_mv.md` P4)
-// ============================================================================
-//
-// 映すのは device を置いたトラックの post-fader の音 (「Master を映す」で master)。絵は daw_gui の
-// `visualizer` が CPU で描き、トラックの合成画の下 1/4 の帯に入る (Transform で動かす)。live は
-// `device_scope_bridge` の slot (この device の id)、書き出しは `vis_sidecar` から同じ音を読む。
-
-/// 可視化の種類。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VisualizerKind {
-    /// 流れるソノグラム (横 = 時間、縦 = 周波数)。
-    Sonogram,
-    /// 流れる波形 (横 = 時間、縦 = 振幅の包絡)。
-    Waveform,
-    /// 瞬間のスペクトラム。
-    Spectrum,
-    /// 瞬間の波形 (オシロスコープ)。
-    Oscilloscope,
-}
-
-/// 可視化の param。`master` は 4 種とも id 0 (engine が音の取り口を決めるのに読む)。他は種類ごとに
-/// 並びが違うので key で引く ([`VideoFxDef::param_index`])。
-pub mod vis_param {
-    pub const MASTER: u32 = 0;
-    pub const HUE: &str = "hue";
-    pub const SATURATION: &str = "saturation";
-    pub const BRIGHTNESS: &str = "brightness";
-    pub const SPAN: &str = "span";
-    pub const FREQ_MIN: &str = "freq_min";
-    pub const FREQ_MAX: &str = "freq_max";
-    pub const BG_OPACITY: &str = "bg_opacity";
-    pub const GAIN_DB: &str = "gain_db";
-}
-
-/// `base` の id を `id` に替える (可視化の 4 種で同じ param を別の並びに置くため)。
-const fn with_id(id: u32, base: VideoFxParam) -> VideoFxParam {
-    VideoFxParam { id, ..base }
-}
-
-const VIS_MASTER: VideoFxParam =
-    VideoFxParam { id: 0, key: "master", name: "Master を映す", kind: ParamKind::Bool { default: false } };
-const VIS_HUE: VideoFxParam = VideoFxParam {
-    id: 0,
-    key: vis_param::HUE,
-    name: "色相",
-    kind: ParamKind::Scalar { min: 0.0, max: 360.0, default: 190.0, unit: Unit::Deg },
-};
-const VIS_SAT: VideoFxParam = VideoFxParam {
-    id: 0,
-    key: vis_param::SATURATION,
-    name: "彩度",
-    kind: ParamKind::Scalar { min: 0.0, max: 1.0, default: 0.7, unit: Unit::None },
-};
-const VIS_BRIGHT: VideoFxParam = VideoFxParam {
-    id: 0,
-    key: vis_param::BRIGHTNESS,
-    name: "明るさ",
-    kind: ParamKind::Scalar { min: 0.0, max: 1.0, default: 1.0, unit: Unit::None },
-};
-const VIS_FMIN: VideoFxParam = VideoFxParam {
-    id: 0,
-    key: vis_param::FREQ_MIN,
-    name: "下の周波数 (Hz)",
-    kind: ParamKind::LogScalar { min: 20.0, max: 2000.0, default: 40.0, unit: Unit::None },
-};
-const VIS_FMAX: VideoFxParam = VideoFxParam {
-    id: 0,
-    key: vis_param::FREQ_MAX,
-    name: "上の周波数 (Hz)",
-    kind: ParamKind::LogScalar { min: 1000.0, max: 20000.0, default: 14000.0, unit: Unit::None },
-};
-const VIS_BG: VideoFxParam = VideoFxParam {
-    id: 0,
-    key: vis_param::BG_OPACITY,
-    name: "背景の不透明度",
-    kind: ParamKind::Scalar { min: 0.0, max: 1.0, default: 0.0, unit: Unit::Pct },
-};
-const VIS_GAIN: VideoFxParam = VideoFxParam {
-    id: 0,
-    key: vis_param::GAIN_DB,
-    name: "ゲイン (dB)",
-    kind: ParamKind::Scalar { min: -24.0, max: 24.0, default: 0.0, unit: Unit::None },
-};
-/// 流れる種類の時間幅 (秒)。
-const VIS_SPAN_FLOW: VideoFxParam = VideoFxParam {
-    id: 0,
-    key: vis_param::SPAN,
-    name: "時間幅 (秒)",
-    kind: ParamKind::LogScalar { min: 0.5, max: 30.0, default: 6.0, unit: Unit::None },
-};
-/// オシロの窓 (秒)。
-const VIS_SPAN_SCOPE: VideoFxParam = VideoFxParam {
-    id: 0,
-    key: vis_param::SPAN,
-    name: "窓 (秒)",
-    kind: ParamKind::LogScalar { min: 0.005, max: 0.2, default: 0.03, unit: Unit::None },
-};
-
-const SONOGRAM: VideoFxDef = VideoFxDef {
-    id: "builtin.video.vis_sonogram",
-    name: "Sonogram",
-    category: VideoFxCategory::Visualize,
-    params: &[
-        VIS_MASTER,
-        with_id(1, VIS_HUE),
-        with_id(2, VIS_SAT),
-        with_id(3, VIS_BRIGHT),
-        with_id(4, VIS_SPAN_FLOW),
-        with_id(5, VIS_FMIN),
-        with_id(6, VIS_FMAX),
-        with_id(7, VIS_BG),
-        with_id(8, VIS_GAIN),
-    ],
-    passes: &[],
-    needs_history: false,
-};
-const WAVEFORM: VideoFxDef = VideoFxDef {
-    id: "builtin.video.vis_waveform",
-    name: "Waveform",
-    category: VideoFxCategory::Visualize,
-    params: &[
-        VIS_MASTER,
-        with_id(1, VIS_HUE),
-        with_id(2, VIS_SAT),
-        with_id(3, VIS_BRIGHT),
-        with_id(4, VIS_SPAN_FLOW),
-        with_id(5, VIS_BG),
-        with_id(6, VIS_GAIN),
-    ],
-    passes: &[],
-    needs_history: false,
-};
-const SPECTRUM: VideoFxDef = VideoFxDef {
-    id: "builtin.video.vis_spectrum",
-    name: "Spectrum",
-    category: VideoFxCategory::Visualize,
-    params: &[
-        VIS_MASTER,
-        with_id(1, VIS_HUE),
-        with_id(2, VIS_SAT),
-        with_id(3, VIS_BRIGHT),
-        with_id(4, VIS_FMIN),
-        with_id(5, VIS_FMAX),
-        with_id(6, VIS_BG),
-        with_id(7, VIS_GAIN),
-    ],
-    passes: &[],
-    needs_history: false,
-};
-const OSCILLOSCOPE: VideoFxDef = VideoFxDef {
-    id: "builtin.video.vis_oscilloscope",
-    name: "Oscilloscope",
-    category: VideoFxCategory::Visualize,
-    params: &[
-        VIS_MASTER,
-        with_id(1, VIS_HUE),
-        with_id(2, VIS_SAT),
-        with_id(3, VIS_BRIGHT),
-        with_id(4, VIS_SPAN_SCOPE),
-        with_id(5, VIS_BG),
-        with_id(6, VIS_GAIN),
-    ],
-    passes: &[],
-    needs_history: false,
-};
-
-/// `plugin_id` が可視化 device ならその種類。
-#[must_use]
-pub fn visualizer_kind(plugin_id: &str) -> Option<VisualizerKind> {
-    use VisualizerKind as K;
-    [(SONOGRAM.id, K::Sonogram), (WAVEFORM.id, K::Waveform), (SPECTRUM.id, K::Spectrum), (OSCILLOSCOPE.id, K::Oscilloscope)]
-        .into_iter()
-        .find_map(|(id, kind)| (id == plugin_id).then_some(kind))
-}
-
-/// トラック `track` の、映す (= 音を写す) 可視化 device と種類。無効のトラック (親の無効を含む) と、
-/// bypass 中と bypass 中の Parallel の中は除く。engine の tap (compile)・書き出しの録音・GUI の
-/// `SetDeviceScopes`・映像の解決 (preview / 書き出し) がこの 1 本を通る (どれかがずれると、映らない
-/// device が slot の上限を奪う / preview と書き出しで映るものが変わる)。
-pub fn active_visualizers<'a>(
-    song: &crate::model::Song,
-    track: &'a crate::model::Track,
-) -> impl Iterator<Item = (&'a crate::model::PluginInstance, VisualizerKind)> {
-    let devices: &[crate::model::Device] = if song.track_effectively_enabled(track.id) { &track.devices } else { &[] };
-    crate::model::plugins(devices).filter_map(move |inst| {
-        let kind = visualizer_kind(&inst.plugin_id)?;
-        (!inst.bypassed && !crate::model::bypassed_by_parallel(devices, inst.id)).then_some((inst, kind))
-    })
-}
-
 static BUILTIN_VIDEO_FX: &[VideoFxDef] = &[
     TRANSFORM,
     // 音の可視化
@@ -1180,6 +1085,15 @@ static BUILTIN_VIDEO_FX: &[VideoFxDef] = &[
     WAVEFORM,
     SPECTRUM,
     OSCILLOSCOPE,
+    // 音に反応する抽象図形 (docs/plan_vis_figures.md)
+    ORB,
+    RADIAL,
+    RIPPLES,
+    TERRAIN,
+    PARTICLES,
+    FLOW,
+    LISSAJOUS,
+    CHORD,
     // 色補正 / グレード
     COLOR_GRADE,
     HUE_TEMP,
@@ -1193,6 +1107,7 @@ static BUILTIN_VIDEO_FX: &[VideoFxDef] = &[
     PIXELATE,
     RGB_SPLIT,
     MIRROR,
+    KALEIDOSCOPE,
     // スタイライズ
     THRESHOLD,
     POSTERIZE,
@@ -1220,6 +1135,37 @@ pub fn builtin_video_fx() -> &'static [VideoFxDef] {
 #[must_use]
 pub fn def_by_id(plugin_id: &str) -> Option<&'static VideoFxDef> {
     BUILTIN_VIDEO_FX.iter().find(|d| d.id == plugin_id)
+}
+
+/// `device` の `param` のいまの値 (0..=1、自動化のカーブと変調の前): `lanes` にその param の lane があれば lane の
+/// 既定値、無ければ device の持つ値。
+#[must_use]
+pub fn param_base(device: &crate::model::PluginInstance, param: &VideoFxParam, lanes: &[crate::model::AutomationLane]) -> f64 {
+    param_lane(device.id, param.id, lanes).map_or_else(|| device_param(device, param), |l| l.default_value)
+}
+
+/// device の持つ値 (lane を見ない)。
+#[must_use]
+pub fn device_param(device: &crate::model::PluginInstance, param: &VideoFxParam) -> f64 {
+    device.video_params.get(&param.id).copied().unwrap_or_else(|| param.kind.default_norm())
+}
+
+/// device `device_id` の param `param_id` の lane。
+#[must_use]
+pub fn param_lane(device_id: u64, param_id: u32, lanes: &[crate::model::AutomationLane]) -> Option<&crate::model::AutomationLane> {
+    let target = crate::model::AutomationTarget::PluginParam { device_id, param_id, legacy_device_index: None };
+    lanes.iter().find(|l| l.target == target)
+}
+
+/// `values` を内蔵映像効果 `plugin_id` の全 param ぶんに揃える: 無い param は既定値で足し、壊れた値は直し、表に無い
+/// id は捨てる。映像効果でなければ空にする。
+pub fn complete_params(plugin_id: &str, values: &mut std::collections::BTreeMap<u32, f64>) {
+    let params = def_by_id(plugin_id).map_or(&[][..], |d| d.params);
+    values.retain(|id, _| params.iter().any(|p| p.id == *id));
+    for p in params {
+        let v = values.entry(p.id).or_insert_with(|| p.kind.default_norm());
+        *v = if v.is_finite() { v.clamp(0.0, 1.0) } else { p.kind.default_norm() };
+    }
 }
 
 #[cfg(test)]
@@ -1295,6 +1241,7 @@ mod tests {
                             p.key
                         );
                     }
+                    ParamKind::Seed { default } => assert_eq!(p.kind.norm_to_real(n), f32::from(default)),
                     ParamKind::Bool { .. } => {}
                 }
             }

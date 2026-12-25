@@ -31,6 +31,13 @@
 //! 合成結果は親 scene へ alpha composite される前提なので、 `scene.clear_color` は無視して
 //! 常に **透明 (`wgpu::Color::TRANSPARENT`)** で clear する (daw_01 #063 要望)。
 //!
+//! ## 返す texture は straight alpha
+//!
+//! 透明な面へ OVER で描くと、面に残る色は alpha が掛かった値 (premultiplied) になる。`TexturedQuad` は
+//! straight alpha で貼るので、そのまま返すと貼るときに alpha がもう 1 回掛かり、半透明の所 (文字の縁・
+//! フェード・光) が暗くなる (50% の白が 188 でなく 138 になっていた)。そこで中間の面へ描いてから、色を
+//! alpha で割った 1 枚を返す ([`Unpremultiply`])。
+//!
 //! ## target の使い回し (CompositePool)
 //!
 //! preview は毎フレーム呼ばれるので target texture を毎回 alloc/destroy すると無駄。
@@ -70,11 +77,104 @@ struct CompositeTarget {
 /// 所有する SSoT、 daw_01 側の二重 cache 不要)。
 pub(crate) struct CompositePool {
     targets: Vec<CompositeTarget>,
+    /// premultiplied → straight のパス (最初の合成で作る)。
+    unpremultiply: Option<Unpremultiply>,
+}
+
+/// 描き終えた中間の面 (premultiplied) を straight alpha にして返す面へ写すパス。
+struct Unpremultiply {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+}
+
+impl Unpremultiply {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        let shader = device.create_shader_module(wgpu::include_wgsl!("pipelines/unpremultiply.wgsl"));
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("daw-ui unpremultiply layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("daw-ui unpremultiply pipeline layout"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("daw-ui unpremultiply pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self { pipeline, layout, format }
+    }
+
+    fn encode(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, src: &wgpu::TextureView, dst: &wgpu::TextureView) {
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("daw-ui unpremultiply"),
+            layout: &self.layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(src) }],
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("daw-ui unpremultiply pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: dst,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+/// `scene` が、面いっぱいの不透明な矩形から始まるか (= 合成結果の alpha が全画素 1)。
+fn has_opaque_backdrop(scene: &Scene, size: PhysicalSize) -> bool {
+    let Some(crate::Primitive::Rect(r)) = scene.primitives.first() else { return false };
+    let (w, h) = (size.width as f32, size.height as f32);
+    r.fill.a >= 1.0
+        && r.radius.iter().all(|v| *v <= 0.0)
+        && r.border_width <= 0.0
+        && r.clip_rect.is_none()
+        && r.rect.x <= 0.0
+        && r.rect.y <= 0.0
+        && r.rect.x + r.rect.w >= w
+        && r.rect.y + r.rect.h >= h
 }
 
 impl CompositePool {
     pub(crate) fn new() -> Self {
-        Self { targets: Vec::new() }
+        Self { targets: Vec::new(), unpremultiply: None }
     }
 
     /// `(width, height)` の render target を 1 つ確保 (in-use にマーク) して `(handle, target_view)`
@@ -123,6 +223,14 @@ impl CompositePool {
             .expect("composite target just created/reused must be live")
             .create_view(&wgpu::TextureViewDescriptor::default());
         (handle, view)
+    }
+
+    /// [`Self::acquire`] した中間の面を、この encoder の後で別の合成に使い回せるようにする (返す面ではないので、
+    /// 同じ cycle の次の合成が上書きしてよい — 合成は 1 回ごとに submit する)。
+    fn release(&mut self, handle: TextureHandle) {
+        if let Some(t) = self.targets.iter_mut().find(|t| t.handle == handle) {
+            t.in_use = false;
+        }
     }
 
     /// 1 render cycle (= `render()` / `render_to_rgba()` 1 回) の末尾で呼ぶ。 全 target の in-use を
@@ -224,16 +332,21 @@ pub(crate) fn composite_scene(
     line.upload(device, queue, size);
     texture.upload(queue, size);
 
-    // 6. render target を pool から確保 (size 別使い回し)。
-    let (handle, target_view) = pool.acquire(
-        texture_store,
-        device,
-        texture.sampler(),
-        texture.texture_bind_group_layout(),
-        target_format,
-        size.width,
-        size.height,
-    );
+    // 6. render target を pool から確保 (size 別使い回し)。描く中間の面と、straight alpha にして返す面。
+    let mut acquire = || {
+        pool.acquire(
+            texture_store,
+            device,
+            texture.sampler(),
+            texture.texture_bind_group_layout(),
+            target_format,
+            size.width,
+            size.height,
+        )
+    };
+    let (scratch, target_view) = acquire();
+    // 全面を不透明に塗ってから始まる scene は、割り算しても同じ値なので 1 枚で済ます。
+    let straight = (!has_opaque_backdrop(scene, size)).then(&mut acquire);
 
     // 7. 透明 clear + 全 run を call order で render。
     {
@@ -263,6 +376,18 @@ pub(crate) fn composite_scene(
             size,
         );
     }
+
+    if pool.unpremultiply.as_ref().is_none_or(|u| u.format != target_format) {
+        pool.unpremultiply = Some(Unpremultiply::new(device, target_format));
+    }
+    let handle = match (straight, &pool.unpremultiply) {
+        (Some((handle, view)), Some(u)) => {
+            u.encode(device, &mut encoder, &target_view, &view);
+            pool.release(scratch);
+            handle
+        }
+        _ => scratch,
+    };
 
     // 8. cache eviction を進める + submit (present / readback なし)。
     glyph.end_frame();

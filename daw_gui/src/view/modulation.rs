@@ -52,6 +52,11 @@ pub(crate) struct ModBuild {
 }
 
 impl ModBuild {
+    /// 変調が繋がっているか、いま繋ごうとしているか。
+    pub(crate) fn is_active(&self) -> bool {
+        !self.entries.is_empty() || self.edit.is_some()
+    }
+
     /// gui_01 `scrubable_number_at` へ渡す `Modulation` 引数を借りる。
     pub(crate) fn modulation(&self) -> Modulation<'_, AppData> {
         Modulation {

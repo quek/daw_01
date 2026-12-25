@@ -61,5 +61,5 @@ text_input を TSF text store として OS IME に公開し、rtry (Try-Code TIP
 - **cursor 高は `font_size * 1.2` を rect 中央に置く** (`caret_rect`)。旧 `rect.h - 8.0` は
   font 14 / 高さ 22-28px の欄でしか成立せず、小さい欄では文字より短い caret になる。描画と
   IME 候補位置要求 (`request_ime`) が同じ helper を共有する。
-- **テキストは rect で clip する**。横スクロールを持たない widget なので、欄からはみ出した
-  グリフは隣の widget の上に重なって描かれてしまう (mixer strip の 30px 欄で顕在化)。
+- **テキストは rect で clip する**。横スクロール (cursor が見える所まで内容をずらす) で欄の外へ出たグリフが、
+  隣の widget の上に重なって描かれてしまう (mixer strip の 30px 欄で顕在化)。

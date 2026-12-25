@@ -59,7 +59,7 @@ pub fn export_wav(
     out_tx: &Out,
     path: std::path::PathBuf,
     range: Option<(f64, f64)>,
-    write_mod_sidecar: bool,
+    kind: common::protocol::WavExportKind,
 ) {
     let key = project.key;
     let complete = |error: Option<String>, cancelled: bool| AudioEvent::ExportWavComplete {
@@ -136,7 +136,7 @@ pub fn export_wav(
                 common::process_data::MAX_FRAMES,
                 span,
                 common::protocol::RenderScope::Mix,
-                write_mod_sidecar,
+                kind,
                 on_progress,
             );
             // Release the engine reservation now the render is done,
@@ -316,7 +316,7 @@ pub fn bounce_clip_fx(
                 common::process_data::MAX_FRAMES,
                 span,
                 scope,
-                false,
+                common::protocol::WavExportKind::Audio,
                 // Clip-range bounce has no progress overlay (it
                 // completes quickly and replaces the clip in place).
                 |_, _| {},

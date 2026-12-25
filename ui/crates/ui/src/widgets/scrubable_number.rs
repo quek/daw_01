@@ -742,6 +742,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         // anchor を捨てるだけ)。 knob / fader と同 idiom。
         let drag_cancel = self.drag_cancel_requested();
         let mut cancel_restore: Option<f64> = None;
+        let mut pressed_here = false;
         let (drag_anchor, drag_distance, was_editing) = {
             let state: &mut ScrubableNumberState = self.widget_state(wid);
             if drag_cancel && let Some(anchor) = state.drag_anchor {
@@ -753,15 +754,19 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
                 }
             }
 
+            let now = Instant::now();
+            // 文字を編集している間の press は中の入力欄のもの (カーソルを置く / ドラッグで選ぶ / 単語を選ぶ)。この欄は、
+            // 編集を開いた click のすぐ後の 2 回目 (= 既定値へ戻すダブルクリック) だけを取る。
             if pointer.primary_just_pressed
                 && let Some((px, py)) = pointer.pos
                 && inside
-            {
-                let now = Instant::now();
-                let is_double = state.last_click.is_some_and(|c| {
+                && let is_double = state.last_click.is_some_and(|c| {
                     now.duration_since(c.when).as_millis() < DOUBLE_CLICK_MS
                         && (c.pos.0 - px).hypot(c.pos.1 - py) < DOUBLE_CLICK_PX
-                });
+                })
+                && (!state.editing || (is_double && !depth_mode))
+            {
+                pressed_here = true;
 
                 if style.read_only && !depth_mode {
                     // 読み取り専用の欄は base を掴ませない (深さドラッグだけ通す)。
@@ -792,9 +797,6 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
                     });
                     state.drag_initial_value = Some(value);
                     state.drag_distance = 0.0;
-                    // press 時点で editing なら外す (= 新規 press で text input 終了)。
-                    // ただし inner text_input の focus は別経路で残るので、 ここでは editing flag のみ。
-                    state.editing = false;
                 }
             }
 
@@ -855,7 +857,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         };
         // 掴んだ press の所有者を名乗る (この欄で始めたドラッグを他所で離しても、 そこの
         // click にならない、 r.md #122 / [`crate::click`])。
-        if pointer.primary_just_pressed && inside {
+        if pressed_here {
             self.claim_press(wid);
         }
 
@@ -1743,6 +1745,41 @@ mod tests {
         for e in edits { e.apply(&mut model); }
 
         assert!((model.bpm - 120.0).abs() < 1e-5, "dblclick で default 120.0 にリセット (got {})", model.bpm);
+    }
+
+    /// 編集中の press / ドラッグは文字を選ぶ操作で、値も編集も動かさない。
+    #[test]
+    fn mouse_inside_the_open_text_field_does_not_scrub_or_close_it() {
+        let mut host: UiHost<BpmModel> = UiHost::no_redraw();
+        let model = BpmModel { bpm: 120.0 };
+        let style = ScrubableNumberStyle::from_palette(&Palette::dark());
+        let mut frame = |pointer: PointerFrame| {
+            let editing = std::cell::Cell::new(false);
+            let edits = host.frame_to_edits(
+                &model,
+                &mut Scene::new(),
+                PhysicalSize { width: 200, height: 100 },
+                FrameInput { pointer, ..Default::default() },
+                |_, ui| {
+                    let r = ui.scrubable_number_at(
+                        "test", rect_default(), model.bpm, 100.0, ScrubableNumberFormat::Decimal(1), &style,
+                        |v| Edit::mutate(move |m: &mut BpmModel| m.bpm = v), None, None,
+                    );
+                    editing.set(r.editing_text);
+                },
+            );
+            let mut after = BpmModel { bpm: model.bpm };
+            for e in edits {
+                e.apply(&mut after);
+            }
+            (editing.get(), after.bpm)
+        };
+        frame(press_at((40.0, 14.0), false));
+        frame(release_at((40.0, 14.0)));
+        // 既定値へ戻すダブルクリックと区別するため、離れた所から始める。
+        for p in [press_at((12.0, 14.0), false), hold_at((60.0, 14.0), false), release_at((60.0, 14.0))] {
+            assert_eq!(frame(p), (true, 120.0));
+        }
     }
 
     /// 描画された glyph テキスト一覧を取り出す (placeholder 描画の検査用)。

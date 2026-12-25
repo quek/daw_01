@@ -138,6 +138,33 @@ pub enum RenderMode {
     Offline,
 }
 
+/// `ExportWav` の用途。WAV の隣に書く sidecar と、範囲の後の余韻を描くかが決まる。
+///
+/// sidecar は動画側が live の shmem 平面を読めないぶんを焼いたもの: `.modenv` = 変調エンベロープ
+/// ([`crate::mod_sidecar::ModEnvSidecar`])、`.launcher` = ランチャーの走行状態の遷移列 (r.md #87、
+/// [`crate::launcher_sidecar::LauncherSidecar`])、`.vis` = 可視化 device が映す音 ([`crate::vis_sidecar::VisSidecar`])。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+pub enum WavExportKind {
+    /// 単体の WAV / bounce (sidecar の読み手が居ない)。
+    Audio,
+    /// 動画書き出しの音声。
+    Video,
+    /// 動画書き出しの範囲の**直前**。可視化に渡す音を録るだけなので、余韻は描かない。
+    VideoLead,
+}
+
+impl WavExportKind {
+    #[must_use]
+    pub fn writes_sidecars(self) -> bool {
+        self != Self::Audio
+    }
+
+    #[must_use]
+    pub fn renders_tail(self) -> bool {
+        self != Self::VideoLead
+    }
+}
+
 /// 1 回の描画でどの処理段を通すか。engine の compile が program の形に焼く (通さない device は op を
 /// 出さない / 通さない段は program に「掛けない」と書く) ので、描く関数 (`render_master_buffer`) は
 /// scope に依らず 1 本 (アーキ不変条件 6)。**Song を書き換えて処理を消さない** — どのトラックを描くかは
@@ -521,18 +548,7 @@ pub enum AudioCommand {
         project: ProjectKey,
         path: std::path::PathBuf,
         range: Option<(f64, f64)>,
-        /// **オフラインの動画書き出しが差す sidecar 一式**を WAV の隣へ書くか。
-        ///
-        /// - `.modenv` — 変調エンベロープ
-        ///   ([`common::mod_sidecar::ModEnvSidecar`](crate::mod_sidecar::ModEnvSidecar))
-        /// - `.launcher` — ランチャーの走行状態の遷移列 (r.md #87)
-        ///   ([`common::launcher_sidecar::LauncherSidecar`](crate::launcher_sidecar::LauncherSidecar))
-        ///
-        /// どちらも「動画側は live の shmem 平面を読めない」という同じ理由で焼く。
-        /// 単体の WAV 書き出し / クリップ bounce は消費者が居ないので `false`。
-        /// (フィールド名は `.modenv` しか無かった頃のまま — GUI 側の呼び名を
-        /// 変えると 2 つの束が同時に触ることになるので、名前は据え置いてある)
-        write_mod_sidecar: bool,
+        kind: WavExportKind,
     },
     /// (r.md #54) 範囲のラウドネスをオフラインで解析する。`ExportWav` と
     /// **同じ freewheel 経路** (`render_master_buffer` → 出力先だけ差し替え) を

@@ -273,6 +273,8 @@ fn pick_in(
                 PlanItem::Video { dest, .. } => (*dest, 0.0, Pick::Track(track.track_id)),
                 // 可視化は Transform で動かす (トラックを選ぶ)。
                 PlanItem::Vis { .. } => (crate::visualizer::VIS_DEST, 0.0, Pick::Track(track.track_id)),
+                // 抽象図形は透けた全面の絵なので、下のものを選べるように素通しする (トラックの Transform では選べる)。
+                PlanItem::Figure { .. } => continue,
                 PlanItem::Image { dest, rotation_radians, clip, .. } => (*dest, *rotation_radians, Pick::Clip(*clip)),
                 PlanItem::Text(tf) => (
                     (tf.x, tf.y, tf.w, tf.h),

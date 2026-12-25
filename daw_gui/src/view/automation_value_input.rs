@@ -6,6 +6,7 @@ use daw_ui_core::{Edit, Ui};
 use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent, AutomationPointKeyRef};
+use crate::view::inline_field::{self, InlineField};
 
 /// 数値入力欄の画面位置 (点の少し上に中央揃え)。点 dot (8px) より広い。`top` は欄を上へ
 /// はみ出させない上限 y。
@@ -41,19 +42,17 @@ pub(crate) fn draw_value_input(
     let desc = app.value_display(&target);
     let cur = app.automation_point_value(&edit_key).unwrap_or(0.0);
     let prefill = desc.format_number(cur);
-    let edit_resp = ui.text_input_at_focused(
-        (
-            "automation_point_value",
-            edit_key.track_id,
-            edit_key.lane_id,
-            edit_key.clip_id,
-            edit_key.point_idx,
-        ),
-        input_rect(rect, top),
-        &prefill,
-        &ui.text_input_style(),
-        |_new| Edit::mutate(|_| {}),
+    let id = (
+        "automation_point_value",
+        edit_key.track_id,
+        edit_key.lane_id,
+        edit_key.clip_id,
+        edit_key.point_idx,
     );
+    let field = input_rect(rect, top);
+    let edit_resp = inline_field::draw(ui, InlineField::AutomationValue, field, |ui| {
+        ui.text_input_at_focused(id, field, &prefill, &ui.text_input_style(), |_new| Edit::mutate(|_| {}))
+    });
     if edit_resp.committed || edit_resp.blurred {
         // Enter / 外クリックで確定。 数値が読めれば plain で上書き、 読めなければ
         // 値は変えずに編集終了。

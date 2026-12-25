@@ -177,7 +177,7 @@ impl AppData {
         }
     }
 
-    /// Song のレーンが値を持つ plugin (内蔵) の param の現在値。レーンが無ければ既定値。
+    /// 値を Song が持つ plugin (内蔵) の param の現在値。レーンが無ければ、映像効果は device の値、他は既定値。
     fn song_owned_param_value(
         &self,
         owner: u32,
@@ -193,7 +193,7 @@ impl AppData {
             .or_else(|| self.plugin_param_info(inst.id, param_id).map(|i| i.default_value))
             .or_else(|| {
                 let def = common::video_fx::def_by_id(&inst.plugin_id)?;
-                def.param(param_id).map(|p| p.kind.default_norm())
+                def.param(param_id).map(|p| common::video_fx::device_param(inst, p))
             })
     }
 

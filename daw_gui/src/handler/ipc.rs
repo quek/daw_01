@@ -25,6 +25,10 @@ impl AppData {
                 self.handle_child_disconnected(ChildKind::Audio);
             }
             AudioEvent::ExportWavComplete { error, cancelled, .. } => {
+                // 直前の書き出しの完了とキャンセルが行き違ったら、キャンセルとして畳む。
+                let cancelled = cancelled
+                    || (std::mem::take(&mut self.cur.transport.export_cancel_requested)
+                        && self.cur.transport.pending_video_export.as_ref().is_some_and(|p| p.rendering_lead));
                 // この完了が今 track している音声 render のものでなければ無視する
                 // (BounceClipFxComplete の stale ガードと対称)。crash / watchdog で
                 // 既に abort 済みの後着完了 (= 中止 status を「完了」で上書きしてしまう)
@@ -39,6 +43,9 @@ impl AppData {
                         cancelled,
                         "ExportWavComplete with no active audio export; ignoring"
                     );
+                    return;
+                }
+                if !cancelled && self.begin_main_export_after_lead(error.as_deref()) {
                     return;
                 }
                 // Either way, hand the plugins back to realtime mode
@@ -195,6 +202,10 @@ impl AppData {
                 }
             }
             PluginEvent::PluginsReinitDone { .. } => {
+                // 待っている間にキャンセルされていたら、始めずに畳む。
+                if self.cur.transport.export_cancel_requested && self.cur.transport.pending_export.is_some() {
+                    self.abort_audio_export("書き出しをキャンセルしました".into());
+                }
                 // r.md #75: 下の VOICEVOX 再 flush の可否は **`pending_export` を take する
                 // 前**に見る (take した後だと必ず「render 中でない」に見えてしまう)。
                 let render_pending = self.cur.transport.pending_export.is_some()
@@ -204,12 +215,12 @@ impl AppData {
                 // plugins are now reinitialised to a clean state —
                 // fire the stashed offline export. (If nothing is pending, a
                 // stray reply; ignore.)
-                if let Some((path, range, write_mod_sidecar)) = self.cur.transport.pending_export.take() {
+                if let Some((path, range, kind)) = self.cur.transport.pending_export.take() {
                     self.send_audio(AudioCommand::ExportWav {
                         project: self.pk(),
                         path,
                         range,
-                        write_mod_sidecar,
+                        kind,
                     });
                 }
                 // r.md #54: 同じ reinit ハンドシェイクでラウドネス解析も発火する

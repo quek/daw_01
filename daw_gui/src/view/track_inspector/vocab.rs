@@ -14,6 +14,8 @@ pub const TITLE_NO_TRACK: &str = "トラックなし";
 pub const BAND_INPUT: &str = "入力";
 /// 帯「Rack」(デバイスの列)。呼び名はユーザーが使う「Rack」のまま。
 pub const BAND_RACK: &str = "Rack";
+/// 映像プラグインのシードを別の値にするボタン。
+pub const RESEED: &str = "別の図形に";
 /// 帯「口パク」(口形状 → 画像)。
 pub const BAND_MOUTH: &str = "口パク";
 /// 帯「モジュレーション」。

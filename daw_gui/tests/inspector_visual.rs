@@ -581,6 +581,13 @@ fn capture_track_inspector_states() {
         h.select_clip(h.project.synth_clip);
     });
     // 8. 映像クリップ: 共通の欄だけ。
+    // 音に反応する図形: シードの数字の横に「別の図形に」、オン / オフの param はボタン。
+    shot(r, "s2_7_figure_panel", &["Orb", vocab::RESEED], |h| {
+        let audio = h.project.audio;
+        let orb = add_plugin(&mut h.app, audio, "builtin.video.vis_orb");
+        h.select_track(audio);
+        h.open_panel(orb);
+    });
     shot(r, "s2_8_video_clip", &["Intro", vocab::clip_band_title(ClipBandKind::Video), vocab::FIELD_PLAYBACK], |h| {
         h.select_clip(h.project.video_clip);
     });

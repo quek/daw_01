@@ -18,7 +18,7 @@ mod voice_picker;
 
 pub(super) use launch::draw_scene_launch;
 
-use daw_ui_core::{Edit, Ui};
+use daw_ui_core::{Edit, TextInputStyle, Ui};
 use daw_ui_renderer::Rect;
 
 use super::form::{self, FormCols};
@@ -119,7 +119,8 @@ fn draw_clip_fields(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ClipFields<'_, 
 fn name_row(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ClipFields<'_, '_>, y: f32) -> f32 {
     let (rep, c) = (f.rep.key, &f.c);
     form::label(ui, app, "inspector_clip_name_label", vocab::FIELD_NAME, c, y);
-    let style = ui.text_input_style();
+    // Enter で確定して抜ける (欄に残ると、続けて押した Ctrl+Z が曲でなく欄の中の文字に効く)。
+    let style = TextInputStyle { blur_on_enter: true, ..ui.text_input_style() };
     // id にクリップを入れる: 入力中に選択が変わっても、別のクリップへ確定しない。
     let resp = ui.text_input_at(
         ("inspector_clip_name", rep.track_id, rep.clip_id),
@@ -152,7 +153,8 @@ fn text_body_row(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ClipFields<'_, '_>
     }
     let talks = f.rep.track.is_voicevox_vocal();
     form::label(ui, app, "inspector_text_body_label", if talks { vocab::FIELD_LINE } else { vocab::FIELD_TEXT }, c, y);
-    let style = ui.text_input_style();
+    // Enter で確定して抜ける (欄に残ると、続けて押した Ctrl+Z が曲でなく欄の中の文字に効く)。
+    let style = TextInputStyle { blur_on_enter: true, ..ui.text_input_style() };
     let resp = ui.text_input_at(
         ("inspector_text_body", rep.track_id, rep.clip_id),
         c.value(y),

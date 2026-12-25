@@ -30,8 +30,9 @@ use common::automation;
 use common::model::{
     AutomationLane, AutomationTarget, GroupTransform, MASTER_TRACK_ID, ModRouting, Song, Track,
 };
-use common::video_fx::{PassKind, VideoFxCategory, VideoFxDef, VideoFxPass, def_by_id};
+use common::video_fx::{PassKind, VideoFxCategory, VideoFxDef, VideoFxPass, def_by_id, device_param, param_lane, vis_param};
 
+use crate::visualizer::figure::Flow;
 use crate::launcher_time::RowTimeline;
 
 /// chain_key for the master fx chain (track chains use the track id, which is a
@@ -167,6 +168,19 @@ impl VideoFxRenderer for OffscreenRenderer {
     }
 }
 
+/// 振り直したシード (実値)。`current` とは必ず違う値を返す (押しても変わらない、が起きない)。
+#[must_use]
+pub fn random_seed(current: Option<f32>) -> f32 {
+    let n = u32::from(common::video_fx::SEED_MAX) + 1;
+    let r = common::model::fresh_nonzero_id();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let seed = match current {
+        Some(c) => (c as u32 + 1 + (r % u64::from(n - 1)) as u32) % n,
+        None => (r % u64::from(n)) as u32,
+    };
+    seed as f32
+}
+
 /// チェーン上の 1 効果の **実効パラメータ**。`def` はカタログ定義、`params` は
 /// `def.params` と同順の **実レンジ値** (automation + 変調を 0..=1 で合成後に展開)。
 #[derive(Clone, Debug)]
@@ -179,15 +193,14 @@ pub struct ResolvedEffect {
 /// 1 video device の全 param を **実レンジ値**列に解決する（automation lane の default/curve
 /// ⊕ 変調を 0..=1 で合成 → manifest の実レンジへ展開）。`lanes` / `mod_routings` は track の
 /// （`track.automation_lanes` / `track.mod_routings`）か master の（`song.song_lanes` /
-/// `song.song_mod_routings`）。`device_id` は当該 device の安定 id
-/// （v29 — [`AutomationTarget::PluginParam`] は id addressing）。
+/// `song.song_mod_routings`）。lane が無い param は `device` の持つ値。
 #[allow(clippy::too_many_arguments)]
 fn resolve_device_real_params(
     song: &Song,
     row_track: u32,
     lanes: &[AutomationLane],
     mod_routings: &[ModRouting],
-    device_id: u64,
+    device: &common::model::PluginInstance,
     def: &VideoFxDef,
     rows: &RowTimeline<'_>,
     mod_plane: common::mod_plane::ModPlaneRef<'_>,
@@ -196,20 +209,15 @@ fn resolve_device_real_params(
         .iter()
         .map(|p| {
             let target = AutomationTarget::PluginParam {
-                device_id,
+                device_id: device.id,
                 param_id: p.id,
                 legacy_device_index: None,
             };
-            // base = lane の default/curve (0..=1)、無ければ manifest default (0..=1)。
+            // base = lane の default/curve (0..=1)、無ければ device の持つ値 (0..=1)。
             // r.md #87: lane の値はレーン行の主導権で供給元が変わる (アレンジ行は
             // song 拍で `lane.clips`、ランチャー行はセル 1 つ、停止中は既定値)。
-            let base = lanes
-                .iter()
-                .find(|l| l.target == target)
-                .map_or_else(
-                    || p.kind.default_norm(),
-                    |l| rows.lane_value(row_track, l, song),
-                );
+            let base = param_lane(device.id, p.id, lanes)
+                .map_or_else(|| device_param(device, p), |l| rows.lane_value(row_track, l, song));
             // 変調を 0..=1 領域で合成 (PluginParam は plain==norm なので恒等)。
             let eff_norm = automation::apply_modulation_with_plane(
                 &target,
@@ -255,11 +263,35 @@ fn resolve_video_chain(
             continue;
         }
         let params = resolve_device_real_params(
-            song, row_track, lanes, mod_routings, inst.id, def, rows, mod_plane,
+            song, row_track, lanes, mod_routings, inst, def, rows, mod_plane,
         );
         out.push(ResolvedEffect { def, params });
     }
     out
+}
+
+/// 抽象図形の「動きの速さ」を曲頭から積分したもの。絵は「曲の時刻 × 速さ」の位置を描くので、いまの値をそのまま使うと、
+/// オートメーションで値が動いたときに位置が経過時間ぶん跳ぶ。
+fn speed_flow(
+    song: &Song,
+    inst: &common::model::PluginInstance,
+    param: &common::video_fx::VideoFxParam,
+    lanes: &[AutomationLane],
+    rows: &RowTimeline<'_>,
+) -> Flow {
+    let real = |norm: f64| param.kind.norm_to_real(norm);
+    let Some(lane) = param_lane(inst.id, param.id, lanes) else { return Flow::steady(real(device_param(inst, param))) };
+    if lane.clips.is_empty() || !lane.enabled {
+        return Flow::steady(real(lane.default_value));
+    }
+    let at = |beat: f64| f64::from(real(automation::lane_value_at(lane, &song.clip_contents, beat)));
+    if common::tempo_map::has_tempo_automation(song) {
+        let map = common::tempo_map::TempoMap::from_song(song);
+        Flow::integrate(map.beat_to_seconds(rows.playhead_beat()), |secs| at(map.seconds_to_beat(secs)))
+    } else {
+        let beat_secs = 60.0 / f64::from(song.bpm.max(1.0));
+        Flow::integrate(rows.playhead_beat() * beat_secs, |secs| at(secs / beat_secs))
+    }
 }
 
 /// トラックの可視化 device (`docs/plan_daw_screen_mv.md` P4) を、このフレームの実値で解決する。bypass 中
@@ -279,15 +311,25 @@ pub fn resolve_track_visualizers(
                 track.id,
                 &track.automation_lanes,
                 &track.mod_routings,
-                inst.id,
+                inst,
                 def,
                 rows,
                 mod_plane,
             );
+            let mut style = crate::visualizer::VisLook::from_params(kind, def, &params);
+            if let crate::visualizer::VisLook::Figure(st) = &mut style
+                && let Some(param) = def.param_index(vis_param::SPEED).map(|i| &def.params[i])
+            {
+                let flow = speed_flow(song, inst, param, &track.automation_lanes, rows);
+                let mean = if flow.head_secs > 0.0 { (flow.total / flow.head_secs) as f32 } else { flow.speed_now };
+                // 変調やランチャーのセルによる今だけのずれは、経過時間に依らない小さな揺れとして足す。
+                let nudge = (st.speed - flow.speed_now) / flow.head_secs.max(1.0) as f32;
+                (st.speed, st.flow) = (mean + nudge, flow);
+            }
             Some(crate::visualizer::VisualizerFrame {
                 device_id: inst.id,
                 kind,
-                style: crate::visualizer::VisStyle::from_params(def, &params),
+                style,
             })
         })
         .collect()
@@ -419,6 +461,8 @@ pub struct VideoFxEngine {
     /// feedback 効果 (Echo Trails) の減衰を frame-rate 非依存にするため
     /// `pow(decay, dt * 60)` で使う (r.md #8 M4)。seek/jump は clamp でガード。
     frame_dt: f32,
+    /// 音に反応する抽象図形 (`docs/plan_vis_figures.md`)。
+    pub figures: crate::visualizer::gpu::FigureGpu,
 }
 
 /// device に紐づく共有リソース (sampler + bind group layout)。
@@ -458,6 +502,7 @@ impl VideoFxEngine {
             r.fx_destroy_texture(ht.handle);
         }
         self.pipelines.clear();
+        self.figures.clear(r);
     }
 
     fn ensure_common(&mut self, device: &wgpu::Device) -> &CommonGpu {
@@ -611,6 +656,7 @@ impl VideoFxEngine {
     /// (gui_01 `CompositePool::end_cycle` 相当: VRAM の無限増加を防ぐ)。
     pub fn end_frame<R: VideoFxRenderer>(&mut self, r: &mut R) {
         const MAX_IDLE: u32 = 120;
+        self.figures.end_frame(r);
         for sp in self.pool.values_mut() {
             let mut i = 0;
             while i < sp.targets.len() {

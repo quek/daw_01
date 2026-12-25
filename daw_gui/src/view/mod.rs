@@ -42,6 +42,7 @@ pub mod lyric_sheet_tab;
 pub mod midi_capture_tab;
 pub mod sampler_tab;
 /// ランチャー widget の intent を `AppEvent` へ橋渡しする (view → handler の唯一の口)。
+pub(crate) mod inline_field;
 pub mod launcher_bridge;
 pub mod load_overlay;
 /// r.md #165: 開いたときに読み込めなかったものの一覧。

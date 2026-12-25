@@ -235,7 +235,7 @@ pub(super) fn emit_scope_taps(
 ) {
     for track in &song.tracks {
         for (inst, _) in common::video_fx::active_visualizers(song, track) {
-            let src = if watches_master(track, inst.id) {
+            let src = if watches_master(track, inst) {
                 Some(BufRef::Master)
             } else {
                 tap_bufref_for(&common::model::AudioTap::post_fader(track.id), id_to_idx, chain_map)
@@ -247,12 +247,9 @@ pub(super) fn emit_scope_taps(
     }
 }
 
-/// 可視化 device `device_id` の「Master を映す」が on か (lane の既定値。無ければ param の既定 = off)。
-fn watches_master(track: &Track, device_id: u64) -> bool {
-    let target = common::model::AutomationTarget::PluginParam {
-        device_id,
-        param_id: common::video_fx::vis_param::MASTER,
-        legacy_device_index: None,
-    };
-    track.automation_lanes.iter().find(|l| l.target == target).is_some_and(|l| l.default_value >= 0.5)
+/// 可視化 device の「Master を映す」が on か (自動化のカーブは見ない)。
+fn watches_master(track: &Track, inst: &common::model::PluginInstance) -> bool {
+    common::video_fx::def_by_id(&inst.plugin_id)
+        .and_then(|def| def.param(common::video_fx::vis_param::MASTER))
+        .is_some_and(|p| common::video_fx::param_base(inst, p, &track.automation_lanes) >= 0.5)
 }

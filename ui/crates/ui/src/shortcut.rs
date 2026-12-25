@@ -8,10 +8,9 @@
 //! global / context-sensitive の両立 (M14 Phase 57 で整備):
 //! `Ui::set_typing_focus(true)` (text_input が focus 中に呼ぶ) が立った **次の**
 //! フレームから、`ShortcutMap::is_typing_only(name)` が true な name は shortcut layer で
-//! 消費されず、`keyboard_events` に残る。`Ui::take_typing_shortcut(name)` で focused widget が
-//! 拾う。これで「text_input focused 中に Delete 打鍵 → piano_roll の note 削除に
-//! 流れてしまう」誤反応を防ぐ。undo/redo / tab navigation / escape は典型テキスト
-//! エディタでも global なので除外。
+//! 消費されず、`keyboard_events` に残って focused widget に届く。これで「text_input focused 中に Delete 打鍵 → piano_roll の note 削除に
+//! 流れてしまう」誤反応を防ぐ。undo/redo も欄の中の文字に効く (入力中の Ctrl+Z で曲の編集が
+//! 戻らない)。tab navigation / escape / 保存は、典型テキストエディタでも global なので除外。
 //!
 //! **typing-only / repeatable は binding の属性であって library の知識ではない**
 //! (daw_01 r.md #67)。 旧実装は `is_typing_only_shortcut(name)` という自由関数が
@@ -231,8 +230,8 @@ impl ShortcutMap {
     #[must_use]
     pub fn with_default_bindings() -> Self {
         let mut m = Self::new();
-        // typing 中はテキスト編集側に譲る 6 つ (Ctrl+A / Delete / Ctrl+X / Ctrl+C / Ctrl+V / Enter — Enter は入力欄の確定)。
-        for name in ["select_all", "delete", "cut", "copy", "paste", "enter"] {
+        // typing 中はテキスト編集側に譲るもの (Enter は入力欄の確定)。
+        for name in ["select_all", "delete", "cut", "copy", "paste", "undo", "redo", "enter"] {
             m.set_typing_only(name);
         }
         m.bind("undo", "Ctrl+Z");
@@ -264,16 +263,16 @@ impl ShortcutMap {
 
     /// `name` を **typing-only** に宣言する: 前フレームに `Ui::set_typing_focus(true)` が
     /// 立っていたフレームでは shortcut layer が消費せず `keyboard_events` に残し、
-    /// focus 中の text widget が [`crate::ui::Ui::take_typing_shortcut`] で拾えるようにする。
+    /// focus 中の text widget に届くようにする。
     ///
     /// 立てるべきなのは「テキスト編集中は編集側の意味になるキー」。
-    /// - `Ctrl+A` / `Delete` / `Ctrl+X` / `Ctrl+C` / `Ctrl+V` (既定 binding で宣言済)
+    /// - `Ctrl+A` / `Delete` / `Ctrl+X` / `Ctrl+C` / `Ctrl+V` / `Ctrl+Z` / `Ctrl+Y` (既定 binding で宣言済)
     /// - `Home` / `End` / 矢印のような **非 char のカーソル移動キー** —
     ///   `bare_char_key` 判定に該当しないので、宣言しないと typing 中も global 発火して
     ///   text_input のカーソル移動が死ぬ。
     /// - 素キーの mode-toggle (daw_01 の `L` = 歌詞編集) — typing 中は文字として届く必要がある。
     ///
-    /// 立てないもの: `undo` / `redo` / `Tab` / `Escape` / `Ctrl+S` 等、 典型テキスト
+    /// 立てないもの: `Tab` / `Escape` / `Ctrl+S` 等、 典型テキスト
     /// エディタでも document 全体に効くもの。
     pub fn set_typing_only(&mut self, name: &'static str) {
         self.typing_only.insert(name);

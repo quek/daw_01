@@ -12,6 +12,7 @@
 
 use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
 use daw_ui_renderer::DEFAULT_FONT_FAMILY;
+use unicode_segmentation::UnicodeSegmentation;
 // `Align` は `Buffer::set_text` の 5 番目引数 (cosmic-text 0.18 から導入)。
 // 1 行 measure では align 不要なので `None` を渡す。
 
@@ -36,8 +37,8 @@ const EVICT_AFTER_FRAMES: u64 = 300;
 /// 測ると、そのたびに shaping が走っていた。幅は `(text, font_size, FontSystem の font DB)` だけで決まる純関数で、
 /// 書体は [`DEFAULT_FONT_FAMILY`] 固定・実行中に font DB を変える呼び出しも無いので、cache は正確。引くときは
 /// 確保しない (`&str` のまま引く。確保は初めて測る文字列だけ)。大きさは [`Self::end_frame`] が
-/// [`EVICT_AFTER_FRAMES`] 使われなかったものを捨てて抑える (text_input が 1 文字ずつ prefix を測っても、
-/// 頭打ちは「直近のフレームで測った種類の数」)。
+/// [`EVICT_AFTER_FRAMES`] 使われなかったものを捨てて抑える (頭打ちは「直近の
+/// フレームで測った種類の数」)。
 pub struct TextMetrics {
     /// re-use する scratch buffer (毎呼び出しで `set_text` し直す)。注入 FontSystem で
     /// 初回に lazy 生成する (FontSystem を所有しないため construct 時には作れない)。
@@ -156,12 +157,63 @@ impl TextMetrics {
 
     /// `text` を shape して幅を測る (cache を通らない)。
     fn shape_advance(&mut self, font_system: &mut FontSystem, text: &str, font_size: f32) -> f32 {
+        // layout_runs は実 layout 済みの runs (= 各 line)。1 行を想定して max line.w を取る。
+        self.shape(font_system, text, font_size, Some(font_size * 1.2))
+            .layout_runs()
+            .map(|run| run.line_w)
+            .fold(0.0_f32, f32::max)
+    }
+
+    /// カーソルを置ける場所 (書記素の境目) を `(byte 位置, x)` で、byte 順に全部返す。shape は 1 回。
+    ///
+    /// 先頭 (0) と末尾 (`text.len()`) を必ず含む。x は描画と同じ並びから取る。合字は中の字数で等分し、
+    /// 右から左へ書く字は右端を始まりとする。改行を含む文は行ごとに x が 0 へ戻る (描画と同じ)。
+    pub(crate) fn caret_stops(&mut self, font_system: &mut FontSystem, text: &str, font_size: f32) -> Vec<(usize, f32)> {
+        let buffer = self.shape(font_system, text, font_size, None);
+        let mut line_starts = Vec::with_capacity(buffer.lines.len());
+        let mut next = 0;
+        for line in &buffer.lines {
+            line_starts.push(next);
+            next += line.text().len() + line.ending().as_str().len();
+        }
+        let mut stops = Vec::with_capacity(text.len() + 1);
+        for run in buffer.layout_runs() {
+            // 1 つの字が複数の glyph になることがある (byte 範囲が同じ)。字ごとに左右の端をまとめる。
+            let mut clusters: Vec<Cluster> = Vec::with_capacity(run.glyphs.len());
+            for g in run.glyphs {
+                let (left, right) = (g.x, g.x + g.w);
+                match clusters.last_mut() {
+                    Some(c) if c.start == g.start => (c.left, c.right) = (c.left.min(left), c.right.max(right)),
+                    _ => clusters.push(Cluster { start: g.start, end: g.end, left, right, rtl: g.level.is_rtl() }),
+                }
+            }
+            clusters.sort_by_key(|c| c.start);
+            let base = line_starts[run.line_i];
+            let mut end_x = 0.0;
+            for c in clusters {
+                let (from, to) = if c.rtl { (c.right, c.left) } else { (c.left, c.right) };
+                let part = &run.text[c.start..c.end];
+                let n = part.graphemes(true).count().max(1) as f32;
+                stops.extend(
+                    part.grapheme_indices(true).enumerate().map(|(k, (i, _))| (base + c.start + i, from + (to - from) * k as f32 / n)),
+                );
+                end_x = to;
+            }
+            stops.push((base + run.text.len(), end_x));
+        }
+        stops.push((text.len(), stops.last().map_or(0.0, |s| s.1)));
+        stops.dedup_by_key(|s| s.0);
+        stops
+    }
+
+    /// scratch buffer に `text` を並べる。
+    fn shape(&mut self, font_system: &mut FontSystem, text: &str, font_size: f32, height: Option<f32>) -> &Buffer {
         let metrics = Metrics::new(font_size, font_size * 1.2);
         let scratch = self.scratch_mut(font_system);
         scratch.set_metrics(font_system, metrics);
         // width=None で wrap せず 1 行で並べさせる。glyphon の draw 側でも `set_size(None, ..)`
         // を使う設定。
-        scratch.set_size(font_system, None, Some(font_size * 1.2));
+        scratch.set_size(font_system, None, height);
         // renderer 側 GlyphPipeline と同じ family / shaping で shape する (Single Source of Truth)。
         let attrs = Attrs::new().family(Family::Name(DEFAULT_FONT_FAMILY));
         scratch.set_text(
@@ -172,12 +224,17 @@ impl TextMetrics {
             None, // Align: 1 行 measure には不要
         );
         scratch.shape_until_scroll(font_system, false);
-        // layout_runs は実 layout 済みの runs (= 各 line)。1 行を想定して max line.w を取る。
         scratch
-            .layout_runs()
-            .map(|run| run.line_w)
-            .fold(0.0_f32, f32::max)
     }
+}
+
+/// 並べた後の 1 字 (行の中の byte 範囲と、左右の端の x)。
+struct Cluster {
+    start: usize,
+    end: usize,
+    left: f32,
+    right: f32,
+    rtl: bool,
 }
 
 #[cfg(test)]
@@ -200,6 +257,34 @@ mod tests {
         assert!(long > short, "10 chars should be wider than 1: short={short} long={long}");
         // proportional font の実 advance は 0 ではないはず
         assert!(short > 0.0);
+    }
+
+    /// 境目の x は、そこまでの部分文字列を測った幅と一致する (カーソルが字の間に立つ)。両端を必ず含む。
+    #[test]
+    fn caret_stops_match_measured_prefixes() {
+        let mut fs = daw_ui_renderer::fonts::new_font_system();
+        let mut m = TextMetrics::new();
+        for text in ["", "abc あいう 漢字", "か\u{3099}き", "one\ntwo", "tail\n"] {
+            let stops = m.caret_stops(&mut fs, text, 14.0);
+            let bytes: Vec<usize> = stops.iter().map(|s| s.0).collect();
+            let mut want: Vec<usize> = text.grapheme_indices(true).map(|(i, _)| i).collect();
+            want.push(text.len());
+            assert_eq!(bytes, want, "{text:?}");
+            for (at, x) in stops.into_iter().filter(|_| !text.contains('\n')) {
+                let prefix = m.measure_advance(&mut fs, &text[..at], 14.0);
+                assert!((x - prefix).abs() < 0.1, "{text:?} の {at}: {x} / {prefix}");
+            }
+        }
+    }
+
+    /// 右から左へ書く字は、始まりが右端・終わりが左端になる。
+    #[test]
+    fn caret_stops_of_right_to_left_text_run_from_the_right_edge() {
+        let mut fs = daw_ui_renderer::fonts::new_font_system();
+        let mut m = TextMetrics::new();
+        let stops = m.caret_stops(&mut fs, "\u{5e9}\u{5dc}\u{5d5}\u{5dd}", 14.0);
+        assert_eq!(stops.len(), 5);
+        assert!(stops.windows(2).all(|w| w[0].1 > w[1].1), "{stops:?}");
     }
 
     #[test]

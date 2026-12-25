@@ -122,6 +122,12 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         r
     }
 
+    /// `rect` のうち、いま有効な当たり判定の clip の中にある部分 (clip が無ければ `rect` のまま)。
+    #[must_use]
+    pub fn hit_visible_rect(&self, rect: Rect) -> Rect {
+        self.hit_clip.map_or(rect, |c| c.rect.intersect(rect))
+    }
+
     /// 有効な clip を外して clip 前の入力へ戻す ([`Ui::popup_layer`] の入口)。
     pub(crate) fn suspend_hit_clip(&mut self) -> SuspendedHitClip {
         let clip = self.hit_clip_sync();

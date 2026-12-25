@@ -1190,9 +1190,9 @@ pub enum ExportStage {
 }
 
 /// a WAV export held while plugins reinitialise — `(path,
-/// range_beats, write_mod_sidecar)`. See [`AppData::pending_export`].
+/// range_beats, kind)`. See [`AppData::pending_export`].
 /// 範囲は **拍** (r.md #54 で拍→サンプル換算を daw_audio 側へ一本化した)。
-pub type PendingExport = (std::path::PathBuf, Option<(f64, f64)>, bool);
+pub type PendingExport = (std::path::PathBuf, Option<(f64, f64)>, common::protocol::WavExportKind);
 
 /// D3/D4: arrangement build のラベルキャッシュ。 `arrangement_view` の build は
 /// 毎フレーム全 track×clip ぶん track 名 `Arc::from` と `clip_display_label`
