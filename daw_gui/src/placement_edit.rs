@@ -312,8 +312,8 @@ fn rect_contains(
     lx.abs() <= nw * map.size.0 * 0.5 && ly.abs() <= nh * map.size.1 * 0.5
 }
 
-/// 選択の枠を描く: Transform 配置の選択中トラックの枠と、選択中クリップの枠。overlay は UI なので
-/// master fx の後に screen 座標で描く。
+/// 選択の枠を描く: Transform 配置の選択中トラックの枠と、選択中クリップの枠。映像の合成の後に
+/// screen 座標で描く。
 pub(crate) fn draw_selection(
     scene: &mut Scene,
     plan: &FramePlan,

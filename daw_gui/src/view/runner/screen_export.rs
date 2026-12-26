@@ -21,11 +21,11 @@ use common::model::Song;
 use common::protocol::{DeviceAddr, ProjectKey};
 use daw_ui_core::{FrameInput, UiHost};
 use daw_ui_platform::{PhysicalSize, WindowBackend, WinitWindow};
-use daw_ui_renderer::{Primitive, Rect, RectCommand, Renderer, Scene, TextureHandle, TexturedQuad};
+use daw_ui_renderer::{Primitive, Rect, Renderer, Scene, TextureHandle, TexturedQuad};
 
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 
-use super::Runner;
+use super::{Runner, screen_fx};
 use crate::app::{AppData, AppEvent};
 use crate::editor_reel::ReelPlayer;
 use crate::export_layers::{ReadyImages, VideoLayers};
@@ -77,6 +77,8 @@ pub(super) struct ScreenExport {
     scene: Scene,
     video_scene: Scene,
     layers: VideoLayers,
+    /// UI にかけるマスターの映像効果。
+    screen_fx: screen_fx::ScreenFx,
     /// 映るプラグインエディタの絵。
     editors: ReelPlayer,
     /// ショットを当てたときの、その絵の大きさ (位置が大きさに依る)。
@@ -150,6 +152,7 @@ impl ScreenExport {
             ui,
             scene: Scene::new(),
             video_scene: Scene::new(),
+            screen_fx: screen_fx::ScreenFx::default(),
             layers,
             editors: ReelPlayer::new(req.reel),
             editor_sizes: BTreeMap::new(),
@@ -207,15 +210,16 @@ impl ScreenExport {
         }
         self.place(app, beat);
         self.build_ui(app, renderer);
-        // 合成先は透明で clear されるので、窓の背景色 (panel の隙間の色) を一番下に敷く。
-        let full = Rect::new(0.0, 0.0, self.out.0 as f32, self.out.1 as f32);
-        self.scene
-            .primitives
-            .insert(0, Primitive::Rect(RectCommand::uniform_radius(full, app.theme.core.window_bg, 0.0)));
-        // 映像トラックの絵を UI の上に重ねる (マスター映像チェーンは映像だけに掛かる)。
+        let size = PhysicalSize { width: self.out.0, height: self.out.1 };
+        self.scene.primitives.insert(0, screen_fx::backdrop(size, app.theme.core.window_bg));
+        self.layers.seek(secs);
+        // 手元の表示の ON / OFF には依らず、常にかける。
+        self.screen_fx
+            .apply(renderer, &mut self.scene, size, &self.layers.screen_effects(&self.song))
+            .map_err(|e| format!("frame {}: {e}", self.next_frame))?;
+        // 映像トラックの絵を UI の上に重ねる (効果をかけた後)。
         self.video_scene.clear();
-        self.layers
-            .push_frame(&self.song, self.project_dir.as_deref(), renderer, secs, self.out, &mut self.video_scene);
+        self.layers.push_frame(&self.song, self.project_dir.as_deref(), renderer, self.out, &mut self.video_scene);
         self.scene.primitives.append(&mut self.video_scene.primitives);
         let frame = renderer
             .composite_scene_to_texture(&self.scene, self.out.0, self.out.1)
@@ -283,6 +287,7 @@ impl ScreenExport {
             }
         });
         self.layers.release(renderer);
+        self.screen_fx.release(renderer);
         self.editors.release(renderer);
         let Some(encoder) = self.encoder.take() else { return };
         let (project, output, wav) = (self.project, self.output, self.audio_wav);
@@ -340,6 +345,8 @@ impl Runner {
             return;
         }
         Self::sync_gpu_uploads(state);
+        // 書き出しの間は手元の画面にかけない。GPU のメモリを書き出しに空ける (残像も、終わった後へ持ち越さない)。
+        state.screen_fx.release(&mut state.renderer);
         drive(&mut state.screen_export, &mut state.app, &mut state.renderer, state.screen_compositor.as_ref());
         state.window.request_redraw();
         if state.screen_export.is_some() {

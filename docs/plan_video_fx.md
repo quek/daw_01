@@ -16,7 +16,7 @@
 | 框組 | 各効果 = **WGSL シェーダパス + 宣言的パラメータ表**（ISF/OBS 流）。共有プリミティブ=分離ブラー・フィードバック履歴ターゲット |
 | Q8 | **座標変換をチェーンの Transform 効果に一本化**（立ち絵グループ変形を統合、per-instance 画像配置ハンドルは素材レイアウトとして存置） |
 | Q9 | 効果は**トラック単位のみ**（クリップ単位は持たない。画像/動画ごとに別処理は別トラック＝レイヤーへ） |
-| 適用対象 | トラックの**合成画（動画＋PiP 画像＋テキストを 1 枚の RGBA 層）**にチェーン順で作用 → 親/マスターへ合成。マスター映像チェーンも持つ |
+| 適用対象 | トラックの**合成画（動画＋PiP 画像＋テキストを 1 枚の RGBA 層）**にチェーン順で作用 → 親/マスターへ合成。マスターの映像効果は DAW の画面にかかる ([plan_daw_screen_mv.md](plan_daw_screen_mv.md) §6。2026-12-26 に映像の全体から変更) |
 | Q2-Q7 | 変調は [plan_modulation.md](plan_modulation.md)。共有フォロワー・帯域・3 段タップ・加算＋極性・音声もサンプル精度・書き出しは実音焼き込み |
 
 ## 1. 効果フレームワーク（shader + manifest）
@@ -84,7 +84,7 @@ pub struct VideoFxPass {
 [親/マスターへ合成]  z 順で master canvas へ。立ち絵グループは入れ子:
                     子トラック効果 → 子を群へ合成 → 群/親の効果＋Transform
        ▼
-[マスター映像チェーン]  最終 master canvas に作用（音声 master_fx_chain の対称）
+[マスター]  ここでは映像に作用しない (マスターの映像効果は DAW の画面用、2026-12-26 変更)
 ```
 
 - per-image を別処理したい場合は別トラック（Q9）。映像の重ねは元々レイヤー＝トラック単位なので自然。
@@ -165,7 +165,7 @@ TikTok Effect House post-process、ISF ~200 シェーダライブラリ、CapCut
 - 映像効果の **plugin DB 登録**: 内蔵 `VideoFxDef` 一覧をプラグインピッカに Builtin として列挙
   （カテゴリ別ブラウザ）。`PluginInstance.plugin_id = "builtin.video.<id>"`、`state` に param 値。
   ※ param 値の SSoT は automation lane の `default_value`（既存 knob 流儀）。`state` は最小限。
-- マスター映像チェーン: `Song` に映像版 master chain を追加（音声 `master_fx_chain` の対称）。
+- (廃止、§0 の適用対象を参照) マスター映像チェーン: `Song` に映像版 master chain を追加（音声 `master_fx_chain` の対称）。
   ※ 1 本に統合する案も検討（`master_fx_chain` を音声/映像混在 1 本に）— §2 のトラック方針と対称に
   するなら混在 1 本が SSoT。
 - bincode derive / `cargo build --workspace`（`feedback_workspace_build_for_protocol_changes`）。
@@ -183,7 +183,7 @@ TikTok Effect House post-process、ISF ~200 シェーダライブラリ、CapCut
 | 層 | ファイル | 変更 |
 |---|---|---|
 | Port | `common/src/port_config.rs` | `has_video_input/output` |
-| Model | `common/src/model.rs` | マスター映像チェーン; Transform 統合（group_transform→チェーン）; bincode |
+| Model | `common/src/model.rs` | マスター映像チェーン (廃止、§0); Transform 統合（group_transform→チェーン）; bincode |
 | Fx framework | `daw_gui/src/video_fx/`（新規） | `VideoFxDef`/param/pass; 効果パス実行基盤; 共有分離ブラー・履歴ターゲット; 全効果の WGSL |
 | 合成 | `daw_gui/src/{preview_window,runner,render_video,group_compose,image_compose}.rs` | per-track 合成画 → 効果パス → master |
 | Plugin DB/picker | `daw_gui/src/app.rs` ほか | 内蔵映像効果の列挙・追加 |
@@ -200,7 +200,7 @@ TikTok Effect House post-process、ISF ~200 シェーダライブラリ、CapCut
 5. **変調**: [plan_modulation.md](plan_modulation.md) と接続（「キックでズーム/フラッシュ」が動く）。
 6. **カタログ拡充**: §4 を カテゴリ単位で波状に実装（色 → ブラー/グロー → 歪み/スタイライズ →
    ノイズ/フィードバック → キーイング）。各波で visual smoke test。
-7. **マスター映像チェーン** + **書き出し一致検証**（preview=export）。
+7. **マスター映像チェーン** (廃止、§0) + **書き出し一致検証**（preview=export）。
 
 ## 13. 実装進捗（2026-06-14、worktree `videofx-waves`）
 
@@ -218,7 +218,7 @@ Phase 1〜3・5（変調基盤）は先行 commit（`abcb5ef` 他）で landed�
   （log スケール・AE 流アンカー・実績あり、**破壊的な値 migration なし**）。`resolve_track_transform`
   が device-gate で配置を効かせ、`ensure_ids`（v25）が旧 `group_transform` 持ちトラックに device を
   補完（additive、idempotent）。picker / inspector / preview drag / add-remove を device 連動に配線。
-- **Wave1（マスター映像チェーン）**: `master_fx_chain` に映像 device を許可（混在 1 Vec）。全トラック
+- **Wave1（マスター映像チェーン。2026-12-26 に廃止、マスターの映像効果は DAW の画面用になった）**: `master_fx_chain` に映像 device を許可（混在 1 Vec）。全トラック
   合成後の master canvas 1 枚に master 効果を適用（preview = `render_placeholder`、export =
   `build_frame_scene` 末尾、同一 SSoT）。master 用 automation/変調は `song_lanes`/`song_mod_routings`。
   master picker の Video 除外を解除（Transform は除く）。

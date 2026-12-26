@@ -90,6 +90,7 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     ("appSetPreviewWindowVisible", daw_app_set_preview_window_visible, 1),
     ("appSetScreenOverlayVisible", video::daw_app_set_screen_overlay_visible, 1),
     ("appSetPlacementEdit", video::daw_app_set_placement_edit, 1),
+    ("appSetScreenFxView", video::daw_app_set_screen_fx_view, 1),
     ("appExportVideo", video::daw_app_export_video, 7),
     ("appExportStateJson", video::daw_app_export_state_json, 0),
     ("appSetScreenLayout", camera::daw_app_set_screen_layout, 1),

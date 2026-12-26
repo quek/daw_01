@@ -22,6 +22,20 @@ impl AppData {
                 self.ui_ephemeral.status_message =
                     if on { "書き出しサイズで表示: ON" } else { "書き出しサイズで表示: OFF" }.into();
             }
+            VideoViewEvent::ToggleScreenFxView => {
+                let on = !self.ui_ephemeral.screen_fx_view;
+                self.ui_ephemeral.screen_fx_view = on;
+                let master = &self.cur.song_doc.song().master_fx_chain;
+                let any = common::model::plugins(master).any(|p| {
+                    crate::video_fx::shader_def(&p.plugin_id).is_some() && !p.bypassed && !common::model::bypassed_by_parallel(master, p.id)
+                });
+                self.ui_ephemeral.status_message = match (on, any) {
+                    (true, true) => "画面の映像効果: 手元でも表示",
+                    (true, false) => "画面の映像効果: 手元でも表示 (マスターに有効な映像効果がありません)",
+                    (false, _) => "画面の映像効果: 画面ごとの書き出しだけ",
+                }
+                .into();
+            }
             VideoViewEvent::OpenScreenExport => {
                 self.open_export_range_picker_with(crate::app::ExportRangeKind::Mp4, true);
             }

@@ -1,34 +1,40 @@
 //! 映像の見え方 / 書き出しの script API (`docs/plan_daw_screen_mv.md`): 本体の画面に重ねる
-//! (`daw.appSetScreenOverlayVisible`) / 配置編集 (`daw.appSetPlacementEdit`) / 映像の書き出し
+//! (`daw.appSetScreenOverlayVisible`) / 配置編集 (`daw.appSetPlacementEdit`) / 画面の映像効果 (`daw.appSetScreenFxView`) / 映像の書き出し
 //! (`daw.appExportVideo` / `daw.appExportStateJson`)。どれも人の操作と同じ入口を通す。
 
 use boa_engine::{js_string, Context, JsArgs, JsResult, JsValue};
 
 use super::with_app;
-use crate::app::AppEvent;
+use crate::app::{AppData, AppEvent};
+use crate::event_video_view::VideoViewEvent;
 
-/// `daw.appSetScreenOverlayVisible(on)` — 映像トラックを本体の画面に重ねる / 重ねない (Shift+F12 と同じ
-/// `VideoViewEvent::ToggleScreenOverlay`。もう望みの状態なら何もしない)。`docs/plan_daw_screen_mv.md` P1。
-pub(super) fn daw_app_set_screen_overlay_visible(_this: &JsValue, args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
+/// 第 1 引数の望みの状態と違うときだけ `toggle` を送る。
+fn set_toggle(args: &[JsValue], current: fn(&AppData) -> bool, toggle: VideoViewEvent) -> JsResult<JsValue> {
     let on = args.get_or_undefined(0).to_boolean();
     with_app(move |app, _side, _io| {
-        if app.ui_prefs.screen_overlay_visible != on {
-            app.handle_event(AppEvent::VideoView(crate::event_video_view::VideoViewEvent::ToggleScreenOverlay));
+        if current(app) != on {
+            app.handle_event(AppEvent::VideoView(toggle));
         }
     });
     Ok(JsValue::undefined())
 }
 
+/// `daw.appSetScreenOverlayVisible(on)` — 映像トラックを本体の画面に重ねる / 重ねない (Shift+F12 と同じ
+/// `VideoViewEvent::ToggleScreenOverlay`。もう望みの状態なら何もしない)。`docs/plan_daw_screen_mv.md` P1。
+pub(super) fn daw_app_set_screen_overlay_visible(_this: &JsValue, args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
+    set_toggle(args, |app| app.ui_prefs.screen_overlay_visible, VideoViewEvent::ToggleScreenOverlay)
+}
+
 /// `daw.appSetPlacementEdit(on)` — 配置編集モードに入る / 出る (Alt+F12 と同じ
 /// `VideoViewEvent::TogglePlacementEdit`。もう望みの状態なら何もしない)。`docs/plan_daw_screen_mv.md` P2。
 pub(super) fn daw_app_set_placement_edit(_this: &JsValue, args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
-    let on = args.get_or_undefined(0).to_boolean();
-    with_app(move |app, _side, _io| {
-        if app.ui_ephemeral.placement_edit != on {
-            app.handle_event(AppEvent::VideoView(crate::event_video_view::VideoViewEvent::TogglePlacementEdit));
-        }
-    });
-    Ok(JsValue::undefined())
+    set_toggle(args, |app| app.ui_ephemeral.placement_edit, VideoViewEvent::TogglePlacementEdit)
+}
+
+/// `daw.appSetScreenFxView(on)` — マスターの映像効果を手元の画面にもかける / かけない (Ctrl+Shift+F12 と同じ
+/// `VideoViewEvent::ToggleScreenFxView`。もう望みの状態なら何もしない)。`docs/plan_daw_screen_mv.md` §6。
+pub(super) fn daw_app_set_screen_fx_view(_this: &JsValue, args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
+    set_toggle(args, |app| app.ui_ephemeral.screen_fx_view, VideoViewEvent::ToggleScreenFxView)
 }
 
 /// `daw.appExportVideo(path, startBeat, endBeat, width, height, fps, screen)` — 保存先を選んだ後の映像の書き出し

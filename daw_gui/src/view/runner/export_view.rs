@@ -6,7 +6,7 @@
 
 use daw_ui_core::FrameInput;
 use daw_ui_platform::{PhysicalSize, WinitWindow};
-use daw_ui_renderer::{Color, Primitive, Rect, RectCommand, Renderer, Scene, TexturedQuad};
+use daw_ui_renderer::{Color, Rect, RectCommand, Renderer, Scene, TexturedQuad};
 
 use crate::app::AppData;
 
@@ -69,8 +69,7 @@ impl ExportView {
     /// そのまま残す (次のフレームで復旧の経路が拾う)。
     pub(super) fn present(&self, renderer: &mut Renderer<WinitWindow>, scene: &mut Scene, window_bg: Color) {
         let (w, h) = self.res;
-        let full = Rect::new(0.0, 0.0, w as f32, h as f32);
-        scene.primitives.insert(0, Primitive::Rect(RectCommand::uniform_radius(full, window_bg, 0.0)));
+        scene.primitives.insert(0, super::screen_fx::backdrop(self.ui_size(), window_bg));
         let Ok(base) = renderer.composite_scene_to_texture(scene, w, h) else { return };
         let popup = if scene.popup_primitives.is_empty() {
             None

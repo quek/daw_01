@@ -19,6 +19,8 @@ pub enum VideoViewEvent {
     OpenScreenExport,
     /// View → 書き出しサイズで表示 (P3)。
     ToggleExportSizeView,
+    /// `Ctrl+Shift+F12`: マスターの映像効果を、手元の画面にもかけるか (§6)。
+    ToggleScreenFxView,
     /// インスペクタの「縦横比 固定」: 画像 / Transform の大きさを変えるとき縦横比を保つか (app_config に保存)。
     ToggleAspectLock,
     /// 映像の書き出し設定の「DAW の画面ごと書き出す」。

@@ -109,10 +109,11 @@ impl Runner {
                 .map_err(|e| format!("Renderer::recreate: {e}"));
             // 重ね表示の texture / 効果エンジンは旧 device のもの。画像は下の
             // `rebuild_gpu_derived_caches` が、動画フレームは次の decode が戻す。
-            if r.is_ok()
-                && let Some(screen) = state.screen_compositor.as_mut()
-            {
-                screen.forget_gpu();
+            if r.is_ok() {
+                state.screen_fx = super::screen_fx::ScreenFx::default();
+                if let Some(screen) = state.screen_compositor.as_mut() {
+                    screen.forget_gpu();
+                }
             }
             if let (Ok(()), Some(device), Some(queue)) = (&r, state.renderer.device(), state.renderer.queue()) {
                 crate::editor_link::set_gpu(device, queue);

@@ -254,7 +254,8 @@ pub fn render_mp4_cancellable(
         // range export starts compositing at the chosen position.
         let frame_seconds = frame_index as f64 / f64::from(framerate);
         scene.primitives.clear();
-        layers.push_frame(cfg.song, cfg.project_dir, &mut offscreen, frame_seconds, (out_w, out_h), &mut scene);
+        layers.seek(frame_seconds);
+        layers.push_frame(cfg.song, cfg.project_dir, &mut offscreen, (out_w, out_h), &mut scene);
         // Submit frame N's composite + readback without blocking (poll せず即
         // return)。reusing `scene` next iteration is fine — submit captures it.
         let next = offscreen

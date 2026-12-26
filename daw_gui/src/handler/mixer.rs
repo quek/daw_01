@@ -126,6 +126,14 @@ impl AppData {
             self.send_set_slot_plugin(device_id, &entry_id, None);
         }
 
+        // マスターの映像効果は、挿しただけでは手元に出ない。見る手を知らせる。
+        if crate::video_fx::shader_def(&entry.id).is_some()
+            && owner == common::model::MASTER_TRACK_ID
+            && !self.ui_ephemeral.screen_fx_view {
+            let key = crate::view::shortcuts::shortcut_hint("daw.toggle_screen_fx_view").unwrap_or_default();
+            self.ui_ephemeral.status_message = format!("画面の映像効果: 画面ごとの書き出しでかかります (手元でも見る: {key})");
+        }
+
         let mut new_device = common::model::PluginInstance {
             id: device_id,
             hybrid_instrument,
@@ -729,11 +737,9 @@ impl AppData {
 
     pub(crate) fn refresh_picker_visible(&mut self) {
         // master bus は audio FX と **映像効果** を持てる (Wave1: master 映像
-        // チェーン = master_fx_chain の video device を最終合成 1 枚に apply_chain)。master
+        // チェーン = master_fx_chain の video device を DAW の画面 1 枚に apply_chain)。master
         // 選択中は FX / Video を名乗るものだけ出す (instrument / midi-fx だけのものは master に
         // 挿せない)。通常トラックは全種別を混ぜて見せる。
-        // Transform 配置 device は master には出さない (master は全画面 = 配置の意味が薄く、
-        // master group_transform の受け皿も無い)。
         let master = self.cursor_track_id() == Some(common::model::MASTER_TRACK_ID);
         // 検索クエリ (前後空白を除去)。 空なら (master フィルタを除き) 全件、 非空なら
         // name / vendor のいずれかへの subsequence マッチで AND 絞り込みする。
@@ -746,8 +752,8 @@ impl AppData {
             .filter(|e| {
                 !master
                     || (e.categories.iter().any(|c| matches!(c, PluginCategory::Fx | PluginCategory::Video | PluginCategory::Native))
-                        // master には Transform 配置 device を出さない (全画面 master に配置は無意味)。
-                        && e.id != common::video_fx::TRANSFORM_ID)
+                        // master の映像 device は画面にかける shader だけ (配置・可視化・字幕は master では何もしない)。
+                        && (!e.categories.contains(&PluginCategory::Video) || crate::video_fx::shader_def(&e.id).is_some()))
             })
             .filter(|e| category.is_none_or(|want| e.categories.iter().any(|c| c.matches_filter(want))))
             .filter(|e| {

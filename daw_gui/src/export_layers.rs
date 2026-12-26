@@ -11,7 +11,7 @@ use std::path::Path;
 
 use common::model::{ImageSourceId, Song, VideoSourceId};
 use common::tempo_map::TempoMap;
-use daw_ui_renderer::{OffscreenRenderer, Rect, Scene, TextureHandle, TexturedQuad};
+use daw_ui_renderer::{OffscreenRenderer, Scene, TextureHandle};
 
 use crate::image_frames::ImageTextures;
 use crate::launcher_time::RowTimeline;
@@ -82,6 +82,9 @@ pub(crate) struct VideoLayers {
     has_tempo_automation: bool,
     start_beat: f64,
     start_secs: f64,
+    /// いま描くコマの、出力の先頭からの秒と、その拍 ([`Self::seek`])。
+    frame_secs: f64,
+    frame_beat: f64,
     /// `docs/plan_daw_screen_mv.md` P4: 可視化の音 (`.vis` sidecar) と絵の器。sidecar が無ければ無音で描く。
     vis: crate::visualizer::VisExport,
 }
@@ -125,6 +128,8 @@ impl VideoLayers {
             tempo_map,
             start_beat,
             start_secs,
+            frame_secs: 0.0,
+            frame_beat: start_beat,
             vis: crate::visualizer::VisExport::load(audio_wav).unwrap_or_default(),
         }
     }
@@ -139,18 +144,10 @@ impl VideoLayers {
         self.tempo_map.seconds_to_beat(self.start_secs + frame_secs)
     }
 
-    /// 出力の先頭から `frame_secs` 秒の映像レイヤーを `scene` に積む (`out` = 出力の px、絵はその全面に
-    /// 配置する)。マスター映像チェーンがあれば、`scene` に積んだ全部を 1 枚にして効果を掛ける。
-    pub(crate) fn push_frame<R: ExportCanvas>(
-        &mut self,
-        song: &Song,
-        project_dir: Option<&Path>,
-        canvas: &mut R,
-        frame_secs: f64,
-        out: (u32, u32),
-        scene: &mut Scene,
-    ) {
+    /// 描くコマを出力の先頭から `frame_secs` 秒にする: その時刻の変調と行の走行状態を引く。コマごとに 1 回、描く前に呼ぶ。
+    pub(crate) fn seek(&mut self, frame_secs: f64) {
         let playhead_beat = self.beat_at(frame_secs);
+        (self.frame_secs, self.frame_beat) = (frame_secs, playhead_beat);
         // docs/plan_modulation.md §7: 焼いた follower env をこのフレームの拍で引く (live と同じ合成)。
         self.mod_sidecar.sample_at(playhead_beat, &mut self.mod_plane_buf);
         // r.md #87 (計画書 Q9 / §2.5): 書き出しは「範囲の先頭で今の `Track.launcher` を一斉に撃った」
@@ -160,7 +157,29 @@ impl VideoLayers {
         self.launcher_rows_buf.extend(
             self.launcher_states_buf.iter().copied().map(crate::launcher_time::RunningRow::from),
         );
-        let rows = RowTimeline::with_running(self.start_beat, playhead_beat, &self.launcher_rows_buf);
+    }
+
+    /// いまのコマ ([`Self::seek`]) で DAW の画面へかける効果。
+    pub(crate) fn screen_effects(&self, song: &Song) -> crate::video_fx::TimedChain {
+        let rows = RowTimeline::with_running(self.start_beat, self.frame_beat, &self.launcher_rows_buf);
+        crate::video_fx::TimedChain {
+            effects: crate::video_fx::resolve_master_effects(song, &rows, self.mod_plane_buf.as_ref()),
+            secs: (self.start_secs + self.frame_secs) as f32,
+        }
+    }
+
+    /// いまのコマ ([`Self::seek`]) の映像レイヤーを `scene` に積む (`out` = 出力の px、絵はその全面に
+    /// 配置する)。マスターの映像効果は画面のものなので、ここではかけない。
+    pub(crate) fn push_frame<R: ExportCanvas>(
+        &mut self,
+        song: &Song,
+        project_dir: Option<&Path>,
+        canvas: &mut R,
+        out: (u32, u32),
+        scene: &mut Scene,
+    ) {
+        let frame_secs = self.frame_secs;
+        let rows = RowTimeline::with_running(self.start_beat, self.frame_beat, &self.launcher_rows_buf);
         build_frame_scene(
             song,
             project_dir,
@@ -367,37 +386,6 @@ fn build_frame_scene<R: ExportCanvas>(
             fx_engine,
             scene,
         );
-    }
-
-    // マスター映像チェーン。全トラック合成後の scene を 1 枚の master
-    // canvas へ集約 → master fx をチェーン順適用 → scene を master 1 quad で置換（preview と
-    // 同一 SSoT）。空なら何もしない。
-    let master_fx = crate::video_fx::resolve_master_effects(song, rows, mod_plane);
-    if !master_fx.is_empty() {
-        match canvas.fx_composite_scene(scene, out_w, out_h) {
-            Ok(handle) => {
-                let handle = fx_engine.apply_chain(
-                    canvas,
-                    handle,
-                    out_w,
-                    out_h,
-                    &master_fx,
-                    crate::video_fx::MASTER_CHAIN_KEY,
-                );
-                scene.primitives.clear();
-                scene.push_textured_quad(TexturedQuad {
-                    rect: Rect::new(0.0, 0.0, out_w as f32, out_h as f32),
-                    texture: handle,
-                    alpha: 1.0,
-                    uv_min: (0.0, 0.0),
-                    uv_max: (1.0, 1.0),
-                    clip_rect: None,
-                    rotation_radians: 0.0,
-                    rotation_pivot: None,
-                });
-            }
-            Err(e) => tracing::warn!(error = %e, "master 映像 composite 失敗 (export)"),
-        }
     }
 }
 

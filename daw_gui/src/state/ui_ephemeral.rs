@@ -66,6 +66,9 @@ pub struct UiEphemeral {
     /// 書き出しサイズで表示 (`docs/plan_daw_screen_mv.md` P3): 窓の UI もプロジェクト解像度で組み、窓に
     /// 収めて出す (画面ごとの書き出しと同じ配置で編集できる)。session-only。
     pub export_size_view: bool,
+    /// マスターの映像効果を手元の画面にもかけるか (`docs/plan_daw_screen_mv.md` §6)。session-only
+    /// (操作しづらい絵のまま起動しない)。画面ごとの書き出しには、これに依らず常にかかる。
+    pub screen_fx_view: bool,
     /// プロジェクトが切り替わるたびに +1 される世代印。
     ///
     /// GPU テクスチャ (`video_texture_cache` / `image_texture_cache`)・
