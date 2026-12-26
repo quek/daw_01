@@ -10,8 +10,8 @@ publish.workspace = true
 # workspace.lints は継承しない (理由は root Cargo.toml)。空の表はその明示。
 [lints]
 
-# Linux でだけ中身を持つ (Wayland の入れ子 compositor + 私設 rootless Xwayland。docs/plan_wayland_native.md)。
-[target.'cfg(target_os = "linux")'.dependencies]
+# Wayland の入れ子 compositor + 私設 rootless Xwayland (docs/plan_wayland_native.md)。
+[dependencies]
 editor_wire = { path = "../editor_wire" }
 smithay = { workspace = true }
 smithay-client-toolkit = { workspace = true }

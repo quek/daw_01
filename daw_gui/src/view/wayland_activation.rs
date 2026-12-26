@@ -158,12 +158,9 @@ impl Drop for MainExport {
     }
 }
 
-/// Wayland のとき、本体窓を xdg-foreign v2 で export する (エディタの親にする handle。§7.1)。X11 / Windows は `None`。
+/// 本体窓を xdg-foreign v2 で export する (エディタの親にする handle。§7.1)。できなければ `None`。
 pub fn export_main_window(window: &daw_ui_platform::WinitWindow) -> Option<MainExport> {
     use raw_window_handle::{HasDisplayHandle as _, HasWindowHandle as _, RawDisplayHandle, RawWindowHandle};
-    if !crate::display_backend::DisplayBackend::selected().is_wayland() {
-        return None;
-    }
     let (RawDisplayHandle::Wayland(d), RawWindowHandle::Wayland(w)) =
         (window.display_handle().ok()?.as_raw(), window.window_handle().ok()?.as_raw())
     else {

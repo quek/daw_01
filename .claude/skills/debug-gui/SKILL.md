@@ -86,7 +86,7 @@ GUI イベントは概ね以下の 4 層を通る。どこで消えているか�
 verify-app が正本)。キーやボタンの操作が要るなら、ユーザーに手順を書いて頼む。
 
 操作が済んだら、verify-app §3 のログ (`tracing` の日次ファイル
-`%LOCALAPPDATA%\daw_01\logs\daw_gui.<YYYY-MM-DD>`。ANSI なし、既定の filter は `info`) を絞る:
+`~/.local/share/daw_01/logs/daw_gui.<YYYY-MM-DD>`。ANSI なし、既定の filter は `info`) を絞る:
 
 ```bash
 grep -E "AppEvent|raw keydown|platform event|shortcut" "<上のログファイル>"
@@ -96,8 +96,8 @@ grep -E "AppEvent|raw keydown|platform event|shortcut" "<上のログファイ�
 
 | 現象 | 原因の候補 | 対応 |
 |---|---|---|
-| raw keydown すら出ない | キーが winit まで届いていない / window focus が他にある (Plugin GUI 等別 HWND) | OS のフォーカスを daw_gui のメインウィンドウに移す。Plugin host window が focus を奪っていないか確認。プラグインエディタが前面の間は、`SHORTCUTS` で `forward_from_external_window: true` のキーのうちプラグインが消化しなかったものだけが転送されてくる (`daw_plugin_host/src/editor_keys.rs`)。転送分は raw keydown を通らず、`PluginEvent::EditorKey` → `ui.inject_shortcut(name)` で shortcut 名として届く (`daw_gui/src/view/runner.rs`) |
-| raw keydown は出るが shortcut が発火しない | `daw_gui/src/view/shortcuts.rs` の `SHORTCUTS` 表の `keys` (修飾キー) 違い / text_input が typing 中で、Ctrl / Alt / Win の付かない文字キーや `typing_only` の shortcut を text_input に譲った / OS の auto-repeat (`repeatable` でない shortcut は repeat では発火しない) / modal popup がキーボードを取っている / `set_key_grab` が生キーを先に取っている | `Modifiers { ctrl, shift, alt, logo }` を log に出す。`view/root.rs::dispatch_shortcuts` で `ui.take_shortcut(name)` が true になるかを見る (照合は `ui/crates/ui/src/ui.rs` の shortcut 層) |
+| raw keydown すら出ない | キーが winit まで届いていない / window focus が他にある (別の窓に出したプラグインエディタ等) | OS のフォーカスを daw_gui のメインウィンドウに移す。Plugin host window が focus を奪っていないか確認。プラグインエディタに focus がある間は、`SHORTCUTS` で `forward_from_external_window: true` のキーだけが転送されてくる (ホストが先に取る。そのデバイスの「全キーをプラグインへ」が ON なら転送しない — `daw_plugin_host/src/editor_keys.rs`)。転送分は raw keydown を通らず、`PluginEvent::EditorKey` → `ui.inject_shortcut(name)` で shortcut 名として届く (`daw_gui/src/view/runner.rs`) |
+| raw keydown は出るが shortcut が発火しない | `daw_gui/src/view/shortcuts.rs` の `SHORTCUTS` 表の `keys` (修飾キー) 違い / text_input が typing 中で、Ctrl / Alt / Super の付かない文字キーや `typing_only` の shortcut を text_input に譲った / OS の auto-repeat (`repeatable` でない shortcut は repeat では発火しない) / modal popup がキーボードを取っている / `set_key_grab` が生キーを先に取っている | `Modifiers { ctrl, shift, alt, logo }` を log に出す。`view/root.rs::dispatch_shortcuts` で `ui.take_shortcut(name)` が true になるかを見る (照合は `ui/crates/ui/src/ui.rs` の shortcut 層) |
 | 配線層は通っているが AppEvent received が出ない | `app.handle_event` が呼ばれていない / Edit::mutate の closure が `Send + 'static` 制約で生成失敗 | view の hctx.push_edit が cached() の **外側** で呼ばれているか確認 (cached 内側は viewport_key 一致時にスキップ) |
 | AppEvent received は出るが画面が変わらない | handler 内の state 変更が実際に行われていない / ui.frame の `&mut AppData` 側で apply が走っていない | AppData の該当フィールド変更を log に出す。UiHost::frame が呼ばれているか (= Runner::render_frame が走っているか) を確認 |
 | 画面は変わるが古い状態が見える | 1 frame 遅延 (immediate-mode + Edit queue の宿命): edit は frame 描画の **後** に apply される | UiHost::frame が Edit を apply して自動で request_redraw するので、次のフレームで反映される (手で redraw を呼ぶ必要は無い)。次のフレームでも古いままなら、apply で state が変わっていない (上の行) か、redraw が抑止されている (`UiHost::no_redraw()` / `set_redraw_suppressed(true)`) |
@@ -124,7 +124,7 @@ tracing::debug!(?event, "AppEvent received");
   されない** (前フレームの描画コマンドを再生するだけ)。中で呼んだ `push_edit` もヒットテストも飛ぶので、
   Edit・ヒットテスト・動的 overlay (cursor 線、選択範囲) は cached の外側で行う
 - **typing 中は一部の shortcut が text_input に譲られる**: text_input が typing focus を持つ間、
-  Ctrl / Alt / Win の付かない文字キー (英数字 / Space。Shift だけ付きも含む) と、`typing_only` を宣言した
+  Ctrl / Alt / Super の付かない文字キー (英数字 / Space。Shift だけ付きも含む) と、`typing_only` を宣言した
   shortcut (矢印 / Home / End / Delete / Ctrl+C・V・X・A 等) は発火せず text_input に届く。それ以外
   (Ctrl+S 等の修飾付きや F1 / F2 / F12 等) は typing 中も発火する (ui/CLAUDE.md「shortcut の属性は登録側が宣言する」)
 - **scroll_delta は 1 frame 累積**: `pointer.scroll_delta` は次の `take_frame` までに入った

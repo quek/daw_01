@@ -9,7 +9,7 @@ use x11rb::protocol::xproto::{
 };
 use x11rb::wrapper::ConnectionExt as _;
 
-use crate::linux::say;
+use crate::say;
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 

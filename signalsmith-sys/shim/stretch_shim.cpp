@@ -13,8 +13,8 @@
 // Replace the global operator new / delete so C++ heap traffic is countable.
 //
 // Rust's `#[global_allocator]` hook (assert_no_alloc) only sees Rust's
-// GlobalAlloc; the vendored engine's std::vector growth goes straight to the
-// CRT and is invisible to it. Without this, an RT regression inside the
+// GlobalAlloc; the vendored engine's std::vector growth goes straight to
+// malloc and is invisible to it. Without this, an RT regression inside the
 // engine (a resize past the warm-up high-water mark) would leave the
 // no-alloc test green. Compiled in only under the `alloc-count` cargo
 // feature, so production builds are untouched.
@@ -22,7 +22,7 @@
 // The replacements only count and forward — behaviour is unchanged. Sized and
 // array forms are provided so the STL's calls land here too; the nothrow and
 // over-aligned forms are left to the library (their defaults call these, resp.
-// use _aligned_malloc, and the engine holds no over-aligned types).
+// use aligned_alloc, and the engine holds no over-aligned types).
 //
 // The counter is **per thread**: what an RT check cares about is "did anything
 // allocate on the audio thread while it was rendering", and a process-wide

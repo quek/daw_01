@@ -238,8 +238,8 @@ auto-insert**(既に在れば no-op)。
 
 - **protocol 変更**(`Clip.talk` / `TalkParams` / `TalkMetadata` / 新 `MainToChild`)は
   bincode wire format を変えるので **`cargo build --workspace` 必須**
-  ([[feedback_workspace_build_for_protocol_changes]])。`daw_audio.exe` /
-  `daw_plugin_host.exe` も再生成。
+  ([[feedback_workspace_build_for_protocol_changes]])。`daw_audio` /
+  `daw_plugin_host` も再生成。
 - `cargo clippy --workspace -- -D warnings` / `cargo test --workspace`。
 - 非自明ロジックのみ unit test([[feedback_no_tests_for_simple_cases]]):
   - `query_talk_phonemes`(audio_query JSON → Phoneme 換算、固定 JSON fixture)。
@@ -320,7 +320,7 @@ auto-insert**(既に在れば no-op)。
 - **表示ゲート回帰**: `daw_gui --smoke-test-text` EXIT=0 (pixel capture で text 描画を確認 =
   device-gating が既存表示を壊していない)。
 
-### 実 VOICEVOX engine 統合検証 (done、`C:\Program Files\VOICEVOX\vv-engine\run.exe` を起動して)
+### 実 VOICEVOX engine 統合検証 (done、ヘッドレスエンジン `run` を起動して)
 `#[ignore]` 統合テスト (`cargo test -p common -p daw_plugin_host -- --ignored`):
 - `synthesize_talk_for_builtin` → **非無音音声** (rms>0.001) / `query_talk_phonemes` → 母音+前後 pau /
   `fetch_speakers` → talk 話者 / builtin `set_note_metadata(talk)`→synth→非無音 synth_result+event_id offset。

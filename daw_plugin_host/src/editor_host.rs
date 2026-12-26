@@ -18,18 +18,13 @@ impl PluginHost {
     /// CLAP `gui.h` L19-33 に合わせた **「窓は隠したまま作る → プラグインを attach →
     /// 最後に 1 回だけ見せて前面化」**。
     ///
-    /// 旧実装は `EditorWindow::create` の中で即 `ShowWindow(SW_SHOW)` していたため、
-    /// (a) 中身の無いフレームが一瞬見え、(b) その表示で得た activation を attach 中に
-    /// プラグインが作る一時 top-level に奪われ、(c) 最後の `SetForegroundWindow` は
-    /// **ワンショットの `AllowSetForegroundWindow` 許可を使い切った後**なので拒否され得た。
-    /// = 「タイトルバーが一瞬アクティブ色になってすぐ戻る」。activation を **1 回に
-    /// まとめる**のが構造的な解。
+    /// 作ってすぐ見せると、(a) 中身の無いフレームが一瞬見え、(b) その表示で得た activation を attach 中に
+    /// プラグインが作る一時 top-level に奪われる。activation を **1 回にまとめる**のが構造的な解。
     pub(crate) fn open_gui(
         &mut self,
         device: DeviceAddr,
         title: &str,
         saved: Option<common::model::EditorWindowGeometry>,
-        owner: editor_window::OwnerBinding,
         route: common::protocol::EditorRoute,
     ) -> Result<Option<common::model::EditorWindowGeometry>> {
         if crate::shell_link::mode() == crate::shell_link::EditorShellMode::None {
@@ -47,10 +42,7 @@ impl PluginHost {
         }
         // CLAP embedded GUI sequence per gui.h:
         //   create → set_scale → can_resize → get_size → set_parent → show
-        // ここでは set_scale を窓の作成後に呼ぶ (scale は host HWND の DPI から取るので)。
-        // scale != 1.0 なら get_size を取り直して窓に当てる (下の `dpi_scale` の分岐)。
-        // 全体の順序は `docs/plan_plugin_editor_topwindow.md` §窓契約 1 の open シーケンス。
-        // set_size は初回 open では呼ばない (VCV Rack 対策、`docs/plan_plugin_editor_topwindow.md` §9-1)。
+        // set_size は初回 open では呼ばない (VCV Rack 対策)。
         plugin.gui_create_embedded()?;
 
         // pre-attach の可否。attach 後に再 query して貼り替える (Arturia 系は
@@ -91,16 +83,12 @@ impl PluginHost {
         );
 
         // Create the host-owned top-level container (**hidden**).
-        // r.md #65: owner = daw_gui の本体窓。これで
-        // "An owned window is always above its owner in the z-order" が効き、
-        // エディタ窓が本体窓の後ろに回らなくなる (REAPER の FX 窓と同じ構成)。
         let mut editor = match editor_window::EditorWindow::create(
             size.0,
             size.1,
             title,
             resizable,
             saved.map(|g| (g.x, g.y)),
-            owner,
         ) {
             Ok(w) => w,
             Err(e) => {
@@ -109,20 +97,13 @@ impl PluginHost {
             }
         };
         // 窓を出す (map する) 前に。
-        crate::shell_link::set_route(device, editor.hwnd_u64(), route);
-        // C1 (r.md #8): host HWND の DPI を query して set_scale に渡す。
-        let dpi_scale = editor_window::window_dpi_scale(editor.hwnd_u64());
-        if let Err(e) = plugin.gui_set_scale(dpi_scale) {
-            tracing::warn!(error = ?e, scale = dpi_scale, "gui.set_scale failed (ignored)");
-        }
-        if (dpi_scale - 1.0).abs() > f64::EPSILON
-            && let Some((sw, sh)) = plugin.gui_get_size().filter(|&(w, h)| w > 0 && h > 0)
-        {
-            editor.set_client_size(sw, sh);
+        crate::shell_link::set_route(device, editor.window_id(), route);
+        if let Err(e) = plugin.gui_set_scale(editor_window::EDITOR_SCALE) {
+            tracing::warn!(error = ?e, scale = editor_window::EDITOR_SCALE, "gui.set_scale failed (ignored)");
         }
 
         // sizer は **attach の直前**に差し込む。
-        // - 早すぎると (scale 反映のリサイズ等で) `attached` より前に `onSize` を
+        // - 早すぎると `attached` より前に `onSize` を
         //   呼んでしまう。editorhost はそんな呼び方をしない。
         // - 遅すぎると `attached` の内側から来る `resizeView` を捌けない
         //   (`iplugview.h`: *"in this call the plug-in could call a
@@ -131,8 +112,8 @@ impl PluginHost {
             editor.attach_sizer(sizer);
         }
 
-        if let Err(e) = plugin.gui_set_parent_hwnd(editor.hwnd_u64()) {
-            // `editor` drops here → DestroyWindow.
+        if let Err(e) = plugin.gui_set_parent(editor.window_id()) {
+            // `editor` drops here → the window is destroyed.
             plugin.gui_destroy();
             drop(editor);
             return Err(e);
@@ -141,11 +122,6 @@ impl PluginHost {
         // Some plugins post themselves an internal "finish init" message
         // from inside set_parent — pump once before show.
         pump_pending_messages();
-
-        // r.md #65: attach 直後の view (HWND + style) を基準値として控える。
-        // 以後 `WM_ACTIVATE` のたびに突き合わせ、「view がコンテナから外れて
-        // top-level popup に化けた」瞬間を **ログだけで** 特定できるようにする。
-        editor.record_view_baseline();
 
         match plugin.gui_show() {
             Ok(true) => {}
@@ -191,7 +167,7 @@ impl PluginHost {
             .unwrap_or(size);
         // 前回セッションのサイズは **resizable のときだけ**復元する
         // (CLAP `gui.h` の手順 9 と同じ規約)。矯正を通してからホスト起点として
-        // 適用する = `WM_SIZE` がプラグインへ `onSize` / `set_size` を届ける。
+        // 適用する = `ConfigureNotify` がプラグインへ `onSize` / `set_size` を届ける。
         let target_size = match saved.filter(|_| resizable_now) {
             Some(g) if g.width > 0 && g.height > 0 => plugin
                 .gui_sizer()
@@ -205,16 +181,12 @@ impl PluginHost {
         // 表示 + 前面化はここ 1 回だけ。
         editor.show_and_focus();
         let geometry = editor.geometry();
-        // open 中の `set_client_size` / `set_resizable` が `WM_SIZE` / `WM_MOVE` を
-        // 起こして dirty を立てているので、ここで**食べておく**。残すと直後の
+        // open 中のサイズ変更が立てた送り待ちを、ここで**食べておく**。残すと直後の
         // `poll_editor_geometry` が同じ値をもう 1 通送る。
         let _ = editor.take_geometry_change();
-        // r.md #36: キー横取りフックの hwnd → device 索引に載せる (窓を壊す側で外す)。
-        editor_keys::with_router(|r| r.register_editor(device, editor.hwnd_u64()));
+        // r.md #36: キー横取りの 窓 → device の索引に載せる (窓を壊す側で外す)。
+        editor_keys::with_router(|r| r.register_editor(device, editor.window_id()));
         rec.editor = Some(editor);
-        // r.md #36: プラグインが GUI 生成時に自前のフックを張っていても、 我々が連鎖の
-        // 先頭に居るように張り直す。
-        editor_keys::reinstall_hook();
 
         tracing::info!(
             plugin = %rec.plugin.name(),
@@ -258,8 +230,7 @@ impl PluginHost {
     pub(crate) fn close_slot_gui(&mut self, device: DeviceAddr) {
         // r.md #65: 窓を壊す前に最後のジオメトリを送る (次回 open で復元する)。
         // rect が変わるたびにも送っているが、閉じる直前の 1 発が「最後に見た形」を確定させる。
-        // **最小化したまま閉じた場合は送らない** (`persistable_geometry` が None) —
-        // `(-32000,-32000)` / `0×0` を保存すると次回 1×1 の窓で開いてしまう。
+        // **表示していない窓の分は送らない** (`persistable_geometry` が None)。
         let last_geometry = self
             .instances
             .get(&device)
@@ -268,15 +239,6 @@ impl PluginHost {
         if let Some(geometry) = last_geometry {
             self.emit(PluginEvent::SlotGuiGeometry { device, geometry });
         }
-        // r.md #65: 破棄すると **アクティブは owner ではなく Alt+Esc 順の次の窓**へ
-        // 移る (window-features "Destroying a Window")。前面が自分のグループだった
-        // ときだけ、破棄後に owner (daw_gui 本体窓) へ明示的に戻す。判定は破棄の
-        // **前**に取る (破棄後では自分の窓がもう無く、判定材料が消えている)。
-        let restore_foreground = self
-            .instances
-            .get(&device)
-            .and_then(|rec| rec.editor.as_ref())
-            .and_then(editor_window::EditorWindow::owner_to_restore_if_foreground);
         // r.md #138: 窓が閉じると取り直しの poll が止まるので、最後の 1 回をここで取る。
         if self.instances.get(&device).is_some_and(|rec| rec.editor.is_some()) {
             self.refresh_key_names(device);
@@ -284,18 +246,14 @@ impl PluginHost {
         if let Some(rec) = self.instances.get_mut(&device) {
             let _ = rec.plugin.gui_hide();
             rec.plugin.gui_destroy();
-            // Drop = DestroyWindow, run after gui_destroy detached the child.
+            // Drop = 窓の破棄, run after gui_destroy detached the child.
             rec.editor = None;
         }
-        if let Some(owner) = restore_foreground {
-            editor_window::restore_foreground_to_owner(owner);
-        }
-        // r.md #36: 窓を壊すと対応する key-up はもう届かないので索引から外す
-        // (横取り中の記録も一緒に捨てる)。
+        // r.md #36: キー横取りの索引から外す。
         editor_keys::with_router(|r| r.unregister_editor(device));
         // r.md #49: 窓が 1 枚も無いプロセスは定義上アクティブでない。アクティブな窓を
-        // 閉じた場合 activation は他プロセスへ移るが、破棄済みの窓に `WM_ACTIVATEAPP`
-        // は届かないので、ここで明示的に落とす (これが無いと daw_gui が
+        // 閉じた場合、activation の変化の通知は最後の窓と一緒に受けるのをやめる
+        // (`X11::watch`) ので、ここで明示的に落とす (これが無いと daw_gui が
         // 「プラグイン GUI がアクティブなまま」と誤認して永久に park しない)。
         if self.instances.values().all(|r| r.editor.is_none()) {
             editor_window::clear_windows_active();
@@ -320,7 +278,7 @@ impl PluginHost {
                     // プラグインの `get_size` を読んで正しいサイズで作る)。
                     return;
                 };
-                let outcome = editor_window::plugin_requested_resize(win.hwnd_u64(), w, h);
+                let outcome = editor_window::plugin_requested_resize(win.window_id(), w, h);
                 if outcome != editor_window::PluginResizeOutcome::Applied {
                     tracing::debug!(?device, w, h, ?outcome, "deferred plugin resize not applied");
                 }
@@ -330,7 +288,7 @@ impl PluginHost {
             }
             // CLAP `clap_host_gui.request_show` / `request_hide`。
             // r.md #65: show は `hide()` で隠した窓を **見せ直せる**ようにする
-            // (`SetForegroundWindow` だけでは非表示の窓は出てこない)。
+            // (前面化を頼むだけでは非表示の窓は出てこない)。
             HostNotify::Show(device, show) => {
                 if let Some(rec) = self.instances.get(&device)
                     && let Some(win) = rec.editor.as_ref()
@@ -365,8 +323,7 @@ impl PluginHost {
     }
 
     /// r.md #65: エディタ窓の位置 / サイズが変わった分を daw_gui へ流す。
-    /// dirty を立てるのは `WM_MOVE` / `WM_SIZE` だけ (`EditorWindow::take_geometry_change`)。
-    /// ドラッグ中は modal ループでこの poll が回らないので、確定後に 1 回だけ送る。
+    /// ドラッグ中は変化が続くので、落ち着いてから 1 回だけ送る (`EditorWindow::take_geometry_change`)。
     pub(crate) fn poll_editor_geometry(&mut self) {
         let changes: Vec<(DeviceAddr, common::model::EditorWindowGeometry)> = self
             .instances
@@ -383,31 +340,10 @@ impl PluginHost {
         }
     }
 
-    /// r.md #65: modal move/size ループ (キャプション / サイズ枠のドラッグ) の
-    /// **最中に**回してよい周期処理だけを実行する。
-    ///
-    /// **command / notify の drain はここでやらない**。`CloseSlotGui` や
-    /// `HostNotify::Closed` は `DestroyWindow` に至り、いま WNDPROC が実行中の
-    /// その窓を壊してしまう (modal ループの内側からの自窓破棄)。ドラッグが終われば
-    /// `DefWindowProc` が返って外側の loop 先頭へ戻り、そこで即座に drain される
-    /// ので、遅れるだけで落ちるものは無い。
-    #[cfg(windows)]
-    pub(crate) fn pump_modal(&mut self) {
-        // (r.md #5 ARA2) Melodyne の解析はここが止まると進まない。
-        self.notify_ara_model_updates();
-        // r.md #49: ドラッグ中に activation が変わることがある (別プロセスへ移る等)。
-        if let Some(active) = editor_window::take_activation_change() {
-            self.emit(PluginEvent::HostWindowsActive(active));
-        }
-    }
-
     /// editor 窓が閉じられた分の close 処理。入口は 2 つある:
     ///
-    /// 1. user が ✕ を押した (WNDPROC が flag を立て、この loop が poll する)。
-    /// 2. **窓が我々の与り知らぬところで消えた** (r.md #65)。owner を daw_gui の
-    ///    本体窓にしたので、daw_gui が異常終了すると Windows が
-    ///    *"The system automatically destroys an owned window when its owner is destroyed."*
-    ///    に従ってコンテナごと破棄する。このとき ✕ は押されないので 1. では拾えない。
+    /// 1. user が ✕ を押した (`editor_window` が flag を立て、この loop が poll する)。
+    /// 2. **窓が我々の与り知らぬところで消えた** (r.md #65。プラグインや WM に壊された)。
     ///
     /// どちらも `close_slot_gui` の同じ close flow
     /// (`gui_destroy` → editor drop → `SlotGuiClosed`) に合流させる。
@@ -422,12 +358,11 @@ impl PluginHost {
                     // `take_close_request` は副作用 (flag を落とす) があるので先に評価する。
                     let requested = w.take_close_request();
                     if requested {
-                        // r.md #65: `WM_CLOSE` のログと対にして「✕ が押された」→
-                        // 「poll が拾った」→「破棄した」の 3 点が全部見えるようにする
+                        // r.md #65: 「poll が拾った」→「破棄した」が見えるようにする
                         // (どこで切れているかを 1 往復で特定するため)。
                         tracing::info!(
                             target: "editor_resize",
-                            hwnd = format!("{:#x}", w.hwnd_u64()),
+                            window = format!("{:#x}", w.window_id()),
                             "close request picked up by the plugin-main poll"
                         );
                         return true;
@@ -435,9 +370,9 @@ impl PluginHost {
                     if !w.is_window_alive() {
                         tracing::warn!(
                             target: "editor_resize",
-                            hwnd = format!("{:#x}", w.hwnd_u64()),
+                            window = format!("{:#x}", w.window_id()),
                             "editor container vanished without a close request \
-                             (owner destroyed?) — running the normal close flow"
+                             — running the normal close flow"
                         );
                         return true;
                     }

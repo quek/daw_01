@@ -1,6 +1,6 @@
 //! handler::os_file_drag — r.md #141: アレンジのクリップ / セッションビューのセルを OS のファイルドラッグに切り替えるとき、
-//! 運んでいるクリップの **素材ファイル** (Explorer から落とすのと同じ、元のファイルそのまま) を解決する。
-//! ドラッグ本体は runner がフレームの後に [`crate::os_file_drag::run`] で行う。
+//! 運んでいるクリップの **素材ファイル** (ファイルマネージャから落とすのと同じ、元のファイルそのまま) を解決する。
+//! ドラッグ本体は runner がフレームの後に行う (`view/runner/os_file_drag.rs`)。
 
 use std::path::PathBuf;
 
@@ -55,11 +55,7 @@ impl AppData {
             }
         }
         if paths.is_empty() {
-            // Wayland は動かし始めに毎回ここへ来る (窓の中の移動はそのまま続く) ので黙っている。
-            #[cfg(not(target_os = "linux"))]
-            {
-                self.ui_ephemeral.status_message = "ドラッグ: 渡せる素材ファイルがありません".to_owned();
-            }
+            // 動かし始めに毎回ここへ来る (窓の中の移動はそのまま続く) ので黙っている。
             return;
         }
         self.ui_ephemeral.pending_os_file_drag = paths;

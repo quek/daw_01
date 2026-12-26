@@ -1,5 +1,5 @@
 //! メインウィンドウの **画面上の置き場所** — 起動時の復元位置の妥当性検査
-//! (r.md #106)、モニタ構成変更後の退避、終了時の geometry 保存。
+//! (r.md #106) と、終了時の geometry 保存。
 //!
 //! 「どのモニタにも掛かっていない窓を主モニタへ寄せる」判定は
 //! [`crate::window_state::place_on_screen`] (純関数、テスト済み) の 1 本で、ここは
@@ -68,44 +68,6 @@ pub fn place_attrs_on_screen(attrs: &mut WindowAttributes, event_loop: &dyn Acti
     );
 }
 
-/// r.md #106 (稼働中): モニタ構成が変わって窓がどのモニタにも掛からなくなったら
-/// 主モニタへ戻す (main 窓・Video Preview 窓の両方)。最大化中は一度解いて置き直し、
-/// また最大化する (最大化のまま `set_outer_position` しても OS に無視される)。
-pub fn ensure_window_on_screen(win: &dyn Window) {
-    let Some((monitors, _primary, primary_rect)) =
-        monitor_layout(win.available_monitors(), win.primary_monitor())
-    else {
-        return;
-    };
-    let Ok(pos) = win.outer_position() else {
-        return;
-    };
-    let size = win.outer_size();
-    let rect = ScreenRect {
-        x: pos.x,
-        y: pos.y,
-        w: i32::try_from(size.width).unwrap_or(i32::MAX),
-        h: i32::try_from(size.height).unwrap_or(i32::MAX),
-    };
-    let Some(new) = place_on_screen(rect, &monitors, primary_rect) else {
-        return;
-    };
-    tracing::info!(?rect, ?new, "main window off-screen after display change; moving onto primary monitor");
-    let was_maximized = win.is_maximized();
-    if was_maximized {
-        win.set_maximized(false);
-    }
-    win.set_outer_position(WinitPhysPos::new(new.x, new.y).into());
-    if new.w < rect.w || new.h < rect.h {
-        let _ = win.request_surface_size(
-            winit::dpi::PhysicalSize::new(new.w.unsigned_abs(), new.h.unsigned_abs()).into(),
-        );
-    }
-    if was_maximized {
-        win.set_maximized(true);
-    }
-}
-
 /// r.md #107: Video Preview 窓のいまの geometry (位置 = physical / サイズ = logical)。
 /// 閉じる直前と終了時に読み、 `window_state.json` の `preview` として保存する。
 #[must_use]
@@ -131,7 +93,7 @@ pub fn save_main_window_state(
     let win = window.inner();
     let size = win.surface_size();
     let scale = win.scale_factor();
-    // 位置を教えない窓 (Wayland) は、前回の保存の位置を引き継ぐ (X11 へ戻したときに位置を失わない)。
+    // 位置を教えない窓 (Wayland) は、前回の保存の位置を引き継ぐ。
     let prev = crate::window_state::load(&path);
     let pos = win.outer_position().ok();
     let state = crate::window_state::WindowState {

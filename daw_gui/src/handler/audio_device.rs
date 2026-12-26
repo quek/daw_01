@@ -19,19 +19,6 @@ impl AppData {
                 self.audio_device.listing = self.ipc.audio_tx.is_some();
                 self.send_audio(AudioCommand::ListAudioDevices);
             }
-            AudioDeviceEvent::OpenControlPanel => {
-                if self.audio_device.info.as_ref().is_some_and(|i| i.has_control_panel) {
-                    // パネルの窓を出すのは daw_audio (の中のドライバー)。今はこちらが前面のプロセスなので、
-                    // 前面に出る権利を渡す (渡さないと Windows の focus-steal 保護で本体窓の裏に出る。
-                    // プラグインのエディタ窓と同じ — `handler::devices`)。
-                    #[cfg(windows)]
-                    unsafe {
-                        use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
-                        let _ = AllowSetForegroundWindow(ASFW_ANY);
-                    }
-                    self.send_audio(AudioCommand::OpenDeviceControlPanel);
-                }
-            }
         }
     }
 
@@ -97,7 +84,7 @@ impl AppData {
         self.audio_device.listing = false;
     }
 
-    /// ドライバー側の変更 (コントロールパネルでレートを変えた等) で、今の session のまま続けられなくなった。
+    /// デバイス側の変更 (レートが変わった等) で、今の session のまま続けられなくなった。
     /// 同じ設定のまま開き直す。
     pub(crate) fn on_audio_device_restart_required(&mut self, reason: String) {
         tracing::info!(%reason, "audio device asked for a restart");

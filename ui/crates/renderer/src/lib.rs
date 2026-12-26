@@ -12,14 +12,12 @@
 mod composite;
 pub mod device;
 mod device_watch;
-#[cfg(target_os = "linux")]
 pub mod dmabuf;
 pub mod fonts;
 pub mod offscreen;
 pub mod pipelines;
 pub mod scene;
 pub mod texture_store;
-#[cfg(target_os = "linux")]
 mod window_texture;
 mod wsl_quirks;
 
@@ -34,5 +32,4 @@ pub use fonts::available_font_families;
 pub use offscreen::*;
 pub use pipelines::glyph::DEFAULT_FONT_FAMILY;
 pub use scene::*;
-#[cfg(target_os = "linux")]
 pub use window_texture::{WINDOW_TEXTURE_FORMAT, WindowPainter, WindowPixels, WindowTexture};

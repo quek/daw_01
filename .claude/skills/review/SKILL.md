@@ -46,7 +46,7 @@ git ls-files --others --exclude-standard     # まだ add していない新規�
 **FFI / 外部入力**:
 
 - CLAUDE.md「FFI 境界」の各項。CLAP のイベント配列は長さと時刻順。`create` / `init` / `activate` の戻り値を
-  1 つずつ確かめているか。HWND / プラグインポインタをスレッド間で共有するなら `Send` / `Sync` の根拠。
+  1 つずつ確かめているか。窓の handle / プラグインポインタをスレッド間で共有するなら `Send` / `Sync` の根拠。
 - 外部から来るバッファ (MIDI 入力・クリップボード・共有メモリ・VOICEVOX の HTTP レスポンス) の上限と途中切断。
 - Song のデシリアライズで値域を確かめていない field (BPM = 0、サンプルレート = 0、負の長さ) は、load の信頼境界
   `Song::sanitize_ranges()` (入口は `Song::normalize_after_load`、`common/src/model/load_normalize.rs`) に clamp を足す。

@@ -1,26 +1,23 @@
-//! OS 標準のデバイス (cpal。Windows は WASAPI の共有モード、Linux は PipeWire か ALSA — `enumerate::system_host`)。
+//! OS 標準のデバイス (cpal。PipeWire か ALSA — `enumerate::system_host`)。
 //!
 //! - 出力は選んだデバイス (未選択 = OS の既定)。形式はデバイスの mix format のまま開き、engine の f32 から
-//!   変換する (F32 以外も開ける)。サンプルレートは OS が決める。バッファサイズは Linux だけ選べる
-//!   ([`buffer_choices`]。PipeWire は stream の `node.latency`、ALSA は period の大きさになる)。Windows の WASAPI
-//!   共有モードでは選べない (OS が決める)。
+//!   変換する (F32 以外も開ける)。サンプルレートは OS が決める。バッファサイズは選べる
+//!   ([`buffer_choices`]。PipeWire は stream の `node.latency`、ALSA は period の大きさになる)。
 //! - 入力は **別の stream** (時計も別)。入力のコールバックが ring に積み、出力のコールバックが自分のフレーム数
 //!   ぶんを取り出す。ずれは捨てる / 無音で埋める (`super::monitor::MonitorInput::take_unsynced`)。入力デバイスの
-//!   レートが出力と違うときは開かない (共有モードの入力はデバイスの mix format でしか開けず、こちらで
+//!   レートが出力と違うときは開かない (入力はデバイスの mix format で開き、こちらで
 //!   レート変換はしない)。
 //!
 //! レイテンシは OS が正確な値を出さないので、動かして見えた大きさからの推定値 ([`SystemDevice::poll`])。
 //!
-//! **アイドル park の止め方は OS で違う** ([`SystemDevice::set_running`])。Windows (WASAPI) は stream を pause する。
-//! Linux は開いた時から stream を動かしたまま ([`settle_realtime`])、コールバックの門を開け閉めする (閉じている間は
-//! engine を呼ばずに無音を書く): cpal の ALSA の pause は
-//! `snd_pcm_pause` で、WSLg の PulseAudio は出力先が休止した後に pause を解くと音が流れ出さず、サーバーごと応答しなく
-//! なる (2026-12-06 に cpal だけで再現 — 1.5 秒の pause は戻り、25 秒では戻らない)。engine から見ればどちらも
-//! 「コールバックが来ない」で同じ。
+//! **アイドル park では stream を止めない** ([`SystemDevice::set_running`])。開いた時から stream を動かしたまま
+//! ([`settle_realtime`])、コールバックの門を開け閉めする (閉じている間は engine を呼ばずに無音を書く): cpal の ALSA の
+//! pause は `snd_pcm_pause` で、WSLg の PulseAudio は出力先が休止した後に pause を解くと音が流れ出さず、サーバーごと
+//! 応答しなくなる (2026-12-06 に cpal だけで再現 — 1.5 秒の pause は戻り、25 秒では戻らない)。engine から見れば
+//! 「コールバックが来ない」と同じ。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
-#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
 use common::audio_device::{
@@ -42,7 +39,7 @@ const CROSS_RING_FRAMES: usize = 8 * MAX_FRAMES;
 /// コールバックが見た大きさ (レイテンシの推定に使う)。0 = まだ来ていない。
 #[derive(Default)]
 struct Observed {
-    /// 出力の最初のコールバックのフレーム数 (WASAPI 共有 + event では endpoint の buffer 全体の大きさ)。
+    /// 出力の最初のコールバックのフレーム数 (= デバイスの buffer の大きさとみなす)。
     out_buffer: AtomicU32,
     /// 出力の直近のコールバックのフレーム数。
     out_period: AtomicU32,
@@ -50,26 +47,25 @@ struct Observed {
     in_period: AtomicU32,
     /// stream が死んだ (デバイスが抜かれた / 形式が変わった)。
     lost: AtomicBool,
-    /// Linux のアイドル park の門 (module doc)。立っている間、コールバックは engine を呼ばず無音を書く / 入力を捨てる。
+    /// アイドル park の門 (module doc)。立っている間、コールバックは engine を呼ばず無音を書く / 入力を捨てる。
     gated: AtomicBool,
     output_errors: ErrorTally,
     input_errors: ErrorTally,
-    /// Linux: コールバックのスレッドの RT 昇格の結果をまだ待っている stream ([`settle_realtime`]。`RT_*` の bit)。
+    /// コールバックのスレッドの RT 昇格の結果をまだ待っている stream ([`settle_realtime`]。`RT_*` の bit)。
     /// 0 = 待っていない。
     rt_pending: AtomicU8,
 }
 
 pub struct SystemDevice {
-    /// 持っている間 stream が生きる。Linux は開いた時に動かしたきり触らない (module doc)。
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
-    output: cpal::Stream,
+    /// 持っている間 stream が生きる。開いた時に動かしたきり触らない (module doc)。
+    _output: cpal::Stream,
     input: Option<cpal::Stream>,
     observed: Arc<Observed>,
     lost_reported: bool,
 }
 
-/// 設定の OS 標準のデバイスを開く (まだ鳴らさない。Linux は門を閉じて無音で動かし始める — [`settle_realtime`])。出力が開けなければ `Err` (人が読む理由)。入力だけ
-/// 開けなかったときは出力だけで開き、理由を `fallback_reason` に入れる。
+/// 設定の OS 標準のデバイスを開く (まだ鳴らさない — 門を閉じて無音で動かし始める。[`settle_realtime`])。出力が
+/// 開けなければ `Err` (人が読む理由)。入力だけ開けなかったときは出力だけで開き、理由を `fallback_reason` に入れる。
 pub fn open(config: &AudioDeviceConfig, ctx: &OpenCtx) -> Result<(SystemDevice, AudioDeviceInfo), String> {
     let host = enumerate::system_host();
     let device = match &config.system_output {
@@ -115,7 +111,6 @@ pub fn open(config: &AudioDeviceConfig, ctx: &OpenCtx) -> Result<(SystemDevice, 
     let stream_config = with_buffer_size(supported.config(), frames);
     let output = for_each_format!(supported.sample_format(), build_output(&device, stream_config, side, &observed))
         .map_err(|e| format!("出力デバイス「{name}」を開けません: {e}"))?;
-    #[cfg(target_os = "linux")]
     settle_realtime(&output, input_stream.as_ref(), &observed, host.id() == cpal::HostId::PipeWire)
         .map_err(|e| format!("出力デバイス「{name}」を動かせません: {e}"))?;
 
@@ -124,7 +119,7 @@ pub fn open(config: &AudioDeviceConfig, ctx: &OpenCtx) -> Result<(SystemDevice, 
         output_name: name,
         input_name: input_info.as_ref().map(|i| i.name.clone()),
         sample_rate,
-        // 選んでいなければ WASAPI 共有の既定の周期 (10 ms) を仮に置く。動き出したら実際の値に直す (`poll`)。
+        // 選んでいなければ 10 ms を仮に置く。動き出したら実際の値に直す (`poll`)。
         buffer_frames: frames.unwrap_or(sample_rate / 100),
         buffer_sizes,
         output_channels: plain_channels(channels),
@@ -135,7 +130,7 @@ pub fn open(config: &AudioDeviceConfig, ctx: &OpenCtx) -> Result<(SystemDevice, 
         ..Default::default()
     };
     let device = SystemDevice {
-        output,
+        _output: output,
         input: input_stream,
         observed,
         lost_reported: false,
@@ -144,26 +139,9 @@ pub fn open(config: &AudioDeviceConfig, ctx: &OpenCtx) -> Result<(SystemDevice, 
 }
 
 impl SystemDevice {
-    /// コールバックを動かす / 止める (アイドル park と終了)。止め方は OS で違う (module doc)。
-    pub fn set_running(&mut self, run: bool) -> Result<(), String> {
-        #[cfg(target_os = "linux")]
-        {
-            self.observed.gated.store(!run, Ordering::Release);
-            Ok(())
-        }
-        #[cfg(not(target_os = "linux"))]
-        // cpal の WASAPI では play / pause は run thread への要求を積むだけ (失敗は error callback へ)。
-        if run {
-            if let Some(input) = &self.input {
-                input.play().map_err(|e| e.to_string())?;
-            }
-            self.output.play().map_err(|e| e.to_string())
-        } else {
-            if let Some(input) = &self.input {
-                input.pause().map_err(|e| e.to_string())?;
-            }
-            self.output.pause().map_err(|e| e.to_string())
-        }
+    /// コールバックを動かす / 止める (アイドル park と終了)。stream は止めず、門を開け閉めする (module doc)。
+    pub fn set_running(&mut self, run: bool) {
+        self.observed.gated.store(!run, Ordering::Release);
     }
 
     /// 動かして見えた大きさを `info` に写す (変わったら [`Change::Info`])。stream が死んでいたら 1 回だけ
@@ -181,7 +159,7 @@ impl SystemDevice {
         if out_buffer == 0 || (self.input.is_some() && in_period == 0) {
             return Change::None;
         }
-        // 出力: 書いた音は endpoint の buffer の後ろに並ぶ。入力: 入力の 1 周期ぶん溜めてから届き、出力の
+        // 出力: 書いた音はデバイスの buffer の後ろに並ぶ。入力: 入力の 1 周期ぶん溜めてから届き、出力の
         // コールバックへ合わせ直す ring でさらに待つ (その待ちの目安 = `cross_slack`)。
         let output_latency = out_buffer;
         let input_latency =
@@ -206,18 +184,14 @@ fn cross_slack(in_period: u32, out_frames: u32) -> usize {
 /// ホストから選べるバッファサイズ (frames、昇順): 2 の冪のうち、デバイスの範囲 (cpal の申告) と engine の 1 回の
 /// 上限 ([`MAX_FRAMES`]) に入るもの。空 = 選べない (`BufferSize::Default` で開く)。
 ///
-/// Linux だけ。PipeWire の host は `BufferSize::Fixed(n)` を stream の `node.latency = n/rate` にし (graph の quantum は
+/// PipeWire の host は `BufferSize::Fixed(n)` を stream の `node.latency = n/rate` にし (graph の quantum は
 /// 全 client の要求の最小)、範囲は server の `clock.min-quantum`..`clock.max-quantum` (cpal 0.18.2
 /// `host/pipewire/device.rs` の `build_stream_properties` / `build_output_stream_raw`)。範囲がまだ届いていなければ
-/// max = 0 で、ここでは空になる。ALSA の host は period の大きさにする。Windows の WASAPI 共有モードは周期を OS が
-/// 決めるので選ばない。
+/// max = 0 で、ここでは空になる。ALSA の host は period の大きさにする。
 fn buffer_choices(range: &cpal::SupportedBufferSize) -> Vec<u32> {
     let cpal::SupportedBufferSize::Range { min, max } = *range else {
         return Vec::new();
     };
-    if !cfg!(target_os = "linux") {
-        return Vec::new();
-    }
     let max = max.min(MAX_FRAMES as u32);
     (4..=MAX_FRAMES.ilog2()).map(|exp| 1u32 << exp).filter(|f| (min..=max).contains(f)).collect()
 }
@@ -283,7 +257,6 @@ const RT_OUTPUT: u8 = 1;
 const RT_INPUT: u8 = 2;
 /// [`Observed::rt_pending`] の bit: RT 昇格を最初のコールバックの後で頼む host (PipeWire)。立っていなければ、最初の
 /// コールバックの時点で結果が出ている (ALSA はコールバックのスレッドの頭で頼む。頼まない PCM もある)。
-#[cfg(target_os = "linux")]
 const RT_DEFERRED: u8 = 4;
 
 /// stream の error callback (RT から呼ばれる)。デバイスが抜かれた / 形式が変わったときは stream が止まるので印を
@@ -307,17 +280,15 @@ fn on_stream_error(
 }
 
 /// [`settle_realtime`] が RT 昇格の結果を待つ上限 (普通は最初のコールバック + rtkit との往復 = 数十 ms)。
-#[cfg(target_os = "linux")]
 const RT_SETTLE_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// Linux: stream を門を閉じたまま (= 無音で) 動かし、コールバックのスレッドの RT 昇格の結果が出るまで待つ。
+/// stream を門を閉じたまま (= 無音で) 動かし、コールバックのスレッドの RT 昇格の結果が出るまで待つ。
 /// `deferred` = 昇格を最初のコールバックの後で頼む host か ([`RT_DEFERRED`])。
 ///
 /// コールバックのスレッドの昇格は cpal が rtkit に頼む。rtkit の枠は worker と取り合い (`common::rt_thread` の
 /// module doc) で、先に頼んだ者が取る。ここで待たずに戻ると、この後に作られる worker が枠を使い切り、コールバックの
 /// スレッドだけが断られる (2026-12-12 に PipeWire の host で確認)。worker が作られるのは device を開いた後
 /// (daw_gui の `OpenWorkerPool` は handshake の後) なので、待てばコールバックが先になる。
-#[cfg(target_os = "linux")]
 fn settle_realtime(
     output: &cpal::Stream,
     input: Option<&cpal::Stream>,
@@ -340,9 +311,8 @@ fn settle_realtime(
     Ok(())
 }
 
-/// Linux: [`settle_realtime`] が待っている間、このコールバックのスレッドの RT 昇格の結果が出たら `bit` を下ろす。
+/// [`settle_realtime`] が待っている間、このコールバックのスレッドの RT 昇格の結果が出たら `bit` を下ろす。
 /// RT から呼ぶ (待っていない間は atomic の load 1 回)。
-#[cfg(target_os = "linux")]
 fn note_realtime(observed: &Observed, bit: u8) {
     let pending = observed.rt_pending.load(Ordering::Acquire);
     if pending & bit != 0
@@ -390,10 +360,9 @@ struct OutputSide {
 impl OutputSide {
     /// 出力のコールバックの本体。RT: 確保・ロック・I/O をしない。
     fn fill<T: SizedSample + FromSample<f32>>(&mut self, data: &mut [T]) {
-        #[cfg(target_os = "linux")]
         note_realtime(&self.observed, RT_OUTPUT);
         if self.observed.gated.load(Ordering::Acquire) {
-            // Linux のアイドル park (module doc): engine を呼ばない。
+            // アイドル park (module doc): engine を呼ばない。
             data.fill(T::EQUILIBRIUM);
             return;
         }
@@ -522,10 +491,9 @@ impl InputSide {
     where
         f32: FromSample<T>,
     {
-        #[cfg(target_os = "linux")]
         note_realtime(&self.observed, RT_INPUT);
         if self.observed.gated.load(Ordering::Acquire) {
-            // Linux のアイドル park (module doc): 出力のコールバックも engine を呼ばないので、入力は捨てる。
+            // アイドル park (module doc): 出力のコールバックも engine を呼ばないので、入力は捨てる。
             return;
         }
         let ch = self.channels;

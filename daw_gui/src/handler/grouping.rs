@@ -307,9 +307,8 @@ impl AppData {
         // chain の Box<Plugin> を drop すると `plugin_shmems.remove(&pid)`
         // で `ProcessDataHandle` も drop され、 OS が shmem mapping を
         // unmap する。 audio worker thread がその直後に `pd.prepare()`
-        // で unmapped memory を読むと **access violation で worker が
-        // silently terminate** し、 master の `WaitForSingleObject(all_done,
-        // INFINITE)` が永久 wait → 18 秒 audio thread 完全停止。
+        // で unmapped memory を読むと **SIGSEGV で daw_audio が
+        // 落ちる**。
         //
         // 対策: teardown を plugin_host に送る **前に** daw_audio に
         // 直接 ClosePluginShmem を送って `plugin_refs` から stale entry を

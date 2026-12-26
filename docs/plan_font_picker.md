@@ -5,20 +5,20 @@ grill-me（2026-06-10）。
 
 ## 現状 (2026-06-10)
 
-- `TextEvent.font_family: String`（[model.rs:2521-2562](F:/dev/daw_01/common/src/model.rs)）。
+- `TextEvent.font_family: String`（[model.rs:2521-2562](../common/src/model.rs)）。
   `""` = renderer default（`HackGen Console NF`、gui_01
-  [glyph.rs:23](F:/dev/gui_01/crates/renderer/src/pipelines/glyph.rs)）。
+  [glyph.rs:23](../ui/crates/renderer/src/pipelines/glyph.rs)）。
 - inspector の Font 欄は **plain text_input**（手入力）
-  （[track_inspector.rs:1227-1251](F:/dev/daw_01/daw_gui/src/view/track_inspector.rs)）。
+  （[track_inspector.rs:1227-1251](../daw_gui/src/view/track_inspector.rs)）。
   `ClipTextFontFamilyEditChanged` / `CommitClipTextFontFamilyEdit`、commit は全選択 clip に broadcast
-  （[app.rs:11334-11345](F:/dev/daw_01/daw_gui/src/app.rs)）。
+  （[app.rs:11334-11345](../daw_gui/src/app.rs)）。
 - renderer は glyphon（cosmic-text）。`font_family` は `Attrs::family(Family::Name(...))` で渡る
-  （[glyph.rs:181](F:/dev/gui_01/crates/renderer/src/pipelines/glyph.rs)）。
+  （[glyph.rs:181](../ui/crates/renderer/src/pipelines/glyph.rs)）。
   **`FontSystem` / fontdb は `GlyphPipeline` 内に private**
-  （[glyph.rs:61](F:/dev/gui_01/crates/renderer/src/pipelines/glyph.rs)）。
+  （[glyph.rs:61](../ui/crates/renderer/src/pipelines/glyph.rs)）。
   → **インストール済みフォントを列挙する public API が無い**（= gui_01 依存の核）。
 - プラグインピッカーは検索付きモーダル + `list_view`
-  （[plugin_picker.rs](F:/dev/daw_01/daw_gui/src/view/plugin_picker.rs)）。これを template に。
+  （[plugin_picker.rs](../daw_gui/src/view/plugin_picker.rs)）。これを template に。
 
 ## 確定仕様 (grill-me 2026-06-10) — 見える挙動
 

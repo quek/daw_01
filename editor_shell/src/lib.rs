@@ -1,4 +1,4 @@
-//! プラグインエディタの入れ子 compositor (Linux の Wayland ネイティブ化、設計正本は docs/plan_wayland_native.md)。
+//! プラグインエディタの入れ子 compositor (設計正本は docs/plan_wayland_native.md)。
 //!
 //! daw_plugin_host の中で、私設の rootless Xwayland (:N) と smithay の X11Wm を抱え、:N 上の X の toplevel を
 //! session の compositor (接続 B) の xdg_toplevel / xdg_popup として出す。プラグインは `DISPLAY=:N` に
@@ -11,7 +11,6 @@
 //! 1. スレッドが main 1 本しか無いうちに [`prepare`] (接続 B → 入れ子の Display → Xwayland の spawn)。
 //! 2. 呼び出し側が `DISPLAY=:N` を設定する ([`Prepared::display_number`])。
 //! 3. [`Prepared::spawn`] で wl-shell のスレッドを起こす。[`ShellEvent::Ready`] が来るまで :N に触らない。
-#![cfg(target_os = "linux")]
 
 mod constraints;
 mod dmabuf;

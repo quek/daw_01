@@ -124,7 +124,7 @@ pub enum ChordToolEvent {
     /// 「コードを抽出…」)。MIDI クリップは無視する (MIDI は `ExtractFromClips`)。
     DetectAudioClips { clips: Vec<(u32, u32)>, place: bool },
     /// MIDI ファイル `path` のノートからコードを検出し、拍 `at` を tick 0 として帯に置く
-    /// (エクスプローラから帯へのドロップ)。
+    /// (ファイルマネージャから帯へのドロップ)。
     ImportMidiFile { path: std::path::PathBuf, at: f64 },
     /// クリップ `clips` からコードを抽出して帯に置く: MIDI はノートから (`ExtractFromClips`、窓は検出の設定)、
     /// オーディオは音源から (`DetectAudioClips { place: true }`)。種類の混ざったドロップもこれ 1 つで撃てる。

@@ -331,10 +331,10 @@ fn rerecord_golden() {
     std::fs::write(&path, out).expect("golden を書けない");
 }
 
-/// 相対の項は OS の libm の差を吸う幅。`expf` / `logf` / `powf` は Windows (MSVC の CRT) と Linux (glibc) で最下位
-/// bit が違い、Comp の帰還で増幅される: golden (Windows で記録) と Linux の差は Comp を含むシナリオ
-/// (`strip_full/comp_eq_on` / `master_full`) だけで最大 6.7e-5·|ref| (0.0006 dB)、EQ だけのシナリオは bit 一致
-/// (2026-12 に glibc 2.44 で実測)。その 3 倍。アルゴリズムを変えたときの差はこれより桁で大きい。
+/// 相対の項は libm の差を吸う幅。`expf` / `logf` / `powf` は libm の実装で最下位 bit が違い、Comp の帰還で増幅される:
+/// golden (glibc とは別の libm で記録) と glibc の差は Comp を含むシナリオ (`strip_full/comp_eq_on` / `master_full`)
+/// だけで最大 6.7e-5·|ref| (0.0006 dB)、EQ だけのシナリオは bit 一致 (2026-12 に glibc 2.44 で実測)。その 3 倍。
+/// アルゴリズムを変えたときの差はこれより桁で大きい。
 fn within(got: f64, want: f64) -> bool {
     (got - want).abs() <= 1e-6 + 2e-4 * want.abs()
 }

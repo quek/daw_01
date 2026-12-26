@@ -288,7 +288,7 @@ impl AppData {
         let next = match (modifier, cell) {
             (SelectModifier::RangeFromAnchor, _) => {
                 // 範囲の基点: 記録した基点 → 動く前の焦点 → ここ、の順で、いまの並び (`pane`) に行があるもの
-                // (Explorer の Shift+click / Shift+矢印と同じ)。消えた行 (畳んだレーン / 消したトラック) を指す基点を
+                // (ファイルマネージャの Shift+click / Shift+矢印と同じ)。消えた行 (畳んだレーン / 消したトラック) を指す基点を
                 // 握ったままだと、Shift が素の選択と同じになって二度と範囲にならない。
                 let seeds = [self.cur.selection.launcher_cell_anchor, self.launcher_focus(), Some(at)];
                 let found = seeds.into_iter().flatten().find_map(|a| Some((a, self.launcher_range(pane, a, at)?)));

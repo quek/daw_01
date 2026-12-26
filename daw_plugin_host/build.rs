@@ -1,13 +1,10 @@
-//! Linux のリンクの設定 (目標が Linux 以外では何もしない):
+//! リンクの設定:
 //!
 //! - LV2 のホスト (`src/lv2/`) が使う lilv (`lilv-0`) を pkg-config で引く (開発環境は flake.nix が lilv を渡す)。
 //! - **libstdc++ を exe の NEEDED に入れる** (このホストは C++ を 1 行も使わないのに)。理由は [`link_libstdcxx`]。
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") {
-        return;
-    }
     // 0.24: lilv_state_* / lilv_world_load_* の現在の形 (このホストが使う API) が揃った版。
     if let Err(e) = pkg_config::Config::new().atleast_version("0.24").probe("lilv-0") {
         panic!("lilv-0 (>= 0.24) が見つからない — `nix develop` の中でビルドする (flake.nix が lilv を渡す): {e}");
@@ -17,7 +14,7 @@ fn main() {
 
 /// exe に libstdc++.so.6 をリンクし、プロセスの global scope に置く (`--no-as-needed`: 参照が無くても落とさせない)。
 ///
-/// Linux のプラグインは C++ で書かれたホスト (REAPER / Bitwig / Ardour) の中で試されていて、そこでは
+/// プラグインは C++ で書かれたホスト (REAPER / Bitwig / Ardour) の中で試されていて、そこでは
 /// libstdc++.so.6 が最初から global scope にある。libstdc++ を静的に内蔵して公開している DSO (VCV Rack の
 /// `libRack.so`) は、そのとき内蔵の側ではなくホストの libstdc++ に丸ごと束縛されて、1 本だけが使われる。
 ///

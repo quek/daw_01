@@ -166,7 +166,7 @@ worker_bridge.rs / plugin_ref.rs を既に含む。新ファイルを切らな�
 
 | 今 | 後 |
 |---|---|
-| `SharedState` + `EngineShared` (1 つ) | **`DeviceShared`** (1 つ): `panic_declick`, `panic_release`, `app_active`, `idle_silent_samples`, `park_requested`, `worker`, `sampler`, `export_running`, `export_cancel`, `live_rendering`, `last_buffer_frames`, `mmcss_*`, **`scope_project: AtomicU64`** |
+| `SharedState` + `EngineShared` (1 つ) | **`DeviceShared`** (1 つ): `panic_declick`, `panic_release`, `app_active`, `idle_silent_samples`, `park_requested`, `worker`, `sampler`, `export_running`, `export_cancel`, `live_rendering`, `last_buffer_frames`, **`scope_project: AtomicU64`** |
 | | **`ProjectShared`** (project ごと、`Arc`): `key`, `song: ArcSwapOption<Song>`, `playback`, `loop_region`, `playhead`, `pending_seek`, `recording_lanes`, `metronome_enabled`, `plugin_refs: ArcSwap<PluginRefs>`, `preview_sequence`, `audio_clip_renderer`, `schedule_generation`, `last_published_generation`, `project_dir`, `preroll_total/remaining`, `recording_requested`, `master_gain`, `device_latencies`, `delivered_engines_per_track`, `loaded_project_id` (同じ slot で Song::project_id が変わった = Untitled タブへ Open した、の検出), stretch pool ring 対, bundle ring 対 (forward / recycle), `sc_listen_device` / `device_scope_watch` (聴き方・見方の状態。[plan_rack_native_devices.md](plan_rack_native_devices.md) §8.7 / §11.2) |
 | `LocalState` (1 つ) | **`DeviceRt`**: `master_l/r` (デバイス最終ミックス), `projects: Vec<Box<ProjectRt>>` (**capacity = MAX_PROJECTS を事前確保**、push/swap_remove は再確保しない), `project_rx / project_recycle_tx` (rtrb、`ProjectDelivery::{Open(Box<ProjectRt>), Close(ProjectKey)}`), `worker`, `sampler`, `sampler_rt`, `frames_rendered`, `scope_headers` (device scope の見出し表), `cmd_rx`, `shared: Arc<DeviceShared>` |
 | | **`ProjectRt`**: `key`, `shared: Arc<ProjectShared>`, `telemetry: usize` (AudioBridge slot index), `scratch: Vec<TrackScratch>` (MAX_TRACKS), `bus_l/r` (この project の master 出力), `master_limiter` (旧 `master_strip`。組み込み Bus Comp / Tone EQ は schedule の master program へ移った、[plan_rack_native_devices.md](plan_rack_native_devices.md) §8.4.4), `playing`, `playhead_beats`, `last_known_playhead`, `metronome_voice`, `cached_schedule`, `cached_song`, `tempo_map`, `plugin_refs`, `preview_sequence`, `launcher: LauncherRuntime`, `mod_tick`, `follower_cols`, `follower_env_of_slot`, `bundle_rx / bundle_recycle_tx`, `stretch_pool_rx / recycle_tx` |
@@ -260,7 +260,7 @@ worker pool `dispatch_and_wait` は project ごとに直列に呼ぶ (`DispatchS
 - `ReinitAllPlugins { project }` = None なら全 instance、Some なら該当 project だけ。
   `PluginsReinitDone { project }` を echo。
 - `RequestAllStates { project }` → `AllPluginStates { project, entries }` (該当 project だけ)。
-- editor_keys router: `editors: Vec<(DeviceAddr, hwnd)>`、`send_all_keys: HashSet<DeviceAddr>`。
+- editor_keys router: `editors: Vec<(DeviceAddr, 窓の id)>`、`send_all_keys: HashSet<DeviceAddr>`。
   `EditorKey { device: DeviceAddr, chord }`。
 - `HostCallbacks` / `StatusFn` / `HostNotify` の device_id capture は `DeviceAddr` capture へ。
 - metrics slot は token で claim。
@@ -281,7 +281,7 @@ pub struct AppData {
     pub voicevox: VoicevoxState,    // singers / talk_speakers / spawned_engine / launch_attempted / job
     pub ui_prefs: UiPrefs,          // app_config.json 由来 + recent + app_dirs + preview_window_visible
     pub ui_ephemeral: UiEphemeral,  // theme 一覧 / plugin picker / font picker / status / clipboard /
-                                    // dirty_guard 一式 / recovery modal / export dialog flags / hwnd
+                                    // dirty_guard 一式 / recovery modal / export dialog flags / 本体窓の handle
     pub export: ExportState,        // 旧 transport.export_* + ipc.pending_*_bounce/glue/export
                                     // を 1 か所に (エンジンは同時に 1 本しか描かない) + `project: ProjectKey`
     pub activity, shutdown, loudness (→ ProjectState へ), meter_control, theme, sampler,

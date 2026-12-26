@@ -1,9 +1,8 @@
 //! 実物の LV2 (MDA ePiano) を DAW の全経路 (daw_gui → plugin_host の LV2 ホスト → daw_audio → 書き出し) で鳴らす。
 //!
-//! LV2 は Linux でだけ読む。bundle は `nix develop` が `DAW01_TEST_LV2_MDA` で渡す (flake.nix — 自由なソフトなので
+//! bundle は `nix develop` が `DAW01_TEST_LV2_MDA` で渡す (flake.nix — 自由なソフトなので
 //! VST3 の実物の検査と違って `#[ignore]` にせず、いつもの `make test` で回る)。env が無ければ panic する
 //! (黙って通すと何も確かめていないのに緑になる — `real_vst3_support` の module doc)。
-#![cfg(target_os = "linux")]
 
 #[allow(dead_code)]
 mod real_vst3_support;

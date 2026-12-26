@@ -21,10 +21,8 @@ pub struct PortPlan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ControllerPorts {
     pub kind: ControllerKind,
-    /// DAW 用の入力ポートの名前 (= コントローラーの住所)。
-    pub input_name: String,
-    /// 対になる出力ポートの名前。
-    pub output_name: String,
+    /// DAW 用のポートの名前 (= コントローラーの住所)。入力と出力は同じ名前。
+    pub name: String,
 }
 
 /// 同じ名前が並んだら 2 つ目以降に ` (2)` ` (3)` … を付ける (同じ機種を 2 台つないだとき、
@@ -51,9 +49,8 @@ pub fn plan(inputs: &[String], outputs: &[String]) -> PortPlan {
         };
         // 出力が見つからなければ光らせられないので使わないが、ポートは専有したまま (演奏用に出すと、
         // パッドを押すたびに鍵盤として鳴る)。
-        let output_name = kind.daw_output_name(&name);
-        if output_names.contains(&output_name) {
-            plan.controllers.push(ControllerPorts { kind, input_name: name, output_name });
+        if output_names.contains(&name) {
+            plan.controllers.push(ControllerPorts { kind, name });
         }
     }
     plan
@@ -67,46 +64,13 @@ mod tests {
         v.iter().map(|s| (*s).to_string()).collect()
     }
 
-    /// 2026-11-29 に Windows 11 + Novation のドライバーで実機から読んだ名前。
     #[test]
-    fn launchpad_pro_mk3_on_windows_keeps_note_and_din_ports_as_inputs() {
-        let inputs = names(&[
-            "ESI MIDIMATE eX",
-            "MIDIIN2 (ESI MIDIMATE eX)",
-            "LPProMK3 MIDI",
-            "MIDIIN2 (LPProMK3 MIDI)",
-            "MIDIIN3 (LPProMK3 MIDI)",
-        ]);
-        let outputs = names(&[
-            "Microsoft GS Wavetable Synth",
-            "ESI MIDIMATE eX",
-            "MIDIOUT2 (ESI MIDIMATE eX)",
-            "LPProMK3 MIDI",
-            "MIDIOUT2 (LPProMK3 MIDI)",
-            "MIDIOUT3 (LPProMK3 MIDI)",
-        ]);
-        let p = plan(&inputs, &outputs);
-        assert_eq!(
-            p.inputs,
-            ["ESI MIDIMATE eX", "MIDIIN2 (ESI MIDIMATE eX)", "LPProMK3 MIDI", "MIDIIN2 (LPProMK3 MIDI)"]
-        );
-        assert_eq!(
-            p.controllers,
-            [ControllerPorts {
-                kind: ControllerKind::LaunchpadProMk3,
-                input_name: "MIDIIN3 (LPProMK3 MIDI)".into(),
-                output_name: "MIDIOUT3 (LPProMK3 MIDI)".into(),
-            }]
-        );
-    }
-
-    #[test]
-    fn launchpad_pro_mk3_on_macos_pairs_daw_ports_by_name() {
-        let ports = names(&["LPProMK3 MIDI", "LPProMK3 DIN", "LPProMK3 DAW"]);
+    fn launchpad_pro_mk3_keeps_note_and_din_ports_as_inputs() {
+        let ports = names(&["ESI MIDIMATE eX", "LPProMK3 MIDI", "LPProMK3 DIN", "LPProMK3 DAW"]);
         let p = plan(&ports, &ports);
-        assert_eq!(p.inputs, ["LPProMK3 MIDI", "LPProMK3 DIN"]);
+        assert_eq!(p.inputs, ["ESI MIDIMATE eX", "LPProMK3 MIDI", "LPProMK3 DIN"]);
         assert_eq!(p.controllers.len(), 1);
-        assert_eq!(p.controllers[0].output_name, "LPProMK3 DAW");
+        assert_eq!(p.controllers[0].name, "LPProMK3 DAW");
     }
 
     #[test]

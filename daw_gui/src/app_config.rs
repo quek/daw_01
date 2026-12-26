@@ -1,5 +1,5 @@
 //! プロジェクト (Song) 非依存の、 アプリ全体の永続化設定 —
-//! `%LOCALAPPDATA%\daw_01\app_config.json`。 現状は resource monitor の常駐
+//! `~/.local/share/daw_01/app_config.json`。 現状は resource monitor の常駐
 //! 表示 on/off のみ。 `window_state` と同じ load/save 流儀だが、 設定は常に
 //! 有効値が欲しいので load 失敗は `Option` でなく `Default` で吸収する。
 
@@ -220,6 +220,18 @@ impl Default for AppConfig {
     }
 }
 
+/// いまは無いドライバー (`"Asio"`) を選んだまま保存された設定は、音の設定だけを既定に戻して読む (そのデバイス用の
+/// ch やバッファサイズを OS 標準のデバイスに当てない。ほかの設定は残す)。
+fn parse(text: &str) -> serde_json::Result<AppConfig> {
+    let mut json: serde_json::Value = serde_json::from_str(text)?;
+    if json.pointer("/audio_device/driver").is_some_and(|d| d == "Asio")
+        && let Some(root) = json.as_object_mut()
+    {
+        root.remove("audio_device");
+    }
+    serde_json::from_value(json)
+}
+
 /// ファイルが無い / 読めない / parse 失敗なら `Default` を返す (常に有効な設定)。
 ///
 /// 値域を持つ設定はここで必ずクランプする — 手書きや旧バージョンの
@@ -232,7 +244,7 @@ pub fn load(path: impl AsRef<Path>) -> AppConfig {
     if text.trim().is_empty() {
         return AppConfig::default();
     }
-    let mut cfg: AppConfig = serde_json::from_str(&text).unwrap_or_default();
+    let mut cfg = parse(&text).unwrap_or_default();
     cfg.voicevox_chunk_secs = cfg.voicevox_chunk_secs.clamp(
         common::voicevox_phrase::MIN_CHUNK_SECS,
         common::voicevox_phrase::MAX_CHUNK_SECS,
@@ -298,10 +310,9 @@ mod tests {
             virtual_keyboard_velocity: 80,
             render_ahead: false,
             audio_device: common::audio_device::AudioDeviceConfig {
-                driver: common::audio_device::AudioDriverKind::Asio,
-                asio_driver: Some(common::audio_device::AudioDeviceRef {
-                    id: "{00000000-0000-0000-0000-000000000000}".into(),
-                    name: "Some ASIO".into(),
+                system_output: Some(common::audio_device::AudioDeviceRef {
+                    id: "pipewire:some-node".into(),
+                    name: "Some Output".into(),
                 }),
                 buffer_frames: Some(256),
                 ..Default::default()
@@ -356,6 +367,21 @@ mod tests {
         assert_eq!(loaded.virtual_keyboard_velocity, 1);
         std::fs::write(&path, r#"{"virtual_keyboard_base_pitch": 50}"#).unwrap();
         assert_eq!(load(&path).virtual_keyboard_base_pitch, 48, "C 揃えに切り下げる");
+    }
+
+    #[test]
+    fn load_resets_only_the_audio_device_saved_with_a_removed_driver() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("app_config.json");
+        std::fs::write(
+            &path,
+            r#"{"theme": "light", "audio_device": {"driver": "Asio", "asio_driver": {"id": "x", "name": "x"},
+                "output_first_channel": 2, "buffer_frames": 64}}"#,
+        )
+        .unwrap();
+        let loaded = load(&path);
+        assert_eq!(loaded.theme, "light");
+        assert_eq!(loaded.audio_device, common::audio_device::AudioDeviceConfig::default());
     }
 
     /// r.md #158: 手書き / 壊れたインスペクタの幅は範囲に畳み、欠落は既定 (表示・既定幅)。

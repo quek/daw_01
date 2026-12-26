@@ -6,21 +6,21 @@ FIXME #24「プロジェクトロード中などプログレスバーを表示�
 
 ## 現状 (2026-06-10)
 
-- **load** `action_open_path`（[app.rs:5637-5706](F:/dev/daw_01/daw_gui/src/app.rs)）:
-  `project::load`（[project.rs:52-93](F:/dev/daw_01/common/src/project.rs)）→ `self.song` を丸ごと差し替え。
-  `decode_audio_sources_into_cache`（[app.rs:5499-5558](F:/dev/daw_01/daw_gui/src/app.rs)）/
-  `decode_image_sources_into_cache`（[:5567-5635](F:/dev/daw_01/daw_gui/src/app.rs)）を
+- **load** `action_open_path`（[app.rs:5637-5706](../daw_gui/src/app.rs)）:
+  `project::load`（[project.rs:52-93](../common/src/project.rs)）→ `self.song` を丸ごと差し替え。
+  `decode_audio_sources_into_cache`（[app.rs:5499-5558](../daw_gui/src/app.rs)）/
+  `decode_image_sources_into_cache`（[:5567-5635](../daw_gui/src/app.rs)）を
   **GUI スレッドで同期実行 → UI が固まる**。plugin 復元は async IPC
   （`restore_plugin_from_song` :5652）。daw_audio は `LoadSong` IPC で自前に schedule compile
-  （[daw_audio/src/main.rs:141-162](F:/dev/daw_01/daw_audio/src/main.rs)）。
-- **save** `begin_save`（[app.rs:6341](F:/dev/daw_01/daw_gui/src/app.rs)）:
+  （[daw_audio/src/main.rs:141-162](../daw_audio/src/main.rs)）。
+- **save** `begin_save`（[app.rs:6341](../daw_gui/src/app.rs)）:
   plugin あれば `RequestAllStates` → states 到着で `apply_plugin_states`
-  （[:6273-6322](F:/dev/daw_01/daw_gui/src/app.rs)、track id + slot index で対応・tolerant）
+  （[:6273-6322](../daw_gui/src/app.rs)、track id + slot index で対応・tolerant）
   → `save_after_states` → `save_to` → `project::save(&self.song)`
-  （[:6397](F:/dev/daw_01/daw_gui/src/app.rs)、**生 song を完了時に直列化**）。
+  （[:6397](../daw_gui/src/app.rs)、**生 song を完了時に直列化**）。
   全工程が GUI スレッド単一なので race は無いが、states 待ちの間に **plugin を並べ替え**ると
   state を別スロットに誤適用しうる窓がある（普通の編集は安全）。
-- **rescan** `begin_rescan`（[app.rs:14227-14266](F:/dev/daw_01/daw_gui/src/app.rs)）:
+- **rescan** `begin_rescan`（[app.rs:14227-14266](../daw_gui/src/app.rs)）:
   既に background thread、`is_rescanning` フラグのみで進捗 UI 無し。
 - 既存進捗 UI: `export_overlay.rs`（`export_progress: Option<(u64,u64)>`、background thread から
   `AppEvent::ExportProgress` を `EventLoopProxy` で送る）。modal widget は gui_01
@@ -54,7 +54,7 @@ FIXME #24「プロジェクトロード中などプログレスバーを表示�
 - **save snapshot-at-invoke**: `begin_save` で `self.song.clone()` を snapshot 化し、
   `PendingStateRequest::Save { path, snapshot }` に持たせる。`apply_plugin_states` を snapshot に適用、
   `save_to(snapshot)`。書き出し成功で baseline = snapshot、`is_dirty` 再計算。
-- **rescan 進捗**: `scan_system`（[plugin_db.rs](F:/dev/daw_01/common/src/plugin_db.rs)）に
+- **rescan 進捗**: `scan_system`（[plugin_db.rs](../common/src/plugin_db.rs)）に
   discovered / processed 件数の callback を足し、`EventLoopProxy` で `AppEvent::RescanProgress`。
   VST3 note-effect の out-of-process probe（[plan_unified_plugin_picker.md](plan_unified_plugin_picker.md)）も
   この rescan 経路に乗る（probe ぶん scan が伸びるので進捗表示の意義が増す）。

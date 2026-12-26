@@ -8,9 +8,7 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 
-# 改行 / 復帰。**一時ファイルを使わずすべて shell 変数に持つ**ので、区切り文字を先に定義する
-# (mktemp が作る `/tmp/...` は MSYS2 bash (make 経由) と Git の coreutils で **別のルートに
-# 解決される**ため、書いた側と読む側がずれて中身が空に見えた。2026-08-22 実測)。
+# 改行 / 復帰。検査の結果は一時ファイルを使わずすべて shell 変数に持つので、区切り文字を先に定義する。
 NL='
 '
 # baseline の行末 CR を落とすのに使う。**この trim が効かないと CRLF の baseline から
@@ -24,14 +22,13 @@ if [ "${#CR}" -ne 1 ] || [ "${_cr_probe%$CR}" != "x" ]; then
     exit 1
 fi
 
-# scripts/loc_budget.py を起動する python。Makefile:6 の PYTHON は **make 変数**なので、
+# scripts/loc_budget.py を起動する python。Makefile 冒頭の PYTHON は **make 変数**なので、
 # make 経由でも直接起動でも効くよう、環境変数 PYTHON を優先しつつ自前でも探す。
 # **見つからなければ落とす** — 検査だけ黙って消えるのは、このファイルが一番警戒している
 # false green (「緑だが検査が効いていない」) そのもの。
 # なお strip_comments も loc_budget.py に依存するので、python が無い / 壊れていると
 # **checks 1-15 が全部止まる**。これは意図的 (cargo-deny と同じ扱い)。
 PY="${PYTHON:-}"
-[ -n "$PY" ] || PY="$(command -v python 2>/dev/null || true)"
 [ -n "$PY" ] || PY="$(command -v python3 2>/dev/null || true)"
 if [ -z "$PY" ]; then
     printf 'arch-lint: [SELF-BROKEN] python が見つかりません。arch-lint を実行できません。\n' >&2
@@ -66,21 +63,15 @@ list_empty_dirs() {
 
 rs_dirs="common/src daw_gui/src daw_audio/src daw_plugin_host/src editor_shell/src editor_wire/src ui/crates"
 
-# --- 正規表現にバックスラッシュを使わない (2026-08-22 発覚の偽グリーン対策) ---
-# MSYS2 の make は `/usr/bin/bash` を **MSYS2 側の bash** に解決する (実測:
-# make 経由 5.2.37(2) / 素のシェル 5.2.37(1) = Git for Windows 版)。その bash から
-# **別ランタイムの** Git の grep を起動すると argv のバックスラッシュが落ちる。実測:
-#     素のシェル : argv[2]=[HashMap<\(u32,\s*u32\)]
-#     make 経由  : argv[2]=[HashMap<(u32,s*u32)]
-# 結果 `\( \s \b \[` を含むパターンが全部別物になり、当時 8 チェック中 6 つが無言で
-# 無効化され (現在は 15 チェック)、違反 7 行を抱えたまま「OK (違反なし)」を出していた。
-# **シェル経由でも壊れない表記**
-# (POSIX ブラケット式 `[(]` `[)]` `[[]` `[]]` `[[:space:]]`、単語境界は grep -w) だけを使い、
-# 下の canary で毎回「検査器が実際に効いているか」を確かめる。
-
+# --- 検査パターン ---
 # 検査パターンは **1 箇所で定義**して canary と本体で同じものを使う。別々に書くと
 # 「canary は通るが本体は壊れている」が成立してしまい、canary が証明にならない。
-INFINITE_RE='WaitForSingleObject[(][^,]*,[[:space:]]*INFINITE'
+# 書き方は POSIX ブラケット式 (`[(]` `[)]` `[[]` `[]]` `[[:space:]]`) と単語境界の grep -w に揃え、
+# バックスラッシュを使わない (shell / awk / printf の引用の段ごとに解釈が変わり、黙って別のパターンになる)。
+# 下の canary で毎回「検査器が実際に効いているか」を確かめる。
+#
+# check 1 (RT-INFINITE): 期限の無い待ちは `common::os_event` の `wait_forever()` だけが持つ。
+INFINITE_RE='[.]wait_forever[(][)]'
 # check 15 (RT-ARCSWAP-LOAD): 引数なしの `.load()` / `.load_full()` = ArcSwap の読み出し。Atomic の
 # `.load(Ordering::…)` は引数を持つので当たらない。
 ARCSWAP_LOAD_RE='[.]load(_full)?[(][)]'
@@ -119,7 +110,7 @@ EOF
 # (= 守ろうとしているものを壊す)。
 # Vec / Option の生タプルは対象外 (寸法と区別不能)。 map/set のキーなら偽陽性ゼロ。
 # 折り返し (`HashMap<` で改行 → 次行が `(u32, u32),`) も拾うので awk。
-# バックスラッシュは使わない (make 経由で argv から落ちる、上の節)。
+# バックスラッシュは使わない (上の節)。
 POSKEY_AWK='
 FNR == 1 { prev = "" }
 {
@@ -141,7 +132,8 @@ strip_allowed() { grep -v "arch-lint: allow-$1"; }
 canary_ok=1
 # (1) 肯定側 — 検査が実際に違反を捕まえること。絞り込みが「常に何も検出しない」へ
 #     退化したらここで落ちる。
-printf 'WaitForSingleObject(h, INFINITE);\n' | grep -qE "$INFINITE_RE" || canary_ok=0
+printf 'let _ = wake.wait_forever();\n' | grep -qE "$INFINITE_RE" || canary_ok=0
+printf 'let r = done.wait(DISPATCH_TIMEOUT_MS);\n' | grep -qE "$INFINITE_RE" && canary_ok=0
 # POSITIONAL-KEY: 1 行 / HashSet / 折り返した 3 つ組 のいずれも拾うこと。
 printf 'x: HashMap<(u32, u32), SlotInfo>,\n' | awk "$POSKEY_AWK" | grep -q . || canary_ok=0
 printf 'x: HashSet<(u32,u32)>,\n'            | awk "$POSKEY_AWK" | grep -q . || canary_ok=0
@@ -168,7 +160,7 @@ printf 'use MainToChild;\n' | grep -qwE "$PROTOCOL_RE" || canary_ok=0
 # doc comment 中の言及は数えないこと (撤去の経緯説明が common/src に 40 行残っている)
 printf '/// 旧 #[serde(untagged)] は撤去済み\n' | grep -qE "$UNTAGGED_RE" && canary_ok=0
 # (2) 否定側 — 除外マーカーが実際に効くこと。効かなければ正当な箇所を毎回報告し続ける。
-printf 'WaitForSingleObject(h, INFINITE); // arch-lint: allow-infinite\n' \
+printf 'let _ = wake.wait_forever(); // arch-lint: allow-infinite\n' \
     | grep -E "$INFINITE_RE" | strip_allowed infinite | grep -q . && canary_ok=0
 printf 'p: HashMap<(u32, u32), SizePool>, // arch-lint: allow-positional-key\n' \
     | awk "$POSKEY_AWK" | strip_allowed positional-key | grep -q . && canary_ok=0
@@ -249,14 +241,6 @@ if ! _st="$("$PY" scripts/loc_budget.py --self-test 2>&1)"; then
     exit 1
 fi
 
-# 上の canary はバックスラッシュを使わないので、argv 破壊そのものは検出できない。
-# 「この環境ではバックスラッシュが落ちる」を名指しで検出して、パターンを足す人に見せる。
-if ! printf 'a(b\n' | grep -qE 'a\(b' 2>/dev/null; then
-    printf 'arch-lint: [NOTE] この環境では正規表現のバックスラッシュが argv で落ちます\n'
-    printf '  (MSYS2 make -> MSYS2 bash -> Git の grep のクロスランタイム起動)。\n'
-    printf '  パターンにバックスラッシュを使わないこと。現在の全パターンは対応済みです。\n'
-fi
-
 # ---------------------------------------------------------------- ratchet 機構
 # **「OK」は「違反ゼロ、または baseline に記録済みのものだけ」を意味する。**
 #
@@ -280,7 +264,7 @@ fi
 #   baseline の 1 行          … 既知の負債。直す予定があり、理由と落とし所を書く。
 # 区別しないと、負債が「正当」として永久に隠れる。
 BASELINE=scripts/arch_lint_baseline.txt
-# **一時ファイルを使わない** (区切り文字 NL / CR は冒頭で定義済み。理由もそこに書いてある)。
+# **一時ファイルを使わない** (区切り文字 NL / CR は冒頭で定義済み)。
 HITS=""
 HEADS=""
 BASEKEYS=""
@@ -294,9 +278,7 @@ NEW=""
 #                       ベクトル。baseline の第 3 field を **ハッシュではなく天井**として
 #                       読み、成分ごとに比較して 1 つでも超えたら新規違反。
 #
-# 区切りは **半角スペース 1 個**、分解は **パラメータ展開だけ**で行う。タブ区切り +
-# `IFS=$(printf '\t')` + `cut -f` でも書けるが、make 経由だと外部コマンドへ渡る引数が
-# 壊れて分解が崩れ、fingerprint が環境によって変わった (2026-08-22 実測)。
+# 区切りは **半角スペース 1 個**、分解は **パラメータ展開だけ**で行う (外部コマンドを起こさない)。
 # CHECK と mode に空白は入らないので、これで曖昧さなく分解できる。
 record() {
     [ -n "$4" ] || return 0
@@ -332,8 +314,7 @@ contains() {
 
 # baseline_ceiling <CHECK> <key> — budget 行の天井 (整数ベクトル) を **グローバル CEIL** に
 # 入れる。無ければ空。**stdout に出して `$(...)` で受けない** — command substitution は
-# 1 回ごとに subshell を fork し、Windows では 1 件あたり数十 ms かかる。budget 行は今日
-# 164 件あるので、それだけで arch-lint が数秒遅くなる (実測 11.4s → 9.6s)。
+# 1 回ごとに subshell を fork するので、budget 行の数だけ遅くなる。
 # here-doc を while の入力に与える形は subshell を作らないので、代入は呼び出し元に残る。
 CEIL=""
 baseline_ceiling() {
@@ -576,7 +557,7 @@ fi
 #    正当な待ち (worker の idle wake 等、RT deadline を握らないもの) は同一行に
 #    「arch-lint: allow-infinite」コメントを付けて明示する。
 hits=$(grep -rnE "$INFINITE_RE" \
-    daw_audio/src common/src/plugin_ref.rs daw_plugin_host/src 2>/dev/null \
+    daw_audio/src common/src/plugin_ref.rs common/src/worker_bridge.rs daw_plugin_host/src 2>/dev/null \
     | strip_allowed infinite | strip_comments || true)
 record RT-INFINITE grep "RT 境界に無限待ち。有界 dispatch + quarantine (DISPATCH_TIMEOUT_MS) が不変条件:" "$hits"
 
@@ -611,8 +592,7 @@ record BLOB-IN-PROTOCOL grep "protocol.rs に bulk 型。blob は専用 message 
 #      物理行 (wc -l) で測っていた頃は「テストを厚くすると分割を迫られる /
 #      doc を書くと分割を迫られる」逆インセンティブになっていて、実際に tests を別ファイルへ
 #      移すだけの commit が 2 件生えた (eefdea1 / 720e2c1)。r.md #76。
-#      **パターンを shell に持たせない** — 冒頭に書いた argv バックスラッシュ消失の
-#      地雷原に戻らないため。ここは python の stdout を読むだけ。
+#      **パターンを shell に持たせない** (行分類と同じ SSoT)。ここは python の stdout を読むだけ。
 _budget_rc=0
 budget_out="$("$PY" scripts/loc_budget.py --check 2>&1)" || _budget_rc=$?
 if [ "$_budget_rc" -ne 0 ]; then
@@ -689,13 +669,13 @@ record UI-DOMAIN grep "daw-ui core に DAW ドメイン/mirror 機構が残存 (
 # 13. 追跡外の空ディレクトリ (r.md #81)。**git では原理的に検出できない** —
 #     git はディレクトリを追跡しないので、ファイルを 1 つも含まないディレクトリは
 #     `??` にも `!!` にも出ず、check-ignore も「どのルールにも当たらない」を返すだけ。
-#     実際 `NVIDIA Corporation/umdlogs` (GPU ドライバが %ProgramData% を解決できず cwd に
-#     作る) と `daw_guitestsfixtures` (shell が backslash を落とした跡) が main + worktree の
-#     9 箇所に何か月も溜まっていて、誰も気付けなかった。
+#     実際、プロセスが cwd に作ったログ置き場 (`NVIDIA Corporation/umdlogs`) と、パスの組み立てを
+#     誤ってできた `daw_guitestsfixtures` が main + worktree の 9 箇所に何か月も溜まっていて、
+#     誰も気付けなかった。
 #     **.gitignore に足すのは禁止** — もともと出力に出ていないので症状は消えず、
 #     原因が残ったまま「無害な既知のゴミ」に格上げされるだけ。
 #     mode は firstfield (hits が path だけ)。列挙と自己検証は empty_dirs.py が持つ
-#     (パターンを shell に書かない = 上の backslash 節の方針)。
+#     (パターンを shell に書かない)。
 hits=$(list_empty_dirs || true)
 record EMPTY-DIR firstfield "追跡外の空ディレクトリ (git では見えない。原因を直して削除する。.gitignore に足さない):" "$hits"
 

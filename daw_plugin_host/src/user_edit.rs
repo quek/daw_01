@@ -32,16 +32,16 @@ use std::time::{Duration, Instant};
 const INPUT_WINDOW: Duration = Duration::from_secs(2);
 
 /// 最後のマウス入力 / キー入力の時刻 ([`next_stamp`] の値。`0` = 無い)。書くのは plugin-main の
-/// message hook (`editor_keys`)、読むのは報告の callback (plugin-main / RT worker)。
+/// event の処理 (`editor_window`)、読むのは報告の callback (plugin-main / RT worker)。
 static LAST_MOUSE_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_KEY_MS: AtomicU64 = AtomicU64::new(0);
 
-/// 最後に記録したキー: 仮想キーコード + 1 (`0` = 無い / 取り消した) と、それを記録する前の [`LAST_KEY_MS`]。
-/// [`retract_key_input`] が「そのキーの分だけ」戻すのに使う。読み書きは plugin-main の message hook だけ。
-static LAST_KEY_VK: AtomicU64 = AtomicU64::new(0);
+/// 最後に記録したキー: keycode + 1 (`0` = 無い / 取り消した) と、それを記録する前の [`LAST_KEY_MS`]。
+/// [`retract_key_input`] が「そのキーの分だけ」戻すのに使う。読み書きは plugin-main の event の処理だけ。
+static LAST_KEY_CODE: AtomicU64 = AtomicU64::new(0);
 static KEY_MS_BEFORE_LAST: AtomicU64 = AtomicU64::new(0);
 
-/// plugin が使わなかったキーが戻ってくるまでの時間の上限 (同じ pump の中か、次の message)。これより前に
+/// plugin へ渡さなかったと分かるまでの時間の上限 (同じ pump の中か、次の event)。これより前に
 /// 記録したキーは、同じキーでも別の押下なので取り消さない。
 const KEY_BOUNCE_WINDOW_MS: u64 = 500;
 
@@ -76,29 +76,28 @@ pub fn note_mouse_input() {
     LAST_MOUSE_MS.store(next_stamp(), Ordering::Relaxed);
 }
 
-/// キー `vk` (仮想キーコード) の押下が plugin へ渡った。
-pub fn note_key_input(vk: usize) {
+/// キー `keycode` (X の keycode) の押下が plugin へ渡った。
+pub fn note_key_input(keycode: usize) {
     KEY_MS_BEFORE_LAST.store(LAST_KEY_MS.load(Ordering::Relaxed), Ordering::Relaxed);
     LAST_KEY_MS.store(next_stamp(), Ordering::Relaxed);
-    LAST_KEY_VK.store(vk as u64 + 1, Ordering::Relaxed);
+    LAST_KEY_CODE.store(keycode as u64 + 1, Ordering::Relaxed);
 }
 
-/// キー `vk` を plugin は使わなかった (エディタ窓へ戻ってきて daw_gui のショートカットになった / Linux はホストが
-/// grab で先に取った — `vk` はその keycode。`note_key_input` に渡したのと同じ番号)。
+/// キー `keycode` を plugin は使わなかった (ホストが grab で先に取って daw_gui のショートカットになった)。
 /// 入力に数えたままにすると、plugin の窓で Space を押して再生を始めただけで、続く 2 秒間の報告
 /// (内部の変調 / オートメーションへの反応) がユーザーの変更になる。
 ///
 /// 戻すのは **直前に記録したそのキーの分だけ** — 最初から plugin へ渡さなかったキーでも呼ばれるので、
 /// 無条件に消すと、その前に plugin が使ったキー (数値欄への入力) まで無かったことになる。
 ///
-/// キーをホストへ戻す経路 (Windows は `editor_keys`、Linux は `editor_window` の grab) だけが呼ぶ。
-pub fn retract_key_input(vk: usize) {
+/// キーをホストが取る経路 (`editor_window` の grab) だけが呼ぶ。
+pub fn retract_key_input(keycode: usize) {
     let last = LAST_KEY_MS.load(Ordering::Relaxed);
-    let bounced = LAST_KEY_VK.load(Ordering::Relaxed) == vk as u64 + 1
+    let bounced = LAST_KEY_CODE.load(Ordering::Relaxed) == keycode as u64 + 1
         && stamp_now().saturating_sub(last) <= KEY_BOUNCE_WINDOW_MS;
     if bounced {
         LAST_KEY_MS.store(KEY_MS_BEFORE_LAST.load(Ordering::Relaxed), Ordering::Relaxed);
-        LAST_KEY_VK.store(0, Ordering::Relaxed);
+        LAST_KEY_CODE.store(0, Ordering::Relaxed);
     }
 }
 
@@ -121,8 +120,8 @@ pub fn note_state_requested() {
 }
 
 /// 1 つの plugin instance のエディタ窓が開いているか、報告を送ったか、窓へ入力が届いたか。窓は
-/// `gui_set_parent_hwnd` で開き、`gui_destroy` が **plugin の後始末を呼び終えてから**閉じる (閉じるときに
-/// 確定する編集 — 入力途中の数値欄 — を拾うため。`HostCallbacks::editor_hwnd` は後始末の前に 0 へ落ちるので
+/// `gui_set_parent` で開き、`gui_destroy` が **plugin の後始末を呼び終えてから**閉じる (閉じるときに
+/// 確定する編集 — 入力途中の数値欄 — を拾うため。`HostCallbacks::editor_window_id` は後始末の前に 0 へ落ちるので
 /// 使えない)。
 #[derive(Clone, Default)]
 pub struct EditorSession(Arc<SessionState>);

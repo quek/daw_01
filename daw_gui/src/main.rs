@@ -1,7 +1,3 @@
-// release ではコンソール窓を出さない (windows-subsystem)。 debug は console の
-// まま (cargo run + ログ grep の動線を維持)。 docs/plan_icon_and_console.md (#48)。
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -159,11 +155,10 @@ fn parse_args() -> Result<CliArgs> {
     })
 }
 
-/// メインウィンドウ左上 (タイトルバー) のアイコンを、 build.rs が
+/// メインウィンドウのアイコンを、 build.rs が
 /// `OUT_DIR/window_icon.rgba` にラスタライズした 256x256 straight-RGBA から構築する。
 /// `RgbaIcon::new` は straight (非 premultiplied) RGBA / 所有 `Vec<u8>` を要求する。
 /// 構築失敗 (寸法不一致等) は握りつぶさず warn して None (= アイコン無し) で続行する。
-/// exe / タスクバー / Alt+Tab のアイコンは build.rs の embed-resource 側 (別経路)。
 fn window_icon() -> Option<Icon> {
     const ICON_RGBA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/window_icon.rgba"));
     // 寸法の SSoT は build.rs の WINDOW_ICON_SIZE 一本。 ここで再宣言して二重化せず、
@@ -180,13 +175,11 @@ fn window_icon() -> Option<Icon> {
 }
 
 fn main() -> Result<std::process::ExitCode> {
-    // Linux: 終了シグナルを通常の終了シーケンスへ流す。mask は後から作るスレッドへ引き継がれるので、
+    // 終了シグナルを通常の終了シーケンスへ流す。mask は後から作るスレッドへ引き継がれるので、
     // **どのスレッドよりも先に** (ログの書き手のスレッドより前に) 入れる。
-    #[cfg(target_os = "linux")]
     let signals = daw_gui::session_end::block_termination_signals();
     let _log_guard = common::logging::init_tracing_for("daw_gui");
     tracing::info!("daw_gui starting");
-    #[cfg(target_os = "linux")]
     if let Err(e) = signals {
         tracing::warn!(error = %e, "termination signals are not handled; they will kill daw_gui immediately");
     }
@@ -197,17 +190,16 @@ fn main() -> Result<std::process::ExitCode> {
         daw_gui::display_backend::mark_headless();
     }
 
-    // Wayland backend (opt-in): 足りない global を起動前に検査する。必須が欠ければここで止め、
+    // 足りない global を起動前に検査する。必須が欠ければここで止め、
     // 任意が欠けるだけなら何が使えないかをログに出して続ける (docs/plan_wayland_native.md §9.1)。
-    #[cfg(target_os = "linux")]
-    if daw_gui::display_backend::DisplayBackend::selected().is_wayland() {
+    if !daw_gui::display_backend::is_headless() {
         match daw_gui::display_backend::probe_wayland() {
             Ok(caps) => {
                 for m in &caps.degraded {
                     tracing::warn!("Wayland: {m}");
                 }
                 if !caps.fatal.is_empty() {
-                    anyhow::bail!("この compositor では Wayland backend で起動できません: {}", caps.fatal.join(" / "));
+                    anyhow::bail!("この compositor では起動できません: {}", caps.fatal.join(" / "));
                 }
             }
             Err(e) => anyhow::bail!("{e}"),
@@ -335,7 +327,7 @@ fn run_gui(
     tracing::info!("opening main window");
 
     // GUI mode で必要な channel/handle を `Bootstrap` から取り出す。
-    // private keep-alive (子プロセス / Win32 Handle / shmem) は `bootstrap`
+    // private keep-alive (子プロセス / job / shmem) は `bootstrap`
     // 自身が握ったまま、 この関数 stack で `run_runner` 終了まで生かす。
     // r.md #61: 解体は `Bootstrap::shutdown()` (明示順序)。event loop を抜けた
     // 時点で子プロセスは既に自力 exit 済み (終了シーケンスが待ち合わせている)。
@@ -365,10 +357,7 @@ fn run_gui(
         .map(|d| d.window_state())
         .and_then(daw_gui::window_state::load);
     let init_state = saved_window.unwrap_or_default();
-    let mut window_attrs = daw_gui::display_backend::with_app_id(
-        WindowAttributes::default(),
-        daw_gui::display_backend::DisplayBackend::selected(),
-    )
+    let mut window_attrs = daw_gui::display_backend::with_app_id(WindowAttributes::default())
         .with_title("daw_01")
         .with_window_icon(window_icon())
         .with_surface_size(LogicalSize::new(init_state.width, init_state.height));
@@ -427,7 +416,7 @@ fn run_gui(
             app.audio_device.info = Some(device_info.clone());
             // 前回の終了で持ち越した未保存のプロジェクトを開き直す (検証用の起動は隔離 root なので何も無い)。
             app.reopen_held_over_docs();
-            // r.md #49: smoke test は preview 窓を `PrintWindow` で pixel capture して
+            // r.md #49: smoke test は preview 窓を撮って
             // 検証する。窓がフォーカスを得るかは実行環境次第なので、省電力で描画が
             // 止まると「真っ黒 = 視覚回帰」と誤検出しうる。検証対象は描画結果なので
             // この経路だけアクティブ判定を固定する。

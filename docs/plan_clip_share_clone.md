@@ -386,7 +386,7 @@ hash で一意化)。
 - **PDC integration test** (`pdc_real_mcenter_aligns_master_output`): `cargo test --workspace`
   で 60 秒 timeout で fail。 daw_audio / daw_plugin_host 側に `clip.notes` 直接アクセスは
   残っていないので、 本仕様変更による regression ではないと推測。 `daw_gui --script` 経由
-  で MCenter VST3 を実 load + WAV export する重い test、 環境依存 (VST3 plugin 存在 / DLL
+  で MCenter VST3 を実 load + WAV export する重い test、 環境依存 (VST3 plugin 存在 / plugin の
   load / pump_until timeout) が原因の可能性が高い。 別 phase で調査。
 - ~~**arrangement clip 右クリックメニュー**: gui_01 #020 で `ArrangementResponse.clip_rects`
   追加を要望、 受領後に Make Unique を context menu として wire。~~ → 解決 (Phase 63f /

@@ -258,7 +258,7 @@ impl AppData {
     }
 
     /// Video import (docs/plan_video.md P2). For each path:
-    ///   1. `import_one_video` does the WMF metadata read + audio
+    ///   1. `import_one_video` does the libav metadata read + audio
     ///      extract + decode (on the GUI thread; typical phone-video
     ///      imports finish in 1-3s).
     ///   2. Allocate `AudioSourceId` for the extracted audio (if any),

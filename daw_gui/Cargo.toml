@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 # 自作コードは GPL-3.0-or-later。 加えて package 内の
-# `ffmpeg/binding_ffmpeg_7.1.rs` が FFmpeg ヘッダからの bindgen 出力 =
+# `ffmpeg/binding_ffmpeg_7.1_linux.rs` が FFmpeg ヘッダからの bindgen 出力 =
 # LGPL-2.1-or-later の派生物なので複合式で宣言する (REUSE.toml と一致)。
 license = "GPL-3.0-or-later AND LGPL-2.1-or-later"
 repository.workspace = true
@@ -42,6 +42,17 @@ sysinfo.workspace = true
 trash.workspace = true
 # 書き出しの間だけ使う絵の置き場 (`editor_reel`)。
 tempfile.workspace = true
+# 子プロセスの job (`job.rs`: PR_SET_PDEATHSIG / pidfd)。
+libc.workspace = true
+# 本体の中に出すプラグインエディタの口 (`editor_link`)。
+editor_wire = { path = "../editor_wire" }
+# 起動時の検査 (`display_backend::probe_wayland`)。
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+# in-process libav for video import / preview / export (H.264 + AAC + mp4 mux).
+# 0.17 == +ffmpeg.7.1, ABI-matched to the linked FFmpeg 7.1 (flake.nix の nixpkgs ffmpeg_7-headless、7.1.x。
+# `FFMPEG_LIBS_DIR` / `FFMPEG_BINDING_PATH` で渡す)。docs/plan_video_export_libav.md.
+rsmpeg = "0.17"
 
 [features]
 # `--script` headless テスト駆動 (src/script.rs) の JS エンジン boa_engine (単体
@@ -51,38 +62,11 @@ tempfile.workspace = true
 #   cargo run -p daw_gui --features script -- --script <path.js> [--output ...] [--arg K=V]
 script = ["dep:boa_engine"]
 
-[target.'cfg(unix)'.dependencies]
-# 子プロセスの job (`job.rs`: PR_SET_PDEATHSIG / pidfd)。
-libc.workspace = true
-
-[target.'cfg(target_os = "linux")'.dependencies]
-# 本体の中に出すプラグインエディタの口 (`editor_link`)。
-editor_wire = { path = "../editor_wire" }
-# 起動時の起動時の検査 (`display_backend::probe_wayland`)。
-wayland-client.workspace = true
-wayland-protocols.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-windows.workspace = true
-
-[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
-# in-process libav for video import / preview / export (H.264 + AAC + mp4 mux).
-# 0.17 == +ffmpeg.7.1, ABI-matched to the linked FFmpeg 7.1: Windows = third_party/ffmpeg (BtbN n7.1
-# lgpl-shared), Linux = flake.nix の nixpkgs ffmpeg_7-headless (7.1.x)。どちらも `FFMPEG_LIBS_DIR` /
-# `FFMPEG_BINDING_PATH` で渡す (.cargo/config.toml)。docs/plan_video_export_libav.md.
-rsmpeg = "0.17"
-
 [build-dependencies]
-# #47 app icon: rasterize assets/icon.svg at build time into a multi-res .ico
-# (exe icon, via embed-resource) + a 256px RGBA buffer (winit window icon).
-# resvg re-exports usvg + tiny_skia — do NOT list those separately (avoids a
-# second mismatched tiny-skia). docs/plan_icon_and_console.md (#47).
+# #47 app icon: rasterize assets/icon.svg at build time into a 256px RGBA buffer
+# (winit window icon). resvg re-exports usvg + tiny_skia — do NOT list those
+# separately (avoids a second mismatched tiny-skia). docs/plan_icon_and_console.md (#47).
 resvg = "0.47"
-ico = "0.5"
-
-# exe にアイコンを埋める resource compile は Windows の exe だけ (build.rs の `#[cfg(windows)]` と対)。
-[target.'cfg(windows)'.build-dependencies]
-embed-resource = "3"
 
 # --script (JS driver) を起動する smoke テストは script feature 付きの bin が前提。
 # required-features で宣言しないと、default ビルドの `cargo test --workspace` が

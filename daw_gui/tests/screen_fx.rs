@@ -1,7 +1,6 @@
 //! マスターの映像効果を DAW の画面にかける (`docs/plan_daw_screen_mv.md` §6) を、私設の sway headless の中で確かめる
 //! (`make test-wayland`)。操作は `tests/scripts/screen_fx.js`。曲は、左に画像を 1 枚重ね、マスターか、
 //! 画像のトラックをまとめたグループトラックに、映像効果を 1 つ挿したもの。
-#![cfg(target_os = "linux")]
 
 #[path = "../../editor_shell/tests/wl_support/mod.rs"]
 mod wl_support;

@@ -155,10 +155,8 @@ pub struct ProjectIpc {
     /// 掴む。plugin host 側で `done_gen` を守っても、待つ人がいなければ意味がない。
     pub pending_vocal_synth_export: std::collections::HashSet<u64>,
     /// which device (`PluginInstance::id`) plugin editors are currently open.
-    /// The editor *windows* are now created and owned by the plugin-host process
-    /// (so JUCE cascade sub-menus work); daw_gui only tracks open/closed
-    /// state here for toggle / dedup / cleanup. Not `#[cfg(windows)]` because
-    /// it's a plain id map — the window FFI lives in the plugin-host process.
+    /// The editor *windows* are created and owned by the plugin-host process;
+    /// daw_gui only tracks open/closed state here for toggle / dedup / cleanup.
     pub open_plugin_guis: std::collections::HashMap<u64, OpenEditor>,
     /// v29: `SetSlotPlugin` を送ったが `SlotPluginLoaded` / `SlotPluginLoadFailed` がまだの device。
     /// While non-empty, Play is queued so the audio engine doesn't

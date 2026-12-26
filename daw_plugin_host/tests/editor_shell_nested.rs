@@ -1,7 +1,6 @@
 //! `--editor-shell nested` の daw_plugin_host を私設の sway headless の中で回す (docs/plan_wayland_native.md §14 P1 の
 //! 「signal と寿命」)。`make test-wayland` (scripts/test_wayland.sh) からしか回らない: `#[ignore]` + `-- --ignored`。
 //! エディタは x42 の fil4 (LV2 の X11 UI、`nix develop` が `DAW01_TEST_LV2_X42` で渡す)。
-#![cfg(target_os = "linux")]
 
 #[path = "../../editor_shell/tests/wl_support/mod.rs"]
 mod wl_support;

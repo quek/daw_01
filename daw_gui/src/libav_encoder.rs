@@ -1,18 +1,16 @@
 //! In-process libav (rsmpeg) encoder backend for video export
 //! (`docs/plan_video_export_libav.md`).
 //!
-//! Replaces the Windows Media Foundation `IMFSinkWriter` path in
-//! `render_video`: composited RGBA8 frames (read back from the wgpu
+//! Encoder side of `render_video`: composited RGBA8 frames (read back from the wgpu
 //! `OffscreenRenderer`) are handed to the GPU **NVENC** H.264 encoder via
 //! `h264_nvenc`, and muxed into an mp4 by libavformat. An optional audio
 //! stream (native AAC, from the export temp WAV's PCM Float32) is muxed into
 //! the same file.
 //!
-//! Why this exists: the MF path used a CPU software H.264 encoder (Video
-//! Encode 0% on the GPU) plus a scalar `rgba_to_nv12`, both on a serial,
-//! non-pipelined frame loop — minutes for a 1-minute 1080p clip. NVENC moves
+//! Why NVENC: a CPU software H.264 encoder on a serial, non-pipelined frame
+//! loop takes minutes for a 1-minute 1080p clip. NVENC moves
 //! the encode onto the RTX video silicon; feeding RGBA directly lets NVENC's
-//! CUDA path do the colour conversion on-GPU, dropping the scalar NV12 stage
+//! CUDA path do the colour conversion on-GPU, so no scalar NV12 stage is needed
 //! (verified: top-left RED / top-right BLUE round-trip with no R/B swap).
 //!
 //! Phase 1 (this module) keeps the composite + GPU→CPU readback in
@@ -79,7 +77,7 @@ pub struct LibavEncoder {
 }
 
 /// NVENC は同じプロセスで同時に 1 セッションだけ開く。並行して開くと NVIDIA ドライバ (`libnvcuvid` の内部
-/// スレッド) が SIGSEGV で落ちる (Linux 620.85、`render_video` のテストを並列で回すと 10 回中 8 回。直列なら 0 回)。
+/// スレッド) が SIGSEGV で落ちる (NVIDIA 620.85、`render_video` のテストを並列で回すと 10 回中 8 回。直列なら 0 回)。
 /// 使用中なら 2 本目はソフトウェアエンコーダへ回す。
 struct NvencSession;
 
@@ -101,8 +99,8 @@ impl Drop for NvencSession {
 impl LibavEncoder {
     /// Build an mp4 encoder writing to `output_path` at `width`x`height` /
     /// `framerate`, ~`bitrate` bps NVENC VBR, with an optional AAC audio
-    /// stream. Both streams are added before the header is written (WMF and
-    /// libavformat alike require all streams declared up front).
+    /// stream. Both streams are added before the header is written
+    /// (libavformat requires all streams declared up front).
     pub fn new(
         output_path: &Path,
         width: u32,
@@ -133,7 +131,7 @@ impl LibavEncoder {
         let global_header = out.oformat().flags & ffi::AVFMT_GLOBALHEADER as i32 != 0;
 
         // Pick & open the H.264 encoder: NVENC (GPU, RGBA-direct) preferred,
-        // then the libopenh264 / h264_mf software fallbacks for machines
+        // then the libopenh264 / libx264 software fallbacks for machines
         // without NVENC. SW encoders take YUV, so when one is chosen a swscale
         // RGBA→YUV pass runs per frame (see `push_video_rgba`).
         let (venc, pix_fmt, nvenc) = open_video_encoder(
@@ -519,9 +517,7 @@ fn encode_audio_frame(
 ///
 /// Order: `h264_nvenc` (RGBA8 in — `AV_PIX_FMT_RGBA` aliases `BGR32` on LE, a
 /// packed-RGB input NVENC's CUDA path converts on-GPU; verified no R/B swap) →
-/// `libopenh264` (BSD SW, YUV420P) → `libx264` (GPL SW, YUV420P — Linux の nixpkgs の FFmpeg が持つ
-/// ソフトウェアエンコーダ。Windows の LGPL 版には無いので候補から外れるだけ) → `h264_mf` (Media Foundation
-/// wrapper, NV12). The first that both exists AND opens wins (NVENC `open` can fail at
+/// `libopenh264` (BSD SW, YUV420P) → `libx264` (GPL SW, YUV420P — nixpkgs の FFmpeg が持つソフトウェアエンコーダ). The first that both exists AND opens wins (NVENC `open` can fail at
 /// runtime with no NVIDIA session). Env var `DAW_FORCE_SW_ENCODER` skips NVENC
 /// to exercise the fallback path.
 #[allow(clippy::too_many_arguments)]
@@ -543,7 +539,6 @@ fn open_video_encoder(
         Cand { name: c"h264_nvenc", pix_fmt: ffi::AV_PIX_FMT_RGBA, nvenc: true },
         Cand { name: c"libopenh264", pix_fmt: ffi::AV_PIX_FMT_YUV420P, nvenc: false },
         Cand { name: c"libx264", pix_fmt: ffi::AV_PIX_FMT_YUV420P, nvenc: false },
-        Cand { name: c"h264_mf", pix_fmt: ffi::AV_PIX_FMT_NV12, nvenc: false },
     ];
     let force_sw = std::env::var_os("DAW_FORCE_SW_ENCODER").is_some();
 

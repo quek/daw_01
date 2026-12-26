@@ -45,9 +45,8 @@ baseline 形式に合わせて書き直す** (統合時に #76 を先に入れ�
 
 ## 各 worktree の作業前チェック
 
-1. `make fetch-ffmpeg` (herdr の worktree は `.worktreeinclude` を経由しないので `third_party/` が無い)
-2. `cargo build -p daw_audio -p daw_plugin_host` (子プロセスのバイナリが要る)
-3. 着手前に `make arch-lint` を 1 回走らせて出発点を記録する (main 時点: baseline 4 件 / 新規 0 件)
+1. `cargo build -p daw_audio -p daw_plugin_host` (子プロセスのバイナリが要る)
+2. 着手前に `make arch-lint` を 1 回走らせて出発点を記録する (main 時点: baseline 4 件 / 新規 0 件)
 
 ## 全 worktree 共通の禁止事項
 

@@ -157,7 +157,7 @@ impl Runner {
         // 30 秒失敗し続けたら OS ダイアログで伝える (自前 UI は GPU が無いと描けない)。
         if !recovery.giveup_notified && now.duration_since(recovery.lost_at) >= GPU_RECOVERY_GIVEUP {
             recovery.giveup_notified = true;
-            spawn_gpu_giveup_dialog(state.app.ui_ephemeral.main_window);
+            spawn_gpu_giveup_dialog();
         }
         state.app.ui_ephemeral.status_message =
             "GPU を再初期化しています… (応答がありません)".into();

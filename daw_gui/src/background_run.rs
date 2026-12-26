@@ -25,11 +25,8 @@ pub struct RunProfile {
 
 /// 呼んだスレッドの nice を上げる。後から作るスレッドと子プロセスが引き継ぐので、起こす前に main スレッドから呼ぶ。
 pub fn lower_priority() {
-    #[cfg(target_os = "linux")]
-    {
-        // SAFETY: pid 0 = 呼んだスレッド。上げる向きは権限が要らない。
-        if unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) } != 0 {
-            tracing::warn!(error = %std::io::Error::last_os_error(), "background run: failed to raise nice");
-        }
+    // SAFETY: pid 0 = 呼んだスレッド。上げる向きは権限が要らない。
+    if unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) } != 0 {
+        tracing::warn!(error = %std::io::Error::last_os_error(), "background run: failed to raise nice");
     }
 }

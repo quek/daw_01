@@ -1,7 +1,7 @@
 //! Video file import via in-process libav (rsmpeg) — the same decode stack
-//! playback and export use (`docs/plan_video_decode_unify.md`). Media
-//! Foundation was removed; libav handles metadata probe, one-frame thumbnail,
-//! and audio extraction (incl. 10-bit H.264 / HEVC / AV1 that MF could not).
+//! playback and export use (`docs/plan_video_decode_unify.md`). libav
+//! handles metadata probe, one-frame thumbnail, and audio extraction (incl.
+//! 10-bit H.264 / HEVC / AV1).
 //!
 //! Pipeline (mirrors `import_audio.rs` shape so the two co-exist cleanly):
 //!
@@ -542,12 +542,9 @@ mod tests {
     }
 
     /// Smoke test: generates a 2-second 320x240 H.264 mp4 via the
-    /// `ffmpeg` CLI in a temp dir, then verifies WMF reports the
-    /// expected metadata back. Skipped if `ffmpeg` is not on PATH (=
-    /// the test harness emits a `cargo:warning` but does not fail).
-    /// This is the canonical end-to-end check that the
-    /// `IMFSourceReader` + `MF_PD_DURATION` path actually links and
-    /// runs on the dev machine.
+    /// `ffmpeg` CLI in a temp dir, then verifies `extract_metadata`
+    /// reports the expected values back. Skipped outside the dev shell
+    /// (`crate::test_ffmpeg`).
     #[test]
     fn extract_metadata_reads_h264_mp4_fixture() {
         let Some(ffmpeg) = locate_ffmpeg() else {
@@ -589,7 +586,7 @@ mod tests {
 
 
     /// End-to-end check for the audio extract path: build a 1-second
-    /// mp4 containing a 440Hz sine via the ffmpeg CLI, ask WMF to
+    /// mp4 containing a 440Hz sine via the ffmpeg CLI, have libav
     /// decode it to Float32 PCM in a .wav, then re-open the .wav with
     /// hound and verify the frame count matches the expected duration.
     /// Sample-rate / channel-count must equal what the source declared.

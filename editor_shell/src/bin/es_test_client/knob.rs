@@ -54,7 +54,7 @@ impl Knob {
         if let Some(Held { total: (dx, dy), .. }) = self.held.take() {
             conn.change_window_attributes(self.window, &ChangeWindowAttributesAux::new().cursor(x11rb::NONE))?;
             conn.flush()?;
-            crate::linux::say(format!("TURN {dx} {dy}"));
+            crate::say(format!("TURN {dx} {dy}"));
         }
         Ok(())
     }

@@ -29,7 +29,7 @@ function expectEq(actual, expected, label) {
   }
 }
 
-const LP = "MIDIIN3 (LPProMK3 MIDI)";
+const LP = "LPProMK3 DAW";
 // パッドの番号 (上からの行, 左からの列) — 下の行から 11-18 … 81-88。
 function pad(row, col) {
   return (8 - row) * 10 + col + 1;

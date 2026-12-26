@@ -1,6 +1,6 @@
-//! プラグイン DLL scan — CLAP/VST3 の descriptor 列挙 (`--scan-plugins` one-shot モード)。
+//! プラグインの scan — CLAP/VST3/LV2 の descriptor 列挙 (`--scan-plugins` one-shot モード)。
 //!
-//! arch-refactor S5-3 で `common::plugin_db` から移設した。DLL 実ロード
+//! arch-refactor S5-3 で `common::plugin_db` から移設した。DSO 実ロード
 //! (`libloading` + `clap-sys` + `vst3`) を要するので plugin-host 側の責務であり、
 //! **GUI プロセスは dlopen しない** (daw_gui は `--scan-plugins` サブプロセスを起動して
 //! enumerated DB を受け取るだけ、`daw_gui::subprocess::scan_plugins`)。純データ
@@ -21,7 +21,7 @@ use common::plugin_format::PluginFormat;
 
 use crate::clap_plugin::{c_str_to_string as cstr_to_string, read_feature_list};
 
-/// システムの CLAP/VST3 (Linux では LV2 も) のプラグインを列挙し、builtin と合わせた `PluginDatabase` を返す。
+/// システムの CLAP/VST3/LV2 のプラグインを列挙し、builtin と合わせた `PluginDatabase` を返す。
 /// CLAP は descriptor をフル列挙 (安価)、VST3 は各 bundle の factory を読んで class ごとに
 /// entry 化する。個別ファイルのエラーはログ + skip (1 つの壊れたプラグインが全体を止めない)。
 /// port 構成は probe しない (`port_probe_version = 0`)。GUI 側 rescan が probe subprocess で上書きする。
@@ -87,8 +87,7 @@ pub fn scan_system() -> Result<PluginDatabase> {
         }
     }
 
-    // --- LV2 branch (Linux): TTL を読むだけ (DSO を読まない)。ポート構成もここで確定する。
-    #[cfg(target_os = "linux")]
+    // --- LV2 branch: TTL を読むだけ (DSO を読まない)。ポート構成もここで確定する。
     entries.extend(crate::lv2::scan::scan_lv2());
 
     Ok(PluginDatabase::new(
@@ -109,8 +108,6 @@ fn now_secs() -> u64 {
 /// Loads a `.clap` just long enough to query its descriptors, then unloads it cleanly.
 /// Does NOT instantiate any plugin (no `create_plugin` call).
 fn scan_one_file(path: &Path) -> Result<Vec<PluginEntry>> {
-    // プラグインには普通の形のパスを渡す (`plugin_paths::plain_path`)。
-    let path = &crate::plugin_paths::plain_path(path);
     let library = unsafe { Library::new(path) }
         .with_context(|| format!("failed to load {}", path.display()))?;
 
@@ -142,7 +139,7 @@ fn scan_one_file(path: &Path) -> Result<Vec<PluginEntry>> {
     );
 
     // Always deinit + drop the library in this function's scope via a guard, even if later
-    // steps fail — otherwise the DLL leaks.
+    // steps fail — otherwise the DSO leaks.
     struct EntryGuard<'a> {
         entry: &'a clap_plugin_entry,
     }

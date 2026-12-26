@@ -60,7 +60,6 @@ impl PreviewWindowState {
     pub fn create(
         event_loop: &dyn ActiveEventLoop,
         initial_size: (u32, u32),
-        owner: Option<crate::os_window::OsWindow>,
         main_window: &dyn winit::window::Window,
         saved: Option<crate::window_state::PreviewGeometry>,
     ) -> Result<Self, String> {
@@ -75,32 +74,14 @@ impl PreviewWindowState {
             }
             super::window_placement::place_attrs_on_screen(&mut attrs, event_loop);
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = main_window; // 親にするのは Linux (Wayland の `set_parent`) だけ。
-        #[cfg(not(windows))]
-        let _ = owner; // Linux は本体窓の `set_parent` (下)、owner は Windows の `with_owner_window` だけが使う。
-        let backend = crate::display_backend::DisplayBackend::selected();
-        let attrs = crate::display_backend::with_app_id(attrs, backend);
-        // Wayland: 本体窓の子 (`xdg_toplevel.set_parent`)。本体が前面にあるとき preview も上にあり、
+        // 本体窓の子にする (`xdg_toplevel.set_parent`)。本体が前面にあるとき preview も上にあり、
         // 本体を最小化すると一緒に隠れる。親は本体窓で、preview より後に壊れる (RunnerState の drop 順)。
-        #[cfg(target_os = "linux")]
         let attrs = {
             use raw_window_handle::HasWindowHandle as _;
             // SAFETY: `main_window` は生きている本体窓 (呼び出し側の RunnerState が持つ)。
-            unsafe { attrs.with_parent_window(main_window.window_handle().ok().map(|h| h.as_raw())) }
-        };
-        // Windows: owner window を設定すると preview は main より常に前面、
-        // main 最小化で preview も最小化、 タスクバーには出ない (= MV
-        // プレビューを別ウィンドウで常時見えるようにする UX)。 winit の
-        // `with_owner_window` は `isize` (= HWND alias) を直接受ける。
-        #[cfg(windows)]
-        let attrs = {
-            use winit::platform::windows::WindowAttributesWindows;
-            match owner {
-                Some(o) => attrs.with_platform_attributes(Box::new(
-                    WindowAttributesWindows::default().with_owner_window(o.hwnd() as *mut std::ffi::c_void),
-                )),
-                None => attrs,
+            unsafe {
+                crate::display_backend::with_app_id(attrs)
+                    .with_parent_window(main_window.window_handle().ok().map(|h| h.as_raw()))
             }
         };
         let window = event_loop

@@ -73,9 +73,7 @@ pub mod bootstrap;
 pub mod clipboard;
 pub mod dispatcher;
 pub mod display_backend;
-#[cfg(target_os = "linux")]
 pub mod editor_link;
-#[cfg(target_os = "linux")]
 pub mod editor_reel;
 pub mod file_filter;
 pub mod fuzzy;
@@ -109,13 +107,7 @@ pub mod note_ops;
 pub mod script;
 /// r.md #141: クリップを OS のファイルドラッグで別プロセスの窓へ渡す。
 pub mod os_file_drag;
-/// 本体窓の OS の handle (dialog / プラグインのエディタ窓 / preview 窓の owner)。
-pub mod os_window;
-/// r.md #61: OS のサインアウト / シャットダウン (Windows: `WM_QUERYENDSESSION` / Linux: 終了シグナル)。
-#[cfg(windows)]
-pub mod session_end;
-#[cfg(target_os = "linux")]
-#[path = "session_end_linux.rs"]
+/// r.md #61: OS のサインアウト / シャットダウン (終了シグナル)。
 pub mod session_end;
 /// r.md #61: 終了シーケンスの状態機械 (全終了経路の合流点)。
 pub mod shutdown;

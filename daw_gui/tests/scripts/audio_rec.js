@@ -1,6 +1,6 @@
 // r.md #156: オーディオ入力の録音を実プロセスで一周させる。`tests/audio_rec_smoke.rs` が段ごとに呼ぶ:
 //
-//   target/debug/daw_gui.exe --script daw_gui/tests/scripts/audio_rec.js --arg stage=<段> ...
+//   target/debug/daw_gui --script daw_gui/tests/scripts/audio_rec.js --arg stage=<段> ...
 //
 // 成功 = exit 0、失敗 = throw して exit 1 (観測値は例外メッセージに載せる)。
 // 操作は GUI と同じ `AppEvent` の経路 (`daw.app*` / `daw.setTrackInput` 等) を通す。headless には

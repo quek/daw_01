@@ -1,6 +1,6 @@
-//! Linux の plugin-main の run loop に、プラグインが登録する fd とタイマーを載せる。
+//! plugin-main の run loop に、プラグインが登録する fd とタイマーを載せる。
 //!
-//! Linux には Win32 の「スレッドの message queue」に当たる共通の仕組みが無いので、プラグインの GUI
+//! OS が配ってくれる共通の message queue は無いので、プラグインの GUI
 //! (X11 の接続の fd・内部の再描画タイマー) はホストの main thread の event loop に自分を登録して回してもらう。
 //! 規格の口は 2 つ:
 //!

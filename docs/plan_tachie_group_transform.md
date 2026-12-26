@@ -112,7 +112,7 @@ M_world = M_parent · M_local
 ## 4. データモデル（common/src — 調査で全行確認済み）
 
 すべて bincode `Encode`/`Decode` 由来の **IPC 型**を含むため、変更後は
-**`cargo build --workspace`**（daw_audio.exe が古い protocol のまま LoadSong decode 失敗 →
+**`cargo build --workspace`**（daw_audio が古い protocol のまま LoadSong decode 失敗 →
 「再生が止まる」誤認症状を防ぐ。`feedback_workspace_build_for_protocol_changes`）。
 
 ### 4.1 `GroupTransform` 構造体（新規）

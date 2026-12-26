@@ -1,6 +1,5 @@
 //! editor_shell を私設の sway headless の中で端から端まで回す (docs/plan_wayland_native.md §14 P1 の自動の検証)。
 //! `make test-wayland` (scripts/test_wayland.sh) からしか回らない: `#[ignore]` + `-- --ignored`。
-#![cfg(target_os = "linux")]
 
 #[path = "wl_support/mod.rs"]
 mod wl_support;

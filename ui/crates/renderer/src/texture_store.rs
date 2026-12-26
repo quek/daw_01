@@ -29,7 +29,7 @@ struct TextureEntry {
     width: u32,
     height: u32,
     /// M14 Phase 73 (daw_01 #045): 1 entry = 1 format。 `Rgba8UnormSrgb` / `Bgra8UnormSrgb`
-    /// が当面の値域、 将来 Phase 74 (D3D11 import) / NV12 (#046+) で追加候補。
+    /// が当面の値域、 将来 NV12 (#046+) で追加候補。
     format: wgpu::TextureFormat,
     /// この texture を使っている持ち主の数 ([`TextureStore::retain`])。0 になったら捨てる。
     users: u32,
@@ -268,7 +268,7 @@ impl TextureStore {
 
     /// M14 Phase 74 (daw_01 #045 §B): 外部で構築済の `wgpu::Texture` を import して entry 化。
     /// `create` は内部で `device.create_texture(...)` を呼ぶが、 こちらは caller が既に持っている
-    /// wgpu::Texture (e.g. `wgpu::Device::create_texture_from_hal` で D3D11 shared handle から構築
+    /// wgpu::Texture (e.g. `wgpu::Device::create_texture_from_hal` で dmabuf から構築
     /// 済の texture) を所有移譲で受け取り、 同じ bind_group / format / size 管理に乗せる。
     pub fn import_texture(
         &mut self,

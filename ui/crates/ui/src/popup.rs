@@ -181,7 +181,7 @@ pub fn list_popup_rect_at(
 /// cascade サブ popup の rect (親 item の横に開く)。
 ///
 /// - x: 既定は親 item の **右隣**。 画面右端に入らなければ item の **左** へ flip し、
-///   左にも入らなければ画面内へ clamp する (Windows / macOS のカスケードと同じ)。
+///   左にも入らなければ画面内へ clamp する (一般的なカスケードと同じ)。
 /// - y: 既定は親 item の上端揃え。 画面下端を超える分だけ上へ押し戻す。
 /// - 高さは画面高で打ち切り、 打ち切ったら scrollbar 分の幅を足す。
 #[must_use]

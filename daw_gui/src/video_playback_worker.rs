@@ -30,9 +30,8 @@
 //!
 //! The libav BGRA sink is 1-frame-latest, so the worker decodes only the center
 //! frame the GUI is presenting. The `DecodedRing` / `RingSlot` wrapper is kept
-//! (a 1-slot snapshot) so the GUI-side drain / nearest-slot code is unchanged;
-//! the per-slot GPU-texture lookahead ring was for the HW zero-copy path,
-//! removed with Media Foundation (`docs/plan_video_decode_unify.md`).
+//! (a 1-slot snapshot) so the GUI-side drain / nearest-slot code works
+//! on a snapshot (`docs/plan_video_decode_unify.md`).
 //!
 //! ## Coalescing
 //!
@@ -43,8 +42,7 @@
 //! cycle so multi-track composite sees all active sources updated
 //! together.
 //!
-//! Decode is done by the single libav engine (`libav_decoder`); it needs no
-//! COM apartment or `MFStartup` (Media Foundation was removed,
+//! Decode is done by the single libav engine (`libav_decoder`,
 //! `docs/plan_video_decode_unify.md`).
 
 use std::collections::HashMap;
@@ -107,8 +105,6 @@ impl PreviewDecodeWorker {
         let thread = std::thread::Builder::new()
             .name("video-decode-worker".to_string())
             .spawn(move || {
-                // libav decode needs no COM apartment / MFStartup — Media
-                // Foundation was removed (docs/plan_video_decode_unify.md).
                 let mut engine = VideoPlaybackEngine::new();
                 worker_loop(
                     &mut engine,
@@ -212,9 +208,7 @@ fn worker_loop(
             }
 
             // libav is a 1-frame-latest BGRA sink, so decode just the center
-            // frame the main thread is presenting. The per-slot lookahead ring
-            // (independent GPU textures) existed for the HW zero-copy path and
-            // was removed with Media Foundation (docs/plan_video_decode_unify.md);
+            // frame the main thread is presenting;
             // the `DecodedRing` wrapper is kept as a 1-slot snapshot so the main
             // thread's drain / nearest-slot code is unchanged.
             let frame = match engine.decode_at(

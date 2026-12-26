@@ -1,11 +1,8 @@
 //! Playback-time video timeline resolution + the preview decode entry point.
 //!
 //! Decode itself is done by the **single libav engine**
-//! (`libav_decoder::LibavVideoDecoder`, shared with export). Media Foundation /
-//! D3D11 was removed (`docs/plan_video_decode_unify.md`): its reader-teardown
-//! path crashed with a COM access violation (`combase.dll`, 2026-07-06) and it
-//! could not decode the 10-bit H.264 this project uses anyway. This module now
-//! keeps only the pure Song→active-frames timeline queries plus a thin
+//! (`libav_decoder::LibavVideoDecoder`, shared with export,
+//! `docs/plan_video_decode_unify.md`). This module keeps only the pure Song→active-frames timeline queries plus a thin
 //! [`VideoPlaybackEngine`] that owns the libav decoder for the preview worker.
 //!
 //! Multi-clip composite (= crossfade + multi-track) walks the returned
@@ -27,8 +24,7 @@ pub const DEFAULT_FORWARD_BUDGET_MICROS: u64 = 100_000;
 /// One decoded frame, ready for the main thread to upload into the preview
 /// scene. libav decodes every source (incl. 10-bit H.264 High10, HEVC, AV1) to
 /// tightly-packed BGRA8 via swscale; the main thread uploads it with
-/// `Renderer::upload_texture_bgra`. There is a single path now — the old
-/// zero-copy D3D11 `Shared` variant went away with Media Foundation.
+/// `Renderer::upload_texture_bgra`.
 #[derive(Debug, Clone)]
 pub struct DecodedFrame {
     pub width: u32,
@@ -73,7 +69,7 @@ pub struct ActiveVideoFrame {
 /// Stateful playback decoder owned by the preview worker. Wraps the single
 /// libav engine (shared with export) so the worker's `engine.decode_at(...)`
 /// call site is unchanged. Readers are created lazily per `VideoSourceId`
-/// inside the libav decoder; nothing here touches the OS COM/MF runtime.
+/// inside the libav decoder.
 pub struct VideoPlaybackEngine {
     libav: crate::libav_decoder::LibavVideoDecoder,
 }

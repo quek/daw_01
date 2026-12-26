@@ -1,6 +1,5 @@
 //! `daw_gui --smoke-test` を Wayland backend で通す (docs/plan_wayland_native.md P4)。preview 窓を本体の子として開き、
 //! `ext_foreign_toplevel_list_v1` で見つけて外部の `grim -T` で撮り、画素を検査する。私設の sway の中だけで回る。
-#![cfg(target_os = "linux")]
 
 #[path = "../../editor_shell/tests/wl_support/mod.rs"]
 mod wl_support;

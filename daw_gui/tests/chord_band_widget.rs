@@ -336,7 +336,7 @@ fn write_triad_midi(dir: &std::path::Path) -> std::path::PathBuf {
     path
 }
 
-/// エクスプローラから MIDI ファイルを帯へ落とすと、落とした拍からコードが置かれる (トラックは増えない)。
+/// ファイルマネージャから MIDI ファイルを帯へ落とすと、落とした拍からコードが置かれる (トラックは増えない)。
 #[test]
 fn dropping_a_midi_file_on_the_band_places_its_chords() {
     let (mut app, _a, _p) = build_app();

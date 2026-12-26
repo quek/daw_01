@@ -42,7 +42,7 @@ impl Drop for WorldPtr {
 }
 
 impl Lv2World {
-    /// world を作り、`LV2_PATH` (無ければ lilv の既定 + nix の profile — `docs/linux.md`) の bundle を全部読む。
+    /// world を作り、`LV2_PATH` (無ければ lilv の既定 + nix の profile — `crate::plugin_paths`) の bundle を全部読む。
     /// プラグイン本体の `.ttl` は使うときに lilv が読む (manifest だけ先に読む)。
     pub fn load_all() -> Result<Self> {
         let raw = unsafe { ffi::lilv_world_new() };

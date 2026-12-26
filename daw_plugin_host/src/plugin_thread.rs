@@ -4,7 +4,7 @@
 //! [`PluginThreadSender`] で渡し、終了時に [`PluginThread::shutdown`] で畳む。
 //!
 //! **plugin-main が自分から終わったとき** (worker が plugin の `process()` から戻らない =
-//! `PluginHost::wedged` / plugin が投げた WM_QUIT / panic): 抜け方 ([`MainLoopExit`]) を
+//! `PluginHost::wedged` / panic): 抜け方 ([`MainLoopExit`]) を
 //! [`PluginThread::spawn`] に渡した口で `main` に知らせ、`main` は **プロセスごと** 終わる (wedge は
 //! [`terminate_wedged`])。pipe は daw_gui が開いたままなので、プロセスが残ると daw_gui は切断に気付かず
 //! respawn しない (全 plugin が「読み込み中」のまま残る。r.md #156 の実機確認で、Melodyne が固まった後に
@@ -25,7 +25,7 @@ use crate::shell_link::ShellLink;
 /// plugin-main の loop の抜け方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MainLoopExit {
-    /// 終了要求 / pipe の切断 / WM_QUIT。全 plugin を畳み終えている。
+    /// 終了要求 / pipe の切断。全 plugin を畳み終えている。
     Normal,
     /// worker が plugin の `process()` から戻らない (`PluginHost::wedged`)。プロセスを終えて respawn に任せる。
     Wedged,
@@ -48,28 +48,16 @@ impl PluginThread {
         shell: Option<ShellLink>,
     ) -> Result<Self> {
         let (cmd_tx, cmd_rx) = mpsc::channel::<HostMsg>();
-        let (wake_tx, wake_rx) = mpsc::channel::<Result<Wake>>();
+        // plugin-main 自身も同じ口を持つ (プラグインが別スレッドから積む `HostNotify` の後に起こす)。
+        let (wake, inbox) = crate::loop_wake::pair()?;
+        let loop_wake = wake.clone();
 
         let join = std::thread::Builder::new()
             .name("plugin-main".into())
             .spawn(move || {
-                // 起こす口は plugin-main の上で作る (Windows はこのスレッドの message queue が宛先)。
-                // plugin-main 自身も同じ口を持つ (プラグインが別スレッドから積む `HostNotify` の後に起こす)。
-                let (wake, inbox) = match crate::loop_wake::pair() {
-                    Ok((wake, inbox)) => {
-                        let _ = wake_tx.send(Ok(wake.clone()));
-                        (wake, inbox)
-                    }
-                    Err(e) => {
-                        let _ = wake_tx.send(Err(e));
-                        return;
-                    }
-                };
-                let _ = exit_tx.send(plugin_main_loop(session, cmd_rx, evt_tx, inbox, wake, shell));
+                let _ = exit_tx.send(plugin_main_loop(session, cmd_rx, evt_tx, inbox, loop_wake, shell));
             })
             .context("failed to spawn plugin-main thread")?;
-
-        let wake = wake_rx.recv().context("plugin-main thread failed to report its wake")??;
 
         Ok(Self { join: Some(join), cmd_tx, wake })
     }
@@ -79,8 +67,7 @@ impl PluginThread {
     }
 
     pub(crate) fn shutdown(mut self) {
-        // 送れなかった = plugin-main はもう終わっている。終わったスレッドの id は別のスレッドに再利用されうる
-        // (Windows) ので、その場合は起こしに行かない。
+        // 送れなかった = plugin-main はもう終わっているので、起こす相手がいない。
         if self.cmd_tx.send(HostMsg::Shutdown).is_ok() {
             self.wake.wake();
         }
@@ -108,9 +95,8 @@ impl PluginThreadSender {
 
 /// worker が固まったまま plugin-main が終わった後、プロセスを終える (module doc)。戻らない。
 ///
-/// 普通の終了 (`ExitProcess` / `exit(3)`) は使わない: 固まったスレッドを止めてから DLL の後始末 (Linux は
-/// `atexit` と共有ライブラリの static destructor) を呼ぶので、そのスレッドが握っていたロックを後始末が待って、
-/// 終われないことがある。`TerminateProcess` / `_exit(2)` は後始末を通さない。
+/// 普通の終了 (`exit(3)`) は使わない: `atexit` と共有ライブラリの static destructor を呼ぶので、固まったスレッドが
+/// 握っているロックを後始末が待って、終われないことがある。`_exit(2)` は後始末を通さない。
 /// 同じ理由で、再生中に wedge を見つけた plugin-main はほかの plugin を畳まずに抜けてくる
 /// (`plugin_main_loop` の末尾)。
 pub(crate) fn terminate_wedged(log_guard: impl Sized) -> ! {
@@ -131,18 +117,6 @@ pub(crate) const EXIT_EDITOR_SHELL_LOST: i32 = 3;
 fn terminate_now(log_guard: impl Sized, code: i32) -> ! {
     // ログを書き切ってから終える (guard の drop が flush する)。
     drop(log_guard);
-    #[cfg(windows)]
-    // SAFETY: 自プロセスの擬似 handle を渡すだけ。
-    unsafe {
-        use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
-        let _ = TerminateProcess(GetCurrentProcess(), code as u32);
-    }
-    #[cfg(unix)]
     // SAFETY: 後始末を通さずにプロセスを終える (戻らない)。
-    unsafe {
-        libc::_exit(code);
-    }
-    // `TerminateProcess` が失敗したときだけここへ来る。
-    #[allow(unreachable_code)]
-    std::process::abort()
+    unsafe { libc::_exit(code) }
 }

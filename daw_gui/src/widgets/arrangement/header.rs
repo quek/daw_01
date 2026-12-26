@@ -650,7 +650,7 @@ pub(super) fn commit_clicks(
         // `ArrangementState.selection_anchor`)。 全選択面で同じ場所・同じ更新規則にするため
         // (`docs/plan_selection_modifiers.md` §4.3)。 更新規則も **Single / Toggle で更新、
         // Range は据え置き** に直した (旧実装は Single / Range で更新していたので、 Shift+click
-        // を繰り返すと基点が歩いて範囲を伸縮できなかった。 Explorer / Finder / REAPER は据え置き)。
+        // を繰り返すと基点が歩いて範囲を伸縮できなかった。 ファイルマネージャ / REAPER は据え置き)。
         // r.md #43: 選択遷移の解決自体は `AppData::apply_select_tracks` に集約した
         // (mixer strip の click と同じ 1 実装 + last-wins タグを Tracks に倒す口)。
         // view が渡すのは「この view の可視順」 だけ。

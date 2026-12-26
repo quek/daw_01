@@ -1,4 +1,4 @@
-//! Persisted main window geometry — `%LOCALAPPDATA%\daw_01\window_state.json`。
+//! Persisted main window geometry — `~/.local/share/daw_01/window_state.json`。
 //! 起動時に位置 / サイズ / maximized を復元し、 終了時に最新値を保存する。
 
 use std::path::Path;
@@ -90,17 +90,15 @@ pub struct ScreenRect {
 /// 幅は最小化ボタン群ぶん、 高さはタイトルバー 1 本ぶんが出ていれば掴める。
 const MIN_VISIBLE_W: i32 = 120;
 const MIN_VISIBLE_H: i32 = 40;
-/// 窓の上端がモニタ上端より上に出ていてよい量 (px)。 Windows は最大化 / スナップした
-/// 窓の外枠を不可視の frame ぶん (-8, -8) だけ画面外へ出す。 これを「タイトルバーが
-/// 画面外」 と見なすと、 最大化して閉じた窓が起動のたびに主モニタへ寄せられる
-/// (実機で `x: -8, y: -8` を観測)。 実際に掴めなくなるのはタイトルバー丸ごと
+/// 窓の上端がモニタ上端より上に出ていてよい量 (px)。 不可視の外枠ぶん
+/// (-8 px 前後) だけ画面外に出た位置が保存されていることがある。 これを「タイトルバーが
+/// 画面外」 と見なすと、 起動のたびに主モニタへ寄せられる。 実際に掴めなくなるのはタイトルバー丸ごと
 /// (≈ 30px) が出たときなので、 それより手前で線を引く。
 const TOP_EDGE_TOLERANCE: i32 = 16;
 
 /// r.md #106: 窓の外枠 `win` がどのモニタにも掴める程度に見えていなければ、
 /// `primary` の中央へ収めた矩形を返す (モニタより大きければ縮める)。 見えていれば
-/// `None` = 触らない。 起動時 (保存位置の復元) と稼働中のモニタ構成変更
-/// (`WM_DISPLAYCHANGE`) の両方がこの 1 本で判定する。
+/// `None` = 触らない。 起動時の保存位置の復元が使う。
 ///
 /// 「見えている」 = いずれかのモニタとの交差が `MIN_VISIBLE_W × MIN_VISIBLE_H` 以上
 /// **かつ 窓の上端 (タイトルバー) がそのモニタの上端から `TOP_EDGE_TOLERANCE` 以内**。
@@ -203,7 +201,7 @@ mod tests {
         assert!(place_on_screen(r(1870, 100, 1280, 800), &one, primary).is_some());
         // 本体は見えているが上端 (タイトルバー) が画面上端の外 → 移動。
         assert!(place_on_screen(r(100, -60, 1280, 800), &one, primary).is_some());
-        // 最大化 / スナップの不可視 frame ぶん (-8, -8) は画面外ではない (実機で観測)。
+        // 不可視の外枠ぶん (-8, -8) は画面外ではない。
         assert_eq!(place_on_screen(r(-8, -8, 1936, 1096), &one, primary), None);
         // モニタより大きい窓はモニタに収まるまで縮める。
         assert_eq!(

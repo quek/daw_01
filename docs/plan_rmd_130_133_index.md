@@ -19,7 +19,7 @@ implement スキルの §3「要件一覧をユーザーに提示し承認」は
 
 調査レポート (実装前調査 + 類似 DAW の一次情報、file:line / URL 付き) は main セッションの scratchpad にある。
 各自の項目のものを最初に読むこと:
-`F:/tmp/claude/F--dev-daw-01/fc83ec5f-42cf-4b3a-ad7a-b264e42025cb/scratchpad/rep/`
+当時の session の scratchpad `rep/`
 - `130-transpose.md` / `r130.md`、`131-track-disable.md` / `r131.md`、`132-split-notes.md` / `r132.md`、
   `133-default-names.md` / `r133.md`
 
@@ -49,17 +49,15 @@ implement スキルの §3「要件一覧をユーザーに提示し承認」は
 ## 全 worktree 共通の規則
 
 ### 着手時 (この順で)
-1. `third_party/` を main から**実コピー**する (herdr の worktree は `.worktreeinclude` を経由しない。junction / symlink 禁止):
-   `cp -r F:/dev/daw_01/third_party <worktree>/third_party`
-2. `cargo build -p daw_audio -p daw_plugin_host` (子 exe が要る)
-3. 自分の計画書と調査レポートを読む
+1. `cargo build -p daw_audio -p daw_plugin_host` (子 exe が要る)
+2. 自分の計画書と調査レポートを読む
 
 ### 禁止
 - **`make test` / `make test-nolaunch` / `make clippy` / `make arch-lint` / `make gates` を回さない** (全件系は統合後に main が 1 回)。
   完了判定は `cargo check -p <触った crate>` と、**daw_gui を起動しない**関連テスト target を名指しで回すことだけ。
   起動するかの判定は `grep -l CARGO_BIN_EXE_daw_gui daw_gui/tests/*.rs` (名前で判断しない)。
 - daw_gui を起動しない (`--script` / `--smoke-test` 含む)。実機確認は統合後に main がまとめて依頼する。
-- `r.md` を編集しない。main checkout (`F:/dev/daw_01`) のファイルに書かない (読むのは可)。
+- `r.md` を編集しない。main checkout のファイルに書かない (読むのは可)。
 - `cargo update` をしない。
 
 ### 完了時

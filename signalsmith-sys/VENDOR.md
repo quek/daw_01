@@ -2,7 +2,7 @@
 
 `ara-sys/vendor` と同じ方針: 一次ソースをリポジトリに取り込み、外部取得
 (`make fetch-*` / submodule) を不要にする。ヘッダオンリーなのでビルドに必要なのは
-C++17 コンパイラだけ (Windows = MSVC、Linux = g++/clang++)。
+C++17 コンパイラだけ (g++/clang++)。
 
 | path | upstream | commit | license |
 |---|---|---|---|

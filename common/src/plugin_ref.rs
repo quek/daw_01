@@ -21,9 +21,9 @@
 //! # 有界 dispatch と poisoning contract (`docs/plan_arch_refactor.md` §4)
 //!
 //! [`WorkerSyncRef::dispatch`] は完了を **有界** (`timeout_ms`) で
-//! 待つ。RT スレッドが他プロセスを無限待ちすると、プラグインの SEH crash /
+//! 待つ。RT スレッドが他プロセスを無限待ちすると、プラグインの crash /
 //! `process()` 内ハングで CPAL コールバックが永久凍結し (named event は
-//! 所有プロセスが死んでも signal されない)、respawn しても復旧不能になる —
+//! 相手のプロセスが死んでも signal されない)、respawn しても復旧不能になる —
 //! 3 プロセス分離の目的そのものが崩れるため、無限待ちは禁止。
 //!
 //! **timeout 後の worker pair は poisoned**: plugin_host 側の worker はまだ
@@ -38,16 +38,14 @@
 //! # OS リソース名の命名契約 (load-bearing)
 //!
 //! **再利用される id (device_id / track_id / slot index / clip id ...) を、
-//! 単独で OS カーネルオブジェクト名にしてはならない。** 作り直される単位の
+//! 単独で OS の共有メモリ / event の名前にしてはならない。** 作り直される単位の
 //! 名前には必ず「世代」(generation / incarnation) を含める。
 //!
-//! 理由: これらの名前は**解放が非同期な他プロセス**と共有される。Windows の
-//! named section / named event は「全プロセスがハンドルを閉じるまで名前が
-//! 生き続ける」ので、作成者 (plugin_host) が自分のハンドルを閉じても、
-//! daw_audio が 1 本でも握っていれば同名の再作成は失敗する
-//! ([`crate::shmem::NamedShmem::create`] は既存名を明示 bail する排他作成)。
-//! daw_audio の解放は RT の bundle 差し替え + off-thread recycle drain を
-//! 経るので、作成者から見て**完了時刻に上限が無い**。
+//! 理由: これらの名前は**解放が非同期な他プロセス**と共有される。名前は作成者が drop で消すまで残り
+//! ([`crate::shmem::NamedShmem`])、作成者が異常終了すれば次の起動の回収まで残る。その間の同名の再作成は
+//! 失敗し ([`crate::shmem::NamedShmem::create`] は既存名を明示 bail する排他作成)、名前が消えて作り直せても、
+//! 遅れて `open` した相手は別の世代を掴む。daw_audio の解放は RT の bundle 差し替え + off-thread recycle
+//! drain を経るので、作成者から見て**完了時刻に上限が無い**。
 //!
 //! したがって「他プロセスの解放を待ってから同名で作り直す」ハンドシェイクは
 //! 解ではない (project open の同期パスを RT の cadence に縛りつけるうえ、

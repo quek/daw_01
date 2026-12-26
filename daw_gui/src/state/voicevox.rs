@@ -9,7 +9,7 @@ use std::sync::Arc;
 /// 同じ 1 つの子プロセスを扱うので、「もう終了に入った」を slot 自身が持つ。
 /// これが無いと、`is_running()` の HTTP タイムアウト (最大 1 秒) を待っている
 /// 間に終了が始まり、`JobHandle::close()` の **後** に spawn が成功して
-/// 「Job にも入らず kill もされない engine」が孤児化する
+/// 「job にも入らず kill もされない engine」が孤児化する
 /// (localhost:50021 と GPU メモリを掴んだまま残り、次回起動では
 /// `is_running()` が true になるので二度と回収されない)。
 #[derive(Default)]
@@ -39,7 +39,7 @@ pub struct VoicevoxState {
     /// ケース) はここに入らない = 終了時に殺さない。
     ///
     /// 旧実装は `job.assign_std` した直後に `std::mem::forget(child)` して
-    /// handle ごと捨てており、停止手段が Job Object の `CloseHandle` しか
+    /// handle ごと捨てており、停止手段が job を閉じることしか
     /// 無かった (= 終了シーケンスが engine の停止を所有できない)。background
     /// thread が spawn するので `Arc<Mutex<_>>` で受け渡す。
     pub spawned_engine: Arc<std::sync::Mutex<VoicevoxEngineSlot>>,

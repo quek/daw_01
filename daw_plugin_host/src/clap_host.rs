@@ -16,20 +16,14 @@ use clap_sys::version::CLAP_VERSION;
 use crate::audio_thread::is_audio_thread;
 use crate::plugin_instance::HostCallbacks;
 
-/// エディタを埋め込む窓の種類 (CLAP `gui.h`: `CLAP_WINDOW_API_WIN32` = HWND / `CLAP_WINDOW_API_X11` = X11 の
-/// Window id)。エディタ窓は daw_plugin_host が作る top-level (`crate::editor_window`)。
-#[cfg(windows)]
-pub(crate) const WINDOW_API: &CStr = clap_sys::ext::gui::CLAP_WINDOW_API_WIN32;
-#[cfg(target_os = "linux")]
+/// エディタを埋め込む窓の種類 (CLAP `gui.h`: `CLAP_WINDOW_API_X11` = X11 の Window id)。
+/// エディタ窓は daw_plugin_host が作る top-level (`crate::editor_window`)。
 pub(crate) const WINDOW_API: &CStr = clap_sys::ext::gui::CLAP_WINDOW_API_X11;
 
-/// `gui.set_parent` に渡す窓 (`window` = Windows: HWND / Linux: X11 の Window id。`u64` で受ける)。
+/// `gui.set_parent` に渡す窓 (`window` = X11 の Window id)。
 pub(crate) fn host_window(window: u64) -> clap_sys::ext::gui::clap_window {
     clap_sys::ext::gui::clap_window {
         api: WINDOW_API.as_ptr(),
-        #[cfg(windows)]
-        specific: clap_sys::ext::gui::clap_window_handle { win32: window as *mut c_void },
-        #[cfg(target_os = "linux")]
         specific: clap_sys::ext::gui::clap_window_handle { x11: window as clap_sys::ext::gui::clap_xwnd },
     }
 }
@@ -53,10 +47,8 @@ pub struct Host {
     pub clap_params: clap_host_params,
     pub clap_note_name: clap_host_note_name,
     pub clap_state: clap_host_state,
-    /// Linux: プラグインの GUI の fd / タイマーを plugin-main の run loop に載せる口 (`crate::run_loop`)。
-    #[cfg(target_os = "linux")]
+    /// プラグインの GUI の fd / タイマーを plugin-main の run loop に載せる口 (`crate::run_loop`)。
     pub clap_posix_fd: clap_sys::ext::posix_fd_support::clap_host_posix_fd_support,
-    #[cfg(target_os = "linux")]
     pub clap_timer: clap_sys::ext::timer_support::clap_host_timer_support,
     pub callbacks: HostCallbacks,
     /// この host を渡して作った plugin (`create_plugin` の戻りを [`Self::set_plugin`] で入れる)。run loop が
@@ -104,16 +96,14 @@ impl Host {
             clap_state: clap_host_state {
                 mark_dirty: Some(state_mark_dirty),
             },
-            #[cfg(target_os = "linux")]
             clap_posix_fd: clap_sys::ext::posix_fd_support::clap_host_posix_fd_support {
-                register_fd: Some(linux::register_fd),
-                modify_fd: Some(linux::modify_fd),
-                unregister_fd: Some(linux::unregister_fd),
+                register_fd: Some(gui_loop::register_fd),
+                modify_fd: Some(gui_loop::modify_fd),
+                unregister_fd: Some(gui_loop::unregister_fd),
             },
-            #[cfg(target_os = "linux")]
             clap_timer: clap_sys::ext::timer_support::clap_host_timer_support {
-                register_timer: Some(linux::register_timer),
-                unregister_timer: Some(linux::unregister_timer),
+                register_timer: Some(gui_loop::register_timer),
+                unregister_timer: Some(gui_loop::unregister_timer),
             },
             callbacks,
             plugin: Cell::new(std::ptr::null()),
@@ -130,7 +120,6 @@ impl Host {
     }
 
     /// run loop の登録の持ち主 (`crate::run_loop::Owner`) = この host の番地。
-    #[cfg(target_os = "linux")]
     pub fn run_loop_owner(&self) -> crate::run_loop::Owner {
         std::ptr::from_ref(self) as usize
     }
@@ -154,9 +143,8 @@ impl Host {
     }
 }
 
-/// Linux: 解除し忘れた fd / タイマーを run loop から外す (消えた plugin へ配らない)。host は plugin の
+/// 解除し忘れた fd / タイマーを run loop から外す (消えた plugin へ配らない)。host は plugin の
 /// `destroy` の後に落ちる (`ClapPlugin` の field) — `init` に失敗して plugin を作り損ねた経路も含めて。
-#[cfg(target_os = "linux")]
 impl Drop for Host {
     fn drop(&mut self) {
         crate::run_loop::purge(self.run_loop_owner());
@@ -194,22 +182,18 @@ unsafe extern "C" fn get_extension(
     if id_cstr == CLAP_EXT_STATE {
         return std::ptr::from_ref(&this.clap_state) as *const c_void;
     }
-    #[cfg(target_os = "linux")]
-    {
-        if id_cstr == clap_sys::ext::posix_fd_support::CLAP_EXT_POSIX_FD_SUPPORT {
-            return std::ptr::from_ref(&this.clap_posix_fd) as *const c_void;
-        }
-        if id_cstr == clap_sys::ext::timer_support::CLAP_EXT_TIMER_SUPPORT {
-            return std::ptr::from_ref(&this.clap_timer) as *const c_void;
-        }
+    if id_cstr == clap_sys::ext::posix_fd_support::CLAP_EXT_POSIX_FD_SUPPORT {
+        return std::ptr::from_ref(&this.clap_posix_fd) as *const c_void;
+    }
+    if id_cstr == clap_sys::ext::timer_support::CLAP_EXT_TIMER_SUPPORT {
+        return std::ptr::from_ref(&this.clap_timer) as *const c_void;
     }
     std::ptr::null()
 }
 
-/// Linux: `ext/posix-fd-support.h` / `ext/timer-support.h` の host 側 (`[main-thread]`)。登録簿は
+/// `ext/posix-fd-support.h` / `ext/timer-support.h` の host 側 (`[main-thread]`)。登録簿は
 /// [`crate::run_loop`]、持ち主はこの host の番地。plugin-main 以外のスレッドからの登録は run loop が断る。
-#[cfg(target_os = "linux")]
-mod linux {
+mod gui_loop {
     use clap_sys::ext::posix_fd_support::clap_posix_fd_flags;
     use clap_sys::host::clap_host;
     use clap_sys::id::clap_id;
@@ -398,7 +382,7 @@ unsafe extern "C" fn gui_request_resize(
         return false;
     }
     use crate::editor_window::PluginResizeOutcome;
-    let hwnd = this.callbacks.editor_hwnd.load(Ordering::Acquire);
+    let window = this.callbacks.editor_window_id.load(Ordering::Acquire);
     // r.md #65: VST3 の `resizeView` と同じく **常設の info ログ**。この経路も
     // 無記録だったので、「プラグインが要求していない」のか「握りつぶした」のかを
     // ログから区別できなかった。
@@ -406,7 +390,7 @@ unsafe extern "C" fn gui_request_resize(
         target: "editor_resize",
         want_w = width,
         want_h = height,
-        editor_hwnd = format!("{hwnd:#x}"),
+        editor_window_id = format!("{window:#x}"),
         "CLAP clap_host_gui.request_resize"
     );
     let outcome = this.callbacks.plugin_resize(width, height);
@@ -432,7 +416,7 @@ unsafe extern "C" fn gui_request_resize(
 
 unsafe extern "C" fn gui_request_show(host: *const clap_host) -> bool {
     // C6 (r.md #8): plugin が GUI を前面化要求。 host 所有の editor 窓を
-    // SetForegroundWindow する (callback → channel → plugin-main loop)。
+    // 前に出す (callback → channel → plugin-main loop)。
     let Some(this) = (unsafe { Host::from_clap(host) }) else {
         return false;
     };

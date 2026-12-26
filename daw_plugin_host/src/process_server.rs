@@ -17,7 +17,7 @@
 //! dispatch-critical section の頭でそれを取って差し替える。**差し替えた旧 snapshot は worker 上で
 //! drop せず、recycle ring で plugin-main へ返す** (plugin-main が次の変更の前に回収して drop する)。
 //! 旧実装は `ArcSwap::load` で読んでおり、store と重なると Guard が旧値の最終参照になって
-//! worker (TIME_CRITICAL) 上で旧 map と、外した plugin の audio half が解放されえた
+//! RT の worker 上で旧 map と、外した plugin の audio half が解放されえた
 //! (arc-swap 1.9.1 hybrid 戦略、daw_audio の `RtBundle` と同じ根)。
 //!
 //! # plugin Drop の同期: `DispatchCounter` + `quiesce`
@@ -71,7 +71,7 @@ pub struct PluginEntry {
     pub audio: Arc<AudioHalf>,
     pub process_data: *mut common::process_data::ProcessData,
     /// per-publish one-shot: `process()` Err / panic を最初の 1 回だけ
-    /// log する (TIME_CRITICAL thread での毎 buffer format+log を排除)。
+    /// log する (RT thread での毎 buffer format+log を排除)。
     /// republish (再 SetSlotPlugin / reinit) で新 entry になりリセット。
     pub err_logged: Arc<AtomicBool>,
     /// per-plugin 計測面 ([`PluginMetricsPlane`]) の枠番号。**registry に入れるとき plugin-main が決める**
@@ -547,7 +547,7 @@ impl ParamEventRing {
 ///
 /// plugin の再初期化中 (書き出しの準備 / panic) や削除の直後は、audio 側がまだその token を依頼してくる。
 /// 1 worker は 1 buffer に何本もの plugin を順に処理するので、「同じ token が続く間は 1 回だけ」ではログが
-/// 止まらず、TIME_CRITICAL の worker から大量に出ていた (実機で 1 回の書き出し準備に 309 行)。RT では数えるだけ。
+/// 止まらず、RT の worker から大量に出ていた (実機で 1 回の書き出し準備に 309 行)。RT では数えるだけ。
 #[derive(Default)]
 struct MissingTokens {
     /// 書き手は worker 1 本だけ。
@@ -884,19 +884,9 @@ fn run_worker(
     done: &NamedEvent,
     outbox: Arc<WorkerOutbox>,
 ) {
-    // RT スケジューリング so we don't lose the device buffer deadline (Windows: TIME_CRITICAL + MMCSS "Pro Audio" /
-    // Linux: rtkit — `common::rt_thread`)。Reverts on Drop.
+    // RT スケジューリング so we don't lose the device buffer deadline (`common::rt_thread`)。Reverts on Drop.
     let _rt = common::rt_thread::promote(&format!("plugin worker {idx}"));
     common::cpu_topology::spare_one_cpu();
-    // Windows は **各物理コアの 1 本目の論理 CPU の集合** に制限する (`common::cpu_topology` の module doc に実測)。
-    // worker 同士が SMT sibling に乗り合わせると同じ `process()` が伸びる。1 本ずつ特定の CPU に固定はしない —
-    // worker がコアより多いと、空いたコアに移れない。
-    #[cfg(windows)]
-    if common::cpu_topology::pinning_enabled() {
-        let mask = common::cpu_topology::one_logical_per_core_mask();
-        let ok = common::cpu_topology::restrict_current_thread_to(mask);
-        tracing::info!(worker_idx = idx, mask = format!("{mask:#x}"), ok, "plugin worker restricted to one logical CPU per core");
-    }
     // CLAP `thread_check` の audio-thread 申告は `process()` を呼ぶ口 (`audio_thread::as_audio_thread`) が持つ。
     tracing::info!(worker_idx = idx, "plugin worker started");
     // Pre-allocated event-conversion buffers (RT path never allocates).

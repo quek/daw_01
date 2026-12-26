@@ -67,7 +67,7 @@ Agent に分ける (各 agent には読む場所と問いを名指しする)。
 - CLAP スキャン
 - オートメーション / パラメータ変更
 - MIDI → CLAP イベント変換
-- プラグインウィンドウ埋め込み（`clap_plugin_gui`、Win32 の `HWND` 親子関係）
+- プラグインウィンドウ埋め込み（`clap_plugin_gui`、X11 の子窓と、入れ子 compositor `editor_shell/`）
 - サブプロセス化とその IPC
 
 **B) 公式 API リファレンス・ガイド調査**
@@ -78,18 +78,18 @@ Agent に分ける (各 agent には読む場所と問いを名指しする)。
 - `winit 0.31` の `ApplicationHandler` / event loop / `EventLoopProxy::wake_up` (user event は無い。daw_gui は `AppEventSender`)
 - `wgpu 29` の Surface / SurfaceConfiguration / RenderPass
 - gui_01 (daw-ui) の `Ui` / `UiHost` / `HeavyCtx` / `LayoutPass` API
-- `windows` crate の該当 API シグネチャ
+- X11 / Wayland (`x11rb` / `smithay` / `smithay-client-toolkit`) の該当 API シグネチャ
 - VOICEVOX Engine の HTTP API 仕様
 - Rust 側のベストプラクティスとサンプル
 
-### 5. clap-sys / windows crate / gui_01 の API 確認
+### 5. clap-sys / x11rb・smithay / gui_01 の API 確認
 
 `~/.cargo/registry/src/` 内のソースを Grep して実際の Rust シグネチャを確認する。
 gui_01 は `ui/crates/` を直接 Grep / Read。
 
 確認ポイント:
 - `clap-sys` の型定義（関数ポインタのシグネチャ、`*const`/`*mut`、配列長フィールド）
-- `windows` crate の COM メソッド引数型
+- `smithay` は git の rev 固定なので、`~/.cargo/git/checkouts/` のその rev を読む
 - gui_01 の widget API (`Ui::button_at`, `fader_at`, `knob_at`, `text_input_at`, `checkbox_at`,
   `waveform`)、`HeavyCtx::push_rect/text/lines/edit`、`Scene` 内の `RectCommand` / `LineSegment` /
   `LineBatch` / `GlyphArea` 構造体フィールド
@@ -119,4 +119,4 @@ API が違うことがある。**main だけ見てレポートすると誤った
 - Rust 設計パターンは `clack` / `nih-plug` を参照する
 - 自プロジェクト前作 (`sing_like_coding`) の既存パターンも参照する
 - gui_01 関連は `ui/crates/examples/` と `ui/crates/ui/src/` を参照
-- 調査対象が windows crate / clap-sys / gui_01 の API に触れるなら、そのシグネチャ確認 (手順 5) は省略しない
+- 調査対象が x11rb / smithay / clap-sys / gui_01 の API に触れるなら、そのシグネチャ確認 (手順 5) は省略しない

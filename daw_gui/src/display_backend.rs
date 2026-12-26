@@ -1,20 +1,11 @@
-//! どの窓の backend で動くか (docs/plan_wayland_native.md §9)。
-//!
-//! Linux は **Wayland 専用** (決定 8。daw_gui 本体の X11 経路は撤去した)。Windows は winit の既定。
-//! 窓を作らない `--script` (headless) だけは、どちらの OS でも compositor に繋がない。
+//! 窓の backend は **Wayland 専用** (docs/plan_wayland_native.md §9、決定 8)。
+//! 窓を作らない `--script` (headless) だけは compositor に繋がない。
 
+use winit::platform::wayland::WindowAttributesWayland;
 use winit::window::WindowAttributes;
 
 /// アプリの識別子 (Wayland の `app_id`)。desktop file の名前と、compositor の window rule の宛先。
 pub const APP_ID: &str = "io.github.quek.daw_01";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DisplayBackend {
-    /// Windows、または窓を作らない起動。
-    Default,
-    /// Linux の winit Wayland backend。
-    Wayland,
-}
 
 /// 窓を作らない起動 (`--script` の headless) か。そのときは compositor に繋がず、プラグインのエディタ用の入れ子 compositor も起こさない。
 static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -24,35 +15,16 @@ pub fn mark_headless() {
     HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-impl DisplayBackend {
-    /// 起動時に 1 度だけ決まる。Linux は (headless を除き) Wayland、それ以外の OS は既定。
-    #[must_use]
-    pub fn selected() -> Self {
-        if HEADLESS.load(std::sync::atomic::Ordering::Relaxed) {
-            return Self::Default;
-        }
-        if cfg!(target_os = "linux") { Self::Wayland } else { Self::Default }
-    }
-
-    #[must_use]
-    pub fn is_wayland(self) -> bool {
-        self == Self::Wayland
-    }
+/// 窓を作らない起動か ([`mark_headless`])。
+#[must_use]
+pub fn is_headless() -> bool {
+    HEADLESS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// `app_id` を窓へ付ける (Wayland のときだけ。X11 / Windows は何も変えない)。Windows の owner の
-/// ように別の platform 属性を足す窓は、これを先に通してから足す (`with_platform_attributes` は上書き)。
+/// `app_id` を窓へ付ける。
 #[must_use]
-pub fn with_app_id(attrs: WindowAttributes, backend: DisplayBackend) -> WindowAttributes {
-    #[cfg(target_os = "linux")]
-    if backend.is_wayland() {
-        use winit::platform::wayland::WindowAttributesWayland;
-        return attrs.with_platform_attributes(Box::new(
-            WindowAttributesWayland::default().with_name(APP_ID, "daw_gui"),
-        ));
-    }
-    let _ = backend;
-    attrs
+pub fn with_app_id(attrs: WindowAttributes) -> WindowAttributes {
+    attrs.with_platform_attributes(Box::new(WindowAttributesWayland::default().with_name(APP_ID, "daw_gui")))
 }
 
 /// 起動時の検査の結果 (docs/plan_wayland_native.md §9.1)。
@@ -102,7 +74,6 @@ pub fn evaluate(globals: &[(String, u32)]) -> Capabilities {
 ///
 /// # Errors
 /// `WAYLAND_DISPLAY` が無い / 接続できない / registry を読めないとき。
-#[cfg(target_os = "linux")]
 pub fn probe_wayland() -> Result<Capabilities, String> {
     use wayland_client::Connection;
     use wayland_client::globals::registry_queue_init;

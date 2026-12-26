@@ -2,7 +2,7 @@
 //!
 //! クリック判定は [`Ui::primary_click`] ([`crate::click`]): press も release もこのボタンの上。
 //! - press outside で始まったクリックは release が内側でも発火しない
-//! - press 中に外れて戻ってきても、release が内側なら click 発火 (Windows 標準挙動)
+//! - press 中に外れて戻ってきても、release が内側なら click 発火 (一般的なボタンの挙動)
 //!
 //! これで「press inside → 少しドリフト → release inside」を取りこぼさない。
 

@@ -1,7 +1,7 @@
 //! 選択面 (クリップ / ノート / オートメーション / トラック / セクション / オーディオイベント)
 //! に共通する **修飾キー付き click の選択遷移** を 1 箇所に集約する (`docs/plan_selection_modifiers.md`)。
 //!
-//! 規約は OS 標準 (Windows Explorer / macOS Finder) および REAPER と同一:
+//! 規約は ファイルマネージャの一般的な操作および REAPER と同一:
 //!
 //! - 無修飾 click = `Single` (置換)
 //! - Ctrl+click = `Toggle` (個別に足し引き)
@@ -41,7 +41,7 @@ pub enum SelectModifier {
 
 impl SelectModifier {
     /// press 時の modifier snapshot から解決する。 Shift が Ctrl より優先
-    /// (Ctrl+Shift+click は範囲選択。 Explorer / Finder と同じ)。
+    /// (Ctrl+Shift+click は範囲選択。 ファイルマネージャと同じ)。
     #[must_use]
     pub fn from_modifiers(shift: bool, ctrl: bool) -> Self {
         if shift {

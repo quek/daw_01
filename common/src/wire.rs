@@ -13,7 +13,7 @@ where
 {
     let config = bincode::config::standard();
     // 先に長さだけ数え (`encode_to_vec` と同じ 2 パス)、prefix と本体を過不足ない 1 つの buffer に組んで
-    // 1 回の write で出す (pipe への WriteFile を 1 回にする)。
+    // 1 回の write で出す (socket への write(2) を 1 回にする)。
     let mut size = bincode::enc::write::SizeWriter::default();
     bincode::encode_into_writer(msg, &mut size, config).context("failed to encode message")?;
     let body_len = size.bytes_written;

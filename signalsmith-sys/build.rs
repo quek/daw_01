@@ -3,8 +3,8 @@
 //! Compiles the C ABI shim (`shim/stretch_shim.cpp`) against the vendored
 //! header-only Signalsmith Stretch / Signalsmith Linear sources. There is no
 //! external library to fetch or link — `vendor/` is committed (MIT), so a
-//! fresh checkout builds with nothing but a C++17 compiler (MSVC on Windows,
-//! g++/clang++ elsewhere). bindgen / libclang are **not** used: the C ABI is
+//! fresh checkout builds with nothing but a C++17 compiler
+//! (g++/clang++). bindgen / libclang are **not** used: the C ABI is
 //! narrow enough to declare by hand in `src/lib.rs` (`ara-sys` needs bindgen
 //! because ARA is a large pure-type header; this crate exposes 10 functions).
 
@@ -31,31 +31,22 @@ fn main() {
     }
 
     // CPU の要求水準は Rust 側と同じ (`.cargo/config.toml` の `target-cpu`、cargo が有効な機能を
-    // `CARGO_CFG_TARGET_FEATURE` で渡す)。演算順は変えない — MSVC は VS2022 以降 `/fp:precise` (既定) で
-    // FMA 合成を作らない、gcc / clang は既定で合成するので `-ffp-contract=off` で止める。
+    // `CARGO_CFG_TARGET_FEATURE` で渡す)。演算順は変えない — gcc / clang は既定で
+    // FMA を合成するので `-ffp-contract=off` で止める。
     let features = std::env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default();
     let avx2 = features.split(',').any(|f| f == "avx2");
     let fma = features.split(',').any(|f| f == "fma");
 
     // The vendored headers are third-party; their warnings are noise in our
     // build log and must never fail the build.
-    if build.get_compiler().is_like_msvc() {
-        // /EHsc: the shim never lets an exception cross the C ABI, but the STL
-        // containers inside the engine need the standard unwinding model.
-        build.flag("/EHsc").flag("/W0");
-        if avx2 {
-            build.flag("/arch:AVX2");
-        }
-    } else {
-        build.flag("-w");
-        if avx2 {
-            build.flag("-mavx2");
-        }
-        if fma {
-            build.flag("-mfma");
-        }
-        build.flag("-ffp-contract=off");
+    build.flag("-w");
+    if avx2 {
+        build.flag("-mavx2");
     }
+    if fma {
+        build.flag("-mfma");
+    }
+    build.flag("-ffp-contract=off");
 
     build.compile("signalsmith_stretch_shim");
 }

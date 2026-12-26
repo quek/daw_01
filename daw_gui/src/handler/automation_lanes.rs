@@ -1056,7 +1056,7 @@ impl AppData {
         //
         // 見逃すと: 終了シーケンスが始まった直後に新しい daw_plugin_host を
         // spawn してプラグインを全部ロードし直し、それを 5 秒後に
-        // `kill_remaining` が TerminateProcess する — r.md #61 で消したはずの
+        // `kill_remaining` が SIGKILL する — r.md #61 で消したはずの
         // 「deactivate / destroy を通らない強制 kill」がそのまま再現する。
         if self.suppress_child_respawn(kind) {
             return;
@@ -1138,7 +1138,7 @@ impl AppData {
                 if e.is::<crate::bootstrap::FingerprintMismatch>() {
                     self.ui_ephemeral.status_message = format!(
                         "{} のビルドが古く protocol が一致しません — \
-                         make build を実行してください (daw_audio.exe / daw_plugin_host.exe)",
+                         make build を実行してください (daw_audio / daw_plugin_host)",
                         kind.as_str()
                     );
                     tracing::error!(error = %e, ?kind, "child respawn refused: protocol fingerprint mismatch");

@@ -141,7 +141,7 @@ impl LoadedPlugin for Fm4 {
         Ok(false)
     }
 
-    fn gui_set_parent_hwnd(&mut self, _hwnd: u64) -> Result<()> {
+    fn gui_set_parent(&mut self, _window: u64) -> Result<()> {
         bail!("FM4 builtin has no GUI")
     }
 

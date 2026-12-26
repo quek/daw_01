@@ -1,10 +1,8 @@
 //! VST3 の enum の定数を、SDK の API が受け渡す typedef (`int32`) の値にそろえたもの。
 //!
-//! bindgen は C++ の enum の基底型を MSVC では `int` (`i32`)・gcc / clang では `unsigned int` (`u32`) にする
-//! (`vst3::support::DefaultEnumType`)。一方 SDK の API と構造体は enum ではなく typedef の `int32`
-//! (`MediaType` / `BusDirection` / `ProcessSetup::processMode` / `IBStream::seek` の `mode` …) で
-//! 受け渡すので、enum の定数をそのまま渡すと Linux で型が合わない。値はどれも小さい非負数で、どちらの基底型でも
-//! 同じ値になる。
+//! bindgen は C++ の enum の基底型を `unsigned int` (`u32`) にする (`vst3::support::DefaultEnumType`)。
+//! 一方 SDK の API と構造体は enum ではなく typedef の `int32` (`MediaType` / `BusDirection` / `ProcessSetup::processMode` / `IBStream::seek` の `mode` …) で
+//! 受け渡すので、enum の定数をそのまま渡すと型が合わない。値はどれも小さい非負数で、どちらの型でも同じ値になる。
 
 use vst3::Steinberg::IBStream_::IStreamSeekMode_;
 use vst3::Steinberg::Vst::Event_::EventTypes_;
@@ -46,10 +44,7 @@ pub const SEEK_SET: int32 = IStreamSeekMode_::kIBSeekSet as int32;
 pub const SEEK_CUR: int32 = IStreamSeekMode_::kIBSeekCur as int32;
 pub const SEEK_END: int32 = IStreamSeekMode_::kIBSeekEnd as int32;
 
-/// `IPlugView::attached` に渡す窓の種類 (`iplugview.h`: `kPlatformTypeHWND` = HWND /
-/// `kPlatformTypeX11EmbedWindowID` = X11 の Window id)。エディタ窓は daw_plugin_host が作る top-level
+/// `IPlugView::attached` に渡す窓の種類 (`iplugview.h`: `kPlatformTypeX11EmbedWindowID` = X11 の
+/// Window id)。エディタ窓は daw_plugin_host が作る top-level
 /// (`crate::editor_window`)。
-#[cfg(windows)]
-pub const PLATFORM_TYPE: vst3::Steinberg::FIDString = vst3::Steinberg::kPlatformTypeHWND;
-#[cfg(target_os = "linux")]
 pub const PLATFORM_TYPE: vst3::Steinberg::FIDString = vst3::Steinberg::kPlatformTypeX11EmbedWindowID;

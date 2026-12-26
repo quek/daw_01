@@ -108,7 +108,7 @@ fn plugin_の窓での変更は未保存になり_保存の往復の間に来た
     let (mut app, _plugin_rx, device_id) = saved_project_with_plugin(&dir.path().join("proj.daw"), &[1]);
 
     plugin_edited(&mut app, device_id);
-    assert!(app.cur.song_doc.is_dirty() && app.any_tab_dirty());
+    assert!(app.cur.song_doc.is_dirty());
     assert!(app.window_title().starts_with('*'), "{}", app.window_title());
 
     // 保存の state を取りに行っている間に、もう一度触った。応答の state にそれが入っている保証は無い。

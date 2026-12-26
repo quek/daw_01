@@ -132,7 +132,7 @@ struct ValueTypes {
 /// `ui_link` を握る) → `ui_link` → インスタンス → world。
 pub struct Lv2Plugin {
     ui: Option<Box<UiInstance>>,
-    /// `gui_create_embedded` で読んだ UI の DSO (親窓が分かる `gui_set_parent_hwnd` で instantiate する)。
+    /// `gui_create_embedded` で読んだ UI の DSO (親窓が分かる `gui_set_parent` で instantiate する)。
     ui_lib: Option<UiLibrary>,
     /// UI ⇄ DSP の口 (UI を持つプラグインだけ。`write_function` の controller 等が指す先)。
     ui_link: Option<Box<UiLink>>,
@@ -577,7 +577,7 @@ impl LoadedPlugin for Lv2Plugin {
         self.ui_link.is_some()
     }
 
-    /// UI の DSO を読む。instantiate は親窓が要るので `gui_set_parent_hwnd` で (`ui:parent`)。
+    /// UI の DSO を読む。instantiate は親窓が要るので `gui_set_parent` で (`ui:parent`)。
     fn gui_create_embedded(&mut self) -> Result<()> {
         anyhow::ensure!(self.ui.is_none(), "LV2 UI already open");
         let info = self.ui_info.as_ref().context("plugin has no embeddable (X11) LV2 UI")?;
@@ -598,13 +598,13 @@ impl LoadedPlugin for Lv2Plugin {
         Ok(true)
     }
 
-    fn gui_set_parent_hwnd(&mut self, hwnd: u64) -> Result<()> {
+    fn gui_set_parent(&mut self, window: u64) -> Result<()> {
         let lib = self.ui_lib.take().context("gui_create_embedded was not called")?;
         let link = self.ui_link.as_deref().context("plugin has no LV2 UI link")?;
         let plugin_uri = CString::new(self.uri.as_str()).context("plugin URI contains NUL")?;
         // instantiate の中から `ui:resize` を投げる UI があるので、窓は呼ぶ前に公開しておく (CLAP の `set_parent` /
         // VST3 の `attached` と同じ理由)。
-        self.callbacks.editor_hwnd.store(hwnd, std::sync::atomic::Ordering::Release);
+        self.callbacks.editor_window_id.store(window, std::sync::atomic::Ordering::Release);
         self.callbacks.editor_session.open();
         let args = InstantiateArgs {
             world: &self.world,
@@ -615,7 +615,7 @@ impl LoadedPlugin for Lv2Plugin {
             sample_rate: self.instance.format.sample_rate,
             scale: self.ui_scale,
         };
-        self.ui = Some(UiInstance::instantiate(lib, link, hwnd, &args)?);
+        self.ui = Some(UiInstance::instantiate(lib, link, window, &args)?);
         Ok(())
     }
 
@@ -630,7 +630,7 @@ impl LoadedPlugin for Lv2Plugin {
 
     /// CLAP / VST3 と同じ順: 窓の公開を先に降ろし、UI を畳み、その中で確定した編集まで数えてから session を閉じる。
     fn gui_destroy(&mut self) {
-        self.callbacks.editor_hwnd.store(0, std::sync::atomic::Ordering::Release);
+        self.callbacks.editor_window_id.store(0, std::sync::atomic::Ordering::Release);
         self.ui = None;
         self.ui_lib = None;
         self.callbacks.editor_session.close();

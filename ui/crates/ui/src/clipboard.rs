@@ -16,14 +16,14 @@
 
 /// OS clipboard と読み書きする trait。
 pub trait ClipboardProvider: Send {
-    /// 現在の clipboard の text を取得。失敗時 (Linux で xclip 不在等) は None を返す。
+    /// 現在の clipboard の text を取得。失敗時 (display server に繋げない等) は None を返す。
     fn get_text(&mut self) -> Option<String>;
 
     /// clipboard に text を書き込む。失敗は内部で握りつぶす (no-op に degrade)。
     fn set_text(&mut self, text: String);
 }
 
-/// 動作不能な環境用 (test / clipboard 無効化したい environment / Linux で xclip 不在等) の
+/// 動作不能な環境用 (test / clipboard 無効化したい environment / display server の無い環境等) の
 /// no-op provider。`get_text` は常に None、`set_text` は何もしない。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoopClipboard;
@@ -37,8 +37,8 @@ impl ClipboardProvider for NoopClipboard {
 
 /// M8 Phase 31: arboard backed clipboard provider (feature `clipboard` 有効時のみ)。
 ///
-/// `Clipboard::new()` は OS によって失敗する可能性がある (Linux で xclip / xsel / wl-clipboard
-/// 未インストール等)。失敗時は `inner = None` で no-op に degrade、UI 側からは `set_text` が
+/// `Clipboard::new()` は失敗する可能性がある (display server に繋げない等)。
+/// 失敗時は `inner = None` で no-op に degrade、UI 側からは `set_text` が
 /// 黙って捨てられ `get_text` が常に None を返す。これにより clipboard 不在環境でも main UI が
 /// 動作する。失敗時は eprintln でログを残す (tracing crate 未導入のため)。
 #[cfg(feature = "clipboard")]

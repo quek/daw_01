@@ -208,7 +208,7 @@ impl AppData {
         }
 
         // the plugin editor's ✕ is now handled inside the
-        // plugin-host process (its WNDPROC), which tears the GUI down and
+        // plugin-host process, which tears the GUI down and
         // sends `SlotGuiClosed` back. daw_gui no longer polls a local
         // close flag here.
 

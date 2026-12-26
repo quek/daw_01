@@ -3,7 +3,7 @@
 //!
 //! 持ち主の記録は 2 つで、どちらも [`DocId`] で名前が決まる:
 //! - **起動中**: 文書の [`UnsavedPlace`] が `recovery/<id>.lock` を OS のファイルロックで握っている。
-//!   ほかの daw_gui (single-instance ゲートの効かない別セッション / 非 Windows) の掃除は、ロックを
+//!   ほかの daw_gui (single-instance ゲートの効かない別セッション) の掃除は、ロックを
 //!   取れない置き場を消さない。
 //! - **落ちた後 / 終了で次の起動へ持ち越した後** (`handler::hold_over`): `recovery/<id>.autosave.daw` が
 //!   残っている。復元した文書が id ごと引き継ぐ (`AppData::restore_recovery`)。
@@ -44,7 +44,7 @@ struct PlaceLock {
     held: fs::File,
 }
 
-/// 閉じるだけでなく **明示的に unlock する**。Linux の `flock` は open file description に付くので、別のスレッドが
+/// 閉じるだけでなく **明示的に unlock する**。`flock` は open file description に付くので、別のスレッドが
 /// 子プロセスを起こした瞬間 (fork / vfork から exec までの間) は子も同じ description を持っていて、close だけでは
 /// その子が exec するまでロックが残る (直後に同じ id を引き継ぐと `Busy` になる)。`LOCK_UN` は description ごと外す。
 impl Drop for PlaceLock {

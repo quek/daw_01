@@ -152,18 +152,6 @@ impl TextInputState {
                     let kind = if composed { EditKind::Compose } else { EditKind::Type };
                     changed |= self.editor.insert(&text, kind);
                 }
-                // M15: OS text store (TSF) 由来の任意 range 置換 (まぜ書き変換結果 / 再変換)。
-                ImeEvent::ReplaceRange { start_byte, end_byte, text, new_cursor } => {
-                    self.preedit.clear();
-                    let (lo, hi) = (start_byte.min(end_byte), start_byte.max(end_byte));
-                    changed |= self.editor.replace(lo, hi, &text, EditKind::Other);
-                    self.editor.move_to(new_cursor, false);
-                }
-                // M15: OS text store (TSF) 由来の選択の変更 (文は変わらない)。
-                ImeEvent::SetSelection { anchor_byte, cursor_byte } => {
-                    self.preedit.clear();
-                    self.editor.select(anchor_byte, cursor_byte);
-                }
             }
         }
         changed

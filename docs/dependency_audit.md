@@ -85,7 +85,7 @@ module docstring が正本。
 advisory。**CVE も CVSS も「こう壊れる」という記述も無い**。crates.io の
 **bincode 3.0.0 は墓標リリースで lib.rs の中身は `compile_error!` 1 行** — 上げると即ビルド不能。
 
-daw_01 での用途は (1) 名前付きパイプ経由の IPC (相手は自分で spawn した子プロセス)、
+daw_01 での用途は (1) プロセス間の IPC (相手は自分で spawn した子プロセス)、
 (2) builtin VOICEVOX の state 復元 — こちらが**プロジェクトファイル由来の任意バイト列が
 デコーダに届く唯一の経路**。ただし bincode 2.0.1 は safe Rust の逐次デコーダで長さ claim
 ガードを持ち、`state_load` の失敗も握りつぶさず daw_gui へ返す。踏むべき欠陥が無い。
@@ -118,11 +118,11 @@ crates.io で yank されているのはこの 2 版だけ (全 42 版中)。
 lock 済みの既存ビルドは動く。
 
 **上げ先が無い**: 後継の 0.16.6 / 0.16.7 は `+ffmpeg.8` 系。こちらは 7.1 ABI に固定している
-(`daw_gui/ffmpeg/binding_ffmpeg_7.1.rs` と `third_party/ffmpeg` の pin)。7.1 系で yank されて
+(`daw_gui/ffmpeg/binding_ffmpeg_7.1_linux.rs` と flake.nix の `ffmpeg_7-headless`)。7.1 系で yank されて
 いない最後は 0.16.4 だが、それは AVChannelLayout 追加より前の版。
 
 **見直しトリガ**: FFmpeg の pin を 8.x 系へ上げるとき
-(`docs/ffmpeg_mirror.md` の版更新と同時に rusty_ffmpeg も 0.16.7+ / rsmpeg 0.17.0+ffmpeg.8.1 へ)。
+(flake.nix の FFmpeg と同時に rusty_ffmpeg も 0.16.7+ / rsmpeg 0.17.0+ffmpeg.8.1 へ)。
 
 ## この調査で分かった検査側の欠陥 (修正済み)
 

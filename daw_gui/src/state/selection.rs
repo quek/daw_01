@@ -86,7 +86,7 @@ pub struct SelectionState {
     // -------- Shift+click 範囲選択のアンカー (r.md #35) --------
     // `docs/plan_selection_modifiers.md` §4.3。 無修飾 click / Ctrl+click で更新し、
     // Shift+click では更新しない (= 同じ基点から繰り返し Shift+click して範囲を伸縮できる。
-    // Explorer / Finder / REAPER と同じ)。 「選択集合の末尾 = アンカー」 という旧 idiom は
+    // ファイルマネージャ / REAPER と同じ)。 「選択集合の末尾 = アンカー」 という旧 idiom は
     // RangeFromAnchor が集合ごと書き換えるので基点に使えず、 面ごとの明示フィールドが所有する。
     // すべて session-only (保存しない)。 対象が消えたら range 解決が None に倒れて Single 相当。
     /// トラック選択のアンカー (`Track::id`)。 旧 `ArrangementState.selection_anchor` から移設。

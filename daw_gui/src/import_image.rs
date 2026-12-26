@@ -98,7 +98,7 @@ pub fn is_supported_extension(path: &Path) -> bool {
 /// remains loadable after save-as).
 ///
 /// 以前ここだけが無条件に `std::env::temp_dir()` を使っていて、 音声 /
-/// 動画 (`%LOCALAPPDATA%\daw_01\import_cache`) と置き場が食い違っていた
+/// 動画 (`~/.local/share/daw_01/import_cache`) と置き場が食い違っていた
 /// (r.md #81)。 `make` 配下では `temp_dir()` が `<repo>/target/tmp` を指し、
 /// `make clean` (= `cargo clean`) が取り込んだ画像を黙って消していた。
 pub fn import_one_image(src: &Path, dest: &MediaDest) -> Result<ImportedImage> {

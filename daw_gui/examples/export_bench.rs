@@ -4,9 +4,8 @@
 //! decode → composite → NVENC-encode path the user reported as slow, and
 //! prints frames + wall time.
 //!
-//! ```pwsh
-//! $env:PATH = "$PWD\third_party\ffmpeg\bin;$env:PATH"
-//! cargo run -p daw_gui --example export_bench -- "<path>\to\project.daw"
+//! ```bash
+//! cargo run -p daw_gui --example export_bench -- <path>/to/project.daw
 //! ```
 
 use std::path::Path;

@@ -18,10 +18,7 @@
 #     足りない env を **必ず表示する** (黙って通さない)。
 #   - 検査の側も、走ったのに env が無ければ panic する (`daw_gui/tests/real_vst3_support`)。
 #
-# **make へは環境変数ではなく引数で渡す**: `make test-real-vst3 DAW01_TEST_VST3_MCENTER=<path> ...`。
-# Git Bash から起動した MSYS2 の make には POSIX 環境変数が 1 つも継承されない (Makefile 冒頭の
-# 「Windows のログオン環境の復元」)。make の引数で渡した変数は recipe へ export され、
-# `/usr/bin/bash` (= $(BASH)) 経由ならバックスラッシュも保ったまま cargo と検査まで届く (実測)。
+# env は make の引数でもシェルの環境変数でも渡せる: `make test-real-vst3 DAW01_TEST_VST3_MCENTER=<path> ...`。
 #
 # daw_gui を `--script` で起動する検査なので、呼び出し側 (Makefile) が preflight と build を
 # 前提条件に持つ。
@@ -59,8 +56,7 @@ done <<<"$pairs"
 if [ "${#missing[@]}" -gt 0 ]; then
     if [ "$mode" = required ]; then
         echo "ERROR: 実物の VST3 の検査に要る env が未設定です: ${missing[*]}" >&2
-        echo "       .vst3 のパスを make の引数で渡す: make test-real-vst3 <env>=<.vst3 のパス> ..." >&2
-        echo "       (シェルの環境変数は make に継承されない — scripts/test_real_vst3.sh 冒頭)" >&2
+        echo "       .vst3 のパスを渡す: make test-real-vst3 <env>=<.vst3 のパス> ..." >&2
         exit 1
     fi
     for m in "${missing[@]}"; do

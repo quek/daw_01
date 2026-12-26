@@ -30,15 +30,13 @@
   新しく見つかったデバイスは **ON** (今の「挿せば効く」と同じ)。OFF にした名前だけを app_config に保存する。
 - **Launchpad のポート**: 3 つのうち DAW ポートはコントローラーが専有し、入力デバイスの一覧には出さない。MIDI ポート
   (Note / Chord / Custom モードの演奏) と DIN ポートは普通の入力デバイスとして一覧に出る。
-  名前は Windows では `LPProMK3 MIDI` / `MIDIIN2 (LPProMK3 MIDI)` / `MIDIIN3 (LPProMK3 MIDI)` (3 番目が DAW。
-  2026-11-29 実機で確認)、macOS / Linux では `... DAW` を含む。
+  DAW ポートの名前は `... DAW` を含む。
 - **Launchpad の列 = Mixer に見えているストリップの順** (`track_mix()` から折り畳み中のグループの配下を除いたもの)。
   オートメーションレーンの行は対象外 (Mixer にストリップが無い)。
 - **受け持ち範囲 (枠) は位置 (index) で持つ** (Live のセッションリングと同じ。トラックを並べ替えても枠は同じ場所)。
   Launchpad ごとの session-only 状態で、保存しない。
 - **プロセス**: MIDI の入出力は daw_gui の `midi-hub` スレッドが持つ (列挙 / open / close / 送信)。GUI スレッドは
-  LED の差分を作って送るだけ (winmm の送信で GUI を止めない)。winmm の open がプロセスの優先度クラスを上げるのを
-  open のたびに戻す (既存の対処を引き継ぐ)。
+  LED の差分を作って送るだけ (MIDI の送信で GUI を止めない)。
 - **終了時は Standalone モードへ戻す** (リファレンス p.14 "When the software exits, it should revert the device to Standalone mode")。
   終了シーケンスの開始 (`begin_shutdown`) で hub に頼む。
 

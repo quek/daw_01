@@ -412,9 +412,8 @@ phoneme query は背景スレッドで走り、複数のソーストラックの
 
 ## 6. 各 worktree の作業前チェック
 
-1. `make fetch-ffmpeg` (worktree には `third_party/` が無い)
-2. `cargo build -p daw_audio -p daw_plugin_host` (子プロセスの exe が要る)
-3. `make arch-lint` を 1 回走らせて出発点を記録する
+1. `cargo build -p daw_audio -p daw_plugin_host` (子プロセスの exe が要る)
+2. `make arch-lint` を 1 回走らせて出発点を記録する
 
 ## 7. 全 worktree 共通の禁止事項
 

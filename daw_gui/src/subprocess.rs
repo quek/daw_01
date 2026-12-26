@@ -12,23 +12,12 @@ use tokio::process::{Child, Command};
 
 use crate::dispatcher::JobDispatcher;
 
-/// Windows: 子プロセスのコンソール窓を抑制する creation flag。 release では
-/// `CREATE_NO_WINDOW` (親が windows-subsystem で console を持たないとき、
-/// console-subsystem の子が新しいコンソール窓を開くのを防ぐ belt-and-suspenders。
-/// 子も release では windows-subsystem 化済み)。 debug では 0 (= フラグ無し。
-/// 子を standalone 起動したとき stdout/tracing が見える)。 どちらでも
-/// `Stdio::piped()` の stdout 取得は壊れない。 docs/plan_icon_and_console.md (#48)。
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-#[cfg(windows)]
-const CHILD_CREATION_FLAGS: u32 = if cfg!(debug_assertions) { 0 } else { CREATE_NO_WINDOW };
-
 /// 子プロセスを起動し、 `timeout` 内の完了を待ちつつ **stdout を専用スレッドで
 /// 読み切って** 文字列で返す。 stdout を wait 完了後にまとめて読む naive 実装は、
-/// 子の出力が OS の pipe buffer (~4-64KB) を超えると子が `write()` でブロックして
+/// 子の出力が OS の pipe buffer (64KB) を超えると子が `write()` でブロックして
 /// 終了できず、 `try_wait` が永久に `Ok(None)` を返して timeout まで deadlock する
 /// (plugin DB JSON は容易に超える)。 並行 reader が buffer を drain し続けることで
-/// これを回避する。 `cmd` の stdout / stderr / creation_flags は本関数が設定する。
+/// これを回避する。 `cmd` の stdout / stderr は本関数が設定する。
 /// timeout / spawn 失敗 / I/O 異常はすべて `None`。
 ///
 /// 待ちは必ず有界: 子が起こした孫 (プラグインが出したエラーのダイアログ等) は stdout を引き継ぐので、子が終わっても
@@ -44,11 +33,6 @@ fn run_capture_stdout(
     job: &dyn JobDispatcher,
 ) -> Option<String> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CHILD_CREATION_FLAGS);
-    }
     let mut child = match job.spawn_std(cmd) {
         Ok(child) => child,
         Err(e) => {
@@ -70,7 +54,7 @@ fn run_capture_stdout(
     });
     let start = Instant::now();
     let exited = loop {
-        match crate::job::has_exited(&mut child) {
+        match crate::job::has_exited(&child) {
             Ok(false) if start.elapsed() <= timeout => std::thread::sleep(Duration::from_millis(10)),
             result => break matches!(result, Ok(true)),
         }
@@ -127,11 +111,11 @@ pub fn probe_plugin_ports(
 
 /// daw_plugin_host を `--scan-plugins` 使い捨てプロセスとして起動し、システムのプラグイン DB
 /// (builtin + CLAP + VST3 の enumerated descriptors) を得る。**sync** (cold-start / rescan の
-/// `std::thread` から呼ぶ)。プラグイン DLL の実ロードは **このサブプロセス** が行い、GUI プロセスは
+/// `std::thread` から呼ぶ)。プラグインの実ロードは **このサブプロセス** が行い、GUI プロセスは
 /// dlopen しない (arch-refactor S5-3。probe subprocess と同じ crash 隔離)。timeout / spawn 失敗 /
 /// 異常終了 / JSON parse 失敗はすべて `None` を返す (呼び元は builtin fallback で退行しない)。
 pub fn scan_plugins(job: &dyn JobDispatcher) -> Option<common::plugin_db::PluginDatabase> {
-    // scan は多数の DLL を load するので probe より長い timeout。
+    // scan は多数のプラグインを load するので probe より長い timeout。
     const TIMEOUT: Duration = Duration::from_secs(120);
     let exe = resolve_sibling_binary("daw_plugin_host").ok()?;
     let mut cmd = std::process::Command::new(&exe);
@@ -172,8 +156,7 @@ where
     let mut cmd = Command::new(&path);
     cmd.args(args);
     // Wayland の本体のエディタは、plugin_host の中の入れ子 compositor に出して本体の子にする (docs/plan_wayland_native.md)。
-    #[cfg(target_os = "linux")]
-    if name == "daw_plugin_host" && crate::display_backend::DisplayBackend::selected().is_wayland() {
+    if name == "daw_plugin_host" && !crate::display_backend::is_headless() {
         let mode = if EDITOR_SHELL_DISABLED.load(std::sync::atomic::Ordering::Relaxed) { "none" } else { "nested" };
         cmd.args(["--editor-shell", mode]);
         // 本体の中に出すエディタの絵の口。
@@ -186,10 +169,6 @@ where
     // launcher の activation token は本体窓の前面化のための 1 回きりの値。子へ渡さない
     // (winit の `reset_activation_token_env` は `env::remove_var` でマルチスレッドでは安全でないので使わない)。
     cmd.env_remove("XDG_ACTIVATION_TOKEN").env_remove("DESKTOP_STARTUP_ID");
-    // tokio::process::Command::creation_flags は Windows の inherent method
-    // (trait import 不要)。 tokio が CREATE_UNICODE_ENVIRONMENT を OR する。
-    #[cfg(windows)]
-    cmd.creation_flags(CHILD_CREATION_FLAGS);
     job.spawn(cmd).with_context(|| format!("failed to spawn {}", path.display()))
 }
 
@@ -198,15 +177,7 @@ fn resolve_sibling_binary(name: &str) -> Result<PathBuf> {
     let dir = exe
         .parent()
         .ok_or_else(|| anyhow::anyhow!("current_exe has no parent: {}", exe.display()))?;
-    Ok(binary_path_with_ext(dir, name, env::consts::EXE_EXTENSION))
-}
-
-fn binary_path_with_ext(dir: &Path, name: &str, exe_ext: &str) -> PathBuf {
-    let mut path = dir.join(name);
-    if !exe_ext.is_empty() {
-        path.set_extension(exe_ext);
-    }
-    path
+    Ok(dir.join(name))
 }
 
 #[cfg(test)]
@@ -215,7 +186,6 @@ mod tests {
 
     /// 孫が stdout を握ったまま残っても待ち続けない (VCV Rack のエラーのダイアログが、起動時の走査を止めていた)。
     /// 残った孫は殺す。
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_grandchild_holding_stdout_does_not_block() {
         let job = crate::dispatcher::JobHandleDispatcher::new(std::sync::Arc::new(crate::job::JobHandle::new().unwrap()));
@@ -235,23 +205,5 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
-    }
-
-    #[test]
-    fn appends_extension_when_non_empty() {
-        let path = binary_path_with_ext(Path::new("anywhere"), "daw_audio", "exe");
-        assert_eq!(path.file_name(), Some(OsStr::new("daw_audio.exe")));
-    }
-
-    #[test]
-    fn no_extension_when_empty() {
-        let path = binary_path_with_ext(Path::new("anywhere"), "daw_audio", "");
-        assert_eq!(path.file_name(), Some(OsStr::new("daw_audio")));
-    }
-
-    #[test]
-    fn preserves_parent_directory() {
-        let path = binary_path_with_ext(Path::new("/some/dir"), "daw_audio", "exe");
-        assert_eq!(path.parent(), Some(Path::new("/some/dir")));
     }
 }

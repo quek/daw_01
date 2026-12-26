@@ -1,13 +1,11 @@
-//! Cross-platform audio-file decoder — the **single** decode engine for
+//! Audio-file decoder — the **single** decode engine for
 //! imported audio sources.
 //!
-//! Audio import is core DAW function and must work on every target (Linux is
-//! supported alongside Windows). `rsmpeg`/libav is Windows-only in this
-//! workspace and is reserved for VIDEO decode (`daw_gui::libav_decoder`);
-//! routing audio through it would break Linux import and couple core audio to
-//! the vendored FFmpeg binaries. So audio uses the pure-Rust `symphonia`, which
-//! decodes WAV / AIFF / FLAC / MP3 / OGG-Vorbis / M4A(AAC+ALAC) into planar f32
-//! with no system dependencies (r.md #19).
+//! Audio import is core DAW function. `rsmpeg`/libav is reserved for VIDEO decode
+//! (`daw_gui::libav_decoder`); routing audio through it would couple core audio
+//! to FFmpeg. So audio uses the pure-Rust `symphonia`, which decodes WAV / AIFF /
+//! FLAC / MP3 / OGG-Vorbis / M4A(AAC+ALAC) into planar f32 with no system
+//! dependencies (r.md #19).
 //!
 //! Three processes decode file-backed sources **independently** — no bulk PCM
 //! ever crosses the IPC wire (arch invariant #2 "wire is blob-less"): daw_gui

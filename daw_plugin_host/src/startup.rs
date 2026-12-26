@@ -17,7 +17,6 @@ pub(crate) async fn run(early: Early) -> Result<()> {
     tracing::info!("daw_plugin_host started");
     for note in &early.notes {
         match note {
-            #[cfg(target_os = "linux")]
             Note::Info(m) => tracing::info!("{m}"),
             Note::Warn(m) => tracing::warn!("{m}"),
         }
@@ -59,8 +58,8 @@ pub(crate) async fn run(early: Early) -> Result<()> {
     }
 
     // one-shot plugin scan モード。daw_gui の cold-start / rescan がこのプロセスを使い捨てで
-    // 起動し、システムの CLAP/VST3 を列挙した `PluginDatabase` (JSON) を stdout に出す。DLL 実
-    // ロードはこのサブプロセスが担い、GUI プロセスは dlopen しない。プラグインの crash はこの
+    // 起動し、システムの CLAP/VST3/LV2 を列挙した `PluginDatabase` (JSON) を stdout に出す。DSO の
+    // 実ロードはこのサブプロセスが担い、GUI プロセスは dlopen しない。プラグインの crash はこの
     // 使い捨てプロセス内に隔離される (probe subprocess と同じ設計)。
     if arg(1).as_deref() == Some("--scan-plugins") {
         let db = std::thread::spawn(plugin_scan::scan_system).join();
@@ -96,12 +95,11 @@ pub(crate) async fn run(early: Early) -> Result<()> {
 
     // one-shot editor-window self-test (r.md #65)。 プラグインを 1 つロードして
     // **daw_gui を一切起動せずに** エディタ窓だけを開き、activation / focus 系の
-    // 窓メッセージをトレースし続ける。「アクティブにならない / すぐ非アクティブに
-    // 戻る」の犯人が daw_gui 側か、プラグイン側か、こちらの WNDPROC かを切り分ける
+    // event をログに出し続ける。「アクティブにならない / すぐ非アクティブに
+    // 戻る」の犯人が daw_gui 側か、プラグイン側か、こちらの窓の処理かを切り分ける
     // ための最小再現環境 (`--ara-selftest` と同じ使い捨てプロセス方式)。
     //
-    //   set RUST_LOG=info,editor_win=trace
-    //   daw_plugin_host --editor-selftest "<path>.vst3" [plugin_id] [seconds]
+    //   RUST_LOG=info,editor_resize=debug daw_plugin_host --editor-selftest "<path>.vst3" [plugin_id] [seconds]
     if arg(1).as_deref() == Some("--editor-selftest") {
         let path = arg(2)
             .context("--editor-selftest needs <path>")?;
@@ -143,7 +141,7 @@ pub(crate) async fn run(early: Early) -> Result<()> {
 
     // Multiplex pipe I/O: read commands in, write events out.
     // plugin-main が終わるのは普通 `pipe_loop` が終わった後 (下の `plugin_thread.shutdown()` が頼む)。先に
-    // 終わったら **自分から終わった** (worker の wedge / plugin が投げた WM_QUIT / panic): 命令を受ける
+    // 終わったら **自分から終わった** (worker の wedge / panic): 命令を受ける
     // 相手がもう居ないので、pipe を開いたまま残らずにプロセスを終えて daw_gui の respawn に任せる
     // (`plugin_thread` の module doc)。`None` = panic (送らずに sender が落ちた)。
     let early_exit = tokio::select! {
@@ -159,7 +157,7 @@ pub(crate) async fn run(early: Early) -> Result<()> {
         None => tracing::info!("daw_plugin_host shutting down"),
     }
     plugin_thread.shutdown();
-    // 終了要求で畳んだときに worker が固まっていた場合も、普通の終了 (DLL の後始末) を通さない。
+    // 終了要求で畳んだときに worker が固まっていた場合も、普通の終了 (共有ライブラリの後始末) を通さない。
     if early_exit.is_none() && matches!(exit_rx.try_recv(), Ok(MainLoopExit::Wedged)) {
         plugin_thread::terminate_wedged(log_guard);
     }

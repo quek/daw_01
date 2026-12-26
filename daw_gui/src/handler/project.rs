@@ -1261,8 +1261,7 @@ impl AppData {
     /// = ユーザー入力 `<parent>/wav03.daw` → 実際の保存先は
     /// `<parent>/wav03/wav03.daw`。 これにより
     /// 「ファイル名だけ選んだら samples/ がどこに作られるか分からない」
-    /// 旧挙動と「pick_folder dialog では新規フォルダを作れない」 (Windows
-    /// の input 欄問題) を同時に解消する。 仕様書:
+    /// 旧挙動と「pick_folder dialog では新規フォルダを作れない」 問題を同時に解消する。 仕様書:
     /// `docs/plan_audio_clip.md` §5 / §13 Q2。
     pub(crate) fn action_save_as(&mut self) {
         if self.ui_ephemeral.save_as_dialog_open {
@@ -1277,13 +1276,8 @@ impl AppData {
         // フリーズするため (spawn_file_dialog と同じ理由)。 ここは 2 段 dialog + path
         // 導出があるので generic helper ではなく専用 worker。 最終 .daw path を
         // `SaveAsResolved` で返し、 GUI スレッドで create_dir_all + begin_save する。
-        let owner = self.ui_ephemeral.main_window;
         let proxy = self.ipc.event_proxy.clone();
         std::thread::spawn(move || {
-            let dialog = match owner {
-                Some(owner) => dialog.set_parent(&owner),
-                None => dialog,
-            };
             let resolved = (|| {
                 let picked = dialog.save_file()?;
                 let stem = picked
@@ -1304,10 +1298,6 @@ impl AppData {
                             path.display()
                         ))
                         .set_buttons(rfd::MessageButtons::YesNo);
-                    let confirm = match owner {
-                        Some(owner) => confirm.set_parent(&owner),
-                        None => confirm,
-                    };
                     if confirm.show() != rfd::MessageDialogResult::Yes {
                         return None;
                     }

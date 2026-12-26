@@ -6,7 +6,7 @@
 //! - クリップ → 帯: アレンジのクリップを掴んで帯の上で離すと、クリップは動かさずにコードを抽出して
 //!   帯に置く (`ChordToolEvent::ExtractChords` — MIDI はノートから、オーディオは音源から off-thread、
 //!   種類が混ざっていても 1 つ)。帯の上にいる間は帯を縁取る。
-//! - エクスプローラの MIDI ファイル → 帯: 落とした拍からコードを置く (`ChordToolEvent::ImportMidiFile`)。
+//! - ファイルマネージャの MIDI ファイル → 帯: 落とした拍からコードを置く (`ChordToolEvent::ImportMidiFile`)。
 
 use daw_ui_core::{Edit, Ui};
 use daw_ui_renderer::{Color, Rect};
@@ -95,7 +95,7 @@ pub(in crate::widgets::arrangement) fn take_clip_drop(
     }));
 }
 
-/// エクスプローラから帯へ落としたファイル: MIDI ファイルならコードを検出して落とした拍から置く
+/// ファイルマネージャから帯へ落としたファイル: MIDI ファイルならコードを検出して落とした拍から置く
 /// (`ChordToolEvent::ImportMidiFile`、tick 0 がその拍)。帯に落ちたものはアレンジの取り込みへ流さない。
 pub(super) fn take_file_drop(ui: &mut Ui<'_, AppData>, app: &AppData, f: &ArrangementFrame<'_>) {
     if ui.is_file_hovering_in_rect(f.chord_rect) {

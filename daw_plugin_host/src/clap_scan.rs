@@ -8,14 +8,14 @@ use anyhow::{Context, Result};
 const MAX_DEPTH: u8 = 8;
 
 /// Enumerates CLAP plugins in **every** location CLAP's `entry.h` defines
-/// (see [`crate::plugin_paths`] for the verbatim spec text): the system-wide
-/// and per-user Common Files trees, plus everything listed in the
+/// (see [`crate::plugin_paths`] for the verbatim spec text): the per-user
+/// and system-wide directories, plus everything listed in the
 /// `CLAP_PATH` environment variable — which the spec makes a host's
 /// obligation ("a CLAP host **must** query the environment for a CLAP_PATH
 /// variable"), not a suggestion.
 ///
 /// **Recurses into subdirectories** (vendor folders are common, e.g.
-/// `…\CLAP\Surge XT\Surge XT.clap`). Per CLAP entry.h hosts *should*
+/// `~/.clap/Surge XT/Surge XT.clap`). Per CLAP entry.h hosts *should*
 /// recursively scan the standard locations.
 ///
 /// Roots that don't exist are not an error — they simply aren't installed.
@@ -122,7 +122,6 @@ mod tests {
     }
 
     /// nix の profile (`lib/clap/<名前>.clap` → store の実体) の形。
-    #[cfg(unix)]
     #[test]
     fn scan_follows_symlinks() {
         let store = tempdir().unwrap();
@@ -141,7 +140,7 @@ mod tests {
     #[test]
     fn scan_ignores_non_clap_files() {
         let dir = tempdir().unwrap();
-        std::fs::write(dir.path().join("a.dll"), b"x").unwrap();
+        std::fs::write(dir.path().join("a.so"), b"x").unwrap();
         std::fs::write(dir.path().join("b.txt"), b"x").unwrap();
         assert!(scan_directory(dir.path()).unwrap().is_empty());
     }

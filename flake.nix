@@ -1,6 +1,5 @@
 {
-  # Linux (NixOS / NixOS-WSL) の開発環境。`nix develop` で入り、中で `make build` / `make run` 等を打つ。
-  # Windows の開発環境は rustup + MSVC で、このファイルは使わない。
+  # 開発環境 (NixOS / NixOS-WSL)。`nix develop` で入り、中で `make build` / `make run` 等を打つ。
   description = "daw_01 — VOICEVOX 歌声合成を組み込んだ Rust 製 DAW";
 
   inputs = {
@@ -32,8 +31,8 @@
         fx.stable.clippy
         fx.stable.rustfmt
       ];
-      # 動画 (rsmpeg = FFmpeg 7.1 の ABI)。Windows は BtbN の LGPL 版を third_party に置くが、Linux は nixpkgs の
-      # 7.1 系 (flake.lock で版が固定される)。--enable-gpl の build だが daw_01 自体が GPL-3.0-or-later (NOTICE)。
+      # 動画 (rsmpeg = FFmpeg 7.1 の ABI)。nixpkgs の 7.1 系 (flake.lock で版が固定される)。
+      # --enable-gpl の build だが daw_01 自体が GPL-3.0-or-later (NOTICE)。
       ffmpeg = pkgs.ffmpeg_7-headless;
       # WSLg: ALSA の既定 (cpal の出入り口) を WSLg の PulseAudio ($PULSE_SERVER) へ向けた alsa.conf。NixOS-WSL の
       # /etc/alsa/conf.d は既定を PipeWire にするが、PipeWire には WSLg への sink が無いので鳴らない。後ろに上書きを
@@ -111,11 +110,10 @@
         # 上書きせず前に足す (NixOS-WSL は /usr/lib/wsl/lib = GPU ドライバをここで渡している)。
         shellHook = ''
           export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath (runtimeLibs ++ [ pkgs.alsa-lib ])}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          # rsmpeg (rusty_ffmpeg) が引く FFmpeg と binding。.cargo/config.toml の [env] は Windows 用の既定で、
-          # 既にある環境変数は上書きしない (cargo の [env] の規定) ので、ここで Linux 用に差し替える。
+          # rsmpeg (rusty_ffmpeg) が引く FFmpeg と binding (揃っているかは `make ffmpeg-env` が見る)。
           # FFmpeg の ffmpeg / ffprobe コマンドはテストの fixture 作り (daw_gui::test_ffmpeg) が使う。
           export FFMPEG_LIBS_DIR="${ffmpeg.lib}/lib"
-          # rusty_ffmpeg は Windows 以外で `FFMPEG_LIBS_DIR` を既定で static link する (nixpkgs は共有ライブラリだけ)。
+          # rusty_ffmpeg は `FFMPEG_LIBS_DIR` を既定で static link する (nixpkgs は共有ライブラリだけ)。
           export FFMPEG_LINK_MODE=dynamic
           export FFMPEG_INCLUDE_DIR="${ffmpeg.dev}/include"
           export FFMPEG_BINDING_PATH="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/daw_gui/ffmpeg/binding_ffmpeg_7.1_linux.rs"

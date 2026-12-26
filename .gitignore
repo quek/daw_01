@@ -7,16 +7,13 @@
 /.claude/.session_events.*.log
 # pending reflection と、 SessionStart hook が mv で作る .last 消費済みマーカーの両方。
 /.claude/.session_reflect_pending.md*
-# in-process libav (rsmpeg) shared FFmpeg build (BtbN n7.1 lgpl-shared).
-# Too large for git; fetched per machine. See docs/plan_video_export_libav.md.
-/third_party/
 # 個人用バックログ r.md (編集禁止の作業メモ)。マシン固有なので追跡しない。
 /r.md
 # 欲しい機能
 /f.md
 # Python のバイトコードキャッシュ (scripts/*.py を import したときに出る)。
 __pycache__/
-# ミラー用の成果物 (make ffmpeg-mirror)。60MB 超のバイナリなので追跡しない。
+# 配布物の置き場 (scripts/dep_licenses.py --embed-texts の出力など)。
 /dist/
 
 # direnv (.envrc) のキャッシュ。

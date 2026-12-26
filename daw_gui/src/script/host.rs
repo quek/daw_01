@@ -50,7 +50,7 @@ pub fn run_scripted(
     let result = eval_script(&source);
 
     // (r.md #61) script mode も同じ終了シーケンスを通す。旧実装は
-    // `*h = None` の drop 任せで、子プロセスは Job Object に強制 kill され、
+    // `*h = None` の drop 任せで、子プロセスは job に強制 kill され、
     // プラグインの deactivate / destroy が走らなかった。
     if let Some(host) = HOST.with_borrow_mut(std::option::Option::take) {
         host.shutdown_headless();
@@ -357,7 +357,7 @@ impl ScriptHost {
             None,
             RecordingDispatcher::new(),
             // (review) script mode でも VOICEVOX engine の lazy spawn は起きる
-            // (loadSongFile → 歌唱合成)。 Noop だと Job Object 未登録で script
+            // (loadSongFile → 歌唱合成)。 Noop だと job の外に起きるので script
             // プロセス終了後に engine が zombie 化するので production と同じ
             // dispatcher を渡す。
             Arc::new(crate::dispatcher::JobHandleDispatcher::new(Arc::clone(

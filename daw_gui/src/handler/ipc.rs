@@ -162,10 +162,10 @@ impl AppData {
     /// `plugin_event_to_app` + 対応 handle_event arm)。
     pub(crate) fn dispatch_plugin_event(&mut self, ev: PluginEvent) {
         match ev {
-            // Hello は `bootstrap::handshake_plugin` が pipe から直接読んで消費するので、
+            // Hello は `bootstrap::handshake_plugin` が socket から直接読んで消費するので、
             // ここには到達しない (網羅性を満たすための空 arm。 `AudioEvent::Hello` と同じ)。
             PluginEvent::Hello { .. } => {}
-            // r.md #36: プラグインが消化しなかった転送対象キー。 winit 経路では
+            // r.md #36: エディタ窓で plugin-host が先に取った転送対象キー。 winit 経路では
             // `view::runner::Runner::user_event` が **AppData に渡す前に** 横取りして
             // `UiHost::inject_shortcut` に流す (= メインウィンドウで押したのと同じ
             // `take_shortcut` 経路に合流し、 ここに action の arm が増えない)。
@@ -174,10 +174,7 @@ impl AppData {
             // r.md #49: プラグインエディタ窓のアクティブ / 非アクティブ。daw_gui からは
             // 見えない (エディタ窓は plugin-host 所有の別プロセス top-level) ので、
             // これが「プラグインを触っている間もアプリはアクティブ」の唯一の根拠。
-            #[cfg(target_os = "linux")]
             PluginEvent::EditorPointer { down } => crate::os_file_drag::set_editor_pointer(down),
-            #[cfg(not(target_os = "linux"))]
-            PluginEvent::EditorPointer { .. } => {}
             PluginEvent::HostWindowsActive(active) => {
                 self.activity.plugin_host_active = active;
                 self.sync_app_active_with_audio();
@@ -187,7 +184,6 @@ impl AppData {
                 // アクティブなまま crash した場合、報告者が消えて true のまま固着し、
                 // 二度と省電力に入れなくなる。
                 self.activity.plugin_host_active = false;
-                #[cfg(target_os = "linux")]
                 crate::os_file_drag::set_editor_pointer(false);
                 self.sync_app_active_with_audio();
                 self.handle_child_disconnected(ChildKind::PluginHost);

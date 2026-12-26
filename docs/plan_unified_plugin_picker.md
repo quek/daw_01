@@ -6,25 +6,25 @@ FIXME #26。grill-me（2026-06-10）で「1 ボタン・混合リスト・種別
 ## 現状 (2026-06-10)
 
 - **3 つの category 別ボタン**が picker を開く**前に** `PickerTarget`（Instrument / Fx / MidiFx）を
-  決める（[track_inspector.rs:2024-2072](F:/dev/daw_01/daw_gui/src/view/track_inspector.rs)）。
-  master は [:2026-2039](F:/dev/daw_01/daw_gui/src/view/track_inspector.rs) で「+ FX」1 個のみ。
-- picker は `app.plugin_picker_visible` を描画（[plugin_picker.rs:148](F:/dev/daw_01/daw_gui/src/view/plugin_picker.rs)）。
-  リストは category で **pre-filter** されている（[app.rs:14555-14567](F:/dev/daw_01/daw_gui/src/app.rs)、
+  決める（[track_inspector.rs:2024-2072](../daw_gui/src/view/track_inspector.rs)）。
+  master は [:2026-2039](../daw_gui/src/view/track_inspector.rs) で「+ FX」1 個のみ。
+- picker は `app.plugin_picker_visible` を描画（[plugin_picker.rs:148](../daw_gui/src/view/plugin_picker.rs)）。
+  リストは category で **pre-filter** されている（[app.rs:14555-14567](../daw_gui/src/app.rs)、
   第 1 filter が `feature_key` 一致で絞る）。行は name / vendor / format のみ
-  （[plugin_picker.rs:187-210](F:/dev/daw_01/daw_gui/src/view/plugin_picker.rs)）。category は非表示。
-- 選択 `select_plugin_from_db`（[app.rs:14063-14173](F:/dev/daw_01/daw_gui/src/app.rs)）:
+  （[plugin_picker.rs:187-210](../daw_gui/src/view/plugin_picker.rs)）。category は非表示。
+- 選択 `select_plugin_from_db`（[app.rs:14063-14173](../daw_gui/src/app.rs)）:
   冒頭で picker を閉じ（`is_plugin_picker_open = false`, :14064）、`PickerTarget` → `dest_slot`
   （:14114-14125）、master 特例（:14081-14106）、`pending_added_plugin_finalize` に積んで
   **ロード完了後 GUI 自動 open**。
 - **カテゴリ source**: CLAP / builtin は `features` を完全保持
-  （[plugin_db.rs:369](F:/dev/daw_01/common/src/plugin_db.rs)、builtins は :173-205 で手書き）。
+  （[plugin_db.rs:369](../common/src/plugin_db.rs)、builtins は :173-205 で手書き）。
   VST3 は `instrument` | `audio-effect` の二択に潰れ、生の `subcategories` は DB 境界で破棄
-  （[vst3_scan.rs:170-182](F:/dev/daw_01/common/src/vst3_scan.rs)、
-  [plugin_db.rs:253-264](F:/dev/daw_01/common/src/plugin_db.rs)）。
+  （[vst3_scan.rs:170-182](../common/src/vst3_scan.rs)、
+  [plugin_db.rs:253-264](../common/src/plugin_db.rs)）。
 - 修飾キーは `ui.pointer().modifiers`（ctrl/shift/alt/logo）で読める
-  （gui_01 [event.rs:43-70](F:/dev/gui_01/crates/platform/src/event.rs) /
-  [input.rs:26-44](F:/dev/gui_01/crates/ui/src/input.rs)、capture は
-  [runner.rs:738-746](F:/dev/daw_01/daw_gui/src/view/runner.rs)）。現 picker は未参照。
+  （gui_01 [event.rs:43-70](../ui/crates/platform/src/event.rs) /
+  [input.rs:26-44](../ui/crates/ui/src/input.rs)、capture は
+  [runner.rs:738-746](../daw_gui/src/view/runner.rs)）。現 picker は未参照。
 
 ## 確定仕様 (grill-me 2026-06-10) — 見える挙動
 
@@ -52,17 +52,17 @@ FIXME #26。grill-me（2026-06-10）で「1 ボタン・混合リスト・種別
   `getBusCount(kEvent, kOutput) > 0` かつ `getBusCount(kAudio, kOutput) == 0`
   （channelCount ではなく bus 存在で判定）。
 - 現状の scan は **メタデータのみ**読み、plugin code を一切走らせない
-  （[vst3_scan.rs:9-13,255-289](F:/dev/daw_01/common/src/vst3_scan.rs)、
-  [plugin_db.rs:210-211](F:/dev/daw_01/common/src/plugin_db.rs) で「起動は load 時に遅延」と明記）。
+  （[vst3_scan.rs:9-13,255-289](../common/src/vst3_scan.rs)、
+  [plugin_db.rs:210-211](../common/src/plugin_db.rs) で「起動は load 時に遅延」と明記）。
   bus を読むには **scan が各 VST3 を起動する必要**があり、固まる/クラッシュの risk が新規に生じる。
 - **回避**: plugin code を動かす役は既に別プロセス `daw_plugin_host`
   （`create_instance` + `IHostApplication` + `getBusCount` は
-  [vst3_plugin.rs:264-287,429-438,659-678](F:/dev/daw_01/daw_plugin_host/src/vst3_plugin.rs) に存在）。
+  [vst3_plugin.rs:264-287,429-438,659-678](../daw_plugin_host/src/vst3_plugin.rs) に存在）。
   scan 時の bus 探りを **plugin_host に IPC で投げ、per-plugin timeout + 使い捨て**で隔離する
   （Ardour / Bitwig 等と同じ out-of-process scan）。残コストは「scan が多少遅い（キャッシュ済）」のみ。
 - `PluginEntry` に `is_note_effect: bool` を追加（`#[serde(default)]` で additive、version bump 不要。
   既存キャッシュは一度再スキャンで埋まる）。`Vst3ClassEntry::features()`
-  （[vst3_scan.rs:170-182](F:/dev/daw_01/common/src/vst3_scan.rs)）に `note-effect` 分岐を追加。
+  （[vst3_scan.rs:170-182](../common/src/vst3_scan.rs)）に `note-effect` 分岐を追加。
   CLAP は変更不要。
 
 ## 実装メモ

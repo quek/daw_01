@@ -4,15 +4,15 @@
 //! 「**便利かつ目立つ形で** (1) 適切な著作権表示 (2) 無保証である旨・本ライセンスの下で
 //! 再頒布してよい旨・**ライセンス本文の閲覧方法** を示す機能」を求める。GPL 本文の
 //! "How to Apply These Terms" は GUI ならこれを about box でやれと名指ししている。
-//! さらに FFmpeg の legal.html は「LGPL の下で FFmpeg を使っていることを about box に
+//! さらに FFmpeg の legal.html は「FFmpeg を使っていることとそのライセンスを about box に
 //! 明記せよ」と求める。この 1 画面が両方の受け皿。
 //!
 //! **SSoT**: 表示内容をここに書き写さない。
 //! - 第三者コンポーネントの帰属 → リポジトリの `NOTICE` を `include_str!` でそのまま表示
 //! - GPL 本文 → リポジトリの `LICENSE` を `include_str!` でそのまま表示
-//!   (URL 参照ではなく本文を exe に埋め込む。GPL FAQ が「5 年後 10 年後に URL が
+//!   (URL 参照ではなく本文を実行ファイルに埋め込む。GPL FAQ が「5 年後 10 年後に URL が
 //!   生きている保証はない」として同梱を求めている)
-//! - FFmpeg のバージョン / ライセンス / configure 行 → **実行中の DLL に問い合わせる**
+//! - FFmpeg のバージョン / ライセンス / configure 行 → **実行中のライブラリに問い合わせる**
 //!   (`av_version_info` / `avutil_license` / `avutil_configuration`)。ハードコードすると
 //!   差し替えたビルドと表示が食い違う
 //!
@@ -29,7 +29,7 @@ use crate::app::{AppData, AppEvent};
 
 const MODAL_ID: &str = "about";
 
-/// 第三者コンポーネントの帰属 (Apache-2.0 §4(d) / LGPL の prominent notice の受け皿)。
+/// 第三者コンポーネントの帰属 (Apache-2.0 §4(d) / FFmpeg の prominent notice の受け皿)。
 const NOTICE_TEXT: &str = include_str!("../../../NOTICE");
 /// GNU GPL v3 全文。ALN の「how to view a copy of this License」をオフラインで満たす。
 const LICENSE_TEXT: &str = include_str!("../../../LICENSE");
@@ -77,14 +77,9 @@ fn overview_lines() -> Vec<String> {
         String::new(),
         format!("ソースコード: {SOURCE_URL}"),
         String::new(),
-        "この製品は FFmpeg プロジェクトのライブラリを LGPL v3 の下で利用しています".to_string(),
-        "(https://www.gnu.org/licenses/lgpl-3.0.html)。FFmpeg のソースは".to_string(),
+        "この製品は FFmpeg プロジェクトのライブラリを GPL v3 の下で利用しています".to_string(),
+        "(https://www.gnu.org/licenses/gpl-3.0.html)。FFmpeg のソースは".to_string(),
         "https://ffmpeg.org/download.html から入手できます。".to_string(),
-        // FFmpeg legal.html は「ソースの入手先を示せ」と要求する。上流の一般 URL だけでなく、
-        // **この exe が実際にリンクしているビルドに対応するソース** の在処も出す
-        // (docs/ffmpeg_mirror.md。バイナリと同じ release に併置してある)。
-        format!("同梱ビルドに対応するソースは {SOURCE_URL}/releases のミラー"),
-        "(tag: vendor-ffmpeg-…) にバイナリと併置しています。".to_string(),
         String::new(),
         "VOICEVOX は別個のプログラムです。daw_01 には VOICEVOX のコード・音声モデル・".to_string(),
         "キャラクター音声は一切含まれません。生成した音声の利用は VOICEVOX と各".to_string(),
@@ -113,7 +108,7 @@ fn third_party_lines() -> Vec<String> {
 }
 
 /// リンクしている FFmpeg 共有ライブラリ自身から、版・ライセンス・configure 行を取る。
-/// ハードコードしないので、ユーザーが DLL を差し替えても表示が実物と一致する
+/// ハードコードしないので、ユーザーがライブラリを差し替えても表示が実物と一致する
 /// (FFmpeg legal.html の「どうコンパイルしたか、例えば configure 行を示せ」に対応)。
 fn ffmpeg_runtime_lines() -> Vec<String> {
     use std::ffi::CStr;
@@ -129,8 +124,7 @@ fn ffmpeg_runtime_lines() -> Vec<String> {
         unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
     }
 
-    // SAFETY: いずれも引数なし・副作用なしの問い合わせ関数。共有ライブラリ (Windows: exe の隣の DLL /
-    // Linux: rpath の .so) は rsmpeg 経由で既にロードされている。
+    // SAFETY: いずれも引数なし・副作用なしの問い合わせ関数。共有ライブラリ (rpath の .so) は rsmpeg 経由で既にロードされている。
     let (version, license, configuration) = unsafe {
         (
             text(rsmpeg::ffi::av_version_info()),
@@ -309,7 +303,7 @@ mod tests {
             "redistribute",
             "GNU General Public License",
             "ライセンス全文",
-            "LGPL v3",
+            "FFmpeg プロジェクトのライブラリを GPL v3 の下で",
         ] {
             assert!(text.contains(needle), "About の概要タブに {needle:?} が無い");
         }

@@ -22,7 +22,7 @@
 //!
 //! 合成先 texture の format は **呼び出し元 renderer の pipeline format に一致させる** 必要がある
 //! (render pipeline は `ColorTargetState.format` と一致する attachment にしか描けない)。
-//! preview = surface format (Windows では `Bgra8UnormSrgb` が多い)、 export = `Rgba8UnormSrgb`。
+//! preview = surface format (`Bgra8UnormSrgb` が多い)、 export = `Rgba8UnormSrgb`。
 //! 返った handle は `TexturedQuad` として sample されるが、 sampling は format-transparent
 //! (sRGB → linear → blend → sRGB) なので caller は channel 順を意識しなくてよい。
 //!

@@ -37,10 +37,7 @@ fn free_cascade(windows: &[DeviceWindow]) -> usize {
 
 /// 本体の中へ絵を送る口が繋がっているか。
 pub(crate) fn editors_reach_main() -> bool {
-    #[cfg(target_os = "linux")]
-    return crate::editor_link::connected();
-    #[cfg(not(target_os = "linux"))]
-    false
+    crate::editor_link::connected()
 }
 
 impl AppData {
@@ -198,7 +195,7 @@ impl AppData {
     #[must_use]
     pub fn editor_opens_in_main(&self, device_id: u64) -> bool {
         let chosen = self.cur.view.plugin_editor_panels.get(&device_id).and_then(|p| p.in_main);
-        cfg!(target_os = "linux") && chosen.unwrap_or(self.ui_prefs.editors_in_main)
+        chosen.unwrap_or(self.ui_prefs.editors_in_main)
     }
 
     /// `DeviceEvent::SetEditorInMain`。窓への指示は、次のフレームの [`Self::sync_plugin_editors`] が送る。

@@ -7,7 +7,7 @@
 //!
 //! 以前はこの分岐が経路ごと (音声 / 動画 / 画像 / Global Sampler / Bounce) に手写しされ、未保存側は
 //! `AppDirs::production()` を直接引いていた。`AppData` に注入された `AppDirs` を素通りするので、
-//! `app_dirs = None` のテストまで `%LOCALAPPDATA%\daw_01\import_cache` へ書き、同じ内容の動画を
+//! `app_dirs = None` のテストまで `~/.local/share/daw_01/import_cache` へ書き、同じ内容の動画を
 //! 取り込む並行テスト同士が同じ WAV を奪い合っていた (ユーザーの起動中の daw_gui とも共有)。
 //! 未保存側の置き場は **注入された `AppDirs` からだけ** 解決する。
 //!

@@ -133,7 +133,7 @@ pub struct UiPrefs {
     /// per-user データディレクトリ (recent / recent_saved / recovery /
     /// window_state の永続化先、未保存プロジェクトの取り込み / Bounce キャッシュ =
     /// `crate::media_dest`) の **Single Source of Truth**。 対話起動は
-    /// `AppDirs::production()` (= `%LOCALAPPDATA%/daw_01/`)、 `--script` / `--smoke-test` は
+    /// `AppDirs::production()` (= `~/.local/share/daw_01/`)、 `--script` / `--smoke-test` は
     /// `IsolatedAppDirs` の一時 root、 test は `AppDirs::under(tempdir)` か `None`。 `None` は
     /// 「永続化しない」 (未保存プロジェクトへは取り込めない) を意味し、 実ユーザー状態を
     /// 汚染しない (= dispatcher と同じ DI パターン)。
@@ -142,11 +142,11 @@ pub struct UiPrefs {
     pub fm4_presets: Vec<crate::fm4_preset_store::UserPreset>,
     /// 「最近開いたファイル」 (= Open ダイアログ / OpenRecent 経由で読み込んだ
     /// .daw)。 File メニュー「Open Recent ►」 に表示。 永続化先は
-    /// `app_dirs.recent()` (= `%LOCALAPPDATA%/daw_01/recent.json`)。
+    /// `app_dirs.recent()` (= `~/.local/share/daw_01/recent.json`)。
     pub recent_files: crate::recent::RecentFiles,
     /// 「最近保存したファイル」 (= Save / Save As で書き込んだ先)。 File
     /// メニュー「Recently Saved ►」 に表示。 永続化先は
-    /// `app_dirs.recent_saved()` (= `%LOCALAPPDATA%/daw_01/recent_saved.json`)。
+    /// `app_dirs.recent_saved()` (= `~/.local/share/daw_01/recent_saved.json`)。
     /// 開いた履歴と分離して「保存先だけ覚えておく」 UX を提供する。
     pub recent_saved: crate::recent::RecentFiles,
 

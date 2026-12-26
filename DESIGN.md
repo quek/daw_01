@@ -15,33 +15,33 @@ VOICEVOX 歌声合成を組み込んだ Rust 製 DAW。Clip ベースのタイ�
 | プロセス | 役割 |
 |---|---|
 | **daw_gui** | UI 表示・編集。Song ドキュメントの SSoT。gui_01 (daw-ui = winit + wgpu + 自作 immediate-mode) |
-| **daw_audio** | オーディオ出力・シーケンサ・ルーティンググラフ・ミキサ。CPAL (WASAPI) |
-| **daw_plugin_host** | CLAP/VST3/LV2 (LV2 は Linux のみ)/builtin プラグインのロード・実行・エディタ GUI・ARA |
+| **daw_audio** | オーディオ出力・シーケンサ・ルーティンググラフ・ミキサ。CPAL (PipeWire / ALSA) |
+| **daw_plugin_host** | CLAP/VST3/LV2/builtin プラグインのロード・実行・エディタ GUI・ARA |
 
-制御プレーンは**星型**: daw_gui が両方の子へ named pipe を張る。audio ↔ plugin_host
-間に制御路は無く、両者を繋ぐのはデータプレーン (shared memory + named event) のみ。
-Linux では、本体の中に出すプラグインエディタの絵と入力だけが、daw_gui と daw_plugin_host の間の専用の Unix socket
+制御プレーンは**星型**: daw_gui が両方の子へ Unix domain socket を張る。audio ↔ plugin_host
+間に制御路は無く、両者を繋ぐのはデータプレーン (shared memory + futex の event) のみ。
+本体の中に出すプラグインエディタの絵と入力だけが、daw_gui と daw_plugin_host の間の専用の Unix socket
 (`editor_wire`) を通る ([docs/plan_daw_screen_mv.md](docs/plan_daw_screen_mv.md) §5.5)。
 
 ```
-            ┌── control (named pipe, bincode) ──┐
+            ┌─ control (Unix socket, bincode) ──┐
    AudioCommand/AudioEvent            PluginCommand/PluginEvent
             │                                   │
         daw_audio ◄── WorkerBridge + per-device ProcessData ──► daw_plugin_host
-            │            (shmem + named event, RT dispatch)
+            │            (shmem + futex event, RT dispatch)
             └── AudioBridge / MetricsBridge (shmem telemetry) ──► daw_gui (30Hz poll)
 ```
 
-- 子プロセスは Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) で daw_gui に紐付き、
-  親がどう死んでもゾンビ化しない。
-- 子の crash / pipe 断 (read 断・**write 断の両方**) は synthetic `ChildDisconnected` に
+- 子プロセスは `daw_gui::job` が起こす。`PR_SET_PDEATHSIG` と子ごとの process group で daw_gui に紐付き、
+  親がどう死んでも残らない (子が起こした子孫は、daw_gui が crash したときだけ残りうる)。
+- 子の crash / socket 断 (read 断・**write 断の両方**) は synthetic `ChildDisconnected` に
   正規化され、daw_gui が respawn → Session/worker pool/LoadSong/plugin slot を冪等に
   再構築する。respawn 時は新 Hello の `device_sample_rate` を採用して session を
   再構成する (デバイス変更に追従)。
 
-### 制御プレーン (named pipe + bincode)
+### 制御プレーン (Unix domain socket + bincode)
 
-`common/src/{protocol,wire,pipe,client}.rs`。
+`common/src/{protocol,wire,ipc,client}.rs`。
 
 - **宛先別の型付き enum** (単一 enum は廃止):
   - `AudioCommand` (gui→audio) / `AudioEvent` (audio→gui)
@@ -55,7 +55,7 @@ Linux では、本体の中に出すプラグインエディタの絵と入力�
   `state` / `ara_archive` (MB 級 blob) を構造的に除外する。blob が要る操作は専用
   message (`SetSlotPlugin.initial_state` / `SetupAraDocument.archive` /
   `AllPluginStates`) が個別に運ぶ。ARA の in-memory PCM は project cache へ WAV
-  materialize してから path で渡す (bulk を pipe に載せない)。
+  materialize してから path で渡す (bulk を socket に載せない)。
 
 ### identity — 安定 device_id (u64)
 
@@ -77,11 +77,11 @@ instance を名指しする (同 §1.3)。
 Song 編集 + LoadSong 再送だけで完結する。send (`Send.id`)、note / audio event /
 automation point (per-content 要素 id) も同様に安定 id。
 
-### データプレーン (shared memory + named event)
+### データプレーン (shared memory + futex の event)
 
 | 経路 | 用途 |
 |---|---|
-| `WorkerBridge` + wake/done named event 対 | audio worker ↔ plugin_host worker の 1:1 dispatch。`channels[i]` の依頼番号 (世代入り) と instance token を共有メモリで受け渡し、相手を少し回って待ってから event で寝る (`common::worker_bridge`) |
+| `WorkerBridge` + wake/done の event 対 (`common::os_event::NamedEvent`) | audio worker ↔ plugin_host worker の 1:1 dispatch。`channels[i]` の依頼番号 (世代入り) と instance token を共有メモリで受け渡し、相手を少し回って待ってから event で寝る (`common::worker_bridge`) |
 | per-device `ProcessData` shmem | 音声バッファ・イベント・transport (per-buffer) |
 | `AudioBridge` shmem | telemetry: playhead / peaks / mod scalars / preroll (writer = daw_audio、GUI 30Hz poll。書き出しを待たせる `export_limit` だけは daw_gui が書く) |
 | `MetricsBridge` shmem | DSP load / xrun / per-plugin process() μs |
@@ -98,7 +98,7 @@ GUI へ通知する。pool 全体の完了待ちも有界で、timeout (また�
 `WorkerPoolStalled` → GUI が plugin_host respawn → `OpenWorkerPool` 再送 (依頼番号と worker
 event 名は **generation** 込みで、旧世代の依頼や signal が新 pool に漏れない)。
 
-プラグインの SEH crash / `process()` ハングが CPAL コールバックを永久凍結させる
+プラグインの crash / `process()` ハングが CPAL コールバックを永久凍結させる
 経路は存在しない — 3 プロセス分離の目的 (crash 隔離) が異常系でも成立する。
 
 #### RT スレッドの構造規約
@@ -109,8 +109,8 @@ event 名は **generation** 込みで、旧世代の依頼や signal が新 pool
   off-thread で `RtBundle` を構築し、rtrb forward/recycle ring で RT へ swap 配送。
   旧 bundle の解体 (shmem unmap / thread join / free) も off-thread。ring 満杯は
   drop-oldest (最新編集優先)。
-- CPAL callback スレッドは初回に MMCSS Pro Audio へ自前 join (cpal の boost に
-  依存しない、RT 優先度ポリシーの SSoT は自プロセス)。
+- RT のスレッドは `SCHED_RR` に入る (`common::rt_thread`。`RLIMIT_RTPRIO` があれば自分で、無ければ rtkit に頼む。
+  CPAL callback スレッドの昇格は cpal が rtkit に頼み、入れたかをこちらで確かめる)。
 - **出力の先読み** (`daw_audio/src/engine/pipeline.rs`、環境設定で on / off、既定 on): 同じ依存グラフを複数ブロック重ねて
   worker pool に流し、各トラックが自分の前のブロックさえ終われば先へ進む (再生中は約 100 ms 先まで)。進行役は callback だけで、
   transport・メーター・録音の範囲はブロックを**出す回**に確定する = 画面は聞こえている音と揃う。入力モニター中 / 鍵盤で弾いている
@@ -171,7 +171,7 @@ event 名は **generation** 込みで、旧世代の依頼や signal が新 pool
 - builtin (VOICEVOX / Silence / video 系) は外部プラグインと**同じ** InstanceRecord /
   worker / shmem / state 経路。VOICEVOX 固有 API は `as_vocal_synth()` capability
   (`VocalSynth` trait) に分離、status 通知は `HostCallbacks` に統合。
-- スレッド: tokio (IPC) / plugin-main (Win32 pump + CLAP `[main-thread]` 直列化、
+- スレッド: tokio (IPC) / plugin-main (`poll(2)` の loop + CLAP `[main-thread]` 直列化、
   callback は device_id capture で `HostNotify` channel に集約) / RT worker N 本。
 
 ### daw_gui
@@ -194,7 +194,7 @@ event 名は **generation** 込みで、旧世代の依頼や signal が新 pool
   ARA → lipsync) を 1 回。scrub の coalesce は frame flush が構造的に担う。
 - `SetSlotPlugin` は per-device generation で応答を突き合わせ、最新世代のみ受理
   (A→B 連続差し替えの stale 応答 race を排除)。
-- GPU テクスチャ / HWND は AppData でなく runner 側 `MediaResources` が所有
+- GPU テクスチャ / 窓は AppData でなく runner 側 `MediaResources` が所有
   (model は renderer 型に依存しない)。preview 合成は `PreviewCompositor`。
 - native file dialog は共通ヘルパで別スレッド + owner-modal (GUI スレッド同期禁止)。
 
@@ -237,7 +237,7 @@ Song ─ tracks: Vec<Track> ─ devices: Vec<Device>   (Plugin / Native / Parall
 
 ## VOICEVOX 統合
 
-HTTP API (`http://localhost:50021`、engine は自動起動 + Job Object 紐付け)。
+HTTP API (`http://localhost:50021`、engine は自動起動し、daw_gui の終了と一緒に落とす)。
 合成は **plugin_host 内の builtin instrument** が実行する (歌唱 = per-clip 声、
 talk = Text clip 由来の読み上げ)。daw_gui は note/talk metadata を
 `SetBuiltinPluginNoteMetadata { device_id }` で flush し、builtin が非同期合成 +

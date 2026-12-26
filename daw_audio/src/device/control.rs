@@ -1,9 +1,5 @@
-//! デバイスの制御スレッド。デバイスを開く・鳴らす・止める (アイドル park)・開き直す・閉じる、ASIO の
-//! コントロールパネルを開く — **デバイスに触る操作は全部このスレッド 1 本**で行う。
-//!
-//! ASIO ドライバーは作ったスレッドに縛られ (`Driver` は `!Send`)、そのスレッドは COM の STA で message を
-//! 回し続けていなければならない (`crate::asio` の module doc)。OS 標準 (cpal) も同じスレッドで扱うので、
-//! 「誰が stream を触るか」は 1 か所に決まる (旧実装は park を要求する側と解除する側を Mutex で直列化していた)。
+//! デバイスの制御スレッド。デバイスを開く・鳴らす・止める (アイドル park)・開き直す・閉じる — **デバイスに触る操作は
+//! 全部このスレッド 1 本**で行うので、「誰が stream を触るか」は 1 か所に決まる。
 //!
 //! 他のスレッドは [`DeviceControl`] から依頼を送る。待ちは有界 ([`OPEN_TIMEOUT`] / [`SHUTDOWN_TIMEOUT`])。
 //! スレッドは 100 ms ごと (と依頼が来たとき) に:
@@ -11,11 +7,7 @@
 //! - ドライバー側の変更を拾い (`Backend::poll`)、同じ条件で続けられるなら開き直してデバイス情報を送り直す。
 //!   続けられない (レートや入力 ch が変わった) なら daw_gui に起こし直しを頼む (`AudioEvent::DeviceRestartRequired`
 //!   — 切り替えの経路は daw_audio の起こし直し 1 本)。
-//!
-//! ドライバーがコントロールパネルを modal で出す間、このスレッドはその中に居る (park の追従と終了の依頼は
-//! パネルを閉じるまで待つ。終了は [`SHUTDOWN_TIMEOUT`] で見切ってプロセスごと終わる)。
 
-use std::ffi::c_void;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -26,15 +18,6 @@ use common::audio_device::{AudioDeviceConfig, AudioDeviceInfo};
 use common::metrics_bridge::MetricsBridgeHandle;
 use common::os_event::Event;
 use common::protocol::AudioEvent;
-#[cfg(windows)]
-use windows::Win32::Foundation::HWND;
-#[cfg(windows)]
-use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
-    PM_REMOVE, PeekMessageW, QS_ALLINPUT, SetForegroundWindow, TranslateMessage, WINDOW_EX_STYLE, WS_POPUP,
-};
-#[cfg(windows)]
-use windows::core::w;
 
 use super::callback::{CallbackSlot, EngineCallback};
 use super::{Backend, Change, MetricsCell, OpenCtx};
@@ -42,8 +25,7 @@ use crate::engine::SharedState;
 
 /// 周期処理の間隔。
 const TICK: Duration = Duration::from_millis(100);
-/// デバイスを開くのを待つ上限 (ASIO ドライバーの初期化は秒単位かかることがある。daw_gui の handshake の
-/// 上限より短く)。
+/// デバイスを開くのを待つ上限 (daw_gui の handshake の上限より短く)。
 const OPEN_TIMEOUT: Duration = Duration::from_secs(12);
 /// 終了でスレッドを待つ上限。
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -62,7 +44,6 @@ pub struct Install {
 enum Request {
     Open { config: Box<AudioDeviceConfig>, real_devices: bool, reply: SyncSender<AudioDeviceInfo> },
     Install(Box<Install>),
-    ControlPanel,
     /// park の要求が取り下げられた。周期を待たずに追従する。
     Wake,
     Shutdown,
@@ -110,10 +91,6 @@ impl DeviceControl {
         self.send(Request::Install(Box::new(install)));
     }
 
-    pub fn open_control_panel(&self) {
-        self.send(Request::ControlPanel);
-    }
-
     /// park の要求を取り下げた後に呼ぶ (周期を待たずに stream を起こす)。
     pub fn wake(&self) {
         self.send(Request::Wake);
@@ -136,87 +113,10 @@ impl DeviceControl {
     }
 }
 
-/// ASIO の `sysRef` に渡す隠し窓 (JUCE と同じく、表示しない自前の窓を渡す)。
-///
-/// daw_gui の本体窓は渡さない (`docs/plan_audio_io.md`「コントロールパネル」): パネルの窓を作るのはドライバーで、
-/// 所有関係の契約 (`docs/plan_plugin_editor_topwindow.md` §窓契約 1-1) をこちらで守れない。modal のパネルは
-/// 親を無効にするので、他プロセスの窓を渡すと daw_audio が落ちたとき daw_gui の窓が無効のまま残る。
-#[cfg(windows)]
-struct SysWindow(HWND);
-
-#[cfg(windows)]
-impl SysWindow {
-    fn create() -> Option<Self> {
-        // SAFETY: 既定の window class ("STATIC") で、表示しない top-level の窓を作るだけ。
-        let created = unsafe {
-            CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("daw_audio"), WS_POPUP, 0, 0, 0, 0, None, None, None, None)
-        };
-        match created {
-            Ok(hwnd) => Some(Self(hwnd)),
-            Err(e) => {
-                tracing::warn!(error = ?e, "failed to create the ASIO sysRef window");
-                None
-            }
-        }
-    }
-
-    fn raw(window: Option<&Self>) -> *mut c_void {
-        window.map_or(std::ptr::null_mut(), |w| w.0.0)
-    }
-}
-
-#[cfg(windows)]
-impl Drop for SysWindow {
-    fn drop(&mut self) {
-        // SAFETY: このスレッドが作った窓。
-        let _ = unsafe { DestroyWindow(self.0) };
-    }
-}
-
-/// このスレッド宛ての message を全部配る (STA の決まり)。
-#[cfg(windows)]
-fn pump_messages() {
-    let mut message = MSG::default();
-    // SAFETY: `message` は有効な出力先。このスレッド宛ての message だけを取り出して配る。
-    unsafe {
-        while PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE).as_bool() {
-            let _ = TranslateMessage(&raw const message);
-            DispatchMessageW(&raw const message);
-        }
-    }
-}
-
-/// 依頼か周期 (`wait_ms`) まで寝る。Windows はこのスレッド宛ての message でも起きて配る (STA の決まり)。
-fn sleep_until_request(wake: &Event, wait_ms: u32) {
-    #[cfg(windows)]
-    {
-        // SAFETY: 生きている event の handle 1 つ。
-        unsafe { MsgWaitForMultipleObjectsEx(Some(&[wake.raw_handle()]), wait_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
-        pump_messages();
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = wake.wait(wait_ms);
-    }
-}
-
 fn run(rx: &Receiver<Request>, wake: &Event) {
-    // COM の STA。失敗 (既に別方式で初期化済み) なら ASIO は開けないが、OS 標準は cpal が自分で初期化する。
-    #[cfg(all(windows, target_pointer_width = "64"))]
-    let _apartment = crate::asio::driver::ComApartment::enter()
-        .inspect_err(|e| tracing::warn!(error = %e, "audio device control thread: COM STA init failed"))
-        .ok();
-    // ASIO の `sysRef` (Windows だけ。他の OS のドライバーは窓を要らない)。
-    #[cfg(windows)]
-    let window = SysWindow::create();
-    #[cfg(windows)]
-    let sys_window = SysWindow::raw(window.as_ref());
-    #[cfg(not(windows))]
-    let sys_window = std::ptr::null_mut();
     let mut control = Control {
         slot: Arc::new(Mutex::new(None)),
         metrics: Arc::new(OnceLock::new()),
-        sys_window,
         backend: None,
         config: AudioDeviceConfig::default(),
         real_devices: false,
@@ -229,7 +129,8 @@ fn run(rx: &Receiver<Request>, wake: &Event) {
     };
     let mut last_tick = Instant::now();
     'serve: loop {
-        sleep_until_request(wake, TICK.saturating_sub(last_tick.elapsed()).as_millis() as u32);
+        // 依頼か周期まで寝る。
+        let _ = wake.wait(TICK.saturating_sub(last_tick.elapsed()).as_millis() as u32);
         loop {
             match rx.try_recv() {
                 Ok(Request::Shutdown) | Err(mpsc::TryRecvError::Disconnected) => break 'serve,
@@ -243,16 +144,12 @@ fn run(rx: &Receiver<Request>, wake: &Event) {
         }
     }
     control.close();
-    // 窓はデバイス (ドライバー) を閉じた後に壊す。
-    #[cfg(windows)]
-    drop(window);
 }
 
 /// 制御スレッドの持ち物。
 struct Control {
     slot: CallbackSlot,
     metrics: MetricsCell,
-    sys_window: *mut c_void,
     backend: Option<Backend>,
     /// 開いたときの設定 (開き直しに使う)。
     config: AudioDeviceConfig,
@@ -275,7 +172,6 @@ impl Control {
         OpenCtx {
             slot: Arc::clone(&self.slot),
             metrics: Arc::clone(&self.metrics),
-            sys_window: self.sys_window,
             real_devices: self.real_devices,
         }
     }
@@ -302,7 +198,6 @@ impl Control {
                 self.publish_latency();
                 self.reconcile_park();
             }
-            Request::ControlPanel => self.open_control_panel(),
             Request::Wake => self.reconcile_park(),
             // `run` が先に拾う。
             Request::Shutdown => {}
@@ -312,8 +207,7 @@ impl Control {
     fn tick(&mut self) {
         self.reconcile_park();
         let Some(backend) = self.backend.as_mut() else { return };
-        let metrics = self.metrics.get().map(Arc::as_ref);
-        match backend.poll(&mut self.info, metrics) {
+        match backend.poll(&mut self.info) {
             Change::None => {}
             Change::Info => {
                 self.publish_latency();
@@ -331,14 +225,9 @@ impl Control {
         if run == self.running {
             return;
         }
-        match backend.set_running(run) {
-            Ok(()) => {
-                self.running = run;
-                tracing::info!(parked = !run, "audio stream park state changed");
-            }
-            // 状態は変えないので、次の周期でもう一度試す。
-            Err(e) => tracing::error!(error = %e, want_running = run, "failed to change audio stream park state"),
-        }
+        backend.set_running(run);
+        self.running = run;
+        tracing::info!(parked = !run, "audio stream park state changed");
     }
 
     /// RT が毎 buffer 読むレイテンシ (`DeviceIo`) を今のデバイス情報に合わせる。
@@ -398,36 +287,12 @@ impl Control {
         self.send_info();
     }
 
-    fn open_control_panel(&mut self) {
-        let Some(backend) = &self.backend else { return };
-        // パネルを前に出す: daw_gui が前面プロセスの権利を譲ってくれている (`AllowSetForegroundWindow`) ので、
-        // 自分の隠し窓を前面にしてからドライバーにパネルを作らせる (tray icon がメニューを出す前にやるのと同じ)。
-        #[cfg(windows)]
-        if !self.sys_window.is_null() {
-            // SAFETY: このスレッドが作った窓。
-            let granted = unsafe { SetForegroundWindow(HWND(self.sys_window)) }.as_bool();
-            tracing::info!(granted, "foreground for the driver control panel");
-        }
-        match backend.control_panel() {
-            Ok(true) => {}
-            Ok(false) => {
-                // 開いてみるまで有無は分からない (ASIO に問い合わせる口は無い)。無いと分かったら設定画面に
-                // 知らせて、ボタンを「設定画面はありません」の表示に替えてもらう。
-                tracing::info!("the driver has no control panel");
-                self.info.has_control_panel = false;
-                self.send_info();
-            }
-            Err(e) => tracing::warn!(error = %e, "failed to open the driver control panel"),
-        }
-    }
-
     /// デバイスを閉じ、engine (`OutputRenderer`) を片付ける。
     fn close(&mut self) {
         if let Some(backend) = self.backend.as_mut()
             && self.running
-            && let Err(e) = backend.set_running(false)
         {
-            tracing::warn!(error = %e, "failed to stop the audio stream for shutdown");
+            backend.set_running(false);
         }
         // ここでデバイスが実際に解放される。
         self.backend = None;

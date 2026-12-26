@@ -16,11 +16,9 @@ const LOG_RETAIN_DAYS: usize = 7;
 /// - **debug ビルドのみ** stdout にも出す (`cargo run` + ログ grep の動線を維持)。
 ///   release では stdout layer は付かない。
 ///
-/// ファイル appender の構築は失敗しうる (read-only FS / ACL / AV ロック / 予約名
-/// 等) ので **panic させず** `None` に縮退する: その場合ファイル layer は付かず、
+/// ファイル appender の構築は失敗しうる (read-only FS / 権限 / 容量不足 等) ので **panic させず** `None` に縮退する: その場合ファイル layer は付かず、
 /// debug の stdout layer (あれば) だけが残る。 `rolling::daily()` は内部で
-/// `.expect()` するため使わない (release = windows-subsystem = コンソール無し
-/// では起動時に無言で死ぬ。 まさに #48 が避けたい挙動)。
+/// `.expect()` するため使わない (デスクトップから起動すると端末が無く、起動時に無言で死ぬ)。
 ///
 /// 返り値の [`WorkerGuard`] は **`main` で名前付きローカルに束縛し、 プログラム
 /// 全体の生存期間まで保持する**こと (`let _guard = ...`)。 drop でバッファを
@@ -68,7 +66,7 @@ pub fn init_tracing(process_name: &str, log_dir: &Path) -> Option<WorkerGuard> {
 }
 
 /// production 用の一行ヘルパ。 ログ先を [`AppDirs`](crate::app_dirs::AppDirs) の
-/// SSoT (`%LOCALAPPDATA%\daw_01\logs\`) から解決し、 解決できない極端な環境では
+/// SSoT (`~/.local/share/daw_01/logs/`) から解決し、 解決できない極端な環境では
 /// temp 配下へフォールバックして [`init_tracing`] を呼ぶ。 各プロセスの `main`
 /// 冒頭で `let _guard = common::logging::init_tracing_for("daw_gui");` のように使う。
 #[must_use = "WorkerGuard はプログラム全体で保持しないとログが失われる"]

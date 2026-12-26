@@ -1072,7 +1072,7 @@ impl LoadedPlugin for VoicevoxBuiltin {
         Ok(false)
     }
 
-    fn gui_set_parent_hwnd(&mut self, _hwnd: u64) -> Result<()> {
+    fn gui_set_parent(&mut self, _window: u64) -> Result<()> {
         Ok(())
     }
 

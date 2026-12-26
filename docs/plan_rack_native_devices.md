@@ -2542,7 +2542,7 @@ critic 2-d の 9 件（Bounce / group の変調 / Listen の dirty / LoadSong �
 - **統合先**は統合ブランチ `r129-native`。main へは全単位の統合・gates・実機 sign-off の後に 1 回だけ入れる（手順は `reference_worktree_merge_to_main`）。
   - F から E が入るまでの間、組み込み DSP は素通しの無音変化になる。これは統合ブランチ上だけの中間状態。
 - **排他の範囲**: 「同じファイルを複数の単位で編集しない」は、**同時に走る単位どうし**で排他にする。S0 / S1 / F は直列の前段なので、F が型追従で触ったファイルを後続単位が編集するのは直列の編集にあたる（§19.3）。
-- worktree を作った直後に `make fetch-ffmpeg` と子 exe のビルドを行う。
+- worktree を作った直後に子 exe のビルドを行う。
 - 各単位の検証は `cargo check` と関連テストの名指し実行だけ。`make clippy` / `arch-lint` / `test-nolaunch` は統合時に 1 回。
 - 長く走る agent の前に WIP commit する。巨大ファイルを agent に並行して分割編集させない。
 

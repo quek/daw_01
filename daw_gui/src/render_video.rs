@@ -1,14 +1,14 @@
-//! MP4 render via Windows Media Foundation (`docs/plan_video.md` P8,
+//! MP4 render (`docs/plan_video.md` P8,
 //! `docs/plan_text_overlay.md` P2).
 //!
 //! Iterates output frames at `Song.video_framerate`, builds a
 //! `daw_ui_renderer::Scene` for each playhead by uploading the active
 //! video frame + image PiP layers as wgpu textured quads, asks the
 //! `OffscreenRenderer` to composite at project resolution, reads the
-//! RGBA back, converts to NV12, and writes through `IMFSinkWriter` to
+//! RGBA back, and hands it to `libav_encoder::LibavEncoder`, which writes
 //! an on-disk H.264 mp4. When an `audio_wav_path` is provided, also
-//! opens it via `hound`, encodes PCM Float32 to AAC via the same sink
-//! writer, and muxes a single output mp4.
+//! opens it via `hound`, encodes PCM Float32 to AAC via the same
+//! encoder, and muxes a single output mp4.
 //!
 //! `plan_text_overlay.md` P2 swapped the CPU `blit_layer` pipeline for
 //! the GPU OffscreenRenderer so:
@@ -56,7 +56,7 @@ pub struct RenderConfig<'a> {
     pub output_path: &'a Path,
     /// Optional sibling WAV produced by `Export WAV...`. When `Some`,
     /// the output mp4 carries an AAC audio track muxed in by the same
-    /// `IMFSinkWriter` pass.
+    /// `LibavEncoder` pass.
     pub audio_wav_path: Option<&'a Path>,
     /// Average video bitrate in bits-per-second. ~5 Mbit/s is a sane
     /// default for 1080p MV-style content (= visually transparent on
@@ -642,7 +642,7 @@ mod tests {
 
     /// End-to-end smoke: build a tiny project with one video track +
     /// one video clip pointing at an `ffmpeg`-generated source mp4,
-    /// run `render_mp4`, and check the output exists + WMF can re-read
+    /// run `render_mp4`, and check the output exists + libav can re-read
     /// it (= the container + H.264 stream were finalized correctly).
     /// Audio is skipped (video-only mp4) to keep the test fast and
     /// avoid pulling AAC encode setup into the smoke.
@@ -661,8 +661,8 @@ mod tests {
         let stats = match render_mp4(&cfg) {
             Ok(s) => s,
             Err(e) => {
-                // The libav/NVENC backend needs the bundled FFmpeg DLLs + an
-                // NVENC-capable GPU; both may be absent in CI. Skip rather than
+                // The libav/NVENC backend needs an NVENC-capable GPU or a
+                // software H.264 encoder; both may be absent. Skip rather than
                 // fail when the encoder can't initialize.
                 eprintln!("render_mp4_video_only_smoke: encoder unavailable ({e}); skipping");
                 return;
@@ -676,12 +676,12 @@ mod tests {
             stats.frames_written
         );
 
-        // Verify the file is a valid mp4 that WMF can open + read
+        // Verify the file is a valid mp4 that libav can open + read
         // metadata back from. Re-uses the existing extract_metadata
         // path so we get the width / height / codec round-trip in
         // one call.
         let md = crate::import_video::extract_metadata(&out_mp4)
-            .expect("output mp4 should be readable by WMF");
+            .expect("output mp4 should be readable");
         assert_eq!(md.width, 320);
         assert_eq!(md.height, 240);
         assert_eq!(md.codec, "h264");
@@ -756,7 +756,7 @@ mod tests {
             stats.frames_written
         );
         let md = crate::import_video::extract_metadata(&out_mp4)
-            .expect("output mp4 should be readable by WMF");
+            .expect("output mp4 should be readable");
         assert_eq!(md.width, 1280, "output width = override, not project canvas");
         assert_eq!(md.height, 720, "output height = override, not project canvas");
         assert_eq!(md.codec, "h264");

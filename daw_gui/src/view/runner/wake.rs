@@ -6,8 +6,7 @@ use super::*;
 use crate::view::shortcuts::ForwardedKey;
 
 /// winit へ渡す handler。`run_app` は handler の所有を取るので、`run` が結末を読めるよう
-/// `Runner` は共有で持つ。winit の callback は再入しない (Windows の drag ループ中の
-/// event は winit が buffer する)。
+/// `Runner` は共有で持つ。winit の callback は再入しない。
 pub(super) struct RunnerHandle(pub(super) Rc<RefCell<Runner>>);
 
 impl ApplicationHandler for RunnerHandle {
@@ -29,7 +28,7 @@ impl ApplicationHandler for RunnerHandle {
         self.0.borrow_mut().drain_app_events(event_loop);
     }
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
-        // Windows の wake は高負荷で落ちうる (winit #3687)。取りこぼしはここで拾う。
+        // 処理の途中で積まれた分を、眠る前に拾う。
         let mut runner = self.0.borrow_mut();
         runner.drain_app_events(event_loop);
         runner.drive_screen_export(event_loop);
@@ -69,8 +68,7 @@ impl Runner {
         if let AppEvent::RaiseMainWindow { token } = event {
             let win = state.window.inner();
             win.set_minimized(false);
-            win.focus_window();
-            raise_on_wayland(win.as_ref(), token.as_deref());
+            activate_with_token(win.as_ref(), token.as_deref());
             state.window.request_redraw();
             return;
         }
@@ -82,7 +80,7 @@ impl Runner {
             }
             return;
         }
-        // r.md #36: プラグインエディタ窓で押され、 **プラグインが消化しなかった** キー。
+        // r.md #36: プラグインエディタ窓で押され、 plugin-host が先に取った転送対象キー。
         // chord → shortcut 名の解決は `SHORTCUTS` (唯一の宣言) から引き、 解決済みの名前を
         // shortcut レイヤへ注入する。 これで着地点は `root.rs` の `take_shortcut` =
         // メインウィンドウで押した場合と完全に同一経路になり、 AppEvent の変換表も
@@ -167,23 +165,19 @@ impl Runner {
     }
 }
 
-/// Wayland は `focus_window` が何もしないので、2 つ目の起動が運んだ token で `xdg_activation_v1` を使う。
+/// Wayland の `focus_window` は何もしないので、2 つ目の起動が運んだ token で `xdg_activation_v1` を使う。
 /// token が無い (launcher の外から起動した) ときは何もできない (§7.4: `request_user_attention` へ落とす)。
-fn raise_on_wayland(win: &dyn winit::window::Window, token: Option<&str>) {
-    #[cfg(target_os = "linux")]
-    if crate::display_backend::DisplayBackend::selected().is_wayland() {
-        use raw_window_handle::{HasDisplayHandle as _, HasWindowHandle as _, RawDisplayHandle, RawWindowHandle};
-        let Some(token) = token else {
-            win.request_user_attention(Some(winit::window::UserAttentionType::Informational));
-            return;
-        };
-        let (Ok(d), Ok(w)) = (win.display_handle(), win.window_handle()) else { return };
-        if let (RawDisplayHandle::Wayland(d), RawWindowHandle::Wayland(w)) = (d.as_raw(), w.as_raw()) {
-            // SAFETY: `win` はこの呼び出しの間生きている本体窓。
-            if let Err(e) = unsafe { crate::view::wayland_activation::activate(d.display.as_ptr(), w.surface.as_ptr(), token) } {
-                tracing::warn!(error = %e, "xdg-activation failed");
-            }
+fn activate_with_token(win: &dyn winit::window::Window, token: Option<&str>) {
+    use raw_window_handle::{HasDisplayHandle as _, HasWindowHandle as _, RawDisplayHandle, RawWindowHandle};
+    let Some(token) = token else {
+        win.request_user_attention(Some(winit::window::UserAttentionType::Informational));
+        return;
+    };
+    let (Ok(d), Ok(w)) = (win.display_handle(), win.window_handle()) else { return };
+    if let (RawDisplayHandle::Wayland(d), RawWindowHandle::Wayland(w)) = (d.as_raw(), w.as_raw()) {
+        // SAFETY: `win` はこの呼び出しの間生きている本体窓。
+        if let Err(e) = unsafe { crate::view::wayland_activation::activate(d.display.as_ptr(), w.surface.as_ptr(), token) } {
+            tracing::warn!(error = %e, "xdg-activation failed");
         }
     }
-    let _ = (win, token);
 }

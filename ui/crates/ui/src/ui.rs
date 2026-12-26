@@ -15,9 +15,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use cosmic_text::FontSystem;
-use daw_ui_platform::{
-    CursorIcon, ImeTextEdit, KeyEvent, PhysicalKey, PhysicalSize, RectPx, TextDocument,
-};
+use daw_ui_platform::{CursorIcon, KeyEvent, PhysicalKey, PhysicalSize};
 use daw_ui_renderer::{
     GlyphArea, LineBatch, LineSegment, Primitive, Rect, RectCommand, Scene, TexturedQuad,
 };
@@ -57,11 +55,6 @@ use crate::widgets::drag_rect::{DragRect, DragRectState};
 /// 一切ない。
 /// `focus_changed_in_last_frame` / `redraw_requested_in_last_frame` がそれぞれ独立した
 /// 「frame 内で 1 度だけ書かれる」フラグで意味的に正交、state machine 化のメリットなし。
-/// **(M15)** focus 中 text_input の document snapshot を OS text store に publish する callback。
-type SetTextDocumentFn = Box<dyn Fn(Option<&TextDocument>) + Send + Sync>;
-/// **(M15)** OS IME がこのフレームに加えた text 編集を取り出す callback。
-type TakeImeEditsFn = Box<dyn Fn() -> Vec<ImeTextEdit> + Send + Sync>;
-
 #[allow(clippy::struct_excessive_bools)]
 pub struct UiHost<M: ?Sized + 'static> {
     /// r.md #48: 現在有効な色パレット。**widget が読む色の唯一の出どころ**で、
@@ -88,10 +81,6 @@ pub struct UiHost<M: ?Sized + 'static> {
     /// アプリは on_render の終わりにこの値を見て winit の `set_ime_cursor_area` /
     /// `set_ime_allowed` を呼ぶ。`None` のフレームでは IME を無効化する。
     last_ime_request: Option<Rect>,
-    /// **(M15)** 直前の `frame()` で focus 中の text_input が `Ui::publish_text_document` した
-    /// snapshot。`frame()` 末尾で `set_text_document_request` 経由で OS text store (TSF) に publish
-    /// する。`None` = 編集対象なし (store を空にして IME 非アクティブ化)。
-    last_text_document: Option<TextDocument>,
     /// M4 Phase 10 で追加: 内部 scenegraph (per-widget input_hash の前フレーム履歴)。
     scenegraph: Scenegraph,
     /// 今フレームに登場した widget の集合 (frame の頭で clear して使い回す。末尾で
@@ -107,14 +96,6 @@ pub struct UiHost<M: ?Sized + 'static> {
     /// cursor 位置を OS に warp させる callback。`with_window` 経由で
     /// `WindowBackend::set_cursor_position` をラップ。`new` 直接呼び出しでは `None` (no-op)。
     pub(crate) set_cursor_pos_request: Option<Box<dyn Fn(f32, f32) + Send + Sync>>,
-    /// **(M15)** focus 中 text_input の document snapshot を OS text store (TSF) に publish する
-    /// callback。`with_window` 経由で `WindowBackend::set_text_input_document` をラップ。
-    /// `new` 直接呼び出しでは `None` (no-op)。`frame()` 末尾で `last_text_document` を flush する。
-    set_text_document_request: Option<SetTextDocumentFn>,
-    /// **(M15)** OS IME (TSF) がこのフレームに text store へ加えた編集を取り出す callback。
-    /// `with_window` 経由で `WindowBackend::take_ime_text_edits` をラップ。`frame_to_edits` 冒頭で
-    /// drain し、`ImeEvent::ReplaceRange` / `SetSelection` に変換して focused widget に流す。
-    take_ime_edits_request: Option<TakeImeEditsFn>,
     /// M7 Phase 25: 現在開いている popup の集合 (menu / context_menu / dropdown 共通)。
     /// `Ui::open_popup` / `Ui::close_popup` で出し入れする。
     open_popups: HashMap<WidgetId, PopupOpenState>,
@@ -161,8 +142,7 @@ pub struct UiHost<M: ?Sized + 'static> {
     /// daw_01 r.md #35: 右ボタン press 位置。release frame に「移動したか」を判定して
     /// **右クリック (= context menu)** と **右ドラッグ** (矩形選択 / daw_01 のピアノロールの右ドラッグ削除)
     /// を区別するために保持する。
-    /// press では何も起こさず release で確定するのは Windows の `WM_CONTEXTMENU` と同じ
-    /// (右ボタン UP で飛ぶ)。`docs/plan_selection_modifiers.md` §4.1。
+    /// press では何も起こさず release で確定する。`docs/plan_selection_modifiers.md` §4.1。
     secondary_press_pos: Option<(f32, f32)>,
     /// M14 Phase 57: 前フレームに `Ui::set_typing_focus(true)` が立ったか。立っていた場合、
     /// 今フレーム冒頭の shortcut layer は `ShortcutMap::is_typing_only(name)` な name を
@@ -248,7 +228,6 @@ impl<M: ?Sized + 'static> UiHost<M> {
             cancel_drag_requested: false,
             focus_changed_in_last_frame: false,
             last_ime_request: None,
-            last_text_document: None,
             scenegraph: Scenegraph::new(),
             seen_widgets: HashSet::new(),
             redraw_request: Box::new(redraw_request),
@@ -264,8 +243,6 @@ impl<M: ?Sized + 'static> UiHost<M> {
             transient_cursor_pos: None,
             set_cursor_request: None,
             set_cursor_pos_request: None,
-            set_text_document_request: None,
-            take_ime_edits_request: None,
             last_frame_stats: FrameStats::default(),
             current_cache_hits: 0,
             current_cache_misses: 0,
@@ -385,19 +362,12 @@ impl<M: ?Sized + 'static> UiHost<M> {
     {
         let win_for_redraw = std::sync::Arc::clone(&window);
         let win_for_cursor = std::sync::Arc::clone(&window);
-        let win_for_cursor_pos = std::sync::Arc::clone(&window);
-        let win_for_doc = std::sync::Arc::clone(&window);
-        let win_for_edits = window;
+        let win_for_cursor_pos = window;
         let mut host = Self::new(move || win_for_redraw.request_redraw());
         host.set_cursor_request = Some(Box::new(move |c| win_for_cursor.set_cursor(c)));
         // cursor 位置 warp (ノート作成で右端へ移動)。
         host.set_cursor_pos_request =
             Some(Box::new(move |x, y| win_for_cursor_pos.set_cursor_position(x, y)));
-        // M15: TSF text store の publish / IME 編集 drain を window backend に橋渡し。
-        host.set_text_document_request =
-            Some(Box::new(move |doc| win_for_doc.set_text_input_document(doc)));
-        host.take_ime_edits_request =
-            Some(Box::new(move || win_for_edits.take_ime_text_edits()));
         host
     }
 
@@ -553,13 +523,6 @@ impl<M: ?Sized + 'static> UiHost<M> {
             req(x, y);
         }
 
-        // M15: text store document flush。focus 中 text_input が publish した snapshot を
-        // OS text store (TSF) に渡す。`None` (= 編集対象なし) も毎フレーム渡して store を
-        // 空にし IME を非アクティブ化する。
-        if let Some(req) = self.set_text_document_request.as_ref() {
-            req(self.last_text_document.as_ref());
-        }
-
         // 自動 redraw の発火条件: edits / focus 変化 / 持ち越した pointer の event / widget からの
         // request_redraw (最後だけが抑止の対象)。
         if had_edits
@@ -665,20 +628,6 @@ impl<M: ?Sized + 'static> UiHost<M> {
         // daw_01 r.md #129: 前フレームのホイール claim だけを残し、今フレームの分を空で始める。
         self.wheel_claims.swap(0, 1);
         self.wheel_claims[1].clear();
-
-        // M15: OS text store (TSF) がこのフレームに加えた編集 (まぜ書き変換 / 再変換 /
-        // composition 確定) を drain し、`ImeEvent` に変換して ime_events 先頭へ置く
-        // (winit IMM 由来の ime より前に適用)。Windows で TSF 駆動中は winit IMM を使わない
-        // ので両者は競合しない。非 Windows / TSF 不在では callback は空を返す。
-        if let Some(f) = self.take_ime_edits_request.as_ref() {
-            let store_edits = f();
-            if !store_edits.is_empty() {
-                let mut converted: Vec<ImeEvent> =
-                    store_edits.into_iter().map(ime_text_edit_to_event).collect();
-                converted.append(&mut ime_events);
-                ime_events = converted;
-            }
-        }
 
         // M8 Phase 30 / M14 Phase 57: shortcut layer (frame 頭)。keyboard_events を
         // `shortcut_map.matches` で走査、マッチした events を取り除いて name を
@@ -836,7 +785,6 @@ impl<M: ?Sized + 'static> UiHost<M> {
             pending_focus: focused_at_start,
             focus_changed_this_frame: false,
             ime_request: None,
-            text_document: None,
             scenegraph: &mut self.scenegraph,
             seen_widgets: &mut self.seen_widgets,
             current_clip: None,
@@ -933,8 +881,6 @@ impl<M: ?Sized + 'static> UiHost<M> {
         self.focus_changed_in_last_frame = self.focused != prev_focused;
         // IME request の commit (フレーム内に request_ime が呼ばれていれば Some)。
         self.last_ime_request = ui.ime_request;
-        // M15: text store document の commit (focus 中 text_input が publish していれば Some)。
-        self.last_text_document = ui.text_document.take();
         drop(ui);
         // widget からの request_redraw 累積を commit (ui drop 後に local 変数を読む)。
         self.redraw_requested_in_last_frame = redraw_requested;
@@ -1043,10 +989,6 @@ pub struct Ui<'a, M: ?Sized + 'static> {
     /// 同フレーム内に複数 widget が呼んだ場合は最後の呼び出しが勝つ
     /// (typical: focused widget だけが呼ぶ想定)。
     ime_request: Option<Rect>,
-    /// **(M15)** このフレーム内で focus 中 text_input が `Ui::publish_text_document` した snapshot。
-    /// frame 末尾で `UiHost::last_text_document` に commit され、OS text store (TSF) へ publish。
-    /// `None` = 編集対象なし。
-    text_document: Option<TextDocument>,
     /// M4 Phase 11: per-widget の描画コマンドキャッシュ (UiHost が所有、frame 越しに保持)。
     scenegraph: &'a mut Scenegraph,
     /// M4 Phase 11: このフレームで `with_widget_node` 経由で描画された widget の集合。
@@ -1793,7 +1735,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     ///
     /// daw_01 r.md #35。 `take_secondary_press_in_rect` との違いは 2 点:
     ///
-    /// - press ではなく **release** で確定する (Windows の `WM_CONTEXTMENU` と同じ)
+    /// - press ではなく **release** で確定する
     /// - 右ドラッグ (press → 移動 → release) では立たない。 これにより、 同じ右ボタンで
     ///   「click = context menu」 と「drag = 矩形選択 (`take_secondary_drag_rect_in_rect`) などの
     ///   ドラッグ操作」 を両立できる (REAPER と同じ配置)
@@ -2335,32 +2277,6 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         self.ime_request = Some(cursor_area);
     }
 
-    /// **(M15)** focus 中の text_input が、自身の `text` + selection (anchor/cursor byte) + caret
-    /// rect を OS text store (TSF) に publish する。`frame()` 末尾で
-    /// `WindowBackend::set_text_input_document` に渡され、rtry のまぜ書き `GetText` / MS-IME 再変換が
-    /// アプリのテキストを読めるようになる。`request_ime` と同じく focus 中 widget だけが毎フレーム
-    /// 呼ぶ想定 (last-call-wins、 modal 中の background は遮断)。
-    pub fn publish_text_document(
-        &mut self,
-        text: String,
-        anchor_byte: usize,
-        cursor_byte: usize,
-        caret: Rect,
-        // E1 (r.md #8): 各文字境界の `(x, byte)` (caret と同座標系)。`GetACPFromPoint` の
-        // 逆 hit-test 用。空なら store は layout 無し扱い。
-        char_boundaries: Vec<(f32, usize)>,
-    ) {
-        if self.keyboard_blocked_by_modal() {
-            return;
-        }
-        self.text_document = Some(TextDocument {
-            text,
-            selection: (anchor_byte, cursor_byte),
-            caret_rect: RectPx { x: caret.x, y: caret.y, w: caret.w, h: caret.h },
-            char_boundaries,
-        });
-    }
-
     /// `id` の retained state を捨てる (無ければ no-op)。id を **もう使わない** と分かった
     /// 側 (daw_gui のプロジェクトタブを閉じたとき等) が呼ぶ。次に同じ id で
     /// `widget_state` を取れば `Default` から作り直される。
@@ -2423,18 +2339,6 @@ pub(crate) fn masked_pointer(p: PointerFrame) -> PointerFrame {
         secondary_pressed: false,
         modifiers: p.modifiers,
         scroll_delta: (0.0, 0.0),
-    }
-}
-
-/// M15: platform 層から drain した [`ImeTextEdit`] を widget が処理する [`ImeEvent`] に変換する。
-fn ime_text_edit_to_event(e: ImeTextEdit) -> ImeEvent {
-    match e {
-        ImeTextEdit::Replace { start_byte, end_byte, text, new_cursor } => {
-            ImeEvent::ReplaceRange { start_byte, end_byte, text, new_cursor }
-        }
-        ImeTextEdit::SetSelection { anchor_byte, cursor_byte } => {
-            ImeEvent::SetSelection { anchor_byte, cursor_byte }
-        }
     }
 }
 

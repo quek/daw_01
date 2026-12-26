@@ -35,11 +35,11 @@ pub struct PluginEntry {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
     /// Absolute path to the plugin binary: a `.clap` file or, for VST3, the
-    /// `.vst3` bundle directory (or legacy single DLL).
+    /// `.vst3` bundle directory (or a single-file module).
     pub path: PathBuf,
     /// Index within the factory. A single `.clap`/`.vst3` can host multiple
     /// descriptors (e.g. VCV Rack's `rack` / `rack.fx` / `rack.generator`,
-    /// or a VST3 vendor shipping several classes in one DLL).
+    /// or a VST3 vendor shipping several classes in one module).
     pub descriptor_index: u32,
     /// ポート構成（capability の **Single Source of Truth**）。
     /// `note 入力`を持つ（= MIDI/note を受け取れる）。probe で確定。
@@ -67,7 +67,7 @@ pub struct PluginEntry {
     /// 映像 (RGBA テクスチャ) 出力ポートを持つ。
     #[serde(default)]
     pub has_video_output: bool,
-    /// 埋め込みエディタ窓 (Win32 HWND) を持つ。probe で確定し、**ここが SSoT**。
+    /// 埋め込みエディタ窓を持つ。probe で確定し、**ここが SSoT**。
     ///
     /// load 経路 (`set_slot_plugin`) はこれを問い合わせない。VST3 で答えを得る唯一の
     /// 手段が `createView("editor")` = エディタ実体の生成で、instance ごとにやると
@@ -111,9 +111,7 @@ impl PluginEntry {
 /// Factory Class` ペアリング) を追加したので 3 → 4 (= 旧 cache を再スキャンさせ、
 /// 既存プラグインに `ara:supported` を付与する。これが無いと `is_ara()` が false の
 /// ままで `sync_ara_documents` が `SetupAraDocument` を送らず ARA が無音になる)。
-/// 5 → 6: 走査のパスを `\\?\` (verbatim) から普通の形にした (`daw_plugin_host::plugin_paths::plain_path`)。
-/// verbatim のパスでは Melodyne が読み込みを拒んで DB から落ち、Renoise Redux は自分のリソースの
-/// パスを組み立てられなかったので、走査し直して DB のパスを普通の形に戻す。
+/// 5 → 6: DB に載せるパスの形を変えたので、走査し直して載せ直す。
 /// 6 → 7: 走査のパスを、symlink を解いた実体から「探索ルートの形のまま」にした
 /// (`daw_plugin_host::plugin_paths` の `existing_unique`。nix の profile では実体のパスが世代ごとに変わる)。
 /// 同時に、symlink の `.clap` を走査が飛ばしていたのを直したので、走査し直して両方を DB に反映する。
@@ -322,8 +320,8 @@ impl PluginDatabase {
     }
 }
 
-/// Standard cache location: `%LOCALAPPDATA%\daw_01\plugin_database.json`
-/// on Windows, equivalent on other platforms via the `dirs` crate.
+/// Standard cache location: `~/.local/share/daw_01/plugin_database.json`
+/// ([`crate::app_dirs::AppDirs::plugin_database`]).
 pub fn default_cache_path() -> Option<PathBuf> {
     crate::app_dirs::AppDirs::production().map(|d| d.plugin_database())
 }
@@ -528,7 +526,7 @@ mod tests {
                 vendor: "Example".into(),
                 version: "1.0".into(),
                 features: vec!["instrument".into()],
-                path: PathBuf::from("C:\\foo.clap"),
+                path: PathBuf::from("/usr/lib/clap/foo.clap"),
                 descriptor_index: 0,
                 has_note_input: false,
                 has_note_output: false,

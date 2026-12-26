@@ -8,16 +8,13 @@
 use std::collections::HashSet;
 
 use common::model::MASTER_TRACK_ID;
+use common::protocol::PluginCommand;
 use daw_gui::app::{AppData, AppEvent};
+use daw_gui::event_device::DeviceEvent;
 use daw_gui::event_launcher::LauncherEvent;
 use daw_gui::state::{RenameSurface, RenameTarget};
 
 use super::support::{self, select_track_single};
-
-#[cfg(windows)]
-use common::protocol::PluginCommand;
-#[cfg(windows)]
-use daw_gui::event_device::DeviceEvent;
 
 fn track_names(app: &AppData) -> Vec<String> {
     app.cur.song_doc.song().tracks.iter().map(|t| t.name.clone()).collect()
@@ -207,8 +204,6 @@ fn 未命名トラックの複製は未命名のまま新しい位置の番号�
 
 /// プラグイン窓のタイトルは開いたときに 1 度作るだけだと、未命名トラックの番号が上にトラックを
 /// 足すだけで変わるので、窓だけ古い番号を出し続ける。frame 末の追従で差分だけ送り直す。
-/// (エディタ窓を開く経路は Windows だけ。)
-#[cfg(windows)]
 #[test]
 fn プラグイン窓のタイトルは開いた後の番号の変化と改名に追従する() {
     let (mut app, _a, mut plugin_rx, _d) = support::build_app();

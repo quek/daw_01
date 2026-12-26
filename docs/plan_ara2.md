@@ -59,15 +59,15 @@ daw_plugin_host が**自前で持つ**のが理想 (IPC 越しの PCM 同期転�
   - 長尺対応: ファイルハンドルを AudioSource ごとに保持し、要求範囲だけ decode。RT スレッドではない
     (ARA の audio access は非 RT ワーカー) のでヒープ確保・I/O 可。
 - ContentAccess (tempo/musical context) は Song のテンポ情報を daw_gui→host で送って供給。
-- ModelUpdate (解析進捗・content 変更) は host→daw_gui へ pipe で通知 → UI 反映。
+- ModelUpdate (解析進捗・content 変更) は host→daw_gui へ IPC で通知 → UI 反映。
 
 Celemony 公式も out-of-process ARA を `TestHost/IPC` でデモしており、この分担が定石。
 
 ## 4. SDK バインディング方式
 
 - **新 crate `ara-sys`** を workspace に追加 (clap-sys と同列の sys crate)。
-- ARA_API のヘッダ (`ARAInterface.h` / `ARACLAP.h` / `ARAVST3.h`) を **`third_party/ARA_API/` に vendoring**。
-  - ffmpeg と異なりヘッダは小さく安定 → **git 追跡に入れる** (.gitignore しない)。worktree に自動で伝わる。
+- ARA_API のヘッダ (`ARAInterface.h` / `ARACLAP.h` / `ARAVST3.h`) を **`ara-sys/vendor/ARA_API/` に vendoring**。
+  - ヘッダは小さく安定 → **git 追跡に入れる** (.gitignore しない)。worktree に自動で伝わる。
   - ライセンスは Apache-2.0 (LICENSE.txt 同梱)。
 - `ara-sys/build.rs` で **bindgen** 生成 (vst3 crate が com-scrape/libclang を既に要求する系統なので
   ツールチェーン増分なし)。allowlist で host が使う型に絞る。

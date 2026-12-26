@@ -8,7 +8,7 @@
 //!
 //! - root 解決ロジックが 1 箇所に集約される (DRY / SSoT)
 //! - test は [`AppDirs::under`] で tempdir を渡し、 永続化を隔離できる
-//!   (= 実 `%LOCALAPPDATA%\daw_01\` を汚染しない)。 `dispatcher` の
+//!   (= 実 `~/.local/share/daw_01/` を汚染しない)。 `dispatcher` の
 //!   `BackgroundDispatcher` / `JobDispatcher` と同じ DI パターン
 //!
 //! `AppData::new` は `Option<AppDirs>` を受け取る。 `None` は「永続化しない」
@@ -25,8 +25,7 @@ pub struct AppDirs {
 }
 
 impl AppDirs {
-    /// production の root: `%LOCALAPPDATA%\daw_01\` (非 Windows は同等の
-    /// local data dir)。 platform の local data dir が解決できない極端な
+    /// production の root: `$XDG_DATA_HOME/daw_01/` (既定 `~/.local/share/daw_01/`)。解決できない極端な
     /// 環境では `None` (= 呼び出し側は従来どおり「永続化なし」 として扱う)。
     pub fn production() -> Option<Self> {
         Some(Self {
@@ -45,72 +44,70 @@ impl AppDirs {
         &self.root
     }
 
-    /// `<root>\recent.json` — 「最近開いたファイル」 履歴。
+    /// `<root>/recent.json` — 「最近開いたファイル」 履歴。
     pub fn recent(&self) -> PathBuf {
         self.root.join("recent.json")
     }
 
-    /// `<root>\recent_saved.json` — 「最近保存したファイル」 履歴。
+    /// `<root>/recent_saved.json` — 「最近保存したファイル」 履歴。
     pub fn recent_saved(&self) -> PathBuf {
         self.root.join("recent_saved.json")
     }
 
-    /// `<root>\recovery\` — autosave / crash-recovery ディレクトリ。 未保存の文書の
+    /// `<root>/recovery/` — autosave / crash-recovery ディレクトリ。 未保存の文書の
     /// 素材の置き場を使用中と示すロック (`<id>.lock`) も同じ id でここに置く
     /// ([`crate::recovery::lock_path_for`])。
     pub fn recovery_dir(&self) -> PathBuf {
         self.root.join("recovery")
     }
 
-    /// `<root>\window_state.json` — メインウィンドウ geometry。
+    /// `<root>/window_state.json` — メインウィンドウ geometry。
     pub fn window_state(&self) -> PathBuf {
         self.root.join("window_state.json")
     }
 
-    /// `<root>\app_config.json` — プロジェクト非依存のアプリ全体設定
+    /// `<root>/app_config.json` — プロジェクト非依存のアプリ全体設定
     /// (resource monitor の常駐表示 on/off など)。
     pub fn app_config(&self) -> PathBuf {
         self.root.join("app_config.json")
     }
 
-    /// `<root>\track_presets\` — トラックプリセット。1 件 1 フォルダ (`<id>\`) に、選んだトラックだけの
+    /// `<root>/track_presets/` — トラックプリセット。1 件 1 フォルダ (`<id>/`) に、選んだトラックだけの
     /// プロジェクトと素材の写しを置く (`daw_gui::track_preset_store`)。
     pub fn track_presets_dir(&self) -> PathBuf {
         self.root.join("track_presets")
     }
 
-    /// `<root>\fm4_presets\` — 内蔵 FM シンセの自分の音色。1 件 1 ファイル (`<id>.json`、`daw_gui::fm4_preset_store`)。
+    /// `<root>/fm4_presets/` — 内蔵 FM シンセの自分の音色。1 件 1 ファイル (`<id>.json`、`daw_gui::fm4_preset_store`)。
     pub fn fm4_presets_dir(&self) -> PathBuf {
         self.root.join("fm4_presets")
     }
 
-    /// `<root>\themes\` — ユーザーが追加したテーマ (`*.json`) の置き場 (r.md #48)。
+    /// `<root>/themes/` — ユーザーが追加したテーマ (`*.json`) の置き場 (r.md #48)。
     /// ここに置いたファイルが設定画面のテーマ一覧に出る。ディレクトリが無くてもよい
     /// (= 組込みテーマだけになる)。
     pub fn themes_dir(&self) -> PathBuf {
         self.root.join("themes")
     }
 
-    /// `<root>\logs\` — 各プロセスの日次ローテーション tracing ログ置き場。
-    /// release で windows-subsystem 化 (コンソール無し) しても、 ここに
-    /// `<process>.YYYY-MM-DD` が常時書かれる。 docs/plan_icon_and_console.md (#48)。
+    /// `<root>/logs/` — 各プロセスの日次ローテーション tracing ログ置き場。
+    /// 端末なしで起動しても、 ここに `<process>.YYYY-MM-DD` が常時書かれる。
     pub fn logs_dir(&self) -> PathBuf {
         self.root.join("logs")
     }
 
-    /// `<root>\voicevox_cache\` — VOICEVOX 合成結果 (WAV) の per-user 永続
+    /// `<root>/voicevox_cache/` — VOICEVOX 合成結果 (WAV) の per-user 永続
     /// キャッシュ。 合成 wav は (歌詞 / pitch / bpm / speaker) の
     /// 純粋関数 = コンテンツアドレス可能なので、 プロジェクト跨ぎで再利用できる
     /// per-user global に置く。 プロジェクトを開き直しても再合成しないための
     /// ディスクキャッシュ。 合成プロセス (daw_plugin_host) も
-    /// `dirs::data_local_dir` で同じ root を解決できる
-    /// (= `SHGetKnownFolderPath`。 環境変数は経由しない)。
+    /// `dirs::data_local_dir` で同じ root を解決できる。
     pub fn voicevox_cache_dir(&self) -> PathBuf {
         self.root.join("voicevox_cache")
     }
 
-    /// `<root>\import_cache\` — **未保存プロジェクト**に取り込んだ素材
-    /// (audio / video / image) の置き場の親。 文書ごとに `<id>\` を切る
+    /// `<root>/import_cache/` — **未保存プロジェクト**に取り込んだ素材
+    /// (audio / video / image) の置き場の親。 文書ごとに `<id>/` を切る
     /// ([`crate::recovery::DocId`]、所有と後始末は `daw_gui::unsaved_place`)。 保存時に
     /// `<project_dir>/{samples,images}/` へ移送される (`daw_gui::media_bundle`)。
     /// 取り込み側は注入された `AppDirs` からだけ解決する (`daw_gui::media_dest`) —
@@ -120,29 +117,25 @@ impl AppDirs {
     /// 旧版で未保存のまま動画 / 画像を取り込んでから保存したプロジェクト (当時は保存時に
     /// 移していなかった) が絶対パスで指しているかもしれないので、掃除では触らない。
     ///
-    /// 以前ここは `%LOCALAPPDATA%` の**環境変数直読み**で解決していた
-    /// (r.md #81)。 make 経由だと env が丸ごと落ちるため
-    /// `<repo>/target/tmp/daw_01/import_cache` に着地し、 `make clean`
-    /// (= `cargo clean`) が**未保存プロジェクトの実データを黙って消す**
-    /// 経路になっていた。 root を [`AppDirs`] に一本化して塞いだ。
+    /// root は [`AppDirs`] だけが決める。ここが別に解決して `<repo>/target/` の下に着地すると、`make clean`
+    /// (= `cargo clean`) が**未保存プロジェクトの実データを黙って消す** (r.md #81)。
     pub fn import_cache_dir(&self) -> PathBuf {
         self.root.join("import_cache")
     }
 
-    /// `<root>\bounce_cache\` — **未保存プロジェクト**の Bounce 出力 WAV の置き場の親
-    /// (文書ごとの `<id>\` は [`AppDirs::import_cache_dir`] と同じ)。
+    /// `<root>/bounce_cache/` — **未保存プロジェクト**の Bounce 出力 WAV の置き場の親
+    /// (文書ごとの `<id>/` は [`AppDirs::import_cache_dir`] と同じ)。
     /// 保存時に `<project_dir>/bounce/` へ移送される。
-    /// [`AppDirs::import_cache_dir`] と同じ経緯で env 直読みから移した。
     pub fn bounce_cache_dir(&self) -> PathBuf {
         self.root.join("bounce_cache")
     }
 
-    /// `<root>\plugin_database.json` — プラグインのスキャン結果のキャッシュ。
+    /// `<root>/plugin_database.json` — プラグインのスキャン結果のキャッシュ。
     pub fn plugin_database(&self) -> PathBuf {
         self.root.join("plugin_database.json")
     }
 
-    /// `<root>\voicevox_engine_path.txt` — VOICEVOX engine の場所の設定。
+    /// `<root>/voicevox_engine_path.txt` — VOICEVOX engine の場所の設定。
     pub fn voicevox_engine_path_config(&self) -> PathBuf {
         self.root.join("voicevox_engine_path.txt")
     }
@@ -191,7 +184,6 @@ mod tests {
 
     #[test]
     fn derives_all_paths_under_root() {
-        // 区切り文字は OS ごとに違うので、期待値も `join` で組む (見るのはファイル名と置き場)。
         let root = Path::new("probe").join("daw_01");
         let dirs = AppDirs::under(&root);
         assert_eq!(dirs.root(), root);

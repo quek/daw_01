@@ -2,7 +2,7 @@
 
 > [plan_modulation.md](plan_modulation.md) / [plan_modulation_routing_redesign.md](plan_modulation_routing_redesign.md)
 > の積み残し 2 件。**#56 (LFO/Random/MSEG ソース) は別セッション/worktree で進行中なので本 plan の対象外**。
-> worktree `F:\dev\daw_01_mod_followups` (branch `feature/modulation-followups`) で最終形まで一括実装する。
+> 専用の worktree (branch `feature/modulation-followups`) で最終形まで一括実装する。
 
 ## 1. Pre-FX タップ (3 段タップの完成)
 

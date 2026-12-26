@@ -3,11 +3,10 @@
 
 Why this exists
 ---------------
-`NVIDIA Corporation/umdlogs/` kept appearing in the repository root and in
-`daw_gui/` / `ui/crates/renderer/` -- the NVIDIA user-mode driver's log
-directory, created relative to the process CWD because `%ProgramData%` was
-unset in a `make` recipe. `daw_guitestsfixtures/` appeared the same way, from a
-shell losing the backslashes in `daw_gui\\tests\\fixtures`.
+Directories nobody asked for used to pile up in the repository root and in
+`daw_gui/` / `ui/crates/renderer/`: `NVIDIA Corporation/umdlogs/`, a driver's
+log directory created relative to the process CWD, and `daw_guitestsfixtures/`,
+the result of a path whose separators were lost.
 
 **git cannot see either of them.** git does not track directories, so a
 directory holding no files does not exist as far as git is concerned:
@@ -49,7 +48,7 @@ import tempfile
 # Build outputs and vendored trees: not ours, and huge. Pruned by NAME at any
 # depth (a nested `target/` is just as uninteresting as the top-level one).
 PRUNE_NAMES = frozenset((
-    ".git", "target", "third_party", "node_modules", "__pycache__", "dist",
+    ".git", "target", "node_modules", "__pycache__", "dist",
 ))
 
 # Pruned by path relative to the scan root: other worktrees are separate
@@ -79,8 +78,8 @@ def scan(root):
     """Topmost directories whose subtree holds no files, plus the dir count.
 
     Returns (hits, scanned). `hits` are '/'-separated paths relative to
-    `root`, sorted, so the output is stable across platforms and across the
-    order the filesystem happens to hand back entries.
+    `root`, sorted, so the output does not depend on the order the filesystem happens
+    to hand back entries.
     """
     if not os.path.isdir(root):
         raise ScanError("scan root does not exist: %s" % root)
@@ -122,7 +121,7 @@ def scan(root):
         parent = os.path.dirname(dirpath)
         if parent in has_file and not has_file[parent]:
             continue
-        hits.append(os.path.relpath(dirpath, root).replace(os.sep, "/"))
+        hits.append(os.path.relpath(dirpath, root))
     return sorted(hits), scanned
 
 
@@ -137,12 +136,11 @@ def _is_pruned(rel):
     exact path let `.claude/worktrees/wt/empty` through and reported another
     branch's litter as this branch's.
     """
-    norm = rel.replace("\\", "/").strip("/")
+    norm = rel.strip("/")
     parts = norm.split("/")
     if any(p in PRUNE_NAMES for p in parts):
         return True
-    for pruned in PRUNE_RELPATHS:
-        p = pruned.replace(os.sep, "/")
+    for p in PRUNE_RELPATHS:
         if norm == p or norm.startswith(p + "/"):
             return True
     return False

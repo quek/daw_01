@@ -64,7 +64,7 @@ pub struct ShortcutDef {
     pub hidden: bool,
     /// r.md #36: **プラグインエディタ窓など daw_gui の外にフォーカスがあるとき**も
     /// 効かせるショートカット。 `true` の行のキーだけが plugin-host へ転送対象として
-    /// 通知され、 プラグインが消化しなかった場合に daw_gui へ返ってくる。
+    /// 通知され、 **プラグインより先にホストが取って** daw_gui へ返す (プラグインには届かない)。
     ///
     /// ここが「どのキーを外部窓から拾うか」 の唯一の宣言。 plugin-host 側にも
     /// プレビュー窓側にも同じ知識を複製しない。
@@ -317,9 +317,9 @@ pub enum ForwardedKey {
 }
 
 /// r.md #36: `forward_from_external_window` が立った行と [`CLOSE_FOCUSED_EDITOR_KEY`] を
-/// `(Win32 chord, 意味)` に展開する。
+/// `(chord, 意味)` に展開する。
 ///
-/// **キー表記 → Win32 仮想キーの変換はここ 1 箇所だけ**。 plugin-host には chord
+/// **キー表記 → 仮想キーの変換はここ 1 箇所だけ**。 plugin-host には chord
 /// (数値) しか渡さないので、 向こう側に「Space = 再生」 のような意味論が漏れない。
 /// 逆向き (plugin-host から返ってきた chord → shortcut 名) も同じ表から引く。
 #[must_use]
@@ -333,14 +333,14 @@ pub fn forwarded_editor_chords() -> Vec<(common::protocol::KeyChord, ForwardedKe
             } else {
                 // 表記を増やしたのに変換表を更新し忘れた場合は転送されないだけで
                 // 済むが、 気づけないので警告を残す (テストでも固定してある)。
-                tracing::warn!(spec, "forwarded shortcut: Win32 仮想キーに変換できない表記");
+                tracing::warn!(spec, "forwarded shortcut: 仮想キーに変換できない表記");
             }
         }
     }
     out
 }
 
-/// `"Ctrl+S"` / `"Space"` 等の shortcut 表記を Win32 chord に変換する。
+/// `"Ctrl+S"` / `"Space"` 等の shortcut 表記を chord に変換する。
 /// 対応していないキー名は `None` (= 転送対象にしない)。
 fn chord_from_spec(spec: &str) -> Option<common::protocol::KeyChord> {
     let mut ctrl = false;
@@ -362,13 +362,13 @@ fn chord_from_spec(spec: &str) -> Option<common::protocol::KeyChord> {
             }
         }
     }
-    let vk = win32_vk(key?)?;
+    let vk = virtual_key(key?)?;
     Some(common::protocol::KeyChord { vk, ctrl, shift, alt })
 }
 
-/// shortcut のキー表記 → Win32 仮想キーコード。
-/// <https://learn.microsoft.com/en-us/windows/win32/inputdev/virtual-key-codes>
-fn win32_vk(key: &str) -> Option<u16> {
+/// shortcut のキー表記 → 仮想キーコード。
+/// 番号の意味は `common::protocol::KeyChord::vk` (`VK_*`) が正本で、plugin-host が同じ番号を keysym へ引き直す。
+fn virtual_key(key: &str) -> Option<u16> {
     let lower = key.to_ascii_lowercase();
     Some(match lower.as_str() {
         "space" => 0x20,
@@ -521,10 +521,10 @@ mod tests {
         );
     }
 
-    /// 転送 chord は Win32 仮想キーに正しく変換されている
+    /// 転送 chord は 仮想キーに正しく変換されている
     /// (plugin-host 側は数値比較しかしないので、 ここがずれると黙って効かなくなる)。
     #[test]
-    fn forwarded_chords_map_to_win32_vk() {
+    fn forwarded_chords_map_to_virtual_keys() {
         let chords = forwarded_editor_chords();
         let space = chords
             .iter()
@@ -538,7 +538,7 @@ mod tests {
         assert!(save.ctrl && !save.shift && !save.alt);
     }
 
-    /// 転送対象に挙げた行のキー表記が全て Win32 仮想キーに変換できる
+    /// 転送対象に挙げた行のキー表記が全て 仮想キーに変換できる
     /// (変換できないと黙って転送されないだけなので、 テストで固定する)。
     #[test]
     fn every_forwarded_key_spec_converts() {
@@ -546,7 +546,7 @@ mod tests {
             for &spec in def.keys {
                 assert!(
                     chord_from_spec(spec).is_some(),
-                    "{} の {spec:?} が Win32 仮想キーに変換できない",
+                    "{} の {spec:?} が 仮想キーに変換できない",
                     def.name
                 );
             }

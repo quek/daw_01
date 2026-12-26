@@ -27,7 +27,7 @@
 //!   barrier で揃える)。IPC も worker pool も engine も通らない純粋な並列で、
 //!   「同時に走らせると 1 本あたりが何倍になるか」がプラグイン / マシン側の性質なのか、
 //!   こちらの dispatch の性質なのかを分ける。`run=` の逐次値との比が答え。
-//! - `rt` — `par` のスレッドを実機と同じ条件 (TIME_CRITICAL + MMCSS "Pro Audio" / Linux は rtkit — `common::rt_thread`) に置く。
+//! - `rt` — `par` のスレッドを実機と同じ条件 (RT スケジューリング — `common::rt_thread`) に置く。
 //!   付けない場合は通常優先度。優先度設計そのものの寄与はこの 2 回の差で測る。
 //! - `shadow` — `par` の各スレッドに **相方スレッド** を 1 本足す。out-of-process
 //!   ホスティングでは 1 プラグインの同時実行に 2 スレッド要る (依頼して完了を待つ
@@ -75,7 +75,7 @@ struct BenchOpts {
     notes: bool,
     /// `run` を k スレッド同時で回す (`par=<k>`)。
     par: Option<usize>,
-    /// `par` のスレッドを TIME_CRITICAL + MMCSS に置く (`rt`)。
+    /// `par` のスレッドを RT スケジューリングに置く (`rt`)。
     rt: bool,
     /// `par` の各スレッドに相方スレッドを足す (`shadow`)。
     shadow: bool,
@@ -115,11 +115,8 @@ pub(crate) fn run_from_args(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// このプロセスの private commit (= ページファイルに予約したバイト数) と working set。
-/// private は「このプロセスだけが持っているメモリ」なので、共有 DLL の image を含まない
-/// = プラグインのヒープが何本ぶん積まれたかがそのまま出る。
-/// Linux は `/proc/self/status` の `RssAnon` (このプロセスだけの匿名メモリ = ヒープ) と `VmRSS`。
-#[cfg(target_os = "linux")]
+/// `/proc/self/status` の `RssAnon` (このプロセスだけの匿名メモリ = ヒープ) と `VmRSS`。前者は共有ライブラリの
+/// image を含まない = プラグインのヒープが何本ぶん積まれたかがそのまま出る。
 pub(crate) fn process_memory_mib() -> (f64, f64) {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     // 値は "RssAnon:\t   12345 kB" の形 (proc(5))。
@@ -134,32 +131,10 @@ pub(crate) fn process_memory_mib() -> (f64, f64) {
     (kib("RssAnon:") / 1024.0, kib("VmRSS:") / 1024.0)
 }
 
-#[cfg(windows)]
-pub(crate) fn process_memory_mib() -> (f64, f64) {
-    use windows::Win32::System::ProcessStatus::{
-        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
-    };
-    use windows::Win32::System::Threading::GetCurrentProcess;
-    let mut c = PROCESS_MEMORY_COUNTERS_EX::default();
-    let size = u32::try_from(std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>()).unwrap_or(0);
-    let ok = unsafe {
-        GetProcessMemoryInfo(
-            GetCurrentProcess(),
-            std::ptr::from_mut(&mut c).cast::<PROCESS_MEMORY_COUNTERS>(),
-            size,
-        )
-    };
-    if ok.is_err() {
-        return (f64::NAN, f64::NAN);
-    }
-    const MIB: f64 = 1024.0 * 1024.0;
-    (c.PrivateUsage as f64 / MIB, c.WorkingSetSize as f64 / MIB)
-}
-
 /// 同じプラグインを `n` 本立て、1 本ごとの所要をフェーズ別に出す。
 ///
 /// `share = false` のときはインスタンスごとに新しい [`module_cache::ModuleCache`] を作る
-/// = DSO を読み直し entry (`InitDll` / `clap_entry.init`) を呼び直す。これが
+/// = DSO を読み直し entry (`ModuleEntry` / `clap_entry.init`) を呼び直す。これが
 /// `module_cache` 導入前の挙動で、共有との差がそのまま「モジュールを共有しないと
 /// どれだけ損をするか」になる。
 fn load_bench(

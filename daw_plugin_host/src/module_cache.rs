@@ -1,22 +1,21 @@
 //! 読み込んだプラグインモジュール (DSO) をパス単位で 1 つだけ持つ。
 //!
-//! **1 パス = 1 `LoadLibrary` + 1 entry 呼び出し + 1 factory** で、そこから N
+//! **1 パス = 1 `dlopen` + 1 entry 呼び出し + 1 factory** で、そこから N
 //! インスタンスを作る。インスタンスごとに読み直してはいけない。
 //!
 //! # 一次情報
 //!
-//! - VST3: SDK の `VST3::Hosting::Module` (`vst3_public_sdk/source/vst/hosting/module_win32.cpp` /
-//!   `module_linux.cpp`) が規範。`load` が `LoadLibrary` / `dlopen` → module entry → `GetPluginFactory` を
-//!   **1 回** 行い、デストラクタが factory を release → module exit → `FreeLibrary` / `dlclose` の順で畳む。
-//!   ホストは `Module::Ptr` (shared_ptr) をパス単位で持ち回す。entry / exit は OS で名前と形が違う
-//!   ([`Vst3Dso`])。
+//! - VST3: SDK の `VST3::Hosting::Module` (`vst3_public_sdk/source/vst/hosting/module_linux.cpp`)
+//!   が規範。`load` が `dlopen` → module entry → `GetPluginFactory` を
+//!   **1 回** 行い、デストラクタが factory を release → module exit → `dlclose` の順で畳む。
+//!   ホストは `Module::Ptr` (shared_ptr) をパス単位で持ち回す。
 //! - CLAP 1.2.0: `clap/include/clap/entry.h` —
 //!   「hosts will call each once and in matched pairs」「a host should make an absolute
 //!   best effort to call `init()` and `deinit()` once」。
 //!
 //! # なぜ効くか
 //!
-//! entry (`InitDll` / `clap_entry.init`) はプラグインのグローバル (サンプル / プリセット
+//! entry (`ModuleEntry` / `clap_entry.init`) はプラグインのグローバル (サンプル / プリセット
 //! キャッシュ / DSP テーブル) を初期化する場所で、多くのプラグインは冪等ではない。
 //! インスタンスごとに呼ぶと、そのグローバルが本数ぶん重複して常駐する。実測 (2026-09-21、
 //! Analog Lab V × 40): 1 本あたり 275 MB / 読み込み 110 秒。
@@ -38,59 +37,41 @@ use clap_sys::version::clap_version_is_compatible;
 use libloading::{Library, Symbol};
 use vst3::{ComPtr, Steinberg::IPluginFactory};
 
-use crate::vst3_scan::resolve_vst3_dll;
+use crate::vst3_scan::resolve_vst3_dso;
 
-/// module exit (`ExitDll` / `ModuleExit`) の形。どちらも引数なしで `bool` を返す。
+/// module exit (`ModuleExit`) の形。引数なしで `bool` を返す。
 type ModuleExitFn = unsafe extern "system" fn() -> bool;
 
-/// module entry を済ませた VST3 の DSO。drop で module exit → `FreeLibrary` / `dlclose`
+/// module entry を済ませた VST3 の DSO。drop で module exit → `dlclose`
 /// (**factory はその前に手放すこと** — SDK のデストラクタの順)。scan ([`crate::vst3_scan`]) と本読み込み
 /// ([`Vst3Module`]) の両方がこれで開く (entry / exit の呼び方を 1 か所に置く)。
 ///
-/// - Windows (`module_win32.cpp`): `InitDll()` / `ExitDll()` は **任意** (VST3 3.6.x の要件。無い = 正常)。
-/// - Linux (`module_linux.cpp`): `ModuleEntry(dlopen の handle)` / `ModuleExit()` は **必須** (無ければ読まない)。
+/// `module_linux.cpp` のとおり、`ModuleEntry(dlopen の handle)` / `ModuleExit()` は **必須** (無ければ読まない)。
 pub(crate) struct Vst3Dso {
-    exit: Option<ModuleExitFn>,
+    exit: ModuleExitFn,
     library: Option<Library>,
 }
 
 impl Vst3Dso {
-    /// `dll_path` を読み、module entry を 1 回呼ぶ。
-    pub(crate) fn open(dll_path: &Path) -> Result<Self> {
-        #[cfg(windows)]
-        {
-            let library = unsafe { Library::new(dll_path) }
-                .with_context(|| format!("LoadLibrary {}", dll_path.display()))?;
-            // `InitDll` と `ExitDll` は別々に探す (`module_win32.cpp` のデストラクタは `InitDll` の有無と無関係に
-            // `ExitDll` を探して呼ぶ)。
-            let exit = unsafe {
-                if let Ok(init_dll) = library.get::<ModuleExitFn>(b"InitDll\0") {
-                    anyhow::ensure!(init_dll(), "InitDll returned false for {}", dll_path.display());
-                }
-                library.get::<ModuleExitFn>(b"ExitDll\0").ok().map(|f| *f)
-            };
-            Ok(Self { exit, library: Some(library) })
-        }
-        #[cfg(target_os = "linux")]
-        {
-            use libloading::os::unix::{Library as UnixLibrary, RTLD_LAZY, RTLD_LOCAL};
-            // SDK と同じ `dlopen(path, RTLD_LAZY)`。entry には dlopen の handle を渡すので、生の handle を一度取り出す。
-            let unix = unsafe { UnixLibrary::open(Some(dll_path), RTLD_LAZY | RTLD_LOCAL) }
-                .with_context(|| format!("dlopen {}", dll_path.display()))?;
-            let handle = unix.into_raw();
-            // SAFETY: いま `into_raw` で取り出した handle を同じ型へ戻すだけ。
-            let library: Library = unsafe { UnixLibrary::from_raw(handle) }.into();
-            let (entry, exit) = unsafe {
-                let entry = *library
-                    .get::<unsafe extern "C" fn(*mut std::ffi::c_void) -> bool>(b"ModuleEntry\0")
-                    .context("missing ModuleEntry export (required on Linux)")?;
-                let exit = *library.get::<ModuleExitFn>(b"ModuleExit\0").context("missing ModuleExit export (required on Linux)")?;
-                (entry, exit)
-            };
-            // SAFETY: `handle` は `library` が持つ生きた dlopen の handle。
-            anyhow::ensure!(unsafe { entry(handle) }, "ModuleEntry returned false for {}", dll_path.display());
-            Ok(Self { exit: Some(exit), library: Some(library) })
-        }
+    /// `dso_path` を読み、module entry を 1 回呼ぶ。
+    pub(crate) fn open(dso_path: &Path) -> Result<Self> {
+        use libloading::os::unix::{Library as UnixLibrary, RTLD_LAZY, RTLD_LOCAL};
+        // SDK と同じ `dlopen(path, RTLD_LAZY)`。entry には dlopen の handle を渡すので、生の handle を一度取り出す。
+        let unix = unsafe { UnixLibrary::open(Some(dso_path), RTLD_LAZY | RTLD_LOCAL) }
+            .with_context(|| format!("dlopen {}", dso_path.display()))?;
+        let handle = unix.into_raw();
+        // SAFETY: いま `into_raw` で取り出した handle を同じ型へ戻すだけ。
+        let library: Library = unsafe { UnixLibrary::from_raw(handle) }.into();
+        let (entry, exit) = unsafe {
+            let entry = *library
+                .get::<unsafe extern "C" fn(*mut std::ffi::c_void) -> bool>(b"ModuleEntry\0")
+                .context("missing ModuleEntry export")?;
+            let exit = *library.get::<ModuleExitFn>(b"ModuleExit\0").context("missing ModuleExit export")?;
+            (entry, exit)
+        };
+        // SAFETY: `handle` は `library` が持つ生きた dlopen の handle。
+        anyhow::ensure!(unsafe { entry(handle) }, "ModuleEntry returned false for {}", dso_path.display());
+        Ok(Self { exit, library: Some(library) })
     }
 
     /// `GetPluginFactory()` を呼ぶ (戻りは `self` より先に落とすこと)。
@@ -109,11 +90,9 @@ impl Vst3Dso {
 impl Drop for Vst3Dso {
     fn drop(&mut self) {
         if let Some(library) = self.library.take() {
-            if let Some(exit) = self.exit {
-                // SAFETY: `library` がまだ読み込まれているので、そこから取った関数を呼べる。
-                unsafe {
-                    exit();
-                }
+            // SAFETY: `library` がまだ読み込まれているので、そこから取った関数を呼べる。
+            unsafe {
+                (self.exit)();
             }
             drop(library);
         }
@@ -123,7 +102,7 @@ impl Drop for Vst3Dso {
 /// 読み込み済みの VST3 モジュール。
 ///
 /// フィールドは **drop 順が契約**: `factory` (`Option`、Drop で先に落とす) → `dso` (module exit →
-/// `FreeLibrary` / `dlclose`)。SDK のデストラクタと同じ順。
+/// `dlclose`)。SDK のデストラクタと同じ順。
 pub struct Vst3Module {
     /// 解決後の DSO 実体のパス (bundle ではない)。cache の鍵と同じ。
     path: PathBuf,
@@ -133,12 +112,12 @@ pub struct Vst3Module {
 }
 
 impl Vst3Module {
-    /// `dll_path` の DSO を読み、module entry と `GetPluginFactory` を 1 回ずつ呼ぶ。
-    fn load(dll_path: &Path) -> Result<Self> {
-        let dso = Vst3Dso::open(dll_path)?;
+    /// `dso_path` の DSO を読み、module entry と `GetPluginFactory` を 1 回ずつ呼ぶ。
+    fn load(dso_path: &Path) -> Result<Self> {
+        let dso = Vst3Dso::open(dso_path)?;
         let factory = dso.factory()?;
-        tracing::info!(path = %dll_path.display(), "VST3 module loaded (module entry + factory)");
-        Ok(Self { path: dll_path.to_path_buf(), factory: Some(factory), dso: Some(dso) })
+        tracing::info!(path = %dso_path.display(), "VST3 module loaded (module entry + factory)");
+        Ok(Self { path: dso_path.to_path_buf(), factory: Some(factory), dso: Some(dso) })
     }
 
     /// このモジュールの唯一の factory。全インスタンスがこれを共有する。
@@ -165,7 +144,7 @@ impl Drop for Vst3Module {
 /// 読み込み済みの CLAP モジュール。
 ///
 /// `entry` / `factory` は DSO の静的領域を指す (host 側で所有しない)。`library` が
-/// 生きている間だけ有効で、`Drop` が `deinit()` → `FreeLibrary` の順で畳む。
+/// 生きている間だけ有効で、`Drop` が `deinit()` → `dlclose` の順で畳む。
 pub struct ClapModule {
     path: PathBuf,
     entry: *const clap_plugin_entry,
@@ -264,7 +243,7 @@ impl Drop for ClapModule {
 /// パス → 読み込み済みモジュール。`PluginHost` が 1 つ所有する。
 ///
 /// 値は `Weak` — 生きているインスタンスが 1 本も無くなったらモジュールも畳まれ、次の
-/// 読み込みで作り直される。cache が強参照を持つと「使っていない DLL が常駐し続ける」
+/// 読み込みで作り直される。cache が強参照を持つと「使っていない DSO が常駐し続ける」
 /// 別の負債になる。
 ///
 /// LV2 は DSO の読み込みを lilv が持つ (`lilv_plugin_instantiate` / `lilv_instance_free`) ので、ここで持つのは
@@ -275,41 +254,34 @@ pub struct ModuleCache {
     clap: HashMap<PathBuf, Weak<ClapModule>>,
     /// 一度読んだら持ち続ける (instance が 0 本になるたびに全 bundle の manifest を読み直さない。後から入れた
     /// bundle は `Lv2World::find_plugin` がその bundle だけ読み足す)。
-    #[cfg(target_os = "linux")]
     lv2: Option<Arc<crate::lv2::Lv2World>>,
 }
 
 impl ModuleCache {
-    /// `path` (bundle でも DLL でも可) の VST3 モジュールを返す。既に読み込み済みなら
+    /// `path` (bundle でも DSO でも可) の VST3 モジュールを返す。既に読み込み済みなら
     /// **同じ** モジュール (= 同じ factory) を返す。
     pub fn vst3(&mut self, path: &Path) -> Result<Arc<Vst3Module>> {
-        // 旧 DB / 保存済みプロジェクトに残った `\\?\` のパスもここで普通の形にする
-        // (プラグインには普通の形で渡す。`plugin_paths::plain_path`)。
-        let path = &crate::plugin_paths::plain_path(path);
-        let dll_path = resolve_vst3_dll(path)
+        let dso_path = resolve_vst3_dso(path)
             .with_context(|| format!("resolving VST3 at {}", path.display()))?;
-        if let Some(hit) = self.vst3.get(&dll_path).and_then(Weak::upgrade) {
+        if let Some(hit) = self.vst3.get(&dso_path).and_then(Weak::upgrade) {
             return Ok(hit);
         }
-        let module = Arc::new(Vst3Module::load(&dll_path)?);
-        self.vst3.insert(dll_path, Arc::downgrade(&module));
+        let module = Arc::new(Vst3Module::load(&dso_path)?);
+        self.vst3.insert(dso_path, Arc::downgrade(&module));
         Ok(module)
     }
 
     /// `path` の CLAP モジュールを返す (VST3 版と対称)。
     pub fn clap(&mut self, path: &Path) -> Result<Arc<ClapModule>> {
-        let key = crate::plugin_paths::plain_path(path);
-        let path = key.as_path();
-        if let Some(hit) = self.clap.get(&key).and_then(Weak::upgrade) {
+        if let Some(hit) = self.clap.get(path).and_then(Weak::upgrade) {
             return Ok(hit);
         }
         let module = Arc::new(ClapModule::load(path)?);
-        self.clap.insert(key, Arc::downgrade(&module));
+        self.clap.insert(path.to_path_buf(), Arc::downgrade(&module));
         Ok(module)
     }
 
     /// LV2 の world (最初の LV2 の読み込みで `LV2_PATH` を読む)。
-    #[cfg(target_os = "linux")]
     pub fn lv2_world(&mut self) -> Result<Arc<crate::lv2::Lv2World>> {
         if let Some(w) = &self.lv2 {
             return Ok(Arc::clone(w));

@@ -36,8 +36,7 @@ pub(crate) struct Early {
 
 /// log の初期化の前に起きたことの 1 行。
 pub(crate) enum Note {
-    /// 入れ子が動いたときの報告 (Linux でしか起きない)。
-    #[cfg(target_os = "linux")]
+    /// 入れ子が動いたときの報告。
     Info(String),
     Warn(String),
 }
@@ -68,14 +67,7 @@ pub(crate) fn early_init() -> Early {
     Early { args, shell, notes }
 }
 
-#[cfg(not(target_os = "linux"))]
-fn start_nested(notes: &mut Vec<Note>) -> (EditorShellMode, Option<ShellLink>) {
-    notes.push(Note::Warn("--editor-shell nested は Linux だけ。none で動く".into()));
-    (EditorShellMode::None, None)
-}
-
 /// §13.4 の 1〜5。set_var の前に分かる失敗は DISPLAY に触らず none へ (§11 の 1 行目)。
-#[cfg(target_os = "linux")]
 fn start_nested(notes: &mut Vec<Note>) -> (EditorShellMode, Option<ShellLink>) {
     let prepared = match editor_shell::prepare(std::env::var_os("DAW01_XWAYLAND").map(Into::into)) {
         Ok(p) => p,
@@ -108,7 +100,6 @@ fn start_nested(notes: &mut Vec<Note>) -> (EditorShellMode, Option<ShellLink>) {
 }
 
 /// DISPLAY を私設の :N に、プラグインが起こす GTK / Qt / SDL を X11 に向け、HiDPI の env を外す (§6.5 / §9.4)。
-#[cfg(target_os = "linux")]
 fn set_nested_env(n: u32) {
     debug_assert_eq!(thread_count(), Some(1), "set_var はスレッドが main 1 本のときしか安全でない");
     // SAFETY: ここまでスレッドは main 1 本だけ (early_init は tokio の runtime より前に呼ぶ。debug build で上の assert)。
@@ -123,17 +114,14 @@ fn set_nested_env(n: u32) {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn thread_count() -> Option<usize> {
     std::fs::read_dir("/proc/self/task").ok().map(|d| d.count())
 }
 
 /// plugin-main の command handler が wl-shell へ指示を送る口 (nested のときだけ入る)。
-#[cfg(target_os = "linux")]
 static COMMANDER: OnceLock<editor_shell::ShellCommander> = OnceLock::new();
 
 /// エディタの親にする本体窓の xdg-foreign の handle を wl-shell へ伝える (変わったときだけ送る)。nested でなければ何もしない。
-#[cfg(target_os = "linux")]
 pub(crate) fn set_owner(handle: Option<String>) {
     static LAST: std::sync::Mutex<Option<Option<String>>> = std::sync::Mutex::new(None);
     let Some(commander) = COMMANDER.get() else { return };
@@ -144,11 +132,7 @@ pub(crate) fn set_owner(handle: Option<String>) {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn set_owner(_handle: Option<String>) {}
-
 /// エディタの窓 `window` (X の Window id) の出し先を wl-shell へ伝える。nested でなければ何もしない (自分の窓に出る)。
-#[cfg(target_os = "linux")]
 pub(crate) fn set_route(device: common::protocol::DeviceAddr, window: u64, route: common::protocol::EditorRoute) {
     if let (Some(commander), Ok(xid)) = (COMMANDER.get(), u32::try_from(window)) {
         let route = editor_shell::Route { editor: editor_shell::EditorId(device.project.0, device.device_id), window: route.window, panel: route.panel };
@@ -156,11 +140,7 @@ pub(crate) fn set_route(device: common::protocol::DeviceAddr, window: u64, route
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn set_route(_: common::protocol::DeviceAddr, _: u64, _: common::protocol::EditorRoute) {}
-
 /// エディタの窓を壊した。
-#[cfg(target_os = "linux")]
 pub(crate) fn forget_route(window: u32) {
     if let Some(commander) = COMMANDER.get() {
         commander.send(editor_shell::ShellCmd::ForgetRoute { xid: window });
@@ -179,7 +159,6 @@ pub(crate) enum CatchUp {
 
 impl CatchUp {
     /// 仕事が済んだ。X server が受け終えてから、wl-shell へ返す。
-    #[cfg(target_os = "linux")]
     pub(crate) fn done(self) {
         crate::editor_window::settle();
         if let Some(commander) = COMMANDER.get() {
@@ -189,17 +168,12 @@ impl CatchUp {
             });
         }
     }
-
-    #[cfg(not(target_os = "linux"))]
-    pub(crate) fn done(self) {}
 }
 
 /// Ready を待つ上限 (§13.4 の 7)。
-#[cfg(target_os = "linux")]
 const READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// plugin-main (または selftest) が持つ wl-shell の口。
-#[cfg(target_os = "linux")]
 pub(crate) struct ShellLink {
     handle: editor_shell::ShellHandle,
     wake: std::sync::Arc<OnceLock<crate::loop_wake::Wake>>,
@@ -210,10 +184,6 @@ pub(crate) struct ShellLink {
     catch_up: Option<CatchUp>,
 }
 
-#[cfg(not(target_os = "linux"))]
-pub(crate) struct ShellLink;
-
-#[cfg(target_os = "linux")]
 impl ShellLink {
     /// :N の XWM が動くまで待つ。来なければ理由を返す (呼び出し側はプロセスを終える。§11 の 2 行目)。
     /// plugin-main はこれが返るまで :N に触らない (Ready の前に繋ぐと X の handshake で止まる)。
@@ -274,21 +244,4 @@ impl ShellLink {
     pub(crate) fn shutdown(self) {
         self.handle.shutdown();
     }
-}
-
-#[cfg(not(target_os = "linux"))]
-impl ShellLink {
-    pub(crate) fn wait_ready(&mut self, _wake: Option<crate::loop_wake::Wake>) -> Result<(), String> {
-        Ok(())
-    }
-    pub(crate) fn poll(&mut self) -> Option<String> {
-        None
-    }
-    pub(crate) fn take_pointer_change(&mut self) -> Option<bool> {
-        None
-    }
-    pub(crate) fn take_catch_up(&mut self) -> Option<CatchUp> {
-        None
-    }
-    pub(crate) fn shutdown(self) {}
 }

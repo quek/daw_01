@@ -291,7 +291,7 @@ fn build_frame_scene<R: ExportCanvas>(
         else {
             continue;
         };
-        // decode errors はログのみ (黙って黒くしない。10-bit で MF/ffmpeg.exe が踏んだ罠)。
+        // decode errors はログのみ (黙って黒くしない)。
         let frame = match decoder.decode_at(layer.video_source_id, &path, layer.source_micros) {
             Ok(f) => f,
             Err(e) => {

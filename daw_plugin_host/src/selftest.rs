@@ -9,15 +9,13 @@ use common::plugin_format::PluginFormat;
 
 use crate::os_loop::pump_pending_messages;
 use crate::plugin_instance::{HostCallbacks, LoadAudioFormat, LoadedPlugin, load_plugin};
-use crate::{editor_window, module_cache, plugin_instance};
-#[cfg(target_os = "linux")]
-use crate::{run_loop, wsl_quirks};
+use crate::{editor_window, module_cache, plugin_instance, run_loop, wsl_quirks};
 
 /// Editor-window self-test (see the `--editor-selftest` dispatch in [`crate::startup::run`]).
 ///
 /// **daw_gui を起動しない**ので、ここで観測される activation / focus の挙動には
 /// daw_gui は一切関与しない。ここでも「クリックした瞬間だけアクティブ色になって
-/// すぐ戻る」が再現するならホスト側 (この WNDPROC or プラグイン) が原因、
+/// すぐ戻る」が再現するならホスト側 (この窓の処理 or プラグイン) が原因、
 /// 再現しないなら daw_gui 側が原因、という二分になる。
 pub(crate) fn editor_selftest(
     path: &std::path::Path,
@@ -46,10 +44,8 @@ pub(crate) fn editor_selftest(
             step("owner handle set");
         }
     }
-    // Linux: プラグインの GUI の fd / タイマーを受け付ける (本番の plugin-main と同じ — `plugin_main_loop`)。
-    #[cfg(target_os = "linux")]
+    // プラグインの GUI の fd / タイマーを受け付ける (本番の plugin-main と同じ — `plugin_main_loop`)。
     let _run_loop = run_loop::enter();
-    #[cfg(target_os = "linux")]
     wsl_quirks::pin_wsl_d3d12();
     let format = PluginFormat::from_file_path(path);
     step(&format!(
@@ -63,7 +59,7 @@ pub(crate) fn editor_selftest(
         .context("load_plugin failed")?;
     anyhow::ensure!(
         plugin.gui_is_embed_supported(),
-        "plugin does not support an embedded win32 GUI"
+        "plugin does not support an embedded GUI"
     );
     plugin.gui_create_embedded()?;
     let resizable = plugin
@@ -78,26 +74,22 @@ pub(crate) fn editor_selftest(
         size.0, size.1
     ));
 
-    // selftest は daw_gui 抜きで走るので owner になれる本体窓が無い。
-    // owner 無しなら `WS_EX_TOOLWINDOW` も付かない (`OwnerBinding` の doc 参照)。
     let mut editor = editor_window::EditorWindow::create(
         size.0,
         size.1,
         "editor-selftest",
         resizable,
         None,
-        editor_window::OwnerBinding::Standalone,
     )
     .map_err(|e| anyhow::anyhow!("create editor window: {e}"))?;
-    step(&format!("container hwnd={:#x}", editor.hwnd_u64()));
-    let dpi_scale = editor_window::window_dpi_scale(editor.hwnd_u64());
-    let _ = plugin.gui_set_scale(dpi_scale);
+    step(&format!("container window={:#x}", editor.window_id()));
+    let _ = plugin.gui_set_scale(editor_window::EDITOR_SCALE);
     // open_gui と同じ順序 (attach の直前に差し込む) を保つ — 再現環境が本番と
     // 違う順序で動くと切り分けの意味が無くなる。
     if let Some(sizer) = plugin.gui_sizer() {
         editor.attach_sizer(sizer);
     }
-    plugin.gui_set_parent_hwnd(editor.hwnd_u64())?;
+    plugin.gui_set_parent(editor.window_id())?;
     pump_pending_messages();
     let shown = plugin.gui_show()?;
     let resizable_now = plugin
@@ -117,7 +109,7 @@ pub(crate) fn editor_selftest(
         final_size.0, final_size.1,
     ));
 
-    // 窓メッセージをひたすら回す。トレースは editor_window の WNDPROC が出す。
+    // 窓の event をひたすら回す。ログは editor_window が出す。
     let deadline = Instant::now() + Duration::from_secs(seconds);
     while Instant::now() < deadline {
         pump_pending_messages();

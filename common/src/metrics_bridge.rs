@@ -8,7 +8,7 @@
 //!
 //! 計測の定義 (Ableton / Bitwig 公式マニュアルと一致): DSP load = callback
 //! 処理時間 ÷ バッファ周期 (`frames / sample_rate`)。 plugin 処理は worker pool
-//! でブロッキング同期される (`worker_bridge` の SetEvent/Wait ハンドシェイク)
+//! でブロッキング同期される (`worker_bridge` の event の set / wait ハンドシェイク)
 //! ため、 callback 処理時間に plugin 負荷が自然に含まれる。
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};

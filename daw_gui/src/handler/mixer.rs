@@ -228,13 +228,13 @@ impl AppData {
                     .unwrap_or_else(|| "<no app data directory>".into());
                 tracing::warn!(
                     hint = %cfg_hint,
-                    "VOICEVOX engine path not configured (set DAW_VOICEVOX_PATH or write the exe path to the config file)"
+                    "VOICEVOX engine path not configured (set DAW_VOICEVOX_PATH or write the engine path to the config file)"
                 );
                 return;
             };
             tracing::info!(?engine, "lazy spawn VOICEVOX engine for builtin plugin");
             // (r.md #61) handle を保持する。旧実装は `std::mem::forget`
-            // で捨てており、停止手段が Job Object の CloseHandle しか
+            // で捨てており、停止手段が job を閉じることしか
             // 無かった (= 終了シーケンスが engine の停止を所有できない)。
             //
             // **slot を取ってから起こす**。`is_running()` の HTTP

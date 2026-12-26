@@ -1,6 +1,6 @@
 //! handler::chord_midi_import — MIDI ファイル → コードトラック (r.md #157 §3.4)。
 //!
-//! エクスプローラから `.mid` を帯へドロップすると、全トラックのノート (ドラムの ch 10 を除く) から
+//! ファイルマネージャから `.mid` を帯へドロップすると、全トラックのノート (ドラムの ch 10 を除く) から
 //! コードを検出して置く。SMF の読みは `crate::midi_import` (トラックへの取り込みと同じ解析、
 //! `docs/plan_midi_import.md`)、検出は `common::chord_detect::extract_chords` (クリップからの抽出と同じ)。
 //! SMF の tick 0 がドロップ位置に来る。テンポは採らない (帯はコードだけを受ける)。

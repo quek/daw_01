@@ -1,7 +1,3 @@
-// release ではコンソール窓を出さない (windows-subsystem)。 debug は console の
-// まま (standalone 起動時に stdout/tracing が見える)。 docs/plan_icon_and_console.md (#48)。
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -23,9 +19,6 @@ use common::wire::{read_msg, write_msg};
 use common::ipc::ChildStream;
 use tokio::io::ReadHalf;
 
-// r.md #156: ASIO ドライバーを SDK 無しで直接呼ぶ層 (64 bit Windows 専用、`asio` の module doc)。
-#[cfg(all(windows, target_pointer_width = "64"))]
-mod asio;
 mod audio_clip_renderer;
 mod audio_rec;
 mod audio_worker;
@@ -78,12 +71,6 @@ async fn main() -> Result<()> {
     tracing::info!(no_realtime = common::rt_thread::init_from_env(), "daw_audio started");
     common::client::outlive_session_signals();
     common::shmem::reclaim_orphans();
-
-    // `--asio-probe [名前]`: ASIO 層の実測だけして終わる (IPC を張らない、`asio::probe`)。
-    #[cfg(all(windows, target_pointer_width = "64"))]
-    if let Some(code) = asio::probe::run_from_args() {
-        std::process::exit(code);
-    }
 
     let pipe_name = std::env::args()
         .nth(1)
@@ -309,8 +296,8 @@ fn spawn_notify_thread(
                     && !engine_shared.rt_warned.swap(true, Ordering::AcqRel)
                 {
                     tracing::warn!(
-                        "audio callback / render thread: not on real-time scheduling (Windows: MMCSS Pro Audio \
-                         join failed / Linux: rtkit did not grant it, or cpal did not ask — docs/linux.md)"
+                        "audio callback / render thread: not on real-time scheduling (rtkit did not grant it, \
+                         or cpal did not ask — docs/linux.md)"
                     );
                 }
                 let demotions = common::rt_thread::rttime_demotions();
@@ -567,8 +554,6 @@ async fn recv_loop(
                     let _ = out_tx.send(AudioEvent::AudioDevices(Box::new(device::enumerate::list())));
                 });
             }
-            // ドライバーの設定画面は制御スレッドが開く (ASIO のドライバーは作ったスレッドに縛られる)。
-            AudioCommand::OpenDeviceControlPanel => device.open_control_panel(),
             // r.md #49: アプリの窓がアクティブかの報告。park してよいかの判断は
             // engine 側 (`buffer_is_idle`) が行うので、ここは事実の反映のみ。
             AudioCommand::SetAppActive(active) => {

@@ -48,8 +48,8 @@ pub(crate) struct TextInputState {
     /// `was_focused == true && last_focused == false` で「focus 取得」と判定し全選択する。
     /// `last_focused == true` なのに今は focus が無ければ「外で失った」(`blurred` に載せる)。
     last_focused: bool,
-    /// **(daw_01 #067)** 直前フレームに IME composition 活動 (Commit/Preedit/ReplaceRange/
-    /// SetSelection) があり、その確定/取消 key (Enter/Esc) の KeyEvent が **次フレームに割れて
+    /// **(daw_01 #067)** 直前フレームに IME composition 活動 (Commit/Preedit)
+    /// があり、その確定/取消 key (Enter/Esc) の KeyEvent が **次フレームに割れて
     /// 届く**可能性があるか。立っている間の Enter/Esc は composition 操作とみなし
     /// `committed`/blur に昇格させない (frame 跨ぎ guard)。
     ///
@@ -247,9 +247,9 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         let lost_focus_elsewhere = self.text_input_lost_focus_elsewhere(wid, blurred);
 
         // daw_01 #112: blur frame でも frame-start focus に溜まった入力を取りこぼさないよう、
-        // blurred を was_focused に畳んで下の入力処理ブロックを通す。 特に Windows は composition 中の
-        // 外 click で composition を finalize し、 確定 `Ime::Commit` を mouse press と **同 frame** に
-        // 送るため、 ここで処理しないと「変換確定した日本語」が buffer に入らず空/古い値で commit される。
+        // blurred を was_focused に畳んで下の入力処理ブロックを通す。 特に composition 中の
+        // 外 click で IME が変換を確定すると、 確定 `Ime::Commit` が mouse press と **同 frame** に
+        // 届きうるため、 ここで処理しないと「変換確定した日本語」が buffer に入らず空/古い値で commit される。
         // `take_*_if_focused` は committed focus (`self.focused` = frame-start) を見るので、 直上で
         // pending_focus を clear 済みでも drain できる。
         let was_focused = self.is_focused(wid) || blurred;
@@ -297,14 +297,14 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         }
     }
 
-    /// focus 中の欄を描き、IME と OS の text store に位置と文を伝える。
+    /// focus 中の欄を描き、IME に caret の位置を伝える。
     fn text_input_show_focused(&mut self, wid: WidgetId, rect: Rect, text: &str, style: &TextInputStyle) {
         self.text_input_layout(wid, text, true, style.font_size);
         let visible_w = style.visible_w(rect);
         let state: &mut TextInputState = self.widget_state(wid);
         // 描く間だけ借り出す (下で戻す)。
         let layout = std::mem::take(&mut state.layout);
-        let (anchor, cursor) = (state.editor.anchor(), state.editor.cursor());
+        let cursor = state.editor.cursor();
         let preedit_len = state.preedit.len();
         let caret_x = layout.x_of(cursor + preedit_len);
 
@@ -316,7 +316,6 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         state.scroll_x = scroll_x;
 
         let (lo, hi) = state.editor.selection();
-        let doc_text = state.editor.text().to_string();
         let shown = Shown {
             text: &layout.text,
             focused: true,
@@ -329,18 +328,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
 
         // IME 候補ウィンドウの位置 (cursor 直下)。描画側と同じ caret 幾何。
         let origin = rect.x + style.pad_x - scroll_x;
-        let caret = caret_rect(rect, *style, origin + caret_x);
-        self.request_ime(caret);
-        // M15: text store (TSF) に text + selection + caret を publish。rtry のまぜ書き GetText / MS-IME 再変換が
-        // アプリのテキストを読めるようにする。各境目の x は GetACPFromPoint の逆 hit-test (点→ACP) に使う (E1 / r.md #8)。
-        // 変換中の文字は文に入っていないので、境目からも外して後ろを詰める。
-        let boundaries = layout
-            .stops
-            .iter()
-            .filter(|&&(b, _)| preedit_len == 0 || b <= cursor || b > cursor + preedit_len)
-            .map(|&(b, x)| (origin + x, if b <= cursor { b } else { b - preedit_len }))
-            .collect();
-        self.publish_text_document(doc_text, anchor, cursor, caret, boundaries);
+        self.request_ime(caret_rect(rect, *style, origin + caret_x));
         // M8 Phase 30: typing 中フラグを立てて、修飾なし shortcut の global 発動を抑制可能に。
         self.set_typing_focus(true);
         let state: &mut TextInputState = self.widget_state(wid);
@@ -1340,66 +1328,6 @@ mod tests {
     }
 
     // ============================================================================
-    // M15: ImeEvent::ReplaceRange (TSF まぜ書き / 再変換の書き戻し)
-    // ============================================================================
-
-    /// rtry まぜ書き相当: focus 中の selection に関係なく、IME 指定の **任意 range** を変換結果で
-    /// 置換する。selection (focus で全選択) ではなく `[3..12]` を狙って置換できることを確認。
-    #[test]
-    fn replace_range_rewrites_arbitrary_range_for_mazegaki() {
-
-        let mut host: UiHost<()> = UiHost::no_redraw();
-        let mut scene = Scene::new();
-        let screen = PhysicalSize { width: 800, height: 600 };
-
-        // focus → 全選択 (anchor=0, cursor=12)。buffer_text = "あきしゃ" (各 3 byte)。
-        run_focus_frame(&mut host, &mut scene, screen, "あきしゃ");
-        scene.clear();
-
-        // [3..12) = "きしゃ" を "汽車" に置換、cursor を末尾 (3 + 6 = 9) へ。
-        let input = FrameInput {
-            ime: vec![ImeEvent::ReplaceRange {
-                start_byte: 3,
-                end_byte: 12,
-                text: "汽車".to_string(),
-                new_cursor: 9,
-            }],
-            ..Default::default()
-        };
-        let observed = run_input_frame(&mut host, &mut scene, screen, "あきしゃ", input);
-        assert_eq!(
-            observed.as_deref(),
-            Some("あ汽車"),
-            "selection でない range を変換結果で置換 (まぜ書き)"
-        );
-    }
-
-    /// `ReplaceRange` の境界 clamp: 範囲外 byte を渡しても panic せず末尾に丸める。
-    #[test]
-    fn replace_range_clamps_out_of_range() {
-
-        let mut host: UiHost<()> = UiHost::no_redraw();
-        let mut scene = Scene::new();
-        let screen = PhysicalSize { width: 800, height: 600 };
-
-        run_focus_frame(&mut host, &mut scene, screen, "abc");
-        scene.clear();
-
-        // end_byte=999, new_cursor=999 → working.len()=3 に clamp。"ab" + "Z" 置換。
-        let input = FrameInput {
-            ime: vec![ImeEvent::ReplaceRange {
-                start_byte: 2,
-                end_byte: 999,
-                text: "Z".to_string(),
-                new_cursor: 999,
-            }],
-            ..Default::default()
-        };
-        let observed = run_input_frame(&mut host, &mut scene, screen, "abc", input);
-        assert_eq!(observed.as_deref(), Some("abZ"), "範囲外 end は末尾に clamp");
-    }
-
-    // ============================================================================
     // daw_01 #067: IME composition 確定 Enter を text_input commit に昇格させない
     // ============================================================================
 
@@ -1591,8 +1519,8 @@ mod tests {
     }
 
     /// daw_01 #112 回帰: IME 変換確定 (Ime::Commit) と rect 外 click が **同 frame** に来ても
-    /// (Windows は composition 中の外 click で composition を finalize し、 Commit を mouse press と
-    /// 同 frame に送る)、 確定した日本語が committed_text に載ること。 blur frame で input 処理を
+    /// (composition 中の外 click で IME が変換を確定すると、 Commit が mouse press と
+    /// 同 frame に届きうる)、 確定した日本語が committed_text に載ること。 blur frame で input 処理を
     /// skip すると確定文字が buffer に取り込まれず空/古いまま commit される regression を防ぐ。
     #[test]
     fn batched_ime_commit_with_click_outside_commits_confirmed_text() {

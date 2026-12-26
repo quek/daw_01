@@ -28,7 +28,7 @@ mkdir -p "$WORK"
 # --script には script feature が要る (make release の daw_gui には無い)。子プロセスは daw_gui の隣から
 # 起こされるので 3 本とも、専用の target に作る (target/release を script 付きで上書きすると、
 # 普段の make release が feature の違いで毎回作り直しになる)。
-(cd "$REPO" && make --no-print-directory fetch-ffmpeg >/dev/null &&
+(cd "$REPO" && make --no-print-directory ffmpeg-env >/dev/null &&
   cargo build --quiet --release -p daw_gui -p daw_audio -p daw_plugin_host -p vinput \
     --features daw_gui/script --target-dir "$WORK/target")
 DAW_GUI=$WORK/target/release/daw_gui

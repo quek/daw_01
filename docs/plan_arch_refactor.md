@@ -16,7 +16,7 @@
 - S1 common 基盤 (§1-4,10 の大半) — device_id/send_id/要素 id 安定化 v29、protocol 4 分割、
   build.rs fingerprint、blob-less wire、AraSourceSpec::Pcm 廃止、死んだ sem/samples 面削除
 - S2a daw_audio (§4-5) — 有界 dispatch+quarantine、render_master_buffer で live/export 統一、
-  値 vs topology 分離 + adopt_state_from、RtBundle off-thread swap、cpal 0.17+mmcss、engine 分割
+  値 vs topology 分離 + adopt_state_from、RtBundle off-thread swap、cpal 0.17、engine 分割
 - S2b daw_plugin_host (§6) — InstanceRecord device_id 一本化、CLAP host ext 完備 (VST3 対称)、
   ProcessScaffold 抽出、split-half aliasing 解消、VocalSynth capability 分離
 - S3 daw_gui (§7,7.5) — state 9 分割、edit_song チョークポイント (song private)、sync pull
@@ -207,9 +207,7 @@ build / clippy + clip_rename/video smoke)。**S8 実機 sign-off 完了 = arch-r
   差し替えのみで `compile_schedule` を走らせない。topology 変更 (LoadSong) の再 compile 時は
   `Schedule::adopt_state_from(old)` で DelayLine / FollowerSlot を stable key
   (track_id, device_id / mod_source_id) で移送 (delay 長不変のもののみ、変わったものはリセット)。
-- **cpal 0.17 へ更新** (0.15.3 は callback thread の priority boost が壊れている —
-  thread id を HANDLE として渡す) + callback 初回に `mmcss::join_pro_audio()` を自前適用
-  (RT 優先度ポリシーの SSoT を自プロセスに持つ)。
+- **cpal 0.17 へ更新** + RT 優先度の方針の SSoT を自プロセスに持つ (今は `common::rt_thread`)。
 - sidechain tap: leaf 宛 tap の 1-buffer lag を `input_delay_per_track` に算入して位相統一
   (依存 wave 分割 dispatch は将来課題として docs に明記)。
 - engine.rs 分割: schedule 実行 + mix helpers → `graph/execute.rs`、strip 適用
@@ -273,7 +271,7 @@ daw_gui/src/
   Song 全比較も epoch 比較に置換。
 - 世代 guard: `SetSlotPlugin` に request generation を載せ `SlotPluginLoaded` で echo、
   slot ごと最新 gen のみ受理 (`pending_plugin_loads` を HashMap<(..), gen> に)。
-- `video_texture_cache` / `image_texture_cache` / HWND を AppData から runner 側
+- `video_texture_cache` / `image_texture_cache` / 窓の handle を AppData から runner 側
   `MediaResources` へ退去 (dispatcher.rs と同じ抽象で headless テスト可能性を回復)。
 - runner.rs の video 合成 (L1080-1620) を `PreviewCompositor` (video_playback 側) へ抽出。
   runner は「OS イベント→AppEvent + frame 駆動」専任。
@@ -370,8 +368,8 @@ frame flush が構造的に担う (1 frame ≦ 1 LoadSong 保証)。
 | ui_prefs | zoom / scroll / panel / snap (ViewState 永続分) |
 | ui_ephemeral | picker / rename buffer / hover / menu / modal / drag session (undo 非対象を型で宣言) |
 
-GPU テクスチャ (`TextureHandle`) と HWND は AppData から runner 側 `MediaResources` へ退去
-(dispatcher.rs と同じ抽象、headless テスト可能性の回復、Linux 対応の前提)。
+GPU テクスチャ (`TextureHandle`) と窓の handle は AppData から runner 側 `MediaResources` へ退去
+(dispatcher.rs と同じ抽象、headless テスト可能性の回復)。
 
 ### 実行順 (S3a 完了後)
 
@@ -483,7 +481,7 @@ resize / split / セクション / automation lane 編集 / piano_roll ノート
 - voicevox は **3 分割** (単純 move 不可、lipsync/project/daw_gui/plugin_host が別部分を使う):
   pure 型/const/split_into_morae → common 残留、HTTP client → daw_gui、synthesis +
   voicevox_cache → plugin_host。
-- plugin scan (clap_scan/vst3_scan + plugin_db::scan_system の DLL 実ロード) を daw_plugin_host へ、
+- plugin scan (clap_scan/vst3_scan + plugin_db::scan_system の plugin 実ロード) を daw_plugin_host へ、
   rescan は `PluginCommand::RescanPlugins` → `PluginEvent::PluginDbUpdated` の IPC に。
   plugin_db.rs (純データ) は common 残留。
 - ~~track_params.rs 削除~~ → **未作成** (workspace に存在せず、削除対象なし)。

@@ -761,7 +761,7 @@ pub(super) fn commit_releases(
         let content_below_ruler = f.content_below_ruler;
         let scroll = ui.take_scroll_in_rect(content_below_ruler);
         if scroll.1.abs() > 0.0 || scroll.0.abs() > 0.0 {
-            // dx = 横ホイール軸 (チルトホイール / トラックパッド水平 / WM_MOUSEHWHEEL)。 入力層で
+            // dx = 横ホイール軸 (チルトホイール / トラックパッド水平)。 入力層で
             // px 化済なので Shift+縦ホイールの ×4 は掛けず、 縦の plain scroll と同じ 1:1 で横へ流す。
             let (dx, dy) = scroll;
             // header pane 上 (`mx < lanes.x`) では横軸操作 (Ctrl / Shift / 横ホイール) を無視。

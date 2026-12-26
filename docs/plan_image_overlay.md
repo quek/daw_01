@@ -72,7 +72,7 @@
 ### 1.5 GPU upload は **import 時に 1 回だけ** (= 静止画は frame ごと
 decode 不要)
 
-- 動画は frame ごとに WMF decode → ring buffer に push する pipeline
+- 動画は frame ごとに decode → ring buffer に push する pipeline
   だが、 画像は静止なので **import 時に BGRA8 を 1 度 GPU texture に
   upload して TextureHandle を `preview.image_textures` に永続キャッシュ**。
   preview composite は毎フレーム同 TextureHandle を `push_textured_quad`
@@ -332,8 +332,6 @@ daw_audio / daw_plugin_host は画像を扱わない (= IPC 追加なし)。
   generator 系の別機能)
 - 1 frame 単位の細かい timing control (= seconds 単位、 micros 単位の
   trim handle)
-- Linux 対応 (= image crate は cross-platform なので将来追加は容易、
-  ただし daw_01 全体が Windows 優先のため MVP は Windows のみ)
 
 ## 7. 未確定事項
 

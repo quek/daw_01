@@ -6,12 +6,10 @@ use common::protocol::{AudioSession, PluginEvent};
 use tokio::sync::mpsc as tmpsc;
 
 use crate::host_notify::{HostNotify, NotifySender};
-use crate::os_loop::{self, Waited, wait_and_dispatch};
+use crate::os_loop::{self, wait_and_dispatch};
 use crate::plugin_thread::MainLoopExit;
 use crate::shell_link::{CatchUp, ShellLink};
-use crate::{HostMsg, PluginHost, editor_keys, editor_window, loop_wake};
-#[cfg(target_os = "linux")]
-use crate::{run_loop, wsl_quirks};
+use crate::{HostMsg, PluginHost, editor_keys, editor_window, loop_wake, run_loop, wsl_quirks};
 
 pub(crate) fn plugin_main_loop(
     session: AudioSession,
@@ -34,16 +32,12 @@ pub(crate) fn plugin_main_loop(
     // は `Send + Sync` (HostCallbacks の閉包要件)。
     let (notify_tx, mut notify_rx) = tmpsc::unbounded_channel::<HostNotify>();
     let notify_tx = NotifySender::new(notify_tx, wake);
-    // r.md #36: エディタ窓のキー横取り (`WH_GETMESSAGE` フック)。 このスレッドの
-    // メッセージ取り出し全部 (下の `GetMessageW` もプラグイン自前の `PeekMessageW` も) に
-    // 効く。 `host` より前に束縛して、 `host.shutdown()` の後に外れる (drop 順)。
-    let _key_hook = editor_keys::install_hook(evt_tx.clone());
-    // Linux: プラグインの fd / タイマーの登録を受け付ける (`host` を畳んだ後に外れる — drop 順)。
-    #[cfg(target_os = "linux")]
+    // r.md #36: エディタ窓で横取りしたキーの送り先。
+    editor_keys::with_router(|r| r.set_event_sink(evt_tx.clone()));
+    // プラグインの fd / タイマーの登録を受け付ける (`host` を畳んだ後に外れる — drop 順)。
     let run_loop = run_loop::enter();
     // プラグインの GL の GUI を閉じた後、終わるスレッドで落ちないように (`wsl_quirks` の module doc)。GUI を開く
     // 経路 (ここと `--editor-selftest`) だけ — 使い捨ての probe / scan は GUI を開かない。
-    #[cfg(target_os = "linux")]
     wsl_quirks::pin_wsl_d3d12();
     let mut host = PluginHost::new(session, evt_tx, notify_tx);
 
@@ -52,10 +46,8 @@ pub(crate) fn plugin_main_loop(
     // plugin-main 自身の周期 timer (ARA の notify / 鍵盤の名前 / プラグインの idle)。要るときだけ回す。
     let mut timers = os_loop::HostTimers::new();
 
-    // (r.md #61) 抜け方は 4 通り (cmd channel 切断 / `HostMsg::Shutdown` /
-    // `GetMessageW` の WM_QUIT・エラー / worker の wedge) あるが、**後始末は loop の直後 1 箇所**に
-    // 集約する。旧実装は 3 箇所に散っていて、Disconnected 経路だけ `KillTimer` を
-    // 呼ばない非対称があった。
+    // (r.md #61) 抜け方は 4 通り (cmd channel 切断 / `HostMsg::Shutdown` / worker の wedge /
+    // editor shell の喪失) あるが、**後始末は loop の直後 1 箇所**に集約する。
     let exit_reason = 'main: loop {
         loop {
             let msg = match cmd_rx.try_recv() {
@@ -117,19 +109,16 @@ pub(crate) fn plugin_main_loop(
 
         timers.sync(&host);
 
-        if wait_and_dispatch(&mut host, &inbox, &mut timers) == Waited::Quit {
-            break 'main "WM_QUIT";
-        }
+        wait_and_dispatch(&mut host, &inbox, &mut timers);
     };
 
     timers.stop_all();
     if exit_reason == WEDGED_REASON || exit_reason == EDITOR_SHELL_LOST_REASON {
-        // ほかの plugin を畳まずに抜ける: 固まったスレッドが握っているロックを teardown が待つと (同じ DLL の
+        // ほかの plugin を畳まずに抜ける: 固まったスレッドが握っているロックを teardown が待つと (同じ DSO の
         // 別 instance など)、ここから戻れず、プロセスが終わらない。すぐ `terminate_wedged` に渡す。
         tracing::error!(reason = exit_reason, "plugin-main thread exiting without teardown");
         std::mem::forget(host);
         // 登録簿に残った VST3 の handler も `release` しない (プラグインのコードへ入らない — 同じ理由)。
-        #[cfg(target_os = "linux")]
         run_loop.leak();
         return if exit_reason == WEDGED_REASON { MainLoopExit::Wedged } else { MainLoopExit::EditorShellLost };
     }

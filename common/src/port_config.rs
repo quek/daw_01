@@ -97,7 +97,7 @@ impl PortConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PluginProbe {
     pub ports: PortConfig,
-    /// 埋め込みエディタ窓 (Win32 HWND) を持つか。
+    /// 埋め込みエディタ窓を持つか。
     ///
     /// **instance ごとに調べてはいけない。** VST3 で答えを得る唯一の手段は
     /// `IEditController::createView("editor")` = **エディタ実体の生成** で、実測

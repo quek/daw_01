@@ -32,9 +32,9 @@
 - CLAP 公式仕様で確認したセマンティクス・スレッド制約
 - cpal / winit / wgpu / gui_01 の該当 API のベストプラクティス
 - VOICEVOX API の該当エンドポイントの挙動
-- Windows API の使用上の注意点
+- X11 / Wayland / kernel (futex・pidfd 等) の API の使用上の注意点
 
-### clap-sys / windows crate / gui_01 の API シグネチャ
+### clap-sys / x11rb・smithay / gui_01 の API シグネチャ
 - 確認した関数とそのシグネチャ（C との差異、Rust 側 trait bound 等）
 
 ### 推奨アプローチ

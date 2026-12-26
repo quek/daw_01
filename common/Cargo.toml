@@ -12,9 +12,15 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+# 音を描くスレッドの RT 昇格 (`rt_thread`)。rtkit (D-Bus) 経由で SCHED_RR に入れる
+# (一般ユーザーは RLIMIT_RTPRIO が 0 なので、自分で sched_setscheduler しても断られる)。
+# cpal のコールバックのスレッドを昇格させるのも同じ crate (daw_audio の cpal feature `realtime-dbus`。版を揃える)。
+audio_thread_priority = "0.35"
 base64.workspace = true
 bincode.workspace = true
 dirs.workspace = true
+# shmem / futex / signal / スケジューリングの system call。
+libc.workspace = true
 symphonia.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -23,19 +29,6 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 tracing-appender.workspace = true
 uuid.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-windows.workspace = true
-
-# shmem.rs の POSIX 実装 (shm_open/mmap)。Windows ビルドでは一切引かれない。
-[target.'cfg(unix)'.dependencies]
-libc.workspace = true
-
-# 音を描くスレッドの RT 昇格 (`rt_thread`)。Linux は rtkit (D-Bus) 経由で SCHED_RR に入れる
-# (一般ユーザーは RLIMIT_RTPRIO が 0 なので、自分で sched_setscheduler しても断られる)。
-# cpal のコールバックのスレッドを昇格させるのも同じ crate (daw_audio の cpal feature `realtime-dbus`。版を揃える)。
-[target.'cfg(target_os = "linux")'.dependencies]
-audio_thread_priority = "0.35"
 
 [dev-dependencies]
 hound.workspace = true
