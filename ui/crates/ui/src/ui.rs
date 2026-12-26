@@ -620,7 +620,8 @@ impl<M: ?Sized + 'static> UiHost<M> {
         F: for<'a> FnOnce(&'a M, &mut Ui<'a, M>),
     {
         let mut edits: Vec<Edit<M>> = Vec::new();
-        let FrameInput { pointer, keyboard, ime, file_drop, file_hover, input_backlog: _ } = input;
+        let FrameInput { pointer, keyboard, ime, file_drop, file_hover, input_backlog: _, now } = input;
+        let now = now.unwrap_or_else(std::time::Instant::now);
         let mut keyboard_events = keyboard;
         let mut ime_events = ime;
 
@@ -769,7 +770,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             press: mut pending_double_click_press,
             release: mut pending_double_click,
             triple_press: pending_triple_click_press,
-        } = self.double_click.update(&pointer);
+        } = self.double_click.update(&pointer, now);
 
         // daw_01 r.md #35: 右ボタンの **click (= context menu)** と **drag** の分離。
         // press 位置を覚えておき、release frame に移動量が double-click 閾値の px 未満なら
@@ -849,6 +850,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             redraw_requested: &mut redraw_requested,
             file_drop,
             file_hover,
+            now,
             pending_shortcuts: &mut pending_shortcuts,
             typing_focus: &mut typing_focus,
             undo_to_app: &mut undo_to_app,
@@ -1083,6 +1085,7 @@ pub struct Ui<'a, M: ?Sized + 'static> {
     pub(crate) file_drop: Option<DroppedFiles>,
     /// M8 Phase 32: 現在 hover 中の file 一覧 (read-only、`is_file_hovering_in_rect` で参照)。
     pub(crate) file_hover: Option<(f32, f32)>,
+    pub(crate) now: std::time::Instant,
     // ---- M8 Phase 30 shortcut ----
     /// frame 頭で `shortcut_map.matches` した name 一覧。`take_shortcut(name)` で 1 度だけ消費。
     pub(crate) pending_shortcuts: &'a mut Vec<&'static str>,

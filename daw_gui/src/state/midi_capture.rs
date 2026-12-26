@@ -12,6 +12,7 @@
 use std::collections::VecDeque;
 
 use common::model::Note;
+use common::sampler_ring::wall_clock_ns;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CapturedNote {
@@ -44,6 +45,7 @@ pub struct CaptureWindow {
     pub now_ns: u64,
 }
 
+#[derive(Clone)]
 pub struct MidiCaptureState {
     pub notes: VecDeque<CapturedNote>,
     pub paused: bool,
@@ -54,6 +56,8 @@ pub struct MidiCaptureState {
     /// ホイール) だが、音声リングとは周回の起点が違うので別に持つ。session のみ。
     pub sweep_shift: f32,
     pub preview_until: Option<std::time::Instant>,
+    /// 帯の「今」を止めた時刻 (`None` = 流れている)。
+    frozen_at: Option<u64>,
 }
 
 impl Default for MidiCaptureState {
@@ -70,7 +74,20 @@ impl MidiCaptureState {
             selection: None,
             sweep_shift: 0.0,
             preview_until: None,
+            frozen_at: None,
         }
+    }
+
+    /// 帯の「今」 (wall-clock ns)。
+    #[must_use]
+    pub fn now_ns(&self) -> u64 {
+        self.frozen_at.unwrap_or_else(wall_clock_ns)
+    }
+
+    /// 今の帯を、流れを止めて写す。
+    #[must_use]
+    pub fn frozen(&self) -> Self {
+        Self { frozen_at: Some(self.now_ns()), ..self.clone() }
     }
 
     pub fn note_on(&mut self, at_ns: u64, channel: u8, pitch: u8, velocity: u8, beat: Option<f64>) {

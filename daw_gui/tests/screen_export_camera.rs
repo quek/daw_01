@@ -32,9 +32,8 @@ fn at(beat: f64) -> usize {
 #[ignore = "make test-wayland"]
 fn shots_drive_the_exported_screen() {
     wl_support::write_empty_plugin_db();
-    // DAW01_KEEP_OUT を渡すと、書き出した mp4 を残して目で見られる。
     let tmp = tempfile::tempdir().unwrap();
-    let out = std::env::var_os("DAW01_KEEP_OUT").map_or_else(|| tmp.path().to_path_buf(), Into::into);
+    let out = screen_export_support::out_dir(tmp.path());
     let log = run_script("screen_export_camera.js", &[format!("out={}", out.display())], tmp.path());
     assert!(!log.contains("画面の寸法が落ち着かない"), "捨てフレームの上限に達した\n{log}");
 
@@ -61,6 +60,48 @@ fn shots_drive_the_exported_screen() {
     assert_eq!(saved["song"]["camera"]["shots"].as_array().map(Vec::len), Some(2));
     assert_eq!(saved["view"]["arrange_zoom_x"], 33.0);
     assert_eq!(saved["view"]["panels"]["mixer_open"], true);
+}
+
+/// 0〜1 秒と 2〜3 秒だけ鳴る 4 秒の WAV (低音と中音)。
+fn write_bursts(path: &Path) {
+    let spec = hound::WavSpec { channels: 1, sample_rate: 48_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+    let mut wav = hound::WavWriter::create(path, spec).unwrap();
+    for i in 0..192_000_i32 {
+        let t = f64::from(i) / 48_000.0;
+        let tone = |hz: f64| (std::f64::consts::TAU * hz * t).sin();
+        let v = if t as i64 % 2 == 0 { 0.45 * tone(110.0) + 0.45 * tone(1300.0) } else { 0.0 };
+        wav.write_sample((v * 32_000.0) as i16).unwrap();
+    }
+    wav.finalize().unwrap();
+}
+
+#[test]
+#[ignore = "make test-wayland"]
+fn meters_move_with_the_exported_sound() {
+    wl_support::write_empty_plugin_db();
+    let tmp = tempfile::tempdir().unwrap();
+    let out = screen_export_support::out_dir(tmp.path());
+    let wav = out.join("bursts.wav");
+    write_bursts(&wav);
+    let args = [format!("out={}", out.display()), format!("wav={}", wav.display())];
+    run_script("screen_export_live.js", &args, tmp.path());
+
+    assert!(std::fs::read(out.join("a.mp4")).unwrap() == std::fs::read(out.join("b.mp4")).unwrap(), "2 回とも同じ動画");
+    // 右パネルのスペクトラム / Mixer のメーターの棒 1 本 / ラックの EQ のスペクトラム (1600x900 の絵の中の位置)。
+    let part = |x: usize, y: usize, w: usize, h: usize| {
+        screen_export_support::frames(&out.join("a.mp4"), &format!("crop={w}:{h}:{x}:{y}"), w * h)
+    };
+    let bar = part(406, 784, 4, 80);
+    let height = |secs: f64| bar[(secs * 30.0) as usize].iter().filter(|v| **v > 150).count() / 4;
+    assert_eq!(bar.len(), 120);
+    assert!(height(0.7) > 70 && height(2.7) > 70, "鳴っている: {} {}", height(0.7), height(2.7));
+    assert!(height(1.3) < height(1.1) && height(1.9) < height(1.3), "鳴り終わると時間で下がる");
+    // 0.9 秒で約 -23 dB (表示値と widget の 2 段の弾道)。目盛りの 6 割ほど。
+    assert!((40..55).contains(&height(1.9)), "{}", height(1.9));
+    for (name, view) in [("master", part(1312, 488, 280, 110)), ("eq", part(20, 396, 322, 70))] {
+        let moved = screen_export_support::changed(&view[21], &view[57]);
+        assert!(moved > 500, "{name} のスペクトラムが音に従う: {moved}");
+    }
 }
 
 /// カメラ ON の間、窓の画面がショットに従う (手で動かすと外れ、シーク / 再生で戻り、OFF で元の画面へ戻る)。

@@ -17,6 +17,7 @@ pub mod node_index;
 /// r.md #129: plugin host が送る param 表 (世代つき、所有者は `ProjectIpc`)。
 pub mod plugin_params;
 pub mod transport;
+pub mod live_readouts;
 pub mod selection;
 pub mod ipc;
 pub mod voicevox;

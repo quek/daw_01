@@ -744,6 +744,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         let mut cancel_restore: Option<f64> = None;
         let mut pressed_here = false;
         let (drag_anchor, drag_distance, was_editing) = {
+            let now = self.now;
             let state: &mut ScrubableNumberState = self.widget_state(wid);
             if drag_cancel && let Some(anchor) = state.drag_anchor {
                 let init = state.drag_initial_value.take();
@@ -754,7 +755,6 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
                 }
             }
 
-            let now = Instant::now();
             // 文字を編集している間の press は中の入力欄のもの (カーソルを置く / ドラッグで選ぶ / 単語を選ぶ)。この欄は、
             // 編集を開いた click のすぐ後の 2 回目 (= 既定値へ戻すダブルクリック) だけを取る。
             if pointer.primary_just_pressed

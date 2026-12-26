@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use common::model::{ChainRef, NativeKind, for_each_native};
 use common::protocol::{DeviceAddr, PluginCommand, WavExportKind};
 
 use crate::editor_reel::{self, EditorCapture, EditorReel};
@@ -115,7 +116,25 @@ impl AppData {
 
     /// 動画の音声の本番の種類。
     pub(crate) fn main_render_kind(&self) -> WavExportKind {
-        if self.editor_capture().is_some() { WavExportKind::VideoPaced } else { WavExportKind::Video }
+        let screen = self.cur.transport.pending_video_export.as_ref().is_some_and(|p| p.opts.screen);
+        WavExportKind::Video { paced: self.editor_capture().is_some(), screen: screen.then(|| self.screen_eqs()) }
+    }
+
+    /// 画面の書き出しでスペクトラムが映りうる EQ: インスペクタに出すトラック (ショットごと / ショットの無い時刻は
+    /// 手元のもの) の全部。どの行が見えるかは、画面を組むまで決まらない。
+    fn screen_eqs(&self) -> Vec<u64> {
+        let song = self.cur.song_doc.song();
+        let shots = song.camera.shots.iter().filter_map(|s| self.shot_selection(s).selected_track_ids.last().copied());
+        let tracks: BTreeSet<u32> = shots.chain(self.cursor_track_id()).collect();
+        let mut eqs = Vec::new();
+        for id in tracks {
+            for_each_native(song.chain_devices(ChainRef::Track(id)).map_or(&[], Vec::as_slice), &mut |n| {
+                if matches!(n.kind(), NativeKind::Eq | NativeKind::ToneEq) {
+                    eqs.push(n.id);
+                }
+            });
+        }
+        eqs
     }
 
     /// 撮るのに失敗していれば、書き出しごと止める。

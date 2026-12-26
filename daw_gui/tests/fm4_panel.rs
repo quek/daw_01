@@ -103,7 +103,7 @@ impl Harness {
         let target = AutomationTarget::PluginParam { device_id, param_id: id, legacy_device_index: None };
         self.app.handle_event(AppEvent::AddModRouting { track_id, target: target.clone(), source_id });
         self.app.handle_event(AppEvent::SetModRoutingDepth { track_id, target, source_id, depth });
-        self.app.cur.transport.mod_plane.push(source_id, 1.0);
+        self.app.cur.transport.live.mod_plane.push(source_id, 1.0);
     }
 
     fn dev(&mut self, ev: DeviceEvent) {

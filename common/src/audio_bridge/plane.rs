@@ -461,27 +461,16 @@ impl TelemetryPlane {
     /// その buffer 限りの並びで、意味を持つのは `row_key`。範囲外は捨てる。
     ///
     /// RT 安全: atomic store のみ。
-    #[allow(clippy::too_many_arguments)]
-    pub fn set_launcher_row(
-        &self,
-        slot: usize,
-        row_key: u64,
-        state: u32,
-        playing_clip_id: u32,
-        queued_clip_id: u32,
-        queued_at_beat: f64,
-        progress: f32,
-        launch_beat: f64,
-    ) {
+    pub fn set_launcher_row(&self, slot: usize, row_key: u64, row: &LauncherRowSnapshot) {
         let Some(cell) = self.launcher_rows().get(slot) else {
             return;
         };
-        cell.state.store(state, Ordering::Release);
-        cell.playing_clip_id.store(playing_clip_id, Ordering::Release);
-        cell.queued_clip_id.store(queued_clip_id, Ordering::Release);
-        cell.queued_at_beat_bits.store(queued_at_beat.to_bits(), Ordering::Release);
-        cell.progress_bits.store(progress.to_bits(), Ordering::Release);
-        cell.launch_beat_bits.store(launch_beat.to_bits(), Ordering::Release);
+        cell.state.store(row.state, Ordering::Release);
+        cell.playing_clip_id.store(row.playing_clip_id, Ordering::Release);
+        cell.queued_clip_id.store(row.queued_clip_id, Ordering::Release);
+        cell.queued_at_beat_bits.store(row.queued_at_beat.to_bits(), Ordering::Release);
+        cell.progress_bits.store(row.progress.to_bits(), Ordering::Release);
+        cell.launch_beat_bits.store(row.launch_beat.to_bits(), Ordering::Release);
         // `row_key` は **最後に**書く — 読み手は「使用中か」を見てから残りを読むので、先に書くと 1 tick だけ
         // 古い state と新しい key の組を見せてしまう。格納値は `row_key + 1` (0 = 空きスロット)。
         cell.row_key.store(row_key.saturating_add(1), Ordering::Release);
@@ -647,8 +636,16 @@ mod tests {
     #[test]
     fn 行キー_0_の行も読み出せる() {
         let w = TelemetryPlane::create(&base("rows"), plane_id(1, 1), cap(1)).expect("create");
-        w.set_launcher_row(0, 0, LAUNCHER_STATE_PLAYING, 7, 0, 0.0, 0.25, 4.0);
-        w.set_launcher_row(1, (1_u64 << 32) | 2, LAUNCHER_STATE_STOPPED, 0, 9, 12.0, 0.0, 0.0);
+        let row = |state, playing_clip_id, queued_clip_id, queued_at_beat, progress, launch_beat| LauncherRowSnapshot {
+            state,
+            playing_clip_id,
+            queued_clip_id,
+            queued_at_beat,
+            progress,
+            launch_beat,
+        };
+        w.set_launcher_row(0, 0, &row(LAUNCHER_STATE_PLAYING, 7, 0, 0.0, 0.25, 4.0));
+        w.set_launcher_row(1, (1_u64 << 32) | 2, &row(LAUNCHER_STATE_STOPPED, 0, 9, 12.0, 0.0, 0.0));
         w.clear_launcher_rows_from(2);
         let mut out = Vec::new();
         w.launcher_row_snapshots(&mut out);

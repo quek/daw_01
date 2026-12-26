@@ -65,8 +65,8 @@ impl AppData {
                         // 映像 render には進まない。
                         self.remove_export_temp_wav();
                         self.ui_ephemeral.status_message = "動画の書き出しをキャンセルしました".into();
-                    } else if let Some(err) = error.as_ref().filter(|_| pending.capture.is_some()) {
-                        // エディタの絵も音と一緒に途切れているので、映像だけで続けない。
+                    } else if let Some(err) = error.as_ref().filter(|_| pending.opts.screen) {
+                        // 画面の表示値とエディタの絵も音と一緒に途切れているので、映像だけで続けない。
                         self.remove_export_temp_wav();
                         self.ui_ephemeral.status_message = format!("動画の書き出しに失敗: {err}");
                     } else {

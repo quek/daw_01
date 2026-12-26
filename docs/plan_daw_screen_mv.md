@@ -108,8 +108,8 @@ DAW 本体の画面に透過で重ね、その画面をオフラインで書き�
 - live: UI スレッドが slot を直接読み (`visualizer::VisLive`、device ごとの mono 履歴 30 秒)、
   `build_frame_plan` が CPU で BGRA を描いて `PlanItem::Vis` に入れる。窓ごとの texture へは
   `VideoCompositor::sync_visualizers` が上げる。
-- 書き出し: 音声の freewheel が同じ `ScopeTap` の書き先を `export_vis::VisRecorder` に差し、WAV と同じ窓で
-  記録して `.vis` sidecar (`common::vis_sidecar`) を WAV の隣に書く。動画の後段は `VisExport` が出力
+- 書き出し: 音声の freewheel が同じ `ScopeTap` の書き先を `export_taps::ExportTaps` に差し、`export_vis::VisRecorder` が
+  その音の WAV に載る位置で記録して `.vis` sidecar (`common::vis_sidecar`) を WAV の隣に書く。動画の後段は `VisExport` が出力
   フレームの時刻で sidecar を引き、live と同じ `VisRenderer` で描く。
 - 書き出しの先頭でも絵は続きから始まる: 可視化が遡る分だけ範囲の直前を先に書き出し、その記録を継ぎ足す (`visualizer_lead_range`)。
 
@@ -312,7 +312,7 @@ DAW 本体の画面に透過で重ね、その画面をオフラインで書き�
   空ける → その時点で最後に届いた絵を採る」を繰り返す。絵が変わったかは、届くたびに増える番号で見て、変わったコマだけを残す。
   10 秒待っても絵が来ないエディタは映さずに進み、完了の知らせに名前を出す。
 - 音との口は共有メモリの `ProjectTelemetry::{export_limit, export_reached}` (WAV の頭からの秒)。待つのは
-  `render_loop` の buffer の境目 (RT ではないスレッド、`WavExportKind::VideoPaced`)。可視化の先行書き出し (`VideoLead`) では待たず、撮らない。
+  `render_loop` の buffer の境目 (RT ではないスレッド、`WavExportKind::Video` の `paced`)。可視化の先行書き出し (`VideoLead`) では待たず、撮らない。
 - 絵は PNG (値を変えない) にして一時フォルダへ書く。書くスレッドが遅れたら、撮るスレッドごと音が待つ。書けなければ理由を出して中止する。
   一時フォルダは書き出しごとに 1 つで、終われば丸ごと消し、生きていない pid の残りは次の書き出しの前に消す。
 - 画面の段は、コマの番号から絵を引き (`ReelPlayer`)、`editor_panels` をそれだけに差し替えて組む。メニュー (popup) は撮らない。
@@ -356,6 +356,12 @@ P12 に入る条件は 2 と 4 の合格。駄目なら、本体の中のエデ�
   `daw_gui/src/handler/{camera,camera_look}.rs`、`widgets/arrangement/run/camera_lane.rs`、検査は `daw_gui/tests/camera_lane_widget.rs` と
   `tests/scripts/camera_live.js`)
 - **P11** 書き出し中の live 表示
+  (2026-12-26 実装。記録は `common/src/live_sidecar.rs` (WAV の隣の `.live`)、書く側は `daw_audio/src/export_live.rs`、再生する側は
+  `daw_gui/src/live_replay.rs`、表示値は `state/live_readouts.rs` の 1 つの構造体で、`view/runner/screen_export.rs` が手元の値と丸ごと入れ替える。
+  位置: 音を測った値は、測った場所までの経路の遅延を引いて、その音が WAV に載る位置 (`export_taps::TapLatency`。可視化の `.vis` も
+  同じ)。ボイス・セル・変調は曲の位置。変調の値も記録から出す。手元の録音の帯 (Sampler / MIDI Capture) は始めたときのまま映す。
+  EQ の音は 16 bit に落として、映りうる EQ のぶんだけ録る。ピークの保持などの時計は `FrameInput::now` で渡す。
+  検査は `daw_gui/tests/screen_export_camera.rs` の `meters_move_with_the_exported_sound`)
 - **P12** 本体の中のエディタ: 絵 (§5.7 の 2 と 4 をここで合格させる) → click / drag / wheel / キー → popup → カーソルと無限ドラッグ → 拡大縮小とリサイズ → 窓との行き来
   (2026-12-26 実装。口は crate `editor_wire`、wl-shell 側は `editor_shell/src/mirror.rs`、daw_gui 側は `src/editor_link.rs` (受信) /
   `view/device_windows.rs` (枠・絵・角) / `view/editor_input.rs` (pointer とキーの行き先) / `view/runner/editor_panels.rs` (窓の側)。検査は

@@ -21,6 +21,8 @@ struct ScreenLayout {
     track_top: Option<f32>,
     /// インスペクタに出すトラック。
     track: Option<u32>,
+    /// 選んでいるトラックの内蔵 device の Par を全部開く / 閉じる。
+    pars: Option<bool>,
 }
 
 /// `daw.appSetScreenLayout(json)` — 段とパネルの開閉・行の高さ・縦の位置・選ぶトラックを置く (書いた項目だけ)。
@@ -49,6 +51,13 @@ pub(super) fn daw_app_set_screen_layout(_this: &JsValue, args: &[JsValue], ctx: 
         }
         if let Some(id) = l.track {
             app.handle_event(AppEvent::VideoView(crate::event_video_view::VideoViewEvent::SelectTrack(id)));
+        }
+        if let (Some(open), Some(track)) = (l.pars, app.cursor_track_id()) {
+            let mut ids = Vec::new();
+            let devices = app.cur.song_doc.song().chain_devices(common::model::ChainRef::Track(track));
+            common::model::for_each_native(devices.map_or(&[], Vec::as_slice), &mut |n| ids.push(n.id));
+            let keys = ids.into_iter().map(common::model::RackPanelKey::Device);
+            app.cur.view.look.open_rack_panels = if open { keys.collect() } else { Default::default() };
         }
     });
     Ok(JsValue::undefined())

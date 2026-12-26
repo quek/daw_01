@@ -19,6 +19,7 @@ pub mod dsp;
 pub mod fm4;
 pub mod fm4_presets;
 pub mod launcher_sidecar;
+pub mod live_sidecar;
 pub mod logging;
 pub mod loudness;
 pub mod loudness_report;

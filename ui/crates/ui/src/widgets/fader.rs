@@ -228,6 +228,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         let drag_cancel = self.drag_cancel_requested();
         let mut cancel_restore: Option<f32> = None;
         let (drag_anchor, release_initial_value, drag_distance) = {
+            let now = self.now;
             let state: &mut FaderState = self.widget_state(wid);
             if drag_cancel && let Some(anchor) = state.drag_anchor {
                 let init = state.drag_initial_value.take();
@@ -243,7 +244,6 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 && let Some((px, py)) = pointer.pos
                 && thumb_rect.contains(px, py)
             {
-                let now = Instant::now();
                 let is_double = state.last_click.is_some_and(|c| {
                     now.duration_since(c.when).as_millis() < DOUBLE_CLICK_MS
                         && (c.pos.0 - px).hypot(c.pos.1 - py) < DOUBLE_CLICK_PX
@@ -668,7 +668,7 @@ mod tests {
     //! - drag: 通常感度と Ctrl 押下時の 1/10 感度
     //! - mid-drag Ctrl toggle: 値 jump せず再 anchor される
     //!
-    //! 時刻は `Instant::now()` を widget 内で直接呼ぶ実装なので、テストは `thread::sleep`
+    //! `FrameInput::now` を渡さなければ実時間なので、テストは `thread::sleep`
     //! でしきい値の前後を作り出す。total sleep budget は ~400ms 程度。
 
     use std::thread;

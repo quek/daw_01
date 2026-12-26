@@ -28,6 +28,10 @@ pub use cells::{CellRef, RowCells};
 mod growth;
 pub use growth::LauncherGrowth;
 
+// 行の走行状態の表示 (live の publish と、画面ごとの書き出しの記録)。
+mod shown;
+pub use shown::LauncherBlock;
+
 // 鍵 → 行 (`row_of`) と、走行状態の行との突き合わせ (`sync_rows`)。
 mod rows;
 use rows::row_of;
@@ -261,52 +265,6 @@ impl BufferSpan {
     }
 }
 
-/// 表示に出す 1 行の状態。
-#[derive(Debug, Clone, Copy)]
-struct ShownRow {
-    key: RowKey,
-    phase: RowPhase,
-    queued: Option<(QueueTarget, f64)>,
-}
-
-/// 1 ブロックぶんの写し。ブロックを重ねて流すと走行状態は先のブロックまで進んでいるので、手が読む供給元も表示も、
-/// ブロックごとの写しから出す。
-#[derive(Debug, Default)]
-pub struct LauncherBlock {
-    pub rows: RowSourceTable,
-    shown: Vec<ShownRow>,
-}
-
-impl LauncherBlock {
-    #[must_use]
-    pub fn with_capacity(rows: usize, groups: usize) -> Self {
-        Self { rows: RowSourceTable::with_capacity(rows, groups), shown: Vec::with_capacity(rows) }
-    }
-
-    /// 走行状態を publish する (表示専用、`Song` には入れない)。
-    ///
-    /// `beat` は **同時に publish する再生位置と同じ瞬間の song 拍**を渡すこと。GUI は publish 値 (`launch_beat`) と
-    /// 再生位置を組にして位相を解くので、2 つが別の時間軸を指した 1 フレームは `cell_phase` が `None` を返し、
-    /// **ランチャー行の映像 / 画像 / 字幕とピアノロールの再生線がまるごと消える**。
-    pub fn publish(&self, bridge: &common::audio_bridge::TelemetryPlane, beat: f64) {
-        use common::audio_bridge as ab;
-        for (slot, row) in self.shown.iter().enumerate() {
-            let (state, clip_id, progress, launch_beat) = row_display(row.phase, beat);
-            let queued = match row.queued.map(|q| q.0) {
-                Some(QueueTarget::Cell(id)) => id,
-                Some(QueueTarget::Stop) => ab::LAUNCHER_QUEUED_STOP,
-                Some(QueueTarget::Arranger) => ab::LAUNCHER_QUEUED_ARRANGER,
-                None => 0,
-            };
-            // **発火拍もそのまま渡す。** GUI のカウントダウンはこれを引くだけで、量子化境界を GUI 側で解き直さない
-            // (シーンのフォローアクション由来の予約はグローバル量子化を迂回するので、解き直すと必ず食い違う)。
-            let queued_at = row.queued.map_or(0.0, |q| q.1);
-            bridge.set_launcher_row(slot, row.key.packed(), state, clip_id, queued, queued_at, progress, launch_beat);
-        }
-        bridge.clear_launcher_rows_from(self.shown.len());
-    }
-}
-
 /// ランチャーの走行状態一式。`LocalState` (live) と `export.rs` (書き出し) が
 /// **同じ型**を持つ — 片方だけ挙動が違うと Q9 の「聴こえた通りに書き出す」が壊れる。
 /// 例外は r.md #161 のフォローアクションの全体 off だけ (聴き方の都合で、書き出しには焼き込まない。
@@ -535,15 +493,6 @@ impl LauncherRuntime {
         self.tick_scene_follow(song, span);
         self.build_table(song, span, global_q);
         &self.table
-    }
-
-    /// 今の行の状態を `block` へ写す ([`LauncherBlock::publish`] が表示へ出す)。ブロックの末尾の transport へ進めた
-    /// (ループの折返しも済ませた) 後に呼ぶ。RT 安全: 容量内の写しだけ。
-    pub fn snapshot_shown(&self, block: &mut LauncherBlock) {
-        block.shown.clear();
-        let room = block.shown.capacity();
-        let rows = self.rows.iter().take(room);
-        block.shown.extend(rows.map(|r| ShownRow { key: r.key, phase: r.phase, queued: r.queued.map(|q| (q.target, q.at_beat)) }));
     }
 
     /// 直近の `update` の曲にセルが 1 つでもあるか (= いつ撃たれてもおかしくない)。
@@ -1299,29 +1248,6 @@ enum EventKind {
     Follow,
     /// ワンショットの終端。
     OneShotEnd,
-}
-
-/// publish 用に供給元を `(state, clip_id, progress)` へ落とす。
-fn row_display(phase: RowPhase, beat: f64) -> (u32, u32, f32, f64) {
-    use common::audio_bridge as ab;
-    match phase {
-        RowPhase::Arranger => (ab::LAUNCHER_STATE_ARRANGER, 0, 0.0, 0.0),
-        RowPhase::Silent => (ab::LAUNCHER_STATE_STOPPED, 0, 0.0, 0.0),
-        RowPhase::Cell { clip_id, loop_len, cell_start_beat, launch_beat, .. } => {
-            let p = match phase.effective_beat(beat) {
-                Some(b) if loop_len > 0.0 => {
-                    #[allow(clippy::cast_possible_truncation)]
-                    let v = ((b - cell_start_beat) / loop_len) as f32;
-                    v.clamp(0.0, 1.0)
-                }
-                _ => 0.0,
-            };
-            // r.md #87: `launch_beat` も出す。進捗は 30Hz でしか届かないので、
-            // 映像側はこれを起点に自分のフレーム時刻から位相を解き直す
-            // (= 音と同じ式・同じ滑らかさ。計画書 §3.6)。
-            (ab::LAUNCHER_STATE_PLAYING, clip_id, p, launch_beat)
-        }
-    }
 }
 
 /// 「この行がその列にセルを持つか」を作業領域へ埋め、有効長を返す。

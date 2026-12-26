@@ -147,6 +147,7 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
             // mixer strip (`TrackMixEntry.peak_l_raw`) と同じ表示値 (弾道済み) を同じ index で引く。
             peak: app
                 .cur.transport
+                .live
                 .track_peak_display
                 .get(track_idx)
                 .copied()
@@ -319,7 +320,7 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
         automation_lanes_collapsed: !app.automation_lanes_expanded(common::model::MASTER_TRACK_ID),
         automation_lanes: master_row_lanes,
         peak: {
-            let [l, r] = app.cur.transport.master_meter.peak;
+            let [l, r] = app.cur.transport.live.master_meter.peak;
             (l, r)
         },
         height_px_override: None,

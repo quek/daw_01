@@ -189,6 +189,8 @@ pub struct MasterMeterSnapshot {
     pub stereo: StereoReadout,
     /// ゴニオメーターの新しい点 (正規化座標)。
     pub gonio: Vec<[f32; 2]>,
+    /// `gonio` に入っている音の長さ (秒)。
+    pub gonio_secs: f32,
     /// スナップショットの通し番号。ゴニオ widget が「同じバッチを 2 度取り込まない」
     /// ために使う (immediate-mode なので 1 スナップショットが複数フレーム描かれる)。
     pub seq: u64,
@@ -222,6 +224,7 @@ impl Default for MasterMeterSnapshot {
             max_true_peak_dbtp: f32::NEG_INFINITY,
             stereo: StereoReadout::default(),
             gonio: Vec::new(),
+            gonio_secs: 0.0,
             seq: 0,
             spectrum_db: vec![f32::NEG_INFINITY; SPECTRUM_BANDS],
             spectrum_hold_db: vec![f32::NEG_INFINITY; SPECTRUM_BANDS],
@@ -423,6 +426,7 @@ impl MasterAnalyzer {
     }
 
     fn consume_clean(&mut self, frames: &[[f32; 2]]) {
+        self.snapshot.gonio_secs = frames.len() as f32 / self.sample_rate as f32;
         self.level.process(frames, self.sample_rate, &self.settings);
         self.loudness.process(frames);
         self.truepeak.process(frames);

@@ -88,6 +88,7 @@ pub mod media_bundle;
 pub mod media_dest;
 pub mod unsaved_place;
 pub mod launcher_time;
+mod live_replay;
 pub mod text_compose;
 pub mod import_video;
 pub mod libav_decoder;

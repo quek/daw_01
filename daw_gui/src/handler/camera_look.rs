@@ -317,7 +317,7 @@ impl AppData {
     }
 
     /// ショットの選択。他の面の選択と基点は持たない。
-    fn shot_selection(&self, shot: &Shot) -> SelectionState {
+    pub(crate) fn shot_selection(&self, shot: &Shot) -> SelectionState {
         let look = &shot.look;
         let song = self.cur.song_doc.song();
         let track_alive = |id: u32| id == MASTER_TRACK_ID || song.track_by_id(id).is_some();

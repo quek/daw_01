@@ -7,8 +7,8 @@
 //! 窓の renderer を使うのは、UI が窓の device に上げた texture (サムネイル等) をそのまま描けるから。
 //!
 //! カメラのショット (`Song.camera`) があれば、その時刻のショットを画面に当てる (§5.3)。無ければ画面の状態は書き出しを
-//! 始めたときのまま (書き出し中は進捗の modal が操作を止める) で、動くのは再生位置と追従スクロール
-//! (`follow_playhead`) だけ。始めたときの画面は `ScreenExport::screen` に採り、終わったら戻す。書き出し用の
+//! 始めたときのまま (書き出し中は進捗の modal が操作を止める)。始めたときの画面は `ScreenExport::screen` に採り、終わったら
+//! 戻す。時刻で動く値 (再生位置・メーター・時計) は [`Moment`] が持ち、音から測る表示値は [`LiveReplay`] が作る。書き出し用の
 //! [`UiHost`] は窓のものと別に持つ (widget の状態を窓と混ぜない)。書き出し中の窓には、いま書いた
 //! フレームの縮小と進捗の modal だけを描く ([`ScreenExport::draw_window`])。
 
@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use common::audio_bridge::LauncherRowSnapshot;
 use common::model::Song;
 use common::protocol::{DeviceAddr, ProjectKey};
 use daw_ui_core::{FrameInput, UiHost};
@@ -28,6 +29,10 @@ use super::Runner;
 use crate::app::{AppData, AppEvent};
 use crate::editor_reel::ReelPlayer;
 use crate::export_layers::{ReadyImages, VideoLayers};
+use crate::live_replay::{LiveReplay, Shown};
+use crate::state::live_readouts::LiveReadouts;
+use crate::state::midi_capture::MidiCaptureState;
+use crate::state::sampler::SamplerState;
 use crate::video_compositor::VideoCompositor;
 use crate::render_video::EncoderWorker;
 use crate::handler::camera::MAX_SETTLE_FRAMES;
@@ -36,6 +41,33 @@ use crate::state::transport::ScreenExportRequest;
 
 /// event loop の 1 周で書き出しに使う時間。超えたら event を捌いて窓を描き (進捗とキャンセルを生かして) 続ける。
 const FRAME_BUDGET: Duration = Duration::from_millis(60);
+
+/// 書き出しが画面に出す、時刻で動く値。event loop へ戻るたびに `AppData` のものと入れ替える (手元の値は、書き出し中も
+/// telemetry の tick が書き続ける)。
+struct Moment {
+    playhead_beat: Option<f64>,
+    is_playing: bool,
+    live: LiveReadouts,
+    launcher_rows: Vec<(u64, LauncherRowSnapshot)>,
+    frame_now: Instant,
+    /// 手元の録音の帯は、書き出しを始めたときのまま映す (曲の時刻とは関わりなく流れ続けるもの)。
+    sampler: SamplerState,
+    midi_capture: MidiCaptureState,
+}
+
+impl Moment {
+    fn swap(&mut self, app: &mut AppData) {
+        use std::mem::swap;
+        let t = &mut app.cur.transport;
+        swap(&mut self.playhead_beat, &mut t.playhead_beat);
+        swap(&mut self.is_playing, &mut t.is_playing);
+        swap(&mut self.live, &mut t.live);
+        swap(&mut self.launcher_rows, &mut app.cur.launcher.running);
+        swap(&mut self.frame_now, &mut app.ui_ephemeral.frame_now);
+        swap(&mut self.sampler, &mut app.sampler);
+        swap(&mut self.midi_capture, &mut app.midi_capture);
+    }
+}
 
 /// 書き出し 1 回分の状態。
 pub(super) struct ScreenExport {
@@ -61,8 +93,10 @@ pub(super) struct ScreenExport {
     last_frame: Option<TextureHandle>,
     /// いま画面に当てているショット (`Shot::id`)。外側の `None` = まだ 1 コマも描いていない。
     shot: Option<Option<u32>>,
-    /// 書き出しの前の再生位置 / 再生中か (終わったら戻す)。
-    saved: (Option<f64>, bool),
+    /// 1 周の間は手元の値、それ以外は書き出しの値。
+    moment: Moment,
+    /// 音から測る表示値 (`None` = 音の無い書き出し)。
+    replay: Option<LiveReplay>,
     /// 書き出しの前の画面 (終わったら戻す)。
     screen: WholeScreen,
     /// 始めたときの文書 (`SongDoc::id_session`)。書き出し中に曲が差し替わったのを見分ける。
@@ -87,6 +121,9 @@ impl ScreenExport {
             req.range_beats,
             common::timing::song_end_beat(&song),
         );
+        // 出力のファイルを作る前に、読むものを確かめる。
+        let replay =
+            req.audio_wav.as_deref().map(|wav| LiveReplay::open(wav, app.ui_prefs.meter_settings)).transpose()?;
         let encoder = EncoderWorker::spawn(
             &req.path,
             out,
@@ -103,8 +140,6 @@ impl ScreenExport {
         let total_frames = crate::render_video::frame_count(layers.window_seconds(end_beat), framerate);
         let mut ui = UiHost::<AppData>::no_redraw();
         ui.set_control_font_size(crate::theme::CONTROL_FONT_PX);
-        let t = &app.cur.transport;
-        let saved = (t.playhead_beat, t.is_playing);
         let screen = app.begin_screen_capture();
         tracing::info!(out_w = out.0, out_h = out.1, total_frames, start_beat, end_beat, "screen export: start");
         Ok(Self {
@@ -126,7 +161,17 @@ impl ScreenExport {
             next_frame: 0,
             last_frame: None,
             shot: None,
-            saved,
+            // 再生中のように見せる: 追従スクロールは再生中だけ動く (`follow_playhead`)。
+            moment: Moment {
+                playhead_beat: None,
+                is_playing: true,
+                live: LiveReadouts::default(),
+                launcher_rows: Vec::new(),
+                frame_now: app.ui_ephemeral.anim_epoch,
+                sampler: app.sampler.clone(),
+                midi_capture: app.midi_capture.frozen(),
+            },
+            replay,
             screen,
             document: app.cur.song_doc.id_session(),
         })
@@ -138,9 +183,14 @@ impl ScreenExport {
         renderer.end_composite_cycle();
         let secs = self.next_frame as f64 / f64::from(self.framerate);
         let beat = self.layers.beat_at(secs);
-        // 再生中のように見せる: 再生位置を置き、追従スクロールを効かせる (`follow_playhead` は再生中だけ動く)。
         app.cur.transport.playhead_beat = Some(beat);
-        app.cur.transport.is_playing = true;
+        // 出力の頭を時計の起点に置く: 点滅などの位相が、書き出すたびに変わらない。
+        app.ui_ephemeral.frame_now = app.ui_ephemeral.anim_epoch + Duration::from_secs_f64(secs);
+        if let Some(replay) = &mut self.replay {
+            let shown =
+                Shown { live: &mut app.cur.transport.live, launcher_rows: &mut app.cur.launcher.running };
+            replay.advance(secs, &self.song, shown).map_err(|e| format!("frame {}: {e}", self.next_frame))?;
+        }
         // 画面に出している絵ではなく、音と一緒に撮った絵を映す。
         app.ui_ephemeral.editor_panels = self.editors.at(self.next_frame, renderer)?;
         let id = self.song.camera.shot_at(beat).map(|s| s.id);
@@ -180,7 +230,9 @@ impl ScreenExport {
         self.scene.clear();
         app.ui_ephemeral.capturing_screen = true;
         app.ui_ephemeral.screen_size = (size.width as f32, size.height as f32);
-        self.ui.frame_with_fonts(app, &mut self.scene, size, FrameInput::default(), renderer.font_system_mut(), |app, ui| {
+        // 捨てるフレーム ([`Self::settle`]) も同じ時刻で組む: 弾道は進まない。
+        let input = FrameInput { now: Some(app.ui_ephemeral.frame_now), ..FrameInput::default() };
+        self.ui.frame_with_fonts(app, &mut self.scene, size, input, renderer.font_system_mut(), |app, ui| {
             crate::view::root::build_root(app, ui, size);
         });
         app.ui_ephemeral.capturing_screen = false;
@@ -216,7 +268,7 @@ impl ScreenExport {
     /// 書き出しの後片付け: 画面の状態を戻し、texture を捨て、encoder を閉じる (trailer と音声は別スレッドで
     /// 書き、終わったら `ExportFinished` を送る)。`result` が `Err` なら途中の mp4 を消す。
     fn finish(mut self, app: &mut AppData, renderer: &mut Renderer<WinitWindow>, result: Result<(), String>) {
-        // タブが替わっていても、書き出しを始めたタブへ戻す (再生位置は `drive` が 1 周ごとに戻している)。
+        // タブが替わっていても、書き出しを始めたタブへ戻す (時刻で動く値は `drive` が 1 周ごとに戻している)。
         // 曲が差し替わっていれば、見方は差し替えが新しい曲のものにしているので触らない。
         let (screen, document) = (self.screen, self.document);
         app.with_project(self.project, |app| {
@@ -322,6 +374,7 @@ fn drive(
     } else {
         let started = Instant::now();
         let mut outcome = None;
+        ex.moment.swap(app);
         while outcome.is_none() && started.elapsed() < FRAME_BUDGET {
             if ex.next_frame >= ex.total_frames {
                 outcome = Some(Ok(()));
@@ -329,13 +382,10 @@ fn drive(
                 outcome = Some(Err(e));
             }
         }
-        // 進捗。表示は書き出し前の状態に戻してから (ここで戻さないと窓の追従などがずれる)。
+        ex.moment.swap(app);
         app.handle_event(AppEvent::ExportProgress { project: ex.project, done: ex.next_frame, total: ex.total_frames });
         outcome
     };
-    if app.pk() == ex.project {
-        (app.cur.transport.playhead_beat, app.cur.transport.is_playing) = ex.saved;
-    }
     if let Some(result) = outcome
         && let Some(ex) = slot.take()
     {

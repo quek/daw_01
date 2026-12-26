@@ -98,7 +98,7 @@ pub struct ProjectTelemetry {
     /// GUI が preroll ミラーの 0 を見て自前で導出すると、`StartRecording` 送信直後に
     /// 届いた stale な Tick (まだ preroll が立つ前の 0) で count-in を丸ごと飛ばす。
     pub recording_live: AtomicU32,
-    /// 絵を撮りながらの書き出し (`WavExportKind::VideoPaced`) で、WAV の頭からここ (秒、`f64::to_bits`) まで描いてよい。
+    /// 絵を撮りながらの書き出し (`WavExportKind::Video` の `paced`) で、WAV の頭からここ (秒、`f64::to_bits`) まで描いてよい。
     /// 書くのは daw_gui。
     pub export_limit: AtomicU64,
     /// 同じ書き出しで、WAV の頭からここ (秒、`f64::to_bits`) まで描き終えた。書くのは daw_audio。
@@ -123,7 +123,7 @@ impl AudioBridge {
 }
 
 /// r.md #117: GUI が読む 1 ボイスぶんの起点 (拍 / 秒) と note-off の秒。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, bincode::Encode, bincode::Decode)]
 pub struct VoiceSnapshot {
     pub on_beat: f64,
     pub on_secs: f64,
@@ -132,7 +132,7 @@ pub struct VoiceSnapshot {
 }
 
 /// r.md #87: [`TelemetryPlane::launcher_row`] が返す 1 行ぶんの走行状態 (表示専用)。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, bincode::Encode, bincode::Decode)]
 pub struct LauncherRowSnapshot {
     /// `LAUNCHER_STATE_*`。
     pub state: u32,

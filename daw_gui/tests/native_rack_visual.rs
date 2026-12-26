@@ -429,7 +429,7 @@ fn eq_points_over_the_spectrum_and_off_row_names_keep_contrast_in_both_themes() 
                 h.dev(DeviceEvent::NativeEdit { device_id: eq, edit });
             }
             h.dev(DeviceEvent::ToggleRackPanel(RackPanelKey::Device(eq)));
-            h.app.cur.transport.device_spectra.insert(eq, Arc::from(vec![0.0_f32; daw_gui::master_meter::spectrum::SPECTRUM_BANDS]));
+            h.app.cur.transport.live.device_spectra.insert(eq, Arc::from(vec![0.0_f32; daw_gui::master_meter::spectrum::SPECTRUM_BANDS]));
             let scene = h.settle();
             let eq_name = one(&scene, "EQ");
             let panel = panel_rect(&eq_name, NativeKind::Eq);

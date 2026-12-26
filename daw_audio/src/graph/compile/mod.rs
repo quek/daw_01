@@ -271,6 +271,7 @@ pub fn compile_schedule(
         // ので、その報告 latency も足さないと master に遅延プラグインを挿したときだけ
         // click が先行し、書き出し WAV もその分ずれる。
         master_latency_samples: master_latency(compensated.master_mix_latency),
+        path_latency,
         master_limiter_latency,
         master_stage: scope.master(),
         state_keys: Default::default(),

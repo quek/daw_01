@@ -41,6 +41,8 @@ use hound::{SampleFormat, WavSpec, WavWriter};
 use crate::audio_clip_renderer::AudioClipRenderer;
 use crate::audio_worker::PoolRun;
 use crate::engine::{EngineShared, PluginRefs, ProjectShared, WorkerRig};
+use crate::export_live::{LiveBlock, LiveRecorder};
+use crate::export_taps::{ExportTaps, TapLatency};
 use crate::graph::{Schedule, compile_schedule, render_master_buffer};
 use crate::mixer::TrackScratch;
 
@@ -228,6 +230,13 @@ pub(crate) fn export_wav(
     // before `path` is moved into the WAV writer below.
     let sidecar_path = common::mod_sidecar::ModEnvSidecar::sidecar_path(&path);
     let launcher_sidecar_path = common::launcher_sidecar::LauncherSidecar::sidecar_path(&path);
+    let live_path = common::live_sidecar::sidecar_path(&path);
+    let video = write_video_sidecars.then_some(VideoRecords {
+        live: match &kind {
+            WavExportKind::Video { screen: Some(eqs), .. } => Some((live_path.as_path(), eqs.as_slice())),
+            _ => None,
+        },
+    });
     let n_tracks = song.tracks.len();
     let song_length_samples = win.song_length_samples;
 
@@ -270,7 +279,7 @@ pub(crate) fn export_wav(
             write_start,
             write_end,
             walk_start,
-            write_video_sidecars,
+            video,
             window_close_timeout,
             &mut sink,
             on_progress,
@@ -505,7 +514,7 @@ pub fn run_loudness_analysis(
         win.write_start,
         win.write_end,
         win.walk_start,
-        false,
+        None,
         WINDOW_CLOSE_TIMEOUT,
         &mut sink,
         |_, _, _| {},
@@ -553,10 +562,10 @@ fn shift_window_for_master_latency(
 struct RenderOutcome {
     frames_written: u64,
     env_sidecar: common::mod_sidecar::ModEnvSidecar,
-    /// r.md #87: 動画書き出しが差す走行状態の遷移列 (`write_video_sidecars` が
+    /// r.md #87: 動画書き出しが差す走行状態の遷移列 (`render_loop` の `video` が
     /// false のときは空)。
     launcher_sidecar: common::launcher_sidecar::LauncherSidecar,
-    /// `docs/plan_daw_screen_mv.md` P4: 可視化 device が映す音 (`write_video_sidecars` で可視化があるときだけ)。
+    /// `docs/plan_daw_screen_mv.md` P4: 可視化 device が映す音 (`render_loop` の `video` で可視化があるときだけ)。
     vis_sidecar: Option<common::vis_sidecar::VisSidecar>,
     /// `true` = ユーザーが中断した (`AudioCommand::CancelExport`)。
     cancelled: bool,
@@ -590,8 +599,15 @@ struct Walk {
     /// (= GUI が active gesture を持たない、 transport が freewheel)。
     recording_lanes: std::collections::HashSet<(u32, common::model::AutomationTarget)>,
     tables: BufferTables,
-    /// `docs/plan_daw_screen_mv.md` P4: 可視化 device が映す音の記録 (動画の前段で可視化があるときだけ)。
-    vis: Option<crate::export_vis::VisRecorder>,
+    /// `docs/plan_daw_screen_mv.md` P4 / §5.4: 可視化 device が映す音と画面の表示値の記録 (動画の前段だけ)。
+    taps: ExportTaps,
+}
+
+/// 動画の後段のために取る記録 ([`render_loop`])。
+#[derive(Clone, Copy)]
+struct VideoRecords<'a> {
+    /// 画面の表示値の記録先と、音を録る EQ (`WavExportKind::Video::screen`)。
+    live: Option<(&'a std::path::Path, &'a [u64])>,
 }
 
 /// buffer ごとに読み直す表 (live の notify thread が見るのと同じ wait-free の snapshot。この走査は off-RT なので
@@ -713,10 +729,10 @@ impl Walk {
                 follower_drive: self.mod_tick.follower_drive(&self.follower_cols, t.playhead),
                 rows: self.launcher.rows(),
                 // r.md #129: 書き出しは「聴き方・見方」を持たない = SC Listen の音も device scope への
-                // 書き込みも WAV に乗らない (構造的な保証)。scope の書き先だけは可視化の記録へ差す
-                // (`docs/plan_daw_screen_mv.md` P4。音には触らない)。
+                // 書き込みも WAV に乗らない (構造的な保証)。scope の書き先だけは動画の sidecar の記録へ差す
+                // (音には触らない)。
                 native_io: crate::graph::NativeIo {
-                    scopes: self.vis.as_ref().map(crate::export_vis::VisRecorder::tap),
+                    scopes: self.taps.tap(),
                     ..crate::graph::NativeIo::default()
                 },
                 transpose: 0,
@@ -739,7 +755,8 @@ fn render_loop(
     write_start: u64,
     write_end: u64,
     walk_start: u64,
-    write_video_sidecars: bool,
+    // `Some` = 動画の後段が読む記録も取る。
+    video: Option<VideoRecords<'_>>,
     // stall の窓が閉じるのを待つ上限 (本番は [`WINDOW_CLOSE_TIMEOUT`])。
     window_close_timeout: std::time::Duration,
     sink: &mut dyn RenderSink,
@@ -820,9 +837,10 @@ fn render_loop(
     // PDC の入力 (device 単位の報告 latency) と読み込み中の device (r.md #131) は live publish と同じ表を読む
     // (`compile_schedule` は live / export 共通なので入力も共通)。GUI はオフライン描画を plugin の読み込みが全部
     // 確定するまで待ってから始める (`AppData::resume_after_plugin_loads`) ので、ここで表は空のはず。
+    let device_latencies = project.device_latencies.load(); // arch-lint: allow-arcswap-load (off-RT: 書き出しの走査スレッド)
     let schedule = compile_schedule(
         song,
-        &project.device_latencies.load(), // arch-lint: allow-arcswap-load (off-RT: 書き出しの走査スレッド)
+        &device_latencies,
         &project.loading_devices.load(), // arch-lint: allow-arcswap-load (off-RT: 書き出しの走査スレッド)
         sample_rate,
         max_frames as u32,
@@ -838,6 +856,7 @@ fn render_loop(
     }
 
     // r.md #39: PDC 遅延ぶん書き出し窓を後ろへずらす (下の helper に理由を集約)。
+    let song_start = write_start;
     let (write_start, write_end, total_samples) = shift_window_for_master_latency(
         schedule.master_latency_samples,
         write_start,
@@ -848,7 +867,7 @@ fn render_loop(
     // docs/plan_modulation.md §7: bake each `ModSource`'s follower envelope per
     // render buffer (keyed by beat) so the offline video render reproduces the
     // live preview's modulation. Written to a sidecar next to the WAV — but
-    // only when a video render will consume it (`write_video_sidecars`). A
+    // only when a video render will consume it (`video`). A
     // standalone WAV export skips it (n_sources = 0 → no recording, no file):
     // the modulation is already baked into the rendered audio below regardless.
     // r.md #87 §3.6: 同じ理由でランチャーの走行状態も焼く — 動画書き出しは
@@ -881,7 +900,7 @@ fn render_loop(
     // `schedule.follower_keys` は `Song::mod_sources` の位置順、面は plan の
     // トポロジカル順なので、クロス変調で順序が変わると列と値が入れ替わる
     // (書き出した動画で別のソースの波形が絵を動かす)。
-    let mut env_sidecar = common::mod_sidecar::ModEnvSidecar::new(if write_video_sidecars {
+    let mut env_sidecar = common::mod_sidecar::ModEnvSidecar::new(if video.is_some() {
         mod_tick.publish_plane().ids().to_vec()
     } else {
         Vec::new()
@@ -916,6 +935,15 @@ fn render_loop(
     // (`set_follow_enabled` を呼ばない = 常に on で走る)。
     let mut launcher = crate::launcher::LauncherRuntime::for_song(song);
     launcher.arm_reseed();
+    let live = video
+        .and_then(|v| v.live)
+        .map(|(path, eqs)| {
+            LiveRecorder::create(path, eqs, write_end.saturating_sub(write_start))
+                .with_context(|| format!("failed to create {}", path.display()))
+        })
+        .transpose()?;
+    let vis = video.and_then(|_| crate::export_vis::VisRecorder::for_song(song, sample_rate));
+    let latency = TapLatency::of(song, &schedule, &device_latencies, sample_rate);
     // ここから先、描画の器が指しうる物は全部この持ち主の中 (`Walk` / `WalkOwner` の doc)。
     let mut walk = WalkOwner::new(Walk {
         song: Arc::clone(song),
@@ -932,7 +960,7 @@ fn render_loop(
         launcher,
         recording_lanes: std::collections::HashSet::new(),
         tables: BufferTables::load(engine_shared, project),
-        vis: write_video_sidecars.then(|| crate::export_vis::VisRecorder::for_song(song, sample_rate)).flatten(),
+        taps: ExportTaps::new(vis, live, latency, song_start),
     });
     // グローバルローンチ量子化は engine と同じ値を使う (セルの `Global` の解決先)。
     // r.md #87: 生成と同じく `Song` が SSoT (engine.rs の同名変数と同じ理由)。
@@ -1016,7 +1044,7 @@ fn render_loop(
             frames as u32,
         );
         w.launcher.update(song, &w.song_index, span, global_launch_quantize, playing);
-        if write_video_sidecars {
+        if video.is_some() {
             launcher_sidecar.record(w.launcher.rows(), span);
         }
         let transport = BufferTransport {
@@ -1025,9 +1053,6 @@ fn render_loop(
             playhead_beats,
             playhead,
         };
-        if let Some(vis) = &w.vis {
-            vis.begin_block(playhead, write_start);
-        }
         match w.render(engine_shared, project, sample_rate, frames, &transport) {
             PoolRun::Finished => {}
             // 描き切れなかった buffer を無音で書いて成功にしない。
@@ -1048,10 +1073,23 @@ fn render_loop(
         // (buffer 頭の刻みの値 — live engine が GUI へ publish するのと同じ点)
         // keyed by the block beat。動画は 30〜60fps でサンプルするので、刻み
         // (750Hz) ではなく buffer (≒50〜100Hz) の粒度で足りる。
+        let mods = w.mod_tick.publish_plane();
         if env_sidecar.n_sources() > 0 {
             #[allow(clippy::cast_possible_truncation)]
-            env_sidecar.push(playhead_beats as f32, w.mod_tick.publish_plane().values());
+            env_sidecar.push(playhead_beats as f32, mods.values());
         }
+
+        let tracks = || song.tracks.iter().zip(&w.outs);
+        let shown = || LiveBlock {
+            frames,
+            peaks: tracks().map(|(t, o)| (t.id, o.peak_l, o.peak_r)).collect(),
+            native_gr: w.meters.device_gr(&w.outs).collect(),
+            limiter_gr_db: w.meters.limiter_gr_db,
+            voices: tracks().flat_map(|(t, o)| o.voices.iter().map(|v| (t.id, *v))).collect(),
+            rows: w.launcher.shown_rows(span.end_beat()).collect(),
+            mods: mods.clone(),
+        };
+        w.taps.record(shown, playhead).context("failed to record the screen's meters")?;
 
         // Compute block peak across the full block (for tail-silence
         // detection past write_end).
@@ -1112,6 +1150,7 @@ fn render_loop(
         }
     }
 
+    let vis = std::mem::take(&mut walk.taps).finish().context("failed to record the screen's meters")?;
     // docs/plan_modulation.md §7: hand the baked envelope sidecar back to
     // `run_export`, which owns the WAV path and persists it next to the WAV.
     // `false` = ran to completion (not cancelled).
@@ -1119,7 +1158,7 @@ fn render_loop(
         frames_written,
         env_sidecar,
         launcher_sidecar: launcher_sidecar.finish(),
-        vis_sidecar: walk.vis.take().map(|vis| vis.finish(write_end.saturating_sub(write_start))),
+        vis_sidecar: vis.map(|vis| vis.finish(write_end.saturating_sub(write_start))),
         cancelled: false,
     })
 }
@@ -1196,7 +1235,7 @@ pub(crate) mod tests {
                 win.write_start,
                 win.write_end,
                 win.walk_start,
-                false,
+                None,
                 WINDOW_CLOSE_TIMEOUT,
                 &mut sink,
                 |_, _, _| {},
@@ -1352,7 +1391,7 @@ pub(crate) mod tests {
             win.write_start,
             win.write_end,
             win.walk_start,
-            false,
+            None,
             WINDOW_CLOSE_TIMEOUT,
             &mut sink,
             |_, _, _| {},
@@ -1477,6 +1516,95 @@ pub(crate) mod tests {
             assert_same_sound(&case, &render_mix(&song, 1.0, 3.0), &render_mix(&bounced, 1.0, 3.0));
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// 画面の表示値と可視化の記録は、同じ位置の WAV の音を測ったもの: 経路の遅延がトラックごと / device ごとに違っても、
+    /// 曲の途中から書き出しても、そこで鳴っている音と一致する。曲の側の値は遅延でずれない。
+    #[test]
+    fn the_recorded_meters_match_the_written_wav() {
+        use common::live_sidecar::{LiveReader, LiveValue, sidecar_path};
+        use common::model::{Device, NativeDevice, NativeKind, PluginInstance};
+        const LATENCY: u32 = 1500;
+        const BLOCK: usize = common::process_data::MAX_FRAMES;
+        let dir = bounce_temp_dir("live_record");
+        let (mut song, _) = bounce_source_song(&dir, 1.0, 0.0, false);
+        // 同じ音のトラックが 2 本: 遅れない方と、遅れる plugin の前後に EQ のある方。混ざった音は 1 本の 2 倍。
+        let mut late = song.tracks[0].clone();
+        (late.id, late.name) = (song.tracks[0].id + 1, "late".into());
+        song.ids.next_track_id = late.id + 1;
+        let ids: Vec<u64> = (0..4).map(|_| song.alloc_device_id()).collect();
+        let eq = |id| Device::Native(NativeDevice::new_added(NativeKind::Eq, id, 2));
+        song.tracks[0].devices = vec![eq(ids[0])];
+        let latent = PluginInstance {
+            id: ids[3],
+            ..PluginInstance::with_ports(
+                "test.latent".into(),
+                common::plugin_format::PluginFormat::Clap,
+                common::port_config::PortConfig { has_audio_input: true, has_audio_output: true, ..Default::default() },
+            )
+        };
+        late.devices = vec![eq(ids[1]), Device::Plugin(latent), eq(ids[2])];
+        let tracks = [song.tracks[0].id, late.id];
+        song.tracks.push(late);
+        let project = ProjectShared::new(common::protocol::ProjectKey(1), 0);
+        project.device_latencies.store(Arc::new([(ids[3], LATENCY)].into()));
+        let path = dir.join("out.wav");
+        run_export(
+            path.clone(),
+            Arc::new(EngineShared::new()),
+            Arc::new(project),
+            song,
+            BOUNCE_SR,
+            BLOCK,
+            RenderSpan::RangeCold { start_beat: 1.0, end_beat: 3.0 },
+            RenderScope::Mix,
+            WavExportKind::Video { paced: false, screen: Some(ids[..3].to_vec()) },
+            |_, _, _| {},
+        )
+        .expect("export");
+
+        // plugin は走らないので音は遅れず、補償だけが掛かる: WAV では各トラックが「自分の遅れ」ぶん早く出る。
+        // その音を、記録と同じ位置に置いた区間の最大と比べる。
+        let wav: Vec<f32> =
+            hound::WavReader::open(&path).unwrap().samples::<f32>().step_by(2).map(Result::unwrap).collect();
+        let mut got: Vec<(i64, LiveValue)> = Vec::new();
+        LiveReader::open(&sidecar_path(&path)).unwrap().advance(i64::MAX, |at, v| got.push((at, v))).unwrap();
+        assert!(got.is_sorted_by_key(|(at, _)| *at));
+        let ends = |want: u32| {
+            got.iter().filter_map(move |(at, v)| match v {
+                LiveValue::Track { id, .. } if *id == want => Some(*at),
+                _ => None,
+            })
+        };
+        let (block, late) = (BLOCK as i64, i64::from(LATENCY));
+        assert_eq!(ends(tracks[0]).next(), Some(block), "遅れないトラックは最初のブロックから出る");
+        assert_eq!(ends(tracks[1]).next(), Some(2 * block - late));
+        // EQ を通った音の始まり (遅れの前 / 後)。どれも WAV の頭から切れ目なく並ぶ。
+        let heard = |want: u64| -> Vec<[f32; 2]> {
+            let mut sound: Vec<[f32; 2]> = Vec::new();
+            for (at, v) in &got {
+                if let LiveValue::Scope(s) = v
+                    && s.device_id == want
+                {
+                    sound.extend(s.frames());
+                    assert_eq!(*at, sound.len() as i64, "音は途切れずに続く");
+                }
+            }
+            sound
+        };
+        let (direct, before, after) = (heard(ids[0]), heard(ids[1]), heard(ids[2]));
+        assert!(direct.len() > wav.len() / 2);
+        let same = |a: f32, b: f32| (a - b).abs() < 2e-3;
+        assert!(direct.iter().zip(&before).all(|(a, b)| same(a[0], b[0])), "遅れる plugin の前は遅れない");
+        let late = LATENCY as usize;
+        assert!(direct[late..].iter().zip(&after).all(|(a, b)| same(a[0], b[0])), "後ろは遅れの分だけ前へ");
+        let mix = |i: usize| direct[i][0] + after[i][0];
+        assert!((0..after.len().min(wav.len())).all(|i| same(mix(i), wav[i])), "同じ位置の WAV の音");
+        // 曲の側の値は、頭のコマから曲の位置のまま。
+        let song_at: Vec<i64> =
+            got.iter().filter(|(_, v)| matches!(v, LiveValue::Song { .. })).map(|(at, _)| *at).collect();
+        assert_eq!(song_at[..3], [0, block, 2 * block]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 焼いたクリップを伸ばすと、隠れていた減衰 tail (リバーブの余韻) が鳴る。伸ばさなければ鳴らない。

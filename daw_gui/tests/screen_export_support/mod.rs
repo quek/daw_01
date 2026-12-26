@@ -1,6 +1,6 @@
 //! 書き出した mp4 の絵を見る検査の共通部分 (`screen_export_camera.rs` / `screen_export_editor.rs`)。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// mp4 の全コマを `filter` に通して gray で読む (`frame_len` = 1 コマの画素数)。
@@ -18,6 +18,11 @@ pub fn frames(path: &Path, filter: &str, frame_len: usize) -> Vec<Vec<u8>> {
 /// 明るさが 24/255 より大きく違う画素の数 (圧縮の揺らぎは数えない)。
 pub fn changed(a: &[u8], b: &[u8]) -> usize {
     a.iter().zip(b).filter(|(x, y)| x.abs_diff(**y) > 24).count()
+}
+
+/// 書き出し先。`DAW01_KEEP_OUT` を渡すと、書き出した mp4 を残して目で見られる。
+pub fn out_dir(tmp: &Path) -> PathBuf {
+    std::env::var_os("DAW01_KEEP_OUT").map_or_else(|| tmp.to_path_buf(), Into::into)
 }
 
 /// `tests/scripts/<script>` を窓つき・消音で走らせて、成功を確かめる。出力を返す。

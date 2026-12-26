@@ -43,7 +43,7 @@ pub(super) fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: &PanelCtx<'_>) 
     }
     let gr_x = x + 3.0 * MODE_W + 8.0;
     let gr = Rect { x: gr_x, y: y + (BAR_H - GR_H) * 0.5, w: (x + w - gr_x).max(1.0), h: GR_H };
-    let gr_db = app.cur.transport.native_gr.get(id);
+    let gr_db = app.cur.transport.live.native_gr.get(id);
     draw_gr_horizontal(app, ui, wid(ParamSurface::Rack, key, "gr", ()), gr, gr_db, !ctx.dev.bypassed, GR_METER_RANGE_DB, Some(10.0));
     y += BAR_H + ROW_GAP;
 

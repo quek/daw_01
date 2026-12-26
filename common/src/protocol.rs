@@ -142,29 +142,33 @@ pub enum RenderMode {
 ///
 /// sidecar は動画側が live の shmem 平面を読めないぶんを焼いたもの: `.modenv` = 変調エンベロープ
 /// ([`crate::mod_sidecar::ModEnvSidecar`])、`.launcher` = ランチャーの走行状態の遷移列 (r.md #87、
-/// [`crate::launcher_sidecar::LauncherSidecar`])、`.vis` = 可視化 device が映す音 ([`crate::vis_sidecar::VisSidecar`])。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+/// [`crate::launcher_sidecar::LauncherSidecar`])、`.vis` = 可視化 device が映す音 ([`crate::vis_sidecar::VisSidecar`])、
+/// `.live` = 画面のメーターなどの表示値 ([`crate::live_sidecar`])。
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum WavExportKind {
     /// 単体の WAV / bounce (sidecar の読み手が居ない)。
     Audio,
     /// 動画書き出しの音声。
-    Video,
-    /// 動画書き出しの音声を、daw_gui がプラグインのエディタの絵を撮りながら少しずつ進めさせる
-    /// ([`crate::audio_bridge::ProjectTelemetry::export_limit`])。
-    VideoPaced,
+    Video {
+        /// daw_gui がプラグインのエディタの絵を撮りながら少しずつ進めさせる
+        /// ([`crate::audio_bridge::ProjectTelemetry::export_limit`])。
+        paced: bool,
+        /// DAW の画面ごとの書き出しなら、スペクトラムを出しうる EQ の device id (`.live` に音を録る)。
+        screen: Option<Vec<u64>>,
+    },
     /// 動画書き出しの範囲の**直前**。可視化に渡す音を録るだけなので、余韻は描かない。
     VideoLead,
 }
 
 impl WavExportKind {
     #[must_use]
-    pub fn writes_sidecars(self) -> bool {
-        self != Self::Audio
+    pub fn writes_sidecars(&self) -> bool {
+        *self != Self::Audio
     }
 
     #[must_use]
-    pub fn renders_tail(self) -> bool {
-        self != Self::VideoLead
+    pub fn renders_tail(&self) -> bool {
+        *self != Self::VideoLead
     }
 }
 

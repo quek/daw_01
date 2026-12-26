@@ -102,7 +102,7 @@ impl EditorCapture {
         let thread = std::thread::Builder::new()
             .name("editor-capture".into())
             .spawn(move || {
-                remove_leftovers();
+                remove_leftovers(DIR_PREFIX);
                 let (stop, failed) = for_thread;
                 let clock = Clock { bridge: &bridge, project, stop: &stop, last: Instant::now(), fps };
                 run(clock, &spans, dir, &failed)
@@ -132,14 +132,15 @@ impl Drop for EditorCapture {
     }
 }
 
-/// 前に落ちた daw_gui が残した一時フォルダを消す。
-fn remove_leftovers() {
+/// 前に落ちた daw_gui が一時フォルダに残したもの (`<prefix><pid>` で始まる名前) を消す。
+pub(crate) fn remove_leftovers(prefix: &str) {
     let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let pid = name.to_str().and_then(|n| n.strip_prefix(DIR_PREFIX)?.split('_').next()?.parse::<u32>().ok());
+        let pid = name.to_str().and_then(|n| n.strip_prefix(prefix)?.split(['_', '.', '-']).next()?.parse::<u32>().ok());
         if pid.is_some_and(|pid| !Path::new(&format!("/proc/{pid}")).exists()) {
-            let _ = std::fs::remove_dir_all(entry.path());
+            let path = entry.path();
+            let _ = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
         }
     }
 }

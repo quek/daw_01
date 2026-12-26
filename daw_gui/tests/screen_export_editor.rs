@@ -28,10 +28,10 @@ fn turns_at(frames: &[Vec<u8>], jump: usize) -> usize {
 #[ignore = "make test-wayland"]
 fn an_editor_moves_with_the_sound_in_the_exported_screen() {
     wl_support::write_empty_plugin_db();
-    // DAW01_KEEP_OUT を渡すと、書き出した mp4 を残して目で見られる。別のプラグインで試すとき:
+    // 別のプラグインで試すとき:
     // DAW01_EDITOR_PLUGIN='{"format":"Clap","path":…,"id":…}' と DAW01_EDITOR_PARAM='<param の名前>'。
     let tmp = tempfile::tempdir().unwrap();
-    let out = std::env::var_os("DAW01_KEEP_OUT").map_or_else(|| tmp.path().to_path_buf(), Into::into);
+    let out = screen_export_support::out_dir(tmp.path());
     let plugin = std::env::var("DAW01_EDITOR_PLUGIN").unwrap_or_else(|_| {
         let bundle = std::env::var("DAW01_TEST_LV2_X42").expect("DAW01_TEST_LV2_X42 (dev shell)") + "/fil4.lv2";
         serde_json::json!({ "format": "Lv2", "path": bundle, "id": "http://gareus.org/oss/lv2/fil4#stereo" }).to_string()

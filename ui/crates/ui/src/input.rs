@@ -88,6 +88,9 @@ pub struct FrameInput {
     /// ボタンの変化の後に pointer が動いてから届いた event が、次のフレームへ持ち越されている
     /// ([`InputAccumulator`] の doc)。`UiHost::frame` はこれが立っていると次のフレームを起こす。
     pub input_backlog: bool,
+    /// このフレームの時刻。widget の弾道やクリックの間隔はこれで測る (`Ui::now`)。`None` = 今。実時間で進まない
+    /// 描画 (動画の書き出し) は、出すコマの時刻を渡す。
+    pub now: Option<std::time::Instant>,
 }
 
 /// 連続フレームをまたいで保持する入力状態。
@@ -354,6 +357,7 @@ impl InputAccumulator {
             file_hover,
             // 取り込み直す分は、まだどのフレームにも載っていない (次のフレームが要る)。
             input_backlog: !self.backlog.is_empty(),
+            now: None,
         };
         for ev in std::mem::take(&mut self.backlog) {
             self.ingest(&ev);

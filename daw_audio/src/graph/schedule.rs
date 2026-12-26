@@ -247,6 +247,8 @@ pub struct Schedule {
     /// - WAV 書き出しはこの値だけ書き始めを後ろへずらす (= 先頭の遅延ぶんを捨てる)。
     ///   でないと書き出した wav が丸ごと後ろへずれ、stem を貼り戻すとダブる。
     pub master_latency_samples: u32,
+    /// トラックの出口 (合流の遅延補償の手前) の遅れ (samples)、曲のトラック順。
+    pub path_latency: Vec<u32>,
     /// r.md #129: master のフェーダー後 Limiter の先読み遅延を焼いたか
     /// (= `Song::master_limiter_latency_active`: 静的 ON または On レーン / 変調)。
     /// `MasterLimiterState::process` はこの値で遅延を通すかを決めるので、PDC の会計
@@ -431,6 +433,7 @@ impl Schedule {
             follower_hists: Vec::new(),
             follower_keys: Vec::new(),
             master_latency_samples: 0,
+            path_latency: Vec::new(),
             master_limiter_latency: false,
             master_stage: true,
             track_programs: Vec::new(),

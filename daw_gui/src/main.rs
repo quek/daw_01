@@ -608,6 +608,7 @@ impl PlaneTicks {
         bridge: &AudioBridgeHandle,
         project: common::protocol::ProjectKey,
         active: &common::audio_bridge::ProjectTelemetry,
+        elapsed: f32,
         proxy: &AppEventSender,
     ) -> bool {
         let send = |event| proxy.send_event(event).is_ok();
@@ -620,7 +621,7 @@ impl PlaneTicks {
         // master の Limiter の GR は面の外 (per-track のメーターと同じ tick で送る)。
         let master_limiter_gr_db = active.master_limiter_gr_db();
         let Some(p) = self.plane.as_ref() else {
-            return send(AppEvent::TrackPeaksTick { project, tracks: None, native_gr: None, master_limiter_gr_db });
+            return send(AppEvent::TrackPeaksTick { project, tracks: None, native_gr: None, master_limiter_gr_db, elapsed });
         };
         // docs/plan_modulation.md §4.2 / r.md #89: 変調値面は id 表と値の組なので seqlock で読む。破れた tick は
         // **送らない** (破れた組を送ると 1 フレームだけ別のソースの値で絵が動く)。
@@ -640,7 +641,7 @@ impl PlaneTicks {
             self.native.clone()
         });
         let tracks = tracks_ok.then(|| std::mem::take(&mut self.peaks));
-        if !send(AppEvent::TrackPeaksTick { project, tracks, native_gr, master_limiter_gr_db }) {
+        if !send(AppEvent::TrackPeaksTick { project, tracks, native_gr, master_limiter_gr_db, elapsed }) {
             return false;
         }
         // r.md #87: ランチャーの走行状態。**`Song` には入らない表示専用データ** (計画書 §1.4) で、フォロー
@@ -757,7 +758,7 @@ fn spawn_playhead_poller(handles: PollerHandles, proxy: AppEventSender) {
                     break;
                 }
             }
-            if !plane_ticks.send(&bridge, active_key, active, &proxy) {
+            if !plane_ticks.send(&bridge, active_key, active, elapsed, &proxy) {
                 break;
             }
             // r.md #129 (Q14): EQ Par のスペクトラム。解析はマスターのスペクトラムと同じ設定で回す。

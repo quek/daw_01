@@ -325,6 +325,7 @@ pub(super) fn owner_track_voices<'a>(
     let owner = cx.app.cur.song_doc.song().mod_source_owner(sid);
     cx.app
         .cur.transport
+        .live
         .track_voices
         .iter()
         .filter(move |(t, _)| Some(*t) == owner)

@@ -12,6 +12,9 @@ fn lead_wav(wav: &Path) -> PathBuf {
     wav.with_extension("lead.wav")
 }
 
+/// 動画書き出しの前段の一時ファイルの名前の頭 (pid が続く)。
+const TEMP_WAV_PREFIX: &str = "daw01_export_audio_";
+
 impl AppData {
     /// 動画書き出しの前段で作った **temp 一式** (WAV + その隣の sidecar) を消す。
     ///
@@ -31,6 +34,7 @@ impl AppData {
                 common::launcher_sidecar::LauncherSidecar::sidecar_path(&wav),
             );
             let _ = std::fs::remove_file(common::vis_sidecar::VisSidecar::sidecar_path(&wav));
+            let _ = std::fs::remove_file(common::live_sidecar::sidecar_path(&wav));
             let _ = std::fs::remove_file(&wav);
         }
     }
@@ -466,7 +470,8 @@ impl AppData {
             }
         };
         let temp_wav = std::env::temp_dir()
-            .join(format!("daw01_export_audio_{}.wav", std::process::id()));
+            .join(format!("{TEMP_WAV_PREFIX}{}.wav", std::process::id()));
+        crate::editor_reel::remove_leftovers(TEMP_WAV_PREFIX);
         let lead = self.visualizer_lead_range(range_beats);
         // 音声 render 完了後に始める video render へ、 範囲と picker で選んだ
         // 出力解像度 / fps を per-export override として持ち越す。

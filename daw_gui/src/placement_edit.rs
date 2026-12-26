@@ -54,7 +54,7 @@ pub(crate) fn selection_overlay(app: &AppData, rows: &RowTimeline<'_>) -> Option
 /// グループは恒等なので飛ばす。親子の循環はトラック数で打ち切る。
 fn transform_chain(app: &AppData, track_id: u32, include_self: bool, rows: &RowTimeline<'_>) -> Vec<GroupTransform> {
     let song = app.cur.song_doc.song();
-    let mods = app.cur.transport.mod_plane.as_ref();
+    let mods = app.cur.transport.live.mod_plane.as_ref();
     let mut chain = Vec::new();
     let mut cur = song.track_by_id(track_id);
     if !include_self {
@@ -214,7 +214,7 @@ impl PlacementEditor {
             return false;
         };
         let Some(transform) =
-            crate::video_fx::resolve_track_transform(song, track, &rows, app.cur.transport.mod_plane.as_ref())
+            crate::video_fx::resolve_track_transform(song, track, &rows, app.cur.transport.live.mod_plane.as_ref())
         else {
             return false;
         };

@@ -1071,6 +1071,7 @@ impl Runner {
         let export_view = (!exporting).then(|| export_view::ExportView::for_frame(&state.app, screen)).flatten();
         let ui_screen = export_view.map_or(screen, |v| v.ui_size());
         let mut input = state.input.take_input();
+        input.now = Some(now);
         if let Some(v) = &export_view {
             v.map_input(&mut input);
         }

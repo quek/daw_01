@@ -208,6 +208,8 @@ impl AppData {
     /// 復旧候補だけ消えている」状態になりうる。「本当に終わる瞬間に消す」が正しい。
     fn finish_shutdown(&mut self, stragglers: Vec<ChildKind>) {
         self.shutdown.finish(stragglers);
+        // 書き出しの完了の知らせは、終了に入ると届かない。
+        self.for_each_tab(AppData::remove_export_temp_wav);
         self.on_shutdown();
     }
 

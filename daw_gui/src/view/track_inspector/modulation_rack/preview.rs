@@ -102,7 +102,7 @@ fn walk_window(
     // 値面は **id キー** なので slot は `slot_ids` から引く (位置で読まない)。
     for (slot, id) in plan.slot_ids.iter().enumerate() {
         let Ok(slot) = u16::try_from(slot) else { break };
-        rt.set_follower(slot, app.cur.transport.mod_plane.scalar(*id));
+        rt.set_follower(slot, app.cur.transport.live.mod_plane.scalar(*id));
     }
     #[allow(clippy::cast_precision_loss)]
     let start_secs = w.start_tick as f64 * w.dt_secs;

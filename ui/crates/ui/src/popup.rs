@@ -17,8 +17,6 @@
 //!   早い段階に置くこと。この前提は `feedback_pursue_best_practice` の妥協ポイントとして
 //!   `docs/history.html` に記録)
 
-use std::time::Instant;
-
 use daw_ui_platform::PhysicalSize;
 use daw_ui_renderer::{Rect, RectCommand};
 
@@ -412,7 +410,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
             max: max_offset,
         };
         let bar_pointer = BarPointer { pos: pointer.pos.map(|p| p.1), in_track, frame: pointer };
-        let offset = bar_update(&mut drag, geom, offset, bar_pointer, Instant::now());
+        let offset = bar_update(&mut drag, geom, offset, bar_pointer, self.now);
         // release frame も「この frame の pointer は scrollbar のもの」と扱う
         // (thumb を掴んだまま item の上へ動かして離しても、 その item を選ばない)。
         let dragging = prev_drag.is_some() || drag.is_some();

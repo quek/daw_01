@@ -1037,6 +1037,8 @@ pub enum AppEvent {
         tracks: Option<Vec<(u32, f32, f32)>>,
         native_gr: Option<Vec<(u64, f32)>>,
         master_limiter_gr_db: f32,
+        /// 前の tick からの秒数。
+        elapsed: f32,
     },
     /// r.md #129 (§11.2): EQ Par の背後に描くスペクトラム (device id → 768 帯の `display_db`)。
     /// テレメトリポーラが `DeviceScopeReader` + `SpectrumAnalyzer` で作り、**表示が変わった tick だけ**

@@ -264,19 +264,20 @@ fn native_gain_reduction_display_follows_the_plane() {
             tracks: Some(peaks.clone()),
             native_gr: native,
             master_limiter_gr_db: 0.0,
+            elapsed: 1.0 / 30.0,
         });
     };
     let quiet = app.tick_visual_fingerprint();
     tick(&mut app, Some(vec![(comp, -6.0)]));
-    assert!((app.cur.transport.native_gr.get(comp) - 6.0).abs() < 1e-4);
+    assert!((app.cur.transport.live.native_gr.get(comp) - 6.0).abs() < 1e-4);
     assert_ne!(app.tick_visual_fingerprint(), quiet, "GR が動けば再描画する");
     tick(&mut app, None);
-    assert!((app.cur.transport.native_gr.get(comp) - 6.0).abs() < 1e-4, "読めなかった tick は前回値");
+    assert!((app.cur.transport.live.native_gr.get(comp) - 6.0).abs() < 1e-4, "読めなかった tick は前回値");
     for _ in 0..200 {
         tick(&mut app, Some(Vec::new()));
     }
-    assert_eq!(app.cur.transport.native_gr.get(comp), 0.0);
-    assert_eq!(app.cur.transport.native_gr.iter().count(), 0, "0 に収束した id は捨てる");
+    assert_eq!(app.cur.transport.live.native_gr.get(comp), 0.0);
+    assert_eq!(app.cur.transport.live.native_gr.iter().count(), 0, "0 に収束した id は捨てる");
 }
 
 /// ⑦ Mixer 帯のセクション開閉は見方の都合。

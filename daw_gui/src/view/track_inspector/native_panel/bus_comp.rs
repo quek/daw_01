@@ -32,7 +32,7 @@ pub(super) fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: &PanelCtx<'_>) 
     let key = RackPanelKey::Device(id);
     let mut y = ctx.rect.y + PAD;
     let gr = Rect { x: ctx.rect.x, y: y + (BAR_H - GR_H) * 0.5, w: ctx.rect.w, h: GR_H };
-    let gr_db = app.cur.transport.native_gr.get(id);
+    let gr_db = app.cur.transport.live.native_gr.get(id);
     draw_gr_horizontal(app, ui, wid(ParamSurface::Rack, key, "gr", ()), gr, gr_db, !ctx.dev.bypassed, GR_METER_RANGE_DB, Some(10.0));
     y += BAR_H + ROW_GAP;
 

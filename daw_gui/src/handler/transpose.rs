@@ -134,7 +134,7 @@ impl AppData {
         if !song.track_follows_transpose(track_id) {
             return Some(pitch);
         }
-        let plane = self.cur.transport.mod_plane.as_ref();
+        let plane = self.cur.transport.live.mod_plane.as_ref();
         let semitones = common::transpose::transpose_at(song, self.preview_beat(), |id| plane.scalar_opt(id), |r| {
             plane.depth(r.id).unwrap_or(r.depth)
         });

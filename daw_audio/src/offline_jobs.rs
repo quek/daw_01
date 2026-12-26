@@ -90,7 +90,7 @@ pub fn export_wav(
     let out_tx_progress = out_tx.clone();
     let sample_rate = session_sample_rate;
     let engine_shared_pace = Arc::clone(engine_shared);
-    let paced = (kind == common::protocol::WavExportKind::VideoPaced).then(|| Arc::clone(bridge));
+    let paced = matches!(kind, common::protocol::WavExportKind::Video { paced: true, .. }).then(|| Arc::clone(bridge));
     let slot = project.telemetry_slot;
     // by the time this thread runs, the GUI has stopped
     // playback and reinitialised every plugin (deactivate→activate)

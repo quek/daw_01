@@ -21,6 +21,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use common::protocol::ProjectKey;
 
+use crate::state::live_readouts;
 use crate::state::{ProjectState, Tabs};
 use crate::dispatcher::{BackgroundDispatcher, JobDispatcher};
 
@@ -1229,7 +1230,7 @@ impl AppData {
             // r.md #50: マスターメーターの表示状態は解析器が丸ごと作るので、
             // ここは差し替えるだけ (GUI 側で弾道を二重に掛けない)。
             AppEvent::MasterMeterTick(snapshot) => {
-                self.cur.transport.master_meter = *snapshot;
+                self.cur.transport.live.master_meter = *snapshot;
             }
             AppEvent::SetTrackVolume { track, amp } => {
                 self.set_track_volume(track, amp);
@@ -1257,15 +1258,16 @@ impl AppData {
             }
             // メーター / 走行状態 / 変調値面はアクティブなタブの slot だけ読む。届いた
             // 時点で切り替わっていたら (1 tick の窓) 捨てる — 別タブの値を混ぜない。
-            AppEvent::TrackPeaksTick { project, tracks, native_gr, master_limiter_gr_db } => {
+            AppEvent::TrackPeaksTick { project, tracks, native_gr, master_limiter_gr_db: limiter_gr_db, elapsed } => {
                 if project == self.cur.key {
-                    self.on_track_peaks_tick(tracks.as_deref(), native_gr.as_deref(), master_limiter_gr_db);
+                    let levels = live_readouts::Levels { tracks: tracks.as_deref(), native_gr: native_gr.as_deref(), limiter_gr_db };
+                    self.cur.transport.live.update_levels(self.cur.song_doc.song(), levels, elapsed);
                 }
             }
             AppEvent::DeviceSpectrumTick { project, spectra, visual_digest } => {
                 if project == self.cur.key {
-                    self.cur.transport.device_spectra = spectra.into_iter().collect();
-                    self.cur.transport.device_spectra_digest = visual_digest;
+                    self.cur.transport.live.device_spectra = spectra.into_iter().collect();
+                    self.cur.transport.live.device_spectra_digest = visual_digest;
                 }
             }
             AppEvent::LauncherRowsTick { project, rows } => {
@@ -1312,12 +1314,12 @@ impl AppData {
                 // values (already attack/release-smoothed by the engine — no
                 // extra GUI smoothing). Zero-copy: move the polled plane in。
                 if project == self.cur.key {
-                    self.cur.transport.mod_plane = plane;
+                    self.cur.transport.live.mod_plane = plane;
                 }
             }
             AppEvent::TrackVoicesTick { project, voices } => {
                 if project == self.cur.key {
-                    self.cur.transport.track_voices = voices;
+                    self.cur.transport.live.track_voices = voices;
                 }
             }
             AppEvent::AddSendToNewTrack { src_track_id } => {
