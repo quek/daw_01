@@ -1,4 +1,4 @@
-.PHONY: help build run test test-nolaunch test-rt test-real-vst3 test-real-audio test-wayland preflight-no-app preflight-same-build gates clippy license-check audit arch-lint clean clean-keep-release target-size-notice release run-release fmt check fetch-ffmpeg fetch-ffmpeg-force ffmpeg-mirror test-worktree-rm worktree-rm-gate worktree-rm worktree-rm-merged
+.PHONY: help build run test test-nolaunch test-rt test-real-vst3 test-real-audio test-wayland preflight-no-app preflight-same-build gates clippy license-check audit arch-lint clean clean-keep-release target-size-notice release run-release fmt check fetch-ffmpeg fetch-ffmpeg-force ffmpeg-mirror
 
 # ライセンス検査スクリプト用の Python (stdlib のみ)。Windows の公式インストーラは
 # `python`、Linux / macOS は `python3` が正なので、あるほうを使う。
@@ -33,8 +33,7 @@ PYTHON ?= $(shell command -v python 2>/dev/null || command -v python3 2>/dev/nul
 #     生える (`daw_guitestsfixtures/` と同じ種類のゴミ)。
 #   - recipe 内の git がユーザーの ~/.gitconfig を丸ごと見失う (`git config --get user.name`
 #     が空)。identity だけでなく core.excludesFile / alias / credential helper / safe.directory
-#     も全部消える。scripts/cleanup_worktree.sh は make から起動され、その中で
-#     git worktree remove / git branch -D を回している。
+#     も全部消える。
 #   - GetTempPath が SYSTEMROOT (C:\WINDOWS) へ fallback し、tempfile を使うテスト 51 件が
 #     PermissionDenied で全滅する (2026-07-03 の元症状)。
 #
@@ -170,7 +169,7 @@ endif
 # だから復元セットが埋まらなかったら **落とす**。cargo-deny / arch-lint と同じ
 # 「skip の緑を作らない」原則。
 # **置き場所は parse time でなければならない。** recipe の先頭に置く案は、canary を持たない
-# target (help / clean / fmt / worktree-rm) を素通りさせる。ここが唯一漏れない位置。
+# target (help / clean / fmt) を素通りさせる。ここが唯一漏れない位置。
 # 空値を export したまま進むのは未定義より悪い (Rust の var_os は Some("") を返すので
 # fallback が働かず、空パスへ連結しに行く) ので、空も「欠落」として扱う。
 WIN_ENV_REQUIRED := APPDATA LOCALAPPDATA USERPROFILE ProgramData ALLUSERSPROFILE \
@@ -261,9 +260,6 @@ help:
 	@echo "  make clean         target/ を削除"
 	@echo "  make clean-keep-release  release の実行に要る 3 exe だけを残して target/ を空にする (大きくなりすぎると make が知らせる)"
 	@echo "  make test-real-audio 実物の出力デバイスを開く検査 (DAW を閉じて回す。test の最後でも、閉じていれば回る)"
-	@echo "  make test-worktree-rm         削除ツールの回帰テスト (約 25 秒。worktree-rm* は削除ツールかテストが前回の合格から変わったときだけ回す)"
-	@echo "  make worktree-rm NAME=<name>   マージ済み worktree を安全に削除 (junction 安全 + ロック解除 + branch 削除)"
-	@echo "  make worktree-rm-merged       マージ済み worktree を全部削除"
 
 # third_party/ffmpeg を取得する (gitignore なので checkout では入らない)。
 # 実体は scripts/fetch_ffmpeg.sh (URL 固定 + sha256 検証 + ミラーへのフォールバック)。
@@ -503,60 +499,13 @@ clean-keep-release: preflight-same-build
 target-size-notice:
 	@$(BASH) "$(CURDIR)/scripts/target_size_notice.sh"
 
-# cleanup_worktree.sh は「bash の絶対パス」+「script の絶対パス」で起動する。理由 (2026-06-21):
+# script は「bash の絶対パス」+「script の絶対パス」で起動する。理由 (2026-06-21):
 #   素の cmd.exe では PATH 上の最初の `bash` が WSL の C:\Windows\System32\bash.exe に解決される
-#   (System PATH が User PATH の MSYS2 より先、Git は cmd\ に bash を持たない)。recipe を裸の
-#   `bash scripts/...` で書くと WSL bash が起動し、Linux FS 上で相対パスも /f/... も解決できず
-#   "/bin/bash: scripts/cleanup_worktree.sh: No such file" (Error 127) で落ちる。
-#   そこで PATH 経由の語 `bash` を使わず、make 自身の runtime が解決する実 bash を絶対パスで指す
-#   ($(BASH))。Windows では MSYS2 の bash。script は bash 必須
-#   (BASH_SOURCE + `< <(...)` プロセス置換)。script は ARG で渡す (PATH/shebang 経由でないので
-#   ここでも WSL に逸れない)。CURDIR は make 自身の cwd で常に正しいので絶対パス化に使う。
+#   (System PATH が User PATH の MSYS2 より先、Git は cmd\ に bash を持たない)。WSL の bash は Linux FS 上で
+#   相対パスも /f/... も解決できず "No such file" (Error 127) で落ちる。そこで MSYS2 の bash を絶対パスで指す。
 #   Linux は PATH の bash (WSL に逸れる心配が無い。NixOS には /usr/bin/bash が無い)。
-# 削除は明示・手動のみ。git hook には決して繋がない ([[feedback_no_auto_worktree_delete]]、
-# script ヘッダの "deliberately NOT wired into a git hook" 参照)。
 ifdef SYSTEMROOT
 BASH := /usr/bin/bash
 else
 BASH := $(shell command -v bash)
 endif
-CLEANUP_WT := $(CURDIR)/scripts/cleanup_worktree.sh
-
-# cleanup_worktree.sh の回帰テスト (24 シナリオ / 実測 25 秒)。**削除の直前に必ず通す。**
-# この script は worktree ディレクトリと branch を消す = 取り返しがつかない操作なのに、
-# 唯一の回帰テストがどこからも呼ばれていなかった (2026-08-29 に実測)。
-# clippy / test の前提条件には**しない** — 25 秒は lint に載せる長さではないし、守る対象は
-# 「削除ツールの挙動」なので、削除の直前が唯一漏れない位置。テスト自身は mktemp -d の
-# 使い捨て repo 内で完結し、実 repo には触れない。
-test-worktree-rm:
-	$(BASH) "$(CURDIR)/scripts/test_cleanup_worktree.sh"
-	@cat $(WT_RM_SOURCES) | sha256sum | cut -d' ' -f1 > "$(WT_RM_STAMP)"
-
-# 合格の印 = 削除ツールとテストの中身の hash (git の共通 dir に置くので worktree 全部で共有)。
-# 削除の前提条件は、前回の合格から削除ツールかテストが変わったときだけテストを回す
-# (何本も続けて消すたびに 25 秒かかっていた — 2026-10-07)。中身で比べるので checkout で
-# mtime が替わっても回し直さず、1 文字でも替われば必ず回す。
-WT_RM_SOURCES := scripts/cleanup_worktree.sh scripts/test_cleanup_worktree.sh
-WT_RM_STAMP := $(shell git rev-parse --git-common-dir 2>/dev/null)/daw01_worktree_rm_ok
-worktree-rm-gate:
-	@want=$$(cat $(WT_RM_SOURCES) | sha256sum | cut -d' ' -f1); \
-	have=$$(cat "$(WT_RM_STAMP)" 2>/dev/null || echo none); \
-	if [ "$$want" != "$$have" ]; then $(MAKE) --no-print-directory test-worktree-rm; fi
-
-# マージ済み worktree を安全に削除する (vendored ffmpeg を巻き込まず、rust-analyzer /
-# daw exe のロックを外し、git worktree 解除 + branch 削除まで一括)。手動で消したいときだけ使う。
-# 使い方: make worktree-rm NAME=fixme-64-...   (未マージ/dirty は拒否。FORCE=1 で強制)
-worktree-rm: worktree-rm-gate
-	@[ -n "$(NAME)" ] || { echo "usage: make worktree-rm NAME=<worktree-name> [FORCE=1]"; exit 1; }
-	$(BASH) "$(CLEANUP_WT)" --name "$(NAME)" $(if $(FORCE),--force,)
-
-# マージ済み worktree を全部削除する。判定 (branch_merged_into_main): git cherry main
-# branch が '+' 行を出さない = branch 固有の非マージコミットが全て main に patch-id 一致
-# (squash/rebase/ff/通常 merge を網羅)。作業をコミットして revert しただけの net-zero
-# ブランチ (固有コミットが '+' で残る) は誤削除しない。tip == main HEAD のマージ完了
-# worktree (`git push . branch:main` で feature tip がそのまま main HEAD になる統合フローの
-# 結果) も削除対象 — これが「マージしたのに消えない」の正体だった。未保存/dirty/locked は
-# remove_one のガードが守る。さらに git 登録が外れた空ディレクトリ
-# (.claude/worktrees/<dir>) も掃除する (prune_orphan_dirs)。
-worktree-rm-merged: worktree-rm-gate
-	$(BASH) "$(CLEANUP_WT)" --all

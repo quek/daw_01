@@ -57,9 +57,9 @@ make fetch-ffmpeg   # third_party/ffmpeg 取得 (gitignore なので fresh machi
 `make audit`。方針は `deny.toml`、`ignore` を足すときは「何を / なぜ / どうなったら見直すか」を
 コメントで必ず書く (見直しは期限ではなくイベントで書く。無言の ignore は禁止)。
 
-`worktree-rm` / `worktree-rm-merged` は `test-worktree-rm` (削除ツールの回帰テスト、約 25 秒) を
-前提条件に持つ。取り返しがつかない操作なので、その直前が唯一漏れない位置。ただし削除ツールとテストの中身が
-前回の合格から変わっていなければ回さない (中身の hash の印 — 何本も続けて消すたびに 25 秒かかっていた)。
+worktree を消すのは、main へマージした後に `git worktree remove .claude/worktrees/<名前>` と `git branch -d <ブランチ>`
+(未 commit・未マージなら git が断る。断られても `--force` / `-D` で押し切らず、理由を見る)。**gitignore されたファイル
+(`r.md` のメモ等) は黙って消える**ので、先に `git -C .claude/worktrees/<名前> status --ignored` を見る。
 
 ### `make test` は daw_gui を起動する
 
