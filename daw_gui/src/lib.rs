@@ -75,6 +75,8 @@ pub mod dispatcher;
 pub mod display_backend;
 #[cfg(target_os = "linux")]
 pub mod editor_link;
+#[cfg(target_os = "linux")]
+pub mod editor_reel;
 pub mod file_filter;
 pub mod fuzzy;
 pub mod group_compose;

@@ -48,7 +48,7 @@ pub struct ScreenLook {
     /// 立てないが `ViewState.open_rack_panels` で保存する (存在しない device は保存時に落とす)。
     pub open_rack_panels: BTreeSet<RackPanelKey>,
     /// 本体の中に開いている画面 (内蔵シンセとプラグインのエディタ、下から上)。開閉は保存しない (外部プラグインの窓と
-    /// 同じ)。位置は、内蔵シンセは `plugin_editor_windows`、エディタは `plugin_editor_panels` が覚える。
+    /// 同じ)。位置は `plugin_editor_panels` が覚える。
     pub device_windows: Vec<DeviceWindow>,
     /// 内蔵 FM シンセの Par でエンベロープを見ている行 (`common::fm4::env_param` の添字。device_id ごと、無ければ OP1)。
     /// session-only。
@@ -347,10 +347,20 @@ pub struct AppliedShot {
     pub settle: Option<Settle>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ScreenSizes {
     pub screen: (f32, f32),
     pub lanes: (f32, f32),
+    /// 映しているエディタの絵の大きさ (位置は、画面から絵の大きさを引いた分に対する割合)。
+    pub editors: Vec<(u64, (u32, u32))>,
+}
+
+impl ScreenSizes {
+    /// この寸法で当てたショットが、`now` でも合っているか (エディタが閉じただけなら、残りの位置は変わらない)。
+    #[must_use]
+    pub fn still_fits(&self, now: &Self) -> bool {
+        self.screen == now.screen && self.lanes == now.lanes && now.editors.iter().all(|e| self.editors.contains(e))
+    }
 }
 
 #[derive(Debug, Default)]
@@ -368,4 +378,17 @@ pub struct CameraState {
     pub selected: Option<u32>,
     /// 帯の右クリックメニュー: 右クリックしたショット (最初のショットより前や、ショットが無ければ `None`) と拍。
     pub menu: Option<(Option<u32>, f64)>,
+    pub editors: ShotEditors,
+}
+
+/// カメラと書き出しのために開いておくエディタ (`AppData::sync_shot_editors`)。
+#[derive(Debug, Default)]
+pub struct ShotEditors {
+    pub wanted: BTreeSet<u64>,
+    /// `wanted` のうち、開くのを試したもの (開けないもの・ユーザーが閉じたものを、繰り返し開かない)。
+    pub tried: BTreeSet<u64>,
+    /// そのために開いたもの (要らなくなったら閉じる)。
+    pub opened: BTreeSet<u64>,
+    /// 閉じるように頼んで、まだ閉じていないもの。
+    pub closing: BTreeSet<u64>,
 }

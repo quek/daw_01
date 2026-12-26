@@ -203,6 +203,7 @@ fn watchdog_suppressed_during_export_then_fires_after() {
         range_beats: None,
         opts: daw_gui::state::transport::VideoExportOpts { resolution: (1920, 1080), framerate: 30.0, screen: false },
         rendering_lead: false,
+        capture: None,
     });
     app.poll_state_roundtrip_watchdog(far_future());
     assert!(

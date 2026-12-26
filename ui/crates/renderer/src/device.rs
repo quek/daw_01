@@ -764,50 +764,7 @@ impl<W: WindowBackend + Send + Sync + 'static> Renderer<W> {
         {
             return Err(RenderError::Readback(format!("read_texture_rgba: unsupported format {format:?}")));
         }
-        let (width, height) = (texture.width(), texture.height());
-        let unpadded = width * 4;
-        let padded = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("daw-ui texture readback"),
-            size: u64::from(padded) * u64::from(height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("daw-ui texture readback") });
-        encoder.copy_texture_to_buffer(
-            texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &staging,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(padded),
-                    rows_per_image: Some(height),
-                },
-            },
-            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-        );
-        let submission = gpu.queue.submit(std::iter::once(encoder.finish()));
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        gpu.device
-            .poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: None })
-            .map_err(|e| RenderError::Readback(format!("texture readback poll: {e:?}")))?;
-        rx.recv()
-            .map_err(|e| RenderError::Readback(format!("texture readback recv: {e:?}")))?
-            .map_err(|e| RenderError::Readback(format!("texture readback map: {e:?}")))?;
-        let mut out = Vec::with_capacity((unpadded * height) as usize);
-        {
-            let view = staging.slice(..).get_mapped_range();
-            for row in 0..height {
-                let s = (row * padded) as usize;
-                out.extend_from_slice(&view[s..s + unpadded as usize]);
-            }
-        }
-        staging.unmap();
+        let mut out = Readback::start(&gpu.device, &gpu.queue, texture).wait(&gpu.device)?;
         if bgra {
             for px in out.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
@@ -1206,6 +1163,92 @@ impl std::fmt::Display for RenderError {
 
 impl std::error::Error for RenderError {}
 
+/// GPU から読んでいる途中の絵 (1 画素 4 byte、mip 0)。
+pub(crate) struct Readback {
+    staging: wgpu::Buffer,
+    submission: wgpu::SubmissionIndex,
+    mapped: std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    /// 1 行の byte 数 (詰めたもの / GPU の並び)。
+    row: (u32, u32),
+    height: u32,
+}
+
+impl Readback {
+    pub(crate) fn start(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Self {
+        let (width, height) = (texture.width(), texture.height());
+        let unpadded = width * 4;
+        let padded = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("daw-ui texture readback"),
+            size: u64::from(padded) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("daw-ui texture readback") });
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        );
+        let submission = queue.submit(std::iter::once(encoder.finish()));
+        let (tx, mapped) = std::sync::mpsc::sync_channel(1);
+        staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        Self { staging, submission, mapped, row: (unpadded, padded), height }
+    }
+
+    /// GPU が読み終えるまで待つ。描くスレッドで使う。
+    pub(crate) fn wait(self, device: &wgpu::Device) -> Result<Vec<u8>, RenderError> {
+        device
+            .poll(wgpu::PollType::Wait { submission_index: Some(self.submission.clone()), timeout: None })
+            .map_err(|e| RenderError::Readback(format!("texture readback poll: {e:?}")))?;
+        let mapped = self.mapped.recv().map_err(|e| RenderError::Readback(format!("texture readback recv: {e:?}")))?;
+        self.take(mapped)
+    }
+
+    /// 同じものを、ほかのスレッドの submit を止めずに待つ (`PollType::Wait` は待つ間 wgpu の fence を握る)。
+    pub(crate) fn wait_aside(self, device: &wgpu::Device, limit: std::time::Duration) -> Result<Vec<u8>, RenderError> {
+        let since = std::time::Instant::now();
+        loop {
+            device
+                .poll(wgpu::PollType::Poll)
+                .map_err(|e| RenderError::Readback(format!("texture readback poll: {e:?}")))?;
+            if let Ok(mapped) = self.mapped.try_recv() {
+                return self.take(mapped);
+            }
+            if since.elapsed() > limit {
+                return Err(RenderError::Readback("GPU が応答しません".into()));
+            }
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+    }
+
+    /// 詰めた行の並びで取り出す。
+    fn take(&self, mapped: Result<(), wgpu::BufferAsyncError>) -> Result<Vec<u8>, RenderError> {
+        mapped.map_err(|e| RenderError::Readback(format!("texture readback map: {e:?}")))?;
+        let (unpadded, padded) = self.row;
+        let mut out = Vec::with_capacity((unpadded * self.height) as usize);
+        {
+            let view = self.staging.slice(..).get_mapped_range();
+            for row in 0..self.height {
+                let s = (row * padded) as usize;
+                out.extend_from_slice(&view[s..s + unpadded as usize]);
+            }
+        }
+        self.staging.unmap();
+        Ok(out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1262,4 +1305,3 @@ mod tests {
         assert!(!surface_failure_escalates(60, Duration::from_secs(1)));
     }
 }
-

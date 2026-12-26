@@ -61,6 +61,7 @@ exec scripts/wl_headless.sh bash -c '
     # 3 exe を揃えてある (make test-wayland の前提条件 build) のが前提。
     cargo test -p daw_gui --features script --test wayland_dnd -- --ignored --test-threads=1
     cargo test -p daw_gui --features script --test screen_export_camera -- --ignored --test-threads=1
+    cargo test -p daw_gui --features script --test screen_export_editor -- --ignored --test-threads=1
     cargo test -p daw_gui --features script --test editor_in_main -- --ignored --test-threads=1
     cargo test -p daw_gui --test wayland_clipboard -- --ignored --test-threads=1
     cargo test -p daw_gui --test wayland_smoke -- --ignored --test-threads=1

@@ -4,31 +4,24 @@
 
 #[path = "../../editor_shell/tests/wl_support/mod.rs"]
 mod wl_support;
+mod screen_export_support;
 
 use std::path::Path;
-use std::process::Command;
+
+use screen_export_support::run_script;
 
 const W: usize = 480;
 const H: usize = 270;
 const FPS: f64 = 20.0;
 const BEATS_PER_SEC: f64 = 2.0;
 
-/// mp4 の全コマを `W`x`H` の gray で読む。
 fn frames(path: &Path) -> Vec<Vec<u8>> {
-    let out = Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
-        .arg(path)
-        .args(["-vf", &format!("scale={W}:{H}:flags=area"), "-f", "rawvideo", "-pix_fmt", "gray", "-"])
-        .output()
-        .expect("ffmpeg (dev shell)");
-    assert!(out.status.success(), "{}: {}", path.display(), String::from_utf8_lossy(&out.stderr));
-    out.stdout.as_chunks::<{ W * H }>().0.iter().map(|f| f.to_vec()).collect()
+    screen_export_support::frames(path, &format!("scale={W}:{H}:flags=area"), W * H)
 }
 
-/// 明るさが 24/255 より大きく違う画素の割合 (圧縮の揺らぎは数えない)。
+/// 違う画素の割合。
 fn changed(a: &[u8], b: &[u8]) -> f64 {
-    let n = a.iter().zip(b).filter(|(x, y)| x.abs_diff(**y) > 24).count();
-    n as f64 / a.len() as f64
+    screen_export_support::changed(a, b) as f64 / a.len() as f64
 }
 
 fn at(beat: f64) -> usize {
@@ -42,18 +35,7 @@ fn shots_drive_the_exported_screen() {
     // DAW01_KEEP_OUT を渡すと、書き出した mp4 を残して目で見られる。
     let tmp = tempfile::tempdir().unwrap();
     let out = std::env::var_os("DAW01_KEEP_OUT").map_or_else(|| tmp.path().to_path_buf(), Into::into);
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts/screen_export_camera.js");
-    let run = Command::new(env!("CARGO_BIN_EXE_daw_gui"))
-        .arg("--script")
-        .arg(&script)
-        .args(["--gui", "--mute", "--arg"])
-        .arg(format!("out={}", out.display()))
-        .env("RUST_LOG", "info")
-        .env_remove("DISPLAY")
-        .output()
-        .expect("spawn daw_gui");
-    let log = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
-    assert!(run.status.success(), "script failed: {:?}\n{log}", run.status);
+    let log = run_script("screen_export_camera.js", &[format!("out={}", out.display())], tmp.path());
     assert!(!log.contains("画面の寸法が落ち着かない"), "捨てフレームの上限に達した\n{log}");
 
     let full = frames(&out.join("full.mp4"));
@@ -87,15 +69,6 @@ fn shots_drive_the_exported_screen() {
 #[ignore = "make test-wayland"]
 fn the_camera_follows_the_shots_in_the_window() {
     wl_support::write_empty_plugin_db();
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts/camera_live.js");
-    let run = Command::new(env!("CARGO_BIN_EXE_daw_gui"))
-        .arg("--script")
-        .arg(&script)
-        .args(["--gui", "--mute"])
-        .env("RUST_LOG", "info")
-        .env_remove("DISPLAY")
-        .output()
-        .expect("spawn daw_gui");
-    let log = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
-    assert!(run.status.success(), "script failed: {:?}\n{log}", run.status);
+    let tmp = tempfile::tempdir().unwrap();
+    run_script("camera_live.js", &[], tmp.path());
 }

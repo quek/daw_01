@@ -234,7 +234,7 @@ impl AppData {
         let Some(target) = self.cur.song_doc.song().camera.shot_at(beat) else { return false };
         let mut applied = match applied {
             // 当てている途中は、行の高さなどが決まるにつれてレーン領域も変わる。
-            Some(a) if frozen || (a.shot == *target && (a.sizes == sizes || a.settle.is_some())) => a,
+            Some(a) if frozen || (a.shot == *target && (a.sizes.still_fits(&sizes) || a.settle.is_some())) => a,
             _ if frozen => return false,
             _ => {
                 let shot = target.clone();
@@ -270,7 +270,12 @@ impl AppData {
     }
 
     fn screen_sizes(&self) -> ScreenSizes {
-        ScreenSizes { screen: self.ui_ephemeral.screen_size, lanes: self.cur.peph.last_arrange_lanes_size }
+        let shown = self.shown_device_windows();
+        ScreenSizes {
+            screen: self.ui_ephemeral.screen_size,
+            lanes: self.cur.peph.last_arrange_lanes_size,
+            editors: shown.filter_map(|w| Some((w.device_id, self.editor_panel(w.device_id)?.picture.size))).collect(),
+        }
     }
 
     fn applied_now(&self, shot: Shot, settle: Option<Settle>) -> AppliedShot {

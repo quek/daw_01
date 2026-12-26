@@ -117,3 +117,20 @@ pub(super) fn daw_camera_json(_this: &JsValue, _args: &[JsValue], _ctx: &mut Con
     });
     Ok(JsValue::from(js_string!(json)))
 }
+
+/// `daw.editorsJson()` — `{ open: [device_id…], panels: [device_id…] }`: 開いているプラグインのエディタと、本体の中に
+/// 絵が来ているもの。
+pub(super) fn daw_editors_json(_this: &JsValue, _args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
+    let json = with_app(|app, _side, _io| {
+        let panels: Vec<u64> = app.ui_ephemeral.editor_panels.keys().map(|d| d.device_id).collect();
+        let open: Vec<u64> = app.cur.pipc.open_plugin_guis.keys().copied().collect();
+        serde_json::json!({ "open": open, "panels": panels }).to_string()
+    });
+    Ok(JsValue::from(js_string!(json)))
+}
+
+/// `daw.appCancelExport()` — 書き出しの進捗のキャンセル。
+pub(super) fn daw_app_cancel_export(_this: &JsValue, _args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
+    with_app(|app, _side, _io| app.handle_event(AppEvent::CancelExport));
+    Ok(JsValue::undefined())
+}

@@ -111,6 +111,13 @@ pub struct ShotDeviceWindow {
     pub device_id: u64,
     pub x: f32,
     pub y: f32,
+    /// プラグインのエディタの絵の倍率 (内蔵シンセは常に 1)。
+    #[serde(default = "full_size")]
+    pub scale: f32,
+}
+
+fn full_size() -> f32 {
+    1.0
 }
 
 /// Mixer の段の見え方。
@@ -200,7 +207,7 @@ pub struct ShotLook {
     pub piano_roll_chord_guide: bool,
     pub piano_roll_lane: PianoRollLane,
     pub audio_editor_gain: f32,
-    // ---- 内蔵シンセの画面 ----
+    // ---- 本体の中に浮かぶ画面 ----
     pub device_windows: Vec<ShotDeviceWindow>,
     /// Par でエンベロープを見ているオペレーター (device ごと)。
     pub selected_envelopes: Vec<(u64, usize)>,

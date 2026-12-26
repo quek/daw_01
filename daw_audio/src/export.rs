@@ -160,9 +160,10 @@ pub struct LoudnessOutcome {
 /// the requested range if tail silence is detected and the render
 /// stopped early).
 ///
-/// `on_progress(done, total)` is called every render buffer with the
-/// song-body samples rendered so far (`done`, capped at the body length)
-/// and the body length in samples (`total`). The caller is expected to
+/// `on_progress(done, total, written)` is called every render buffer with the
+/// song-body samples rendered so far (`done`, capped at the body length),
+/// the body length in samples (`total`) and the frames written to the WAV
+/// (`written`). It may block to pace the render (off-RT). The caller is expected to
 /// throttle the actual IPC send. Standalone WAV export passes a sender
 /// that emits `AudioEvent::ExportWavProgress`; the clip-range bounce
 /// passes a no-op (no progress overlay).
@@ -185,7 +186,7 @@ pub fn run_export(
     span: RenderSpan,
     scope: RenderScope,
     kind: WavExportKind,
-    on_progress: impl FnMut(u64, u64),
+    on_progress: impl FnMut(u64, u64, u64),
 ) -> Result<ExportOutcome> {
     export_wav(
         path,
@@ -216,7 +217,7 @@ pub(crate) fn export_wav(
     scope: RenderScope,
     kind: WavExportKind,
     window_close_timeout: std::time::Duration,
-    on_progress: impl FnMut(u64, u64),
+    on_progress: impl FnMut(u64, u64, u64),
 ) -> Result<ExportOutcome> {
     let write_video_sidecars = kind.writes_sidecars();
     let song = Arc::new(song);
@@ -507,7 +508,7 @@ pub fn run_loudness_analysis(
         false,
         WINDOW_CLOSE_TIMEOUT,
         &mut sink,
-        |_, _| {},
+        |_, _, _| {},
     )?;
     let report = sink.collector.report(!cancelled);
     tracing::info!(
@@ -742,7 +743,7 @@ fn render_loop(
     // stall の窓が閉じるのを待つ上限 (本番は [`WINDOW_CLOSE_TIMEOUT`])。
     window_close_timeout: std::time::Duration,
     sink: &mut dyn RenderSink,
-    mut on_progress: impl FnMut(u64, u64),
+    mut on_progress: impl FnMut(u64, u64, u64),
 ) -> Result<RenderOutcome> {
     // heap 確保はここで一度だけ (この走査は off-RT)。器は曲が要る分だけ (上限を置かない)。
     let mut scratch: Vec<TrackScratch> = song.tracks.iter().map(|_| TrackScratch::new()).collect();
@@ -1087,7 +1088,7 @@ fn render_loop(
         // `write_end` so the bar reaches 100 % at the song-body end; the
         // tail-silence walk past `write_end` holds it there until the
         // export finalises.
-        on_progress(playhead.min(write_end), write_end);
+        on_progress(playhead.min(write_end), write_end, frames_written);
 
         // Tail-silence detection only kicks in once we're past
         // `write_end` (= the declared song / clip body). The body
@@ -1198,7 +1199,7 @@ pub(crate) mod tests {
                 false,
                 WINDOW_CLOSE_TIMEOUT,
                 &mut sink,
-                |_, _| {},
+                |_, _, _| {},
             )
             .expect("render");
             assert!(!outcome.cancelled);
@@ -1354,7 +1355,7 @@ pub(crate) mod tests {
             false,
             WINDOW_CLOSE_TIMEOUT,
             &mut sink,
-            |_, _| {},
+            |_, _, _| {},
         )
         .expect("render");
         assert!(!outcome.cancelled);
@@ -1427,7 +1428,7 @@ pub(crate) mod tests {
         let scope = RenderScope::PostFx;
         let max = common::process_data::MAX_FRAMES;
         let outcome =
-            run_export(baked_path.clone(), engine, project, isolated, BOUNCE_SR, max, span, scope, WavExportKind::Audio, |_, _| {})
+            run_export(baked_path.clone(), engine, project, isolated, BOUNCE_SR, max, span, scope, WavExportKind::Audio, |_, _, _| {})
                 .expect("bake");
         let mut bounced = song.clone();
         let wav = common::model::BakedWav {
@@ -1798,7 +1799,7 @@ pub(crate) mod tests {
             RenderSpan::RangeCold { start_beat: 0.0, end_beat: 4.0 },
             RenderScope::Mix,
             WavExportKind::Audio,
-            |_, _| {
+            |_, _, _| {
                 buffers += 1;
                 match buffers {
                     1 => engine.worker.store(Some(Arc::clone(&second))),

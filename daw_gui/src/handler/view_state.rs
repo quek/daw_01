@@ -300,6 +300,12 @@ impl AppData {
             }
             g.width = g.width.min(16_384);
             g.height = g.height.min(16_384);
+            // 前の版は、内蔵シンセの画面の位置もここに残していた。
+            if self.is_fm4(device_id) {
+                let pos = Some((g.x as f32, g.y as f32));
+                self.cur.view.plugin_editor_panels.entry(device_id).or_default().pos = pos;
+                continue;
+            }
             self.cur.view.plugin_editor_windows.insert(device_id, g);
         }
         for (device_id, mut p) in v.plugin_editor_panels {

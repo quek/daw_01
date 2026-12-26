@@ -1510,10 +1510,11 @@ impl AppData {
                 self.cur.transport.export_cancel = None;
                 // 自動レンダリングした音声 temp 一式 (WAV + sidecar) を削除。
                 self.remove_export_temp_wav();
+                let note = self.cur.transport.export_note.take().unwrap_or_default();
                 match result {
                     Ok(path) => {
                         self.ui_ephemeral.status_message =
-                            format!("動画の書き出しが完了: {}", path.display());
+                            format!("動画の書き出しが完了: {}{note}", path.display());
                     }
                     Err(e) if e == "export cancelled" => {
                         self.ui_ephemeral.status_message =

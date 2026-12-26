@@ -10,10 +10,14 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use common::audio_bridge::AudioBridgeHandle;
 use common::protocol::{AudioEvent, ProjectKey};
 
 use crate::engine::{EngineShared, ProjectShared};
 use crate::export;
+
+/// 絵を撮りながらの書き出しで、次へ進んでよいかを見に行く間。
+const PACE_POLL: std::time::Duration = std::time::Duration::from_micros(500);
 
 type Out = tokio::sync::mpsc::UnboundedSender<AudioEvent>;
 
@@ -52,9 +56,11 @@ fn take_song(engine_shared: &EngineShared, project: &ProjectShared) -> Option<co
 /// `ExportWav`: kick off the offline render on a dedicated thread so the IPC
 /// receive loop stays responsive. The export thread silences the CPAL callback
 /// via `EngineShared::export_running` while it holds the audio resources.
+#[allow(clippy::too_many_arguments)]
 pub fn export_wav(
     engine_shared: &Arc<EngineShared>,
     project: &Arc<ProjectShared>,
+    bridge: &Arc<AudioBridgeHandle>,
     session_sample_rate: u32,
     out_tx: &Out,
     path: std::path::PathBuf,
@@ -83,6 +89,9 @@ pub fn export_wav(
     let out_tx_clone = out_tx.clone();
     let out_tx_progress = out_tx.clone();
     let sample_rate = session_sample_rate;
+    let engine_shared_pace = Arc::clone(engine_shared);
+    let paced = (kind == common::protocol::WavExportKind::VideoPaced).then(|| Arc::clone(bridge));
+    let slot = project.telemetry_slot;
     // by the time this thread runs, the GUI has stopped
     // playback and reinitialised every plugin (deactivate→activate)
     // for a clean cold start. The export thread waits for the live
@@ -102,7 +111,7 @@ pub fn export_wav(
             // ~4 msgs/s (≈40 over the 10 s tail cap), not a flood.
             let mut last_sent: Option<u64> = None;
             let mut last_at = std::time::Instant::now();
-            let on_progress = move |done: u64, total: u64| {
+            let mut report = move |done: u64, total: u64| {
                 let step = (total / 200).max(1);
                 let crossed = match last_sent {
                     None => true,
@@ -119,6 +128,17 @@ pub fn export_wav(
                         done,
                         total,
                     });
+                }
+            };
+            let on_progress = move |done: u64, total: u64, written: u64| {
+                report(done, total);
+                let Some(bridge) = &paced else { return };
+                let (telemetry, at) = (bridge.project(slot), written as f64 / f64::from(sample_rate));
+                telemetry.set_export_reached(at);
+                // 絵を撮る側が次のコマへ進むまで待つ。
+                while at >= telemetry.export_limit() && !engine_shared_pace.export_cancel.load(Ordering::Acquire) {
+                    std::thread::sleep(PACE_POLL);
+                    report(done, total);
                 }
             };
             // user export range walks cold from the range
@@ -319,7 +339,7 @@ pub fn bounce_clip_fx(
                 common::protocol::WavExportKind::Audio,
                 // Clip-range bounce has no progress overlay (it
                 // completes quickly and replaces the clip in place).
-                |_, _| {},
+                |_, _, _| {},
             );
             // Release the engine reservation on every path.
             engine_shared_release

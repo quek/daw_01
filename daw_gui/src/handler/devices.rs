@@ -109,6 +109,8 @@ impl AppData {
         // The plugin-host process tore the editor window down (user clicked
         // the window's ✕, or the plugin self-closed). Drop our open-state.
         self.cur.pipc.open_plugin_guis.remove(&device_id);
+        self.cur.camera.editors.opened.remove(&device_id);
+        self.cur.camera.editors.closing.remove(&device_id);
         self.hide_device_window(device_id);
         // 窓と一緒にノブも消えたので、掴んだままなら End はもう来ない (Ctrl+Shift+W はキーで閉じられる)。
         self.forget_plugin_window_gestures_of(device_id);
@@ -543,9 +545,16 @@ impl AppData {
         // 交互になるので、**このログが 2 行連続で出れば人が 2 回押した**と確定する
         // (= 自動で開き直っているのではない)。
         tracing::info!(device_id, is_open, "toggle_slot_gui (GUI button)");
-        if is_open && self.editor_in_main(device_id) && !self.device_window_open(device_id) {
-            // カメラのショットが隠している。閉じるのではなく、見せる。
-            self.show_editor_in_main(device_id);
+        // カメラのために開いてあるが、ユーザーは自分の窓で使いたい。
+        let borrowed = self.cur.camera.editors.opened.contains(&device_id) && !self.editor_opens_in_main(device_id);
+        if is_open && self.editor_in_main(device_id) && (borrowed || !self.device_window_open(device_id)) {
+            // ショットが隠している / カメラのために開いてある。閉じるのではなく、見せる。
+            self.cur.camera.editors.opened.remove(&device_id);
+            if self.editor_opens_in_main(device_id) {
+                self.show_editor_in_main(device_id);
+            } else if let Some(open) = self.cur.pipc.open_plugin_guis.get_mut(&device_id) {
+                open.in_main = false;
+            }
             return;
         }
         if is_open {
@@ -553,6 +562,10 @@ impl AppData {
             return;
         }
         self.open_slot_gui(device_id);
+    }
+
+    pub(crate) fn can_open_editor(&self, device_id: u64) -> bool {
+        self.is_live_device(device_id) && self.device_has_editor_window(device_id)
     }
 
     /// `device_id` が自分のエディタ窓を開ける plugin か (`has_embedded_gui` = plugin DB が SSoT)。
@@ -567,6 +580,12 @@ impl AppData {
     /// open の両方から使う。
     #[track_caller]
     pub(crate) fn open_slot_gui(&mut self, device_id: u64) {
+        self.open_editor(device_id, true);
+    }
+
+    /// [`Self::open_slot_gui`]。`shown` が偽なら、窓を出さず、手元の画面にも出さない (カメラのショットが映す)。
+    #[track_caller]
+    pub(crate) fn open_editor(&mut self, device_id: u64, shown: bool) {
         // r.md #65: **呼び出し元を値の中に入れる。** 「開き直った」を見たとき、
         // 呼んだのが `toggle_slot_gui` (= ユーザーが GUI ボタンを押した) なのか
         // `drain_pending_gui_opens` (= plugin load 完了の自動 open) なのかで
@@ -578,7 +597,7 @@ impl AppData {
             "open_slot_gui"
         );
         // r.md #131: 無効トラックの device は host に居ないので窓を開けない (インスペクタは「無効中」を出す)。
-        if !self.is_live_device(device_id) || !self.device_has_editor_window(device_id) {
+        if !self.can_open_editor(device_id) {
             return;
         }
         {
@@ -631,8 +650,14 @@ impl AppData {
                     "プラグインのエディタを出せません (入れ子の compositor が落ちたため。daw_gui を起動し直すと戻ります)".into();
                 return;
             }
-            let in_main = self.editor_opens_in_main(device_id) && self.can_show_editors_in_main();
-            if in_main {
+            let in_main = if shown {
+                self.editor_opens_in_main(device_id) && self.can_show_editors_in_main()
+            } else if crate::handler::device_window::editors_reach_main() {
+                true
+            } else {
+                return;
+            };
+            if in_main && shown {
                 self.show_editor_in_main(device_id);
             }
             let route = self.editor_route(device_id, in_main);
@@ -688,7 +713,8 @@ impl AppData {
     /// エディタをいま出すべき所。見えていないタブでは、本体へ絵を送らせない。
     fn editor_route(&self, device_id: u64, in_main: bool) -> EditorRoute {
         let front = self.tabs.visiting_from.is_none();
-        EditorRoute { window: !in_main, panel: front && self.device_window_open(device_id) }
+        let wanted = self.device_window_open(device_id) || self.cur.camera.editors.wanted.contains(&device_id);
+        EditorRoute { window: !in_main, panel: front && wanted }
     }
 
     /// `cur` のタブで開いているエディタ窓のタイトルと出し先を今の状態から作り直し、最後に送ったものと違う窓にだけ
@@ -697,6 +723,7 @@ impl AppData {
     /// 消すだけで変わる。改名・別トラックへの移動・名前を付けて保存も同じ経路で追従する。
     /// frame 末に全タブ分を回すのは [`Self::sync_all_plugin_editors`]。
     pub fn sync_plugin_editors(&mut self) {
+        self.sync_shot_editors();
         let changed: Vec<(u64, OpenEditor, OpenEditor)> = self
             .cur.pipc.open_plugin_guis
             .iter()

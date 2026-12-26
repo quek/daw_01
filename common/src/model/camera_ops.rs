@@ -233,7 +233,7 @@ impl Shot {
             && l.mixer.left_column.is_none_or(|(_, f)| f.is_finite())
             && l.selection.as_ref().is_none_or(|s| s.start_beats.abs() <= MAX_SONG_BEATS && s.end_beats.abs() <= MAX_SONG_BEATS)
             && l.clip_editor.as_ref().is_none_or(ShotClipEditor::is_sane)
-            && l.device_windows.iter().all(|w| w.x.is_finite() && w.y.is_finite())
+            && l.device_windows.iter().all(|w| [w.x, w.y, w.scale].iter().all(|v| v.is_finite()))
     }
 
     /// `next` へ切り替えても絵が変わらないか (`next` の頭より後ろで、`self` を続けた絵と同じ)。

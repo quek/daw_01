@@ -68,7 +68,8 @@ impl AppData {
         let (wav, range) = (wav.clone(), pending.range_beats);
         self.cur.transport.export_stage = Some(ExportStage::AudioRender { done: 0, total: 0 });
         self.cur.transport.export_progress_at = Some(std::time::Instant::now());
-        self.begin_wav_export(wav, range, WavExportKind::Video);
+        let kind = self.main_render_kind();
+        self.begin_wav_export(wav, range, kind);
         true
     }
 
@@ -456,6 +457,14 @@ impl AppData {
         if self.offline_render_must_wait() {
             return self.defer_render(PendingRender::Video { output_path, range_beats, opts });
         }
+        let capture = if opts.screen { self.begin_editor_capture(range_beats, opts.framerate) } else { Ok(None) };
+        let capture = match capture {
+            Ok(capture) => capture,
+            Err(e) => {
+                self.ui_ephemeral.status_message = format!("画面の書き出しを開始できません: {e}");
+                return;
+            }
+        };
         let temp_wav = std::env::temp_dir()
             .join(format!("daw01_export_audio_{}.wav", std::process::id()));
         let lead = self.visualizer_lead_range(range_beats);
@@ -466,7 +475,9 @@ impl AppData {
             range_beats,
             opts,
             rendering_lead: lead.is_some(),
+            capture,
         });
+        self.open_export_editors();
         self.cur.transport.export_temp_wav = Some(temp_wav.clone());
         // 前に中断した書き出しの残り (直前の音の記録など) を、この書き出しのものと取り違えない。
         self.remove_export_temp_wav();
@@ -482,7 +493,10 @@ impl AppData {
         // sidecar を書く。
         match lead {
             Some(lead) => self.begin_wav_export(lead_wav(&temp_wav), Some(lead), WavExportKind::VideoLead),
-            None => self.begin_wav_export(temp_wav, range_beats, WavExportKind::Video),
+            None => {
+                let kind = self.main_render_kind();
+                self.begin_wav_export(temp_wav, range_beats, kind);
+            }
         }
     }
 
@@ -652,12 +666,21 @@ impl AppData {
     /// (render スレッド) か。
     pub(crate) fn start_video_stage(
         &mut self,
-        pending: crate::state::transport::PendingVideoExport,
+        mut pending: crate::state::transport::PendingVideoExport,
         wav: Option<PathBuf>,
     ) {
         let opts = pending.opts;
+        let reel = match pending.capture.take().map(crate::editor_reel::EditorCapture::finish).transpose() {
+            Ok(reel) => reel,
+            Err(e) => {
+                self.remove_export_temp_wav();
+                self.ui_ephemeral.status_message = format!("動画の書き出しに失敗: {e}");
+                return;
+            }
+        };
+        self.cur.transport.export_note = reel.as_ref().and_then(|r| self.missing_editors_note(r));
         if opts.screen {
-            self.begin_screen_export(pending.path, wav, pending.range_beats, opts);
+            self.begin_screen_export(pending.path, wav, pending.range_beats, opts, reel);
         } else {
             self.action_export_mp4(pending.path, wav, pending.range_beats, Some((opts.resolution, opts.framerate)));
         }

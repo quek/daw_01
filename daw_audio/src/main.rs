@@ -666,6 +666,7 @@ async fn recv_loop(
                 offline_jobs::export_wav(
                     &rl.engine_shared,
                     &ctl.shared,
+                    &rl.bridge,
                     rl.session_sample_rate,
                     &rl.out_tx,
                     path,

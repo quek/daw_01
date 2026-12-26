@@ -11,7 +11,7 @@ use common::model::{
 
 use crate::app_types::{clamp_arrange_header_w, clamp_arrange_row_h, clamp_piano_roll_zoom_x, clamp_piano_roll_zoom_y};
 use crate::event_launcher::{LauncherCellKey, LauncherRow};
-use crate::handler::device_window::DeviceWindow;
+use crate::handler::device_window::{DeviceWindow, clamp_scale};
 use crate::handler::launcher_cells::cell_exists;
 use crate::state::camera::{ScreenLook, ScreenState, SidePanels};
 use crate::state::chord_band::ChordBandView;
@@ -198,11 +198,16 @@ impl AppData {
         let (w, h) = self.ui_ephemeral.screen_size;
         let screen = daw_ui_renderer::Rect { x: 0.0, y: 0.0, w, h };
         let frac = |v: f32, room: f32| if room > 0.0 { v / room } else { 0.0 };
-        self.shown_device_windows()
+        // 自分の窓に出しているエディタも、ショットでは本体の中に映す (カメラが画面を持っている間は、映っているものだけ)。
+        let apart = self.cur.view_base.is_none().then(|| self.editors_in_own_windows()).into_iter().flatten();
+        // 開いたばかりで絵がまだ来ていないものも入れる。
+        let inside = self.cur.view.look.device_windows.iter().copied().filter(|w| self.is_live_device(w.device_id));
+        inside
+            .chain(apart)
             .map(|win| {
                 let r = device_windows::window_rect(self, win, screen);
                 let room = self.device_window_room(win);
-                ShotDeviceWindow { device_id: win.device_id, x: frac(r.x, room.0), y: frac(r.y, room.1) }
+                ShotDeviceWindow { device_id: win.device_id, x: frac(r.x, room.0), y: frac(r.y, room.1), scale: win.scale }
             })
             .collect()
     }
@@ -225,7 +230,8 @@ impl AppData {
         let zoom = self.clamp_arrange_zoom((f64::from(lanes_w) / look.visible_beats) as f32);
         let beside_w = look.inspector_w;
         let window = |(cascade, w): (usize, &ShotDeviceWindow)| {
-            let mut window = DeviceWindow { device_id: w.device_id, cascade, beside_w, pos: None, scale: 1.0 };
+            let scale = clamp_scale(w.scale);
+            let mut window = DeviceWindow { device_id: w.device_id, cascade, beside_w, pos: None, scale };
             let room = self.device_window_room(window);
             window.pos = Some((w.x * room.0, w.y * room.1));
             window

@@ -12,11 +12,12 @@
 //! [`UiHost`] は窓のものと別に持つ (widget の状態を窓と混ぜない)。書き出し中の窓には、いま書いた
 //! フレームの縮小と進捗の modal だけを描く ([`ScreenExport::draw_window`])。
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use common::model::Song;
-use common::protocol::ProjectKey;
+use common::protocol::{DeviceAddr, ProjectKey};
 use daw_ui_core::{FrameInput, UiHost};
 use daw_ui_platform::{PhysicalSize, WindowBackend, WinitWindow};
 use daw_ui_renderer::{Primitive, Rect, RectCommand, Renderer, Scene, TextureHandle, TexturedQuad};
@@ -25,6 +26,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 
 use super::Runner;
 use crate::app::{AppData, AppEvent};
+use crate::editor_reel::ReelPlayer;
 use crate::export_layers::{ReadyImages, VideoLayers};
 use crate::video_compositor::VideoCompositor;
 use crate::render_video::EncoderWorker;
@@ -42,6 +44,10 @@ pub(super) struct ScreenExport {
     scene: Scene,
     video_scene: Scene,
     layers: VideoLayers,
+    /// 映るプラグインエディタの絵。
+    editors: ReelPlayer,
+    /// ショットを当てたときの、その絵の大きさ (位置が大きさに依る)。
+    editor_sizes: BTreeMap<DeviceAddr, (u32, u32)>,
     encoder: Option<EncoderWorker>,
     song: Song,
     project_dir: Option<PathBuf>,
@@ -107,6 +113,8 @@ impl ScreenExport {
             scene: Scene::new(),
             video_scene: Scene::new(),
             layers,
+            editors: ReelPlayer::new(req.reel),
+            editor_sizes: BTreeMap::new(),
             encoder: Some(encoder),
             song,
             project_dir,
@@ -133,10 +141,13 @@ impl ScreenExport {
         // 再生中のように見せる: 再生位置を置き、追従スクロールを効かせる (`follow_playhead` は再生中だけ動く)。
         app.cur.transport.playhead_beat = Some(beat);
         app.cur.transport.is_playing = true;
+        // 画面に出している絵ではなく、音と一緒に撮った絵を映す。
+        app.ui_ephemeral.editor_panels = self.editors.at(self.next_frame, renderer)?;
         let id = self.song.camera.shot_at(beat).map(|s| s.id);
-        if self.shot != Some(id) {
+        let sizes = app.ui_ephemeral.editor_panels.iter().map(|(d, p)| (*d, p.picture.size)).collect();
+        if self.shot != Some(id) || self.editor_sizes != sizes {
             self.settle(app, renderer, beat);
-            self.shot = Some(id);
+            (self.shot, self.editor_sizes) = (Some(id), sizes);
         }
         self.place(app, beat);
         self.build_ui(app, renderer);
@@ -214,11 +225,15 @@ impl ScreenExport {
             }
         });
         self.layers.release(renderer);
+        self.editors.release(renderer);
         let Some(encoder) = self.encoder.take() else { return };
         let (project, output, wav) = (self.project, self.output, self.audio_wav);
         let proxy = app.ipc.event_proxy.clone();
         let frames = self.total_frames;
+        let editors = self.editors;
         std::thread::spawn(move || {
+            // 撮った絵の一時フォルダを消すのは、枚数しだいで長くかかる。
+            drop(editors);
             let result = match result {
                 Ok(()) => encoder.finish(wav.as_deref()).map(|()| output),
                 Err(e) => {

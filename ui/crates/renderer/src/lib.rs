@@ -35,4 +35,4 @@ pub use offscreen::*;
 pub use pipelines::glyph::DEFAULT_FONT_FAMILY;
 pub use scene::*;
 #[cfg(target_os = "linux")]
-pub use window_texture::{WINDOW_TEXTURE_FORMAT, WindowPainter, WindowTexture};
+pub use window_texture::{WINDOW_TEXTURE_FORMAT, WindowPainter, WindowPixels, WindowTexture};

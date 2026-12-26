@@ -3,7 +3,7 @@
 //!
 //! 描くのは `view::device_windows`。値は Song のレーンが持ち、ここにあるのは「見方の都合」だけ (`*` は付かない)。
 
-use common::model::{AutomationTarget, EditorWindowGeometry};
+use common::model::AutomationTarget;
 use common::protocol::{PluginParamInfo, plugin_param_flags};
 
 use crate::state::AppData;
@@ -28,6 +28,19 @@ pub(crate) const SCALE_RANGE: (f32, f32) = (0.25, 4.0);
 #[must_use]
 pub(crate) fn clamp_scale(scale: f32) -> f32 {
     scale.clamp(SCALE_RANGE.0, SCALE_RANGE.1)
+}
+
+/// 既定の位置をずらす段のうち、空いている一番小さいもの。
+fn free_cascade(windows: &[DeviceWindow]) -> usize {
+    (0..).find(|n| windows.iter().all(|w| w.cascade != *n)).unwrap_or(0)
+}
+
+/// 本体の中へ絵を送る口が繋がっているか。
+pub(crate) fn editors_reach_main() -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::editor_link::connected();
+    #[cfg(not(target_os = "linux"))]
+    false
 }
 
 impl AppData {
@@ -70,7 +83,7 @@ impl AppData {
         if !self.device_window_open(device_id) {
             self.show_device_window(device_id);
         } else if self.cur.pipc.open_plugin_guis.contains_key(&device_id) && self.editor_in_main(device_id) {
-            self.toggle_slot_gui(device_id);
+            self.send_plugin(common::protocol::PluginCommand::CloseSlotGui { device: self.dev(device_id) });
         } else {
             self.hide_device_window(device_id);
         }
@@ -97,6 +110,7 @@ impl AppData {
     /// 「閉じる」として扱われる。
     pub(crate) fn forget_open_editors(&mut self) {
         let open = std::mem::take(&mut self.cur.pipc.open_plugin_guis);
+        self.cur.camera.editors = Default::default();
         let key = self.pk();
         self.ui_ephemeral.editor_input.focus_on_open.take_if(|d| d.project == key && open.contains_key(&d.device_id));
         self.edit_look_everywhere(|look| look.device_windows.retain(|w| !open.contains_key(&w.device_id)));
@@ -110,20 +124,43 @@ impl AppData {
 
     /// 一番上に出す。
     pub(crate) fn show_device_window(&mut self, device_id: u64) {
-        let beside_w = crate::view::track_inspector::panel_width(self);
-        let view = &self.cur.view;
-        let (pos, scale) = if self.is_fm4(device_id) {
-            // 内蔵シンセの位置は、外部プラグインの窓と同じ置き場でプロジェクトに残る。
-            (view.plugin_editor_windows.get(&device_id).map(|g| (g.x as f32, g.y as f32)), 1.0)
-        } else {
-            let place = view.plugin_editor_panels.get(&device_id).copied().unwrap_or_default();
-            (place.pos, place.scale.unwrap_or(1.0))
-        };
+        let window = self.placed_device_window(device_id);
         self.edit_device_windows(device_id, |windows| {
             windows.retain(|w| w.device_id != device_id);
-            let cascade = (0..).find(|n| windows.iter().all(|w| w.cascade != *n)).unwrap_or(0);
-            windows.push(DeviceWindow { device_id, cascade, beside_w, pos, scale });
+            windows.push(DeviceWindow { cascade: free_cascade(windows), ..window });
         });
+    }
+
+    /// 前に置いた所に出す画面。
+    fn placed_device_window(&self, device_id: u64) -> DeviceWindow {
+        let view = &self.cur.view;
+        let place = view.plugin_editor_panels.get(&device_id).copied().unwrap_or_default();
+        DeviceWindow {
+            device_id,
+            cascade: 0,
+            beside_w: crate::view::track_inspector::panel_width(self),
+            pos: place.pos,
+            scale: place.scale.unwrap_or(1.0),
+        }
+    }
+
+    /// 自分の窓だけに出しているエディタを、本体の中に映すときの画面。
+    pub(crate) fn editors_in_own_windows(&self) -> Vec<DeviceWindow> {
+        let mut out: Vec<_> = self
+            .cur
+            .pipc
+            .open_plugin_guis
+            .iter()
+            .filter(|(id, open)| !open.in_main && !self.device_window_open(**id))
+            .map(|(id, _)| self.placed_device_window(*id))
+            .collect();
+        out.sort_unstable_by_key(|w| w.device_id);
+        let mut shown = self.cur.view.look.device_windows.clone();
+        for w in &mut out {
+            w.cascade = free_cascade(&shown);
+            shown.push(*w);
+        }
+        out
     }
 
     /// 開いているエディタを操作する所が本体の中か (開いていなければ、次に開く所)。
@@ -134,24 +171,26 @@ impl AppData {
 
     /// 本体の中に絵を出せるか。出せなければ、そう知らせる (別の窓を使う)。
     pub(crate) fn can_show_editors_in_main(&mut self) -> bool {
-        #[cfg(target_os = "linux")]
-        let ok = crate::editor_link::connected();
-        #[cfg(not(target_os = "linux"))]
-        let ok = false;
+        let ok = editors_reach_main();
         if !ok {
             self.ui_ephemeral.status_message = "エディタを本体の中に出せないので、別の窓に出します".into();
         }
         ok
     }
 
-    /// 本体の中に出そうとしたエディタの絵を、GPU に取り込めなかった。別の窓へ戻す。
+    /// 本体の中に出そうとしたエディタの絵を、GPU に取り込めなかった。別の窓へ戻す (カメラのために開いたものは閉じる)。
     pub(crate) fn editor_cannot_show_in_main(&mut self, device: common::protocol::DeviceAddr) {
         self.with_project(device.project, |app| {
+            if app.cur.camera.editors.opened.contains(&device.device_id) {
+                app.ui_ephemeral.status_message = "この GPU では、エディタをカメラの画面に映せません".into();
+                app.close_shot_editor(device.device_id);
+                return;
+            }
+            app.ui_ephemeral.status_message = "この GPU ではエディタを本体の中に出せないので、別の窓に出します".into();
             let Some(open) = app.cur.pipc.open_plugin_guis.get_mut(&device.device_id) else { return };
             open.in_main = false;
             app.hide_device_window(device.device_id);
         });
-        self.ui_ephemeral.status_message = "この GPU ではエディタを本体の中に出せないので、別の窓に出します".into();
     }
 
     /// エディタを次に本体の中で開くか (device ごとの選択、無ければ設定の既定)。
@@ -205,13 +244,7 @@ impl AppData {
         if self.cur.view_base.is_some() {
             return;
         }
-        if self.is_fm4(device_id) {
-            let geometry =
-                EditorWindowGeometry { x: rect.x as i32, y: rect.y as i32, width: rect.w as u32, height: rect.h as u32 };
-            self.cur.view.plugin_editor_windows.insert(device_id, geometry);
-        } else {
-            self.cur.view.plugin_editor_panels.entry(device_id).or_default().pos = pos;
-        }
+        self.cur.view.plugin_editor_panels.entry(device_id).or_default().pos = pos;
     }
 
     /// 本体の中のエディタの絵の倍率を変える (左上は動かさない)。

@@ -7,6 +7,9 @@
 //! UI のスレッドとは別のスレッドで使う。submit は queue の順に並ぶので、UI が `out` を読む途中で中身が変わることは
 //! ない。
 
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
 use crate::dmabuf::DmabufImage;
 
 const RAW: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
@@ -22,12 +25,29 @@ pub struct WindowTexture {
     /// 縮めて貼るときに使う、半分ずつの絵 (書き先と、1 つ大きい絵)。
     halves: Vec<(wgpu::TextureView, wgpu::BindGroup)>,
     size: (u32, u32),
+    /// 最後に写した絵のアルファが不定か。
+    /// 絵とずれないよう、写す命令と読む命令は、これを握ったまま出す。
+    opaque: Mutex<bool>,
+}
+
+/// [`WindowTexture`] の、来たままの値 (行は詰めてある)。[`WindowPainter::upload`] で同じ絵に戻る。
+pub struct WindowPixels {
+    pub size: (u32, u32),
+    pub opaque: bool,
+    pub bgra: Vec<u8>,
 }
 
 /// 1/4 まで縮めても細い線や文字がちらつかない段数。
 const LEVELS: u32 = 3;
 
+/// 絵を読み戻すのを待つ上限。
+const READ_LIMIT: Duration = Duration::from_secs(5);
+
 impl WindowTexture {
+    fn kind(&self) -> MutexGuard<'_, bool> {
+        self.opaque.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     #[must_use]
     pub fn size(&self) -> (u32, u32) {
         self.size
@@ -126,7 +146,8 @@ impl WindowPainter {
             })
         };
         // `RENDER_ATTACHMENT` は [`Self::copy`] が最初に塗るため。
-        let raw = make("window raw", RAW, wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT, &[], 1);
+        let raw_usage = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let raw = make("window raw", RAW, raw_usage, &[], 1);
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
         let out = make("window", WINDOW_TEXTURE_FORMAT, usage, &[RAW], levels);
         let level = |base_mip_level, format| {
@@ -153,7 +174,7 @@ impl WindowPainter {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         drop(clear_pass(&mut encoder, &raw_view));
         self.queue.submit([encoder.finish()]);
-        Some(WindowTexture { raw, out, target, bind_group, halves, size: (width, height) })
+        Some(WindowTexture { raw, out, target, bind_group, halves, size: (width, height), opaque: Mutex::new(false) })
     }
 
     /// CPU の絵を写す。`rows` は `stride` byte ごとの行。足りなければ何もしない。
@@ -163,6 +184,8 @@ impl WindowPainter {
         if stride < width * 4 || (rows.len() as u64) < need {
             return;
         }
+        let mut kind = to.kind();
+        *kind = opaque;
         self.queue.write_texture(
             to.raw.as_image_copy(),
             rows,
@@ -172,6 +195,18 @@ impl WindowPainter {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         self.record(&mut encoder, to, opaque);
         self.queue.submit([encoder.finish()]);
+    }
+
+    /// 最後に写した絵を読む (GPU が読み終えるまで待つ)。
+    ///
+    /// # Errors
+    /// GPU 消失や map の失敗。
+    pub fn read(&self, from: &WindowTexture) -> Result<WindowPixels, crate::RenderError> {
+        let kind = from.kind();
+        let (opaque, reading) = (*kind, crate::device::Readback::start(&self.device, &self.queue, &from.raw));
+        drop(kind);
+        let bgra = reading.wait_aside(&self.device, READ_LIMIT)?;
+        Ok(WindowPixels { size: from.size, opaque, bgra })
     }
 
     /// 取り込んだ絵を写す。GPU が `from` を読み終えたら `done` を呼ぶ (`device.poll` / 次の submit の中で呼ばれる)。
@@ -195,7 +230,10 @@ impl WindowPainter {
         from.record_copy(&mut copy, &to.raw);
         let mut after = new();
         self.record(&mut after, to, opaque);
+        let mut kind = to.kind();
+        *kind = opaque;
         self.queue.submit([before.finish(), copy.finish(), after.finish()]);
+        drop(kind);
         self.queue.on_submitted_work_done(done);
     }
 

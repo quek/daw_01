@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use common::protocol::{DeviceAddr, ProjectKey};
 use editor_wire::{Ask, BufferKind, CLIPBOARD_MAX, Link, Listener, ToGui, ToShell};
 use daw_ui_renderer::dmabuf::{DmabufImage, DmabufPlane, importable_modifiers};
-use daw_ui_renderer::{WindowPainter, WindowTexture, wgpu};
+use daw_ui_renderer::{WindowPainter, WindowPixels, WindowTexture, wgpu};
 
 /// GPU が写し終えるのを見に行く間。
 const GPU_POLL: Duration = Duration::from_millis(1);
@@ -41,6 +41,8 @@ pub struct EditorWindow {
     pub order: u64,
     /// 最新の絵 (まだ来ていなければ `None`)。大きさが変わると別のものになる。
     pub picture: Option<Arc<WindowTexture>>,
+    /// いまの絵の番号 (窓を開き直しても、前の番号には戻らない)。
+    pub serial: u64,
 }
 
 /// 絵を写す先の GPU。作り直されるたびに別のものになる。
@@ -74,6 +76,8 @@ struct State {
     undrawn: BTreeMap<u32, Instant>,
     /// 窓が出た順の番号。
     mapped: u64,
+    /// 届いた絵の数。
+    pictures: u64,
     requests: Vec<Request>,
     /// プラグインの側から最後にコピーされた文字列 (同じものを送り返すと、X の所有者を奪う)。
     copied: Option<String>,
@@ -202,6 +206,36 @@ pub fn take_frame() -> BTreeMap<u32, EditorWindow> {
     let Some(s) = shared() else { return BTreeMap::new() };
     s.woken.store(false, Ordering::Release);
     s.lock().windows.clone()
+}
+
+/// `device` のエディタの最新の絵と、その番号 (絵が変わると変わる)。
+#[must_use]
+pub fn picture_of(device: DeviceAddr) -> Option<(u64, Arc<WindowTexture>)> {
+    let st = shared()?.lock();
+    let w = st.windows.values().find(|w| w.device == device && w.parent.is_none())?;
+    Some((w.serial, w.picture.clone()?))
+}
+
+fn gpu() -> Option<Arc<Gpu>> {
+    shared()?.lock().gpu.clone()
+}
+
+/// 絵を読み戻す (GPU が読み終えるまで待つので、UI のスレッドでは呼ばない)。
+pub fn read(picture: &WindowTexture) -> Result<WindowPixels, String> {
+    gpu().ok_or("GPU がありません")?.painter().read(picture).map_err(|e| e.to_string())
+}
+
+/// 絵の入れ物を作る。
+#[must_use]
+pub fn new_picture(size: (u32, u32)) -> Option<WindowTexture> {
+    gpu()?.painter().texture(size.0, size.1)
+}
+
+/// [`read`] で読んだ絵を入れる。
+pub fn write(picture: &WindowTexture, pixels: &WindowPixels) {
+    if let Some(gpu) = gpu() {
+        gpu.painter().upload(picture, &pixels.bgra, pixels.size.0 * 4, pixels.opaque);
+    }
 }
 
 /// wl-shell が頼んできた、カーソル・ロック・クリップボードの仕事を取り出す。
@@ -445,7 +479,7 @@ impl<'a> Receiver<'a> {
                 st.mapped += 1;
                 let order = st.mapped;
                 // もう出ている窓なら、位置が変わっただけ。
-                let w = st.windows.entry(xid).or_insert(EditorWindow { device, parent, at, order, picture: None });
+                let w = st.windows.entry(xid).or_insert(EditorWindow { device, parent, at, order, picture: None, serial: 0 });
                 (w.device, w.parent, w.at) = (device, parent, at);
                 drop(st);
                 self.shared.wake();
@@ -567,8 +601,11 @@ impl<'a> Receiver<'a> {
         if !st.gpu.as_ref().is_some_and(|now| Arc::ptr_eq(now, &gpu)) {
             return;
         }
+        st.pictures += 1;
+        let serial = st.pictures;
         if let Some(w) = st.windows.get_mut(&xid) {
             w.picture = Some(picture);
+            w.serial = serial;
             st.undrawn.entry(xid).or_insert(arrived);
             st.stats.commits += 1;
         }

@@ -35,7 +35,13 @@ pub fn window_size(app: &AppData, w: DeviceWindow) -> (f32, f32) {
             let (ew, eh) = e.picture.size;
             ((ew as f32 * w.scale).round(), TITLE_H + (eh as f32 * w.scale).round())
         }
-        None => (LARGE_W, TITLE_H + LARGE_H),
+        None if app.is_fm4(w.device_id) => (LARGE_W, TITLE_H + LARGE_H),
+        // 絵がまだ来ていない: 自分の窓の大きさ。
+        None => {
+            let g = app.cur.view.plugin_editor_windows.get(&w.device_id);
+            let (ew, eh) = g.map_or((LARGE_W, LARGE_H), |g| (g.width as f32, g.height as f32));
+            ((ew * w.scale).round(), TITLE_H + (eh * w.scale).round())
+        }
     }
 }
 

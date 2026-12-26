@@ -149,6 +149,9 @@ pub enum WavExportKind {
     Audio,
     /// 動画書き出しの音声。
     Video,
+    /// 動画書き出しの音声を、daw_gui がプラグインのエディタの絵を撮りながら少しずつ進めさせる
+    /// ([`crate::audio_bridge::ProjectTelemetry::export_limit`])。
+    VideoPaced,
     /// 動画書き出しの範囲の**直前**。可視化に渡す音を録るだけなので、余韻は描かない。
     VideoLead,
 }

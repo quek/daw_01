@@ -98,6 +98,11 @@ pub struct ProjectTelemetry {
     /// GUI が preroll ミラーの 0 を見て自前で導出すると、`StartRecording` 送信直後に
     /// 届いた stale な Tick (まだ preroll が立つ前の 0) で count-in を丸ごと飛ばす。
     pub recording_live: AtomicU32,
+    /// 絵を撮りながらの書き出し (`WavExportKind::VideoPaced`) で、WAV の頭からここ (秒、`f64::to_bits`) まで描いてよい。
+    /// 書くのは daw_gui。
+    pub export_limit: AtomicU64,
+    /// 同じ書き出しで、WAV の頭からここ (秒、`f64::to_bits`) まで描き終えた。書くのは daw_audio。
+    pub export_reached: AtomicU64,
 }
 
 /// Shared memory telemetry plane: `MAX_PROJECTS` 個の [`ProjectTelemetry`]。
@@ -159,6 +164,30 @@ impl ProjectTelemetry {
         self.preroll_remaining_samples.store(0, Ordering::Release);
         self.playing.store(0, Ordering::Release);
         self.recording_live.store(0, Ordering::Release);
+    }
+
+    /// daw_gui: 絵を撮りながらの書き出しを始める前に呼ぶ (許すまで先へ進ませない)。
+    pub fn arm_export(&self) {
+        self.export_limit.store(0.0_f64.to_bits(), Ordering::Release);
+        self.export_reached.store((-1.0_f64).to_bits(), Ordering::Release);
+    }
+
+    pub fn set_export_limit(&self, secs: f64) {
+        self.export_limit.store(secs.to_bits(), Ordering::Release);
+    }
+
+    #[must_use]
+    pub fn export_limit(&self) -> f64 {
+        f64::from_bits(self.export_limit.load(Ordering::Acquire))
+    }
+
+    pub fn set_export_reached(&self, secs: f64) {
+        self.export_reached.store(secs.to_bits(), Ordering::Release);
+    }
+
+    #[must_use]
+    pub fn export_reached(&self) -> f64 {
+        f64::from_bits(self.export_reached.load(Ordering::Acquire))
     }
 
     pub fn set_playhead_samples(&self, n: u64) {

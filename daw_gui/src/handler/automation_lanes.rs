@@ -1000,6 +1000,7 @@ impl AppData {
                 // 破棄して GUI の恒久ロックを防ぐ。 hang watchdog (`abort_state_roundtrip`)
                 // と同じ脱出処理に一本化する。
                 self.for_each_tab(AppData::abort_state_roundtrip);
+                export_aborted |= self.any_tab_mut(AppData::abort_capture_on_host_loss);
                 tracing::warn!("daw_plugin_host child disconnected");
             }
         }

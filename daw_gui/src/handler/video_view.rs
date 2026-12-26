@@ -81,6 +81,7 @@ impl AppData {
         audio_wav: Option<std::path::PathBuf>,
         range_beats: Option<(f64, f64)>,
         opts: crate::state::transport::VideoExportOpts,
+        reel: Option<crate::editor_reel::EditorReel>,
     ) {
         if self.cur.transport.export_stage.is_some() {
             self.ui_ephemeral.status_message = "動画の書き出しを実行中です".into();
@@ -95,6 +96,7 @@ impl AppData {
             audio_wav,
             range_beats,
             opts,
+            reel,
         });
     }
 }

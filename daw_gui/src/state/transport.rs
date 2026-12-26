@@ -74,7 +74,7 @@ pub struct VideoExportOpts {
 /// DAW の画面ごとの書き出し (`docs/plan_daw_screen_mv.md` P3) の要求。音声の前段が終わったら
 /// [`crate::app::AppData::begin_screen_export`] が置き、runner (`view::runner::screen_export`) が拾って回す
 /// (UI を描くのは窓の renderer なので、AppData の handler からは始められない)。
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct ScreenExportRequest {
     pub project: common::protocol::ProjectKey,
     pub path: std::path::PathBuf,
@@ -82,11 +82,13 @@ pub struct ScreenExportRequest {
     pub audio_wav: Option<std::path::PathBuf>,
     pub range_beats: Option<(f64, f64)>,
     pub opts: VideoExportOpts,
+    /// 映るプラグインエディタの絵。
+    pub reel: Option<crate::editor_reel::EditorReel>,
 }
 
 /// 1 ステップ video export の後段 ([`TransportState::pending_video_export`])。音声 render と
 /// 同時に立ち、`ExportWavComplete` でまとめて取り出す。
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct PendingVideoExport {
     /// mp4 の出力先。
     pub path: std::path::PathBuf,
@@ -96,6 +98,8 @@ pub struct PendingVideoExport {
     pub opts: VideoExportOpts,
     /// いま走っているのは範囲の**直前**の書き出し (可視化に渡す音を録るためだけ)。終わったら範囲の本番へ進む。
     pub rendering_lead: bool,
+    /// 画面に映るエディタの絵を撮っている間。
+    pub capture: Option<crate::editor_reel::EditorCapture>,
 }
 
 /// r.md #129 (§11.1): GR を出す内蔵 device の GR 表示値 (**正の減衰量 dB**)。
@@ -281,6 +285,8 @@ pub struct TransportState {
     pub pending_video_export: Option<PendingVideoExport>,
     /// 画面ごとの書き出しの要求 (runner が拾うまで)。
     pub screen_export_request: Option<ScreenExportRequest>,
+    /// 書き出しの完了の知らせに足す文。
+    pub export_note: Option<String>,
     /// 自動レンダリングした音声 temp WAV。video export 完了後に削除する。
     pub export_temp_wav: Option<std::path::PathBuf>,
     /// a WAV export request held while the plugin host reinitialises
@@ -324,6 +330,7 @@ impl TransportState {
             export_cancel: None,
             pending_video_export: None,
             screen_export_request: None,
+            export_note: None,
             export_temp_wav: None,
             pending_export: None,
             export_cancel_requested: false,
