@@ -72,6 +72,8 @@ impl std::fmt::Display for ClaimError {
     }
 }
 
+impl std::error::Error for ClaimError {}
+
 impl From<io::Error> for ClaimError {
     fn from(e: io::Error) -> Self {
         Self::Io(e)

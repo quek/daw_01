@@ -136,7 +136,9 @@ fn copy_one(dest: &MediaDest, path: &Path, project_dir: Option<&Path>) -> Result
 pub fn load(root: &Path, id: DocId) -> Result<(Song, PathBuf)> {
     read_meta(root, id)?;
     let dir = root.join(id.to_string());
-    Ok((common::project::load_project(dir.join(PROJECT_FILE))?.song, dir))
+    let file = dir.join(PROJECT_FILE);
+    let loaded = common::project::load_project(&file).with_context(|| file.display().to_string())?;
+    Ok((loaded.song, dir))
 }
 
 pub fn rename(root: &Path, id: DocId, name: &str) -> Result<()> {

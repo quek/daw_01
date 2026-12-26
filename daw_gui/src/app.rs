@@ -257,6 +257,7 @@ impl AppData {
                 pending_shortcut_injections: Vec::new(),
                 export_range_picker: None,
                 recovery_candidates,
+                recovery_failures: std::collections::HashMap::new(),
                 show_recovery_modal,
                 dirty_guard: None,
                 guard_after_save: None,

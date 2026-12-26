@@ -631,7 +631,7 @@ impl AppData {
             Ok(loaded) => Some(loaded),
             Err(e) => {
                 tracing::error!(error = ?e, path = %path.display(), "failed to load project");
-                self.ui_ephemeral.status_message = format!("Open 失敗: {e:#}");
+                self.ui_ephemeral.status_message = format!("Open 失敗: {}: {e:#}", path.display());
                 self.forget_recent_if_missing(path);
                 None
             }

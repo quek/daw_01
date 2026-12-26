@@ -64,12 +64,34 @@ impl AppData {
 
     /// autosave (sidecar / recovery file) を消す唯一の口。書きかけの autosave が後から書き戻さないよう
     /// [`crate::autosave_writer::AutosaveWriter::remove`] を通す。`what` はログの文言。
+    /// 失敗はログだけ。ユーザーに見せるなら [`Self::try_remove_autosave_file`]。
     pub(crate) fn remove_autosave_file(path: &Path, what: &str) {
-        match crate::autosave_writer::writer().remove(path) {
-            Ok(true) => tracing::info!(path = %path.display(), "removed {what}"),
-            Ok(false) => {}
-            Err(e) => tracing::warn!(error = ?e, path = %path.display(), "failed to remove {what}"),
+        if let Err(e) = Self::try_remove_autosave_file(path, what) {
+            tracing::warn!(error = ?e, path = %path.display(), "failed to remove {what}");
         }
+    }
+
+    fn try_remove_autosave_file(path: &Path, what: &str) -> std::io::Result<()> {
+        if crate::autosave_writer::writer().remove(path)? {
+            tracing::info!(path = %path.display(), "removed {what}");
+        }
+        Ok(())
+    }
+
+    /// 復元候補を一覧から外す唯一の口。残りが無ければ modal も閉じる。
+    fn forget_recovery_candidate(&mut self, path: &Path) {
+        self.ui_ephemeral.recovery_failures.remove(path);
+        self.ui_ephemeral.recovery_candidates.retain(|c| c != path);
+        if self.ui_ephemeral.recovery_candidates.is_empty() {
+            self.ui_ephemeral.show_recovery_modal = false;
+        }
+    }
+
+    /// 候補の復元 / 破棄 (`verb`) に失敗した: 候補は残し、理由を modal の行と status に出す。
+    fn report_recovery_failure(&mut self, path: PathBuf, verb: &str, error: &anyhow::Error) {
+        tracing::error!(path = %path.display(), error = %format!("{error:#}"), "recovery failed: {verb}");
+        self.ui_ephemeral.status_message = format!("{verb}失敗: {}: {error:#}", path.display());
+        self.ui_ephemeral.recovery_failures.insert(path, format!("{verb}できません: {error:#}"));
     }
 
     /// 手動保存成功後に、 この project に紐づく autosave を削除する。
@@ -91,10 +113,7 @@ impl AppData {
         }
         for p in stale {
             Self::remove_autosave_file(&p, "stale autosave after save");
-            self.ui_ephemeral.recovery_candidates.retain(|c| c != &p);
-        }
-        if self.ui_ephemeral.recovery_candidates.is_empty() {
-            self.ui_ephemeral.show_recovery_modal = false;
+            self.forget_recovery_candidate(&p);
         }
         // 次の autosave までの 60s タイマーを reset (= save 直後に即書き戻さない)。
         self.cur.song_doc.last_autosave = std::time::Instant::now();
@@ -118,7 +137,7 @@ impl AppData {
         }
         for p in stale {
             Self::remove_autosave_file(&p, "autosave of discarded project");
-            self.ui_ephemeral.recovery_candidates.retain(|c| c != &p);
+            self.forget_recovery_candidate(&p);
         }
     }
 
@@ -142,78 +161,70 @@ impl AppData {
     /// 形でも autosave ファイルは消さない — 復元した中身は保存先にまだ書かれていないので、
     /// 保存 / 破棄 / 閉じるまではそれが唯一の控え (復元直後に落ちてもまた復元できる)。 同じ理由で
     /// 復元した文書は未保存 (`*`) にする — clean にすると確認なしで閉じられ、 控えごと消える。
+    ///
+    /// 候補が残っている間は modal を出したままにする (別のタブへ復元すると、タブの切り替えが畳む)。
     pub(crate) fn restore_recovery(&mut self, autosave_path: PathBuf) {
-        let loaded = match common::project::load_project(&autosave_path) {
-            Ok(loaded) => loaded,
-            Err(e) => {
-                tracing::error!(
-                    path = %autosave_path.display(),
-                    error = %format!("{e:#}"),
-                    "failed to load recovery file"
-                );
-                self.ui_ephemeral.status_message = format!("復元失敗: {}: {e:#}", autosave_path.display());
-                return;
-            }
-        };
-        let restore_to = common::recovery::original_file_for_sidecar(&autosave_path);
-        // 置き場を引き継げるか (別の daw_gui が先に復元していないか) を、何かを壊す前に確かめる。
-        let Ok(adopted) = self.adopt_recovery_place(&autosave_path, restore_to.is_none()) else {
-            return;
-        };
-        // `docs/plan_project_tabs.md` §5.4: Open と同じ規則 — **同じファイルを 2 つのタブで
-        // 開かない** (開くと互いに上書きし合う)。sidecar の復元先は元の .daw なので、
-        // それを開いているタブがあればそこへ復元する。
-        if let Some(key) = restore_to.as_deref().and_then(|p| self.tab_with_path(p)) {
-            self.switch_tab(key);
-        } else if !self.cur_tab_is_pristine() && self.new_tab().is_none() {
-            // pristine な Untitled ならそこへ、そうでなければ新しいタブへ。
+        if let Err(e) = self.try_restore_recovery(&autosave_path) {
+            self.report_recovery_failure(autosave_path, "復元", &e);
             return;
         }
-        // 開くのと同じ据え方 (旧 plugin 実体・editor 窓・GUI cache の破棄、表示状態の復元、読み込めなかったものの
-        // 一覧)。復元した中身は未保存なので `*` を付ける。
-        self.install_song(loaded, restore_to, adopted, true);
-        self.ui_ephemeral.recovery_candidates.retain(|p| p != &autosave_path);
-        if self.ui_ephemeral.recovery_candidates.is_empty() {
-            self.ui_ephemeral.show_recovery_modal = false;
-        }
+        self.ui_ephemeral.show_recovery_modal = true;
+        self.forget_recovery_candidate(&autosave_path);
         tracing::info!(
             recovered_to = ?self.cur.song_doc.file_path,
             "recovery restored"
         );
     }
 
+    fn try_restore_recovery(&mut self, autosave_path: &Path) -> anyhow::Result<()> {
+        let loaded = common::project::load_project(autosave_path)?;
+        let restore_to = common::recovery::original_file_for_sidecar(autosave_path);
+        // 置き場を引き継げるか (別の daw_gui が先に復元していないか) を、何かを壊す前に確かめる。
+        let adopted = self.adopt_recovery_place(autosave_path, restore_to.is_none())?;
+        // `docs/plan_project_tabs.md` §5.4: Open と同じ規則 — **同じファイルを 2 つのタブで
+        // 開かない** (開くと互いに上書きし合う)。sidecar の復元先は元の .daw なので、
+        // それを開いているタブがあればそこへ復元する。
+        if let Some(key) = restore_to.as_deref().and_then(|p| self.tab_with_path(p)) {
+            self.switch_tab(key);
+        } else if !self.cur_tab_is_pristine() && self.new_tab().is_none() {
+            // pristine な Untitled ならそこへ、そうでなければ新しいタブへ。開けない理由は `new_tab` が status に出す。
+            anyhow::bail!(self.ui_ephemeral.status_message.clone());
+        }
+        // 開くのと同じ据え方 (旧 plugin 実体・editor 窓・GUI cache の破棄、表示状態の復元、読み込めなかったものの
+        // 一覧)。復元した中身は未保存なので `*` を付ける。
+        self.install_song(loaded, restore_to, adopted, true);
+        Ok(())
+    }
+
     /// recovery_dir 内の `<id>.autosave.daw` (`untitled`) なら、その id の置き場を引き継ぐ。
     /// sidecar / per-user データフォルダ無しは `Ok(None)` (引き継ぐ置き場が無い)。
-    /// 別のプロセスが使用中などで引き継げなければ status に出して `Err`。
+    /// 別のプロセスが使用中などで引き継げなければ `Err`。
     fn adopt_recovery_place(
-        &mut self,
+        &self,
         autosave_path: &Path,
         untitled: bool,
-    ) -> Result<Option<crate::unsaved_place::UnsavedPlace>, ()> {
+    ) -> anyhow::Result<Option<crate::unsaved_place::UnsavedPlace>> {
         let id = common::recovery::DocId::of_recovery_file(autosave_path).filter(|_| untitled);
         let (Some(id), Some(dirs)) = (id, self.ui_prefs.app_dirs.as_ref()) else {
             return Ok(None);
         };
-        crate::unsaved_place::UnsavedPlace::adopt(dirs, id).map(Some).map_err(|e| {
-            tracing::warn!(error = %e, %id, "cannot adopt the unsaved media place of a recovery");
-            self.ui_ephemeral.status_message = format!("復元失敗: {e}");
-        })
+        Ok(Some(crate::unsaved_place::UnsavedPlace::adopt(dirs, id)?))
     }
 
     /// Recovery modal で「破棄」 を押した処理。 file 削除 + candidates から外す。
     /// recovery_dir 内のもの (`<id>.autosave.daw`) は、その id の未保存の置き場も消す。
     pub(crate) fn discard_recovery(&mut self, autosave_path: PathBuf) {
-        Self::remove_autosave_file(&autosave_path, "recovery file");
+        if let Err(e) = Self::try_remove_autosave_file(&autosave_path, "recovery file") {
+            self.report_recovery_failure(autosave_path, "破棄", &e.into());
+            return;
+        }
         if let (Some(id), Some(dirs)) = (
             common::recovery::DocId::of_recovery_file(&autosave_path),
             self.ui_prefs.app_dirs.as_ref(),
         ) {
             crate::unsaved_place::remove_unowned(dirs, id);
         }
-        self.ui_ephemeral.recovery_candidates.retain(|p| p != &autosave_path);
-        if self.ui_ephemeral.recovery_candidates.is_empty() {
-            self.ui_ephemeral.show_recovery_modal = false;
-        }
+        self.forget_recovery_candidate(&autosave_path);
     }
 
     /// アプリ終了の完了時 (`finish_shutdown`) に呼ぶ cleanup。 **全タブ** の文書が per-user

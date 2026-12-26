@@ -100,6 +100,8 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
                     10.0,
                     p.text,
                 );
+                let failure_rect = Rect { x: row_rect.x + 8.0, y: row_rect.y + 42.0, w: text_w, h: 11.0 * 1.2 };
+                draw_failure(app, ui, i, candidate, failure_rect);
 
                 // ボタン (右寄せ): 「復元」 / 「破棄」
                 let btn_y = row_rect.y + (row_rect.h - BTN_H) * 0.5;
@@ -149,6 +151,14 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
             }
         },
     );
+}
+
+/// 復元 / 破棄に失敗した候補の 3 行目: 理由。
+fn draw_failure(app: &AppData, ui: &mut Ui<'_, AppData>, i: usize, candidate: &std::path::Path, rect: Rect) {
+    let Some(text) = app.ui_ephemeral.recovery_failures.get(candidate) else {
+        return;
+    };
+    ui.label_at_clipped(("rec_failure", i), text, rect, 11.0, app.theme.core.text_error);
 }
 
 // 旧 `truncate_display` (文字数見積りで切る) は `label_at_clipped` の実 advance

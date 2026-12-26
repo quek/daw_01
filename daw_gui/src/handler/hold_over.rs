@@ -208,6 +208,41 @@ mod tests {
         assert!(app.ui_ephemeral.show_recovery_modal);
     }
 
+    /// 新しい版で書かれた控えは、版の違いを理由に出して候補もファイルも残す (この版が知らない variant が
+    /// 入っていても、deserialize の失敗ではなく版の違いとして)。
+    #[test]
+    fn recovery_from_a_newer_version_stays_listed_with_the_reason() {
+        let tmp = tempfile::tempdir().unwrap();
+        let recovery = common::app_dirs::AppDirs::under(tmp.path().to_path_buf()).recovery_dir();
+        std::fs::create_dir_all(&recovery).unwrap();
+        let path = recovery_path_for(&recovery, common::recovery::DocId::new());
+        std::fs::write(&path, r#"{"version": 9999, "song": {"tracks": [{"devices": [{"FromTheFuture": {}}]}]}}"#).unwrap();
+
+        let mut app = headless_app_with_data_root(tmp.path());
+        app.handle_event(AppEvent::RecoveryRestore(path.clone()));
+        let reason = app.ui_ephemeral.recovery_failures.get(&path).expect("理由を modal に渡す");
+        assert!(reason.contains("9999"), "{reason}");
+        assert!(app.ui_ephemeral.show_recovery_modal && app.ui_ephemeral.recovery_candidates.contains(&path));
+        assert!(path.exists());
+
+        // 別の候補を新しいタブへ復元しても (タブの切り替えは modal を畳む)、残った候補と理由は出たまま。
+        let good = recovery_path_for(&recovery, common::recovery::DocId::new());
+        let song = common::model::Song::default();
+        std::fs::write(&good, common::project::serialize_project(song, None).unwrap()).unwrap();
+        app.ui_ephemeral.recovery_candidates.push(good.clone());
+        app.edit_song(|song| song.bpm = 133.0);
+        app.handle_event(AppEvent::RecoveryRestore(good));
+        assert_eq!(app.tabs.len(), 2);
+        assert!(app.ui_ephemeral.show_recovery_modal && app.ui_ephemeral.recovery_failures.contains_key(&path));
+
+        // 消せなければ (ここではフォルダが塞いでいる)、破棄したことにしない。
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        app.handle_event(AppEvent::RecoveryDiscard(path.clone()));
+        assert_eq!(app.ui_ephemeral.recovery_candidates, vec![path.clone()]);
+        assert!(app.ui_ephemeral.recovery_failures[&path].starts_with("破棄できません"));
+    }
+
     /// 持ち越しを書けなかった (置き場を作れない) タブは、黙って終了せずに確認モーダルで聞く。
     #[test]
     fn a_project_that_cannot_be_held_over_is_asked_about() {

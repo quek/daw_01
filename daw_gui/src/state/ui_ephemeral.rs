@@ -185,6 +185,9 @@ pub struct UiEphemeral {
     /// 起動時 recovery_dir scan + Open 時 sidecar 検出で蓄積される復元候補。
     /// `recovery_modal` が空でない間 modal を出す。
     pub recovery_candidates: Vec<PathBuf>,
+    /// 復元 / 破棄に失敗した候補と、その行に出す文 (status は modal の裏で見えない)。候補と一緒に
+    /// `AppData::forget_recovery_candidate` が外す。
+    pub recovery_failures: std::collections::HashMap<PathBuf, String>,
     /// `recovery_candidates` を modal に出すかどうか (Dismiss で false)。
     pub show_recovery_modal: bool,
     /// 未保存変更がある状態で「タブを破棄する操作」 (= 終了 / タブを閉じる) を

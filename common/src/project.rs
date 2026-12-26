@@ -894,16 +894,28 @@ fn drop_audio_chords_without_chordal(song: &mut Song) {
 /// Load a project including optional GUI view state. The returned
 /// `song` is fully normalized (same as `load`); `view` is `None` for legacy
 /// files / files saved without view state.
+///
+/// エラーの文には path を入れない (画面の 1 行に出るので、path が理由を押し出す)。path は呼び出し側が出す。
 pub fn load_project(path: impl AsRef<Path>) -> Result<LoadedProject> {
     let path = path.as_ref();
-    let text = fs::read_to_string(path)
-        .with_context(|| format!("failed to read {}", path.display()))?;
+    let text = fs::read_to_string(path).context("failed to read the project file")?;
     // per-clip 声移行: 旧 `InstrumentSource::Vocal { speaker_id,
     // style_name }` (JSON object) を unit `Vocal` (JSON string) に変換し、
     // 旧トラック声をそのトラックの全 clip へ焼き込んでから deserialize する
     // (= 本 deserialize は unit `Vocal` だけ見れば良い、 声は per-clip が SSoT)。
     let mut value: serde_json::Value = serde_json::from_str(&text)
-        .with_context(|| format!("failed to parse project JSON from {}", path.display()))?;
+        .context("failed to parse project JSON")?;
+    let file_version = value
+        .get("version")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    // deserialize より前に見る: 新しい版だけが知る variant があると、版ではなく「unknown variant」で落ちて
+    // 理由が分からなくなる。
+    if file_version > u64::from(CURRENT_VERSION) {
+        anyhow::bail!(
+            "新しい版の daw_01 で保存されています (形式 {file_version}、この版で開けるのは {CURRENT_VERSION} まで)"
+        );
+    }
     migrate_vocal_source_to_clips(&mut value);
     migrate_view_panels(&mut value);
     // 旧 sidechain / 3-split device chain / per-clip インライン content (v5 notes / v19 name) を
@@ -912,13 +924,6 @@ pub fn load_project(path: impl AsRef<Path>) -> Result<LoadedProject> {
     if let Some(song) = value.get_mut("song") {
         migrate_legacy_song(song);
     }
-    // deserialize が成立する前に生の JSON を整える version-gated migration を単一 dispatch
-    // table (VALUE_MIGRATIONS) から適用する (例: v30 の tagged ClipContent `type` 注入 —
-    // tagged deserialize は `type` が無いと失敗するため from_value の前に当てる)。
-    let file_version = value
-        .get("version")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
     // v31 で `Song` から消えたループ範囲を、deserialize (= 未知フィールドの黙殺) の
     // **前**に生 JSON から救い出す。他の migration と違い `Song` にも `ViewState` にも
     // 書き戻せない (前者はフィールドを撤去済、後者を合成すると view: None の
@@ -932,27 +937,21 @@ pub fn load_project(path: impl AsRef<Path>) -> Result<LoadedProject> {
     } else {
         Vec::new()
     };
+    // deserialize が成立する前に生の JSON を整える version-gated migration を単一 dispatch
+    // table (VALUE_MIGRATIONS) から適用する (例: v30 の tagged ClipContent `type` 注入 —
+    // tagged deserialize は `type` が無いと失敗するため from_value の前に当てる)。
     for &(introduced_in, migrate) in VALUE_MIGRATIONS {
         if file_version < u64::from(introduced_in) {
             migrate(&mut value);
         }
     }
     let project: ProjectFile = serde_json::from_value(value)
-        .with_context(|| format!("failed to deserialize project from {}", path.display()))?;
-    if project.version > CURRENT_VERSION {
-        anyhow::bail!(
-            "project file {} has version {} newer than supported {}",
-            path.display(),
-            project.version,
-            CURRENT_VERSION
-        );
-    }
+        .context("failed to deserialize project")?;
     if project.version < MIN_LOADABLE_VERSION {
         anyhow::bail!(
-            "project file {} uses retired version {} (the row-based \
+            "project file uses retired version {} (the row-based \
              format predating version 2); re-create the project in the \
              current free-time-note format.",
-            path.display(),
             project.version,
         );
     }
@@ -2335,7 +2334,7 @@ mod tests {
         fs::write(&path, serde_json::to_string(&future).unwrap()).unwrap();
 
         let err = load(&path).unwrap_err().to_string();
-        assert!(err.contains("newer"), "unexpected error: {err}");
+        assert!(err.contains(&(CURRENT_VERSION + 1).to_string()), "unexpected error: {err}");
     }
 
     #[test]
