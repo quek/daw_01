@@ -11,6 +11,7 @@
 
 mod composite;
 pub mod device;
+mod device_watch;
 #[cfg(target_os = "linux")]
 pub mod dmabuf;
 pub mod fonts;

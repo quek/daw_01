@@ -1408,12 +1408,12 @@ impl Runner {
             state.renderer.upload_texture_bgra(main_handle, bgra);
             // preview: 合成用 (開いていれば)。preview 側は自前 map が SSoT。全フレームを上げる。
             if let Some(preview) = state.preview.as_mut() {
-                preview.compositor.upload_image_bgra(&mut preview.renderer, image_source_id, &pixels);
+                preview.compositor.upload_image_bgra(&mut preview.renderer, image_source_id, &pixels, None);
             }
-            // 本体の重ね表示 (`docs/plan_daw_screen_mv.md` P1)。サムネイル用の `image_texture_cache` とは
-            // 別に、アニメーションの全フレームを持つ。
+            // 本体の重ね表示 (`docs/plan_daw_screen_mv.md` P1)。アニメーションの全フレームを持つ
+            // (先頭はサムネイル用と同じ 1 枚を使う)。
             if let Some(screen) = state.screen_compositor.as_mut() {
-                screen.upload_image_bgra(&mut state.renderer, image_source_id, &pixels);
+                screen.upload_image_bgra(&mut state.renderer, image_source_id, &pixels, Some(main_handle));
             }
         }
     }

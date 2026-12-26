@@ -25,7 +25,8 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 
 use super::Runner;
 use crate::app::{AppData, AppEvent};
-use crate::export_layers::VideoLayers;
+use crate::export_layers::{ReadyImages, VideoLayers};
+use crate::video_compositor::VideoCompositor;
 use crate::render_video::EncoderWorker;
 use crate::handler::camera::MAX_SETTLE_FRAMES;
 use crate::state::camera::WholeScreen;
@@ -66,6 +67,7 @@ impl ScreenExport {
     fn start(
         app: &mut AppData,
         renderer: &mut Renderer<WinitWindow>,
+        overlay: Option<&VideoCompositor>,
         req: ScreenExportRequest,
     ) -> Result<Self, String> {
         let out = req.opts.resolution;
@@ -86,7 +88,12 @@ impl ScreenExport {
             (crate::render_video::DEFAULT_VIDEO_BITRATE, crate::render_video::DEFAULT_AUDIO_BITRATE),
             req.audio_wav.as_deref(),
         )?;
-        let layers = VideoLayers::new(&song, project_dir.as_deref(), req.audio_wav.as_deref(), start_beat, renderer);
+        let ready = ReadyImages {
+            whole: overlay.map(|c| c.share_images(renderer)).unwrap_or_default(),
+            first: app.cur.peph.image_texture_cache.clone(),
+        };
+        let layers =
+            VideoLayers::new(&song, project_dir.as_deref(), req.audio_wav.as_deref(), start_beat, ready, renderer);
         let total_frames = crate::render_video::frame_count(layers.window_seconds(end_beat), framerate);
         let mut ui = UiHost::<AppData>::no_redraw();
         ui.set_control_font_size(crate::theme::CONTROL_FONT_PX);
@@ -228,7 +235,7 @@ impl ScreenExport {
     /// (作り直した後に続けると、旧 device の handle が新しい texture と取り違えられる)。
     pub(super) fn abort_gpu_lost(self, app: &mut AppData, renderer: &mut Renderer<WinitWindow>) {
         tracing::warn!(done = self.next_frame, total = self.total_frames, "screen export: GPU lost");
-        self.finish(app, renderer, Err("GPU が失われたため画面の書き出しを中止しました".to_string()));
+        self.finish(app, renderer, Err("GPU が使えなくなった (メモリ不足など) ため、画面の書き出しを中止しました".to_string()));
     }
 
     /// 書き出し中の窓: いま書いたフレームを窓に合わせて縮小して敷く (進捗の modal はこの上に UI が描く)。
@@ -260,7 +267,7 @@ impl Runner {
             return;
         }
         Self::sync_gpu_uploads(state);
-        drive(&mut state.screen_export, &mut state.app, &mut state.renderer);
+        drive(&mut state.screen_export, &mut state.app, &mut state.renderer, state.screen_compositor.as_ref());
         state.window.request_redraw();
         if state.screen_export.is_some() {
             event_loop.set_control_flow(ControlFlow::Poll);
@@ -273,11 +280,16 @@ impl Runner {
 }
 
 /// 要求が来ていれば始め、走っていれば [`FRAME_BUDGET`] だけ進め、終わったら畳む。
-fn drive(slot: &mut Option<ScreenExport>, app: &mut AppData, renderer: &mut Renderer<WinitWindow>) {
+fn drive(
+    slot: &mut Option<ScreenExport>,
+    app: &mut AppData,
+    renderer: &mut Renderer<WinitWindow>,
+    overlay: Option<&VideoCompositor>,
+) {
     if slot.is_none() {
         let Some(req) = app.cur.transport.screen_export_request.take() else { return };
         let project = req.project;
-        match ScreenExport::start(app, renderer, req) {
+        match ScreenExport::start(app, renderer, overlay, req) {
             Ok(ex) => *slot = Some(ex),
             Err(e) => {
                 app.handle_event(AppEvent::ExportFinished { project, result: Err(e) });

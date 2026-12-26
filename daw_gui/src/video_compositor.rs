@@ -307,23 +307,26 @@ impl VideoCompositor {
         }
     }
 
-    /// 画像を (アニメーションなら全フレーム) 上げる。同じ id の再 upload は差し替え。
-    pub fn upload_image_bgra(&mut self, renderer: &mut Renderer<WinitWindow>, source: ImageSourceId, pixels: &ImagePixels) {
+    /// 画像を (アニメーションなら全フレーム) 上げる。同じ id の再 upload は差し替え。`first` = 同じ画像の先頭フレームを
+    /// 同じ renderer に既に載せた texture。
+    pub fn upload_image_bgra(
+        &mut self,
+        renderer: &mut Renderer<WinitWindow>,
+        source: ImageSourceId,
+        pixels: &ImagePixels,
+        first: Option<TextureHandle>,
+    ) {
         if let Some(old) = self.image_textures.remove(&source) {
             for h in old.frames {
                 renderer.destroy_texture(h);
             }
         }
-        let frames = pixels
-            .frames
-            .iter()
-            .map(|bgra| {
-                let handle = renderer.create_texture_bgra(pixels.width, pixels.height);
-                renderer.upload_texture_bgra(handle, bgra);
-                handle
-            })
-            .collect();
-        self.image_textures.insert(source, ImageTextures { frames, timing: pixels.timing.clone() });
+        self.image_textures.insert(source, ImageTextures::upload(renderer, pixels, first));
+    }
+
+    /// 載せてある画像を、同じ renderer の別の持ち主 (画面の書き出し) と共用する。
+    pub fn share_images(&self, renderer: &mut Renderer<WinitWindow>) -> HashMap<ImageSourceId, ImageTextures> {
+        self.image_textures.iter().filter_map(|(id, t)| Some((*id, t.share(renderer)?))).collect()
     }
 
     /// decode 済みフレームを `(source, slot)` の texture へ上げる。寸法が同じなら handle を使い回す。

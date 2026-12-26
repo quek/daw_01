@@ -271,23 +271,7 @@ impl GpuState {
         let opened = pollster::block_on(adapter.request_device(&desc));
         let (device, queue) = opened.map_err(RendererInitError::RequestDevice)?;
 
-        // device lost の **唯一の**検出口 (module doc 参照)。 エラー経路では観測できない。
-        let lost = Arc::new(AtomicBool::new(false));
-        device.set_device_lost_callback({
-            let lost = Arc::clone(&lost);
-            move |reason, msg| {
-                // `Destroyed` は `Device::destroy` を呼んだ側の意図的な teardown であって
-                // 障害ではない。 これで復旧を起動すると自前の破棄でループしうるので分ける。
-                if matches!(reason, wgpu::DeviceLostReason::Destroyed) {
-                    tracing::debug!(message = %msg, "wgpu device destroyed");
-                    return;
-                }
-                lost.store(true, Ordering::Release);
-                // 任意スレッドから呼ばれる。 ここでは記録のみ (復旧は GUI スレッドが
-                // 次フレームの `render()` → `RenderError::DeviceLost` を見て駆動する)。
-                tracing::warn!(?reason, message = %msg, "wgpu device lost");
-            }
-        });
+        let lost = crate::device_watch::watch(&device, "window");
 
         let surface_caps = surface.get_capabilities(&adapter);
         let format = surface_caps
@@ -571,7 +555,14 @@ impl<W: WindowBackend + Send + Sync + 'static> Renderer<W> {
         ))
     }
 
-    /// texture を解放。 既に解放された handle に対する操作は no-op。 以後 `texture_size` は `None`、
+    /// 同じ絵を 2 枚作らずに使い回すため、持ち主を 1 人増やす (持ち主それぞれが [`Self::destroy_texture`] を呼ぶ)。
+    /// 解放済みの handle は `false`。
+    #[must_use]
+    pub fn retain_texture(&mut self, handle: TextureHandle) -> bool {
+        self.live_gpu().is_some_and(|gpu| gpu.texture_store.retain(handle))
+    }
+
+    /// texture を解放 (持ち主が他にもいれば、最後の 1 人まで残る)。 既に解放された handle に対する操作は no-op。 以後 `texture_size` は `None`、
     /// `push_textured_quad` で render しても描画 skip (panic しない)。
     pub fn destroy_texture(&mut self, handle: TextureHandle) {
         if let Some(gpu) = self.gpu.as_mut() {

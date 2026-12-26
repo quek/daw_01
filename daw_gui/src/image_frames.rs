@@ -12,7 +12,9 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 
-use daw_ui_renderer::TextureHandle;
+use daw_ui_platform::WinitWindow;
+use daw_ui_renderer::{Renderer, TextureHandle};
+use crate::export_layers::ExportCanvas;
 use image::{AnimationDecoder, ImageFormat, ImageReader};
 
 /// decode 済みのフレーム列が使ってよい CPU メモリの上限 (BGRA8 の合計)。
@@ -241,6 +243,28 @@ pub struct ImageTextures {
 }
 
 impl ImageTextures {
+    /// `pixels` を `canvas` へ上げる。`first` = 同じ画像の先頭フレームを既に載せた texture (使い回す)。
+    pub(crate) fn upload<R: ExportCanvas>(canvas: &mut R, pixels: &ImagePixels, first: Option<TextureHandle>) -> Self {
+        let size = (pixels.width, pixels.height);
+        let first = first.filter(|h| canvas.retain_texture(*h, size));
+        let rest = pixels.frames.iter().skip(usize::from(first.is_some())).map(|bgra| {
+            let handle = canvas.create_texture_bgra(size.0, size.1);
+            canvas.upload_texture_bgra(handle, bgra);
+            handle
+        });
+        Self { frames: first.into_iter().chain(rest).collect(), timing: pixels.timing.clone() }
+    }
+
+    /// 同じ renderer の別の持ち主へ渡す写し (texture は使い回す)。解放済みなら `None`。
+    pub fn share(&self, renderer: &mut Renderer<WinitWindow>) -> Option<Self> {
+        let held: Vec<TextureHandle> = self.frames.iter().copied().filter(|h| renderer.retain_texture(*h)).collect();
+        if held.len() == self.frames.len() {
+            return Some(self.clone());
+        }
+        held.into_iter().for_each(|h| renderer.destroy_texture(h));
+        None
+    }
+
     /// イベント開始から `secs` 秒の時点で引く texture (フレームが無ければ `None`)。
     pub fn handle_at(&self, secs: f64) -> Option<TextureHandle> {
         self.frames.get(self.timing.frame_at(secs)).or(self.frames.last()).copied()
