@@ -877,6 +877,8 @@ pub enum EditSurface {
     /// r.md #157: コードトラックの帯の箱 (`SelectionState::selected_chord_ids`)。帯で明示的に
     /// 選んだときだけ立つ (fallback には入れない)。
     Chords,
+    /// カメラのレーンのショット (`CameraState::selected`)。帯で明示的に選んだときだけ立つ。
+    Shots,
 }
 
 /// gui_01 #028: `MoveAutomationPoints` 用の 1 point delta。`value_norm`
@@ -1078,6 +1080,30 @@ pub const MIN_ARRANGE_LANE_H_PX: u16 = MIN_ARRANGE_ROW_H as u16;
 /// arrangement の 1 行の最大高さ (px)。 UI 操作 (`SetArrangeTrackRowH`) の暴走ガードで、
 /// 自動フィットは viewport 高さそのものが上限になるので使わない。
 pub const MAX_ARRANGE_ROW_H: f32 = 2000.0;
+/// 既定の行高を有効範囲へ収める (操作・読み込み・ショットが同じ 1 本を通る)。
+#[must_use]
+pub fn clamp_arrange_row_h(h: f32) -> f32 {
+    h.clamp(MIN_ARRANGE_ROW_H, MAX_ARRANGE_ROW_H)
+}
+
+/// ピアノロールの横ズーム (px/拍) を有効範囲へ収める。
+#[must_use]
+pub fn clamp_piano_roll_zoom_x(z: f32) -> f32 {
+    z.clamp(8.0, 400.0)
+}
+
+/// ピアノロールの縦ズーム (px/半音) を有効範囲へ収める。
+#[must_use]
+pub fn clamp_piano_roll_zoom_y(z: f32) -> f32 {
+    z.clamp(6.0, 40.0)
+}
+
+/// アレンジのヘッダの幅を、track 名が読める下限と lanes を潰さない上限に収める。
+#[must_use]
+pub fn clamp_arrange_header_w(w: f32) -> f32 {
+    w.clamp(80.0, 480.0)
+}
+
 /// `MAX_ARRANGE_ROW_H` の u16 版 (lane 用)。 実効上限は `min(これ, lanes pane 高)` で、
 /// 典型 desktop の縦サイズを上回るのでほぼ pane 高だけが効く (異常入力の safety cap)。
 pub const MAX_ARRANGE_LANE_H_PX: u16 = MAX_ARRANGE_ROW_H as u16;

@@ -318,8 +318,8 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
                     let factor = (((sx + sy) as f64) * 0.01).exp() as f32;
                     if (factor - 1.0).abs() > 1e-6 {
                         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                            app.cur.view.audio_editor_vertical_gain =
-                                (app.cur.view.audio_editor_vertical_gain * factor).clamp(0.25, 16.0);
+                            app.cur.view.look.audio_editor_vertical_gain =
+                                (app.cur.view.look.audio_editor_vertical_gain * factor).clamp(0.25, 16.0);
                         }));
                     }
                 } else {
@@ -480,7 +480,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             let view = WaveformView {
                 start_sample: sp.source_start,
                 len_samples: sp.source_end.saturating_sub(sp.source_start).max(1),
-                vertical_gain: app.cur.view.audio_editor_vertical_gain,
+                vertical_gain: app.cur.view.look.audio_editor_vertical_gain,
                 reversed: sp.reversed,
             };
             segs.extend(WaveformSegment::from_span(x0, x1.max(x0 + 1.0), wf_area.y, wf_area.h, view, wf_area));

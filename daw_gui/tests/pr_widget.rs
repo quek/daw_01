@@ -159,7 +159,7 @@ fn setup_clip(app: &mut AppData, track_id: u32, clip_id: u32, notes: Vec<Note>) 
     // per-clip view を **先に** 既定値で登録してから選択する。 未登録のクリップを
     // 初めて開くと `set_clip_selection` が auto-fit してズームが変わり、
     // px → 拍の換算が既定 (ZOOM) からずれる。
-    app.cur.view
+    app.cur.view.look
         .piano_roll_views
         .insert(key, common::model::PianoRollViewState::default());
     // 選択の SSoT は時間範囲 1 本 — クリップ選択はその特殊形として張り直す。
@@ -369,14 +369,14 @@ fn app_with_two_clips(first: Vec<Note>, second: Vec<Note>, linked: bool) -> AppD
     });
     let keys = [(1, 10), (2, 20)].map(|(track_id, clip_id)| common::model::ClipKey { track_id, clip_id });
     for key in keys {
-        app.cur.view.piano_roll_views.insert(key, common::model::PianoRollViewState::default());
+        app.cur.view.look.piano_roll_views.insert(key, common::model::PianoRollViewState::default());
     }
     app.handle_event(AppEvent::SetClipSelection(keys.to_vec()));
     assert_eq!(app.shown_pianoroll_clips(), keys, "2 つとも表示する");
     // 複数表示の自動フィットを止め、px → 拍の換算を既定のズームに固定する。
     app.cur.peph.pending_pianoroll_fit = false;
-    app.cur.view.multi_clip_view_key = keys.to_vec();
-    app.cur.view.multi_clip_view = common::model::PianoRollViewState::default();
+    app.cur.view.look.multi_clip_view_key = keys.to_vec();
+    app.cur.view.look.multi_clip_view = common::model::PianoRollViewState::default();
     let all = keys.iter().zip(0u32..).flat_map(|(key, slot)| {
         let count = clip_notes(&app, key.track_id, key.clip_id).len() as u32;
         (0..count).map(move |i| (slot << 24) | i)
@@ -921,7 +921,7 @@ fn lane_switch_to_probability_then_drag_sets_probability() {
     app.cur.song_doc.mark_saved();
     let mut host = UiHost::<AppData>::no_redraw();
     click(&mut host, &mut app, SWITCH_X, SWITCH_PROBABILITY_Y);
-    assert_eq!(app.cur.view.piano_roll_lane, common::model::PianoRollLane::Probability);
+    assert_eq!(app.cur.view.look.piano_roll_lane, common::model::PianoRollLane::Probability);
     assert!(!app.cur.song_doc.is_dirty(), "レーンの切り替えは dirty を立てない");
 
     let undo_before = app.cur.song_doc.undo_depth();
@@ -958,12 +958,12 @@ fn vocal_only_clip_offers_no_probability_lane() {
     let mut host = UiHost::<AppData>::no_redraw();
     click(&mut host, &mut app, SWITCH_X, SWITCH_PROBABILITY_Y);
     assert_eq!(
-        app.cur.view.piano_roll_lane,
+        app.cur.view.look.piano_roll_lane,
         common::model::PianoRollLane::Velocity,
         "歌唱クリップだけなら切り替えは出ない"
     );
 
-    app.cur.view.piano_roll_lane = common::model::PianoRollLane::Probability;
+    app.cur.view.look.piano_roll_lane = common::model::PianoRollLane::Probability;
     drive_pointer(&mut host, &mut app, press(184.0, 590.0, no_mods()));
     drive_pointer(&mut host, &mut app, hold(184.0, VEL_Y_HIGH, no_mods()));
     drive_pointer(&mut host, &mut app, release(184.0, VEL_Y_HIGH, no_mods()));
@@ -1243,7 +1243,7 @@ fn chord_fit_marks_and_guide_rows_contrast_on_light_and_dark_clips() {
             assert!(ratio >= 1.15, "{tag}: ガイドの行と地の差 {ratio:.3}");
 
             // 「Chord」を切ると標識もガイドも消える。
-            app.cur.view.piano_roll_chord_guide = false;
+            app.cur.view.look.piano_roll_chord_guide = false;
             let scene = drive(&mut host, &mut app, FrameInput::default());
             assert!(!rects_at(&scene, beat_x(0.0), chord_row_top(a)).iter().any(|r| r.rect.w <= 3.0));
             assert!(!rects_at(&scene, GRID_X, chord_row_top(64)).iter().any(|r| (r.rect.w - 256.0).abs() < 0.5));

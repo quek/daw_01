@@ -18,7 +18,7 @@
 ///
 /// slot の並びは engine の compile 順 (= `Song::mod_sources` の評価順) だが、
 /// **読み手は並びに依存してはいけない** — 引くのは常に [`ModPlane::scalar`] (id 引き)。
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq, bincode::Encode, bincode::Decode)]
 pub struct ModPlane {
     ids: Vec<u32>,
     values: Vec<f32>,

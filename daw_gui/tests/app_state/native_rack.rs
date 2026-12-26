@@ -381,7 +381,7 @@ fn rack_panels_open_independently_and_persist_without_dirtying() {
     let (mut other, _a2, _p2, _d2) = build_app();
     other.cur.song_doc.replace_song(app.cur.song_doc.song().clone());
     other.restore_view_state(Some(snap), common::model::LoopRegion::default(), Vec::new());
-    assert_eq!(other.cur.view.open_rack_panels, app.cur.view.open_rack_panels);
+    assert_eq!(other.cur.view.look.open_rack_panels, app.cur.view.look.open_rack_panels);
     assert!(!other.cur.song_doc.is_dirty());
 
     // 移動 (同じトラック内の並べ替え) で閉じる。コピー先は閉じている。
@@ -396,7 +396,7 @@ fn rack_panels_open_independently_and_persist_without_dirtying() {
     assert!(!app.rack_panel_open(RackPanelKey::Device(copy)));
     // 表示状態の無い旧ファイル: 前の集合を持ち越さない。
     app.restore_view_state(None, common::model::LoopRegion::default(), Vec::new());
-    assert!(app.cur.view.open_rack_panels.is_empty());
+    assert!(app.cur.view.look.open_rack_panels.is_empty());
 }
 
 // ---- R-7 サイドチェイン ----------------------------------------------------------------------

@@ -105,6 +105,12 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         self.open_popups.iter().any(|(wid, s)| *wid != own && s.is_dialog())
     }
 
+    /// dialog ([`Self::is_other_modal_open`] の doc) が 1 枚でも開いているか。
+    #[must_use]
+    pub fn is_dialog_open(&self) -> bool {
+        self.open_popups.values().any(crate::popup::PopupOpenState::is_dialog)
+    }
+
     /// modal 本体を描画する。modal が開いていなければ body は呼ばれない。
     ///
     /// - `panel_size`: panel の (幅, 高さ)。画面中央に配置される。

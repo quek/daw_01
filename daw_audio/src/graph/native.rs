@@ -11,7 +11,7 @@
 //!
 //! RT 規約: 確保・ロック・I/O なし。バッファはすべて compile 時に確保済み。
 
-use common::device_scope_bridge::{DeviceScopeBridgeHandle, MAX_DEVICE_SCOPES};
+use common::device_scope_bridge::DeviceScopeBridgeHandle;
 use common::model::{NativeDevice, NativeKind, TapPoint, TapSource};
 
 use super::mix::{program_tap_owner, resolve_program_tap, resolve_scratch_tap};
@@ -203,11 +203,11 @@ impl NativeIo<'_> {
 #[derive(Clone, Copy)]
 pub struct DeviceScopeTap<'a> {
     pub sink: &'a dyn ScopeSink,
-    pub watch: &'a [u64; MAX_DEVICE_SCOPES],
+    pub watch: &'a [u64],
 }
 
 /// device scope の書き先。live は `device_scope_bridge` (shmem のリング、RT は atomic store だけ)、
-/// 書き出しは可視化の sidecar の記録 (`crate::export_vis::VisRecorder`)。
+/// 書き出しは sidecar の記録 (`crate::export_taps::ExportTaps`)。
 pub trait ScopeSink: Sync {
     /// slot `k` へ 1 buffer ぶんの `(L, R)` を書く。
     fn write_block(&self, k: usize, l: &[f32], r: &[f32]);

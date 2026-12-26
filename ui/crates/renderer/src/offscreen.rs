@@ -231,21 +231,8 @@ impl OffscreenRenderer {
         }))
         .map_err(RendererInitError::RequestDevice)?;
 
-        // device lost の唯一の検出口 (`device.rs` module doc 参照)。 export 中に GPU を失うと
-        // wgpu は無言で全 draw を捨てるので、 これが無いと「真っ黒な mp4 が正常終了する」。
-        let lost = Arc::new(AtomicBool::new(false));
-        device.set_device_lost_callback({
-            let lost = Arc::clone(&lost);
-            move |reason, msg| {
-                // `Destroyed` = 意図的な teardown (障害ではない、 `device.rs` と同 policy)。
-                if matches!(reason, wgpu::DeviceLostReason::Destroyed) {
-                    tracing::debug!(message = %msg, "wgpu device destroyed (offscreen)");
-                    return;
-                }
-                lost.store(true, Ordering::Release);
-                tracing::warn!(?reason, message = %msg, "wgpu device lost (offscreen)");
-            }
-        });
+        // export 中に GPU を失うと wgpu は無言で全 draw を捨てるので、 これが無いと「真っ黒な mp4 が正常終了する」。
+        let lost = crate::device_watch::watch(&device, "offscreen");
 
         let target_format = wgpu::TextureFormat::Rgba8UnormSrgb;
         let rect = RectPipeline::new(&device, target_format);

@@ -174,7 +174,7 @@ pub struct MeterSettings {
     pub scope_window_ms: f32,
     pub scope_trigger: ScopeTrigger,
     // ---- ゴニオ / 位相 ----
-    /// 残光の 1 フレームあたり減衰率 (0.5..0.99)。大きいほど尾を引く。
+    /// 残光が 1/30 秒ごとに残る割合 (0.5..0.99)。大きいほど尾を引く。
     pub gonio_persistence: f32,
     // ---- ラウドネス ----
     /// 目標ラウドネス [LUFS]。-14 = 配信、-23 = EBU R128 放送。

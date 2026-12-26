@@ -58,6 +58,7 @@ pub mod event_tabs;
 pub mod event_virtual_keyboard;
 /// r.md #158: トラックインスペクタの帯の開閉 / 表示 / 幅。
 pub mod event_inspector;
+pub mod event_camera;
 pub mod event_lyrics;
 pub mod event_video_view;
 pub mod event_track_preset;
@@ -72,6 +73,10 @@ pub mod bootstrap;
 pub mod clipboard;
 pub mod dispatcher;
 pub mod display_backend;
+#[cfg(target_os = "linux")]
+pub mod editor_link;
+#[cfg(target_os = "linux")]
+pub mod editor_reel;
 pub mod file_filter;
 pub mod fuzzy;
 pub mod group_compose;
@@ -83,6 +88,7 @@ pub mod media_bundle;
 pub mod media_dest;
 pub mod unsaved_place;
 pub mod launcher_time;
+mod live_replay;
 pub mod text_compose;
 pub mod import_video;
 pub mod libav_decoder;

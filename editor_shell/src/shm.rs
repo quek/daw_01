@@ -2,8 +2,11 @@
 //! smithay の ShmState は fd を外へ出さないので使わない。wl-shell は pool を mmap しない (読まないので、
 //! 縮められた pool での SIGBUS の危険を持たない)。
 
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+
+use editor_wire::BufferKind;
 
 use smithay::reexports::wayland_server::protocol::wl_buffer::{self, WlBuffer};
 use smithay::reexports::wayland_server::protocol::wl_shm::{self, WlShm};
@@ -14,8 +17,10 @@ use smithay_client_toolkit::dispatch2::Dispatch2 as ClientDispatch2;
 use smithay_client_toolkit::reexports::client::protocol::wl_buffer as c_wl_buffer;
 use smithay_client_toolkit::reexports::client::protocol::wl_shm as c_wl_shm;
 use smithay_client_toolkit::reexports::client::protocol::wl_shm_pool as c_wl_shm_pool;
+use smithay_client_toolkit::reexports::client::protocol::wl_surface as c_wl_surface;
 use smithay_client_toolkit::reexports::client::{Connection, QueueHandle};
 
+use crate::mirror::Pixels;
 use crate::shell::Shell;
 
 /// 入れ子の wl_shm の global。
@@ -59,7 +64,7 @@ impl Dispatch2<WlShm, Shell> for ShmRes {
                     .p
                     .shm
                     .create_pool(fd.as_fd(), size, &state.p.qh, ParentPool);
-                data_init.init(id, PoolRes { parent });
+                data_init.init(id, PoolRes { parent, fd: Arc::new(fd) });
             }
             wl_shm::Request::Release => {}
             _ => {}
@@ -69,6 +74,8 @@ impl Dispatch2<WlShm, Shell> for ShmRes {
 
 pub(crate) struct PoolRes {
     parent: c_wl_shm_pool::WlShmPool,
+    /// 本体へ送る絵の出所 (`mirror.rs`)。
+    fd: Arc<OwnedFd>,
 }
 
 impl Dispatch2<WlShmPool, Shell> for PoolRes {
@@ -110,7 +117,17 @@ impl Dispatch2<WlShmPool, Shell> for PoolRes {
                         nested: nested.clone(),
                     },
                 );
-                let buf = data_init.init(id, BufRes { parent });
+                let pixels = Pixels {
+                    width: width.unsigned_abs(),
+                    height: height.unsigned_abs(),
+                    kind: BufferKind::Shm {
+                        offset: offset.unsigned_abs(),
+                        stride: stride.unsigned_abs(),
+                        opaque: format == WEnum::Value(wl_shm::Format::Xrgb8888),
+                    },
+                    fds: vec![self.fd.clone()],
+                };
+                let buf = data_init.init(id, BufRes::new(parent, pixels));
                 let _ = nested.set(buf);
             }
             wl_shm_pool::Request::Resize { size } => self.parent.resize(size),
@@ -139,8 +156,55 @@ fn client_format(format: WEnum<wl_shm::Format>) -> Option<c_wl_shm::Format> {
 }
 
 /// 入れ子の wl_buffer。対応する親の wl_buffer を持つ。
+///
+/// 使っている者 (wl-shell が最新として持つ分・親の compositor・daw_gui への貸し出し) を数え、全員が手放したときに 1 回だけ
+/// `release` を返す ([`hold`] / [`unhold`])。
 pub(crate) struct BufRes {
     pub parent: c_wl_buffer::WlBuffer,
+    /// daw_gui との間の名前。
+    pub id: u64,
+    pub pixels: Pixels,
+    users: AtomicU32,
+    /// 親の compositor に渡していて、まだ release が来ていない。
+    in_parent: AtomicBool,
+}
+
+impl BufRes {
+    pub(crate) fn new(parent: c_wl_buffer::WlBuffer, pixels: Pixels) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            parent,
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            pixels,
+            users: AtomicU32::new(0),
+            in_parent: AtomicBool::new(false),
+        }
+    }
+}
+
+pub(crate) fn hold(b: &WlBuffer) {
+    if let Some(d) = b.data::<BufRes>() {
+        d.users.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn unhold(b: &WlBuffer) {
+    if let Some(d) = b.data::<BufRes>()
+        && d.users.fetch_sub(1, Ordering::Relaxed) == 1
+        && b.is_alive()
+    {
+        b.release();
+    }
+}
+
+/// 親の surface へ付ける (親の release が来るまで、親も使っている者に数える)。
+pub(crate) fn attach_to_parent(b: &WlBuffer, surface: &c_wl_surface::WlSurface) {
+    if let Some(d) = b.data::<BufRes>() {
+        if !d.in_parent.swap(true, Ordering::Relaxed) {
+            hold(b);
+        }
+        surface.attach(Some(&d.parent), 0, 0);
+    }
 }
 
 impl Dispatch2<WlBuffer, Shell> for BufRes {
@@ -158,10 +222,11 @@ impl Dispatch2<WlBuffer, Shell> for BufRes {
 
     fn destroyed(
         &self,
-        _state: &mut Shell,
+        state: &mut Shell,
         _client: smithay::reexports::wayland_server::backend::ClientId,
         _r: &WlBuffer,
     ) {
+        state.gui.buffer_gone(self.id);
         self.parent.destroy();
     }
 }
@@ -195,7 +260,7 @@ impl ClientDispatch2<c_wl_shm_pool::WlShmPool, Shell> for ParentPool {
     }
 }
 
-/// 親の wl_buffer。release を入れ子の buffer へ写す。
+/// 親の wl_buffer。release が来たら、親は使い終わった。
 pub(crate) struct ParentBuf {
     nested: Arc<OnceLock<WlBuffer>>,
 }
@@ -217,9 +282,9 @@ impl ClientDispatch2<c_wl_buffer::WlBuffer, Shell> for ParentBuf {
     ) {
         if let c_wl_buffer::Event::Release = event
             && let Some(b) = self.nested.get()
-            && b.is_alive()
+            && b.data::<BufRes>().is_some_and(|d| d.in_parent.swap(false, Ordering::Relaxed))
         {
-            b.release();
+            unhold(b);
         }
     }
 }

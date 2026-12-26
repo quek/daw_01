@@ -9,6 +9,7 @@
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use editor_wire::{BufferKind, Plane};
 use smithay::reexports::wayland_protocols::wp::linux_dmabuf::zv1::server::{
     zwp_linux_buffer_params_v1 as s_params, zwp_linux_dmabuf_feedback_v1 as s_feedback,
     zwp_linux_dmabuf_v1 as s_dmabuf,
@@ -25,6 +26,7 @@ use smithay_client_toolkit::reexports::protocols::wp::linux_dmabuf::zv1::client:
     zwp_linux_dmabuf_v1 as c_dmabuf,
 };
 
+use crate::mirror::Pixels;
 use crate::shell::Shell;
 use crate::shm::{BufRes, ParentBuf};
 
@@ -48,10 +50,20 @@ struct Feedback {
     done: bool,
 }
 
+/// 入れ子へ出す feedback の絞り込みと、出した相手。
+#[derive(Default)]
+struct Offer {
+    /// 本体の GPU が import できる modifier (`None` = まだ聞いていない = 絞らない)。
+    allowed: Option<Vec<u64>>,
+    /// 出した feedback (絞り込みが決まったら出し直す)。
+    sinks: Vec<s_feedback::ZwpLinuxDmabufFeedbackV1>,
+}
+
 /// 親の dmabuf と、集めた feedback。
 pub(crate) struct ParentDmabuf {
     proxy: c_dmabuf::ZwpLinuxDmabufV1,
     feedback: Arc<Mutex<Feedback>>,
+    offer: Arc<Mutex<Offer>>,
     _fb: c_feedback::ZwpLinuxDmabufFeedbackV1,
 }
 
@@ -64,8 +76,24 @@ impl ParentDmabuf {
         Some(Self {
             proxy,
             feedback,
+            offer: Arc::default(),
             _fb: fb,
         })
+    }
+
+    /// 入れ子へ出す feedback を、本体が import できる modifier だけに絞って出し直す。絞らないと Xwayland は GPU 固有の圧縮
+    /// つきの modifier を選び、本体では (絵が出たとしても) Vulkan の規則に反する。
+    pub(crate) fn restrict_modifiers(&self, modifiers: Vec<u64>) {
+        let Ok(mut offer) = self.offer.lock() else { return };
+        if offer.allowed.as_ref() == Some(&modifiers) {
+            return;
+        }
+        tracing::info!(count = modifiers.len(), "dmabuf の modifier を本体の GPU に合わせる");
+        offer.allowed = Some(modifiers);
+        offer.sinks.retain(smithay::reexports::wayland_server::Resource::is_alive);
+        for fb in &offer.sinks {
+            send_feedback(fb, &self.feedback, offer.allowed.as_deref());
+        }
     }
 
     /// feedback が揃っているか (roundtrip の後に呼ぶ)。
@@ -82,12 +110,14 @@ pub(crate) fn create_global(dh: &DisplayHandle, parent: &ParentDmabuf) {
         4,
         DmabufGlobal {
             feedback: parent.feedback.clone(),
+            offer: parent.offer.clone(),
         },
     );
 }
 
 pub(crate) struct DmabufGlobal {
     feedback: Arc<Mutex<Feedback>>,
+    offer: Arc<Mutex<Offer>>,
 }
 
 impl GlobalDispatch2<s_dmabuf::ZwpLinuxDmabufV1, Shell> for DmabufGlobal {
@@ -104,6 +134,7 @@ impl GlobalDispatch2<s_dmabuf::ZwpLinuxDmabufV1, Shell> for DmabufGlobal {
             resource,
             DmabufRes {
                 feedback: self.feedback.clone(),
+                offer: self.offer.clone(),
             },
         );
     }
@@ -111,6 +142,7 @@ impl GlobalDispatch2<s_dmabuf::ZwpLinuxDmabufV1, Shell> for DmabufGlobal {
 
 pub(crate) struct DmabufRes {
     feedback: Arc<Mutex<Feedback>>,
+    offer: Arc<Mutex<Offer>>,
 }
 
 impl Dispatch2<s_dmabuf::ZwpLinuxDmabufV1, Shell> for DmabufRes {
@@ -134,29 +166,60 @@ impl Dispatch2<s_dmabuf::ZwpLinuxDmabufV1, Shell> for DmabufRes {
                     ParamsRes {
                         parent: params,
                         used: Mutex::new(false),
+                        planes: Mutex::default(),
                     },
                 );
             }
             s_dmabuf::Request::GetDefaultFeedback { id }
             | s_dmabuf::Request::GetSurfaceFeedback { id, .. } => {
                 let fb = data_init.init(id, FeedbackRes);
-                send_feedback(&fb, &self.feedback);
+                if let Ok(mut offer) = self.offer.lock() {
+                    send_feedback(&fb, &self.feedback, offer.allowed.as_deref());
+                    // メニューを開くたびに来るので、消えた分は外す。
+                    offer.sinks.retain(smithay::reexports::wayland_server::Resource::is_alive);
+                    offer.sinks.push(fb);
+                }
             }
             _ => {}
         }
     }
 }
 
-fn send_feedback(fb: &s_feedback::ZwpLinuxDmabufFeedbackV1, src: &Arc<Mutex<Feedback>>) {
+/// format の表 (1 行 16 byte: format u32・詰め物・modifier u64) の `indices` (native-endian の u16 の列) のうち、modifier が
+/// `allowed` に入る行だけを残す。
+fn filter_formats(table: &[u8], indices: &[u8], allowed: &[u64]) -> Vec<u8> {
+    let keep = |i: &[u8; 2]| {
+        let at = usize::from(u16::from_ne_bytes(*i)) * 16 + 8;
+        table
+            .get(at..at + 8)
+            .and_then(|b| b.try_into().ok())
+            .is_some_and(|b| allowed.contains(&u64::from_ne_bytes(b)))
+    };
+    indices.as_chunks::<2>().0.iter().filter(|i| keep(i)).flatten().copied().collect()
+}
+
+/// 親の format の表を読む (受け手と共有する fd なので、offset を動かさない pread)。
+fn read_table(fd: &OwnedFd, size: u32) -> Option<Vec<u8>> {
+    use std::os::unix::fs::FileExt as _;
+    let mut table = vec![0u8; usize::try_from(size.min(1 << 20)).ok()?];
+    std::fs::File::from(fd.try_clone().ok()?).read_exact_at(&mut table, 0).ok()?;
+    Some(table)
+}
+
+fn send_feedback(fb: &s_feedback::ZwpLinuxDmabufFeedbackV1, src: &Arc<Mutex<Feedback>>, allowed: Option<&[u64]>) {
     let Ok(f) = src.lock() else { return };
     let Some((table, size)) = f.table.as_ref() else {
         return;
     };
+    let filter = allowed.and_then(|a| Some((read_table(table, *size)?, a)));
     fb.main_device(f.main_device.clone());
     fb.format_table(table.as_fd(), *size);
     for t in &f.tranches {
         fb.tranche_target_device(t.target_device.clone());
-        fb.tranche_formats(t.formats.clone());
+        fb.tranche_formats(match &filter {
+            Some((table, allowed)) => filter_formats(table, &t.formats, allowed),
+            None => t.formats.clone(),
+        });
         if let Ok(flags) = s_feedback::TrancheFlags::try_from(t.flags) {
             fb.tranche_flags(flags);
         }
@@ -185,6 +248,8 @@ pub(crate) struct ParamsRes {
     parent: c_params::ZwpLinuxBufferParamsV1,
     /// create / create_immed を 1 度呼んだ (2 度目は protocol error)。
     used: Mutex<bool>,
+    /// 本体へ送る絵の出所 (`mirror.rs`): plane の番号順に (fd, 配置, modifier)。
+    planes: Mutex<std::collections::BTreeMap<u32, (OwnedFd, Plane, u64)>>,
 }
 
 impl Dispatch2<s_params::ZwpLinuxBufferParamsV1, Shell> for ParamsRes {
@@ -218,6 +283,10 @@ impl Dispatch2<s_params::ZwpLinuxBufferParamsV1, Shell> for ParamsRes {
                     modifier_hi,
                     modifier_lo,
                 );
+                let modifier = (u64::from(modifier_hi) << 32) | u64::from(modifier_lo);
+                if let Ok(mut planes) = self.planes.lock() {
+                    planes.insert(plane_idx, (fd, Plane { offset, stride }, modifier));
+                }
             }
             s_params::Request::CreateImmed {
                 buffer_id,
@@ -250,7 +319,20 @@ impl Dispatch2<s_params::ZwpLinuxBufferParamsV1, Shell> for ParamsRes {
                     &state.p.qh,
                     ParentBuf::new(nested.clone()),
                 );
-                let buf: WlBuffer = data_init.init(buffer_id, BufRes { parent });
+                let planes = self.planes.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
+                let modifier = planes.values().next().map_or(0, |p| p.2);
+                let (mut fds, mut layout) = (Vec::new(), Vec::new());
+                for (fd, plane, _) in planes.into_values() {
+                    fds.push(Arc::new(fd));
+                    layout.push(plane);
+                }
+                let pixels = Pixels {
+                    width: width.unsigned_abs(),
+                    height: height.unsigned_abs(),
+                    kind: BufferKind::Dmabuf { fourcc: format, modifier, planes: layout },
+                    fds,
+                };
+                let buf: WlBuffer = data_init.init(buffer_id, BufRes::new(parent, pixels));
                 let _ = nested.set(buf);
             }
             s_params::Request::Create { .. } => {

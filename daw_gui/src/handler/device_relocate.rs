@@ -68,9 +68,11 @@ impl AppData {
             let to = common::model::AutomationLaneKey { track: dst_track, lane: new_lane };
             // 行高 override は session-only だが、 鍵 (track, lane) が両方変わるので
             // 写し替えないと「行高だけ元の位置に取り残されて別 lane に化ける」。
-            if let Some(v) = self.cur.view.automation_lane_row_overrides.remove(&from) {
-                self.cur.view.automation_lane_row_overrides.insert(to, v);
-            }
+            self.edit_look_everywhere(|look| {
+                if let Some(v) = look.automation_lane_row_overrides.remove(&from) {
+                    look.automation_lane_row_overrides.insert(to, v);
+                }
+            });
             // Z 段階ズームの復元スナップショットにも同じ写像を掛ける
             // (掛けないと X で 1 段戻した瞬間に行高が飛ぶ)。
             for snap in &mut self.cur.peph.arrange_zoom_history {
@@ -109,7 +111,7 @@ impl AppData {
                 k.track = to.track;
                 k.lane = to.lane;
             }
-            let views = &mut self.cur.view.automation_editor_views;
+            let views = &mut self.cur.view.look.automation_editor_views;
             let moved: Vec<_> = views.keys().filter(|k| k.lane_key() == from).copied().collect();
             for k in moved {
                 if let Some(v) = views.remove(&k) {
@@ -388,12 +390,14 @@ impl AppData {
         n
     }
 
-    /// 値を持つためだけのレーンを隠した状態で始める (`write_param_lane_default` と同じ)。
+    /// 値を持つためだけのレーンを隠した状態で始める (曲の側は `Song::push_value_lane`)。
     pub(crate) fn hide_value_lanes(&mut self, track: u32, lanes: &[u32]) {
-        self.cur
-            .view
-            .hidden_automation_lanes
-            .extend(lanes.iter().map(|&lane| common::model::AutomationLaneKey { track, lane }));
+        if !lanes.is_empty() {
+            self.edit_look_everywhere(|look| {
+                look.hidden_automation_lanes
+                    .extend(lanes.iter().map(|&lane| common::model::AutomationLaneKey { track, lane }));
+            });
+        }
     }
 
     /// 貼り付け / コピー / 運搬で持ち込んだサイドチェインのうち、依存が循環するので落とした本数を status に出す

@@ -50,10 +50,10 @@ impl AppData {
             }
         });
         if let Some(lane_id) = found_id {
-            self.cur.view
+            self.cur.view.look
                 .hidden_automation_lanes
                 .remove(&common::model::AutomationLaneKey { track: track_id, lane: lane_id });
-            self.cur.view.expanded_automation_tracks.insert(track_id);
+            self.cur.view.look.expanded_automation_tracks.insert(track_id);
             self.ui_ephemeral.status_message = format!(
                 "オートメーションレーン「{}」は既にあります",
                 automation_target_display_name(&target)
@@ -117,7 +117,7 @@ impl AppData {
         if !__applied {
             return;
         }
-        self.cur.view.expanded_automation_tracks.insert(track_id);
+        self.cur.view.look.expanded_automation_tracks.insert(track_id);
         self.ui_ephemeral.status_message = format!(
             "オートメーションレーンを追加: {}",
             automation_target_display_name(&target)
@@ -368,10 +368,10 @@ impl AppData {
             }
         });
         if let Some(lane_id) = found_id {
-            self.cur.view
+            self.cur.view.look
                 .hidden_automation_lanes
                 .remove(&common::model::AutomationLaneKey { track: track_id, lane: lane_id });
-            self.cur.view.expanded_automation_tracks.insert(track_id);
+            self.cur.view.look.expanded_automation_tracks.insert(track_id);
             self.ui_ephemeral.status_message = format!(
                 "オートメーションレーン「{}」は既にあります",
                 automation_target_display_name(&target)
@@ -398,7 +398,7 @@ impl AppData {
         if !__applied {
             return;
         }
-        self.cur.view.expanded_automation_tracks.insert(track_id);
+        self.cur.view.look.expanded_automation_tracks.insert(track_id);
         self.ui_ephemeral.status_message = format!(
             "オートメーションレーンを追加: {}",
             automation_target_display_name(&target)
@@ -599,13 +599,13 @@ impl AppData {
                 };
                 if let Some(lane) = lanes.iter_mut().find(|l| l.target == target) {
                     changed |= std::mem::replace(&mut lane.default_value, value) != value;
-                } else if let Some(lane) = song.push_lane(owner, common::model::AutomationLane::new(target, value)) {
-                    created.push(common::model::AutomationLaneKey { track: owner, lane });
+                } else if let Some(lane) = song.push_value_lane(owner, common::model::AutomationLane::new(target, value)) {
+                    created.push(lane);
                 }
             }
             changed || !created.is_empty()
         });
-        self.cur.view.hidden_automation_lanes.extend(created);
+        self.hide_value_lanes(owner, &created);
         changed
     }
 
@@ -811,10 +811,10 @@ impl AppData {
             }
         });
         if let Some(lane_id) = found_id {
-            self.cur.view
+            self.cur.view.look
                 .hidden_automation_lanes
                 .remove(&common::model::AutomationLaneKey { track: track_id, lane: lane_id });
-            self.cur.view.expanded_automation_tracks.insert(track_id);
+            self.cur.view.look.expanded_automation_tracks.insert(track_id);
             self.ui_ephemeral.status_message = format!(
                 "オートメーションレーン「{}」は既にあります",
                 automation_target_display_name(&target)
@@ -847,7 +847,7 @@ impl AppData {
         if !__applied {
             return;
         }
-        self.cur.view.expanded_automation_tracks.insert(track_id);
+        self.cur.view.look.expanded_automation_tracks.insert(track_id);
         self.ui_ephemeral.status_message = format!(
             "オートメーションレーンを追加: {}",
             automation_target_display_name(&target)
@@ -983,13 +983,11 @@ impl AppData {
                 self.ipc.plugin_tx = None;
                 // 帳簿は全タブぶん落とす (host が消えた = どのタブの instance も無い)。
                 self.for_each_tab(|app| {
+                    app.forget_open_editors();
                     // r.md #165: 開いた直後なら、応答待ちだった plugin が落ちた原因の候補 (復旧後に読み込めれば一覧に出ない)。
                     let cur = &mut app.cur;
                     cur.load_report.note_crashed(cur.pipc.pending_plugin_loads.drain().map(|(device, _)| device));
                     cur.pipc.loaded_devices.clear();
-                    // エディタ窓は落ちた host と一緒に消えた。帳簿に「開いている」が残ると、次の GUI ボタンが
-                    // 「閉じる」として扱われ、2 回押さないと開かない。
-                    cur.pipc.open_plugin_guis.clear();
                 });
                 // host が消えた時点で **全** device が未ロードなので、「一部だけ
                 // 未ロード」を示す失敗 entry は誤情報になる (respawn すれば
@@ -1002,6 +1000,7 @@ impl AppData {
                 // 破棄して GUI の恒久ロックを防ぐ。 hang watchdog (`abort_state_roundtrip`)
                 // と同じ脱出処理に一本化する。
                 self.for_each_tab(AppData::abort_state_roundtrip);
+                export_aborted |= self.any_tab_mut(AppData::abort_capture_on_host_loss);
                 tracing::warn!("daw_plugin_host child disconnected");
             }
         }
@@ -1252,7 +1251,10 @@ mod child_disconnect_tests {
     #[test]
     fn child_disconnected_clears_open_guis() {
         let mut app = crate::test_support::headless_app();
-        app.cur.pipc.open_plugin_guis.insert(7, "Synth".into());
+        app.cur.pipc.open_plugin_guis.insert(
+            7,
+            crate::state::project::OpenEditor { title: "Synth".into(), route: common::protocol::EditorRoute::WINDOW, in_main: false },
+        );
         app.dispatch_plugin_event(PluginEvent::ChildDisconnected);
         assert!(app.cur.pipc.open_plugin_guis.is_empty());
     }

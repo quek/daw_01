@@ -1,4 +1,4 @@
-//! 親側に出している X 窓の表 (toplevel と popup) と、popup の木の規則 (§6.4)。
+//! エディタの X 窓の表 (親側に出している toplevel と popup、本体の中だけに出しているもの) と、popup の木の規則 (§6.4)。
 //!
 //! 破ると接続 B の致命的なエラー (= 全エディタが閉じる) になるので、親側の surface を作る / 壊すのはここだけ。
 //! 1. X の unmap / destroy は、まずその子孫の popup を上から順に壊してから自分を壊す。まだ map されている子孫は
@@ -7,6 +7,7 @@
 //! 3. anchor rect は親の window geometry の中へ寄せ、残りの差分は offset で出す。
 //! 4. 親がまだ map されていない override-redirect 窓は、親の map まで保留する。
 
+use smithay::reexports::wayland_server::protocol::wl_callback::WlCallback;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface as NestedSurface;
 use smithay::utils::{Logical, Rectangle};
 use smithay::xwayland::X11Surface;
@@ -46,38 +47,50 @@ pub(crate) enum Role {
         /// 親の左上からの位置 (最後に X へ反映したもの)。
         rel: (i32, i32),
     },
+    /// 自分の窓では出さないエディタの本体 (本体の中だけ / 隠している)。
+    Inner,
+    /// `Inner` の中の popup。
+    InnerPopup { parent: u32, rel: (i32, i32) },
 }
 
-/// 親側に出している X 窓 1 枚。
+/// 出している X 窓 1 枚 (親側の surface を持つのは [`Role::Toplevel`] と [`Role::Popup`] だけ)。
 pub(crate) struct Win {
     pub xid: u32,
     pub x11: X11Surface,
     pub nested: NestedSurface,
     pub role: Role,
-    /// 親側の最初の configure を受けた (中身を流してよい)。
+    /// 中身を流してよい (親側に surface があれば、その最初の configure の後)。
     pub configured: bool,
-    /// 親側へ buffer を 1 度でも流した (= 親側で map されている。popup の親になれる)。
+    /// 絵を 1 度でも流した (親側に surface があれば、そこで map されている。popup の親になれる)。
     pub has_content: bool,
     /// compositor が最後に指定した toplevel の大きさ。同じ大きさの configure の再送 (niri は focus が変わるたびに送る)
     /// を「ユーザーのリサイズ」と読まないために覚える。
     pub last_configured_size: Option<(i32, i32)>,
+    /// 本体 (daw_gui) へも絵を送る。
+    pub panel: bool,
+    pub mirror: crate::mirror::Mirror,
+    /// 絵が画面に出たら返す frame callback (親側の surface・本体のどちらを待つ分も)。
+    pub frames: Vec<WlCallback>,
 }
 
 impl Win {
-    pub fn parent_surface(&self) -> &wl_surface::WlSurface {
+    /// 親側 (session の compositor) の surface。自分の窓で出していなければ無い。
+    pub fn parent_surface(&self) -> Option<&wl_surface::WlSurface> {
         match &self.role {
-            Role::Toplevel(w) => w.wl_surface(),
-            Role::Popup { popup, .. } => popup.wl_surface(),
+            Role::Toplevel(w) => Some(w.wl_surface()),
+            Role::Popup { popup, .. } => Some(popup.wl_surface()),
+            Role::Inner | Role::InnerPopup { .. } => None,
         }
     }
 
     fn xdg_surface(
         &self,
-    ) -> &smithay_client_toolkit::reexports::protocols::xdg::shell::client::xdg_surface::XdgSurface
+    ) -> Option<&smithay_client_toolkit::reexports::protocols::xdg::shell::client::xdg_surface::XdgSurface>
     {
         match &self.role {
-            Role::Toplevel(w) => w.xdg_surface(),
-            Role::Popup { popup, .. } => popup.xdg_surface(),
+            Role::Toplevel(w) => Some(w.xdg_surface()),
+            Role::Popup { popup, .. } => Some(popup.xdg_surface()),
+            Role::Inner | Role::InnerPopup { .. } => None,
         }
     }
 
@@ -90,9 +103,14 @@ impl Win {
     }
 
     fn popup_parent(&self) -> Option<u32> {
+        self.popup_place().map(|p| p.0)
+    }
+
+    /// popup なら、親の X 窓と、親の左上からの位置。
+    pub fn popup_place(&self) -> Option<(u32, (i32, i32))> {
         match &self.role {
-            Role::Popup { parent, .. } => Some(*parent),
-            Role::Toplevel(_) => None,
+            Role::Popup { parent, rel, .. } | Role::InnerPopup { parent, rel } => Some((*parent, *rel)),
+            Role::Toplevel(_) | Role::Inner => None,
         }
     }
 }
@@ -100,6 +118,7 @@ impl Win {
 impl Shell {
     /// map 済みで wl_surface が分かった X 窓を、親側に出す (まだ出していなければ)。
     pub(crate) fn try_show(&mut self, x11: &X11Surface) {
+        self.drain_commands();
         let xid = x11.window_id();
         if self.wins.iter().any(|w| w.xid == xid) || !self.mapped.contains(&xid) {
             return;
@@ -156,7 +175,38 @@ impl Shell {
             .any(|w| w.xid == xid && w.popup_parent().is_none())
     }
 
+    /// 親側の surface を持たない窓を表に足し、今の絵を流す。
+    fn show_inner(&mut self, x11: &X11Surface, nested: NestedSurface, role: Role, panel: bool) {
+        self.push_win(x11, nested, role, panel);
+        self.flush_win(x11.window_id());
+    }
+
+    fn push_win(&mut self, x11: &X11Surface, nested: NestedSurface, role: Role, panel: bool) {
+        let configured = matches!(role, Role::Inner | Role::InnerPopup { .. });
+        self.wins.push(Win {
+            xid: x11.window_id(),
+            x11: x11.clone(),
+            nested,
+            role,
+            configured,
+            has_content: false,
+            last_configured_size: None,
+            panel,
+            mirror: Default::default(),
+            frames: Vec::new(),
+        });
+        if panel {
+            self.announce_panel(self.wins.len() - 1);
+        }
+    }
+
     fn show_toplevel(&mut self, x11: &X11Surface, nested: NestedSurface) {
+        let route = self.routes.get(&x11.window_id()).copied();
+        let panel = route.is_some_and(|r| r.panel);
+        if route.is_some_and(|r| !r.window) {
+            self.show_inner(x11, nested, Role::Inner, panel);
+            return;
+        }
         let qh = self.p.qh.clone();
         let surface = self.p.compositor.create_surface(&qh);
         let window = self
@@ -171,15 +221,7 @@ impl Shell {
         window.set_app_id(EDITOR_APP_ID);
         apply_size_hints(&window, x11);
         window.commit();
-        self.wins.push(Win {
-            xid: x11.window_id(),
-            x11: x11.clone(),
-            nested,
-            role: Role::Toplevel(window),
-            configured: false,
-            has_content: false,
-            last_configured_size: None,
-        });
+        self.push_win(x11, nested, Role::Toplevel(window), panel);
     }
 
     fn show_popup(&mut self, x11: &X11Surface, nested: NestedSurface) {
@@ -193,7 +235,7 @@ impl Shell {
         };
         let parent = &self.wins[parent_idx];
         let pgeo = parent.x11.last_configure();
-        let rel = (geo.loc.x - pgeo.loc.x, geo.loc.y - pgeo.loc.y);
+        let rel = self.popup_place_for(x11, geo, parent.xid, pgeo);
         tracing::debug!(
             xid = x11.window_id(),
             ?geo,
@@ -202,6 +244,13 @@ impl Shell {
             ?rel,
             "show popup"
         );
+        let panel = parent.panel;
+        self.move_x_popup(x11.window_id(), geo, pgeo, rel);
+        let Some(parent_xdg) = parent.xdg_surface() else {
+            let parent = parent.xid;
+            self.show_inner(x11, nested, Role::InnerPopup { parent, rel }, panel);
+            return;
+        };
         let Ok(positioner) = XdgPositioner::new(&self.p.xdg) else {
             warn!("xdg_positioner を作れない");
             return;
@@ -215,7 +264,7 @@ impl Shell {
         let qh = self.p.qh.clone();
         let surface = self.p.compositor.create_surface(&qh);
         let popup = match Popup::from_surface(
-            Some(parent.xdg_surface()),
+            Some(parent_xdg),
             &positioner,
             &qh,
             surface,
@@ -229,19 +278,7 @@ impl Shell {
         };
         popup.wl_surface().commit();
         let parent_xid = parent.xid;
-        self.wins.push(Win {
-            xid: x11.window_id(),
-            x11: x11.clone(),
-            nested,
-            role: Role::Popup {
-                popup,
-                parent: parent_xid,
-                rel,
-            },
-            configured: false,
-            has_content: false,
-            last_configured_size: None,
-        });
+        self.push_win(x11, nested, Role::Popup { popup, parent: parent_xid, rel }, panel);
     }
 
     /// popup の親: WM_TRANSIENT_FOR が入れ子で map されている窓を指していればそれ (サブメニュー → 親メニュー)。
@@ -259,13 +296,14 @@ impl Shell {
     /// toplevel。どれも親側で map 済み (has_content) のものに限る。
     fn popup_parent_for(&self, geo: &Rectangle<i32, Logical>) -> Option<usize> {
         let mapped = |w: &&Win| w.has_content;
+        // 変換の窓は、いつも葉 (打つたびに出入りするので、親にすると子のメニューまで閉じる)。
         let overlapping = self
             .wins
             .iter()
             .enumerate()
             .rev()
             .filter(|(_, w)| mapped(w))
-            .find(|(_, w)| w.popup_parent().is_some() && w.x11.last_configure().overlaps(*geo))
+            .find(|(_, w)| w.popup_parent().is_some() && !crate::ime::is_ime(&w.x11) && w.x11.last_configure().overlaps(*geo))
             .map(|(i, _)| i);
         overlapping
             .or_else(|| {
@@ -311,7 +349,11 @@ impl Shell {
         let mut survivors = Vec::new();
         for i in (0..self.wins.len()).rev() {
             if doomed.contains(&self.wins[i].xid) {
-                let w = self.wins.remove(i);
+                if self.wins[i].panel {
+                    self.retract_panel(i);
+                }
+                let mut w = self.wins.remove(i);
+                self.defer_frames(std::mem::take(&mut w.frames));
                 if w.xid != xid {
                     survivors.push(w.x11.clone());
                 }
@@ -334,21 +376,22 @@ impl Shell {
         }
     }
 
-    /// 規則 2: compositor が popup を (画面の端で) ずらしたら、X 窓もそこへ動かす (hover の位置がずれないように)。
+    /// 規則 2: compositor か本体が popup を (画面の端で) ずらしたら、X 窓もそこへ動かす (hover の位置がずれないように)。
     pub(crate) fn popup_configured(&mut self, xid: u32, pos: (i32, i32)) {
         let Some(w) = self.wins.iter_mut().find(|w| w.xid == xid) else {
             return;
         };
-        let Role::Popup { parent, rel, .. } = &mut w.role else {
+        let (Role::Popup { parent, rel, .. } | Role::InnerPopup { parent, rel }) = &mut w.role else {
             return;
         };
         tracing::debug!(xid, ?pos, ?rel, "popup configured");
         if *rel == pos {
             return;
         }
-        tracing::debug!(xid, ?pos, ?rel, "popup moved by compositor");
+        tracing::debug!(xid, ?pos, ?rel, "popup moved");
         *rel = pos;
         let parent = *parent;
+        self.announce_moved(xid);
         let Some(pgeo) = self
             .wins
             .iter()
@@ -357,9 +400,16 @@ impl Shell {
         else {
             return;
         };
-        let aux = ConfigureWindowAux::new()
-            .x(pgeo.loc.x + pos.0)
-            .y(pgeo.loc.y + pos.1);
+        let Some(geo) = self.wins.iter().find(|w| w.xid == xid).map(|w| w.x11.last_configure()) else { return };
+        self.move_x_popup(xid, geo, pgeo, pos);
+    }
+
+    /// `geo` にある popup の X 窓を、出している所 (親の左上から `rel`) へ合わせる。
+    pub(crate) fn move_x_popup(&self, xid: u32, geo: Rectangle<i32, Logical>, parent: Rectangle<i32, Logical>, rel: (i32, i32)) {
+        if rel == (geo.loc.x - parent.loc.x, geo.loc.y - parent.loc.y) {
+            return;
+        }
+        let aux = ConfigureWindowAux::new().x(parent.loc.x + rel.0).y(parent.loc.y + rel.1);
         if let Some(conn) = &self.x_conn
             && let Err(e) = conn.configure_window(xid, &aux).map(|_| conn.flush())
         {

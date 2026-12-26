@@ -104,8 +104,8 @@ struct BandCtx<'a> {
 #[must_use]
 pub fn head_height(app: &AppData) -> f32 {
     THUMB_H
-        + if app.cur.view.strip_comp_open { COMP_H } else { 0.0 }
-        + if app.cur.view.strip_eq_open { EQ_H } else { 0.0 }
+        + if app.cur.view.look.strip_comp_open { COMP_H } else { 0.0 }
+        + if app.cur.view.look.strip_eq_open { EQ_H } else { 0.0 }
 }
 
 /// 帯を描く。`rect` は strip 全体の矩形で、上端から [`head_height`] 分を使う。
@@ -133,8 +133,8 @@ pub fn draw_head<'a>(
     let mut y = rect.y;
     for section in order {
         let (open, h, dev) = match section {
-            StripSection::Comp => (app.cur.view.strip_comp_open, COMP_H, comp),
-            StripSection::Eq => (app.cur.view.strip_eq_open, EQ_H, eq),
+            StripSection::Comp => (app.cur.view.look.strip_comp_open, COMP_H, comp),
+            StripSection::Eq => (app.cur.view.look.strip_eq_open, EQ_H, eq),
         };
         if !open {
             continue;
@@ -232,7 +232,7 @@ fn draw_thumbnail(ctx: &BandCtx<'_>, ui: &mut Ui<'_, AppData>, rect: Rect) -> (R
     match ctx.comp {
         Some(comp) => {
             let on = !comp.bypassed;
-            let gr = app.cur.transport.native_gr.get(comp.id);
+            let gr = app.cur.transport.live.native_gr.get(comp.id);
             let id = wid(SURFACE, RackPanelKey::Device(comp.id), "thumb_gr", ());
             draw_gr_vertical(app, ui, id, gr_rect, gr, on, band_bg(ctx, on));
         }
@@ -289,7 +289,7 @@ fn draw_comp_section(ctx: &BandCtx<'_>, ui: &mut Ui<'_, AppData>, rect: Rect, co
 
     // ---- GR メーター (横、行の縦中央に細いバー + 右端に数値) ----
     let bar = Rect { x: rect.x, y: y + (GR_ROW_H - GR_BAR_H) * 0.5, w: rect.w, h: GR_BAR_H };
-    let gr = ctx.app.cur.transport.native_gr.get(comp.id);
+    let gr = ctx.app.cur.transport.live.native_gr.get(comp.id);
     let id = wid(SURFACE, key, "gr", ());
     draw_gr_horizontal(ctx.app, ui, id, bar, gr, !comp.bypassed, GR_METER_RANGE_DB, Some(LABEL_FONT));
 }

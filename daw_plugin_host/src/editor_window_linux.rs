@@ -562,6 +562,10 @@ impl EditorWindow {
                     .background_pixel(x.background)
                     .event_mask(EventMask::STRUCTURE_NOTIFY | EventMask::FOCUS_CHANGE),
             )
+            .map_err(|e| e.to_string())?
+            // プラグインは自分の X 接続でこの窓の子を作る。接続をまたぐ順は保証されないので、サーバーが作り終えるまで待つ
+            // (先に届くと `BadWindow` で、Xlib の既定の処理が process ごと終わらせる)。
+            .check()
             .map_err(|e| e.to_string())?;
         let a = &x.atoms;
         let set = || -> Result<(), x11rb::errors::ConnectionError> {
@@ -710,6 +714,7 @@ impl Drop for EditorWindow {
         if self.x11.editors.borrow().is_empty() {
             self.x11.watch(false);
         }
+        crate::shell_link::forget_route(self.shared.window);
         if !self.shared.destroyed.get() {
             let _ = self.x11.conn.destroy_window(self.shared.window);
         }
@@ -866,6 +871,21 @@ pub fn poll_fd() -> Option<std::os::fd::RawFd> {
 pub fn next_deadline() -> Option<Instant> {
     let x = x11_if_connected()?;
     x.editors.borrow().iter().filter_map(|e| e.geometry_changed_at.get()).map(|at| at + GEOMETRY_SETTLE).min()
+}
+
+/// X server に 2 往復する。Xwayland は、届いた要求と Wayland の event を処理した後、次に待ちに入る所で絵を出す。1 往復目の
+/// 返事はその前に来うるが、2 往復目の返事は、必ずその後になる。
+///
+/// 待てるのはホスト自身の接続の分だけ。プラグインは自分の接続で描き、接続をまたぐ順は保証されないので、先に送られた描画も
+/// 普通は済んでいる、としか言えない (プラグインの側の送信 buffer に残った分は流れない)。
+pub fn settle() {
+    let Some(x) = x11_if_connected().filter(|x| !x.broken.get()) else { return };
+    for _ in 0..2 {
+        if let Err(e) = x.conn.sync() {
+            tracing::debug!(%e, "X11 sync");
+            return;
+        }
+    }
 }
 
 /// 届いている X11 の event を全部配る (読めるようになった fd / プラグインの GUI 呼び出しの合間)。

@@ -10,6 +10,14 @@ use crate::vst3_plugin::Vst3Plugin;
 
 const FRAMES: u32 = 512;
 
+fn clap_path() -> PathBuf {
+    PathBuf::from(std::env::var_os("DAW01_TEST_CLAP_SURGE").expect("`nix develop` の中で回す (flake.nix が渡す)"))
+}
+
+fn vst3_path() -> PathBuf {
+    clap_path().parent().unwrap().with_file_name("vst3").join("Surge XT.vst3")
+}
+
 fn process(p: &impl LoadedPlugin, events: &[TimedParamEvent]) {
     let transport = TransportContext {
         bpm: 120.0,
@@ -69,8 +77,7 @@ fn saved_value_survives_modulation<P: LoadedPlugin>(load: impl Fn() -> P, now: i
 
 #[test]
 fn modulation_returns_to_the_saved_value() {
-    let clap = PathBuf::from(std::env::var_os("DAW01_TEST_CLAP_SURGE").expect("`nix develop` の中で回す (flake.nix が渡す)"));
-    let vst3 = clap.parent().unwrap().with_file_name("vst3").join("Surge XT.vst3");
+    let (clap, vst3) = (clap_path(), vst3_path());
     let mut modules = ModuleCache::default();
     let module = modules.clap(&clap).unwrap();
     saved_value_survives_modulation(
@@ -82,4 +89,20 @@ fn modulation_returns_to_the_saved_value() {
         || Vst3Plugin::load(module.clone(), &vst3, "", HostCallbacks::noop()).unwrap(),
         Vst3Plugin::param_now,
     );
+}
+
+/// VST3 の画面側 (controller) が automation の値に付いてくる (付いてこないと、エディタのつまみが止まって見える)。
+#[test]
+fn vst3_controller_follows_automation() {
+    let path = vst3_path();
+    let mut p = Vst3Plugin::load(ModuleCache::default().vst3(&path).unwrap(), &path, "", HostCallbacks::noop()).unwrap();
+    p.activate(48_000.0, 32, FRAMES).unwrap();
+    p.start_processing().unwrap();
+    let param = p.enumerate_params().into_iter().find(|p| p.name.ends_with("Volume")).expect("Volume の param");
+    for value in [0.25, 0.75] {
+        process(&p, &[TimedParamEvent::global(0, param.id, value, ParamEventKind::Value)]);
+        p.idle();
+        let now = p.param_now(param.id).unwrap();
+        assert!((now - value).abs() < 0.01, "{}: 送った値 {value}、画面側 {now}", param.name);
+    }
 }

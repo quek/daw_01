@@ -1,7 +1,10 @@
 //! wl-shell のスレッド: 1 本の calloop で、入れ子の Display (server)・接続 B (client)・XWM・plugin-main からの
 //! 指示を回す。互いを同期で待たない (§3.2)。
 
+use std::cell::RefCell;
+use std::os::fd::AsFd as _;
 use std::panic::AssertUnwindSafe;
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -44,6 +47,7 @@ impl Link {
 /// wl-shell の状態。server 側 (入れ子) と client 側 (親) の両方の handler をこの 1 つの型に実装する。
 pub(crate) struct Shell {
     pub dh: DisplayHandle,
+    display: Rc<RefCell<Display<Shell>>>,
     pub compositor: CompositorState,
     pub xwl_shell: XWaylandShellState,
     pub seat_state: SeatState<Shell>,
@@ -69,8 +73,14 @@ pub(crate) struct Shell {
     pub pending_popups: Vec<smithay::xwayland::X11Surface>,
     /// pointer が乗っている X 窓。
     pub pointer_target: Option<smithay::xwayland::X11Surface>,
+    /// `pointer_target` / keyboard focus の入力元。
+    pub pointer_source: crate::input::InputSource,
+    pub key_source: crate::input::InputSource,
+    /// 親の compositor のロックの mask と配列の番号。
+    pub key_locks: Option<(u32, u32)>,
     /// 押されている pointer の button (evdev の code)。親の drag の結末で release を合成するのに要る。
     pub held_button: Option<u32>,
+    pub(crate) last_press: Option<crate::ime::Press>,
     /// 親へ受け渡した X の drag (§8.1、`dnd.rs`)。
     pub handoff: Option<crate::dnd::Handoff>,
     /// 親の drag が入れ子の X 窓の上にある間の状態 (§8.1、`dnd.rs`)。
@@ -83,7 +93,12 @@ pub(crate) struct Shell {
     pub menu_atoms: Option<crate::popup::MenuAtoms>,
     pub handle: LoopHandle<'static, Shell>,
     signal: LoopSignal,
+    cmds: mpsc::Receiver<ShellCmd>,
     pub link: Link,
+    /// 本体の中に出すエディタの口 (`mirror.rs`)。
+    pub gui: crate::mirror::GuiLink,
+    /// エディタの X 窓の出し先。
+    pub routes: std::collections::HashMap<u32, crate::mirror::Route>,
     exit_reason: Option<String>,
 }
 
@@ -139,6 +154,7 @@ fn run(
     let (compositor, xwl_shell, seat_state, seat, output) = nested::create_globals(&dh);
     let mut shell = Shell {
         dh: dh.clone(),
+        display: Rc::new(RefCell::new(display)),
         compositor,
         xwl_shell,
         seat_state,
@@ -156,7 +172,11 @@ fn run(
         synth_armed: false,
         pending_popups: Vec::new(),
         pointer_target: None,
+        pointer_source: Default::default(),
+        key_source: Default::default(),
+        key_locks: None,
         held_button: None,
+        last_press: None,
         handoff: None,
         incoming: None,
         axis: None,
@@ -164,7 +184,10 @@ fn run(
         menu_atoms: None,
         handle: handle.clone(),
         signal: event_loop.get_signal(),
+        cmds,
         link,
+        gui: Default::default(),
+        routes: Default::default(),
         exit_reason: None,
     };
     // 親の output の大きさを入れ子の output に写してから Xwayland を走らせる。
@@ -181,9 +204,10 @@ fn run(
     WaylandSource::new(conn, queue)
         .insert(handle.clone())
         .map_err(|e| e.to_string())?;
-    insert_display(&handle, display)?;
+    insert_display(&handle, &shell.display)?;
     insert_xwayland(&handle, &dh, xwayland)?;
-    insert_commands(&handle, cmds, ping)?;
+    insert_commands(&handle, ping)?;
+    crate::mirror::connect(&mut shell);
     event_loop
         .run(None, &mut shell, |s| {
             if let Err(e) = s.dh.flush_clients() {
@@ -199,16 +223,13 @@ fn run(
 
 fn insert_display(
     handle: &LoopHandle<'static, Shell>,
-    display: Display<Shell>,
+    display: &Rc<RefCell<Display<Shell>>>,
 ) -> Result<(), String> {
-    let source = Generic::new(display, Interest::READ, Mode::Level);
+    let fd = display.borrow().as_fd().try_clone_to_owned().map_err(|e| e.to_string())?;
+    let source = Generic::new(fd, Interest::READ, Mode::Level);
     handle
-        .insert_source(source, |_, display, shell| {
-            // SAFETY: Display を drop しない (calloop の Generic が持ち続ける)。
-            let display = unsafe { display.get_mut() };
-            if let Err(e) = display.dispatch_clients(shell) {
-                shell.fail(format!("入れ子の Display の dispatch に失敗: {e}"));
-            }
+        .insert_source(source, |_, _, shell| {
+            shell.dispatch_nested();
             Ok(PostAction::Continue)
         })
         .map(|_| ())
@@ -242,24 +263,46 @@ fn insert_xwayland(
 
 fn insert_commands(
     handle: &LoopHandle<'static, Shell>,
-    cmds: mpsc::Receiver<ShellCmd>,
     ping: PingSource,
 ) -> Result<(), String> {
     handle
-        .insert_source(ping, move |_, _, shell| {
-            // MapRequest の処理の途中でも try_recv で drain できるよう、素の mpsc を使う (§3.2 の 1)。
-            while let Ok(cmd) = cmds.try_recv() {
-                match cmd {
-                    ShellCmd::Shutdown => shell.signal.stop(),
-                    ShellCmd::SetOwner(handle) => shell.set_owner(handle),
-                }
-            }
-        })
+        .insert_source(ping, |_, _, shell| shell.drain_commands())
         .map(|_| ())
         .map_err(|e| e.to_string())
 }
 
 impl Shell {
+    /// 入れ子の Display に届いている要求を全部さばく。要求をさばく途中 (`commit` など) からは呼ばないこと。
+    pub(crate) fn dispatch_nested(&mut self) {
+        let display = self.display.clone();
+        let done = display.borrow_mut().dispatch_clients(self);
+        if let Err(e) = done {
+            self.fail(format!("入れ子の Display の dispatch に失敗: {e}"));
+        }
+    }
+
+    /// loop を寝かせず、もう 1 周させる (`insert_idle` の中から足した idle は、次の周まで走らない)。
+    pub(crate) fn run_again(&self) {
+        self.signal.wakeup();
+    }
+
+    /// plugin-main の指示を溜まっている分だけ行う。X の map は別の接続で届くので、窓を出す前にも呼ぶ (map より先に
+    /// 積まれた出し先の指示を、確実に先に見る。素の mpsc なのでどこからでも読める)。
+    pub(crate) fn drain_commands(&mut self) {
+        while let Ok(cmd) = self.cmds.try_recv() {
+            match cmd {
+                ShellCmd::Shutdown => self.signal.stop(),
+                ShellCmd::SetOwner(handle) => self.set_owner(handle),
+                ShellCmd::SetRoute { xid, route } => self.set_route(xid, route),
+                ShellCmd::ForgetRoute { xid } => {
+                    self.routes.remove(&xid);
+                }
+                ShellCmd::PluginDrew { seq } => self.plugin_drew(seq),
+                ShellCmd::CaughtUp { seq } => self.caught_up(seq),
+            }
+        }
+    }
+
     /// XWM が動き出した: popup を動かす X の接続 (`x_conn`) を張って、plugin-main へ Ready を送る。
     fn on_xwm_started(&mut self, wm: X11Wm, display_number: u32) {
         info!(display_number, "XWM started");

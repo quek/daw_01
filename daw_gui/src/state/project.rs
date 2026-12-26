@@ -15,7 +15,7 @@ use common::model::Song;
 use common::protocol::ProjectKey;
 
 use crate::app::{
-    ARRANGE_PX_PER_BEAT, ARRANGE_TRACK_HEIGHT, ArrLabelCache, ArrangeViewSnapshot,
+    ArrLabelCache, ArrangeViewSnapshot,
     ArrangeZoomAnchor, AutomationPointKeyRef, ClipKey, ColorPickerTarget, DEFAULT_NOTE_DURATION,
     LoadedDeviceInfo, PendingStateRequest, PendingVocalSynthBounce,
     PluginParamsPanelCache, SendPickerState, TempoMapCache,
@@ -63,6 +63,16 @@ impl PendingLoad {
     pub fn undecided(generation: u64) -> Self {
         Self { generation, holds_track: None }
     }
+}
+
+/// 開いているプラグインエディタ 1 つについて、plugin_host へ最後に送ったもの。表示名 (r.md #133 の並び順の番号)・
+/// プロジェクト名・出し先が開いた後に変わったら、`AppData::sync_plugin_editors` が差分だけ送り直す。
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenEditor {
+    pub title: String,
+    pub route: common::protocol::EditorRoute,
+    /// 操作する所が本体の中か (偽なら自分の窓)。開くときに決め、`AppData::set_editor_in_main` だけが変える。
+    pub in_main: bool,
 }
 
 /// 旧 `IpcState` の per-project 部分: plugin_host / daw_audio との帳簿 (device_id は
@@ -149,9 +159,7 @@ pub struct ProjectIpc {
     /// (so JUCE cascade sub-menus work); daw_gui only tracks open/closed
     /// state here for toggle / dedup / cleanup. Not `#[cfg(windows)]` because
     /// it's a plain id map — the window FFI lives in the plugin-host process.
-    /// 値はその窓へ最後に送ったタイトル: 表示名 (r.md #133 の並び順の番号) やプロジェクト名が
-    /// 開いた後に変わったら `AppData::sync_plugin_editor_titles` が差分だけ送り直す。
-    pub open_plugin_guis: std::collections::HashMap<u64, String>,
+    pub open_plugin_guis: std::collections::HashMap<u64, OpenEditor>,
     /// v29: `SetSlotPlugin` を送ったが `SlotPluginLoaded` / `SlotPluginLoadFailed` がまだの device。
     /// While non-empty, Play is queued so the audio engine doesn't
     /// dispatch silent buffers for tracks whose plugins are still being
@@ -290,133 +298,8 @@ pub struct ProjectVoicevox {
 /// session-only だが Song スコープの id で引くもの。
 #[derive(Debug)]
 pub struct ProjectView {
-    /// 折り畳み中の group track id 集合。 group 自身が `kind == Group`
-    /// (= 子を持つ) かつこの set に含まれていれば子孫の row を hide。
-    /// **arrangement と mixer が共有する SSoT** で、 反転は
-    /// `AppEvent::ToggleGroupCollapsed` の 1 経路のみ (r.md #74)。
-    /// `ViewState` に保存する (dirty は立てない・Undo 対象外)。track 削除 / ungroup / undo-redo 後の照合で
-    /// 生存 id へ prune。
-    pub collapsed_groups: std::collections::HashSet<u32>,
-    /// Mixer 帯の組み込み Comp のセクションを開いているか (**全 ch 一括**、
-    /// `docs/plan_channel_strip.md` §4)。既定は折り畳み。
-    /// session-only: 保存 / Undo 対象外 (見方の都合)。
-    pub strip_comp_open: bool,
-    /// Mixer 帯の組み込み EQ のセクションを開いているか (同上)。
-    pub strip_eq_open: bool,
-    /// mixer strip 下部の Sends 帯の送り一覧を開いているか (**全 ch 一括**、r.md #137)。
-    /// 既定は開。畳むと帯はヘッダ行 (開閉 ▼ + 「＋ Send」) だけになり、その分
-    /// フェーダー / メーターが伸びる。session-only: 保存 / Undo 対象外 (見方の都合)。
-    pub sends_band_open: bool,
-    /// Mixer の格子 (クリップランチャー、`docs/plan_midi_devices_launchpad.md` Q4) を開いているか。**全トラック
-    /// 一括**、既定は閉。session-only: 保存 / Undo 対象外 (見方の都合、EQ / Comp の帯と同じ)。
-    pub mixer_launcher_open: bool,
-    /// Mixer の格子の最初に見えているシーンの位置 (縦スクロール、行数)。session-only。
-    pub mixer_launcher_scroll: usize,
-    /// r.md #129 Q11 / Q18: 開いている Rack Par (plugin / 映像 FX / VOICEVOX / 字幕 / Transform /
-    /// Native / Limiter)。Par は行ごとに独立して何枚でも開ける。「見方の都合」なので dirty は
-    /// 立てないが `ViewState.open_rack_panels` で保存する (存在しない device は保存時に落とす)。
-    pub open_rack_panels: std::collections::BTreeSet<common::model::RackPanelKey>,
-    /// 開いている内蔵シンセの浮かぶ画面 (device_id、下から上)。開閉は保存しない (外部プラグインの窓と同じ。位置は
-    /// 同じ `plugin_editor_windows` が覚える)。
-    pub device_windows: Vec<crate::handler::device_window::DeviceWindow>,
-    /// 内蔵 FM シンセの Par でエンベロープを見ている行 (`common::fm4::env_param` の添字。device_id ごと、無ければ OP1)。
-    /// session-only。
-    pub fm4_selected_env: std::collections::HashMap<u64, usize>,
-    /// r.md #158: インスペクタの帯と「詳細」の開閉 (種類ごとに共通、全トラック共通)。「見方の都合」なので
-    /// dirty は立てないが `ViewState.inspector_collapsed` / `inspector_open_details` で保存する。
-    pub inspector_folds: crate::state::inspector_view::InspectorFolds,
-    /// gui_01 #028 (M14 Phase 63n-1): automation lane 群を **展開中** の
-    /// track id 集合 (Bitwig 流: 既定は折り畳み)。 含まれない track の
-    /// `automation_lanes_collapsed = true` を widget へ渡す。 `+` / `-` click
-    /// で `ToggleTrackAutomationCollapsed` イベント経由に insert/remove。
-    /// 「見方の都合」 なので dirty は立てないが `ViewState` で保存する。
-    pub expanded_automation_tracks: std::collections::HashSet<u32>,
-    /// r.md #110: 折り畳んでいる Parallel / chain の id (既定は展開、閉じた id だけ持つ)。
-    /// 「見方の都合」 なので dirty は立てないが `ViewState` で保存する。
-    pub collapsed_parallel_nodes: std::collections::HashSet<u64>,
-    /// gui_01 #034 (Phase 63n-10): master row の automation 展開状態。
-    /// `expanded_automation_tracks` と直交した 1 bool で持つ (= track id
-    /// 集合に MASTER_TRACK_ID を入れる方式は sentinel が混ざって SSoT が
-    /// 曖昧、 master 専用 field の方が intent が明瞭)。 起動時 false、
-    /// `ToggleTrackAutomationCollapsed { track_id: MASTER_TRACK_ID }` で flip。
-    /// Undo 対象外、 dirty は立てないが `ViewState` で保存する。
-    pub master_row_automation_expanded: bool,
-    /// v37: アレンジで隠しているオートメーションレーン (既定は表示、隠したものだけ持つ)。
-    /// パラメータを触ったときに自動生成されるレーンが入り、Alt+A (A ボタン) で全部出す /
-    /// 全部隠す。「見方の都合」 なので **Song には置かず dirty も立てない**、`ViewState` で保存。
-    pub hidden_automation_lanes: std::collections::HashSet<common::model::AutomationLaneKey>,
-    /// gui_01 #031 (M14 Phase 63n-6): track ごとの row 高さ override。
-    /// `Some(px)` で個別 track 高さ、`None` (= map に entry なし) で
-    /// global default `arrange_track_row_h` を使う。 widget の Alt+drag
-    /// or 下端 splitter drag で `SetSingleTrackRowH` 発火 → ここに反映。
-    /// Alt+wheel は引き続き global を変える (`SetTrackRowH`)。
-    /// Undo 対象外、 dirty は立てないが `ViewState` で保存する。
-    pub track_row_overrides: std::collections::HashMap<u32, u16>,
-    /// 右カラムの段 (上から アレンジ / Mixer / エディタ) の開閉と高さ。`ViewState::panels` として保存する。
-    /// 描き方は `view::right_column`。
-    pub panels: common::model::PanelLayout,
-    /// (B13 r.md #8) Audio Editor の波形 縦 gain (振幅表示の拡大率)。 Alt+wheel で
-    /// 増減。 session-only (描画スケールのみ、 model / 音声には非影響)。
-    pub audio_editor_vertical_gain: f32,
-    /// Audio Editor の表示状態を **クリップごと** (`ClipKey`) に記憶する
-    /// (Ableton Live / Bitwig 流)。 entry が無い (= 初回) クリップは
-    /// `open_audio_editor` がクリップ全長を見せる初期 view を入れる。 値域は
-    /// `audio_editor_view_state` / `set_audio_editor_*` 経由で読み書きし、 描画前に
-    /// clip 長で clamp する。 `ViewState.audio_editor_views` として永続化される。
-    pub audio_editor_views:
-        std::collections::HashMap<common::model::ClipKey, common::model::AudioEditorViewState>,
-    /// Automation Editor の表示状態 (クリップごと)。`start_beat` は窓ローカル拍。entry が
-    /// 無いクリップは全体表示なので、開くだけでは entry を作らない。
-    pub automation_editor_views: std::collections::HashMap<
-        common::model::AutomationClipKey,
-        common::model::AudioEditorViewState,
-    >,
-    pub arrange_zoom_x: f32,
-    /// 表示左端の拍。サンプル単位まで拡大しても位置が刻まれないよう f64 (f32 だと 1000 拍目で 1〜2 サンプル刻み)。
-    pub arrange_scroll_beat: f64,
-    /// 再生中プレイヘッド追従スクロールの方式 (Off / Scroll / Page、 `Alt+F` で循環)。
-    /// `ViewState` でプロジェクト単位に保存 (snap 設定と同じ idiom)。 再生中に
-    /// ユーザーが手動で横スクロール / ズームすると `Off` に落ちる (ユーザー選択)。
-    /// `on_tick` が再生中のみこの mode に応じて `arrange_scroll_beat` を更新する。
-    pub arrange_follow: common::model::FollowMode,
-    /// arrangement の縦 scroll offset (px、 smooth)。 `0.0` で first track
-    /// が lanes 上端、 wheel scroll で増減。 widget 側で `SetTrackTop` を
-    /// 発火するので handler がここに書き込む。 overscroll (lanes 領域
-    /// 外への描画) の scissor は widget 側 (gui_01 #048) の責務。
-    pub arrange_track_top: f32,
-    /// arrangement の 1 track row 高さ (px)。Alt+wheel で 16..96 に縦ズーム。
-    /// default は `ARRANGE_TRACK_HEIGHT`。
-    pub arrange_track_row_h: f32,
-    /// automation lane の行高 override (= `Z` 縦ズームで選択 automation clip のレーンを
-    /// 画面いっぱいに拡大した値 / fit (`X`) が縮めた値。 model の `AutomationLane.height_px` は
-    /// 曲の中身なので汚さず、 これで上書き表示する)。
-    /// 該当 lane の splitter resize (`set_lane_height`) と `X` (zoom back) で解除。
-    /// `track_row_overrides` の lane 版。 Undo 対象外、 dirty は立てないが `ViewState` で保存する。
-    pub automation_lane_row_overrides:
-        std::collections::HashMap<common::model::AutomationLaneKey, u16>,
-    /// arrangement の track header 幅 (px、 default 160.0)。 header と
-    /// lanes の境界 (右端 splitter) drag で gui_01 arrangement widget が
-    /// `SetHeaderW` を発火 → `SetArrangeHeaderW` 経由でここを更新する。 widget は
-    /// 毎フレーム `view.header_w` としてこの値を読む。 Undo 対象外、 dirty は立てないが
-    /// `ViewState` で保存する (`arrange_track_row_h` と同じ扱い)。
-    pub arrange_header_w: f32,
-    /// ピアノロールの表示状態を **クリップごと** (`ClipKey`) に記憶する
-    /// (Ableton Live / Bitwig 流)。 旧来のフラットな `pianoroll_zoom_x` 等は撤去し、
-    /// `selected_clip` (= 現在ピアノロールで開いているクリップの `ClipKey`) で引く
-    /// accessor (`pianoroll_zoom_x()` / `pianoroll_zoom_y()` / `pianoroll_top_pitch()` /
-    /// `pianoroll_scroll_beat()`) に一本化した (= 重複所有を作らない、 SSoT)。 entry が
-    /// 無い (= 初回選択) クリップは `select_clip` が `fit_piano_roll_to_clip` で埋める。
-    /// `ViewState.piano_roll_views` として永続化される。
-    pub piano_roll_views:
-        std::collections::HashMap<common::model::ClipKey, common::model::PianoRollViewState>,
-    /// **複数クリップ同時表示**中の共有 viewport (song-absolute scroll)。
-    /// 単一表示は per-clip 永続 `piano_roll_views` を使うが、複数表示は表示クリップ集合に
-    /// 依存する 1 つの transient viewport を使う (非永続)。`multi_clip_view_key` と組で持ち、
-    /// 表示クリップ集合が変わったら union bbox に再 fit する。
-    pub multi_clip_view: common::model::PianoRollViewState,
-    /// `multi_clip_view` がどの表示クリップ集合 (`shown_pianoroll_clips` の
-    /// `ClipKey` 列) に対して fit 済かを記録。draw でこれと現在の集合が違えば再 fit。
-    pub multi_clip_view_key: Vec<common::model::ClipKey>,
+    /// ショットが切り替える見方 ([`ScreenLook`](super::camera::ScreenLook))。
+    pub look: super::camera::ScreenLook,
     /// ピアノロールで「ロック (参照専用)」にした **トラック** (track id)。lock された
     /// トラックの (表示中) note は淡色ゴーストで描画され、hit-test / 選択 / 編集から除外される。
     /// 凡例がトラック単位なのでロックもトラック単位 (そのトラックの表示クリップ全部に効く)。
@@ -455,31 +338,8 @@ pub struct ProjectView {
     /// 「見方の都合」なので更新しても dirty は立てない (memory `project_dirty_flag_rule`)。
     pub plugin_editor_windows:
         std::collections::HashMap<u64, common::model::EditorWindowGeometry>,
-    /// Phase 7 B5 (`docs/plan_scale.html` §4.4): piano_roll が Fold mode か。
-    /// `true` で out-of-scale 行を非表示 (Ableton K キー Fold to Scale 相当)、
-    /// `false` で Highlight mode (root 行強調 + in-scale 通常 + out 行 dim)。
-    /// piano_roll snap toolbar の「Fold」 toggle で切替、 dirty は立てないが `ViewState` で保存する。
-    /// `Song.scale_changes` が空のときは `view.scale = None` で機能 OFF。
-    pub piano_roll_fold: bool,
-    /// r.md #157: piano_roll にコード適合 (ノートの色分け + 背景の構成音のガイド) を出すか。
-    /// snap toolbar の「Chord」 で切替、 dirty は立てないが `ViewState` で保存する。
-    /// 曲にコードが無ければ何も出ない (トグルの値に関係なく)。
-    pub piano_roll_chord_guide: bool,
-    /// r.md #163: piano_roll 下段のレーンが見せて編集する値 (ベロシティ / 発音確率)。 レーン左の切り替えで
-    /// 選ぶ。 dirty は立てないが `ViewState` で保存する。 表示中のクリップが全部歌唱トラックなら、値に
-    /// 関係なくベロシティを出す (`widgets::piano_roll::lane::NoteLane::for_shown`)。
-    pub piano_roll_lane: common::model::PianoRollLane,
-    /// ランチャー帯とアレンジのレーンをどう見せるか (`Tab` で巡回)。
-    pub launcher_layout: common::model::LauncherLayout,
-    /// [`LauncherLayout::Both`](common::model::LauncherLayout::Both) のときの
-    /// ランチャー帯の幅 (px)。`0` 以下 = 未設定 (widget の既定幅)。
-    pub launcher_width: f32,
-    /// シーン 1 列の幅 (px、全列共通)。`0` 以下 = 未設定 (widget の既定幅)。
-    pub launcher_scene_col_w: f32,
-    /// ランチャー帯の横スクロール位置 (列数、小数可)。
-    pub launcher_scroll_scene: f32,
-    /// r.md #157: コードトラックの帯の表示 / 表記 (`ViewState` に保存、dirty は立てない)。
-    pub chord_band: crate::state::chord_band::ChordBandView,
+    /// 本体の中に出したプラグインエディタの見え方 (device_id ごと)。`ViewState.plugin_editor_panels` で保存する。
+    pub plugin_editor_panels: std::collections::HashMap<u64, common::model::EditorPanelPlace>,
 }
 
 /// 旧 `UiEphemeral` の per-project 部分 (hover / rename / スクラブ / テクスチャキャッシュ等、
@@ -896,6 +756,8 @@ pub enum RenameTarget {
     Chain(u64),
     /// ランチャーの列見出し (`Scene::id`)。
     Scene(u32),
+    /// カメラのショット (`Shot::id`)。
+    Shot(u32),
 }
 
 /// inline 改名 1 件: 対象・入力欄の文字列 (確定するまで Song には書かない)・入力欄を出す面。
@@ -919,6 +781,7 @@ impl RenameTarget {
             Self::Clip(_) => "クリップ名変更",
             Self::Parallel(_) | Self::Chain(_) => "名前変更",
             Self::Scene(_) => "シーン名変更",
+            Self::Shot(_) => "ショット名変更",
         }
     }
 }
@@ -960,6 +823,10 @@ pub struct ProjectState {
     pub pvv: ProjectVoicevox,
     /// View 構成 (zoom / scroll / snap / panel)。
     pub view: ProjectView,
+    /// カメラのショットを画面に当てている間の、元の見方。ある間の保存はこちらを書く (サイドパネルは
+    /// [`UiPrefs::side_base`](super::UiPrefs::side_base))。
+    pub view_base: Option<super::camera::ScreenState>,
+    pub camera: super::camera::CameraState,
     /// 一時 UI 状態 (hover / rename / scrub / テクスチャキャッシュ)。
     pub peph: ProjectEphemeral,
 }
@@ -1031,6 +898,7 @@ impl ProjectState {
                 pending_thumbnail_uploads: Vec::new(),
                 image_source_bgra: std::collections::HashMap::new(),
                 pending_image_uploads: Vec::new(),
+                reload_on_show: false,
                 asset_decode: None,
                 load_progress: None,
                 load_progress_label: "",
@@ -1102,36 +970,10 @@ impl ProjectState {
                 voicevox_metadata_sent: std::collections::HashMap::new(),
                 priority_sent: std::collections::HashMap::new(),
             },
+            view_base: None,
+            camera: super::camera::CameraState::default(),
             view: ProjectView {
-                collapsed_groups: std::collections::HashSet::new(),
-                strip_comp_open: false,
-                strip_eq_open: false,
-                sends_band_open: true,
-                mixer_launcher_open: false,
-                mixer_launcher_scroll: 0,
-                open_rack_panels: std::collections::BTreeSet::new(),
-                device_windows: Vec::new(),
-                fm4_selected_env: std::collections::HashMap::new(),
-                inspector_folds: crate::state::inspector_view::InspectorFolds::default(),
-                expanded_automation_tracks: std::collections::HashSet::new(),
-                collapsed_parallel_nodes: std::collections::HashSet::new(),
-                master_row_automation_expanded: false,
-                hidden_automation_lanes: std::collections::HashSet::new(),
-                track_row_overrides: std::collections::HashMap::new(),
-                panels: common::model::PanelLayout::default(),
-                audio_editor_vertical_gain: 1.0,
-                audio_editor_views: std::collections::HashMap::new(),
-                automation_editor_views: std::collections::HashMap::new(),
-                arrange_zoom_x: ARRANGE_PX_PER_BEAT,
-                arrange_scroll_beat: 0.0,
-                arrange_follow: common::model::FollowMode::default(),
-                arrange_track_top: 0.0,
-                arrange_track_row_h: ARRANGE_TRACK_HEIGHT,
-                automation_lane_row_overrides: std::collections::HashMap::new(),
-                arrange_header_w: 160.0,
-                piano_roll_views: std::collections::HashMap::new(),
-                multi_clip_view: common::model::PianoRollViewState::default(),
-                multi_clip_view_key: Vec::new(),
+                look: super::camera::ScreenLook::default(),
                 locked_pr_tracks: std::collections::HashSet::new(),
                 last_note_duration_beats: DEFAULT_NOTE_DURATION,
                 pianoroll_snap_enabled: true,
@@ -1140,15 +982,8 @@ impl ProjectState {
                 arrange_snap_choice: crate::view::snap::CHOICE_ARRANGE_DEFAULT,
                 snap_on_draw: false,
                 plugin_editor_windows: std::collections::HashMap::new(),
-                piano_roll_fold: false,
-                piano_roll_chord_guide: true,
-                piano_roll_lane: common::model::PianoRollLane::Velocity,
+                plugin_editor_panels: std::collections::HashMap::new(),
                 // r.md #87: 0 = 未設定 → widget が既定幅を使う。
-                launcher_layout: common::model::LauncherLayout::default(),
-                launcher_width: 0.0,
-                launcher_scene_col_w: 0.0,
-                launcher_scroll_scene: 0.0,
-                chord_band: crate::state::chord_band::ChordBandView::default(),
             },
             peph: ProjectEphemeral {
                 arr_label_cache: std::cell::RefCell::default(),

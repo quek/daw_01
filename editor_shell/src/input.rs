@@ -17,6 +17,16 @@ use crate::shell::Shell;
 /// keymap の上限 (byte)。xkb の keymap は大きくても数百 KiB。
 const KEYMAP_MAX: u64 = 4 << 20;
 
+/// 入れ子の seat へ入力を渡しているのがどちらか。seat は 1 つなので、片方が離れたときに、もう片方の focus を外さない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum InputSource {
+    /// エディタの自分の窓 (session の compositor から直接届く)。
+    #[default]
+    Window,
+    /// 本体の中のエディタ (daw_gui が送ってくる。`mirror.rs`)。
+    Panel,
+}
+
 pub(crate) struct PtrData;
 
 impl Dispatch2<wl_pointer::WlPointer, Shell> for PtrData {
@@ -38,28 +48,24 @@ impl Dispatch2<wl_pointer::WlPointer, Shell> for PtrData {
             } => {
                 tracing::debug!(serial, surface_x, surface_y, "parent pointer enter");
                 s.p.enter_serial = Some(serial);
-                s.pointer_target = s.target_of(&surface);
-                if let Some(xid) = s.pointer_target.as_ref().map(|t| t.window_id())
-                    && s.is_toplevel(xid)
-                {
-                    s.last_toplevel = Some(xid);
-                }
+                let target = s.target_of(&surface);
+                s.p.pointer_on.clone_from(&target);
+                s.pointer_enter(InputSource::Window, target);
                 s.pointer_motion(surface_x, surface_y, 0);
             }
             E::Leave { .. } => {
                 tracing::debug!("parent pointer leave");
-                s.pointer_target = None;
-                // 親へ受け渡した drag の間は focus を Handoff のまま保つ (外すと `DnDGrab` が offer を捨てて cancel になる)。
-                if s.handoff.is_none() {
-                    s.pointer_motion(0.0, 0.0, 0);
-                    s.pointer_frame();
-                }
+                s.p.pointer_on = None;
+                s.pointer_leave(InputSource::Window);
             }
             E::Motion {
                 time,
                 surface_x,
                 surface_y,
-            } => s.pointer_motion(surface_x, surface_y, time),
+            } => {
+                s.pointer_is_on_window();
+                s.pointer_motion(surface_x, surface_y, time);
+            }
             E::Button {
                 serial,
                 time,
@@ -68,24 +74,12 @@ impl Dispatch2<wl_pointer::WlPointer, Shell> for PtrData {
             } => {
                 tracing::debug!(button, ?state, "parent pointer button");
                 s.p.button_serial = Some(serial);
+                s.pointer_is_on_window();
                 let state = match state {
                     WEnum::Value(wl_pointer::ButtonState::Pressed) => ButtonState::Pressed,
                     _ => ButtonState::Released,
                 };
-                s.held_button = (state == ButtonState::Pressed).then_some(button);
-                if button == 0x110 {
-                    s.link.send(crate::ShellEvent::EditorPointer {
-                        down: state == ButtonState::Pressed,
-                    });
-                }
-                let ptr = s.seat.get_pointer().expect("入れ子の pointer");
-                let ev = ButtonEvent {
-                    serial: SERIAL_COUNTER.next_serial(),
-                    time: InputTime::from_millis(time),
-                    button,
-                    state,
-                };
-                ptr.button(s, &ev);
+                s.pointer_button(button, state, time);
             }
             E::Axis { time, axis, value } => {
                 let frame = s
@@ -139,18 +133,74 @@ impl Shell {
     pub(crate) fn target_of(&self, surface: &wl_surface::WlSurface) -> Option<X11Surface> {
         self.wins
             .iter()
-            .find(|w| w.parent_surface() == surface)
+            .find(|w| w.parent_surface() == Some(surface))
             .map(|w| w.x11.clone())
     }
 
-    fn pointer_motion(&mut self, x: f64, y: f64, time: u32) {
+    /// pointer が `source` の `target` に乗った。
+    pub(crate) fn pointer_enter(&mut self, source: InputSource, target: Option<X11Surface>) {
+        if source != InputSource::Panel {
+            // 本体の中のエディタで押していた分。離したことは、自分の窓に入った後で届く。
+            self.release_panel_buttons();
+        }
+        self.pointer_source = source;
+        self.pointer_target = target;
+        if let Some(xid) = self.pointer_target.as_ref().map(|t| t.window_id())
+            && self.is_toplevel(xid)
+        {
+            self.last_toplevel = Some(xid);
+        }
+    }
+
+    /// 自分の窓の上で動いた。窓に入った後に、本体の中のエディタの分が遅れて届いていたら、取り戻す。
+    fn pointer_is_on_window(&mut self) {
+        if self.pointer_source != InputSource::Window
+            && let Some(target) = self.p.pointer_on.clone()
+        {
+            self.pointer_enter(InputSource::Window, Some(target));
+        }
+    }
+
+    /// pointer が `source` のどの窓からも離れた。
+    pub(crate) fn pointer_leave(&mut self, source: InputSource) {
+        if self.pointer_source != source {
+            return;
+        }
+        self.pointer_target = None;
+        // 親へ受け渡した drag の間は focus を Handoff のまま保つ (外すと `DnDGrab` が offer を捨てて cancel になる)。
+        if self.handoff.is_none() {
+            self.pointer_motion(0.0, 0.0, 0);
+            self.pointer_frame();
+        }
+    }
+
+    pub(crate) fn pointer_button(&mut self, button: u32, state: ButtonState, time: u32) {
+        self.held_button = (state == ButtonState::Pressed).then_some(button);
+        if state == ButtonState::Pressed {
+            self.note_press(button);
+        }
+        if button == editor_wire::BTN_LEFT {
+            self.link.send(crate::ShellEvent::EditorPointer { down: state == ButtonState::Pressed });
+        }
+        let ptr = self.seat.get_pointer().expect("入れ子の pointer");
+        let ev = ButtonEvent {
+            serial: SERIAL_COUNTER.next_serial(),
+            time: InputTime::from_millis(time),
+            button,
+            state,
+        };
+        ptr.button(self, &ev);
+    }
+
+    pub(crate) fn pointer_motion(&mut self, x: f64, y: f64, time: u32) {
         let ptr = self.seat.get_pointer().expect("入れ子の pointer");
         let grabbed = ptr.is_grabbed();
         let focus = self.pointer_target.clone().map(|t| {
             // button を押したまま窓の外へ出た: drag なら親へ受け渡す先 (§8.1)。普通の click の grab は focus を動かさない。
             let size = t.geometry().size;
             let outside = x < 0.0 || y < 0.0 || x >= f64::from(size.w) || y >= f64::from(size.h);
-            let focus = if grabbed && outside {
+            // 本体の中からの受け渡しは無い (親の drag を始める serial が無い)。
+            let focus = if grabbed && outside && self.pointer_source == InputSource::Window {
                 PtrFocus::Handoff
             } else {
                 PtrFocus::X(t)
@@ -165,7 +215,7 @@ impl Shell {
         ptr.motion(self, focus, &ev);
     }
 
-    fn pointer_frame(&mut self) {
+    pub(crate) fn pointer_frame(&mut self) {
         let ptr = self.seat.get_pointer().expect("入れ子の pointer");
         if let Some(frame) = self.axis.take() {
             ptr.axis(self, frame);
@@ -197,6 +247,56 @@ impl Shell {
         }
     }
 
+    /// `source` の `target` が keyboard focus を受けた。`held` は押されているキー (evdev の番号)。
+    pub(crate) fn key_enter(&mut self, source: InputSource, target: Option<X11Surface>, held: &[u32]) {
+        let Some(kb) = self.seat.get_keyboard() else { return };
+        // 前の focus の leave が来なかったとき (壊れた surface への leave は compositor によって届かない) の保険。
+        self.drop_key_focus();
+        self.key_source = source;
+        if let Some(t) = &target {
+            // X の focus を移す (JUCE のメニューは X の FocusIn / FocusOut で開閉が決まる。§6.4)。
+            let _ = t.set_activated(true);
+            if self.is_toplevel(t.window_id()) {
+                self.last_toplevel = Some(t.window_id());
+            }
+        }
+        press_held_modifiers(self, &kb, held);
+        kb.set_focus(self, target, SERIAL_COUNTER.next_serial());
+    }
+
+    /// 自分の窓にキーが届いた。窓が focus を受けた後に、本体の中のエディタの分が遅れて届いていたら、取り戻す。
+    fn keyboard_is_on_window(&mut self) {
+        if self.key_source != InputSource::Window
+            && let Some(target) = self.p.keyboard_on.clone()
+        {
+            self.key_enter(InputSource::Window, Some(target), &[]);
+        }
+    }
+
+    /// `source` が keyboard focus を失った。
+    pub(crate) fn key_leave(&mut self, source: InputSource) {
+        if self.key_source == source {
+            self.drop_key_focus();
+        }
+    }
+
+    /// ロックと配列を、親の compositor に合わせる。キーを受けていない間に変わった分 (起動前から点いている NumLock など) は、
+    /// キーを流すだけでは入れ子へ伝わらない。
+    pub(crate) fn key_locks(&mut self, locked: u32, group: u32) {
+        self.key_locks = Some((locked, group));
+        let Some(kb) = self.seat.get_keyboard() else { return };
+        let now = kb.modifier_state().serialized;
+        kb.with_xkb_state(self, |mut ctx| ctx.set_modifier_mask(now.depressed, now.latched, locked, group));
+    }
+
+    pub(crate) fn key(&mut self, code: u32, state: KeyState, time: u32) {
+        let Some(kb) = self.seat.get_keyboard() else { return };
+        // wl_keyboard の key は evdev の code。xkb の keycode は +8。
+        let code = Keycode::new(code.saturating_add(8));
+        let serial = SERIAL_COUNTER.next_serial();
+        kb.input::<(), _>(self, code, state, serial, InputTime::from_millis(time), |_, _, _| FilterResult::Forward);
+    }
+
     /// `xids` のどれかが keyboard focus を持っているか。
     pub(crate) fn key_focus_in(&self, xids: &[u32]) -> bool {
         let focus = self.seat.get_keyboard().and_then(|kb| kb.current_focus());
@@ -217,13 +317,8 @@ fn is_held_modifier(sym: Keysym) -> bool {
 /// focus が来た時点で押されているキーのうち、修飾キーだけを引き継ぐ (Ctrl を押したまま移ってきて W、が効く)。
 /// 他のキーは引き継がない — Xwayland はそれを新しい押下として X の窓へ流すので、Ctrl+W で閉じた次のエディタまで
 /// 閉じる。
-fn press_held_modifiers(s: &mut Shell, kb: &KeyboardHandle<Shell>, keys: &[u8]) {
-    let held: Vec<Keycode> = keys
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|k| Keycode::new(u32::from_ne_bytes(*k).saturating_add(8)))
-        .collect();
+fn press_held_modifiers(s: &mut Shell, kb: &KeyboardHandle<Shell>, keys: &[u32]) {
+    let held: Vec<Keycode> = keys.iter().map(|k| Keycode::new(k.saturating_add(8))).collect();
     let modifiers: Vec<Keycode> = kb.with_xkb_state(s, |ctx| {
         let Ok(xkb) = ctx.xkb().lock() else { return Vec::new() };
         let layout = xkb.active_layout();
@@ -247,9 +342,6 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for KbData {
         _: &QueueHandle<Shell>,
     ) {
         use wl_keyboard::Event as E;
-        let Some(kb) = s.seat.get_keyboard() else {
-            return;
-        };
         match event {
             E::Keymap {
                 format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1),
@@ -257,8 +349,13 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for KbData {
                 size,
             } => match read_keymap(fd, size) {
                 Ok(map) => {
+                    let Some(kb) = s.seat.get_keyboard() else { return };
                     if let Err(e) = kb.set_keymap_from_string(s, map) {
                         warn!(?e, "親の keymap を入れ子に写せない");
+                    }
+                    // keymap を替えると、状態は最初に戻る。
+                    if let Some((locked, group)) = s.key_locks {
+                        s.key_locks(locked, group);
                     }
                 }
                 Err(e) => warn!(%e, "親の keymap を読めない"),
@@ -270,21 +367,19 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for KbData {
             } => {
                 tracing::trace!(?keys, "parent keyboard enter");
                 s.p.kb_serial = Some(serial);
-                // 前の focus の leave が来なかったとき (壊れた surface への leave は compositor によって届かない) の保険。
-                s.drop_key_focus();
                 let target = s.target_of(&surface);
-                if let Some(t) = &target {
-                    // X の focus を移す (JUCE のメニューは X の FocusIn / FocusOut で開閉が決まる。§6.4)。
-                    let _ = t.set_activated(true);
-                    if s.is_toplevel(t.window_id()) {
-                        s.last_toplevel = Some(t.window_id());
-                    }
-                }
-                press_held_modifiers(s, &kb, &keys);
-                kb.set_focus(s, target, SERIAL_COUNTER.next_serial());
+                s.p.keyboard_on.clone_from(&target);
+                let held: Vec<u32> = keys.as_chunks::<4>().0.iter().map(|k| u32::from_ne_bytes(*k)).collect();
+                s.key_enter(InputSource::Window, target, &held);
                 s.flush_pending_selection();
             }
-            E::Leave { .. } => s.drop_key_focus(),
+            E::Leave { .. } => {
+                s.p.keyboard_on = None;
+                if s.key_source == InputSource::Window {
+                    s.key_leave(InputSource::Window);
+                    s.return_keys_to_panel();
+                }
+            }
             E::Key {
                 serial,
                 time,
@@ -297,17 +392,10 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for KbData {
                     WEnum::Value(wl_keyboard::KeyState::Pressed) => KeyState::Pressed,
                     _ => KeyState::Released,
                 };
-                // wl_keyboard の key は evdev の code。xkb の keycode は +8。
-                let code = Keycode::new(key.saturating_add(8));
-                kb.input::<(), _>(
-                    s,
-                    code,
-                    state,
-                    SERIAL_COUNTER.next_serial(),
-                    InputTime::from_millis(time),
-                    |_, _, _| FilterResult::Forward,
-                );
+                s.keyboard_is_on_window();
+                s.key(key, state, time);
             }
+            E::Modifiers { mods_locked, group, .. } => s.key_locks(mods_locked, group),
             _ => {}
         }
     }

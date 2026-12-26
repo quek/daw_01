@@ -5,6 +5,8 @@
 //! ```text
 //! es_harness -- <command> [args...]
 //! ```
+//!
+//! stdin に `ROUTE <xid> <window 0|1> <panel 0|1>` を書くと、その X 窓の出し先を変える (daw_plugin_host の役)。
 
 #[cfg(target_os = "linux")]
 fn main() {
@@ -19,7 +21,8 @@ mod linux {
     use std::io::Write;
     use std::time::Duration;
 
-    use editor_shell::{ShellEvent, prepare};
+    use editor_wire::EditorId;
+    use editor_shell::{Route, ShellCmd, ShellEvent, prepare};
 
     pub fn main() -> i32 {
         let cmd: Vec<String> = std::env::args().skip_while(|a| a != "--").skip(1).collect();
@@ -54,7 +57,19 @@ mod linux {
         }
         println!("READY :{n}");
         let _ = std::io::stdout().flush();
-        let status = std::process::Command::new(&cmd[0]).args(&cmd[1..]).status();
+        let commander = shell.commander();
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lines().map_while(Result::ok) {
+                let v: Vec<&str> = line.split(' ').collect();
+                if let ["ROUTE", xid, window, panel] = v[..] {
+                    let editor = EditorId(1, 1);
+                    let route = Route { editor, window: window == "1", panel: panel == "1" };
+                    commander.send(ShellCmd::SetRoute { xid: xid.parse().expect("xid"), route });
+                }
+            }
+        });
+        let status =
+            std::process::Command::new(&cmd[0]).args(&cmd[1..]).stdin(std::process::Stdio::null()).status();
         if let Some(ShellEvent::Exited { reason }) = shell.try_recv() {
             eprintln!("wl-shell が先に終わった: {reason:?}");
             return 4;

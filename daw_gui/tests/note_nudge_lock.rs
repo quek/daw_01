@@ -254,7 +254,7 @@ fn arrow_walks_the_scale_when_folded() {
     app.edit_song(|song| {
         song.scale_changes.push(ScaleChange { beat: 0.0, root: 0, scale: Scale::Major });
     });
-    app.cur.view.piano_roll_fold = true;
+    app.cur.view.look.piano_roll_fold = true;
     app.handle_event(AppEvent::SetNoteSelection(vec![AppData::pack_note_id(0, 0)]));
 
     app.handle_event(AppEvent::NudgeSelectedNotePitch { octave: false, steps: 1 });

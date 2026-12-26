@@ -31,6 +31,9 @@ pub struct AppConfig {
     pub theme: String,
     /// r.md #48: 設定 window が開いているか (再起動を跨いで復元)。
     pub settings_open: bool,
+    /// プラグインのエディタを本体の中で開くか。保存名が違うのは、既定が「別の窓」だった間に書かれた値を読まないため。
+    #[serde(rename = "open_editors_in_main")]
+    pub editors_in_main: bool,
     /// r.md #48: 設定 window の位置・サイズ `[x, y, w, h]` (px)。 `None` = 未配置。
     pub settings_rect: Option<[f32; 4]>,
     /// r.md #156: 設定 window で選んでいるカテゴリ ([`crate::state::SettingsCategory::id`])。
@@ -93,6 +96,18 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
+    /// 読み込んだサイドパネルの見え方 (範囲は load 側でクランプ済み)。
+    #[must_use]
+    pub fn side_panels(&self) -> crate::state::camera::SidePanels {
+        crate::state::camera::SidePanels {
+            inspector_open: self.inspector_open,
+            inspector_w: self.inspector_w,
+            master_panel_open: self.master_panel_open,
+            master_panel_w: self.master_panel_w,
+            master_panel_sections: self.master_panel_sections,
+        }
+    }
+
     /// 現在の UI 設定 (`UiPrefs`) と選択中テーマ id から保存用の設定を組む。
     ///
     /// **網羅的な struct literal** なので、field を足したらここも必ず埋まる
@@ -105,6 +120,8 @@ impl AppConfig {
     ///
     /// オーディオデバイスの設定は `AppData::audio_device` が持つ (r.md #156) ので、同じく引数で受ける。
     /// MIDI 機器の OFF も同じく `AppData::midi` が持つ。
+    ///
+    /// カメラのショットを画面に当てている間は、サイドパネルだけ元の値を書く。
     #[must_use]
     pub fn from_prefs(
         prefs: &crate::state::UiPrefs,
@@ -112,6 +129,7 @@ impl AppConfig {
         audio_device: common::audio_device::AudioDeviceConfig,
         midi: &crate::midi::hub::Disabled,
     ) -> Self {
+        let side = prefs.side_base.unwrap_or(prefs.side);
         Self {
             resource_monitor_enabled: prefs.resource_monitor_enabled,
             resource_panel_pos: prefs.resource_panel_pos,
@@ -120,17 +138,18 @@ impl AppConfig {
             undo_history_rect: prefs.undo_history_rect.map(|r| [r.x, r.y, r.w, r.h]),
             theme: theme_id,
             settings_open: prefs.settings_open,
+            editors_in_main: prefs.editors_in_main,
             settings_rect: prefs.settings_rect.map(|r| [r.x, r.y, r.w, r.h]),
             settings_category: prefs.settings_category.id().to_string(),
             // r.md #50: マスターパネルの見え方は「この人の画面の使い方」なので
             // プロジェクト (`ViewState`) ではなくアプリ設定側に持つ。
-            master_panel_open: prefs.master_panel_open,
-            master_panel_w: prefs.master_panel_w,
-            master_panel_sections: prefs.master_panel_sections,
+            master_panel_open: side.master_panel_open,
+            master_panel_w: side.master_panel_w,
+            master_panel_sections: side.master_panel_sections,
             meter: prefs.meter_settings,
             // r.md #158: インスペクタの見え方も「この人の画面の使い方」側。
-            inspector_open: prefs.inspector_open,
-            inspector_w: prefs.inspector_w,
+            inspector_open: side.inspector_open,
+            inspector_w: side.inspector_w,
             // r.md #54: レポート window の開閉と位置も「画面の使い方」側。
             loudness_report_open: prefs.loudness_report_open,
             loudness_report_rect: prefs.loudness_report_rect.map(|r| [r.x, r.y, r.w, r.h]),
@@ -173,6 +192,7 @@ impl Default for AppConfig {
             undo_history_rect: None,
             theme: crate::theme::DEFAULT_THEME_ID.to_string(),
             settings_open: false,
+            editors_in_main: true,
             settings_rect: None,
             settings_category: String::new(),
             master_panel_open: true,
@@ -256,6 +276,7 @@ mod tests {
             undo_history_rect: Some([10.0, 20.0, 260.0, 360.0]),
             theme: "light".to_string(),
             settings_open: true,
+            editors_in_main: false,
             settings_rect: Some([1.0, 2.0, 300.0, 400.0]),
             settings_category: "theme".to_string(),
             master_panel_open: false,
@@ -299,6 +320,7 @@ mod tests {
         assert_eq!(loaded.undo_history_rect, Some([10.0, 20.0, 260.0, 360.0]));
         assert_eq!(loaded.theme, "light");
         assert!(loaded.settings_open);
+        assert!(!loaded.editors_in_main);
         assert_eq!(loaded.settings_rect, Some([1.0, 2.0, 300.0, 400.0]));
         assert_eq!(loaded.settings_category, "theme");
         assert!(!loaded.master_panel_open);

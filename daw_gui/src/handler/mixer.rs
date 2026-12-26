@@ -410,9 +410,9 @@ impl AppData {
     pub(crate) fn toggle_strip_section(&mut self, section: StripSection) {
         match section {
             StripSection::Comp => {
-                self.cur.view.strip_comp_open = !self.cur.view.strip_comp_open;
+                self.cur.view.look.strip_comp_open = !self.cur.view.look.strip_comp_open;
             }
-            StripSection::Eq => self.cur.view.strip_eq_open = !self.cur.view.strip_eq_open,
+            StripSection::Eq => self.cur.view.look.strip_eq_open = !self.cur.view.look.strip_eq_open,
         }
     }
 
@@ -716,48 +716,10 @@ impl AppData {
         }
     }
 
-    /// audio から届いたメーター面の 1 tick を表示用の弾道に通す (peak / 内蔵 device の GR /
-    /// master Limiter の GR)。
-    ///
-    /// GR は engine が「buffer 内で最も深かった量」を **0 以下の dB** で publish するので、
-    /// ここで正の減衰量へ反転してから peak と同じ release で 0 へ戻す (メーターが 1 buffer だけ
-    /// 跳ねて消えるのを防ぐ)。`native` が `None` (seqlock が読めなかった) なら GR は前回値を保つ。
-    /// `peaks` は engine が publish した `(track id, L, R)` (`None` = 読めなかった tick = 前回値を保つ)。
-    /// 表示 (`track_peak_display`) は GUI の曲の並びなので、id で突き合わせて積む — engine は曲の順に
-    /// 並べるので通常は同じ位置で一致し、並べ替えが engine に届く前の数フレームだけ id で引き直す。
-    pub(crate) fn on_track_peaks_tick(
-        &mut self,
-        peaks: Option<&[(u32, f32, f32)]>,
-        native: Option<&[(u64, f32)]>,
-        limiter_gr_db: f32,
-    ) {
-        const RELEASE: f32 = 0.85;
-        let t = &mut self.cur.transport;
-        t.master_limiter_gr = common::meter::update_peak(t.master_limiter_gr, (-limiter_gr_db).max(0.0), RELEASE);
-        if let Some(plane) = native {
-            t.native_gr.update(plane, RELEASE);
-        }
-        let Some(peaks) = peaks else { return };
-        let song = self.cur.song_doc.song();
-        let t = &mut self.cur.transport;
-        if t.track_peak_display.len() != song.tracks.len() {
-            t.track_peak_display.resize(song.tracks.len(), (0.0, 0.0));
-        }
-        for (i, (track, d)) in song.tracks.iter().zip(t.track_peak_display.iter_mut()).enumerate() {
-            let hit = match peaks.get(i) {
-                Some(&(id, l, r)) if id == track.id => Some((l, r)),
-                _ => peaks.iter().find(|p| p.0 == track.id).map(|&(_, l, r)| (l, r)),
-            };
-            let (l, r) = hit.unwrap_or((0.0, 0.0));
-            d.0 = common::meter::update_peak(d.0, l, RELEASE);
-            d.1 = common::meter::update_peak(d.1, r, RELEASE);
-        }
-    }
-
     /// r.md #129 (Q14): EQ Par の背後に描く device のスペクトラム (`SPECTRUM_BANDS` 帯の dB)。
     /// watch していない / まだ届いていない device は `None`。
     pub fn device_spectrum_db(&self, device_id: u64) -> Option<&[f32]> {
-        self.cur.transport.device_spectra.get(&device_id).map(|s| &s[..])
+        self.cur.transport.live.device_spectra.get(&device_id).map(|s| &s[..])
     }
 
     pub(crate) fn rebuild_picker_entries(&mut self) {

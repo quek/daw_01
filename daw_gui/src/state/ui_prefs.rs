@@ -10,12 +10,14 @@ pub enum SettingsCategory {
     /// MIDI 機器 (入力デバイス / コントローラー、`docs/plan_midi_devices_launchpad.md`)。
     Midi,
     Voicevox,
+    /// プラグインのエディタの開き先。
+    Plugins,
     Theme,
 }
 
 impl SettingsCategory {
     /// 左の一覧に出す順。
-    pub const ALL: [Self; 4] = [Self::Audio, Self::Midi, Self::Voicevox, Self::Theme];
+    pub const ALL: [Self; 5] = [Self::Audio, Self::Midi, Self::Voicevox, Self::Plugins, Self::Theme];
 
     /// 一覧と、ページの見出しに出す名前。
     #[must_use]
@@ -24,6 +26,7 @@ impl SettingsCategory {
             Self::Audio => "オーディオ",
             Self::Midi => "MIDI",
             Self::Voicevox => "VOICEVOX",
+            Self::Plugins => "プラグイン",
             Self::Theme => "テーマ",
         }
     }
@@ -35,6 +38,7 @@ impl SettingsCategory {
             Self::Audio => "audio",
             Self::Midi => "midi",
             Self::Voicevox => "voicevox",
+            Self::Plugins => "plugins",
             Self::Theme => "theme",
         }
     }
@@ -79,25 +83,17 @@ pub struct UiPrefs {
     /// r.md #48: 設定 window が開いているか (app_config で永続)。
     /// Edit メニュー「設定...」 / Esc / ✕ で toggle。
     pub settings_open: bool,
+    /// プラグインのエディタを本体の中で開くか (既定。device ごとの選択が優先)。
+    pub editors_in_main: bool,
     /// r.md #48: 設定 window の位置・サイズ (app_config で永続)。 `None` = 未配置。
     pub settings_rect: Option<daw_ui_renderer::Rect>,
     /// r.md #156: 設定 window で選んでいるカテゴリ (app_config で永続)。
     pub settings_category: SettingsCategory,
 
-    /// r.md #50: 画面右端のマスターパネルを出すか (app_config で永続)。
-    /// View メニュー / `M` / `Ctrl+Alt+M` で toggle。
-    pub master_panel_open: bool,
-    /// マスターパネルの幅 (px、app_config で永続)。左端ドラッグで変わる。
-    pub master_panel_w: f32,
-    /// マスターパネルのセクション高さ配分 (MASTER / スペクトラム / オシロ / ゴニオ)。
-    /// 合計 1.0 に正規化されている。境界ドラッグで変わる。
-    pub master_panel_sections: [f32; 4],
-    /// r.md #158: 画面左のトラックインスペクタを出すか (app_config で永続)。
-    /// View メニュー / `I` で toggle。
-    pub inspector_open: bool,
-    /// r.md #158: トラックインスペクタの幅 (px、app_config で永続)。右端ドラッグで変わる。
-    /// 読むときは `track_inspector::panel_width` (有効範囲へクランプ) を通す。
-    pub inspector_w: f32,
+    /// サイドパネル (インスペクタ / マスターパネル) の見え方 (app_config で永続)。
+    pub side: super::camera::SidePanels,
+    /// カメラのショットを画面に当てている間の、元のサイドパネル。ある間の保存はこちらを書く。
+    pub side_base: Option<super::camera::SidePanels>,
     /// 各メーターの設定 (右クリックメニューで変える、app_config で永続)。
     /// テレメトリスレッドの解析器へは `AppData::meter_control` 経由で渡る。
     pub meter_settings: crate::master_meter::settings::MeterSettings,

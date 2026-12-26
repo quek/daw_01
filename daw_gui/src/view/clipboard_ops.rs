@@ -75,6 +75,7 @@ fn synced_copy(app: &AppData, surface: EditSurface) -> Option<(String, usize, &'
         EditSurface::Tracks
         | EditSurface::Sections
         | EditSurface::Scenes
+        | EditSurface::Shots
         | EditSurface::Devices => None,
     }
 }
@@ -237,7 +238,7 @@ pub(crate) fn paste_from_clipboard(
             let lane = peph.chord_band.lane;
             let at = ui.pointer().pos.filter(|&(x, y)| lane.rect.h > 0.0 && lane.rect.contains(x, y)).map(|(x, _)| {
                 let snap = crate::view::snap::arrange_snap_config(app);
-                snap.snap_beat(lane.beat_of(x).max(0.0), false, app.cur.view.arrange_zoom_x).max(0.0)
+                snap.snap_beat(lane.beat_of(x).max(0.0), false, app.cur.view.look.arrange_zoom_x).max(0.0)
             });
             match at {
                 Some(at) => ui.push_edit(Edit::mutate(move |app: &mut AppData| app.place_chords_at(at, chords))),

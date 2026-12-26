@@ -30,6 +30,7 @@ impl PluginHost {
         title: &str,
         saved: Option<common::model::EditorWindowGeometry>,
         owner: editor_window::OwnerBinding,
+        route: common::protocol::EditorRoute,
     ) -> Result<Option<common::model::EditorWindowGeometry>> {
         if crate::shell_link::mode() == crate::shell_link::EditorShellMode::None {
             // `--editor-shell none` (nested を使えなかったときの行き先、§11)。理由は起動時の log に出ている。
@@ -107,6 +108,8 @@ impl PluginHost {
                 return Err(anyhow::anyhow!("create editor window: {e}"));
             }
         };
+        // 窓を出す (map する) 前に。
+        crate::shell_link::set_route(device, editor.hwnd_u64(), route);
         // C1 (r.md #8): host HWND の DPI を query して set_scale に渡す。
         let dpi_scale = editor_window::window_dpi_scale(editor.hwnd_u64());
         if let Err(e) = plugin.gui_set_scale(dpi_scale) {
@@ -223,6 +226,30 @@ impl PluginHost {
             "plugin gui opened"
         );
         Ok(Some(geometry))
+    }
+
+    /// `PluginCommand::ResizeSlotGui`。
+    pub(crate) fn resize_slot_gui(&mut self, device: DeviceAddr, width: u32, height: u32) {
+        let Some(rec) = self.instances.get(&device) else { return };
+        let Some(editor) = rec.editor.as_ref() else { return };
+        let asked = (width.max(1), height.max(1));
+        let size = rec.plugin.gui_sizer().and_then(|sizer| {
+            let probe = sizer.can_resize();
+            if !plugin_instance::should_offer_resize_frame(&probe) {
+                return None;
+            }
+            let size = sizer.constrain_client_size(asked.0, asked.1);
+            // 変えられないと答え、実際に今の大きさへ直してくるプラグイン (VST3)。
+            let kept = || {
+                let now = editor.geometry();
+                size != asked && size == (now.width, now.height)
+            };
+            (probe.verdict || !kept()).then_some(size)
+        });
+        match size {
+            Some((w, h)) => editor.set_client_size(w, h),
+            None => self.emit(PluginEvent::SlotGuiResizeRefused { device }),
+        }
     }
 
     /// close the editor for `device`: tear the plugin GUI down

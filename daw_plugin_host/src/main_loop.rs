@@ -8,7 +8,7 @@ use tokio::sync::mpsc as tmpsc;
 use crate::host_notify::{HostNotify, NotifySender};
 use crate::os_loop::{self, Waited, wait_and_dispatch};
 use crate::plugin_thread::MainLoopExit;
-use crate::shell_link::ShellLink;
+use crate::shell_link::{CatchUp, ShellLink};
 use crate::{HostMsg, PluginHost, editor_keys, editor_window, loop_wake};
 #[cfg(target_os = "linux")]
 use crate::{run_loop, wsl_quirks};
@@ -88,6 +88,18 @@ pub(crate) fn plugin_main_loop(
             && let Some(down) = s.take_pointer_change()
         {
             host.emit(PluginEvent::EditorPointer { down });
+        }
+        if let Some(s) = &mut shell
+            && let Some(turn) = s.take_catch_up()
+        {
+            if matches!(turn, CatchUp::Draw(_)) {
+                // 値を渡してから、描かせる。値の知らせ → 再描画の予約 → 描画と、自分宛ての event で段を踏む分だけ回す。
+                host.idle_plugins();
+                for _ in 0..3 {
+                    os_loop::pump_pending_messages();
+                }
+            }
+            turn.done();
         }
 
         // editor 窓の ✕ (close flag) を poll。

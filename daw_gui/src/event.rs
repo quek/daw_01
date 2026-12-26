@@ -1037,6 +1037,8 @@ pub enum AppEvent {
         tracks: Option<Vec<(u32, f32, f32)>>,
         native_gr: Option<Vec<(u64, f32)>>,
         master_limiter_gr_db: f32,
+        /// 前の tick からの秒数。
+        elapsed: f32,
     },
     /// r.md #129 (§11.2): EQ Par の背後に描くスペクトラム (device id → 768 帯の `display_db`)。
     /// テレメトリポーラが `DeviceScopeReader` + `SpectrumAnalyzer` で作り、**表示が変わった tick だけ**
@@ -1089,6 +1091,8 @@ pub enum AppEvent {
     /// runner が `RunnerScript::run_steps` で取り出す (closure は AppEvent に載せない —
     /// derive(Clone / PartialEq) を保つため)。runner が拾って `AppData` へは渡さない。
     ScriptStep,
+    /// 本体の中のプラグインエディタの新しい絵が来た (`editor_link`)。runner が次のフレームで拾う。
+    EditorFrame,
     /// resource monitor (r.md #3): sysinfo スレッドが ~1Hz で読む system 指標
     /// (daw_01 3 プロセス合計の CPU% と常駐メモリ MB)。
     SystemMetricsTick { cpu: f32, mem_mb: f32 },
@@ -1361,6 +1365,8 @@ pub enum AppEvent {
     TrackPreset(crate::event_track_preset::TrackPresetEvent),
     /// 歌詞の本文 (`docs/plan_daw_screen_mv.md` P5 / P6)。
     Lyrics(crate::event_lyrics::LyricEvent),
+    /// カメラのレーン (`docs/plan_daw_screen_mv.md` §5)。
+    Camera(crate::event_camera::CameraEvent),
 
     /// File menu → "Export Video..." (`docs/plan_video.md` P8). Opens
     /// a save dialog for the output mp4 path + a second open dialog
@@ -1780,6 +1786,7 @@ impl AppEvent {
             E::Clipboard(ev) => ev.undo_label(),
             E::Range(ev) => ev.undo_label(),
             E::Section(ev) => ev.undo_label(),
+            E::Camera(ev) => ev.undo_label(),
             E::Chord(ev) => ev.undo_label(),
             E::ChordFollow(ev) => ev.undo_label(),
             E::ChordTool(ev) => ev.undo_label(),

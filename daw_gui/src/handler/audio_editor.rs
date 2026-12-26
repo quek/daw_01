@@ -29,7 +29,7 @@ impl AppData {
         // per-clip 記憶。 初回 (entry 無し) のクリップだけ「全体表示」の初期 view を
         // 入れる。 既に記憶があればその view を復元 (= map をそのまま読む)。
         let Some(key) = self.live_clip_key(target) else { return };
-        if !self.cur.view.audio_editor_views.contains_key(&key) {
+        if !self.cur.view.look.audio_editor_views.contains_key(&key) {
             // r.md #44: view は content-local 軸なので、初期 view は clip の窓
             // (`[content_offset_beats, +length_beats)`) をそのまま全体表示する。
             let (start_beat, len_beats) = self
@@ -37,7 +37,7 @@ impl AppData {
                 .track_by_id(target.track_id)
                 .and_then(|t| t.clip_by_id(target.clip_id))
                 .map_or((0.0, 0.0), |c| (c.content_offset_beats, c.length_beats));
-            self.cur.view.audio_editor_views.insert(
+            self.cur.view.look.audio_editor_views.insert(
                 key,
                 common::model::AudioEditorViewState {
                     start_beat,
@@ -121,7 +121,7 @@ impl AppData {
         let (_, len) = self.audio_editor_view(clip);
         let min_start = clip.content_offset_beats;
         let max_start = min_start + (clip.length_beats.max(MIN_AUDIO_EDITOR_VIEW_LEN_BEATS) - len).max(0.0);
-        self.cur.view.audio_editor_views.entry(key).or_default().start_beat = new_start.clamp(min_start, max_start);
+        self.cur.view.look.audio_editor_views.entry(key).or_default().start_beat = new_start.clamp(min_start, max_start);
     }
 
     /// Audio Editor zoom: `view_start_beat` + `view_len_beats` を一括設定。
@@ -140,7 +140,7 @@ impl AppData {
         };
         let len = new_len.clamp(MIN_AUDIO_EDITOR_VIEW_LEN_BEATS, total.max(MIN_AUDIO_EDITOR_VIEW_LEN_BEATS));
         let max_start = min_start + (total - len).max(0.0);
-        let entry = self.cur.view.audio_editor_views.entry(key).or_default();
+        let entry = self.cur.view.look.audio_editor_views.entry(key).or_default();
         entry.start_beat = new_start.clamp(min_start, max_start);
         entry.len_beats = len;
     }

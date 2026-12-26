@@ -34,6 +34,8 @@ use crate::video_compositor::CachedRingSlot;
 mod os_file_drag;
 mod preview_events;
 mod export_view;
+mod gpu_recovery;
+mod editor_panels;
 mod screen_export;
 mod video_plan;
 mod wake;
@@ -159,8 +161,12 @@ struct RunnerState {
     script: Option<Box<dyn RunnerScript>>,
     /// Wayland: 本体窓の xdg-foreign の export (窓と同じ寿命。drop で handle が無効になる)。
     _main_export: Option<crate::view::main_export::MainExport>,
+    /// 窓より先に落とす (winit の接続の上に居る)。
+    editor_seat: editor_panels::EditorSeat,
     window: Arc<WinitWindow>,
     renderer: Renderer<WinitWindow>,
+    /// 本体の中のプラグインエディタの絵。
+    editor_textures: editor_panels::EditorTextures,
     ui: UiHost<AppData>,
     app: AppData,
     scene: Scene,
@@ -233,7 +239,9 @@ struct RunnerState {
     /// 走っている画面ごとの書き出し (`docs/plan_daw_screen_mv.md` P3)。
     screen_export: Option<screen_export::ScreenExport>,
     /// r.md #42: GPU 復旧の状態。`None` = 正常。
-    gpu_recovery: Option<GpuRecovery>,
+    gpu_recovery: Option<gpu_recovery::GpuRecovery>,
+    /// 直前の復旧 (すぐまた失ったかを見る)。
+    gpu_recovered: Option<gpu_recovery::Recovered>,
     /// main window の render error ログのレート制限 (秒 1 行 + 抑制件数)。
     /// これが無いと別要因の恒常エラーで再びログが 6MB 級に膨らむ
     /// (実際 daw_gui.2026-08-01 は 54,043 行 / 6.4MB)。
@@ -249,40 +257,6 @@ struct RunnerState {
     /// あり得るため、レート制限器も窓ごとに分ける。
     preview_error_log: RenderErrorLog,
 }
-
-/// r.md #42: device lost からの復旧進行状態。
-struct GpuRecovery {
-    /// 消失を検出した時刻 (= [`GPU_RECOVERY_GIVEUP`] 判定の起点)。
-    lost_at: Instant,
-    /// 次に再試行する時刻。
-    retry_at: Instant,
-    /// 連続失敗回数 (backoff 段数)。
-    attempts: u32,
-    /// 「保存して再起動してください」 の OS ダイアログを既に出したか (1 回だけ)。
-    giveup_notified: bool,
-}
-
-/// 再試行の backoff (250ms → 500ms → 1s → 2s で頭打ち)。
-///
-/// **無制限に毎フレーム再試行してはいけない**: present が起きないと vsync 律速が
-/// 消えるので、 復旧できないまま回すと 860fps でスピンして CPU を焼き続ける
-/// (実ログで 51,827 行/分)。 バッテリー駆動でファン全開になる形で顕在化する。
-fn gpu_retry_backoff(attempts: u32) -> std::time::Duration {
-    let ms = match attempts {
-        0 => 250,
-        1 => 500,
-        2 => 1000,
-        _ => 2000,
-    };
-    std::time::Duration::from_millis(ms)
-}
-
-/// この時間 GPU 復旧に失敗し続けたら、 OS ダイアログで「保存して再起動」 を促す。
-///
-/// 静かに再試行し続けるだけだと、 ユーザーから見て「固まったまま何も分からない」
-/// (8/1 のログでは ✕ を 4 回押して諦め、 強制終了している)。 自前 UI は GPU が
-/// 無いと描けないので、 **OS 側が描くメッセージボックス**で伝える。
-const GPU_RECOVERY_GIVEUP: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// render error ログのレート制限器 (秒 1 行 + 抑制件数のサマリ)。
 #[derive(Default)]
@@ -401,7 +375,6 @@ impl Runner {
 
     /// Linux: pointer が本体窓の外か (押している間は外の位置も届く)。`os_file_drag` の判定に使う。
     fn note_pointer_outside(&self, x: f64, y: f64) {
-        #[cfg(target_os = "linux")]
         if let Some(rs) = self.state.as_ref() {
             let size = rs.window.inner().surface_size();
             let outside = x < 0.0 || y < 0.0 || x >= f64::from(size.width) || y >= f64::from(size.height);
@@ -503,6 +476,13 @@ impl Runner {
         ui.set_control_font_size(crate::theme::CONTROL_FONT_PX);
 
         let build_app = self.build_app.take().expect("build_app 既に消費");
+        if let (Some(device), Some(queue)) = (renderer.device(), renderer.queue()) {
+            crate::editor_link::set_gpu(device, queue);
+        }
+        let proxy = self.proxy.clone();
+        crate::editor_link::on_frame(move || {
+            let _ = proxy.send_event(AppEvent::EditorFrame);
+        });
         let app = build_app(self.proxy.clone());
         // native file dialog の owner / プラグインのエディタ窓の owner にするため、本体窓の OS の handle を
         // AppData へ渡す (`crate::os_window::OsWindow`)。
@@ -529,6 +509,8 @@ impl Runner {
             .and_then(|s| s.preview);
         self.state = Some(RunnerState {
             script: self.script.take(),
+            editor_textures: editor_panels::EditorTextures::default(),
+            editor_seat: editor_panels::EditorSeat::new(&dwin),
             _main_export: crate::view::main_export::attach(&dwin, &mut app),
             window: dwin,
             renderer,
@@ -554,6 +536,7 @@ impl Runner {
             screen_editor: crate::placement_edit::PlacementEditor::default(),
             screen_export: None,
             gpu_recovery: None,
+            gpu_recovered: None,
             render_error_log: RenderErrorLog::default(),
             preview_error_log: RenderErrorLog::default(),
             last_gpu_memory_log: None,
@@ -670,18 +653,27 @@ impl Runner {
                 self.own_drag.pointer_is_back();
                 self.note_pointer_button(button, state);
                 self.sync_pointer_from_os();
+                if let Some(rs) = self.state.as_mut() {
+                    editor_panels::button_changed(rs, button, state.is_pressed());
+                }
                 self.dispatch_platform_event(PlatformEvent::PointerInput {
                     button,
                     state: map_state(state),
                 });
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                if let Some(rs) = self.state.as_mut() {
+                    editor_panels::wheel_kind(rs, &delta);
+                }
                 if let Some(delta) = map_scroll(delta) {
                     self.dispatch_platform_event(PlatformEvent::Scroll(delta));
                 }
             }
             WindowEvent::Focused(f) => {
                 self.dispatch_platform_event(PlatformEvent::Focus(f));
+                if let Some(rs) = self.state.as_mut() {
+                    editor_panels::window_focused(rs, f);
+                }
             }
             WindowEvent::ModifiersChanged(mods) => {
                 self.dispatch_platform_event(PlatformEvent::ModifiersChanged(map_modifiers(&mods)));
@@ -703,6 +695,9 @@ impl Runner {
             // 閉じて main にフォーカスが戻る) も同じ。実キーだけを shortcut に流す。
             WindowEvent::KeyboardInput { is_synthetic: true, .. } => {}
             WindowEvent::KeyboardInput { event, .. } => {
+                if self.state.as_mut().is_some_and(|rs| editor_panels::key(rs, &event)) {
+                    return;
+                }
                 // ShortcutMap への dispatch は library 側 (UiHost::frame) が処理し、
                 // root.rs::build_root の末尾で `ui.take_shortcut(name)` で消費する。
                 // ここでは PlatformEvent::Keyboard に変換するだけ (auto-repeat も通す)。
@@ -739,6 +734,7 @@ impl Runner {
         // (窓が消えた後では触れない)。
         #[cfg(windows)]
         crate::session_end::uninstall();
+        crate::editor_link::close();
         let Some(state) = self.state.as_ref() else { return };
         // r.md #107: preview が開いたまま終了したら、その窓のいまの geometry を保存する
         // (閉じてから終了した場合は閉じる直前に取った値が `preview_geometry` に残る)。
@@ -791,97 +787,6 @@ impl Runner {
         state.window.request_redraw();
     }
 
-    /// r.md #42: device lost を検出した。 復旧シーケンスを開始する (既に進行中なら no-op)。
-    fn begin_gpu_recovery(&mut self, event_loop: &dyn ActiveEventLoop) {
-        let Some(state) = self.state.as_mut() else { return };
-        if state.gpu_recovery.is_some() {
-            return;
-        }
-        let now = Instant::now();
-        tracing::warn!("gpu device lost — 復旧を開始します");
-        if let Some(ex) = state.screen_export.take() {
-            ex.abort_gpu_lost(&mut state.app, &mut state.renderer);
-        }
-        state.app.ui_ephemeral.status_message = "GPU を再初期化しています…".into();
-        state.gpu_recovery = Some(GpuRecovery {
-            lost_at: now,
-            retry_at: now,
-            attempts: 0,
-            giveup_notified: false,
-        });
-        self.attempt_gpu_recovery(event_loop);
-    }
-
-    /// GPU 資産を作り直す 1 回の試行。 成功したら復旧状態を畳んで再描画を要求し、
-    /// 失敗したら backoff して `ControlFlow::WaitUntil` で次を予約する。
-    fn attempt_gpu_recovery(&mut self, event_loop: &dyn ActiveEventLoop) {
-        let Some(state) = self.state.as_mut() else { return };
-        let Some(recovery) = state.gpu_recovery.as_mut() else { return };
-        let now = Instant::now();
-
-        // preview window も **同時に** 作り直す。 GPU リセットは両方の device を殺すので、
-        // main だけ復旧して preview を放置すると preview 側だけ固まり続ける。
-        // OS ウィンドウ自体は残す (位置とサイズを保つ / ちらつかせない)。
-        // 片方だけ成功した状態で再試行が来ることがあるので、 既に生きている方は触らない。
-        let preview_result = match state.preview.as_mut() {
-            Some(p) if !p.renderer.is_live() => p.recreate_gpu(),
-            _ => Ok(()),
-        };
-        let main_result = if state.renderer.is_live() {
-            Ok(())
-        } else {
-            let r = state
-                .renderer
-                .recreate()
-                .map_err(|e| format!("Renderer::recreate: {e}"));
-            // 重ね表示の texture / 効果エンジンは旧 device のもの。画像は下の
-            // `rebuild_gpu_derived_caches` が、動画フレームは次の decode が戻す。
-            if r.is_ok()
-                && let Some(screen) = state.screen_compositor.as_mut()
-            {
-                screen.forget_gpu();
-            }
-            r
-        };
-
-        if let (Ok(()), Ok(())) = (&preview_result, &main_result) {
-            // 粗粒度描画キャッシュに旧世代の TextureHandle が焼き込まれているので必ず捨てる。
-            // これを忘れると build も test も clippy も通るのに絵だけ欠ける。
-            state.ui.invalidate_scene_cache();
-            // GPU 上にしか無かった派生データ (動画サムネイル / 画像) をディスクから再構築。
-            state.app.rebuild_gpu_derived_caches();
-            state.app.ui_ephemeral.status_message = "GPU を再初期化しました".into();
-            state.gpu_recovery = None;
-            state.render_error_log.reset();
-            state.preview_error_log.reset();
-            state.window.request_redraw();
-            if let Some(p) = state.preview.as_ref() {
-                p.window.request_redraw();
-            }
-            event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
-            tracing::info!("gpu recovered");
-            return;
-        }
-
-        for e in [preview_result.err(), main_result.err()].into_iter().flatten() {
-            tracing::warn!(error = %e, attempts = recovery.attempts, "gpu 再初期化に失敗");
-        }
-        recovery.attempts = recovery.attempts.saturating_add(1);
-        let backoff = gpu_retry_backoff(recovery.attempts);
-        recovery.retry_at = now + backoff;
-
-        // 30 秒失敗し続けたら OS ダイアログで伝える (自前 UI は GPU が無いと描けない)。
-        if !recovery.giveup_notified && now.duration_since(recovery.lost_at) >= GPU_RECOVERY_GIVEUP {
-            recovery.giveup_notified = true;
-            spawn_gpu_giveup_dialog(state.app.ui_ephemeral.main_window);
-        }
-        state.app.ui_ephemeral.status_message =
-            "GPU を再初期化しています… (応答がありません)".into();
-        event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
-            now + backoff,
-        ));
-    }
-
     /// `AppData` が溜めた GPU の仕事 (破棄 / サムネイル / 画像) を renderer へ流す。UI を組む前に呼ぶ
     /// (窓のフレームと、画面の書き出しの前)。
     fn sync_gpu_uploads(state: &mut RunnerState) {
@@ -893,6 +798,7 @@ impl Runner {
         // 動画のサムネイル (docs/plan_video.md P3.5)。画像は main / preview の双方へ (preview の有無に依らない)。
         Self::drain_video_thumbnail_uploads(&mut state.app, &mut state.renderer);
         Self::drain_image_uploads(state);
+        editor_panels::sync(state);
     }
 
     fn render_frame(&mut self, event_loop: &dyn ActiveEventLoop) -> bool {
@@ -1041,6 +947,7 @@ impl Runner {
         let export_view = (!exporting).then(|| export_view::ExportView::for_frame(&state.app, screen)).flatten();
         let ui_screen = export_view.map_or(screen, |v| v.ui_size());
         let mut input = state.input.take_input();
+        input.now = Some(now);
         if let Some(v) = &export_view {
             v.map_input(&mut input);
         }
@@ -1075,6 +982,17 @@ impl Runner {
                 .flatten(),
         );
 
+        state.app.ui_ephemeral.screen_size = (ui_screen.width as f32, ui_screen.height as f32);
+        // カメラのショットを画面に当てる (書き出し中は書き出しが自分で当てる)。
+        let camera_moving = !exporting && {
+            let p = &input.pointer;
+            let hold = crate::handler::camera::CameraHold {
+                pointer: p.primary_pressed || p.primary_just_pressed || p.primary_just_released,
+                busy: state.ui.is_typing() || state.ui.has_open_popups(),
+            };
+            state.app.drive_camera(hold)
+        };
+
         state.ui.frame_with_fonts(
             &mut state.app,
             &mut state.scene,
@@ -1085,6 +1003,9 @@ impl Runner {
                 // 画面ごとの書き出し中は進捗の modal だけ (下に書いたフレームを敷く)。
                 if exporting {
                     crate::view::export_overlay::draw(app, ui, screen);
+                    crate::view::dirty_guard_modal::draw(app, ui, screen);
+                    crate::view::shutdown_overlay::draw(app, ui, screen);
+                    crate::view::device_windows::release_input(app, ui);
                 } else {
                     crate::view::root::build_root(app, ui, ui_screen);
                 }
@@ -1128,7 +1049,10 @@ impl Runner {
                 v.present(&mut state.renderer, &mut state.scene, state.app.theme.core.window_bg);
             }
             match state.renderer.render(&state.scene) {
-                Ok(()) => state.render_error_log.reset(),
+                Ok(()) => {
+                    state.render_error_log.reset();
+                    crate::editor_link::frame_drawn();
+                }
                 Err(e) if e.is_device_lost() => device_lost = true,
                 Err(e) => {
                     state.render_error_log.record(now, "render error", &e);
@@ -1148,8 +1072,10 @@ impl Runner {
         // plugin 追加 → load 完了で queue された GUI auto-open 要求を処理する (#6)。
         // window 生成を frame loop に置くことで headless test では window を作らない。
         state.app.drain_pending_gui_opens();
-        state.app.sync_all_plugin_editor_titles(); // 表示名 / プロジェクト名が変わった窓だけタイトルを送り直す
+        state.app.sync_all_plugin_editors(); // 表示名 / プロジェクト名 / 出し先が変わったエディタだけ送り直す
         state.app.sync_device_scopes(); // r.md #129: 開いている EQ Par のスペクトラム要求 (差分だけ送る)
+
+        editor_panels::send_frame_input(state);
 
         // IME 差分反映。
         let ime_area = state.ui.ime_request().map(|a| export_view.map_or(a, |v| v.window_rect(a)));
@@ -1190,7 +1116,7 @@ impl Runner {
         // r.md #51: 「走っているか」は `should_keep_rendering` と同じ
         // `transport_rolling()` で判定する (述語を 2 つ持たない)。
         let state = self.state.as_ref().expect("render_frame 内で state は生存");
-        keep && (state.app.transport_rolling() || state.app.voicevox_animating(now))
+        keep && (camera_moving || state.app.transport_rolling() || state.app.voicevox_animating(now))
     }
 
     /// docs/plan_video.md P4: keep the preview window in sync with
@@ -1361,12 +1287,12 @@ impl Runner {
             state.renderer.upload_texture_bgra(main_handle, bgra);
             // preview: 合成用 (開いていれば)。preview 側は自前 map が SSoT。全フレームを上げる。
             if let Some(preview) = state.preview.as_mut() {
-                preview.compositor.upload_image_bgra(&mut preview.renderer, image_source_id, &pixels);
+                preview.compositor.upload_image_bgra(&mut preview.renderer, image_source_id, &pixels, None);
             }
-            // 本体の重ね表示 (`docs/plan_daw_screen_mv.md` P1)。サムネイル用の `image_texture_cache` とは
-            // 別に、アニメーションの全フレームを持つ。
+            // 本体の重ね表示 (`docs/plan_daw_screen_mv.md` P1)。アニメーションの全フレームを持つ
+            // (先頭はサムネイル用と同じ 1 枚を使う)。
             if let Some(screen) = state.screen_compositor.as_mut() {
-                screen.upload_image_bgra(&mut state.renderer, image_source_id, &pixels);
+                screen.upload_image_bgra(&mut state.renderer, image_source_id, &pixels, Some(main_handle));
             }
         }
     }
@@ -1521,7 +1447,7 @@ impl Runner {
 }
 
 
-/// r.md #42: GPU 再初期化が [`GPU_RECOVERY_GIVEUP`] 以上失敗し続けたときに
+/// r.md #42: GPU 再初期化が `gpu_recovery::GPU_RECOVERY_GIVEUP` 以上失敗し続けたときに
 /// 「保存して再起動してください」 を伝える **OS 描画の**メッセージボックス。
 ///
 /// 自前のモーダルは `Renderer` が死んでいる間は 1 ピクセルも描けないので、 この状況で
@@ -1601,22 +1527,5 @@ mod tests {
         assert!(!log.record(t0 + std::time::Duration::from_millis(1), "render error", &err()));
         log.reset();
         assert!(log.record(t0 + std::time::Duration::from_millis(2), "render error", &err()));
-    }
-
-    /// GPU 復旧の backoff は「毎フレーム再試行」 に戻らず、上限で頭打ちになること
-    /// (present しないと vsync 律速が消えるので、無制限再試行は 860fps スピンになる)。
-    #[test]
-    fn gpu_retry_backoff_is_monotonic_and_capped() {
-        let mut prev = std::time::Duration::ZERO;
-        for attempts in 0..10 {
-            let d = gpu_retry_backoff(attempts);
-            assert!(d >= std::time::Duration::from_millis(250), "毎フレーム再試行に戻らない");
-            assert!(d <= std::time::Duration::from_secs(2), "上限 2 秒");
-            if attempts <= 3 {
-                assert!(d >= prev, "段階的に伸びる");
-            }
-            prev = d;
-        }
-        assert_eq!(gpu_retry_backoff(3), gpu_retry_backoff(100), "上限で頭打ち");
     }
 }

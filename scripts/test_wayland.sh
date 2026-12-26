@@ -24,7 +24,7 @@ esac
 cd "$(dirname "$0")/.."
 
 missing=()
-for tool in sway grim swaymsg Xwayland dbus-run-session pgrep dragon-drop wl-copy wl-paste xclip; do
+for tool in sway grim swaymsg Xwayland dbus-run-session pgrep dragon-drop wl-copy wl-paste xclip ffmpeg; do
     command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
 done
 [ -n "${DAW01_TEST_LV2_X42:-}" ] || missing+=("DAW01_TEST_LV2_X42")
@@ -60,6 +60,9 @@ exec scripts/wl_headless.sh bash -c '
     # daw_gui 本体 (winit の Wayland backend) への外のアプリからの D&D。daw_gui を起動する検査なので、
     # 3 exe を揃えてある (make test-wayland の前提条件 build) のが前提。
     cargo test -p daw_gui --features script --test wayland_dnd -- --ignored --test-threads=1
+    cargo test -p daw_gui --features script --test screen_export_camera -- --ignored --test-threads=1
+    cargo test -p daw_gui --features script --test screen_export_editor -- --ignored --test-threads=1
+    cargo test -p daw_gui --features script --test editor_in_main -- --ignored --test-threads=1
     cargo test -p daw_gui --test wayland_clipboard -- --ignored --test-threads=1
     cargo test -p daw_gui --test wayland_smoke -- --ignored --test-threads=1
 ' test_wayland "${surge[@]}"

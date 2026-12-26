@@ -716,6 +716,13 @@ impl Song {
             .is_some_and(|t| t.session_clip_by_id(key.clip_id).is_some())
     }
 
+    /// `key` がオートメーションレーンのセルか ([`Self::is_session_clip`] のレーン版)。
+    #[must_use]
+    pub fn is_session_automation_clip(&self, key: super::AutomationClipKey) -> bool {
+        self.automation_lane_by_key(key.track, key.lane)
+            .is_some_and(|l| l.session_clips.iter().any(|c| c.clip.id == key.clip))
+    }
+
     /// クリップ `key` の**中身**(ノート / オーディオイベント)を選ぶときに選択範囲へ
     /// 入れるレーン群 = エディタ内の行 `inner`
     /// ([`LaneRef::KeyTrack`] / [`LaneRef::AudioLane`]) + **アレンジのクリップの

@@ -93,7 +93,7 @@ impl Harmony {
         if song.chords.is_empty() {
             return Self::default();
         }
-        let enabled = app.cur.view.piano_roll_chord_guide;
+        let enabled = app.cur.view.look.piano_roll_chord_guide;
         // 表示クリップ (clip_slot 順) ごとに 1 度だけ: 曲の時間軸のクリップなら、鳴る鍵盤の読み口
         // (「鳴る音で確定」と同じ口。素材のコードの検出込み) と、その content のノート。
         let slots: Vec<Option<(ClipSoundingKeys<'_>, &[common::model::Note])>> = shown
@@ -309,8 +309,8 @@ pub(super) fn draw_toggle(
     rect: Rect,
     style: &daw_ui_core::ToggleButtonStyle,
 ) {
-    ui.toggle_button_at("pr_chord_guide", "Chord", rect, app.cur.view.piano_roll_chord_guide, style, |on| {
-        daw_ui_core::edit::Edit::mutate(move |app: &mut AppData| app.cur.view.piano_roll_chord_guide = on)
+    ui.toggle_button_at("pr_chord_guide", "Chord", rect, app.cur.view.look.piano_roll_chord_guide, style, |on| {
+        daw_ui_core::edit::Edit::mutate(move |app: &mut AppData| app.cur.view.look.piano_roll_chord_guide = on)
     });
     // 「鳴る音で確定」(Q5): 追従するトラックのクリップを開いているときだけ、トグルの右隣に出す。
     // 選んだノートだけ (無ければ表示中のクリップのノート全部) の書いた音を、薄い枠の位置へ書き換える。

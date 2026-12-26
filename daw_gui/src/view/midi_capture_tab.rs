@@ -17,7 +17,7 @@ use crate::app::{AppData, AppEvent};
 use crate::event_sampler::SamplerEvent;
 use crate::state::midi_capture::{MIDI_CAPTURE_DRAG_KIND, MidiCaptureDragPayload};
 use crate::state::ring_axis::RingAxis;
-use crate::state::sampler::{segment_spans, wall_clock_ns};
+use crate::state::sampler::segment_spans;
 use crate::view::sampler_tab::{
     BarSource, HEADER_H, draw_bar_lines, draw_seconds_ruler, pause_and_preview, seconds_field,
 };
@@ -43,7 +43,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     draw_header(app, ui, header);
 
     let st = &app.midi_capture;
-    let now = wall_clock_ns();
+    let now = st.now_ns();
     let span_ns = u64::from(app.sampler_seconds()) * 1_000_000_000;
     let axis = RingAxis {
         x: body.x,
@@ -158,7 +158,7 @@ fn draw_header(app: &AppData, ui: &mut Ui<'_, AppData>, header: Rect) {
     x += shift.w + PAD * 2.0;
     let text = match app.midi_capture.selection {
         Some((s, e)) => {
-            let n = app.midi_capture.notes_in(s, e, wall_clock_ns()).count();
+            let n = app.midi_capture.notes_in(s, e, app.midi_capture.now_ns()).count();
             format!("選択 {:.2} s / {n} ノート — アレンジ / セルへドラッグ", (e - s) as f64 / 1e9)
         }
         None => format!("{} ノート · ドラッグで範囲を選ぶ", app.midi_capture.notes.len()),

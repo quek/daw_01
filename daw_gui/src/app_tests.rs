@@ -217,15 +217,15 @@ mod follow_scroll_tests {
     fn edge_autoscroll_keeps_follow_but_manual_scroll_cancels_it() {
         use crate::app::AppEvent;
         let mut app = crate::test_support::headless_app();
-        app.cur.view.arrange_follow = FollowMode::Scroll;
+        app.cur.view.look.arrange_follow = FollowMode::Scroll;
         app.cur.transport.is_playing = true;
 
         app.handle_event(AppEvent::AutoScrollArrange(5.0));
-        assert_eq!(app.cur.view.arrange_follow, FollowMode::Scroll, "端スクロールで追従が消えた");
-        assert!((app.cur.view.arrange_scroll_beat - 5.0).abs() < 1e-6, "view は動く");
+        assert_eq!(app.cur.view.look.arrange_follow, FollowMode::Scroll, "端スクロールで追従が消えた");
+        assert!((app.cur.view.look.arrange_scroll_beat - 5.0).abs() < 1e-6, "view は動く");
 
         app.handle_event(AppEvent::SetArrangeScroll(6.0));
-        assert_eq!(app.cur.view.arrange_follow, FollowMode::Off, "手動スクロールは追従を解除する");
+        assert_eq!(app.cur.view.look.arrange_follow, FollowMode::Off, "手動スクロールは追従を解除する");
     }
 
     /// クリップ頭 8 拍・長さ 32 拍のクリップを Audio Editor で 4 拍幅に開き、Page 追従で再生中の app。
@@ -249,9 +249,9 @@ mod follow_scroll_tests {
         });
         let key = common::model::ClipKey { track_id: 1, clip_id: 10 };
         app.cur.peph.audio_editor_clip = Some(key);
-        app.cur.view.audio_editor_views.insert(key, common::model::AudioEditorViewState { start_beat: 0.0, len_beats: 4.0 });
+        app.cur.view.look.audio_editor_views.insert(key, common::model::AudioEditorViewState { start_beat: 0.0, len_beats: 4.0 });
         app.show_editor_tab(common::model::EditorTab::Clip);
-        app.cur.view.arrange_follow = FollowMode::Page;
+        app.cur.view.look.arrange_follow = FollowMode::Page;
         app.cur.transport.is_playing = true;
         app
     }
@@ -272,7 +272,7 @@ mod follow_scroll_tests {
 
         app.cur.peph.clip_editor_drag_active = false;
         app.handle_event(crate::app::AppEvent::SetAudioEditorScroll(2.0));
-        assert_eq!(app.cur.view.arrange_follow, FollowMode::Off, "手動スクロールは追従を解除する");
+        assert_eq!(app.cur.view.look.arrange_follow, FollowMode::Off, "手動スクロールは追従を解除する");
     }
 
     /// ピアノロールの端オートスクロールは追従を解除しない (アレンジの `AutoScrollArrange` と同じ)。
@@ -283,10 +283,10 @@ mod follow_scroll_tests {
         app.cur.peph.audio_editor_clip = None;
         app.set_clip_selection(vec![common::model::ClipKey { track_id: 1, clip_id: 10 }]);
         app.handle_event(AppEvent::AutoScrollPianoRoll(3.0));
-        assert_eq!(app.cur.view.arrange_follow, FollowMode::Page, "端スクロールで追従が消えた");
+        assert_eq!(app.cur.view.look.arrange_follow, FollowMode::Page, "端スクロールで追従が消えた");
         assert!((app.pianoroll_scroll_beat() - 3.0).abs() < 1e-6, "view は動く");
         app.handle_event(AppEvent::SetPianoRollScrollX(4.0));
-        assert_eq!(app.cur.view.arrange_follow, FollowMode::Off, "手動スクロールは追従を解除する");
+        assert_eq!(app.cur.view.look.arrange_follow, FollowMode::Off, "手動スクロールは追従を解除する");
     }
 
     /// 再生追従スクロールの scroll_beat 計算 (純関数)。Page のページめくり境界、
@@ -1291,7 +1291,7 @@ mod gpu_derived_cache_tests {
         app.cur.peph.video_texture_cache.insert(1, handle(11));
         app.cur.peph.image_texture_cache.insert(2, handle(12));
 
-        app.rebuild_gpu_derived_caches();
+        app.rebuild_gpu_derived_caches(true);
 
         assert!(app.cur.peph.video_texture_cache.is_empty());
         assert!(app.cur.peph.image_texture_cache.is_empty());

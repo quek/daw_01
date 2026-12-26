@@ -33,6 +33,9 @@ impl ApplicationHandler for RunnerHandle {
         let mut runner = self.0.borrow_mut();
         runner.drain_app_events(event_loop);
         runner.drive_screen_export(event_loop);
+        if let Some(state) = runner.state.as_mut() {
+            editor_panels::guest_input(state);
+        }
     }
 }
 
@@ -69,6 +72,14 @@ impl Runner {
             win.focus_window();
             raise_on_wayland(win.as_ref(), token.as_deref());
             state.window.request_redraw();
+            return;
+        }
+        // 曲もツールも変えないので、画面を描いている間だけ 1 フレーム頼む (省電力の間は、絵を最新に差し替えるだけ)。
+        if matches!(event, AppEvent::EditorFrame) {
+            editor_panels::serve_requests(state, event_loop);
+            if Self::refresh_activity(state, Instant::now()) {
+                state.window.request_redraw();
+            }
             return;
         }
         // r.md #36: プラグインエディタ窓で押され、 **プラグインが消化しなかった** キー。

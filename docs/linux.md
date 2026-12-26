@@ -2,7 +2,9 @@
 
 x86_64 Linux の **Wayland セッション専用** (daw_gui 本体は winit の Wayland backend。X11 の経路は撤去した)。実機で確かめたのは
 NixOS + niri。プラグインのエディタは X11 の窓なので、daw_plugin_host の中の入れ子の compositor (`editor_shell`、私設の Xwayland 付き)
-に出して本体の子にする。設計は [plan_wayland_native.md](plan_wayland_native.md)。WSLg (Weston) は起動時の検査で劣化を通知する
+に出す。既定ではその絵を本体の中に映し
+([plan_daw_screen_mv.md](plan_daw_screen_mv.md) §5.5)、設定か行のメニューで別の窓を選ぶと本体の子の窓にする。設計は
+[plan_wayland_native.md](plan_wayland_native.md)。WSLg (Weston) は起動時の検査で劣化を通知する
 (日本語入力とエディタの親付けが無い)。headless の `--script` は compositor に繋がない。
 Windows との違いは「OS の口」だけで、3 プロセスの設計 (DESIGN.md) と make の手順は同じ。
 
@@ -118,7 +120,7 @@ OS 標準のデバイスは cpal で開く。**PipeWire に出力先 (sink) が�
 - daw_plugin_host は libstdc++.so.6 を自分でリンクする (C++ は使っていない)。C++ 製のホストと同じく global scope に
   1 本置いておかないと、libstdc++ を内蔵したプラグイン (VCV Rack) の中で 2 本が混ざって落ちる
   (`daw_plugin_host/build.rs` の `link_libstdcxx`)。
-- エディタ窓は X11 の top-level を daw_plugin_host の入れ子の compositor が受け、本体の子 (xdg-foreign v2 の `set_parent_of`) にする。
+- エディタ窓は X11 の top-level を daw_plugin_host の入れ子の compositor が受け、別の窓で開くときは本体の子 (xdg-foreign v2 の `set_parent_of`) にする。
   入れ子が落ちたら plugin_host は終わり、daw_gui は以後 `--editor-shell none` で起こし直す (再生は続く)。
   fcitx5 があれば私設の X へ橋渡しする (XIM を使うプラグインだけ日本語入力できる。JUCE / VSTGUI は不可)。
   プラグインの GUI の fd / タイマーは plugin-main の run loop に載る (CLAP `posix-fd-support` / `timer-support`、

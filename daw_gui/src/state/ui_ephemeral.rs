@@ -59,6 +59,8 @@ pub struct UiEphemeral {
     /// 画面ごとの書き出しが書き出し用の UI を組んでいる最中 (進捗の modal など、書き出しに映さない
     /// ものを描かない)。runner (`view::runner::screen_export`) がそのフレームの間だけ立てる。
     pub capturing_screen: bool,
+    /// いま組んでいる UI の大きさ (px)。runner が `build_root` の前に書く。
+    pub screen_size: (f32, f32),
     /// トラックプリセットの保存 / 一覧のダイアログ。`None` = 閉じている。
     pub track_preset_dialog: Option<crate::state::track_preset::TrackPresetDialog>,
     /// 書き出しサイズで表示 (`docs/plan_daw_screen_mv.md` P3): 窓の UI もプロジェクト解像度で組み、窓に
@@ -211,6 +213,9 @@ pub struct UiEphemeral {
     pub main_window: Option<crate::os_window::OsWindow>,
     /// Wayland の本体窓の xdg-foreign v2 の handle (runner が export して書く)。エディタの親にする (§7.1)。
     pub main_window_foreign_handle: Option<String>,
+    /// 本体の中に出しているプラグインエディタの絵 (runner が UI を組む前に書く)。
+    pub editor_panels: std::collections::HashMap<common::protocol::DeviceAddr, super::editor_panel::EditorPanel>,
+    pub editor_input: super::editor_panel::EditorInput,
     /// r.md #141: アレンジのクリップを窓の外へ運んだときに OS のファイルドラッグで渡す素材ファイル。
     /// `AppData::request_os_file_drag` が積み、runner がフレームの後に取り出して
     /// [`crate::os_file_drag::run`] する (空 = 予約なし)。

@@ -245,7 +245,10 @@ mod tests {
         });
         let params = vec![info(KNOB, 0), info(METER, plugin_param_flags::READONLY), info(OTHER_KNOB, 0)];
         app.cur.pipc.plugin_params.insert(device_id, params);
-        app.cur.pipc.open_plugin_guis.insert(device_id, String::new());
+        app.cur.pipc.open_plugin_guis.insert(
+            device_id,
+            crate::state::project::OpenEditor { title: String::new(), route: common::protocol::EditorRoute::WINDOW, in_main: false },
+        );
         app.activity.plugin_host_active = true;
         (app, track_id, device_id)
     }
@@ -320,9 +323,9 @@ mod tests {
         app.activity.plugin_host_active = false;
         app.infer_plugin_window_gesture(param(device, KNOB));
         app.activity.plugin_host_active = true;
-        let title = app.cur.pipc.open_plugin_guis.remove(&device).expect("開いている");
+        let editor = app.cur.pipc.open_plugin_guis.remove(&device).expect("開いている");
         app.infer_plugin_window_gesture(param(device, KNOB));
-        app.cur.pipc.open_plugin_guis.insert(device, title);
+        app.cur.pipc.open_plugin_guis.insert(device, editor);
         assert_eq!(touched(&app), None);
         assert_eq!(app.cur.pipc.inferred_plugin_gestures.len(), 0);
 

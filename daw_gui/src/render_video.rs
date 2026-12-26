@@ -216,6 +216,7 @@ pub fn render_mp4_cancellable(
         cfg.project_dir,
         cfg.audio_wav_path,
         start_beat,
+        Default::default(),
         &mut offscreen,
     );
     let total_frames = frame_count(layers.window_seconds(end_beat), framerate);

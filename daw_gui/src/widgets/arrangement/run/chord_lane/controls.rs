@@ -3,7 +3,7 @@
 //! - コードの帯の見出し (`Chords` の右): 録音待機 `●` / 追従の全体スイッチ `追従` / 設定 `▾`。
 //!   見出しは 1 行 (帯の高さ) しか無いので、表記・試聴トラック・「再生中も鳴らす」・voicing は `▾` の
 //!   メニュー (選んでいるものに ✓) にまとめる。
-//! - Arranger 帯の見出しの右端: 帯の表示 / 非表示のトグル `コード` (帯を隠しても戻せる場所)。
+//! - Arranger 帯の見出しの右端: 帯の表示 / 非表示のトグル `カメラ` `コード` (帯を隠しても戻せる場所)。
 //!
 //! Arranger 帯の見出しは `render::dispatch` が塗るので、ここは `run.rs` がその **後** に呼ぶ。
 //! 状態の持ち主: 追従のスイッチは Song (`ChordFollowEvent::SetEnabled`)、表示 / 表記は
@@ -20,7 +20,7 @@ use crate::event_chord::{ChordFollowEvent, ChordToolEvent};
 use crate::widgets::arrangement::frame::ArrangementFrame;
 
 const BTN_H: f32 = 16.0;
-const FONT: f32 = 10.0;
+pub(in crate::widgets::arrangement) const FONT: f32 = 10.0;
 
 pub(in crate::widgets::arrangement) fn draw(ui: &mut Ui<'_, AppData>, app: &AppData, f: &ArrangementFrame<'_>) {
     visibility_toggle(ui, app, f);
@@ -29,17 +29,17 @@ pub(in crate::widgets::arrangement) fn draw(ui: &mut Ui<'_, AppData>, app: &AppD
     }
 }
 
-fn style(app: &AppData) -> ToggleButtonStyle {
+pub(in crate::widgets::arrangement) fn style(app: &AppData) -> ToggleButtonStyle {
     ToggleButtonStyle { font_size: FONT, radius: 3.0, ..ToggleButtonStyle::from_palette(&app.theme.core) }
 }
 
 /// `r` の右端から幅 `w` のボタン矩形を切り出し、残りの右端を返す。
-fn take_right(right: &mut f32, r: Rect, w: f32) -> Rect {
+pub(in crate::widgets::arrangement) fn take_right(right: &mut f32, r: Rect, w: f32) -> Rect {
     *right -= w + 2.0;
     Rect { x: *right, y: r.y + (r.h - BTN_H) * 0.5, w, h: BTN_H }
 }
 
-/// Arranger 帯の見出しの右端: コードの帯の表示 / 非表示。
+/// Arranger 帯の見出しの右端: コードの帯とカメラのレーンの表示 / 非表示。
 fn visibility_toggle(ui: &mut Ui<'_, AppData>, app: &AppData, f: &ArrangementFrame<'_>) {
     let r = f.arranger_header_rect;
     if r.h < BTN_H || r.w < 80.0 {
@@ -47,10 +47,18 @@ fn visibility_toggle(ui: &mut Ui<'_, AppData>, app: &AppData, f: &ArrangementFra
     }
     let mut right = r.x + r.w - 2.0;
     let b = take_right(&mut right, r, 38.0);
-    let visible = app.cur.view.chord_band.visible;
+    let visible = app.cur.view.look.chord_band.visible;
+    if right - r.x > 90.0 {
+        let b = take_right(&mut right, r, 38.0);
+        let _ = ui.toggle_button_at("camera_lane_visible", "カメラ", b, app.cur.view.look.camera_lane, &style(app), |_| {
+            Edit::mutate(|app: &mut AppData| {
+                app.handle_event(AppEvent::Camera(crate::event_camera::CameraEvent::ToggleLane));
+            })
+        });
+    }
     let _ = ui.toggle_button_at("chord_band_visible", "コード", b, visible, &style(app), |on| {
         Edit::mutate(move |app: &mut AppData| {
-            app.cur.view.chord_band.visible = on;
+            app.cur.view.look.chord_band.visible = on;
             if !on {
                 app.close_chord_popup();
             }
@@ -118,7 +126,7 @@ fn settings_menu(ui: &mut Ui<'_, AppData>, app: &AppData, open_at: Option<(f32, 
     ui.context_menu_at(MENU_ID, open_at, &labels, move |idx, ui| {
         let Some(&item) = actions.get(idx) else { return };
         ui.push_edit(Edit::mutate(move |app: &mut AppData| match item {
-            Item::Notation(n) => app.cur.view.chord_band.notation = n,
+            Item::Notation(n) => app.cur.view.look.chord_band.notation = n,
             Item::Audition(t) => app.handle_event(AppEvent::ChordTool(ChordToolEvent::SetAuditionTrack(t))),
             Item::WhilePlaying(on) => app.handle_event(AppEvent::ChordTool(ChordToolEvent::SetAuditionWhilePlaying(on))),
             Item::Voicing(v) => app.handle_event(AppEvent::ChordTool(ChordToolEvent::SetVoicing(v))),

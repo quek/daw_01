@@ -19,7 +19,7 @@ impl AppData {
     /// 中身は帯の見出しで選ぶ表記 (`ProjectView::chord_band`、`ViewState` に保存)。
     #[must_use]
     pub(crate) fn chord_notation(&self) -> ChordNotation {
-        self.cur.view.chord_band.notation
+        self.cur.view.look.chord_band.notation
     }
 
     /// 表示名 1 つ (`chord_notation` と、その位置のキーの綴り)。表示面はこれを呼ぶ。

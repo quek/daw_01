@@ -82,7 +82,7 @@ impl AppData {
             return;
         };
         if open_panel {
-            self.cur.view.open_rack_panels.insert(RackPanelKey::Device(id));
+            self.cur.view.look.open_rack_panels.insert(RackPanelKey::Device(id));
         }
         self.set_device_selection(vec![id]);
         self.cur.selection.device_anchor = Some(id);

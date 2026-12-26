@@ -132,6 +132,14 @@ impl Song {
             .map(|t| (&mut t.automation_lanes, &mut t.mod_routings))
     }
 
+    /// 値を持つためだけのレーンを足す ([`Self::push_lane`])。人が出したレーンではないので、どのショットでも隠しておく
+    /// (画面側は `AppData::hide_value_lanes`)。
+    pub fn push_value_lane(&mut self, owner: u32, lane: AutomationLane) -> Option<u32> {
+        let id = self.push_lane(owner, lane)?;
+        self.camera.hide_lane(super::AutomationLaneKey { track: owner, lane: id });
+        Some(id)
+    }
+
     /// `lane` を `owner` の store に積む。lane id は `owner` の allocator で**必ず**振り直す。
     /// 戻り値 = 新しい lane id (`None` = owner が無い)。
     pub fn push_lane(&mut self, owner: u32, mut lane: AutomationLane) -> Option<u32> {

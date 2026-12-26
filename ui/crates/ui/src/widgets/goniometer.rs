@@ -35,7 +35,7 @@ pub struct GoniometerStyle {
     /// 軌跡の色 (alpha は残光で変調する)。
     pub trace: Color,
     pub label: Color,
-    /// 1 フレームあたりの残光減衰率 (0.5..0.99)。
+    /// 音の 1 まとまり (`seq` が進むごと) に残光が残る割合。
     pub persistence: f32,
     /// 表示倍率。1.0 で「片チャンネルフルスケール = 半径いっぱい」。
     pub gain: f32,

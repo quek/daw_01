@@ -289,6 +289,9 @@ impl LevelMeterStyle {
     }
 }
 
+/// 60 分の 1 秒ごとに peak が保つ、今の音量との差の割合。
+const PEAK_KEEP_60TH: f32 = 0.92;
+
 /// 1 チャンネル (L または R) の ballistic state。
 #[derive(Debug)]
 pub(crate) struct ChannelMeter {
@@ -321,12 +324,14 @@ impl Default for ChannelMeter {
 
 impl ChannelMeter {
     /// 1 フレーム分 update して (display, peak_hold) を返す。
-    fn update(&mut self, sample: f32, ballistic: MeterBallistic, peak_hold_ms: u128) -> (f32, f32) {
+    fn update(&mut self, now: Instant, sample: f32, ballistic: MeterBallistic, peak_hold_ms: u128) -> (f32, f32) {
         let abs = sample.abs().min(2.0);
 
-        // peak / peak_hold
-        self.peak = self.peak.max(abs) * 0.92 + abs * 0.08; // 緩やかな peak decay
-        let now = Instant::now();
+        let dt = self.last_update.map_or(1.0 / 60.0, |t| now.duration_since(t).as_secs_f32()).clamp(0.0, 0.25);
+        self.last_update = Some(now);
+
+        // peak / peak_hold。緩やかな peak decay は経過時間で進める (描く間隔に依らない)。
+        self.peak = abs + (self.peak - abs).max(0.0) * PEAK_KEEP_60TH.powf(dt * 60.0);
         if abs >= self.peak_hold {
             self.peak_hold = abs;
             self.peak_hold_ts = Some(now);
@@ -345,13 +350,7 @@ impl ChannelMeter {
         // VU ballistic (E4 / r.md #8): IEC 60268-17 の真の弾道に近づける。 旧実装は
         // frame-rate 依存の対称指数平滑 (≈ RMS) だった。 2 次系
         // `accel = ω²(in − x) − 2ζω·vel` を dt 駆動 semi-implicit Euler で積分する。
-        // ω = 2π/0.3 (≈300ms 立ち上がり)、 ζ = 0.8 (overshoot ≈1.5%)。 dt は描画間隔
-        // から実測 (frame-rate 非依存)、 数値発散防止に clamp。
-        let dt = self
-            .last_update
-            .map_or(1.0 / 60.0, |t| now.duration_since(t).as_secs_f32())
-            .clamp(0.0, 0.25);
-        self.last_update = Some(now);
+        // ω = 2π/0.3 (≈300ms 立ち上がり)、 ζ = 0.8 (overshoot ≈1.5%)。
         // semi-implicit Euler の安定限界はこの 2 次系 (ω≈20.94, ζ=0.8) で
         // dt<~0.0459 s。 大 dt (低フレームレート) をそのまま積分すると発散する
         // ため、 固定 sub-step に分割して積分する。 こうすると発振せず、 かつ
@@ -437,12 +436,13 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             if let MeterBallistic::Direct { overlay, hold, long_peak } = ballistic {
                 (l, hold.0, r, hold.1, long_peak, Some(overlay))
             } else {
+                let now = self.now;
                 let state: &mut MeterState = self.widget_state(wid);
                 if reset_clicked {
                     state.long_peak = 0.0;
                 }
-                let (ld, lh) = state.l.update(l, ballistic, style.peak_hold_ms);
-                let (rd, rh) = state.r.update(r, ballistic, style.peak_hold_ms);
+                let (ld, lh) = state.l.update(now, l, ballistic, style.peak_hold_ms);
+                let (rd, rh) = state.r.update(now, r, ballistic, style.peak_hold_ms);
                 state.long_peak = state.long_peak.max(l.abs().min(2.0)).max(r.abs().min(2.0));
                 (ld, lh, rd, rh, state.long_peak, None)
             };

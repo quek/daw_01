@@ -12,7 +12,7 @@
 //! ステレオ     ゴニオ + 位相相関 + 幅 / 左右バランス
 //! ```
 //!
-//! 表示値はすべて `app.cur.transport.master_meter` (テレメトリスレッドの
+//! 表示値はすべて `app.cur.transport.live.master_meter` (テレメトリスレッドの
 //! `MasterAnalyzer` が作ったスナップショット) から読むだけで、ここでは弾道も
 //! 平滑も一切かけない (規格準拠の測定は解析器が SSoT)。
 //!
@@ -72,9 +72,9 @@ const SECTION_TITLES: [&str; 4] = ["MASTER", "スペクトラム", "オシロス
 /// パネルが占める幅 (閉じているときは 0)。`root.rs` のレイアウト計算が使う。
 #[must_use]
 pub fn panel_width(app: &AppData) -> f32 {
-    if app.ui_prefs.master_panel_open {
+    if app.ui_prefs.side.master_panel_open {
         app.ui_prefs
-            .master_panel_w
+            .side.master_panel_w
             .clamp(MASTER_PANEL_MIN_W, MASTER_PANEL_MAX_W)
     } else {
         0.0
@@ -114,7 +114,7 @@ fn publish_master_panel_hover(app: &AppData, ui: &mut Ui<'_, AppData>, hovered: 
 }
 
 fn draw_panel<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) -> Option<BypassTarget> {
-    if !app.ui_prefs.master_panel_open || rect.w < 1.0 {
+    if !app.ui_prefs.side.master_panel_open || rect.w < 1.0 {
         // パネルを閉じたら、開いたままのメニューも一緒に畳む
         // (描かれない popup が残ると不可視の入力デッドゾーンになる)。
         for id in MENU_IDS {
@@ -152,7 +152,7 @@ fn draw_panel<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) -> Opt
     };
     // セクション 4 つ + 境界 3 本。
     let avail = (content.h - SECTION_HANDLE_H * 3.0).max(1.0);
-    let heights = section_heights(app.ui_prefs.master_panel_sections, avail);
+    let heights = section_heights(app.ui_prefs.side.master_panel_sections, avail);
     let total: f32 = heights.iter().sum::<f32>() + SECTION_HANDLE_H * 3.0;
     if total > content.h + 0.5 {
         // 画面が低すぎて最低高が入らない: 縦スクロールで全部見せる。
@@ -230,7 +230,7 @@ fn draw_section_header<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, sect: Rec
     // (メーターのクリック) を持つ独立した測定で、 停止中にプラグインが 0 dBFS を
     // 叩いたら点灯するのが正しい (クリップ検出は保護表示なので止めない)。 ただ
     // 「保持中」 とだけ書くとそれらまで凍っていると読めるので、 対象を明示する。
-    if i == 0 && !app.cur.transport.master_meter.loudness_running {
+    if i == 0 && !app.cur.transport.live.master_meter.loudness_running {
         const HOLD: &str = "ラウドネス保持中";
         let w = ui.measure_text(HOLD, HEADER_FONT);
         let title_end = sect.x + PAD + ui.measure_text(SECTION_TITLES[i], HEADER_FONT);
@@ -299,7 +299,7 @@ fn draw_section_handle<'a>(
 
 /// 戻り値は組み込みブロック (Bus Comp / Tone EQ / Limiter) の hover。描かなかったフレームは `None`。
 fn draw_master_section<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, body: Rect) -> Option<BypassTarget> {
-    let m = &app.cur.transport.master_meter;
+    let m = &app.cur.transport.live.master_meter;
     let p = &app.theme.core;
     let settings = app.ui_prefs.meter_settings;
 
@@ -408,7 +408,7 @@ fn draw_master_section<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, body: Rec
 
 /// M / S / I / LRA / TP の数値 + クリップ表示 + Reset。
 fn draw_loudness_readout<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) {
-    let m = &app.cur.transport.master_meter;
+    let m = &app.cur.transport.live.master_meter;
     let p = &app.theme.core;
     let s = app.ui_prefs.meter_settings;
     let l = &m.loudness;
@@ -539,7 +539,7 @@ fn fmt_loudness(v: f32, s: MeterSettings) -> String {
 // =====================================================================
 
 fn draw_spectrum_section<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, body: Rect) {
-    let m = &app.cur.transport.master_meter;
+    let m = &app.cur.transport.live.master_meter;
     let s = app.ui_prefs.meter_settings;
     let style = SpectrumStyle {
         floor_db: -s.spectrum_range_db,
@@ -554,14 +554,14 @@ fn draw_spectrum_section<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, body: R
 }
 
 fn draw_scope_section<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, body: Rect) {
-    let m = &app.cur.transport.master_meter;
+    let m = &app.cur.transport.live.master_meter;
     let style = OscilloscopeStyle::from_palette(&app.theme.core);
     ui.oscilloscope("master_panel_scope", body, &m.scope, &style);
     scope_context_menu(ui, body, app.ui_prefs.meter_settings);
 }
 
 fn draw_stereo_section<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, body: Rect) {
-    let m = &app.cur.transport.master_meter;
+    let m = &app.cur.transport.live.master_meter;
     let p = &app.theme.core;
     let s = app.ui_prefs.meter_settings;
     // 下に相関バー + 幅/バランスの数値、残りをゴニオ (正方形)。
@@ -575,7 +575,7 @@ fn draw_stereo_section<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, body: Rec
         h: gonio_h,
     };
     let gstyle = GoniometerStyle {
-        persistence: s.gonio_persistence,
+        persistence: s.gonio_persistence.powf(m.gonio_secs * 30.0),
         ..GoniometerStyle::from_palette(p)
     };
     ui.goniometer("master_panel_gonio", gonio, &m.gonio, m.seq, &gstyle);

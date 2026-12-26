@@ -20,6 +20,8 @@ pub struct DeviceParamKey {
 /// UI スレッドが直接読む shmem のハンドル (poller スレッドが読む分は `main.rs` の `PollerHandles`)。
 #[derive(Default)]
 pub struct ShmHandles {
+    /// AudioBridge (エディタの絵を撮りながらの書き出しで、音の進みを決める)。
+    pub audio: Option<Arc<common::audio_bridge::AudioBridgeHandle>>,
     /// MetricsBridge (xrun カウンタのクリア用)。
     pub metrics: Option<Arc<common::metrics_bridge::MetricsBridgeHandle>>,
     /// `docs/plan_daw_screen_mv.md` P4: 可視化の絵が読む device scope (EQ の scope は poller が読む)。

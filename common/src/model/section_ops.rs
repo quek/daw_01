@@ -174,6 +174,9 @@ impl Song {
         for c in &mut self.chords {
             r.shift(&mut c.start_beat);
         }
+        for s in &mut self.camera.shots {
+            r.shift(&mut s.start_beat);
+        }
         if shift_sections {
             for s in &mut self.sections {
                 r.shift(&mut s.start_beat);
@@ -239,6 +242,7 @@ impl Song {
         let in_range = |start: f64| start >= a && start < b;
 
         // 0. 境界をまたぐ clip を a / b で分割し、 以降の membership 抽出を正確にする。
+        let mut made_shots = self.split_shots_at(&[0.0, a, b]);
         self.split_clips_at(a);
         self.split_clips_at(b);
         self.split_chords_at(a);
@@ -310,6 +314,10 @@ impl Song {
                 true
             }
         });
+        let (taken_shots, rest) = std::mem::take(&mut self.camera.shots)
+            .into_iter()
+            .partition::<Vec<Shot>, _>(|s| in_range(s.start_beat));
+        self.camera.shots = rest;
         // 帯自身も取り出す (ripple では動かさず、 後で dest に置き直す)。
         self.sections.retain(|s| s.id != section_id);
 
@@ -324,6 +332,7 @@ impl Song {
         //    「close 後の中間座標系での位置」 を呼び出し側に指定させる契約であり、
         //    前へ動かすときに 1 セクションぶんズレる原因だった (r.md #71)。
         let dest2 = dest_start;
+        made_shots.extend(self.split_shots_at(&[dest2]));
         // 4. 落とし先に `len` ぶん空ける (open)。
         let open = self.ripple_timeline(dest2, len);
 
@@ -361,6 +370,12 @@ impl Song {
             c.start_beat += dest2;
             self.chords.push(c);
         }
+        for mut s in taken_shots {
+            s.start_beat += dest2 - a;
+            self.camera.shots.push(s);
+        }
+        self.camera.sort();
+        self.drop_redundant_shots(&made_shots);
         // 6. 帯を dest2 に置き直す。
         self.sections.push(Section {
             id: sec.id,

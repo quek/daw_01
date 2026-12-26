@@ -31,6 +31,8 @@ struct TextureEntry {
     /// M14 Phase 73 (daw_01 #045): 1 entry = 1 format。 `Rgba8UnormSrgb` / `Bgra8UnormSrgb`
     /// が当面の値域、 将来 Phase 74 (D3D11 import) / NV12 (#046+) で追加候補。
     format: wgpu::TextureFormat,
+    /// この texture を使っている持ち主の数 ([`TextureStore::retain`])。0 になったら捨てる。
+    users: u32,
 }
 
 /// `TextureHandle` → `wgpu::Texture` + `BindGroup` の lookup table。
@@ -125,6 +127,7 @@ impl TextureStore {
                 width: w,
                 height: h,
                 format,
+                users: 1,
             },
         );
         TextureHandle::from_raw(id)
@@ -257,6 +260,7 @@ impl TextureStore {
                 width: w,
                 height: h,
                 format,
+                users: 1,
             },
         );
         (TextureHandle::from_raw(id), target_view)
@@ -266,25 +270,14 @@ impl TextureStore {
     /// `create` は内部で `device.create_texture(...)` を呼ぶが、 こちらは caller が既に持っている
     /// wgpu::Texture (e.g. `wgpu::Device::create_texture_from_hal` で D3D11 shared handle から構築
     /// 済の texture) を所有移譲で受け取り、 同じ bind_group / format / size 管理に乗せる。
-    ///
-    /// `width` / `height` / `format` は caller が知っている前提で渡す (= imported texture を
-    /// `wgpu::Texture::format()` / `size()` 等で取り出すこともできるが、 caller 側で
-    /// 既に shared handle import 時に把握しているので boilerplate を避けて引数受けにする)。
-    ///
-    /// 引数 8 件は wgpu init で得る不可分の resource bundle (device / sampler / layout) +
-    /// imported texture + 3 metadata から成り、 struct 化しても caller 側で構築 boilerplate が
-    /// 増えるだけなので flat 受けのまま `#[allow(too_many_arguments)]` で抑止する。
-    #[allow(clippy::too_many_arguments)]
     pub fn import_texture(
         &mut self,
         device: &wgpu::Device,
         sampler: &wgpu::Sampler,
         layout: &wgpu::BindGroupLayout,
         texture: wgpu::Texture,
-        format: wgpu::TextureFormat,
-        width: u32,
-        height: u32,
     ) -> TextureHandle {
+        let (format, width, height) = (texture.format(), texture.width(), texture.height());
         self.next_id += 1;
         let id = NonZeroU32::new(self.next_id).expect("texture id overflow at 1");
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -310,14 +303,28 @@ impl TextureStore {
                 width: width.max(1),
                 height: height.max(1),
                 format,
+                users: 1,
             },
         );
         TextureHandle::from_raw(id)
     }
 
-    /// handle を解放。 既に解放済 / 未知の handle は no-op。 以後 `bind_group` / `size` は `None`。
+    /// 持ち主を 1 人増やす (同じ絵を 2 枚作らずに使い回す。持ち主それぞれが [`Self::destroy`] を呼ぶ)。
+    /// 解放済 / 未知の handle は `false`。
+    #[must_use]
+    pub fn retain(&mut self, handle: TextureHandle) -> bool {
+        let entry = self.entries.get_mut(&handle.raw_id());
+        entry.map(|e| e.users += 1).is_some()
+    }
+
+    /// 持ち主の 1 人が使い終えた。最後の 1 人なら解放し、以後 `bind_group` / `size` は `None`。
+    /// 既に解放済 / 未知の handle は no-op。
     pub fn destroy(&mut self, handle: TextureHandle) {
-        self.entries.remove(&handle.raw_id());
+        let Some(entry) = self.entries.get_mut(&handle.raw_id()) else { return };
+        entry.users -= 1;
+        if entry.users == 0 {
+            self.entries.remove(&handle.raw_id());
+        }
     }
 
     /// texture の native (width, height) を返す。 destroy 済は `None`。

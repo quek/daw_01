@@ -176,6 +176,10 @@ where
     if name == "daw_plugin_host" && crate::display_backend::DisplayBackend::selected().is_wayland() {
         let mode = if EDITOR_SHELL_DISABLED.load(std::sync::atomic::Ordering::Relaxed) { "none" } else { "nested" };
         cmd.args(["--editor-shell", mode]);
+        // 本体の中に出すエディタの絵の口。
+        if let Some(path) = crate::editor_link::socket_path() {
+            cmd.env(editor_wire::SOCKET_ENV, path);
+        }
     }
     // 人の起動と `--realtime` は本番の条件。cargo が立てた値を引き継がせず、必ずこちらで決める。
     cmd.env(common::rt_thread::NO_REALTIME_ENV, if background { "1" } else { "0" });

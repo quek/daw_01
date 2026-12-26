@@ -26,7 +26,7 @@ pub(in super::super) fn draw_limiter_panel(
 ) {
     let key = RackPanelKey::MasterLimiter;
     let on = app.cur.song_doc.song().master_limiter.on;
-    let gr_db = app.cur.transport.master_limiter_gr;
+    let gr_db = app.cur.transport.live.master_limiter_gr;
     let mut y = rect.y + PAD;
     let seg = Rect { x: rect.x, y: y + (BAR_H - GR_H) * 0.5, w: (rect.w - GR_TEXT_W).max(1.0), h: GR_H };
     draw_gr_segments(app, ui, wid(ParamSurface::Rack, key, "gr", ()), seg, gr_db, on, LIMITER_GR_SEGMENTS);

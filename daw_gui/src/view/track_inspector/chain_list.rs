@@ -302,6 +302,7 @@ fn build_list_rows(app: &AppData, ctx: &RowCtx<'_>) -> (Vec<DragListRow>, Vec<Dr
                 if ctx.aux_entry.is_some_and(|a| a.device_id == e.device_id) {
                     h += ctx.aux_panel_h;
                 }
+                h += super::device_panel::editor_place::height(app, e.device_id);
                 if app.rack_panel_open(RackPanelKey::Device(e.device_id)) {
                     h += panel_height(app, e.device_id);
                 }

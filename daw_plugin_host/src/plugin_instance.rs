@@ -724,8 +724,8 @@ pub trait LoadedPlugin: Send {
 
     /// plugin-main の周期の仕事 ([`Self::idle`]) をどの速さで要るか (plugin-main の host timer が、全 instance の
     /// 最も速い要求に合わせて回る — `crate::os_loop`)。規格がホストに周期の呼び出しを求めるもの (LV2 の
-    /// `ui:idleInterface`) と、通知の口が無い値の見張り (LV2 の latency ポート) のため。CLAP / VST3 は通知・登録の口が
-    /// あるので要らない (既定)。
+    /// `ui:idleInterface`) と、通知の口が無い値の見張り (LV2 の latency ポート)、発音側の値を画面側へ返す仕事
+    /// (VST3、エディタが開いている間だけ) のため。CLAP は通知・登録の口があるので要らない (既定)。
     fn idle_rate(&self) -> IdleRate {
         IdleRate::None
     }

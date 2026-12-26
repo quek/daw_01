@@ -64,7 +64,7 @@ list_empty_dirs() {
     "$PY" scripts/empty_dirs.py || printf '%s\n' "$EMPTYDIR_BROKEN"
 }
 
-rs_dirs="common/src daw_gui/src daw_audio/src daw_plugin_host/src editor_shell/src ui/crates"
+rs_dirs="common/src daw_gui/src daw_audio/src daw_plugin_host/src editor_shell/src editor_wire/src ui/crates"
 
 # --- 正規表現にバックスラッシュを使わない (2026-08-22 発覚の偽グリーン対策) ---
 # MSYS2 の make は `/usr/bin/bash` を **MSYS2 側の bash** に解決する (実測:

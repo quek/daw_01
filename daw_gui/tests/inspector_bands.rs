@@ -139,10 +139,10 @@ impl Harness {
     fn frame_input(&mut self, input: FrameInput, scroll_to_end: bool) -> Scene {
         let mut scene = Scene::new();
         let popups = &self.popups_open;
+        if scroll_to_end {
+            self.app.cur.view.look.inspector_scroll = 1.0e6;
+        }
         self.host.frame(&mut self.app, &mut scene, SCREEN, input, |app, ui| {
-            if scroll_to_end {
-                ui.set_scroll_offset("inspector_body", (0.0, 1.0e6));
-            }
             daw_gui::view::root::build_root(app, ui, SCREEN);
             popups.set(ui.has_open_popups());
         });
@@ -302,18 +302,18 @@ fn band_folds_are_saved_as_view_state_without_dirtying_the_song() {
     assert_eq!(h.app.cur.song_doc.is_dirty(), dirty, "開閉で `*` が付かない");
     assert_eq!(h.app.cur.song_doc.undo_depth(), undo, "開閉は undo に積まない");
 
-    let folds = h.app.cur.view.inspector_folds.clone();
+    let folds = h.app.cur.view.look.inspector_folds.clone();
     let mut view = h.app.snapshot_view_state();
     assert_eq!(view.inspector_collapsed, ["clip.audio", "track.rack"]);
     assert_eq!(view.inspector_open_details, ["detail.launch_midi"]);
     view.inspector_collapsed.push("clip.hologram".to_string());
-    h.app.cur.view.inspector_folds = InspectorFolds::default();
+    h.app.cur.view.look.inspector_folds = InspectorFolds::default();
     let loop_region = h.app.cur.transport.loop_region;
     h.app.restore_view_state(Some(view), loop_region, Vec::new());
-    assert_eq!(h.app.cur.view.inspector_folds, folds, "保存した開閉が戻り、知らない id は捨てる");
+    assert_eq!(h.app.cur.view.look.inspector_folds, folds, "保存した開閉が戻り、知らない id は捨てる");
     // ViewState を持たない旧ファイル: 帯は全部開・詳細は閉。
     h.app.restore_view_state(None, loop_region, Vec::new());
-    assert_eq!(h.app.cur.view.inspector_folds, InspectorFolds::default());
+    assert_eq!(h.app.cur.view.look.inspector_folds, InspectorFolds::default());
 }
 
 /// 開閉は種類ごとに共通 (仕様 6): 音声クリップ A で畳む → B も畳まれたまま → 画像クリップは開いている。
@@ -461,9 +461,9 @@ fn edge_drag_clamps_the_width_and_persists_on_release() {
     // 帯 (右端の 5px) のどこを掴んでも縁は跳ばない: 掴んだだけでは幅は変わらず、10px 動かすと 10px 広がる。
     let grab = (panel_width(&h.app) - 4.0, 400.0);
     drag(&mut h, grab, true, true, false);
-    assert_eq!(h.app.ui_prefs.inspector_w, INSPECTOR_DEFAULT_W, "掴んだだけでは幅が跳ばない");
+    assert_eq!(h.app.ui_prefs.side.inspector_w, INSPECTOR_DEFAULT_W, "掴んだだけでは幅が跳ばない");
     drag(&mut h, (grab.0 + 10.0, 400.0), false, true, false);
-    assert_eq!(h.app.ui_prefs.inspector_w, INSPECTOR_DEFAULT_W + 10.0, "動かした分だけ広がる");
+    assert_eq!(h.app.ui_prefs.side.inspector_w, INSPECTOR_DEFAULT_W + 10.0, "動かした分だけ広がる");
     drag(&mut h, (grab.0 + 10.0, 400.0), false, false, true);
     h.settle();
     h.inspector(InspectorEvent::SetWidth { w: INSPECTOR_DEFAULT_W, commit: true });
@@ -471,7 +471,7 @@ fn edge_drag_clamps_the_width_and_persists_on_release() {
 
     drag(&mut h, edge, true, true, false);
     drag(&mut h, (1200.0, 400.0), false, true, false);
-    assert_eq!(h.app.ui_prefs.inspector_w, INSPECTOR_MAX_W, "上限で止まる");
+    assert_eq!(h.app.ui_prefs.side.inspector_w, INSPECTOR_MAX_W, "上限で止まる");
     assert_eq!(saved_w(), INSPECTOR_DEFAULT_W, "ドラッグ中は書かない (まだ書いていないのは掴む前の幅)");
     drag(&mut h, (1200.0, 400.0), false, false, true);
     assert_eq!(saved_w(), INSPECTOR_MAX_W, "離したら書く");
@@ -481,7 +481,7 @@ fn edge_drag_clamps_the_width_and_persists_on_release() {
     drag(&mut h, edge, true, true, false);
     drag(&mut h, (20.0, 400.0), false, true, false);
     drag(&mut h, (20.0, 400.0), false, false, true);
-    assert_eq!(h.app.ui_prefs.inspector_w, INSPECTOR_MIN_W, "下限で止まる");
+    assert_eq!(h.app.ui_prefs.side.inspector_w, INSPECTOR_MIN_W, "下限で止まる");
     assert_eq!(saved_w(), INSPECTOR_MIN_W);
 
     // 隠す / 出すも app_config に書く。

@@ -204,6 +204,11 @@ impl ChainEntry {
         (self.is_video && !self.is_subtitle) || self.is_voicevox || (!self.has_embedded_gui && self.has_params)
     }
 
+    /// 自分のエディタ窓を開く plugin か。
+    pub fn opens_editor_window(&self) -> bool {
+        self.has_embedded_gui && !self.shows_param_panel()
+    }
+
     /// チェーン行にボタンを出すか。 GUI も param パネルも無い device
     /// (= Silence 等の no-op builtin) はボタンを出さない。
     pub fn shows_button(&self) -> bool {

@@ -5,7 +5,8 @@
 #[path = "wl_support/mod.rs"]
 mod wl_support;
 
-use std::process::Command;
+use std::io::Write as _;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use wl_support::*;
@@ -156,6 +157,30 @@ fn managed_menus_are_popups_at_their_x_position() {
     kill_titled("menus");
     h.expect("DELETE", T);
     assert_eq!(h.wait_exit(T), Some(0), "wl-shell が途中で終わった");
+}
+
+/// エディタの下にはみ出す変換の窓 (fcitx5) は、押した所の近くへ寄る。IME が元の位置へ動かし直しても、そこに居続ける。
+#[test]
+#[ignore = "make test-wayland"]
+fn the_ime_window_comes_to_where_the_editor_was_clicked() {
+    require_headless();
+    let mut h = harness(&format!("{CLIENT} --title ime --size 400x300 --fixed --ime 0,310"));
+    h.expect("READY", T);
+    h.expect("MAPPED", T);
+    let (x, y, _, _) = rect(&wait_view_titled("ime", T));
+    std::thread::sleep(Duration::from_millis(300));
+    let mut click = |at: (i64, i64)| {
+        vptr(VPTR, &ops(&[("abs", x + at.0, y + at.1), ("click", 272, 0), ("sleep", 100, 0)]));
+        let line = h.expect("IME", T);
+        let v: Vec<i64> = line.split(' ').skip(1).map(|v| v.parse().unwrap()).collect();
+        (v[0], v[1])
+    };
+    let first = click((120, 60));
+    assert!(first.0 == 120 && (61..=100).contains(&first.1), "押した所のすぐ下でない: {first:?}");
+    assert_eq!(pixel(x + first.0 + 50, y + first.1 + 15), rgb(0xffcc00), "絵も同じ所 ({})", screenshot("ime").display());
+    // xdg_popup は後から動かせないので、自分の窓では最初の所に居続ける。
+    assert_eq!(click((300, 200)), first, "動かし直されたら戻る");
+    kill_titled("ime");
 }
 
 /// 画面の右端からはみ出すサブメニューは親メニューの左へ折り返す (Slide だけだと親メニューに重なる)。X 窓も
@@ -514,11 +539,11 @@ fn a_key_held_across_a_focus_change_is_not_pressed_again() {
     // w を 1.5 秒押し、その間に b へ移る。続けて x を打つ。b に届くのは x だけ。
     let typed = Command::new("wtype").args(["-s", "500", "-P", "w", "-s", "1500", "-p", "w", "-s", "300", "x"]).spawn();
     let _typed = KillOnDrop(typed.expect("wtype (nix develop の中で回す)"));
-    // `KEY <xid> <keycode>`
+    // `KEY <xid> <修飾の mask> <keycode>`
     let mut key = || {
         let line = h.expect("KEY", T);
         let mut words = line.split(' ').skip(1).map(str::to_owned);
-        (words.next().unwrap(), words.next().unwrap())
+        (words.next().unwrap(), words.last().unwrap())
     };
     let (a, held) = key();
     focus("keys-b");
@@ -547,4 +572,152 @@ impl Drop for KillOnDrop {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+/// 親の X 窓・親の左上からの位置・絵の左上の色。
+type Shown = (Option<u32>, (i32, i32), Option<[u8; 3]>);
+
+/// 本体の役: 口で受けた窓と絵。
+struct Gui {
+    link: editor_wire::Link,
+    buffers: std::collections::HashMap<u64, (editor_wire::BufferKind, Vec<std::os::fd::OwnedFd>)>,
+    /// xid → (親と位置, 最後の絵の左上の色)。
+    windows: std::collections::BTreeMap<u32, Shown>,
+    commits: usize,
+}
+
+impl Gui {
+    /// `done` になるまで受ける (絵はその場で読んで返す)。
+    fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+        use editor_wire::{BufferKind, ToGui, ToShell};
+        use std::os::unix::fs::FileExt as _;
+        let end = std::time::Instant::now() + T;
+        while !done(self) {
+            assert!(std::time::Instant::now() < end, "{what}: {:?} commits={}", self.windows, self.commits);
+            let (msg, fds) = match self.link.recv::<ToGui>(&mut Vec::new(), false) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                Err(e) => panic!("{what}: {e}"),
+            };
+            match msg {
+                ToGui::Map { xid, parent, at, .. } => {
+                    self.windows.insert(xid, (parent, at, None));
+                }
+                ToGui::Unmap { xid } => {
+                    self.windows.remove(&xid);
+                }
+                ToGui::Buffer { id, kind, .. } => {
+                    self.buffers.insert(id, (kind, fds));
+                }
+                ToGui::CaughtUp { .. } | ToGui::Resending => {}
+                ToGui::BufferGone { id } => {
+                    self.buffers.remove(&id);
+                }
+                ToGui::Commit { xid, buffer } => {
+                    let (kind, fds) = &self.buffers[&buffer];
+                    let BufferKind::Shm { offset, .. } = kind else { panic!("pixman の sway で dmabuf が来た") };
+                    let mut px = [0u8; 4];
+                    let file = std::fs::File::from(fds[0].try_clone().unwrap());
+                    file.read_exact_at(&mut px, u64::from(*offset)).unwrap();
+                    self.windows.get_mut(&xid).unwrap().2 = Some([px[2], px[1], px[0]]);
+                    self.commits += 1;
+                    self.link.send(&ToShell::Return { buffer }, &[]).unwrap();
+                    self.link.send(&ToShell::Drawn { xid }, &[]).unwrap();
+                }
+                ToGui::Ask(_) => {}
+            }
+        }
+    }
+}
+
+/// 出し先を 窓 → 本体 → 両方 → 隠す → 本体 → 窓 と替えても、静止したエディタの絵とメニューが、出した先へ出る。
+#[test]
+#[ignore = "make test-wayland"]
+fn an_editor_moves_between_its_own_window_and_the_main_window() {
+    require_headless();
+    let listener = editor_wire::listen(std::env::temp_dir().join(format!("es_{}.sock", std::process::id()))).unwrap();
+    let mut h = Proc::spawn(
+        Command::new(HARNESS)
+            .env(editor_wire::SOCKET_ENV, listener.path())
+            .stdin(Stdio::piped())
+            .args(["--", CLIENT, "--title", "route", "--size", "400x300", "--fixed"])
+            .args(["--popup", "50,60,100,80,cc3333", "--exit-after-ms", "15000"]),
+    );
+    let mut gui =
+        Gui { link: listener.accept().unwrap(), buffers: Default::default(), windows: Default::default(), commits: 0 };
+    let xid = |line: String| line.split(' ').nth(1).unwrap().parse::<u32>().unwrap();
+    let win = xid(h.expect("MAPPED", T));
+    let popup = xid(h.expect("POPUP", T));
+    let (x, y, ..) = rect(&wait_view_titled("route", T));
+    let mut stdin = h.child.stdin.take().unwrap();
+    let mut route = |w: u8, p: u8| writeln!(stdin, "ROUTE {win} {w} {p}").unwrap();
+    let on_screen = |shown: bool| {
+        let seen = || !find_views(&sway_tree(), &|n| n["name"] == "route").is_empty();
+        assert!(wait_for(T, || (seen() == shown).then_some(())).is_some(), "自分の窓: {shown} のはず");
+    };
+    let both_drawn = move |g: &Gui| {
+        g.windows.get(&win) == Some(&(None, (0, 0), Some(rgb(0x3366cc))))
+            && g.windows.get(&popup) == Some(&(Some(win), (50, 60), Some(rgb(0xcc3333))))
+    };
+
+    route(0, 1);
+    gui.until("本体へ", both_drawn);
+    on_screen(false);
+    route(1, 1);
+    on_screen(true);
+    gui.until("両方", both_drawn);
+    route(0, 0);
+    gui.until("隠す", |g| g.windows.is_empty());
+    on_screen(false);
+    route(0, 1);
+    gui.until("また本体へ", both_drawn);
+    // GPU を作り直したとき: 動いていない窓でも、もう 1 度絵が来る。
+    let before = gui.commits;
+    gui.link.send(&editor_wire::ToShell::Resend, &[]).unwrap();
+    gui.until("送り直し", |g| g.commits >= before + 2);
+    route(1, 0);
+    on_screen(true);
+    gui.until("窓へ戻す", |g| g.windows.is_empty());
+    std::thread::sleep(Duration::from_millis(300));
+    let shot = screenshot("route");
+    assert_eq!(pixel(x + 10, y + 10), rgb(0x3366cc), "窓の絵 ({})", shot.display());
+    assert_eq!(pixel(x + 100, y + 100), rgb(0xcc3333), "メニューの絵");
+    assert!(h.child.try_wait().unwrap().is_none(), "wl-shell が先に終わった");
+}
+
+/// 動き続けるエディタの絵が、出し先を替えても止まらない (替えたときに描画待ちの合図を失うと、そこで固まる)。
+#[test]
+#[ignore = "make test-wayland"]
+fn a_moving_picture_keeps_moving_after_the_editor_changes_places() {
+    require_headless();
+    let listener = editor_wire::listen(std::env::temp_dir().join(format!("es_m{}.sock", std::process::id()))).unwrap();
+    let mut h = Proc::spawn(
+        Command::new(HARNESS)
+            .env(editor_wire::SOCKET_ENV, listener.path())
+            .stdin(Stdio::piped())
+            .args(["--", CLIENT, "--title", "moving", "--size", "400x300", "--fixed", "--animate"]),
+    );
+    let mut gui =
+        Gui { link: listener.accept().unwrap(), buffers: Default::default(), windows: Default::default(), commits: 0 };
+    let win: u32 = h.expect("MAPPED", T).split(' ').nth(1).unwrap().parse().unwrap();
+    wait_view_titled("moving", T);
+    let mut stdin = h.child.stdin.take().unwrap();
+    for round in 0..3 {
+        std::thread::sleep(Duration::from_millis(200));
+        writeln!(stdin, "ROUTE {win} 0 1").unwrap();
+        let before = gui.commits;
+        gui.until(&format!("{round} 回目に動き続ける"), |g| g.commits >= before + 20);
+        writeln!(stdin, "ROUTE {win} 1 0").unwrap();
+        gui.until("窓へ戻す", |g| g.windows.is_empty());
+    }
+    let (x, y, ..) = rect(&wait_view_titled("moving", T));
+    let mut seen = std::collections::BTreeSet::new();
+    let moving = wait_for(T, || {
+        seen.insert(pixel(x + 10, y + 10));
+        (seen.len() >= 5).then_some(())
+    });
+    assert!(moving.is_some(), "自分の窓へ戻した後に絵が止まった: {seen:?}");
 }

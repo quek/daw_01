@@ -245,6 +245,7 @@ impl LibavEncoder {
             self.venc_time_base,
             self.video_stream_time_base,
             false,
+            VIDEO_FRAME_DURATION,
         )
     }
 
@@ -400,6 +401,7 @@ impl LibavEncoder {
                 audio.enc_time_base,
                 audio.stream_time_base,
                 true,
+                0,
             )?;
         }
 
@@ -414,6 +416,7 @@ impl LibavEncoder {
             self.venc_time_base,
             self.video_stream_time_base,
             true,
+            VIDEO_FRAME_DURATION,
         )?;
 
         self.out
@@ -423,9 +426,15 @@ impl LibavEncoder {
     }
 }
 
+/// 映像 1 コマの長さ (encoder time_base = 1 コマ)。映像の encoder は長さを付けず、0 のまま書くと mp4 の長さが 1 コマ
+/// 短くなって、再生側が最後のコマを捨てる。
+const VIDEO_FRAME_DURATION: i64 = 1;
+
 /// Drain ready packets from `enc` into `out`, rescaling timestamps from the
 /// encoder time_base to the stream time_base. `flushing` accepts the EOF
 /// sentinel; otherwise only EAGAIN ("need more input") ends the loop.
+///
+/// `missing_duration`: encoder が長さを付けなかった packet に入れる値 (encoder time_base)。
 #[allow(clippy::too_many_arguments)]
 fn drain_stream(
     enc: &mut AVCodecContext,
@@ -434,11 +443,15 @@ fn drain_stream(
     enc_tb: ffi::AVRational,
     stream_tb: ffi::AVRational,
     flushing: bool,
+    missing_duration: i64,
 ) -> Result<(), String> {
     loop {
         match enc.receive_packet() {
             Ok(mut pkt) => {
                 pkt.set_stream_index(stream_index);
+                if pkt.duration == 0 {
+                    pkt.set_duration(missing_duration);
+                }
                 pkt.rescale_ts(enc_tb, stream_tb);
                 out.interleaved_write_frame(&mut pkt)
                     .map_err(|e| format!("interleaved_write_frame: {e:?}"))?;
@@ -497,7 +510,7 @@ fn encode_audio_frame(
 
     aenc.send_frame(Some(&frame))
         .map_err(|e| format!("audio send_frame: {e:?}"))?;
-    drain_stream(aenc, out, stream_index, enc_tb, stream_tb, false)
+    drain_stream(aenc, out, stream_index, enc_tb, stream_tb, false, 0)
 }
 
 /// Open the H.264 encoder for export, preferring NVENC (GPU, RGBA-direct) and

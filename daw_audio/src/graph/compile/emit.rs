@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use common::model::{SendMode, Song, Track};
 
 use super::deps::Topology;
+use super::pdc::Compensated;
 use super::sidechain::{TapCtx, emit_sidechain_taps};
 use super::{ChainMap, tap_bufref_for};
 use crate::graph::program_build::BuiltProgram;
@@ -227,21 +228,23 @@ pub(super) fn emit_followers(
 /// `docs/plan_daw_screen_mv.md` P4: 可視化 device ごとに `ScopeTap` を末尾に積む。映す音は device を置いた
 /// トラックの post-fader、「Master を映す」(param 0 の値。自動化は見ない) なら master のバス
 /// (master の映像効果は音を通さないので master fx の前の和)。映らない device は積まない (`active_visualizers`)。
+/// 読み元の音の遅れを `devices` に device id で足す。
 pub(super) fn emit_scope_taps(
     song: &Song,
     id_to_idx: &HashMap<u32, u32>,
-    chain_map: &ChainMap,
-    nodes: &mut Vec<NodeOp>,
+    compensated: &mut Compensated,
+    devices: &mut HashMap<u64, u32>,
 ) {
     for track in &song.tracks {
         for (inst, _) in common::video_fx::active_visualizers(song, track) {
             let src = if watches_master(track, inst) {
-                Some(BufRef::Master)
+                Some((BufRef::Master, compensated.master_mix_latency))
             } else {
-                tap_bufref_for(&common::model::AudioTap::post_fader(track.id), id_to_idx, chain_map)
+                id_to_idx.get(&track.id).map(|&i| (BufRef::TrackScratch(i), compensated.settled_latency[i as usize]))
             };
-            if let Some(src) = src {
-                nodes.push(NodeOp::ScopeTap { src, device_id: inst.id });
+            if let Some((src, latency)) = src {
+                compensated.nodes.push(NodeOp::ScopeTap { src, device_id: inst.id });
+                devices.insert(inst.id, latency);
             }
         }
     }

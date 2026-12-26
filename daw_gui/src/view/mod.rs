@@ -5,6 +5,8 @@ pub(crate) mod hint;
 pub mod main_export;
 #[cfg(target_os = "linux")]
 pub mod wayland_activation;
+#[cfg(target_os = "linux")]
+pub mod wayland_seat;
 pub mod arrangement_view;
 pub mod color_picker_overlay;
 /// r.md #157: コードのポップアップと帯の右クリックメニュー。
@@ -24,6 +26,8 @@ pub mod capture_drop;
 pub(crate) mod track_gap;
 /// Ctrl+C / Ctrl+X / Ctrl+V / D — 編集面ごとのクリップボード操作 (root.rs から分離)。
 pub mod clipboard_ops;
+pub mod device_windows;
+mod editor_input;
 pub mod dirty_guard_modal;
 /// r.md #74: 開閉マーク (disclosure triangle) の glyph 規則の SSoT。
 pub mod disclosure;

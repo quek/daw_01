@@ -215,6 +215,12 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     ShortcutDef { name: "daw.toggle_screen_overlay", keys: &["Shift+F12"], category: ShortcutCategory::GridView, description: "映像トラックを本体の画面に重ねて表示する / しない", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.toggle_placement_edit", keys: &["Alt+F12"], category: ShortcutCategory::GridView, description: "映像の配置を本体の画面の上でドラッグして直すモードに入る / 出る", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.toggle_export_size_view", keys: &["Ctrl+F12"], category: ShortcutCategory::GridView, description: "本体の画面を書き出しサイズ (プロジェクト解像度) で組んで表示する / しない", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    // カメラのレーン。F9 / F10 はエディタの窓からも転送する別名 (素の C はプラグイン側の打鍵なので転送しない)。
+    ShortcutDef { name: "daw.put_shot", keys: &["C"], category: ShortcutCategory::GridView, description: "今の画面をカメラのショットとして再生位置に置く", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    ShortcutDef { name: "daw.put_shot_global", keys: &["F9"], category: ShortcutCategory::GridView, description: "今の画面をカメラのショットとして再生位置に置く (プラグインのエディタからも)", hidden: false, forward_from_external_window: true, typing_only: false, repeatable: false },
+    ShortcutDef { name: "daw.toggle_camera", keys: &["Shift+C"], category: ShortcutCategory::GridView, description: "カメラ (ショットに合わせて画面を切り替える) を ON / OFF", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    ShortcutDef { name: "daw.toggle_camera_global", keys: &["F10"], category: ShortcutCategory::GridView, description: "カメラを ON / OFF (プラグインのエディタからも)", hidden: false, forward_from_external_window: true, typing_only: false, repeatable: false },
+    ShortcutDef { name: "daw.toggle_camera_lane", keys: &["Alt+C"], category: ShortcutCategory::GridView, description: "カメラのレーンを表示する / 隠す", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.toggle_preview_window", keys: &["F12"], category: ShortcutCategory::GridView, description: "ビデオプレビューウィンドウを開く / 閉じる", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.toggle_master_panel", keys: &["M", "Ctrl+Alt+M"], category: ShortcutCategory::GridView, description: "マスターパネル (フェーダー + 各種メーター) を開く / 閉じる", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     // r.md #96: Bitwig の `B` (Mixer パネル toggle) 流。素の英字キーなので typing 中は
@@ -507,6 +513,8 @@ mod tests {
                 Shortcut("save"),
                 Shortcut("daw.play_toggle"),
                 Shortcut("daw.play_continue"),
+                Shortcut("daw.put_shot_global"),
+                Shortcut("daw.toggle_camera_global"),
                 Shortcut("daw.close_all_plugin_editors"),
             ]
         );

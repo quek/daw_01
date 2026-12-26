@@ -65,6 +65,10 @@ impl AppData {
                         // 映像 render には進まない。
                         self.remove_export_temp_wav();
                         self.ui_ephemeral.status_message = "動画の書き出しをキャンセルしました".into();
+                    } else if let Some(err) = error.as_ref().filter(|_| pending.opts.screen) {
+                        // 画面の表示値とエディタの絵も音と一緒に途切れているので、映像だけで続けない。
+                        self.remove_export_temp_wav();
+                        self.ui_ephemeral.status_message = format!("動画の書き出しに失敗: {err}");
                     } else {
                         // 1 ステップ video export の音声レンダリング完了 → video
                         // export を開始（音声失敗時は映像のみで続行）。
@@ -103,6 +107,7 @@ impl AppData {
                     // watchdog: 進捗が来ている間は生存とみなしてタイマーをリセット。
                     self.cur.transport.export_progress_at = Some(std::time::Instant::now());
                 }
+                self.abort_failed_capture();
             }
             // r.md #54: 範囲ラウドネス解析。途中経過は数値も曲線も入っているので、
             // レポート窓は走査に合わせて伸びるグラフをそのまま描ける。
@@ -320,6 +325,9 @@ impl AppData {
                 geometry,
             } => {
                 self.on_gui_geometry(device_id, geometry);
+            }
+            PluginEvent::SlotGuiResizeRefused { .. } => {
+                self.ui_ephemeral.status_message = "このプラグインのエディタは大きさを変えられません (Ctrl を押しながら角をドラッグすると、絵を拡大縮小できます)".into();
             }
             PluginEvent::SlotGuiClosed { device: DeviceAddr { device_id, .. } } => {
                 self.on_gui_closed(device_id);

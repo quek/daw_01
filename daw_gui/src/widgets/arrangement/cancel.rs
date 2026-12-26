@@ -63,15 +63,15 @@ pub(super) fn on_escape(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
         }
         if let Some(d) = state.launcher.pane_width_drag.take() {
             edits.push(Edit::mutate(move |app: &mut AppData| {
-                app.cur.view.launcher_layout = d.anchor_layout;
+                app.cur.view.look.launcher_layout = d.anchor_layout;
                 if d.anchor_layout == LauncherLayout::Both {
-                    app.cur.view.launcher_width = d.anchor_pane_w;
+                    app.cur.view.look.launcher_width = d.anchor_pane_w;
                 }
             }));
         }
         if let Some(d) = state.launcher.col_width_drag.take() {
             edits.push(Edit::mutate(move |app: &mut AppData| {
-                app.cur.view.launcher_scene_col_w = d.anchor_col_w;
+                app.cur.view.look.launcher_scene_col_w = d.anchor_col_w;
             }));
         }
 

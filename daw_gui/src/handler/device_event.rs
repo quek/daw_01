@@ -73,6 +73,7 @@ impl AppData {
             DeviceEvent::ToggleDeviceDelta { device_id } => self.toggle_device_delta(device_id),
             DeviceEvent::ToggleRackPanel(key) => self.toggle_rack_panel(key),
             DeviceEvent::ToggleDeviceWindow { device_id } => self.toggle_device_window(device_id),
+            DeviceEvent::SetEditorInMain { device_id, in_main } => self.set_editor_in_main(device_id, in_main),
             DeviceEvent::Fm4Preset(ev) => self.handle_fm4_preset_event(ev),
         }
     }

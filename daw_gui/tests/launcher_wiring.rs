@@ -512,8 +512,8 @@ fn 矢印は選択を隣のセルへ移し_空セルでは焦点だけが残る(
 fn 矢印の向きは焦点を置いた面に従う() {
     let (mut app, _a, _p) = build_app();
     seed(&mut app, 2, 2);
-    app.cur.view.panels.mixer_open = true;
-    app.cur.view.mixer_launcher_open = true;
+    app.cur.view.look.panels.mixer_open = true;
+    app.cur.view.look.mixer_launcher_open = true;
     select_slot(&mut app, LauncherRow::Track(1), 0, SelectModifier::Single, LauncherPane::Mixer);
 
     move_focus(&mut app, 1, 0, false);
@@ -521,7 +521,7 @@ fn 矢印の向きは焦点を置いた面に従う() {
     move_focus(&mut app, 0, 1, false);
     assert_eq!(app.cur.launcher.focus, focus_at(2, 1), "Mixer: ↓ は下のシーン");
 
-    app.cur.view.mixer_launcher_open = false;
+    app.cur.view.look.mixer_launcher_open = false;
     move_focus(&mut app, -1, 0, false);
     assert_eq!(app.cur.launcher.focus, focus_at(2, 0), "格子を閉じたら帯の向き: ← は左のシーン");
     assert_eq!(app.cur.launcher.focus_pane, LauncherPane::Band);
@@ -586,9 +586,9 @@ fn open_lane(app: &mut AppData, track: u32) -> LauncherRow {
         lane_id = song.push_lane(track, common::model::AutomationLane::new(target, 1.0));
     });
     if track == common::model::MASTER_TRACK_ID {
-        app.cur.view.master_row_automation_expanded = true;
+        app.cur.view.look.master_row_automation_expanded = true;
     } else {
-        app.cur.view.expanded_automation_tracks.insert(track);
+        app.cur.view.look.expanded_automation_tracks.insert(track);
     }
     LauncherRow::Lane(common::model::AutomationLaneKey { track, lane: lane_id.expect("レーン") })
 }
@@ -602,7 +602,7 @@ fn 基点の行が消えたら_shift_は起こし直して範囲になる() {
     let (a, b) = (put_cell(&mut app, 1, 1), put_cell(&mut app, 2, 0));
     let lane = open_lane(&mut app, 1);
     select_slot(&mut app, lane, 0, SelectModifier::Single, LauncherPane::Band);
-    app.cur.view.expanded_automation_tracks.remove(&1);
+    app.cur.view.look.expanded_automation_tracks.remove(&1);
 
     select_slot(&mut app, LauncherRow::Track(2), 1, SelectModifier::RangeFromAnchor, LauncherPane::Band);
     select_slot(&mut app, LauncherRow::Track(1), 0, SelectModifier::RangeFromAnchor, LauncherPane::Band);
@@ -634,8 +634,8 @@ fn ctrl_click_で外したセルを_enter_が撃たない() {
 fn mixer_の_shift_右は列の並びで範囲を広げる() {
     let (mut app, _a, _p) = build_app();
     seed(&mut app, 2, 1);
-    app.cur.view.panels.mixer_open = true;
-    app.cur.view.mixer_launcher_open = true;
+    app.cur.view.look.panels.mixer_open = true;
+    app.cur.view.look.mixer_launcher_open = true;
     let (lane, master) = (open_lane(&mut app, 1), open_lane(&mut app, common::model::MASTER_TRACK_ID));
     for row in [lane, master] {
         app.handle_event(AppEvent::Launcher(LauncherEvent::CreateCell { row, scene_index: 0 }));
@@ -657,9 +657,9 @@ fn mixer_の_shift_右は列の並びで範囲を広げる() {
 fn 帯が見えていなければ_mixer_の格子の向きで動く() {
     let (mut app, _a, _p) = build_app();
     seed(&mut app, 2, 2);
-    app.cur.view.panels.mixer_open = true;
-    app.cur.view.mixer_launcher_open = true;
-    app.cur.view.launcher_layout = common::model::LauncherLayout::ArrangerOnly;
+    app.cur.view.look.panels.mixer_open = true;
+    app.cur.view.look.mixer_launcher_open = true;
+    app.cur.view.look.launcher_layout = common::model::LauncherLayout::ArrangerOnly;
     select_slot(&mut app, LauncherRow::Track(1), 0, SelectModifier::Single, LauncherPane::Band);
     move_focus(&mut app, 1, 0, false);
     assert_eq!(app.cur.launcher.focus, focus_at(2, 0), "→ は右の列 (トラック)");
@@ -971,12 +971,12 @@ fn セルを開くとピアノロールの編集対象になる() {
     let cell = put_cell(&mut app, 1, 0);
     // エディタの段が閉じていても、セルを開けばクリップのタブで開く。Mixer (の格子) から開いても Mixer は残る
     // (Bitwig / Live と同じ。下部パネルが Mixer / Piano Roll のタブだった頃は Mixer が消えていた)。
-    app.cur.view.panels = common::model::PanelLayout { mixer_open: true, editor_open: false, ..Default::default() };
+    app.cur.view.look.panels = common::model::PanelLayout { mixer_open: true, editor_open: false, ..Default::default() };
 
     app.handle_event(AppEvent::Launcher(LauncherEvent::OpenCellEditor(cell)));
 
-    assert!(app.cur.view.panels.clip_editor_shown(), "エディタの段がクリップのタブで開く");
-    assert!(app.cur.view.panels.mixer_open, "Mixer は閉じない");
+    assert!(app.cur.view.look.panels.clip_editor_shown(), "エディタの段がクリップのタブで開く");
+    assert!(app.cur.view.look.panels.mixer_open, "Mixer は閉じない");
     assert_eq!(
         app.pianoroll_target_clip(),
         Some(common::model::ClipKey { track_id: 1, clip_id: cell.clip_id() }),
@@ -991,11 +991,11 @@ fn セルを開くとピアノロールの編集対象になる() {
 fn セルを作るとそのままピアノロールで開く() {
     let (mut app, _a, _p) = build_app();
     seed(&mut app, 1, 1);
-    app.cur.view.panels.editor_open = false;
+    app.cur.view.look.panels.editor_open = false;
 
     let cell = put_cell(&mut app, 1, 0);
 
-    assert!(app.cur.view.panels.clip_editor_shown(), "エディタの段がクリップのタブで開く");
+    assert!(app.cur.view.look.panels.clip_editor_shown(), "エディタの段がクリップのタブで開く");
     assert_eq!(
         app.pianoroll_target_clip(),
         Some(common::model::ClipKey { track_id: 1, clip_id: cell.clip_id() }),
@@ -1644,15 +1644,15 @@ fn セルを初めて開くとピアノロールがノートにフィットす�
     // fit はグリッド寸法が要る (無いと保留フラグだけ立つ)。前フレームの描画値を模す。
     app.cur.peph.last_pianoroll_grid_size = (800.0, 400.0);
     app.cur.selection.selected_launcher_cells.clear();
-    assert!(!app.cur.view.piano_roll_views.contains_key(&key), "前提: まだ view の記憶が無い");
+    assert!(!app.cur.view.look.piano_roll_views.contains_key(&key), "前提: まだ view の記憶が無い");
 
     app.handle_event(AppEvent::Launcher(LauncherEvent::OpenCellEditor(cell)));
-    let first = app.cur.view.piano_roll_views.get(&key).copied().expect("初回は fit して view を記憶する");
+    let first = app.cur.view.look.piano_roll_views.get(&key).copied().expect("初回は fit して view を記憶する");
 
     // view を動かしてから選び直しても飛ばない (記憶を復元)。
-    app.cur.view.piano_roll_views.get_mut(&key).expect("view").scroll_beat += 7.0;
+    app.cur.view.look.piano_roll_views.get_mut(&key).expect("view").scroll_beat += 7.0;
     app.handle_event(AppEvent::Launcher(LauncherEvent::OpenCellEditor(cell)));
-    let second = app.cur.view.piano_roll_views.get(&key).copied().expect("view");
+    let second = app.cur.view.look.piano_roll_views.get(&key).copied().expect("view");
     assert!((second.scroll_beat - (first.scroll_beat + 7.0)).abs() < 1e-9, "2 度目は fit し直さない");
 }
 
@@ -2079,7 +2079,7 @@ fn 範囲選択はクリックした面の並びで解く_マスターのレー�
         );
         lane_id = song.push_lane(common::model::MASTER_TRACK_ID, lane);
     });
-    app.cur.view.master_row_automation_expanded = true;
+    app.cur.view.look.master_row_automation_expanded = true;
     let master_row = LauncherRow::Lane(common::model::AutomationLaneKey {
         track: common::model::MASTER_TRACK_ID,
         lane: lane_id.expect("マスターのレーン"),

@@ -231,7 +231,7 @@ fn draw_bus_comp(ctx: &MasterCtx<'_>, ui: &mut Ui<'_, AppData>, rect: Rect, bus:
     ui.needle_meter(
         wid(SURFACE, RackPanelKey::Device(bus.id), "needle", ()),
         Rect { h: METER_H - 2.0, ..rect },
-        app.cur.transport.native_gr.get(bus.id),
+        app.cur.transport.live.native_gr.get(bus.id),
         NeedleScale {
             range: (0.0, GR_METER_RANGE_DB),
             // Reason の文字盤と同じ刻み。
@@ -286,7 +286,7 @@ fn draw_limiter(ctx: &MasterCtx<'_>, ui: &mut Ui<'_, AppData>, rect: Rect) {
     let bar = Rect { h: LIM_BAR_H - 2.0, ..rect };
     let gr_id = wid(SURFACE, RackPanelKey::MasterLimiter, "gr", ());
     // OFF の見せ方 (溝と塗りを薄く) は共有部品が持つ (Rack の行・Par と同じ見え方)。
-    draw_gr_segments(app, ui, gr_id, bar, app.cur.transport.master_limiter_gr, on, LIMITER_GR_SEGMENTS);
+    draw_gr_segments(app, ui, gr_id, bar, app.cur.transport.live.master_limiter_gr, on, LIMITER_GR_SEGMENTS);
 
     // ---- ノブ 1 個 + 常時表示の数値欄 ----
     // この行はノブが 1 個で右側が空くので、hover を待たずに値をノブの横へ常に出す

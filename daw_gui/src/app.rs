@@ -21,6 +21,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use common::protocol::ProjectKey;
 
+use crate::state::live_readouts;
 use crate::state::{ProjectState, Tabs};
 use crate::dispatcher::{BackgroundDispatcher, JobDispatcher};
 
@@ -185,6 +186,7 @@ impl AppData {
                     .map(|[x, y, w, h]| daw_ui_renderer::Rect { x, y, w, h }),
                 // r.md #48: 設定 window の開閉/位置/サイズ。
                 settings_open: app_config.settings_open,
+                editors_in_main: app_config.editors_in_main,
                 settings_rect: app_config
                     .settings_rect
                     .map(|[x, y, w, h]| daw_ui_renderer::Rect { x, y, w, h }),
@@ -195,13 +197,8 @@ impl AppData {
                 loudness_report_rect: app_config
                     .loudness_report_rect
                     .map(|[x, y, w, h]| daw_ui_renderer::Rect { x, y, w, h }),
-                // r.md #50: マスターパネルの開閉 / 幅 / セクション配分 / メーター設定。
-                master_panel_open: app_config.master_panel_open,
-                master_panel_w: app_config.master_panel_w,
-                master_panel_sections: app_config.master_panel_sections,
-                // r.md #158: トラックインスペクタの表示 / 幅 (load 側でクランプ済)。
-                inspector_open: app_config.inspector_open,
-                inspector_w: app_config.inspector_w,
+                side: app_config.side_panels(),
+                side_base: None,
                 meter_settings: app_config.meter,
                 // r.md #75: VOICEVOX 合成の塊の長さ (秒)。load 側でクランプ済。
                 voicevox_chunk_secs: app_config.voicevox_chunk_secs,
@@ -236,6 +233,7 @@ impl AppData {
                 placement_edit: false,
                 track_preset_dialog: None,
                 capturing_screen: false,
+                screen_size: (0.0, 0.0),
                 export_size_view: false,
                 undo_history_follow_pos: 0,
                 plugin_picker_entries,
@@ -265,6 +263,8 @@ impl AppData {
                 save_as_dialog_open: false,
                 main_window: None,
                 main_window_foreign_handle: None,
+                editor_panels: Default::default(),
+                editor_input: Default::default(),
                 pending_os_file_drag: Vec::new(),
             },
             // r.md #49: 起動直後は「アクティブ」から始める。winit は起動時の
@@ -580,7 +580,7 @@ impl AppData {
             AppEvent::SetSettingsCategory(category) => self.set_settings_category(category),
             // r.md #50: 画面右端のマスターパネルの開閉 (View メニュー / M / Ctrl+Alt+M)。
             AppEvent::ToggleMasterPanel => {
-                self.ui_prefs.master_panel_open = !self.ui_prefs.master_panel_open;
+                self.ui_prefs.side.master_panel_open = !self.ui_prefs.side.master_panel_open;
                 self.sync_meter_control();
                 self.persist_app_config();
             }
@@ -590,9 +590,9 @@ impl AppData {
             AppEvent::SetMasterPanelWidth { w, commit } => {
                 use crate::handler::master_panel::{MASTER_PANEL_MAX_W, MASTER_PANEL_MIN_W};
                 let next = w.clamp(MASTER_PANEL_MIN_W, MASTER_PANEL_MAX_W);
-                let changed = (next - self.ui_prefs.master_panel_w).abs() >= 0.5;
+                let changed = (next - self.ui_prefs.side.master_panel_w).abs() >= 0.5;
                 if changed {
-                    self.ui_prefs.master_panel_w = next;
+                    self.ui_prefs.side.master_panel_w = next;
                 }
                 if commit {
                     self.persist_app_config();
@@ -611,10 +611,10 @@ impl AppData {
                 ];
                 let changed = !next
                     .iter()
-                    .zip(self.ui_prefs.master_panel_sections.iter())
+                    .zip(self.ui_prefs.side.master_panel_sections.iter())
                     .all(|(a, b)| (a - b).abs() < 1e-4);
                 if changed {
-                    self.ui_prefs.master_panel_sections = next;
+                    self.ui_prefs.side.master_panel_sections = next;
                 }
                 if commit {
                     self.persist_app_config();
@@ -651,25 +651,25 @@ impl AppData {
             // ここには届かない。 match 網羅のための no-op。
             AppEvent::RaiseMainWindow { .. } => {}
             // runner が拾う (`RunnerScript::run_steps`)。ここへは来ない。
-            AppEvent::ScriptStep => {}
+            AppEvent::ScriptStep | AppEvent::EditorFrame => {}
             AppEvent::GroupSelectedTracks { track_ids } => {
                 self.action_group_selected_tracks(&track_ids);
             }
             AppEvent::ToggleGroupCollapsed { track_id } => {
                 // r.md #74: arrangement / mixer 両方の group disclosure が
                 // ここに合流する (`collapsed_groups` が 2 ビュー共通の SSoT)。
-                if !self.cur.view.collapsed_groups.insert(track_id) {
-                    self.cur.view.collapsed_groups.remove(&track_id);
+                if !self.cur.view.look.collapsed_groups.insert(track_id) {
+                    self.cur.view.look.collapsed_groups.remove(&track_id);
                 }
             }
             AppEvent::ToggleTrackAutomationCollapsed { track_id } => {
                 // gui_01 #034 (Phase 63n-10): master row の expansion は
                 // 通常 track の set とは別 SSoT。
                 if track_id == common::model::MASTER_TRACK_ID {
-                    self.cur.view.master_row_automation_expanded =
-                        !self.cur.view.master_row_automation_expanded;
-                } else if !self.cur.view.expanded_automation_tracks.insert(track_id) {
-                    self.cur.view.expanded_automation_tracks.remove(&track_id);
+                    self.cur.view.look.master_row_automation_expanded =
+                        !self.cur.view.look.master_row_automation_expanded;
+                } else if !self.cur.view.look.expanded_automation_tracks.insert(track_id) {
+                    self.cur.view.look.expanded_automation_tracks.remove(&track_id);
                 }
             }
             AppEvent::SetLaneEnabled {
@@ -699,7 +699,7 @@ impl AppData {
                 prev_px: _,
                 next_px,
             } => {
-                self.cur.view.track_row_overrides.insert(track_id, next_px);
+                self.cur.view.look.track_row_overrides.insert(track_id, next_px);
             }
             AppEvent::AddAutomationPoint {
                 track_id,
@@ -1114,13 +1114,13 @@ impl AppData {
                 self.finish_rescan();
             }
             AppEvent::SetArrangeScroll(scroll) => {
-                self.cur.view.arrange_scroll_beat = scroll.max(0.0);
+                self.cur.view.look.arrange_scroll_beat = scroll.max(0.0);
                 // 再生中の手動横スクロールは追従を解除する (ユーザー選択の挙動)。
                 self.cancel_follow_on_manual_view_change();
             }
             // ドラッグの端オートスクロールは view を動かすだけ (追従は解除しない)。
             AppEvent::AutoScrollArrange(scroll) => {
-                self.cur.view.arrange_scroll_beat = scroll.max(0.0);
+                self.cur.view.look.arrange_scroll_beat = scroll.max(0.0);
             }
             AppEvent::CycleArrangeFollow => self.cycle_arrange_follow(),
             AppEvent::SetArrangeTrackRowH(h) => {
@@ -1128,16 +1128,14 @@ impl AppData {
                 // 表示できるようにする)。 viewport 高はここでは未知なので大きめに取り、
                 // 実描画時は lanes 高さと min を取って絶対に visible 数 0 にならない構造で
                 // 描画側 (`view_build` の `tracks_visible`) が吸収する。
-                self.cur.view.arrange_track_row_h =
-                    h.clamp(MIN_ARRANGE_ROW_H, MAX_ARRANGE_ROW_H);
+                self.cur.view.look.arrange_track_row_h = clamp_arrange_row_h(h);
             }
             AppEvent::SetArrangeHeaderW(w) => {
-                // track 名が読める下限と lanes を潰さない上限で clamp。 widget は
-                // 毎フレーム `view.header_w` としてこの値を読むので即反映される。
-                self.cur.view.arrange_header_w = w.clamp(80.0, 480.0);
+                // widget は毎フレーム `view.header_w` としてこの値を読むので即反映される。
+                self.cur.view.look.arrange_header_w = clamp_arrange_header_w(w);
             }
             AppEvent::SetArrangeZoom(zoom) => {
-                self.cur.view.arrange_zoom_x = self.clamp_arrange_zoom(zoom);
+                self.cur.view.look.arrange_zoom_x = self.clamp_arrange_zoom(zoom);
                 // 再生中の手動ズームは追従を解除する (ユーザー選択の挙動)。
                 self.cancel_follow_on_manual_view_change();
             }
@@ -1154,12 +1152,12 @@ impl AppData {
             AppEvent::SetPianoRollZoomX(zoom) => {
                 self.cancel_follow_on_manual_view_change();
                 if let Some(v) = self.piano_roll_view_entry() {
-                    v.zoom_x = zoom.clamp(8.0, 400.0);
+                    v.zoom_x = crate::app_types::clamp_piano_roll_zoom_x(zoom);
                 }
             }
             AppEvent::SetPianoRollZoomY(zoom) => {
                 if let Some(v) = self.piano_roll_view_entry() {
-                    v.zoom_y = zoom.clamp(6.0, 40.0);
+                    v.zoom_y = crate::app_types::clamp_piano_roll_zoom_y(zoom);
                 }
             }
             AppEvent::SetLoopRange { start, end } => {
@@ -1233,7 +1231,7 @@ impl AppData {
             // r.md #50: マスターメーターの表示状態は解析器が丸ごと作るので、
             // ここは差し替えるだけ (GUI 側で弾道を二重に掛けない)。
             AppEvent::MasterMeterTick(snapshot) => {
-                self.cur.transport.master_meter = *snapshot;
+                self.cur.transport.live.master_meter = *snapshot;
             }
             AppEvent::SetTrackVolume { track, amp } => {
                 self.set_track_volume(track, amp);
@@ -1257,19 +1255,20 @@ impl AppData {
                 self.toggle_strip_section(section);
             }
             AppEvent::ToggleSendsBand => {
-                self.cur.view.sends_band_open = !self.cur.view.sends_band_open;
+                self.cur.view.look.sends_band_open = !self.cur.view.look.sends_band_open;
             }
             // メーター / 走行状態 / 変調値面はアクティブなタブの slot だけ読む。届いた
             // 時点で切り替わっていたら (1 tick の窓) 捨てる — 別タブの値を混ぜない。
-            AppEvent::TrackPeaksTick { project, tracks, native_gr, master_limiter_gr_db } => {
+            AppEvent::TrackPeaksTick { project, tracks, native_gr, master_limiter_gr_db: limiter_gr_db, elapsed } => {
                 if project == self.cur.key {
-                    self.on_track_peaks_tick(tracks.as_deref(), native_gr.as_deref(), master_limiter_gr_db);
+                    let levels = live_readouts::Levels { tracks: tracks.as_deref(), native_gr: native_gr.as_deref(), limiter_gr_db };
+                    self.cur.transport.live.update_levels(self.cur.song_doc.song(), levels, elapsed);
                 }
             }
             AppEvent::DeviceSpectrumTick { project, spectra, visual_digest } => {
                 if project == self.cur.key {
-                    self.cur.transport.device_spectra = spectra.into_iter().collect();
-                    self.cur.transport.device_spectra_digest = visual_digest;
+                    self.cur.transport.live.device_spectra = spectra.into_iter().collect();
+                    self.cur.transport.live.device_spectra_digest = visual_digest;
                 }
             }
             AppEvent::LauncherRowsTick { project, rows } => {
@@ -1316,12 +1315,12 @@ impl AppData {
                 // values (already attack/release-smoothed by the engine — no
                 // extra GUI smoothing). Zero-copy: move the polled plane in。
                 if project == self.cur.key {
-                    self.cur.transport.mod_plane = plane;
+                    self.cur.transport.live.mod_plane = plane;
                 }
             }
             AppEvent::TrackVoicesTick { project, voices } => {
                 if project == self.cur.key {
-                    self.cur.transport.track_voices = voices;
+                    self.cur.transport.live.track_voices = voices;
                 }
             }
             AppEvent::AddSendToNewTrack { src_track_id } => {
@@ -1469,6 +1468,7 @@ impl AppData {
             AppEvent::VideoView(ev) => self.handle_video_view_event(ev),
             AppEvent::TrackPreset(ev) => self.handle_track_preset_event(ev),
             AppEvent::Lyrics(ev) => self.handle_lyric_event(ev),
+            AppEvent::Camera(ev) => self.handle_camera_event(ev),
             AppEvent::OpenExportMp4Dialog => self.open_export_range_picker(ExportRangeKind::Mp4),
             AppEvent::FileDialogResult { kind, paths } => {
                 self.handle_file_dialog_result(kind, paths);
@@ -1511,12 +1511,14 @@ impl AppData {
             AppEvent::ExportFinished { result, .. } => {
                 self.cur.transport.export_stage = None;
                 self.cur.transport.export_cancel = None;
+                self.cur.transport.export_editors.clear();
                 // 自動レンダリングした音声 temp 一式 (WAV + sidecar) を削除。
                 self.remove_export_temp_wav();
+                let note = self.cur.transport.export_note.take().unwrap_or_default();
                 match result {
                     Ok(path) => {
                         self.ui_ephemeral.status_message =
-                            format!("動画の書き出しが完了: {}", path.display());
+                            format!("動画の書き出しが完了: {}{note}", path.display());
                     }
                     Err(e) if e == "export cancelled" => {
                         self.ui_ephemeral.status_message =
@@ -1914,7 +1916,7 @@ impl AppData {
                 self.cur.recording.snap_live_input = !self.cur.recording.snap_live_input;
             }
             AppEvent::ToggleFoldToScale => {
-                self.cur.view.piano_roll_fold = !self.cur.view.piano_roll_fold;
+                self.cur.view.look.piano_roll_fold = !self.cur.view.look.piano_roll_fold;
             }
         }
     }

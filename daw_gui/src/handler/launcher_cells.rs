@@ -321,7 +321,7 @@ impl AppData {
         // 選ぶたびに飛ばさない。
         if let [LauncherCellKey::Track(k)] = self.cur.selection.selected_launcher_cells.as_slice()
             && self.is_midi_clip(*k)
-            && !self.cur.view.piano_roll_views.contains_key(k)
+            && !self.cur.view.look.piano_roll_views.contains_key(k)
         {
             self.fit_piano_roll_to_clip();
         }

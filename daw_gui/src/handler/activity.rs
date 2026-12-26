@@ -121,17 +121,17 @@ impl AppData {
         // 丸めて得をする場面が無く、拍の刻みで丸めるとサンプル単位まで拡大したときに数百 px の
         // 動きを見落とす。
         mix(self.cur.transport.playhead_beat.map_or(u64::MAX, |b| b.to_bits()));
-        mix(self.cur.view.arrange_scroll_beat.to_bits());
+        mix(self.cur.view.look.arrange_scroll_beat.to_bits());
         // r.md #50: マスターパネルの全メーター (ピーク / VU / ラウドネス /
         // スペクトラム / オシロ / ゴニオ) は解析器が 1 つのダイジェストに畳んで
         // よこす。解析器側で表示解像度に量子化してあるので、無音になれば必ず
         // 収束する = ここで再描画が止まる。
-        mix(self.cur.transport.master_meter.visual_digest);
+        mix(self.cur.transport.live.master_meter.visual_digest);
         // r.md #129: EQ Par のスペクトラムも同じ作法 (ポーラが表示解像度で量子化したダイジェスト)。
-        mix(self.cur.transport.device_spectra_digest);
+        mix(self.cur.transport.live.device_spectra_digest);
         // トラックメーターは linear なので dB 経由で正規化してから量子化する
         // (そのまま量子化すると指数減衰が 0 に収束せず永久に描き続ける)。
-        for (l, r) in &self.cur.transport.track_peak_display {
+        for (l, r) in &self.cur.transport.live.track_peak_display {
             mix(quantize(meter_norm(*l), METER_STEPS));
             mix(quantize(meter_norm(*r), METER_STEPS));
         }
@@ -139,20 +139,20 @@ impl AppData {
         // コンプだけが動いている間に再描画が止まり、メーターが凍る)。0 に収束するよう表示レンジで
         // 正規化してから量子化する。
         let gr_norm = |gr: f32| quantize((gr / common::model::GR_METER_RANGE_DB).clamp(0.0, 1.0), METER_STEPS);
-        for (id, gr) in self.cur.transport.native_gr.iter() {
+        for (id, gr) in self.cur.transport.live.native_gr.iter() {
             mix(id);
             mix(gr_norm(gr));
         }
-        mix(gr_norm(self.cur.transport.master_limiter_gr));
+        mix(gr_norm(self.cur.transport.live.master_limiter_gr));
         // r.md #117: 鳴っているボイス (変調ラックの per-voice カーソル)。 停止中でも
         // プレビュー note で増減するので、 起点をそのまま混ぜる (収束する値)。
-        for (track, v) in &self.cur.transport.track_voices {
+        for (track, v) in &self.cur.transport.live.track_voices {
             mix(*track as u64);
             mix(v.on_beat.to_bits());
             mix(v.off_secs.map_or(0, f64::to_bits));
         }
         // 変調スカラーは画像 / グループ / 映像効果の見た目を直接動かすので細かく見る。
-        for v in self.cur.transport.mod_plane.values() {
+        for v in self.cur.transport.live.mod_plane.values() {
             mix(quantize(*v, 4096.0));
         }
         // リソースモニターの表示粒度 = 整数パーセント。
@@ -195,7 +195,7 @@ impl AppData {
         }
         // Global Sampler / MIDI Capture タブ: 見えているときだけ時間軸の進みを混ぜる。
         // 閉じていれば `Sampler(Tick)` は画面を変えないので描き直さない。
-        let panels = self.cur.view.panels;
+        let panels = self.cur.view.look.panels;
         match panels.editor_open.then_some(panels.editor_tab) {
             Some(common::model::EditorTab::Sampler) => {
                 // 波形は 1 バケツ (`BUCKET_FRAMES`) 単位でしか変わらない。

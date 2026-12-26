@@ -120,6 +120,7 @@ impl AppData {
         // r.md #51 で再生も録音もこの 1 箇所を通るようになったので、
         // 録音開始のためにもう 1 箇所リセットを置く必要は無い。
         self.reset_master_loudness();
+        self.resume_camera();
         // `is_playing` はここでは書かない。engine が走り出したことを `on_tick` が
         // 観測して立てる (r.md #51 — 状態の所有者は engine)。
         PlayOutcome::Started
@@ -177,6 +178,7 @@ impl AppData {
         // (再生中の playhead poll は playhead_beat を直接書くのでここを通らず、
         // flag に触れない = 再生中もトグルが壊れない。)
         self.cur.peph.home_toggle_at_first = false;
+        self.resume_camera();
         self.cur.transport.playhead_beat = Some(beat);
         self.cur.transport.home_beat = Some(beat);
         // ensure-synced: 換算は song のテンポカーブを使う。 直前の BPM 編集が
@@ -258,12 +260,14 @@ impl AppData {
     /// 再生追従と同じ「左端拍」なので、 再生中に follow が ON なら次 tick が上書き
     /// する (= 新しい playhead を追い続ける、 意図どおり)。
     fn reveal_beat_in_arrange(&mut self, beat: f64, at_start: bool) {
+        if self.camera_drives_screen() {
+            return; // 移動先のショットの画面になる。
+        }
         // 端に貼り付けず少し余白を残す (px で取る。拍で取るとサンプル単位まで拡大したとき画面外へ出る)。
         const MARGIN_PX: f32 = 24.0;
         let beat = beat.max(0.0);
-        let zoom = self.cur.view.arrange_zoom_x.max(f32::MIN_POSITIVE);
-        let lanes_w = self.cur.peph.last_arrange_lanes_size.0;
-        let visible = f64::from(lanes_w / zoom); // lanes_w 0 → 0
+        let zoom = self.cur.view.look.arrange_zoom_x.max(f32::MIN_POSITIVE);
+        let visible = self.arrange_visible_beats();
         let margin = f64::from(MARGIN_PX / zoom);
         let scroll = if at_start || visible <= 0.0 {
             beat - margin
@@ -271,7 +275,7 @@ impl AppData {
             // End: 目標を右端の少し内側に置き、 手前の content を見せる。
             beat - visible + margin
         };
-        self.cur.view.arrange_scroll_beat = scroll.max(0.0);
+        self.cur.view.look.arrange_scroll_beat = scroll.max(0.0);
     }
 
     /// A7: `SetSlotPlugin` を送る `device_id` を応答待ち (`pending_plugin_loads`) に積む。停止中に押した再生は、

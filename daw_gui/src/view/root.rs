@@ -60,8 +60,8 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     // 揃えること — ずれると、見えている窓と click を受ける窓が食い違う。
     let floating_ok = !app.loudness_in_progress();
     if floating_ok {
-        // 内蔵シンセの画面 (他の窓より下)。
-        crate::view::fm4::window::reserve(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
+        // 内蔵シンセの画面とプラグインのエディタ (他の窓より下)。
+        crate::view::device_windows::reserve(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
         // resource monitor (r.md #3) の詳細パネル。
         resource_monitor::reserve(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
         undo_history::reserve(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
@@ -190,7 +190,13 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     // `undo_history::reserve`。
     // r.md #54: 走査中は描かない (reserve と対) — 暗転の下に操作可能な窓を残さない。
     if !app.loudness_in_progress() {
-        crate::view::fm4::window::draw(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
+        crate::view::device_windows::draw(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
+    } else {
+        crate::view::device_windows::release_input(app, ui);
+    }
+    // 作業用の窓。画面ごとの書き出しには映さない (`docs/plan_daw_screen_mv.md` §5.3)。
+    let tool_windows = !app.ui_ephemeral.capturing_screen;
+    if tool_windows && !app.loudness_in_progress() {
         resource_monitor::draw(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
         undo_history::draw(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
 
@@ -201,7 +207,14 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     }
 
     // ラウドネスレポート window (r.md #54): 同上。走査中はここで暗転も描く。
-    loudness_report::draw(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
+    if tool_windows {
+        loudness_report::draw(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
+    }
+
+    // 書き出す絵に、modal や知らせは映さない (画面の段で終了しようとしたときの確認は、窓の側が出す)。
+    if app.ui_ephemeral.capturing_screen {
+        return;
+    }
 
     // Modal: plugin picker。draw 関数内で modal の open/close を app.ui_ephemeral.is_plugin_picker_open
     // と同期させる (常時呼び、内部で is_modal_open / open_modal を管理)。
@@ -238,9 +251,7 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     crate::view::chord_extract_modal::draw(app, ui, screen);
 
     // Overlay: WAV / Video export 中の進捗 + Cancel。app.cur.transport.export_stage を監視。
-    if !app.ui_ephemeral.capturing_screen {
-        export_overlay::draw(app, ui, screen);
-    }
+    export_overlay::draw(app, ui, screen);
 
     // Overlay: F1 ショートカット / マウス操作一覧。app.ui_prefs.is_help_open と
     // 同期。最前面に出すため他の modal / overlay より後に描く。
@@ -329,7 +340,7 @@ fn dispatch_rename_key(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_active: bo
         return;
     };
     let surface = if mixer_active || !arrangement { RenameSurface::Mixer } else { RenameSurface::Header };
-    if surface == RenameSurface::Mixer && !app.cur.view.panels.mixer_open {
+    if surface == RenameSurface::Mixer && !app.cur.view.look.panels.mixer_open {
         return;
     }
     let target = RenameTarget::Track(track_id);
@@ -395,7 +406,7 @@ fn dispatch_range_nudge(app: &AppData, ui: &mut Ui<'_, AppData>, surface: Option
     }
     // グリッド 1 つ分 (スナップ OFF なら 1 拍)。 Alt 版は微小量。
     let snap = crate::view::snap::arrange_snap_config(app);
-    let grid = snap.beat_unit(app.cur.view.arrange_zoom_x).unwrap_or(1.0);
+    let grid = snap.beat_unit(app.cur.view.look.arrange_zoom_x).unwrap_or(1.0);
     const FINE: f64 = 1.0 / 64.0;
     let takes: [(&'static str, f64, bool); 6] = [
         ("daw.nudge_note_left", -grid, false),
@@ -510,7 +521,7 @@ fn play_from_cursor_event(app: &AppData, alt: bool, is_pianoroll_active: bool) -
         let beat = snap::arrange_snap_config(app).snap_beat(
             raw,
             alt,
-            app.cur.view.arrange_zoom_x.max(1.0),
+            app.cur.view.look.arrange_zoom_x.max(1.0),
         );
         return Some(AppEvent::PlayFromCursor { beat });
     }
@@ -574,6 +585,18 @@ fn video_view_shortcuts(ui: &mut Ui<'_, AppData>) {
     on_shortcut(ui, "daw.toggle_export_size_view", AppEvent::VideoView(V::ToggleExportSizeView));
 }
 
+/// カメラのレーン。F9 / F10 はプラグインのエディタの窓からも届く別名。
+fn camera_shortcuts(ui: &mut Ui<'_, AppData>) {
+    use crate::event_camera::CameraEvent as C;
+    for name in ["daw.put_shot", "daw.put_shot_global"] {
+        on_shortcut(ui, name, AppEvent::Camera(C::PutShot { beat: None }));
+    }
+    for name in ["daw.toggle_camera", "daw.toggle_camera_global"] {
+        on_shortcut(ui, name, AppEvent::Camera(C::ToggleCamera));
+    }
+    on_shortcut(ui, "daw.toggle_camera_lane", AppEvent::Camera(C::ToggleLane));
+}
+
 /// `name` の shortcut が押されたら `event` を発火する (`dispatch_shortcuts` で最も多い形)。
 fn on_shortcut(ui: &mut Ui<'_, AppData>, name: &'static str, event: AppEvent) {
     if ui.take_shortcut(name) {
@@ -620,7 +643,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     // `is_pianoroll_active`: マウスがエディタの段の上 + クリップのタブを見せているか。
     let pointer = ui.pointer().pos;
     let pointer_in = |r: Rect| pointer.is_some_and(|(px, py)| r.contains(px, py));
-    let clip_editor_hovered = app.cur.view.panels.clip_editor_shown() && pointer_in(editor_rect);
+    let clip_editor_hovered = app.cur.view.look.panels.clip_editor_shown() && pointer_in(editor_rect);
     // クリップのタブが Automation Editor なら Piano Roll の文脈ではない (ノートに効くキーを渡さない)。
     // スナップ / グリッドのキーはアレンジ側へ落ちる (この面はアレンジのスナップを使う)。
     let automation_editor_active = clip_editor_hovered.then(|| app.automation_editor_target()).flatten();
@@ -658,7 +681,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     // 点の `Adaptive` の段は、ポインタが Automation Editor の上ならエディタの px/拍 (右クリックの「格子に揃える」と同じ)。
     let point_zoom_x = automation_editor_active
         .and(app.cur.peph.automation_editor_px_per_beat)
-        .unwrap_or(app.cur.view.arrange_zoom_x);
+        .unwrap_or(app.cur.view.look.arrange_zoom_x);
     if ui.take_shortcut("daw.quantize")
         && let Some(ev) = app.quantize_selection_event(surface, point_zoom_x)
     {
@@ -1111,6 +1134,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     // ----- Help -----
     on_shortcut(ui, "daw.toggle_help", AppEvent::ToggleHelp);
     video_view_shortcuts(ui);
+    camera_shortcuts(ui);
     // Phase 2 PR-D 段階 1: Audio Editor 開いているとき Ctrl+D で
     // 選択中 event を Duplicate。 audio_editor_clip is None のときは
     // 消費しない (= 既存 D / Alt+D の clip duplicate と紛らわしくない
@@ -1169,7 +1193,7 @@ fn dispatch_escape_key(app: &AppData, ui: &mut Ui<'_, AppData>) {
     // 一致させる (`app.cur.peph.piano_roll_lyric_editing` 単独だと stale-true で誤委譲しうる)。
     // クリップのタブが見えていないエディタは閉じない (見えないものを閉じて Esc を食うと、
     // 仮想鍵盤や選択解除が 1 回遅れる)。
-    let tab1_shown = app.cur.view.panels.clip_editor_shown();
+    let tab1_shown = app.cur.view.look.panels.clip_editor_shown();
     let pianoroll_lyric_editing = tab1_shown
         && app.cur.peph.audio_editor_clip.is_none()
         && app.automation_editor_target().is_none()
@@ -1241,7 +1265,7 @@ fn dispatch_escape_key(app: &AppData, ui: &mut Ui<'_, AppData>) {
                 app.handle_event(AppEvent::ToggleSettings)
             }));
         } else if let Some(w) = app.shown_device_windows().next_back() {
-            // 内蔵シンセの画面は一番上の 1 枚ずつ閉じる (同順)。
+            // 内蔵シンセの画面とエディタは一番上の 1 枚ずつ閉じる (同順)。
             ui.push_edit(Edit::mutate(move |app: &mut AppData| app.toggle_device_window(w.device_id)));
         } else if app.cur.selection.time.is_some()
             || !app.cur.selection.selected_launcher_cells.is_empty()
@@ -1418,27 +1442,27 @@ mod tests {
         let alt = Modifiers { alt: true, ..Modifiers::default() };
         let ctrl_alt = Modifiers { ctrl: true, alt: true, ..Modifiers::default() };
         let mut app = build_app();
-        app.cur.view.panels = common::model::PanelLayout { mixer_open: false, editor_open: false, ..Default::default() };
-        let open = |app: &AppData| (app.cur.view.panels.mixer_open, app.cur.view.panels.editor_open);
+        app.cur.view.look.panels = common::model::PanelLayout { mixer_open: false, editor_open: false, ..Default::default() };
+        let open = |app: &AppData| (app.cur.view.look.panels.mixer_open, app.cur.view.look.panels.editor_open);
         dispatch_char_key_with(&mut app, 'b', ctrl_alt);
-        assert!(!app.cur.view.panels.arrangement_collapsed, "下の段が無ければ畳めない");
+        assert!(!app.cur.view.look.panels.arrangement_collapsed, "下の段が無ければ畳めない");
         dispatch_char_key(&mut app, 'b');
         assert_eq!(open(&app), (true, false), "B で Mixer が開く");
         dispatch_char_key_with(&mut app, 'b', alt);
         assert_eq!(open(&app), (true, true), "Alt+B でエディタも開く (Mixer は閉じない)");
         dispatch_char_key_with(&mut app, 'b', ctrl_alt);
-        assert!(app.cur.view.panels.arrangement_hidden(), "Ctrl+Alt+B でアレンジを畳む");
+        assert!(app.cur.view.look.panels.arrangement_hidden(), "Ctrl+Alt+B でアレンジを畳む");
         dispatch_char_key_with(&mut app, 'b', ctrl_alt);
-        assert!(!app.cur.view.panels.arrangement_hidden(), "もう一度 Ctrl+Alt+B で戻す");
+        assert!(!app.cur.view.look.panels.arrangement_hidden(), "もう一度 Ctrl+Alt+B で戻す");
         dispatch_char_key(&mut app, 'b');
         assert_eq!(open(&app), (false, true), "B で Mixer だけ閉じる");
         // 畳んだまま下の段を全部閉じると「畳む」をやめる (次にクリップを開いたときにアレンジが消えない)。
         dispatch_char_key_with(&mut app, 'b', ctrl_alt);
-        assert!(app.cur.view.panels.arrangement_hidden());
+        assert!(app.cur.view.look.panels.arrangement_hidden());
         dispatch_char_key_with(&mut app, 'b', alt);
-        assert!(!app.cur.view.panels.arrangement_collapsed, "下の段が無くなったら畳む指定も外れる");
+        assert!(!app.cur.view.look.panels.arrangement_collapsed, "下の段が無くなったら畳む指定も外れる");
         app.handle_event(AppEvent::SelectEditorTab(common::model::EditorTab::Clip));
-        assert!(!app.cur.view.panels.arrangement_hidden(), "クリップを開いてもアレンジは見えたまま");
+        assert!(!app.cur.view.look.panels.arrangement_hidden(), "クリップを開いてもアレンジは見えたまま");
     }
 
     /// note を 1 つ持つ MIDI クリップを 1 本置き、その note を選択した状態にする。
@@ -1815,7 +1839,7 @@ mod tests {
         let track = app.cur.song_doc.song().tracks[0].id;
         app.cur.selection.selected_track_ids = vec![track];
         app.handle_event(AppEvent::ToggleArrangementCollapsed);
-        assert!(app.cur.view.panels.arrangement_hidden(), "前提: Mixer が開いていて畳める");
+        assert!(app.cur.view.look.panels.arrangement_hidden(), "前提: Mixer が開いていて畳める");
         let mut host: UiHost<AppData> = UiHost::no_redraw();
         *host.shortcut_map_mut() = crate::view::shortcuts::daw_shortcut_map();
         let mut scene = Scene::new();

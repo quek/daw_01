@@ -55,8 +55,7 @@ impl DoubleClickTracker {
         })
     }
 
-    pub(crate) fn update(&mut self, pointer: &PointerFrame) -> DoubleClicks {
-        let now = Instant::now();
+    pub(crate) fn update(&mut self, pointer: &PointerFrame, now: Instant) -> DoubleClicks {
         // press を先に評価する: 1 フレームに press と release が両方入った単発の click で、
         // release が更新した `last_click` を相手に成立させないため。
         let press = pointer

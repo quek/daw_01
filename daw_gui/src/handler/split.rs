@@ -249,7 +249,7 @@ impl AppData {
             SplitAt::Grid => None,
         };
         let unit = crate::view::snap::arrange_snap_config(self)
-            .grid_unit(self.cur.view.arrange_zoom_x.max(1.0));
+            .grid_unit(self.cur.view.look.arrange_zoom_x.max(1.0));
         match (at, cut, unit) {
             (SplitAt::Cursor { .. }, Some(p), _) => {
                 Some(Box::new(move |s, e| common::model::split_boundaries(s, e, [p], 0.0)))

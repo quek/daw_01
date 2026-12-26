@@ -56,13 +56,13 @@ impl AppData {
 
     /// 追従方式を直接設定する (トランスポートのドロップダウン)。
     pub(crate) fn set_arrange_follow(&mut self, mode: FollowMode) {
-        self.cur.view.arrange_follow = mode;
+        self.cur.view.look.arrange_follow = mode;
         self.ui_ephemeral.status_message = Self::follow_mode_label(mode).into();
     }
 
     /// `Alt+F`: 追従方式を `Off → Scroll → Page → Off` と循環する。
     pub(crate) fn cycle_arrange_follow(&mut self) {
-        let next = match self.cur.view.arrange_follow {
+        let next = match self.cur.view.look.arrange_follow {
             FollowMode::Off => FollowMode::Scroll,
             FollowMode::Scroll => FollowMode::Page,
             FollowMode::Page => FollowMode::Off,
@@ -76,29 +76,33 @@ impl AppData {
     /// これで「停止中にスクロール → 再生で追従再開」 が成立する)。
     pub(crate) fn cancel_follow_on_manual_view_change(&mut self) {
         if self.cur.transport.is_playing {
-            self.cur.view.arrange_follow = FollowMode::Off;
+            self.cur.view.look.arrange_follow = FollowMode::Off;
         }
     }
 
     /// tick ごとの追従。playhead を反映した直後に呼ぶ。ドラッグ中の面は一時停止する
     /// (端オートスクロールと綱引きにならないため。離せばそのまま追従が続く)。
     pub(crate) fn follow_playhead(&mut self) {
-        let mode = self.cur.view.arrange_follow;
-        if !self.cur.transport.is_playing || mode == FollowMode::Off {
+        let mode = self.cur.view.look.arrange_follow;
+        if !self.cur.transport.is_playing || mode == FollowMode::Off || self.camera_drives_screen() {
             return;
         }
         if !self.cur.peph.arrange_drag_active
             && let Some(ph) = self.cur.transport.playhead_beat
         {
-            // 可視幅は前フレームの描画値 (`last_arrange_lanes_size.0`)。
-            let visible = f64::from(self.cur.peph.last_arrange_lanes_size.0 / self.cur.view.arrange_zoom_x.max(1.0));
+            let visible = self.arrange_visible_beats();
             if let Some(new_scroll) =
-                Self::follow_scroll_beat(mode, ph, self.cur.view.arrange_scroll_beat, visible)
+                Self::follow_scroll_beat(mode, ph, self.cur.view.look.arrange_scroll_beat, visible)
             {
-                self.cur.view.arrange_scroll_beat = new_scroll;
+                self.cur.view.look.arrange_scroll_beat = new_scroll;
             }
         }
-        if self.cur.view.panels.clip_editor_shown() && !self.cur.peph.clip_editor_drag_active {
+        self.follow_clip_editor_if_shown(mode);
+    }
+
+    /// クリップのエディタが見えていて、その中をドラッグしていなければ追従させる。
+    pub(crate) fn follow_clip_editor_if_shown(&mut self, mode: FollowMode) {
+        if self.cur.view.look.panels.clip_editor_shown() && !self.cur.peph.clip_editor_drag_active {
             self.follow_clip_editor(mode);
         }
     }
@@ -143,21 +147,15 @@ impl AppData {
     /// ピアノロールの `(playhead, 左端, 可視幅, 窓)`。拍はすべて `scroll_beat` の軸
     /// ([`AppData::pianoroll_scroll_origin`] からの拍)。窓は表示中のクリップ全部を覆う範囲。
     fn piano_roll_follow_frame(&self) -> Option<(f64, f64, f64, (f64, f64))> {
-        let target = self.pianoroll_target_clip()?;
+        let shown = self.shown_pianoroll_clips();
+        let target = self.pianoroll_target_in(&shown)?;
         let grid_w = self.cur.peph.last_pianoroll_grid_size.0;
         if grid_w <= 0.0 {
             return None; // まだ一度も描かれていない。
         }
         let pr = self.piano_roll_view_state();
-        let origin = self.pianoroll_scroll_origin();
-        let song = self.cur.song_doc.song();
-        let (lo, hi) = self
-            .shown_pianoroll_clips()
-            .iter()
-            .filter_map(|k| song.clip_by_key(*k))
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), c| {
-                (lo.min(c.start_beat), hi.max(c.start_beat + c.length_beats))
-            });
+        let origin = self.pianoroll_origin_in(&shown);
+        let (lo, hi) = self.pianoroll_window_in(&shown);
         Some((
             self.editor_playhead_beat(target)? - origin,
             f64::from(pr.scroll_beat),

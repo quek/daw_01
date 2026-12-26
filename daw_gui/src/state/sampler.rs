@@ -74,6 +74,7 @@ impl Overview {
     }
 }
 
+#[derive(Clone)]
 pub struct SamplerState {
     /// 現世代のリング (世代 + handle) の **唯一の置き場**。GUI スレッドと poller が
     /// 共有する。世代は `sampler_ring::sampler_shmem_id` の suffix、0 = 未 open。

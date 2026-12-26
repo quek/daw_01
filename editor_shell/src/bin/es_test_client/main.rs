@@ -4,11 +4,14 @@
 //! ```text
 //! es_test_client [--size WxH] [--color RRGGBB] [--title <s>] [--title-nul] [--title-long]
 //!                [--fixed] [--popup X,Y,W,H[,RRGGBB]]... [--menu] [--popup-after-ms N]
+//!                [--knob] [--animate]
 //!                [--unmap-popups-after-ms N] [--exit-after-ms N] [--xdnd-target | --xdnd-reject] [--child-of WM_CLASS]
+//!                [--ime X,Y]
 //! ```
 //! `--popup` は toplevel の左上からの位置に override-redirect の窓を出す (2 つ目以降は 1 つ前の popup の上に重なる
 //! 位置に置けば cascade になる)。`--unmap-popups-after-ms` は popup を作った順 (下から) に N ms おきに unmap する
 //! (上に子が載ったまま親を下ろす = popup の木の規則 1 の試験)。`--exit-after-ms` は N ms 後に自分で終わる。
+//! `--knob` は窓全体を無限ドラッグのつまみにする (`TURN <dx> <dy>`)。`--animate` は 20 ms ごとに色を変え続ける。
 //! `--menu` は popup を LSP Plugins のメニューと同じ形にする: override-redirect ではない managed 窓で、
 //! _NET_WM_WINDOW_TYPE = NORMAL, MENU, POPUP_MENU、WM_TRANSIENT_FOR = 1 つ前の窓 (最初は toplevel)、大きさ固定。
 
@@ -21,6 +24,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn main() {}
 
 #[cfg(target_os = "linux")]
+mod knob;
+#[cfg(target_os = "linux")]
 mod xdnd;
 
 #[cfg(target_os = "linux")]
@@ -31,7 +36,7 @@ mod linux {
     use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification};
     use x11rb::protocol::Event;
     use x11rb::protocol::xproto::{
-        AtomEnum, ConnectionExt, CreateWindowAux, EventMask, PropMode, Window, WindowClass,
+        AtomEnum, ChangeWindowAttributesAux, ConnectionExt, ConfigureWindowAux, CreateWindowAux, EventMask, PropMode, Window, WindowClass,
     };
     use x11rb::wrapper::ConnectionExt as _;
 
@@ -41,12 +46,16 @@ mod linux {
         title: Vec<u8>,
         fixed: bool,
         menu: bool,
+        knob: bool,
+        animate: bool,
         popups: Vec<(i16, i16, u16, u16, u32)>,
         popup_after_ms: u64,
         unmap_popups_after_ms: Option<u64>,
         exit_after_ms: Option<u64>,
         /// XDND の受け手 (Some(true) = 受ける、Some(false) = 拒む)。
         xdnd: Option<bool>,
+        /// クリックされるたびに、fcitx5 の変換の窓の役をここに出し直し、少し後の実際の位置を書く (窓の左上から)。
+        ime: Option<(i16, i16)>,
         /// この WM_CLASS の窓の子として出す (ホストの窓に埋め込まれたプラグインの画面の役)。
         child_of: Option<String>,
     }
@@ -58,12 +67,15 @@ mod linux {
             title: b"es_test_client".to_vec(),
             fixed: false,
             menu: false,
+            knob: false,
+            animate: false,
             popups: Vec::new(),
             popup_after_ms: 300,
             unmap_popups_after_ms: None,
             exit_after_ms: None,
             xdnd: None,
             child_of: None,
+            ime: None,
         };
         let mut it = std::env::args().skip(1);
         while let Some(k) = it.next() {
@@ -81,7 +93,14 @@ mod linux {
                 "--title-long" => a.title = vec![b'L'; 8192],
                 "--fixed" => a.fixed = true,
                 "--menu" => a.menu = true,
+                "--knob" => a.knob = true,
+                "--animate" => a.animate = true,
                 "--child-of" => a.child_of = it.next(),
+                "--ime" => {
+                    let v = it.next().unwrap_or_default();
+                    let (x, y) = v.split_once(',').expect("--ime X,Y");
+                    a.ime = Some((x.parse().unwrap(), y.parse().unwrap()));
+                }
                 "--xdnd-target" => a.xdnd = Some(true),
                 "--xdnd-reject" => a.xdnd = Some(false),
                 "--popup-after-ms" => {
@@ -131,6 +150,8 @@ mod linux {
         let win = conn.generate_id()?;
         let mask = EventMask::EXPOSURE
             | EventMask::BUTTON_PRESS
+            | EventMask::BUTTON_RELEASE
+            | EventMask::POINTER_MOTION
             | EventMask::KEY_PRESS
             | EventMask::STRUCTURE_NOTIFY;
         let aux = CreateWindowAux::new()
@@ -169,11 +190,29 @@ mod linux {
             .xdnd
             .map(|accept| crate::xdnd::Target::new(&conn, win, accept))
             .transpose()?;
+        let mut knob = args.knob.then(|| crate::knob::Knob::new(&conn, win)).transpose()?;
         conn.map_window(win)?;
         conn.flush()?;
         let mut mapped = false;
+        let mut ime = None;
+        let mut drawn = 0u32;
         loop {
-            let ev = conn.wait_for_event()?;
+            let ev = if args.animate {
+                match conn.poll_for_event()? {
+                    Some(ev) => ev,
+                    None => {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        drawn += 1;
+                        let color = ChangeWindowAttributesAux::new().background_pixel((drawn * 4) & 0xff);
+                        conn.change_window_attributes(win, &color)?;
+                        conn.clear_area(false, win, 0, 0, 0, 0)?;
+                        conn.flush()?;
+                        continue;
+                    }
+                }
+            } else {
+                conn.wait_for_event()?
+            };
             if let Some(t) = &mut xdnd
                 && t.handle(&conn, &ev)?
             {
@@ -188,9 +227,25 @@ mod linux {
                     }
                 }
                 Event::ButtonPress(e) => {
-                    say(format!("BUTTON {} {} {}", e.event, e.event_x, e.event_y))
+                    if let Some(k) = &mut knob {
+                        k.press(&conn, &e)?;
+                    }
+                    say(format!("BUTTON {} {} {}", e.event, e.event_x, e.event_y));
+                    if let Some(at) = args.ime {
+                        show_ime(&conn, screen.root, win, at, &mut ime)?;
+                    }
                 }
-                Event::KeyPress(e) => say(format!("KEY {} {}", e.event, e.detail)),
+                Event::ButtonRelease(_) => {
+                    if let Some(k) = &mut knob {
+                        k.release(&conn)?;
+                    }
+                }
+                Event::MotionNotify(e) => {
+                    if let Some(k) = &mut knob {
+                        k.motion(&conn, &e)?;
+                    }
+                }
+                Event::KeyPress(e) => say(format!("KEY {} {} {}", e.event, u16::from(e.state), e.detail)),
                 Event::ClientMessage(e)
                     if e.type_ == protocols && e.data.as_data32()[0] == delete =>
                 {
@@ -294,6 +349,37 @@ mod linux {
         std::thread::sleep(std::time::Duration::from_millis(ms));
         say("EXIT".into());
         Ok(false)
+    }
+
+    /// 変換の窓を `at` に出す。もう出ていれば、打ったときと同じく `at` へ動かし直す。
+    fn show_ime(
+        conn: &impl Connection,
+        root: Window,
+        win: Window,
+        at: (i16, i16),
+        ime: &mut Option<Window>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let origin = conn.translate_coordinates(win, root, 0, 0)?.reply()?;
+        let (x, y) = (origin.dst_x + at.0, origin.dst_y + at.1);
+        let id = match *ime {
+            Some(id) => {
+                conn.configure_window(id, &ConfigureWindowAux::new().x(i32::from(x)).y(i32::from(y)))?;
+                id
+            }
+            None => {
+                let id = *ime.insert(conn.generate_id()?);
+                let aux = CreateWindowAux::new().background_pixel(0xffcc00).override_redirect(1);
+                conn.create_window(0, id, root, x, y, 100, 30, 0, WindowClass::INPUT_OUTPUT, 0, &aux)?;
+                conn.change_property8(PropMode::REPLACE, id, AtomEnum::WM_CLASS, AtomEnum::STRING, b"fcitx\0fcitx\0")?;
+                conn.map_window(id)?;
+                id
+            }
+        };
+        conn.flush()?;
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let now = conn.translate_coordinates(id, win, 0, 0)?.reply()?;
+        say(format!("IME {} {}", now.dst_x, now.dst_y));
+        Ok(())
     }
 
     fn show_popups(

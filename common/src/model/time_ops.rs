@@ -10,6 +10,9 @@
 //! - 削除範囲に完全に入る帯は消え、範囲をまたぐ帯は重なりぶん縮む。
 //! - 挿入点をまたぐ帯は挿入ぶん伸びる (帯の中に時間を差し込んだ = その帯が長くなる)。
 //! - 複製 / 貼り付けで運ぶ帯は、範囲に完全に入っていたものだけ (新 id で置く)。
+//!
+//! カメラのショットは「次のショットまで一定の値」とみなす: 境目で割ってから動かし、残った時刻の見た目を保つ
+//! (`docs/plan_daw_screen_mv.md` §5.2)。割って置いた写しのうち絵の変わらないものは最後に取り除く。
 
 use super::{MediaManifest, MediaRemap};
 use super::*;
@@ -40,6 +43,9 @@ pub struct TimeRangeCopy {
     /// 範囲に詰めたコードトラックの箱 (`id` は貼り先で採番し直す)。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chords: Vec<ChordEvent>,
+    /// 範囲で効いていたカメラのショット。範囲の頭で割って作った写しは `id = 0`。同じプロジェクトへ貼るときだけ使う。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shots: Vec<Shot>,
 }
 
 impl TimeRangeCopy {
@@ -61,6 +67,10 @@ impl TimeRangeCopy {
         self.scale_changes.retain(|sc| sc.beat.is_finite() && sc.beat >= 0.0);
         self.sections.retain(|s| ok(s.start_beat, s.len_beats, 0.0));
         self.chords.retain(|c| ok(c.start_beat, c.len_beats, 0.0));
+        let mut camera = CameraTrack { shots: self.shots };
+        camera.sanitize();
+        camera.shots.retain(|s| s.start_beat < self.span_beats);
+        self.shots = camera.shots;
         for c in &mut self.chords {
             c.chord = c.chord.sanitized();
         }
@@ -136,6 +146,15 @@ impl Song {
             .map(|s| Section { start_beat: (s.start_beat - a).max(0.0), ..s.clone() })
             .collect();
         out.chords = self.chords_cropped(a, b);
+        let mut camera = self.camera.clone();
+        camera.split_at(self, a, || 0);
+        camera.split_at(self, b, || 0);
+        out.shots = camera
+            .shots
+            .into_iter()
+            .filter(|s| s.start_beat >= a && s.start_beat < b)
+            .map(|s| Shot { start_beat: s.start_beat - a, ..s })
+            .collect();
         Some(out)
     }
 
@@ -148,12 +167,14 @@ impl Song {
             return None;
         }
         let len = b - a;
+        let made = self.split_shots_at(&[0.0, a, b]);
         self.split_clips_at(a);
         self.split_clips_at(b);
         self.split_chords_at(a);
         self.split_chords_at(b);
         let in_range = |s: f64| s >= a && s < b;
         self.chords.retain(|c| !in_range(c.start_beat));
+        self.camera.shots.retain(|s| !in_range(s.start_beat));
         for t in &mut self.tracks {
             t.clips.retain(|c| !in_range(c.start_beat));
             for lane in &mut t.automation_lanes {
@@ -180,6 +201,7 @@ impl Song {
         }
         self.sections.retain(|s| s.len_beats > f64::EPSILON);
         let close = self.ripple_timeline_with(b, -len, false);
+        self.drop_redundant_shots(&made);
         self.ensure_scale_changes_sorted();
         self.normalize_sections();
         Some(close)
@@ -189,9 +211,18 @@ impl Song {
     /// `at` をまたぐ窓は割り、以降を `+len` ripple する。`at` をまたぐセクション帯は
     /// `len` ぶん伸びる。`len <= 0` なら `None`。
     pub fn insert_time(&mut self, at: f64, len: f64) -> Option<Ripple> {
+        let (open, made) = self.open_time(at, len)?;
+        self.drop_redundant_shots(&made);
+        Some(open)
+    }
+
+    /// [`Song::insert_time`] の本体。割って置いたカメラのショットの id も返す — 貼り付けは、空けた所へショットを置いて
+    /// からでないと、どれが要らないか決められない。
+    fn open_time(&mut self, at: f64, len: f64) -> Option<(Ripple, Vec<u32>)> {
         if !len.is_finite() || len <= 0.0 || !at.is_finite() || at < 0.0 {
             return None;
         }
+        let made = self.split_shots_at(&[0.0, at]);
         self.split_clips_at(at);
         self.split_chords_at(at);
         for s in &mut self.sections {
@@ -201,7 +232,7 @@ impl Song {
         }
         let open = self.ripple_timeline(at, len);
         self.normalize_sections();
-        Some(open)
+        Some((open, made))
     }
 
     /// `copy` を `at` に**時間ごと**貼る (Live の Paste Time)。`copy.span_beats` の空き時間を
@@ -213,7 +244,17 @@ impl Song {
         copy: &TimeRangeCopy,
         same_project: bool,
     ) -> Option<PastedTime> {
-        let ripple = self.insert_time(at, copy.span_beats)?;
+        let (ripple, mut made) = self.open_time(at, copy.span_beats)?;
+        if same_project {
+            for s in &copy.shots {
+                let id = self.alloc_shot_id();
+                if s.id == 0 {
+                    made.push(id);
+                }
+                self.camera.shots.push(Shot { id, start_beat: at + s.start_beat, ..s.clone() });
+            }
+            self.camera.sort();
+        }
         // 別プロジェクトからなら媒体を先に取り込む (content の source_id を張り替える)。
         let media_remap =
             if same_project { MediaRemap::default() } else { self.import_media(&copy.media) };
@@ -270,6 +311,7 @@ impl Song {
             section_ids.push(id);
             self.sections.push(Section { id, start_beat: s.start_beat + at, ..s.clone() });
         }
+        self.drop_redundant_shots(&made);
         self.ensure_scale_changes_sorted();
         self.ensure_automation_points_sorted();
         self.normalize_sections();

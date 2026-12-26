@@ -353,7 +353,7 @@ impl Shell {
             .pointer_target
             .as_ref()
             .and_then(|t| self.wins.iter().find(|w| w.x11 == *t))?
-            .parent_surface()
+            .parent_surface()?
             .clone();
         let metadata = source.metadata()?;
         if metadata.mime_types.is_empty() {

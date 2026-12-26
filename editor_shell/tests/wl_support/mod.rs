@@ -18,6 +18,16 @@ pub fn require_headless() {
     );
 }
 
+/// 私設の data dir (`wl_headless.sh` が隔離した `XDG_DATA_HOME`) に空の plugin DB を置き、daw_gui の起動時の全プラグインの
+/// scan (十数秒) を避ける。builtin は読み込み時に足される。ユーザーの DB を上書きしないよう、私設の sway の中だけ。
+pub fn write_empty_plugin_db() {
+    require_headless();
+    let data = std::path::PathBuf::from(std::env::var_os("XDG_DATA_HOME").expect("XDG_DATA_HOME (wl_headless.sh)"))
+        .join("daw_01");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("plugin_database.json"), r#"{"entries":[]}"#).unwrap();
+}
+
 /// `cond` が Some を返すまで最大 `timeout` 待つ。
 pub fn wait_for<T>(timeout: Duration, mut cond: impl FnMut() -> Option<T>) -> Option<T> {
     let end = Instant::now() + timeout;
@@ -80,10 +90,10 @@ pub fn rect(view: &serde_json::Value) -> (i64, i64, i64, i64) {
     )
 }
 
-/// 画面の 1 px (grim の PPM)。
-pub fn pixel(x: i64, y: i64) -> [u8; 3] {
+/// 画面の `rect` の画素 (RGB、grim の PPM)。
+pub fn grab((x, y, w, h): (i64, i64, i64, i64)) -> Vec<[u8; 3]> {
     let out = Command::new("grim")
-        .args(["-t", "ppm", "-g", &format!("{x},{y} 1x1"), "-"])
+        .args(["-t", "ppm", "-g", &format!("{x},{y} {w}x{h}"), "-"])
         .output()
         .expect("grim");
     assert!(
@@ -91,8 +101,13 @@ pub fn pixel(x: i64, y: i64) -> [u8; 3] {
         "grim が失敗: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let px = &out.stdout[out.stdout.len() - 3..];
-    [px[0], px[1], px[2]]
+    let len = usize::try_from(w * h * 3).unwrap();
+    out.stdout[out.stdout.len() - len..].as_chunks::<3>().0.to_vec()
+}
+
+/// 画面の 1 px。
+pub fn pixel(x: i64, y: i64) -> [u8; 3] {
+    grab((x, y, 1, 1))[0]
 }
 
 /// 0xRRGGBB を [r, g, b] に。
@@ -101,8 +116,9 @@ pub fn rgb(c: u32) -> [u8; 3] {
 }
 
 /// 画面を PNG で WL_HEADLESS_DIR の外 (CARGO_TARGET_TMPDIR) に残す (失敗の調査と目視の sign-off 用)。
+/// `DAW01_SHOTS` があれば、そのフォルダへ。
 pub fn screenshot(name: &str) -> std::path::PathBuf {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("wayland");
+    let dir = std::env::var_os("DAW01_SHOTS").map_or_else(|| std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("wayland"), Into::into);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("{name}.png"));
     let _ = Command::new("grim").arg(&path).status();

@@ -584,7 +584,7 @@ pub struct ClipKey {
 
 /// Address of an `AutomationLane` inside the song.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Encode, Decode,
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Encode, Decode,
 )]
 pub struct AutomationLaneKey {
     pub track: u32,

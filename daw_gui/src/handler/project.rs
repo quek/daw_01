@@ -37,6 +37,8 @@ impl AppData {
     /// GPU テクスチャ) は「id + 実体」で同一性が決まるので、`project_id` が
     /// 変わったときだけ捨てる (同 project の読み直しで再 decode しない)。
     pub(crate) fn reset_song_scoped_state(&mut self) {
+        self.cur.camera = crate::state::camera::CameraState::default();
+        self.release_view_base();
         // r.md #51: 走っているものを畳む。 録音セッションを閉じないと、新しい曲で
         // Rec が点灯したまま (かつ engine 側は曲末 auto-stop が抑止されたまま) になる。
         // モニター音も、新 Song に無い track id 宛の note-off が残らないよう全部止める。
@@ -113,15 +115,18 @@ impl AppData {
         // ViewState を持たない旧 .daw では `restore_view_state` が早期 return
         // するので、ここで消さないと前 project の値が適用され続ける。
         self.cur.view.locked_pr_tracks.clear();
-        self.cur.view.expanded_automation_tracks.clear();
-        self.cur.view.hidden_automation_lanes.clear();
-        self.cur.view.track_row_overrides.clear();
-        self.cur.view.multi_clip_view_key.clear();
-        self.cur.view.collapsed_groups.clear();
-        self.cur.view.open_rack_panels.clear();
-        self.cur.view.device_windows.clear();
-        self.cur.view.fm4_selected_env.clear();
-        self.cur.view.inspector_folds = crate::state::inspector_view::InspectorFolds::default();
+        self.cur.view.look.expanded_automation_tracks.clear();
+        self.cur.view.look.hidden_automation_lanes.clear();
+        self.cur.view.look.track_row_overrides.clear();
+        self.cur.view.look.multi_clip_view_key.clear();
+        self.cur.view.look.collapsed_groups.clear();
+        self.cur.view.look.open_rack_panels.clear();
+        self.cur.view.look.device_windows.clear();
+        self.cur.view.look.fm4_selected_env.clear();
+        self.cur.view.look.inspector_scroll = 0.0;
+        self.cur.view.look.mixer_scroll_x = 0.0;
+        self.cur.view.look.mixer_launcher_scroll = 0;
+        self.cur.view.look.inspector_folds = crate::state::inspector_view::InspectorFolds::default();
 
         // -- 子プロセスに関する帳簿 (すべて device_id keyed) ----------------
         // teardown_all_loaded_plugins が消し損ねる分をここで確実に落とす。
@@ -221,7 +226,7 @@ impl AppData {
         // override も旧 project の lane key を指すので一緒に破棄。
         self.cur.peph.arrange_zoom_history.clear();
         self.cur.peph.arrange_zoom_anchor = None;
-        self.cur.view.automation_lane_row_overrides.clear();
+        self.cur.view.look.automation_lane_row_overrides.clear();
         // r.md #10: 別 project の `Home` 2 段トグル state を持ち越さない
         // (= 新 project 最初の Home は先頭クリップ位置から始める)。
         self.cur.peph.home_toggle_at_first = false;
@@ -258,11 +263,9 @@ impl AppData {
         }
     }
 
-    /// `audio_editor_key` は song を差し替える **前** に退避した安定 `ClipKey`
-    /// (`AppData::audio_editor_target_key`)。 audio editor の対象は positional な
-    /// `ClipKey` なので、 これで貼り直さないと index が詰まって別クリップを指す。
-    pub(crate) fn after_undo_redo(&mut self, audio_editor_key: Option<common::model::ClipKey>) {
-        // (epoch bump / gesture chain 切断は SongDoc::undo/redo が実施済み。)
+    /// 曲から消えたもの (トラック / クリップ / セクション …) を指す選択・改名・開いているエディタを落とす。Undo / Redo の
+    /// 後と、退避していた画面へ戻した後に呼ぶ。`audio_editor_key` = 開いていた audio editor の対象。
+    pub(crate) fn drop_dead_song_refs(&mut self, audio_editor_key: Option<common::model::ClipKey>) {
         // selected_clip が undo 後も存在するなら維持、消えていれば None。
         // (常に None にすると undo のたびにピアノロールがプレースホルダに戻ってしまう)
         // stable ClipKey 保持なので並べ替え / undo を跨いでも追従する。 clip が
@@ -274,27 +277,28 @@ impl AppData {
         // `prune_selection_lanes` が落とす。 旧実装は positional な note index を
         // 選択に持っていた時代の名残で clear しており、undo のたびに範囲ごと消えて
         // **ピアノロールが閉じていた** (実機で報告)。
-        // (review) automation point 選択 (`point_idx` positional) と inline 編集中
-        // point も undo でずれるため clear (notes / audio events と同じ扱い)。
+        // (review) automation point 選択 (`point_idx` positional) は曲の編集でずれるため clear。
         self.cur.selection.selected_automation_points.clear();
-        self.cur.peph.editing_automation_point = None;
         // audio_editor_clip は安定 id (`ClipKey`) なので、undo で track/clip の
         // 並びが詰まっても別 clip を指すことは無い。残る失敗は「対象そのものが
         // 消える / audio でなくなる」なので、退避した key で引き直して解決不能なら
         // 閉じる (track 削除経路と共通のガード = `reanchor_audio_editor`)。
         self.reanchor_audio_editor(audio_editor_key);
-        // inline rename は全部取り消す (undo で対象が消えれば commit 先が無くなり、入力欄も描かれなくなる)。
-        self.cur.cancel_inline_renames();
         // 削除/undo で消えた section id を選択から除外。
         self.cur.selection.selected_section_ids
             .retain(|id| self.cur.song_doc.song().sections.iter().any(|s| s.id == *id));
-        // selected_track_ids: undo で track が消えていたら除外。 残りが
-        // 空なら「最後の track をカーソル」 にフォールバック (UI が
+        // selected_track_ids: 消えた track を除外 (master は `tracks` に居ない)。 それで
+        // 空になったら「最後の track をカーソル」 にフォールバック (UI が
         // 完全選択ゼロでフリーズしないため)。
         let live_ids: std::collections::HashSet<u32> =
             self.cur.song_doc.song().tracks.iter().map(|t| t.id).collect();
-        self.cur.selection.selected_track_ids.retain(|id| live_ids.contains(id));
-        if self.cur.selection.selected_track_ids.is_empty()
+        let had_tracks = !self.cur.selection.selected_track_ids.is_empty();
+        self.cur
+            .selection
+            .selected_track_ids
+            .retain(|id| live_ids.contains(id) || *id == common::model::MASTER_TRACK_ID);
+        if had_tracks
+            && self.cur.selection.selected_track_ids.is_empty()
             && let Some(last) = self.cur.song_doc.song().tracks.last()
         {
             let id = last.id;
@@ -309,10 +313,23 @@ impl AppData {
             }
         }
         // collapsed_groups も track が消えていたら除外。
-        self.cur.view.collapsed_groups.retain(|id| live_ids.contains(id));
+        self.cur.view.look.collapsed_groups.retain(|id| live_ids.contains(id));
         // undo/redo は `edit_song` を通らないので、消えた id を指す session 状態 (device 選択 / Listen /
         // Learn 待ち / last touched) の掃除をここで同じ口から呼ぶ。
         self.reconcile_song_refs();
+    }
+
+    /// `audio_editor_key` は song を差し替える **前** に退避した安定 `ClipKey`
+    /// (`AppData::audio_editor_target_key`)。 audio editor の対象は positional な
+    /// `ClipKey` なので、 これで貼り直さないと index が詰まって別クリップを指す。
+    pub(crate) fn after_undo_redo(&mut self, audio_editor_key: Option<common::model::ClipKey>) {
+        // (epoch bump / gesture chain 切断は SongDoc::undo/redo が実施済み。)
+        self.drop_dead_song_refs(audio_editor_key);
+        // inline 編集中の point は index で指しているのでずれる。改名は全部取り消す (undo で対象が消えれば commit 先が
+        // 無くなり、入力欄も描かれなくなる)。
+        self.cur.peph.editing_automation_point = None;
+        self.cur.cancel_inline_renames();
+        self.accept_camera_screen();
         self.resize_track_peak_display();
         // Undo / Redo は plugin_host / audio engine の plugin
         // load 状態に直接 IPC を発行しないので、 ここで Song と
@@ -342,7 +359,7 @@ impl AppData {
     /// 何もしない。
     pub(crate) fn reconcile_song_refs_after(&mut self, structure_epoch: u64) {
         if self.cur.song_doc.structure_epoch() != structure_epoch {
-            self.reconcile_song_refs();
+            self.keep_camera_through(Self::reconcile_song_refs);
         }
         // 改名の対象のうちセクション / クリップ / 列は構造 epoch の外で消えるので、編集のたびに確かめる。
         self.drop_dead_rename();
@@ -596,15 +613,24 @@ impl AppData {
     /// SSoT はディスク上のファイルであって GPU テクスチャではない。 復元のためだけに
     /// 展開済みビットマップを RAM に常駐させる (4K 画像 1 枚 ~33MB × 枚数) 案は採らない
     /// — 復帰直後の一瞬の空白より、 常時のメモリ増のほうが害が大きい。
-    pub(crate) fn rebuild_gpu_derived_caches(&mut self) {
+    ///
+    /// `reload` = `false` なら読み直さない (読むとまた VRAM が足りなくなるとき)。次にタブを見せたときに試す。
+    pub(crate) fn rebuild_gpu_derived_caches(&mut self, reload: bool) {
         // 旧世代の handle を破棄予約へ。 device ごと作り直された経路では新 store に
         // その id が無いので destroy は no-op (id 空間は単調なので新テクスチャを
         // 巻き添えにしない)。 **片方の renderer だけ生きていた** 場合はここで実際に
         // 解放され、 orphan が残らない。
-        self.discard_gpu_derived_caches();
+        let active = self.cur.key;
+        self.for_each_tab(|app| {
+            app.discard_gpu_derived_caches();
+            // 背景のタブは、見せるときに読み直す (いま読むと、見ていないタブの分まで VRAM を使う)。
+            app.cur.media.reload_on_show = !reload || app.cur.key != active;
+        });
         // 「未 staging のものだけ」 を対象にする冪等な work-list 構築なので、
         // GPU へ上げ済みだった (= staging が drain 済みの) ものだけが再 decode される。
-        self.begin_asset_decode("GPU を再初期化しています");
+        if reload {
+            self.begin_asset_decode("GPU を再初期化しています");
+        }
     }
 
     /// main renderer 上の派生テクスチャ (動画サムネイル / 画像) の参照を捨て、
@@ -950,7 +976,7 @@ impl AppData {
         self.cur.pipc.loaded_devices.clear();
         // r.md #160: 基準は降ろした instance のもの (device id は曲ごとの空間)。
         self.cur.pipc.plugin_state_baseline = Default::default();
-        self.cur.pipc.open_plugin_guis.clear();
+        self.forget_open_editors();
         self.cur.pipc.plugin_params.clear();
         self.cur.pipc.plugin_key_names.clear();
         // device id は曲ごとの空間なので、前の曲の id を「出している」扱いのまま残さない。

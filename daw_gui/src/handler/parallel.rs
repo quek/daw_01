@@ -381,14 +381,14 @@ impl AppData {
 
     /// 見方の都合: Parallel / chain の中身の開閉 (Bitwig の layer の開閉)。 dirty 無し。
     pub(crate) fn toggle_parallel_node_collapsed(&mut self, id: u64) {
-        if !self.cur.view.collapsed_parallel_nodes.remove(&id) {
-            self.cur.view.collapsed_parallel_nodes.insert(id);
+        if !self.cur.view.look.collapsed_parallel_nodes.remove(&id) {
+            self.cur.view.look.collapsed_parallel_nodes.insert(id);
         }
     }
 
     /// Parallel / chain の中身を展開しているか (既定 = 展開)。
     pub fn parallel_node_open(&self, id: u64) -> bool {
-        !self.cur.view.collapsed_parallel_nodes.contains(&id)
+        !self.cur.view.look.collapsed_parallel_nodes.contains(&id)
     }
 
     // -------- view-model ----------------------------------------------------

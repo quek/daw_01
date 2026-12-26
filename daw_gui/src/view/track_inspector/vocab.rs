@@ -93,6 +93,8 @@ pub const FIELD_MONITOR: &str = "モニター";
 pub const FIELD_LIPSYNC_TARGET: &str = "口パク先";
 /// 位置と大きさ (画像クリップ / 字幕 / Transform の Par。X / Y は記号のまま、回転 / 不透明度は同じ語を使う)。
 pub const FIELD_X: &str = "X";
+pub const FIELD_EDITOR_POS: &str = "画面の位置";
+pub const FIELD_EDITOR_SCALE: &str = "倍率 (%)";
 pub const FIELD_Y: &str = "Y";
 pub const FIELD_W: &str = "幅";
 pub const FIELD_H: &str = "高さ";

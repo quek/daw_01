@@ -13,6 +13,7 @@ use common::model::{ImageSourceId, Song, VideoSourceId};
 use common::tempo_map::TempoMap;
 use daw_ui_renderer::{OffscreenRenderer, Rect, Scene, TextureHandle, TexturedQuad};
 
+use crate::image_frames::ImageTextures;
 use crate::launcher_time::RowTimeline;
 use crate::video_fx::VideoFxRenderer;
 use crate::video_playback::VideoPlaybackEngine;
@@ -22,6 +23,8 @@ pub(crate) trait ExportCanvas: VideoFxRenderer {
     fn create_texture_bgra(&mut self, width: u32, height: u32) -> TextureHandle;
     fn upload_texture_bgra(&mut self, handle: TextureHandle, bgra: &[u8]);
     fn destroy_texture(&mut self, handle: TextureHandle);
+    /// 別の持ち主が載せた寸法 `size` の texture を共用する (違えば `false`)。
+    fn retain_texture(&mut self, handle: TextureHandle, size: (u32, u32)) -> bool;
 }
 
 impl ExportCanvas for OffscreenRenderer {
@@ -33,6 +36,9 @@ impl ExportCanvas for OffscreenRenderer {
     }
     fn destroy_texture(&mut self, handle: TextureHandle) {
         OffscreenRenderer::destroy_texture(self, handle);
+    }
+    fn retain_texture(&mut self, _handle: TextureHandle, _size: (u32, u32)) -> bool {
+        false // 書き出し専用の device で、他の持ち主がいない
     }
 }
 
@@ -46,13 +52,25 @@ impl ExportCanvas for daw_ui_renderer::Renderer<daw_ui_platform::WinitWindow> {
     fn destroy_texture(&mut self, handle: TextureHandle) {
         daw_ui_renderer::Renderer::destroy_texture(self, handle);
     }
+    fn retain_texture(&mut self, handle: TextureHandle, size: (u32, u32)) -> bool {
+        self.texture_size(handle) == Some(size) && daw_ui_renderer::Renderer::retain_texture(self, handle)
+    }
+}
+
+/// 書き出す先の device に、もう載せてある画像 (もう 1 組載せると、画像の多い曲では GPU のメモリが足りなくなる)。
+#[derive(Default)]
+pub(crate) struct ReadyImages {
+    /// 全フレーム (受け取った側が捨てる)。
+    pub whole: HashMap<ImageSourceId, ImageTextures>,
+    /// 先頭フレームだけ (持ち主は別にいる)。
+    pub first: HashMap<ImageSourceId, TextureHandle>,
 }
 
 /// 書き出し 1 回分の映像レイヤーの状態 (decoder / texture / 効果 / sidecar)。
 pub(crate) struct VideoLayers {
     decoder: crate::libav_decoder::LibavVideoDecoder,
     video_textures: HashMap<VideoSourceId, (TextureHandle, u32, u32)>,
-    image_textures: HashMap<ImageSourceId, crate::image_frames::ImageTextures>,
+    image_textures: HashMap<ImageSourceId, ImageTextures>,
     fx_engine: crate::video_fx::VideoFxEngine,
     mod_sidecar: common::mod_sidecar::ModEnvSidecar,
     mod_plane_buf: common::mod_plane::ModPlane,
@@ -76,9 +94,10 @@ impl VideoLayers {
         project_dir: Option<&Path>,
         audio_wav: Option<&Path>,
         start_beat: f64,
+        ready: ReadyImages,
         canvas: &mut R,
     ) -> Self {
-        let image_textures = upload_images(song, project_dir, canvas);
+        let image_textures = upload_images(song, project_dir, ready, canvas);
         // docs/plan_modulation.md §7 / r.md #87 §3.6: 音声書き出しが焼いた変調 env と行の走行状態。
         // 無い / 読めない → 空 (変調なし / `Song.launcher` を範囲の先頭で撃った状態)。
         let mod_sidecar = audio_wav
@@ -176,33 +195,26 @@ impl VideoLayers {
     }
 }
 
-/// 曲の画像を全部 decode して `canvas` へ上げる (docs/plan_image_overlay.md §P3: MV の画像は 10 枚未満なので常駐させる)。
+/// 曲の画像のうち `ready` に無いものを全部 decode して `canvas` へ上げる (docs/plan_image_overlay.md §P3: MV の画像は 10 枚未満なので常駐させる)。
 fn upload_images<R: ExportCanvas>(
     song: &Song,
     project_dir: Option<&Path>,
+    ready: ReadyImages,
     canvas: &mut R,
-) -> HashMap<ImageSourceId, crate::image_frames::ImageTextures> {
-    let mut image_textures = HashMap::new();
+) -> HashMap<ImageSourceId, ImageTextures> {
+    let mut image_textures = ready.whole;
     for (image_source_id, source) in &song.media.image_sources {
+        if image_textures.contains_key(image_source_id) {
+            continue;
+        }
         let Some(abs) = source.path.resolve(project_dir) else {
             tracing::warn!(image_source_id, path = ?source.path, "image is project-relative but project_dir is None; skipping");
             continue;
         };
         match crate::image_frames::decode_image_pixels(&abs) {
             Ok(pixels) => {
-                let frames = pixels
-                    .frames
-                    .iter()
-                    .map(|bgra| {
-                        let handle = canvas.create_texture_bgra(pixels.width, pixels.height);
-                        canvas.upload_texture_bgra(handle, bgra);
-                        handle
-                    })
-                    .collect();
-                image_textures.insert(
-                    *image_source_id,
-                    crate::image_frames::ImageTextures { frames, timing: pixels.timing },
-                );
+                let first = ready.first.get(image_source_id).copied();
+                image_textures.insert(*image_source_id, ImageTextures::upload(canvas, &pixels, first));
             }
             Err(e) => tracing::warn!(image_source_id, path = %abs.display(), error = %e, "image decode failed; skipping layer"),
         }
@@ -228,7 +240,7 @@ fn build_frame_scene<R: ExportCanvas>(
     canvas: &mut R,
     fx_engine: &mut crate::video_fx::VideoFxEngine,
     video_textures: &mut HashMap<VideoSourceId, (TextureHandle, u32, u32)>,
-    image_textures: &HashMap<ImageSourceId, crate::image_frames::ImageTextures>,
+    image_textures: &HashMap<ImageSourceId, ImageTextures>,
     rows: &RowTimeline<'_>,
     source_tempo: Option<&TempoMap>,
     playhead_secs: f64,

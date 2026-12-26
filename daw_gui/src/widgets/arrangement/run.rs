@@ -13,6 +13,8 @@ use super::*;
 mod rec_region;
 /// r.md #157: コードトラックの帯 (`mod.rs` はサイズ budget の天井なので、ここに宣言する)。
 pub(super) mod chord_lane;
+/// カメラのレーンの帯。
+pub(super) mod camera_lane;
 
 pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> ArrangementResponse {
     // 入力ビューは `arrangement()` のスタックに置いたまま、 `frame` がそこから借りる。
@@ -62,6 +64,7 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
     // 5b. r.md #157: コードトラックの帯 (入力 → 描画 → 確定 → カーソル)。帯は他のゾーンと y が排他。
     //     描画はプレイヘッド / ループ帯 (`render::dispatch`) より奥、カーソルは上の 2 つより後勝ち。
     chord_lane::run(ui, app, &f, &mut released);
+    camera_lane::run(ui, app, &f);
     // 6. heavy 描画 → release commit → track header 描画 (この 3 つの順が z 順)。
     render::dispatch(ui, app, &f, &overlays, &response);
     release::commit_releases(ui, &f, &mut response, released);
@@ -70,6 +73,7 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
     // 6a. r.md #157: コードの帯の見出しのボタン・Arranger 帯の見出しの表示トグル・箱をレーンへ
     //     運んでいる間の落とし先 (Arranger 帯の見出しとレーンは `render::dispatch` が塗るので、その後)。
     chord_lane::after_render(ui, app, &f);
+    camera_lane::after_render(ui, app, &f);
     // 6b. ランチャー帯 (r.md #87)。 帯はヘッダ / レーンと x が排他なので z の競合は無いが、
     //     ランチャー主導の行の減光だけはアレンジのクリップの上に乗るので **この位置**。
     launcher::draw::dispatch(

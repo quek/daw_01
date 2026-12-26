@@ -382,7 +382,7 @@ fn q_toggles_the_hovered_rack_limiter_unless_the_mixer_owns_the_pointer() {
     assert_eq!(h.app.cur.song_doc.song().master_limiter.on, !on, "Rack の Limiter 行の Q");
 
     // Mixer の段を開いてその上に居る: Mixer の hover が先。
-    h.app.cur.view.panels = common::model::PanelLayout { mixer_open: true, editor_open: false, ..Default::default() };
+    h.app.cur.view.look.panels = common::model::PanelLayout { mixer_open: true, editor_open: false, ..Default::default() };
     let _ = h.settle();
     let bypassed = h.native(comp).bypassed;
     h.app.cur.peph.inspector_hovered_row = Some(BypassTarget::MasterLimiter);
@@ -429,7 +429,7 @@ fn eq_points_over_the_spectrum_and_off_row_names_keep_contrast_in_both_themes() 
                 h.dev(DeviceEvent::NativeEdit { device_id: eq, edit });
             }
             h.dev(DeviceEvent::ToggleRackPanel(RackPanelKey::Device(eq)));
-            h.app.cur.transport.device_spectra.insert(eq, Arc::from(vec![0.0_f32; daw_gui::master_meter::spectrum::SPECTRUM_BANDS]));
+            h.app.cur.transport.live.device_spectra.insert(eq, Arc::from(vec![0.0_f32; daw_gui::master_meter::spectrum::SPECTRUM_BANDS]));
             let scene = h.settle();
             let eq_name = one(&scene, "EQ");
             let panel = panel_rect(&eq_name, NativeKind::Eq);

@@ -211,7 +211,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             if nearest {
                 wheel = self.take_scroll_in_rect(hit).1 / LINE_HEIGHT_PX;
             }
-            let now = Instant::now();
+            let now = self.now;
             let state: &mut XyPointState = self.widget_state(wid);
             if wheel != 0.0 {
                 state.last_wheel = Some(now);

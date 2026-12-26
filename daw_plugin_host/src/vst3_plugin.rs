@@ -44,7 +44,7 @@ use vst3::{
 };
 
 use crate::plugin_instance::{
-    AudioHalf, AudioProcessorHalf, EditorSizer, HostCallbacks, LoadedPlugin, NoteTransition,
+    AudioHalf, AudioProcessorHalf, EditorSizer, HostCallbacks, IdleRate, LoadedPlugin, NoteTransition,
     ResizableProbe, TimedNoteEvent,
 };
 use crate::process_scaffold::{
@@ -54,6 +54,7 @@ use crate::process_scaffold::{
 use crate::vst3_events::{Vst3InEventList, Vst3OutEventList};
 use crate::vst3_host::{Vst3ComponentHandler, Vst3HostApp, Vst3PlugFrame};
 use crate::gui_param_edits::GuiParamEditQueue;
+use crate::vst3_controller_feed::{ControllerFeed, Vst3OutParamChanges};
 use crate::vst3_params::{ParamFold, Vst3InParamChanges};
 use crate::{vst3_enums, vst3_stream::{Vst3ReadStream, Vst3WriteStream}};
 
@@ -100,6 +101,7 @@ pub struct Vst3AudioHalf {
     in_event_list: ComWrapper<Vst3InEventList>,
     out_event_list: ComWrapper<Vst3OutEventList>,
     in_param_changes: ComWrapper<Vst3InParamChanges>,
+    out_param_changes: ComWrapper<Vst3OutParamChanges>,
     /// automation / 変調 / 窓の編集を、プラグインへ渡す値の列に畳む。
     params: ParamFold,
     /// GUI → DSP parameter-edit bridge (shared with `Vst3ComponentHandler`).
@@ -117,6 +119,8 @@ pub struct Vst3AudioHalf {
     process_context: ProcessContext,
     /// [`AudioProcessorHalf::set_ara_idle`]。
     ara_idle: bool,
+    /// controller が processor と同じオブジェクト (値を渡すと、DSP の値も書き換えうる)。
+    controller_is_processor: bool,
 }
 
 // SAFETY: the raw processor pointer is only used inside the AudioHalf
@@ -174,6 +178,9 @@ impl AudioProcessorHalf for Vst3AudioHalf {
             // `stop_processing()` on the main half.
             self.param_pool_overflowed.store(true, Ordering::Relaxed);
         }
+        if self.controller_is_processor || !transport.is_playing {
+            self.params.hold_back_modulated(param_events);
+        }
 
         // `to_com_ptr` only bumps refcounts of host-owned objects (no heap
         // alloc); the ComPtrs' Drop at end-of-scope balances the addRef.
@@ -189,6 +196,10 @@ impl AudioProcessorHalf for Vst3AudioHalf {
             .in_param_changes
             .to_com_ptr::<IParameterChanges>()
             .context("Vst3InParamChanges has no IParameterChanges")?;
+        let out_param_changes_ptr = self
+            .out_param_changes
+            .to_com_ptr::<IParameterChanges>()
+            .context("Vst3OutParamChanges has no IParameterChanges")?;
 
         // --- Assemble AudioBusBuffers (main + aux inputs / main + extras).
         self.process_input_bufs.clear();
@@ -298,7 +309,7 @@ impl AudioProcessorHalf for Vst3AudioHalf {
                 self.process_output_bufs.as_mut_ptr()
             },
             inputParameterChanges: in_param_changes_ptr.as_ptr(),
-            outputParameterChanges: std::ptr::null_mut(),
+            outputParameterChanges: out_param_changes_ptr.as_ptr(),
             inputEvents: in_list_ptr.as_ptr(),
             outputEvents: out_list_ptr.as_ptr(),
             processContext: &mut self.process_context,
@@ -413,7 +424,7 @@ pub struct Vst3Plugin {
 
     // Host-side classes given to the plugin. Held to keep them alive.
     _host_app: ComWrapper<Vst3HostApp>,
-    _component_handler: ComWrapper<Vst3ComponentHandler>,
+    component_handler: ComWrapper<Vst3ComponentHandler>,
 
     /// Whether controller is a separate instance that needs `terminate` on
     /// drop. `false` for single-component plugins.
@@ -437,6 +448,7 @@ pub struct Vst3Plugin {
     /// Cross-half shared diagnostics / render mode (audio half stores,
     /// this half drains / sets).
     gui_param_edits: Arc<GuiParamEditQueue>,
+    controller_feed: Arc<ControllerFeed>,
     param_pool_overflowed: Arc<AtomicBool>,
     process_status_err: Arc<AtomicI32>,
     offline: Arc<AtomicBool>,
@@ -621,8 +633,11 @@ impl Vst3Plugin {
 
         // Seed the modulation base cache with every param's current value
         // (normalized) so the audio-thread fold never allocates.
-        let mut params = ParamFold::default();
-        params.set_bases(&vst3_param_values(&controller));
+        let values = vst3_param_values(&controller);
+        let controller_feed = Arc::new(ControllerFeed::new(values.iter().map(|v| v.0)));
+        component_handler.set_feed(Arc::clone(&controller_feed));
+        let mut params = ParamFold::new(Arc::clone(&controller_feed));
+        params.set_bases(&values);
 
         // パラアウト port 数 = 1 (main) + extra bus 数 (multi-out のみ)。
         let paraout_port_count = if extra_output_channels.is_empty() {
@@ -659,6 +674,7 @@ impl Vst3Plugin {
             in_event_list: ComWrapper::new(Vst3InEventList::new()),
             out_event_list: ComWrapper::new(Vst3OutEventList::new()),
             in_param_changes: ComWrapper::new(Vst3InParamChanges::new()),
+            out_param_changes: ComWrapper::new(Vst3OutParamChanges::new(Arc::clone(&controller_feed))),
             params,
             gui_param_edits: Arc::clone(&gui_param_edits),
             gui_edit_scratch: Vec::with_capacity(64),
@@ -667,6 +683,7 @@ impl Vst3Plugin {
             offline: Arc::clone(&offline),
             process_context: unsafe { std::mem::zeroed() },
             ara_idle: false,
+            controller_is_processor: !controller_separate,
         }));
 
         Ok(Self {
@@ -677,7 +694,7 @@ impl Vst3Plugin {
             audio,
             controller,
             _host_app: host_app,
-            _component_handler: component_handler,
+            component_handler,
             controller_separate,
             ara: None,
             ara_bound: false,
@@ -687,6 +704,7 @@ impl Vst3Plugin {
             paraout_port_count,
             aux_input_port_count,
             gui_param_edits,
+            controller_feed,
             param_pool_overflowed,
             process_status_err,
             offline,
@@ -1442,10 +1460,27 @@ impl LoadedPlugin for Vst3Plugin {
         supported
     }
 
+    /// エディタが開いている間、発音側の値を画面へ返す。
+    fn idle_rate(&self) -> IdleRate {
+        if self.view.is_some() { IdleRate::Fast } else { IdleRate::None }
+    }
+
+    fn idle(&mut self) {
+        // つまんでいる間は手の値が勝つ。
+        let held = |id| self.gui_param_edits.gestures.is_held(id);
+        self.controller_feed.drain(held, |id, value| {
+            self.component_handler.as_host(id, || {
+                unsafe { self.controller.setParamNormalized(id, value) };
+            });
+        });
+    }
+
     fn gui_create_embedded(&mut self) -> Result<()> {
         if self.view.is_some() {
             return Ok(());
         }
+        // 閉じている間に動いた値から始める。
+        self.idle();
         let view_raw = unsafe { self.controller.createView(c"editor".as_ptr()) };
         if view_raw.is_null() {
             tracing::warn!(

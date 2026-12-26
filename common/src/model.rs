@@ -16,6 +16,8 @@ use crate::scale::ScaleChange;
 mod audio_take;
 mod automation;
 mod bounce_ops;
+mod camera;
+mod camera_ops;
 mod chord_basis;
 mod chord_ops;
 mod chords;
@@ -53,6 +55,8 @@ mod window_edit;
 pub use audio_take::TAKE_ORIGIN_DEPTH;
 pub use automation::*;
 pub use bounce_ops::*;
+pub use camera::*;
+pub use camera_ops::editor_left;
 pub use chord_basis::{AudioBasisSpan, AudioEventBasis};
 pub use chords::*;
 pub use record_ops::RecordedWav;
@@ -378,7 +382,8 @@ pub use window_edit::{Crossfade, edit_run, edit_runs, joined_run, piece_runs, ru
 /// v51: 主役の楽器の出力を焼いた音の印 (`AudioEvent::after_instrument`) と、音声入力も持つ楽器の印
 /// (`PluginInstance::hybrid_instrument`)。知らない版は印を捨て、焼いた音を楽器の音声入力へ流して鳴り方が変わるので、
 /// 版の gate で断る。serde default なので migration は不要。
-pub const CURRENT_VERSION: u32 = 51;
+/// v52: カメラのレーン ([`Song::camera`])。旧ファイルは空のレーンで読む。旧ビルドは黙って捨てるので版で断る。
+pub const CURRENT_VERSION: u32 = 52;
 
 /// Stable id for shared clip content (notes). Allocated by
 /// `Song::alloc_content_id` and referenced by `Clip::content_id`.
@@ -475,6 +480,18 @@ pub struct EditorWindowGeometry {
     pub y: i32,
     pub width: u32,
     pub height: u32,
+}
+
+/// 本体の中に出したプラグインエディタの見え方 (device ごと)。[`EditorWindowGeometry`] と同じく「見方の都合」。
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditorPanelPlace {
+    /// 本体の中 / 別の窓のどちらで開くか。`None` = 設定の既定。
+    pub in_main: Option<bool>,
+    /// 左上 (px)。`None` = まだ動かしていない。
+    pub pos: Option<(f32, f32)>,
+    /// 絵の倍率。`None` = 等倍。
+    pub scale: Option<f32>,
 }
 
 /// piano roll 1 クリップ分の表示状態。`AppData.piano_roll_views`
@@ -792,6 +809,10 @@ pub struct Song {
     /// 「素材のコード → 今のコード」の差を出すのに使う。音源が消えたら [`Song::normalize_chords`] が落とす。
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub audio_chords: HashMap<AudioSourceId, Vec<AudioChordSpan>>,
+    /// v52: カメラのレーン (画面ごとの書き出しの見た目の切り替え、`docs/plan_daw_screen_mv.md` §5)。書き出す映像が
+    /// 変わるので曲の一部 (undo / `*`)。曲の長さには数えない。旧 file は空。
+    #[serde(default, skip_serializing_if = "CameraTrack::is_empty")]
+    pub camera: CameraTrack,
 }
 
 /// serde の `default = "default_true"` 用 (model の子 module も共有する)。
@@ -842,6 +863,7 @@ impl Default for Song {
                 next_mod_routing_id: 1,
                 next_scene_id: 1,
                 next_chord_id: 1,
+                next_shot_id: 1,
             },
             clip_contents: HashMap::new(),
             clip_content_names: HashMap::new(),
@@ -865,6 +887,7 @@ impl Default for Song {
             chords: Vec::new(),
             chord_follow_enabled: true,
             audio_chords: HashMap::new(),
+            camera: CameraTrack::default(),
         }
     }
 }
@@ -907,6 +930,11 @@ impl Song {
     /// `0` は "未採番" sentinel なので最低 `1` から返す。
     pub fn alloc_section_id(&mut self) -> u32 {
         ids::take_next_id(&mut self.ids.next_section_id)
+    }
+
+    /// カメラのショット [`Shot`] の安定 id を採番する。
+    pub fn alloc_shot_id(&mut self) -> u32 {
+        ids::take_next_id(&mut self.ids.next_shot_id)
     }
 
     /// docs/plan_modulation.md §1: allocate a new stable `ModSource` id,

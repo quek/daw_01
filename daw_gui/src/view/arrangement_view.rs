@@ -259,7 +259,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         // lanes 左端 (= track header の右) より左には描かせない。 左スクロールで
         // clip の左端がヘッダの下に潜っている状態でも、 値ラベルが M/S/R ボタンの
         // 上に載らないようにするための下限。
-        let lanes_left = area.x + app.cur.view.arrange_header_w.max(0.0);
+        let lanes_left = area.x + app.cur.view.look.arrange_header_w.max(0.0);
         draw_audio_clip_value_overlay(app, ui, *clip_key, *rect, lanes_left);
 
         // VOICEVOX 生成中マーカー。歌唱/読み上げトラックが合成中なら
@@ -304,7 +304,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     //       下り (b<a) で bend=+0.5 → k≈1.414 → `u^k < u` → 直線より a 寄り = 画面上。
     for (point_key, rect) in &resp.automation_point_rects {
         let key = *point_key;
-        let zoom_x = app.cur.view.arrange_zoom_x;
+        let zoom_x = app.cur.view.look.arrange_zoom_x;
         ui.context_menu_for(*rect, &CURVE_MENU_ITEMS, move |idx, ui| {
             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                 apply_curve_menu_choice(app, key, idx, zoom_x);
@@ -530,9 +530,9 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     // `arrange_snap_config`) を読むので座標変換は完全一致する。
     // r.md #53: widget 側は表示原点をピクセル境界にスナップして描くので、pixel→beat の
     // 逆変換もスナップ後の原点を使う (= 見えている位置とドロップ / Split 位置が一致する)。
-    let zoom = app.cur.view.arrange_zoom_x.max(1.0);
+    let zoom = app.cur.view.look.arrange_zoom_x.max(1.0);
     let scroll_beat = crate::widgets::arrangement::pixel_snapped_scroll_beat(
-        app.cur.view.arrange_scroll_beat,
+        app.cur.view.look.arrange_scroll_beat,
         canvas_area.w.max(1.0),
         zoom,
     );

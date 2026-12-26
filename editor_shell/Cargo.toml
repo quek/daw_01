@@ -12,6 +12,7 @@ publish.workspace = true
 
 # Linux でだけ中身を持つ (Wayland の入れ子 compositor + 私設 rootless Xwayland。docs/plan_wayland_native.md)。
 [target.'cfg(target_os = "linux")'.dependencies]
+editor_wire = { path = "../editor_wire" }
 smithay = { workspace = true }
 smithay-client-toolkit = { workspace = true }
 calloop = { workspace = true }

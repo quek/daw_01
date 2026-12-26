@@ -226,7 +226,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         let h_track_rect = horizontal_scrollbar_rect(rect, need_v);
 
         let scrolled = scroll.0.abs() > 1e-4 || scroll.1.abs() > 1e-4;
-        let now = Instant::now();
+        let now = self.now;
         // 開いている popup (menu / dropdown の一覧) の下に溝が隠れているときは、その press を拾わない
         // (ホイールと同じ基準。溝の上に重なった項目の click で背後がページ送りされる)。
         let covered = self.pointer_blocked_by_modal_popup();

@@ -58,7 +58,7 @@ const RING_W: f32 = 2.0;
 /// 開いている格子の高さ (閉じていれば 0)。Mixer の段を上へ伸ばす量 (`view::right_column` が使う)。
 #[must_use]
 pub fn grid_height(app: &AppData) -> f32 {
-    if app.cur.view.mixer_launcher_open {
+    if app.cur.view.look.mixer_launcher_open {
         #[allow(clippy::cast_precision_loss)]
         let rows = app.ui_prefs.mixer_launcher_rows.clamp(1, MAX_ROWS) as f32;
         rows * CELL_H
@@ -137,9 +137,9 @@ pub fn build(app: &AppData, columns: &MixerColumns) -> View {
         .collect();
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let rows = app.ui_prefs.mixer_launcher_rows.clamp(1, MAX_ROWS) as usize;
-    let first_row = app.cur.view.mixer_launcher_scroll.min(max_first_row(scenes.len(), rows));
+    let first_row = app.cur.view.look.mixer_launcher_scroll.min(max_first_row(scenes.len(), rows));
     // 組むセルは毎フレーム描くものだけ: 開いていれば見えている行、閉じていれば帯に出す鳴っているセル。
-    let shown: Vec<u32> = if app.cur.view.mixer_launcher_open {
+    let shown: Vec<u32> = if app.cur.view.look.mixer_launcher_open {
         scenes.iter().skip(first_row).take(rows).map(|s| s.id).collect()
     } else {
         Vec::new()
@@ -573,7 +573,7 @@ fn draw_band(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, col: &ColView
     }
     let inside = !ui.has_open_popups() && ui.pointer().pos.is_some_and(|(x, y)| body.contains(x, y) && clip.contains(x, y));
     if ui.primary_click(WidgetId::ROOT.child((b"mixer_launcher_band", row)), inside).clicked {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| app.cur.view.mixer_launcher_open = !app.cur.view.mixer_launcher_open));
+        ui.push_edit(Edit::mutate(|app: &mut AppData| app.cur.view.look.mixer_launcher_open = !app.cur.view.look.mixer_launcher_open));
     }
 }
 
@@ -591,8 +591,8 @@ pub fn take_wheel(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, grid: Re
     #[allow(clippy::cast_possible_truncation)]
     let step = (dy / CELL_H).round().abs().max(1.0) as usize;
     let first = if dy > 0.0 { view.first_row.saturating_sub(step) } else { (view.first_row + step).min(max_first) };
-    if first != app.cur.view.mixer_launcher_scroll {
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.cur.view.mixer_launcher_scroll = first));
+    if first != app.cur.view.look.mixer_launcher_scroll {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.cur.view.look.mixer_launcher_scroll = first));
     }
 }
 
@@ -669,8 +669,8 @@ pub fn drag_boundary(app: &AppData, ui: &mut Ui<'_, AppData>, pane: Rect, column
     let delta_frac = (rows as f32 - now as f32) * CELL_H / column_h;
     ui.push_edit(Edit::mutate(move |app: &mut AppData| {
         app.ui_prefs.mixer_launcher_rows = rows;
-        let p = app.cur.view.panels;
-        app.cur.view.panels = common::model::PanelLayout { mixer_frac: p.mixer_frac - delta_frac, ..p }.sanitized();
+        let p = app.cur.view.look.panels;
+        app.cur.view.look.panels = common::model::PanelLayout { mixer_frac: p.mixer_frac - delta_frac, ..p }.sanitized();
         if released {
             app.persist_app_config();
         }
@@ -750,8 +750,8 @@ pub fn follow_ring(
 fn reveal_rows(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, first: usize, last: usize) {
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let next = daw_ui_core::reveal_offset(view.first_row as f32, view.rows as f32, first as f32, last as f32) as usize;
-    if next != app.cur.view.mixer_launcher_scroll {
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.cur.view.mixer_launcher_scroll = next));
+    if next != app.cur.view.look.mixer_launcher_scroll {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.cur.view.look.mixer_launcher_scroll = next));
     }
 }
 

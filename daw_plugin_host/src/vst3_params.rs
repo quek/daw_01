@@ -10,6 +10,7 @@
 //! audio thread is single-threaded so there is no real sharing.
 
 use std::cell::UnsafeCell;
+use std::sync::Arc;
 
 use com_scrape_types::Class;
 use vst3::ComWrapper;
@@ -23,6 +24,7 @@ use vst3::Steinberg::{
 
 use crate::plugin_instance::{ParamEventKind, TimedParamEvent};
 use crate::process_scaffold::{GestureHold, ModLedger, ParamMap, fold_mod_offset};
+use crate::vst3_controller_feed::ControllerFeed;
 
 /// Max distinct parameters automated in a single buffer. Pre-allocated pool
 /// size so `set_changes` never heap-allocates in the audio thread. Real
@@ -225,24 +227,32 @@ pub struct ParamFold {
     bases: ParamMap<ParamBase>,
     mods: ModLedger,
     folded: Vec<TimedParamEvent>,
+    /// 画面側へ返す値 (変調を畳む前)。
+    feed: Arc<ControllerFeed>,
 }
 
-impl Default for ParamFold {
-    fn default() -> Self {
+impl ParamFold {
+    pub fn new(feed: Arc<ControllerFeed>) -> Self {
         use common::process_data::{MAX_PARAM_MODS, MAX_RT_EVENT_BUFFER};
         Self {
             bases: ParamMap::default(),
             mods: ModLedger::default(),
             // 届いた event + 窓の編集 + 外れた変調を戻す分 (`ModLedger` が覚える数まで)。
             folded: Vec::with_capacity(MAX_RT_EVENT_BUFFER + 64 + 2 * MAX_PARAM_MODS),
+            feed,
         }
     }
-}
 
-impl ParamFold {
     pub fn set_bases(&mut self, values: &[(u32, f64)]) {
         let base = |value: f64| ParamBase { value: value.clamp(0.0, 1.0), mod_epoch: 0, value_epoch: 0 };
         self.bases.extend(values.iter().map(|&(id, value)| (id, base(value))));
+    }
+
+    /// 画面側へ渡した値が DSP へ書かれうるとき、[`Self::fold`] の後に呼ぶ: 変調の掛かっている param は返さない (変調前の
+    /// 値が鳴ってしまう)。停止中の JUCE の controller (`juce_VST3_Wrapper.cpp` の `Param::setNormalized`) と、controller と
+    /// processor が同じオブジェクトのプラグイン (再生中も)。
+    pub fn hold_back_modulated(&self, events: &[TimedParamEvent]) {
+        events.iter().filter(|e| e.kind == ParamEventKind::Mod).for_each(|e| self.feed.forget(e.param_id));
     }
 
     /// 1 buffer ぶん。`edits` = 窓での編集 (frame 0 に、automation より先に入れる)、`events` = 時刻順。`IParamValueQueue`
@@ -253,7 +263,7 @@ impl ParamFold {
         events: &[TimedParamEvent],
         gestures: &GestureHold,
     ) -> &[TimedParamEvent] {
-        let Self { bases, mods, folded, .. } = self;
+        let Self { bases, mods, folded, feed } = self;
         let value_at = |time, id, value| TimedParamEvent::global(time, id, value, ParamEventKind::Value);
         let epoch = mods.begin();
         folded.clear();
@@ -262,6 +272,7 @@ impl ParamFold {
                 (base.value, base.value_epoch) = (value, epoch);
             }
             folded.push(value_at(0, id, value));
+            feed.forget(id);
         }
         for ev in events {
             // r.md #117: VST3 にはノート単位の param 変調が無い (global だけ効く)。
@@ -276,6 +287,7 @@ impl ParamFold {
                         (base.value, base.value_epoch) = (ev.value, epoch);
                     }
                     folded.push(*ev);
+                    feed.set(ev.param_id, ev.value);
                 }
                 ParamEventKind::Mod => {
                     let base = base.map_or(0.0, |base| {
@@ -318,7 +330,7 @@ mod tests {
     /// r.md #89: 変調は「その時刻までの」automation 値に畳む (buffer 末の値に畳むと、刻みごとに 2 つの値が交互に届く)。
     #[test]
     fn modulation_folds_over_the_automation_value_of_its_time() {
-        let mut p = ParamFold::default();
+        let mut p = ParamFold::new(Arc::new(ControllerFeed::new(std::iter::empty())));
         p.set_bases(&[(1, 0.0)]);
         let ev = |time, value, kind| TimedParamEvent::global(time, 1, value, kind);
         let events = [
@@ -334,7 +346,7 @@ mod tests {
     /// 変調の割り当てを消したら、読み込んだ state / automation / 窓の編集で決まった元の値へ 1 回だけ戻す。
     #[test]
     fn dropped_modulation_returns_to_the_base_value() {
-        let mut p = ParamFold::default();
+        let mut p = ParamFold::new(Arc::new(ControllerFeed::new(std::iter::empty())));
         p.set_bases(&[(1, 0.25), (2, 0.5)]);
         let hold = GestureHold::default();
         let wobble = [1, 2].map(|id| TimedParamEvent::global(0, id, 0.25, ParamEventKind::Mod));

@@ -118,6 +118,7 @@ impl AppData {
     /// preview GPU 状態 / マスターメーター積算 / 旧タブの id を指す一時 UI)。
     fn on_active_tab_changed(&mut self) {
         let key = self.cur.key;
+        self.camera_after_tab_change();
         self.send_audio(AudioCommand::SetScopeProject { project: key });
         self.activity.active_project.store(key.0, Ordering::Release);
         // preview 窓のフレームテクスチャ / decode ring は別 project の映像なので捨てる
@@ -127,8 +128,9 @@ impl AppData {
         // preview の画像テクスチャは上で捨てられ、CPU 側の staging は upload 済みで
         // 残っていない。開いている preview にこのタブの画像を出すため、ディスクから
         // 読み直す (preview を後から開いたときと同じ経路。冪等)。
-        if self.ui_prefs.preview_window_visible || self.ui_prefs.screen_overlay_visible {
-            self.begin_asset_decode("プレビュー用の画像を読込中");
+        let reload = std::mem::take(&mut self.cur.media.reload_on_show);
+        if reload || self.ui_prefs.preview_window_visible || self.ui_prefs.screen_overlay_visible {
+            self.begin_asset_decode("画像を読込中");
         }
         // 積算ラウドネスは「いま聴いている曲」のもの。別の曲の値を引き継がない。
         self.reset_master_loudness();
@@ -402,11 +404,11 @@ impl AppData {
         }
     }
 
-    /// エディタ窓のタイトル追従 ([`Self::sync_plugin_editor_titles`]) を全タブで回す。背景タブの
+    /// エディタ窓のタイトルと出し先の追従 ([`Self::sync_plugin_editors`]) を全タブで回す。背景タブの
     /// 窓も開いたまま残り (Q6)、背景タブ宛ての event (別タブへの drop 等) でその Song も変わる。
-    pub fn sync_all_plugin_editor_titles(&mut self) {
+    pub fn sync_all_plugin_editors(&mut self) {
         for key in self.tabs.order.clone() {
-            self.with_project(key, |app| app.sync_plugin_editor_titles());
+            self.with_project(key, |app| app.sync_plugin_editors());
         }
     }
 

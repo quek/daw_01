@@ -115,9 +115,9 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         if multi {
             let keys: Vec<common::model::ClipKey> =
                 shown.iter().filter_map(|r| app.live_clip_key(*r)).collect();
-            if app.cur.view.multi_clip_view_key != keys {
+            if app.cur.view.look.multi_clip_view_key != keys {
                 ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                    app.cur.view.multi_clip_view_key = keys.clone();
+                    app.cur.view.look.multi_clip_view_key = keys.clone();
                     app.handle_event(AppEvent::FitPianoRollToClip);
                 }));
             }
@@ -1565,7 +1565,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                         // kbd 上 (px < grid.x) は anchor を grid 左端に clamp (負の拍 anchor を回避)。
                         let anchor_px = px.clamp(grid.x, grid.x + grid.w);
                         let factor = (sy * 0.005).exp();
-                        let new_zoom = (zoom_x * factor).clamp(8.0, 400.0);
+                        let new_zoom = crate::app_types::clamp_piano_roll_zoom_x(zoom_x * factor);
                         if (new_zoom - zoom_x).abs() > 1e-3 {
                             let anchor_beat =
                                 f64::from(scroll_beat) + f64::from((anchor_px - grid.x) / zoom_x);
@@ -1580,7 +1580,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                     } else if modifiers.alt {
                         // Alt+wheel: 縦ズーム。マウス位置のピッチを anchor として保持。
                         let factor = (sy * 0.005).exp();
-                        let new_zoom = (zoom_y * factor).clamp(6.0, 40.0);
+                        let new_zoom = crate::app_types::clamp_piano_roll_zoom_y(zoom_y * factor);
                         if (new_zoom - zoom_y).abs() > 1e-3 {
                             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                             let anchor_pitch =
@@ -1743,7 +1743,7 @@ fn draw_snap_toolbar(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
         "pr_fold_to_scale",
         "Fold",
         Rect { x, y, w: fold_w, h },
-        app.cur.view.piano_roll_fold,
+        app.cur.view.look.piano_roll_fold,
         &toggle_style,
         |_| {
             Edit::mutate(|app: &mut AppData| {

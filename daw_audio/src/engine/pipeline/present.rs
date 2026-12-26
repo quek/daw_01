@@ -119,8 +119,7 @@ impl ProjectRt {
         let s = &self.pipe.slots[i];
         telemetry.set_master_limiter_gr_db(s.meters.limiter_gr_db);
         let Some(plane) = self.plane.as_deref() else { return };
-        let gr = s.outs.iter().take(song.tracks.len()).flat_map(|o| &o.native_gr).chain(&s.meters.native_gr);
-        plane.publish_native_meters(gr.copied());
+        plane.publish_native_meters(s.meters.device_gr(&s.outs[..s.outs.len().min(song.tracks.len())]));
         let stage = &self.input_stage;
         plane.publish_tracks(song.tracks.iter().zip(&s.outs).enumerate().map(|(t, (track, o))| {
             // r.md #156: 録音待機中でモニターしていないトラックは入力レベルを出す。

@@ -45,12 +45,7 @@ fn spawn_gui() -> Gui {
 }
 
 fn spawn_gui_with(args: &[String]) -> Gui {
-    // 私設の data dir (wl_headless.sh が XDG_DATA_HOME を隔離する)。plugin DB を空で置き、起動時の
-    // 全プラグインの scan (十数秒) を避ける。builtin は読み込み時に足される。
-    let data = std::path::PathBuf::from(std::env::var_os("XDG_DATA_HOME").expect("XDG_DATA_HOME (wl_headless.sh)"))
-        .join("daw_01");
-    std::fs::create_dir_all(&data).unwrap();
-    std::fs::write(data.join("plugin_database.json"), r#"{"entries":[]}"#).unwrap();
+    wl_support::write_empty_plugin_db();
 
     let log = std::path::PathBuf::from(std::env::var_os("WL_HEADLESS_DIR").unwrap()).join("daw_gui.log");
     let out = std::fs::File::create(&log).unwrap();
@@ -128,8 +123,8 @@ fn clip_drag_hands_the_file_to_a_window_over_the_arrangement() {
 
     let (mut target, over) = dragon_target(60, 400);
 
-    // 1280x720 の画面で、クリップは x 820..916 (1 拍 = 24px) / y 240..324。移動は上端の名前の所をつかむ (下は範囲選択)。
-    let clip = (868, 250);
+    // 1280x720 の画面で、クリップは x 820..916 (1 拍 = 24px) / y 260..344。移動は上端の名前の所をつかむ (下は範囲選択)。
+    let clip = (868, 270);
     drag(&vptr_bin, clip, over);
     assert_eq!(target.expect("/", Duration::from_secs(10)), file.display().to_string());
     clip_at("CLIP_AT=0");

@@ -324,6 +324,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         let drag_cancel = self.drag_cancel_requested();
         let mut cancel_restore: Option<f32> = None;
         let (drag_anchor, release_initial_value, drag_distance) = {
+            let now = self.now;
             let state: &mut KnobState = self.widget_state(wid);
             if drag_cancel && let Some(anchor) = state.drag_anchor {
                 let init = state.drag_initial_value.take();
@@ -338,7 +339,6 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 && let Some((px, py)) = pointer.pos
                 && rect.contains(px, py)
             {
-                let now = Instant::now();
                 let is_double = state.last_click.is_some_and(|c| {
                     now.duration_since(c.when).as_millis() < DOUBLE_CLICK_MS
                         && (c.pos.0 - px).hypot(c.pos.1 - py) < DOUBLE_CLICK_PX

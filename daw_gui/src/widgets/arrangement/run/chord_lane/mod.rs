@@ -14,7 +14,7 @@ use crate::app::AppData;
 use crate::state::chord_band::ChordLaneGeom;
 use crate::widgets::chord_colors::{chord_box_fill, chord_box_ink};
 
-mod controls;
+pub(super) mod controls;
 mod draw;
 mod gesture;
 mod handoff;
@@ -26,7 +26,7 @@ const CHORD_LANE_H: f32 = 20.0;
 /// 帯の高さ (隠していれば 0)。レイアウト (`frame::build` / `view_build`) の唯一の口。
 #[must_use]
 pub(in crate::widgets::arrangement) fn lane_h(app: &AppData) -> f32 {
-    if app.cur.view.chord_band.visible { CHORD_LANE_H } else { 0.0 }
+    if app.cur.view.look.chord_band.visible { CHORD_LANE_H } else { 0.0 }
 }
 
 /// 箱 1 つの 1 フレーム分のビュー。コード名は描く箱だけ描画時に引く (`draw::draw_box` — 見えていない箱の

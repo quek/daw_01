@@ -747,7 +747,7 @@ fn draw_playback_buttons(
     icons::toggle_button(
         ui,
         "transport_follow",
-        follow_icon(app.cur.view.arrange_follow),
+        follow_icon(app.cur.view.look.arrange_follow),
         follow_rect,
         false, // 色を付けない (ユーザー指定) ので active 強調はしない
         &style_follow(&app.theme),

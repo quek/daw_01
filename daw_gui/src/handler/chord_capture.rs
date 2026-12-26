@@ -90,7 +90,7 @@ impl AppData {
     /// 和音の頭 / 終わりの拍: いまの playhead をアレンジの snap に合わせたもの。
     fn chord_capture_beat(&self) -> f64 {
         let raw = self.cur.transport.playhead_beat.map_or(0.0, f64::from).max(0.0);
-        crate::view::snap::arrange_snap_config(self).snap_beat(raw, false, self.cur.view.arrange_zoom_x).max(0.0)
+        crate::view::snap::arrange_snap_config(self).snap_beat(raw, false, self.cur.view.look.arrange_zoom_x).max(0.0)
     }
 
     /// 録った箱 `id` の終わりを `end` まで伸ばす (次の和音を弾き始めた位置まで。縮めはしない)。

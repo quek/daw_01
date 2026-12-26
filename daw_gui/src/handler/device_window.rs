@@ -1,7 +1,7 @@
-//! handler::device_window — 本体窓の中に浮かぶ内蔵シンセの画面の開閉・重なり順と、内蔵シンセの param の表。
-//! Rack の Par の開閉は [`super::rack_view`]。
+//! handler::device_window — 本体窓の中に浮かぶ画面 (内蔵シンセ・本体の中に出したプラグインエディタ) の開閉・重なり順と、
+//! 内蔵シンセの param の表。Rack の Par の開閉は [`super::rack_view`]。
 //!
-//! 描くのは `view::fm4`。値は Song のレーンが持ち、ここにあるのは「見方の都合」だけ (`*` は付かない)。
+//! 描くのは `view::device_windows`。値は Song のレーンが持ち、ここにあるのは「見方の都合」だけ (`*` は付かない)。
 
 use common::model::AutomationTarget;
 use common::protocol::{PluginParamInfo, plugin_param_flags};
@@ -16,6 +16,31 @@ pub struct DeviceWindow {
     pub cascade: usize,
     /// 開いたときのインスペクタの幅。まだ動かしていない画面はこの右隣に出す (後でインスペクタの幅を変えても動かない)。
     pub beside_w: f32,
+    /// 左上の位置 (px)。まだ動かしていなければ `None`。
+    pub pos: Option<(f32, f32)>,
+    /// プラグインエディタの絵の倍率 (内蔵シンセは常に 1)。
+    pub scale: f32,
+}
+
+/// 絵の倍率の範囲。
+pub(crate) const SCALE_RANGE: (f32, f32) = (0.25, 4.0);
+
+#[must_use]
+pub(crate) fn clamp_scale(scale: f32) -> f32 {
+    scale.clamp(SCALE_RANGE.0, SCALE_RANGE.1)
+}
+
+/// 既定の位置をずらす段のうち、空いている一番小さいもの。
+fn free_cascade(windows: &[DeviceWindow]) -> usize {
+    (0..).find(|n| windows.iter().all(|w| w.cascade != *n)).unwrap_or(0)
+}
+
+/// 本体の中へ絵を送る口が繋がっているか。
+pub(crate) fn editors_reach_main() -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::editor_link::connected();
+    #[cfg(not(target_os = "linux"))]
+    false
 }
 
 impl AppData {
@@ -52,32 +77,217 @@ impl AppData {
             && self.plugin_node(*device_id).is_some_and(|(p, _)| p.song_owns_param_values())
     }
 
-    /// `DeviceEvent::ToggleDeviceWindow`。開いたら一番上に出す。
+    /// `DeviceEvent::ToggleDeviceWindow` / ✕ / Esc。プラグインのエディタは、自分の窓にも出ていれば本体の中の絵だけを
+    /// 消し、出ていなければエディタごと閉じる。
     pub(crate) fn toggle_device_window(&mut self, device_id: u64) {
-        let open = self.device_window_open(device_id);
-        let beside_w = crate::view::track_inspector::panel_width(self);
-        let windows = &mut self.cur.view.device_windows;
-        windows.retain(|w| w.device_id != device_id);
-        if !open {
-            let cascade = (0..).find(|n| windows.iter().all(|w| w.cascade != *n)).unwrap_or(0);
-            windows.push(DeviceWindow { device_id, cascade, beside_w });
+        if !self.device_window_open(device_id) {
+            self.show_device_window(device_id);
+        } else if self.cur.pipc.open_plugin_guis.contains_key(&device_id) && self.editor_in_main(device_id) {
+            self.send_plugin(common::protocol::PluginCommand::CloseSlotGui { device: self.dev(device_id) });
+        } else {
+            self.hide_device_window(device_id);
         }
+    }
+
+    /// 開いている画面の並びを変える。プラグインのエディタの開閉はプラグインの側からも起きるので、手で画面を変えた
+    /// ことにはせず、カメラ OFF で戻る見方にも書く。
+    fn edit_device_windows(&mut self, device_id: u64, f: impl Fn(&mut Vec<DeviceWindow>)) {
+        if self.is_fm4(device_id) {
+            f(&mut self.cur.view.look.device_windows);
+        } else {
+            self.edit_look_everywhere(|look| f(&mut look.device_windows));
+        }
+    }
+
+    /// 本体の中から消す。
+    pub(crate) fn hide_device_window(&mut self, device_id: u64) {
+        let device = self.dev(device_id);
+        self.ui_ephemeral.editor_input.focus_on_open.take_if(|d| *d == device);
+        self.edit_device_windows(device_id, |windows| windows.retain(|w| w.device_id != device_id));
+    }
+
+    /// 開いているエディタの帳簿を空にする (host が落ちた / 曲を降ろした。窓はもう無い)。残すと、次の GUI ボタンが
+    /// 「閉じる」として扱われる。
+    pub(crate) fn forget_open_editors(&mut self) {
+        let open = std::mem::take(&mut self.cur.pipc.open_plugin_guis);
+        self.cur.camera.editors = Default::default();
+        let key = self.pk();
+        self.ui_ephemeral.editor_input.focus_on_open.take_if(|d| d.project == key && open.contains_key(&d.device_id));
+        self.edit_look_everywhere(|look| look.device_windows.retain(|w| !open.contains_key(&w.device_id)));
+    }
+
+    /// エディタを本体の中に出し、絵が出たらキーを受けさせる。
+    pub(crate) fn show_editor_in_main(&mut self, device_id: u64) {
+        self.ui_ephemeral.editor_input.focus_on_open = Some(self.dev(device_id));
+        self.show_device_window(device_id);
+    }
+
+    /// 一番上に出す。
+    pub(crate) fn show_device_window(&mut self, device_id: u64) {
+        let window = self.placed_device_window(device_id);
+        self.edit_device_windows(device_id, |windows| {
+            windows.retain(|w| w.device_id != device_id);
+            windows.push(DeviceWindow { cascade: free_cascade(windows), ..window });
+        });
+    }
+
+    /// 前に置いた所に出す画面。
+    fn placed_device_window(&self, device_id: u64) -> DeviceWindow {
+        let view = &self.cur.view;
+        let place = view.plugin_editor_panels.get(&device_id).copied().unwrap_or_default();
+        DeviceWindow {
+            device_id,
+            cascade: 0,
+            beside_w: crate::view::track_inspector::panel_width(self),
+            pos: place.pos,
+            scale: place.scale.unwrap_or(1.0),
+        }
+    }
+
+    /// 自分の窓だけに出しているエディタを、本体の中に映すときの画面。
+    pub(crate) fn editors_in_own_windows(&self) -> Vec<DeviceWindow> {
+        let for_shots = &self.cur.camera.editors.opened;
+        let mut out: Vec<_> = self
+            .cur
+            .pipc
+            .open_plugin_guis
+            .iter()
+            .filter(|(id, open)| !open.in_main && !for_shots.contains(id) && !self.device_window_open(**id))
+            .map(|(id, _)| self.placed_device_window(*id))
+            .collect();
+        out.sort_unstable_by_key(|w| w.device_id);
+        let mut shown = self.cur.view.look.device_windows.clone();
+        for w in &mut out {
+            w.cascade = free_cascade(&shown);
+            shown.push(*w);
+        }
+        out
+    }
+
+    /// 開いているエディタを操作する所が本体の中か (開いていなければ、次に開く所)。
+    #[must_use]
+    pub fn editor_in_main(&self, device_id: u64) -> bool {
+        self.cur.pipc.open_plugin_guis.get(&device_id).map_or_else(|| self.editor_opens_in_main(device_id), |e| e.in_main)
+    }
+
+    /// 本体の中に絵を出せるか。出せなければ、そう知らせる (別の窓を使う)。
+    pub(crate) fn can_show_editors_in_main(&mut self) -> bool {
+        let ok = editors_reach_main();
+        if !ok {
+            self.ui_ephemeral.status_message = "エディタを本体の中に出せないので、別の窓に出します".into();
+        }
+        ok
+    }
+
+    /// 本体の中に出そうとしたエディタの絵を、GPU に取り込めなかった。別の窓へ戻す (カメラのために開いたものは閉じる)。
+    pub(crate) fn editor_cannot_show_in_main(&mut self, device: common::protocol::DeviceAddr) {
+        self.with_project(device.project, |app| {
+            if app.cur.camera.editors.opened.contains(&device.device_id) {
+                app.ui_ephemeral.status_message = "この GPU では、エディタをカメラの画面に映せません".into();
+                app.close_shot_editor(device.device_id);
+                return;
+            }
+            app.ui_ephemeral.status_message = "この GPU ではエディタを本体の中に出せないので、別の窓に出します".into();
+            let Some(open) = app.cur.pipc.open_plugin_guis.get_mut(&device.device_id) else { return };
+            open.in_main = false;
+            app.hide_device_window(device.device_id);
+        });
+    }
+
+    /// エディタを次に本体の中で開くか (device ごとの選択、無ければ設定の既定)。
+    #[must_use]
+    pub fn editor_opens_in_main(&self, device_id: u64) -> bool {
+        let chosen = self.cur.view.plugin_editor_panels.get(&device_id).and_then(|p| p.in_main);
+        cfg!(target_os = "linux") && chosen.unwrap_or(self.ui_prefs.editors_in_main)
+    }
+
+    /// `DeviceEvent::SetEditorInMain`。窓への指示は、次のフレームの [`Self::sync_plugin_editors`] が送る。
+    pub(crate) fn set_editor_in_main(&mut self, device_id: u64, in_main: bool) {
+        self.cur.view.plugin_editor_panels.entry(device_id).or_default().in_main = Some(in_main);
+        if !self.cur.pipc.open_plugin_guis.contains_key(&device_id) || (in_main && !self.can_show_editors_in_main()) {
+            return;
+        }
+        if let Some(open) = self.cur.pipc.open_plugin_guis.get_mut(&device_id) {
+            open.in_main = in_main;
+        }
+        if in_main {
+            self.show_editor_in_main(device_id);
+        } else {
+            self.hide_device_window(device_id);
+        }
+    }
+
+    /// 本体の中に出しているエディタの絵 (まだ来ていなければ `None`)。
+    #[must_use]
+    pub fn editor_panel(&self, device_id: u64) -> Option<&crate::state::editor_panel::EditorPanel> {
+        self.ui_ephemeral.editor_panels.get(&self.dev(device_id))
+    }
+
+    /// 本体の中のエディタが、いまキーを受けているか (本体の窓が前面でなければ届かない)。書き出しの絵では、手元の操作の
+    /// 状態を映さない。
+    #[must_use]
+    pub fn editor_receives_keys(&self, device_id: u64) -> bool {
+        !self.ui_ephemeral.capturing_screen
+            && self.editor_panel(device_id).is_some_and(|e| self.key_receiving_editor() == Some(e.xid))
+    }
+
+    /// いまキーを受けるエディタの X 窓。
+    #[must_use]
+    pub fn key_receiving_editor(&self) -> Option<u32> {
+        self.ui_ephemeral.editor_input.key_focus.filter(|_| self.activity.main_focused)
     }
 
     #[must_use]
     pub fn device_window_open(&self, device_id: u64) -> bool {
-        self.cur.view.device_windows.iter().any(|w| w.device_id == device_id)
+        self.cur.view.look.device_windows.iter().any(|w| w.device_id == device_id)
     }
 
     /// いま描く浮かぶ画面 (下から上)。消えた device・無効なトラックの device は飛ばす (undo で戻れば、また出る)。
     pub fn shown_device_windows(&self) -> impl DoubleEndedIterator<Item = DeviceWindow> + '_ {
-        let shown = |w: &DeviceWindow| self.is_fm4(w.device_id) && self.is_live_device(w.device_id);
-        self.cur.view.device_windows.iter().copied().filter(shown)
+        let shown = |w: &DeviceWindow| {
+            self.is_live_device(w.device_id) && (self.is_fm4(w.device_id) || self.editor_panel(w.device_id).is_some())
+        };
+        self.cur.view.look.device_windows.iter().copied().filter(shown)
+    }
+
+    /// 動かした画面の位置を決める。カメラが画面を持っている間はその場限りで、プロジェクトには残さない。
+    pub(crate) fn move_device_window(&mut self, device_id: u64, rect: daw_ui_renderer::Rect) {
+        let pos = Some((rect.x.round(), rect.y.round()));
+        if let Some(w) = self.cur.view.look.device_windows.iter_mut().find(|w| w.device_id == device_id) {
+            w.pos = pos;
+        }
+        if self.cur.view_base.is_some() {
+            return;
+        }
+        self.cur.view.plugin_editor_panels.entry(device_id).or_default().pos = pos;
+    }
+
+    /// 本体の中のエディタの絵の倍率を変える (左上は動かさない)。
+    pub(crate) fn scale_device_window(&mut self, device_id: u64, scale: f32) {
+        let scale = clamp_scale(scale);
+        if let Some(w) = self.cur.view.look.device_windows.iter_mut().find(|w| w.device_id == device_id) {
+            w.scale = scale;
+        }
+        if self.cur.view_base.is_none() {
+            self.cur.view.plugin_editor_panels.entry(device_id).or_default().scale = Some(scale);
+        }
+    }
+
+    /// 本体の中のエディタの大きさ (プラグインの px) を、プラグイン自身に変えさせる。絵の大きさは、プラグインが描き直した
+    /// ときに変わる。
+    pub(crate) fn resize_plugin_editor(&mut self, device_id: u64, (width, height): (u32, u32)) {
+        self.send_plugin(common::protocol::PluginCommand::ResizeSlotGui { device: self.dev(device_id), width, height });
+    }
+
+    /// 設定の「エディタを本体の中で開く」。開いているエディタは動かさない。
+    pub(crate) fn set_editors_in_main(&mut self, on: bool) {
+        self.ui_prefs.editors_in_main = on;
+        self.persist_app_config();
     }
 
     /// 押した画面を一番上へ。
     pub(crate) fn raise_device_window(&mut self, device_id: u64) {
-        let windows = &mut self.cur.view.device_windows;
+        let windows = &mut self.cur.view.look.device_windows;
         if let Some(i) = windows.iter().position(|w| w.device_id == device_id) {
             windows[i..].rotate_left(1);
         }
@@ -86,7 +296,7 @@ impl AppData {
     /// FM シンセの Par でエンベロープを見ている行 (`common::fm4::env_param` の添字)。
     #[must_use]
     pub fn fm4_selected_env(&self, device_id: u64) -> usize {
-        self.cur.view.fm4_selected_env.get(&device_id).copied().unwrap_or(0)
+        self.cur.view.look.fm4_selected_env.get(&device_id).map_or(0, |i| (*i).min(common::fm4::ENVS - 1))
     }
 }
 
@@ -117,7 +327,7 @@ mod tests {
             app.drain_pending_gui_opens();
             let asked = std::iter::from_fn(|| rx.try_recv().ok()).any(|c| matches!(c, PluginCommand::OpenSlotGuiEmbedded { .. }));
             assert_eq!(asked, has_window, "{id}");
-            assert_eq!(app.cur.view.open_rack_panels.contains(&RackPanelKey::Device(device_id)), !has_window, "{id}");
+            assert_eq!(app.cur.view.look.open_rack_panels.contains(&RackPanelKey::Device(device_id)), !has_window, "{id}");
         }
     }
 }

@@ -129,7 +129,7 @@ fn draw_mini(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: &RowCtx<'_>, entry: &
         }
         NativeKind::Comp | NativeKind::BusComp => {
             let rect = Rect { y: area.y + (area.h - MINI_GR_H) * 0.5, h: MINI_GR_H, ..area };
-            let gr = app.cur.transport.native_gr.get(id);
+            let gr = app.cur.transport.live.native_gr.get(id);
             draw_gr_horizontal(app, ui, wid(ParamSurface::Rack, key, "mini_gr", ()), rect, gr, true, GR_METER_RANGE_DB, None);
         }
         // Reverb / Delay は行に小表示を持たない (名前と ON/OFF だけ)。
@@ -247,7 +247,7 @@ pub(super) fn draw_master_tail(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: &Ro
     let mini_hit = Rect { x: right, y: y + 2.0, w: MINI_W, h: ROW_H - 4.0 };
     if on {
         let seg = Rect { y: y + (ROW_H - MINI_GR_H) * 0.5, h: MINI_GR_H, ..mini_hit };
-        draw_gr_segments(app, ui, wid(ParamSurface::Rack, key, "mini_gr", ()), seg, app.cur.transport.master_limiter_gr, true, LIMITER_GR_SEGMENTS);
+        draw_gr_segments(app, ui, wid(ParamSurface::Rack, key, "mini_gr", ()), seg, app.cur.transport.live.master_limiter_gr, true, LIMITER_GR_SEGMENTS);
     }
     // 名前と、OFF なら直後に札 (内蔵 device の行と同じ)。
     let name_x = x + ROW_NAME_X;

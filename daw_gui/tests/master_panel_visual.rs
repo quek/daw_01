@@ -152,10 +152,10 @@ fn render_themed(
 ) -> Vec<u8> {
     let (mut app, _rx) = build_app();
     app.handle_event(AppEvent::SetTheme(theme.to_string()));
-    if app.ui_prefs.master_panel_open != open {
+    if app.ui_prefs.side.master_panel_open != open {
         app.handle_event(AppEvent::ToggleMasterPanel);
     }
-    assert_eq!(app.ui_prefs.master_panel_open, open);
+    assert_eq!(app.ui_prefs.side.master_panel_open, open);
     app.handle_event(AppEvent::AddInstrumentTrack);
     app.handle_event(AppEvent::MasterMeterTick(Box::new(playing_snapshot())));
 

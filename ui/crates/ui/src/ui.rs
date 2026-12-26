@@ -38,6 +38,7 @@ use crate::widgets::drag_in_rect::{DragInRectState, DragInfo, DragKind};
 mod cursor;
 mod debug_overlay;
 mod focused_keys;
+mod raw_input;
 mod typography;
 pub use typography::DEFAULT_CONTROL_FONT_SIZE;
 use crate::widgets::drag_rect::{DragRect, DragRectState};
@@ -435,6 +436,18 @@ impl<M: ?Sized + 'static> UiHost<M> {
         self.set_cursor_request = Some(sink);
     }
 
+    /// 直近のフレームで、文字の入力欄に focus があったか。
+    #[must_use]
+    pub fn is_typing(&self) -> bool {
+        self.last_typing_focus
+    }
+
+    /// 開いている popup (メニュー / ダイアログ) があるか。
+    #[must_use]
+    pub fn has_open_popups(&self) -> bool {
+        !self.open_popups.is_empty()
+    }
+
     /// 直前の `frame()` 呼び出しでフォーカスが変化したか。
     /// `frame()` が自動で `redraw_request` を呼ぶので、利用者がこの値を query して
     /// 再描画する必要は **ない** (互換性のため公開しているだけ)。
@@ -607,7 +620,8 @@ impl<M: ?Sized + 'static> UiHost<M> {
         F: for<'a> FnOnce(&'a M, &mut Ui<'a, M>),
     {
         let mut edits: Vec<Edit<M>> = Vec::new();
-        let FrameInput { pointer, keyboard, ime, file_drop, file_hover, input_backlog: _ } = input;
+        let FrameInput { pointer, keyboard, ime, file_drop, file_hover, input_backlog: _, now } = input;
+        let now = now.unwrap_or_else(std::time::Instant::now);
         let mut keyboard_events = keyboard;
         let mut ime_events = ime;
 
@@ -756,7 +770,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             press: mut pending_double_click_press,
             release: mut pending_double_click,
             triple_press: pending_triple_click_press,
-        } = self.double_click.update(&pointer);
+        } = self.double_click.update(&pointer, now);
 
         // daw_01 r.md #35: 右ボタンの **click (= context menu)** と **drag** の分離。
         // press 位置を覚えておき、release frame に移動量が double-click 閾値の px 未満なら
@@ -836,6 +850,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             redraw_requested: &mut redraw_requested,
             file_drop,
             file_hover,
+            now,
             pending_shortcuts: &mut pending_shortcuts,
             typing_focus: &mut typing_focus,
             undo_to_app: &mut undo_to_app,
@@ -1070,6 +1085,7 @@ pub struct Ui<'a, M: ?Sized + 'static> {
     pub(crate) file_drop: Option<DroppedFiles>,
     /// M8 Phase 32: 現在 hover 中の file 一覧 (read-only、`is_file_hovering_in_rect` で参照)。
     pub(crate) file_hover: Option<(f32, f32)>,
+    pub(crate) now: std::time::Instant,
     // ---- M8 Phase 30 shortcut ----
     /// frame 頭で `shortcut_map.matches` した name 一覧。`take_shortcut(name)` で 1 度だけ消費。
     pub(crate) pending_shortcuts: &'a mut Vec<&'static str>,
@@ -2048,7 +2064,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             return None;
         }
         let drop_pos = self.file_drop.as_ref()?.position;
-        if !rect.contains(drop_pos.0, drop_pos.1) {
+        if !rect.contains(drop_pos.0, drop_pos.1) || self.under_floating_window(drop_pos) {
             return None;
         }
         self.file_drop.take()
@@ -2071,7 +2087,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         if self.pointer_blocked_by_modal_popup() {
             return None;
         }
-        self.file_hover
+        self.file_hover.filter(|pos| !self.under_floating_window(*pos))
     }
 
     // ============================================================

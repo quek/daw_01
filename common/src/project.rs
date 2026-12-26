@@ -1079,6 +1079,10 @@ mod tests {
                 (7, EditorWindowGeometry { x: 240, y: 160, width: 880, height: 162 }),
                 (11, EditorWindowGeometry { x: -40, y: 900, width: 1105, height: 687 }),
             ],
+            plugin_editor_panels: vec![(
+                7,
+                crate::model::EditorPanelPlace { in_main: Some(true), pos: Some((40.0, 80.0)), scale: Some(0.5) },
+            )],
             launcher_layout: crate::model::LauncherLayout::LauncherOnly,
             launcher_width: 420.0,
             launcher_scene_col_w: 96.0,
@@ -1092,6 +1096,7 @@ mod tests {
             inspector_collapsed: vec!["clip.audio".into(), "track.rack".into()],
             inspector_open_details: vec!["detail.launch_midi".into()],
             chord_lane_hidden: true,
+            camera_lane_hidden: true,
             chord_notation: crate::chord_name::ChordNotation::Roman,
             chord_tools: crate::model::ChordToolsView {
                 audition_track: Some(3),

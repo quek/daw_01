@@ -331,7 +331,7 @@ fn クリップの入力欄の中のマウス操作は下のクリップに届�
     let field = scene.iter_glyphs().find(|g| g.text.as_ref() == "Wq").expect("入力欄が出る");
     let from = (field.left + 4.0, field.top + 6.0);
     let to = (from.0 + 200.0, from.1);
-    let panels = app.cur.view.panels;
+    let panels = app.cur.view.look.panels;
 
     press(&mut host, &mut app, from);
     run(&mut host, &mut app, PointerFrame { pos: Some(to), primary_pressed: true, ..PointerFrame::default() }, Vec::new());
@@ -341,7 +341,7 @@ fn クリップの入力欄の中のマウス操作は下のクリップに届�
     idle(&mut host, &mut app);
     assert!(app.cur.peph.inline_rename.is_some(), "改名は続いている");
     assert_eq!(start(&app), 0.0, "クリップは動かない");
-    assert_eq!(app.cur.view.panels, panels, "エディタは開かない");
+    assert_eq!(app.cur.view.look.panels, panels, "エディタは開かない");
     // 単語が選ばれているので、打つと置き換わる。
     run(&mut host, &mut app, PointerFrame::default(), typed("New"));
     run(&mut host, &mut app, PointerFrame::default(), key(PhysicalKey::Enter));

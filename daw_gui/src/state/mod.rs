@@ -17,6 +17,7 @@ pub mod node_index;
 /// r.md #129: plugin host が送る param 表 (世代つき、所有者は `ProjectIpc`)。
 pub mod plugin_params;
 pub mod transport;
+pub mod live_readouts;
 pub mod selection;
 pub mod ipc;
 pub mod voicevox;
@@ -26,6 +27,7 @@ pub mod ui_prefs;
 pub mod fm4_preset;
 pub mod track_preset;
 pub mod ui_ephemeral;
+pub mod editor_panel;
 pub mod activity;
 /// r.md #87: クリップランチャーの session-only な UI 状態。
 pub mod launcher_ui;
@@ -39,6 +41,8 @@ pub mod virtual_keyboard;
 pub mod audio_device;
 /// MIDI 機器 (入力デバイスの ON/OFF / コントローラー)。
 pub mod midi_devices;
+/// カメラのショットを当てている間に退避しておく元の見方。
+pub mod camera;
 /// r.md #157: コードトラックの帯の表示状態とポップアップ。
 pub mod chord_band;
 /// r.md #157: コードの試聴 / voicing / 検出 / 録音の、タブごとの状態。

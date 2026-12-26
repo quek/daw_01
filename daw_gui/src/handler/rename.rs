@@ -59,6 +59,7 @@ impl AppData {
             RenameTarget::Chain(id) if !r.text.trim().is_empty() => self.rename_parallel_chain(id, r.text),
             RenameTarget::Parallel(_) | RenameTarget::Chain(_) => {}
             RenameTarget::Scene(id) => self.rename_scene_to(id, &r.text),
+            RenameTarget::Shot(id) => self.rename_shot_to(id, &r.text),
         }
     }
 
@@ -86,6 +87,7 @@ impl AppData {
             RenameTarget::Parallel(id) => song.parallel_by_id(id).is_some(),
             RenameTarget::Chain(id) => song.chain_by_id(id).is_some(),
             RenameTarget::Scene(id) => song.scene_index(id).is_some(),
+            RenameTarget::Shot(id) => song.camera.shot_by_id(id).is_some(),
         }
     }
 
@@ -110,6 +112,7 @@ impl AppData {
                 let i = song.scene_index(id)?;
                 Some(song.scenes[i].display_name(i))
             }
+            RenameTarget::Shot(id) => song.camera.shot_by_id(id).map(|s| s.name.clone()),
         }
     }
 
@@ -144,6 +147,12 @@ impl AppData {
             }
             _ => false,
         });
+    }
+
+    /// ショット名の確定。空にすると番号の自動名へ戻る。
+    fn rename_shot_to(&mut self, id: u32, text: &str) {
+        let name = text.trim();
+        self.edit_shot(id, |s| s.name = name.to_string());
     }
 
     /// clip rename の編集バッファ seed / no-op 判定の比較基準となる現在の表示名。

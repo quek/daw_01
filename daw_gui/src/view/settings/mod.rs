@@ -19,6 +19,7 @@ mod audio;
 mod audio_choices;
 mod midi;
 mod page;
+mod plugins;
 mod theme;
 mod voicevox;
 
@@ -289,6 +290,7 @@ fn draw_page(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             SettingsCategory::Audio => audio::draw(ui, &mut pg),
             SettingsCategory::Midi => midi::draw(ui, &mut pg),
             SettingsCategory::Voicevox => voicevox::draw(ui, &mut pg),
+            SettingsCategory::Plugins => plugins::draw(ui, &mut pg),
             SettingsCategory::Theme => theme::draw(ui, &mut pg),
         }
         measured.set(pg.y + page::PAD - top);

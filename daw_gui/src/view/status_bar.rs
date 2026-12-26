@@ -23,9 +23,13 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     let pad = 12.0;
     let line_y = area.y + (area.h - 11.0) * 0.5;
 
+    // 画面ごとの書き出しには、フォルダの場所 (ユーザー名が入りうる) と操作の通知、この機械の負荷を映さない。
+    let capturing = app.ui_ephemeral.capturing_screen;
+    let meters = app.ui_prefs.resource_monitor_enabled && !capturing;
+
     // 左側テキストが使える右端。 常駐メーターが出ているならその手前まで
     // (下の描画より先に決めておく — 待受表示と MIDI/file 行の両方を clip したい)。
-    let meters_left = if app.ui_prefs.resource_monitor_enabled {
+    let meters_left = if meters {
         area.x + area.w - RESMON_BADGE_W - pad - 8.0
     } else {
         area.x + area.w - pad
@@ -71,7 +75,10 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         if midi.is_empty() { "(none)" } else { midi.as_str() },
         app.cur.song_doc.file_path
             .as_ref()
-            .map(|path| path.display().to_string())
+            .map(|path| match path.file_name() {
+                Some(name) if capturing => name.to_string_lossy().into_owned(),
+                _ => path.display().to_string(),
+            })
             .unwrap_or_else(|| "(unsaved)".to_string()),
     );
     // 旧 dim グレーはコントラスト不足だったため primary (= 他 view と同じ
@@ -86,7 +93,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     // file 行を省略記号で切る (message は操作の結果 = 今読む必要がある側)。
     let avail = (meters_left - left_x).max(0.0);
     let gap = 16.0;
-    let message = &app.ui_ephemeral.status_message;
+    let message = if capturing { "" } else { app.ui_ephemeral.status_message.as_str() };
     let left_w_natural = ui.measure_text(&left, 11.0);
     let left_w = if message.is_empty() {
         left_w_natural.min(avail)
@@ -109,7 +116,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     // クリックで詳細パネルを開閉する。 app_config で on/off (デフォルト on)。
     // 右端は上で決めた `meters_left` と同じ (同じ値を 2 度計算しない)。
     let left_limit = meters_left;
-    if app.ui_prefs.resource_monitor_enabled {
+    if meters {
         let m = &app.ipc.metrics;
         let badge_w = RESMON_BADGE_W;
         let badge_x = area.x + area.w - badge_w - pad;
@@ -185,7 +192,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         );
     }
 
-    if !app.ui_ephemeral.status_message.is_empty() {
+    if !message.is_empty() {
         // メーターと被らない **幅** で status_message を出す。 旧実装は開始位置
         // だけを見て label_at (clip も ellipsis も無し) を撃っていたため、 長い
         // 日本語メッセージ (例:「ここには貼り付けできません (…)」= 377px) が
@@ -194,7 +201,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         if message_x < left_limit {
             ui.label_at_clipped(
                 "status_message",
-                &app.ui_ephemeral.status_message,
+                message,
                 Rect {
                     x: message_x,
                     y: line_y,

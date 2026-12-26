@@ -276,8 +276,9 @@ fn 追加の_comp_は帯に出ず_gr_も組み込みの_id_でだけ引く() {
         tracks: Some(Vec::new()),
         native_gr: Some(vec![(comp2, -6.0)]),
         master_limiter_gr_db: 0.0,
+        elapsed: 1.0 / 30.0,
     });
-    assert!(app.cur.transport.native_gr.get(comp2) > 5.0, "Comp 2 の GR は届いている");
+    assert!(app.cur.transport.live.native_gr.get(comp2) > 5.0, "Comp 2 の GR は届いている");
 
     let scene = scene_of(&app);
     assert_eq!(strip_glyphs(&scene, "LEV").len(), 1, "帯に出る Comp セクションは組み込みの 1 つだけ");

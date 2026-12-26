@@ -68,6 +68,19 @@ pub(super) fn draw_plugin_expansions(app: &AppData, ui: &mut Ui<'_, AppData>, ct
         above += ctx.aux_panel_h;
         stacked = true;
     }
+    let place_h = device_panel::editor_place::height(app, device_id);
+    if place_h > 0.0 {
+        let rect = full(above, place_h);
+        claim_expansion_press(ui, rect, ("editor_place", device_id), ctx.popup_open);
+        if stacked {
+            expansion_rule(app, ui, ("editor_place", device_id), rect);
+        }
+        let inner = expansion_inset(rect);
+        let panel = device_panel::PanelCtx { device_id, x: inner.x, w: inner.w, y: inner.y, form_left: ctx.form_left };
+        device_panel::editor_place::draw(app, ui, panel);
+        above += place_h;
+        stacked = true;
+    }
     let key = RackPanelKey::Device(device_id);
     if app.rack_panel_open(key) {
         let rect = full(above, panel_height(app, device_id));
@@ -181,7 +194,7 @@ pub(super) fn draw_plugin_row(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: &Row
         });
     }
     // [⌨] (埋め込みエディタ窓を開く device だけ)
-    if !failed && entry.has_embedded_gui && !entry.shows_param_panel() {
+    if !failed && entry.opens_editor_window() {
         let next = !entry.send_all_keys;
         ui.toggle_button_at(("inspector_row_keys", i), "\u{2328}", col.take(BTN_KEYS_W), entry.send_all_keys, &ctx.keys_style, move |_| {
             Edit::mutate(move |app: &mut AppData| {

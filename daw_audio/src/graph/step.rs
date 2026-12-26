@@ -115,6 +115,11 @@ impl MasterMeters {
     pub fn new() -> Self {
         Self { limiter_gr_db: 0.0, native_gr: Vec::with_capacity(crate::mixer::MAX_TRACK_METERS) }
     }
+
+    /// 全トラックと master の内蔵 device の `(device id, GR dB)`。
+    pub fn device_gr<'a>(&'a self, outs: &'a [TrackOut]) -> impl Iterator<Item = (u64, f32)> + 'a {
+        outs.iter().flat_map(|o| &o.native_gr).chain(&self.native_gr).copied()
+    }
 }
 
 /// 1 ブロックの出力の器と、流れの中の位置。
@@ -370,7 +375,7 @@ impl<'a> RenderCtx<'a> {
             ("follower_drive.eff", at(*eff)),
             ("rows", at(*rows)),
             ("native_io.scopes.sink", scopes.map_or(0, |s| at(s.sink))),
-            ("native_io.scopes.watch", scopes.map_or(0, |s| at(s.watch))),
+            ("native_io.scopes.watch", scopes.map_or(0, |s| s.watch.as_ptr() as usize)),
             ("native_io.input", input.map_or(0, at)),
             ("native_io.chord_audition", chord_audition.map_or(0, at)),
         ]

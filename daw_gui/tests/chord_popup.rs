@@ -31,11 +31,11 @@ fn build_app() -> (AppData, UnboundedReceiver<AudioCommand>, UnboundedReceiver<P
     let job_dispatcher: Arc<dyn JobDispatcher> = Arc::new(NoopJobDispatcher);
     let mut app =
         AppData::new(audio_tx, plugin_tx, None, None, event_dispatcher, job_dispatcher, None, None, 48_000);
-    app.cur.view.arrange_header_w = 0.0;
-    app.cur.view.arrange_zoom_x = ZOOM;
-    app.cur.view.arrange_scroll_beat = 0.0;
+    app.cur.view.look.arrange_header_w = 0.0;
+    app.cur.view.look.arrange_zoom_x = ZOOM;
+    app.cur.view.look.arrange_scroll_beat = 0.0;
     app.cur.view.arrange_snap_enabled = false;
-    app.cur.view.launcher_layout = common::model::LauncherLayout::ArrangerOnly;
+    app.cur.view.look.launcher_layout = common::model::LauncherLayout::ArrangerOnly;
     (app, audio_rx, plugin_rx)
 }
 
@@ -141,7 +141,7 @@ fn arrows_move_between_boxes_and_tab_appends() {
     let draft = app.cur.peph.chord_band.popup.as_ref().and_then(|p| p.draft()).expect("Tab で置く前の箱が開く");
     assert_eq!((draft.start_beat, draft.len_beats), (4.0, 2.0));
     assert_eq!(draft.chord, Chord::new(0, ChordKind::Major), "G の次の候補の先頭 (C) を出す");
-    assert_eq!(app.cur.view.launcher_layout, common::model::LauncherLayout::ArrangerOnly, "Tab がランチャー帯の巡回に食われない");
+    assert_eq!(app.cur.view.look.launcher_layout, common::model::LauncherLayout::ArrangerOnly, "Tab がランチャー帯の巡回に食われない");
     run(&mut h, &mut app, PointerFrame::default(), vec![key(PhysicalKey::Enter)]);
     idle(&mut h, &mut app);
     let song = app.cur.song_doc.song();

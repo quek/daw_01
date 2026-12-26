@@ -428,7 +428,7 @@ impl Song {
                 let device_id = (*ids.get(c.plugin)?)?;
                 let target =
                     AutomationTarget::PluginParam { device_id, param_id: c.param_id, legacy_device_index: None };
-                self.push_lane(owner, AutomationLane::new(target, c.value))
+                self.push_value_lane(owner, AutomationLane::new(target, c.value))
             })
             .collect()
     }

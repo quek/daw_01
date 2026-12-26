@@ -15,6 +15,8 @@ pub(crate) const PANEL_TOP: f32 = MENU_H + TRANSPORT_H + 8.0;
 pub(crate) const TITLE_H: f32 = 24.0;
 /// タイトルバー右端の閉じるボタンの幅。
 pub(crate) const CLOSE_W: f32 = 26.0;
+/// キーを受けている窓の、外枠の太さ。
+const FOCUS_FRAME: f32 = 2.0;
 /// 右端 / 下端のリサイズ帯の幅。
 pub(crate) const RESIZE_MARGIN: f32 = 6.0;
 /// 右下角のリサイズ掴み (両方向) の一辺。
@@ -46,6 +48,36 @@ pub(crate) fn draw_chrome(
     title: &str,
     close: impl FnOnce(&mut AppData) + Send + 'static,
 ) {
+    draw_focusable_chrome(ui, p, id, rect, title, false, close);
+}
+
+/// キーを受け続ける窓の [`draw_chrome`]。`focused` = いまキーを受けている: 帯と外枠に色を付ける。
+pub(crate) fn draw_focusable_chrome(
+    ui: &mut Ui<'_, AppData>,
+    p: &Palette,
+    id: impl Hash + Copy,
+    rect: Rect,
+    title: &str,
+    focused: bool,
+    close: impl FnOnce(&mut AppData) + Send + 'static,
+) {
+    if focused {
+        // 中身が枠の内側いっぱいに描かれるので、外に出す。
+        ui.push_rect(RectCommand {
+            rect: Rect {
+                x: rect.x - FOCUS_FRAME,
+                y: rect.y - FOCUS_FRAME,
+                w: rect.w + 2.0 * FOCUS_FRAME,
+                h: rect.h + 2.0 * FOCUS_FRAME,
+            },
+            fill: p.accent,
+            border: p.accent,
+            border_width: 0.0,
+            radius: [6.0 + FOCUS_FRAME; 4],
+            clip_rect: None,
+        });
+    }
+    let (bar, ink) = if focused { (p.accent, p.ink_on_accent()) } else { (p.header, p.text) };
     ui.push_rect(RectCommand {
         rect,
         fill: p.panel,
@@ -54,9 +86,16 @@ pub(crate) fn draw_chrome(
         radius: [6.0; 4],
         clip_rect: None,
     });
-    ui.panel((id, "title_bar"), Rect { h: TITLE_H, ..rect }, p.header, 6.0);
+    ui.push_rect(RectCommand {
+        rect: Rect { h: TITLE_H, ..rect },
+        fill: bar,
+        border: bar,
+        border_width: 0.0,
+        radius: [6.0, 6.0, 0.0, 0.0],
+        clip_rect: None,
+    });
     let title_rect = Rect { x: rect.x + 12.0, y: rect.y + 7.0, w: rect.w - CLOSE_W - 16.0, h: 16.0 };
-    ui.label_at_clipped((id, "title"), title, title_rect, 13.0, p.text);
+    ui.label_at_clipped((id, "title"), title, title_rect, 13.0, ink);
     let close_rect = Rect { x: rect.x + rect.w - CLOSE_W, y: rect.y + 4.0, w: 20.0, h: 18.0 };
     ui.button_at((id, "close"), "\u{2715}", close_rect, move || Edit::mutate(close));
 }

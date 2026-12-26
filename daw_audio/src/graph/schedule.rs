@@ -9,6 +9,8 @@
 //! (`PluginInstance::id`) を compile 時に焼き込む。engine はそれで
 //! `plugin_refs` (device_id → shmem) を直接引く。
 
+use std::collections::HashMap;
+
 use super::delay_line::DelayLine;
 use super::program::ChainProgram;
 use super::render_graph::BLOCK_SLOTS;
@@ -184,6 +186,17 @@ pub enum DelayKey {
     BusScAlign { track_id: u32 },
 }
 
+/// 測る場所ごとの、曲の位置からの遅れ (samples)。
+#[derive(Debug, Clone, Default)]
+pub struct TapLatency {
+    /// `song.tracks` と同じ並びの、トラックの出口 (合流の遅延補償の手前)。
+    pub tracks: Vec<u32>,
+    /// 内蔵 device id → その処理位置、可視化 device id → 映す音の読み元 (`NodeOp::ScopeTap::src`)。
+    pub devices: HashMap<u64, u32>,
+    /// master の出口 (= `Schedule::master_latency_samples`)。どの場所の遅れもこれ以下。
+    pub master: u32,
+}
+
 /// 1 ブロックの、内蔵 device の `(device id, GR dB)`。
 pub type MeterBuf = Vec<(u64, f32)>;
 
@@ -247,6 +260,8 @@ pub struct Schedule {
     /// - WAV 書き出しはこの値だけ書き始めを後ろへずらす (= 先頭の遅延ぶんを捨てる)。
     ///   でないと書き出した wav が丸ごと後ろへずれ、stem を貼り戻すとダブる。
     pub master_latency_samples: u32,
+    /// 書き出しが記録を WAV に揃えるための、測る場所ごとの遅れ。
+    pub tap_latency: TapLatency,
     /// r.md #129: master のフェーダー後 Limiter の先読み遅延を焼いたか
     /// (= `Song::master_limiter_latency_active`: 静的 ON または On レーン / 変調)。
     /// `MasterLimiterState::process` はこの値で遅延を通すかを決めるので、PDC の会計
@@ -431,6 +446,7 @@ impl Schedule {
             follower_hists: Vec::new(),
             follower_keys: Vec::new(),
             master_latency_samples: 0,
+            tap_latency: TapLatency::default(),
             master_limiter_latency: false,
             master_stage: true,
             track_programs: Vec::new(),

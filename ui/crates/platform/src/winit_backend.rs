@@ -67,6 +67,8 @@ const WARP_IDLE: u8 = 0;
 const WARP_HINTED: u8 = 1;
 /// hint を commit した present が済んだ。次の present の前に unlock する。
 const WARP_COMMITTED: u8 = 2;
+/// 利用者が固定している ([`WindowBackend::lock_pointer`])。
+const WARP_HELD: u8 = 3;
 
 impl WinitWindow {
     pub fn new(window: Arc<dyn Window>) -> Self {
@@ -146,6 +148,9 @@ impl WindowBackend for WinitWindow {
     fn set_cursor(&self, cursor: CursorIcon) {
         // E2 (r.md #8): `Hidden` は winit では cursor 形状でなく visibility の別 API。
         // それ以外は visible に戻してから形状を設定する。
+        if cursor == CursorIcon::External {
+            return;
+        }
         if cursor == CursorIcon::Hidden {
             self.inner.set_cursor_visible(false);
         } else {
@@ -158,6 +163,9 @@ impl WindowBackend for WinitWindow {
         use std::sync::atomic::Ordering;
         use winit::window::CursorGrabMode;
         let wayland = matches!(self.inner.window_handle().map(|h| h.as_raw()), Ok(raw_window_handle::RawWindowHandle::Wayland(_)));
+        if self.warp.load(Ordering::Acquire) == WARP_HELD {
+            return;
+        }
         if wayland {
             // Wayland のアプリはポインタを lock している間しか動かせない (docs/plan_wayland_native.md §7.6)。lock → hint →
             // 次の present で commit → unlock。当たったかは同期では分からない (compositor が hint を当てる)。
@@ -173,6 +181,24 @@ impl WindowBackend for WinitWindow {
         let _ = self
             .inner
             .set_cursor_position(WinitPos::new(f64::from(x), f64::from(y)).into());
+    }
+
+    fn lock_pointer(&self) -> bool {
+        // 前の warp が固定を外すのを待っていたら、先に外す (そのまま使うと、前の位置の hint が残る)。
+        if self.warp.swap(WARP_HELD, std::sync::atomic::Ordering::AcqRel) != WARP_IDLE {
+            let _ = self.inner.set_cursor_grab(winit::window::CursorGrabMode::None);
+        }
+        self.inner.set_cursor_grab(winit::window::CursorGrabMode::Locked).is_ok()
+    }
+
+    fn unlock_pointer(&self, at: Option<(f32, f32)>) {
+        self.warp.store(WARP_IDLE, std::sync::atomic::Ordering::Release);
+        match at {
+            Some((x, y)) => self.set_cursor_position(x, y),
+            None => {
+                let _ = self.inner.set_cursor_grab(winit::window::CursorGrabMode::None);
+            }
+        }
     }
 
     fn set_ime_allowed(&self, allowed: bool) {
@@ -754,12 +780,13 @@ fn map_cursor(c: CursorIcon) -> WinitCursor {
     match c {
         // Hidden は set_cursor 側で set_cursor_visible(false) として処理する (E2)。
         // ここへ来るのは visible path なので Default 形状にしておく。
-        CursorIcon::Default | CursorIcon::Hidden => WinitCursor::Default,
+        CursorIcon::Default | CursorIcon::Hidden | CursorIcon::External => WinitCursor::Default,
         CursorIcon::Pointer => WinitCursor::Pointer,
         CursorIcon::Text => WinitCursor::Text,
         CursorIcon::Crosshair => WinitCursor::Crosshair,
         CursorIcon::EwResize => WinitCursor::EwResize,
         CursorIcon::NsResize => WinitCursor::NsResize,
+        CursorIcon::NwseResize => WinitCursor::NwseResize,
         CursorIcon::Move => WinitCursor::Move,
     }
 }

@@ -262,7 +262,7 @@ impl AppData {
             .iter()
             .enumerate()
             .map(|(i, t)| {
-                let (l, r) = self.cur.transport.track_peak_display.get(i).copied().unwrap_or((0.0, 0.0));
+                let (l, r) = self.cur.transport.live.track_peak_display.get(i).copied().unwrap_or((0.0, 0.0));
                 TrackMixEntry {
                     index: i as u32,
                     track_id: t.id,
@@ -326,7 +326,7 @@ impl AppData {
                 id: m.id,
                 color: m.color,
                 enabled: m.enabled,
-                scalar: self.cur.transport.mod_plane.scalar(m.id),
+                scalar: self.cur.transport.live.mod_plane.scalar(m.id),
                 kind: m.kind.clone(),
             })
             .collect()
@@ -605,7 +605,7 @@ impl AppData {
         if !owner.routings.iter().any(|r| r.enabled && r.target == *target) {
             return None;
         }
-        let plane = self.cur.transport.mod_plane.as_ref();
+        let plane = self.cur.transport.live.mod_plane.as_ref();
         common::automation::modulated_value_with_plane(target, base, owner.routings, plane, self.plugin_param_range(target))
     }
 
