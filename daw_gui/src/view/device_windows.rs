@@ -319,7 +319,8 @@ fn draw_window(
     let title = app.device_window_title(device_id);
     // 本体の窓より広くても、✕ は見える所に置く。
     let rect = Rect { w: rect.w.min(screen.x + screen.w - rect.x), ..rect };
-    floating_window::draw_chrome(ui, &app.theme.core, ("device_window", device_id), rect, &title, move |app| {
+    let keys = app.editor_receives_keys(device_id);
+    floating_window::draw_focusable_chrome(ui, &app.theme.core, ("device_window", device_id), rect, &title, keys, move |app| {
         app.handle_event(AppEvent::Device(DeviceEvent::ToggleDeviceWindow { device_id }));
     });
     let body = Rect { w: committed.w, ..body_rect(rect) };

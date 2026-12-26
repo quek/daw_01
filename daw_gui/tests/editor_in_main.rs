@@ -139,6 +139,15 @@ fn an_endless_drag_and_keys_reach_an_editor_in_the_main_window() {
     wl_support::drag(&vptr, (560, 86), (660, 186));
     screenshot("editor_moved");
     turn((700, 380), 80);
+    // キーを受けている間だけ、タイトルバーに色が付く。
+    let bar = (800, 182, 40, 6);
+    let lit = grab(bar);
+    screenshot("editor_focused");
+    run("abs 1200 900 click 272 sleep 400");
+    screenshot("editor_unfocused");
+    let plain = grab(bar);
+    let blue = |c: &[[u8; 3]]| c.iter().all(|[r, _, b]| b.saturating_sub(*r) > 60);
+    assert!(blue(&lit) && !blue(&plain), "focus の有る無しが見分けられない: {:?} / {:?}", lit[0], plain[0]);
     // 本体の側で点けた NumLock が、エディタへ移っても効く (テンキーの 1 が数字になる)。Mod2 = 16。
     run("abs 1200 900 click 272 sleep 200 key 69 sleep 200 abs 700 380 sleep 200 click 272 sleep 200 key 79 sleep 300");
     let key = knob.expect("KEY", T);

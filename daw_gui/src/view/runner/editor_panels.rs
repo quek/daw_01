@@ -138,7 +138,7 @@ pub(super) fn send_frame_input(state: &mut RunnerState) {
 /// キーを受けるエディタを知らせる (変わったときだけ)。
 fn sync_key_focus(state: &mut RunnerState) {
     let seat = &mut state.editor_seat;
-    let want = state.app.ui_ephemeral.editor_input.key_focus.filter(|_| state.app.activity.main_focused);
+    let want = state.app.key_receiving_editor();
     if std::mem::replace(&mut seat.focus, want) == want {
         return;
     }

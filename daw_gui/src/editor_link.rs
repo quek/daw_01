@@ -148,8 +148,10 @@ impl Shared {
     }
 }
 
+static SHARED: OnceLock<Option<Arc<Shared>>> = OnceLock::new();
+
+/// 受け口 (初めて呼ぶと開く)。
 fn shared() -> Option<&'static Arc<Shared>> {
-    static SHARED: OnceLock<Option<Arc<Shared>>> = OnceLock::new();
     SHARED
         .get_or_init(|| {
             let listener = common::ipc::runtime_dir()
@@ -244,15 +246,15 @@ pub fn take_requests() -> Vec<Request> {
     shared().map(|s| std::mem::take(&mut s.lock().requests)).unwrap_or_default()
 }
 
-/// 絵を受ける口が、wl-shell と繋がっているか。
+/// 絵を受ける口が、wl-shell と繋がっているか (口が開いていなければ、開かずに `false`)。
 #[must_use]
 pub fn connected() -> bool {
-    shared().is_some_and(|s| s.lock().link.is_some())
+    SHARED.get().and_then(Option::as_ref).is_some_and(|s| s.lock().link.is_some())
 }
 
 /// 受け口を片付ける (終了するとき)。
 pub fn close() {
-    if let Some(s) = shared() {
+    if let Some(s) = SHARED.get().and_then(Option::as_ref) {
         let _ = std::fs::remove_file(&s.path);
     }
 }

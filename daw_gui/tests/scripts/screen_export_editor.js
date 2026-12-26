@@ -50,6 +50,7 @@ function exportScreen(name, a, b) {
   daw.log(`${name}: ${s.status}`);
 }
 // 別の窓に出したまま置いたショットにも、エディタが入る。
+daw.setEditorInMain(1, 0, false);
 daw.openSlotGui(1, 0);
 daw.sleepMs(1500);
 daw.appPutShot(0, "off");

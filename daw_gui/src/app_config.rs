@@ -31,8 +31,8 @@ pub struct AppConfig {
     pub theme: String,
     /// r.md #48: 設定 window が開いているか (再起動を跨いで復元)。
     pub settings_open: bool,
-    /// プラグインのエディタを本体の中で開くか。
-    #[serde(default)]
+    /// プラグインのエディタを本体の中で開くか。保存名が違うのは、既定が「別の窓」だった間に書かれた値を読まないため。
+    #[serde(rename = "open_editors_in_main")]
     pub editors_in_main: bool,
     /// r.md #48: 設定 window の位置・サイズ `[x, y, w, h]` (px)。 `None` = 未配置。
     pub settings_rect: Option<[f32; 4]>,
@@ -192,7 +192,7 @@ impl Default for AppConfig {
             undo_history_rect: None,
             theme: crate::theme::DEFAULT_THEME_ID.to_string(),
             settings_open: false,
-            editors_in_main: false,
+            editors_in_main: true,
             settings_rect: None,
             settings_category: String::new(),
             master_panel_open: true,
@@ -276,7 +276,7 @@ mod tests {
             undo_history_rect: Some([10.0, 20.0, 260.0, 360.0]),
             theme: "light".to_string(),
             settings_open: true,
-            editors_in_main: true,
+            editors_in_main: false,
             settings_rect: Some([1.0, 2.0, 300.0, 400.0]),
             settings_category: "theme".to_string(),
             master_panel_open: false,
@@ -320,7 +320,7 @@ mod tests {
         assert_eq!(loaded.undo_history_rect, Some([10.0, 20.0, 260.0, 360.0]));
         assert_eq!(loaded.theme, "light");
         assert!(loaded.settings_open);
-        assert!(loaded.editors_in_main);
+        assert!(!loaded.editors_in_main);
         assert_eq!(loaded.settings_rect, Some([1.0, 2.0, 300.0, 400.0]));
         assert_eq!(loaded.settings_category, "theme");
         assert!(!loaded.master_panel_open);

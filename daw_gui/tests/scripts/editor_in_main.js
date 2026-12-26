@@ -19,6 +19,7 @@ function step(name, f) {
   daw.log(`STEP ${name}`);
   daw.sleepMs(name === "main1" ? Number(args.operate || hold) : hold);
 }
+plugins.forEach((_, i) => daw.setEditorInMain(i + 1, 0, false));
 step("window", (t) => daw.openSlotGui(t, 0));
 for (let round = 1; round <= Number(args.rounds || 2); round++) {
   step(`main${round}`, (t) => daw.setEditorInMain(t, 0, true));

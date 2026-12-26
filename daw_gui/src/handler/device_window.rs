@@ -222,6 +222,20 @@ impl AppData {
         self.ui_ephemeral.editor_panels.get(&self.dev(device_id))
     }
 
+    /// 本体の中のエディタが、いまキーを受けているか (本体の窓が前面でなければ届かない)。書き出しの絵では、手元の操作の
+    /// 状態を映さない。
+    #[must_use]
+    pub fn editor_receives_keys(&self, device_id: u64) -> bool {
+        !self.ui_ephemeral.capturing_screen
+            && self.editor_panel(device_id).is_some_and(|e| self.key_receiving_editor() == Some(e.xid))
+    }
+
+    /// いまキーを受けるエディタの X 窓。
+    #[must_use]
+    pub fn key_receiving_editor(&self) -> Option<u32> {
+        self.ui_ephemeral.editor_input.key_focus.filter(|_| self.activity.main_focused)
+    }
+
     #[must_use]
     pub fn device_window_open(&self, device_id: u64) -> bool {
         self.cur.view.look.device_windows.iter().any(|w| w.device_id == device_id)
