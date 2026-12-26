@@ -4,13 +4,13 @@
 //! the committed `src/bindings.rs` and require no libclang.
 //!
 //! With `--features regen` it regenerates `src/bindings.rs` from the vendored
-//! ARA header via bindgen. This is a one-off developer step run on a win64 host:
+//! ARA header via bindgen. This is a one-off developer step:
 //!
 //! ```text
-//! LIBCLANG_PATH=<dir containing libclang.dll> cargo build -p ara-sys --features regen
+//! LIBCLANG_PATH=<dir containing libclang.so> cargo build -p ara-sys --features regen
 //! ```
 //!
-//! The win64 freestanding shim in `shim/` lets libclang parse `<stddef.h>` /
+//! The freestanding shim in `shim/` lets libclang parse `<stddef.h>` /
 //! `<stdint.h>` without its resource headers, so no full LLVM install is needed.
 
 fn main() {

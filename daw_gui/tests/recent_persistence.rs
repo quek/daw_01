@@ -4,7 +4,7 @@
 //! # なぜ存在するか
 //!
 //! 以前は `push_recent` / `push_recent_saved` が `daw_gui::recent::default_path()`
-//! (= 実 `%LOCALAPPDATA%\daw_01\recent*.json`) に直接書き込んでいた。 その結果
+//! (= 実 `~/.local/share/daw_01/recent*.json`) に直接書き込んでいた。 その結果
 //! `tempfile::tempdir()` を使う Save 系 integration test (dirty_guard 等) が
 //! 走るたびに、 tempdir の `proj.daw` パスが実ユーザーの recent list に残り、
 //! GUI の「Open Recent」 /「Recently Saved」 メニューに test ファイルが出続けた。
@@ -14,7 +14,7 @@
 //! `None` を渡して永続化を完全に無効化する。 このテストは:
 //!
 //! 1. `Some(AppDirs::under(dir))` を渡した Save が **注入 dir** に recent.json /
-//!    recent_saved.json を書く (= 実 `%LOCALAPPDATA%` ではない) こと
+//!    recent_saved.json を書く (= 実 `ユーザーのデータの置き場` ではない) こと
 //! 2. `None` を渡した Save は disk へ一切 recent を書かない (= in-memory のみ更新)
 //!    こと
 //!
@@ -79,7 +79,7 @@ fn save_persists_recent_into_injected_dir() {
     assert!(!app.cur.song_doc.is_dirty(), "is_dirty cleared after save");
 
     // 本題: recent / recent_saved は **注入した data_dir** に書かれ、
-    // 中身は今保存した proj.daw 1 件 (実 %LOCALAPPDATA% ではない)。
+    // 中身は今保存した proj.daw 1 件 (実 ユーザーのデータの置き場 ではない)。
     let recent = daw_gui::recent::load(dirs.recent()).unwrap();
     assert_eq!(
         recent.paths,

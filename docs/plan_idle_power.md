@@ -31,15 +31,14 @@
 
 `daw_audio/src/main.rs:1501` で `stream.play()` するだけで、**`pause()` の呼び出しが
 コードベースに 1 件も存在しない**。停止中も毎バッファ `render_master_buffer`
-(`engine.rs:1028`) が走り、`pd.playing = 0` を書いた上で worker を `SetEvent` で起こし、
+(`engine.rs:1028`) が走り、`pd.playing = 0` を書いた上で worker を event で起こし、
 plugin_host へクロスプロセス往復して `process()` を呼び続ける。
 
 `playing` で gate されているのは sequencer のノート収集 / audio clip レンダ / メトロノーム /
 playhead 前進の 4 つだけ。プラグイン dispatch・master fx・per-sample の volume/pan ランプ・
 `block_peaks_stereo` の全走査は **停止中も走る**。
 
-plugin_host 側の worker は `WaitForSingleObject(INFINITE)` (`common/src/plugin_ref.rs:161`,
-`daw_plugin_host/src/process_server.rs:534`) でブロックしているので、**audio callback さえ
+plugin_host 側の worker は依頼が来るまで event の待ちでブロックしているので、**audio callback さえ
 止めれば plugin host も連鎖して idle になる**。
 
 ### 1.3 park の前例が既にある
@@ -53,14 +52,8 @@ buffer が抜けたこと (`EngineShared::live_rendering` が下りた) を見�
 - `WindowEvent::Focused(bool)` は受けているが `InputAccumulator` に渡すだけ (`runner.rs:856-858`)。
   `InputAccumulator` は `Focus(false)` で合成 release を積むだけで真偽値を保持しない
 - **アクティブ状態を保持する変数はコードベースに存在しない**
-- プラグインエディタ窓は **daw_plugin_host が所有する owner 無し top-level**
-  (`daw_plugin_host/src/editor_window.rs`)。daw_gui を owner にするのは設計上禁止
-  (`GetAncestor(GA_ROOTOWNER)` が daw_gui に解決すると JUCE の cascade サブメニューが
-  `isForegroundProcess()` 判定で即 dismiss される)。
-  ※ 2026-08-22 に撤回 (b79edc64 / 9bfdaa85)。今の owner は daw_gui の本体窓。禁止されるのは daw_gui が
-  窓を「作る」こと (窓が daw_gui のプロセスに属すと `Process::isForegroundProcess()` が false になる) で、
-  下の帰結 (daw_gui は foreground プロセスですらない) は変わらない。
-  **帰結: プラグイン GUI 操作中、daw_gui は非フォーカスどころか foreground プロセスですらない。
+- プラグインエディタ窓は **daw_plugin_host が作る** (`daw_plugin_host/src/editor_window.rs`)。
+  **帰結: 別の窓に出したプラグイン GUI の操作中、daw_gui は focus を持たない。
   daw_gui 内の情報だけでは原理的に判定できない**
 
 ### 1.5 `transport.is_playing` は「停止中」の判定に使えない
@@ -80,7 +73,7 @@ park 可否を engine が決める設計 (§2.1) はそのまま。
 
 ```
 daw_gui         : 「アプリの窓がアクティブか」の SSoT。事実だけを engine に渡す
-daw_plugin_host : 「自プロセスの窓がアクティブか」の SSoT (WM_ACTIVATEAPP)
+daw_plugin_host : 「自プロセスの窓がアクティブか」の SSoT (:N の root の _NET_ACTIVE_WINDOW)
 daw_audio       : 「今 park してよいか」の SSoT (再生 / count-in / 書き出し / 無音)
 ```
 
@@ -92,12 +85,12 @@ daw_gui は park の可否を判断**しない**。`is_playing` の GUI 側不�
                   ∨ daw_plugin_host のいずれかの窓が active
 ```
 
-### 2.2 オーディオ: 無音が 5 秒続いたら CPAL stream を pause
+### 2.2 オーディオ: 無音が 5 秒続いたら音の処理を止める
 
-`cpal::Stream` は wasapi backend で `Send + Sync`
-(`cpal-0.18.2/src/host/wasapi/stream.rs:229,239`)。`pause()` は run thread に `IAudioClient::Stop()` を
-呼ばせ (同 `stream.rs:502-504,557`)、cpal の run thread は
-`WaitForMultipleObjectsEx(INFINITE)` (同 :581-586) でブロックする = **スピンせず完全に寝る**。
+stream は動かしたまま、コールバックの門を閉じる (`daw_audio/src/device/system.rs`)。閉じている間、コールバックは
+engine を呼ばずに無音を書くだけなので、worker も plugin_host も寝る。stream を pause しないのは、WSLg の PulseAudio が
+止めた stream を出力先の休止後に再開できないため ([linux.md](linux.md))。下の「stream を pause / play」は、この門を
+閉じる / 開けることに当たる。操作するのはデバイスの制御スレッド 1 本 ([plan_audio_io.md](plan_audio_io.md) §4)。
 
 **park 条件** (CPAL callback 内で atomic のみで評価 = RT 安全):
 
@@ -221,7 +214,7 @@ preview を 2 回描いている**。main のフレームに従属させ、自�
 編集が無ければ no-op。
 
 **(h) 自動テストはアクティブ扱いに固定する。**
-`--smoke-test` は preview 窓を `PrintWindow` で pixel capture する。窓がフォーカスを
+`--smoke-test` は preview 窓を `grim` で pixel capture する。窓がフォーカスを
 得るかは実行環境次第なので、省電力で描画が止まると「真っ黒 = 視覚回帰」と誤検出しうる。
 検証対象は描画結果なのでこの経路だけ判定を固定する (`ActivityState::force_active`)。
 
@@ -229,7 +222,7 @@ preview を 2 回描いている**。main のフレームに従属させ、自�
 
 - `daw_plugin_host` の `run_param_drain` は**空振りでも 2ms sleep = 500Hz で起き続けている**
   (`process_server.rs:301-303`)。空振りが続いたら sleep を 2ms → 32ms へ伸ばす backoff にする。
-  RT 側から `SetEvent` を打つ案は RT 制約 (システムコール最小化) と衝突するので採らない
+  RT 側から event を打つ案は RT 制約 (システムコール最小化) と衝突するので採らない
 - sysinfo poller は 1Hz で `ProcessesToUpdate::All` = **全プロセス列挙**
   (`main.rs:442-475`)。非アクティブ中は poll しない
 - playhead poller は省電力中 33ms → 250ms。**完全には止めない** — `on_tick` に同居する
@@ -253,9 +246,8 @@ preview を 2 回描いている**。main のフレームに従属させ、自�
   (`common/build.rs`。不一致は respawn せず `FingerprintMismatch` で fail する)
 
 ### daw_plugin_host
-- `editor_window.rs`: `WM_ACTIVATEAPP` を `editor_wnd_proc` で拾い、プロセス全体の
-  `AtomicBool` に反映 (WM_ACTIVATEAPP はスレッド単位なので per-window ではなく
-  プロセス単位の状態が正しい表現)
+- `editor_window.rs`: 私設の X の root の `_NET_ACTIVE_WINDOW` がこのプロセスのエディタ窓かを見て、プロセス全体の
+  `AtomicBool` に反映 (per-window ではなくプロセス単位の状態が正しい表現)
 - `main.rs`: plugin-main の pump が変化を poll して `HostWindowsActive` を emit。
   最後のエディタを閉じたら false を強制
 - `process_server.rs`: param drain の backoff
@@ -289,7 +281,7 @@ preview を 2 回描いている**。main のフレームに従属させ、自�
 
 | 経路 | 対処 |
 |---|---|
-| エディタ窓を閉じた (窓が消えるので `WM_ACTIVATEAPP` が来ない) | `close_slot_gui` / plugin unload で、残りエディタが 0 なら非アクティブを強制 |
+| エディタ窓を閉じた (窓が消えるので変化の通知が来ない) | `close_slot_gui` / plugin unload で、残りエディタが 0 なら非アクティブを強制 |
 | daw_plugin_host が crash した | `PluginEvent::ChildDisconnected` で `plugin_host_active = false` |
 | 動画プレビュー窓を閉じた | `sync_preview_window` の teardown で `preview_focused = false` |
 

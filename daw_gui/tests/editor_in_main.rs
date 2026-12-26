@@ -1,6 +1,5 @@
 //! プラグインのエディタを本体の中に出す (`docs/plan_daw_screen_mv.md` §5.5) を、私設の sway headless の中で実物の
 //! プラグイン (x42 の fil4) で確かめる (`make test-wayland`)。操作は `tests/scripts/editor_in_main.js`、絵の検査はここ。
-#![cfg(target_os = "linux")]
 
 #[path = "../../editor_shell/tests/wl_support/mod.rs"]
 mod wl_support;

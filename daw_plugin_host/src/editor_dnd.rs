@@ -1,7 +1,7 @@
 //! エディタの容れ物の窓に来た XDND を、プラグインの子窓へ中継する。
 //!
 //! 入れ子の compositor (smithay の XWM) はドラッグを top-level にだけ届ける。プラグインの画面は容れ物
-//! (`editor_window_linux` の top-level) の**子窓**で、`XdndAware` を名乗るのもその子窓 (JUCE / Redux など) なので、
+//! (`editor_window` の top-level) の**子窓**で、`XdndAware` を名乗るのもその子窓 (JUCE / Redux など) なので、
 //! 容れ物が受け手として名乗り、カーソルの下の子窓へ渡す。子窓から見たドラッグ元は容れ物になる: 子窓の返事
 //! (`XdndStatus` / `XdndFinished`) は容れ物に届き、それを本当のドラッグ元へ返す。中身の受け渡しは中継しない
 //! (子窓が `XdndSelection` の持ち主から直に受け取る)。

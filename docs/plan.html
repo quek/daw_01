@@ -57,9 +57,9 @@
 
 <p>これまでに達成済みの土台:</p>
 <ul>
-  <li>3 プロセス分離 + IPC (named pipe + shared memory)</li>
+  <li>3 プロセス分離 + IPC (Unix domain socket + shared memory)</li>
   <li>CLAP / VST3 統一 plugin host (scan / load / activate / process / GUI embed / sidechain / PDC)</li>
-  <li>track-parallel スレッドプール + MMCSS + RT 違反検出 (A2)</li>
+  <li>track-parallel スレッドプール + RT スケジューリング + RT 違反検出 (A2)</li>
   <li>gui_01 widget による全 view 構築 (arrangement / piano_roll / mixer / inspector / transport)</li>
   <li>VOICEVOX 統合 (engine 自動起動 + per-track speaker + WAV cache + 拗音結合)</li>
   <li>WAV export (freewheel offline render)</li>
@@ -118,7 +118,7 @@
 
 <h3>B2: オーディオ録音</h3>
 <ul>
-  <li>CPAL input stream (WASAPI 共有モード)</li>
+  <li>CPAL input stream</li>
   <li>オーディオクリップ (.wav 直挿し) + arrangement 表示</li>
   <li>録音 → クリップ書き込み → ディスクに <code>.daw</code> と並んで save</li>
 </ul>
@@ -211,7 +211,7 @@
 <tr><td>2026-05-04</td><td>af44c46</td><td>M13 取り込み</td><td>gui_01 #014 (M13 Phase 55) を取り込み — アレンジビュー小節番号 ruler + ピアノロール ruler 領域 + time_sig 対応 grid</td></tr>
 <tr><td>2026-05-04</td><td>12be490</td><td>Phase 0</td><td>gui_01 #014 を Resolved 化、archive へ移動</td></tr>
 <tr><td>2026-05-04</td><td>8954bed</td><td>A2 PR1-7</td><td>責務分担正常化 + track-parallel スレッドプール化 (build/clippy clean): plan_a2_audio_engine.md 参照</td></tr>
-<tr><td>2026-05-05</td><td>d7a7575</td><td>A2 完了</td><td>残 cleanup + audio quality: 旧 audio thread コード全削除 (~1500 行)、tests を daw_audio/src/sequencer.rs に移植、MMCSS / CLAP thread_check ext / assert_no_alloc 追加。 CLAUDE.md に「まず調べる」 ルール追記。 WAV export は A3 で本格実装に切り出し</td></tr>
+<tr><td>2026-05-05</td><td>d7a7575</td><td>A2 完了</td><td>残 cleanup + audio quality: 旧 audio thread コード全削除 (~1500 行)、tests を daw_audio/src/sequencer.rs に移植、RT スケジューリング / CLAP thread_check ext / assert_no_alloc 追加。 CLAUDE.md に「まず調べる」 ルール追記。 WAV export は A3 で本格実装に切り出し</td></tr>
 <tr><td>2026-05-05</td><td>82f7e54</td><td>A3 PR1</td><td>LocalState から EngineShared を抽出 (Arc + ArcSwap で wait-free 共有)、 機能変化なし</td></tr>
 <tr><td>2026-05-05</td><td>c10141d</td><td>A3 PR2</td><td>LoadedPlugin::set_render_mode trait method 追加、 ClapPlugin で clap_plugin_render::set 呼び出し、 Vst3Plugin は no-op</td></tr>
 <tr><td>2026-05-05</td><td>4ace2a5</td><td>A3 PR3</td><td>protocol 拡張: MainToChild::ExportWav / SetRenderMode + ChildToMain::ExportWavComplete 復活、 plugin_host で全 plugin に render mode broadcast</td></tr>
@@ -222,7 +222,7 @@
 <tr><td>2026-05-05</td><td>77cc7c5</td><td>A6 完了</td><td>transport bar に BPM / time_sig 編集 UI: text_input + dropdown、 commit で song 更新 + LoadSong 再送 + Undo/Redo 対応。 numpad Enter 不対応は gui_01 #016 で対応依頼</td></tr>
 <tr><td>2026-05-05</td><td>4211315</td><td>gui_01 #015 解決</td><td>gui_01 M14 Phase 56 (button_at_clicked + take_*_in_rect の modal 透過抑制) を取り込み、 plugin_picker.rs の ✕ ボタンを button_at_clicked + close_modal に置換。 ✕ click / wheel scroll / Esc / outside click 全 expected。 plan.md 既知 bug クリア</td></tr>
 <tr><td>2026-05-05</td><td>9648aba</td><td>gui_01 #016 解決</td><td>gui_01 M14 Phase 57 (PhysicalKey::NumpadEnter 追加 + text_input commit 拡張) を取り込み + daw_gui/src/view/runner.rs::map_phys_key にも NumpadEnter マッピング追加 (gui_01 winit_backend と二重実装の都合)。 BPM 入力欄でテンキー Enter による commit を実機確認</td></tr>
-<tr><td>2026-05-05</td><td>(A4 commit)</td><td>A4 完了</td><td>autosave 拡充 (file_path None でも recovery_dir に save) + 起動時 recovery_modal + 「復元 / 破棄 / 閉じる」 + 正常終了時 cleanup + Open 時 sidecar 検出。 真の kill (PowerShell Stop-Process -Force) 後の file 残存 + 再起動 modal 表示まで実機確認</td></tr>
+<tr><td>2026-05-05</td><td>(A4 commit)</td><td>A4 完了</td><td>autosave 拡充 (file_path None でも recovery_dir に save) + 起動時 recovery_modal + 「復元 / 破棄 / 閉じる」 + 正常終了時 cleanup + Open 時 sidecar 検出。 真の kill (プロセスの強制終了) 後の file 残存 + 再起動 modal 表示まで実機確認</td></tr>
 <tr><td>2026-05-05</td><td>6df6f55 ... e23ecd7</td><td>A1 完了</td><td>VOICEVOX 統合 Phase A/B/C/D 全完了: engine 自動起動 + JobObject + per-track speaker dropdown + /singers fetch + WAV cache + split_into_morae (拗音結合)</td></tr>
 <tr><td>2026-05-05</td><td>5311564</td><td>A5 完了</td><td>piano_roll L キー歌詞編集 wire (gui_01 #017 取り込み) + 旧 lyric_panel 削除</td></tr>
 <tr><td>2026-05-06</td><td>f3d35e1 / ef8588c / 70ff180 / 4992d38</td><td>piano_roll polish</td><td>ノートのコピペ + 量子化、 velocity lane、 任意トラック削除/並び替え、 Undo/Redo (Ctrl+Z) を Song snapshot で実装</td></tr>

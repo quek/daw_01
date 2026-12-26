@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""REUSE Specification 3.3 の適合検査 (stdlib のみ、cross-platform、外部ツール不要)。
+"""REUSE Specification 3.3 の適合検査 (stdlib のみ、外部ツール不要)。
 
 なぜ自前で書くのか
 ------------------
@@ -53,7 +53,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-# Windows の既定コンソール encoding (cp932 等) だと、下の日本語メッセージが
+# locale の文字コードが UTF-8 でないと、下の日本語メッセージが
 # UnicodeEncodeError で落ちて「検査が失敗した」ように見える。表示を UTF-8 に固定し、
 # 出せない文字は置換して**検査結果の exit code を絶対に殺さない**。
 for _stream in (sys.stdout, sys.stderr):

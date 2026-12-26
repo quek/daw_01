@@ -509,7 +509,7 @@ bincode の Encode/Decode は enum / struct migration を直接サポートし�
 ### 5.3 peaks サイドカー (.peaks)
 
 - 各 AudioSource に対し `<wav_path>.peaks` を同 dir に作成 (read-only project の場合は
-  user cache dir `%LOCALAPPDATA%/daw_01/peaks_cache/<sha256>.peaks`)
+  user cache dir `~/.local/share/daw_01/peaks_cache/<sha256>.peaks`)
 - Format: 自前バイナリ (multi-resolution mip pyramid)
   - 1/64, 1/256, 1/1024, 1/4096 frames per peak
   - 各レベルに min / max / rms_sum_sq の f32 を保持
@@ -661,7 +661,7 @@ LoadSong → daw_audio へ再送
 
 ### 8.1 gui_01 既存 API
 
-[F:\dev\gui_01\crates\ui\src\widgets\waveform.rs:73](F:/dev/gui_01/crates/ui/src/widgets/waveform.rs):
+[ui/crates/ui/src/widgets/waveform.rs:73](../ui/crates/ui/src/widgets/waveform.rs):
 
 ```rust
 pub struct WaveformSource<'s> {
@@ -679,7 +679,7 @@ pub struct WaveformView { /* style + viewport */ }
 peaks) を内部キャッシュして描画。 Render mode は zoom 自動切替 (PeakLines / SamplePolyline /
 RmsBars)。
 
-参照: [F:\dev\gui_01\crates\examples\sample_editor\src\main.rs:300](F:/dev/gui_01/crates/examples/sample_editor/src/main.rs)
+参照: [ui/crates/examples/sample_editor/src/main.rs:300](../ui/crates/examples/sample_editor/src/main.rs)
 
 ### 8.2 daw_01 側の使い方
 
@@ -892,7 +892,7 @@ memory「機能復旧 > 新機能」 (feedback_recovery_priority) に従い、 e
   → `AudioClipRenderer` は事前 compile、 sample buffer は `Arc` 共有、 decode は必ず別スレッド
 - **3 プロセス分離**: file-based sample buffer は path 解決 + 各プロセス独自 decode (メモリ
   重複だが IPC は path のみ)。 generated audio のみ shmem / ring buffer 経由
-- **gui_01 path 依存**: WaveformView は `daw-ui-core` で既に export 済 ([gui_01/crates/ui/src/lib.rs:75](F:/dev/gui_01/crates/ui/src/lib.rs))。
+- **gui_01 path 依存**: WaveformView は `daw-ui-core` で既に export 済 ([gui_01/crates/ui/src/lib.rs:75](../ui/crates/ui/src/lib.rs))。
   追加 dep 不要
 - **Single Source of Truth**: AudioSource は Song-global pool 1 箇所、 各プロセスは独自 cache
   (decode 結果) を持つが、 これは「path → buffer」 の純粋な derived data。 Source 自体の
@@ -949,7 +949,7 @@ migration 不要 (Track 構造変更なし)。
 
 つまりユーザー入力 `<parent>/wav03.daw` → 実際の保存先は `<parent>/wav03/wav03.daw`。
 これにより「ファイル名だけ選んだら samples/ がどこに作られるか分からない」 旧挙動と、
-「`pick_folder` dialog では Windows の input 欄に新フォルダ名を入れても "パスが存在
+「`pick_folder` dialog の input 欄に新フォルダ名を入れても "パスが存在
 しません" エラーで先に進めない」 という UI 問題の両方を回避できる (Bitwig / Ableton
 の Save As と同じ流れ)。
 
@@ -971,7 +971,7 @@ import した WAV は `<project_dir>/samples/<sanitized_name>_<short_hash>.wav` 
   3. 既存 `samples/` 内に同 hash のファイルがあれば dedup (再 copy しない)
   4. `AudioSourcePath::ProjectRelative(PathBuf::from("samples").join(filename))` で記録
 - **未保存プロジェクトの場合**:
-  - 一時的に `%LOCALAPPDATA%/daw_01/import_cache/<session_id>/<filename>` にコピー
+  - 一時的に `~/.local/share/daw_01/import_cache/<session_id>/<filename>` にコピー
     (2026-09-15 まで実装はフォルダを切らず全文書で共有していた。`<session_id>` =
     `common::recovery::DocId`、持ち主と後始末は `daw_gui/src/unsaved_place.rs`)
   - `AudioSourcePath::Absolute(cache_path)` で記録
@@ -1035,7 +1035,7 @@ MIDI 編集と同一 ([plan_clip_share_clone.md §4](plan_clip_share_clone.md))�
 ### Q8 Bounce In Place の出力先 → project dir 内 `bounce/` サブフォルダ
 
 `<project_dir>/bounce/<source_name>_<ts>.wav`。 未保存 project の場合は user cache dir
-(`%LOCALAPPDATA%/daw_01/bounce_cache/<random>.wav`) にフォールバック、 save 時に
+(`~/.local/share/daw_01/bounce_cache/<random>.wav`) にフォールバック、 save 時に
 `bounce/` へ移動。
 
 ### Q9 Slice In Place → **採用しない**
@@ -1218,7 +1218,7 @@ AudioSource pool への追加 / GC は単独の Undo 対象ではなく、 引�
 - [docs/plan_a1_voicevox.md](plan_a1_voicevox.md) — VOICEVOX 経路 (SetGeneratedAudio で一般化)
 
 ### 参考実装
-- gui_01 WaveformView: [F:\dev\gui_01\crates\ui\src\widgets\waveform.rs](F:/dev/gui_01/crates/ui/src/widgets/waveform.rs)
-- gui_01 sample_editor example: [F:\dev\gui_01\crates\examples\sample_editor\src\main.rs](F:/dev/gui_01/crates/examples/sample_editor/src/main.rs)
+- gui_01 WaveformView: [ui/crates/ui/src/widgets/waveform.rs](../ui/crates/ui/src/widgets/waveform.rs)
+- gui_01 sample_editor example: [ui/crates/examples/sample_editor/src/main.rs](../ui/crates/examples/sample_editor/src/main.rs)
 - 既存 vocal pre-render: [daw_audio/src/vocal.rs](../daw_audio/src/vocal.rs)
 - 既存 freewheel render: [daw_audio/src/export.rs](../daw_audio/src/export.rs)

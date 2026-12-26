@@ -15,11 +15,9 @@ use serde::{Deserialize, Serialize};
 /// ドライバーの種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Encode, Decode, Serialize, Deserialize)]
 pub enum AudioDriverKind {
-    /// OS 標準 (Windows は WASAPI 共有モード)。設定画面の「Windows 標準」。
+    /// OS 標準 (PipeWire か ALSA)。
     #[default]
     System,
-    /// ASIO (ドライバーの COM interface を直接呼ぶ)。
-    Asio,
     /// 合成のデバイス (実機を開かない検査用)。設定画面には出さない。デバイス id は [`synthetic`]。
     Synthetic,
 }
@@ -56,15 +54,14 @@ pub mod synthetic {
 /// デバイスの住所: 安定 id と、見つからないとき用の表示名。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Encode, Decode, Serialize, Deserialize)]
 pub struct AudioDeviceRef {
-    /// 安定 id。ASIO はドライバーの CLSID (`{XXXXXXXX-XXXX-...}`)、OS 標準は OS のデバイス id
-    /// (cpal の `DeviceId` の文字列。形は daw_audio の `device::enumerate`)、合成は [`synthetic`] の定数。
+    /// 安定 id = OS のデバイス id (cpal の `DeviceId` の文字列。形は daw_audio の `device::enumerate`)。
     pub id: String,
     /// 選んだときの表示名。id のデバイスが見つからないときに「○○ が見つかりません」と出すためだけに持つ
     /// (照合には使わない)。
     pub name: String,
 }
 
-/// OS 標準 ([`AudioDriverKind::System`]) の入力デバイスの選び方。ASIO の入力はドライバーが持つので使わない。
+/// OS 標準 ([`AudioDriverKind::System`]) の入力デバイスの選び方。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Encode, Decode, Serialize, Deserialize)]
 pub enum AudioInputDevice {
     /// 入力を開かない (既定 — 選ぶまでマイクを開かない)。
@@ -97,8 +94,6 @@ impl ChannelRange {
 }
 
 /// 何を開きたいか。どの field も「未指定 (`None`) = デバイスの既定」。
-///
-/// OS 標準と ASIO のデバイスの選択は別々に覚える (種類を行き来しても、それぞれで最後に選んだデバイスへ戻る)。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Encode, Decode, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioDeviceConfig {
@@ -107,8 +102,6 @@ pub struct AudioDeviceConfig {
     pub system_output: Option<AudioDeviceRef>,
     /// OS 標準の入力デバイス。
     pub system_input: AudioInputDevice,
-    /// ASIO のドライバー (入出力とも)。`None` = 未選択 (ASIO を選んでも開けないので OS 標準へ戻る)。
-    pub asio_driver: Option<AudioDeviceRef>,
     /// 合成のデバイス ([`synthetic`] の id)。`None` = [`synthetic::RAMP`]。
     pub synthetic_device: Option<String>,
     /// サンプルレート (Hz)。`None` = デバイスの今のレート。
@@ -167,21 +160,13 @@ impl AudioDeviceConfig {
         }
         self.system_input = device;
     }
-
-    /// ASIO のドライバーを替える。
-    pub fn set_asio_driver(&mut self, driver: Option<AudioDeviceRef>) {
-        if self.asio_driver.as_ref().map(|d| &d.id) != driver.as_ref().map(|d| &d.id) {
-            self.reset_device_dependent();
-        }
-        self.asio_driver = driver;
-    }
 }
 
 /// 一覧の 1 行。
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct AudioDeviceEntry {
     pub device: AudioDeviceRef,
-    /// OS の既定のデバイスか (ASIO では常に false)。
+    /// OS の既定のデバイスか。
     pub is_default: bool,
 }
 
@@ -190,7 +175,6 @@ pub struct AudioDeviceEntry {
 pub struct AudioDeviceList {
     pub system_outputs: Vec<AudioDeviceEntry>,
     pub system_inputs: Vec<AudioDeviceEntry>,
-    pub asio_drivers: Vec<AudioDeviceEntry>,
 }
 
 /// デバイスの ch 1 本。
@@ -207,9 +191,9 @@ pub struct AudioChannelInfo {
 pub struct AudioDeviceInfo {
     /// 実際に開いた種類 (戻したときは [`AudioDriverKind::System`])。
     pub driver: AudioDriverKind,
-    /// 開いた出力デバイス (ASIO はドライバー) の表示名。
+    /// 開いた出力デバイスの表示名。
     pub output_name: String,
-    /// 開いた入力デバイスの表示名 (入力を開いていなければ `None`。ASIO は出力と同じ名前)。
+    /// 開いた入力デバイスの表示名 (入力を開いていなければ `None`)。
     pub input_name: Option<String>,
     /// 実際のサンプルレート (Hz)。engine 全体 (session) のレートになる。
     pub sample_rate: u32,
@@ -217,7 +201,7 @@ pub struct AudioDeviceInfo {
     pub buffer_frames: u32,
     /// 選べるサンプルレート (昇順)。空 = ホストからは選べない。
     pub sample_rates: Vec<u32>,
-    /// 選べるバッファサイズ (昇順)。空 = ホストからは選べない (ドライバーのコントロールパネルで変える)。
+    /// 選べるバッファサイズ (昇順)。空 = ホストからは選べない。
     pub buffer_sizes: Vec<u32>,
     /// デバイスの出力 ch の全部 (ch 番号順)。
     pub output_channels: Vec<AudioChannelInfo>,
@@ -228,14 +212,11 @@ pub struct AudioDeviceInfo {
     /// 実際に使っている入力 ch (engine に届く ch)。
     pub active_inputs: ChannelRange,
     /// 入力レイテンシ (frames): コールバックに届いたブロックの先頭のフレームが、入力端子に来てから経った時間。
-    /// ASIO はドライバーの申告値 (バッファぶんを含む)。OS 標準は推定値 (出力コールバックへ合わせ直す ring の
-    /// 遅れを含む)。
+    /// OS 標準は推定値 (出力コールバックへ合わせ直す ring の遅れを含む)。
     pub input_latency_frames: u32,
     /// 出力レイテンシ (frames): コールバックで渡したブロックの先頭のフレームが、出力端子から出るまでの時間。
-    /// ASIO はドライバーの申告値 (バッファぶんを含む)。OS 標準は推定値。先読みの遅れは含まない。
+    /// OS 標準は推定値。先読みの遅れは含まない。
     pub output_latency_frames: u32,
-    /// ドライバーのコントロールパネルを開けるか (ASIO だけ)。
-    pub has_control_panel: bool,
     /// 設定どおりに開けなかったときの理由 (人が読む 1 行)。出力が開けなければ OS 標準の既定デバイスへ戻す
     /// (それも無ければ、音の出ない合成のデバイスで engine だけ動かす)。OS 標準で入力だけ開けなかったときは、
     /// 出力は設定どおりで入力なしになる。

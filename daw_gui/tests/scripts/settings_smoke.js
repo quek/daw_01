@@ -84,7 +84,7 @@ daw.appSetSettingsOpen(true);
 expectEq(state().category, "voicevox", "開き直すと同じカテゴリ");
 
 // ---- 5. デバイスを替える: 「オーディオ」のページが読む state --------------------
-// どの PC にもあるもの (合成のデバイス・この PC に無いドライバー) だけを使う。切り替えそのもの
+// どの PC にもあるもの (合成のデバイス・この PC に無い出力デバイス) だけを使う。切り替えそのもの
 // (engine が回る・再生位置が進む) は audio_device_switch.js が見る。ここはページが頼っている形。
 daw.appSetSettingsCategory("audio");
 
@@ -107,11 +107,11 @@ if (info.sampleRates.indexOf(info.sampleRate) < 0 || info.bufferSizes.indexOf(in
   throw new Error("実際のレート / バッファが候補に無い: " + JSON.stringify(info));
 }
 
-// この PC に無いドライバー: 既定のデバイス (背景の起動では合成) で動き、理由が出る。選んだ設定は消えない。
+// この PC に無い出力デバイス: 既定のデバイス (背景の起動では合成) で動き、理由が出る。選んだ設定は消えない。
 info = daw.setAudioDevice({
-  driver: "asio",
-  id: "{00000000-0000-0000-0000-000000000000}",
-  device: "No Such ASIO Driver",
+  driver: "system",
+  id: "no-such-endpoint",
+  device: "No Such Output",
 });
 s = state();
 expectEq(info.driver, "synthetic", "開けなければ既定のデバイスで動く");
@@ -119,9 +119,9 @@ expectEq(s.audioDevice.problem, info.fallbackReason, "ページに出す理由 =
 if (!s.audioDevice.problem || info.outputName.length < 1) {
   throw new Error("理由と、実際に開いているデバイスの名前がある: " + JSON.stringify(info));
 }
-expectEq(s.audioDevice.config.driver, "Asio", "設定は ASIO のまま");
-expectEq(s.audioDevice.config.asio_driver.name, "No Such ASIO Driver", "選んだドライバーは選ばれたまま");
-expectEq(s.saved.audio_device.asio_driver.name, "No Such ASIO Driver", "選んだドライバーが保存されている");
+expectEq(s.audioDevice.config.driver, "System", "設定は OS 標準のまま");
+expectEq(s.audioDevice.config.system_output.name, "No Such Output", "選んだデバイスは選ばれたまま");
+expectEq(s.saved.audio_device.system_output.name, "No Such Output", "選んだデバイスが保存されている");
 expectEq(s.audioDevice.connected, true, "起こし直した engine と繋がっている");
 
 // 切り替えた直後にページを出し直しても、一覧は新しい engine から届く。

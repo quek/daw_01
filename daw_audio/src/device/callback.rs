@@ -1,9 +1,9 @@
 //! デバイスのコールバックが呼ぶ **たった 1 つの入口** ([`EngineCallback`])。
 //!
-//! OS 標準 (cpal) / ASIO / 合成のどの backend も、自分の形式の buffer を「入力 = planar f32」「出力 = stereo
+//! OS 標準 (cpal) / 合成のどの backend も、自分の形式の buffer を「入力 = planar f32」「出力 = stereo
 //! interleave f32」に直してここを呼ぶだけ。描画 (`OutputRenderer`)・入力の取り出し・`mute_output`・
-//! RT スケジューリングの確認 (MMCSS / rtkit) は backend ごとに書かない (`docs/plan_audio_io.md`「描画の入口は 1 つ」。
-//! Linux の OS 標準が開くときに昇格の結果を待つのは別の話 — `super::system` の `settle_realtime`)。
+//! RT スケジューリングの確認は backend ごとに書かない (`docs/plan_audio_io.md`「描画の入口は 1 つ」。
+//! OS 標準が開くときに昇格の結果を待つのは別の話 — `super::system` の `settle_realtime`)。
 //!
 //! [`EngineCallback`] は stream より長生きする: backend は [`CallbackSlot`] を借りるだけなので、ドライバー側の
 //! 変更で stream を組み直しても、engine・録音の取り出し口・時計はそのまま続く。
@@ -110,10 +110,8 @@ impl DeviceCallback for EngineCallback {
 
 impl EngineCallback {
     /// E (plan §5): コールバックのスレッドが RT スケジューリングに入っているかを確かめる (スレッドごとに 1 回)。
-    /// Windows は MMCSS "Pro Audio" に自分で入れる (RT 優先度の方針を自プロセスに持つため、backend の内部対応とは
-    /// 独立に。ドライバーが既に入れているスレッド — ASIO で普通 — は失敗に数えない)。Linux は cpal が rtkit で
-    /// 入れたかを見るだけ (RT の中から rtkit に頼まない — `common::rt_thread` の module doc)。入っていなければ flag に
-    /// 立て、notify thread が 1 回だけ warn する (RT では tracing 禁止)。
+    /// 入れるのは cpal (rtkit) で、ここは見るだけ (RT の中から rtkit に頼まない — `common::rt_thread` の module doc)。
+    /// 入っていなければ flag に立て、notify thread が 1 回だけ warn する (RT では tracing 禁止)。
     fn check_rt_thread(&mut self) {
         let thread = common::rt_thread::current_thread_id();
         if thread == self.rt_thread {

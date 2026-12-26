@@ -28,34 +28,12 @@ use crate::engine::{
 
 /// worker の thread を外から止める / 動かす。
 ///
-/// - Windows: `SuspendThread` / `ResumeThread` (OS の suspend そのもの)。
-/// - Linux: スレッド単位の suspend が無いので、`pthread_kill` で signal を送り、handler の中で止める (止める印が
-///   下りるまで寝て待つ)。`futex` で寝ている worker も signal で起こされて handler に入り、戻ると `EINTR` で
-///   寝直す — OS の suspend と同じく「止めた間は何も進まない」。検査は並行に走るので、印はスレッドごと。
+/// スレッド単位の suspend は無いので、`pthread_kill` で signal を送り、handler の中で止める (止める印が下りるまで
+/// 寝て待つ)。`futex` で寝ている worker も signal で起こされて handler に入り、戻ると `EINTR` で寝直す — 「止めた間は
+/// 何も進まない」。検査は並行に走るので、印はスレッドごと。
 mod suspend {
     use std::thread::JoinHandle;
 
-    #[cfg(windows)]
-    pub fn id(thread: &JoinHandle<()>) -> usize {
-        use std::os::windows::io::AsRawHandle;
-        thread.as_raw_handle() as usize
-    }
-
-    #[cfg(windows)]
-    pub fn stop(thread: usize) -> bool {
-        use windows::Win32::System::Threading::SuspendThread;
-        unsafe { SuspendThread(windows::Win32::Foundation::HANDLE(thread as *mut _)) != u32::MAX }
-    }
-
-    #[cfg(windows)]
-    pub fn resume(thread: usize) {
-        use windows::Win32::System::Threading::ResumeThread;
-        unsafe {
-            ResumeThread(windows::Win32::Foundation::HANDLE(thread as *mut _));
-        }
-    }
-
-    #[cfg(target_os = "linux")]
     mod held {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -92,12 +70,10 @@ mod suspend {
         }
     }
 
-    #[cfg(target_os = "linux")]
     pub fn id(thread: &JoinHandle<()>) -> usize {
         std::os::unix::thread::JoinHandleExt::as_pthread_t(thread) as usize
     }
 
-    #[cfg(target_os = "linux")]
     pub fn stop(thread: usize) -> bool {
         static INSTALL: std::sync::Once = std::sync::Once::new();
         INSTALL.call_once(|| {
@@ -120,7 +96,6 @@ mod suspend {
         true
     }
 
-    #[cfg(target_os = "linux")]
     pub fn resume(thread: usize) {
         held::release(thread);
     }

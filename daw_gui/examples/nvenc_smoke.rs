@@ -6,10 +6,8 @@
 //!          channel order can be checked (top-left RED, top-right BLUE) and a
 //!          moving GREEN bar so motion / P-frames are exercised.
 //!
-//! Run (FFmpeg bin is copied next to the exe by build.rs, but examples live in
-//! a sibling dir, so add it to PATH):
-//! ```pwsh
-//! $env:PATH = "$PWD\third_party\ffmpeg\bin;$env:PATH"
+//! Run (inside the dev shell):
+//! ```bash
 //! cargo run -p daw_gui --example nvenc_smoke
 //! ```
 //! Then verify the printed mp4 with ffprobe + a corner-pixel colour check.
@@ -35,7 +33,6 @@ fn main() {
     report_encoder(c"h264_nvenc");
     report_encoder(c"aac");
     report_encoder(c"libopenh264");
-    report_encoder(c"h264_mf");
     report_encoder(c"libx264");
 
     // What sw pixel formats does NVENC accept? Confirms RGBA-direct is valid.

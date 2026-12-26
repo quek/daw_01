@@ -31,7 +31,7 @@ Cargo workspace (Rust Edition 2024)。実行時は独立した 3 プロセスが
 |---|---|
 | `common/` | 共有型・IPC プロトコル・shared memory・データモデル |
 | `daw_gui/` | GUI プロセス。Song ドキュメントの SSoT |
-| `daw_audio/` | オーディオエンジンプロセス (CPAL / WASAPI) |
+| `daw_audio/` | オーディオエンジンプロセス (CPAL。PipeWire / ALSA) |
 | `daw_plugin_host/` | プラグインホストプロセス (CLAP / VST 3 / ARA) |
 | `ui/` | 自作 immediate-mode GUI ライブラリ daw-ui (winit + wgpu) |
 
@@ -41,7 +41,6 @@ Cargo workspace (Rust Edition 2024)。実行時は独立した 3 プロセスが
 (テスト 0 個の crate まで毎回フルビルドするので、`make` 側の scoping が効かなくなる)。
 
 ```bash
-make fetch-ffmpeg   # third_party/ffmpeg を取得 (各マシン 1 回。build/test/check の前提)
 make build          # 実行 3 exe を debug ビルド
 make run            # daw_gui をビルドして起動
 make test           # テストを持つ package のみ実行 (一部は daw_gui を起動する。下記)
@@ -56,23 +55,22 @@ make audit          # 依存の脆弱性 / 供給網攻撃の検査 (network 要
 `make test` はテストの一部が daw_gui 本体を起動するが、実物の audio device を開かないので release 版の DAW を開いたまま
 回せる (止まるのは、この repo の `target/debug` の DAW が起動中のときだけ)。
 
-対象は Linux (x86_64、Wayland)。Windows (x86_64-pc-windows-msvc) のコードは残っているが保守対象外で、検査していない。CPU は x86-64-v3 (AVX2、Intel
-Haswell / AMD Excavator 以降) が必要 (`.cargo/config.toml` の `target-cpu`、それより古い CPU では起動しない)。
-動画デコード / エンコードは FFmpeg 7.1 の共有ライブラリに依存する (Windows は vendored、Linux は開発環境が渡す)。
+対象は Linux (x86_64、Wayland)。CPU は x86-64-v3 (AVX2、Intel Haswell / AMD Excavator 以降) が必要
+(`.cargo/config.toml` の `target-cpu`、それより古い CPU では起動しない)。
+動画デコード / エンコードは FFmpeg 7.1 の共有ライブラリに依存する (開発環境が渡す)。
 
-**Linux** は repo 直下で `nix develop` (flake.nix。direnv なら `direnv allow`) してから同じ make を打つ。音 (PipeWire / ALSA)・RT スケジューリング (rtkit)・
-プラグインの置き場・VOICEVOX の所在と、Windows との違い / まだ無いものは [docs/linux.md](docs/linux.md)。
+repo 直下で `nix develop` (flake.nix。direnv なら `direnv allow`) してから make を打つ。音 (PipeWire / ALSA)・
+RT スケジューリング (rtkit)・プラグインの置き場・VOICEVOX の所在は [docs/linux.md](docs/linux.md)。
 
 VOICEVOX の合成機能を使うには **VOICEVOX を別途インストール**しておく
 (daw_01 は `http://localhost:50021` に HTTP で話しかけるだけで、VOICEVOX 本体は同梱しない)。
 **手で起動しておく必要は無い** — vocal トラックが 1 つでもできた時点で、daw_01 が
-ヘッドレスエンジン (`vv-engine/run.exe`) を自分で立ち上げ、daw_01 の終了と一緒に落とす。
+ヘッドレスエンジン (`run`) を自分で立ち上げ、daw_01 の終了と一緒に落とす。
 既に :50021 が応答していれば (VOICEVOX エディタを手で開いている場合も含め) それを使う。
 
-既定のインストール先 (`%LOCALAPPDATA%\Programs\VOICEVOX\` / `C:\Program Files\VOICEVOX\`)
-以外に入れているときだけ、環境変数 `DAW_VOICEVOX_PATH` か
-`%LOCALAPPDATA%\daw_01\voicevox_engine_path.txt` に所在 (install root / `VOICEVOX.exe` /
-`run.exe` のいずれか) を書く。
+公式インストーラの置き場 (`~/.voicevox/`) と `PATH` 上の `voicevox-engine` は自動で見つける。
+それ以外に入れているときだけ、環境変数 `DAW_VOICEVOX_PATH` か
+`~/.local/share/daw_01/voicevox_engine_path.txt` に所在 (install root / エディタ / `run` のいずれか) を書く。
 
 ## Claude Code の hook は同梱していない
 
@@ -141,41 +139,29 @@ daw_01 は **GNU General Public License version 3 or later (GPL-3.0-or-later)** 
 
 | コンポーネント | ライセンス | 形態 |
 |---|---|---|
-| [FFmpeg](https://ffmpeg.org/) | LGPL v3 | 動的リンク (DLL、無改変)。リポジトリには含まない |
+| [FFmpeg](https://ffmpeg.org/) | GPL v3 以降 (nixpkgs のビルド) | 動的リンク。リポジトリには含まない |
 | [ARA SDK](https://github.com/Celemony/ARA_SDK) (Celemony) | Apache-2.0 | `ara-sys/vendor/ARA_API/` に無改変で vendoring |
 | [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) / [Linear](https://github.com/Signalsmith-Audio/linear) | MIT | `signalsmith-sys/vendor/` に無改変で vendoring |
 | VST 3 SDK (Steinberg) | MIT (SDK 3.8.0 以降) | `vst3` crate 経由。SDK は vendoring しない |
-| ASIO SDK (Steinberg) | GPL v3 (dual license の GPL 側) | SDK は使わずドライバーを直接呼ぶ。ヘッダの宣言を書き起こした `daw_audio/src/asio/sys.rs` だけ GPL-3.0-only |
 | [CLAP](https://github.com/free-audio/clap) | MIT | `clap-sys` crate 経由 |
-| Rust クレート 390 件 | MIT / Apache-2.0 / BSD / ISC / Zlib / MPL-2.0 ほか | [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) |
+| Rust クレート 482 件 | MIT / Apache-2.0 / BSD / ISC / Zlib / MPL-2.0 ほか | [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) |
 
 いずれも GPL-3.0-or-later と互換。Apache-2.0 は GPLv3 とのみ互換なので、**このプロジェクトを
-GPLv2 系へ後退させることはできない**。ASIO の 1 ファイルは GPL-3.0-only (SDK の GPL の選択肢に
-"or later" が無い) なので、それを含む成果物は GPLv3 の条件で配布する。
+GPLv2 系へ後退させることはできない**。
 
-### FFmpeg (LGPL v3)
+### FFmpeg
 
-> This software uses libraries from the FFmpeg project under the LGPLv3
-> (<https://www.gnu.org/licenses/lgpl-3.0.html>).
-> FFmpeg source: <https://ffmpeg.org/download.html>
+> This software uses libraries from the FFmpeg project under the GPLv3
+> (<https://www.gnu.org/licenses/gpl-3.0.html>).
+> FFmpeg source: <https://ffmpeg.org/download.html> (nixpkgs がパッチを当ててビルドしたもの。レシピとパッチは
+> <https://github.com/NixOS/nixpkgs> の `pkgs/development/libraries/ffmpeg`)
 
-`make fetch-ffmpeg` が取得するのは
-[BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) の `n7.1 win64-lgpl-shared`
-ビルド (`--enable-version3` 付き、`--enable-gpl` / `--enable-nonfree` なし)。実際の
-configure 行は `third_party/ffmpeg/bin/ffmpeg.exe -version` と、アプリ内の
-**ヘルプ > バージョン情報** で確認できる (後者は実行中のライブラリに問い合わせた実測値)。
-DLL は改名せずそのまま使うので、同じ ABI (avcodec-61 / avformat-61 / avutil-59 /
-swscale-8 / swresample-5) の自前ビルドに差し替えられる。
+開発環境 (`flake.nix`) が渡す nixpkgs の `ffmpeg_7-headless` に動的リンクする。`--enable-gpl --enable-version3`
+付きのビルドなので GPL v3 以降で、daw_01 の GPL-3.0-or-later と互換。実際の configure 行は、アプリ内の
+**ヘルプ > バージョン情報** で確認できる (実行中のライブラリに問い合わせた実測値)。
 
-取得は **URL + sha256 固定**で、上流 (BtbN は日次ビルドを約 2 週間で削除する) が消えたら
-このリポジトリの release に置いたミラーへ自動でフォールバックする。ミラーには**対応する
-ソース一式**も併置している (GPL-3.0 §6(d))。設計と手順は
-[docs/ffmpeg_mirror.md](docs/ffmpeg_mirror.md)、成果物の用意は `make ffmpeg-mirror`
-(アップロードは自動化していない)。
-
-**ビルド済みバイナリを配布するときは** FFmpeg の DLL に加えて
-`third_party/ffmpeg/LICENSE.txt` (LGPL v3 全文) と GPL v3 全文を同梱し、対応する FFmpeg の
-ソース入手先を同じ場所に示すこと (LGPL-3.0 §4(b)(d) / GPL-3.0 §6)。
+**ビルド済みバイナリに FFmpeg の共有ライブラリを同梱して配布するときは** GPL v3 全文も同梱し、対応する FFmpeg の
+ソース (nixpkgs のパッチとレシピを含む) の入手先を同じ場所に示すこと (GPL-3.0 §6)。
 
 ### VOICEVOX
 

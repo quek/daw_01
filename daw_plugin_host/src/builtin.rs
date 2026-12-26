@@ -204,7 +204,7 @@ impl LoadedPlugin for Silence {
         Ok(false)
     }
 
-    fn gui_set_parent_hwnd(&mut self, _hwnd: u64) -> Result<()> {
+    fn gui_set_parent(&mut self, _window: u64) -> Result<()> {
         bail!("Silence builtin has no GUI")
     }
 
@@ -237,7 +237,7 @@ mod tests {
 
     #[test]
     fn load_non_builtin_uri_errors() {
-        let result = load_builtin("/tmp/whatever.dll", HostCallbacks::noop());
+        let result = load_builtin("/tmp/whatever.so", HostCallbacks::noop());
         assert!(result.is_err());
     }
 

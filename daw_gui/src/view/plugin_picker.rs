@@ -182,8 +182,8 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
                 Some(cursor),
                 &list_style,
                 |ui, entry, i, row_rect, is_selected| {
-                    // 選択行は全 label を accent 上のインクに統一 (Windows ListBox /
-                    // macOS NSTableView の反転表示慣習)。 非選択時は format をタグ色で
+                    // 選択行は全 label を accent 上のインクに統一 (一覧の
+                    // 反転表示の慣習)。 非選択時は format をタグ色で
                     // 区別する。 選択時は format 色と accent 背景が同化して読めなくなるため潰す。
                     // 行の背景は list_view が塗るクローム面 (panel_raised / control_hover /
                     // accent) なので、 本文は極性固定インクではなく `p.text` でよい。

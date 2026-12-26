@@ -25,9 +25,6 @@
 **crates.io 側を基準に実装する**。
 
 既知の乖離・バージョン依存:
-- `windows` crate の `HANDLE` は 0.56 では `isize`、0.58 以降は `*mut c_void` (daw_01 の直接依存は 0.62。
-  Cargo.lock には midir / sysinfo / trash 経由の 0.56 も居るので、どちらの版の型かを確かめる)
-- `tokio` の `net::windows::named_pipe` は 1.x 前提 (daw_01 の IPC pipe が使う)
 - `bincode` 2.x は 1.x とは別 API（`Encode`/`Decode` derive）。IPC 型に
   `#[derive(bincode::Encode, bincode::Decode)]` が必要
 - `wgpu` 29: `InstanceDescriptor` は `Default` を持たない (`InstanceDescriptor::new_without_display_handle()` で
@@ -64,8 +61,9 @@ IPC の形・イベントの流れ) の目安にとどめ、実装はベスト�
 | winit | https://docs.rs/winit/0.30 |
 | wgpu | https://docs.rs/wgpu/29 |
 | gui_01 (daw-ui) | `ui/crates/{platform,renderer,ui}/src/` を直接 Read |
-| windows crate (Rust) | https://microsoft.github.io/windows-docs-rs/ |
-| Win32 API | https://learn.microsoft.com/en-us/windows/win32/api/ |
+| Wayland の protocol | https://wayland.app/protocols/ |
+| smithay (入れ子 compositor、git の rev 固定) | https://smithay.github.io/smithay/ (版は Cargo.lock の rev が正) |
+| x11rb | https://docs.rs/x11rb |
 | VOICEVOX Engine API | http://localhost:50021/docs (起動後の Swagger UI) |
 | MIDI (midir / midly) | https://docs.rs/midir / https://docs.rs/midly |
 
@@ -81,8 +79,8 @@ IPC の形・イベントの流れ) の目安にとどめ、実装はベスト�
 | MIDI I/O | `clap_event_note`, `clap_event_midi`, `clap_event_midi_sysex` |
 | プラグイン GUI | `clap_plugin_gui` (`create`, `set_parent`, `set_size`, `show`, `hide`, `destroy`) — spec は `/tmp/clap/include/clap/ext/gui.h` の先頭コメントに「初期化順序」が図解されている。`clap_host_gui` (`request_resize`, `closed`) も忘れずに実装 |
 | スレッドチェック | `clap_host_thread_check` (main thread / audio thread の判定) |
-| ウィンドウ埋め込み | `SetParent`, `SetWindowLongPtrW(GWL_STYLE)`, `raw-window-handle` |
-| 低レイテンシ I/O | `cpal::Stream`, WASAPI exclusive mode |
+| ウィンドウ埋め込み | X11 の子窓 (`CLAP_WINDOW_API_X11` / `kPlatformTypeX11EmbedWindowID` / `ui:X11UI`)。受ける側は `daw_plugin_host/src/editor_window.rs` と `editor_shell/` |
+| 低レイテンシ I/O | `cpal::Stream` (PipeWire の `node.latency` / ALSA の period) |
 | MIDI 入力 / SMF 読み書き | `midir::MidiInput` (`daw_gui/src/midi/hub.rs`)、`midly` (`daw_gui/src/midi_import.rs` / `midi_export.rs`) |
 | gui_01 ボタン / フェーダー / ノブ | `Ui::button_at(id, label, rect, on_click)`, `fader_at`, `knob_at`, `text_input_at`, `checkbox_at` |
 | gui_01 カスタム描画 | `Ui::heavy(id, |hctx| { hctx.cached(viewport_key, |hctx| { hctx.push_rect/text/lines(...) }) })` |
@@ -109,6 +107,6 @@ IPC の形・イベントの流れ) の目安にとどめ、実装はベスト�
     callback 内では `Host::from_clap(host)` で `&Host` を復元する
   - ホスト callback (`request_resize` 等) は任意スレッドから呼ばれうる。送信端は `Send + Sync`
   - 戻り値 bool の `false` はエラーとは限らない (VCV Rack は `show` が `false` でも動く)。GUI の呼び出し順は
-    `docs/plan_plugin_editor_topwindow.md` §9
+    `docs/plan_wayland_native.md` §19
 - gui_01 の `HeavyCtx::cached` 内の描画は viewport_key 一致時にスキップ。動的 overlay (cursor / 選択範囲) は cached の **外側** で `push_*`
 - VOICEVOX の歌唱クエリでは `key` は MIDI ノート番号（60 = C4）、`frame_length` はフレーム数（93.75Hz 基準）

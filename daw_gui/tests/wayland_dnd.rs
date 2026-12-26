@@ -4,7 +4,6 @@
 //! 私設の sway headless の中で回す (`make test-wayland` → `scripts/test_wayland.sh`)。daw_gui 本体を
 //! 起動する検査なので `#[ignore]` (素の `cargo test` / `make test` では回らない)。窓の外で操作するのは
 //! 仮想ポインタ (`es_vptr`、editor_shell の bin) だけで、本体の中の経路は一切触らない。
-#![cfg(target_os = "linux")]
 
 #[path = "../../editor_shell/tests/wl_support/mod.rs"]
 mod wl_support;

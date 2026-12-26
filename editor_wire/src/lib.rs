@@ -6,7 +6,6 @@
 //!
 //! 受け口を開くのは daw_gui ([`listen`]。plugin_host より先に居て、plugin_host が作り直されても残る)。場所は
 //! [`SOCKET_ENV`] で plugin_host へ渡す。
-#![cfg(target_os = "linux")]
 
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};

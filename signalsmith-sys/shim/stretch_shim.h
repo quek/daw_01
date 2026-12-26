@@ -76,7 +76,7 @@ void sms_process(sms_stretch *s, const float *in_l, const float *in_r, int in_n,
  * delete); otherwise this returns UINT64_MAX to mean "not instrumented".
  *
  * This exists because Rust's `#[global_allocator]` hook (assert_no_alloc)
- * cannot see C++ allocations at all: they go straight to the CRT. Without
+ * cannot see C++ allocations at all: they go straight to malloc. Without
  * it, a vendored-engine regression that reintroduces a realloc inside
  * process() would leave the RT no-alloc test green.
  *

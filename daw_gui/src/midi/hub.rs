@@ -1,18 +1,13 @@
 //! MIDI の入出力を 1 本のスレッド (`midi-hub`) に集める。
 //!
 //! - **列挙**: 1 秒ごとにポートを列挙し、ON の入力 / コントローラーを開き、消えた / OFF にしたものを閉じる
-//!   (起動中の抜き差しはこれで拾う。winmm には抜き差しの通知が無い)。一覧が変わったときだけ
+//!   (起動中の抜き差しはこれで拾う。midir に抜き差しの通知は無い)。一覧が変わったときだけ
 //!   [`MidiEvent::Devices`] を GUI へ送る。
-//! - **送信**: コントローラーへの送信 (LED) もここで行う。winmm の SysEx 送信は終わるまで待つので、GUI
+//! - **送信**: コントローラーへの送信 (LED) もここで行う。長い SysEx の送信は終わるまで待つことがあるので、GUI
 //!   スレッドで送ると描画が止まる。
-//! - **優先度クラス**: winmm の MIDI 入力の open は **プロセスの優先度クラスを HIGH に上げる** (実測
-//!   2026-09-21: 起動時 NORMAL → open の直後に 0x80)。GUI プロセスの全スレッドがオーディオ側の通常優先度
-//!   スレッドより上に来てしまうので、open の前後で変わっていたら戻す。人が意図して上げた値 (IFEO 等) は
-//!   open 前から HIGH なので触らない。出力の open も同じ口を通す (入力だけとは確かめていないので)。
 //!
-//! 開けなかったポートは [`RETRY_INTERVAL`] ごとに開き直す (winmm の入力は 1 つのアプリしか開けないので、
-//! 「他のアプリが使っている」は普通に起きて、そのアプリを閉じれば開ける)。1 秒ごとには試さない (失敗のログと
-//! 優先度クラスの往復を積まない)。ポートが消えたとき / 設定を変えたときはすぐ試す。
+//! 開けなかったポートは [`RETRY_INTERVAL`] ごとに開き直す (他のアプリが使っているなどで開けないことが
+//! あり、後から開けるようになる)。1 秒ごとには試さない (失敗のログを積まない)。ポートが消えたとき / 設定を変えたときはすぐ試す。
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -196,7 +191,7 @@ impl Hub {
             .inputs
             .iter()
             .map(String::as_str)
-            .chain(plan.controllers.iter().map(|c| c.input_name.as_str()))
+            .chain(plan.controllers.iter().map(|c| c.name.as_str()))
             .collect();
         // 消えたポートの失敗は忘れる (挿し直したら開き直す)。
         self.failed.retain(|name, _| present.contains(name.as_str()));
@@ -226,7 +221,7 @@ impl Hub {
         let want_controllers: HashSet<&str> = plan
             .controllers
             .iter()
-            .map(|c| c.input_name.as_str())
+            .map(|c| c.name.as_str())
             .filter(|n| !self.disabled.controllers.contains(*n))
             .collect();
         let closing: Vec<Arc<str>> =
@@ -243,7 +238,7 @@ impl Hub {
             }
         }
         for ports in &plan.controllers {
-            let name = ports.input_name.as_str();
+            let name = ports.name.as_str();
             if want_controllers.contains(name) && !self.controllers.contains_key(name) && self.may_open(name) {
                 self.open_controller(ports);
             }
@@ -267,7 +262,7 @@ impl Hub {
     }
 
     fn open_controller(&mut self, ports: &ControllerPorts) {
-        let id: Arc<str> = Arc::from(ports.input_name.as_str());
+        let id: Arc<str> = Arc::from(ports.name.as_str());
         match open_controller_ports(ports, &id, self.proxy.clone()) {
             Ok((input, mut output)) => {
                 for m in ports.kind.init_messages() {
@@ -276,11 +271,11 @@ impl Hub {
                     }
                 }
                 tracing::info!(controller = %id, kind = ?ports.kind, "opened MIDI controller");
-                self.failed.remove(&ports.input_name);
+                self.failed.remove(&ports.name);
                 self.controllers.insert(Arc::clone(&id), OpenController { kind: ports.kind, _input: input, output });
                 let _ = self.proxy.send_event(AppEvent::Midi(MidiEvent::ControllerConnected(id)));
             }
-            Err(e) => self.record_failure(&ports.input_name, e),
+            Err(e) => self.record_failure(&ports.name, e),
         }
     }
 
@@ -299,10 +294,10 @@ impl Hub {
                 .controllers
                 .iter()
                 .map(|c| ControllerStatus {
-                    id: Arc::from(c.input_name.as_str()),
+                    id: Arc::from(c.name.as_str()),
                     kind: c.kind,
-                    open: self.controllers.contains_key(c.input_name.as_str()),
-                    error: self.failed.get(&c.input_name).map(|(e, _)| e.clone()),
+                    open: self.controllers.contains_key(c.name.as_str()),
+                    error: self.failed.get(&c.name).map(|(e, _)| e.clone()),
                 })
                 .collect(),
         };
@@ -344,10 +339,9 @@ fn open_input(name: &str, proxy: AppEventSender) -> Result<MidiInputConnection<(
     let mut input = MidiInput::new(CLIENT_NAME).map_err(|e| e.to_string())?;
     input.ignore(Ignore::None);
     let port = input_port(&input, name)?;
-    keep_priority_class(|| {
-        input.connect(&port, "daw_01-input", move |_stamp, msg, ()| super::dispatch::dispatch(msg, &proxy), ())
-    })
-    .map_err(|e| e.to_string())
+    input
+        .connect(&port, "daw_01-input", move |_stamp, msg, ()| super::dispatch::dispatch(msg, &proxy), ())
+        .map_err(|e| e.to_string())
 }
 
 fn open_controller_ports(
@@ -357,13 +351,13 @@ fn open_controller_ports(
 ) -> Result<(MidiInputConnection<()>, MidiOutputConnection), String> {
     let mut input = MidiInput::new(CLIENT_NAME).map_err(|e| e.to_string())?;
     input.ignore(Ignore::None);
-    let in_port = input_port(&input, &ports.input_name)?;
+    let in_port = input_port(&input, &ports.name)?;
     let output = MidiOutput::new(CLIENT_NAME).map_err(|e| e.to_string())?;
-    let out_port = find_port(&output.ports(), |p| output.port_name(p).unwrap_or_default(), &ports.output_name)
-        .ok_or_else(|| format!("port '{}' disappeared", ports.output_name))?;
+    let out_port = find_port(&output.ports(), |p| output.port_name(p).unwrap_or_default(), &ports.name)
+        .ok_or_else(|| format!("port '{}' disappeared", ports.name))?;
     let id = Arc::clone(id);
-    let input = keep_priority_class(|| {
-        input.connect(
+    let input = input
+        .connect(
             &in_port,
             "daw_01-controller-in",
             move |_stamp, msg, ()| {
@@ -374,37 +368,7 @@ fn open_controller_ports(
             },
             (),
         )
-    })
-    .map_err(|e| e.to_string())?;
-    let output =
-        keep_priority_class(|| output.connect(&out_port, "daw_01-controller-out")).map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?;
+    let output = output.connect(&out_port, "daw_01-controller-out").map_err(|e| e.to_string())?;
     Ok((input, output))
-}
-
-/// `open` の前後でプロセスの優先度クラスが変わっていたら戻す (module doc)。
-fn keep_priority_class<R>(open: impl FnOnce() -> R) -> R {
-    #[cfg(windows)]
-    {
-        use windows::Win32::System::Threading::{
-            GetCurrentProcess, GetPriorityClass, PROCESS_CREATION_FLAGS, SetPriorityClass,
-        };
-        // SAFETY: 自プロセスの擬似ハンドルに対する問い合わせ / 設定だけ。
-        let before = unsafe { GetPriorityClass(GetCurrentProcess()) };
-        let r = open();
-        let after = unsafe { GetPriorityClass(GetCurrentProcess()) };
-        if after != before {
-            let restored = unsafe { SetPriorityClass(GetCurrentProcess(), PROCESS_CREATION_FLAGS(before)) };
-            tracing::info!(
-                before = format!("{before:#x}"),
-                after = format!("{after:#x}"),
-                restored = restored.is_ok(),
-                "MIDI input open changed the process priority class; restored"
-            );
-        }
-        r
-    }
-    #[cfg(not(windows))]
-    {
-        open()
-    }
 }

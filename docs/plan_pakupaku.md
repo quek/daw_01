@@ -2,8 +2,7 @@
 
 VOICEVOX の phoneme タイミングから、立ち絵の口画像を歌唱に合わせて
 自動配置する機能。REAPER 版スクリプト
-(`%APPDATA%\REAPER\Scripts\<user>\voicevox\pakupaku.lua`、作者ローカルの
-自作 Lua) の daw_01 移植。
+(`voicevox/pakupaku.lua`、作者ローカルの自作 Lua) の daw_01 移植。
 
 ## 1. 概要 / 目的
 

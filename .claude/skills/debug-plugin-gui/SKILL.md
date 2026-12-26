@@ -1,174 +1,127 @@
 ---
 name: debug-plugin-gui
 description: |
-  CLAP / VST3 プラグインの埋め込み GUI が期待どおり開かない・前面に出ない・閉じない・
-  リサイズしない・カスケード(2段)メニューが開かない等の症状を、ホスト構成 (エディタ窓は
-  daw_plugin_host が作る top-level、owner は daw_gui の本体窓) と IPC / スレッド / Win32 foreground に
-  照らして切り分ける手順。
+  CLAP / VST3 / LV2 プラグインの GUI (エディタ) が期待どおり開かない・本体の後ろに出る・閉じない・
+  リサイズしない・2 段メニューが開かない・真っ黒・キーや日本語入力やドロップが効かない等の症状を、
+  エディタの構成 (daw_plugin_host の入れ子 compositor `editor_shell` + 私設の Xwayland。別の窓、または
+  `editor_wire` で本体の中) に照らして切り分ける手順。
   「プラグイン GUI が表示されない」「エディタが裏に出る」「サブメニューが開かない」
   「✕ で閉じても状態が残る」「show が false を返す」「VST3 エディタが極小/出ない」等のとき発動。
-allowed-tools: Read, Grep, Glob, Edit, Bash(cargo build *), Bash(./target/debug/*)
+allowed-tools: Read, Grep, Glob, Edit, Bash(cargo build *), Bash(direnv exec *), Bash(./target/debug/*)
 ---
 
 # プラグイン GUI デバッグワークフロー
 
-daw_plugin_host のプラグイン GUI が動かないとき、どの層で止まっているかを切り分ける。
+どの層で止まっているかを切り分ける。設計の正本は `docs/plan_wayland_native.md` (プラグインとの契約と CLAP の落とし穴は §19)、
+本体の中に出す経路は `docs/plan_daw_screen_mv.md` §5.5。
 
 ## アーキテクチャ
 
-**エディタのトップレベル窓は daw_plugin_host (= プラグインをロードするプロセス) が
-plugin-main スレッド上で作る** (`daw_plugin_host/src/editor_window.rs`。窓は plugin-host プロセスに属する)。
-Win32 の owner は daw_gui の本体窓 (「所属プロセス」と「owner」の区別は CLAUDE.md
-「プラグインエディタ窓 (Windows)」)。daw_gui は
-窓を作らず、開閉状態を `open_plugin_guis: HashMap<u64, String>` (device_id → 送ったタイトル) で追跡するだけ。
+プラグインの view は X11 の子窓。daw_plugin_host が私設の rootless Xwayland (`:N`) を立て、その中に容れ物の窓を作る。
+`:N` の compositor と window manager は同じプロセスの `editor_shell` (wl-shell スレッド) で、絵を session の compositor か
+daw_gui へ渡す。daw_gui は窓を作らず、開閉を `open_plugin_guis` で追跡するだけ。
 
 ```
-daw_gui (UI 側)
-  ↓ open_slot_gui: AllowSetForegroundWindow(ASFW_ANY)  ← 前面化許可を付与
-  ↓ PluginCommand::OpenSlotGuiEmbedded { device, title, geometry, owner_main_window } ──▶
-                                          daw_plugin_host (tokio recv → PluginCommand)
-                                          ↓                     plugin-main std::thread
-                                          ↓                     ├ gui_create_embedded
-                                          ↓                     ├ can_resize / gui_get_size (pre-attach)
-                                          ↓                     ├ EditorWindow::create  ← 窓は B が作る・**非表示**
-                                          ↓                     ├ editor.attach_sizer   ← attach より前
-                                          ↓                     ├ gui_set_parent_hwnd(editor.hwnd)
-                                          ↓                     ├ pump_pending_messages
-                                          ↓                     ├ gui_show
-                                          ↓                     ├ can_resize 再 query → set_resizable
-                                          ↓                     ├ editor.set_client_size
-                                          ↓                     └ editor.show_and_focus ← 表示 + 前面化はここ 1 回
-                                          ↓ PluginEvent::SlotGuiGeometry { device, geometry } ◀──
-daw_gui: on_gui_geometry が窓の位置/サイズを記録 (ViewState に保存 → 次回 open で復元)
+daw_gui  open_slot_gui ── PluginCommand::OpenSlotGuiEmbedded { device, title, geometry, owner_foreign_handle, route, .. } ─▶
+daw_plugin_host
+  plugin-main  PluginHost::open_gui (editor_host.rs。手順は §19.1) ── 容れ物の窓 (editor_window.rs、X11 :N) ── プラグインの子窓
+  wl-shell     editor_shell: xwm / input / focus / popup / dmabuf / shm / dnd / selection / ime
+                 ├ 別の窓: xdg_toplevel (xdg-foreign v2 で daw_gui の本体窓の子)
+                 └ 本体の中: mirror ── editor_wire (socket + fd) ─▶ daw_gui (view/device_windows.rs, view/editor_input.rs)
+daw_gui  ◀─ PluginEvent::SlotGuiGeometry / SlotGuiClosed
 ```
 
-**r.md #65**: 窓は attach が終わるまで見せない。早く見せると activation を 2 回動かすことに
-なり、`AllowSetForegroundWindow` のワンショット許可を使い切って「タイトルバーが一瞬
-アクティブ色になってすぐ戻る」が出る。詳細は `docs/plan_plugin_editor_topwindow.md` §窓契約 1。
+- `--editor-shell nested` が通常。入れ子が落ちると daw_plugin_host ごと終わり、daw_gui が `--editor-shell none` で起こし直す
+  (音は続くが、エディタは出せない)。
+- **✕**: `xdg_toplevel.close` → X の `WM_DELETE_WINDOW` → `take_close_request` を plugin-main が poll → `close_slot_gui`
+  (`gui_destroy` → 容れ物を破棄) → `SlotGuiClosed`。
+- **リサイズ**: ホスト起点もプラグイン起点も plugin_host の中で完結する (§19.2 / §19.3)。
+- エディタは `DeviceAddr` を key に `InstanceRecord.editor` が持つ (CLAUDE.md 不変条件 1)。
 
-- **✕ クローズ**: B の WNDPROC が `WM_CLOSE` で close フラグ → ループが poll →
-  `close_slot_gui` (plugin.gui_destroy → DestroyWindow) → `SlotGuiClosed` を B が送る。
-  **daw_gui は close を poll しない**（旧 30Hz tick poll は撤去）。
-- **リサイズ (r.md #65)**: 2 経路とも B 内完結・**IPC 往復なし**。
-  - *plugin 起点* (`resizeView` / `request_resize`) は `editor_window::plugin_requested_resize` が
-    **同じコールスタックで** 窓を resize → `WM_SIZE` → `onSize` / `set_size` まで済ませる。
-    VST3 は "in the same callstack" が仕様 (`iplugview.h`)。非同期にすると Redux が view を
-    owned popup へ逃がす。窓が無い / 別スレッド発だけ `HostNotify::Resize` へ落ちる。
-  - *ユーザー起点* (枠ドラッグ) は `WM_SIZING` で `checkSizeConstraint` / `adjust_size` 矯正 →
-    OS が resize → `WM_SIZE` で通知。枠 (`WS_THICKFRAME`) を出すかは `should_offer_resize_frame`
-    (`plugin_instance.rs`) が決める: CLAP は `can_resize()==false` なら出さない (`gui.h` が drag の
-    前提条件にしている)、VST3 は `canResize()==false` でも出して `checkSizeConstraint` に丸めさせる
-    (`iplugview.h` は禁止していない)。
-- **削除・並べ替えでのエディタ追従**: エディタ窓は plugin_host の `InstanceRecord.editor` に載り、
-  key は安定 `DeviceAddr` (CLAUDE.md 不変条件 1)。削除・並べ替えで key を貼り替えるコードは無い
-  (`daw_plugin_host/src/main.rs` 冒頭の module doc)。削除時の流れは ⑦。
+## まず分ける
+
+1. **daw_gui 抜きで再現するか**: `daw_plugin_host --editor-shell nested --editor-selftest "<path>" [plugin_id] [秒]`。
+   再現すれば plugin_host の側、しなければ daw_gui / IPC の側。
+2. **窓をユーザーの画面に出さない**: 再現は `scripts/wl_headless.sh <command>` (私設の sway headless) の中で。撮影は `grim`。
+   ただし compositor 固有の症状 (niri / GNOME / KDE) は headless では出ない。
+3. **出し先を替えて比べる**: 別の窓では正常で本体の中だけ壊れるなら `editor_wire` / `mirror.rs` / daw_gui の側。
+4. ログは `~/.local/share/daw_01/logs/daw_plugin_host.<日付>` と `daw_gui.<日付>`。起動直後の `XWM started` があるか、
+   `wl-shell exited` が無いかを先に見る。リサイズの詳細は `RUST_LOG=info,editor_resize=debug`。
+5. 既存の検査は `make test-wayland`。
 
 ## 典型的な症状と切り分け
 
 ### ① ボタンを押しても何も起きない
-- daw_gui が押下を受けたか: `toggle_slot_gui (GUI button)` → `open_slot_gui` (どちらも info。`caller` で
-  自動 open と区別できる)。送った中身は `sending to plugin_host msg=OpenSlotGuiEmbedded { ... }` だが、
-  これは debug レベルなので `RUST_LOG=info,daw_gui=debug` を付けて起動したときだけ出る
-- B が受信したか: `received command other=OpenSlotGuiEmbedded { ... }`。出ない → IPC 切れ (`pipe_loop` のエラー)
-- plugin-main が `PluginCommand` を drain しているか。`PostThreadMessageW` の `thread_id` が 0 でないか
-- そもそも窓を開かない経路: 埋め込み GUI を持たないプラグイン (`has_embedded_gui` が false) は
-  インスペクタの汎用 param パネルをトグルするだけ。無効トラックの device は開かない (`is_live_device`)。
-  plugin_host が `plugin does not support embedded win32 gui` を出したら即 `SlotGuiClosed` が返る。
+- daw_gui: `toggle_slot_gui` → `open_slot_gui` (info。`caller` で自動 open と区別)。埋め込み GUI の無いプラグインは
+  インスペクタの汎用 param パネルになる。無効トラックの device は開かない。
+- plugin_host: `received command other=OpenSlotGuiEmbedded` が無ければ IPC。あって続きが無ければ次のどれか。
+  - `editor shell is disabled; not opening the editor`: 入れ子が使えない。起動時のログで理由を見る (Xwayland が無い /
+    session の compositor に繋げない / 落ちて起こし直された)。Xwayland の場所は `DAW01_XWAYLAND`。
+  - `plugin does not support an embedded gui`: プラグインが X11 の埋め込みを持たない。
+  - `plugin gui opened` まで出ているなら開けている。② / ③ / ⑨ へ。
 
-### ② エディタが裏 (メイン窓の後ろ) に出る / 前面に来ない
-- **原因**: B の `SetForegroundWindow` が Win32 のフォーカス奪取防止で拒否される (B は foreground
-  でない)。**修正**: daw_gui が open 直前に `AllowSetForegroundWindow(ASFW_ANY)` を呼ぶ
-  (`daw_gui/src/handler/devices.rs` の `open_slot_gui`)。B は started-by-foreground-process なので許可されれば前面化が通る。
-  拒否されると plugin_host のログに `SetForegroundWindow refused` が出る。
-- メニューを開くだけなら不要 (エディタをクリックした時点で B が foreground になる)。前面化は polish。
-- **本体窓の後ろ**に回るなら owner が付いていない。エディタ窓の owner は daw_gui の本体窓
-  (`OpenSlotGuiEmbedded.owner_main_window`) で、owned 窓は owner より常に上に出る
-  (設計正本 §窓契約 1-1)。owner 無しで開くと daw_gui が `opening plugin editor without an owner window`、
-  plugin_host が `no owner window supplied` を warn で出す。
+### ② エディタが本体の後ろに出る / 本体に従属しない
+- 従属は xdg-foreign v2 の親付け。`親の compositor が xdg-foreign を出さない` は compositor の制約 (WSLg など)。
+- `opening plugin editor without an owner window` は、daw_gui が本体の handle を渡せていない。
+- 開いたときの focus と、閉じた後の focus は compositor に任せている (§7.4)。窓のルール (niri の `open-floating` など) も疑う。
 
-### ③ VST3 エディタが極小 / まったく出ない (例: Analog Lab)
-- **原因**: 一部 VST3 は `attached` **前**の `getSize` で 0×0 (or placeholder) を返し、本当のサイズは
-  `attached` **後**にしか分からない。attach 前サイズで窓を作ると ~1px = 不可視。
-- **修正** (`open_gui`): 初期サイズは 0/空なら 800×600 に既定化して attach、attach+show **後に
-  `gui_get_size` を再取得**して `set_client_size`。ログ `VST3 getSize after attached w=.. h=..` を確認。
+### ③ エディタが極小 / 見えない
+- `attached` の前に 0x0 や仮の大きさを返す VST3 がある (Analog Lab)。`open_gui` は 0 なら 800x600 で作り、attach の後に
+  取り直す。`plugin gui initial size` と `plugin gui opened` の大きさを比べる。
 
-### ④ カスケード (2段) メニュー / サブメニューが開かない (JUCE 製: Scaler 2 等)
-- **原因 (一次情報, JUCE #401)**: JUCE はメニュー窓の存続を毎 ~20Hz の `checkButtonState` で
-  `doesAnyJuceCompHaveFocus()` により判定し、false なら ~10ms で自分を dismiss する。これは
-  `isForegroundOrEmbeddedProcess(componentAttachedTo)` をゲートにする。
-  - **1段目**メニューは `componentAttachedTo` = 実エディタ → `isEmbeddedInForegroundProcess` が
-    `GetAncestor(hwnd, GA_ROOTOWNER)` を辿り foreground 窓の所有プロセスと一致すれば通る (#401 fix)。
-  - **サブメニュー**は `Options::forSubmenu()` で `targetComponent = nullptr` → 上記 escape hatch が
-    使えず `Process::isForegroundProcess()` = `getProcess(GetForegroundWindow()) == GetCurrentProcessId()`
-    のみに落ちる。**エディタ窓を別プロセス (daw_gui) が作っている (窓が daw_gui のプロセスに属する) と
-    plugin-host プロセス内で常に false → サブメニューだけ即 dismiss**。
-- **修正**: エディタのトップレベル窓を **plugin-host プロセスが作る** (FIXME #31)。クリックで
-  B が foreground になり成立。`AttachThreadInput` では直らない (foreground 窓の所属プロセスは
-  変わらない)。Win32 の owner を daw_gui の本体窓にしても再発しない — `GA_ROOTOWNER` を見るのは
-  述語の `||` の右側 (救済パス) で、判定を緩める向きにしか効かない。詳細根拠は
-  `docs/plan_plugin_editor_topwindow.md` (「注意 (FFI / window)」の 2026-08-22 撤回を含む)。
+### ④ 2 段メニュー / サブメニューが開かない・すぐ閉じる (JUCE)
+- JUCE は X の FocusIn / FocusOut で自分が前面かを決め、前面でないと判断するとメニューを閉じる。**X の focus が途中で外れて
+  いないか**を `editor_shell/src/focus.rs` で追う。
+- メニューは override-redirect の窓 → `xdg_popup` (`popup.rs`)。親子の木が崩れる、または親を先に壊すと、位置がずれるか接続が切れる (§6.4)。
 
 ### ⑤ `gui.show returned false`
-1. CLAP spec の呼び出し順序を守っているか (create → set_scale → can_resize → get_size → set_parent → show)。
-   初回 open で `set_size` を呼んでいないか (VCV Rack 等が拒否)
-2. `set_parent` と `show` の間にメッセージポンプ (`pump_pending_messages`) が入っているか
-3. false でも GUI が実際に表示される例 (VCV Rack)。`Ok(false)` で警告ログに留め destroy しないのが正
+- 警告に留めて壊さないのが正しい (§19.5)。本当に出ないなら、呼び出しの順序 (§19.1)、初回に `set_size` を呼んでいないか、
+  `set_parent` と `show` の間の pump を確かめる。
 
 ### ⑥ ✕ で閉じても状態が残る / 次のクリックが効かない
-- B の WNDPROC `WM_CLOSE` を `DefWindowProcW` に流すと Windows が `DestroyWindow` して RAII Drop と
-  二重解放。必ず `ShowWindow(SW_HIDE)` + close フラグ + `LRESULT(0)` で傍受 (editor_window.rs)。
-- WNDPROC → Rust state は `GWLP_USERDATA` に `Rc::into_raw`、Drop で `Rc::from_raw` 回収。
-- close は B のループが close フラグを poll → `close_slot_gui` で `gui_destroy` → 窓 Drop →
-  `SlotGuiClosed` 送信 → daw_gui の `on_gui_closed` が `open_plugin_guis` から除去。
+- `close request picked up by the plugin-main poll` が出るか。出なければ wl-shell → X の `WM_DELETE_WINDOW` の間。
+  出るのに残るなら `SlotGuiClosed` → daw_gui の `on_gui_closed` (`open_plugin_guis` から外す) の間。
+- plugin_host が落ちた後に残るなら、respawn 時に `open_plugin_guis` を消す経路を見る。
 
 ### ⑦ プラグイン削除でエディタが閉じない
-- 開閉の帳簿は両プロセスとも安定 id keyed (daw_gui の `open_plugin_guis` は device_id、plugin_host は
-  `DeviceAddr` keyed の `InstanceRecord.editor`)。削除・並べ替えで key を貼り替えるコードは無い
-  (CLAUDE.md 不変条件 1)。
-- daw_gui は削除時に `cleanup_slot_gui` (開いていれば `CloseSlotGui`) を送ってから `RemoveSlotPlugin` を送る。
-  plugin_host の `teardown_device` (`RemoveSlotPlugin` / 差し替えの `SetSlotPlugin` / `UnloadProject` / 終了) も
-  窓を壊して `SlotGuiClosed` を返すので、二重でも idempotent。閉じ残るなら
-  `received command other=RemoveSlotPlugin` と `editor window destroyed` のログを見る。
+- daw_gui は `cleanup_slot_gui` (`CloseSlotGui`) → `RemoveSlotPlugin` の順に送り、plugin_host の `teardown_device` も窓を壊して
+  `SlotGuiClosed` を返す (二重でも害は無い)。key の貼り替えで直そうとしない (不変条件 1)。
 
 ### ⑧ リサイズが反映されない / 一部しか見えない
-- コンテナの *client* 領域が plugin の希望サイズと合っているか。`SetWindowPos` は **outer rect**
-  (`AdjustWindowRectExForDpi` で client→outer 変換。style は窓から読む = SSoT)。
-- 動的リサイズは B 内完結で **同期** (上の「リサイズ」節)。daw_gui を経由しない。
-- 枠でリサイズできない場合、まず `plugin gui opened ... resizable=false` のログを見る (attach 後に再 query
-  した最終値。`plugin gui initial size` の `resizable` は attach 前の値で、Arturia 系は attach 後に変わる)。
-  枠を出すかは `should_offer_resize_frame` の方針で、CLAP は `can_resize()==false` なら**仕様どおり固定枠**
-  (プラグイン自身のグリップ = `request_resize` でしか変わらない)、VST3 は `canResize()==false` でも枠を出す。
-  申告の生の値は target `editor_resize` の `canResize / can_resize probed` (`phase` で pre / post-attach を区別) に出る。
-- `RUST_LOG=info,editor_win=trace` で `WM_SIZING` / `WM_SIZE` / `WM_NCACTIVATE` などを
-  相手 HWND の PID/TID/クラス名つきで採れる。daw_gui 抜きの最小再現は
-  `daw_plugin_host --editor-selftest "<path>.vst3"`。
+- `canResize / can_resize probed` (target `editor_resize`、`phase` = pre-attach / post-attach) に申告の生の値が出る。CLAP の
+  `can_resize()==false` は固定サイズ。VST3 は false でも枠を出して `checkSizeConstraint` に丸めさせる (§19.2)。
+- プラグイン起点なら `plugin_requested_resize` が同じコールスタックで通知まで済ませているか (§19.3)。
 
-### ⑨ プラグインが panic / 不正終了 / ハング
-- main-thread 系の CLAP/VST3 呼び出しが **plugin-main std::thread 上で直列化**されているか (tokio に混ぜない)。
-  `process()` だけは process_server の worker スレッドで走る。
-- GUI 呼び出し中に同時に process() が走るとプラグイン実装のバグで落ちる例あり。疑わしければ
-  GUI 操作時は playback を stop。
-- `clap_host_thread_check` は実装済み (`daw_plugin_host/src/clap_host.rs`)。`[audio-thread]` の関数
-  (`process` / `start_processing` / `stop_processing` / `reset`) を呼んでいる間 (`as_audio_thread`) だけ audio thread、
-  それ以外は main thread と答えるので、plugin-main 以外の非 audio スレッドからの main-thread API 呼び出しは
-  これでは検出できない。
+### ⑨ 真っ黒 / 絵が止まる (GL・GPU)
+- 絵は dmabuf の素通し (`dmabuf.rs`)。`親の compositor が dmabuf を受け付けなかった` は modifier / GPU の不一致、
+  `親に dmabuf (v4) が無い: ソフト描画のまま` は compositor の制約。
+- 途中で止まるなら frame callback が返っていない。Xwayland は callback が来るまで次の絵を出さない (`mirror.rs` / `parent.rs`)。
+- 本体の中だけ黒いなら `本体の中のエディタの口に繋いだ / 繋げない` と、daw_gui 側の import を見る。
 
-## デバッグ用ログ追加のコツ
-- IPC 送受信のログ: 送信は daw_gui の `sending to plugin_host msg=...` (debug レベル)、受信は plugin_host の
-  `received command other=<PluginCommand>` (info。`SetSlotPlugin` など一部は専用の `received <名前>`)。
-  daw_gui は受け取った `PluginEvent` を汎用にはログしないので、要るなら `daw_gui/src/handler/ipc.rs` の
-  分岐に足す (protocol は宛先ごとに型が分かれている。CLAUDE.md 不変条件 3)。
-- プラグイン本体の stderr ログも見る (VCV Rack の `guiSetParent()`/`guiDestroy()` 等)。
-- foreground 周りを疑うときは B 側で `GetWindowThreadProcessId(GetForegroundWindow())` vs
-  `GetCurrentProcessId()` をログして「どのプロセスが foreground か」を確認。
+### ⑩ キー・日本語入力・ドロップ
+- **ショートカット**: 登録済みの chord はホストが passive key grab で先に取る (`editor_keys.rs`)。プラグインに渡したいときは
+  そのデバイスの「全キーをプラグインへ」。文字キーが届かないなら X の focus (④) を疑う。
+- **日本語入力**: 効くのは XIM を使うプラグインだけ (fcitx5 を `:N` へ橋渡しする。`ime.rs`)。JUCE / VSTGUI は XIM を使わない。
+- **ドロップ**: `XdndAware` はプラグインの子窓に付くので、容れ物が中継する (`editor_dnd.rs`)。本体の中に出した
+  エディタへは落とせない (別の窓で)。
+
+### ⑪ プラグインが panic / 不正終了 / ハング
+- main-thread 系の CLAP / VST3 呼び出しが **plugin-main で直列化**されているか (tokio に混ぜない)。`process()` だけは
+  process_server の worker で走る。GUI の操作中に `process()` が重なって落ちるプラグインもある (再生を止めて比べる)。
+- `clap_host_thread_check` は audio-thread の関数を呼んでいる間だけ audio thread、それ以外は main thread と答えるので、
+  plugin-main 以外の非 audio スレッドからの呼び出しは検出できない。
+- Xwayland が落ちると、プラグインの Xlib の IO error でプロセスが終わることがある (プラグインの crash に見える)。
+
+## ログを足すとき
+- 送信は daw_gui の `sending to plugin_host msg=...` (debug: `RUST_LOG=info,daw_gui=debug`)、受信は plugin_host の
+  `received command other=...` (info)。`PluginEvent` は汎用にはログしないので、要るなら `daw_gui/src/handler/ipc.rs` の分岐に足す。
+- プラグイン本体の stderr も見る (VCV Rack の `guiSetParent()` など)。
+- 子プロセスの挙動を変えたら `make build` で 3 つの実行ファイルを揃える。
 
 ## 参考ファイル
-- `daw_plugin_host/src/editor_window.rs` — B が作るエディタ窓 (FIXME #31)
-- `daw_plugin_host/src/main.rs` — plugin-main thread / open_gui / close_slot_gui / teardown_device / poll_editor_close_requests
-- `daw_plugin_host/src/clap_plugin.rs` / `vst3_plugin.rs` — gui_* メソッド群
-- `daw_plugin_host/src/clap_host.rs` — `clap_host_gui` 実装
-- `daw_gui/src/handler/devices.rs` — open_slot_gui / on_gui_geometry / on_gui_closed / open_plugin_guis
-- `docs/plan_plugin_editor_topwindow.md` §窓契約 — r.md #65 の窓契約 (スタイル / 双方向 resize /
-  フォーカス転送 / modal ループ / ジオメトリ永続化) の正本
-- `docs/plan_plugin_editor_topwindow.md` — FIXME #31 の根本原因と設計
-- CLAP 仕様: `/tmp/clap/include/clap/ext/gui.h` 先頭コメント / JUCE #401 (サブメニュー foreground 判定)
+- `daw_plugin_host/src/editor_host.rs` (開閉の手順) / `editor_window.rs` (容れ物の窓) / `shell_link.rs` (wl-shell との橋渡し) /
+  `editor_keys.rs` / `editor_dnd.rs`
+- `daw_plugin_host/src/clap_plugin.rs` / `vst3_plugin.rs` / `lv2/` (形式ごとの gui_*)、`clap_host.rs` (`clap_host_gui`)
+- `editor_shell/src/`、`editor_wire/src/`
+- `daw_gui/src/handler/devices.rs` (open / geometry / closed)
+- CLAP の仕様: `clap/ext/gui.h` の先頭コメント

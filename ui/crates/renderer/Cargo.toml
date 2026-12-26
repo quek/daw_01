@@ -17,13 +17,11 @@ daw-ui-platform.workspace = true
 glyphon = "0.11.0"
 pollster = "0.4.0"
 # device lost の検出・復旧はログが唯一の事後追跡手段 (daw_01 r.md #42: スリープ復帰で
-# 画面が固まったとき、 何が起きたかは %LOCALAPPDATA%\daw_01\logs でしか分からなかった)。
+# 画面が固まったとき、 何が起きたかはログでしか分からなかった)。
 # subscriber 未設定なら no-op なので、 example / test での使用感は変わらない。
 tracing.workspace = true
 wgpu.workspace = true
-
 # WSL2 の D3D12 を unload させない回避策 (`src/wsl_quirks.rs`)。
-[target.'cfg(target_os = "linux")'.dependencies]
 libloading.workspace = true
 # 他プロセスの窓の絵を GPU のまま受け取る (`src/dmabuf.rs`)。
 ash.workspace = true

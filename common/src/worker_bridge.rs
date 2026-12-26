@@ -93,7 +93,7 @@ pub enum DispatchOutcome {
     /// — 呼び出し側は該当 device を quarantine し、host がその依頼を終えるまでこの
     /// pair で依頼しないこと (`plugin_ref` の module doc の contract 参照)。
     TimedOut,
-    /// 依頼は置いたが done event の待ち自体が失敗した (`WAIT_FAILED` 等)。host 側で `process()` が走っているか
+    /// 依頼は置いたが done event の待ち自体が失敗した ([`crate::os_event::WaitOutcome::Failed`])。host 側で `process()` が走っているか
     /// 分からないので **`TimedOut` と同じ** 扱い (pair を poison、device を quarantine)。
     WaitFailed,
 }
@@ -148,7 +148,7 @@ mod handshake {
             let request = self.next_request(generation);
             self.task.store(token.0, Ordering::SeqCst);
             self.request.store(request, Ordering::SeqCst);
-            // 書いてから寝ている印を読む (host は印を立ててから番号を見直す)。起こせなくても (handle の故障) 依頼は
+            // 書いてから寝ている印を読む (host は印を立ててから番号を見直す)。起こせなくても依頼は
             // 共有メモリに置いてあり、回っている host は拾うので、結果は完了の待ちで判定する (拾われなければ timeout)。
             if self.host_parked.load(Ordering::SeqCst) != 0 {
                 wake.set();
@@ -253,9 +253,7 @@ mod shmem_handle {
     impl WorkerBridgeHandle {
         pub fn create(os_id: &str) -> Result<Self> {
             let shmem = NamedShmem::create(os_id, std::mem::size_of::<WorkerBridge>())?;
-            // The shmem view is backed by `MapViewOfFile` (Windows: aligned to
-            // the 64 KiB allocation granularity) / `mmap` (Linux: page-aligned),
-            // which trivially satisfies `WorkerBridge`'s alignment
+            // The shmem view is backed by `mmap` (page-aligned), which trivially satisfies `WorkerBridge`'s alignment
             // (== `WorkerChannel` align == 64).
             debug_assert!(
                 (shmem.as_ptr() as usize).is_multiple_of(std::mem::align_of::<WorkerBridge>()),
@@ -275,7 +273,7 @@ mod shmem_handle {
 
         pub fn open(os_id: &str) -> Result<Self> {
             let shmem = NamedShmem::open(os_id, std::mem::size_of::<WorkerBridge>())?;
-            // The mapping is page-aligned (or 64 KiB on Windows), which covers
+            // The mapping is page-aligned, which covers
             // `WorkerBridge`'s 64-byte alignment.
             debug_assert!(
                 (shmem.as_ptr() as usize).is_multiple_of(std::mem::align_of::<WorkerBridge>()),

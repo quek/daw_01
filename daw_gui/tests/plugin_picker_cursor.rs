@@ -70,7 +70,7 @@ fn build_app(
         event_dispatcher,
         job_dispatcher,
         None,
-        // app_dirs: None = 永続化なし。 実 %LOCALAPPDATA%/daw_01/recent*.json を汚染しない。
+        // app_dirs: None = 永続化なし。 実 ~/.local/share/daw_01/recent*.json を汚染しない。
         None,
         48_000, // (A1 r.md #8) test sample rate
     );

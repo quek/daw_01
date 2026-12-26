@@ -1,10 +1,10 @@
 //! `PROTOCOL_FINGERPRINT` の焼き込み (`docs/plan_arch_refactor.md` §3)。
 //!
-//! wire (named pipe の bincode / shmem の repr(C) レイアウト) を渡る型を定義
+//! wire (Unix domain socket の bincode / shmem の repr(C) レイアウト) を渡る型を定義
 //! する source file 群の content hash (FNV-1a 64bit) を計算し、
 //! `DAW_PROTOCOL_FINGERPRINT` 環境変数として `protocol.rs` へ渡す。
 //! Hello handshake で照合することで「ビルド世代の混在」(= 片方だけ rebuild
-//! した exe が decode 失敗 → 無音 → respawn loop) を接続時に明示検出する。
+//! した実行ファイルが decode 失敗 → 無音 → respawn loop) を接続時に明示検出する。
 //!
 //! content hash なので、これらのファイルに変更が無い再ビルドでは値が変わらず
 //! 誤検知しない。逆にコメント 1 字の変更でも値は変わるが、それは「安全側に

@@ -8,7 +8,7 @@
 //! touches). The audio half holds a **non-owning** `IAudioProcessor`
 //! pointer (`ComRef` at call time, no refcount) so a stale registry
 //! snapshot dropping its `Arc<AudioHalf>` after the main half unloaded the
-//! DLL never calls `Release()` into unmapped code — the pointer is only
+//! DSO never calls `Release()` into unmapped code — the pointer is only
 //! *used* inside dispatch windows, which the quiesce protocol serializes
 //! against teardown.
 //!
@@ -69,7 +69,7 @@ pub struct Vst3AudioHalf {
     /// Non-owning `IAudioProcessor` pointer (owning `ComPtr` lives on the
     /// main half). Wrapped as a borrowed `ComRef` per call — never
     /// AddRef'd/Release'd here, so this half's Drop never calls into the
-    /// (possibly unloaded) DLL.
+    /// (possibly unloaded) DSO.
     audio_raw: *mut IAudioProcessor,
     /// Defensive gate mirroring the main half's `processing` flag.
     processing: bool,
@@ -97,7 +97,7 @@ pub struct Vst3AudioHalf {
     collected_out_notes: Vec<TimedNoteEvent>,
     /// Reusable host-side COM objects fed to the plugin every `process()`
     /// (no per-buffer heap alloc). These are Rust-owned vtables — their
-    /// Drop never calls into the plugin DLL.
+    /// Drop never calls into the plugin DSO.
     in_event_list: ComWrapper<Vst3InEventList>,
     out_event_list: ComWrapper<Vst3OutEventList>,
     in_param_changes: ComWrapper<Vst3InParamChanges>,
@@ -407,15 +407,15 @@ impl AudioProcessorHalf for Vst3AudioHalf {
 /// A loaded VST3 plugin (main half: the IComponent + the associated
 /// IEditController for GUI/state). Field drop order is **declaration
 /// order**, so `_library` is declared LAST: every ComPtr's `Release()`
-/// (which calls back into the DLL) must run before the `Library` Drop
-/// unloads the DLL.
+/// (which calls back into the DSO) must run before the `Library` Drop
+/// unloads the DSO.
 pub struct Vst3Plugin {
     id: String,
     name: String,
     path: PathBuf,
 
     // ComPtrs into the plugin. Drop runs `Release()` which calls into
-    // the DLL — must precede `_library` drop below.
+    // the DSO — must precede `_library` drop below.
     component: ComPtr<IComponent>,
     audio: ComPtr<IAudioProcessor>,
     /// Either == component (single-component plugin) or a distinct object
@@ -458,24 +458,24 @@ pub struct Vst3Plugin {
     /// Plug-frame used to relay resize requests back to the host.
     plug_frame: ComWrapper<Vst3PlugFrame>,
     gui_attached: std::cell::Cell<bool>,
-    /// r.md #65: `view` の生ポインタを WNDPROC へ貸してよいか。
+    /// r.md #65: `view` の生ポインタをエディタ窓の event の処理へ貸してよいか。
     /// `gui_create_embedded` で立て、**`gui_destroy` の先頭**で落とす。
     /// [`Vst3Sizer`] はこれを見て `removed()` 済みの view を二度と触らない
     /// (view の所有はこの struct 1 箇所 = SSoT のまま、AddRef を増やさない)。
     view_alive: Arc<AtomicBool>,
-    /// r.md #65: attach 中のエディタコンテナ HWND (`0` = 未 attach)。
+    /// r.md #65: attach 中のエディタコンテナの窓 id (`0` = 未 attach)。
     /// `Vst3PlugFrame::resizeView` が同期で窓を直すために読む。
-    editor_hwnd: Arc<std::sync::atomic::AtomicU64>,
+    editor_window_id: Arc<std::sync::atomic::AtomicU64>,
     /// r.md #160: エディタ窓が開いている間 (`HostCallbacks::editor_session` の写し)。
     editor_session: crate::user_edit::EditorSession,
 
     /// Audio half (shared with the worker registry via `audio_half()`).
-    /// Its Drop never calls into the DLL (non-owning processor pointer),
+    /// Its Drop never calls into the DSO (non-owning processor pointer),
     /// so a stale registry snapshot outliving this struct is benign.
     audio_half: Arc<AudioHalf>,
 
-    /// 共有モジュール (`LoadLibrary` + `InitDll` + factory)。**最後に宣言** して最後に
-    /// drop する — 最後のインスタンスが消えた時点で `ExitDll` + `FreeLibrary` が走る。
+    /// 共有モジュール (`dlopen` + `ModuleEntry` + factory)。**最後に宣言** して最後に
+    /// drop する — 最後のインスタンスが消えた時点で `ModuleExit` + `dlclose` が走る。
     _module: Arc<Vst3Module>,
 }
 
@@ -489,7 +489,7 @@ impl Vst3Plugin {
     }
 
     /// `module` は [`ModuleCache`](crate::module_cache::ModuleCache) が持つ **パス単位で
-    /// 共有された** モジュール。`LoadLibrary` / `InitDll` / `GetPluginFactory` はそこで
+    /// 共有された** モジュール。`dlopen` / `ModuleEntry` / `GetPluginFactory` はそこで
     /// 1 回だけ済んでいるので、ここは factory からインスタンスを作るところから始まる。
     pub fn load(
         module: Arc<Vst3Module>,
@@ -497,14 +497,14 @@ impl Vst3Plugin {
         target_id: &str,
         callbacks: HostCallbacks,
     ) -> Result<Self> {
-        let dll_path = module.path().to_path_buf();
+        let dso_path = module.path().to_path_buf();
         let factory = module.factory();
 
         // Scan class infos for Audio Module Class entries. `target_id` is
         // matched as a 32-hex-digit UUID against the class CID; anything
         // else means "first Audio Module Class wins".
         let count = unsafe { factory.countClasses() };
-        tracing::info!(path = %dll_path.display(), count, "VST3 classes in factory");
+        tracing::info!(path = %dso_path.display(), count, "VST3 classes in factory");
         let is_uuid =
             target_id.len() == 32 && target_id.chars().all(|c| c.is_ascii_hexdigit());
         let mut selected: Option<(i32, PClassInfo)> = None;
@@ -530,7 +530,7 @@ impl Vst3Plugin {
         let Some((_index, class_info)) = selected else {
             anyhow::bail!(
                 "no matching Audio Module Class in {} (target_id = '{}')",
-                dll_path.display(),
+                dso_path.display(),
                 target_id
             );
         };
@@ -712,7 +712,7 @@ impl Vst3Plugin {
             plug_frame,
             gui_attached: std::cell::Cell::new(false),
             view_alive: Arc::new(AtomicBool::new(false)),
-            editor_hwnd: Arc::clone(&callbacks.editor_hwnd),
+            editor_window_id: Arc::clone(&callbacks.editor_window_id),
             editor_session: callbacks.editor_session.clone(),
             audio_half,
             _module: module,
@@ -1024,8 +1024,8 @@ pub(crate) fn vst3_port_config(component: &ComPtr<IComponent>) -> common::port_c
 /// instance ごとに呼ぶと 1 本あたり +130 MiB / +860 ms 払う
 /// (`common::port_config::PluginProbe::has_embedded_gui` の doc に実測)。
 pub fn probe_ports(path: &Path, target_id: &str) -> Result<common::port_config::PluginProbe> {
-    // 使い捨てプロセスなので cache はここだけの寿命。DLL の読み方 (`LoadLibrary` →
-    // `InitDll` → `GetPluginFactory`、畳むときは逆順) の SSoT を `ModuleCache` に寄せる。
+    // 使い捨てプロセスなので cache はここだけの寿命。DSO の読み方 (`dlopen` →
+    // `ModuleEntry` → `GetPluginFactory`、畳むときは逆順) の SSoT を `ModuleCache` に寄せる。
     let mut modules = ModuleCache::default();
     let module = modules.vst3(path)?;
     let factory = module.factory();
@@ -1066,7 +1066,7 @@ pub fn probe_ports(path: &Path, target_id: &str) -> Result<common::port_config::
     // 埋め込みエディタの有無。controller が取れなければ「無し」。
     let has_embedded_gui = component
         .cast::<IEditController>()
-        .is_some_and(|controller| view_supports_hwnd(&controller));
+        .is_some_and(|controller| view_supports_embedding(&controller));
     let _ = unsafe { component.terminate() };
 
     Ok(common::port_config::PluginProbe {
@@ -1075,11 +1075,11 @@ pub fn probe_ports(path: &Path, target_id: &str) -> Result<common::port_config::
     })
 }
 
-/// `IEditController::createView("editor")` して HWND を受けられるか聞き、view を捨てる。
+/// `IEditController::createView("editor")` して X11 の窓に埋め込めるか聞き、view を捨てる。
 ///
 /// **呼ぶのは probe subprocess と、ユーザーが実際にエディタを開く経路だけ。** 呼んだ時点で
 /// プラグインはエディタ実体 (スキン画像など) を作るので、instance の load 時に呼んではいけない。
-fn view_supports_hwnd(controller: &ComPtr<IEditController>) -> bool {
+fn view_supports_embedding(controller: &ComPtr<IEditController>) -> bool {
     let view_raw = unsafe { controller.createView(c"editor".as_ptr()) };
     if view_raw.is_null() {
         return false;
@@ -1103,7 +1103,7 @@ impl Drop for Vst3Plugin {
             self.ara = None;
         }
         // r.md #65: **`gui_destroy` を通す**。手書きで `removed()` だけ呼ぶと
-        // (a) `view_alive` / `editor_hwnd` が落ちず、`InstanceRecord` の drop 順
+        // (a) `view_alive` / `editor_window_id` が落ちず、`InstanceRecord` の drop 順
         // (plugin → editor) の隙間で `Vst3Sizer` が「alive なのに dangling」な
         // `*mut IPlugView` を指し、(b) `setFrame(nullptr)` → `removed()` の順序も
         // 踏めない。CLAP 側 (`ClapPlugin::drop`) と同じく契約を 1 箇所に集約する。
@@ -1453,9 +1453,9 @@ impl LoadedPlugin for Vst3Plugin {
     /// **load 経路からは呼ばない** (`createView` = エディタ実体の生成)。plugin DB の
     /// `has_embedded_gui` が SSoT で、これはユーザーがエディタを開く直前の最終確認用。
     fn gui_is_embed_supported(&self) -> bool {
-        let supported = view_supports_hwnd(&self.controller);
+        let supported = view_supports_embedding(&self.controller);
         if !supported {
-            tracing::warn!(plugin = %self.name, "VST3 plugin reports no HWND editor");
+            tracing::warn!(plugin = %self.name, "VST3 plugin reports no X11 editor");
         }
         supported
     }
@@ -1497,7 +1497,7 @@ impl LoadedPlugin for Vst3Plugin {
             plugin = %self.name,
             supported = format!("{supported:#x}"),
             expected_ok = format!("{kResultOk:#x}"),
-            "VST3 isPlatformTypeSupported(HWND)"
+            "VST3 isPlatformTypeSupported(X11EmbedWindowID)"
         );
         // Attach the plug-frame so resize requests get routed back.
         let frame_ptr = self
@@ -1513,7 +1513,7 @@ impl LoadedPlugin for Vst3Plugin {
         );
         let _ = unsafe { ComPtr::<vst3::Steinberg::IPlugFrame>::from_raw(frame_ptr) };
         self.view = Some(view);
-        // r.md #65: ここから `gui_destroy` までの間だけ、WNDPROC は view の
+        // r.md #65: ここから `gui_destroy` までの間だけ、エディタ窓は view の
         // 生ポインタを借りてよい。
         self.view_alive.store(true, Ordering::Release);
         // The editor view now exists — push the current ARA selection so the
@@ -1563,7 +1563,7 @@ impl LoadedPlugin for Vst3Plugin {
         }))
     }
 
-    fn gui_set_parent_hwnd(&mut self, hwnd: u64) -> Result<()> {
+    fn gui_set_parent(&mut self, window: u64) -> Result<()> {
         let view = self
             .view
             .as_ref()
@@ -1571,18 +1571,18 @@ impl LoadedPlugin for Vst3Plugin {
         // **`attached` の前**に窓を公開する。`attached` の doc は
         // *"Note that in this call the plug-in could call a IPlugFrame::resizeView ()!"*
         // と明記していて、attach の内側から来る resize もここで同期処理できねばならない。
-        self.editor_hwnd.store(hwnd, Ordering::Release);
+        self.editor_window_id.store(window, Ordering::Release);
         self.editor_session.open();
-        let res = unsafe { view.attached(hwnd as *mut c_void, vst3_enums::PLATFORM_TYPE) };
+        let res = unsafe { view.attached(window as *mut c_void, vst3_enums::PLATFORM_TYPE) };
         tracing::info!(
             plugin = %self.name,
-            hwnd = format!("{hwnd:#x}"),
+            window = format!("{window:#x}"),
             res = format!("{res:#x}"),
-            "VST3 IPlugView::attached(HWND)"
+            "VST3 IPlugView::attached"
         );
         anyhow::ensure!(
             res == kResultOk,
-            "IPlugView::attached(HWND) -> {:#x}",
+            "IPlugView::attached -> {:#x}",
             res
         );
         // attached 直後に getSize で plugin が要求する初期サイズを取得 + ログ。
@@ -1612,9 +1612,9 @@ impl LoadedPlugin for Vst3Plugin {
     fn gui_destroy(&mut self) {
         // **先頭で** alive を落とす (r.md #65): これ以降 `Vst3Sizer` は FFI を
         // 呼ばない。`pump_pending_messages` 由来の nested dispatch で
-        // `gui_destroy` の途中に WM_SIZE が再入しても、ここで塞がる。
+        // `gui_destroy` の途中に窓のサイズ変更の event が再入しても、ここで塞がる。
         self.view_alive.store(false, Ordering::Release);
-        self.editor_hwnd.store(0, Ordering::Release);
+        self.editor_window_id.store(0, Ordering::Release);
         if let Some(view) = self.view.take() {
             if self.gui_attached.get() {
                 unsafe {
@@ -1626,10 +1626,9 @@ impl LoadedPlugin for Vst3Plugin {
                 }
                 self.gui_attached.set(false);
             }
-            // Linux: view が `IRunLoop` で登録した fd / タイマーを外す (解除し忘れた view のコールバックを、消えた
+            // view が `IRunLoop` で登録した fd / タイマーを外す (解除し忘れた view のコールバックを、消えた
             // view へ配らない)。**view を release する前に**: handler が view の持ち物で参照数を持たない実装
             // (固定値を返す addRef / release) だと、view が消えた後の handler の release は解放済みの vtable を呼ぶ。
-            #[cfg(target_os = "linux")]
             crate::run_loop::purge(self.plug_frame.run_loop_owner());
             // view ComPtr drops -> release.
             drop(view);

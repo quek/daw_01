@@ -2,7 +2,7 @@
 // load できることを検証する headless 回帰スクリプト。
 //
 //   cargo build -p daw_gui --features script
-//   target/debug/daw_gui.exe --script daw_gui/tests/scripts/reopen_same_project.js \
+//   target/debug/daw_gui --script daw_gui/tests/scripts/reopen_same_project.js \
 //     --arg song=<X.daw> [--arg rounds=3] [--arg waitMs=8000]
 //
 // exit 0 = pass / JS error (exit 1) = fail。
@@ -10,7 +10,7 @@
 // ■ 何の回帰か
 // `ProcessData` shmem の名前が `(plugin_host pid, 安定 device_id)` の純関数だった
 // ため、同じプロジェクトを開き直すと **必ず同じ名前**で再作成しようとしていた。
-// Windows の named section は全プロセスがハンドルを閉じるまで名前が生き続け、
+// 名前は前の mapping が片付くまで生き続け、
 // daw_audio の解放は RT の bundle 差し替え + off-thread drain を経る非同期処理で
 // 完了時刻に上限が無い。よって plugin_host の create が daw_audio の解放より速いと
 //   `shmem create failed: shmem daw_01_process_data_<pid>_<device_id> already exists`
@@ -32,7 +32,7 @@
 // debug ビルド限定のフォールトインジェクションがあるので、それを使って常に
 // 「daw_audio が旧 mapping を握ったまま」の状態を作る:
 //
-//   DAW01_TEST_SHMEM_HOLD_MS=4000 target/debug/daw_gui.exe --script ... --arg song=...
+//   DAW01_TEST_SHMEM_HOLD_MS=4000 target/debug/daw_gui --script ... --arg song=...
 //
 // 遅延を入れるのは create 側ではなく **保持側** であることに注意 (create を遅らせると
 // 解放が先に間に合って逆に失敗しにくくなる)。詳細は

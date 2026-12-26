@@ -7,36 +7,36 @@ grill-me (2026-06-11) で対象範囲・文脈判定・ペースト位置・共�
 
 - **コピー/ペーストは note と automation point のみ実装済み**。OS クリップボードに JSON を書く
   方式 (`Ui::set_clipboard_text` / `Ui::take_clipboard_paste`、
-  [gui_01 ui.rs:1732,1742](F:/dev/gui_01/crates/ui/src/ui.rs))。
-  - copy: `copy_selected_automation_points_as_json` ([app.rs:7891](F:/dev/daw_01/daw_gui/src/app.rs)) →
-    無ければ `copy_selected_notes_as_json` ([app.rs:2480](F:/dev/daw_01/daw_gui/src/app.rs)) の
+  [gui_01 ui.rs:1732,1742](../ui/crates/ui/src/ui.rs))。
+  - copy: `copy_selected_automation_points_as_json` ([app.rs:7891](../daw_gui/src/app.rs)) →
+    無ければ `copy_selected_notes_as_json` ([app.rs:2480](../daw_gui/src/app.rs)) の
     **automation 優先固定**。
   - paste: clipboard text を **trial-decode** (note JSON → ダメなら automation JSON)。
-    selected automation がある時だけ automation 優先 ([root.rs:382-417](F:/dev/daw_01/daw_gui/src/view/root.rs))。
-  - note paste は **再生ヘッド位置** に貼る ([app.rs:2555-2567](F:/dev/daw_01/daw_gui/src/app.rs))。
+    selected automation がある時だけ automation 優先 ([root.rs:382-417](../daw_gui/src/view/root.rs))。
+  - note paste は **再生ヘッド位置** に貼る ([app.rs:2555-2567](../daw_gui/src/app.rs))。
 - **cut (Ctrl+X) はどこにも未実装**。gui_01 shortcut map には `cut`/`copy`/`paste` が
   Ctrl+X/C/V で bind 済み・typing-aware
-  ([gui_01 shortcut.rs:223-225,300](F:/dev/gui_01/crates/ui/src/shortcut.rs))。daw_01 の
-  `dispatch_shortcuts` ([root.rs:276](F:/dev/daw_01/daw_gui/src/view/root.rs)) は `cut` を
+  ([gui_01 shortcut.rs:223-225,300](../ui/crates/ui/src/shortcut.rs))。daw_01 の
+  `dispatch_shortcuts` ([root.rs:276](../daw_gui/src/view/root.rs)) は `cut` を
   一切 take していない。
 - **clip / track / audio event のコピペは未実装**。
 - `Delete` は **選択優先順** (audio event > automation point > note > automation clip > clip) で
-  対象を決める ([root.rs:418-453](F:/dev/daw_01/daw_gui/src/view/root.rs))。`Ctrl+A` は
-  **ポインタ位置** で決める ([root.rs:535-575](F:/dev/daw_01/daw_gui/src/view/root.rs))。両者は不統一。
+  対象を決める ([root.rs:418-453](../daw_gui/src/view/root.rs))。`Ctrl+A` は
+  **ポインタ位置** で決める ([root.rs:535-575](../daw_gui/src/view/root.rs))。両者は不統一。
 - データモデル:
   - `Clip.content_id: ContentId` → `Song.clip_contents: HashMap<ContentId, ClipContent>` で
     notes を共有 store 化済み (`docs/plan_clip_share_clone.md`)。共有/独立は ContentId で表現。
-  - `Track.devices: Vec<PluginInstance>` ([model.rs:1386](F:/dev/daw_01/common/src/model.rs))、
-    `PluginInstance.state: Option<Vec<u8>>` ([model.rs:1748](F:/dev/daw_01/common/src/model.rs))。
+  - `Track.devices: Vec<PluginInstance>` ([model.rs:1386](../common/src/model.rs))、
+    `PluginInstance.state: Option<Vec<u8>>` ([model.rs:1748](../common/src/model.rs))。
     state は **保存/操作時に plugin_host から取得して書き戻す** (live では stale な可能性)。
   - `common::ClipKey { track_id, clip_id }` が選択 SSoT (安定 ID、`docs/plan_select_all.md`)。
 - **最新 plugin state を取ってから実行する仕組みが既にある**:
   `RequestAllStates` → `AllPluginStates` → `PendingStateRequest::Deferred(DeferredEdit)`
-  ([app.rs:2764-2793](F:/dev/daw_01/daw_gui/src/app.rs)、
-  `on_all_states_from_child` [app.rs:13836](F:/dev/daw_01/daw_gui/src/app.rs)、
-  `execute_deferred_edit` [app.rs:13911](F:/dev/daw_01/daw_gui/src/app.rs))。DeleteTrack 等が
+  ([app.rs:2764-2793](../daw_gui/src/app.rs)、
+  `on_all_states_from_child` [app.rs:13836](../daw_gui/src/app.rs)、
+  `execute_deferred_edit` [app.rs:13911](../daw_gui/src/app.rs))。DeleteTrack 等が
   これを使い、削除直前の knob を Undo に残す。
-- `add_track_insert_index` ([app.rs:16519](F:/dev/daw_01/daw_gui/src/app.rs)) は現状
+- `add_track_insert_index` ([app.rs:16519](../daw_gui/src/app.rs)) は現状
   **選択トラックの直下** (bottom-most selected + 1、無選択は末尾)。
 
 ## 確定仕様 (grill-me 2026-06-11) — 見える挙動
@@ -146,7 +146,7 @@ enum ClipboardPayload {
 - 各 payload は**正規化済み相対位置**で持つ (時間は最早=0、トラックは最上段=0)。
 - paste 時に **安定 ID をすべて再採番** (note idx / clip id / track id / content id)。
 - 外部 (他アプリ/改竄) clipboard 由来の値は既存 note paste の validation
-  ([app.rs:2519-2540](F:/dev/daw_01/daw_gui/src/app.rs)) を全 payload に拡張して
+  ([app.rs:2519-2540](../daw_gui/src/app.rs)) を全 payload に拡張して
   clamp / 破棄 (NaN・Inf・範囲外を model に入れない)。
 - `magic` 不一致 / decode 失敗は silently no-op (他アプリ text を貼ろうとしたケース)。
 
@@ -160,7 +160,7 @@ enum ClipboardPayload {
   現存 → 共有。それ以外 → 独立 (inline 中身から新 ContentId)。
 - 別ウィンドウで同 .daw を二重起動するケースは未サポート (IPC 衝突、`feedback_no_duplicate_app_launch`)
   なので考慮外。
-  ※ 「IPC 衝突」は当時の memory の説明。Windows の対話起動は 2026-06-10 の ad719569 から single-instance
+  ※ 「IPC 衝突」は当時の memory の説明。対話起動は single-instance
   (`daw_gui/src/single_instance.rs`) で、2 つ目の daw_gui は既存の窓を前面化して終わるので、同じ .daw を 2 つの daw_gui で開くことは起きない。
   プロジェクトタブ (r.md #129) でも、既に開いているファイルは 2 つ目のタブで開かずそのタブへ切り替える (`daw_gui/src/handler/tabs.rs`)。
 
@@ -171,7 +171,7 @@ enum ClipboardPayload {
 
 - 下部パネル: `is_pianoroll_active` / `audio_editor_clip.is_some()` (既存)。
 - アレンジ: `arrange_hovered_automation_lane` (既存) / `hovered_clip` / `hovered_track` を mirror
-  ([gui_01 arrangement.rs:847-907](F:/dev/gui_01/crates/ui/src/widgets/arrangement.rs))。
+  (`gui_01 arrangement.rs:847-907` (今は `daw_gui/src/widgets/arrangement/`))。
 - トラックヘッダ列: 既存 `track_header_rects` (clip_share plan で使用) で判定。
 - 面の外: 選択優先順にフォールバック。
 
@@ -189,7 +189,7 @@ paste-at-mouse に必要な「ポインタ拍」は全て daw_01 側で取得済
 ### 5. model 操作 (AppData) — 既存 helper を流用
 
 - ノート: 既存 `copy_selected_notes_as_json` / `paste_notes_from_json` を envelope 経由に作り直し、
-  paste 位置を playhead → マウス拍に変更。`notes_in_clip_mut` ([app.rs:2571](F:/dev/daw_01/daw_gui/src/app.rs))。
+  paste 位置を playhead → マウス拍に変更。`notes_in_clip_mut` ([app.rs:2571](../daw_gui/src/app.rs))。
 - クリップ複製ロジックは既存 `DuplicateClipsShared` / `DuplicateClipsUnique` (共有/独立) の
   内部関数を流用し、配置先を「マウストラック+拍」に差し替え。
 - トラック: copy/cut は `PendingStateRequest::Deferred(DeferredEdit::CopyTracks{..} / CutTracks{..})`

@@ -453,22 +453,7 @@ fn chrono_stamp() -> String {
     format!("{:02}-{:02}-{:02}", day / 3600, (day % 3600) / 60, day % 60)
 }
 
-#[cfg(windows)]
-fn local_utc_offset_secs() -> i64 {
-    use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
-    let mut tz = TIME_ZONE_INFORMATION::default();
-    let r = unsafe { GetTimeZoneInformation(&mut tz) };
-    // 戻りは 1 = 標準時 / 2 = 夏時間 / 0 = 不明 (Bias のみ)。Bias は分、UTC = local + Bias。
-    let bias = match r {
-        2 => tz.Bias + tz.DaylightBias,
-        1 => tz.Bias + tz.StandardBias,
-        _ => tz.Bias,
-    };
-    -i64::from(bias) * 60
-}
-
-/// Unix: `localtime_r` の `tm_gmtoff` (UTC からの秒。TZ / /etc/localtime の夏時間込み)。
-#[cfg(unix)]
+/// ローカル時刻の UTC からのずれ (秒): `localtime_r` の `tm_gmtoff` (UTC からの秒。TZ / /etc/localtime の夏時間込み)。
 #[allow(clippy::useless_conversion, reason = "tm_gmtoff (c_long) は 64 bit では i64 だが、32 bit では i32")]
 fn local_utc_offset_secs() -> i64 {
     let now = std::time::SystemTime::now()

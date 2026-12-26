@@ -77,7 +77,7 @@ pub next_section_id: u32,
 
 - `Section` は IPC 境界（`MainToChild::LoadSong` 経由で daw_audio へ）を越えるので
   `#[derive(bincode::Encode, bincode::Decode)]` 必須。フィールド追加後は **`cargo build --workspace`**
-  （daw_audio.exe を古い protocol のまま残すと LoadSong で decode 失敗 → audio engine exit）。
+  （daw_audio を古い protocol のまま残すと LoadSong で decode 失敗 → audio engine exit）。
 - 不変条件: `sections` は `start_beat` 昇順、互いに非交差（重複なし）。隙間は許容。
   編集後に必ず正規化（ソート + 重複クランプ）するヘルパ `Song::normalize_sections()` を 1 本用意。
 

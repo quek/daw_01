@@ -6,7 +6,7 @@
 //! 同じ内容なら必ず同じ結果なので、内容ハッシュをキーにディスクへ保存し、
 //! 2 回目以降は HTTP を丸ごとスキップできる。
 //!
-//! per-user global (`%LOCALAPPDATA%\daw_01\voicevox_cache\`、
+//! per-user global (`~/.local/share/daw_01/voicevox_cache/`、
 //! [`crate::app_dirs::AppDirs::voicevox_cache_dir`]) に置くので:
 //!
 //! - プロジェクトを開き直しても再合成しない

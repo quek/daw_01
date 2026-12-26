@@ -15,9 +15,7 @@
 //!
 //! `lyric` は VOICEVOX の `singing_query` API が要求する「1 note = 1
 //! 音節」 の歌詞。 通常 1 文字 (例: `あ`)、 `っ` など促音は前 note の
-//! lyric に内包する。 詳しくは
-//! `%APPDATA%\\REAPER\\Scripts\\<user>\\voicevox\\` (作者ローカルの REAPER
-//! 参照実装) を参照。
+//! lyric に内包する。
 
 use bincode::{Decode, Encode};
 use serde::{Deserialize, Serialize};

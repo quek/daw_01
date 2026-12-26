@@ -1,7 +1,6 @@
 //! Wayland の clipboard の往復 (docs/plan_wayland_native.md P4)。daw_gui が使う `ArboardClipboard` が、
 //! 私設の sway (wlr-data-control) の上で外のアプリ (wl-copy / wl-paste) と読み書きできることを確かめる。
 //! daw_gui は起動しない。`make test-wayland` の中だけで回る (`#[ignore]`)。
-#![cfg(target_os = "linux")]
 
 use std::io::Write;
 use std::process::{Command, Stdio};

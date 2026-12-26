@@ -5,7 +5,7 @@
 //! recovery ファイル削除 / 完了判定) を持つ。
 //!
 //! 全終了経路 (✕ / Alt+F4 / File > 終了 / Ctrl+Q / smoke test /
-//! Windows セッション終了) は [`AppData::request_quit`] に合流する。
+//! 終了シグナル) は [`AppData::request_quit`] に合流する。
 
 use std::time::Instant;
 
@@ -98,7 +98,6 @@ impl AppData {
             return;
         }
         tracing::info!(exit_code = req.exit_code, "shutdown sequence started");
-        #[cfg(target_os = "linux")]
         crate::session_end::shutdown_began();
 
         // (0) pipe loop に「これ以降の切断は crash ではない」と伝える。
@@ -173,7 +172,7 @@ impl AppData {
     /// 子プロセスの exit を観測し、全員終わっていれば (or 期限を過ぎていれば)
     /// 終了シーケンスを完了させる。runner が frame ごと + deadline 到達で呼ぶ。
     ///
-    /// 完了判定に返信 event を使わないのは、「返事を書けた」と「DLL を unload
+    /// 完了判定に返信 event を使わないのは、「返事を書けた」と「プラグインを unload
     /// し終えた」が別の事実だから。欲しい保証は後者だけで、それを外から
     /// 確かめられるのはプロセスの exit しかない。
     pub fn poll_shutdown(&mut self) {
@@ -237,12 +236,12 @@ impl AppData {
         }
     }
 
-    /// 期限超過で backstop (Job Object の強制 kill) に落ちたときの説明。
+    /// 期限超過で backstop (job の強制 kill) に落ちたときの説明。
     ///
     /// 出し先は **ログだけ** — この時点で画面はもう畳まれる直前で、読める時間が
     /// 無い。次回起動時に見せるには「前回の終了が強制だった」を永続化する必要が
     /// あるが、それは終了の失敗という稀な事象のために保存状態を 1 つ増やすことに
-    /// なるので採らない。調べに行く先は `%LOCALAPPDATA%\daw_01\logs`。
+    /// なるので採らない。調べに行く先は `~/.local/share/daw_01/logs`。
     #[must_use]
     pub fn shutdown_forced_message(&self) -> Option<String> {
         if !self.shutdown.forced() {
@@ -268,13 +267,13 @@ impl AppData {
     ///
     /// engine は状態を持たない HTTP サーバで、公式に graceful shutdown の
     /// エンドポイントを持たない。したがって `kill` が正しい終わり方
-    /// (プラグインのような「畳む手順」が存在しない)。Job Object は取りこぼし
+    /// (プラグインのような「畳む手順」が存在しない)。job は取りこぼし
     /// (kill 失敗) の backstop として残る。
     fn stop_spawned_voicevox_engine(&mut self) {
         let slot = std::sync::Arc::clone(&self.voicevox.spawned_engine);
         let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
         // **先に旗を立てる**。`is_running()` の HTTP タイムアウトを待っている
-        // launcher スレッドが後から spawn に成功したとき、Job が閉じた後で
+        // launcher スレッドが後から spawn に成功したとき、job が閉じた後で
         // 孤児にならないよう自分で殺してもらう。
         guard.shutting_down = true;
         let Some(mut child) = guard.child.take() else {
@@ -282,8 +281,7 @@ impl AppData {
         };
         match child.kill() {
             Ok(()) => {
-                // Windows では reap 不要だが、handle を閉じる前に status を
-                // 確定させておく (ゾンビ判定のログを正確にする)。
+                // 回収する (ゾンビを残さない)。
                 let _ = child.wait();
                 tracing::info!("stopped the VOICEVOX engine we spawned");
             }

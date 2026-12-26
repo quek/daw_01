@@ -262,7 +262,6 @@ impl AppData {
                 guard_after_save: None,
                 export_dialog_open: false,
                 save_as_dialog_open: false,
-                main_window: None,
                 main_window_foreign_handle: None,
                 editor_panels: Default::default(),
                 editor_input: Default::default(),

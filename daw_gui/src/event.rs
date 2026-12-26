@@ -38,7 +38,7 @@ pub enum AppEvent {
     /// 操作を取りやめてアプリに戻る。
     DirtyGuardCancel,
     /// r.md #61: **アプリ終了要求の唯一の event**。File > 終了 / `Ctrl+Q` /
-    /// `--smoke-test` の判定完了 / Windows のセッション終了 / ✕ / Alt+F4
+    /// `--smoke-test` の判定完了 / 終了シグナル / ✕ / Alt+F4
     /// (`WindowEvent::CloseRequested`) がここに合流する。
     ///
     /// 未保存なら確認モーダルを挟み、通れば子プロセスの graceful teardown を
@@ -581,7 +581,7 @@ pub enum AppEvent {
     CloseHelp,
     /// r.md #60: ヘルプ > バージョン情報 (About)。GPLv3 §0 の Appropriate Legal
     /// Notices (著作権表示 / 無保証 / 再頒布可 / ライセンス本文の閲覧方法) と、
-    /// FFmpeg legal.html が求める LGPL 表記をここで満たす。
+    /// FFmpeg legal.html が求める表記をここで満たす。
     ToggleAbout,
     CloseAbout,
     OpenRecent(PathBuf),
@@ -1291,7 +1291,7 @@ pub enum AppEvent {
 
     /// Video file import (`docs/plan_video.md` P2). For each path:
     /// copies the video into `<project_dir>/samples/<hash>.<ext>`,
-    /// extracts the audio stream to a paired `.wav` via WMF,
+    /// extracts the audio stream to a paired `.wav` via libav,
     /// registers a `VideoSource` and (when present) the paired
     /// `AudioSource`, and appends a new video track + paired audio
     /// track to `Song.tracks` with one clip each starting at the
@@ -1376,8 +1376,8 @@ pub enum AppEvent {
 
     /// 別スレッドで開いた native file dialog の結果。 `kind` で振り分け、 `paths`
     /// は選択された path 群 (空 = キャンセル)。 dialog を GUI スレッドで同期に開くと
-    /// preview window 等の再描画 flood で modal pump が枯れてフリーズするため、 全
-    /// native file dialog をこの経路 (別スレッド + owner-modal) に統一している。
+    /// 閉じるまで event loop が止まるため、 全 native file dialog をこの経路 (別スレッド)
+    /// に統一している。
     FileDialogResult {
         kind: FileDialogKind,
         paths: Vec<PathBuf>,

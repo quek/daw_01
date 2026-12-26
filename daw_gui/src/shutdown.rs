@@ -4,12 +4,12 @@
 //!
 //! 旧実装の終了は「`ui_ephemeral.should_quit` を立てる → 同じ frame で
 //! `event_loop.exit()` → `drop(bootstrap)` → `JobHandle` の最後の `Arc` が
-//! 落ちて `CloseHandle` → Job Object が子プロセスを **TerminateProcess**」
+//! 落ちて job が子プロセスを **SIGKILL**」
 //! だった。つまり **強制 kill が例外経路ではなく正規経路**で、
 //!
 //! - CLAP の `gui.destroy` / `deactivate` / `destroy` / `entry.deinit`
 //! - VST3 の `IPlugView::removed` / `setProcessing(0)` / `setActive(0)` / `terminate()`
-//! - WASAPI デバイスの解放 (`cpal::Stream::drop`)
+//! - オーディオデバイスの解放 (`cpal::Stream::drop`)
 //!
 //! が一度も走らなかった。実測ログでは "daw_plugin_host shutting down" 612 回に
 //! 対し "daw_plugin_host exiting" は **1 回**、プラグイン 0 個のセッションですら
@@ -18,26 +18,26 @@
 //! # 理想形
 //!
 //! **すべての終了経路が 1 つのシーケンスに合流し、子プロセスは自分で正しく死ぬ。**
-//! Job Object は crash / hang 時の backstop に格下げする (撤去はしない —
+//! job は crash / hang 時の backstop に格下げする (撤去はしない —
 //! `std::mem::forget` された VOICEVOX engine の最終的な保険でもある)。
 //!
 //! 入口 (全部 [`crate::event::AppEvent::Quit`] に合流する):
-//! - `WindowEvent::CloseRequested` (✕ / Alt+F4 / システムメニュー / タスクバー)
+//! - `WindowEvent::CloseRequested` (✕ / Alt+F4 / compositor の「窓を閉じる」)
 //! - File > 終了、`Ctrl+Q`
 //! - `--smoke-test` オーケストレータ (終了コード付き)
-//! - Windows のサインアウト / シャットダウン (`crate::session_end`)
+//! - 終了シグナル = サインアウト / シャットダウン (`crate::session_end`)
 //!
 //! 完了判定は **子プロセスの exit そのもの**を真実源にする。返信 event ではない
-//! —「返事を書けた」と「DLL を unload し終えた」は別の事実で、欲しい保証は後者
+//! —「返事を書けた」と「プラグインを unload し終えた」は別の事実で、欲しい保証は後者
 //! だけだから。待ちは [`DRAIN_TIMEOUT`] で有界 (アーキテクチャ不変条件 4)。
 
 use std::time::{Duration, Instant};
 
 use common::protocol::ChildKind;
 
-/// 子プロセスの graceful teardown を待つ上限。超えたら backstop (Job Object)
+/// 子プロセスの graceful teardown を待つ上限。超えたら backstop (job)
 /// に委ねて先へ進む。**無限待ちにしない** — 応答しないプラグインの
-/// `deactivate` / `FreeLibrary` でアプリの終了が固まってはいけない。
+/// `deactivate` / `dlclose` でアプリの終了が固まってはいけない。
 pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 終了要求。全終了経路がこの 1 つの型に合流する。
@@ -54,7 +54,7 @@ pub struct QuitRequest {
 
 impl QuitRequest {
     /// ユーザー操作による終了 (✕ / Alt+F4 / File > 終了 / Ctrl+Q /
-    /// Windows セッション終了)。未保存なら確認する。
+    /// 終了シグナル)。未保存なら確認する。
     pub const USER: Self = Self {
         skip_dirty_guard: false,
         exit_code: 0,

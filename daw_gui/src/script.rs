@@ -603,7 +603,7 @@ fn daw_load_song_file(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> J
         .map_err(|e| js_native(format!("loadSongFile: load {path_str}: {e}")))?;
     song.ensure_ids();
     with_app(move |app, _side, io| {
-        // Resolve plugin ids → DLL paths from the cached DB the bootstrap built.
+        // Resolve plugin ids → bundle paths from the cached DB the bootstrap built.
         app.ipc.plugin_db = io.plugin_db.clone();
         app.cur.song_doc.file_path = Some(path.clone());
         // GUI の File→Open と同じ順序を厳守する。 teardown を飛ばすと前 song の

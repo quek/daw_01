@@ -90,7 +90,7 @@ impl BackgroundDispatcher for RecordingDispatcher {
 }
 
 // ---------------------------------------------------------------------------
-// JobDispatcher: child process を Win32 JobObject に登録する処理を抽象化
+// JobDispatcher: child process を job の中に起こす処理を抽象化
 // ---------------------------------------------------------------------------
 
 /// VOICEVOX engine 等の child process を daw_gui の job (`crate::job`) の中に起こすための

@@ -16,22 +16,11 @@ pub enum ControllerKind {
 impl ControllerKind {
     /// DAW 用の入力ポートの名前なら、その機種。
     ///
-    /// Launchpad Pro MK3 のポートは 3 つで、3 つ目が DAW 用 (Programmer's Reference p.6)。Windows では
-    /// `LPProMK3 MIDI` / `MIDIIN2 (LPProMK3 MIDI)` / `MIDIIN3 (LPProMK3 MIDI)` と出る (2026-11-29 実機)。
-    /// macOS / Linux では `LPProMK3 DAW` を含む名前になる。
+    /// Launchpad Pro MK3 のポートは 3 つで、3 つ目が DAW 用 (Programmer's Reference p.6)。
+    /// 名前に `LPProMK3 DAW` を含む。
     #[must_use]
     pub fn detect_daw_input(name: &str) -> Option<Self> {
-        let windows_third = name.starts_with("MIDIIN3 (") && name.contains("LPProMK3");
-        (windows_third || name.contains("LPProMK3 DAW")).then_some(Self::LaunchpadProMk3)
-    }
-
-    /// DAW 用の入力ポートと対になる出力ポートの名前 (Windows は `MIDIIN3 (…)` ↔ `MIDIOUT3 (…)`、他は同じ名前)。
-    #[must_use]
-    pub fn daw_output_name(self, input_name: &str) -> String {
-        match input_name.strip_prefix("MIDIIN") {
-            Some(rest) => format!("MIDIOUT{rest}"),
-            None => input_name.to_string(),
-        }
+        name.contains("LPProMK3 DAW").then_some(Self::LaunchpadProMk3)
     }
 
     /// 設定画面に出す機種名。

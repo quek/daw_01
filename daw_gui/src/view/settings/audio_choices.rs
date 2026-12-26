@@ -35,18 +35,10 @@ impl<T> Choices<T> {
     }
 }
 
-/// OS 標準のドライバーの呼び名。
-pub(super) fn system_driver_label() -> &'static str {
-    if cfg!(windows) { "Windows 標準" } else { "OS 標準" }
-}
-
 /// ドライバーの種類。合成のデバイス (検査用) は、今それで動いているときだけ並べる。
 pub(super) fn driver_kinds(current: AudioDriverKind) -> Choices<AudioDriverKind> {
     let mut c = Choices::new();
-    c.push(system_driver_label(), AudioDriverKind::System);
-    if cfg!(windows) || current == AudioDriverKind::Asio {
-        c.push("ASIO", AudioDriverKind::Asio);
-    }
+    c.push("OS 標準", AudioDriverKind::System);
     if current == AudioDriverKind::Synthetic {
         c.push("合成 (検査用)", AudioDriverKind::Synthetic);
     }
@@ -113,26 +105,7 @@ pub(super) fn system_inputs(
     c
 }
 
-/// ASIO のドライバー。まだ選んでいなければ、どれも選ばれていない。
-pub(super) fn asio_drivers(
-    list: Option<&AudioDeviceList>,
-    current: Option<&AudioDeviceRef>,
-) -> Choices<AudioDeviceRef> {
-    let entries = list.map_or(&[][..], |l| &l.asio_drivers[..]);
-    let mut c = Choices::new();
-    for e in entries {
-        c.push(e.device.name.clone(), e.device.clone());
-    }
-    if let Some(cur) = current {
-        c.selected = match entries.iter().position(|e| e.device.id == cur.id) {
-            Some(i) => i,
-            None => push_unlisted(&mut c, cur, list.is_some(), cur.clone()),
-        };
-    }
-    c
-}
-
-/// ch 1 本の表示名: 人が数える番号 (1 始まり) と、ドライバーが付けた名前。
+/// ch 1 本の表示名: 人が数える番号 (1 始まり) と、デバイスが付けた名前。
 fn channel_label(ch: &AudioChannelInfo) -> String {
     let number = u32::from(ch.index) + 1;
     if ch.name.is_empty() { number.to_string() } else { format!("{number}: {}", ch.name) }
@@ -248,9 +221,9 @@ mod tests {
     /// (一覧をまだ取っていない間は、名前だけで出す)。
     #[test]
     fn a_selected_device_that_is_not_listed_stays_selectable() {
-        let gone = AudioDeviceRef { id: "wasapi:gone".into(), name: "USB DAC".into() };
+        let gone = AudioDeviceRef { id: "pipewire:gone".into(), name: "USB DAC".into() };
         let list = AudioDeviceList {
-            system_outputs: vec![entry("wasapi:a", "Speakers", true)],
+            system_outputs: vec![entry("pipewire:a", "Speakers", true)],
             ..Default::default()
         };
 
@@ -264,19 +237,8 @@ mod tests {
         assert_eq!(not_listed_yet.selected, 1);
 
         // 照合は id。名前が変わっていても同じデバイスとして選ばれる。
-        let renamed = AudioDeviceRef { id: "wasapi:a".into(), name: "旧い名前".into() };
+        let renamed = AudioDeviceRef { id: "pipewire:a".into(), name: "旧い名前".into() };
         assert_eq!(system_outputs(Some(&list), Some(&renamed)).selected, 1);
-    }
-
-    #[test]
-    fn asio_has_no_selection_until_a_driver_is_chosen() {
-        let list = AudioDeviceList {
-            asio_drivers: vec![entry("{A}", "Driver A", false), entry("{B}", "Driver B", false)],
-            ..Default::default()
-        };
-        assert_eq!(asio_drivers(Some(&list), None).selected, NONE_SELECTED);
-        let b = AudioDeviceRef { id: "{B}".into(), name: "Driver B".into() };
-        assert_eq!(asio_drivers(Some(&list), Some(&b)).selected, 1);
     }
 
     /// 入力の範囲: 始まりを終わりより後ろへ動かすと終わりも付いてくる。終わりは始まり以降だけを並べる。

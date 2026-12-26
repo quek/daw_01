@@ -3,7 +3,7 @@
 //! winit 0.31 は user event (`EventLoop<T>`) を廃止し、`EventLoopProxy` は「起こす」ことしか
 //! できない。そこで event の本体は `mpsc` で運び、`EventLoopProxy::wake_up` で loop を起こす。
 //! 受け側 (`Runner`) は `proxy_wake_up` と `about_to_wait` の両方で [`AppEventReceiver::try_recv`] を空になるまで呼んで
-//! する (Windows の wake は高負荷で落ちうる。winit #3687。about_to_wait の drain が取りこぼしを拾う)。
+//! する (about_to_wait の drain が、処理の途中で積まれた分を拾う)。
 
 use std::sync::mpsc;
 

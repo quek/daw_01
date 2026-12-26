@@ -1,27 +1,20 @@
 //! オーディオデバイスの層 (r.md #156、設計は `docs/plan_audio_io.md`)。
 //!
-//! - [`control`]: 制御スレッド。デバイスを開く・止める・起こす・開き直すのは全部そこ (ASIO は作ったスレッドに
-//!   縛られる)。
-//! - backend 3 種 ([`system`] = OS 標準 / [`asio_device`] = ASIO / [`synthetic`] = 合成): 自分の形式の buffer を
+//! - [`control`][]: 制御スレッド。デバイスを開く・止める・起こす・開き直すのは全部そこ。
+//! - backend 2 種 ([`system`] = OS 標準 / [`synthetic`] = 合成): 自分の形式の buffer を
 //!   f32 に直して [`callback`] (engine の入口。全 backend 共通) を呼ぶだけ。
 //! - [`input`]: RT でデバイスの入力 ch の音を読む口 (録音の取り出しと、描画の中のモニター)。
-//! - [`monitor`] / [`convert`]: 別デバイスの入力を渡す ring、sample 形式の変換。
+//! - [`monitor`]: 別デバイスの入力を渡す ring。
 //! - [`enumerate`]: この PC のデバイスの列挙 (開かない)。
 
-#[cfg(all(windows, target_pointer_width = "64"))]
-mod asio_device;
 pub mod callback;
 pub mod control;
-// ASIO の sample 形式の変換 (ASIO の無い OS ではテストだけ)。
-#[cfg(any(test, all(windows, target_pointer_width = "64")))]
-pub mod convert;
 pub mod enumerate;
 pub mod input;
 pub mod monitor;
 mod synthetic;
 mod system;
 
-use std::ffi::c_void;
 use std::sync::{Arc, OnceLock};
 
 use common::audio_device::{AudioDeviceConfig, AudioDeviceInfo, AudioDriverKind};
@@ -37,9 +30,6 @@ pub type MetricsCell = Arc<OnceLock<Arc<MetricsBridgeHandle>>>;
 pub struct OpenCtx {
     pub slot: CallbackSlot,
     pub metrics: MetricsCell,
-    /// ASIO の `sysRef` に渡す窓 (制御スレッドの隠し窓の HWND)。ASIO の無い OS では null で、読まれない。
-    #[cfg_attr(not(all(windows, target_pointer_width = "64")), allow(dead_code))]
-    pub sys_window: *mut c_void,
     /// 実物のデバイスを開いてよいか (`AudioCommand::OpenDevice`)。
     pub real_devices: bool,
 }
@@ -47,8 +37,6 @@ pub struct OpenCtx {
 /// 開いているデバイス。**制御スレッドの上でだけ触る**。drop でデバイスを閉じる。
 pub enum Backend {
     System(system::SystemDevice),
-    #[cfg(all(windows, target_pointer_width = "64"))]
-    Asio(asio_device::AsioDevice),
     Synthetic(synthetic::SyntheticDevice),
 }
 
@@ -65,37 +53,18 @@ pub enum Change {
 
 impl Backend {
     /// コールバックを動かす / 止める (アイドル park と終了)。
-    pub fn set_running(&mut self, run: bool) -> Result<(), String> {
+    pub fn set_running(&mut self, run: bool) {
         match self {
             Self::System(d) => d.set_running(run),
-            #[cfg(all(windows, target_pointer_width = "64"))]
-            Self::Asio(d) => d.set_running(run),
-            Self::Synthetic(d) => {
-                d.set_running(run);
-                Ok(())
-            }
+            Self::Synthetic(d) => d.set_running(run),
         }
     }
 
     /// デバイス側の変化を拾う (制御スレッドが周期的に呼ぶ)。`info` は今のデバイス情報で、変わった分を直す。
-    pub fn poll(&mut self, info: &mut AudioDeviceInfo, metrics: Option<&MetricsBridgeHandle>) -> Change {
+    pub fn poll(&mut self, info: &mut AudioDeviceInfo) -> Change {
         match self {
             Self::System(d) => d.poll(info),
-            #[cfg(all(windows, target_pointer_width = "64"))]
-            Self::Asio(d) => d.poll(info, metrics),
-            Self::Synthetic(d) => {
-                let _ = metrics;
-                d.poll()
-            }
-        }
-    }
-
-    /// ドライバーのコントロールパネルを開く (ASIO だけ)。`Ok(false)` = このデバイスにパネルは無い。
-    pub fn control_panel(&self) -> Result<bool, String> {
-        match self {
-            #[cfg(all(windows, target_pointer_width = "64"))]
-            Self::Asio(d) => d.control_panel(),
-            _ => Ok(false),
+            Self::Synthetic(d) => d.poll(),
         }
     }
 }
@@ -153,10 +122,6 @@ fn open_configured(config: &AudioDeviceConfig, ctx: &OpenCtx) -> Result<(Backend
     }
     match config.driver {
         AudioDriverKind::System => system::open(config, ctx).map(|(d, info)| (Backend::System(d), info)),
-        #[cfg(all(windows, target_pointer_width = "64"))]
-        AudioDriverKind::Asio => asio_device::open(config, ctx).map(|(d, info)| (Backend::Asio(d), info)),
-        #[cfg(not(all(windows, target_pointer_width = "64")))]
-        AudioDriverKind::Asio => Err("このビルドは ASIO を使えません".to_string()),
         AudioDriverKind::Synthetic => synthetic::open(config, ctx).map(|(d, info)| (Backend::Synthetic(d), info)),
     }
 }

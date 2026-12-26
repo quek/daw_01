@@ -173,7 +173,7 @@ impl AppData {
     }
 
     /// `key` の値の変化を、補う gesture の始まりとみなしうるか (補った gesture が既に開いているものは除く)。OS に
-    /// カーソルの下の窓を聞く (X11 では数往復) より前に、呼び出し側が見る — 値はプラグインの出力として毎 block 来うる。
+    /// カーソルの下の窓を聞くより前に、呼び出し側が見る — 値はプラグインの出力として毎 block 来うる。
     pub(crate) fn plugin_window_gesture_inferable(&self, key: DeviceParamKey) -> bool {
         let pipc = &self.cur.pipc;
         let is_clap = self.cur.song_doc.plugin_by_id(key.device_id).is_some_and(|p| p.format == PluginFormat::Clap);

@@ -1,7 +1,7 @@
 # 選択修飾キーの統一 (r.md #35)
 
 クリップ / ノート / オートメーション / オーディオイベントの Shift+click・Ctrl+click を
-OS 標準 (Windows Explorer / macOS Finder) および REAPER の規約に統一する。
+OS 標準 (ファイラ) および REAPER の規約に統一する。
 
 ## 1. 症状 (調査結果)
 
@@ -40,8 +40,7 @@ OS 標準 (Windows Explorer / macOS Finder) および REAPER の規約に統一�
 | REAPER User Guide (Track Control Panel / automation items) | click = 単一 / Ctrl+click = 非連続追加 / Shift+click = 連続範囲 |
 | Ableton Live 12 マニュアル (Session/clip/track/scene) | Shift+click = 隣接 (範囲) / Ctrl+click = 非隣接 (個別追加) |
 | Bitwig ユーザーガイド (track list / browser filter) | SHIFT-click = 連続範囲 / CTRL-click = 個別トグル |
-| macOS Finder (Apple) | Command+click = 個別トグル / Shift+click = アンカーからの連続範囲 |
-| Windows (Microsoft) | Ctrl = 個別複数選択 / Shift = 連続複数選択 |
+| 一般的なファイラ | Ctrl+click = 個別トグル / Shift+click = アンカーからの連続範囲 |
 
 daw_01 は既にこの規約を `SelectModifier { Single, RangeFromAnchor, Toggle }`
 (`widgets/arrangement/mod.rs:670`) として実装済み。トラックヘッダとセクションだけが使い、
@@ -72,7 +71,7 @@ Shift+click が範囲選択になると、#75 で入れた「クリップの上�
 - Ctrl+click = **Toggle** (個別に足し引き)
 - Shift+click = **RangeFromAnchor** (アンカーからの範囲)
 - **アンカーは無修飾 click と Ctrl+click で更新し、Shift+click では更新しない**。
-  同じ基点から繰り返し Shift+click して範囲を伸縮できる (Explorer / Finder / REAPER)。
+  同じ基点から繰り返し Shift+click して範囲を伸縮できる (ファイラ / REAPER)。
   既存のトラックヘッダ実装は Single/Range で更新・Toggle で据え置きだったので逆に直す。
 - アンカーが無い / 別クリップ・別レーンに居る → Single にフォールバック。
 
@@ -98,7 +97,7 @@ Shift+click が範囲選択になると、#75 で入れた「クリップの上�
 - **右クリック単発** (移動 < 4px): コンテキストメニュー
 
 daw-ui の `context_menu_for` は右ボタン **press** で開いていたので **release かつ移動 4px 未満**
-に変える。Windows の `WM_CONTEXTMENU` も右ボタン UP で飛ぶので、これが本来の標準でもある。
+に変える。ドラッグ (投げ縄) と単発を見分けられるのは release の時点なので。
 
 ## 4. 実装
 

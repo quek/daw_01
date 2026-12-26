@@ -8,7 +8,7 @@
 //! `--editor-selftest` で開いて閉じると、プロセスの終わりに `__nptl_deallocate_tsd` の中で SIGSEGV
 //! (`LD_DEBUG=files` で `libd3d12core.so` の fini が直前に出る)。CLAP / VST3 の GL の GUI も同じ道を通る。
 //!
-//! GUI を開く前に 1 度読んで handle を手放さなければ参照が残り、unload されない。WSL 以外の Linux にはこのライブラリ
+//! GUI を開く前に 1 度読んで handle を手放さなければ参照が残り、unload されない。WSL 以外にはこのライブラリ
 //! が無いので、読めずに何もしない。
 
 /// GUI を開きうるスレッドを始めるときに呼ぶ (何度呼んでもよい — 2 度目以降も読むだけで、参照が増えるだけ)。

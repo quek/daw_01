@@ -18,7 +18,7 @@ pub(crate) struct CursorState {
     hide_requested: bool,
     /// 隠している間、隠した時点のポインタ位置。`None` = 隠していない。フレームをまたいで残る。
     hidden_at: Option<(f32, f32)>,
-    /// 最後に OS へ送った形状。「前回と違うときだけ送る」ための dedup (毎フレーム Win32 を
+    /// 最後に OS へ送った形状。「前回と違うときだけ送る」ための dedup (毎フレーム OS の API を
     /// 叩かないため)。`None` = 未送信。
     last_flushed: Option<CursorIcon>,
 }

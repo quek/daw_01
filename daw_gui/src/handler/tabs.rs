@@ -389,13 +389,6 @@ impl AppData {
         self.offline_render_busy() || self.tabs.parked.iter().any(ProjectState::offline_render_busy)
     }
 
-    /// いずれかのタブに未保存変更があるか (OS セッション終了のブロック理由 / 窓タイトル)。聞かずに次の起動へ
-    /// 持ち越すタブ (`handler::hold_over`) も数える — 持ち越しを書き終えるまで OS に待ってもらう。
-    #[must_use]
-    pub fn any_tab_dirty(&self) -> bool {
-        self.cur.song_doc.is_dirty() || self.tabs.parked.iter().any(|p| p.song_doc.is_dirty())
-    }
-
     /// frame 末の子プロセス sync を **全タブ** で回す (背景タブも plugin の param 変更等で
     /// epoch が進む)。各タブは自分の `last_synced_epoch` を持つので、変化の無いタブは no-op。
     pub fn flush_all_song_sync(&mut self) {

@@ -1,6 +1,5 @@
 //! カメラのショットに従う画面ごとの書き出し (`docs/plan_daw_screen_mv.md` §5.8 P9) を、私設の sway headless の中で
 //! 実際に mp4 まで書いて確かめる (`make test-wayland`)。操作は `tests/scripts/screen_export_camera.js`、絵の検査はここ。
-#![cfg(target_os = "linux")]
 
 #[path = "../../editor_shell/tests/wl_support/mod.rs"]
 mod wl_support;

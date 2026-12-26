@@ -462,28 +462,20 @@ impl Vst3PlugFrame {
         Self { callbacks }
     }
 
-    /// Linux: この frame (= この instance の view) が `IRunLoop` で登録した fd / タイマーの持ち主
+    /// この frame (= この instance の view) が `IRunLoop` で登録した fd / タイマーの持ち主
     /// (`crate::run_loop::Owner`) = この frame の番地 (`ComWrapper` の heap の中で動かない)。
-    #[cfg(target_os = "linux")]
     pub fn run_loop_owner(&self) -> crate::run_loop::Owner {
         std::ptr::from_ref(self) as usize
     }
 }
 
-#[cfg(windows)]
-impl Class for Vst3PlugFrame {
-    type Interfaces = (IPlugFrame,);
-}
-
-/// Linux は `IPlugFrame` の queryInterface で `Linux::IRunLoop` も渡す (`iplugview.h`: "On Linux the host has to
+/// `IPlugFrame` の queryInterface で `Linux::IRunLoop` も渡す (`iplugview.h`: "On Linux the host has to
 /// provide this interface to the plug-in as additional interface on the IPlugFrame")。
-#[cfg(target_os = "linux")]
 impl Class for Vst3PlugFrame {
     type Interfaces = (IPlugFrame, vst3::Steinberg::Linux::IRunLoop);
 }
 
 /// 解除し忘れた fd / タイマーを run loop から外す (view の後に frame が落ちる)。
-#[cfg(target_os = "linux")]
 impl Drop for Vst3PlugFrame {
     fn drop(&mut self) {
         crate::run_loop::purge(self.run_loop_owner());
@@ -492,7 +484,6 @@ impl Drop for Vst3PlugFrame {
 
 /// `Linux::IRunLoop` (SDK editorhost の `platform/linux/runloop.cpp` と同じ役)。登録簿は [`crate::run_loop`]。
 /// plugin-main (= UI スレッド) 以外からの登録は run loop が断る。
-#[cfg(target_os = "linux")]
 impl vst3::Steinberg::Linux::IRunLoopTrait for Vst3PlugFrame {
     unsafe fn registerEventHandler(
         &self,
@@ -557,10 +548,7 @@ impl IPlugFrameTrait for Vst3PlugFrame {
     /// > current (old) size not the wanted one!!"*
     ///
     /// 旧実装は channel に投げて即 `kResultOk` を返すだけで、窓も直さず `onSize` も
-    /// 呼んでいなかった (仕様違反)。なお Renoise Redux の view が `WS_POPUP` に化けて
-    /// タイトルバーが点滅した件は、当初これが原因と見ていたが 2026-08-22 の 05af8758 で
-    /// 実ログにより反証した (style の反転が `resizeView` より 111ms 先行する。
-    /// `docs/plan_plugin_editor_topwindow.md` §0-2)。
+    /// 呼んでいなかった (仕様違反)。
     ///
     /// 戻り値はヘッダ未規定なので editorhost / JUCE の実装合意に合わせる:
     /// 成功 = `kResultTrue`、引数不正 = `kInvalidArgument`、再入中 = `kResultFalse`。
@@ -577,7 +565,7 @@ impl IPlugFrameTrait for Vst3PlugFrame {
             return kInvalidArgument;
         }
         use crate::editor_window::PluginResizeOutcome;
-        let hwnd = self.callbacks.editor_hwnd.load(Ordering::Acquire);
+        let window = self.callbacks.editor_window_id.load(Ordering::Acquire);
         // r.md #65: **この経路が無記録だったせいで**、実ログから「Redux が
         // `resizeView` を呼んでいない」のか「呼んだがホストが握りつぶした」のかを
         // 区別できなかった。常設の info ログにする (発火はユーザーの resize 操作時だけ)。
@@ -585,7 +573,7 @@ impl IPlugFrameTrait for Vst3PlugFrame {
             target: "editor_resize",
             want_w = w,
             want_h = h,
-            editor_hwnd = format!("{hwnd:#x}"),
+            editor_window_id = format!("{window:#x}"),
             "VST3 IPlugFrame::resizeView"
         );
         let outcome = self.callbacks.plugin_resize(w, h);

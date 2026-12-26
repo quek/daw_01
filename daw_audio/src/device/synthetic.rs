@@ -24,7 +24,7 @@ use common::audio_device::{
 use super::callback::{self, CallbackSlot, OUT_CHANNELS};
 use super::{Change, OpenCtx};
 
-/// ドライバー起点の開き直し (ASIO の reset 要求) を通す検査用。入力は `RAMP` と同じで、動き出した
+/// ドライバー起点の開き直し を通す検査用。入力は `RAMP` と同じで、動き出した
 /// [`REOPEN_AFTER`] 後に「開き直し」を 1 回だけ求める (プロセスにつき 1 回)。開いた回数が名前に入るので、
 /// 開き直しが起きたことをデバイス情報から読める。
 pub const REOPEN: &str = "reopen";
@@ -101,7 +101,6 @@ pub fn open(config: &AudioDeviceConfig, ctx: &OpenCtx) -> Result<(SyntheticDevic
         active_inputs: active,
         input_latency_frames: input_latency,
         output_latency_frames: output_latency,
-        has_control_panel: false,
         fallback_reason: None,
     };
     let shared = Arc::new(Shared { run: AtomicBool::new(false), stop: AtomicBool::new(false) });
@@ -322,7 +321,6 @@ mod tests {
         let ctx = OpenCtx {
             slot: Arc::new(Mutex::new(None)),
             metrics: Arc::new(OnceLock::new()),
-            sys_window: std::ptr::null_mut(),
             real_devices: false,
         };
         let (mut device, info) = open(config, &ctx).unwrap();

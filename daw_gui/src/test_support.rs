@@ -16,7 +16,7 @@ pub(crate) fn headless_app() -> AppData {
 
 /// [`headless_app`] に per-user データ root `root` (テストの一時フォルダ) を注入したもの。
 /// 未保存プロジェクトへの取り込み / Bounce はここの `import_cache` / `bounce_cache` に書く
-/// (ユーザーの `%LOCALAPPDATA%\daw_01` には触れない)。
+/// (ユーザーの `~/.local/share/daw_01` には触れない)。
 pub(crate) fn headless_app_with_data_root(root: &Path) -> AppData {
     build(Some(common::app_dirs::AppDirs::under(root)))
 }

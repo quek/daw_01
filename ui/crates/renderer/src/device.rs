@@ -19,7 +19,7 @@
 //!
 //! # GPU デバイスは「失われうる資源」 (daw_01 r.md #42)
 //!
-//! Windows のスリープで GPU が電源断されると Vulkan は `VK_ERROR_DEVICE_LOST` を返し、
+//! スリープで GPU が電源断されると Vulkan は `VK_ERROR_DEVICE_LOST` を返し、
 //! wgpu-core は `Device::lose()` で **その `wgpu::Device` を恒久的に無効化**する
 //! (`wgpu-core/src/device/resource.rs::lose` が `valid` を false に固定)。
 //! wgpu のエラーシンクは `ErrorType::DeviceLost` を握り潰す (`wgpu/src/backend/wgpu_core.rs:297`
@@ -191,7 +191,7 @@ struct GpuState {
 /// daw-ui の wgpu instance を得る唯一の口 (窓の [`Renderer`] と [`crate::OffscreenRenderer`] が共有)。
 ///
 /// **プロセスで 1 つだけ作り、破棄しない。** 窓 (と offscreen) ごとに instance を作って捨てると、NVIDIA の
-/// Vulkan ドライバ (Linux 620.85.02、Wayland) は、同じ wl_display に surface を持つ instance が 1 つ破棄されたところで
+/// Vulkan ドライバ (620.85.02、Wayland) は、同じ wl_display に surface を持つ instance が 1 つ破棄されたところで
 /// 残った instance の WSI を壊し、次の `vkAcquireNextImageKHR` が NULL の関数を呼んで落ちる (Video Preview を閉じた
 /// 直後に本体窓の描画で SIGSEGV — 2026-12 に、2 窓を別 instance で描いて片方を捨てる最小再現で毎回再現し、
 /// instance を共有すると 1 度も落ちないことを確かめた)。
@@ -199,7 +199,7 @@ struct GpuState {
 /// 作るのも 1 度だけなので、並行して作らないことも保たれる。Vulkan loader (Khronos) は instance を作る前の問い合わせ
 /// (`vkEnumerateInstanceExtensionProperties`) と `vkCreateInstance` のたびに ICD を開き直して関数を引くが、
 /// その `loader_scanned_icd_add` は lock を取らない。複数スレッドが同時に instance を作ると、そこで NULL の関数を
-/// 呼んで落ちる (Linux の loader 1.4.363 で、offscreen renderer を並列に作る daw_gui のテストが毎回 SIGSEGV —
+/// 呼んで落ちる (loader 1.4.363 で、offscreen renderer を並列に作る daw_gui のテストが毎回 SIGSEGV —
 /// 2026-12 に gdb で実測)。`OnceLock::get_or_init` は初期化を 1 スレッドに限り、他は終わるまで待たせる。
 ///
 /// device lost からの復旧 ([`Renderer::recreate`]) も instance は作り直さない: wgpu の doc
@@ -212,7 +212,7 @@ pub(crate) fn shared_wgpu_instance() -> wgpu::Instance {
             // wgpu 29: InstanceDescriptor は Default を持たないので
             // `new_without_display_handle()` を使い、必要なフィールドだけ書き換える。
             let mut instance_desc = wgpu::InstanceDescriptor::new_without_display_handle();
-            instance_desc.backends = wgpu::Backends::PRIMARY;
+            instance_desc.backends = wgpu::Backends::VULKAN;
             if crate::wsl_quirks::pin_wsl_d3d12() {
                 // WSL の GPU (dzn) は認定の無い Vulkan なので、許さないと CPU 描画に落ちる (`wsl_quirks` の module doc)。
                 instance_desc.flags |= wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER;
@@ -223,7 +223,7 @@ pub(crate) fn shared_wgpu_instance() -> wgpu::Instance {
 }
 
 /// 選んだ adapter をログに残す (どの GPU / ドライバーで描いているかは、ここ以外から分からない)。CPU で描く adapter
-/// (llvmpipe / WARP 等) なら warn: 描画が CPU を使い、音の処理と取り合う。
+/// (llvmpipe 等) なら warn: 描画が CPU を使い、音の処理と取り合う。
 pub(crate) fn log_adapter(adapter: &wgpu::Adapter, purpose: &str) {
     let info = adapter.get_info();
     if info.device_type == wgpu::DeviceType::Cpu {
@@ -265,11 +265,8 @@ impl GpuState {
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
         };
-        #[cfg(target_os = "linux")]
-        let opened = pollster::block_on(crate::dmabuf::request_device(&adapter, &desc));
-        #[cfg(not(target_os = "linux"))]
-        let opened = pollster::block_on(adapter.request_device(&desc));
-        let (device, queue) = opened.map_err(RendererInitError::RequestDevice)?;
+        let (device, queue) = pollster::block_on(crate::dmabuf::request_device(&adapter, &desc))
+            .map_err(RendererInitError::RequestDevice)?;
 
         let lost = crate::device_watch::watch(&device, "window");
 
@@ -419,7 +416,7 @@ impl<W: WindowBackend + Send + Sync + 'static> Renderer<W> {
     /// 呼び出し側は backoff して再試行する。
     pub fn recreate(&mut self) -> Result<(), RendererInitError> {
         // **旧 GpuState を先に Drop させる**。 `self.gpu = Some(GpuState::new(..))` と 1 行で
-        // 書くと RHS 評価時にまだ旧 Surface / swapchain が生きており、 同一 HWND に対する
+        // 書くと RHS 評価時にまだ旧 Surface / swapchain が生きており、 同じ窓に対する
         // 2 個目の swapchain 作成が Vulkan で `VK_ERROR_NATIVE_WINDOW_IN_USE_KHR`
         // (wgpu-hal vulkan/swapchain/native.rs:230) になる。 この失敗は「復帰しない」 という
         // 形でしか出ず、 実機スリープテストでしか見つからない。

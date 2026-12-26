@@ -288,7 +288,7 @@ impl AudioWorkerPool {
     /// worker thread `i` owns slot `i + 1` — so `n_sync_slots - 1` worker threads are spawned.
     /// Sharing a slot between two concurrent runners is not allowed:
     /// the wake/done events are auto-reset, so overlapping `dispatch()`
-    /// calls on one slot collapse SetEvent pairs and either deadlock the
+    /// calls on one slot collapse `set` pairs and either deadlock the
     /// audio callback or feed a plugin stale buffers.
     ///
     /// v29: 呼び出しは recv loop (off-thread)。 spawn / join が RT を塞がない。
@@ -613,7 +613,7 @@ pub fn buffer_period(frames: u32, sample_rate: u32) -> Duration {
 /// worker `runner` (= sync slot、slot 0 は進行役)。
 fn run_worker(shared: &DispatchShared, shutdown: &AtomicBool, runner: usize) {
     let Some(wake) = shared.events.get(runner) else { return };
-    // RT スケジューリング (Windows: TIME_CRITICAL + MMCSS "Pro Audio" / Linux: rtkit — `common::rt_thread`)。
+    // RT スケジューリング (`common::rt_thread`)。
     // worker が `run_worker` を抜けるまで持ち、抜けたら戻す。
     let _rt = common::rt_thread::promote("audio worker");
     common::cpu_topology::spare_one_cpu();
@@ -640,6 +640,6 @@ fn run_worker(shared: &DispatchShared, shutdown: &AtomicBool, runner: usize) {
     }
 }
 
-/// 止まった runner (生き残り) を、worker の thread を外から止めて作る検査 (止め方は OS ごと — `tests::suspend`)。
+/// 止まった runner (生き残り) を、worker の thread を外から止めて作る検査 (止め方は `tests::suspend`)。
 #[cfg(test)]
 mod tests;

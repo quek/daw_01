@@ -115,7 +115,7 @@ pub struct StretchEngine {
 }
 
 // SAFETY: `raw` は本 struct が排他所有する C++ オブジェクトへのポインタ。
-// エンジンはスレッドローカル状態も COM apartment 親和性も持たない (中身は
+// エンジンはスレッドローカル状態を持たない (中身は
 // std::vector と float 演算のみ) ので、所有権ごと別スレッドへ移してよい。
 // `Sync` は付けない — 同時に 2 スレッドから触るのは未定義。
 unsafe impl Send for StretchEngine {}

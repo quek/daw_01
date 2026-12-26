@@ -40,7 +40,6 @@ pub(super) enum DropdownId {
     DriverKind,
     SystemOutput,
     SystemInput,
-    AsioDriver,
     OutputPair,
     InputFirst,
     InputLast,
@@ -49,11 +48,10 @@ pub(super) enum DropdownId {
 }
 
 impl DropdownId {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 8] = [
         Self::DriverKind,
         Self::SystemOutput,
         Self::SystemInput,
-        Self::AsioDriver,
         Self::OutputPair,
         Self::InputFirst,
         Self::InputLast,

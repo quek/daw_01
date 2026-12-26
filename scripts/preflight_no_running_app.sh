@@ -8,7 +8,7 @@
 # ----------
 # `make test-real-audio` は実物の audio device を開くので、使用中の DAW の再生に影響しうる。
 # `make run` の二重起動も止める (対話起動は single-instance gate が 2 つ目を既存の窓の前面化だけで
-# 終わらせるので、新しくビルドした方ではなく古い窓を見て確かめたつもりになる。起動中は build も ERROR 5 で落ちうる)。
+# 終わらせるので、新しくビルドした方ではなく古い窓を見て確かめたつもりになる)。
 #
 # これは Claude だけの問題ではない。**ユーザーが DAW を開いたまま手で `make test-real-audio` を
 # 打っても同じことが起きる**。だから知識を Makefile 側に置く。
@@ -17,8 +17,7 @@
 # ------------
 # `make test` 等は、起動中の DAW と並べて走る (音の出ない合成デバイス・低い優先度・隔離したデータ —
 # `daw_gui/src/background_run.rs`)。止めるのは、起動中の DAW が **この repo の target/debug の exe** のときだけ:
-# テストの前の build が子 exe を差し替え、DAW が子を起こし直したときに版が食い違う。exe の場所を読めない環境
-# (/proc の無い OS) では従来どおり止める。
+# テストの前の build が子 exe を差し替え、DAW が子を起こし直したときに版が食い違う。exe の場所を読めないときは止める。
 #
 # 迂回
 # ----
@@ -28,9 +27,8 @@
 #
 # 判定できないとき
 # ----------------
-# tasklist も pgrep も ps も無ければ **警告して通す**。「検査できなかった」ことを
-# 見えるようにするのが目的で、緑に見せかけないこと自体が要件
-# (memory: reference_msys_make_traps の reference_make_argv_backslash_loss 節 / 偽グリーンを作らない)。
+# pgrep も ps も無ければ **警告して通す**。「検査できなかった」ことを
+# 見えるようにするのが目的で、緑に見せかけないこと自体が要件。
 set -u
 
 same_build=0
@@ -55,15 +53,7 @@ how=""
 # 「空の出力」を「起動していない」と読むのが偽陰性の作り方なので、
 # 行数が明らかに足りなければ「判定できなかった」に倒す (黙って通さない)。
 listing=""
-if command -v tasklist >/dev/null 2>&1; then
-    how="tasklist"
-    # **引数を渡さない**。`//FI "IMAGENAME eq ..."` は MSYS のパス変換に晒されるうえ、
-    # make 経由だとクロスランタイム起動で引数が壊れる (memory reference_msys_make_traps の
-    # reference_make_argv_backslash_loss 節)。
-    # 素の tasklist は 1 行目からイメージ名で始まるので、行頭一致で足りる。
-    listing="$(tasklist 2>/dev/null)"
-    pattern="^$APP([.]exe)?[[:space:]]"
-elif command -v pgrep >/dev/null 2>&1; then
+if command -v pgrep >/dev/null 2>&1; then
     how="pgrep"
     # `-l` は「PID 実行ファイル名」だけを出す。引数まで見る `-a` にすると、引数に名前があるだけのプロセス
     # (`cargo test -p daw_gui` / エディタ / 検査を呼んだ shell 自身) を起動中と誤判定する。
@@ -73,16 +63,16 @@ elif command -v ps >/dev/null 2>&1; then
     how="ps"
     # comm= はコマンド名だけを出すので、grep 自身のコマンドラインに引っかからない。
     listing="$(ps -e -o comm= 2>/dev/null)"
-    pattern="(^|/)$APP([.]exe)?$"
+    pattern="(^|/)$APP$"
 else
-    printf 'preflight: [警告] プロセス一覧を取る手段がありません (tasklist / pgrep / ps のいずれも無し)。\n' >&2
+    printf 'preflight: [警告] プロセス一覧を取る手段がありません (pgrep / ps のどちらも無し)。\n' >&2
     printf '  %s が起動しているかを確認できないまま %s を続行します。\n' "$APP" "$caller" >&2
     printf '  実機を触っている最中なら、いったん閉じてから実行してください。\n' >&2
     exit 0
 fi
 
 # プローブの妥当性検査。どんなマシンでもプロセスは数十個あるので、数行しか返って
-# こないなら一覧の取得自体が失敗している (権限 / 別セッション / 出力エンコーディング)。
+# こないなら一覧の取得自体が失敗している (権限 / /proc の制限)。
 # その状態を「起動していない」と読むと、静かに素通りする検査ができあがる。
 if [ "$(printf '%s\n' "$listing" | wc -l)" -lt 5 ]; then
     printf 'preflight: [警告] プロセス一覧が取得できていません (%s の出力が %s 行)。\n' \
@@ -96,7 +86,7 @@ if printf '%s\n' "$listing" | grep -qiE "$pattern"; then
     running="$APP"
 fi
 
-if [ -n "$running" ] && [ "$same_build" = 1 ] && [ -d /proc/self ] && command -v pgrep >/dev/null 2>&1; then
+if [ -n "$running" ] && [ "$same_build" = 1 ] && command -v pgrep >/dev/null 2>&1; then
     debug_dir="$(cd "$(dirname "$0")/.." && pwd -P)/target/debug/"
     running=""
     for pid in $(pgrep -x "$APP"); do

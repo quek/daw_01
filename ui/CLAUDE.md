@@ -123,20 +123,18 @@ example を実機検証する前に必ず `cargo run --bin <name>` または `ca
 ## 既知の罠 (winit / wgpu / glyphon / taffy)
 
 実ビルド/動作で踏んだ落とし穴。新規実装で再発させない。**低頻度のもの (line pipeline の
-sub-pixel quad / TSF / wgpu 29.x の offscreen・uniform / text_input のタイポグラフィ) は
+sub-pixel quad / wgpu 29.x の offscreen・uniform / text_input のタイポグラフィ) は
 [docs/known_traps.md](docs/known_traps.md) にある。**
 
 ### winit 0.31 (beta.5 に完全一致で固定。0.30 からの移行で踏んだもの)
 - **rename**: `Resized` → `SurfaceResized` / `inner_size` → `surface_size` / `CursorMoved|Entered|Left` → `PointerMoved|Entered|Left` / `MouseInput` → `PointerButton` (`button` は `ButtonSource`。mouse 以外は `map_button_source` が `None` にする) / `super_key()` → `meta_key()`。`WindowEvent` / `Ime` / `MouseScrollDelta` は non_exhaustive で、`_` の arm が要る。**`PointerEntered` の後に `PointerMoved` は来ない**ので、Entered の位置を Moved として流す。primary でない pointer (複数の指) は無視する。
 - **窓は `Arc<dyn Window>`、event loop は `&dyn ActiveEventLoop`**。`Arc<dyn Window>` は `Window` を実装しないので、`&dyn Window` を取る関数には `.as_ref()` で渡す。`Window` に `exiting` は無い: 終了時の保存は `drive_shutdown` の `exit()` 直前と、`run_app` が `Err` で戻った後 (`Runner::save_state_on_exit`、1 度きり)。`run_app` は handler を `Box` で取るので、`Runner` は `Rc<RefCell>` で共有する (`runner/wake.rs` の `RunnerHandle`)。
-- **user event は無い**: background → UI は `AppEventSender` (mpsc + `wake_up`)。`proxy_wake_up` と `about_to_wait` の両方で drain する (Windows の wake は落ちうる。winit #3687)。
+- **user event は無い**: background → UI は `AppEventSender` (mpsc + `wake_up`)。`proxy_wake_up` と `about_to_wait` の両方で drain する (wake はまとめられうるので、event の数だけ届くとは限らない)。
 - **D&D は非同期**: `DragEntered` で `set_valid_dnd_actions` (宣言しないと OS には拒否に見える)、`DragDropped` で `fetch_data_transfer(UriList)`、中身は `DataTransferReceived` で届く。`FileDragTracker` が中立の `AppEvent::FileDrag{Entered,Moved,Dropped,Left}` にする (位置つき。drag 中は OS が pointer を握るので `PointerMoved` は来ない)。**自分が出した OS ドラッグが自窓へ戻ってきた分は `is_own_dragged_file_event` が捨てる**。
-- **Linux は Wayland 専用** (daw_gui 本体の X11 経路は撤去済み。env での切り替えは無い)。窓を作らない `--script` は compositor に繋がない (`display_backend::mark_headless`)。winit-x11 0.31 は libXfixes / libXext を dlopen するので、NixOS では flake の `runtimeLibs` に要る (無いと `LibraryOpenError` で event loop が作れない)。
-- **IME**: `set_ime_allowed` / `set_ime_cursor_area` は deprecated。`request_ime_update` (`ImeRequest::Enable` / `Update` / `Disable`) を使う。
-- **Windows**: `with_owner_window` は `WindowAttributes::with_platform_attributes(Box::new(WindowAttributesWindows::default().with_owner_window(hwnd)))`。
+- **Wayland 専用** (env での切り替えは無い)。窓を作らない `--script` は compositor に繋がない (`display_backend::mark_headless`)。winit-x11 0.31 は libXfixes / libXext を dlopen するので、NixOS では flake の `runtimeLibs` に要る (無いと `LibraryOpenError` で event loop が作れない)。
+- **IME**: `set_ime_allowed` / `set_ime_cursor_area` は deprecated。`request_ime_update` (`ImeRequest::Enable` / `Update` / `Disable`) を使う。winit の既定は IME 無効なので、focus 中に app が `ime_request()` を見て有効にする (`WindowBackend::set_ime_allowed(true)`)。
 
 ### winit 0.30 から変わらないもの
-- **Alt-Tab 復帰直後のクリック** で OS が `WM_MOUSEMOVE` を送らず、winit の `cur_pos` が更新されないまま `MouseInput` が来る。`crates/platform/src/winit_backend.rs` で OS にカーソル位置を問い合わせて synthetic な `PointerMoved` を先に流す対処を入れてある (daw_gui は自前の `Runner` で winit のイベントを受けるので、同じ対処は `daw_gui/src/view/runner.rs` の `Runner::sync_pointer_from_os`)。Alt-Tab 後の最初のクリックの hit-test で空振りする症状を見たら、まずこの workaround を疑う。
 - **修飾キー**: `WindowEvent::ModifiersChanged(Modifiers)` は `mods.state()` で `ModifiersState` を取り、`control_key()` / `shift_key()` / `alt_key()` / `super_key()` の **新スタイル名** を使う。0.29 以前の `ctrl()` 等は使えない。
 - **Modifiers** は MouseInput より先に届く前提で `InputAccumulator` 単独で track してよい。`MouseInput` に modifier を載せるパスは作らない (二重管理を避ける)。
 - **drag 系 widget での Alt 真値**: 上の「Modifiers が先に届く」 性質の裏返しとして、 ユーザが Alt + マウスを **同時に** 離した release frame では `pointer.modifiers.alt` が **既に false** になっていることがある (ModifiersChanged が MouseInput(Released) より先に dispatch されるため)。 drag 中は Alt が押されていたのに release で「カクッ」と grid に飛ぶ symptom の正体。 **対処**: drag session 構造体側で `last_alt: bool` を持ち、 continuation frame (`!primary_just_released`) で毎フレーム update、 release frame では update を skip して直前値を保持する。 **drag overlay (描画 preview) と release commit (Edit 発行) の両方が `nd.last_alt` を読む**。 `pointer.modifiers.alt` を直接見ると overlay と commit が異なる alt 値で snap 計算を走らせて乖離する。 sticky alt (一度でも true なら以後ずっと true) で代用しない — Alt を一瞬触っただけで以後ずっと raw になる。

@@ -26,7 +26,7 @@ taffy = "0.10.1"
 cosmic-text = "0.18.2"
 # text_input のカーソルを「見た目の 1 文字」(結合文字 / 絵文字の連結) 単位で動かす。cosmic-text が使うものと同じ版。
 unicode-segmentation = "1.13"
-# Linux は wlr-data-control で Wayland の clipboard を直接読み書きする (arboard は WAYLAND_DISPLAY があれば Wayland、無ければ X11)。
+# wlr-data-control で Wayland の clipboard を直接読み書きする (arboard は WAYLAND_DISPLAY があれば Wayland、無ければ X11)。
 # 同期の trait のまま使える。data-control の無い compositor (mutter) では X11 へ落ちる。
 arboard = { version = "3", optional = true, features = ["wayland-data-control"] }
 

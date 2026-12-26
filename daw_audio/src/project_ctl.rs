@@ -376,7 +376,7 @@ impl BundlePublisher {
 
 /// schedule compile に使う buffer frames (= leaf 宛 sidechain tap の 1-buffer
 /// staging 補償量)。 CPAL callback が実測値を `last_buffer_frames` に publish
-/// する。 未計測 (stream 稼働前の初回 publish のみ) は WASAPI 共有モード既定の
+/// する。 未計測 (stream 稼働前の初回 publish のみ) は
 /// 10ms 周期を仮定し、 最初の callback 後に recv loop の drift check が実測値で
 /// 再 compile する。
 pub fn resolve_buffer_frames(engine_shared: &EngineShared, sample_rate: u32) -> u32 {

@@ -271,9 +271,8 @@ fn track_payload(app: &AppData, ids: &[u32]) -> Option<ProjectTransferPayload> {
 // 別プロセスの窓 (daw_plugin_host のプラグインのエディタ窓 / ファイラなど) へ素材ファイルそのものを渡す。
 // いつ始めるかは [`crate::os_file_drag::should_start_drag`]。
 //
-// - Windows: 窓の外へ出たとき。移動の session はここで捨てる。
-// - Wayland: 動かし始め。**session は残す** — 自分の窓の上では今までどおりクリップの移動で、runner が OS の
-//   ドラッグの位置と結末を pointer の入力に写す (`view/runner/os_file_drag.rs`)。
+// 始めるのは動かし始めで、**session は残す** — 自分の窓の上では今までどおりクリップの移動で、runner が OS の
+// ドラッグの位置と結末を pointer の入力に写す (`view/runner/os_file_drag.rs`)。
 //
 // どちらの session も press の時点で張られるので、クリックのぶれ (各 session の短クリック判定と
 // 同じ閾値) の内側では切り替えない — エディタ窓の縁のそばを押しただけで素材が渡らないように。
@@ -312,13 +311,6 @@ pub(super) fn promote_to_os_file_drag(app: &AppData, ui: &mut Ui<'_, AppData>, f
     // 素材ファイルを持たないクリップ (MIDI / 映像 ...) だけなら窓の中のドラッグを続ける。
     if app.clips_audio_source_ids(&keys).is_empty() {
         return;
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let st: &mut ArrangementState = ui.widget_state(f.wid);
-        st.clip_drag = None;
-        st.launcher.cell_drag = None;
-        st.tab_hover = None;
     }
     tracing::info!(clips = keys.len(), "arrangement / launcher clip drag promoted to OS file drag");
     ui.push_edit(Edit::mutate(move |app: &mut AppData| app.request_os_file_drag(&keys)));

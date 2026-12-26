@@ -1,4 +1,4 @@
-//! LV2 プラグインのホスト (Linux のみ — Windows のビルドは LV2 を読まない)。
+//! LV2 プラグインのホスト。
 //!
 //! RDF (TTL) の読み込み・DSO の読み込み・状態の直列化は lilv に任せ (jalv / Ardour / Carla と同じ)、ホストの
 //! feature (URID map / options / log …) と `run` の周りは自分で持つ。

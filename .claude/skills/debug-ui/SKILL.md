@@ -65,7 +65,7 @@ GUI のイベント (クリック / ドラッグ / キー / focus / IME) が動�
 ```bash
 cargo run --bin mixer                   # 例: mixer で再現させる
 # または
-cargo build -p daw-ui-example-mixer && ./target/debug/mixer.exe
+cargo build -p daw-ui-example-mixer && ./target/debug/mixer
 ```
 
 `cargo clippy` / `cargo check` / `cargo test` だけでは **exe が更新されない**。
@@ -87,7 +87,7 @@ grep -E "\[edit\]|\[fader\]|\[winit\]|\[input\]" output.log
 |---|---|---|
 | `[winit] PointerButton` すら出ない | OS が winit にイベントを届けていない / focus が他ウィンドウ | OS 側を疑う、別アプリで確認 |
 | `[winit] PointerButton` は出るが `[input] PointerInput` が出ない | `InputAccumulator::ingest` の match 漏れ / `MouseButton::Left` 以外で来ている | match の他ボタン (Middle/Right/Other) を追加、`primary` 限定の判定を見直す |
-| `[input]` は出るが widget の press 判定 trace が出ない | widget が hit-test に失敗 (`pointer.pos = None` / rect.contains が false) | **Alt-Tab 復帰直後の罠**: `cur_pos = None` のまま PointerButton が来るケース。winit_backend の `query_cursor_pos_in_window` が動いているか確認 (ui/CLAUDE.md「既知の罠」参照) |
+| `[input]` は出るが widget の press 判定 trace が出ない | widget が hit-test に失敗 (`pointer.pos = None` / rect.contains が false) | `cur_pos` が None なら `PointerMoved` がまだ来ていない (窓に入った直後)。rect がずれているなら layout を疑う |
 | widget は press 判定通るが Edit が出ない | `(displayed_value - value).abs() > f32::EPSILON` を満たしていない / on_change closure が呼ばれていない | drag 中の値計算が止まっていないか、`drag_anchor` が None になっていないか |
 | Edit は出るが画面が更新されない | 自動 `request_redraw` が効かない構築 (`UiHost::no_redraw()` / `set_redraw_suppressed(true)` の間) / `frame_to_edits` を使っていて caller が apply か `request_redraw` を落としている | `UiHost::frame` は Edit / focus 変化があれば自動で `request_redraw` する。`UiHost::with_window` で構築しているか、抑止していないかを確認 (ui/CLAUDE.md「immediate-mode + Edit queue」参照) |
 | Ctrl+drag が効かない | `pointer.modifiers.ctrl` が false / `WindowEvent::ModifiersChanged` が拾えていない | winit_backend の ModifiersChanged 分岐を確認、winit 0.30 の `mods.state().control_key()` を使っているか |
@@ -110,7 +110,6 @@ eprintln!("[fader] press pos={:?}", pointer.pos);
 
 ui/CLAUDE.md「既知の罠」と一部重複するが、デバッグ視点で再掲:
 
-- **Alt-Tab 復帰直後のクリックで hit-test が空振り**: `cur_pos = None` のまま PointerButton が来る Windows の挙動。`winit_backend.rs` の `query_cursor_pos_in_window` workaround が動いているか先に確認。これを疑う前に他の原因を追うと時間を溶かす。
 - **convenience method の widget は cursor + next_y で full-width 配置**: `Ui::button` 等は `cursor.w - pad*2` で横幅 100% を取る。右側に別領域 (例: mixer のチャンネルストリップ) を置くと視覚的に重なる。`button_at` で rect 限定するか、ストリップの y を下にずらす。
 - **click は press の所有者で決まる**: button / checkbox 等は `ui.primary_click(wid, inside)` を毎フレーム呼び、press も release も自分の上だったときだけ `clicked` になる。同じ press を後に描いた widget が `primary_click` / `claim_press` で名乗ると所有者が上書きされ、先の widget の click は成立しない。`rect 内 && primary_just_released` を直接読む判定は、別 widget で始めたドラッグの終わりまで click に化ける (ui/CLAUDE.md の `Ui::primary_click` の節)。
 - **focus の即時反映**: `set_focus` 呼び出しは `pending_focus` 経由で同フレーム内に `is_focused()` に反映される。前フレームの focused widget を見るには `UiHost::focused_widget()` 経由。

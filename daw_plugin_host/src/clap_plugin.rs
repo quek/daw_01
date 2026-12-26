@@ -392,9 +392,9 @@ impl AudioProcessorHalf for ClapAudioHalf {
 /// Loaded CLAP plugin instance (main half). Holds every resource alive
 /// until dropped. Drop sequence:
 ///   1. `impl Drop` body — explicit `gui.destroy` → `plugin.destroy`
-///      (このインスタンスだけの DLL 呼び出し)。
+///      (このインスタンスだけの DSO 呼び出し)。
 ///   2. fields in declaration order; `_module` is declared LAST so
-///      `entry.deinit` + `FreeLibrary` は **最後のインスタンスが消えた時だけ**
+///      `entry.deinit` + `dlclose` は **最後のインスタンスが消えた時だけ**
 ///      走る ([`ClapModule`] が所有)。
 pub struct ClapPlugin {
     /// DSO の静的 entry (`_module` が生きている間だけ有効)。ARA factory の問い合わせに使う。
@@ -402,7 +402,7 @@ pub struct ClapPlugin {
     entry: *const clap_plugin_entry,
     plugin: *const clap_plugin,
     /// CLAP host 実装。`host_data` としてプラグインが握る生ポインタの寿命を持つ。
-    /// r.md #65 以降は `host.callbacks.editor_hwnd` (エディタ窓の公開先) も参照する。
+    /// r.md #65 以降は `host.callbacks.editor_window_id` (エディタ窓の公開先) も参照する。
     host: Box<Host>,
     /// Stable `clap_plugin_descriptor.id` of the loaded descriptor.
     id: String,
@@ -426,7 +426,7 @@ pub struct ClapPlugin {
     aux_input_port_count: usize,
     gui_ext: Option<*const clap_plugin_gui>,
     gui_created: bool,
-    /// r.md #65: `plugin` / `gui_ext` の生ポインタをエディタ窓の WNDPROC へ
+    /// r.md #65: `plugin` / `gui_ext` の生ポインタをエディタ窓の event の処理へ
     /// 貸してよいか。`gui_create_embedded` で立て、**`gui_destroy` の先頭**で落とす。
     /// [`ClapSizer`] はこれを見て destroy 済みの GUI を二度と触らない。
     gui_alive: Arc<AtomicBool>,
@@ -436,7 +436,7 @@ pub struct ClapPlugin {
     /// Audio half (shared with the worker registry via `audio_half()`).
     audio: Arc<AudioHalf>,
     /// 共有モジュール (`entry.init` + factory)。**最後に宣言** して最後に drop する —
-    /// 最後のインスタンスが消えた時点で `entry.deinit` + `FreeLibrary` が走る。
+    /// 最後のインスタンスが消えた時点で `entry.deinit` + `dlclose` が走る。
     _module: Arc<ClapModule>,
 }
 
@@ -449,7 +449,7 @@ impl ClapPlugin {
     /// otherwise the first one for which `matches(features)` returns true.
     /// Returns `Ok(None)` if no descriptor matches.
     /// `module` は [`ModuleCache`](crate::module_cache::ModuleCache) が持つ **パス単位で
-    /// 共有された** モジュール。`LoadLibrary` / `entry.init` / `get_factory` はそこで 1 回
+    /// 共有された** モジュール。`dlopen` / `entry.init` / `get_factory` はそこで 1 回
     /// だけ済んでいるので、ここは factory からインスタンスを作るところから始まる。
     pub fn load_matching<F>(
         module: Arc<ClapModule>,
@@ -978,7 +978,7 @@ impl LoadedPlugin for ClapPlugin {
     // --- GUI extension wrappers -------------------------------------------
 
     /// Returns true when the plugin advertises the `clap.gui` extension and
-    /// supports embedded (non-floating) Win32 windows.
+    /// supports embedded (non-floating) X11 windows.
     fn gui_is_embed_supported(&self) -> bool {
         let Some(gui) = self.gui_ref() else {
             return false;
@@ -987,7 +987,7 @@ impl LoadedPlugin for ClapPlugin {
         unsafe { f(self.plugin, crate::clap_host::WINDOW_API.as_ptr(), false) }
     }
 
-    /// Create the plugin's embedded (Win32) GUI resources. Idempotent.
+    /// Create the plugin's embedded GUI resources. Idempotent.
     fn gui_create_embedded(&mut self) -> Result<()> {
         if self.gui_created {
             return Ok(());
@@ -999,7 +999,7 @@ impl LoadedPlugin for ClapPlugin {
             "gui.create returned false"
         );
         self.gui_created = true;
-        // r.md #65: ここから `gui_destroy` までの間だけ、WNDPROC は plugin /
+        // r.md #65: ここから `gui_destroy` までの間だけ、エディタ窓は plugin /
         // gui 拡張の生ポインタを借りてよい。
         self.gui_alive.store(true, Ordering::Release);
         Ok(())
@@ -1042,15 +1042,15 @@ impl LoadedPlugin for ClapPlugin {
         }))
     }
 
-    /// Embed into the given host window (Windows: HWND / Linux: X11 Window id — `u64` で受ける)。
-    fn gui_set_parent_hwnd(&mut self, hwnd: u64) -> Result<()> {
+    /// Embed into the given host window (X11 Window id)。
+    fn gui_set_parent(&mut self, parent: u64) -> Result<()> {
         let gui = self.gui_ref().context("plugin has no gui extension")?;
         let f = gui.set_parent.context("gui.set_parent is null")?;
         // `set_parent` の内側から `request_resize` を投げるプラグインがあるので、
         // 窓は呼ぶ前に公開しておく (VST3 `attached` と同じ理由)。
-        self.host.callbacks.editor_hwnd.store(hwnd, Ordering::Release);
+        self.host.callbacks.editor_window_id.store(parent, Ordering::Release);
         self.host.callbacks.editor_session.open();
-        let window = crate::clap_host::host_window(hwnd);
+        let window = crate::clap_host::host_window(parent);
         anyhow::ensure!(
             unsafe { f(self.plugin, &window) },
             "gui.set_parent returned false"
@@ -1082,7 +1082,7 @@ impl LoadedPlugin for ClapPlugin {
     fn gui_destroy(&mut self) {
         // **先頭で** alive を落とす (r.md #65)。以後 `ClapSizer` は FFI を呼ばない。
         self.gui_alive.store(false, Ordering::Release);
-        self.host.callbacks.editor_hwnd.store(0, Ordering::Release);
+        self.host.callbacks.editor_window_id.store(0, Ordering::Release);
         if self.gui_created
             && let Some(gui) = self.gui_ref()
             && let Some(f) = gui.destroy
@@ -1756,8 +1756,8 @@ fn log_note_ports(plugin: *const clap_plugin, get_ext: GetExtFn) {
 /// CLAP プラグインを一時 instantiate して note-ports / audio-ports
 /// extension から port 構成を読む (`--probe-clap` one-shot モード)。
 pub fn probe_ports(path: &Path, target_id: &str) -> Result<common::port_config::PluginProbe> {
-    // 使い捨てプロセスなので cache はここだけの寿命。DSO の読み方 (`LoadLibrary` →
-    // `entry.init` → `get_factory`、畳むときは `deinit` → `FreeLibrary`) の SSoT を
+    // 使い捨てプロセスなので cache はここだけの寿命。DSO の読み方 (`dlopen` →
+    // `entry.init` → `get_factory`、畳むときは `deinit` → `dlclose`) の SSoT を
     // `ModuleCache` に寄せる — probe が成功しても失敗しても `module` の drop が対を閉じる。
     let mut modules = ModuleCache::default();
     let module = modules.clap(path)?;

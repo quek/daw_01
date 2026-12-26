@@ -209,19 +209,14 @@ pub struct UiEphemeral {
     /// action を実行しないように)。
     pub guard_after_save: Option<DirtyGuardAction>,
 
-    /// Windows: main window の `HWND` (`with_owner_window` と同じ isize 表現)。
-    /// runner が window 生成直後にセットする。 native file save dialog を
-    /// background thread で **owner-modal** に開くための parent handle に使う
-    /// (`action_open_export_mp4_dialog`)。 None = まだ window 未生成 / 非対応。
-    pub main_window: Option<crate::os_window::OsWindow>,
-    /// Wayland の本体窓の xdg-foreign v2 の handle (runner が export して書く)。エディタの親にする (§7.1)。
+    /// 本体窓の xdg-foreign v2 の handle (runner が export して書く)。エディタの親にする (§7.1)。
     pub main_window_foreign_handle: Option<String>,
     /// 本体の中に出しているプラグインエディタの絵 (runner が UI を組む前に書く)。
     pub editor_panels: std::collections::HashMap<common::protocol::DeviceAddr, super::editor_panel::EditorPanel>,
     pub editor_input: super::editor_panel::EditorInput,
     /// r.md #141: アレンジのクリップを窓の外へ運んだときに OS のファイルドラッグで渡す素材ファイル。
     /// `AppData::request_os_file_drag` が積み、runner がフレームの後に取り出して
-    /// [`crate::os_file_drag::run`] する (空 = 予約なし)。
+    /// OS のドラッグを始める (空 = 予約なし)。
     pub pending_os_file_drag: Vec<PathBuf>,
     /// video export の保存先選択 dialog (background thread) が開いている間 true。
     /// 二重起動防止。 `FileDialogResult { kind: ExportMp4 }` 受信でクリアする。

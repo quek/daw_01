@@ -10,8 +10,8 @@ publish.workspace = true
 # workspace.lints は継承しない (理由は root Cargo.toml)。空の表はその明示。
 [lints]
 
-# Linux でだけ中身を持つ。DAW の型は知らない (`editor_shell` が common に依存しない規則のため、口だけを分けている)。
-[target.'cfg(target_os = "linux")'.dependencies]
+# DAW の型は知らない (`editor_shell` が common に依存しない規則のため、口だけを分けている)。
+[dependencies]
 bincode.workspace = true
 libc.workspace = true
 

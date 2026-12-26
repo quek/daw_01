@@ -95,11 +95,8 @@ pub struct PluginInstance {
     /// r.md #36: このプラグインのエディタ窓では **キーを一切横取りしない**
     /// (= REAPER の 「Send all keyboard input to plug-in」)。
     ///
-    /// 既定 `false` = 自動判定に任せる。 通常はプラグイン側が 「消化しなかった」
-    /// と表明したキーだけをホストが取るので Space での再生 / 停止とプラグインの
-    /// 文字入力が両立する。 ただし Dear ImGui / GLFW / 自前 OpenGL 系のエディタは
-    /// 消化の有無を外に一切出さないため、 そういうプラグインではここを `true` にして
-    /// 手動で全キーを譲る。
+    /// 既定 `false` = 転送対象のキー (Space での再生 / 停止など) はプラグインより先にホストが取る。
+    /// プラグインのテキスト欄に Space を打つときなどは、ここを `true` にして全キーを譲る。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub send_all_keys_to_plugin: bool,
     /// r.md #105: この device を **信号経路から外す** (Live の device off / Bitwig の

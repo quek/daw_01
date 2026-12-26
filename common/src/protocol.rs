@@ -21,7 +21,7 @@
 //!   `AllPluginStates`) が個別に運ぶ。
 //! - **ビルド世代を handshake で検証する**: 子は Hello に
 //!   [`PROTOCOL_FINGERPRINT`] を載せ、親は不一致なら明示 fail する
-//!   (「protocol 変更後に古い exe が decode 失敗 → 無音 → 同じ exe を respawn」
+//!   (「protocol 変更後に古い実行ファイルが decode 失敗 → 無音 → 同じ物を respawn」
 //!   という診断困難な事故の構造的対策)。fingerprint は wire を渡る source
 //!   file 群の content hash (common/build.rs) なので、protocol 未変更の
 //!   再ビルドでは変わらない。
@@ -32,15 +32,12 @@ use crate::plugin_format::PluginFormat;
 
 /// r.md #36: プラグインエディタ窓 ↔ daw_gui 間で運ぶキーの組み合わせ。
 ///
-/// **Win32 の仮想キーコード (`VK_*`) + 修飾フラグ** という OS 中立でない表現をあえて
-/// 選んでいる。plugin-host が見るのは Win32 メッセージそのものであり、ここを抽象化すると
-/// plugin-host 側に「キー名 → VK」 の対応表 (= 意味論の複製) が生えるため。
-/// 対応表は daw_gui の `SHORTCUTS` 側 1 箇所に閉じ込め、 plugin-host は数値比較だけを行う。
-/// Linux の plugin-host は VK を X の keysym へ引き直すだけで、キーの意味は持たない
-/// (`daw_plugin_host/src/editor_keys_linux.rs`)。
+/// **仮想キーコード (`VK_*` の番号) + 修飾フラグ** で運ぶ。キー名と操作の対応表は daw_gui の `SHORTCUTS` 側
+/// 1 箇所に閉じ込め、plugin-host は番号を X の keysym へ引き直して比べるだけで、キーの意味は持たない
+/// (`daw_plugin_host::editor_keys`)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Encode, Decode)]
 pub struct KeyChord {
-    /// Win32 virtual-key code (`VK_SPACE` = 0x20 等)。
+    /// 仮想キーコード (`VK_SPACE` = 0x20 等)。
     pub vk: u16,
     pub ctrl: bool,
     pub shift: bool,
@@ -706,9 +703,6 @@ pub enum AudioCommand {
     OpenDevice { config: crate::audio_device::AudioDeviceConfig, real_devices: bool },
     /// r.md #156: この PC のオーディオデバイスを列挙する。返事は [`AudioEvent::AudioDevices`]。
     ListAudioDevices,
-    /// r.md #156: 開いているデバイスのコントロールパネル (ASIO ドライバーの設定画面) を開く。無ければ何もしない。
-    /// 画面は daw_audio のプロセスの窓として出る。
-    OpenDeviceControlPanel,
     /// 鍵盤レーン click のピッチプレビュー単発 note-on。 `track_id` は
     /// stable `Track::id`。 transport 状態に関係なく発音する。
     PreviewNoteOn {
@@ -837,8 +831,8 @@ pub enum AudioCommand {
     /// (r.md #61) **プロセスを正常終了しろ**。daw_gui の終了シーケンス
     /// (`daw_gui::shutdown`) だけが送る。
     ///
-    /// 受け側は receive loop を抜け、CPAL stream を明示的に pause + drop
-    /// (= WASAPI デバイスの解放) してから `main` を return する。
+    /// 受け側は receive loop を抜け、CPAL stream を明示的に止めて drop
+    /// (= デバイスの解放) してから `main` を return する。
     /// 「終わった」の真実源は **プロセスの exit そのもの**で、返信 event は
     /// 用意しない — 「返事を書けた」と「デバイスを解放し終えた」は別の事実で、
     /// 親が欲しいのは後者だけだから (親は `Child::try_wait` で観測する)。
@@ -929,7 +923,6 @@ impl AudioCommand {
             | SetRenderAhead(_)
             | OpenDevice { .. }
             | ListAudioDevices
-            | OpenDeviceControlPanel
             | OpenWorkerPool(_)
             | CloseWorkerPool
             | SamplerPreview { .. }
@@ -1078,36 +1071,6 @@ impl AudioEvent {
 // gui → daw_plugin_host
 // =====================================================================
 
-/// ホストアプリの窓を指す **platform 固有ハンドル**を、platform 非依存に運ぶ値。
-///
-/// Windows は `HWND`、macOS は `NSWindow*`、X11 は `Window` (XID) が入る想定。
-/// **wire はこれを「不透明な機械語ワード 1 つ」としてしか扱わない** — どう解釈するかは
-/// 受け手の platform コードだけが知っている。だから型名にも doc にも platform 固有の
-/// 型名を持ち込まない (`HWND` 専用の型にすると macOS 対応で作り直しになる)。
-///
-/// r.md #65: エディタコンテナ窓の **owner** を「窓の作成時に」決めるために渡す。
-/// 「HWND は IPC を渡らない」という旧不変条件は 2026-08-22 に撤回された
-/// (撤回理由は `docs/plan_plugin_editor_topwindow.md`「注意 (FFI / window)」の 2026-08-22
-///  撤回の項。要約すると、旧不変条件は
-///  「daw_gui を owner にしてはいけない」から導出されていたが、その禁止自体が
-///  JUCE のソース読み違いに基づく誤りだった)。
-///
-/// **0 は「窓が無い」を表す**ので、生値からは [`Self::from_raw`] で `Option` に落とす。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Encode, Decode)]
-pub struct PlatformWindowHandle(u64);
-
-impl PlatformWindowHandle {
-    /// platform の生ハンドルから。**0 (= 窓が無い) は `None`** になる。
-    pub fn from_raw(raw: u64) -> Option<Self> {
-        (raw != 0).then_some(Self(raw))
-    }
-
-    /// platform コードが自分の型へ戻すための生値。
-    pub fn raw(self) -> u64 {
-        self.0
-    }
-}
-
 /// プラグインエディタの出し先 (docs/plan_daw_screen_mv.md §5.5)。両方 `false` なら、GUI を生かしたまま隠す。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
 pub struct EditorRoute {
@@ -1243,21 +1206,12 @@ pub enum PluginCommand {
     /// 前回セッションのサイズが分かっているときだけ `set_size`」と同じ規約。VST3 は
     /// `canResize` が false でも枠を出すので、`checkSizeConstraint` で丸めてから復元する
     /// (2026-08-22 の 694e4d2a)。
-    ///
-    /// r.md #65: `owner_main_window` は **daw_gui の本体窓** (preview 窓ではない)。
-    /// plugin_host はこれをエディタコンテナ窓の **owner** にする (REAPER の FX 窓と
-    /// 同じ構成)。これで
-    /// *"An owned window is always above its owner in the z-order"* が効き、
-    /// エディタ窓が本体窓の後ろに回らなくなる。`None` = 本体窓がまだ無い / 既に閉じた
-    /// (その場合 plugin_host は owner 無しで作り、`WS_EX_TOOLWINDOW` も付けない)。
     OpenSlotGuiEmbedded {
         device: DeviceAddr,
         title: String,
         geometry: Option<crate::model::EditorWindowGeometry>,
-        owner_main_window: Option<PlatformWindowHandle>,
         /// Wayland の入れ子のエディタ (`--editor-shell nested`) の親にする本体窓の xdg-foreign v2 の handle
-        /// (docs/plan_wayland_native.md §7.1)。Windows / X11 では `None`。数値の窓 id を持たない Wayland の
-        /// 本体窓は `owner_main_window` が `None` になる (Wayland の handle を X の Window id として送らない)。
+        /// (docs/plan_wayland_native.md §7.1)。`None` = 本体窓がまだ無い。
         owner_foreign_handle: Option<String>,
         route: EditorRoute,
     },
@@ -1284,7 +1238,7 @@ pub enum PluginCommand {
     /// r.md #36: プラグインエディタ窓で押されたとき daw_gui へ転送してよいキーの一覧。
     ///
     /// **キー割り当ての意味論は daw_gui の `SHORTCUTS` テーブルだけが持つ**。
-    /// plugin-host は受け取った chord 列と Win32 の仮想キー / 修飾を突き合わせるだけで、
+    /// plugin-host は受け取った chord 列と押されたキー / 修飾を突き合わせるだけで、
     /// 「Space = 再生」 のような policy を一切知らない (= SSoT を割らない)。
     /// handshake 後に 1 度送り、 以後 SHORTCUTS が実行時に変わったら再送する。
     SetEditorForwardedKeys { chords: Vec<KeyChord> },
@@ -1350,7 +1304,7 @@ pub enum PluginCommand {
     /// このコマンドは *追加で何をするか* (pool 停止 + exit) だけを足す。
     ///
     /// 完了の真実源は **プロセスの exit そのもの**で、返信 event は用意しない
-    /// — 「返事を書けた」と「DLL を unload し終えた」は別の事実で、親が欲しい
+    /// — 「返事を書けた」と「plugin を unload し終えた」は別の事実で、親が欲しい
     /// 保証は後者だけだから (親は `Child::try_wait` で観測する)。
     ///
     /// 親が crash した場合の pipe EOF 経路も同じ teardown に合流する。
@@ -1370,26 +1324,19 @@ pub enum PluginEvent {
     },
     /// IPC pipe 切断の synthetic event (`AudioEvent::ChildDisconnected` 同様)。
     ChildDisconnected,
-    /// r.md #36: プラグインエディタ窓でキーが押され、 **プラグインがそれを消化しなかった**
-    /// ので daw_gui へ返す。 daw_gui は自分の `SHORTCUTS` で chord → shortcut 名を解決し、
+    /// r.md #36: プラグインエディタ窓でキーが転送対象のキーが押されたので
+    /// daw_gui へ返す。 daw_gui は自分の `SHORTCUTS` で chord → shortcut 名を解決し、
     /// メインウィンドウで押されたのと同じ経路 (`take_shortcut`) に合流させる。Ctrl+W だけは
     /// `device` のエディタを閉じる (`ForwardedKey::CloseEditor`)。
     ///
-    /// 「消化しなかった」 の判定根拠 (`daw_plugin_host::editor_keys` 参照):
-    /// - JUCE / iPlug2 は未消化キーを親 / ルート HWND (= 我々のエディタ窓) へ転送する規約を
-    ///   持つので、 **こちらの WNDPROC に届いた時点で未消化が確定**する。
-    /// - VSTGUI 等はフレーム窓が `WM_GETDLGCODE` に応答しない一方、 文字編集中は本物の
-    ///   Win32 EDIT を生成するので、 フォーカス窓への `WM_GETDLGCODE` 問い合わせで判別できる。
+    /// X11 のプラグインは「このキーは要らない」を返さないので、転送するキー ([`PluginCommand::SetEditorForwardedKeys`])
+    /// はプラグインより先に plugin-host が取る (`daw_plugin_host::editor_keys`)。
     EditorKey { device: DeviceAddr, chord: KeyChord },
     /// r.md #49: このプロセスが所有する窓 (= プラグインエディタ) がアクティブになった /
-    /// 非アクティブになった。`WM_ACTIVATEAPP` 由来。
+    /// 非アクティブになった。
     ///
-    /// エディタ窓は **daw_plugin_host が作る top-level** で、owner は daw_gui の本体窓
-    /// (r.md #65)。窓を daw_gui が作ることは設計上禁止されている (窓が daw_gui のプロセスに
-    /// 属すると、JUCE の cascade サブメニューが `isForegroundProcess()` = 前面窓のプロセス ID
-    /// 比較で即 dismiss される — `daw_plugin_host::editor_window` の冒頭コメント)。owner を
-    /// 付けても窓の所属プロセスは変わらないので、エディタを触っている間の前面窓は
-    /// daw_plugin_host の窓になる。よって「プラグイン GUI を触っている間もアプリはアクティブ」を
+    /// エディタ窓は **daw_plugin_host が作る top-level** (owner は daw_gui の本体窓、r.md #65) なので、エディタを
+    /// 触っている間の前面窓は daw_plugin_host の窓になる。よって「プラグイン GUI を触っている間もアプリはアクティブ」を
     /// daw_gui 内の情報だけで判定することは**原理的にできず**、このプロセスが自分で報告するしかない。
     HostWindowsActive(bool),
     /// プラグインのエディタ窓の上で主ボタンが押された (`true`) / 離された (`false`)。エディタは別プロセスの窓なので、
@@ -1444,9 +1391,8 @@ pub enum PluginEvent {
     /// `request` は要求の番号をそのまま返す。
     AllPluginStates { project: ProjectKey, request: u64, entries: Vec<SlotState> },
     /// r.md #65: エディタ窓のジオメトリ。open 直後 / **rect が変わったとき** /
-    /// close 直前に送る。rect の変化は `WM_MOVE` / `WM_SIZE` だけが拾う
-    /// (`EditorWindow::take_geometry_change` の不変条件。ドラッグ中は modal ループで
-    /// poll が回らないので、確定後に 1 回届く)。
+    /// close 直前に送る。ドラッグ中は変化が続くので、止まってから 1 回届く
+    /// (`EditorWindow::take_geometry_change`)。
     ///
     /// 窓を所有するのは plugin_host なので、位置 / サイズの一次情報はここにしか
     /// 無い。daw_gui はこれを `plugin_editor_windows` に貯め、保存時に
@@ -1837,8 +1783,6 @@ mod tests {
             device,
             title: "Plugin — Renoise Redux".to_string(),
             geometry: Some(geometry),
-            // r.md #65: owner は上位ビットが立った値も通る (64bit の HWND)。
-            owner_main_window: PlatformWindowHandle::from_raw(0x0000_7ff8_1234_5678),
             owner_foreign_handle: None,
             route: EditorRoute::WINDOW,
         };
@@ -1848,26 +1792,12 @@ mod tests {
             device,
             title: "Plugin — Test".to_string(),
             geometry: None,
-            owner_main_window: None,
             owner_foreign_handle: Some("wayland-handle".to_string()),
             route: EditorRoute::WINDOW,
         };
         assert_eq!(roundtrip(&fresh), fresh);
         let report = PluginEvent::SlotGuiGeometry { device, geometry };
         assert_eq!(roundtrip(&report), report);
-    }
-
-    /// r.md #65: **0 は「窓が無い」**。生値からの変換で `None` に落ちること。
-    /// これを取り違えると owner に `HWND(0)` を渡してしまい、owner 無しなのに
-    /// `WS_EX_TOOLWINDOW` だけ付く唯一の悪化パターンに落ちる。
-    #[test]
-    fn platform_window_handle_treats_zero_as_absent() {
-        assert_eq!(PlatformWindowHandle::from_raw(0), None);
-        assert_eq!(PlatformWindowHandle::from_raw(1).map(|h| h.raw()), Some(1));
-        assert_eq!(
-            PlatformWindowHandle::from_raw(u64::MAX).map(|h| h.raw()),
-            Some(u64::MAX)
-        );
     }
 
     #[test]

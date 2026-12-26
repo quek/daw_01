@@ -360,10 +360,8 @@ fn sibling_project_file(project_dir: &Path, project_file: &Path) -> Option<PathB
     })
 }
 
-/// ファイルを **ゴミ箱へ** 送る (削除しない)。 Windows は IFileOperation +
-/// FOF_ALLOWUNDO、 Linux は freedesktop Trash spec (`trash` crate)。 呼び出し
-/// スレッドで同期実行する — 1 回の shell 操作にまとまるので件数に対して速く、
-/// 結果をその場で status に出せる。
+/// ファイルを **ゴミ箱へ** 送る (削除しない)。 freedesktop Trash spec
+/// (`trash` crate)。 呼び出しスレッドで同期実行し、 結果をその場で status に出す。
 #[cfg(not(test))]
 pub fn trash_files(paths: &[PathBuf]) -> Result<(), trash::Error> {
     if paths.is_empty() {

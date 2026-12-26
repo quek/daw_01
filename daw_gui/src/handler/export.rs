@@ -539,13 +539,10 @@ impl AppData {
         true
     }
 
-    /// native file dialog を **別スレッド + owner-modal** で開く共通処理。 dialog を
-    /// GUI スレッドで同期に開くと、 dialog 自身のモーダルメッセージポンプが GUI
-    /// スレッド上で回り、 preview window 等の 2 枚目 top-level window の WM_PAINT
-    /// flood を捌き続けて dialog の入力 (保存ボタン → 上書き確認) が枯れ、 数分
-    /// フリーズする (preview window を開いた状態での再現条件)。 構築済み dialog
-    /// (`rfd::FileDialog` は `Send`) を専用スレッドへ move し、 main window を
-    /// `set_parent` で owner-modal 化して開く。 結果は `FileDialogResult { kind,
+    /// native file dialog を **別スレッド** で開く共通処理。 dialog を
+    /// GUI スレッドで同期に開くと、 dialog を閉じるまで event loop が
+    /// 止まり、 描画も入力も固まる。 構築済み dialog (`rfd::FileDialog` は `Send`) を
+    /// 専用スレッドへ move して開く。 結果は `FileDialogResult { kind,
     /// paths }` で GUI スレッドへ返し、 `handle_file_dialog_result` が振り分ける。
     pub(crate) fn spawn_file_dialog(
         &self,
@@ -553,10 +550,6 @@ impl AppData {
         mode: FileDialogMode,
         kind: FileDialogKind,
     ) {
-        let dialog = match self.ui_ephemeral.main_window {
-            Some(parent) => dialog.set_parent(&parent),
-            None => dialog,
-        };
         let proxy = self.ipc.event_proxy.clone();
         std::thread::spawn(move || {
             let paths: Vec<PathBuf> = match mode {

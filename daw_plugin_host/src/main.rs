@@ -1,7 +1,3 @@
-// release ではコンソール窓を出さない (windows-subsystem)。 debug は console の
-// まま (standalone 起動時に stdout/tracing が見える)。 docs/plan_icon_and_console.md (#48)。
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
 //! daw_plugin_host — CLAP / VST3 / builtin plugin をホストする子プロセス。
 //!
 //! v29 (`docs/plan_arch_refactor.md` §6): bookkeeping は
@@ -25,25 +21,14 @@ mod clap_params;
 mod clap_plugin;
 mod clap_ports;
 mod editor_host;
-// エディタ窓と、そこで拾ったキーの扱いは OS ごとに別の実装 (公開する形は同じ)。
-#[cfg(windows)]
-mod editor_keys;
-#[cfg(target_os = "linux")]
-#[path = "editor_keys_linux.rs"]
 mod editor_keys;
 mod gui_param_edits;
 mod host_notify;
 mod key_names;
 mod load_bench;
-#[cfg(target_os = "linux")]
 mod lv2;
 mod module_cache;
-#[cfg(windows)]
-mod editor_window;
-#[cfg(target_os = "linux")]
-mod editor_dnd_linux;
-#[cfg(target_os = "linux")]
-#[path = "editor_window_linux.rs"]
+mod editor_dnd;
 mod editor_window;
 mod loop_wake;
 mod main_loop;
@@ -53,12 +38,11 @@ mod plugin_thread;
 mod process_scaffold;
 mod process_server;
 mod startup;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod surge_tests;
 mod quiesce;
 mod selftest;
 mod shell_link;
-#[cfg(target_os = "linux")]
 mod run_loop;
 mod thread_timer;
 mod user_edit;
@@ -70,7 +54,6 @@ mod vst3_params;
 mod vst3_plugin;
 mod vst3_stream;
 mod vst3_units;
-#[cfg(target_os = "linux")]
 mod wsl_quirks;
 
 use std::collections::HashMap;
@@ -84,11 +67,6 @@ use common::plugin_format::PluginFormat;
 use common::plugin_ref::process_data_shmem_id;
 use common::protocol::{AudioSession, DeviceAddr, InstanceToken, PluginCommand, PluginEvent, ProjectKey, SlotState};
 use tokio::sync::mpsc as tmpsc;
-#[cfg(windows)]
-use windows::Win32::UI::WindowsAndMessaging::WM_APP;
-
-#[cfg(windows)]
-pub use crate::os_loop::pump_host_during_modal_loop;
 
 use crate::host_notify::{HostNotify, NotifySender, RestartKind};
 use crate::plugin_instance::{HostCallbacks, LoadAudioFormat, LoadedPlugin, load_plugin};
@@ -96,11 +74,6 @@ use crate::process_server::{
     METRIC_SLOT_UNASSIGNED, PluginEntry, PluginRegistry, registry_insert, registry_release_metric_slot,
     registry_remove, registry_take_all,
 };
-
-/// Custom Win32 message id used to wake the plugin-main thread's `GetMessage`
-/// loop after a command has been pushed into the mpsc queue (`loop_wake`).
-#[cfg(windows)]
-const WM_COMMAND_WAKE: u32 = WM_APP + 1;
 
 /// (r.md #5 ARA2) Thread-timer interval used by the plugin-main thread to
 /// pump every loaded ARA document's `notifyModelUpdates`.
@@ -143,7 +116,7 @@ impl RestartWindowTracker {
 /// 1 ロード済み plugin instance の全 bookkeeping (`docs/plan_arch_refactor.md`
 /// §6)。旧 4 並行 map + shmem map + editor map を 1 record に併合。
 /// **Field 宣言順 = drop 順が契約**: `plugin` (Drop 内で gui_destroy → FFI
-/// destroy) が `editor` (DestroyWindow) より先に落ちる。
+/// destroy) が `editor` (窓の破棄) より先に落ちる。
 struct InstanceRecord {
     plugin: Box<dyn LoadedPlugin>,
     /// Editor container window (open 中のみ Some)。`plugin` の後に drop。
@@ -363,10 +336,10 @@ impl PluginHost {
                     });
                 })
             },
-            // r.md #65: エディタ窓の HWND は plugin 側 (`gui_set_parent_hwnd` /
+            // r.md #65: エディタ窓の id は plugin 側 (`gui_set_parent` /
             // `gui_destroy`) が書き込む。plugin-main は窓の所有だけを持ち、
             // この atomic には触らない (「今どの窓に attach しているか」が SSoT)。
-            editor_hwnd: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            editor_window_id: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             editor_session: user_edit::EditorSession::default(),
             on_state_changed: {
                 let tx = self.evt_tx.clone();
@@ -526,16 +499,12 @@ impl PluginHost {
                 device,
                 title,
                 geometry,
-                owner_main_window,
                 owner_foreign_handle,
                 route,
             } => {
                 // Wayland の入れ子のエディタ: 本体窓を親にする (以後に作る toplevel に効く)。
                 shell_link::set_owner(owner_foreign_handle);
-                // r.md #65: owner が取れたかで、owner と `WS_EX_TOOLWINDOW` の
-                // **両方**が決まる (片方だけ成立する経路を作らない)。
-                let owner = editor_window::OwnerBinding::resolve(owner_main_window);
-                match self.open_gui(device, &title, geometry, owner, route) {
+                match self.open_gui(device, &title, geometry, route) {
                     Ok(Some(geometry)) => {
                         self.emit(PluginEvent::SlotGuiGeometry { device, geometry });
                     }
@@ -556,7 +525,7 @@ impl PluginHost {
             }
             PluginCommand::SetSlotGuiRoute { device, route } => {
                 if let Some(editor) = self.instances.get(&device).and_then(|rec| rec.editor.as_ref()) {
-                    shell_link::set_route(device, editor.hwnd_u64(), route);
+                    shell_link::set_route(device, editor.window_id(), route);
                 }
             }
             PluginCommand::ResizeSlotGui { device, width, height } => self.resize_slot_gui(device, width, height),
@@ -930,16 +899,8 @@ impl PluginHost {
         registry_release_metric_slot(&self.registry, rec.token);
         // (3) editor を先に取り出しておく (drop は plugin teardown の後)。
         let editor = rec.editor.take();
-        // r.md #36: キー横取りフックの索引から外す (窓は (5) で壊す)。
+        // r.md #36: キー横取りの索引から外す (窓は (5) で壊す)。
         editor_keys::with_router(|r| r.unregister_editor(device));
-        // r.md #65 同件: `close_slot_gui` と同じく、**アクティブな窓を破棄すると
-        // アクティブは owner ではなく Alt+Esc 順の次の窓へ移る**。判定は drop の
-        // 前に取る。この経路 (device 削除 / 差し替え / track 削除 / shutdown) は
-        // 通常 daw_gui 発なので前面は daw_gui = 自分のグループではなく、述語が
-        // `None` を返して何もしない。エディタを触っている最中に消えた場合だけ効く。
-        let restore_foreground = editor
-            .as_ref()
-            .and_then(editor_window::EditorWindow::owner_to_restore_if_foreground);
         // (4) plugin-main thread で teardown + drop。
         //     **teardown 順序を守ること**: stop_processing → deactivate →
         //     gui_destroy → drop (kHs 系 VST3 の Drop crash 防止)。
@@ -947,9 +908,6 @@ impl PluginHost {
         // (5) container window の破棄 (gui_destroy の後) + GUI 開状態の同期。
         if editor.is_some() {
             drop(editor);
-            if let Some(owner) = restore_foreground {
-                editor_window::restore_foreground_to_owner(owner);
-            }
             // r.md #49: `close_slot_gui` と同じ理由 — 窓が尽きたら非アクティブへ落とす。
             if self.instances.values().all(|r| r.editor.is_none()) {
                 editor_window::clear_windows_active();

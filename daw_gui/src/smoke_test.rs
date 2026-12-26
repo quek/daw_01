@@ -22,23 +22,20 @@
 //!
 //! `tests/fixtures/smoke_test.mp4` is a 2-second 320x240 30fps `testsrc`
 //! colour-bar pattern (author-generated content, no third-party footage).
-//! It is regenerated with the **pinned** FFmpeg we actually ship, so that the
-//! repository does not depend on whatever `ffmpeg` happens to be on the
-//! developer's PATH:
+//! It was encoded with an FFmpeg that has libopenh264:
 //!
 //! ```text
-//! third_party/ffmpeg/bin/ffmpeg -f lavfi \
+//! ffmpeg -f lavfi \
 //!   -i "testsrc=duration=2:size=320x240:rate=30" \
 //!   -c:v libopenh264 -pix_fmt yuv420p -y daw_gui/tests/fixtures/smoke_test.mp4
 //! ```
 //!
-//! `libopenh264` rather than `libx264` because the pinned build is configured
-//! `--disable-libx264` (see NOTICE). An earlier fixture had been encoded with a
-//! GPL-enabled system FFmpeg, which left `x264 ... Copyleft` strings inside the
-//! file — harmless for copyright (the *content* is ours and encoder output is
-//! not a derivative of the encoder) but it contradicted NOTICE and would be
-//! flagged by licence scanners. `crate::test_ffmpeg` holds the same choice for
-//! the fixtures that unit tests generate at runtime.
+//! `libopenh264` rather than `libx264` because the latter leaves
+//! `x264 ... Copyleft` strings inside the file — harmless for copyright (the
+//! *content* is ours and encoder output is not a derivative of the encoder)
+//! but it would be flagged by licence scanners. Fixtures that unit tests
+//! generate at runtime are never committed, so they use whatever
+//! `crate::test_ffmpeg` picks.
 //!
 //! # How it works
 //!
@@ -48,9 +45,9 @@
 //! 2. The orchestrator drives a programmatic scenario via existing
 //!    `AppEvent` variants (no new events introduced):
 //!    `ImportVideo` → `TogglePreviewWindow` → `Play`.
-//! 3. After ~1.5s of playback, it `FindWindowW`s the preview window by
-//!    its title, `PrintWindow`s its client area into an HBITMAP, and
-//!    `GetDIBits` to read the BGRA pixel data out.
+//! 3. After ~1.5s of playback, it finds the preview window by its title
+//!    (`ext_foreign_toplevel_list_v1`) and captures it with `grim`
+//!    (`wayland_capture`).
 //! 4. A histogram-based assertion (`validate_pixels`) flags blank /
 //!    uniform / mostly-black captures.
 //! 5. Pass / Fail どちらも `AppEvent::Quit` を投げて **通常の終了シーケンス**
@@ -60,16 +57,6 @@
 //!    常用の検証経路なので、ここが終了シーケンスを通らないと「終了時にプラグインを
 //!    解放できているか」を smoke で守れない。event loop が既に死んでいる場合だけ
 //!    `std::process::exit` に落ちる。
-//!
-//! # Why `PrintWindow` and not `BitBlt`
-//!
-//! Plain `BitBlt(GetWindowDC(hwnd), ...)` returns black for occluded /
-//! DWM-composited windows on Windows 10/11. `PrintWindow` with the
-//! `PW_RENDERFULLCONTENT` flag instructs the DWM compositor to re-render
-//! the window into the destination DC, so the capture reflects the real
-//! current pixel content even when the window is partially covered or
-//! out of focus. Reference:
-//! <https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-printwindow>.
 
 use std::path::PathBuf;
 use std::thread;
@@ -80,8 +67,7 @@ use crate::app_event_sender::AppEventSender;
 use crate::app::AppEvent;
 
 /// Preview window title hardcoded by [`crate::view::preview_window::PreviewWindowState::create`]
-/// (`with_title("daw_01 — Video Preview")`). Kept in sync manually; the
-/// runtime `FindWindowW` lookup uses this exact UTF-16-encoded string.
+/// (`with_title("daw_01 — Video Preview")`). Kept in sync manually.
 const PREVIEW_WINDOW_TITLE: &str = "daw_01 — Video Preview";
 
 /// Histogram thresholds for [`validate_pixels`]. Calibrated against the
@@ -101,7 +87,7 @@ struct ValidationThresholds {
 }
 
 /// Calibrated against the `tests/fixtures/smoke_test.mp4` `testsrc`
-/// pattern on Windows 11 / NVIDIA Vulkan: a healthy capture yields
+/// pattern on NVIDIA Vulkan: a healthy capture yields
 /// **20 000+ unique colors** (color bars + anti-aliased borders +
 /// JPEG-DCT-style fringes), a fully transparent / blank rendering
 /// gives **< 20** (just the dark backdrop variants), and a *partially*
@@ -338,7 +324,7 @@ pub fn spawn_text_overlay_orchestrator(proxy: AppEventSender) {
 }
 
 /// Watchdog: シナリオ実行から **終了シーケンス完了まで** を 30s で覆う backstop。
-/// 詰まった IPC / WMF / wgpu / プラグインの `deactivate` が CI runner を
+/// 詰まった IPC / libav / wgpu / プラグインの `deactivate` が CI runner を
 /// 無限に掴むのを防ぐ。
 ///
 /// (r.md #61) 旧実装は「orchestrator が判定を出したら `cancel` を立てて watchdog を
@@ -397,183 +383,22 @@ struct CaptureStats {
 }
 
 fn capture_and_validate(thresholds: &ValidationThresholds) -> Result<CaptureStats, String> {
-    let hwnd = find_preview_window()?;
-    let capture = capture_window(hwnd)?;
+    let id = wayland_capture::find(PREVIEW_WINDOW_TITLE)?;
+    let capture = wayland_capture::capture(&id)?;
     let stats = validate_pixels(&capture, thresholds)?;
     Ok(stats)
 }
 
-// ---------- Win32 capture ---------------------------------------------------
+// ---------- Capture ---------------------------------------------------------
 
-#[cfg(windows)]
-fn find_preview_window() -> Result<windows::Win32::Foundation::HWND, String> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
-    use windows::core::PCWSTR;
-
-    let wide: Vec<u16> = std::ffi::OsStr::new(PREVIEW_WINDOW_TITLE)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    // SAFETY: `PCWSTR::from_raw(wide.as_ptr())` borrows the buffer for
-    // the FindWindowW call only; `wide` lives through that call.
-    let hwnd = unsafe { FindWindowW(PCWSTR::null(), PCWSTR::from_raw(wide.as_ptr())) }
-        .map_err(|e| format!("FindWindowW: {e}"))?;
-    if hwnd.0.is_null() {
-        return Err(format!(
-            "preview window not found (looked for title {PREVIEW_WINDOW_TITLE:?})"
-        ));
-    }
-    Ok(hwnd)
-}
-
-/// BGRA pixel buffer + dimensions. Capture is always top-down (= row 0
-/// is the top of the window).
-#[cfg(windows)]
-struct CapturedFrame {
-    width: i32,
-    height: i32,
-    /// Length = `width * height * 4` bytes, channel order **BGRA**
-    /// (matches `BITMAPINFOHEADER::biBitCount = 32` default on
-    /// little-endian Windows).
-    bgra: Vec<u8>,
-}
-
-#[cfg(windows)]
-fn capture_window(
-    hwnd: windows::Win32::Foundation::HWND,
-) -> Result<CapturedFrame, String> {
-    use std::ffi::c_void;
-    use windows::Win32::Foundation::RECT;
-    use windows::Win32::Graphics::Gdi::{
-        BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CreateCompatibleBitmap, CreateCompatibleDC,
-        DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject,
-    };
-    use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
-    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
-
-    let mut rect = RECT::default();
-    unsafe { GetClientRect(hwnd, &mut rect) }
-        .map_err(|e| format!("GetClientRect: {e}"))?;
-    let width = rect.right - rect.left;
-    let height = rect.bottom - rect.top;
-    if width <= 0 || height <= 0 {
-        return Err(format!(
-            "preview window has degenerate client area: {width}x{height}"
-        ));
-    }
-
-    // GDI device contexts + bitmap. All wrapped in unsafe + manual
-    // cleanup; using raw GDI here keeps the smoke test free of any
-    // image-crate dependency.
-    unsafe {
-        let window_dc = GetDC(Some(hwnd));
-        if window_dc.is_invalid() {
-            return Err("GetDC returned null".to_string());
-        }
-        let mem_dc = CreateCompatibleDC(Some(window_dc));
-        if mem_dc.is_invalid() {
-            ReleaseDC(Some(hwnd), window_dc);
-            return Err("CreateCompatibleDC failed".to_string());
-        }
-        let bitmap = CreateCompatibleBitmap(window_dc, width, height);
-        if bitmap.is_invalid() {
-            let _ = DeleteDC(mem_dc);
-            ReleaseDC(Some(hwnd), window_dc);
-            return Err("CreateCompatibleBitmap failed".to_string());
-        }
-        let prev_obj = SelectObject(mem_dc, bitmap.into());
-
-        // PW_RENDERFULLCONTENT (= 0x00000002) asks DWM to re-render the
-        // window into our DC even if it's hidden / occluded / on a
-        // virtual desktop. Plain PrintWindow flags=0 was unreliable on
-        // Windows 11 24H2 for wgpu surfaces.
-        const PW_RENDERFULLCONTENT: u32 = 0x0000_0002;
-        let pw_ok = PrintWindow(hwnd, mem_dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT));
-        if !pw_ok.as_bool() {
-            let _ = SelectObject(mem_dc, prev_obj);
-            let _ = DeleteObject(bitmap.into());
-            let _ = DeleteDC(mem_dc);
-            ReleaseDC(Some(hwnd), window_dc);
-            return Err("PrintWindow returned false".to_string());
-        }
-
-        // BITMAPINFOHEADER with biHeight negative = top-down DIB. That
-        // way row 0 of `bgra` is the top of the window — the obvious
-        // memory layout.
-        let mut header = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                biHeight: -height, // top-down
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                biSizeImage: 0,
-                biXPelsPerMeter: 0,
-                biYPelsPerMeter: 0,
-                biClrUsed: 0,
-                biClrImportant: 0,
-            },
-            ..Default::default()
-        };
-        let stride = (width as usize) * 4;
-        let mut bgra = vec![0u8; stride * (height as usize)];
-        let lines = GetDIBits(
-            mem_dc,
-            bitmap,
-            0,
-            height as u32,
-            Some(bgra.as_mut_ptr() as *mut c_void),
-            &mut header,
-            DIB_RGB_COLORS,
-        );
-
-        // Cleanup in reverse-allocation order, even on error.
-        let _ = SelectObject(mem_dc, prev_obj);
-        let _ = DeleteObject(bitmap.into());
-        let _ = DeleteDC(mem_dc);
-        ReleaseDC(Some(hwnd), window_dc);
-
-        if lines == 0 {
-            return Err("GetDIBits returned 0 lines copied".to_string());
-        }
-
-        Ok(CapturedFrame {
-            width,
-            height,
-            bgra,
-        })
-    }
-}
-
-// ---------- X11 capture (Linux) ---------------------------------------------
-//
-// daw_gui は Linux では X11 で動く (`view::runner`) ので、preview 窓は X11 の窓。`GetImage` で client 領域を
-// 読む (XWayland でも、合成済みの中身ではなく窓自身の内容が返る — 他の窓に覆われていても読める)。
-
-/// BGRA pixel buffer + dimensions (Windows 版と同じ形。row 0 が窓の上端)。
-#[cfg(target_os = "linux")]
-struct CapturedFrame {
-    width: i32,
-    height: i32,
-    /// Length = `width * height * 4` bytes, channel order **BGRA** (TrueColor 24/32 bit の ZPixmap は
-    /// little-endian で B, G, R, X の並び)。
-    bgra: Vec<u8>,
-}
-
-#[cfg(target_os = "linux")]
 mod wayland_capture;
 
-/// Wayland: 撮る相手は `ext_foreign_toplevel_list_v1` の identifier (撮るのは外部の grim)。
-#[cfg(target_os = "linux")]
-fn find_preview_window() -> Result<String, String> {
-    wayland_capture::find(PREVIEW_WINDOW_TITLE)
-}
-
-#[cfg(target_os = "linux")]
-fn capture_window(id: String) -> Result<CapturedFrame, String> {
-    wayland_capture::capture(&id)
+/// BGRA pixel buffer + dimensions. Row 0 is the top of the window.
+struct CapturedFrame {
+    width: i32,
+    height: i32,
+    /// Length = `width * height * 4` bytes, channel order **BGRA**.
+    bgra: Vec<u8>,
 }
 
 // ---------- Pixel histogram validation --------------------------------------
@@ -599,7 +424,6 @@ fn validate_pixels(
         std::collections::HashSet::with_capacity(cap);
     let mut black_count: usize = 0;
     for px in frame.bgra.as_chunks::<4>().0 {
-        // BGRA layout (Windows DIB top-down 32-bit / X11 ZPixmap 32 bpp little-endian)。
         let b = px[0];
         let g = px[1];
         let r = px[2];
@@ -622,8 +446,8 @@ fn validate_pixels(
     if black_percent > thresholds.max_black_percent {
         return Err(format!(
             "captured preview is {black_percent}% black pixels (> {}% allowed) — \
-             likely transparent quad over dark backdrop. Investigate the shared \
-             texture import / keyed-mutex pair (see CLAUDE.md §FFI dead code).",
+             likely transparent quad over dark backdrop. Investigate the preview \
+             texture upload / sampling path.",
             thresholds.max_black_percent
         ));
     }

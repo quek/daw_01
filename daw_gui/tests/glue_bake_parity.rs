@@ -70,7 +70,7 @@ fn glue_bake_keeps_audio_identical() {
 
     // 未保存プロジェクトの焼き込み先は script mode の隔離 root の bounce_cache
     // (`common::app_dirs::IsolatedAppDirs`、終了時に消える)。以前はユーザーの
-    // `%LOCALAPPDATA%/daw_01/bounce_cache` に焼き、実行前後の差分を消していた —
+    // `~/.local/share/daw_01/bounce_cache` に焼き、実行前後の差分を消していた —
     // 同じ時間にユーザーが Bounce した実データまで「差分」として消し得た。
     let output = std::process::Command::new(exe)
         .args([

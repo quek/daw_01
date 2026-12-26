@@ -11,13 +11,11 @@ use common::audio_device::{AudioDeviceConfig, AudioDriverKind, synthetic};
 use daw_ui_core::{Edit, Ui};
 use daw_ui_renderer::Rect;
 
-use super::audio_choices::{self as choices, NONE_SELECTED};
+use super::audio_choices as choices;
 use super::page::{DropdownId, Page};
 use crate::app::{AppData, AppEvent};
 use crate::event_audio_device::AudioDeviceEvent;
 
-/// 「コントロールパネル」ボタンの幅 (px)。
-const PANEL_BUTTON_W: f32 = 160.0;
 /// 入力 ch の範囲の、始まりと終わりの間 (「〜」を置く幅、px)。
 const RANGE_GAP: f32 = 24.0;
 /// 「〜」の字の幅 (全角 1 文字、px)。
@@ -30,10 +28,6 @@ pub(super) fn draw(ui: &mut Ui<'_, AppData>, pg: &mut Page<'_>) {
         AudioDriverKind::System => {
             draw_system_output(ui, pg);
             draw_system_input(ui, pg);
-        }
-        AudioDriverKind::Asio => {
-            draw_asio_driver(ui, pg);
-            draw_control_panel(ui, pg);
         }
         AudioDriverKind::Synthetic => draw_synthetic_device(ui, pg),
     }
@@ -87,53 +81,12 @@ fn draw_system_input(ui: &mut Ui<'_, AppData>, pg: &mut Page<'_>) {
     }
 }
 
-fn draw_asio_driver(ui: &mut Ui<'_, AppData>, pg: &mut Page<'_>) {
-    let dev = &pg.app.audio_device;
-    let rect = pg.row(ui, "asio_driver", "ドライバー");
-    let mut c = choices::asio_drivers(dev.devices.as_ref(), dev.config.asio_driver.as_ref());
-    if c.labels.is_empty() {
-        // 開いても空の一覧しか出ないので、dropdown は置かない。
-        let text = if dev.devices.is_some() { "ASIO ドライバーがありません" } else { "—" };
-        pg.value(ui, "asio_driver", rect, text, true);
-        return;
-    }
-    if let Some(i) = pg.dropdown(ui, DropdownId::AsioDriver, rect, &c.labels, c.selected) {
-        let driver = c.values.swap_remove(i);
-        switch_to(ui, pg, |config| config.set_asio_driver(Some(driver)));
-    }
-    if c.selected == NONE_SELECTED {
-        // まだ選んでいない: 空の本体に、何をする欄かを薄く出す。
-        let inner = Rect { x: rect.x + 8.0, w: (rect.w - 28.0).max(0.0), ..rect };
-        pg.value(ui, "asio_driver_placeholder", inner, "選んでください", true);
-    }
-}
-
-/// ドライバーの設定画面を開くボタン。ドライバーを開けていない間は行だけ取って何も置かない
-/// (行の数を変えない)。押してみてドライバーが「設定画面は無い」と答えたら (daw_audio が
-/// `has_control_panel = false` を送り直す)、ボタンの場所にそう書く — 押しても何も起きないままにしない。
-fn draw_control_panel(ui: &mut Ui<'_, AppData>, pg: &mut Page<'_>) {
-    let rect = pg.row(ui, "asio_panel", "");
-    let Some(info) = pg.app.audio_device.info.as_ref().filter(|info| info.driver == AudioDriverKind::Asio) else {
-        return;
-    };
-    if !info.has_control_panel {
-        pg.value(ui, "asio_panel_none", rect, "このドライバーに設定画面はありません", true);
-        return;
-    }
-    let button = Rect { w: rect.w.min(PANEL_BUTTON_W), ..rect };
-    ui.button_at("settings_asio_panel", "コントロールパネル", button, || {
-        Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::AudioDevice(AudioDeviceEvent::OpenControlPanel));
-        })
-    });
-}
-
 /// 合成のデバイス (検査用。script から選ばれたときだけ出る)。
 fn draw_synthetic_device(ui: &mut Ui<'_, AppData>, pg: &mut Page<'_>) {
     let rect = pg.row(ui, "synthetic", "デバイス");
     let id = pg.app.audio_device.config.synthetic_device.as_deref().unwrap_or(synthetic::RAMP);
     pg.value(ui, "synthetic", rect, id, false);
-    // OS 標準 / ASIO と行の数を揃える。
+    // OS 標準と行の数を揃える。
     pg.row(ui, "synthetic_spacer", "");
 }
 
@@ -217,8 +170,7 @@ fn draw_sample_rate(ui: &mut Ui<'_, AppData>, pg: &mut Page<'_>) {
     if info.sample_rates.len() <= 1 {
         // ホストからは選べない (候補が無い / 1 つだけ)。OS 標準のレートは OS のサウンド設定が決める。
         let text = if info.driver == AudioDriverKind::System {
-            let os = if cfg!(windows) { "Windows" } else { "OS" };
-            format!("{} ({os} の設定)", hz(info.sample_rate))
+            format!("{} (OS の設定)", hz(info.sample_rate))
         } else {
             hz(info.sample_rate)
         };
@@ -240,14 +192,8 @@ fn draw_buffer_size(ui: &mut Ui<'_, AppData>, pg: &mut Page<'_>) {
         return;
     };
     if info.buffer_sizes.len() <= 1 {
-        // ホストからは選べない (候補が無い / 1 つだけ — 実物の「FL Studio ASIO」「Realtek ASIO」は今の値 1 つを
-        // 返す)。ASIO はドライバーのコントロールパネルで変える。
-        let text = if info.has_control_panel {
-            format!("{} (パネルで変更)", samples(info.buffer_frames))
-        } else {
-            samples(info.buffer_frames)
-        };
-        pg.value(ui, "buffer_size", rect, &text, false);
+        // ホストからは選べない (候補が無い / 1 つだけ)。
+        pg.value(ui, "buffer_size", rect, &samples(info.buffer_frames), false);
         return;
     }
     let c = choices::device_default_or(&info.buffer_sizes, info.buffer_frames, dev.config.buffer_frames, samples);

@@ -11,9 +11,9 @@
   (新 crate `editor_shell`、smithay が土台) を置き、私設の rootless Xwayland を立てて、その X11 窓の buffer を
   session の compositor (niri / mutter / KWin) へ素通しで出す**。X の toplevel 1 枚ごとに、session 側に xdg_toplevel を 1 枚作り、
   xdg-foreign で daw_gui の本体窓を親にする。
-- こうすると Windows と同じ契約「エディタは daw_plugin_host が作る top-level、owner は daw_gui の本体窓」が保たれ、
+- こうすると契約「エディタは daw_plugin_host が作る top-level、owner は daw_gui の本体窓」が保たれ、
   **D&D はどの方向も xwayland-satellite を通らず、本物の compositor を経由する**。これが今回の不具合の根本解決になる。
-- Windows の挙動は変えない。**Linux は Wayland 専用にする** (§16 の決定 8)。X11 の経路は、Wayland の経路がそろって既定を切り替える
+- **Wayland 専用にする** (§16 の決定 8)。X11 の経路は、Wayland の経路がそろって既定を切り替える
   段階 (P8) で消す。それまでは今の X11 の経路で日常の作業ができる状態を保つ。
 - 将来の Wayland ネイティブのプラグイン GUI (VST3 3.8 の Wayland、CLAP の Wayland draft) も、同じ仕組みで受ける (P9)。
 - 規模は全体で約 1.2 万行 (P9 とテスト基盤を含む)。段階 P0〜P9 に分け、どの段階でも既定の動作は壊さない。
@@ -27,7 +27,7 @@ niri 上で、Wayland のアプリ (ファイラ) から daw_gui へファイル
 
 ### 1.2 原因
 
-- daw_gui は Linux では X11 に固定している (`daw_gui/src/view/runner.rs:96-104` の `with_x11()`)。プラグインのエディタは
+- daw_gui は X11 に固定している (`daw_gui/src/view/runner.rs:96-104` の `with_x11()`)。プラグインのエディタは
   X11 の窓にしか埋め込めず、エディタ窓を本体窓に `WM_TRANSIENT_FOR` で従属させるには、本体も同じ X server の窓である
   必要があるため。
 - niri は X11 の窓の管理役 (XWM) を持たず、xwayland-satellite に任せる。satellite は 0.8.3 (nixpkgs の版) から main
@@ -38,7 +38,7 @@ niri 上で、Wayland のアプリ (ファイラ) から daw_gui へファイル
 
 ### 1.3 X11 をやめるだけでは直らない理由
 
-- winit 0.30.13 の Wayland backend には D&D が無い (`DroppedFile` / `HoveredFile` を出すのは X11 / Windows / macOS だけ)
+- winit 0.30.13 の Wayland backend には D&D が無い (`DroppedFile` / `HoveredFile` を出さない)
   [verified: winit-0.30.13 `src/platform_impl/linux/` を grep]。Wayland の D&D は PR #4571 (2026-07-16 merge) で 0.31.0-beta.3 から
   入った。0.30 への backport は maintainer が断った (#4810) [verified]。
 - プラグインの GUI は X11 から出られない。CLAP の正式な仕様は Wayland について "embed is currently not supported, use floating
@@ -47,21 +47,21 @@ niri 上で、Wayland のアプリ (ファイラ) から daw_gui へファイル
   見つからない。JUCE の Wayland preview branch もプラグインの窓は X11 のまま [verified]。
 - 本体だけ Wayland にしてエディタを親なしの X11 窓にする形 (Zrythm v2 / Carla / JUCE AudioPluginHost) は、エディタが本体に
   従属しなくなり (niri では新しい列として並ぶ)、daw_gui → エディタの素材ドラッグ (r.md #141) が Wayland→X11 になって satellite で
-  途切れる。Windows からの明確な後退なので採らない (§4)。
+  途切れる。明確な後退なので採らない (§4)。
 - CLAP の draft にも "a host which is an X11 client, even under XWayland, cannot use the Wayland window API" とある。将来 Wayland
   ネイティブのプラグイン GUI を受けるにも、本体の Wayland 化が前提になる。
 
 ### 1.4 ついでに見つかった既存のバグ
 
-- **Linux の drop 位置**: winit 0.30 の X11 処理は `XdndPosition` の座標を捨て (`x11/event_processor.rs:473-492`)、Linux の
+- **drop 位置**: winit 0.30 の X11 処理は `XdndPosition` の座標を捨て (`x11/event_processor.rs:473-492`)、
   `query_cursor_pos_in_window` は常に `None` (`ui/crates/platform/src/winit_backend.rs:549-552`)。カーソルが窓を出ると `PointerLeft` で
   `cur_pos = None` になり (`ui/crates/ui/src/input.rs:129-131`)、drop 位置は `(0,0)` に落ちる (`input.rs:250-253`)。アレンジは
-  `take_file_drop_in_rect(canvas)` で捨てる [verified: コード。実測はまだ]。Windows で r.md #66 として直したのと同じ穴。P3 で直す。
+  `take_file_drop_in_rect(canvas)` で捨てる [verified: コード。実測はまだ]。r.md #66 と同じ穴。P3 で直す。
 - **HostNotify が plugin-main を起こさない**: 別スレッドから積んだ `HostNotify` (request_resize など) の後に `loop_wake` を叩いていない
   (`daw_plugin_host/src/main.rs:733-795`) [verified]。P0 で直す。
 - **crash 後に `open_plugin_guis` が残る**: daw_plugin_host を respawn しても daw_gui の帳簿が消えず、GUI ボタンを 2 回押さないと
   開かない [verified]。P0 で直す。
-- **plugin の倍率の comment の誤り**: `editor_window_linux.rs:98-102` は set_scale に 1.0 を渡し、「JUCE 等は Xft.dpi を自分で読む」と
+- **plugin の倍率の comment の誤り**: `editor_window.rs:98-102` は set_scale に 1.0 を渡し、「JUCE 等は Xft.dpi を自分で読む」と
   書いているが、JUCE はプラグイン (standalone でないもの) の display scale を常に 1.0 にし、Xft.dpi も読まない
   [verified: JUCE 8.0.4 `juce_XWindowSystem_linux.cpp:2652-2653, 1130-1141`]。今の niri + satellite (scale 2) では、JUCE のエディタは
   くっきりしているが半分の大きさで出ている。§6.5 と決定 3 の前提。
@@ -70,7 +70,7 @@ niri 上で、Wayland のアプリ (ファイラ) から daw_gui へファイル
 
 **目標**
 1. Wayland session (niri / GNOME / KDE) で daw_gui を Wayland ネイティブで動かす。
-2. エディタは本体窓の従属窓として出る (浮く・本体の上・本体と同じ出力)。今の Windows の振る舞いと同じ。
+2. エディタは本体窓の従属窓として出る (浮く・本体の上・本体と同じ出力)。
 3. D&D が全方向で通る: 外部アプリ ↔ daw_gui、daw_gui ↔ エディタ、外部アプリ ↔ エディタ、エディタ ↔ エディタ。
 4. 契約 (§5) のすべてを Wayland でも満たす: リサイズの両方向、close、アクティブ判定 (r.md #49)、ジオメトリの保存 (r.md #65)、
    ホストのショートカット (r.md #36)、user_edit (r.md #160)、LV2 の X11UI。
@@ -79,10 +79,9 @@ niri 上で、Wayland のアプリ (ファイラ) から daw_gui へファイル
 **非目標**
 - エディタを本体窓の中に埋め込む docking (§16 の決定 1 で浮く従属窓に決まった)。
 - プラグインごとのプロセス分離。daw_plugin_host は今と同じく常駐 1 本。そのため、特定のプラグインだけを入れ子から外す手段は無い (§11)。
-- Windows の見た目・挙動の変更。
 - X11 session (Xfce / i3 / MATE / xrdp / X 転送) での動作 (決定 8)。WSLg の Weston は動くが、text-input-v3 と xdg-foreign が無いので、
   歌詞の日本語入力ができず、エディタは本体に従属しない (§9.1)。
-- Linux の配布物 (flake の `packages` 出力、.desktop、アイコンの導入)。支える起動経路は `nix develop` + `make run` と
+- 配布物 (flake の `packages` 出力、.desktop、アイコンの導入)。支える起動経路は `nix develop` + `make run` と
   `DAW01_XWAYLAND` (§13.3)。.desktop が無いので GNOME の dock での束ね方は保証しない (§17)。
 
 ## 3. 全体構成
@@ -120,7 +119,7 @@ niri 上で、Wayland のアプリ (ファイラ) から daw_gui へファイル
 | 持ち主 | 持つもの |
 |---|---|
 | daw_gui | 本体の xdg_toplevel、preview 窓 (`with_parent_window` で本体の子)、winit の data device、本体の export (xdg-foreign。本体の寿命の間 1 個)、activate 専用の guest queue |
-| plugin-main | X11 のコンテナ窓 (今の `editor_window_linux.rs`。接続先が私設 :N に変わるだけ)、プラグインの子窓の埋め込み、`EditorSizer`、close / geometry / title の手順、**xid → `DeviceAddr` の対応表** |
+| plugin-main | X11 のコンテナ窓 (今の `editor_window.rs`。接続先が私設 :N に変わるだけ)、プラグインの子窓の埋め込み、`EditorSizer`、close / geometry / title の手順、**xid → `DeviceAddr` の対応表** |
 | wl-shell | X の toplevel 1 枚ごとの親側の surface 一式、override-redirect 1 枚ごとの xdg_popup、import した foreign の object、親側の seat (pointer / keyboard / data device)、入れ子の Display、X11Wm、Xwayland のプロセス、**xid → owner の登録表** |
 
 プロセス境界を越えるのは、安定 id の `DeviceAddr` と、handle / token の短い文字列だけ (不変条件 1 / 2 / 3)。
@@ -148,8 +147,7 @@ niri 上で、Wayland のアプリ (ファイラ) から daw_gui へファイル
 
 ### 3.3 module の配置とサイズ budget
 
-- 新 crate `editor_shell/` (workspace の `members` に追加。`lib.rs` は `#![cfg(target_os = "linux")]`、daw_plugin_host からの依存は
-  `[target.'cfg(target_os = "linux")'.dependencies]` に置き、`make check-windows` / `clippy-windows` を通す)。`common` に依存しない
+- 新 crate `editor_shell/` (workspace の `members` に追加。daw_plugin_host が依存する)。`common` に依存しない
   (= ドメイン知識を持たない)。これを機械で守るため、`scripts/arch_lint.sh` の `rs_dirs` に `editor_shell/src` を足し、
   `editor_shell/Cargo.toml` に `common` が現れないことを COMMON-DEPS と同じ形で検査する (P1)。1 ファイル 1,000 ncloc 以下に分ける:
   `lib.rs` (公開 API: `ShellStartup` / `ShellHandle`、`ShellCmd`、`ShellEvent`) / `startup.rs` (§13.4) / `thread.rs` / `wm.rs`
@@ -161,8 +159,8 @@ niri 上で、Wayland のアプリ (ファイラ) から daw_gui へファイル
     runtime の組み立てを `startup.rs` へ、`open_gui` / `close_slot_gui` / `poll_editor_*` / notify の処理を `editor_host.rs` へ出す。
     `handle_command` (FN-NESTING 7/13) と `poll_editor_close_requests` (7/12) にも天井があるので、足す分は子関数に出す。
   - `shell_link.rs` (新): `ShellEvent` を `PluginEvent` へ写し、xid → `DeviceAddr` を引く。
-  - `editor_window_linux.rs` (約 793 ncloc): `OwnerBinding::OwnedByForeign` と、MapWindow の前の owner 登録を足す (+30 行程度)。
-    `OwnerBinding` は文字列を持つので `Copy` をやめる。Windows の `resolve` は `XdgForeign` を受けたら warn して Standalone にする。
+  - `editor_window.rs` (約 793 ncloc): `OwnerBinding::OwnedByForeign` と、MapWindow の前の owner 登録を足す (+30 行程度)。
+    `OwnerBinding` は文字列を持つので `Copy` をやめる。
 - daw_gui: `display_backend.rs` (probe と選択)、`wayland/{mod,activation,foreign}.rs`、`view/runner/{wake,dnd,wayland}.rs`
   (runner.rs は FILE-BUDGET の baseline に載っており、天井 1455 に対して実測 1432。増える分はこちらへ出す)。
 - ui: `platform/src/event.rs` に中立の DnD event、`platform/src/winit_backend/dnd.rs`、clipboard の非同期化。
@@ -173,7 +171,7 @@ niri 上で、Wayland のアプリ (ファイラ) から daw_gui へファイル
 
 ### 4.1 compositor を daw_plugin_host に置く
 
-- Windows の契約 (エディタは plugin_host の top-level、owner は daw_gui) を、HWND を xdg-foreign の handle に替えるだけで写せる。
+- 契約 (エディタは plugin_host の top-level、owner は daw_gui) を、owner の窓 id を xdg-foreign の handle に替えるだけで写せる。
 - リサイズ (R09)、close、user_edit がプロセスの中で閉じる。plugin-main と wl-shell は X server を介してつながるが、プロセスを跨ぐ
   同期は生まれない。
 - VST3 3.8 の `IWaylandHost::openWaylandConnection` は同じプロセスで `wl_display*` を渡す API なので、socketpair で受けられる。
@@ -210,7 +208,7 @@ niri 上で、Wayland のアプリ (ファイラ) から daw_gui へファイル
   libcosmic が出荷している。winit 0.30.13 の Wayland backend は data device を作らないので衝突もしない) [verified]。
 - それでも 0.31 を選ぶ理由: D&D (受け取り・送り出し)、clipboard、preview の `xdg_toplevel.set_parent` を upstream が保守する実装に乗れる。
   0.30 の上に自前で書く DnD / clipboard は、0.31 が stable になれば捨てるコードになる。
-- 代わりに、beta の breaking change と、Windows を含む P3 の移行のリスクを引き受ける (§17)。`=0.31.0-beta.5` で完全一致に固定し、
+- 代わりに、beta の breaking change と、P3 の移行のリスクを引き受ける (§17)。`=0.31.0-beta.5` で完全一致に固定し、
   changelog は実装と食い違う箇所があるので **tag のソースを正とする**。
 
 ### 4.5 その他の棄却
@@ -227,9 +225,8 @@ niri 上で、Wayland のアプリ (ファイラ) から daw_gui へファイル
 
 ## 5. エディタ窓の契約の写し方
 
-今の契約を、この調査で 29 項目に洗い出した (番号はこの文書の中だけのもの。出典は `docs/plan_plugin_editor_topwindow.md` と
-`daw_plugin_host/src/editor_window_linux.rs`、`daw_gui/src/handler/devices.rs`)。Windows の列は**変えない**。下の表は Linux (P8 以降は
-Wayland だけ) の写し方。
+今の契約を、この調査で 29 項目に洗い出した (番号はこの文書の中だけのもの。出典は §19 と
+`daw_plugin_host/src/editor_window.rs`、`daw_gui/src/handler/devices.rs`)。下の表は Wayland での写し方。
 
 | 契約 | Wayland での写し方 | 確度 |
 |---|---|---|
@@ -243,7 +240,7 @@ Wayland だけ) の写し方。
 | R09 プラグイン起点のリサイズ | plugin-main がコンテナに ConfigureWindow → XWM が即座に許可 → 新しいサイズの buffer をそのまま commit (floating は client のサイズが優先される)。戻り値の写し方は今のまま | inferred |
 | R10〜R11 寿命 / teardown | 不変。X の DestroyNotify → wl-shell が親側の surface 一式を壊す (§6.4 の popup の木の手順を通す) | inferred |
 | R12 close の入口 | 親の `xdg_toplevel.close` と枠の ✕ → XWM がコンテナへ `WM_DELETE_WINDOW` → 今の `poll_editor_close_requests` → `close_slot_gui`。`zxdg_imported_v2.destroyed` は、**map の後**に来たものだけを close の入口へ流す。map の前 (import の直後) に来たもの (smithay は知らない handle に即 destroyed を返す [verified]) は Standalone に倒して warn する。接続 B の喪失も close の入口に合流させる (§11)。新しい close の入口は作らない | verified / inferred |
-| R13 close 後に本体へ focus を戻す | **Wayland では写さない** (決定 6: compositor に任せる)。daw_01 は close の後に focus を動かさない (§7.4)。Windows は今のまま | verified |
+| R13 close 後に本体へ focus を戻す | **Wayland では写さない** (決定 6: compositor に任せる)。daw_01 は close の後に focus を動かさない (§7.4) | verified |
 | R14 #49 アクティブ判定 | 親の `wl_keyboard.enter` / `leave` に合わせて、入れ子の keyboard focus を X11Surface / None にする → X の FocusIn / Out → smithay が root の `_NET_ACTIVE_WINDOW` を書く [verified: smithay `xwm/mod.rs:2433-2458`] → plugin-main の今の PropertyNotify 監視がそのまま働く | verified (smithay) / inferred (全体) |
 | R15 表示 / フォーカス | `show_and_focus` (今は Map + `_NET_ACTIVE_WINDOW`) と、CLAP の `request_show` / `request_hide` → `HostNotify::Show` は今のまま。前面化は compositor の map 時の方針に任せる (§7.4)。子窓への focus の渡し直し (XSetInputFocus) は :N の中で閉じるので不変 | inferred |
 | R16 #65 ジオメトリ | Wayland には global な位置が無い。plugin_host は位置 None とサイズだけを送る。daw_gui は「None は保存済みの位置を消さない」規則でまとめる。サイズの単位は §10.3 | verified |
@@ -334,7 +331,7 @@ Wayland だけ) の写し方。
 
 - Xwayland の client scale は常に 1 にする (X の座標 = buffer の px)。
 - 窓ごとの写像は `wp_viewporter` の destination で決める。モードは 2 つ:
-  - **Upscale**: destination = X のサイズ。compositor が拡大する (Windows の DPI unaware と同じく、大きさは正しいが少しぼやける)。
+  - **Upscale**: destination = X のサイズ。compositor が拡大する (大きさは正しいが少しぼやける)。
   - **Sharp**: X 窓を device の px で描かせ、destination = X のサイズ ÷ 倍率。プラグインには `gui_set_scale` (CLAP) /
     `IPlugViewContentScaleSupport` (VST3) で倍率を渡す。倍率を受けたプラグインはくっきり正しい大きさで描く。
   - どちらを既定にするかは §16 の決定 3。段階は §14 (Upscale を P6、Sharp を P9)。
@@ -411,8 +408,7 @@ Wayland だけ) の写し方。
   - 押下の時点で device を決める。wl-shell が知っている親の pointer focus の toplevel の xid を、plugin-main が xid → `DeviceAddr` で引く
     (入れ子の Xwayland の XQueryPointer は、全エディタの外へ出た後も最後の位置を返すので頼らない)。
   - 押下中の device を記録し、解放はそれと対にして `PluginEvent::EditorPointer{device, pressed}` を edge で送る。
-- daw_gui は「押下中の device の集合」で判定する。Linux の X11 の経路は、P8 で消えるまで今の QueryPointer のまま触らない。Windows は
-  `GetCursorPos` / `WindowFromPoint` がプロセスの外でも効くので、今の `cursor_over_foreign_window` のまま残す。
+- daw_gui は「押下中の device の集合」で判定する。X11 の経路は、P8 で消えるまで今の QueryPointer のまま触らない。
 
 ### 7.6 daw_gui 自身の入力
 
@@ -458,7 +454,7 @@ Wayland だけ) の写し方。
     窓の中の移動は、winit の `ModifiersChanged` が更新する daw-ui の修飾キーの状態をそのまま読む (arrangement の drag の
     `last_ctrl` / `last_shift` / `last_alt` の扱いは変えない)。compositor が DnD action を Ctrl / Shift で選んでも自窓の drop が拒まれない
     よう、自窓は copy | move を受け、drop の意味は daw_gui 自身の修飾キーの状態で決める (compositor の選んだ action は使わない)。
-    - niri / KWin では drag の間も修飾キーが届く (§8.3) ので、Windows / X11 と同じ挙動になる。
+    - niri / KWin では drag の間も修飾キーが届く (§8.3) ので、X11 と同じ挙動になる。
     - **mutter は届かない**: drag の grab 中のキーを compositor が消費し (Shift / Ctrl / Alt は compositor の DnD action に使い、Esc は
       drag を取り消す) [verified: mutter 48.0 `meta-wayland-data-device.c:360-372, 631-684`]。daw_gui 側の状態は drag を始めた時点のまま
       止まるので、GNOME では結果として動かし始めの状態で決まる (特別扱いのコードは書かない)。mutter の action (Shift → move、Ctrl → copy、
@@ -466,7 +462,7 @@ Wayland だけ) の写し方。
     - **mutter の drag の後の古い修飾キー** [unverified]: 修飾キーが「次のキー event まで client に届かない」なら、drag 中に Ctrl を離して
       drop した直後のクリックが Ctrl+クリックとして扱われうる。P7 で mutter headless の上で確かめ、起きるなら drag の終わり
       (`OwnDragSession` が閉じた時点) に修飾キーの状態を捨てて、次の `ModifiersChanged` を待つ。
-- X11 (今の `xdnd.rs`) と Windows (`SHDoDragDrop`) は同期の loop なので、loop の前に開き、loop が返って buffer された event を drain した後の
+- X11 (今の `xdnd.rs`) は同期の loop なので、loop の前に開き、loop が返って buffer された event を drain した後の
   `about_to_wait` で閉じる。
 - **wl-shell は nonce mime** (sctk を直接使うので作れる)。nonce はプロセス起動ごとの uuid。
 
@@ -485,12 +481,11 @@ Wayland だけ) の写し方。
   `meta-wayland-data-device.c:360-372`])。
 - §16 の決定 5 はこの帰結ごと選んでもらう。
 
-### 8.4 X11 の経路 (P8 まで) と Windows
+### 8.4 X11 の経路 (P8 まで)
 
 - X11 (P8 で消す): 送り側は今の `os_file_drag/xdnd.rs` と `cursor_over_foreign_window` による昇格を凍結して残す。受け側は P3 で winit 0.31 の
   X11 DnD (位置付き) に乗り換わり、中立 event を通る (§1.4 の drop 位置のバグもこれで直る)。winit-x11 の受け側には `translate_coords` の `.expect`
   による panic がある [verified: winit-x11 `event_processor.rs:498-502`]。P3〜P8 の間に実機で panic を観測したら `[patch]` を当てる。
-- Windows: 送り側は今の `SHDoDragDrop`。受け側は winit 0.31 の `IDropTarget` の新しい event。見た目と順序は変えない。
 
 ## 9. daw_gui の変更
 
@@ -515,12 +510,12 @@ opt-in の間は `DAW01_WINDOW_BACKEND=wayland` のときだけこの検査を�
   構成でも、Wayland では歌詞欄の IME が黙って効かなくなりうる。docs/linux.md に compositor ごとの IME の設定を書き、P8 の実機 checklist で
   確かめる。
 
-### 9.2 winit 0.31 への移行 (P3。Linux X11 と Windows の挙動は変えない)
+### 9.2 winit 0.31 への移行 (P3。X11 の挙動は変えない)
 
 - `winit = "=0.31.0-beta.5"`。workspace の x11rb を 0.14 に上げる (winit-x11 と smithay にそろえる。P1 で smithay と一緒に入る)。
   `[workspace.dependencies]` の x11rb / wayland-* / calloop には、winit と smithay が使う feature の和を宣言する (§13.1)。
 - **user event の廃止**: `AppEventSender { tx: mpsc::Sender<AppEvent>, wake: EventLoopProxy }` に置き換える。method 名は `send_event` のまま。
-  drain は `proxy_wake_up` と `about_to_wait` の両方 (Windows の wake は落ちうる、winit #3687)。影響は約 13 ファイル、ほぼ型と import。
+  drain は `proxy_wake_up` と `about_to_wait` の両方。影響は約 13 ファイル、ほぼ型と import。
   `BackgroundDispatcher` の trait とテストは変えない。
 - **ApplicationHandler**: `resumed` → `can_create_surfaces`。`exiting` は消えたので、窓の状態の保存と `session_end::uninstall` を `drive_shutdown` の
   exit 直前へ移す。`run_app` は `Box<dyn ApplicationHandler>` を取るので、結末は `Rc<Cell<Option<_>>>` で取り出す。**`run_app` が Err で戻ったとき**
@@ -531,7 +526,7 @@ opt-in の間は `DAW01_WINDOW_BACKEND=wayland` のときだけこの検査を�
 - **中立の DnD event**: `FileHovered(PathBuf)` / `FileHoverCancelled` / `FileDropped(PathBuf)` を `FileDragEntered{pos}` / `FileDragMoved{pos}` /
   `FileDragDropped{paths, pos}` / `FileDragLeft` に作り替える。`input.rs` は hover の位置を pointer と別に持つ。`take_file_drop_in_rect` の契約は
   保つので、drop 先 (arrangement / chord lane / audio editor) は変えない。
-- **clipboard の非同期化** (全 OS に及ぶので、Windows の sign-off がある P3 で入れる):
+- **clipboard の非同期化** (P3 で入れる設計だったが、P4 で作らないと決めた — §14 P4):
   - 今の paste は、そのフレームの文脈と同期して読む前提になっている (`ui/crates/ui/src/ui.rs:706-715` の `get_text`、`:2045` の
     `take_clipboard_paste`)。winit 0.31 の clipboard は非同期で、結果は focus のある窓へ `DataTransferReceived` として届く [verified: winit-core
     `event_loop/mod.rs:258-280, 375-399`]。payload は最大で約 4 MiB (`daw_gui/src/clipboard.rs:45`) なので数フレームかかりうる。
@@ -540,10 +535,7 @@ opt-in の間は `DAW01_WINDOW_BACKEND=wayland` のときだけこの検査を�
     status に出す。呼び口は 4 系統: root の paste (`view/root.rs:853-857`)、時間の貼り付けの shortcut (`clipboard_ops.rs:269-272`)、メニュー
     (`menu_bar.rs:238-244`)、`text_input.rs:292-297`。状態は `ui/src/clipboard.rs` に置く。
   - `ClipboardProvider` は `Send` を要求しているので、winit の clipboard (event loop に結び付く) は UI thread の handle を channel で包んで実装する。
-  - backend は Linux の 2 つとも winit 0.31 の clipboard (X11 にも実装がある [verified: winit-x11 `event_loop.rs:972-978`])。Windows も winit に
-    そろえて arboard を外すのを目標にし、winit-win32 の clipboard で今の形式 (テキストと私用の形式) が扱えるかを P3 で確かめる。扱えなければ
-    Windows だけ arboard を残し、理由を書く。
-- **Windows**: `with_owner_window` は `WindowAttributesWindows` 経由。`sync_pointer_from_os` は残し、消すなら Windows の sign-off の後に別 commit で。
+  - backend は X11 / Wayland とも winit 0.31 の clipboard (X11 にも実装がある [verified: winit-x11 `event_loop.rs:972-978`])。
 - module: `runner/wake.rs` と `runner/dnd.rs` を新設し、runner.rs を減らす。
 
 ### 9.3 Wayland で置き換える X11 の機能
@@ -554,7 +546,7 @@ opt-in の間は `DAW01_WINDOW_BACKEND=wayland` のときだけこの検査を�
 | 外へのドラッグ | 自前の XDND source + QueryPointer による昇格 | slop を超えたら `start_drag` (§8.1、決定 5)。daw-ui platform には汎用の `start_drag(offers)` だけを足す |
 | ジェスチャ推定 | QueryPointer | `EditorPointer` (§7.5) |
 | preview 窓の親 | x11rb で `WM_TRANSIENT_FOR` (`view/preview_window.rs:109-178`) | `with_parent_window(本体)` (`xdg_toplevel.set_parent`) と `with_name(APP_ID)`。Wayland の set_visible は no-op なので「隠して作ってから見せる」の手順は P8 で X11 の経路と一緒に消す |
-| rfd の親 | `OsWindow` が Xlib の handle を組む (`os_window.rs:38-60`) | `OsWindow` を `enum { Win32, X11, Wayland{surface, display} }` にする。**Wayland の variant は Copy にしない**。rfd 0.15 の portal 経路で ashpd が xdg-foreign で export する [verified: ashpd 0.11.1 `window_identifier/wayland.rs`]。寿命の規則は下の「FFI の寿命」 |
+| rfd の親 | `OsWindow` が Xlib の handle を組む (`os_window.rs:38-60`) | `OsWindow` を `enum { X11, Wayland{surface, display} }` にする。**Wayland の variant は Copy にしない**。rfd 0.15 の portal 経路で ashpd が xdg-foreign で export する [verified: ashpd 0.11.1 `window_identifier/wayland.rs`]。寿命の規則は下の「FFI の寿命」 |
 | 本体の export (エディタの親) | — | ashpd の `WindowIdentifier::from_raw_handle` を使う (v2 優先、`"wayland:<handle>"` から handle を取る) [verified]。本体の窓を作った直後に要求する。本体は Wayland では unmap しない (set_visible は no-op) ので、handle は本体の寿命の間有効。handle が届く前の open は `open_slot_gui` で **Pending** にする: 帳簿の状態を `Pending{deadline} \| Sent{title}` にし、handle が届くか 1 s で送る。Pending の間に toggle が押されたら CloseSlotGui を送らずに取り消し、`sync_plugin_editors` の対象からも外す (実際に起きうるのは起動直後の 1 往復の間だけ) |
 | FFI の寿命 | — | export の識別子と guest queue の proxy は `RunnerState` が持ち、Drop に任せず `drive_shutdown` の exit の直前 (窓の状態を保存するのと同じ場所) で明示的に drop / destroy する。開いている file dialog の thread は、終了の手順で待つ (dialog が本体より先に閉じる前提は、別プロセスの portal dialog では成り立たない)。winit の display を閉じた後に guest の object が 1 つも残っていないことを debug assert で確かめる。Send の根拠 (libwayland の proxy はスレッド安全で、使うのは別 queue) を SAFETY コメントに書く |
 | 窓の位置とサイズの保存 | 位置もサイズも | Wayland には位置が無い。`WindowState.x/y` と `PreviewGeometry.x/y` を `Option<i32>` にし、サイズと maximized だけを保存・復元する。`preview_geometry_of` は `outer_position()?` で始めるのをやめる (今は Wayland でサイズまで失う)。Wayland では `with_position` と `place_attrs_on_screen` を呼ばない (X11 で保存した位置を Wayland のモニタ座標と突き合わせてサイズを誤って縮めうる)。決定 4 |
@@ -588,7 +580,7 @@ opt-in の間は `DAW01_WINDOW_BACKEND=wayland` のときだけこの検査を�
   置いて PATH の先頭に足す。dialog は私設の X、URL と文書は session、と分かれる。
   - **原則**: プラグインの操作の一部 (ファイル選択などの dialog、インストーラ) は、プラグインと一緒に消える。私設の :N に出るので、plugin_host が
     落ちると Xwayland ごと接続を失って終わる。URL と文書は「プラグインの付属物」ではなく、ユーザーのいつものアプリで開くので残る (既に動いている
-    ブラウザのタブはどの方式でも閉じられない。Windows でも plugin_host が落ちたときに残る)。
+    ブラウザのタブはどの方式でも閉じられない)。
 - scan / probe の使い捨てプロセスは窓を出さないので、session の env のまま。
 
 ## 10. IPC と model の変更
@@ -606,7 +598,7 @@ OpenSlotGuiEmbedded {
 
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub enum EditorOwner {
-    /// HWND (Windows)。今の PlatformWindowHandle のまま。Linux の X11 の Window は P8 まで残り、P8 で消える。
+    /// X11 の Window。今の PlatformWindowHandle のまま。P8 で消える。
     Native(PlatformWindowHandle),
     /// daw_gui 本体を xdg-foreign v2 で export した handle。保存しない。
     XdgForeign(XdgForeignHandle),
@@ -615,7 +607,7 @@ pub enum EditorOwner {
 
 - `XdgForeignHandle(String)` は、decode の後に「256 byte 以下、ASCII の graphic 文字だけ」を検証する。短い識別子なので blob-less の不変条件 (2) は守られる。
 - open 用の activation token は持たない (§7.4)。
-- Windows の経路は `Native` しか作らない。`PlatformWindowHandle` (`protocol.rs:1064-1077`) は残し、P8 で Linux の X11 の variant を消す
+- `PlatformWindowHandle` と `owner_main_window` は消した (2026-12-26)
   (`OwnerBinding::OwnedBy` の X11 の `WM_TRANSIENT_FOR` の経路も一緒に)。
 
 ### 10.2 PluginEvent (追加)
@@ -636,21 +628,20 @@ pub enum EditorHostFault {
 pub enum EditorNoticeKind { DmabufRejected, ImeUnavailable }
 ```
 
-- `EditorPointer { device: DeviceAddr, pressed: bool }`: §7.5。Linux の両 backend で送る。`project()` は `Some(device.project)`。
+- `EditorPointer { device: DeviceAddr, pressed: bool }`: §7.5。`project()` は `Some(device.project)`。
 - `EditorHostStatus(EditorHostStatus)`: 起動時と変化したときに送る。`project()` は None。
 - `EditorNotice { device: Option<DeviceAddr>, kind: EditorNoticeKind }`: 1 回だけの通知 (dmabuf を compositor が受け取れずエディタを閉じた /
   プラグインの IME が使えない)。
-- これらは Windows / X11 の plugin_host が出さないが、宛先は daw_gui のままなので不変条件 3 (宛先の型) の違反ではない。
 
 ### 10.3 model
 
 - `EditorWindowGeometry { x: i32, y: i32, width, height }` (`common/src/model.rs:455-473`) を次にする:
   `{ #[serde(default)] x: Option<i32>, #[serde(default)] y: Option<i32>, width, height, #[serde(default)] scale: Option<f64> }`。
   古い project はそのまま Some / None として読める (旧 JSON を読む test を 1 本足す)。
-- **位置のまとめ方**: daw_gui は受け取った位置が None なら保存済みの位置を消さない (Windows や X11 で保存した位置を残す。同じ project を
-  Windows で開いたときに使う)。plugin_host は位置が Some で、かつ Windows (と P8 までの X11) のときだけ当てる。
+- **位置のまとめ方**: daw_gui は受け取った位置が None なら保存済みの位置を消さない (X11 で保存した位置を残す)。
+  plugin_host は位置が Some で、かつ P8 までの X11 のときだけ当てる。
 - **サイズの単位**: 今の width / height は物理 px で、どの倍率で測ったかを持たない。nested の Upscale では X の px は論理 px、Sharp では device px に
-  なるので、Windows や X11 の HiDPI で保存したサイズを Upscale で当てると 2 倍の大きさで開く。保存時の px と倍率 (`scale`) を組で持ち、当てるときに
+  なるので、X11 の HiDPI で保存したサイズを Upscale で当てると 2 倍の大きさで開く。保存時の px と倍率 (`scale`) を組で持ち、当てるときに
   論理 px を介して換算する。`scale` の無い古いデータは 1.0 とみなす。backend をまたいだ換算の単体テストを足す。
 
 ### 10.4 その他
@@ -682,16 +673,12 @@ pub enum EditorNoticeKind { DmabufRejected, ImeUnavailable }
 `-terminate` 対策の keepalive 接続は入れない。Xwayland が終わるのは client が 0 になったときだけで、smithay の XWM の接続が数に入る
 (smithay は XFixes の ClientDisconnectMode を設定しない) [verified: xserver `dix/dispatch.c:3536, 3567`]。
 
-## 12. Linux の X11 の経路と Windows の方針
+## 12. X11 の経路の方針
 
-- **Windows**: 何も変えない。エディタは plugin_host の top-level、owner は HWND、`WS_EX_TOOLWINDOW`、`SHDoDragDrop`、JUCE の `isForegroundProcess` の
-  前提もそのまま。winit 0.31 への移行と clipboard の非同期化は Windows のコードにも及ぶので、`make check-windows` / `make clippy-windows` と Windows の
-  実機 sign-off を P3 の完了条件にする (Explorer からの drop とその位置、クリップをエディタへ drop、自窓へ戻して落としても何も起きないこと、2 段の cascade
-  メニュー、IME、2 つ目の起動で前面に出ること、clipboard の copy / paste の全呼び口、`--smoke-test`)。
-- **Linux の X11**: Wayland 専用にする (決定 8)。P8 までは今の X11 の経路が日常の経路なので、P3 の移行で壊さない (P3 の実機 sign-off)。ただし
+- Wayland 専用にする (決定 8)。P8 までは今の X11 の経路が日常の経路なので、P3 の移行で壊さない (P3 の実機 sign-off)。ただし
   X11 にだけ効く改良は足さない (ジェスチャ推定は QueryPointer のまま、送り側の xdnd.rs も凍結)。P8 で次を消す: daw_gui の `with_x11()`、
-  `os_file_drag/xdnd.rs` (541 行) と Linux の `cursor_over_foreign_window`、preview の x11rb の transient、`OsWindow` の Xlib の variant、smoke test の
-  GetImage、plugin_host の `--editor-shell x11` と `OwnerBinding::OwnedBy` の X11 の経路、`PlatformWindowHandle` の X11 の variant。winit は Linux で
+  `os_file_drag/xdnd.rs` (541 行) と `cursor_over_foreign_window`、preview の x11rb の transient、`OsWindow` の Xlib の variant、smoke test の
+  GetImage、plugin_host の `--editor-shell x11` と `OwnerBinding::OwnedBy` の X11 の経路、`PlatformWindowHandle` の X11 の variant。winit は
   x11 の feature を外し (`default-features = false` で wayland の feature だけ)、daw_gui の依存から x11rb を外す (plugin_host は :N のコンテナに
   x11rb を使い続ける)。GNOME 50 と Plasma 6.8 も X11 session をやめる [likely]。Xfce / i3 / MATE / xrdp / X 転送の利用者は対象外になる。
 
@@ -701,21 +688,21 @@ pub enum EditorNoticeKind { DmabufRejected, ImeUnavailable }
 
 | crate | 版 | 理由 | license |
 |---|---|---|---|
-| winit | `=0.31.0-beta.5`。P8 で Linux は x11 の feature を外す | §4.4、§12 | Apache-2.0 (今と同じ) |
+| winit | `=0.31.0-beta.5`。P8 で x11 の feature を外す | §4.4、§12 | Apache-2.0 (今と同じ) |
 | smithay | git、40 桁の rev で固定 (master、XDND bridge を含むもの)。`default-features = false`、`["wayland_frontend", "xwayland"]` | §4.3 | MIT [likely] |
 | smithay-client-toolkit | winit-wayland と同じ 0.21 | 親側 | MIT [verified: 0.20 の Cargo.toml] |
 | calloop | 0.14 | wl-shell の event loop | MIT [verified] |
-| x11rb | 0.13 → 0.14 | winit-x11 と smithay にそろえる。arboard を Linux から外すまでは 0.13 も並ぶ | MIT OR Apache-2.0 [verified] |
+| x11rb | 0.13 → 0.14 | winit-x11 と smithay にそろえる。arboard を外すまでは 0.13 も並ぶ | MIT OR Apache-2.0 [verified] |
 | tiny-skia | 既存 (sctk-adwaita 経由で lock にある) | 自前の titlebar | BSD-3-Clause [verified] |
 | zbus | 既存 (rfd 経由) | fcitx5 の橋渡し | MIT [verified] |
 | ashpd | 既存 0.11.1 (rfd 経由) | 本体の export | MIT [verified] |
 
 - feature の統一: smithay の `xwayland` は x11rb に `composite` / `randr` / `res` / `sync` を足し、wayland-protocols(-wlr) に `server`、rustix /
-  getrandom / profiling / tracing にも feature を足す。Linux では `cargo build -p daw_gui` と `make build` (editor_shell を含む) で daw_gui の木の feature が
-  8 crate ずれる [verified: P1、`cargo tree --target x86_64-unknown-linux-gnu`]。**ただし Linux では作り直しにならない**: cargo は Linux の実行ファイルを
+  getrandom / profiling / tracing にも feature を足す。`cargo build -p daw_gui` と `make build` (editor_shell を含む) で daw_gui の木の feature が
+  8 crate ずれる [verified: P1、`cargo tree --target x86_64-unknown-linux-gnu`]。**ただし作り直しにはならない**: cargo は実行ファイルを
   feature の hash ごとに `target/debug/build/daw_gui/<hash>/out/daw_gui-<hash>` へ別に残し、`target/debug/daw_gui` は hardlink を張り替えるだけ
   [verified: 4 通りが並んで残っている]。最初に 1 回ずつ余分にコンパイルするだけなので、daw_gui に smithay の server 側の feature を背負わせて揃える
-  ことはしない。`scripts/feature_unification_check.sh` は Windows の target (MSVC の exe は hash が付かず 1 つを共有する) だけを見るままにする。
+  ことはしない。
 
 ### 13.2 供給元とライセンスの検査
 
@@ -728,9 +715,7 @@ pub enum EditorNoticeKind { DmabufRejected, ImeUnavailable }
   - ネットワークも cargo-deny も要らない検査として、`scripts/lockfile_guard.py` に「Cargo.lock の `git+` の source は allowlist の URL に限り、fragment に
     40 桁の commit があること」を足す (gates で毎回走る)。
   - Cargo.toml では `rev = "<40 桁の sha>"` で固定し、branch は指定しない。rev を上げるのは phase の区切りだけ。
-- ライセンス: 自前の `scripts/dep_licenses.py` と THIRD-PARTY-NOTICES.md は `x86_64-pc-windows-msvc` の依存グラフしか見ない [verified:
-  `dep_licenses.py:56-57, 166`]。今も x11rb / pipewire は載っていない。P1 で `--check` を windows-msvc と `x86_64-unknown-linux-gnu` の和集合で走らせる。
-  Linux の NOTICES の生成は、Linux の配布物を作るとき (非目標) に行う。
+- ライセンス: 自前の `scripts/dep_licenses.py` と THIRD-PARTY-NOTICES.md は `x86_64-unknown-linux-gnu` の依存グラフを見る。
 
 ### 13.3 Xwayland の実行ファイル
 
@@ -777,7 +762,7 @@ load-bench を含む全モード・全 OS の起動に入る (§14 P1 の検証)
 
 - `daw_plugin_host/src/main.rs` を `startup.rs` / `editor_host.rs` に分割する (移動だけ。§3.3)。
 - HostNotify の後に `loop_wake` を叩く。closure ごとに足さず、`main.rs:734` の `notify` helper が返す sender を「send したら起こす」型で包んで 1 か所で
-  済ませる。Windows でも HostNotify が即座に処理されるようになる (挙動の変化)。
+  済ませる。
 - ChildDisconnected で plugin_host を respawn するとき `open_plugin_guis` を clear する。
 - **frame pacing の計測** (コードは書かない): daw-ui の example は今でも niri 上で Wayland ネイティブに出る (`winit_backend.rs:228` の `EventLoop::new()`、
   同じ renderer、AutoVsync)。niri + NVIDIA で、窓を画面外の列 / 別の workspace へ動かしたとき UI thread が present でどれだけ止まるかを測る。niri は
@@ -793,7 +778,7 @@ load-bench を含む全モード・全 OS の起動に入る (§14 P1 の検証)
   結論: 別スレッドの present や自前の pacing は要らない。`pre_present_notify` を必ず呼ぶ (§9.3)。present mode はどちらも Mailbox を出すが、
   変えない (FIFO のままで止まらないため)。
 - 検証: `cargo test -p daw_plugin_host --bin daw_plugin_host host_notify_wakes_plugin_main` (別スレッドから積み、poll が戻ること)、
-  `cargo test -p daw_gui --lib child_disconnected_clears_open_guis`、`make check-windows` / `make clippy-windows`、`make arch-lint`。
+  `cargo test -p daw_gui --lib child_disconnected_clears_open_guis`、`make arch-lint`。
 
 ### P1 editor_shell の spike: エディタ 1 枚 + 最小の popup + テスト基盤 (約 3,100: editor_shell 2,300、startup 200、基盤 600)
 
@@ -805,9 +790,8 @@ load-bench を含む全モード・全 OS の起動に入る (§14 P1 の検証)
   hints → min/max、override-redirect → xdg_popup の最小形を**木の規則ごと** (§6.4)、`wire_str`、`catch_unwind`)。daw_plugin_host の同期 `fn main`、
   `--editor-shell nested`、`shell_link.rs`。daw_gui からは届かない (`--editor-selftest` からしか使わない) が、`#[tokio::main]` の撤去は全モードに入る。
 - 基盤 (§15): `scripts/wl_headless.sh` / `scripts/test_wayland.sh`、`make test-wayland`、試験用の X client、devShell の追加物。
-- 依存の作業: smithay の git、sctk 0.21、calloop 0.14、x11rb 0.14 が Cargo.lock に入るのはこの段階なので、`make audit` / `make license-check`
-  (Linux の target を足した和集合)、`deny.toml` の `[sources]`、`lockfile_guard.py` の git の検査をここで済ませる (§13)。feature の和と
-  feature_unification_check の Linux 版は、Linux では作り直しが起きないと確かめたので行わない (§13.1)。`TEST_PKG_NAMES` と `members` に editor_shell、`arch_lint.sh` の `rs_dirs` と
+- 依存の作業: smithay の git、sctk 0.21、calloop 0.14、x11rb 0.14 が Cargo.lock に入るのはこの段階なので、`make audit` / `make license-check`、`deny.toml` の `[sources]`、`lockfile_guard.py` の git の検査をここで済ませる (§13)。feature の和は、作り直しが
+  起きないと確かめたので揃えない (§13.1)。`TEST_PKG_NAMES` と `members` に editor_shell、`arch_lint.sh` の `rs_dirs` と
   common 依存の検査に editor_shell を足す。CLAUDE.md の Development Workflow に `make test-wayland` を 1 行足す。
 - 自動の検証 (`make test-wayland`): 私設の sway headless の中で、試験用の X client (既知の色の 400x300 の窓) を出し、
   - toplevel が 1 枚あって app_id が正しい / `grim -T` の画素が正しい / 仮想ポインタのクリックが正しい座標で X に届く / ✕ で `WM_DELETE_WINDOW` が届く /
@@ -816,16 +800,15 @@ load-bench を含む全モード・全 OS の起動に入る (§14 P1 の検証)
   - **文字列**: NUL を含む `_NET_WM_NAME` と 8 KiB の `_NET_WM_NAME` を付けた X 窓を出しても wl-shell が落ちず、title は切られる、
   - **signal と寿命**: plugin_host と Xwayland に SIGTERM を送っても両方残り、Shutdown で両方終わる。plugin_host を kill -9 すると 1 秒以内に Xwayland が消える、
   - reparent の下で plugin-main の ConfigureNotify と座標の扱いが変わらない。
-- 回帰: `--probe-vst3` / `--probe-clap` / `--scan-plugins` / `--ara-selftest` / `--load-bench` と通常起動 (既存の起動系テスト 1 本)、`make check-windows` /
-  `make clippy-windows`、`make arch-lint`。
+- 回帰: `--probe-vst3` / `--probe-clap` / `--scan-plugins` / `--ara-selftest` / `--load-bench` と通常起動 (既存の起動系テスト 1 本)、`make arch-lint`。
 - 実機: niri で `daw_plugin_host --editor-shell nested --editor-selftest <Surge XT>` / Vital を開き、2 段メニューも含めて目視で sign-off。
 - **状態 (2026-12-13)**: 実装と自動の検証は済み、実機の sign-off 待ち (未 commit)。`make test-wayland` は editor_shell 3 本
   (画素・app_id・クリック座標・✕・親の外の override-redirect / popup の寿命 / NUL と 8 KiB の title)、daw_plugin_host 5 本 (SIGTERM に耐え
   kill -9 で Xwayland が 1 秒以内に消える / 普通の終了で両方終わる / 親に繋げないと none / reparent の下のホスト起点リサイズがプラグインに届く /
   Surge XT の 2 段メニューが 1 段目に接して出て compositor にずらされない) がすべて通る。エディタ役は x42 fil4 (LV2 の X11 UI) と Surge XT
   (devShell が `DAW01_TEST_LV2_X42` / `DAW01_TEST_CLAP_SURGE` で渡す)。回帰は `--probe-clap` / `--scan-plugins` / `--load-bench` と
-  daw_gui の起動 (device_chain_smoke)、`make clippy` / `check-windows` / `clippy-windows` / `arch-lint` / `license-check` / `audit`
-  (sources の canary で発火も確認)。`--ara-selftest` は Linux に ARA のプラグインが無く、引数の解釈まで。
+  daw_gui の起動 (device_chain_smoke)、`make clippy` / `arch-lint` / `license-check` / `audit`
+  (sources の canary で発火も確認)。`--ara-selftest` は手元に ARA のプラグインが無く、引数の解釈まで。
 
 ### P2 D&D の spike (約 900)
 
@@ -855,15 +838,15 @@ load-bench を含む全モード・全 OS の起動に入る (§14 P1 の検証)
 ### P3 winit 0.31 へ移行 (挙動は変えない)、DnD の中立 event、clipboard の非同期化 (約 1,100)
 
 **状態 (2026-12-13)**: 移行と DnD の中立 event は実装・自動検証済み (未 commit、branch `wayland-p3`)。clipboard の非同期化は **P4 へ移した**
-(下の「P3 で入れなかったもの」)。実機 sign-off (Windows と niri の X11) 待ち。
+(下の「P3 で入れなかったもの」)。実機 sign-off (niri の X11) 待ち。
 - 入れたもの: `AppEventSender` (`daw_gui/src/app_event_sender.rs`、`runner/wake.rs`)、`ApplicationHandler` の移行 (`can_create_surfaces`、`exiting` を
   `save_state_on_exit` へ)、pointer 系の改名、`FileDragTracker` と中立の `FileDrag{Entered,Moved,Dropped,Left}` (位置つき)、IME は
-  `request_ime_update`、Windows の owner は `WindowAttributesWindows`、examples の追随、`DAW01_WINDOW_BACKEND=wayland` の opt-in (Wayland backend は
+  `request_ime_update`、examples の追随、`DAW01_WINDOW_BACKEND=wayland` の opt-in (Wayland backend は
   描画と入力の検証用)。flake に libXfixes / libXext (winit-x11 0.31 の dlopen)。
-- 検証: `make check` / `clippy` / `check-windows` / `clippy-windows` / `arch-lint` / `audit` / `license-check` / `build`、`make test-wayland` 13 本
+- 検証: `make check` / `clippy` / `arch-lint` / `audit` / `license-check` / `build`、`make test-wayland` 13 本
   (新規: `daw_gui/tests/wayland_dnd.rs` — 外のアプリ dragon-drop から daw_gui 本体の窓へ WAV を drop し、本体が受けて取り込むまで)。
   daw_gui を winit の Wayland backend で起こした画面 (私設 sway、描画・メニュー・取り込み) も目視した。
-- **P3 で入れなかったもの**: (1) clipboard の非同期化: arboard が X11 / Windows で動き続け、Wayland backend は opt-in の間は arboard の経路で足りる。
+- **P3 で入れなかったもの**: (1) clipboard の非同期化: arboard が X11 で動き続け、Wayland backend は opt-in の間は arboard の経路で足りる。
   非同期の contract は、実際に非同期の backend (winit の clipboard) をつなぐ P4 で作るほうが、同期で完了する backend に対して作った contract を
   後で作り直すより確実 (§9.2 の設計はそのまま)。(2) x11rb 0.14 への揃え: lock に 0.13 と 0.14 が共存している (実害は無い。0.13 を引く依存を特定して
   別 commit)。(3) `OwnDragSession`: P6/P7 の外へのドラッグと一緒に。
@@ -872,17 +855,16 @@ load-bench を含む全モード・全 OS の起動に入る (§14 P1 の検証)
 
 - §9.2 の移行、ui platform / winit_backend の移行、examples の追随。x11rb 0.14 への移行は**独立した commit** にし、plugin_host の X11 のコードを
   単独で切り分けられるようにする。
-- 中立の DnD event に位置を持たせる (Wayland と Windows の受け側の土台。Linux X11 の drop 位置のバグ (§1.4) もこれで直る)。`OwnDragSession`
-  (Windows と、P8 までの X11 の同期 loop の版。どちらも「loop の前に開き、loop の後に閉じる」同じコード)。
+- 中立の DnD event に位置を持たせる (Wayland の受け側の土台。X11 の drop 位置のバグ (§1.4) もこれで直る)。`OwnDragSession`
+  (P8 までの X11 の同期 loop の版。loop の前に開き、loop の後に閉じる)。
 - clipboard の非同期化 (`PasteRequest`、§9.2)。
 - X11 にだけ効く改良は足さない (§12)。
 - 文書: ui/CLAUDE.md (イベント dispatch の idiom と winit 0.31 の罠)、debug-ui / debug-gui skill。
-- 検証: `make check` / `clippy` / `check-windows` / `clippy-windows` / `arch-lint` / `audit` / `license-check` / `build`。ui の input の単体テスト
+- 検証: `make check` / `clippy` / `arch-lint` / `audit` / `license-check` / `build`。ui の input の単体テスト
   (DragMoved が位置を更新し、Dropped が直前の位置を使う)、clipboard の単体テスト (受け取る前に hover が動いても、要求したときの面に貼る)。
-  `--smoke-test` を Windows と Linux (今の X11 の GetImage) で。
+  `--smoke-test` (今の X11 の GetImage)。
 - 実機 sign-off:
-  - **Windows** (§12 の項目)。
-  - **Linux の今の日常の経路 (niri + satellite の X11)**: #36 / #49 / #65 / #160 / #141、リサイズの両方向、close、LV2 の X11UI、2 段メニュー、
+  - **今の日常の経路 (niri + satellite の X11)**: #36 / #49 / #65 / #160 / #141、リサイズの両方向、close、LV2 の X11UI、2 段メニュー、
     clipboard。P8 までこれで作業するので、壊していないことを確かめる。
 
 ### P4 daw_gui の Wayland backend (opt-in。既定は X11 のまま) (約 1,300)
@@ -908,7 +890,7 @@ load-bench を含む全モード・全 OS の起動に入る (§14 P1 の検証)
   2 つ目の起動の activation (token を socket で運び、本体が winit の `wl_display` 上の専用 queue で `xdg_activation_v1.activate`。token が無ければ
   `request_user_attention`。子へ `XDG_ACTIVATION_TOKEN` を渡さない)、`--smoke-test` の Wayland 撮影 (`ext_foreign_toplevel_list_v1` + 外部の `grim -T`)。
 - **clipboard は設計から変えた**: winit の非同期 clipboard (`PasteRequest`) は作らず、arboard の `wayland-data-control` で Wayland を直接読み書きする
-  (同期の `ClipboardProvider` のまま)。理由: P4 の目的 (外部 drop と往復) は満たせ、非同期の contract は全 OS の 4 つの呼び口に及ぶ割に得るものが無い。
+  (同期の `ClipboardProvider` のまま)。理由: P4 の目的 (外部 drop と往復) は満たせ、非同期の contract は 4 つの呼び口に及ぶ割に得るものが無い。
   代償: data-control を出さない compositor (mutter) では X11 (Xwayland) へ落ちる。**mutter / KWin の確認で落ちるなら、そのとき非同期化へ戻る** (見直しはこのイベントで)。
 - rfd の親: Wayland の窓は `native_window_id` が `None` なので親なしで開く (owner が `None` で送られる不変条件もこれで守られる)。窓の外への drag は Wayland では出ない (no-op、P7)。
 - 検証: `make test-wayland` に `wayland_clipboard` (wl-copy / wl-paste との往復)、`wayland_smoke` (`--smoke-test` が PASSED)、`wayland_dnd` の 2 つ目の起動の token を足した。全部通る。
@@ -949,7 +931,7 @@ piano roll の warp は「lock → hint → 次の present で commit → その
 ドラッグが始まらなかった (Redux へ落とせない)。今は動かし始めに `start_drag` し、本体窓の上の drag の位置と drop を pointer の移動と release に、
 それ以外の終わり方を移動の取り消し (`UiHost::cancel_drag`) に写す (`view/runner/os_file_drag.rs`)。winit の `start_drag` は keyboard focus のある
 seat を使うので、本体窓が focus を得るまで待つ。検証: `clip_drag_hands_the_file_to_a_window_over_the_arrangement` (sway headless)。
-**2026-12-23 に入れた子窓への中継** (`daw_plugin_host/src/editor_dnd_linux.rs`): smithay の `X11Surface: DndFocus` は top-level の `XdndAware` しか見ないが、
+**2026-12-23 に入れた子窓への中継** (`daw_plugin_host/src/editor_dnd.rs`): smithay の `X11Surface: DndFocus` は top-level の `XdndAware` しか見ないが、
 `XdndAware` を名乗るのは容れ物ではなくプラグインの子窓 (Redux で実測) なので、ドロップがどこにも届かなかった。容れ物が受け手として名乗り、カーソルの下の
 一番深い `XdndAware` の子窓へ Enter / Position / Leave / Drop を、返事の Status / Finished をドラッグ元へ中継する。
 検証: `a_drag_reaches_the_plugins_child_window` と、実物の Redux への drop (sway headless)。
@@ -1007,11 +989,11 @@ seat を使うので、本体窓が focus を得るまで待つ。検証: `clip_
   plugin_host の既定を `nested` にする。§12 の一覧の X11 の経路を消し、winit の x11 の feature と daw_gui の x11rb を外す。消す前に、P6 で
   yabridge などが nested で動くこと、P7 で D&D が全方向で通ることを確かめ終えている (X11 へ逃げる道が無くなるため)。
 - 文書: `docs/linux.md` (Wayland 専用であること、確認済みの環境を NixOS + niri の実機に改める、WSLg では日本語入力とエディタの親付けが無いこと、
-  compositor ごとの IME の設定、Xwayland の解決)、`docs/plan_plugin_editor_topwindow.md` の Linux 節、root CLAUDE.md の「プラグインエディタ窓」節と
-  smoke test の手順 (Linux は `make smoke-test`)、debug-plugin-gui skill の Wayland 版、この文書の状態。
+  compositor ごとの IME の設定、Xwayland の解決)、root CLAUDE.md の「プラグインエディタ窓」節と
+  smoke test の手順 (`make smoke-test`)、debug-plugin-gui skill の Wayland 版、この文書の状態。
 - 検証: sway headless で、試験 X の copy → daw_gui の paste とその逆。focus の無いエディタで copy → focus を戻すと paste できる。double-click の後の
   ポインタ位置が warp 先、外れたときに anchor が press の位置に戻る。起動時の検査の単体テスト (global と version の組み合わせごとに、止める /
-  どの劣化を通知するか。WSLg 相当 → 日本語入力なし・エディタは従属しない)。X11 の撤去の後に `make check-windows` / `clippy-windows` /
+  どの劣化を通知するか。WSLg 相当 → 日本語入力なし・エディタは従属しない)。X11 の撤去の後に
   `arch-lint` / `audit` / `license-check`。実機: niri / GNOME / KDE の sign-off の checklist。**IME の構成**: niri / GNOME / KDE × fcitx5 / ibus で、
   歌詞欄の日本語入力 (preedit の位置と確定を含む)。
 
@@ -1073,8 +1055,8 @@ activation・IME を含まない)、WDL の bridge と delegate で 6,809、wini
 
 着手前に UI の見せ方・操作を確定させる (CLAUDE.md)。2026-12-13 にすべて確定した (各項の「決定」)。
 
-1. **エディタ窓の見せ方** — **決定 (2026-12-13): A**。A) 本体窓の上に浮く従属窓 (Windows の owner 窓と同じ。niri では floating で本体の上、
-   GNOME / KDE では本体の上で中央)。B) 本体窓の中に docking (compositor を daw_gui に移す設計になり、Windows とは見た目が分かれる)。
+1. **エディタ窓の見せ方** — **決定 (2026-12-13): A**。A) 本体窓の上に浮く従属窓 (niri では floating で本体の上、
+   GNOME / KDE では本体の上で中央)。B) 本体窓の中に docking (compositor を daw_gui に移す設計になる)。
 2. **窓の枠 (本体・preview・エディタ)** — **決定 (2026-12-13): A**。A) compositor に合わせる (SSD を出してくれるなら任せる。無ければ本体と preview は winit の adwaita の CSD、
    エディタは同じ見た目に寄せた自前の titlebar。GNOME では本体にも adwaita のタイトルバーが付く)。B) 本体もエディタも常に自前のタイトルバー。
    C) エディタは枠なし (niri の流儀。Mod+ドラッグで動かし、Mod+Q で閉じる)。
@@ -1083,18 +1065,18 @@ activation・IME を含まない)、WDL の bridge と delegate で 6,809、wini
    正しい大きさで少しぼやける (Upscale)。プラグインごとに上書きでき、上書きはユーザー設定 (プラグイン id ごと) に保存する。Xft.dpi を読む toolkit の
    プラグインは今より少しぼやける。B) すべて Upscale (どれも正しい大きさで少しぼやける)。C) 今と同じ (すべて device の px で描かせて DPI のヒントを出す。
    くっきりだが、JUCE などは半分の大きさのまま)。
-4. **窓の保存 (Wayland)** — **決定 (2026-12-13): A**。A) サイズと maximized だけを保存し、位置は compositor に任せる。Windows や X11 で保存した位置は消さない。B) サイズも保存しない。
+4. **窓の保存 (Wayland)** — **決定 (2026-12-13): A**。A) サイズと maximized だけを保存し、位置は compositor に任せる。X11 で保存した位置は消さない。B) サイズも保存しない。
 5. **オーディオクリップのドラッグ (Wayland)** — **決定 (2026-12-13): A**。A) 動かし始め (slop を超えた時点) から OS のドラッグにする。外の窓や
    エディタに落とすと素材ファイルが渡り、窓の中では今まで通り移動。**修飾キー (Ctrl = リンクコピー、Ctrl+Shift = 独立コピー、Alt = スナップを外す) は
-   今まで通り途中でも効く** (niri / KDE / Windows)。GNOME だけは compositor が drag 中のキーを消費するので、動かし始めの状態で決まる (§8.2。「全
+   今まで通り途中でも効く** (niri / KDE)。GNOME だけは compositor が drag 中のキーを消費するので、動かし始めの状態で決まる (§8.2。「全
    compositor で動かし始めに凍結する」初案はユーザーが却下)。Esc は、GNOME / KDE では OS のドラッグそのものを取り消してクリップが元に戻り、niri では
    窓の中の移動を取り消すが OS のドラッグは離すまで続く (winit に cancel が入るまで)。その間のカーソルは compositor の DnD カーソル。B) クリップに
    専用の取っ手を付け、取っ手を掴んだときだけ OS のドラッグ。C) 本体窓の外へ出た時点で OS のドラッグに切り替える (エディタへ落とすには一度窓の外へ
    出して戻す必要がある。§4.5)。
-6. **エディタを閉じたときの focus** — **決定 (2026-12-13): B**。A) 他のエディタが開いていても本体に戻す (Windows と同じ。Space で再生できる。
+6. **エディタを閉じたときの focus** — **決定 (2026-12-13): B**。A) 他のエディタが開いていても本体に戻す (Space で再生できる。
    GNOME は compositor が自分でそうする)。B) compositor に任せる (niri では残っている別のエディタへ移る)。B により、close の token と
    `PluginEvent::ActivateOwner` を設計から外した (§7.4)。
-7. **プラグインのショートカットの優先順位 (Linux)** — **決定 (2026-12-13): A**。A) 今の Linux と同じく、登録済みの chord はホストが先に取る。プラグインの popup が出ている間だけは
+7. **プラグインのショートカットの優先順位** — **決定 (2026-12-13): A**。A) 今と同じく、登録済みの chord はホストが先に取る。プラグインの popup が出ている間だけは
    プラグインに渡す。B) エディタに focus がある間は、全部のキーをプラグインへ渡す (ホストの chord はエディタの上では効かない)。
 8. **X11 session** — **決定 (2026-12-13): B (Wayland 専用)**。A) 残す。同じ binary で実行時に選び、機能は凍結し、回帰は自動テストで守る。
    B) Wayland 専用にする。X11 の経路は P8 で消す。WSLg は動くが、日本語入力とエディタの親付けが無い (§9.1)。Xfce / i3 / xrdp などは対象外。
@@ -1126,9 +1108,6 @@ activation・IME を含まない)、WDL の bridge と delegate で 6,809、wini
 - **winit が beta**: beta が上がるたびに breaking change。changelog が実装と食い違う。drag の cancel が無い。`start_drag` は keyboard focus を前提にする。X11 の
   DnD が `translate_coords` の `.expect` で panic しうる。完全一致で固定し、tag のソースを正とし、upstream に PR (cancel_drag、activation token への serial #4782、
   expect) を出す。stable が出たらもう一度移行する。
-- **Windows への波及**: winit 0.31 への移行と clipboard の非同期化は、Windows の proxy の型、owner の渡し方、HWND の型、IDropTarget の event、paste の全呼び口に
-  及ぶ。Windows の `SHDoDragDrop` と winit の `IDropTarget` の相互作用 (handler が stack に乗っている間は buffer される) は偶然に支えられていて脆い。
-  `OwnDragSession` で偶然に頼らない形にし、Windows の実機で sign-off する。
 - **frame pacing** (P0 で測った。§14 の P0): `pre_present_notify` を呼ばない FIFO の present は、隠れた窓で UI thread を止める (niri + NVIDIA で毎回
   約 1 秒、sway で隠れている間ずっと)。`pre_present_notify` を呼べば止まらない (winit が frame callback まで次の `RedrawRequested` を遅らせる)。
   残るリスク: 隠れている間は `RedrawRequested` が来ない (sway) か 1 秒に 1 回 (niri) になるので、描画に乗せている描画以外の処理 (tick など) が
@@ -1139,8 +1118,8 @@ activation・IME を含まない)、WDL の bridge と delegate で 6,809、wini
 - **HiDPI の見え方が今と変わる**: 決定 3 (自動) では、Xft.dpi を読む toolkit のプラグインは今の niri + satellite よりわずかにぼやけ、JUCE などは今より大きく (正しい大きさに) なる。
 - **X11 へ逃げる道が無い** (決定 8): nested で壊れるプラグイン (yabridge / Wine など) や、必要な protocol を欠く compositor では、エディタが使えないか
   劣化したまま。P8 で X11 の経路を消す前に、P6 / P7 の実機で主要なプラグインを確かめ終える。
-- **依存の増加**: smithay (git)、wayland-server、xkbcommon。`make audit` と `make license-check` が要る。arboard を Linux から外すまでは x11rb 0.13 と 0.14 が並ぶ。
-- **サイズ budget**: main.rs (余裕 7)、ui.rs (余裕 3)、runner.rs (天井 1455 / 実測 1432)、`editor_window_linux.rs` (約 793)。新しいコードは子 module と新 crate に置き、
+- **依存の増加**: smithay (git)、wayland-server、xkbcommon。`make audit` と `make license-check` が要る。arboard を外すまでは x11rb 0.13 と 0.14 が並ぶ。
+- **サイズ budget**: main.rs (余裕 7)、ui.rs (余裕 3)、runner.rs (天井 1455 / 実測 1432)、`editor_window.rs` (約 793)。新しいコードは子 module と新 crate に置き、
   main.rs は P0 で先に分割する。
 - **見積もり**: 初版の 9,700 行から、レビューで約 12,300 行に増えた (P2 の D&D spike、テスト基盤、dmabuf の非 immed の扱い、syncobj、自前の titlebar、paste の
   非同期化の設計)。
@@ -1155,7 +1134,6 @@ activation・IME を含まない)、WDL の bridge と delegate で 6,809、wini
    動くか (P6)。
 5. Xwayland の死をプラグインの Xlib の IO error handler が先に拾ってプロセスを exit させたとき、daw_gui での帰属 (note_crashed) が誤りうる。頻度はバグか crash の
    ときだけ。
-6. Windows の clipboard を winit にそろえられるか (P3)。
 
 ## 18. レビューの記録
 
@@ -1171,7 +1149,7 @@ activation・IME を含まない)、WDL の bridge と delegate で 6,809、wini
 - activation: open の token、daw_gui の guest seat、close 時の 100ms の同期待ちを削った (親付けを最初の commit の前に済ませれば compositor が自分で focus を
   渡す。close の token は wl-shell が親側を壊す前に作れば足りる)。
 - 段取り: 先例の無い D&D の bridge を P2 の spike に前倒しした。frame pacing を P0 で実機計測する。main.rs の分割を P0 の最初に置いた。依存の監査を P1 へ
-  移した。Linux X11 の実機 sign-off を移行の段階に足した。
+  移した。X11 の実機 sign-off を移行の段階に足した。
 - テスト基盤: 隔離 (XDG_RUNTIME_DIR・DISPLAY・D-Bus・Vulkan の ICD)、skip で緑にしない、`#[ignore]` + runner、pixman と GPU の profile。
 - 決定事項: HiDPI (今の見え方を基準に書き直し)、D&D の修飾キーと Esc の compositor ごとの違い、子プロセス (xdg-open の shim)、app_id を追加。
 
@@ -1189,10 +1167,77 @@ activation・IME を含まない)、WDL の bridge と delegate で 6,809、wini
   反する B (すべて session) を外した。
 - 決定 11 = app_id は `io.github.quek.daw_01`、エディタは `io.github.quek.daw_01.PluginEditor`。
 
+## 19. エディタ窓とプラグインの間の契約
+
+VST3 / CLAP が決めているリサイズ・開閉・スレッドの約束と、実際のプラグインで踏んだ落とし穴。窓の実装は
+`daw_plugin_host/src/editor_window.rs` (module doc に X11 の側の約束)、手順は `editor_host.rs`。
+
+### 19.1 開く手順 (`PluginHost::open_gui`)
+
+窓は隠したまま作り、最後に 1 回だけ見せる。
+
+    gui_create_embedded()            (VST3: createView + setFrame / CLAP: gui.create)
+      -> gui_sizer().can_resize()    attach 前の申告 -> should_offer_resize_frame()
+      -> gui_get_size()              初期サイズ (0x0 なら 800x600)
+      -> EditorWindow::create(...)   隠した容れ物の窓
+      -> shell_link::set_route(...)  出し先 (別の窓 / 本体の中) を map の前に伝える
+      -> gui_set_scale(...)
+      -> editor.attach_sizer(...)    attach の直前。attached の中から resizeView が来る
+      -> gui_set_parent(window_id)   (VST3: attached / CLAP: set_parent)
+      -> pump_pending_messages()
+      -> gui_show()
+      -> can_resize() を問い直す      attach 後の値が正。変わっていれば set_resizable()
+      -> set_client_size(保存値か plugin の値)
+      -> show_and_focus()            ここで 1 回だけ
+
+- attach の前には大きさや可否を答えられないプラグイン (Arturia 系) があるので、どちらも attach の後に問い直す。
+- `attach_sizer` が早すぎると `attached` より前に `onSize` を呼び、遅すぎると `attached` の内側から来る `resizeView` を捌けない。
+- 閉じるときは `gui_destroy` (VST3 は `setFrame(nullptr)` → `removed()`) を先に、容れ物の窓を後に壊す。逆だとプラグインの子窓が
+  付いたまま親が消える。
+
+### 19.2 ホスト起点のリサイズ (ユーザーのドラッグ・compositor の configure)
+
+    ConfigureNotify -> checkSizeConstraint / adjust_size で矯正 -> 変わったら窓を直す
+                    -> onSize / set_size。ただし **プラグインの今の大きさと違うときだけ** (feedback loop を防ぐ)
+
+- `checkSizeConstraint` の**戻り値では分岐しない**。ヘッダは戻り値を規定しておらず (「不可なら rect を許容サイズへ直す」だけ)、
+  dev portal は実プラグインが `kResultTrue (always)` を返すと注記している。**呼び出し前後の rect の比較**で採否を決める (JUCE と同じ)。
+- CLAP の `adjust_size` は *"Returns true if the plugin could adjust the given size."* と明示されているので、戻り値で分岐する。
+- リサイズの枠を出すか (`plugin_instance::should_offer_resize_frame`): CLAP は `can_resize()` の申告を尊重する (`gui.h` が drag の前提条件として
+  規定)。VST3 は `canResize()` が false でも枠を出し、`checkSizeConstraint` に丸めさせる (`iplugview.h` に禁止規定が無く、false を返しても
+  リサイズに追従するプラグインがある — Renoise Redux)。
+
+### 19.3 プラグイン起点のリサイズ (`resizeView` / `request_resize`)
+
+`editor_window::plugin_requested_resize` が**同じコールスタックで**窓を直し、通知まで済ませる (`iplugview.h`: *"Afterwards, in the same
+callstack, the host has to call IPlugView::onSize ()"*)。
+
+- 再入中なら false (VST3 は `kResultFalse`)。今の大きさと同じなら何もせず true。
+- **`checkSizeConstraint` / `adjust_size` は掛けない** (矯正はホスト起点だけ)。掛けると要求値と `onSize` の引数がずれる。
+- 窓が無い / 別スレッドからの `request_resize` (CLAP は `[thread-safe]`) は `HostNotify::Resize` に落とし、plugin-main の周回で同じ関数へ合流させる。
+
+### 19.4 所有と保存
+
+- `EditorSizer` はプラグインの GUI への借り物のポインタだけを持つ。`gui_destroy` は最初に「生きている」印を落とし、以後の sizer の呼び出しを無効にする。
+- 窓の大きさと位置は `PluginEvent::SlotGuiGeometry` で daw_gui へ送り、`ViewState.plugin_editor_windows` に保存する (`Song` ではないので `*` は
+  付かない)。前回のサイズを当てるのは、リサイズの枠を出すプラグインだけ。
+
+### 19.5 CLAP GUI の落とし穴
+
+いずれも仕様書だけ読んで書くと踏む。根拠は VCV Rack をはじめとする実プラグインの挙動。
+
+- **初めて開くときに `set_size` を呼ばない**。`set_size` は「前回保存したサイズを復元する」ための呼び出しで、「これから開く窓の大きさを教える」
+  ものではない。初回に投げると、後続の `gui.show` を拒否するプラグインがある (VCV Rack)。`get_size` の値を窓に反映するだけにする。
+- **`gui.show` が `false` を返しても destroy しない**。`create` と `set_parent` が成功していれば、GUI は実際に動いていることがある
+  (VCV Rack で実測)。ログの警告に留める。
+- **`set_parent` と `show` の間で 1 回 pump する**。`set_parent` の中で自分宛てに初期化の続きを積むプラグインがある。plugin-main スレッドで
+  `pump_pending_messages()` を呼ぶ。
+- **`clap_host_gui` の `host_data` は、動かない所に置いたホスト** (`Box` の中身) を指す。callback は任意のスレッドから来うる。
+
 ## 参照
 
 - 調査の記録: 2026-12-13 の調査とレビュー (xwayland-satellite / winit / 入れ子 compositor / 先例 / daw_gui 側)。主な一次情報: xwayland-satellite issue #133・PR #534、
   winit PR #4571・#4810・tag v0.31.0-beta.5 (b3ae182)、smithay master 385347e、REAPER WDL PR #40、JUCE 8.0.4 と wayland preview branch、VST3 SDK 3.8 `iwaylandframe.h`、
   `free-audio/clap-wayland-experiment`、niri v26.04 (8ed0da4)、mutter 48.0 / 51.1、xserver master 0da4d248 / xwayland-24.1.4、fcitx5 5.1.12、wayland-protocols 1.50、
   sway 1.12、weston-mirror 7fbf6931。
-- 今の契約: [plan_plugin_editor_topwindow.md](plan_plugin_editor_topwindow.md)、[linux.md](linux.md)。
+- エディタ窓の契約: §19、開発環境: [linux.md](linux.md)。

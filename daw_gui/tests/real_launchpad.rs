@@ -32,9 +32,9 @@ fn launchpad_pro_mk3_enters_daw_session_mode() {
     println!("inputs: {:?}\ncontrollers: {:?}", plan.inputs, plan.controllers);
     let c = plan.controllers.first().expect("Launchpad Pro MK3 の DAW ポートが見つからない (つないでいるか)");
 
-    let in_port = input.ports()[ports::unique_names(&in_names).iter().position(|n| *n == c.input_name).unwrap()].clone();
+    let in_port = input.ports()[ports::unique_names(&in_names).iter().position(|n| *n == c.name).unwrap()].clone();
     let unique_out = ports::unique_names(&out_names);
-    let out_port = output.ports()[unique_out.iter().position(|n| *n == c.output_name).unwrap()].clone();
+    let out_port = output.ports()[unique_out.iter().position(|n| *n == c.name).unwrap()].clone();
 
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     let _conn_in = input

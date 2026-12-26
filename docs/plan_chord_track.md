@@ -227,7 +227,7 @@
 ## 5. 全作業共通の規則
 
 - 規範は root の `CLAUDE.md`。**最小の動く形を先に作り、動かして確かめてから広げる**。
-- 着手時: `cp -r F:/dev/daw_01/third_party <worktree>/third_party` (実コピー。junction / symlink 禁止) → `make build`。
+- 着手時: `make build`。
 - 検証: 触った crate の `cargo check -p <crate>`、関係するテスト target を名指しで。GUI / IPC / 再生を跨ぐ確認は
   `daw_gui --script <js>` (headless、無音) を自分で回す。**全件系 (`make test` / `make test-nolaunch` / `make clippy` /
   `make arch-lint` / `make gates`) は回さない** (統合後に main が 1 回)。窓が出る起動 (`--gui` / `make run`) はしない
@@ -239,7 +239,7 @@
 - **止める基準**: 最小の動く形が 2 時間で動かなければ、書きかけを WIP commit して止め、何が塞いでいるかを報告する。
   見積もりが膨らみ続けたら続ける前に報告する。
 - 終わったら: 最終メッセージに「実装したこと / 計画から変えた判断 / 回した検証と結果 / 残したこと / 他の作業の持ち場を
-  触った箇所」を書く。同じ内容を `F:/dev/daw_01/.claude/herdr/157/<名前>_report.md` にも書く。
+  触った箇所」を書く。同じ内容を main checkout の `.claude/herdr/157/<名前>_report.md` にも書く。
 
 ## 6. 参照製品の一次情報 (2026-11-22 調査)
 

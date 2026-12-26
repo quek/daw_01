@@ -108,12 +108,11 @@ fn entry(id: &str, name: &str, is_default: bool) -> AudioDeviceEntry {
 fn device_list() -> AudioDeviceList {
     AudioDeviceList {
         system_outputs: vec![
-            entry("wasapi:spk", "スピーカー (Realtek(R) Audio)", true),
-            entry("wasapi:hdmi", "DELL U2720Q (NVIDIA High Definition Audio)", false),
-            entry("wasapi:usb", "USB DAC", false),
+            entry("pipewire:spk", "スピーカー (Realtek(R) Audio)", true),
+            entry("pipewire:hdmi", "DELL U2720Q (NVIDIA High Definition Audio)", false),
+            entry("pipewire:usb", "USB DAC", false),
         ],
-        system_inputs: vec![entry("wasapi:mic", "マイク (USB Audio Device)", true)],
-        asio_drivers: vec![entry("{A}", "FL Studio ASIO", false), entry("{B}", "Realtek ASIO", false)],
+        system_inputs: vec![entry("pipewire:mic", "マイク (USB Audio Device)", true)],
     }
 }
 
@@ -140,16 +139,15 @@ fn system_state(app: &mut AppData) {
     });
 }
 
-/// ASIO のドライバーで動いている (ch に名前があり、レートもバッファも選べる)。
-fn asio_state(app: &mut AppData) {
+/// どの項目も選べるデバイスで動いている (ch に名前があり、レートもバッファも選べる)。
+fn selectable_state(app: &mut AppData) {
     app.audio_device.devices = Some(device_list());
-    app.audio_device.config.driver = AudioDriverKind::Asio;
-    app.audio_device.config.asio_driver = Some(AudioDeviceRef { id: "{A}".into(), name: "FL Studio ASIO".into() });
+    app.audio_device.config.driver = AudioDriverKind::Synthetic;
     app.audio_device.config.buffer_frames = Some(256);
     app.audio_device.info = Some(AudioDeviceInfo {
-        driver: AudioDriverKind::Asio,
-        output_name: "FL Studio ASIO".into(),
-        input_name: Some("FL Studio ASIO".into()),
+        driver: AudioDriverKind::Synthetic,
+        output_name: "Synthetic (ramp)".into(),
+        input_name: Some("Synthetic (ramp)".into()),
         sample_rate: 48_000,
         buffer_frames: 256,
         sample_rates: vec![44_100, 48_000, 88_200, 96_000],
@@ -160,19 +158,15 @@ fn asio_state(app: &mut AppData) {
         active_inputs: ChannelRange { first: 0, count: 2 },
         input_latency_frames: 300,
         output_latency_frames: 560,
-        has_control_panel: true,
         fallback_reason: None,
     });
 }
 
-/// 実物の「Realtek ASIO」が報告した形 (headless で取った値): ch の名前が長く、バッファの候補は今の値 1 つだけ。
-fn asio_fixed_buffer_state(app: &mut AppData) {
-    asio_state(app);
-    app.audio_device.config.asio_driver = Some(AudioDeviceRef { id: "{B}".into(), name: "Realtek ASIO".into() });
+/// ch の名前が長く、バッファの候補が今の値 1 つだけのデバイス。
+fn fixed_buffer_state(app: &mut AppData) {
+    selectable_state(app);
     app.audio_device.config.buffer_frames = None;
     if let Some(info) = &mut app.audio_device.info {
-        info.output_name = "Realtek ASIO".into();
-        info.input_name = Some("Realtek ASIO".into());
         info.sample_rates = vec![44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
         info.buffer_frames = 144;
         info.buffer_sizes = vec![144];
@@ -184,22 +178,14 @@ fn asio_fixed_buffer_state(app: &mut AppData) {
     }
 }
 
-/// コントロールパネルを押したら、ドライバーが「設定画面は無い」と答えた後 (ボタンの場所に文が出る)。
-fn asio_no_panel_state(app: &mut AppData) {
-    asio_fixed_buffer_state(app);
-    if let Some(info) = &mut app.audio_device.info {
-        info.has_control_panel = false;
-    }
-}
-
-/// ASIO のドライバーを選んだが開けず、OS 標準の既定デバイスへ戻っている。
+/// 選んだ出力デバイスを開けず、OS 標準の既定デバイスへ戻っている。
 fn fallback_state(app: &mut AppData) {
     system_state(app);
-    app.audio_device.config.driver = AudioDriverKind::Asio;
-    app.audio_device.config.asio_driver = Some(AudioDeviceRef { id: "{Z}".into(), name: "外した機材の ASIO".into() });
+    app.audio_device.config.system_output =
+        Some(AudioDeviceRef { id: "pipewire:gone".into(), name: "外した機材".into() });
     app.audio_device.config.sample_rate = Some(96_000);
     if let Some(info) = &mut app.audio_device.info {
-        info.fallback_reason = Some("ASIO ドライバー「外した機材の ASIO」が見つかりません".into());
+        info.fallback_reason = Some("出力デバイス「外した機材」が見つかりません".into());
     }
 }
 
@@ -211,9 +197,8 @@ fn pages() -> Vec<PageCase> {
     vec![
         ("audio_disconnected", SettingsCategory::Audio, |_| {}),
         ("audio_system", SettingsCategory::Audio, system_state),
-        ("audio_asio", SettingsCategory::Audio, asio_state),
-        ("audio_asio_fixed", SettingsCategory::Audio, asio_fixed_buffer_state),
-        ("audio_asio_no_panel", SettingsCategory::Audio, asio_no_panel_state),
+        ("audio_selectable", SettingsCategory::Audio, selectable_state),
+        ("audio_fixed_buffer", SettingsCategory::Audio, fixed_buffer_state),
         ("audio_fallback", SettingsCategory::Audio, fallback_state),
         ("voicevox", SettingsCategory::Voicevox, |_| {}),
         ("theme", SettingsCategory::Theme, |_| {}),
@@ -334,7 +319,7 @@ fn choosing_from_a_dropdown_switches_the_device_setting_at_once_and_saves_it() {
     let scene = frame(&mut host, &mut app, PointerFrame::default());
     click(&mut host, &mut app, text_pos(&scene, "USB DAC", true));
     let chosen = app.audio_device.config.system_output.as_ref().map(|d| d.id.as_str());
-    assert_eq!(chosen, Some("wasapi:usb"), "デバイスは表示名ではなく id で覚える");
+    assert_eq!(chosen, Some("pipewire:usb"), "デバイスは表示名ではなく id で覚える");
 }
 
 /// dropdown の一覧は window の外へはみ出す。はみ出した項目も選べて、その click は背景へ漏れない
@@ -344,7 +329,7 @@ fn a_dropdown_list_that_leaves_the_window_is_clickable_and_does_not_leak_to_the_
     let (mut app, _rx) = build_app(None);
     let mut host: UiHost<AppData> = UiHost::no_redraw();
     app.handle_event(AppEvent::ToggleSettings);
-    asio_state(&mut app);
+    selectable_state(&mut app);
     // 最小の高さ: 出力チャンネルの一覧 (4 組) は window の下端を越える。
     app.ui_prefs.settings_rect = Some(Rect { x: 300.0, y: 120.0, w: settings::MIN_W, h: settings::MIN_H });
     let window = settings::window_rect(&app, SCREEN_RECT);
@@ -492,7 +477,7 @@ fn the_rows_below_the_device_do_not_move_when_the_device_state_changes() {
         scene.iter_glyphs().find(|g| &*g.text == "出力チャンネル").map(|g| g.top).expect("出力チャンネルの行")
     };
     let system = row_top(system_state);
-    assert_eq!(row_top(asio_state), system, "ASIO");
+    assert_eq!(row_top(selectable_state), system, "合成");
     assert_eq!(row_top(fallback_state), system, "開けずに戻したとき (知らせが出る)");
     assert_eq!(row_top(|_| {}), system, "engine と繋がっていないとき");
 }
@@ -511,14 +496,14 @@ fn a_failed_device_shows_the_reason_and_what_is_actually_open() {
         settings_scene(&mut host, &app).iter_glyphs().map(|g| g.text.to_string()).collect::<String>()
     };
     let failed = page_text(fallback_state);
-    assert!(failed.contains("ASIO ドライバー「外した機材の ASIO」が見つかりません"), "{failed}");
+    assert!(failed.contains("出力デバイス「外した機材」が見つかりません"), "{failed}");
     assert!(failed.contains("「スピーカー (Realtek(R) Audio)」で動いています"), "{failed}");
     // 選んだデバイスは選ばれたまま見える (設定は消さない)。
-    assert!(failed.contains("外した機材の ASIO (見つかりません)"), "{failed}");
+    assert!(failed.contains("外した機材 (見つかりません)"), "{failed}");
 
-    assert!(!page_text(asio_state).contains("で動いています"));
-    // 候補が今の値 1 つだけのバッファは選ぶものが無い: 読むだけの値と、変える場所を出す。
-    assert!(page_text(asio_fixed_buffer_state).contains("144 サンプル (パネルで変更)"));
+    assert!(!page_text(selectable_state).contains("で動いています"));
+    // 候補が今の値 1 つだけのバッファは選ぶものが無い: 読むだけの値を出す。
+    assert!(page_text(fixed_buffer_state).contains("144 サンプル"));
     assert!(page_text(|_| {}).contains("オーディオエンジンと繋がっていません"));
 
     // どの実機も開けず、engine だけが合成のデバイスで動いている: デバイス名ではなく「音は出ません」。
@@ -598,7 +583,7 @@ fn an_open_dropdown_list_is_drawn_in_front_even_outside_the_window() {
     let (mut app, _rx) = build_app(None);
     let mut host: UiHost<AppData> = UiHost::no_redraw();
     app.handle_event(AppEvent::ToggleSettings);
-    asio_state(&mut app);
+    selectable_state(&mut app);
     app.ui_prefs.settings_rect = Some(Rect { x: 300.0, y: 120.0, w: settings::MIN_W, h: settings::MIN_H });
     let window = settings::window_rect(&app, SCREEN_RECT);
 

@@ -693,7 +693,7 @@ pub struct SendPickerState {
 pub enum ExportRangeKind {
     /// File → Export WAV...
     Wav,
-    /// File → Export Video... (mp4)。 Windows 専用。
+    /// File → Export Video... (mp4)。
     Mp4,
     /// r.md #54: Tools → ラウドネス解析... (ファイルは書かず値だけ出す)。
     Loudness,
@@ -1326,7 +1326,7 @@ pub(crate) struct TempoMapCache {
 pub enum FileDialogKind {
     /// プロジェクト (.daw) を開く。
     OpenProject,
-    /// video export の mp4 出力先 (Windows のみ到達)。 レンジ
+    /// video export の mp4 出力先。 レンジ
     /// ピッカーで選んだ書き出し窓 (拍)。 `None` = 全曲。 出力解像度
     /// `(w, h)` と fps (= picker で選んだ per-export override)。
     ExportMp4 {

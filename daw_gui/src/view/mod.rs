@@ -3,9 +3,7 @@
 pub mod about;
 pub(crate) mod hint;
 pub mod main_export;
-#[cfg(target_os = "linux")]
 pub mod wayland_activation;
-#[cfg(target_os = "linux")]
 pub mod wayland_seat;
 pub mod arrangement_view;
 pub mod color_picker_overlay;

@@ -66,9 +66,5 @@ pub mod worker_bridge;
 
 pub mod client;
 pub mod ipc;
-#[cfg(windows)]
-pub mod mmcss;
 pub mod os_event;
 pub mod rt_thread;
-#[cfg(windows)]
-pub mod win_sem;

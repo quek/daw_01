@@ -22,16 +22,6 @@ Edit queue 等) は [../CLAUDE.md](../CLAUDE.md)「既知の罠」に残して�
   各 segment の終端を半 step 重ねて楔形の隙間も潰す。 副次的に instance 数も 1/6 に減る。
 - 新しく円弧 / 曲線を折れ線化する widget を足すときは、 **角度ではなく弦長で刻む**。
 
-## TSF (Windows IME / `ITextStoreACP` — M15)
-
-text_input を TSF text store として OS IME に公開し、rtry (Try-Code TIP) のまぜ書き `GetText` / MS-IME 再変換を成立させる経路 (`crates/platform/src/tsf/`、Windows 限定)。設計は [plan_tsf_ime.html](plan_tsf_ime.html)。
-- **`AssociateFocus` 必須 (`SetFocus` だけでは不可)**: `ITfThreadMgr::SetFocus(doc_mgr)` は thread の focus doc を設定するだけで **document を HWND に束縛しない**。window が OS focus を得ると msctf は CUAS の既定 document を使い、TIP の編集が我々の `ITextStoreACP` に届かない。症状: rtry ログ `ShiftStart(-10) shifted=0` / `TSF read failed, using postbuf fallback`、まぜ書きが postbuf の backspace 再現で「ねこ→ね」 のようにズレる (= store が空に見えている)。`ITfThreadMgr::AssociateFocus(hwnd, doc_mgr)` で束縛して解決。focus 取得時に `AssociateFocus` + `SetFocus` の両方を呼ぶ (前者は次の focus 変化で効くため後者で即時反映)。
-- **winit はデフォルト IME 無効**: 生成時に `set_ime_allowed(window, false)` される。focus 中に app が `set_ime_allowed(true)` を呼ばないと IME を ON にできない (TSF doc focus だけでは不足)。既存の「app が `ime_request()` で IME enable を駆動」 contract は不変で、TSF は純粋に additive (daw_01/mixer/piano_roll は無改修で TSF を得る)。
-- **STA apartment は winit が保証**: winit が `OleInitialize` で event loop スレッドを STA 化するので `CoInitializeEx(APARTMENTTHREADED)` は `S_FALSE` (既に STA) を返す = 正常 (`did_coinit` で balance)。`RPC_E_CHANGED_MODE` (既に MTA) 時のみ TSF を諦め winit IMM に fallback。TSF COM は STA / `Rc` 保持で **非 Send** なので `WinitWindow` (Send 要求) に持たせず UI スレッド thread-local (`TsfSlot`: Untried/Failed/Active、初期化は 1 度きり試行) に置く。
-- **ACP ⇔ byte と invariant 型の Default**: TSF は UTF-16 code-unit offset (ACP)、widget は UTF-8 byte。`AcpMap` で相互変換 (サロゲートは char 先頭へ丸め)。**`#[derive(Default)]` で空 `Vec` になり `len()-1` が underflow した実バグ** → sentinel `[0]` を持つ Default を手実装 + `saturating_sub` 防御。invariant を持つ型は `build()` だけでなく **Default/空構築もテストする**。
-- **COM shim の lint**: windows API の wildcard import / `#[implement]` マクロ生成 (`inline_always`) / ACP i32 cast / out-param raw pointer は不可避なので COM module 単位で `#![allow(...)]`。
-- **検証は実機 + rtry ログ必須**: 単体テストは純粋ロジック (AcpMap/DocState) のみ。COM 経路は `examples/text_input_ime` (IMM 不介入＝TSF のみ) を rtry 有効化で起動し、gui_01 側 trace + rtry の `%TEMP%\rtry_debug.log` (`text before cursor = '...'` が非空か) で往復を確認する。
-
 ## wgpu (29.x 系)
 
 - リサイズ中の surface 再構成で `SurfaceError::Outdated` が稀に発生。`render` の戻りがエラーでもログに出して次フレームまで生かす設計。

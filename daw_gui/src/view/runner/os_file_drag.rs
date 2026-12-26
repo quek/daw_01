@@ -1,58 +1,16 @@
 //! r.md #141: アレンジ widget が予約した OS のファイルドラッグ (`ui_ephemeral.pending_os_file_drag`)
 //! をフレームの後に行い、その後始末をする。`Runner` の private field を触るので子モジュール。
 //!
-//! **Wayland** (docs/plan_wayland_native.md §8.2): ドラッグは動かし始めから compositor が握り、終わるまで pointer の
-//! 入力は届かない。widget のクリップの移動はそのまま続けさせ、代わりに drag の event を写す ([`Runner::own_drag_event`]):
+//! ドラッグは動かし始めから compositor が握り、終わるまで pointer の入力は届かない (docs/plan_wayland_native.md §8.2)。
+//! widget のクリップの移動はそのまま続けさせ、代わりに drag の event を写す ([`Runner::own_drag_event`]):
 //! 自分の窓の上の位置 = pointer の移動、自分の窓への drop = ボタンを離した (移動の確定)、それ以外の終わり方
 //! (他の窓へ落ちた / 取り消し) = 移動の取り消し (クリップは元の位置に残る)。
-//!
-//! **Windows**: `DoDragDrop` のループがマウスの WM_LBUTTONUP を食うので、winit からは release が届かない
-//! → 戻った後に合成の release を流す (流さないと daw-ui はボタンを押したままだと思い続ける)。
-//! ドラッグを daw_01 自身の窓へ戻して離すと、winit の drop target が受け取って file drag の event を
-//! (ループ中は buffer して) 後から流す。自分が出したファイルのそれは捨てる。捨てる対象は次の本物の
-//! マウスボタン入力まで — buffer された分は必ずそれより先に届く。
 
 use super::*;
 
 /// 自分が出している OS のファイルドラッグ。
 #[derive(Default)]
 pub(super) struct OwnDrag {
-    #[cfg(target_os = "linux")]
-    session: Option<OwnDragSession>,
-    #[cfg(not(target_os = "linux"))]
-    files: Vec<std::path::PathBuf>,
-}
-
-impl OwnDrag {
-    /// 本物の pointer の入力が窓に戻った。Windows: 以後の file drag は他のアプリのもの。
-    /// (Wayland は `OutgoingDrag*` が終わりを知らせる。)
-    pub(super) fn pointer_is_back(&mut self) {
-        #[cfg(not(target_os = "linux"))]
-        self.files.clear();
-    }
-
-    /// file drag の event が自分のドラッグのものか。出している間は、入る / 動く / 出るのどれも自分のもの
-    /// (他のアプリからの drag は、自分が出し終えた後でないと窓に入れない)。
-    fn owns(&self, event: &PlatformEvent) -> bool {
-        #[cfg(target_os = "linux")]
-        {
-            let _ = event;
-            self.session.is_some()
-        }
-        #[cfg(not(target_os = "linux"))]
-        match event {
-            PlatformEvent::FileDragEntered { .. }
-            | PlatformEvent::FileDragMoved { .. }
-            | PlatformEvent::FileDragLeft => !self.files.is_empty(),
-            PlatformEvent::FileDragDropped { paths, .. } => paths.iter().any(|p| self.files.contains(p)),
-            _ => false,
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[derive(Default)]
-struct OwnDragSession {
     /// drag が本体窓の上にいる。
     inside: bool,
     /// どこかへ落とされた (`OutgoingDragDropped`)。本体窓の上なら `DragDropped` が続く。
@@ -73,37 +31,12 @@ impl Runner {
             return;
         }
         let paths = std::mem::take(&mut state.app.ui_ephemeral.pending_os_file_drag);
-        #[cfg(target_os = "linux")]
-        self.start_wayland_file_drag(event_loop, paths);
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = event_loop;
-            self.run_blocking_file_drag(paths);
-        }
+        self.start_file_drag(event_loop, paths);
     }
 
-    /// Windows: `SHDoDragDrop` はモーダルで、終わるまで戻らない。
-    #[cfg(not(target_os = "linux"))]
-    fn run_blocking_file_drag(&mut self, paths: Vec<std::path::PathBuf>) {
-        let Some(state) = self.state.as_mut() else { return };
-        let Some(window) = state.app.ui_ephemeral.main_window else { return };
-        tracing::info!(files = ?paths, "OS file drag start");
-        match crate::os_file_drag::run(window, &paths) {
-            Ok(accepted) => tracing::info!(accepted, "OS file drag end"),
-            Err(e) => tracing::warn!(error = %e, "OS file drag failed"),
-        }
-        self.own_drag.files = paths;
-        self.sync_pointer_from_os();
-        self.dispatch_platform_event(PlatformEvent::PointerInput {
-            button: map_button(winit::event::MouseButton::Left),
-            state: map_state(winit::event::ElementState::Released),
-        });
-    }
-
-    /// Wayland: winit の `start_drag` (`text/uri-list`、Copy)。非同期に終わる ([`Self::own_drag_event`])。
+    /// winit の `start_drag` (`text/uri-list`、Copy)。非同期に終わる ([`Self::own_drag_event`])。
     /// 始められなければ、窓の中の移動だけが続く。
-    #[cfg(target_os = "linux")]
-    fn start_wayland_file_drag(&mut self, event_loop: &dyn ActiveEventLoop, paths: Vec<std::path::PathBuf>) {
+    fn start_file_drag(&mut self, event_loop: &dyn ActiveEventLoop, paths: Vec<std::path::PathBuf>) {
         use winit::data_transfer::{DataTransferSendBuilder, SendData, TypeHint};
         use winit::event_loop::DndAction;
         let Some(state) = self.state.as_ref() else { return };
@@ -111,7 +44,7 @@ impl Runner {
         if uris.is_empty() {
             return;
         }
-        tracing::info!(files = ?paths, "OS file drag start (wayland)");
+        tracing::info!(files = ?paths, "OS file drag start");
         let data = DataTransferSendBuilder::new(uris)
             .with_type(TypeHint::UriList, |uris, _| Some(SendData::Uris(uris.clone())))
             .build();
@@ -120,13 +53,12 @@ impl Runner {
             return;
         }
         let now = state.input.latest_modifiers();
-        self.own_drag.session = Some(OwnDragSession { modifiers: [now; 2], ..OwnDragSession::default() });
+        self.own_drag = Some(OwnDrag { modifiers: [now; 2], ..OwnDrag::default() });
     }
 
     /// 自分のドラッグの間の窓の event。`true` = 消費した。
-    #[cfg(target_os = "linux")]
     pub(super) fn own_drag_event(&mut self, event: &WindowEvent) -> bool {
-        let Some(drag) = self.own_drag.session.as_mut() else { return false };
+        let Some(drag) = self.own_drag.as_mut() else { return false };
         match event {
             WindowEvent::DragEntered { position, .. } => {
                 drag.inside = true;
@@ -183,7 +115,7 @@ impl Runner {
                 if map_button_source(button) == Some(daw_ui_platform::MouseButton::Left) =>
             {
                 if *state == winit::event::ElementState::Released {
-                    let lost = self.own_drag.session.take().is_some_and(|d| d.focus_lost);
+                    let lost = self.own_drag.take().is_some_and(|d| d.focus_lost);
                     if lost {
                         self.dispatch_platform_event(PlatformEvent::Focus(false));
                     }
@@ -197,10 +129,9 @@ impl Runner {
     }
 
     /// ドラッグが終わった。`commit` = 自分の窓に落ちた (移動を確定する)。
-    #[cfg(target_os = "linux")]
     fn end_own_drag(&mut self, commit: bool) {
-        let Some(drag) = self.own_drag.session.take() else { return };
-        tracing::info!(moved_inside = commit, "OS file drag end (wayland)");
+        let Some(drag) = self.own_drag.take() else { return };
+        tracing::info!(moved_inside = commit, "OS file drag end");
         crate::os_file_drag::set_main_pointer_down(false);
         crate::os_file_drag::set_main_pointer_outside(false);
         if !commit && let Some(state) = self.state.as_mut() {
@@ -220,10 +151,12 @@ impl Runner {
 
     /// `FileDragTracker` が作った中立の file drag event を、自分のドラッグの戻りを除いて UI へ流す。
     pub(super) fn dispatch_file_drag_events(&mut self, events: Vec<PlatformEvent>) {
+        // 出している間は、入る / 動く / 出るのどれも自分のもの (他のアプリからの drag は、自分が出し終えた後でないと
+        // 窓に入れない)。
+        if self.own_drag.is_some() {
+            return;
+        }
         for ev in events {
-            if self.own_drag.owns(&ev) {
-                continue;
-            }
             if let PlatformEvent::FileDragDropped { paths, .. } = &ev {
                 tracing::info!(?paths, "file dropped");
             }

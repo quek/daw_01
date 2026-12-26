@@ -14,7 +14,7 @@
 # vendored ファイルまで GPL と誤表示する。scripts/reuse_lint.py がこの順序を検査する。
 #
 # ルートの LICENSE / COPYING と LICENSES/ 配下は REUSE ツールの対象外 (spec の
-# Covered File 例外)。third_party/ 等 .gitignore 済みのものも対象外。
+# Covered File 例外)。target/ 等 .gitignore 済みのものも対象外。
 version = 1
 SPDX-PackageName = "daw_01"
 SPDX-PackageSupplier = "Tahara Yoshinori"
@@ -53,42 +53,17 @@ SPDX-License-Identifier = "MIT"
 SPDX-FileComment = "upstream 無改変 (signalsmith-sys/VENDOR.md に commit を記録)。"
 
 # --- FFmpeg -----------------------------------------------------------------
-# FFmpeg の公開ヘッダから rust-bindgen が生成した 26,371 行。Doxygen コメントを
-# 逐語で含むので LGPL の carve-out (LGPL-2.1 §5 / LGPL-3.0 §3 の「数値・レイアウト・
-# アクセサ・10 行以下の inline」) を超える = ヘッダの派生物として扱う。ヘッダ本文は
-# 「LGPL 2.1 or (at your option) any later version」。リンクする BtbN のビルドは
-# --enable-version3 なので、**バイナリ側は LGPL v3** (NOTICE 参照)。
-[[annotations]]
-path = "daw_gui/ffmpeg/binding_ffmpeg_7.1.rs"
-precedence = "override"
-SPDX-FileCopyrightText = "Copyright (c) 2000-2026 the FFmpeg developers"
-SPDX-License-Identifier = "LGPL-2.1-or-later"
-SPDX-FileComment = "rust-bindgen 0.71.1 output generated from the FFmpeg 7.1 public headers. See NOTICE."
-
-# Linux 用 (enum の基底型 = c_uint・`long` = 64 bit の ABI)。rusty_ffmpeg 0.16.5+ffmpeg.7.1 が
-# 同梱する (docs.rs 用に上流が Linux で生成した) `src/binding.rs` の無改変の写し。中身の性質は上と同じ。
-# 写しの元の crate は MIT (Cargo.toml の `license`) なので、その表示も付けて両方の条件に従う (AND。MIT は
-# LGPL / GPL と両立する)。
+# rusty_ffmpeg 0.16.5+ffmpeg.7.1 が同梱する (docs.rs 用に上流が生成した) `src/binding.rs` の無改変の写し。
+# FFmpeg の公開ヘッダから rust-bindgen が生成したもので、Doxygen コメントを逐語で含むので LGPL の carve-out
+# (LGPL-2.1 §5 / LGPL-3.0 §3 の「数値・レイアウト・アクセサ・10 行以下の inline」) を超える = ヘッダの派生物として扱う。
+# ヘッダ本文は「LGPL 2.1 or (at your option) any later version」。写しの元の crate は MIT (Cargo.toml の `license`)
+# なので、その表示も付けて両方の条件に従う (AND。MIT は LGPL / GPL と両立する)。
 [[annotations]]
 path = "daw_gui/ffmpeg/binding_ffmpeg_7.1_linux.rs"
 precedence = "override"
 SPDX-FileCopyrightText = ["Copyright (c) 2000-2026 the FFmpeg developers", "Copyright (c) the rusty_ffmpeg authors (ldm0 and contributors)"]
 SPDX-License-Identifier = "LGPL-2.1-or-later AND MIT"
 SPDX-FileComment = "rust-bindgen 0.70.1 output generated from the FFmpeg 7.1 public headers (copied unmodified from rusty_ffmpeg 0.16.5+ffmpeg.7.1 src/binding.rs). See NOTICE."
-
-# --- ASIO (Steinberg) -------------------------------------------------------
-# ASIO SDK (2025 年の dual license 版) の公開ヘッダ common/asio.h / common/iasiodrv.h の型・定数・struct・
-# IASIO の vtable の宣言を、Rust へ手で書き起こしたもの (SDK のファイルそのものは repo に入れていない)。
-# 宣言の写しなのでヘッダの派生物として扱う。SDK の LICENSE.txt は「Steinberg ASIO License、または
-# General Public License (GPL) Version 3」の二択で **"or any later version" が無い** ので、このファイルは
-# GPL-3.0-only (ほかの自作物は GPL-3.0-or-later のまま)。このファイルを含む成果物は GPLv3 の条件で配る。
-# 将来 GPLv4 以降へ上げるなら、先にこのファイルを SDK に依らず書き直すか Steinberg の条件を確かめること。
-[[annotations]]
-path = "daw_audio/src/asio/sys.rs"
-precedence = "override"
-SPDX-FileCopyrightText = ["Copyright (C) 2026 Tahara Yoshinori", "Copyright (c) 2025, Steinberg Media Technologies GmbH, All Rights Reserved"]
-SPDX-License-Identifier = "GPL-3.0-only"
-SPDX-FileComment = "Rust declarations transcribed by hand from the public headers of the Steinberg ASIO SDK (common/asio.h, common/iasiodrv.h), used under the GPL Version 3 option of the SDK's dual license. No SDK file is vendored. See NOTICE."
 
 # --- 自作だがヘッダを書けない / 書いても消えるファイル ----------------------
 [[annotations]]
@@ -124,4 +99,4 @@ path = "daw_gui/tests/fixtures/smoke_test.mp4"
 precedence = "override"
 SPDX-FileCopyrightText = "Copyright (C) 2026 Tahara Yoshinori"
 SPDX-License-Identifier = "GPL-3.0-or-later"
-SPDX-FileComment = "ffmpeg の testsrc パターンから自分で生成したテスト用動画。生成コマンドは daw_gui/src/smoke_test.rs の module doc (同梱の pin 済み LGPL ビルド + libopenh264 で符号化。libx264 は無効なので GPL-only コンポーネントは経由しない)。バイナリなのでヘッダを書けない。"
+SPDX-FileComment = "ffmpeg の testsrc パターンから自分で生成したテスト用動画。生成コマンドは daw_gui/src/smoke_test.rs の module doc (LGPL 構成の FFmpeg と libopenh264 で符号化した)。バイナリなのでヘッダを書けない。"

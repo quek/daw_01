@@ -25,7 +25,7 @@
 //!
 //! # 何を測るか
 //!
-//! `wgpu::Device::generate_allocator_report()` (wgpu 29 の DX12 / Vulkan で実装済) が返す
+//! `wgpu::Device::generate_allocator_report()` (wgpu 29 の Vulkan で実装済) が返す
 //! `allocations[]` を **ラベルで絞って** 合計する。 `total_allocated_bytes` 全体だと
 //! 「どちらの資産が増えたのか」 が判らず、 片方の修正を消しても閾値内に収まってしまう。
 
@@ -40,7 +40,7 @@ const LABEL_RENDER_TARGET: &str = "texture pool entry (render target)";
 /// zoom 操作を再現するために描くフレーム数 (毎フレーム別 font size)。
 const FRAMES: usize = 400;
 
-/// glyph atlas の許容増加量。 実測 (2026-08-16, D3D12): trim 無しでは 256² → 4096² まで
+/// glyph atlas の許容増加量。 実測 (2026-08-16): trim 無しでは 256² → 4096² まで
 /// grow して +16 MiB、 trim 有りでは 1 フレームの working set が 256²〜512² に収まるので
 /// ほぼ 0。 4 MiB は「1 段でも grow したら落ちる」 が「driver 差の端数では落ちない」 閾値。
 const MAX_ATLAS_GROWTH: u64 = 4 * 1024 * 1024;

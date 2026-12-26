@@ -25,7 +25,7 @@ allowed-tools: Read, Grep, Glob, Bash
    `run_in_background` で自分が起動する。ただし振る舞いの目視 (メニュー hover 等 UI 操作が要る
    検証) はユーザーに依頼する。パイプ (`| tail` / `| tee` 等) を付けて起動しない (`feedback_launch_no_tail_pipe` —
    `| tail` 越しの起動が I/O abort で落ち、コードは正常なのにクラッシュに見えた)。ログは §3 のファイルで読む。
-4. **動いているアプリを kill しない** (`feedback_no_kill_running_app`): `taskkill` 等で止めない。
+4. **動いているアプリを kill しない** (`feedback_no_kill_running_app`): `kill` / `pkill` 等で止めない。
    既存起動があればユーザーに「閉じてください」と依頼。
 
 ## 手順
@@ -34,15 +34,13 @@ allowed-tools: Read, Grep, Glob, Bash
 - daw_audio / daw_plugin_host / `common` を変えたら **`make build`** で 3 exe を揃える
   (CLAUDE.md「ビルドと検証の区別」)。`cargo run -p daw_gui` は daw_gui しかビルドしないので、子 exe は
   古いまま動く (protocol = bincode derive 型が変わっていれば handshake / decode に失敗する)。
-- 起動中のプロセスの exe は上書きされないことがある (Windows ERROR 5)。
 - 素の `cargo build --workspace` は使わない (CLAUDE.md「Makefile が SSoT」。examples 等
   テスト 0 個の crate まで毎回フルビルドして無駄に遅い)。1 crate に閉じるなら
   `cargo build -p <crate>` まで絞る。
 
 ### 2. 二重起動チェック
 
-**専用のコマンドを書かず、`make run` と同じ判定器を使う** (SSoT。PowerShell は
-使わない — `feedback_no_powershell_cross_platform`)。
+**専用のコマンドを書かず、`make run` と同じ判定器を使う** (SSoT)。
 
 ```bash
 bash scripts/preflight_no_running_app.sh verify-app
@@ -52,7 +50,7 @@ bash scripts/preflight_no_running_app.sh verify-app
 - **exit 0** … 起動してよい。ただしスクリプトが `[警告]` を出していたら、それは
   「**起動していない**」ではなく「**判定できなかった**」(プロセス一覧が取れない環境)。
   その場合は緑と読まず、ユーザーに確認する。
-- 判定は `tasklist` → `pgrep` → `ps` の順に使える手段を選ぶので Windows 以外でも動く。
+- 判定は `pgrep` → `ps` の順に使える手段を選ぶ。
   `DAW01_PREFLIGHT_APP=<必ず居るプロセス名>` を付けて **検査自身が実際に止まること**を
   確かめられる。
 
@@ -62,8 +60,8 @@ make run   # run_in_background: true。パイプを付けない
 ```
 - `run_in_background: true` で起動 (フォアグラウンド blocking 不可)。`make run` は §2 と同じ preflight →
   `make build` (3 exe) → `cargo run -p daw_gui` の順に回る。`--features script` 付きの起動 (§6) と `make run` を
-  行き来すると daw_gui.exe は毎回作り直しになる (daw_gui 自身の feature が違うので避けられない)。
-- ログの読み先は `%LOCALAPPDATA%` 配下の `daw_01/logs/<daw_gui|daw_audio|daw_plugin_host>.YYYY-MM-DD`
+  行き来すると、初回はそれぞれビルドが走る (daw_gui 自身の feature が違うため)。
+- ログの読み先は `~/.local/share/daw_01/logs/<daw_gui|daw_audio|daw_plugin_host>.YYYY-MM-DD`
   (プロセスごとの日次ファイル。日付は UTC、ANSI 無し、同じ日の前回起動分も入っている)。
   background task の出力 (debug ビルドは子プロセスも同じ stdout に出る。ANSI 付き) も読める。
 

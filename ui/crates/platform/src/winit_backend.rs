@@ -25,33 +25,7 @@ use crate::event::{
     AppEvent, ElementState, KeyEvent, Modifiers, MouseButton, PhysicalKey, PhysicalPosition,
     PhysicalSize, ScrollDelta,
 };
-use crate::text_document::{ImeTextEdit, TextDocument};
 use crate::window::{AppHost, CursorIcon, WindowBackend};
-
-// TSF (`ITextStoreACP`) は STA / UI スレッド専有なので、COM オブジェクトを `WinitWindow`
-// (Send 要求あり) に持たせず、イベントループスレッドの thread-local に置く。winit の
-// メッセージポンプ・`frame()` flush・msctf からの store 呼び出しはすべてこのスレッド。
-//
-// 初期化は 1 度きり試行する (失敗時に毎フレーム `CoInitializeEx` を呼ばない)。
-// `Failed` は apartment 衝突 (wgpu が先に MTA 化した等) で TSF を諦め winit IMM に fallback した状態。
-//
-// teardown (Deactivate / CoUninitialize) は `TsfManager::Drop` = この thread-local の destructor 任せ。
-// `run_app` (winit) は `event_loop.exit()` で **return** するので、通常の `main` 終了で main スレッドの
-// TLS destructor が走り Drop が発火する (= best-effort で成立)。`std::process::exit` / `panic=abort` /
-// プラグイン host が thread を再利用する経路では Drop が走らず CoUninitialize が未 balance になる
-// (将来 embedded host を実装する際は close 時の明示 teardown を足すこと)。
-#[cfg(target_os = "windows")]
-enum TsfSlot {
-    Untried,
-    Failed,
-    Active(crate::tsf::TsfManager),
-}
-
-#[cfg(target_os = "windows")]
-thread_local! {
-    static TSF_MANAGER: std::cell::RefCell<TsfSlot> =
-        const { std::cell::RefCell::new(TsfSlot::Untried) };
-}
 
 /// winit の `Window` を `WindowBackend` 実装でラップしたもの。
 #[derive(Clone)]
@@ -81,25 +55,6 @@ impl WinitWindow {
     pub fn inner(&self) -> &Arc<dyn Window> {
         &self.inner
     }
-
-    /// 他のプロセスや OS の窓 API に渡す窓の id (Windows: `HWND` / X11: Window id)。
-    /// Wayland の窓のように数値の id を持たない窓は `None`。
-    pub fn native_window_id(&self) -> Option<u64> {
-        use raw_window_handle::RawWindowHandle;
-        let handle = self.inner.window_handle().ok()?;
-        match handle.as_raw() {
-            RawWindowHandle::Win32(h) => Some(h.hwnd.get() as u64),
-            RawWindowHandle::Xlib(h) => Some(xlib_window_id(h.window)),
-            RawWindowHandle::Xcb(h) => Some(u64::from(h.window.get())),
-            _ => None,
-        }
-    }
-}
-
-/// X11 の Window id (`c_ulong`) を u64 へ。
-#[allow(clippy::useless_conversion, reason = "c_ulong は 64 bit の Linux では u64 だが、32 bit では u32")]
-fn xlib_window_id(window: std::ffi::c_ulong) -> u64 {
-    u64::from(window)
 }
 
 impl HasWindowHandle for WinitWindow {
@@ -233,57 +188,6 @@ impl WindowBackend for WinitWindow {
         let _ = self.inner.request_ime_update(ImeRequest::Update(area));
     }
 
-    fn set_text_input_document(&self, doc: Option<&TextDocument>) {
-        #[cfg(target_os = "windows")]
-        {
-            let hwnd = tsf_hwnd(self.inner.as_ref());
-            let win = Arc::clone(&self.inner);
-            TSF_MANAGER.with(|cell| {
-                let mut slot = cell.borrow_mut();
-                // text_input が実際に focus した (doc=Some) 初回にだけ TSF を init する。
-                // text field を一切持たない app (mixer 等) は COM apartment を起こさない。
-                if matches!(*slot, TsfSlot::Untried) && doc.is_some() {
-                    // IME が store を編集したら redraw を要求し、次フレームで drain させる。
-                    let init = hwnd.map(|h| {
-                        let redraw: std::rc::Rc<dyn Fn()> =
-                            std::rc::Rc::new(move || win.request_redraw());
-                        crate::tsf::TsfManager::new(h, redraw)
-                    });
-                    *slot = match init {
-                        Some(Ok(mgr)) => TsfSlot::Active(mgr),
-                        Some(Err(e)) => {
-                            // TSF が使えない環境 (apartment 衝突等) は winit IMM に degrade。
-                            // 原因究明のため 1 度だけ警告する (library が stderr を汚すのは初期化失敗時のみ)。
-                            eprintln!("[daw-ui] TSF 初期化失敗、winit IMM に fallback: {e}");
-                            TsfSlot::Failed
-                        }
-                        None => TsfSlot::Failed,
-                    };
-                }
-                if let TsfSlot::Active(mgr) = &*slot {
-                    mgr.set_document(doc);
-                }
-            });
-        }
-        #[cfg(not(target_os = "windows"))]
-        let _ = doc;
-    }
-
-    fn take_ime_text_edits(&self) -> Vec<ImeTextEdit> {
-        #[cfg(target_os = "windows")]
-        {
-            TSF_MANAGER.with(|cell| {
-                if let TsfSlot::Active(mgr) = &*cell.borrow() {
-                    mgr.take_ime_edits()
-                } else {
-                    Vec::new()
-                }
-            })
-        }
-        #[cfg(not(target_os = "windows"))]
-        Vec::new()
-    }
-
     fn set_title(&self, title: &str) {
         self.inner.set_title(title);
     }
@@ -337,17 +241,6 @@ struct WinitRunner<H: AppHost, F: FnOnce(WinitWindow) -> H> {
     window: Option<WinitWindow>,
     file_drag: FileDragTracker,
     last_tick: Instant,
-}
-
-/// OS が持つ実カーソル位置 (client 座標) を `PointerMoved` として流し込む。
-/// Windows で、フォーカスを伴うクリックの前に位置が不明なときの補正に使う。
-/// 取得できないプラットフォームでは no-op (= 従来どおり直近の cur_pos が使われる)。
-fn sync_pointer_from_os<H: AppHost>(window: Option<&WinitWindow>, host: &mut H) {
-    if let Some(w) = window
-        && let Some(pos) = query_cursor_pos_in_window(&*w.inner)
-    {
-        host.on_event(AppEvent::PointerMoved(pos));
-    }
 }
 
 /// OS からの file drag (winit 0.31 の DnD) を中立 `AppEvent::FileDrag*` に変換する。
@@ -421,10 +314,7 @@ fn map_pos(p: WinitPos<f64>) -> PhysicalPosition {
 #[must_use]
 pub fn path_to_file_uri(path: &std::path::Path) -> Option<String> {
     use std::fmt::Write as _;
-    #[cfg(windows)]
-    let text = format!("/{}", path.to_str()?.replace('\\', "/"));
-    #[cfg(not(windows))]
-    let text = path.to_str()?.to_owned();
+    let text = path.to_str()?;
     if !text.starts_with('/') {
         return None;
     }
@@ -462,12 +352,6 @@ pub fn file_uri_to_path(uri: &str) -> Option<std::path::PathBuf> {
         }
     }
     let decoded = String::from_utf8(out).ok()?;
-    // Windows: `file:///C:/x` の先頭の `/` は path に含めない。
-    #[cfg(windows)]
-    let decoded = match decoded.as_bytes() {
-        [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => decoded[1..].to_owned(),
-        _ => decoded,
-    };
     Some(std::path::PathBuf::from(decoded))
 }
 
@@ -518,12 +402,6 @@ impl<H: AppHost, F: FnOnce(WinitWindow) -> H> ApplicationHandler for WinitRunner
             WindowEvent::PointerLeft { primary: true, .. } => host.on_event(AppEvent::PointerLeft),
             WindowEvent::PointerButton { state, button, primary: true, .. } => {
                 let Some(button) = map_button_source(&button) else { return };
-                // Windows 対策: フォーカス取得を伴うクリック (例: Alt-Tab で戻った直後)
-                // では `WM_MOUSEMOVE` が発火せず `PointerMoved` が来ないため、OS に
-                // カーソル位置を問い合わせて synthetic `PointerMoved` を先に流す。
-                // これがないとクリック位置が不明 (`cur_pos = None`) のまま widget に
-                // 流れて、ボタン等の hit-test が空振りする。
-                sync_pointer_from_os(self.window.as_ref(), host);
                 host.on_event(AppEvent::PointerInput { button, state: map_state(state) });
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -729,53 +607,6 @@ pub fn map_phys_key(k: WinitPhysKey) -> PhysicalKey {
     }
 }
 
-/// OS にカーソル位置を問い合わせて、ウィンドウ局所座標 (物理ピクセル) で返す。
-///
-/// **Windows のみ実装**: フォーカス取得を伴うクリックでは `WM_MOUSEMOVE` が
-/// 来ない場合があり、winit の `cur_pos` が `None` のまま `MouseInput` が届くため、
-/// `MouseInput` 直前に `GetCursorPos` で位置を補う必要がある。
-/// 他プラットフォームは `None` を返す (該当の問題が同じ形で出るかは未検証)。
-#[cfg(target_os = "windows")]
-pub fn query_cursor_pos_in_window(window: &dyn Window) -> Option<PhysicalPosition> {
-    use std::ffi::c_void;
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows_sys::Win32::Foundation::{HWND, POINT};
-    use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
-
-    let handle = window.window_handle().ok()?;
-    let hwnd: HWND = match handle.as_raw() {
-        RawWindowHandle::Win32(h) => h.hwnd.get() as *mut c_void,
-        _ => return None,
-    };
-    let mut pt = POINT { x: 0, y: 0 };
-    if unsafe { GetCursorPos(&raw mut pt) } == 0 {
-        return None;
-    }
-    if unsafe { ScreenToClient(hwnd, &raw mut pt) } == 0 {
-        return None;
-    }
-    Some(PhysicalPosition { x: f64::from(pt.x), y: f64::from(pt.y) })
-}
-
-#[cfg(not(target_os = "windows"))]
-pub fn query_cursor_pos_in_window(_window: &dyn Window) -> Option<PhysicalPosition> {
-    None
-}
-
-/// winit `Window` から TSF 用の `windows` crate `HWND` を取り出す (Windows のみ)。
-#[cfg(target_os = "windows")]
-fn tsf_hwnd(window: &dyn Window) -> Option<windows::Win32::Foundation::HWND> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let handle = window.window_handle().ok()?;
-    match handle.as_raw() {
-        RawWindowHandle::Win32(h) => Some(windows::Win32::Foundation::HWND(
-            h.hwnd.get() as *mut core::ffi::c_void,
-        )),
-        _ => None,
-    }
-}
-
 fn map_cursor(c: CursorIcon) -> WinitCursor {
     match c {
         // Hidden は set_cursor 側で set_cursor_visible(false) として処理する (E2)。
@@ -793,7 +624,6 @@ fn map_cursor(c: CursorIcon) -> WinitCursor {
 
 #[cfg(test)]
 mod file_uri_tests {
-    #[cfg(not(windows))]
     #[test]
     fn path_round_trips_through_uri() {
         let p = std::path::Path::new("/tmp/dnd test/日本語 #1.wav");

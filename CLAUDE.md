@@ -28,7 +28,7 @@ make test           # テストを持つ package のみ (daw_gui を起動する
 make test-nolaunch  # そのうち daw_gui を起動しない target だけ
 make test-real-vst3 DAW01_TEST_VST3_<名前>=<.vst3>  # 実物の VST3 の検査 (#[ignore]。env は make の引数で)
 make test-real-audio  # 実物の出力デバイスを開く検査 (#[ignore]。DAW を閉じて回す。`make test` の最後は閉じていれば回し、起動中なら「回していない」と出す)
-make test-wayland   # Linux: 入れ子のエディタ (editor_shell) を私設の sway headless で検査 (#[ignore]。nolaunch の target に入るが回るのはここだけ)
+make test-wayland   # 入れ子のエディタ (editor_shell) を私設の sway headless で検査 (#[ignore]。nolaunch の target に入るが回るのはここだけ)
 make clippy         # -D warnings
 make check          # 型検査のみ
 make arch-lint      # アーキテクチャ不変条件の機械検査
@@ -36,22 +36,17 @@ make gates          # 常設ゲート (clippy / test / test-nolaunch の前提�
 make license-check  # ライセンス表示 (REUSE / GPLv3 互換性)
 make clean-keep-release  # release の 3 exe だけを残して target/ を空にする (target/ が大きくなりすぎると make が知らせる)
 make audit          # 依存の脆弱性・供給網攻撃 (network 要)
-make fetch-ffmpeg   # third_party/ffmpeg 取得 (gitignore なので fresh machine で必須)
 ```
 
 特定 crate / test だけなら `cargo check -p <crate>` / `cargo test -p <crate> --test <name>` に
 絞ってよい。避けるのは `--workspace` の無条件多用。
 
-**Linux** は flake.nix の dev shell の中で同じ make を打つ (FFmpeg / binding / C のライブラリは flake が渡す)。
+対象は Linux (x86_64、Wayland) だけ。make は flake.nix の dev shell の中で打つ (FFmpeg / binding / C のライブラリは flake が渡す)。
 **Claude は `direnv exec . make ...` で打つ** (nixpkgs は OS の版)。素の `nix develop` は `flake.lock` の版なので、混ぜるとビルドし直しになる。
-**Windows は保守対象外** (2026-12-20〜)。`#[cfg(windows)]` のコードは残すが検査しない。壊れた所は Windows で
-作業するときにそこで直す。
-詳細と Windows との違いは [docs/linux.md](docs/linux.md)。
+詳細は [docs/linux.md](docs/linux.md)。
 
 **`gates` は `clippy` / `test` / `test-nolaunch` の前提条件**なので、意識せず必ず通る
-(license-check + lockfile-guard + 「`Cargo.lock` を変えたのに `make audit` を通していない」の検出 +
-`-p daw_gui` 単独と `make build` で依存の feature が揃っているか — 揃わないと daw_gui.exe が毎回作り直し。
-`scripts/feature_unification_check.sh`)。
+(license-check + lockfile-guard + 「`Cargo.lock` を変えたのに `make audit` を通していない」の検出)。
 `audit` 本体は advisory DB にネットワークが要るので前提条件にはしない — 代わりに
 **lock が HEAD と違うのに監査済みスタンプと一致しなければ落ちる**。`cargo update` を打ったら
 `make audit`。方針は `deny.toml`、`ignore` を足すときは「何を / なぜ / どうなったら見直すか」を
@@ -77,7 +72,7 @@ daw_plugin_host まで spawn する。**ユーザーの DAW と並べて走っ�
 - **起動を伴わない検証だけなら `make test-nolaunch`**。対象は Makefile が上の基準から毎回導出する
   ので、手で列挙しないこと。起動する test (`make test`・基準に当たる `--test`・`--script` の headless) は
   許可を取らずに回してよい。守るのは、ユーザーが起動している daw_gui / daw_audio / daw_plugin_host を
-  kill しないこと (build が ERROR 5 で止まっても閉じてもらうよう頼む。[[feedback_no_kill_running_app]])。
+  kill しないこと (閉じる必要があれば閉じてもらうよう頼む。[[feedback_no_kill_running_app]])。
   窓が前に出る起動 (`--gui`・`make run`・`--smoke-test`) だけは起動前に一声かける (知らせるだけで、返事は
   待たない。[[feedback_ask_before_launching_app]])。
 - **全件 (`make test` / `make test-nolaunch`) は自分の判断で回さない**。変更に関係する target を
@@ -91,31 +86,23 @@ daw_plugin_host まで spawn する。**ユーザーの DAW と並べて走っ�
 ### ビルドと検証の区別
 
 `clippy` / `check` は実行バイナリを作らず、`cargo test` / `make test-nolaunch` も 3 exe を揃えない
-(test 系で 3 exe を揃えるのは、`build` を前提条件に持つ `make test` だけ)。`target/debug/daw_gui.exe` を走らせる前に
+(test 系で 3 exe を揃えるのは、`build` を前提条件に持つ `make test` だけ)。`target/debug/daw_gui` を走らせる前に
 必ずビルドする。**子プロセスの挙動を変えたら `make build` で 3 exe を揃える** — 子 exe が古いと
 IPC の decode に失敗し、「再生が止まる」形で出る ([[feedback_workspace_build_for_protocol_changes]])。
-起動中のプロセスのバイナリは上書きされないことがある (Windows の ERROR 5)。
 
 ### IPC 境界で送る型
 
 protocol 型 (`AudioCommand` / `AudioEvent` / `PluginCommand` / `PluginEvent`) と、それが保持する
 内側の型すべてに `#[derive(bincode::Encode, bincode::Decode)]` が要る。足したら `make build`。
 
-### vendored FFmpeg
+### FFmpeg
 
-`third_party/ffmpeg` は gitignore なので fresh machine では `make fetch-ffmpeg` (idempotent、
-`build` / `test` / `check` の前提条件)。取得は URL + sha256 固定 + ミラーへの fallback で、pin の
-SSoT は `scripts/ffmpeg_pin.sh` (取得は `scripts/fetch_ffmpeg.sh`)。詳細と LGPL 上の義務は [docs/ffmpeg_mirror.md](docs/ffmpeg_mirror.md)。
-
-**git に無いので `rm` / `git worktree remove` が third_party junction を辿ると本体ごと消え、
-復元できない** (2026-06-14 に実際に起きた)。Claude Code の worktree は `.worktreeinclude` で
-実コピーされるのでこのハザードは無いが、手で junction を張ったら消す前に
-`cmd //c rmdir <junction>` で外すこと。
+FFmpeg 7.1 (nixpkgs の `ffmpeg_7-headless`) は dev shell が環境変数 (`FFMPEG_LIBS_DIR` など) で渡す。揃っているかは
+`make ffmpeg-env` (`scripts/check_ffmpeg_env.sh`) が見る。binding は `daw_gui/ffmpeg/binding_ffmpeg_7.1_linux.rs`。
 
 ## スクリプトの書き方
 
-**PowerShell 禁止。bash を既定**とし、**JSON を構造的にパースするものだけ Python (stdlib のみ)**
-で書く (Linux でも動くこと。[[feedback_no_powershell_cross_platform]])。
+**bash を既定**とし、**JSON を構造的にパースするものだけ Python (stdlib のみ)** で書く。
 
 ## 応答・コミット
 
@@ -208,10 +195,6 @@ Plugin Host → プラグイン本体) の順で切り分ける。個別関数�
 `<名前>` は check 名そのままではなく、`scripts/arch_lint.sh` の `strip_allowed` と `scripts/loc_budget.py` の
 `ALLOW_MARKER` に渡している語 (例 `allow-infinite` / `allow-fn-nesting`)。
 
-> **arch-lint のパターンにバックスラッシュを使わないこと。** make (MSYS2) 経由だと grep へ渡す
-> argv のバックスラッシュが落ちる。POSIX ブラケット式 (`[(]` `[]]` `[[:space:]]`) と `grep -w` で
-> 書く。これを踏んで **8 チェック中 6 つが無言で無効化されたまま「OK (違反なし)」を出していた**。
-
 1. **安定 id addressing**: プロセス境界・イベント・永続参照に positional index を使わない。
    device = `Device::id()` (plugin / native / parallel が同じ id 空間)、send = `Send.id`、note/point/audio event = 要素 id。
    **「削除/並べ替えで参照を貼り替える補償コード」を書き始めたら設計が誤り**。
@@ -252,29 +235,23 @@ Plugin Host → プラグイン本体) の順で切り分ける。個別関数�
   `from_raw_parts` / `copy_nonoverlapping` は長さの妥当性を検証してから使う。
 - **「自分の側で対応する呼び出しが見当たらないから dead」と判定して削除するな。**
   相手側 (wgpu / driver / OS) が**内部で**その protocol / state を消費していることがある。
-  実例: worker 側の keyed-mutex Acquire/Release を dead と判定して削除したら、wgpu の DX12 /
-  Vulkan import 側がそれを消費していて imported texture が全 pixel 透過になった (`c2ae697` →
+  実例: worker 側の共有 texture の Acquire/Release を dead と判定して削除したら、wgpu の
+  import 側がそれを消費していて imported texture が全 pixel 透過になった (`c2ae697` →
   反転 `6b5eebd`)。削除前に一次情報で「相手側で何が起きるか」を確認し、**実機 smoke test で
   挙動が変わらないことを目視**する。不明なら削除しない ([[feedback_no_dead_judgment_at_ffi]])。
 
-### プラグインエディタ窓 (Windows)
+### プラグインエディタ窓
 
-設計正本は [docs/plan_plugin_editor_topwindow.md](docs/plan_plugin_editor_topwindow.md)。
-**エディタ窓は daw_plugin_host が作る top-level で、owner は daw_gui の本体窓。daw_gui が窓を
-「作って」はいけない** — 窓が daw_gui のプロセスに属すると JUCE の `isForegroundProcess()`
-(前面窓の**プロセス ID** 比較) が false になり、cascade サブメニューが即 dismiss される。
-禁止されるのは「窓の所属プロセス」であって「所有関係」ではない。owner と `WS_EX_TOOLWINDOW` は
-必ずセットで、owner が先。CLAP GUI の呼び出し順の落とし穴も同設計正本 §9。
-
-**Linux は Wayland 専用**: エディタは daw_plugin_host の入れ子 compositor (`editor_shell`) が受け、daw_gui が xdg-foreign v2 で
-export した本体窓の子にする (設計は [docs/plan_wayland_native.md](docs/plan_wayland_native.md))。本体の中に出す
+**Wayland 専用**: エディタは daw_plugin_host の入れ子 compositor (`editor_shell`) が受け、daw_gui が xdg-foreign v2 で
+export した本体窓の子にする (設計は [docs/plan_wayland_native.md](docs/plan_wayland_native.md)。リサイズの契約と
+CLAP GUI の呼び出し順の落とし穴は同 §19)。本体の中に出す
 エディタは、同じ compositor が絵だけを daw_gui へ渡す (`editor_wire`。設計は [docs/plan_daw_screen_mv.md](docs/plan_daw_screen_mv.md) §5.5)。daw_gui の `--smoke-test` は
 `grim` で撮る。検査は `make test-wayland`。
 
 ## Visual regression smoke test
 
 video preview の暗転 / 全 pixel 透過 / 一様 fill は `build` / `test` / `clippy` を全部すり抜ける。
-**video preview / texture sampling / shared-handle に触れる変更は commit 前に必ず通す。**
+**video preview / texture sampling / dmabuf の import に触れる変更は commit 前に必ず通す。**
 
 ```bash
 cargo run -p daw_gui -- --smoke-test daw_gui/tests/fixtures/smoke_test.mp4
@@ -288,5 +265,5 @@ cargo run -p daw_gui -- --smoke-test daw_gui/tests/fixtures/smoke_test.mp4
 - `ui/` — 自作 GUI ライブラリ daw-ui。API は crate doc-comments、サンプルは
   `ui/crates/examples/`、設計正本は [ui/docs/plan.html](ui/docs/plan.html)。
 - `sing_like_coding` (作者ローカル) — 前作 Rust DAW。IPC / CLAP ホスト / オーディオエンジンの参照実装。
-- `%APPDATA%\REAPER\Scripts\<user>\voicevox\` (作者ローカル) — VOICEVOX API 統合の参照実装 (Lua)。
+- REAPER の VOICEVOX スクリプト (Lua、作者ローカル) — VOICEVOX API 統合の参照実装。
 - clap-host / clap-validator / nih-plug 等の clone 先は `.claude/skills/research-similar-impl/references.md`。

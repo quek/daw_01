@@ -1,17 +1,12 @@
-//! examples/text_input_ime — M15 TSF (`ITextStoreACP`) 実機検証ハーネス。
+//! examples/text_input_ime — text_input の IME 実機確認用の最小サンプル。
 //!
-//! 1 つの text_input を auto-focus で表示するだけの最小サンプル。**winit IMM を一切触らない**
-//! (`set_ime_allowed` を呼ばない) ので、Windows では library が driveする TSF text store のみが
-//! 有効になり、rtry / MS-IME の挙動を切り分けて確認できる。
+//! 1 つの text_input を auto-focus で表示するだけ。`ime_request()` に応じて app が IME を
+//! 有効化し、候補窓の位置を伝える ([`App::sync_ime`])。
 //!
-//! 確認手順 (Windows + rtry を IME 有効化):
-//! - ひらがなを入力 → 文字が field に出る (= rtry が TSF SetText で書き込めている)
-//! - `fj` でまぜ書き変換 → rtry がカーソル前テキストを `GetText` で読み変換 (= P1 の主目的)
-//! - `55` でストロークヘルプ → カーソル直前 1 文字を読む
-//! - MS-IME に切替え、確定済みテキストを選択 → 再変換 (`IMR_RECONVERTSTRING` 相当)
-//!
-//! TSF が使えない環境 (apartment 衝突等) では自動で何もしない (text_input は通常の
-//! winit キー入力で動く)。
+//! 確認手順 (IME を有効化):
+//! - ひらがなを入力 → 変換中の文字が field に下線付きで出る
+//! - 変換して確定 → 確定した文字が field に入り、確定の Enter は「Enter :」の行に反映されない
+//! - 候補窓が caret の直下に出る
 
 use std::sync::Arc;
 
@@ -42,7 +37,7 @@ struct App {
 impl App {
     fn new(window: Arc<winit_backend::WinitWindow>) -> Self {
         let renderer = Renderer::new(window.clone()).expect("Renderer::new");
-        window.set_title("daw-ui text_input_ime (M15 TSF)");
+        window.set_title("daw-ui text_input_ime");
         Self {
             ui: UiHost::with_window(window.clone()),
             window,
@@ -55,8 +50,6 @@ impl App {
     }
 
     /// `ime_request()` の Some/None に応じて OS の IME 有効化 + 候補窓位置を差分更新する。
-    /// この「app が IME enable を駆動」する contract は TSF とは独立 (TSF store は library が
-    /// `set_text_input_document` 経由で自動 publish する)。
     fn sync_ime(&mut self) {
         match (self.ime_enabled, self.ui.ime_request()) {
             (false, Some(area)) => {
@@ -89,7 +82,7 @@ impl App {
         self.ui.frame(&mut self.model, &mut self.scene, screen, input, |m, ui| {
             ui.label_at(
                 "title",
-                "TSF IME test — まぜ書き(fj) / ストロークヘルプ(55) / 再変換 を試す",
+                "IME test — 変換 / 確定 / 候補窓の位置を試す",
                 20.0, 20.0, 18.0,
                 Color::rgb(0.95, 0.95, 0.97),
             );
@@ -143,16 +136,14 @@ impl AppHost for App {
         if let Err(e) = self.renderer.render(&self.scene) {
             eprintln!("render error: {e}");
         }
-        // event-driven: TSF 由来の編集 (rtry の SetText 等) はメッセージポンプ中に非同期に
-        // 積まれるが、library 側が編集時に request_redraw するので continuous redraw は不要。
-        // (= daw_01 のような event-driven app と同じ条件で TSF 入力が遅延しないことを実証する)
+        // event-driven: 入力が来たら `on_event` / library が request_redraw するので continuous redraw は不要。
         false
     }
 }
 
 fn main() {
     let attrs = WindowAttributes::default()
-        .with_title("daw-ui text_input_ime (M15 TSF)")
+        .with_title("daw-ui text_input_ime")
         .with_surface_size(winit::dpi::LogicalSize::new(900.0, 220.0));
     if let Err(e) = winit_backend::run_app(attrs, |window| App::new(Arc::new(window))) {
         eprintln!("event loop error: {e}");

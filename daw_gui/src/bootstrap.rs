@@ -1,7 +1,7 @@
 //! Subprocess + IPC + shmem bootstrap、 GUI mode と script mode で共通化。
 //!
 //! `bootstrap_subprocess()` は daw_audio / daw_plugin_host を spawn し、
-//! 名前付きパイプで Hello / Ack handshake を行い、 audio shmem +
+//! Unix domain socket で Hello / Ack handshake を行い、 audio shmem +
 //! worker pool の各 OS リソースを作成して `Bootstrap` 構造体に
 //! 詰めて返す。 GUI mode (`main.rs::run_gui`) と script mode
 //! (`script::run_scripted`) は同じ `Bootstrap` を受け取り、 異なる driver
@@ -18,7 +18,7 @@
 //! (r.md #61) 解体は [`Bootstrap::shutdown`] が順序を書き下して行う。
 //! 正常終了ではその前に [`crate::shutdown`] のシーケンスが子へ
 //! `Shutdown` を送り、子が自分でプラグインを畳んで exit し終えている。
-//! Job Object はそこに間に合わなかったもの (crash / hang / VOICEVOX engine)
+//! job はそこに間に合わなかったもの (crash / hang / VOICEVOX engine)
 //! を回収する **backstop** で、正常終了の主経路ではない。
 
 use std::sync::Arc;
@@ -66,7 +66,7 @@ impl std::fmt::Display for FingerprintMismatch {
         write!(
             f,
             "protocol fingerprint mismatch for {}: child={:#018x} parent={:#018x} \
-             (daw_audio.exe / daw_plugin_host.exe のビルドが古い — make build を実行してください)",
+             (daw_audio / daw_plugin_host のビルドが古い — make build を実行してください)",
             self.kind.as_str(),
             self.child_fingerprint,
             PROTOCOL_FINGERPRINT,
@@ -112,7 +112,7 @@ pub struct Bootstrap {
     /// watch 中の device の出力を書き、テレメトリポーラが読む。
     pub device_scope: Arc<common::device_scope_bridge::DeviceScopeBridgeHandle>,
     /// 取りこぼした子プロセス (crash / hang / VOICEVOX engine) を回収する
-    /// **backstop** の Job Object。正常終了の主経路ではない ([`JobHandle`] の doc)。
+    /// **backstop** の job。正常終了の主経路ではない ([`JobHandle`] の doc)。
     pub job: Arc<JobHandle>,
     /// 起動時に読み込んだ plugin database (CLAP / VST3 enumeration)。
     pub plugin_db: Option<Arc<PluginDatabase>>,
@@ -124,7 +124,7 @@ pub struct Bootstrap {
     /// 発火したら、 AppData が `supervisor.respawn_audio()` /
     /// `respawn_plugin()` で新 child を spawn + handshake + Session/
     /// OpenWorkerPool 再送し、 新 tx を受け取って AppData の `audio_tx` /
-    /// `plugin_tx` を差し替える。 worker pool の event 名 / HANDLE
+    /// `plugin_tx` を差し替える。 worker pool の event の
     /// keep-alive も supervisor が世代ごと管理する。
     pub supervisor: Arc<ChildSupervisor>,
     _worker_bridge: common::worker_bridge::WorkerBridgeHandle,
@@ -141,7 +141,7 @@ struct WorkerPoolState {
     spec: WorkerPoolSpec,
     /// この世代の named event の **名前の持ち主** (`common::os_event::NamedEvent::create`)。 子はどちらも
     /// open するだけなので、 親が先に作っておくことで「両子の open 順序 race」を消す。 世代交代で古い世代は
-    /// drop される (Windows: 親の handle を閉じる / Linux: 名前を消す)。 子はそれぞれ自分で開いたものを持つので、
+    /// drop される (名前を消す)。 子はそれぞれ自分で開いたものを持つので、
     /// ここで落としても現役の pair は壊れない (呼ばれるのは世代交代 / 終了時のみ)。
     _events: Vec<common::os_event::NamedEvent>,
 }
@@ -208,7 +208,7 @@ pub struct ChildSupervisor {
     audio_retiring: std::sync::Mutex<Arc<std::sync::atomic::AtomicBool>>,
     n_runners: u32,
     worker_bridge_shmem_id: String,
-    /// worker pool の現世代 (event 名 + HANDLE keep-alive)。
+    /// worker pool の現世代 (event 名 + keep-alive)。
     pool: std::sync::Mutex<WorkerPoolState>,
     incoming_tx: UnboundedSender<ChildEvent>,
     audio_child: std::sync::Mutex<Option<Child>>,
@@ -227,7 +227,7 @@ impl ChildSupervisor {
     /// (空 = 全員 exit した)。
     ///
     /// 終了シーケンスの完了判定はこれ。返信 event ではなく **プロセスの exit
-    /// そのもの** を真実源にするのは、「返事を書けた」と「DLL を unload し
+    /// そのもの** を真実源にするのは、「返事を書けた」と「プラグインを unload し
     /// 終えた」が別の事実だから。
     ///
     /// `tokio::process::Child::try_wait` は同期・非ブロッキング・runtime
@@ -306,7 +306,7 @@ impl ChildSupervisor {
             .unwrap_or_else(|e| e.into_inner().clone())
     }
 
-    /// worker pool の世代を bump し、 新しい event 名 + HANDLE を mint して
+    /// worker pool の世代を bump し、 新しい event を mint して
     /// 現世代として保持する。 戻り値は新世代の `OpenWorkerPool` payload。
     fn rotate_worker_pool(&self) -> Result<WorkerPoolSpec> {
         let mut guard = self.pool.lock().unwrap_or_else(|e| e.into_inner());
@@ -318,8 +318,8 @@ impl ChildSupervisor {
             &self.worker_bridge_shmem_id,
         )?;
         let spec = state.spec.clone();
-        // 旧世代 handle はここで drop (= CloseHandle)。 stale auto-reset
-        // signal は旧世代の名前空間ごと消える。
+        // 旧世代の event はここで drop。 stale な signal
+        //  は旧世代の名前空間ごと消える。
         *guard = state;
         Ok(spec)
     }
@@ -454,8 +454,8 @@ impl ChildSupervisor {
                 crate::subprocess::disable_editor_shell();
             }
             match kind {
-                // r.md #156: 古い daw_audio が **デバイスを手放してから** 新しい方を起こす。ASIO ドライバーは
-                // 同時に 1 つのプロセスからしか開けないものが多く、並んで走ると新しい方が開けずに既定の
+                // r.md #156: 古い daw_audio が **デバイスを手放してから** 新しい方を起こす。ALSA の `hw:` の
+                // ように同時に 1 つのプロセスからしか開けないデバイスでは、並んで走ると新しい方が開けずに既定の
                 // デバイスへ戻ってしまう。待ちは有界 (落ちた子なら即座に返る)。
                 ChildKind::Audio => retire_child_and_wait(&self.rt_handle, c),
                 ChildKind::PluginHost => retire_child(&self.rt_handle, kind, c),
@@ -473,7 +473,7 @@ impl ChildSupervisor {
         // 実行。 handshake に timeout を付ける: respawn は GUI main thread の
         // block_on で呼ばれるので、 新 child が Hello を送る前にハング/
         // crash すると main thread が永久に固まる。 有界に待って諦め、Err を返す
-        // (audio はデバイスを開くところまでが handshake なので長め — ASIO ドライバーの初期化は秒単位かかる)。
+        // (audio はデバイスを開くところまでが handshake なので長め)。
         let timeout = match kind {
             ChildKind::Audio => AUDIO_HANDSHAKE_TIMEOUT,
             ChildKind::PluginHost => std::time::Duration::from_secs(5),
@@ -514,7 +514,7 @@ impl ChildSupervisor {
 }
 
 /// daw_audio との handshake の期限。Hello / Ack に加えて **デバイスを開く** ところまでを含む (r.md #156)。
-/// 初回起動は AV スキャン等で遅くなり得るので、起動時と respawn で同じ余裕を持たせる。
+/// 初回起動は遅くなり得るので、起動時と respawn で同じ余裕を持たせる。
 const AUDIO_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// r.md #156: 置き換える古い daw_audio の exit を **有界に待ってから** 返る (期限を過ぎたら強制終了)。
@@ -547,7 +547,7 @@ const RETIRE_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 /// **生きていて active な plugin を抱えている**ので、旧実装の無条件
 /// `start_kill()` は「強制 kill が正規経路になっている」という r.md #61 の
 /// 指摘がそのまま当てはまる 2 つ目の箇所だった (プラグインの deactivate /
-/// destroy が走らないまま TerminateProcess)。
+/// destroy が走らないまま SIGKILL)。
 ///
 /// pipe loop が抜けた時点で親側の pipe half は read/write とも drop 済みなので、
 /// 子は EOF を見て自分でプラグインを畳んで exit する。その猶予を与え、期限を
@@ -640,7 +640,7 @@ pub fn bootstrap_subprocess(profile: RunProfile, device_config: AudioDeviceConfi
     }
     tracing::info!(sample_rate = session.sample_rate, "resolved audio session sample rate");
 
-    // worker を作らせるのは handshake (= daw_audio がデバイスを開き終えた) の後。Linux では、デバイスのコールバックの
+    // worker を作らせるのは handshake (= daw_audio がデバイスを開き終えた) の後。デバイスのコールバックの
     // スレッドが worker より先に rtkit の枠を取ることがこの順に依っている (daw_audio の `settle_realtime`)。
     let open_pool_audio = AudioCommand::OpenWorkerPool(pool_state.spec.clone());
     let open_pool_plugin = PluginCommand::OpenWorkerPool(pool_state.spec.clone());
@@ -732,14 +732,14 @@ impl Bootstrap {
     /// 先に落ちていた。ここで順序を書き下して依存を消す。
     ///
     /// 正常終了ではここに来る時点で子は既に自力 exit 済み (= `shutdown`
-    /// シーケンスが待ち合わせている) なので、kill も Job close も空振りする。
+    /// シーケンスが待ち合わせている) なので、kill も job close も空振りする。
     /// `already_drained` = 呼び出し側が既に子の exit を有界に待ち切っている。
     ///
     /// GUI (`crate::shutdown` のシーケンス) と script mode はどちらも
     /// `DRAIN_TIMEOUT` ぶん待ってからここへ来るので `true` を渡す。ここで
     /// **もう一度**新しい `DRAIN_TIMEOUT` を張ると、応答しないプラグインを
     /// 抱えた終了が合計 10 秒かかり、しかも後半 5 秒は event loop が止まった
-    /// あとなのでメインウィンドウが凍ったまま画面に残る (Windows に「応答なし」
+    /// あとなのでメインウィンドウが凍ったまま画面に残る (compositor に「応答なし」
     /// 扱いされる)。`false` を渡すのは **シーケンスを通らずに来た経路**
     /// (event loop のエラー / `--script` の early return) だけ。
     pub fn shutdown(self, already_drained: bool) {
@@ -786,7 +786,7 @@ impl Bootstrap {
         supervisor.kill_remaining();
         drop(supervisor);
 
-        // (4) Job を閉じる (backstop の 2 段目)。取りこぼした子と、
+        // (4) job を閉じる (backstop の 2 段目)。取りこぼした子と、
         //     handle を `std::mem::forget` している VOICEVOX engine の
         //     唯一の停止手段。`&self` なので Arc の refcount に依存しない。
         job.close();
@@ -836,9 +836,9 @@ fn pick_worker_count(background: bool) -> u32 {
     n.clamp(1, common::worker_bridge::MAX_WORKERS as u32 - common::worker_bridge::SPARE_PAIRS)
 }
 
-/// 指定世代の worker pool state (event 名 + 親 keep-alive HANDLE) を作る。
+/// 指定世代の worker pool state (event 名 + 親の keep-alive) を作る。
 /// 名前は `worker_wake_event_name(pid, generation, idx)` — 世代を名前に
-/// 含めることで、 旧世代 pair の stale auto-reset signal が新 pool に
+/// 含めることで、 旧世代 pair の stale な signal が新 pool に
 /// 漏れない (`common::plugin_ref` の poisoning contract)。pair は runner の数 + 予備。
 fn build_worker_pool_state(
     pid: u32,
@@ -893,9 +893,9 @@ async fn spawn_and_handshake(
     let plugin_child = crate::subprocess::spawn_sibling("daw_plugin_host", [&plugin_pipe], job, background)?;
 
     // respawn 側 (5s timeout) と同様、 handshake 前に子が crash / hang すると
-    // ここが無限ブロックし GUI が起動しないまま固まる。 初回起動は AV スキャン
-    // 等で respawn より遅くなり得るので余裕を持った 15s にする。
-    // fingerprint 不一致 (= 古い exe) もここで明示 fail する — decode が偶然
+    // ここが無限ブロックし GUI が起動しないまま固まる。 初回起動は
+    // respawn より遅くなり得るので余裕を持った 15s にする。
+    // fingerprint 不一致 (= 古いビルド) もここで明示 fail する — decode が偶然
     // 通って silent misdecode のまま走り出すことを構造的に防ぐ。
     let (audio_result, plugin_result) = tokio::time::timeout(
         AUDIO_HANDSHAKE_TIMEOUT,
@@ -1129,7 +1129,7 @@ fn load_or_build_plugin_db(
                 tracing::warn!(error = ?e, "failed to load cache, scanning");
             }
         }
-        // DLL 実ロードによる scan は plugin-host の `--scan-plugins` 使い捨てプロセスが行う
+        // 実ロードによる scan は plugin-host の `--scan-plugins` 使い捨てプロセスが行う
         // (GUI プロセスは dlopen しない、S5-3)。失敗時は builtin のみで起動する。
         match crate::subprocess::scan_plugins(job) {
             Some(db) => {
@@ -1156,7 +1156,7 @@ fn load_or_build_plugin_db(
 /// `forward_from_external_window` が立った行) を plugin-host へ通知する command。
 ///
 /// 「どのキーが何をするか」 の意味論は daw_gui 側の `SHORTCUTS` だけが持ち、
-/// plugin-host には Win32 chord (数値) しか渡らない。 **子プロセス起動ごとに必ず送る
+/// plugin-host には chord (数値) しか渡らない。 **子プロセス起動ごとに必ず送る
 /// 初期状態** なので、 初回 bootstrap と respawn の両方から呼ぶ。
 fn forwarded_editor_keys_cmd() -> PluginCommand {
     let chords: Vec<common::protocol::KeyChord> = crate::view::shortcuts::forwarded_editor_chords()

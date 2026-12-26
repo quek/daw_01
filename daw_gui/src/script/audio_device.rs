@@ -19,13 +19,13 @@ use crate::app::AppEvent;
 use crate::bootstrap::ChildEvent;
 use crate::event_audio_device::AudioDeviceEvent;
 
-/// 列挙の返事を待つ上限 (ASIO はレジストリを読むだけ、OS 標準は endpoint を数えるだけなので普通は数十 ms)。
+/// 列挙の返事を待つ上限 (デバイスを数えるだけなので普通は数十 ms)。
 const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// 一覧のうち、名前を引く先。
 type Pick = fn(&AudioDeviceList) -> &[AudioDeviceEntry];
 
-/// `daw.audioDevices()` → `{systemOutputs, systemInputs, asioDrivers}` (どれも `[{id, name, isDefault}]`)。
+/// `daw.audioDevices()` → `{systemOutputs, systemInputs}` (どちらも `[{id, name, isDefault}]`)。
 /// この PC のデバイスを列挙し直して返す (設定画面の「再スキャン」と同じ口。デバイスは開かない)。
 pub(super) fn daw_audio_devices(_this: &JsValue, _args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let list = list_devices()?;
@@ -38,7 +38,6 @@ pub(super) fn daw_audio_devices(_this: &JsValue, _args: &[JsValue], ctx: &mut Co
     let json = json!({
         "systemOutputs": rows(&list.system_outputs),
         "systemInputs": rows(&list.system_inputs),
-        "asioDrivers": rows(&list.asio_drivers),
     });
     JsValue::from_json(&json, ctx)
 }
@@ -57,9 +56,8 @@ fn list_devices() -> JsResult<AudioDeviceList> {
 /// 情報 (`daw.audioDeviceInfo()` と同じ形) を返す。今の設定と同じなら開き直さない。
 ///
 /// `spec` の項目 (どれも省略できる。省略 = デバイスの既定):
-/// - `driver`: `"system"` (既定) | `"asio"` | `"synthetic"`
-/// - `device`: デバイスの名前。system = 出力デバイス (省略 = OS の既定) / asio = ドライバー /
-///   synthetic = `"ramp"` | `"loopback"`
+/// - `driver`: `"system"` (既定) | `"synthetic"`
+/// - `device`: デバイスの名前。system = 出力デバイス (省略 = OS の既定) / synthetic = `"ramp"` | `"loopback"`
 /// - `id`: 名前を一覧から引かずに id を直接渡す (この PC に無いデバイスを指す検査用)
 /// - `input`: system の入力デバイス。`"none"` (既定) | `"default"` | 名前
 /// - `sampleRate` / `bufferFrames` / `outputFirstChannel`: 数値
@@ -101,11 +99,10 @@ fn config_from_spec(spec: &Value) -> JsResult<AudioDeviceConfig> {
     let text = |key: &str| text_field(spec, key);
     let driver = match text("driver")?.as_deref() {
         None | Some("system") => AudioDriverKind::System,
-        Some("asio") => AudioDriverKind::Asio,
         Some("synthetic") => AudioDriverKind::Synthetic,
         Some(other) => {
             return Err(js_native(format!(
-                "setAudioDevice: driver \"{other}\" は system / asio / synthetic のどれでもありません"
+                "setAudioDevice: driver \"{other}\" は system / synthetic のどちらでもありません"
             )));
         }
     };
@@ -118,12 +115,6 @@ fn config_from_spec(spec: &Value) -> JsResult<AudioDeviceConfig> {
                 Some("default") => AudioInputDevice::Default,
                 Some(name) => AudioInputDevice::Device(find(|l| &l.system_inputs, name)?),
             };
-        }
-        AudioDriverKind::Asio => {
-            config.asio_driver = Some(
-                resolve(|l| &l.asio_drivers, text("id")?, text("device")?)?
-                    .ok_or_else(|| js_native("setAudioDevice: asio は device (ドライバーの名前) が要ります"))?,
-            );
         }
         AudioDriverKind::Synthetic => config.synthetic_device = text("device")?,
     }
@@ -159,7 +150,7 @@ fn find(pick: Pick, name: &str) -> JsResult<AudioDeviceRef> {
 ///
 /// `{driver, outputName, inputName, sampleRate, bufferFrames, sampleRates, bufferSizes, outputChannels,
 /// inputChannels, outputFirstChannel, activeInputs: {first, count}, inputLatencyFrames, outputLatencyFrames,
-/// hasControlPanel, fallbackReason}` (ch は `[{index, name}]`、無い値は `null`)。
+/// fallbackReason}` (ch は `[{index, name}]`、無い値は `null`)。
 pub(super) fn daw_audio_device_info(_this: &JsValue, _args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let Some(info) = with_app(|app, _side, _io| app.audio_device.info.clone()) else {
         return Ok(JsValue::null());
@@ -170,7 +161,6 @@ pub(super) fn daw_audio_device_info(_this: &JsValue, _args: &[JsValue], ctx: &mu
     let json = json!({
         "driver": match info.driver {
             AudioDriverKind::System => "system",
-            AudioDriverKind::Asio => "asio",
             AudioDriverKind::Synthetic => "synthetic",
         },
         "outputName": info.output_name,
@@ -185,7 +175,6 @@ pub(super) fn daw_audio_device_info(_this: &JsValue, _args: &[JsValue], ctx: &mu
         "activeInputs": { "first": info.active_inputs.first, "count": info.active_inputs.count },
         "inputLatencyFrames": info.input_latency_frames,
         "outputLatencyFrames": info.output_latency_frames,
-        "hasControlPanel": info.has_control_panel,
         "fallbackReason": info.fallback_reason,
     });
     JsValue::from_json(&json, ctx)

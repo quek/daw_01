@@ -9,7 +9,7 @@ use crate::handler::history::PluginStateWriteBack;
 use crate::handler::plugin_dirty::{PluginStateDigest, SavedPluginState};
 use common::model::InstrumentSource;
 use common::plugin_format::PluginFormat;
-use common::protocol::{AudioCommand, EditorRoute, PlatformWindowHandle, PluginCommand, SlotState};
+use common::protocol::{AudioCommand, EditorRoute, PluginCommand, SlotState};
 
 /// `PluginInstance::hybrid_instrument` の決め方: 楽器と名乗り、main の音声入力も持つ。
 pub(crate) fn is_hybrid_instrument(e: &common::plugin_db::PluginEntry, ports: common::port_config::PortConfig) -> bool {
@@ -86,7 +86,7 @@ impl AppData {
     // -------- Plugin GUI bridge --------------------------------------------
 
     /// r.md #65: エディタ窓のジオメトリが届いた (open 直後 / rect が変わったとき
-    /// (`WM_MOVE` / `WM_SIZE`。ドラッグ中は確定後に 1 回) / close 直前)。
+    /// (ドラッグ中は確定後に 1 回) / close 直前)。
     ///
     /// 窓を所有するのは plugin-host なので daw_gui は **記録するだけ**。値は
     /// `snapshot_view_state` でプロジェクトへ書き出され、次の `OpenSlotGuiEmbedded`
@@ -406,7 +406,7 @@ impl AppData {
     /// 失敗した device は plugin_host に instance が無いまま song に残るので、
     /// 放置するとそのセッション中ずっと無音で、 復旧手段が「project を開き
     /// 直す」しか無かった。 **自動リトライはしない** — plugin 側の恒常的な
-    /// 失敗 (DLL 欠損 / activate 失敗) で無限ループになるため、 再試行の
+    /// 失敗 (プラグインのファイルの欠損 / activate 失敗) で無限ループになるため、 再試行の
     /// トリガーは常にユーザーの意思。
     ///
     /// 保存済み state (`PluginInstance.state`) 込みで送るので、 一時的な
@@ -579,7 +579,7 @@ impl AppData {
 
     /// 指定 device のプラグイン GUI を embedded container window で開く。
     /// 既に開いていれば何もしない (重複 open 防止)。窓は plugin_host が作る
-    /// (Windows: Win32 の top-level / Linux: X11 の top-level)。`toggle_slot_gui` (手動トグル) と plugin 追加時の自動
+    /// (docs/plan_wayland_native.md)。`toggle_slot_gui` (手動トグル) と plugin 追加時の自動
     /// open の両方から使う。
     #[track_caller]
     pub(crate) fn open_slot_gui(&mut self, device_id: u64) {
@@ -608,41 +608,13 @@ impl AppData {
                 return;
             }
             let title = self.plugin_editor_title(device_id);
-            // the editor's top-level window is created by the
-            // plugin-host process (so JUCE cascade sub-menus work). daw_gui
+            // the editor's window is created by the plugin-host process. daw_gui
             // only records open state and passes the window title.
-            //
-            // We are the foreground process at this moment (the user just
-            // clicked in our UI), so grant the plugin-host process the right
-            // to foreground its editor window. Without this, Windows' focus-
-            // steal protection refuses the plugin-host's SetForegroundWindow.
-            // An ownerless editor (main window not ready, see below) then opens
-            // hidden behind the main DAW window — and a plugin that reports its
-            // size only post-attach (e.g. Analog Lab) looks like it "won't
-            // open". Since r.md #65 the editor is normally owned by the main
-            // window ("an owned window is always above its owner in the
-            // z-order"), so it is no longer buried there; the grant is what
-            // lets it take the foreground (activation). The grant is consumed
-            // by the plugin-host's next SetForegroundWindow.
-            #[cfg(windows)]
-            unsafe {
-                use windows::Win32::UI::WindowsAndMessaging::{
-                    ASFW_ANY, AllowSetForegroundWindow,
-                };
-                let _ = AllowSetForegroundWindow(ASFW_ANY);
-            }
-            // r.md #65: エディタコンテナ窓の owner にする **本体窓** (preview 窓ではない)。
-            // `main_window` は runner が本体窓の生成時に 1 度だけ書き込む値 (Windows: HWND / Linux: X11 の
-            // Window id) で、preview 窓はここに載らない。
-            let owner_main_window = self
-                .ui_ephemeral
-                .main_window
-                .and_then(|w| PlatformWindowHandle::from_raw(w.raw()));
-            // Wayland の親は `owner_foreign_handle` で渡す (`main_window` は常に無い)。
-            if owner_main_window.is_none() && self.ui_ephemeral.main_window_foreign_handle.is_none() {
+            // r.md #65: エディタ窓の親にする **本体窓** (preview 窓ではない) は、runner が export した
+            // xdg-foreign の handle で渡す。
+            if self.ui_ephemeral.main_window_foreign_handle.is_none() {
                 // 起きるのは本体窓の生成前だけ (frame loop 由来の open では起きない)。
-                // plugin-host 側は owner 無し + TOOLWINDOW 無しで開くので、
-                // 「Alt+Tab から消えたのに潜る」状態にはならない。
+                // plugin-host 側は親の無い窓として開く。
                 tracing::warn!(
                     device_id,
                     "opening plugin editor without an owner window (main window not ready)"
@@ -672,7 +644,6 @@ impl AppData {
                 // 位置は常に、サイズは plugin-host が枠を出したとき (`should_offer_resize_frame`)
                 // だけ使う (VST3 は `canResize` が false でも枠を出す)。
                 geometry: self.cur.view.plugin_editor_windows.get(&device_id).copied(),
-                owner_main_window,
                 owner_foreign_handle: self.ui_ephemeral.main_window_foreign_handle.clone(),
                 route,
             });

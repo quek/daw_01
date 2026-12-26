@@ -6,8 +6,7 @@
 
     python scripts/trash.py <path> [<path> ...]
 
-stdlib のみ。Windows は `SHFileOperationW` + `FOF_ALLOWUNDO`、それ以外は
-freedesktop.org の Trash spec (`~/.local/share/Trash`) に自前で入れる。
+stdlib のみ。freedesktop.org の Trash spec (`~/.local/share/Trash`) に自前で入れる。
 
 **ゴミ箱に入れても disk は空かない。** 巨大なビルド成果物を大量に流すと
 ゴミ箱が膨れるので、そういうものは意図して `rm -rf` を選ぶこと (guard が
@@ -18,52 +17,7 @@ import os
 import sys
 
 
-def _trash_windows(paths):
-    import ctypes
-    from ctypes import wintypes
-
-    FO_DELETE = 3
-    FOF_SILENT = 0x0004
-    FOF_NOCONFIRMATION = 0x0010
-    FOF_ALLOWUNDO = 0x0040  # ← これが「ゴミ箱へ」の本体
-    FOF_NOERRORUI = 0x0400
-
-    class SHFILEOPSTRUCTW(ctypes.Structure):
-        _fields_ = [
-            ("hwnd", wintypes.HWND),
-            ("wFunc", wintypes.UINT),
-            ("pFrom", wintypes.LPCWSTR),
-            ("pTo", wintypes.LPCWSTR),
-            ("fFlags", ctypes.c_uint16),
-            ("fAnyOperationsAborted", wintypes.BOOL),
-            ("hNameMappings", ctypes.c_void_p),
-            ("lpszProgressTitle", wintypes.LPCWSTR),
-        ]
-
-    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
-    shell32.SHFileOperationW.argtypes = [ctypes.POINTER(SHFILEOPSTRUCTW)]
-    shell32.SHFileOperationW.restype = ctypes.c_int
-
-    # pFrom は **二重 NUL 終端**の連結リスト。単一 NUL だと隣の領域まで読む。
-    joined = "\0".join(os.path.abspath(p) for p in paths) + "\0\0"
-    op = SHFILEOPSTRUCTW(
-        hwnd=None,
-        wFunc=FO_DELETE,
-        pFrom=joined,
-        pTo=None,
-        fFlags=FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI,
-        fAnyOperationsAborted=False,
-        hNameMappings=None,
-        lpszProgressTitle=None,
-    )
-    rc = shell32.SHFileOperationW(ctypes.byref(op))
-    if rc != 0:
-        raise OSError(f"SHFileOperationW failed (code {rc:#x})")
-    if op.fAnyOperationsAborted:
-        raise OSError("SHFileOperationW: 中断された")
-
-
-def _trash_xdg(paths):
+def _trash(paths):
     """freedesktop.org Trash spec の最小実装 (同一ファイルシステム内のみ)。"""
     import shutil
     import time
@@ -101,7 +55,7 @@ def main(argv):
         for p in missing:
             print(f"trash: 存在しません: {p}", file=sys.stderr)
         return 1
-    (_trash_windows if os.name == "nt" else _trash_xdg)(argv)
+    _trash(argv)
     for p in argv:
         print(f"trash: ゴミ箱へ送りました: {p}")
     return 0

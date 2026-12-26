@@ -1,187 +1,12 @@
-.PHONY: help build run test test-nolaunch test-rt test-real-vst3 test-real-audio test-wayland preflight-no-app preflight-same-build gates clippy license-check audit arch-lint clean clean-keep-release target-size-notice release run-release fmt check fetch-ffmpeg fetch-ffmpeg-force ffmpeg-mirror
+.PHONY: help build run test test-nolaunch test-rt test-real-vst3 test-real-audio test-wayland preflight-no-app preflight-same-build gates clippy license-check audit arch-lint clean clean-keep-release target-size-notice release run-release fmt check ffmpeg-env
 
-# ライセンス検査スクリプト用の Python (stdlib のみ)。Windows の公式インストーラは
-# `python`、Linux / macOS は `python3` が正なので、あるほうを使う。
-# 明示したいときは `make license-check PYTHON=/usr/bin/python3.12`。
-PYTHON ?= $(shell command -v python 2>/dev/null || command -v python3 2>/dev/null)
+# 検査スクリプト用の Python (stdlib のみ)。明示したいときは `make license-check PYTHON=/usr/bin/python3.12`。
+PYTHON ?= $(shell command -v python3 2>/dev/null)
+
+# script を起動する bash (NixOS には /usr/bin/bash が無いので PATH から探す)。
+BASH := $(shell command -v bash)
 
 .DEFAULT_GOAL := release
-
-# =====================================================================================
-# Windows のログオン環境の復元 (r.md #81)
-# 2026-07-03 に TMP/TEMP だけを埋める版で発覚、2026-08-29 に全面的に作り直した。
-# =====================================================================================
-#
-# 【症状】Git for Windows の bash から MSYS2 の make を起動すると、msys-2.0.dll の
-# ランタイム差で **POSIX 環境変数が 1 つも継承されない**。値ごと渡るのは Win32 側の
-# 強制セット (PATH / SYSTEMDRIVE / SYSTEMROOT / WINDIR / MSYSTEM) だけで、HOME と TERM は
-# 受信側ランタイムの合成値 (実測: TERM=BOGUS-TERM を渡しても xterm-256color、
-# HOME=/tmp/bogus を渡しても /home/<user>)。recipe の native 子プロセス (cargo / rustc /
-# daw exe / プラグイン DLL / GPU ドライバ) が見るのは、make と sh が足した
-# MAKEFLAGS / MAKELEVEL / MFLAGS / PWD / SHLVL / _ を含めて 13 変数しかない。
-# **「7 変数まで scrub される」という以前の記述は測定器由来の誤り**だった — recipe の中で
-# PATH 解決される `env` は Git for Windows 側のバイナリで、それを呼ぶこと自体が 2 度目の
-# cross-runtime exec になっていた (下の【検証のしかた】)。
-#
-# 【実害】すべて実測で確認済み。
-#   - GPU ドライバ (nvwgf2umx.dll) が %ProgramData% を解決できず、cwd に
-#     `NVIDIA Corporation/umdlogs` を作る。main + worktree で 9 箇所に堆積していた。
-#     この復元ブロックの有無だけを変えた A/B で、出る / 出ないが再現する。
-#   - Python の os.path.expanduser("~") がリテラル `~` を返す (ntpath は HOME を見ず、
-#     USERPROFILE → HOMEDRIVE+HOMEPATH の順に見るため)。
-#     解決不能な `~` を含むパスに書きに行くと、**リポジトリ内にリテラル `~` ディレクトリ**が
-#     生える (`daw_guitestsfixtures/` と同じ種類のゴミ)。
-#   - recipe 内の git がユーザーの ~/.gitconfig を丸ごと見失う (`git config --get user.name`
-#     が空)。identity だけでなく core.excludesFile / alias / credential helper / safe.directory
-#     も全部消える。
-#   - GetTempPath が SYSTEMROOT (C:\WINDOWS) へ fallback し、tempfile を使うテスト 51 件が
-#     PermissionDenied で全滅する (2026-07-03 の元症状)。
-#
-# 【復元の権威は known folder API ただ 1 つ】`cygpath -w -F <CSIDL>` は SHGetFolderPath を
-# 叩くので env を一切参照せず、scrub 済みの環境でも正しい値を返す (実測)。
-# SHGetFolderPath は Vista 以降 SHGetKnownFolderPath の薄いラッパなので、
-# common/src/app_dirs.rs が使う dirs crate と同じ権威に行き着く。
-# **レジストリからは取らない** — HKLM の Session Manager\Environment は live session と
-# 食い違う値を持つ (実測: USERNAME=SYSTEM / TEMP=%SystemRoot%\TEMP)。
-#
-# 【書き戻さないもの】USERNAME / USERDOMAIN / LOGONSERVER / COMPUTERNAME / SESSIONNAME /
-# NUMBER_OF_PROCESSORS / PROCESSOR_* / OS / PATHEXT。これらの権威は known folder API では
-# なく GetUserNameW / GetComputerNameW / GetSystemInfo 等の別 API にあり、env が無ければ
-# 読む側がその API へ落ちられる。**間違った値を入れるのは未定義のままより悪い** —
-# 未定義なら呼び出し側が API にフォールバックするが、誤値は静かに間違った答えになる。
-#
-# 【大文字小文字の罠】Windows の env は case-insensitive だが make は case-sensitive で、
-# しかも make に届く綴りは起動経路依存 (実測: 同じマシンでも PROGRAMFILES は全大文字なのに
-# ProgramData / ProgramFiles(x86) は混在綴り)。だから「在るか」は候補綴りを全部見る。
-# 1 綴りしか見ないと、健全な環境で綴り違いの二重登録を作る。
-# 以前あった「括弧付きの名前は $(origin ...) でガードできない」という診断は**誤り**で、
-# $(origin ProgramFiles(x86)) は正しく environment を返す。壊れていたのは
-# $(origin PROGRAMFILES(X86)) = 綴り違いのほうで、括弧は無関係だった。
-# ただし参照だけは $(ProgramFiles(x86)) では取れないので $(value ...) を使う。
-#
-# 【検証のしかた】**printenv / env で検証しないこと。** PATH 上の env は Git for Windows 側の
-# バイナリで、MSYS2 make から見ると cross-runtime の子プロセスなので、自分が失った環境を
-# 正直に報告してしまう (= 測定器が答えを作る)。確認は必ず **native プロセス**で行う:
-#   make <target> のかわりに recipe へ  @python -c "import os;print(os.environ.get('LOCALAPPDATA'))"
-#
-# 【Linux / macOS】SYSTEMROOT が無いのでブロックごと展開されず、cygpath も走らない。
-#
-# 【コスト】実測 (5 回平均、make 起動込み)。健全な環境では $(shell) が 1 回も走らない。
-#   健全 (cmd 経由)    : 75ms → 77ms   (+2ms、実質 no-op かつ値も不変 = 冪等)
-#   scrub 済み (Git Bash): 66ms → 約 450ms  (cygpath 1 回あたり約 45ms × 10)
-ifdef SYSTEMROOT
-
-# 候補綴りのどれかが「未定義でない」なら在る。command line / override も尊重するので
-# `make LOCALAPPDATA=D:\x` を勝手に上書きしない。
-win_env_have = $(strip $(foreach n,$(1),$(filter-out undefined,$(origin $(n)))))
-
-# 「環境が MSYS2 に作り直された」印。HOME の判定に使う (下記) ので、USERPROFILE を
-# 再構成する **前に** 取っておく。
-_WIN_ENV_USERPROFILE_WAS_MISSING := $(if $(call win_env_have,USERPROFILE),,1)
-
-# CSIDL 1 個につき cygpath は 1 回だけ。ALLUSERSPROFILE と ProgramData のように
-# **同じ known folder を指す別名**が 3 組あるので、値の出どころを 1 つにまとめる (SSoT)。
-win_kf = $(if $(_WIN_KF_$(1)),,$(eval _WIN_KF_$(1) := $(shell cygpath -w -F $(1))))$(_WIN_KF_$(1))
-
-# $(1)=書き戻す綴り / $(2)=CSIDL / $(3)=同義の綴り (空可)
-define win_env_folder
-ifeq ($$(call win_env_have,$(1) $(3)),)
-$(1) := $$(call win_kf,$(2))
-export $(1)
-endif
-endef
-
-# CSIDL は MS 公式の env ↔ CSIDL 対応 (USMT の Recognized environment variables) どおり。
-# 値はこのマシンで実測して一致を確認済み。
-$(eval $(call win_env_folder,APPDATA,26,))
-$(eval $(call win_env_folder,LOCALAPPDATA,28,))
-$(eval $(call win_env_folder,USERPROFILE,40,))
-$(eval $(call win_env_folder,ProgramData,35,PROGRAMDATA))
-$(eval $(call win_env_folder,ALLUSERSPROFILE,35,))
-$(eval $(call win_env_folder,PROGRAMFILES,38,ProgramFiles))
-$(eval $(call win_env_folder,ProgramW6432,38,PROGRAMW6432))
-$(eval $(call win_env_folder,ProgramFiles(x86),42,PROGRAMFILES(X86)))
-$(eval $(call win_env_folder,COMMONPROGRAMFILES,43,CommonProgramFiles))
-$(eval $(call win_env_folder,CommonProgramW6432,43,COMMONPROGRAMW6432))
-$(eval $(call win_env_folder,CommonProgramFiles(x86),44,COMMONPROGRAMFILES(X86)))
-
-# PUBLIC には CSIDL が無い (KNOWNFOLDERID には FOLDERID_Public として在る)。
-# CSIDL_COMMON_DESKTOPDIRECTORY(25) の親から取る。**葉の名前 (Desktop) を書かずに**
-# POSIX 形式の親を切るので、プロファイル置き場が既定以外でも、空白入りでも壊れない。
-ifeq ($(call win_env_have,PUBLIC Public),)
-PUBLIC := $(shell p=$$(cygpath -u -F 25); cygpath -w "$${p%/*}")
-export PUBLIC
-endif
-
-# 以下は known folder から **推測ゼロで導出**できるもの。追加の API 問い合わせは要らない。
-# USERPROFILE が取れなかったときに HOMEDRIVE=`:` のような誤値を作らないよう、非空のときだけ
-# 導出する (誤値は未定義より悪い)。取れなかった事実は下のカナリアが USERPROFILE 側で捕まえる。
-ifneq ($(USERPROFILE),)
-ifeq ($(call win_env_have,HOMEDRIVE),)
-HOMEDRIVE := $(firstword $(subst :, ,$(USERPROFILE))):
-export HOMEDRIVE
-endif
-ifeq ($(call win_env_have,HOMEPATH),)
-HOMEPATH := $(subst $(HOMEDRIVE),,$(USERPROFILE))
-export HOMEPATH
-endif
-endif
-ifeq ($(call win_env_have,COMSPEC ComSpec),)
-COMSPEC := $(SYSTEMROOT)\system32\cmd.exe
-export COMSPEC
-endif
-
-# HOME は「未定義」ではなく MSYS2 が /etc から作り直した値 (C:\msys64\home\<user>) が
-# 入っているので origin では判定できない。**USERPROFILE を再構成したとき = 環境が
-# 作り直されたと分かったときだけ**、同じ根拠で HOME も戻す。健全な環境では、ユーザーが
-# HKCU\Environment に置いた HOME を尊重して触らない。
-# **POSIX 形式でなければならない** — Windows パスを sh の HOME に入れると `cd ~` が壊れる。
-# MSYS2 は native 子プロセスへの exec 時に HOME を Windows 形式へ自動変換するので、
-# native 側は C:\Users\<user> を受け取る (実測)。
-# 実測 (before → after): `cd ~` /home/ancient → /c/Users/ancient、
-# `git config --get user.name` 空 → 'Tahara Yoshinori'、native HOME
-# C:\msys64\home\ancient → C:\Users\ancient、expanduser('~') `~` → C:\Users\ancient。
-ifeq ($(_WIN_ENV_USERPROFILE_WAS_MISSING),1)
-HOME := $(shell cygpath -u -F 40)
-export HOME
-endif
-
-# TMP / TEMP は **復元ではない**。known folder API に「ユーザーの一時ディレクトリ」に
-# 相当する権威が無く、実値は HKCU\Environment にしか無いので、上の「推測で書かない」方針
-# では再構成できない。かといって欠落のまま native 子プロセスへ渡すと GetTempPath が
-# SYSTEMROOT へ落ちて書き込み不能になる。よってここは**方針として** checkout 内の
-# target/tmp を割り当てる:
-#   - checkout ごとに隔離される (worktree を並列に回しても一時ファイルが混ざらない)
-#   - make clean (= cargo clean) が掃除する
-# 以前ここに「未保存インポートの実データが落ちて make clean が黙って消す」という実害が
-# あったが、それは TMP の指す先ではなく LOCALAPPDATA が無いことが原因で、daw_gui が
-# common::app_dirs (= SHGetKnownFolderPath) 経由になった今は起きない。
-ifeq ($(origin TMP),undefined)
-TMP := $(CURDIR)/target/tmp
-TEMP := $(TMP)
-export TMP TEMP
-$(shell mkdir -p "$(TMP)")
-endif
-
-# --- カナリア ---
-# 「復元ブロックが動いていない」状態は、今と同じく **無症状で何か月も続く**
-# (arch-lint の backslash 欠落は数か月、症状ゼロだった)。
-# だから復元セットが埋まらなかったら **落とす**。cargo-deny / arch-lint と同じ
-# 「skip の緑を作らない」原則。
-# **置き場所は parse time でなければならない。** recipe の先頭に置く案は、canary を持たない
-# target (help / clean / fmt) を素通りさせる。ここが唯一漏れない位置。
-# 空値を export したまま進むのは未定義より悪い (Rust の var_os は Some("") を返すので
-# fallback が働かず、空パスへ連結しに行く) ので、空も「欠落」として扱う。
-WIN_ENV_REQUIRED := APPDATA LOCALAPPDATA USERPROFILE ProgramData ALLUSERSPROFILE \
-                    PROGRAMFILES ProgramW6432 ProgramFiles(x86) \
-                    COMMONPROGRAMFILES CommonProgramW6432 CommonProgramFiles(x86) \
-                    PUBLIC HOMEDRIVE HOMEPATH COMSPEC TMP TEMP
-WIN_ENV_MISSING := $(strip $(foreach v,$(WIN_ENV_REQUIRED),$(if $(value $(v)),,$(v))))
-ifneq ($(WIN_ENV_MISSING),)
-$(error Windows 環境の復元に失敗しました。空のまま残った変数: $(WIN_ENV_MISSING) -- cygpath は PATH にありますか (command -v cygpath)。空の環境変数は未定義より危険なので停止します)
-endif
-
-endif
 
 # 実行に必要な 3 つの exe (= runtime product)。ui/crates/examples/* (daw-ui-example-*) は
 # 実行に不要なので build / run / release / run-release では作らない (FIXME #65)。examples も
@@ -224,14 +49,6 @@ DAW_GUI_SAFE_TESTS += $(shell for d in daw_gui/tests/*/; do \
     grep -rq CARGO_BIN_EXE_daw_gui "$$d" || echo "--test $$(basename $$d)"; \
   done 2>/dev/null)
 
-# ---- vendored FFmpeg (third_party/ffmpeg は gitignore、各マシンで fetch) ----
-# ABI は avcodec-61 / avformat-61 / avutil-59 / swscale-8 / swresample-5 (= ffmpeg 7.1)
-# を維持すること (vendored binding daw_gui/ffmpeg/binding_ffmpeg_7.1.rs と一致させるため)。
-# 取得元の pin (URL / sha256) は scripts/ffmpeg_pin.sh、取得ロジックは scripts/fetch_ffmpeg.sh が SSoT。
-# ここに URL を二重化しない。ミラーの用意は scripts/prepare_ffmpeg_mirror.sh、
-# 置き場所と手順は docs/ffmpeg_mirror.md。
-# (取得先ディレクトリも script 側の既定。上書きは FFMPEG_DIR 環境変数で。)
-
 help:
 	@echo "daw_01 makefile targets (cargo ラッパー):"
 	@echo ""
@@ -245,47 +62,34 @@ help:
 	@echo "  make test-real-vst3 DAW01_TEST_VST3_<名前>=<.vst3 のパス> ..."
 	@echo "                     実物の VST3 を読む検査 (env が欠けていれば落ちる。test の最後でも回る)"
 	@echo "  make test-wayland [DAW01_TEST_CLAP_SURGE=<.clap>]"
-	@echo "                     入れ子のエディタ (editor_shell) を私設の sway headless で検査 (Linux。test の最後でも回る)"
+	@echo "                     入れ子のエディタ (editor_shell) を私設の sway headless で検査 (test の最後でも回る)"
 	@echo "  make clippy        clippy をエラー扱いで走らせる"
-	@echo "  make gates         常設ゲート (license-check + lockfile-guard + audit スタンプ + feature の揃い)"
+	@echo "  make gates         常設ゲート (license-check + lockfile-guard + audit スタンプ)"
 	@echo "                     clippy / test / test-nolaunch の前提条件。単体でも打てる"
 	@echo "  make arch-lint     アーキテクチャ不変条件の機械検査 (baseline 比の行単位 ratchet)"
 	@echo "  make license-check ライセンス表示の検査 (REUSE 準拠 / 依存の GPLv3 互換性)"
 	@echo "  make audit         依存の脆弱性 / 供給網攻撃の検査 (network 要、cargo-deny 必須)"
 	@echo "  make check         cargo check (ビルド不要、型検査のみ)"
 	@echo "  make fmt           cargo fmt"
-	@echo "  make fetch-ffmpeg  third_party/ffmpeg を取得 (無ければ DL、各マシン 1 回)"
-	@echo "  make fetch-ffmpeg-force  third_party/ffmpeg を取り直す"
-	@echo "  make ffmpeg-mirror ミラー用の成果物を dist/ffmpeg-mirror/ に用意 (上げはしない)"
+	@echo "  make ffmpeg-env    FFmpeg の環境変数 (nix の開発環境が渡す) が揃っているかを見る"
 	@echo "  make clean         target/ を削除"
 	@echo "  make clean-keep-release  release の実行に要る 3 exe だけを残して target/ を空にする (大きくなりすぎると make が知らせる)"
 	@echo "  make test-real-audio 実物の出力デバイスを開く検査 (DAW を閉じて回す。test の最後でも、閉じていれば回る)"
 
-# third_party/ffmpeg を取得する (gitignore なので checkout では入らない)。
-# 実体は scripts/fetch_ffmpeg.sh (URL 固定 + sha256 検証 + ミラーへのフォールバック)。
-# avcodec.lib があれば skip (idempotent)。取り直しは make fetch-ffmpeg-force。
-fetch-ffmpeg:
-	@$(BASH) "$(CURDIR)/scripts/fetch_ffmpeg.sh"
+# FFmpeg の環境変数 (flake.nix の開発環境が渡す) が揃っているかを見る。
+ffmpeg-env:
+	@$(BASH) "$(CURDIR)/scripts/check_ffmpeg_env.sh"
 
-# 既存の third_party/ffmpeg を取り直す (pin を上げたときなど)。
-# 新しい方が展開・検証できてから入れ替えるので、失敗しても既存を壊さない。
-fetch-ffmpeg-force:
-	$(BASH) "$(CURDIR)/scripts/fetch_ffmpeg.sh" --force
-
-# ミラー用の成果物 (BtbN バイナリ + 対応するソース) を dist/ffmpeg-mirror/ に用意する。
-# **アップロードはしない**。手順は docs/ffmpeg_mirror.md。
-ffmpeg-mirror:
-	$(BASH) "$(CURDIR)/scripts/prepare_ffmpeg_mirror.sh"
-
-build: target-size-notice fetch-ffmpeg
+build: target-size-notice ffmpeg-env
 	cargo build $(RUN_PKGS)
 
-# `cargo run -p daw_gui` は daw_gui だけを選んだビルドになるが、依存の feature が `build` と揃っているので
-# (gates の scripts/feature_unification_check.sh が保証) 作り直しは起きず、確認だけで起動する。
+# `cargo run -p daw_gui` は daw_gui だけを選んだビルドで、`build` とは依存の feature が一部違う (editor_shell の smithay が
+# 足す分)。cargo は実行ファイルを feature の hash ごとに別に残すので、行き来しても作り直しにはならない
+# (docs/plan_wayland_native.md §13.1)。
 run: preflight-no-app build
 	cargo run -p daw_gui
 
-release: target-size-notice fetch-ffmpeg
+release: target-size-notice ffmpeg-env
 	cargo build --release $(RUN_PKGS)
 
 run-release: preflight-no-app release
@@ -306,17 +110,14 @@ BACKGROUND := nice -n 10
 
 # daw_gui/script を有効化して --script 系 smoke テスト (required-features 宣言済み) も
 # 含めて全件回す。TEST_PKGS 以外 (#[test] 0 個の examples + ara-sys) はスキップする。
-# build 依存は必須: script smoke は実 daw_gui.exe を spawn し、それが daw_audio.exe /
-# daw_plugin_host.exe を子プロセス起動する。`cargo test` はこれら runtime バイナリの
+# build 依存は必須: script smoke は実物の daw_gui を spawn し、それが daw_audio /
+# daw_plugin_host を子プロセス起動する。`cargo test` はこれら runtime バイナリの
 # 生成を保証しない (テストハーネス版のみ) ので、クリーンな target では build なしだと
-# 「daw_audio.exe が見つかりません」で落ちる (2026-07-03 の cargo clean 後に発覚)。
+# 「daw_audio が見つかりません」で落ちる (2026-07-03 の cargo clean 後に発覚)。
 # preflight は **prerequisite に置く**。recipe の 1 行目に置くと build / test-rt が先に
 # 走ってしまい、40 秒ビルドしてから止まる (2026-08-22 に実測)。
-# PATH に target/debug を足すのは daw_gui の doctest のため: doctest の exe は一時ディレクトリから
-# 起動され、cargo 1.100 からは FFmpeg DLL のある target/debug が PATH に入らない (exe が
-# 「avcodec-61.dll が見つからない」で起動できず、テスト名も出さずに `doctest failed` で落ちる)。
 test: preflight-same-build gates build test-rt
-	PATH="$(CURDIR)/target/debug:$$PATH" $(BACKGROUND) cargo test $(TEST_PKGS) --features daw_gui/script
+	$(BACKGROUND) cargo test $(TEST_PKGS) --features daw_gui/script
 	@$(BACKGROUND) $(BASH) "$(CURDIR)/scripts/test_real_vst3.sh" --if-configured
 	@$(BACKGROUND) $(BASH) "$(CURDIR)/scripts/test_wayland.sh" --if-configured
 	@$(BASH) "$(CURDIR)/scripts/test_real_audio.sh" --if-free
@@ -328,21 +129,7 @@ test-real-audio: preflight-no-app build
 # 実物の VST3 (商用プラグイン) を読む検査。`#[ignore]` なので素の `cargo test` では回らない。
 # 対象と env の対応・`-- --ignored` の付け方は scripts/test_real_vst3.sh が SSoT
 # (env が欠けていれば落ちる。`make test` の最後は「渡された env の分だけ回し、残りを表示」)。
-# **env は make の引数で渡す** (`make test-real-vst3 DAW01_TEST_VST3_MCENTER=<path> ...`) —
-# シェルの環境変数は make に継承されない (冒頭「Windows のログオン環境の復元」)。
-#
-# プラグインが MeldaProduction の標準のインストール先に在れば、env を既定で補う (引数で渡した値が勝つ)。
-# 在るマシンでは `make test` / `make test-real-vst3` がそのまま実物の検査まで回す。無いマシンでは補わず、
-# 従来どおり「回していない」の表示 / 落ちる、になる。
-MELDA_VST3_DIR := C:/Program Files/Common Files/VST3/MeldaProduction
-ifeq ($(shell test -e "$(MELDA_VST3_DIR)/Stereo/MCenter.vst3" && echo y),y)
-DAW01_TEST_VST3_MCENTER ?= $(MELDA_VST3_DIR)/Stereo/MCenter.vst3
-export DAW01_TEST_VST3_MCENTER
-endif
-ifeq ($(shell test -e "$(MELDA_VST3_DIR)/Dynamics/MCompressor.vst3" && echo y),y)
-DAW01_TEST_VST3_MCOMPRESSOR ?= $(MELDA_VST3_DIR)/Dynamics/MCompressor.vst3
-export DAW01_TEST_VST3_MCOMPRESSOR
-endif
+# env はシェルの環境変数でも make の引数でも渡せる (`make test-real-vst3 DAW01_TEST_VST3_MCENTER=<path> ...`)。
 test-real-vst3: preflight-same-build build
 	@$(BACKGROUND) $(BASH) "$(CURDIR)/scripts/test_real_vst3.sh"
 
@@ -362,7 +149,7 @@ test-nolaunch: gates test-rt
 # RT (audio thread) の無確保検査。 `rt-assert` は非 default feature なので、
 # 上の `test` の feature 集合ではテストが **コンパイルすらされない**。
 # feature を `test` 側に足すのでは不十分: script smoke が spawn する
-# daw_audio.exe は `make build` 産 (feature 無し) なので、別 target で
+# daw_audio は `make build` 産 (feature 無し) なので、別 target で
 # daw_audio 単体を feature 付きで回す。
 #
 # 有効化されるもの:
@@ -458,9 +245,8 @@ gates: target-size-notice
 	    exit 1; \
 	  fi; \
 	fi
-	@$(BASH) "$(CURDIR)/scripts/feature_unification_check.sh"
 	@$(MAKE) --no-print-directory license-check
-	@echo "gates: OK (lockfile-guard / audit-stamp / feature-unification / license-check)"
+	@echo "gates: OK (lockfile-guard / audit-stamp / license-check)"
 
 # アーキテクチャ不変条件の機械検査 (CLAUDE.md「アーキテクチャ不変条件」/
 # docs/plan_arch_refactor.md §11)。**exit 0 = 「違反ゼロ、または
@@ -468,7 +254,7 @@ gates: target-size-notice
 # 1 件でもあれば exit 1 (行単位 ratchet)。ARCH_LINT_STRICT=1 は baseline 済みの負債も落とす。
 # サイズ budget (FILE-BUDGET / FN-BUDGET / FN-NESTING) と行分類 (コメント内の言及を
 # 違反に数えない判定) は scripts/loc_budget.py が持つので **python が要る**。
-# **python が無い / 壊れている (Windows Store のスタブ等) と arch-lint は全面停止する** —
+# **python が無い / 壊れていると arch-lint は全面停止する** —
 # サイズ budget だけでなく RT-INFINITE / POSITIONAL-KEY / LEGACY-PROTOCOL / UNTAGGED /
 # BLOB-IN-PROTOCOL / COMMON-DEPS / UI-DOMAIN も止まる。cargo-deny (上の audit) と同じ
 # 「skip の緑を作らない」原則で、これは意図した挙動。
@@ -477,7 +263,7 @@ gates: target-size-notice
 arch-lint:
 	PYTHON="$(PYTHON)" $(BASH) scripts/arch_lint.sh
 
-check: fetch-ffmpeg
+check: ffmpeg-env
 	cargo check --workspace
 
 fmt:
@@ -498,14 +284,3 @@ clean-keep-release: preflight-same-build
 # cargo は古い成果物を自分では消さない。大きくなりすぎたら知らせる (止めない)。
 target-size-notice:
 	@$(BASH) "$(CURDIR)/scripts/target_size_notice.sh"
-
-# script は「bash の絶対パス」+「script の絶対パス」で起動する。理由 (2026-06-21):
-#   素の cmd.exe では PATH 上の最初の `bash` が WSL の C:\Windows\System32\bash.exe に解決される
-#   (System PATH が User PATH の MSYS2 より先、Git は cmd\ に bash を持たない)。WSL の bash は Linux FS 上で
-#   相対パスも /f/... も解決できず "No such file" (Error 127) で落ちる。そこで MSYS2 の bash を絶対パスで指す。
-#   Linux は PATH の bash (WSL に逸れる心配が無い。NixOS には /usr/bin/bash が無い)。
-ifdef SYSTEMROOT
-BASH := /usr/bin/bash
-else
-BASH := $(shell command -v bash)
-endif

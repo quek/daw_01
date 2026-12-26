@@ -99,7 +99,7 @@ fn scanned_fonts() -> &'static (String, glyphon::fontdb::Database) {
     })
 }
 
-/// `fontdb` (0.23) が Linux で取りこぼすフォントを読む。
+/// `fontdb` (0.23) が取りこぼすフォントを読む。
 ///
 /// fontconfig は `fonts.conf` の `<dir prefix="xdg">fonts</dir>` を `$XDG_DATA_HOME/fonts` **と
 /// `$XDG_DATA_DIRS` の各要素の `fonts`** へ展開する (fontconfig 2.18 の `fc-cache -v` が走査する一覧で確認)。
@@ -110,7 +110,6 @@ fn scanned_fonts() -> &'static (String, glyphon::fontdb::Database) {
 ///
 /// 既に読んだファイルは読み直さない (照合は正準化した path で: fontdb が正準化するのは symlink の entry だけで、
 /// symlink の祖先を経由した普通のファイルは辿った path のまま持つ)。fontconfig の `<rejectfont>` は見ない。
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
 fn load_fonts_fontdb_misses(db: &mut glyphon::fontdb::Database) {
     use glyphon::fontdb::Source;
     use std::collections::HashSet;
@@ -133,12 +132,8 @@ fn load_fonts_fontdb_misses(db: &mut glyphon::fontdb::Database) {
     }
 }
 
-#[cfg(not(all(unix, not(any(target_os = "macos", target_os = "android")))))]
-fn load_fonts_fontdb_misses(_db: &mut glyphon::fontdb::Database) {}
-
 /// `dir` 以下を再帰で辿り、 `loaded` に無いフォントファイルだけを読む。 拡張子の判定は fontdb の
 /// `load_fonts_dir` と同じ (ttf / ttc / otf / otc)。 symlink の循環は正準化した dir で断つ。
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
 fn load_unloaded_fonts_in(
     db: &mut glyphon::fontdb::Database,
     dir: &std::path::Path,
@@ -173,7 +168,7 @@ fn load_unloaded_fonts_in(
 mod tests {
     use super::*;
 
-    /// dev 環境 (Windows / macOS / Linux のいずれも system font 必ず存在) で非空、
+    /// dev 環境 (system font は必ず存在) で非空、
     /// かつ戻り値が **ソート済み・重複なし** であること。
     #[test]
     fn available_font_families_sorted_deduped_nonempty() {

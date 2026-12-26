@@ -8,7 +8,7 @@
 //! 再利用される**。
 //!
 //! ここを通すと、同じフォルダの一時ファイルに書き切って `sync_all` してから rename で公開する。
-//! rename は同一ボリューム内で atomic なので、最終名には「無い」か「完成品」しか存在しない。
+//! rename は同じファイルシステムの中で atomic なので、最終名には「無い」か「完成品」しか存在しない。
 //!
 //! - [`PendingFile::publish_new`] — 既にあれば置き換えない (first-writer-wins)。
 //!   名前が内容で決まる置き場 (内容 hash 付きの取り込み先など) 用。
@@ -75,9 +75,7 @@ impl PendingFile {
         }
     }
 
-    /// 最終名を置き換えて公開する。`FILE_SHARE_DELETE` 付きで開いている読み手 (Rust の `File` は
-    /// 既定でそう開く) は置き換え前の内容を読み切れる — `std::fs::rename` は置き換え先が開かれて
-    /// いて `MoveFileExW` が拒むと、POSIX semantics の rename (`FileRenameInfoEx`) へ倒す。
+    /// 最終名を置き換えて公開する。先に開いていた読み手は、置き換え前の内容を読み切れる。
     pub fn publish_replace(self) -> io::Result<()> {
         sync(&self.tmp)?;
         std::fs::rename(&self.tmp, &self.dst)
@@ -124,30 +122,8 @@ fn sync(path: &Path) -> io::Result<()> {
     std::fs::File::options().write(true).open(path)?.sync_all()
 }
 
-/// 置き換えない rename。既にあれば `ErrorKind::AlreadyExists` で失敗する (判定と rename の
-/// 間に隙間が無い)。
-#[cfg(windows)]
-fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    use windows::Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW};
-    use windows::core::HSTRING;
-    // フラグ 0 = MOVEFILE_REPLACE_EXISTING 無し。既にあれば ERROR_ALREADY_EXISTS
-    // (https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-movefileexw)。
-    // FAT / exFAT でも使える (hard link は使えない)。
-    // SAFETY: HSTRING は呼び出しの間生きている NUL 終端の UTF-16。
-    unsafe { MoveFileExW(&HSTRING::from(from), &HSTRING::from(to), MOVE_FILE_FLAGS(0)) }.map_err(
-        |e| {
-            // windows crate の `From<Error> for io::Error` は HRESULT をそのまま raw os error に
-            // するので `kind()` が分類されない。FACILITY_WIN32 は元の Win32 コードへ戻す。
-            let hr = e.code().0 as u32;
-            let raw = if (hr & 0xFFFF_0000) == 0x8007_0000 { hr & 0xFFFF } else { hr };
-            io::Error::from_raw_os_error(raw as i32)
-        },
-    )
-}
-
-/// POSIX の `link` は既にあれば `EEXIST` で失敗する (atomic)。成功したら一時ファイルの
-/// 名前は `PendingFile` の drop が外す。
-#[cfg(not(windows))]
+/// 置き換えない rename。`link(2)` は既にあれば `EEXIST` (`ErrorKind::AlreadyExists`) で失敗する (判定と公開の間に
+/// 隙間が無い)。成功したら一時ファイルの名前は `PendingFile` の drop が外す。
 fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     std::fs::hard_link(from, to)
 }

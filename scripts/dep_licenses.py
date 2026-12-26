@@ -42,7 +42,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-# Windows の既定コンソール encoding (cp932 等) だと、下の日本語メッセージが
+# locale の文字コードが UTF-8 でないと、下の日本語メッセージが
 # UnicodeEncodeError で落ちて「検査が失敗した」ように見える。表示を UTF-8 に固定し、
 # 出せない文字は置換して**検査結果の exit code を絶対に殺さない**。
 for _stream in (sys.stdout, sys.stderr):
@@ -54,11 +54,8 @@ for _stream in (sys.stdout, sys.stderr):
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT = ROOT / "THIRD-PARTY-NOTICES.md"
 # 配布している 3 つの exe のターゲット。ここを変えたら NOTICES も作り直す。
-DEFAULT_TARGET = "x86_64-pc-windows-msvc"
-# 許可リストの検査は、配布物の target に加えて **このリポジトリがビルドしうる target すべて** の和で行う。
-# Linux だけの依存 (pipewire / x11rb / smithay など) を Windows の木だけ見て取りこぼさないため
-# (docs/plan_wayland_native.md §13.2)。NOTICES の一覧は配布物 (DEFAULT_TARGET) だけで作る。
-AUDIT_TARGETS = (DEFAULT_TARGET, "x86_64-unknown-linux-gnu")
+# deny.toml の `[graph] targets` と揃える。
+TARGET = "x86_64-unknown-linux-gnu"
 
 LICENSE_FILE_RE = re.compile(r"^(LICENSE|LICENCE|COPYING|COPYRIGHT|NOTICE)([-._].*)?$", re.IGNORECASE)
 
@@ -156,7 +153,7 @@ def allowed_licenses() -> set[str]:
     return set(allow)
 
 
-def cargo_metadata(target: str, all_features: bool = False) -> dict:
+def cargo_metadata(all_features: bool = False) -> dict:
     """`all_features=True` は **feature で隠れている依存も含める**。
 
     既定の feature 集合だけを見ていると、optional dependency のライセンスを丸ごと
@@ -167,7 +164,7 @@ def cargo_metadata(target: str, all_features: bool = False) -> dict:
     THIRD-PARTY-NOTICES.md の一覧のほうは既定 feature (= 実際に配る exe の中身) で作る。
     """
     cmd = ["cargo", "metadata", "--format-version", "1",
-           "--filter-platform", target, "--locked"]
+           "--filter-platform", TARGET, "--locked"]
     if all_features:
         cmd.append("--all-features")
     out = subprocess.run(cmd, cwd=ROOT, check=True, capture_output=True).stdout
@@ -223,7 +220,7 @@ def license_texts(pkg: dict) -> list[tuple[str, str]]:
 # --------------------------------------------------------------------------
 # 生成
 # --------------------------------------------------------------------------
-def render(external: list[dict], kinds: dict[str, set[str]], target: str, embed_texts: bool) -> str:
+def render(external: list[dict], kinds: dict[str, set[str]], embed_texts: bool) -> str:
     by_license: dict[str, list[dict]] = {}
     for p in external:
         by_license.setdefault(p.get("license") or "(宣言なし)", []).append(p)
@@ -241,7 +238,7 @@ def render(external: list[dict], kinds: dict[str, set[str]], target: str, embed_
         "ライセンス一覧です。"
     )
     out.append(
-        f"依存グラフは `cargo metadata --filter-platform {target} --locked` の `resolve` から、"
+        f"依存グラフは `cargo metadata --filter-platform {TARGET} --locked` の `resolve` から、"
         "normal と build のエッジだけを辿って求めています (dev-dependencies は配布物に入らないので除外)。"
     )
     out.append("")
@@ -340,7 +337,6 @@ def main() -> int:
     ap.add_argument("--write", action="store_true", help="THIRD-PARTY-NOTICES.md を再生成")
     ap.add_argument("--embed-texts", action="store_true", help="各クレートのライセンス全文を埋め込む")
     ap.add_argument("-o", "--output", type=Path, default=DEFAULT_OUT)
-    ap.add_argument("--target", default=DEFAULT_TARGET)
     args = ap.parse_args()
     if args.self_test:
         return self_test()
@@ -350,17 +346,12 @@ def main() -> int:
     allowed = allowed_licenses()
 
     # 一覧 (NOTICES) は既定 feature = 実際に配る exe の中身で作る。
-    external, kinds = reachable_packages(cargo_metadata(args.target))
-    text = render(external, kinds, args.target, args.embed_texts)
+    external, kinds = reachable_packages(cargo_metadata())
+    text = render(external, kinds, args.embed_texts)
 
     # **許可リストの検査は all-features で行う。** optional dependency のライセンスを
     # 取りこぼさないため (assert_no_alloc / BSD-1-Clause がこれで漏れていた)。
-    audit_targets = dict.fromkeys((args.target, *AUDIT_TARGETS))
-    by_id: dict[str, dict] = {}
-    for target in audit_targets:
-        for p in reachable_packages(cargo_metadata(target, all_features=True))[0]:
-            by_id[p["id"]] = p
-    audited = list(by_id.values())
+    audited = reachable_packages(cargo_metadata(all_features=True))[0]
     violations = [
         f"{p['name']} {p['version']}: {p.get('license') or '(宣言なし)'}"
         for p in audited
@@ -396,7 +387,7 @@ def main() -> int:
             return 1
         print(
             f"dep-licenses: ok — NOTICES {len(external)} crates (既定 feature) / "
-            f"許可リスト検査 {len(audited)} crates (all-features、{' + '.join(audit_targets)})."
+            f"許可リスト検査 {len(audited)} crates (all-features)."
         )
 
     return 1 if violations else 0

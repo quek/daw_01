@@ -7,7 +7,7 @@
 //!   開いたときに見つかった (= 前回落ちた) 控えは、復元か破棄を選ぶまで `<file>.daw.<id>.autosave.daw`
 //!   ([`kept_sidecar_for`]) に退避する。同じ名前のままだと、開いた文書の autosave / 保存 / 終了が上書き・削除する。
 //! - **Recovery dir**: まだ Save されていないプロジェクトの autosave は
-//!   `%LOCALAPPDATA%\daw_01\recovery\<session_uuid>.autosave.daw` に書く。
+//!   `~/.local/share/daw_01/recovery/<session_uuid>.autosave.daw` に書く。
 //!   復元時は新規プロジェクト扱い (file_path=None) で、 ユーザーが Save As で
 //!   名前を付ける運用。
 //!
@@ -259,11 +259,11 @@ mod tests {
     #[test]
     fn original_for_sidecar_extracts_daw() {
         let orig = original_file_for_sidecar(Path::new(
-            "C:\\proj\\song.daw.autosave.daw",
+            "/proj/song.daw.autosave.daw",
         ));
         assert_eq!(
             orig,
-            Some(PathBuf::from("C:\\proj\\song.daw"))
+            Some(PathBuf::from("/proj/song.daw"))
         );
     }
 
@@ -290,18 +290,18 @@ mod tests {
     #[test]
     fn original_for_recovery_dir_uuid_returns_none() {
         let orig = original_file_for_sidecar(Path::new(
-            "C:\\appdata\\recovery\\abc-uuid.autosave.daw",
+            "/appdata/recovery/abc-uuid.autosave.daw",
         ));
         assert!(orig.is_none());
     }
 
     #[test]
     fn recovery_and_lock_paths_round_trip_the_doc_id() {
-        let dir = Path::new("C:\\appdata\\daw_01\\recovery");
+        let dir = Path::new("/appdata/daw_01/recovery");
         let id = DocId::new();
         assert_eq!(DocId::of_recovery_file(&recovery_path_for(dir, id)), Some(id));
         assert_eq!(DocId::of_lock_file(&lock_path_for(dir, id)), Some(id));
-        assert_eq!(DocId::of_recovery_file(Path::new("C:\\proj\\song.daw.autosave.daw")), None);
+        assert_eq!(DocId::of_recovery_file(Path::new("/proj/song.daw.autosave.daw")), None);
     }
 
     /// 名前をそのままパスへ繋ぐので、書き出す形以外は id として受けない。

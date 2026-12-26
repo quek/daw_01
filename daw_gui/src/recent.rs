@@ -1,5 +1,5 @@
-//! Recent-files list persisted to `%LOCALAPPDATA%\daw_01\recent.json`
-//! (or the platform equivalent via `dirs`). Plain JSON to keep the file
+//! Recent-files list persisted to `~/.local/share/daw_01/recent.json`
+//! (`common::app_dirs`). Plain JSON to keep the file
 //! readable / hand-editable; bincode would be overkill for ~5 paths.
 
 use std::path::{Path, PathBuf};

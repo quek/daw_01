@@ -1,4 +1,4 @@
-//! 他プロセスの GPU の絵 (Linux の dmabuf) を Vulkan に取り込む。
+//! 他プロセスの GPU の絵 (dmabuf) を Vulkan に取り込む。
 //!
 //! 取り込んだ image は wgpu の resource にせず、[`crate::window_texture`] が自前の texture へ 1 回コピーするだけに使う
 //! (相手は同じ buffer に次の絵を描くので、直に sample すると描きかけが見える)。

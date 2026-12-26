@@ -7,7 +7,6 @@
 //!
 //!画面は `CARGO_TARGET_TMPDIR/wayland/surge_menu.png` に残す (目視の sign-off 用)。
 //! `make test-wayland` (scripts/test_wayland.sh) からしか回らない。仮想ポインタは `ES_VPTR` (editor_shell の bin)。
-#![cfg(target_os = "linux")]
 
 #[path = "../../editor_shell/tests/wl_support/mod.rs"]
 mod wl_support;

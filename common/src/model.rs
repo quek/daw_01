@@ -465,9 +465,9 @@ pub struct ProjectFile {
 /// プラグインエディタ窓 1 枚分の位置とサイズ (r.md #65)。
 ///
 /// `x` / `y` は **screen 座標の窓左上**、`width` / `height` は **client 領域**の
-/// サイズ。どちらも physical pixels — VST3 `ViewRect` も CLAP `gui` も Windows では
+/// サイズ。どちらも physical pixels — VST3 `ViewRect` も CLAP `gui` も X11 の窓では
 /// physical px を使う契約なので (iplugview.h "Coordinates" 節 /
-/// `CLAP_WINDOW_API_WIN32` の "uses physical size")、DPI スケールを掛け直さない。
+/// `CLAP_WINDOW_API_X11` の "uses physical size")、DPI スケールを掛け直さない。
 ///
 /// **`Song` ではなく [`ViewState`] 側に置く**: 窓をどこに出すかは「作った中身」では
 /// なく「見方の都合」なので、動かしても `*` (dirty) は付かない

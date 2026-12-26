@@ -578,8 +578,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
             Some(arr_snap.snap_beat(raw.max(0.0), /* alt: */ false, zoom))
         };
         // docs/plan_image_overlay.md P2 + r.md #66: 4-way partition (MIDI →
-        // video → image → audio). Video on Windows only (= libav/rsmpeg dependency);
-        // image is OS-neutral (image crate); audio is the OS-neutral fallback
+        // video → image → audio). Audio is the fallback
         // bucket (`common::audio_decode` handles WAV/AIFF/FLAC/MP3/OGG/M4A,
         // r.md #19)。 audio が「残り全部」のバケツなので、 MIDI
         // (`docs/plan_midi_import.md`) は その手前で拡張子判定して抜く

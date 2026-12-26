@@ -1,4 +1,4 @@
-//! 子プロセス側の pipe 接続 + handshake (`docs/plan_arch_refactor.md` §3)。
+//! 子プロセス側の IPC 接続 + handshake (`docs/plan_arch_refactor.md` §3)。
 //!
 //! channel は宛先別に型付けされる: daw_audio は `AudioEvent` を送り
 //! `AudioCommand` を受ける、daw_plugin_host は `PluginEvent` を送り
@@ -20,23 +20,20 @@ use crate::wire::{read_msg, write_msg};
 /// では systemd がセッションの全プロセスへ一斉に SIGTERM を送る (`systemd.kill(5)`) ので、ここで死ぬと daw_gui が
 /// 終了シーケンスで plugin の状態を集める前に plugin_host が居なくなる。`SIG_IGN` ではなく何もしない handler に
 /// するのは、handler は exec で既定に戻る (sigaction(2)) から — プラグインが起こすプロセスにまで終了シグナルを
-/// 無視させない。Windows は何もしない (終了は daw_gui の Job Object と `Shutdown`)。
+/// 無視させない。
 pub fn outlive_session_signals() {
-    #[cfg(unix)]
-    {
-        extern "C" fn ignore(_signal: libc::c_int) {}
-        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
-            // SAFETY: zeroed の sigaction に何もしない handler と空の mask を入れて登録するだけ。
-            let failed = unsafe {
-                let mut sa: libc::sigaction = std::mem::zeroed();
-                sa.sa_sigaction = ignore as extern "C" fn(libc::c_int) as libc::sighandler_t;
-                sa.sa_flags = libc::SA_RESTART;
-                libc::sigemptyset(&raw mut sa.sa_mask);
-                libc::sigaction(signal, &raw const sa, std::ptr::null_mut()) != 0
-            };
-            if failed {
-                tracing::warn!(signal, error = %std::io::Error::last_os_error(), "failed to install a signal handler");
-            }
+    extern "C" fn ignore(_signal: libc::c_int) {}
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        // SAFETY: zeroed の sigaction に何もしない handler と空の mask を入れて登録するだけ。
+        let failed = unsafe {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = ignore as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            sa.sa_flags = libc::SA_RESTART;
+            libc::sigemptyset(&raw mut sa.sa_mask);
+            libc::sigaction(signal, &raw const sa, std::ptr::null_mut()) != 0
+        };
+        if failed {
+            tracing::warn!(signal, error = %std::io::Error::last_os_error(), "failed to install a signal handler");
         }
     }
 }

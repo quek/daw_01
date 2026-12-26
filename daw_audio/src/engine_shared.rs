@@ -57,8 +57,8 @@ pub struct SharedState {
     /// park 条件が連続して成立しているサンプル数。1 つでも崩れたら 0 に戻る。
     /// CPAL コールバック単独の writer。
     pub idle_silent_samples: AtomicU64,
-    /// park すべき状態に達した。CPAL コールバックが立て、notify thread が
-    /// `Stream::pause()` を実行する (コールバック内から stream は触れない)。
+    /// park すべき状態に達した。CPAL コールバックが立て、デバイスの制御
+    /// スレッドが追従する (`crate::device::control`。コールバック内から stream は触れない)。
     pub park_requested: AtomicBool,
     /// 先読み (`crate::engine::pipeline`) をしたいか。daw_gui が `AudioCommand::SetRenderAhead` で書き、
     /// callback が毎回読む。起動時は true (環境設定の既定と同じ)。
@@ -69,7 +69,7 @@ pub struct SharedState {
     pub output_latency_frames: AtomicU32,
 }
 
-/// r.md #49: 無音かつアイドルがこの秒数続いたら CPAL stream を pause する。
+/// r.md #49: 無音かつアイドルがこの秒数続いたらコールバックを park する (`crate::device::control`)。
 ///
 /// 「音が消えてから」数えるので、リバーブの残響や自走プラグイン (VCV Rack 等) が
 /// 鳴っている間はカウンタが進まず park しない = ブツッと切れる音は構造的に出ない。
@@ -656,9 +656,8 @@ pub struct EngineShared {
     /// `buffer_frames` (leaf 宛 sidechain tap の 1-buffer 補償量) に使う。
     /// `0` = 未計測 (compile 側は 10ms 相当へ fallback)。
     pub last_buffer_frames: AtomicU32,
-    /// デバイスのコールバック (と書き出しの描画) のスレッドが RT スケジューリングに入っていない (E: Windows は
-    /// callback 初回に MMCSS "Pro Audio" へ自前 join、Linux は cpal が rtkit で入れたかを見る
-    /// (`common::rt_thread`) — 失敗ログは RT で出せないので notify thread が 1 回だけ warn する)。
+    /// デバイスのコールバック (と書き出しの描画) のスレッドが RT スケジューリングに入っていない (E: cpal が rtkit で
+    /// 入れたかを見る (`common::rt_thread`) — 失敗ログは RT で出せないので notify thread が 1 回だけ warn する)。
     pub rt_join_failed: AtomicBool,
     /// `rt_join_failed` の warn を出したか (notify thread の dedup)。
     pub rt_warned: AtomicBool,

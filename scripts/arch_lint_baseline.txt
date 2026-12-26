@@ -29,7 +29,7 @@
 # 直した行は「解消」として通知されるので、この行を削除すること (ゲートは落ちない)。
 
 # --- 不変条件 1 (安定 id addressing) — **完済。POSITIONAL-KEY は 0 件** ---------
-# 2026-08-22 に arch-lint の backslash バグを直して表に出た 4 件は、2026-08-28 の
+# 2026-08-22 に arch-lint の検査パターンを直して表に出た 4 件は、2026-08-28 の
 # r.md #71 (プラグインのコピー / 移動) §A で **直して消した** (baseline へ逃がしていない)。
 # daw_gui の per-device 帳簿と device を運ぶ `AppEvent` を positional
 # `(track_id, device_index)` から安定 `device_id` へ全面置換し、貼り替え補償コード
@@ -114,7 +114,6 @@ FILE-BUDGET | daw_gui/src/app_types.rs                 | 1126 | #71 で device_a
 #    いつ消えるか: **未起票**。#76 の完了報告でユーザーへ起票を提案する。
 FILE-BUDGET | daw_plugin_host/src/clap_plugin.rs      | 1598 | FFI/IPC 実装。未起票 r.md #110 (Parallel、docs/plan_parallel.md) で `aux_input_port_count` (sidechain port 数の申告) +6。 r.md #117 (パーノート変調、docs/plan_per_note_modulation.md) で per-note `param_mod` の振り分け (`push_mod_event` へ抽出、 process の入れ子は 8 → 6 段に解消) / `NOTE_END` の収集 / param flag +43。 レビューで per-note 判定を O(n²) → 1 pass の epoch 印に変えて +1。
 FILE-BUDGET | daw_plugin_host/src/vst3_plugin.rs      | 1452 | FFI/IPC 実装。未起票 r.md #110 (Parallel、docs/plan_parallel.md) で `aux_input_port_count` +6。 r.md #117 (パーノート変調) で per-note mod / `End` の読み捨て +6 (VST3 には無い機能を「無視する」 側の分岐)。
-FILE-BUDGET | daw_plugin_host/src/editor_window.rs    | 1452 | FFI/IPC 実装。未起票
 
 # D. daw-ui (ui/crates)。immediate-mode の中核 (Ui 本体)。
 #    不変条件 8 でドメイン知識は入らないが、widget の実装量そのものが溜まっている。
@@ -224,14 +223,13 @@ FN-NESTING | daw_gui/src/handler/clip_events.rs::AppData::set_notes_muted       
 FN-NESTING | daw_gui/src/handler/automation.rs::AppData::delete_automation_points          | 7/3  | edit_song 多重ループ。未起票
 FN-NESTING | daw_gui/src/handler/automation.rs::AppData::move_automation_points            | 7/3  | edit_song 多重ループ。未起票
 
-# 5. FFI / Win32 / 子プロセスの状態機械。
+# 5. FFI / 子プロセスの状態機械。
 #    unsafe ブロック + エラー分岐 + リトライが同じ関数に積まれる。早期 return と
 #    ヘルパ抽出でほどけるが、FFI の対応関係を壊さないよう 1 本ずつ確認しながら要る
 #    (memory: feedback_no_dead_judgment_at_ffi)。
 #    いつ消えるか: **未起票**。#76 の完了報告でユーザーへ起票を提案する。
 FN-NESTING | daw_plugin_host/src/builtin/voicevox.rs::VoicevoxBuiltin::start_synth_thread          | 10/138 | FFI/状態機械。r.md #75 でレンダリングを voicevox_render.rs へ出し 11/173 から下げた。落とし所は「job ループの本体 (retry backoff / coalesce / 報告) も切り出して 6 段以下」。未起票
 FN-NESTING | daw_plugin_host/src/builtin/voicevox.rs::VoicevoxAudioHalf[AudioProcessorHalf]::process | 7/27 | FFI/状態機械。未起票
-FN-NESTING | daw_plugin_host/src/editor_window.rs::editor_wnd_proc                                 | 7/15   | FFI/状態機械。未起票
 FN-NESTING | daw_plugin_host/src/editor_host.rs::PluginHost::poll_editor_close_requests            | 7/12   | FFI/状態機械。未起票 (main.rs から移動しただけ)
 FN-NESTING | daw_plugin_host/src/plugin_scan.rs::scan_system                                       | 7/7    | FFI/状態機械。未起票
 
@@ -277,7 +275,6 @@ FN-NESTING | ui/crates/ui/src/widgets/list_view.rs::Ui::list_view               
 FN-NESTING | ui/crates/ui/src/widgets/color_picker.rs::Ui::color_picker                             | 7/19  | daw-ui core。未起票
 FN-NESTING | ui/crates/ui/src/widgets/waveform.rs::peak_in_raw                                      | 7/16  | daw-ui core。未起票
 FN-NESTING | ui/crates/renderer/src/pipelines/texture.rs::TexturePipeline::new                      | 7/15  | daw-ui core。未起票
-FN-NESTING | ui/crates/platform/src/winit_backend.rs::WinitWindow[WindowBackend]::set_text_input_document | 7/9 | daw-ui core。未起票
 FN-NESTING | ui/crates/ui/src/widgets/fader.rs::Ui::fader_core                                      | 7/9   | daw-ui core。未起票
 FN-NESTING | ui/crates/ui/src/widgets/knob.rs::Ui::knob_at                                          | 7/9   | daw-ui core。未起票
 FN-NESTING | ui/crates/examples/waveform_validation/src/main.rs::App::build_ui                      | 7/8   | daw-ui example。未起票

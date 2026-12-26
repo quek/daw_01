@@ -50,15 +50,14 @@ impl NotifySender {
     }
 
     pub(crate) fn send(&self, n: HostNotify) {
-        // 積めなかった = plugin-main はもう終わっている。終わったスレッドの id は別のスレッドに再利用されうる
-        // (Windows) ので、その場合は起こしに行かない (`PluginThread::shutdown` と同じ)。
+        // 積めなかった = plugin-main はもう終わっているので、起こす相手がいない。
         if self.tx.send(n).is_ok() {
             self.wake.wake();
         }
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use common::protocol::ProjectKey;
 

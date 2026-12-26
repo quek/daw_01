@@ -2,7 +2,7 @@
 //!
 //! Wayland の client は他の窓の中身を読めない。窓の特定は `ext_foreign_toplevel_list_v1` (title と、窓を指す
 //! 安定した identifier)、撮影は **compositor の撮影 protocol を使う外部の `grim -T <identifier>`** に頼む
-//! (自窓の GPU の中身ではなく、合成された結果を撮る = X11 の `GetImage` と同じ「見える結果」の検査)。
+//! (自窓の GPU の中身ではなく、合成された結果を撮る = 「見える結果」の検査)。
 //! 自分のプロセスの窓だけを撮るため、title が一致する窓が複数あれば失敗にする (ユーザーの別の daw_gui を撮らない)。
 
 use std::process::{Command, Stdio};

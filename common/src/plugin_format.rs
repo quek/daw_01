@@ -26,7 +26,7 @@ pub enum PluginFormat {
     /// `LoadedPlugin::state_save` / `state_load` plumbing as external
     /// CLAP / VST3 plugins, so projects survive crate-level refactors.
     Builtin,
-    /// LV2 (Linux のみ — Windows のビルドは LV2 を読まない)。id は plugin の URI、path は
+    /// LV2。id は plugin の URI、path は
     /// `.lv2` bundle のディレクトリ (`daw_plugin_host::lv2`)。
     Lv2,
 }
@@ -50,8 +50,8 @@ impl PluginFormat {
     }
 
     /// Format of a plugin file given by path: `.clap` is CLAP, a `.lv2` bundle
-    /// directory is LV2, anything else is taken as VST3 (a single DLL or a
-    /// bundle directory, both `.vst3`). `Builtin` plugins are not file-backed,
+    /// directory is LV2, anything else is taken as VST3 (`.vst3`,
+    /// a bundle directory or a single file). `Builtin` plugins are not file-backed,
     /// so this never returns it.
     pub fn from_file_path(path: &std::path::Path) -> Self {
         match path.extension().and_then(|e| e.to_str()) {

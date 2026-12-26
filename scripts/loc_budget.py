@@ -43,11 +43,8 @@ lexer にすれば同時に片付く。構文解析 (AST) は不要 — 字句�
 
 なぜ bash ではなく Python か
 ----------------------------
-`scripts/arch_lint.sh` 冒頭の「正規表現にバックスラッシュを使わない」節が記録しているとおり、MSYS2 の make から Git の grep を
-起動すると **argv のバックスラッシュが落ちる**。2026-08-22 にはそれで 8 検査中 6 つが
-無言で無効化され、違反 7 行を抱えたまま「OK (違反なし)」を出していた。Python 実装には
-argv の往復が無いので、この故障モード自体が消滅する。**arch_lint.sh 側は本スクリプトの
-stdout を読むだけに留め、パターンを shell に持たせないこと。**
+字句解析 (入れ子のブロックコメント / raw string / 括弧の深さ) は grep / awk の行単位の一致では書けない。
+**arch_lint.sh 側は本スクリプトの stdout を読むだけに留め、パターンを shell に持たせないこと。**
 
 このスクリプトは「行分類の SSoT」でもある
 -----------------------------------------
@@ -66,10 +63,9 @@ arch_lint.sh の完走マーカー検査を素通りして **exit 0 の緑**に�
 
 関数キーに trait 名と cfg 述語を含める理由
 ------------------------------------------
-`path::型名::関数名` だけでは今日すでに **17 件**衝突する。原因は 2 種類しかない:
-  - cfg 対 … `#[cfg(windows)]` / `#[cfg(unix)]` で同名 item が 2 つ並ぶ
-              (`common/src/shmem.rs` の `mod imp` × 2 が 6 件、`single_instance.rs` が 2 件、
-               `daw_audio/src/main.rs:831,848` の `#[cfg(debug_assertions)]` 対 ほか)
+`path::型名::関数名` だけでは衝突する。原因は 2 種類しかない:
+  - cfg 対 … `#[cfg(debug_assertions)]` / `#[cfg(not(debug_assertions))]` や feature の有無で同名 item が
+              2 つ並ぶ (`daw_audio/src/main.rs`)
   - 同一型への複数 trait impl … `daw_gui/src/midi_import.rs:120,128` の
               `impl From<std::io::Error> for MidiImportError` と `impl From<midly::Error> for …`
 **`#2` の連番で潰すのは不可**。連番は出現順に依存するので、無関係な並べ替えで baseline の
@@ -479,8 +475,8 @@ def _strip_not_groups(text: str) -> str:
     `not(test)` は「テストビルド **以外**でだけコンパイルされる」= production コードなので、
     テスト扱いにすると **production が丸ごと budget から消えて緑になる** (このリポジトリが
     最も警戒する false green)。素朴に `test` の語を探すだけだと
-    `cfg(not(test))` / `cfg(all(not(test), windows))` が全部テスト扱いになる。
-    `not(…)` を先に落としてから語を探せば、`cfg(all(test, not(windows)))` は
+    `cfg(not(test))` / `cfg(all(not(test), debug_assertions))` が全部テスト扱いになる。
+    `not(…)` を先に落としてから語を探せば、`cfg(all(test, not(debug_assertions)))` は
     テストのまま拾える。"""
     out: list[str] = []
     i = 0
@@ -505,7 +501,7 @@ def _strip_not_groups(text: str) -> str:
 
 
 def _is_cfg_test(nolit: str) -> bool:
-    """`cfg(all(test, windows))` / `cfg(any(test, …))` は意図的に拾う。
+    """`cfg(all(test, debug_assertions))` / `cfg(any(test, …))` は意図的に拾う。
     **`cfg(not(test))` 系は拾わない** (production 専用コードなので。`_strip_not_groups`)。"""
     if not nolit.startswith("cfg("):
         return False
@@ -871,7 +867,7 @@ def scan_files(argv: list[str] | None = None) -> list[str]:
 
     `--others --exclude-standard` を必ず付ける。`git ls-files` だけだと `git add` 前の
     新規巨大ファイルを見逃す = 検査器が黙って空振りする経路を新設してしまう。
-    (`--exclude-standard` があるので `target/` や `third_party/` は .gitignore で落ちる。)
+    (`--exclude-standard` があるので `target/` は .gitignore で落ちる。)
 
     **git が失敗したら空リストへ縮退させず例外**にする。空リストは「違反 0 + 完走マーカー
     あり」= 緑になり、しかも baseline 全行が「解消」として削除を案内される。"""
@@ -1408,12 +1404,12 @@ def self_test() -> int:
           f"A18: trait impl のキー ({[f.key for f in s.fns]})")
     check(_lines_of(s, "KEY-COLLISION") == [], "A18: trait 修飾で衝突が消えていない")
 
-    # 19. cfg 対の mod (shmem.rs:32,170 型)
+    # 19. cfg 対の mod
     s = scan("selftest/a19.rs",
-             "#[cfg(windows)]\nmod imp { impl T { fn f() {} } }\n"
-             "#[cfg(unix)]\nmod imp { impl T { fn f() {} } }\n")
-    check({f.key for f in s.fns} == {"selftest/a19.rs::imp[cfg(windows)]::T::f",
-                                     "selftest/a19.rs::imp[cfg(unix)]::T::f"},
+             "#[cfg(debug_assertions)]\nmod imp { impl T { fn f() {} } }\n"
+             "#[cfg(not(debug_assertions))]\nmod imp { impl T { fn f() {} } }\n")
+    check({f.key for f in s.fns} == {"selftest/a19.rs::imp[cfg(debug_assertions)]::T::f",
+                                     "selftest/a19.rs::imp[cfg(not(debug_assertions))]::T::f"},
           f"A19: cfg 付き mod のキー ({[f.key for f in s.fns]})")
 
     # 20. cfg(debug_assertions) 対 — どちらも production コード (main.rs:831,848 型)
@@ -1463,12 +1459,12 @@ def self_test() -> int:
     #      「テストビルド以外でだけコンパイルされる」= production コードなので、
     #      test 扱いにすると production が丸ごと budget から消えて緑になる。
     prod = "".join(f"    let v{k} = {k};\n" for k in range(20))
-    s = scan("selftest/a26a.rs", "#[cfg(not(test))]\npub mod win {\n" + prod + "}\n")
+    s = scan("selftest/a26a.rs", "#[cfg(not(test))]\npub mod prod {\n" + prod + "}\n")
     check(s.metrics.test == 0 and s.metrics.ncloc == 23,
           f"A26a: cfg(not(test)) を test 扱いにした (test {s.metrics.test} / ncloc {s.metrics.ncloc})")
-    check(not _is_cfg_test("cfg(all(not(test),windows))"),
+    check(not _is_cfg_test("cfg(all(not(test),debug_assertions))"),
           "A26a: cfg(all(not(test),…)) を test 扱いにした")
-    check(_is_cfg_test("cfg(all(test,not(windows)))"),
+    check(_is_cfg_test("cfg(all(test,not(debug_assertions)))"),
           "A26a: cfg(all(test,not(…))) を test 扱いにできていない")
     check(_is_cfg_test("cfg(any(test,debug_assertions))"),
           "A26a: cfg(any(test,…)) を test 扱いにできていない")

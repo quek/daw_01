@@ -58,7 +58,7 @@ enum Axis {
 /// scrollbar 1 本の掴み方 (press から release まで)。`scroll_area` と popup の縦スクロール
 /// ([`crate::ui::Ui::popup_scroll`]) が同じ [`bar_update`] で進める。
 ///
-/// 操作は Windows の標準に合わせる: thumb はドラッグ、溝 (thumb の外) は press でその側へ 1 ページ、
+/// 操作: thumb はドラッグ、溝 (thumb の外) は press でその側へ 1 ページ、
 /// 押し続けると thumb がポインタに届くまで送り続ける。Shift+press はその位置へ thumb を運んで
 /// そのままドラッグ。
 #[derive(Debug, Clone, Copy)]

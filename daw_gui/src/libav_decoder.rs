@@ -1,10 +1,7 @@
 //! In-process libav (rsmpeg) software video decoder — the **single** decode
 //! engine for both preview and export (`docs/plan_video_decode_unify.md`).
 //!
-//! Media Foundation / D3D11 was removed: its reader-teardown path crashed with
-//! a COM access violation (`combase.dll`, 2026-07-06) and it could not decode
-//! 10-bit H.264 High10 at all. `rsmpeg` links libav in-process, so we decode
-//! every source — including 10-bit H.264 High10, HEVC, AV1 — directly with
+//! `rsmpeg` links libav in-process, so we decode every source — including 10-bit H.264 High10, HEVC, AV1 — directly with
 //! `avcodec`, with `libswscale` converting to BGRA8.
 //!
 //! One engine, two entry points differing only in output scale:
@@ -12,7 +9,7 @@
 //!   [`PREVIEW_MAX_LONG_EDGE`] in the swscale pass (upload-bandwidth budget);
 //! - [`LibavVideoDecoder::new`] decodes at native resolution (export).
 //!
-//! HW-accelerated decode (nvdec / d3d11va / vulkan) is intentionally NOT wired:
+//! HW-accelerated decode (nvdec / vaapi / vulkan) is intentionally NOT wired:
 //! the only HW output rsmpeg 0.17 can reach is a GPU→CPU `av_hwframe_transfer_data`
 //! readback (zero-copy Vulkan is unreachable — `hwcontext_vulkan.h` is absent
 //! from the bindings), which is ≥ plain SW at preview resolution. SW decode of
@@ -176,13 +173,10 @@ const SEEK_AHEAD_MICROS: u64 = 500_000;
 /// seek, which collapses the gap to a single GOP.
 const WALK_BOUND: usize = 1024;
 
-/// libav の `open` 系に渡すファイル名 (NUL 終端)。Linux はファイル名の byte 列をそのまま (UTF-8 とは限らない —
-/// 化けさせると別のファイルを探す)、Windows は UTF-8 (libav は UTF-8 を受けて wide に直す — `libavutil/wchar_filename.h`)。
+/// libav の `open` 系に渡すファイル名 (NUL 終端)。ファイル名の byte 列をそのまま渡す (UTF-8 とは限らない —
+/// 化けさせると別のファイルを探す)。
 pub(crate) fn ffmpeg_url(path: &Path) -> Result<CString, String> {
-    #[cfg(unix)]
-    let bytes = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()).to_vec();
-    #[cfg(not(unix))]
-    let bytes = path.to_string_lossy().as_bytes().to_vec();
+    let bytes = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str());
     CString::new(bytes).map_err(|e| format!("path has interior NUL: {e}"))
 }
 

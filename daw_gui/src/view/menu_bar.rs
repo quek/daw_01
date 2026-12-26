@@ -217,7 +217,7 @@ pub fn draw<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) {
                 ui.push_edit(Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::ExportMidi)));
             });
             // r.md #61: 終了導線。旧来は ✕ / Alt+F4 しか無く、メニューにも
-            // ショートカットにも終了が無かった。最下段に置くのは Windows /
+            // ショートカットにも終了が無かった。最下段に置くのは
             // Ardour / Cubase の File メニュー慣習どおり。
             m.separator();
             event_item(m, "終了", "quit", AppEvent::Quit(crate::shutdown::QuitRequest::USER));
@@ -259,7 +259,7 @@ pub fn draw<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) {
             event_item(m, "時間を削除", "daw.delete_time", AppEvent::DeleteTime);
             event_item(m, "無音を挿入", "daw.insert_silence", AppEvent::InsertSilence);
             m.separator();
-            // r.md #48: アプリ全体の設定 (テーマ選択)。 Ardour / Cubase の Windows 版が
+            // r.md #48: アプリ全体の設定 (テーマ選択)。 Ardour / Cubase が
             // Edit > Preferences なので、 DAW に慣れた人が最初に見る場所に置く。
             event_item(m, "設定...", "daw.toggle_settings", AppEvent::ToggleSettings);
         });

@@ -13,30 +13,16 @@ r.md #66「MIDI ファイル D&D ができません」。`daw_gui/src/midi_expor
 fallback**。`.mid` は audio バケツに落ち、`common::audio_decode` が `UnsupportedFormat` を返して
 「Audio import 失敗」で終わる。MIDI import のコードは存在しない (`ImportMidi` イベントも無い)。
 
-### 1.2 Windows では D&D の位置が常に壊れていた (audio / 画像 / 動画も同じ)
+### 1.2 D&D の位置が常に壊れていた (audio / 画像 / 動画も同じ)
 
-winit の `WindowEvent::DroppedFile` / `HoveredFile` は**座標を持たない**ため、daw-ui の
-`InputAccumulator` は「直近の cursor 位置」(`PointerMoved` 由来) で代用していた
-(`ui/crates/ui/src/input.rs` の `take_input`)。ところが Windows のドラッグ中は OLE の
-ドラッグループがマウスを握るので `CursorMoved` が**一度も来ない** — winit の Windows
-実装がそうなっている:
+`InputAccumulator` は drop 位置を「直近の cursor 位置」(`PointerMoved` 由来) で代用していた
+(`ui/crates/ui/src/input.rs`)。ところが OS のドラッグ中は `PointerMoved` が来ない。結果、drop 位置は
+「ドラッグを始める前に最後にマウスを動かした場所」になる。起動直後で窓にカーソルが入っていなければ
+`None` → `(0, 0)` に落ち、`Ui::take_file_drop_in_rect(canvas)` の `rect.contains(drop_pos)` が false に
+なって **drop が無言で捨てられる** (= 何も起きない)。
 
-```rust
-// winit-0.30.13/src/platform_impl/windows/drop_handler.rs:106-118
-pub unsafe extern "system" fn DragOver(
-    this: *mut IDropTarget, _grfKeyState: u32, _pt: *const POINTL, pdwEffect: *mut u32,
-) -> HRESULT { /* _pt を捨て、イベントを一切出さない */ }
-```
-
-結果、drop 位置は「ドラッグを始める前に最後にマウスを動かした場所」になる。起動直後で窓に
-カーソルが入っていなければ `None` → `(0, 0)` に落ち、`Ui::take_file_drop_in_rect(canvas)` の
-`rect.contains(drop_pos)` が false になって **drop が無言で捨てられる** (= 何も起きない)。
-
-**修正**: `HoveredFile` / `DroppedFile` の直前に OS へ実カーソル位置を問い合わせ、synthetic
-`PointerMoved` を流して同期する (`query_cursor_pos_in_window` = `GetCursorPos` +
-`ScreenToClient`。フォーカス取得を伴うクリックで既に使われている手当てと同じ)。daw_gui の
-`view/runner.rs` と上流 `ui/crates/platform/src/winit_backend.rs` の両方に入れる。
-取得できないプラットフォームでは no-op (従来どおり直近 cur_pos)。
+**修正**: ドラッグの event が位置を運ぶ (`FileDragEntered` / `FileDragMoved` / `FileDragDropped`)。
+`InputAccumulator` は pointer とは別にドラッグの位置を持ち、drop 位置に使う。
 
 ## 2. 参照 DAW の挙動 (一次情報)
 
@@ -192,8 +178,8 @@ CC / PitchBend / ProgramChange / Aftertouch / SysEx はモデルに受け皿が�
 | `daw_gui/src/view/root.rs` | File メニュー項目 |
 | `daw_gui/src/view/arrangement_view.rs` | drop partition に MIDI を追加 (audio より前) |
 | `Cargo.toml` / `daw_gui/Cargo.toml` | `encoding_rs` (Shift-JIS 歌詞のデコード) |
-| `daw_gui/src/view/runner.rs` | §1.2 の drop 位置修正 (`sync_pointer_from_os`) + drop の 1 行ログ |
-| `ui/crates/platform/src/winit_backend.rs` | §1.2 の同修正 (上流の正準実装にも入れる) |
+| `daw_gui/src/view/runner.rs` | drop の 1 行ログ |
+| `ui/crates/platform/src/winit_backend.rs` / `ui/crates/ui/src/input.rs` | §1.2 のドラッグの位置 |
 | `daw_gui/tests/import_drop_midi.rs` (新規) | `handle_event(ImportMidi)` レベルの統合テスト |
 
 `midly = "0.5"` は既に workspace 依存 (`Cargo.toml:72`) で `midi_export.rs` が使用中。

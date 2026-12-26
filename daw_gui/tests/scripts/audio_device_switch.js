@@ -1,7 +1,7 @@
 // r.md #156: オーディオデバイスの切り替えを実プロセスで検証する (`docs/plan_audio_io.md`)。
 //
 //   cargo run -p daw_gui --features script -- \
-//     --script daw_gui/tests/scripts/audio_device_switch.js [--arg "asio=FL Studio ASIO|Realtek ASIO"]
+//     --script daw_gui/tests/scripts/audio_device_switch.js
 //
 // 成功 = exit 0、失敗 = throw して exit 1。窓なしの script は無音 (`AudioSession::mute_output`)。
 //
@@ -12,8 +12,6 @@
 //
 // 引数なしで回るのは、どの PC にもあるもの (既定・合成デバイス・存在しないデバイス) だけ。検証用の起動の「既定」は音の
 // 出ない合成デバイスで、`--realtime --arg real=1` なら OS 標準の実物 (`make test-real-audio`)。
-// `--arg asio=<名前>|<名前>` を渡すと、その ASIO ドライバーにも切り替える (ドライバーは排他のことが多いので、
-// 使用中の実機を指さないこと)。
 
 function fail(step, msg, info) {
   throw new Error(`audio device [${step}] FAILED: ${msg} — info=${JSON.stringify(info)}`);
@@ -57,7 +55,7 @@ function verify(step, info, want) {
   // engine が実際に回っているレートとバッファ (コールバックが publish した値)。
   const m = JSON.parse(daw.metricsJson());
   if (m.sampleRate !== info.sampleRate) fail(step, `engine のレート ${m.sampleRate} がデバイスと違う`, info);
-  // OS 標準はバッファ長を選べず、申告も開いた後の観測値なので、ここでは合成 / ASIO だけ突き合わせる。
+  // OS 標準はバッファ長を選べず、申告も開いた後の観測値なので、ここでは合成だけ突き合わせる。
   if (info.driver !== "system" && m.bufferFrames !== Math.min(info.bufferFrames, 1024)) {
     fail(step, `engine のバッファ ${m.bufferFrames} がデバイスと違う`, info);
   }
@@ -119,7 +117,7 @@ verify("no input", daw.setAudioDevice({ driver: "synthetic", device: "ramp", inp
   inputs: 0,
 });
 
-// ---- 4b. ドライバー起点の開き直し (ASIO の reset 要求と同じ経路): daw_audio はそのまま、stream だけ組み直す ----
+// ---- 4b. デバイス起点の開き直し: daw_audio はそのまま、stream だけ組み直す ----
 // 合成の "reopen" は動き出した 1 秒後に開き直しを 1 回求める。開いた回数が名前に入る。
 const reopenFirst = daw.setAudioDevice({ driver: "synthetic", device: "reopen" });
 if (reopenFirst.outputName !== "Synthetic (reopen #1)") fail("reopen", "1 回目の名前でない", reopenFirst);
@@ -130,34 +128,12 @@ if (reopened.outputName !== "Synthetic (reopen #2)") fail("reopen", "開き直�
 // 開き直した後も同じ engine が鳴り続けている (再生は止まっておらず、入力も欠けない)。
 verify("reopen (after)", reopened, { driver: "synthetic", fallback: false, inputs: 4 });
 
-// ---- 5. ASIO (渡された名前だけ) ----
-const asio = (daw.scriptArgs.asio || "").split("|").filter((n) => n.length > 0);
-for (const name of asio) {
-  const info = daw.setAudioDevice({ driver: "asio", device: name });
-  verify(`asio ${name}`, info, { driver: "asio", fallback: false });
-  if (!info.hasControlPanel) fail(`asio ${name}`, "コントロールパネルが無いことになっている", info);
-  // 既定へ戻してから次へ (ドライバーを続けて開き直す経路と、ASIO → 標準 → ASIO の経路の両方を通す)。
-  verify(`asio ${name} → system`, daw.setAudioDevice({}), { driver: DEFAULT_DRIVER, fallback: false, inputs: 0 });
-}
-if (asio.length >= 2) {
-  // ASIO から別の ASIO へ直接。
-  verify("asio → asio (1)", daw.setAudioDevice({ driver: "asio", device: asio[0] }), { driver: "asio", fallback: false });
-  verify("asio → asio (2)", daw.setAudioDevice({ driver: "asio", device: asio[1] }), { driver: "asio", fallback: false });
-}
-
-// ---- 6. 保存されたデバイスがこの PC に無い: 既定へ戻り、理由が付く ----
-const missingAsio = daw.setAudioDevice({
-  driver: "asio",
-  id: "{00000000-0000-0000-0000-000000000000}",
-  device: "No Such ASIO Driver",
-});
-verify("missing asio", missingAsio, { driver: DEFAULT_DRIVER, fallback: true, inputs: 0 });
-
+// ---- 5. 保存されたデバイスがこの PC に無い: 既定へ戻り、理由が付く ----
 const missingOutput = daw.setAudioDevice({ driver: "system", id: "no-such-endpoint", device: "No Such Output" });
 verify("missing output", missingOutput, { driver: DEFAULT_DRIVER, fallback: true, inputs: 0 });
 
 const missingSynthetic = daw.setAudioDevice({ driver: "synthetic", device: "no-such" });
 verify("missing synthetic", missingSynthetic, { driver: DEFAULT_DRIVER, fallback: true, inputs: 0 });
 
-// ---- 7. 既定へ戻す ----
+// ---- 6. 既定へ戻す ----
 verify("back to default", daw.setAudioDevice({}), { driver: DEFAULT_DRIVER, fallback: false, inputs: 0 });

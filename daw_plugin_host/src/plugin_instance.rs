@@ -168,21 +168,18 @@ pub struct HostCallbacks {
     /// (busy / 失敗種別 / 残フレーズ数 / クリップ帰属) で、**IPC の payload と同じ型**。
     pub on_vocal_synth_status:
         Arc<dyn Fn(common::protocol::VocalSynthProgress) + Send + Sync>,
-    /// r.md #65: このインスタンスのエディタ**コンテナ窓の HWND** (`0` = 未 open)。
+    /// r.md #65: このインスタンスのエディタ**コンテナ窓の id** (X11 の Window id。`0` = 未 open)。
     ///
     /// **`on_request_resize` (非同期 channel) では VST3 の契約を満たせない**ので置く。
     /// `iplugview.h` の "Sizing of a view" は「`IPlugFrame::resizeView` の後、
     /// **同じコールスタックで** ホストが窓をリサイズして `IPlugView::onSize` を呼ぶ」
     /// と規定していて、次周回に回すと `getSize` が旧サイズを返し続ける。
-    /// (Renoise Redux の view が `WS_POPUP` に化けるのはこれとは無関係な Redux の無条件動作。
-    /// 当初はこれが原因と見ていたが、2026-08-22 の 05af8758 で実ログにより反証した —
-    /// `docs/plan_plugin_editor_topwindow.md` §0-2)
     ///
-    /// 書き込むのは `gui_set_parent_hwnd` / `gui_destroy` の 1 対だけ (= 「今どの窓に
+    /// 書き込むのは `gui_set_parent` / `gui_destroy` の 1 対だけ (= 「今どの窓に
     /// attach しているか」がそのまま値になる = SSoT)。読むのは `Vst3PlugFrame` /
     /// CLAP `Host` の resize callback。窓の所有は plugin-main の `EditorWindow` のまま。
-    pub editor_hwnd: Arc<AtomicU64>,
-    /// r.md #160: このインスタンスのエディタ窓が開いている間 (`gui_set_parent_hwnd` 〜 `gui_destroy` の後始末の後)。
+    pub editor_window_id: Arc<AtomicU64>,
+    /// r.md #160: このインスタンスのエディタ窓が開いている間 (`gui_set_parent` 〜 `gui_destroy` の後始末の後)。
     /// plugin の「中身が変わった」をユーザーの変更とみなすかの判定 ([`Self::report_user_change`]) が読む。
     pub editor_session: crate::user_edit::EditorSession,
     /// r.md #160: `PluginEvent::PluginStateChanged` を送る。直に呼ばず [`Self::report_user_change`] を通す。
@@ -286,23 +283,22 @@ pub struct ResizeHints {
     pub aspect_ratio_height: u32,
 }
 
-/// エディタ窓の WNDPROC が **同じコールスタックで** プラグインへ問い合わせる口
+/// エディタ窓が **同じコールスタックで** プラグインへ問い合わせる口
 /// (r.md #65)。
 ///
 /// なぜ必要か: ホスト起点 (ユーザーのドラッグ) もプラグイン起点 (`resizeView` /
 /// `request_resize`) も、両フォーマットが **同期**のシーケンスを規定している
-/// (`iplugview.h` "Sizing of a view" / `clap/ext/gui.h` L35-45)。窓メッセージを
-/// channel 経由で plugin-main の次周回へ回すと live resize が 1 周期遅れ、
-/// modal size ループ中は永久に遅れる。
+/// (`iplugview.h` "Sizing of a view" / `clap/ext/gui.h` L35-45)。窓の event を
+/// channel 経由で plugin-main の次周回へ回すと live resize が 1 周期遅れる。
 ///
 /// # 所有と生存
 ///
 /// 実装は **borrowed な FFI ポインタしか持たない**。view / plugin instance の所有は
-/// [`LoadedPlugin`] 側にあり (SSoT — `ComPtr` を二重に AddRef して WNDPROC 側にも
+/// [`LoadedPlugin`] 側にあり (SSoT — `ComPtr` を二重に AddRef して窓の側にも
 /// 持たせると `gui_destroy` の `removed()` と競合して UAF になる)。
 /// `gui_destroy` は **先頭で** `alive` を落とす契約で、以後 [`Self::is_alive`] が
-/// `false` を返し WNDPROC は一切 FFI を呼ばない。`pump_pending_messages` 由来の
-/// nested dispatch で `gui_destroy` 実行中に WM_SIZE が再入しても、この 1 点で塞がる。
+/// `false` を返し窓は一切 FFI を呼ばない。`pump_pending_messages` 由来の
+/// nested dispatch で `gui_destroy` 実行中に窓のサイズ変更の event が再入しても、この 1 点で塞がる。
 pub trait EditorSizer: Send {
     /// ユーザーのドラッグ矩形 (client px) を、プラグインが受け入れるサイズへ矯正する。
     /// VST3 `IPlugView::checkSizeConstraint` / CLAP `clap_plugin_gui.adjust_size`。
@@ -320,7 +316,7 @@ pub trait EditorSizer: Send {
     /// 規定どおりなら古い値、規定に反して先に自分を更新するプラグイン
     /// (Renoise Redux) なら新しい値が返る。**どちらにせよ窓の実寸とは無関係**。
     ///
-    /// 窓の寸法が要るときは `GetClientRect` を見ること
+    /// 窓の寸法が要るときは `EditorWindow` の側のサイズを見ること
     /// (r.md #65: ここを取り違えて、コンテナが 880x162 のまま 1538x736 の要求に
     /// 「既にそのサイズ」と答え、窓を 1px も動かさず成功を返していた)。
     fn plugin_view_size(&self) -> Option<(u32, u32)>;
@@ -353,7 +349,7 @@ impl HostCallbacks {
             on_param_value: Arc::new(|_, _| {}),
             on_param_gesture_end: Arc::new(|_| {}),
             on_vocal_synth_status: Arc::new(|_| {}),
-            editor_hwnd: Arc::new(AtomicU64::new(0)),
+            editor_window_id: Arc::new(AtomicU64::new(0)),
             editor_session: crate::user_edit::EditorSession::default(),
             on_state_changed: Arc::new(|| {}),
         }
@@ -365,8 +361,8 @@ impl HostCallbacks {
     /// (`Rejected`) は **積み直さない** — 「拒否」と伝えたリサイズが後から効くと、プラグインと窓が食い違う。
     /// 結果を各フォーマットの戻り値に写すのは呼び側。
     pub fn plugin_resize(&self, width: u32, height: u32) -> crate::editor_window::PluginResizeOutcome {
-        let hwnd = self.editor_hwnd.load(std::sync::atomic::Ordering::Acquire);
-        let outcome = crate::editor_window::plugin_requested_resize(hwnd, width, height);
+        let window = self.editor_window_id.load(std::sync::atomic::Ordering::Acquire);
+        let outcome = crate::editor_window::plugin_requested_resize(window, width, height);
         if outcome == crate::editor_window::PluginResizeOutcome::NotApplicable {
             (self.on_request_resize)(width, height);
         }
@@ -837,21 +833,21 @@ pub trait LoadedPlugin: Send {
         self.ara_session().and_then(crate::ara::session::AraSession::store_archive)
     }
 
-    // --- embedded Win32 GUI (plugin-main thread) --------------------------
+    // --- embedded GUI (plugin-main thread) --------------------------
     fn gui_is_embed_supported(&self) -> bool;
     fn gui_create_embedded(&mut self) -> Result<()>;
     fn gui_get_size(&self) -> Option<(u32, u32)>;
     fn gui_set_scale(&mut self, scale: f64) -> Result<bool>;
-    fn gui_set_parent_hwnd(&mut self, hwnd: u64) -> Result<()>;
+    fn gui_set_parent(&mut self, window: u64) -> Result<()>;
     fn gui_show(&mut self) -> Result<bool>;
     fn gui_hide(&self) -> Result<()>;
     fn gui_destroy(&mut self);
-    /// r.md #65: エディタ窓の WNDPROC がサイズ交渉に使う借用ハンドル
+    /// r.md #65: エディタ窓がサイズ交渉に使う借用ハンドル
     /// ([`EditorSizer`])。`gui_create_embedded` 済みでないと `None`。
     /// builtin / VOICEVOX は GUI を持たないので常に `None`。
     ///
     /// 旧 `gui_can_resize` / `gui_set_size` はここへ吸収した: 「サイズ交渉」の
-    /// FFI 面が trait と WNDPROC の 2 箇所に割れていると、ホスト起点とプラグイン
+    /// FFI 面が trait と窓の処理の 2 箇所に割れていると、ホスト起点とプラグイン
     /// 起点で別々の実装が育つ (実際に `checkSizeConstraint` を掛ける / 掛けないが
     /// 食い違っていた)。
     fn gui_sizer(&self) -> Option<Box<dyn EditorSizer>> {
@@ -866,7 +862,7 @@ pub trait LoadedPlugin: Send {
 /// `audio` は読み込む時点の session の形式。LV2 は instantiate にこれが要る (`lv2.h` `instantiate` の
 /// `sample_rate`、`buf-size.ttl` の block 長の option)。CLAP / VST3 は activate で受け取るので見ない。
 ///
-/// `modules` は **パス単位で 1 つ** のモジュール (`LoadLibrary` + entry + factory) を
+/// `modules` は **パス単位で 1 つ** のモジュール (`dlopen` + entry + factory) を
 /// 持つ cache。同じプラグインを N 本立てても DSO を読み直さない
 /// ([`crate::module_cache`] の module doc に一次情報と理由)。
 pub fn load_plugin(
@@ -895,16 +891,10 @@ pub fn load_plugin(
             let uri = path.to_string_lossy();
             builtin::load_builtin(&uri, callbacks)
         }
-        #[cfg(target_os = "linux")]
         PluginFormat::Lv2 => {
             let world = modules.lv2_world()?;
             let plugin = crate::lv2::Lv2Plugin::load(world, path, plugin_id, audio, callbacks)?;
             Ok(Box::new(plugin) as Box<dyn LoadedPlugin>)
-        }
-        #[cfg(not(target_os = "linux"))]
-        PluginFormat::Lv2 => {
-            let _ = audio;
-            anyhow::bail!("LV2 plugins are supported on Linux only ({})", path.display())
         }
     }
 }

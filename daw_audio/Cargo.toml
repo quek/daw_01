@@ -3,10 +3,7 @@ name = "daw_audio"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
-# 自作コードは GPL-3.0-or-later。 加えて `src/asio/sys.rs` が ASIO SDK のヘッダの宣言を
-# 書き起こしたもの = SDK の GPL Version 3 (or later 無し) の派生物なので複合式で宣言する
-# (REUSE.toml と一致)。
-license = "GPL-3.0-or-later AND GPL-3.0-only"
+license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
@@ -18,22 +15,15 @@ common = { path = "../common" }
 anyhow.workspace = true
 arc-swap.workspace = true
 assert_no_alloc = { workspace = true, optional = true }
-cpal.workspace = true
+# - `pipewire`: PipeWire へ直接つなぐ host (使い分けは `device::enumerate::system_host`)。
+# - `realtime-dbus`: コールバックのスレッドは cpal が作るので、RT への昇格 (rtkit) も cpal に頼む — こちらの
+#   コールバックの中では「入っているか」を見るだけにする (`common::rt_thread` の module doc)。
+cpal = { workspace = true, features = ["pipewire", "realtime-dbus"] }
 hound.workspace = true
 rtrb.workspace = true
 signalsmith-sys = { path = "../signalsmith-sys" }
 tokio.workspace = true
 tracing.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-windows.workspace = true
-
-# - `pipewire`: PipeWire へ直接つなぐ host (使い分けは `device::enumerate::system_host`)。
-# - `realtime-dbus`: コールバックのスレッドは cpal が作るので、RT への昇格 (rtkit) も cpal に頼む — こちらの
-#   コールバックの中では「入っているか」を見るだけにする (`common::rt_thread` の module doc)。
-#   Windows は自前で MMCSS に入れるので付けない (付けると cpal と二重になる)。
-[target.'cfg(target_os = "linux")'.dependencies]
-cpal = { workspace = true, features = ["pipewire", "realtime-dbus"] }
 
 [features]
 # Debug-only: detects heap allocations in audio worker threads at
@@ -45,5 +35,5 @@ cpal = { workspace = true, features = ["pipewire", "realtime-dbus"] }
 rt-assert = ["dep:assert_no_alloc", "signalsmith-sys/alloc-count"]
 
 # audio_worker の検査が worker の thread を signal で止める (`audio_worker::tests::suspend`)。
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+[dev-dependencies]
 libc.workspace = true

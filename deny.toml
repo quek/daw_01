@@ -24,6 +24,10 @@
 # cargo-deny 0.16 で削除されたキー (unlicensed / deny / copyleft / allow-osi-fsf-free /
 # default) は書かない (書くとエラーになる)。「allow に無いものは全部 deny」が現行の既定。
 
+# 検査する依存グラフ = 配布する target だけ (scripts/dep_licenses.py の TARGET と揃える)。
+[graph]
+targets = ["x86_64-unknown-linux-gnu"]
+
 # 依存クレートの脆弱性 / 供給網攻撃の検査 (`make audit`)。
 #
 # なぜ入れたか — 2026-08-20 の実例:
@@ -71,7 +75,7 @@ ignore = [
     # advisory。**CVE も CVSS も「こう壊れる」という記述も無い** (脆弱性ではない)。
     # **上げ先が無い**: crates.io の bincode 3.0.0 は墓標リリースで、lib.rs の中身は
     # `compile_error!` 1 行。上げるとビルドが即死するので絶対に上げてはいけない。
-    # 露出の評価: 用途は (1) 名前付きパイプ経由の IPC (相手は自分で spawn した子プロセス)、
+    # 露出の評価: 用途は (1) プロセス間の IPC (相手は自分で spawn した子プロセス)、
     # (2) builtin VOICEVOX の state 復元 — プロジェクトファイル由来の任意バイト列が
     # デコーダに届く唯一の経路。bincode 2.0.1 は safe Rust の逐次デコーダで長さ claim
     # ガードを持ち、state_load の失敗も握りつぶさず daw_gui へ返す。踏むべき欠陥が無い。
@@ -92,10 +96,10 @@ ignore = [
     # (daw_gui → rsmpeg/default → ffmpeg7 → ffmpeg6)。失敗条件そのものが成立しない。
     # また yank は「新規に解決されなくなる」だけで、lock 済みの既存ビルドは動く。
     # **上げ先が無い**: 後継の 0.16.6/0.16.7 は `+ffmpeg.8` 系で、こちらは 7.1 ABI に
-    # 固定している (daw_gui/ffmpeg/binding_ffmpeg_7.1.rs と third_party/ffmpeg の pin)。
+    # 固定している (daw_gui/ffmpeg/binding_ffmpeg_7.1_linux.rs と flake.nix の ffmpeg_7-headless)。
     # 7.1 系で yank されていない最後は 0.16.4 だが、それは AVChannelLayout 追加より前の版。
-    # **見直しトリガ**: FFmpeg の pin を 8.x 系へ上げるとき (docs/ffmpeg_mirror.md の
-    #                   版更新と同時に rusty_ffmpeg も 0.16.7+ / rsmpeg 0.17.0+ffmpeg.8.1 へ)。
+    # **見直しトリガ**: FFmpeg を 8.x 系へ上げるとき (flake.nix と
+    #                   同時に rusty_ffmpeg も 0.16.7+ / rsmpeg 0.17.0+ffmpeg.8.1 へ)。
     "rusty_ffmpeg@0.16.5+ffmpeg.7.1",
 ]
 
@@ -104,7 +108,7 @@ ignore = [
 # 通さない。
 confidence-threshold = 0.93
 
-# 2026-08-22 時点で依存グラフ (normal + build、x86_64-pc-windows-msvc) に実在する ID のみ。
+# 2026-12-26 時点で依存グラフ (normal + build、x86_64-unknown-linux-gnu) に実在する ID のみ。
 # 使われていない ID を置くと cargo-deny が unused-allowed-license 警告を出すので、
 # 「一覧の網羅」ではなく「実在するものの列挙」に保つ。
 # 自作クレート (GPL-3.0-or-later / daw_gui の LGPL-2.1-or-later) は
@@ -114,7 +118,7 @@ allow = [
     "0BSD",
     "Apache-2.0",       # GPLv3 とのみ互換 (GPLv2 とは非互換 = v2 に後退できない)
     # Apache-2.0 に許諾を足すだけの例外 (追加の制限は無い) なので、Apache-2.0 と同じく GPLv3 と互換。
-    # target-lexicon が該当: cpal の PipeWire host (Linux) → pipewire / libspa の build script →
+    # target-lexicon が該当: cpal の PipeWire host → pipewire / libspa の build script →
     # system-deps → cfg-expr 経由の **build 時だけの依存**で、実行バイナリには入らない。
     "Apache-2.0 WITH LLVM-exception",
     # BSD-1-Clause: assert_no_alloc (daw_audio の `rt-assert` feature、make test-rt で使う)。

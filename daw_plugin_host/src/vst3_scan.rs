@@ -1,12 +1,10 @@
-//! VST3 plugin discovery on Windows.
+//! VST3 plugin discovery.
 //!
-//! The VST3 SDK (since 3.6.10) specifies that plugins ship as bundles —
-//! directories with a `.vst3` extension containing the actual DLL inside a
-//! platform-specific subfolder (`Contents/x86_64-win/<name>.vst3` on
-//! Windows). A handful of legacy plugins still ship as single `.vst3` DLLs
-//! placed directly under `Common Files\VST3`, so we support both shapes.
+//! The VST3 SDK specifies that plugins ship as bundles — directories with a
+//! `.vst3` extension containing the actual shared object inside a
+//! platform-specific subfolder (`Contents/x86_64-linux/<name>.so`).
 //!
-//! Beyond path discovery, [`scan_vst3_classes`] loads each `.vst3` DLL just
+//! Beyond path discovery, [`scan_vst3_classes`] loads each `.vst3` DSO just
 //! long enough to enumerate its factory (`countClasses` / `getClassInfo`
 //! / `getClassInfo2`) so the plugin database can offer each Audio Module
 //! Class as its own picker entry — mirroring how CLAP exposes multiple
@@ -18,16 +16,16 @@ use anyhow::{Context, Result};
 use vst3::Steinberg::{IPluginFactory2, IPluginFactory2Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2, TUID, kResultOk};
 
 /// Discovered VST3 entry: the folder/file the user sees plus the actual
-/// DLL libloading should load.
+/// DSO libloading should load.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Vst3Entry {
-    /// The `.vst3` bundle directory (or single DLL on legacy installs).
+    /// The `.vst3` bundle directory (or a bare DSO file).
     /// This is what gets persisted in `PluginEntry.path` so projects stay
     /// portable across machines that happen to keep the same bundle name.
     pub bundle_path: PathBuf,
-    /// Absolute path to the PE32+ DLL inside the bundle (or equal to
-    /// `bundle_path` for the legacy single-DLL layout).
-    pub dll_path: PathBuf,
+    /// Absolute path to the DSO inside the bundle (or equal to
+    /// `bundle_path` when that is the DSO file itself).
+    pub dso_path: PathBuf,
 }
 
 /// Re-entry safety upper bound for the directory recursion. VST3 install
@@ -35,16 +33,14 @@ pub struct Vst3Entry {
 /// imposing a real limit.
 const MAX_DEPTH: u8 = 8;
 
-/// Scans **every** VST3 location the spec defines — user
-/// (`FOLDERID_UserProgramFilesCommon\VST3`), global
-/// (`FOLDERID_ProgramFilesCommon\VST3`) and application (`<exe dir>\VST3`),
-/// in that priority order (see [`crate::plugin_paths`] for the spec text).
+/// Scans **every** VST3 location the spec defines — user, global and
+/// application, in that priority order (see [`crate::plugin_paths::vst3_search_roots`]).
 ///
 /// Each root is walked **recursively** for `.vst3` entries (vendor
 /// subfolders are standard per the VST3 SDK, e.g.
-/// `…\VST3\Steinberg\HALion 7.vst3`) and each one's DLL path is resolved.
+/// `~/.vst3/Steinberg/HALion 7.vst3`) and each one's DSO path is resolved.
 /// The `.vst3` bundle itself is treated as a leaf — we don't recurse into
-/// `Contents/x86_64-win/` because that's the bundle internals, not a search
+/// `Contents/x86_64-linux/` because that's the bundle internals, not a search
 /// path. Individual unresolvable entries are logged and skipped.
 ///
 /// Roots that don't exist are not an error; a root that exists but can't be
@@ -93,10 +89,10 @@ fn walk(dir: &Path, out: &mut Vec<Vst3Entry>, depth: u8) -> Result<()> {
         let path = entry.path();
         if path.extension().is_some_and(|ext| ext == "vst3") {
             // bundle (file or dir) は leaf として処理。 中の Contents/… には入らない
-            match resolve_vst3_dll(&path) {
-                Ok(dll) => out.push(Vst3Entry {
+            match resolve_vst3_dso(&path) {
+                Ok(dso) => out.push(Vst3Entry {
                     bundle_path: path,
-                    dll_path: dll,
+                    dso_path: dso,
                 }),
                 Err(e) => {
                     tracing::warn!(
@@ -125,32 +121,19 @@ fn walk(dir: &Path, out: &mut Vec<Vst3Entry>, depth: u8) -> Result<()> {
 }
 
 /// bundle の中の DSO の拡張子。
-#[cfg(windows)]
-const BUNDLE_BINARY_EXT: &str = ".vst3";
-#[cfg(target_os = "linux")]
 const BUNDLE_BINARY_EXT: &str = ".so";
 
-/// bundle の `Contents/` の下の、この OS / CPU 用のディレクトリ名。
+/// bundle の `Contents/` の下の、この CPU 用のディレクトリ名。
 fn bundle_arch_dir() -> String {
-    #[cfg(windows)]
-    {
-        "x86_64-win".to_string()
-    }
-    #[cfg(target_os = "linux")]
-    {
-        format!("{}-linux", std::env::consts::ARCH)
-    }
+    format!("{}-linux", std::env::consts::ARCH)
 }
 
-/// Returns the actual DSO path for the given `.vst3` bundle or legacy file.
+/// Returns the actual DSO path for the given `.vst3` bundle.
 ///
-/// Bundle layout (SDK `hosting/module_win32.cpp` / `module_linux.cpp`):
-///   - Windows x86_64: `<name>.vst3/Contents/x86_64-win/<name>.vst3`
-///   - Linux: `<name>.vst3/Contents/<uname -m>-linux/<name>.so` (x86_64 なら `x86_64-linux`。
-///     `std::env::consts::ARCH` は x86_64 / aarch64 で `uname -m` と同じ綴り)
-///
-/// Legacy: `<name>.vst3` directly as a single DLL (Windows only).
-pub fn resolve_vst3_dll(path: &Path) -> Result<PathBuf> {
+/// Bundle layout (SDK `hosting/module_linux.cpp`): `<name>.vst3/Contents/<uname -m>-linux/<name>.so`
+/// (x86_64 なら `x86_64-linux`。`std::env::consts::ARCH` は `uname -m` と同じ綴り)。
+/// A plain file is taken to be the DSO itself.
+pub fn resolve_vst3_dso(path: &Path) -> Result<PathBuf> {
     let meta = std::fs::metadata(path)
         .with_context(|| format!("stat {}", path.display()))?;
     if meta.is_file() {
@@ -158,15 +141,15 @@ pub fn resolve_vst3_dll(path: &Path) -> Result<PathBuf> {
     }
     anyhow::ensure!(
         meta.is_dir(),
-        "{} is neither a .vst3 DLL nor a bundle directory",
+        "{} is neither a DSO file nor a bundle directory",
         path.display()
     );
     let Some(stem) = path.file_stem() else {
         anyhow::bail!("bundle {} has no file stem", path.display());
     };
-    let mut dll = stem.to_os_string();
-    dll.push(BUNDLE_BINARY_EXT);
-    let candidate = path.join("Contents").join(bundle_arch_dir()).join(&dll);
+    let mut dso = stem.to_os_string();
+    dso.push(BUNDLE_BINARY_EXT);
+    let candidate = path.join("Contents").join(bundle_arch_dir()).join(&dso);
     anyhow::ensure!(
         candidate.exists(),
         "expected {} inside VST3 bundle {} but did not find it",
@@ -180,7 +163,7 @@ pub fn resolve_vst3_dll(path: &Path) -> Result<PathBuf> {
 /// [`scan_vst3_classes`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Vst3ClassEntry {
-    /// The `.vst3` bundle (or legacy single DLL) the class lives in.
+    /// The `.vst3` bundle (or bare DSO file) the class lives in.
     pub bundle_path: PathBuf,
     /// 32-hex-digit form of the class CID. Stable across machines;
     /// persisted in `PluginEntry.id` and used at load time to pick the
@@ -234,7 +217,7 @@ pub fn scan_vst3_classes() -> Result<Vec<Vst3ClassEntry>> {
     let entries = scan_system_vst3_directory()?;
     let mut out = Vec::new();
     for entry in entries {
-        match scan_one_vst3_file(&entry.bundle_path, &entry.dll_path) {
+        match scan_one_vst3_file(&entry.bundle_path, &entry.dso_path) {
             Ok(mut classes) => {
                 tracing::info!(
                     path = %entry.bundle_path.display(),
@@ -251,11 +234,9 @@ pub fn scan_vst3_classes() -> Result<Vec<Vst3ClassEntry>> {
     Ok(out)
 }
 
-fn scan_one_vst3_file(bundle_path: &Path, dll_path: &Path) -> Result<Vec<Vst3ClassEntry>> {
-    // プラグインには普通の形のパスを渡す (`plugin_paths::plain_path`)。
-    let dll_path = &crate::plugin_paths::plain_path(dll_path);
+fn scan_one_vst3_file(bundle_path: &Path, dso_path: &Path) -> Result<Vec<Vst3ClassEntry>> {
     // module entry / exit は本読み込みと同じ口 (`module_cache::Vst3Dso`)。
-    let dso = crate::module_cache::Vst3Dso::open(dll_path)?;
+    let dso = crate::module_cache::Vst3Dso::open(dso_path)?;
 
     let result = (|| -> Result<Vec<Vst3ClassEntry>> {
         let factory = dso.factory()?;
@@ -371,30 +352,30 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn resolves_legacy_single_file() {
+    fn resolves_bare_dso_file() {
         let dir = tempdir().unwrap();
-        let path = dir.path().join("legacy.vst3");
+        let path = dir.path().join("bare.vst3");
         std::fs::write(&path, b"").unwrap();
-        assert_eq!(resolve_vst3_dll(&path).unwrap(), path);
+        assert_eq!(resolve_vst3_dso(&path).unwrap(), path);
     }
 
     #[test]
     fn resolves_bundle_layout() {
         let dir = tempdir().unwrap();
         let bundle = dir.path().join("foo.vst3");
-        let dll_dir = bundle.join("Contents").join(bundle_arch_dir());
-        std::fs::create_dir_all(&dll_dir).unwrap();
-        let dll = dll_dir.join(format!("foo{BUNDLE_BINARY_EXT}"));
-        std::fs::write(&dll, b"").unwrap();
-        assert_eq!(resolve_vst3_dll(&bundle).unwrap(), dll);
+        let dso_dir = bundle.join("Contents").join(bundle_arch_dir());
+        std::fs::create_dir_all(&dso_dir).unwrap();
+        let dso = dso_dir.join(format!("foo{BUNDLE_BINARY_EXT}"));
+        std::fs::write(&dso, b"").unwrap();
+        assert_eq!(resolve_vst3_dso(&bundle).unwrap(), dso);
     }
 
     #[test]
-    fn missing_bundle_dll_errors() {
+    fn missing_bundle_dso_errors() {
         let dir = tempdir().unwrap();
         let bundle = dir.path().join("broken.vst3");
         std::fs::create_dir_all(bundle.join("Contents").join(bundle_arch_dir())).unwrap();
-        assert!(resolve_vst3_dll(&bundle).is_err());
+        assert!(resolve_vst3_dso(&bundle).is_err());
     }
 
     /// 0 件の root を walk する基本テスト。
@@ -410,9 +391,9 @@ mod tests {
         let dir = tempdir().unwrap();
         let vendor = dir.path().join("Steinberg");
         let bundle = vendor.join("HALion.vst3");
-        let dll_dir = bundle.join("Contents").join(bundle_arch_dir());
-        std::fs::create_dir_all(&dll_dir).unwrap();
-        std::fs::write(dll_dir.join(format!("HALion{BUNDLE_BINARY_EXT}")), b"").unwrap();
+        let dso_dir = bundle.join("Contents").join(bundle_arch_dir());
+        std::fs::create_dir_all(&dso_dir).unwrap();
+        std::fs::write(dso_dir.join(format!("HALion{BUNDLE_BINARY_EXT}")), b"").unwrap();
         let v = scan_directory(dir.path()).unwrap();
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].bundle_path, bundle);
@@ -424,11 +405,10 @@ mod tests {
     fn walk_does_not_recurse_into_vst3_bundle() {
         let dir = tempdir().unwrap();
         let bundle = dir.path().join("foo.vst3");
-        let dll_dir = bundle.join("Contents").join(bundle_arch_dir());
-        std::fs::create_dir_all(&dll_dir).unwrap();
-        std::fs::write(dll_dir.join(format!("foo{BUNDLE_BINARY_EXT}")), b"").unwrap();
-        // bundle の中の DSO も (Windows では) `.vst3` 拡張子だが、 walk は bundle に入らないので
-        // 検出される entry は bundle 自体の 1 つだけ。
+        let dso_dir = bundle.join("Contents").join(bundle_arch_dir());
+        std::fs::create_dir_all(&dso_dir).unwrap();
+        std::fs::write(dso_dir.join(format!("foo{BUNDLE_BINARY_EXT}")), b"").unwrap();
+        // walk は bundle に入らないので、 検出される entry は bundle 自体の 1 つだけ。
         let v = scan_directory(dir.path()).unwrap();
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].bundle_path, bundle);
