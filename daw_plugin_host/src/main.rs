@@ -62,6 +62,7 @@ mod shell_link;
 mod run_loop;
 mod thread_timer;
 mod user_edit;
+mod vst3_controller_feed;
 mod vst3_enums;
 mod vst3_events;
 mod vst3_host;
