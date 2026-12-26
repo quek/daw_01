@@ -17,7 +17,7 @@ use crate::state::camera::{ScreenLook, ScreenState, SidePanels};
 use crate::state::chord_band::ChordBandView;
 use crate::state::inspector_view::InspectorFolds;
 use crate::state::{AppData, SelectionState};
-use crate::view::fm4::window as synth_window;
+use crate::view::device_windows;
 use crate::view::mixer_columns::MixerColumns;
 use crate::widgets::arrangement::{ArrangementRow, ArrangementRowKey};
 
@@ -187,20 +187,21 @@ impl AppData {
         })
     }
 
-    /// 内蔵シンセの画面が動ける範囲 (本体の画面から自分の大きさを引いた分、px)。
-    fn synth_window_room(&self) -> (f32, f32) {
+    /// 浮かぶ画面が動ける範囲 (本体の画面から自分の大きさを引いた分、px)。
+    fn device_window_room(&self, window: DeviceWindow) -> (f32, f32) {
         let (w, h) = self.ui_ephemeral.screen_size;
-        ((w - synth_window::W).max(0.0), (h - synth_window::H).max(0.0))
+        let (own_w, own_h) = device_windows::window_size(self, window);
+        ((w - own_w).max(0.0), (h - own_h).max(0.0))
     }
 
     fn capture_device_windows(&self) -> Vec<ShotDeviceWindow> {
         let (w, h) = self.ui_ephemeral.screen_size;
         let screen = daw_ui_renderer::Rect { x: 0.0, y: 0.0, w, h };
-        let room = self.synth_window_room();
         let frac = |v: f32, room: f32| if room > 0.0 { v / room } else { 0.0 };
         self.shown_device_windows()
             .map(|win| {
-                let r = synth_window::window_rect(win, screen);
+                let r = device_windows::window_rect(self, win, screen);
+                let room = self.device_window_room(win);
                 ShotDeviceWindow { device_id: win.device_id, x: frac(r.x, room.0), y: frac(r.y, room.1) }
             })
             .collect()
@@ -222,13 +223,12 @@ impl AppData {
             .unwrap_or(0.0);
         #[allow(clippy::cast_possible_truncation)]
         let zoom = self.clamp_arrange_zoom((f64::from(lanes_w) / look.visible_beats) as f32);
-        let room = self.synth_window_room();
         let beside_w = look.inspector_w;
-        let window = |(cascade, w): (usize, &ShotDeviceWindow)| DeviceWindow {
-            device_id: w.device_id,
-            cascade,
-            beside_w,
-            pos: Some((w.x * room.0, w.y * room.1)),
+        let window = |(cascade, w): (usize, &ShotDeviceWindow)| {
+            let mut window = DeviceWindow { device_id: w.device_id, cascade, beside_w, pos: None, scale: 1.0 };
+            let room = self.device_window_room(window);
+            window.pos = Some((w.x * room.0, w.y * room.1));
+            window
         };
         let now = &self.cur.view.look;
         let next = ScreenLook {

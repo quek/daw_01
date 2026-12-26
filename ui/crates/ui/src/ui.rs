@@ -38,6 +38,7 @@ use crate::widgets::drag_in_rect::{DragInRectState, DragInfo, DragKind};
 mod cursor;
 mod debug_overlay;
 mod focused_keys;
+mod raw_input;
 mod typography;
 pub use typography::DEFAULT_CONTROL_FONT_SIZE;
 use crate::widgets::drag_rect::{DragRect, DragRectState};
@@ -2060,7 +2061,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             return None;
         }
         let drop_pos = self.file_drop.as_ref()?.position;
-        if !rect.contains(drop_pos.0, drop_pos.1) {
+        if !rect.contains(drop_pos.0, drop_pos.1) || self.under_floating_window(drop_pos) {
             return None;
         }
         self.file_drop.take()
@@ -2083,7 +2084,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         if self.pointer_blocked_by_modal_popup() {
             return None;
         }
-        self.file_hover
+        self.file_hover.filter(|pos| !self.under_floating_window(*pos))
     }
 
     // ============================================================

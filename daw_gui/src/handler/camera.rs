@@ -370,6 +370,31 @@ mod tests {
         assert!(app.cur.camera.applied.as_ref().is_some_and(|a| a.settle.is_none()));
     }
 
+    /// プラグインのエディタの開閉は、カメラを外さず、OFF で戻る見方にも効く (残ると、次に別の窓で開いたときに両方へ
+    /// 出る)。
+    #[test]
+    fn plugin_editors_open_and_close_in_every_view() {
+        let mut app = following();
+        app.start_camera();
+        settle(&mut app);
+        let editor = |title: &str| crate::state::project::OpenEditor {
+            title: title.into(),
+            route: common::protocol::EditorRoute::WINDOW,
+            in_main: true,
+        };
+        app.cur.pipc.open_plugin_guis.insert(77, editor("a"));
+        app.show_device_window(77);
+        app.drive_camera(FREE);
+        assert_eq!(app.cur.camera.mode, CameraMode::Following);
+        let base_has = |app: &AppData| app.cur.view_base.as_ref().is_some_and(|b| b.look.device_windows.iter().any(|w| w.device_id == 77));
+        assert!(app.device_window_open(77) && base_has(&app));
+        // host が落ちた。
+        app.forget_open_editors();
+        app.drive_camera(FREE);
+        assert_eq!(app.cur.camera.mode, CameraMode::Following);
+        assert!(!app.device_window_open(77) && !base_has(&app));
+    }
+
     #[test]
     fn no_shot_is_applied_while_recording_or_typing() {
         let mut app = following();

@@ -15,7 +15,9 @@ mod dmabuf;
 mod dnd;
 mod focus;
 mod foreign;
+mod ime;
 mod input;
+mod mirror;
 mod nested;
 mod parent;
 mod popup;
@@ -29,6 +31,8 @@ mod xwm;
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
+pub use editor_wire::EditorId;
+pub use mirror::Route;
 pub use startup::{Prepared, Unavailable, prepare};
 
 /// エディタの toplevel に付ける app_id (§16 の決定 11)。
@@ -41,6 +45,10 @@ pub enum ShellCmd {
     Shutdown,
     /// エディタの親にする本体窓の xdg-foreign v2 の handle (`None` = 親なし)。以後に作る toplevel に効く。
     SetOwner(Option<String>),
+    /// エディタの X 窓の出し先。窓を map する前に送ること (送らない X 窓は自分の窓として出す)。
+    SetRoute { xid: u32, route: Route },
+    /// X 窓を壊した。
+    ForgetRoute { xid: u32 },
 }
 
 /// wl-shell → plugin-main の通知。

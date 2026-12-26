@@ -6,6 +6,7 @@
 # - XDG_RUNTIME_DIR と XDG_{DATA,CONFIG,CACHE}_HOME は私設 (sway と被験のプロセスの両方。IPC の socket と
 #   single-instance の lock、アプリのデータをユーザーの daw_gui から隔離する)。音は PIPEWIRE_RUNTIME_DIR で元の PipeWire へ向ける。
 # - WAYLAND_DISPLAY は私設 socket の絶対パス。DISPLAY は外す (ユーザーの :0 に窓を出さない)。
+# - DAW01_WL_RENDERER=gles2 で実 GPU の sway にする (GPU の絵の受け渡しの検査。DAW01_TEST_LAVAPIPE_ICD は空にする)。
 # - コマンドには SWAYSOCK と WL_HEADLESS_DIR (私設の runtime dir。撮影の置き場などに使ってよい) を渡す。
 # - 前提 (sway) が欠けていれば落とす。skip で緑にしない。
 set -euo pipefail
@@ -50,7 +51,7 @@ export XDG_RUNTIME_DIR="$dir"
 export XDG_DATA_HOME="$dir/data" XDG_CONFIG_HOME="$dir/config" XDG_CACHE_HOME="$dir/cache"
 mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
 export PIPEWIRE_RUNTIME_DIR="${PIPEWIRE_RUNTIME_DIR:-$orig_runtime}"
-export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman
+export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER="${DAW01_WL_RENDERER:-pixman}"
 if [ -n "${DAW01_TEST_LAVAPIPE_ICD:-}" ]; then
   export VK_DRIVER_FILES="$DAW01_TEST_LAVAPIPE_ICD"
 fi

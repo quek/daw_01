@@ -196,7 +196,7 @@ RUN_PKGS := -p daw_gui -p daw_audio -p daw_plugin_host
 # common / daw-ui-platform / daw-ui-renderer は RUN_PKGS には無いが実テストを持つので必須
 # (欠かすとカバレッジが静かに落ちる)。ara-sys は #[test] 0 個なので対象外。
 # 新規 member 追加/初めて #[test] を足すときはこの列挙も更新すること。
-TEST_PKG_NAMES := common daw_gui daw_audio daw_plugin_host editor_shell \
+TEST_PKG_NAMES := common daw_gui daw_audio daw_plugin_host editor_shell editor_wire \
                   daw-ui-platform daw-ui-renderer daw-ui-core \
                   daw-ui-example-sample-edit-ops
 TEST_PKGS := $(patsubst %,-p %,$(TEST_PKG_NAMES))

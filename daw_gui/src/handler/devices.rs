@@ -1,6 +1,7 @@
 //! handler::devices — plugin load/gui/chain/sidechain/parallel-out + device 削除 + state round-trip
 //!
 //! app.rs から機械分割した `impl AppData` メソッド群 (挙動は元と同一)。
+use crate::state::project::OpenEditor;
 use crate::state::*;
 use crate::app_types::*;
 use crate::handler::device_guard::{self, DeviceOp};
@@ -8,7 +9,7 @@ use crate::handler::history::PluginStateWriteBack;
 use crate::handler::plugin_dirty::{PluginStateDigest, SavedPluginState};
 use common::model::InstrumentSource;
 use common::plugin_format::PluginFormat;
-use common::protocol::{AudioCommand, PlatformWindowHandle, PluginCommand, SlotState};
+use common::protocol::{AudioCommand, EditorRoute, PlatformWindowHandle, PluginCommand, SlotState};
 
 /// `PluginInstance::hybrid_instrument` の決め方: 楽器と名乗り、main の音声入力も持つ。
 pub(crate) fn is_hybrid_instrument(e: &common::plugin_db::PluginEntry, ports: common::port_config::PortConfig) -> bool {
@@ -108,6 +109,7 @@ impl AppData {
         // The plugin-host process tore the editor window down (user clicked
         // the window's ✕, or the plugin self-closed). Drop our open-state.
         self.cur.pipc.open_plugin_guis.remove(&device_id);
+        self.hide_device_window(device_id);
         // 窓と一緒にノブも消えたので、掴んだままなら End はもう来ない (Ctrl+Shift+W はキーで閉じられる)。
         self.forget_plugin_window_gestures_of(device_id);
         // r.md #65: エディタの open / close は **2 プロセスに跨って往復する**ので、
@@ -541,6 +543,11 @@ impl AppData {
         // 交互になるので、**このログが 2 行連続で出れば人が 2 回押した**と確定する
         // (= 自動で開き直っているのではない)。
         tracing::info!(device_id, is_open, "toggle_slot_gui (GUI button)");
+        if is_open && self.editor_in_main(device_id) && !self.device_window_open(device_id) {
+            // カメラのショットが隠している。閉じるのではなく、見せる。
+            self.show_editor_in_main(device_id);
+            return;
+        }
         if is_open {
             self.send_plugin(PluginCommand::CloseSlotGui { device: self.dev(device_id) });
             return;
@@ -624,7 +631,12 @@ impl AppData {
                     "プラグインのエディタを出せません (入れ子の compositor が落ちたため。daw_gui を起動し直すと戻ります)".into();
                 return;
             }
-            self.cur.pipc.open_plugin_guis.insert(device_id, title.clone());
+            let in_main = self.editor_opens_in_main(device_id) && self.can_show_editors_in_main();
+            if in_main {
+                self.show_editor_in_main(device_id);
+            }
+            let route = self.editor_route(device_id, in_main);
+            self.cur.pipc.open_plugin_guis.insert(device_id, OpenEditor { title: title.clone(), route, in_main });
             self.send_plugin(PluginCommand::OpenSlotGuiEmbedded {
                 device: self.dev(device_id),
                 title,
@@ -634,6 +646,7 @@ impl AppData {
                 geometry: self.cur.view.plugin_editor_windows.get(&device_id).copied(),
                 owner_main_window,
                 owner_foreign_handle: self.ui_ephemeral.main_window_foreign_handle.clone(),
+                route,
             });
             // r.md #36: 「キーを全部プラグインに送る」 の現在値を open のたびに同期する
             // (plugin-host は再起動で状態を失う / device_id は open まで意味を持たない)。
@@ -649,7 +662,7 @@ impl AppData {
     }
 
     /// エディタ窓のタイトル (`"Plugin — Master / Comp [曲]"` / `"Plugin — 3 / Serum [曲]"`)。
-    /// 開くとき ([`Self::open_slot_gui`]) と開いた後の追従 ([`Self::sync_plugin_editor_titles`]) の
+    /// 開くとき ([`Self::open_slot_gui`]) と開いた後の追従 ([`Self::sync_plugin_editors`]) の
     /// 両方がここで作る。所属 track は `find_device_by_id` で毎回引き直す (r.md #71 プラグインの
     /// コピー / 移動: device は別トラックへ移動しうるので保持しない)。
     fn plugin_editor_title(&self, device_id: u64) -> String {
@@ -672,23 +685,39 @@ impl AppData {
         })
     }
 
-    /// `cur` のタブで開いているエディタ窓のタイトルを今の Song / プロジェクト名から作り直し、
-    /// 最後に送ったものと違う窓にだけ `SetSlotGuiTitle` を送る (差分が無ければ何も送らない)。
+    /// エディタをいま出すべき所。見えていないタブでは、本体へ絵を送らせない。
+    fn editor_route(&self, device_id: u64, in_main: bool) -> EditorRoute {
+        let front = self.tabs.visiting_from.is_none();
+        EditorRoute { window: !in_main, panel: front && self.device_window_open(device_id) }
+    }
+
+    /// `cur` のタブで開いているエディタ窓のタイトルと出し先を今の状態から作り直し、最後に送ったものと違う窓にだけ
+    /// `SetSlotGuiTitle` / `SetSlotGuiRoute` を送る (差分が無ければ何も送らない)。
     /// 未命名トラックの表示名は並び順の番号 (r.md #133) なので、上にトラックを足す・並べ替える・
     /// 消すだけで変わる。改名・別トラックへの移動・名前を付けて保存も同じ経路で追従する。
-    /// frame 末に全タブ分を回すのは [`Self::sync_all_plugin_editor_titles`]。
-    pub fn sync_plugin_editor_titles(&mut self) {
-        let changed: Vec<(u64, String)> = self
+    /// frame 末に全タブ分を回すのは [`Self::sync_all_plugin_editors`]。
+    pub fn sync_plugin_editors(&mut self) {
+        let changed: Vec<(u64, OpenEditor, OpenEditor)> = self
             .cur.pipc.open_plugin_guis
             .iter()
             .filter_map(|(&device_id, sent)| {
-                let title = self.plugin_editor_title(device_id);
-                (title != *sent).then_some((device_id, title))
+                let now = OpenEditor {
+                    title: self.plugin_editor_title(device_id),
+                    route: self.editor_route(device_id, sent.in_main),
+                    in_main: sent.in_main,
+                };
+                (now != *sent).then(|| (device_id, sent.clone(), now))
             })
             .collect();
-        for (device_id, title) in changed {
-            self.send_plugin(PluginCommand::SetSlotGuiTitle { device: self.dev(device_id), title: title.clone() });
-            self.cur.pipc.open_plugin_guis.insert(device_id, title);
+        for (device_id, sent, now) in changed {
+            let device = self.dev(device_id);
+            if now.title != sent.title {
+                self.send_plugin(PluginCommand::SetSlotGuiTitle { device, title: now.title.clone() });
+            }
+            if now.route != sent.route {
+                self.send_plugin(PluginCommand::SetSlotGuiRoute { device, route: now.route });
+            }
+            self.cur.pipc.open_plugin_guis.insert(device_id, now);
         }
     }
 
@@ -1040,6 +1069,7 @@ impl AppData {
     /// `shift_slot_gui_keys` は不変条件 1 が禁じる貼り替え補償コードだった)。
     pub(crate) fn cleanup_slot_gui(&mut self, device_id: u64) {
         if self.cur.pipc.open_plugin_guis.remove(&device_id).is_some() {
+            self.hide_device_window(device_id);
             self.send_plugin(PluginCommand::CloseSlotGui { device: self.dev(device_id) });
         }
     }

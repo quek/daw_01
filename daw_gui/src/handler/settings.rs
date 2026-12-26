@@ -39,7 +39,7 @@ impl AppData {
             // 繋いだ / 外したデバイスが、ページを開き直すと一覧に出る。
             SettingsCategory::Audio => self.handle_audio_device_event(AudioDeviceEvent::RefreshDevices),
             // MIDI 機器は hub が 1 秒ごとに列挙しているので、取り直すものは無い。
-            SettingsCategory::Midi | SettingsCategory::Voicevox => {}
+            SettingsCategory::Midi | SettingsCategory::Voicevox | SettingsCategory::Plugins => {}
         }
     }
 }

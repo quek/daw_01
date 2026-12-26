@@ -527,13 +527,14 @@ impl PluginHost {
                 geometry,
                 owner_main_window,
                 owner_foreign_handle,
+                route,
             } => {
                 // Wayland の入れ子のエディタ: 本体窓を親にする (以後に作る toplevel に効く)。
                 shell_link::set_owner(owner_foreign_handle);
                 // r.md #65: owner が取れたかで、owner と `WS_EX_TOOLWINDOW` の
                 // **両方**が決まる (片方だけ成立する経路を作らない)。
                 let owner = editor_window::OwnerBinding::resolve(owner_main_window);
-                match self.open_gui(device, &title, geometry, owner) {
+                match self.open_gui(device, &title, geometry, owner, route) {
                     Ok(Some(geometry)) => {
                         self.emit(PluginEvent::SlotGuiGeometry { device, geometry });
                     }
@@ -552,6 +553,12 @@ impl PluginHost {
             PluginCommand::CloseSlotGui { device } => {
                 self.close_slot_gui(device);
             }
+            PluginCommand::SetSlotGuiRoute { device, route } => {
+                if let Some(editor) = self.instances.get(&device).and_then(|rec| rec.editor.as_ref()) {
+                    shell_link::set_route(device, editor.hwnd_u64(), route);
+                }
+            }
+            PluginCommand::ResizeSlotGui { device, width, height } => self.resize_slot_gui(device, width, height),
             // 窓が既に閉じている (✕ と行き違い) なら何もしない — 閉じた窓を開き直す理由にはしない。
             PluginCommand::SetSlotGuiTitle { device, title } => {
                 if let Some(editor) = self.instances.get(&device).and_then(|rec| rec.editor.as_ref()) {

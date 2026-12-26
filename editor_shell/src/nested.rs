@@ -23,7 +23,7 @@ use smithay::xwayland::{X11Surface, XWaylandClientData};
 use tracing::warn;
 
 use crate::shell::Shell;
-use crate::shm::{BufRes, ShmGlobal};
+use crate::shm::{BufRes, ShmGlobal, attach_to_parent, hold, unhold};
 
 smithay::delegate_dispatch2!(Shell);
 
@@ -75,11 +75,24 @@ pub(crate) fn create_globals(
     (compositor, xwl_shell, seat_state, seat, output)
 }
 
-/// 入れ子の surface ごとに、まだ親へ流していない buffer と damage を預かる。
+/// 入れ子の surface ごとに預かる中身。
 #[derive(Default)]
 struct Stash {
-    buffer: Option<WlBuffer>,
+    /// 最新の buffer。次の commit まで手放さない ([`hold`]) — 静止した窓は新しい絵を出さないので、出し先が増えた
+    /// ときや daw_gui が GPU を作り直したときは、これを出す。
+    latest: Option<WlBuffer>,
+    /// `latest` を親へまだ流していない。
+    fresh: bool,
     damage: Vec<Damage>,
+}
+
+fn with_stash<R>(surface: &WlSurface, f: impl FnOnce(&mut Stash) -> R) -> R {
+    with_states(surface, |s| f(&mut s.data_map.get_or_insert(RefCell::<Stash>::default).borrow_mut()))
+}
+
+/// 入れ子の surface の最新の buffer。
+pub(crate) fn latest_buffer(surface: &WlSurface) -> Option<WlBuffer> {
+    with_stash(surface, |st| st.latest.clone())
 }
 
 impl CompositorHandler for Shell {
@@ -105,6 +118,10 @@ impl CompositorHandler for Shell {
                 std::mem::take(&mut cur.frame_callbacks),
             )
         });
+        if self.panel_cursor_commit(surface, &buffer) {
+            self.defer_frames(cbs);
+            return;
+        }
         if self.p.is_cursor_surface(surface) {
             let b = match &buffer {
                 Some(BufferAssignment::NewBuffer(b)) => Some(b.clone()),
@@ -115,65 +132,77 @@ impl CompositorHandler for Shell {
             }
             return;
         }
-        with_states(surface, |s| {
-            let cell = s.data_map.get_or_insert(RefCell::<Stash>::default);
-            let mut st = cell.borrow_mut();
+        let old = with_stash(surface, |st| {
+            st.damage.extend(damage);
             match buffer {
                 Some(BufferAssignment::NewBuffer(b)) => {
-                    // 親へ流す前に差し替えられた buffer は、ここで返す (Xwayland が使い回せるように)。
-                    if let Some(old) = st.buffer.replace(b)
-                        && Some(&old) != st.buffer.as_ref()
-                        && old.is_alive()
-                    {
-                        old.release();
+                    if b.data::<BufRes>().is_none() {
+                        warn!("自前の wl_shm / dmabuf 以外の buffer");
+                        return None;
                     }
+                    hold(&b);
+                    st.fresh = true;
+                    st.latest.replace(b)
                 }
                 // null buffer (unmap) は X の unmap と同じ経路で扱う (popup の木の規則、§6.4 の 1)。
                 Some(BufferAssignment::Removed) => {
-                    if let Some(old) = st.buffer.take()
-                        && old.is_alive()
-                    {
-                        old.release();
-                    }
+                    st.fresh = false;
+                    st.latest.take()
                 }
-                None => {}
+                None => None,
             }
-            st.damage.extend(damage);
         });
+        if let Some(old) = old {
+            unhold(&old);
+        }
         self.relay_surface(surface, cbs);
+    }
+
+    fn destroyed(&mut self, surface: &WlSurface) {
+        if let Some(old) = with_stash(surface, |st| st.latest.take()) {
+            unhold(&old);
+        }
     }
 }
 
 impl Shell {
-    /// 入れ子の surface の中身を、対応する親の surface へ流す。親側がまだ無い / configure 前なら預かったまま。
+    /// 入れ子の surface の中身を、出し先 (親の surface・本体) へ流す。親側がまだ無い / configure 前なら預かったまま。
     pub(crate) fn relay_surface(
         &mut self,
         surface: &WlSurface,
         cbs: Vec<smithay::reexports::wayland_server::protocol::wl_callback::WlCallback>,
     ) {
-        let Some(win) = self
-            .wins
-            .iter_mut()
-            .find(|w| &w.nested == surface && w.configured)
-        else {
+        let Some(i) = self.wins.iter().position(|w| &w.nested == surface && w.configured) else {
             self.defer_frames(cbs);
             return;
         };
-        let (buffer, damage) = with_states(surface, |s| {
-            let cell = s.data_map.get_or_insert(RefCell::<Stash>::default);
-            let mut st = cell.borrow_mut();
-            (st.buffer.take(), std::mem::take(&mut st.damage))
-        });
-        let ps = win.parent_surface().clone();
+        let win = &mut self.wins[i];
+        // 出し直した窓 (`has_content` がまだ無い) には、新しくなくても最新の絵を出す。
         let full = !win.has_content;
-        if let Some(b) = &buffer {
-            let Some(data) = b.data::<BufRes>() else {
-                warn!("自前の wl_shm / dmabuf 以外の buffer");
+        let (buffer, damage) = with_stash(surface, |st| {
+            let fresh = std::mem::take(&mut st.fresh);
+            (st.latest.clone().filter(|_| fresh || full), std::mem::take(&mut st.damage))
+        });
+        win.has_content |= buffer.is_some();
+        let mapped = full && buffer.is_some();
+        let parent = win.parent_surface().cloned();
+        let panel = win.panel;
+        if panel && buffer.is_some() {
+            self.lend_latest(i);
+        }
+        let Some(ps) = parent else {
+            if panel {
+                self.wait_drawn(i, cbs);
+            } else {
                 self.defer_frames(cbs);
-                return;
-            };
-            ps.attach(Some(&data.parent), 0, 0);
-            win.has_content = true;
+            }
+            if mapped {
+                self.retry_pending_popups();
+            }
+            return;
+        };
+        if let Some(b) = &buffer {
+            attach_to_parent(b, &ps);
         }
         if full || damage.is_empty() {
             ps.damage_buffer(0, 0, i32::MAX, i32::MAX);
@@ -186,10 +215,11 @@ impl Shell {
             }
         }
         if !cbs.is_empty() {
-            ps.frame(&self.p.qh, crate::parent::FrameData(cbs));
+            ps.frame(&self.p.qh, crate::parent::FrameData::Window(self.wins[i].xid));
+            self.wins[i].frames.extend(cbs);
         }
         ps.commit();
-        if full && buffer.is_some() {
+        if mapped {
             self.retry_pending_popups();
         }
     }
@@ -228,7 +258,12 @@ impl SeatHandler for Shell {
     }
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
-        self.p.set_cursor(&image);
+        if self.pointer_source == crate::input::InputSource::Panel {
+            self.panel_cursor_image(image);
+        } else {
+            let cbs = self.p.set_cursor(&image);
+            self.defer_frames(cbs);
+        }
     }
 }
 

@@ -6,6 +6,7 @@
 //!
 //! 流れ: Xwayland が入れ子の surface に lock を作る → 同じ窓の親の surface に lock を張る → 親の relative motion を入れ子へ
 //! 写す。client が lock を壊したら親の lock も壊す。confine は入れ子の中だけで有効にする (親へは張らない)。
+//! 入力元が本体の中のエディタなら、親へは張らず、daw_gui に固定を頼んで動きの量も daw_gui から受ける (`mirror.rs`)。
 
 use smithay::input::pointer::{PointerHandle, RelativeMotionEvent as NestedRel};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -24,6 +25,7 @@ use smithay_client_toolkit::seat::relative_pointer::{RelativeMotionEvent, Relati
 use tracing::{debug, warn};
 
 use crate::focus::PtrFocus;
+use crate::input::InputSource;
 use crate::shell::Shell;
 
 /// 親に張っている lock (いまは 1 つだけ: 掴んでいるのは 1 つの窓)。
@@ -33,7 +35,7 @@ pub(crate) struct ParentLock {
 }
 
 impl Shell {
-    fn win_of_nested(&self, surface: &WlSurface) -> Option<&crate::popup::Win> {
+    pub(crate) fn win_of_nested(&self, surface: &WlSurface) -> Option<&crate::popup::Win> {
         use smithay::reexports::wayland_server::Resource as _;
         self.wins
             .iter()
@@ -51,12 +53,15 @@ impl Shell {
         if is_lock != Some(true) {
             return;
         }
-        let (Some(win), Some(wl_pointer)) = (self.win_of_nested(surface), self.p.pointer.clone())
-        else {
+        if self.pointer_source == InputSource::Panel {
+            self.panel_lock(surface);
+            return;
+        }
+        let parent_surface = self.win_of_nested(surface).and_then(|w| w.parent_surface()).cloned();
+        let (Some(parent_surface), Some(wl_pointer)) = (parent_surface, self.p.pointer.clone()) else {
             warn!("lock の宛先の窓 / 親の pointer が無い");
             return;
         };
-        let parent_surface = win.parent_surface().clone();
         self.drop_parent_lock();
         match self.p.constraints.lock_pointer(
             &parent_surface,
@@ -81,6 +86,7 @@ impl Shell {
     /// client が constraint を壊した。
     pub(crate) fn constraint_removed(&mut self, surface: &WlSurface, _why: &ConstraintRemove) {
         use smithay::reexports::wayland_server::Resource as _;
+        self.panel_unlock(surface);
         if self
             .p
             .lock
@@ -94,6 +100,7 @@ impl Shell {
     /// 解除するときに client が出した位置の hint を親へ。
     pub(crate) fn constraint_hint(&mut self, surface: &WlSurface, location: Point<f64, Logical>) {
         use smithay::reexports::wayland_server::Resource as _;
+        self.panel_warp(surface, location);
         if let Some(l) = self
             .p
             .lock
@@ -101,8 +108,8 @@ impl Shell {
             .filter(|l| l.nested.id() == surface.id())
         {
             l.lock.set_cursor_position_hint(location.x, location.y);
-            if let Some(w) = self.win_of_nested(surface) {
-                w.parent_surface().commit();
+            if let Some(s) = self.win_of_nested(surface).and_then(|w| w.parent_surface()) {
+                s.commit();
             }
         }
     }
@@ -111,6 +118,18 @@ impl Shell {
         if let Some(l) = self.p.lock.take() {
             l.lock.destroy();
         }
+    }
+
+    pub(crate) fn pointer_relative(&mut self, delta: (f64, f64), unaccel: (f64, f64), utime: u64) {
+        let Some(ptr) = self.seat.get_pointer() else { return };
+        let focus = self.pointer_target.clone().map(|t| (PtrFocus::X(t), (0.0, 0.0).into()));
+        let ev = NestedRel {
+            delta: delta.into(),
+            delta_unaccel: unaccel.into(),
+            time: smithay::backend::input::InputTime::from_micros(utime),
+        };
+        ptr.relative_motion(self, focus, &ev);
+        ptr.frame(self);
     }
 }
 
@@ -167,19 +186,8 @@ impl RelativePointerHandler for Shell {
         _: &wl_pointer::WlPointer,
         event: RelativeMotionEvent,
     ) {
-        let Some(ptr) = self.seat.get_pointer() else {
-            return;
-        };
-        let focus = self
-            .pointer_target
-            .clone()
-            .map(|t| (PtrFocus::X(t), (0.0, 0.0).into()));
-        let ev = NestedRel {
-            delta: event.delta.into(),
-            delta_unaccel: event.delta_unaccel.into(),
-            time: smithay::backend::input::InputTime::from_micros(event.utime),
-        };
-        ptr.relative_motion(self, focus, &ev);
-        ptr.frame(self);
+        if self.pointer_source == InputSource::Window {
+            self.pointer_relative(event.delta, event.delta_unaccel, event.utime);
+        }
     }
 }

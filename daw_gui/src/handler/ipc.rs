@@ -321,6 +321,9 @@ impl AppData {
             } => {
                 self.on_gui_geometry(device_id, geometry);
             }
+            PluginEvent::SlotGuiResizeRefused { .. } => {
+                self.ui_ephemeral.status_message = "このプラグインのエディタは大きさを変えられません (Ctrl を押しながら角をドラッグすると、絵を拡大縮小できます)".into();
+            }
             PluginEvent::SlotGuiClosed { device: DeviceAddr { device_id, .. } } => {
                 self.on_gui_closed(device_id);
             }

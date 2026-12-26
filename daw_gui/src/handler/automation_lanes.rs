@@ -983,13 +983,11 @@ impl AppData {
                 self.ipc.plugin_tx = None;
                 // 帳簿は全タブぶん落とす (host が消えた = どのタブの instance も無い)。
                 self.for_each_tab(|app| {
+                    app.forget_open_editors();
                     // r.md #165: 開いた直後なら、応答待ちだった plugin が落ちた原因の候補 (復旧後に読み込めれば一覧に出ない)。
                     let cur = &mut app.cur;
                     cur.load_report.note_crashed(cur.pipc.pending_plugin_loads.drain().map(|(device, _)| device));
                     cur.pipc.loaded_devices.clear();
-                    // エディタ窓は落ちた host と一緒に消えた。帳簿に「開いている」が残ると、次の GUI ボタンが
-                    // 「閉じる」として扱われ、2 回押さないと開かない。
-                    cur.pipc.open_plugin_guis.clear();
                 });
                 // host が消えた時点で **全** device が未ロードなので、「一部だけ
                 // 未ロード」を示す失敗 entry は誤情報になる (respawn すれば
@@ -1252,7 +1250,10 @@ mod child_disconnect_tests {
     #[test]
     fn child_disconnected_clears_open_guis() {
         let mut app = crate::test_support::headless_app();
-        app.cur.pipc.open_plugin_guis.insert(7, "Synth".into());
+        app.cur.pipc.open_plugin_guis.insert(
+            7,
+            crate::state::project::OpenEditor { title: "Synth".into(), route: common::protocol::EditorRoute::WINDOW, in_main: false },
+        );
         app.dispatch_plugin_event(PluginEvent::ChildDisconnected);
         assert!(app.cur.pipc.open_plugin_guis.is_empty());
     }

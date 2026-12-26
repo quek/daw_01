@@ -185,6 +185,7 @@ impl AppData {
                     .map(|[x, y, w, h]| daw_ui_renderer::Rect { x, y, w, h }),
                 // r.md #48: 設定 window の開閉/位置/サイズ。
                 settings_open: app_config.settings_open,
+                editors_in_main: app_config.editors_in_main,
                 settings_rect: app_config
                     .settings_rect
                     .map(|[x, y, w, h]| daw_ui_renderer::Rect { x, y, w, h }),
@@ -260,6 +261,8 @@ impl AppData {
                 save_as_dialog_open: false,
                 main_window: None,
                 main_window_foreign_handle: None,
+                editor_panels: Default::default(),
+                editor_input: Default::default(),
                 pending_os_file_drag: Vec::new(),
             },
             // r.md #49: 起動直後は「アクティブ」から始める。winit は起動時の
@@ -646,7 +649,7 @@ impl AppData {
             // ここには届かない。 match 網羅のための no-op。
             AppEvent::RaiseMainWindow { .. } => {}
             // runner が拾う (`RunnerScript::run_steps`)。ここへは来ない。
-            AppEvent::ScriptStep => {}
+            AppEvent::ScriptStep | AppEvent::EditorFrame => {}
             AppEvent::GroupSelectedTracks { track_ids } => {
                 self.action_group_selected_tracks(&track_ids);
             }

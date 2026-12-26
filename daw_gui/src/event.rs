@@ -1089,6 +1089,8 @@ pub enum AppEvent {
     /// runner が `RunnerScript::run_steps` で取り出す (closure は AppEvent に載せない —
     /// derive(Clone / PartialEq) を保つため)。runner が拾って `AppData` へは渡さない。
     ScriptStep,
+    /// 本体の中のプラグインエディタの新しい絵が来た (`editor_link`)。runner が次のフレームで拾う。
+    EditorFrame,
     /// resource monitor (r.md #3): sysinfo スレッドが ~1Hz で読む system 指標
     /// (daw_01 3 プロセス合計の CPU% と常駐メモリ MB)。
     SystemMetricsTick { cpu: f32, mem_mb: f32 },

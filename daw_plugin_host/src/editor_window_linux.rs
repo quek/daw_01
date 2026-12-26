@@ -562,6 +562,10 @@ impl EditorWindow {
                     .background_pixel(x.background)
                     .event_mask(EventMask::STRUCTURE_NOTIFY | EventMask::FOCUS_CHANGE),
             )
+            .map_err(|e| e.to_string())?
+            // プラグインは自分の X 接続でこの窓の子を作る。接続をまたぐ順は保証されないので、サーバーが作り終えるまで待つ
+            // (先に届くと `BadWindow` で、Xlib の既定の処理が process ごと終わらせる)。
+            .check()
             .map_err(|e| e.to_string())?;
         let a = &x.atoms;
         let set = || -> Result<(), x11rb::errors::ConnectionError> {
@@ -710,6 +714,7 @@ impl Drop for EditorWindow {
         if self.x11.editors.borrow().is_empty() {
             self.x11.watch(false);
         }
+        crate::shell_link::forget_route(self.shared.window);
         if !self.shared.destroyed.get() {
             let _ = self.x11.conn.destroy_window(self.shared.window);
         }

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AudioEditorViewState, AutomationClipKey, AutomationLaneKey, ClipKey, EditorWindowGeometry,
+    AudioEditorViewState, AutomationClipKey, AutomationLaneKey, ClipKey, EditorPanelPlace, EditorWindowGeometry,
     FollowMode, LauncherLayout, LoopRegion, PianoRollViewState, default_true,
 };
 
@@ -107,6 +107,9 @@ pub struct ViewState {
     /// (per-clip view と同じ orphan GC + 決定的順序の idiom)。
     #[serde(default)]
     pub plugin_editor_windows: Vec<(u64, EditorWindowGeometry)>,
+    /// device_id → 本体の中に出したエディタの見え方 (同じく現存する device の分だけ、device_id 昇順)。
+    #[serde(default)]
+    pub plugin_editor_panels: Vec<(u64, EditorPanelPlace)>,
     // ---- クリップランチャー (r.md #87) ----
     // どれも「聴き方 / 見方の都合」なので **`*` は立てない**が保存はする
     // (ズーム / スクロールと同じ扱い、`docs/plan_rmd_87_clip_launcher.md` §1.3)。

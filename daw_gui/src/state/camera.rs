@@ -47,8 +47,8 @@ pub struct ScreenLook {
     /// Native / Limiter)。Par は行ごとに独立して何枚でも開ける。「見方の都合」なので dirty は
     /// 立てないが `ViewState.open_rack_panels` で保存する (存在しない device は保存時に落とす)。
     pub open_rack_panels: BTreeSet<RackPanelKey>,
-    /// 開いている内蔵シンセの浮かぶ画面 (device_id、下から上)。開閉は保存しない (外部プラグインの窓と同じ。位置は
-    /// 同じ `plugin_editor_windows` が覚える)。
+    /// 本体の中に開いている画面 (内蔵シンセとプラグインのエディタ、下から上)。開閉は保存しない (外部プラグインの窓と
+    /// 同じ)。位置は、内蔵シンセは `plugin_editor_windows`、エディタは `plugin_editor_panels` が覚える。
     pub device_windows: Vec<DeviceWindow>,
     /// 内蔵 FM シンセの Par でエンベロープを見ている行 (`common::fm4::env_param` の添字。device_id ごと、無ければ OP1)。
     /// session-only。

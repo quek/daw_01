@@ -65,6 +65,16 @@ impl PendingLoad {
     }
 }
 
+/// 開いているプラグインエディタ 1 つについて、plugin_host へ最後に送ったもの。表示名 (r.md #133 の並び順の番号)・
+/// プロジェクト名・出し先が開いた後に変わったら、`AppData::sync_plugin_editors` が差分だけ送り直す。
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenEditor {
+    pub title: String,
+    pub route: common::protocol::EditorRoute,
+    /// 操作する所が本体の中か (偽なら自分の窓)。開くときに決め、`AppData::set_editor_in_main` だけが変える。
+    pub in_main: bool,
+}
+
 /// 旧 `IpcState` の per-project 部分: plugin_host / daw_audio との帳簿 (device_id は
 /// **この project 内の名前**。wire へは `ProjectKey` と組で出る)。
 pub struct ProjectIpc {
@@ -149,9 +159,7 @@ pub struct ProjectIpc {
     /// (so JUCE cascade sub-menus work); daw_gui only tracks open/closed
     /// state here for toggle / dedup / cleanup. Not `#[cfg(windows)]` because
     /// it's a plain id map — the window FFI lives in the plugin-host process.
-    /// 値はその窓へ最後に送ったタイトル: 表示名 (r.md #133 の並び順の番号) やプロジェクト名が
-    /// 開いた後に変わったら `AppData::sync_plugin_editor_titles` が差分だけ送り直す。
-    pub open_plugin_guis: std::collections::HashMap<u64, String>,
+    pub open_plugin_guis: std::collections::HashMap<u64, OpenEditor>,
     /// v29: `SetSlotPlugin` を送ったが `SlotPluginLoaded` / `SlotPluginLoadFailed` がまだの device。
     /// While non-empty, Play is queued so the audio engine doesn't
     /// dispatch silent buffers for tracks whose plugins are still being
@@ -330,6 +338,8 @@ pub struct ProjectView {
     /// 「見方の都合」なので更新しても dirty は立てない (memory `project_dirty_flag_rule`)。
     pub plugin_editor_windows:
         std::collections::HashMap<u64, common::model::EditorWindowGeometry>,
+    /// 本体の中に出したプラグインエディタの見え方 (device_id ごと)。`ViewState.plugin_editor_panels` で保存する。
+    pub plugin_editor_panels: std::collections::HashMap<u64, common::model::EditorPanelPlace>,
 }
 
 /// 旧 `UiEphemeral` の per-project 部分 (hover / rename / スクラブ / テクスチャキャッシュ等、
@@ -971,6 +981,7 @@ impl ProjectState {
                 arrange_snap_choice: crate::view::snap::CHOICE_ARRANGE_DEFAULT,
                 snap_on_draw: false,
                 plugin_editor_windows: std::collections::HashMap::new(),
+                plugin_editor_panels: std::collections::HashMap::new(),
                 // r.md #87: 0 = 未設定 → widget が既定幅を使う。
             },
             peph: ProjectEphemeral {

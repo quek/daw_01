@@ -267,7 +267,8 @@ Plugin Host → プラグイン本体) の順で切り分ける。個別関数�
 必ずセットで、owner が先。CLAP GUI の呼び出し順の落とし穴も同設計正本 §9。
 
 **Linux は Wayland 専用**: エディタは daw_plugin_host の入れ子 compositor (`editor_shell`) が受け、daw_gui が xdg-foreign v2 で
-export した本体窓の子にする (設計は [docs/plan_wayland_native.md](docs/plan_wayland_native.md))。daw_gui の `--smoke-test` は
+export した本体窓の子にする (設計は [docs/plan_wayland_native.md](docs/plan_wayland_native.md))。本体の中に出す
+エディタは、同じ compositor が絵だけを daw_gui へ渡す (`editor_wire`。設計は [docs/plan_daw_screen_mv.md](docs/plan_daw_screen_mv.md) §5.5)。daw_gui の `--smoke-test` は
 `grim` で撮る。検査は `make test-wayland`。
 
 ## Visual regression smoke test

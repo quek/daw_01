@@ -34,6 +34,7 @@ use crate::video_compositor::CachedRingSlot;
 mod os_file_drag;
 mod preview_events;
 mod export_view;
+mod editor_panels;
 mod screen_export;
 mod video_plan;
 mod wake;
@@ -159,8 +160,12 @@ struct RunnerState {
     script: Option<Box<dyn RunnerScript>>,
     /// Wayland: 本体窓の xdg-foreign の export (窓と同じ寿命。drop で handle が無効になる)。
     _main_export: Option<crate::view::main_export::MainExport>,
+    /// 窓より先に落とす (winit の接続の上に居る)。
+    editor_seat: editor_panels::EditorSeat,
     window: Arc<WinitWindow>,
     renderer: Renderer<WinitWindow>,
+    /// 本体の中のプラグインエディタの絵。
+    editor_textures: editor_panels::EditorTextures,
     ui: UiHost<AppData>,
     app: AppData,
     scene: Scene,
@@ -401,7 +406,6 @@ impl Runner {
 
     /// Linux: pointer が本体窓の外か (押している間は外の位置も届く)。`os_file_drag` の判定に使う。
     fn note_pointer_outside(&self, x: f64, y: f64) {
-        #[cfg(target_os = "linux")]
         if let Some(rs) = self.state.as_ref() {
             let size = rs.window.inner().surface_size();
             let outside = x < 0.0 || y < 0.0 || x >= f64::from(size.width) || y >= f64::from(size.height);
@@ -503,6 +507,13 @@ impl Runner {
         ui.set_control_font_size(crate::theme::CONTROL_FONT_PX);
 
         let build_app = self.build_app.take().expect("build_app 既に消費");
+        if let (Some(device), Some(queue)) = (renderer.device(), renderer.queue()) {
+            crate::editor_link::set_gpu(device, queue);
+        }
+        let proxy = self.proxy.clone();
+        crate::editor_link::on_frame(move || {
+            let _ = proxy.send_event(AppEvent::EditorFrame);
+        });
         let app = build_app(self.proxy.clone());
         // native file dialog の owner / プラグインのエディタ窓の owner にするため、本体窓の OS の handle を
         // AppData へ渡す (`crate::os_window::OsWindow`)。
@@ -529,6 +540,8 @@ impl Runner {
             .and_then(|s| s.preview);
         self.state = Some(RunnerState {
             script: self.script.take(),
+            editor_textures: editor_panels::EditorTextures::default(),
+            editor_seat: editor_panels::EditorSeat::new(&dwin),
             _main_export: crate::view::main_export::attach(&dwin, &mut app),
             window: dwin,
             renderer,
@@ -670,18 +683,27 @@ impl Runner {
                 self.own_drag.pointer_is_back();
                 self.note_pointer_button(button, state);
                 self.sync_pointer_from_os();
+                if let Some(rs) = self.state.as_mut() {
+                    editor_panels::button_changed(rs, button, state.is_pressed());
+                }
                 self.dispatch_platform_event(PlatformEvent::PointerInput {
                     button,
                     state: map_state(state),
                 });
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                if let Some(rs) = self.state.as_mut() {
+                    editor_panels::wheel_kind(rs, &delta);
+                }
                 if let Some(delta) = map_scroll(delta) {
                     self.dispatch_platform_event(PlatformEvent::Scroll(delta));
                 }
             }
             WindowEvent::Focused(f) => {
                 self.dispatch_platform_event(PlatformEvent::Focus(f));
+                if let Some(rs) = self.state.as_mut() {
+                    editor_panels::window_focused(rs, f);
+                }
             }
             WindowEvent::ModifiersChanged(mods) => {
                 self.dispatch_platform_event(PlatformEvent::ModifiersChanged(map_modifiers(&mods)));
@@ -703,6 +725,9 @@ impl Runner {
             // 閉じて main にフォーカスが戻る) も同じ。実キーだけを shortcut に流す。
             WindowEvent::KeyboardInput { is_synthetic: true, .. } => {}
             WindowEvent::KeyboardInput { event, .. } => {
+                if self.state.as_mut().is_some_and(|rs| editor_panels::key(rs, &event)) {
+                    return;
+                }
                 // ShortcutMap への dispatch は library 側 (UiHost::frame) が処理し、
                 // root.rs::build_root の末尾で `ui.take_shortcut(name)` で消費する。
                 // ここでは PlatformEvent::Keyboard に変換するだけ (auto-repeat も通す)。
@@ -739,6 +764,7 @@ impl Runner {
         // (窓が消えた後では触れない)。
         #[cfg(windows)]
         crate::session_end::uninstall();
+        crate::editor_link::close();
         let Some(state) = self.state.as_ref() else { return };
         // r.md #107: preview が開いたまま終了したら、その窓のいまの geometry を保存する
         // (閉じてから終了した場合は閉じる直前に取った値が `preview_geometry` に残る)。
@@ -841,6 +867,9 @@ impl Runner {
             {
                 screen.forget_gpu();
             }
+            if let (Ok(()), Some(device), Some(queue)) = (&r, state.renderer.device(), state.renderer.queue()) {
+                crate::editor_link::set_gpu(device, queue);
+            }
             r
         };
 
@@ -893,6 +922,7 @@ impl Runner {
         // 動画のサムネイル (docs/plan_video.md P3.5)。画像は main / preview の双方へ (preview の有無に依らない)。
         Self::drain_video_thumbnail_uploads(&mut state.app, &mut state.renderer);
         Self::drain_image_uploads(state);
+        editor_panels::sync(state);
     }
 
     fn render_frame(&mut self, event_loop: &dyn ActiveEventLoop) -> bool {
@@ -1096,6 +1126,7 @@ impl Runner {
                 // 画面ごとの書き出し中は進捗の modal だけ (下に書いたフレームを敷く)。
                 if exporting {
                     crate::view::export_overlay::draw(app, ui, screen);
+                    crate::view::device_windows::release_input(app, ui);
                 } else {
                     crate::view::root::build_root(app, ui, ui_screen);
                 }
@@ -1139,7 +1170,10 @@ impl Runner {
                 v.present(&mut state.renderer, &mut state.scene, state.app.theme.core.window_bg);
             }
             match state.renderer.render(&state.scene) {
-                Ok(()) => state.render_error_log.reset(),
+                Ok(()) => {
+                    state.render_error_log.reset();
+                    crate::editor_link::frame_drawn();
+                }
                 Err(e) if e.is_device_lost() => device_lost = true,
                 Err(e) => {
                     state.render_error_log.record(now, "render error", &e);
@@ -1159,8 +1193,10 @@ impl Runner {
         // plugin 追加 → load 完了で queue された GUI auto-open 要求を処理する (#6)。
         // window 生成を frame loop に置くことで headless test では window を作らない。
         state.app.drain_pending_gui_opens();
-        state.app.sync_all_plugin_editor_titles(); // 表示名 / プロジェクト名が変わった窓だけタイトルを送り直す
+        state.app.sync_all_plugin_editors(); // 表示名 / プロジェクト名 / 出し先が変わったエディタだけ送り直す
         state.app.sync_device_scopes(); // r.md #129: 開いている EQ Par のスペクトラム要求 (差分だけ送る)
+
+        editor_panels::send_frame_input(state);
 
         // IME 差分反映。
         let ime_area = state.ui.ime_request().map(|a| export_view.map_or(a, |v| v.window_rect(a)));

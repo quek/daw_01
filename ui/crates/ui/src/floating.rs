@@ -51,6 +51,16 @@ impl FloatingFrame {
         self.drawing
     }
 
+    /// `pos` にある窓のうち一番上のもの。
+    fn top_at(&self, (x, y): (f32, f32)) -> Option<WidgetId> {
+        self.regions
+            .iter()
+            .enumerate()
+            .filter(|(_, region)| region.rect.contains(x, y))
+            .max_by_key(|(order, region)| (region.exclusive, *order))
+            .map(|(_, region)| region.id)
+    }
+
     /// 背景を描いていて、その pointer が窓の予約で隠れている。
     pub(crate) fn background_masked(&self) -> bool {
         self.masked && self.drawing.is_none()
@@ -137,6 +147,11 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         }
     }
 
+    /// `pos` が、いま描いているものより手前の floating window の下に隠れているか (ファイルの drag は pointer を通らない)。
+    pub(crate) fn under_floating_window(&self, pos: (f32, f32)) -> bool {
+        self.floating.top_at(pos).is_some_and(|top| Some(top) != self.floating.drawing)
+    }
+
     /// pointer が、背景の開いた popup の上にあるか (窓が押したままのボタンを持っている間は、その窓が優先)。
     fn over_background_popup(&mut self) -> bool {
         let Some((x, y)) = self.pointer_raw.pos else { return false };
@@ -197,15 +212,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             return routing;
         }
         let raw = self.pointer_raw;
-        let top = if self.over_background_popup() { Some(background_popup_id()) } else { raw.pos.and_then(|(x, y)| {
-            self.floating
-                .regions
-                .iter()
-                .enumerate()
-                .filter(|(_, region)| region.rect.contains(x, y))
-                .max_by_key(|(order, region)| (region.exclusive, *order))
-                .map(|(_, region)| region.id)
-        }) };
+        let top = if self.over_background_popup() { Some(background_popup_id()) } else { raw.pos.and_then(|pos| self.floating.top_at(pos)) };
         let FloatingPress(held) = self.widget_state(floating_press_id());
         let mut released = None;
         if raw.primary_just_pressed {
@@ -380,6 +387,26 @@ mod tests {
         assert!(background.pos.is_none());
         assert!(lower.primary_just_pressed, "全体を予約した窓が受ける");
         assert!(!upper.primary_just_pressed && upper.pos.is_none(), "後から予約した窓でも受けない");
+    }
+
+    /// 窓の上へ落としたファイルは、背景には届かず、その窓には届く。
+    #[test]
+    fn a_file_dropped_on_a_window_does_not_reach_the_background() {
+        let mut host: UiHost<()> = UiHost::no_redraw();
+        let screen = PhysicalSize { width: 400, height: 400 };
+        let all = Rect { x: 0.0, y: 0.0, w: 400.0, h: 400.0 };
+        for (pos, expected) in [((20.0, 50.0), (false, true)), ((300.0, 50.0), (true, false))] {
+            let seen = Cell::new((false, false));
+            let file_drop = Some(crate::input::DroppedFiles { paths: vec!["a.wav".into()], position: pos });
+            let input = FrameInput { file_drop, ..FrameInput::default() };
+            let _ = host.frame_to_edits(&(), &mut Scene::new(), screen, input, |(), ui| {
+                ui.reserve_floating_region("lower", LOWER);
+                let background = ui.take_file_drop_in_rect(all).is_some();
+                let window = ui.with_floating_region("lower", |ui| ui.take_file_drop_in_rect(LOWER).is_some());
+                seen.set((background, window));
+            });
+            assert_eq!(seen.get(), expected);
+        }
     }
 
     /// 窓の上のダブルクリックは背景には見えず、その窓の中の widget に届く。

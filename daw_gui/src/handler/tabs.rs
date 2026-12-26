@@ -396,11 +396,11 @@ impl AppData {
         }
     }
 
-    /// エディタ窓のタイトル追従 ([`Self::sync_plugin_editor_titles`]) を全タブで回す。背景タブの
+    /// エディタ窓のタイトルと出し先の追従 ([`Self::sync_plugin_editors`]) を全タブで回す。背景タブの
     /// 窓も開いたまま残り (Q6)、背景タブ宛ての event (別タブへの drop 等) でその Song も変わる。
-    pub fn sync_all_plugin_editor_titles(&mut self) {
+    pub fn sync_all_plugin_editors(&mut self) {
         for key in self.tabs.order.clone() {
-            self.with_project(key, |app| app.sync_plugin_editor_titles());
+            self.with_project(key, |app| app.sync_plugin_editors());
         }
     }
 

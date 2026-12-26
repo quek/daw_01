@@ -31,6 +31,9 @@ pub struct AppConfig {
     pub theme: String,
     /// r.md #48: 設定 window が開いているか (再起動を跨いで復元)。
     pub settings_open: bool,
+    /// プラグインのエディタを本体の中で開くか。
+    #[serde(default)]
+    pub editors_in_main: bool,
     /// r.md #48: 設定 window の位置・サイズ `[x, y, w, h]` (px)。 `None` = 未配置。
     pub settings_rect: Option<[f32; 4]>,
     /// r.md #156: 設定 window で選んでいるカテゴリ ([`crate::state::SettingsCategory::id`])。
@@ -135,6 +138,7 @@ impl AppConfig {
             undo_history_rect: prefs.undo_history_rect.map(|r| [r.x, r.y, r.w, r.h]),
             theme: theme_id,
             settings_open: prefs.settings_open,
+            editors_in_main: prefs.editors_in_main,
             settings_rect: prefs.settings_rect.map(|r| [r.x, r.y, r.w, r.h]),
             settings_category: prefs.settings_category.id().to_string(),
             // r.md #50: マスターパネルの見え方は「この人の画面の使い方」なので
@@ -188,6 +192,7 @@ impl Default for AppConfig {
             undo_history_rect: None,
             theme: crate::theme::DEFAULT_THEME_ID.to_string(),
             settings_open: false,
+            editors_in_main: false,
             settings_rect: None,
             settings_category: String::new(),
             master_panel_open: true,
@@ -271,6 +276,7 @@ mod tests {
             undo_history_rect: Some([10.0, 20.0, 260.0, 360.0]),
             theme: "light".to_string(),
             settings_open: true,
+            editors_in_main: true,
             settings_rect: Some([1.0, 2.0, 300.0, 400.0]),
             settings_category: "theme".to_string(),
             master_panel_open: false,
@@ -314,6 +320,7 @@ mod tests {
         assert_eq!(loaded.undo_history_rect, Some([10.0, 20.0, 260.0, 360.0]));
         assert_eq!(loaded.theme, "light");
         assert!(loaded.settings_open);
+        assert!(loaded.editors_in_main);
         assert_eq!(loaded.settings_rect, Some([1.0, 2.0, 300.0, 400.0]));
         assert_eq!(loaded.settings_category, "theme");
         assert!(!loaded.master_panel_open);

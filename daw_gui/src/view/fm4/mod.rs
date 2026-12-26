@@ -11,7 +11,6 @@ mod algorithm;
 pub mod envelope;
 pub mod layout;
 pub mod preset;
-pub mod window;
 
 use std::hash::Hash;
 use std::rc::Rc;
@@ -182,7 +181,7 @@ fn hidden_mark(app: &AppData, ui: &mut Ui<'_, AppData>, at: (f32, f32)) {
 }
 
 /// フィルターの種類の欄の id (`Ui::is_dropdown_open` にも渡す)。
-fn filter_type_id(app: &AppData, surface: ParamSurface, device_id: u64) -> impl Hash + use<> {
+pub(super) fn filter_type_id(app: &AppData, surface: ParamSurface, device_id: u64) -> impl Hash + use<> {
     ("fm4_filter_type", app.cur.key, surface, device_id)
 }
 

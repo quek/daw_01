@@ -63,6 +63,7 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     ("waitForPluginLoaded", daw_wait_for_plugin_loaded, 3),
     ("waitForPluginLatency", daw_wait_for_plugin_latency, 3),
     ("openSlotGui", daw_open_slot_gui, 2),
+    ("setEditorInMain", daw_set_editor_in_main, 3),
     ("setPluginSendAllKeys", daw_set_plugin_send_all_keys, 3),
     ("osFileDrag", daw_os_file_drag, 1),
     ("waitForSlotGuiGeometry", daw_wait_for_slot_gui_geometry, 3),
@@ -370,6 +371,22 @@ fn daw_open_slot_gui(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
         let device_id = device_id_at_app(app, track_id, index)
             .ok_or_else(|| format!("openSlotGui: no device at (track {track_id}, index {index})"))?;
         app.open_slot_gui(device_id);
+        Ok(())
+    })
+    .map_err(js_native)?;
+    Ok(JsValue::undefined())
+}
+
+/// `daw.setEditorInMain(track, index, inMain)` — エディタを本体の中 / 別の窓のどちらに出すか (行の右クリックメニューと
+/// 同じ `DeviceEvent::SetEditorInMain`)。
+fn daw_set_editor_in_main(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let track_id = u32::try_from_js(args.get_or_undefined(0), ctx)?;
+    let index = u32::try_from_js(args.get_or_undefined(1), ctx)?;
+    let in_main = args.get_or_undefined(2).to_boolean();
+    with_app(move |app, _, _| -> Result<(), String> {
+        let device_id = device_id_at_app(app, track_id, index)
+            .ok_or_else(|| format!("setEditorInMain: no device at (track {track_id}, index {index})"))?;
+        app.handle_event(AppEvent::Device(crate::event_device::DeviceEvent::SetEditorInMain { device_id, in_main }));
         Ok(())
     })
     .map_err(js_native)?;

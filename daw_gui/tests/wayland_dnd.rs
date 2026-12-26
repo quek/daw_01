@@ -123,8 +123,8 @@ fn clip_drag_hands_the_file_to_a_window_over_the_arrangement() {
 
     let (mut target, over) = dragon_target(60, 400);
 
-    // 1280x720 の画面で、クリップは x 820..916 (1 拍 = 24px) / y 240..324。移動は上端の名前の所をつかむ (下は範囲選択)。
-    let clip = (868, 250);
+    // 1280x720 の画面で、クリップは x 820..916 (1 拍 = 24px) / y 260..344。移動は上端の名前の所をつかむ (下は範囲選択)。
+    let clip = (868, 270);
     drag(&vptr_bin, clip, over);
     assert_eq!(target.expect("/", Duration::from_secs(10)), file.display().to_string());
     clip_at("CLIP_AT=0");

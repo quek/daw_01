@@ -26,6 +26,16 @@ impl AppData {
         v
     }
 
+    /// device ごとの値のうち、現存する device の分だけ (削除済みの orphan を溜めない)。device_id 昇順 (save の差分を
+    /// 安定させる)。
+    fn of_live_devices<T: Copy>(&self, all: &std::collections::HashMap<u64, T>) -> Vec<(u64, T)> {
+        let song = self.cur.song_doc.song();
+        let mut live: Vec<_> =
+            all.iter().filter(|(id, _)| find_device_by_id(song, **id).is_some()).map(|(id, v)| (*id, *v)).collect();
+        live.sort_unstable_by_key(|(id, _)| *id);
+        live
+    }
+
     /// 保存する畳んだグループ — 現存するものだけ、id 順。
     fn persisted_collapsed_groups(&self, base: &ScreenLook) -> Vec<u32> {
         let song = self.cur.song_doc.song();
@@ -94,17 +104,8 @@ impl AppData {
             .copied()
             .collect();
         hidden_automation_lanes.sort_unstable();
-        // r.md #65: エディタ窓のジオメトリ。per-clip view と同じく **現存する
-        // device の分だけ**を書き出し (削除済み device の orphan を溜めない)、
-        // device_id 昇順で並べて save 差分を安定させる。
-        let mut plugin_editor_windows: Vec<(u64, common::model::EditorWindowGeometry)> = self
-            .cur.view
-            .plugin_editor_windows
-            .iter()
-            .filter(|(id, _)| find_device_by_id(self.cur.song_doc.song(), **id).is_some())
-            .map(|(id, g)| (*id, *g))
-            .collect();
-        plugin_editor_windows.sort_unstable_by_key(|(id, _)| *id);
+        let plugin_editor_windows = self.of_live_devices(&self.cur.view.plugin_editor_windows);
+        let plugin_editor_panels = self.of_live_devices(&self.cur.view.plugin_editor_panels);
         // r.md #129 (Q18): 開いている Par。現存して Par を持つ device の分だけ (`rack_panel_key_valid`)、キー順
         // (`BTreeSet` の順) で save 差分を安定させる。
         let open_rack_panels: Vec<common::model::RackPanelKey> =
@@ -140,6 +141,7 @@ impl AppData {
             audio_editor_views,
             automation_editor_views,
             plugin_editor_windows,
+            plugin_editor_panels,
             // r.md #87: ランチャー帯の見せ方 / 幅 / 列幅 / 横スクロール。
             // 「見方の都合」なので保存はするが dirty は立てない。
             launcher_layout: base.launcher_layout,
@@ -183,6 +185,7 @@ impl AppData {
         self.cur.view.look.automation_editor_views.clear();
         // r.md #65: 別プロジェクトの窓位置が漏れないよう per-clip view と同様に先にクリア。
         self.cur.view.plugin_editor_windows.clear();
+        self.cur.view.plugin_editor_panels.clear();
         // r.md #129 (Q18): 開いている Par も同じ (`view = None` の旧ファイルでも前プロジェクトを持ち越さない)。
         self.cur.view.look.open_rack_panels.clear();
         // r.md #158: インスペクタの帯の開閉も同じ (旧ファイルは「帯は全部開・詳細は閉」で開く)。
@@ -298,6 +301,14 @@ impl AppData {
             g.width = g.width.min(16_384);
             g.height = g.height.min(16_384);
             self.cur.view.plugin_editor_windows.insert(device_id, g);
+        }
+        for (device_id, mut p) in v.plugin_editor_panels {
+            if find_device_by_id(self.cur.song_doc.song(), device_id).is_none() {
+                continue;
+            }
+            p.pos = p.pos.filter(|(x, y)| x.is_finite() && y.is_finite());
+            p.scale = p.scale.filter(|s| s.is_finite()).map(crate::handler::device_window::clamp_scale);
+            self.cur.view.plugin_editor_panels.insert(device_id, p);
         }
     }
 }

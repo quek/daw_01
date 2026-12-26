@@ -21,6 +21,7 @@
 //! widget id と undo bracket の鍵には必ず `device_id` を入れる — 同じ種類の Par を 2 枚開いたとき、
 //! 片方のドラッグがもう片方の入力状態や bracket を奪わないため (§18-AA)。
 
+pub(super) mod editor_place;
 mod group_transform;
 mod lipsync;
 mod plugin_params;

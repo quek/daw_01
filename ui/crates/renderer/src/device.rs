@@ -257,15 +257,19 @@ impl GpuState {
         .map_err(|_| RendererInitError::NoAdapter)?;
         log_adapter(&adapter, "window");
 
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        let desc = wgpu::DeviceDescriptor {
             label: Some("daw-ui device"),
             required_features: wgpu::Features::empty(),
             required_limits: wgpu::Limits::default(),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
-        }))
-        .map_err(RendererInitError::RequestDevice)?;
+        };
+        #[cfg(target_os = "linux")]
+        let opened = pollster::block_on(crate::dmabuf::request_device(&adapter, &desc));
+        #[cfg(not(target_os = "linux"))]
+        let opened = pollster::block_on(adapter.request_device(&desc));
+        let (device, queue) = opened.map_err(RendererInitError::RequestDevice)?;
 
         // device lost の **唯一の**検出口 (module doc 参照)。 エラー経路では観測できない。
         let lost = Arc::new(AtomicBool::new(false));
@@ -551,6 +555,20 @@ impl<W: WindowBackend + Send + Sync + 'static> Renderer<W> {
             wgpu::TextureFormat::Bgra8UnormSrgb,
             bgra,
         );
+    }
+
+    /// 他で作った (同じ device の) texture を UI に貼れるようにする。GPU 消失中は `None`。
+    pub fn import_texture(
+        &mut self,
+        texture: wgpu::Texture,
+    ) -> Option<TextureHandle> {
+        let gpu = self.live_gpu()?;
+        Some(gpu.texture_store.import_texture(
+            &gpu.device,
+            gpu.texture.sampler(),
+            gpu.texture.texture_bind_group_layout(),
+            texture,
+        ))
     }
 
     /// texture を解放。 既に解放された handle に対する操作は no-op。 以後 `texture_size` は `None`、

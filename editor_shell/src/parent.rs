@@ -30,7 +30,7 @@ use tracing::warn;
 
 use crate::input::{KbData, PtrData};
 use crate::shell::Shell;
-use crate::shm::{BufRes, ParentShm};
+use crate::shm::ParentShm;
 
 smithay_client_toolkit::delegate_dispatch2!(Shell);
 delegate_registry!(Shell);
@@ -65,12 +65,21 @@ pub(crate) struct Parent {
     pub enter_serial: Option<u32>,
     /// 直近のボタン押下の serial (move / resize の request に要る)。
     pub button_serial: Option<u32>,
-    /// 入れ子の cursor surface と、それを写す親の surface。
-    cursor: Option<(NestedSurface, wl_surface::WlSurface)>,
+    /// 親の pointer が乗っている、自分の窓。
+    pub pointer_on: Option<smithay::xwayland::X11Surface>,
+    cursor: Option<RelayedCursor>,
     /// 親の keyboard の直近の serial (clipboard の `set_selection` に要る。focus が無い間は古いまま)。
     pub kb_serial: Option<u32>,
     /// xdg-foreign v2 の importer (§7.1)。
     pub importer: Option<smithay_client_toolkit::reexports::protocols::xdg::foreign::zv2::client::zxdg_importer_v2::ZxdgImporterV2>,
+}
+
+/// 入れ子の cursor surface と、それを写す親の surface。
+struct RelayedCursor {
+    nested: NestedSurface,
+    surface: wl_surface::WlSurface,
+    /// 親が出したら返す frame callback。
+    frames: Vec<WlCallback>,
 }
 
 impl Parent {
@@ -114,6 +123,7 @@ impl Parent {
             wl_seat: None,
             enter_serial: None,
             button_serial: None,
+            pointer_on: None,
             cursor: None,
             importer,
             kb_serial: None,
@@ -129,36 +139,39 @@ impl Parent {
         Some((w, h, mode.refresh_rate))
     }
 
-    /// 入れ子の cursor を親の pointer に写す。
-    pub fn set_cursor(&mut self, image: &CursorImageStatus) {
+    /// 入れ子の cursor を親の pointer に写す。戻り値は、使わなくなった cursor が返せずにいた frame callback
+    /// (呼び出し側が進める。失うと Xwayland が次のカーソルを出さなくなる)。
+    #[must_use]
+    pub fn set_cursor(&mut self, image: &CursorImageStatus) -> Vec<WlCallback> {
         let (Some(pointer), Some(serial)) = (self.pointer.clone(), self.enter_serial) else {
-            return;
+            return Vec::new();
+        };
+        let old = match (image, &self.cursor) {
+            (CursorImageStatus::Surface(nested), Some(c)) if &c.nested == nested => None,
+            _ => self.cursor.take(),
         };
         match image {
-            CursorImageStatus::Hidden => {
-                self.cursor = None;
-                pointer.set_cursor(serial, None, 0, 0);
-            }
+            CursorImageStatus::Hidden => pointer.set_cursor(serial, None, 0, 0),
             CursorImageStatus::Named(_) => {
-                self.cursor = None;
                 // Xwayland は名前付きの cursor を使わない (X の cursor は bitmap)。既定の形に戻すだけ。
                 if let Some(dev) = &self.shape_device {
                     dev.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default);
                 }
             }
             CursorImageStatus::Surface(nested) => {
-                let parent = match &self.cursor {
-                    Some((n, p)) if n == nested => p.clone(),
-                    _ => {
-                        let p = self.compositor.create_surface(&self.qh);
-                        self.cursor = Some((nested.clone(), p.clone()));
-                        p
-                    }
-                };
+                let cursor = self.cursor.get_or_insert_with(|| RelayedCursor {
+                    nested: nested.clone(),
+                    surface: self.compositor.create_surface(&self.qh),
+                    frames: Vec::new(),
+                });
                 let (hx, hy) = cursor_hotspot(nested);
-                pointer.set_cursor(serial, Some(&parent), hx, hy);
+                pointer.set_cursor(serial, Some(&cursor.surface), hx, hy);
             }
         }
+        old.map_or_else(Vec::new, |c| {
+            c.surface.destroy();
+            c.frames
+        })
     }
 
     /// 入れ子の cursor surface の commit なら、親の cursor surface へ写して true を返す。
@@ -168,18 +181,17 @@ impl Parent {
         buffer: Option<&smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer>,
         cbs: Vec<WlCallback>,
     ) -> Result<(), Vec<WlCallback>> {
-        let Some((n, p)) = &self.cursor else {
+        let Some(cursor) = self.cursor.as_mut().filter(|c| &c.nested == nested) else {
             return Err(cbs);
         };
-        if n != nested {
-            return Err(cbs);
-        }
-        if let Some(data) = buffer.and_then(|b| b.data::<BufRes>()) {
-            p.attach(Some(&data.parent), 0, 0);
+        let p = &cursor.surface;
+        if let Some(b) = buffer {
+            crate::shm::attach_to_parent(b, p);
         }
         p.damage_buffer(0, 0, i32::MAX, i32::MAX);
         if !cbs.is_empty() {
-            p.frame(&self.qh, FrameData(cbs));
+            p.frame(&self.qh, FrameData::Cursor);
+            cursor.frames.extend(cbs);
         }
         p.commit();
         if let (Some(pointer), Some(serial)) = (&self.pointer, self.enter_serial) {
@@ -190,11 +202,11 @@ impl Parent {
     }
 
     pub fn is_cursor_surface(&self, nested: &NestedSurface) -> bool {
-        matches!(&self.cursor, Some((n, _)) if n == nested)
+        self.cursor.as_ref().is_some_and(|c| &c.nested == nested)
     }
 }
 
-fn cursor_hotspot(surface: &NestedSurface) -> (i32, i32) {
+pub(crate) fn cursor_hotspot(surface: &NestedSurface) -> (i32, i32) {
     with_states(surface, |s| {
         s.data_map
             .get::<CursorImageSurfaceData>()
@@ -206,23 +218,29 @@ fn cursor_hotspot(surface: &NestedSurface) -> (i32, i32) {
     })
 }
 
-/// 親の frame callback。done を入れ子の callback 群へ写す。
-pub(crate) struct FrameData(pub Vec<WlCallback>);
+/// 親の frame callback。done を入れ子の callback 群へ写す。callback はカーソル ([`RelayedCursor`]) と窓
+/// ([`crate::popup::Win`]) が持つ: 親の surface を先に壊すと done はもう来ないので、壊す側が進められるように。
+pub(crate) enum FrameData {
+    Cursor,
+    Window(u32),
+}
 
 impl Dispatch2<wl_callback::WlCallback, Shell> for FrameData {
     fn event(
         &self,
-        _: &mut Shell,
+        shell: &mut Shell,
         _: &wl_callback::WlCallback,
         event: wl_callback::Event,
         _: &Connection,
         _: &QueueHandle<Shell>,
     ) {
         if let wl_callback::Event::Done { callback_data } = event {
-            for cb in &self.0 {
-                if cb.is_alive() {
-                    cb.done(callback_data);
+            match self {
+                Self::Cursor => {
+                    let frames = shell.p.cursor.as_mut().map(|c| std::mem::take(&mut c.frames)).unwrap_or_default();
+                    frames.iter().filter(|cb| cb.is_alive()).for_each(|cb| cb.done(callback_data));
                 }
+                Self::Window(xid) => shell.window_drawn(*xid),
             }
         }
     }

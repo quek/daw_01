@@ -482,6 +482,18 @@ pub struct EditorWindowGeometry {
     pub height: u32,
 }
 
+/// 本体の中に出したプラグインエディタの見え方 (device ごと)。[`EditorWindowGeometry`] と同じく「見方の都合」。
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditorPanelPlace {
+    /// 本体の中 / 別の窓のどちらで開くか。`None` = 設定の既定。
+    pub in_main: Option<bool>,
+    /// 左上 (px)。`None` = まだ動かしていない。
+    pub pos: Option<(f32, f32)>,
+    /// 絵の倍率。`None` = 等倍。
+    pub scale: Option<f32>,
+}
+
 /// piano roll 1 クリップ分の表示状態。`AppData.piano_roll_views`
 /// (live SSoT) と `ViewState.piano_roll_views` (永続化) の両方で `ClipKey` 単位に
 /// 保持する。`Default` は `AppData::new` / `fit_piano_roll_to_clip` の既定と一致。

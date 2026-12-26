@@ -22,7 +22,7 @@ fn frames(path: &Path) -> Vec<Vec<u8>> {
         .output()
         .expect("ffmpeg (dev shell)");
     assert!(out.status.success(), "{}: {}", path.display(), String::from_utf8_lossy(&out.stderr));
-    out.stdout.chunks_exact(W * H).map(<[u8]>::to_vec).collect()
+    out.stdout.as_chunks::<{ W * H }>().0.iter().map(|f| f.to_vec()).collect()
 }
 
 /// 明るさが 24/255 より大きく違う画素の割合 (圧縮の揺らぎは数えない)。

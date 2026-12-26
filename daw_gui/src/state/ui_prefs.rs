@@ -10,12 +10,14 @@ pub enum SettingsCategory {
     /// MIDI 機器 (入力デバイス / コントローラー、`docs/plan_midi_devices_launchpad.md`)。
     Midi,
     Voicevox,
+    /// プラグインのエディタの開き先。
+    Plugins,
     Theme,
 }
 
 impl SettingsCategory {
     /// 左の一覧に出す順。
-    pub const ALL: [Self; 4] = [Self::Audio, Self::Midi, Self::Voicevox, Self::Theme];
+    pub const ALL: [Self; 5] = [Self::Audio, Self::Midi, Self::Voicevox, Self::Plugins, Self::Theme];
 
     /// 一覧と、ページの見出しに出す名前。
     #[must_use]
@@ -24,6 +26,7 @@ impl SettingsCategory {
             Self::Audio => "オーディオ",
             Self::Midi => "MIDI",
             Self::Voicevox => "VOICEVOX",
+            Self::Plugins => "プラグイン",
             Self::Theme => "テーマ",
         }
     }
@@ -35,6 +38,7 @@ impl SettingsCategory {
             Self::Audio => "audio",
             Self::Midi => "midi",
             Self::Voicevox => "voicevox",
+            Self::Plugins => "plugins",
             Self::Theme => "theme",
         }
     }
@@ -79,6 +83,8 @@ pub struct UiPrefs {
     /// r.md #48: 設定 window が開いているか (app_config で永続)。
     /// Edit メニュー「設定...」 / Esc / ✕ で toggle。
     pub settings_open: bool,
+    /// プラグインのエディタを本体の中で開くか (既定。device ごとの選択が優先)。
+    pub editors_in_main: bool,
     /// r.md #48: 設定 window の位置・サイズ (app_config で永続)。 `None` = 未配置。
     pub settings_rect: Option<daw_ui_renderer::Rect>,
     /// r.md #156: 設定 window で選んでいるカテゴリ (app_config で永続)。

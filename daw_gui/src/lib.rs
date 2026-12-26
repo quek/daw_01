@@ -73,6 +73,8 @@ pub mod bootstrap;
 pub mod clipboard;
 pub mod dispatcher;
 pub mod display_backend;
+#[cfg(target_os = "linux")]
+pub mod editor_link;
 pub mod file_filter;
 pub mod fuzzy;
 pub mod group_compose;

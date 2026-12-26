@@ -982,7 +982,7 @@ impl AppData {
         self.cur.pipc.loaded_devices.clear();
         // r.md #160: 基準は降ろした instance のもの (device id は曲ごとの空間)。
         self.cur.pipc.plugin_state_baseline = Default::default();
-        self.cur.pipc.open_plugin_guis.clear();
+        self.forget_open_editors();
         self.cur.pipc.plugin_params.clear();
         self.cur.pipc.plugin_key_names.clear();
         // device id は曲ごとの空間なので、前の曲の id を「出している」扱いのまま残さない。

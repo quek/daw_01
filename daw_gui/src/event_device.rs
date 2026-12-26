@@ -136,6 +136,8 @@ pub enum DeviceEvent {
     ToggleRackPanel(RackPanelKey),
     /// 内蔵シンセの浮かぶ画面の開閉 (`ProjectView::device_windows`)。
     ToggleDeviceWindow { device_id: u64 },
+    /// プラグインのエディタを本体の中 / 別の窓のどちらで開くか (開いていれば、いま移す)。
+    SetEditorInMain { device_id: u64, in_main: bool },
     /// 内蔵 FM シンセの音色の一覧・読み込み・保存。
     Fm4Preset(crate::event_fm4_preset::Fm4PresetEvent),
 }
@@ -204,6 +206,7 @@ impl DeviceEvent {
             | E::ReloadDevice { .. }
             | E::ToggleParallelNodeCollapsed { .. }
             | E::ToggleDeviceWindow { .. }
+            | E::SetEditorInMain { .. }
             | E::ToggleRackPanel(_) => crate::state::song_doc::GENERIC_UNDO_LABEL,
         }
     }

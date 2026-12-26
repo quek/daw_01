@@ -210,6 +210,9 @@ pub struct UiEphemeral {
     pub main_window: Option<crate::os_window::OsWindow>,
     /// Wayland の本体窓の xdg-foreign v2 の handle (runner が export して書く)。エディタの親にする (§7.1)。
     pub main_window_foreign_handle: Option<String>,
+    /// 本体の中に出しているプラグインエディタの絵 (runner が UI を組む前に書く)。
+    pub editor_panels: std::collections::HashMap<common::protocol::DeviceAddr, super::editor_panel::EditorPanel>,
+    pub editor_input: super::editor_panel::EditorInput,
     /// r.md #141: アレンジのクリップを窓の外へ運んだときに OS のファイルドラッグで渡す素材ファイル。
     /// `AppData::request_os_file_drag` が積み、runner がフレームの後に取り出して
     /// [`crate::os_file_drag::run`] する (空 = 予約なし)。

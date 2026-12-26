@@ -18,6 +18,8 @@ use std::fs;
 const WIRE_SOURCES: &[&str] = &[
     "src/wire.rs",
     "src/protocol.rs",
+    // 本体の中のエディタの専用の口 (daw_plugin_host の wl-shell ↔ daw_gui)。
+    "../editor_wire/src/lib.rs",
     "src/model.rs",
     // model.rs から切り出した `Section` (Song.sections として LoadSong の wire を渡る)。
     // 帯を動かすロジック (section_ops.rs) は wire に載らないので登録しない。

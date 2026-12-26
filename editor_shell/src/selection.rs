@@ -45,6 +45,15 @@ pub(crate) struct Selection {
     pending: Option<Vec<String>>,
     /// 親の selection (X の client が読む相手)。
     parent: Option<SelectionOffer>,
+    /// 本体の中のエディタへ渡す、daw_gui のクリップボードの文字列。`parent` より優先する。
+    from_gui: Option<std::sync::Arc<str>>,
+}
+
+impl Selection {
+    pub(crate) fn set_from_gui(&mut self, text: String) {
+        (self.source, self.pending) = (None, None);
+        self.from_gui = Some(text.into());
+    }
 }
 
 impl Shell {
@@ -54,6 +63,15 @@ impl Shell {
         let mimes: Option<Vec<String>> = mimes
             .map(|m| m.into_iter().filter(|m| !is_x_internal(m)).collect())
             .filter(|m: &Vec<String>| !m.is_empty());
+        self.sel.from_gui = None;
+        if self.key_source == crate::input::InputSource::Panel
+            && let Some(mimes) = &mimes
+        {
+            // 親へ出すには自分の窓の focus が要る。本体の中では、focus を持つ daw_gui に出してもらう。
+            (self.sel.source, self.sel.pending) = (None, None);
+            self.send_copy_to_gui(mimes);
+            return;
+        }
         self.sel.pending = mimes;
         if self.sel.pending.is_none() {
             self.sel.source = None;
@@ -123,6 +141,7 @@ impl Shell {
             .as_ref()
             .map(|o| o.with_mime_types(<[String]>::to_vec));
         self.sel.parent = offer;
+        self.sel.from_gui = None;
         if let Some(xwm) = self.xwm.as_mut()
             && let Err(e) = xwm.new_selection(SelectionTarget::Clipboard, mimes)
         {
@@ -132,6 +151,17 @@ impl Shell {
 
     /// X の client が (親の) selection を読みに来た。
     pub(crate) fn x_reads_parent_selection(&mut self, mime: String, fd: OwnedFd) {
+        if let Some(text) = self.sel.from_gui.clone() {
+            // 相手が読むまで塞がりうるので、別のスレッドで書く。
+            let spawned = std::thread::Builder::new().name("clipboard".into()).spawn(move || {
+                use std::io::Write as _;
+                let _ = std::fs::File::from(fd).write_all(text.as_bytes());
+            });
+            if let Err(e) = spawned {
+                warn!(%e, "clipboard を渡す thread を作れない");
+            }
+            return;
+        }
         match &self.sel.parent {
             Some(offer) => receive_to_fd(offer.inner(), mime, fd),
             None => debug!("親の selection が無い"),

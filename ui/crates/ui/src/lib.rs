@@ -45,7 +45,7 @@ pub use edit::Edit;
 pub use id::WidgetId;
 pub use widgets::WidgetState;
 pub use shortcut::{Shortcut, ShortcutMap, ShortcutParseError};
-pub use input::{DroppedFiles, FrameInput, ImeEvent, InputAccumulator, PointerFrame};
+pub use input::{DroppedFiles, FrameInput, ImeEvent, InputAccumulator, LINE_HEIGHT_PX, PointerFrame};
 pub use key_grab::GrabbedKey;
 pub use widgets::drag_in_rect::{DragInfo, DragKind};
 pub use widgets::drag_rect::DragRect;

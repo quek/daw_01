@@ -1101,6 +1101,19 @@ impl PlatformWindowHandle {
     }
 }
 
+/// プラグインエディタの出し先 (docs/plan_daw_screen_mv.md §5.5)。両方 `false` なら、GUI を生かしたまま隠す。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+pub struct EditorRoute {
+    /// 自分の窓に出す。
+    pub window: bool,
+    /// daw_gui の本体の中に出す (入れ子の compositor が絵を送る)。
+    pub panel: bool,
+}
+
+impl EditorRoute {
+    pub const WINDOW: Self = Self { window: true, panel: false };
+}
+
 #[derive(Debug, Clone, PartialEq, Encode, Decode)]
 pub enum PluginCommand {
     /// Handshake reply to `PluginEvent::Hello`.
@@ -1239,8 +1252,14 @@ pub enum PluginCommand {
         /// (docs/plan_wayland_native.md §7.1)。Windows / X11 では `None`。数値の窓 id を持たない Wayland の
         /// 本体窓は `owner_main_window` が `None` になる (Wayland の handle を X の Window id として送らない)。
         owner_foreign_handle: Option<String>,
+        route: EditorRoute,
     },
     CloseSlotGui { device: DeviceAddr },
+    /// 開いているエディタの出し先を変える (窓が無ければ何もしない)。
+    SetSlotGuiRoute { device: DeviceAddr, route: EditorRoute },
+    /// 開いているエディタの大きさ (px) をプラグインに変えさせる。プラグインが受け付けない大きさは近い値になり、
+    /// 大きさを変えられないプラグインなら [`PluginEvent::SlotGuiResizeRefused`] が返る。
+    ResizeSlotGui { device: DeviceAddr, width: u32, height: u32 },
     /// 開いているエディタ窓のタイトルを差し替える (窓が無ければ何もしない)。タイトルの中身
     /// (トラックの表示名 / プロジェクト名) は開いた後にも変わる — r.md #133 で未命名トラックの
     /// 表示名は並び順の番号なので、上にトラックを足す・並べ替える・消すだけで変わる。
@@ -1433,6 +1452,8 @@ pub enum PluginEvent {
         device: DeviceAddr,
         geometry: crate::model::EditorWindowGeometry,
     },
+    /// [`PluginCommand::ResizeSlotGui`] に応じられない (大きさが固定のエディタ)。
+    SlotGuiResizeRefused { device: DeviceAddr },
     /// Plugin-initiated close (X button handled by plugin, or `closed`).
     SlotGuiClosed { device: DeviceAddr },
     /// Plugin host がこの device の `ProcessData` shmem を破棄した。
@@ -1522,6 +1543,7 @@ impl PluginEvent {
             | SlotPluginLoadFailed { device, .. }
             | SlotPluginState { device, .. }
             | SlotGuiGeometry { device, .. }
+            | SlotGuiResizeRefused { device }
             | SlotGuiClosed { device }
             | SlotPluginShmemReleased { device }
             | SlotPluginUnloaded { device }
@@ -1811,6 +1833,7 @@ mod tests {
             // r.md #65: owner は上位ビットが立った値も通る (64bit の HWND)。
             owner_main_window: PlatformWindowHandle::from_raw(0x0000_7ff8_1234_5678),
             owner_foreign_handle: None,
+            route: EditorRoute::WINDOW,
         };
         assert_eq!(roundtrip(&open), open);
         // 初回 open (保存値なし) かつ本体窓もまだ無い。
@@ -1820,6 +1843,7 @@ mod tests {
             geometry: None,
             owner_main_window: None,
             owner_foreign_handle: Some("wayland-handle".to_string()),
+            route: EditorRoute::WINDOW,
         };
         assert_eq!(roundtrip(&fresh), fresh);
         let report = PluginEvent::SlotGuiGeometry { device, geometry };

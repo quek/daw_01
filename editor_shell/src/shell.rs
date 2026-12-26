@@ -69,8 +69,14 @@ pub(crate) struct Shell {
     pub pending_popups: Vec<smithay::xwayland::X11Surface>,
     /// pointer が乗っている X 窓。
     pub pointer_target: Option<smithay::xwayland::X11Surface>,
+    /// `pointer_target` / keyboard focus の入力元。
+    pub pointer_source: crate::input::InputSource,
+    pub key_source: crate::input::InputSource,
+    /// 親の compositor のロックの mask と配列の番号。
+    pub key_locks: Option<(u32, u32)>,
     /// 押されている pointer の button (evdev の code)。親の drag の結末で release を合成するのに要る。
     pub held_button: Option<u32>,
+    pub(crate) last_press: Option<crate::ime::Press>,
     /// 親へ受け渡した X の drag (§8.1、`dnd.rs`)。
     pub handoff: Option<crate::dnd::Handoff>,
     /// 親の drag が入れ子の X 窓の上にある間の状態 (§8.1、`dnd.rs`)。
@@ -83,7 +89,12 @@ pub(crate) struct Shell {
     pub menu_atoms: Option<crate::popup::MenuAtoms>,
     pub handle: LoopHandle<'static, Shell>,
     signal: LoopSignal,
+    cmds: mpsc::Receiver<ShellCmd>,
     pub link: Link,
+    /// 本体の中に出すエディタの口 (`mirror.rs`)。
+    pub gui: crate::mirror::GuiLink,
+    /// エディタの X 窓の出し先。
+    pub routes: std::collections::HashMap<u32, crate::mirror::Route>,
     exit_reason: Option<String>,
 }
 
@@ -156,7 +167,11 @@ fn run(
         synth_armed: false,
         pending_popups: Vec::new(),
         pointer_target: None,
+        pointer_source: Default::default(),
+        key_source: Default::default(),
+        key_locks: None,
         held_button: None,
+        last_press: None,
         handoff: None,
         incoming: None,
         axis: None,
@@ -164,7 +179,10 @@ fn run(
         menu_atoms: None,
         handle: handle.clone(),
         signal: event_loop.get_signal(),
+        cmds,
         link,
+        gui: Default::default(),
+        routes: Default::default(),
         exit_reason: None,
     };
     // 親の output の大きさを入れ子の output に写してから Xwayland を走らせる。
@@ -183,7 +201,8 @@ fn run(
         .map_err(|e| e.to_string())?;
     insert_display(&handle, display)?;
     insert_xwayland(&handle, &dh, xwayland)?;
-    insert_commands(&handle, cmds, ping)?;
+    insert_commands(&handle, ping)?;
+    crate::mirror::connect(&mut shell);
     event_loop
         .run(None, &mut shell, |s| {
             if let Err(e) = s.dh.flush_clients() {
@@ -242,24 +261,30 @@ fn insert_xwayland(
 
 fn insert_commands(
     handle: &LoopHandle<'static, Shell>,
-    cmds: mpsc::Receiver<ShellCmd>,
     ping: PingSource,
 ) -> Result<(), String> {
     handle
-        .insert_source(ping, move |_, _, shell| {
-            // MapRequest の処理の途中でも try_recv で drain できるよう、素の mpsc を使う (§3.2 の 1)。
-            while let Ok(cmd) = cmds.try_recv() {
-                match cmd {
-                    ShellCmd::Shutdown => shell.signal.stop(),
-                    ShellCmd::SetOwner(handle) => shell.set_owner(handle),
-                }
-            }
-        })
+        .insert_source(ping, |_, _, shell| shell.drain_commands())
         .map(|_| ())
         .map_err(|e| e.to_string())
 }
 
 impl Shell {
+    /// plugin-main の指示を溜まっている分だけ行う。X の map は別の接続で届くので、窓を出す前にも呼ぶ (map より先に
+    /// 積まれた出し先の指示を、確実に先に見る。素の mpsc なのでどこからでも読める)。
+    pub(crate) fn drain_commands(&mut self) {
+        while let Ok(cmd) = self.cmds.try_recv() {
+            match cmd {
+                ShellCmd::Shutdown => self.signal.stop(),
+                ShellCmd::SetOwner(handle) => self.set_owner(handle),
+                ShellCmd::SetRoute { xid, route } => self.set_route(xid, route),
+                ShellCmd::ForgetRoute { xid } => {
+                    self.routes.remove(&xid);
+                }
+            }
+        }
+    }
+
     /// XWM が動き出した: popup を動かす X の接続 (`x_conn`) を張って、plugin-main へ Ready を送る。
     fn on_xwm_started(&mut self, wm: X11Wm, display_number: u32) {
         info!(display_number, "XWM started");

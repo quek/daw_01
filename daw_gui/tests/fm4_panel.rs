@@ -22,7 +22,8 @@ use daw_gui::view::fm4::envelope::{EnvAxes, STAGES};
 use daw_gui::event_fm4_preset::Fm4PresetEvent;
 use daw_gui::fm4_preset_store::UserPreset;
 use daw_gui::state::fm4_preset::{PresetKey, Tab};
-use daw_gui::view::fm4::{FILTER, TONE, layout, preset, window};
+use daw_gui::view::device_windows as window;
+use daw_gui::view::fm4::{FILTER, TONE, layout, preset};
 use common::fm4_presets::{Category, factory};
 use daw_gui::view::track_inspector::{layout as inspector_layout, native_panel};
 use daw_gui::widgets::select_modifier::SelectModifier;
@@ -224,7 +225,7 @@ impl Harness {
 
     fn window_rect(&self, device_id: u64) -> Rect {
         let window = self.app.shown_device_windows().find(|w| w.device_id == device_id).expect("開いている画面");
-        window::window_rect(window, SCREEN_RECT)
+        window::window_rect(&self.app, window, SCREEN_RECT)
     }
 
     /// 開いている画面 (下から上)。

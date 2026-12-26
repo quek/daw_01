@@ -54,6 +54,8 @@ script = ["dep:boa_engine"]
 libc.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# 本体の中に出すプラグインエディタの口 (`editor_link`)。
+editor_wire = { path = "../editor_wire" }
 # 起動時の起動時の検査 (`display_backend::probe_wayland`)。
 wayland-client.workspace = true
 wayland-protocols.workspace = true

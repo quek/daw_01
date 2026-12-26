@@ -104,8 +104,8 @@ pub enum ShotClipEditor {
     Automation { clip: ShotAutomationClip, span: ShotSpan },
 }
 
-/// 本体の中に開いている内蔵シンセの画面 (下から上)。大きさは固定なので、位置だけを動ける範囲 (本体の画面から
-/// 自分の大きさを引いた分) に対する割合で持つ。
+/// 本体の中に開いている画面 (内蔵シンセとプラグインのエディタ、下から上)。位置を、動ける範囲 (本体の画面から自分の
+/// 大きさを引いた分) に対する割合で持つ。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ShotDeviceWindow {
     pub device_id: u64,

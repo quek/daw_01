@@ -60,8 +60,8 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     // 揃えること — ずれると、見えている窓と click を受ける窓が食い違う。
     let floating_ok = !app.loudness_in_progress();
     if floating_ok {
-        // 内蔵シンセの画面 (他の窓より下)。
-        crate::view::fm4::window::reserve(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
+        // 内蔵シンセの画面とプラグインのエディタ (他の窓より下)。
+        crate::view::device_windows::reserve(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
         // resource monitor (r.md #3) の詳細パネル。
         resource_monitor::reserve(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
         undo_history::reserve(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
@@ -190,7 +190,9 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     // `undo_history::reserve`。
     // r.md #54: 走査中は描かない (reserve と対) — 暗転の下に操作可能な窓を残さない。
     if !app.loudness_in_progress() {
-        crate::view::fm4::window::draw(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
+        crate::view::device_windows::draw(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
+    } else {
+        crate::view::device_windows::release_input(app, ui);
     }
     // 作業用の窓。画面ごとの書き出しには映さない (`docs/plan_daw_screen_mv.md` §5.3)。
     let tool_windows = !app.ui_ephemeral.capturing_screen;
@@ -1260,7 +1262,7 @@ fn dispatch_escape_key(app: &AppData, ui: &mut Ui<'_, AppData>) {
                 app.handle_event(AppEvent::ToggleSettings)
             }));
         } else if let Some(w) = app.shown_device_windows().next_back() {
-            // 内蔵シンセの画面は一番上の 1 枚ずつ閉じる (同順)。
+            // 内蔵シンセの画面とエディタは一番上の 1 枚ずつ閉じる (同順)。
             ui.push_edit(Edit::mutate(move |app: &mut AppData| app.toggle_device_window(w.device_id)));
         } else if app.cur.selection.time.is_some()
             || !app.cur.selection.selected_launcher_cells.is_empty()

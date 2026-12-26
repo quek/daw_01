@@ -147,6 +147,26 @@ pub(crate) fn set_owner(handle: Option<String>) {
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn set_owner(_handle: Option<String>) {}
 
+/// エディタの窓 `window` (X の Window id) の出し先を wl-shell へ伝える。nested でなければ何もしない (自分の窓に出る)。
+#[cfg(target_os = "linux")]
+pub(crate) fn set_route(device: common::protocol::DeviceAddr, window: u64, route: common::protocol::EditorRoute) {
+    if let (Some(commander), Ok(xid)) = (COMMANDER.get(), u32::try_from(window)) {
+        let route = editor_shell::Route { editor: editor_shell::EditorId(device.project.0, device.device_id), window: route.window, panel: route.panel };
+        commander.send(editor_shell::ShellCmd::SetRoute { xid, route });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn set_route(_: common::protocol::DeviceAddr, _: u64, _: common::protocol::EditorRoute) {}
+
+/// エディタの窓を壊した。
+#[cfg(target_os = "linux")]
+pub(crate) fn forget_route(window: u32) {
+    if let Some(commander) = COMMANDER.get() {
+        commander.send(editor_shell::ShellCmd::ForgetRoute { xid: window });
+    }
+}
+
 /// Ready を待つ上限 (§13.4 の 7)。
 #[cfg(target_os = "linux")]
 const READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);

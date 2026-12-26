@@ -19,10 +19,14 @@ pub enum CursorIcon {
     EwResize,
     /// 垂直リサイズ。
     NsResize,
+    /// 斜めのリサイズ (左上 ↔ 右下)。
+    NwseResize,
     /// 移動 (4方向)。
     Move,
     /// 何も表示しない。
     Hidden,
+    /// ホストが OS の窓へ直接決める (他のプロセスの絵を貼った所で、その絵の側の形にする)。`set_cursor` は何もしない。
+    External,
 }
 
 /// ウィンドウバックエンドが提供する操作。
@@ -62,6 +66,15 @@ pub trait WindowBackend: HasWindowHandle + HasDisplayHandle {
     /// ノート作成ドラッグでカーソルをノート右端へ移動する等に使う (Ableton Live 流)。
     /// 既定実装は no-op (embedded host / 非 winit backend / 未対応プラットフォーム)。
     fn set_cursor_position(&self, _x: f32, _y: f32) {}
+
+    /// カーソルを [`Self::unlock_pointer`] まで固定する。間は [`Self::set_cursor_position`] は効かない。
+    /// 固定できなければ `false`。
+    fn lock_pointer(&self) -> bool {
+        false
+    }
+
+    /// 固定を外す。`at` (物理 px) があれば、カーソルをそこへ置いてから外す。
+    fn unlock_pointer(&self, _at: Option<(f32, f32)>) {}
 
     /// IME (input method editor) を有効化/無効化する。
     /// text_input が focus を取ったとき `true`、focus を失ったとき `false` を呼ぶ想定。
