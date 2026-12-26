@@ -4,6 +4,9 @@
 //! session の compositor (接続 B) の xdg_toplevel / xdg_popup として出す。プラグインは `DISPLAY=:N` に
 //! 今までどおり X11 で描くだけで、Wayland を知らない。
 //!
+//! 出し先は [`Route`] で決まる。上の自分の窓のほかに、絵を daw_gui へ送って本体の窓の中に出せる (`mirror`、
+//! docs/plan_daw_screen_mv.md §5.5)。
+//!
 //! 使い方 (§13.4 の起動手順):
 //! 1. スレッドが main 1 本しか無いうちに [`prepare`] (接続 B → 入れ子の Display → Xwayland の spawn)。
 //! 2. 呼び出し側が `DISPLAY=:N` を設定する ([`Prepared::display_number`])。
@@ -49,6 +52,10 @@ pub enum ShellCmd {
     SetRoute { xid: u32, route: Route },
     /// X 窓を壊した。
     ForgetRoute { xid: u32 },
+    /// [`ShellEvent::CatchUp`] が済んだ。
+    PluginDrew { seq: u64 },
+    /// [`ShellEvent::Settle`] が済んだ。
+    CaughtUp { seq: u64 },
 }
 
 /// wl-shell → plugin-main の通知。
@@ -58,6 +65,10 @@ pub enum ShellEvent {
     Ready,
     /// エディタの窓の上で主ボタンが押された / 離された (BTN_LEFT)。本体の「窓の外で押している」判定に使う。
     EditorPointer { down: bool },
+    /// プラグインの画面の仕事を 1 周させて、X server が受け終えたら [`ShellCmd::PluginDrew`] を返す。
+    CatchUp { seq: u64 },
+    /// 待たせていた描画を進めた。X server がその分の絵を出し終えたら [`ShellCmd::CaughtUp`] を返す。
+    Settle { seq: u64 },
     /// wl-shell が終わった (Shutdown 以外の理由なら `reason` に入る)。エディタはもう出せない。
     Exited { reason: Option<String> },
 }

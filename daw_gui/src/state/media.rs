@@ -40,6 +40,8 @@ pub struct MediaState {
     /// v13: `ImageSourceId`s queued for GPU texture upload. Drained by
     /// the runner each frame.
     pub pending_image_uploads: Vec<common::model::ImageSourceId>,
+    /// 背景にいる間に GPU を作り直した: 見せるときに、画像とサムネイルを読み直す。
+    pub reload_on_show: bool,
     /// プロジェクトロード時の audio / image background decode の staging。
     /// `Some` の間は streaming load 進行中 (= 再生 gate + 進捗 overlay 表示)。
     /// `begin_asset_decode` で `Some`、 全件取り込みで `None`。

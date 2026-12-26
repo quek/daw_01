@@ -113,6 +113,10 @@ pub(crate) struct GuiLink {
     lock: Option<PanelLock>,
     /// 本体の中のエディタで押しているボタン。
     pressed: Vec<u32>,
+    /// daw_gui が最後に言ってきた、キーを受けるエディタ。
+    key_focus: Option<u32>,
+    /// 返していない [`ToGui::CaughtUp`]。
+    catch_up: Option<u64>,
 }
 
 /// プラグインがカーソルを固定している間。
@@ -210,6 +214,8 @@ impl Shell {
         self.gui.link = None;
         self.gui.sent.clear();
         self.gui.lock = None;
+        self.gui.key_focus = None;
+        self.gui.catch_up = None;
         self.release_panel_buttons();
         self.pointer_leave(InputSource::Panel);
         self.key_leave(InputSource::Panel);
@@ -241,7 +247,15 @@ impl Shell {
             }
             ToShell::Return { buffer } => self.buffer_returned(buffer),
             ToShell::Drawn { xid } => self.window_drawn(xid),
-            ToShell::Resend => self.resend_all(),
+            ToShell::CatchUp { seq } => {
+                // GL のエディタは、前の絵が出るまで次を描く所で止まる。plugin-main を待たせないよう、先に進める。
+                self.release_panel_frames();
+                self.link.send(crate::ShellEvent::CatchUp { seq });
+            }
+            ToShell::Resend => {
+                self.gui.send(&ToGui::Resending, &[]);
+                self.resend_all();
+            }
             ToShell::Pointer(at) => self.panel_pointer(at),
             ToShell::Button { code, down: true } if self.pointer_source == InputSource::Panel => {
                 self.gui.pressed.push(code);
@@ -268,11 +282,13 @@ impl Shell {
                 self.pointer_relative(delta, unaccel, u64::from(now_ms()) * 1000);
             }
             ToShell::KeyFocus { xid: Some(xid), held } => {
+                self.gui.key_focus = Some(xid);
                 self.close_panel_menus(Some(xid));
                 let target = self.panel_window(xid);
                 self.key_enter(InputSource::Panel, target, &held);
             }
             ToShell::KeyFocus { xid: None, .. } => {
+                self.gui.key_focus = None;
                 self.close_panel_menus(None);
                 self.key_leave(InputSource::Panel);
             }
@@ -308,17 +324,26 @@ impl Shell {
     }
 
     /// `editor` 以外のエディタが本体の中に開いているメニューを閉じる。自分の窓のメニューを親の compositor が閉じる
-    /// (`popup_done`) のと同じで、エディタの外が押されたか、本体の窓が前面でなくなったときに来る。
+    /// (`popup_done`) のと同じで、エディタの外が押されたか、本体の窓が前面でなくなったときに来る。子から先に下ろす
+    /// (親を先に下ろすと、まだ X で map されている子が出し直される)。
     fn close_panel_menus(&mut self, editor: Option<u32>) {
         let menus: Vec<u32> = self
             .wins
             .iter()
-            .filter(|w| matches!(w.role, crate::popup::Role::InnerPopup { parent, .. }
-                if Some(parent) != editor && self.wins.iter().any(|p| p.xid == parent && matches!(p.role, crate::popup::Role::Inner))))
+            .rev()
+            .filter(|w| matches!(w.role, crate::popup::Role::InnerPopup { .. }) && Some(self.root_of(w.xid)) != editor)
             .map(|w| w.xid)
             .collect();
         for xid in menus {
             self.hide(xid);
+        }
+    }
+
+    /// 自分の窓からキーが離れた。本体の中のエディタがもう受けているはずなら、そちらへ戻す (その知らせより後に、窓へ
+    /// 届いていたキーをさばいていた)。
+    pub(crate) fn return_keys_to_panel(&mut self) {
+        if let Some(x11) = self.gui.key_focus.and_then(|xid| self.panel_window(xid)) {
+            self.key_enter(InputSource::Panel, Some(x11), &[]);
         }
     }
 
@@ -528,6 +553,7 @@ impl Shell {
                 self.lend_latest(i);
             }
         }
+        self.reply_caught_up();
     }
 
     /// daw_gui へ「窓が出た」を送る。
@@ -552,6 +578,7 @@ impl Shell {
         }
         self.gui.send(&ToGui::Unmap { xid }, &[]);
         self.defer_frames(cbs);
+        self.reply_caught_up();
     }
 
     /// 貸していた絵を取り戻す。
@@ -636,6 +663,7 @@ impl Shell {
         if self.wins[i].mirror.behind {
             self.lend_latest(i);
         }
+        self.reply_caught_up();
     }
 
     /// 本体が出すまで frame callback を待たせる。
@@ -681,6 +709,48 @@ impl Shell {
         if let Err(e) = inserted {
             warn!(%e, "描画待ちの timer を仕掛けられない");
             self.gui.timer_armed = false;
+        }
+    }
+
+    /// 本体の中のエディタの、待たせている描画を全部進める。
+    fn release_panel_frames(&mut self) {
+        let xids: Vec<u32> = self.wins.iter().filter(|w| w.panel).map(|w| w.xid).collect();
+        for xid in xids {
+            self.window_drawn(xid);
+        }
+        if let Err(e) = self.dh.flush_clients() {
+            warn!(%e, "flush to Xwayland failed");
+        }
+    }
+
+    /// 追いつかせる頼みのうち、プラグインの描画が済んだ。Xwayland は前の絵の frame callback が返るまで次の絵を出さないので、
+    /// ここで返して、溜まっている分を出させる。(指示は入れ子の要求をさばく途中でも読むので、終わってから行う。)
+    pub(crate) fn plugin_drew(&mut self, seq: u64) {
+        self.handle.insert_idle(move |shell| {
+            shell.dispatch_nested();
+            shell.release_panel_frames();
+            shell.link.send(crate::ShellEvent::Settle { seq });
+            shell.run_again();
+        });
+    }
+
+    /// Xwayland が絵を出し終えた。届いている分を本体へ送ってから、返事をする。
+    pub(crate) fn caught_up(&mut self, seq: u64) {
+        self.handle.insert_idle(move |shell| {
+            shell.dispatch_nested();
+            shell.gui.catch_up = Some(seq);
+            shell.reply_caught_up();
+            shell.run_again();
+        });
+    }
+
+    /// 最新の絵を全部送ってあれば、[`ToGui::CaughtUp`] を返す (前の絵が貸し出し中なら、それが返って送った後)。
+    fn reply_caught_up(&mut self) {
+        if self.wins.iter().any(|w| w.panel && w.mirror.behind) {
+            return;
+        }
+        if let Some(seq) = self.gui.catch_up.take() {
+            self.gui.send(&ToGui::CaughtUp { seq }, &[]);
         }
     }
 

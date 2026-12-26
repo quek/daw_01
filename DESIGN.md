@@ -20,6 +20,8 @@ VOICEVOX 歌声合成を組み込んだ Rust 製 DAW。Clip ベースのタイ�
 
 制御プレーンは**星型**: daw_gui が両方の子へ named pipe を張る。audio ↔ plugin_host
 間に制御路は無く、両者を繋ぐのはデータプレーン (shared memory + named event) のみ。
+Linux では、本体の中に出すプラグインエディタの絵と入力だけが、daw_gui と daw_plugin_host の間の専用の Unix socket
+(`editor_wire`) を通る ([docs/plan_daw_screen_mv.md](docs/plan_daw_screen_mv.md) §5.5)。
 
 ```
             ┌── control (named pipe, bincode) ──┐
@@ -81,7 +83,7 @@ automation point (per-content 要素 id) も同様に安定 id。
 |---|---|
 | `WorkerBridge` + wake/done named event 対 | audio worker ↔ plugin_host worker の 1:1 dispatch。`channels[i]` の依頼番号 (世代入り) と instance token を共有メモリで受け渡し、相手を少し回って待ってから event で寝る (`common::worker_bridge`) |
 | per-device `ProcessData` shmem | 音声バッファ・イベント・transport (per-buffer) |
-| `AudioBridge` shmem | telemetry: playhead / peaks / mod scalars / preroll (writer = daw_audio、GUI 30Hz poll) |
+| `AudioBridge` shmem | telemetry: playhead / peaks / mod scalars / preroll (writer = daw_audio、GUI 30Hz poll。書き出しを待たせる `export_limit` だけは daw_gui が書く) |
 | `MetricsBridge` shmem | DSP load / xrun / per-plugin process() μs |
 
 #### RT dispatch の有界性 (poisoning contract)

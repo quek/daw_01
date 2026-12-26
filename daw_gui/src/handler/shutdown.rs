@@ -117,6 +117,12 @@ impl AppData {
         if self.any_tab_export_or_analysis_busy() {
             self.send_audio(AudioCommand::CancelExport);
         }
+        // エディタの絵を撮るのをやめさせる (音の完了の知らせはもう受けないので、一時フォルダは `finish_shutdown` が消す)。
+        self.for_each_tab(|app| {
+            if let Some(capture) = app.cur.transport.pending_video_export.as_ref().and_then(|p| p.capture.as_ref()) {
+                capture.stop();
+            }
+        });
         // in-process の映像 render はタブごとの cancel フラグで畳む。
         self.for_each_tab(AppData::cancel_inflight_video_export);
         // 読み込み待ちで預かった描画は、まだ何も始めていないので捨てるだけ (待機表示も消える)。
@@ -210,6 +216,9 @@ impl AppData {
         self.shutdown.finish(stragglers);
         // 書き出しの完了の知らせは、終了に入ると届かない。
         self.for_each_tab(AppData::remove_export_temp_wav);
+        self.for_each_tab(|app| {
+            drop(app.cur.transport.pending_video_export.take().and_then(|p| p.capture).map(crate::editor_reel::EditorCapture::finish));
+        });
         self.on_shutdown();
     }
 

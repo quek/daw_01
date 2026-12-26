@@ -34,6 +34,7 @@ use crate::video_compositor::CachedRingSlot;
 mod os_file_drag;
 mod preview_events;
 mod export_view;
+mod gpu_recovery;
 mod editor_panels;
 mod screen_export;
 mod video_plan;
@@ -238,7 +239,9 @@ struct RunnerState {
     /// 走っている画面ごとの書き出し (`docs/plan_daw_screen_mv.md` P3)。
     screen_export: Option<screen_export::ScreenExport>,
     /// r.md #42: GPU 復旧の状態。`None` = 正常。
-    gpu_recovery: Option<GpuRecovery>,
+    gpu_recovery: Option<gpu_recovery::GpuRecovery>,
+    /// 直前の復旧 (すぐまた失ったかを見る)。
+    gpu_recovered: Option<gpu_recovery::Recovered>,
     /// main window の render error ログのレート制限 (秒 1 行 + 抑制件数)。
     /// これが無いと別要因の恒常エラーで再びログが 6MB 級に膨らむ
     /// (実際 daw_gui.2026-08-01 は 54,043 行 / 6.4MB)。
@@ -254,40 +257,6 @@ struct RunnerState {
     /// あり得るため、レート制限器も窓ごとに分ける。
     preview_error_log: RenderErrorLog,
 }
-
-/// r.md #42: device lost からの復旧進行状態。
-struct GpuRecovery {
-    /// 消失を検出した時刻 (= [`GPU_RECOVERY_GIVEUP`] 判定の起点)。
-    lost_at: Instant,
-    /// 次に再試行する時刻。
-    retry_at: Instant,
-    /// 連続失敗回数 (backoff 段数)。
-    attempts: u32,
-    /// 「保存して再起動してください」 の OS ダイアログを既に出したか (1 回だけ)。
-    giveup_notified: bool,
-}
-
-/// 再試行の backoff (250ms → 500ms → 1s → 2s で頭打ち)。
-///
-/// **無制限に毎フレーム再試行してはいけない**: present が起きないと vsync 律速が
-/// 消えるので、 復旧できないまま回すと 860fps でスピンして CPU を焼き続ける
-/// (実ログで 51,827 行/分)。 バッテリー駆動でファン全開になる形で顕在化する。
-fn gpu_retry_backoff(attempts: u32) -> std::time::Duration {
-    let ms = match attempts {
-        0 => 250,
-        1 => 500,
-        2 => 1000,
-        _ => 2000,
-    };
-    std::time::Duration::from_millis(ms)
-}
-
-/// この時間 GPU 復旧に失敗し続けたら、 OS ダイアログで「保存して再起動」 を促す。
-///
-/// 静かに再試行し続けるだけだと、 ユーザーから見て「固まったまま何も分からない」
-/// (8/1 のログでは ✕ を 4 回押して諦め、 強制終了している)。 自前 UI は GPU が
-/// 無いと描けないので、 **OS 側が描くメッセージボックス**で伝える。
-const GPU_RECOVERY_GIVEUP: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// render error ログのレート制限器 (秒 1 行 + 抑制件数のサマリ)。
 #[derive(Default)]
@@ -567,6 +536,7 @@ impl Runner {
             screen_editor: crate::placement_edit::PlacementEditor::default(),
             screen_export: None,
             gpu_recovery: None,
+            gpu_recovered: None,
             render_error_log: RenderErrorLog::default(),
             preview_error_log: RenderErrorLog::default(),
             last_gpu_memory_log: None,
@@ -817,100 +787,6 @@ impl Runner {
         state.window.request_redraw();
     }
 
-    /// r.md #42: device lost を検出した。 復旧シーケンスを開始する (既に進行中なら no-op)。
-    fn begin_gpu_recovery(&mut self, event_loop: &dyn ActiveEventLoop) {
-        let Some(state) = self.state.as_mut() else { return };
-        if state.gpu_recovery.is_some() {
-            return;
-        }
-        let now = Instant::now();
-        tracing::warn!("gpu device lost — 復旧を開始します");
-        if let Some(ex) = state.screen_export.take() {
-            ex.abort_gpu_lost(&mut state.app, &mut state.renderer);
-        }
-        state.app.ui_ephemeral.status_message = "GPU を再初期化しています…".into();
-        state.gpu_recovery = Some(GpuRecovery {
-            lost_at: now,
-            retry_at: now,
-            attempts: 0,
-            giveup_notified: false,
-        });
-        self.attempt_gpu_recovery(event_loop);
-    }
-
-    /// GPU 資産を作り直す 1 回の試行。 成功したら復旧状態を畳んで再描画を要求し、
-    /// 失敗したら backoff して `ControlFlow::WaitUntil` で次を予約する。
-    fn attempt_gpu_recovery(&mut self, event_loop: &dyn ActiveEventLoop) {
-        let Some(state) = self.state.as_mut() else { return };
-        let Some(recovery) = state.gpu_recovery.as_mut() else { return };
-        let now = Instant::now();
-
-        // preview window も **同時に** 作り直す。 GPU リセットは両方の device を殺すので、
-        // main だけ復旧して preview を放置すると preview 側だけ固まり続ける。
-        // OS ウィンドウ自体は残す (位置とサイズを保つ / ちらつかせない)。
-        // 片方だけ成功した状態で再試行が来ることがあるので、 既に生きている方は触らない。
-        let preview_result = match state.preview.as_mut() {
-            Some(p) if !p.renderer.is_live() => p.recreate_gpu(),
-            _ => Ok(()),
-        };
-        let main_result = if state.renderer.is_live() {
-            Ok(())
-        } else {
-            let r = state
-                .renderer
-                .recreate()
-                .map_err(|e| format!("Renderer::recreate: {e}"));
-            // 重ね表示の texture / 効果エンジンは旧 device のもの。画像は下の
-            // `rebuild_gpu_derived_caches` が、動画フレームは次の decode が戻す。
-            if r.is_ok()
-                && let Some(screen) = state.screen_compositor.as_mut()
-            {
-                screen.forget_gpu();
-            }
-            if let (Ok(()), Some(device), Some(queue)) = (&r, state.renderer.device(), state.renderer.queue()) {
-                crate::editor_link::set_gpu(device, queue);
-            }
-            r
-        };
-
-        if let (Ok(()), Ok(())) = (&preview_result, &main_result) {
-            // 粗粒度描画キャッシュに旧世代の TextureHandle が焼き込まれているので必ず捨てる。
-            // これを忘れると build も test も clippy も通るのに絵だけ欠ける。
-            state.ui.invalidate_scene_cache();
-            // GPU 上にしか無かった派生データ (動画サムネイル / 画像) をディスクから再構築。
-            state.app.rebuild_gpu_derived_caches();
-            state.app.ui_ephemeral.status_message = "GPU を再初期化しました".into();
-            state.gpu_recovery = None;
-            state.render_error_log.reset();
-            state.preview_error_log.reset();
-            state.window.request_redraw();
-            if let Some(p) = state.preview.as_ref() {
-                p.window.request_redraw();
-            }
-            event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
-            tracing::info!("gpu recovered");
-            return;
-        }
-
-        for e in [preview_result.err(), main_result.err()].into_iter().flatten() {
-            tracing::warn!(error = %e, attempts = recovery.attempts, "gpu 再初期化に失敗");
-        }
-        recovery.attempts = recovery.attempts.saturating_add(1);
-        let backoff = gpu_retry_backoff(recovery.attempts);
-        recovery.retry_at = now + backoff;
-
-        // 30 秒失敗し続けたら OS ダイアログで伝える (自前 UI は GPU が無いと描けない)。
-        if !recovery.giveup_notified && now.duration_since(recovery.lost_at) >= GPU_RECOVERY_GIVEUP {
-            recovery.giveup_notified = true;
-            spawn_gpu_giveup_dialog(state.app.ui_ephemeral.main_window);
-        }
-        state.app.ui_ephemeral.status_message =
-            "GPU を再初期化しています… (応答がありません)".into();
-        event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
-            now + backoff,
-        ));
-    }
-
     /// `AppData` が溜めた GPU の仕事 (破棄 / サムネイル / 画像) を renderer へ流す。UI を組む前に呼ぶ
     /// (窓のフレームと、画面の書き出しの前)。
     fn sync_gpu_uploads(state: &mut RunnerState) {
@@ -1127,6 +1003,8 @@ impl Runner {
                 // 画面ごとの書き出し中は進捗の modal だけ (下に書いたフレームを敷く)。
                 if exporting {
                     crate::view::export_overlay::draw(app, ui, screen);
+                    crate::view::dirty_guard_modal::draw(app, ui, screen);
+                    crate::view::shutdown_overlay::draw(app, ui, screen);
                     crate::view::device_windows::release_input(app, ui);
                 } else {
                     crate::view::root::build_root(app, ui, ui_screen);
@@ -1569,7 +1447,7 @@ impl Runner {
 }
 
 
-/// r.md #42: GPU 再初期化が [`GPU_RECOVERY_GIVEUP`] 以上失敗し続けたときに
+/// r.md #42: GPU 再初期化が `gpu_recovery::GPU_RECOVERY_GIVEUP` 以上失敗し続けたときに
 /// 「保存して再起動してください」 を伝える **OS 描画の**メッセージボックス。
 ///
 /// 自前のモーダルは `Renderer` が死んでいる間は 1 ピクセルも描けないので、 この状況で
@@ -1649,22 +1527,5 @@ mod tests {
         assert!(!log.record(t0 + std::time::Duration::from_millis(1), "render error", &err()));
         log.reset();
         assert!(log.record(t0 + std::time::Duration::from_millis(2), "render error", &err()));
-    }
-
-    /// GPU 復旧の backoff は「毎フレーム再試行」 に戻らず、上限で頭打ちになること
-    /// (present しないと vsync 律速が消えるので、無制限再試行は 860fps スピンになる)。
-    #[test]
-    fn gpu_retry_backoff_is_monotonic_and_capped() {
-        let mut prev = std::time::Duration::ZERO;
-        for attempts in 0..10 {
-            let d = gpu_retry_backoff(attempts);
-            assert!(d >= std::time::Duration::from_millis(250), "毎フレーム再試行に戻らない");
-            assert!(d <= std::time::Duration::from_secs(2), "上限 2 秒");
-            if attempts <= 3 {
-                assert!(d >= prev, "段階的に伸びる");
-            }
-            prev = d;
-        }
-        assert_eq!(gpu_retry_backoff(3), gpu_retry_backoff(100), "上限で頭打ち");
     }
 }

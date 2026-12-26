@@ -146,12 +146,13 @@ impl AppData {
 
     /// 自分の窓だけに出しているエディタを、本体の中に映すときの画面。
     pub(crate) fn editors_in_own_windows(&self) -> Vec<DeviceWindow> {
+        let for_shots = &self.cur.camera.editors.opened;
         let mut out: Vec<_> = self
             .cur
             .pipc
             .open_plugin_guis
             .iter()
-            .filter(|(id, open)| !open.in_main && !self.device_window_open(**id))
+            .filter(|(id, open)| !open.in_main && !for_shots.contains(id) && !self.device_window_open(**id))
             .map(|(id, _)| self.placed_device_window(*id))
             .collect();
         out.sort_unstable_by_key(|w| w.device_id);

@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use com_scrape_types::Class;
@@ -280,6 +280,9 @@ impl IMessageTrait for Vst3Message {
 
 // --- IComponentHandler -----------------------------------------------------
 
+/// [`Vst3ComponentHandler::from_host`] の「渡していない」(`ParamID` は 32bit なので重ならない)。
+const NO_PARAM: u64 = u64::MAX;
+
 pub struct Vst3ComponentHandler {
     callbacks: HostCallbacks,
     /// Bridges GUI parameter edits to the audio processor (r.md #4). The VST3
@@ -291,8 +294,9 @@ pub struct Vst3ComponentHandler {
     gui_param_edits: Arc<GuiParamEditQueue>,
     /// 発音側から controller へ返す値 (param の表を引いた後に [`Self::set_feed`] が入れる)。
     feed: OnceLock<Arc<ControllerFeed>>,
-    /// ホストが controller に値を渡している間。その中から届く通知は、ユーザーの操作ではない。
-    from_host: AtomicBool,
+    /// ホストが controller に値を渡している間、その param ([`NO_PARAM`] = 渡していない)。その中から届く通知は、ユーザーの
+    /// 操作ではない。
+    from_host: AtomicU64,
 }
 
 impl Vst3ComponentHandler {
@@ -301,7 +305,7 @@ impl Vst3ComponentHandler {
             callbacks,
             gui_param_edits,
             feed: OnceLock::new(),
-            from_host: AtomicBool::new(false),
+            from_host: AtomicU64::new(NO_PARAM),
         }
     }
 
@@ -309,15 +313,15 @@ impl Vst3ComponentHandler {
         let _ = self.feed.set(feed);
     }
 
-    /// ホストが controller に値を渡す (plugin-main)。
-    pub fn as_host(&self, f: impl FnOnce()) {
-        self.from_host.store(true, Ordering::Relaxed);
+    /// ホストが controller に param `id` の値を渡す (plugin-main)。
+    pub fn as_host(&self, id: ParamID, f: impl FnOnce()) {
+        self.from_host.store(id.into(), Ordering::Relaxed);
         f();
-        self.from_host.store(false, Ordering::Relaxed);
+        self.from_host.store(NO_PARAM, Ordering::Relaxed);
     }
 
     fn by_user(&self) -> bool {
-        !self.from_host.load(Ordering::Relaxed)
+        self.from_host.load(Ordering::Relaxed) == NO_PARAM
     }
 }
 
@@ -385,6 +389,10 @@ impl IComponentHandlerTrait for Vst3ComponentHandler {
         // plugin GUI 内での param 値変更。 VST3 の値は常に normalized [0,1]。daw_gui の cache / audio processor への
         // 橋渡し (r.md #4 — VST3 は edit controller (この GUI) と audio processor (DSP) が分離していて互いに通信しない
         // ので、host が次の process() の inputParameterChanges に載せない限り音は変わらない) / 未保存の報告。
+        if self.from_host.load(Ordering::Relaxed) == u64::from(id) {
+            // 渡した値のこだま。元は発音側の値なので、戻すと、先へ進んだ発音側を古い値へ引き戻す。
+            return kResultOk;
+        }
         if self.by_user() {
             self.gui_param_edits.perform_edit(&self.callbacks, id, value_normalized, "vst3 performEdit");
         } else {
@@ -597,5 +605,27 @@ impl IPlugFrameTrait for Vst3PlugFrame {
             "VST3 IPlugFrame::resizeView returned"
         );
         res
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ホストが渡した値のこだまは DSP へ戻さない。連れて動いた別の param と、ユーザーの操作は渡す。
+    #[test]
+    fn the_echo_of_a_host_value_does_not_reach_the_processor() {
+        let edits = Arc::new(GuiParamEditQueue::new());
+        let handler = Vst3ComponentHandler::new(HostCallbacks::noop(), Arc::clone(&edits));
+        // SAFETY: ポインタを受け取らない callback。
+        let edit = |id, value| unsafe { handler.performEdit(id, value) };
+        handler.as_host(1, || {
+            edit(1, 0.25);
+            edit(2, 0.5);
+        });
+        edit(1, 0.75);
+        let mut got = Vec::with_capacity(4);
+        edits.drain_latest(&mut got);
+        assert_eq!(got, [(2, 0.5), (1, 0.75)]);
     }
 }

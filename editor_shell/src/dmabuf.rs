@@ -175,6 +175,8 @@ impl Dispatch2<s_dmabuf::ZwpLinuxDmabufV1, Shell> for DmabufRes {
                 let fb = data_init.init(id, FeedbackRes);
                 if let Ok(mut offer) = self.offer.lock() {
                     send_feedback(&fb, &self.feedback, offer.allowed.as_deref());
+                    // メニューを開くたびに来るので、消えた分は外す。
+                    offer.sinks.retain(smithay::reexports::wayland_server::Resource::is_alive);
                     offer.sinks.push(fb);
                 }
             }

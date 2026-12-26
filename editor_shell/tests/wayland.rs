@@ -612,6 +612,7 @@ impl Gui {
                 ToGui::Buffer { id, kind, .. } => {
                     self.buffers.insert(id, (kind, fds));
                 }
+                ToGui::CaughtUp { .. } | ToGui::Resending => {}
                 ToGui::BufferGone { id } => {
                     self.buffers.remove(&id);
                 }

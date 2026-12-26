@@ -41,9 +41,26 @@ pub struct BuiltProgram {
     /// r.md #129: 内蔵 device id → `ChainProgram::natives` の slot。op が出た device だけが載る
     /// (bypass 中の Parallel の中の native には op も slot も無い) ので、SC の tap を出せるかの判定にも使う。
     pub native_slots: HashMap<u64, u32>,
+    /// `ChainProgram::natives` と平行な、列の頭からその device までの latency。
+    native_latency: Vec<u32>,
 }
 
 impl BuiltProgram {
+    /// 内蔵 device ごとの `(device id, 処理位置の遅れ)`。`pass1_input` / `pass2_input` = その pass で走る device から見た
+    /// 列の頭の遅れ (楽器兼 group は子と合流する前後で違う)。
+    pub fn native_positions(&self, pass1_input: u32, pass2_input: u32) -> impl Iterator<Item = (u64, u32)> + '_ {
+        let pass1_end = match self.program.pass1_role {
+            Pass1Role::Leaf => self.program.ops.len(),
+            Pass1Role::GroupWithInstrument { .. } => self.program.pass1_end,
+            Pass1Role::Bus | Pass1Role::Disabled => 0,
+        };
+        self.program.ops.iter().enumerate().filter_map(move |(at, op)| {
+            let &ChainOp::Native { device_id, native_slot } = op else { return None };
+            let input = if at < pass1_end { pass1_input } else { pass2_input };
+            Some((device_id, input.saturating_add(self.native_latency[native_slot as usize])))
+        })
+    }
+
     /// pass 1 の役割を焼き、Pre-FX の点を役割に合わせる (off-RT)。
     /// - 入力を受けるバスはノートを受けない = 楽器が鳴らないので、チェーンの頭 (合流した音)。
     /// - 楽器兼 group は pass 2 の頭 = 子と合流した音 (後ろの楽器はノートを受けない)。main を子へ出す楽器の焼いた音は
@@ -136,6 +153,7 @@ pub fn build_program(
     let mut chain_latency: HashMap<u64, ChainLatency> = HashMap::new();
     let mut chain_slots: HashMap<u64, ChainSlot> = HashMap::new();
     let mut native_slots: HashMap<u64, u32> = HashMap::new();
+    let mut native_latency = Vec::new();
     let mut b = Builder {
         program: &mut program,
         latencies,
@@ -144,6 +162,7 @@ pub fn build_program(
         chain_latency: &mut chain_latency,
         chain_slots: &mut chain_slots,
         native_slots: &mut native_slots,
+        native_latency: &mut native_latency,
         sample_rate,
         mix_depth: 0,
     };
@@ -193,6 +212,7 @@ pub fn build_program(
         chain_latency,
         chain_slots,
         native_slots,
+        native_latency,
     }
 }
 
@@ -204,6 +224,7 @@ struct Builder<'a> {
     chain_latency: &'a mut HashMap<u64, ChainLatency>,
     chain_slots: &'a mut HashMap<u64, ChainSlot>,
     native_slots: &'a mut HashMap<u64, u32>,
+    native_latency: &'a mut Vec<u32>,
     /// セッションのサンプルレート (Reverb / Delay の遅延メモリの確保に要る)。
     sample_rate: u32,
     /// r.md #151: いま emit している device を包んでいる Mix の段の数 (`ChainOp::MixBegin::depth`)。
@@ -285,6 +306,7 @@ impl Builder<'_> {
                 }
                 let native_slot = self.program.natives.len() as u32;
                 self.program.natives.push(NativeScratch::new(nd, self.program.track_id, self.sample_rate));
+                self.native_latency.push(prefix);
                 self.program.ops.push(ChainOp::Native { device_id: nd.id, native_slot });
                 self.native_slots.insert(nd.id, native_slot);
                 0

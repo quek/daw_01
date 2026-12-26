@@ -248,9 +248,9 @@ impl ParamFold {
         self.bases.extend(values.iter().map(|&(id, value)| (id, base(value))));
     }
 
-    /// 停止中の [`Self::fold`] の後に呼ぶ: 変調の掛かっている param は画面側へ返さない。停止中の JUCE の controller は、
-    /// 受け取った値を DSP と共有の param へ書くので、変調前の値が鳴ってしまう (`juce_VST3_Wrapper.cpp` の
-    /// `Param::setNormalized`)。
+    /// 画面側へ渡した値が DSP へ書かれうるとき、[`Self::fold`] の後に呼ぶ: 変調の掛かっている param は返さない (変調前の
+    /// 値が鳴ってしまう)。停止中の JUCE の controller (`juce_VST3_Wrapper.cpp` の `Param::setNormalized`) と、controller と
+    /// processor が同じオブジェクトのプラグイン (再生中も)。
     pub fn hold_back_modulated(&self, events: &[TimedParamEvent]) {
         events.iter().filter(|e| e.kind == ParamEventKind::Mod).for_each(|e| self.feed.forget(e.param_id));
     }

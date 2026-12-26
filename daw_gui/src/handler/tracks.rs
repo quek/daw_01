@@ -45,7 +45,7 @@ impl AppData {
     /// 自然に no-op になる (= 与えられた集合をそのまま回してよい、 順序依存を作らない)。
     pub(crate) fn delete_tracks_inner(&mut self, track_ids: &[u32]) {
         for &id in track_ids {
-            self.delete_track_inner(id);
+            self.keep_camera_through(|app| app.delete_track_inner(id));
         }
     }
 

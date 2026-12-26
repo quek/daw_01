@@ -3,7 +3,7 @@
 **このファイルは生成物です。手で編集しないでください。**
 再生成: `python scripts/dep_licenses.py --write` (`make license-check` が鮮度を検査します)
 
-daw_gui / daw_audio / daw_plugin_host に取り込まれる Rust クレート **405 件** のライセンス一覧です。
+daw_gui / daw_audio / daw_plugin_host に取り込まれる Rust クレート **407 件** のライセンス一覧です。
 依存グラフは `cargo metadata --filter-platform x86_64-pc-windows-msvc --locked` の `resolve` から、normal と build のエッジだけを辿って求めています (dev-dependencies は配布物に入らないので除外)。
 
 crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / VST 3 / CLAP / VOICEVOX) の帰属は [`NOTICE`](NOTICE) にあります。daw_01 自身のライセンスは [`LICENSE`](LICENSE) (GPL-3.0-or-later)。
@@ -12,9 +12,9 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 
 | 件数 | ライセンス (SPDX) |
 |---:|---|
-| 186 | `MIT OR Apache-2.0` |
+| 187 | `MIT OR Apache-2.0` |
 | 80 | `MIT` |
-| 22 | `Apache-2.0 OR MIT` |
+| 23 | `Apache-2.0 OR MIT` |
 | 18 | `Unicode-3.0` |
 | 17 | `MIT/Apache-2.0` |
 | 16 | `MPL-2.0` |
@@ -121,6 +121,7 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | etagere | 0.3.0 | `MIT OR Apache-2.0` | link | <https://github.com/nical/etagere> |
 | euclid | 0.22.14 | `MIT OR Apache-2.0` | link | <https://github.com/servo/euclid> |
 | extended | 0.1.0 | `MIT` | link | <https://github.com/depp/extended-rs> |
+| fastrand | 2.4.1 | `Apache-2.0 OR MIT` | link | <https://github.com/smol-rs/fastrand> |
 | fax | 0.2.7 | `MIT` | link | <https://github.com/pdf-rs/fax> |
 | fdeflate | 0.3.7 | `MIT OR Apache-2.0` | link | <https://github.com/image-rs/fdeflate> |
 | find-msvc-tools | 0.1.9 | `MIT OR Apache-2.0` | link | <https://github.com/rust-lang/cc-rs> |
@@ -334,6 +335,7 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | sys-locale | 0.3.2 | `MIT OR Apache-2.0` | link | <https://github.com/1Password/sys-locale> |
 | sysinfo | 0.33.1 | `MIT` | link | <https://github.com/GuillaumeGomez/sysinfo> |
 | taffy | 0.10.1 | `MIT` | link | <https://github.com/DioxusLabs/taffy> |
+| tempfile | 3.27.0 | `MIT OR Apache-2.0` | link | <https://github.com/Stebalien/tempfile> |
 | termcolor | 1.4.1 | `Unlicense OR MIT` | link | <https://github.com/BurntSushi/termcolor> |
 | thiserror | 2.0.18 | `MIT OR Apache-2.0` | link | <https://github.com/dtolnay/thiserror> |
 | thiserror-impl | 2.0.18 | `MIT OR Apache-2.0` | link | <https://github.com/dtolnay/thiserror> |

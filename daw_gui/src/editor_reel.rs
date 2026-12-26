@@ -6,7 +6,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -26,6 +25,8 @@ const RUN_UP_SECS: f64 = 0.5;
 const FIRST_PICTURE: Duration = Duration::from_secs(10);
 /// 音が進んだかを見に行く間。
 const POLL: Duration = Duration::from_millis(1);
+/// プラグインの画面が音に追いつくのを待つ上限。超えたら、以後は確かめずに進む。
+const CATCH_UP: Duration = Duration::from_secs(5);
 /// 圧縮して書くスレッドの数と、溜めておける絵の数 (溢れたら、音ごと待たせる)。
 const WRITERS: usize = 3;
 const QUEUED: usize = 4;
@@ -72,11 +73,31 @@ pub struct EditorReel {
     _dir: tempfile::TempDir,
 }
 
-/// 撮っている間。捨てると、撮るのをやめて音を最後まで進めさせる。
+/// 撮るのをやめる印。立った後は、音の枠 (`export_limit`) に二度と触らない: 次の書き出しが使い始めているかもしれない。
+#[derive(Debug, Default)]
+struct Stop(Mutex<bool>);
+
+impl Stop {
+    fn set(&self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    }
+
+    fn is_set(&self) -> bool {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 立っていなければ `f` を行う (行っている間は立たない)。立っていれば `None`。
+    fn unless_set<R>(&self, f: impl FnOnce() -> R) -> Option<R> {
+        let stopped = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        (!*stopped).then(f)
+    }
+}
+
+/// 撮っている間。捨てると撮るのをやめるが、音は待ったままになるので、捨てる側が `CancelExport` を送る。
 pub struct EditorCapture {
     /// 映るエディタ。
     pub devices: BTreeSet<u64>,
-    stop: Arc<AtomicBool>,
+    stop: Arc<Stop>,
     failed: Arc<OnceLock<String>>,
     thread: Option<JoinHandle<Result<EditorReel, String>>>,
 }
@@ -95,7 +116,7 @@ impl EditorCapture {
             .tempdir()
             .map_err(|e| format!("エディタの絵を置く一時フォルダを作れません: {e}"))?;
         bridge.find_project(project).ok_or("音声エンジンの準備ができていません")?.arm_export();
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(Stop::default());
         let failed = Arc::new(OnceLock::new());
         let devices = spans.iter().flat_map(|s| &s.devices).map(|d| d.device_id).collect();
         let for_thread = (stop.clone(), failed.clone());
@@ -104,7 +125,7 @@ impl EditorCapture {
             .spawn(move || {
                 remove_leftovers(DIR_PREFIX);
                 let (stop, failed) = for_thread;
-                let clock = Clock { bridge: &bridge, project, stop: &stop, last: Instant::now(), fps };
+                let clock = Clock { bridge: &bridge, project, stop: &stop, last: Instant::now(), fps, confirm: true };
                 run(clock, &spans, dir, &failed)
             })
             .map_err(|e| format!("エディタの絵を撮るスレッドを起こせません: {e}"))?;
@@ -117,18 +138,23 @@ impl EditorCapture {
         self.failed.get().map(String::as_str)
     }
 
+    /// 撮るのをやめさせる (待たない)。
+    pub fn stop(&self) {
+        self.stop.set();
+    }
+
     /// 音声の書き出しが終わった: 撮れた絵を受け取る。
     pub fn finish(mut self) -> Result<EditorReel, String> {
         let thread = self.thread.take().ok_or("エディタの絵を撮っていません")?;
         // 音が途中で終わっていれば (失敗・最後の端数)、もう来ない時刻を待っている。
-        self.stop.store(true, Ordering::Release);
+        self.stop.set();
         thread.join().map_err(|_| "エディタの絵を撮るスレッドが落ちました".to_owned())?
     }
 }
 
 impl Drop for EditorCapture {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.stop.set();
     }
 }
 
@@ -150,9 +176,11 @@ pub(crate) fn remove_leftovers(prefix: &str) {
 struct Clock<'a> {
     bridge: &'a AudioBridgeHandle,
     project: ProjectKey,
-    stop: &'a AtomicBool,
+    stop: &'a Stop,
     last: Instant,
     fps: f64,
+    /// 画面が追いついたかを確かめているか ([`CATCH_UP`])。
+    confirm: bool,
 }
 
 impl Clock<'_> {
@@ -164,18 +192,39 @@ impl Clock<'_> {
             if t.export_reached() >= at {
                 return Some(());
             }
-            if self.stop.load(Ordering::Acquire) {
-                return None;
-            }
-            t.set_export_limit(at);
+            self.stop.unless_set(|| t.set_export_limit(at))?;
             std::thread::sleep(POLL);
         }
     }
 
-    /// 1 コマ進める。前のコマから、実時間でも 1 コマぶん空ける (その間にプラグインが描く)。
+    /// プラグインの画面が、進めた音に追いつくのを待つ (画面のスレッドが止まっていれば、音のほうを待たせる)。
+    fn catch_up(&mut self) -> Option<()> {
+        if !self.confirm {
+            return Some(());
+        }
+        let Some(seq) = editor_link::catch_up() else { return Some(()) };
+        let since = Instant::now();
+        while !editor_link::caught_up(seq) {
+            if self.stop.is_set() {
+                return None;
+            }
+            if since.elapsed() > CATCH_UP {
+                tracing::warn!("エディタの画面が応えないので、音に追いついたかを確かめずに撮る");
+                self.confirm = false;
+                break;
+            }
+            std::thread::sleep(POLL);
+        }
+        Some(())
+    }
+
+    /// 1 コマ進める。前のコマから、実時間でも 1 コマぶん空ける (その間にプラグインが描く)。画面が追いついてからは、
+    /// 描いた絵が届くまでに半コマは空ける。
     fn step(&mut self, n: u64) -> Option<()> {
         self.advance(n)?;
-        std::thread::sleep(Duration::from_secs_f64(1.0 / self.fps).saturating_sub(self.last.elapsed()));
+        self.catch_up()?;
+        let frame = Duration::from_secs_f64(1.0 / self.fps);
+        std::thread::sleep(frame.saturating_sub(self.last.elapsed()).max(frame / 2));
         self.last = Instant::now();
         Some(())
     }
@@ -183,10 +232,8 @@ impl Clock<'_> {
 
 impl Drop for Clock<'_> {
     fn drop(&mut self) {
-        if !self.stop.load(Ordering::Acquire)
-            && let Some(t) = self.bridge.find_project(self.project)
-        {
-            t.set_export_limit(f64::INFINITY);
+        if let Some(t) = self.bridge.find_project(self.project) {
+            self.stop.unless_set(|| t.set_export_limit(f64::INFINITY));
         }
     }
 }
@@ -272,7 +319,7 @@ impl Shooter<'_> {
                 self.missing.extend(late);
                 return Some(());
             }
-            if self.clock.stop.load(Ordering::Acquire) {
+            if self.clock.stop.is_set() {
                 return None;
             }
             editor_link::frame_drawn();

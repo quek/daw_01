@@ -3,65 +3,18 @@
 //! device を通った音は、live では schedule の `NodeOp::ScopeTap` と内蔵 device が `device_scope_bridge` の slot へ書く。
 //! 書き出しはその書き先をここに差し替える (`NativeIo::scopes`) — 音を取る経路は live と同じ 1 本。
 //!
-//! 記録の位置は WAV のサンプル (0 = WAV の頭)。測る場所はどれも合流の遅延補償より手前なので、そこまでの経路の遅延
-//! ([`TapLatency`]) を引いて、同じ音が WAV に載る位置に置く。
+//! 記録の位置は WAV のサンプル (0 = WAV の頭)。測る場所ごとの遅れ (`Schedule::tap_latency`) を引いて、同じ音が WAV に
+//! 載る位置に置く。
 //!
 //! 書き出しは freewheel (RT の callback ではない) なので、slot ごとの `Mutex` で受ける (op は worker の
 //! どの runner からも来うる)。
 
-use std::collections::HashMap;
 use std::io;
 use std::sync::{Mutex, PoisonError};
 
-use common::model::{Device, Song};
-use common::protocol::RenderScope;
-
 use crate::export_live::{LiveBlock, LiveRecorder};
 use crate::export_vis::VisRecorder;
-use crate::graph::{DeviceLatencies, DeviceScopeTap, Schedule, ScopeSink, program_latency};
-
-/// 測る場所ごとの、曲の位置からの遅れ (サンプル)。
-#[derive(Default)]
-pub(crate) struct TapLatency {
-    /// `song.tracks` と同じ並びの、トラックの出口。
-    pub tracks: Vec<u32>,
-    /// device id → その device の出口。
-    pub devices: HashMap<u64, u32>,
-    /// master の出口。どの場所の遅れもこれ以下。
-    pub master: u32,
-}
-
-impl TapLatency {
-    pub(crate) fn of(song: &Song, schedule: &Schedule, reported: &DeviceLatencies, sample_rate: u32) -> Self {
-        const SCOPE: RenderScope = RenderScope::Mix;
-        let mut devices = HashMap::new();
-        let mut add = |chain: &[Device], out: u32| {
-            let input = out.saturating_sub(program_latency(chain, reported, SCOPE));
-            device_outputs(chain, input, reported, &mut devices);
-        };
-        for (track, &out) in song.tracks.iter().zip(&schedule.path_latency) {
-            add(&track.devices, out);
-        }
-        let master = schedule.master_latency_samples;
-        let limiter =
-            if schedule.master_limiter_latency { common::model::limiter_lookahead_samples(sample_rate) } else { 0 };
-        add(&song.master_fx_chain, master.saturating_sub(limiter));
-        Self { tracks: schedule.path_latency.clone(), devices, master }
-    }
-}
-
-/// `chain` (入口の遅れが `at`) の各 device の出口の遅れを `out` に足す。
-fn device_outputs(chain: &[Device], mut at: u32, reported: &DeviceLatencies, out: &mut HashMap<u64, u32>) {
-    for d in chain {
-        if let Device::Parallel(p) = d {
-            for c in &p.chains {
-                device_outputs(&c.devices, at, reported, out);
-            }
-        }
-        at = at.saturating_add(program_latency(std::slice::from_ref(d), reported, RenderScope::Mix));
-        out.insert(d.id(), at);
-    }
-}
+use crate::graph::{DeviceScopeTap, ScopeSink, TapLatency};
 
 struct Tap {
     latency: u32,

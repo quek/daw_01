@@ -199,7 +199,7 @@ impl AppData {
         let screen = daw_ui_renderer::Rect { x: 0.0, y: 0.0, w, h };
         let frac = |v: f32, room: f32| if room > 0.0 { v / room } else { 0.0 };
         // 自分の窓に出しているエディタも、ショットでは本体の中に映す (カメラが画面を持っている間は、映っているものだけ)。
-        let apart = self.cur.view_base.is_none().then(|| self.editors_in_own_windows()).into_iter().flatten();
+        let apart = (!self.camera_drives_screen()).then(|| self.editors_in_own_windows()).into_iter().flatten();
         // 開いたばかりで絵がまだ来ていないものも入れる。
         let inside = self.cur.view.look.device_windows.iter().copied().filter(|w| self.is_live_device(w.device_id));
         inside

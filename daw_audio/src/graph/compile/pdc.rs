@@ -204,6 +204,8 @@ pub(super) struct Compensated {
     /// master 合流点で全 src が揃う latency (r.md #39)。master fx chain 自身の
     /// latency は含まない ([`master_output_latency`] が足す)。
     pub(super) master_mix_latency: u32,
+    /// 全 op を終えたときに `BufRef::TrackScratch` に載っている音の遅れ (合流先に揃えた後、song-track index 順)。
+    pub(super) settled_latency: Vec<u32>,
 }
 
 /// 既存の nodes を線形に走査し、 Mix / MixAdditive を見つけたらその直前に
@@ -226,6 +228,7 @@ pub(super) fn insert_delay_compensation(
     let track_ids: Vec<u32> = song.tracks.iter().map(|t| t.id).collect();
     let mut out: Vec<NodeOp> = Vec::with_capacity(nodes.len() + song.tracks.len());
     let mut master_mix_latency: u32 = 0;
+    let mut settled_latency = path_latency.to_vec();
     for op in nodes.into_iter() {
         match &op {
             // clearing Mix: 全 src を最大 path latency に揃える。
@@ -237,6 +240,7 @@ pub(super) fn insert_delay_compensation(
                     &mut delay_lines,
                     &mut delay_keys,
                     &mut out,
+                    &mut settled_latency,
                 );
                 if *dst == BufRef::Master {
                     master_mix_latency = max_path;
@@ -259,6 +263,7 @@ pub(super) fn insert_delay_compensation(
                     &mut delay_lines,
                     &mut delay_keys,
                     &mut out,
+                    &mut settled_latency,
                 );
                 if max_path > 0 {
                     let track_id = track_ids.get(*a_idx as usize).copied().unwrap_or(0);
@@ -288,6 +293,7 @@ pub(super) fn insert_delay_compensation(
         delay_lines,
         delay_keys,
         master_mix_latency,
+        settled_latency,
     }
 }
 
@@ -298,6 +304,7 @@ pub(super) fn insert_delay_compensation(
 /// `docs/plan_paraout.md`). Shared by the `Mix` and `MixAdditive` arms of the
 /// PDC pass so the two stay in lock-step. `track_ids` は delay line の
 /// stable key (`DelayKey::MixSrc`) 用の song-track-index → `Track::id` 表。
+/// 揃えた src の遅れは `settled_latency` に反映する。
 fn emit_mix_src_alignment(
     srcs: &[(BufRef, f32)],
     path_latency: &[u32],
@@ -305,6 +312,7 @@ fn emit_mix_src_alignment(
     delay_lines: &mut Vec<DelayLine>,
     delay_keys: &mut Vec<DelayKey>,
     out: &mut Vec<NodeOp>,
+    settled_latency: &mut [u32],
 ) -> u32 {
     let max_path = srcs
         .iter()
@@ -324,6 +332,7 @@ fn emit_mix_src_alignment(
                 track_id: track_ids.get(*i as usize).copied().unwrap_or(0),
             };
             push_delay(BufRef::TrackScratch(*i), max_path - this, key, delay_lines, delay_keys, out);
+            settled_latency[*i as usize] = max_path;
         }
     }
     max_path

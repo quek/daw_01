@@ -898,6 +898,7 @@ impl ProjectState {
                 pending_thumbnail_uploads: Vec::new(),
                 image_source_bgra: std::collections::HashMap::new(),
                 pending_image_uploads: Vec::new(),
+                reload_on_show: false,
                 asset_decode: None,
                 load_progress: None,
                 load_progress_label: "",

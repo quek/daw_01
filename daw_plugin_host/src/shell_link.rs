@@ -97,7 +97,7 @@ fn start_nested(notes: &mut Vec<Note>) -> (EditorShellMode, Option<ShellLink>) {
         Ok(handle) => {
             let _ = COMMANDER.set(handle.commander());
             notes.push(Note::Info(format!("入れ子のエディタ: DISPLAY=:{n}")));
-            (EditorShellMode::Nested, Some(ShellLink { handle, wake, ready: false, pointer_change: None }))
+            (EditorShellMode::Nested, Some(ShellLink { handle, wake, ready: false, pointer_change: None, catch_up: None }))
         }
         Err(e) => {
             // DISPLAY は既に :N。プラグインが X に繋ぐと止まるので、エディタは開かない。
@@ -167,6 +167,33 @@ pub(crate) fn forget_route(window: u32) {
     }
 }
 
+/// プラグインの画面を音に追いつかせる頼みの、plugin-main の番 (書き出しの 1 コマごとに [`Self::Draw`]、
+/// [`Self::Settle`] の順)。
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum CatchUp {
+    /// プラグインの画面の仕事を 1 周させる。
+    Draw(u64),
+    /// 描いた絵を X server が出し終えるのを待つ。
+    Settle(u64),
+}
+
+impl CatchUp {
+    /// 仕事が済んだ。X server が受け終えてから、wl-shell へ返す。
+    #[cfg(target_os = "linux")]
+    pub(crate) fn done(self) {
+        crate::editor_window::settle();
+        if let Some(commander) = COMMANDER.get() {
+            commander.send(match self {
+                Self::Draw(seq) => editor_shell::ShellCmd::PluginDrew { seq },
+                Self::Settle(seq) => editor_shell::ShellCmd::CaughtUp { seq },
+            });
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn done(self) {}
+}
+
 /// Ready を待つ上限 (§13.4 の 7)。
 #[cfg(target_os = "linux")]
 const READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
@@ -179,6 +206,8 @@ pub(crate) struct ShellLink {
     ready: bool,
     /// 直近の `EditorPointer` (まだ daw_gui へ知らせていない変化)。
     pointer_change: Option<bool>,
+    /// まだ応えていない、最後の頼み。
+    catch_up: Option<CatchUp>,
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -205,6 +234,8 @@ impl ShellLink {
                     return Ok(());
                 }
                 Some(editor_shell::ShellEvent::EditorPointer { down }) => self.pointer_change = Some(down),
+                Some(editor_shell::ShellEvent::CatchUp { seq }) => self.catch_up = Some(CatchUp::Draw(seq)),
+                Some(editor_shell::ShellEvent::Settle { seq }) => self.catch_up = Some(CatchUp::Settle(seq)),
                 Some(editor_shell::ShellEvent::Exited { reason }) => {
                     return Err(format!("wl-shell が Ready の前に終わった: {}", reason.as_deref().unwrap_or("(理由なし)")));
                 }
@@ -219,6 +250,8 @@ impl ShellLink {
             match ev {
                 editor_shell::ShellEvent::Ready => self.ready = true,
                 editor_shell::ShellEvent::EditorPointer { down } => self.pointer_change = Some(down),
+                editor_shell::ShellEvent::CatchUp { seq } => self.catch_up = Some(CatchUp::Draw(seq)),
+                editor_shell::ShellEvent::Settle { seq } => self.catch_up = Some(CatchUp::Settle(seq)),
                 editor_shell::ShellEvent::Exited { reason } => {
                     return Some(reason.unwrap_or_else(|| "wl-shell が終わった".into()));
                 }
@@ -230,6 +263,11 @@ impl ShellLink {
     /// 主ボタンの押下 / 離しの変化 (`poll` が溜めたもの)。
     pub(crate) fn take_pointer_change(&mut self) -> Option<bool> {
         self.pointer_change.take()
+    }
+
+    /// 画面を音に追いつかせる頼み (`poll` が溜めたもの)。
+    pub(crate) fn take_catch_up(&mut self) -> Option<CatchUp> {
+        self.catch_up.take()
     }
 
     /// 止めて終わりを待つ (Xwayland も道連れに終わる)。
@@ -247,6 +285,9 @@ impl ShellLink {
         None
     }
     pub(crate) fn take_pointer_change(&mut self) -> Option<bool> {
+        None
+    }
+    pub(crate) fn take_catch_up(&mut self) -> Option<CatchUp> {
         None
     }
     pub(crate) fn shutdown(self) {}

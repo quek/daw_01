@@ -675,6 +675,7 @@ impl AppData {
         wav: Option<PathBuf>,
     ) {
         let opts = pending.opts;
+        let editors = pending.capture.as_ref().map(|c| c.devices.clone()).unwrap_or_default();
         let reel = match pending.capture.take().map(crate::editor_reel::EditorCapture::finish).transpose() {
             Ok(reel) => reel,
             Err(e) => {
@@ -683,6 +684,7 @@ impl AppData {
                 return;
             }
         };
+        self.cur.transport.export_editors = editors;
         self.cur.transport.export_note = reel.as_ref().and_then(|r| self.missing_editors_note(r));
         if opts.screen {
             self.begin_screen_export(pending.path, wav, pending.range_beats, opts, reel);

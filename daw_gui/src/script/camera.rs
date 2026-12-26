@@ -77,8 +77,7 @@ pub(super) fn daw_app_put_shot(_this: &JsValue, args: &[JsValue], ctx: &mut Cont
         }),
     };
     let placed = with_app(move |app, _side, _io| {
-        app.handle_event(AppEvent::Camera(CameraEvent::PutShot { beat: Some(beat) }));
-        let Some(id) = app.cur.song_doc.song().camera.shot_starting_at(beat).map(|s| s.id) else {
+        let Some(id) = app.put_shot(Some(beat)) else {
             return Err(app.ui_ephemeral.status_message.clone());
         };
         if let Some(follow) = follow {

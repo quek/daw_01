@@ -27,7 +27,9 @@ pub struct CameraHold {
 impl AppData {
     pub(crate) fn handle_camera_event(&mut self, ev: CameraEvent) {
         match ev {
-            CameraEvent::PutShot { beat } => self.put_shot(beat),
+            CameraEvent::PutShot { beat } => {
+                self.put_shot(beat);
+            }
             CameraEvent::UpdateShot { id } => self.update_shot(id),
             CameraEvent::SetShotFollow { id, follow } => self.edit_shot(id, |s| s.look.follow = follow),
             CameraEvent::MoveShot { id, beat } => {
@@ -80,12 +82,13 @@ impl AppData {
 
     // ---- ショットの編集 ----------------------------------------------------------------------------
 
-    fn put_shot(&mut self, beat: Option<f64>) {
+    /// 置いたショットを返す (置けなければ `None`)。
+    pub(crate) fn put_shot(&mut self, beat: Option<f64>) -> Option<u32> {
         let beat = beat.or(self.cur.transport.playhead_beat).unwrap_or(0.0);
         if !(0.0..=common::timing::MAX_SONG_BEATS).contains(&beat) {
-            return;
+            return None;
         }
-        let Some(look) = self.capture_or_explain(beat) else { return };
+        let look = self.capture_or_explain(beat)?;
         let old = self.cur.song_doc.song().camera.shot_starting_at(beat);
         let placed = match old.map(|s| (s.id, s.look == look)) {
             Some((id, true)) => Some(id),
@@ -103,6 +106,7 @@ impl AppData {
         };
         self.follow_captured_shot();
         self.select_shot(placed);
+        placed
     }
 
     /// 今の画面で見た目を差し替える (時刻・名前・追従方式は残す)。
@@ -136,19 +140,22 @@ impl AppData {
         look
     }
 
-    /// 今の画面をショットに採った後: 手で動かして待っていたカメラは、そのショットから追いかけ直す。効いているショットが
-    /// 今の画面そのものなら当て直さない (寸法の丸めで画面が揺れる)。
+    /// 今の画面をショットに採った後: いま効いているショットが今の画面そのものなら、手で動かして待っていたカメラは、
+    /// そこから追いかけ直す (当て直しはしない。寸法の丸めで画面が揺れる)。離れた所のショットを採ったのなら、手で組んだ
+    /// 画面はそのままにする。
     fn follow_captured_shot(&mut self) {
         if self.cur.camera.mode == CameraMode::Off {
             return;
         }
-        self.cur.camera.mode = CameraMode::Following;
         let beat = self.camera_beat();
         let shot = self.cur.song_doc.song().camera.shot_at(beat).filter(|s| {
             self.capture_shot_look(s.start_beat)
                 .is_some_and(|now| common::model::ShotLook { follow: s.look.follow, ..now } == s.look)
         });
-        self.cur.camera.applied = shot.cloned().map(|shot| self.applied_now(shot, None));
+        if let Some(shot) = shot.cloned() {
+            self.cur.camera.mode = CameraMode::Following;
+            self.cur.camera.applied = Some(self.applied_now(shot, None));
+        }
     }
 
     // ---- 画面を動かす ------------------------------------------------------------------------------
@@ -194,6 +201,17 @@ impl AppData {
         }
     }
 
+    /// 編集で消えたものの選択を落とす等、アプリが画面の状態を直す所を包む: その前から手で動かしてあったのでなければ、直した
+    /// 後の画面を当てた画面として覚え直す。
+    pub(crate) fn keep_camera_through<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let shown = self.cur.camera.applied.as_ref().is_some_and(|a| a.screen.is_shown(self));
+        let r = f(self);
+        if shown {
+            self.accept_camera_screen();
+        }
+        r
+    }
+
     /// 手ではなくアプリの都合で見え方を直す (値を持つだけのレーンを隠す / 録音が開いた行)。今の画面だけに書くと、カメラは
     /// 手で動かしたと取り違えて外れ、OFF で戻る元の見方には入らない。
     pub(crate) fn edit_look_everywhere(&mut self, f: impl Fn(&mut ScreenLook)) {
@@ -234,21 +252,23 @@ impl AppData {
         let Some(target) = self.cur.song_doc.song().camera.shot_at(beat) else { return false };
         let mut applied = match applied {
             // 当てている途中は、行の高さなどが決まるにつれてレーン領域も変わる。
-            Some(a) if frozen || (a.shot == *target && (a.sizes.still_fits(&sizes) || a.settle.is_some())) => a,
+            Some(a) if frozen || (a.shot == *target && (a.sizes.still_fits(&sizes, target) || a.settle.is_some())) => a,
             _ if frozen => return false,
             _ => {
                 let shot = target.clone();
                 self.applied_now(shot, Some(Settle::default()))
             }
         };
-        let mut looked = false;
+        let (mut looked, mut settled) = (false, false);
         if let Some(s) = applied.settle.as_mut().filter(|_| !frozen) {
             let now = (s.frames > 0).then(|| self.layout_probe());
             if now.is_some() && now == s.before {
                 applied.settle = None;
+                settled = true;
             } else if s.frames >= MAX_SETTLE_FRAMES {
                 tracing::warn!(beat, "camera: 画面の寸法が落ち着かない");
                 applied.settle = None;
+                settled = true;
             } else {
                 s.before = now;
                 s.frames += 1;
@@ -259,7 +279,8 @@ impl AppData {
         self.place_shot(&applied.shot, beat);
         // 毎フレーム全部を写さない: 見た目を当てていなければ、動いたのは `place_shot` が書いた左端だけ。
         applied.screen.screen.look.arrange_scroll_beat = self.cur.view.look.arrange_scroll_beat;
-        if looked || (applied.shot.look.clip_editor.is_some() && !applied.screen.is_shown(self)) {
+        // 落ち着いたときにも採る: 描く側が、当てたスクロール位置を行き止まりで詰めていることがある。
+        if looked || settled || (applied.shot.look.clip_editor.is_some() && !applied.screen.is_shown(self)) {
             applied.screen = WholeScreen::capture(self);
         }
         if !frozen {
@@ -334,6 +355,10 @@ impl AppData {
     /// 書き出しの終わり: 始めたときの画面へ戻す。カメラが動いていれば、そこから当て直させる。
     pub(crate) fn end_screen_capture(&mut self, WholeScreen { screen, side }: WholeScreen) {
         screen.restore(&mut self.cur);
+        // 書き出している間に閉じたエディタは、もう出さない。
+        let gone = |app: &Self, id| !app.is_fm4(id) && !app.cur.pipc.open_plugin_guis.contains_key(&id);
+        let gone: Vec<u64> = self.cur.view.look.device_windows.iter().map(|w| w.device_id).filter(|id| gone(self, *id)).collect();
+        self.cur.view.look.device_windows.retain(|w| !gone.contains(&w.device_id));
         if self.tabs.visiting_from.is_none() {
             self.ui_prefs.side = side;
         }
@@ -373,6 +398,48 @@ mod tests {
             app.drive_camera(FREE);
         }
         assert!(app.cur.camera.applied.as_ref().is_some_and(|a| a.settle.is_none()));
+    }
+
+    /// 描く側が、当てたスクロール位置を行き止まりで詰めても、手で動かしたことにはしない。
+    #[test]
+    fn a_scroll_clamped_by_the_view_does_not_detach_the_camera() {
+        let mut app = following();
+        app.edit_song(|song| song.camera.shots[0].look.inspector_scroll = 500.0);
+        app.start_camera();
+        for _ in 0..=MAX_SETTLE_FRAMES {
+            app.drive_camera(FREE);
+            let scroll = &mut app.cur.view.look.inspector_scroll;
+            *scroll = scroll.min(300.0);
+        }
+        assert_eq!(app.cur.camera.mode, CameraMode::Following);
+        assert!(app.cur.camera.applied.as_ref().is_some_and(|a| a.settle.is_none()));
+    }
+
+    /// 離れた所のショットを今の画面で更新しても、手で組んだ画面はそのまま。
+    #[test]
+    fn updating_a_distant_shot_keeps_the_screen_made_by_hand() {
+        let mut app = following();
+        app.start_camera();
+        settle(&mut app);
+        app.cur.view.look.piano_roll_fold = !app.cur.view.look.piano_roll_fold;
+        app.drive_camera(FREE);
+        assert_eq!(app.cur.camera.mode, CameraMode::Detached);
+        let (made, distant) = (app.cur.view.look.piano_roll_fold, app.cur.song_doc.song().camera.shots[1].id);
+        app.update_shot(distant);
+        app.drive_camera(FREE);
+        assert_eq!((app.cur.camera.mode, app.cur.view.look.piano_roll_fold), (CameraMode::Detached, made));
+    }
+
+    /// 手で開いたエディタの絵が届いても、ショットを当て直さない (当て直すと消える)。
+    #[test]
+    fn only_editors_in_the_shot_make_it_fit_again() {
+        let app = following();
+        let mut shot = app.cur.song_doc.song().camera.shots[0].clone();
+        let sizes = |editors| ScreenSizes { screen: (1.0, 1.0), lanes: (1.0, 1.0), editors };
+        let picture = sizes(vec![(77, (10, 10))]);
+        assert!(sizes(vec![]).still_fits(&picture, &shot));
+        shot.look.device_windows.push(common::model::ShotDeviceWindow { device_id: 77, x: 0.0, y: 0.0, scale: 1.0 });
+        assert!(!sizes(vec![]).still_fits(&picture, &shot));
     }
 
     /// プラグインのエディタの開閉は、カメラを外さず、OFF で戻る見方にも効く (残ると、次に別の窓で開いたときに両方へ

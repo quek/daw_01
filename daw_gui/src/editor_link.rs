@@ -57,6 +57,23 @@ impl Gpu {
     fn painter(&self) -> &WindowPainter {
         self.painter.get_or_init(|| WindowPainter::new(&self.device, &self.queue))
     }
+
+    /// device を失っているか。wgpu は直に答えないので、小さい buffer の map が断られるかで見る。
+    fn is_lost(&self) -> bool {
+        // 失ったことは、次に命令を渡したときに分かる。
+        self.queue.submit([]);
+        let probe = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("editor link probe"),
+            size: 4,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let refused = Arc::new(AtomicBool::new(false));
+        let for_callback = refused.clone();
+        probe.slice(..).map_async(wgpu::MapMode::Read, move |r| for_callback.store(r.is_err(), Ordering::Release));
+        // 生きていれば、答えはまだ来ない (この後 `probe` を落とすと中止のエラーが来るが、もう見ない)。
+        refused.load(Ordering::Acquire)
+    }
 }
 
 /// runner に頼むこと。
@@ -78,6 +95,8 @@ struct State {
     mapped: u64,
     /// 届いた絵の数。
     pictures: u64,
+    /// 最後に頼んだ [`ToShell::CatchUp`] と、最後に返ってきた番号。
+    catch_up: (u64, u64),
     requests: Vec<Request>,
     /// プラグインの側から最後にコピーされた文字列 (同じものを送り返すと、X の所有者を奪う)。
     copied: Option<String>,
@@ -222,6 +241,27 @@ fn gpu() -> Option<Arc<Gpu>> {
     shared()?.lock().gpu.clone()
 }
 
+/// プラグインの画面を、いまの音に追いつかせるよう頼む。返した番号を [`caught_up`] で見る。`None` = 繋がっていない。
+#[must_use]
+pub fn catch_up() -> Option<u64> {
+    let mut st = shared()?.lock();
+    let link = st.link.clone()?;
+    st.catch_up.0 += 1;
+    let seq = st.catch_up.0;
+    drop(st);
+    send(&link, &ToShell::CatchUp { seq });
+    Some(seq)
+}
+
+/// [`catch_up`] の頼みが済んだか (繋がりが切れたら、もう来ないので `true`)。何が届いているかは [`ToGui::CaughtUp`]。
+#[must_use]
+pub fn caught_up(seq: u64) -> bool {
+    shared().is_none_or(|s| {
+        let st = s.lock();
+        st.catch_up.1 >= seq
+    })
+}
+
 /// 絵を読み戻す (GPU が読み終えるまで待つので、UI のスレッドでは呼ばない)。
 pub fn read(picture: &WindowTexture) -> Result<WindowPixels, String> {
     gpu().ok_or("GPU がありません")?.painter().read(picture).map_err(|e| e.to_string())
@@ -270,13 +310,19 @@ pub fn offer_clipboard() {
         use daw_ui_core::ClipboardProvider as _;
         let text = daw_ui_core::ArboardClipboard::new().get_text();
         READING.store(false, Ordering::Release);
-        let (Some(mut text), Some(s)) = (text, shared()) else { return };
-        if s.lock().copied.as_ref() == Some(&text) {
-            return;
+        let Some(s) = shared() else { return };
+        // 文字列が無い (画像など) / 長すぎるときも、前に渡した文字列が貼られないように、空を渡す。
+        let mut text = text.unwrap_or_default();
+        {
+            let mut st = s.lock();
+            if st.copied.as_ref() == Some(&text) {
+                return;
+            }
+            // ここからは、X の所有者がプラグインではなくなる。
+            st.copied = None;
         }
         if text.len() > CLIPBOARD_MAX {
             tracing::warn!(len = text.len(), max = CLIPBOARD_MAX, "クリップボードの文字列が長すぎるので、プラグインへ渡さない");
-            // 前に渡した文字列が貼られないように。
             text.clear();
         }
         send_input(&ToShell::Clipboard(text));
@@ -360,10 +406,12 @@ fn serve(shared: &Shared, listener: &Listener) {
         st.windows.clear();
         st.undrawn.clear();
         st.copied = None;
+        // 返事はもう来ない (すぐ繋ぎ直されても、待たせない)。
+        st.catch_up.1 = st.catch_up.0;
         // 固定したまま居なくなったら、放す。
         st.requests.push(Request::Shell(Ask::Unlock { at: None }));
         drop(st);
-        shared.wake();
+        shared.wake_now();
     }
 }
 
@@ -510,6 +558,12 @@ impl<'a> Receiver<'a> {
                 self.buffers.remove(&id);
             }
             ToGui::Commit { xid, buffer } => self.on_commit(xid, buffer),
+            ToGui::CaughtUp { seq } => {
+                let mut st = self.shared.lock();
+                // 前の接続で頼んだ分が、遅れて届くことがある。
+                st.catch_up.1 = st.catch_up.1.max(seq);
+            }
+            ToGui::Resending => self.follow_gpu(),
             ToGui::Ask(ask) => {
                 let mut st = self.shared.lock();
                 if let Ask::Clipboard(text) = &ask {
@@ -557,7 +611,8 @@ impl<'a> Receiver<'a> {
         let Some(b) = self.buffers.get(&id) else {
             // 取り込めなかった buffer か、GPU を作り直す前のもの (送り直しが来る)。
             self.give_back(id);
-            if self.rejected.contains(&id) {
+            // GPU を失っている間の失敗は、絵のせいではない (作り直せば送り直しが来る)。
+            if self.rejected.contains(&id) && !gpu.is_lost() {
                 let mut st = self.shared.lock();
                 if let Some(device) = st.windows.get(&xid).map(|w| w.device) {
                     st.requests.push(Request::CannotShow(device));

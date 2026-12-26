@@ -123,6 +123,9 @@ impl AppData {
         self.cur.view.look.open_rack_panels.clear();
         self.cur.view.look.device_windows.clear();
         self.cur.view.look.fm4_selected_env.clear();
+        self.cur.view.look.inspector_scroll = 0.0;
+        self.cur.view.look.mixer_scroll_x = 0.0;
+        self.cur.view.look.mixer_launcher_scroll = 0;
         self.cur.view.look.inspector_folds = crate::state::inspector_view::InspectorFolds::default();
 
         // -- 子プロセスに関する帳簿 (すべて device_id keyed) ----------------
@@ -356,7 +359,7 @@ impl AppData {
     /// 何もしない。
     pub(crate) fn reconcile_song_refs_after(&mut self, structure_epoch: u64) {
         if self.cur.song_doc.structure_epoch() != structure_epoch {
-            self.reconcile_song_refs();
+            self.keep_camera_through(Self::reconcile_song_refs);
         }
         // 改名の対象のうちセクション / クリップ / 列は構造 epoch の外で消えるので、編集のたびに確かめる。
         self.drop_dead_rename();
@@ -610,15 +613,24 @@ impl AppData {
     /// SSoT はディスク上のファイルであって GPU テクスチャではない。 復元のためだけに
     /// 展開済みビットマップを RAM に常駐させる (4K 画像 1 枚 ~33MB × 枚数) 案は採らない
     /// — 復帰直後の一瞬の空白より、 常時のメモリ増のほうが害が大きい。
-    pub(crate) fn rebuild_gpu_derived_caches(&mut self) {
+    ///
+    /// `reload` = `false` なら読み直さない (読むとまた VRAM が足りなくなるとき)。次にタブを見せたときに試す。
+    pub(crate) fn rebuild_gpu_derived_caches(&mut self, reload: bool) {
         // 旧世代の handle を破棄予約へ。 device ごと作り直された経路では新 store に
         // その id が無いので destroy は no-op (id 空間は単調なので新テクスチャを
         // 巻き添えにしない)。 **片方の renderer だけ生きていた** 場合はここで実際に
         // 解放され、 orphan が残らない。
-        self.discard_gpu_derived_caches();
+        let active = self.cur.key;
+        self.for_each_tab(|app| {
+            app.discard_gpu_derived_caches();
+            // 背景のタブは、見せるときに読み直す (いま読むと、見ていないタブの分まで VRAM を使う)。
+            app.cur.media.reload_on_show = !reload || app.cur.key != active;
+        });
         // 「未 staging のものだけ」 を対象にする冪等な work-list 構築なので、
         // GPU へ上げ済みだった (= staging が drain 済みの) ものだけが再 decode される。
-        self.begin_asset_decode("GPU を再初期化しています");
+        if reload {
+            self.begin_asset_decode("GPU を再初期化しています");
+        }
     }
 
     /// main renderer 上の派生テクスチャ (動画サムネイル / 画像) の参照を捨て、

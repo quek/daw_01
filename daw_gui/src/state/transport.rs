@@ -198,6 +198,8 @@ pub struct TransportState {
     pub pending_video_export: Option<PendingVideoExport>,
     /// 画面ごとの書き出しの要求 (runner が拾うまで)。
     pub screen_export_request: Option<ScreenExportRequest>,
+    /// 画面の書き出しに映すエディタ。撮り終えた後も、書き出しが終わるまで閉じない。
+    pub export_editors: std::collections::BTreeSet<u64>,
     /// 書き出しの完了の知らせに足す文。
     pub export_note: Option<String>,
     /// 自動レンダリングした音声 temp WAV。video export 完了後に削除する。
@@ -236,6 +238,7 @@ impl TransportState {
             export_cancel: None,
             pending_video_export: None,
             screen_export_request: None,
+            export_editors: Default::default(),
             export_note: None,
             export_temp_wav: None,
             pending_export: None,

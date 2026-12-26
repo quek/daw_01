@@ -1510,6 +1510,7 @@ impl AppData {
             AppEvent::ExportFinished { result, .. } => {
                 self.cur.transport.export_stage = None;
                 self.cur.transport.export_cancel = None;
+                self.cur.transport.export_editors.clear();
                 // 自動レンダリングした音声 temp 一式 (WAV + sidecar) を削除。
                 self.remove_export_temp_wav();
                 let note = self.cur.transport.export_note.take().unwrap_or_default();

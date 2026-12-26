@@ -1,7 +1,10 @@
 //! wl-shell のスレッド: 1 本の calloop で、入れ子の Display (server)・接続 B (client)・XWM・plugin-main からの
 //! 指示を回す。互いを同期で待たない (§3.2)。
 
+use std::cell::RefCell;
+use std::os::fd::AsFd as _;
 use std::panic::AssertUnwindSafe;
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -44,6 +47,7 @@ impl Link {
 /// wl-shell の状態。server 側 (入れ子) と client 側 (親) の両方の handler をこの 1 つの型に実装する。
 pub(crate) struct Shell {
     pub dh: DisplayHandle,
+    display: Rc<RefCell<Display<Shell>>>,
     pub compositor: CompositorState,
     pub xwl_shell: XWaylandShellState,
     pub seat_state: SeatState<Shell>,
@@ -150,6 +154,7 @@ fn run(
     let (compositor, xwl_shell, seat_state, seat, output) = nested::create_globals(&dh);
     let mut shell = Shell {
         dh: dh.clone(),
+        display: Rc::new(RefCell::new(display)),
         compositor,
         xwl_shell,
         seat_state,
@@ -199,7 +204,7 @@ fn run(
     WaylandSource::new(conn, queue)
         .insert(handle.clone())
         .map_err(|e| e.to_string())?;
-    insert_display(&handle, display)?;
+    insert_display(&handle, &shell.display)?;
     insert_xwayland(&handle, &dh, xwayland)?;
     insert_commands(&handle, ping)?;
     crate::mirror::connect(&mut shell);
@@ -218,16 +223,13 @@ fn run(
 
 fn insert_display(
     handle: &LoopHandle<'static, Shell>,
-    display: Display<Shell>,
+    display: &Rc<RefCell<Display<Shell>>>,
 ) -> Result<(), String> {
-    let source = Generic::new(display, Interest::READ, Mode::Level);
+    let fd = display.borrow().as_fd().try_clone_to_owned().map_err(|e| e.to_string())?;
+    let source = Generic::new(fd, Interest::READ, Mode::Level);
     handle
-        .insert_source(source, |_, display, shell| {
-            // SAFETY: Display を drop しない (calloop の Generic が持ち続ける)。
-            let display = unsafe { display.get_mut() };
-            if let Err(e) = display.dispatch_clients(shell) {
-                shell.fail(format!("入れ子の Display の dispatch に失敗: {e}"));
-            }
+        .insert_source(source, |_, _, shell| {
+            shell.dispatch_nested();
             Ok(PostAction::Continue)
         })
         .map(|_| ())
@@ -270,6 +272,20 @@ fn insert_commands(
 }
 
 impl Shell {
+    /// 入れ子の Display に届いている要求を全部さばく。要求をさばく途中 (`commit` など) からは呼ばないこと。
+    pub(crate) fn dispatch_nested(&mut self) {
+        let display = self.display.clone();
+        let done = display.borrow_mut().dispatch_clients(self);
+        if let Err(e) = done {
+            self.fail(format!("入れ子の Display の dispatch に失敗: {e}"));
+        }
+    }
+
+    /// loop を寝かせず、もう 1 周させる (`insert_idle` の中から足した idle は、次の周まで走らない)。
+    pub(crate) fn run_again(&self) {
+        self.signal.wakeup();
+    }
+
     /// plugin-main の指示を溜まっている分だけ行う。X の map は別の接続で届くので、窓を出す前にも呼ぶ (map より先に
     /// 積まれた出し先の指示を、確実に先に見る。素の mpsc なのでどこからでも読める)。
     pub(crate) fn drain_commands(&mut self) {
@@ -281,6 +297,8 @@ impl Shell {
                 ShellCmd::ForgetRoute { xid } => {
                     self.routes.remove(&xid);
                 }
+                ShellCmd::PluginDrew { seq } => self.plugin_drew(seq),
+                ShellCmd::CaughtUp { seq } => self.caught_up(seq),
             }
         }
     }

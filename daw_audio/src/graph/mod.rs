@@ -41,5 +41,5 @@ pub use follower::{FollowerHist, FollowerSlot};
 pub use native::{DeviceScopeTap, NativeIo, ScopeSink};
 pub use profile::GraphProfile;
 pub use program::{ChainOp, ChainProgram, ProgramCtx, run_chain_program};
-pub use program_build::{build_program, program_latency};
-pub use schedule::{BufRef, DelayKey, NodeOp, Schedule};
+pub use program_build::build_program;
+pub use schedule::{BufRef, DelayKey, NodeOp, Schedule, TapLatency};

@@ -356,10 +356,14 @@ pub struct ScreenSizes {
 }
 
 impl ScreenSizes {
-    /// この寸法で当てたショットが、`now` でも合っているか (エディタが閉じただけなら、残りの位置は変わらない)。
+    /// この寸法で当てた `shot` が、`now` でも合っているか。エディタが閉じただけなら、残りの位置は変わらない。ショットに
+    /// 無いエディタは手で開いたもので、絵が届いたからと当て直すと消えてしまう。
     #[must_use]
-    pub fn still_fits(&self, now: &Self) -> bool {
-        self.screen == now.screen && self.lanes == now.lanes && now.editors.iter().all(|e| self.editors.contains(e))
+    pub fn still_fits(&self, now: &Self, shot: &Shot) -> bool {
+        let placed = |id: u64| shot.look.device_windows.iter().any(|w| w.device_id == id);
+        self.screen == now.screen
+            && self.lanes == now.lanes
+            && now.editors.iter().all(|e| !placed(e.0) || self.editors.contains(e))
     }
 }
 

@@ -232,11 +232,22 @@ impl PluginHost {
     pub(crate) fn resize_slot_gui(&mut self, device: DeviceAddr, width: u32, height: u32) {
         let Some(rec) = self.instances.get(&device) else { return };
         let Some(editor) = rec.editor.as_ref() else { return };
-        match rec.plugin.gui_sizer().filter(|s| plugin_instance::should_offer_resize_frame(&s.can_resize())) {
-            Some(sizer) => {
-                let (w, h) = sizer.constrain_client_size(width.max(1), height.max(1));
-                editor.set_client_size(w, h);
+        let asked = (width.max(1), height.max(1));
+        let size = rec.plugin.gui_sizer().and_then(|sizer| {
+            let probe = sizer.can_resize();
+            if !plugin_instance::should_offer_resize_frame(&probe) {
+                return None;
             }
+            let size = sizer.constrain_client_size(asked.0, asked.1);
+            // 変えられないと答え、実際に今の大きさへ直してくるプラグイン (VST3)。
+            let kept = || {
+                let now = editor.geometry();
+                size != asked && size == (now.width, now.height)
+            };
+            (probe.verdict || !kept()).then_some(size)
+        });
+        match size {
+            Some((w, h)) => editor.set_client_size(w, h),
             None => self.emit(PluginEvent::SlotGuiResizeRefused { device }),
         }
     }

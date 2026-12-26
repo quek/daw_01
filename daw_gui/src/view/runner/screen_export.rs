@@ -35,6 +35,7 @@ use crate::state::midi_capture::MidiCaptureState;
 use crate::state::sampler::SamplerState;
 use crate::video_compositor::VideoCompositor;
 use crate::render_video::EncoderWorker;
+use crate::handler::device_window::DeviceWindow;
 use crate::handler::camera::MAX_SETTLE_FRAMES;
 use crate::state::camera::WholeScreen;
 use crate::state::transport::ScreenExportRequest;
@@ -80,6 +81,8 @@ pub(super) struct ScreenExport {
     editors: ReelPlayer,
     /// ショットを当てたときの、その絵の大きさ (位置が大きさに依る)。
     editor_sizes: BTreeMap<DeviceAddr, (u32, u32)>,
+    /// いま画面に当てている浮かぶ画面。撮り終えた後でエディタが閉じても、撮った絵を映し続ける。
+    windows: Vec<DeviceWindow>,
     encoder: Option<EncoderWorker>,
     song: Song,
     project_dir: Option<PathBuf>,
@@ -150,6 +153,7 @@ impl ScreenExport {
             layers,
             editors: ReelPlayer::new(req.reel),
             editor_sizes: BTreeMap::new(),
+            windows: app.cur.view.look.device_windows.clone(),
             encoder: Some(encoder),
             song,
             project_dir,
@@ -195,8 +199,10 @@ impl ScreenExport {
         app.ui_ephemeral.editor_panels = self.editors.at(self.next_frame, renderer)?;
         let id = self.song.camera.shot_at(beat).map(|s| s.id);
         let sizes = app.ui_ephemeral.editor_panels.iter().map(|(d, p)| (*d, p.picture.size)).collect();
+        app.cur.view.look.device_windows.clone_from(&self.windows);
         if self.shot != Some(id) || self.editor_sizes != sizes {
             self.settle(app, renderer, beat);
+            self.windows.clone_from(&app.cur.view.look.device_windows);
             (self.shot, self.editor_sizes) = (Some(id), sizes);
         }
         self.place(app, beat);
@@ -284,8 +290,6 @@ impl ScreenExport {
         let frames = self.total_frames;
         let editors = self.editors;
         std::thread::spawn(move || {
-            // 撮った絵の一時フォルダを消すのは、枚数しだいで長くかかる。
-            drop(editors);
             let result = match result {
                 Ok(()) => encoder.finish(wav.as_deref()).map(|()| output),
                 Err(e) => {
@@ -295,6 +299,8 @@ impl ScreenExport {
             };
             tracing::info!(frames, ok = result.is_ok(), "screen export: finished");
             proxy.send(AppEvent::ExportFinished { project, result });
+            // 撮った絵の一時フォルダを消すのは、枚数しだいで長くかかる。
+            drop(editors);
         });
     }
 

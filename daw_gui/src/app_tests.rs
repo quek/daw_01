@@ -1291,7 +1291,7 @@ mod gpu_derived_cache_tests {
         app.cur.peph.video_texture_cache.insert(1, handle(11));
         app.cur.peph.image_texture_cache.insert(2, handle(12));
 
-        app.rebuild_gpu_derived_caches();
+        app.rebuild_gpu_derived_caches(true);
 
         assert!(app.cur.peph.video_texture_cache.is_empty());
         assert!(app.cur.peph.image_texture_cache.is_empty());

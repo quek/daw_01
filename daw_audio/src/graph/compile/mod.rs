@@ -40,7 +40,7 @@ use common::protocol::RenderScope;
 use super::program::Pass1Role;
 use super::program_build::{BuiltProgram, ChainLatency, build_program, plugin_in_scope, scoped_devices};
 use super::render_graph::RenderGraph;
-use super::schedule::{BufRef, MASTER_OWNER, NodeOp, Schedule};
+use super::schedule::{BufRef, MASTER_OWNER, NodeOp, Schedule, TapLatency};
 use deps::Topology;
 use pdc::master_output_latency;
 use sidechain::{TapCtx, bake_snapshot_needs, collect_chain_taps, compute_sc_delays};
@@ -192,11 +192,17 @@ pub fn compile_schedule(
         master_output_latency(chain, device_latencies, mix_latency, sample_rate, master_limiter_latency, scope)
     };
     if n == 0 {
+        let master_latency_samples = master_latency(0);
         let nodes = vec![NodeOp::Mix { srcs: Vec::new(), dst: BufRef::Master }];
         return Ok(Schedule {
             graph: RenderGraph::build(song, &nodes, &enabled),
             nodes,
-            master_latency_samples: master_latency(0),
+            master_latency_samples,
+            tap_latency: TapLatency {
+                tracks: Vec::new(),
+                devices: master_built.native_positions(0, 0).collect(),
+                master: master_latency_samples,
+            },
             master_limiter_latency,
             master_stage: scope.master(),
             master_program: master_built.program,
@@ -250,7 +256,19 @@ pub fn compile_schedule(
     // docs/plan_modulation.md §3/§5: per-`ModSource` envelope follower (末尾に emit)。
     let (follower_slots, follower_keys) =
         emit::emit_followers(song, sample_rate, &topo.id_to_idx, &chain_map, &mut compensated.nodes);
-    emit::emit_scope_taps(song, &topo.id_to_idx, &chain_map, &mut compensated.nodes);
+
+    // 測る場所ごとの遅れ。pass 1 の device の入口は main に掛けた input delay、pass 2 は合流した音。
+    let mix_latency = compensated.master_mix_latency;
+    let mut devices: HashMap<u64, u32> = master_built.native_positions(mix_latency, mix_latency).collect();
+    for ((b, &input_delay), &path) in built.iter().zip(&input_delay_per_track).zip(&path_latency) {
+        devices.extend(b.native_positions(input_delay, path.saturating_sub(b.latency)));
+    }
+    emit::emit_scope_taps(song, &topo.id_to_idx, &mut compensated, &mut devices);
+    // r.md #39: click / export が基準にするのは master **出力** の遅延量。
+    // master fx chain は Mix の後段で直列 process される (`process_master_fx_chain`)
+    // ので、その報告 latency も足さないと master に遅延プラグインを挿したときだけ
+    // click が先行し、書き出し WAV もその分ずれる。
+    let master_latency_samples = master_latency(mix_latency);
 
     let mut schedule = Schedule {
         graph: RenderGraph::build(song, &compensated.nodes, &topo.enabled),
@@ -266,12 +284,8 @@ pub fn compile_schedule(
         master_program: master_built.program,
         master_midi_a: Vec::with_capacity(crate::mixer::MAX_EVENTS),
         master_midi_b: Vec::with_capacity(crate::mixer::MAX_EVENTS),
-        // r.md #39: click / export が基準にするのは master **出力** の遅延量。
-        // master fx chain は Mix の後段で直列 process される (`process_master_fx_chain`)
-        // ので、その報告 latency も足さないと master に遅延プラグインを挿したときだけ
-        // click が先行し、書き出し WAV もその分ずれる。
-        master_latency_samples: master_latency(compensated.master_mix_latency),
-        path_latency,
+        master_latency_samples,
+        tap_latency: TapLatency { tracks: path_latency, devices, master: master_latency_samples },
         master_limiter_latency,
         master_stage: scope.master(),
         state_keys: Default::default(),

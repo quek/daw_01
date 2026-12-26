@@ -873,6 +873,21 @@ pub fn next_deadline() -> Option<Instant> {
     x.editors.borrow().iter().filter_map(|e| e.geometry_changed_at.get()).map(|at| at + GEOMETRY_SETTLE).min()
 }
 
+/// X server に 2 往復する。Xwayland は、届いた要求と Wayland の event を処理した後、次に待ちに入る所で絵を出す。1 往復目の
+/// 返事はその前に来うるが、2 往復目の返事は、必ずその後になる。
+///
+/// 待てるのはホスト自身の接続の分だけ。プラグインは自分の接続で描き、接続をまたぐ順は保証されないので、先に送られた描画も
+/// 普通は済んでいる、としか言えない (プラグインの側の送信 buffer に残った分は流れない)。
+pub fn settle() {
+    let Some(x) = x11_if_connected().filter(|x| !x.broken.get()) else { return };
+    for _ in 0..2 {
+        if let Err(e) = x.conn.sync() {
+            tracing::debug!(%e, "X11 sync");
+            return;
+        }
+    }
+}
+
 /// 届いている X11 の event を全部配る (読めるようになった fd / プラグインの GUI 呼び出しの合間)。
 /// 戻り値 = 何か配ったか。
 pub fn dispatch_events() -> bool {

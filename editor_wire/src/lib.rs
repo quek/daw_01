@@ -62,8 +62,16 @@ pub enum ToGui {
     /// `xid` の絵が `buffer` になった。写し終えたら [`ToShell::Return`] で返す。
     Commit { xid: u32, buffer: u64 },
     BufferGone { id: u64 },
+    /// [`ToShell::CatchUp`] の返事。頼まれた時点の値をプラグインの画面へ渡し、plugin-main がその場で描いて X server が
+    /// 受け終えた絵は、これより先に送ってある。
+    ///
+    /// 保証しないもの: プラグインが自分のタイマー (期限がまだ) や自分のスレッドで後から描く分、プラグインの X の接続に
+    /// 溜まったままの要求 (X server が接続をまたいで処理する順は決まっていない)。これらは続く [`ToGui::Commit`] で届く。
+    CaughtUp { seq: u64 },
     /// 絵のほかに、本体の窓に頼むこと。
     Ask(Ask),
+    /// [`ToShell::Resend`] を受けた (送り直す絵が無くても届く)。
+    Resending,
 }
 
 /// 本体の中のエディタが、本体の窓に頼むこと。
@@ -96,6 +104,8 @@ pub enum ToShell {
     Return { buffer: u64 },
     /// `xid` の新しい絵を画面に出した (プラグインの次の描画を促す)。
     Drawn { xid: u32 },
+    /// プラグインの画面を、いまの音に追いつかせる (書き出しの 1 コマごと)。終わったら [`ToGui::CaughtUp`]。
+    CatchUp { seq: u64 },
     /// 最新の絵を全部送り直す (GPU を作り直した)。
     Resend,
     /// pointer が `xid` の左上からこの位置に来た。`None` はどのエディタの上でもない。
@@ -123,10 +133,10 @@ fn cvt(r: libc::ssize_t) -> io::Result<usize> {
     usize::try_from(r).map_err(|_| io::Error::last_os_error())
 }
 
-fn socket() -> io::Result<OwnedFd> {
-    // SAFETY: 引数は定数。戻り値の fd は検査してから所有する。
+fn socket(flags: libc::c_int) -> io::Result<OwnedFd> {
+    // SAFETY: 引数は整数だけ。戻り値の fd は検査してから所有する。
     unsafe {
-        let s = libc::socket(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0);
+        let s = libc::socket(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC | flags, 0);
         if s < 0 { Err(io::Error::last_os_error()) } else { Ok(OwnedFd::from_raw_fd(s)) }
     }
 }
@@ -160,7 +170,7 @@ pub fn listen(path: PathBuf) -> io::Result<Listener> {
     // 同じ pid の前のプロセスの残り。
     let _ = std::fs::remove_file(&path);
     let addr = address(&path)?;
-    let fd = socket()?;
+    let fd = socket(0)?;
     // SAFETY: addr は初期化済みで、長さはその型の大きさ。
     let ok = unsafe {
         libc::bind(fd.as_raw_fd(), (&raw const addr).cast(), size_of_val(&addr) as libc::socklen_t) == 0
@@ -207,19 +217,20 @@ pub struct Link {
 }
 
 impl Link {
-    /// plugin_host の側から繋ぐ。
+    /// plugin_host の側から繋ぐ。待たない (受け口が詰まっていても、入れ子の compositor を止めない)。
     ///
     /// # Errors
-    /// 受け口が無い。
+    /// 受け口が無い / 前の接続が受けられないまま溜まっている (`WouldBlock`)。
     pub fn connect(path: &Path) -> io::Result<Self> {
         let addr = address(path)?;
-        let fd = socket()?;
-        // SAFETY: [`listen`] と同じ。
-        if unsafe { libc::connect(fd.as_raw_fd(), (&raw const addr).cast(), size_of_val(&addr) as libc::socklen_t) } == 0 {
-            Ok(Self { fd })
-        } else {
-            Err(io::Error::last_os_error())
-        }
+        let fd = socket(libc::SOCK_NONBLOCK)?;
+        // SAFETY: [`listen`] と同じ。待たないのは繋ぐ間だけで、`recv` の `wait` のために戻す (fd は作ったばかりで、他に
+        // 状態の旗は無い)。
+        let ok = unsafe {
+            libc::connect(fd.as_raw_fd(), (&raw const addr).cast(), size_of_val(&addr) as libc::socklen_t) == 0
+                && libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, 0) == 0
+        };
+        if ok { Ok(Self { fd }) } else { Err(io::Error::last_os_error()) }
     }
 
     /// 同じ口を指すもう 1 つ (送る側と受ける側を別のスレッドに置く)。
@@ -347,6 +358,16 @@ mod tests {
         let end = std::iter::repeat_with(|| shell.recv::<ToShell>(&mut buf, true)).find_map(Result::err);
         assert_eq!(end.unwrap().kind(), io::ErrorKind::UnexpectedEof);
         assert_eq!(gui.recv::<ToGui>(&mut buf, true).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    /// 受け口が誰も受けないまま埋まっても、繋ぐ側は止まらない。
+    #[test]
+    fn a_full_listener_does_not_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = listen(dir.path().join("l.sock")).unwrap();
+        let mut waiting = Vec::new();
+        let full = (0..16).find_map(|_| Link::connect(listener.path()).map(|l| waiting.push(l)).err());
+        assert_eq!(full.unwrap().kind(), io::ErrorKind::WouldBlock);
     }
 
     #[test]

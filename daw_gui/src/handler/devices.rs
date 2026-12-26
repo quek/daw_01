@@ -475,6 +475,9 @@ impl AppData {
     /// id keyed では詰める操作が無いので放置 = 永久に残る)。 落とす経路は
     /// unload 通知 / device 削除 / reconcile の RemoveDevice の 3 つ。
     pub(crate) fn forget_device_caches(&mut self, device_id: u64) {
+        // 降ろした後に Undo で戻れば、ショットのためにまた開く。
+        self.cur.camera.editors.tried.remove(&device_id);
+        self.cur.camera.editors.opened.remove(&device_id);
         self.cur.pipc.loaded_devices.remove(&device_id);
         self.cur.pipc.plugin_params.remove(&device_id);
         self.cur.pipc.plugin_key_names.remove(&device_id);

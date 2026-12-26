@@ -42,7 +42,7 @@ use crate::audio_clip_renderer::AudioClipRenderer;
 use crate::audio_worker::PoolRun;
 use crate::engine::{EngineShared, PluginRefs, ProjectShared, WorkerRig};
 use crate::export_live::{LiveBlock, LiveRecorder};
-use crate::export_taps::{ExportTaps, TapLatency};
+use crate::export_taps::ExportTaps;
 use crate::graph::{Schedule, compile_schedule, render_master_buffer};
 use crate::mixer::TrackScratch;
 
@@ -943,7 +943,7 @@ fn render_loop(
         })
         .transpose()?;
     let vis = video.and_then(|_| crate::export_vis::VisRecorder::for_song(song, sample_rate));
-    let latency = TapLatency::of(song, &schedule, &device_latencies, sample_rate);
+    let latency = schedule.tap_latency.clone();
     // ここから先、描画の器が指しうる物は全部この持ち主の中 (`Walk` / `WalkOwner` の doc)。
     let mut walk = WalkOwner::new(Walk {
         song: Arc::clone(song),
@@ -1523,7 +1523,7 @@ pub(crate) mod tests {
     #[test]
     fn the_recorded_meters_match_the_written_wav() {
         use common::live_sidecar::{LiveReader, LiveValue, sidecar_path};
-        use common::model::{Device, NativeDevice, NativeKind, PluginInstance};
+        use common::model::{Device, NativeDevice, NativeKind};
         const LATENCY: u32 = 1500;
         const BLOCK: usize = common::process_data::MAX_FRAMES;
         let dir = bounce_temp_dir("live_record");
@@ -1535,38 +1535,15 @@ pub(crate) mod tests {
         let ids: Vec<u64> = (0..4).map(|_| song.alloc_device_id()).collect();
         let eq = |id| Device::Native(NativeDevice::new_added(NativeKind::Eq, id, 2));
         song.tracks[0].devices = vec![eq(ids[0])];
-        let latent = PluginInstance {
-            id: ids[3],
-            ..PluginInstance::with_ports(
-                "test.latent".into(),
-                common::plugin_format::PluginFormat::Clap,
-                common::port_config::PortConfig { has_audio_input: true, has_audio_output: true, ..Default::default() },
-            )
-        };
-        late.devices = vec![eq(ids[1]), Device::Plugin(latent), eq(ids[2])];
+        late.devices = vec![eq(ids[1]), Device::Plugin(unloaded_plugin(ids[3])), eq(ids[2])];
         let tracks = [song.tracks[0].id, late.id];
         song.tracks.push(late);
-        let project = ProjectShared::new(common::protocol::ProjectKey(1), 0);
-        project.device_latencies.store(Arc::new([(ids[3], LATENCY)].into()));
         let path = dir.join("out.wav");
-        run_export(
-            path.clone(),
-            Arc::new(EngineShared::new()),
-            Arc::new(project),
-            song,
-            BOUNCE_SR,
-            BLOCK,
-            RenderSpan::RangeCold { start_beat: 1.0, end_beat: 3.0 },
-            RenderScope::Mix,
-            WavExportKind::Video { paced: false, screen: Some(ids[..3].to_vec()) },
-            |_, _, _| {},
-        )
-        .expect("export");
+        let wav = export_video(song, [(ids[3], LATENCY)].into(), &path, ids[..3].to_vec());
 
         // plugin は走らないので音は遅れず、補償だけが掛かる: WAV では各トラックが「自分の遅れ」ぶん早く出る。
         // その音を、記録と同じ位置に置いた区間の最大と比べる。
-        let wav: Vec<f32> =
-            hound::WavReader::open(&path).unwrap().samples::<f32>().step_by(2).map(Result::unwrap).collect();
+        let wav: Vec<f32> = wav.into_iter().step_by(2).collect();
         let mut got: Vec<(i64, LiveValue)> = Vec::new();
         LiveReader::open(&sidecar_path(&path)).unwrap().advance(i64::MAX, |at, v| got.push((at, v))).unwrap();
         assert!(got.is_sorted_by_key(|(at, _)| *at));
@@ -1604,6 +1581,119 @@ pub(crate) mod tests {
         let song_at: Vec<i64> =
             got.iter().filter(|(_, v)| matches!(v, LiveValue::Song { .. })).map(|(at, _)| *at).collect();
         assert_eq!(song_at[..3], [0, block, 2 * block]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// テスト用の、読み込まれない plugin (音は素通し)。報告 latency の会計だけに効く。
+    fn unloaded_plugin(id: u64) -> common::model::PluginInstance {
+        use common::port_config::PortConfig;
+        let ports = PortConfig { has_audio_input: true, has_audio_output: true, ..PortConfig::default() };
+        common::model::PluginInstance {
+            id,
+            ..common::model::PluginInstance::with_ports("test.latent".into(), common::plugin_format::PluginFormat::Clap, ports)
+        }
+    }
+
+    /// 動画の前段と同じ形で 1..3 拍を書き出し、WAV の音 (L, R の交互) を返す (記録は `path` の隣)。
+    fn export_video(song: Song, latencies: crate::graph::DeviceLatencies, path: &std::path::Path, eqs: Vec<u64>) -> Vec<f32> {
+        let project = ProjectShared::new(common::protocol::ProjectKey(1), 0);
+        project.device_latencies.store(Arc::new(latencies));
+        run_export(
+            path.to_path_buf(),
+            Arc::new(EngineShared::new()),
+            Arc::new(project),
+            song,
+            BOUNCE_SR,
+            common::process_data::MAX_FRAMES,
+            RenderSpan::RangeCold { start_beat: 1.0, end_beat: 3.0 },
+            RenderScope::Mix,
+            WavExportKind::Video { paced: false, screen: Some(eqs) },
+            |_, _, _| {},
+        )
+        .expect("export");
+        hound::WavReader::open(path).unwrap().into_samples::<f32>().map(Result::unwrap).collect()
+    }
+
+    /// 可視化の音は、合流先に揃えた後のトラック出力 / master の和を、WAV と同じ位置に置いたもの: 遅れの違うトラックが
+    /// group と master で合流しても、トラックごとの音の和と master の音がどちらも WAV になる。
+    #[test]
+    fn the_recorded_visualizer_sound_matches_the_written_wav() {
+        use common::model::{Device, PluginInstance, Track};
+        use common::vis_sidecar::VisSidecar;
+        let dir = bounce_temp_dir("vis_record");
+        let (mut song, _) = bounce_source_song(&dir, 0.5, 0.0, false);
+        let source = song.tracks.remove(0);
+        let vis = |id| {
+            let format = common::plugin_format::PluginFormat::Builtin;
+            PluginInstance { id, ..PluginInstance::new("builtin.video.vis_spectrum".into(), format) }
+        };
+        let ids: Vec<u64> = (0..6).map(|_| song.alloc_device_id()).collect();
+        let mut watch_master = vis(ids[3]);
+        watch_master.video_params.insert(common::video_fx::vis_param::MASTER, 1.0);
+        let group = Track { id: song.alloc_track_id(), ..Track::default() };
+        let mut add = |parent: Option<u32>, devices: Vec<Device>| {
+            let id = song.alloc_track_id();
+            song.tracks.push(Track { id, parent_group_id: parent, devices, ..source.clone() });
+        };
+        // group の中に遅れないトラックと 1500 遅れるトラック、外に 4000 遅れるトラック。
+        add(Some(group.id), vec![Device::Plugin(vis(ids[0])), Device::Plugin(watch_master)]);
+        add(Some(group.id), vec![Device::Plugin(vis(ids[1])), Device::Plugin(unloaded_plugin(ids[4]))]);
+        add(None, vec![Device::Plugin(unloaded_plugin(ids[5])), Device::Plugin(vis(ids[2]))]);
+        song.tracks.push(group);
+        let path = dir.join("out.wav");
+        let wav = export_video(song, [(ids[4], 1500), (ids[5], 4000)].into(), &path, Vec::new());
+        let wav: Vec<f32> = wav.as_chunks::<2>().0.iter().map(|f| 0.5 * (f[0] + f[1])).collect();
+
+        let side = VisSidecar::read(&VisSidecar::sidecar_path(&path)).unwrap();
+        let sound = |id: u64| {
+            let (_, s) = side.taps.iter().find(|(tap, _)| *tap == id).expect("記録がある");
+            s.iter().map(|s| f32::from(*s) / f32::from(i16::MAX)).collect::<Vec<_>>()
+        };
+        let range = usize::try_from(side.range_len).unwrap();
+        let same = |a: f32, b: f32| (a - b).abs() < 2e-3;
+        let master = sound(ids[3]);
+        assert!(wav[..range].iter().any(|s| s.abs() > 0.1), "鳴っている");
+        assert!((0..range).all(|i| same(master[i], wav[i])), "master の音");
+        let tracks = [sound(ids[0]), sound(ids[1]), sound(ids[2])];
+        assert!((0..range).all(|i| same(tracks.iter().map(|t| t[i]).sum(), wav[i])), "トラックごとの音の和");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// パラアウトの楽器兼 group では、子と合流する前の device は子の遅れを待たずに走り、後の device は合流した音を受ける。
+    /// 子が無音なら、どちらの記録も WAV の音と同じ位置に並ぶ。
+    #[test]
+    fn the_recorded_meters_of_an_instrument_group_match_the_written_wav() {
+        use common::live_sidecar::{LiveReader, LiveValue, sidecar_path};
+        use common::model::{AuxOutputRoute, Device, NativeDevice, NativeKind, Track};
+        let dir = bounce_temp_dir("live_record_paraout");
+        let (mut song, _) = bounce_source_song(&dir, 1.0, 0.0, false);
+        let ids: Vec<u64> = (0..4).map(|_| song.alloc_device_id()).collect();
+        let eq = |id| Device::Native(NativeDevice::new_added(NativeKind::Eq, id, 2));
+        let child = song.alloc_track_id();
+        let mut instrument = unloaded_plugin(ids[1]);
+        instrument.aux_outputs = vec![None, Some(AuxOutputRoute::to_track(child))];
+        song.tracks[0].devices = vec![eq(ids[0]), Device::Plugin(instrument), eq(ids[2])];
+        let parent_group_id = Some(song.tracks[0].id);
+        let devices = vec![Device::Plugin(unloaded_plugin(ids[3]))];
+        song.tracks.push(Track { id: child, parent_group_id, devices, ..Track::default() });
+        let path = dir.join("out.wav");
+        let wav = export_video(song, [(ids[3], 1500)].into(), &path, vec![ids[0], ids[2]]);
+
+        let mut sound = [Vec::new(), Vec::new()];
+        LiveReader::open(&sidecar_path(&path))
+            .unwrap()
+            .advance(i64::MAX, |at, v| {
+                let LiveValue::Scope(s) = v else { return };
+                let heard = &mut sound[usize::from(s.device_id == ids[2])];
+                heard.extend(s.frames());
+                assert_eq!(at, heard.len() as i64, "音は途切れずに続く");
+            })
+            .unwrap();
+        assert!(wav.iter().any(|s| s.abs() > 0.1), "鳴っている");
+        for (heard, place) in sound.iter().zip(["合流の前", "合流の後"]) {
+            assert!(heard.len() > wav.len() / 4, "{place}");
+            assert!(heard.iter().zip(wav.as_chunks::<2>().0).all(|(a, b)| (a[0] - b[0]).abs() < 2e-3), "{place}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

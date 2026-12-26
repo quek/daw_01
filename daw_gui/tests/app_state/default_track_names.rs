@@ -228,7 +228,7 @@ fn プラグイン窓のタイトルは開いた後の番号の変化と改名�
     assert_eq!(opened, ["Plugin — 1 / Test Synth [Untitled]"]);
 
     let mut resent_titles = |app: &mut AppData| -> Vec<String> {
-        app.sync_all_plugin_editor_titles();
+        app.sync_all_plugin_editors();
         support::drain(&mut plugin_rx)
             .into_iter()
             .filter_map(|c| match c {

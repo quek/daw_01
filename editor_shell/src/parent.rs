@@ -67,6 +67,8 @@ pub(crate) struct Parent {
     pub button_serial: Option<u32>,
     /// 親の pointer が乗っている、自分の窓。
     pub pointer_on: Option<smithay::xwayland::X11Surface>,
+    /// 親の keyboard の focus がある、自分の窓。
+    pub keyboard_on: Option<smithay::xwayland::X11Surface>,
     cursor: Option<RelayedCursor>,
     /// 親の keyboard の直近の serial (clipboard の `set_selection` に要る。focus が無い間は古いまま)。
     pub kb_serial: Option<u32>,
@@ -124,6 +126,7 @@ impl Parent {
             enter_serial: None,
             button_serial: None,
             pointer_on: None,
+            keyboard_on: None,
             cursor: None,
             importer,
             kb_serial: None,

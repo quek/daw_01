@@ -119,6 +119,8 @@ pub struct Vst3AudioHalf {
     process_context: ProcessContext,
     /// [`AudioProcessorHalf::set_ara_idle`]。
     ara_idle: bool,
+    /// controller が processor と同じオブジェクト (値を渡すと、DSP の値も書き換えうる)。
+    controller_is_processor: bool,
 }
 
 // SAFETY: the raw processor pointer is only used inside the AudioHalf
@@ -176,7 +178,7 @@ impl AudioProcessorHalf for Vst3AudioHalf {
             // `stop_processing()` on the main half.
             self.param_pool_overflowed.store(true, Ordering::Relaxed);
         }
-        if !transport.is_playing {
+        if self.controller_is_processor || !transport.is_playing {
             self.params.hold_back_modulated(param_events);
         }
 
@@ -681,6 +683,7 @@ impl Vst3Plugin {
             offline: Arc::clone(&offline),
             process_context: unsafe { std::mem::zeroed() },
             ara_idle: false,
+            controller_is_processor: !controller_separate,
         }));
 
         Ok(Self {
@@ -1463,10 +1466,10 @@ impl LoadedPlugin for Vst3Plugin {
     }
 
     fn idle(&mut self) {
-        self.component_handler.as_host(|| {
-            // つまんでいる間は手の値が勝つ。
-            let held = |id| self.gui_param_edits.gestures.is_held(id);
-            self.controller_feed.drain(held, |id, value| {
+        // つまんでいる間は手の値が勝つ。
+        let held = |id| self.gui_param_edits.gestures.is_held(id);
+        self.controller_feed.drain(held, |id, value| {
+            self.component_handler.as_host(id, || {
                 unsafe { self.controller.setParamNormalized(id, value) };
             });
         });

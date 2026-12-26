@@ -264,6 +264,15 @@ impl Shell {
         kb.set_focus(self, target, SERIAL_COUNTER.next_serial());
     }
 
+    /// 自分の窓にキーが届いた。窓が focus を受けた後に、本体の中のエディタの分が遅れて届いていたら、取り戻す。
+    fn keyboard_is_on_window(&mut self) {
+        if self.key_source != InputSource::Window
+            && let Some(target) = self.p.keyboard_on.clone()
+        {
+            self.key_enter(InputSource::Window, Some(target), &[]);
+        }
+    }
+
     /// `source` が keyboard focus を失った。
     pub(crate) fn key_leave(&mut self, source: InputSource) {
         if self.key_source == source {
@@ -359,11 +368,18 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for KbData {
                 tracing::trace!(?keys, "parent keyboard enter");
                 s.p.kb_serial = Some(serial);
                 let target = s.target_of(&surface);
+                s.p.keyboard_on.clone_from(&target);
                 let held: Vec<u32> = keys.as_chunks::<4>().0.iter().map(|k| u32::from_ne_bytes(*k)).collect();
                 s.key_enter(InputSource::Window, target, &held);
                 s.flush_pending_selection();
             }
-            E::Leave { .. } => s.key_leave(InputSource::Window),
+            E::Leave { .. } => {
+                s.p.keyboard_on = None;
+                if s.key_source == InputSource::Window {
+                    s.key_leave(InputSource::Window);
+                    s.return_keys_to_panel();
+                }
+            }
             E::Key {
                 serial,
                 time,
@@ -376,6 +392,7 @@ impl Dispatch2<wl_keyboard::WlKeyboard, Shell> for KbData {
                     WEnum::Value(wl_keyboard::KeyState::Pressed) => KeyState::Pressed,
                     _ => KeyState::Released,
                 };
+                s.keyboard_is_on_window();
                 s.key(key, state, time);
             }
             E::Modifiers { mods_locked, group, .. } => s.key_locks(mods_locked, group),

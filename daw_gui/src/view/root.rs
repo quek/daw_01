@@ -211,6 +211,11 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
         loudness_report::draw(app, ui, Rect { x: 0.0, y: 0.0, w: sw, h: sh });
     }
 
+    // 書き出す絵に、modal や知らせは映さない (画面の段で終了しようとしたときの確認は、窓の側が出す)。
+    if app.ui_ephemeral.capturing_screen {
+        return;
+    }
+
     // Modal: plugin picker。draw 関数内で modal の open/close を app.ui_ephemeral.is_plugin_picker_open
     // と同期させる (常時呼び、内部で is_modal_open / open_modal を管理)。
     plugin_picker::draw(app, ui, screen);
@@ -246,9 +251,7 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     crate::view::chord_extract_modal::draw(app, ui, screen);
 
     // Overlay: WAV / Video export 中の進捗 + Cancel。app.cur.transport.export_stage を監視。
-    if !app.ui_ephemeral.capturing_screen {
-        export_overlay::draw(app, ui, screen);
-    }
+    export_overlay::draw(app, ui, screen);
 
     // Overlay: F1 ショートカット / マウス操作一覧。app.ui_prefs.is_help_open と
     // 同期。最前面に出すため他の modal / overlay より後に描く。

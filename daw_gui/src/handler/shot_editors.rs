@@ -18,7 +18,8 @@ impl AppData {
 
     /// いま開いておくエディタ。
     fn wanted_shot_editors(&self) -> BTreeSet<u64> {
-        let mut out = self.editor_capture().map(|c| c.devices.clone()).unwrap_or_default();
+        let mut out = self.cur.transport.export_editors.clone();
+        out.extend(self.editor_capture().iter().flat_map(|c| &c.devices));
         if self.cur.camera.mode != CameraMode::Off {
             let shots = &self.cur.song_doc.song().camera.shots;
             out.extend(shots.iter().flat_map(|s| &s.look.device_windows).map(|w| w.device_id));

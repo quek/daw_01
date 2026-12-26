@@ -8,7 +8,7 @@ use common::audio_bridge::{LauncherRowSnapshot, VoiceSnapshot};
 use common::live_sidecar::{LiveValue, LiveWriter, ScopeBlock};
 use common::mod_plane::ModPlane;
 
-use crate::export_taps::TapLatency;
+use crate::graph::TapLatency;
 
 /// 描き終えた 1 ブロックの表示値。
 pub(crate) struct LiveBlock {

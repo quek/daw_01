@@ -1205,7 +1205,7 @@ impl PluginHost {
     }
 
     /// 周期の仕事を要る instance の `idle()` を呼ぶ。
-    fn idle_plugins(&mut self) {
+    pub(crate) fn idle_plugins(&mut self) {
         for rec in self.instances.values_mut() {
             if rec.plugin.idle_rate() != plugin_instance::IdleRate::None {
                 rec.plugin.idle();

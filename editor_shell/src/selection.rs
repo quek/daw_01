@@ -7,6 +7,7 @@
 //!   親の相手が読みに来たら (`send_request`) XWM の `send_selection` へ fd を渡す。
 //! - **親 → X** (外で copy → プラグインで paste): 親の `selection` event の offer を X の所有として XWM に知らせ、X の client が読みに来たら
 //!   (`XwmHandler::send_selection`) 親の offer の `receive` へ fd をそのまま渡す。
+//! - **本体の中のエディタ**は親の focus を持たないので、上の 2 つの代わりに、daw_gui と文字列だけを受け渡す (`mirror.rs`)。
 //! - 自分が出した selection が親から戻ってくる (自分の source の echo) のは無視する。
 
 use std::os::fd::OwnedFd;
