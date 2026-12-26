@@ -575,7 +575,8 @@ fn play_from_automation_editor_event(
     Some(AppEvent::PlayFromCursor { beat: clip_start + beat })
 }
 
-/// 映像の見え方: Video Preview 窓 (F12) / 本体の画面への重ね表示 (Shift+F12) / 配置編集モード (Alt+F12)
+/// 映像の見え方: Video Preview 窓 (F12) / 本体の画面への重ね表示 (Shift+F12) / 配置編集モード (Alt+F12) /
+/// 画面の映像効果 (Ctrl+Shift+F12)
 /// (`docs/plan_daw_screen_mv.md`)。
 fn video_view_shortcuts(ui: &mut Ui<'_, AppData>) {
     use crate::event_video_view::VideoViewEvent as V;
@@ -583,6 +584,7 @@ fn video_view_shortcuts(ui: &mut Ui<'_, AppData>) {
     on_shortcut(ui, "daw.toggle_screen_overlay", AppEvent::VideoView(V::ToggleScreenOverlay));
     on_shortcut(ui, "daw.toggle_placement_edit", AppEvent::VideoView(V::TogglePlacementEdit));
     on_shortcut(ui, "daw.toggle_export_size_view", AppEvent::VideoView(V::ToggleExportSizeView));
+    on_shortcut(ui, "daw.toggle_screen_fx_view", AppEvent::VideoView(V::ToggleScreenFxView));
 }
 
 /// カメラのレーン。F9 / F10 はプラグインのエディタの窓からも届く別名。

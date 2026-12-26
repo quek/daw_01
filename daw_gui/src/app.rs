@@ -235,6 +235,7 @@ impl AppData {
                 capturing_screen: false,
                 screen_size: (0.0, 0.0),
                 export_size_view: false,
+                screen_fx_view: false,
                 undo_history_follow_pos: 0,
                 plugin_picker_entries,
                 plugin_picker_visible: Vec::new(),

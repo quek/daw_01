@@ -1,4 +1,4 @@
-//! 書き出した mp4 の絵を見る検査の共通部分 (`screen_export_camera.rs` / `screen_export_editor.rs`)。
+//! 書き出した mp4 の絵を見る検査の共通部分 (`screen_export_camera.rs` / `screen_export_editor.rs` / `screen_fx.rs`)。
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -25,19 +25,24 @@ pub fn out_dir(tmp: &Path) -> PathBuf {
     std::env::var_os("DAW01_KEEP_OUT").map_or_else(|| tmp.to_path_buf(), Into::into)
 }
 
-/// `tests/scripts/<script>` を窓つき・消音で走らせて、成功を確かめる。出力を返す。
-pub fn run_script(script: &str, args: &[String], tmp: &Path) -> String {
+/// `tests/scripts/<script>` を窓つき・消音で走らせる command。
+pub fn script_command(script: &str, args: &[String], tmp: &Path) -> Command {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts").join(script);
-    let run = Command::new(env!("CARGO_BIN_EXE_daw_gui"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_daw_gui"));
+    command
         .arg("--script")
         .arg(&script)
         .args(["--gui", "--mute"])
         .args(args.iter().flat_map(|a| ["--arg", a]))
         .env("TMPDIR", tmp)
         .env("RUST_LOG", "info")
-        .env_remove("DISPLAY")
-        .output()
-        .expect("spawn daw_gui");
+        .env_remove("DISPLAY");
+    command
+}
+
+/// [`script_command`] を走らせて、成功を確かめる。出力を返す。
+pub fn run_script(script: &str, args: &[String], tmp: &Path) -> String {
+    let run = script_command(script, args, tmp).output().expect("spawn daw_gui");
     let log = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
     assert!(run.status.success(), "script failed: {:?}\n{log}", run.status);
     log

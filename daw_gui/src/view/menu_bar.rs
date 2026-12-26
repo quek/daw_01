@@ -300,6 +300,7 @@ pub fn draw<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) {
             event_item(m, "映像を画面に重ねる", "daw.toggle_screen_overlay", AppEvent::VideoView(crate::event_video_view::VideoViewEvent::ToggleScreenOverlay));
             event_item(m, "映像の配置を編集", "daw.toggle_placement_edit", AppEvent::VideoView(crate::event_video_view::VideoViewEvent::TogglePlacementEdit));
             event_item(m, "書き出しサイズで表示", "daw.toggle_export_size_view", AppEvent::VideoView(crate::event_video_view::VideoViewEvent::ToggleExportSizeView));
+            event_item(m, "画面の映像効果を手元でも表示", "daw.toggle_screen_fx_view", AppEvent::VideoView(crate::event_video_view::VideoViewEvent::ToggleScreenFxView));
             // resource monitor (r.md #3): status bar 常駐メーターの on/off (永続化)
             // と、 詳細パネルの開閉。
             m.item("Toggle Resource Monitor", |ui| {

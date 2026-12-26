@@ -37,6 +37,7 @@ mod export_view;
 mod gpu_recovery;
 mod editor_panels;
 mod screen_export;
+mod screen_fx;
 mod video_plan;
 mod wake;
 use crate::view::shortcuts::daw_shortcut_map;
@@ -214,6 +215,8 @@ struct RunnerState {
     /// 本体の画面に映像トラックを重ねる合成の資源 (main renderer の Device 上)。
     /// `ui_prefs.screen_overlay_visible` の間だけ `Some` (`sync_screen_overlay`)。
     screen_compositor: Option<crate::video_compositor::VideoCompositor>,
+    /// 手元の画面にかけるマスターの映像効果 (`ui_ephemeral.screen_fx_view` の間だけかける)。
+    screen_fx: screen_fx::ScreenFx,
     /// `AppData::ui_ephemeral.project_generation` のうち、GPU 側の解放を
     /// 済ませた世代 (`release_project_scoped_gpu_state`)。
     released_project_generation: u64,
@@ -527,6 +530,7 @@ impl Runner {
             video_plan: crate::video_compositor::FramePlan::default(),
             vis_live: crate::visualizer::VisLive::default(),
             screen_compositor: None,
+            screen_fx: screen_fx::ScreenFx::default(),
             released_project_generation: 0,
             last_preview_drive_at: None,
             // 60 uploads ≈ 2 seconds at 30fps preview, mirroring the
@@ -1022,6 +1026,11 @@ impl Runner {
         // このフレームの LoadSong に載る。
         crate::view::scrub_gesture::sweep(&mut state.app);
 
+        // 重ねる映像より前にかける (映像にはかけない)。
+        if gpu_live && !exporting {
+            screen_fx::draw_live(state, ui_screen, now);
+        }
+
         // 映像トラックを UI の上に重ねる (`docs/plan_daw_screen_mv.md` P1)。UI の後に push するので
         // 最前面に出て、入力は UI の widget にそのまま届く (= クリックは素通し)。
         if gpu_live && !exporting {
@@ -1441,6 +1450,7 @@ impl Runner {
         if let Some(screen) = state.screen_compositor.as_mut() {
             screen.clear_all(&mut state.renderer);
         }
+        state.screen_fx.release(&mut state.renderer);
         state.video_plan = crate::video_compositor::FramePlan::default();
         state.cached_rings.clear();
     }

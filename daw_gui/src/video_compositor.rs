@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use common::model::{GroupTransform, ImageSourceId, VideoSourceId};
 use daw_ui_platform::WinitWindow;
-use daw_ui_renderer::{Rect, Renderer, Scene, TextureHandle, TexturedQuad};
+use daw_ui_renderer::{Renderer, Scene, TextureHandle};
 
 use crate::app::AppData;
 use crate::group_compose::{CompositeItem, TrackComposite};
@@ -75,8 +75,6 @@ pub struct PlanTrack {
 #[derive(Debug, Clone, Default)]
 pub struct FramePlan {
     pub tracks: Vec<PlanTrack>,
-    /// マスター映像チェーン。空でなければ全トラックを 1 枚に集約してから適用する。
-    pub master_fx: Vec<ResolvedEffect>,
     /// 時間系効果の `P.time` (秒、曲の時間)。
     pub fx_secs: f32,
     /// `Song.video_resolution`。正規化座標はこの縦横比の箱の中で展開する。
@@ -243,7 +241,6 @@ pub(crate) fn build_frame_plan(
     FramePlan {
         tracks,
         selection,
-        master_fx: crate::video_fx::resolve_master_effects(song, &rows, mods),
         fx_secs: song_secs as f32,
         project_resolution: song.video_resolution,
     }
@@ -437,42 +434,8 @@ impl VideoCompositor {
         }
         self.fx_engine.set_time(plan.fx_secs);
         let proj_res = plan.project_resolution;
-        if plan.master_fx.is_empty() {
-            for tc in composites {
-                crate::group_compose::composite_and_place(tc, project_box, proj_res, renderer, &mut self.fx_engine, scene);
-            }
-            return;
-        }
-        // マスター映像チェーン: 全トラックを project 解像度の 1 枚に集約 → チェーン順に適用 →
-        // project_box へ配置 (export と同一 SSoT)。
-        let (pw, ph) = (proj_res.0.max(1), proj_res.1.max(1));
-        let content_box = (0.0, 0.0, pw as f32, ph as f32);
-        let mut content = Scene::new();
         for tc in composites {
-            crate::group_compose::composite_and_place(tc, content_box, proj_res, renderer, &mut self.fx_engine, &mut content);
-        }
-        match renderer.composite_scene_to_texture(&content, pw, ph) {
-            Ok(handle) => {
-                let handle = self.fx_engine.apply_chain(
-                    renderer,
-                    handle,
-                    pw,
-                    ph,
-                    &plan.master_fx,
-                    crate::video_fx::MASTER_CHAIN_KEY,
-                );
-                scene.push_textured_quad(TexturedQuad {
-                    rect: Rect::new(project_box.0, project_box.1, project_box.2, project_box.3),
-                    texture: handle,
-                    alpha: 1.0,
-                    uv_min: (0.0, 0.0),
-                    uv_max: (1.0, 1.0),
-                    clip_rect: None,
-                    rotation_radians: 0.0,
-                    rotation_pivot: None,
-                });
-            }
-            Err(e) => tracing::warn!(error = %e, "master 映像 composite 失敗"),
+            crate::group_compose::composite_and_place(tc, project_box, proj_res, renderer, &mut self.fx_engine, scene);
         }
     }
 }

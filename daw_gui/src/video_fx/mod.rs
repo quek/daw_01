@@ -190,6 +190,14 @@ pub struct ResolvedEffect {
     pub params: Vec<f32>,
 }
 
+/// 1 枚の絵にかける効果の列と、その時刻。
+#[derive(Clone, Debug, Default)]
+pub struct TimedChain {
+    pub effects: Vec<ResolvedEffect>,
+    /// 時間系効果の `P.time` (秒、曲の時間)。
+    pub secs: f32,
+}
+
 /// 1 video device の全 param を **実レンジ値**列に解決する（automation lane の default/curve
 /// ⊕ 変調を 0..=1 で合成 → manifest の実レンジへ展開）。`lanes` / `mod_routings` は track の
 /// （`track.automation_lanes` / `track.mod_routings`）か master の（`song.song_lanes` /
@@ -230,6 +238,12 @@ fn resolve_device_real_params(
         .collect()
 }
 
+/// 合成した 1 枚に shader をかける効果の定義。配置 (合成段の GroupTransform) と可視化 (絵の素材)、字幕は `None`。
+#[must_use]
+pub fn shader_def(plugin_id: &str) -> Option<&'static VideoFxDef> {
+    def_by_id(plugin_id).filter(|def| !matches!(def.category, VideoFxCategory::Transform | VideoFxCategory::Visualize))
+}
+
 /// `devices` 列のうち映像効果 device を [`ResolvedEffect`] に解決する共通ロジック。
 /// Transform 配置 device は除外（GPU シェーダではない）。track / master で共有。
 #[allow(clippy::too_many_arguments)]
@@ -254,14 +268,9 @@ fn resolve_video_chain(
         if !inst.ports.is_video() || inst.bypassed {
             continue;
         }
-        let Some(def) = def_by_id(&inst.plugin_id) else {
+        let Some(def) = shader_def(&inst.plugin_id) else {
             continue;
         };
-        // 配置 device は合成段で GroupTransform として、可視化 device は絵の素材として消費する
-        // (どちらも apply_chain の shader ではない)。
-        if matches!(def.category, VideoFxCategory::Transform | VideoFxCategory::Visualize) {
-            continue;
-        }
         let params = resolve_device_real_params(
             song, row_track, lanes, mod_routings, inst, def, rows, mod_plane,
         );
@@ -356,7 +365,8 @@ pub fn resolve_track_effects(
 
 /// マスター映像チェーン（`Song.master_fx_chain` の映像 device）を解決する。
 /// automation / 変調は master 流儀の `song_lanes` / `song_mod_routings`（`song_lanes` と同じ
-/// 「master 固有データは Song 直下」）。全トラック合成後の master canvas 1 枚へ作用する。
+/// 「master 固有データは Song 直下」）。DAW の画面 1 枚へ作用する (`docs/plan_daw_screen_mv.md` §6)。重ねた映像には
+/// かからない (映像全体への効果はグループトラックに挿す)。
 #[must_use]
 pub fn resolve_master_effects(
     song: &Song,
@@ -490,17 +500,27 @@ impl VideoFxEngine {
         self.current_time = secs;
     }
 
-    /// pool / pipeline を全破棄 (renderer teardown / format 変更時)。target handle を
-    /// renderer から destroy する。
-    pub fn clear<R: VideoFxRenderer>(&mut self, r: &mut R) {
+    /// target (前フレームの残像も) だけを捨てる。pipeline は残すので、次に使うときに shader を組み直さない。
+    pub fn release_targets<R: VideoFxRenderer>(&mut self, r: &mut R) {
         for (_, sp) in self.pool.drain() {
             for t in sp.targets {
                 r.fx_destroy_texture(t.handle);
             }
         }
+        self.release_history(r);
+    }
+
+    /// 前フレームの残像を捨てる。
+    pub fn release_history<R: VideoFxRenderer>(&mut self, r: &mut R) {
         for (_, ht) in self.history_targets.drain() {
             r.fx_destroy_texture(ht.handle);
         }
+    }
+
+    /// pool / pipeline を全破棄 (renderer teardown / format 変更時)。target handle を
+    /// renderer から destroy する。
+    pub fn clear<R: VideoFxRenderer>(&mut self, r: &mut R) {
+        self.release_targets(r);
         self.pipelines.clear();
         self.figures.clear(r);
     }
