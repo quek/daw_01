@@ -296,12 +296,23 @@ impl AppData {
     }
 
     /// bundle 内の未参照ファイルをゴミ箱へ送る。 「参照」 = 書いた `snapshot` + live + undo / redo 全段 +
-    /// 進行中 render の予約。 同じフォルダに別 project があれば見送る。 `snapshot` を数えるのは、 live を
+    /// 進行中 render の予約 + 復元か破棄をまだ選んでいない控え。 読めない控え (新しい版で書かれた等) があれば、
+    /// 何を参照しているか分からないので見送る。 同じフォルダに別 project があれば見送る。 `snapshot` を数えるのは、 live を
     /// 書き換えられなかった保存 (オフライン描画中) では、 保存したファイルだけが bundle の複製を指すから。
     fn sweep_bundle(&mut self, project_dir: &Path, project_file: &Path, snapshot: &Song) {
         let mut keep = self.bundle_refs(project_dir);
         media_bundle::collect_bundle_refs(snapshot, project_dir, &mut keep);
         keep.extend(self.in_flight_render_outputs(project_dir));
+        for kept in common::recovery::scan_kept_sidecars(project_file) {
+            match common::project::load_project(&kept) {
+                Ok(loaded) => media_bundle::collect_bundle_refs(&loaded.song, project_dir, &mut keep),
+                Err(e) => {
+                    let error = format!("{e:#}");
+                    tracing::info!(%error, path = %kept.display(), "bundle sweep skipped: unreadable kept autosave");
+                    return;
+                }
+            }
+        }
         let orphans = match media_bundle::orphan_media_files(project_dir, project_file, &keep) {
             Ok(list) => list,
             Err(media_bundle::SweepSkip::SharedFolder(other)) => {
@@ -383,6 +394,25 @@ mod tests {
         }
         song.tracks = vec![Track { id: 1, clips, next_clip_id: 3, ..Track::default() }];
         song
+    }
+
+    /// 退避した控えだけが使う素材は掃除しない。控えが読めなければ何も掃除しない。
+    #[test]
+    fn sweep_keeps_media_of_unresolved_sidecars() {
+        let dir = tempdir().unwrap();
+        let daw = dir.path().join("p.daw");
+        let kept = common::recovery::kept_sidecar_for(&daw);
+        common::project::save(&kept, &two_clip_song()).unwrap();
+        let used = dir.path().join("samples").join("a.wav");
+        touch(&used);
+
+        let mut app = headless_app();
+        app.sweep_bundle(dir.path(), &daw, &Song::default());
+        assert!(used.exists());
+
+        std::fs::write(&kept, br#"{"version": 9999}"#).unwrap();
+        app.sweep_bundle(dir.path(), &daw, &Song::default());
+        assert!(used.exists());
     }
 
     /// Save As: 旧 bundle の参照ファイルが新 bundle へ複製され (Undo で戻る分も)、

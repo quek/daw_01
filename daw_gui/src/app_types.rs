@@ -1406,6 +1406,9 @@ pub enum PendingStateRequest {
     UnreportedCheck,
     /// autosave の前に、報告された変更を含む state を live の Song へ書き戻す。
     Autosave,
+    /// 控え (この path) を、いま開いているタブへ復元する前に、置き換わる作業の最新の state を live の Song へ書き戻す
+    /// (`handler::recovery`)。
+    RestoreRecovery(PathBuf),
 }
 
 impl PendingStateRequest {

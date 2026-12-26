@@ -4,6 +4,8 @@
 //!
 //! - **Sidecar**: 保存済みプロジェクト (`<file>.daw`) を編集中の autosave は
 //!   `<file>.daw.autosave.daw` に書く。 元ファイル名で復元できる。
+//!   開いたときに見つかった (= 前回落ちた) 控えは、復元か破棄を選ぶまで `<file>.daw.<id>.autosave.daw`
+//!   ([`kept_sidecar_for`]) に退避する。同じ名前のままだと、開いた文書の autosave / 保存 / 終了が上書き・削除する。
 //! - **Recovery dir**: まだ Save されていないプロジェクトの autosave は
 //!   `%LOCALAPPDATA%\daw_01\recovery\<session_uuid>.autosave.daw` に書く。
 //!   復元時は新規プロジェクト扱い (file_path=None) で、 ユーザーが Save As で
@@ -92,10 +94,39 @@ pub fn ensure_recovery_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)
 }
 
+/// `file` (`<file>.daw`) の、復元か破棄をまだ選んでいない退避済みの控え ([`kept_sidecar_for`])。古い順。
+/// `file` の名前から探すので、`.DAW` や UTF-8 でない名前のファイルの控えも見つける。
+pub fn scan_kept_sidecars(file: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(own)) = (file.parent(), file.file_name()) else {
+        return Vec::new();
+    };
+    let own = own.as_encoded_bytes();
+    // 名前だけの相対 path の親は空文字列で、そのままでは開けない。
+    let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+    let mut kept: Vec<PathBuf> = scan_autosaves(dir, |name| {
+        name.as_encoded_bytes()
+            .strip_prefix(own)
+            .and_then(|rest| rest.strip_prefix(b"."))
+            .and_then(|rest| rest.strip_suffix(AUTOSAVE_SUFFIX.as_bytes()))
+            .and_then(|id| std::str::from_utf8(id).ok())
+            .is_some_and(|id| DocId::parse(id).is_some())
+    })
+    .into_iter()
+    .filter_map(|p| Some(file.with_file_name(p.file_name()?)))
+    .collect();
+    kept.sort_by_cached_key(|p| (std::fs::metadata(p).and_then(|m| m.modified()).ok(), p.clone()));
+    kept
+}
+
 /// `dir` 内の `*.autosave.daw` を列挙。 ディレクトリが無ければ空 vec。
 /// I/O エラーは tracing::warn! で記録した上で空 vec を返し、起動シーケンスを止めない。
 /// `NotFound` (初回起動で recovery dir 未作成) は警告対象外。
 pub fn scan_recovery_files(dir: &Path) -> Vec<PathBuf> {
+    scan_autosaves(dir, |name| name.to_str().is_some_and(|n| n.ends_with(AUTOSAVE_SUFFIX)))
+}
+
+/// `dir` 直下の、名前が `wanted` に合うファイル。
+fn scan_autosaves(dir: &Path, wanted: impl Fn(&std::ffi::OsStr) -> bool) -> Vec<PathBuf> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
@@ -114,11 +145,7 @@ pub fn scan_recovery_files(dir: &Path) -> Vec<PathBuf> {
             }
         };
         let p = entry.path();
-        if p.is_file()
-            && p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.ends_with(AUTOSAVE_SUFFIX))
-        {
+        if p.file_name().is_some_and(&wanted) && p.is_file() {
             out.push(p);
         }
     }
@@ -140,6 +167,13 @@ pub fn lock_path_for(dir: &Path, id: DocId) -> PathBuf {
 pub fn sidecar_for(file: &Path) -> PathBuf {
     let mut s = file.as_os_str().to_os_string();
     s.push(AUTOSAVE_SUFFIX);
+    PathBuf::from(s)
+}
+
+/// `<file>.daw` の控えを退避する新しい path (`<file>.daw.<id>.autosave.daw`)。
+pub fn kept_sidecar_for(file: &Path) -> PathBuf {
+    let mut s = file.as_os_str().to_os_string();
+    s.push(format!(".{}{AUTOSAVE_SUFFIX}", DocId::new()));
     PathBuf::from(s)
 }
 
@@ -186,17 +220,21 @@ pub fn is_autosave_file(p: &Path) -> bool {
 }
 
 /// recovery file が「sidecar 形式」 (`<file>.daw.autosave.daw`) なら、 元の
-/// `<file>.daw` を返す。 recovery_dir 内の単独 file (`<uuid>.autosave.daw`)
+/// `<file>.daw` を返す (退避した `<file>.daw.<id>.autosave.daw` も同じ)。 recovery_dir 内の単独 file (`<uuid>.autosave.daw`)
 /// なら `None` (= 新規プロジェクト扱いで開く)。
 pub fn original_file_for_sidecar(autosave: &Path) -> Option<PathBuf> {
-    let name = autosave.file_name()?.to_str()?;
-    let stripped = name.strip_suffix(AUTOSAVE_SUFFIX)?;
-    // recovery_dir の単独 file は stem が ".daw" で終わらない uuid 文字列。
-    if !stripped.ends_with(".daw") {
-        return None;
-    }
-    let parent = autosave.parent()?;
-    Some(parent.join(stripped))
+    // 拡張子を 1 つずつ外す (UTF-8 でない名前もそのまま扱える)。
+    let without = |name: &Path, ext: &str| {
+        name.extension().is_some_and(|e| e == ext).then(|| name.file_stem().map(PathBuf::from)).flatten()
+    };
+    let name = without(Path::new(autosave.file_name()?), "daw")?;
+    let name = without(&name, "autosave")?;
+    let kept_id = name.extension().and_then(|e| e.to_str()).and_then(DocId::parse);
+    let name = if kept_id.is_some() { PathBuf::from(name.file_stem()?) } else { name };
+    // recovery_dir の単独 file は ".daw" で終わらない uuid 文字列。
+    name.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("daw"))
+        .then(|| autosave.with_file_name(name))
 }
 
 #[cfg(test)]
@@ -227,6 +265,26 @@ mod tests {
             orig,
             Some(PathBuf::from("C:\\proj\\song.daw"))
         );
+    }
+
+    /// 退避した控えは元の `.daw` に結び付き、隣の別のファイルの控えや autosave 本体とは混ざらない。
+    #[test]
+    fn kept_sidecars_belong_to_their_file_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("song.daw");
+        let kept = kept_sidecar_for(&file);
+        assert_eq!(original_file_for_sidecar(&kept), Some(file.clone()));
+        assert_eq!(DocId::of_recovery_file(&kept), None);
+        for p in [&kept, &sidecar_for(&file), &kept_sidecar_for(&dir.path().join("other.daw"))] {
+            std::fs::write(p, b"{}").unwrap();
+        }
+        assert_eq!(scan_kept_sidecars(&file), vec![kept]);
+
+        let upper = dir.path().join("LOUD.DAW");
+        let kept = kept_sidecar_for(&upper);
+        std::fs::write(&kept, b"{}").unwrap();
+        assert_eq!(original_file_for_sidecar(&kept), Some(upper.clone()));
+        assert_eq!(scan_kept_sidecars(&upper), vec![kept]);
     }
 
     #[test]

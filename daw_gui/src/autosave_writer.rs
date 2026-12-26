@@ -7,7 +7,7 @@
 //!
 //! **公開 (rename) と削除は同じ鍵で順序付ける。** 保存 / 破棄 / 文書を閉じる / 終了は autosave を消すが、その直前に始まった
 //! 書き込みが消した後に公開されると、保存済みの文書に古い autosave が残り、次の起動で復元を聞かれる (保存した作業の
-//! 巻き戻し)。削除は必ず [`AutosaveWriter::remove`] を通し、その path の世代を進める。worker は鍵を取ってから世代を
+//! 巻き戻し)。削除は必ず [`AutosaveWriter::remove`]、改名は [`AutosaveWriter::rename`] を通し、その path の世代を進める。worker は鍵を取ってから世代を
 //! 確かめ、進んでいれば公開しない (一時ファイルは捨てる) — 削除の後には決して公開しない。鍵を持つのは世代の照合と
 //! rename / 削除の間だけなので (重い書き込みと確定は鍵の外)、UI スレッドの削除が他の書き込みに長く待たされることは無い。
 //!
@@ -23,7 +23,7 @@ use common::model::{Song, ViewState};
 
 #[derive(Default)]
 struct State {
-    /// path ごとの削除の世代。削除で 1 進む。worker は仕事を出した時点の値と比べる。
+    /// path ごとの世代。削除と改名で 1 進む。worker は仕事を出した時点の値と比べる。
     generation: HashMap<PathBuf, u64>,
     /// 書いている最中の path (同じ path へ 2 本目を出さない)。
     in_flight: HashSet<PathBuf>,
@@ -138,6 +138,16 @@ impl AutosaveWriter {
         }
     }
 
+    /// `from` を `to` へ改名する (あれば置き換える)。[`Self::remove`] と同じ鍵の中で両方の世代を進めるので、改名の前に
+    /// 出た書き込みが、後から `from` を作り直すことも `to` を上書きすることも無い。
+    pub fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        let mut st = self.lock();
+        for path in [from, to] {
+            *st.generation.entry(path.to_path_buf()).or_insert(0) += 1;
+        }
+        std::fs::rename(from, to)
+    }
+
     /// 書きかけの autosave が全部終わるまで待つ (終了時: 書きかけの一時ファイルを残さない / test: 書いた結果を読む)。
     pub fn wait_idle(&self) {
         let mut st = self.lock();
@@ -162,6 +172,20 @@ mod tests {
             writer().remove(&path).unwrap();
             writer().wait_idle();
             assert!(!path.exists(), "消した後に書き戻した: {}", path.display());
+        }
+        // 改名した先へも、書きかけが後から公開しない。元の名前も作り直さない。
+        for i in 0..20 {
+            let (from, to) = (dir.path().join(format!("f{i}.autosave.daw")), dir.path().join(format!("t{i}.autosave.daw")));
+            std::fs::write(&from, b"renamed").unwrap();
+            assert!(writer().spawn_write(to.clone(), Song::default(), ViewState::default()));
+            writer().rename(&from, &to).unwrap();
+            writer().wait_idle();
+            assert_eq!(std::fs::read(&to).unwrap(), b"renamed");
+
+            assert!(writer().spawn_write(to.clone(), Song::default(), ViewState::default()));
+            writer().rename(&to, &from).unwrap();
+            writer().wait_idle();
+            assert!(!to.exists(), "改名した後に元の名前へ書き戻した");
         }
         // 消していなければ書く。
         let kept = dir.path().join("kept.autosave.daw");

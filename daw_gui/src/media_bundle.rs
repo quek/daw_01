@@ -10,7 +10,8 @@
 //!    これが無いと新しい `.daw` は `samples/...` を参照したまま実体が無く、 元フォルダを
 //!    消すと開けない。
 //! 3. **掃除**: bundle 内で誰も参照しないファイルを **ゴミ箱へ** 送る。 「誰も」 は
-//!    live song + undo / redo 全段 + 進行中の bounce / glue の予約ファイル。 削除では
+//!    live song + undo / redo 全段 + 進行中の bounce / glue の予約ファイル + 復元か破棄をまだ選んで
+//!    いない控え (`common::recovery::scan_kept_sidecars`)。 削除では
 //!    なくゴミ箱なので、 判定漏れがあっても戻せる。
 //!
 //! plan (path 書換のみ、 I/O なし) と commit (実ファイル操作) を分けるのは、 serialize が失敗したら

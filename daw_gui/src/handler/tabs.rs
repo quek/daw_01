@@ -20,6 +20,11 @@ use crate::event_tabs::TabEvent;
 use crate::shutdown::QuitRequest;
 use crate::state::{AppData, ProjectState};
 
+/// 同じファイルか。symlink や相対 path で別の綴りになっていても同じとみなす。
+pub(crate) fn is_same_file(a: &Path, b: &Path) -> bool {
+    a == b || std::fs::canonicalize(a).is_ok_and(|real| std::fs::canonicalize(b).is_ok_and(|b| b == real))
+}
+
 impl AppData {
     pub(crate) fn handle_tab_event(&mut self, ev: TabEvent) {
         // 保存確認モーダルの最中にタブを切り替えると「どのタブを保存 / 破棄するか」が
@@ -141,6 +146,7 @@ impl AppData {
         if let Some(key) = self.tab_with_path(&path) {
             self.switch_tab(key);
             self.ui_ephemeral.status_message = "既に開いているプロジェクトです".into();
+            self.show_unresolved_sidecars_of_cur();
             return;
         }
         // 読めないファイルのために空タブを作らない: 先に読む。
@@ -164,13 +170,14 @@ impl AppData {
     /// `path` を開いているタブ (アクティブ含む)。
     #[must_use]
     pub(crate) fn tab_with_path(&self, path: &Path) -> Option<ProjectKey> {
-        if self.cur.song_doc.file_path.as_deref() == Some(path) {
+        let same = |open: Option<&Path>| open.is_some_and(|open| is_same_file(open, path));
+        if same(self.cur.song_doc.file_path.as_deref()) {
             return Some(self.cur.key);
         }
         self.tabs
             .parked
             .iter()
-            .find(|p| p.song_doc.file_path.as_deref() == Some(path))
+            .find(|p| same(p.song_doc.file_path.as_deref()))
             .map(|p| p.key)
     }
 

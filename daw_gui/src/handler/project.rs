@@ -650,25 +650,7 @@ impl AppData {
             self.ui_ephemeral.status_message =
                 "重なっていたクリップを解消しました (上のクリップが優先)".to_string();
         }
-        // sidecar 検出: 前回のセッションが正常終了せず、 同 file の
-        // autosave が残っているなら recovery modal に追加。 ユーザーが
-        // 「復元」 で sidecar に切り替えられる。
-        let sidecar = common::recovery::sidecar_for(&path);
-        if sidecar.exists() && !self.ui_ephemeral.recovery_candidates.contains(&sidecar) {
-            // sidecar が .daw より新しいときだけ復元候補に出す。 古い
-            // (= 保存後の消し損ね / unclean exit 残骸) は stale なので
-            // 提示せず掃除する (delete-on-save の取りこぼし救済)。
-            if Self::recovery_sidecar_is_newer(&sidecar, &path) {
-                tracing::info!(
-                    sidecar = %sidecar.display(),
-                    "sidecar autosave detected on open (newer than saved file)"
-                );
-                self.ui_ephemeral.recovery_candidates.push(sidecar);
-                self.ui_ephemeral.show_recovery_modal = true;
-            } else {
-                Self::remove_autosave_file(&sidecar, "stale sidecar autosave (not newer than saved file)");
-            }
-        }
+        self.list_sidecars_of_opened(&path);
         self.push_recent(path);
     }
 

@@ -986,7 +986,7 @@ import した WAV は `<project_dir>/samples/<sanitized_name>_<short_hash>.wav` 
   書き換える (履歴側に `Absolute(cache)` を残すと Undo で音源を見失う)
 - **GC**: save 時に bundle 内 (`samples/` `bounce/` `images/` 直下) の未参照ファイルを
   **ゴミ箱へ** (削除しない、 `trash` crate)。 「参照」 = live + undo/redo 全段 +
-  進行中 bounce / glue の予約ファイル。 同じフォルダに別の `.daw` があれば見送る
+  進行中 bounce / glue の予約ファイル + 復元か破棄をまだ選んでいない控え (読めなければ見送る)。 同じフォルダに別の `.daw` があれば見送る
   (相乗り project の参照が分からない)。 autosave sidecar は `.daw` でも除外
 
 `AudioSourcePath::Absolute` は型として保持 (未保存プロジェクトの import_cache 用 / 将来の

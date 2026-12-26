@@ -165,19 +165,32 @@ fn draw_failure(app: &AppData, ui: &mut Ui<'_, AppData>, i: usize, candidate: &s
 // ベースの ellipsis に置き換えたので撤去した。
 
 /// candidate path の表示名 (ユーザー向けの短いラベル)。 sidecar なら元 .daw
-/// の name + " (autosave)"、 recovery_dir なら「未保存セッション + ファイル名」 を返す。
+/// の name + 書かれた時期 (同じファイルの控えが並んでも見分けられるように)、 recovery_dir なら「未保存セッション + ファイル名」 を返す。
 fn display_name(p: &std::path::Path) -> String {
     if let Some(orig) = common::recovery::original_file_for_sidecar(p) {
         let name = orig
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("(unknown)");
-        format!("{name} (sidecar autosave)")
+        match std::fs::metadata(p).and_then(|m| m.modified()) {
+            Ok(at) => format!("{name} の控え ({})", age(at)),
+            Err(_) => format!("{name} の控え"),
+        }
     } else {
         let name = p
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("(unknown)");
         format!("未保存プロジェクト: {name}")
+    }
+}
+
+/// `at` が何分 / 何時間 / 何日前か。
+fn age(at: std::time::SystemTime) -> String {
+    match at.elapsed().map_or(0, |d| d.as_secs() / 60) {
+        0 => "1 分以内".into(),
+        m @ 1..60 => format!("{m} 分前"),
+        m @ 60..1440 => format!("{} 時間前", m / 60),
+        m => format!("{} 日前", m / 1440),
     }
 }

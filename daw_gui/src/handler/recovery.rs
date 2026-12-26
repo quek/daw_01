@@ -3,7 +3,10 @@
 //!
 //! `handler/project.rs` から機械分割した `impl AppData` メソッド群 (挙動は元と同一、
 //! サイズ budget = 不変条件 9)。
+use crate::app::PendingStateRequest;
+use crate::handler::tabs::is_same_file;
 use crate::state::*;
+use anyhow::Context as _;
 use std::path::{Path, PathBuf};
 
 impl AppData {
@@ -88,10 +91,12 @@ impl AppData {
     }
 
     /// 候補の復元 / 破棄 (`verb`) に失敗した: 候補は残し、理由を modal の行と status に出す。
-    fn report_recovery_failure(&mut self, path: PathBuf, verb: &str, error: &anyhow::Error) {
+    pub(crate) fn report_recovery_failure(&mut self, path: PathBuf, verb: &str, error: &anyhow::Error) {
         tracing::error!(path = %path.display(), error = %format!("{error:#}"), "recovery failed: {verb}");
         self.ui_ephemeral.status_message = format!("{verb}失敗: {}: {error:#}", path.display());
         self.ui_ephemeral.recovery_failures.insert(path, format!("{verb}できません: {error:#}"));
+        // 復元の途中でタブを切り替えていると畳まれている。
+        self.ui_ephemeral.show_recovery_modal = true;
     }
 
     /// 手動保存成功後に、 この project に紐づく autosave を削除する。
@@ -152,23 +157,158 @@ impl AppData {
         }
     }
 
-    /// Recovery modal で「復元」 を押した処理。 sidecar 形式 (`<x>.daw.autosave.daw`)
+    /// `daw` を開いた直後: 前回のセッションが正常終了せずに残した控えを復旧の一覧に出す。
+    ///
+    /// 控えは先に退避する (`common::recovery::kept_sidecar_for`)。sidecar の名前のままだと、選ばずに
+    /// 作業を続けたときに、開いた文書の autosave が上書きし、保存 / 閉じる / 終了が消してしまう。
+    /// 退避した控えは復元か破棄を選ぶまで残り、開くたびに一覧へ出る。
+    pub(crate) fn list_sidecars_of_opened(&mut self, daw: &Path) {
+        let mut found = common::recovery::scan_kept_sidecars(daw);
+        let sidecar = common::recovery::sidecar_for(daw);
+        if sidecar.exists() {
+            // sidecar が .daw より新しいときだけ復元候補に出す。 古い
+            // (= 保存後の消し損ね / unclean exit 残骸) は stale なので
+            // 提示せず掃除する (delete-on-save の取りこぼし救済)。
+            if Self::recovery_sidecar_is_newer(&sidecar, daw) {
+                found.push(self.set_sidecar_aside(sidecar, daw));
+            } else {
+                Self::remove_autosave_file(&sidecar, "stale sidecar autosave (not newer than saved file)");
+            }
+        }
+        for path in found {
+            tracing::info!(path = %path.display(), "unresolved sidecar autosave found on open");
+            self.add_recovery_candidate(path);
+        }
+    }
+
+    fn add_recovery_candidate(&mut self, path: PathBuf) {
+        if !self.ui_ephemeral.recovery_candidates.iter().any(|c| is_same_file(c, &path)) {
+            self.ui_ephemeral.recovery_candidates.push(path);
+        }
+        self.ui_ephemeral.show_recovery_modal = true;
+    }
+
+    /// 既に開いているファイルをまた開こうとしたとき: まだ選んでいない控えがあれば一覧を出し直す
+    /// (ディスクは見ない — sidecar は今開いている文書の現役の autosave)。
+    pub(crate) fn show_unresolved_sidecars_of_cur(&mut self) {
+        let Some(daw) = self.cur.song_doc.file_path.as_deref() else {
+            return;
+        };
+        let of_cur = |c: &PathBuf| {
+            common::recovery::original_file_for_sidecar(c).is_some_and(|original| is_same_file(&original, daw))
+        };
+        if self.ui_ephemeral.recovery_candidates.iter().any(of_cur) {
+            self.ui_ephemeral.show_recovery_modal = true;
+        }
+    }
+
+    /// 控えを退避し、候補にする path を返す。改名できなければ元の名前のまま候補にし、その行に理由を出す
+    /// (そのまま作業を続けると autosave / 保存が消すので、黙って進めない)。
+    fn set_sidecar_aside(&mut self, sidecar: PathBuf, daw: &Path) -> PathBuf {
+        let kept = common::recovery::kept_sidecar_for(daw);
+        match crate::autosave_writer::writer().rename(&sidecar, &kept) {
+            Ok(()) => kept,
+            Err(e) => {
+                self.report_recovery_failure(sidecar.clone(), "退避", &e.into());
+                sidecar
+            }
+        }
+    }
+
+    /// アクティブなタブに未保存の作業があれば、復元で置き換える前に退避して候補に加える (続けて別の控えを
+    /// 復元しても、先に復元したものや開いてからの作業が消えない)。書けなければ `Err` (復元しない)。
+    fn keep_unsaved_work_before_restore(&mut self) -> anyhow::Result<()> {
+        let Some(daw) = self.cur.song_doc.file_path.clone().filter(|_| self.cur.song_doc.is_dirty()) else {
+            return Ok(());
+        };
+        self.settle_unsaved_place_of_saved_doc();
+        // 置き場は置き換えで消える。運べなかった素材を指したままの控えを残しても、開いたときに音が無い。
+        if let Some(dirs) = self.ui_prefs.app_dirs.as_ref()
+            && crate::media_bundle::references_inside(self.cur.song_doc.song(), &self.own_unsaved_place_dirs(dirs))
+        {
+            anyhow::bail!("今の未保存の作業の素材を、プロジェクトのフォルダへ運べていません");
+        }
+        let kept = common::recovery::kept_sidecar_for(&daw);
+        let view = self.snapshot_view_state();
+        let mut song = self.cur.song_doc.song().clone();
+        crate::app_types::stamp_plugin_names(&self.ipc.plugin_db, &mut song);
+        crate::autosave_writer::writer()
+            .write_now(&kept, song, &view)
+            .context("今の未保存の作業を退避できません")?;
+        self.add_recovery_candidate(kept);
+        Ok(())
+    }
+
+    /// 復元した控え `restored` を、復元先 `daw` の現役の autosave にする (以後の autosave / 保存 / 破棄が扱う)。
+    /// 失敗したら退避したまま残る (次に開いたときにまた一覧に出るだけで、失われない)。
+    fn adopt_restored_sidecar(restored: &Path, daw: &Path) {
+        let sidecar = common::recovery::sidecar_for(daw);
+        if restored == sidecar {
+            return;
+        }
+        // 時刻は今 (`.daw` の時刻が進んでいればその後) にする: 退避した後に `.daw` を保存していると控えの方が古く、
+        // 復元の直後に落ちたとき、次に開いた側が「保存より古い」と見て消してしまう。
+        let after_daw = std::fs::metadata(daw)
+            .and_then(|m| m.modified())
+            .map_or(std::time::UNIX_EPOCH, |saved| saved + std::time::Duration::from_secs(2));
+        let now = std::time::SystemTime::now().max(after_daw);
+        let adopted = std::fs::File::options()
+            .write(true)
+            .open(restored)
+            .and_then(|f| f.set_modified(now))
+            .and_then(|()| crate::autosave_writer::writer().rename(restored, &sidecar));
+        if let Err(e) = adopted {
+            tracing::warn!(error = ?e, path = %restored.display(), "failed to adopt the restored sidecar autosave");
+        }
+    }
+
+    /// Recovery modal で「復元」 を押した処理。 sidecar 形式 (`<x>.daw[.<id>].autosave.daw`)
     /// なら元 `<x>.daw` を file_path にセット、 recovery_dir 内 (`<uuid>.autosave.daw`)
     /// なら file_path = None (新規プロジェクト扱い、 ユーザーが Save As)。
     ///
     /// recovery_dir 内のものは **その id ごと** 引き継ぐ: 復元前に取り込んだ素材はその id の
     /// 置き場 (`crate::unsaved_place`) にあり、 以後の autosave も同じファイルへ書く。 どちらの
-    /// 形でも autosave ファイルは消さない — 復元した中身は保存先にまだ書かれていないので、
+    /// 形でも autosave ファイルは消さない (退避した sidecar は元の名前に戻す、[`Self::adopt_restored_sidecar`]) — 復元した中身は保存先にまだ書かれていないので、
     /// 保存 / 破棄 / 閉じるまではそれが唯一の控え (復元直後に落ちてもまた復元できる)。 同じ理由で
     /// 復元した文書は未保存 (`*`) にする — clean にすると確認なしで閉じられ、 控えごと消える。
     ///
     /// 候補が残っている間は modal を出したままにする (別のタブへ復元すると、タブの切り替えが畳む)。
     pub(crate) fn restore_recovery(&mut self, autosave_path: PathBuf) {
-        if let Err(e) = self.try_restore_recovery(&autosave_path) {
-            self.report_recovery_failure(autosave_path, "復元", &e);
+        // 前の復元が plugin の state を待っている間の連打は数えない。
+        let waiting = |r: &PendingStateRequest| matches!(r, PendingStateRequest::RestoreRecovery(_));
+        if !self.cur.pipc.pending_state_queue.iter().any(waiting) {
+            self.restore_recovery_with(autosave_path, false);
+        }
+    }
+
+    /// `PendingStateRequest::RestoreRecovery` の応答: 最新の state は live の Song に書き戻してある。
+    pub(crate) fn finish_plugin_state_for_restore(&mut self, path: PathBuf, states: &[common::protocol::SlotState]) {
+        // 待っている間に破棄された。
+        if !self.ui_ephemeral.recovery_candidates.contains(&path) {
             return;
         }
+        // 待っている間に別のタブへ移っていても、復元先のタブを前に出す。
+        self.activate_visited_tab();
+        // plugin が報告しない変更も、置き換える前に残す対象にする。
+        if !self.cur.song_doc.is_dirty() {
+            self.finish_unreported_check(states);
+        }
+        self.restore_recovery_with(path, true);
+    }
+
+    /// `state_is_fresh` = 復元先のタブの plugin state を取り直した後か。
+    fn restore_recovery_with(&mut self, autosave_path: PathBuf, state_is_fresh: bool) {
+        let restored = self.try_restore_recovery(&autosave_path, state_is_fresh);
+        // 残りの候補も、state を待っている間も出したままにする (無くなれば下で閉じる)。
         self.ui_ephemeral.show_recovery_modal = true;
+        match restored {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(e) => {
+                self.report_recovery_failure(autosave_path, "復元", &e);
+                return;
+            }
+        }
         self.forget_recovery_candidate(&autosave_path);
         tracing::info!(
             recovered_to = ?self.cur.song_doc.file_path,
@@ -176,7 +316,8 @@ impl AppData {
         );
     }
 
-    fn try_restore_recovery(&mut self, autosave_path: &Path) -> anyhow::Result<()> {
+    /// `Ok(false)` = 復元先のタブの plugin state を取り直してからやり直す ([`Self::finish_plugin_state_for_restore`])。
+    fn try_restore_recovery(&mut self, autosave_path: &Path, state_is_fresh: bool) -> anyhow::Result<bool> {
         let loaded = common::project::load_project(autosave_path)?;
         let restore_to = common::recovery::original_file_for_sidecar(autosave_path);
         // 置き場を引き継げるか (別の daw_gui が先に復元していないか) を、何かを壊す前に確かめる。
@@ -186,14 +327,25 @@ impl AppData {
         // それを開いているタブがあればそこへ復元する。
         if let Some(key) = restore_to.as_deref().and_then(|p| self.tab_with_path(p)) {
             self.switch_tab(key);
+            // 書き出し中は state を取り直せず、曲も置き換えられない。
+            anyhow::ensure!(!self.export_or_analysis_busy(), "書き出し中は、開いているプロジェクトへ復元できません");
+            // plugin の窓の中の変更は Song の blob にまだ無い。置き換えると plugin ごと消えるので先に取り直す。
+            if !state_is_fresh && self.ipc.plugin_tx.is_some() && self.song_has_plugin() {
+                self.enqueue_state_request(PendingStateRequest::RestoreRecovery(autosave_path.to_path_buf()));
+                return Ok(false);
+            }
+            self.keep_unsaved_work_before_restore()?;
         } else if !self.cur_tab_is_pristine() && self.new_tab().is_none() {
             // pristine な Untitled ならそこへ、そうでなければ新しいタブへ。開けない理由は `new_tab` が status に出す。
             anyhow::bail!(self.ui_ephemeral.status_message.clone());
         }
         // 開くのと同じ据え方 (旧 plugin 実体・editor 窓・GUI cache の破棄、表示状態の復元、読み込めなかったものの
         // 一覧)。復元した中身は未保存なので `*` を付ける。
-        self.install_song(loaded, restore_to, adopted, true);
-        Ok(())
+        self.install_song(loaded, restore_to.clone(), adopted, true);
+        if let Some(daw) = restore_to {
+            Self::adopt_restored_sidecar(autosave_path, &daw);
+        }
+        Ok(true)
     }
 
     /// recovery_dir 内の `<id>.autosave.daw` (`untitled`) なら、その id の置き場を引き継ぐ。
@@ -258,5 +410,133 @@ impl AppData {
         if let Some(orig) = ps.song_doc.file_path.as_ref() {
             Self::remove_autosave_file(&common::recovery::sidecar_for(orig), "sidecar on shutdown");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use common::model::Song;
+    use common::recovery::{scan_kept_sidecars, sidecar_for};
+
+    use crate::app::{AppData, AppEvent};
+    use crate::shutdown::QuitRequest;
+    use crate::test_support::headless_app_with_data_root;
+
+    fn write_song(path: &Path, bpm: f32) {
+        common::project::save(path, &Song { bpm, ..Song::default() }).unwrap();
+    }
+
+    /// 保存済みの `song.daw` (bpm 100) と、落ちた前回が残した控え (bpm 133)。
+    fn crashed_project(dir: &Path) -> PathBuf {
+        let daw = dir.join("song.daw");
+        write_song(&daw, 100.0);
+        write_song(&sidecar_for(&daw), 133.0);
+        let later = std::time::SystemTime::now() + Duration::from_secs(5);
+        std::fs::File::options().write(true).open(sidecar_for(&daw)).unwrap().set_modified(later).unwrap();
+        daw
+    }
+
+    fn open(data: &Path, daw: &Path) -> AppData {
+        let mut app = headless_app_with_data_root(data);
+        app.handle_event(AppEvent::OpenRecent(daw.to_path_buf()));
+        assert_eq!(app.cur.song_doc.file_path.as_deref(), Some(daw));
+        app
+    }
+
+    fn bpm_of(path: &Path) -> f32 {
+        common::project::load_project(path).unwrap().song.bpm
+    }
+
+    /// 選ばずに閉じて作業を続けても、autosave・保存・終了のどれも控えに触れず、次に開いたときにまた出る。
+    #[test]
+    fn an_unresolved_sidecar_survives_autosave_save_and_quit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let daw = crashed_project(tmp.path());
+        let mut app = open(&tmp.path().join("appdata"), &daw);
+        let kept = app.ui_ephemeral.recovery_candidates.clone();
+        assert_eq!(kept.len(), 1);
+        assert!(app.ui_ephemeral.show_recovery_modal);
+        app.handle_event(AppEvent::RecoveryDismiss);
+
+        app.edit_song(|song| song.bpm = 71.0);
+        app.write_autosave();
+        crate::autosave_writer::writer().wait_idle();
+        assert_eq!((bpm_of(&sidecar_for(&daw)), bpm_of(&kept[0])), (71.0, 133.0));
+
+        app.handle_event(AppEvent::Save);
+        assert_eq!((bpm_of(&daw), sidecar_for(&daw).exists()), (71.0, false));
+        app.handle_event(AppEvent::Quit(QuitRequest::USER));
+        app.poll_shutdown();
+        assert!(app.shutdown.is_finished());
+        drop(app);
+
+        let app = open(&tmp.path().join("appdata"), &daw);
+        assert_eq!(app.ui_ephemeral.recovery_candidates, kept);
+        assert!(app.ui_ephemeral.show_recovery_modal);
+        assert_eq!(bpm_of(&kept[0]), 133.0);
+    }
+
+    /// 復元した控えは現役の autosave に戻る。先に `.daw` を保存していても、復元の直後に落ちたらまた候補に出る。
+    #[test]
+    fn a_restored_sidecar_becomes_the_live_autosave_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let daw = crashed_project(tmp.path());
+        let mut app = open(&tmp.path().join("appdata"), &daw);
+        let kept = app.ui_ephemeral.recovery_candidates[0].clone();
+        let old = std::time::SystemTime::now() - Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&kept).unwrap().set_modified(old).unwrap();
+
+        app.handle_event(AppEvent::RecoveryRestore(kept.clone()));
+        assert_eq!((app.cur.song_doc.song().bpm, app.tabs.len()), (133.0, 1));
+        assert!(app.cur.song_doc.is_dirty() && !app.ui_ephemeral.show_recovery_modal);
+        assert!(!kept.exists() && bpm_of(&sidecar_for(&daw)) == 133.0);
+        assert!(AppData::recovery_sidecar_is_newer(&sidecar_for(&daw), &daw));
+
+        app.handle_event(AppEvent::Save);
+        assert!(!sidecar_for(&daw).exists() && scan_kept_sidecars(&daw).is_empty());
+        assert_eq!(bpm_of(&daw), 133.0);
+    }
+
+    /// 破棄した控えは消え、次に開いても出ない。
+    #[test]
+    fn a_discarded_sidecar_is_gone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let daw = crashed_project(tmp.path());
+        let mut app = open(&tmp.path().join("appdata"), &daw);
+        let kept = app.ui_ephemeral.recovery_candidates[0].clone();
+        app.handle_event(AppEvent::RecoveryDiscard(kept.clone()));
+        assert!(!kept.exists() && !app.ui_ephemeral.show_recovery_modal);
+        drop(app);
+        let app = open(&tmp.path().join("appdata"), &daw);
+        assert!(app.ui_ephemeral.recovery_candidates.is_empty());
+    }
+
+    /// 開いてからの未保存の作業も、先に復元した控えも、別の控えの復元で消えない (候補に残る)。
+    #[test]
+    fn restoring_over_unsaved_work_keeps_that_work_as_a_candidate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let daw = crashed_project(tmp.path());
+        let mut app = open(&tmp.path().join("appdata"), &daw);
+        let crashed = app.ui_ephemeral.recovery_candidates[0].clone();
+        app.edit_song(|song| song.bpm = 71.0);
+
+        app.handle_event(AppEvent::RecoveryRestore(crashed));
+        assert_eq!(app.cur.song_doc.song().bpm, 133.0);
+        let mine = app.ui_ephemeral.recovery_candidates.clone();
+        assert_eq!((mine.len(), bpm_of(&mine[0])), (1, 71.0));
+        assert!(app.ui_ephemeral.show_recovery_modal);
+
+        app.handle_event(AppEvent::RecoveryRestore(mine[0].clone()));
+        assert_eq!(app.cur.song_doc.song().bpm, 71.0);
+        let first = app.ui_ephemeral.recovery_candidates.clone();
+        assert_eq!((first.len(), bpm_of(&first[0])), (1, 133.0));
+
+        // 閉じた一覧は、同じファイルをまた開こうとすると出る。
+        app.handle_event(AppEvent::RecoveryDismiss);
+        app.handle_event(AppEvent::OpenRecent(daw.clone()));
+        assert!(app.ui_ephemeral.show_recovery_modal && app.tabs.len() == 1);
     }
 }

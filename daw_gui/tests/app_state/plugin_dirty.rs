@@ -373,6 +373,32 @@ fn autosave_は報告された変更の_state_を取り直してから書く() {
     assert!(app.cur.song_doc.is_dirty(), "autosave は未保存の印を降ろさない");
 }
 
+/// 開いているタブへ控えを復元すると、そのタブの plugin は降ろされる。窓の中の変更も、取り直してから控えに残す。
+#[test]
+fn 復元で置き換わる作業は_plugin_の_state_を取り直してから控えに残す() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("proj.daw");
+    let (mut app, mut plugin_rx, device_id) = saved_project_with_plugin(&path, &[1]);
+    let crashed = common::recovery::kept_sidecar_for(&path);
+    let song = common::model::Song { bpm: 133.0, ..Default::default() };
+    common::project::save(&crashed, &song).unwrap();
+    app.ui_ephemeral.recovery_candidates = vec![crashed.clone()];
+    plugin_edited(&mut app, device_id);
+
+    app.handle_event(AppEvent::RecoveryRestore(crashed.clone()));
+    app.handle_event(AppEvent::RecoveryRestore(crashed.clone()));
+    assert_eq!(requests(&drain(&mut plugin_rx)), 1, "取り直しは 1 回だけ積む");
+    assert!(app.cur.song_doc.song().bpm != 133.0 && app.ui_ephemeral.show_recovery_modal, "応答まで置き換えない");
+
+    respond(&mut app, device_id, &[7]);
+    assert_eq!(app.cur.song_doc.song().bpm, 133.0);
+    let kept = app.ui_ephemeral.recovery_candidates.clone();
+    assert_eq!(kept.len(), 1);
+    let song = common::project::load_project(&kept[0]).expect("今の作業を残した").song;
+    let state = song.tracks[0].plugins().next().expect("synth").state.clone();
+    assert_eq!(state.as_deref(), Some(&[7u8][..]));
+}
+
 /// autosave の取り直しを待つ間に保存が済んだら、書かない (保存済みの文書に、ファイルより新しい autosave を
 /// 残すと、次の起動で復元を聞かれる)。
 #[test]

@@ -277,6 +277,7 @@ impl AppData {
     /// - 基準 (`Baseline`): もう一度取る段に戻す。応答は来ていたのに書き出しの間の event の間引きで
     ///   捨てられた、という破棄もある (取り直さないと、その plugin は次の保存まで比べられない)。応答しない
     ///   host へは watchdog の間隔 (30 秒) で 1 つ積み直すだけ。
+    /// - 復元: 置き換わる作業を残せないので復元しない (候補は残る)。
     /// - autosave: 取り直せなかった state のまま書く (何も残さないより、Song の編集だけでも残す)。
     pub(crate) fn settle_aborted_plugin_state_requests(&mut self, dropped: &[PendingStateRequest]) {
         for req in dropped {
@@ -289,6 +290,11 @@ impl AppData {
                 }
                 PendingStateRequest::Baseline => self.cur.pipc.plugin_state_baseline.due = true,
                 PendingStateRequest::Autosave => self.finish_plugin_state_for_autosave(),
+                PendingStateRequest::RestoreRecovery(path) => self.report_recovery_failure(
+                    path.clone(),
+                    "復元",
+                    &anyhow::anyhow!("プラグインが応答しないため、今の作業を控えに残せません"),
+                ),
                 _ => {}
             }
         }

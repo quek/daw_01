@@ -1143,6 +1143,7 @@ impl AppData {
             PendingStateRequest::UnreportedCheck => self.finish_unreported_check(&states),
             // 報告された変更を含む state は上で live の Song に書き戻した。
             PendingStateRequest::Autosave => self.finish_plugin_state_for_autosave(),
+            PendingStateRequest::RestoreRecovery(path) => self.finish_plugin_state_for_restore(path, &states),
             // 降ろす device の最新 state は上で live と履歴の全 Song に書き戻した。ここで動かす。
             PendingStateRequest::HistoryJump(jump) => self.execute_history_jump(jump),
             PendingStateRequest::Deferred { edit, label } => {

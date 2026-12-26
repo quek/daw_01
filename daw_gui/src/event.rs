@@ -587,13 +587,13 @@ pub enum AppEvent {
     OpenRecent(PathBuf),
     AutosaveTick,
     /// Recovery modal で「復元」 を押した。 候補 .autosave.daw を読み込み、
-    /// candidates から remove + 元 file 削除。 sidecar 復元なら file_path は
+    /// candidates から remove (file は控えとして残る)。 sidecar 復元なら file_path は
     /// 元 .daw、 recovery_dir 復元なら file_path = None (新規プロジェクト扱い)。
     RecoveryRestore(PathBuf),
     /// Recovery modal で「破棄」 を押した。 該当 .autosave.daw を削除 +
     /// candidates から remove。
     RecoveryDiscard(PathBuf),
-    /// Recovery modal を閉じる (候補は次回起動時にも見える)。
+    /// Recovery modal を閉じる (候補は残る: 未保存のものは次の起動で、保存済みのファイルの控えはそれを開くたびに出る)。
     RecoveryDismiss,
     /// r.md #165: 開いたときに読み込めなかったものの一覧を閉じる (記録は捨てる)。
     DismissLoadReport,
