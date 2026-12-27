@@ -1,0 +1,2 @@
+# 改行は LF に固定する (対象は Linux だけ)。
+* text=auto eol=lf
