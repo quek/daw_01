@@ -112,9 +112,17 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     /// [`Ui::reserve_floating_region`] の、 **他の floating window も全部遮る** 版。 窓の外へはみ出す
     /// 一覧を開いている間や、 処理中で画面全体を触らせない間に、 画面全体を `rect` にして使う
     /// (予約の順が後の窓も、 この窓より下として扱う)。 開いている一覧の有無は
-    /// [`Ui::is_dropdown_open`](crate::ui::Ui::is_dropdown_open) で分かる。
+    /// [`Ui::floating_region_has_popup`] で分かる。
     pub fn reserve_floating_region_exclusive(&mut self, id: impl Hash, rect: Rect) {
         self.reserve_floating(region_id(id), rect, true);
+    }
+
+    /// `id` の窓の中で開いた popup (一覧やメニュー) があるか。窓の外へはみ出すので、開いている間は
+    /// [`Ui::reserve_floating_region_exclusive`] で予約する。
+    #[must_use]
+    pub fn floating_region_has_popup(&self, id: impl Hash) -> bool {
+        let wid = region_id(id);
+        self.open_popups.values().any(|p| p.window == Some(wid))
     }
 
     fn reserve_floating(&mut self, id: WidgetId, rect: Rect, exclusive: bool) {

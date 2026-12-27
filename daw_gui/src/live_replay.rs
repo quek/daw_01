@@ -8,7 +8,7 @@ use std::io::{self, BufReader};
 use std::path::Path;
 use std::sync::Arc;
 
-use common::audio_bridge::LauncherRowSnapshot;
+use common::audio_bridge::{LauncherRowSnapshot, NativeReadout};
 use common::live_sidecar::{LiveReader, LiveValue};
 use common::model::Song;
 
@@ -30,8 +30,9 @@ struct Measured {
     /// 今のコマの番号。
     frame: u64,
     tracks: BTreeMap<u32, (u64, [f32; 2])>,
+    /// 内蔵 device の値。
+    native: BTreeMap<u64, (u64, NativeReadout)>,
     /// 減衰量 (正の dB)。
-    native_gr: BTreeMap<u64, (u64, [f32; 1])>,
     limiter_gr: (u64, [f32; 1]),
 }
 
@@ -83,9 +84,9 @@ impl LiveReplay {
         self.replay_record(upto, live, launcher_rows).map_err(|e| format!("メーターの記録を読めません: {e}"))?;
         let m = &self.measured;
         let tracks: Vec<_> = m.tracks.iter().map(|(id, (_, [l, r]))| (*id, *l, *r)).collect();
-        let native_gr: Vec<_> = m.native_gr.iter().map(|(id, (_, [gr]))| (*id, -gr)).collect();
+        let native: Vec<_> = m.native.iter().map(|(id, (_, readout))| (*id, *readout)).collect();
         let levels =
-            Levels { tracks: Some(&tracks), native_gr: Some(&native_gr), limiter_gr_db: -m.limiter_gr.1[0] };
+            Levels { tracks: Some(&tracks), native: Some(&native), limiter_gr_db: -m.limiter_gr.1[0] };
         live.update_levels(song, levels, dt);
         let frames = self.read_wav(upto).map_err(|e| format!("音声を読めません: {e}"))?;
         live.master_meter =
@@ -106,7 +107,10 @@ impl LiveReplay {
         let mut spectra = BTreeSet::new();
         self.record.advance(upto.cast_signed(), |_, value| match value {
             LiveValue::Track { id, l, r } => hold(measured.tracks.entry(id).or_default(), frame, [l, r]),
-            LiveValue::NativeGr { id, db } => hold(measured.native_gr.entry(id).or_default(), frame, [-db]),
+            LiveValue::Native { id, readout } => {
+                let slot = measured.native.entry(id).or_default();
+                *slot = (frame, if slot.0 == frame { slot.1.merged(readout) } else { readout });
+            }
             LiveValue::LimiterGr(db) => hold(&mut measured.limiter_gr, frame, [-db]),
             LiveValue::Scope(block) => {
                 eqs.entry(block.device_id)
@@ -163,7 +167,7 @@ mod tests {
             let on = at <= i64::from(SR);
             let frames: Vec<_> = (at - BLOCK..at).map(|i| [sound(i); 2]).collect();
             live.push(at, LiveValue::Track { id: 1, l: if on { 0.5 } else { 0.0 }, r: 0.0 });
-            live.push(at, LiveValue::NativeGr { id: 9, db: if on { -6.0 } else { 0.0 } });
+            live.push(at, LiveValue::Native { id: 9, readout: NativeReadout::GainReduction(if on { -6.0 } else { 0.0 }) });
             live.push(at, LiveValue::Scope(ScopeBlock::new(7, &frames)));
         }
         live.finish().unwrap();

@@ -503,7 +503,7 @@ impl AppData {
 
     /// Par の描画 / 値の書き込み (scrub の毎フレーム) が引く device と置き場のトラック (`MASTER_TRACK_ID` = master)。
     /// `find_device_by_id` と同じ答え (未採番の `0` は無し) を `SongDoc` の node 索引で返す (木を走査しない)。
-    fn par_device_node(&self, device_id: u64) -> Option<(&common::model::Device, u32)> {
+    pub(crate) fn par_device_node(&self, device_id: u64) -> Option<(&common::model::Device, u32)> {
         (device_id != 0).then(|| self.cur.song_doc.device_node(device_id))?
     }
 

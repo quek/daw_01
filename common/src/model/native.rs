@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{AuxInputRoute, AutomationLane, AutomationTarget, ModRouting, NativeParamId};
 
+mod auto_filter;
 mod bus_comp;
 mod chain_rules;
 mod comp;
@@ -24,6 +25,7 @@ mod eq;
 mod reverb;
 mod tone_eq;
 
+pub use auto_filter::*;
 pub use bus_comp::*;
 pub use chain_rules::*;
 pub use comp::*;
@@ -46,12 +48,13 @@ pub enum NativeKind {
     ToneEq,
     Reverb,
     Delay,
+    AutoFilter,
 }
 
 impl NativeKind {
     /// picker の並び。
-    pub const ALL: [Self; 6] =
-        [Self::Comp, Self::Eq, Self::BusComp, Self::ToneEq, Self::Reverb, Self::Delay];
+    pub const ALL: [Self; 7] =
+        [Self::Comp, Self::Eq, Self::BusComp, Self::ToneEq, Self::AutoFilter, Self::Reverb, Self::Delay];
     /// 通常 / group / return トラックの組み込み (チェーン末尾にこの順で補う)。
     pub const BUILTIN_TRACK: [Self; 2] = [Self::Comp, Self::Eq];
     /// master の組み込み (チェーン先頭にこの順で補う)。
@@ -66,6 +69,7 @@ impl NativeKind {
             Self::ToneEq => "Tone EQ",
             Self::Reverb => "Reverb",
             Self::Delay => "Delay",
+            Self::AutoFilter => "Auto Filter",
         }
     }
 
@@ -79,6 +83,7 @@ impl NativeKind {
             Self::ToneEq => "トーン EQ 変更",
             Self::Reverb => "リバーブ変更",
             Self::Delay => "ディレイ変更",
+            Self::AutoFilter => "オートフィルター変更",
         }
     }
 
@@ -100,16 +105,28 @@ impl NativeKind {
         matches!(self, Self::Comp | Self::BusComp)
     }
 
-    /// 外部サイドチェインを受ける種類か (Comp / Bus Comp、Q19)。
+    /// 表示用の値 ([`crate::audio_bridge::NativeReadout`]) を engine から受け取る種類か。
     #[must_use]
-    pub fn accepts_sidechain(self) -> bool {
-        matches!(self, Self::Comp | Self::BusComp)
+    pub fn has_readout(self) -> bool {
+        self.has_gain_reduction() || self == Self::AutoFilter
     }
 
-    /// SC Listen を持つ種類か (Comp のみ、Q12)。
+    /// 図の背後に、通った後の音のスペクトラムを描く種類か。
+    #[must_use]
+    pub fn shows_spectrum(self) -> bool {
+        matches!(self, Self::Eq | Self::ToneEq | Self::AutoFilter)
+    }
+
+    /// 外部サイドチェインを受ける種類か (Comp / Bus Comp (Q19) と Auto Filter)。
+    #[must_use]
+    pub fn accepts_sidechain(self) -> bool {
+        matches!(self, Self::Comp | Self::BusComp | Self::AutoFilter)
+    }
+
+    /// SC Listen を持つ種類か (Comp (Q12) と Auto Filter)。
     #[must_use]
     pub fn accepts_listen(self) -> bool {
-        matches!(self, Self::Comp)
+        matches!(self, Self::Comp | Self::AutoFilter)
     }
 
     /// plugin picker の項目 id。
@@ -123,6 +140,7 @@ impl NativeKind {
             Self::ToneEq => db::NATIVE_TONE_EQ_PICKER_ID,
             Self::Reverb => db::NATIVE_REVERB_PICKER_ID,
             Self::Delay => db::NATIVE_DELAY_PICKER_ID,
+            Self::AutoFilter => db::NATIVE_AUTO_FILTER_PICKER_ID,
         }
     }
 
@@ -142,6 +160,7 @@ pub enum NativeParams {
     ToneEq(ToneEqSettings),
     Reverb(ReverbSettings),
     Delay(DelaySettings),
+    AutoFilter(AutoFilterSettings),
 }
 
 impl NativeParams {
@@ -154,6 +173,7 @@ impl NativeParams {
             Self::ToneEq(_) => NativeKind::ToneEq,
             Self::Reverb(_) => NativeKind::Reverb,
             Self::Delay(_) => NativeKind::Delay,
+            Self::AutoFilter(_) => NativeKind::AutoFilter,
         }
     }
 
@@ -167,6 +187,7 @@ impl NativeParams {
             NativeKind::ToneEq => Self::ToneEq(ToneEqSettings::default()),
             NativeKind::Reverb => Self::Reverb(ReverbSettings::default()),
             NativeKind::Delay => Self::Delay(DelaySettings::default()),
+            NativeKind::AutoFilter => Self::AutoFilter(AutoFilterSettings::default()),
         }
     }
 
@@ -183,6 +204,7 @@ impl NativeParams {
             (Self::ToneEq(s), NativeParamId::ToneEq(b)) => Some(s.gain_db(b)),
             (Self::Reverb(s), NativeParamId::Reverb(q)) => Some(s.param(q)),
             (Self::Delay(s), NativeParamId::Delay(q)) => Some(s.param(q)),
+            (Self::AutoFilter(s), NativeParamId::AutoFilter(q)) => Some(s.param(q)),
             _ => None,
         }
     }
@@ -201,6 +223,7 @@ impl NativeParams {
             (Self::ToneEq(s), NativeParamId::ToneEq(b)) => s.gain_mut(b),
             (Self::Reverb(s), NativeParamId::Reverb(q)) => return s.write(q, v),
             (Self::Delay(s), NativeParamId::Delay(q)) => return s.write(q, v),
+            (Self::AutoFilter(s), NativeParamId::AutoFilter(q)) => return s.write(q, v),
             _ => return false,
         };
         let changed = *slot != v;
@@ -217,6 +240,7 @@ impl NativeParams {
             Self::ToneEq(s) => s.sanitize(),
             Self::Reverb(s) => s.sanitize(),
             Self::Delay(s) => s.sanitize(),
+            Self::AutoFilter(s) => s.sanitize(),
         }
     }
 }
@@ -240,7 +264,7 @@ pub struct NativeDevice {
     #[serde(default = "super::device_mix::full", skip_serializing_if = "super::device_mix::is_full")]
     pub mix: f32,
     pub params: NativeParams,
-    /// 外部サイドチェインの配線 (Comp / Bus Comp だけが意味を持つ。他は正規化が `None` に落とす)。
+    /// 外部サイドチェインの配線 (`NativeKind::accepts_sidechain` の種類だけが意味を持つ。他は正規化が `None` に落とす)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aux_input: Option<AuxInputRoute>,
 }
@@ -349,4 +373,17 @@ impl NativeDevice {
     pub fn sidechain_input(&self) -> Option<&AuxInputRoute> {
         if self.kind().accepts_sidechain() { self.aux_input.as_ref() } else { None }
     }
+}
+
+/// 段の並びの中での位置 (= plain 値)。
+#[allow(clippy::cast_precision_loss)]
+fn index_of<T: PartialEq + Copy>(all: &[T], v: T) -> f32 {
+    all.iter().position(|x| *x == v).unwrap_or(0) as f32
+}
+
+/// plain 値 (index) を最寄りの段へ丸める。
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn nearest<T: Copy>(all: &[T], v: f32) -> T {
+    let i = (v.round().max(0.0) as usize).min(all.len() - 1);
+    all[i]
 }

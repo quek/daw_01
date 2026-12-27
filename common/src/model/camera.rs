@@ -213,6 +213,9 @@ pub struct ShotLook {
     pub device_windows: Vec<ShotDeviceWindow>,
     /// Par でエンベロープを見ているオペレーター (device ごと)。
     pub selected_envelopes: Vec<(u64, usize)>,
+    /// Auto Filter の Par で、LFO の代わりにエンベロープを出している device / サイドチェインを開いている device。
+    pub auto_filter_envelope: Vec<u64>,
+    pub auto_filter_sidechain: Vec<u64>,
 }
 
 impl Default for ShotLook {
@@ -257,6 +260,8 @@ impl Default for ShotLook {
             audio_editor_gain: 1.0,
             device_windows: Vec::new(),
             selected_envelopes: Vec::new(),
+            auto_filter_envelope: Vec::new(),
+            auto_filter_sidechain: Vec::new(),
         }
     }
 }

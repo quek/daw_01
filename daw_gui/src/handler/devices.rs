@@ -677,11 +677,15 @@ impl AppData {
         format!("Plugin — {label} [{}]", Self::tab_label(&self.cur))
     }
 
-    /// 内蔵シンセの浮かぶ画面のタイトル (`"<device 名> — <トラック名>"`)。本体窓の中なので曲名は要らない。
+    /// 浮かぶ画面のタイトル (`"<device 名> — <トラック名>"`)。本体窓の中なので曲名は要らない。
     pub(crate) fn device_window_title(&self, device_id: u64) -> String {
-        self.plugin_node(device_id).map_or_else(String::new, |(p, track_id)| {
-            format!("{} — {}", self.resolve_name(p), self.cur.song_doc.song().track_display_name(track_id))
-        })
+        let song = self.cur.song_doc.song();
+        let Some((device, track_id)) = self.par_device_node(device_id) else { return String::new() };
+        let name = match device {
+            common::model::Device::Native(n) => n.display_name().into_owned(),
+            _ => device.as_plugin().map_or_else(String::new, |p| self.resolve_name(p).to_string()),
+        };
+        format!("{name} — {}", song.track_display_name(track_id))
     }
 
     /// エディタをいま出すべき所。見えていないタブでは、本体へ絵を送らせない。

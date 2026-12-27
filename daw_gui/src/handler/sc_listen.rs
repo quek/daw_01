@@ -2,15 +2,14 @@
 //!
 //! Listen は **聴き方の都合** なので Song に書かない (`ProjectEphemeral.sc_listen_device`、
 //! Option 1 個なので「プロジェクト内で同時に 1 つ」が型で保証される)。Song を編集するのは
-//! bypass 中の Comp を押したときの有効化だけ (undo 1 step「デバイスを有効化」)。
+//! bypass 中の device を押したときの有効化だけ (undo 1 step「デバイスを有効化」)。
 
-use common::model::NativeKind;
 use common::protocol::AudioCommand;
 
 use crate::state::AppData;
 
 impl AppData {
-    /// `DeviceEvent::SetScListen`。`Some(id)` は Comp のときだけ受け、bypass 中なら先に有効化する。
+    /// `DeviceEvent::SetScListen`。`Some(id)` は Listen を持つ種類のときだけ受け、bypass 中なら先に有効化する。
     pub(crate) fn request_sc_listen(&mut self, device_id: Option<u64>) {
         let Some(id) = device_id else {
             self.set_sc_listen(None);
@@ -19,7 +18,7 @@ impl AppData {
         let Some(dev) = self.cur.song_doc.song().native_by_id(id) else {
             return;
         };
-        if dev.kind() != NativeKind::Comp {
+        if !dev.kind().accepts_listen() {
             return;
         }
         if dev.bypassed {

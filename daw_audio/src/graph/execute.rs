@@ -845,7 +845,7 @@ pub(super) fn run_master_stage(ctx: &RenderCtx<'_>, m: MasterParts<'_>, sync: Op
     let sr_f32 = p.sample_rate as f32;
     m.limiter.process(&limiter, m.limiter_latency, m.l, m.r, n, sr_f32);
     m.meters.limiter_gr_db = m.limiter.gain_reduction_db();
-    crate::mixer::capture_native_gr(&mut m.meters.native_gr, m.program);
+    crate::mixer::capture_readouts(&mut m.meters.readouts, m.program);
 }
 
 /// 1 ブロックの描画の文脈を組む — live (`ProjectRt`) と書き出し ([`render_master_buffer`]) が共有する唯一の入口

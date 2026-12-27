@@ -126,7 +126,7 @@ pub enum DeviceEvent {
     NativeEdit { device_id: u64, edit: NativeEdit },
     /// master の固定 Limiter (チェーン外)。
     MasterLimiterEdit(MasterLimiterEdit),
-    /// SC Listen (聴き方の都合、Song に書かない。bypass 中の Comp を有効化するのだけ Song 編集)。
+    /// SC Listen (聴き方の都合、Song に書かない。bypass 中の device を有効化するのだけ Song 編集)。
     SetScListen { device_id: Option<u64> },
     /// r.md #151: device (plugin / 内蔵 / Parallel) の Mix = 原音との混ぜ具合 (`0..=1`)。Song 編集 + 値 IPC。
     SetDeviceMix { device_id: u64, mix: f32 },
@@ -191,10 +191,11 @@ impl DeviceEvent {
                 NativeKind::ToneEq => "Tone EQ 追加",
                 NativeKind::Reverb => "Reverb 追加",
                 NativeKind::Delay => "Delay 追加",
+                NativeKind::AutoFilter => "Auto Filter 追加",
             },
             E::NativeEdit { edit, .. } => edit.undo_label(),
             E::MasterLimiterEdit(_) => "マスターリミッター変更",
-            // Listen 自体は Song に書かない。snapshot が積まれるのは bypass 中の Comp を有効化したときだけ。
+            // Listen 自体は Song に書かない。snapshot が積まれるのは bypass 中の device を有効化したときだけ。
             E::SetScListen { .. } => "デバイスを有効化",
             E::SetDeviceMix { .. } => "デバイスの Mix",
             // Δ は Song に書かない (snapshot を積まない)。

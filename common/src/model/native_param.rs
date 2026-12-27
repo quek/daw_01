@@ -7,7 +7,7 @@ use bincode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    BusCompParam, BusCompSettings, CompParam, CompSettings, DelayParam, DelaySettings, EqBand, EqParam, EqSettings,
+    AutoFilterParam, AutoFilterSettings, BusCompParam, BusCompSettings, CompParam, CompSettings, DelayParam, DelaySettings, EqBand, EqParam, EqSettings,
     NativeKind, ParamRange, ReverbParam, ReverbSettings, ToneEqBand, ToneEqSettings,
 };
 
@@ -23,6 +23,7 @@ pub enum NativeParamId {
     ToneEq(ToneEqBand),
     Reverb(ReverbParam),
     Delay(DelayParam),
+    AutoFilter(AutoFilterParam),
 }
 
 use NativeParamId as P;
@@ -107,6 +108,54 @@ const DELAY_ALL: [NativeParamId; 21] = [
     P::Delay(DelayParam::Freeze),
 ];
 
+const AUTO_FILTER_ALL: [NativeParamId; 45] = [
+    P::On(NativeKind::AutoFilter),
+    P::AutoFilter(AutoFilterParam::Kind),
+    P::AutoFilter(AutoFilterParam::Slope),
+    P::AutoFilter(AutoFilterParam::Circuit),
+    P::AutoFilter(AutoFilterParam::HiQuality),
+    P::AutoFilter(AutoFilterParam::Freq),
+    P::AutoFilter(AutoFilterParam::DjControl),
+    P::AutoFilter(AutoFilterParam::Pitch),
+    P::AutoFilter(AutoFilterParam::Res),
+    P::AutoFilter(AutoFilterParam::Formant),
+    P::AutoFilter(AutoFilterParam::Morph),
+    P::AutoFilter(AutoFilterParam::Drive),
+    P::AutoFilter(AutoFilterParam::LfoAmt),
+    P::AutoFilter(AutoFilterParam::LfoMode),
+    P::AutoFilter(AutoFilterParam::LfoHz),
+    P::AutoFilter(AutoFilterParam::LfoTime),
+    P::AutoFilter(AutoFilterParam::LfoDiv),
+    P::AutoFilter(AutoFilterParam::LfoSixteenths),
+    P::AutoFilter(AutoFilterParam::LfoWave),
+    P::AutoFilter(AutoFilterParam::LfoMorph),
+    P::AutoFilter(AutoFilterParam::LfoSmooth),
+    P::AutoFilter(AutoFilterParam::LfoStereo),
+    P::AutoFilter(AutoFilterParam::LfoPhase),
+    P::AutoFilter(AutoFilterParam::LfoSpin),
+    P::AutoFilter(AutoFilterParam::LfoOffset),
+    P::AutoFilter(AutoFilterParam::LfoQuantize),
+    P::AutoFilter(AutoFilterParam::LfoSteps),
+    P::AutoFilter(AutoFilterParam::LfoShRate),
+    P::AutoFilter(AutoFilterParam::EnvAmt),
+    P::AutoFilter(AutoFilterParam::EnvAttack),
+    P::AutoFilter(AutoFilterParam::EnvRelease),
+    P::AutoFilter(AutoFilterParam::EnvHold),
+    P::AutoFilter(AutoFilterParam::EnvSh),
+    P::AutoFilter(AutoFilterParam::EnvShRate),
+    P::AutoFilter(AutoFilterParam::Clip),
+    P::AutoFilter(AutoFilterParam::Output),
+    P::AutoFilter(AutoFilterParam::Mix),
+    P::AutoFilter(AutoFilterParam::ScGain),
+    P::AutoFilter(AutoFilterParam::ScMix),
+    P::AutoFilter(AutoFilterParam::ScMono),
+    P::AutoFilter(AutoFilterParam::ScFilter),
+    P::AutoFilter(AutoFilterParam::ScKind),
+    P::AutoFilter(AutoFilterParam::ScFreq),
+    P::AutoFilter(AutoFilterParam::ScQ),
+    P::AutoFilter(AutoFilterParam::ScFilterGain),
+];
+
 const TONE_EQ_ALL: [NativeParamId; 4] = [
     P::On(NativeKind::ToneEq),
     P::ToneEq(ToneEqBand::Low),
@@ -126,6 +175,7 @@ impl NativeParamId {
             P::ToneEq(_) => NativeKind::ToneEq,
             P::Reverb(_) => NativeKind::Reverb,
             P::Delay(_) => NativeKind::Delay,
+            P::AutoFilter(_) => NativeKind::AutoFilter,
         }
     }
 
@@ -139,7 +189,7 @@ impl NativeParamId {
                 EqParam::Gain => band.has_gain(),
                 EqParam::Q => band.has_q_knob(),
             },
-            P::On(_) | P::Comp(_) | P::BusComp(_) | P::ToneEq(_) | P::Reverb(_) | P::Delay(_) => true,
+            P::On(_) | P::Comp(_) | P::BusComp(_) | P::ToneEq(_) | P::Reverb(_) | P::Delay(_) | P::AutoFilter(_) => true,
         }
     }
 
@@ -154,6 +204,7 @@ impl NativeParamId {
             P::ToneEq(b) => b.range(),
             P::Reverb(p) => p.range(),
             P::Delay(p) => p.range(),
+            P::AutoFilter(p) => p.range(),
         }
     }
 
@@ -168,6 +219,7 @@ impl NativeParamId {
             P::ToneEq(b) => b.label(),
             P::Reverb(p) => p.label(),
             P::Delay(p) => p.label(),
+            P::AutoFilter(p) => p.label(),
         }
     }
 
@@ -176,6 +228,7 @@ impl NativeParamId {
     pub fn lane_label(self) -> &'static str {
         match self {
             P::Eq { band, param } => eq_lane_label(band, param),
+            P::AutoFilter(p) => p.lane_label(),
             P::On(_) | P::Comp(_) | P::BusComp(_) | P::ToneEq(_) | P::Reverb(_) | P::Delay(_) => self.knob_label(),
         }
     }
@@ -190,6 +243,7 @@ impl NativeParamId {
             NativeKind::ToneEq => &TONE_EQ_ALL,
             NativeKind::Reverb => &REVERB_ALL,
             NativeKind::Delay => &DELAY_ALL,
+            NativeKind::AutoFilter => &AUTO_FILTER_ALL,
         }
     }
 
@@ -204,15 +258,17 @@ impl NativeParamId {
             P::ToneEq(b) => Some(ToneEqSettings::default().gain_db(b)),
             P::Reverb(p) => Some(ReverbSettings::default().param(p)),
             P::Delay(p) => Some(DelaySettings::default().param(p)),
+            P::AutoFilter(p) => Some(AutoFilterSettings::default().param(p)),
         }
     }
 
-    /// 段階式の表示ラベル (`Some` = 段階式。Bus Comp の 3 つと Delay の Div / Pattern / Mode / Drive)。
+    /// 段階式の表示ラベル (`Some` = 段階式)。
     #[must_use]
     pub fn step_labels(self) -> Option<&'static [&'static str]> {
         match self {
             P::BusComp(p) => p.step_labels(),
             P::Delay(p) => p.step_labels(),
+            P::AutoFilter(p) => p.step_labels(),
             P::On(_) | P::Comp(_) | P::Eq { .. } | P::ToneEq(_) | P::Reverb(_) => None,
         }
     }
@@ -222,7 +278,7 @@ impl NativeParamId {
     pub fn eq_band(self) -> Option<EqBand> {
         match self {
             P::Eq { band, .. } => Some(band),
-            P::On(_) | P::Comp(_) | P::BusComp(_) | P::ToneEq(_) | P::Reverb(_) | P::Delay(_) => None,
+            P::On(_) | P::Comp(_) | P::BusComp(_) | P::ToneEq(_) | P::Reverb(_) | P::Delay(_) | P::AutoFilter(_) => None,
         }
     }
 }

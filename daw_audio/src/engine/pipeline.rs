@@ -552,9 +552,9 @@ impl ProjectRt {
         for (owner, bufs) in &mut self.cached_schedule.meter_bufs {
             for (slot, buf) in self.pipe.slots.iter_mut().zip(bufs) {
                 let gr = if *owner == crate::graph::schedule::MASTER_OWNER {
-                    Some(&mut slot.meters.native_gr)
+                    Some(&mut slot.meters.readouts)
                 } else {
-                    slot.outs.get_mut(*owner as usize).map(|o| &mut o.native_gr)
+                    slot.outs.get_mut(*owner as usize).map(|o| &mut o.readouts)
                 };
                 if let Some(gr) = gr.filter(|gr| gr.capacity() < buf.capacity()) {
                     std::mem::swap(gr, buf);

@@ -51,6 +51,7 @@ const WIRE_SOURCES: &[&str] = &[
     // r.md #134 / #135: 内蔵 Reverb / Delay の値 (NativeParams の variant として wire を渡る)。
     "src/model/native/reverb.rs",
     "src/model/native/delay.rs",
+    "src/model/native/auto_filter.rs",
     "src/model/native_param.rs",
     // master のフェーダー後 Limiter (Song.master_limiter / SetMasterLimiter)。
     "src/model/master_limiter.rs",

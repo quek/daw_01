@@ -478,7 +478,7 @@ pub struct ProgramCtx<'a> {
 
 impl<'a> ProgramCtx<'a> {
     /// buffer の頭の絶対秒 (ボイスの起点と同じ軸)。
-    fn buffer_secs(&self) -> f64 {
+    pub(super) fn buffer_secs(&self) -> f64 {
         self.mod_plane.first_sample() as f64 / f64::from(self.sample_rate.max(1))
     }
 

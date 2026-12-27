@@ -588,7 +588,7 @@ struct PlaneTicks {
     plane: Option<common::audio_bridge::TelemetryPlane>,
     peaks: Vec<(u32, f32, f32)>,
     voices: Vec<(u32, common::audio_bridge::VoiceSnapshot)>,
-    native: Vec<(u64, f32)>,
+    native: Vec<(u64, common::audio_bridge::NativeReadout)>,
     mods: common::mod_plane::ModPlane,
     launcher: Vec<(u64, common::audio_bridge::LauncherRowSnapshot)>,
 }
@@ -614,7 +614,7 @@ impl PlaneTicks {
         // master の Limiter の GR は面の外 (per-track のメーターと同じ tick で送る)。
         let master_limiter_gr_db = active.master_limiter_gr_db();
         let Some(p) = self.plane.as_ref() else {
-            return send(AppEvent::TrackPeaksTick { project, tracks: None, native_gr: None, master_limiter_gr_db, elapsed });
+            return send(AppEvent::TrackPeaksTick { project, tracks: None, native: None, master_limiter_gr_db, elapsed });
         };
         // docs/plan_modulation.md §4.2 / r.md #89: 変調値面は id 表と値の組なので seqlock で読む。破れた tick は
         // **送らない** (破れた組を送ると 1 フレームだけ別のソースの値で絵が動く)。
@@ -627,14 +627,14 @@ impl PlaneTicks {
         if tracks_ok && !send(AppEvent::TrackVoicesTick { project, voices: std::mem::take(&mut self.voices) }) {
             return false;
         }
-        // r.md #129: 内蔵 device の GR 面は engine の compile 順なので id 昇順に並べて送る (GUI は表示値と
+        // r.md #129: 内蔵 device の値の面は engine の compile 順なので id 昇順に並べて送る (GUI は表示値と
         // 1 回のマージで突き合わせる、`NativeGrDisplay::update`)。
-        let native_gr = p.read_native_meters(&mut self.native).then(|| {
+        let native = p.read_native_meters(&mut self.native).then(|| {
             self.native.sort_unstable_by_key(|e| e.0);
             self.native.clone()
         });
         let tracks = tracks_ok.then(|| std::mem::take(&mut self.peaks));
-        if !send(AppEvent::TrackPeaksTick { project, tracks, native_gr, master_limiter_gr_db, elapsed }) {
+        if !send(AppEvent::TrackPeaksTick { project, tracks, native, master_limiter_gr_db, elapsed }) {
             return false;
         }
         // r.md #87: ランチャーの走行状態。**`Song` には入らない表示専用データ** (計画書 §1.4) で、フォロー

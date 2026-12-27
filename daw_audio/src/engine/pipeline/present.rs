@@ -119,7 +119,7 @@ impl ProjectRt {
         let s = &self.pipe.slots[i];
         telemetry.set_master_limiter_gr_db(s.meters.limiter_gr_db);
         let Some(plane) = self.plane.as_deref() else { return };
-        plane.publish_native_meters(s.meters.device_gr(&s.outs[..s.outs.len().min(song.tracks.len())]));
+        plane.publish_native_meters(s.meters.device_readouts(&s.outs[..s.outs.len().min(song.tracks.len())]));
         let stage = &self.input_stage;
         plane.publish_tracks(song.tracks.iter().zip(&s.outs).enumerate().map(|(t, (track, o))| {
             // r.md #156: 録音待機中でモニターしていないトラックは入力レベルを出す。
@@ -136,12 +136,12 @@ impl ProjectRt {
     pub(in crate::engine) fn stage_native_gr(&mut self, gr: impl Fn(u64) -> f32) {
         let sched = &mut self.cached_schedule;
         for ns in sched.track_programs.iter_mut().chain([&mut sched.master_program]).flat_map(|p| &mut p.natives) {
-            ns.gr_db = gr(ns.device_id);
+            ns.readout = common::audio_bridge::NativeReadout::GainReduction(gr(ns.device_id));
         }
         let s = &mut self.pipe.slots[0];
         for (o, p) in s.outs.iter_mut().zip(&sched.track_programs) {
             o.capture_meters(p);
         }
-        crate::mixer::capture_native_gr(&mut s.meters.native_gr, &sched.master_program);
+        crate::mixer::capture_readouts(&mut s.meters.readouts, &sched.master_program);
     }
 }

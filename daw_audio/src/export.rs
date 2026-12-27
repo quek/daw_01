@@ -1083,7 +1083,7 @@ fn render_loop(
         let shown = || LiveBlock {
             frames,
             peaks: tracks().map(|(t, o)| (t.id, o.peak_l, o.peak_r)).collect(),
-            native_gr: w.meters.device_gr(&w.outs).collect(),
+            readouts: w.meters.device_readouts(&w.outs).collect(),
             limiter_gr_db: w.meters.limiter_gr_db,
             voices: tracks().flat_map(|(t, o)| o.voices.iter().map(|v| (t.id, *v))).collect(),
             rows: w.launcher.shown_rows(span.end_beat()).collect(),

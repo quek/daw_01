@@ -2,7 +2,7 @@
 //! RT 実行 (`docs/plan_rack_native_devices.md` §8.2 / §8.4)。
 //!
 //! - [`NativeScratch`] — device 1 台ぶんの DSP 状態 / bypass の crossfade / SC の受け皿 /
-//!   Listen の受け皿 / GR。compile 時に `ChainProgram::natives` へ確保し、device id で引き継ぐ。
+//!   Listen の受け皿 / 表示用の値。compile 時に `ChainProgram::natives` へ確保し、device id で引き継ぐ。
 //! - [`run_native`] — op 1 つの実行 (値の解決 → crossfade → SC → DSP → scope)。
 //! - [`apply_listen_override`] — SC Listen: トラックのチェーン出力 (PostFx 点) を検出信号で置き換える。
 //! - [`stage_native_sidechain`] — `NodeOp::NativeSidechainTap` の staging (post-dispatch)。
@@ -11,14 +11,16 @@
 //!
 //! RT 規約: 確保・ロック・I/O なし。バッファはすべて compile 時に確保済み。
 
+use common::audio_bridge::NativeReadout;
 use common::device_scope_bridge::DeviceScopeBridgeHandle;
-use common::model::{NativeDevice, NativeKind, TapPoint, TapSource};
+use common::model::{AutomationTarget, NativeDevice, NativeKind, NativeParamId, NativeParams, TapPoint, TapSource};
 
 use super::mix::{program_tap_owner, resolve_program_tap, resolve_scratch_tap};
 use super::program::{ChainProgram, ProgramCtx};
 use super::schedule::{BufRef, MASTER_OWNER};
 use crate::mixer::{MAX_FRAMES, TrackScratch};
-use crate::native_dsp::{NativeBlock, NativeDsp};
+use super::DelayLine;
+use crate::native_dsp::{BlockAt, NativeBlock, NativeDsp, native_latency};
 
 /// bypass を切り替えたときの crossfade の長さ (ms)。
 pub const NATIVE_BYPASS_FADE_MS: f32 = 5.0;
@@ -103,7 +105,7 @@ impl Default for ScStage {
     }
 }
 
-/// SC Listen の受け皿 (Comp だけが持つ。`MAX_FRAMES` × 2ch、compile 時確保)。
+/// SC Listen の受け皿 (Listen を持つ種類だけが持つ。`MAX_FRAMES` × 2ch、compile 時確保)。
 pub struct ListenBuf {
     l: Vec<f32>,
     r: Vec<f32>,
@@ -131,11 +133,15 @@ pub struct NativeScratch {
     pub sc_mode: ScMode,
     /// `sc_mode == Staged` のときだけ `Some`。
     pub sc: Option<ScStage>,
-    /// Comp のときだけ `Some`。
+    /// Listen を持つ種類のときだけ `Some`。
     pub listen: Option<ListenBuf>,
-    /// 直前 buffer の GR (dB、0 以下)。処理していなければ 0。
-    pub gr_db: f32,
-    /// GR 面へ publish するか (= GR を持つ種類。面の容量は曲が要る数から決まるので枠は無い)。
+    /// 遅れのある device の原音: bypass 中の素通しと切り替えの crossfade を、鳴っている音と揃える。
+    dry_delay: Option<DelayLine>,
+    /// LFO が動かす値のサンプルごとの列 (Auto Filter だけ)。
+    main: Option<Vec<f32>>,
+    /// 直前 buffer の表示用の値。処理していなければ GR 0。
+    pub readout: NativeReadout,
+    /// 表示用の値を publish するか (`NativeKind::has_readout`。面の容量は曲が要る数から決まるので枠は無い)。
     pub meter: bool,
 }
 
@@ -145,6 +151,7 @@ impl NativeScratch {
     #[must_use]
     pub fn new(nd: &NativeDevice, track_id: u32, sample_rate: u32) -> Self {
         let kind = nd.kind();
+        let latency = native_latency(&nd.params);
         // 自トラックの Pre-FX は同じ pass の snapshot を直接読む (staging も依存辺も要らない)。
         // 処理しうるか (`can_activate`) は見ない — snapshot は bypass と無関係に取られる。
         let own_prefx = nd
@@ -152,13 +159,15 @@ impl NativeScratch {
             .is_some_and(|r| r.tap.source == TapSource::Track(track_id) && r.tap.tap_point == TapPoint::PreFx);
         Self {
             device_id: nd.id,
-            dsp: NativeDsp::new(kind, sample_rate.max(1) as f32),
+            dsp: NativeDsp::new(&nd.params, sample_rate.max(1) as f32),
             fade: BypassFade::new(!nd.bypassed),
             sc_mode: if own_prefx { ScMode::OwnPreFx } else { ScMode::None },
             sc: None,
             listen: kind.accepts_listen().then(ListenBuf::new),
-            gr_db: 0.0,
-            meter: kind.has_gain_reduction(),
+            dry_delay: (latency > 0).then(|| DelayLine::with_capacity(latency + 1)),
+            main: (kind == NativeKind::AutoFilter).then(|| vec![0.0; MAX_FRAMES]),
+            readout: NativeReadout::default(),
+            meter: kind.has_readout(),
         }
     }
 
@@ -167,7 +176,10 @@ impl NativeScratch {
     pub fn adopt_state_from(&mut self, old: &mut NativeScratch) {
         if self.dsp.adopt_state_from(&mut old.dsp) {
             self.fade = old.fade;
-            self.gr_db = old.gr_db;
+            self.readout = old.readout;
+            if let (Some(a), Some(b)) = (self.dry_delay.as_mut(), old.dry_delay.as_mut()) {
+                a.adopt(b);
+            }
             if let (Some(a), Some(b)) = (self.sc.as_mut(), old.sc.as_mut()) {
                 std::mem::swap(a, b);
             }
@@ -178,7 +190,7 @@ impl NativeScratch {
 /// 「聴き方・見方」の状態。Song の外にあり、**書き出し / ラウドネス解析 / bounce は常に既定値**。
 #[derive(Clone, Copy, Default)]
 pub struct NativeIo<'a> {
-    /// SC Listen 中の Comp の device id (`0` = 無し)。
+    /// SC Listen 中の内蔵 device の id (`0` = 無し)。
     pub sc_listen: u64,
     /// device scope (EQ Par のスペクトラム) の書き先。scope project の live 描画だけ `Some`。
     pub scopes: Option<DeviceScopeTap<'a>>,
@@ -224,7 +236,7 @@ impl ScopeSink for DeviceScopeBridgeHandle {
 /// 1. device を引く (無い / 種類違いは素通し、GR 0)
 /// 2. 値を解決する (レーン → 変調、block-rate)
 /// 3. crossfade を進める (落ち着いた bypass はここで抜ける。OFF → ON は DSP を無音から再開)
-/// 4. SC を解決する / 5. Listen / 6. DSP / 7. フェード中なら dry と混ぜる / 8. GR / 9. scope
+/// 4. SC を解決する / 5. Listen / 6. DSP / 7. フェード中なら dry と混ぜる / 8. 表示用の値 / 9. scope
 #[allow(clippy::too_many_arguments)]
 pub fn run_native(
     ns: &mut NativeScratch,
@@ -241,7 +253,7 @@ pub fn run_native(
     let Some(dev) =
         ctx.song.and_then(|s| ctx.index.native_in(s, ctx.owner, ns.device_id)).filter(|d| d.kind() == ns.dsp.kind())
     else {
-        ns.gr_db = 0.0;
+        ns.readout = NativeReadout::default();
         return;
     };
     let v = resolve_values(ctx, dev, track_id);
@@ -249,21 +261,29 @@ pub fn run_native(
     #[allow(clippy::cast_precision_loss)]
     let sample_rate = ctx.sample_rate as f32;
     let (from, to) = ns.fade.advance(active, n, sample_rate);
+    let (dry_l, dry_r) = dry;
+    let room = dry_l.len() >= n && dry_r.len() >= n;
+    let fading = (from != 1.0 || to != 1.0) && room;
+    if (fading || ns.dry_delay.is_some()) && room {
+        dry_l[..n].copy_from_slice(&bus_l[..n]);
+        dry_r[..n].copy_from_slice(&bus_r[..n]);
+        if let Some(line) = &mut ns.dry_delay {
+            line.step_in_place(&mut dry_l[..n], &mut dry_r[..n], usize::MAX);
+        }
+    }
     if from == 0.0 && to == 0.0 {
-        ns.gr_db = 0.0;
+        if ns.dry_delay.is_some() && room {
+            bus_l[..n].copy_from_slice(&dry_l[..n]);
+            bus_r[..n].copy_from_slice(&dry_r[..n]);
+        }
+        ns.readout = NativeReadout::default();
         write_scope(ctx, ns.device_id, bus_l, bus_r, n);
         return;
     }
     if from == 0.0 {
         ns.dsp.reset();
     }
-    let (dry_l, dry_r) = dry;
-    let fading = (from != 1.0 || to != 1.0) && dry_l.len() >= n && dry_r.len() >= n;
-    if fading {
-        dry_l[..n].copy_from_slice(&bus_l[..n]);
-        dry_r[..n].copy_from_slice(&bus_r[..n]);
-    }
-    let NativeScratch { device_id, dsp, sc_mode, sc, listen, gr_db, .. } = ns;
+    let NativeScratch { device_id, dsp, sc_mode, sc, listen, main, readout, .. } = ns;
     let sidechain = match *sc_mode {
         ScMode::None => None,
         ScMode::OwnPreFx => ctx.own_pre_fx,
@@ -271,7 +291,7 @@ pub fn run_native(
         // 長さ 0 = 全サンプル 0 とみなす (`NativeBlock::sidechain`)。
         ScMode::Silent => Some((&[][..], &[][..])),
     };
-    let listen_out = if active && dsp.kind() == NativeKind::Comp && ctx.native.sc_listen == *device_id {
+    let listen_out = if active && dsp.kind().accepts_listen() && ctx.native.sc_listen == *device_id {
         listen.as_mut().map(|b| (&mut b.l[..], &mut b.r[..]))
     } else {
         None
@@ -279,9 +299,18 @@ pub fn run_native(
     if listen_out.is_some() {
         *listen_pending = Some(native_slot);
     }
-    let gr = dsp.process(
+    let at = BlockAt {
+        playing: ctx.playing,
+        beat: ctx.playhead_beats,
+        secs: ctx.buffer_secs(),
+        first_sample: ctx.mod_plane.first_sample(),
+        // id は連番なので、混ぜないと隣の device と同じ乱数の並びになる。
+        seed: common::modulators::reseed(*device_id),
+        main: main.as_mut().and_then(|buf| fill_main(ctx, dev, &v.params, track_id, buf)),
+    };
+    let shown = dsp.process(
         &v.params,
-        NativeBlock { l: bus_l, r: bus_r, n, sample_rate, bpm: ctx.current_bpm, sidechain, listen_out },
+        NativeBlock { l: bus_l, r: bus_r, n, sample_rate, bpm: ctx.current_bpm, sidechain, listen_out, at },
     );
     if fading {
         #[allow(clippy::cast_precision_loss)]
@@ -293,8 +322,42 @@ pub fn run_native(
             bus_r[i] = dry_r[i] + (bus_r[i] - dry_r[i]) * w;
         }
     }
-    *gr_db = if active { gr } else { 0.0 };
+    *readout = if active { shown } else { NativeReadout::default() };
     write_scope(ctx, *device_id, bus_l, bus_r, n);
+}
+
+/// Auto Filter のカットオフ (種類によっては別の値) を動かすオートメーションと変調を、サンプルごとに解く。
+/// buffer ごとの値では、大きな buffer で段になって聞こえる。動かすものが無ければ `None`。
+fn fill_main<'a>(
+    ctx: &ProgramCtx<'_>,
+    dev: &NativeDevice,
+    live: &NativeParams,
+    owner: u32,
+    buf: &'a mut [f32],
+) -> Option<&'a [f32]> {
+    let (NativeParams::AutoFilter(s), Some(song)) = (live, ctx.song) else { return None };
+    let param = NativeParamId::AutoFilter(s.kind.main_param());
+    let target = AutomationTarget::NativeParam { device_id: dev.id, param };
+    let store = ctx.owner_store();
+    if store.enabled_lane(&target).is_none() && store.routings_for(&target).is_empty() {
+        return None;
+    }
+    crate::automation::fill_target_ramp(
+        song,
+        owner,
+        store,
+        ctx.rows,
+        ctx.sample_rate,
+        f64::from(ctx.current_bpm),
+        ctx.playhead_beats,
+        ctx.frames,
+        target,
+        dev.param(param)?,
+        buf,
+        ctx.recording_lanes,
+        ctx.mod_plane,
+    );
+    Some(buf)
 }
 
 /// この buffer で効く値。store が空なら静的な値そのまま (§8.8-5: 解決を省く)。
@@ -332,7 +395,7 @@ pub(crate) fn write_scope_tap(scopes: Option<DeviceScopeTap<'_>>, device_id: u64
     }
 }
 
-/// SC Listen の置換 (K25d)。この buffer で検出信号を書いた Comp があれば、それでバス
+/// SC Listen の置換 (K25d)。この buffer で検出信号を書いた device があれば、それでバス
 /// (= トラックのチェーン出力、PostFx 点) を置き換える。呼ぶのは PostFx 点の 3 か所
 /// (leaf の pre-fader snapshot の前 / group の同じ位置 / master の fx chain の後)。
 pub fn apply_listen_override(program: &mut ChainProgram, bus_l: &mut [f32], bus_r: &mut [f32], n: usize) {

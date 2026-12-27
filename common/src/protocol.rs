@@ -150,7 +150,7 @@ pub enum WavExportKind {
         /// daw_gui がプラグインのエディタの絵を撮りながら少しずつ進めさせる
         /// ([`crate::audio_bridge::ProjectTelemetry::export_limit`])。
         paced: bool,
-        /// DAW の画面ごとの書き出しなら、スペクトラムを出しうる EQ の device id (`.live` に音を録る)。
+        /// DAW の画面ごとの書き出しなら、スペクトラムを出しうる内蔵 device の id (`.live` に音を録る)。
         screen: Option<Vec<u64>>,
     },
     /// 動画書き出しの範囲の**直前**。可視化に渡す音を録るだけなので、余韻は描かない。
@@ -608,14 +608,14 @@ pub enum AudioCommand {
     /// 値のみの即時更新で、構造 (配線 / 位置) はフレーム末の `LoadSong` が運ぶ。
     ///
     /// パラメーター 1 個ごとの variant を並べず **値 1 組**を送る: `NativeParams` は数値だけの
-    /// `Copy` 型 (約 100 byte) なので bulk には当たらない (不変条件 2)。`device_id` は song 全体で
+    /// `Copy` 型 (200 byte 以下) なので bulk には当たらない (不変条件 2)。`device_id` は song 全体で
     /// 一意なので track を持たない (前例 `SetChainGain`)。種類違いの値は受信側が捨てる。
     SetNativeDevice { project: ProjectKey, device_id: u64, bypassed: bool, params: crate::model::NativeParams },
     /// r.md #129: master のフェーダー後 Limiter の値。先読み遅延の有無は `LoadSong` の compile が焼く。
     SetMasterLimiter { project: ProjectKey, limiter: crate::model::MasterLimiterSettings },
-    /// r.md #129: SC Listen する Comp の device id (`None` = 解除)。**聴き方の都合**で Song には書かない。
+    /// r.md #129: SC Listen する内蔵 device の id (`None` = 解除)。**聴き方の都合**で Song には書かない。
     /// engine は `SetScListen` と `CloseProject` 以外で値を変えない (LoadSong / project 切替でも解除しない)。
-    /// Comp 以外の id は engine が無視する。
+    /// Listen を持たない種類 (`NativeKind::accepts_listen`) の id は engine が無視する。
     SetScListen { project: ProjectKey, device_id: Option<u64> },
     /// r.md #157: 再生中にコードトラックを鳴らすトラック (`None` = 鳴らさない) と voicing。**聴き方の都合**で
     /// Song には書かない (`SetScListen` と同じ扱い: 書き出しに入らず、engine は LoadSong / project 切替でも

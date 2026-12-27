@@ -107,18 +107,18 @@ pub struct BlockEvents<'a> {
 #[derive(Default)]
 pub struct MasterMeters {
     pub limiter_gr_db: f32,
-    pub native_gr: Vec<(u64, f32)>,
+    pub readouts: Vec<(u64, common::audio_bridge::NativeReadout)>,
 }
 
 impl MasterMeters {
     #[must_use]
     pub fn new() -> Self {
-        Self { limiter_gr_db: 0.0, native_gr: Vec::with_capacity(crate::mixer::MAX_TRACK_METERS) }
+        Self { limiter_gr_db: 0.0, readouts: Vec::with_capacity(crate::mixer::MAX_TRACK_METERS) }
     }
 
-    /// 全トラックと master の内蔵 device の `(device id, GR dB)`。
-    pub fn device_gr<'a>(&'a self, outs: &'a [TrackOut]) -> impl Iterator<Item = (u64, f32)> + 'a {
-        outs.iter().flat_map(|o| &o.native_gr).chain(&self.native_gr).copied()
+    /// 全トラックと master の内蔵 device の `(device id, 表示用の値)`。
+    pub fn device_readouts<'a>(&'a self, outs: &'a [TrackOut]) -> impl Iterator<Item = (u64, common::audio_bridge::NativeReadout)> + 'a {
+        outs.iter().flat_map(|o| &o.readouts).chain(&self.readouts).copied()
     }
 }
 

@@ -144,6 +144,15 @@ impl AppData {
             mix(id);
             mix(gr_norm(gr));
         }
+        // フィルタの動きは図が見えている device だけ (LFO は停止中も回るので、隠れたぶんで描き直し続けない)。
+        let motion = &self.cur.transport.live.filter_motion;
+        let shown = if motion.is_empty() { Vec::new() } else { self.wanted_device_scopes() };
+        for (id, motion) in motion.iter().filter(|(id, _)| shown.contains(id)) {
+            mix(*id);
+            for m in motion {
+                mix(quantize(0.5 + 0.5 * m.clamp(-1.0, 1.0), 512.0));
+            }
+        }
         mix(gr_norm(self.cur.transport.live.master_limiter_gr));
         // r.md #117: 鳴っているボイス (変調ラックの per-voice カーソル)。 停止中でも
         // プレビュー note で増減するので、 起点をそのまま混ぜる (収束する値)。

@@ -1,4 +1,4 @@
-//! r.md #129: 内蔵 device (Comp / EQ / Bus Comp / Tone EQ) と master Limiter の DSP 状態
+//! r.md #129: 内蔵 device と master Limiter の DSP 状態
 //! (`docs/plan_rack_native_devices.md` §8.2)。旧 `mixer/channel_strip.rs` と
 //! `mixer/master_strip.rs` を置き換える。
 //!
@@ -9,11 +9,12 @@
 //!
 //! RT 規約: 確保・ロック・I/O なし。三角関数を呼ぶ係数の組み直しは値が変わった buffer だけ。
 //! Comp / EQ / Bus Comp / Tone EQ の状態は固定長なので引き継ぎ ([`NativeDsp::adopt_state_from`])
-//! は構造体のコピー、Reverb / Delay は秒オーダーの遅延メモリを持つので **swap で move** する。
+//! は構造体のコピー、Reverb / Delay / Auto Filter は遅延メモリを持つので **swap で move** する。
 //! どちらも RT 上では確保も解放もしない — 遅延メモリを確保するのは [`NativeDsp::new`]
 //! (compile 時 = off-RT) だけで、[`NativeDsp::reset`] は容量を保ったまま 0 埋めする
 //! (`reset` は bypass の OFF → ON で **RT から** 呼ばれる)。
 
+pub mod auto_filter;
 mod bus_comp;
 mod comp;
 mod delay;
@@ -26,9 +27,19 @@ mod tone_eq;
 mod tests;
 
 use common::dsp::{Biquad, BiquadState, StereoBiquad};
+use common::audio_bridge::NativeReadout;
 use common::model::{NativeKind, NativeParams};
 
 pub use limiter::MasterLimiterState;
+
+/// 内蔵 device の遅れ (サンプル)。compile 時の Song の値で決まり、bypass 中も同じ (`run_native` が素通しも同じだけ遅らせる)。
+#[must_use]
+pub fn native_latency(params: &NativeParams) -> usize {
+    match params {
+        NativeParams::AutoFilter(s) if s.hi_quality => auto_filter::HQ_LATENCY,
+        _ => 0,
+    }
+}
 
 /// [`NativeDsp::process`] に渡す 1 buffer。
 pub struct NativeBlock<'a> {
@@ -42,15 +53,31 @@ pub struct NativeBlock<'a> {
     /// 外部 (または自トラック Pre-FX) の検出信号。長さが `n` に足りない分は 0 とみなす。
     /// `None` = 自分の入力で検出する。SC を受けない種類は無視する。
     pub sidechain: Option<(&'a [f32], &'a [f32])>,
-    /// SC Listen: SC フィルタを通した後の検出信号の書き先 (Comp 以外では常に `None`)。
+    /// SC Listen: SC フィルタを通した後の検出信号の書き先 (`NativeKind::accepts_listen` でない種類では常に `None`)。
     /// バス自体は通常どおり処理する。
     pub listen_out: Option<(&'a mut [f32], &'a mut [f32])>,
+    /// 曲の中の位置と device ごとの値 (Auto Filter の LFO)。
+    pub at: BlockAt<'a>,
+}
+
+/// buffer の頭の曲の位置と、時間で動く device だけが使う値。
+#[derive(Clone, Copy, Default)]
+pub struct BlockAt<'a> {
+    pub playing: bool,
+    pub beat: f64,
+    pub secs: f64,
+    /// buffer の頭の絶対サンプル位置 (続きかどうかの判定)。
+    pub first_sample: u64,
+    /// 乱数の波形の種 (device id)。
+    pub seed: u64,
+    /// LFO が動かす値のサンプルごとの列 (オートメーションか変調があるとき)。
+    pub main: Option<&'a [f32]>,
 }
 
 /// 内蔵 device 1 台ぶんの DSP 状態 (種類ごと)。
 ///
 /// variant の大きさは揃っていないが Box にしない: 状態は compile 時に `ChainProgram::natives` へ
-/// 並べて確保する。Reverb / Delay だけが中に `Vec` (遅延リング) を持ち、その確保も compile 時。
+/// 並べて確保する。Reverb / Delay / Auto Filter だけが中に `Vec` (遅延リング) を持ち、その確保も compile 時。
 #[allow(clippy::large_enum_variant)]
 pub enum NativeDsp {
     Comp(comp::CompState),
@@ -59,19 +86,21 @@ pub enum NativeDsp {
     ToneEq(tone_eq::ToneEqState),
     Reverb(reverb::ReverbState),
     Delay(delay::DelayState),
+    AutoFilter(auto_filter::AutoFilterState),
 }
 
 impl NativeDsp {
-    /// **off-RT 専用** (compile から呼ばれる)。Reverb / Delay はここで遅延メモリを確保する。
+    /// **off-RT 専用** (compile から呼ばれる)。Reverb / Delay / Auto Filter はここで遅延メモリを確保する。
     #[must_use]
-    pub fn new(kind: NativeKind, sample_rate: f32) -> Self {
-        match kind {
-            NativeKind::Comp => Self::Comp(comp::CompState::default()),
-            NativeKind::Eq => Self::Eq(eq::EqState::default()),
-            NativeKind::BusComp => Self::BusComp(bus_comp::BusCompState::default()),
-            NativeKind::ToneEq => Self::ToneEq(tone_eq::ToneEqState::default()),
-            NativeKind::Reverb => Self::Reverb(reverb::ReverbState::new(sample_rate)),
-            NativeKind::Delay => Self::Delay(delay::DelayState::new(sample_rate)),
+    pub fn new(params: &NativeParams, sample_rate: f32) -> Self {
+        match params {
+            NativeParams::Comp(_) => Self::Comp(comp::CompState::default()),
+            NativeParams::Eq(_) => Self::Eq(eq::EqState::default()),
+            NativeParams::BusComp(_) => Self::BusComp(bus_comp::BusCompState::default()),
+            NativeParams::ToneEq(_) => Self::ToneEq(tone_eq::ToneEqState::default()),
+            NativeParams::Reverb(_) => Self::Reverb(reverb::ReverbState::new(sample_rate)),
+            NativeParams::Delay(_) => Self::Delay(delay::DelayState::new(sample_rate)),
+            NativeParams::AutoFilter(s) => Self::AutoFilter(auto_filter::AutoFilterState::new(sample_rate, s.hi_quality)),
         }
     }
 
@@ -84,6 +113,7 @@ impl NativeDsp {
             Self::ToneEq(_) => NativeKind::ToneEq,
             Self::Reverb(_) => NativeKind::Reverb,
             Self::Delay(_) => NativeKind::Delay,
+            Self::AutoFilter(_) => NativeKind::AutoFilter,
         }
     }
 
@@ -98,27 +128,30 @@ impl NativeDsp {
             // 遅延リングは容量を保ったまま 0 埋めする (ここで確保すると RT 違反)。
             Self::Reverb(st) => st.reset(),
             Self::Delay(st) => st.reset(),
+            Self::AutoFilter(st) => st.reset(),
         }
     }
 
-    /// `params` で 1 buffer を処理し、この buffer の GR (dB、0 以下) を返す。EQ 系は 0。
-    /// `params` の種類が自分と違えば素通しして 0 (構造の変更は song と schedule が同じ便で届くので
+    /// `params` で 1 buffer を処理し、この buffer の表示用の値を返す。GR を持たない種類は GR 0。
+    /// `params` の種類が自分と違えば素通しして GR 0 (構造の変更は song と schedule が同じ便で届くので
     /// 通常は起きない、防御用)。
-    pub fn process(&mut self, params: &NativeParams, b: NativeBlock<'_>) -> f32 {
-        match (self, params) {
+    pub fn process(&mut self, params: &NativeParams, b: NativeBlock<'_>) -> NativeReadout {
+        let gr = match (self, params) {
             (Self::Comp(st), NativeParams::Comp(s)) => st.process(s, b),
             (Self::Eq(st), NativeParams::Eq(s)) => st.process(s, b),
             (Self::BusComp(st), NativeParams::BusComp(s)) => st.process(s, b),
             (Self::ToneEq(st), NativeParams::ToneEq(s)) => st.process(s, b),
             (Self::Reverb(st), NativeParams::Reverb(s)) => st.process(s, b),
             (Self::Delay(st), NativeParams::Delay(s)) => st.process(s, b),
+            (Self::AutoFilter(st), NativeParams::AutoFilter(s)) => return NativeReadout::Motion(st.process(s, b)),
             _ => 0.0,
-        }
+        };
+        NativeReadout::GainReduction(gr)
     }
 
     /// 再 compile を跨ぐ状態の引き継ぎ。同じ種類のときだけ `old` の状態を引き取って `true`。
     ///
-    /// 固定長の 4 種はコピー、遅延メモリを持つ 2 種は **swap** (RT 上でポインタを入れ替えるだけ。
+    /// 固定長の 4 種はコピー、遅延メモリを持つ 3 種は **swap** (RT 上でポインタを入れ替えるだけ。
     /// 確保も解放もしない — `old` は呼び出し側が持ったまま次の swap で捨てられる)。
     /// 容量が違う = サンプルレートが変わったときは引き継がない (長さの意味が変わっている)。
     pub fn adopt_state_from(&mut self, old: &mut NativeDsp) -> bool {
@@ -129,6 +162,7 @@ impl NativeDsp {
             (Self::ToneEq(a), Self::ToneEq(b)) => *a = *b,
             (Self::Reverb(a), Self::Reverb(b)) if a.capacity_key() == b.capacity_key() => std::mem::swap(a, b),
             (Self::Delay(a), Self::Delay(b)) if a.capacity_key() == b.capacity_key() => std::mem::swap(a, b),
+            (Self::AutoFilter(a), Self::AutoFilter(b)) if a.capacity_key() == b.capacity_key() => std::mem::swap(a, b),
             _ => return false,
         }
         true

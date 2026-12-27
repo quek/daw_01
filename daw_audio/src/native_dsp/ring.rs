@@ -1,4 +1,4 @@
-//! 内蔵 Reverb / Delay が使う遅延リングと小数遅延の読み出し
+//! 内蔵 Reverb / Delay / Auto Filter が使う遅延リングと小数遅延の読み出し
 //! (`docs/plan_rmd_134_135_reverb_delay.md` §2 / §7.3)。
 //!
 //! **確保は `new` だけ** (compile 時 = off-RT に呼ばれる)。[`Ring::reset`] は中身を 0 に

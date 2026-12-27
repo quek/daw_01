@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use common::model::{ChainRef, NativeKind, for_each_native};
+use common::model::{ChainRef, for_each_native};
 use common::protocol::{DeviceAddr, PluginCommand, WavExportKind};
 
 use crate::editor_reel::{self, EditorCapture, EditorReel};
@@ -121,8 +121,8 @@ impl AppData {
         WavExportKind::Video { paced: self.editor_capture().is_some(), screen: screen.then(|| self.screen_eqs()) }
     }
 
-    /// 画面の書き出しでスペクトラムが映りうる EQ: インスペクタに出すトラック (ショットごと / ショットの無い時刻は
-    /// 手元のもの) の全部。どの行が見えるかは、画面を組むまで決まらない。
+    /// 画面の書き出しでスペクトラムが映りうる内蔵 device: インスペクタに出すトラック (ショットごと / ショットの無い時刻は
+    /// 手元のもの) の全部と、浮かぶ画面のもの。どの行が見えるかは、画面を組むまで決まらない。
     fn screen_eqs(&self) -> Vec<u64> {
         let song = self.cur.song_doc.song();
         let shots = song.camera.shots.iter().filter_map(|s| self.shot_selection(s).selected_track_ids.last().copied());
@@ -130,10 +130,18 @@ impl AppData {
         let mut eqs = Vec::new();
         for id in tracks {
             for_each_native(song.chain_devices(ChainRef::Track(id)).map_or(&[], Vec::as_slice), &mut |n| {
-                if matches!(n.kind(), NativeKind::Eq | NativeKind::ToneEq) {
+                if n.kind().shows_spectrum() {
                     eqs.push(n.id);
                 }
             });
+        }
+        // 浮かぶ画面の図。
+        let look = &self.cur.view.look;
+        let windows = song.camera.shots.iter().flat_map(|s| &s.look.device_windows).map(|w| w.device_id);
+        for id in windows.chain(look.device_windows.iter().map(|w| w.device_id)) {
+            if !eqs.contains(&id) && self.cur.song_doc.native_by_id(id).is_some_and(|n| n.kind().shows_spectrum()) {
+                eqs.push(id);
+            }
         }
         eqs
     }

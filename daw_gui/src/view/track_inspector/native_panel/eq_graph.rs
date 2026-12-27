@@ -122,7 +122,7 @@ fn native_edit(device_id: u64, edit: NativeEdit) -> Edit<AppData> {
 
 /// 点の見た目。効いているバンドは可動ハンドルの色で塗り、OFF のバンド / bypass 中は輪だけ
 /// (カーブの線とスペクトラムの塗りの上でも沈まない面の反対色で縁取る)。
-pub(super) fn handle_style(p: &Palette, lit: bool) -> XyPointStyle {
+pub(crate) fn handle_style(p: &Palette, lit: bool) -> XyPointStyle {
     let base = XyPointStyle::from_palette(p);
     if lit {
         base

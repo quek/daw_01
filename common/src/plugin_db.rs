@@ -348,6 +348,7 @@ pub const NATIVE_BUS_COMP_PICKER_ID: &str = "builtin://daw_01.native.bus_comp";
 pub const NATIVE_TONE_EQ_PICKER_ID: &str = "builtin://daw_01.native.tone_eq";
 pub const NATIVE_REVERB_PICKER_ID: &str = "builtin://daw_01.native.reverb";
 pub const NATIVE_DELAY_PICKER_ID: &str = "builtin://daw_01.native.delay";
+pub const NATIVE_AUTO_FILTER_PICKER_ID: &str = "builtin://daw_01.native.auto_filter";
 /// (talk) 字幕(テキスト表示)デバイス。`ClipContent::Text` clip を画面 overlay 化
 /// するかの**表示ゲート marker** (`docs/plan_voicevox_talk.md` §1.2/§2)。shader 効果では
 /// なく、`text_compose` が「このトラックに在るか」で表示を gate するだけ。`builtin.video.*`

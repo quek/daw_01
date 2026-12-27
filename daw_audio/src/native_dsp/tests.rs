@@ -166,7 +166,7 @@ fn render(s: &Scenario) -> Vec<WindowStats> {
         let len = program.ops.len();
         run_chain_program(&mut program, 0..len, l, r, &mut midi_a, &mut midi_b, &ctx);
         limiter_state.process(&song.master_limiter, latency_active, l, r, n, SR as f32);
-        BlockGr { gr: program.natives[0].gr_db, lim_gr: limiter_state.gain_reduction_db() }
+        BlockGr { gr: program.natives[0].readout.gr_db(), lim_gr: limiter_state.gain_reduction_db() }
     })
 }
 

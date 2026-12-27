@@ -42,9 +42,10 @@ pub const SELECTOR_LABEL_W: f32 = 30.0;
 /// 段階式セレクタ (`[Stereo]`) のボタン幅。
 pub const SELECTOR_W: f32 = 62.0;
 
-/// 種類ごとの Par の高さ (行の 26px は含まない)。
+/// 種類ごとの Par の高さ (行の 26px は含まない)。`sidechain_open` = サイドチェインの
+/// 折りたたみ (Auto Filter だけが持つ) を開いているか。
 #[must_use]
-pub fn panel_height(kind: NativeKind) -> f32 {
+pub fn panel_height(kind: NativeKind, sidechain_open: bool) -> f32 {
     match kind {
         // カーブ → 見出し → Freq / Gain / Q の 3 段。
         NativeKind::Eq => PAD + CURVE_H + ROW_GAP + HEAD + 3.0 * (CELL + ROW_GAP) + PAD,
@@ -56,6 +57,7 @@ pub fn panel_height(kind: NativeKind) -> f32 {
         NativeKind::ToneEq => PAD + CURVE_H + ROW_GAP + HEAD + CELL + PAD,
         // [Frz] → ROOM 6 セル → TONE / MOD / OUT 6 セル。
         NativeKind::Reverb => PAD + BAR_H + ROW_GAP + 2.0 * (SECTION_H + HEAD + CELL) + ROW_GAP + PAD,
+        NativeKind::AutoFilter => crate::view::auto_filter::layout::compact_height(sidechain_open),
         // 切り替え帯 2 段 → TIME 6 セル → FEEDBACK / TONE 4 セル → MOD / OUT 4 セル。
         NativeKind::Delay => {
             PAD + 2.0 * BAR_H + ROW_GAP + 3.0 * (SECTION_H + HEAD + CELL) + 2.0 * ROW_GAP + PAD

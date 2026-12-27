@@ -40,11 +40,28 @@ pub(crate) fn editors_reach_main() -> bool {
     crate::editor_link::connected()
 }
 
+/// daw_gui 自身が描く、本体窓の中に浮かぶ画面。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnWindow {
+    Fm4,
+    AutoFilter,
+}
+
 impl AppData {
     /// `device_id` が内蔵 FM シンセか。
     #[must_use]
     pub fn is_fm4(&self, device_id: u64) -> bool {
         self.plugin_node(device_id).is_some_and(|(p, _)| p.plugin_id == common::plugin_db::BUILTIN_ID_FM4)
+    }
+
+    /// `device_id` の画面を daw_gui 自身が描くなら、その種類。`None` の窓はプラグインのエディタ。
+    #[must_use]
+    pub fn own_window(&self, device_id: u64) -> Option<OwnWindow> {
+        let (device, _) = self.par_device_node(device_id)?;
+        if device.as_native().is_some_and(|n| n.kind() == common::model::NativeKind::AutoFilter) {
+            return Some(OwnWindow::AutoFilter);
+        }
+        self.is_fm4(device_id).then_some(OwnWindow::Fm4)
     }
 
     /// `device_id` の param の表。host から届いた表が正で、内蔵シンセは表が静的に決まっているので、読み込み前・無効な
@@ -89,7 +106,7 @@ impl AppData {
     /// 開いている画面の並びを変える。プラグインのエディタの開閉はプラグインの側からも起きるので、手で画面を変えた
     /// ことにはせず、カメラ OFF で戻る見方にも書く。
     fn edit_device_windows(&mut self, device_id: u64, f: impl Fn(&mut Vec<DeviceWindow>)) {
-        if self.is_fm4(device_id) {
+        if self.own_window(device_id).is_some() {
             f(&mut self.cur.view.look.device_windows);
         } else {
             self.edit_look_everywhere(|look| f(&mut look.device_windows));
@@ -242,7 +259,7 @@ impl AppData {
     /// いま描く浮かぶ画面 (下から上)。消えた device・無効なトラックの device は飛ばす (undo で戻れば、また出る)。
     pub fn shown_device_windows(&self) -> impl DoubleEndedIterator<Item = DeviceWindow> + '_ {
         let shown = |w: &DeviceWindow| {
-            self.is_live_device(w.device_id) && (self.is_fm4(w.device_id) || self.editor_panel(w.device_id).is_some())
+            self.is_live_device(w.device_id) && (self.own_window(w.device_id).is_some() || self.editor_panel(w.device_id).is_some())
         };
         self.cur.view.look.device_windows.iter().copied().filter(shown)
     }

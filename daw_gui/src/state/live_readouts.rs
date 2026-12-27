@@ -1,6 +1,7 @@
 //! 音を測った表示値。再生中は engine の telemetry の tick が書き、画面ごとの動画書き出しでは記録を再生して作った
 //! 値と丸ごと入れ替える (`crate::live_replay`)。
 
+use common::audio_bridge::NativeReadout;
 use common::model::Song;
 
 /// r.md #129 (§11.1): GR を出す内蔵 device の GR 表示値 (**正の減衰量 dB**)。
@@ -68,8 +69,8 @@ impl NativeGrDisplay {
 pub struct Levels<'a> {
     /// `(track id, L, R)`。`None` = 読めなかった (前回の表示を保つ)。
     pub tracks: Option<&'a [(u32, f32, f32)]>,
-    /// `(device id, GR dB (0 以下))`、id 昇順。`None` = 読めなかった。
-    pub native_gr: Option<&'a [(u64, f32)]>,
+    /// 内蔵 device の `(device id, 値)`、id 昇順。`None` = 読めなかった。
+    pub native: Option<&'a [(u64, NativeReadout)]>,
     pub limiter_gr_db: f32,
 }
 
@@ -86,6 +87,8 @@ pub struct LiveReadouts {
     pub track_peak_display: Vec<(f32, f32)>,
     /// r.md #129 (§11.1): GR を出す内蔵 device (Comp / Bus Comp) の GR 表示値 (device id キー)。
     pub native_gr: NativeGrDisplay,
+    /// Auto Filter の左右のカットオフの動き (`(device id, ±1 で全幅)`、id 昇順)。
+    pub filter_motion: Vec<(u64, [f32; 2])>,
     /// master のフェーダー後 Limiter の GR 表示値 (**正の減衰量 dB**、peak と同じ release 弾道)。
     pub master_limiter_gr: f32,
     /// r.md #129 (§11.2): EQ Par の背後に描くスペクトラム (device id → 768 帯の `display_db`)。
@@ -107,6 +110,12 @@ pub struct LiveReadouts {
 }
 
 impl LiveReadouts {
+    /// Auto Filter `id` の左右のカットオフの動き (動いていなければ 0)。
+    #[must_use]
+    pub fn filter_motion(&self, id: u64) -> [f32; 2] {
+        self.filter_motion.binary_search_by_key(&id, |e| e.0).map_or([0.0; 2], |i| self.filter_motion[i].1)
+    }
+
     /// トラックのピークと GR を、前回から `dt` 秒後の値として取り込む (上がるのは即座、下がるのは時間で)。
     ///
     /// GR は engine が「buffer 内で最も深かった量」を 0 以下の dB で出すので、正の減衰量へ反転してから peak と同じ弾道を
@@ -118,8 +127,16 @@ impl LiveReadouts {
         let release = RELEASE_30TH.powf(dt * 30.0);
         let update = common::meter::update_peak;
         self.master_limiter_gr = update(self.master_limiter_gr, (-levels.limiter_gr_db).max(0.0), release);
-        if let Some(plane) = levels.native_gr {
-            self.native_gr.update(plane, release);
+        if let Some(plane) = levels.native {
+            let mut gr = Vec::with_capacity(plane.len());
+            self.filter_motion.clear();
+            for &(id, readout) in plane {
+                match readout {
+                    NativeReadout::GainReduction(db) => gr.push((id, db)),
+                    NativeReadout::Motion(m) => self.filter_motion.push((id, m)),
+                }
+            }
+            self.native_gr.update(&gr, release);
         }
         let Some(peaks) = levels.tracks else { return };
         self.track_peak_display.resize(song.tracks.len(), (0.0, 0.0));

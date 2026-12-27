@@ -15,10 +15,10 @@ use std::path::{Path, PathBuf};
 use bincode::config::{Configuration, Fixint, Limit, LittleEndian};
 use bincode::{Decode, Encode};
 
-use crate::audio_bridge::{LauncherRowSnapshot, VoiceSnapshot};
+use crate::audio_bridge::{LauncherRowSnapshot, NativeReadout, VoiceSnapshot};
 use crate::mod_plane::ModPlane;
 
-const MAGIC: u32 = 0x4c49_5631; // "LIV1"
+const MAGIC: u32 = 0x4c49_5632; // "LIV2"
 
 /// 1 件の上限。壊れた長さを信じて確保しない。
 const MAX_RECORD_BYTES: usize = 64 << 20;
@@ -31,8 +31,8 @@ const CONFIG: Configuration<LittleEndian, Fixint, Limit<MAX_RECORD_BYTES>> =
 pub enum LiveValue {
     /// ブロックの最大値 (`id` = track id)。位置はブロックの終わり。
     Track { id: u32, l: f32, r: f32 },
-    /// ブロックで最も深い GR (0 以下)。位置はブロックの終わり。
-    NativeGr { id: u64, db: f32 },
+    /// 内蔵 device の表示用の値。位置はブロックの終わり。
+    Native { id: u64, readout: NativeReadout },
     LimiterGr(f32),
     /// 位置は音の終わり。
     Scope(ScopeBlock),

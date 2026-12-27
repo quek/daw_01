@@ -1025,7 +1025,7 @@ pub enum AppEvent {
     /// 履歴に積まない、 mute / solo と同 idiom)。
     ToggleTrackArmed(u32),
     /// メーター面の 1 tick。`tracks` は per-track の `(track id, peak L, peak R)` (`None` = seqlock が読めなかった
-    /// = 前回値を保つ)、`native_gr` は GR を出す内蔵 device の `(device id, GR dB (0 以下))`、id 昇順
+    /// = 前回値を保つ)、`native` は内蔵 device の `(device id, GR / フィルタの動き)`、id 昇順
     /// (`None` = 同上)、`master_limiter_gr_db` は master Limiter の GR (dB、0 以下)。**トラックは id で引く**
     /// (並べ替えが engine に届く前の数フレームも正しいトラックに出る、不変条件 1)。
     ///
@@ -1035,7 +1035,7 @@ pub enum AppEvent {
         /// アクティブなタブの slot から読んだもの。届いた時点で `cur` が別タブなら捨てる。
         project: common::protocol::ProjectKey,
         tracks: Option<Vec<(u32, f32, f32)>>,
-        native_gr: Option<Vec<(u64, f32)>>,
+        native: Option<Vec<(u64, common::audio_bridge::NativeReadout)>>,
         master_limiter_gr_db: f32,
         /// 前の tick からの秒数。
         elapsed: f32,

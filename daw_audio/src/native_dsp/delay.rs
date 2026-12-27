@@ -323,7 +323,7 @@ mod tests {
         let (mut l, mut r) = (vec![0.0_f32; frames], vec![0.0_f32; frames]);
         if into_right { r[0] = 1.0 } else { l[0] = 1.0 }
         // 1 buffer で流す (block 境界の影響を入れない)。
-        st.process(s, NativeBlock { l: &mut l, r: &mut r, n: frames, sample_rate: SR, bpm: 120.0, sidechain: None, listen_out: None });
+        st.process(s, NativeBlock { l: &mut l, r: &mut r, n: frames, sample_rate: SR, bpm: 120.0, sidechain: None, listen_out: None, at: Default::default() });
         (l, r)
     }
 
@@ -389,7 +389,7 @@ mod tests {
                 r[i] = 1.0;
             }
             for _ in 0..40 {
-                st.process(&s, NativeBlock { l: &mut l, r: &mut r, n: 4_096, sample_rate: SR, bpm: 120.0, sidechain: None, listen_out: None });
+                st.process(&s, NativeBlock { l: &mut l, r: &mut r, n: 4_096, sample_rate: SR, bpm: 120.0, sidechain: None, listen_out: None, at: Default::default() });
                 for v in l.iter_mut().chain(r.iter_mut()) {
                     assert!(v.is_finite() && v.abs() < 8.0, "{drive:?}: 発散 {v}");
                     *v = 1.0;
@@ -406,7 +406,7 @@ mod tests {
         // 1/8 @120BPM = 250 ms = 12000 サンプル。
         let (mut l, mut r) = (vec![0.0_f32; 16_000], vec![0.0_f32; 16_000]);
         l[0] = 1.0;
-        st.process(&s, NativeBlock { l: &mut l, r: &mut r, n: 16_000, sample_rate: SR, bpm: 120.0, sidechain: None, listen_out: None });
+        st.process(&s, NativeBlock { l: &mut l, r: &mut r, n: 16_000, sample_rate: SR, bpm: 120.0, sidechain: None, listen_out: None, at: Default::default() });
         let (idx, _) = peak_at(&l, 1, 16_000);
         assert!((idx as i32 - 12_000).abs() <= 2, "1/8 @120BPM の位置 {idx}");
         // BPM 1 の 1/1. は 24 秒ぶんだが、確保は 5 秒なのでそこで頭打ち (panic せず有限)。
@@ -417,7 +417,7 @@ mod tests {
     /// **RT 規約の回帰** — `reset` は容量を保つ (= 再生スレッドで確保しない)。
     #[test]
     fn reset_と引き継ぎは容量を保つ() {
-        let mut a = super::super::NativeDsp::new(NativeKind::Delay, SR);
+        let mut a = super::super::NativeDsp::new(&NativeParams::default_of(NativeKind::Delay), SR);
         let before = match &a {
             super::super::NativeDsp::Delay(d) => d.capacity_key(),
             _ => unreachable!(),
@@ -430,13 +430,13 @@ mod tests {
         assert_eq!(before, after);
 
         // 同じサンプルレート同士は引き継ぐ、違えば引き継がない。
-        let mut same = super::super::NativeDsp::new(NativeKind::Delay, SR);
-        let mut other = super::super::NativeDsp::new(NativeKind::Delay, SR);
+        let mut same = super::super::NativeDsp::new(&NativeParams::default_of(NativeKind::Delay), SR);
+        let mut other = super::super::NativeDsp::new(&NativeParams::default_of(NativeKind::Delay), SR);
         assert!(same.adopt_state_from(&mut other));
-        let mut diff = super::super::NativeDsp::new(NativeKind::Delay, SR * 2.0);
+        let mut diff = super::super::NativeDsp::new(&NativeParams::default_of(NativeKind::Delay), SR * 2.0);
         assert!(!same.adopt_state_from(&mut diff), "サンプルレートが違えば長さの意味が変わる");
         // 種類違いも引き継がない。
-        let mut comp = super::super::NativeDsp::new(NativeKind::Comp, SR);
+        let mut comp = super::super::NativeDsp::new(&NativeParams::default_of(NativeKind::Comp), SR);
         assert!(!same.adopt_state_from(&mut comp));
     }
 
@@ -445,16 +445,16 @@ mod tests {
     fn 再_compile_を跨いでも繰り返しが残る() {
         let s = transparent();
         let s = DelaySettings { feedback_pct: 80.0, ..s };
-        let mut old = super::super::NativeDsp::new(NativeKind::Delay, SR);
+        let mut old = super::super::NativeDsp::new(&NativeParams::default_of(NativeKind::Delay), SR);
         let params = NativeParams::Delay(s);
         let (mut l, mut r) = (vec![0.0_f32; 480], vec![0.0_f32; 480]);
         l[0] = 1.0;
-        old.process(&params, NativeBlock { l: &mut l, r: &mut r, n: 480, sample_rate: SR, bpm: 120.0, sidechain: None, listen_out: None });
+        old.process(&params, NativeBlock { l: &mut l, r: &mut r, n: 480, sample_rate: SR, bpm: 120.0, sidechain: None, listen_out: None, at: Default::default() });
 
-        let mut fresh = super::super::NativeDsp::new(NativeKind::Delay, SR);
+        let mut fresh = super::super::NativeDsp::new(&NativeParams::default_of(NativeKind::Delay), SR);
         assert!(fresh.adopt_state_from(&mut old));
         let (mut l2, mut r2) = (vec![0.0_f32; 480], vec![0.0_f32; 480]);
-        fresh.process(&params, NativeBlock { l: &mut l2, r: &mut r2, n: 480, sample_rate: SR, bpm: 120.0, sidechain: None, listen_out: None });
+        fresh.process(&params, NativeBlock { l: &mut l2, r: &mut r2, n: 480, sample_rate: SR, bpm: 120.0, sidechain: None, listen_out: None, at: Default::default() });
         let (_, amp) = peak_at(&l2, 0, 480);
         assert!(amp > 0.9, "引き継いだ側にエコーが出ない ({amp})");
     }

@@ -62,6 +62,12 @@ impl AppData {
     /// 決めると、スクロールで外れた Par にも engine が計算し続け、上限ぶんの枠を見えている Par から奪っていた。
     pub fn wanted_device_scopes(&self) -> Vec<u64> {
         let mut ids = self.cur.peph.inspector_visible_eq_scopes.clone();
+        // 浮かぶ画面の図。
+        for w in self.shown_device_windows() {
+            if self.cur.song_doc.native_by_id(w.device_id).is_some_and(|n| n.kind().shows_spectrum()) && !ids.contains(&w.device_id) {
+                ids.push(w.device_id);
+            }
+        }
         // `docs/plan_daw_screen_mv.md` P4: 可視化 device は常に (絵は preview / 重ね表示のどちらでも出る。
         // 音は engine が 1 buffer ぶん slot へ写すだけ)。slot が足りなければ engine が先頭から取る。
         let song = self.cur.song_doc.song();

@@ -163,7 +163,7 @@ pub fn op_ratio(ratio: f32, fine: f32, detune: f32) -> f32 {
 }
 
 /// フィルターの 24 dB/oct を平らにする 2 段の `1/Q` (1 段目は固定、2 段目を Resonance が鋭くする)。
-pub const FILTER_FLAT_24: [f32; 2] = [1.847_759, 0.765_367];
+pub use crate::dsp::auto_filter::BUTTERWORTH_4 as FILTER_FLAT_24;
 /// [`FILTER_TYPES`] ごとの、`入力 / 帯域 / 低域` の混ぜ方。
 pub const FILTER_MIX: [[f32; 3]; FILTER_TYPES.len()] =
     [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, -1.0, -1.0], [0.0, 1.0, 0.0], [1.0, -1.0, 0.0]];

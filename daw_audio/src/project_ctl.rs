@@ -201,7 +201,7 @@ pub struct BundlePublisher {
     plane: Option<Arc<TelemetryPlane>>,
     /// 作れなかった面の要求 (同じ要求では作り直さない、[`Self::plane`])。
     plane_failed_for: Option<PlaneCapacity>,
-    /// 直近の schedule compile で GR を publish する内蔵 device の数 (面の容量の要求)。
+    /// 直近の schedule compile で表示用の値を publish する内蔵 device の数 (面の容量の要求)。
     native_meters: u32,
     /// 直近の schedule compile の `follower_keys` (`FollowerMaps` を plan の差し替えに合わせて作り直す)。
     follower_keys: Vec<u32>,
@@ -1036,7 +1036,7 @@ pub fn handle_project_command(
             }
         }
         // r.md #129: SC Listen / device scope は「聴き方・見方の都合」で Song に載らない。
-        // RT が buffer 頭で読んで `NativeIo` に組む (§8.7 / §11.2)。Comp 以外の id は RT の op が
+        // RT が buffer 頭で読んで `NativeIo` に組む (§8.7 / §11.2)。Listen を持たない種類の id は RT の op が
         // 一致しないので効かない。
         AudioCommand::SetScListen { device_id, .. } => {
             shared.sc_listen_device.store(device_id.unwrap_or(0), Ordering::Release);

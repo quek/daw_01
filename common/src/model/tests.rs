@@ -1522,7 +1522,8 @@ fn current_version_is_pinned() {
     // v50 (r.md #163): `Note.probability` (serde default の 100% で読める)。
     // v51: `AudioEvent.after_instrument` / `PluginInstance.hybrid_instrument` (serde default の false で読める)。
     // v52: `Song.camera` (serde default の空のレーンで読める)。
-    assert_eq!(CURRENT_VERSION, 52);
+    // v53: 内蔵 Auto Filter (旧ファイルには存在しない)。
+    assert_eq!(CURRENT_VERSION, 53);
 }
 
 #[test]

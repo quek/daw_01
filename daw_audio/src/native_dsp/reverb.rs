@@ -363,7 +363,7 @@ mod tests {
     fn impulse(st: &mut ReverbState, s: &ReverbSettings, frames: usize) -> (Vec<f32>, Vec<f32>) {
         let (mut l, mut r) = (vec![0.0_f32; frames], vec![0.0_f32; frames]);
         (l[0], r[0]) = (1.0, 1.0);
-        st.process(s, NativeBlock { l: &mut l, r: &mut r, n: frames, sample_rate: SR, bpm: 120.0, sidechain: None, listen_out: None });
+        st.process(s, NativeBlock { l: &mut l, r: &mut r, n: frames, sample_rate: SR, bpm: 120.0, sidechain: None, listen_out: None, at: Default::default() });
         (l, r)
     }
 
@@ -417,7 +417,7 @@ mod tests {
         let frozen = ReverbSettings { freeze: true, ..s };
         let run = |st: &mut ReverbState| {
             let (mut l, mut r) = (vec![0.0_f32; 48_000], vec![0.0_f32; 48_000]);
-            st.process(&frozen, NativeBlock { l: &mut l, r: &mut r, n: 48_000, sample_rate: SR, bpm: 120.0, sidechain: None, listen_out: None });
+            st.process(&frozen, NativeBlock { l: &mut l, r: &mut r, n: 48_000, sample_rate: SR, bpm: 120.0, sidechain: None, listen_out: None, at: Default::default() });
             (rms(&l, 0, 4_000), rms(&l, 44_000, 48_000))
         };
         let (head, tail) = run(&mut st);
@@ -430,14 +430,14 @@ mod tests {
         let s = ReverbSettings { mix_pct: 0.0, ..ReverbSettings::default() };
         let mut st = ReverbState::new(SR);
         let (mut l, mut r) = (vec![0.5_f32; 512], vec![-0.25_f32; 512]);
-        st.process(&s, NativeBlock { l: &mut l, r: &mut r, n: 512, sample_rate: SR, bpm: 120.0, sidechain: None, listen_out: None });
+        st.process(&s, NativeBlock { l: &mut l, r: &mut r, n: 512, sample_rate: SR, bpm: 120.0, sidechain: None, listen_out: None, at: Default::default() });
         assert!(l.iter().all(|x| (x - 0.5).abs() < 1e-6) && r.iter().all(|x| (x + 0.25).abs() < 1e-6));
     }
 
     /// **RT 規約の回帰** — `reset` は容量を保つ (= 再生スレッドで確保しない)。
     #[test]
     fn reset_と引き継ぎは容量を保つ() {
-        let mut a = super::super::NativeDsp::new(NativeKind::Reverb, SR);
+        let mut a = super::super::NativeDsp::new(&common::model::NativeParams::default_of(NativeKind::Reverb), SR);
         let cap = |d: &super::super::NativeDsp| match d {
             super::super::NativeDsp::Reverb(r) => r.capacity_key(),
             _ => unreachable!(),
@@ -446,9 +446,9 @@ mod tests {
         a.reset();
         assert_eq!(before, cap(&a));
 
-        let mut other = super::super::NativeDsp::new(NativeKind::Reverb, SR);
+        let mut other = super::super::NativeDsp::new(&common::model::NativeParams::default_of(NativeKind::Reverb), SR);
         assert!(a.adopt_state_from(&mut other));
-        let mut diff = super::super::NativeDsp::new(NativeKind::Reverb, SR * 2.0);
+        let mut diff = super::super::NativeDsp::new(&common::model::NativeParams::default_of(NativeKind::Reverb), SR * 2.0);
         assert!(!a.adopt_state_from(&mut diff), "サンプルレートが違えば長さの意味が変わる");
     }
 }

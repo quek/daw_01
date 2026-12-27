@@ -31,7 +31,7 @@ pub use knob::{
 
 /// OFF (bypass) の device の表示 (EQ カーブの線とスペクトラム / GR メーターの溝と塗り) の不透明度の倍率。
 /// 形は変えずに薄くする (Q9)。部品ごとに持つと OFF の見え方が面ごとに割れるので 1 か所に置く。
-const INACTIVE_ALPHA: f32 = 0.45;
+pub(crate) const INACTIVE_ALPHA: f32 = 0.45;
 
 /// 共有部品の widget id: `(描画面, 持ち主の device, 部品名, 部品内の鍵)`。
 ///

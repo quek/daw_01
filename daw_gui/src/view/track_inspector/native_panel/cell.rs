@@ -75,7 +75,7 @@ pub(super) fn switch(
 }
 
 /// Par の中の小さな切り替えボタンの見た目 (font 10、角丸小)。
-pub(super) fn switch_style(app: &AppData) -> ToggleButtonStyle {
+pub(crate) fn switch_style(app: &AppData) -> ToggleButtonStyle {
     ToggleButtonStyle { radius: 3.0, font_size: 10.0, ..ToggleButtonStyle::from_palette(&app.theme.core) }
 }
 

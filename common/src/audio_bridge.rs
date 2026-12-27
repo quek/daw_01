@@ -7,7 +7,7 @@ use crate::shmem::NamedShmem;
 
 pub mod plane;
 
-pub use plane::{PlaneCapacity, TelemetryPlane, plane_id, plane_shmem_id};
+pub use plane::{NativeReadout, PlaneCapacity, TelemetryPlane, plane_id, plane_shmem_id};
 
 /// (A1 r.md #8) フォールバック既定サンプルレート。 通常はランタイムで
 /// `AudioSession.sample_rate` = デバイス実レート (daw_audio が Hello で報告) が
@@ -48,7 +48,7 @@ pub const PLAYHEAD_UNSET: u64 = u64::MAX;
 /// polling reader)。`docs/plan_project_tabs.md` §2.5。
 ///
 /// ここに置くのは **数が曲で決まらない値** だけ (再生位置 / transport / master Limiter の GR)。
-/// トラックのピーク / 鳴っているボイス / 内蔵 device の GR / 変調値 / ランチャー行は数が曲で
+/// トラックのピーク / 鳴っているボイス / 内蔵 device の表示用の値 (GR など) / 変調値 / ランチャー行は数が曲で
 /// 決まるので、容量を伸ばせる [`TelemetryPlane`] に置き、ここは今の面の id ([`Self::plane_id`])
 /// だけを持つ (`docs/plan_unbounded_tracks.md` §3)。
 ///

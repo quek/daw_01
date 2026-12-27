@@ -183,7 +183,7 @@ fn describe((unit, format, to_display, from_display): Units, plain: ParamRange) 
     let range = shown(plain.display_range());
     let scrub = match plain {
         ParamRange::Log { lo, hi } | ParamRange::LogWithOff { lo, hi } => (ScrubCurve::Log, shown((lo, hi))),
-        ParamRange::Linear { .. } | ParamRange::Toggle | ParamRange::Stepped { .. } => (ScrubCurve::Linear, range),
+        ParamRange::Linear { .. } | ParamRange::Quadratic { .. } | ParamRange::Toggle | ParamRange::Stepped { .. } => (ScrubCurve::Linear, range),
     };
     AutomationValueDisplay { unit, format, range, scrub, whole: false, to_display, from_display }
 }
@@ -345,6 +345,36 @@ fn native_unit_format(param: common::model::NativeParamId) -> (&'static str, Scr
         P::Delay(DelayParam::ModRate) => ("Hz", ScrubableNumberFormat::Decimal(2)),
         P::Delay(DelayParam::Sync | DelayParam::Link | DelayParam::Freeze) => ("", ScrubableNumberFormat::Integer),
         P::Delay(_) => ("%", ScrubableNumberFormat::Integer),
+        P::AutoFilter(p) => auto_filter_unit_format(p),
+    }
+}
+
+fn auto_filter_unit_format(param: common::model::AutoFilterParam) -> (&'static str, ScrubableNumberFormat) {
+    use common::model::AutoFilterParam as F;
+    use ScrubableNumberFormat::{Choices, Decimal, Integer, Significant};
+    match param {
+        F::Freq | F::ScFreq | F::LfoHz => ("Hz", Significant { digits: 3 }),
+        F::LfoTime => ("s", Significant { digits: 3 }),
+        F::EnvAttack | F::EnvRelease => ("ms", Significant { digits: 3 }),
+        F::Pitch => ("st", Decimal(1)),
+        F::ScGain | F::ScFilterGain | F::Output => ("dB", Decimal(1)),
+        F::LfoPhase | F::LfoOffset => ("\u{b0}", Integer),
+        F::LfoAmt | F::EnvAmt | F::LfoSpin => ("%", Decimal(1)),
+        F::ScQ => ("", Decimal(2)),
+        F::LfoSixteenths | F::LfoSteps => ("", Integer),
+        F::EnvHold | F::EnvSh | F::ScFilter | F::ScMono | F::Clip | F::HiQuality => ("", Integer),
+        F::Res | F::Morph | F::DjControl | F::Formant | F::Drive | F::LfoMorph | F::LfoSmooth | F::ScMix | F::Mix => ("%", Integer),
+        F::Kind
+        | F::Slope
+        | F::Circuit
+        | F::LfoMode
+        | F::LfoDiv
+        | F::LfoWave
+        | F::LfoStereo
+        | F::LfoQuantize
+        | F::LfoShRate
+        | F::EnvShRate
+        | F::ScKind => ("", param.step_labels().map_or(Integer, |labels| Choices { labels })),
     }
 }
 

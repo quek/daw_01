@@ -1,7 +1,7 @@
 //! Rack の内蔵 device の Par パネル (Q12 / Q13 / Q14、`docs/plan_rack_native_devices.md` §10.6 / §10.7)。
 //!
-//! 種類ごとに 1 ファイル (EQ / Comp / Bus Comp / Tone EQ / Reverb / Delay / master Limiter)。格子の寸法は [`layout`] が
-//! 持ち、描画と行高 ([`layout::panel_height`]) が同じ定数を読む。つまみ・カーブ・GR メーターは
+//! 種類ごとに 1 ファイル (EQ / Comp / Bus Comp / Tone EQ / Reverb / Delay / master Limiter)。Auto Filter は浮かぶ画面も
+//! 持つので `view::auto_filter`。格子の寸法は [`layout`] が持ち、描画と行高 ([`layout::panel_height`]) が同じ定数を読む。つまみ・カーブ・GR メーターは
 //! `view::native_device` の共有部品 (Mixer 帯 / マスターパネルと同じ関数) を呼ぶだけで、値の
 //! 住所・live 値・変調・ジェスチャー・自動 ON はそちらと handler が持つ。
 
@@ -20,10 +20,13 @@ use common::model::{NativeDevice, NativeKind};
 use daw_ui_core::Ui;
 use daw_ui_renderer::{Color, Rect};
 
-use crate::app::AppData;
+use crate::app::{AppData, ParamSurface};
 use crate::handler::view_model::LiveParamScope;
+use crate::view::auto_filter;
 use crate::view::native_device::ParamOwner;
 
+pub(crate) use cell::switch_style;
+pub(crate) use eq_graph::handle_style;
 pub(super) use limiter::draw_limiter_panel;
 
 /// スクロールの viewport の中にカーブを描いた EQ / Tone EQ の Par (描いた順 = Rack の上から、
@@ -76,5 +79,11 @@ pub(super) fn draw_native_panel(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: &P
         NativeKind::ToneEq => tone_eq::draw(app, ui, ctx),
         NativeKind::Reverb => reverb::draw(app, ui, ctx),
         NativeKind::Delay => delay::draw(app, ui, ctx),
+        NativeKind::AutoFilter => {
+            if let Some(panel) = auto_filter::Panel::new(app, ctx.dev, ctx.owner, ctx.scope, ParamSurface::Rack, ctx.bg) {
+                let graph = auto_filter::draw_compact(app, ui, &panel, ctx.rect);
+                ctx.eq_scopes.note_drawn(ui, ctx.dev.id, graph);
+            }
+        }
     }
 }

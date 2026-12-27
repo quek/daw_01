@@ -44,7 +44,7 @@ use common::model::{ChainRef, MASTER_TRACK_ID, RackPanelKey};
 
 use super::chain_row::{draw_add_chain_row, draw_add_plugin_row, draw_chain_row};
 use super::layout::{FAIL_REASON_H, OFF_TAG_FONT, OFF_TAG_GAP, OFF_TAG_H, OFF_TAG_PAD_X, ROW_NAME_FONT, ROW_NAME_TOP};
-use super::native_panel::{EqScopes, layout};
+use super::native_panel::EqScopes;
 use super::native_row::{draw_master_tail, draw_native_expansions, draw_native_row};
 use super::plugin_row::{draw_plugin_expansions, draw_plugin_row, sc_panel_height};
 use super::row_menu::{carried_device_ids, draw_context_menus};
@@ -312,7 +312,7 @@ fn build_list_rows(app: &AppData, ctx: &RowCtx<'_>) -> (Vec<DragListRow>, Vec<Dr
             ChainRowKind::Native(n) => {
                 draggable = true;
                 if app.rack_panel_open(RackPanelKey::Device(n.device_id)) {
-                    h += layout::panel_height(n.kind);
+                    h += super::native_row::panel_height(app, n);
                 }
                 if ctx.sc_open == Some(n.device_id) {
                     h += ctx.sc_panel_h;

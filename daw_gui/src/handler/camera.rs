@@ -356,7 +356,7 @@ impl AppData {
     pub(crate) fn end_screen_capture(&mut self, WholeScreen { screen, side }: WholeScreen) {
         screen.restore(&mut self.cur);
         // 書き出している間に閉じたエディタは、もう出さない。
-        let gone = |app: &Self, id| !app.is_fm4(id) && !app.cur.pipc.open_plugin_guis.contains_key(&id);
+        let gone = |app: &Self, id| app.own_window(id).is_none() && !app.cur.pipc.open_plugin_guis.contains_key(&id);
         let gone: Vec<u64> = self.cur.view.look.device_windows.iter().map(|w| w.device_id).filter(|id| gone(self, *id)).collect();
         self.cur.view.look.device_windows.retain(|w| !gone.contains(&w.device_id));
         if self.tabs.visiting_from.is_none() {

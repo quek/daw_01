@@ -18,6 +18,8 @@ pub enum ParamRange {
     /// 正規化 `0.0..=OFF_SPAN` が OFF で、それより上は `lo..=hi` の対数目盛。
     /// ノブを左へ回し切ると必ず OFF に落ちる。
     LogWithOff { lo: f64, hi: f64 },
+    /// `0..=hi`、下のほうほど細かい (plain = `hi` × 正規化²)。
+    Quadratic { hi: f64 },
     /// ON/OFF (plain `0.0` / `1.0`、`0.5` 閾値)。
     Toggle,
     /// `count` 段の段階式 (plain = 段 index `0..count`)。正規化は連続で、段への丸めは
@@ -41,6 +43,7 @@ impl ParamRange {
                 }
                 Self::OFF_SPAN + log_to_norm(plain, lo, hi) * (1.0 - Self::OFF_SPAN)
             }
+            Self::Quadratic { hi } => (plain / hi).clamp(0.0, 1.0).sqrt(),
             Self::Toggle => toggle(plain),
             Self::Stepped { count } => {
                 let top = f64::from(count.saturating_sub(1));
@@ -62,6 +65,7 @@ impl ParamRange {
                 }
                 norm_to_log((n - Self::OFF_SPAN) / (1.0 - Self::OFF_SPAN), lo, hi)
             }
+            Self::Quadratic { hi } => hi * n * n,
             Self::Toggle => toggle(n),
             Self::Stepped { count } => n * f64::from(count.saturating_sub(1)),
         }
@@ -80,6 +84,7 @@ impl ParamRange {
                     plain.min(hi as f32)
                 }
             }
+            Self::Quadratic { hi } => plain.clamp(0.0, hi as f32),
             Self::Toggle => toggle(f64::from(plain)) as f32,
             Self::Stepped { count } => plain.round().clamp(0.0, f32::from(count.saturating_sub(1))),
         }
@@ -96,7 +101,7 @@ impl ParamRange {
     /// 持つものは false。
     #[must_use]
     pub fn is_invertible(self) -> bool {
-        matches!(self, Self::Linear { .. } | Self::Log { .. })
+        matches!(self, Self::Linear { .. } | Self::Log { .. } | Self::Quadratic { .. })
     }
 
     /// 表示レンジ (数値欄の clamp 用)。`LogWithOff` は OFF (0) を下端に含む。
@@ -104,7 +109,7 @@ impl ParamRange {
     pub fn display_range(self) -> (f64, f64) {
         match self {
             Self::Linear { lo, hi } | Self::Log { lo, hi } => (lo, hi),
-            Self::LogWithOff { hi, .. } => (0.0, hi),
+            Self::LogWithOff { hi, .. } | Self::Quadratic { hi } => (0.0, hi),
             Self::Toggle => (0.0, 1.0),
             Self::Stepped { count } => (0.0, f64::from(count.saturating_sub(1))),
         }

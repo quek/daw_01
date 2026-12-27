@@ -128,10 +128,10 @@ impl AppData {
         }
     }
 
-    /// device が **host に居るべきか** (実効的に有効なトラックか master の device)。`Song::live_plugins` と同じ
+    /// device が現存し、鳴るべき所にいるか (実効的に有効なトラックか master の device)。plugin なら **host に居るべきか**。`Song::live_plugins` と同じ
     /// 定義で、編集の直後に device を実体化する口 (コピー / 貼り付け / 再読込 / 窓を開く) が無効トラックへ
     /// 載せないために使う。
     pub(crate) fn is_live_device(&self, device_id: u64) -> bool {
-        self.plugin_node(device_id).is_some_and(|(_, owner)| self.cur.song_doc.song().track_effectively_enabled(owner))
+        self.par_device_node(device_id).is_some_and(|(_, owner)| self.cur.song_doc.song().track_effectively_enabled(owner))
     }
 }

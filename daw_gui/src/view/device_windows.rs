@@ -1,4 +1,4 @@
-//! 本体窓の中に浮かぶ device の画面: 内蔵シンセ (全部のつまみとエンベロープを一度に見せる) と、本体の中に出した
+//! 本体窓の中に浮かぶ device の画面: 内蔵シンセと Auto Filter (全部のつまみを一度に見せる)、本体の中に出した
 //! プラグインエディタ (`crate::editor_link` の絵)。
 //!
 //! 開いたまま背後を操作できる (`Ui::reserve_floating_region`)。device ごとに 1 枚、何枚でも開け、押した画面が
@@ -10,9 +10,11 @@ use daw_ui_core::{DragKind, Edit, Ui, WidgetId};
 use daw_ui_platform::CursorIcon;
 use daw_ui_renderer::{Rect, TexturedQuad};
 
-use super::fm4::layout::{LARGE_H, LARGE_W};
+use super::auto_filter;
+use crate::handler::device_window::OwnWindow;
 use super::editor_input::{Router, Shown};
-use super::fm4::{self, Panel};
+use super::fm4::{self, layout::{LARGE_H, LARGE_W}};
+use super::native_device::ParamOwner;
 use crate::app::{AppData, AppEvent, ParamSurface};
 use crate::event_device::DeviceEvent;
 use crate::handler::device_window::{DeviceWindow, clamp_scale};
@@ -35,13 +37,19 @@ pub fn window_size(app: &AppData, w: DeviceWindow) -> (f32, f32) {
             let (ew, eh) = e.picture.size;
             ((ew as f32 * w.scale).round(), TITLE_H + (eh as f32 * w.scale).round())
         }
-        None if app.is_fm4(w.device_id) => (LARGE_W, TITLE_H + LARGE_H),
-        // 絵がまだ来ていない: 自分の窓の大きさ。
-        None => {
-            let g = app.cur.view.plugin_editor_windows.get(&w.device_id);
-            let (ew, eh) = g.map_or((LARGE_W, LARGE_H), |g| (g.width as f32, g.height as f32));
-            ((ew * w.scale).round(), TITLE_H + (eh * w.scale).round())
-        }
+        None => match app.own_window(w.device_id) {
+            Some(OwnWindow::Fm4) => (LARGE_W, TITLE_H + LARGE_H),
+            Some(OwnWindow::AutoFilter) => {
+                let (w, h) = auto_filter::layout::large_size();
+                (w, TITLE_H + h)
+            }
+            // 絵がまだ来ていない: 自分の窓の大きさ。
+            None => {
+                let g = app.cur.view.plugin_editor_windows.get(&w.device_id);
+                let (ew, eh) = g.map_or((LARGE_W, LARGE_H), |g| (g.width as f32, g.height as f32));
+                ((ew * w.scale).round(), TITLE_H + (eh * w.scale).round())
+            }
+        },
     }
 }
 
@@ -72,8 +80,8 @@ pub fn body_rect(window: Rect) -> Rect {
 pub fn reserve(app: &AppData, ui: &mut Ui<'_, AppData>, screen: Rect) {
     for w in app.shown_device_windows() {
         let id = region_id(app, w.device_id);
-        // フィルターの種類の一覧は画面の外へはみ出すので、開いている間は全体を占有する。
-        if ui.is_dropdown_open(fm4::filter_type_id(app, ParamSurface::DeviceWindow, w.device_id)) {
+        // 選択肢の一覧は画面の外へはみ出すので、開いている間は全体を占有する。
+        if ui.floating_region_has_popup(&id) {
             ui.reserve_floating_region_exclusive(id, screen);
         } else {
             ui.reserve_floating_region(id, window_rect(app, w, screen));
@@ -326,8 +334,29 @@ fn draw_window(
     let body = Rect { w: committed.w, ..body_rect(rect) };
     if let Some(editor) = app.editor_panel(device_id) {
         ui.push_textured_quad(TexturedQuad::new(body, editor.picture.texture));
-    } else if let Some(panel) = Panel::new(app, device_id, ParamSurface::DeviceWindow, scope, app.theme.core.panel) {
-        fm4::draw_large(app, ui, &panel, body);
+    } else {
+        draw_own(app, ui, device_id, scope, body);
     }
     body
+}
+
+/// daw_gui 自身が描く画面の中身。
+fn draw_own(app: &AppData, ui: &mut Ui<'_, AppData>, device_id: u64, scope: &LiveParamScope, body: Rect) {
+    let (surface, bg) = (ParamSurface::DeviceWindow, app.theme.core.panel);
+    match app.own_window(device_id) {
+        Some(OwnWindow::Fm4) => {
+            if let Some(panel) = fm4::Panel::new(app, device_id, surface, scope, bg) {
+                fm4::draw_large(app, ui, &panel, body);
+            }
+        }
+        Some(OwnWindow::AutoFilter) => {
+            let Some((device, owner_id)) = app.par_device_node(device_id) else { return };
+            let owner = ParamOwner::resolve(app.cur.song_doc.song(), owner_id);
+            let Some((dev, owner)) = device.as_native().zip(owner) else { return };
+            if let Some(panel) = auto_filter::Panel::new(app, dev, owner, scope, surface, bg) {
+                auto_filter::draw_large(app, ui, &panel, body);
+            }
+        }
+        None => {}
+    }
 }

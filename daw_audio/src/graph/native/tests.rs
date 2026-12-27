@@ -178,10 +178,10 @@ fn state_follows_the_device_id_across_a_reordering_recompile() {
         block(&mut old, &before, b);
         block(&mut uninterrupted, &before, b);
     }
-    assert!(old.natives[0].gr_db < -10.0, "深く潰れている: {}", old.natives[0].gr_db);
+    assert!(old.natives[0].readout.gr_db() < -10.0, "深く潰れている: {}", old.natives[0].readout.gr_db());
     // 比べる相手 = compile し直さずに走り続けた場合の次の block の GR。
     block(&mut uninterrupted, &before, 20);
-    let settled = uninterrupted.natives[0].gr_db;
+    let settled = uninterrupted.natives[0].readout.gr_db();
 
     let plugin = Device::Plugin(PluginInstance {
         id: 99,
@@ -191,11 +191,11 @@ fn state_follows_the_device_id_across_a_reordering_recompile() {
     let mut adopted = build(&after, 1);
     adopted.adopt_state_from(&mut old);
     block(&mut adopted, &after, 20);
-    let gr = adopted.natives[slot_of(&adopted, 10)].gr_db;
+    let gr = adopted.natives[slot_of(&adopted, 10)].readout.gr_db();
     assert!((gr - settled).abs() < 0.05, "引き継いだ GR が連続する: {gr} vs {settled}");
     let mut fresh = build(&after, 1);
     block(&mut fresh, &after, 20);
-    let fresh_gr = fresh.natives[slot_of(&fresh, 10)].gr_db;
+    let fresh_gr = fresh.natives[slot_of(&fresh, 10)].readout.gr_db();
     assert!((fresh_gr - settled).abs() > 1.0, "引き継がなければ無音の状態から始まる: {fresh_gr}");
 
     // 同じ id でも種類が違えば引き継がない = 新品の EQ と同じ出力。
@@ -204,7 +204,7 @@ fn state_follows_the_device_id_across_a_reordering_recompile() {
     swapped.adopt_state_from(&mut old);
     let mut reference = build(&other, 1);
     assert_eq!(block(&mut swapped, &other, 21), block(&mut reference, &other, 21));
-    assert_eq!(swapped.natives[0].gr_db, 0.0);
+    assert_eq!(swapped.natives[0].readout.gr_db(), 0.0);
 }
 
 /// T3: bypass の切り替えは crossfade (段差なし)。落ち着いた bypass は入力とビット一致で GR 0。
@@ -227,11 +227,11 @@ fn bypass_crossfades_then_settles_bit_exact_and_restarts_from_a_reset_dsp() {
         let (mut l, mut r) = (x.clone(), x.clone());
         run(&mut p, &mut l, &mut r, &ctx(&env, song, index, n));
         if b == 80 {
-            let mut fresh = NativeDsp::new(NativeKind::Comp, SR as f32);
+            let mut fresh = NativeDsp::new(&NativeParams::default_of(NativeKind::Comp), SR as f32);
             let (mut wl, mut wr) = (x.clone(), x.clone());
             fresh.process(
                 &on_dev.params,
-                NativeBlock { l: &mut wl, r: &mut wr, n, sample_rate: SR as f32, bpm: 120.0, sidechain: None, listen_out: None },
+                NativeBlock { l: &mut wl, r: &mut wr, n, sample_rate: SR as f32, bpm: 120.0, sidechain: None, listen_out: None, at: Default::default() },
             );
             let to = n as f32 / (NATIVE_BYPASS_FADE_MS * 0.001 * SR as f32);
             for i in 0..n {
@@ -242,7 +242,7 @@ fn bypass_crossfades_then_settles_bit_exact_and_restarts_from_a_reset_dsp() {
         }
         input.extend_from_slice(&x);
         output.extend_from_slice(&l);
-        grs.push(p.natives[0].gr_db);
+        grs.push(p.natives[0].readout.gr_db());
     }
     // 切り替えの前後で段差が出ない (先頭 4 block は起動時のアタックなので除く)。
     let natural = 0.5 * std::f32::consts::TAU * 100.0 / SR as f32;
@@ -425,7 +425,7 @@ fn a_group_native_comp_detects_its_external_sidechain_in_pass_two() {
         scratch[2].track_l[..n].copy_from_slice(&quiet);
         scratch[2].track_r[..n].copy_from_slice(&quiet);
         post_dispatch(&mut sched, &mut scratch, &song, n, &rec, ModTickPlaneRef::default(), NativeIo::default());
-        let gr = sched.track_programs[1].natives[0].gr_db;
+        let gr = sched.track_programs[1].natives[0].readout.gr_db();
         if wired {
             assert!(gr < -20.0, "外部 SC (大きい音) で検出する: {gr}");
         } else {
@@ -465,7 +465,7 @@ fn 読み元が無効なトラックの内蔵_comp_は無音で検出する() {
         scratch[s].track_r[..n].copy_from_slice(&loud);
     }
     post_dispatch(&mut sched, &mut scratch, &song, n, &rec, ModTickPlaneRef::default(), NativeIo::default());
-    let gr = sched.track_programs[1].natives[0].gr_db;
+    let gr = sched.track_programs[1].natives[0].readout.gr_db();
     assert!(gr > -0.5, "無音の検出信号では潰れない (自分の大きい入力でも): {gr}");
 }
 
@@ -500,7 +500,7 @@ fn run_group(song: &Song, rec: &HashSet<(u32, AutomationTarget)>, plane: ModTick
         post_dispatch(&mut sched, &mut scratch, song, n, rec, plane, NativeIo::default());
     }
     let peak = scratch[0].track_l[..n].iter().fold(0.0f32, |m, v| m.max(v.abs()));
-    (sched.track_programs[0].natives[0].gr_db, peak)
+    (sched.track_programs[0].natives[0].readout.gr_db(), peak)
 }
 
 fn routing(target: AutomationTarget, depth: f32) -> ModRouting {
@@ -707,4 +707,35 @@ fn native_ops_and_sidechain_staging_do_not_allocate() {
             step(b, s, index, &mut scratch, &mut sched);
         }
     });
+}
+
+/// Auto Filter の HQ は遅れを申告し、行の Mix で原音と混ぜても、bypass しても、同じだけ遅れた原音のまま
+/// (遅れが食い違うと、7.5 kHz 付近に深い谷ができる)。
+#[test]
+fn hq_auto_filter_stays_aligned_with_the_dry_signal() {
+    use common::model::AutoFilterSettings;
+    let n = 512;
+    let latency = crate::native_dsp::auto_filter::HQ_LATENCY;
+    let s = AutoFilterSettings { hi_quality: true, mix_pct: 0.0, ..AutoFilterSettings::default() };
+    let hq = NativeDevice { params: NativeParams::AutoFilter(s), ..NativeDevice::new_added(NativeKind::AutoFilter, 7, 1) };
+    for (what, dev) in [("mix", NativeDevice { mix: 0.5, ..hq }), ("bypass", NativeDevice { bypassed: true, ..hq })] {
+        let devices = [Device::Native(dev)];
+        let built =
+            build_program(&devices, 1, None, &DeviceLatencies::new(), &HashSet::new(), common::protocol::RenderScope::Mix, SR);
+        assert_eq!(built.latency as usize, latency, "{what}");
+        let mut program = built.program;
+        let (env, (song, index)) = (Env::new(), fixture(&devices));
+        for hz in [1_000.0, 7_500.0, 15_000.0] {
+            let mut out = Vec::new();
+            for b in 0..4 {
+                let mut l = sine(n, b * n, hz, 0.5);
+                let mut r = l.clone();
+                run(&mut program, &mut l, &mut r, &ctx(&env, &song, &index, n));
+                out.extend(l);
+            }
+            let want = sine(n, 3 * n - latency, hz, 0.5);
+            let worst = out[3 * n..].iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(worst < 3e-3, "{what} {hz}: {worst}");
+        }
+    }
 }

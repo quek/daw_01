@@ -4,7 +4,7 @@
 use std::io;
 use std::path::Path;
 
-use common::audio_bridge::{LauncherRowSnapshot, VoiceSnapshot};
+use common::audio_bridge::{LauncherRowSnapshot, NativeReadout, VoiceSnapshot};
 use common::live_sidecar::{LiveValue, LiveWriter, ScopeBlock};
 use common::mod_plane::ModPlane;
 
@@ -15,7 +15,7 @@ pub(crate) struct LiveBlock {
     pub frames: usize,
     /// `(track id, L, R)`、曲のトラック順。
     pub peaks: Vec<(u32, f32, f32)>,
-    pub native_gr: Vec<(u64, f32)>,
+    pub readouts: Vec<(u64, NativeReadout)>,
     pub limiter_gr_db: f32,
     pub voices: Vec<(u32, VoiceSnapshot)>,
     /// ブロックの終わりの拍で解いた行。
@@ -57,9 +57,9 @@ impl LiveRecorder {
         for ((id, l, r), latency) in b.peaks.into_iter().zip(&latency.tracks) {
             self.out.push(heard(*latency), LiveValue::Track { id, l, r });
         }
-        for (id, db) in b.native_gr {
+        for (id, readout) in b.readouts {
             let latency = latency.devices.get(&id).copied().unwrap_or(0);
-            self.out.push(heard(latency), LiveValue::NativeGr { id, db });
+            self.out.push(heard(latency), LiveValue::Native { id, readout });
         }
         self.out.push(heard(latency.master), LiveValue::LimiterGr(b.limiter_gr_db));
         for (at, id, frames) in scopes {

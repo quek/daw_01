@@ -47,12 +47,12 @@ pub struct TrackOut {
     /// 進行役が書く。
     pub contributor_soloed: bool,
     pub ancestor_soloed: bool,
-    /// 表示用に写した、内蔵 device の GR (`(device id, dB)`) と先頭の plugin の鳴っているボイス。
-    pub native_gr: Vec<(u64, f32)>,
+    /// 表示用に写した、内蔵 device の表示用の値 (`(device id, 値)`) と先頭の plugin の鳴っているボイス。
+    pub readouts: Vec<(u64, common::audio_bridge::NativeReadout)>,
     pub voices: Vec<common::audio_bridge::VoiceSnapshot>,
 }
 
-/// 1 track が GR を表示する内蔵 device の数の上限 (描き溜めの器に写す分。超えた分は GR の表示だけが出ない)。
+/// 1 track が値 (GR など) を表示する内蔵 device の数の上限 (描き溜めの器に写す分。超えた分は その表示だけが出ない)。
 pub const MAX_TRACK_METERS: usize = 64;
 
 impl TrackOut {
@@ -69,7 +69,7 @@ impl TrackOut {
             effective_mute: false,
             contributor_soloed: false,
             ancestor_soloed: false,
-            native_gr: Vec::with_capacity(MAX_TRACK_METERS),
+            readouts: Vec::with_capacity(MAX_TRACK_METERS),
             voices: Vec::with_capacity(crate::graph::voices::MAX_VOICES),
         }
     }
@@ -87,13 +87,13 @@ impl TrackOut {
             buf.fill(0.0);
         }
         (self.peak_l, self.peak_r, self.effective_mute) = (0.0, 0.0, false);
-        self.native_gr.clear();
+        self.readouts.clear();
         self.voices.clear();
     }
 
     /// この track の program の表示用の値を写す (track の最後の手の終わり)。
     pub fn capture_meters(&mut self, program: &crate::graph::ChainProgram) {
-        capture_native_gr(&mut self.native_gr, program);
+        capture_readouts(&mut self.readouts, program);
         self.voices.clear();
         let voices = program.voices.iter().find(|vt| vt.dispatched).into_iter().flat_map(|vt| vt.iter());
         let room = self.voices.capacity();
@@ -111,11 +111,11 @@ impl Default for TrackOut {
     }
 }
 
-/// `program` の GR を publish する内蔵 device の値を `dst` へ写す (容量まで)。
-pub fn capture_native_gr(dst: &mut Vec<(u64, f32)>, program: &crate::graph::ChainProgram) {
+/// `program` の表示用の値を publish する内蔵 device の値を `dst` へ写す (容量まで)。
+pub fn capture_readouts(dst: &mut Vec<(u64, common::audio_bridge::NativeReadout)>, program: &crate::graph::ChainProgram) {
     dst.clear();
     let room = dst.capacity();
-    dst.extend(program.natives.iter().filter(|ns| ns.meter).map(|ns| (ns.device_id, ns.gr_db)).take(room));
+    dst.extend(program.natives.iter().filter(|ns| ns.meter).map(|ns| (ns.device_id, ns.readout)).take(room));
 }
 
 #[repr(align(64))]

@@ -19,9 +19,11 @@ use crate::master_meter::spectrum::{F_MAX, F_MIN};
 
 /// EQ の縦軸 (±dB)。ゲインの上下限 ±15 dB に、HP/LP の裾とバンドの重なりが見える余白を足す。
 const CHANNEL_DB_RANGE: f32 = 18.0;
+/// Auto Filter の縦軸 (±dB)。鋭い山の頂点が入る幅。
+const FILTER_DB_RANGE: f32 = 27.0;
 /// 応答を評価するサンプリング周波数。**音の実 SR ではない** — 描くのは 20Hz〜20kHz の形で、
 /// 係数の bilinear warping の差が出るのは Nyquist 付近だけ。
-const CURVE_SR: f32 = 48_000.0;
+pub(crate) const CURVE_SR: f32 = 48_000.0;
 /// 背後のスペクトラム (その EQ を通った後の音、Q14) の塗りの不透明度。
 const SPECTRUM_ALPHA: f32 = 0.15;
 /// 縦の目盛り線を引く周波数。
@@ -43,9 +45,11 @@ impl<'a> EqCurveSource<'a> {
         match params {
             NativeParams::Eq(eq) => Some(Self::Channel(eq)),
             NativeParams::ToneEq(eq) => Some(Self::Tone(eq)),
-            NativeParams::Comp(_) | NativeParams::BusComp(_) | NativeParams::Reverb(_) | NativeParams::Delay(_) => {
-                None
-            }
+            NativeParams::Comp(_)
+            | NativeParams::BusComp(_)
+            | NativeParams::Reverb(_)
+            | NativeParams::Delay(_)
+            | NativeParams::AutoFilter(_) => None,
         }
     }
 }
@@ -69,6 +73,12 @@ impl CurveAxes {
             EqCurveSource::Tone(_) => TONE_EQ_LIMIT_DB,
         };
         Self { f_min: F_MIN, f_max: F_MAX, db_range }
+    }
+
+    /// Auto Filter の図の座標系。
+    #[must_use]
+    pub fn filter() -> Self {
+        Self { f_min: F_MIN, f_max: F_MAX, db_range: FILTER_DB_RANGE }
     }
 
     /// 周波数 (Hz) → `rect` 内の x。範囲外は端に丸める。
@@ -134,9 +144,17 @@ pub fn draw_eq_curve(
         return;
     }
     let axes = CurveAxes::for_source(src);
+    draw_backdrop(app, ui, rect, &axes, look);
     let color = app.theme.daw.strip_eq_curve;
     let alpha = if look.active { 1.0 } else { INACTIVE_ALPHA };
+    let stages = Stages::of(src);
+    draw_line(ui, rect, &axes, (rect.w * 0.5).round() as usize, color.with_alpha(color.a * alpha), 1.0, |hz| stages.magnitude_db(hz));
+}
 
+/// カーブの背後: スペクトラムと目盛り線。
+pub(crate) fn draw_backdrop(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect, axes: &CurveAxes, look: &CurveLook<'_>) {
+    let color = app.theme.daw.strip_eq_curve;
+    let alpha = if look.active { 1.0 } else { INACTIVE_ALPHA };
     if let Some(bands) = look.spectrum_db {
         // 塗りだけを使う (枠 / グリッド / ラベル / 輪郭は透明)。レンジはマスターのスペクトラムと
         // 同じ設定 (device の解析器も同じ `MeterSettings` で動く)。
@@ -155,22 +173,35 @@ pub fn draw_eq_curve(
         };
         ui.spectrum_analyzer("native_eq_spectrum", rect, bands, &[], &style);
     }
-    draw_grid(app, ui, rect, &axes);
+    draw_grid(app, ui, rect, axes);
+}
 
-    let stages = Stages::of(src);
-    let points = ((rect.w * 0.5).round() as usize).clamp(24, 256);
-    let line = color.with_alpha(color.a * alpha);
+/// 応答 `db_at` (Hz → dB) の線を `points` 点で引く。`-∞` を返した区間は引かない (下端に張り付いた横線を出さない)。
+pub(crate) fn draw_line(
+    ui: &mut Ui<'_, AppData>,
+    rect: Rect,
+    axes: &CurveAxes,
+    points: usize,
+    color: Color,
+    width: f32,
+    db_at: impl Fn(f32) -> f32,
+) {
+    let points = points.clamp(24, 1_600);
     let mut segs: Vec<LineSegment> = Vec::with_capacity(points);
-    let mut prev: Option<[f32; 2]> = None;
+    let mut prev: Option<([f32; 2], bool)> = None;
     for i in 0..points {
         let x = rect.x + rect.w * i as f32 / (points - 1) as f32;
-        let y = axes.db_to_y(rect, stages.magnitude_db(axes.x_to_freq(rect, x)));
-        if let Some(a) = prev {
-            segs.push(LineSegment { a, b: [x, y], color: line });
+        let db = db_at(axes.x_to_freq(rect, x));
+        let below = db == f32::NEG_INFINITY;
+        let y = axes.db_to_y(rect, if below { -axes.db_range } else { db });
+        if let Some((a, was_below)) = prev
+            && !(below && was_below)
+        {
+            segs.push(LineSegment { a, b: [x, y], color });
         }
-        prev = Some([x, y]);
+        prev = Some(([x, y], below));
     }
-    ui.push_lines(LineBatch { segments: Arc::from(segs), line_width_px: 1.0, clip_rect: Some(rect) });
+    ui.push_lines(LineBatch { segments: Arc::from(segs), line_width_px: width, clip_rect: Some(rect) });
 }
 
 /// 100 / 1k / 10k Hz の縦線と、カーブが上下どちらへ振れているかを読む 0 dB 線。

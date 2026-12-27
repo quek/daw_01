@@ -23,6 +23,7 @@ use crate::model::{
     EQ_Q_MAX, EQ_Q_MIN, EQ_SHELF_Q, EqBand, EqSettings, ToneEqBand, ToneEqSettings,
 };
 
+pub mod auto_filter;
 mod stereo;
 pub use stereo::{Stereo, StereoBiquad};
 

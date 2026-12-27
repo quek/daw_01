@@ -10,6 +10,7 @@
 //   3. Listen 中に書き出した WAV と、Listen を外して書き出した WAV を harness が突き合わせる (Listen は乗らない)。
 //   4. Limiter: トラックを +6 dB、Limiter の ceiling を -6 dB にすると、書き出しのサンプルピークも
 //      再生中の master のピークも -5.9 dBFS 以下。
+//   5. Auto Filter: 100 Hz の Low-pass で 2 kHz が消え、Envelope で開く (再生と書き出しの両方)。
 
 function fail(msg) {
   throw new Error("native_chain_smoke: " + msg);
@@ -148,3 +149,29 @@ const limiterGr = daw.masterLimiterGainReduction();
 daw.stop();
 if (livePeak === null || livePeak > -5.9) fail("再生中の master のピークが -5.9 dBFS を超える: " + livePeak);
 if (!(limiterGr > 3.0)) fail("+6 dB を入れても Limiter の GR が 3 dB を超えない: " + limiterGr);
+
+// ---- 5. Auto Filter ---------------------------------------------------------
+// 2 kHz の音は 100 Hz の Low-pass でほぼ消え、サイドチェインの無い Envelope (自分の音) で開くと戻る。
+function filterSong(params) {
+  return JSON.stringify(songWith({ devices: [{ Native: { params: { AutoFilter: params } } }] }, {}));
+}
+function measured(params) {
+  daw.appLoadSongJson(filterSong(params));
+  daw.sleepMs(300);
+  const filter = JSON.parse(daw.nativeDevices(1)).find((n) => n.kind === "AutoFilter");
+  if (!filter || filter.bypassed) fail("Auto Filter が読み込まれない: " + daw.nativeDevices(1));
+  const file = JSON.parse(daw.analyzeLoudnessJson(2.0, CLIP_BEATS - 2.0, 120000)).sample_peak_dbfs;
+  daw.play();
+  daw.sleepMs(1000);
+  const live = daw.masterPeakDbfs(700);
+  daw.stop();
+  daw.sleepMs(300);
+  return { live: live === null ? -120 : live, file: file === null ? -120 : file };
+}
+const closed = measured({ freq_hz: 100.0 });
+// 書き出しは音の途中から始まるので、頭の過渡音が少し残る。
+if (closed.live > -60.0 || closed.file > -30.0) fail("100 Hz の Low-pass で 2 kHz が消えない: " + JSON.stringify(closed));
+const opened = measured({ freq_hz: 100.0, env_amt_pct: 100.0 });
+if (opened.live < closed.live + 20.0 || opened.file < closed.file + 10.0) {
+  fail("Envelope で開かない: closed=" + JSON.stringify(closed) + " opened=" + JSON.stringify(opened));
+}

@@ -123,6 +123,8 @@ impl AppData {
         self.cur.view.look.open_rack_panels.clear();
         self.cur.view.look.device_windows.clear();
         self.cur.view.look.fm4_selected_env.clear();
+        self.cur.view.look.auto_filter_envelope.clear();
+        self.cur.view.look.auto_filter_sidechain.clear();
         self.cur.view.look.inspector_scroll = 0.0;
         self.cur.view.look.mixer_scroll_x = 0.0;
         self.cur.view.look.mixer_launcher_scroll = 0;

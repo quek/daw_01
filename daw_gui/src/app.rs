@@ -1259,9 +1259,9 @@ impl AppData {
             }
             // メーター / 走行状態 / 変調値面はアクティブなタブの slot だけ読む。届いた
             // 時点で切り替わっていたら (1 tick の窓) 捨てる — 別タブの値を混ぜない。
-            AppEvent::TrackPeaksTick { project, tracks, native_gr, master_limiter_gr_db: limiter_gr_db, elapsed } => {
+            AppEvent::TrackPeaksTick { project, tracks, native, master_limiter_gr_db: limiter_gr_db, elapsed } => {
                 if project == self.cur.key {
-                    let levels = live_readouts::Levels { tracks: tracks.as_deref(), native_gr: native_gr.as_deref(), limiter_gr_db };
+                    let levels = live_readouts::Levels { tracks: tracks.as_deref(), native: native.as_deref(), limiter_gr_db };
                     self.cur.transport.live.update_levels(self.cur.song_doc.song(), levels, elapsed);
                 }
             }

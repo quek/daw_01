@@ -7,6 +7,7 @@
 //! 1. 組み込み Comp (thr -40 / ratio 10) の GR が 3 dB を超える
 //! 2. bypass 中の Comp で Listen を押すと有効化され、master のピークが検出信号に変わる
 //! 3. フェーダー後の Limiter (ceiling -6 dB) に +6 dB を入れても、書き出しも再生中も -5.9 dBFS 以下
+//! 4. Auto Filter の Low-pass で音が消え、Envelope で開く (再生と書き出しの両方)
 //!
 //! ここ (harness) は script が書き出した 2 本の WAV を突き合わせて、**Listen が書き出しに乗らない**
 //! (Listen 中の書き出し == Listen を外した書き出し) ことを確かめる。

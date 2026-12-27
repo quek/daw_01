@@ -197,8 +197,8 @@ pub struct TapLatency {
     pub master: u32,
 }
 
-/// 1 ブロックの、内蔵 device の `(device id, GR dB)`。
-pub type MeterBuf = Vec<(u64, f32)>;
+/// 1 ブロックの、内蔵 device の `(device id, 表示用の値)`。
+pub type MeterBuf = Vec<(u64, common::audio_bridge::NativeReadout)>;
 
 /// Compiled, immutable execution plan. Compiled **off the RT thread**
 /// (`main.rs` の publish 経路 / export) and delivered to the audio thread
@@ -411,7 +411,7 @@ impl SoloTables {
 }
 
 impl Schedule {
-    /// GR を publish する内蔵 device が [`crate::mixer::MAX_TRACK_METERS`] を越える program の、描き溜めるブロックごとの
+    /// 表示用の値を publish する内蔵 device が [`crate::mixer::MAX_TRACK_METERS`] を越える program の、描き溜めるブロックごとの
     /// 器を用意する (off-RT。差し込みが slot の器と入れ替える)。
     pub fn reserve_meter_bufs(&mut self) {
         let owners = self.track_programs.iter().enumerate().map(|(i, p)| (i as u32, p));
@@ -423,7 +423,7 @@ impl Schedule {
             .collect();
     }
 
-    /// GR を publish する内蔵 device の数 (track の program + master)。telemetry 面の容量の要求
+    /// 表示用の値を publish する内蔵 device の数 (track の program + master)。telemetry 面の容量の要求
     /// (`docs/plan_unbounded_tracks.md` §3)。
     #[must_use]
     pub fn native_meter_count(&self) -> usize {

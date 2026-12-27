@@ -24,6 +24,7 @@ pub mod capture_drop;
 pub(crate) mod track_gap;
 /// Ctrl+C / Ctrl+X / Ctrl+V / D — 編集面ごとのクリップボード操作 (root.rs から分離)。
 pub mod clipboard_ops;
+pub mod auto_filter;
 pub mod device_windows;
 mod editor_input;
 pub mod dirty_guard_modal;

@@ -21,6 +21,10 @@ use crate::handler::device_window::DeviceWindow;
 /// [`super::ProjectView`] に置く。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScreenLook {
+    /// Par で LFO の代わりにエンベロープを出している Auto Filter (device id)。session-only。
+    pub auto_filter_envelope: BTreeSet<u64>,
+    /// Par でサイドチェインを開いている Auto Filter (device id)。session-only。
+    pub auto_filter_sidechain: BTreeSet<u64>,
     /// 折り畳み中の group track id 集合。 group 自身が `kind == Group`
     /// (= 子を持つ) かつこの set に含まれていれば子孫の row を hide。
     /// **arrangement と mixer が共有する SSoT** で、 反転は
@@ -204,6 +208,8 @@ impl Default for ScreenLook {
             open_rack_panels: BTreeSet::new(),
             device_windows: Vec::new(),
             fm4_selected_env: HashMap::new(),
+            auto_filter_envelope: BTreeSet::new(),
+            auto_filter_sidechain: BTreeSet::new(),
             inspector_folds: InspectorFolds::default(),
             expanded_automation_tracks: HashSet::new(),
             collapsed_parallel_nodes: HashSet::new(),

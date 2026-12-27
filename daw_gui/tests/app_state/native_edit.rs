@@ -262,7 +262,7 @@ fn native_gain_reduction_display_follows_the_plane() {
         app.handle_event(AppEvent::TrackPeaksTick {
             project,
             tracks: Some(peaks.clone()),
-            native_gr: native,
+            native: native.map(|v| v.into_iter().map(|(id, db)| (id, common::audio_bridge::NativeReadout::GainReduction(db))).collect()),
             master_limiter_gr_db: 0.0,
             elapsed: 1.0 / 30.0,
         });

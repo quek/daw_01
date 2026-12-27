@@ -116,6 +116,8 @@ impl AppData {
             audio_editor_gain: now.audio_editor_vertical_gain,
             device_windows: self.capture_device_windows(),
             selected_envelopes,
+            auto_filter_envelope: now.auto_filter_envelope.iter().copied().collect(),
+            auto_filter_sidechain: now.auto_filter_sidechain.iter().copied().collect(),
         })
     }
 
@@ -251,6 +253,8 @@ impl AppData {
             open_rack_panels: look.open_rack_panels.iter().copied().filter(|k| self.rack_panel_key_valid(*k)).collect(),
             device_windows: look.device_windows.iter().enumerate().map(window).collect(),
             fm4_selected_env: look.selected_envelopes.iter().copied().collect(),
+            auto_filter_envelope: look.auto_filter_envelope.iter().copied().collect(),
+            auto_filter_sidechain: look.auto_filter_sidechain.iter().copied().collect(),
             inspector_folds: InspectorFolds::from_ids(&look.inspector_collapsed, &look.inspector_open_details),
             expanded_automation_tracks: look.expanded_automation_tracks.iter().copied().collect(),
             collapsed_parallel_nodes: look.collapsed_parallel_nodes.iter().copied().collect(),

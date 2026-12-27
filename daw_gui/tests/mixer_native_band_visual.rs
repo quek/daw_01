@@ -274,7 +274,7 @@ fn 追加の_comp_は帯に出ず_gr_も組み込みの_id_でだけ引く() {
     app.handle_event(AppEvent::TrackPeaksTick {
         project: app.pk(),
         tracks: Some(Vec::new()),
-        native_gr: Some(vec![(comp2, -6.0)]),
+        native: Some(vec![(comp2, common::audio_bridge::NativeReadout::GainReduction(-6.0))]),
         master_limiter_gr_db: 0.0,
         elapsed: 1.0 / 30.0,
     });

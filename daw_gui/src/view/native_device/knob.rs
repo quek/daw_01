@@ -320,20 +320,21 @@ where
     }
 }
 
-/// 値弧の起点。ゲイン系 (EQ Gain / Tone EQ / Bus Comp Makeup) は 0 dB から左右へ伸ばして 0 dB に
+/// 値弧の起点。0 を中心に振れる値 (EQ Gain / Tone EQ / Bus Comp Makeup / Auto Filter の一部) は 0 から左右へ伸ばして 0 に
 /// 吸着させ、それ以外は左端 (7 時) から伸ばす。
 fn native_style(target: &AutomationTarget) -> KnobStyle {
-    let gain = matches!(
-        target,
-        AutomationTarget::NativeParam {
-            param: NativeParamId::Eq { param: EqParam::Gain, .. }
-                | NativeParamId::ToneEq(_)
-                | NativeParamId::BusComp(BusCompParam::Makeup),
-            ..
-        }
-    );
+    let bipolar = match target {
+        AutomationTarget::NativeParam { param, .. } => match param {
+            NativeParamId::Eq { param: EqParam::Gain, .. }
+            | NativeParamId::ToneEq(_)
+            | NativeParamId::BusComp(BusCompParam::Makeup) => true,
+            NativeParamId::AutoFilter(p) => p.is_bipolar(),
+            _ => false,
+        },
+        _ => false,
+    };
     // 0 dB は値域の中央とは限らない (Bus Comp Makeup は -5..+15 dB で 0.25)。
-    if gain {
+    if bipolar {
         KnobStyle { arc_origin: plain_to_norm(target, 0.0), ..KnobStyle::BIPOLAR }
     } else {
         KnobStyle::UNIPOLAR

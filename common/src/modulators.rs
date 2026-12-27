@@ -272,7 +272,7 @@ pub fn lfo_shape_value(shape: LfoShape, p: f64) -> f32 {
 ///   の位置へ寄せる 2 区間。 Triangle は `amt → 0` で SawDown、 `→ 1` で SawUp、 Square は
 ///   duty が変わる。
 #[inline]
-fn warp_phase(shape: LfoShape, p: f64, amt: f32) -> f64 {
+pub(crate) fn warp_phase(shape: LfoShape, p: f64, amt: f32) -> f64 {
     let amt = f64::from(amt.clamp(0.0, 1.0));
     match shape {
         LfoShape::Sine => {
@@ -399,7 +399,7 @@ pub fn reseed(prev: u64) -> u64 {
 }
 
 #[inline]
-fn smoothstep(t: f32) -> f32 {
+pub(crate) fn smoothstep(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }

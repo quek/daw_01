@@ -2,7 +2,7 @@
 //!
 //! 固定 shmem の [`super::ProjectTelemetry`] にはトラック数に比例しない値 (再生位置 / transport /
 //! Limiter の GR) だけを残し、**数が曲で決まるもの** (トラックのピークと鳴っているボイス / 内蔵
-//! device の GR / 変調ソースの値 / ランチャー行) をここへ置く。容量は曲が要る分から決まり、足りなく
+//! device の表示用の値 (GR など) / 変調ソースの値 / ランチャー行) をここへ置く。容量は曲が要る分から決まり、足りなく
 //! なったら書き手 (daw_audio) が **別名で作り直す** — 固定長の器に溢れた分を黙って捨てない。
 //!
 //! # 同一性と受け渡し
@@ -16,7 +16,7 @@
 //! # 並びではなく id で引く (アーキ不変条件 1)
 //!
 //! 各面の slot の並びは書き手のその buffer 限りの都合 (曲の順) で、意味を持つのは slot に一緒に書く id。
-//! トラック面・GR 面・変調値面は id 表と値を**組で**読む seqlock を面ごとに持つ (奇数 = 書き込み中)。
+//! トラック面・内蔵 device の面・変調値面は id 表と値を**組で**読む seqlock を面ごとに持つ (奇数 = 書き込み中)。
 //! ランチャー行は「`row_key` を最後に書く」規約で読む。
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
@@ -127,11 +127,58 @@ struct TrackSlot {
     voices: [VoiceSlot; MAX_PUBLISHED_VOICES],
 }
 
-/// 内蔵 device (Comp / Bus Comp) の GR (dB、0 以下、`f32::to_bits`)。
+/// 内蔵 device が表示のために出す値。
+#[derive(Debug, Clone, Copy, PartialEq, bincode::Encode, bincode::Decode)]
+pub enum NativeReadout {
+    /// Comp / Bus Comp: buffer 内で最も深い GR (dB、0 以下)。
+    GainReduction(f32),
+    /// Auto Filter: LFO とエンベロープが左右のカットオフを動かしている量 (±1 で全幅)。
+    Motion([f32; 2]),
+}
+
+impl Default for NativeReadout {
+    fn default() -> Self {
+        Self::GainReduction(0.0)
+    }
+}
+
+impl NativeReadout {
+    /// 続けて測った 2 つを 1 つにまとめる: GR は深いほう、それ以外は新しいほう。
+    #[must_use]
+    pub fn merged(self, newer: Self) -> Self {
+        match (self, newer) {
+            (Self::GainReduction(a), Self::GainReduction(b)) => Self::GainReduction(a.min(b)),
+            _ => newer,
+        }
+    }
+
+    /// GR (dB、0 以下)。GR を持たない種類は 0。
+    #[must_use]
+    pub fn gr_db(self) -> f32 {
+        match self {
+            Self::GainReduction(db) => db,
+            Self::Motion(_) => 0.0,
+        }
+    }
+
+    fn to_slot(self) -> (u32, [f32; 2]) {
+        match self {
+            Self::GainReduction(db) => (0, [db, 0.0]),
+            Self::Motion(m) => (1, m),
+        }
+    }
+
+    fn from_slot(kind: u32, [a, b]: [f32; 2]) -> Self {
+        if kind == 1 { Self::Motion([a, b]) } else { Self::GainReduction(a) }
+    }
+}
+
+/// 内蔵 device の [`NativeReadout`] (値は `f32::to_bits`)。
 #[repr(C)]
 struct NativeMeterSlot {
     device_id: AtomicU64,
-    gr: AtomicU32,
+    kind: AtomicU32,
+    values: [AtomicU32; 2],
     _pad: u32,
 }
 
@@ -356,33 +403,36 @@ impl TelemetryPlane {
         false
     }
 
-    // ---- 内蔵 device の GR 面 (r.md #129) ------------------------------------
+    // ---- 内蔵 device の表示用の値の面 (r.md #129) ------------------------------------
 
-    /// 書き手 (audio thread、毎 buffer 1 回): GR 面 (device id + GR dB) を**丸ごと** publish する。
-    /// 残りの slot は `id = 0` (空き) で潰す (処理していない device の GR が前の値のまま残らない)。
+    /// 書き手 (audio thread、毎 buffer 1 回): 内蔵 device の値の面を**丸ごと** publish する。
+    /// 残りの slot は `id = 0` (空き) で潰す (処理していない device の値が前のまま残らない)。
     ///
     /// RT 安全: atomic store のみ。
-    pub fn publish_native_meters(&self, it: impl Iterator<Item = (u64, f32)>) {
+    pub fn publish_native_meters(&self, it: impl Iterator<Item = (u64, NativeReadout)>) {
         let h = self.header();
         let g = h.native_generation.load(Ordering::Relaxed);
         h.native_generation.store(g.wrapping_add(1), Ordering::Relaxed);
         fence(Ordering::Release);
         let slots = self.native_meters();
         let mut n = 0usize;
-        for ((id, gr), slot) in it.zip(slots) {
+        for ((id, readout), slot) in it.zip(slots) {
+            let (kind, values) = readout.to_slot();
             slot.device_id.store(id, Ordering::Relaxed);
-            slot.gr.store(gr.to_bits(), Ordering::Relaxed);
+            slot.kind.store(kind, Ordering::Relaxed);
+            for (cell, v) in slot.values.iter().zip(values) {
+                cell.store(v.to_bits(), Ordering::Relaxed);
+            }
             n += 1;
         }
         for slot in &slots[n..] {
             slot.device_id.store(0, Ordering::Relaxed);
-            slot.gr.store(0f32.to_bits(), Ordering::Relaxed);
         }
         h.native_generation.store(g.wrapping_add(2), Ordering::Release);
     }
 
-    /// 読み手: GR 面を `(device id, GR dB)` で `out` に積み直す。破れたら `false` (`out` は空)。
-    pub fn read_native_meters(&self, out: &mut Vec<(u64, f32)>) -> bool {
+    /// 読み手: 面を `(device id, 値)` で `out` に積み直す。破れたら `false` (`out` は空)。
+    pub fn read_native_meters(&self, out: &mut Vec<(u64, NativeReadout)>) -> bool {
         let h = self.header();
         for _ in 0..READ_RETRIES {
             let g0 = h.native_generation.load(Ordering::Acquire);
@@ -393,7 +443,8 @@ impl TelemetryPlane {
             for slot in self.native_meters() {
                 let id = slot.device_id.load(Ordering::Relaxed);
                 if id != 0 {
-                    out.push((id, f32::from_bits(slot.gr.load(Ordering::Relaxed))));
+                    let value = |i: usize| f32::from_bits(slot.values[i].load(Ordering::Relaxed));
+                    out.push((id, NativeReadout::from_slot(slot.kind.load(Ordering::Relaxed), [value(0), value(1)])));
                 }
             }
             fence(Ordering::Acquire);
@@ -405,7 +456,7 @@ impl TelemetryPlane {
         false
     }
 
-    /// トラック面と GR 面を空にする。park (= 再生も録音もしていないので publish を止める) の直前に
+    /// トラック面と内蔵 device の面を空にする。park (= 再生も録音もしていないので publish を止める) の直前に
     /// 呼ぶ — 無いと GUI は最後の値を読み続け、止まったメーターが点いたまま凍る。
     pub fn clear_meters(&self) {
         self.publish_tracks(std::iter::empty::<(u32, f32, f32, std::iter::Empty<VoiceSnapshot>)>());
@@ -583,14 +634,14 @@ mod tests {
     fn 作り直しても旧面を開いている読み手は壊れない() {
         let base = base("regrow");
         let old = TelemetryPlane::create(&base, plane_id(1, 1), cap(2)).expect("old");
-        old.publish_native_meters([(11, -3.0)].into_iter());
+        old.publish_native_meters([(11, NativeReadout::GainReduction(-3.0))].into_iter());
         let reader = TelemetryPlane::open(&base, old.id()).expect("open old");
         let grown = old.capacity().grown_for(&cap(40));
         let new = TelemetryPlane::create(&base, plane_id(1, 2), grown).expect("new");
         drop(old);
         let mut out = Vec::new();
         assert!(reader.read_native_meters(&mut out));
-        assert_eq!(out, vec![(11, -3.0)], "書き手が閉じても読み手の写像は生きている");
+        assert_eq!(out, vec![(11, NativeReadout::GainReduction(-3.0))], "書き手が閉じても読み手の写像は生きている");
         assert_eq!(TelemetryPlane::open(&base, new.id()).expect("open new").capacity().tracks, 64);
     }
 
@@ -606,7 +657,7 @@ mod tests {
         assert!(!PlaneCapacity { tracks: 32, ..grown }.covers(&need));
     }
 
-    /// 変調値面・GR 面は id で引き、消えた id は次の publish で残らない。
+    /// 変調値面・内蔵 device の面は id で引き、消えた id は次の publish で残らない。
     #[test]
     fn 変調値面と_gr_面は_id_で往復する() {
         let w = TelemetryPlane::create(&base("mod"), plane_id(1, 1), cap(1)).expect("create");
@@ -624,10 +675,12 @@ mod tests {
         assert_eq!((got.len(), got.scalar(4)), (1, 0.0), "消えたソースは残らない");
 
         let mut out = Vec::new();
-        w.publish_native_meters([(11, -3.0), (4, -1.0)].into_iter());
-        w.publish_native_meters([(4, -2.0)].into_iter());
+        w.publish_native_meters([(11, NativeReadout::GainReduction(-3.0)), (4, NativeReadout::Motion([0.5, -0.5]))].into_iter());
         assert!(w.read_native_meters(&mut out));
-        assert_eq!(out, vec![(4, -2.0)]);
+        assert_eq!(out, [(11, NativeReadout::GainReduction(-3.0)), (4, NativeReadout::Motion([0.5, -0.5]))]);
+        w.publish_native_meters([(4, NativeReadout::GainReduction(-2.0))].into_iter());
+        assert!(w.read_native_meters(&mut out));
+        assert_eq!(out, [(4, NativeReadout::GainReduction(-2.0))]);
         w.clear_meters();
         assert!(w.read_native_meters(&mut out) && out.is_empty());
     }

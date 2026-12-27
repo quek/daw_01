@@ -107,6 +107,11 @@ pub(crate) fn scoped_devices(devices: &[Device], scope: RenderScope) -> impl Ite
     devices.iter().enumerate().map(move |(i, d)| (d, if i < through { RenderScope::PostFx } else { scope }))
 }
 
+/// 内蔵 device の latency (bypass 中も同じ — `run_native`)。op を出さない scope では 0。
+fn native_latency_in_scope(nd: &common::model::NativeDevice, scope: RenderScope) -> u32 {
+    if nd.id == 0 || !scope.track_fx() { 0 } else { crate::native_dsp::native_latency(&nd.params) as u32 }
+}
+
 /// `devices` (bypass 中と `scope` の外は除く) の直列 latency。Parallel は chain の最大。
 pub fn program_latency(devices: &[Device], latencies: &DeviceLatencies, scope: RenderScope) -> u32 {
     devices.iter().fold(0u32, |acc, d| match d {
@@ -117,8 +122,7 @@ pub fn program_latency(devices: &[Device], latencies: &DeviceLatencies, scope: R
                 acc
             }
         }
-        // r.md #129: 内蔵 device の遅延は 0。
-        Device::Native(_) => acc,
+        Device::Native(nd) => acc.saturating_add(native_latency_in_scope(nd, scope)),
         Device::Parallel(r) => {
             if r.bypassed {
                 acc
@@ -298,7 +302,7 @@ impl Builder<'_> {
                 self.latencies.get(&p.id).copied().unwrap_or(0)
             }
             // r.md #129: 内蔵 device。bypass 中でも op を出す (実効 ON/OFF は RT が block 頭で解決し、
-            // 切り替えは crossfade)。未採番 (id 0) は引き当てられないので出さない。遅延は 0。
+            // 切り替えは crossfade)。未採番 (id 0) は引き当てられないので出さない。
             // 内蔵 device はどれも入ってくる音を加工するので、トラックの fx を通さない scope では出さない。
             Device::Native(nd) => {
                 if nd.id == 0 || !self.scope.track_fx() {
@@ -309,7 +313,7 @@ impl Builder<'_> {
                 self.native_latency.push(prefix);
                 self.program.ops.push(ChainOp::Native { device_id: nd.id, native_slot });
                 self.native_slots.insert(nd.id, native_slot);
-                0
+                native_latency_in_scope(nd, self.scope)
             }
             Device::Parallel(r) => {
                 // chain を全部消した Parallel は Live / Bitwig と同じく素通し (op を出さない =

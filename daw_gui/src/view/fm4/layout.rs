@@ -57,14 +57,14 @@ pub const COMPACT_H: f32 = PAD
     + PAD;
 
 /// 上から順に矩形を切り出す。
-struct Stack {
-    x: f32,
-    y: f32,
-    w: f32,
+pub(crate) struct Stack {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
 }
 
 impl Stack {
-    fn take(&mut self, h: f32, gap: f32) -> Rect {
+    pub fn take(&mut self, h: f32, gap: f32) -> Rect {
         let r = Rect { x: self.x, y: self.y, w: self.w, h };
         self.y += h + gap;
         r

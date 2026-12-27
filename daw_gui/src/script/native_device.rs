@@ -101,7 +101,7 @@ pub(super) fn daw_native_gain_reduction(_this: &JsValue, args: &[JsValue], ctx: 
         if !plane.read_native_meters(&mut meters) {
             return 0.0;
         }
-        meters.iter().find(|(id, _)| *id == device_id).map_or(0.0, |&(_, gr_db)| (-gr_db).max(0.0))
+        meters.iter().find(|(id, _)| *id == device_id).map_or(0.0, |&(_, v)| (-v.gr_db()).max(0.0))
     });
     Ok(JsValue::from(f64::from(amount)))
 }

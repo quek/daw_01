@@ -9,7 +9,7 @@
 //! plugin / Parallel の行と同じ規則 — 縦に並べてもガタつかない)。
 
 use common::model::{
-    GR_METER_RANGE_DB, MASTER_TRACK_ID, NativeDevice, NativeKind, RackPanelKey,
+    GR_METER_RANGE_DB, MASTER_TRACK_ID, NativeDevice, NativeKind, NativeParams, RackPanelKey,
 };
 use daw_ui_core::{Edit, Ui, WidgetId};
 use daw_ui_renderer::Rect;
@@ -18,6 +18,7 @@ use crate::app::{AppData, AppEvent, NativeRowEntry, ParamSurface};
 use crate::event_device::DeviceEvent;
 use crate::event_native::MasterLimiterEdit;
 use crate::handler::bypass_target::BypassTarget;
+use crate::view::auto_filter;
 use crate::view::native_device::{
     CurveLook, EqCurveSource, LIMITER_GR_SEGMENTS, draw_eq_curve, draw_gr_horizontal, draw_gr_segments, wid,
 };
@@ -36,6 +37,8 @@ const BTN_SC_W: f32 = 34.0;
 const BTN_GAP: f32 = 2.0;
 /// 小表示の幅 (Q9)、EQ カーブの高さ、GR バーの太さ。
 const MINI_W: f32 = 80.0;
+/// これより狭ければ小表示を描かない。
+const MINI_MIN_W: f32 = 16.0;
 const MINI_CURVE_H: f32 = 18.0;
 const MINI_GR_H: f32 = 8.0;
 /// 小表示とボタン列の間。
@@ -73,7 +76,20 @@ pub(super) fn draw_native_row(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: &Row
             }
         })
     });
-    // [SC▾] (Comp / Bus Comp、Q19)。配線済みは ON 色。
+    // [GUI]: 本体窓の中に浮かぶ大きな画面 (内蔵シンセと同じ)。
+    let has_window = app.own_window(id).is_some() && app.is_live_device(id);
+    if has_window {
+        right -= BTN_PAR_W + BTN_GAP;
+        let r = Rect { x: right, y: by, w: BTN_PAR_W, h: btn_h };
+        ui.toggle_button_at(wid(ParamSurface::Rack, key, "window", ()), "GUI", r, app.device_window_open(id), &ctx.keys_style, move |_| {
+            Edit::mutate(move |app: &mut AppData| {
+                if !popup_open {
+                    app.handle_event(AppEvent::Device(DeviceEvent::ToggleDeviceWindow { device_id: id }));
+                }
+            })
+        });
+    }
+    // [SC▾] (サイドチェインを受ける種類、Q19)。配線済みは ON 色。
     if entry.kind.accepts_sidechain() {
         right -= BTN_SC_W + BTN_GAP;
         let open = app.cur.peph.open_sidechain_panel == Some(id);
@@ -86,16 +102,23 @@ pub(super) fn draw_native_row(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: &Row
             })
         });
     }
-    // 小表示 (EQ 系はミニカーブ、Comp 系は横 GR バー)。OFF の行は小表示を描かず、名前の直後に「オフ」の札
-    // (plugin / Parallel の行と同じ位置)。ダブルクリックで ON/OFF (Q15): 小表示の位置と、OFF なら札の上。
-    // 単クリックは drag_list の click (選択) に流す。
-    right -= MINI_W + MINI_GAP;
-    let mini_hit = Rect { x: right, y: row.y + 2.0, w: MINI_W, h: ROW_H - 4.0 };
-    if !entry.bypassed {
-        draw_mini(app, ui, ctx, entry, mini_hit);
-    }
     // 名前 (「Comp」 / 「Comp 2」、OFF は text_dim — disabled の text_faint にはしない)。
     let name_x = row.x + ROW_NAME_X;
+    // [GUI] のある行は狭いので、小表示は名前の残りに収める。
+    let mini_w = if has_window {
+        let name_w = ui.measure_text(&entry.name, ui.control_font_size()) + 12.0;
+        (right - MINI_GAP - name_x - name_w).clamp(0.0, MINI_W)
+    } else {
+        MINI_W
+    };
+    right -= mini_w + MINI_GAP;
+    // 小表示 (EQ 系と Auto Filter はミニカーブ、Comp 系は横 GR バー)。OFF の行は小表示を描かず、名前の直後に「オフ」の札
+    // (plugin / Parallel の行と同じ位置)。ダブルクリックで ON/OFF (Q15): 小表示の位置と、OFF なら札の上。
+    // 単クリックは drag_list の click (選択) に流す。
+    let mini_hit = Rect { x: right, y: row.y + 2.0, w: mini_w, h: ROW_H - 4.0 };
+    if !entry.bypassed && mini_w >= MINI_MIN_W {
+        draw_mini(app, ui, ctx, entry, mini_hit);
+    }
     let name_w = (right - 6.0 - name_x).max(1.0);
     let tag = draw_row_name(app, ui, wid(ParamSurface::Rack, key, "name", ()), &entry.name, name_x, row.y, name_w, p.text, entry.bypassed);
     if !popup_open && double_clicked(ui, mini_hit, tag) {
@@ -132,6 +155,13 @@ fn draw_mini(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: &RowCtx<'_>, entry: &
             let gr = app.cur.transport.live.native_gr.get(id);
             draw_gr_horizontal(app, ui, wid(ParamSurface::Rack, key, "mini_gr", ()), rect, gr, true, GR_METER_RANGE_DB, None);
         }
+        NativeKind::AutoFilter => {
+            let Some(dev) = row_native(app, ctx, id) else { return };
+            let NativeParams::AutoFilter(s) = live_device(app, ctx, dev).params else { return };
+            let rect = Rect { y: area.y + (area.h - MINI_CURVE_H) * 0.5, h: MINI_CURVE_H, ..area };
+            ui.panel(wid(ParamSurface::Rack, key, "mini_well", ()), rect, app.theme.core.inset_bg, 2.0);
+            auto_filter::graph::draw_mini(app, ui, rect, &s);
+        }
         // Reverb / Delay は行に小表示を持たない (名前と ON/OFF だけ)。
         NativeKind::Reverb | NativeKind::Delay => {}
     }
@@ -152,6 +182,11 @@ fn live_device(app: &AppData, ctx: &RowCtx<'_>, dev: &NativeDevice) -> NativeDev
     }
 }
 
+/// Par の高さ (Auto Filter だけは折りたたみで変わる)。
+pub(super) fn panel_height(app: &AppData, entry: &NativeRowEntry) -> f32 {
+    layout::panel_height(entry.kind, app.cur.view.look.auto_filter_sidechain.contains(&entry.device_id))
+}
+
 /// 内蔵 device の行の直下の展開 (SC パネル → Par)。
 pub(super) fn draw_native_expansions(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: &RowCtx<'_>, entry: &NativeRowEntry, content: Rect) {
     let id = entry.device_id;
@@ -169,7 +204,11 @@ pub(super) fn draw_native_expansions(app: &AppData, ui: &mut Ui<'_, AppData>, ct
     }
     let Some(dev) = row_native(app, ctx, id) else { return };
     let Some(owner) = ctx.owner else { return };
-    let full = expansion_rect(content, above, layout::panel_height(entry.kind));
+    let full = expansion_rect(content, above, panel_height(app, entry));
+    // スクロールで隠れている間は組み立てない (掴んだまま送っている間は、ジェスチャーを切らないよう描く)。
+    if ui.current_clip_rect().is_some_and(|c| c.intersect(full).h <= 0.0) && ui.press_owner().is_none() {
+        return;
+    }
     let bg = draw_panel_bg(app, ui, key, full, ctx.popup_open);
     if above > 0.0 {
         // SC パネルの下に続く Par (plugin 行と同じ境目)。

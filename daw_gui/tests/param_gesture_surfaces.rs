@@ -168,7 +168,7 @@ fn rack_panel_rect(name: (f32, f32), kind: NativeKind) -> Rect {
         w: INSPECTOR_DEFAULT_W - daw_gui::view::track_inspector::layout::RESIZE_HANDLE_W - RACK_PAD * 2.0,
         h: RACK_ROW_H,
     };
-    daw_gui::view::track_inspector::layout::par_rect(row, layout::panel_height(kind))
+    daw_gui::view::track_inspector::layout::par_rect(row, layout::panel_height(kind, false))
 }
 
 fn native_param(app: &AppData, id: u64, param: NativeParamId) -> f32 {

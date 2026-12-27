@@ -11,6 +11,7 @@ use bincode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 
 use super::super::ParamRange;
+use super::{index_of, nearest};
 use crate::note_value::{NoteKind, NoteValue};
 
 /// ディレイ時間の上限 (秒)。ring の容量はこの秒数 × セッションのサンプルレートで決める
@@ -426,19 +427,6 @@ impl DelaySettings {
     pub fn effective_secs(&self, right: bool, bpm: f32) -> f32 {
         self.delay_secs(right, bpm).min(MAX_DELAY_SEC)
     }
-}
-
-/// 段の並びの中での位置 (= plain 値)。
-#[allow(clippy::cast_precision_loss)]
-fn index_of<T: PartialEq + Copy>(all: &[T], v: T) -> f32 {
-    all.iter().position(|x| *x == v).unwrap_or(0) as f32
-}
-
-/// plain 値 (index) を最寄りの段へ丸める。
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn nearest<T: Copy>(all: &[T], v: f32) -> T {
-    let i = (v.round().max(0.0) as usize).min(all.len() - 1);
-    all[i]
 }
 
 #[cfg(test)]

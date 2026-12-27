@@ -1586,7 +1586,7 @@ mod bundle_install_tests {
             let mut out = Vec::new();
             assert!(plane.read_native_meters(&mut out));
             assert_eq!(out.len() as u64, added + 3, "追加 + 組み込み (11 / 21 / 31)");
-            assert!(out.iter().all(|&(id, gr)| gr == -(id as f32)));
+            assert!(out.iter().all(|&(id, gr)| gr.gr_db() == -(id as f32)));
             assert!([11, 21, 31, 1000].iter().all(|want| out.iter().any(|(id, _)| id == want)), "{out:?}");
         }
     }

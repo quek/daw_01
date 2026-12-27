@@ -189,7 +189,7 @@ fn par_of(scene: &Scene, row_name: &str) -> (f32, f32) {
 fn panel_rect(name: &Glyph, kind: NativeKind) -> Rect {
     let w = INSPECTOR_DEFAULT_W - inspector_layout::RESIZE_HANDLE_W - PAD * 2.0;
     let row = Rect { x: PAD, y: name.top - NAME_TOP, w, h: ROW_H };
-    inspector_layout::par_rect(row, layout::panel_height(kind))
+    inspector_layout::par_rect(row, layout::panel_height(kind, false))
 }
 
 /// EQ の Par のカーブ上の点の座標 (描画と同じ写像を通す)。
@@ -236,7 +236,7 @@ fn native_rows_and_panels_are_laid_out_in_the_rack() {
     let eq_name = one(&scene, "EQ");
     let next = one(&scene, vocab::ADD_PLUGIN);
     assert!(
-        next.top >= eq_name.top - NAME_TOP + ROW_H + layout::panel_height(NativeKind::Eq),
+        next.top >= eq_name.top - NAME_TOP + ROW_H + layout::panel_height(NativeKind::Eq, false),
         "次の行は EQ の Par の下: next={} eq={}",
         next.top,
         eq_name.top
