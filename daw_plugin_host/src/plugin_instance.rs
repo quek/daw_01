@@ -120,6 +120,9 @@ pub struct AuxInputBuf<'a> {
     pub r: &'a [f32],
 }
 
+/// 内蔵シンセ FM4 が、鳴っている中身を画面へ返す先 (`None` = 返さない)。
+pub type Fm4ViewOut = Option<(Arc<common::fm4_view::Fm4ViewBridge>, DeviceAddr)>;
+
 /// Host callbacks plugins may trigger on *any* thread (usually the
 /// plugin's GUI thread). Implementations must be `Send + Sync` and must
 /// not block the caller — plugins often hold an internal lock across these.
@@ -130,6 +133,7 @@ pub struct AuxInputBuf<'a> {
 /// GUI を destroy する」class のバグ源だった。
 #[derive(Clone)]
 pub struct HostCallbacks {
+    pub fm4_view: Fm4ViewOut,
     pub on_request_resize: Arc<dyn Fn(u32, u32) + Send + Sync>,
     pub on_closed: Arc<dyn Fn() + Send + Sync>,
     /// CLAP `clap_host_gui.request_show` / `request_hide`.
@@ -352,6 +356,7 @@ impl HostCallbacks {
             editor_window_id: Arc::new(AtomicU64::new(0)),
             editor_session: crate::user_edit::EditorSession::default(),
             on_state_changed: Arc::new(|| {}),
+            fm4_view: None,
         }
     }
 

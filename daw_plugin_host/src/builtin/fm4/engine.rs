@@ -15,14 +15,15 @@
 //! 制御の刻み ([`TICK`]) は buffer をまたいで数え、ノートはそのサンプルで効かせる (live と書き出しで同じ音)。
 
 use common::dsp::db_to_amp;
-use common::fm4::{self, CARRIERS, ENVS, FILTER_ENV, Fm4Param, MODULATORS, OPS, OpParam, PARAMS};
+use common::fm4::{self, CARRIERS, ENVS, FEEDBACK_TURNS, FILTER_ENV, Fm4Param, MOD_TURNS, MODULATORS, OPS, OpParam, PARAMS};
+use common::fm4_view::{Fm4View, MAX_VOICES, Sound, VoiceView};
 
 use super::filter::{Filter, Mode};
 use super::simd::{F8, LANES, Phase8, approach, sin_turns};
 use crate::plugin_instance::{NoteTransition, ParamEventKind, TimedNoteEvent, TimedParamEvent};
 
 /// 同時発音数。
-pub const POLYPHONY: usize = 16;
+pub const POLYPHONY: usize = MAX_VOICES;
 /// 奪ったボイスを短く消す間 ([`KILL_SECS`]) の置き場を含むボイス数。
 pub const VOICES: usize = GROUPS * LANES;
 const GROUPS: usize = 4;
@@ -32,11 +33,6 @@ const TICK: usize = 16;
 const BLOCK: usize = TICK * 4;
 /// この sample rate 以上では、可聴域の外に折り返しの余地があるのでオーバーサンプリングしない。
 const NO_OVERSAMPLING_RATE: f32 = 80_000.0;
-/// Level 100 の変調オペレーターが相手の位相を動かす量 [周期] (4π rad = msfa の DX7 の Output Level 99 と同じ)。
-const MOD_TURNS: f32 = 2.0;
-/// Feedback 100 で自分の位相を動かす量 [周期] (π rad = msfa の DX7 の Feedback 6 と同じ)。DX7 の 7 はこの 2 倍で、
-/// 音程のない雑音に近い。
-const FEEDBACK_TURNS: f32 = 0.5;
 /// 自己変調の深さ (変調指数 [rad]) がこれを越えると、普通の細かさでは 1 サンプルごとに行き来して雑音が混じる。
 const FEEDBACK_NEEDS_FINE: f32 = 1.7;
 /// エンベロープがこれを下回ったら無音とみなす (-80 dB)。
@@ -150,6 +146,8 @@ struct Voice {
     seq: u64,
     /// attack 中のエンベロープ。
     attacking: u8,
+    /// 離した瞬間のエンベロープ (画面が使う)。
+    released_from: [f32; ENVS],
     /// 内部の Nyquist を越えたオペレーター (丸ごと折り返すので鳴らさない)。
     too_high: u8,
     /// 計算し直す項目 (bit = param id)。
@@ -167,6 +165,7 @@ const FREE_VOICE: Voice = Voice {
     velocity: 0.0,
     seq: 0,
     attacking: 0,
+    released_from: [0.0; ENVS],
     too_high: 0,
     dirty: 0,
     mods: [0.0; PARAMS],
@@ -339,6 +338,45 @@ impl Synth {
         &self.ended[..self.n_ended]
     }
 
+    /// いまの中身 (画面が出ているときだけ、buffer の終わりに呼ばれる)。
+    pub fn view(&self) -> Fm4View {
+        let mut view = Fm4View::default();
+        for (i, v) in self.voices.iter().enumerate().filter(|(_, v)| v.is_note()) {
+            let Some(slot) = view.voices.get_mut(view.n_voices) else { break };
+            *slot = VoiceView {
+                env: self.envelopes(i),
+                released_from: v.released_from,
+                attacking: v.attacking,
+                released: v.stage == Stage::Released,
+            };
+            view.n_voices += 1;
+        }
+        if let Some(i) = (0..VOICES).filter(|&i| self.voices[i].is_note()).max_by_key(|&i| self.voices[i].seq) {
+            view.sound = self.sound(i);
+        }
+        view
+    }
+
+    fn envelopes(&self, i: usize) -> [f32; ENVS] {
+        self.groups[i / LANES].env.map(|lanes| lanes[i % LANES])
+    }
+
+    fn sound(&self, i: usize) -> Sound {
+        let v = &self.voices[i];
+        let (g, lane) = (&self.groups[i / LANES], i % LANES);
+        let (cutoff, damping) = g.filter.shown(lane, g.env[FILTER_ENV][lane]);
+        Sound {
+            algorithm: self.algorithm,
+            ratio: std::array::from_fn(|op| self.op_ratio(op, v)),
+            amp: std::array::from_fn(|op| if v.too_high & (1 << op) != 0 { 0.0 } else { g.env[op][lane] * self.op_amp(op, v) }),
+            feedback: self.value(fm4::FEEDBACK, Some(v)) * 0.01,
+            filter: self.filter.kind,
+            steep: self.filter.steep,
+            cutoff,
+            damping,
+        }
+    }
+
     #[cfg(test)]
     pub fn sounding(&self) -> usize {
         self.voices.iter().filter(|v| v.alive()).count()
@@ -473,9 +511,11 @@ impl Synth {
 
     fn note_off(&mut self, note_id: u32, key: u8) {
         if let Some(i) = self.find_key(note_id, key) {
+            let released_from = self.envelopes(i);
             let v = &mut self.voices[i];
             v.stage = Stage::Released;
             v.attacking = 0;
+            v.released_from = released_from;
             for e in 0..ENVS {
                 v.dirty |= bit(fm4::env_param(e, OpParam::Release));
             }
@@ -632,18 +672,22 @@ impl Synth {
         self.oversample << usize::from(self.groups[gi].fine)
     }
 
+    fn op_ratio(&self, op: usize, v: &Voice) -> f32 {
+        let get = |p| self.value(fm4::op_param(op, p), Some(v));
+        fm4::op_ratio(get(OpParam::Ratio), get(OpParam::Fine), get(OpParam::Detune))
+    }
+
     /// オペレーターの高さ [Hz]。
     fn op_hz(&self, op: usize, v: &Voice) -> f32 {
-        let get = |p| self.value(fm4::op_param(op, p), Some(v));
-        let semitones = f32::from(v.key) - 69.0 + self.value(fm4::PITCH, Some(v)) + get(OpParam::Detune) * 0.01;
-        440.0 * (semitones / 12.0).exp2() * (get(OpParam::Ratio).max(0.5) + get(OpParam::Fine))
+        let semitones = f32::from(v.key) - 69.0 + self.value(fm4::PITCH, Some(v));
+        440.0 * (semitones / 12.0).exp2() * self.op_ratio(op, v)
     }
 
     /// オペレーターの頂点の大きさ (0..=1)。
     fn op_amp(&self, op: usize, v: &Voice) -> f32 {
         let get = |p| self.value(fm4::op_param(op, p), Some(v));
         let (level, sens) = (get(OpParam::Level), get(OpParam::Velocity) * 0.01);
-        if level <= 0.0 { 0.0 } else { db_to_amp(-0.75 * (100.0 - level)) * (1.0 - sens * (1.0 - v.velocity)) }
+        fm4::level_amp(level) * (1.0 - sens * (1.0 - v.velocity))
     }
 
     /// 普通の細かさで描くと、側波が可聴域へ折り返すか。
@@ -700,7 +744,7 @@ impl Synth {
         let (gi, lane) = (i / LANES, i % LANES);
         let carriers = CARRIERS[self.algorithm];
         let scale = |op: usize| {
-            if carriers & (1 << op) != 0 { 1.0 / (carriers.count_ones() as f32).sqrt() } else { MOD_TURNS }
+            if carriers & (1 << op) != 0 { fm4::carrier_gain(self.algorithm) } else { MOD_TURNS }
         };
 
         if dirty & (bit(fm4::FEEDBACK) | bit(fm4::ALGORITHM)) != 0 {

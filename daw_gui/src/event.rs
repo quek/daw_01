@@ -1049,6 +1049,11 @@ pub enum AppEvent {
         /// 表示解像度で量子化した中身のダイジェスト (tick の再描画判定の指紋に混ぜる、r.md #49)。
         visual_digest: u64,
     },
+    /// 画面に出ていて鳴っている FM4 の中身 (device id → 中身)。**変わった tick だけ**届く (鳴り止んだら空が 1 回)。
+    Fm4ViewTick {
+        project: common::protocol::ProjectKey,
+        views: Vec<(u64, common::fm4_view::Fm4View)>,
+    },
     /// r.md #87: ランチャーの**走行状態** (`(row_key, snapshot)`、`row_key` は
     /// `(track_id << 32) | lane_id`)。poller が `AudioBridge::launcher_row_snapshots`
     /// を ~30Hz で読んだもの。

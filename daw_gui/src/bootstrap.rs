@@ -111,6 +111,7 @@ pub struct Bootstrap {
     /// r.md #129 (§11.2): EQ Par のスペクトラム用 device ごとのサンプルリング。daw_audio が
     /// watch 中の device の出力を書き、テレメトリポーラが読む。
     pub device_scope: Arc<common::device_scope_bridge::DeviceScopeBridgeHandle>,
+    pub fm4_view: Arc<common::fm4_view::Fm4ViewBridge>,
     /// 取りこぼした子プロセス (crash / hang / VOICEVOX engine) を回収する
     /// **backstop** の job。正常終了の主経路ではない ([`JobHandle`] の doc)。
     pub job: Arc<JobHandle>,
@@ -595,6 +596,7 @@ pub fn bootstrap_subprocess(profile: RunProfile, device_config: AudioDeviceConfi
         metrics_shmem_id: metrics_shmem_id(pid),
         scope_shmem_id: common::scope_bridge::scope_shmem_id(pid),
         device_scope_shmem_id: common::device_scope_bridge::device_scope_shmem_id(pid),
+        fm4_view_shmem_id: common::fm4_view::fm4_view_shmem_id(pid),
         sample_rate: DEFAULT_SAMPLE_RATE,
         max_frames: MAX_FRAMES,
         channels: CHANNELS as u16,
@@ -620,6 +622,11 @@ pub fn bootstrap_subprocess(profile: RunProfile, device_config: AudioDeviceConfi
     let device_scope = Arc::new(
         common::device_scope_bridge::DeviceScopeBridgeHandle::create(&session.device_scope_shmem_id)
             .context("failed to create device scope shmem")?,
+    );
+    // 鳴っている FM4 の中身 (daw_plugin_host が書き、テレメトリポーラが読む)。
+    let fm4_view = Arc::new(
+        common::fm4_view::Fm4ViewBridge::create(&session.fm4_view_shmem_id)
+            .context("failed to create fm4 view shmem")?,
     );
     tracing::info!(?session, "created audio session handles");
 
@@ -706,6 +713,7 @@ pub fn bootstrap_subprocess(profile: RunProfile, device_config: AudioDeviceConfi
         metrics,
         scope,
         device_scope,
+        fm4_view,
         job,
         plugin_db,
         rt,
@@ -751,6 +759,7 @@ impl Bootstrap {
             metrics,
             scope,
             device_scope,
+            fm4_view,
             job,
             plugin_db,
             rt,
@@ -798,6 +807,7 @@ impl Bootstrap {
         drop(metrics);
         drop(scope);
         drop(device_scope);
+        drop(fm4_view);
         drop(plugin_db);
         drop(_worker_bridge);
         drop(rt);

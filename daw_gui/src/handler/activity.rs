@@ -129,6 +129,7 @@ impl AppData {
         mix(self.cur.transport.live.master_meter.visual_digest);
         // r.md #129: EQ Par のスペクトラムも同じ作法 (ポーラが表示解像度で量子化したダイジェスト)。
         mix(self.cur.transport.live.device_spectra_digest);
+        mix(self.cur.transport.live.fm4_ticks);
         // トラックメーターは linear なので dB 経由で正規化してから量子化する
         // (そのまま量子化すると指数減衰が 0 に収束せず永久に描き続ける)。
         for (l, r) in &self.cur.transport.live.track_peak_display {

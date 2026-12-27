@@ -89,6 +89,7 @@ pub struct ScriptIo {
     pub bridge: Arc<common::audio_bridge::AudioBridgeHandle>,
     pub metrics: Arc<common::metrics_bridge::MetricsBridgeHandle>,
     pub scope: Arc<common::scope_bridge::ScopeBridgeHandle>,
+    pub fm4_view: Arc<common::fm4_view::Fm4ViewBridge>,
     pub plugin_db: Option<Arc<common::plugin_db::PluginDatabase>>,
 }
 
@@ -98,6 +99,7 @@ impl ScriptIo {
             bridge: Arc::clone(&b.bridge),
             metrics: Arc::clone(&b.metrics),
             scope: Arc::clone(&b.scope),
+            fm4_view: Arc::clone(&b.fm4_view),
             plugin_db: b.plugin_db.clone(),
         }
     }

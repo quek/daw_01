@@ -342,6 +342,7 @@ fn run_gui(
     let scope = Arc::clone(&bootstrap.scope);
     // r.md #129: EQ Par の device ごとのサンプルリング (同じポーラが読む)。
     let device_scope = Arc::clone(&bootstrap.device_scope);
+    let fm4_view = Arc::clone(&bootstrap.fm4_view);
     let job = Arc::clone(&bootstrap.job);
     let plugin_db = bootstrap.plugin_db.clone();
     let supervisor = Arc::clone(&bootstrap.supervisor);
@@ -413,6 +414,7 @@ fn run_gui(
             app.ipc.shm.audio = Some(Arc::clone(&bridge));
             app.ipc.shm.metrics = Some(Arc::clone(&metrics));
             app.ipc.shm.device_scope = Some(Arc::clone(&device_scope));
+            app.ipc.shm.fm4_view = Some(Arc::clone(&fm4_view));
             app.audio_device.info = Some(device_info.clone());
             // 前回の終了で持ち越した未保存のプロジェクトを開き直す (検証用の起動は隔離 root なので何も無い)。
             app.reopen_held_over_docs();
@@ -431,6 +433,7 @@ fn run_gui(
                     metrics: Arc::clone(&metrics),
                     scope,
                     device_scope,
+                    fm4_view,
                     meter_control: Arc::clone(&app.meter_control),
                     sampler_shared: Arc::clone(&app.sampler.shared),
                     awake: Arc::clone(&awake),
@@ -568,6 +571,7 @@ struct PollerHandles {
     metrics: Arc<MetricsBridgeHandle>,
     scope: Arc<common::scope_bridge::ScopeBridgeHandle>,
     device_scope: Arc<common::device_scope_bridge::DeviceScopeBridgeHandle>,
+    fm4_view: Arc<common::fm4_view::Fm4ViewBridge>,
     meter_control: Arc<std::sync::Mutex<daw_gui::master_meter::settings::MeterControl>>,
     sampler_shared: Arc<daw_gui::state::sampler::SamplerShared>,
     awake: Arc<std::sync::atomic::AtomicBool>,
@@ -646,6 +650,7 @@ fn spawn_playhead_poller(handles: PollerHandles, proxy: AppEventSender) {
         metrics,
         scope,
         device_scope,
+        fm4_view,
         meter_control,
         sampler_shared,
         awake,
@@ -657,6 +662,7 @@ fn spawn_playhead_poller(handles: PollerHandles, proxy: AppEventSender) {
         let mut sampler_builder: Option<daw_gui::state::sampler::OverviewBuilder> = None;
         let mut plane_ticks = PlaneTicks::default();
         let mut plugin_plane: Option<common::metrics_bridge::PluginMetricsPlane> = None;
+        let mut fm4_views = common::fm4_view::Fm4ViewReader::default();
         let mut device_spectra = daw_gui::master_meter::device_spectrum::DeviceSpectrumPoller::default();
         // r.md #50: マスター出力サンプルのリング読み手と、そこから全メーターを
         // 導く解析器。ここが唯一の読み手 (単一 reader 前提のカーソル)。
@@ -761,6 +767,12 @@ fn spawn_playhead_poller(handles: PollerHandles, proxy: AppEventSender) {
                         visual_digest: t.visual_digest,
                     })
                     .is_err()
+            {
+                break;
+            }
+            // 画面に出ている FM4 の中身 (変わった tick だけ)。
+            if let Some(views) = fm4_views.read(&fm4_view, active_key)
+                && proxy.send_event(AppEvent::Fm4ViewTick { project: active_key, views }).is_err()
             {
                 break;
             }

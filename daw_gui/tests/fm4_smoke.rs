@@ -29,6 +29,13 @@ fn fm4_sounds_in_export_and_follows_knob_and_undo() {
     assert!(read(".back.wav") == default, "音色を undo しても音が戻らない");
 }
 
+/// 鳴っている中身が、host から画面へ共有メモリで届く (判定は script の中)。
+#[test]
+fn the_sounding_voices_reach_the_screen() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    rv::run_script(env!("CARGO_BIN_EXE_daw_gui"), "fm4_view.js", &dir.path().join("unused.wav"), &[]);
+}
+
 /// 発音中にバイパスし、その間に終わったノートは、戻したときに止まる (判定は script の中)。
 #[test]
 fn a_note_that_ended_while_bypassed_does_not_hang() {

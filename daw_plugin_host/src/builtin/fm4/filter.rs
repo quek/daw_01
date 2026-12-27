@@ -4,7 +4,7 @@
 //! を 1 段 (12 dB/oct) か 2 段 (24 dB/oct) 重ねる。係数を毎サンプル動かしても暴れない形なので、Cutoff をエンベロープや
 //! 変調で速く動かせる。
 
-use common::fm4::{CUTOFF_MIN_HZ, CUTOFF_OCTAVES};
+use common::fm4::{CUTOFF_MIN_HZ, CUTOFF_OCTAVES, FILTER_FLAT_24, FILTER_MIX, filter_damping};
 
 use super::simd::{F8, LANES, approach, exp2, sin_turns};
 
@@ -21,21 +21,11 @@ impl Mode {
         self.kind != 0
     }
 
-    /// `入力 / 帯域 / 低域` をどう混ぜるか。
-    fn mix(self) -> [f32; 3] {
-        [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, -1.0, -1.0], [0.0, 1.0, 0.0], [1.0, -1.0, 0.0]][self.kind]
-    }
-
-    /// Resonance (0..=100) → 減衰の強さ `1/Q`。0 は山の無い特性 (Butterworth)、100 は Q = 12 (12 dB/oct で約 +22 dB)。
+    /// [`common::fm4::filter_damping`]。
     pub fn damping(self, reso: f32) -> f32 {
-        const SHARPEST: f32 = 1.0 / 12.0;
-        let flat = if self.steep { FLAT_24[1] } else { std::f32::consts::SQRT_2 };
-        flat * (SHARPEST / flat).powf(reso * 0.01)
+        filter_damping(self.steep, reso)
     }
 }
-
-/// 24 dB/oct を平らにする 2 段の `1/Q` (1 段目は固定、2 段目を Resonance が鋭くする)。
-const FLAT_24: [f32; 2] = [1.847_759, 0.765_367];
 
 /// 刻みの間は直線で `end` へ動く値。
 #[derive(Clone, Copy, Default)]
@@ -108,6 +98,11 @@ impl Filter {
         self.state.iter().flatten().map(|a| a[lane].abs()).fold(0.0, f32::max)
     }
 
+    /// 画面に見せる (Cutoff の目盛, `1/Q`)。
+    pub fn shown(&self, lane: usize, env: f32) -> (f32, f32) {
+        ((env * self.depth[lane] + self.cutoff[lane]).clamp(0.0, 100.0), self.k.end[lane])
+    }
+
     fn coefficient(&self, env: &[f32; LANES], hz_per_rate: f32) -> F8 {
         let at = F8::load(env).mul_add(F8::load(&self.depth), F8::load(&self.cutoff));
         let at = at.max(F8::splat(0.0)).min(F8::splat(100.0));
@@ -147,7 +142,7 @@ impl Filter {
 
     #[inline(never)]
     fn run<const STEEP: bool>(&mut self, mode: Mode, input: &[F8], acc: &mut [F8]) {
-        let mix = mode.mix().map(F8::splat);
+        let mix = FILTER_MIX[mode.kind].map(F8::splat);
         let one = F8::splat(1.0);
         let mut g = F8::load(&self.g.now);
         let mut k = F8::load(&self.k.now);
@@ -165,7 +160,7 @@ impl Filter {
                 *s = [band.add(band).sub(s[0]), low.add(low).sub(s[1])];
                 x.mul_add(mix[0], band.mul(k).mul_add(mix[1], low.mul(mix[2])))
             };
-            let x = if STEEP { stage(*x, F8::splat(FLAT_24[0]), &mut first) } else { *x };
+            let x = if STEEP { stage(*x, F8::splat(FILTER_FLAT_24[0]), &mut first) } else { *x };
             *o = o.add(stage(x, k, &mut second));
         }
         g.store(&mut self.g.now);

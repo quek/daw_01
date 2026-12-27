@@ -106,6 +106,22 @@ pub(super) fn daw_native_gain_reduction(_this: &JsValue, args: &[JsValue], ctx: 
     Ok(JsValue::from(f64::from(amount)))
 }
 
+/// `daw.fm4ViewJson(deviceId)` → FM4 の画面を描いたことにして、host が返した鳴っている中身を読む:
+/// `{voices: [{env, released}], amp, ratio, cutoff}`。鳴っていない / まだ届いていなければ `voices` が空。
+pub(super) fn daw_fm4_view_json(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let device_id = u64::try_from_js(args.get_or_undefined(0), ctx)?;
+    let json = with_app(move |app, _side, io| {
+        io.fm4_view.request(app.pk(), device_id);
+        let views = common::fm4_view::Fm4ViewReader::default().read(&io.fm4_view, app.pk()).unwrap_or_default();
+        let view = views.into_iter().find(|(id, _)| *id == device_id).map(|(_, v)| v).unwrap_or_default();
+        let voices: Vec<_> =
+            view.voices().iter().map(|v| serde_json::json!({ "env": v.env, "released": v.released })).collect();
+        serde_json::json!({ "voices": voices, "amp": view.sound.amp, "ratio": view.sound.ratio, "cutoff": view.sound.cutoff })
+            .to_string()
+    });
+    Ok(JsString::from(json.as_str()).into())
+}
+
 /// `daw.masterLimiterGainReduction()` → master Limiter の GR の減衰量 (dB, ≥ 0)。
 pub(super) fn daw_master_limiter_gain_reduction(
     _this: &JsValue,

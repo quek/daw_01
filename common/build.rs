@@ -83,6 +83,9 @@ const WIRE_SOURCES: &[&str] = &[
     "src/scope_bridge.rs",
     // r.md #129: device 単位のサンプルリング (EQ Par のスペクトラム、repr(C) の shmem)。
     "src/device_scope_bridge.rs",
+    // 鳴っている FM4 の中身 (repr(C) の shmem) と、その配列の長さを決める表。
+    "src/fm4_view.rs",
+    "src/fm4.rs",
     // Global Sampler の音声リング (docs/plan_global_sampler.md §3.1)。
     "src/sampler_ring.rs",
     "src/worker_bridge.rs",

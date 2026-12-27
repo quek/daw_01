@@ -179,6 +179,8 @@ fn main() -> Result<()> {
 /// plugin-main thread の全状態 + command handler 群。
 struct PluginHost {
     session: AudioSession,
+    /// 鳴っている FM4 の中身を画面へ返す面 (開けなければ、画面が動かないだけで音は出る)。
+    fm4_view: Option<Arc<common::fm4_view::Fm4ViewBridge>>,
     evt_tx: tmpsc::UnboundedSender<PluginEvent>,
     notify_tx: NotifySender,
     pid: u32,
@@ -213,8 +215,16 @@ impl PluginHost {
         evt_tx: tmpsc::UnboundedSender<PluginEvent>,
         notify_tx: NotifySender,
     ) -> Self {
+        let fm4_view = match common::fm4_view::Fm4ViewBridge::open(&session.fm4_view_shmem_id) {
+            Ok(bridge) => Some(Arc::new(bridge)),
+            Err(e) => {
+                tracing::warn!(error = ?e, "fm4 view shmem を開けない (FM4 の画面が音に合わせて動かない)");
+                None
+            }
+        };
         Self {
             session,
+            fm4_view,
             evt_tx,
             notify_tx,
             pid: std::process::id(),
@@ -235,6 +245,7 @@ impl PluginHost {
     fn make_callbacks(&self, device: DeviceAddr) -> HostCallbacks {
         let notify = |tx: &NotifySender| tx.clone();
         HostCallbacks {
+            fm4_view: self.fm4_view.clone().map(|bridge| (bridge, device)),
             on_request_resize: {
                 let tx = notify(&self.notify_tx);
                 Arc::new(move |w, h| {
@@ -1238,6 +1249,7 @@ mod tests {
             metrics_shmem_id: String::new(),
             scope_shmem_id: String::new(),
             device_scope_shmem_id: String::new(),
+            fm4_view_shmem_id: String::new(),
             sample_rate: 48_000,
             max_frames: 256,
             channels: 2,

@@ -11,11 +11,13 @@ mod algorithm;
 pub mod envelope;
 pub mod layout;
 pub mod preset;
+mod sound;
 
 use std::hash::Hash;
 use std::rc::Rc;
 
 use common::fm4::{self, ENVS, FILTER_ENV, OPS, OpParam, PARAMS};
+use common::fm4_view::{Fm4View, Sound};
 use common::model::{AutomationLane, AutomationTarget, RackPanelKey};
 use daw_ui_core::{Edit, ToggleButtonStyle, Ui};
 use daw_ui_renderer::{Color, Rect};
@@ -53,10 +55,19 @@ pub struct Panel<'a> {
     params: Rc<PluginParamsInspector>,
     values: [f32; PARAMS],
     bg: Color,
+    /// 鳴っている中身 (`None` = 鳴っていない)。
+    live: Option<&'a Fm4View>,
+    /// 図に出す音色: 最後に弾いた音、鳴っていなければつまみの値どおりの音。
+    sound: Sound,
+    wave: sound::Wave,
+}
+
+fn algorithm_of(values: &[f32; PARAMS]) -> usize {
+    (values[fm4::ALGORITHM as usize].round() as usize).clamp(1, fm4::ALGORITHMS) - 1
 }
 
 impl<'a> Panel<'a> {
-    /// 消えた device は `None`。
+    /// 描く直前に作る (鳴っている中身を音の側に要求する)。消えた device は `None`。
     pub fn new(app: &'a AppData, device_id: u64, surface: ParamSurface, scope: &LiveParamScope, bg: Color) -> Option<Self> {
         let params = app.plugin_params_panel(device_id)?;
         let owner = ParamOwner::resolve(app.cur.song_doc.song(), params.track_id)?;
@@ -74,7 +85,12 @@ impl<'a> Panel<'a> {
                 }
             }
         }
-        Some(Self { device_id, surface, owner, params, values, bg })
+        if let Some(bridge) = &app.ipc.shm.fm4_view {
+            bridge.request(app.cur.key, device_id);
+        }
+        let live = app.cur.transport.live.fm4.iter().find(|(id, _)| *id == device_id).map(|(_, view)| view);
+        let sound = live.map_or_else(|| sound::at_rest(&values), |view| view.sound);
+        Some(Self { device_id, surface, owner, params, values, bg, live, sound, wave: sound::Wave::of(&sound) })
     }
 
     fn wid<K: Hash>(&self, part: &'static str, key: K) -> (ParamSurface, RackPanelKey, &'static str, K) {
@@ -87,7 +103,7 @@ impl<'a> Panel<'a> {
 
     /// いま選ばれているアルゴリズム (0 始まり)。
     fn algorithm(&self) -> usize {
-        (self.value(fm4::ALGORITHM).round() as usize).clamp(1, fm4::ALGORITHMS) - 1
+        algorithm_of(&self.values)
     }
 
     /// エンベロープが音に効くか (`false` = 切ってあるフィルター)。

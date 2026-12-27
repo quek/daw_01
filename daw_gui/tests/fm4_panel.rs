@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use common::fm4::{self, ENVS, FILTER_ENV, OpParam};
+use common::fm4_view::{Fm4View, Sound, VoiceView};
 use common::model::{AutomationTarget, ChainRef, Device, ModSource, ModSourceKind, PluginInstance, RackPanelKey};
 use common::plugin_db::{BUILTIN_ID_FM4, PluginDatabase, builtin_descriptors};
 use common::plugin_format::PluginFormat;
@@ -704,6 +705,26 @@ fn saving_renaming_and_deleting_my_presets() {
     assert_eq!(h.value(id, fm4::FEEDBACK), 50.0, "ファイルを消しても音は変わらない");
 }
 
+/// 押している 2 音 (減衰の途中と立ち上がり) と、離した 1 音。
+fn sounding() -> Fm4View {
+    let mut view = Fm4View { n_voices: 3, ..Fm4View::default() };
+    view.sound = Sound {
+        algorithm: 4,
+        ratio: [1.0, 1.0, 1.0, 14.0],
+        amp: [0.8, 0.25, 0.5, 0.04],
+        filter: 1,
+        steep: true,
+        cutoff: 62.0,
+        damping: 0.3,
+        ..Sound::default()
+    };
+    view.voices[0] = VoiceView { env: [0.7, 0.5, 0.6, 0.2, 0.4], ..VoiceView::default() };
+    view.voices[1] = VoiceView { env: [0.6; ENVS], attacking: 0b11111, ..VoiceView::default() };
+    view.voices[2] =
+        VoiceView { env: [0.2, 0.1, 0.2, 0.05, 0.1], released_from: [0.5; ENVS], released: true, ..VoiceView::default() };
+    view
+}
+
 /// 目視用の PNG (GPU が無ければ書かない)。
 #[test]
 fn shots() {
@@ -725,20 +746,32 @@ fn shots() {
         h.modulate(id, fm4::env_param(FILTER_ENV, OpParam::Decay), 0.2);
         h.modulate(id, fm4::op_param(1, OpParam::Sustain), 0.4);
         h.modulate(id, fm4::op_param(2, OpParam::Decay), -0.2);
-        for (name, window, width) in [("rack", false, 360.0), ("window", true, 360.0), ("rack_wide", false, 640.0)] {
-            if h.app.device_window_open(id) != window {
+        let mut shot = |h: &mut Harness, name: &str| {
+            let rgba = renderer.render_to_rgba(&h.settle()).expect("render");
+            image::save_buffer(dir.join(format!("{theme}_{name}.png")), &rgba, W, H, image::ColorType::Rgba8).expect("png");
+        };
+        let show_window = |h: &mut Harness, open: bool| {
+            if h.app.device_window_open(id) != open {
                 h.dev(DeviceEvent::ToggleDeviceWindow { device_id: id });
             }
+        };
+        for (name, window, width) in [("rack", false, 360.0), ("window", true, 360.0), ("rack_wide", false, 640.0)] {
+            show_window(&mut h, window);
             h.app.ui_prefs.side.inspector_w = width;
-            let scene = h.settle();
-            let rgba = renderer.render_to_rgba(&scene).expect("render");
-            image::save_buffer(dir.join(format!("{theme}_{name}.png")), &rgba, W, H, image::ColorType::Rgba8).expect("png");
+            shot(&mut h, name);
         }
         h.app.ui_prefs.side.inspector_w = 360.0;
+        h.dev(DeviceEvent::SetPluginParam { device_id: id, param_id: fm4::FILTER_TYPE, value_real: 1.0 });
+        h.app.handle_event(AppEvent::Fm4ViewTick { project: h.app.cur.key, views: vec![(id, sounding())] });
+        for (name, window) in [("rack_live", false), ("window_live", true)] {
+            show_window(&mut h, window);
+            shot(&mut h, name);
+        }
+        h.dev(DeviceEvent::ToggleDeviceWindow { device_id: id });
+        h.app.handle_event(AppEvent::Fm4ViewTick { project: h.app.cur.key, views: Vec::new() });
         h.app.cur.view.look.fm4_selected_env.insert(id, FILTER_ENV);
         h.dev(DeviceEvent::SetPluginParam { device_id: id, param_id: fm4::FILTER_TYPE, value_real: 0.0 });
-        let rgba = renderer.render_to_rgba(&h.settle()).expect("render");
-        image::save_buffer(dir.join(format!("{theme}_filter_off.png")), &rgba, W, H, image::ColorType::Rgba8).expect("png");
+        shot(&mut h, "filter_off");
         for name in ["presets", "preset_save"] {
             if name == "presets" {
                 let bar = layout::compact(h.par()).preset;
@@ -748,9 +781,7 @@ fn shots() {
             } else {
                 h.preset(Fm4PresetEvent::Save { device_id: id });
             }
-            let scene = h.settle();
-            let rgba = renderer.render_to_rgba(&scene).expect("render");
-            image::save_buffer(dir.join(format!("{theme}_{name}.png")), &rgba, W, H, image::ColorType::Rgba8).expect("png");
+            shot(&mut h, name);
         }
     }
 }

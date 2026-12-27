@@ -21,7 +21,7 @@ struct ScreenLayout {
     track_top: Option<f32>,
     /// インスペクタに出すトラック。
     track: Option<u32>,
-    /// 選んでいるトラックの内蔵 device の Par を全部開く / 閉じる。
+    /// 選んでいるトラックの内蔵 device と FM4 の Par を全部開く / 閉じる。
     pars: Option<bool>,
 }
 
@@ -55,7 +55,9 @@ pub(super) fn daw_app_set_screen_layout(_this: &JsValue, args: &[JsValue], ctx: 
         if let (Some(open), Some(track)) = (l.pars, app.cursor_track_id()) {
             let mut ids = Vec::new();
             let devices = app.cur.song_doc.song().chain_devices(common::model::ChainRef::Track(track));
-            common::model::for_each_native(devices.map_or(&[], Vec::as_slice), &mut |n| ids.push(n.id));
+            let devices = devices.map_or(&[][..], Vec::as_slice);
+            common::model::for_each_native(devices, &mut |n| ids.push(n.id));
+            ids.extend(common::model::plugins(devices).filter(|p| p.plugin_id == common::plugin_db::BUILTIN_ID_FM4).map(|p| p.id));
             let keys = ids.into_iter().map(common::model::RackPanelKey::Device);
             app.cur.view.look.open_rack_panels = if open { keys.collect() } else { Default::default() };
         }

@@ -176,6 +176,7 @@ const DAW_API: &[(&str, NativeFunctionPointer, usize)] = &[
     // ----- r.md #129 内蔵 device (`docs/plan_rack_native_devices.md` §10.19) -----
     ("nativeDevices", native_device::daw_native_devices, 1),
     ("nativeEdit", native_device::daw_native_edit, 2),
+    ("fm4ViewJson", native_device::daw_fm4_view_json, 1),
     ("nativeGainReduction", native_device::daw_native_gain_reduction, 1),
     ("masterLimiterGainReduction", native_device::daw_master_limiter_gain_reduction, 0),
     ("setDevicesBypassed", native_device::daw_set_devices_bypassed, 2),

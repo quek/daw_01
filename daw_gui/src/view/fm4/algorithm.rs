@@ -48,12 +48,16 @@ fn is_carrier(algorithm: usize, op: usize) -> bool {
 }
 
 /// 節: 音に出るなら塗り、変調するだけなら枠。
-pub(super) fn node(ui: &mut Ui<'_, AppData>, (x, y): (f32, f32), r: f32, color: Color, filled: bool) {
+pub(super) fn node(ui: &mut Ui<'_, AppData>, at: (f32, f32), r: f32, color: Color, filled: bool) {
+    disc(ui, at, r, if filled { color } else { Color::TRANSPARENT }, color, 1.5);
+}
+
+pub(super) fn disc(ui: &mut Ui<'_, AppData>, (x, y): (f32, f32), r: f32, fill: Color, border: Color, border_width: f32) {
     ui.push_rect(RectCommand {
         rect: Rect { x: x - r, y: y - r, w: r * 2.0, h: r * 2.0 },
-        fill: if filled { color } else { Color::TRANSPARENT },
-        border: color,
-        border_width: 1.5,
+        fill,
+        border,
+        border_width,
         radius: [r; 4],
         clip_rect: None,
     });
@@ -143,7 +147,8 @@ pub(super) fn draw_wiring(app: &AppData, ui: &mut Ui<'_, AppData>, panel: &Panel
     let mut segments = Vec::with_capacity(32);
     for to in 0..OPS {
         for from in (0..OPS).filter(|&from| modulates(algorithm, from, to)) {
-            let color = env_color(app, from, 1.0);
+            // 鳴っている間は、いま効いている強さで明るくする。
+            let color = env_color(app, from, super::sound::strength(panel, from).map_or(1.0, |s| 0.25 + 0.75 * s));
             let ((ax, ay), (bx, by)) = (at(from), at(to));
             if from == to + 1 {
                 let tip = by - BADGE_R - 1.0;
@@ -166,6 +171,9 @@ pub(super) fn draw_wiring(app: &AppData, ui: &mut Ui<'_, AppData>, panel: &Panel
     ui.push_lines(LineBatch { segments: Arc::from(segments), line_width_px: 1.5, clip_rect: None });
 
     for (op, head) in heads.iter().enumerate() {
+        if let Some(s) = super::sound::strength(panel, op).filter(|s| *s > 0.0) {
+            node(ui, at(op), BADGE_R + 4.0 * s, env_color(app, op, 0.45 * s), true);
+        }
         node(ui, at(op), BADGE_R, env_color(app, op, 1.0), is_carrier(algorithm, op));
         if hidden_marks[op] {
             super::hidden_mark(app, ui, (head.x + ROLE_X + 3.0, at(op).1 + 11.0));

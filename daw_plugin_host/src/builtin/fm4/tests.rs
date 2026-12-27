@@ -502,6 +502,10 @@ fn every_setting_stays_finite_and_bounded() {
 fn load() {
     const FRAMES: usize = 256;
     let budget_us = FRAMES as f64 / f64::from(SR) * 1e6;
+    let bridge = common::fm4_view::Fm4ViewBridge::create(&format!("daw_01_fm4_load_{}", std::process::id())).unwrap();
+    let project = common::protocol::ProjectKey(1);
+    // 見出しを最後の枠まで探させる。
+    (1..=common::fm4_view::SLOTS as u64).for_each(|id| bridge.request(project, id));
     for (name, voices, algorithm, feedback, modulated) in [
         ("無音", 0, 5.0, 0.0, 0),
         ("1 音", 1, 5.0, 0.0, 0),
@@ -526,7 +530,7 @@ fn load() {
             .flat_map(|op| [fm4::op_param(op, OpParam::Level), fm4::op_param(op, OpParam::Fine)])
             .take(modulated)
             .collect();
-        let mut us = Vec::new();
+        let (mut us, mut shown, mut hidden) = (Vec::new(), 0.0, 0.0);
         for i in 0..4_000u32 {
             let mut mods = setup.clone();
             for t in (0..FRAMES as u32).step_by(64) {
@@ -539,10 +543,19 @@ fn load() {
             s.process(&mut out, &[], &mods);
             us.push(start.elapsed().as_nanos() as f64 / 1e3);
             std::hint::black_box(&out);
+            let start = std::time::Instant::now();
+            bridge.publish(project, common::fm4_view::SLOTS as u64, || s.view());
+            shown += start.elapsed().as_nanos() as f64 / 4e6;
+            let start = std::time::Instant::now();
+            bridge.publish(project, 99, || s.view());
+            hidden += start.elapsed().as_nanos() as f64 / 4e6;
         }
         us.sort_by(f64::total_cmp);
         let (mid, p99) = (us[us.len() / 2], us[us.len() * 99 / 100]);
-        println!("{name}: 中央 {mid:.2} us ({:.2}% of budget) / p99 {p99:.2} us", 100.0 * mid / budget_us);
+        println!(
+            "{name}: 中央 {mid:.2} us ({:.2}% of budget) / p99 {p99:.2} us / 画面へ返す 平均 {shown:.3} us (出ていなければ {hidden:.3} us)",
+            100.0 * mid / budget_us
+        );
     }
 }
 

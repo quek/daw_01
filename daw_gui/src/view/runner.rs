@@ -1007,6 +1007,9 @@ impl Runner {
         // window 生成を frame loop に置くことで headless test では window を作らない。
         state.app.drain_pending_gui_opens();
         state.app.sync_all_plugin_editors(); // 表示名 / プロジェクト名 / 出し先が変わったエディタだけ送り直す
+        if let Some(bridge) = &state.app.ipc.shm.fm4_view {
+            bridge.sweep(); // 描かれなくなった FM4 には、中身を書かせない
+        }
         state.app.sync_device_scopes(); // r.md #129: 開いている EQ Par のスペクトラム要求 (差分だけ送る)
 
         editor_panels::send_frame_input(state);

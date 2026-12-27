@@ -240,6 +240,9 @@ pub struct AudioSession {
     /// の shmem os_id。daw_audio がこれで `DeviceScopeBridgeHandle::open` し、scope 対象の EQ の
     /// 出力を書き込む。daw_plugin_host は使わない。
     pub device_scope_shmem_id: String,
+    /// 鳴っている FM4 の中身を画面へ返す面 (`fm4_view::fm4_view_shmem_id(pid)`) の shmem os_id。daw_plugin_host が
+    /// 開いて書く。daw_audio は使わない。
+    pub fm4_view_shmem_id: String,
     pub sample_rate: u32,
     pub max_frames: u32,
     pub channels: u16,

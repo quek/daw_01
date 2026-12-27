@@ -122,6 +122,7 @@ impl Runner {
                 | AppEvent::TrackPeaksTick { .. }
                 | AppEvent::MasterMeterTick(_)
                 | AppEvent::DeviceSpectrumTick { .. }
+                | AppEvent::Fm4ViewTick { .. }
                 | AppEvent::MetricsTick { .. }
                 | AppEvent::SystemMetricsTick { .. }
                 | AppEvent::LauncherRowsTick { .. }

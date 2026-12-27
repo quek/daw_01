@@ -138,6 +138,55 @@ pub const MODULATORS: [[u8; OPS]; ALGORITHMS] = [
 /// アルゴリズムごとの、音として出るオペレーター。
 pub const CARRIERS: [u8; ALGORITHMS] = [0b0001, 0b0001, 0b0001, 0b0001, 0b0101, 0b0111, 0b0111, 0b1111];
 
+/// 音に出るオペレーター 1 本の倍率 (何本でも音量が揃う)。
+#[must_use]
+pub fn carrier_gain(algorithm: usize) -> f32 {
+    1.0 / (CARRIERS[algorithm].count_ones() as f32).sqrt()
+}
+
+/// Level 100 の変調オペレーターが相手の位相を動かす量 [周期] (4π rad = msfa の DX7 の Output Level 99 と同じ)。
+pub const MOD_TURNS: f32 = 2.0;
+/// Feedback 100 で自分の位相を動かす量 [周期] (π rad = msfa の DX7 の Feedback 6 と同じ)。DX7 の 7 はこの 2 倍で、
+/// 音程のない雑音に近い。
+pub const FEEDBACK_TURNS: f32 = 0.5;
+
+/// Level の値 → 振幅 (0..=1)。
+#[must_use]
+pub fn level_amp(level: f32) -> f32 {
+    if level <= 0.0 { 0.0 } else { crate::dsp::db_to_amp(-0.75 * (100.0 - level)) }
+}
+
+/// Ratio / Fine / Detune の値 → 鍵の高さに対する比。
+#[must_use]
+pub fn op_ratio(ratio: f32, fine: f32, detune: f32) -> f32 {
+    (ratio.max(0.5) + fine) * (detune / 1200.0).exp2()
+}
+
+/// フィルターの 24 dB/oct を平らにする 2 段の `1/Q` (1 段目は固定、2 段目を Resonance が鋭くする)。
+pub const FILTER_FLAT_24: [f32; 2] = [1.847_759, 0.765_367];
+/// [`FILTER_TYPES`] ごとの、`入力 / 帯域 / 低域` の混ぜ方。
+pub const FILTER_MIX: [[f32; 3]; FILTER_TYPES.len()] =
+    [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, -1.0, -1.0], [0.0, 1.0, 0.0], [1.0, -1.0, 0.0]];
+
+/// Resonance (0..=100) → 減衰の強さ `1/Q`。0 は山の無い特性 (Butterworth)、100 は Q = 12 (12 dB/oct で約 +22 dB)。
+#[must_use]
+pub fn filter_damping(steep: bool, reso: f32) -> f32 {
+    const SHARPEST: f32 = 1.0 / 12.0;
+    let flat = if steep { FILTER_FLAT_24[1] } else { std::f32::consts::SQRT_2 };
+    flat * (SHARPEST / flat).powf(reso * 0.01)
+}
+
+/// フィルターの、折れ点の `x` 倍の高さでの振幅の倍率 (`damping` は [`filter_damping`])。
+#[must_use]
+pub fn filter_gain(kind: usize, steep: bool, damping: f32, x: f32) -> f32 {
+    let [input, band, low] = FILTER_MIX[kind];
+    let stage = |k: f32| {
+        let (re, im) = (1.0 - x * x, k * x);
+        (input * re + low).hypot((input + band) * im) / re.hypot(im).max(1e-9)
+    };
+    stage(damping) * if steep { stage(FILTER_FLAT_24[0]) } else { 1.0 }
+}
+
 /// Attack / Decay / Release の 1 あたり何桁延びるか (0 = 1 ms、100 = 10 秒)。
 const TIME_DECADES: f64 = 0.04;
 

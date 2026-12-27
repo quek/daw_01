@@ -1271,6 +1271,12 @@ impl AppData {
                     self.cur.transport.live.device_spectra_digest = visual_digest;
                 }
             }
+            AppEvent::Fm4ViewTick { project, views } => {
+                if project == self.cur.key {
+                    self.cur.transport.live.fm4 = views;
+                    self.cur.transport.live.fm4_ticks += 1;
+                }
+            }
             AppEvent::LauncherRowsTick { project, rows } => {
                 if project == self.cur.key {
                     self.on_launcher_rows_tick(rows);

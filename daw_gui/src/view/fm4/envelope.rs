@@ -7,10 +7,11 @@
 use std::sync::Arc;
 
 use common::fm4::{self, ENVS, OpParam};
+use common::fm4_view::VoiceView;
 use daw_ui_core::{Edit, Ui, XyAxes, XyPointStyle};
 use daw_ui_renderer::{Color, LineBatch, LineSegment, Rect};
 
-use super::{Panel, env_color};
+use super::{Panel, env_color, sound};
 use crate::app::AppData;
 use crate::view::native_device::plugin_param_event;
 
@@ -66,6 +67,26 @@ impl EnvAxes {
         [(peak, self.y(1.0)), (hold, self.y(s * 0.01)), (self.release_x() + self.unit * SPANS[4] * r * 0.01, self.bottom())]
     }
 
+    /// ボイスの、エンベロープ `env` の図の上の位置 (途中で離した音は Sustain より高い所から落ちるので、リリースの線から
+    /// 外れる)。
+    pub(super) fn voice(&self, values: [f32; 4], v: &VoiceView, env: usize) -> (f32, f32) {
+        let level = v.env[env];
+        let [peak, hold, end] = self.points(values);
+        // [`decay_line`] の逆: `from` から `to` への線の、いまの高さまで進んだ割合。
+        let fallen = |from: f32, to: f32| {
+            let left = (level - to) / (from - to);
+            if from > to { (-left.max(1e-3).log10() / 3.0).clamp(0.0, 1.0) } else { 1.0 }
+        };
+        let (x0, x1, t) = if v.released {
+            (self.release_x(), end.0, fallen(v.released_from[env], 0.0))
+        } else if v.attacking & (1 << env) != 0 {
+            (self.inner.x, peak.0, level)
+        } else {
+            (peak.0, hold.0, fallen(1.0, values[2] * 0.01))
+        };
+        (x0 + (x1 - x0) * t, self.y(level))
+    }
+
     /// 点ごとの可動範囲 (値の 0..=100 の幅。点が線から離れない)。
     fn reach(&self, i: usize, peak: f32) -> Rect {
         let (x, w) = match i {
@@ -117,18 +138,26 @@ fn curve(axes: &EnvAxes, values: [f32; 4], color: Color) -> Vec<LineSegment> {
     out
 }
 
-fn stroke(ui: &mut Ui<'_, AppData>, segments: Vec<LineSegment>, width: f32, clip: Rect) {
-    ui.push_lines(LineBatch { segments: Arc::from(segments), line_width_px: width, clip_rect: Some(clip) });
+pub(super) fn stroke(ui: &mut Ui<'_, AppData>, segments: impl Into<Arc<[LineSegment]>>, width: f32, clip: Rect) {
+    ui.push_lines(LineBatch { segments: segments.into(), line_width_px: width, clip_rect: Some(clip) });
 }
 
-/// `env` (OP かフィルター) のエンベロープを描き、点の操作を処理する。`with_others` なら他の行も薄い線で後ろに重ねる。戻り値 = このフレームに
-/// 図の側で動かしている値 ([`STAGES`] 順、つまみのジェスチャーと 1 本に OR する)。
+/// `env` (OP かフィルター) のエンベロープを、音の絵 ([`sound`]) に重ねて描き、点の操作を処理する。
+///
+/// `with_others` (Rack の Par) なら他の行も薄い線で後ろに重ね、音の絵は全部出す。そうでなければ (行ごとに図がある) その
+/// 行の分だけ: OP はその OP の波形、フィルターは音に出る波形と曲線。
+///
+/// 戻り値 = このフレームに図の側で動かしている値 ([`STAGES`] 順、つまみのジェスチャーと 1 本に OR する)。
 pub(super) fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, panel: &Panel<'_>, rect: Rect, env: usize, with_others: bool) -> [bool; 4] {
     let p = &app.theme.core;
     ui.panel(panel.wid("env_well", env), rect, p.inset_bg, 3.0);
     let axes = EnvAxes::new(rect);
     ui.panel(panel.wid("env_floor", env), Rect { y: axes.bottom(), h: 1.0, ..rect }, p.grid_line, 0.0);
     ui.panel(panel.wid("env_release", env), Rect { x: axes.release_x(), w: 1.0, ..rect }, p.grid_line, 0.0);
+    sound::draw_wave(app, ui, panel, rect, (!with_others && env < fm4::OPS).then_some(env));
+    if with_others || env == fm4::FILTER_ENV {
+        sound::draw_filter(app, ui, panel, rect);
+    }
     // 切ってあるフィルターは薄く。
     let color = |env: usize, alpha: f32| env_color(app, env, if panel.env_in_use(env) { alpha } else { alpha * 0.35 });
     for other in (0..ENVS).filter(|&e| with_others && e != env && panel.env_in_use(e)) {
@@ -146,10 +175,23 @@ pub(super) fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, panel: &Panel<'_>, r
         stroke(ui, curve(&axes, moved, p.modulation_live), 1.0, rect);
     }
     // ◉ (変調の待受) 中は値を動かさない (深さは下のつまみで付ける)。
-    if app.cur.peph.armed_mod_source.is_some() {
-        return [false; 4];
-    }
-    let style = XyPointStyle { fill: color(env, 1.0), ..XyPointStyle::from_palette(p) };
+    let drags =
+        if app.cur.peph.armed_mod_source.is_some() { [false; 4] } else { draw_points(app, ui, panel, &axes, env, points, color(env, 1.0)) };
+    sound::draw_dots(app, ui, panel, &axes, env, with_others);
+    drags
+}
+
+/// 掴める点。戻り値は [`draw`] と同じ。
+fn draw_points(
+    app: &AppData,
+    ui: &mut Ui<'_, AppData>,
+    panel: &Panel<'_>,
+    &axes: &EnvAxes,
+    env: usize,
+    points: [(f32, f32); 3],
+    fill: Color,
+) -> [bool; 4] {
+    let style = XyPointStyle { fill, ..XyPointStyle::from_palette(&app.theme.core) };
     let mut drags = [false; 4];
     let device_id = panel.device_id;
     let peak_x = points[0].0;

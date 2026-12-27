@@ -100,6 +100,10 @@ pub struct LiveReadouts {
     /// r.md #117: engine が publish した track ごとの鳴っているボイス `(track id, voice)`。
     /// 変調ラックが `Note` 起点ソースのカーソルをボイスごとに描くのに使う。
     pub track_voices: Vec<(u32, common::audio_bridge::VoiceSnapshot)>,
+    /// 画面に出ていて鳴っている FM4 の中身 (device id → 中身)。鳴っていない device は載らない。
+    pub fm4: Vec<(u64, common::fm4_view::Fm4View)>,
+    /// `fm4` が届いた回数 (変わったときだけ届くので、これを指紋に混ぜれば足りる)。
+    pub fm4_ticks: u64,
 }
 
 impl LiveReadouts {

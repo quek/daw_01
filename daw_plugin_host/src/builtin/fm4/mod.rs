@@ -15,7 +15,7 @@ use common::plugin_db::BUILTIN_ID_FM4;
 use common::protocol::{PluginParamInfo, RenderMode};
 
 use crate::plugin_instance::{
-    AudioHalf, AudioProcessorHalf, AuxInputBuf, LoadedPlugin, TimedNoteEvent, TimedParamEvent, TransportContext,
+    AudioHalf, AudioProcessorHalf, AuxInputBuf, Fm4ViewOut, LoadedPlugin, TimedNoteEvent, TimedParamEvent, TransportContext,
 };
 use engine::Synth;
 
@@ -23,6 +23,7 @@ struct Fm4AudioHalf {
     synth: Synth,
     /// モノラル (左右に同じ音を出す)。
     out: Vec<f32>,
+    view: Fm4ViewOut,
 }
 
 impl AudioProcessorHalf for Fm4AudioHalf {
@@ -37,6 +38,9 @@ impl AudioProcessorHalf for Fm4AudioHalf {
     ) -> Result<i32> {
         let n = (frames as usize).min(self.out.len());
         self.synth.process(&mut self.out[..n], events, param_events);
+        if let Some((bridge, device)) = &self.view {
+            bridge.publish(device.project, device.device_id, || self.synth.view());
+        }
         Ok(0)
     }
 
@@ -63,8 +67,9 @@ pub struct Fm4 {
 }
 
 impl Fm4 {
-    pub fn new() -> Self {
-        Self { audio: AudioHalf::new(Box::new(Fm4AudioHalf { synth: Synth::new(), out: Vec::new() })), format: None }
+    pub fn new(view: Fm4ViewOut) -> Self {
+        let half = Fm4AudioHalf { synth: Synth::new(), out: Vec::new(), view };
+        Self { audio: AudioHalf::new(Box::new(half)), format: None }
     }
 }
 

@@ -26,6 +26,8 @@ pub struct ShmHandles {
     pub metrics: Option<Arc<common::metrics_bridge::MetricsBridgeHandle>>,
     /// `docs/plan_daw_screen_mv.md` P4: 可視化の絵が読む device scope (EQ の scope は poller が読む)。
     pub device_scope: Option<Arc<common::device_scope_bridge::DeviceScopeBridgeHandle>>,
+    /// 描いた FM4 の画面が、鳴っている中身を要求する面 (中身は poller が読む)。
+    pub fm4_view: Option<Arc<common::fm4_view::Fm4ViewBridge>>,
 }
 
 pub struct IpcState {
