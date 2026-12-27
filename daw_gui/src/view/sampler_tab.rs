@@ -327,7 +327,7 @@ fn draw_waveform(app: &AppData, ui: &mut Ui<'_, AppData>, wave: Rect, axis: &Rin
     // 書き込み位置 (= 今) の縦線。スイープでは波形が流れないので、これが無いと
     // 「どこまでが新しいか」が読めない。
     let head_x = axis.phys_to_x(axis.head_phys()).round();
-    segs.push(LineSegment { a: [head_x, wave.y], b: [head_x, wave.y + wave.h], color: p.accent });
+    segs.push(LineSegment { a: [head_x, wave.y], b: [head_x, wave.y + wave.h], color: p.adapt_on(p.inset_bg, p.accent) });
     ui.push_lines(LineBatch { segments: Arc::from(segs), line_width_px: 1.0, clip_rect: Some(wave) });
     // 一時停止中は右端に帯を出す (書き込みが止まっていることの明示)。
     if st.paused {

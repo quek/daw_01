@@ -57,10 +57,10 @@ impl LoudnessMeterStyle {
         Self {
             bg: p.inset_bg,
             border: p.border,
-            bar: p.meter_green,
-            bar_over: p.meter_orange,
+            bar: p.level_low,
+            bar_over: p.level_high,
             momentary: p.text,
-            target: p.accent,
+            target: p.adapt_text_on(p.inset_bg, p.accent),
             tick: p.text_dim.with_alpha(0.9),
             label: p.text_dim.with_alpha(0.9),
             range_lu: (-18.0, 9.0),

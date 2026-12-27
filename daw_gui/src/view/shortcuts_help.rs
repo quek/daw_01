@@ -325,7 +325,7 @@ fn draw_section(
     let key_color =
         if section.is_mouse() { app.theme.daw.text_gesture } else { app.theme.daw.text_keycap };
 
-    ui.label_at(("sc_h", *counter), section.label(), x, y, 14.5, p.accent);
+    ui.label_at(("sc_h", *counter), section.label(), x, y, 14.5, p.adapt_text_on(p.panel, p.accent));
     *counter += 1;
     // 見出し下線。
     ui.push_rect(RectCommand {

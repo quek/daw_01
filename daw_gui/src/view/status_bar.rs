@@ -211,7 +211,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
                 11.0,
                 // status_message は成功 / 通知系の緑 = semantic な play
                 // (status success)。
-                app.theme.daw.play,
+                app.theme.core.adapt_text_on(app.theme.core.header, app.theme.daw.play),
             );
         }
     }

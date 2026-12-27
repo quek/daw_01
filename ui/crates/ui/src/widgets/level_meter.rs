@@ -260,7 +260,7 @@ impl LevelMeterStyle {
     /// そのままメーターの色に届く)。
     ///
     /// 極性の内訳:
-    /// - メーター ramp (`low`..`clip`) は **色相固定・明度可変**。 テーマごとの `meter_*` を使う。
+    /// - メーター ramp (`low`..`clip`) は **色相固定・明度可変**。 テーマごとの `level_*` と `meter_red` を使う。
     /// - 目盛り (tick / 数字 / 0dB 線) と peak hold 線はクローム面 (`inset_bg` の溝) の上なので
     ///   テーマ従属の `text` / `text_dim`。
     /// - peak readout の数値はスタイルに持たない。 背後が `bg` 1 色と分かっているので
@@ -270,9 +270,9 @@ impl LevelMeterStyle {
     pub fn from_palette(p: &Palette) -> Self {
         Self {
             bg: p.inset_bg,
-            low: p.meter_green,
-            mid: p.meter_yellow,
-            high: p.meter_orange,
+            low: p.level_low,
+            mid: p.level_mid,
+            high: p.level_high,
             clip: p.meter_red,
             peak_hold_color: p.text,
             db_range: (-60.0, 6.0),
@@ -284,7 +284,7 @@ impl LevelMeterStyle {
             scale_tick_color: p.text_dim.with_alpha(0.95),
             scale_zero_color: p.text,
             reference_db: None,
-            reference_color: p.accent,
+            reference_color: p.adapt_text_on(p.inset_bg, p.accent),
         }
     }
 }

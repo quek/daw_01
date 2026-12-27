@@ -38,8 +38,8 @@ impl OscilloscopeStyle {
             border: p.border,
             grid: p.grid_line,
             center: p.grid_line_strong,
-            left_trace: p.meter_green,
-            right_trace: p.accent,
+            left_trace: p.level_low,
+            right_trace: p.adapt_on(p.inset_bg, p.accent),
             gain: 1.0,
         }
     }

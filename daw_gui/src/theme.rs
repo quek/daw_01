@@ -170,7 +170,8 @@ palette! {
 pub const CONTROL_FONT_PX: f32 = 12.0;
 
 /// 組込みテーマの id と表示名 (設定画面の並び順もこの順)。
-pub const BUILTIN_THEMES: &[(&str, &str)] = &[("dark", "ダーク"), ("light", "ライト"), ("black", "ブラック")];
+pub const BUILTIN_THEMES: &[(&str, &str)] =
+    &[("dark", "ダーク"), ("light", "ライト"), ("black", "ブラック"), ("pastel", "パステル")];
 
 /// 既定テーマ id (初回起動 / 保存された id が見つからないときのフォールバック)。
 pub const DEFAULT_THEME_ID: &str = "dark";
@@ -187,7 +188,7 @@ pub enum ThemeSource {
 /// いま有効なテーマ (汎用パレット + DAW 固有トークン)。
 #[derive(Debug, Clone)]
 pub struct Theme {
-    /// 安定 id。組込みは `"dark"` / `"light"`、ユーザーテーマはファイル名 (拡張子なし)。
+    /// 安定 id。組込みは [`BUILTIN_THEMES`] の id、ユーザーテーマはファイル名 (拡張子なし)。
     /// `app_config.json` に保存されるのはこれ。
     pub id: String,
     /// 設定画面に出す表示名。
@@ -222,6 +223,7 @@ impl Theme {
             "dark" => (Palette::dark(), DawColors::dark()),
             "light" => (Palette::light(), DawColors::light()),
             "black" => black_colors(),
+            "pastel" => pastel_colors(),
             _ => return None,
         };
         let name = BUILTIN_THEMES
@@ -285,6 +287,85 @@ fn black_colors() -> (Palette, DawColors) {
     (c, d)
 }
 
+/// 組込み「パステル」: ライトを土台に、床をラベンダー、バーをベージュ、窪みを水色寄りの藤色、accent・計測・
+/// カーブを桜色へ差し替える。accent は淡いので、文字・選択枠に使う側が [`Palette::adapt_text_on`] /
+/// [`Palette::adapt_on`] で濃くする。値は [`srgb`] で画面上の見た目から書く。
+fn pastel_colors() -> (Palette, DawColors) {
+    let mut c = Palette::light();
+    // 面: 床 (ラベンダー) → panel → raised の順に白へ近づく。
+    c.window_bg = srgb(0.886, 0.863, 0.949);
+    c.inset_bg = srgb(0.835, 0.847, 0.953);
+    c.inset_bg_hover = srgb(0.871, 0.878, 0.969);
+    c.header = srgb(0.965, 0.929, 0.871);
+    c.panel = srgb(0.973, 0.953, 0.988);
+    c.panel_raised = srgb(1.000, 0.984, 0.992);
+    c.control = srgb(0.922, 0.890, 0.976);
+    c.control_hover = srgb(0.867, 0.824, 0.957);
+    c.control_active = srgb(0.804, 0.761, 0.937);
+    c.border = srgb(0.722, 0.659, 0.827);
+    c.border_hover = srgb(0.600, 0.510, 0.745);
+    c.border_focus = srgb(0.804, 0.369, 0.533);
+    // 文字: 黒でなく濃いプラム。
+    c.text = srgb(0.216, 0.165, 0.310);
+    c.text_dim = srgb(0.392, 0.337, 0.494);
+    c.text_faint = srgb(0.565, 0.518, 0.659);
+    c.text_error = srgb(0.725, 0.118, 0.255);
+    // アクセント: 桜色。上に載る文字は `ink_on_accent` (= 暗インク) が自動で選ぶ。
+    c.accent = srgb(0.980, 0.690, 0.792);
+    c.accent_wash = srgba(0.965, 0.545, 0.690, 0.28);
+    // 桜色や淡いクリップの上の文字も、本文と同じ濃いプラム。
+    c.ink_on_bright = srgb(0.216, 0.165, 0.310);
+    c.selection_warm = srgb(1.000, 0.718, 0.475);
+    c.loop_band = srgb(0.290, 0.545, 0.780);
+    c.marquee_fill = srgba(0.910, 0.451, 0.635, 0.18);
+    c.marquee_border = srgba(0.780, 0.290, 0.490, 0.85);
+    c.focus_ring = srgb(0.780, 0.349, 0.557);
+    // グリッド / スクロールバー / つまみ / 暗転: ライトの寒色インクを紫へ。
+    c.grid_line = srgba(0.302, 0.180, 0.502, 0.13);
+    c.grid_line_strong = srgba(0.302, 0.180, 0.502, 0.28);
+    c.grid_line_faint = srgba(0.302, 0.180, 0.502, 0.07);
+    c.scrollbar_track = srgba(0.302, 0.180, 0.502, 0.07);
+    c.scrollbar_thumb = srgba(0.478, 0.376, 0.678, 0.50);
+    c.scrollbar_thumb_hover = srgba(0.400, 0.290, 0.620, 0.70);
+    c.handle = srgb(0.439, 0.353, 0.616);
+    c.handle_active = srgb(0.302, 0.216, 0.471);
+    c.backdrop = srgba(0.216, 0.165, 0.310, 0.38);
+    c.scrub_drag_bg = srgb(0.769, 0.835, 0.976);
+    c.scrub_drag_bg_warm = srgb(1.000, 0.851, 0.765);
+    c.ime_preedit_underline = srgb(0.729, 0.384, 0.196);
+    // 状態色 (DSP / CPU の文字): 「正常」 は緑でなくすみれ色。桜色だと超過の赤と紛れる。
+    c.meter_green = srgb(0.478, 0.337, 0.757);
+    c.meter_yellow = srgb(0.690, 0.533, 0.110);
+    c.meter_orange = srgb(0.816, 0.424, 0.220);
+    c.meter_red = srgb(0.800, 0.216, 0.337);
+    // レベルメーターの棒: 桜色 → ローズ → 珊瑚 (0 dB 超えの赤だけは警告として残す)。
+    c.level_low = srgb(0.980, 0.620, 0.745);
+    c.level_mid = srgb(0.945, 0.455, 0.620);
+    c.level_high = srgb(0.945, 0.420, 0.380);
+    // LFO / MSEG / オートメーションの線も棒メーターと同じ桜色。
+    c.curve = c.level_low;
+
+    let mut d = DawColors::light();
+    d.playhead = srgb(0.910, 0.290, 0.376);
+    d.record = srgb(0.831, 0.216, 0.345);
+    d.record_arm = srgb(0.835, 0.435, 0.227);
+    d.solo = srgb(0.984, 0.816, 0.400);
+    // 再生中もほかの ON と同じ桜色。
+    d.play = c.accent;
+    // 未着色クリップの既定はミント。クリップ名は暗インクが自動で載る。
+    d.clip_default = srgb(0.690, 0.886, 0.824);
+    d.clip_default_border = srgb(0.392, 0.663, 0.588);
+    d.automation_lane = srgb(0.569, 0.322, 0.698);
+    // 鍵盤とノート: 黒鍵は濃いプラム、ノートは桜色 (弱) → 濃いすみれ (強)。
+    d.key_white = srgb(1.000, 0.992, 0.996);
+    d.key_black = srgb(0.286, 0.231, 0.388);
+    d.note_velocity_low = srgb(0.937, 0.682, 0.800);
+    d.note_velocity_high = srgb(0.420, 0.267, 0.690);
+    d.highlight_ring = srgb(0.216, 0.165, 0.310);
+    d.highlight_glow = srgba(0.216, 0.165, 0.310, 0.20);
+    (c, d)
+}
+
 /// テーマファイルの中身。全フィールド省略可 (= ダークをそのまま使う)。
 #[derive(Debug, Deserialize)]
 struct ThemeFile {
@@ -338,7 +419,8 @@ pub fn load_theme_file(path: &Path) -> anyhow::Result<Theme> {
     let file: ThemeFile = serde_json::from_str(&text)?;
     let base_id = file.base.as_deref().unwrap_or(DEFAULT_THEME_ID);
     let base = Theme::builtin(base_id).ok_or_else(|| {
-        anyhow::anyhow!("未知のベーステーマ \"{base_id}\" (使えるのは dark / light / black)")
+        let ids: Vec<&str> = BUILTIN_THEMES.iter().map(|(id, _)| *id).collect();
+        anyhow::anyhow!("未知のベーステーマ \"{base_id}\" (使えるのは {})", ids.join(" / "))
     })?;
 
     let id = path
@@ -460,6 +542,32 @@ mod tests {
         assert!(Theme::builtin("dark").unwrap().core.is_dark());
         assert!(!Theme::builtin("light").unwrap().core.is_dark());
         assert!(Theme::builtin("black").unwrap().core.is_dark());
+    }
+
+    /// 淡い面の上でも文字が沈まない (accent の文字は、使う側と同じ `adapt_text_on` を通して測る)。
+    #[test]
+    fn pastel_text_is_readable_on_every_chrome_surface() {
+        let t = Theme::builtin("pastel").unwrap();
+        let p = &t.core;
+        assert!(!p.is_dark());
+        for name in ["window_bg", "inset_bg", "header", "panel", "panel_raised", "control", "control_hover"] {
+            let bg = p.get_by_name(name).unwrap();
+            let (body, dim) = (contrast_ratio(p.text, bg), contrast_ratio(p.text_dim, bg));
+            assert!(body >= 7.0, "{name}: 本文 {body:.2}");
+            assert!(dim >= 4.5, "{name}: 二次テキスト {dim:.2}");
+        }
+        for (what, fg, bg) in [
+            ("accent の文字", p.adapt_text_on(p.panel, p.accent), p.panel),
+            ("accent 塗りの上の文字", p.ink_on_accent(), p.accent),
+            ("エラー文字", p.text_error, p.panel),
+        ] {
+            let r = contrast_ratio(fg, bg);
+            assert!(r >= 4.5, "{what} {r:.2}");
+        }
+        for name in ["meter_green", "meter_yellow", "meter_orange", "meter_red"] {
+            let r = contrast_ratio(p.get_by_name(name).unwrap(), p.panel);
+            assert!(r >= 3.0, "{name} {r:.2}");
+        }
     }
 
     /// 「ベース + 差分」 の要: **書かなかった色はベースから継承する**。

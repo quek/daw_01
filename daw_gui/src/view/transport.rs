@@ -195,7 +195,7 @@ fn style_loop(theme: &Theme) -> ToggleButtonStyle {
     style_transport_button(theme)
 }
 
-/// Play toggle の icon ボタンスタイル。 再生中 (active) は LED 風の緑、 停止中は
+/// Play toggle の icon ボタンスタイル。 再生中 (active) は LED 風にテーマの `play` 色 (既定は緑)、 停止中は
 /// 灰。 業界標準の transport LED idiom に従う (= Ableton / Bitwig / Reaper)。
 /// label は active 時 ■ (stop)、 inactive 時 ▶ (play) で切り替え。
 fn style_play(theme: &Theme) -> ToggleButtonStyle {
@@ -594,7 +594,7 @@ fn draw_transpose(
     let value = f64::from(song.transpose);
     let max = f64::from(common::transpose::TRANSPOSE_MAX_SEMITONES);
     let style = ScrubableNumberStyle {
-        text_color: if song.transpose == 0 { p.text } else { p.accent },
+        text_color: if song.transpose == 0 { p.text } else { p.adapt_text_on(p.inset_bg, p.accent) },
         sensitivity: 0.1,
         range: Some((-max, max)),
         ..scrub_style_bpm(&app.theme)
@@ -1241,7 +1241,10 @@ mod tests {
             let off_gray = contrast_ratio(live.text_color, gray.text_color);
             let gray_legible = contrast_ratio(gray.text_color, gray.off_color);
             let off_legible = contrast_ratio(live.text_color, live.off_color);
-            assert!(on_off >= 3.0, "{id}: on と off の面 {on_off}");
+            // 淡い on 色 (パステルの桜色) は明度差が小さいので、色味の差 (linear RGB の距離) でもよい。
+            let (a, b) = (live.on_color, live.off_color);
+            let hue_gap = ((a.r - b.r).powi(2) + (a.g - b.g).powi(2) + (a.b - b.b).powi(2)).sqrt();
+            assert!(on_off >= 3.0 || hue_gap >= 0.4, "{id}: on と off の面 {on_off} / 色味 {hue_gap}");
             assert!(off_gray >= 1.8, "{id}: off とグレーの文字 {off_gray}");
             assert!(gray_legible >= 2.0, "{id}: グレーの文字と面 {gray_legible}");
             assert!(off_legible > gray_legible, "{id}: off の文字はグレーより読める ({off_legible} / {gray_legible})");

@@ -709,7 +709,7 @@ fn shots() {
     };
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/fm4_shots");
     std::fs::create_dir_all(&dir).unwrap();
-    for theme in ["dark", "light", "black"] {
+    for theme in ["dark", "light", "black", "pastel"] {
         let mut h = Harness::new();
         h.theme(theme);
         let id = h.add_fm4();
