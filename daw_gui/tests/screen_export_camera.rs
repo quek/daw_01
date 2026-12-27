@@ -97,7 +97,7 @@ fn meters_move_with_the_exported_sound() {
     assert!(height(1.3) < height(1.1) && height(1.9) < height(1.3), "鳴り終わると時間で下がる");
     // 0.9 秒で約 -23 dB (表示値と widget の 2 段の弾道)。目盛りの 6 割ほど。
     assert!((40..55).contains(&height(1.9)), "{}", height(1.9));
-    for (name, view) in [("master", part(1312, 488, 280, 110)), ("eq", part(20, 396, 322, 70))] {
+    for (name, view) in [("master", part(1312, 488, 280, 110)), ("eq", part(20, 577, 322, 70))] {
         let moved = screen_export_support::changed(&view[21], &view[57]);
         assert!(moved > 500, "{name} のスペクトラムが音に従う: {moved}");
     }
