@@ -563,63 +563,47 @@ impl AppData {
         Some(VideoFxParamsInspector { track_id, device_id, def, values })
     }
 
-    /// 値保持用レーン (`default_value` だけを持つ) の値を `owner` (track か master) の store に書く
-    /// (plugin の Par の値の SSoT)。無ければ作り、**隠した状態で始める** (触っただけで
+    /// 外部 plugin の値を、値保持用レーン (`default_value` だけを持つ) として `owner` (track か master) の store に書く
+    /// (plugin の `state` はここから書けない)。無ければ作り、**隠した状態で始める** (触っただけで
     /// アレンジに行が増えない。非表示は見方の都合なので Song ではなく view に持つ)。
     /// 置き場の分岐は `Song::param_stores_mut` / `push_lane` 1 か所 (r.md #129)。
     ///
     /// r.md #129: 束縛先が解決しなければ Song を編集しない (積むと enforce が同じ編集の中で消し、中身の無い undo
     /// step と `*` だけが残る)。値が変わらない書き込みも undo を積まない。
     fn write_param_lane_default(&mut self, owner: u32, target: common::model::AutomationTarget, value: f64) {
-        self.write_param_lane_defaults(owner, vec![(target, value)]);
-    }
-
-    /// [`Self::write_param_lane_default`] を 1 回の編集でまとめて行う (音色の読み込み)。何か変えたら `true`。
-    pub(crate) fn write_param_lane_defaults(
-        &mut self,
-        owner: u32,
-        mut writes: Vec<(common::model::AutomationTarget, f64)>,
-    ) -> bool {
         // 既にあるレーンは enforce を通って残っている = 解決済みなので、判定は作るときだけ (scrub の毎フレームで
         // node 表を作り直さない)。
         let song = self.cur.song_doc.song();
         let Some((lanes, _)) = song.param_stores(owner) else {
-            return false;
+            return;
         };
-        writes.retain(|(target, value)| {
-            lanes.iter().any(|l| l.target == *target)
-                || (song.param_target_resolves(target, owner) && !self.is_unwritten_default(target, *value))
-        });
-        let mut created = Vec::new();
-        let changed = self.edit_song_checked(|song| {
-            let mut changed = false;
-            for (target, value) in writes {
-                let Some((lanes, _)) = song.param_stores_mut(owner) else {
-                    return false;
-                };
-                if let Some(lane) = lanes.iter_mut().find(|l| l.target == target) {
-                    changed |= std::mem::replace(&mut lane.default_value, value) != value;
-                } else if let Some(lane) = song.push_value_lane(owner, common::model::AutomationLane::new(target, value)) {
-                    created.push(lane);
-                }
+        if !lanes.iter().any(|l| l.target == target) && !song.param_target_resolves(&target, owner) {
+            return;
+        }
+        let mut created = None;
+        self.edit_song_checked(|song| {
+            let Some((lanes, _)) = song.param_stores_mut(owner) else {
+                return false;
+            };
+            if let Some(lane) = lanes.iter_mut().find(|l| l.target == target) {
+                return std::mem::replace(&mut lane.default_value, value) != value;
             }
-            changed || !created.is_empty()
+            created = song.push_value_lane(owner, common::model::AutomationLane::new(target, value));
+            created.is_some()
         });
-        self.hide_value_lanes(owner, &created);
-        changed
+        if let Some(lane) = created {
+            self.hide_value_lane(owner, lane);
+        }
     }
 
-    /// `value` が、まだ 1 度も書いていない plugin param の既定値そのものか (書いても何も変わらない)。値を自分で持つ
-    /// 外部 plugin は、既定値を書くことにも意味がある (今の値が既定値とは限らない) ので内蔵だけ。
-    fn is_unwritten_default(&self, target: &common::model::AutomationTarget, value: f64) -> bool {
-        let common::model::AutomationTarget::PluginParam { device_id, param_id, .. } = target else { return false };
-        self.plugin_node(*device_id).is_some_and(|(p, _)| p.song_owns_param_values())
-            && self.plugin_param_info(*device_id, *param_id).is_some_and(|i| i.default_value == value)
+    /// 値を持つためだけのレーンを隠した状態で始める (曲の側は `Song::push_value_lane`)。
+    pub(crate) fn hide_value_lane(&mut self, track: u32, lane: u32) {
+        self.edit_look_everywhere(|look| {
+            look.hidden_automation_lanes.insert(common::model::AutomationLaneKey { track, lane });
+        });
     }
 
-    /// 内蔵映像 FX param を 1 つ編集（パネルの scrubable から）。値の持ち主は device
-    /// (`PluginInstance::video_params`、0..=1 norm)。その param の lane があれば lane の値が優先されるので、
-    /// lane の `default_value` にも書く。
+    /// 内蔵映像 FX param を 1 つ編集（パネルの scrubable から。値は `Song::set_own_param`、0..=1 norm)。
     pub(crate) fn set_video_fx_param(&mut self, device_id: u64, param_id: u32, value_real: f32) {
         use common::model::AutomationTarget;
         // lane の所有者 (track / master) は device_id から毎回引き直す
@@ -640,18 +624,7 @@ impl AppData {
             param_id,
             legacy_device_index: None,
         };
-        self.edit_song_checked(|song| {
-            let mut changed = false;
-            if let Some(device) = song.plugin_by_id_mut(device_id) {
-                changed |= device.video_params.insert(param_id, norm) != Some(norm);
-            }
-            if let Some((lanes, _)) = song.param_stores_mut(track_id)
-                && let Some(lane) = lanes.iter_mut().find(|l| l.target == target)
-            {
-                changed |= std::mem::replace(&mut lane.default_value, norm) != norm;
-            }
-            changed
-        });
+        self.edit_song_checked(|song| song.set_own_param(track_id, device_id, param_id, norm));
         // 「A」キー (last_touched_param) で automation lane を可視化/curve 化できる。
         self.cur.peph.last_touched_param = Some(TouchedParam {
             track_id,
@@ -695,7 +668,7 @@ impl AppData {
         if device.ports.is_video() {
             return None; // 映像 device: 映像 FX は専用セクション (video_fx)、字幕は Par を持たない (r.md #158)。
         }
-        // param 行: lane default_value (無ければ info.default_value)。 HIDDEN は出さない。レーンは param id で 1 回だけ引ける形にする
+        // param 行: lane default_value (無ければ device の持つ値、それも無ければ info.default_value)。 HIDDEN は出さない。レーンは param id で 1 回だけ引ける形にする
         // (param ごとにレーン列を探さない。同じ target のレーンが複数あれば先頭)。
         let lanes = self.cur.song_doc.song().param_stores(track_id).map_or(&[][..], |(l, _)| l);
         let mut lane_defaults: std::collections::HashMap<u32, f64> = std::collections::HashMap::new();
@@ -710,7 +683,7 @@ impl AppData {
         let params: Vec<PluginParamRow> = infos
             .iter()
             .filter(|p| p.flags & common::protocol::plugin_param_flags::HIDDEN == 0)
-            .map(|p| plugin_param_row(p, lane_defaults.get(&p.id).copied()))
+            .map(|p| plugin_param_row(p, lane_defaults.get(&p.id).or_else(|| device.param_values.get(&p.id)).copied()))
             .collect();
         // param が 1 つも無い device (VOICEVOX / Silence) は汎用パネルを出さない (VOICEVOX の Par は口パク先の欄
         // `device_panel::lipsync` だけ。Silence は Par を持たない)。
@@ -725,10 +698,9 @@ impl AppData {
         })
     }
 
-    /// 汎用 plugin param を 1 つ編集 (「⚙」パネルの scrubable から)。 値の
-    /// SSoT は `PluginParam` lane の `default_value` (カーブの点と同じ **実値**。engine も plugin host も
-    /// 変換しない)。値域は host が送った `PluginParamInfo` の min/max。 lane が無ければ値保持用
-    /// (`visible=false`) を作る。 master は `song_lanes`。 音への反映 (host push) は
+    /// 汎用 plugin param を 1 つ編集 (「⚙」パネルの scrubable から)。値はカーブの点と同じ **実値** (engine も
+    /// plugin host も変換しない)。内蔵シンセは device が持ち (`Song::set_own_param`)、外部 plugin は `PluginParam` lane の
+    /// `default_value` (無ければ値保持用を作る)。値域は host が送った `PluginParamInfo` の min/max。 master は `song_lanes`。 音への反映 (host push) は
     /// scrub 終端で inspector が `flush_song_sync` を呼ぶ (RT 安全)。
     /// r.md #71 (プラグインのコピー / 移動): 旧 `set_plugin_param_on_track` との
     /// 2 本立てを 1 本に畳んだ。 両方が `device_id` を取った瞬間、 lane の
@@ -742,6 +714,7 @@ impl AppData {
         let Some((_, track_id)) = self.par_device_node(device_id) else {
             return;
         };
+        let own = self.plugin_node(device_id).is_some_and(|(p, _)| p.song_owns_param_values());
         let Some(info) = self.plugin_param_info(device_id, param_id) else {
             return;
         };
@@ -752,9 +725,13 @@ impl AppData {
             legacy_device_index: None,
         };
         let value = if self.param_is_whole(&target) { value.round() } else { value };
-        self.write_param_lane_default(track_id, target.clone(), value);
-        // GUI の無い plugin は自分から値を報告しない。録音・`A` キーが今の値を読めるように書いておく。
-        self.cur.pipc.plugin_param_values.insert(DeviceParamKey { device_id, param_id }, value);
+        if own {
+            self.edit_song_checked(|song| song.set_own_param(track_id, device_id, param_id, value));
+        } else {
+            self.write_param_lane_default(track_id, target.clone(), value);
+            // GUI の無い plugin は自分から値を報告しない。録音・`A` キーが今の値を読めるように書いておく。
+            self.cur.pipc.plugin_param_values.insert(DeviceParamKey { device_id, param_id }, value);
+        }
         // r.md #160: undo で Song だけが戻っても plugin の値は動いたまま残るので、閉じるときに state を比べる。
         self.note_plugin_value_written(device_id);
         // 表示名は `automation_target_label` 1 本に寄せる (r.md #72 / #78)。
@@ -1182,14 +1159,13 @@ impl AppData {
 
 }
 
-/// plugin の Par の 1 param 行。値は値保持レーンの `default_value` (`lane_default`)、無ければ plugin の
-/// 既定値。
-fn plugin_param_row(p: &common::protocol::PluginParamInfo, lane_default: Option<f64>) -> PluginParamRow {
+/// plugin の Par の 1 param 行。`value` = レーンか device の持つ値、無ければ plugin の既定値。
+fn plugin_param_row(p: &common::protocol::PluginParamInfo, value: Option<f64>) -> PluginParamRow {
     use common::protocol::plugin_param_flags as F;
     PluginParamRow {
         id: p.id,
         name: p.name.clone(),
-        value_real: lane_default.unwrap_or(p.default_value),
+        value_real: value.unwrap_or(p.default_value),
         default_real: p.default_value,
         min: p.min_value,
         max: p.max_value,

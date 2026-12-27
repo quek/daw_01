@@ -1,7 +1,7 @@
 //! FM4: 内蔵の 4 オペレーター FM シンセ (`builtin://daw_01.fm4`)。
 //!
 //! - パラメーター表は [`common::fm4`]、発音部は [`engine`]、ボイスごとのフィルターは [`filter`]、8 ボイス並列の演算は [`simd`]。
-//! - 値の持ち主は Song の `PluginParam` レーン (engine が毎 buffer 送ってくる)。ここは state を持たない。
+//! - 値の持ち主は Song の device (`PluginInstance::param_values`。engine が毎 buffer 送ってくる)。ここは state を持たない。
 //! - LFO は持たない: Level / Fine / Pitch 等が DAW の変調をノートごとに受ける。
 
 mod engine;

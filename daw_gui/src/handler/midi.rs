@@ -332,8 +332,8 @@ impl AppData {
                 ..
             } => {
                 // B2 (r.md #8): CC → plugin param。 param range で CC 0..1 を実
-                // value_real (min..max) に変換し、 inspector knob と同じ lane-
-                // default 経路 (`set_plugin_param`) で更新 → host へ再
+                // value_real (min..max) に変換し、 inspector のつまみと同じ
+                // `set_plugin_param` で更新 → host へ再
                 // sync して音に反映。 range 未取得 (host が PluginParamList 未送)
                 // は 0..1 を plain とみなす best-effort。
                 // r.md #71 (プラグインのコピー / 移動): binding も param range も

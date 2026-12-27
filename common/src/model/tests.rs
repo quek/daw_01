@@ -1523,7 +1523,9 @@ fn current_version_is_pinned() {
     // v51: `AudioEvent.after_instrument` / `PluginInstance.hybrid_instrument` (serde default の false で読める)。
     // v52: `Song.camera` (serde default の空のレーンで読める)。
     // v53: 内蔵 Auto Filter (旧ファイルには存在しない)。
-    assert_eq!(CURRENT_VERSION, 53);
+    // v54: `PluginInstance.param_values` を内蔵シンセも持つ (旧ファイルの値を持つだけのレーンは `Song::adopt_lane_values`
+    // が移す)。
+    assert_eq!(CURRENT_VERSION, 54);
 }
 
 #[test]

@@ -231,8 +231,6 @@ pub struct Synth {
     params: Vec<Fm4Param>,
     /// オートメーション / つまみの値 (実値)。
     base: [f32; PARAMS],
-    /// 直前の buffer で値が来ていた param。
-    set: u64,
     global_mods: [f32; PARAMS],
     global_mod_active: u64,
     /// この buffer でノート宛の変調が来ている param。
@@ -278,7 +276,6 @@ impl Synth {
             smooth: 0.0,
             base: std::array::from_fn(|i| params[i].default),
             params,
-            set: 0,
             global_mods: [0.0; PARAMS],
             global_mod_active: 0,
             per_note: 0,
@@ -390,7 +387,6 @@ impl Synth {
     /// `out` を描く。`notes` / `params` は時刻順。
     pub fn process(&mut self, out: &mut [f32], notes: &[TimedNoteEvent], params: &[TimedParamEvent]) {
         self.n_ended = 0;
-        self.restore_unset(notes.len(), params);
         self.drop_stale_mods(params);
         let n = out.len();
         // buffer の外の時刻は末尾のサンプルに丸める (取りこぼすと音が鳴りっぱなしになる)。
@@ -555,26 +551,6 @@ impl Synth {
     }
 
     // ---- パラメーター --------------------------------------------------------
-
-    /// engine はレーンのある param の値を毎 buffer 送ってくる。来なくなった param はレーンごと消えた
-    /// (最初のつまみ操作の undo 等) ので既定値へ戻す。event の枠が溢れた buffer では、来ないのが落ちたせい
-    /// かもしれないので戻さない。
-    fn restore_unset(&mut self, notes: usize, params: &[TimedParamEvent]) {
-        let values = params.iter().filter(|e| e.kind == ParamEventKind::Value);
-        let (count, seen) = values.fold((0, 0u64), |(n, seen), e| {
-            (n + 1, if (e.param_id as usize) < PARAMS { seen | bit(e.param_id) } else { seen })
-        });
-        if notes + count >= common::process_data::MAX_EVENTS {
-            self.set |= seen;
-            return;
-        }
-        let gone = self.set & !seen;
-        self.set = seen;
-        for_each_bit(gone, |p| {
-            let default = f64::from(self.params[p].default);
-            self.apply_param(&TimedParamEvent::global(0, p as u32, default, ParamEventKind::Value));
-        });
-    }
 
     /// engine は変調中の param を毎 buffer 送ってくる。来なくなった param は変調が外れたので 0 に戻す (ノート宛が
     /// 外れたボイスは全体宛に従う)。

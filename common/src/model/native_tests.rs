@@ -234,15 +234,85 @@ fn can_activate_counts_enabled_on_lanes_and_routings() {
 
 /// 映像プラグインの値は、触っていない param も含めて `Device` の JSON を往復する (保存した曲がそのまま開く)。
 #[test]
-fn video_params_survive_the_project_file() {
+fn param_values_survive_the_project_file() {
     let mut inst = PluginInstance::with_ports(
         "builtin.video.vis_orb".into(),
         crate::plugin_format::PluginFormat::Builtin,
         crate::port_config::PortConfig::default(),
     );
-    assert!(inst.video_params.len() > 5, "挿した時点で全部の値を持つ");
-    inst.video_params.insert(1, 0.25);
+    assert!(inst.param_values.len() > 5, "挿した時点で全部の値を持つ");
+    inst.param_values.insert(1, 0.25);
     let saved = serde_json::to_string(&Device::Plugin(inst.clone())).expect("serialize");
     let Device::Plugin(loaded) = serde_json::from_str(&saved).expect("deserialize") else { panic!("plugin のはず") };
-    assert_eq!(loaded.video_params, inst.video_params);
+    assert_eq!(loaded.param_values, inst.param_values);
+}
+
+/// v53 までのファイル: 値を持つだけのレーンにあった内蔵シンセの値は device へ移り、そのレーンは消える。カーブのある
+/// レーン・色を付けたレーン・他の plugin のレーンは残る。もう一度通しても変わらない。
+#[test]
+fn values_kept_in_lanes_move_into_the_device() {
+    use crate::fm4::{ALGORITHM, FEEDBACK, FILTER_CUTOFF, PITCH, VOLUME};
+    let builtin = |id| {
+        let mut p = PluginInstance::new(crate::plugin_db::BUILTIN_ID_FM4.into(), crate::plugin_format::PluginFormat::Builtin);
+        p.id = id;
+        p.param_values.clear();
+        p
+    };
+    let other = PluginInstance { id: 6, ..PluginInstance::new("com.example".into(), crate::plugin_format::PluginFormat::Clap) };
+    let lane = |id, device_id, param_id, value| {
+        let target = AutomationTarget::PluginParam { device_id, param_id, legacy_device_index: None };
+        AutomationLane { id, ..AutomationLane::new(target, value) }
+    };
+    let mut curve = lane(3, 5, PITCH, 7.0);
+    curve.clips.push(crate::model::AutomationClip { id: 1, length_beats: 4.0, content_id: 1, ..Default::default() });
+    let mut tinted = lane(5, 5, ALGORITHM, 3.0);
+    tinted.color = Some([0.1, 0.2, 0.3]);
+    let muted = AutomationLane { enabled: false, ..lane(6, 5, FEEDBACK, 99.0) };
+    let mut song = Song::default();
+    song.clip_contents.insert(1, crate::model::ClipContent::Automation(Default::default()));
+    song.tracks.push(Track {
+        id: 1,
+        devices: vec![Device::Plugin(builtin(5)), Device::Plugin(other)],
+        automation_lanes: vec![muted, lane(1, 5, VOLUME, 33.0), lane(2, 5, FEEDBACK, 12.5), curve, lane(4, 6, 0, 0.5), tinted],
+        ..Track::default()
+    });
+    song.master_fx_chain.push(Device::Plugin(builtin(7)));
+    song.song_lanes.push(lane(1, 7, VOLUME, 44.0));
+
+    let hidden_automation_lanes = [1, 4].map(|lane| crate::model::AutomationLaneKey { track: 1, lane }).to_vec();
+    let look = crate::model::ShotLook { hidden_automation_lanes, ..Default::default() };
+    song.camera.put(crate::model::Shot { id: 1, start_beat: 0.0, name: String::new(), look });
+
+    let load = |song: &mut Song| {
+        song.normalize_after_load().expect("normalize");
+        song.adopt_lane_values();
+    };
+    load(&mut song);
+    let own = |song: &Song, id| song.plugin_by_id(id).expect("fm4").param_values.clone();
+    let v = own(&song, 5);
+    assert_eq!((v[&VOLUME], v[&FEEDBACK], v[&PITCH]), (33.0, 12.5, 7.0));
+    assert_eq!(v[&ALGORITHM], 3.0);
+    assert_eq!(v[&FILTER_CUTOFF], crate::fm4::param_table()[FILTER_CUTOFF as usize].default_value, "書いていない値は既定値");
+    assert_eq!(v.len(), crate::fm4::param_table().len());
+    assert_eq!(own(&song, 7)[&VOLUME], 44.0);
+    assert_eq!(song.tracks[0].automation_lanes.iter().map(|l| l.id).collect::<Vec<_>>(), [3, 4, 5]);
+    let hidden: Vec<u32> = song.camera.shots[0].look.hidden_automation_lanes.iter().map(|k| k.lane).collect();
+    assert_eq!(hidden, [4], "消えたレーンはショットからも外す");
+    assert!(song.song_lanes.is_empty());
+
+    let once = serde_json::to_string(&song).unwrap();
+    load(&mut song);
+    assert_eq!(serde_json::to_string(&song).unwrap(), once);
+}
+
+/// v53 までのファイルは値の欄を `video_params` の名で持つ。
+#[test]
+fn values_saved_under_the_old_name_are_read() {
+    let id = crate::video_fx::builtin_video_fx().iter().find(|d| !d.params.is_empty()).expect("param のある効果").id;
+    let mut inst = PluginInstance::new(id.into(), crate::plugin_format::PluginFormat::Builtin);
+    *inst.param_values.values_mut().next().expect("param") = 0.25;
+    let saved = serde_json::to_string(&inst).unwrap();
+    let old = saved.replace("\"param_values\"", "\"video_params\"");
+    assert_ne!(saved, old);
+    assert_eq!(serde_json::from_str::<PluginInstance>(&old).unwrap().param_values, inst.param_values);
 }

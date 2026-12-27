@@ -297,6 +297,13 @@ impl CameraTrack {
         }
     }
 
+    /// 隠しているレーンのうち `exists` でないものを、どのショットからも外す。
+    pub(super) fn retain_hidden_lanes(&mut self, exists: impl Fn(super::AutomationLaneKey) -> bool) {
+        for s in &mut self.shots {
+            s.look.hidden_automation_lanes.retain(|&key| exists(key));
+        }
+    }
+
     pub(super) fn sort(&mut self) {
         self.shots.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
     }

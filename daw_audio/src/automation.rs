@@ -356,9 +356,9 @@ pub fn fill_pd_param_events(
     mod_plane: ModTickPlaneRef<'_>,
     // r.md #117: この plugin の鳴っているノート (per-note 変調の評価点)。 `None` = ノート無し。
     voices: Option<&crate::graph::voices::VoiceTable>,
-    // `PluginInstance::song_owns_param_values`。plugin が値を持たないので、カーブを読まない間 (録音中・レーン
-    // 無効) もつまみの値 (`default_value`) を送り続ける。
-    song_owns_values: bool,
+    // 値を Song が持つ plugin の値 (`PluginInstance::param_values`)。plugin は値を持たないので、レーンの無い param は
+    // これを、カーブを読まない間 (録音中・レーン無効) はレーンの `default_value` を送り続ける。`None` = plugin 自身が持つ。
+    own_values: Option<&std::collections::BTreeMap<u32, f64>>,
 ) {
     if frames == 0 || current_bpm <= 0.0 || sample_rate == 0 {
         return;
@@ -395,7 +395,7 @@ pub fn fill_pd_param_events(
         if !lane.enabled || is_recording(recording_lanes, track_id, &lane.target) {
             // 同じ target の有効なレーンがあれば、値はそちらが決める。
             let decides = lane.enabled || store.enabled_lane(&lane.target).is_none();
-            if song_owns_values && decides {
+            if own_values.is_some() && decides {
                 pd.push_param(0, param_id, lane.default_value);
             }
             continue;
@@ -414,9 +414,16 @@ pub fn fill_pd_param_events(
         // (設計正本 §2.2) — 別々の 64 を持つと、片方を変えたときに黙って食い違う。
         //
         // 枠 (`events_in`) はノートと全レーンで分け合う。先に全レーンの frame 0 を積み、動くレーンの続きは残りに
-        // 収まるように刻みを間引く (どのレーンも必ず値が届き、最後の刻みまで追う)。
+        // 収まるように刻みを間引く (どのレーンも必ず値が届き、最後の刻みまで追う)。レーンの無い param の値
+        // (`own_values`、FM4 で最大 51 件) も枠を使うので、その分だけ早く間引きが始まる。
         pd.push_param(0, param_id, value_at(view, 0));
         moving += usize::from(moves(view));
+    }
+    for (&param_id, &value) in own_values.into_iter().flatten() {
+        let has_lane = |v: LaneView<'_>| matches!(v.lane.target, AutomationTarget::PluginParam { param_id: p, .. } if p == param_id);
+        if !store.lanes_of(subject).any(has_lane) {
+            pd.push_param(0, param_id, value);
+        }
     }
     let n_steps = frames.div_ceil(SUB_FRAMES) as usize - 1;
     let room = (common::process_data::MAX_EVENTS - pd.n_events_in as usize).checked_div(moving).unwrap_or(0);
@@ -680,7 +687,7 @@ mod tests {
             recording_lanes,
             mod_plane,
             None,
-            false,
+            None,
         );
     }
 
@@ -1175,7 +1182,7 @@ mod tests {
         let mut pd = ProcessData::empty();
         let store = owner_store(&song, &index, 7);
         let empty = empty_recording_lanes();
-        fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, frames, &empty, plane, Some(&voices), false);
+        fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, frames, &empty, plane, Some(&voices), None);
         assert_eq!(pd.param_mods_dropped, 0, "リングが溢れた");
         let last = plane.starts(frames).last().expect("刻みがある");
         for p in 0..20u32 {
@@ -1232,7 +1239,7 @@ mod tests {
         let mut pd = ProcessData::empty();
         let index = SongIndex::build(&song);
         let store = owner_store(&song, &index, 7);
-        fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, 128, &empty, plane, Some(&voices), false);
+        fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, 128, &empty, plane, Some(&voices), None);
         // global (最新ノート = 面の値、 ここでは面が空なので 0) は従来どおり別に積まれる。
         let mods: Vec<_> = pd.param_mods_iter().copied().filter(|m| !m.is_global()).collect();
         let at0 = |nid: i32| mods.iter().find(|m| m.note_id == nid && m.time == 0).map(|m| m.value).expect("frame 0 の mod");
@@ -1244,7 +1251,7 @@ mod tests {
         // ボイス無し → per-note なし。 source バイパス → なし。
         let per_note = |pd: &ProcessData| pd.param_mods_iter().filter(|m| !m.is_global()).count();
         let mut pd = ProcessData::empty();
-        fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, 128, &empty, plane, None, false);
+        fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, 128, &empty, plane, None, None);
         assert_eq!(per_note(&pd), 0);
         song.mod_sources[0].enabled = false;
         let plan = common::mod_graph::build_plan(&song, 2, |b| b);
@@ -1252,7 +1259,7 @@ mod tests {
         let index = SongIndex::build(&song);
         let store = owner_store(&song, &index, 7);
         let mut pd = ProcessData::empty();
-        fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, 128, &empty, plane, Some(&voices), false);
+        fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, 128, &empty, plane, Some(&voices), None);
         assert_eq!(per_note(&pd), 0, "バイパス中の source は per-note も出さない");
     }
 
@@ -1283,14 +1290,16 @@ mod tests {
         pd_params(&mut pd2, &song, track_id, DEVICE_ID, SR, 120.0, 0.0, 64, &rec, &[]);
         assert_eq!(pd2.n_events_in, 0, "recording lane curve must be suppressed");
 
-        // 内蔵プラグインは自分の値を持たないので、カーブの代わりにつまみの値 (レーンの既定値 0.5) を受け取る。
+        // 内蔵プラグインは自分の値を持たないので、カーブの代わりにつまみの値 (レーンの既定値 0.5) を受け取る。レーンの
+        // 無い param には device の持つ値が届く。
+        let own = std::collections::BTreeMap::from([(5, 0.9), (6, 0.25)]);
         let index = SongIndex::build(&song);
         let store = owner_store(&song, &index, track_id);
         let plane = ModTickPlaneRef::new(&[], &[], 64);
         let mut pd3 = ProcessData::empty();
-        fill_pd_param_events(&mut pd3, &song, track_id, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.0, 64, &rec, plane, None, true);
-        assert_eq!(pd3.n_events_in, 1);
-        assert_eq!(pd3.events_in[0].value, 0.5);
+        fill_pd_param_events(&mut pd3, &song, track_id, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.0, 64, &rec, plane, None, Some(&own));
+        let sent: Vec<_> = pd3.events_in[..pd3.n_events_in as usize].iter().map(|e| (e.param_id, e.value)).collect();
+        assert_eq!(sent, [(5, 0.5), (6, 0.25)]);
     }
 
     /// 動くレーンが多くて枠に収まらない buffer でも、全レーンの頭の値が届き、動くレーンは最後の刻みまで追う。

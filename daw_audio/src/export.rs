@@ -1629,7 +1629,7 @@ pub(crate) mod tests {
         };
         let ids: Vec<u64> = (0..6).map(|_| song.alloc_device_id()).collect();
         let mut watch_master = vis(ids[3]);
-        watch_master.video_params.insert(common::video_fx::vis_param::MASTER, 1.0);
+        watch_master.param_values.insert(common::video_fx::vis_param::MASTER, 1.0);
         let group = Track { id: song.alloc_track_id(), ..Track::default() };
         let mut add = |parent: Option<u32>, devices: Vec<Device>| {
             let id = song.alloc_track_id();

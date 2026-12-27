@@ -85,6 +85,10 @@ const ARA_TAKE_ORIGIN_VERSION: u32 = 43;
 /// ([`drop_audio_chords_without_chordal`])。
 const CHORD_BASIS_VERSION: u32 = 48;
 
+/// v54 で内蔵シンセ / 映像効果の値の持ち主を、値を持つだけのレーンから device (`PluginInstance::param_values`) へ移した。
+/// この版未満のファイルは `Song::adopt_lane_values` が移す。
+const OWN_PARAM_VALUES_VERSION: u32 = 54;
+
 /// v30 (§10) で `ClipContent` を `#[serde(untagged)]` から tagged (`type` field) 化した。
 /// この版未満のファイルは content を untagged (flat `{"notes":[...]}` 等) で保存しているので、
 /// `migrate_clip_content_add_tag` で `type` を注入してから deserialize する。
@@ -1006,6 +1010,9 @@ pub fn load_project(path: impl AsRef<Path>) -> Result<LoadedProject> {
     // (e.g. `daw_gui::app::open_project`) re-runs it. 外から指される id 空間の番号が
     // 上限に近すぎるファイルはここで拒む (理由は日本語でそのまま Open 失敗の表示に出る)。
     let overlaps_resolved = song.normalize_after_load()?;
+    if project.version < OWN_PARAM_VALUES_VERSION {
+        song.adopt_lane_values();
+    }
     Ok(LoadedProject { song, view, loop_region, hidden_automation_lanes, overlaps_resolved })
 }
 

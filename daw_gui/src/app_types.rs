@@ -931,7 +931,7 @@ pub struct GroupTransformInspectorSummary {
 
 /// 開いている内蔵映像 FX param パネルのデータ（inspector が
 /// scrubable_number 行に展開する）。`def` はカタログ定義、`values` は `def.params`
-/// 同順の現在実値（lane default_value or manifest default を実レンジへ展開）。
+/// 同順の現在実値（レーンの既定値、無ければ device の値を実レンジへ展開）。
 #[derive(Clone)]
 pub struct VideoFxParamsInspector {
     pub track_id: u32,
@@ -948,7 +948,7 @@ pub struct PluginParamsInspector {
     pub device_id: u64,
     /// `PluginInstance::song_owns_param_values`。
     pub song_owns_values: bool,
-    /// 汎用 plugin param 行 (lane default_value = 現値つき)。
+    /// 汎用 plugin param 行 (現値つき: レーンの既定値、無ければ device の値)。
     pub params: Vec<PluginParamRow>,
 }
 

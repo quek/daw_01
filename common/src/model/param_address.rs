@@ -132,8 +132,30 @@ impl Song {
             .map(|t| (&mut t.automation_lanes, &mut t.mod_routings))
     }
 
+    /// 値を Song が持つ plugin ([`PluginInstance::param_values`]) の値を書く唯一の口。レーンがあればその既定値も揃える
+    /// (レーンの値が優先されるので)。何か変えたら `true`。
+    pub fn set_own_param(&mut self, owner: u32, device_id: u64, param_id: u32, value: f64) -> bool {
+        let Some(own) = self.plugin_by_id_mut(device_id).and_then(|p| p.param_values.get_mut(&param_id)) else {
+            return false;
+        };
+        let mut changed = std::mem::replace(own, value) != value;
+        if let Some((lanes, _)) = self.param_stores_mut(owner) {
+            for lane in lanes {
+                if matches!(lane.target, AutomationTarget::PluginParam { device_id: d, param_id: p, .. } if (d, p) == (device_id, param_id)) {
+                    changed |= std::mem::replace(&mut lane.default_value, value) != value;
+                }
+            }
+        }
+        changed
+    }
+
+    /// `owner` のレーンが決めている `inst` の値を、`inst` 自身の値へ写す (レーンを連れて行かないコピー)。
+    pub fn bake_lane_values(&self, owner: u32, inst: &mut PluginInstance) {
+        inst.bake_lane_values(self.param_stores(owner).map_or(&[], |(lanes, _)| lanes));
+    }
+
     /// 値を持つためだけのレーンを足す ([`Self::push_lane`])。人が出したレーンではないので、どのショットでも隠しておく
-    /// (画面側は `AppData::hide_value_lanes`)。
+    /// (画面側は `AppData::hide_value_lane`)。
     pub fn push_value_lane(&mut self, owner: u32, lane: AutomationLane) -> Option<u32> {
         let id = self.push_lane(owner, lane)?;
         self.camera.hide_lane(super::AutomationLaneKey { track: owner, lane: id });

@@ -25,7 +25,7 @@ pub enum DeviceEvent {
     SetVideoFxParam { device_id: u64, param_id: u32, value_real: f32 },
     /// 埋め込み GUI を持たない plugin の「⚙」インライン param パネルで
     /// param を 1 つ編集。 `value_real` は実値で、host が送った `PluginParamInfo` の
-    /// min/max に収めてそのまま lane `default_value` に入れる。
+    /// min/max に収めてそのまま持つ (内蔵は device、外部 plugin は lane の `default_value`)。
     /// scrubable の per-frame 発火なので **非 undoable** (`BeginInspectorScrub`
     /// で 1 undo step に bracket)。
     SetPluginParam { device_id: u64, param_id: u32, value_real: f64 },

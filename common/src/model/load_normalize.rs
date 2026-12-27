@@ -81,8 +81,8 @@ impl Song {
         // `NativeDevice::sanitize`)。
         self.for_each_plugin_mut(&mut |p| {
             p.mix = device_mix::sanitize(p.mix);
-            // 内蔵映像効果の値: 持っていない param (この欄が無かった頃のファイル / 後から足した param) を既定値で埋める。
-            crate::video_fx::complete_params(&p.plugin_id, &mut p.video_params);
+            // 内蔵シンセ / 映像効果の値: 後から足した param を既定値で埋める。
+            p.complete_param_values();
         });
         // r.md #116 / #117: LFO の Shape / Jitter / Smooth / Delay / Fade In と ADSR の時定数も RT が
         // そのまま使う (GUI の編集は clamp 済だが LoadSong は素通し)。
@@ -141,6 +141,20 @@ impl Song {
         self.ensure_overlay_event_coverage();
         self.repair_lyric_readings();
         Ok(resolved)
+    }
+
+    /// v53 までのファイル: 値を持つだけのレーンにあった内蔵シンセ / 映像効果の値を device へ移す
+    /// ([`PluginInstance::adopt_lane_values`])。レーンの宛先と device の id が決まる [`Self::normalize_after_load`] の後に呼ぶ。
+    pub fn adopt_lane_values(&mut self) {
+        let tracks = self.tracks.iter_mut().map(|t| (&mut t.devices, &mut t.automation_lanes));
+        for (devices, lanes) in tracks.chain([(&mut self.master_fx_chain, &mut self.song_lanes)]) {
+            super::for_each_plugin_mut(devices, &mut |p| p.adopt_lane_values(lanes));
+        }
+        let mut camera = std::mem::take(&mut self.camera);
+        camera.retain_hidden_lanes(|key| {
+            self.param_stores(key.track).is_some_and(|(lanes, _)| lanes.iter().any(|l| l.id == key.lane))
+        });
+        self.camera = camera;
     }
 
     /// 送り仮名ごと入ってしまった歌詞の読み (`lyric_text::repair_readings`) を直し、直した本文はノートへ流し直す。

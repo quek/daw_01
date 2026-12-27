@@ -499,7 +499,7 @@ mod tests {
         let track = app.cur.song_doc.song().tracks[0].id;
         app.start_camera();
         settle(&mut app);
-        app.hide_value_lanes(track, &[77]);
+        app.hide_value_lane(track, 77);
         app.drive_camera(FREE);
         assert_eq!(app.cur.camera.mode, CameraMode::Following);
         app.stop_camera();

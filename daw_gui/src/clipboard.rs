@@ -223,9 +223,6 @@ pub struct DeviceCopy {
     pub source_track: u32,
     /// plugin か Parallel (中身ごと)。 r.md #110。
     pub device: common::model::Device,
-    /// 値を Song のレーンが持つ plugin (内蔵) のつまみの値。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub params: Vec<common::model::CarriedParam>,
 }
 
 /// 正規化済みオートメーション点。`value_norm` は target 非依存の 0..=1 normalized
@@ -475,7 +472,14 @@ impl ClipboardEnvelope {
             return None;
         }
         migrate_legacy_tracks(&mut value);
-        serde_json::from_value(value).ok()
+        let params = legacy_device_params(&value);
+        let mut envelope: Self = serde_json::from_value(value).ok()?;
+        if let ClipboardPayload::Devices(copy) = &mut envelope.payload {
+            for (device, params) in copy.iter_mut().zip(params) {
+                put_legacy_params(&mut device.device, &params);
+            }
+        }
+        Some(envelope)
     }
 }
 
@@ -491,6 +495,31 @@ fn migrate_legacy_tracks(envelope: &mut serde_json::Value) {
             common::project::migrate_strips_in_track_value(track, &mut next_id);
         }
     }
+}
+
+/// 旧ビルド (v53 まで) の `DeviceCopy.params` の 1 件: 内蔵シンセ / 映像効果のつまみの値。
+#[derive(Deserialize)]
+struct LegacyParam {
+    /// 運ぶ device の中で何番目の plugin か (`common::model::plugins` の順)。
+    plugin: usize,
+    param_id: u32,
+    value: f64,
+}
+
+/// `Devices` payload の device ごとの旧 `params` (無ければ空)。
+fn legacy_device_params(envelope: &serde_json::Value) -> Vec<Vec<LegacyParam>> {
+    let devices = envelope.pointer("/payload/Devices").and_then(serde_json::Value::as_array);
+    let params = |d: &serde_json::Value| d.get("params").and_then(|p| Vec::deserialize(p).ok()).unwrap_or_default();
+    devices.into_iter().flatten().map(params).collect()
+}
+
+/// 旧 `params` を plugin 自身の値へ移す (表に無い id と範囲外の値は [`sanitize_devices`] が直す)。
+fn put_legacy_params(device: &mut common::model::Device, params: &[LegacyParam]) {
+    let mut at = 0;
+    common::model::for_each_plugin_mut(std::slice::from_mut(device), &mut |p| {
+        p.param_values.extend(params.iter().filter(|c| c.plugin == at).map(|c| (c.param_id, c.value)));
+        at += 1;
+    });
 }
 
 /// JSON の木にある `id` フィールドの最大値 (種類を問わない上界)。
@@ -785,6 +814,14 @@ pub fn sanitize_tracks(mut payload: TracksCopy) -> TracksCopy {
         };
         // r.md #129: 内蔵 device の値はフィールド単位で有限・値域内へ (NaN / inf を model に入れない)。
         common::model::for_each_native_mut(&mut tc.track.devices, &mut common::model::NativeDevice::sanitize);
+        let Track { devices, automation_lanes, .. } = &mut tc.track;
+        common::model::for_each_plugin_mut(devices, &mut |p| {
+            if p.param_values.is_empty() {
+                // 旧ビルドのコピー: 値はレーンにある。
+                p.adopt_lane_values(automation_lanes);
+            }
+            p.complete_param_values();
+        });
     }
     payload
 }
@@ -808,6 +845,7 @@ pub fn sanitize_devices(devices: Vec<DeviceCopy>) -> Vec<DeviceCopy> {
             common::model::for_each_plugin_mut(std::slice::from_mut(&mut d.device), &mut |p| {
                 p.aux_inputs.truncate(MAX_AUX_PORTS);
                 p.aux_outputs.truncate(MAX_AUX_PORTS);
+                p.complete_param_values();
             });
             // r.md #129: 内蔵 device の値はフィールド単位で有限・値域内へ (NaN / inf を model に入れない)。
             common::model::for_each_native_mut(std::slice::from_mut(&mut d.device), &mut common::model::NativeDevice::sanitize);
@@ -865,7 +903,6 @@ mod tests {
                 order: 0,
                 source_track: 3,
                 device: inst.into(),
-                params: Vec::new(),
             }]),
         );
         let json = env.to_json().unwrap();
@@ -895,7 +932,6 @@ mod tests {
                 aux_outputs: vec![None; 200],
                 ..common::model::PluginInstance::new(plugin_id.into(), PluginFormat::Clap)
             }),
-            params: Vec::new(),
         };
         let out = sanitize_devices(vec![dev("test.comp", 99), dev("", 1)]);
         assert_eq!(out.len(), 1, "plugin_id が空の device は捨てる");
@@ -903,6 +939,36 @@ mod tests {
         let p = out[0].device.as_plugin().unwrap();
         assert_eq!(p.aux_inputs.len(), 64);
         assert_eq!(p.aux_outputs.len(), 64);
+    }
+
+    /// 旧ビルド (v53 まで) でコピーした FM4 の値 (device は `params` 欄、トラックは値を持つだけのレーン) は、貼る device の値になる。
+    #[test]
+    fn legacy_builtin_synth_values_move_into_the_device() {
+        use common::fm4::{PITCH, VOLUME};
+        use common::model::{AutomationLane, AutomationTarget, Device, PluginInstance};
+        let mut fm4 = PluginInstance::new(common::plugin_db::BUILTIN_ID_FM4.into(), common::plugin_format::PluginFormat::Builtin);
+        fm4.id = 5;
+        fm4.param_values.clear();
+
+        let device = DeviceCopy { order: 0, source_track: 1, device: Device::Plugin(fm4.clone()) };
+        let mut v = serde_json::to_value(ClipboardEnvelope::new((3, 1), ClipboardPayload::Devices(vec![device]))).unwrap();
+        v["payload"]["Devices"][0]["params"] = serde_json::json!([{"plugin": 0, "param_id": VOLUME, "value": 33.0}]);
+        let ClipboardPayload::Devices(devices) = ClipboardEnvelope::from_json(&v.to_string()).unwrap().payload else {
+            panic!("devices")
+        };
+        let values = |d: &Device| d.as_plugin().expect("fm4").param_values.clone();
+        let pasted = values(&sanitize_devices(devices)[0].device);
+        assert_eq!((pasted[&VOLUME], pasted.len()), (33.0, common::fm4::param_table().len()));
+
+        let track = crate::app_types::track_with(|t| {
+            let target = AutomationTarget::PluginParam { device_id: 5, param_id: PITCH, legacy_device_index: None };
+            t.devices = vec![Device::Plugin(fm4)];
+            t.automation_lanes = vec![AutomationLane::new(target, 7.0)];
+        });
+        let copy = TracksCopy { tracks: vec![TrackCopy { order: 0, track, contents: Vec::new() }], scenes: Vec::new(), mod_sources: Vec::new() };
+        let track = &sanitize_tracks(copy).tracks[0].track;
+        assert_eq!(values(&track.devices[0])[&PITCH], 7.0);
+        assert!(track.automation_lanes.is_empty());
     }
 
     /// R-13 (§6.6): 旧ビルドでコピーしたトラック (strip + `StripComp` のレーン) は組み込み native に

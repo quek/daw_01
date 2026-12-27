@@ -68,9 +68,15 @@ fn reloaded_instance(
     let ports = |existing: PortConfig| instance_ports.unwrap_or_else(|| PortConfig::resolve(existing, db_entry.map(port_config_of)));
     let base = match prev {
         Some(p) => {
-            // 別の plugin に替わったら、前のものの音色の名前は意味が無い。
-            let preset = p.preset.clone().filter(|_| p.plugin_id == plugin_id);
-            common::model::PluginInstance { plugin_id, ports: ports(p.ports), preset, ..p.clone() }
+            let mut next = common::model::PluginInstance { ports: ports(p.ports), ..p.clone() };
+            // 別の plugin に替わったら、前のものの音色の名前と値は意味が無い。
+            if next.plugin_id != plugin_id {
+                next.plugin_id = plugin_id;
+                next.preset = None;
+                next.param_values.clear();
+                next.complete_param_values();
+            }
+            next
         }
         None => common::model::PluginInstance::with_ports(
             plugin_id,

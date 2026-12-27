@@ -10,7 +10,7 @@ pub(super) fn draw_video_fx_params(app: &AppData, ui: &mut Ui<'_, AppData>, ctx:
     let mut y = ctx.y;
     // 内蔵映像 FX のパラメータ調整パネル（チェーン行の "Par" ボタンで開閉）。
     // 各 param を scrubable_number で実レンジ表示 + per-control 変調（Ranged domain で kick→効果）。
-    // 値の持ち主は device (`PluginInstance::video_params`、`SetVideoFxParam` が格納)。
+    // 値の持ち主は device (`PluginInstance::param_values`、`SetVideoFxParam` が格納)。
     // 効果の名前の見出しは描かない (行の名前と同じ、r.md #158 仕様 9)。
     if let Some(view) = app.inspector_video_fx_params(ctx.device_id) {
         let device_id = view.device_id;

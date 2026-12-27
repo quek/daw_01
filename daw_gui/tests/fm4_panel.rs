@@ -197,15 +197,8 @@ impl Harness {
         daw_gui::fm4_preset_store::list(&self._data.path().join("fm4_presets"))
     }
 
-    /// 値 (書いていなければ既定値)。
     fn value(&self, device_id: u64, id: u32) -> f64 {
-        let song = self.app.cur.song_doc.song();
-        let target = AutomationTarget::PluginParam { device_id, param_id: id, legacy_device_index: None };
-        song.tracks[0]
-            .automation_lanes
-            .iter()
-            .find(|l| l.target == target)
-            .map_or_else(|| fm4::param_infos()[id as usize].default_value, |l| l.default_value)
+        self.app.cur.song_doc.song().plugin_by_id(device_id).expect("FM4").param_values[&id]
     }
 
     /// Rack の一番上の行 (FM4) の Par の矩形。行の名前の位置から求める。
@@ -606,11 +599,7 @@ fn stepping_presets_leaves_automation_and_modulation_alone() {
     assert_eq!(h.app.cur.song_doc.undo_depth(), depth + 3);
     let track = &h.app.cur.song_doc.song().tracks[0];
     assert_eq!(track.mod_routings, routings);
-    // 値を持つだけのレーンはアレンジに出さない。
-    for lane in &track.automation_lanes {
-        let key = common::model::AutomationLaneKey { track: track.id, lane: lane.id };
-        assert!(h.app.cur.view.look.hidden_automation_lanes.contains(&key));
-    }
+    assert!(track.automation_lanes.is_empty(), "値のためのレーンは作らない");
     // 曲と一緒に保存され、開き直しても名前が残る。
     let json = serde_json::to_string(h.app.cur.song_doc.song()).unwrap();
     let back: common::model::Song = serde_json::from_str(&json).unwrap();
@@ -805,10 +794,10 @@ fn whole_numbers_stay_whole_and_only_moved_axes_are_recorded() {
     h.release((at.0 + 30.0, at.1));
     assert!(h.value(id, ratio) > 1.0);
 
-    let (track_id, lane_id) = {
-        let track = &h.app.cur.song_doc.song().tracks[0];
-        (track.id, track.automation_lanes[0].id)
-    };
+    let track_id = h.track;
+    let target = AutomationTarget::PluginParam { device_id: id, param_id: ratio, legacy_device_index: None };
+    let lane = common::model::AutomationLane::new(target, h.value(id, ratio));
+    let lane_id = h.app.edit_song(|song| song.push_lane(track_id, lane)).flatten().expect("lane");
     h.app.handle_event(AppEvent::SetLaneDefault { track_id, lane_id, prev_norm: 0.0, next_norm: 0.23 });
     assert_eq!(h.value(id, ratio).fract(), 0.0, "レーン見出しから書いても整数");
 

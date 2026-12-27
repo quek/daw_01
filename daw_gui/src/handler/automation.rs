@@ -264,7 +264,11 @@ impl AppData {
             let lane = song.automation_lane_by_key_mut(track_id, lane_id)?;
             let target = lane.target.clone();
             let value = common::automation::norm_to_plain_ranged(&target, next_norm, range);
-            lane.default_value = if whole { value.round() } else { value };
+            let value = if whole { value.round() } else { value };
+            lane.default_value = value;
+            if let common::model::AutomationTarget::PluginParam { device_id, param_id, .. } = target {
+                song.set_own_param(track_id, device_id, param_id, value);
+            }
             Some(target)
         }) else {
             return;

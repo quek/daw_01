@@ -1,15 +1,13 @@
 //! handler::fm4_preset — 内蔵 FM シンセの音色の読み込み / 保存 / 改名 / 削除。
 //!
-//! 読み込みは 40 個の値をレーンの `default_value` へまとめて書く (オートメーションのカーブと変調の割り当てには
-//! 触らない)。一覧で続けて試した分は 1 つの undo step (間に別の編集が挟まれば分かれる)。
+//! 読み込みは全部の値を device へまとめて書く (オートメーションのカーブと変調の割り当てには触らない)。一覧で続けて試した分は 1 つの undo step (間に別の編集が挟まれば分かれる)。
 
 use std::path::{Path, PathBuf};
 
 use common::fm4_presets::{Category, factory};
-use common::model::{AutomationTarget, LoadedPreset};
+use common::model::LoadedPreset;
 use common::recovery::DocId;
 
-use crate::app::DeviceParamKey;
 use crate::event_fm4_preset::Fm4PresetEvent as Ev;
 use crate::fm4_preset_store::{self as store, UserPreset};
 use crate::state::AppData;
@@ -155,23 +153,20 @@ impl AppData {
         }
         let Some(owner) = self.plugin_node(device_id).map(|(_, owner)| owner) else { return false };
         let values = preset.values.clone();
-        let target = |param_id| AutomationTarget::PluginParam { device_id, param_id, legacy_device_index: None };
-        let writes = (0u32..).zip(&values).map(|(id, &v)| (target(id), f64::from(v))).collect();
-        let written = self.write_param_lane_defaults(owner, writes);
-        let named = self.edit_song_checked(|song| {
-            let Some(inst) = song.plugin_by_id_mut(device_id) else { return false };
-            let changed = inst.preset.as_deref() != Some(&preset);
+        let mut written = false;
+        let changed = self.edit_song_checked(|song| {
+            for (param_id, &v) in (0u32..).zip(&values) {
+                written |= song.set_own_param(owner, device_id, param_id, f64::from(v));
+            }
+            let Some(inst) = song.plugin_by_id_mut(device_id) else { return written };
+            let named = inst.preset.as_deref() != Some(&preset);
             inst.preset = Some(Box::new(preset));
-            changed
+            written || named
         });
         if written {
-            // GUI の無い plugin は自分から値を報告しない (`set_plugin_param` と同じ)。
-            for (param_id, value) in (0u32..).zip(values) {
-                self.cur.pipc.plugin_param_values.insert(DeviceParamKey { device_id, param_id }, f64::from(value));
-            }
             self.note_plugin_value_written(device_id);
         }
-        written || named
+        changed
     }
 
     fn commit_fm4_rename(&mut self) {

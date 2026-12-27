@@ -60,8 +60,6 @@ pub enum ChainOp {
         device_id: u64,
         ports: PortConfig,
         own_prefx_ports: u8,
-        /// `PluginInstance::song_owns_param_values`。
-        song_owns_values: bool,
         /// r.md #117: この plugin のボイス表 (`ChainProgram::voices` の index)。
         voice_slot: u32,
     },
@@ -527,10 +525,10 @@ pub fn run_chain_program(
     let mut midi_replaced = false;
     for op in &ops[start..end] {
         match op {
-            ChainOp::Plugin { device_id, ports, own_prefx_ports, song_owns_values, voice_slot } => {
+            ChainOp::Plugin { device_id, ports, own_prefx_ports, voice_slot } => {
                 let vt = voices.get_mut(*voice_slot as usize);
                 if run_plugin(
-                    *device_id, *ports, *own_prefx_ports, *song_owns_values, track_id, bus_l, bus_r, midi_a, midi_b, n, ctx, vt, *path,
+                    *device_id, *ports, *own_prefx_ports, track_id, bus_l, bus_r, midi_a, midi_b, n, ctx, vt, *path,
                 ) {
                     midi_replaced = true;
                     *path = path_through(*path, *device_id);
@@ -982,7 +980,6 @@ fn run_plugin(
     device_id: u64,
     ports: PortConfig,
     own_prefx_ports: u8,
-    song_owns_values: bool,
     track_id: u32,
     bus_l: &mut [f32],
     bus_r: &mut [f32],
@@ -1051,6 +1048,10 @@ fn run_plugin(
         }
     }
     if let Some(song) = ctx.song {
+        let own_values = match ctx.index.device(song, device_id) {
+            Some(Device::Plugin(p)) if p.song_owns_param_values() => Some(&p.param_values),
+            _ => None,
+        };
         crate::automation::fill_pd_param_events(
             pd,
             song,
@@ -1065,7 +1066,7 @@ fn run_plugin(
             ctx.recording_lanes,
             ctx.mod_plane,
             voices.as_deref().filter(|v| !v.is_empty()),
-            song_owns_values,
+            own_values,
         );
     }
     if ports.has_audio_input {

@@ -460,21 +460,6 @@ fn per_note_modulation_moves_only_its_own_note_and_clears_when_it_stops() {
 }
 
 #[test]
-fn a_value_whose_lane_is_gone_returns_to_its_default() {
-    let render_twice = |second: &[TimedParamEvent]| {
-        let mut s = synth(SR);
-        let mut out = vec![0.0; 1024];
-        s.process(&mut out, &[], &[set(fm4::op_param(1, OpParam::Level), 0.0)]);
-        s.process(&mut out, &[on(0, 1, 60)], second);
-        out
-    };
-    let mut fresh = vec![0.0; 1024];
-    synth(SR).process(&mut fresh, &[on(0, 1, 60)], &[]);
-    assert!(render_twice(&[]) == fresh, "レーンが消えたら既定の音");
-    assert!(render_twice(&[set(fm4::op_param(1, OpParam::Level), 0.0)]) != fresh, "レーンがある間は設定した音");
-}
-
-#[test]
 fn every_setting_stays_finite_and_bounded() {
     // 全パラメーターを端から端まで振る (アルゴリズム 8 種 × フィードバック最大を含む)。
     let table = fm4::params();

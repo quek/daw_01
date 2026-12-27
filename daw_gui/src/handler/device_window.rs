@@ -1,7 +1,7 @@
 //! handler::device_window — 本体窓の中に浮かぶ画面 (内蔵シンセ・本体の中に出したプラグインエディタ) の開閉・重なり順と、
 //! 内蔵シンセの param の表。Rack の Par の開閉は [`super::rack_view`]。
 //!
-//! 描くのは `view::device_windows`。値は Song のレーンが持ち、ここにあるのは「見方の都合」だけ (`*` は付かない)。
+//! 描くのは `view::device_windows`。値は Song の device が持ち (`PluginInstance::param_values`)、ここにあるのは「見方の都合」だけ (`*` は付かない)。
 
 use common::model::AutomationTarget;
 use common::protocol::{PluginParamInfo, plugin_param_flags};

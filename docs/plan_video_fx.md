@@ -163,8 +163,8 @@ TikTok Effect House post-process、ISF ~200 シェーダライブラリ、CapCut
 
 - `PortConfig`（port_config.rs）: `has_video_input`/`has_video_output` 追加。
 - 映像効果の **plugin DB 登録**: 内蔵 `VideoFxDef` 一覧をプラグインピッカに Builtin として列挙
-  （カテゴリ別ブラウザ）。`PluginInstance.plugin_id = "builtin.video.<id>"`、`state` に param 値。
-  ※ param 値の SSoT は automation lane の `default_value`（既存 knob 流儀）。`state` は最小限。
+  （カテゴリ別ブラウザ）。`PluginInstance.plugin_id = "builtin.video.<id>"`。
+  param 値は device が持つ（`PluginInstance::param_values`、0..=1）。同じ param の lane があれば lane の値が優先。
 - (廃止、§0 の適用対象を参照) マスター映像チェーン: `Song` に映像版 master chain を追加（音声 `master_fx_chain` の対称）。
   ※ 1 本に統合する案も検討（`master_fx_chain` を音声/映像混在 1 本に）— §2 のトラック方針と対称に
   するなら混在 1 本が SSoT。

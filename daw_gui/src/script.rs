@@ -300,6 +300,7 @@ fn daw_load_song_from_object(
     // v29: 安定 id (track / device / send / note...) を採番してから流す。
     // device_id addressing (`daw.setSlotPlugin` 等) がこの id を引く。
     song.ensure_ids();
+    song.for_each_plugin_mut(&mut common::model::PluginInstance::complete_param_values);
     with_app(move |app, _side, _io| {
         // 曲の持ち主は app の `song_doc` 1 つ (GUI の Open と同じ)。engine へは呼び出しを抜けたところの frame 境界で
         // 送られる — ここで LoadSong を直接送ると、次の frame 境界が app 側の (古い) 曲で上書きする。
@@ -982,6 +983,7 @@ fn daw_app_load_song_json(
     let mut song: Song = serde_json::from_value(value)
         .map_err(|e| js_native(format!("appLoadSongJson: deserialize: {e}")))?;
     song.ensure_ids();
+    song.for_each_plugin_mut(&mut common::model::PluginInstance::complete_param_values);
     song.ensure_clip_contents();
     song.ensure_source_ids();
     with_app(move |app, _side, _io| {

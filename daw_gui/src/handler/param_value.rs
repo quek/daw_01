@@ -173,7 +173,7 @@ impl AppData {
         }
     }
 
-    /// 値を Song が持つ plugin (内蔵) の param の現在値。レーンが無ければ、映像効果は device の値、他は既定値。
+    /// 値を Song が持つ plugin (内蔵) の param の現在値。レーンが無ければ device の持つ値。
     fn song_owned_param_value(
         &self,
         owner: u32,
@@ -186,11 +186,7 @@ impl AppData {
             .iter()
             .find(|l| l.target == *target)
             .map(|l| l.default_value)
-            .or_else(|| self.plugin_param_info(inst.id, param_id).map(|i| i.default_value))
-            .or_else(|| {
-                let def = common::video_fx::def_by_id(&inst.plugin_id)?;
-                def.param(param_id).map(|p| common::video_fx::device_param(inst, p))
-            })
+            .or_else(|| inst.param_values.get(&param_id).copied())
     }
 
     /// 新しいレーンの `default_value` (plain)。`target_plain_value` が値を出せない住所は
@@ -401,7 +397,7 @@ mod tests {
         assert_eq!(lane_default(&app, MASTER_TRACK_ID, &bus_target), Some(-12.0), "master の device は song_lanes");
     }
 
-    /// `track` に FM4 (値を Song のレーンだけが持つ内蔵音源) を挿し、host の param 表が届いた状態にする。
+    /// `track` に FM4 (値を device が持つ内蔵音源) を挿し、host の param 表が届いた状態にする。
     fn add_fm4(app: &mut AppData, track: u32) -> u64 {
         use common::model::PluginInstance;
         let id = app
@@ -424,7 +420,8 @@ mod tests {
         AutomationTarget::PluginParam { device_id, param_id, legacy_device_index: None }
     }
 
-    /// Par のつまみ・レーン見出し・MIDI は、同じ値を同じ単位 (実値) でレーンに書く。
+    /// 内蔵シンセの値は device が持つ: つまみを回してもレーンはできない。レーンがあれば、Par のつまみ・レーン見出し・MIDI の
+    /// どれで書いても、device とレーンが同じ値 (実値) になる。
     #[test]
     fn every_way_of_setting_a_plugin_param_stores_the_real_value() {
         let mut app = crate::test_support::headless_app();
@@ -437,34 +434,40 @@ mod tests {
         };
 
         device(&mut app, DeviceEvent::SetPluginParam { device_id: fm4, param_id: common::fm4::PITCH, value_real: 12.0 });
-        assert_eq!((lane_default(&app, t, &target), shown(&app)), (Some(12.0), 12.0));
+        assert_eq!((lane_default(&app, t, &target), shown(&app)), (None, 12.0));
+        let own = |app: &AppData| app.cur.song_doc.song().plugin_by_id(fm4).expect("fm4").param_values[&common::fm4::PITCH];
+        app.add_automation_from_last_touched();
+        assert_eq!((lane_default(&app, t, &target), own(&app)), (Some(12.0), 12.0));
 
         let lane = app.cur.song_doc.song().track_by_id(t).expect("t").automation_lanes[0].id;
         app.set_lane_default(t, lane, 0.25);
         assert_eq!((lane_default(&app, t, &target), shown(&app)), (Some(-12.0), -12.0));
+        assert_eq!(own(&app), -12.0);
 
         let binding = BindingTarget::PluginParam { device_id: fm4, param_id: common::fm4::PITCH, legacy_device_index: None, legacy_track: None };
         app.apply_midi_value_to_target(binding, 127);
         assert_eq!((lane_default(&app, t, &target), shown(&app)), (Some(24.0), 24.0));
+        assert_eq!(own(&app), 24.0);
     }
 
-    /// 内蔵音源のコピー・貼り付けは音色ごと運ぶ (値が device の外 = レーンにある)。作ったレーンは隠れている。
+    /// 内蔵音源のコピー・貼り付けは音色ごと運ぶ (レーンで決めている値も。レーンは写さない)。
     #[test]
     fn copying_a_builtin_synth_carries_its_values() {
         let mut app = crate::test_support::headless_app();
         let (t1, t2) = two_tracks(&mut app);
         let fm4 = add_fm4(&mut app, t1);
-        device(&mut app, DeviceEvent::SetPluginParam { device_id: fm4, param_id: common::fm4::VOLUME, value_real: 33.0 });
+        device(&mut app, DeviceEvent::SetPluginParam { device_id: fm4, param_id: common::fm4::VOLUME, value_real: 21.0 });
+        // 値がレーンの側だけにあっても (古い経路や別のレーン)、鳴っている値を運ぶ。
+        app.edit_song(|song| {
+            song.push_lane(t1, common::model::AutomationLane::new(fm4_param(fm4, common::fm4::VOLUME), 33.0));
+        });
 
         let carried = |app: &AppData, what: &str| {
-            let (lanes, _) = app.cur.song_doc.song().param_stores(t2).expect("t2");
-            let lane = lanes.last().expect(what);
-            let AutomationTarget::PluginParam { device_id, param_id, .. } = lane.target else { panic!("{what}") };
-            assert_eq!((param_id, lane.default_value), (common::fm4::VOLUME, 33.0), "{what}");
-            assert_ne!(device_id, fm4, "{what}: 新しい device のレーン");
-            let key = common::model::AutomationLaneKey { track: t2, lane: lane.id };
-            assert!(app.cur.view.look.hidden_automation_lanes.contains(&key), "{what}: 隠して始める");
-            lanes.len()
+            let track = app.cur.song_doc.song().track_by_id(t2).expect("t2");
+            assert!(track.automation_lanes.is_empty(), "{what}");
+            let copies: Vec<_> = common::model::plugins(&track.devices).collect();
+            assert!(copies.iter().all(|p| p.id != fm4 && p.param_values[&common::fm4::VOLUME] == 33.0), "{what}");
+            copies.len()
         };
         app.relocate_devices_inner(&RelocateDevices {
             device_ids: vec![fm4],
@@ -480,11 +483,20 @@ mod tests {
         let crate::clipboard::ClipboardPayload::Devices(devices) = env.payload else { panic!("device") };
         assert_eq!(app.paste_devices(crate::clipboard::sanitize_devices(devices), t2), 1);
         assert_eq!(carried(&app, "貼り付け"), 2);
+
+        device(&mut app, DeviceEvent::GroupDevices { device_ids: vec![fm4] });
+        let chain_id = app.cur.song_doc.song().track_by_id(t1).expect("t1").devices.iter().find_map(|d| d.as_parallel()).expect("Parallel").chains[0].id;
+        device(&mut app, DeviceEvent::DuplicateParallelChain { chain_id });
+        let copies = common::model::plugins(&app.cur.song_doc.song().track_by_id(t1).expect("t1").devices)
+            .filter(|p| p.id != fm4)
+            .map(|p| p.param_values[&common::fm4::VOLUME])
+            .collect::<Vec<_>>();
+        assert_eq!(copies, [33.0], "chain の複製");
     }
 
     /// 自分の画面を持たない内蔵音源でも、つまみの動きを録音でき、`A` キーのレーンは今の値から始まる。
     #[test]
-    fn builtin_synth_knobs_record_and_undone_values_fall_back_to_the_default() {
+    fn builtin_synth_knobs_record_and_untouched_values_come_from_the_device() {
         let mut app = crate::test_support::headless_app();
         let t = app.cur.song_doc.song().tracks[0].id;
         let fm4 = add_fm4(&mut app, t);
@@ -501,7 +513,7 @@ mod tests {
         };
         assert_eq!(curve.points[0].value, 40.0);
 
-        // レーンの無い param (最初の操作を undo した後と同じ) は既定値。
+        // レーンの無い param は device の値 (触っていないので既定値)。
         assert_eq!(app.target_plain_value(t, &fm4_param(fm4, common::fm4::ALGORITHM)), Some(5.0));
     }
 

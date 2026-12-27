@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{AuxInputRoute, AuxOutputRoute, base64_opt};
+use super::{AutomationTarget, AuxInputRoute, AuxOutputRoute, base64_opt};
 use crate::plugin_format::PluginFormat;
 
 /// Reference to a plugin loaded on a track, with the opaque state blob the
@@ -116,15 +116,16 @@ pub struct PluginInstance {
     /// 無い楽器は port で分かるので立てない。焼き込みの境界 ([`super::after_instrument_index`]) が引く。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hybrid_instrument: bool,
-    /// 内蔵シンセに最後に読み込んだ音色 (名前の表示と「変えたか」の印のためだけ。鳴らす値はレーンが持つ)。`None` =
+    /// 内蔵シンセに最後に読み込んだ音色 (名前の表示と「変えたか」の印のためだけ。鳴らす値は [`Self::param_values`])。`None` =
     /// 挿したまま。値の写しを持つので、音色のファイルを消しても曲の側は変わらない。wire (LoadSong) には載せない。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<Box<LoadedPreset>>,
-    /// 内蔵映像効果 (`builtin.video.*`) の全 param の値 (param id → 0..=1)。他の device では空。挿したとき
-    /// ([`Self::with_ports`]) と読み込み時に全部埋めるので、既定値のままの param も保存される。`PluginParam` の lane が
-    /// あれば lane の値が優先 (`crate::video_fx::param_base`)。
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", with = "param_pairs")]
-    pub video_params: std::collections::BTreeMap<u32, f64>,
+    /// 内蔵シンセと内蔵映像効果の全 param の値 (param id → 値。単位は `PluginParam` レーンと同じで、シンセは実値、
+    /// 映像効果は 0..=1)。他の plugin では空 (値は plugin 自身の `state`)。挿したとき ([`Self::with_ports`]) と読み込み時に
+    /// 全部埋めるので、既定値のままの param も保存される。オートメーションのレーンがあればレーンの値が優先。書くのは
+    /// [`super::Song::set_own_param`] (レーンの既定値と揃える)。
+    #[serde(default, alias = "video_params", skip_serializing_if = "std::collections::BTreeMap::is_empty", with = "param_pairs")]
+    pub param_values: std::collections::BTreeMap<u32, f64>,
 }
 
 /// [`PluginInstance::preset`]。
@@ -160,8 +161,7 @@ impl PluginInstance {
         Self::with_ports(plugin_id, format, crate::port_config::PortConfig::default())
     }
 
-    /// param の値を Song が持つか (内蔵のもの)。`PluginParam` レーンが持ち、映像効果だけはレーンが無ければ
-    /// [`Self::video_params`] が持つ。`false` = plugin 自身が値を持ち、`state`
+    /// param の値を Song が持つか (内蔵のもの。[`Self::param_values`])。`false` = plugin 自身が値を持ち、`state`
     /// で保存する (レーンは上書きするだけ)。
     #[must_use]
     pub fn song_owns_param_values(&self) -> bool {
@@ -185,9 +185,7 @@ impl PluginInstance {
         format: PluginFormat,
         ports: crate::port_config::PortConfig,
     ) -> Self {
-        let mut video_params = std::collections::BTreeMap::new();
-        crate::video_fx::complete_params(&plugin_id, &mut video_params);
-        Self {
+        let mut inst = Self {
             id: 0,
             plugin_id,
             format,
@@ -205,10 +203,63 @@ impl PluginInstance {
             mix: 1.0,
             hybrid_instrument: false,
             preset: None,
-            video_params,
+            param_values: std::collections::BTreeMap::new(),
+        };
+        inst.complete_param_values();
+        inst
+    }
+
+    /// [`Self::param_values`] を param の表に揃える: 無い param は既定値で足し、壊れた値は直し、表に無い id は捨てる。
+    pub fn complete_param_values(&mut self) {
+        if self.plugin_id == crate::plugin_db::BUILTIN_ID_FM4 {
+            let table = crate::fm4::param_table();
+            self.complete_from(table.iter().map(|p| (p.id, p.min_value, p.max_value, p.default_value)));
+        } else {
+            let params = crate::video_fx::def_by_id(&self.plugin_id).map_or(&[][..], |d| d.params);
+            self.complete_from(params.iter().map(|p| (p.id, 0.0, 1.0, p.kind.default_norm())));
         }
     }
 
+    /// `table` = (param id, 最小, 最大, 既定値)。
+    fn complete_from(&mut self, table: impl Iterator<Item = (u32, f64, f64, f64)>) {
+        let old = std::mem::take(&mut self.param_values);
+        self.param_values = table
+            .map(|(id, min, max, default)| (id, old.get(&id).filter(|v| v.is_finite()).map_or(default, |v| v.clamp(min, max))))
+            .collect();
+    }
+
+    /// `lanes` が決めている値を [`Self::param_values`] へ写す。同じ param のレーンが複数あれば、先頭の有効なもの
+    /// (有効なものが無ければ先頭)。
+    pub(super) fn bake_lane_values(&mut self, lanes: &[super::AutomationLane]) {
+        if !self.song_owns_param_values() {
+            return;
+        }
+        self.complete_param_values();
+        // 後ろから書くので、同じ組の中では先頭が残る。無効なものを先に書く。
+        for enabled in [false, true] {
+            for lane in lanes.iter().rev().filter(|l| l.enabled == enabled) {
+                if let AutomationTarget::PluginParam { device_id, param_id, .. } = lane.target
+                    && device_id == self.id
+                    && let Some(v) = self.param_values.get_mut(&param_id)
+                {
+                    *v = lane.default_value;
+                }
+            }
+        }
+        // 写した値を値域に収める。
+        self.complete_param_values();
+    }
+
+    /// 値を持つだけのレーンにあった値を自分へ写し、そのレーンを消す (v53 までのファイルとクリップボード)。クリップの
+    /// あるレーン・色を付けたレーンは残す。
+    pub fn adopt_lane_values(&mut self, lanes: &mut Vec<super::AutomationLane>) {
+        self.bake_lane_values(lanes);
+        lanes.retain(|l| {
+            let AutomationTarget::PluginParam { device_id, param_id, .. } = l.target else { return true };
+            let held = device_id == self.id && self.param_values.contains_key(&param_id);
+            !held || !l.clips.is_empty() || !l.session_clips.is_empty() || l.color.is_some()
+        });
+    }
 }
 
 /// wire (bincode / IPC) 表現は手書きで、`state` / `ara_archive` の MB 級 blob を
@@ -221,7 +272,7 @@ impl PluginInstance {
 /// 16MB wire 上限に構造的に到達しない。encode / decode の field 順は一致
 /// させること (id → plugin_id → format → aux_inputs → aux_outputs →
 /// aux_output_count → ports → send_all_keys_to_plugin → bypassed → aux_input_count → mix →
-/// hybrid_instrument → video_params)。
+/// hybrid_instrument → param_values)。
 impl bincode::Encode for PluginInstance {
     fn encode<E: bincode::enc::Encoder>(
         &self,
@@ -239,7 +290,7 @@ impl bincode::Encode for PluginInstance {
         self.aux_input_count.encode(encoder)?;
         self.mix.encode(encoder)?;
         self.hybrid_instrument.encode(encoder)?;
-        self.video_params.encode(encoder)
+        self.param_values.encode(encoder)
     }
 }
 
@@ -265,7 +316,7 @@ impl<Ctx> bincode::Decode<Ctx> for PluginInstance {
             mix: bincode::Decode::decode(decoder)?,
             hybrid_instrument: bincode::Decode::decode(decoder)?,
             preset: None,
-            video_params: bincode::Decode::decode(decoder)?,
+            param_values: bincode::Decode::decode(decoder)?,
         })
     }
 }

@@ -10,7 +10,7 @@ pub(super) fn draw_plugin_params(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: P
     // ---- Plugin param panel -----------------------------------
     // 埋め込み GUI を持たない plugin (VOICEVOX builtin / GUI 無し CLAP・VST3) の
     // チェーン行「Par」ボタンで開閉。 汎用 plugin は param を scrubable_number で実レンジ編集する。
-    // 値の SSoT は PluginParam lane の default_value (= `set_plugin_param`、 映像 FX と同 idiom)。
+    // 値の持ち主は、内蔵なら device、外部 plugin なら PluginParam lane の default_value (`set_plugin_param`)。
     // plugin 名の見出しは描かない (行の名前と同じ)。
     if let Some(view) = app.inspector_plugin_params(ctx.device_id) {
         let device_id = view.device_id;

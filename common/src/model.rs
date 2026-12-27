@@ -384,7 +384,9 @@ pub use window_edit::{Crossfade, edit_run, edit_runs, joined_run, piece_runs, ru
 /// 版の gate で断る。serde default なので migration は不要。
 /// v52: カメラのレーン ([`Song::camera`])。旧ファイルは空のレーンで読む。旧ビルドは黙って捨てるので版で断る。
 /// v53: 内蔵 Auto Filter (`NativeKind::AutoFilter`)。旧ファイルには存在しないので migration は要らない。
-pub const CURRENT_VERSION: u32 = 53;
+/// v54: 内蔵シンセの値を device が持つ ([`PluginInstance::param_values`]。v53 までは値を持つだけのレーン)。旧ファイルは
+/// [`Song::adopt_lane_values`] が移す。旧ビルドは値を捨てて既定の音で鳴るので版で断る。
+pub const CURRENT_VERSION: u32 = 54;
 
 /// Stable id for shared clip content (notes). Allocated by
 /// `Song::alloc_content_id` and referenced by `Clip::content_id`.

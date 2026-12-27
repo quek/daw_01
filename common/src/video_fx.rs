@@ -21,7 +21,7 @@
 //! - 効果実行基盤は保存値 `v` (0..=1) を `min + v*(max-min)` に展開して uniform に流す。
 //! - インスペクタは `min..=max` を `unit` 付きで表示し、スクラブで 0..=1 へ逆写像する。
 //!
-//! 値の持ち主は device ([`crate::model::PluginInstance::video_params`]、全 param ぶん。挿したとき既定値で埋めて保存する
+//! 値の持ち主は device ([`crate::model::PluginInstance::param_values`]、全 param ぶん。挿したとき既定値で埋めて保存する
 //! ので、後から既定値を変えても保存済みの曲の絵は変わらない)。`PluginParam` の lane があればその値が優先
 //! ([`param_base`])。
 //!
@@ -1147,7 +1147,7 @@ pub fn param_base(device: &crate::model::PluginInstance, param: &VideoFxParam, l
 /// device の持つ値 (lane を見ない)。
 #[must_use]
 pub fn device_param(device: &crate::model::PluginInstance, param: &VideoFxParam) -> f64 {
-    device.video_params.get(&param.id).copied().unwrap_or_else(|| param.kind.default_norm())
+    device.param_values.get(&param.id).copied().unwrap_or_else(|| param.kind.default_norm())
 }
 
 /// device `device_id` の param `param_id` の lane。
@@ -1155,17 +1155,6 @@ pub fn device_param(device: &crate::model::PluginInstance, param: &VideoFxParam)
 pub fn param_lane(device_id: u64, param_id: u32, lanes: &[crate::model::AutomationLane]) -> Option<&crate::model::AutomationLane> {
     let target = crate::model::AutomationTarget::PluginParam { device_id, param_id, legacy_device_index: None };
     lanes.iter().find(|l| l.target == target)
-}
-
-/// `values` を内蔵映像効果 `plugin_id` の全 param ぶんに揃える: 無い param は既定値で足し、壊れた値は直し、表に無い
-/// id は捨てる。映像効果でなければ空にする。
-pub fn complete_params(plugin_id: &str, values: &mut std::collections::BTreeMap<u32, f64>) {
-    let params = def_by_id(plugin_id).map_or(&[][..], |d| d.params);
-    values.retain(|id, _| params.iter().any(|p| p.id == *id));
-    for p in params {
-        let v = values.entry(p.id).or_insert_with(|| p.kind.default_norm());
-        *v = if v.is_finite() { v.clamp(0.0, 1.0) } else { p.kind.default_norm() };
-    }
 }
 
 #[cfg(test)]
