@@ -92,11 +92,12 @@ impl AppData {
             let Some(clip) = song.clip_by_key(*key) else {
                 continue;
             };
+            let origin = song.editor_origin_beat(*key);
             for (idx, note) in song.clip_notes(clip).iter().enumerate() {
                 if pitches & pitch_bit(note.pitch) == 0 {
                     continue;
                 }
-                let start = clip.content_to_song_beat(note.start_beat);
+                let start = origin + note.start_beat;
                 if sel.intersects(start, note.duration_beats) {
                     out.push(Self::pack_note_id(slot, idx));
                 }
@@ -126,7 +127,7 @@ impl AppData {
             let Some(note) = song.clip_notes(clip).get(idx) else {
                 continue;
             };
-            let s = clip.content_to_song_beat(note.start_beat);
+            let s = song.editor_origin_beat(key) + note.start_beat;
             start = start.min(s);
             end = end.max(s + note.duration_beats);
             for lane in song.content_lanes_for(key, LaneRef::KeyTrack { clip: key, pitch: note.pitch }) {
@@ -238,7 +239,7 @@ impl AppData {
         let Some(note) = song.clip_notes(clip).get(idx) else {
             return;
         };
-        let s = clip.content_to_song_beat(note.start_beat);
+        let s = song.editor_origin_beat(key) + note.start_beat;
         let e = s + note.duration_beats;
         let lanes: Vec<LaneRef> = song
             .content_lanes_for(key, LaneRef::KeyTrack { clip: key, pitch: note.pitch })
@@ -296,8 +297,9 @@ impl AppData {
             let Some(clip) = song.clip_by_key(*key) else {
                 continue;
             };
+            let origin = song.editor_origin_beat(*key);
             for note in song.clip_notes(clip).iter().filter(|n| keep(n)) {
-                let s = clip.content_to_song_beat(note.start_beat);
+                let s = origin + note.start_beat;
                 start = start.min(s);
                 end = end.max(s + note.duration_beats);
                 for lane in

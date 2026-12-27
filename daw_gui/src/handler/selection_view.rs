@@ -477,7 +477,8 @@ impl AppData {
 
     /// ピアノロールの `scroll_beat` の原点 (song 拍)。複数表示は song 原点 (0)、単一表示は
     /// **対象クリップの窓の開始** (`clip.start_beat`。content 原点ではない — 左端を trim した
-    /// クリップでは両者がずれる。r.md #44)。`piano_roll::view_build` の view 原点と同じ規則。
+    /// クリップでは両者がずれる。r.md #44)。セルは `start_beat` = 0 = content の頭
+    /// ([`common::model::Song::editor_origin_beat`])。`piano_roll::view_build` の view 原点と同じ規則。
     pub(crate) fn pianoroll_scroll_origin(&self) -> f64 {
         self.pianoroll_origin_in(&self.shown_pianoroll_clips())
     }
@@ -492,10 +493,17 @@ impl AppData {
             .map_or(0.0, |c| c.start_beat)
     }
 
-    /// 表示中のクリップ全部を覆う範囲 (`start_beat` の軸)。
-    pub(crate) fn pianoroll_window_in(&self, shown: &[ClipKey]) -> (f64, f64) {
+    /// クリップ `k` の窓 (ピアノロールの軸)。アレンジは曲の拍の占有区間、セルはループ範囲。
+    pub(crate) fn pianoroll_window_of(&self, k: ClipKey) -> Option<(f64, f64)> {
         let song = self.cur.song_doc.song();
-        shown.iter().filter_map(|k| song.clip_by_key(*k)).map(|c| c.song_window()).fold(
+        let (start, end) = song.clip_by_key(k)?.content_window();
+        let origin = song.editor_origin_beat(k);
+        Some((origin + start, origin + end))
+    }
+
+    /// 表示中のクリップ全部を覆う範囲 (ピアノロールの軸)。
+    pub(crate) fn pianoroll_window_in(&self, shown: &[ClipKey]) -> (f64, f64) {
+        shown.iter().filter_map(|k| self.pianoroll_window_of(*k)).fold(
             (f64::INFINITY, f64::NEG_INFINITY),
             |(lo, hi), (a, b)| (lo.min(a), hi.max(b)),
         )
@@ -798,14 +806,11 @@ impl AppData {
     ///
     /// r.md #44: clip は content への窓なので、原点は `start_beat` ではなく
     /// `start_beat - content_offset_beats` ([`Clip::content_origin_beat`])。
-    /// 左端 trim した clip でも note の song 上の位置は動かない。
+    /// 左端 trim した clip でも note の song 上の位置は動かない。セルは content の拍がそのまま
+    /// ピアノロールの拍 ([`common::model::Song::editor_origin_beat`])。
     #[must_use]
     pub fn clip_start_beat_of(&self, r: ClipKey) -> f64 {
-        self.cur.song_doc.song()
-            .track_by_id(r.track_id)
-            .and_then(|t| t.clip_by_id(r.clip_id))
-            .map(common::model::Clip::content_origin_beat)
-            .unwrap_or(0.0)
+        self.cur.song_doc.song().editor_origin_beat(r)
     }
 
     /// packed note id を持つ `entries` を **所属 content ごと** にグルーピングし、各 content で
@@ -1116,14 +1121,9 @@ impl AppData {
             self.cur.peph.pending_pianoroll_fit = true;
             return;
         }
-        // 横: 範囲そのもの (前後に 1 拍の余白)。 scroll の座標系は読み出し
-        // (`piano_roll_view_state`) と view (`view_start_beat`) の multi/single 分岐に合わせる。
+        // 横: 範囲そのもの (前後に 1 拍の余白)。
         let multi = shown.len() >= 2;
-        let origin = if multi {
-            0.0
-        } else {
-            self.clip_at(shown[0]).map_or(0.0, |c| c.start_beat - c.content_offset_beats)
-        };
+        let origin = self.pianoroll_origin_in(&shown);
         let span_beats = (sel.len_beats() + 2.0).max(1.0);
         // 縦: 範囲に入っているノートの音域 (無ければ表示クリップ全体)。
         let (mut lo, mut hi) = (u8::MAX, u8::MIN);
@@ -1134,7 +1134,7 @@ impl AppData {
                     continue;
                 };
                 for n in song.clip_notes(clip) {
-                    let start = clip.content_to_song_beat(n.start_beat);
+                    let start = song.editor_origin_beat(*key) + n.start_beat;
                     if !sel.intersects(start, n.duration_beats) {
                         continue;
                     }
@@ -1178,10 +1178,8 @@ impl AppData {
 
     pub(crate) fn fit_piano_roll_to_clip(&mut self) {
         // 表示中の **全 MIDI クリップ** の note bbox を union して zoom/scroll/pitch を
-        // 算出する。複数表示は song-absolute (note.start + clip.start_beat) で集計し共有 transient
-        // viewport (`multi_clip_view`) に書く。単一表示は clip-local (= 旧挙動) で per-clip 永続
-        // view に書く (regression なし)。scroll の座標系は read accessor (`piano_roll_view_state`)
-        // と view (`view_start_beat`) の multi/single 分岐に一致させる。
+        // 算出する。拍はすべて `scroll_beat` の軸 (`pianoroll_origin_in` からの拍)。複数表示は共有 transient
+        // viewport (`multi_clip_view`)、単一表示は per-clip 永続 view に書く。
         let shown = self.shown_pianoroll_clips();
         if shown.is_empty() {
             return;
@@ -1192,6 +1190,7 @@ impl AppData {
             return;
         }
         let multi = shown.len() >= 2;
+        let origin = self.pianoroll_origin_in(&shown);
 
         let mut min_beat = f64::INFINITY;
         let mut max_beat = f64::NEG_INFINITY;
@@ -1210,13 +1209,17 @@ impl AppData {
             };
             // r.md #44: note は content-local なので song 化は content 原点基準。
             // clip の帯 (窓) はそれとは別に `start_beat` / `content_offset_beats`。
-            let (offset, win_start) = if multi {
-                (clip.content_origin_beat(), clip.start_beat)
-            } else {
-                (0.0, clip.content_offset_beats)
-            };
+            let song = self.cur.song_doc.song();
+            let offset = song.editor_origin_beat(r) - origin;
+            let (win_start, win_end) = (offset + clip.content_offset_beats, offset + clip.content_window().1);
+            let cell = song.is_session_clip(r);
+            // セルはループの帯の右端も掴めるように、終わりの先まで入れる。
+            if cell {
+                min_beat = min_beat.min(win_start);
+                max_beat = max_beat.max(win_end);
+            }
             union_start = union_start.min(win_start);
-            union_end = union_end.max(win_start + clip.length_beats);
+            union_end = union_end.max(if cell { win_end + 1.0 } else { win_end });
             for n in self.cur.song_doc.song().clip_notes(clip) {
                 note_count += 1;
                 let s = n.start_beat + offset;
@@ -1677,7 +1680,7 @@ impl AppData {
         } else {
             // 通常面: **範囲そのもの**が span (空き領域に引いた範囲でも `R` / `Z` が効く、
             // `docs/plan_range_selection.md` 質問 26)。
-            if let Some(sel) = self.cur.selection.time.as_ref() {
+            if let Some(sel) = self.song_time_selection() {
                 min_start = sel.start_beat;
                 max_end = sel.end_beat;
             }

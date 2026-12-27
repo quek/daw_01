@@ -3,7 +3,7 @@
 //!
 //! 格子は **曲の拍 0 を原点にした** 絶対位置 ([`common::snap::quantize_content_beat`])。clip が格子の上から
 //! 始まらなくても / content のオフセットがあっても、曲の上で格子に載る (ドラッグのスナップと同じ)。
-//! ランチャーのセルは時間軸の原点がセルの先頭 (`start_beat = 0`) なので、同じ式がセルの先頭からの格子になる。
+//! ランチャーのセルのノートは content の拍 0 が原点 (= ピアノロールに見えている格子)、点はループの頭が原点。
 //! 格子の幅は送り手が決めて event に載せる ([`AppData::note_quantize_grid`] /
 //! [`AppData::automation_point_quantize_grid`]) — 分割はスナップの ON / OFF に依らない (`SnapConfig::grid_unit`)。
 use crate::state::*;
@@ -73,7 +73,7 @@ impl AppData {
                     let note = song.clip_notes(clip).get(local)?;
                     let start = quantize_content_beat_in_window(
                         note.start_beat,
-                        clip.content_origin_beat(),
+                        song.editor_origin_beat(key),
                         grid_beats,
                         clip.content_window(),
                     );
@@ -129,7 +129,7 @@ impl AppData {
             let Some(clip) = song.clip_by_key(key) else {
                 return;
             };
-            let (origin, window) = (clip.content_origin_beat(), clip.content_window());
+            let (origin, window) = (song.editor_origin_beat(key), clip.content_window());
             // 窓の端の許容は点の寄せ方 (`quantize_selected_automation_points`) と同じ (浮動小数の誤差で窓の頭の
             // ノートを「外」と判定しない)。
             let moves = song

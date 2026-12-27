@@ -716,6 +716,18 @@ impl Song {
             .is_some_and(|t| t.session_clip_by_id(key.clip_id).is_some())
     }
 
+    /// ピアノロールの軸での、クリップ `key` の content の頭の拍 (ノートの拍 + これ = 画面と鍵盤行の範囲選択の拍)。
+    ///
+    /// アレンジのクリップは曲の拍 (`content_origin_beat`)。セルは曲の時間軸に居ないので content の拍そのもの
+    /// (= 0): ループの頭 (窓の頭) を動かしても、undo しても、映っているノートと選択は動かない。
+    #[must_use]
+    pub fn editor_origin_beat(&self, key: ClipKey) -> f64 {
+        if self.is_session_clip(key) {
+            return 0.0;
+        }
+        self.clip_by_key(key).map_or(0.0, super::Clip::content_origin_beat)
+    }
+
     /// `key` がオートメーションレーンのセルか ([`Self::is_session_clip`] のレーン版)。
     #[must_use]
     pub fn is_session_automation_clip(&self, key: super::AutomationClipKey) -> bool {

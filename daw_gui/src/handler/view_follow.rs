@@ -157,7 +157,7 @@ impl AppData {
         let origin = self.pianoroll_origin_in(&shown);
         let (lo, hi) = self.pianoroll_window_in(&shown);
         Some((
-            self.editor_playhead_beat(target)? - origin,
+            self.pianoroll_playhead_beat(target)? - origin,
             f64::from(pr.scroll_beat),
             f64::from(grid_w / pr.zoom_x.max(4.0)),
             (lo - origin, hi - origin),
@@ -169,7 +169,8 @@ impl AppData {
 /// `[lo, hi]` の外なら動かさない (窓の外では見せるものが無く、端に張り付いた view を毎 tick 書き直す
 /// だけになる)。それ以外は [`AppData::follow_scroll_beat`] と同じ。
 fn follow_in_window(mode: FollowMode, playhead: f64, start: f64, len: f64, window: (f64, f64)) -> Option<f64> {
-    if len >= window.1 - window.0 || !(window.0..=window.1).contains(&playhead) {
+    let all_visible = start <= window.0 && start + len >= window.1;
+    if all_visible || !(window.0..=window.1).contains(&playhead) {
         return None;
     }
     AppData::follow_scroll_beat(mode, playhead, start, len)

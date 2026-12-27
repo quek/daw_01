@@ -138,7 +138,7 @@ impl AppData {
                 .cur
                 .peph
                 .pianoroll_hover_beat_song_raw
-                .or(self.cur.transport.playhead_beat)
+                .or_else(|| self.pianoroll_playhead_beat(self.pianoroll_target_clip()?))
                 .map(|raw| NoteCut::Point(cfg.snap_beat(raw, !snap, zoom))),
             SplitAt::Grid => cfg.grid_unit(zoom).map(NoteCut::Grid),
         };

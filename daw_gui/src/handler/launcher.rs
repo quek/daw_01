@@ -339,6 +339,7 @@ impl AppData {
             E::DropCellsToArranger { drops, mode } => self.drop_cells_to_arranger(&drops, mode),
             E::SetLaunchSettings { cells, edit } => self.set_launch_settings(&cells, edit),
             E::SetCellLength { cells, beats } => self.set_cell_length(&cells, beats),
+            E::SetCellLoop { cell, start, end } => self.set_cell_loop(cell, start, end),
 
             // ---- MIDI ----
             E::StartLearn(target) => {
@@ -740,7 +741,7 @@ impl AppData {
         self.cur.launcher.running = rows;
     }
 
-    /// クリップ編集面 (ピアノロール / オーディオエディタ) が出すプレイヘッド拍。
+    /// クリップ編集面が出すプレイヘッド拍 (ピアノロールの軸へは [`Self::pianoroll_playhead_beat`])。
     ///
     /// **ランチャーのセルを開いているときは「セルの中のどこを鳴らしているか」**。
     /// セルは自分の時間軸で走る (`start_beat` は契約上 0) ので、song の playhead を
@@ -774,16 +775,23 @@ impl AppData {
         Some(cell.clip.start_beat + phase)
     }
 
+    /// ピアノロールの軸でのプレイヘッド拍。[`Self::editor_playhead_beat`] のセルの拍はループの頭からの位相なので、
+    /// ループの頭 (content の拍) を足す。
+    #[must_use]
+    pub fn pianoroll_playhead_beat(&self, target: ClipKey) -> Option<f64> {
+        let beat = self.editor_playhead_beat(target)?;
+        let song = self.cur.song_doc.song();
+        let in_content = |c: &common::model::Clip| song.editor_origin_beat(target) + c.song_to_content_beat(beat);
+        Some(song.clip_by_key(target).map_or(beat, in_content))
+    }
+
     /// r.md #121: クリップ編集面の ruler に描くホーム (Space が再生を始める位置)。
     /// アレンジのクリップは song の拍そのもの。 ランチャーのセルは自分の時間軸で回る
     /// (= song の拍を写すと無意味な位置を指す) ので `None`。
     #[must_use]
     pub fn editor_home_beat(&self, target: ClipKey) -> Option<f64> {
         let song = self.cur.song_doc.song();
-        let is_cell = song
-            .track_by_id(target.track_id)
-            .is_some_and(|t| t.session_clip_by_id(target.clip_id).is_some());
-        if is_cell {
+        if song.is_session_clip(target) {
             return None;
         }
         self.cur.transport.home_beat}

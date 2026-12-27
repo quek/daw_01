@@ -234,6 +234,15 @@ impl PianoRollScale {
     }
 }
 
+/// ルーラーの帯が示すループの持ち主。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopOwner {
+    /// 曲のループ範囲 (Shift+ドラッグで編集、素のドラッグは再生位置)。
+    Song,
+    /// 開いているランチャーのセルのループ (帯をそのままドラッグ)。
+    Cell(crate::app::ClipKey),
+}
+
 /// piano roll の view 状態 (pan / zoom)。値渡し (Copy) で widget に渡す。
 /// pan/zoom の更新は user 側 (widget は描画と drag のみ担う)。
 ///
@@ -280,12 +289,17 @@ pub struct PianoRollView {
     /// `Default::default()` は `Adaptive` ON。 raw 動作を保ちたい caller は `SnapConfig::OFF` を渡す。
     /// drag 中 `pointer.modifiers.alt` で一時無効化。
     pub snap: SnapConfig,
-    /// (M14 Phase 69 / daw_01 #041) loop range `(start_beat, end_beat)` の song-global beat。
+    /// (M14 Phase 69 / daw_01 #041) loop range `(start_beat, end_beat)`。この view の拍。以下の掴み方は
+    /// 曲のループ (`LoopOwner::Song`) のとき。セルのループは `press_ruler` の module doc。
     /// `Some((s, e))` で ruler に loop band overlay を描画 + Shift+drag による edit (Start/End/Middle
     /// handle drag) を受け付ける。 `None` で loop band 非表示 + edit 不可。 `view.ruler_h > 0.0` の
     /// ときのみ active (`ruler_h = 0.0` では描画 / hit-test ともに skip = 旧 API 完全互換)。
     /// arrangement `view.loop_range` と完全同形 (caller は両 widget で同じ value を渡せる)。
     pub loop_range: Option<(f64, f64)>,
+    /// `loop_range` が誰のループか (書き戻し先と、帯の掴み方が変わる)。
+    pub loop_owner: LoopOwner,
+    /// ループの外を沈めて「鳴らない」を示すか (セル 1 つを開いているとき)。
+    pub dim_outside_loop: bool,
     /// (M14 Phase 70 / daw_01 #042) scale 情報。 `None` で scale 機能 OFF + 旧 API 完全互換、
     /// `Some(PianoRollScale { root, in_scale_mask, mode })` で Highlight / Fold の各動作が active 化。
     /// 詳細は `PianoRollScale` doc 参照。
@@ -496,6 +510,8 @@ pub struct PianoRollStyle {
     pub loop_handle: Color,
     /// (M14 Phase 69 / daw_01 #041) loop band handle bar の幅 (px)。
     pub loop_handle_w: f32,
+    /// セルのループの外 (鳴らない区間) に重ねる色。
+    pub outside_loop_overlay: Color,
     /// (M14 Phase 70 / daw_01 #042) `PianoRollView.scale = Some(_)` のとき、 root pitch class の
     /// 行 (grid + keyboard 両方) に重ね描く半透明 tint。 Bitwig 風 warm-yellow default。
     /// `bg` + `black_row_overlay` の 2-pass の **上に** 重ね描く 3rd pass (= in-scale 行は
@@ -635,6 +651,7 @@ impl PianoRollStyle {
             loop_band: p.loop_band.with_alpha(0.20),
             loop_handle: p.loop_band,
             loop_handle_w: 2.0,
+            outside_loop_overlay: p.row_dim_ink.with_alpha(0.50),
             // M14 Phase 70 / daw_01 #042 + 70a (follow-up): warm tint (root 行) + dim (out 行)。
             // alpha は daw_01 実機 smoke test (#042 follow-up) で「白鍵 row 上の root tint が
             // 見えない / 黒鍵 row との dim 差が 0.015 で out 認識が立たない」 指摘を受けて
@@ -1178,6 +1195,8 @@ mod tests {
             // 数値検証 test は raw beat 値を期待するので明示 OFF。
             snap: SnapConfig::OFF,
             loop_range: None,
+            loop_owner: LoopOwner::Song,
+            dim_outside_loop: false,
             scale: None,
             snap_pitch_during_drag: false,
             sub_grid_interval_beats: None,

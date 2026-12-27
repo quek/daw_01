@@ -93,8 +93,7 @@ impl AppData {
         self.edit_song(|song| {
             if let Some(content) = song.clip_contents.get_mut(&content_id) {
                 let prev_end = new_offset - (new_start_beat - prev_start_beat) + prev_length_beats;
-                content.reveal_take_tail(prev_end, new_offset + new_length_beats);
-                content.ensure_event_covers_clip(new_offset + new_length_beats);
+                content.follow_window_end(prev_end, new_offset + new_length_beats);
             }
         });
     }

@@ -508,9 +508,8 @@ fn dispatch_note_nudge(ui: &mut Ui<'_, AppData>, surface: Option<EditSurface>) {
 ///   ([`LauncherEvent::PlayFromCellBeat`]: そのセルをその拍から撃ち、鳴っている他の
 ///   全行も同じ拍へ揃え、song も seek)。song の seek だけでは足りない — セルは
 ///   `start_beat = 0` の自分の時間軸で走り、seek は engine が位相を平行移動して吸収する
-///   (`on_transport_jump`) ので、再生位置が動かない。ピアノロールの拍はセルの
-///   `start_beat` 原点 (= `editor_playhead_beat` と同じ空間) なので、そのままセル内の
-///   位相になる。Audio Editor の hover もクリップの content 原点からの拍なので同じ。
+///   (`on_transport_jump`) ので、再生位置が動かない。編集面の拍から
+///   ループの頭を引いたものがセル内の位相。
 /// - **それ以外** (アレンジのクリップ / アレンジ面) — song-absolute 拍へ seek して再生
 ///   ([`AppEvent::PlayFromCursor`])。停止中 play() / 再生中 seek 継続は handler 側。
 ///
@@ -539,16 +538,18 @@ fn play_from_cursor_event(app: &AppData, alt: bool, is_pianoroll_active: bool) -
             (app.pianoroll_target_clip(), beat)
         }
     };
-    let cell = target.filter(|k| {
-        app.cur.song_doc
-            .song()
-            .track_by_id(k.track_id)
-            .is_some_and(|t| t.session_clip_by_id(k.clip_id).is_some())
-    });
+    let cell = target.filter(|k| app.cur.song_doc.song().is_session_clip(*k));
     Some(match cell {
         Some(key) => AppEvent::Launcher(LauncherEvent::PlayFromCellBeat {
             cell: LauncherCellKey::Track(key),
-            phase_beats: beat - app.clip_start_beat_of(key),
+            phase_beats: {
+                // ループの頭は、Audio Editor の軸では `start_beat`、ピアノロールの軸では窓の頭。
+                let clip = app.clip_at(key)?;
+                let head =
+                    if app.cur.peph.audio_editor_clip.is_some() { clip.start_beat } else { clip.content_offset_beats };
+                // ループの外は鳴らないので、頭から。
+                if (head..head + clip.length_beats).contains(&beat) { beat - head } else { 0.0 }
+            },
         }),
         None => AppEvent::PlayFromCursor { beat },
     })

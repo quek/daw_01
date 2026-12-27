@@ -219,8 +219,7 @@ impl AppData {
             }
             for (content_id, prev_end, window_end) in covers {
                 if let Some(content) = song.clip_contents.get_mut(&content_id) {
-                    content.reveal_take_tail(prev_end, window_end);
-                    content.ensure_event_covers_clip(window_end);
+                    content.follow_window_end(prev_end, window_end);
                 }
             }
             true

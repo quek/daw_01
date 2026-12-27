@@ -1,6 +1,7 @@
 //! handler::notes — note 編集 + scale + clip voice/talk param + lyric + note clipboard
 //!
 //! app.rs から機械分割した `impl AppData` メソッド群 (挙動は元と同一)。
+use super::launcher_cell_loop::Landing;
 use crate::state::*;
 use crate::app_types::*;
 use crate::event::*;
@@ -31,12 +32,9 @@ fn dup_dest_in_clip(
     sel: &common::model::TimeSelection,
     r: ClipKey,
     offset: f64,
-) -> Option<((f64, f64), Vec<u8>)> {
-    let clip = app.cur.song_doc.song().clip_by_key(r)?;
-    let dest = (
-        clip.song_to_content_beat(sel.start_beat) + offset,
-        clip.song_to_content_beat(sel.end_beat) + offset,
-    );
+) -> ((f64, f64), Vec<u8>) {
+    let origin = app.clip_start_beat_of(r);
+    let dest = (sel.start_beat - origin + offset, sel.end_beat - origin + offset);
     let pitches: Vec<u8> = sel
         .lanes
         .iter()
@@ -45,7 +43,14 @@ fn dup_dest_in_clip(
             _ => None,
         })
         .collect();
-    Some((dest, pitches))
+    (dest, pitches)
+}
+
+/// `items` (content 内 index) のノートの `(index, 始まり)`。
+fn note_starts<'a>(app: &'a AppData, r: ClipKey, items: &'a [(usize, ())]) -> impl Iterator<Item = (usize, f64)> + 'a {
+    let song = app.cur.song_doc.song();
+    let notes = song.clip_by_key(r).map_or(&[][..], |c| song.clip_notes(c));
+    items.iter().filter_map(|&(l, ())| Some((l, notes.get(l)?.start_beat)))
 }
 
 /// `locals` のノートを `offset` 拍先へ複製し、**行き先に上書き規則を当てる**。
@@ -103,7 +108,7 @@ impl AppData {
                 let (key, local) = Self::decode_note_id_in(&shown, id)?;
                 let clip = song.clip_by_key(key)?;
                 let mut note = song.clip_notes(clip).get(local)?.clone();
-                note.start_beat += clip.content_origin_beat();
+                note.start_beat += song.editor_origin_beat(key);
                 Some(note)
             })
             .collect();
@@ -128,14 +133,15 @@ impl AppData {
         Some((json, count))
     }
 
-    /// ノート群を「編集中クリップ (`selected_clip`)」の `at_beat`
+    /// ノート群を「編集中クリップ ([`Self::pianoroll_target_clip`])」の `at_beat`
     /// (clip-local 拍) に貼る。`notes` は最早=0 正規化済み相対 → 各 `start_beat += at_beat`。
     /// 値域は呼び出し側で sanitize 済み。貼った note 群を新選択にする。戻り値は挿入数。
     pub fn paste_notes_at(&mut self, mut notes: Vec<Note>, at_beat: f64) -> usize {
         if notes.is_empty() {
             return 0;
         }
-        let Some(r) = self.selected_clip_ref() else {
+        // `at_beat` (ポインタの拍) は対象クリップの座標なので、貼る先も対象クリップ。
+        let Some(r) = self.pianoroll_target_clip().or_else(|| self.selected_clip_ref()) else {
             self.ui_ephemeral.status_message = "貼り付け先のクリップが選択されていません".to_string();
             return 0;
         };
@@ -166,6 +172,7 @@ impl AppData {
         }).flatten() else {
             return 0;
         };
+        self.grow_cell_to_placed(r, &local_sel);
         // selected_notes は packed note id。貼り付け先 (anchor) clip の slot で pack。
         self.set_note_selection(&(self.pack_clip_selection(r, &local_sel)));
         count
@@ -285,8 +292,6 @@ impl AppData {
         let Some(clip) = song.clip_by_key(r) else {
             return 0;
         };
-        // r.md #44: note は content-local なので song-absolute 化は content 原点基準。
-        let origin = clip.content_origin_beat();
         let notes = song.clip_notes(clip);
         let all: Vec<u32>;
         let targets = match locals {
@@ -300,7 +305,7 @@ impl AppData {
             .iter()
             .filter_map(|&i| {
                 let n = notes.get(i as usize)?;
-                let new_pitch = song.scale_at(origin + n.start_beat).map_or(n.pitch, |sc| sc.snap(n.pitch));
+                let new_pitch = song.scale_at(self.scale_beat_of(r, n.start_beat)).map_or(n.pitch, |sc| sc.snap(n.pitch));
                 (new_pitch != n.pitch).then_some((i, new_pitch))
             })
             .collect();
@@ -362,6 +367,7 @@ impl AppData {
         }) else {
             return;
         };
+        self.grow_cell_to_placed(key, &selected);
         // 新規ノートは「対象クリップ」へ入る。 focus をこのクリップに揃えるだけで
         // 選択 (範囲) は縮小しない (複数同時表示を保持)。
         self.cur.peph.pianoroll_focus_clip = Some(key);
@@ -376,8 +382,18 @@ impl AppData {
         if !self.cur.view.snap_on_draw {
             return pitch;
         }
-        let song_beat = self.clip_start_beat_of(key) + beat.max(0.0);
+        let song_beat = self.scale_beat_of(key, beat.max(0.0));
         self.cur.song_doc.song().scale_at(song_beat).map_or(pitch, |sc| sc.snap(pitch))
+    }
+
+    /// クリップ `key` の content-local 拍 `beat` のスケールを引く曲の拍。セルは曲の時間軸に居ないので、画面の
+    /// スケール表示 ([`Self::pianoroll_scale`]) と同じ窓の頭で引く。
+    fn scale_beat_of(&self, key: ClipKey, beat: f64) -> f64 {
+        let song = self.cur.song_doc.song();
+        let Some(clip) = song.clip_by_key(key) else {
+            return beat;
+        };
+        if song.is_session_clip(key) { clip.start_beat } else { clip.content_to_song_beat(beat) }
     }
 
     pub(crate) fn set_note_positions(&mut self, entries: &[(u32, f64, u8)]) {
@@ -395,6 +411,7 @@ impl AppData {
                     .iter()
                     .map(|&(local, (beat, pitch))| (local, beat, app.drawn_note_pitch(r, beat, pitch)))
                     .collect();
+                let growth = app.cell_growth(r, snapped.iter().map(|&(l, beat, _)| (l, beat, None)), Landing::Move);
                 // 移動した note を勝者として重なり解消。既存選択 (packed) を
                 // edit_clip_notes が当該クリップ分だけ remap で追従させる。
                 app.edit_clip_notes(slot, r, move |notes| {
@@ -408,6 +425,7 @@ impl AppData {
                     }
                     winners
                 });
+                app.grow_cells(growth);
             },
         );
     }
@@ -429,6 +447,8 @@ impl AppData {
             entries.iter().map(|&(id, start, dur)| (id, (start, dur))),
             |app, slot, r, items| {
                 let updates = items.to_vec();
+                let moves = updates.iter().map(|&(l, (start, dur))| (l, start, Some(dur)));
+                let growth = app.cell_growth(r, moves, Landing::Move);
                 // リサイズした note を勝者として重なり解消。既存選択 (packed) は
                 // edit_clip_notes が remap で追従。
                 app.edit_clip_notes(slot, r, |notes| {
@@ -440,6 +460,7 @@ impl AppData {
                     };
                     updates.into_iter().filter_map(&mut set).collect()
                 });
+                app.grow_cells(growth);
             },
         );
     }
@@ -454,6 +475,7 @@ impl AppData {
     ///
     /// 行き先が窓 (クリップ) の外へ出るなら**窓を伸ばして**鳴るようにする。
     /// 伸ばせるのは隣のクリップの手前まで (`Track::clips` の非重なり不変条件)。
+    /// ランチャーのセルには隣が居ないので、小節単位で必ず伸ばす ([`Self::grow_cells`])。
     pub(crate) fn duplicate_selected_notes(&mut self) {
         let Some(sel) = self.cur.selection.time.clone() else {
             return;
@@ -470,14 +492,19 @@ impl AppData {
             selected.into_iter().map(|id| (id, ())),
             |app, _slot, r, items| {
                 let locals: Vec<u32> = items.iter().map(|&(local, ())| local as u32).collect();
-                let Some((dest, pitches)) = dup_dest_in_clip(app, &sel, r, offset) else {
-                    return;
-                };
+                let (dest, pitches) = dup_dest_in_clip(app, &sel, r, offset);
+                // ノートだけでなく範囲の行き先まで (範囲の尻の空白も複製の一部)。
+                let starts = note_starts(app, r, items);
+                let mut growth = app.cell_growth(r, starts.map(|(l, s)| (l, s + offset, None)), Landing::Copy);
+                for (_, e) in &mut growth {
+                    *e = (e.0.min(dest.0), e.1.max(dest.1));
+                }
                 app.edit_song(move |song| {
                     if let Some(content) = midi_content_in_clip_mut(song, r) {
                         duplicate_notes_over(content, &locals, offset, dest, &pitches);
                     }
                 });
+                app.grow_cells(growth);
             },
         );
         self.extend_clips_to_cover(&sel, offset);
@@ -490,8 +517,9 @@ impl AppData {
         self.cur.selection.range_anchor = self.cur.selection.time.as_ref().map(|t| t.start_beat);
     }
 
-    /// 範囲を `offset` 拍後ろへ複製したときに、行き先が窓の外へ出るクリップの
-    /// 窓を伸ばす。 伸ばせるのは**隣のクリップの手前まで**。
+    /// 範囲を `offset` 拍後ろへ複製したときに、行き先が窓の外へ出る**アレンジのクリップ**の
+    /// 窓を伸ばす。 伸ばせるのは**隣のクリップの手前まで**。 セルは自分の時間軸で回り、隣が
+    /// 居ないので別の規則 ([`Self::grow_cells`])。
     fn extend_clips_to_cover(&mut self, sel: &common::model::TimeSelection, offset: f64) {
         let need_end = sel.end_beat + offset;
         let clips: Vec<ClipKey> = sel
@@ -501,6 +529,7 @@ impl AppData {
                 common::model::LaneRef::KeyTrack { clip, .. } => Some(*clip),
                 _ => None,
             })
+            .filter(|k| !self.cur.song_doc.song().is_session_clip(*k))
             .fold(Vec::new(), |mut acc, k| {
                 if !acc.contains(&k) {
                     acc.push(k);
@@ -554,7 +583,9 @@ impl AppData {
                     .iter()
                     .map(|&(local, (beat, pitch))| (local as u32, beat, pitch))
                     .collect();
-                let packed = app.edit_song(move |song| {
+                let copies = local_entries.iter().map(|&(l, beat, _)| (l as usize, beat, None));
+                let growth = app.cell_growth(r, copies, Landing::Copy);
+                let placed = app.edit_song(move |song| {
                     let Some(content) =
                         midi_content_in_clip_mut(song, r)
                     else {
@@ -564,15 +595,13 @@ impl AppData {
                     if new_ids.is_empty() {
                         return Vec::new();
                     }
-                    // コピーを勝者として重なり解消。複製の local id を packed 化。
+                    // コピーを勝者として重なり解消。
                     let remap = resolve_note_overlaps(&mut content.notes, &new_ids);
                     remap_indices(&remap, &new_ids)
-                        .into_iter()
-                        .map(|nid| Self::pack_note_id(slot, nid as usize))
-                        .collect::<Vec<u32>>()
                 });
-                if let Some(packed) = packed {
-                    new_selection.extend(packed);
+                if let Some(placed) = placed {
+                    app.grow_cells(growth);
+                    new_selection.extend(placed.into_iter().map(|i| Self::pack_note_id(slot, i as usize)));
                 }
             },
         );

@@ -397,6 +397,13 @@ impl Default for ClipContent {
 }
 
 impl ClipContent {
+    /// 窓の末尾が content-local 拍 `prev_end` から `new_end` へ動いた後始末: 隠れていた take の尻を見せ、
+    /// overlay の末尾 event を窓の末尾まで伸ばす (どちらも該当しない content では no-op)。
+    pub fn follow_window_end(&mut self, prev_end: f64, new_end: f64) {
+        self.reveal_take_tail(prev_end, new_end);
+        self.ensure_event_covers_clip(new_end);
+    }
+
     /// overlay content (image / video / text) の末尾 (`event_start`
     /// 最大) event を、 その end が `clip_length_beats` に届くよう extend する
     /// (extend-only)。 単一 event なら clip 全長を覆い「clip 長 = 表示長」を保証。

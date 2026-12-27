@@ -364,3 +364,188 @@ fn オートメーションクリップを選ぶと範囲もそこへ移る() {
     assert_eq!((sel.start_beat, sel.end_beat), (12.0, 16.0), "範囲が automation クリップへ移る");
     assert!(app.selected_clip_refs().is_empty(), "MIDI クリップの選択表示は外れる");
 }
+
+/// 1 小節 (4 拍) のセルを作り、頭に 1 音置いて `[start, end)` を選んだ状態。
+/// `arranged` = 同じトラックのアレンジに並べておくクリップ。
+fn app_with_cell(arranged: &[(u32, f64, f64)], (start_beat, end_beat): (f64, f64)) -> (AppData, ClipKey) {
+    let mut app = app_with_clips(arranged);
+    app.create_launcher_cell(daw_gui::event_launcher::LauncherRow::Track(TRACK), 0);
+    let cell = key(app.cur.song_doc.song().tracks[0].session_clips[0].clip.id);
+    app.handle_event(AppEvent::AddNote { key: cell, start_beat, duration: 0.5, pitch: 60 });
+    app.handle_event(AppEvent::SetTimeSelection {
+        start_beat,
+        end_beat,
+        lanes: vec![LaneRef::KeyTrack { clip: cell, pitch: 60 }],
+    });
+    (app, cell)
+}
+
+fn cell_len(app: &AppData) -> f64 {
+    app.cur.song_doc.song().tracks[0].session_clips[0].clip.length_beats
+}
+
+#[test]
+fn セルの複製はアレンジのクリップに邪魔されずにループを伸ばす() {
+    // セルは自分の時間軸で回るので、アレンジの同じ拍に何が居ても関係ない。
+    for arranged in [&[][..], &[(1, 4.0, 4.0)], &[(1, 6.0, 4.0)], &[(1, 0.0, 16.0)]] {
+        let (mut app, _) = app_with_cell(arranged, (0.0, 4.0));
+        app.handle_event(AppEvent::DuplicateSelectedNotes);
+        assert_eq!(cell_len(&app), 8.0, "アレンジ: {arranged:?}");
+    }
+}
+
+/// セルのループ `(窓の頭, 窓の終わり)` (content-local 拍)。
+fn cell_loop(app: &AppData) -> (f64, f64) {
+    app.cur.song_doc.song().tracks[0].session_clips[0].clip.content_window()
+}
+
+#[test]
+fn セルのループはノートを外に置いた分だけ小節単位で伸びる() {
+    let add = |app: &mut AppData, key, start_beat, duration| {
+        app.handle_event(AppEvent::AddNote { key, start_beat, duration, pitch: 64 });
+    };
+    // 描く。
+    let (mut app, cell) = app_with_cell(&[(1, 4.0, 4.0)], (0.0, 4.0));
+    add(&mut app, cell, 3.0, 1.0);
+    assert_eq!(cell_len(&app), 4.0, "ちょうど収まるなら伸びない");
+    add(&mut app, cell, 9.0, 0.5);
+    assert_eq!(cell_len(&app), 12.0);
+    // 描いた 1 手で伸びた分も戻る。
+    app.handle_event(AppEvent::Undo);
+    assert_eq!(cell_len(&app), 4.0, "1 undo step");
+    // 半端な範囲の D も小節単位。
+    let (mut app, _) = app_with_cell(&[], (3.0, 4.0));
+    app.handle_event(AppEvent::DuplicateSelectedNotes);
+    assert_eq!(cell_len(&app), 8.0);
+    // 動かす / 貼る。
+    let (mut app, _) = app_with_cell(&[], (0.0, 4.0));
+    let id = app.selected_note_ids()[0];
+    app.handle_event(AppEvent::SetNotePositions(vec![(id, 4.0, 60)]));
+    assert_eq!(cell_len(&app), 8.0);
+    let note = Note { start_beat: 0.0, duration_beats: 1.0, pitch: 60, ..Note::default() };
+    app.paste_notes_at(vec![note], 8.0);
+    assert_eq!(cell_len(&app), 12.0);
+}
+
+#[test]
+fn 縮めたループは無関係な編集で戻らない() {
+    let (mut app, cell) = app_with_cell(&[], (0.0, 4.0));
+    app.handle_event(AppEvent::AddNote { key: cell, start_beat: 5.0, duration: 0.5, pitch: 60 });
+    assert_eq!(cell_loop(&app), (0.0, 8.0));
+    app.set_cell_loop(cell, 0.0, 4.0);
+    app.handle_event(AppEvent::AddNote { key: cell, start_beat: 1.0, duration: 0.5, pitch: 62 });
+    assert_eq!(cell_loop(&app), (0.0, 4.0));
+}
+
+#[test]
+fn ループの頭を動かしても戻しても選択は同じノートを指す() {
+    let (mut app, cell) = app_with_cell(&[], (0.0, 4.0));
+    app.handle_event(AppEvent::AddNote { key: cell, start_beat: 5.0, duration: 0.5, pitch: 60 });
+    let before = app.selected_note_ids();
+    assert_eq!(before.len(), 1);
+    app.set_cell_loop(cell, 4.0, 8.0);
+    assert_eq!(cell_loop(&app), (4.0, 8.0));
+    assert_eq!(app.selected_note_ids(), before);
+    app.handle_event(AppEvent::Undo);
+    assert_eq!(cell_loop(&app), (0.0, 8.0));
+    assert_eq!(app.selected_note_ids(), before);
+    app.set_cell_loop(cell, 4.0, 8.0);
+    // ループより前へ描くと頭側へ伸びる (置いたノートは必ず鳴る)。
+    app.handle_event(AppEvent::AddNote { key: cell, start_beat: 3.0, duration: 0.5, pitch: 70 });
+    assert_eq!(cell_loop(&app), (0.0, 8.0));
+    assert_eq!(app.selected_note_ids().len(), 1, "描いたノートが選択");
+}
+
+#[test]
+fn アレンジのクリップはノートを外に描いても伸びない() {
+    let mut app = app_with_clips(&[(1, 0.0, 4.0)]);
+    app.handle_event(AppEvent::AddNote { key: key(1), start_beat: 5.0, duration: 0.5, pitch: 60 });
+    assert_eq!(spans(&app), vec![(0.0, 4.0)]);
+}
+
+/// 1 行に並ぶ 2 つの 1 小節のセルを両方開く。 `linked` なら中身を共有し、窓は [0,4) と [4,8)。
+fn app_with_two_cells(linked: bool) -> (AppData, ClipKey, ClipKey) {
+    use daw_gui::event_launcher::{LauncherCellKey, LauncherRow};
+    let mut app = app_with_clips(&[]);
+    app.create_launcher_cell(LauncherRow::Track(TRACK), 0);
+    app.create_launcher_cell(LauncherRow::Track(TRACK), 1);
+    let ids: Vec<u32> = app.cur.song_doc.song().tracks[0].session_clips.iter().map(|c| c.clip.id).collect();
+    let (a, b) = (key(ids[0]), key(ids[1]));
+    if linked {
+        app.edit_song(|song| {
+            let cells = &mut song.tracks[0].session_clips;
+            cells[1].clip.content_id = cells[0].clip.content_id;
+            cells[1].clip.content_offset_beats = 4.0;
+        });
+    }
+    app.cur.selection.selected_launcher_cells = vec![LauncherCellKey::Track(a), LauncherCellKey::Track(b)];
+    assert_eq!(app.shown_pianoroll_clips(), vec![a, b]);
+    (app, a, b)
+}
+
+fn loops(app: &AppData) -> Vec<(f64, f64)> {
+    app.cur.song_doc.song().tracks[0].session_clips.iter().map(|c| c.clip.content_window()).collect()
+}
+
+#[test]
+fn 同じ中身を別の窓で見るセルは_どちらかで鳴るなら伸びない() {
+    let (mut app, a, b) = app_with_two_cells(true);
+    app.handle_event(AppEvent::AddNote { key: a, start_beat: 1.0, duration: 0.5, pitch: 60 });
+    app.handle_event(AppEvent::AddNote { key: b, start_beat: 5.0, duration: 0.5, pitch: 60 });
+    assert_eq!(loops(&app), vec![(0.0, 4.0), (4.0, 8.0)]);
+    app.handle_event(AppEvent::AddNote { key: b, start_beat: 9.0, duration: 0.5, pitch: 60 });
+    assert_eq!(loops(&app), vec![(0.0, 4.0), (4.0, 12.0)], "描いた側だけ");
+}
+
+#[test]
+fn 複製したノートの無いセルは伸びない() {
+    let (mut app, a, b) = app_with_two_cells(false);
+    app.handle_event(AppEvent::AddNote { key: a, start_beat: 0.0, duration: 0.5, pitch: 60 });
+    app.handle_event(AppEvent::SetTimeSelection {
+        start_beat: 0.0,
+        end_beat: 4.0,
+        lanes: [a, b].map(|clip| LaneRef::KeyTrack { clip, pitch: 60 }).to_vec(),
+    });
+    app.handle_event(AppEvent::DuplicateSelectedNotes);
+    assert_eq!(loops(&app), vec![(0.0, 8.0), (0.0, 4.0)]);
+}
+
+#[test]
+fn 共有セルで動かす_複製すると_元々鳴っていたセルが伸びる() {
+    let (mut app, a, b) = app_with_two_cells(true);
+    app.handle_event(AppEvent::AddNote { key: b, start_beat: 5.0, duration: 0.5, pitch: 60 });
+    // 両方のセルの行を選ぶ (Ctrl+A と同じ形)。代表は先頭のセルだが、鳴っていたのは b。
+    app.cur.peph.pianoroll_focus_clip = Some(a);
+    app.handle_event(AppEvent::SetTimeSelection {
+        start_beat: 5.0,
+        end_beat: 5.5,
+        lanes: [a, b].map(|clip| LaneRef::KeyTrack { clip, pitch: 60 }).to_vec(),
+    });
+    let id = app.selected_note_ids()[0];
+    app.handle_event(AppEvent::SetNotePositions(vec![(id, 9.0, 60)]));
+    assert_eq!(loops(&app), vec![(0.0, 4.0), (4.0, 12.0)]);
+}
+
+#[test]
+fn 複製は範囲より長いノートの尻まで伸びる() {
+    let (mut app, a, _) = app_with_two_cells(false);
+    app.handle_event(AppEvent::AddNote { key: a, start_beat: 0.0, duration: 4.0, pitch: 60 });
+    app.handle_event(AppEvent::SetTimeSelection {
+        start_beat: 0.0,
+        end_beat: 2.0,
+        lanes: vec![LaneRef::KeyTrack { clip: a, pitch: 60 }],
+    });
+    app.handle_event(AppEvent::DuplicateSelectedNotes);
+    assert_eq!(loops(&app)[0], (0.0, 8.0));
+}
+
+#[test]
+fn セルのノートを選んだまま時間を削除しても曲は切れない() {
+    let mut app = app_with_clips(&[(1, 0.0, 8.0)]);
+    app.create_launcher_cell(daw_gui::event_launcher::LauncherRow::Track(TRACK), 0);
+    let cell = key(app.cur.song_doc.song().tracks[0].session_clips[0].clip.id);
+    app.handle_event(AppEvent::AddNote { key: cell, start_beat: 1.0, duration: 1.0, pitch: 60 });
+    let before = app.cur.song_doc.song().tracks[0].clips.clone();
+    app.handle_event(AppEvent::DeleteTime);
+    assert_eq!(app.cur.song_doc.song().tracks[0].clips, before);
+}

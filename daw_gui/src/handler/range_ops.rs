@@ -61,7 +61,7 @@ fn group_lanes(sel: &TimeSelection) -> LaneGroups {
 
 /// クリップの content を範囲の両端で切り、切り終えた `content_id` を返す。
 ///
-/// 範囲は song 絶対拍で渡し、clip の窓 (`song_to_content_beat`) で content-local へ
+/// 範囲は面の拍で渡し、`origin` (その面での content の頭の拍) で content-local へ
 /// 換算する。切ると鳴り方が変わる MIDI の content が共有されていれば
 /// [`Song::split_clip_content_at`] が CoW で fork するので、linked clip は切り口の影響を受けない
 /// (audio の切り口は切れ目を入れるだけなので共有のまま)。同じ口がクリップの `content_id` を貼り替え、割ったノートの
@@ -72,11 +72,12 @@ fn cut_content_at_range(
     key: ClipKey,
     start_beat: f64,
     end_beat: f64,
+    origin: f64,
 ) -> Option<(common::model::ContentId, f64, f64)> {
     let clip = song.clip_by_key(key)?;
     let (win_start, win_end) = clip.content_window();
-    let a = clip.song_to_content_beat(start_beat).max(win_start);
-    let b = clip.song_to_content_beat(end_beat).min(win_end);
+    let a = (start_beat - origin).max(win_start);
+    let b = (end_beat - origin).min(win_end);
     if b <= a {
         return None;
     }
@@ -115,7 +116,8 @@ impl AppData {
                 }
             }
             for (clip, pitches) in &g.key_tracks {
-                if let Some((cid, ca, cb)) = cut_content_at_range(song, *clip, a, b)
+                let origin = song.editor_origin_beat(*clip);
+                if let Some((cid, ca, cb)) = cut_content_at_range(song, *clip, a, b, origin)
                     && let Some(common::model::ClipContent::Midi(midi)) =
                         song.clip_contents.get_mut(&cid)
                 {
@@ -127,7 +129,10 @@ impl AppData {
                 }
             }
             for clip in &g.audio {
-                if let Some((cid, ca, cb)) = cut_content_at_range(song, *clip, a, b)
+                let Some(origin) = song.clip_by_key(*clip).map(common::model::Clip::content_origin_beat) else {
+                    continue;
+                };
+                if let Some((cid, ca, cb)) = cut_content_at_range(song, *clip, a, b, origin)
                     && let Some(common::model::ClipContent::Audio(audio)) =
                         song.clip_contents.get_mut(&cid)
                 {
@@ -779,12 +784,24 @@ impl AppData {
         }
     }
 
+    /// **曲の時間軸の上の**範囲選択。セルの中の選択 (ノート / オーディオ) はセル自身の拍なので `None` —
+    /// 曲の拍として読むと、曲頭の無関係な区間を全トラックで切ってしまう。
+    pub(crate) fn song_time_selection(&self) -> Option<&common::model::TimeSelection> {
+        let song = self.cur.song_doc.song();
+        self.cur.selection.time.as_ref().filter(|sel| {
+            !sel.lanes.iter().any(|l| match l {
+                LaneRef::KeyTrack { clip, .. } | LaneRef::AudioLane(clip) => song.is_session_clip(*clip),
+                LaneRef::Track(_) | LaneRef::Automation(_) => false,
+            })
+        })
+    }
+
     /// 範囲選択の `[start, end)`。無ければ status に理由を出して `None`。
     ///
     /// "…Time" コマンド群は**レーンの選択を見ない** (Live §6.11 と同じく全トラックに効く)
     /// — 見るのは時間区間だけ。
     fn time_ops_range(&mut self) -> Option<(f64, f64)> {
-        match self.cur.selection.time.as_ref() {
+        match self.song_time_selection() {
             Some(sel) if sel.len_beats() > EPS => Some((sel.start_beat, sel.end_beat)),
             _ => {
                 self.ui_ephemeral.status_message =
@@ -797,7 +814,7 @@ impl AppData {
     /// Cut Time / Paste Time が運ぶ **全トラック** の時間ごとの写しを clipboard JSON に。
     /// 範囲が無ければ `None`。
     pub fn copy_time_clip(&self) -> Option<(String, common::model::TimeRangeCopy)> {
-        let sel = self.cur.selection.time.as_ref()?;
+        let sel = self.song_time_selection()?;
         let song = self.cur.song_doc.song();
         let mut copy = song.copy_time_range(sel.start_beat, sel.end_beat)?;
         // 媒体の写しは別プロジェクトのフォルダで解けるよう絶対パスに。

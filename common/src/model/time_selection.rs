@@ -66,8 +66,8 @@ impl LaneRef {
 /// daw_01 は Live の insert marker を持たず、範囲は再生位置に関与しない)。
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimeSelection {
-    /// song-absolute 拍 (ピアノロール / オーディオエディタでも song 絶対拍で持つ。
-    /// content-local への換算は `Clip::song_to_content_beat` が唯一の口)。
+    /// 行の面の拍。アレンジのクリップではどの面でも song 絶対拍。セルの鍵盤行は content の拍。
+    /// 鍵盤行の換算は `Song::editor_origin_beat`、波形行は `Clip::song_to_content_beat`。
     pub start_beat: f64,
     pub end_beat: f64,
     /// 掛かっている行。**任意集合 (非連続でよい)**。空なら選択なしと同じ。

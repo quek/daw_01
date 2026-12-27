@@ -1010,6 +1010,59 @@ fn ruler_shift_drag_sets_loop_range() {
     );
 }
 
+/// トラック 1 に 1 小節のセルを作って開く (view は既定値 = 幾何は module doc どおり)。
+fn open_cell(app: &mut AppData, notes: Vec<Note>) -> common::model::ClipKey {
+    setup_clip(app, 1, 10, vec![]);
+    app.create_launcher_cell(daw_gui::event_launcher::LauncherRow::Track(1), 0);
+    let clip = app.cur.song_doc.song().tracks[0].session_clips[0].clip.clone();
+    app.edit_song(|song| {
+        song.clip_contents.insert(clip.content_id, ClipContent::Midi(MidiContent { notes, ..MidiContent::default() }));
+    });
+    let key = common::model::ClipKey { track_id: 1, clip_id: clip.id };
+    app.cur.view.look.piano_roll_views.insert(key, common::model::PianoRollViewState::default());
+    // 初めて開いたセルの auto-fit (grid の実寸待ち) を取り消す — px → 拍の換算を既定ズームに固定する。
+    app.cur.peph.pending_pianoroll_fit = false;
+    key
+}
+
+fn drag_ruler(app: &mut AppData, from: f64, to: f64, m: Modifiers) {
+    let mut host = UiHost::<AppData>::no_redraw();
+    drive_pointer(&mut host, app, press(beat_x(from), RULER_Y, m));
+    drive_pointer(&mut host, app, hold(beat_x(to), RULER_Y, m));
+    drive_pointer(&mut host, app, release(beat_x(to), RULER_Y, m));
+}
+
+#[test]
+fn セルのルーラーの帯でループを編集する() {
+    let (mut app, _a, _p) = build_app();
+    let key = open_cell(&mut app, vec![mk_note(60, 1.0, 1.0, 100)]);
+    let song_loop = app.cur.transport.loop_region;
+    let window = |app: &AppData| app.cur.song_doc.song().clip_by_key(key).expect("cell").content_window();
+    let near = |a: (f64, f64), b: (f64, f64)| {
+        assert!((a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3, "got {a:?}, want {b:?}");
+    };
+    drag_ruler(&mut app, 4.0, 8.0, no_mods());
+    near(window(&app), (0.0, 8.0));
+    // 頭を動かしても画面のノートは動かないので、以後も content 拍 = 画面の拍。
+    drag_ruler(&mut app, 0.0, 2.0, no_mods());
+    near(window(&app), (2.0, 8.0));
+    drag_ruler(&mut app, 5.0, 6.0, no_mods());
+    near(window(&app), (3.0, 9.0));
+    // content の頭より前へは出ず、長さを保つ。
+    drag_ruler(&mut app, 5.0, 1.0, no_mods());
+    near(window(&app), (0.0, 6.0));
+    // 帯の外の素のドラッグは何もしない (曲の再生位置も動かさない)。
+    let playhead = app.cur.transport.playhead_beat;
+    drag_ruler(&mut app, 8.0, 9.0, no_mods());
+    near(window(&app), (0.0, 6.0));
+    assert_eq!(app.cur.transport.playhead_beat, playhead);
+    // Shift+ドラッグは帯の上から始めても範囲の引き直し。
+    drag_ruler(&mut app, 2.0, 5.0, modifiers(false, true, false));
+    near(window(&app), (2.0, 5.0));
+    let after = app.cur.transport.loop_region;
+    assert_eq!((after.start_beat, after.end_beat), (song_loop.start_beat, song_loop.end_beat), "曲のループは触らない");
+}
+
 // ============================================================
 // edge auto-scroll
 // ============================================================

@@ -18,7 +18,7 @@ use crate::app::{AppData, ClipKey};
 use crate::view::snap;
 use crate::view::track_color;
 
-use super::{KeyNames, Note, NoteId, NoteStyle, PianoRollStyle, PianoRollView};
+use super::{KeyNames, LoopOwner, Note, NoteId, NoteStyle, PianoRollStyle, PianoRollView};
 
 /// 鍵盤レーンの幅 (px)。
 pub(super) const KEYBOARD_W: f32 = 56.0;
@@ -158,8 +158,14 @@ pub(super) fn build(
     let pr_view = app.piano_roll_view_state();
     let zoom_x = pr_view.zoom_x.max(4.0);
     let zoom_y = pr_view.zoom_y.max(6.0);
-    let loop_range = app.cur.transport.loop_region.range();
-    // piano roll を song-absolute 座標系に統一。clip.start_beat を唯一の絶対オフセット SSoT とし、
+    // セルは自分の時間軸で回るので、帯に出すのは曲のループではなくセルのループ。
+    let loop_owner =
+        if app.cur.song_doc.song().is_session_clip(target) { LoopOwner::Cell(target) } else { LoopOwner::Song };
+    let loop_range = match loop_owner {
+        LoopOwner::Cell(key) => app.pianoroll_window_of(key),
+        LoopOwner::Song => app.cur.transport.loop_region.range(),
+    };
+    // piano roll を song-absolute 座標系に統一 (セルだけは content の拍。原点の SSoT は `Song::editor_origin_beat`)。
     // view 入口で加算 (ruler/grid/playhead/loop が曲の絶対小節位置)、note の model 書き戻し出口で
     // 減算する (note は共有 content のため clip-local 保持)。
     // r.md #44: note の song ⇄ content 変換は content 原点、view の起点 (単一表示の
@@ -170,7 +176,7 @@ pub(super) fn build(
         .song()
         .track_by_id(target.track_id)
         .and_then(|t| t.clip_by_id(target.clip_id));
-    let clip_origin_beat = target_clip.map_or(0.0, common::model::Clip::content_origin_beat);
+    let clip_origin_beat = app.clip_start_beat_of(target);
     let clip_window_start_beat = target_clip.map_or(0.0, |c| c.start_beat);
     // 編集中 clip の start_beat 位置の scale を採用 (単一 view 内で動的に scale が変わらない)。
     // r.md #67: 導出は `AppData::pianoroll_scale` が SSoT — カーソルキーの ↑/↓ (handler 側) が
@@ -209,8 +215,8 @@ pub(super) fn build(
         pitch_visible: main_h / zoom_y,
         keyboard_w: kbd_w,
         velocity_lane_h: VEL_LANE_H,
-        // r.md #87: セルを開いているときはセル内の位相 (song の playhead ではない)。
-        playhead_beat: app.editor_playhead_beat(target),
+        // r.md #87: セルを開いているときはセルの中の位置 (song の playhead ではない)。
+        playhead_beat: app.pianoroll_playhead_beat(target),
         home_beat: app.editor_home_beat(target),
         ruler_h: RULER_H,
         bpm: app.cur.song_doc.song().bpm,
@@ -218,6 +224,8 @@ pub(super) fn build(
         snap: snap_cfg,
         sub_grid_interval_beats: snap::subgrid_interval_beats(snap_cfg, zoom_x),
         loop_range,
+        loop_owner,
+        dim_outside_loop: !multi && loop_owner != LoopOwner::Song,
         scale,
         snap_pitch_during_drag: app.cur.view.snap_on_draw,
         default_note_len_beats: app.cur.view.last_note_duration_beats,
@@ -227,15 +235,8 @@ pub(super) fn build(
     // 座標を「その note の所属クリップの clip-local」へ戻す (per-note offset) のに使う。
     let clip_starts: Vec<f64> = shown
         .iter()
-        .map(|r| {
-            app.cur.song_doc
-                .song()
-                .track_by_id(r.track_id)
-                .and_then(|t| t.clip_by_id(r.clip_id))
-                // r.md #44: emit の逆変換も content 原点基準 (note は content-local)。
-                .map(common::model::Clip::content_origin_beat)
-                .unwrap_or(0.0)
-        })
+        // r.md #44: emit の逆変換も content 原点基準 (note は content-local)。
+        .map(|r| app.clip_start_beat_of(*r))
         .collect();
 
     let selected: Vec<NoteId> = app.selected_note_ids();
@@ -303,7 +304,7 @@ pub(super) fn build_widget_notes(app: &AppData, shown: &[ClipKey], target_track:
         let locked = app.is_pianoroll_clip_locked_in(shown, r);
         // r.md #44: note は content-local なので song-absolute 化は content 原点基準
         // (左端 trim した clip でも note は song 上の同じ位置に描かれる)。
-        let clip_start = clip.content_origin_beat();
+        let clip_start = app.clip_start_beat_of(r);
         // r.md #163: 発音確率は歌唱トラック (事前合成) には効かないので、そのノートは `None` (印もレーンも出さない)。
         let probability_applies = !track.is_voicevox_vocal();
         for (i, n) in app.cur.song_doc.song().clip_notes(clip).iter().enumerate() {

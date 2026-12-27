@@ -161,8 +161,8 @@ fn draw_cell_rows(app: &AppData, ui: &mut Ui<'_, AppData>, c: &FormCols, w: f32,
     y += FORM_ROW_PITCH;
 
     // ---- 長さ (ループ長) ----
-    // セルは格子の中の固定サイズなので、アレンジのクリップのように端を掴めない。
-    // ここが**セルの長さを変える唯一の口**。値が割れているときは 0 を出す
+    // セルは格子の中の固定サイズで、アレンジのクリップのように端を掴めない。長さはここか、ピアノロールの
+    // ルーラーの帯で変える。値が割れているときは 0 を出す
     // (触ると全部その値に揃う)。
     form::label(ui, app, "inspector_launch_len_label", vocab::FIELD_LAUNCH_LENGTH, c, y);
     let len = app.launch_cell_length_fold(cells).unwrap_or(0.0);

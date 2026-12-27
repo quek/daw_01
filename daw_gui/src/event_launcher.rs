@@ -396,11 +396,10 @@ pub enum LauncherEvent {
 
     // ---- ローンチ設定 (計画書 §3.4) ------------------------------------
     SetLaunchSettings { cells: Vec<LauncherCellKey>, edit: LaunchEdit },
-    /// セルの長さ (= ループ長、拍)。アレンジのクリップは端をドラッグして変えるが、
-    /// セルは格子の中の固定サイズなので**掴む端が無い**。インスペクタの数値欄が
-    /// 唯一の口 (これが無いと新規セルは既定長のまま変えられず、
-    /// 「4 小節書いても 1 小節でループする」になる)。
+    /// セルの長さ (= ループ長、拍)。インスペクタの数値欄 (選択した全セルへ一括)。
     SetCellLength { cells: Vec<LauncherCellKey>, beats: f64 },
+    /// トラック行のセルのループ範囲 `[start, end)` (**content-local 拍**)。ピアノロールのルーラーの帯。
+    SetCellLoop { cell: common::model::ClipKey, start: f64, end: f64 },
 
     // ---- MIDI (計画書 §3.5) --------------------------------------------
     /// 次に届いたノート / CC をこの操作へ bind する。
@@ -438,6 +437,7 @@ impl LauncherEvent {
             E::DropCellsToArranger { .. } => "アレンジへ運ぶ",
             E::SetLaunchSettings { .. } => "ローンチ設定",
             E::SetCellLength { .. } => "セルの長さ",
+            E::SetCellLoop { .. } => "セルのループ範囲",
             E::SetSceneFollow { .. } => "フォローアクション",
             // 非編集 (表示 / 選択 / MIDI learn) は snapshot を積まないので
             // ラベルは記録されない。

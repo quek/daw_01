@@ -72,7 +72,8 @@ impl AppData {
     ///
     /// **クリップの端ではクランプしない**。 daw_01 の clip は共有 content への「窓」 なので
     /// (`Clip::content_origin_beat`)、 窓の外へ出たノートは鳴らない / 描かれないだけで
-    /// データは無傷 — 窓を広げれば戻ってくる。 他 DAW も矢印移動でクリップを伸ばさない。
+    /// データは無傷 — 窓を広げれば戻ってくる。 ランチャーのセルだけはドラッグと同じくループが
+    /// 小節単位で伸びる ([`AppData::grow_cells_to_cover`])。
     /// 下限だけは content-local 拍 0 (= model が保持できる最小位置、 ドラッグと同じ)。
     pub(crate) fn nudge_selected_notes_time(&mut self, step: NudgeStep, steps: i32) {
         if steps == 0 {

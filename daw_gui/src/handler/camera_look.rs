@@ -179,7 +179,10 @@ impl AppData {
         }
         let v = self.piano_roll_view_state();
         let clip = ShotClip::new(song, key, head);
-        let left_beats = left(clip.is_cell(), self.pianoroll_scroll_origin(), f64::from(v.scroll_beat));
+        let origin = self.pianoroll_scroll_origin();
+        // セルはループの頭からの拍 (曲の頭を持たない)。
+        let zero = if clip.is_cell() { self.pianoroll_window_in(&self.shown_pianoroll_clips()).0 } else { head };
+        let left_beats = origin + f64::from(v.scroll_beat) - zero;
         Some(ShotClipEditor::PianoRoll {
             clip,
             span: ShotSpan { left_beats, visible_beats: f64::from(grid_w / v.zoom_x.max(1.0)) },
@@ -389,8 +392,10 @@ impl AppData {
                 #[allow(clippy::cast_possible_truncation)]
                 let zoom_x = clamp_piano_roll_zoom_x((f64::from(grid_w) / span.visible_beats) as f32);
                 let window = self.pianoroll_window_in(&shown);
-                let pos = self.editor_playhead_beat(key);
-                let start = left(clip.is_cell(), pos, f64::from(grid_w / zoom_x), window);
+                // セルのショットはループの頭を 0 とする軸で持つ。
+                let zero = if clip.is_cell() { window.0 } else { 0.0 };
+                let pos = self.pianoroll_playhead_beat(key).map(|b| b - zero);
+                let start = left(clip.is_cell(), pos, f64::from(grid_w / zoom_x), (window.0 - zero, window.1 - zero));
                 let origin = self.pianoroll_origin_in(&shown);
                 #[allow(clippy::cast_possible_truncation)]
                 let view = PianoRollViewState {

@@ -738,6 +738,8 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 None => CursorIcon::Default,
             };
             ui.set_cursor(cursor);
+        } else if let Some(cursor) = press_ruler::cursor(&view, ruler, loop_drag_session, pointer.pos) {
+            ui.set_cursor(cursor);
         } else if let Some((cx, cy)) = pointer.pos
             && let Some(cursor) =
                 note_hover_cursor(visible, view, grid, cx, cy, style.resize_handle_px)
@@ -957,9 +959,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // を真値とし、 `pointer.modifiers.alt` を直接見ない (clip_drag / loop_drag in arrangement と
         // 同 pattern)。
         let loop_drag_preview_range: Option<(f64, f64)> = loop_drag_session.map(|ld| {
-            let cur_beat =
-                view.start_beat + f64::from(ld.last_mouse_x - ruler.x) * beat_per_px;
-            compute_loop_drag_endpoints(&ld, cur_beat, &view.snap, zoom_x_px_per_beat)
+            press_ruler::drag_range(&ld, &view, ruler, zoom_x_px_per_beat)
         });
         let loop_band_color = style.loop_band;
         let loop_handle_color = style.loop_handle;
@@ -1033,6 +1033,8 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 draw_notes(hctx, &visible_owned, view, grid, &style_copy);
                 harmony.draw_marks(hctx, &visible_owned, view, grid, &style_copy);
             });
+
+            press_ruler::draw_outside_loop(hctx, &view, loop_drag_preview_range, grid, style_copy.outside_loop_overlay);
 
             // === cached の外: 動的 overlay (selection / 下段レーン / drag preview / lyric / cursor / playhead) ===
             // (M14 Phase 64 / daw_01 #018) 下段レーンは cached の外。 drag preview の override 値を毎 frame
@@ -1314,13 +1316,9 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // 不整合を構造的に回避、 arrangement #024 と同 idiom)。 alt は `ld.last_alt` を真値とし、
         // release frame の `pointer.modifiers.alt` を直接見ない (ModifiersChanged 先行 race 回避)。
         if let Some(ld) = loop_drag_release {
-            let cur_beat =
-                view.start_beat + f64::from(ld.last_mouse_x - ruler.x) * beat_per_px;
-            let (start, end) =
-                compute_loop_drag_endpoints(&ld, cur_beat, &view.snap, zoom_x_px_per_beat);
-            ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                app.handle_event(AppEvent::SetLoopRange { start, end });
-            }));
+            let range = press_ruler::drag_range(&ld, &view, ruler, zoom_x_px_per_beat);
+            let event = press_ruler::commit_event(view.loop_owner, range);
+            ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(event)));
         }
 
         // ----- 時間範囲のドラッグ release → 範囲を張り直す -----
