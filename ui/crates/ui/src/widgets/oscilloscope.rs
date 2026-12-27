@@ -39,7 +39,7 @@ impl OscilloscopeStyle {
             grid: p.grid_line,
             center: p.grid_line_strong,
             left_trace: p.level_low,
-            right_trace: p.adapt_on(p.inset_bg, p.accent),
+            right_trace: p.scope_right,
             gain: 1.0,
         }
     }

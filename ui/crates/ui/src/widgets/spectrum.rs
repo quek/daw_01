@@ -60,7 +60,7 @@ impl SpectrumStyle {
             bg: p.inset_bg,
             border: p.border,
             fill: p.accent.with_alpha(0.55),
-            outline: p.adapt_on(p.inset_bg, p.accent),
+            outline: p.adapt_on(p.inset_bg, p.border_focus),
             hold: p.text_dim.with_alpha(0.85),
             grid: p.grid_line,
             label: p.text_dim.with_alpha(0.9),

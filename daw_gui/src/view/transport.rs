@@ -575,7 +575,7 @@ fn draw_tempo_and_key(
 ///
 /// 操作は BPM と同じ: 縦ドラッグ (1 半音 / 10 px) / クリックで入力 / ダブルクリックで 0 / ◉ で変調 /
 /// ドラッグ中はレーンの録音 (`push_param_gesture`)。**0 以外は数字に色** を付ける (移調したまま気付かない
-/// ことを防ぐ)。色はテーマの accent (固定色を書かない)。表示は基準値 `Song::transpose` (レーンの
+/// ことを防ぐ)。色はテーマの `border_focus` (固定色を書かない)。表示は基準値 `Song::transpose` (レーンの
 /// カーブや変調の到達値は欄の変調帯が見せる = BPM と同じ)。
 fn draw_transpose(
     app: &AppData,
@@ -594,7 +594,7 @@ fn draw_transpose(
     let value = f64::from(song.transpose);
     let max = f64::from(common::transpose::TRANSPOSE_MAX_SEMITONES);
     let style = ScrubableNumberStyle {
-        text_color: if song.transpose == 0 { p.text } else { p.adapt_text_on(p.inset_bg, p.accent) },
+        text_color: if song.transpose == 0 { p.text } else { p.adapt_text_on(p.inset_bg, p.border_focus) },
         sensitivity: 0.1,
         range: Some((-max, max)),
         ..scrub_style_bpm(&app.theme)

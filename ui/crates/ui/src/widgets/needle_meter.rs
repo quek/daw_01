@@ -52,7 +52,7 @@ impl NeedleMeterStyle {
             border: p.border,
             scale: p.grid_line,
             label: p.text_dim,
-            needle: p.text,
+            needle: p.handle_active,
             pivot: p.border,
         }
     }

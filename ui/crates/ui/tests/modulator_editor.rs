@@ -8,8 +8,8 @@ use daw_ui_core::{Edit, FrameInput, MsegAction, MsegEditorStyle, MsegNode, Point
 use daw_ui_platform::{Modifiers, PhysicalSize};
 use daw_ui_renderer::{Rect, Scene};
 
-/// 上下は点が欠けないための余白 (点の半径 5 + 1px)。値 1.0 が y = 0、値 0.0 が y = 100 に来る枠。
-const RECT: Rect = Rect { x: 0.0, y: -6.0, w: 200.0, h: 112.0 };
+/// 四辺は点が欠けないための余白 (点の半径 5 + 1px)。時間 0..1 が x = 0..200、値 1..0 が y = 0..100 に来る枠。
+const RECT: Rect = Rect { x: -6.0, y: -6.0, w: 212.0, h: 112.0 };
 const STEP_RECT: Rect = Rect { x: 0.0, y: 0.0, w: 160.0, h: 100.0 };
 
 #[derive(Default)]

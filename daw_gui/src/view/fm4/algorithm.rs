@@ -79,7 +79,7 @@ pub(super) fn draw_picker(app: &AppData, ui: &mut Ui<'_, AppData>, panel: &Panel
         ui.push_rect(RectCommand {
             rect: cell,
             fill: if inside && ui.hovers(cell) { p.inset_bg_hover } else { p.inset_bg },
-            border: if selected { p.adapt_on(p.inset_bg, p.accent) } else { p.border },
+            border: if selected { p.border_focus } else { p.border },
             border_width: if selected { 2.0 } else { 1.0 },
             radius: [3.0; 4],
             clip_rect: None,

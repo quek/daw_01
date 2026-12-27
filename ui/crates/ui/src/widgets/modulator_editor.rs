@@ -75,8 +75,8 @@ impl MsegEditorStyle {
             grid: p.grid_line,
             line_color: p.curve,
             line_width_px: 2.0,
-            // ノードは窪み (`bg`) の上に置く標識なので、テーマ従属の本文インク。
-            node_color: p.text,
+            // ノードはつまむ物なので、ノブの指針と同じハンドル色 (窪み `bg` の上で必ず立つ)。
+            node_color: p.handle_active,
             node_hover_color: p.selection_warm,
             // drag 中の赤は極性固定インク (明背景では沈むので暗い赤へ)。基準面は
             // このエディタ自身の背景 `bg` = `inset_bg`。
@@ -112,11 +112,12 @@ pub(crate) struct MsegEditorState {
     curve_drag: Option<(usize, f32, f32)>,
 }
 
-/// 値 0..=1 を写す範囲。`rect` の上下を点の半径 + 1px だけ空け、値が 0 / 1 のところでも線と点が枠で欠けない
-/// ようにする (横は時間軸なので枠いっぱいのまま)。
+/// 時間 / 値の 0..=1 を写す範囲。`rect` の四辺を点の半径 + 1px だけ空け、端 (0 / 1) の線と点が枠で欠けたり
+/// 枠からはみ出したりしないようにする。
 fn plot_rect(rect: Rect, style: &MsegEditorStyle) -> Rect {
-    let pad = (style.node_radius_px.max(2.0) + 1.0).min(rect.h * 0.25);
-    Rect { y: rect.y + pad, h: rect.h - pad * 2.0, ..rect }
+    let pad = style.node_radius_px.max(2.0) + 1.0;
+    let (px, py) = (pad.min(rect.w * 0.25), pad.min(rect.h * 0.25));
+    Rect { x: rect.x + px, y: rect.y + py, w: rect.w - px * 2.0, h: rect.h - py * 2.0 }
 }
 
 /// `samples` (x 昇順のポリライン) を x で線形補間して y を返す。tension handle の
@@ -171,7 +172,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             dragging: false,
         };
 
-        let to_px = |t: f32, v: f32| (rect.x + t * rect.w, plot.y + (1.0 - v) * plot.h);
+        let to_px = |t: f32, v: f32| (plot.x + t * plot.w, plot.y + (1.0 - v) * plot.h);
         let tension_handle_px = |seg: usize| -> (f32, f32) {
             let mt = f32::midpoint(nodes[seg].time, nodes[seg + 1].time);
             to_px(mt, sample_y_at(samples, mt))
@@ -253,7 +254,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 && let Some((px, py)) = pointer.pos
             {
                 response.dragging = true;
-                let raw_t = ((px - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0);
+                let raw_t = ((px - plot.x) / plot.w.max(1.0)).clamp(0.0, 1.0);
                 let value = (1.0 - (py - plot.y) / plot.h.max(1.0)).clamp(0.0, 1.0);
                 let time = if idx == 0 {
                     0.0
@@ -288,7 +289,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             && hovered_node.is_none()
             && let Some((px, py)) = self.take_double_click_in_rect(rect)
         {
-            let t = ((px - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0);
+            let t = ((px - plot.x) / plot.w.max(1.0)).clamp(0.0, 1.0);
             let v = (1.0 - (py - plot.y) / plot.h.max(1.0)).clamp(0.0, 1.0);
             action = Some(MsegAction::Add { time: t, value: v });
         }
@@ -355,8 +356,8 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 let segs: Vec<LineSegment> = samples_owned
                     .windows(2)
                     .map(|w| {
-                        let (ax, ay) = (rect.x + w[0].0 * rect.w, plot.y + (1.0 - w[0].1) * plot.h);
-                        let (bx, by) = (rect.x + w[1].0 * rect.w, plot.y + (1.0 - w[1].1) * plot.h);
+                        let (ax, ay) = (plot.x + w[0].0 * plot.w, plot.y + (1.0 - w[0].1) * plot.h);
+                        let (bx, by) = (plot.x + w[1].0 * plot.w, plot.y + (1.0 - w[1].1) * plot.h);
                         LineSegment { a: [ax, ay], b: [bx, by], color: style.line_color }
                     })
                     .collect();
@@ -374,7 +375,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 }
                 let mt = f32::midpoint(nodes_owned[seg].time, nodes_owned[seg + 1].time);
                 let my = sample_y_at(&samples_owned, mt);
-                let (hx, hy) = (rect.x + mt * rect.w, plot.y + (1.0 - my) * plot.h);
+                let (hx, hy) = (plot.x + mt * plot.w, plot.y + (1.0 - my) * plot.h);
                 let r = style.node_radius_px * 0.6;
                 ui.push_rect(RectCommand {
                     rect: Rect { x: hx - r, y: hy - r, w: r * 2.0, h: r * 2.0 },
@@ -388,7 +389,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
 
             // ノード (角丸円)。
             for (i, nd) in nodes_owned.iter().enumerate() {
-                let (nx, ny) = (rect.x + nd.time * rect.w, plot.y + (1.0 - nd.value) * plot.h);
+                let (nx, ny) = (plot.x + nd.time * plot.w, plot.y + (1.0 - nd.value) * plot.h);
                 let r = style.node_radius_px;
                 let fill = if Some(i as u32) == Some(drag_tag) {
                     style.node_drag_color
@@ -409,7 +410,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
 
             // ライブ位相カーソル (縦線)。
             if let Some(ph) = phase {
-                let cx = rect.x + ph.clamp(0.0, 1.0) * rect.w;
+                let cx = plot.x + ph.clamp(0.0, 1.0) * plot.w;
                 ui.push_lines(LineBatch {
                     segments: vec![LineSegment {
                         a: [cx, rect.y],
@@ -584,8 +585,8 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 let segs: Vec<LineSegment> = reference
                     .windows(2)
                     .map(|w| {
-                        let (ax, ay) = (rect.x + w[0].0 * rect.w, plot.y + (1.0 - w[0].1) * plot.h);
-                        let (bx, by) = (rect.x + w[1].0 * rect.w, plot.y + (1.0 - w[1].1) * plot.h);
+                        let (ax, ay) = (plot.x + w[0].0 * plot.w, plot.y + (1.0 - w[0].1) * plot.h);
+                        let (bx, by) = (plot.x + w[1].0 * plot.w, plot.y + (1.0 - w[1].1) * plot.h);
                         LineSegment { a: [ax, ay], b: [bx, by], color: faint }
                     })
                     .collect();
@@ -599,8 +600,8 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 let segs: Vec<LineSegment> = samples_owned
                     .windows(2)
                     .map(|w| {
-                        let (ax, ay) = (rect.x + w[0].0 * rect.w, plot.y + (1.0 - w[0].1) * plot.h);
-                        let (bx, by) = (rect.x + w[1].0 * rect.w, plot.y + (1.0 - w[1].1) * plot.h);
+                        let (ax, ay) = (plot.x + w[0].0 * plot.w, plot.y + (1.0 - w[0].1) * plot.h);
+                        let (bx, by) = (plot.x + w[1].0 * plot.w, plot.y + (1.0 - w[1].1) * plot.h);
                         LineSegment { a: [ax, ay], b: [bx, by], color: style.line_color }
                     })
                     .collect();
@@ -615,14 +616,14 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 let segs: Vec<LineSegment> = cursors_owned
                     .iter()
                     .map(|(x, _)| {
-                        let cx = rect.x + x.clamp(0.0, 1.0) * rect.w;
+                        let cx = plot.x + x.clamp(0.0, 1.0) * plot.w;
                         LineSegment { a: [cx, rect.y], b: [cx, rect.y + rect.h], color: style.cursor_color }
                     })
                     .collect();
                 ui.push_lines(LineBatch { segments: segs.into(), line_width_px: 1.5, clip_rect: Some(rect) });
                 let r = style.node_radius_px.max(2.0);
                 for (x, y) in &cursors_owned {
-                    let cx = rect.x + x.clamp(0.0, 1.0) * rect.w;
+                    let cx = plot.x + x.clamp(0.0, 1.0) * plot.w;
                     let cy = plot.y + (1.0 - y.clamp(0.0, 1.0)) * plot.h;
                     ui.push_rect(RectCommand {
                         rect: Rect { x: cx - r, y: cy - r, w: 2.0 * r, h: 2.0 * r },

@@ -429,7 +429,7 @@ pub(super) fn draw_row_bg(
     } else {
         p.panel_raised
     };
-    let border = if selected { p.adapt_on(p.panel_raised, p.accent) } else { Color::TRANSPARENT };
+    let border = if selected { p.border_focus } else { Color::TRANSPARENT };
     ui.panel_with_border(("inspector_chain_row_bg", key), rect, fill, border, if selected { 1.0 } else { 0.0 }, 3.0);
 }
 

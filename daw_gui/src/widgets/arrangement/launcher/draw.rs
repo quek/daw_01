@@ -326,6 +326,7 @@ fn draw_scene_head(
         fb.hover == Some(press::Zone::SceneLaunch(scene.id)),
         fb.is_held(LauncherButton::Scene(scene.id)),
     );
+    let ind = Indicator { ink: chrome_ink(p, ind), ..ind };
     push_launch_glyph(hctx, btn, ind, scene.follow);
     let label = Rect {
         x: btn.x + btn.w + 2.0,
@@ -664,7 +665,7 @@ fn draw_empty_cell(
         let dot = p.adapt_on(btn_ind.eff_bg, p.meter_red);
         push_rounded(hctx, inner, dot, Color::TRANSPARENT, s * 0.5);
     } else {
-        push_rounded(hctx, inner, btn_ind.ink, Color::TRANSPARENT, 0.0);
+        push_rounded(hctx, inner, chrome_ink(p, btn_ind), Color::TRANSPARENT, 0.0);
     }
 }
 
@@ -1027,7 +1028,14 @@ fn push_launch_glyph(
 /// (`arrangement/header.rs` が `▽` / `▷` で踏んだのと同じ罠)。
 fn push_stop_glyph(hctx: &mut HeavyCtx<'_, '_, AppData>, btn: Rect, ind: Indicator) {
     push_rounded(hctx, btn, ind.chip, Color::TRANSPARENT, 2.0);
-    push_rounded(hctx, icons::stop_square(btn), ind.ink, Color::TRANSPARENT, 0.0);
+    let ink = chrome_ink(hctx.palette(), ind);
+    push_rounded(hctx, icons::stop_square(btn), ink, Color::TRANSPARENT, 0.0);
+}
+
+/// クローム面 (停止列 / 見出し / 空セル) に置く ■ ▶ ▶| の色。ノブの指針などと同じハンドル色を、実効背景の上で
+/// 立つ明度に寄せる。クリップの塗りの上の ▶ には使わない (任意の色の上では `ink_for` の白黒 2 択が最も読める)。
+fn chrome_ink(p: &Palette, ind: Indicator) -> Color {
+    p.adapt_on(ind.eff_bg, p.handle_active)
 }
 
 /// ▶| (Switch Playback to Arranger)。`lit` でランチャー主導の行を強調する。
@@ -1041,8 +1049,9 @@ fn push_return_glyph(
     push_rounded(hctx, btn, ind.chip, Color::TRANSPARENT, 2.0);
     // 点灯色も **チップを敷いたあとの実効背景**から寄せる (チップの半透明色を
     // そのまま背景として渡すと、明るい面の上で寄せ足りずに沈む)。
+    let p = hctx.palette();
     let accent =
-        if lit { hctx.palette().adapt_on(ind.eff_bg, style.playhead_color) } else { ind.ink };
+        if lit { p.adapt_on(ind.eff_bg, style.playhead_color) } else { chrome_ink(p, ind) };
     hctx.push_lines(icons::play_triangle(Rect { w: btn.w - 3.0, ..btn }, accent, None));
     // 右端の縦棒で「アレンジ (右) へ返す」を表す。
     push_rounded(

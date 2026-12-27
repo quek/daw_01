@@ -225,7 +225,7 @@ fn draw_notes(app: &AppData, ui: &mut Ui<'_, AppData>, grid: Rect, axis: &RingAx
     // 新しいか」が読めない (Sampler の書き込み位置の線と同じ)。
     let head_x = axis.phys_to_x(axis.head_phys()).round();
     ui.push_lines(LineBatch {
-        segments: Arc::from(vec![LineSegment { a: [head_x, grid.y], b: [head_x, grid.y + grid.h], color: p.adapt_on(p.inset_bg, p.accent) }]),
+        segments: Arc::from(vec![LineSegment { a: [head_x, grid.y], b: [head_x, grid.y + grid.h], color: p.adapt_on(p.inset_bg, p.border_focus) }]),
         line_width_px: 1.0,
         clip_rect: Some(grid),
     });

@@ -638,7 +638,7 @@ fn draw_strip(
         ui.push_rect(RectCommand {
             rect,
             fill: Color::TRANSPARENT,
-            border: p.adapt_on(p.panel, p.accent),
+            border: p.border_focus,
             border_width: 2.0,
             radius: [4.0; 4],
             clip_rect: None,

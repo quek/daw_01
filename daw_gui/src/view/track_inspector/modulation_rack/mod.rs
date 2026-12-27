@@ -242,7 +242,7 @@ pub(super) fn draw_modulation_rack(
                 }
             }));
         }
-        let glyph_ink = if inside && ui.hovers(glyph_hit) { p.text } else if expanded { p.adapt_text_on(p.panel, p.accent) } else { p.text_dim };
+        let glyph_ink = if inside && ui.hovers(glyph_hit) { p.text } else if expanded { p.adapt_text_on(p.panel, p.border_focus) } else { p.text_dim };
         ui.label_at(
             ("inspector_mod_src_expand", sid),
             disclosure_glyph(!expanded, RevealAxis::Block),

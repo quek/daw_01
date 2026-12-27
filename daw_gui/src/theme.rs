@@ -257,6 +257,7 @@ fn black_colors() -> (Palette, DawColors) {
     c.text_faint = srgb(0.420, 0.420, 0.420);
     // アクセント: 緑。上に載る文字は `ink_on_accent` (= 暗インク) が自動で選ぶ。
     c.accent = srgb(0.180, 0.800, 0.400);
+    c.scope_right = c.accent;
     c.accent_wash = srgba(0.180, 0.800, 0.400, 0.20);
     // 明るい緑の塗り (選択行 / menu hover) の上の文字。ダークの暗インク (濃いグレー) では緑の上で沈むので純黒。
     c.ink_on_bright = srgb(0.0, 0.0, 0.0);
@@ -287,18 +288,19 @@ fn black_colors() -> (Palette, DawColors) {
     (c, d)
 }
 
-/// 組込み「パステル」: ライトを土台に、床をラベンダー、バーをベージュ、窪みを水色寄りの藤色、accent・計測・
-/// カーブを桜色へ差し替える。accent は淡いので、文字・選択枠に使う側が [`Palette::adapt_text_on`] /
-/// [`Palette::adapt_on`] で濃くする。値は [`srgb`] で画面上の見た目から書く。
+/// 組込み「パステル」: ライトを土台に、床をラベンダー、バーとパネルを淡い桜色、窪みを水色寄りの藤色、accent・
+/// 計測・カーブを桜色へ差し替える。accent は淡いので塗り専用で、文字・選択枠・細線は同系で濃い
+/// `border_focus` (ローズ) を使う。値は [`srgb`] で画面上の見た目から書く。
 fn pastel_colors() -> (Palette, DawColors) {
     let mut c = Palette::light();
-    // 面: 床 (ラベンダー) → panel → raised の順に白へ近づく。
+    // 面: 床 (ラベンダー) の上に、淡い桜色の panel → raised が浮く。白は使わない。
     c.window_bg = srgb(0.886, 0.863, 0.949);
     c.inset_bg = srgb(0.835, 0.847, 0.953);
     c.inset_bg_hover = srgb(0.871, 0.878, 0.969);
-    c.header = srgb(0.965, 0.929, 0.871);
-    c.panel = srgb(0.973, 0.953, 0.988);
-    c.panel_raised = srgb(1.000, 0.984, 0.992);
+    c.panel = srgb(0.988, 0.914, 0.937);
+    // バー・トラックの見出しはインスペクタなどのパネルと同じ面にする。
+    c.header = c.panel;
+    c.panel_raised = srgb(0.996, 0.941, 0.953);
     c.control = srgb(0.922, 0.890, 0.976);
     c.control_hover = srgb(0.867, 0.824, 0.957);
     c.control_active = srgb(0.804, 0.761, 0.937);
@@ -320,6 +322,8 @@ fn pastel_colors() -> (Palette, DawColors) {
     c.marquee_fill = srgba(0.910, 0.451, 0.635, 0.18);
     c.marquee_border = srgba(0.780, 0.290, 0.490, 0.85);
     c.focus_ring = srgb(0.780, 0.349, 0.557);
+    // 標識の裏打ちチップ (ランチャーの ■ / ▶) も灰色でなくプラムに。
+    c.scrim = srgba(0.216, 0.165, 0.310, 0.50);
     // グリッド / スクロールバー / つまみ / 暗転: ライトの寒色インクを紫へ。
     c.grid_line = srgba(0.302, 0.180, 0.502, 0.13);
     c.grid_line_strong = srgba(0.302, 0.180, 0.502, 0.28);
@@ -328,20 +332,22 @@ fn pastel_colors() -> (Palette, DawColors) {
     c.scrollbar_thumb = srgba(0.478, 0.376, 0.678, 0.50);
     c.scrollbar_thumb_hover = srgba(0.400, 0.290, 0.620, 0.70);
     c.handle = srgb(0.439, 0.353, 0.616);
-    c.handle_active = srgb(0.302, 0.216, 0.471);
+    // ノブの指針もこの色なので、黒に見えない明るめのすみれ色にする。
+    c.handle_active = srgb(0.518, 0.376, 0.784);
     c.backdrop = srgba(0.216, 0.165, 0.310, 0.38);
     c.scrub_drag_bg = srgb(0.769, 0.835, 0.976);
     c.scrub_drag_bg_warm = srgb(1.000, 0.851, 0.765);
     c.ime_preedit_underline = srgb(0.729, 0.384, 0.196);
     // 状態色 (DSP / CPU の文字): 「正常」 は緑でなくすみれ色。桜色だと超過の赤と紛れる。
     c.meter_green = srgb(0.478, 0.337, 0.757);
-    c.meter_yellow = srgb(0.690, 0.533, 0.110);
+    c.meter_yellow = srgb(0.651, 0.494, 0.086);
     c.meter_orange = srgb(0.816, 0.424, 0.220);
     c.meter_red = srgb(0.800, 0.216, 0.337);
     // レベルメーターの棒: 桜色 → ローズ → 珊瑚 (0 dB 超えの赤だけは警告として残す)。
     c.level_low = srgb(0.980, 0.620, 0.745);
     c.level_mid = srgb(0.945, 0.455, 0.620);
     c.level_high = srgb(0.945, 0.420, 0.380);
+    c.scope_right = c.meter_green;
     // LFO / MSEG / オートメーションの線も棒メーターと同じ桜色。
     c.curve = c.level_low;
 
@@ -352,9 +358,12 @@ fn pastel_colors() -> (Palette, DawColors) {
     d.solo = srgb(0.984, 0.816, 0.400);
     // 再生中もほかの ON と同じ桜色。
     d.play = c.accent;
-    // 未着色クリップの既定はミント。クリップ名は暗インクが自動で載る。
+    // 未着色クリップの既定はミント。枠は半透明のプラムを塗りに重ね、クリップの色を濃くした色にする。
     d.clip_default = srgb(0.690, 0.886, 0.824);
-    d.clip_default_border = srgb(0.392, 0.663, 0.588);
+    d.clip_default_border = srgba(0.216, 0.165, 0.310, 0.40);
+    // リンク複製のゴーストは桜色 (独立の橙とは色相で分かれる)、EQ カーブは 1px の細線なので一段濃いローズ。
+    d.ghost_linked = srgb(0.945, 0.455, 0.690);
+    d.strip_eq_curve = c.level_mid;
     d.automation_lane = srgb(0.569, 0.322, 0.698);
     // 鍵盤とノート: 黒鍵は濃いプラム、ノートは桜色 (弱) → 濃いすみれ (強)。
     d.key_white = srgb(1.000, 0.992, 0.996);
@@ -544,7 +553,7 @@ mod tests {
         assert!(Theme::builtin("black").unwrap().core.is_dark());
     }
 
-    /// 淡い面の上でも文字が沈まない (accent の文字は、使う側と同じ `adapt_text_on` を通して測る)。
+    /// 淡い面の上でも文字が沈まない (強調の文字は、使う側と同じ `adapt_text_on` を通して測る)。
     #[test]
     fn pastel_text_is_readable_on_every_chrome_surface() {
         let t = Theme::builtin("pastel").unwrap();
@@ -557,7 +566,7 @@ mod tests {
             assert!(dim >= 4.5, "{name}: 二次テキスト {dim:.2}");
         }
         for (what, fg, bg) in [
-            ("accent の文字", p.adapt_text_on(p.panel, p.accent), p.panel),
+            ("強調の文字", p.adapt_text_on(p.panel, p.border_focus), p.panel),
             ("accent 塗りの上の文字", p.ink_on_accent(), p.accent),
             ("エラー文字", p.text_error, p.panel),
         ] {
