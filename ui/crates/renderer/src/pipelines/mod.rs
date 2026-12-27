@@ -13,6 +13,7 @@ pub mod line;
 pub mod rect;
 pub mod scissor;
 pub mod text_effect;
+mod text_outline;
 pub mod texture;
 
 use std::borrow::Cow;

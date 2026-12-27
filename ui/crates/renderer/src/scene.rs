@@ -246,7 +246,7 @@ pub struct GlyphArea {
     /// アウトライン無し (= `outline_color` の値は無視)。
     pub outline_color: Color,
     /// アウトライン太さ (px、 `0.0` で無効)。 NaN / ±Infinity は renderer 側で `0.0` に
-    /// 正規化 (caller 責務にしない)。 軽量 9-sample 法を採用するため実用 range は 1-4 px。
+    /// 正規化 (caller 責務にしない)。
     pub outline_width_px: f32,
     /// ドロップシャドウ色 RGBA。 `shadow_color.a == 0.0` なら shadow 無し (= offset / blur
     /// が non-zero でも無視)。

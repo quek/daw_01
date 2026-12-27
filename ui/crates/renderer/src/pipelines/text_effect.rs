@@ -5,7 +5,7 @@
 //! として push する。 effect 無し path (= [`GlyphArea::has_effects`] が false) は既存
 //! `GlyphPipeline` の直接 glyphon path を維持して byte 完全互換。
 //!
-//! # Pipeline 構成 (5 pass / effect 付き area 1 個)
+//! # Pipeline 構成 (effect 付き area 1 個ぶん)
 //!
 //! - **A. glyph offscreen**: 自前 [`glyphon::TextRenderer`] + 自前 atlas で text を offscreen
 //!   RGBA8UnormSrgb texture に焼く (= text mask)。 fill_color = `area.color`、 outline / shadow
@@ -14,7 +14,7 @@
 //!   linear-sample 最適化、 radius ≈ blur_px / 3)。 別 intermediate texture に書く。
 //! - **C. blur V** (同上): vertical pass、 また別 intermediate に書く。
 //! - **D. composite**: glyph mask (pass A) + blurred shadow (pass C、 or pass A if no blur) +
-//!   outline 9-sample dilate を 1 fragment shader で合成 → final RGBA texture (= TextureStore
+//!   outline (輪郭からの距離、下ごしらえは `text_outline.rs`) を 1 fragment shader で合成 → final RGBA texture (= TextureStore
 //!   に register、 base scene の TexturedQuad で sample される)。
 //! - **E. main scene render** (= 既存 base pass): pass D の出力 texture を Phase 76 の vertex
 //!   shader で `rotation_radians` 回転して描画。 ここは既存 `TexturePipeline` を流用。
@@ -42,6 +42,7 @@ use glyphon::{
 };
 use wgpu::MultisampleState;
 
+use super::text_outline::{OutlinePass, SEED_BINDING};
 use crate::fonts::FontAssets;
 use crate::scene::{Color, GlyphArea, TextureHandle};
 use crate::texture_store::TextureStore;
@@ -253,6 +254,7 @@ pub struct TextEffectCompositor {
     blur_h_pipeline: wgpu::RenderPipeline,
     blur_v_pipeline: wgpu::RenderPipeline,
     composite_pipeline: wgpu::RenderPipeline,
+    outline_pass: OutlinePass,
 
     blur_bgl: wgpu::BindGroupLayout,
     composite_bgl: wgpu::BindGroupLayout,
@@ -323,7 +325,7 @@ impl TextEffectCompositor {
             ],
         });
 
-        // === composite BindGroupLayout (glyph + sampler + shadow + sampler + uniform) ===
+        // === composite BindGroupLayout (glyph + shadow + sampler + uniform + 縁の seed) ===
         let composite_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("text_effect composite bgl"),
             entries: &[
@@ -335,12 +337,6 @@ impl TextEffectCompositor {
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
@@ -367,6 +363,12 @@ impl TextEffectCompositor {
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: SEED_BINDING,
                     count: None,
                 },
             ],
@@ -418,7 +420,7 @@ impl TextEffectCompositor {
         // === composite shader + pipeline ===
         let composite_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("text_effect composite shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("text_effect_composite.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("text_outline_seed.wgsl"), include_str!("text_effect_composite.wgsl")).into()),
         });
         let composite_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -466,6 +468,7 @@ impl TextEffectCompositor {
             blur_h_pipeline: blur_horiz,
             blur_v_pipeline: blur_vert,
             composite_pipeline,
+            outline_pass: OutlinePass::new(device, queue),
             blur_bgl,
             composite_bgl,
             sampler,
@@ -522,16 +525,19 @@ impl TextEffectCompositor {
             return None;
         }
 
-        // (2) padding 計算: outline + |shadow_offset| + shadow_blur * 3 (= 3-σ rule)
-        let outline_w = normalize_finite(area.outline_width_px).max(0.0);
+        // (2) padding 計算: outline + |shadow_offset| + shadow_blur * 3
+        // 見えない色の縁は、無いのと同じに扱う。
+        let outline_w = if area.outline_color.a > 0.0 { normalize_finite(area.outline_width_px).max(0.0) } else { 0.0 };
         let shadow_off_x = normalize_finite(area.shadow_offset_px.0);
         let shadow_off_y = normalize_finite(area.shadow_offset_px.1);
         let blur = normalize_finite(area.shadow_blur_px).max(0.0);
         let blur_radius = (blur * 3.0).ceil(); // 3-σ rule
-        let pad_left = outline_w + shadow_off_x.min(0.0).abs() + blur_radius;
-        let pad_right = outline_w + shadow_off_x.max(0.0) + blur_radius;
-        let pad_top = outline_w + shadow_off_y.min(0.0).abs() + blur_radius;
-        let pad_bottom = outline_w + shadow_off_y.max(0.0) + blur_radius;
+        // 余白は整数にして文字を画素に揃えて焼く。縁の端のぼかしに 1 px 足す。
+        let edge = blur_radius + if outline_w > 0.0 { outline_w.ceil() + 1.0 } else { 0.0 };
+        let pad_left = edge + shadow_off_x.min(0.0).abs().ceil();
+        let pad_right = edge + shadow_off_x.max(0.0).ceil();
+        let pad_top = edge + shadow_off_y.min(0.0).abs().ceil();
+        let pad_bottom = edge + shadow_off_y.max(0.0).ceil();
 
         let composite_w = (text_w + pad_left + pad_right).ceil() as u32;
         let composite_h = (text_h + pad_top + pad_bottom).ceil() as u32;
@@ -617,7 +623,7 @@ impl TextEffectCompositor {
             None
         };
 
-        // (5) Pass D: composite — glyph + shadow (blur されてれば v_handle、 さもなければ glyph 直接) + outline 9-sample
+        // (5) Pass D: composite — glyph + shadow (blur されてれば v_handle、 さもなければ glyph 直接) + outline
         let (final_handle, final_view) = texture_store.create_render_target(
             device,
             texture_sampler,
@@ -637,6 +643,7 @@ impl TextEffectCompositor {
             &final_view,
             composite_w,
             composite_h,
+            outline_w,
             area,
         );
 
@@ -833,8 +840,9 @@ impl TextEffectCompositor {
             },
             // linear → sRGB 8bit (`Color::to_srgb8` の doc 参照。 base pass の glyph.rs と同じ)。
             default_color: {
-                let [r, g, b, a] = area.color.to_srgb8();
-                GlyphColor::rgba(r, g, b, a)
+                // 不透明で焼く (alpha = 文字の濃さそのもの)。文字色の不透明度は composite で 1 回だけ掛ける。
+                let [r, g, b, _] = area.color.to_srgb8();
+                GlyphColor::rgb(r, g, b)
             },
             custom_glyphs: &[],
         };
@@ -980,16 +988,14 @@ impl TextEffectCompositor {
         target_view: &wgpu::TextureView,
         composite_w: u32,
         composite_h: u32,
+        outline_w: f32,
         area: &GlyphArea,
     ) {
+        let glyph_view = self.create_src_view_from_handle(texture_store, glyph_handle);
+        let seeds = self.outline_pass.run(device, encoder, &glyph_view, (composite_w, composite_h), outline_w);
         let uniform = CompositeUniform {
             tex_size: [composite_w as f32, composite_h as f32, 0.0, 0.0],
-            outline: [
-                normalize_finite(area.outline_width_px).max(0.0),
-                0.0,
-                0.0,
-                0.0,
-            ],
+            outline: [outline_w, area.color.a, 0.0, 0.0],
             outline_color: [
                 area.outline_color.r,
                 area.outline_color.g,
@@ -1027,7 +1033,6 @@ impl TextEffectCompositor {
             bytemuck::bytes_of(&uniform),
         );
 
-        let glyph_view = self.create_src_view_from_handle(texture_store, glyph_handle);
         let shadow_view = self.create_src_view_from_handle(texture_store, shadow_handle);
         let composite_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("text_effect composite bg"),
@@ -1036,10 +1041,6 @@ impl TextEffectCompositor {
                 wgpu::BindGroupEntry {
                     binding: 0,
                     resource: wgpu::BindingResource::TextureView(&glyph_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -1052,6 +1053,10 @@ impl TextEffectCompositor {
                 wgpu::BindGroupEntry {
                     binding: 4,
                     resource: per_call_uniform_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&seeds),
                 },
             ],
         });
