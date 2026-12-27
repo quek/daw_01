@@ -1114,20 +1114,18 @@ pub enum AppEvent {
     /// `src_track_id` の `sends` に `dest_track_id` 宛ての send を 1 本追加。
     /// gain 1.0 / PostFader / enabled。 構造変化 → full-song resend。
     AddSend { src_track_id: u32, dest_track_id: u32 },
-    /// `track_id` の `sends[send_idx]` を削除。 構造変化 → full-song resend。
-    /// (後続 send の index がずれるが、 resend で schedule が再 compile
-    /// されるため問題ない。 automation lane の reindex は本タスク対象外。)
-    RemoveSend { track_id: u32, send_idx: usize },
-    /// `track_id` の `sends[send_idx].mode` を設定。 tap 位置 (pre/post)
+    /// `track_id` のセンド `send_id` (`Send.id`) を削除。 構造変化 → full-song resend。
+    RemoveSend { track_id: u32, send_id: u32 },
+    /// センド `send_id` の `mode` を設定。 tap 位置 (pre/post)
     /// は routing graph に影響するので 構造変化 → full-song resend。
-    SetSendMode { track_id: u32, send_idx: usize, mode: SendMode },
-    /// `track_id` の `sends[send_idx].gain` を設定 (clamp 0..2) + realtime
+    SetSendMode { track_id: u32, send_id: u32, mode: SendMode },
+    /// センド `send_id` の `gain` を設定 (clamp 0..2) + realtime
     /// `AudioCommand::SetSendGain` を送る。 SetTrackVolume と同 idiom、
     /// full-song resend しない (= drag 中の高頻度更新)。
-    SetSendGain { track_id: u32, send_idx: usize, gain: f32 },
-    /// `track_id` の `sends[send_idx].enabled` を設定 + realtime
+    SetSendGain { track_id: u32, send_id: u32, gain: f32 },
+    /// センド `send_id` の `enabled` を設定 + realtime
     /// `AudioCommand::SetSendEnabled` を送る。 full-song resend しない。
-    SetSendEnabled { track_id: u32, send_idx: usize, enabled: bool },
+    SetSendEnabled { track_id: u32, send_id: u32, enabled: bool },
     /// 宛先トラックピッカーを開く (= send 元 = `src_track_id`)。
     OpenSendPicker { src_track_id: u32 },
     /// 宛先トラックピッカーを閉じる。

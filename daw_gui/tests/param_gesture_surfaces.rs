@@ -11,6 +11,8 @@
 //!    Limiter Ceiling / インスペクタ)、変調深さのドラッグ、EQ 点のホイール Q — のどれも undo +1。
 //! 3. Latch で再生中にマスターパネルの Bus Comp Thr を動かす → master の `song_lanes` にレーンと点。
 //! 4. マスターパネルのフェーダー (`ScrubGesture::MasterGain`) も undo +1 で、掴んだままパネルが消えたら閉じる。
+//! 5. インスペクタの「ミキサー」の帯 (音量 / パン / センド / マスターの音量) は、同じ値を描くミキサー・マスターパネルが
+//!    出ていても途切れず undo +1。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -525,4 +527,121 @@ fn latch_で再生中にマスターパネルの_bus_comp_thr_を動かすと_ma
         song.tracks.iter().all(|t| t.automation_lanes.iter().all(|l| l.target != target)),
         "master の device のレーンはトラックに置かない"
     );
+}
+
+/// インスペクタの「ミキサー」の帯の、欄名 `label` の行の横フェーダーの中 (左端から `dx`)。
+fn inspector_slider(scene: &Scene, label: &str, dx: f32) -> (f32, f32) {
+    use daw_gui::view::track_inspector::layout::{FORM_GAP, FORM_LABEL_W, PAD};
+    (PAD + FORM_LABEL_W + FORM_GAP + dx, inspector_glyph(scene, label).1 + 6.0)
+}
+
+/// ミキサーとアレンジのヘッダが同じ音量 / パンを毎フレーム描いていても、インスペクタのドラッグは途切れない。
+#[test]
+fn インスペクタの音量とパンは_ミキサーが出ていても途切れず_undo_は_1_step() {
+    let mut app = build_app();
+    let mut host = UiHost::no_redraw();
+    let track = first_track(&app);
+    for (label, param) in [("音量", TrackBuiltinParam::Volume), ("パン", TrackBuiltinParam::Pan)] {
+        let target = AutomationTarget::TrackBuiltin(param);
+        let scene = settle(&mut host, &mut app);
+        assert!(first_strip_x(&scene) < f32::MAX, "Mixer の strip が見えている前提");
+        let at = inspector_slider(&scene, label, 50.0);
+        let depth = app.cur.song_doc.undo_depth();
+        let owners = drag(&mut host, &mut app, at, (-STEP, 0.0), Some((track, &target)), |_| {});
+        assert!(owners.iter().all(|o| *o == Some(ParamSurface::Rack)), "{label}: 所有者はインスペクタ: {owners:?}");
+        assert_eq!(owner_of(&app, track, &target), None, "{label}: 離したら閉じる");
+        assert_eq!(app.cur.song_doc.undo_depth(), depth + 1, "{label}: 1 ドラッグ = 1 undo step");
+    }
+    let t = &app.cur.song_doc.song().tracks[0];
+    assert!(t.volume < 0.5 && t.volume > 0.0, "左へ引いた分だけ下がる: {}", t.volume);
+    assert!(t.pan < -0.2, "左へ振れる: {}", t.pan);
+
+    // 左端まで引くと無音で、数値は -inf。
+    let scene = settle(&mut host, &mut app);
+    let at = inspector_slider(&scene, "音量", 60.0);
+    drag(&mut host, &mut app, at, (-200.0, 0.0), None, |_| {});
+    assert_eq!(app.cur.song_doc.song().tracks[0].volume, 0.0);
+    let scene = settle(&mut host, &mut app);
+    let number = inspector_glyph(&scene, "-inf");
+
+    // 数値欄でも 1 ドラッグ = 1 undo step で、下端まで引くと無音に戻る。
+    let at = (number.0 + 2.0, number.1 + 5.0);
+    let depth = app.cur.song_doc.undo_depth();
+    drag(&mut host, &mut app, at, (0.0, -STEP), None, |_| {});
+    assert!(app.cur.song_doc.song().tracks[0].volume > 0.0, "上へ引くと鳴る");
+    assert_eq!(app.cur.song_doc.undo_depth(), depth + 1, "数値欄も 1 ドラッグ = 1 undo step");
+    // 位置をずらして押す (同じ所の 2 回目の press はダブルクリックになる)。
+    drag(&mut host, &mut app, (at.0 + 10.0, at.1), (0.0, 500.0), None, |_| {});
+    assert_eq!(app.cur.song_doc.song().tracks[0].volume, 0.0, "下端は無音");
+}
+
+#[test]
+fn インスペクタのセンドは量_pre_post_ミュート_削除ができ_ミキサーが出ていても_undo_は_1_step() {
+    let mut app = build_app();
+    let mut host = UiHost::no_redraw();
+    let track = first_track(&app);
+    let click = |host: &mut UiHost<AppData>, app: &mut AppData, at: (f32, f32)| {
+        run(host, app, press(at));
+        run(host, app, release(at));
+    };
+    for _ in 0..2 {
+        app.handle_event(AppEvent::AddSendToNewTrack { src_track_id: track });
+    }
+    let dests: Vec<u32> = app.cur.song_doc.song().tracks[0].sends.iter().map(|s| s.dest_track_id).collect();
+    for (id, name) in dests.iter().zip(["RevBus", "DlyBus"]) {
+        app.edit_song(|song| song.track_by_id_mut(*id).expect("宛先").name = name.into());
+    }
+    app.handle_event(AppEvent::ToggleSendsBand);
+
+    // 2 本目だけが動く。
+    let scene = settle(&mut host, &mut app);
+    let second = app.cur.song_doc.song().tracks[0].sends[1].id;
+    let target = AutomationTarget::TrackBuiltin(TrackBuiltinParam::SendGain { send_id: second, legacy_send_idx: None });
+    let at = inspector_slider(&scene, "DlyBus", 50.0);
+    let depth = app.cur.song_doc.undo_depth();
+    let owners = drag(&mut host, &mut app, at, (-STEP, 0.0), Some((track, &target)), |_| {});
+    assert!(owners.iter().all(|o| *o == Some(ParamSurface::Rack)), "所有者はインスペクタ: {owners:?}");
+    assert_eq!(app.cur.song_doc.undo_depth(), depth + 1, "1 ドラッグ = 1 undo step");
+    let sends = |app: &AppData| app.cur.song_doc.song().tracks[0].sends.clone();
+    assert_eq!(sends(&app)[0].gain, 1.0, "1 本目は動かない");
+    assert!(sends(&app)[1].gain < 0.5, "{}", sends(&app)[1].gain);
+
+    let row_y = at.1;
+    let on_row = |scene: &Scene, text: &str| {
+        find_glyph(scene, |t, x, y| t == text && x < INSPECTOR_DEFAULT_W && (y - row_y).abs() < 11.0)
+            .map(|g| (g.0 + 2.0, g.1 + 5.0))
+            .unwrap_or_else(|| panic!("センドの行に `{text}`"))
+    };
+    let scene = settle(&mut host, &mut app);
+    click(&mut host, &mut app, on_row(&scene, "Post"));
+    assert_eq!(sends(&app)[1].mode, common::model::SendMode::PreFader);
+    click(&mut host, &mut app, on_row(&scene, "M"));
+    assert!(!sends(&app)[1].enabled && sends(&app)[0].enabled);
+    click(&mut host, &mut app, on_row(&scene, "x"));
+    assert_eq!(sends(&app).iter().map(|s| s.dest_track_id).collect::<Vec<_>>(), [dests[0]], "2 本目だけ消える");
+
+    let scene = settle(&mut host, &mut app);
+    let add = inspector_glyph(&scene, "+ センド");
+    click(&mut host, &mut app, (add.0 + 4.0, add.1 + 5.0));
+    assert!(app.cur.peph.send_picker.is_some(), "宛先を選ぶ画面が開く");
+}
+
+#[test]
+fn インスペクタのマスターは音量だけで_マスターパネルが出ていても_undo_は_1_step() {
+    let mut app = build_app();
+    let mut host = UiHost::no_redraw();
+    app.apply_select_tracks(MASTER_TRACK_ID, SelectModifier::Single, &[MASTER_TRACK_ID]);
+    let scene = settle(&mut host, &mut app);
+    master_fader_thumb(&app, &scene);
+    inspector_glyph(&scene, "ミキサー");
+    for absent in ["パン", "センド", "+ センド"] {
+        assert!(find_glyph(&scene, |t, x, _| t == absent && x < INSPECTOR_DEFAULT_W).is_none(), "`{absent}` は出さない");
+    }
+    let depth = app.cur.song_doc.undo_depth();
+    let at = inspector_slider(&scene, "音量", 60.0);
+    drag(&mut host, &mut app, at, (-STEP, 0.0), None, |_| {});
+    let gain = app.cur.song_doc.song().master_gain;
+    assert!(gain < 0.5 && gain > 0.0, "{gain}");
+    assert_eq!(app.cur.song_doc.undo_depth(), depth + 1, "1 ドラッグ = 1 undo step");
+    assert_eq!(app.cur.peph.scrub_gesture, None, "離したら閉じる");
 }

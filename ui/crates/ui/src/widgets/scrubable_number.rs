@@ -31,15 +31,10 @@ use crate::theme::Palette;
 use crate::ui::Ui;
 use crate::widgets::clamp_opt;
 use crate::widgets::text_input::TextInputStyle;
+use crate::widgets::value_drag::{DOUBLE_CLICK_MS, DOUBLE_CLICK_PX, FINE_DRAG_SCALE};
 
-/// ダブルクリック判定の時間しきい値 (ms)。 knob/fader と統一。
-const DOUBLE_CLICK_MS: u128 = 300;
-/// ダブルクリック判定の位置しきい値 (px)。 knob/fader と統一。
-const DOUBLE_CLICK_PX: f32 = 5.0;
 /// drag → text edit 切替の閾値 (px)。 4px 未満の release は短 click 扱いで text input mode に入る。
 const DRAG_THRESHOLD_PX: f32 = 4.0;
-/// Ctrl + drag の fine sensitivity 倍率。 knob/fader と統一。
-const FINE_DRAG_SCALE: f32 = 0.1;
 
 /// 数値の表示書式。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -68,6 +63,10 @@ pub enum ScrubableNumberFormat {
         /// 値 0 のラベル (例: `"OFF"`)。
         zero: &'static str,
     },
+    /// [`Self::Decimal`] と同じ表記で、 `floor` 以下だけ `label` で表す (dB の欄の下端 = `"-inf"`)。
+    ///
+    /// 入力は `label` を `floor` として受ける。 下端が無音を意味することは caller が決める。
+    DecimalFloorLabeled { digits: u8, floor: f64, label: &'static str },
     /// 1-based **小節.拍** 表記。 内部値は 4 分音符 beat、 `beats_per_bar` は 1 小節
     /// の beat 数 (4/4 → 4)。 表示は末尾の不要な 0 / 小数点を落とす (例 `8.0` beat →
     /// `"3.1"`、 `9.5` beat → `"3.2.5"`)。 入力は最初の `.` で小節と拍を分割し、
@@ -131,6 +130,7 @@ impl ScrubableNumberFormat {
     pub fn labeled_value(self) -> Option<f64> {
         match self {
             Self::SignificantZeroLabeled { .. } => Some(0.0),
+            Self::DecimalFloorLabeled { floor, .. } => Some(floor),
             Self::Integer
             | Self::Decimal(_)
             | Self::Significant { .. }
@@ -146,6 +146,7 @@ impl ScrubableNumberFormat {
     pub fn unit_applies(self, value: f64) -> bool {
         match self {
             Self::SignificantZeroLabeled { .. } => value.is_finite() && value != 0.0,
+            Self::DecimalFloorLabeled { floor, .. } => value > floor,
             Self::Integer
             | Self::Decimal(_)
             | Self::Significant { .. }
@@ -445,6 +446,9 @@ fn format_value(value: f64, format: ScrubableNumberFormat) -> String {
                 format_significant(value, digits)
             }
         }
+        ScrubableNumberFormat::DecimalFloorLabeled { digits, floor, label } => {
+            if value > floor { format!("{value:.*}", usize::from(digits)) } else { label.to_string() }
+        }
         ScrubableNumberFormat::BarBeat { beats_per_bar } => format_bar_beat(value, beats_per_bar),
         ScrubableNumberFormat::SignedLabeled { neg, pos, center, scale } => {
             format_signed_labeled(value, neg, pos, center, scale)
@@ -453,10 +457,11 @@ fn format_value(value: f64, format: ScrubableNumberFormat) -> String {
     }
 }
 
-/// 文字列を `format` に従って parse する (失敗で `None`)。
+/// 文字列を `format` に従って parse する (失敗で `None`)。 Rust は `"inf"` / `"nan"` も数として読むが、
+/// 値にはしない (上端へ clamp されて最大音量などに化ける)。
 fn parse_value(text: &str, format: ScrubableNumberFormat) -> Option<f64> {
     let trimmed = text.trim();
-    match format {
+    let parsed = match format {
         ScrubableNumberFormat::Integer => trimmed.parse::<i64>().ok().map(|v| v as f64),
         ScrubableNumberFormat::Decimal(_) | ScrubableNumberFormat::Significant { .. } => {
             trimmed.parse::<f64>().ok()
@@ -469,12 +474,16 @@ fn parse_value(text: &str, format: ScrubableNumberFormat) -> Option<f64> {
             let parsed = trimmed.parse::<f64>().ok()?;
             Some(if zero.parse::<f64>().ok() == Some(parsed) { 0.0 } else { parsed })
         }
+        ScrubableNumberFormat::DecimalFloorLabeled { floor, label, .. } => {
+            if trimmed.eq_ignore_ascii_case(label) { Some(floor) } else { trimmed.parse::<f64>().ok() }
+        }
         ScrubableNumberFormat::BarBeat { beats_per_bar } => parse_bar_beat(trimmed, beats_per_bar),
         ScrubableNumberFormat::SignedLabeled { neg, pos, center, scale } => {
             parse_signed_labeled(trimmed, neg, pos, center, scale)
         }
         ScrubableNumberFormat::Choices { labels } => parse_choice(trimmed, labels),
-    }
+    };
+    parsed.filter(|v| v.is_finite())
 }
 
 /// 段 index → ラベル ([`ScrubableNumberFormat::Choices`])。 index は四捨五入して範囲へ丸め、
@@ -738,6 +747,10 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         let mut short_click_release = false;
         // depth gesture の release frame の pointer 位置 (= 最終 depth をブロックの外で再計算する)。
         let mut release_anchor: Option<(DragAnchor, f32, f32)> = None;
+        // 生の pointer で見る (他の窓や modal の下では `self.pointer` が隠れる)。
+        let raw = self.pointer_raw;
+        let button_idle = !raw.primary_pressed && !raw.primary_just_pressed && !raw.primary_just_released;
+        let blocked = self.pointer_blocked_by_modal_popup();
         // daw_01 r.md #127: Esc でキャンセル → base drag は press 時の値へ戻す (depth gesture は
         // anchor を捨てるだけ)。 knob / fader と同 idiom。
         let drag_cancel = self.drag_cancel_requested();
@@ -746,11 +759,15 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         let (drag_anchor, drag_distance, was_editing) = {
             let now = self.now;
             let state: &mut ScrubableNumberState = self.widget_state(wid);
+            // 描かれていない間に離された (release を見ていない) drag は続けない (`value_drag` と同じ)。
+            if button_idle {
+                state.drag_anchor = None;
+            }
             if drag_cancel && let Some(anchor) = state.drag_anchor {
                 let init = state.drag_initial_value.take();
                 state.drag_anchor = None;
-                state.drag_distance = 0.0;
-                if !anchor.depth_drag {
+                let moved = std::mem::take(&mut state.drag_distance) >= DRAG_THRESHOLD_PX;
+                if !anchor.depth_drag && moved {
                     cancel_restore = init;
                 }
             }
@@ -758,6 +775,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
             // 文字を編集している間の press は中の入力欄のもの (カーソルを置く / ドラッグで選ぶ / 単語を選ぶ)。この欄は、
             // 編集を開いた click のすぐ後の 2 回目 (= 既定値へ戻すダブルクリック) だけを取る。
             if pointer.primary_just_pressed
+                && !blocked
                 && let Some((px, py)) = pointer.pos
                 && inside
                 && let is_double = state.last_click.is_some_and(|c| {
@@ -832,17 +850,14 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
                 let was_depth = anchor_opt.is_some_and(|a| a.depth_drag);
                 state.drag_anchor = None;
                 state.drag_distance = 0.0;
-                if was_depth {
-                    // depth gesture の release: per-frame は anchor が None になる release frame
-                    // で fire しないため、 pointer の最終位置から depth を再計算して 1 度確定発火する
-                    // (release frame で pointer が動いていた場合の最終値取りこぼし防止、 daw_01 #107
-                    // 「release で最終 depth も発火」)。 閾値超 (= 実 drag) のみ。
-                    if dist >= DRAG_THRESHOLD_PX
-                        && let (Some(anchor), Some((px, py))) = (anchor_opt, pointer.pos)
-                    {
-                        release_anchor = Some((anchor, px, py));
-                    }
-                } else {
+                // 離した位置の値 / 深さは anchor から出す (per-frame は anchor の無い release frame で fire しない)。
+                // 入力値は使わない: 再生中のレーンの値が渡っていると、それを書いてしまう。 閾値超 (= 実 drag) のみ。
+                if dist >= DRAG_THRESHOLD_PX
+                    && let (Some(anchor), Some((px, py))) = (anchor_opt, pointer.pos)
+                {
+                    release_anchor = Some((anchor, px, py));
+                }
+                if !was_depth {
                     // base scrub のみ release で undoable wrap するため release_initial_value を残し、
                     // short-click → text input mode も base gesture 限定 (depth は text 編集しない)。
                     release_initial_value = init;
@@ -869,6 +884,8 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         // short-click release は Undoable wrap を skip するため undo 不能な値変化が残る。
         let displayed_value = if reset_fired {
             default_value
+        } else if let Some((anchor, px, py)) = release_anchor.filter(|(a, ..)| !a.depth_drag) {
+            settle(clamp_opt(base_from_drag(anchor, px, py, style.sensitivity, log_map), style.range))
         } else if let (Some(anchor), Some((px, py))) = (drag_anchor, pointer.pos)
             && !anchor.depth_drag
             && drag_distance >= DRAG_THRESHOLD_PX
@@ -880,7 +897,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
 
         // depth gesture の release 最終値。 per-frame 発火は anchor が None になる release
         // frame で止まるので、 pointer の最終位置からここで 1 度だけ確定させる (daw_01 #107)。
-        let release_depth = release_anchor.map(|(a, px, py)| {
+        let release_depth = release_anchor.filter(|(a, ..)| a.depth_drag).map(|(a, px, py)| {
             clamp_opt(depth_from_drag(a, px, py, depth_sens, value, log_map), depth_range)
         });
 
@@ -944,8 +961,8 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         // S4a: release 時の最終値 (= drag scrub 完了) を 1 度 commit (旧 Undoable の forward 相当)。
         // undo はアプリ層 (daw_gui SongDoc) が担う。
         if let Some(start_value) = release_initial_value
-            && (start_value - displayed_value).abs() > f64::EPSILON
-            && !short_click_release
+            && release_anchor.is_some()
+            && ((start_value - displayed_value).abs() > f64::EPSILON || (value - displayed_value).abs() > f64::EPSILON)
         {
             self.push_edit(on_change(displayed_value));
         }
@@ -987,7 +1004,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
                     _ => settle(clamp_opt(parsed, style.range)),
                 };
                 // 触っただけで離れた欄は動かさない (表示の桁で丸めた文字を読み戻すと、値がわずかにずれる)。
-                if *text != value_str && (final_value - value).abs() > f64::EPSILON {
+                if inner_resp.retyped && (final_value - value).abs() > f64::EPSILON {
                     self.push_edit(on_change(final_value));
                 }
                 committed = true;
@@ -1571,6 +1588,45 @@ mod tests {
         assert_eq!(f.parse_value("150"), Some(150.0));
         assert_eq!(f.parse_value("of"), None);
         assert!(!f.unit_applies(0.0) && f.unit_applies(150.0), "ラベルの後ろには単位を付けない");
+    }
+
+    #[test]
+    fn decimal_floor_labeled_names_the_floor_and_rejects_infinity() {
+        let f = ScrubableNumberFormat::DecimalFloorLabeled { digits: 1, floor: -60.0, label: "-inf" };
+        assert_eq!(f.format_value(-60.0), "-inf");
+        assert_eq!(f.format_value(-59.9), "-59.9");
+        assert_eq!(parse_with_unit("-inf dB", f, "dB"), Some(-60.0));
+        assert_eq!(parse_with_unit("-6 dB", f, "dB"), Some(-6.0));
+        assert_eq!(f.parse_value("inf"), None, "最大音量に化けない");
+        assert!(!f.unit_applies(-60.0) && f.unit_applies(0.0));
+    }
+
+    /// 編集中に値がレーンで動いても、何も打たずに外を押したら何も書かない。
+    #[test]
+    fn leaving_an_untouched_field_writes_nothing_while_the_value_moves() {
+        let mut host = UiHost::<f64>::no_redraw();
+        let mut model = 0.0;
+        let style = ScrubableNumberStyle::from_palette(&Palette::dark());
+        let edits = std::cell::Cell::new(0);
+        let at = (rect_default().x + 5.0, rect_default().y + 5.0);
+        let steps = [
+            (10.0, press_at(at, false)),
+            (10.0, release_at(at)),
+            (20.0, PointerFrame::default()),
+            (30.0, press_at((390.0, 290.0), false)),
+            (30.0, PointerFrame::default()),
+        ];
+        for (value, pointer) in steps {
+            let input = FrameInput { pointer, ..FrameInput::default() };
+            host.frame(&mut model, &mut Scene::new(), PhysicalSize { width: 400, height: 300 }, input, |_, ui| {
+                let format = ScrubableNumberFormat::Decimal(1);
+                ui.scrubable_number_at("n", rect_default(), value, 0.0, format, &style, |_| {
+                    edits.set(edits.get() + 1);
+                    Edit::mutate(|_: &mut f64| {})
+                }, None, None);
+            });
+        }
+        assert_eq!(edits.get(), 0);
     }
 
     /// 欄が表示するラベル (`"OFF"`) や、ラベルが表す値 (`"0"`) を打って確定すると、drag の range

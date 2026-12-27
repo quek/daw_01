@@ -60,6 +60,10 @@ impl Harness {
         *h.host.shortcut_map_mut() = daw_gui::view::shortcuts::daw_shortcut_map();
         h.theme("dark");
         h.app.apply_select_tracks(track, SelectModifier::Single, &[track]);
+        // Rack の Par が画面に収まるように、上のミキサーの帯を畳む。
+        h.app.handle_event(AppEvent::Inspector(daw_gui::event_inspector::InspectorEvent::ToggleBand(
+            daw_gui::state::inspector_view::InspectorBand::Mixer,
+        )));
         h
     }
 

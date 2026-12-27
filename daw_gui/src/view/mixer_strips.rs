@@ -130,16 +130,18 @@ fn toggle_button_base(theme: &Theme) -> ToggleButtonStyle {
     }
 }
 
+// 以下のトグルの見た目はインスペクタの「ミキサー」の帯 (`track_inspector::mixer_section`) と共有する。
+
 /// Mute トグル。 ON 背景 = 業界標準の赤 (gui_01 #052 で hint_band 廃止 →
 /// ON は背景色のみで表現する idiom に統一)。
-fn style_mute(theme: &Theme) -> ToggleButtonStyle {
+pub(crate) fn style_mute(theme: &Theme) -> ToggleButtonStyle {
     ToggleButtonStyle { on_color: theme.daw.record, ..toggle_button_base(theme) }
 }
 
 /// Solo トグル。 ON 背景 = 業界標準の黄。 黄は明るいので文字は極性固定インクを
 /// `ink_for` で選ぶ (テーマ従属の `text` のままだと、 ライトテーマで暗い黄の上に
 /// 暗い文字が乗って読めなくなる)。
-fn style_solo(theme: &Theme) -> ToggleButtonStyle {
+pub(crate) fn style_solo(theme: &Theme) -> ToggleButtonStyle {
     ToggleButtonStyle {
         on_color: theme.daw.solo,
         on_text_color: Some(theme.core.ink_for(theme.daw.solo)),
@@ -148,19 +150,19 @@ fn style_solo(theme: &Theme) -> ToggleButtonStyle {
 }
 
 /// 録音待機 (R) トグル。 ON 背景はアレンジのヘッダの R (`ArrangementStyle::armed_button`) と同じ赤。
-fn style_armed(theme: &Theme) -> ToggleButtonStyle {
+pub(crate) fn style_armed(theme: &Theme) -> ToggleButtonStyle {
     ToggleButtonStyle { on_color: theme.daw.record, ..toggle_button_base(theme) }
 }
 
 /// send 内 per-send mute (`enabled`)。 mute と同じ赤系 on_color、 ただし
 /// `enabled == true` (= 鳴っている) が「OFF 表示」、 `enabled == false`
 /// (= ミュート) が「ON 表示 (赤)」 になるよう、 描画側で `!enabled` を渡す。
-fn style_send_mute(theme: &Theme) -> ToggleButtonStyle {
+pub(crate) fn style_send_mute(theme: &Theme) -> ToggleButtonStyle {
     ToggleButtonStyle { on_color: theme.daw.record, font_size: 10.0, ..toggle_button_base(theme) }
 }
 
 /// Pre/Post 切替トグル。 PreFader のとき on_color (accent) で強調する。
-fn style_send_prepost(theme: &Theme) -> ToggleButtonStyle {
+pub(crate) fn style_send_prepost(theme: &Theme) -> ToggleButtonStyle {
     ToggleButtonStyle {
         on_color: theme.core.accent,
         font_size: SEND_PREPOST_FONT,
@@ -1073,7 +1075,8 @@ fn draw_sends_rows(
     let inner_x = rect.x + pad;
     let inner_w = rect.w - pad * 2.0;
 
-    for (send_idx, send) in src_track.sends.iter().enumerate() {
+    for send in &src_track.sends {
+        let send_id = send.id;
         let dest_name = format!("\u{2192}{}", app.cur.song_doc.song().track_display_name(send.dest_track_id));
         // 矢印の後ろに空白を置かない: 名前欄は 51px しかなく (80px strip − pad − ×)、
         // 空白 1 文字 (font 10 で 5.3px) を足すと旧既定名 "Return 1" (42.2px) が
@@ -1084,16 +1087,15 @@ fn draw_sends_rows(
         let close_x = inner_x + inner_w - SEND_CLOSE_BTN_W;
         let name_max_w = (close_x - SEND_BTN_GAP - inner_x).max(0.0);
         ui.label_at_clipped(
-            ("mixer_send_name", track_id as usize, send_idx),
+            ("mixer_send_name", track_id, send_id),
             &dest_name,
             Rect { x: inner_x, y, w: name_max_w, h: 12.0 },
             10.0,
             app.theme.core.text,
         );
         // × (remove send) — slot 右上 (= 一般的な「閉じる / 削除」位置)。
-        let send_idx_for_remove = send_idx;
         ui.button_at_sized(
-            ("mixer_send_remove", track_id as usize, send_idx),
+            ("mixer_send_remove", track_id, send_id),
             "x",
             Rect { x: close_x, y, w: SEND_CLOSE_BTN_W, h: 13.0 },
             11.0,
@@ -1101,7 +1103,7 @@ fn draw_sends_rows(
                 Edit::mutate(move |app: &mut AppData| {
                     app.handle_event(AppEvent::RemoveSend {
                         track_id,
-                        send_idx: send_idx_for_remove,
+                        send_id,
                     })
                 })
             },
@@ -1112,18 +1114,17 @@ fn draw_sends_rows(
         // ミニ level knob (0..2 → 0..1 normalized、 volume / pan と同 idiom)。
         // gain は linear 0..2、 knob は 0..1 表示なので gain/2 を渡す。
         let knob_rect = Rect { x: inner_x, y: row_y, w: SEND_KNOB_SIZE, h: SEND_KNOB_SIZE };
-        let send_idx_for_knob = send_idx;
         // 前フレーム時点で SendGain gesture か (= edge 検知)。
         // v29: SendGain target は安定 send id でアドレスする。
         let send_gain_target = AutomationTarget::TrackBuiltin(TrackBuiltinParam::SendGain {
-            send_id: send.id,
+            send_id,
             legacy_send_idx: None,
         });
         // 再生中は SendGain オートメーションの playhead 値に追従させる
         // (volume / pan と同 idiom)。 停止中・非 automation・書き込み中は send.gain。
         let live_gain = app.live_lane_value(scope, ParamOwner::of_track(src_track), &send_gain_target, send.gain);
         let knob_resp = ui.knob_at(
-            ("mixer_send_knob", track_id as usize, send_idx),
+            ("mixer_send_knob", track_id, send_id),
             knob_rect,
             (live_gain * 0.5).clamp(0.0, 1.0),
             // double-click reset = unity (= 1.0 linear → 0.5 normalized)。
@@ -1137,7 +1138,7 @@ fn draw_sends_rows(
                 Edit::mutate(move |app: &mut AppData| {
                     app.handle_event(AppEvent::SetSendGain {
                         track_id,
-                        send_idx: send_idx_for_knob,
+                        send_id,
                         gain,
                     })
                 })
@@ -1161,9 +1162,8 @@ fn draw_sends_rows(
         // Pre/Post トグル: PreFader のとき on 表示 (青)。 クリックで cycle。
         let is_pre = send.mode == SendMode::PreFader;
         let mode_label = if is_pre { "Pre" } else { "Post" };
-        let send_idx_for_mode = send_idx;
         ui.toggle_button_at(
-            ("mixer_send_prepost", track_id as usize, send_idx),
+            ("mixer_send_prepost", track_id, send_id),
             mode_label,
             Rect { x: btns_x, y: btn_y, w: prepost_w, h: btn_h },
             is_pre,
@@ -1174,7 +1174,7 @@ fn draw_sends_rows(
                 Edit::mutate(move |app: &mut AppData| {
                     app.handle_event(AppEvent::SetSendMode {
                         track_id,
-                        send_idx: send_idx_for_mode,
+                        send_id,
                         mode: next,
                     })
                 })
@@ -1183,10 +1183,9 @@ fn draw_sends_rows(
 
         // per-send mute (`enabled`)。 `enabled == false` = ミュート = 赤 ON
         // 表示にするため `!enabled` を value に渡し、 クリックで enabled を反転。
-        let send_idx_for_mute = send_idx;
         let enabled = send.enabled;
         ui.toggle_button_at(
-            ("mixer_send_mute", track_id as usize, send_idx),
+            ("mixer_send_mute", track_id, send_id),
             "M",
             Rect { x: btns_x + prepost_w + SEND_BTN_GAP, y: btn_y, w: SEND_MUTE_BTN_W, h: btn_h },
             !enabled,
@@ -1195,7 +1194,7 @@ fn draw_sends_rows(
                 Edit::mutate(move |app: &mut AppData| {
                     app.handle_event(AppEvent::SetSendEnabled {
                         track_id,
-                        send_idx: send_idx_for_mute,
+                        send_id,
                         enabled: !enabled,
                     })
                 })

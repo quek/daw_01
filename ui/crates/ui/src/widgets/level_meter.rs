@@ -253,6 +253,21 @@ impl LevelMeterStyle {
         self.scale.is_some() && self.scale_marks
     }
 
+    /// 塗りの色。 **dB** で決める (clip の 0dBFS 境界と一貫させる)。 frac 閾値で決めると非線形
+    /// カーブでは橙域 (frac>0.9 ≒ db>+0.5) が clip (db>0) に完全に隠れて死ぬため。
+    /// 緑 → 黄 (-18dB〜) → 橙 (-6dB〜) → 赤 (>0dBFS clip)。
+    fn band_color(&self, db: f32) -> Color {
+        if db > 0.0 {
+            self.clip
+        } else if db > -6.0 {
+            self.high
+        } else if db > -18.0 {
+            self.mid
+        } else {
+            self.low
+        }
+    }
+
     /// パレットから既定スタイルを組む (r.md #48)。
     ///
     /// **`Default` にはしない**: テーマ色を読む `Default::default()` は隠れたグローバル依存で、
@@ -385,6 +400,14 @@ pub(crate) struct MeterState {
     long_peak: f32,
 }
 
+/// 1 フレームに描く値 (どれも linear)。`l` / `r` は (塗り, 保持線)。
+struct MeterLevels {
+    l: (f32, f32),
+    r: (f32, f32),
+    long_peak: f32,
+    overlay: Option<(f32, f32)>,
+}
+
 impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     /// ステレオ level meter widget (M14 Phase 103 / daw_01 #074)。`l` / `r` は現在の L/R 音量
     /// (`-1.0..=1.0`、 利用者が audio buffer から抽出)。`ballistic` で表示モード切替。
@@ -410,6 +433,79 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         self.meter_body(wid, rect, content, l, r, ballistic, &style)
     }
 
+    /// 横向きのステレオメーター: 上が L、下が R、左端が無音で右へ伸びる。
+    ///
+    /// 色と dB→長さの写像は [`Self::level_meter_stereo`] と同じ (`rect.w` が 0..=1)。横フェーダーの溝
+    /// ([`slider_track`](crate::widgets::slider::slider_track)) と同じ x / w を渡せば目盛りが揃う。
+    /// 目盛り・数値ピーク・基準線・`Direct` の細線は描かない。
+    pub fn level_meter_horizontal(
+        &mut self,
+        id: impl Hash,
+        rect: Rect,
+        l: f32,
+        r: f32,
+        ballistic: MeterBallistic,
+        style: &LevelMeterStyle,
+    ) {
+        let wid = WidgetId::ROOT.child((b"level_meter_horizontal", &id));
+        let levels = self.meter_levels(wid, l, r, ballistic, style.peak_hold_ms, false);
+        let bar_h = ((rect.h - STEREO_BAR_GAP) * 0.5).max(1.0);
+        let mut bar = |x: f32, y: f32, w: f32, fill: Color| {
+            self.push_rect(RectCommand {
+                rect: Rect { x, y, w, h: bar_h },
+                fill,
+                border: Color::TRANSPARENT,
+                border_width: 0.0,
+                radius: [0.0; 4],
+                clip_rect: None,
+            });
+        };
+        for (y, (level, hold)) in [(rect.y, levels.l), (rect.y + bar_h + STEREO_BAR_GAP, levels.r)] {
+            bar(rect.x, y, rect.w, style.bg);
+            let db = linear_to_db(level);
+            let w = rect.w * meter_frac(db, style);
+            if w > 0.0 {
+                bar(rect.x, y, w, style.band_color(db));
+            }
+            let hold_frac = meter_frac(linear_to_db(hold), style);
+            if hold_frac > 0.001 {
+                let right = (rect.x + rect.w * hold_frac).round();
+                bar((right - 2.0).max(rect.x), y, 2.0, style.peak_hold_color);
+            }
+        }
+    }
+
+    /// 表示値の確定。 `Direct` は呼び出し側が弾道を所有するので state を通さない
+    /// (通すと「2 つの弾道が二重に掛かる」ことになり、規格準拠の測定値が歪む)。
+    fn meter_levels(
+        &mut self,
+        wid: WidgetId,
+        l: f32,
+        r: f32,
+        ballistic: MeterBallistic,
+        peak_hold_ms: u128,
+        reset: bool,
+    ) -> MeterLevels {
+        if let MeterBallistic::Direct { overlay, hold, long_peak } = ballistic {
+            // 再描画は呼び出し側のテレメトリ tick が駆動する。
+            return MeterLevels { l: (l, hold.0), r: (r, hold.1), long_peak, overlay: Some(overlay) };
+        }
+        let now = self.now;
+        let state: &mut MeterState = self.widget_state(wid);
+        if reset {
+            state.long_peak = 0.0;
+        }
+        let l_out = state.l.update(now, l, ballistic, peak_hold_ms);
+        let r_out = state.r.update(now, r, ballistic, peak_hold_ms);
+        state.long_peak = state.long_peak.max(l.abs().min(2.0)).max(r.abs().min(2.0));
+        let long_peak = state.long_peak;
+        // active なら自動 redraw (idle 時は電力節約)。
+        if [l_out.0, l_out.1, r_out.0, r_out.1].iter().any(|v| *v > 1e-4) {
+            self.request_redraw();
+        }
+        MeterLevels { l: l_out, r: r_out, long_peak, overlay: None }
+    }
+
     /// メーター本体 (reset click 消費 + state 更新 + 背景 + L/R バー + 目盛り + readout) を描く。
     ///
     /// **縦の dB→y マッピングは `content` (呼び出し側が渡す)** に従う。 横レイアウト
@@ -430,30 +526,8 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     ) -> bool {
         let reset_clicked = style.peak_readout && self.take_primary_press_in_rect(rect).is_some();
 
-        // 1. 表示値の確定。 `Direct` は呼び出し側が弾道を所有するので state を通さない
-        //    (通すと「2 つの弾道が二重に掛かる」ことになり、規格準拠の測定値が歪む)。
-        let (l_disp, l_hold, r_disp, r_hold, long_peak, overlay) =
-            if let MeterBallistic::Direct { overlay, hold, long_peak } = ballistic {
-                (l, hold.0, r, hold.1, long_peak, Some(overlay))
-            } else {
-                let now = self.now;
-                let state: &mut MeterState = self.widget_state(wid);
-                if reset_clicked {
-                    state.long_peak = 0.0;
-                }
-                let (ld, lh) = state.l.update(now, l, ballistic, style.peak_hold_ms);
-                let (rd, rh) = state.r.update(now, r, ballistic, style.peak_hold_ms);
-                state.long_peak = state.long_peak.max(l.abs().min(2.0)).max(r.abs().min(2.0));
-                (ld, lh, rd, rh, state.long_peak, None)
-            };
-
-        // active なら自動 redraw (idle 時は電力節約)。 `Direct` は呼び出し側の
-        // テレメトリ tick が再描画を駆動するので widget からは要求しない。
-        if !matches!(ballistic, MeterBallistic::Direct { .. })
-            && (l_disp > 1e-4 || r_disp > 1e-4 || l_hold > 1e-4 || r_hold > 1e-4)
-        {
-            self.request_redraw();
-        }
+        let MeterLevels { l: (l_disp, l_hold), r: (r_disp, r_hold), long_peak, overlay } =
+            self.meter_levels(wid, l, r, ballistic, style.peak_hold_ms, reset_clicked);
 
         // 2. 横レイアウト: [tick ガター(左) | L バー | R バー | 数字ガター(右)]。
         let has_scale = style.shows_scale_marks();
@@ -527,18 +601,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         let frac = meter_frac(db, style);
         let bar_h = (content.h * frac).clamp(0.0, content.h);
         if bar_h > 0.0 {
-            // 色帯は **dB** で決める (clip の 0dBFS 境界と一貫させる)。 frac 閾値で決めると非線形
-            // カーブでは橙域 (frac>0.9 ≒ db>+0.5) が clip (db>0) に完全に隠れて死ぬため。
-            // 緑 → 黄 (-18dB〜) → 橙 (-6dB〜) → 赤 (>0dBFS clip)。
-            let color = if db > 0.0 {
-                style.clip
-            } else if db > -6.0 {
-                style.high
-            } else if db > -18.0 {
-                style.mid
-            } else {
-                style.low
-            };
+            let color = style.band_color(db);
             self.push_rect(RectCommand {
                 rect: Rect {
                     x: bar_x,
@@ -858,6 +921,29 @@ mod tests {
     /// どのテーマで検証しているかを組込みダーク明示で固定する。
     fn dark_style() -> LevelMeterStyle {
         LevelMeterStyle::from_palette(&Palette::dark())
+    }
+
+    /// 横メーターは上が L・下が R で、塗りの右端は同じ値の横フェーダーのつまみの中心と揃う。
+    #[test]
+    fn horizontal_meter_lines_up_with_the_slider_track() {
+        let scale = MeterScale::default();
+        let style = LevelMeterStyle { scale: Some(scale), ..dark_style() };
+        let track = crate::widgets::slider::slider_track(Rect { x: 10.0, y: 0.0, w: 108.0, h: 22.0 });
+        let rect = Rect { y: 30.0, h: 9.0, ..track };
+        let mut scene = Scene::new();
+        UiHost::<()>::no_redraw().frame(&mut (), &mut scene, PhysicalSize { width: 200, height: 60 }, FrameInput::default(), |(), ui| {
+            ui.level_meter_horizontal("m", rect, 0.5, 0.1, MeterBallistic::Peak, &style);
+        });
+        let bars: Vec<Rect> = scene
+            .iter_rects()
+            .filter(|r| r.fill != style.bg && r.fill != style.peak_hold_color)
+            .map(|r| r.rect)
+            .collect();
+        assert_eq!(bars.len(), 2, "{bars:?}");
+        assert!(bars[0].y < bars[1].y);
+        for (bar, amp) in bars.iter().zip([0.5, 0.1]) {
+            assert!((bar.x + bar.w - (track.x + track.w * scale.amp_to_frac(amp))).abs() < 0.1, "{bar:?}");
+        }
     }
 
     #[test]

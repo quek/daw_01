@@ -39,8 +39,8 @@ pub enum ScrubGesture {
     /// 立ち絵グループ変換 (`docs/plan_tachie_group_transform.md`)。r.md #129: Par は device ごとに
     /// 独立して開くので、どの Transform device の欄かを鍵に含める。
     GroupTransform { device_id: u64, param: common::model::GroupTransformParam },
-    /// マスターパネルのフェーダー (`Song.master_gain`)。描く面はマスターパネル 1 つだけ。
-    MasterGain,
+    /// マスターの音量 (`Song.master_gain`)。マスターパネルとインスペクタが同時に描くので面を含める。
+    MasterGain { surface: crate::state::ParamSurface },
 }
 
 /// r.md #115: 変調ラックでポインタが乗っているもの (`Q` のバイパス対象)。 住所は安定 id。

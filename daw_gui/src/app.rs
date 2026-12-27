@@ -1329,17 +1329,17 @@ impl AppData {
             AppEvent::AddSend { src_track_id, dest_track_id } => {
                 self.add_send(src_track_id, dest_track_id);
             }
-            AppEvent::RemoveSend { track_id, send_idx } => {
-                self.remove_send(track_id, send_idx);
+            AppEvent::RemoveSend { track_id, send_id } => {
+                self.remove_send(track_id, send_id);
             }
-            AppEvent::SetSendMode { track_id, send_idx, mode } => {
-                self.set_send_mode(track_id, send_idx, mode);
+            AppEvent::SetSendMode { track_id, send_id, mode } => {
+                self.set_send_mode(track_id, send_id, mode);
             }
-            AppEvent::SetSendGain { track_id, send_idx, gain } => {
-                self.set_send_gain(track_id, send_idx, gain);
+            AppEvent::SetSendGain { track_id, send_id, gain } => {
+                self.set_send_gain(track_id, send_id, gain);
             }
-            AppEvent::SetSendEnabled { track_id, send_idx, enabled } => {
-                self.set_send_enabled(track_id, send_idx, enabled);
+            AppEvent::SetSendEnabled { track_id, send_id, enabled } => {
+                self.set_send_enabled(track_id, send_id, enabled);
             }
             AppEvent::OpenSendPicker { src_track_id } => {
                 self.cur.peph.send_picker = Some(SendPickerState { src_track_id });

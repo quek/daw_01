@@ -12,6 +12,14 @@ pub const TITLE_NO_TRACK: &str = "トラックなし";
 
 /// 帯「入力」(入力 / モニター)。
 pub const BAND_INPUT: &str = "入力";
+/// 帯「ミキサー」(カーソルのトラックの音量 / パン / M・S・R / センド)。
+pub const BAND_MIXER: &str = "ミキサー";
+pub const FIELD_VOLUME: &str = "音量";
+/// M / S / R を並べた欄。
+pub const FIELD_TRACK_SWITCHES: &str = "トラック";
+/// ミキサーの帯の中の小見出し「センド」。
+pub const SUB_SENDS: &str = "センド";
+pub const ADD_SEND: &str = "+ センド";
 /// 帯「Rack」(デバイスの列)。呼び名はユーザーが使う「Rack」のまま。
 pub const BAND_RACK: &str = "Rack";
 /// 映像プラグインのシードを別の値にするボタン。
@@ -172,6 +180,8 @@ pub const FORM_LABELS: &[&str] = &[
     FIELD_BLUR,
     FIELD_INPUT_SOURCE,
     FIELD_MONITOR,
+    FIELD_VOLUME,
+    FIELD_TRACK_SWITCHES,
     FIELD_LIPSYNC_TARGET,
     FIELD_LAUNCH_QUANTIZE,
     FIELD_LAUNCH_MODE,
@@ -367,7 +377,7 @@ pub fn target_selected_tracks(n: usize) -> String {
     format!("選択中の {n} トラック")
 }
 
-/// 帯の対象: 複数選択のうちカーソルのトラック 1 本だけに効く帯 (Rack / 口パク / モジュレーション)。
+/// 帯の対象: 複数選択のうちカーソルのトラック 1 本だけに効く帯 (ミキサー / Rack / 口パク / モジュレーション)。
 #[must_use]
 pub fn target_cursor_only(name: &str) -> String {
     format!("{name} のみ")

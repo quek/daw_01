@@ -1,7 +1,7 @@
 //! トラックインスペクタ (画面左の縦長のカラム、r.md #158 `docs/plan_rmd_158_inspector.md`):
 //! - タイトル (スクロールしない 2 行): 選んでいるもの (クリップ → 列 → トラック) と色見本 (`title.rs`)
 //! - その下は 1 本の縦スクロールに **帯** を積む (`band.rs`)。上から 選択 (クリップ / セル) → 列 →
-//!   入力 → Rack → 口パク → モジュレーション。見出しのクリックで開閉 (種類ごとに共通、ViewState に保存)
+//!   入力 → ミキサー → Rack → 口パク → モジュレーション。見出しのクリックで開閉 (種類ごとに共通、ViewState に保存)
 //! - 右端の 5px で幅を変える (360〜640)。`I` / View メニューで丸ごと隠す (app_config に保存)
 //! - 帯の中の欄は「ラベル左・値右」(`form.rs`、寸法は `layout.rs`)。Rack の行の直下に開く Par / SC / 出力の
 //!   欄も、値の列は帯の欄と同じ x (`form::cols_nested`)。見出し・欄名の文言は `vocab.rs`
@@ -26,6 +26,8 @@ pub mod layout;
 mod mix_knob;
 /// 口パク出力先トラックの「口形状 → 画像」 セクション。
 mod mouth_map_section;
+/// カーソルのトラックの音量 / パン / M・S・R / センド。
+mod mixer_section;
 /// r.md #129: 内蔵 device の Par パネル (格子の寸法 `layout` はテストが座標を求めるのに使う)。
 pub mod native_panel;
 /// r.md #129: chain list の内蔵 device の行と展開、 master の末尾 (フェーダー後 / Limiter)。
@@ -317,7 +319,7 @@ fn draw_panel(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> InspectorH
     hover
 }
 
-/// 帯を上から積む (r.md #158 仕様 2): 選択 (クリップ / セル) → 列 → 入力 → Rack → 口パク →
+/// 帯を上から積む (r.md #158 仕様 2): 選択 (クリップ / セル) → 列 → 入力 → ミキサー → Rack → 口パク →
 /// モジュレーション。中身は各セクションの `(app, ui, area, pad, y) -> y` 契約の関数 (Rack とモジュレーションは
 /// Q の宛先も返す)。帯の対象がタイトルの 1 行目 (`title_main`) と同じ語なら省く — 1 本のトラックを選んだだけで
 /// トラック名が 4 回並ばない (複数選択の「選択中の N トラック」/「… のみ」は 1 行目と違うので残る)。
@@ -361,9 +363,12 @@ fn draw_bands(
     let Some(cursor) = app.cursor_track_id() else {
         return y;
     };
-    // ---- Rack (カーソルのトラック 1 本) ----
+    // ---- ミキサー (ここから下はカーソルのトラック 1 本) ----
     let cursor_target = app.cursor_band_target();
     let cursor_only = shown(&cursor_target, title_main);
+    let head = BandHead::new(InspectorBand::Mixer, vocab::BAND_MIXER, cursor_only);
+    y = band::band(app, ui, area, y, &head, |ui, y| mixer_section::draw(app, ui, area, PAD, y, cursor)) + BAND_GAP;
+    // ---- Rack ----
     // 無効なトラックは「無効中」を添える (Rack 固有: chain は host に居ないので窓を開けない)。タイトルの 1 行目と
     // 同じ名前は省いたまま添える (1 本だけ選んだときに名前を 2 回並べない)。
     let target: std::borrow::Cow<'_, str> = if app.cur.song_doc.song().track_effectively_enabled(cursor) {

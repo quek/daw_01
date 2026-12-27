@@ -4,7 +4,7 @@
 //! 組み、状態ごとに選択・帯の開閉・Par の開閉・幅・テーマを変えてルート view を GPU でオフスクリーン描画し、
 //! `target/inspector_shots/<名前>.png` に保存する。今の見た目は、スクロールしない 2 行のタイトル
 //! (選んでいるもの + 色見本。クリップならクリップの居るトラックを 2 行目に) の下に、見出しの帯
-//! (選択 → 列 → 入力 → Rack → 口パク → モジュレーション。見出しは押せる面の色、タイトルと同じ語の対象は省く) を
+//! (選択 → 列 → 入力 → ミキサー → Rack → 口パク → モジュレーション。見出しは押せる面の色、タイトルと同じ語の対象は省く) を
 //! 積んだ 1 本の縦スクロール。クリップの設定 (音声 / 画像 / 歌声 / 読み上げ / 字幕 / ローンチ・フォローアクション・
 //! MIDI 割り当て) は全部一番上の選択の帯に「ラベル左・値右」の欄で並び、Par にはデバイスそのものの設定だけが
 //! 残る。Rack の行の直下に開く Par / SC / 出力は行の名前の左端から始まり (行の背景と hover は見出しだけ、重ねて
@@ -530,6 +530,30 @@ fn capture_track_inspector_states() {
         let row = LauncherRow::Track(h.project.synth);
         h.app.handle_event(AppEvent::Launcher(LauncherEvent::CreateCell { row, scene_index: 0 }));
         h.inspector(InspectorEvent::ToggleDetail(InspectorDetail::LaunchMidi));
+    });
+
+    // ミキサーの帯: 音量 / メーター / パン / M・S・R / センド 2 本 (1 本は Pre + ミュート)。
+    for theme in ["dark", "pastel"] {
+        let expect = &[vocab::BAND_MIXER, vocab::FIELD_VOLUME, vocab::FIELD_PAN, vocab::SUB_SENDS, vocab::ADD_SEND];
+        shot(r, &format!("mixer_band_{theme}"), expect, |h| {
+            h.set_theme(theme);
+            let t = h.project.synth;
+            h.select_track(t);
+            h.app.handle_event(AppEvent::SetTrackVolume { track: t, amp: 0.5 });
+            h.app.handle_event(AppEvent::SetTrackPan { track: t, pan: 0.4 });
+            h.app.handle_event(AppEvent::AddSendToNewTrack { src_track_id: t });
+            h.app.handle_event(AppEvent::AddSendToNewTrack { src_track_id: t });
+            let sends = &h.app.cur.song_doc.song().track_by_id(t).expect("トラック").sends;
+            let (first, second) = (sends[0].id, sends[1].id);
+            h.app.handle_event(AppEvent::SetSendGain { track_id: t, send_id: first, gain: 0.25 });
+            let mode = common::model::SendMode::PreFader;
+            h.app.handle_event(AppEvent::SetSendMode { track_id: t, send_id: second, mode });
+            h.app.handle_event(AppEvent::SetSendEnabled { track_id: t, send_id: second, enabled: false });
+            h.app.cur.transport.live.track_peak_display[0] = (0.6, 0.2);
+        });
+    }
+    shot(r, "mixer_band_master", &[vocab::BAND_MIXER, vocab::FIELD_VOLUME], |h| {
+        h.select_track(common::model::MASTER_TRACK_ID);
     });
 
     // 段 2 (r.md #158 クリップの帯への集約): クリップの設定は全部クリップの帯、Par からは消えた。

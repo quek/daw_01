@@ -9,6 +9,7 @@ use daw_ui_renderer::{Color, Rect};
 use crate::app::{AppData, AppEvent, ChainRowKind, ColorPickerTarget, ParamSurface};
 use crate::event_device::DeviceEvent;
 use crate::handler::parallel::ChainMixerEdit;
+use crate::handler::view_model::LiveParamScope;
 use crate::state::{RenameSurface, RenameTarget};
 use crate::view::disclosure::{RevealAxis, disclosure_glyph};
 use crate::view::param_gesture::push_param_gesture;
@@ -27,7 +28,7 @@ const CHAIN_NAME_X: f32 = CHAIN_DISCLOSURE_X + 11.0;
 
 /// chain 行: [色] ▶ 名前 (+ 畳んだ中の読み込み失敗) / preview 四角 / gain knob / pan knob / M / S / x。
 /// `kind` は `ChainRowKind::Chain` (それ以外は何も描かない)。
-pub(super) fn draw_chain_row(app: &AppData, ui: &mut Ui<'_, AppData>, i: usize, kind: &ChainRowKind, row: Rect, popup_open: bool) {
+pub(super) fn draw_chain_row(app: &AppData, ui: &mut Ui<'_, AppData>, i: usize, kind: &ChainRowKind, row: Rect, popup_open: bool, scope: &LiveParamScope) {
     let &ChainRowKind::Chain {
         chain_id, ref name, color, gain, pan, muted, solo, open, n_devices, inactive, hidden_failures, ..
     } = kind
@@ -87,9 +88,8 @@ pub(super) fn draw_chain_row(app: &AppData, ui: &mut Ui<'_, AppData>, i: usize, 
     let Some(track_id) = app.cur.song_doc.chain_owner_track(chain_id) else { return };
     let pan_target = AutomationTarget::TrackBuiltin(TrackBuiltinParam::ChainPan { chain_id });
     let gain_target = AutomationTarget::TrackBuiltin(TrackBuiltinParam::ChainGain { chain_id });
-    let scope = app.live_param_scope();
-    let live_pan = app.live_param_value_on(&scope, track_id, &pan_target, pan);
-    let live_gain = app.live_param_value_on(&scope, track_id, &gain_target, gain);
+    let live_pan = app.live_param_value_on(scope, track_id, &pan_target, pan);
+    let live_gain = app.live_param_value_on(scope, track_id, &gain_target, gain);
     right -= CHAIN_KNOB + 4.0;
     let pan_resp = ui.knob_at(
         ("inspector_chain_pan", i),

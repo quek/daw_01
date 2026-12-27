@@ -14,7 +14,7 @@
 | # | 仕様 (要約) | 出所 |
 |---|---|---|
 | 1 | 1 列の縦スクロールのまま、最上位のまとまりごとに見出しの帯を置き、帯のクリックで開閉する。帯には背景色・開閉マーク・名前・対象を出す。開閉で動くのは帯より下だけ | 回答 (問 1 の選択肢 1)。帯の塗り・中身と「帯は動かない」は委任 |
-| 2 | 一番上に「選んでいるもの」(クリップ / セル / 列) の帯、その下にトラックの帯 (入力 → Rack → 口パク → モジュレーション)。トリガから離れているもの (Parallel Out) は行の直下へ移す | 回答 (問 2 の選択肢 1 = 上に出す)。帯の順と Parallel Out の移動は委任 |
+| 2 | 一番上に「選んでいるもの」(クリップ / セル / 列) の帯、その下にトラックの帯 (入力 → ミキサー → Rack → 口パク → モジュレーション。ミキサーは 2026-12-27 に追加、§11)。トリガから離れているもの (Parallel Out) は行の直下へ移す | 回答 (問 2 の選択肢 1 = 上に出す)。帯の順と Parallel Out の移動は委任 |
 | 3 | クリップの設定をクリップの帯に集める (音声 / 画像 / 歌声の声 / 読み上げ / 字幕)。Par からは消す。MIDI と映像のクリップにも共通の欄、セルのローンチ設定もこの帯 | 回答 (問 4 の選択肢 1)。MIDI / 映像の共通欄とローンチの置き場は委任 |
 | 4 | 帯ごとに独立して開閉する | 回答 (問 5 の選択肢 1) |
 | 5 | 開閉状態はプロジェクトの見方として保存し、`*` を付けない (`open_rack_panels` と同じ扱い) | 回答 (問 6 の選択肢 1) |
@@ -25,7 +25,7 @@
 | 10 | 組み込みの Comp / EQ の行は今どおりいつも出す。オフのときに「無効な部品」に見えないようにする | 回答 (問 11 の選択肢 1)。見た目の作り方は委任 |
 | 11 | 見出しと欄名は日本語にする。Par / SC / Mix / dB / A と「Rack」は残す | 回答 (問 12 の選択肢 1)。「Rack」を残すことは委任 |
 | 12 | 右端のドラッグで幅を変えられる (下限・上限つき)。View メニューとショートカットで隠せる。幅と表示はアプリ全体の設定に覚える | 回答 (問 13 の選択肢 1)。下限・上限、View メニュー、保存先は委任 |
-| 13 | 複数トラックのとき、タイトルは「N トラック」。全部に効く帯 (入力) と、カーソルの 1 本だけに効く帯 (Rack / 口パク / モジュレーション) を見出しの対象表示で区別する | 回答 (問 14 の選択肢 1) |
+| 13 | 複数トラックのとき、タイトルは「N トラック」。全部に効く帯 (入力) と、カーソルの 1 本だけに効く帯 (ミキサー / Rack / 口パク / モジュレーション) を見出しの対象表示で区別する | 回答 (問 14 の選択肢 1) |
 | 14 | 入力の帯: そのトラックで意味の無い欄は出さず、使わない欄のための空白も残さない | 委任 (問いに無し) |
 | 15 | Parallel の中で、chain の中の「+ Plugin」と Parallel 全体の「+ chain」の主従をインデントと形の差で見せる | 委任 (問いに無し) |
 
@@ -159,7 +159,7 @@ pub(super) fn fade_row(ui, app, c, y, FadeRowSpec) -> f32;  // 長さ (scrubable
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum ClipBandKind { Audio, Midi, Image, Video, Text, Automation }
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub enum InspectorBand { Clip(ClipBandKind), Scene, Input, Rack, MouthMap, Modulation }
+pub enum InspectorBand { Clip(ClipBandKind), Scene, Input, Mixer, Rack, MouthMap, Modulation }
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum InspectorDetail { LaunchMidi, SubtitleStyle }
 #[derive(Debug, Default)]
@@ -491,7 +491,7 @@ pub struct InspectorTitle {
 | 帯 | 単一選択 | 複数選択 |
 |---|---|---|
 | 入力 | トラック名 | 「選択中の N トラック」(`input_target_track_ids`、`audio_rec.rs:83-92`) |
-| Rack / 口パク / モジュレーション | トラック名 | 「<カーソルのトラック名> のみ」(`parallel.rs:383` / `view_model.rs:341-345` の通り、カーソルの 1 本) |
+| ミキサー / Rack / 口パク / モジュレーション | トラック名 | 「<カーソルのトラック名> のみ」(`parallel.rs:383` / `view_model.rs:341-345` の通り、カーソルの 1 本) |
 
 - 無効なトラックでは、Rack の対象に「(無効中)」を添える (`chain_list.rs:109-110` の文言を移す)。
 
@@ -864,3 +864,16 @@ pub struct InspectorTitle {
   (オートメーション / 変調先の名前と同じ語)。
 - **帯の中の小見出しと欄名の区別が罫線だけ**: 小見出しの形 (10px・text_dim・罫線) は仕様 9 が `native_panel/cell.rs` の
   「ROOM ――」に揃えると決めたもの。見出しの面を `control` にして帯の見出しとの差は付いた。
+
+## 11. 「ミキサー」の帯 (2026-12-27 追加)
+
+ミキサーを表示していなくても 1 本ぶんの操作がひととおりできるようにする。見た目は 3 案から「横のフェーダー」を選んだ (ユーザー回答)。
+
+- 場所は入力の下・Rack の上。対象はカーソルのトラック 1 本 (Rack と同じ「… のみ」)。中身は `track_inspector/mixer_section.rs`。
+- 行は 音量 (下に L/R メーター) / パン / トラック (M・S・R) / 小見出し「センド」 / センド 1 本 1 行 / 「+ センド」。値の欄を
+  [横フェーダー][数値][Post][M] に割り、音量・パン・センドのフェーダーと数値の列を揃える。× は A 列。
+- 値・イベント・変調・オートメーションの記録はミキサーと同じ。センドのフェーダーだけは音量と同じ dB 目盛り
+  (ミキサーのツマミは線形)。センドの量は変調の対象外 (engine がレーンしか掛けない)。
+- マスターは音量だけ。マスターパネルと同時に描くので、undo を束ねる鍵 `ScrubGesture::MasterGain` に面を持たせた。
+- 横フェーダーは daw-ui core の `slider_at`、メーターは `level_meter_horizontal`。ドラッグの処理は knob / fader / slider で
+  `value_drag` の 1 本にまとめた。

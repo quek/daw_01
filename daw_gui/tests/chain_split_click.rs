@@ -36,6 +36,10 @@ fn build_app() -> (AppData, UnboundedReceiver<AudioCommand>, UnboundedReceiver<P
         chain: ChainRef::Track(tid),
         at: InsertAt::Index(0),
     }));
+    // 見たいのは Rack の M / S。同じ字を持つミキサーの帯は畳む。
+    app.handle_event(AppEvent::Inspector(daw_gui::event_inspector::InspectorEvent::ToggleBand(
+        daw_gui::state::inspector_view::InspectorBand::Mixer,
+    )));
     (app, audio_rx, plugin_rx)
 }
 

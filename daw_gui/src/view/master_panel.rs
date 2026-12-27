@@ -25,7 +25,7 @@ use daw_ui_core::{
 };
 use daw_ui_renderer::{Color, Rect, RectCommand};
 
-use crate::app::{AppData, AppEvent, ScrubGesture};
+use crate::app::{AppData, AppEvent, ParamSurface, ScrubGesture};
 use crate::handler::bypass_target::BypassTarget;
 use crate::view::master_strip_ui;
 use crate::handler::master_panel::{
@@ -343,7 +343,12 @@ fn draw_master_section<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, body: Rec
     // `master_gain` は `Song` の値 (undo 対象) なので、1 回のドラッグを undo 1 step に束ねる。
     // 束ねる口は `scrub_gesture::push` 1 本 (同じフレームの値より先に開く / 描かれなくなったら閉じる)。
     // 描いた毎フレーム呼ぶ (ドラッグしていないフレームも)。
-    crate::view::scrub_gesture::push(ui, app, ScrubGesture::MasterGain, resp.fader.dragging);
+    crate::view::scrub_gesture::push(
+        ui,
+        app,
+        ScrubGesture::MasterGain { surface: ParamSurface::MasterPanel },
+        resp.fader.dragging,
+    );
     if resp.peak_reset {
         ui.push_edit(Edit::mutate(|app: &mut AppData| {
             app.handle_event(AppEvent::ResetMasterPeakHold);

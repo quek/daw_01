@@ -141,7 +141,7 @@ fn 格子を開いてもストリップは動かず_セルはストリップの�
         assert!(brightest - luma(dark) > 80.0, "[{theme}] 暗いセルの名前が読めない (地との差が小さい)");
 
         // 受け持ち範囲の枠 (アクセント色の 2px の線) が格子の左上から出ている。
-        let accent = app.theme.core.accent.to_srgb8();
+        let accent = app.theme.core.accent_line_on(app.theme.core.panel).to_srgb8();
         let has_ring = open.iter_rects().any(|r| {
             r.border_width >= 2.0
                 && r.fill.a == 0.0

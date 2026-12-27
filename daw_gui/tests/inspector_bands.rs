@@ -387,6 +387,8 @@ fn spectra_are_requested_only_for_eq_panels_drawn_in_view() {
 fn hidden_or_collapsed_bands_leave_no_hover_scopes_or_popups() {
     let mut h = Harness::new(None);
     let synth = tall_synth(&mut h);
+    // EQ の Par が最初から見える高さに来るように、上のミキサーの帯を畳む。
+    h.inspector(InspectorEvent::ToggleBand(InspectorBand::Mixer));
     let eq = h.app.cur.song_doc.song().builtin_native(synth, NativeKind::Eq).expect("組み込み EQ").id;
     let scene = h.settle();
     assert_eq!(h.app.wanted_device_scopes(), vec![eq], "開いた EQ の Par はスペクトラムを要求する");

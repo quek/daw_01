@@ -135,11 +135,12 @@ fn strip_rects(scene: &Scene) -> Vec<(f32, f32)> {
     v
 }
 
-/// pan 表記の glyph を「描かれた順 = strip の並び順」 で取り出す。
+/// Mixer の pan 表記の glyph を (左のインスペクタのパン欄は除いて)「描かれた順 = strip の並び順」 で取り出す。
 fn pan_glyphs(scene: &Scene) -> Vec<(String, f32, f32)> {
     scene
         .iter_glyphs()
         .filter(|g| matches!(g.text.as_ref(), "L100" | "C" | "R100"))
+        .filter(|g| g.left >= daw_gui::view::root::INSPECTOR_DEFAULT_W)
         .map(|g| (g.text.as_ref().to_string(), g.left, g.top))
         .collect()
 }

@@ -6,9 +6,13 @@ use crate::app_types::*;
 use crate::event::*;
 use crate::event_device::DeviceEvent;
 use std::sync::{Arc};
-use common::model::{InstrumentSource, MAX_TRACK_GAIN, SendMode};
+use common::model::{InstrumentSource, MAX_TRACK_GAIN, SendMode, Song};
 use common::protocol::AudioCommand;
 use daw_ui_core::DOUBLE_CLICK_INTERVAL;
+
+fn send_mut(song: &mut Song, track_id: u32, send_id: u32) -> Option<&mut common::model::Send> {
+    song.track_by_id_mut(track_id)?.sends.iter_mut().find(|s| s.id == send_id)
+}
 
 impl AppData {
     pub(crate) fn set_master_gain(&mut self, gain: f32) {
@@ -495,79 +499,45 @@ impl AppData {
         tracing::info!(src_track_id, dest_track_id, "added send");
     }
 
-    /// `track_id` の `sends[send_idx]` を削除。 構造変化 → full-song resend。
-    /// v29: UI からは positional index で来るので、 該当 send の安定 id に
-    /// 解決してから `Song::remove_track_send(track_id, send_id)` を呼ぶ
-    /// (その send を狙う SendGain の automation lane / mod routing は、編集後の不変条件
-    /// `Song::prune_dangling_param_targets` が同じ undo step で落とす — 旧 `reindex_send_gain_lanes` の
-    /// 「後続 index 詰め」 は id 化で消滅)。
-    pub(crate) fn remove_send(&mut self, track_id: u32, send_idx: usize) {
-        let Some(send_id) = self
-            .cur.song_doc.song()
-            .tracks
-            .iter()
-            .find(|t| t.id == track_id)
-            .and_then(|t| t.sends.get(send_idx))
-            .map(|s| s.id)
-        else {
-            return;
-        };
-        let removed = self
-            // r.md #89 (同件): 落とした SendGain 変調の **深さ**を指していた変調 / レーンの連鎖掃除は、
-            // SongDoc の `enforce_edit_invariants` が同じ undo step で担う (r.md #129)。
-            .edit_song(|song| song.remove_track_send(track_id, send_id))
-            .unwrap_or(false);
+    /// センド `send_id` を削除。 構造変化 → full-song resend。
+    /// その send を狙う SendGain の automation lane / mod routing は、編集後の不変条件
+    /// `Song::prune_dangling_param_targets` が同じ undo step で落とす。
+    pub(crate) fn remove_send(&mut self, track_id: u32, send_id: u32) {
+        // r.md #89 (同件): 落とした SendGain 変調の **深さ**を指していた変調 / レーンの連鎖掃除は、
+        // SongDoc の `enforce_edit_invariants` が同じ undo step で担う (r.md #129)。
+        let removed = self.edit_song(|song| song.remove_track_send(track_id, send_id)).unwrap_or(false);
         if removed {
-            tracing::info!(track_id, send_idx, send_id, "removed send");
+            tracing::info!(track_id, send_id, "removed send");
         }
     }
 
-    /// `track_id` の `sends[send_idx].mode` を設定。 tap 位置 (pre/post) は
+    /// センド `send_id` の `mode` を設定。 tap 位置 (pre/post) は
     /// routing graph に影響するので 構造変化 → full-song resend。
-    pub(crate) fn set_send_mode(&mut self, track_id: u32, send_idx: usize, mode: SendMode) {
+    pub(crate) fn set_send_mode(&mut self, track_id: u32, send_id: u32, mode: SendMode) {
         self.edit_song_checked(|song| {
-            let Some(t) = song.tracks.iter_mut().find(|t| t.id == track_id) else {
+            let Some(send) = send_mut(song, track_id, send_id) else {
                 return false;
             };
-            let Some(send) = t.sends.get_mut(send_idx) else {
-                return false;
-            };
-            if send.mode == mode {
-                return false;
-            }
+            let changed = send.mode != mode;
             send.mode = mode;
-            true
+            changed
         });
     }
 
-    /// `sends[send_idx].gain` を 0..2 に clamp して設定 + realtime IPC。
+    /// センド `send_id` の `gain` を 0..2 に clamp して設定 + realtime IPC。
     /// `set_track_volume` を mirror — full-song resend しない (= drag 中の
     /// 高頻度更新を audio engine が live re-read する)。 last-touched param も
     /// 更新して `A` キーで send-gain automation lane を生やせるようにする。
-    pub(crate) fn set_send_gain(&mut self, track_id: u32, send_idx: usize, gain: f32) {
+    pub(crate) fn set_send_gain(&mut self, track_id: u32, send_id: u32, gain: f32) {
         // send gain も track/master と同じ +6dB 上限 (MAX_TRACK_GAIN) を共有する
         // (r.md #11 sibling: 定数を SSoT にして ceiling を一箇所で決める)。
         let g = gain.clamp(0.0, MAX_TRACK_GAIN);
-        // v29: realtime IPC / automation target は positional index でなく
-        // 安定 send id でアドレスする。 track/send が無ければ no-op (旧 early return)。
-        let Some(send_id) = self
-            .cur.song_doc.song()
-            .tracks
-            .iter()
-            .find(|t| t.id == track_id)
-            .and_then(|t| t.sends.get(send_idx))
-            .map(|s| s.id)
-        else {
+        let Some(position) = self.send_position(track_id, send_id) else {
             return;
         };
         // 値が変わったときだけ dirty (edit_song_checked が epoch を bump)。
         self.edit_song_checked(|song| {
-            let Some(send) = song
-                .tracks
-                .iter_mut()
-                .find(|t| t.id == track_id)
-                .and_then(|t| t.sends.get_mut(send_idx))
-            else {
+            let Some(send) = send_mut(song, track_id, send_id) else {
                 return false;
             };
             let changed = (send.gain - g).abs() > f32::EPSILON;
@@ -588,31 +558,27 @@ impl AppData {
                     legacy_send_idx: None,
                 },
             ),
-            display_name: format!("Send {}", send_idx + 1),
+            display_name: format!("Send {}", position + 1),
             touched_at: std::time::Instant::now(),
         });
     }
 
-    /// `sends[send_idx].enabled` を設定 + realtime IPC。 `set_send_gain` と
+    /// 先頭のセンドの `gain` を設定 (コントローラのセンドのフェーダーは先頭の 1 本を動かす)。
+    pub(crate) fn set_first_send_gain(&mut self, track_id: u32, gain: f32) {
+        let first = self.cur.song_doc.song().track_by_id(track_id).and_then(|t| t.sends.first()).map(|s| s.id);
+        if let Some(send_id) = first {
+            self.set_send_gain(track_id, send_id, gain);
+        }
+    }
+
+    /// センド `send_id` の `enabled` を設定 + realtime IPC。 `set_send_gain` と
     /// 同 idiom、 full-song resend しない (= 配線は維持したまま mute)。
-    pub(crate) fn set_send_enabled(&mut self, track_id: u32, send_idx: usize, enabled: bool) {
-        let Some(send_id) = self
-            .cur.song_doc.song()
-            .tracks
-            .iter()
-            .find(|t| t.id == track_id)
-            .and_then(|t| t.sends.get(send_idx))
-            .map(|s| s.id)
-        else {
+    pub(crate) fn set_send_enabled(&mut self, track_id: u32, send_id: u32, enabled: bool) {
+        if self.send_position(track_id, send_id).is_none() {
             return;
-        };
+        }
         self.edit_song_checked(|song| {
-            let Some(send) = song
-                .tracks
-                .iter_mut()
-                .find(|t| t.id == track_id)
-                .and_then(|t| t.sends.get_mut(send_idx))
-            else {
+            let Some(send) = send_mut(song, track_id, send_id) else {
                 return false;
             };
             let changed = send.enabled != enabled;
@@ -625,6 +591,11 @@ impl AppData {
             send_id,
             enabled,
         });
+    }
+
+    /// センドの並びの中の位置 (表示名の番号用)。 無ければ `None`。
+    fn send_position(&self, track_id: u32, send_id: u32) -> Option<usize> {
+        self.cur.song_doc.song().track_by_id(track_id)?.sends.iter().position(|s| s.id == send_id)
     }
 
     pub(crate) fn toggle_track_mute(&mut self, track_id: u32) {

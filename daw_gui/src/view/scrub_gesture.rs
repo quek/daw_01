@@ -115,7 +115,7 @@ pub(crate) fn close(app: &mut AppData) {
             // drag 中に作られているので、ここは解除と通知だけ (`view::modulation`)。
             app.handle_event(AppEvent::ConnectArmedModSource { track_id, target });
         }
-        ScrubGesture::Inspector(_) | ScrubGesture::LaneDefault(_) | ScrubGesture::MasterGain => {
+        ScrubGesture::Inspector(_) | ScrubGesture::LaneDefault(_) | ScrubGesture::MasterGain { .. } => {
             app.handle_event(AppEvent::EndInspectorScrub);
         }
     }

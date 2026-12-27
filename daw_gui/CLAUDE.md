@@ -22,7 +22,8 @@
 - **縦 scroll の制約**: content 高には前フレームの測定値 (`inspector_body_h`、immediate-mode の lag-by-one) を
   使う。背の高いパネルもこの流れの中に積む。
 - **同じ param の編集面を 2 箇所に作らない**: 既存の専用セクションと新パネルの二重表示をしない。表示面は 1 つに
-  集約し、もう片方は gate で隠す (2026-06-20 に字幕 X/Y・talk 話速で手戻り)。
+  集約し、もう片方は gate で隠す (2026-06-20 に字幕 X/Y・talk 話速で手戻り)。例外はインスペクタの「ミキサー」の帯:
+  ミキサー / マスターパネルと同じ値を同時に描く (ユーザーの依頼)。ジェスチャーは `ParamSurface` で面ごとに分ける。
 - **既存の idiom を使う**: `scrubable_number` / `dropdown` / video_fx param パネル
   (`inspector_video_fx_params`) / clip voice picker。bespoke な edit-buffer widget を新設しない。
 - **可変背景 (クリップ色 / トラック色 / 波形) の上の標識はコントラストを保証する**: 固定の白 / 黒 単色は

@@ -78,6 +78,17 @@ pub const LABEL_FONT: f32 = 11.0;
 pub const HINT_FONT: f32 = 10.0;
 pub const HINT_PITCH: f32 = 16.0;
 
+// ---- ミキサーの帯 (`mixer_section.rs`)。値の欄を [横フェーダー][数値][Post][M] に割る。音量・パンも同じ列に揃える ----
+
+/// 数値欄の幅 (「-60.0 dB」が入る)。
+pub const MIX_NUM_W: f32 = 58.0;
+/// センドの Pre / Post の幅。
+pub const MIX_PREPOST_W: f32 = 36.0;
+/// センドの M の幅。
+pub const MIX_MUTE_W: f32 = 20.0;
+/// 音量の下の L/R メーターの高さ。
+pub const MIX_METER_H: f32 = 9.0;
+
 // ---- Rack (chain list) の行と、行の直下に開く Par (r.md #158 仕様 9) ----
 
 /// Rack の行 (plugin / 内蔵 / Parallel 開始 / chain) の見出しの高さ。行の背景と hover はこの高さだけ

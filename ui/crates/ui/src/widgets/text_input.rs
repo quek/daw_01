@@ -58,6 +58,8 @@ pub(crate) struct TextInputState {
     /// ので、直後に押す **意図的な submit Enter は抑制されない** (daw_01 提案の単純 1-frame bool
     /// だと batched 後の submit Enter まで誤抑制する欠陥があったため refine)。
     composing_last_frame: bool,
+    /// 編集を始めたときの文 ([`TextInputResponse::retyped`] の基準)。
+    opened_text: String,
     /// 横スクロール量 (px)。 欄より長いテキストを打ったとき、 **cursor が常に見えるよう**
     /// 内容を左へずらす量 (0 で先頭表示)。 widget は横スクロールバーを持たず、 テキストは
     /// rect で clip するので、 これが無いと欄からはみ出した入力が単に見えなくなる。
@@ -148,6 +150,9 @@ pub struct TextInputResponse {
     /// なかった (`piano_roll` の歌詞 inline 編集で「Enter で commit text を取り出して
     /// `split_into_morae` で分割→次 note へ分配」が必要になり追加)。
     pub committed_text: Option<String>,
+    /// 確定した文が、編集を始めたときの文と違うか (`committed_text` が `Some` のフレームだけ立つ)。編集中に caller の
+    /// `text` が動いても (再生中の値など) 影響されないので、「触っただけ」を見分けるのに使う。
+    pub retyped: bool,
     /// (daw_01 #112) このフレームで focus を失ったか (= focus loss commit)。 rect 外の primary
     /// press をこの widget が見たフレームに立つほか、 **外で失った focus** (先に描いた widget が
     /// press を消費した / hit clip の外を押した / 別の widget が focus を取った) では、 それに
@@ -185,6 +190,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
             && state.editor.text() != text;
         if !state.last_focused || follow {
             state.editor.begin(text);
+            state.opened_text = text.to_string();
             state.preedit.clear();
         }
         if let Some((anchor, cursor)) = state.mouse_selection.take()
@@ -281,6 +287,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         let state: &mut TextInputState = self.widget_state(wid);
         let committed_text =
             (keys.committed || blurred || lost_focus_elsewhere).then(|| state.editor.text().to_string());
+        let retyped = committed_text.as_ref().is_some_and(|t| *t != state.opened_text);
         if keys.changed {
             let edit = on_change(state.editor.text().to_string());
             self.push_edit(edit);
@@ -290,6 +297,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
             focused: was_focused,
             committed: keys.committed,
             committed_text,
+            retyped,
             blurred: blurred || lost_focus_elsewhere,
             nav_up: keys.nav_up,
             nav_down: keys.nav_down,

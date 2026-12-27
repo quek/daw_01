@@ -164,7 +164,7 @@ impl AppData {
                 match kind {
                     FaderKind::Volume => self.set_track_volume(track_id, fader_to_gain(value)),
                     FaderKind::Pan => self.set_track_pan(track_id, fader_to_pan(value)),
-                    FaderKind::Send => self.set_send_gain(track_id, 0, fader_to_gain(value)),
+                    FaderKind::Send => self.set_first_send_gain(track_id, fader_to_gain(value)),
                 }
             }
             Action::Undo => self.handle_event(AppEvent::Undo),

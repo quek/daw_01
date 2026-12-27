@@ -275,8 +275,6 @@ FN-NESTING | ui/crates/ui/src/widgets/list_view.rs::Ui::list_view               
 FN-NESTING | ui/crates/ui/src/widgets/color_picker.rs::Ui::color_picker                             | 7/19  | daw-ui core。未起票
 FN-NESTING | ui/crates/ui/src/widgets/waveform.rs::peak_in_raw                                      | 7/16  | daw-ui core。未起票
 FN-NESTING | ui/crates/renderer/src/pipelines/texture.rs::TexturePipeline::new                      | 7/15  | daw-ui core。未起票
-FN-NESTING | ui/crates/ui/src/widgets/fader.rs::Ui::fader_core                                      | 7/9   | daw-ui core。未起票
-FN-NESTING | ui/crates/ui/src/widgets/knob.rs::Ui::knob_at                                          | 7/9   | daw-ui core。未起票
 FN-NESTING | ui/crates/examples/waveform_validation/src/main.rs::App::build_ui                      | 7/8   | daw-ui example。未起票
 FN-NESTING | ui/crates/ui/src/shortcut.rs::Shortcut::try_parse                                      | 7/6   | daw-ui core。未起票
 FN-NESTING | ui/crates/ui/src/widgets/goniometer.rs::Ui::goniometer                                 | 7/5   | daw-ui core。未起票

@@ -73,6 +73,8 @@ pub enum InspectorBand {
     /// 選んでいる列 (シーン) のフォローアクション。
     Scene,
     Input,
+    /// カーソルのトラックの音量 / パン / M・S・R / センド (マスターは音量だけ)。
+    Mixer,
     Rack,
     MouthMap,
     Modulation,
@@ -93,7 +95,7 @@ pub enum InspectorDetail {
 
 impl InspectorBand {
     /// 全部 (保存 id の逆引き)。
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Clip(ClipBandKind::Audio),
         Self::Clip(ClipBandKind::Midi),
         Self::Clip(ClipBandKind::Image),
@@ -102,6 +104,7 @@ impl InspectorBand {
         Self::Clip(ClipBandKind::Automation),
         Self::Scene,
         Self::Input,
+        Self::Mixer,
         Self::Rack,
         Self::MouthMap,
         Self::Modulation,
@@ -114,6 +117,7 @@ impl InspectorBand {
             Self::Clip(kind) => kind.id(),
             Self::Scene => "scene",
             Self::Input => "track.input",
+            Self::Mixer => "track.mixer",
             Self::Rack => "track.rack",
             Self::MouthMap => "track.mouth",
             Self::Modulation => "track.modulation",

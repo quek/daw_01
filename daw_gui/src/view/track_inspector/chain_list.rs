@@ -607,7 +607,7 @@ fn draw_row(
         ChainRowKind::SplitParams { parallel_id, split } => {
             super::parallel_header::draw_split_row(app, ui, i, *parallel_id, *split, content, popup_open);
         }
-        ChainRowKind::Chain { .. } => draw_chain_row(app, ui, i, &r.kind, content, popup_open),
+        ChainRowKind::Chain { .. } => draw_chain_row(app, ui, i, &r.kind, content, popup_open, ctx.scope),
         ChainRowKind::AddChain { parallel_id } => draw_add_chain_row(app, ui, i, *parallel_id, content, popup_open),
         ChainRowKind::AddPlugin { chain } => {
             let is_master = cursor_tid == Some(common::model::MASTER_TRACK_ID);

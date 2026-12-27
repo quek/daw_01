@@ -1836,10 +1836,10 @@ fn apply(app: &mut AppData, item: DeviceMenuItem, row_id: u64, anchor: Rect);
    ```
    - modal popup の下では何もしない。
    - press が当たり円の中なら `claim_press(wid)` し、掴み位置のずれを保持する（`take_drag_in_rect` は claim しないので使わない: ui.rs:2404-2473）。
-   - Ctrl で 1/10（`FINE_DRAG_SCALE`）。Esc で press 時の位置へ戻す（knob.rs:320-331 と同じ契約）。
+   - Ctrl で 1/10（`FINE_DRAG_SCALE`）。Esc で press 時の位置へ戻す（`value_drag.rs` の `Ui::value_drag` と同じ契約）。
    - 軸ロックと `bounds` での clamp。
    - `wheel_enabled` なら毎フレーム `claim_wheel_in_rect(hit)` を呼び、`take_scroll_in_rect(hit)`（wheel.rs:19）で取る。
-   - `wheel_active` = 最後のホイールから 400ms 以内（前例 knob.rs:337）。active の間は `request_redraw()`（ui.rs:1773）で失効フレームを起こす。
+   - `wheel_active` = 最後のホイールから 400ms 以内。active の間は `request_redraw()`（ui.rs:1773）で失効フレームを起こす。
    - `XyAxes` / `XyPointStyle` / `XyPointResponse` を widgets/mod.rs と lib.rs で re-export する。
 2. **`wheel.rs`**: `Ui::claim_wheel_in_rect(rect)` と `pub(crate) fn wheel_claimed_at_pointer() -> bool` を足す。前フレームに claim された矩形の上では、祖先の `scroll_area` がホイールを消費しない（lag-by-one）。状態は UiHost の `Vec<Rect>` 2 本で、フレーム頭に入れ替える。ui.rs の増分は 5 行。
 3. **`widgets/scroll_area.rs:106`**: 条件を `(need_v || need_h) && !self.wheel_claimed_at_pointer()` にする（scroll_area は中身の closure より前にホイールを消費する: :102-110）。

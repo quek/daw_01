@@ -29,9 +29,8 @@ use crate::id::WidgetId;
 use crate::input::LINE_HEIGHT_PX;
 use crate::theme::Palette;
 use crate::ui::Ui;
+pub use crate::widgets::value_drag::FINE_DRAG_SCALE;
 
-/// Ctrl + ドラッグの感度倍率 (knob / fader と同じ 1/10)。
-pub const FINE_DRAG_SCALE: f32 = 0.1;
 /// 最後のホイールから `wheel_active` が立っている時間。
 pub const WHEEL_ACTIVE_MS: u64 = 400;
 /// 値が「変わった」とみなす最小差 (px)。

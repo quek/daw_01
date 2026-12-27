@@ -13,7 +13,6 @@
 
 use std::f32::consts::PI;
 use std::hash::Hash;
-use std::time::Instant;
 
 use daw_ui_renderer::{Color, LineBatch, LineSegment, Rect, RectCommand};
 
@@ -21,18 +20,9 @@ use crate::edit::Edit;
 use crate::id::WidgetId;
 use crate::scenegraph::hash_inputs;
 use crate::ui::Ui;
-use crate::widgets::clamp_opt;
 use crate::widgets::scrubable_number::{ModEntry, Modulation};
+use crate::widgets::value_drag::{DragAxis, ValueDrag, ValueDragSpec};
 
-/// ダブルクリック判定の時間しきい値 (ms)。
-const DOUBLE_CLICK_MS: u128 = 300;
-/// ダブルクリック判定の位置しきい値 (px)。
-const DOUBLE_CLICK_PX: f32 = 5.0;
-/// Ctrl + ドラッグ時の感度倍率 (1/10)。
-const FINE_DRAG_SCALE: f32 = 0.1;
-/// depth-edit gesture を「実 drag」 と見なす最小移動量 (px、 縦距離)。 これ未満の press→release は
-/// micro-jitter として depth Edit を発火させず `mod_dragging` も立てない (scrubable_number #107 と同義)。
-const DRAG_THRESHOLD_PX: f32 = 4.0;
 /// 可動範囲のスイープ角 (rad) = 300° (7 時 → 5 時)。 残る 60° (5 時 → 6 時 → 7 時) は範囲外で
 /// 弧が届かない (= "切れて見える") DAW 標準の見え方。
 const SWEEP: f32 = 5.0 * PI / 3.0;
@@ -92,40 +82,6 @@ pub const KNOB_UNITS_PER_PX: f32 = 0.004;
 /// modifier で deadzone を縮めない) なので、 値ドメインでは自動的に 1/10 になる。
 const DETENT_TOTAL_PX: f64 = 32.0;
 
-/// knob の永続状態 (フレーム間で保持)。
-#[derive(Debug, Default)]
-pub(crate) struct KnobState {
-    drag_anchor: Option<DragAnchor>,
-    /// 直近のクリック (ダブルクリック判定用)。
-    last_click: Option<ClickRecord>,
-    /// M8 Phase 29: drag 開始時の値 (release frame で undoable Edit の inverse に使う)。
-    drag_initial_value: Option<f32>,
-    /// #109: press からの最大縦移動量 (px)。 depth gesture の `mod_dragging` / release 確定発火を
-    /// `>= DRAG_THRESHOLD_PX` で gate して micro-jitter の depth Edit を防ぐ (scrubable と同 idiom、
-    /// knob は縦専用なので合成 hypot でなく `|py - anchor_y|`)。 base scrub には影響しない (後方互換)。
-    drag_distance: f32,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct DragAnchor {
-    /// 押下/再 anchor 時のマウス y。
-    pointer_y: f32,
-    /// 押下/再 anchor 時の基準値。 base gesture は press 時の value、 depth-edit gesture は press 時の
-    /// depth (= `ModEdit::current_depth`)。 どちらも knob と同じ 0..=1 正規化ドメイン (depth は符号付き)。
-    value: f64,
-    /// 押下/再 anchor 時の Ctrl 状態。mid-drag toggle で再 anchor する判定用。
-    ctrl: bool,
-    /// この gesture が depth-edit (= `Modulation::edit` Some) で始まったか。 true なら drag は base
-    /// でなく depth を変化させ base scrub を抑止する (= 非破壊)。 gesture 途中で固定 (arm 変化に不追従)。
-    depth_drag: bool,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct ClickRecord {
-    when: Instant,
-    pos: (f32, f32),
-}
-
 /// knob の視覚 + 吸着スタイル。
 ///
 /// DAW の knob は param が unipolar (最小値が零点) か bipolar (中央が零点) かで **見かけの零点**
@@ -178,62 +134,6 @@ impl KnobStyle {
     pub const BIPOLAR: Self = Self { arc_origin: 0.5, detent: true, surface: None, accent: None };
 }
 
-/// 零点吸着 (detent) の写像。 ドラッグ座標 (raw) と値の間に「`target` で平らな区間」を挟む
-/// piecewise-linear 写像で、 `plateau` がその区間の幅 (値単位、 target の左右へ半分ずつ)。
-///
-/// Ardour は incremental な motion delta から pixel を食う実装 (`_dead_zone_delta` に蓄積) だが、
-/// 当 knob は **anchor からの絶対 delta** で値を出すので、 同じ体感を **状態を持たない純関数**
-/// で作る (蓄積器が要らず、 mid-drag の再 anchor / release と干渉しない)。 `plateau == 0` で
-/// 恒等写像 (= detent 無効) に退化する。
-#[derive(Debug, Clone, Copy)]
-struct Detent {
-    target: f64,
-    plateau: f64,
-}
-
-impl Detent {
-    /// この gesture の detent 記述。 Ctrl (fine drag) 中は、 同じ **pixel 量** で抜けられるよう
-    /// plateau を感度と同率で縮める (Ardour が `px_deadzone` を pixel 固定にしているのと同義)。
-    fn for_gesture(style: KnobStyle, default_value: f32, ctrl: bool) -> Self {
-        let scale = if ctrl { f64::from(FINE_DRAG_SCALE) } else { 1.0 };
-        Self {
-            target: f64::from(default_value),
-            plateau: if style.detent {
-                DETENT_TOTAL_PX * f64::from(KNOB_UNITS_PER_PX) * scale
-            } else {
-                0.0
-            },
-        }
-    }
-
-    /// 値 → raw ドラッグ座標 ([`Self::value_of`] の逆写像)。 `value_of(raw_of(v)) == v` なので
-    /// **掴んだ瞬間に値が跳ねない**。 ちょうど target 上の値は plateau の中心に置く (= どちら
-    /// 向きにも半幅ぶん粘る = 対称)。
-    fn raw_of(self, value: f64) -> f64 {
-        let half = self.plateau * 0.5;
-        if value < self.target {
-            value - half
-        } else if value > self.target {
-            value + half
-        } else {
-            self.target
-        }
-    }
-
-    /// raw ドラッグ座標 → 値。 `target ± plateau/2` の区間は `target` に張り付き、 外側は
-    /// 平行移動 (傾き 1 のまま) なので連続。
-    fn value_of(self, raw: f64) -> f64 {
-        let half = self.plateau * 0.5;
-        if raw < self.target - half {
-            raw + half
-        } else if raw > self.target + half {
-            raw - half
-        } else {
-            self.target
-        }
-    }
-}
-
 impl Default for KnobStyle {
     fn default() -> Self {
         Self::UNIPOLAR
@@ -268,7 +168,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     /// (例: unity gain = 0.5 が既定値の送り量 knob は起点 0.0 のまま)。
     ///
     /// 操作:
-    /// - rect 全体をドラッグで値編集 (rect.h 分 = 0→1)
+    /// - rect 全体をドラッグで値編集 (感度は [`KNOB_UNITS_PER_PX`]、 ノブの大きさに依らない)
     /// - rect 全体をダブルクリック (~300ms / 5px 以内) で `default_value` に戻る
     /// - Ctrl + ドラッグで感度 1/10
     ///
@@ -305,164 +205,21 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         let mod_entries: &[ModEntry] = mod_ref.map_or(&[], |m| m.entries);
         let mod_live = mod_ref.and_then(|m| m.live_value);
         let mod_edit = mod_ref.and_then(|m| m.edit.as_ref());
-        let depth_mode = mod_edit.is_some();
-        let current_depth = mod_edit.map_or(0.0, |e| e.current_depth);
-        let depth_range = mod_edit.and_then(|e| e.depth_range);
-        // knob の base drag 感度 = [`KNOB_UNITS_PER_PX`] (= 250px で 0→1、 サイズ非依存)。 depth も
-        // ModEdit 指定が無ければ同じ感度を流用 (knob 値と depth が同じ 0..=1 スパンなので自然)。
-        let base_units_per_px = KNOB_UNITS_PER_PX;
-        let depth_units_per_px = mod_edit
-            .and_then(|e| e.depth_sensitivity)
-            .unwrap_or(base_units_per_px);
-
-        // 1. 押下処理 + 2. mid-drag ctrl toggle 再 anchor + 3. release 解除 (depth/base で分岐)
-        let mut reset_fired = false;
-        // depth gesture の release frame で確定する最終 depth (pointer 最終位置から再計算)。
-        let mut release_depth: Option<f64> = None;
-        // daw_01 r.md #127: Esc でキャンセル → base drag は press 時の値へ戻す (depth gesture は
-        // anchor を捨てるだけ = 最終確定発火をしない)。
-        let drag_cancel = self.drag_cancel_requested();
-        let mut cancel_restore: Option<f32> = None;
-        let (drag_anchor, release_initial_value, drag_distance) = {
-            let now = self.now;
-            let state: &mut KnobState = self.widget_state(wid);
-            if drag_cancel && let Some(anchor) = state.drag_anchor {
-                let init = state.drag_initial_value.take();
-                state.drag_anchor = None;
-                state.drag_distance = 0.0;
-                if !anchor.depth_drag {
-                    cancel_restore = init;
-                }
-            }
-
-            if pointer.primary_just_pressed
-                && let Some((px, py)) = pointer.pos
-                && rect.contains(px, py)
-            {
-                let is_double = state.last_click.is_some_and(|c| {
-                    now.duration_since(c.when).as_millis() < DOUBLE_CLICK_MS
-                        && (c.pos.0 - px).hypot(c.pos.1 - py) < DOUBLE_CLICK_PX
-                });
-
-                if is_double && !depth_mode {
-                    // dblclick → default reset。 depth-edit 中は base を触らない (非破壊) ので reset を
-                    // 抑止し、 下の else と同じく通常 press (depth gesture) として扱う。
-                    state.last_click = None;
-                    state.drag_anchor = None;
-                    state.drag_initial_value = None;
-                    state.drag_distance = 0.0;
-                    reset_fired = true;
-                } else {
-                    state.last_click = Some(ClickRecord { when: now, pos: (px, py) });
-                    // depth-edit 中は anchor の基準値を base でなく現 depth にする。
-                    let anchor_value = if depth_mode { current_depth } else { f64::from(value) };
-                    state.drag_anchor = Some(DragAnchor {
-                        pointer_y: py,
-                        value: anchor_value,
-                        ctrl: pointer.modifiers.ctrl,
-                        depth_drag: depth_mode,
-                    });
-                    // M8 Phase 29: drag 開始時の base 値を保存 (release の undoable inverse 用)。
-                    state.drag_initial_value = Some(value);
-                    state.drag_distance = 0.0;
-                }
-            }
-
-            // mid-drag で Ctrl が toggle されたら anchor を張り直す (詳細は fader.rs 参照)。
-            // depth gesture は depth 基準、 base gesture は base 基準で再 anchor (値 jump 回避)。
-            if let Some(anchor) = state.drag_anchor
-                && let Some((_, py)) = pointer.pos
-                && pointer.modifiers.ctrl != anchor.ctrl
-            {
-                let anchor_value = if anchor.depth_drag { current_depth } else { f64::from(value) };
-                state.drag_anchor = Some(DragAnchor {
-                    pointer_y: py,
-                    value: anchor_value,
-                    ctrl: pointer.modifiers.ctrl,
-                    depth_drag: anchor.depth_drag,
-                });
-            }
-
-            // #109: drag 距離 (縦) の最大値を計測 (depth gesture の閾値判定用、 knob は縦専用)。
-            if let (Some(anchor), Some((_, py))) = (state.drag_anchor, pointer.pos) {
-                let d = (py - anchor.pointer_y).abs();
-                if d > state.drag_distance {
-                    state.drag_distance = d;
-                }
-            }
-
-            // M8 Phase 29 + #109: release frame を depth / base で分岐。
-            let mut release_initial_value: Option<f32> = None;
-            if pointer.primary_just_released {
-                let anchor_opt = state.drag_anchor;
-                let init = state.drag_initial_value.take();
-                let dist = state.drag_distance;
-                state.drag_anchor = None;
-                state.drag_distance = 0.0;
-                if anchor_opt.is_some_and(|a| a.depth_drag) {
-                    // depth gesture: per-frame は anchor が None になる release frame で fire しない
-                    // ため、 pointer 最終位置から depth を再計算して 1 度確定発火する (daw_01 #109
-                    // 「release で最終 depth も確定発火」)。 micro-jitter の click は閾値未満で抑止
-                    // (scrubable_number #107 と同義、 base scrub は閾値なしで後方互換)。
-                    if dist >= DRAG_THRESHOLD_PX
-                        && let (Some(anchor), Some((_, py))) = (anchor_opt, pointer.pos)
-                    {
-                        let d =
-                            knob_drag_delta(anchor.pointer_y, py, depth_units_per_px, anchor.ctrl);
-                        release_depth = Some(clamp_opt(anchor.value + d, depth_range));
-                    }
-                } else {
-                    // base scrub のみ release で undoable wrap するため初期値を残す。
-                    release_initial_value = init;
-                }
-            }
-
-            (state.drag_anchor, release_initial_value, state.drag_distance)
+        let spec = ValueDragSpec {
+            grabs: pointer.pos.is_some_and(|(px, py)| rect.contains(px, py)),
+            axis: DragAxis::Up,
+            units_per_px: KNOB_UNITS_PER_PX,
+            value,
+            default_value,
+            detent_px: if style.detent { DETENT_TOTAL_PX } else { 0.0 },
+            slop_px: 0.0,
         };
-        // 掴んだ press の所有者を名乗る (r.md #122 / [`crate::click`])。
-        if pointer.primary_just_pressed && pointer.pos.is_some_and(|(px, py)| rect.contains(px, py)) {
-            self.claim_press(wid);
-        }
+        let drag = self.value_drag(wid, &spec, mod_edit);
+        let ValueDrag { displayed_value, displayed_depth, dragging, mod_dragging, .. } = drag;
 
-        // 2. base 表示値: リセット > base drag (depth gesture 中は抑止 = 非破壊) > 入力値。
-        let displayed_value: f32 = if reset_fired {
-            default_value
-        } else if let (Some(anchor), Some((_, py))) = (drag_anchor, pointer.pos)
-            && !anchor.depth_drag
-        {
-            let d = knob_drag_delta(anchor.pointer_y, py, base_units_per_px, anchor.ctrl);
-            // detent (`KnobStyle::detent`): anchor 値を raw ドラッグ座標へ写してから delta を
-            // 足し、 値へ戻す。 plateau の中は `default_value` に張り付く (pan のセンタ吸着)。
-            // detent 無効なら恒等写像なので旧経路とバイト等価。
-            let detent = Detent::for_gesture(*style, default_value, anchor.ctrl);
-            let raw = detent.raw_of(anchor.value) + d;
-            (detent.value_of(raw) as f32).clamp(0.0, 1.0)
-        } else {
-            value
-        };
-
-        // depth 表示値 (= modulation 弧 + on_mod_change): depth gesture drag 中のみ更新、 他は現 depth。
-        // `mod_dragging` と同じ閾値で gate する (scrubable_number と同じ): caller は `mod_dragging` の立ち上がりで
-        // undo を束ねるので、 立つ前に depth を出すとその値が束ねる外で別の step になる。
-        let displayed_depth: f64 = if let (Some(anchor), Some((_, py))) = (drag_anchor, pointer.pos)
-            && anchor.depth_drag
-            && drag_distance >= DRAG_THRESHOLD_PX
-        {
-            let d = knob_drag_delta(anchor.pointer_y, py, depth_units_per_px, anchor.ctrl);
-            clamp_opt(anchor.value + d, depth_range)
-        } else {
-            current_depth
-        };
-
-        // 3. 描画。M4 Phase 11: with_widget_node で input_hash キャッシュ。
-        // base scrub と depth-edit は排他 (anchor.depth_drag で判定)。 depth gesture 中は base bg を
-        // press 色にしない (= 非破壊の視覚化、 強調は overlay の source 色枠が担う)。
-        let dragging = drag_anchor.is_some_and(|a| !a.depth_drag);
-        // depth gesture は閾値超で初めて mod_dragging (= daw の undo bracket edge、 scrubable と同義)。
-        // base dragging は後方互換で閾値なし (press から true)。
-        let mod_dragging =
-            drag_anchor.is_some_and(|a| a.depth_drag) && drag_distance >= DRAG_THRESHOLD_PX;
-        let hovered_rect = pointer.pos.is_some_and(|(px, py)| rect.contains(px, py));
+        // 描画。M4 Phase 11: with_widget_node で input_hash キャッシュ。 depth gesture 中は `dragging` が
+        // 立たないので base bg は press 色にならない (= 非破壊の視覚化、 強調は overlay の source 色枠が担う)。
+        let hovered_rect = self.hovers(rect);
         let input_hash = hash_inputs((
             b"knob",
             rect.x.to_bits(),
@@ -504,41 +261,11 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             );
         }
 
-        // 4. M8 Phase 29 + #109: depth (modulation) 発火 → base drag 中 / 終端 / undoable Edit。
-        // depth per-frame: depth gesture hold 中のみ (release frame は anchor None で skip)。 daw は
-        // mod_dragging の falling edge で undo bracket するため widget 側は base のような Undoable wrap
-        // はしない (= base scrub と違う発火経路、 #107 と同契約)。
-        if let Some(edit) = mod_edit
-            && drag_anchor.is_some_and(|a| a.depth_drag)
-            && (displayed_depth - current_depth).abs() > f64::EPSILON
-        {
-            self.push_edit((edit.on_mod_change)(displayed_depth));
+        if let (Some(edit), Some(depth)) = (mod_edit, drag.emit_depth) {
+            self.push_edit((edit.on_mod_change)(depth));
         }
-        // depth release-frame の最終確定発火 (上の per-frame は release frame で skip される)。
-        if let Some(edit) = mod_edit
-            && let Some(final_depth) = release_depth
-            && (final_depth - current_depth).abs() > f64::EPSILON
-        {
-            self.push_edit((edit.on_mod_change)(final_depth));
-        }
-
-        // base scrub の per-frame mutate (depth gesture 中は displayed_value == value で自然に抑止、
-        // release frame は下の undoable wrap で 1 度のみ)。
-        let suppress_mutate_on_release = release_initial_value.is_some();
-        if let Some(init) = cancel_restore {
-            if (init - value).abs() > f32::EPSILON {
-                self.push_edit(on_change(init));
-            }
-        } else if !suppress_mutate_on_release && (displayed_value - value).abs() > f32::EPSILON {
-            let edit = on_change(displayed_value);
-            self.push_edit(edit);
-        }
-
-        // S4a: base drag 終端で最終値を 1 度 commit (旧 Undoable の forward 相当)。undo はアプリ層。
-        if let Some(start_value) = release_initial_value
-            && (start_value - displayed_value).abs() > f32::EPSILON
-        {
-            self.push_edit(on_change(displayed_value));
+        if let Some(v) = drag.emit_value {
+            self.push_edit(on_change(v));
         }
 
         KnobResponse {
@@ -723,14 +450,6 @@ fn draw_knob<M: ?Sized + 'static>(
         line_width_px: INDICATOR_WIDTH_PX * lw,
         clip_rect: None,
     });
-}
-
-/// anchor からの縦 drag 量を value/depth ドメインの delta に変換する (base / depth 共用)。
-/// 上 (py < anchor_y) で増加、 下で減少 (= DAW 慣習)。 `units_per_px` は base なら `1/rect.h`、
-/// depth なら `ModEdit::depth_sensitivity` (None で base と同値)。 Ctrl で `FINE_DRAG_SCALE` 倍精細。
-fn knob_drag_delta(anchor_y: f32, py: f32, units_per_px: f32, ctrl: bool) -> f64 {
-    let scale = if ctrl { FINE_DRAG_SCALE } else { 1.0 };
-    f64::from(-(py - anchor_y) * units_per_px * scale)
 }
 
 /// 中心 `(cx, cy)`・半径 `radius` の円弧を `a0`→`a1` (rad、 12 時起点・時計回り正) で polygon 近似して
