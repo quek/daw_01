@@ -102,7 +102,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         ui.push_rect(RectCommand {
             rect: *r,
             fill: p.accent_wash,
-            border: p.accent,
+            border: p.accent_line_on(p.inset_bg),
             border_width: 1.0,
             radius: [0.0; 4],
             clip_rect: Some(grid),
@@ -225,7 +225,7 @@ fn draw_notes(app: &AppData, ui: &mut Ui<'_, AppData>, grid: Rect, axis: &RingAx
     // 新しいか」が読めない (Sampler の書き込み位置の線と同じ)。
     let head_x = axis.phys_to_x(axis.head_phys()).round();
     ui.push_lines(LineBatch {
-        segments: Arc::from(vec![LineSegment { a: [head_x, grid.y], b: [head_x, grid.y + grid.h], color: p.adapt_on(p.inset_bg, p.border_focus) }]),
+        segments: Arc::from(vec![LineSegment { a: [head_x, grid.y], b: [head_x, grid.y + grid.h], color: p.accent_line_on(p.inset_bg) }]),
         line_width_px: 1.0,
         clip_rect: Some(grid),
     });

@@ -18,6 +18,7 @@
 //! 構造的に保証される (SSoT、drift ゼロ)。
 
 use std::hash::Hash;
+use std::sync::Arc;
 
 use daw_ui_renderer::{Color, LineBatch, LineSegment, Rect, RectCommand};
 
@@ -120,6 +121,27 @@ fn plot_rect(rect: Rect, style: &MsegEditorStyle) -> Rect {
     Rect { x: rect.x + px, y: rect.y + py, w: rect.w - px * 2.0, h: rect.h - py * 2.0 }
 }
 
+/// 時間 / 値 (0..=1) → `plot` の中の px。
+fn to_px(plot: Rect, t: f32, v: f32) -> (f32, f32) {
+    (plot.x + t * plot.w, plot.y + (1.0 - v) * plot.h)
+}
+
+/// [`to_px`] の逆。`plot` の外 (余白) は端の値になる。
+fn from_px(plot: Rect, x: f32, y: f32) -> (f32, f32) {
+    (((x - plot.x) / plot.w.max(1.0)).clamp(0.0, 1.0), (1.0 - (y - plot.y) / plot.h.max(1.0)).clamp(0.0, 1.0))
+}
+
+/// 時間 / 値の列を `plot` に写した折れ線。
+fn polyline(plot: Rect, samples: &[(f32, f32)], color: Color) -> Arc<[LineSegment]> {
+    samples
+        .windows(2)
+        .map(|w| {
+            let ((ax, ay), (bx, by)) = (to_px(plot, w[0].0, w[0].1), to_px(plot, w[1].0, w[1].1));
+            LineSegment { a: [ax, ay], b: [bx, by], color }
+        })
+        .collect()
+}
+
 /// `samples` (x 昇順のポリライン) を x で線形補間して y を返す。tension handle の
 /// 縦位置をカーブ上に乗せるため。
 fn sample_y_at(samples: &[(f32, f32)], x: f32) -> f32 {
@@ -172,10 +194,9 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             dragging: false,
         };
 
-        let to_px = |t: f32, v: f32| (plot.x + t * plot.w, plot.y + (1.0 - v) * plot.h);
         let tension_handle_px = |seg: usize| -> (f32, f32) {
             let mt = f32::midpoint(nodes[seg].time, nodes[seg + 1].time);
-            to_px(mt, sample_y_at(samples, mt))
+            to_px(plot, mt, sample_y_at(samples, mt))
         };
 
         // --- hit-test: tension handle (各セグメント中点、radius*2.2) とノード (radius*2) ---
@@ -189,7 +210,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             let node_hits = nodes
                 .iter()
                 .enumerate()
-                .map(|(i, nd)| (MsegHit::Node(i), to_px(nd.time, nd.value), style.node_radius_px * 2.0));
+                .map(|(i, nd)| (MsegHit::Node(i), to_px(plot, nd.time, nd.value), style.node_radius_px * 2.0));
             tensions
                 .chain(node_hits)
                 .map(|(h, (hx, hy), r)| (h, (px - hx).hypot(py - hy), r))
@@ -254,8 +275,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 && let Some((px, py)) = pointer.pos
             {
                 response.dragging = true;
-                let raw_t = ((px - plot.x) / plot.w.max(1.0)).clamp(0.0, 1.0);
-                let value = (1.0 - (py - plot.y) / plot.h.max(1.0)).clamp(0.0, 1.0);
+                let (raw_t, value) = from_px(plot, px, py);
                 let time = if idx == 0 {
                     0.0
                 } else if idx == n - 1 {
@@ -289,9 +309,8 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             && hovered_node.is_none()
             && let Some((px, py)) = self.take_double_click_in_rect(rect)
         {
-            let t = ((px - plot.x) / plot.w.max(1.0)).clamp(0.0, 1.0);
-            let v = (1.0 - (py - plot.y) / plot.h.max(1.0)).clamp(0.0, 1.0);
-            action = Some(MsegAction::Add { time: t, value: v });
+            let (time, value) = from_px(plot, px, py);
+            action = Some(MsegAction::Add { time, value });
         }
         // --- 右クリック or Delete キーで hover 中の内側ノード削除 ---
         // (両端は不可。context_menu は `FnOnce` on_action を再利用できないため、削除は
@@ -353,16 +372,8 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
 
             // カーブ (samples を px 化)。
             if samples_owned.len() >= 2 {
-                let segs: Vec<LineSegment> = samples_owned
-                    .windows(2)
-                    .map(|w| {
-                        let (ax, ay) = (plot.x + w[0].0 * plot.w, plot.y + (1.0 - w[0].1) * plot.h);
-                        let (bx, by) = (plot.x + w[1].0 * plot.w, plot.y + (1.0 - w[1].1) * plot.h);
-                        LineSegment { a: [ax, ay], b: [bx, by], color: style.line_color }
-                    })
-                    .collect();
                 ui.push_lines(LineBatch {
-                    segments: segs.into(),
+                    segments: polyline(plot, &samples_owned, style.line_color),
                     line_width_px: style.line_width_px.max(1.0),
                     clip_rect: Some(rect),
                 });
@@ -375,7 +386,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 }
                 let mt = f32::midpoint(nodes_owned[seg].time, nodes_owned[seg + 1].time);
                 let my = sample_y_at(&samples_owned, mt);
-                let (hx, hy) = (plot.x + mt * plot.w, plot.y + (1.0 - my) * plot.h);
+                let (hx, hy) = to_px(plot, mt, my);
                 let r = style.node_radius_px * 0.6;
                 ui.push_rect(RectCommand {
                     rect: Rect { x: hx - r, y: hy - r, w: r * 2.0, h: r * 2.0 },
@@ -389,7 +400,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
 
             // ノード (角丸円)。
             for (i, nd) in nodes_owned.iter().enumerate() {
-                let (nx, ny) = (plot.x + nd.time * plot.w, plot.y + (1.0 - nd.value) * plot.h);
+                let (nx, ny) = to_px(plot, nd.time, nd.value);
                 let r = style.node_radius_px;
                 let fill = if Some(i as u32) == Some(drag_tag) {
                     style.node_drag_color
@@ -582,31 +593,15 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             // 比較用の系列は前景の **下** に、 同じインクの薄い版で先に描く。
             let faint = Color { a: style.line_color.a * 0.3, ..style.line_color };
             for reference in references_owned.iter().filter(|r| r.len() >= 2) {
-                let segs: Vec<LineSegment> = reference
-                    .windows(2)
-                    .map(|w| {
-                        let (ax, ay) = (plot.x + w[0].0 * plot.w, plot.y + (1.0 - w[0].1) * plot.h);
-                        let (bx, by) = (plot.x + w[1].0 * plot.w, plot.y + (1.0 - w[1].1) * plot.h);
-                        LineSegment { a: [ax, ay], b: [bx, by], color: faint }
-                    })
-                    .collect();
                 ui.push_lines(LineBatch {
-                    segments: segs.into(),
+                    segments: polyline(plot, reference, faint),
                     line_width_px: style.line_width_px.max(1.0),
                     clip_rect: Some(rect),
                 });
             }
             if samples_owned.len() >= 2 {
-                let segs: Vec<LineSegment> = samples_owned
-                    .windows(2)
-                    .map(|w| {
-                        let (ax, ay) = (plot.x + w[0].0 * plot.w, plot.y + (1.0 - w[0].1) * plot.h);
-                        let (bx, by) = (plot.x + w[1].0 * plot.w, plot.y + (1.0 - w[1].1) * plot.h);
-                        LineSegment { a: [ax, ay], b: [bx, by], color: style.line_color }
-                    })
-                    .collect();
                 ui.push_lines(LineBatch {
-                    segments: segs.into(),
+                    segments: polyline(plot, &samples_owned, style.line_color),
                     line_width_px: style.line_width_px.max(1.0),
                     clip_rect: Some(rect),
                 });
@@ -623,8 +618,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
                 ui.push_lines(LineBatch { segments: segs.into(), line_width_px: 1.5, clip_rect: Some(rect) });
                 let r = style.node_radius_px.max(2.0);
                 for (x, y) in &cursors_owned {
-                    let cx = plot.x + x.clamp(0.0, 1.0) * plot.w;
-                    let cy = plot.y + (1.0 - y.clamp(0.0, 1.0)) * plot.h;
+                    let (cx, cy) = to_px(plot, x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
                     ui.push_rect(RectCommand {
                         rect: Rect { x: cx - r, y: cy - r, w: 2.0 * r, h: 2.0 * r },
                         fill: style.cursor_color,

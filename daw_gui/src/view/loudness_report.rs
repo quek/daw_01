@@ -548,7 +548,7 @@ fn draw_presets(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect, y: f32) -> 
             ui.panel(
                 ("lr_preset_sel", i),
                 Rect { x, y: y + BTN_H, w: bw, h: 2.0 },
-                p.accent,
+                p.accent_line_on(p.panel),
                 0.0,
             );
         }

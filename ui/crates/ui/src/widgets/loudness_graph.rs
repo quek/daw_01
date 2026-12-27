@@ -49,7 +49,7 @@ impl LoudnessGraphStyle {
             grid: p.grid_line,
             label: p.text_dim.with_alpha(0.9),
             fill: p.accent.with_alpha(0.45),
-            line: p.adapt_on(p.inset_bg, p.border_focus),
+            line: p.accent_line_on(p.inset_bg),
             secondary_line: p.text_dim.with_alpha(0.75),
             target_line: p.meter_yellow,
             over_fill: p.meter_red.with_alpha(0.55),

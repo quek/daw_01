@@ -31,6 +31,14 @@ pub(super) struct Indicator {
     pub ink: Color,
 }
 
+impl Indicator {
+    /// クローム面 (停止列 / 見出し / 空セル) に置く標識: インクを [`icons::symbol_ink`] にする。
+    #[must_use]
+    pub(super) fn on_chrome(self, p: &Palette) -> Self {
+        Self { ink: icons::symbol_ink(p, self.eff_bg), ..self }
+    }
+}
+
 /// このフレームのポインタ状態 (どこに乗っているか / 何を押しているか)。
 ///
 /// hover は **押せる場所の判定 ([`press::zone_at`]) をそのまま通す**ので、光る場所と
@@ -260,7 +268,7 @@ fn head_row(
     let bg = f.style.header_bg;
     let stop_hit = Rect { x: l.stop_col.x, y: l.head.y, w: l.stop_col.w, h: l.head.h };
     let stop_ind =
-        interactive_indicator(p, bg, fb.hover == Some(press::Zone::GlobalStop), false);
+        interactive_indicator(p, bg, fb.hover == Some(press::Zone::GlobalStop), false).on_chrome(p);
     push_stop_glyph(hctx, square_in(stop_hit, 10.0), stop_ind);
     global_return_button(hctx, f, fb);
 
@@ -325,8 +333,8 @@ fn draw_scene_head(
         style.header_bg,
         fb.hover == Some(press::Zone::SceneLaunch(scene.id)),
         fb.is_held(LauncherButton::Scene(scene.id)),
-    );
-    let ind = Indicator { ink: chrome_ink(p, ind), ..ind };
+    )
+    .on_chrome(p);
     push_launch_glyph(hctx, btn, ind, scene.follow);
     let label = Rect {
         x: btn.x + btn.w + 2.0,
@@ -476,7 +484,8 @@ fn row_buttons(
         bg,
         fb.hover == Some(press::Zone::RowStop(row_key)),
         stop_queued && fb.blink,
-    );
+    )
+    .on_chrome(p);
     push_stop_glyph(hctx, square_in(stop_rect, 8.0), stop_ind);
     row_return_button(hctx, f, fb, row_key, top, height, view);
     // **残り拍の数字はここに出さない。** 停止列 / 返す列は 16px しか無く、
@@ -495,7 +504,8 @@ fn global_return_button(hctx: &mut HeavyCtx<'_, '_, AppData>, f: &ArrangementFra
         f.style.header_bg,
         fb.hover == Some(press::Zone::GlobalReturn),
         false,
-    );
+    )
+    .on_chrome(p);
     push_return_glyph(hctx, square_in(ret_hit, 12.0), ret_ind, false, f.style);
 }
 
@@ -520,7 +530,8 @@ fn row_return_button(
         f.style.header_bg,
         fb.hover == Some(press::Zone::RowReturn(row_key)),
         ret_queued && fb.blink,
-    );
+    )
+    .on_chrome(p);
     push_return_glyph(hctx, square_in(ret_rect, 10.0), ret_ind, view.launcher_owns(), f.style);
 }
 
@@ -654,7 +665,8 @@ fn draw_empty_cell(
         composite_over(p.control.with_alpha(base), bg),
         fb.hovers_cell_launch(key),
         fb.is_held(LauncherButton::Cell(key)),
-    );
+    )
+    .on_chrome(p);
     push_launch_hover_wash(hctx, fb, key, r, f.style, btn_ind);
     push_chip(hctx, btn, btn_ind);
     let s = (btn.w * 0.6).max(3.0);
@@ -665,7 +677,7 @@ fn draw_empty_cell(
         let dot = p.adapt_on(btn_ind.eff_bg, p.meter_red);
         push_rounded(hctx, inner, dot, Color::TRANSPARENT, s * 0.5);
     } else {
-        push_rounded(hctx, inner, chrome_ink(p, btn_ind), Color::TRANSPARENT, 0.0);
+        push_rounded(hctx, inner, btn_ind.ink, Color::TRANSPARENT, 0.0);
     }
 }
 
@@ -1028,14 +1040,7 @@ fn push_launch_glyph(
 /// (`arrangement/header.rs` が `▽` / `▷` で踏んだのと同じ罠)。
 fn push_stop_glyph(hctx: &mut HeavyCtx<'_, '_, AppData>, btn: Rect, ind: Indicator) {
     push_rounded(hctx, btn, ind.chip, Color::TRANSPARENT, 2.0);
-    let ink = chrome_ink(hctx.palette(), ind);
-    push_rounded(hctx, icons::stop_square(btn), ink, Color::TRANSPARENT, 0.0);
-}
-
-/// クローム面 (停止列 / 見出し / 空セル) に置く ■ ▶ ▶| の色。ノブの指針などと同じハンドル色を、実効背景の上で
-/// 立つ明度に寄せる。クリップの塗りの上の ▶ には使わない (任意の色の上では `ink_for` の白黒 2 択が最も読める)。
-fn chrome_ink(p: &Palette, ind: Indicator) -> Color {
-    p.adapt_on(ind.eff_bg, p.handle_active)
+    push_rounded(hctx, icons::stop_square(btn), ind.ink, Color::TRANSPARENT, 0.0);
 }
 
 /// ▶| (Switch Playback to Arranger)。`lit` でランチャー主導の行を強調する。
@@ -1051,7 +1056,7 @@ fn push_return_glyph(
     // そのまま背景として渡すと、明るい面の上で寄せ足りずに沈む)。
     let p = hctx.palette();
     let accent =
-        if lit { p.adapt_on(ind.eff_bg, style.playhead_color) } else { chrome_ink(p, ind) };
+        if lit { p.adapt_on(ind.eff_bg, style.playhead_color) } else { ind.ink };
     hctx.push_lines(icons::play_triangle(Rect { w: btn.w - 3.0, ..btn }, accent, None));
     // 右端の縦棒で「アレンジ (右) へ返す」を表す。
     push_rounded(

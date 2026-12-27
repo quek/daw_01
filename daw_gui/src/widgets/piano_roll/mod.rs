@@ -599,7 +599,7 @@ impl PianoRollStyle {
             note_muted_hatch_spacing_px: 5.0,
             note_muted_hatch_width_px: 1.0,
             time_range_fill: p.accent.with_alpha(0.18),
-            time_range_edge: p.accent.with_alpha(0.85),
+            time_range_edge: p.accent_line_on(p.window_bg).with_alpha(0.85),
             note_selected_fill: p.selection_warm,
             // 選択リングは velocity / クリップ色で着色された note の上に乗るので極性固定 (常に明)。
             note_selected_border: p.selection_ring_outer,
@@ -616,7 +616,7 @@ impl PianoRollStyle {
             playhead_color: d.playhead,
             playhead_width_px: 2.5,
             velocity_lane_bg: p.panel,
-            velocity_bar_color: p.accent,
+            velocity_bar_color: p.accent_line_on(p.panel),
             velocity_bar_width_px: 2.0,
             velocity_head_radius_px: lane::HEAD_RADIUS,
             velocity_unselected_alpha: 0.35,

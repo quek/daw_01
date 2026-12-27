@@ -284,7 +284,7 @@ impl LevelMeterStyle {
             scale_tick_color: p.text_dim.with_alpha(0.95),
             scale_zero_color: p.text,
             reference_db: None,
-            reference_color: p.adapt_text_on(p.inset_bg, p.border_focus),
+            reference_color: p.accent_line_on(p.inset_bg),
         }
     }
 }

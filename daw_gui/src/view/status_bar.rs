@@ -209,9 +209,8 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
                     h: 11.0 * 1.2,
                 },
                 11.0,
-                // status_message は成功 / 通知系の緑 = semantic な play
-                // (status success)。
-                app.theme.core.adapt_text_on(app.theme.core.header, app.theme.daw.play),
+                // 成功 / 通知の文字は「正常」の状態色 (`daw.play` は塗り用で、淡いテーマでは文字にすると濁る)。
+                app.theme.core.adapt_text_on(app.theme.core.header, app.theme.core.meter_green),
             );
         }
     }

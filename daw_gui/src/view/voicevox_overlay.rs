@@ -109,9 +109,8 @@ fn draw_progress_panel(
 
     let spin_cx = x + PAD + 9.0;
     let spin_cy = y + h * 0.5;
-    // 進捗系インタラクションは accent (= theme で progress fill に統一)。
-    // 背景はパレット自身のクローム面なので、テーマ従属の accent で常にコントラストが立つ。
-    draw_spinner(ui, "vox_overlay_spin", spin_cx, spin_cy, 9.0, phase, p.accent);
+    // 進捗は accent 系。細い線なので `accent_line_on`。
+    draw_spinner(ui, "vox_overlay_spin", spin_cx, spin_cy, 9.0, phase, p.accent_line_on(p.panel_raised));
 
     let text_x = x + PAD + 28.0;
     let mut ty = y + PAD;

@@ -206,25 +206,12 @@ impl AppData {
                         value: value.clamp(0.0, 1.0),
                         curve: 0.0,
                     };
-                    let idx = c
-                        .points
-                        .partition_point(|q| q.time <= p.time)
-                        .clamp(1, c.points.len()); // 両端の間にだけ挿入
-                    c.points.insert(idx, p);
+                    insert_mseg_point(&mut c.points, p);
                 }
             }
             ModSourceEdit::MsegMovePoint { index, time, value } => {
-                if let ModSourceKind::Mseg(c) = &mut m.kind
-                    && index < c.points.len()
-                {
-                    let n = c.points.len();
-                    // 両端は time 固定 (0.0 / 1.0)、 中間は隣接点間に clamp で単調維持。
-                    if index > 0 && index < n - 1 {
-                        let lo = c.points[index - 1].time + 1e-3;
-                        let hi = c.points[index + 1].time - 1e-3;
-                        c.points[index].time = time.clamp(lo, hi);
-                    }
-                    c.points[index].value = value.clamp(0.0, 1.0);
+                if let ModSourceKind::Mseg(c) = &mut m.kind {
+                    move_mseg_point(&mut c.points, index, time, value);
                 }
                 scrub = true;
             }
@@ -663,4 +650,62 @@ impl AppData {
         });
     }
 
+}
+
+/// 隣り合う 2 点の間に収めた time。間が詰まって余地が無ければ中点。
+fn time_between(prev: f32, next: f32, time: f32) -> f32 {
+    let (lo, hi) = (prev + 1e-3, next - 1e-3);
+    if lo <= hi { time.clamp(lo, hi) } else { f32::midpoint(prev, next) }
+}
+
+/// 点を動かす。両端は time 固定 (0.0 / 1.0)、中間は隣の点の間に収めて単調を保つ。
+fn move_mseg_point(points: &mut [common::model::MsegPoint], index: usize, time: f32, value: f32) {
+    if index >= points.len() {
+        return;
+    }
+    if index > 0 && index + 1 < points.len() {
+        points[index].time = time_between(points[index - 1].time, points[index + 1].time, time);
+    }
+    points[index].value = value.clamp(0.0, 1.0);
+}
+
+/// 点を両端の間にだけ足す (time が 0.0 / 1.0 ちょうどでも、両端の点の外側には入れない)。
+fn insert_mseg_point(points: &mut Vec<common::model::MsegPoint>, mut p: common::model::MsegPoint) {
+    if points.len() < 2 {
+        return;
+    }
+    let idx = points.partition_point(|q| q.time <= p.time).clamp(1, points.len() - 1);
+    p.time = time_between(points[idx - 1].time, points[idx].time, p.time);
+    points.insert(idx, p);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use common::model::MsegPoint;
+
+    fn point(time: f32, value: f32) -> MsegPoint {
+        MsegPoint { time, value, curve: 0.0 }
+    }
+
+    /// エディタの左右の余白を押すと time はちょうど 0.0 / 1.0 で届く。両端の点は入れ替わらず、続けて足した点も動かせる。
+    #[test]
+    fn mseg_points_added_at_the_very_ends_stay_between_the_end_points() {
+        for edge in [0.0, 1.0] {
+            let mut points = vec![point(0.0, 0.2), point(1.0, 0.3)];
+            for value in [0.6, 0.7, 0.8] {
+                insert_mseg_point(&mut points, point(edge, value));
+            }
+            assert_eq!((points[0].time, points[0].value), (0.0, 0.2), "始点 (edge {edge})");
+            let last = points[points.len() - 1];
+            assert_eq!((last.time, last.value), (1.0, 0.3), "終点 (edge {edge})");
+            assert!(points.windows(2).all(|w| w[0].time < w[1].time), "昇順 (edge {edge}): {points:?}");
+        }
+    }
+
+    /// 既に time が重なった点 (古い保存データ) を掴んでも落ちない。
+    #[test]
+    fn mseg_time_between_coincident_neighbours_does_not_panic() {
+        assert!((time_between(1.0, 1.0, 0.4) - 1.0).abs() < 1e-6);
+    }
 }

@@ -49,7 +49,7 @@ pub(crate) fn draw(ui: &mut Ui<'_, AppData>, app: &AppData, f: &ArrangementFrame
     if l.collapsed || l.pane.w <= 0.0 || f.launcher_view.rings.is_empty() {
         return;
     }
-    let color = app.theme.core.accent;
+    let color = app.theme.core.accent_line_on(app.theme.core.window_bg);
     let rects: Vec<Rect> = f.launcher_view.rings.iter().filter_map(|r| ring_rect(f, r)).collect();
     ui.heavy(("arrangement_launcher_ring", &f.id), |hctx| {
         hctx.with_clip_rect(l.grid, |hctx| {

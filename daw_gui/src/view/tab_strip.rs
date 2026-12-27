@@ -152,7 +152,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         ui.panel(
             "tab_drop_indicator",
             Rect { x: x - 1.0, y: area.y + 2.0, w: 2.0, h: area.h - 2.0 },
-            core.accent,
+            core.accent_line_on(core.header),
             0.0,
         );
     }
@@ -266,7 +266,7 @@ fn draw_tab(
         ui.panel(
             ("tab_active_line", key.0),
             Rect { x: rect.x, y: rect.y + rect.h - 2.0, w: rect.w, h: 2.0 },
-            core.accent,
+            core.accent_line_on(fill),
             0.0,
         );
     }
@@ -274,9 +274,9 @@ fn draw_tab(
     let text_y = rect.y + (rect.h - FONT) * 0.5;
     let mut x = rect.x + 8.0;
     if ps.transport.is_playing {
-        // 再生中の ▶ は**タブの面の上で**読めること (ライトテーマだと固定の緑が
+        // 再生中の ▶ は**タブの面の上で**読めること (ライトテーマだと固定の色が
         // `control` に沈む)。色相を保ったまま明度だけ寄せる。
-        let play = core.adapt_on(fill, app.theme.daw.play);
+        let play = core.adapt_on(fill, core.meter_green);
         ui.label_at(("tab_play", key.0), "\u{25B6}", x, text_y, FONT, play);
         x += 14.0;
     }

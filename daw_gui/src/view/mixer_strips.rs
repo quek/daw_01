@@ -447,7 +447,7 @@ fn handle_name_band_drag(
     if !released {
         ui.push_rect(RectCommand {
             rect: line,
-            fill: app.theme.core.accent,
+            fill: app.theme.core.accent_line_on(app.theme.core.panel),
             border: Color::TRANSPARENT,
             border_width: 0.0,
             radius: [1.5; 4],
@@ -638,7 +638,7 @@ fn draw_strip(
         ui.push_rect(RectCommand {
             rect,
             fill: Color::TRANSPARENT,
-            border: p.border_focus,
+            border: p.accent_line_on(p.panel),
             border_width: 2.0,
             radius: [4.0; 4],
             clip_rect: None,

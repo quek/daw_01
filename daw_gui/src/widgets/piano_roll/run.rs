@@ -1857,7 +1857,7 @@ fn draw_legend(
             if is_target {
                 ui.push_rect(RectCommand::uniform_radius(
                     Rect { x: row.x, y: row.y, w: 3.0, h: row.h },
-                    p.accent,
+                    p.accent_line_on(p.panel_raised),
                     1.5,
                 ));
             }

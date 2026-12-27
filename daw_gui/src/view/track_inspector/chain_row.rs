@@ -207,7 +207,7 @@ pub(super) fn draw_disclosure(
         x,
         row.y + 8.0,
         9.0,
-        if open { p.adapt_text_on(p.panel_raised, p.border_focus) } else { p.text_dim },
+        if open { p.accent_text_on(p.panel_raised) } else { p.text_dim },
     );
 }
 

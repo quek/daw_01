@@ -2,7 +2,7 @@
 
 use std::hash::Hash;
 
-use daw_ui_core::{Edit, ToggleButtonStyle, Ui};
+use daw_ui_core::{Edit, Palette, ToggleButtonStyle, Ui};
 use daw_ui_renderer::{Color, LineBatch, LineSegment, Rect};
 
 use crate::app::AppData;
@@ -11,6 +11,12 @@ use crate::app::AppData;
 const SIZE: f32 = 18.0;
 const THIN: f32 = 1.5;
 const THICK: f32 = 3.0;
+
+/// クローム面 `bg` に置く ■ ▶ ▶| の色。ノブの指針などと同じハンドル色を、`bg` の上で立つ明度に寄せる。
+/// クリップの塗りの上の ▶ には使わない (任意の色の上では `Palette::ink_for` の白黒 2 択が最も読める)。
+pub(crate) fn symbol_ink(p: &Palette, bg: Color) -> Color {
+    p.adapt_on(bg, p.handle_active)
+}
 
 type Line = [[f32; 2]; 2];
 

@@ -24,7 +24,8 @@
 //! ```
 //!
 //! 書かなかったトークンは `base` から継承するので、**後からトークンが増えても既存の
-//! テーマファイルは壊れない**。未知のキーは警告して無視する (前方互換)。
+//! テーマファイルは壊れない**。ほかの色から分かれたトークンは、元の色だけを書いたファイルでは元の色に従う
+//! ([`FOLLOWS`])。未知のキーは警告して無視する (前方互換)。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -56,7 +57,7 @@ palette! {
         record_arm: Color::rgb(0.90, 0.50, 0.22), srgb(0.753, 0.353, 0.055);
         /// solo ON / metronome ON。予約された warning yellow。
         solo: Color::rgb(0.97, 0.82, 0.30), srgb(0.910, 0.725, 0.039);
-        /// play / transport 稼働 LED・status success。わずかに teal 寄りの green。
+        /// play / transport 稼働 LED。わずかに teal 寄りの green。
         play: Color::rgb(0.28, 0.80, 0.48), srgb(0.071, 0.502, 0.251);
 
         // ===== clip 既定色 / ドラッグゴースト =====
@@ -132,8 +133,6 @@ palette! {
         /// 借用していた `TEXT` と厳密に一致させてある (ダークのピクセルを変えないため)。
         /// ライトでは暗中立色に反転するので、明るいクリップの上でも枠が沈まない。
         highlight_ring: Color::rgb(0.880, 0.902, 0.945), srgb(0.102, 0.122, 0.157);
-        /// 同 glow wash (リングと同色の低 alpha 版として使う)。
-        highlight_glow: Color::rgba(0.880, 0.902, 0.945, 0.22), srgba(0.102, 0.122, 0.157, 0.20);
 
         // ===== ヘルプ (F1) =====
 
@@ -284,15 +283,17 @@ fn black_colors() -> (Palette, DawColors) {
     d.clip_default = srgb(0.110, 0.380, 0.200);
     d.clip_default_border = srgb(0.180, 0.560, 0.310);
     d.highlight_ring = srgb(0.910, 0.910, 0.910);
-    d.highlight_glow = srgba(0.910, 0.910, 0.910, 0.22);
     (c, d)
 }
 
 /// 組込み「パステル」: ライトを土台に、床をラベンダー、バーとパネルを淡い桜色、窪みを水色寄りの藤色、accent・
-/// 計測・カーブを桜色へ差し替える。accent は淡いので塗り専用で、文字・選択枠・細線は同系で濃い
-/// `border_focus` (ローズ) を使う。値は [`srgb`] で画面上の見た目から書く。
+/// 計測・カーブを桜色へ差し替える。accent は淡いので、線と文字の元になる
+/// `border_focus` は同系で濃いローズにする。値は [`srgb`] で画面上の見た目から書く。
 fn pastel_colors() -> (Palette, DawColors) {
     let mut c = Palette::light();
+    // 文字・塗りの上の文字・暗転・枠に共通の濃いプラムと、グリッドの紫。
+    let plum = srgb(0.216, 0.165, 0.310);
+    let grid = srgb(0.302, 0.180, 0.502);
     // 面: 床 (ラベンダー) の上に、淡い桜色の panel → raised が浮く。白は使わない。
     c.window_bg = srgb(0.886, 0.863, 0.949);
     c.inset_bg = srgb(0.835, 0.847, 0.953);
@@ -308,7 +309,7 @@ fn pastel_colors() -> (Palette, DawColors) {
     c.border_hover = srgb(0.600, 0.510, 0.745);
     c.border_focus = srgb(0.804, 0.369, 0.533);
     // 文字: 黒でなく濃いプラム。
-    c.text = srgb(0.216, 0.165, 0.310);
+    c.text = plum;
     c.text_dim = srgb(0.392, 0.337, 0.494);
     c.text_faint = srgb(0.565, 0.518, 0.659);
     c.text_error = srgb(0.725, 0.118, 0.255);
@@ -316,39 +317,38 @@ fn pastel_colors() -> (Palette, DawColors) {
     c.accent = srgb(0.980, 0.690, 0.792);
     c.accent_wash = srgba(0.965, 0.545, 0.690, 0.28);
     // 桜色や淡いクリップの上の文字も、本文と同じ濃いプラム。
-    c.ink_on_bright = srgb(0.216, 0.165, 0.310);
+    c.ink_on_bright = plum;
     c.selection_warm = srgb(1.000, 0.718, 0.475);
     c.loop_band = srgb(0.290, 0.545, 0.780);
     c.marquee_fill = srgba(0.910, 0.451, 0.635, 0.18);
     c.marquee_border = srgba(0.780, 0.290, 0.490, 0.85);
     c.focus_ring = srgb(0.780, 0.349, 0.557);
     // 標識の裏打ちチップ (ランチャーの ■ / ▶) も灰色でなくプラムに。
-    c.scrim = srgba(0.216, 0.165, 0.310, 0.50);
+    c.scrim = plum.with_alpha(0.50);
     // グリッド / スクロールバー / つまみ / 暗転: ライトの寒色インクを紫へ。
-    c.grid_line = srgba(0.302, 0.180, 0.502, 0.13);
-    c.grid_line_strong = srgba(0.302, 0.180, 0.502, 0.28);
-    c.grid_line_faint = srgba(0.302, 0.180, 0.502, 0.07);
-    c.scrollbar_track = srgba(0.302, 0.180, 0.502, 0.07);
+    c.grid_line = grid.with_alpha(0.13);
+    c.grid_line_strong = grid.with_alpha(0.28);
+    c.grid_line_faint = grid.with_alpha(0.07);
+    c.scrollbar_track = grid.with_alpha(0.07);
     c.scrollbar_thumb = srgba(0.478, 0.376, 0.678, 0.50);
     c.scrollbar_thumb_hover = srgba(0.400, 0.290, 0.620, 0.70);
     c.handle = srgb(0.439, 0.353, 0.616);
     // ノブの指針もこの色なので、黒に見えない明るめのすみれ色にする。
     c.handle_active = srgb(0.518, 0.376, 0.784);
-    c.backdrop = srgba(0.216, 0.165, 0.310, 0.38);
+    c.backdrop = plum.with_alpha(0.38);
     c.scrub_drag_bg = srgb(0.769, 0.835, 0.976);
     c.scrub_drag_bg_warm = srgb(1.000, 0.851, 0.765);
     c.ime_preedit_underline = srgb(0.729, 0.384, 0.196);
     // 状態色 (DSP / CPU の文字): 「正常」 は緑でなくすみれ色。桜色だと超過の赤と紛れる。
     c.meter_green = srgb(0.478, 0.337, 0.757);
     c.meter_yellow = srgb(0.651, 0.494, 0.086);
-    c.meter_orange = srgb(0.816, 0.424, 0.220);
     c.meter_red = srgb(0.800, 0.216, 0.337);
     // レベルメーターの棒: 桜色 → ローズ → 珊瑚 (0 dB 超えの赤だけは警告として残す)。
     c.level_low = srgb(0.980, 0.620, 0.745);
     c.level_mid = srgb(0.945, 0.455, 0.620);
     c.level_high = srgb(0.945, 0.420, 0.380);
     c.scope_right = c.meter_green;
-    // LFO / MSEG / オートメーションの線も棒メーターと同じ桜色。
+    // LFO / MSEG の線も棒メーターと同じ桜色。
     c.curve = c.level_low;
 
     let mut d = DawColors::light();
@@ -360,7 +360,7 @@ fn pastel_colors() -> (Palette, DawColors) {
     d.play = c.accent;
     // 未着色クリップの既定はミント。枠は半透明のプラムを塗りに重ね、クリップの色を濃くした色にする。
     d.clip_default = srgb(0.690, 0.886, 0.824);
-    d.clip_default_border = srgba(0.216, 0.165, 0.310, 0.40);
+    d.clip_default_border = plum.with_alpha(0.40);
     // リンク複製のゴーストは桜色 (独立の橙とは色相で分かれる)、EQ カーブは 1px の細線なので一段濃いローズ。
     d.ghost_linked = srgb(0.945, 0.455, 0.690);
     d.strip_eq_curve = c.level_mid;
@@ -370,8 +370,7 @@ fn pastel_colors() -> (Palette, DawColors) {
     d.key_black = srgb(0.286, 0.231, 0.388);
     d.note_velocity_low = srgb(0.937, 0.682, 0.800);
     d.note_velocity_high = srgb(0.420, 0.267, 0.690);
-    d.highlight_ring = srgb(0.216, 0.165, 0.310);
-    d.highlight_glow = srgba(0.216, 0.165, 0.310, 0.20);
+    d.highlight_ring = plum;
     (c, d)
 }
 
@@ -417,6 +416,16 @@ fn parse_hex_color(s: &str) -> Option<Color> {
     }
 }
 
+/// (元の色, それに従う色)。ほかの色から分かれたトークンの一覧。テーマファイルが元の色だけを書いていれば、
+/// 従う側も同じ色にする (分かれる前に書かれたファイルの見た目を変えない)。`meter_orange` は `level_high` の旧名。
+const FOLLOWS: &[(&str, &str)] = &[
+    ("accent", "border_focus"),
+    ("accent", "scope_right"),
+    ("meter_green", "level_low"),
+    ("meter_yellow", "level_mid"),
+    ("meter_orange", "level_high"),
+];
+
 /// テーマ JSON 1 本を [`Theme`] に。パース失敗は `Err`、**未知のトークン名は警告して無視**
 /// (前方/後方互換: 新トークンが増えても古いテーマファイルが壊れず、古い daw_01 で
 /// 新しいテーマファイルを開いても落ちない)。
@@ -445,7 +454,11 @@ pub fn load_theme_file(path: &Path) -> anyhow::Result<Theme> {
             tracing::warn!(theme = %id, key, value, "色として読めない値 (#rgb / #rrggbb / #rrggbbaa)");
             continue;
         };
-        if !core.set_by_name(key, color) && !daw.set_by_name(key, color) {
+        let follower = FOLLOWS.iter().any(|(source, _)| *source == key.as_str());
+        for (_, dependent) in FOLLOWS.iter().filter(|(source, dep)| *source == key.as_str() && !file.colors.contains_key(*dep)) {
+            core.set_by_name(dependent, color);
+        }
+        if !core.set_by_name(key, color) && !daw.set_by_name(key, color) && !follower {
             tracing::warn!(theme = %id, key, "未知のトークン名 (無視)");
         }
     }
@@ -553,7 +566,7 @@ mod tests {
         assert!(Theme::builtin("black").unwrap().core.is_dark());
     }
 
-    /// 淡い面の上でも文字が沈まない (強調の文字は、使う側と同じ `adapt_text_on` を通して測る)。
+    /// 淡い面の上でも文字が沈まない (強調の文字は、使う側と同じ `accent_text_on` を通して測る)。
     #[test]
     fn pastel_text_is_readable_on_every_chrome_surface() {
         let t = Theme::builtin("pastel").unwrap();
@@ -566,14 +579,14 @@ mod tests {
             assert!(dim >= 4.5, "{name}: 二次テキスト {dim:.2}");
         }
         for (what, fg, bg) in [
-            ("強調の文字", p.adapt_text_on(p.panel, p.border_focus), p.panel),
+            ("強調の文字", p.accent_text_on(p.panel), p.panel),
             ("accent 塗りの上の文字", p.ink_on_accent(), p.accent),
             ("エラー文字", p.text_error, p.panel),
         ] {
             let r = contrast_ratio(fg, bg);
             assert!(r >= 4.5, "{what} {r:.2}");
         }
-        for name in ["meter_green", "meter_yellow", "meter_orange", "meter_red"] {
+        for name in ["meter_green", "meter_yellow", "meter_red"] {
             let r = contrast_ratio(p.get_by_name(name).unwrap(), p.panel);
             assert!(r >= 3.0, "{name} {r:.2}");
         }
@@ -603,7 +616,30 @@ mod tests {
         let light = Theme::builtin("light").unwrap();
         assert_eq!(theme.core.panel, light.core.panel);
         assert_eq!(theme.daw.solo, light.daw.solo);
+        // 元の色から分かれたトークンは、元の色だけを書けば付いてくる。
+        assert_eq!(theme.core.border_focus, theme.core.accent);
+        assert_eq!(theme.core.scope_right, theme.core.accent);
+        assert_eq!(theme.core.level_mid, light.core.level_mid, "元の色を書いていなければベースのまま");
         // 未知キーは無視されるだけで、読み込み自体は成功する (前方互換)。
+    }
+
+    /// 従う側を自分で書いたテーマでは、書いた色が勝つ。旧名も効く。
+    #[test]
+    fn explicit_colors_win_over_the_followed_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mine.json");
+        std::fs::write(&path, r##"{ "colors": { "accent": "#268bd2", "border_focus": "#ff0000", "meter_orange": "#00ff00" } }"##).unwrap();
+        let theme = load_theme_file(&path).unwrap();
+        assert_eq!(theme.core.border_focus, parse_hex_color("#ff0000").unwrap());
+        assert_eq!(theme.core.level_high, parse_hex_color("#00ff00").unwrap());
+    }
+
+    /// 従う関係の名前がトークンとずれたら、黙って効かなくなる。
+    #[test]
+    fn follows_names_existing_tokens() {
+        for (_, dependent) in FOLLOWS {
+            assert!(Palette::token_names().contains(dependent), "{dependent}");
+        }
     }
 
     #[test]

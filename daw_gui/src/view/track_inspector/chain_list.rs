@@ -347,7 +347,7 @@ fn indent_of(r: &ChainRow) -> f32 {
 /// 展開中 chain の区間を示す左端の色帯 (深さぶん)。
 fn draw_bars(ui: &mut Ui<'_, AppData>, r: &ChainRow, row_rect: Rect, p: &daw_ui_core::Palette) {
     for (k, c) in r.bars.iter().enumerate() {
-        let col = rgb_or(*c, p.accent);
+        let col = rgb_or(*c, p.accent_line_on(p.panel));
         ui.panel(
             ("inspector_chain_bar", r.chain, r.index, k),
             Rect { x: row_rect.x + k as f32 * BAR_W, y: row_rect.y - ROW_GAP, w: BAR_W - 1.0, h: row_rect.h + ROW_GAP },
@@ -429,7 +429,7 @@ pub(super) fn draw_row_bg(
     } else {
         p.panel_raised
     };
-    let border = if selected { p.border_focus } else { Color::TRANSPARENT };
+    let border = if selected { p.accent_line_on(fill) } else { Color::TRANSPARENT };
     ui.panel_with_border(("inspector_chain_row_bg", key), rect, fill, border, if selected { 1.0 } else { 0.0 }, 3.0);
 }
 

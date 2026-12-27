@@ -20,7 +20,7 @@
 //!    呼び出し側が 2 択を間違えないよう、選択は [`Palette::ink_for`] /
 //!    [`Palette::waveform_for`] に畳んである。
 //! 3. **色相固定・明度可変 (semantic hue)** — メーター ramp / accent / curve。色相が意味を
-//!    運ぶので反転させないが、背景の明度に合わせて明度・彩度は調整する。
+//!    運ぶので反転させないが、背景の明度に合わせて明度・彩度は調整する (色調そのものが違うパステルは色相も変える)。
 //!
 //! アイデンティティ色 (ユーザーが選んだトラック色・automation lane のカテゴリ色) は
 //! **テーマ非従属**。薄い面の上で沈む場合は [`Palette::adapt_on`] で色相を保ったまま
@@ -170,7 +170,8 @@ palette! {
         border: Color::rgb(0.165, 0.180, 0.215), srgb(0.604, 0.631, 0.682);
         /// hover 中の枠 (split handle・drop 標的。ダーク値は旧 `BORDER.lighten(0.15)` と一致)。
         border_hover: Color::rgb(0.2903, 0.3030, 0.3328), srgb(0.482, 0.518, 0.580);
-        /// focus / open 状態の明るい枠 (accent 派生)。
+        /// accent と同系で、線として読める濃さの色。focus / open 状態の枠と、[`Palette::accent_line_on`] /
+        /// [`Palette::accent_text_on`] (選択枠・細線・強調の文字) の元。
         border_focus: Color::rgb(0.34, 0.58, 0.98), srgb(0.114, 0.435, 0.816);
 
         // ===== テキスト =====
@@ -190,8 +191,8 @@ palette! {
 
         // ===== アクセント =====
 
-        /// PRIMARY accent: 行/欄の選択・focus・アクティブトグル ON・押下・menu hover・リンク・
-        /// progress fill・fader fill。
+        /// PRIMARY accent: 行/欄の選択・アクティブトグル ON・押下・menu hover・progress fill・fader fill。
+        /// **塗り専用** (淡いテーマがある)。枠・線・文字は [`Palette::accent_line_on`] / [`Palette::accent_text_on`]。
         /// ライト値は **白文字が AA (4.5:1) で載る**濃さにしてある (実効 5.6:1)。
         /// ここを明るくすると選択行・menu hover の文字が読めなくなる。
         accent: Color::rgb(0.26, 0.62, 1.00), srgb(0.071, 0.400, 0.780);
@@ -254,24 +255,23 @@ palette! {
         /// IME 変換中 (preedit) の下線。警告色でも選択色でもない composition affordance。
         ime_preedit_underline: Color::rgb(0.95, 0.85, 0.55), srgb(0.604, 0.455, 0.067);
 
-        // ===== レベルメーター ramp (色相固定・明度可変) =====
+        // ===== 状態色 (正常 / 注意 / 超過。文字にも使う) =====
 
         meter_green: Color::rgb(0.30, 0.85, 0.40), srgb(0.106, 0.541, 0.227);
         meter_yellow: Color::rgb(0.92, 0.82, 0.30), srgb(0.612, 0.490, 0.039);
-        meter_orange: Color::rgb(0.95, 0.55, 0.25), srgb(0.722, 0.361, 0.063);
         meter_red: Color::rgb(0.95, 0.32, 0.30), srgb(0.722, 0.122, 0.102);
 
         // レベルメーター / 相関バーの棒とスコープの線 (下 → 上。0 dB 超えは `meter_red`)。`meter_*` は「正常 / 注意 / 超過」の
-        // 状態色として文字にも使うので、計測の絵だけをテーマの色調に合わせられるよう分けてある。
+        // 状態色として文字にも使うので、計測の絵だけをテーマの色調に合わせられるよう分けてある (dark / light で値が同じなのは意図どおり)。
         level_low: Color::rgb(0.30, 0.85, 0.40), srgb(0.106, 0.541, 0.227);
         level_mid: Color::rgb(0.92, 0.82, 0.30), srgb(0.612, 0.490, 0.039);
         level_high: Color::rgb(0.95, 0.55, 0.25), srgb(0.722, 0.361, 0.063);
-        /// オシロスコープの右チャンネルの線 (左は `level_low`)。左と色相で見分ける。
+        /// オシロスコープの右チャンネルの線 (左は `level_low`)。左と見分けられる色にする。
         scope_right: Color::rgb(0.26, 0.62, 1.00), srgb(0.071, 0.400, 0.780);
 
         // ===== モジュレーション / カーブエディタ =====
 
-        /// modulation / automation カーブ線。accent と区別する cyan。
+        /// modulation / automation カーブ線。
         curve: Color::rgb(0.42, 0.85, 0.95), srgb(0.055, 0.478, 0.549);
         /// 変調がかかっている param の **base 位置** マーカー (fader thumb / knob 指針 /
         /// scrubable 欄に出る中立グレーの目盛)。「変調前の値はここ」を示すだけなので中立色。
@@ -414,6 +414,20 @@ impl Palette {
     #[must_use]
     pub fn ink_on_accent(&self) -> Color {
         self.ink_for(self.accent)
+    }
+
+    /// `bg` の上に引く、accent の意味の**線・枠** (選択枠・ドロップ先・下線・書き込み位置)。
+    /// `accent` は塗り専用で、淡いテーマでは線にすると見えない。寄せる元を濃い `border_focus` にするので、
+    /// 淡い色を黒へ寄せたときのように濁らない。
+    #[must_use]
+    pub fn accent_line_on(&self, bg: Color) -> Color {
+        self.adapt_on(bg, self.border_focus)
+    }
+
+    /// [`accent_line_on`](Self::accent_line_on) の**文字**版 (4.5:1)。
+    #[must_use]
+    pub fn accent_text_on(&self, bg: Color) -> Color {
+        self.adapt_text_on(bg, self.border_focus)
     }
 
     /// `bg` の上に描く波形インク。色相 (寒色ブルー / 警告赤) を保ったまま明暗だけ切り替える。

@@ -225,7 +225,7 @@ fn draw_bus_comp(ctx: &MasterCtx<'_>, ui: &mut Ui<'_, AppData>, rect: Rect, bus:
     // ---- 針式 GR メーター (静的に OFF でも On レーンで効いていれば実際の GR を隠さない) ----
     let style = NeedleMeterStyle {
         bg: block_bg(app, on),
-        needle: if on { app.theme.daw.strip_gr } else { p.handle.with_alpha(0.65) },
+        needle: if on { app.theme.daw.strip_gr } else { p.handle },
         ..NeedleMeterStyle::from_palette(p)
     };
     ui.needle_meter(

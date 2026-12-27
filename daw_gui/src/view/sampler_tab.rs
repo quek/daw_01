@@ -103,7 +103,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
         ui.push_rect(RectCommand {
             rect: *r,
             fill: p.accent_wash,
-            border: p.accent,
+            border: p.accent_line_on(p.inset_bg),
             border_width: 1.0,
             radius: [0.0; 4],
             clip_rect: Some(wave),
@@ -327,7 +327,7 @@ fn draw_waveform(app: &AppData, ui: &mut Ui<'_, AppData>, wave: Rect, axis: &Rin
     // 書き込み位置 (= 今) の縦線。スイープでは波形が流れないので、これが無いと
     // 「どこまでが新しいか」が読めない。
     let head_x = axis.phys_to_x(axis.head_phys()).round();
-    segs.push(LineSegment { a: [head_x, wave.y], b: [head_x, wave.y + wave.h], color: p.adapt_on(p.inset_bg, p.border_focus) });
+    segs.push(LineSegment { a: [head_x, wave.y], b: [head_x, wave.y + wave.h], color: p.accent_line_on(p.inset_bg) });
     ui.push_lines(LineBatch { segments: Arc::from(segs), line_width_px: 1.0, clip_rect: Some(wave) });
     // 一時停止中は右端に帯を出す (書き込みが止まっていることの明示)。
     if st.paused {
@@ -469,6 +469,6 @@ pub fn draw_drag_chip(app: &AppData, ui: &mut Ui<'_, AppData>) {
     let Some((px, py)) = ui.pointer().pos else { return };
     let core = &app.theme.core;
     let chip = Rect { x: px + 12.0, y: py + 12.0, w: 130.0, h: 22.0 };
-    ui.panel_with_border("capture_drag_chip", chip, core.panel_raised, core.accent, 1.0, 3.0);
+    ui.panel_with_border("capture_drag_chip", chip, core.panel_raised, core.accent_line_on(core.panel_raised), 1.0, 3.0);
     ui.label_at("capture_drag_label", &label, chip.x + 8.0, chip.y + 5.0, 11.0, core.text);
 }

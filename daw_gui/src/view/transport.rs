@@ -575,7 +575,7 @@ fn draw_tempo_and_key(
 ///
 /// 操作は BPM と同じ: 縦ドラッグ (1 半音 / 10 px) / クリックで入力 / ダブルクリックで 0 / ◉ で変調 /
 /// ドラッグ中はレーンの録音 (`push_param_gesture`)。**0 以外は数字に色** を付ける (移調したまま気付かない
-/// ことを防ぐ)。色はテーマの `border_focus` (固定色を書かない)。表示は基準値 `Song::transpose` (レーンの
+/// ことを防ぐ)。色はテーマの `accent_text_on` (固定色を書かない)。表示は基準値 `Song::transpose` (レーンの
 /// カーブや変調の到達値は欄の変調帯が見せる = BPM と同じ)。
 fn draw_transpose(
     app: &AppData,
@@ -594,7 +594,7 @@ fn draw_transpose(
     let value = f64::from(song.transpose);
     let max = f64::from(common::transpose::TRANSPOSE_MAX_SEMITONES);
     let style = ScrubableNumberStyle {
-        text_color: if song.transpose == 0 { p.text } else { p.adapt_text_on(p.inset_bg, p.border_focus) },
+        text_color: if song.transpose == 0 { p.text } else { p.accent_text_on(p.inset_bg) },
         sensitivity: 0.1,
         range: Some((-max, max)),
         ..scrub_style_bpm(&app.theme)
@@ -662,7 +662,7 @@ fn draw_playback_buttons(
     draw_readout(ui, "transport_pos_time", &time_text, x, TIME_READOUT_W, readout_y, p.text);
     x += TIME_READOUT_W + 12.0;
 
-    // Play/Stop: icon (▶ / ■) + 緑色 toggle。 再生中は緑 LED で active 強調。
+    // Play/Stop: icon (▶ / ■) の toggle。 再生中は `daw.play` の塗りで強調。
     let play_w = 36.0;
     let play_active = app.cur.transport.is_playing;
     let play_rect = Rect { x, y: cy, w: play_w, h: bh };
@@ -1241,10 +1241,14 @@ mod tests {
             let off_gray = contrast_ratio(live.text_color, gray.text_color);
             let gray_legible = contrast_ratio(gray.text_color, gray.off_color);
             let off_legible = contrast_ratio(live.text_color, live.off_color);
-            // 淡い on 色 (パステルの桜色) は明度差が小さいので、色味の差 (linear RGB の距離) でもよい。
-            let (a, b) = (live.on_color, live.off_color);
-            let hue_gap = ((a.r - b.r).powi(2) + (a.g - b.g).powi(2) + (a.b - b.b).powi(2)).sqrt();
-            assert!(on_off >= 3.0 || hue_gap >= 0.4, "{id}: on と off の面 {on_off} / 色味 {hue_gap}");
+            // パステルだけは on 色 (桜色) が淡く 3:1 に届かないので、代わりに色の距離 (linear RGB) で測る。
+            if id == "pastel" {
+                let (a, b) = (live.on_color, live.off_color);
+                let gap = ((a.r - b.r).powi(2) + (a.g - b.g).powi(2) + (a.b - b.b).powi(2)).sqrt();
+                assert!(gap >= 0.4, "{id}: on と off の面の色の距離 {gap}");
+            } else {
+                assert!(on_off >= 3.0, "{id}: on と off の面 {on_off}");
+            }
             assert!(off_gray >= 1.8, "{id}: off とグレーの文字 {off_gray}");
             assert!(gray_legible >= 2.0, "{id}: グレーの文字と面 {gray_legible}");
             assert!(off_legible > gray_legible, "{id}: off の文字はグレーより読める ({off_legible} / {gray_legible})");

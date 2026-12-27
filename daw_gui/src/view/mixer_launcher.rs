@@ -526,7 +526,7 @@ pub fn finish_cell_drag(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, co
         ui.push_rect(RectCommand {
             rect: ghost,
             fill: Color::TRANSPARENT,
-            border: app.theme.core.accent,
+            border: app.theme.core.accent_line_on(app.theme.core.panel),
             border_width: 2.0,
             radius: [3.0; 4],
             clip_rect: Some(grid),
@@ -564,7 +564,7 @@ fn draw_band(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, col: &ColView
     }
     // ■: ランチャーが握っている行だけ (アレンジ主導の行を止めると、鳴っていたアレンジまで黙る)。
     if col.live.playback.is_launcher() {
-        push_box(ui, icons::stop_square(stop), p.handle_active, Color::TRANSPARENT, clip);
+        push_box(ui, icons::stop_square(stop), icons::symbol_ink(p, p.panel), Color::TRANSPARENT, clip);
         let inside = !ui.has_open_popups() && ui.pointer().pos.is_some_and(|(x, y)| stop.contains(x, y) && clip.contains(x, y));
         if ui.primary_click(WidgetId::ROOT.child((b"mixer_launcher_stop", row)), inside).clicked {
             let immediate = ui.pointer().modifiers.alt;
@@ -626,7 +626,7 @@ pub fn draw_scene_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, r
     let band = Rect { x: rect.x + 2.0, y: rect.y + grid_h + 1.0, w: rect.w - 4.0, h: BAND_H - 2.0 };
     push_box(ui, band, p.header, p.border, rect);
     let square = Rect { x: band.x + 2.0, w: band.h, ..band };
-    push_box(ui, icons::stop_square(square), p.handle_active, Color::TRANSPARENT, band);
+    push_box(ui, icons::stop_square(square), icons::symbol_ink(p, p.header), Color::TRANSPARENT, band);
     let label = Rect { x: square.x + square.w, w: (band.w - square.w - 2.0).max(0.0), ..band };
     ui.label_at_clipped("mixer_launcher_stop_all", "全停止", text_row(label), FONT, p.text);
     let inside = !ui.has_open_popups() && ui.pointer().pos.is_some_and(|(x, y)| band.contains(x, y));
@@ -708,7 +708,7 @@ pub fn draw_rings(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, columns:
         ui.push_rect(RectCommand {
             rect,
             fill: Color::TRANSPARENT,
-            border: app.theme.core.accent,
+            border: app.theme.core.accent_line_on(app.theme.core.panel),
             border_width: RING_W,
             radius: [3.0; 4],
             clip_rect: Some(grid),

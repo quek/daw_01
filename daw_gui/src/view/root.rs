@@ -302,7 +302,7 @@ fn draw_project_xfer_preview(app: &AppData, ui: &mut Ui<'_, AppData>) {
     let core = &app.theme.core;
     let w = ui.measure_text(&label, 11.0) + 16.0;
     let chip = Rect { x: px + 12.0, y: py + 12.0, w, h: 22.0 };
-    ui.panel_with_border("project_xfer_chip", chip, core.panel_raised, core.accent, 1.0, 3.0);
+    ui.panel_with_border("project_xfer_chip", chip, core.panel_raised, core.accent_line_on(core.panel_raised), 1.0, 3.0);
     ui.label_at("project_xfer_label", &label, chip.x + 8.0, chip.y + 5.0, 11.0, core.text);
 }
 
@@ -376,7 +376,7 @@ fn draw_device_drag_preview(app: &AppData, ui: &mut Ui<'_, AppData>) {
     let label = format!("デバイス {}", p.device_ids.len());
     let core = &app.theme.core;
     let chip = Rect { x: px + 12.0, y: py + 12.0, w: 120.0, h: 22.0 };
-    ui.panel_with_border("device_drag_chip", chip, core.panel_raised, core.accent, 1.0, 3.0);
+    ui.panel_with_border("device_drag_chip", chip, core.panel_raised, core.accent_line_on(core.panel_raised), 1.0, 3.0);
     ui.label_at("device_drag_label", &label, chip.x + 8.0, chip.y + 5.0, 11.0, core.text);
 }
 

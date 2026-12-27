@@ -1473,9 +1473,9 @@ impl ArrangementStyle {
             // M14 Phase 63n-8 (#033): lasso 矩形は accent で MIDI rect_select と視覚的に共通の言語、
             // ただし fill alpha 12% で透明感を強め overlay と分かりやすく。
             time_range_fill: p.accent.with_alpha(0.18),
-            time_range_edge: p.accent.with_alpha(0.85),
+            time_range_edge: p.accent_line_on(p.window_bg).with_alpha(0.85),
             automation_lasso_fill: p.accent.with_alpha(0.12),
-            automation_lasso_border: p.accent.with_alpha(0.60),
+            automation_lasso_border: p.accent_line_on(p.window_bg).with_alpha(0.60),
             automation_default_line_color: p.grid_line.with_alpha(0.18),
             automation_default_line_width_px: 1.0,
             automation_clip_v_pad_px: geometry::CLIP_V_PAD_PX,
