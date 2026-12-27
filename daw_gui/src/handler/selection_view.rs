@@ -315,10 +315,10 @@ impl AppData {
     /// 選択範囲を差し替える**唯一の口**。
     ///
     /// 範囲が非空なら `last_edit_select` を `TimeRange` に倒し、掛かっている
-    /// トラックを追従選択する (旧 `set_clip_selection` の副作用と同じ)。
+    /// トラックを追従選択する ([`Self::time_selection_home_track`])。
     pub(crate) fn set_time_selection(&mut self, next: Option<common::model::TimeSelection>) {
-        let first_track = next.as_ref().and_then(|t| t.track_ids().next());
         self.cur.selection.time = next;
+        self.cur.selection.track_pressed = false;
         self.drop_cell_selection_if_arrangement();
         // 範囲を張り直したら、そこに**入っていない** automation クリップ / 点の選択は
         // 落とす。 選択の SSoT は範囲 1 本なので、範囲の外に残った選択は
@@ -327,7 +327,7 @@ impl AppData {
         self.prune_automation_selection();
         if let Some(face) = self.time_selection_surface() {
             self.cur.selection.last_edit_select = Some(face);
-            if let Some(tid) = first_track {
+            if let Some(tid) = self.time_selection_home_track() {
                 self.select_track(tid);
             }
         }
@@ -596,7 +596,7 @@ impl AppData {
     }
 
     /// 選択範囲と交差するアレンジのクリップを、範囲の行の順 → 行の中のクリップの順で歩く。
-    fn visit_arrangement_selected_clips<'s>(&'s self, mut f: impl FnMut(LiveClip<'s>)) {
+    pub(crate) fn visit_arrangement_selected_clips<'s>(&'s self, mut f: impl FnMut(LiveClip<'s>)) {
         let Some(sel) = self.cur.selection.time.as_ref() else {
             return;
         };
@@ -1030,10 +1030,10 @@ impl AppData {
         let (start, end) = clip.song_window();
         if additive && let Some(sel) = self.cur.selection.time.as_mut() {
             sel.extend(start, end, [common::model::LaneRef::Track(target.track_id)]);
-            let first = sel.track_ids().next();
             self.cur.selection.last_edit_select = Some(EditSurface::TimeRange);
+            self.cur.selection.track_pressed = false;
             self.drop_cell_selection_if_arrangement();
-            if let Some(tid) = first {
+            if let Some(tid) = self.time_selection_home_track() {
                 self.select_track(tid);
             }
             self.cur.recording.step_cursor_beat = 0.0;

@@ -358,7 +358,7 @@ pub struct InspectorTitle {
 }
 ```
 
-- どれを出すかの優先順: クリップ (セル含む) → 列 → トラック。
+- どれを出すかの優先順: クリップ (セル含む) → 列 → トラック。ただしクリップを選んだ後で別のトラックを押したら、そのトラックを出す (2026-12-27。`inspector_selection` がクリップを外す。クリップの選択は残る)。
 - 数: `inspector_target_refs().len()` (`selection_view.rs:941`) / `selected_scene_ids` / `selected_track_ids`。
 - クリップ名は `widgets/arrangement/view_build.rs:625` の `clip_display_label` を使う (アレンジの表示と同じ 1 本)。
 - 色は次を使う。

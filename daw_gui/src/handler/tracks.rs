@@ -943,6 +943,7 @@ impl AppData {
             && let Some(id) = self.neighbor_track_id_after_removal(removed_min_idx)
         {
             self.cur.selection.selected_track_ids.push(id);
+            self.cur.selection.track_pressed = false;
         }
     }
 
@@ -1025,6 +1026,7 @@ impl AppData {
     /// 「マスターのインスペクタを見るためにヘッダを click しただけで Delete が
     /// 効かなくなる」 という不可視の故障になるため、 選択表示はしてもタグは立てない。
     pub(crate) fn set_track_selection(&mut self, ids: Vec<u32>) {
+        self.cur.selection.track_pressed = !ids.is_empty();
         self.cur.selection.selected_track_ids = ids;
         if self.has_deletable_track_selection() {
             self.cur.selection.last_edit_select = Some(EditSurface::Tracks);
@@ -1041,6 +1043,7 @@ impl AppData {
     /// トラック面へタグが移ると、 次の Delete がトラックを消してしまう。
     /// **選択集合は動かすがタグは触らない** のがここの責務。
     pub(crate) fn focus_inspector_track(&mut self, track_id: u32) {
+        self.cur.selection.track_pressed = true;
         if self.cursor_track_id() == Some(track_id) {
             return;
         }
@@ -1144,6 +1147,12 @@ impl AppData {
         }
     }
 
+    /// ヘッダ以外の場所 (歌詞シートの欄 / 映像の絵) でトラックを押した。[`Self::select_track`] に、インスペクタが
+    /// クリップでなくそのトラックを見せる印を足したもの。
+    pub(crate) fn press_track(&mut self, track_id: u32) {
+        self.select_track(track_id);
+        self.cur.selection.track_pressed = true;
+    }
 }
 
 /// r.md #87: トラックの copy/paste/複製が **ランチャーのセル** を落とさないこと。

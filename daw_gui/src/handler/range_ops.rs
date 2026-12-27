@@ -446,6 +446,7 @@ impl AppData {
                     }
                 }
             }
+            self.follow_edited_time_selection();
         } else {
             let mut lanes: Vec<LaneRef> = Vec::new();
             for &(_, to) in track_map {
@@ -542,6 +543,31 @@ impl AppData {
             return;
         }
         sel.end_beat = next_end;
+        self.follow_edited_time_selection();
+    }
+
+    /// 範囲をその場で書き換えた (動かした / 伸ばした) 後の追従。最後に触った面も範囲へ移す (見出しを押した後に
+    /// クリップを動かして Delete を押すと、クリップでなくトラックが消えてしまう)。カーソルが範囲の中のクリップの行に居れば動かさず、
+    /// 居なければ [`Self::time_selection_home_track`] へ移す。
+    pub(crate) fn follow_edited_time_selection(&mut self) {
+        self.cur.selection.track_pressed = false;
+        if let Some(face) = self.time_selection_surface() {
+            self.cur.selection.last_edit_select = Some(face);
+        }
+        let cursor = self.cursor_track_id();
+        let mut on_clip = false;
+        self.visit_arrangement_selected_clips(|c| on_clip |= Some(c.key.track_id) == cursor);
+        if !on_clip && let Some(tid) = self.time_selection_home_track() {
+            self.select_track(tid);
+        }
+    }
+
+    /// 選択範囲にカーソルを追従させるトラック: 範囲の中のクリップが居る最初の行、クリップが無ければ最初の行。
+    /// 空の行から範囲を引いたときにその行を取ると、インスペクタが選んだクリップでなく空のトラックを見せる。
+    pub(crate) fn time_selection_home_track(&self) -> Option<u32> {
+        let mut home = None;
+        self.visit_arrangement_selected_clips(|c| home = home.or(Some(c.key.track_id)));
+        home.or_else(|| self.time_selection()?.track_ids().next())
     }
 }
 
@@ -698,6 +724,7 @@ impl AppData {
         if !sel.lanes.contains(&lane) {
             sel.lanes.push(lane);
         }
+        self.follow_edited_time_selection();
     }
 }
 

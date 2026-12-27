@@ -1009,7 +1009,7 @@ pub enum AppEvent {
     ResetTrackClipColors { track: u32 },
     ToggleTrackMute(u32),
     ToggleTrackSolo(u32),
-    /// `S` キーの 1 打 (対象 = カーソル直下のトラック)。1 打目はソロ切替、同じトラックへの素早い
+    /// `S` キーの 1 打 (対象 = カーソル直下のトラック、ピアノロール / インスペクタの上では表示中のトラック)。1 打目はソロ切替、同じトラックへの素早い
     /// 2 打目はエクスクルーシブソロ (そのトラックだけをソロ)。2 打で 1 undo step。
     SoloKeyTap(u32),
     /// Mixer 帯の組み込み Comp / EQ セクションの開閉 (**全 ch 一括**、`docs/plan_channel_strip.md` §4)。

@@ -674,7 +674,6 @@ fn capture_track_inspector_states() {
 
 /// 段 4 (r.md #158 レビューの指摘の修正) と、段 3 までに撮っていなかった状態。
 fn capture_review_fixes(r: &mut OffscreenRenderer) {
-    let audio_band = vocab::clip_band_title(ClipBandKind::Audio);
     // 1. 2 つのクリップ: タイトル「2 クリップ」、2 行目に種類とトラック。歌声の声は 2 つとも同じなので出ている。
     shot(r, "s4_1_two_vocal_clips", &[&vocab::n_clips(2), vocab::SUB_VOICE, vocab::FIELD_CHARACTER], |h| {
         let vocal = h.project.vocal;
@@ -764,8 +763,8 @@ fn capture_review_fixes(r: &mut OffscreenRenderer) {
         h.set_theme("light");
         h.select_track(MASTER_TRACK_ID);
     });
-    // 11. 音声クリップを選んだまま別のトラック (Synth) をカーソルにする: 2 行目と色見本はクリップの居るトラック。
-    shot(r, "s4_11_clip_with_other_cursor", &["Drums", audio_band], |h| {
+    // 11. 音声クリップを選んだ後で別のトラック (Synth) を押す: 押したトラックを見せる (クリップの帯は出ない)。
+    shot(r, "s4_11_track_pressed_after_clip", &["Synth", vocab::BAND_RACK], |h| {
         h.select_clip(h.project.audio_clip);
         let visible: Vec<u32> = h.app.cur.song_doc.song().tracks.iter().map(|t| t.id).collect();
         let synth = h.project.synth;

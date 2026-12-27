@@ -32,8 +32,8 @@ pub(super) fn draw_subtitle(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ClipFie
     let (c, w) = (&f.c, f.w);
     let mut y = band::sub_heading(app, ui, "inspector_subtitle_head", c.label_x, w, y + 2.0, vocab::SUB_SUBTITLE, None);
 
-    // 足す先は代表クリップの居るトラック (カーソルのトラックではない — クリップを選んだまま別のトラックの
-    // ヘッダを押していても取り違えない)。
+    // 足す先は代表クリップの居るトラック (カーソルのトラックではない — 何トラックものクリップを選んでいると
+    // 別のことがある)。
     if !f.rep.track.has_subtitle_device() {
         let rect = Rect { x: c.label_x, w, ..c.value(y) };
         if ui.button_at_clicked("inspector_add_subtitle", vocab::ADD_SUBTITLE_DEVICE, rect) {

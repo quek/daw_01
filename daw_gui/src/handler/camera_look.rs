@@ -79,6 +79,7 @@ impl AppData {
             inspector_open: side.inspector_open,
             inspector_w: side.inspector_w,
             selected_tracks: self.cur.selection.selected_track_ids.clone(),
+            track_pressed: self.cur.selection.track_pressed,
             inspector_collapsed: now.inspector_folds.collapsed_ids(),
             inspector_open_details: now.inspector_folds.open_detail_ids(),
             open_rack_panels: now.open_rack_panels.iter().copied().collect(),
@@ -333,6 +334,7 @@ impl AppData {
             ShotCell::Lane(k) => LauncherCellKey::Lane(k),
         };
         SelectionState {
+            track_pressed: look.track_pressed,
             time,
             selected_launcher_cells: look.selected_cells.iter().map(cell).filter(|c| cell_exists(song, *c)).collect(),
             selected_track_ids: look.selected_tracks.iter().copied().filter(|id| track_alive(*id)).collect(),

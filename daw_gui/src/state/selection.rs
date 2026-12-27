@@ -40,6 +40,10 @@ pub struct SelectionState {
     /// arrangement) からは `selected_tracks: &[u32]` として渡す。 id
     /// ベース (Track::id) で持ち、 track 並び替えでも安定。
     pub selected_track_ids: Vec<u32>,
+    /// クリップ / セルを選んだ**後で**、トラックを押したか (ヘッダ / ストリップの click、トラックの追加・複製など)。
+    /// クリップの選択は残るので、インスペクタがどちらを見せるかをこれで決める (`AppData::inspector_selection`)。
+    /// クリップ / 範囲 / セルを選び直すと降りる。
+    pub track_pressed: bool,
     /// 選択中の Arranger セクション id 集合 (`selected_track_ids` と同 idiom、
     /// 末尾 = anchor)。 gui_01 の `SelectSection` で更新、 帯のハイライト + キーボード Delete
     /// の対象。 section を選ぶと他面 (clip/note/track) の選択はクリアして Delete の曖昧さを避ける。

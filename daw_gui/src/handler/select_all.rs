@@ -46,6 +46,7 @@ impl AppData {
             self.cur.selection.time = Some(next);
         }
         // 冪等 early-return より後 (既に全選択でも「アレンジの面を選んだ」は確定)。
+        self.cur.selection.track_pressed = false;
         self.drop_cell_selection_if_arrangement();
     }
 

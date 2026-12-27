@@ -2,8 +2,8 @@
 //! 仕様 8 / 13)。
 //!
 //! - タイトル: 選んでいるもの (クリップ → 列 → トラックの優先順)。クリップならクリップ名とクリップ色、
-//!   クリップの居るトラックの名前と色見本は 2 行目に小さく添える (カーソルのトラックではない — クリップを
-//!   選んだまま別のトラックのヘッダを押しても、クリップの居場所は変わらない)。名前の無いクリップは
+//!   クリップの居るトラックの名前と色見本は 2 行目に小さく添える。クリップを選んだ後で別のトラックを押したら、
+//!   そのトラックのタイトルになる (`AppData::inspector_selection` がクリップを外す)。名前の無いクリップは
 //!   「(名前なし)」で、種類は 2 行目に残す。複数なら「N クリップ」/「N トラック」。種類の違うクリップを
 //!   一緒に選んでいれば、種類の語は「種類の違うクリップ」(代表の種類を名乗らない)。トラック色を変える
 //!   色見本はいつもタイトルの中にある (スクロールしない場所)。
@@ -106,6 +106,14 @@ impl AppData {
         if self.cur.selection.selected_track_ids.len() > 1 { Cow::Owned(vocab::target_cursor_only(&name)) } else { name }
     }
 
+    /// インスペクタに表示中のトラック (`S` の宛先)。タイトルに名前の出るトラック = クリップを選んでいればその居場所、
+    /// 無ければカーソルのトラック。クリップが複数のトラックに散っているときも、Rack が出すカーソルのトラック。
+    /// マスターはソロが無いので `None`。
+    #[must_use]
+    pub fn inspector_track_id(&self, sel: &InspectorSelection<'_>) -> Option<u32> {
+        sel.common_track().or_else(|| self.cursor_track_id()).filter(|id| *id != MASTER_TRACK_ID)
+    }
+
     /// インスペクタのタイトル (仕様 8)。
     #[must_use]
     pub fn inspector_title(&self, sel: &InspectorSelection<'_>) -> InspectorTitle {
@@ -160,8 +168,7 @@ impl AppData {
             };
         }
         // 複数: 全部が同じトラックのときだけ、そのトラックの名前と色見本を添える。
-        let first = sel.items[0].key.track_id;
-        let track = sel.items.iter().all(|c| c.key.track_id == first).then_some(first);
+        let track = sel.common_track();
         InspectorTitle {
             main: vocab::n_clips(sel.items.len()),
             main_swatch: None,

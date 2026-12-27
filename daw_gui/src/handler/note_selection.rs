@@ -245,8 +245,8 @@ impl AppData {
             .collect();
         if additive && let Some(sel) = self.cur.selection.time.as_mut() {
             sel.extend(s, e, lanes);
-            self.cur.selection.last_edit_select = Some(crate::app::EditSurface::TimeRange);
             self.drop_cell_selection_if_arrangement();
+            self.follow_edited_time_selection();
             return;
         }
         let next = common::model::TimeSelection::new(s, e, lanes);

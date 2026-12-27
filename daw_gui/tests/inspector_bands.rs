@@ -47,7 +47,7 @@ use daw_gui::view::track_inspector::{panel_width, vocab};
 use daw_gui::voicevox_client::{VoiceVoxSinger, VoiceVoxStyle};
 use daw_gui::widgets::select_modifier::SelectModifier;
 use daw_ui_core::{FrameInput, ImeEvent, PointerFrame, UiHost};
-use daw_ui_platform::PhysicalSize;
+use daw_ui_platform::{ElementState, KeyEvent, PhysicalKey, PhysicalSize};
 use daw_ui_renderer::{Primitive, Scene};
 
 const W: u32 = 1400;
@@ -512,6 +512,125 @@ fn multi_track_selection_shows_who_each_band_applies_to() {
     }
 }
 
+/// `S` はインスペクタの上でも、表示中のトラック (クリップを選んでいればその居場所、無ければカーソルのトラック) の
+/// ソロを切り替える。マスターを表示していれば何もしない。
+#[test]
+fn s_key_over_the_inspector_solos_the_displayed_track() {
+    let mut h = Harness::new(None);
+    *h.host.shortcut_map_mut() = daw_gui::view::shortcuts::daw_shortcut_map();
+    h.app.handle_event(AppEvent::AddInstrumentTrack);
+    let (t0, t1) = (h.track(0), h.track(1));
+    let soloed = |h: &Harness| -> Vec<u32> {
+        h.app.cur.song_doc.song().tracks.iter().filter(|t| t.solo).map(|t| t.id).collect()
+    };
+    let tap_s = |h: &mut Harness| {
+        h.settle();
+        // 素早い 2 打目 (= そのトラックだけソロ) にしない。
+        h.app.cur.peph.solo_tap = None;
+        let input = FrameInput {
+            pointer: PointerFrame { pos: Some((100.0, 500.0)), ..PointerFrame::default() },
+            keyboard: vec![KeyEvent {
+                physical_key: PhysicalKey::Char('S'),
+                state: ElementState::Pressed,
+                repeat: false,
+                text: Some("s".to_string()),
+            }],
+            ..FrameInput::default()
+        };
+        h.frame_input(input, false);
+    };
+
+    h.select(t1);
+    tap_s(&mut h);
+    assert_eq!(soloed(&h), [t1], "カーソルのトラック");
+    tap_s(&mut h);
+    assert!(soloed(&h).is_empty(), "もう一度押すと外れる");
+
+    h.select(common::model::MASTER_TRACK_ID);
+    tap_s(&mut h);
+    assert!(soloed(&h).is_empty(), "マスターにソロは無い");
+
+    // クリップを選べばその居場所、その後で別のトラックのヘッダを押せばそのトラック。
+    let clip = place(&mut h.app, t0, 0.0, ClipContent::Midi(MidiContent::default()), "A");
+    h.app.handle_event(AppEvent::SelectClip { target: clip, additive: false });
+    assert_eq!(title_of(&h.app).main, "A");
+    tap_s(&mut h);
+    assert_eq!(soloed(&h), [t0], "クリップの居るトラック");
+    tap_s(&mut h);
+    h.select(t1);
+    tap_s(&mut h);
+    assert_eq!(soloed(&h), [t1], "後から押したトラック");
+}
+
+/// 何行にもまたがる範囲では、押したのがトラックでなければクリップを見せる。
+/// - 空の行から引いた範囲: カーソルは空の行でなく、クリップの居る行へ付く。
+/// - 2 トラックのクリップを入れた範囲: 範囲の中のクリップの無い行にカーソルが居ても見せる。範囲の外を押せば見せない。
+#[test]
+fn range_selection_over_empty_rows_keeps_showing_the_clips() {
+    let mut h = Harness::new(None);
+    for _ in 0..3 {
+        h.app.handle_event(AppEvent::AddInstrumentTrack);
+    }
+    let [t0, t1, t2, t3] = [0, 1, 2, 3].map(|i| h.track(i));
+    let range = |h: &mut Harness, tracks: &[u32]| {
+        let lanes = tracks.iter().map(|&t| common::model::LaneRef::Track(t)).collect();
+        h.app.handle_event(AppEvent::SetTimeSelection { start_beat: 0.0, end_beat: 4.0, lanes });
+    };
+    place(&mut h.app, t1, 0.0, ClipContent::Midi(MidiContent::default()), "B");
+    range(&mut h, &[t0, t1]);
+    assert_eq!(h.app.cursor_track_id(), Some(t1), "クリップの居る行");
+    assert_eq!(title_of(&h.app).main, "B");
+
+    place(&mut h.app, t2, 0.0, ClipContent::Midi(MidiContent::default()), "C");
+    range(&mut h, &[t0, t1, t2]);
+    h.select(t0);
+    assert_eq!(title_of(&h.app).main, vocab::n_clips(2));
+    h.select(t3);
+    assert_eq!(band_kind(&h.app), None, "範囲の外のトラックを押した");
+    // Ctrl+A はカーソルを動かさないが、選び直したのでクリップを見せる。
+    h.app.handle_event(AppEvent::SelectAllArrangement { track: Some(t1) });
+    assert_eq!(h.app.cursor_track_id(), Some(t3));
+    assert_eq!(title_of(&h.app).main, "B");
+}
+
+/// 選んだクリップを別のトラックへ動かすと、インスペクタはクリップを見せたまま、カーソルも付いていく。
+#[test]
+fn moving_the_selected_clip_to_another_track_keeps_showing_it() {
+    let mut h = Harness::new(None);
+    h.app.handle_event(AppEvent::AddInstrumentTrack);
+    let (t0, t1) = (h.track(0), h.track(1));
+    let clip = place(&mut h.app, t0, 0.0, ClipContent::Midi(MidiContent::default()), "A");
+    h.app.handle_event(AppEvent::SelectClip { target: clip, additive: false });
+    h.app.move_time_range(0.0, 4.0, 0.0, &[(t0, t1)]);
+    assert_eq!(h.app.cur.song_doc.song().track_by_id(t1).map(|t| t.clips.len()), Some(1), "動いた");
+    assert_eq!(title_of(&h.app).main, "A");
+    assert_eq!(h.app.cursor_track_id(), Some(t1));
+    // 映像の絵からトラックを押したときも、ヘッダと同じくトラックを見せる。
+    h.app.handle_event(AppEvent::VideoView(daw_gui::event_video_view::VideoViewEvent::SelectTrack(t0)));
+    assert_eq!(band_kind(&h.app), None);
+    assert_eq!(h.app.inspector_target_refs().len(), 1, "クリップの選択は残る");
+}
+
+/// 見出しを押した後でクリップを動かすと、最後に触ったのはクリップ (Delete の宛先がトラックのまま残らない)。
+/// 足したトラックを undo で消すと、押していないトラックでなく、選んだままのクリップに戻る。
+#[test]
+fn a_pressed_track_does_not_outlive_the_next_action() {
+    let mut h = Harness::new(None);
+    h.app.handle_event(AppEvent::AddInstrumentTrack);
+    let t0 = h.track(0);
+    let clip = place(&mut h.app, t0, 0.0, ClipContent::Midi(MidiContent::default()), "A");
+    h.app.handle_event(AppEvent::SelectClip { target: clip, additive: false });
+    h.app.apply_select_tracks(t0, daw_gui::widgets::select_modifier::SelectModifier::Single, &[t0]);
+    assert_eq!(h.app.edit_surface(false), Some(daw_gui::app::EditSurface::Tracks));
+    h.app.move_time_range(0.0, 4.0, 4.0, &[(t0, t0)]);
+    assert_eq!(h.app.edit_surface(false), Some(daw_gui::app::EditSurface::TimeRange));
+
+    h.app.handle_event(AppEvent::AddInstrumentTrack);
+    assert_eq!(band_kind(&h.app), None, "足したトラックを見せる");
+    h.app.handle_event(AppEvent::Undo);
+    assert_eq!(title_of(&h.app).main, "A");
+}
+
 fn singer(name: &str, styles: &[(u32, &str)]) -> VoiceVoxSinger {
     VoiceVoxSinger {
         name: name.to_string(),
@@ -855,7 +974,8 @@ fn failed_loads_stay_visible_when_their_row_is_hidden() {
 }
 
 /// タイトルと帯の対象が、指している相手を正しく言う:
-/// - クリップを選んだまま別のトラックをカーソルにしても、2 行目と色見本はクリップの居るトラック。
+/// - クリップを選んだ後で別のトラックを押すと、そのトラックを見せる (クリップの選択は残る)。選び直せばクリップに戻る。
+/// - クリップの 2 行目と色見本は、クリップの居るトラック。
 /// - 名前の無いセルは「(名前なし)」、2 行目に種類と「セル」。
 /// - 1 本だけ選んだトラックの名前は、帯の見出しに繰り返さない (タイトルだけ)。
 /// - 複数選択で録れるトラックが 1 本だけなら、入力の帯の対象はその 1 本 (カーソルではない)。
@@ -874,13 +994,16 @@ fn title_and_band_targets_name_the_right_track() {
     h.app.handle_event(AppEvent::SelectClip { target: clip, additive: false });
     h.select(t1);
     assert_eq!(h.app.inspector_target_refs(), vec![clip], "クリップの選択は残る");
+    assert_eq!(title_of(&h.app).main, b_name, "押したトラックを見せる");
+    assert_eq!(band_kind(&h.app), None, "クリップの帯は出ない");
+    h.app.handle_event(AppEvent::SelectClip { target: clip, additive: false });
     let title = title_of(&h.app);
     assert_eq!(title.main, "Lead");
     assert!(title.sub.ends_with(&vocab::track_label(&a_name)), "2 行目はクリップの居るトラック: {}", title.sub);
     assert_eq!(
         title.sub_swatch.map(|s| s.target),
         Some(daw_gui::color_target::ColorPickerTarget::Track(t0)),
-        "色見本もクリップの居るトラック (カーソルの {b_name} ではない)"
+        "色見本もクリップの居るトラック"
     );
 
     // 名前の無いセル。
@@ -1023,33 +1146,31 @@ fn split_discrete_values_fold_like_mute() {
     assert_eq!((reversed(a), reversed(b)), (Some(true), Some(true)), "割れていれば押すと全部オン");
 }
 
-/// 字幕の「+ 字幕デバイス」は歌声の無いトラックでも出て、クリップの居るトラックに足す (クリップを選んだまま別のトラックのヘッダを押して
-/// いても、カーソルのトラックには足さない)。1 undo step。
+/// 字幕の「+ 字幕デバイス」は歌声の無いトラックでも出て、クリップの居るトラックに足す。1 undo step。
 #[test]
 fn add_subtitle_device_goes_to_the_clip_track() {
     let mut h = Harness::with_builtins();
     let t0 = h.track(0);
     let line = TextEvent { text: "あ".to_string(), event_length_beats: 4.0, ..TextEvent::default() };
     let clip = place(&mut h.app, t0, 0.0, ClipContent::Text(TextContent { events: vec![line] }), "");
-    h.app.handle_event(AppEvent::SelectClip { target: clip, additive: false });
     h.app.cur.selection.selected_track_ids.clear();
     h.app.handle_event(AppEvent::AddInstrumentTrack);
     let t1 = h.app.cursor_track_id().expect("足したトラック");
-    assert_eq!(h.app.inspector_target_refs(), vec![clip], "クリップの選択は残る");
+    h.app.handle_event(AppEvent::SelectClip { target: clip, additive: false });
     let scene = h.settle();
     let undo = h.app.cur.song_doc.undo_depth();
     h.click(center(&one(&h, &scene, vocab::ADD_SUBTITLE_DEVICE)));
     let song = h.app.cur.song_doc.song();
     let has = |id: u32| song.track_by_id(id).is_some_and(common::model::Track::has_subtitle_device);
     assert!(has(t0), "クリップの居るトラックに足す");
-    assert!(!has(t1), "カーソルのトラックには足さない");
+    assert!(!has(t1), "ほかのトラックには足さない");
     assert_eq!(h.app.cur.song_doc.undo_depth(), undo + 1, "1 undo step");
     let scene = h.settle();
     one(&h, &scene, vocab::FIELD_LYRIC_SOURCE);
 }
 
 /// クリップの帯の数値欄の変調 (◉ を待ち受けて欄をドラッグ) は、値の書き込み先と同じ代表クリップの居るトラックに付く
-/// (クリップを選んだまま別のトラックのヘッダを押していても、カーソルのトラックには付かない)。
+/// (2 トラックのクリップを選んでカーソルがもう片方に居ても、カーソルのトラックには付かない)。
 #[test]
 fn clip_field_modulation_belongs_to_the_clip_track_not_the_cursor() {
     let mut h = Harness::new(None);
@@ -1058,8 +1179,10 @@ fn clip_field_modulation_belongs_to_the_clip_track_not_the_cursor() {
     let t1 = h.app.cursor_track_id().expect("足したトラック");
     assert_ne!(t0, t1);
     let image = ImageEvent { x: 0.25, event_length_beats: 4.0, ..ImageEvent::default() };
-    let clip = place(&mut h.app, t0, 0.0, ClipContent::Image(ImageContent { events: vec![image] }), "Img");
+    let clip = place(&mut h.app, t0, 0.0, ClipContent::Image(ImageContent { events: vec![image.clone()] }), "Img");
+    let other = place(&mut h.app, t1, 4.0, ClipContent::Image(ImageContent { events: vec![image] }), "Img2");
     h.app.handle_event(AppEvent::SelectClip { target: clip, additive: false });
+    h.app.handle_event(AppEvent::SelectClip { target: other, additive: true });
     h.select(t1);
     assert_eq!(h.app.cursor_track_id(), Some(t1));
     h.app.handle_event(AppEvent::AddModSource { kind: ModSourceKindTag::Lfo });

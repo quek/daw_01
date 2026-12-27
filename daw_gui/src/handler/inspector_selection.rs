@@ -11,7 +11,7 @@
 use common::model::{AudioEvent, Clip, ClipContent, ClipKey, EventFade, ImageEvent, TextEvent};
 
 use crate::app_types::{TextNumField, text_event_num_value};
-use crate::handler::selection_view::LiveClip;
+use crate::handler::selection_view::{LiveClip, SelectedClips};
 use crate::state::inspector_view::{ClipBandKind, InspectorSubject};
 use crate::state::*;
 
@@ -70,6 +70,13 @@ impl<'s> InspectorSelection<'s> {
         self.items.len() == 1
     }
 
+    /// 選んでいるクリップが全部同じトラックに居れば、そのトラック。
+    #[must_use]
+    pub fn common_track(&self) -> Option<u32> {
+        let first = self.items.first()?.key.track_id;
+        self.items.iter().all(|c| c.key.track_id == first).then_some(first)
+    }
+
     /// 選んでいる全部を `extract` で畳む: 値が全部 `same` なら `Some(値)`、割れていれば `None` (= mixed)。
     /// `extract` が `None` を返すクリップ (その欄を持たない種類) は数えない。割れたら残りは見ない。
     pub fn fold_by<T>(&self, extract: impl Fn(&LiveClip<'s>) -> Option<T>, same: impl Fn(&T, &T) -> bool) -> Option<T> {
@@ -125,10 +132,30 @@ impl AppData {
         self.selected_clips().items.into_iter().filter(|c| self.is_voice_target(c.track, c.clip, want)).map(|c| c.key).collect()
     }
 
-    /// インスペクタの 1 フレームぶんの選択 (選択を 1 回だけ歩き、種類を 1 回だけ数える)。
+    /// インスペクタが選んでいるクリップを見せるか。クリップを選んだ後で**ほかのトラック**を押していれば、見せるのは
+    /// そのトラック (クリップを見せ続けると、タイトルは前のトラック・Rack は押したトラックと食い違う)。選んだクリップの
+    /// 居るトラックを押しただけなら食い違わないので、クリップのまま。選択そのものはどちらでも残る。
+    fn inspector_shows_clips(&self, clips: &SelectedClips<'_>) -> bool {
+        let Some(cursor) = self.cursor_track_id().filter(|_| self.cur.selection.track_pressed) else {
+            return true;
+        };
+        if clips.from_cells {
+            return self.cur.selection.selected_launcher_cells.iter().any(|c| c.row().track_id() == cursor);
+        }
+        // 何トラックものクリップを選んでいれば、範囲の中のクリップの無い行を押してもクリップのまま
+        // (タイトルはどのトラックも名乗らないので食い違わない)。
+        let spans_tracks = clips.items.windows(2).any(|w| w[0].key.track_id != w[1].key.track_id);
+        clips.items.iter().any(|c| c.key.track_id == cursor)
+            || (spans_tracks && self.time_selection().is_some_and(|t| t.track_ids().any(|id| id == cursor)))
+    }
+
+    /// インスペクタの 1 フレームぶんの選択 (選択を 1 回だけ歩き、種類を 1 回だけ数える)。クリップを選んだ後で別の
+    /// トラックを押していれば、クリップは入らない ([`Self::inspector_shows_clips`])。
     #[must_use]
     pub fn inspector_selection(&self) -> InspectorSelection<'_> {
-        let crate::handler::selection_view::SelectedClips { items, from_cells } = self.selected_clips();
+        let clips = self.selected_clips();
+        let SelectedClips { items, from_cells } =
+            if self.inspector_shows_clips(&clips) { clips } else { SelectedClips { items: Vec::new(), from_cells: false } };
         let song = self.cur.song_doc.song();
         let kind_of = |c: &LiveClip<'_>| song.clip_contents.get(&c.clip.content_id).map(ClipBandKind::of);
         let band = (!items.is_empty() || from_cells).then(|| {

@@ -303,6 +303,7 @@ impl AppData {
         {
             let id = last.id;
             self.cur.selection.selected_track_ids.push(id);
+            self.cur.selection.track_pressed = false;
             // r.md #43: このフォールバックは **ユーザーの選択ではない** (undo で選択が
             // 全部消えたときに任意の 1 本を当てているだけ)。 last-wins タグが Tracks の
             // まま残ると、 直後の Delete が「触ってもいないトラック」 を消すので降ろす。

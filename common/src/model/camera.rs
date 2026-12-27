@@ -183,6 +183,8 @@ pub struct ShotLook {
     pub inspector_w: f32,
     /// インスペクタに出すトラック (選択の順。末尾がカーソル)。
     pub selected_tracks: Vec<u32>,
+    /// クリップを選んだ後でトラックを押した画面か (インスペクタがクリップでなくトラックを見せる)。
+    pub track_pressed: bool,
     pub inspector_collapsed: Vec<String>,
     pub inspector_open_details: Vec<String>,
     pub open_rack_panels: Vec<RackPanelKey>,
@@ -232,6 +234,7 @@ impl Default for ShotLook {
             inspector_open: true,
             inspector_w: 360.0,
             selected_tracks: Vec::new(),
+            track_pressed: false,
             inspector_collapsed: Vec::new(),
             inspector_open_details: Vec::new(),
             open_rack_panels: Vec::new(),

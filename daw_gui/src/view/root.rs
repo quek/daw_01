@@ -151,7 +151,7 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     // 捌いて広域の挙動を確定させる。widget 描画時には消費済みになり、widget 内蔵の同名 shortcut handler は no-op
     // に縮退する。
     crate::view::fm4::preset::take_keys(app, ui);
-    dispatch_shortcuts(app, ui, tiers.mixer, tiers.editor);
+    dispatch_shortcuts(app, ui, tiers.mixer, tiers.editor, inspector_rect);
     // アレンジを畳んでいる間は描かない (高さ 0)。描かない間は、アレンジの widget が毎フレーム書き直していた
     // ポインタ直下の状態 / 帯の rect を空にする (古い値でキーの宛先がもう見えない場所を指さないように)。
     if tiers.arrangement.h > 0.0 {
@@ -620,10 +620,11 @@ fn add_plugin_shortcut(app: &AppData, ui: &mut Ui<'_, AppData>) {
 /// この関数で一括処理する。`app` は immut で受けて、コピーや状態判定のみで使う
 /// (mutation は `Ui::push_edit(Edit::mutate(...))` 経由)。
 ///
-/// `mixer_rect` / `editor_rect` = Mixer / エディタの段 (閉じているときは高さ 0)。マウスがエディタの段の上 +
+/// `mixer_rect` / `editor_rect` = Mixer / エディタの段 (閉じているときは高さ 0)、`inspector_rect` = インスペクタ
+/// (隠しているときは幅 0。S = 表示中のトラックの solo)。マウスがエディタの段の上 +
 /// クリップのタブ (Piano Roll) なら G/X/1/2/3 を piano_roll 系に流し、Mixer の段の上なら Mixer の文脈
 /// (S = ポインタ直下の strip の solo / Q / F2)。それ以外は arrange 系。
-fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect, editor_rect: Rect) {
+fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect, editor_rect: Rect, inspector_rect: Rect) {
     // r.md #54: 範囲ラウドネス解析の走査中は **Esc (= 中止) 以外の shortcut を
     // 一切通さない**。
     //
@@ -935,7 +936,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
         }));
     }
 
-    // ----- Track solo (S): piano roll + arrangement / mixer -----
+    // ----- Track solo (S): piano roll + arrangement / mixer / inspector -----
     // S キーで「マウス直下のトラック」を solo toggle する (mixer / arrangement の
     // S ボタンと同じ切替)。 同じトラックへの素早い 2 打目 (S S) はエクスクルーシブソロ
     // (判定は `AppData::solo_key_tap`)。 対象 track は pointer の位置で決まる:
@@ -946,10 +947,12 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     //   ランチャーセル編集中に None になって効かない。
     // - mixer (= pointer が Mixer の段の上): マウス直下のストリップ
     //   (`mixer_hovered_track`)。 master strip / strip 外は None で no-op。
+    // - inspector (= pointer がインスペクタの上): 表示中のトラック
+    //   (`inspector_track_id` = タイトルに出ているトラック)。
     // - それ以外 (= pointer がアレンジ上): マウス直下のトラック
     //   (`arrange_hovered_track`)。 ヘッダ列でもクリップレーン上でも
     //   同じトラック行を返し、 ruler / master 行 / トラック外は None で no-op。
-    //   いずれも選択トラックではなく「カーソルがあるトラック」を solo する。
+    //   mixer とアレンジは選択トラックではなく「カーソルがあるトラック」を solo する。
     // text_input focus 中は gui_01 が単キーを抑制するので rename / 歌詞編集中は発火しない。
     // 1 フレームに 2 打入っても取りこぼさないよう、届いた回数ぶん流す。
     let solo_taps = ui.take_shortcut_count("daw.toggle_track_solo");
@@ -967,6 +970,8 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
             }
         } else if mixer_active {
             app.cur.peph.mixer_hovered_track
+        } else if pointer_in(inspector_rect) {
+            app.inspector_track_id(&app.inspector_selection())
         } else {
             app.cur.peph.arrange_hovered_track
         };
@@ -1315,7 +1320,7 @@ mod tests {
     };
 
     /// テストの `dispatch_shortcuts` に渡す Mixer の段 (閉じている = 高さ 0)。`bottom_rect` はエディタの段。
-    const NO_MIXER: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+    const NO_PANE: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
 
     fn build_app() -> AppData {
         let (audio_tx, _audio_rx) = mpsc::unbounded_channel::<AudioCommand>();
@@ -1352,7 +1357,7 @@ mod tests {
             ..FrameInput::default()
         };
         let edits = host.frame_to_edits(app, &mut scene, screen, input, |app, ui| {
-            dispatch_shortcuts(app, ui, NO_MIXER, bottom_rect);
+            dispatch_shortcuts(app, ui, NO_PANE, bottom_rect, NO_PANE);
         });
         for e in edits {
             e.apply(app);
@@ -1383,7 +1388,7 @@ mod tests {
             ..FrameInput::default()
         };
         let edits = host.frame_to_edits(app, &mut scene, screen, input, |app, ui| {
-            dispatch_shortcuts(app, ui, NO_MIXER, bottom_rect);
+            dispatch_shortcuts(app, ui, NO_PANE, bottom_rect, NO_PANE);
         });
         for e in edits {
             e.apply(app);
@@ -1415,7 +1420,7 @@ mod tests {
             ..FrameInput::default()
         };
         let edits = host.frame_to_edits(app, &mut scene, screen, input, |app, ui| {
-            dispatch_shortcuts(app, ui, NO_MIXER, bottom_rect);
+            dispatch_shortcuts(app, ui, NO_PANE, bottom_rect, NO_PANE);
         });
         for e in edits {
             e.apply(app);
@@ -1630,7 +1635,7 @@ mod tests {
             ..FrameInput::default()
         };
         let edits = host.frame_to_edits(&app, &mut scene, screen, input, |app, ui| {
-            dispatch_shortcuts(app, ui, NO_MIXER, bottom_rect);
+            dispatch_shortcuts(app, ui, NO_PANE, bottom_rect, NO_PANE);
         });
         for e in edits {
             e.apply(&mut app);
@@ -1850,7 +1855,7 @@ mod tests {
             keyboard: vec![KeyEvent { state: ElementState::Pressed, text: None, physical_key: PhysicalKey::F(2), repeat: false }],
             ..FrameInput::default()
         };
-        for e in host.frame_to_edits(&app, &mut scene, screen, input, |app, ui| dispatch_shortcuts(app, ui, NO_MIXER, NO_MIXER)) {
+        for e in host.frame_to_edits(&app, &mut scene, screen, input, |app, ui| dispatch_shortcuts(app, ui, NO_PANE, NO_PANE, NO_PANE)) {
             e.apply(&mut app);
         }
         let r = app.cur.peph.inline_rename.as_ref().expect("F2 で改名が始まる");
