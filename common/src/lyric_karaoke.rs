@@ -2,10 +2,10 @@
 //! (= 1 フレーズ) と、そのうち歌い終えた文字数 (wipe の位置) を出す。本文とノートの対応は
 //! [`crate::lyric_text::align`] (流し込み・歌詞タブ・ピアノロールの漢字と同じ 1 本)。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::lyric_text::{UnitKind, align};
-use crate::model::{MidiContent, Note};
+use crate::model::{Clip, MidiContent, Note, at_or_after};
 
 /// 行を歌い出しの何拍前から出すか。
 pub const LEAD_BEATS: f64 = 1.0;
@@ -27,9 +27,12 @@ struct Piece {
     span: Option<(f64, f64)>,
 }
 
-/// `content` の content-local 拍 `beat` で出す行。本文が無い / 歌う行の外なら `None`。
+/// クリップ `clip` (中身 `content`) の content-local 拍 `beat` で出す行。本文が無い / 歌う行の外なら `None`。
+///
+/// 歌う区間は、窓の中で鳴っている分 ([`Clip::windowed_note_len`])。同じ本文を割ったクリップでは、窓より前の字は歌い終えたもの、
+/// 後の字はまだ歌わないもの (次のクリップが歌う) として塗る。
 #[must_use]
-pub fn karaoke_at(content: &MidiContent, beat: f64) -> Option<KaraokeLine> {
+pub fn karaoke_at(clip: &Clip, content: &MidiContent, beat: f64) -> Option<KaraokeLine> {
     let text = &content.lyric_text;
     if text.is_empty() {
         return None;
@@ -37,14 +40,18 @@ pub fn karaoke_at(content: &MidiContent, beat: f64) -> Option<KaraokeLine> {
     let al = align(text, &content.lyric_readings, &content.notes);
     let notes: HashMap<u32, &Note> = content.notes.iter().map(|n| (n.id, n)).collect();
     // (行, かたまり) ごとの歌う区間 = 受けたノートの最初の頭から最後の終わりまで。
-    let spans: BTreeMap<(usize, usize), (f64, f64)> = al
-        .unit_notes()
-        .into_iter()
-        .filter_map(|(k, ids)| {
-            let span = ids.iter().filter_map(|id| notes.get(id)).map(|n| (n.start_beat, n.start_beat + n.duration_beats));
-            span.reduce(|(a, b), (c, d)| (a.min(c), b.max(d))).map(|sp| (k, sp))
-        })
-        .collect();
+    let mut spans: BTreeMap<(usize, usize), (f64, f64)> = BTreeMap::new();
+    // 窓の終わりより後ろにあって、このクリップでは歌わないかたまり。
+    let mut later: HashSet<(usize, usize)> = HashSet::new();
+    for (k, ids) in al.unit_notes() {
+        let notes = || ids.iter().filter_map(|id| notes.get(id));
+        let sung = notes().filter_map(|n| Some((n.start_beat, n.start_beat + clip.windowed_note_len(n)?)));
+        if let Some(span) = sung.reduce(|(a, b), (c, d)| (a.min(c), b.max(d))) {
+            spans.insert(k, span);
+        } else if notes().any(|n| at_or_after(n.start_beat, clip.content_window().1)) {
+            later.insert(k);
+        }
+    }
     // 行の区間 (BTreeMap は行順なので、行ごとに畳む)。
     let mut line_spans: Vec<(usize, (f64, f64))> = Vec::new();
     for (&(li, _), &(s, e)) in &spans {
@@ -76,6 +83,7 @@ pub fn karaoke_at(content: &MidiContent, beat: f64) -> Option<KaraokeLine> {
         }
         let base = &text[u.base.clone()];
         out.push_str(base);
+        let span = span.or_else(|| later.contains(&(li, ui)).then_some((f64::INFINITY, f64::INFINITY)));
         pieces.push(Piece { chars: base.chars().count(), span });
     }
     Some(KaraokeLine { text: out, sung_chars: sung_chars(&pieces, beat) })
@@ -100,6 +108,16 @@ fn sung_chars(pieces: &[Piece], beat: f64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 中身の `start`〜`end` 拍を見せるクリップで、`beat` に出す行。
+    fn windowed(content: &MidiContent, (start, end): (f64, f64), beat: f64) -> Option<KaraokeLine> {
+        let clip = Clip { start_beat: 100.0, length_beats: end - start, content_offset_beats: start, ..Clip::default() };
+        super::karaoke_at(&clip, content, beat)
+    }
+
+    fn karaoke_at(content: &MidiContent, beat: f64) -> Option<KaraokeLine> {
+        windowed(content, (-50.0, 50.0), beat)
+    }
 
     /// 1 拍ずつのノート `n` 個 (`gap` 拍目から先は 4 拍空ける)。
     fn content(text: &str, n: usize, gap: usize) -> MidiContent {
@@ -143,5 +161,18 @@ mod tests {
         for beat in [-0.5, 1.5, 3.0, 3.5, 4.5] {
             assert_eq!(karaoke_at(&early, beat - 3.0), karaoke_at(&c, beat), "{beat}");
         }
+    }
+
+    /// 1 行を 2.5 拍で割ったクリップ: 前のクリップは境目で「う」を歌い終え、「え」はまだ塗らない。後ろのクリップは、前で歌った字を
+    /// 塗り終えた姿から始まる。
+    #[test]
+    fn 割ったクリップは自分が鳴らす分だけを塗る() {
+        let c = content("あいうえ", 4, 99);
+        let at = |window, beat| windowed(&c, window, beat).map(|k| (k.text, k.sung_chars));
+        assert_eq!(at((0.0, 2.5), 2.25), Some(("あいうえ".into(), 2.5)), "「う」は半拍で歌い終える");
+        assert_eq!(at((0.0, 2.5), 3.2), Some(("あいうえ".into(), 3.0)));
+        assert_eq!(at((0.0, 2.5), 3.6), None);
+        assert_eq!(at((2.5, 8.0), 2.6), Some(("あいうえ".into(), 3.0)));
+        assert_eq!(at((2.5, 8.0), 3.5), Some(("あいうえ".into(), 3.5)));
     }
 }

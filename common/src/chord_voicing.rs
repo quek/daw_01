@@ -279,7 +279,7 @@ impl Song {
     }
 
     /// MIDI クリップ `clips` (`(track id, clip id)`) のノートから検出したコードの列 (位置は song-absolute、
-    /// id は 0)。窓に見えているノートだけを使う。Song は変えない — 置くのは呼び出し側
+    /// id は 0)。頭が窓の中にあって鳴るノートの、鳴っている長さだけを使う。Song は変えない — 置くのは呼び出し側
     /// (`ChordTrackEvent::PlaceMany`)。
     #[must_use]
     pub fn chords_from_clips(&self, clips: &[(u32, u32)], opts: &DetectOptions) -> Vec<ChordEvent> {
@@ -289,12 +289,9 @@ impl Song {
             else {
                 continue;
             };
-            let (win_start, win_end) = clip.song_window();
             for n in self.clip_notes(clip).iter().filter(|n| !n.muted) {
-                let s = clip.content_to_song_beat(n.start_beat);
-                let (s, e) = (s.max(win_start), (s + n.duration_beats).min(win_end));
-                if e > s {
-                    notes.push(DetectNote { start_beat: s, len_beats: e - s, pitch: n.pitch });
+                if let Some(len_beats) = clip.windowed_note_len(n).filter(|len| *len > 0.0) {
+                    notes.push(DetectNote { start_beat: clip.content_to_song_beat(n.start_beat), len_beats, pitch: n.pitch });
                 }
             }
         }

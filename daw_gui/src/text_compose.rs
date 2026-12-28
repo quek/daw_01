@@ -175,7 +175,7 @@ fn lyric_line_at(song: &Song, rows: &RowTimeline<'_>, track_id: u32) -> Option<c
         let common::model::ClipContent::Midi(content) = song.clip_contents.get(&clip.content_id)? else {
             return None;
         };
-        common::lyric_karaoke::karaoke_at(content, clip.song_to_content_beat(b))
+        common::lyric_karaoke::karaoke_at(clip, content, clip.song_to_content_beat(b))
     })
 }
 

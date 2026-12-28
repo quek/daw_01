@@ -8,7 +8,7 @@
 //! いる分割)、原点は曲の拍 0。
 use std::collections::{HashMap, HashSet};
 
-use common::model::{ClipContent, ClipKey, Song, TimedEvent, MIN_CLIP_LEN_BEATS, MIN_NOTE_LEN_BEATS};
+use common::model::{ClipContent, ClipKey, Song, TimedEvent, MIN_CLIP_LEN_BEATS, MIN_NOTE_LEN_BEATS, at_or_after};
 use common::snap::grid_lines_within;
 
 use super::note_selection::group_by_rep;
@@ -26,6 +26,13 @@ enum NoteCut {
     Point(f64),
     /// 曲の拍 0 を原点にした、この単位 (拍) のグリッド線。
     Grid(f64),
+}
+
+/// 1 つのクリップでのノートの見え方: content 原点 (軸の拍) と、鳴り終わり (content-local 拍)。
+#[derive(Clone, Copy)]
+struct SeenAt {
+    origin: f64,
+    end: f64,
 }
 
 impl NoteCut {
@@ -75,11 +82,16 @@ impl AppData {
         // グリッド線の下で切れる)。
         let shown = self.shown_pianoroll_clips();
         let entries = self.resolve_note_entries(&shown, targets.into_iter().map(|key| (key, ())));
-        let mut groups: Vec<(ClipKey, HashMap<u32, Vec<f64>>)> = Vec::new();
+        //
+        // 切るのは鳴っている部分だけ — 窓の外の尻や隠れたノートを切ると、後ろの片が別のクリップで鳴り出す。
+        let mut groups: Vec<(ClipKey, HashMap<u32, Vec<SeenAt>>)> = Vec::new();
         for (rep, group) in group_by_rep(&shown, entries) {
-            let mut origins: HashMap<u32, Vec<f64>> = HashMap::new();
+            let mut origins: HashMap<u32, Vec<SeenAt>> = HashMap::new();
             for e in group {
-                origins.entry(e.at.key.note).or_default().push(e.at.origin);
+                if let Some(len) = e.at.clip.windowed_note_len(e.at.note) {
+                    let seen = SeenAt { origin: e.at.origin, end: e.at.note.start_beat + len };
+                    origins.entry(e.at.key.note).or_default().push(seen);
+                }
             }
             groups.push((rep, origins));
         }
@@ -94,9 +106,9 @@ impl AppData {
         };
     }
 
-    /// クリップ `key` の content で、`origins` (ノートの id → そのノートを表示していたクリップの
-    /// content 原点) のノートを `cut` で割る。 返り値は割ったノートの数 (0 なら undo step を積まない)。
-    fn split_notes_of_clip(&mut self, key: ClipKey, origins: &HashMap<u32, Vec<f64>>, cut: NoteCut) -> usize {
+    /// クリップ `key` の content で、`seen` (ノートの id → そのノートの見え方、表示していたクリップごと) のノートを `cut` で割る。
+    /// 返り値は割ったノートの数 (0 なら undo step を積まない)。
+    fn split_notes_of_clip(&mut self, key: ClipKey, seen: &HashMap<u32, Vec<SeenAt>>, cut: NoteCut) -> usize {
         let mut n = 0usize;
         self.edit_song_checked(|song| {
             let Some(content) = midi_content_in_clip_mut(song, key) else {
@@ -104,10 +116,11 @@ impl AppData {
             };
             let pairs = content.split_notes(
                 |note| {
-                    let end = note.start_beat + note.duration_beats;
-                    origins.get(&note.id).map_or_else(Vec::new, |os| {
-                        os.iter().flat_map(|&o| cut.positions(o, note.start_beat, end)).collect()
-                    })
+                    let of = |s: &SeenAt| {
+                        let end = s.end;
+                        cut.positions(s.origin, note.start_beat, end).into_iter().filter(move |at| !at_or_after(*at, end))
+                    };
+                    seen.get(&note.id).into_iter().flatten().flat_map(of).collect()
                 },
                 MIN_NOTE_LEN_BEATS,
             );
