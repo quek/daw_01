@@ -11,15 +11,12 @@
 //! 掛けても、分割前に掛けてから分割したのと同じ**になる。 表示もひと続きから読む ([`run_fade`])。
 
 use super::event_window::{event_piece, join_into, joinable};
-use super::{ClipContent, ClipKey, EventFade, Song, TimedEvent};
-
-/// 拍の同一視許容量 ([`super::split_boundaries`] と同じ)。
-const EPS: f64 = 1e-9;
+use super::{BEAT_EPS, Clip, ClipContent, ClipFade, ClipKey, EventFade, Song, TimedEvent, at_or_after, spans_overlap};
 
 /// `ev` が窓 `(lo, hi)` (content-local 拍) に正の長さで見えているか。
 #[must_use]
-pub fn shown_in<E: TimedEvent>(ev: &E, (lo, hi): (f64, f64)) -> bool {
-    ev.start() < hi && ev.start() + ev.len_beats() > lo
+pub fn shown_in<E: TimedEvent>(ev: &E, window: (f64, f64)) -> bool {
+    spans_overlap((ev.start(), ev.end()), window)
 }
 
 /// 窓 `window` に見えている event の index (開始拍順)。
@@ -30,7 +27,8 @@ pub fn shown_indices<E: TimedEvent>(events: &[E], window: (f64, f64)) -> Vec<usi
 }
 
 /// `targets` (順不同・重複可、範囲外は捨てる) を開始拍順にする。
-fn sorted_by_start<E: TimedEvent>(events: &[E], targets: &[usize]) -> Vec<usize> {
+#[must_use]
+pub fn sorted_by_start<E: TimedEvent>(events: &[E], targets: &[usize]) -> Vec<usize> {
     let mut sorted: Vec<usize> = targets.iter().copied().filter(|&i| i < events.len()).collect();
     sorted.sort_by(|&a, &b| events[a].start().total_cmp(&events[b].start()).then(a.cmp(&b)));
     sorted.dedup();
@@ -50,6 +48,19 @@ pub fn piece_runs<E: TimedEvent>(events: &[E], targets: &[usize]) -> Vec<Vec<usi
     runs
 }
 
+/// 開始拍順の index 列 `sorted` ([`shown_indices`] / [`sorted_by_start`]) の `at` 番目を含むひと続き。
+/// 1 つだけ見るときの口 (毎フレームの表示で、全部を [`piece_runs`] で束ねない)。 `at` が範囲外なら空。
+#[must_use]
+pub fn run_around<'a, E: TimedEvent>(events: &[E], sorted: &'a [usize], at: usize) -> &'a [usize] {
+    if at >= sorted.len() {
+        return &[];
+    }
+    let joined = |i: usize| joinable(&events[sorted[i]], &events[sorted[i + 1]]);
+    let head = (0..at).rev().take_while(|&i| joined(i)).last().unwrap_or(at);
+    let tail = (at..sorted.len() - 1).take_while(|&i| joined(i)).last().map_or(at, |i| i + 1);
+    &sorted[head..=tail]
+}
+
 /// run の片をつないだ 1 つの event。
 #[must_use]
 pub fn joined_run<E: TimedEvent>(events: &[E], run: &[usize]) -> Option<E> {
@@ -65,14 +76,7 @@ pub fn joined_run<E: TimedEvent>(events: &[E], run: &[usize]) -> Option<E> {
 #[must_use]
 pub fn run_fade<E: TimedEvent>(events: &[E], run: &[usize]) -> Option<EventFade> {
     let first = events.get(*run.first()?)?.fade();
-    let last = events.get(*run.last()?)?.fade();
-    Some(EventFade {
-        len_beats: last.start_in_clip_beats + last.len_beats - first.start_in_clip_beats,
-        fade_out_beats: last.fade_out_beats,
-        fade_out_curve: last.fade_out_curve,
-        fade_out_trail_beats: last.fade_out_trail_beats,
-        ..first
-    })
+    Some(first.with_tail(&events.get(*run.last()?)?.fade()))
 }
 
 /// run を 1 つの event とみなして `f` を掛け、元の片の窓 (位置・長さ・安定 id) で切り直して書き戻す。
@@ -97,75 +101,81 @@ pub fn edit_run<E: TimedEvent>(events: &mut [E], run: &[usize], f: impl FnOnce(&
     }
 }
 
-/// `targets` をひと続きの片ごとに `f` で編集する (run ごとに 1 回)。 編集した run の数。
-pub fn edit_runs<E: TimedEvent>(events: &mut [E], targets: &[usize], mut f: impl FnMut(&mut E)) -> usize {
-    let runs = piece_runs(events, targets);
-    for run in &runs {
-        edit_run(events, run, &mut f);
+/// `targets` をひと続きの片ごとに `f` で編集する (run ごとに 1 回)。
+pub fn edit_runs<E: TimedEvent>(events: &mut [E], targets: &[usize], mut f: impl FnMut(&mut E)) {
+    for run in piece_runs(events, targets) {
+        edit_run(events, &run, &mut f);
     }
-    runs.len()
 }
 
-impl ClipContent {
-    /// r.md #38: クリップの窓 `window` に見えている event の fade を **content 種別に依らず**、ひと続きの
-    /// 片ごとに 1 つ列挙する (`(ひと続きの先頭の event の index, ひと続きの fade)`、開始拍順)。
+impl Clip {
+    /// r.md #38: この clip の fade を **content 種別に依らず** 列挙する (`content` = この clip が見せる content)。
     ///
-    /// `AudioEvent` / `VideoEvent` / `ImageEvent` / `TextEvent` は位置・長さ・両端の fade を同じ意味で
-    /// 持ち、適用側も全部 [`crate::audio_render::fade_curve_at`] を通るので、「fade をどう描き、どう掴み、
-    /// どう編集するか」は content に依存しない。 アレンジ画面の描画 / hit-test / drag はこの 1 本を SSoT に
-    /// する。 分割の片は切り口に掴み所を出さず、ひと続きの外側の端だけに出す (分割は切れ目を入れるだけ)。
-    /// `Midi` / `Automation` は fade を持たないので空。
+    /// - audio / video / image: 窓に見えている event の fade を、ひと続きの片ごとに 1 つ
+    ///   (`(ひと続きの先頭の event の index, ひと続きの fade)`、開始拍順)。 分割の片は切り口に掴み所を出さず、
+    ///   ひと続きの外側の端だけに出す (分割は切れ目を入れるだけ)。
+    /// - 字幕: クリップの窓全体に 1 つ ([`Clip::window_fade`]、index は 0)。
+    /// - `Midi` / `Automation`: fade を持たないので空。
+    ///
+    /// 位置・長さ・両端の fade の意味は全種で同じ ([`EventFade`]) で、適用側も全部
+    /// [`crate::audio_render::fade_curve_at`] を通るので、「fade をどう描き、どう掴み、どう編集するか」は content に
+    /// 依存しない。 アレンジ画面の描画 / hit-test / drag はこの 1 本を SSoT にする (書き込みは [`Song::set_clip_fade`])。
     #[must_use]
-    pub fn window_fades(&self, window: (f64, f64)) -> Vec<(usize, EventFade)> {
+    pub fn fades(&self, content: &ClipContent) -> Vec<(usize, EventFade)> {
         fn collect<E: TimedEvent>(events: &[E], window: (f64, f64)) -> Vec<(usize, EventFade)> {
             piece_runs(events, &shown_indices(events, window))
                 .iter()
                 .filter_map(|run| Some((*run.first()?, run_fade(events, run)?)))
                 .collect()
         }
-        match self {
+        let window = self.content_window();
+        match content {
             ClipContent::Audio(c) => collect(&c.events, window),
             ClipContent::Video(c) => collect(&c.events, window),
             ClipContent::Image(c) => collect(&c.events, window),
-            ClipContent::Text(c) => collect(&c.events, window),
+            ClipContent::Text(_) => vec![(0, self.window_fade())],
             ClipContent::Midi(_) | ClipContent::Automation(_) => Vec::new(),
         }
     }
+}
 
-    /// r.md #38: 窓 `window` の中で `index` 番目の event を含むひと続きの fade を、content 種別に依らず
-    /// 書き換える ([`Self::window_fades`] の書き込み口)。 `f` には現在のひと続きの fade を渡し、戻り値の
-    /// 長さ / curve / ランプの張り出しをひと続きの両端へ書き戻す (clamp は caller の責務 =
-    /// [`EventFade::len_beats`] を上限にする。 端から掛け直す fade は張り出しを 0 にして渡す)。
+impl Song {
+    /// r.md #38: クリップ `key` の fade のうち `index` のもの ([`Clip::fades`] の番号) を content 種別に依らず
+    /// 書き換える。 `f` には現在の fade を渡し、戻り値の長さ / curve / ランプの張り出しを書き戻す (長さを変えるなら
+    /// [`EventFade::with_beats`])。
+    /// audio / video / image は `index` の event を含むひと続きの両端へ、字幕はクリップの窓の両端へ付く。
     ///
-    /// event が窓に見えていない / fade を持たない content なら `false`。
-    pub fn set_window_fade(
-        &mut self,
-        window: (f64, f64),
-        index: usize,
-        f: impl FnOnce(EventFade) -> EventFade,
-    ) -> bool {
+    /// 値が変わったら `true` (`index` が窓に見えていない / fade を持たない content も `false`)。
+    pub fn set_clip_fade(&mut self, key: ClipKey, index: usize, f: impl FnOnce(EventFade) -> EventFade) -> bool {
         fn apply<E: TimedEvent>(
             events: &mut [E],
             window: (f64, f64),
             index: usize,
             f: impl FnOnce(EventFade) -> EventFade,
         ) -> bool {
-            let runs = piece_runs(events, &shown_indices(events, window));
-            let Some(run) = runs.into_iter().find(|run| run.contains(&index)) else {
+            let shown = shown_indices(events, window);
+            let run = shown.iter().position(|&i| i == index).map_or(&[][..], |at| run_around(events, &shown, at));
+            let Some(before) = run_fade(events, run) else {
                 return false;
             };
-            edit_run(events, &run, |joined| {
-                let next = f(joined.fade());
-                joined.set_fade(&next);
-            });
-            true
+            let next = f(before);
+            if next != before {
+                edit_run(events, run, |joined| joined.set_fade(&next));
+            }
+            next != before
         }
-        match self {
-            ClipContent::Audio(c) => apply(&mut c.events, window, index, f),
-            ClipContent::Video(c) => apply(&mut c.events, window, index, f),
-            ClipContent::Image(c) => apply(&mut c.events, window, index, f),
-            ClipContent::Text(c) => apply(&mut c.events, window, index, f),
-            ClipContent::Midi(_) | ClipContent::Automation(_) => false,
+        let Some((content_id, window)) = self.clip_by_key(key).map(|c| (c.content_id, c.content_window())) else {
+            return false;
+        };
+        match self.clip_contents.get_mut(&content_id) {
+            Some(ClipContent::Audio(c)) => apply(&mut c.events, window, index, f),
+            Some(ClipContent::Video(c)) => apply(&mut c.events, window, index, f),
+            Some(ClipContent::Image(c)) => apply(&mut c.events, window, index, f),
+            Some(ClipContent::Text(_)) => self.clip_by_key_mut(key).is_some_and(|clip| {
+                let next = ClipFade::of(&f(clip.window_fade()));
+                std::mem::replace(&mut clip.fade, next) != next
+            }),
+            Some(ClipContent::Midi(_) | ClipContent::Automation(_)) | None => false,
         }
     }
 }
@@ -219,7 +229,7 @@ impl Song {
         let tail = half.min(p.room).min(n.len);
         let lead = half.min(n.room).min(p.len);
         let ramp = lead + tail;
-        if ramp <= EPS {
+        if ramp <= BEAT_EPS {
             return not_applied;
         }
         let bpm = self.bpm;
@@ -259,8 +269,7 @@ impl Song {
             return false;
         };
         audio.events.iter().filter(|e| shown_in(*e, window)).any(|e| {
-            let (start, end) = (e.start(), e.start() + e.len_beats());
-            if at_end { end >= edge - EPS } else { start <= edge + EPS }
+            if at_end { at_or_after(e.end(), edge) } else { at_or_after(edge, e.start()) }
         })
     }
 
@@ -296,10 +305,10 @@ impl Song {
         let run = runs.into_iter().find(|run| {
             let edge_of = |i: &usize| {
                 let e = &events[*i];
-                if at_end { e.start() + e.len_beats() } else { e.start() }
+                if at_end { e.end() } else { e.start() }
             };
             let touching = if at_end { run.last() } else { run.first() };
-            touching.is_some_and(|i| (edge_of(i) - edge).abs() <= EPS)
+            touching.is_some_and(|i| (edge_of(i) - edge).abs() <= BEAT_EPS)
         })?;
         let joined = joined_run(events, &run)?;
         let (fpb, frames) = source_reading(&self.media.audio_sources, self.bpm, joined.source_id);

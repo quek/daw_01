@@ -25,7 +25,7 @@
   長さの下限 1 frame を確保するために **後続の位置を押し出さない**
   (重なりは前ノートの切り詰めで解決、潰れたら落とす)。残差は VOICEVOX の
   93.75fps 分解能そのもの (±5.33ms、バイアス 0) で、これ以上は原理的に詰められない。
-- **口パクも同じ契約**: `build_mouth_events` の anchor は「phoneme 列 frame 0 が
+- **口パクも同じ契約**: 口の置き先 (`lipsync::MouthPlacement::head_beat`) は「phoneme 列 frame 0 が
   来る beat」= wav 先頭が来る beat。`docs/plan_pakupaku.md` §6 参照。
 - **キャッシュ**: wav の中身を決める定義 (engine へ注入するパラメータ等) を変えたら
   `voicevox_cache.rs::CACHE_SCHEMA_VERSION` を必ず +1 する。query 文字列や

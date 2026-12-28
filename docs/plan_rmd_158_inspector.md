@@ -135,7 +135,7 @@ pub(super) struct FormCols { pub label_x: f32, pub label_w: f32, pub value_x: f3
 pub(super) fn cols(left: f32, width: f32) -> FormCols;   // 帯なら (area.x+PAD, area.w-2PAD)、Par なら par_rect の x / w
 pub(super) fn label(ui, app, id, text, c: &FormCols, y);  // 11px text_dim、FORM_LABEL_W-4 で切る
 pub(super) fn sub_heading(ui, app, id, x, w, y, text, right: Option<&str>) -> f32; // 「ROOM ――」形
-pub(super) fn fade_row(ui, app, c, y, FadeRowSpec) -> f32;  // 長さ (scrubable) + カーブ (dropdown) を 1 行に
+pub(super) fn fade_rows(ui, app, c, y, kind, fades, owner) -> f32;  // イン / アウトの 2 行 = 長さ (scrubable) + カーブ (dropdown)
 ```
 
 - 値の部品は既存の `scrub_field` / `ui.dropdown` / `ui.toggle_button_at` / `ui.text_input_at` をそのまま使う (bespoke な widget は作らない。daw_gui/CLAUDE.md:23-24)。
@@ -145,7 +145,7 @@ pub(super) fn fade_row(ui, app, c, y, FadeRowSpec) -> f32;  // 長さ (scrubable
   「字幕・画像・音声・Par の欄の値の左端の x が全部同じ」をそのまま満たす形。ラベル列が 48px を割る深い入れ子だけ
   値の欄を右へ逃がす。`FormCols` に `label_w` を持たせ、`label` はそれで切る。
 - `sub_heading` は `native_panel/cell.rs:85-113` の `section_label` を一般化したもの。`section_label` はこれを呼ぶだけにする (同じ描き方を 2 本持たない)。
-- フェードの行は今、音声 (`audio_event_section.rs:292-383`)、画像 (`image_event_section.rs` の `draw_fade_rows`)、字幕 (`text_event.rs:206-266`) が別々に書いていて、形も違う。`fade_row` 1 本にまとめ、カーブの表記も `mod.rs:191` の定数 1 本 (表記は「S-Curve」) にする。今は `text_event.rs:211` に別表記の「S-Curve」がある。
+- フェードの行は今、音声 (`audio_event_section.rs:292-383`)、画像 (`image_event_section.rs` の `draw_fade_rows`)、字幕 (`text_event.rs:206-266`) が別々に書いていて、形も違う。`fade_rows` 1 本にまとめ、カーブの表記も `mod.rs:191` の定数 1 本 (表記は「S-Curve」) にする。今は `text_event.rs:211` に別表記の「S-Curve」がある。
 
 ### 2.4 文言 — `daw_gui/src/view/track_inspector/vocab.rs` (新規、`pub const`)
 
@@ -550,7 +550,7 @@ pub struct InspectorTitle {
 |---|---|---|---|
 | 歌声の声 (キャラ / スタイル / 取り直す) | `device_panel/clip_voice.rs:7-163` (VOICEVOX の Par、gate :14-24) | `clip_band/voice.rs` (MIDI クリップの帯、`track.is_voicevox_vocal()` のとき、小見出し「歌声」) | `clip_voice.rs`、`device_panel/mod.rs:21, 53`、見出し「Clip Voice」(:47-54) |
 | 読み上げ (ここから読む / セリフ / 話者 / スケール。+字幕デバイスは字幕の欄へ移した) | `device_panel/talk.rs:7-314` (VOICEVOX の Par、gate :17-34) | `clip_band/talk.rs` (テキストクリップの帯、VOICEVOX があるとき、小見出し「読み上げ」)。セリフはクリップの帯の先頭の本文の欄 1 本 | `talk.rs`、`device_panel/mod.rs:25, 54`、`talk.rs:93-96` の「字幕があればセリフを隠す」二重表示よけ (本文の欄が 1 本になるので不要)、`InspectorScrubField::Talk` の `device_id` |
-| 字幕 (ミュート / 文字 / フォント / 揃え / 数値 25 / カーブ 2) | `device_panel/text_event.rs:7-427` (字幕デバイスの Par、gate :23-31) | `clip_band/subtitle.rs` (テキストクリップの帯、字幕デバイスがあるとき、小見出し「字幕」)。ミュートは共通の「再生」行、文字は本文の欄、細かい数値は詳細 `SubtitleStyle`、フェードは `form::fade_row` | `text_event.rs`、`device_panel/mod.rs:26, 52`、字幕デバイスの Par ボタン (`chain_rows.rs:198-206`)、`handler/devices.rs:509-519` の字幕の分岐、`InspectorScrubField::Text` の `device_id`、`DiscreteClipEdit::TextMuted` を使う欄 |
+| 字幕 (ミュート / 文字 / フォント / 揃え / 数値 25 / カーブ 2) | `device_panel/text_event.rs:7-427` (字幕デバイスの Par、gate :23-31) | `clip_band/subtitle.rs` (テキストクリップの帯、字幕デバイスがあるとき、小見出し「字幕」)。ミュートは共通の「再生」行、文字は本文の欄、細かい数値は詳細 `SubtitleStyle`、フェードは `form::fade_rows` | `text_event.rs`、`device_panel/mod.rs:26, 52`、字幕デバイスの Par ボタン (`chain_rows.rs:198-206`)、`handler/devices.rs:509-519` の字幕の分岐、`InspectorScrubField::Text` の `device_id`、`DiscreteClipEdit::TextMuted` を使う欄 |
 | 音声 (Audio Event) | `audio_event_section.rs` (最上位) | `clip_band/audio.rs` | 改名して移す (`git mv` で履歴を残す) |
 | 画像 (Image Event) | `image_event_section.rs` (最上位) | `clip_band/image.rs`。PiP の 6 行は欄の表を回す loop にして、手で写した 6 本をやめる (`draw_pip_rows` 260 ncloc が縮む) | 同上 |
 | セルのローンチ / MIDI 割り当て | `launch_section.rs:158-` / :490-603 | クリップの帯の小見出し「ローンチ」/ 詳細 `LaunchMidi` | `launch_section.rs` (改名して移す)。古いコメント :8-13 (「行の高さは状態で変えない」は ジャンプ行 :438-456 と食い違う) と :37-39 (既定 14px は今 12px) を直す |
@@ -775,7 +775,7 @@ pub struct InspectorTitle {
 | `track_inspector/mod.rs` | 329 行 (raw) | タイトルを外し、帯の列にするので縮む |
 | `launch_section.rs` → `clip_band/launch.rs` | 807 行 (raw) | form 化で縮む。足すのは詳細の包みだけ |
 | `device_panel/talk.rs::draw_talk` → `clip_band/talk.rs` | 264 ncloc | `voice_picker` に切り出し、form 化で 150 前後 |
-| `audio_event_section.rs::draw_audio_event_section` → `clip_band/audio.rs` | 291 ncloc | `form::fade_row` と共通の欄に出すので 150 前後 |
+| `audio_event_section.rs::draw_audio_event_section` → `clip_band/audio.rs` | 291 ncloc | `form::fade_rows` と共通の欄に出すので 150 前後 |
 | `image_event_section.rs::draw_pip_rows` → `clip_band/image.rs` | 260 ncloc | 欄の表を回す loop で 80 前後 |
 | `device_panel/text_event.rs` → `clip_band/subtitle.rs` | 427 行 (raw) | 主の欄と詳細を関数で分ける |
 | `chain_list.rs` / `plugin_row.rs` | 511 / 231 行 (raw) | `Out▾` パネルは `aux_out_panel.rs` (新規) に置く。`chain_sections.rs` (205) は消える |
@@ -841,8 +841,6 @@ pub struct InspectorTitle {
 - **複数選択**: 歌声の声と読み上げの話者 / スケールは選んでいる同じ種類のクリップ全部へ (`SetClipVoice` /
   `SetClipTalkParam` が `clips: Vec<ClipKey>`、1 undo step)。割れていれば dropdown は空 / 数値は「—」。名前・本文・
   「ここから読む」はクリップ 1 つの値なので 1 つだけ選んでいるときだけ。
-- **窓に字幕の片が無いテキストクリップ**: 編集バッファの対象を `Some` に揃える (`None` に戻すと毎フレーム resync が
-  積まれ、再描画が止まらなかった)。
 - **幅のドラッグ**: `ResizeDrag::handle_origin` (帯の中の掴んだ位置を保った帯の左上) で縁を出す (掴んだ瞬間に最大
   5px 跳んでいた)。マスターパネルのセクション境界も `resize_handle` (Vertical) にし、設定 / ラウドネスの浮動窓の
   右端・下端も `resize_handle` (カーソル / popup の間は掴まない) にした。隅 (2 軸) は `CursorIcon` に斜めの形が

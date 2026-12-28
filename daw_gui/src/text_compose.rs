@@ -1,9 +1,9 @@
 //! Text overlay composite helpers (`docs/plan_text_overlay.md` §4 P3).
 //!
 //! Mirrors `image_compose` for `ClipContent::Text`. Walks the song
-//! bottom-up, finds every `TextEvent` active at the playhead beat,
+//! bottom-up, finds every subtitle clip at the playhead beat,
 //! resolves the 23 `TextBuiltinParam` track-level automation lanes
-//! against the event's defaults, and emits one `ActiveTextFrame` per
+//! against the subtitle's own values, and emits one `ActiveTextFrame` per
 //! visible text.
 //!
 //! Caller (preview window + render_video) takes the `ActiveTextFrame`
@@ -15,13 +15,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use common::model::{
-    AutomationLane, AutomationTarget, Song, TextAlign, TextBuiltinParam, TextEvent, TimedEvent, Track,
-};
+use common::model::{AutomationLane, AutomationTarget, Song, TextAlign, TextBuiltinParam, TextContent, Track};
 
 use crate::launcher_time::RowTimeline;
 
-/// One text event active at the current playhead. Shares the
+/// One subtitle clip active at the current playhead. Shares the
 /// `z_index` numbering with `ActiveVideoFrame` / `ActiveImageFrame`
 /// so caller can interleave all three by ascending `z_index` and
 /// gui_01's call-order interleave gives the top track the front.
@@ -34,7 +32,7 @@ pub struct ActiveTextFrame {
     /// System font name (`""` = renderer default).
     pub font_family: Arc<str>,
     /// Project-resolution px (= 1920x1080 で 48.0 なら 48 px)。
-    /// `FontSize` lane が effective ならその値、 さもなくば event.font_size_px.
+    /// `FontSize` lane が effective ならその値、 さもなくば字幕の `font_size_px`。
     pub font_size_px: f32,
     /// PiP rect (image と同 idiom、 normalized 0..=1)。 caller が
     /// project resolution の letterbox box 内 px に展開。
@@ -42,7 +40,7 @@ pub struct ActiveTextFrame {
     pub y: f32,
     pub w: f32,
     pub h: f32,
-    /// Per-event alpha = resolved opacity × fade envelope。
+    /// Per-clip alpha = resolved opacity × fade envelope。
     pub alpha: f32,
     /// rect 中心 (= `(x + w/2, y + h/2)` 単位 norm) を旋回中心とする
     /// 2D 回転 (radians, clockwise positive)。 NaN / ±Infinity は
@@ -63,19 +61,19 @@ pub struct ActiveTextFrame {
     /// Bottom-up draw order。 caller がこれで video / image / text を
     /// interleave して higher track を front に置く。
     pub z_index: u32,
-    /// この text event の owning track id。トラック合成画へ
+    /// この字幕の owning track id。トラック合成画へ
     /// 振り分ける（同一トラックの動画 / PiP / テキストを 1 枚へ）ために使う。
     pub owning_track_id: u32,
     /// この字幕を持つクリップ (`owning_track_id` 上)。配置編集のクリックで選ぶのに使う。
     pub clip_id: u32,
-    /// 歌詞の字幕 (`TextEvent::lyric_track`) の、先頭から歌い終えた文字数 (カラオケの wipe)。
+    /// 歌詞の字幕 (`TextContent::lyric_track`) の、先頭から歌い終えた文字数 (カラオケの wipe)。
     /// 歌った所は塗り色、まだの所は塗り色を暗くした色で描く (`group_compose::push_text_glyph`)。
     pub sung_chars: Option<f32>,
 }
 
-/// Walk the song bottom-up and return one `ActiveTextFrame` per text
-/// event that is active now. Muted events, events with alpha == 0
-/// (= opacity × fade resolves to 0), and events on muted tracks are
+/// Walk the song bottom-up and return one `ActiveTextFrame` per subtitle
+/// clip that is active now. Muted clips, clips with alpha == 0
+/// (= opacity × fade resolves to 0), and clips on muted tracks are
 /// dropped. Mirrors `image_compose::active_image_sources_at`.
 ///
 /// v35 (r.md #87): 「どのクリップを、どの拍で見るか」は
@@ -112,69 +110,50 @@ pub fn active_text_sources_at(
         };
         let mut track_emitted = false;
         for clip in scan.clips {
-            let clip_start = clip.start_beat;
-            let clip_end = clip.start_beat + clip.length_beats;
-            if scan.clip_beat < clip_start || scan.clip_beat >= clip_end {
+            let local = scan.clip_beat - clip.start_beat;
+            if clip.muted || local < 0.0 || local >= clip.length_beats {
                 continue;
             }
-            // r.md #44: content 上の位置は clip 開始ではなく content 原点基準
-            // (= 左端 trim した clip は窓の分だけ content の先を見せる)。
-            let clip_local = clip.song_to_content_beat(scan.clip_beat);
-            let Some(content) = song.clip_contents.get(&clip.content_id) else {
+            let Some(content) = song.clip_contents.get(&clip.content_id).and_then(|c| c.text()) else {
                 continue;
             };
-            let Some(events) = content.text_events() else {
-                continue;
+            // P7: 歌詞の字幕は本文の代わりに、歌声トラックでいま歌っている行を出す (無ければ何も出さない)。
+            let (text, sung_chars) = match content.lyric_track {
+                None => (Arc::from(content.text.as_str()), None),
+                Some(tid) => match lyric_line_at(song, rows, tid) {
+                    Some(k) => (Arc::from(k.text.as_str()), Some(k.sung_chars)),
+                    None => continue,
+                },
             };
-            for event in events {
-                let event_end =
-                    event.event_start_in_clip_beats + event.event_length_beats;
-                if clip_local < event.event_start_in_clip_beats
-                    || clip_local >= event_end
-                {
-                    continue;
-                }
-                if event.muted {
-                    continue;
-                }
-                // P7: 歌詞の字幕は本文の代わりに、歌声トラックでいま歌っている行を出す (無ければ何も出さない)。
-                let (text, sung_chars) = match event.lyric_track {
-                    None => (Arc::from(event.text.as_str()), None),
-                    Some(tid) => match lyric_line_at(song, rows, tid) {
-                        Some(k) => (Arc::from(k.text.as_str()), Some(k.sung_chars)),
-                        None => continue,
-                    },
-                };
-                let env = event_alpha_envelope(event, clip_local);
-                let resolved = resolve_text_fields(track, song, rows, event, mod_plane);
-                let alpha = resolved.opacity * env;
-                if alpha <= 0.0 {
-                    continue;
-                }
-                out.push(ActiveTextFrame {
-                    text,
-                    font_family: Arc::from(event.font_family.as_str()),
-                    font_size_px: resolved.font_size_px,
-                    x: resolved.x,
-                    y: resolved.y,
-                    w: resolved.w,
-                    h: resolved.h,
-                    alpha,
-                    rotation_radians: resolved.rotation_radians,
-                    align: event.align,
-                    fill_color: resolved.fill_color,
-                    outline_color: resolved.outline_color,
-                    outline_width_px: resolved.outline_width_px,
-                    shadow_color: resolved.shadow_color,
-                    shadow_offset_px: resolved.shadow_offset_px,
-                    shadow_blur_px: resolved.shadow_blur_px,
-                    z_index,
-                    owning_track_id: track.id,
-                    clip_id: clip.id,
-                    sung_chars,
-                });
-                track_emitted = true;
+            let resolved = resolve_text_fields(track, song, rows, content, mod_plane);
+            // 字幕は窓の間ずっと出るので、fade は窓の頭からの拍で読む (映像 / 画像 / 音と同じ式)。
+            let alpha = resolved.opacity * clip.window_fade().gain_at(local);
+            if alpha <= 0.0 {
+                continue;
             }
+            out.push(ActiveTextFrame {
+                text,
+                font_family: Arc::from(content.font_family.as_str()),
+                font_size_px: resolved.font_size_px,
+                x: resolved.x,
+                y: resolved.y,
+                w: resolved.w,
+                h: resolved.h,
+                alpha,
+                rotation_radians: resolved.rotation_radians,
+                align: content.align,
+                fill_color: resolved.fill_color,
+                outline_color: resolved.outline_color,
+                outline_width_px: resolved.outline_width_px,
+                shadow_color: resolved.shadow_color,
+                shadow_offset_px: resolved.shadow_offset_px,
+                shadow_blur_px: resolved.shadow_blur_px,
+                z_index,
+                owning_track_id: track.id,
+                clip_id: clip.id,
+                sung_chars,
+            });
+            track_emitted = true;
         }
         if track_emitted {
             z_index += 1;
@@ -234,15 +213,15 @@ struct ResolvedText {
     shadow_blur_px: f32,
 }
 
-/// Resolve each lane-overridable `TextEvent` field against the
-/// `TextBuiltinParam` lane (if any). `_norm` paths clamp to `0..=1`
-/// (= color channels, normalized PiP rect, opacity); `_plain` paths
-/// pass through (= px sizes, blur, offset, radians).
+/// Resolve each lane-overridable `TextContent` field against the
+/// `TextBuiltinParam` lane (if any). `unit` clamps to `0..=1`
+/// (= color channels, normalized PiP rect, opacity); `plain`
+/// passes through (= px sizes, blur, offset, radians).
 fn resolve_text_fields(
     track: &Track,
     song: &Song,
     rows: &RowTimeline<'_>,
-    event: &TextEvent,
+    text: &TextContent,
     mod_plane: common::mod_plane::ModPlaneRef<'_>,
 ) -> ResolvedText {
     // Index the track's `TextBuiltin` lanes once (single pass) so the 23
@@ -255,7 +234,7 @@ fn resolve_text_fields(
         }
     }
     // docs/plan_modulation_routing_redesign.md §3.1: base = lane があれば lane 値、
-    // 無ければ event の field 値。そこに `Track.mod_routings` の当該 `TextBuiltin`
+    // 無ければ字幕の field 値。そこに `Track.mod_routings` の当該 `TextBuiltin`
     // 変調を正規化領域で乗せる (lane 無しでも変調)。lane も routing も無ければ
     // apply_modulation は base を返すので従来挙動 (= 無回帰)。
     // r.md #87: lane の値はレーン行の主導権で供給元が変わる (アレンジ行は song 拍で
@@ -266,83 +245,34 @@ fn resolve_text_fields(
             None => f64::from(fallback),
         }
     };
-    let resolve_norm = |field: TextBuiltinParam, fallback: f32| -> f32 {
+    let plain = |field: TextBuiltinParam| -> f32 {
         let target = AutomationTarget::TextBuiltin(field);
-        (common::automation::apply_modulation_with_plane(
-            &target,
-            base_for(field, fallback),
-            &track.mod_routings,
-            mod_plane,
-        ) as f32)
-            .clamp(0.0, 1.0)
+        let base = base_for(field, text.param(field));
+        common::automation::apply_modulation_with_plane(&target, base, &track.mod_routings, mod_plane) as f32
     };
-    let resolve_plain = |field: TextBuiltinParam, fallback: f32| -> f32 {
-        let target = AutomationTarget::TextBuiltin(field);
-        common::automation::apply_modulation_with_plane(
-            &target,
-            base_for(field, fallback),
-            &track.mod_routings,
-            mod_plane,
-        ) as f32
-    };
+    let unit = |field: TextBuiltinParam| plain(field).clamp(0.0, 1.0);
+    use TextBuiltinParam as P;
     ResolvedText {
-        x: resolve_norm(TextBuiltinParam::X, event.x),
-        y: resolve_norm(TextBuiltinParam::Y, event.y),
-        w: resolve_norm(TextBuiltinParam::W, event.w),
-        h: resolve_norm(TextBuiltinParam::H, event.h),
-        opacity: resolve_norm(TextBuiltinParam::Opacity, event.opacity),
-        rotation_radians: resolve_plain(
-            TextBuiltinParam::Rotation,
-            event.rotation_radians,
-        ),
-        font_size_px: resolve_plain(TextBuiltinParam::FontSize, event.font_size_px),
-        fill_color: [
-            resolve_norm(TextBuiltinParam::FillR, event.fill_color[0]),
-            resolve_norm(TextBuiltinParam::FillG, event.fill_color[1]),
-            resolve_norm(TextBuiltinParam::FillB, event.fill_color[2]),
-            resolve_norm(TextBuiltinParam::FillA, event.fill_color[3]),
-        ],
-        outline_color: [
-            resolve_norm(TextBuiltinParam::OutlineR, event.outline_color[0]),
-            resolve_norm(TextBuiltinParam::OutlineG, event.outline_color[1]),
-            resolve_norm(TextBuiltinParam::OutlineB, event.outline_color[2]),
-            resolve_norm(TextBuiltinParam::OutlineA, event.outline_color[3]),
-        ],
-        outline_width_px: resolve_plain(
-            TextBuiltinParam::OutlineWidth,
-            event.outline_width_px,
-        ),
-        shadow_color: [
-            resolve_norm(TextBuiltinParam::ShadowR, event.shadow_color[0]),
-            resolve_norm(TextBuiltinParam::ShadowG, event.shadow_color[1]),
-            resolve_norm(TextBuiltinParam::ShadowB, event.shadow_color[2]),
-            resolve_norm(TextBuiltinParam::ShadowA, event.shadow_color[3]),
-        ],
-        shadow_offset_px: (
-            resolve_plain(
-                TextBuiltinParam::ShadowOffsetX,
-                event.shadow_offset_px.0,
-            ),
-            resolve_plain(
-                TextBuiltinParam::ShadowOffsetY,
-                event.shadow_offset_px.1,
-            ),
-        ),
-        shadow_blur_px: resolve_plain(TextBuiltinParam::ShadowBlur, event.shadow_blur_px),
+        x: unit(P::X),
+        y: unit(P::Y),
+        w: unit(P::W),
+        h: unit(P::H),
+        opacity: unit(P::Opacity),
+        rotation_radians: plain(P::Rotation),
+        font_size_px: plain(P::FontSize),
+        fill_color: [P::FillR, P::FillG, P::FillB, P::FillA].map(unit),
+        outline_color: [P::OutlineR, P::OutlineG, P::OutlineB, P::OutlineA].map(unit),
+        outline_width_px: plain(P::OutlineWidth),
+        shadow_color: [P::ShadowR, P::ShadowG, P::ShadowB, P::ShadowA].map(unit),
+        shadow_offset_px: (plain(P::ShadowOffsetX), plain(P::ShadowOffsetY)),
+        shadow_blur_px: plain(P::ShadowBlur),
     }
-}
-
-/// Per-event fade envelope at the given clip-local beat. Range `0.0..=1.0`.
-/// 式は映像 / 画像 / 音と共通の [`common::model::EventFade::gain_at`] (分割の片が切り口を跨ぐ
-/// ランプの続きを持つのもそこが扱う)。
-fn event_alpha_envelope(event: &TextEvent, clip_local_beat: f64) -> f32 {
-    event.fade().gain_at(clip_local_beat - event.event_start_in_clip_beats)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common::model::{Clip, ClipContent, FadeCurve, TextContent, TextEvent};
+    use common::model::{Clip, ClipContent, ClipFade};
 
     #[allow(clippy::too_many_arguments)]
     fn make_song_with_one_text(
@@ -352,7 +282,7 @@ mod tests {
         w: f32,
         h: f32,
         opacity: f32,
-        event_length: f64,
+        length_beats: f64,
         fade_in: f64,
         fade_out: f64,
     ) -> Song {
@@ -364,23 +294,7 @@ mod tests {
         let cid = song.alloc_content_id();
         song.clip_contents.insert(
             cid,
-            ClipContent::Text(TextContent {
-                events: vec![TextEvent {
-                    text: text.into(),
-                    x,
-                    y,
-                    w,
-                    h,
-                    opacity,
-                    event_start_in_clip_beats: 0.0,
-                    event_length_beats: event_length,
-                    fade_in_beats: fade_in,
-                    fade_out_beats: fade_out,
-                    fade_in_curve: FadeCurve::Linear,
-                    fade_out_curve: FadeCurve::Linear,
-                    ..TextEvent::default()
-                }],
-            }),
+            ClipContent::Text(TextContent { text: text.into(), x, y, w, h, opacity, ..TextContent::default() }),
         );
         let track_id = song.alloc_track_id();
         let mut track = crate::app::track_with(|t| {
@@ -400,11 +314,9 @@ mod tests {
         let cl = track.alloc_clip_id();
         track.clips.push(Clip {
             id: cl,
-            start_beat: 0.0,
-            length_beats: event_length,
+            length_beats,
             content_id: cid,
-            color: None,
-            auto_lipsync: false,
+            fade: ClipFade { in_beats: fade_in, out_beats: fade_out, ..ClipFade::default() },
             ..Default::default()
         });
         song.tracks.push(track);
@@ -412,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    fn active_text_returns_single_layer_inside_event() {
+    fn active_text_returns_single_layer_inside_clip() {
         let song = make_song_with_one_text("Hello", 0.1, 0.4, 0.8, 0.2, 1.0, 8.0, 0.0, 0.0);
         let frames = active_text_sources_at(&song, &RowTimeline::preview(4.0), common::mod_plane::ModPlaneRef::default());
         assert_eq!(frames.len(), 1);
@@ -426,9 +338,8 @@ mod tests {
         assert_eq!(f.z_index, 0);
     }
 
-    /// r.md #132 残件: 字幕を割っても (content の中 / クリップごと)、どの拍でも分割前と同じ字幕を同じ
-    /// 不透明度で出す — 切り口で途切れず、切り口を跨ぐ fade のランプも続く。 続きの片は読み上げない印を
-    /// 持つだけで、字幕は同じ文を出し続ける。
+    /// r.md #132 残件: 字幕を割っても、どの拍でも分割前と同じ字幕を同じ不透明度で出す — 切り口で途切れず、
+    /// 切り口を跨ぐ fade のランプも続く。
     #[test]
     fn 分割した字幕は切れ目なく分割前と同じに出る() {
         let song = make_song_with_one_text("こんにちは", 0.1, 0.4, 0.8, 0.2, 0.9, 8.0, 2.75, 3.5);
@@ -442,26 +353,18 @@ mod tests {
                 })
                 .collect()
         };
-        let whole = frames(&song);
-        let content_id = song.tracks[0].clips[0].content_id;
-        let mut content_split = song.clone();
-        content_split.split_content_at_points(content_id, &[1.0, 2.0, 5.5, 7.0]);
-        let mut clips_split = song.clone();
-        clips_split.split_clips_at(2.25);
-        clips_split.split_clips_at(6.0);
-        for (label, split) in [("content", &content_split), ("clips", &clips_split)] {
-            for (i, (w, s)) in whole.iter().zip(frames(split)).enumerate() {
-                assert_eq!(w.0, s.0, "{label} #{i}");
-                assert!((w.1 - s.1).abs() < 1e-5, "{label} #{i}: 不透明度 {} / {}", w.1, s.1);
-            }
+        let mut split = song.clone();
+        split.split_clips_at(2.25);
+        split.split_clips_at(6.0);
+        assert_eq!(split.tracks[0].clips.len(), 3);
+        for (i, (w, s)) in frames(&song).iter().zip(frames(&split)).enumerate() {
+            assert_eq!(w.0, s.0, "#{i}");
+            assert!((w.1 - s.1).abs() < 1e-5, "#{i}: 不透明度 {} / {}", w.1, s.1);
         }
-        let ClipContent::Text(t) = &content_split.clip_contents[&content_id] else { panic!("text") };
-        let marks: Vec<bool> = t.events.iter().map(|e| e.continuation).collect();
-        assert_eq!(marks, vec![false, true, true, true, true], "読み上げるのは最初の片だけ");
     }
 
     #[test]
-    fn active_text_returns_empty_outside_event() {
+    fn active_text_returns_empty_outside_clip() {
         let song = make_song_with_one_text("Hi", 0.0, 0.0, 1.0, 1.0, 1.0, 8.0, 0.0, 0.0);
         let frames = active_text_sources_at(&song, &RowTimeline::preview(16.0), common::mod_plane::ModPlaneRef::default());
         assert!(frames.is_empty());
@@ -489,13 +392,9 @@ mod tests {
     }
 
     #[test]
-    fn active_text_drops_muted_events() {
+    fn active_text_drops_muted_clips() {
         let mut song = make_song_with_one_text("Hi", 0.0, 0.0, 1.0, 1.0, 1.0, 8.0, 0.0, 0.0);
-        for c in song.clip_contents.values_mut() {
-            if let Some(events) = c.text_events_mut() {
-                events[0].muted = true;
-            }
-        }
+        song.tracks[0].clips[0].muted = true;
         let frames = active_text_sources_at(&song, &RowTimeline::preview(4.0), common::mod_plane::ModPlaneRef::default());
         assert!(frames.is_empty());
     }
@@ -503,7 +402,7 @@ mod tests {
     #[test]
     fn active_text_inherits_default_styles() {
         // No automation lanes → `ActiveTextFrame` should mirror the
-        // event's default colors / sizes verbatim (= no lane override).
+        // subtitle's default colors / sizes verbatim (= no lane override).
         let song = make_song_with_one_text(
             "T",
             0.0,
@@ -517,7 +416,7 @@ mod tests {
         );
         let frames = active_text_sources_at(&song, &RowTimeline::preview(4.0), common::mod_plane::ModPlaneRef::default());
         let f = &frames[0];
-        // TextEvent::default() defaults — see common/src/model.rs.
+        // TextContent::default() の値 (`common::model::text_content`)。
         assert_eq!(f.font_size_px, 64.0);
         assert_eq!(f.fill_color, [1.0, 1.0, 1.0, 1.0]);
         assert_eq!(f.outline_width_px, 0.0);
@@ -531,19 +430,12 @@ mod tests {
     #[test]
     fn ランチャー主導の行はセルの字幕を位相で出す() {
         use common::model::{Clip, LaunchSettings, RowPlayback, SessionClip};
-        // アレンジ: 拍 [0, 8) で "アレンジ"。セル: 長さ 4 拍、拍 [0, 2) だけ "セル"。
+        // アレンジ: 拍 [0, 8) で "アレンジ"。セル: 長さ 4 拍で "セル"。頭 2 拍で現れるので、位相が不透明度に出る。
         let mut song = make_song_with_one_text("アレンジ", 0.0, 0.0, 1.0, 1.0, 1.0, 8.0, 0.0, 0.0);
         let cell_content = song.alloc_content_id();
         song.clip_contents.insert(
             cell_content,
-            ClipContent::Text(TextContent {
-                events: vec![TextEvent {
-                    text: "セル".into(),
-                    event_start_in_clip_beats: 0.0,
-                    event_length_beats: 2.0,
-                    ..TextEvent::default()
-                }],
-            }),
+            ClipContent::Text(TextContent { text: "セル".into(), ..TextContent::default() }),
         );
         let cell_clip_id = song.tracks[0].alloc_clip_id();
         song.tracks[0].session_clips.push(SessionClip {
@@ -553,19 +445,18 @@ mod tests {
                 start_beat: 0.0,
                 length_beats: 4.0,
                 content_id: cell_content,
+                fade: ClipFade { in_beats: 2.0, ..ClipFade::default() },
                 ..Clip::default()
             },
             launch: LaunchSettings::default(),
         });
         song.tracks[0].launcher = RowPlayback::Launcher { clip_id: cell_clip_id };
 
-        // 拍 5 → 位相 1.0 → セルの event 窓 [0, 2) の中。
-        let frames = active_text_sources_at(&song, &RowTimeline::preview(5.0), common::mod_plane::ModPlaneRef::default());
-        assert_eq!(frames.len(), 1);
-        assert_eq!(&*frames[0].text, "セル");
-        // 拍 7 → 位相 3.0 → セルの event 窓の外 → 何も出ない
-        // (アレンジ側は拍 7 を覆っているが、行はランチャー主導)。
-        assert!(active_text_sources_at(&song, &RowTimeline::preview(7.0), common::mod_plane::ModPlaneRef::default()).is_empty());
+        // 拍 5 → 位相 1.0 (fade の途中) / 拍 7 → 位相 3.0。アレンジ側も覆っている拍だが、行はランチャー主導。
+        for (beat, alpha) in [(5.0, 0.5), (7.0, 1.0)] {
+            let frames = active_text_sources_at(&song, &RowTimeline::preview(beat), common::mod_plane::ModPlaneRef::default());
+            assert_eq!(frames.iter().map(|f| (&*f.text, f.alpha)).collect::<Vec<_>>(), [("セル", alpha)], "拍 {beat}");
+        }
         // 行を止めるとアレンジへは戻らず、やはり何も出ない。
         song.tracks[0].launcher = RowPlayback::LauncherStopped;
         assert!(active_text_sources_at(&song, &RowTimeline::preview(5.0), common::mod_plane::ModPlaneRef::default()).is_empty());

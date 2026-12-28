@@ -67,7 +67,7 @@ widget は commit-by-release なので各操作で解消は 1 回。notes は co
 
 **適用しない**: `record_midi_note_on/off` (録音 overdub は対象外)、`set_note_velocities` /
 `set_note_lyrics` / `set_clip_voice` 等 (位置・長さ・ピッチを変えない)、
-`stretch_clip_content` / `split_clip_at_beat` / `Song::split_clips_at` (線形写像・分割で新たな重なりを生まない)。
+`Song::stretch_clip` / `Song::split_clip` / `Song::split_clips_at` (線形写像・分割で新たな重なりを生まない)。
 
 ## テスト (純関数、`mod note_overlap_tests`)
 

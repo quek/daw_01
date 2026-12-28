@@ -589,7 +589,7 @@ fn split_content_at_は共有されている_content_を_fork_する() {
         ..Track::default()
     }];
 
-    let forked = song.split_content_at(cid, 2.0);
+    let forked = song.split_content_at_points(cid, &[2.0]);
     assert_ne!(forked, cid, "共有されていれば fork してから切る");
     // 元 content (もう一方の linked clip が見ている) は無傷。
     let ClipContent::Midi(orig) = &song.clip_contents[&cid] else {
@@ -843,45 +843,6 @@ fn ensure_overlay_event_coverage_counts_launcher_cells() {
         panic!("expected image content");
     };
     assert_eq!(c.events[0].event_length_beats, 16.0, "セルの窓まで event を伸ばす");
-}
-
-#[test]
-fn ensure_overlay_event_coverage_extends_text_clip() {
-    // (Text 版): クレジット text clip @0+48 だが event_length=4 →
-    // bar2 (beat4) で event 範囲を抜けて消える。event を 48 まで extend する。
-    let mut song = Song::default();
-    let cid = song.alloc_content_id();
-    song.clip_contents.insert(
-        cid,
-        ClipContent::Text(TextContent {
-            events: vec![TextEvent {
-                text: "クレジット".into(),
-                event_start_in_clip_beats: 0.0,
-                event_length_beats: 4.0,
-                ..TextEvent::default()
-            }],
-        }),
-    );
-    let tid = song.alloc_track_id();
-    let mut track = Track {
-        id: tid,
-        ..Track::default()
-    };
-    let clip_id = track.alloc_clip_id();
-    track.clips.push(Clip {
-        id: clip_id,
-        start_beat: 0.0,
-        length_beats: 48.0,
-        content_id: cid,
-        ..Clip::default()
-    });
-    song.tracks.push(track);
-
-    song.ensure_overlay_event_coverage();
-    let ClipContent::Text(c) = &song.clip_contents[&cid] else {
-        panic!("expected text content");
-    };
-    assert_eq!(c.events[0].event_length_beats, 48.0);
 }
 
 #[test]
@@ -1505,8 +1466,8 @@ fn current_version_is_pinned() {
     // v40 (r.md #131): `Track.enabled` (serde default true で読める)。
     // v41 (r.md #130): `Song.transpose` / `Track.follow_transpose` / `SongTranspose` の target と binding
     // (serde default で読める)。
-    // v42 (r.md #132 残件): 時間軸を持つ event の窓 (take の頭 / 尻、fade ランプの張り出し) と
-    // `TextEvent::continuation` (serde default の 0 / false = 分割していない event で読める)。
+    // v42 (r.md #132 残件): 時間軸を持つ event の窓 (take の頭 / 尻、fade ランプの張り出し) と、読み上げない
+    // 続きの片の印 (serde default の 0 / false = 分割していない event で読める)。
     // v43 (r.md #132 残件、ARA のコピー): `AudioEvent::take_origins` と ARA アーカイブの目次
     // (`project::migrate_forked_contents_to_take_origins` / `ara_ids::migrate_archive_contents` が v42 から移す)。
     // v44 (r.md #134 / #135): 内蔵 Reverb / Delay (`NativeKind::{Reverb,Delay}` と
@@ -1525,7 +1486,8 @@ fn current_version_is_pinned() {
     // v53: 内蔵 Auto Filter (旧ファイルには存在しない)。
     // v54: `PluginInstance.param_values` を内蔵シンセも持つ (旧ファイルの値を持つだけのレーンは `Song::adopt_lane_values`
     // が移す)。
-    assert_eq!(CURRENT_VERSION, 54);
+    // v55: 字幕は 1 クリップ = 1 つ (`project::subtitle_migration` が版に依存せず移す)。
+    assert_eq!(CURRENT_VERSION, 55);
 }
 
 #[test]
@@ -2864,15 +2826,15 @@ fn 真ん中を抜かれた両断片は同じcontentを別の窓で見る() {
 #[test]
 fn 読み込み時の重なり解消は後ろのクリップが勝ち冪等() {
     let mut t = track_with_raw_clips(&[(1, 0.0, 16.0), (2, 4.0, 4.0)]);
-    assert!(t.resolve_clip_overlaps(), "重なりがあれば変更したと報告する");
+    assert!(t.resolve_clip_overlaps().0, "重なりがあれば変更したと報告する");
     assert_eq!(clip_spans(&t), vec![(0.0, 4.0), (4.0, 4.0), (8.0, 8.0)]);
     let before = t.clips.clone();
-    assert!(!t.resolve_clip_overlaps(), "2 回目は変更なし (開き直しで * が立たない)");
+    assert!(!t.resolve_clip_overlaps().0, "2 回目は変更なし (開き直しで * が立たない)");
     assert_eq!(t.clips, before);
 }
 
 #[test]
-fn split_content_at_は跨ぐノートを二つに割る() {
+fn split_content_at_points_は跨ぐノートを二つに割る() {
     let mut song = Song::default();
     let cid = song.alloc_content(
         ClipContent::Midi(MidiContent {
@@ -2885,13 +2847,13 @@ fn split_content_at_は跨ぐノートを二つに割る() {
         }),
         String::new(),
     );
-    assert_eq!(song.split_content_at(cid, 4.0), cid, "共有されていなければ fork しない");
+    assert_eq!(song.split_content_at_points(cid, &[4.0]), cid, "共有されていなければ fork しない");
     let ClipContent::Midi(m) = &song.clip_contents[&cid] else { panic!("midi") };
     let spans: Vec<(f64, f64)> =
         m.notes.iter().map(|n| (n.start_beat, n.duration_beats)).collect();
     assert_eq!(spans, vec![(0.0, 4.0), (4.0, 4.0), (8.0, 2.0)]);
     // 跨ぐ要素が無ければ何もしない (冪等)。
-    assert_eq!(song.split_content_at(cid, 4.0), cid);
+    assert_eq!(song.split_content_at_points(cid, &[4.0]), cid);
     let ClipContent::Midi(m) = &song.clip_contents[&cid] else { panic!("midi") };
     assert_eq!(m.notes.len(), 3);
 }

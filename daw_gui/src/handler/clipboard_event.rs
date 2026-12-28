@@ -17,6 +17,7 @@ impl AppData {
             ClipboardEvent::CutTracks(ids) => self.cut_tracks(ids),
             ClipboardEvent::CopyDevices(ids) => self.copy_devices(ids),
             ClipboardEvent::CutDevices(ids) => self.cut_devices(ids),
+            ClipboardEvent::CutTimeSelection => self.remove_time_selection(true),
         }
     }
 

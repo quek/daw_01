@@ -23,6 +23,8 @@ pub enum ClipboardEvent {
     CopyDevices(Vec<u64>),
     /// device 面の `Ctrl+X` / 行メニューの「カット」。
     CutDevices(Vec<u64>),
+    /// アレンジの範囲の `Ctrl+X` の消す側 (写しは view がクリップボードへ書き終えている)。
+    CutTimeSelection,
 }
 
 /// 貼り付けの出どころ。
@@ -89,6 +91,7 @@ impl ClipboardEvent {
             },
             Self::CutTracks(_) => "トラックをカット",
             Self::CutDevices(_) => "デバイスをカット",
+            Self::CutTimeSelection => "範囲をカット",
             // Song を変えないので snapshot は積まれない。
             Self::CopyTracks(_) | Self::CopyDevices(_) => crate::state::song_doc::GENERIC_UNDO_LABEL,
         }

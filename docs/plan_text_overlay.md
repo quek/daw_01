@@ -34,6 +34,11 @@ pixel histogram で text 描画 verified) 通過。 `--smoke-test-text` mode で
 
 - 採用理由: image / video / audio と同じ clip idiom。 split / glue / drag move / trim がそのまま流用できる。 改行は禁止 (= ユーザーは複数行が欲しければ clip を縦に並べる)。
 - 拒絶: 1 clip = 複数 segment (= karaoke 流)。 「テキストは 1 時点で 1 行しか出ない」 ため 1 clip に複数詰める意味が薄い。
+- **v55 (2026-12-28)**: 中身もこの通りにした。 v54 までは audio / image と同じ形 (時間軸を持つ `TextEvent` の列) を
+  流用していて、 結合や「分割した片の文を変えて端を伸ばす」 で、 1 つずつ触れない字幕が 1 つの clip に溜まった。 今の
+  `TextContent` は文と見た目だけで、 fade と「読み上げない続きの片」 は `Clip` が持つ。 分割した片は別々の字幕になり、
+  結合 (`J`) は隣り合う同じ字幕だけをつなぐ。 ミュートした clip は、 読み上げだけでなく画面にも出ない (v54 までは
+  映り続けていた)。 正本は `common/src/model/text_content.rs`、 旧形の移行は `common/src/project/subtitle_migration.rs`。
 
 ### 1.2 font 指定 = system font name (文字列)
 
@@ -141,64 +146,7 @@ pub struct Track {
 
 ### 2.2 `ClipContent::Text(TextContent)` variant 追加
 
-```rust
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Encode, Decode)]
-#[serde(deny_unknown_fields)]
-pub struct TextContent {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub events: Vec<TextEvent>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode)]
-pub struct TextEvent {
-    /// 表示する文字列。 単一行 (= '\n' 禁止)、 UTF-8。
-    pub text: String,
-    /// system font 名 (例 `"Yu Gothic"`)。 glyphon が解決失敗時は fallback。
-    pub font_family: String,
-    /// project resolution 基準 px (= 1920x1080 で 48.0 なら 48 px)。
-    pub font_size_px: f32,
-    /// 塗り色 RGBA (0.0..=1.0)。
-    pub fill_color: [f32; 4],
-    /// アウトライン色 RGBA。 `outline_width_px == 0.0` ならアウトライン無効。
-    pub outline_color: [f32; 4],
-    /// アウトライン太さ (project resolution 基準 px、 0.0 で無効)。
-    pub outline_width_px: f32,
-    /// ドロップシャドウ色 RGBA。 `shadow_offset == (0, 0)` && `shadow_blur == 0.0`
-    /// なら shadow 無効と見なす (= color が non-zero でも描画 skip)。
-    pub shadow_color: [f32; 4],
-    /// シャドウオフセット (project resolution 基準 px)。
-    pub shadow_offset_px: (f32, f32),
-    /// シャドウぼかし半径 (project resolution 基準 px、 0.0 で hard shadow)。
-    pub shadow_blur_px: f32,
-    /// horizontal alignment。 vertical は単一行で center 固定。
-    pub align: TextAlign,
-    /// clip 内 event の時間軸 (image / audio event と同 idiom)。
-    pub event_start_in_clip_beats: f64,
-    pub event_length_beats: f64,
-    /// box (image PiP と同 idiom、 normalized 0..=1)。
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-    /// 全体透明度 (0..=1)。 fade envelope と multiply。
-    pub opacity: f32,
-    /// box 中心を旋回中心とする 2D 回転 (radians)。
-    pub rotation_radians: f32,
-    pub muted: bool,
-    pub fade_in_beats: f64,
-    pub fade_out_beats: f64,
-    pub fade_in_curve: FadeCurve,
-    pub fade_out_curve: FadeCurve,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Encode, Decode)]
-pub enum TextAlign {
-    #[default]
-    Left,
-    Center,
-    Right,
-}
-```
+項目の正本は `common/src/model/text_content.rs` (`TextContent` / `TextAlign` / `ClipFade`)。
 
 ### 2.3 `AutomationTarget::TextBuiltin(TextBuiltinParam)` variant 追加
 
@@ -229,7 +177,6 @@ pub enum TextBuiltinParam {
   - `kind == Video` だった track は audio defaults を付与
 - bincode encoding: `AutomationTarget` enum の末尾に `TextBuiltin` を追加 = backward compat
 - `ClipContent` enum の末尾に `Text` を追加 = backward compat
-- `#[serde(deny_unknown_fields)]` の `ClipContent` 判別: `TextEvent.text: String` が他 variant の disjoint required field なので serde untagged で discriminate 可能
 
 ## 3. プロセス境界 & threading
 
@@ -256,7 +203,7 @@ text の rendering はすべて **daw_gui プロセス内で完結**。 daw_audi
 
 ### P1. データモデル + migration + TrackKind 廃止
 
-- `common/src/model.rs`: `TrackKind` 削除 / `Track` から `kind` field 削除 / `ClipContent::Text` 追加 / `TextContent` / `TextEvent` / `TextAlign` 追加 / `AutomationTarget::TextBuiltin` + `TextBuiltinParam` 追加 / `CURRENT_VERSION = 16`
+- `common/src/model.rs`: `TrackKind` 削除 / `Track` から `kind` field 削除 / `ClipContent::Text` 追加 / `TextContent` / `TextEvent` (v55 で廃止、§1.1) / `TextAlign` 追加 / `AutomationTarget::TextBuiltin` + `TextBuiltinParam` 追加 / `CURRENT_VERSION = 16`
 - v15 → v16 forward migration (custom Deserialize で旧 `kind` field を tolerate して捨てる + Video のときに audio defaults を付与)
 - bincode `Encode`/`Decode` derive 全体確認
 - 単体 test:
@@ -312,13 +259,13 @@ text の rendering はすべて **daw_gui プロセス内で完結**。 daw_audi
 
 - 既存 image PiP の preview drag (`view/runner.rs::hit_test_handles` / `handle_preview_drag`) を text にも適用
 - selected_clip が `ClipContent::Text` なら text 用 overlay (= 縁取り + 4 corner + center + rotate handle、 image と全く同 idiom)
-- drag で SetClipTextX/Y/W/H/Rotation/FontSize event 発火
+- drag で `SetClipTextParam` (欄は `TextBuiltinParam`) を発火
 - 「lane があれば点を打つ」 (= image automation drag) も同 idiom
 
 ### P7. File menu「Add Text Clip」 + default 値
 
 - File menu に "Add Text Clip" 項目 (画像 import の隣)
-- 押下で `AppEvent::AddTextClip` 発火 → 新 unify track (Video kind が消えているので普通の track) + 新 text clip + 1 event with defaults を追加
+- 押下で `AppEvent::AddTextClip` 発火 → 新 unify track (Video kind が消えているので普通の track) + 下の既定値の新 text clip を追加
 - defaults:
   - text: "Title"
   - font_family: "" (= system default)

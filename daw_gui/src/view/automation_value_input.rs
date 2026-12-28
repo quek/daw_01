@@ -44,6 +44,7 @@ pub(crate) fn draw_value_input(
     let prefill = desc.format_number(cur);
     let id = (
         "automation_point_value",
+        app.pk(),
         edit_key.track_id,
         edit_key.lane_id,
         edit_key.clip_id,

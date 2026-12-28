@@ -59,9 +59,9 @@ pub struct ActiveImageFrame {
     /// 無し)。 適用は `group_compose::flip_uv` (preview / export 共通)。
     pub flip_h: bool,
     pub flip_v: bool,
-    /// イベント開始からの経過秒 (テンポ自動化があれば積分した実時間) × `ImageEvent::speed`。アニメーション
-    /// 画像 (GIF / APNG / WebP) のフレーム選択に使う
-    /// (`image_frames::ImageTextures::handle_at`)。静止画では無視される。
+    /// アニメーションの頭 (`ImageEvent::take_head_beats`) からの経過秒 (テンポ自動化があれば積分した実時間) ×
+    /// `ImageEvent::speed`。左へ伸ばしたイベントの、頭より前では負。アニメーション画像 (GIF / APNG / WebP) の
+    /// フレーム選択に使う (`image_frames::ImageTextures::handle_at`)。静止画では無視される。
     pub anim_secs: f64,
     /// Bottom-up draw order, same numbering as
     /// `video_playback::ActiveVideoFrame::z_index`. The runner sorts
@@ -176,17 +176,10 @@ pub fn active_image_sources_at(
                 if alpha <= 0.0 {
                     continue;
                 }
-                // 経過秒の求め方は映像 (`video_playback::push_clip_video_frames`) と同じ:
-                // テンポ自動化があれば song-absolute 拍で積分、無ければ 60/bpm。
-                let event_start_song = scan.song_origin()
-                    + clip.content_to_song_beat(event.event_start_in_clip_beats);
+                // アニメの位相は take の頭からの実時間で進む (映像のコマと同じ。分割の片を並べると続きが映る)。
                 // r.md #152: time-stretch した event は速度が 1 でない (ループは続く)。
-                let anim_secs = elapsed_secs(
-                    tempo_map,
-                    event_start_song,
-                    scan.song_beat,
-                    (clip_local - event.event_start_in_clip_beats) * 60.0 / bpm,
-                ) * event.playback_speed();
+                let take_start = event.event_start_in_clip_beats - event.take_head_beats;
+                let anim_secs = scan.secs_since(clip, take_start, tempo_map, bpm) * event.playback_speed();
                 out.push(ActiveImageFrame {
                     image_source_id: event.source_id,
                     owning_track_id: track.id,
@@ -206,20 +199,6 @@ pub fn active_image_sources_at(
         }
     }
     out
-}
-
-/// song 拍 `from_beat` → `to_beat` の実時間 (秒)。テンポ表があれば積分、
-/// 無ければ定 BPM で求めた `constant_secs`。
-fn elapsed_secs(
-    tempo_map: Option<&common::tempo_map::TempoMap>,
-    from_beat: f64,
-    to_beat: f64,
-    constant_secs: f64,
-) -> f64 {
-    match tempo_map {
-        Some(m) => (m.beat_to_seconds(to_beat) - m.beat_to_seconds(from_beat)).max(0.0),
-        None => constant_secs,
-    }
 }
 
 /// Per-track index of the `ImageBuiltin` automation lanes, built once

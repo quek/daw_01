@@ -354,7 +354,7 @@ impl AppData {
             elapsed_us = reconcile_elapsed.as_micros() as u64,
             "reconcile_plugins_with_song after Undo/Redo"
         );
-        self.resync_song_edit_texts();    }
+    }
 
     /// Song 編集の口 (`edit_song` / `edit_song_checked` / `normalize_song(_checked)`) の後始末: 編集の前に
     /// 読んだ `structure_epoch` から id 構造が変わっていれば [`Self::reconcile_song_refs`] を回す。掃除対象は
@@ -733,7 +733,6 @@ impl AppData {
             self.select_track(r.track_id);
         }
         self.resize_track_peak_display();
-        self.resync_song_edit_texts();
         // r.md #165: 待つもの (plugin の応答 / asset decode) が何も無ければ、ここで一覧が確定する。
         self.settle_load_report();
         // 歌詞の本文に、まだ聞いていない読み (漢字 / 助詞の「は」「へ」) があれば聞く。

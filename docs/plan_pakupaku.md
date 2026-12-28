@@ -112,20 +112,22 @@ pub fn query_phonemes(notes: &[Note], bpm: f32) -> Result<Vec<Phoneme>>;
 ## 6. 生成アルゴリズム (pure fn, `common/src/lipsync.rs`, unit test 付き)
 
 ```rust
-pub fn build_mouth_events(
+pub fn open_mouth_spans(
     phonemes: &[Phoneme],
     mouth_map: &MouthMap,
     bpm: f32,
-    first_phoneme_local_beat: f64,  // phoneme 列 frame 0 が来る clip-local beat
-    clip_len_beats: f64,
-) -> Vec<ImageEvent>;
+    place: &MouthPlacement,  // 置き先: 入れ物・phoneme 列 frame 0 が来る拍・切る拍・優先度
+) -> Vec<(f64, f64, ImageSourceId)>;  // 開いている口の区間 (置き先の座標)
 ```
 
-> **不変条件 (r.md #39)**: `first_phoneme_local_beat` は **phoneme 列の frame 0 が来る
+(2026-12-28 に組み直し: 声ごとに閉じ口まで敷いた event 列を作ってから重ねると、上の声の閉じ口が下の声の開き口を潰す。
+開き口だけを声ごとに出し、入れ物ごとに全部を重ねてから、最後に一度だけ閉じ口を敷く。)
+
+> **不変条件 (r.md #39)**: `MouthPlacement::head_beat` は **phoneme 列の frame 0 が来る
 > 位置** = 合成 wav の先頭が来る位置。歌なら
 > `voicevox::sing_head_beat(sing_base_beat(notes), bpm)`、talk なら
-> 「発話開始 − `talk_pre_silence_frames()` 相当 beats」を呼び出し側が渡す。
-> `build_mouth_events` の内部で経路別の補正 (先頭 pau を引く等) は **しない**
+> 「クリップの頭 − `talk_pre_silence_frames()` 相当 beats」を呼び出し側が渡す。
+> `open_mouth_spans` の内部で経路別の補正 (先頭 pau を引く等) は **しない**
 > — 音声側の配置式と口側の配置式を 1 本に保つため (多重 SSoT を作らない)。
 >
 > **配置ルールを変えたら `common::lipsync::PLACEMENT_GEN` を +1 する。** 口パク event は
@@ -135,21 +137,22 @@ pub fn build_mouth_events(
 > 唯一の経路になる (合成 WAV 側の `CACHE_SCHEMA_VERSION` と対)。現行世代しか無い project
 > では何もしないので、r.md #9 の dirty-on-open contract とは両立する。
 
-手順 (REAPER 忠実):
-1. `cursor = first_phoneme_local_beat` (= phoneme 列 frame 0 = wav 先頭)。
+手順 (口の形の決め方は REAPER 忠実):
+1. `cursor = place.head_beat` (= phoneme 列 frame 0 = wav 先頭)。
 2. 各 phoneme:
    - shape 判定: 母音 a/i/u/e/o → 対応形 / `N` → N / `cl`/`pau` → Closed /
      子音 → **次の母音** (pau/cl で打ち切り、無ければ Closed) の形を借用。
    - `dur_beats = frame_length / FRAME_RATE * (bpm/60)`。
-   - `source_id = mouth_map.resolve(shape)`。
-   - `[cursor, cursor+dur]` の event を emit。直前 event と `source_id` が同じ
-     なら延長 (= 連続同形マージ)。
+   - 閉じ口でなければ `[cursor, cursor+dur]` の区間を出す。直前の区間と画像が同じなら延長 (= 連続同形マージ)。
    - `cursor += dur`。
-3. gap-fill: `[0, first_event_start]` と `[last_event_end, clip_len]` を Closed で
-   埋める (phoneme 列は VOICEVOX が pau で内部の間を埋めるので、隙間は前後端のみ)。
-4. `[0, clip_len_beats]` でクランプ。範囲外 event は drop、跨ぎは clip。
-5. `ImageEvent` は `Default` (全画面 rect、opacity 1、fade 0) ベース、
-   `source_id` / `event_start_in_clip_beats` / `event_length_beats` のみ設定。
+   - 入れ物の頭 (拍 0) より前と、`place.end_beat` (セルはループの終わり、アレンジはクリップと立ち絵の遅い方の終わり)
+     より後ろは切る。読み上げはクリップの終わりを越えて最後まで鳴るので、**立ち絵が映っている間は口も続ける**。
+     立ち絵より先へは出さない — 顔の無い所に口だけが残らず、生成した口で曲の長さも変わらない。
+3. 同じ口を使う全部の声の区間を入れ物ごとに重ねる (`merge_lipsync_events_by_priority`: 上のトラック、同じトラックでは
+   後から始まる声が勝つ)。
+4. 立ち絵が出ている範囲を閉じ口で埋めて 1 本の列にする (`fill_mouth_timeline`)。
+
+ミュートしたクリップ / note は声を出さないので、口も動かない (`Clip::sounding_note_len` / `Clip::reading` が合成と共通)。
 
 タイミング検証: phoneme 列 frame 0 と合成 wav 先頭が **同じ beat** に置かれ、
 どちらも「frame/sample を積むだけ」で進むので、口と音声は構造的に同期する
@@ -175,11 +178,9 @@ pub fn build_mouth_events(
   (rapid 編集を coalesce)。
 
 ### 7.3 適用 (`app.rs` handler)
-- `LipsyncPhonemesReady`: vocal track の各 clip について
-  `build_mouth_events` → 口 track 上の対応 `auto_lipsync` clip を置換
-  (なければ新規)。clip は vocal clip の `start_beat`/`length_beats` に揃え、
-  `auto_lipsync = true`、`ClipContent::Image(ImageContent{events})`、
-  `alloc_content_id`。undo 1 step。
+- 結果が揃ったら、口 track ごとに `handler::voicevox::place_mouths` が全部の声を重ね、口 track の `auto_lipsync` clip を
+  **1 本**に作り直す (アレンジは立ち絵の範囲、ランチャーは列ごとのセル。`plan_rmd_87_clip_launcher.md`)。
+  `auto_lipsync = true`、`ClipContent::Image(ImageContent{events})`。
 - 再生成トリガ: `sync_vocal_metadata` と同じ変更点 (notes/lyric) + mapping 変更 +
   binding 設定時に dirty mark。
 
@@ -218,14 +219,14 @@ pub fn build_mouth_events(
 1. **model**: `MouthShape` / `MouthMap` / `Track.lipsync_target_track` /
    `Track.mouth_map` / `Clip.auto_lipsync` + version bump。`build --workspace`。
 2. **voicevox**: `Phoneme` + `query_phonemes` (serde_json parse)。
-3. **lipsync**: `build_mouth_events` pure fn + unit test。`cargo test -p common`。
+3. **lipsync**: `open_mouth_spans` pure fn + unit test。`cargo test -p common`。
 4. **GUI 適用**: `AppEvent::LipsyncPhonemesReady` + handler + 背景ジョブ + debounce。
 5. **inspector**: binding picker + 7 スロット mapping。
 6. **コマンド**: 再生成 shortcut/menu。
 7. **検証**: 実機で vocal clip + 立ち絵 + mapping → 自動口パク → preview/export 確認。
 
 ## 11. 検証
-- `cargo test -p common` (build_mouth_events: merge / gap-fill / 子音→次母音 /
+- `cargo test -p common` (open_mouth_spans / fill_mouth_timeline: merge / gap-fill / 子音→次母音 /
   REST offset / クランプ)。
 - `cargo build --workspace` / `cargo clippy --workspace -- -D warnings`。
 - 実機: vocal track + VOICEVOX instrument + 歌詞、立ち絵 group + 口 track + mapping、

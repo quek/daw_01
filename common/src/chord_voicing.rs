@@ -275,8 +275,7 @@ impl Song {
             }
         }
         let content_id = self.alloc_content(ClipContent::Midi(content), String::new());
-        let track = self.tracks.iter_mut().find(|t| t.id == track_id)?;
-        Some(track.place_clip(Clip { start_beat: start, length_beats: end - start, content_id, ..Clip::default() }))
+        self.place_clip(track_id, Clip { start_beat: start, length_beats: end - start, content_id, ..Clip::default() })
     }
 
     /// MIDI クリップ `clips` (`(track id, clip id)`) のノートから検出したコードの列 (位置は song-absolute、

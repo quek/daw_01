@@ -5,7 +5,7 @@ use crate::state::*;
 use crate::app_types::*;
 use crate::event::*;
 use std::path::PathBuf;
-use common::model::{AudioEvent, TimedEvent};
+use common::model::{AudioEvent, FadeEdge, TimedEvent};
 use crate::import_audio;
 
 impl AppData {
@@ -185,37 +185,25 @@ impl AppData {
             } else {
                 audio.events.insert(insert_at, new_event);
             }
-            // clip.length_beats を必要に応じて拡張 (= 新 event の右端を含むよう
-            // に)。 元 length より長くなる場合のみ更新。
-            let needed = new_start + src.event_length_beats;
-            // r.md #44: `needed` は content-local。 clip の窓の末尾
-            // (`content_offset_beats + length_beats`) を基準に伸ばす。
-            if let Some(clip) = song.clip_by_key_mut(target)
-                && needed > clip.content_offset_beats + clip.length_beats
-            {
-                clip.length_beats = needed - clip.content_offset_beats;
-            }
+            song.extend_clip_to(target, new_start + src.event_length_beats);
             Some(insert_at)
         }) else {
             return;
         };
         self.set_audio_event_selection(&[insert_at]);
-        if self.cur.peph.clip_edit_buffer_target == Some(target) {
-            self.resync_clip_audio_event_edit_buffers(target);
-        }
     }
 
     /// PR-D 段階 3: Audio Editor で event の clip 内位置を変更 (= 中央
     /// drag 移動)。 `event_start_in_clip_beats` を `new_start_beats`
     /// (clamp 0..) に設定。 範囲外 / 非 audio clip / event_idx 範囲外
-    /// なら no-op。 clip.length_beats は新 event 終端を含むよう自動拡張。
+    /// なら no-op。 clip の窓は新 event 終端を含むよう自動拡張 ([`common::model::Song::extend_clip_to`])。
     pub(crate) fn set_audio_event_start(
         &mut self,
         target: ClipKey,
         event_idx: usize,
         new_start_beats: f64,
     ) {
-        let changed = self.edit_song_checked(|song| {
+        self.edit_song_checked(|song| {
             let Some(track) = song.track_by_id_mut(target.track_id) else {
                 return false;
             };
@@ -233,19 +221,10 @@ impl AppData {
             };
             let new_start = new_start_beats.max(0.0);
             event.event_start_in_clip_beats = new_start;
-            let needed = new_start + event.event_length_beats;
-            // r.md #44: `needed` は content-local。 clip の窓の末尾
-            // (`content_offset_beats + length_beats`) を基準に伸ばす。
-            if let Some(clip) = song.clip_by_key_mut(target)
-                && needed > clip.content_offset_beats + clip.length_beats
-            {
-                clip.length_beats = needed - clip.content_offset_beats;
-            }
+            let end = event.end();
+            song.extend_clip_to(target, end);
             true
         });
-        if changed && self.cur.peph.clip_edit_buffer_target == Some(target) {
-            self.resync_clip_audio_event_edit_buffers(target);
-        }
     }
 
     /// PR-D 段階 3: Audio Editor で event 端 trim (= 左右端 drag)。
@@ -286,7 +265,7 @@ impl AppData {
         };
         let native_frames_per_beat = 60.0 / bpm * sr_hz;
 
-        let changed = self.edit_song_checked(|song| {
+        self.edit_song_checked(|song| {
             let Some(track) = song.track_by_id_mut(target.track_id) else {
                 return false;
             };
@@ -314,19 +293,10 @@ impl AppData {
                 }
             }
 
-            let needed = event.event_start_in_clip_beats + event.event_length_beats;
-            // r.md #44: `needed` は content-local。 clip の窓の末尾
-            // (`content_offset_beats + length_beats`) を基準に伸ばす。
-            if let Some(clip) = song.clip_by_key_mut(target)
-                && needed > clip.content_offset_beats + clip.length_beats
-            {
-                clip.length_beats = needed - clip.content_offset_beats;
-            }
+            let end = event.end();
+            song.extend_clip_to(target, end);
             true
         });
-        if changed && self.cur.peph.clip_edit_buffer_target == Some(target) {
-            self.resync_clip_audio_event_edit_buffers(target);
-        }
     }
 
     /// PR-D 段階 3: Audio Editor の空白領域 file drop で新 event 追加。
@@ -392,22 +362,12 @@ impl AppData {
             new_event.id = audio.alloc_event_id();
             audio.events.push(new_event);
             let new_idx = audio.events.len() - 1;
-            let needed = position + length_beats;
-            // r.md #44: `needed` は content-local。 clip の窓の末尾
-            // (`content_offset_beats + length_beats`) を基準に伸ばす。
-            if let Some(clip) = song.clip_by_key_mut(target)
-                && needed > clip.content_offset_beats + clip.length_beats
-            {
-                clip.length_beats = needed - clip.content_offset_beats;
-            }
+            song.extend_clip_to(target, position + length_beats);
             Some(new_idx)
         }) else {
             return;
         };
         self.set_audio_event_selection(&[new_idx]);
-        if self.cur.peph.clip_edit_buffer_target == Some(target) {
-            self.resync_clip_audio_event_edit_buffers(target);
-        }
         self.ui_ephemeral.status_message = format!("音声を追加: {display_name}");
     }
 
@@ -462,9 +422,6 @@ impl AppData {
             return;
         }
         self.set_audio_event_selection(&[]);
-        if self.cur.peph.clip_edit_buffer_target == Some(target) {
-            self.resync_clip_audio_event_edit_buffers(target);
-        }
     }
 
     /// 全選択 audio clip に短 fade を一括適用 (`docs/plan_audio_clip
@@ -488,20 +445,14 @@ impl AppData {
             if shown.1.is_empty() {
                 continue;
             }
-            // r.md #38: fade の上限はひと続きの event 長 (音は event 長基準で fade を掛ける)。
             // 既に同じ fade なら履歴に残さない (`edit_event_runs`) が、掛かっているクリップとして数える。
             self.edit_event_runs(shown, common::model::ClipContent::audio_events_mut, |event| {
-                let fade_beats = auto_fade_beats.min(event.event_length_beats.max(0.0));
-                event.set_edge_fade_in(fade_beats);
-                event.set_edge_fade_out(fade_beats);
+                event.set_edge_fade(FadeEdge::In, auto_fade_beats);
+                event.set_edge_fade(FadeEdge::Out, auto_fade_beats);
             });
             applied += 1;
         }
         if applied > 0 {
-            // edit buffer (Inspector) も追従させる。
-            if let Some(target) = self.cur.peph.clip_edit_buffer_target {
-                self.resync_clip_audio_event_edit_buffers(target);
-            }
             self.ui_ephemeral.status_message = format!("Auto-Fade: {applied} 個のクリップに 4 ms fade を適用");
         } else {
             self.ui_ephemeral.status_message = "Auto-Fade: 選択中の audio clip がありません".into();
@@ -560,9 +511,6 @@ impl AppData {
             }
             changed
         });
-        if let Some(target) = self.cur.peph.clip_edit_buffer_target {
-            self.resync_clip_audio_event_edit_buffers(target);
-        }
         self.ui_ephemeral.status_message = if applied == 0 {
             "Auto-Crossfade: 境界で鳴っている片がありません".into()
         } else {

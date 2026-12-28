@@ -157,10 +157,14 @@ impl AppData {
             T::SongTempo => Some(f64::from(song.bpm)),
             T::SongTimeSigNumerator => Some(f64::from(song.time_sig.0)),
             T::SongTranspose => Some(f64::from(song.transpose)),
-            // Image / Text PiP: 同 track の first event (セル込み) の field 値 (`docs/plan_image_automation.md`
-            // §4)。drag が event の field を更新 → ここで読み直す → 録音が点を打つ。
-            T::ImageBuiltin(field) => first_image_event(song, owner).map(|ev| image_builtin_value(ev, *field)),
-            T::TextBuiltin(field) => first_text_event(song, owner).map(|ev| text_builtin_value(ev, *field)),
+            // Image / Text PiP (`docs/plan_image_automation.md` §4)。drag が画像 / 字幕の値を更新 → ここで読み直す →
+            // 録音が点を打つ。
+            T::ImageBuiltin(field) => {
+                self.picture_clip_value(owner, |clip| self.image_first_event_of(clip, |ev| image_builtin_value(ev, *field)))
+            }
+            T::TextBuiltin(field) => {
+                self.picture_clip_value(owner, |clip| self.clip_text_of(clip).map(|text| f64::from(text.param(*field))))
+            }
             // group は表示 clip を持たないので track の group_transform (無ければ恒等) を読む。
             T::GroupTransform(p) => song
                 .track_by_id(owner)
@@ -171,6 +175,15 @@ impl AppData {
                 song.all_mod_routings().find(|r| r.id == *routing_id).map(|r| f64::from(r.depth))
             }
         }
+    }
+
+    /// `track_id` の画像 / 字幕クリップから `read` が読む値。選んでいるクリップがこのトラックのものならそれ (preview の
+    /// 枠の drag と Inspector が触るクリップ)、そこから読めなければ最初に読めるクリップ (ランチャーのセルも見る)。
+    fn picture_clip_value(&self, track_id: u32, read: impl Fn(&common::model::Clip) -> Option<f64>) -> Option<f64> {
+        let track = self.cur.song_doc.song().track_by_id(track_id)?;
+        let selected = self.selected_clip_ref().filter(|key| key.track_id == track_id);
+        let selected = selected.and_then(|key| track.clip_by_id(key.clip_id));
+        selected.into_iter().chain(track.all_clips()).find_map(read)
     }
 
     /// 値を Song が持つ plugin (内蔵) の param の現在値。レーンが無ければ device の持つ値。
@@ -228,22 +241,6 @@ fn track_builtin_value(doc: &SongDoc, owner: u32, param: &common::model::TrackBu
     }
 }
 
-/// `track_id` の最初の image event (arrangement と launcher のどちらの clip でも)。
-fn first_image_event(song: &Song, track_id: u32) -> Option<&common::model::ImageEvent> {
-    song.track_by_id(track_id)?.all_clips().find_map(|c| match song.clip_contents.get(&c.content_id) {
-        Some(common::model::ClipContent::Image(img)) => img.events.first(),
-        _ => None,
-    })
-}
-
-/// `track_id` の最初の text event (arrangement と launcher のどちらの clip でも)。
-fn first_text_event(song: &Song, track_id: u32) -> Option<&common::model::TextEvent> {
-    song.track_by_id(track_id)?.all_clips().find_map(|c| match song.clip_contents.get(&c.content_id) {
-        Some(common::model::ClipContent::Text(t)) => t.events.first(),
-        _ => None,
-    })
-}
-
 fn image_builtin_value(ev: &common::model::ImageEvent, field: common::model::ImageBuiltinParam) -> f64 {
     use common::model::ImageBuiltinParam as I;
     f64::from(match field {
@@ -253,35 +250,6 @@ fn image_builtin_value(ev: &common::model::ImageEvent, field: common::model::Ima
         I::H => ev.h,
         I::Opacity => ev.opacity,
         I::Rotation => ev.rotation_radians,
-    })
-}
-
-fn text_builtin_value(ev: &common::model::TextEvent, field: common::model::TextBuiltinParam) -> f64 {
-    use common::model::TextBuiltinParam as T;
-    f64::from(match field {
-        T::X => ev.x,
-        T::Y => ev.y,
-        T::W => ev.w,
-        T::H => ev.h,
-        T::Opacity => ev.opacity,
-        T::Rotation => ev.rotation_radians,
-        T::FontSize => ev.font_size_px,
-        T::FillR => ev.fill_color[0],
-        T::FillG => ev.fill_color[1],
-        T::FillB => ev.fill_color[2],
-        T::FillA => ev.fill_color[3],
-        T::OutlineR => ev.outline_color[0],
-        T::OutlineG => ev.outline_color[1],
-        T::OutlineB => ev.outline_color[2],
-        T::OutlineA => ev.outline_color[3],
-        T::OutlineWidth => ev.outline_width_px,
-        T::ShadowR => ev.shadow_color[0],
-        T::ShadowG => ev.shadow_color[1],
-        T::ShadowB => ev.shadow_color[2],
-        T::ShadowA => ev.shadow_color[3],
-        T::ShadowOffsetX => ev.shadow_offset_px.0,
-        T::ShadowOffsetY => ev.shadow_offset_px.1,
-        T::ShadowBlur => ev.shadow_blur_px,
     })
 }
 
@@ -308,7 +276,7 @@ fn fallback_plain(target: &AutomationTarget) -> f64 {
         T::SongTimeSigNumerator => f64::from(Song::default().time_sig.0),
         T::SongTranspose => f64::from(Song::default().transpose),
         T::ImageBuiltin(field) => image_builtin_value(&common::model::ImageEvent::default(), *field),
-        T::TextBuiltin(field) => text_builtin_value(&common::model::TextEvent::default(), *field),
+        T::TextBuiltin(field) => f64::from(common::model::TextContent::default().param(*field)),
         T::GroupTransform(p) => f64::from(group_transform_field(&common::model::GroupTransform::default(), *p)),
         T::PluginParam { .. } | T::ModSourceParam { .. } | T::ModRoutingDepth { .. } => 0.0,
     }

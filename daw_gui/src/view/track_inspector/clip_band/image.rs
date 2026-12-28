@@ -6,14 +6,16 @@
 
 use daw_ui_core::{Edit, ScrubableNumberFormat, ScrubableNumberStyle, Ui};
 
-use common::model::{EventFade, FadeCurve, ImageBuiltinParam, ImageEvent};
+use common::model::{AutomationTarget, EventFade, ImageBuiltinParam, ImageEvent};
 
-use super::super::form::{self, FadeRowSpec};
+use super::super::form;
 use super::super::layout::FORM_ROW_PITCH;
 use super::super::{scrub_style, toggle_audio_style, vocab};
 use super::ClipFields;
 use crate::event::ImageAxis;
-use crate::app::{AppData, AppEvent, ClipKey, DiscreteClipEdit, FadeEdgeKind, InspectorImageEventSummary, InspectorScrubField};
+use crate::app::{AppData, AppEvent, ClipKey, DiscreteClipEdit, InspectorScrubField};
+use crate::handler::inspector_selection::{ShownRun, fold_eq, fold_num};
+use crate::state::inspector_view::ClipBandKind;
 
 /// 位置・大きさ・不透明度・回転の 6 欄 (上から この順)。
 const PIP_FIELDS: [ImageBuiltinParam; 6] = [
@@ -48,17 +50,6 @@ fn pip_value(e: &ImageEvent, p: ImageBuiltinParam) -> f64 {
     })
 }
 
-fn pip_key(p: ImageBuiltinParam) -> InspectorScrubField {
-    match p {
-        ImageBuiltinParam::X => InspectorScrubField::ImageX,
-        ImageBuiltinParam::Y => InspectorScrubField::ImageY,
-        ImageBuiltinParam::W => InspectorScrubField::ImageW,
-        ImageBuiltinParam::H => InspectorScrubField::ImageH,
-        ImageBuiltinParam::Opacity => InspectorScrubField::ImageOpacity,
-        ImageBuiltinParam::Rotation => InspectorScrubField::ImageRotation,
-    }
-}
-
 /// 編集 (回転は度 → radians、handler が -π..π に wrap)。`locked` なら幅と高さは縦横比を保って一緒に変わる。
 fn pip_event(p: ImageBuiltinParam, target: ClipKey, v: f64, locked: bool) -> AppEvent {
     let value = v as f32;
@@ -74,27 +65,19 @@ fn pip_event(p: ImageBuiltinParam, target: ClipKey, v: f64, locked: bool) -> App
     }
 }
 
-fn pip_automated(s: &InspectorImageEventSummary, p: ImageBuiltinParam) -> bool {
-    match p {
-        ImageBuiltinParam::X => s.x_automated,
-        ImageBuiltinParam::Y => s.y_automated,
-        ImageBuiltinParam::W => s.w_automated,
-        ImageBuiltinParam::H => s.h_automated,
-        ImageBuiltinParam::Opacity => s.opacity_automated,
-        ImageBuiltinParam::Rotation => s.rotation_automated,
-    }
-}
-
-/// 位置 / 大きさ / 不透明度 / 回転、フェード、反転。値は選んでいる画像クリップ全部を畳んだもの。
+/// 位置 / 大きさ / 不透明度 / 回転、フェード、反転。`runs` = 選んでいる画像クリップ全部のひと続き
+/// ([`AppData::selected_image_runs`]、空なら何も描かない)。
 pub(super) fn draw_image_fields(
     app: &AppData,
     ui: &mut Ui<'_, AppData>,
     f: &ClipFields<'_, '_>,
-    summary: &InspectorImageEventSummary,
+    runs: &[ShownRun<'_, ImageEvent>],
     mut y: f32,
 ) -> f32 {
+    let Some((first, _)) = runs.first() else {
+        return y;
+    };
     let c = &f.c;
-    let fold_event = |get: &dyn Fn(&ImageEvent) -> bool| f.sel.fold_eq(|cl| app.image_first_event_of(cl.clip, get));
     // 0..1 の欄 (位置 / 大きさ / 不透明度) は細かい送り。回転は度 (range は modulation の色帯用、handler は wrap)。
     let unit = ScrubableNumberStyle { sensitivity: 0.004, range: Some((0.0, 1.0)), ..scrub_style(&app.theme) };
     let degrees = ScrubableNumberStyle { sensitivity: 1.0, range: Some((-180.0, 180.0)), ..scrub_style(&app.theme) };
@@ -104,8 +87,8 @@ pub(super) fn draw_image_fields(
         let (style, fmt, default) = match p {
             ImageBuiltinParam::Rotation => (&degrees, ScrubableNumberFormat::Decimal(1), 0.0),
             // dblclick で戻す値: 大きさは今の値 (0 に潰さない、縦横比を保つ)、不透明度は新しい画像と同じ既定値。
-            ImageBuiltinParam::W => (&unit, ScrubableNumberFormat::Decimal(3), f64::from(summary.w)),
-            ImageBuiltinParam::H => (&unit, ScrubableNumberFormat::Decimal(3), f64::from(summary.h)),
+            ImageBuiltinParam::W => (&unit, ScrubableNumberFormat::Decimal(3), f64::from(first.w)),
+            ImageBuiltinParam::H => (&unit, ScrubableNumberFormat::Decimal(3), f64::from(first.h)),
             ImageBuiltinParam::Opacity => (&unit, ScrubableNumberFormat::Decimal(3), opacity_default),
             _ => (&unit, ScrubableNumberFormat::Decimal(3), 0.0),
         };
@@ -117,16 +100,16 @@ pub(super) fn draw_image_fields(
             row_y,
             pip_id(p),
             pip_label(p),
-            f.sel.fold_num(|cl| app.image_first_event_of(cl.clip, |e| pip_value(e, p))),
+            fold_num(runs.iter().map(|(e, _)| pip_value(e, p))),
             default,
             fmt,
             style,
-            pip_key(p),
+            InspectorScrubField::Image(p),
             f.mod_owner(),
             move |t, v| pip_event(p, t, v, locked),
         );
         // 「A」: この欄のレーンを足す / 外す (`docs/plan_image_automation.md` §4.1)。
-        let on = pip_automated(summary, p);
+        let on = f.automated(&AutomationTarget::ImageBuiltin(p));
         form::auto_toggle(ui, app, (pip_id(p), "automate"), c, row_y, on, move |_| {
             Edit::mutate(move |app: &mut AppData| {
                 app.handle_event(if on {
@@ -141,37 +124,14 @@ pub(super) fn draw_image_fields(
         }
     }
 
-    let max_beats = summary.fade_max_beats;
-    let fade = |get: fn(&EventFade) -> f64| f.sel.fold_num(|cl| app.image_first_fade_of(cl.clip).map(|x| get(&x)));
-    let curve = |get: fn(&EventFade) -> FadeCurve| f.sel.fold_eq(|cl| app.image_first_fade_of(cl.clip).map(|x| get(&x)));
-    y = form::fade_row(ui, app, c, y, &FadeRowSpec {
-        id: "inspector_image_fade_in",
-        label: vocab::FIELD_FADE_IN,
-        beats: fade(EventFade::visible_fade_in_beats),
-        max_beats,
-        curve: curve(|x| x.fade_in_curve),
-        key: InspectorScrubField::ImageFadeIn,
-        owner: f.mod_owner(),
-        set_beats: |t, beats| AppEvent::SetClipFadeInBeats { target: t, beats },
-        set_curve: |c| DiscreteClipEdit::FadeCurve(FadeEdgeKind::In, c),
-    });
-    y = form::fade_row(ui, app, c, y, &FadeRowSpec {
-        id: "inspector_image_fade_out",
-        label: vocab::FIELD_FADE_OUT,
-        beats: fade(EventFade::visible_fade_out_beats),
-        max_beats,
-        curve: curve(|x| x.fade_out_curve),
-        key: InspectorScrubField::ImageFadeOut,
-        owner: f.mod_owner(),
-        set_beats: |t, beats| AppEvent::SetClipFadeOutBeats { target: t, beats },
-        set_curve: |c| DiscreteClipEdit::FadeCurve(FadeEdgeKind::Out, c),
-    });
+    let fades: Vec<EventFade> = runs.iter().map(|(_, fade)| *fade).collect();
+    y = form::fade_rows(ui, app, c, y, ClipBandKind::Image, &fades, f.mod_owner());
 
     // ---- 反転 (r.md #98): [左右] [上下]。全部が反転なら点灯、割れていれば消灯で、押すと全部を点灯の反対に揃える ----
     form::label(ui, app, "inspector_image_flip_label", vocab::FIELD_FLIP, c, y);
     let style = toggle_audio_style(&app.theme);
-    let flip_h = fold_event(&|e| e.flip_h) == Some(true);
-    let flip_v = fold_event(&|e| e.flip_v) == Some(true);
+    let flip_h = fold_eq(runs.iter().map(|(e, _)| e.flip_h)) == Some(true);
+    let flip_v = fold_eq(runs.iter().map(|(e, _)| e.flip_v)) == Some(true);
     ui.toggle_button_at("inspector_image_flip_h", vocab::TOGGLE_FLIP_H, c.value_part(y, 2, 0), flip_h, &style, move |_| {
         form::broadcast(DiscreteClipEdit::ImageFlipH(!flip_h))
     });

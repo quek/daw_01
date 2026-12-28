@@ -216,19 +216,9 @@ fn freeze_clips(song: &mut Song, targets: &[FreezeTarget], verify: bool) -> (boo
     }
     for ((track_id, clip_id), changes, frozen) in plans {
         song.forget_note_basis(track_id, clip_id, &frozen);
-        let Some(content_id) = song.track_by_id(track_id).and_then(|t| t.clip_by_id(clip_id)).map(|c| c.content_id)
-        else {
-            continue;
-        };
-        let content_id = if content_users(song, content_id) > 1 {
-            let forked = song.fork_content(content_id);
-            if let Some(clip) = song.track_by_id_mut(track_id).and_then(|t| t.clip_by_id_mut(clip_id)) {
-                clip.content_id = forked;
-            }
-            forked
-        } else {
-            content_id
-        };
+        let key = common::model::ClipKey { track_id, clip_id };
+        song.unshare_clip(key);
+        let Some(content_id) = song.clip_by_key(key).map(|c| c.content_id) else { continue };
         let Some(notes) = song.clip_contents.get_mut(&content_id).and_then(|c| c.notes_mut()) else { continue };
         apply_freeze(notes, &changes);
     }
@@ -269,15 +259,6 @@ fn keeps_the_sound(
         let now = if new.muted { None } else { after.key(new) };
         was == now
     })
-}
-
-/// content `content_id` を指すクリップ (アレンジとランチャーのセル、全トラック) の数。
-fn content_users(song: &Song, content_id: common::model::ContentId) -> usize {
-    song.tracks
-        .iter()
-        .flat_map(|t| t.clips.iter().chain(t.session_clips.iter().map(|c| &c.clip)))
-        .filter(|c| c.content_id == content_id)
-        .count()
 }
 
 #[cfg(test)]

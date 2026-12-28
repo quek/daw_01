@@ -599,21 +599,11 @@ impl AppData {
             }) {
                 return false;
             }
-            // 末尾の直近 1 beat 以内なら延長。
-            if let Some(clip) = song.tracks[track_idx]
-                .clips
-                .iter_mut()
-                .find(|c| {
-                    let end = c.start_beat + c.length_beats;
-                    playhead >= end && playhead - end <= 1.0
-                })
-            {
-                clip.length_beats = playhead - clip.start_beat + 4.0;
-                let (id, start, len) = (clip.id, clip.start_beat, clip.length_beats);
-                // 延長先に居た次のクリップは上書き規則で削る (録音も例外にしない、
-                // `docs/plan_range_selection.md` §6.3)。
-                song.tracks[track_idx].carve_clip_range(start, start + len, Some(id));
-                return true;
+            // 末尾の直近 1 beat 以内なら延長。延長先に居た次のクリップは上書き規則で削る (録音も例外にしない、
+            // `docs/plan_range_selection.md` §6.3)。
+            let ended = |c: &&common::model::Clip| (0.0..=1.0).contains(&(playhead - c.song_window().1));
+            if let Some(clip_id) = song.tracks[track_idx].clips.iter().find(ended).map(|c| c.id) {
+                return song.trim_clip(ClipKey { track_id, clip_id }, |c| c.length_beats = playhead - c.start_beat + 4.0);
             }
             // 新規 clip 作成。
             let cid = song.alloc_content_id();
@@ -625,14 +615,8 @@ impl AppData {
                     ..Default::default()
                 }),
             );
-            let track = &mut song.tracks[track_idx];
-            track.place_clip(common::model::Clip {
-                id: 0,
-                start_beat: playhead,
-                length_beats: 4.0,
-                content_id: cid,
-                ..Default::default()
-            });
+            let clip = common::model::Clip { start_beat: playhead, length_beats: 4.0, content_id: cid, ..Default::default() };
+            song.place_clip(track_id, clip);
             true
         });
         // content_name は **明示 rename 専用**。 ここで自動名

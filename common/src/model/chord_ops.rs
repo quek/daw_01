@@ -394,7 +394,7 @@ impl Song {
     /// `beat` を厳密にまたぐ箱を 2 つに割る (右側が新 id)。時間操作の境界で、クリップの
     /// [`Song::split_clips_at`] と対で呼ぶ。
     pub fn split_chords_at(&mut self, beat: f64) {
-        let Some(i) = self.chords.iter().position(|c| c.start_beat < beat && beat < c.end_beat()) else {
+        let Some(i) = self.chords.iter().position(|c| cuts_span(beat, c.start_beat, c.end_beat())) else {
             return;
         };
         let end = self.chords[i].end_beat();

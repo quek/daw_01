@@ -8,9 +8,8 @@
 //! 編集の宛先は描画の値と別に持たない: 編集が起きたときに [`AppData::inspector_target_refs`] で解決する
 //! (1 ストローク中に選択は変わらない)。
 
-use common::model::{AudioEvent, Clip, ClipContent, ClipKey, EventFade, ImageEvent, TextEvent};
+use common::model::{AudioEvent, Clip, ClipContent, ClipKey, EventFade, ImageEvent, TextContent};
 
-use crate::app_types::{TextNumField, text_event_num_value};
 use crate::handler::selection_view::{LiveClip, SelectedClips};
 use crate::state::inspector_view::{ClipBandKind, InspectorSubject};
 use crate::state::*;
@@ -77,31 +76,28 @@ impl<'s> InspectorSelection<'s> {
         self.items.iter().all(|c| c.key.track_id == first).then_some(first)
     }
 
-    /// 選んでいる全部を `extract` で畳む: 値が全部 `same` なら `Some(値)`、割れていれば `None` (= mixed)。
-    /// `extract` が `None` を返すクリップ (その欄を持たない種類) は数えない。割れたら残りは見ない。
-    pub fn fold_by<T>(&self, extract: impl Fn(&LiveClip<'s>) -> Option<T>, same: impl Fn(&T, &T) -> bool) -> Option<T> {
-        let mut acc: Option<T> = None;
-        for c in &self.items {
-            let Some(v) = extract(c) else { continue };
-            match &acc {
-                None => acc = Some(v),
-                Some(a) if !same(a, &v) => return None,
-                Some(_) => {}
-            }
-        }
-        acc
-    }
-
-    /// 数値の欄の [`Self::fold_by`] (1e-6 までの差は同じ値)。
-    pub fn fold_num(&self, extract: impl Fn(&LiveClip<'s>) -> Option<f64>) -> Option<f64> {
-        self.fold_by(extract, |a, b| (a - b).abs() <= 1e-6)
-    }
-
-    /// 離散値 (トグル / dropdown) の [`Self::fold_by`]。
-    pub fn fold_eq<T: PartialEq>(&self, extract: impl Fn(&LiveClip<'s>) -> Option<T>) -> Option<T> {
-        self.fold_by(extract, |a, b| a == b)
-    }
 }
+
+/// 値の列を畳む: 全部 `same` なら `Some(値)`、割れていれば `None` (= mixed、欄は「—」/ 空 / 消灯)。割れたら残りは
+/// 見ない。
+fn fold_by<T>(mut values: impl Iterator<Item = T>, same: impl Fn(&T, &T) -> bool) -> Option<T> {
+    let first = values.next()?;
+    values.all(|v| same(&first, &v)).then_some(first)
+}
+
+/// 数値の欄の畳み込み (1e-6 までの差は同じ値)。
+pub fn fold_num(values: impl Iterator<Item = f64>) -> Option<f64> {
+    fold_by(values, |a, b| (a - b).abs() <= 1e-6)
+}
+
+/// 離散値 (トグル / dropdown) の畳み込み。
+pub fn fold_eq<T: PartialEq>(values: impl Iterator<Item = T>) -> Option<T> {
+    fold_by(values, |a, b| a == b)
+}
+
+/// クリップ 1 つの、編集が効く片の最初のひと続き: 値を読む event と、ひと続きの fade
+/// ([`AppData::clip_edit_anchor`])。
+pub type ShownRun<'a, E> = (&'a E, EventFade);
 
 /// VOICEVOX の声の欄が効くクリップの種類 ([`AppData::is_voice_target`])。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,75 +187,57 @@ impl AppData {
 
     /// `target` clip の編集が効く最初の `ImageEvent` に `f` を適用 (image clip でない / 窓に見えている
     /// event が無ければ `None`、`handler::clip_window`)。
-    /// fade は片ではなくひと続きの値なので [`Self::image_first_fade`] で読む。
     pub fn image_first_event<R>(&self, target: ClipKey, f: impl FnOnce(&ImageEvent) -> R) -> Option<R> {
         self.image_first_event_of(self.cur.song_doc.song().clip_by_key(target)?, f)
     }
 
-    /// [`Self::image_first_event`] の、クリップ本体を手に持っている版 (インスペクタの畳み込み)。
+    /// [`Self::image_first_event`] の、クリップ本体を手に持っている版。
     pub fn image_first_event_of<R>(&self, clip: &Clip, f: impl FnOnce(&ImageEvent) -> R) -> Option<R> {
         self.image_first_run_of(clip).map(|(e, _)| f(e))
     }
 
-    /// `target` clip の編集が効く最初のひと続きの fade (位置・長さ・両端)。
-    pub fn image_first_fade(&self, target: ClipKey) -> Option<EventFade> {
-        self.image_first_fade_of(self.cur.song_doc.song().clip_by_key(target)?)
-    }
-
-    /// [`Self::image_first_fade`] の、クリップ本体を手に持っている版。
-    pub fn image_first_fade_of(&self, clip: &Clip) -> Option<EventFade> {
-        self.image_first_run_of(clip).map(|(_, fade)| fade)
-    }
-
-    fn image_first_run_of(&self, clip: &Clip) -> Option<(&ImageEvent, EventFade)> {
+    fn image_first_run_of(&self, clip: &Clip) -> Option<ShownRun<'_, ImageEvent>> {
         let events_of = ClipContent::image_events;
         self.clip_edit_anchor(self.clip_shown_targets_of(clip, events_of)?, events_of, None)
     }
 
-    /// `target` clip の編集が効く最初の `TextEvent` に `f` を適用 (text clip でなければ `None`)。
-    pub fn text_first_event<R>(&self, target: ClipKey, f: impl FnOnce(&TextEvent) -> R) -> Option<R> {
-        self.text_first_run_of(self.cur.song_doc.song().clip_by_key(target)?).map(|(e, _)| f(e))
+    /// 選んでいる画像クリップ全部の、窓に見えている最初のひと続き。欄の値はこれを畳む (描き始めに 1 回だけ作る)。
+    pub fn selected_image_runs(&self, sel: &InspectorSelection<'_>) -> Vec<ShownRun<'_, ImageEvent>> {
+        sel.items.iter().filter_map(|c| self.image_first_run_of(c.clip)).collect()
     }
 
-    /// clip の窓に見えている最初の `TextEvent` と、そのひと続きの fade。
-    pub(crate) fn text_first_run_of(&self, clip: &Clip) -> Option<(&TextEvent, EventFade)> {
-        let events_of = ClipContent::text_events;
-        self.clip_edit_anchor(self.clip_shown_targets_of(clip, events_of)?, events_of, None)
+    /// 選んでいる音声クリップ全部の、編集が効く最初のひと続き ([`Self::selected_image_runs`] と同じ役)。
+    pub fn selected_audio_runs(&self, sel: &InspectorSelection<'_>) -> Vec<ShownRun<'_, AudioEvent>> {
+        sel.items.iter().filter_map(|c| self.audio_first_run_of(c.key, c.clip)).collect()
     }
 
-    /// text num field の、クリップ 1 本の値 (畳み込みの 1 項)。fade の長さは片ではなくひと続きの窓に見えている
-    /// ランプの長さ (編集が効くのと同じ単位)。
-    pub fn text_num_value_of(&self, clip: &Clip, field: TextNumField) -> Option<f64> {
-        let (e, fade) = self.text_first_run_of(clip)?;
-        Some(match field {
-            TextNumField::FadeInBeats => fade.visible_fade_in_beats(),
-            TextNumField::FadeOutBeats => fade.visible_fade_out_beats(),
-            _ => text_event_num_value(e, field),
-        })
+    /// 選んでいる字幕クリップ全部 (クリップと字幕)。
+    pub fn selected_texts<'s>(&'s self, sel: &InspectorSelection<'s>) -> Vec<(&'s Clip, &'s TextContent)> {
+        sel.items.iter().filter_map(|c| Some((c.clip, self.clip_text_of(c.clip)?))).collect()
+    }
+
+    /// 字幕クリップ `target` の字幕 (字幕でなければ `None`)。
+    pub fn clip_text(&self, target: ClipKey) -> Option<&TextContent> {
+        self.cur.song_doc.song().content_by_key(target)?.text()
+    }
+
+    /// [`Self::clip_text`] の、クリップ本体を手に持っている版 (インスペクタの畳み込み)。
+    pub fn clip_text_of(&self, clip: &Clip) -> Option<&TextContent> {
+        self.cur.song_doc.song().clip_contents.get(&clip.content_id)?.text()
     }
 
     /// `target` clip の編集が効く最初の `AudioEvent` に `f` を適用 (audio clip でなければ `None`)。
-    /// Audio Editor がこの clip を開いて event を選んでいれば、その代表 (Inspector の summary と同じ)。
+    /// Audio Editor がこの clip を開いて event を選んでいれば、その代表 (Inspector の欄と同じ)。
     pub fn audio_first_event<R>(&self, target: ClipKey, f: impl FnOnce(&AudioEvent) -> R) -> Option<R> {
-        self.audio_first_event_of(target, self.cur.song_doc.song().clip_by_key(target)?, f)
-    }
-
-    /// [`Self::audio_first_event`] の、クリップ本体を手に持っている版 (`target` は Audio Editor の判定に使う)。
-    pub fn audio_first_event_of<R>(&self, target: ClipKey, clip: &Clip, f: impl FnOnce(&AudioEvent) -> R) -> Option<R> {
-        self.audio_first_run_of(target, clip).map(|(e, _)| f(e))
+        self.audio_first_run_of(target, self.cur.song_doc.song().clip_by_key(target)?).map(|(e, _)| f(e))
     }
 
     /// `target` clip の編集が効く最初のひと続きの fade (位置・長さ・両端)。
     pub fn audio_first_fade(&self, target: ClipKey) -> Option<EventFade> {
-        self.audio_first_fade_of(target, self.cur.song_doc.song().clip_by_key(target)?)
+        self.audio_first_run_of(target, self.cur.song_doc.song().clip_by_key(target)?).map(|(_, fade)| fade)
     }
 
-    /// [`Self::audio_first_fade`] の、クリップ本体を手に持っている版。
-    pub fn audio_first_fade_of(&self, target: ClipKey, clip: &Clip) -> Option<EventFade> {
-        self.audio_first_run_of(target, clip).map(|(_, fade)| fade)
-    }
-
-    fn audio_first_run_of(&self, target: ClipKey, clip: &Clip) -> Option<(&AudioEvent, EventFade)> {
+    fn audio_first_run_of(&self, target: ClipKey, clip: &Clip) -> Option<ShownRun<'_, AudioEvent>> {
         let anchor = (self.cur.peph.audio_editor_clip == Some(target)).then(|| self.audio_editor_anchor_event()).flatten();
         self.clip_edit_anchor(self.audio_edit_targets_of(target, clip)?, ClipContent::audio_events, anchor)
     }

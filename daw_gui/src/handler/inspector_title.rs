@@ -253,7 +253,7 @@ impl AppData {
     }
 
     /// クリップの表示名 (アレンジのクリップに出る名前と同じ 1 本)。アレンジと同じラベルキャッシュ
-    /// (`ArrLabelCache`、`edit_epoch` 世代) から引く — 歌詞の連結や字幕の片の並べ替えを毎フレームしない。
+    /// (`ArrLabelCache`、`edit_epoch` 世代) から引く — 歌詞の連結を毎フレームしない。
     /// キャッシュに無い (作り直す前の 1 フレーム) ときだけ直接作る (アレンジの build と同じ fallback)。
     pub(crate) fn clip_name(&self, key: ClipKey, clip: &Clip) -> String {
         let cached = self.arrangement_labels().clip_labels.get(&key).map(|l| l.to_string());

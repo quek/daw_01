@@ -3,6 +3,7 @@
 //! dispatch (`AppData::handle_event`) は app.rs、各 variant の処理本体は
 //! `crate::handler::*` に属する。
 use crate::app_types::*;
+use crate::state::inspector_view::ClipBandKind;
 use std::path::{PathBuf};
 use common::model::SendMode;
 
@@ -388,13 +389,12 @@ pub enum AppEvent {
     /// docs/plan_text_overlay.md §4 P8: Inspector の text section「A」
     /// ボタンから発火。 選択中 text clip の track に `TextBuiltin(field)`
     /// lane を追加 (既存あれば visible / enabled 復活)。 default_value は
-    /// `lane_default_for_target` 経由で first TextEvent の現値 (event が
-    /// 無ければ TextEvent::default 相当の常識値)。 undoable。
+    /// `lane_default_for_target` 経由で字幕の現値。 undoable。
     AddTextAutomationLane { field: common::model::TextBuiltinParam },
 
     /// Inspector の automate toggle が ON 状態で再押し → 該当
     /// `TextBuiltin(field)` lane を track から削除 (= override 解除、
-    /// TextEvent.field が effective に戻る)。 lane が無ければ no-op。
+    /// 字幕自身の値が effective に戻る)。 lane が無ければ no-op。
     /// undoable。
     RemoveTextAutomationLane { field: common::model::TextBuiltinParam },
 
@@ -407,8 +407,7 @@ pub enum AppEvent {
     /// preview 上の group box drag 開始（undo snapshot を 1 個取る。group lane
     /// recording は未対応）。undoable。
     BeginGroupTransformDrag,
-    /// preview drag 中の live 設定（非 undoable）。`set_group_transform_field`
-    /// + edit buffer resync で inspector も同期。
+    /// preview drag 中の live 設定（非 undoable）。inspector も同じ値を毎フレーム曲から読む。
     SetGroupTransformField {
         track_id: u32,
         param: common::model::GroupTransformParam,
@@ -429,16 +428,6 @@ pub enum AppEvent {
     /// scrubable_number の drag / text 編集を終了した瞬間に発火 (非
     /// undoable、 begin 側に snapshot あり)。
     EndInspectorScrub,
-
-    /// docs/plan_text_overlay.md §4 P6: text PiP rect drag で発火する
-    /// `SetClipText{X,Y,W,H,Rotation}` 群 (= image と同 idiom)。 lane が
-    /// effective なら handler 側で「TextEvent.field を直接書く」 動作で、
-    /// lane override が drag を隠す挙動も同様。
-    SetClipTextX { target: ClipKey, value: f32 },
-    SetClipTextY { target: ClipKey, value: f32 },
-    SetClipTextW { target: ClipKey, value: f32 },
-    SetClipTextH { target: ClipKey, value: f32 },
-    SetClipTextRotation { target: ClipKey, value: f32 },
 
     /// preview window で PiP rect の drag 操作を始めた瞬間に発火する
     /// marker event (`docs/plan_image_overlay.md` §4 P5)。 handler 本体
@@ -467,24 +456,16 @@ pub enum AppEvent {
     /// docs/plan_text_overlay.md §4 P5: text inspector の編集パス。
     /// 本文 (セリフ / 文字) は確定した文字列を宛先のクリップへ書く (入力欄の id と確定先をクリップに束ねる、
     /// `track_inspector::clip_band`)。揃え / フェードのカーブ / ミュートは全種類共通の離散編集
-    /// (`BroadcastDiscreteClipEdit` の `DiscreteClipEdit::TextAlign` / `TextFadeCurve` / `Muted`)、フォントは
-    /// font picker が直接書く。23 numeric field + 2 fade beats は `SetClipTextNumField` 1 event で
-    /// `TextNumField` discriminator dispatch する。 lane override 経由でも同様、 lane が effective なら
-    /// TextEvent.field の直接書き込みは preview に反映されない。
+    /// (`BroadcastDiscreteClipEdit` の `DiscreteClipEdit::TextAlign` / `FadeCurve` / `Muted`)、フォントは
+    /// font picker が直接書く。数値の欄は [`Self::SetClipTextParam`]、フェードの長さは音声 / 画像と同じ
+    /// [`Self::SetClipFadeBeats`]。 lane が effective なら、字幕の値を直接書いても preview に反映されない。
     SetClipTextContent { target: ClipKey, value: String },
 
-    /// text inspector の scrubable_number on_change から発火
-    /// (drag 中 per-frame / text commit)。 `set_clip_text_num_field` で
-    /// `value` (= Rotation は radians) を clamp + 全 TextEvent に書く。
-    /// 非 undoable (= drag stroke を `Begin/EndInspectorScrub` で bracket)。
-    SetClipTextNumField { target: ClipKey, field: TextNumField, value: f32 },
-
-    /// 選択中 text clip の `TextEvent` 現値から文字列 edit buffer
-    /// (content / font_family) を再生成。 inspector が clip 切替 / Undo /
-    /// Redo の効果を反映するときに呼ぶ。 25 numeric field は
-    /// scrubable_number 化され現値を summary から直接読むため、 数値 buffer
-    /// の再生成は不要になった。
-    ResyncClipTextEditBuffers(ClipKey),
+    /// text inspector の scrubable_number on_change と、preview の枠の drag から発火
+    /// (drag 中 per-frame / text commit)。 `value` (回転は radians) を欄の値域へ揃えて字幕に書く
+    /// (`common::model::TextContent::set_param`)。
+    /// 非 undoable (= drag stroke を `Begin/EndInspectorScrub` / `Begin/EndTextPiPDrag` で bracket)。
+    SetClipTextParam { target: ClipKey, param: common::model::TextBuiltinParam, value: f32 },
     /// Phase 4 (`docs/plan_automation.md` §6): automation recording mode の
     /// transport 4 way toggle。 session-only / Undo 対象外。
     SetRecordingMode(common::model::RecordingMode),
@@ -775,20 +756,19 @@ pub enum AppEvent {
     MovePluginPickerCursor(i32),
 
     // -------- Font picker (Text クリップのフォント選択) ----------
-    /// inspector の Font ボタンで発火。anchor の text クリップを対象に取り、
-    /// 元フォントを退避してフォントピッカー modal を開く。初回は background で
-    /// システムフォントを列挙する。
+    /// inspector の Font ボタンで発火。選んでいる text クリップ全部を対象に、
+    /// フォントピッカー modal を開く。初回は background でシステムフォントを列挙する。
     OpenFontPicker,
-    /// フォントピッカーを閉じる (= cancel)。preview で変えた font を元に戻す。
+    /// フォントピッカーを閉じる (= cancel。曲は変わっていない)。
     /// modal の on_close (Esc / 外クリック / ✕) から発火。
     CloseFontPicker,
     SetFontPickerQuery(String),
     /// 検索リストのカーソルを移動し、移動先フォントをキャンバスにライブ
-    /// プレビュー (非 undo)。
+    /// プレビュー (画面だけ)。
     MoveFontPickerCursor(i32),
     /// マウスが乗った行のフォントをライブプレビュー (cursor を合わせる)。
     HoverFontInPicker(usize),
-    /// 行を確定 (= click / Enter)。元→選択を 1 undo step にして font を適用し閉じる。
+    /// 行を確定 (= click / Enter)。対象全部へ font を適用し (1 undo step) 閉じる。
     CommitFontFromPicker(String),
     /// background のフォント列挙完了。
     FontFamiliesLoaded(Vec<String>),
@@ -1205,8 +1185,8 @@ pub enum AppEvent {
         param: TalkParamKind,
         value: f32,
     },
-    /// r.md #132 残件: Text clip Inspector の「ここから読む」。 クリップの窓で始まる字幕の片を普通の
-    /// 読み上げ (`reads = true`) / 読み上げない続きの片 (`false`、`TextEvent::continuation`) にする
+    /// r.md #132 残件: Text clip Inspector の「ここから読む」。 字幕クリップを普通の
+    /// 読み上げ (`reads = true`) / 読み上げない続きの片 (`false`、`Clip::continuation`) にする
     /// (ノートの歌詞を「ー」と書き換えられるのと同じ対称性、`AppData::set_clip_text_reads`)。
     SetClipTextReads {
         clip: common::model::ClipKey,
@@ -1351,8 +1331,7 @@ pub enum AppEvent {
 
     /// docs/plan_text_clip_creation.md: 空きレーン右クリック → "Text クリップ" で
     /// `track` (track id) の `start_beat` 位置に `ClipContent::Text` clip を 1 個追加
-    /// する。clip は単一 `TextEvent` を default 体裁 (= center band, 64 px white font)
-    /// で持つ。text 内容 / styles は inspector、PiP rect は preview drag で編集。
+    /// する。字幕は default 体裁 (= center band, 64 px white font)。text 内容 / styles は inspector、PiP rect は preview drag で編集。
     /// (旧 `AddTextClip` = File menu で新規 track を先頭に作る版は廃止。text トラックは
     /// v16 で他トラックと統一済みのため、他 clip と同じくタイムライン上で生成する。)
     AddTextClipAt { track: u32, start_beat: f64 },
@@ -1468,13 +1447,6 @@ pub enum AppEvent {
     ResetAutomationLaneClipColors { lane: common::model::AutomationLaneKey },
 
     // ---- Audio event 数値 field 編集 (Phase 2 PR2) ----------------------
-    /// audio / image inspector が `clip_edit_buffer_target` を
-    /// `target` に同期するために発火する純 sync marker。 数値 field は
-    /// scrubable_number 化され現値を summary から直接読むため buffer 再生成
-    /// は不要だが、 text section と共有する `clip_edit_buffer_target` を
-    /// 正しい clip に向けておくために残す。 `is_undoable` ではない。
-    ResyncClipEditBuffers(ClipKey),
-
     /// scrubable_number の on_change が発火する programmatic な
     /// field 設定 (drag 中 per-frame / text commit)。 全 event に broadcast
     /// (`SetClipReversed` 等と同じ semantics)。 非 undoable (= drag stroke
@@ -1487,15 +1459,10 @@ pub enum AppEvent {
     SetClipFormantSemitones { target: ClipKey, semitones: f32 },
 
     // ---- Audio event fade 編集 (Phase 2 PR3) ----------------------------
-    /// Fade length の programmatic 設定。 `SetClipGainDb` 等と
-    /// 同じ semantics で全 event に broadcast、 値は clip.length_beats
-    /// で clamp (= fade が clip より長くならない)。 curve (spec §3.5 の Linear / Exponential / SCurve) は
-    /// 離散編集 `DiscreteClipEdit::FadeCurve` (Inspector dropdown 経由)。
-    /// `target` の `ClipContent` が `Audio` / `Image` のいずれであっても
-    /// fade フィールドが存在するので kind-aware に書き分ける (handler
-    /// 側で resolve)。
-    SetClipFadeInBeats { target: ClipKey, beats: f64 },
-    SetClipFadeOutBeats { target: ClipKey, beats: f64 },
+    /// Inspector の種類 `kind` の帯のフェードの長さ (その種類のクリップだけに効く)。音声 / 画像は編集が効く片の
+    /// ひと続きごと、字幕はクリップに 1 つで、それぞれの長さに収める (`common::model::EventFade::with_beats`)。
+    /// カーブは離散編集 `DiscreteClipEdit::FadeCurve`。
+    SetClipFadeBeats { target: ClipKey, kind: ClipBandKind, edge: common::model::FadeEdge, beats: f64 },
 
     // ---- Image event 編集 (`docs/plan_image_overlay.md` §4 P4) -----------
     /// PiP rect / opacity / rotation の programmatic 設定 (Inspector の
@@ -1573,12 +1540,11 @@ pub enum AppEvent {
     // 「クリップ中央の横線を上下ドラッグしてゲインを変える」経路で、その機能ごと
     // 廃止したため (線は 2026-05-08 以来 `Color::TRANSPARENT` で不可視だった)。
     // クリップゲインの編集は Inspector の `SetClipGainDb` 単発経路に一本化する。
-    /// `(target, edge, beats)` 列で fade length を一括設定。
-    /// r.md #38: 宛先は clip ではなく **clip 内の 1 event** ([`ClipEventRef`])。
+    /// アレンジの fade の角の drag: 掴んだ fade **1 つ** の長さ / カーブ。
+    /// r.md #38: 宛先は clip ではなく **clip 内の event のひと続き** ([`ClipEventRef`])。
     /// content 種別 (audio / video / image / text) は handler が clip から解決する。
-    SetClipFadeBeatsBatch(Vec<(ClipEventRef, FadeEdgeKind, f64)>),
-    /// `(target, edge, curve)` 列で fade curve を一括設定。
-    SetClipFadeCurveBatch(Vec<(ClipEventRef, FadeEdgeKind, common::model::FadeCurve)>),
+    SetRunFadeBeats { target: ClipEventRef, edge: common::model::FadeEdge, beats: f64 },
+    SetRunFadeCurve { target: ClipEventRef, edge: common::model::FadeEdge, curve: common::model::FadeCurve },
     /// inspector のトグル / ドロップダウン (= discrete undoable 編集) を
     /// 複数選択クリップへ一括適用する。 単発イベントをループで撃つと is_undoable の
     /// auto-push で N スナップになるため、 これ 1 つで 1 スナップにまとめ、 handler 内で
@@ -1803,29 +1769,15 @@ impl AppEvent {
             E::SetClipPan { .. } => "クリップパン変更",
             E::SetClipPitchSemitones { .. } => "クリップピッチ変更",
             E::SetClipFormantSemitones { .. } => "クリップフォルマント変更",
-            E::SetClipFadeInBeats { .. }
-            | E::SetClipFadeOutBeats { .. }
-            | E::SetClipFadeBeatsBatch(..)
-            | E::SetClipFadeCurveBatch(..) => "フェード変更",
+            E::SetClipFadeBeats { .. } | E::SetRunFadeBeats { .. } | E::SetRunFadeCurve { .. } => "フェード変更",
             E::AutoFadeSelectedClips => "オートフェード",
             E::AutoCrossfadeSelectedClips => "オートクロスフェード",
             E::BroadcastDiscreteClipEdit { .. } => "クリップ編集",
             E::BounceClipInPlace(..) | E::BounceClipWithFx(..) => "バウンス",
 
             // ---- テキスト / 画像 クリップ ----
-            E::SetClipTextContent { .. }
-            | E::SetClipTextNumField { .. }
-            | E::SetClipTextX { .. }
-            | E::SetClipTextY { .. }
-            | E::SetClipTextW { .. }
-            | E::SetClipTextH { .. }
-            | E::SetClipTextRotation { .. } => "テキスト編集",
-            // ピッカーのカーソル移動 / hover はフォントをライブ適用し、閉じる (キャンセル) は
-            // 元へ戻す。どれもピッカーの session gesture に入る 1 step。
-            E::CommitFontFromPicker(..)
-            | E::MoveFontPickerCursor(..)
-            | E::HoverFontInPicker(..)
-            | E::CloseFontPicker => "フォント変更",
+            E::SetClipTextContent { .. } | E::SetClipTextParam { .. } => "テキスト編集",
+            E::CommitFontFromPicker(..) => "フォント変更",
             E::SetClipImageX { .. }
             | E::SetClipImageY { .. }
             | E::SetClipImageW { .. }
@@ -2025,16 +1977,6 @@ pub enum QuantizePitchTarget {
     SelectedClipAllNotes,
 }
 
-/// `*Batch` 系 AppEvent で fade in / out を区別するための marker。
-/// `daw_ui_core::FadeEdge` は widget 側 type で daw_01 model 側 enum
-/// に直接置けないので、 AppEvent module 内に再定義 (= bincode 経由は
-/// 不要なので common::model に追加する必要なし)。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FadeEdgeKind {
-    In,
-    Out,
-}
-
 /// [`AppEvent::BroadcastDiscreteClipEdit`] が運ぶ discrete inspector 編集の
 /// 種別。 per-clip setter (`set_clip_*`) は対象 `ClipContent` variant 違いで no-op に
 /// なる (variant-safe) ので、 broadcast 先に種別違いのクリップが混ざっても安全
@@ -2044,14 +1986,14 @@ pub enum DiscreteClipEdit {
     Reversed(bool),
     Muted(bool),
     StretchMode(common::model::StretchMode),
-    FadeCurve(FadeEdgeKind, common::model::FadeCurve),
+    /// 帯の種類のクリップだけに効く ([`AppEvent::SetClipFadeBeats`] と同じ)。
+    FadeCurve(ClipBandKind, common::model::FadeEdge, common::model::FadeCurve),
     /// 画像の高さを、今の幅に対する元の縦横比に合わせる (中心は動かさない)。
     ImageNativeAspect,
     /// r.md #98: 画像の左右 / 上下反転 (`ImageEvent.flip_h` / `flip_v`)。
     ImageFlipH(bool),
     ImageFlipV(bool),
     TextAlign(common::model::TextAlign),
-    TextFadeCurve(FadeEdgeKind, common::model::FadeCurve),
 }
 
 /// 画像の幅 / 高さ ([`AppEvent::ScaleClipImage`]) と Transform の拡大 X / Y ([`AppEvent::ScaleGroupTransform`])。

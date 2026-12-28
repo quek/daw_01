@@ -160,4 +160,4 @@ impl TimeSelection {
 }
 
 /// 拍の同一視イプシロン (包含判定の境界を安定させる)。
-const EPS: f64 = 1e-9;
+const EPS: f64 = super::BEAT_EPS;

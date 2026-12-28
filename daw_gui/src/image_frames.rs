@@ -1,7 +1,7 @@
 //! 画像のフレーム列 — 静止画は 1 枚、アニメーション GIF / APNG / WebP は全フレーム。
 //!
 //! decode はここが唯一の口 (取り込み / 開き直し / 書き出しが同じ絵を見る)。
-//! 表示側は [`FrameTiming::frame_at`] に「イベント開始からの経過秒」を渡して
+//! 表示側は [`FrameTiming::frame_at`] に「アニメーションの頭からの経過秒」を渡して
 //! フレームを選ぶ。経過秒は playhead から決まるので、停止中のスクラブでも
 //! 書き出しでも同じフレームになる (時計で回さない)。
 //!
@@ -50,14 +50,18 @@ impl FrameTiming {
         Self { ends_secs, loops }
     }
 
-    /// イベント開始から `secs` 秒の時点で見せるフレームの番号。
+    /// アニメーションの頭から `secs` 秒の時点で見せるフレームの番号。頭より前 (負) は、無限ループなら前の周の続き、
+    /// 回数の決まったループなら始まる前の先頭のフレーム。
     pub fn frame_at(&self, secs: f64) -> usize {
+        /// 頭ちょうどの時刻が丸めで僅かに負になっても、前の周の最後のフレームを見せない。
+        const ROUNDING_SECS: f64 = 1e-6;
         let n = self.ends_secs.len();
         let Some(&total) = self.ends_secs.last() else {
             return 0;
         };
         // NaN は `is_finite` で落とす (以降の剰余が NaN になる)。
-        if n <= 1 || !secs.is_finite() || secs <= 0.0 || !total.is_finite() || total <= 0.0 {
+        let before_start = secs <= 0.0 && (secs > -ROUNDING_SECS || self.loops.is_some());
+        if n <= 1 || !secs.is_finite() || before_start || !total.is_finite() || total <= 0.0 {
             return 0;
         }
         if let Some(loops) = self.loops
@@ -65,7 +69,7 @@ impl FrameTiming {
         {
             return n - 1;
         }
-        let t = secs % total;
+        let t = secs.rem_euclid(total);
         self.ends_secs.partition_point(|&end| end <= t).min(n - 1)
     }
 }
@@ -284,6 +288,9 @@ mod tests {
         let cases: &[(&FrameTiming, f64, usize)] = &[
             (&inf, 0.0, 0),
             (&inf, -1.0, 0),
+            (&inf, -0.0625, 2), // 頭より前は前の周の続き
+            (&inf, -1e-12, 0),  // 頭ちょうどの丸めは先頭のまま
+            (&twice, -0.0625, 0),
             (&inf, f64::NAN, 0),
             (&inf, 0.0625, 0),
             (&inf, 0.125, 1), // 境界は次のフレーム

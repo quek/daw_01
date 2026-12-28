@@ -30,32 +30,6 @@ impl ClipContent {
         copy.record_copied_from(project_id, content);
         copy
     }
-
-    /// クリップの窓の末尾を content-local 拍 `prev_end` から `new_end` へ伸ばしたとき、`prev_end` まで鳴っていた audio
-    /// event の take の隠れた尻 (焼き込みの余韻など) を `new_end` まで見せる。 見せたものがあれば true。
-    ///
-    /// 出すのは take の中の素材だけで、source の残りへは伸ばさない。 `prev_end` より手前で終わっていた event は、
-    /// 見えていた無音をそのまま保つ。 次の event の頭で止める。 audio 以外は何もしない。
-    pub fn reveal_take_tail(&mut self, prev_end: f64, new_end: f64) -> bool {
-        const EPS: f64 = 1e-6;
-        let ClipContent::Audio(audio) = self else { return false };
-        let starts: Vec<f64> = audio.events.iter().map(|e| e.event_start_in_clip_beats).collect();
-        let mut revealed = false;
-        for e in &mut audio.events {
-            let (start, end) = (e.event_start_in_clip_beats, e.event_start_in_clip_beats + e.event_length_beats);
-            if start >= prev_end || end < prev_end - EPS {
-                continue;
-            }
-            let next = starts.iter().copied().filter(|&s| s > start && s >= end - EPS).fold(new_end, f64::min);
-            let grow = (next - end).min(e.take_tail_beats);
-            if grow > EPS {
-                e.event_length_beats += grow;
-                e.take_tail_beats -= grow;
-                revealed = true;
-            }
-        }
-        revealed
-    }
 }
 
 impl AudioEvent {
@@ -106,14 +80,14 @@ impl AudioEvent {
         if take_len > 1e-9 && window > 0 && rate.is_finite() { rate } else { fallback }
     }
 
-    /// クリップの time-stretch (Shift+端 drag) を 1 event に掛ける: 見えている窓を `start` / `len`
-    /// (content-local 拍) にし、take の軸を同じ倍率 `factor` で伸縮して ([`Self::scale_take`])、Raw
-    /// (= 時間操作しない定義) はピッチ保持の Stretch へ昇格する (既に Repitch / Stretch / Slice なら維持)。
-    /// **source 窓は固定** = これが stretch の本質。 確定 (`stretch_clip_content`) とゴースト
-    /// (`content_build`) が同じこれを通る (写経すると伸縮した中身とゴーストが食い違う)。
-    pub fn apply_time_stretch(&mut self, start: f64, len: f64, factor: f64) {
-        self.event_start_in_clip_beats = start;
-        self.event_length_beats = len;
+    /// クリップの time-stretch (Shift+端 drag) を 1 event に掛ける: 見えている窓と take の軸を同じ倍率 `factor` で
+    /// 伸縮して ([`Self::scale_take`])、Raw (= 時間操作しない定義) はピッチ保持の Stretch へ昇格する (既に
+    /// Repitch / Stretch / Slice なら維持)。 **source 窓は固定** = これが stretch の本質。 確定
+    /// ([`super::Song::stretch_clip`]) とゴースト (`content_build`) が同じこれを通る (写経すると伸縮した中身とゴーストが
+    /// 食い違う)。
+    pub fn apply_time_stretch(&mut self, factor: f64) {
+        self.event_start_in_clip_beats *= factor;
+        self.event_length_beats *= factor;
         self.scale_take(factor);
         if self.stretch_mode == StretchMode::Raw {
             self.stretch_mode = StretchMode::Stretch;

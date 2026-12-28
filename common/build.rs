@@ -57,6 +57,8 @@ const WIRE_SOURCES: &[&str] = &[
     "src/model/master_limiter.rs",
     "src/model/modulation.rs",
     "src/model/content.rs",
+    // 字幕の中身 (ClipContent::Text) と、クリップの窓の端に付く fade (Clip::fade)。
+    "src/model/text_content.rs",
     "src/model/automation.rs",
     // model.rs から切り出した `IdAllocators` (Song.ids として wire を渡る)。
     "src/model/ids.rs",

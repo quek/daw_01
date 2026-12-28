@@ -281,7 +281,7 @@ EXPORT hook: `render_video.rs:537-559`（image）, 479-532（video）, 567-620�
 ### 5.4 選択オーバーレイ（UI）
 
 `runner.rs:1290-1311` の selection overlay は content-kind match（`image_events()` else
-`text_events()`）。グループトラックは clip/event を持たない transform-only ノードなので、
+`text()`）。グループトラックは clip/event を持たない transform-only ノードなので、
 **グループ選択用の新 branch**（合成 bounding box + anchor ハンドルを描く）が要る。
 
 ### 5.5 automation lane 作成 UI（track inspector）— 「触れる対象」問題の解決

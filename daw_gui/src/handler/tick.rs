@@ -528,23 +528,6 @@ impl AppData {
             self.edit_song(|song| song.time_sig.1 = den);
         }
     }
-
-    /// `self.cur.song_doc.song()` が外部要因 (open / new / undo / redo / autosave 復元 etc.) で
-    /// 差し替わった後に、 編集 buffer を現値に書き戻す。
-    pub(crate) fn resync_song_edit_texts(&mut self) {
-        // transport (BPM / 拍子) と clip の数値 field は scrubable_number 化され専用 buffer は
-        // 撤去。 共有 `clip_edit_buffer_target` だけ song 差し替え (open / new
-        // / undo / redo) に追従させる。 selected_clip が image / text の場合は
-        // 次フレームの view 側 target 不一致検知で正しい resync が走るため、
-        // ここでは audio marker (= 非 audio なら None 化) で十分。
-        match self.selected_clip_ref() {
-            Some(target) => self.resync_clip_audio_event_edit_buffers(target),
-            None => {
-                self.cur.peph.clip_edit_buffer_target = None;
-            }
-        }
-    }
-
 }
 
 /// 録音 clip の置き場所 (M6 r.md #8)。`lane` (同じ target の既存レーン) の中で

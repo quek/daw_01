@@ -259,7 +259,7 @@ impl Song {
     ///
     /// **見えている長さは窓ちょうど、減衰 tail は take の隠れた尻** (`take_tail_beats`)。 render は窓の後ろに tail を
     /// 書く (`RenderWindow::resolve` の `TAIL_MAX_SECONDS` まで)。 隠れているので逆再生・フェード・複製は窓の端が基準の
-    /// ままで、クリップを伸ばすと鳴る ([`ClipContent::reveal_take_tail`])。
+    /// ままで、クリップを伸ばすと鳴る ([`ClipContent::follow_window`])。
     /// tail の拍は窓の中の速さ (窓の frame / 窓の拍) で測る — take の伸縮率が窓の中と揃い、テンポ追従へ切り替えても
     /// 窓の頭と終わりがそのまま合う (テンポカーブのある曲で tail のテンポが違っても、窓の中身を動かさない)。
     /// 拍↔サンプル換算は engine が窓を決めたのと同じ SSoT (tempo automation の積分) を通す。
@@ -457,7 +457,7 @@ impl Song {
 #[must_use]
 pub fn shows_window(c: &Clip, content_id: ContentId, window: (f64, f64)) -> bool {
     let (lo, hi) = c.content_window();
-    c.content_id == content_id && (lo - window.0).abs() <= 1e-9 && (hi - window.1).abs() <= 1e-9
+    c.content_id == content_id && (lo - window.0).abs() <= BEAT_EPS && (hi - window.1).abs() <= BEAT_EPS
 }
 
 /// Bounce with FX で新しいトラックへ写す、セル `cell` (`track` の行) の発火の設定。`baked` = 一緒に焼いたクリップ。
@@ -663,8 +663,8 @@ mod tests {
         let routing = |id, target| ModRouting { id, target, source_id: lfo, depth: 0.5, polarity: Polarity::default(), enabled: true };
         let source_content = song.alloc_content(ClipContent::Audio(AudioContent::default()), "src".into());
         let t = song.track_by_id_mut(src).expect("src");
-        let source_clip = t.place_clip(Clip { start_beat: 1.0, length_beats: 2.0, content_id: source_content, ..Clip::default() });
-        let other_clip = t.place_clip(Clip { start_beat: 4.0, length_beats: 2.0, content_id: source_content, ..Clip::default() });
+        let (source_clip, _) = t.place_clip(Clip { start_beat: 1.0, length_beats: 2.0, content_id: source_content, ..Clip::default() });
+        let (other_clip, _) = t.place_clip(Clip { start_beat: 4.0, length_beats: 2.0, content_id: source_content, ..Clip::default() });
         (t.volume, t.pan, t.solo, t.follow_transpose) = (0.5, -0.4, true, false);
         t.sends.push(Send { id: 3, dest_track_id: ret, gain: 0.7, mode: SendMode::PreFader, enabled: true });
         t.next_send_id = 4;

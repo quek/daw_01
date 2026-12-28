@@ -135,7 +135,7 @@ pub const CLIP_V_PAD_PX: f32 = 2.0;
 ///
 /// 原点は clip の **content 原点** (`start_beat - content_offset_beats`、
 /// `common::model::Clip::content_origin_beat` と同じ量)。 トリム (start と offset が
-/// 同量動く) でも time-stretch (`stretch_clip_content` が offset を同量進める) でも
+/// 同量動く) でも time-stretch (`Song::stretch_clip` が offset を同じ倍率で写す) でも
 /// 不変なので、 「長さがどう変わっても中身は動かない」 が式として成り立つ。
 ///
 /// automation lane (`draw_automation_lane`) は元からこの形なので、 これで
@@ -280,16 +280,8 @@ pub(super) fn fade_geometry(
     // 分割の片では、ランプが event の端の外から始まる / 外で終わる (`EventFade::fade_in_lead_beats`)。
     // 掴む点は **event の中に見えているランプの端**。 event の端 / 掴む点はランプの途中にありうる
     // (ランプが event より長いときも掴む点で進度 1 に届かない) ので、両端の進度を持つ。
-    let (fade_beats, anchor_progress, handle_progress) = match edge {
-        FadeEdge::In => {
-            let v = fade.fade.visible_fade_in_beats();
-            (v, fade.fade.fade_in_progress(0.0), fade.fade.fade_in_progress(v))
-        }
-        FadeEdge::Out => {
-            let v = fade.fade.visible_fade_out_beats();
-            (v, fade.fade.fade_out_progress(0.0), fade.fade.fade_out_progress(v))
-        }
-    };
+    let fade_beats = fade.fade.visible_beats(edge);
+    let (anchor_progress, handle_progress) = (fade.fade.progress(edge, 0.0), fade.fade.progress(edge, fade_beats));
     let width_px = map.w(fade_beats).clamp(0.0, event_rect.w);
 
     let corner = style.audio_fade_corner_size_px;

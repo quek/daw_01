@@ -97,7 +97,9 @@ impl VideoPlaybackEngine {
     ///
     /// Muted events are dropped from the result entirely.
     pub fn active_sources_at(song: &Song, rows: &RowTimeline<'_>) -> Vec<ActiveVideoFrame> {
-        Self::active_sources_with_tempo(song, song_tempo_map_if_automated(song).as_ref(), rows)
+        // テンポの動く曲では、映像の時刻を音と同じ積分で求める (A4 r.md #8)。一定の曲は表を作らない。
+        let tempo_map = common::tempo_map::has_tempo_automation(song).then(|| TempoMap::from_song(song));
+        Self::active_sources_with_tempo(song, tempo_map.as_ref(), rows)
     }
 
     /// [`Self::active_sources_at`] の、テンポ表を求め済みの形。表の構築は曲の長さに比例するので、描画と書き出しは
@@ -227,9 +229,6 @@ fn push_clip_video_frames(
     let Some(events) = content.video_events() else {
         return false;
     };
-    // tempo 積分は song-absolute な拍でしか意味を持たないので、ランチャー行では
-    // 「セルを撃った拍 + 位相」(= 計画書 §2.1 の effective_beat) で写像する。
-    let row_secs = tempo_map.map(|m| m.beat_to_seconds(scan.song_beat));
     let mut emitted = false;
     for event in events {
         let event_end = event.event_start_in_clip_beats + event.event_length_beats;
@@ -242,21 +241,7 @@ fn push_clip_video_frames(
         // source の時刻は **take の頭** (= 分割する前の event の頭、`VideoEvent::take_head_beats`) からの
         // 実時間 (× `VideoEvent::speed`) で進む。 分割の片は take の頭を共有するので、片を並べると分割前と同じ frame を映す。
         let take_start_in_clip = event.event_start_in_clip_beats - event.take_head_beats;
-        let event_progress_beats = clip_local - take_start_in_clip;
-        let event_progress_secs = match (tempo_map, row_secs) {
-            (Some(m), Some(now_secs)) => {
-                // content-local 拍 → song-absolute 拍は `content_to_song_beat` が
-                // 唯一の口 (r.md #44)。`clip.start_beat + <content-local>` と直に
-                // 書くと **左端を trim したクリップで `content_offset_beats` ぶん
-                // 起点が後ろへずれ**、テンポ自動化のある曲だけ映像 source 時刻が
-                // ずれる (`event_progress_beats` を使う定 BPM 経路は content-local
-                // の引き算なので正しく、この経路だけが食い違っていた)。
-                // ランチャー行ではさらに `song_origin()` (= セルを撃った拍) を足す。
-                let take_start = scan.song_origin() + clip.content_to_song_beat(take_start_in_clip);
-                (now_secs - m.beat_to_seconds(take_start)).max(0.0)
-            }
-            _ => event_progress_beats * 60.0 / bpm,
-        };
+        let event_progress_secs = scan.secs_since(clip, take_start_in_clip, tempo_map, bpm);
         // r.md #152: source は実時間 × 速度で進む (time-stretch した event は速度が 1 でない)。
         let event_progress_micros =
             (event_progress_secs * event.playback_speed() * 1_000_000.0).round() as u64;
@@ -278,17 +263,6 @@ fn push_clip_video_frames(
         emitted = true;
     }
     emitted
-}
-
-/// tempo automation (SongTempo lane) があれば `TempoMap` を build する (= 映像
-/// source 時間を tempo 積分で求めて音とズレないようにする、 A4 r.md #8)。 無ければ
-/// `None` で constant bpm の高速経路を使う。 build は O(song length) だが tempo
-/// automation を持つ曲のみ (一般の constant 曲は無コスト)。
-fn song_tempo_map_if_automated(song: &Song) -> Option<common::tempo_map::TempoMap> {
-    let automated = song.song_lanes.iter().any(|l| {
-        l.enabled && matches!(l.target, common::model::AutomationTarget::SongTempo)
-    });
-    automated.then(|| common::tempo_map::TempoMap::from_song(song))
 }
 
 /// Per-event alpha at the given clip-local beat. Range `0.0..=1.0`. Outside

@@ -64,8 +64,7 @@ pub struct TalkParams {
 `Option` で旧プロジェクト互換 + 「全部既定」clip は serialize されない。`bincode`
 derive 追加 → **protocol 型なので §7 で workspace build**。
 
-> 注: TextEvent には talk 用フィールドを足さない(声/スケールは per-clip = Clip 側)。
-> TextEvent は表示属性のみのまま。複数 TextEvent は clip の 1 声・1 スケールで読む。
+> 注: 字幕の中身 (`TextContent`) には talk 用フィールドを足さない(声/スケールは per-clip = Clip 側)。
 
 ### 1.2 字幕デバイスの builtin id
 
@@ -121,22 +120,22 @@ talk はこれと**並走**する経路を builtin に足す。RT path(`process(
   ```
   audio_query の `accent_phrases[].moras[]`(consonant/vowel + `*_length` 秒)と
   `pause_mora` を、既存 `Phoneme { phoneme, frame_length }`(`FRAME_RATE` 換算)へ
-  変換。これで歌唱用 `build_mouth_events` をそのまま再利用できる。
+  変換。これで歌唱用の口の組み立て (`lipsync::open_mouth_spans`) をそのまま再利用できる。
 - builtin 向けラッパ `synthesize_talk_for_builtin(text, speaker_id, scales)
   -> BuiltinSynthOutput`(mono PCM + sample_rate + 1 entry の note_offset)を追加。
 
 ### 3.2 flush 経路 (`daw_gui/src/app.rs::sync_vocal_metadata`)
 
 現状は VOICEVOX トラックの MIDI clip の notes を `NoteMetadata` に flatten して
-`SetBuiltinPluginNoteMetadata` で送る。これに **Text clip の TextEvent を talk
+`SetBuiltinPluginNoteMetadata` で送る。これに **読み上げる Text clip を talk
 エントリとして混ぜる**。`NoteMetadata` を拡張するのではなく、**talk 用の別メタデータ**
 を protocol に足すのが clean:
 
 ```rust
 // common/src/plugin_metadata.rs
 pub struct TalkMetadata {
-    pub event_id: u32,         // track 内通し番号(note_id 空間と衝突しない採番)
-    pub start_beat: f64,       // song-absolute(clip.start + event_start_in_clip)
+    pub clip_id: u32,          // 再生トリガの id (`talk_event_id(clip_id)`、note_id 空間と衝突しない) と進捗の帰属
+    pub start_beat: f64,       // song-absolute(clip の頭)
     pub text: String,
     pub speaker_id: u32,       // talk style(clip.speaker_id)
     pub speed_scale: f32, pub pitch_scale: f32,
@@ -154,7 +153,7 @@ pub struct TalkMetadata {
 - `set_talk_metadata(bpm, entries)` を追加 → synth thread の `SynthJob` に talk グループ
   を載せる。synth thread は talk エントリごとに `synthesize_talk_for_builtin` を呼び、
   歌唱と同じく **song-absolute サンプル位置へ配置した 1 本の buffer** に mix。
-  `note_offsets` 相当(`event_id → buffer offset`)も累積。
+  `note_offsets` 相当(`talk_event_id(clip_id) → buffer offset`)も累積。
 - `process()` は不変。note_on(歌唱)と talk-trigger(§3.4)はどちらも
   `note_offsets` を引いて cursor jump する**同一機構**で扱える(id 空間が分離していれば
   衝突しない)。
@@ -163,13 +162,13 @@ pub struct TalkMetadata {
 ### 3.4 再生トリガ (`daw_audio/src/sequencer.rs`)
 
 歌唱は MIDI note の On を buffer 窓内で emit している。talk は note が無いので、
-**TextEvent の song-absolute start に合成 note_on(`event_id` を note_id として)を
-emit** する。`collect_*` の vocal 経路に「Text clip の各 TextEvent start で
-`NoteTransition::On { note_id: event_id, key: 0, velocity: 1.0 }` を出す」分岐を足す。
+**読み上げる Text clip (`Clip::reading`) の頭に合成 note_on(`talk_event_id(clip.id)` を note_id として)を
+emit** する。`collect_*` の vocal 経路に「Text clip の頭で
+`NoteTransition::On { note_id, key: 0, velocity: 1.0 }` を出す」分岐を足す。
 note_off は不要(builtin は wav 終端で自動 drain、talk も同様)。
 
-> id 空間の分離: note_id(歌唱)= clip 跨ぎの note 通し番号、event_id(talk)= 別オフセット
-> 帯(例: `TALK_ID_BASE` から)で採番し、builtin の単一 `note_offsets` map で共存させる。
+> id 空間の分離: 歌唱 = `sing_note_id(clip_id, note.id)`、読み上げ = `talk_event_id(clip_id)` (別の帯
+> `TALK_EVENT_ID_BASE` から) で採番し、builtin の単一 `note_offsets` map で共存させる。
 > `sync_vocal_metadata`(flush)と sequencer(trigger)で同じ採番規則を共有するのが要。
 
 ### 3.5 ライブ再合成
@@ -205,14 +204,14 @@ builtin の coalesced background synth が走る(bounce 不要)。VOICEVOX engin
 歌唱は vocal clip の notes+phonemes から target 口トラックへ `auto_lipsync`
 ImageEvent を生成している(`Track::lipsync_target_track` / `mouth_map`)。talk も
 **同じ target / mouth_map** を使い、`query_talk_phonemes`(§3.1)の phoneme 列から
-`build_mouth_events` で口 ImageEvent を生成する。
+`lipsync::open_mouth_spans` で開いている口の区間を出す (声どうしの重ね方と閉じ口は `plan_pakupaku.md` §6)。
 
 - 生成タイミング: 歌唱と同じ口パク再生成経路に Text clip を追加(`auto_lipsync`
   clip は再生成で全削除→再構築)。
 - talk phoneme は秒単位長 → `FRAME_RATE` 換算で歌唱 phoneme と同じ frame_length へ。
 - 先頭/末尾の pause も含めて配置。**先頭無音は `prePhonemeLength = 0`
   (`common::voicevox::TALK_PRE_PHONEME_LENGTH`) を合成時に注入して消す**ので、
-  `build_mouth_events` に渡す anchor は素の TextEvent 開始位置になる (r.md #39)。
+  口の置き先 (`MouthPlacement::head_beat`) は素の clip の頭になる (r.md #39)。
   engine 既定 0.1s のまま残すと先頭無音が `speedScale` で割られ、話速 0.5 で
   +96ms / 1.5 で −43ms と発話位置が動いてしまう。`parse_talk_phonemes` も応答の
   `prePhonemeLength` ではなく同じ定数を見る (音声と口の SSoT)。
@@ -249,7 +248,7 @@ auto-insert**(既に在れば no-op)。
 - **実機検証(最後に 1 度、VOICEVOX engine 起動下)**:
   1. トラックに VOICEVOX デバイス → Text clip にセリフ → 再生で**喋る**(画面に字幕は出ない)。
   2. さらに字幕デバイスを挿す → 同じテキストが**字幕表示 + 読み上げ**。
-  3. 4 スケール変更 → 声が変わる。複数 TextEvent が各行頭で順に喋る。
+  3. 4 スケール変更 → 声が変わる。並べた Text clip が各クリップの頭で順に喋る。
   4. mouth_map 設定済みトラック → 読み上げに合わせて**立ち絵の口が動く**。
   5. 旧プロジェクト読込 → 既存テキストが従来どおり表示される(字幕デバイス auto-insert)。
 - `cargo build --workspace --release`(commit 後 hook + 自分でも green 確認)。
@@ -259,7 +258,7 @@ auto-insert**(既に在れば no-op)。
 ## 8. リスク / 注意
 
 - **混在トラックの id 空間**(§3.4 が最難所): 1 トラックに歌唱 MIDI clip と talk Text
-  clip が同居するとき、note_id(歌唱)と event_id(talk)を builtin の単一
+  clip が同居するとき、歌唱と読み上げの id を builtin の単一
   `note_offsets` で衝突なく共存させ、flush(daw_gui)と trigger(daw_audio sequencer)で
   採番を完全一致させる。ここがずれると「鳴らない / 別 clip を鳴らす」。
 - **`Clip::speaker_id` の二重解釈**: MIDI clip では sing style、Text clip では talk style。
@@ -267,7 +266,7 @@ auto-insert**(既に在れば no-op)。
 - **字幕デバイスは非オーディオ device**: `Track.devices` に audio を流さない marker が
   混じる。audio graph compile / device chain UI が `builtin.video.*` を既に無害に
   扱えているか確認(transform device の前例あり)。
-- talk は TextEvent ごとに `audio_query` + `synthesis` の HTTP 2 往復。多数行は
+- talk は Text clip ごとに `audio_query` + `synthesis` の HTTP 2 往復。多数行は
   coalesced background synth + cache(notes ベースの既存 cache を text+scale ベースへ拡張)で
   緩和。engine 起動前は retry pending(歌唱と同挙動)。
 
@@ -280,7 +279,7 @@ auto-insert**(既に在れば no-op)。
 3. **talk 合成**: `synthesize_talk` スケール対応 + `query_talk_phonemes` + builtin ラッパ。unit test。
 4. **flush / trigger / builtin**: `TalkMetadata` + protocol、`sync_vocal_metadata` 拡張、sequencer trigger、builtin talk synth。`cargo build --workspace`。
 5. **UI**: inspector talk セクション(/speakers picker + 4 スケール + 字幕デバイス追加ヘルパ)、`/speakers` fetch 配線。
-6. **口パク**: talk phoneme → `build_mouth_events` 再生成経路。
+6. **口パク**: talk phoneme → `lipsync::open_mouth_spans` の再生成経路。
 7. **検証**: §7 の test + 実機 + release build。
 
 ---
@@ -289,13 +288,13 @@ auto-insert**(既に在れば no-op)。
 
 計画どおり全 7 phase 実装完了。主な確定 / 逸脱:
 
-- **id 空間 (§8 最難所)**: running counter ではなく **`talk_event_id(clip_id, event_index)` を
+- **id 空間 (§8 最難所)**: running counter ではなく **`talk_event_id(clip_id)` を
   high band (`1<<28`) に決定論的導出** (`common/src/plugin_metadata.rs`)。flush (daw_gui) と
   trigger (daw_audio sequencer) が同式で計算するので skip 計数の同期が不要 = リスクを構造的に解消。
   sing の note_id と衝突しない (r.md #75 以降は `sing_note_id(clip_id, note.id)` =
   値域 `[0, 1<<28)`。high band と定義上ちょうど接する。それ以前は「小さい通し index」だった)。
-- **builtin の RT path は完全不変**: `process()` は note_id / event_id を区別せず `note_offsets` を
-  引くだけ。synth thread で talk WAV を `start_beat*spb` に配置し `note_offsets[event_id]=placement`
+- **builtin の RT path は完全不変**: `process()` は歌唱と読み上げの id を区別せず `note_offsets` を
+  引くだけ。synth thread で talk WAV を `start_beat*spb` に配置し `note_offsets[id]=placement`
   を足すだけ (sing と同じ `placed` バッファ機構に相乗り)。
 - **字幕デバイス** = `builtin.video.subtitle` marker (shader 無し)。`has_video_input/output:true` で
   audio engine / plugin host から skip、FX executor も `def_by_id` 未ヒットで素通り。`text_compose` が
@@ -307,10 +306,10 @@ auto-insert**(既に在れば no-op)。
   (2 段 picker + scrubable 4 つ + 字幕デバイス追加ヘルパ)。scale は scrub 系なので非 undoable。
 - **誤読**: 辞書/読み欄なし (Q9)。テキスト = 表示 = 読み上げの 1 文字列を貫く。
 - **口パク**: talk の `query_talk_phonemes` (audio_query → Phoneme 換算、speed で長さ補正) を既存
-  `build_mouth_events` に相乗り。anchor は「phoneme 列 frame 0 = wav 先頭」の共通契約
-  (r.md #39) に従い `event 開始 − pre-silence` を渡す (pre-silence は現行 0)。
-  1 Text clip = 1 発話 (先頭の非空 TextEvent) として扱う (多 event/clip の口パクは別途)。
-- **再合成トリガ配線**: text 本文編集 (`set_clip_text_event_content`) / 声変更 (`set_clip_voice`) /
+  `lipsync::open_mouth_spans` に相乗り。置き先は「phoneme 列 frame 0 = wav 先頭」の共通契約
+  (r.md #39) に従い `クリップの頭 − pre-silence` (pre-silence は現行 0)。
+  1 Text clip = 1 発話。読み上げは clip の終わりを越えて最後まで鳴るので、立ち絵が映っている間は口も続ける。
+- **再合成トリガ配線**: text 本文編集 (`set_clip_text_content`) / 声変更 (`set_clip_voice`) /
   scale 変更 (`set_clip_talk_param`) いずれも `sync_vocal_metadata` 再 flush + `mark_lipsync_dirty`。
 
 ### 自動検証 (完了)
@@ -323,7 +322,7 @@ auto-insert**(既に在れば no-op)。
 ### 実 VOICEVOX engine 統合検証 (done、ヘッドレスエンジン `run` を起動して)
 `#[ignore]` 統合テスト (`cargo test -p common -p daw_plugin_host -- --ignored`):
 - `synthesize_talk_for_builtin` → **非無音音声** (rms>0.001) / `query_talk_phonemes` → 母音+前後 pau /
-  `fetch_speakers` → talk 話者 / builtin `set_note_metadata(talk)`→synth→非無音 synth_result+event_id offset。
+  `fetch_speakers` → talk 話者 / builtin `set_note_metadata(talk)`→synth→非無音 synth_result+発話の offset。
 
 ### full DAW pipeline end-to-end 検証 (done、headless)
 - `target/talk_fixture.daw` (VOICEVOX device + Text clip、`project::gen_talk_fixture` で生成) を

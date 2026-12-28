@@ -1440,7 +1440,6 @@ pub(crate) mod tests {
             song.alloc_content(ClipContent::Audio(AudioContent { events: vec![event], next_event_id: 2 }), "src".into());
         let mut track = Track { id: song.alloc_track_id(), ..Track::default() };
         (track.volume, track.pan) = (volume, pan);
-        let clip_id = track.place_clip(Clip { start_beat: 1.0, length_beats: 2.0, content_id, ..Clip::default() });
         if comp {
             let comp_id = song.alloc_device_id();
             let mut comp = NativeDevice::new_added(NativeKind::Comp, comp_id, 2);
@@ -1451,6 +1450,8 @@ pub(crate) mod tests {
         }
         let track_id = track.id;
         song.tracks.push(track);
+        let clip = Clip { start_beat: 1.0, length_beats: 2.0, content_id, ..Clip::default() };
+        let clip_id = song.place_clip(track_id, clip).expect("track");
         song.enforce_edit_invariants();
         (song, ClipKey { track_id, clip_id })
     }
@@ -1777,12 +1778,9 @@ pub(crate) mod tests {
         let mut bounced = bounce_with_fx(&song, source, &dir);
         let after_clip = |song: &Song| peak(&render_mix(song, 3.1, 3.6));
         assert!(after_clip(&bounced) < 1e-6, "窓の外は鳴らない");
-        let clip = bounced.tracks.iter_mut().filter(|t| t.id != source.track_id).flat_map(|t| &mut t.clips).next();
-        let clip = clip.expect("baked clip");
-        let (content_id, (_, end)) = (clip.content_id, clip.content_window());
-        clip.length_beats += 2.0;
-        let content = bounced.clip_contents.get_mut(&content_id).expect("baked content");
-        assert!(content.reveal_take_tail(end, end + 2.0), "隠れた余韻がある");
+        let track = bounced.tracks.iter().find(|t| t.id != source.track_id).expect("baked track");
+        let baked = common::model::ClipKey { track_id: track.id, clip_id: track.clips[0].id };
+        assert!(bounced.trim_clip(baked, |clip| clip.length_beats += 2.0));
         assert!(after_clip(&bounced) > 1e-3, "余韻: {}", after_clip(&bounced));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1804,9 +1802,9 @@ pub(crate) mod tests {
         let scene_id = song.push_scene();
         let track = song.track_by_id_mut(source.track_id).expect("track");
         let clip = Clip { start_beat: 0.0, ..track.clips.remove(0) };
-        track.place_clip(Clip { id: 0, length_beats: 4.0, content_id: quiet, ..clip.clone() });
-        track.put_session_clip(SessionClip { scene_id, clip, launch: LaunchSettings::default() });
+        track.put_session_clip(SessionClip { scene_id, clip: clip.clone(), launch: LaunchSettings::default() });
         track.launcher = RowPlayback::Launcher { clip_id: source.clip_id };
+        song.place_clip(source.track_id, Clip { id: 0, length_beats: 4.0, content_id: quiet, ..clip });
         song.enforce_edit_invariants();
 
         let bounced = bounce_with_fx(&song, source, &dir);
@@ -1825,10 +1823,9 @@ pub(crate) mod tests {
         use common::model::{Clip, SendMode, Track};
         type Arrange = fn(&mut Song, u32, common::model::ContentId);
         fn add_track(song: &mut Song, content_id: common::model::ContentId, parent: Option<u32>) -> u32 {
-            let mut t = Track { id: song.alloc_track_id(), parent_group_id: parent, ..Track::default() };
-            t.place_clip(Clip { start_beat: 0.0, length_beats: 4.0, content_id, ..Clip::default() });
-            let id = t.id;
-            song.tracks.push(t);
+            let id = song.alloc_track_id();
+            song.tracks.push(Track { id, parent_group_id: parent, ..Track::default() });
+            song.place_clip(id, Clip { start_beat: 0.0, length_beats: 4.0, content_id, ..Clip::default() });
             id
         }
         let cases: [(&str, Arrange); 3] = [
@@ -1842,8 +1839,8 @@ pub(crate) mod tests {
                 t.next_send_id = 2;
             }),
             ("同じトラックに別のクリップ", |song, tid, content| {
-                let t = song.track_by_id_mut(tid).expect("track");
-                t.place_clip(Clip { start_beat: 3.0, length_beats: 2.0, content_id: content, ..Clip::default() });
+                let clip = Clip { start_beat: 3.0, length_beats: 2.0, content_id: content, ..Clip::default() };
+                song.place_clip(tid, clip).expect("track");
             }),
         ];
         for (i, (case, arrange)) in cases.into_iter().enumerate() {
@@ -1883,11 +1880,11 @@ pub(crate) mod tests {
     fn push_tracks(song: &mut Song, n: usize, content_id: common::model::ContentId, with_clip: &[usize]) {
         use common::model::{Clip, Track};
         for i in 0..n {
-            let mut t = Track { id: song.alloc_track_id(), ..Track::default() };
+            let id = song.alloc_track_id();
+            song.tracks.push(Track { id, ..Track::default() });
             if with_clip.contains(&i) {
-                t.place_clip(Clip { start_beat: 0.0, length_beats: 2.0, content_id, ..Clip::default() });
+                song.place_clip(id, Clip { start_beat: 0.0, length_beats: 2.0, content_id, ..Clip::default() });
             }
-            song.tracks.push(t);
         }
     }
 
@@ -2230,9 +2227,9 @@ pub(crate) mod tests {
         let group_id = group.id;
         song.tracks.push(group);
         for devices in [vec![fx(920)], Vec::new()] {
-            let mut t = Track { id: song.alloc_track_id(), parent_group_id: Some(group_id), devices, ..Track::default() };
-            t.place_clip(Clip { start_beat: 0.0, length_beats: 2.0, content_id: content, ..Clip::default() });
-            song.tracks.push(t);
+            let id = song.alloc_track_id();
+            song.tracks.push(Track { id, parent_group_id: Some(group_id), devices, ..Track::default() });
+            song.place_clip(id, Clip { start_beat: 0.0, length_beats: 2.0, content_id: content, ..Clip::default() });
         }
         song.enforce_edit_invariants();
         let render = |loading: &[u64]| {

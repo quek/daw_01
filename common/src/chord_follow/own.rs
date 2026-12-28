@@ -1,7 +1,7 @@
 //! MIDI の **自分の和音** (r.md #159、`crate::chord_detect::own_chords`) を検出する素材と、その検出の使い回し。
 //!
-//! 検出するのは **鳴らすノート** だけ: sequencer と同じ門 (`Clip::sounding_note_len` — 窓の外に隠したノートは鳴らず、
-//! 窓の末尾を越える長さは末尾で切る。ミュートしたクリップ / ノートは鳴らない) を通ったノートを、素材ごとに 1 回で
+//! 検出するのは **鳴らすノート** だけ: sequencer と同じ門 (`Clip::sounding_note_len` — 窓の外に隠したノートとミュートした
+//! クリップ / ノートは鳴らず、窓の末尾を越える長さは末尾で切る) を通ったノートを、素材ごとに 1 回で
 //! 検出する。素材は **トラックのアレンジ** (全クリップを曲の拍で 1 つに) か **ランチャーのセル 1 つ** (行の拍)。
 //! content ごとに検出すると、窓の外に隠れた和音に接する旋律の音や、隠れたベース音と終わりが揃う 2 音が和音の
 //! パートとして動き、分割・trim・Glue の前後で鳴りが変わる (鳴っていない音で決めない)。
@@ -43,10 +43,7 @@ impl Song {
 /// クリップ `clip` が鳴らすノート (`notes` はその content のノート) を、検出の入力として `out` へ足す
 /// (module doc の門と拍)。
 pub fn push_sounding_notes(clip: &Clip, notes: &[Note], out: &mut Vec<DetectNote>) {
-    if clip.muted {
-        return;
-    }
-    for n in notes.iter().filter(|n| !n.muted) {
+    for n in notes {
         if let Some(len) = clip.sounding_note_len(n) {
             out.push(DetectNote { start_beat: clip.content_to_song_beat(n.start_beat), len_beats: len, pitch: n.pitch });
         }

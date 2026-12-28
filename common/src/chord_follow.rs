@@ -255,7 +255,7 @@ impl<'a> NoteSource<'a> {
             basis,
             note_id: note.id,
             start_beat: clip.content_to_song_beat(note.start_beat),
-            len_beats: clip.sounding_note_len(note).unwrap_or(note.duration_beats),
+            len_beats: clip.windowed_note_len(note).unwrap_or(note.duration_beats),
         }
     }
 }

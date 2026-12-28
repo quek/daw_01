@@ -247,7 +247,7 @@ pub fn spawn_text_overlay_orchestrator(proxy: AppEventSender) {
             // (docs/plan_text_clip_creation.md)。 fresh boot の Song::default は
             // tracks 空 + next_track_id=1 なので最初の AddInstrumentTrack は
             // id=1 を採番する (= AddTextClipAt の target が決定論的)。 default
-            // TextEvent は text="Title" / 64px / 中央横帯 / shadow.a=0.5 で
+            // 字幕は text="Title" / 64px / 中央横帯 / shadow.a=0.5 で
             // gui_01 effects path も exercise する。 handler は GUI thread で
             // 同期実行。
             if proxy.send_event(AppEvent::AddInstrumentTrack).is_err() {

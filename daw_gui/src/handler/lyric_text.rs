@@ -12,7 +12,7 @@ impl AppData {
             LyricEvent::ReadingsLoaded { readings, queried, .. } => self.apply_lyric_readings(&readings, &queried),
             LyricEvent::SetSubtitleTrack { clips, track } => {
                 for clip in clips {
-                    self.mutate_text_events_in_clip(clip, |e| e.lyric_track = track);
+                    self.mutate_clip_text(clip, |t| t.lyric_track = track);
                 }
             }
         }

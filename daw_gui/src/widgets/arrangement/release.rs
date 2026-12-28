@@ -167,44 +167,20 @@ pub(super) fn commit_releases(
             }
         }
 
-        // ---- M14 Phase 63k (#025): audio_drag release → SetClipFade / SetClipFadeCurve ----
+        // ---- M14 Phase 63k (#025): audio_drag release → SetRunFadeBeats / SetRunFadeCurve ----
         // commit-by-release: drag 中は ghost overlay のみ、 release で `compute_audio_drag_outcome` の
         // 結果に応じて 1 件 emit する。 sticky direction 未確定 + drag 距離不足の場合は no-op
-        // (= click 相当、 caller 側で selection 等は変化しない、 既存挙動)。 単一 clip 限定の `vec![delta]`
-        // で発行 (multi-clip selection 一括は仕様 §scope 外、 将来拡張)。
+        // (= click 相当、 caller 側で selection 等は変化しない、 既存挙動)。 宛先は掴んだひと続き 1 つ (r.md #38)。
         if let Some(ad) = audio_drag_release
-            && let Some(out) = compute_audio_drag_outcome(&ad, beat_per_px)
+            && let Some(anchor) = ad.anchor_fade
+            && let Some(outcome) = compute_audio_drag_outcome(&ad, beat_per_px)
         {
-            match out {
-                // r.md #38: fade の commit 先は掴んだ **event 1 つ** (`event_index`)。
-                // 以前は ClipKey だけを載せ、 handler 側が clip 内全 event に broadcast して
-                // いたため、 複数 event を持つ clip では「掴んだ event と書き換わる event」 が
-                // 一致しなかった。
-                AudioDragOutcome::FadeLength { edge, next_beats } => {
-                    // `compute_audio_drag_outcome` は anchor_fade が None なら
-                    // FadeLength を返さないので Some 確定だが defensive に畳む。
-                    if let Some(anchor) = ad.anchor_fade {
-                    let prev_beats = match edge {
-                        FadeEdge::In => anchor.fade.visible_fade_in_beats(),
-                        FadeEdge::Out => anchor.fade.visible_fade_out_beats(),
-                    };
-                    let delta = ClipFadeDelta {
-                        key: ad.key,
-                        event_index: anchor.event_index,
-                        edge,
-                        prev_beats,
-                        next_beats,
-                    };
-                    ui.push_edit({ let v_d = [delta]; Edit::mutate(move |app: &mut AppData| { let entries: Vec<(ClipEventRef, FadeEdgeKind, f64)> = v_d.iter().filter_map(|d| live_clip_key(app, d.key).map(|t| { let edge = match d.edge { FadeEdge::In => FadeEdgeKind::In, FadeEdge::Out => FadeEdgeKind::Out }; (ClipEventRef { clip: t, event: d.event_index }, edge, d.next_beats) })).collect(); if !entries.is_empty() { app.handle_event(AppEvent::SetClipFadeBeatsBatch(entries)); } }) });
-                    }
-                }
-                AudioDragOutcome::FadeCurve { edge, next_curve } => {
-                    if let Some(anchor) = ad.anchor_fade {
-                    let delta = ClipFadeCurveDelta { key: ad.key, event_index: anchor.event_index, edge, next_curve };
-                    ui.push_edit({ let v_d = [delta]; Edit::mutate(move |app: &mut AppData| { let entries: Vec<(ClipEventRef, FadeEdgeKind, common::model::FadeCurve)> = v_d.iter().filter_map(|d| live_clip_key(app, d.key).map(|t| { let edge = match d.edge { FadeEdge::In => FadeEdgeKind::In, FadeEdge::Out => FadeEdgeKind::Out }; (ClipEventRef { clip: t, event: d.event_index }, edge, d.next_curve) })).collect(); if !entries.is_empty() { app.handle_event(AppEvent::SetClipFadeCurveBatch(entries)); } }) });
-                    }
-                }
-            }
+            let target = ClipEventRef { clip: ad.key, event: anchor.event_index };
+            let event = match outcome {
+                AudioDragOutcome::FadeLength { edge, next_beats: beats } => AppEvent::SetRunFadeBeats { target, edge, beats },
+                AudioDragOutcome::FadeCurve { edge, next_curve: curve } => AppEvent::SetRunFadeCurve { target, edge, curve },
+            };
+            ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(event)));
         }
 
         // ---- M14 Phase 63n-2 / 63n-8 (#028 / #033): automation_point_drag release ----

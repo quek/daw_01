@@ -153,7 +153,7 @@ impl AppData {
     /// フォーカスを持ち続け、確認の Y / N がそこへ文字として入る。
     pub(crate) fn close_pickers(&mut self) {
         self.ui_ephemeral.is_plugin_picker_open = false;
-        self.ui_ephemeral.font_picker_target = None;
+        self.cur.peph.font_picker = None;
         self.ui_ephemeral.track_preset_dialog = None;
         self.cur.peph.send_picker = None;
         self.cur.peph.fm4_preset = crate::state::fm4_preset::Fm4PresetUi::default();

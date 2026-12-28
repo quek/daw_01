@@ -304,9 +304,8 @@ impl AppData {
                     continue;
                 }
                 // 歌声トラックごと切り取った歌詞の字幕は、現存していても元 (消えた歌声) を指したまま。
-                let lost_singer = ce.content.text_events().into_iter().flatten().filter_map(|e| e.lyric_track).any(|old| {
-                    track_remap.contains_key(&old) && song.track_by_id(old).is_none()
-                });
+                let singer = ce.content.text().and_then(|t| t.lyric_track);
+                let lost_singer = singer.is_some_and(|old| track_remap.contains_key(&old) && song.track_by_id(old).is_none());
                 let new_cid = if !force_independent_content
                     && same_project
                     && !lost_singer

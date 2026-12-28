@@ -56,7 +56,9 @@ impl Song {
         };
         for t in &mut self.tracks {
             for_each_chain_mut(&mut t.devices, &mut fix_chain);
+            t.all_clips_mut().for_each(ClipWindow::sanitize_edges);
         }
+        self.clip_contents.values_mut().filter_map(ClipContent::text_mut).for_each(TextContent::sanitize);
         for_each_chain_mut(&mut self.master_fx_chain, &mut fix_chain);
         let mut fix_parallel = |r: &mut Parallel| {
             r.out_gain = if r.out_gain.is_finite() { r.out_gain.clamp(0.0, MAX_TRACK_GAIN) } else { 1.0 };
@@ -135,10 +137,8 @@ impl Song {
         self.normalize_chords();
         self.normalize_chord_basis();
         self.ensure_automation_points_sorted();
-        // 重なり解消は id 採番の後 (分割断片に id を振るため)、 overlay の
-        // カバレッジ補完の前 (窓を縮めてから覆う長さを決めるため)。
+        // 重なり解消は id 採番の後 (分割断片に id を振るため)。
         let resolved = self.resolve_clip_overlaps();
-        self.ensure_overlay_event_coverage();
         self.repair_lyric_readings();
         Ok(resolved)
     }
@@ -166,47 +166,37 @@ impl Song {
         }
     }
 
-    /// 全トラックのクリップの重なりを上書き規則で解消する
-    /// ([`Track::resolve_clip_overlaps`])。 **冪等** — 2 回目は `false` を返す。
+    /// 全トラックのクリップの重なりを上書き規則で解消する。 **配列順で後ろにあるもの (= 描画で前面に来ているもの) が勝つ。**
+    /// 返り値は 1 つでも変更したか (= `*` を立てるか)。 **冪等** — 2 回目以降は重なりが無いので `false` を返す
+    /// (開き直すだけで `*` が立たない)。
     pub fn resolve_clip_overlaps(&mut self) -> bool {
-        let mut changed = false;
-        for track in &mut self.tracks {
-            if track.resolve_clip_overlaps() {
-                changed = true;
-            }
+        let mut any = false;
+        for i in 0..self.tracks.len() {
+            let (changed, pieces) = self.tracks[i].resolve_clip_overlaps();
+            self.give_pieces_own_text(self.tracks[i].id, &pieces);
+            any |= changed;
         }
-        changed
+        any
     }
 
-    /// overlay clip (image / video / text) は「clip 長 = 表示長」が
-    /// 不変条件。 単一 (または末尾) の event がその clip 長に届かないと、 clip
-    /// 範囲内でも event 範囲を抜けて途中で消える (= clip を伸ばしたが event が
-    /// 追従していない既存 .daw を自動修復する)。
+    /// v54 までのファイル: 画像 / 映像クリップの窓の末尾に届かない event を、届くところまで伸ばす (昔のビルドは、クリップを
+    /// 伸ばしても event が追従せず、途中で絵が消えるファイルを作った)。 窓を縮める [`Self::normalize_after_load`] の
+    /// 後に呼ぶ。
     ///
-    /// 各 content を、 それを参照する **最長** clip の長さまで届くよう
-    /// extend-only で覆う ([`ClipContent::ensure_event_covers_clip`])。 linked
-    /// clip でより短い clip があっても、 その clip は自分の clip 範囲 gate で
-    /// clamp されるので安全。 idempotent。 Audio / Midi / Automation は no-op。
+    /// いまは端を動かす編集が event を追従させる ([`Self::trim_clip`]) ので、新しいファイルに空いている所はユーザーが空けた
+    /// 所で、読み込みでは触らない。
     pub fn ensure_overlay_event_coverage(&mut self) {
-        // content ごとに、 それを参照する clip の **窓の末尾** (content-local) の
-        // 最大値を集める (r.md #44: 左端 trim した clip は content の先の方を見せる)。
-        let mut max_len: HashMap<ContentId, f64> = HashMap::new();
-        for track in &self.tracks {
-            // v35 (r.md #87): **`all_clips` を通す** — ランチャーのセル
-            // (`session_clips`) も同じ content を指すので、セルの窓のほうが長いと
-            // event が届かず「撃った直後だけ絵が出て残りは真っ暗」になる
-            // (`content` を数えるものは `all_clips` を通す、`Track::all_clips` の契約)。
-            for clip in track.all_clips() {
-                let e = max_len.entry(clip.content_id).or_insert(0.0);
-                let win_end = clip.content_offset_beats + clip.length_beats;
-                if win_end > *e {
-                    *e = win_end;
-                }
-            }
+        // content ごとに、それを参照するクリップの窓の末尾 (content-local 拍) の最大値。 **セルも数える**
+        // (`Track::all_clips` の契約): セルの窓のほうが長いと、撃った直後だけ絵が出て残りは真っ暗になる。
+        let mut ends: HashMap<ContentId, f64> = HashMap::new();
+        for clip in self.tracks.iter().flat_map(Track::all_clips) {
+            let end = ends.entry(clip.content_id).or_insert(0.0);
+            *end = end.max(clip.content_window().1);
         }
-        for (cid, len) in max_len {
-            if let Some(content) = self.clip_contents.get_mut(&cid) {
-                content.ensure_event_covers_clip(len);
+        for (id, end) in ends {
+            if let Some(content) = self.clip_contents.get_mut(&id) {
+                // event がどこで終わっていても伸ばす = 元の窓の末尾を −∞ とみなす。
+                content.follow_window((0.0, f64::NEG_INFINITY), (0.0, end), false);
             }
         }
     }

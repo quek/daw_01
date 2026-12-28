@@ -797,7 +797,8 @@ i32 に詰めるが、新値域も `1<<28` 未満なので **どちらも変更�
 `event_id` から `(id - TALK_EVENT_ID_BASE) / MAX_TEXT_EVENTS_PER_CLIP` で逆算はしない
 (`talk_event_id` が `saturating_*` を含む以上、逆関数は全域では正しくない。
 そもそも「持っている情報を捨てて割り算で復元する」のは安定 id addressing の逆)。
-`NoteMetadata` と同じく素直に持たせる:
+`NoteMetadata` と同じく素直に持たせる (その後 v55 で 1 clip = 1 字幕になり、`event_id` の欄は無くなった。id は
+`talk_event_id(clip_id)` で求める):
 
 ```rust
     /// Stable `Clip::id` (track 内一意) of the Text clip this utterance belongs to。

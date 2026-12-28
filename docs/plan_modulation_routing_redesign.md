@@ -31,7 +31,7 @@
 - daw_01 は `daw_plugin_host/src/clap_plugin.rs:729-744` で `PARAM_VALUE` のみ構築。
   `CLAP_PARAM_IS_MODULATABLE` は `clap_plugin.rs:405` で既に読んでいる。
 - 非プラグイン target の base は**モデル内**: `Track.volume/pan`、`ImageEvent.<field>`、
-  `TextEvent.<field>`、`Track.group_transform.<field>`、`Song.bpm`。→ host が base を所有。
+  `TextContent.<field>`、`Track.group_transform.<field>`、`Song.bpm`。→ host が base を所有。
 - 出典: clap `events.h`/`ext/params.h`、VST3 `IParamValueQueue`、Bitwig CLAP 記事、
   nakst CLAP tutorial（plugin 側 `clamp01(base + offset)`）、daw_01 現コード。
 
@@ -63,7 +63,7 @@ pub struct ModRouting {
 
 **base の出どころ**:
 - automation lane が当該 target にあれば `lane_value_at`（base + curve）。
-- 無ければ **モデルの現在値**（ノブ）: track.volume/pan、ImageEvent/TextEvent field、
+- 無ければ **モデルの現在値**（ノブ）: track.volume/pan、ImageEvent/TextContent field、
   group_transform field、Song.bpm。
 - **plugin param で lane 無し** → CLAP は base 不要（§3.2）、VST3 は **plugin param 値キャッシュ**から base（§3.3）。
 

@@ -61,7 +61,8 @@ impl TimeRangeCopy {
             start.is_finite() && start >= 0.0 && len.is_finite() && len > 0.0 && off.is_finite()
         };
         self.clips
-            .retain(|(_, c)| ok(c.start_beat, c.length_beats, c.content_offset_beats));
+            .retain_mut(|(_, c)| ok(c.start_beat, c.length_beats, c.content_offset_beats) && c.sanitize());
+        self.contents.values_mut().filter_map(|(c, _)| c.text_mut()).for_each(TextContent::sanitize);
         self.automation
             .retain(|(_, _, c)| ok(c.start_beat, c.length_beats, c.content_offset_beats));
         self.scale_changes.retain(|sc| sc.beat.is_finite() && sc.beat >= 0.0);
@@ -98,17 +99,9 @@ impl Song {
         let mut out = TimeRangeCopy { span_beats: b - a, ..Default::default() };
         let mut need: Vec<ContentId> = Vec::new();
         for t in &self.tracks {
-            for c in &t.clips {
-                let (s, e) = c.song_window();
-                let (cs, ce) = (s.max(a), e.min(b));
-                if ce <= cs + f64::EPSILON {
-                    continue;
-                }
-                let mut cropped = c.clone();
-                cropped.content_offset_beats += cs - s;
-                cropped.start_beat = cs - a;
-                cropped.length_beats = ce - cs;
-                // 新しい窓にクロスフェードの張り出しは無い (範囲の端で切れる)。
+            for mut cropped in t.clips.iter().filter_map(|c| c.piece(a, b)) {
+                cropped.start_beat = (cropped.start_beat - a).max(0.0);
+                // 写しは隣のクリップと組んでいないので、クロスフェードの張り出しは無い。
                 cropped.xfade_lead_beats = 0.0;
                 cropped.xfade_tail_beats = 0.0;
                 need.push(cropped.content_id);
@@ -136,13 +129,13 @@ impl Song {
         out.scale_changes = self
             .scale_changes
             .iter()
-            .filter(|sc| sc.beat >= a && sc.beat < b)
-            .map(|sc| ScaleChange { beat: sc.beat - a, ..*sc })
+            .filter(|sc| beat_in_span(sc.beat, a, b))
+            .map(|sc| ScaleChange { beat: (sc.beat - a).max(0.0), ..*sc })
             .collect();
         out.sections = self
             .sections
             .iter()
-            .filter(|s| s.start_beat >= a - f64::EPSILON && s.start_beat + s.len_beats <= b + f64::EPSILON)
+            .filter(|s| at_or_after(s.start_beat, a) && at_or_after(b, s.end_beat()))
             .map(|s| Section { start_beat: (s.start_beat - a).max(0.0), ..s.clone() })
             .collect();
         out.chords = self.chords_cropped(a, b);
@@ -152,8 +145,8 @@ impl Song {
         out.shots = camera
             .shots
             .into_iter()
-            .filter(|s| s.start_beat >= a && s.start_beat < b)
-            .map(|s| Shot { start_beat: s.start_beat - a, ..s })
+            .filter(|s| beat_in_span(s.start_beat, a, b))
+            .map(|s| Shot { start_beat: (s.start_beat - a).max(0.0), ..s })
             .collect();
         Some(out)
     }
@@ -172,7 +165,7 @@ impl Song {
         self.split_clips_at(b);
         self.split_chords_at(a);
         self.split_chords_at(b);
-        let in_range = |s: f64| s >= a && s < b;
+        let in_range = |s: f64| beat_in_span(s, a, b);
         self.chords.retain(|c| !in_range(c.start_beat));
         self.camera.shots.retain(|s| !in_range(s.start_beat));
         for t in &mut self.tracks {
@@ -199,7 +192,7 @@ impl Song {
             s.start_beat = n0;
             s.len_beats = (n1 - n0).max(0.0);
         }
-        self.sections.retain(|s| s.len_beats > f64::EPSILON);
+        self.sections.retain(|s| s.len_beats > BEAT_EPS);
         let close = self.ripple_timeline_with(b, -len, false);
         self.drop_redundant_shots(&made);
         self.ensure_scale_changes_sorted();
@@ -226,7 +219,7 @@ impl Song {
         self.split_clips_at(at);
         self.split_chords_at(at);
         for s in &mut self.sections {
-            if s.start_beat < at && at < s.start_beat + s.len_beats {
+            if cuts_span(at, s.start_beat, s.end_beat()) {
                 s.len_beats += len;
             }
         }
@@ -282,14 +275,8 @@ impl Song {
         let lineages = self.push_chords_at(at, &copy.chords);
         for (tid, c) in &copy.clips {
             let Some(content_id) = resolve(self, c.content_id) else { continue };
-            let Some(t) = self.tracks.iter_mut().find(|t| t.id == *tid) else { continue };
-            t.place_clip(Clip {
-                id: 0,
-                start_beat: at + c.start_beat,
-                content_id,
-                chord_basis: c.chord_basis.relineaged(&lineages),
-                ..c.clone()
-            });
+            let chord_basis = c.chord_basis.relineaged(&lineages);
+            self.place_clip(*tid, Clip { id: 0, start_beat: at + c.start_beat, content_id, chord_basis, ..c.clone() });
         }
         for (tid, lid, c) in &copy.automation {
             let Some(content_id) = resolve(self, c.content_id) else { continue };
@@ -335,16 +322,8 @@ fn crop_automation_lane(
     out: &mut TimeRangeCopy,
     need: &mut Vec<ContentId>,
 ) {
-    for c in &lane.clips {
-        let (s, e) = (c.start_beat, c.start_beat + c.length_beats);
-        let (cs, ce) = (s.max(a), e.min(b));
-        if ce <= cs + f64::EPSILON {
-            continue;
-        }
-        let mut cropped = c.clone();
-        cropped.content_offset_beats += cs - s;
-        cropped.start_beat = cs - a;
-        cropped.length_beats = ce - cs;
+    for mut cropped in lane.clips.iter().filter_map(|c| c.piece(a, b)) {
+        cropped.start_beat = (cropped.start_beat - a).max(0.0);
         need.push(cropped.content_id);
         out.automation.push((track_id, lane.id, cropped));
     }

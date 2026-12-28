@@ -128,7 +128,7 @@ fn draw_sheet(app: &AppData, ui: &mut Ui<'_, AppData>, s: &Sheet<'_>, at: Rect) 
         let rect = Rect { x: at.x + NUM_W, y: y + 2.0, w: input_w, h: ROW_H - 4.0 };
         // 長い行の一部を直す欄なので、クリックで全選択せず、その位置にカーソルを置く。Enter で確定して抜ける。
         let style = TextInputStyle { select_all_on_focus: false, blur_on_enter: true, ..ui.text_input_style() };
-        let resp = ui.text_input_at(("lyric_sheet_line", s.clip.clip_id, i), rect, line, &style, |_| Edit::mutate(|_: &mut AppData| {}));
+        let resp = ui.text_input_at(("lyric_sheet_line", app.pk(), s.clip, i), rect, line, &style, |_| Edit::mutate(|_: &mut AppData| {}));
         if (resp.committed || resp.blurred)
             && let Some(new) = resp.committed_text
             && new != line

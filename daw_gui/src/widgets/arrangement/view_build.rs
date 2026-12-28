@@ -196,7 +196,7 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
                         // r.md #132 残件: 窓に見えている片だけ、ひと続きの片は 1 つとして (掴み所は
                         // ひと続きの外側の端)。 `event_index` はひと続きの先頭の event。
                         fades: content.map_or_else(Vec::new, |ct| {
-                            ct.window_fades(c.content_window())
+                            c.fades(ct)
                                 .into_iter()
                                 .map(|(i, fade)| ClipEventFade {
                                     event_index: u32::try_from(i).unwrap_or(u32::MAX),
@@ -377,8 +377,9 @@ pub(super) fn build(app: &AppData, area: Rect) -> BuiltArrangement {
 
 /// video / image content の **先頭 event** のサムネイル (GPU texture 上げ済みのものだけ)。
 ///
-/// r.md #68: thumbnail も「中身」 なので、 それが表す event の content-local 開始拍を
-/// 添える (widget は content 原点基準で置き、 矩形で切り抜く = 端 drag しても絵が動かない)。
+/// r.md #68: thumbnail も「中身」 なので、 絵の頭の content-local 拍
+/// ([`ClipThumbnail::start_in_content_beats`]) を添える (widget は content 原点基準で置き、 矩形で切り抜く =
+/// 端 drag しても絵が動かない)。
 ///
 /// r.md #94: アレンジのクリップ ([`ClipView::thumbnail`]) とランチャーのセル
 /// ([`super::launcher::LauncherCellView::thumbnail`]) の両方がここを通る。 texture の
@@ -401,7 +402,7 @@ pub(super) fn clip_thumbnail(
                 texture,
                 width: src.width,
                 height: src.height,
-                start_in_content_beats: ev.event_start_in_clip_beats,
+                start_in_content_beats: ev.event_start_in_clip_beats - ev.take_head_beats,
             })
         })
         .or_else(|| {
@@ -413,7 +414,7 @@ pub(super) fn clip_thumbnail(
                 texture,
                 width: src.width,
                 height: src.height,
-                start_in_content_beats: ev.event_start_in_clip_beats,
+                start_in_content_beats: ev.event_start_in_clip_beats - ev.take_head_beats,
             })
         })
 }
@@ -574,26 +575,21 @@ fn content_id_to_hue(content_id: common::model::ContentId) -> f32 {
     (content_id as f32 * GOLDEN_RATIO_CONJUGATE).fract()
 }
 
-/// text clip の widget display label (32 文字 cap、非 Text / 空は `None`)。
-///
-/// 本文は **クリップの窓に見えている最初の字幕** から読む — Inspector の本文と rename の確定先
-/// (`handler::clip_window`、窓に見えている片だけに効く) と同じ片。 content の先頭を読むと、分割の片の
-/// クリップで本文を変えてもラベルが別の片の本文のまま残る。
+/// text clip の widget display label (= 字幕の本文、32 文字 cap、非 Text / 空は `None`)。
 fn text_clip_label(
     clip: &common::model::Clip,
     contents: &HashMap<common::model::ContentId, common::model::ClipContent>,
 ) -> Option<String> {
-    let events = contents.get(&clip.content_id)?.text_events()?;
-    let ev = events.get(*common::model::shown_indices(events, clip.content_window()).first()?)?;
-    if ev.text.is_empty() {
+    let text = contents.get(&clip.content_id)?.text()?.text.as_str();
+    if text.is_empty() {
         return None;
     }
     const MAX_CHARS: usize = 32;
-    let total = ev.text.chars().count();
+    let total = text.chars().count();
     if total <= MAX_CHARS {
-        Some(ev.text.clone())
+        Some(text.to_owned())
     } else {
-        let mut head: String = ev.text.chars().take(MAX_CHARS).collect();
+        let mut head: String = text.chars().take(MAX_CHARS).collect();
         head.push('…');
         Some(head)
     }

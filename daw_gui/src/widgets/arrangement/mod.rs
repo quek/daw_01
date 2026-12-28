@@ -31,7 +31,7 @@ use common::snap::SnapConfig;
 // r.md #38: fade カーブは model の型をそのまま使う (旧 widget ローカル mirror enum +
 // 変換関数 2 本は撤去。 arrangement widget は daw_gui 配下なので mirror は不要 =
 // アーキテクチャ不変条件 #8)。
-use common::model::FadeCurve;
+use common::model::{FadeCurve, FadeEdge};
 use common::time::{TimeDisplay, TimeMapping};
 use daw_ui_core::ui::Ui;
 use daw_ui_core::viewport::ViewportState1D;
@@ -52,7 +52,7 @@ use daw_ui_core::{
 use crate::audio_source_cache::AudioSourceBuffer;
 
 use crate::app::{
-    AppData, AppEvent, AutomationPointKeyRef, ClipEventRef, FadeEdgeKind, MAX_ARRANGE_LANE_H_PX,
+    AppData, AppEvent, AutomationPointKeyRef, ClipEventRef, MAX_ARRANGE_LANE_H_PX,
     MIN_ARRANGE_LANE_H_PX, MoveAutomationClipEntry, MoveAutomationPointEntry,
     ResizeAutomationClipEntry,
 };
@@ -185,9 +185,9 @@ pub use common::model::ClipKey;
 /// `event_length_beats` / `fade_*_beats` / `fade_*_curve` を同じ意味で持ち、 適用側も
 /// 全部 `common::audio_render::fade_curve_at` を通るため。
 ///
-/// caller は `ClipContent::window_fades()` を **そのまま** 写して渡す (窓に見えている片の、ひと続きごとに
-/// 1 つ)。 `event_index` はひと続きの先頭の event 位置で、 drag の commit 先 (`SetClipFadeBeatsBatch` 等)
-/// の宛先になる。
+/// caller は `Clip::fades()` を **そのまま** 写して渡す (窓に見えている片の、ひと続きごとに
+/// 1 つ)。 `event_index` はひと続きの先頭の event 位置で、 drag の commit 先
+/// (`AppEvent::SetRunFadeBeats` / `SetRunFadeCurve`) の宛先になる。
 ///
 /// r.md #68: `fade.start_in_clip_beats` は **content-local 拍** (model の値そのもの)。
 /// r.md #44 で一旦「窓ローカル」 (= `content_offset_beats` を引いた値) に畳んでいたが、
@@ -202,13 +202,6 @@ pub struct ClipEventFade {
     pub event_index: u32,
     /// 元データ (clip 内位置 / event 長 / fade 長 / curve)。
     pub fade: common::model::EventFade,
-}
-
-/// M14 Phase 63k (#025): fade の対象 edge (`In` = event 左端、 `Out` = event 右端)。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum FadeEdge {
-    In,
-    Out,
 }
 
 /// M14 Phase 72 (daw_01 #044): track 種別 (Audio = 既存挙動、 Video = video frame thumbnail 描画 +
@@ -233,8 +226,8 @@ pub enum TrackKind {
 /// と同じ値)。 widget が Renderer 参照を持たない設計と整合させるため caller が同梱で渡す
 /// (daw_01 は decode 時の `VideoFrame.width/height` を流用すれば boilerplate ゼロ)。
 ///
-/// r.md #68: `start_in_content_beats` (= この thumbnail が表す event の content-local
-/// 開始拍) を持つのは、 **thumbnail も「中身」 だから**。 clip 矩形にフィットさせると
+/// r.md #68: `start_in_content_beats` (= この thumbnail が表す絵の頭 (分割した片なら割る前の頭) の
+/// content-local 拍) を持つのは、 **thumbnail も「中身」 だから**。 clip 矩形にフィットさせると
 /// 端 drag のたびに絵が動いてしまう (旧 `aspect_fit_rect` は clip 矩形中央に letterbox
 /// 配置していたので、 右端を伸ばすとサムネイルが右へ滑っていた)。 中身は content 原点に
 /// 固定し、 はみ出す分を clip 矩形で切り抜く。
@@ -243,7 +236,7 @@ pub struct ClipThumbnail {
     pub texture: TextureHandle,
     pub width: u32,
     pub height: u32,
-    /// この thumbnail が表す event の content-local 開始拍 (= 絵の左端が乗る拍)。
+    /// 絵の頭の content-local 拍 (= 絵の左端が乗る拍)。
     pub start_in_content_beats: f64,
 }
 
@@ -276,7 +269,7 @@ pub struct ClipView {
     pub share_group_color: Option<f32>,
     /// r.md #38: この clip の各 event の fade。 content 種別 (audio / video / image / text)
     /// に依らず、 空でなければ widget が event ごとに fade を描画し、 handle 領域に
-    /// drag handler を bind して `SetClipFadeBeatsBatch` / `SetClipFadeCurveBatch` を
+    /// drag handler を bind して `SetRunFadeBeats` / `SetRunFadeCurve` を
     /// 発行する。 MIDI / Automation clip は空 (fade を持たない)。
     ///
     /// r.md #58: **カーブと掴む正方形で描画層が違う**。 カーブは曲の状態なので cached 層
@@ -727,29 +720,6 @@ pub struct ResizeClipDelta {
     /// (`next_start` / `next_len`) は両者同一で、 解釈だけ caller (daw_01) が
     /// 分岐する。 `Ableton` 流 (plain=trim / Shift=stretch)。
     pub stretch: bool,
-}
-
-/// M14 Phase 63k (#025): `SetClipFade` の delta 1 件 (length 変更、 release 時に発火)。
-/// `edge` で fade_in / fade_out を区別、 `prev_beats` / `next_beats` は当該 edge の length 拍数。
-#[derive(Clone, Copy, Debug)]
-pub struct ClipFadeDelta {
-    pub key: ClipKey,
-    /// r.md #38: 編集対象の event (clip 内 index)。 fade はこの 1 event にだけ効く。
-    pub event_index: u32,
-    pub edge: FadeEdge,
-    pub prev_beats: f64,
-    pub next_beats: f64,
-}
-
-/// M14 Phase 63k (#025): `SetClipFadeCurve` の delta 1 件 (curve 切替、 release 時に発火)。
-/// vertical drag で `next_curve` が `prev → next()` (Linear → Exp → SCurve → Linear) に進む。
-#[derive(Clone, Copy, Debug)]
-pub struct ClipFadeCurveDelta {
-    pub key: ClipKey,
-    /// r.md #38: 編集対象の event (clip 内 index)。
-    pub event_index: u32,
-    pub edge: FadeEdge,
-    pub next_curve: FadeCurve,
 }
 
 /// M14 Phase 63n-2 (#028): `MoveAutomationPoints` の delta 1 件 (release 時に発火)。
@@ -1698,7 +1668,7 @@ struct TrackReorderSession {
 /// M14 Phase 63k (#025): audio_edit clip 上の inline 編集 drag session。
 /// press 時に grip 種別から `AudioDragKind` を確定、 sticky direction lock は continuation で
 /// 累積 |dx|/|dy| を比較して確定 (`locked_horizontal`)。 commit-by-release: drag 中は ghost
-/// overlay のみ、 release で 1 度だけ `SetClipGainDb` / `SetClipFade` / `SetClipFadeCurve` を発火。
+/// overlay のみ、 release で 1 度だけ `SetRunFadeBeats` / `SetRunFadeCurve` を発火。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AudioDragKind {
     /// clip 上端左角 → sticky で length / curve に分岐。
@@ -2035,10 +2005,7 @@ fn compute_audio_drag_outcome(ad: &AudioDragSession, beat_per_px: f64) -> Option
                     FadeEdge::In => raw_delta_beats,
                     FadeEdge::Out => -raw_delta_beats,
                 };
-                let prev = match edge {
-                    FadeEdge::In => anchor.fade.visible_fade_in_beats(),
-                    FadeEdge::Out => anchor.fade.visible_fade_out_beats(),
-                };
+                let prev = anchor.fade.visible_beats(edge);
                 // r.md #38: 上限は **event 長**。 音 (`audio_clip_renderer`) / 映像 / 画像 /
                 // 字幕はどれも event 長基準で fade を掛けるので、 clip 長で clamp すると
                 // clip より短い event で「絵と音が合わない範囲まで伸ばせる」 状態になる。
@@ -2051,10 +2018,7 @@ fn compute_audio_drag_outcome(ad: &AudioDragSession, beat_per_px: f64) -> Option
                 }
             } else {
                 // curve 切替: dy 方向問わず常に次 curve に順送り (1 release で 1 段階)。
-                let prev_curve = match edge {
-                    FadeEdge::In => anchor.fade.fade_in_curve,
-                    FadeEdge::Out => anchor.fade.fade_out_curve,
-                };
+                let prev_curve = anchor.fade.curve(edge);
                 let next = prev_curve.next();
                 if next == prev_curve {
                     None

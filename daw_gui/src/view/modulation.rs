@@ -14,7 +14,7 @@ use daw_ui_core::{Edit, ModEdit, ModEntry, Modulation, Ui};
 use daw_ui_renderer::Color;
 
 use crate::app::{
-    AppData, AppEvent, InspectorScrubField, ModControlDomain, TextNumField,
+    AppData, AppEvent, InspectorScrubField, ModControlDomain,
 };
 use common::model::{AutomationTarget, ImageBuiltinParam, TextBuiltinParam};
 
@@ -172,32 +172,18 @@ pub(crate) fn push_mod_depth_bracket(
 /// r.md #78 で候補 dropdown を撤去したので、 **ここに出るかどうかが「変調できる
 /// か」の定義そのもの** になった (指定経路は ◉ 一本で、 ◉ は per-control か
 /// プラグイン窓の touch でしか届かない)。text は X/Y/W/H/Opacity/
-/// Rotation/FontSize が対象 (B10 r.md #8: text_compose の resolve_norm が W/H にも
-/// modulation を適用しているので image と対称化。 色・outline・shadow は引き続き対象外)。
+/// Rotation/FontSize が対象 (B10 r.md #8: `text_compose` は W/H にも modulation を適用しているので
+/// image と対称化。 色・outline・shadow は引き続き対象外)。
 pub(crate) fn scrub_field_mod(
     scrub_key: InspectorScrubField,
 ) -> Option<(AutomationTarget, ModControlDomain)> {
     use InspectorScrubField as F;
+    use TextBuiltinParam as T;
     // (target, rotation?) — 回転だけ deg↔rad、他は恒等。
     let (target, rotation): (AutomationTarget, bool) = match scrub_key {
-        F::ImageX => (AutomationTarget::ImageBuiltin(ImageBuiltinParam::X), false),
-        F::ImageY => (AutomationTarget::ImageBuiltin(ImageBuiltinParam::Y), false),
-        F::ImageW => (AutomationTarget::ImageBuiltin(ImageBuiltinParam::W), false),
-        F::ImageH => (AutomationTarget::ImageBuiltin(ImageBuiltinParam::H), false),
-        F::ImageOpacity => (AutomationTarget::ImageBuiltin(ImageBuiltinParam::Opacity), false),
-        F::ImageRotation => (AutomationTarget::ImageBuiltin(ImageBuiltinParam::Rotation), true),
-        F::Text { field: TextNumField::X } => (AutomationTarget::TextBuiltin(TextBuiltinParam::X), false),
-        F::Text { field: TextNumField::Y } => (AutomationTarget::TextBuiltin(TextBuiltinParam::Y), false),
-        F::Text { field: TextNumField::W } => (AutomationTarget::TextBuiltin(TextBuiltinParam::W), false),
-        F::Text { field: TextNumField::H } => (AutomationTarget::TextBuiltin(TextBuiltinParam::H), false),
-        F::Text { field: TextNumField::Opacity } => {
-            (AutomationTarget::TextBuiltin(TextBuiltinParam::Opacity), false)
-        }
-        F::Text { field: TextNumField::Rotation } => {
-            (AutomationTarget::TextBuiltin(TextBuiltinParam::Rotation), true)
-        }
-        F::Text { field: TextNumField::FontSize } => {
-            (AutomationTarget::TextBuiltin(TextBuiltinParam::FontSize), false)
+        F::Image(p) => (AutomationTarget::ImageBuiltin(p), p == ImageBuiltinParam::Rotation),
+        F::Text(p @ (T::X | T::Y | T::W | T::H | T::Opacity | T::Rotation | T::FontSize)) => {
+            (AutomationTarget::TextBuiltin(p), p == T::Rotation)
         }
         _ => return None,
     };

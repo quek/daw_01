@@ -165,7 +165,7 @@ fn scrub_field(
     // modulation overlay + arm 中の depth-drag を組む。`build_mod` が image / text /
     // (回転含む) を 1 経路で扱う。clip-level field (gain / pan / pitch / fades) は
     // `scrub_field_mod` が `None` を返すので従来どおり overlay なし。
-    // 持ち主は代表クリップの居るトラック (値の broadcast 先・「A」のレーン・`*_automated` と同じ。compose は
+    // 持ち主は代表クリップの居るトラック (値の broadcast 先・「A」のレーンと同じ。compose は
     // クリップのトラックの mod_routings を読む)。カーソルのトラックにすると、何トラックものクリップを選んで代表で
     // ないトラックにカーソルが居るとき、変調がそのトラックへ付いて効かない。
     let owner_track = spec.mod_owner;

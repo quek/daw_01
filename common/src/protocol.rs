@@ -1872,7 +1872,6 @@ mod tests {
                 cell_base_beat: 0.0,
             }],
             talk: vec![crate::plugin_metadata::TalkMetadata {
-                event_id: crate::plugin_metadata::talk_event_id(7, 0),
                 start_beat: 4.0,
                 text: "こんにちは".to_string(),
                 speaker_id: 3,

@@ -1,7 +1,7 @@
 //! v39 (r.md #129): 旧 `Track.strip` / `Song.master_strip` を組み込み native device へ移す JSON 前処理
 //! (`docs/plan_rack_native_devices.md` §6.2 / §6.3)。
 //!
-//! [`migrate_strips_to_native`] は `migrate_legacy_song` の末尾から**版に依存せず**呼ばれる
+//! [`migrate_strips_to_native`] は `migrate_legacy_song` から**版に依存せず**呼ばれる
 //! (ファイル load / script の `appLoadSongJson` / `loadSongFromObject` / export_bench が通る唯一の口)。
 //! 旧形 (`strip` / `master_strip` / `TrackBuiltin(Strip*)` / `MasterStrip(..)`) と新形は重ならないので冪等。
 //!
@@ -479,7 +479,6 @@ mod tests {
         let file = crate::project::load_project(fixture_path()).unwrap().song;
         let mut value = fixture_song_value();
         crate::project::migrate_legacy_song(&mut value);
-        crate::project::tag_clip_contents_in_song(&mut value);
         let mut script: Song = serde_json::from_value(value).unwrap();
         script.ensure_ids();
         for (a, b) in script.tracks.iter().zip(&file.tracks) {

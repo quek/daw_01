@@ -224,7 +224,7 @@ impl AppData {
     /// docs/plan_text_overlay.md §4 P6: 選択中 text clip の track 上で
     /// `TextBuiltin(_)` lane を持つ全 field を `active_param_gestures` に
     /// 登録 (= image PiP drag と同 idiom)。 lane が無い field は drag が
-    /// TextEvent.field を直接書くだけ (= lane override 無し時の単純経路)。
+    /// 字幕の値を直接書くだけ (= lane override 無し時の単純経路)。
     pub(crate) fn begin_text_pip_drag_recording(&mut self) {
         use common::model::{AutomationTarget, TextBuiltinParam};
         let Some(target_clip) = self.selected_clip_ref() else {
@@ -749,7 +749,7 @@ impl AppData {
     /// docs/plan_text_overlay.md §4 P8: 選択中 text clip の track に
     /// `TextBuiltin(field)` lane を追加。 既存 lane があれば visible /
     /// enabled を再有効化のみ。 default_value は `lane_default_for_target`
-    /// 経由で TextEvent の現値 (= image lane と同 idiom、 23 field 分の
+    /// 経由で字幕の現値 (= image lane と同 idiom、 23 field 分の
     /// match は `lane_default_for_target` 内に集約済)。
     pub(crate) fn add_text_automation_lane(
         &mut self,
@@ -800,7 +800,7 @@ impl AppData {
         }
 
         // 23 field 分の現値解決は `lane_default_for_target` が TextBuiltin
-        // を扱う (TextEvent 無し時の常識値も同関数内)。 caller は track_id
+        // を扱う。 caller は track_id
         // + target を流すだけ。
         let touched = TouchedParam {
             track_id,
@@ -832,7 +832,7 @@ impl AppData {
     }
 
     /// 選択中 text clip の track から `TextBuiltin(field)` lane を削除
-    /// (= override 解除、 TextEvent.field が ふたたび effective)。 lane
+    /// (= override 解除、 字幕自身の値が ふたたび effective)。 lane
     /// が無ければ no-op + status 表示。
     pub(crate) fn remove_text_automation_lane(
         &mut self,

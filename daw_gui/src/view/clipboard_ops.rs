@@ -120,7 +120,7 @@ pub(crate) fn cut_for_surface(app: &AppData, ui: &mut Ui<'_, AppData>, surface: 
             EditSurface::AutomationPoints => AppEvent::DeleteAutomationPoints {
                 points: app.cur.selection.selected_automation_points.clone(),
             },
-            EditSurface::TimeRange => AppEvent::DeleteTimeSelection,
+            EditSurface::TimeRange => AppEvent::Clipboard(ClipboardEvent::CutTimeSelection),
             EditSurface::Chords => AppEvent::Chord(crate::event_chord::ChordTrackEvent::Delete { ids: app.live_chord_ids() }),
             EditSurface::AutomationClips => AppEvent::DeleteAutomationClips {
                 keys: app.cur.selection.selected_automation_clips.clone(),

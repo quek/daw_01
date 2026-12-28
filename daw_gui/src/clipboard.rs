@@ -16,7 +16,7 @@
 
 use common::model::MediaManifest;
 use common::model::{
-    AudioEvent, AutomationCurve, Clip, ClipChordBasis, ClipContent, ContentId, Note, Track,
+    AudioEvent, AutomationCurve, Clip, ClipChordBasis, ClipContent, ClipFade, ClipWindow, ContentId, Note, Track,
 };
 use serde::{Deserialize, Serialize};
 
@@ -153,7 +153,7 @@ pub fn clips_from_cells(cells: &[LauncherCellCopy]) -> Vec<ClipCopy> {
             prev_row = Some(cells[i].row_offset);
             next_beat = 0.0;
         }
-        let mut c = cc.clone();
+        let mut c = ClipCopy::clone(cc);
         c.track_offset = cells[i].row_offset;
         c.start_beat = next_beat;
         next_beat += c.length_beats.max(0.0);
@@ -205,7 +205,7 @@ pub fn cells_from_clips(clips: &[ClipCopy]) -> Vec<LauncherCellCopy> {
         out.push(LauncherCellCopy {
             row_offset: c.track_offset,
             scene_offset: col,
-            cell: LauncherCellPayload::Track(c.clone()),
+            cell: LauncherCellPayload::Track(Box::new(c.clone())),
             launch: common::model::LaunchSettings::default(),
         });
     }
@@ -282,6 +282,11 @@ pub struct ClipCopy {
     /// JSON との互換のため serde default (空)。
     #[serde(default)]
     pub chord_basis: ClipChordBasis,
+    /// 字幕クリップの fade と、読み上げない続きの片か (`Clip::fade` / `Clip::continuation`)。
+    #[serde(default)]
+    pub fade: ClipFade,
+    #[serde(default)]
+    pub continuation: bool,
 }
 
 impl ClipCopy {
@@ -305,6 +310,8 @@ impl ClipCopy {
             style_name: clip.style_name.clone(),
             talk: clip.talk,
             chord_basis: clip.chord_basis.clone(),
+            fade: clip.fade,
+            continuation: clip.continuation,
         }
     }
 
@@ -331,6 +338,8 @@ impl ClipCopy {
             style_name: self.style_name.clone(),
             talk: self.talk,
             chord_basis: self.chord_basis.clone().pasted(same_project),
+            fade: self.fade,
+            continuation: self.continuation,
         }
     }
 }
@@ -383,7 +392,7 @@ pub struct LauncherCellCopy {
 /// セルで型が違う (それぞれ `Clip` / `AutomationClip`)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum LauncherCellPayload {
-    Track(ClipCopy),
+    Track(Box<ClipCopy>),
     Lane(AutomationClipCopy),
 }
 
@@ -466,6 +475,7 @@ impl ClipboardEnvelope {
     /// decode する前に JSON のまま組み込み native へ移す — 移さないと strip の設定が黙って消えるか、
     /// 旧 target のレーンで decode に失敗して貼り付けが no-op になる。移行はプロジェクトの load と
     /// 同じ関数 (`common::project::migrate_strips_in_track_value`、新形式のトラックには何もしない)。
+    /// v54 までの字幕 (1 クリップに何枚でも) は移さない = 貼り付けが no-op になる (元の曲は開けば移る)。
     pub fn from_json(text: &str) -> Option<Self> {
         let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
         if value.get("magic").and_then(serde_json::Value::as_str) != Some(CLIPBOARD_MAGIC) {
@@ -633,8 +643,7 @@ pub fn sanitize_points(points: Vec<CopiedPoint>) -> Vec<CopiedPoint> {
 }
 
 /// `ClipContent` 内部の値域 sanitize。Midi notes / Audio events / Automation points を
-/// 既存 sanitizer や finite チェックで掃除する。Video/Image/Text overlay content は別系統
-/// (coverage invariant が load 時に再確立) なので触らない。
+/// 既存 sanitizer や finite チェックで掃除し、字幕は描ける値にする。Video/Image は触らない。
 pub fn sanitize_content(content: &mut ClipContent) {
     match content {
         ClipContent::Midi(m) => {
@@ -651,7 +660,8 @@ pub fn sanitize_content(content: &mut ClipContent) {
             a.points
                 .retain(|p| p.time_beat.is_finite() && p.time_beat >= 0.0 && p.value.is_finite());
         }
-        _ => {}
+        ClipContent::Text(t) => t.sanitize(),
+        ClipContent::Video(_) | ClipContent::Image(_) => {}
     }
 }
 
@@ -671,6 +681,7 @@ pub fn sanitize_clips(clips: Vec<ClipCopy>) -> Vec<ClipCopy> {
             if !c.content_offset_beats.is_finite() {
                 c.content_offset_beats = 0.0;
             }
+            c.fade.sanitize();
             sanitize_content(&mut c.content);
             Some(c)
         })
@@ -720,7 +731,7 @@ pub fn sanitize_launcher_cells(cells: Vec<LauncherCellCopy>) -> Vec<LauncherCell
             sanitize_launch(&mut c.launch);
             c.cell = match c.cell {
                 LauncherCellPayload::Track(cc) => {
-                    LauncherCellPayload::Track(sanitize_clips(vec![cc]).pop()?)
+                    LauncherCellPayload::Track(Box::new(sanitize_clips(vec![*cc]).pop()?))
                 }
                 LauncherCellPayload::Lane(ac) => {
                     LauncherCellPayload::Lane(sanitize_automation_clips(vec![ac]).pop()?)
@@ -739,16 +750,14 @@ pub fn sanitize_launch(launch: &mut common::model::LaunchSettings) {
     launch.follow.sanitize();
 }
 
-/// クリップの窓 (`start_beat` / `content_offset_beats`) の非有限を正す。
-/// 長さは「捨てる」判断が入れ物ごとに違うので呼び出し側の `retain` が見る。
-fn sanitize_clip_window(start_beat: &mut f64, content_offset_beats: &mut f64) {
-    if !start_beat.is_finite() {
-        *start_beat = 0.0;
-    }
-    // 窓 offset は負も正当 (左端を外へ伸ばした clip) だが、非有限は先頭扱い。
-    if !content_offset_beats.is_finite() {
-        *content_offset_beats = 0.0;
-    }
+/// セルの窓と発火設定を正す。長さが使えなければ `false` (捨てる — セルの長さは **そのまま engine のループ長**になるので、
+/// NaN / 0 長を素通しすると「撃った瞬間に固まる行」を外部 JSON から作れてしまう)。
+fn sanitize_cell(clip: &mut impl ClipWindow, launch: &mut common::model::LaunchSettings) -> bool {
+    let kept = clip.sanitize();
+    // セルは「撃った瞬間」が原点 (`SessionClip::clip` の契約)。
+    clip.set_window_start(0.0);
+    sanitize_launch(launch);
+    kept
 }
 
 /// 外部 clipboard 由来の [`TracksCopy`] を sanitize。各 clip / automation lane clip /
@@ -770,34 +779,12 @@ pub fn sanitize_tracks(mut payload: TracksCopy) -> TracksCopy {
     }
     payload.mod_sources.iter_mut().for_each(common::model::ModSource::sanitize);
     for tc in &mut payload.tracks {
-        tc.track
-            .clips
-            .retain(|c| c.length_beats.is_finite() && c.length_beats > 0.0);
-        for c in &mut tc.track.clips {
-            sanitize_clip_window(&mut c.start_beat, &mut c.content_offset_beats);
-        }
-        // v35 (r.md #87): ランチャーのセルも同じ検査を通す。セルの長さは
-        // **そのまま engine のループ長**になるので、NaN / 0 長を素通しすると
-        // 「撃った瞬間に固まる行」を外部 JSON から作れてしまう。
-        tc.track
-            .session_clips
-            .retain(|s| s.clip.length_beats.is_finite() && s.clip.length_beats > 0.0);
-        for s in &mut tc.track.session_clips {
-            sanitize_clip_window(&mut s.clip.start_beat, &mut s.clip.content_offset_beats);
-            // セルは「撃った瞬間」が原点 (`SessionClip::clip` の契約)。
-            s.clip.start_beat = 0.0;
-            sanitize_launch(&mut s.launch);
-        }
+        tc.track.clips.retain_mut(ClipWindow::sanitize);
+        // v35 (r.md #87): ランチャーのセルも同じ検査を通す。
+        tc.track.session_clips.retain_mut(|s| sanitize_cell(&mut s.clip, &mut s.launch));
         for lane in &mut tc.track.automation_lanes {
-            lane.clips
-                .retain(|c| c.length_beats.is_finite() && c.length_beats > 0.0);
-            lane.session_clips
-                .retain(|s| s.clip.length_beats.is_finite() && s.clip.length_beats > 0.0);
-            for s in &mut lane.session_clips {
-                sanitize_clip_window(&mut s.clip.start_beat, &mut s.clip.content_offset_beats);
-                s.clip.start_beat = 0.0;
-                sanitize_launch(&mut s.launch);
-            }
+            lane.clips.retain_mut(ClipWindow::sanitize);
+            lane.session_clips.retain_mut(|s| sanitize_cell(&mut s.clip, &mut s.launch));
         }
         for ce in &mut tc.contents {
             sanitize_content(&mut ce.content);
@@ -1078,6 +1065,8 @@ mod tests {
             style_name: String::new(),
             talk: None,
             chord_basis: common::model::ClipChordBasis::default(),
+            fade: ClipFade::default(),
+            continuation: false,
         };
         let out = sanitize_clips(vec![
             mk(4.0, 0.0),          // valid

@@ -6,17 +6,19 @@
 //! - ピアノロールの `E` (カーソルの 1 点) / `Shift+E` (グリッド線) → [`MidiContent::split_notes`]
 //! - オーディオエディタの `E` / `Shift+E` → [`AudioContent::split_events`]
 //! - クリップの分割 (`E` / `Shift+E`) / セクションの境界 (`Song::split_clips_at`) /
-//!   範囲操作の両端 (`handler::range_ops`) / 窓の端の切り出し (`Song::cut_at_window_edge`) →
-//!   [`Song::split_clip_content_at`] (content を切り、クリップを張り替え、割ったノートの後ろの片へ置いた時点の
-//!   コードの記録を写す — [`Song::copy_note_basis`])
+//!   範囲操作の両端 (`handler::range_ops`) → [`Song::split_clip`] (content を切ってから、窓を片に割る)
+//! - [`Song::split_clip`] と窓の端の切り出し (`Song::cut_at_window_edge`) → [`Song::split_clip_content_at`]
+//!   (content を切り、クリップを張り替え、割ったノートの後ろの片へ置いた時点のコードの記録を写す —
+//!   [`Song::copy_note_basis`])
 //!
 //! クリップの上のノートを割る経路は必ず [`Song::split_clip_content_at`] を通す。後ろの片は新しい id なので、
 //! 記録を写さないと帯のコードを書き換えたときに前の片だけが動く。ピアノロールの `E` は
 //! [`MidiContent::split_notes`] を直接呼ぶので、自分で [`Song::copy_note_basis`] を呼ぶ (`handler/split.rs`)。
 //!
 //! **分割は切れ目を入れるだけ** — 分割直後の再生・書き出し・描画は分割前と同じ (r.md #132 残件)。
-//! note は後ろの片を長音「ー」にし、時間軸を持つ event (audio / video / image / text) は元の event の
-//! 窓を切り出す ([`super::event_piece`]: source の写像・fade のランプ・読み上げは切り口を跨いで続く)。
+//! note は後ろの片を長音「ー」にし、時間軸を持つ event (audio / video / image) は元の event の
+//! 窓を切り出す ([`super::event_piece`]: source の写像・fade のランプは切り口を跨いで続く)。 字幕は event を
+//! 持たないので content は切らず、片ごとに自分の中身を持たせる ([`Song::split_clip`])。
 //!
 //! クリップの分割で content も切るのは、窓 (クリップ) を割っただけでは「跨いだ note の後半」を
 //! 後半の窓が鳴らせないから (再生側は「発音開始が窓内」の note しか鳴らさない)。 共有されて
@@ -24,11 +26,9 @@
 //! 変わらないので fork しない、CoW の方針は [`Song::split_content_at_points`] の doc)。
 
 use crate::model::{
-    AudioContent, AudioEvent, ClipContent, ClipKey, ContentId, MidiContent, Note, Song, TimedEvent, split_pieces,
+    AudioContent, AudioEvent, BEAT_EPS, Clip, ClipContent, ClipKey, ClipWindow, ContentId, MidiContent, Note, Song,
+    TimedEvent, cuts_span, split_pieces,
 };
-
-/// 拍の同一視許容量。
-const EPS: f64 = 1e-9;
 
 /// 区間 `[start, end)` を `cuts` で割るときに**実際に使う切り口**を昇順で返す。
 ///
@@ -43,7 +43,7 @@ pub fn split_boundaries(
     cuts: impl IntoIterator<Item = f64>,
     min_piece: f64,
 ) -> Vec<f64> {
-    let fits = |len: f64| len > EPS && len >= min_piece - EPS;
+    let fits = |len: f64| len > BEAT_EPS && len >= min_piece - BEAT_EPS;
     let mut sorted: Vec<f64> = cuts.into_iter().filter(|c| c.is_finite()).collect();
     sorted.sort_by(f64::total_cmp);
     let mut kept = Vec::new();
@@ -158,7 +158,7 @@ fn sort_by_start<E: TimedEvent>(events: &mut [E]) {
     events.sort_by(|a, b| a.start().total_cmp(&b.start()));
 }
 
-/// id を持たない event 列 (video / image / text) を切り口 `ats` で割る。
+/// id を持たない event 列 (video / image) を切り口 `ats` で割る。
 fn split_timed<E: TimedEvent>(events: &mut Vec<E>, ats: &[f64]) {
     let mut out: Vec<E> = Vec::with_capacity(events.len());
     let mut split = false;
@@ -178,11 +178,6 @@ fn split_timed<E: TimedEvent>(events: &mut Vec<E>, ats: &[f64]) {
 }
 
 impl Song {
-    /// content を **content-local 拍 `at`** で切る ([`Self::split_content_at_points`] の 1 点版)。
-    pub fn split_content_at(&mut self, content_id: ContentId, at: f64) -> ContentId {
-        self.split_content_at_points(content_id, &[at])
-    }
-
     /// content を **content-local 拍の集合 `ats`** で切る。 どれかを跨ぐ note / event を割る
     /// (片の作り方は [`MidiContent::split_notes`] / [`super::event_piece`])。 **位置は動かさない** —
     /// 窓モデルなので、切った 1 つの content の上に分割後のクリップの窓が並ぶ。 切り口は構造上の
@@ -191,8 +186,8 @@ impl Song {
     /// **切ると中身の意味が変わる content (MIDI) だけ**、複数の clip から共有されていれば先に 1 回だけ
     /// fork する (copy-on-write) ので、linked clip の鳴り方は変わらない — ノートを「あ」+「ー」に割ると
     /// 切り口で発音し直すので、共有したまま切ると linked clip まで変わる。 時間軸を持つ event (audio /
-    /// video / image / text) の切り口は **切れ目を入れるだけ** ([`super::event_piece`]) で、共有している
-    /// clip の再生・描画・読み上げは 1 sample も変わらないので fork しない (リンクを切らない。 audio は
+    /// video / image) の切り口は **切れ目を入れるだけ** ([`super::event_piece`]) で、共有している
+    /// clip の再生・描画は 1 sample も変わらないので fork しない (リンクを切らない。 audio は
     /// ARA の編集 = content と take ごとの audio modification も共有したまま続く)。 返り値は「切り終えた
     /// content の id」= 分割後の全片が使う id。 跨ぐ要素が無ければ `content_id` をそのまま返す。
     ///
@@ -234,23 +229,58 @@ impl Song {
         Some(target)
     }
 
+    /// アレンジのクリップ `key` を song 拍 `cuts` (順不同・窓の外は無視) で割り、全片の `ClipKey` を先頭から返す
+    /// (先頭の片 = 元のクリップ。割れなければ空)。 ランチャーのセルは曲の時間軸に居ないので割らない。
+    ///
+    /// content は切り口で 1 回だけ切り ([`Self::split_clip_content_at`])、窓を割る ([`ClipWindow::piece`]) — 片は
+    /// 同じ content を別の窓で見るので、窓の外に隠れていた素材は失われない (字幕の後ろの片だけは自分の中身を持つ、
+    /// [`Self::give_pieces_own_text`])。
+    pub fn split_clip(&mut self, key: ClipKey, cuts: &[f64]) -> Vec<ClipKey> {
+        if self.is_session_clip(key) {
+            return Vec::new();
+        }
+        let Some(clip) = self.clip_by_key(key) else {
+            return Vec::new();
+        };
+        let (start, end) = clip.song_window();
+        let cuts = split_boundaries(start, end, cuts.iter().copied(), 0.0);
+        let Some(&first) = cuts.first() else {
+            return Vec::new();
+        };
+        let local: Vec<f64> = cuts.iter().map(|&c| clip.song_to_content_beat(c)).collect();
+        self.split_clip_content_at(key, &local);
+        // 片は、content の張り替えとコードの記録の写しが済んだ後のクリップから作る。
+        let Some(whole) = self.clip_by_key(key).cloned() else {
+            return Vec::new();
+        };
+        if let Some(front) = self.clip_by_key_mut(key) {
+            front.trim_to(start, first);
+        }
+        let mut pieces = Vec::new();
+        for (i, &at) in cuts.iter().enumerate() {
+            if let Some(piece) = whole.piece(at, cuts.get(i + 1).copied().unwrap_or(end)) {
+                pieces.extend(self.place_clip(key.track_id, Clip { id: 0, ..piece }));
+            }
+        }
+        self.give_pieces_own_text(key.track_id, &pieces);
+        std::iter::once(key).chain(pieces.into_iter().map(|clip_id| ClipKey { clip_id, ..key })).collect()
+    }
+
     /// `at` を厳密に跨ぐ要素があるか (`split_content_at_points` の早期 return 判定)。
     pub(super) fn content_crosses(content: &ClipContent, at: f64) -> bool {
         fn any_crosses<E: TimedEvent>(events: &[E], at: f64) -> bool {
-            events.iter().any(|e| e.start() < at - EPS && e.start() + e.len_beats() > at + EPS)
+            events.iter().any(|e| cuts_span(at, e.start(), e.end()))
         }
         match content {
-            ClipContent::Midi(m) => m
-                .notes
-                .iter()
-                .any(|n| n.start_beat < at - EPS && n.start_beat + n.duration_beats > at + EPS),
+            ClipContent::Midi(m) => {
+                m.notes.iter().any(|n| cuts_span(at, n.start_beat, n.start_beat + n.duration_beats))
+            }
             ClipContent::Audio(a) => any_crosses(&a.events, at),
             ClipContent::Video(v) => any_crosses(&v.events, at),
             ClipContent::Image(i) => any_crosses(&i.events, at),
-            ClipContent::Text(t) => any_crosses(&t.events, at),
             // automation point は幅を持たないので切る対象が無い (窓の外の point も
-            // 補間には効くので、境界に point を挿す必要も無い)。
-            ClipContent::Automation(_) => false,
+            // 補間には効くので、境界に point を挿す必要も無い)。 字幕は時間軸そのものを持たない。
+            ClipContent::Automation(_) | ClipContent::Text(_) => false,
         }
     }
 
@@ -263,8 +293,7 @@ impl Song {
             }
             ClipContent::Video(v) => split_timed(&mut v.events, ats),
             ClipContent::Image(i) => split_timed(&mut i.events, ats),
-            ClipContent::Text(t) => split_timed(&mut t.events, ats),
-            ClipContent::Automation(_) => {}
+            ClipContent::Automation(_) | ClipContent::Text(_) => {}
         }
         Vec::new()
     }

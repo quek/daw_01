@@ -395,13 +395,8 @@ impl AppData {
                     }))
                 }
             };
-            crate::handler::media::place_new_midi_clip(
-                song,
-                dest_idx,
-                cell_index,
-                (start_beat, length_beats, 0.0),
-                content_id,
-            );
+            let clip = common::model::Clip { start_beat, length_beats, content_id, ..Default::default() };
+            crate::handler::media::place_imported_clip(song, dest_idx, cell_index, clip);
             song.length_beats = song.length_beats.max(start_beat + length_beats);
         });
         if applied.is_some() {

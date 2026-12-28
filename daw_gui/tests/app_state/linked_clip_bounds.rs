@@ -209,3 +209,27 @@ fn shared_duplicate_carries_the_window() {
     );
     assert_eq!(dup.content_id, clips[0].content_id, "共有コピーなので content は同じ");
 }
+
+/// オーディオエディタで音を窓の外へ動かすと、その音まで見えるように窓が伸びる。伸びるのは自分の窓だけで、直後の
+/// クリップの頭で止まる (エディタに見えていない隣のクリップには重ねない)。
+#[test]
+fn moving_an_event_past_the_window_extends_it_up_to_the_next_clip() {
+    let mut app = app_with_two_linked_audio_clips();
+    let move_to = |app: &mut daw_gui::app::AppData, new_start_beats: f64| {
+        app.handle_event(AppEvent::SetAudioEventStart { clip: A, event_idx: 0, new_start_beats });
+        [A, B].map(|k| clip(app, k).song_window())
+    };
+    assert_eq!(move_to(&mut app, 2.0), [(0.0, 10.0), (16.0, 24.0)]);
+    assert_eq!(move_to(&mut app, 12.0), [(0.0, 16.0), (16.0, 24.0)]);
+    assert_eq!(move_to(&mut app, 0.0), [(0.0, 16.0), (16.0, 24.0)], "縮めない");
+}
+
+/// 貼り付けた音でも同じ所まで伸びる。
+#[test]
+fn pasting_events_past_the_window_extends_it_up_to_the_next_clip() {
+    let mut app = app_with_two_linked_audio_clips();
+    app.cur.peph.audio_editor_clip = Some(A);
+    let event = shared_event(&app);
+    assert_eq!(app.paste_events_at(vec![event], 12.0), 1);
+    assert_eq!([A, B].map(|k| clip(&app, k).song_window()), [(0.0, 16.0), (16.0, 24.0)]);
+}

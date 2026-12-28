@@ -8,6 +8,7 @@
 use common::model::{Clip, ClipContent, ClipKey, LaneRef, MidiContent, Note};
 
 use daw_gui::app::{AppData, AppEvent};
+use daw_gui::event_clipboard::ClipboardEvent;
 
 use super::support;
 
@@ -99,6 +100,21 @@ fn 範囲の_delete_はクリップの真ん中を抜いて両端を残す() {
     set_range(&mut app, 4.0, 12.0);
     app.delete_current_surface(false);
     assert_eq!(spans(&app), vec![(0.0, 4.0), (12.0, 4.0)]);
+}
+
+/// 消すのも切り取るのも窓を削るだけで、中身には触らない: 切り口を跨ぐノートを割らない (割ると、残った片が続きを鳴らし直す)。
+#[test]
+fn 範囲の_delete_と切り取りは中身を割らない() {
+    for (start, left) in [(0.0, vec![(4.5, 3.5)]), (2.0, vec![(0.0, 2.0), (4.5, 3.5)])] {
+        for event in [AppEvent::DeleteTimeSelection, AppEvent::Clipboard(ClipboardEvent::CutTimeSelection)] {
+            let mut app = app_with_clips(&[(1, 0.0, 8.0)]);
+            let before = app.cur.song_doc.song().clip_contents.clone();
+            set_range(&mut app, start, 4.5);
+            app.handle_event(event);
+            assert_eq!(spans(&app), left);
+            assert_eq!(app.cur.song_doc.song().clip_contents, before);
+        }
+    }
 }
 
 #[test]

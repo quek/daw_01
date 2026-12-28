@@ -5,7 +5,7 @@ grill-me（2026-06-10）。
 
 ## 現状 (2026-06-10)
 
-- `TextEvent.font_family: String`（[model.rs:2521-2562](../common/src/model.rs)）。
+- `TextContent.font_family: String`（[text_content.rs](../common/src/model/text_content.rs)）。
   `""` = renderer default（`HackGen Console NF`、gui_01
   [glyph.rs:23](../ui/crates/renderer/src/pipelines/glyph.rs)）。
 - inspector の Font 欄は **plain text_input**（手入力）
@@ -27,9 +27,10 @@ grill-me（2026-06-10）。
 - **各行はそのフォント名を、そのフォント自身で描画**（本物のプレビュー）。日本語フォントは名前自体が
   日本語なのでそのまま見本になる。
 - **ライブプレビュー**: 候補を ↑↓ / ホバーで辿ると、選択中のテキストクリップが**即その候補フォントで
-  描き換わる**。確定で固定、Esc / 外クリックで元のフォントに復帰。
+  描き換わる**。確定で固定、Esc / 外クリックで元のフォントに復帰。辿っている間の書体は**画面だけの仮の値**で、曲
+  (保存・書き出し・undo・未保存の印) には出ない。
 - 先頭に「**デフォルト**」項目（= `""`、renderer default）。
-- 複数選択クリップへ**一括適用**（現状 broadcast を踏襲）。
+- 複数選択クリップへ**一括適用**（プレビューも確定も、開いたときに選んでいた字幕全部。確定は 1 undo step）。
 
 ## gui_01 依存（#096 で要望提出）
 
@@ -43,18 +44,17 @@ grill-me（2026-06-10）。
 
 ## 実装メモ
 
-- `view/font_picker.rs` を `plugin_picker.rs` を template に新設。app 状態:
-  `is_font_picker_open` / `font_picker_query` / `font_picker_entries: Vec<String>` /
-  `font_picker_cursor` / `font_preview_original: Option<…>`（cancel 復帰用）。
-- 起動時 or lazy に列挙 API で `font_picker_entries` を構築（フォント数次第で background thread 1 回 +
-  EventLoopProxy。`std::thread::sleep` 系の background 規約に従う）。
-- **ライブプレビュー**: cursor 行の `font_family` を「プレビュー override」として render 時にのみ適用。
-  SSoT（model の `font_family`）は**確定時のみ**書き換える。cancel で override を捨てるだけ。
-- 確定 → 既存 `CommitClipTextFontFamilyEdit` 相当の broadcast で全選択 clip に適用。
-- 数値 param ではないので `scrubable_number` idiom（[reuse_inspector_idiom]）は無関係。bespoke
-  edit-buffer は新設しない。
+- `view/font_picker.rs`（`plugin_picker.rs` を template に新設）。開いているかどうかと仮の書体は
+  `ProjectEphemeral::font_picker: Option<FontPickerState { targets, preview }>`、一覧と検索は
+  `UiEphemeral::font_picker_*`（フォントの一覧は初回に background thread で 1 回だけ列挙する）。
+- **ライブプレビュー**: 画面へ出す字幕は `AppData::shown_texts` が集め、対象の字幕の書体だけを仮の値に差し替える
+  （プレビュー窓と本体の画面が同じ 1 本を通る。書き出しは曲だけを読む）。SSoT（字幕の `font_family`）を書き換えるのは
+  **確定時のみ**。タブを切り替える / 終了に入るときは、仮の書体ごと閉じる。
+  （2026-12-28 まではプレビューのたびに曲を書き換え、取り消しで元の値を書き戻していた。最初の字幕 1 つにしか効かず、
+  辿っただけで undo の段と未保存の印が付き、プレビュー中のタブ切り替えで仮の書体が曲に残った。）
+- 確定 → `AppData::commit_font_from_picker` が対象の字幕全部へ書く。
 
 関連: [plan_unified_plugin_picker.md](plan_unified_plugin_picker.md)（共通の検索付きピッカー widget）、
-[plan_text_overlay.md](plan_text_overlay.md)（TextEvent モデル）、
+[plan_text_overlay.md](plan_text_overlay.md)（字幕のモデル）、
 [plan_text_clip_creation.md](plan_text_clip_creation.md)。
 gui_01 要望: `docs/gui_01_conversation.md` #096。

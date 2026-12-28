@@ -6,8 +6,7 @@
 //! - `SetFontPickerQuery` で subsequence 絞り込み + デフォルト行は非表示
 //! - `MoveFontPickerCursor` で `[0, visible.len()-1]` clamp
 //!
-//! 各行の実フォント描画 / ↑↓・ホバーのライブプレビュー / commit-cancel は
-//! visual & stateful なので手動確認 (CLAUDE.md run before commit)。
+//! ライブプレビューと確定 / 取り消しは `tests/app_state/subtitle_clips.rs`、各行の実フォント描画は目視。
 
 use std::sync::Arc;
 

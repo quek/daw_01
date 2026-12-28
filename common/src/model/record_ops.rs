@@ -77,9 +77,7 @@ impl Song {
             let content = ClipContent::Audio(AudioContent { events: vec![event], next_event_id: 2 });
             let content_id = self.alloc_content(content, name.to_string());
             let clip = Clip { start_beat, length_beats, content_id, ..Default::default() };
-            if let Some(track) = self.track_by_id_mut(track_id) {
-                track.place_clip(clip);
-            }
+            self.place_clip(track_id, clip);
         }
         Some(source_id)
     }
