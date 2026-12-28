@@ -437,6 +437,14 @@ fn 鳴らない所は右端のほか掴めない() {
     assert!(cursor(&mut app, 7.5, 62), "鳴る所");
     assert!(!cursor(&mut app, 9.0, 62), "尻の中ほど");
     assert!(cursor(&mut app, 9.98, 62), "尻の右端");
+    // 開いていないクリップの薄いノートの尻は、描かないので掴めない。
+    let cid = app.cur.song_doc.song().tracks[1].clips[1].content_id;
+    app.edit_song(|song| {
+        song.clip_contents.insert(cid, midi_content(vec![mk_note(65, 3.0, 3.0, 100)]));
+    });
+    drive_pointer(&mut host, &mut app, press(beat_x(6.0), pitch_y(65), no_mods()));
+    drive_pointer(&mut host, &mut app, release(beat_x(6.0), pitch_y(65), no_mods()));
+    assert_eq!(app.shown_pianoroll_clips(), [ClipKey { track_id: 2, clip_id: 20 }]);
     // 隠れたノート (曲の 2 拍) の所には、左のクリップがある。
     let mut host = UiHost::<AppData>::no_redraw();
     let y = pitch_y(60);

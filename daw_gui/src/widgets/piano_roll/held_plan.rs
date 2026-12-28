@@ -108,9 +108,10 @@ impl HeldPlan {
                 }
             }
         }
-        // 下のノートの色は選べないので、地の色で消してから印を描く。
-        let mut mark = |n: &NoteShape, len: f64, border: Color, fill: Option<Color>| {
-            let r = note_geometry_to_rect(n.start, len, n.pitch, view, grid);
+        // 下のノートの色は選べないので、地の色で消してから印を描く。鳴る所だけ: 尻の所には、隣のクリップのノートが居る
+        // ことがある。
+        let mut mark = |n: &NoteShape, border: Color, fill: Option<Color>| {
+            let r = note_geometry_to_rect(n.start, n.sounding.unwrap_or(n.len), n.pitch, view, grid);
             let r = clip_to(r, grid)?;
             hctx.push_rect(note_rect_command(r, style.bg, style.note_border_radius_px));
             let mut cmd = note_rect_command(r, fill.unwrap_or(Color::TRANSPARENT), style.note_border_radius_px);
@@ -119,12 +120,11 @@ impl HeldPlan {
             Some(r)
         };
         for n in &self.outcome.appeared {
-            mark(n, n.sounding.unwrap_or(n.len), accent, Some(accent.with_alpha(0.30)));
+            mark(n, accent, Some(accent.with_alpha(0.30)));
         }
         let (gone, cut) = (p.adapt_on(style.bg, p.text_dim), p.adapt_on(style.bg, p.text_error));
-        let silenced: Vec<Rect> = self.outcome.silenced.iter().filter_map(|n| mark(n, n.sounding.unwrap_or(n.len), gone, None)).collect();
-        // 無くなるのは、鳴らない尻も。
-        let lost: Vec<Rect> = self.outcome.lost.iter().filter_map(|n| mark(n, n.len, cut, None)).collect();
+        let silenced: Vec<Rect> = self.outcome.silenced.iter().filter_map(|n| mark(n, gone, None)).collect();
+        let lost: Vec<Rect> = self.outcome.lost.iter().filter_map(|n| mark(n, cut, None)).collect();
         for r in silenced {
             hctx.push_rect(note_rect_command(Rect { y: r.y + r.h * 0.5 - 0.5, h: 1.0, ..r }, gone, 0.0));
         }

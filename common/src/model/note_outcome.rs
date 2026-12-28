@@ -108,7 +108,9 @@ impl Song {
                 let moved = moved.filter_map(|key| Some(shape(key, new.get(content, key.note)?, origin, window)));
                 copies.extend(moved.filter(|s| s.sounding.is_some()));
                 for &note in &covered {
-                    let Some(was) = old.get(content, note) else { continue };
+                    // もともと鳴っていない写しでは、何も無くならない。
+                    let was = old.get(content, note).filter(|was| beat_in_span(was.start_beat, start, end));
+                    let Some(was) = was else { continue };
                     let part = |start: f64, end: f64| Note { start_beat: start, duration_beats: end - start, ..was.clone() };
                     let left = new.get(content, note).map_or((end_of(was), end_of(was)), |n| (n.start_beat, end_of(n)));
                     let parts = [part(was.start_beat, left.0), part(left.1, end_of(was))];
@@ -201,6 +203,12 @@ mod tests {
         let out = outcome(&song, 1, 3.0, 3.5);
         assert_eq!((spans(&out.lost), out.cut), (vec![(2, 26.0, 0.5, Some(0.5))], 1));
         song.tracks[0].clips.pop();
+        // 6 拍のノートの始まりが見えない片 (中身の 6.5 拍から後ろ) では、もともと鳴っていないので、切っても何も出ない。
+        song.tracks[0].clips.push(Clip { id: 4, start_beat: 40.0, length_beats: 1.5, content_offset_beats: 6.5, content_id, ..Clip::default() });
+        song.tracks[0].clips[0].length_beats = 8.0;
+        assert_eq!(spans(&outcome(&song, 1, 6.75, 0.1).lost), [(1, 6.75, 0.25, Some(0.25)), (2, 26.75, 0.25, Some(0.25))]);
+        song.tracks[0].clips.pop();
+        song.tracks[0].clips[0].length_beats = 4.0;
         // 1 つ目の窓だけを左へ伸ばして出すと、写しでは鳴らなくなる。印は元の所。
         song.tracks[0].clips[0].start_beat = 8.0;
         let out = outcome(&song, 1, 7.0, 1.0);
