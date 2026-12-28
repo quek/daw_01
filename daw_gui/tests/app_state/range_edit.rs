@@ -107,6 +107,20 @@ fn 範囲の_delete_はクリップの真ん中を抜いて両端を残す() {
     assert_eq!(spans(&app), vec![(0.0, 4.0), (12.0, 4.0)]);
 }
 
+/// 範囲にクリップが 1 つも無ければ、消しても切り取ってもミュートしてもナッジしても曲は変わらない (undo にも積まない)。
+#[test]
+fn 空の範囲の編集は曲を変更済みにしない() {
+    let nudge = AppEvent::Range(RangeEvent::Nudge { delta_beats: 1.0 });
+    let cut = AppEvent::Clipboard(ClipboardEvent::CutTimeSelection);
+    for event in [AppEvent::DeleteTimeSelection, cut, AppEvent::Range(RangeEvent::Mute), nudge] {
+        let mut app = app_with_clips(&[(1, 0.0, 4.0)]);
+        set_range(&mut app, 4.0, 8.0);
+        let state = app.cur.song_doc.edit_epoch();
+        app.handle_event(event.clone());
+        assert_eq!(app.cur.song_doc.edit_epoch(), state, "{event:?}");
+    }
+}
+
 /// 消すのも切り取るのも窓を削るだけで、中身には触らない: 切り口を跨ぐノートを割らない (割ると、残った片が続きを鳴らし直す)。
 #[test]
 fn 範囲の_delete_と切り取りは中身を割らない() {
