@@ -65,7 +65,7 @@ pub const ROTATION: ParamRange = ParamRange::Linear { lo: -std::f64::consts::PI,
 /// 無ければ (audio engine 経路) `0..=1` の恒等。
 #[must_use]
 pub fn target_range(target: &AutomationTarget, plugin_range: Option<(f64, f64)>) -> ParamRange {
-    use crate::model::{GroupTransformParam as G, ImageBuiltinParam as I, TextBuiltinParam as X};
+    use crate::model::{GroupTransformParam as G, ImageBuiltinParam as I};
     use TrackBuiltinParam as B;
     const UNIT: ParamRange = ParamRange::Linear { lo: 0.0, hi: 1.0 };
     const BIPOLAR: ParamRange = ParamRange::Linear { lo: -1.0, hi: 1.0 };
@@ -101,35 +101,8 @@ pub fn target_range(target: &AutomationTarget, plugin_range: Option<(f64, f64)>)
             I::Rotation => ROTATION,
             I::X | I::Y | I::W | I::H | I::Opacity => UNIT,
         },
-        // px 系 (FontSize / OutlineWidth / Shadow の Offset・Blur) はレーンの値もイベントの値も px の plain なので、
-        // 値域も px。インスペクタのスクラブ範囲と同じ (Offset は上下対称)。色 / 位置 / 形は 0..=1。
-        // **表示レンジ (`daw_gui::automation_value`) もここを引く** — 別の数字を持つと、表示できる値が変調で
-        // 潰れる / レーンの上端に張り付く形で食い違う (§18.2-3)。
-        AutomationTarget::TextBuiltin(p) => match p {
-            X::Rotation => ROTATION,
-            X::FontSize => {
-                ParamRange::Linear { lo: f64::from(crate::model::FONT_SIZE_PX_MIN), hi: f64::from(crate::model::FONT_SIZE_PX_MAX) }
-            }
-            X::OutlineWidth | X::ShadowBlur => ParamRange::Linear { lo: 0.0, hi: 1024.0 },
-            X::ShadowOffsetX | X::ShadowOffsetY => ParamRange::Linear { lo: -1024.0, hi: 1024.0 },
-            X::X
-            | X::Y
-            | X::W
-            | X::H
-            | X::Opacity
-            | X::FillR
-            | X::FillG
-            | X::FillB
-            | X::FillA
-            | X::OutlineR
-            | X::OutlineG
-            | X::OutlineB
-            | X::OutlineA
-            | X::ShadowR
-            | X::ShadowG
-            | X::ShadowB
-            | X::ShadowA => UNIT,
-        },
+        // 表示レンジ (`daw_gui::automation_value`) もここを引く (§18.2-3)。
+        AutomationTarget::TextBuiltin(p) => p.range(),
         // Group transform (§4.4): ScaleX/ScaleY は 0.1..=10 の log space。X/Y は元の位置からのずれ (画面の幅 / 高さを 1 と
         // した割合) なので、左右・上下へ同じだけ動ける範囲を取る。
         AutomationTarget::GroupTransform(p) => match p {
@@ -1157,14 +1130,7 @@ mod tests {
         v.extend([MasterLimiterParam::On, MasterLimiterParam::Ceiling].map(AutomationTarget::MasterLimiter));
         v.extend([AutomationTarget::SongTempo, AutomationTarget::SongTimeSigNumerator, AutomationTarget::SongTranspose]);
         v.extend([I::X, I::Y, I::W, I::H, I::Opacity, I::Rotation].map(AutomationTarget::ImageBuiltin));
-        v.extend(
-            [
-                X::X, X::Y, X::W, X::H, X::Opacity, X::Rotation, X::FontSize, X::FillR, X::FillG, X::FillB,
-                X::FillA, X::OutlineR, X::OutlineG, X::OutlineB, X::OutlineA, X::OutlineWidth, X::ShadowR,
-                X::ShadowG, X::ShadowB, X::ShadowA, X::ShadowOffsetX, X::ShadowOffsetY, X::ShadowBlur,
-            ]
-            .map(AutomationTarget::TextBuiltin),
-        );
+        v.extend(X::ALL.map(AutomationTarget::TextBuiltin));
         v.extend(
             [G::X, G::Y, G::Rotation, G::ScaleX, G::ScaleY, G::AnchorX, G::AnchorY, G::Opacity]
                 .map(AutomationTarget::GroupTransform),
