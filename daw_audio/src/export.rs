@@ -1163,7 +1163,7 @@ fn render_loop(
 pub(crate) mod tests {
     use super::*;
 
-    mod latency;
+    pub(crate) mod latency;
 
     #[test]
     fn no_master_latency_leaves_the_write_window_untouched() {
@@ -2293,7 +2293,7 @@ pub(crate) mod tests {
         }];
         song.enforce_edit_invariants();
         let mut latencies = crate::graph::DeviceLatencies::new();
-        latencies.insert(9004, 300);
+        latencies.report(9004, 300, false);
         (song, latencies)
     }
 

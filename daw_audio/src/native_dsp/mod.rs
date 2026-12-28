@@ -69,8 +69,8 @@ pub struct BlockAt {
     pub playing: bool,
     pub beat: f64,
     pub secs: f64,
-    /// 区間の頭の絶対サンプル位置 (続きかどうかの判定)。
-    pub first_sample: u64,
+    /// 区間の頭の絶対サンプル位置 (続きかどうかの判定。曲の頭より前は負)。
+    pub first_sample: i64,
     /// 乱数の波形の種 (device id)。
     pub seed: u64,
 }

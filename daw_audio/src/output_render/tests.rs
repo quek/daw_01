@@ -116,7 +116,7 @@ fn bundle(song: &Arc<Song>) -> RtBundle {
         schedule: Some(
             crate::graph::compile_schedule(
                 song,
-                &HashMap::new(),
+                &crate::graph::DeviceLatencies::new(),
                 &crate::graph::LoadingDevices::new(),
                 SR,
                 common::protocol::RenderScope::Mix,

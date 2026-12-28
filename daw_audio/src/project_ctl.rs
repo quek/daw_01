@@ -489,7 +489,7 @@ impl ProjectCtl {
     ) {
         self.shared.song.store(song.clone());
         let schedule = (topology != Topology::Unchanged).then(|| {
-            let sched = match song.as_deref() {
+            let mut sched = match song.as_deref() {
                 // compile 失敗は empty schedule (silent master) に fallback —
                 // 壊れた graph は謎の音ではなく無音として聴こえる方が診断しやすい。
                 Some(s) => match compile_schedule(
@@ -507,6 +507,7 @@ impl ProjectCtl {
                 },
                 None => Schedule::empty(),
             };
+            sched.hold_recorded(&self.recording_lanes);
             self.publisher.native_meters = u32::try_from(sched.native_meter_count()).unwrap_or(u32::MAX);
             self.publisher.follower_keys.clone_from(&sched.follower_keys);
             sched
@@ -819,8 +820,8 @@ pub fn handle_project_command(
             let clamped = gain.clamp(0.0, common::model::MAX_TRACK_GAIN);
             shared.master_gain.store(clamped.to_bits(), Ordering::Relaxed);
         }
-        AudioCommand::SetDeviceLatency { device_id, samples, .. } => {
-            set_device_latency(ctl, device_id, samples, session_sample_rate, phase_tables);
+        AudioCommand::SetDeviceLatency { device_id, samples, from_song, .. } => {
+            set_device_latency(ctl, device_id, samples, from_song, session_sample_rate, phase_tables);
         }
         AudioCommand::SetLoadingDevices { device_ids, .. } => {
             set_loading_devices(ctl, device_ids.into_iter().collect(), session_sample_rate, phase_tables);
@@ -1112,6 +1113,7 @@ fn set_device_latency(
     ctl: &mut ProjectCtl,
     device_id: u64,
     samples: u32,
+    from_song: bool,
     session_sample_rate: u32,
     phase_tables: &ModPhaseTableBuilder,
 ) {
@@ -1138,22 +1140,13 @@ fn set_device_latency(
     // 0 でも必ず報告してくるので、 無条件 recompile は起動時に
     // device 数ぶんの無駄な再 compile を生む)。
     let current = shared.device_latencies.load(); // arch-lint: allow-arcswap-load (off-RT: recv loop)
-    let unchanged = match (current.get(&device_id), samples) {
-        (None, 0) => true,
-        (Some(&prev), s) => prev == s,
-        _ => false,
-    };
-    if unchanged {
+    let mut next = (**current).clone();
+    next.report(device_id, samples, from_song);
+    if next == **current {
         return;
     }
-    let mut next = (**current).clone();
-    if samples == 0 {
-        next.remove(&device_id);
-    } else {
-        next.insert(device_id, samples);
-    }
     drop(current);
-    tracing::info!(project = shared.key.0, device_id, samples, "device latency updated (PDC 再 compile)");
+    tracing::info!(project = shared.key.0, device_id, samples, from_song, "device latency updated (PDC 再 compile)");
     shared.device_latencies.store(Arc::new(next));
     // song が届く前の報告もあり得る (plugin load の方が速い) —
     // その場合は表だけ更新し、 次の LoadSong の compile が拾う。

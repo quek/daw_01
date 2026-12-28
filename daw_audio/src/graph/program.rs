@@ -43,8 +43,9 @@ use common::song_index::{ParamStore, SongIndex};
 use crate::engine::{PairLease, PluginRefs};
 use crate::graph::band_split::Splitter;
 use crate::graph::delay_line::{Delay, DelayLine};
+use crate::graph::late_transport::{Here, Moment};
 use crate::graph::late_values::{LateValues, ValuePlane};
-use crate::graph::mix::{deliver_key, resolve_program_tap};
+use crate::graph::mix::{deliver_key, pour, resolve_program_tap};
 use crate::graph::native::{NativeIo, NativeScratch, ScMode, ScStage};
 use crate::graph::note_delay::NoteDelay;
 use crate::graph::schedule::{BufRef, KeyIndex};
@@ -63,6 +64,10 @@ pub enum ChainOp {
         ports: PortConfig,
         /// r.md #117: この plugin のボイス表 (`ChainProgram::voices` の index)。
         voice_slot: u32,
+        /// 出た音の遅延 (曲の位置から音を作る plugin。他は、届くものの方を遅らせる)。
+        delay: Option<Delay>,
+        /// 届く音の遅れ (plugin へは、その音の位置を渡す)。
+        at: u32,
     },
     /// 鳴らさない plugin (バイパス中)。届かない note-off を覚えるだけ (`VoiceTable::skip`)。
     SkipNotes { voice_slot: u32 },
@@ -94,7 +99,8 @@ pub enum ChainOp {
     /// r.md #129: 内蔵 DSP を現在のバスへその場で適用する (audio 置換・MIDI 素通し)。
     /// bypass 中でも op は出す (実効 ON/OFF は block 頭で解決し、切り替えは crossfade)。
     /// `native_slot` = `ChainProgram::natives` の index (状態は値型の op に持てないので scratch 側)。
-    Native { device_id: u64, native_slot: u32 },
+    /// `at` = 届く音の遅れ (拍に合わせる device が、その音の位置で動く)。
+    Native { device_id: u64, native_slot: u32, at: u32 },
     /// r.md #151: Mix (原音との混ぜ具合) を持つ device の手前。現在のバスを原音として
     /// `ChainProgram::mix_dry[depth]` に退避する。`depth` = 入れ子の深さ (Parallel の Mix の中に
     /// device の Mix が入る。区間は必ず入れ子なので、退避先は深さごとに 1 組で足りる)。
@@ -139,6 +145,8 @@ pub enum LineKey {
     Dry(u64),
     /// device の手前のバス (`ChainOp::DelayAudio`)。
     Bus(u64),
+    /// plugin から出た音 (`ChainOp::Plugin::delay`)。
+    Out(u64),
     /// device の port へ届ける鍵 (`ChainOp::Key`)。
     Key(u64, u8),
     AfterInstrument,
@@ -426,6 +434,13 @@ impl ChainProgram {
         }
     }
 
+    /// 曲の位置を読む device に届く音の、一番大きい遅れ。
+    #[must_use]
+    pub fn transport_reach(&self) -> u32 {
+        let at = |op: &ChainOp| if let ChainOp::Native { at, .. } | ChainOp::Plugin { at, .. } = *op { at } else { 0 };
+        self.ops.iter().map(at).max().unwrap_or(0)
+    }
+
     /// op を組み終えた program の仕上げ (off-RT)。`read` = 曲のどこかの op が読む器 — 取る snapshot はそれで決まる
     /// (r.md #129 §8.3.2: RT で Song を歩いて判定しない)。`owner` = song-track index か `MASTER_OWNER`。
     pub fn finish(&mut self, owner: u32, read: &HashSet<BufRef>) {
@@ -567,6 +582,36 @@ impl<'a> ProgramCtx<'a> {
         self.playhead_beats + frame as f64 * f64::from(self.current_bpm) / (60.0 * f64::from(self.sample_rate.max(1)))
     }
 
+    /// buffer の `frame` 番目に、`lag` サンプル遅れて届く音の、再生の状態。
+    pub(super) fn transport(&self, lag: u32, frame: u32) -> Here {
+        (lag > 0).then(|| self.values.late_transport().at(lag, frame)).flatten().unwrap_or_else(|| self.here(frame))
+    }
+
+    /// [`Self::transport`] の所から、buffer の終わりまでのうち、位置が飛ばず、テンポも変わらずに続くサンプル数。
+    pub(super) fn steady(&self, lag: u32, frame: u32) -> u32 {
+        let rest = self.frames.saturating_sub(frame);
+        if lag > 0 { self.values.late_transport().steady(lag, frame, rest) } else { rest }
+    }
+
+    /// buffer の頭に `lag` サンプル遅れて届く音の所を、plugin へ渡す形で。
+    fn plugin_transport(&self, lag: u32) -> Here {
+        (lag > 0).then(|| self.values.late_transport().at_plugin(lag)).flatten().unwrap_or_else(|| self.here(0))
+    }
+
+    /// 遅れの無い所の、buffer の `frame` 番目。
+    fn here(&self, frame: u32) -> Here {
+        let moment = Moment {
+            playing: self.playing,
+            first_sample: self.values.first_sample() as i64,
+            beat: self.playhead_beats,
+            bpm: self.current_bpm,
+            loop_region: self.loop_region,
+            row: self.rows.track(),
+            sample_rate: self.sample_rate,
+        };
+        Here { moment, offset: i64::from(frame) }
+    }
+
     /// 持ち主の lane / routing の置き場 (`song` が無ければ空)。
     #[must_use]
     pub fn owner_store(&self) -> ParamStore<'a> {
@@ -611,10 +656,11 @@ pub fn run_chain_program(
     let mut midi_replaced = false;
     for op in &ops[start..end] {
         match op {
-            ChainOp::Plugin { device_id, ports, voice_slot } => {
+            ChainOp::Plugin { device_id, ports, voice_slot, delay: out, at } => {
                 let Some(NoteInput { voices, delay }) = note_inputs.get_mut(*voice_slot as usize) else { continue };
                 let notes = NoteInput::due(delay, *path, midi_a, n);
-                if run_plugin(*device_id, *ports, track_id, bus_l, bus_r, notes, midi_b, n, ctx, voices, *path) {
+                let out = out.and_then(|d| d.line(delay_lines));
+                if run_plugin(*device_id, *at, *ports, track_id, bus_l, bus_r, notes, midi_b, n, ctx, voices, *path, out) {
                     std::mem::swap(midi_a, midi_b);
                     midi_replaced = true;
                     *path = path_through(*path, *device_id);
@@ -768,11 +814,12 @@ pub fn run_chain_program(
                 midi_replaced = rs.outer_midi_replaced || rs.any_midi_replaced;
                 *path = rs.out_path;
             }
-            ChainOp::Native { native_slot, .. } => {
+            ChainOp::Native { native_slot, at, .. } => {
                 let Some(ns) = natives.get_mut(*native_slot as usize) else { continue };
                 super::native::run_native(
                     ns,
                     *native_slot,
+                    *at,
                     (native_dry_l.as_mut_slice(), native_dry_r.as_mut_slice()),
                     listen_pending,
                     track_id,
@@ -1074,6 +1121,7 @@ fn take_notes(dst: &mut Vec<TimedNoteEvent>, events: &[Event], frames: u32) {
 #[allow(clippy::too_many_arguments)]
 fn run_plugin(
     device_id: u64,
+    lag: u32,
     ports: PortConfig,
     track_id: u32,
     bus_l: &mut [f32],
@@ -1084,6 +1132,7 @@ fn run_plugin(
     ctx: &ProgramCtx<'_>,
     voices: &mut VoiceTable,
     note_path: u64,
+    out_delay: Option<&mut DelayLine>,
 ) -> bool {
     // quarantine / poison gate — 通らない device は pd にも触らない
     // (並行 process との race 回避、`execute.rs` 冒頭の contract 参照)。
@@ -1092,43 +1141,36 @@ fn run_plugin(
         let ws = lease.slot()?;
         super::execute::pair_usable(ws, entry).then_some((entry, lease, ws))
     });
-    let secs0 = ctx.buffer_secs();
+    // ノートの起点 (per-note 変調) は、届くノートの所の時刻で数える。
+    let note_time = |frame: u32| ctx.transport(lag, frame).note_time();
+    let (_, secs0) = note_time(0);
     let Some((entry, lease, ws)) = usable else {
         voices.skip(note_path, secs0, notes);
+        pour(None, out_delay, n, |_, _, _| {});
         return false;
     };
     let pd = entry.plugin_ref.data_mut();
     pd.prepare();
     pd.frames = ctx.frames;
-    pd.playing = if ctx.playing { 1 } else { 0 };
     pd.sample_rate = ctx.sample_rate;
-    super::execute::set_pd_transport(
-        pd,
-        ctx.song,
-        ctx.current_bpm,
-        ctx.playhead_beats,
-        ctx.loop_region,
-        ctx.rows.track(),
-    );
+    super::execute::set_pd_transport(pd, ctx.song, &ctx.plugin_transport(lag));
     // ---- inputs: device の port を持つものだけ現在のバスを渡す ----
     // M1 (r.md #8): note を param automation より **先に** push する (events_in の
     // 溢れで NoteOff を落とさない)。
     // r.md #117: この plugin が受けるノートをボイス表に記録する (per-note 変調の起点)。
-    let sr = f64::from(ctx.sample_rate.max(1));
-    let beats_per_frame = f64::from(ctx.current_bpm) / (60.0 * sr);
     if ports.has_note_input {
         // 期限で捨てる前に、届いていない note-off を送る。
         voices.hear(note_path, secs0, |v| pd.push_note_off(0, v.key, v.channel, v.note_id));
         voices.expire(secs0);
         for ev in notes {
-            let t = f64::from(ev.time);
+            let (beat, secs) = note_time(ev.time);
             match ev.event {
                 NoteTransition::On { note_id, key, velocity } => {
-                    voices.note_on(note_id, key, 0, ctx.playhead_beats + t * beats_per_frame, secs0 + t / sr, velocity as f32);
+                    voices.note_on(note_id, key, 0, beat, secs, velocity as f32);
                     pd.push_note_on(ev.time, key, velocity, 0, note_id)
                 }
                 NoteTransition::Off { note_id, key } => {
-                    voices.note_off(note_id, key, secs0 + t / sr);
+                    voices.note_off(note_id, key, secs);
                     pd.push_note_off(ev.time, key, 0, note_id)
                 }
             }
@@ -1151,7 +1193,7 @@ fn run_plugin(
             ctx.playhead_beats,
             ctx.frames,
             ctx.recording_lanes,
-            ctx.values,
+            ctx.values.with_notes_late_by(lag),
             Some(&*voices).filter(|v| !v.is_empty()),
             own_values,
         );
@@ -1161,6 +1203,7 @@ fn run_plugin(
         pd.buffer_in[1][..n].copy_from_slice(&bus_r[..n]);
     }
     if !super::execute::dispatch_bounded(lease, ws, entry) {
+        pour(None, out_delay, n, |_, _, _| {});
         return false;
     }
     // ---- outputs ----
@@ -1168,7 +1211,7 @@ fn run_plugin(
     let events = &pd.events_out[..(pd.n_events_out as usize).min(pd.events_out.len())];
     for ev in events {
         if ev.kind == EventKind::NoteEnd {
-            voices.note_end(ev.note_id, ev.key, secs0 + f64::from(ev.time) / sr);
+            voices.note_end(ev.note_id, ev.key, note_time(ev.time).1);
         }
     }
     let mut replaced = false;
@@ -1177,6 +1220,10 @@ fn run_plugin(
         replaced = true;
     }
     if ports.has_audio_output {
+        if let Some(line) = out_delay {
+            let [l, r] = &mut pd.buffer_out;
+            line.step_in_place(&mut l[..n], &mut r[..n]);
+        }
         if ports.has_audio_input {
             bus_l[..n].copy_from_slice(&pd.buffer_out[0][..n]);
             bus_r[..n].copy_from_slice(&pd.buffer_out[1][..n]);
@@ -1406,7 +1453,7 @@ mod tests {
         let instrument = Device::Plugin(plugin(5, PortConfig { has_note_input: true, has_audio_input: false, ..FX }));
         let song = song_with(vec![parallel(10, vec![chain(11, vec![instrument]), chain(12, vec![])])]);
         let mut lat = DeviceLatencies::new();
-        lat.insert(5, 4);
+        lat.report(5, 4, false);
         let input = ramp(16);
         let mut bus = input.clone();
         let mut midi = Vec::with_capacity(MAX_EVENTS);

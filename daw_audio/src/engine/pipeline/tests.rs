@@ -3,7 +3,9 @@
 use super::slot::ScopeCapture;
 use super::*;
 use crate::audio_worker::AudioWorkerPool;
+use crate::export::tests::latency::host::{Host, Seen};
 use crate::export::tests::{bounce_temp_dir, busy_song, curve_clip, lfo, render_mix_with};
+use crate::graph::DeviceLatencies;
 use crate::mod_plan_publish::ModPhaseTableBuilder;
 use crate::project_ctl::{handle_project_command, open_project, publish_audio_clip_schedule};
 use common::model::{
@@ -30,7 +32,19 @@ struct Player {
     _keep: Box<dyn std::any::Any>,
 }
 
-fn player(tag: &str, dir: &std::path::Path, song: &Song, latencies: &crate::graph::DeviceLatencies, runners: Option<u32>) -> Player {
+fn player(tag: &str, dir: &std::path::Path, song: &Song, latencies: &DeviceLatencies, runners: Option<u32>) -> Player {
+    player_with(tag, dir, song, latencies, runners, None)
+}
+
+/// `host` = 曲のプラグインを動かす偽の plugin host (直列だけ)。
+fn player_with(
+    tag: &str,
+    dir: &std::path::Path,
+    song: &Song,
+    latencies: &DeviceLatencies,
+    runners: Option<u32>,
+    host: Option<&Host>,
+) -> Player {
     let pid = std::process::id();
     let engine = Arc::new(EngineShared::new());
     let bridge = AudioBridgeHandle::create(&format!("daw01_test_pipe_ab_{tag}_{pid}")).unwrap();
@@ -59,6 +73,9 @@ fn player(tag: &str, dir: &std::path::Path, song: &Song, latencies: &crate::grap
     assert!(open_project(KEY, &mut projects, &engine, &bridge, &mut project_tx));
     let ctl = projects.get_mut(&KEY).unwrap();
     ctl.shared.device_latencies.store(Arc::new(latencies.clone()));
+    if let Some(host) = host {
+        device_tx.push(DeviceBundle { worker: host.lend(&ctl.shared), sampler: None }).ok().unwrap();
+    }
     ctl.shared.project_dir.store(Some(Arc::new(dir.to_path_buf())));
     let full = crate::audio_clip_renderer::compile_audio_schedule(song, None, Some(dir), SR, true);
     publish_audio_clip_schedule(&ctl.shared, 0, full, SR);
@@ -374,46 +391,18 @@ fn 描き溜めた折返しは止めたら無かったことになる() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 遅れのある所で動くつまみ (音量・Pan・送り。レーンのカーブとセル、深さの動く変調) は、曲の位置がどう飛んでも、計画が何度
-/// 差し替わっても、そこを流れる音と一緒に遅れるだけで、遅れの無い同じ曲と bit 一致する。
-#[test]
-fn 遅れのある所のつまみは何が起きても音と一緒に遅れる() {
-    use common::model::{Device, Send, SendMode, Track};
-    const LATENCY: usize = 700;
-    const BLOCKS: usize = 200;
-    let dir = bounce_temp_dir("pipeline_late");
-    let (mut song, _) = busy_song(&dir);
-    // 鳴るトラックと、遅れを申告するだけで黙っているトラックのグループ (= 音は遅延線だけで遅れる)。
-    let late = common::model::plugins(&song.tracks[1].devices).next().expect("遅れる plugin").clone();
-    let clip = song.tracks[0].clips.clone();
-    let sound = Track { id: 1, clips: clip, parent_group_id: Some(3), ..Track::default() };
-    let silent = Track { id: 2, devices: vec![Device::Plugin(late)], parent_group_id: Some(3), ..Track::default() };
-    let send = Send { id: 1, dest_track_id: 4, gain: 0.5, mode: SendMode::PostFader, enabled: true };
-    let group = Track { id: 3, sends: vec![send], ..Track::default() };
-    song.tracks = vec![sound, silent, group, Track { id: 4, ..Track::default() }];
-    song.mod_sources = vec![lfo(1, 3, 5.0), lfo(2, 3, 2.0)];
-    song.tracks[2].mod_routings = [(1, TrackBuiltinParam::Volume, 0.3), (2, TrackBuiltinParam::Pan, 0.5)]
-        .map(|(id, param, depth)| (id, 1, AutomationTarget::TrackBuiltin(param), depth))
-        .into_iter()
-        .chain([(3, 2, AutomationTarget::ModRoutingDepth { routing_id: 1 }, 0.4)])
-        .map(|(id, source_id, target, depth)| ModRouting { id, source_id, target, depth, polarity: Polarity::Bipolar, enabled: true })
-        .collect();
-    let scene_id = song.push_scene();
-    for (id, param) in [(1, TrackBuiltinParam::Volume), (2, TrackBuiltinParam::SendGain { send_id: 1, legacy_send_idx: None })] {
-        let mut lane = AutomationLane { id, ..AutomationLane::new(AutomationTarget::TrackBuiltin(param), 0.9) };
-        lane.clips.push(curve_clip(&mut song, 1, 1.5, &[(0.0, 0.2), (0.6, 0.8), (1.5, 0.1)]));
-        let clip = curve_clip(&mut song, 2, 0.4, &[(0.0, 1.0), (0.4, 0.0)]);
-        lane.put_session_clip(SessionAutomationClip { scene_id, clip, launch: LaunchSettings::default() });
-        song.tracks[2].automation_lanes.push(lane);
-    }
-    song.enforce_edit_invariants();
+/// ブロック `k` の前にすること。
+type Act = fn(&mut Player, &Song, usize);
 
-    // ブロック `k` の前にすること。
-    type Act = fn(&mut Player, &Song, usize);
+/// 曲の位置が動くことのいろいろ (トラック 3 の行を操作する)。
+fn transport_acts() -> [(&'static str, Act); 7] {
+    fn play(p: &mut Player, cmd: PlaybackCommand) {
+        p.shared.playback.store(cmd as u8, Ordering::Release);
+    }
     fn cell(p: &mut Player, lane_id: u32, pressed: bool) {
         (p.send)(AudioCommand::LaunchCell { project: KEY, track_id: 3, lane_id, clip_id: 2, pressed, immediate: true });
     }
-    let acts: [(&str, Act); 6] = [
+    [
         ("通し", |_, _, _| {}),
         ("ループ", |p, _, _| {
             p.project().loop_region = common::model::LoopRegion { enabled: true, start_beat: 0.1, end_beat: 0.77 };
@@ -436,7 +425,7 @@ fn 遅れのある所のつまみは何が起きても音と一緒に遅れる()
             // 頭に黙っているトラックを足したり消したりする (計画は毎回組み直され、行の番号もずれる)。
             let mut song = song.clone();
             if k % 2 == 0 {
-                song.tracks.insert(0, Track { id: 900, ..Track::default() });
+                song.tracks.insert(0, common::model::Track { id: 900, ..Default::default() });
             }
             (p.send)(AudioCommand::LoadSong { project: KEY, song });
         }),
@@ -445,20 +434,80 @@ fn 遅れのある所のつまみは何が起きても音と一緒に遅れる()
                 (p.send)(AudioCommand::LoadSong { project: KEY, song: Song { bpm: 90.0 + k as f32, ..song.clone() } });
             }
         }),
-    ];
-    let heard = |tag: &str, latency: u32, act: Act| {
-        let latencies = [(9004, latency)].into_iter().collect();
-        let mut p = player(tag, &dir, &song, &latencies, None);
-        p.run(4);
-        p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
-        let mut out = Vec::new();
-        for k in 0..BLOCKS {
-            act(&mut p, &song, k);
-            p.callback();
-            out.extend((0..N).map(|i| (p.dev.master_l[i], p.dev.master_r[i])));
-        }
-        out
-    };
+        ("停止", |p, _, k| match k {
+            // 遅れて届く分が残っているうちに再開する。
+            50 => play(p, PlaybackCommand::Stop),
+            51 => play(p, PlaybackCommand::Play),
+            // 止めている間に頭出しして再開する。
+            90 => play(p, PlaybackCommand::Stop),
+            100 => p.shared.pending_seek.store(20_000, Ordering::Release),
+            110 => play(p, PlaybackCommand::Play),
+            _ => {}
+        }),
+    ]
+}
+
+/// 鳴るトラックと、遅れを申告するプラグイン (9004) だけの黙ったトラックが、`group` (3) に入る曲 (`group` に届く音は遅延線
+/// だけで遅れる)。
+fn late_group(dir: &std::path::Path, group: common::model::Track) -> Song {
+    use common::model::{Device, Track};
+    let (mut song, _) = busy_song(dir);
+    let late = common::model::plugins(&song.tracks[1].devices).next().expect("遅れる plugin").clone();
+    let sound = Track { id: 1, clips: song.tracks[0].clips.clone(), parent_group_id: Some(3), ..Track::default() };
+    let silent = Track { id: 2, devices: vec![Device::Plugin(late)], parent_group_id: Some(3), ..Track::default() };
+    song.tracks = vec![sound, silent, group];
+    song
+}
+
+/// device 9004 が `latency` 遅れる `song` を、`act` をしながら `blocks` 個ぶん直列に再生した音。
+fn heard_through(tag: &str, dir: &std::path::Path, song: &Song, latency: u32, blocks: usize, act: Act) -> Vec<(f32, f32)> {
+    let latencies = [(9004, latency)].into_iter().collect();
+    play_through(&mut player(tag, dir, song, &latencies, None), song, blocks, act)
+}
+
+/// 止まっている所から再生し、`act` をしながら `blocks` 個ぶん回した音。
+fn play_through(p: &mut Player, song: &Song, blocks: usize, act: Act) -> Vec<(f32, f32)> {
+    p.run(4);
+    p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+    let mut out = Vec::new();
+    for k in 0..blocks {
+        act(p, song, k);
+        p.callback();
+        out.extend((0..N).map(|i| (p.dev.master_l[i], p.dev.master_r[i])));
+    }
+    out
+}
+
+/// 遅れのある所で動くつまみ (音量・Pan・送り。レーンのカーブとセル、深さの動く変調) は、曲の位置がどう飛んでも、計画が何度
+/// 差し替わっても、そこを流れる音と一緒に遅れるだけで、遅れの無い同じ曲と bit 一致する。
+#[test]
+fn 遅れのある所のつまみは何が起きても音と一緒に遅れる() {
+    use common::model::{Send, SendMode, Track};
+    const LATENCY: usize = 700;
+    const BLOCKS: usize = 200;
+    let dir = bounce_temp_dir("pipeline_late");
+    let send = Send { id: 1, dest_track_id: 4, gain: 0.5, mode: SendMode::PostFader, enabled: true };
+    let mut song = late_group(&dir, Track { id: 3, sends: vec![send], ..Track::default() });
+    song.tracks.push(Track { id: 4, ..Track::default() });
+    song.mod_sources = vec![lfo(1, 3, 5.0), lfo(2, 3, 2.0)];
+    song.tracks[2].mod_routings = [(1, TrackBuiltinParam::Volume, 0.3), (2, TrackBuiltinParam::Pan, 0.5)]
+        .map(|(id, param, depth)| (id, 1, AutomationTarget::TrackBuiltin(param), depth))
+        .into_iter()
+        .chain([(3, 2, AutomationTarget::ModRoutingDepth { routing_id: 1 }, 0.4)])
+        .map(|(id, source_id, target, depth)| ModRouting { id, source_id, target, depth, polarity: Polarity::Bipolar, enabled: true })
+        .collect();
+    let scene_id = song.push_scene();
+    for (id, param) in [(1, TrackBuiltinParam::Volume), (2, TrackBuiltinParam::SendGain { send_id: 1, legacy_send_idx: None })] {
+        let mut lane = AutomationLane { id, ..AutomationLane::new(AutomationTarget::TrackBuiltin(param), 0.9) };
+        lane.clips.push(curve_clip(&mut song, 1, 1.5, &[(0.0, 0.2), (0.6, 0.8), (1.5, 0.1)]));
+        let clip = curve_clip(&mut song, 2, 0.4, &[(0.0, 1.0), (0.4, 0.0)]);
+        lane.put_session_clip(SessionAutomationClip { scene_id, clip, launch: LaunchSettings::default() });
+        song.tracks[2].automation_lanes.push(lane);
+    }
+    song.enforce_edit_invariants();
+
+    let heard = |tag: &str, latency: u32, act: Act| heard_through(tag, &dir, &song, latency, BLOCKS, act);
+    let acts = transport_acts();
     let through = heard("late_ref", 0, acts[0].1);
     // worker と先読みがあっても同じ (次のブロックを重ねて流す)。
     let latencies = [(9004, LATENCY as u32)].into_iter().collect();
@@ -534,6 +583,202 @@ fn ノートで動くつまみは再生と書き出しで一致する() {
         // 再生だけは、始めに音を立ち上げる。
         let differs = heard.zip(written.l.iter().zip(&written.r)).skip(4 * N).position(|((l, r), (wl, wr))| (l - wl).abs().max((r - wr).abs()) > 1e-6);
         assert_eq!(differs, None, "{tag}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 遅れのある所の、曲の位置で動く内蔵 device (Auto Filter の LFO、拍で決まる Delay の長さ) は、届く音の位置で動く:
+/// 遅れの無い同じ曲の音が、遅れのぶん後に出るだけになる。
+#[test]
+fn 遅れのある所の_lfo_は音の位置で動く() {
+    use common::model::{AutoFilterSettings, DelayDiv, DelaySettings, Device, LfoDiv, LfoTimeMode, NativeDevice, NativeParams, Track};
+    // 係数を作り直す刻み (`native_dsp::CONTROL`) の倍数。端数は、刻みの中の位置がずれるぶんだけ音が変わる。
+    const LATENCY: usize = 704;
+    const BLOCKS: usize = 200;
+    // 止まっている間の LFO は自分で進むので、鳴り始めの係数の滑りと、それが残響に残る間は違う。
+    const SETTLED: usize = 40 * N;
+    let dir = bounce_temp_dir("pipeline_lfo");
+    let filter = |lfo_mode| AutoFilterSettings {
+        freq_hz: 900.0,
+        lfo_amt_pct: 60.0,
+        lfo_mode,
+        lfo_hz: 3.0,
+        lfo_div: LfoDiv::D8,
+        ..AutoFilterSettings::default()
+    };
+    let devices = [
+        NativeParams::AutoFilter(filter(LfoTimeMode::Synced)),
+        NativeParams::AutoFilter(filter(LfoTimeMode::Rate)),
+        NativeParams::Delay(DelaySettings { sync: true, div_l: DelayDiv::D16, div_r: DelayDiv::D16, feedback_pct: 0.0, ..DelaySettings::default() }),
+    ];
+    let devices = (50..).zip(devices).map(|(id, params)| Device::Native(NativeDevice { params, ..NativeDevice::new_added(params.kind(), id, 2) })).collect();
+    let mut song = late_group(&dir, Track { id: 3, devices, ..Track::default() });
+    song.enforce_edit_invariants();
+
+    let mut through = Vec::new();
+    for (i, (what, act)) in transport_acts().into_iter().enumerate() {
+        let want = heard_through(&format!("lfo_{i}a"), &dir, &song, 0, BLOCKS, act);
+        let got = heard_through(&format!("lfo_{i}b"), &dir, &song, LATENCY as u32, BLOCKS, act);
+        assert!(want.iter().any(|(l, _)| l.abs() > 0.05), "前提: 鳴っている");
+        let differs = want.iter().zip(&got[LATENCY..]).map(|(a, b)| (a.0 - b.0).abs().max((a.1 - b.1).abs())).enumerate().skip(SETTLED);
+        let worst = differs.max_by(|a, b| a.1.total_cmp(&b.1)).expect("音");
+        assert!(worst.1 < 1e-4, "{what}: {:?} (ブロック {})", worst, worst.0 / N);
+        if i == 0 {
+            through = want;
+        }
+    }
+    let written = render_mix_with(&EngineShared::new(), &[(9004, LATENCY as u32)].into_iter().collect(), &song, 0.0, 1.9);
+    let worst = through.iter().zip(written.l.iter().zip(&written.r)).skip(SETTLED).map(|(a, (l, r))| (a.0 - l).abs().max((a.1 - r).abs()));
+    assert!(worst.fold(0.0, f32::max) < 1e-4, "書き出し");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// [`fx_after_a_late_track`] の、遅れて音が届くプラグイン。
+const FX: u64 = 9100;
+
+/// [`late_group`] のグループがプラグイン [`FX`] を持つ曲。
+fn fx_after_a_late_track(dir: &std::path::Path) -> Song {
+    use common::model::{Device, PluginInstance, Track};
+    use common::port_config::PortConfig;
+    let ports = PortConfig { has_audio_input: true, has_audio_output: true, ..PortConfig::default() };
+    let fx = PluginInstance { id: FX, ..PluginInstance::with_ports("fx".into(), common::plugin_format::PluginFormat::Clap, ports) };
+    let mut song = late_group(dir, Track { id: 3, devices: vec![Device::Plugin(fx)], ..Track::default() });
+    song.enforce_edit_invariants();
+    song
+}
+
+/// 遅れのある所のプラグインへは、届く音の位置が渡る: 遅れの無い同じ曲で受け取るものが、遅れのぶん後に来る。
+/// まだ止まっている所では、始まりへ向かって走っている位置になる。
+#[test]
+fn 遅れのある所のプラグインには音の位置が渡る() {
+    use common::model::{Clip, SessionClip};
+    const BLOCKS: usize = 200;
+    const LATE: usize = 3;
+    let dir = bounce_temp_dir("pipeline_transport");
+    let song = fx_after_a_late_track(&dir);
+    // グループの行がセルを鳴らしている曲 (再生を始めた拍が、セルの頭になる)。
+    let mut on_a_cell = song.clone();
+    let scene_id = on_a_cell.push_scene();
+    let clip = Clip { id: 7, length_beats: 0.5, ..Clip::default() };
+    on_a_cell.tracks[2].put_session_clip(SessionClip { scene_id, clip, launch: LaunchSettings::default() });
+    on_a_cell.tracks[2].launcher = RowPlayback::Launcher { clip_id: 7 };
+
+    let heard = |tag: &str, song: &Song, latency: usize, act: Act| {
+        let latencies = [(9004, latency as u32)].into();
+        let host = Host::start(song, &latencies);
+        let mut p = player_with(tag, &dir, song, &latencies, None, Some(&host));
+        play_through(&mut p, song, BLOCKS, act);
+        host.seen(FX)
+    };
+    let acts = transport_acts().map(|(what, act)| (what, &song, act)).into_iter();
+    let acts = acts.chain(transport_acts().into_iter().filter(|a| a.0 == "停止").map(|(_, act)| ("セルの行を停止", &on_a_cell, act)));
+    for (i, (what, song, act)) in acts.enumerate() {
+        let now = heard(&format!("pos_{i}a"), song, 0, act);
+        let late = heard(&format!("pos_{i}b"), song, LATE * N, act);
+        assert_eq!(now.iter().any(|s| s.cell == 7), std::ptr::eq(song, &on_a_cell), "前提: {what}");
+        assert!(now.len() > BLOCKS && now.len() == late.len(), "前提: 毎ブロック呼ばれる ({} / {})", now.len(), late.len());
+        assert!(now.iter().any(|s| s.playing), "前提: 再生している");
+        for k in LATE..now.len() {
+            let ahead = (1..=LATE).find(|j| now[k - LATE + j].playing);
+            let want = match (now[k - LATE], ahead) {
+                (Seen { playing: false, .. }, Some(j)) => {
+                    let start = now[k - LATE + j];
+                    // 始まりの所の行の拍 (アレンジなら曲の拍、セルならセルの拍) から、まっすぐ手前へ。
+                    let beat = start.beat - (j * N) as f64 * f64::from(start.bpm) / (60.0 * f64::from(SR));
+                    Seen { beat, ..start }
+                }
+                (same, _) => same,
+            };
+            assert!((late[k].beat - want.beat).abs() < 1e-6, "{what}: ブロック {k} {:?} (正しくは {want:?})", late[k]);
+            assert_eq!(Seen { beat: 0.0, ..late[k] }, Seen { beat: 0.0, ..want }, "{what}: ブロック {k}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 遅れて届くノートごとの変調 (ADSR) は、そのノートの位置で進む: 折り返し・seek・停止のとき、いまの位置が先に飛んでも、
+/// まだ鳴っているノートの値は飛ばない。
+#[test]
+fn 遅れて届くノートごとの変調は音の位置で進む() {
+    use common::model::{AdsrConfig, Clip, ClipContent, Device, MidiContent, ModSource, ModSourceKind, Note, PluginInstance, Track};
+    use common::port_config::PortConfig;
+    use crate::mod_tick::MOD_TICK_FRAMES;
+    const BLOCKS: usize = 200;
+    const LATE: usize = 3;
+    let dir = bounce_temp_dir("pipeline_note_origin");
+    let plugin = |id, ports| Device::Plugin(PluginInstance { id, ..PluginInstance::with_ports("p".into(), common::plugin_format::PluginFormat::Clap, ports) });
+    let notes = PortConfig { has_note_input: true, ..PortConfig::default() };
+    let devices = vec![
+        plugin(9004, PortConfig { has_note_output: true, ..notes }),
+        plugin(FX, PortConfig { has_audio_output: true, ..notes }),
+    ];
+    let mut midi = MidiContent::default();
+    for (start_beat, duration_beats) in [(0.15, 2.0), (2.3, 0.2), (2.6, 1.0)] {
+        let (id, probability) = (midi.alloc_note_id(), common::model::FULL_NOTE_PROBABILITY);
+        midi.notes.push(Note { id, start_beat, duration_beats, pitch: 60, velocity: 100, lyric: None, muted: false, probability });
+    }
+    let mut song = Song { tracks: vec![Track { id: 3, devices, ..Track::default() }], ..busy_song(&dir).0 };
+    song.mod_sources.clear();
+    let content_id = song.alloc_content(ClipContent::Midi(midi), String::new());
+    song.place_clip(3, Clip { length_beats: 4.0, content_id, ..Clip::default() });
+    let adsr = AdsrConfig { attack_ms: 900.0, decay_ms: 10.0, sustain: 1.0, release_ms: 300.0 };
+    song.mod_sources.push(ModSource { id: 1, owner_track_id: 3, color: [0.0; 3], kind: ModSourceKind::Adsr(adsr), enabled: true });
+    let target = AutomationTarget::PluginParam { device_id: FX, param_id: 1, legacy_device_index: None };
+    song.tracks[0].mod_routings = vec![ModRouting { id: 1, target, source_id: 1, depth: 0.8, polarity: Polarity::Unipolar, enabled: true }];
+    song.enforce_edit_invariants();
+
+    let heard = |tag: &str, latency: usize, act: Act| {
+        let latencies = [(9004, latency as u32)].into();
+        let host = Host::start(&song, &latencies);
+        let mut p = player_with(tag, &dir, &song, &latencies, None, Some(&host));
+        play_through(&mut p, &song, BLOCKS, act);
+        host.seen(FX)
+    };
+    for (i, (what, act)) in transport_acts().into_iter().enumerate() {
+        let now = heard(&format!("origin_{i}a"), 0, act);
+        let late = heard(&format!("origin_{i}b"), LATE * N, act);
+        assert!(now.iter().any(|s| s.note_mod.is_some_and(|v| v > 0.0)), "前提: {what}: 変調が動いている");
+        for (k, (now, late)) in now.iter().zip(&late[LATE..]).enumerate() {
+            let same = match (now.note_mod, late.note_mod) {
+                // 値を送る刻みは、いまの曲の位置で数える (ずれは 1 刻みまで)。
+                (Some(a), Some(b)) => (a - b).abs() < 0.8 * f64::from(MOD_TICK_FRAMES) / f64::from(SR) / 0.3,
+                (a, b) => a == b,
+            };
+            assert!(same, "{what}: ブロック {k} {:?} (正しくは {:?})", late.note_mod, now.note_mod);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// まだクリップの無いレーンを、遅れより短く 1 回だけ録る。クリップの入った曲と「録り終わり」が続けて届いても、手で動かした
+/// 値は、録っている間の音が通り過ぎるまで残る (レーンの値を送ると、それで上書きされる)。
+#[test]
+fn クリップの無いレーンを短く録っても手で動かした値が残る() {
+    const LATE: usize = 6;
+    let dir = bounce_temp_dir("pipeline_short_take");
+    let target = AutomationTarget::PluginParam { device_id: FX, param_id: 1, legacy_device_index: None };
+    let mut song = fx_after_a_late_track(&dir);
+    song.tracks[2].automation_lanes = vec![AutomationLane { id: 1, ..AutomationLane::new(target.clone(), 0.5) }];
+    let mut recorded = song.clone();
+    let clip = curve_clip(&mut recorded, 1, 4.0, &[(0.0, 0.8), (4.0, 0.8)]);
+    recorded.tracks[2].automation_lanes[0].clips = vec![clip];
+
+    let latencies = [(9004, (LATE * N) as u32)].into();
+    let lanes = |on: bool| AudioCommand::SetRecordingLanes { project: KEY, lanes: on.then(|| (3, target.clone())).into_iter().collect() };
+    // 0 = 録り始めと録り終わりが、同じブロックの間に届く。
+    for held in [2, 0] {
+        let host = Host::start(&song, &latencies);
+        let mut p = player_with(&format!("short_take{held}"), &dir, &song, &latencies, None, Some(&host));
+        play_through(&mut p, &song, 20, |_, _, _| {});
+        (p.send)(lanes(true));
+        let start = host.seen(FX).len();
+        (0..held).for_each(|_| _ = p.callback());
+        (p.send)(AudioCommand::LoadSong { project: KEY, song: recorded.clone() });
+        (p.send)(lanes(false));
+        (0..20).for_each(|_| _ = p.callback());
+        let sent: Vec<_> = host.seen(FX)[start..].iter().map(|s| s.param).collect();
+        assert_eq!(sent[..held + LATE], vec![None; held + LATE], "録っている間の音が通り過ぎるまで送らない: {sent:?}");
+        assert_eq!(sent.last(), Some(&Some(0.8)), "その後はレーンの値: {sent:?}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

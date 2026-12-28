@@ -41,14 +41,71 @@ pub enum GraphError {
     DanglingReference(u32),
 }
 
-/// 安定 `device_id` → プラグインが報告した processing latency (samples)。
+/// 安定 `device_id` → プラグインが報告した processing latency (samples) と、曲の位置から自分で音を作るか。
 ///
 /// r.md #9: 報告値は plugin host が持つ **実行時の観測値** であって曲の中身ではない
 /// ので `Song` には載せない (載せると保存され、開き直したときに host の報告と
 /// 食い違って「開いただけで `*`」 になる)。 engine は
 /// `AudioCommand::SetDeviceLatency` でこの表を更新し、 信号の位置は [`wires`] が device ごとに
 /// 数える (GUI 側では集計しない)。
-pub type DeviceLatencies = HashMap<u64, u32>;
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeviceLatencies(HashMap<u64, LatencyReport>);
+
+/// device 1 つの報告。既定値は報告が無いのと同じ。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct LatencyReport {
+    samples: u32,
+    from_song: bool,
+}
+
+impl DeviceLatencies {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `device_id` の遅れ (報告が無ければ 0)。
+    #[must_use]
+    pub fn of(&self, device_id: u64) -> u32 {
+        self.get(device_id).samples
+    }
+
+    /// `device_id` は、届く音やノートではなく、曲の位置から自分で音を作るか (VOICEVOX / ARA)。
+    #[must_use]
+    pub fn plays_from_song(&self, device_id: u64) -> bool {
+        self.get(device_id).from_song
+    }
+
+    fn get(&self, device_id: u64) -> LatencyReport {
+        self.0.get(&device_id).copied().unwrap_or_default()
+    }
+
+    /// 報告 1 つ。
+    pub fn report(&mut self, device_id: u64, samples: u32, from_song: bool) {
+        let report = LatencyReport { samples, from_song };
+        if report == LatencyReport::default() {
+            self.0.remove(&device_id);
+        } else {
+            self.0.insert(device_id, report);
+        }
+    }
+}
+
+#[cfg(test)]
+impl FromIterator<(u64, u32)> for DeviceLatencies {
+    fn from_iter<I: IntoIterator<Item = (u64, u32)>>(reports: I) -> Self {
+        let mut all = Self::new();
+        reports.into_iter().for_each(|(id, samples)| all.report(id, samples, false));
+        all
+    }
+}
+
+#[cfg(test)]
+impl<const N: usize> From<[(u64, u32); N]> for DeviceLatencies {
+    fn from(reports: [(u64, u32); N]) -> Self {
+        reports.into_iter().collect()
+    }
+}
 
 /// r.md #131: host への読み込みがまだ確定していない安定 `device_id` の集合 (`AudioCommand::SetLoadingDevices`)。
 ///

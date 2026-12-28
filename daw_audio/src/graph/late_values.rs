@@ -17,10 +17,11 @@ use std::collections::HashMap;
 use common::automation::LaneReader;
 use common::mod_graph::{ModNode, NoteParams};
 use common::mod_plane::ModTickPlaneRef;
-use common::model::{AutomationLane, AutomationTarget, ClipContent, ContentId, Device, MASTER_TRACK_ID, ModRouting, ParamStoreAt, PluginInstance, Song};
+use common::model::{AutomationLane, AutomationTarget, ClipContent, ContentId, Device, LoopRegion, MASTER_TRACK_ID, ModRouting, ParamStoreAt, PluginInstance, Song};
 use common::song_index::{LaneView, ParamStore, ParamSubject, SongIndex};
 
 use super::delay_line::DelayLine;
+use super::late_transport::{LateTransport, Moment};
 use crate::automation::is_recording;
 use crate::engine_shared::RecordingLanes;
 use crate::launcher::render::{phase_at_frame, read_curve, read_lane};
@@ -47,8 +48,8 @@ impl<T: Copy> Line<T> {
         let (mut start, n) = (0, span.frames.min(self.out.len()));
         while start < n {
             let held = value(start as u32);
-            if !std::mem::replace(&mut self.primed, true) {
-                self.past.fill(held);
+            if !self.primed {
+                self.start_from(held);
             }
             let end = span.renews_after(start).min(n);
             for out in &mut self.out[start..end] {
@@ -58,12 +59,14 @@ impl<T: Copy> Line<T> {
         }
     }
 
-    fn at(&self, frame: u32) -> Option<T> {
-        self.out.get(frame as usize).copied()
+    /// これまでずっと `value` だったことにする。
+    fn start_from(&mut self, value: T) {
+        self.past.fill(value);
+        self.primed = true;
     }
 
-    fn delay(&self) -> u32 {
-        self.past.len() as u32
+    fn at(&self, frame: u32) -> Option<T> {
+        self.out.get(frame as usize).copied()
     }
 
     /// 再 compile を跨いで引き継ぐ。線が伸びたぶんは、手元の一番古い値が続いていたことにする。
@@ -170,14 +173,16 @@ pub struct SourceTrait {
     pub per_note: bool,
 }
 
-/// 1 つの program (か送り 1 本) が読む値の線。どちらも `key` (id と流れ) の昇順。
+/// 1 つの program (か送り 1 本) が読む値の線。`lanes` と `routings` は `key` (id と流れ) の昇順。
 #[derive(Default)]
 pub struct LateValues {
     lanes: Vec<LaneLine>,
     routings: Vec<RoutingLine>,
+    /// 同じ所に届く音の、曲の位置。
+    pub transport: LateTransport,
 }
 
-static NOTHING_LATE: LateValues = LateValues { lanes: Vec::new(), routings: Vec::new() };
+static NOTHING_LATE: LateValues = LateValues { lanes: Vec::new(), routings: Vec::new(), transport: LateTransport::NONE };
 
 /// 線を進めるのに要る、このブロックの曲の側。
 #[derive(Clone, Copy)]
@@ -188,8 +193,10 @@ pub struct BlockValues<'a> {
     pub rows: &'a RowSourceTable,
     pub plane: ModTickPlaneRef<'a>,
     pub recording_lanes: &'a RecordingLanes,
+    pub playing: bool,
     pub playhead_beats: f64,
     pub bpm: f32,
+    pub loop_region: LoopRegion,
     pub sample_rate: u32,
     pub frames: u32,
 }
@@ -266,6 +273,15 @@ impl LateValues {
 
     /// 置き場 `at` の線を 1 ブロックぶん進める。
     pub fn advance(&mut self, at: ParamStoreAt, now: &BlockValues<'_>) {
+        self.transport.advance(now.frames, || Moment {
+            playing: now.playing,
+            first_sample: now.plane.first_sample() as i64,
+            beat: now.playhead_beats,
+            bpm: now.bpm,
+            loop_region: now.loop_region,
+            row: now.rows.store_rows(at).track(),
+            sample_rate: now.sample_rate,
+        });
         if self.is_empty() {
             return;
         }
@@ -316,6 +332,7 @@ impl LateValues {
 
     /// 再 compile を跨いで線の中身を引き継ぐ (RT 上)。引き継がないと、曲を編集し続けている間、値が止まる。
     pub fn adopt_state_from(&mut self, old: &mut Self) {
+        self.transport.adopt(&mut old.transport);
         for new in &mut self.lanes {
             // つまみを替えたレーンの値は単位が違う。
             let found = old.lanes.binary_search_by_key(&new.key, |l| l.key).ok().map(|i| &mut old.lanes[i]);
@@ -330,6 +347,15 @@ impl LateValues {
                 adopt_line(&mut new.depth, &mut o.depth);
                 adopt_line(&mut new.note, &mut o.note);
             }
+        }
+    }
+
+    /// 録音中の plugin のつまみ `target` に、線が新しく付いた (クリップの無いレーンに録っている)。もう録り終えていても、
+    /// 録っている間の音が通り過ぎるまでは送らず、手で動かした値を残す (`advance` の録り始めと同じ)。
+    pub fn hold_recorded(&mut self, target: &AutomationTarget) {
+        let AutomationTarget::PluginParam { .. } = target else { return };
+        for line in self.lanes.iter_mut().filter(|l| l.target == *target) {
+            line.curve.start_from(LaneAt::Held);
         }
     }
 
@@ -348,6 +374,8 @@ pub struct ValuePlane<'a> {
     now: ModTickPlaneRef<'a>,
     late: &'a LateValues,
     flow: Flow,
+    /// 鳴っているノートの所の遅れ ([`Self::late_note_time`])。
+    notes_lag: u32,
 }
 
 /// 遅れの無い読み口。
@@ -384,7 +412,7 @@ impl LaneValues<'_> {
 impl<'a> ValuePlane<'a> {
     #[must_use]
     pub fn new(now: ModTickPlaneRef<'a>, late: &'a LateValues) -> Self {
-        Self { now, late, flow: Flow::Audio }
+        Self { now, late, flow: Flow::Audio, notes_lag: 0 }
     }
 
     /// 音ではなくノートの位置の値を読む口。
@@ -401,6 +429,24 @@ impl<'a> ValuePlane<'a> {
     #[must_use]
     pub fn first_sample(&self) -> u64 {
         self.now.first_sample()
+    }
+
+    /// `lag` 遅れてノートが届く plugin のための読み口。
+    #[must_use]
+    pub fn with_notes_late_by(self, lag: u32) -> Self {
+        Self { notes_lag: lag, ..self }
+    }
+
+    /// `frame` に鳴っているノートの所の時刻 (拍, 秒)。遅れが無ければ `None` (いまの時刻のまま)。
+    #[must_use]
+    pub fn late_note_time(&self, frame: u32) -> Option<(f64, f64)> {
+        (self.notes_lag > 0).then(|| self.late.transport.at(self.notes_lag, frame)).flatten().map(|here| here.note_time())
+    }
+
+    /// 遅れて届く音の、再生の状態の記録。
+    #[must_use]
+    pub fn late_transport(&self) -> &'a LateTransport {
+        &self.late.transport
     }
 
     /// 変調の刻みの頭の frame。
@@ -465,18 +511,6 @@ impl<'a> ValuePlane<'a> {
         let late = self.routing(r).and_then(|l| l.note.as_ref()?.at(frame));
         Some((node, late.unwrap_or(Some(now))?))
     }
-
-    /// `subject` のつまみへ遅れて届く値があれば、その遅れ。
-    #[must_use]
-    pub fn delay_of(&self, store: ParamStore<'_>, subject: ParamSubject) -> Option<u32> {
-        if self.late.is_empty() {
-            return None;
-        }
-        let lanes = store.lanes_of(subject).filter_map(|v| self.late.lane((v.lane.id, self.flow))).map(|l| l.curve.delay());
-        let routings = store.targets_of(subject).flat_map(|(_, rs)| rs.iter()).filter_map(|r| self.routing(r));
-        let moved = routings.flat_map(|l| [l.scalar.as_ref().map(Line::delay), l.depth.as_ref().map(Line::delay)]).flatten();
-        lanes.chain(moved).max()
-    }
 }
 
 #[cfg(test)]
@@ -516,8 +550,10 @@ mod tests {
             rows: &RowSourceTable::default(),
             plane,
             recording_lanes: rec,
+            playing: true,
             playhead_beats: f64::from(block * FRAMES) / 24_000.0,
             bpm: 120.0,
+            loop_region: LoopRegion::default(),
             sample_rate: 48_000,
             frames: FRAMES,
         });
