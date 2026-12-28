@@ -1254,6 +1254,7 @@ dependencies = [
 name = "daw_gui"
 version = "0.1.0"
 dependencies = [
+ "alsa",
  "anyhow",
  "boa_engine",
  "common",
