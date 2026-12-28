@@ -6,19 +6,17 @@
 //! (最初は畳む) に入れる。文字 (本文) とミュートは帯の先頭の行 (`mod.rs`)。数値欄の値は選んでいるクリップ
 //! 全部を畳んだ値 (割れていれば「—」)、編集は全部へ送る。
 
-use daw_ui_core::{Edit, ScrubableNumberFormat, ScrubableNumberStyle, Ui};
+use daw_ui_core::{Edit, ScrubableNumberStyle, Ui};
 use daw_ui_renderer::Rect;
 
-use common::model::{
-    AutomationTarget, ChainRef, Clip, EventFade, FONT_SIZE_PX_MAX, FONT_SIZE_PX_MIN, TextAlign, TextBuiltinParam,
-    TextContent,
-};
+use common::model::{AutomationTarget, ChainRef, Clip, EventFade, TextAlign, TextBuiltinParam, TextContent};
 
 use super::super::form;
 use super::super::layout::FORM_ROW_PITCH;
 use super::super::{band, scrub_style, vocab};
 use super::ClipFields;
 use crate::app::{AppData, AppEvent, DiscreteClipEdit, InspectorScrubField};
+use crate::automation_value::automation_value_display;
 use crate::event_device::DeviceEvent;
 use crate::handler::inspector_selection::{fold_eq, fold_num};
 use crate::state::inspector_view::{ClipBandKind, InspectorDetail};
@@ -176,7 +174,7 @@ fn draw_style_details(
     y
 }
 
-/// 数値欄 1 行 (+「A」)。書式 / 範囲 / 送りは `TextContent::set_param` が収める範囲と一致させる。
+/// 数値欄 1 行 (+「A」)。書式・範囲・単位はレーンの値の表示 ([`automation_value_display`]) と同じ。
 fn num_row(
     app: &AppData,
     ui: &mut Ui<'_, AppData>,
@@ -188,34 +186,15 @@ fn num_row(
 ) -> f32 {
     use TextBuiltinParam as F;
     let c = &f.c;
-    let (fmt, range, sensitivity): (ScrubableNumberFormat, Option<(f64, f64)>, f32) = match field {
-        // 位置と大きさ (0..1)。
-        F::X | F::Y | F::W | F::H => (ScrubableNumberFormat::Decimal(3), Some((0.0, 1.0)), 0.004),
-        // 回転: 度 (書くときに -π..π へ折り返す。range は modulation の色帯用)。
-        F::Rotation => (ScrubableNumberFormat::Decimal(1), Some((-180.0, 180.0)), 1.0),
-        F::FontSize => {
-            (ScrubableNumberFormat::Decimal(1), Some((f64::from(FONT_SIZE_PX_MIN), f64::from(FONT_SIZE_PX_MAX))), 0.5)
-        }
-        // 不透明度 / RGBA (0..1)。
-        F::Opacity
-        | F::FillR
-        | F::FillG
-        | F::FillB
-        | F::FillA
-        | F::OutlineR
-        | F::OutlineG
-        | F::OutlineB
-        | F::OutlineA
-        | F::ShadowR
-        | F::ShadowG
-        | F::ShadowB
-        | F::ShadowA => (ScrubableNumberFormat::Decimal(3), Some((0.0, 1.0)), 0.004),
-        // 縁の太さ / 影のぼかし (px, >= 0)。
-        F::OutlineWidth | F::ShadowBlur => (ScrubableNumberFormat::Decimal(1), Some((0.0, 1024.0)), 0.5),
-        // 影のずれ (px、上下とも自由)。
-        F::ShadowOffsetX | F::ShadowOffsetY => (ScrubableNumberFormat::Decimal(1), None, 0.5),
+    let display = automation_value_display(&AutomationTarget::TextBuiltin(field), None);
+    let (range, sensitivity) = match field {
+        // 影のずれは目盛の外へも置ける。
+        F::ShadowOffsetX | F::ShadowOffsetY => (None, 0.5),
+        F::FontSize | F::OutlineWidth | F::ShadowBlur => (Some(display.range), 0.5),
+        F::Rotation => (Some(display.range), 1.0),
+        _ => (Some(display.range), 0.004),
     };
-    let shown = |t: &TextContent| f64::from(if field == F::Rotation { t.param(field).to_degrees() } else { t.param(field) });
+    let shown = |t: &TextContent| (display.to_display)(f64::from(t.param(field)));
     let style = ScrubableNumberStyle { sensitivity, range, ..scrub_style(&app.theme) };
     let next = form::scrub_row(
         ui,
@@ -227,15 +206,11 @@ fn num_row(
         fold_num(texts.iter().map(|(_, t)| shown(t))),
         // dblclick で戻す値 = 新しい字幕の既定値 (model の `Default` が SSoT、automation lane の既定値と同じ出どころ)。
         shown(&TextContent::default()),
-        fmt,
+        display.format,
         &style,
         InspectorScrubField::Text(field),
         f.mod_owner(),
-        move |t, v| {
-            // 回転だけ度 → radians。
-            let value = if field == F::Rotation { (v as f32).to_radians() } else { v as f32 };
-            AppEvent::SetClipTextParam { target: t, param: field, value }
-        },
+        move |t, v| AppEvent::SetClipTextParam { target: t, param: field, value: (display.from_display)(v) as f32 },
     );
     let on = f.automated(&AutomationTarget::TextBuiltin(field));
     form::auto_toggle(ui, app, (text_field_id(field), "auto"), c, y, on, move |_| toggle_text_automation(field, on));

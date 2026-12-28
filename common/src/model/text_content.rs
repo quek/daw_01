@@ -11,7 +11,7 @@
 use bincode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 
-use super::{Clip, ClipContent, EventFade, FadeCurve, TextBuiltinParam, is_zero_f64};
+use super::{Clip, ClipContent, EventFade, FadeCurve, ParamRange, TextBuiltinParam, is_zero_f64};
 
 /// 字幕の横方向の揃え (`docs/plan_text_overlay.md` §1.5)。縦は 1 行なので枠の中央に固定。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Encode, Decode)]
@@ -125,9 +125,73 @@ impl ClipFade {
     }
 }
 
-/// 字幕の文字の大きさ (動画の解像度での px) の範囲。
-pub const FONT_SIZE_PX_MIN: f32 = 1.0;
-pub const FONT_SIZE_PX_MAX: f32 = 4096.0;
+impl TextBuiltinParam {
+    pub const ALL: [Self; 23] = [
+        Self::X,
+        Self::Y,
+        Self::W,
+        Self::H,
+        Self::Opacity,
+        Self::Rotation,
+        Self::FontSize,
+        Self::FillR,
+        Self::FillG,
+        Self::FillB,
+        Self::FillA,
+        Self::OutlineR,
+        Self::OutlineG,
+        Self::OutlineB,
+        Self::OutlineA,
+        Self::OutlineWidth,
+        Self::ShadowR,
+        Self::ShadowG,
+        Self::ShadowB,
+        Self::ShadowA,
+        Self::ShadowOffsetX,
+        Self::ShadowOffsetY,
+        Self::ShadowBlur,
+    ];
+
+    /// 値域 (枠・色・不透明度は割合、回転は radian、ほかは動画の解像度での px)。**唯一の表** — オートメーションの目盛・
+    /// 書く値 ([`TextContent::set_param`])・外から来た値 ([`TextContent::sanitize`])・画面の欄が全部ここを引く。
+    #[must_use]
+    pub fn range(self) -> ParamRange {
+        match self {
+            Self::Rotation => crate::automation::ROTATION,
+            Self::FontSize => ParamRange::Linear { lo: 1.0, hi: 4096.0 },
+            Self::OutlineWidth | Self::ShadowBlur => ParamRange::Linear { lo: 0.0, hi: 1024.0 },
+            Self::ShadowOffsetX | Self::ShadowOffsetY => ParamRange::Linear { lo: -1024.0, hi: 1024.0 },
+            Self::X
+            | Self::Y
+            | Self::W
+            | Self::H
+            | Self::Opacity
+            | Self::FillR
+            | Self::FillG
+            | Self::FillB
+            | Self::FillA
+            | Self::OutlineR
+            | Self::OutlineG
+            | Self::OutlineB
+            | Self::OutlineA
+            | Self::ShadowR
+            | Self::ShadowG
+            | Self::ShadowB
+            | Self::ShadowA => ParamRange::Linear { lo: 0.0, hi: 1.0 },
+        }
+    }
+
+    /// `value` をこの欄が持てる値へ揃える: 回転は `-π..π` へ折り返し、影のずれはそのまま (目盛の外へも置ける)、ほかは
+    /// 値域 ([`Self::range`]) へ収める。
+    #[must_use]
+    pub fn fit(self, value: f32) -> f32 {
+        match self {
+            Self::Rotation => super::wrap_angle(value),
+            Self::ShadowOffsetX | Self::ShadowOffsetY => value,
+            _ => self.range().clamp(value),
+        }
+    }
+}
 
 /// 数値の欄 ([`TextBuiltinParam`]) と field の対応表。読む [`TextContent::param`] と書く [`TextContent::set_param`] が
 /// 同じこれを使う。
@@ -168,63 +232,18 @@ impl TextContent {
         *param_field!(self, p, &)
     }
 
-    /// 数値の欄 `p` へ書く。値は欄の値域へ揃える: 枠・色・不透明度は `0..=1`、回転は `-π..π` へ折り返し、縁の太さと
-    /// 影のぼかしは負にしない。
+    /// 数値の欄 `p` へ書く。値は欄の持てる値へ揃える ([`TextBuiltinParam::fit`])。
     pub fn set_param(&mut self, p: TextBuiltinParam, value: f32) {
-        use TextBuiltinParam as P;
-        *param_field!(self, p, &mut) = match p {
-            P::Rotation => super::wrap_angle(value),
-            P::FontSize => value.clamp(FONT_SIZE_PX_MIN, FONT_SIZE_PX_MAX),
-            P::OutlineWidth | P::ShadowBlur => value.max(0.0),
-            P::ShadowOffsetX | P::ShadowOffsetY => value,
-            P::X
-            | P::Y
-            | P::W
-            | P::H
-            | P::Opacity
-            | P::FillR
-            | P::FillG
-            | P::FillB
-            | P::FillA
-            | P::OutlineR
-            | P::OutlineG
-            | P::OutlineB
-            | P::OutlineA
-            | P::ShadowR
-            | P::ShadowG
-            | P::ShadowB
-            | P::ShadowA => value.clamp(0.0, 1.0),
-        };
+        *param_field!(self, p, &mut) = p.fit(value);
     }
 
-    /// 外から来た値 (ファイル / クリップボード) を描ける値にする: 非有限は既定値に、文字の大きさは範囲の中へ。
+    /// 外から来た値 (ファイル / クリップボード) を描ける値にする: 非有限は既定値に、ほかは欄の持てる値へ揃える。
     pub fn sanitize(&mut self) {
         let default = Self::default();
-        let colors = [
-            (&mut self.fill_color, default.fill_color),
-            (&mut self.outline_color, default.outline_color),
-            (&mut self.shadow_color, default.shadow_color),
-        ];
-        let colors = colors.into_iter().flat_map(|(color, default)| color.iter_mut().zip(default));
-        let rest = [
-            (&mut self.font_size_px, default.font_size_px),
-            (&mut self.outline_width_px, default.outline_width_px),
-            (&mut self.shadow_offset_px.0, default.shadow_offset_px.0),
-            (&mut self.shadow_offset_px.1, default.shadow_offset_px.1),
-            (&mut self.shadow_blur_px, default.shadow_blur_px),
-            (&mut self.x, default.x),
-            (&mut self.y, default.y),
-            (&mut self.w, default.w),
-            (&mut self.h, default.h),
-            (&mut self.opacity, default.opacity),
-            (&mut self.rotation_radians, default.rotation_radians),
-        ];
-        for (value, default) in colors.chain(rest) {
-            if !value.is_finite() {
-                *value = default;
-            }
+        for p in TextBuiltinParam::ALL {
+            let value = self.param(p);
+            self.set_param(p, if value.is_finite() { value } else { default.param(p) });
         }
-        self.font_size_px = self.font_size_px.clamp(FONT_SIZE_PX_MIN, FONT_SIZE_PX_MAX);
     }
 
     /// (VOICEVOX のトラックで) 声にできる文か。 文の無い字幕と、歌詞の字幕は読まない。
@@ -360,5 +379,26 @@ mod tests {
         let linked = ClipKey { clip_id: 2, ..KEY };
         assert!(song.set_clip_fade(linked, 0, |f| EventFade { fade_in_beats: 1.0, ..f }));
         assert_eq!(clips(&song).iter().map(|c| c.fade.in_beats).collect::<Vec<_>>(), [3.0, 1.0]);
+    }
+
+    /// 外から来た値は、非有限なら既定値、範囲の外なら端 (回転は折り返し、影のずれはそのまま)。
+    #[test]
+    fn sanitize_brings_every_param_into_range() {
+        let default = TextContent::default();
+        for p in TextBuiltinParam::ALL {
+            let sanitized = |value: f32| {
+                let mut text = default.clone();
+                *param_field!(text, p, &mut) = value;
+                text.sanitize();
+                text.param(p)
+            };
+            assert_eq!(sanitized(f32::NAN), default.param(p), "{p:?}");
+            let (lo, hi) = p.range().bounds();
+            match p {
+                TextBuiltinParam::ShadowOffsetX | TextBuiltinParam::ShadowOffsetY => assert_eq!(sanitized(5000.0), 5000.0),
+                TextBuiltinParam::Rotation => assert!((sanitized(4.0) - (4.0 - std::f32::consts::TAU)).abs() < 1e-5),
+                _ => assert_eq!((sanitized(-9999.0), sanitized(9999.0)), (lo as f32, hi as f32), "{p:?}"),
+            }
+        }
     }
 }
