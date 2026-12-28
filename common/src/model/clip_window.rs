@@ -32,18 +32,16 @@ pub trait ClipWindow: Clone {
     /// 端に付くものを持たない窓 (オートメーション) は何もしない。
     fn cut_edges(&mut self, _head: f64, _tail: f64) {}
 
-    /// 外から来た窓 (ファイル / クリップボード) を使える値にする: 非有限の位置は 0 に、端に付くもの
-    /// ([`Self::sanitize_edges`]) は値域へ。 長さが正でなければ `false` (= 捨てる)。
+    /// 外から来た窓を使える値にする ([`sanitized_window`])。端に付くもの ([`Self::sanitize_edges`]) は値域へ。
+    /// `false` なら捨てる。
     fn sanitize(&mut self) -> bool {
-        if !self.window_start().is_finite() {
-            self.set_window_start(0.0);
-        }
-        // offset は負も正当 (左端を外へ伸ばした clip)。
-        if !self.window_offset().is_finite() {
-            self.set_window_offset(0.0);
-        }
+        let Some((start, offset)) = sanitized_window(self.window_start(), self.window_len(), self.window_offset()) else {
+            return false;
+        };
+        self.set_window_start(start);
+        self.set_window_offset(offset);
         self.sanitize_edges();
-        self.window_len().is_finite() && self.window_len() > 0.0
+        true
     }
 
     /// 端に付くもの ([`Self::cut_edges`]) の値域を正す。
@@ -83,6 +81,14 @@ pub trait ClipWindow: Clone {
         }
         Some(piece)
     }
+}
+
+/// 外から来た窓 (クリップボード) の、使える (開始, ずれ)。非有限は 0 (ずれは負も正当: 左端を外へ伸ばしたクリップ)。
+/// 長さが正でなければ `None` (= 捨てる)。
+#[must_use]
+pub fn sanitized_window(start: f64, len: f64, offset: f64) -> Option<(f64, f64)> {
+    let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
+    (len.is_finite() && len > 0.0).then(|| (finite(start), finite(offset)))
 }
 
 /// 窓の左端から `local` 拍の所が、長さ `len` の窓の中か (両端ちょうども中)。

@@ -6,7 +6,7 @@ use crate::launcher_time::RowTimeline;
 use crate::note_ops::{NoteLookup, edit_notes};
 use crate::state::inspector_view::ClipBandKind;
 use crate::text_compose::{ActiveTextFrame, active_text_sources_at};
-use common::model::{ClipContent, EventFade};
+use common::model::{ClipContent, EVENT_GAIN_DB, EventFade};
 
 impl AppData {
     /// `target` clip の `reversed` 値を読む (Inspector の欄と同じ片から)。 audio でない / 見えている event が無いなら
@@ -220,7 +220,7 @@ impl AppData {
     }
 
     pub(crate) fn set_clip_audio_event_gain_db(&mut self, target: ClipKey, gain_db: f32) {
-        let gain_db = gain_db.clamp(-80.0, 24.0);
+        let gain_db = gain_db.clamp(*EVENT_GAIN_DB.start(), *EVENT_GAIN_DB.end());
         self.mutate_audio_events_in_clip(target, |e| e.gain_db = gain_db);
     }
 

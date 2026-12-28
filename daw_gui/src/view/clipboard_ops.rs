@@ -172,17 +172,19 @@ pub(crate) fn paste_from_clipboard(
     use crate::clipboard::ClipboardPayload as P;
     // 貼り先 (ポインタが合う面) が無ければ `None` = 貼らずに理由を出す。
     let content = match env.payload {
-        P::Notes(notes) => {
+        P::Notes(mut notes) => {
+            common::model::sanitize_notes(&mut notes);
             let at = if is_pianoroll_active && peph.audio_editor_clip.is_none() { peph.pianoroll_hover_beat } else { None };
-            at.map(|at| PasteContent::Notes { notes: crate::clipboard::sanitize_notes(notes), at })
+            at.map(|at| PasteContent::Notes { notes, at })
         }
-        P::AudioEvents(events) => {
+        P::AudioEvents(mut events) => {
+            common::model::sanitize_audio_events(&mut events);
             let at = if is_pianoroll_active && peph.audio_editor_clip.is_some() {
                 peph.audio_editor_hover_beat_in_clip
             } else {
                 None
             };
-            at.map(|at| PasteContent::AudioEvents { events: crate::clipboard::sanitize_audio_events(events), at })
+            at.map(|at| PasteContent::AudioEvents { events, at })
         }
         // Automation Editor の上ならそのクリップへ (セルはレーンの時間軸に居ないので
         // レーン + 拍では指せない)。

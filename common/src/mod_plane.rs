@@ -75,6 +75,18 @@ impl ModPlane {
         self.phases.clear();
     }
 
+    /// `other` の中身を写す (器が足りていれば確保しない)。
+    pub fn copy_from(&mut self, other: &Self) {
+        let Self { ids, values, depth_ids, depths, phases, phase_tick } = other;
+        self.clear();
+        self.ids.extend_from_slice(ids);
+        self.values.extend_from_slice(values);
+        self.depth_ids.extend_from_slice(depth_ids);
+        self.depths.extend_from_slice(depths);
+        self.phases.extend_from_slice(phases);
+        self.phase_tick = *phase_tick;
+    }
+
     /// 深さが動く変調 1 本を追加する (r.md #89 Q9)。
     pub fn push_depth(&mut self, routing_id: u32, depth: f32) {
         self.depth_ids.push(routing_id);

@@ -185,6 +185,17 @@ impl SongIndex {
         lookup(&self.track_pos, track_id)
     }
 
+    /// 全トラックの `(id, 位置)` (id 順)。
+    pub fn track_rows(&self) -> impl Iterator<Item = (u32, usize)> + '_ {
+        self.track_pos.iter().map(|&(id, pos)| (id, pos as usize))
+    }
+
+    /// トラックの行の数。
+    #[must_use]
+    pub fn track_count(&self) -> usize {
+        self.tracks.len()
+    }
+
     /// scene id の位置。
     #[must_use]
     pub fn scene_pos(&self, scene_id: u32) -> Option<usize> {

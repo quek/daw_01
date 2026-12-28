@@ -341,6 +341,12 @@ impl AppData {
             // 挿入位置は貼る前の Song で解決する (`Default` は組み込みの手前)。
             let at = dest_index.resolve(song, dest).unwrap_or(0);
             let mut created: Vec<Device> = Vec::new();
+            let mut own_chains = std::collections::HashSet::new();
+            for dc in &ordered {
+                common::model::for_each_chain(std::slice::from_ref(&dc.device), &mut |_, c| {
+                    own_chains.insert(c.id);
+                });
+            }
             for dc in &ordered {
                 let mut dev = dc.device.clone();
                 let from_other_track = dc.source_track != dest_track;
@@ -351,7 +357,7 @@ impl AppData {
                         inst.drop_ara_archive();
                     }
                 });
-                resolve_aux_refs_after_paste(song, &mut dev);
+                resolve_aux_refs_after_paste(song, &own_chains, &mut dev);
                 created.push(dev);
             }
             // 新 id・内蔵は追加分・番号 (`Fresh`) は一括で 1 回 (r.md #129 §5.7)。
@@ -733,16 +739,16 @@ fn retarget_self_track_aux(dev: &mut Device, src_track: u32, dest_track: u32) {
 }
 
 /// 貼り付け (別プロジェクト由来もありうる) の aux 参照解決。 実在しない track /
-/// chain を指す route は落とす。 aux 入力と aux 出力を対称に見る (トラックの貼り付け
+/// chain を指す route は落とす (`own_chains` = 一緒に貼る chain。元の id のまま残し、新しい id を振るときに指し直す)。 aux 入力と aux 出力を対称に見る (トラックの貼り付け
 /// `resolve_pasted_aux_refs` と同じ)。 **貼る前の Song で解決する** — 新しい id を振った
 /// 後だと、別プロジェクトの id が振ったばかりの id と偶然一致して無関係な先へ繋がる。
 /// 対象は `dev` 以下の全 device (aux 入力は内蔵 Comp / Bus Comp の SC も含む)。
-fn resolve_aux_refs_after_paste(song: &common::model::Song, dev: &mut Device) {
+fn resolve_aux_refs_after_paste(song: &common::model::Song, own_chains: &std::collections::HashSet<u64>, dev: &mut Device) {
     common::model::for_each_aux_slot_mut(std::slice::from_mut(dev), &mut |_, _, slot| {
         if let Some(route) = slot {
             let alive = match route.tap.source {
                 common::model::TapSource::Track(t) => song.track_by_id(t).is_some(),
-                common::model::TapSource::Chain(c) => song.chain_by_id(c).is_some(),
+                common::model::TapSource::Chain(c) => own_chains.contains(&c) || song.chain_by_id(c).is_some(),
             };
             if !alive {
                 *slot = None;

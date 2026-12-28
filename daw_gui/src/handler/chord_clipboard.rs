@@ -4,15 +4,12 @@
 //! `ChordTrackEvent::PlaceMany` (上書き規則で置く、1 undo step)。貼り先はポインタが帯の上にあるときの
 //! その拍 (`view::clipboard_ops::paste_from_clipboard` が決める)。
 
-use common::model::ChordEvent;
+use common::model::{ChordEvent, at_or_after, same_beat};
 
 use crate::app::AppEvent;
 use crate::clipboard::{ClipboardEnvelope, ClipboardPayload};
 use crate::event_chord::ChordTrackEvent;
 use crate::state::AppData;
-
-/// 貼った箱を見つけるときの位置の許容差 (拍)。
-const EPS: f64 = 1e-9;
 
 impl AppData {
     /// 選んでいる箱の写し (最も早い箱を 0 とした相対、id 0)。選択が無ければ `None`。
@@ -56,8 +53,8 @@ impl AppData {
             .chords
             .iter()
             .filter(|c| {
-                let i = starts.partition_point(|&s| s < c.start_beat - EPS);
-                starts.get(i).is_some_and(|&s| (s - c.start_beat).abs() < EPS)
+                let i = starts.partition_point(|&s| !at_or_after(s, c.start_beat));
+                starts.get(i).is_some_and(|&s| same_beat(s, c.start_beat))
             })
             .map(|c| c.id)
             .collect();

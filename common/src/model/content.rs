@@ -873,6 +873,7 @@ pub struct AudioEvent {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub take_origins: Vec<TakeOrigin>,
 
+    /// 音量 (dB)。有効範囲は [`EVENT_GAIN_DB`]。
     pub gain_db: f32,
     pub pan: f32,
     /// 移調量 (半音)。有効範囲は [`PITCH_SEMITONES_LIMIT`]。
@@ -992,6 +993,9 @@ pub struct TakeOrigin {
 /// r.md #40 以前は setter が ±96、貼り付け sanitize が ±48 と割れていて、
 /// コピー&ペーストするだけで値が静かに切られていた。
 pub const PITCH_SEMITONES_LIMIT: f32 = 96.0;
+
+/// [`AudioEvent::gain_db`] の範囲 (dB)。setter / inspector / 貼り付けの検査が引く。
+pub const EVENT_GAIN_DB: std::ops::RangeInclusive<f32> = -80.0..=24.0;
 
 /// [`AudioEvent::formant_semitones`] の絶対値上限 (半音)。±4 oct は Melodyne の
 /// フォルマントツール (cent 単位で数千 cent) の実用域を包含する。
