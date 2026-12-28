@@ -10,7 +10,7 @@
 //!
 //! wire に載らないロジックだけを持つ (`common/build.rs` の `WIRE_SOURCES` 対象外)。
 
-use crate::model::{AudioChordSpan, Chord, ChordKind, SourceChord, Spelling, Tensions};
+use crate::model::{AudioChordSpan, Chord, ChordKind, SourceChord, Spelling, Tensions, at_or_after, same_beat};
 
 /// 検出の設定 (Cubase の Create Chord Events ダイアログに相当)。
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -318,7 +318,7 @@ fn merge_runs(found: Vec<(f64, f64, Chord)>) -> Vec<SourceChord> {
     let mut out: Vec<SourceChord> = Vec::with_capacity(found.len());
     for (a, b, chord) in found {
         match out.last_mut() {
-            Some(last) if last.chord == chord && (last.start_beat + last.len_beats - a).abs() < 1e-9 => {
+            Some(last) if last.chord == chord && same_beat(last.start_beat + last.len_beats, a) => {
                 last.len_beats = b - last.start_beat;
             }
             _ => out.push(SourceChord { start_beat: a, len_beats: b - a, chord }),
@@ -481,14 +481,14 @@ fn split_window(
     let clip = |(a, b): (f64, f64)| (a.max(gap.0), b.min(gap.1));
     let chord_of = |r: (f64, f64)| {
         let (a, b) = clip(r);
-        (b - a > 1e-9).then(|| chord_in(notes, a, b, opts)).flatten()
+        (!at_or_after(a, b)).then(|| chord_in(notes, a, b, opts)).flatten()
     };
     let (a, b) = clip(cell);
-    if b - a <= 1e-9 {
+    if at_or_after(a, b) {
         return;
     }
     let whole = chord_of(cell);
-    if cell.1 - cell.0 > ARP_MIN_WINDOW_BEATS + 1e-9 {
+    if !at_or_after(ARP_MIN_WINDOW_BEATS, cell.1 - cell.0) {
         let mid = (cell.0 + cell.1) * 0.5;
         let (left, right) = (chord_of((cell.0, mid)), chord_of((mid, cell.1)));
         if whole.is_none() || (left.is_some() && right.is_some() && left != right) {

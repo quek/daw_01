@@ -825,18 +825,6 @@ pub fn for_each_parallel_mut(devices: &mut [Device], f: &mut impl FnMut(&mut Par
     }
 }
 
-/// [`for_each_chain`] の可変版 (chain だけ)。
-pub fn for_each_chain_mut(devices: &mut [Device], f: &mut impl FnMut(&mut ParallelChain)) {
-    for d in devices {
-        if let Device::Parallel(r) = d {
-            for c in &mut r.chains {
-                f(c);
-                for_each_chain_mut(&mut c.devices, f);
-            }
-        }
-    }
-}
-
 /// `devices` 以下の全 Parallel を訪問する (pre-order)。
 pub fn for_each_parallel<'a>(devices: &'a [Device], f: &mut impl FnMut(&'a Parallel)) {
     for d in devices {

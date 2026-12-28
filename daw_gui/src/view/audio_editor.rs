@@ -22,6 +22,7 @@ use daw_ui_core::{
 };
 use daw_ui_renderer::{Color, LineBatch, LineSegment, Rect, RectCommand};
 
+use common::model::same_beat;
 use common::snap::SnapConfig;
 use crate::view::clip_ruler;
 use crate::app::{AppData, AppEvent, AudioEventTrimSide, MIN_AUDIO_EDITOR_VIEW_LEN_BEATS};
@@ -329,7 +330,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
                     let dx_beats = -((sx + sy) as f64) * beats_per_px * speed;
                     let new_start =
                         (view_start_beat + dx_beats).clamp(min_view_start, max_view_start);
-                    if (new_start - view_start_beat).abs() > 1e-9 {
+                    if !same_beat(new_start, view_start_beat) {
                         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                             app.handle_event(AppEvent::SetAudioEditorScroll(new_start));
                         }));

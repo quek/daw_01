@@ -20,7 +20,7 @@
 //!
 //! 鍵盤は **書いた音** (追従しない) に曲の移調 (r.md #130、呼び出し側が解いた `transpose`) だけ足す。
 
-use common::model::{ChordEvent, Song, Voicing};
+use common::model::{ChordEvent, Song, Voicing, at_or_after, same_beat};
 use common::process_data::MAX_EVENTS;
 use common::song_index::SongIndex;
 
@@ -179,7 +179,7 @@ impl ChordAuditionVoices {
     fn same_chord(&self, c: &PlannedChord, transpose: i32) -> bool {
         self.is_sounding()
             && self.transpose == transpose
-            && (self.chord_start - c.start_beat).abs() < 1e-9
+            && same_beat(self.chord_start, c.start_beat)
             && self.chord_keys[..usize::from(self.chord_n)] == *c.keys()
     }
 
@@ -270,12 +270,12 @@ pub fn emit(
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         (f as u32).min(frames.saturating_sub(1))
     };
-    let first = plan.chords.partition_point(|c| c.end_beat <= playhead_beats + 1e-9);
+    let first = plan.chords.partition_point(|c| at_or_after(playhead_beats, c.end_beat));
     // 窓の先頭で鳴っているべきコード (窓より前に始まったもの)。
     let covering = plan
         .chords
         .get(first)
-        .filter(|c| c.start_beat <= playhead_beats + 1e-9 && (c.end_beat - playhead_beats) >= one_sample);
+        .filter(|c| at_or_after(playhead_beats, c.start_beat) && (c.end_beat - playhead_beats) >= one_sample);
     match covering {
         Some(c) if voices.same_chord(c, transpose) => {}
         Some(c) => {
@@ -288,7 +288,7 @@ pub fn emit(
         if c.start_beat >= end_beat {
             break;
         }
-        if c.start_beat > playhead_beats + 1e-9 {
+        if !at_or_after(playhead_beats, c.start_beat) {
             let t = frame_of(c.start_beat);
             voices.off_all(t, out);
             voices.on(c, transpose, t, out);

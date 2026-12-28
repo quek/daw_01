@@ -5,9 +5,9 @@
 
 use common::model::{
     AudioContent, AudioEvent, AudioSource, AudioSourcePath, AutomationTarget, ClipContent, FadeEdge, ImageBuiltinParam, ImageContent, ImageEvent, LaneRef, TextContent, VideoContent, VideoEvent,
+    sanitize_audio_events,
 };
 use daw_gui::app::{AppData, AppEvent, ClipEventRef};
-use daw_gui::clipboard::sanitize_audio_events;
 use daw_gui::event::AudioEventTrimSide;
 use daw_gui::event_launcher::{LauncherCellKey, LauncherEvent, LauncherRow};
 use daw_gui::image_compose::active_image_sources_at;
@@ -233,7 +233,9 @@ fn 負の拍から始まる音も_コピーと編集で動かない() {
     });
     resize(&mut app, 1, 3.0, 8.0);
     assert_eq!(events(&app)[0].event_start_in_clip_beats, -1.0, "前提");
-    assert_eq!(sanitize_audio_events(events(&app)), events(&app));
+    let mut checked = events(&app);
+    sanitize_audio_events(&mut checked);
+    assert_eq!(checked, events(&app));
 
     let start_after = |app: &mut AppData, event: AppEvent| {
         app.handle_event(event);
