@@ -53,6 +53,7 @@ mod section_ops;
 mod sections;
 mod session;
 mod source_pools;
+mod tempo_rescale;
 mod text_content;
 mod time_ops;
 mod time_selection;
@@ -414,7 +415,9 @@ pub use window_edit::{
 /// 曲線の名前を知らず開けない。
 /// v57: モジュレーターの速さの、音符の長さの段のレーン ([`ModParam::RateDiv`])。旧ファイルには存在しないので migration は
 /// 要らない。旧ビルドは住所の名前を知らず開けない。
-pub const CURRENT_VERSION: u32 = 57;
+/// v58: テンポを上げて次のクリップの頭で止まった Raw の音声クリップの記録 ([`Clip::tempo_stop`])。旧ファイルには
+/// 存在しないので migration は要らない。旧ビルドは黙って捨て、テンポを戻しても元の長さに戻らないので版で断る。
+pub const CURRENT_VERSION: u32 = 58;
 
 /// Stable id for shared clip content (notes). Allocated by
 /// `Song::alloc_content_id` and referenced by `Clip::content_id`.
@@ -1389,74 +1392,6 @@ impl Song {
     /// (sentinel) and ensures every referenced `content_id` has an
     /// entry in `clip_contents` (creating an empty one if missing —
     /// shouldn't happen in practice but keeps the invariant cheap).
-    /// project BPM が `old_bpm` → `new_bpm` に変わったとき、`StretchMode::Raw`
-    /// の audio clip を「実時間 (秒) 固定」で tempo に追従させる。Raw は source を
-    /// 元速度で鳴らす定義 (= Ableton Warp-off / Bitwig Raw) なので、tempo が変わると
-    /// 拍数で測った長さが変わる: BPM を倍にすると同じ秒数が倍の拍を占めるので、
-    /// グリッド上で 2 倍の長さに伸びる (`r.md` #7)。Stretch / Repitch / Slice は
-    /// 拍固定 (granular / tape で追従) なので対象外。
-    ///
-    /// 対象は「参照する `ClipContent::Audio` の **全 event が Raw**」な clip のみ。
-    /// その content の event 拍量 (`event_start_in_clip_beats` / `event_length_beats`
-    /// / fade) と、参照する各 clip の `length_beats` を `new_bpm / old_bpm` 倍する。
-    /// `Clip.start_beat` は拍位置に固定 (= テンポを変えても同じ小節から始まり、右へ
-    /// 伸びる)。content は pool 共有なので一度だけスケールし、参照する全 linked clip
-    /// の length をスケールする (audio clip は track 上にのみ置かれるので
-    /// automation_lanes / song_lanes は走査不要)。
-    ///
-    /// 秒固定の数学的定義: `secs = beats * 60 / bpm` を不変に保つ ⟺
-    /// `beats_new = beats_old * (new_bpm / old_bpm)`。退化入力 (bpm <= 0 / 非有限 /
-    /// 比 1.0) は no-op。Raw clip を 1 つ以上スケールしたら `true` を返す
-    /// (= 呼び出し側が再生 window 追従のため再 compile を送る合図)。
-    pub fn rescale_raw_clips_for_bpm(&mut self, old_bpm: f32, new_bpm: f32) -> bool {
-        if old_bpm <= 0.0 || new_bpm <= 0.0 || !old_bpm.is_finite() || !new_bpm.is_finite() {
-            return false;
-        }
-        let ratio = f64::from(new_bpm) / f64::from(old_bpm);
-        if (ratio - 1.0).abs() < f64::EPSILON {
-            return false;
-        }
-        // 1. Raw content (= 非空かつ全 event が Raw な Audio content) の event 拍量を
-        //    秒固定スケール。pool 走査なので共有 content も一度だけ。Raw と判定した
-        //    content の id を集めて、後段の clip 長スケールに使う。
-        let mut raw_content_ids: std::collections::HashSet<ContentId> =
-            std::collections::HashSet::new();
-        for (&cid, content) in self.clip_contents.iter_mut() {
-            let ClipContent::Audio(audio) = content else {
-                continue;
-            };
-            if audio.events.is_empty()
-                || !audio
-                    .events
-                    .iter()
-                    .all(|e| e.stretch_mode == StretchMode::Raw)
-            {
-                continue;
-            }
-            for event in &mut audio.events {
-                event.scale_beats(ratio);
-            }
-            raw_content_ids.insert(cid);
-        }
-        if raw_content_ids.is_empty() {
-            return false;
-        }
-        // 2. Raw content を参照する clip の length_beats をスケール (start_beat は固定)。
-        //    r.md #44: 内容窓の起点も content 拍量なので同じ比でスケールする
-        //    (= trim 済み clip でも「窓が content の同じ場所を見せ続ける」)。
-        //    v35 (r.md #87): launcher のセルも同じ content を指すので同じ比でスケールする
-        //    (漏らすと bpm 変更後にセルだけ窓が content とズレる)。
-        for track in &mut self.tracks {
-            for clip in track.all_clips_mut() {
-                if raw_content_ids.contains(&clip.content_id) {
-                    clip.length_beats *= ratio;
-                    clip.content_offset_beats *= ratio;
-                }
-            }
-        }
-        true
-    }
-
     pub fn ensure_clip_contents(&mut self) {
         // Collect all live content_ids first so we can bump the counter
         // above the highest one before allocating new ids for sentinels.
