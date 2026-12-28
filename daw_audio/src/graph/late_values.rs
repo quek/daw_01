@@ -69,10 +69,6 @@ impl<T: Copy> Line<T> {
         self.out.get(frame as usize).copied()
     }
 
-    fn delay(&self) -> u32 {
-        self.past.len() as u32
-    }
-
     /// 再 compile を跨いで引き継ぐ。線が伸びたぶんは、手元の一番古い値が続いていたことにする。
     fn adopt(&mut self, old: &mut Self) {
         if !old.primed {
@@ -514,18 +510,6 @@ impl<'a> ValuePlane<'a> {
         let (node, now) = self.now.note_params_at(r.source_id, frame)?;
         let late = self.routing(r).and_then(|l| l.note.as_ref()?.at(frame));
         Some((node, late.unwrap_or(Some(now))?))
-    }
-
-    /// `subject` のつまみへ遅れて届く値があれば、その遅れ。
-    #[must_use]
-    pub fn delay_of(&self, store: ParamStore<'_>, subject: ParamSubject) -> Option<u32> {
-        if self.late.is_empty() {
-            return None;
-        }
-        let lanes = store.lanes_of(subject).filter_map(|v| self.late.lane((v.lane.id, self.flow))).map(|l| l.curve.delay());
-        let routings = store.targets_of(subject).flat_map(|(_, rs)| rs.iter()).filter_map(|r| self.routing(r));
-        let moved = routings.flat_map(|l| [l.scalar.as_ref().map(Line::delay), l.depth.as_ref().map(Line::delay)]).flatten();
-        lanes.chain(moved).max()
     }
 }
 

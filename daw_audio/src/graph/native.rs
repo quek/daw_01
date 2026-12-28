@@ -223,7 +223,7 @@ impl ScopeSink for DeviceScopeBridgeHandle {
 /// `ChainOp::Native` 1 つを現在のバスへ適用する (audio 置換・MIDI 素通し)。device が無い / 種類違いは素通し、GR 0。
 ///
 /// 値がレーンか変調で動く間は [`CONTROL`] サンプルずつ解き直す (buffer ごとの値では、大きな buffer や書き出しで段に
-/// なって聞こえる)。区切りは曲の中のサンプル位置で数える (buffer の大きさで音が変わらないように)。動かない device は
+/// なって聞こえる)。区切りは、届く音の曲の中のサンプル位置で数える (buffer の大きさで音が変わらないように)。動かない device は
 /// buffer をまとめて 1 回。遅れ (`lag`) のある所では、届く音の位置が飛ぶ所 (ループの折り返しなど) とテンポの変わる所でも
 /// 区切る。区間の中の順は [`NativeScratch::run_span`]。
 #[allow(clippy::too_many_arguments)]
@@ -246,18 +246,19 @@ pub fn run_native(
         ns.readout = NativeReadout::default();
         return;
     };
-    let late = crate::automation::native_values_move(ctx.owner_store(), ctx.rows, dev.id, ctx.values);
-    // 遅れて届く値の区切りは、届く音の位置で数える (曲の頭より前から数えてもよいよう、周期の中で引く)。
-    let grid = CONTROL as u64;
-    #[allow(clippy::cast_possible_truncation)]
-    let offset = ((ctx.values.first_sample() + grid - u64::from(late.unwrap_or(0)) % grid) % grid) as usize;
+    let moves = crate::automation::native_values_move(ctx.owner_store(), ctx.rows, dev.id, ctx.values);
     let mut shown: Option<NativeReadout> = None;
     let mut start = 0;
     while start < n {
         #[allow(clippy::cast_possible_truncation)]
         let frame = start as u32;
         let here = ctx.transport(lag, frame);
-        let end = if late.is_some() { (start + CONTROL - (offset + start) % CONTROL).min(n) } else { n };
+        let end = if moves {
+            let past = (here.moment.first_sample + here.offset).rem_euclid(CONTROL as i64);
+            (start + CONTROL - past as usize).min(n)
+        } else {
+            n
+        };
         let end = end.min(start + ctx.steady(lag, frame) as usize);
         let v = resolve_values(ctx, dev, track_id, start);
         if !v.bypassed && ns.listens(ctx) {
