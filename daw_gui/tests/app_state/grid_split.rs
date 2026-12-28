@@ -296,3 +296,96 @@ fn オーディオエディタの_shift_e_は_event_をグリッド線で割る(
     assert_eq!(audio.events[0].id, 1, "先頭の片が元の id");
     assert_eq!(app.selected_audio_event_indices(), vec![0, 1], "片は全部選択される");
 }
+
+/// 割った 2 つの片 (同じ中身の窓 0〜4 と 4〜8) を並べて出す。
+fn app_with_pieces(notes: Vec<Note>) -> AppData {
+    let mut app = app_with_midi(&[(1, 0.0, 4.0), (2, 4.0, 4.0)], notes);
+    app.edit_song(|song| song.tracks[0].clips[1].content_offset_beats = 4.0);
+    app.handle_event(AppEvent::SetClipSelection([1, 2].map(|clip_id| ClipKey { track_id: TRACK, clip_id }).to_vec()));
+    app
+}
+
+/// ピアノロールの分割は、鳴っている部分だけを切る。境目を越えた薄い尻を切ると、後ろの片が隣のクリップで鳴り出す。
+#[test]
+fn ピアノロールの分割は薄い尻を切らない() {
+    let left = ClipKey { track_id: TRACK, clip_id: 1 };
+    let mut app = app_with_pieces(vec![note(1, 2.0, 4.0, 60, None)]);
+    piano_grid(&mut app, GRID_1_4, true);
+    app.cur.peph.pianoroll_hover_beat_song_raw = Some(5.0);
+    app.handle_event(split(SplitSurface::Notes, SplitAt::Cursor { snap: true }));
+    assert_eq!(notes_of(&app, left), [(2.0, 4.0, 60, None)], "尻の上では切れない");
+    app.handle_event(split(SplitSurface::Notes, SplitAt::Grid));
+    assert_eq!(notes_of(&app, left), [(2.0, 1.0, 60, None), (3.0, 3.0, 60, None)], "境目より先では切らない");
+}
+
+/// 結合は同じクリップの中だけ。割った片の境目の両側はつながず、理由を出す。
+#[test]
+fn 結合はクリップの境目をまたがない() {
+    let left = ClipKey { track_id: TRACK, clip_id: 1 };
+    let join = || AppEvent::SplitJoin(SplitJoinEvent::Join { surface: SplitSurface::Notes });
+    let select = |app: &mut AppData, notes: &[(u32, u32)]| {
+        let key = |&(clip_id, note)| daw_gui::app::NoteKey { clip: ClipKey { track_id: TRACK, clip_id }, note };
+        app.handle_event(AppEvent::SetNoteSelection(notes.iter().map(key).collect()));
+    };
+    let across = vec![note(1, 3.0, 1.0, 60, None), note(2, 4.0, 1.0, 60, None)];
+    let mut app = app_with_pieces(across.clone());
+    select(&mut app, &[(1, 1), (2, 2)]);
+    app.handle_event(join());
+    assert_eq!(notes_of(&app, left).len(), 2);
+    assert!(app.ui_ephemeral.status_message.contains("別のクリップ"), "{}", app.ui_ephemeral.status_message);
+
+    let mut app = app_with_pieces([vec![note(3, 1.0, 1.0, 60, None), note(4, 6.0, 1.0, 60, None)], across].concat());
+    select(&mut app, &[(1, 3), (1, 1), (2, 2), (2, 4)]);
+    app.handle_event(join());
+    assert_eq!(notes_of(&app, left), [(1.0, 3.0, 60, None), (4.0, 3.0, 60, None)], "片ごとに 1 本ずつ");
+}
+
+/// 結合の組は、クリップごとに選択から作る: 別のトラックの同じ番号のクリップとは混ざらず、リンクした短い写しを並べていても
+/// 長い写しの中ではつながり、窓の外に隠れたノートとはつながない。
+#[test]
+fn 結合の組はクリップごとに作る() {
+    let join = || AppEvent::SplitJoin(SplitJoinEvent::Join { surface: SplitSurface::Notes });
+    let pick = |app: &mut AppData, keys: &[(ClipKey, u32)]| {
+        let keys = keys.iter().map(|&(clip, note)| daw_gui::app::NoteKey { clip, note });
+        app.handle_event(AppEvent::SetNoteSelection(keys.collect()));
+    };
+    let pair = || vec![note(1, 3.0, 1.0, 60, None), note(2, 4.0, 1.0, 60, None)];
+
+    let mut app = app_with_pieces(pair());
+    app.edit_song(|song| {
+        let mut piece = song.tracks[0].clips.remove(1);
+        piece.id = 1;
+        song.tracks.push(daw_gui::app::track_with(|t| (t.id, t.clips) = (77, vec![piece])));
+    });
+    let other = ClipKey { track_id: 77, clip_id: 1 };
+    app.handle_event(AppEvent::SetClipSelection(vec![A, other]));
+    pick(&mut app, &[(A, 1), (other, 2)]);
+    assert_eq!(app.selected_note_ids().len(), 2, "前提");
+    app.handle_event(join());
+    assert_eq!(notes_of(&app, A).len(), 2, "別のトラックの片とはつながない");
+
+    let mut app = app_with_midi(&[(1, 0.0, 4.0), (2, 8.0, 8.0)], vec![note(1, 1.0, 1.0, 60, None), note(2, 5.0, 1.0, 60, None)]);
+    app.handle_event(AppEvent::SetClipSelection(vec![A, B]));
+    pick(&mut app, &[(A, 1), (B, 1), (B, 2)]);
+    app.handle_event(join());
+    assert_eq!(notes_of(&app, B), [(1.0, 5.0, 60, None)], "長い写しの中ではつながる");
+
+    // 頭を 2 拍詰めたクリップの、隠れたノート (0〜1 拍) と鳴るノート (3〜4 拍)。
+    let mut app = app_with_midi(&[(1, 0.0, 8.0)], vec![note(1, 0.0, 1.0, 60, None), note(2, 3.0, 1.0, 60, None)]);
+    app.edit_song(|song| {
+        let clip = &mut song.tracks[0].clips[0];
+        (clip.start_beat, clip.length_beats, clip.content_offset_beats) = (2.0, 6.0, 2.0);
+    });
+    app.handle_event(AppEvent::SetClipSelection(vec![A]));
+    pick(&mut app, &[(A, 1), (A, 2)]);
+    app.handle_event(join());
+    assert_eq!(notes_of(&app, A).len(), 2, "隠れたノートとはつながない");
+
+    // 窓がずれて重なる写し: つないだノートを、もう片方の組がまたつながない (またつなぐと、先の写しが何も鳴らなくなる)。
+    let mut app = app_with_midi(&[(1, 0.0, 6.0), (2, 8.0, 4.0)], [(1, 1.0), (2, 3.0), (3, 6.0)].map(|(id, at)| note(id, at, 1.0, 60, None)).to_vec());
+    app.edit_song(|song| song.tracks[0].clips[0].content_offset_beats = 2.0);
+    app.handle_event(AppEvent::SetClipSelection(vec![A, B]));
+    pick(&mut app, &[(A, 2), (A, 3), (B, 1), (B, 2)]);
+    app.handle_event(join());
+    assert_eq!(notes_of(&app, A), [(1.0, 1.0, 60, None), (3.0, 4.0, 60, None)]);
+}

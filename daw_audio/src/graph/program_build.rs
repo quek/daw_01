@@ -9,6 +9,7 @@ use common::port_config::PortConfig;
 use common::process_data::MAX_AUX_IN;
 use common::protocol::RenderScope;
 use common::routing_deps::aux_consumer;
+use common::song_index::ParamSubject;
 
 use super::compile::wires::{PendingKey, Wires};
 use super::delay_line::Delay;
@@ -235,6 +236,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         let out = f(self);
         self.mix_depth -= 1;
         let delay = self.delay(LineKey::Dry(device_id), out.audio - from);
+        self.wires.knobs.insert(ParamSubject::DeviceMix(device_id), out);
         self.program.ops[begin] = ChainOp::MixBegin { depth, device_id, has_delay: delay.is_some() };
         self.program.ops.push(ChainOp::MixEnd { depth, device_id, delay });
         while self.program.mix_dry.len() <= depth as usize {
@@ -258,6 +260,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         let parallel_slot = self.program.parallels.len() as u32;
         self.program.parallels.push(ParallelScratch::new(r.id, split, r.chains.len(), sources));
         self.program.ops.push(ChainOp::ParallelBegin { parallel_slot });
+        self.wires.knobs.insert(ParamSubject::Parallel(r.id), at);
         for (k, c) in r.chains.iter().enumerate() {
             let input = match split.output_of(k) {
                 Some(output) => BufRef::ParallelOutput { owner, slot: parallel_slot, output },

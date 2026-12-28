@@ -17,7 +17,8 @@ impl ProjectRt {
     pub(super) fn present_block(&mut self, ctx: &mut DeviceCtx<'_>, telemetry: &ProjectTelemetry, seq: u64, sample_rate: u32, at: usize) {
         let i = slot_index(seq);
         let song_arc = self.cached_song.clone();
-        let current = self.pipe.slots[i].topology == self.pipe.topology;
+        // 差し替え (編集のたびに起きる) の前に描いたブロックの値も出す。つまみを動かしている間は、聞こえるブロックがどれもそれ。
+        let same_file = self.pipe.slots[i].opened == self.pipe.opened;
         let metronome = self.shared.metronome_enabled.load(Ordering::Acquire);
         if self.pipe.slots[i].rendered && self.pipe.pool().is_some_and(|p| p.is_stalled()) {
             // 見捨てた pool のブロック: 途中の手まで (master の段を通らない等) の音かもしれない。
@@ -95,8 +96,8 @@ impl ProjectRt {
             recording_live: live,
         }
         .publish(telemetry);
-        if current && s.rendered && let Some(song) = song_arc.as_deref() {
-            self.publish_meters(telemetry, song, i);
+        if same_file && s.rendered {
+            self.publish_meters(telemetry, i);
         }
         // ランチャーの走行状態は transport と同じ時間軸で (`LauncherBlock::publish` の doc)。
         if song_arc.is_some()
@@ -107,7 +108,7 @@ impl ProjectRt {
         }
         // 伸びる telemetry 面を差し替えたら、**その面へ一式 publish し終えたここで** GUI へ id を知らせる。
         let plane_id = self.plane.as_deref().map_or(0, TelemetryPlane::id);
-        if current && telemetry.plane_id() != plane_id {
+        if same_file && telemetry.plane_id() != plane_id {
             telemetry.set_plane_id(plane_id);
         }
     }
@@ -115,18 +116,21 @@ impl ProjectRt {
 
 impl ProjectRt {
     /// slot `i` のブロックの表示用のメーター面 (track peak / 声の数 / limiter GR / native device の GR / 変調の値)。
-    pub(in crate::engine) fn publish_meters(&mut self, telemetry: &ProjectTelemetry, song: &Song, i: usize) {
+    ///
+    /// 行の並びは **描いたときの曲**のもの (slot の索引)。その後でトラックを増減・並べ替えしていても、id で引いて出す。
+    pub(in crate::engine) fn publish_meters(&self, telemetry: &ProjectTelemetry, i: usize) {
         let s = &self.pipe.slots[i];
         telemetry.set_master_limiter_gr_db(s.meters.limiter_gr_db);
-        let Some(plane) = self.plane.as_deref() else { return };
-        plane.publish_native_meters(s.meters.device_readouts(&s.outs[..s.outs.len().min(song.tracks.len())]));
+        let (Some(plane), Some(index)) = (self.plane.as_deref(), s.index.as_deref()) else { return };
+        plane.publish_native_meters(s.meters.device_readouts(&s.outs[..s.outs.len().min(index.track_count())]));
         let stage = &self.input_stage;
-        plane.publish_tracks(song.tracks.iter().zip(&s.outs).enumerate().map(|(t, (track, o))| {
-            // r.md #156: 録音待機中でモニターしていないトラックは入力レベルを出す。
-            let input = stage.slot(t as u32).filter(|x| x.metered).map_or((0.0, 0.0), |x| (x.peak_l, x.peak_r));
-            (track.id, o.peak_l.max(input.0), o.peak_r.max(input.1), o.voices.iter().copied())
+        plane.publish_tracks(index.track_rows().filter_map(|(id, t)| Some((id, s.outs.get(t)?))).map(|(id, o)| {
+            // r.md #156: 録音待機中でモニターしていないトラックは入力レベルを出す (受け皿は今の曲の並び)。
+            let row = self.song_index.track_pos(id).and_then(|t| stage.slot(t as u32));
+            let input = row.filter(|x| x.metered).map_or((0.0, 0.0), |x| (x.peak_l, x.peak_r));
+            (id, o.peak_l.max(input.0), o.peak_r.max(input.1), o.voices.iter().copied())
         }));
-        plane.publish_mod_plane(self.mod_tick.publish_block(&s.mods));
+        plane.publish_mod_plane(s.mods.shown());
     }
 }
 
@@ -139,6 +143,7 @@ impl ProjectRt {
             ns.readout = common::audio_bridge::NativeReadout::GainReduction(gr(ns.device_id));
         }
         let s = &mut self.pipe.slots[0];
+        s.index = Some(Arc::clone(&self.song_index));
         for (o, p) in s.outs.iter_mut().zip(&sched.track_programs) {
             o.capture_meters(p);
         }

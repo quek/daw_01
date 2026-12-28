@@ -10,17 +10,19 @@
 //! 前のブロックの音を読む ([`Wires::settle`])。遅れが 1 ブロックに決まらない (ブロックの長さは描くたびに変わる) ので、
 //! 位置には数えない。
 //!
-//! 揃えるのは流れる信号だけ: つまみの値 (オートメーション・変調)・transport・曲の位置から直に鳴る音源 (VOICEVOX) は、
-//! 遅れのある所でも曲の位置のまま。
+//! つまみの値 (オートメーション・変調) も、効く所を流れる音の位置に揃える ([`super::knobs`])。transport と、曲の位置から直に
+//! 鳴る音源 (VOICEVOX) は、遅れのある所でも曲の位置のまま。
 
 use std::collections::HashMap;
 
 use common::model::{AudioTap, ChainRef, SendMode, Song, TapPoint, TapSource, after_instrument_index, pre_fx_index};
 use common::protocol::RenderScope;
+use common::song_index::ParamSubject;
 
 use super::deps::{Section, Topology};
 use super::{DeviceLatencies, master_chain};
 use crate::graph::delay_line::{Delay, DelayLine};
+use crate::graph::late_values::LateValues;
 use crate::graph::mix::program_tap_owner;
 use crate::graph::native::ScMode;
 use crate::graph::program::{ChainProgram, KeyTo, TrackRole};
@@ -37,7 +39,7 @@ pub(in crate::graph) struct PendingKey {
 
 /// 組みかけの schedule。
 pub(in crate::graph) struct Wires<'a> {
-    song: &'a Song,
+    pub(super) song: &'a Song,
     topo: &'a Topology,
     pub scope: RenderScope,
     pub latencies: &'a DeviceLatencies,
@@ -54,6 +56,11 @@ pub(in crate::graph) struct Wires<'a> {
     /// トラックの出口の位置 (song-track index 順)。楽器兼 group は、後ろの区間を組むまで頭の区間の出口。
     pub tracks: Vec<u32>,
     pub pending: Vec<PendingKey>,
+    /// `devices` と `placed` に載らないつまみが効く所の位置: 分け方のつまみ (`Parallel`) と、出口で混ぜるつまみ (`DeviceMix`)。
+    pub knobs: HashMap<ParamSubject, Pos>,
+    /// `Schedule::send_gains` と、平行な鍵。
+    pub send_gains: Vec<LateValues>,
+    pub send_gain_keys: Vec<(u32, u32)>,
 }
 
 impl<'a> Wires<'a> {
@@ -77,6 +84,9 @@ impl<'a> Wires<'a> {
             devices: HashMap::new(),
             tracks: vec![0; song.tracks.len()],
             pending: Vec::new(),
+            knobs: HashMap::new(),
+            send_gains: Vec::new(),
+            send_gain_keys: Vec::new(),
         }
     }
 
@@ -178,7 +188,8 @@ impl<'a> Wires<'a> {
         for &(src_track_idx, send_id, mode) in sends {
             let track_id = self.song.tracks[src_track_idx as usize].id;
             let delay = self.delay(DelayKey::Send { track_id, send_id }, at - self.tracks[src_track_idx as usize]);
-            self.nodes.push(NodeOp::MixSend { src_track_idx, mode, dst, send_id, delay });
+            let gain = self.send_gain(src_track_idx, send_id);
+            self.nodes.push(NodeOp::MixSend { src_track_idx, mode, dst, send_id, delay, gain });
         }
         at
     }

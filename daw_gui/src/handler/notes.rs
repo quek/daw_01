@@ -1,13 +1,13 @@
 //! handler::notes — note 編集 + scale + clip voice/talk param + lyric + note clipboard
 //!
 //! app.rs から機械分割した `impl AppData` メソッド群 (挙動は元と同一)。
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::state::*;
 use crate::app_types::*;
 use crate::event::*;
 use crate::note_ops::{edit_notes, join_notes};
-use common::model::Note;
+use common::model::{ClipKey, ContentId, Note};
 
 /// r.md #67: カーソルキーで音程を変えたときの試聴音の長さ。
 /// 消音は `on_tick` (33ms 間隔) が拾うので、それより十分長く取る。
@@ -166,10 +166,9 @@ impl AppData {
         // 所属クリップごとに分配し、複数クリップに跨るノートをまとめて消す (1 event = 1 undo step)。
         self.for_each_note_clip_group(keys.iter().map(|&k| (k, ())), |app, r, items| {
             let gone: HashSet<u32> = items.into_iter().map(|(id, ())| id).collect();
-            app.edit_song(move |song| {
-                if let Some(notes) = song.notes_in_clip_mut(r) {
-                    notes.retain(|n| !gone.contains(&n.id));
-                }
+            app.rewrite_clip_notes(r, |notes| {
+                notes.retain(|n| !gone.contains(&n.id));
+                Some(Vec::new())
             });
         });
     }
@@ -315,7 +314,8 @@ impl AppData {
     /// 選択中のノートのうち**同じピッチのもの**を 1 本に繋げる。 結果は
     /// 「最も早い開始 〜 最も遅い終了」 の 1 ノートで、ベロシティ / 歌詞 / mute は
     /// 最も早いノートのものを引き継ぐ (間に隙間があっても 1 本に繋がる — Live と同じ)。
-    /// 同じピッチのノートが 2 本未満のピッチは何もしない。
+    /// 同じピッチのノートが 2 本未満のピッチは何もしない。つなぐのは同じクリップで鳴るノートだけで、クリップの境目はまたがない
+    /// (またぐと、割った片の後ろのノートが消えて鳴らなくなる)。
     ///
     /// アレンジャーの `j` (= 範囲を 1 クリップへ焼き込む) とはビューで意味が分かれる
     /// (`docs/plan_range_selection.md` §7.4)。
@@ -326,16 +326,46 @@ impl AppData {
                 "Join: 同じ音のノートを 2 つ以上選択してください".into();
             return;
         }
+        let shown = self.shown_pianoroll_clips();
+        type Held = (ContentId, u32);
+        let mut groups: Vec<((ClipKey, u8), Vec<Held>)> = Vec::new();
+        for n in self.selected_notes().filter(|n| !n.is_hidden() && !self.is_pianoroll_clip_locked_in(&shown, n.key.clip)) {
+            let (group, note) = ((n.key.clip, n.note.pitch), (n.clip.content_id, n.key.note));
+            match groups.iter_mut().find(|(of, _)| *of == group) {
+                Some((_, notes)) => notes.push(note),
+                None => groups.push((group, vec![note])),
+            }
+        }
+        // 同じノートはリンクした写しの両方の組に出る。つなぐのは大きい組が先で 1 回だけ (つないだ結果をほかの組がまたつなぐと、
+        // 頭が前へ伸びて、先の写しで鳴らなくなる)。
+        groups.sort_by_key(|(_, notes)| std::cmp::Reverse(notes.len()));
+        let mut taken: HashSet<Held> = HashSet::new();
+        let mut by_clip: Vec<(ClipKey, HashSet<u32>)> = Vec::new();
+        for ((clip, _), notes) in &groups {
+            let free: Vec<_> = notes.iter().copied().filter(|note| !taken.contains(note)).collect();
+            if free.len() < 2 {
+                continue;
+            }
+            let ids = free.iter().map(|(_, id)| *id);
+            match by_clip.iter_mut().find(|(of, _)| of == clip) {
+                Some((_, joining)) => joining.extend(ids),
+                None => by_clip.push((*clip, ids.collect())),
+            }
+            taken.extend(free);
+        }
         let mut joined = false;
-        self.for_each_note_clip_group(selected.into_iter().map(|k| (k, ())), |app, key, items| {
-            let ids: HashSet<u32> = items.into_iter().map(|(id, ())| id).collect();
-            joined |= app.edit_song_checked(|song| {
-                song.notes_in_clip_mut(key).is_some_and(|notes| join_notes(notes, &ids))
-            });
-        });
+        for (clip, ids) in by_clip {
+            joined |= self.rewrite_clip_notes(clip, |notes| join_notes(notes, &ids).then(|| ids.into_iter().collect()));
+        }
+        let mut rows: HashMap<u8, HashSet<Held>> = HashMap::new();
+        for ((_, pitch), notes) in groups {
+            rows.entry(pitch).or_default().extend(notes);
+        }
         // (選択は範囲 1 本なので、ノートを結合しても指す先は変わらない。 捨てない。)
         self.ui_ephemeral.status_message = if joined {
             "Join: ノートを結合しました".into()
+        } else if rows.values().any(|notes| notes.len() >= 2) {
+            "Join: 別のクリップのノートとはつなげません".into()
         } else {
             "Join: 同じ音のノートが 2 つ以上ありません".into()
         };

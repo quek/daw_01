@@ -20,10 +20,6 @@ use std::ops::Range;
 
 use crate::model::Note;
 
-mod recompose;
-
-pub use recompose::{SungText, recompose};
-
 /// 本文の 1 かたまり。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LyricUnit {
@@ -478,6 +474,123 @@ pub fn apply(content: &mut crate::model::MidiContent) -> bool {
     !updates.is_empty()
 }
 
+/// ノートを足し引き・移動・分割した後 (`was` → `now`)、本文を変えずに、かなを前から流し直す。変えるのは、受け持つ字が変わった
+/// ノートだけ (手で直したかなは、関係の無い編集では戻らない)。本文が足りずに余ったノートは、今のかなのまま。
+pub fn reflow(was: &[Note], now: &mut crate::model::MidiContent) {
+    let ids = |notes: &[Note]| sung_order(notes).iter().map(|n| n.id).collect::<Vec<_>>();
+    let was = ids(was);
+    if now.lyric_text.is_empty() || was == ids(&now.notes) {
+        return;
+    }
+    let was: std::collections::HashMap<u32, usize> = was.into_iter().zip(0..).collect();
+    let mut al = align(&now.lyric_text, &now.lyric_readings, &now.notes);
+    al.pairs.retain(|(id, slot)| was.get(id) != Some(slot));
+    write_kana(&al, &mut now.notes);
+}
+
+/// 対応 `al` のとおりに、ノートへかなを書く。
+fn write_kana(al: &Alignment, notes: &mut [Note]) {
+    let mut updates: std::collections::HashMap<u32, String> = lyric_updates(al, notes).into_iter().collect();
+    for n in notes {
+        if let Some(kana) = updates.remove(&n.id) {
+            n.lyric = Some(kana);
+        }
+    }
+}
+
+/// 1 つにまとめるクリップ (曲の順) の 1 つ: どの中身の、どの窓 (中身の拍) か。
+#[derive(Debug, Clone, Copy)]
+pub struct JoinPart<'a> {
+    pub content_id: crate::model::ContentId,
+    pub window: (f64, f64),
+    pub content: &'a crate::model::MidiContent,
+}
+
+/// クリップをまとめた後の歌詞の本文と読みの表 ([`JoinedLyrics::of`])。
+#[derive(Debug, Clone, Default)]
+pub struct JoinedLyrics {
+    text: String,
+    readings: BTreeMap<String, String>,
+    /// まとめる前に受け持っていた字 `(まとめた本文の中の位置, かな)`。鍵は `(parts の番号, ノートの id)`。
+    was: std::collections::HashMap<(usize, u32), (usize, String)>,
+}
+
+impl JoinedLyrics {
+    /// 本文を曲の順に行で続ける。同じ中身を重ならない窓で見ているクリップは、1 つを割った片なので本文は 1 回。窓が重なる写し
+    /// (リンク・D) は同じ歌の繰り返し、中身が別なら字が同じでも別の歌なので、もう 1 回続ける。
+    #[must_use]
+    pub fn of(parts: &[JoinPart<'_>]) -> Self {
+        /// 本文 1 回分と、その中で最初の字がまとめた本文の何番目か。
+        struct Verse {
+            content_id: crate::model::ContentId,
+            windows: Vec<(f64, f64)>,
+            first: usize,
+        }
+        let sung = || parts.iter().enumerate().filter(|(_, p)| !p.content.lyric_text.is_empty());
+        let mut out = Self { readings: sung().flat_map(|(_, p)| p.content.lyric_readings.clone()).collect(), ..Self::default() };
+        let mut verses: Vec<Verse> = Vec::new();
+        let mut next = 0;
+        for (i, part) in sung() {
+            let text = &part.content.lyric_text;
+            let rest = |v: &&mut Verse| {
+                v.content_id == part.content_id && !v.windows.iter().any(|w| crate::model::spans_overlap(*w, part.window))
+            };
+            let first = if let Some(verse) = verses.iter_mut().rev().find(rest) {
+                verse.windows.push(part.window);
+                verse.first
+            } else {
+                if !verses.is_empty() {
+                    out.text.push('\n');
+                }
+                out.text.push_str(text);
+                let first = next;
+                next += lay_out(text, &parse(text), &out.readings).0.len();
+                verses.push(Verse { content_id: part.content_id, windows: vec![part.window], first });
+                first
+            };
+            let al = align(text, &part.content.lyric_readings, &part.content.notes);
+            out.was.extend(al.pairs.iter().map(|&(id, k)| ((i, id), (first + k, al.slots[k].kana.clone()))));
+        }
+        out
+    }
+
+    /// まとめた中身 `content` に本文を入れて、かなを前から流し直す。`from` はノートの、まとめる前の `(parts の番号, id)`。
+    /// 受け持つ字の変わらないノートのかなは変えない ([`reflow`] と同じ)。
+    pub fn flow_into(self, content: &mut crate::model::MidiContent, from: impl Fn(u32) -> Option<(usize, u32)>) {
+        (content.lyric_text, content.lyric_readings) = (self.text, self.readings);
+        let mut al = align(&content.lyric_text, &content.lyric_readings, &content.notes);
+        let slots = &al.slots;
+        al.pairs.retain(|&(id, k)| {
+            let was = from(id).and_then(|key| self.was.get(&key));
+            was.is_none_or(|(at, kana)| *at != k || *kana != slots[k].kana)
+        });
+        write_kana(&al, &mut content.notes);
+    }
+}
+
+/// 聞いた読み `(漢字など, かな)` のうち、本文がまだ知らないものを表に入れて流し込む。かなを変えるのは、その読みで受け持つ字が
+/// 変わった (分かった) ノートだけ ([`reflow`] と同じく、手で直したかなは戻らない)。表に入れたら `true`。
+pub fn add_readings(content: &mut crate::model::MidiContent, readings: &[(String, String)]) -> bool {
+    let missing = missing_readings(&content.lyric_text, &content.lyric_readings);
+    let new: Vec<_> = readings.iter().filter(|(surface, _)| missing.iter().any(|q| &q.surface == surface)).cloned().collect();
+    if new.is_empty() {
+        return false;
+    }
+    let was = align(&content.lyric_text, &content.lyric_readings, &content.notes);
+    content.lyric_readings.extend(new);
+    reflow_slots(&was, content);
+    true
+}
+
+/// ノートはそのままで本文か読みの表を変えた後 (前の対応 `was`)、受け持つ字が変わったノートだけにかなを書く。
+fn reflow_slots(was: &Alignment, now: &mut crate::model::MidiContent) {
+    let mut al = align(&now.lyric_text, &now.lyric_readings, &now.notes);
+    // ノートは同じなので、n 番目のノートはどちらでも n 番目の字を受け持つ。
+    let slots = &al.slots;
+    al.pairs.retain(|&(_, k)| was.slots.get(k).map(|s| &s.kana) != slots.get(k).map(|s| &s.kana));
+    write_kana(&al, &mut now.notes);
+}
+
 /// ノートの歌詞を `(id, 歌詞)` で直したときに、本文へ書き戻す (本文が空なら何もしない)。書き戻せない
 /// ノート (対応が無い) は本文を変えない。本文を変えたら `true`。
 pub fn write_back_all(content: &mut crate::model::MidiContent, edits: &[(u32, String)]) -> bool {
@@ -492,6 +605,8 @@ pub fn write_back_all(content: &mut crate::model::MidiContent, edits: &[(u32, St
             && text != content.lyric_text
         {
             content.lyric_text = text;
+            // 直した字で、隣の「う」「は」「へ」の歌い方も変わりうる (『そうだ』→『かうだ』)。
+            reflow_slots(&al, content);
             changed = true;
         }
     }
@@ -534,47 +649,6 @@ fn write_back(text: &str, readings: &BTreeMap<String, String>, al: &Alignment, n
     Some(out)
 }
 
-/// ノートを割って後ろに `ー` の片ができたとき、本文の対応する所に `ー` を足した本文。`splits` は
-/// `(割ったノートの id, 足した片の数)`。かなのかたまりはその後ろに、漢字の読みの途中はルビに足す
-/// (ルビが無ければ今の読みでルビを付けてから)。足さないと、片の数だけ後ろのノートの対応がずれる。
-/// 対応の無いノートは何もしない。何も変わらなければ `None`。
-#[must_use]
-pub fn insert_melismas(text: &str, readings: &BTreeMap<String, String>, al: &Alignment, splits: &[(u32, usize)]) -> Option<String> {
-    // かたまりごとに (かたまりの中のモーラ, 足す数)。本文の後ろから書き換えるので位置がずれない。
-    let mut by_unit: BTreeMap<(usize, usize), Vec<(usize, usize)>> = BTreeMap::new();
-    for &(id, n) in splits {
-        if let Some(slot) = al.slot_of(id).filter(|_| n > 0) {
-            by_unit.entry((slot.line, slot.unit)).or_default().push((slot.mora_in_unit, n));
-        }
-    }
-    let mut out = text.to_string();
-    let mark = crate::voicevox::PROLONGED_SOUND_MARK.to_string();
-    for (&(li, ui), adds) in by_unit.iter().rev() {
-        let Some(u) = al.unit(li, ui) else { continue };
-        match u.kind {
-            UnitKind::Kana | UnitKind::Melisma => {
-                let n: usize = adds.iter().map(|(_, n)| n).sum();
-                out.insert_str(u.base.end, &mark.repeat(n));
-            }
-            UnitKind::Kanji => {
-                let Some(morae) = unit_morae(text, u, readings) else { continue };
-                let mut reading = String::new();
-                for (mi, m) in morae.iter().enumerate() {
-                    reading.push_str(m);
-                    let n: usize = adds.iter().filter(|(k, _)| *k == mi).map(|(_, n)| n).sum();
-                    reading.push_str(&mark.repeat(n));
-                }
-                match &u.ruby {
-                    Some(r) => out.replace_range(r.clone(), &reading),
-                    None => out.insert_str(u.base.end, &format!("({reading})")),
-                }
-            }
-            UnitKind::Skip => {}
-        }
-    }
-    (out != text).then_some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -586,18 +660,6 @@ mod tests {
 
     fn readings(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs.iter().map(|(a, b)| ((*a).to_string(), (*b).to_string())).collect()
-    }
-
-    #[test]
-    fn 割った片の分だけ本文に伸ばしを足し_後ろの対応がずれない() {
-        let r = readings(&[("雪", "ゆき")]);
-        let text = "あ雪う";
-        let al = align(text, &r, &notes(4));
-        // ノート 1 (あ) を 2 片、ノート 3 (雪の「き」) を 1 片割る。
-        let t = insert_melismas(text, &r, &al, &[(1, 2), (3, 1)]).unwrap();
-        assert_eq!(t, "あーー雪(ゆきー)う");
-        let kana: Vec<String> = align(&t, &r, &notes(7)).slots.iter().map(|s| s.kana.clone()).collect();
-        assert_eq!(kana, ["あ", "ー", "ー", "ゆ", "き", "ー", "う"]);
     }
 
     #[test]

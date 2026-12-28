@@ -21,7 +21,7 @@ use common::modulators::ModTime;
 
 use crate::app::{AppData, AppEvent, ModSourceRow};
 
-use super::preview::{Series, owner_track_voices};
+use super::preview::{MovedSource, Series, owner_track_voices};
 use crate::view::track_inspector::{scrub_style, toggle_audio_style};
 
 use super::{
@@ -218,7 +218,7 @@ fn generator_shape(kind: &common::model::ModSourceKind, n: usize, from: f64) -> 
 /// 無し)、それ以外は再生位置の 1 つ。
 fn source_times(cx: &ModBodyCtx<'_>, src: &ModSourceRow) -> Vec<ModTime> {
     if src.kind.retrigger() == Some(common::model::RetriggerMode::Note) {
-        return owner_track_voices(cx.app, src.id)
+        return owner_track_voices(cx.app, src.id, cx.secs)
             .map(|v| ModTime::at_note(cx.beat, cx.secs, v.on_beat, v.on_secs, v.off_secs))
             .collect();
     }
@@ -234,7 +234,7 @@ fn source_times(cx: &ModBodyCtx<'_>, src: &ModSourceRow) -> Vec<ModTime> {
 fn generator_preview(cx: &ModBodyCtx<'_>, src: &ModSourceRow) -> (Series, Vec<Series>, Vec<(f32, f32)>) {
     use common::model::ModSourceKind as K;
     let kind = &src.kind;
-    let (Some(rate), Some(retrig)) = (cx.app.live_mod_rate(&cx.live, src.id), kind.retrigger()) else {
+    let (Some(rate), Some(retrig)) = (kind.rate(), kind.retrigger()) else {
         return (Series::new(), Vec::new(), Vec::new());
     };
     let times = source_times(cx, src);
@@ -256,7 +256,7 @@ fn generator_preview(cx: &ModBodyCtx<'_>, src: &ModSourceRow) -> (Series, Vec<Se
             _ => cycle(t).rem_euclid(1.0),
         };
         #[allow(clippy::cast_possible_truncation)]
-        cursors.push((x as f32, common::modulators::generator_scalar_at_rate(kind, Some(rate), t).unwrap_or(0.0)));
+        cursors.push((x as f32, common::modulators::generator_scalar(kind, t).unwrap_or(0.0)));
         if let K::Lfo(c) = kind {
             let env = common::modulators::lfo_fade_env(c, common::modulators::elapsed_beats(t, &retrig));
             if env < 1.0 {
@@ -265,19 +265,6 @@ fn generator_preview(cx: &ModBodyCtx<'_>, src: &ModSourceRow) -> (Series, Vec<Se
         }
     }
     (line, envelopes, cursors)
-}
-
-/// 系列 `s` (x 昇順) の `x` における値 (線形補間)。 クロス変調窓のカーソルの点を線に乗せる。
-fn series_value_at(s: &Series, x: f32) -> f32 {
-    let Some(i) = s.iter().position(|&(sx, _)| sx >= x) else {
-        return s.last().map_or(0.0, |&(_, y)| y);
-    };
-    if i == 0 {
-        return s[0].1;
-    }
-    let ((x0, y0), (x1, y1)) = (s[i - 1], s[i]);
-    let f = if x1 > x0 { (x - x0) / (x1 - x0) } else { 0.0 };
-    y0 + (y1 - y0) * f
 }
 
 /// rate dropdown + (Hz のとき) 対数 Hz スクラバを描く。 Hz drag 中は true を返す。
@@ -354,65 +341,33 @@ pub(super) fn mod_retrigger_toggle(
 }
 
 /// ソースの **周期位置** (未ラップ、 cycles)。 `Note` 起点は鳴っているノートごとに 1 つ。 MSEG のカーソルと Steps の
-/// 点灯段がこれを引く。
-///
-/// 速さが変調されている間、 閉形式の `cycle_pos` は engine の積分位相と食い違うので、窓と同じ walk で積分位相を読む
-/// (`preview::cross_mod_phase`)。ノート起点は積分せず、いまの刻みで解けたつまみ × ノートの頭からの時間
-/// (`preview::note_params_now`)。
+/// 点灯段がこれを引く。つまみが動いている間は設定の閉形式と食い違うので、いま鳴っている位相を読む ([`MovedSource`])。
 fn source_cycles(cx: &ModBodyCtx<'_>, src: &ModSourceRow) -> Vec<f64> {
-    let (Some(rate), Some(retrig)) = (cx.app.live_mod_rate(&cx.live, src.id), src.kind.retrigger()) else {
+    let (Some(rate), Some(retrig)) = (src.kind.rate(), src.kind.retrigger()) else {
         return Vec::new();
     };
-    if retrig == common::model::RetriggerMode::Note
-        && is_moved(cx, src.id)
-        && let Some(params) = super::preview::note_params_now(cx.app, cx.plan, src.id, cx.beat, cx.secs)
-    {
-        return source_times(cx, src).into_iter().map(|t| params.cycles(t)).collect();
+    let times = source_times(cx, src).into_iter();
+    match MovedSource::at_playhead(cx, src.id) {
+        Some(moved) if retrig == common::model::RetriggerMode::Note => times.map(|t| moved.params().cycles(t)).collect(),
+        Some(moved) => vec![moved.cycles()],
+        None => times.map(|t| common::modulators::cycle_pos(&rate, t, &retrig)).collect(),
     }
-    if is_cross_modulated(cx, src.id)
-        && retrig != common::model::RetriggerMode::Note
-        && let Some(p) = super::preview::cross_mod_phase(cx.app, cx.plan, src.id, cx.beat, cx.secs)
-    {
-        return vec![p];
-    }
-    source_times(cx, src).into_iter().map(|t| common::modulators::cycle_pos(&rate, t, &retrig)).collect()
-}
-
-/// このソースに変調が掛かっているか (plan の入力辺が 1 本でもあるか)。
-fn is_cross_modulated(cx: &ModBodyCtx<'_>, sid: u32) -> bool {
-    cx.plan
-        .nodes
-        .iter()
-        .find(|n| n.source_id == sid)
-        .is_some_and(|n| !n.in_edges.is_empty())
-}
-
-/// このソースのつまみを、変調かレーンが動かしているか。
-fn is_moved(cx: &ModBodyCtx<'_>, sid: u32) -> bool {
-    use common::mod_graph::LaneSlot;
-    let slot = cx.plan.slot_of(sid);
-    let by_lane = |to: LaneSlot| matches!(to, LaneSlot::Param { slot: at, .. } if Some(at) == slot);
-    is_cross_modulated(cx, sid) || cx.plan.lanes.iter().any(|l| by_lane(l.to))
 }
 
 /// プレビューの 2 系列 `(前景, 薄く重ねる基準)` とカーソル位置を出す。
 ///
-/// **クロス変調が掛かっているソース** (= plan の入力辺が 1 本でもある) は、 周期的で
-/// なくなるので固定窓では今鳴っている形を描けない。 再生位置中心の時間窓へ倒し、
-/// 変調前の形を薄く重ねる (r.md #89 Q8)。 掛かっていなければ従来どおり 1 周期を固定表示
-/// (基準系列は空 = 描かない)。
+/// **変調かレーンがつまみを動かしているソース**は、 周期的でなくなるので固定窓では今鳴っている形を描けない。 再生位置中心の
+/// 時間窓へ倒し、設定のままの形を薄く重ねる (r.md #89 Q8)。 動いていなければ 1 周期を固定表示。
 pub(super) fn preview_series(
     cx: &ModBodyCtx<'_>,
     src: &ModSourceRow,
 ) -> (Series, Vec<Series>, Vec<(f32, f32)>) {
-    if is_cross_modulated(cx, src.id) {
-        let (fg, ghost) =
-            super::preview::cross_mod_window(cx.app, cx.plan, src.id, cx.beat, cx.secs);
-        let cursor = super::preview::cross_mod_cursor(cx.app, cx.plan, src.id, cx.secs)
-            .map(|x| (x, series_value_at(&fg, x)));
-        (fg, vec![ghost], cursor.into_iter().collect())
-    } else {
-        generator_preview(cx, src)
+    match MovedSource::at_playhead(cx, src.id) {
+        Some(moved) => {
+            let (now, still, cursors) = moved.window();
+            (now, vec![still], cursors)
+        }
+        None => generator_preview(cx, src),
     }
 }
 
@@ -866,7 +821,7 @@ pub(super) fn draw_follower_body(
 
 #[cfg(test)]
 mod tests {
-    use super::{ModBodyCtx, generator_preview, generator_shape, series_value_at};
+    use super::{ModBodyCtx, generator_preview, generator_shape};
     use crate::app::{AppEvent, ModSourceEdit, ModSourceKindTag};
     use common::model::{LfoConfig, LfoShape, ModRate, ModRateMode, ModSourceKind, RetriggerMode};
     use daw_ui_renderer::Rect;
@@ -896,6 +851,19 @@ mod tests {
             assert!(hi - lo > 0.9, "{mode:?}/{retrig:?}: 直線になっている lo={lo} hi={hi}");
             assert!((pts[0].1 - 0.5).abs() < 0.05, "{mode:?}/{retrig:?}: 位相が保たれていない {}", pts[0].1);
         }
+    }
+
+    /// 系列 `s` (x 昇順) の `x` における値 (線形補間)。 カーソルの点が線に乗っているかを見る。
+    fn series_value_at(s: &[(f32, f32)], x: f32) -> f32 {
+        let Some(i) = s.iter().position(|&(sx, _)| sx >= x) else {
+            return s.last().map_or(0.0, |&(_, y)| y);
+        };
+        if i == 0 {
+            return s[0].1;
+        }
+        let ((x0, y0), (x1, y1)) = (s[i - 1], s[i]);
+        let f = if x1 > x0 { (x - x0) / (x1 - x0) } else { 0.0 };
+        y0 + (y1 - y0) * f
     }
 
     /// カーソルの点 (いま出ている値) は、線か、包絡で縮んだ薄い線の上に乗る。1 周ごとに形が違う Jitter でも、包絡の開く前の

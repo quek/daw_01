@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::lyric_text::{SungText, recompose};
+use crate::lyric_text::reflow;
 
 use super::note_overlap::end_of;
 use super::note_room::{ClipRoom, Span};
@@ -108,6 +108,8 @@ pub struct NoteLanding {
     placed: Vec<PlacedNote>,
     appeared: Vec<NoteKey>,
     silenced: Vec<NoteKey>,
+    /// 置いたノートに覆われて、切れる / 消えるノート。
+    lost: Vec<(ContentId, u32)>,
 }
 
 impl NoteLanding {
@@ -133,6 +135,28 @@ impl NoteLanding {
     #[must_use]
     pub fn silenced(&self) -> &[NoteKey] {
         &self.silenced
+    }
+
+    /// 置いたノートに覆われて、切れる / 消えるノート。
+    pub(super) fn lost(&self) -> &[(ContentId, u32)] {
+        &self.lost
+    }
+
+    /// 広げた窓 (軸の拍)。
+    pub(super) fn windows(&self) -> &[(ClipKey, Span)] {
+        &self.windows
+    }
+
+    /// 書き換わる中身と、窓かコードの記録が書き換わるか、ノートが着いたクリップ。
+    pub(super) fn touched(&self) -> (Vec<ContentId>, Vec<ClipKey>) {
+        let clips = self.windows.iter().map(|(key, _)| *key).chain(self.basis.iter().map(|(key, _)| *key));
+        let clips = clips.chain(self.placed.iter().map(|p| p.to.clip));
+        (self.contents.iter().map(|(id, _)| *id).collect(), clips.collect())
+    }
+
+    /// 中身 `id` の、置いた後のノート。変わらない中身は `None`。
+    pub(super) fn notes_after(&self, id: ContentId) -> Option<&[Note]> {
+        self.contents.iter().find(|(c, _)| *c == id).map(|(_, c)| c.notes.as_slice())
     }
 }
 
@@ -242,8 +266,8 @@ impl Song {
     /// - 同じ中身の同じノートを何度動かそうとしても、効くのは先に来た 1 つ。写しは、行き先まで同じものだけ 1 つになる。
     /// - 同じ高さで重なったら、いま置いた方が残る ([`resolve_visible_overlaps`])。
     /// - 窓が広がるのは、いま置いたノートのためだけ。高さだけ・短くするだけでは広がらない。
-    /// - 隣のクリップへ移るノートは、歌詞の本文の字 ([`crate::lyric_text::recompose`]) と、置いた時点のコードの記録も
-    ///   一緒に移る。
+    /// - 隣のクリップへ移るノートは、置いた時点のコードの記録も一緒に移る。歌詞の本文はどのクリップも変えず、かなを本文から
+    ///   流し直す ([`crate::lyric_text::reflow`]。本文の無いクリップでは、ノートのかなのまま)。
     pub fn plan_note_landing(&self, wants: &[NoteWant], range: Option<&RangeCopy>) -> Result<NoteLanding, NoteBlocked> {
         let mut homes = Homes::new(self);
         let found = self.find_sources(wants, &mut homes);
@@ -421,7 +445,6 @@ impl Song {
             let moves = moves.remove(id).unwrap_or_default();
             written.insert(*id, edit_notes(&mut content.notes, moves, Note::clone_from));
         }
-        let mut origins: HashMap<ContentId, HashMap<u32, (ContentId, u32)>> = HashMap::new();
         for put in puts {
             let mut note = put.same_as.map_or(put.note.id, |i| landing.placed[i].to.note);
             if let Some(content) = after.get_mut(&put.content_id)
@@ -432,16 +455,13 @@ impl Song {
                 note = content.alloc_note_id();
                 content.notes.push(Note { id: note, ..put.note.clone() });
                 written.entry(put.content_id).or_default().push(note);
-                if let Some(source) = put.source {
-                    origins.entry(put.content_id).or_default().insert(note, (put.from_content, source.note));
-                }
             }
             landing.placed.push(PlacedNote { from: put.source, to: NoteKey { clip: put.clip, note } });
         }
         for (id, content) in &mut after {
             resolve_visible_overlaps(&mut content.notes, &written[id], &self.content_windows(*id, &landing.windows));
+            reflow(self.clip_contents.get(id).and_then(ClipContent::notes).unwrap_or_default(), content);
         }
-        self.carry_lyrics(&mut after, &origins);
         let alive: HashSet<(ContentId, u32)> =
             after.iter().flat_map(|(id, c)| c.notes.iter().map(move |n| (*id, n.id))).collect();
         let mut moved: Vec<Moved> = Vec::new();
@@ -493,7 +513,7 @@ impl Song {
     }
 
     /// 中身 `id` を見せているクリップと、その窓 (中身の拍。`grown` = 広げる窓)。
-    fn viewers<'a>(
+    pub(super) fn viewers<'a>(
         &'a self,
         id: ContentId,
         grown: &'a [(ClipKey, Span)],
@@ -511,30 +531,6 @@ impl Song {
     /// 中身 `id` を見せている窓 (中身の拍)。
     fn content_windows(&self, id: ContentId, grown: &[(ClipKey, Span)]) -> Vec<Span> {
         self.viewers(id, grown).map(|(.., window)| window).collect()
-    }
-
-    /// 歌詞の本文を、置いた後のノートの並びに合わせて組み直す。`origins` = 中身ごとの、足したノートの元。
-    fn carry_lyrics(
-        &self,
-        after: &mut BTreeMap<ContentId, MidiContent>,
-        origins: &HashMap<ContentId, HashMap<u32, (ContentId, u32)>>,
-    ) {
-        let from = origins.values().flat_map(|o| o.values().map(|(id, _)| *id));
-        let ids: BTreeSet<ContentId> = after.keys().copied().chain(from).collect();
-        let before: HashMap<ContentId, SungText<'_>> = ids
-            .into_iter()
-            .filter_map(|id| match self.clip_contents.get(&id) {
-                Some(ClipContent::Midi(content)) if !content.lyric_text.is_empty() => Some((id, SungText::new(content))),
-                _ => None,
-            })
-            .collect();
-        if before.is_empty() {
-            return;
-        }
-        let none = HashMap::new();
-        for (id, content) in after {
-            recompose(*id, content, &before, origins.get(id).unwrap_or(&none));
-        }
     }
 
     /// 鳴るクリップが変わるノートの、置いた時点のコードの記録を、先のクリップへ写す。
@@ -557,16 +553,21 @@ impl Song {
         }
     }
 
-    /// 置く前と後で、鳴るノートを比べる ([`NoteLanding::appeared`] / [`NoteLanding::silenced`])。
+    /// 置く前と後のノートを比べる ([`NoteLanding::appeared`] / [`NoteLanding::silenced`] / [`NoteLanding::lost`])。
     fn compare_sounding(&self, moved: &[Moved], landing: &mut NoteLanding) {
         let placed: HashSet<NoteKey> = landing.placed.iter().map(|p| p.to).collect();
         let grown = landing.windows.iter().filter_map(|(key, _)| Some(self.clip_by_key(*key)?.content_id));
         let ids: BTreeSet<ContentId> = landing.contents.iter().map(|(id, _)| *id).chain(grown).collect();
         let moved: HashMap<(ContentId, u32), &Moved> = moved.iter().map(|m| ((m.content, m.from.note), m)).collect();
-        let (mut appeared, mut silenced) = (Vec::new(), Vec::new());
+        let written: HashSet<(ContentId, u32)> =
+            landing.placed.iter().filter_map(|p| Some((self.clip_by_key(p.to.clip)?.content_id, p.to.note))).collect();
+        let (mut appeared, mut silenced, mut lost) = (Vec::new(), Vec::new(), Vec::new());
         for id in ids {
             let old = self.clip_contents.get(&id).and_then(ClipContent::notes).unwrap_or_default();
-            let new = landing.contents.iter().find(|(c, _)| *c == id).map_or(old, |(_, c)| c.notes.as_slice());
+            let new = landing.notes_after(id).unwrap_or(old);
+            let spans: HashMap<u32, Span> = new.iter().map(|n| (n.id, (n.start_beat, n.duration_beats))).collect();
+            let covered = old.iter().filter(|n| spans.get(&n.id) != Some(&(n.start_beat, n.duration_beats))).map(|n| (id, n.id));
+            lost.extend(covered.filter(|note| !written.contains(note) && !moved.contains_key(note)));
             // `(ノートの id, 前の始まり, 後の始まり)`。同じ中身を見せるクリップは多いことがあるので、窓の変わらない
             // クリップでは、始まりの変わったノートだけを比べる。
             let was: HashMap<u32, f64> = old.iter().map(|n| (n.id, n.start_beat)).collect();
@@ -575,18 +576,37 @@ impl Song {
             let now: HashMap<u32, f64> = new.iter().map(|n| (n.id, n.start_beat)).collect();
             let left = old.iter().filter_map(|n| Some((n, moved.get(&(id, n.id))?)));
             let left: Vec<_> = left.map(|(n, m)| (*m, n.start_beat, now.get(&n.id).copied())).collect();
-            for (clip, view, window) in self.viewers(id, &landing.windows) {
+            // ミュートしたノートとクリップは、もともと鳴らない。
+            let muted: HashSet<u32> = old.iter().chain(new).filter(|n| n.muted).map(|n| n.id).collect();
+            for (clip, view, window) in self.viewers(id, &landing.windows).filter(|(_, clip, _)| !clip.muted) {
                 let sounds = |start: f64| beat_in_span(start, window.0, window.1);
                 let notes = if window == view.content_window() { &shifted } else { &all };
                 let came = notes.iter().filter(|(_, was, now)| sounds(*now) && !was.is_some_and(|was| view.window_has_onset(was)));
+                let came = came.filter(|(note, ..)| !muted.contains(note));
                 appeared.extend(came.map(|&(note, ..)| NoteKey { clip, note }).filter(|key| !placed.contains(key)));
-                let gone = left.iter().filter(|(_, was, now)| view.window_has_onset(*was) && !now.is_some_and(sounds));
+                let gone = left.iter().filter(|(m, was, now)| {
+                    !muted.contains(&m.from.note) && view.window_has_onset(*was) && !now.is_some_and(sounds)
+                });
                 silenced.extend(gone.map(|(m, ..)| (NoteKey { clip, note: m.from.note }, m)).filter_map(|(key, m)| {
                     (key != m.from && key != m.to).then_some(key)
                 }));
             }
         }
-        (landing.appeared, landing.silenced) = (appeared, silenced);
+        (landing.appeared, landing.silenced, landing.lost) = (appeared, silenced, lost);
+    }
+
+    /// クリップ `key` の中身のノートを、窓も持ち主も変えずに書き換える (クオンタイズ・消す・結合)。`f` は書いたノートの id を
+    /// 返し (`None` = 何も変えない)、同じ高さで重なったらそちらが残る。歌詞の本文は変えず、残ったノートへかなを流し直す。
+    /// 書いたら `true`。
+    pub fn rewrite_notes(&mut self, key: ClipKey, f: impl FnOnce(&mut Vec<Note>) -> Option<Vec<u32>>) -> bool {
+        let Some(id) = self.clip_by_key(key).map(|c| c.content_id) else { return false };
+        let Some(ClipContent::Midi(content)) = self.clip_contents.get(&id) else { return false };
+        let mut content = content.clone();
+        let Some(written) = f(&mut content.notes) else { return false };
+        resolve_visible_overlaps(&mut content.notes, &written, &self.content_windows(id, &[]));
+        reflow(self.clip_contents.get(&id).and_then(ClipContent::notes).unwrap_or_default(), &mut content);
+        self.clip_contents.insert(id, ClipContent::Midi(content));
+        true
     }
 
     /// [`Self::plan_note_landing`] の結果を曲へ書く。返り値は置いたノート。
@@ -603,7 +623,7 @@ impl Song {
             let is_cell = self.is_session_clip(key);
             let Some(clip) = self.clip_by_key_mut(key) else { continue };
             // 空きの中で伸ばすだけなので、窓の値だけを書く。[`Self::trim_clip`] は新しい窓の全体で隣を削るので、もともと
-            // 重なっていたクリップ (テンポを上げたオーディオ) まで切ってしまう。
+            // 重なっていたクリップ (前の版で保存した曲に残っているもの) まで切ってしまう。
             let head = super::moved_by(if is_cell { clip.content_offset_beats } else { clip.start_beat }, start);
             if head != 0.0 {
                 clip.content_offset_beats += head;
@@ -798,27 +818,15 @@ mod tests {
         assert!(song.clip_notes(&song.tracks[0].clips[0]).iter().all(|n| !n.muted));
     }
 
-    /// 隣のクリップへ移ったノートと一緒に、歌詞の本文の字と、置いた時点のコードの記録も移る。
+    /// 隣のクリップへ移ったノートと一緒に、置いた時点のコードの記録も移る。
     #[test]
-    fn 歌詞の字とコードの記録も隣へ移る() {
+    fn コードの記録も隣へ移る() {
         let mut song = song(&[(1, 0.0, 4.0, 0.0), (2, 4.0, 4.0, 0.0)], &[(0.0, 1.0, 60), (1.0, 1.0, 60)]);
-        for (clip, text) in [(0, "雪"), (1, "あい")] {
-            let id = song.tracks[0].clips[clip].content_id;
-            let Some(ClipContent::Midi(content)) = song.clip_contents.get_mut(&id) else { panic!("midi") };
-            content.lyric_text = text.into();
-            content.lyric_readings.insert("雪".into(), "ゆき".into());
-            crate::lyric_text::apply(content);
-        }
         let record = |note_id, lineage| NoteChordBasis { note_id, lineage, chord: Chord::default() };
         song.tracks[0].clips[0].chord_basis.notes = vec![record(1, 7), record(1, 9), record(2, 7)];
         song.tracks[0].clips[1].chord_basis.notes = vec![record(1, 7)];
         let landing = song.plan_note_landing(&[put(1, 2, 4.5, 0.5), put(1, 1, 6.0, 1.0)], None).expect("置ける");
         let placed = song.land_notes(landing);
-        let text = |clip: usize| match &song.clip_contents[&song.tracks[0].clips[clip].content_id] {
-            ClipContent::Midi(content) => content.lyric_text.as_str(),
-            _ => "",
-        };
-        assert_eq!((text(0), text(1)), ("", "あきいゆ"));
         let [ki, yu] = placed[..] else { panic!("2 つ") };
         assert_eq!(
             song.tracks[0].clips[1].chord_basis.notes,
@@ -979,7 +987,7 @@ mod tests {
         assert_eq!(window(&after, 1), (0.0, 8.0));
     }
 
-    /// テンポを上げると、秒で長さの決まるオーディオのクリップは次のクリップに重なる。伸びる窓が、その分を削らない。
+    /// 前の版で保存した曲には、テンポを上げて次のクリップに重なったオーディオのクリップが残っていることがある。伸びる窓が、その分を削らない。
     #[test]
     fn もともと重なっていた隣のクリップは削らない() {
         let mut song = song(&[(1, 0.0, 6.0, 0.0), (2, 4.0, 4.0, 0.0)], &[(1.0, 1.0, 60)]);

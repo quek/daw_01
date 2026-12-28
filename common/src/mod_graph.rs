@@ -17,6 +17,8 @@
 //! 刻みが **絶対 song サンプル位置に整列**しているので、遅延量は buffer 長に依らず一定 =
 //! 再生と書き出しが一致する。
 
+mod preview;
+
 use crate::automation::mod_param_range;
 use crate::model::{
     AutomationClip, AutomationLane, AutomationTarget, MASTER_TRACK_ID, ModParam, ModRate, ModRateMode, ModSource,
@@ -691,21 +693,20 @@ impl ModRuntime {
         self.next_tick = i64::MIN;
     }
 
-    /// automation lane で base を上書きする ([`tick`])。
-    fn set_base(&mut self, slot: u16, param: ModParam, plain: f64) {
-        if let Some(row) = self.base.get_mut(usize::from(slot)) {
-            row[param.index()] = plain;
-        }
-        if let Some(row) = self.base_from_lane.get_mut(usize::from(slot)) {
-            row[param.index()] = true;
+    /// automation lane で base を上書きする ([`tick`])。`None` (録音中など、レーンが効いていない刻み) はつまみの値へ戻す。
+    fn set_base(&mut self, plan: &ModPlan, slot: u16, param: ModParam, plain: Option<f64>) {
+        let (slot, i) = (usize::from(slot), param.index());
+        if let (Some(node), Some(row)) = (plan.nodes.get(slot), self.base.get_mut(slot)) {
+            row[i] = plain.unwrap_or(node.base[i]);
+            self.base_from_lane[slot][i] = plain.is_some();
         }
     }
 
-    /// `ModRoutingDepth` の automation lane が書いた深さ (r.md #89 Q9)。`group` は `plan.depth_groups` の添字
-    /// (刻みごとに routing id から群を探さない)。範囲外は no-op。
-    fn set_depth_base(&mut self, group: usize, plain: f32) {
-        if let Some(v) = self.depth_base.get_mut(group) {
-            *v = plain.clamp(-1.0, 1.0);
+    /// `ModRoutingDepth` の automation lane が書いた深さ (r.md #89 Q9)。`None` はつまみの値へ戻す。`group` は
+    /// `plan.depth_groups` の添字 (刻みごとに routing id から群を探さない)。範囲外は no-op。
+    fn set_depth_base(&mut self, plan: &ModPlan, group: usize, plain: Option<f64>) {
+        if let (Some(g), Some(v)) = (plan.depth_groups.get(group), self.depth_base.get_mut(group)) {
+            *v = plain.map_or(g.base_depth, |d| d as f32).clamp(-1.0, 1.0);
         }
     }
 
@@ -715,10 +716,16 @@ impl ModRuntime {
         self.depth.get(group).copied()
     }
 
+    /// [`Self::depth_at`] の、変調を足す前の値 (レーンの値か、つまみの値)。
+    #[must_use]
+    pub fn depth_base_at(&self, group: usize) -> Option<f32> {
+        self.depth_base.get(group).copied()
+    }
+
     /// `node` (`slot` 番) の、いまの刻みの速さ。音符の長さは、段のレーンがあればその段 (Hz のレーンと変調は含まない)。
     #[must_use]
     #[inline]
-    pub fn rate_now(&self, node: &ModNode, slot: usize) -> Option<ModRate> {
+    fn rate_now(&self, node: &ModNode, slot: usize) -> Option<ModRate> {
         let div = ModParam::RateDiv.index();
         let rate = node.rate?;
         Some(if self.base_from_lane[slot][div] { rate.with_division(self.base[slot][div]) } else { rate })
@@ -744,7 +751,8 @@ impl ModRuntime {
             .map_or(0.0, |row| row[param.index()])
     }
 
-    /// 積分中のソースの位相 (cycles)。GUI のカーソルはこれを読む (自前計算しない)。
+    /// ソースの位相 (cycles)。積分するソースは**次の刻みの頭**、閉形式のソースは直近の刻みのもの。GUI のカーソルはこれを
+    /// 読む (自前計算しない)。
     #[must_use]
     pub fn phase(&self, slot: u16) -> f64 {
         self.phase.get(usize::from(slot)).copied().unwrap_or(0.0)
@@ -863,10 +871,10 @@ pub fn tick(
         return;
     }
     for l in &plan.lanes {
-        let Some(plain) = lane(l.store, &l.target) else { continue };
+        let plain = lane(l.store, &l.target);
         match l.to {
-            LaneSlot::Param { slot, param } => rt.set_base(slot, param, plain),
-            LaneSlot::Depth(group) => rt.set_depth_base(group, plain as f32),
+            LaneSlot::Param { slot, param } => rt.set_base(plan, slot, param, plain),
+            LaneSlot::Depth(i) => rt.set_depth_base(plan, i, plain),
         }
     }
     if ctx.tick_index != rt.next_tick {
@@ -939,7 +947,8 @@ pub fn tick(
         let speed = rate.map(|rate| Speed { rate, hz: base_hz, mult: if base_hz > 0.0 { hz_eff / base_hz } else { 1.0 } });
         let cp = match (speed, node.tier) {
             (Some(speed), ModTier::Closed) => {
-                speed.cycles(elapsed_beats(time, &node.retrigger), elapsed_secs(time, &node.retrigger))
+                rt.phase[slot] = speed.cycles(elapsed_beats(time, &node.retrigger), elapsed_secs(time, &node.retrigger));
+                rt.phase[slot]
             }
             (Some(speed), _) => {
                 // 位相は瞬時周波数の積分。未変調なら閉形式と telescoping で一致する。
@@ -1040,7 +1049,7 @@ pub fn next_mark(
         &AutomationTarget::SongTempo,
         base,
         tempo.routings.iter(),
-        |id| plan.slot_of(id).map(|s| rt.value(s)),
+        |r| plan.slot_of(r.source_id).map(|s| rt.value(s)),
         |r| plan.depth_group_of(r.id).and_then(|g| rt.depth_at(usize::from(g))).unwrap_or(r.depth),
     )
     .max(1.0);

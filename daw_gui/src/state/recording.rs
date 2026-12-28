@@ -1,5 +1,9 @@
 //! S3b-1: AppData state group (RecordingState)。 docs/plan_arch_refactor.md §7.5
 //! の分割表に従って app.rs の AppData から機械移送したフィールド群。
+use std::sync::Arc;
+
+use common::model::{ClipKey, NoteLanding};
+
 use crate::handler::automation_record::RecordingKey;
 
 /// r.md #129 (§7.6): パラメーターのジェスチャーを**開いた面**。
@@ -38,15 +42,28 @@ pub struct HeldPreview {
     pub pitch: u8,
     /// 実際に送った鍵盤 (`AppData::send_preview_on`)。`None` = 移調で範囲外になり送っていない。
     pub key: Option<u8>,
+    /// 歌うトラックで歌わせる声 (`None` = トラックで選んでいるクリップの声)。
+    pub singer: Option<u32>,
 }
 
 /// ピアノロールで掴んで動かしているノート (試聴用、`AppEvent::NoteDragAudition`)。どちらも先頭が掴んだノート。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum NoteDragAudition {
     /// いま離しても何も動かない (click)。
     InPlace(Vec<crate::note_ops::NoteKey>),
     /// いま離すとこう置く。
-    Placed(crate::note_ops::NotePlacement),
+    Placed(Arc<NoteLanding>),
+}
+
+impl PartialEq for NoteDragAudition {
+    /// 計画は、作り直したときだけ別の `Arc` になる (`widgets::piano_roll::held_plan`)。
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::InPlace(a), Self::InPlace(b)) => a == b,
+            (Self::Placed(a), Self::Placed(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
 }
 
 /// [`NoteDragAudition`] と、それで鳴らしている音。
@@ -84,16 +101,23 @@ pub struct RecordingState {
     /// bar の dropdown で設定、 default 0。 session-only state。
     pub count_in_bars: u8,
     /// Phase 7 B4 Step D (2026-05-13): 押している最中の録音ノート。
-    /// `(track_id, key) → (start_beat, note_id)`。
+    /// `(track_id, key) → (弾いた曲の拍, 書いたノートの住所)`。
     ///
     /// note_off で `start_beat` を取り出して `length_beats = playhead - start` を
-    /// 確定する。 **どのノートかは `note_id` で確定する** (r.md #51、不変条件 1):
+    /// 確定する。 **どのノートかはクリップとノートの id で確定する** (r.md #51、不変条件 1。拍からクリップを
+    /// 引き直すと、押している間にクリップが動いたとき別のクリップに当たる):
     /// 旧実装は `start_beat` と pitch の値照合で探し直していたので、同じ位置に
     /// 同じ高さのノートが 2 本あると常に 1 本目に当たり、2 本目以降が仮の長さ
     /// (0.05 拍) のまま残った。 録音セッションのクローズで、押しっぱなしのぶんも
     /// ここを見て長さを確定する。
     pub midi_recording_active_notes:
-        std::collections::HashMap<(u32, u8), (f64, u32)>,
+        std::collections::HashMap<(u32, u8), (f64, crate::note_ops::NoteKey)>,
+    /// 歌詞の本文のあるクリップへ録っている間、歌の合成と口パクの作り直しを録り終えるまで待たせる。1 音入るとその先の字が全部
+    /// ずれるので、弾くたびに合成すると、鳴っている歌の残り全部がそのつど作り直しになる。曲のかなは待たずに変わる。
+    pub holds_singing: bool,
+    /// 焼き始めたので録音を終えた後、再生が続いている間。弾き続けた音をステップ入力に回さない (自分で録音を止めたのではないので、
+    /// 選んでいるクリップの頭へ書かれると困る)。再生が止まるか、もう一度録り始めるまで。
+    pub ended_by_bake: bool,
     /// r.md #51: モニターで鳴らしている `(track_id, 弾いた pitch) → 送った鍵盤`。
     ///
     /// 録音待機トラックは transport 状態に関わらず入力を発音する
@@ -154,7 +178,9 @@ pub struct RecordingState {
     /// ピアノロールで掴んでいるノートの発音 (`handler::note_audition`)。session-only / Undo 対象外。
     pub drag_audition: Option<DragAuditionState>,
 
-    pub step_cursor_beat: f64,
+    /// ステップ入力で次に書く所 (書いているクリップと、その中身の拍)。`None` や別のクリップなら、窓の頭から
+    /// (`AppData::step_input_cursor`)。
+    pub step_cursor: Option<(ClipKey, f64)>,
     pub step_size_beats: f64,
     /// Phase 7 B5 (`docs/plan_scale.html` §5.2): Snap Live Input toggle。 ON
     /// のとき MIDI 録音中の note_on pitch を `Song.scale_at(playhead).snap(pitch)`

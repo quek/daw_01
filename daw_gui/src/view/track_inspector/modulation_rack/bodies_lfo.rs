@@ -13,57 +13,69 @@ use crate::view::track_inspector::scrub_style;
 use super::bodies::{
     ModParamField, mod_param_field, mod_rate_full, mod_retrigger_toggle, preview_series, series_refs,
 };
-use super::preview::owner_track_voices;
+use super::preview::{MovedSource, Series, owner_track_voices};
 use super::{MOD_CANVAS_H, ModBodyCtx, ROW_H, ROW_PITCH};
 
-/// r.md #117: ADSR のプレビュー — 「押して (A + D + [`ADSR_PREVIEW_HOLD_SECS`]) 離す (R)」 の
-/// 1 回分を `n+1` 点。 時間軸は秒 (config の実値)。
-pub(super) fn adsr_preview_samples(c: &common::model::AdsrConfig, n: usize) -> Vec<(f32, f32)> {
-    let a = f64::from(c.attack_ms.max(0.0)) * 1e-3;
-    let d = f64::from(c.decay_ms.max(0.0)) * 1e-3;
-    let r = f64::from(c.release_ms.max(0.0)) * 1e-3;
-    let gate = a + d + ADSR_PREVIEW_HOLD_SECS;
-    let total = (gate + r).max(1e-3);
-    (0..=n)
-        .map(|i| {
-            let f = i as f32 / n as f32;
-            let t = f64::from(f) * total;
-            let released = (t > gate).then_some(t - gate);
-            let v = common::modulators::adsr_env(c.attack_ms, c.decay_ms, c.sustain, c.release_ms, t, released);
-            (f, v)
-        })
-        .collect()
+/// ADSR の 1 回分「押して (A + D + [`ADSR_PREVIEW_HOLD_SECS`]) 離す (R)」 (r.md #117)。時間は秒。
+#[derive(Clone, Copy)]
+struct AdsrPress {
+    /// `[Attack ms, Decay ms, Sustain, Release ms]`。
+    knobs: [f32; 4],
 }
 
 /// ADSR プレビューで sustain を見せる保持時間 (秒)。
 const ADSR_PREVIEW_HOLD_SECS: f64 = 0.25;
 
-/// r.md #117: 鳴っているボイスごとの ADSR カーソル `(位置, 今の値)` (位置は
-/// [`adsr_preview_samples`] と同じ時間軸)。 押している間は A + D を進み sustain の保持区間の
-/// 端で止まり、 離したら R 区間を進む。 値はそのボイスの実際の包絡 (`adsr_env`)。
-fn adsr_voice_cursors(cx: &ModBodyCtx<'_>, sid: u32, c: &common::model::AdsrConfig) -> Vec<(f32, f32)> {
-    let a = f64::from(c.attack_ms.max(0.0)) * 1e-3;
-    let d = f64::from(c.decay_ms.max(0.0)) * 1e-3;
-    let r = f64::from(c.release_ms.max(0.0)) * 1e-3;
-    let gate = a + d + ADSR_PREVIEW_HOLD_SECS;
-    let total = (gate + r).max(1e-3);
-    owner_track_voices(cx.app, sid)
-        .map(|v| {
-            let t_on = cx.secs - v.on_secs;
-            let released = v.off_secs.map(|off| (cx.secs - off).max(0.0));
-            let x = match released {
-                Some(tr) => gate + tr,
-                None => t_on.min(gate),
-            };
-            let value = common::modulators::adsr_env(c.attack_ms, c.decay_ms, c.sustain, c.release_ms, t_on, released);
-            #[allow(clippy::cast_possible_truncation)]
-            {
-                ((x / total).clamp(0.0, 1.0) as f32, value)
-            }
-        })
-        .collect()
+impl AdsrPress {
+    /// 離すまでの時間。
+    fn gate(self) -> f64 {
+        let [a, d, ..] = self.knobs;
+        (f64::from(a.max(0.0)) + f64::from(d.max(0.0))) * 1e-3 + ADSR_PREVIEW_HOLD_SECS
+    }
+
+    /// 鳴り終わるまでの時間。
+    fn total(self) -> f64 {
+        self.gate() + f64::from(self.knobs[3].max(0.0)) * 1e-3
+    }
+
+    fn value(self, on: f64, released: Option<f64>) -> f32 {
+        let [a, d, s, r] = self.knobs;
+        common::modulators::adsr_env(a, d, s, r, on, released)
+    }
+
+    /// `width` 秒を `n+1` 点で。
+    fn line(self, width: f64, n: usize) -> Vec<(f32, f32)> {
+        (0..=n)
+            .map(|i| {
+                let f = i as f32 / n as f32;
+                let t = f64::from(f) * width;
+                (f, self.value(t, (t > self.gate()).then_some(t - self.gate())))
+            })
+            .collect()
+    }
+
+    /// r.md #117: ボイス 1 つのカーソル `(位置, 今の値)`。 押している間は A + D を進み sustain の保持区間の端で止まり、
+    /// 離したら R 区間を進む。 値はそのボイスの実際の包絡。
+    fn cursor(self, width: f64, secs: f64, v: common::audio_bridge::VoiceSnapshot) -> (f32, f32) {
+        let on = secs - v.on_secs;
+        let released = v.off_secs.map(|off| (secs - off).max(0.0));
+        let x = released.map_or(on.min(self.gate()), |r| self.gate() + r);
+        ((x / width).clamp(0.0, 1.0) as f32, self.value(on, released))
+    }
 }
 
+/// ADSR のプレビュー `(線, 薄く重ねる設定のままの形, 鳴っているノートごとの点)`。
+///
+/// 変調かレーンがつまみを動かしているときも、時間窓にはしないで 1 回分の形のまま、いま効いている値で描く。ノートの値は
+/// 「いまのつまみ × 押してからの時間」なので、点は線の上に乗る。
+pub(super) fn adsr_preview(cx: &ModBodyCtx<'_>, sid: u32, c: &common::model::AdsrConfig) -> (Series, Vec<Series>, Vec<(f32, f32)>) {
+    let still = AdsrPress { knobs: [c.attack_ms, c.decay_ms, c.sustain, c.release_ms] };
+    let now = MovedSource::at_playhead(cx, sid).map(|moved| AdsrPress { knobs: moved.params().adsr() });
+    let width = still.total().max(now.map_or(0.0, AdsrPress::total)).max(1e-3);
+    let front = now.unwrap_or(still);
+    let cursors = owner_track_voices(cx.app, sid, cx.secs).map(|v| front.cursor(width, cx.secs, v)).collect();
+    (front.line(width, 160), now.map(|_| still.line(width, 160)).into_iter().collect(), cursors)
+}
 
 /// LFO 本体 (プレビュー / shape / rate / φ / Pulse width / retrigger)。
 pub(super) fn draw_lfo_body(
@@ -228,13 +240,12 @@ pub(super) fn draw_adsr_body(
     use crate::app::ModSourceEdit as E;
     let (sid, lx, p) = (src.id, cx.lx, &cx.app.theme.core);
     let mut drag = false;
-    let fg = adsr_preview_samples(c, 160);
-    let cursors = adsr_voice_cursors(cx, sid, c);
+    let (fg, ghosts, cursors) = adsr_preview(cx, sid, c);
     ui.signal_preview(
         ("inspector_adsr_prev", sid),
         Rect { x: lx, y, w: cx.row_w, h: MOD_CANVAS_H },
         &fg,
-        &[],
+        &series_refs(&ghosts),
         &cursors,
         cx.editor,
     );

@@ -19,7 +19,7 @@
 //! (スペクトル方式、 pitch / formant を直交して持つ)、 `Slice` は
 //! `audio_clip_renderer.rs` の `slice_sample_at` が担う。
 
-use crate::model::{BeatMarker, FadeCurve, StretchMode};
+use crate::model::{BeatMarker, FadeCurve, StretchMode, at_or_after, cuts_span, same_beat};
 
 /// Fade envelope at frame offset `t` (frames since fade start). Output
 /// is in `0..=1`. `fade_len == 0` or `t >= fade_len` で 1.0 (= 完全
@@ -439,13 +439,13 @@ fn warp_wave_spans(
     let markers: &[BeatMarker] = if event
         .beat_markers
         .windows(2)
-        .all(|w| w[1].locked_beat - w[0].locked_beat > 1e-9)
+        .all(|w| !at_or_after(w[0].locked_beat, w[1].locked_beat))
     {
         &event.beat_markers
     } else {
         sorted_buf = event.beat_markers.clone();
         sorted_buf.sort_by(|a, b| a.locked_beat.total_cmp(&b.locked_beat));
-        sorted_buf.dedup_by(|a, b| (a.locked_beat - b.locked_beat).abs() < 1e-9);
+        sorted_buf.dedup_by(|a, b| same_beat(a.locked_beat, b.locked_beat));
         &sorted_buf
     };
     if markers.len() < 2 {
@@ -454,7 +454,7 @@ fn warp_wave_spans(
     let mut beats: Vec<f64> = Vec::with_capacity(markers.len() + 2);
     beats.push(0.0);
     for m in markers {
-        if m.locked_beat > 1e-9 && m.locked_beat < len_beats - 1e-9 {
+        if cuts_span(m.locked_beat, 0.0, len_beats) {
             beats.push(m.locked_beat);
         }
     }
@@ -463,7 +463,7 @@ fn warp_wave_spans(
     let mut head = true;
     for w in beats.windows(2) {
         let (b0, b1) = (w[0], w[1]);
-        if b1 - b0 <= 1e-9 {
+        if at_or_after(b0, b1) {
             continue;
         }
         let (Some(sf0), Some(sf1)) = (

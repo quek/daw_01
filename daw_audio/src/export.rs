@@ -1022,6 +1022,7 @@ fn render_loop(
             follower_hists: &w.schedule.follower_hists,
             env_of_slot: &follower_env_of_slot,
             scratch: &w.scratch,
+            recording_lanes: None,
         };
         w.mod_tick.run_buffer(song, &w.song_index, rows, playhead, frames as u32, sample_rate, inputs);
         let transport = BufferTransport {
@@ -1316,9 +1317,9 @@ pub(crate) mod tests {
 
     /// L / R を別々に受け取る sink。
     #[derive(Default)]
-    struct StereoCapture {
-        l: Vec<f32>,
-        r: Vec<f32>,
+    pub(crate) struct StereoCapture {
+        pub l: Vec<f32>,
+        pub r: Vec<f32>,
     }
 
     impl RenderSink for StereoCapture {
@@ -1342,7 +1343,7 @@ pub(crate) mod tests {
     }
 
     /// device の報告 latency (`latencies`、PDC の入力) も与えて書き出す。
-    fn render_mix_with(
+    pub(crate) fn render_mix_with(
         engine: &EngineShared,
         latencies: &crate::graph::DeviceLatencies,
         song: &Song,

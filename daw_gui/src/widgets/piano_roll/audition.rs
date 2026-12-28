@@ -1,26 +1,27 @@
 //! ピアノロールの試聴: 押している鍵盤 / 掴んでいるノートを、前フレームの値と違うときだけ app へ伝える。
 
-use super::geometry::NoteDragMap;
+use super::held_plan::HeldPlan;
 use super::*;
 use crate::app::{AppData, AppEvent};
 use crate::state::{HeldPress, NoteDragAudition};
 use crate::view::{mouse_hold, push_event};
 
-/// 移動ドラッグで動かしている全ノートの、離したときに確定する姿 (確定と同じ [`note_drag::placement`])。長さのドラッグは
-/// 鳴らさない。
-pub(super) fn dragged_notes(nd: &NoteDragSession, map: NoteDragMap, view: PianoRollView) -> Option<NoteDragAudition> {
+/// 移動ドラッグで動かしている全ノートの、いま離したときの姿 `plan` (`None` = 何も動かない)。長さのドラッグは鳴らさない。
+pub(super) fn dragged_notes(nd: &NoteDragSession, plan: Option<&HeldPlan>) -> Option<NoteDragAudition> {
     if !matches!(nd.kind, NoteDragKind::Move) {
         return None;
     }
-    let placement = if nd.is_click() { None } else { note_drag::placement(nd, map, view) };
-    Some(placement.map_or_else(
-        || {
+    Some(match plan {
+        Some(plan) => match &plan.landing {
+            Some(landing) => NoteDragAudition::Placed(Arc::clone(landing)),
+            None => NoteDragAudition::InPlace(Vec::new()),
+        },
+        None => {
             let mut keys: Vec<NoteKey> = nd.anchors.iter().map(|a| a.id).collect();
             keys.sort_by_key(|key| *key != nd.grabbed);
             NoteDragAudition::InPlace(keys)
-        },
-        NoteDragAudition::Placed,
-    ))
+        }
+    })
 }
 
 pub(super) fn sync(

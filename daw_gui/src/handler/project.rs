@@ -45,9 +45,10 @@ impl AppData {
         // モニター音も、新 Song に無い track id 宛の note-off が残らないよう全部止める。
         //
         // ここは **Song 差し替えの後**に呼ばれる (`after_song_replaced`) ので、
-        // 押しっぱなしノートの長さ確定は先に捨てる — 対象の Song はもう無く、
+        // 押しっぱなしノートの長さ確定と、待たせていた歌の合成は先に捨てる — 対象の Song はもう無く、
         // 同じ id が新 Song の別ノートに当たりうる。
         self.cur.recording.midi_recording_active_notes.clear();
+        self.cur.recording.holds_singing = false;
         // r.md #157: 鍵盤で弾いている途中の和音 (帯の録音の頭の拍) も同じ理由で先に捨てる。
         self.reset_chord_tools_for_new_song();
         self.stop();

@@ -60,7 +60,8 @@ pub struct Pipeline {
     pending: Option<RtBundle>,
     /// `(この番号より前のブロックが使いうる, 旧い便)`。
     retired: Vec<(u64, RtBundle)>,
-    topology: u64,
+    /// 別のファイルを開いた回数。前の曲のブロックの値は、id が同じでも別の物なので画面へ出さない。
+    opened: u64,
     flush_next: bool,
     clear_next: bool,
     fade_in_next: bool,
@@ -96,7 +97,7 @@ impl Pipeline {
             rig: None,
             pending: None,
             retired: Vec::with_capacity(MAX_RETIRED),
-            topology: 0,
+            opened: 0,
             flush_next: false,
             clear_next: false,
             fade_in_next: false,
@@ -507,9 +508,7 @@ impl ProjectRt {
                 return false;
             }
             if let Some(b) = self.pipe.pending.take() {
-                if swaps_shared {
-                    self.pipe.topology += 1;
-                }
+                self.pipe.opened += u64::from(b.reset_song_scoped_state);
                 let new_schedule = b.schedule.is_some();
                 let old = self.install_bundle(b);
                 self.pipe.fresh |= new_schedule;
@@ -535,8 +534,15 @@ impl ProjectRt {
         self.return_retired();
     }
 
-    /// 変調の写しの器を slot と入れ替える ([`Self::install_bundle`] の一部。流れが空のときだけ)。
+    /// 変調の写しの器を slot と入れ替える ([`Self::install_bundle`] の一部。流れが空のときだけ)。描き終えて聞こえるのを
+    /// 待っているブロックは、画面へ出す値を引き継ぐ。
     pub(super) fn swap_mod_blocks(&mut self, new: &mut [ModBlock]) {
+        for seq in self.pipe.play..self.pipe.next {
+            let i = slot_index(seq);
+            if let Some(new) = new.get_mut(i) {
+                new.keep_shown(&self.pipe.slots[i].mods);
+            }
+        }
         for (slot, new) in self.pipe.slots.iter_mut().zip(new) {
             std::mem::swap(&mut slot.mods, new);
         }
@@ -549,7 +555,7 @@ impl ProjectRt {
         }
     }
 
-    /// 今の schedule が運んできた GR の器を slot と入れ替える (流れが空のときだけ)。
+    /// 今の schedule が運んできた GR の器を、中身を引き継いで slot と入れ替える (流れが空のときだけ)。
     pub(super) fn swap_meter_bufs(&mut self) {
         for (owner, bufs) in &mut self.cached_schedule.meter_bufs {
             for (slot, buf) in self.pipe.slots.iter_mut().zip(bufs) {
@@ -559,6 +565,7 @@ impl ProjectRt {
                     slot.outs.get_mut(*owner as usize).map(|o| &mut o.readouts)
                 };
                 if let Some(gr) = gr.filter(|gr| gr.capacity() < buf.capacity()) {
+                    buf.extend_from_slice(gr);
                     std::mem::swap(gr, buf);
                 }
             }
@@ -666,7 +673,7 @@ impl ProjectRt {
             let (flush, clear) =
                 (std::mem::take(&mut self.pipe.flush_next), std::mem::take(&mut self.pipe.clear_next));
             let fade_in = std::mem::take(&mut self.pipe.fade_in_next) && !playing;
-            let (topology, tempo_epoch) = (self.pipe.topology, self.pipe.tempo_epoch);
+            let (opened, tempo_epoch) = (self.pipe.opened, self.pipe.tempo_epoch);
             let s = &mut self.pipe.slots[slot_index(seq)];
             s.previews.clear();
             std::mem::swap(&mut s.previews, &mut self.pipe.previews_next);
@@ -676,7 +683,7 @@ impl ProjectRt {
             s.scope.clear();
             s.scope_watch = self.device_scope_watch;
             *s.cancelled.get_mut() = false;
-            (s.frames, s.playing, s.playhead, s.preroll, s.topology) = (n, playing, playhead, 0, topology);
+            (s.frames, s.playing, s.playhead, s.preroll, s.opened) = (n, playing, playhead, 0, opened);
             (s.click, s.ends, s.last, s.fade_out, s.fade_in, s.rendered) = (false, false, false, false, fade_in, false);
             (s.due, s.tempo_epoch, s.jumped) = (due, tempo_epoch, self.launcher.jumped_beats());
             s.latency = self.cached_schedule.master_latency_samples;
@@ -753,6 +760,14 @@ impl ProjectRt {
         self.locate_mod(song, playhead, sample_rate);
     }
 
+    /// slot `i` へ描く前に、今の schedule が実行しない行を無音にする ([`TrackOut::set_idle`])。
+    pub(super) fn silence_idle_rows(&mut self, i: usize) {
+        let programs = &self.cached_schedule.track_programs;
+        for (row, out) in self.pipe.slots[i].outs.iter_mut().enumerate() {
+            out.set_idle(crate::mixer::row_is_idle(programs.get(row)));
+        }
+    }
+
     /// 手が読む値を slot へ写し、文脈を組んで流す (pool が無ければその場で直列に描く)。
     fn submit_block(&mut self, ctx: &mut DeviceCtx<'_>, song: &Song, seq: u64, sample_rate: u32, n: usize, bpm: f32) {
         let (lane, i) = (self.lane(), slot_index(seq));
@@ -766,6 +781,7 @@ impl ProjectRt {
         self.pipe.slots[i].launcher.rows.copy_from(self.launcher.rows());
         self.run_mod_ticks(song, self.pipe.slots[i].playhead, n as u32, sample_rate);
         self.mod_tick.snapshot_into(&mut self.pipe.slots[i].mods);
+        self.silence_idle_rows(i);
         self.hold_live_tracks(song, i, ctx.scope.is_some());
         if self.pipe.pool().is_none() {
             // この場で描くので、入力も今写す。

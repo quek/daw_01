@@ -7,7 +7,7 @@ use crate::handler::transport::PlayOutcome;
 use crate::state::*;
 use crate::app_types::*;
 use crate::event::*;
-use crate::note_ops::place_notes;
+use crate::note_ops::NoteKey;
 use common::protocol::{AudioCommand};
 
 /// 触った param を MIDI で動かす的 (`BindingTarget`)。bind 先の型が無い住所は `None`。
@@ -416,22 +416,24 @@ impl AppData {
         }
     }
 
-    /// ステップ入力の書き先: 選んでいるクリップと、その窓の中へ戻したステップカーソル (content-local 拍)。
-    /// r.md #44: step カーソルは content-local。 clip が見せている窓 `[offset, offset + length)` の中を進み、
-    /// 外れたら窓の先頭へ戻す (`selected_clip` 切替時の 0 初期化も窓外なのでここで吸収される)。ステップ入力の書く位置と
-    /// モニターの寄せる位置 (`AppData::live_input_landing`) が同じこれを通す (戻し方をずらさない)。
+    /// ステップ入力の書き先: 選んでいるクリップと、その中で次に書く拍 (中身の拍)。窓の中を進み、書き先が替わったときと
+    /// 窓の終わりまで来たときは、窓の頭から。書く位置とモニターの寄せる位置 (`AppData::live_input_landing`) が同じこれを
+    /// 通す (戻し方をずらさない)。
     pub(crate) fn step_input_cursor(&self) -> Option<(crate::app::ClipKey, f64)> {
+        if self.cur.recording.ended_by_bake {
+            return None;
+        }
         let target = self.selected_clip_ref()?;
-        let clip = self.cur.song_doc.song().clip_by_key(target)?;
-        let cursor = self.cur.recording.step_cursor_beat;
-        let (win_start, win_end) = clip.content_window();
-        Some((target, if cursor < win_start || cursor >= win_end { win_start } else { cursor }))
+        let (start, end) = self.cur.song_doc.song().clip_by_key(target)?.content_window();
+        let next = self.cur.recording.step_cursor.filter(|(key, _)| *key == target).map(|(_, beat)| beat);
+        let next = next.filter(|beat| *beat >= start && *beat + common::model::MIN_NOTE_LEN_BEATS <= end);
+        Some((target, next.unwrap_or(start)))
     }
 
-    /// 既存 step-input mode (= selected_clip + step_cursor_beat に固定 length
-    /// で 1 note ずつ手動入力)。 録音を要求していないときだけ走る。
+    /// ステップ入力: [`Self::step_input_cursor`] へ決まった長さのノートを 1 つ書き、その分だけ進む。録音を要求していない
+    /// ときだけ走る。
     pub(crate) fn step_input_note_on(&mut self, pitch: u8, velocity: u8) {
-        let Some(target) = self.selected_clip_ref() else {
+        let Some((target, cursor)) = self.step_input_cursor() else {
             return;
         };
         // r.md #64: ロック中トラックへはステップ入力でも書けない (鉛筆 / 貼り付けと同じ扱い)。
@@ -440,21 +442,14 @@ impl AppData {
             return;
         }
         let step = self.cur.recording.step_size_beats;
-        let Some((_, cursor)) = self.step_input_cursor() else {
-            return;
-        };
         // r.md #159 Q2: 書く音はモニターと同じ口 (`live_input_key` — 最寄りのコード音 / スケールで追従するトラックの
         // アレンジは書く位置 (カーソル) のコードへ寄せる、セルは弾いた音のまま)。書いたノートに記録は無いので、再生は
         // 書いた音のまま = 聴いた音 = 書いた音 = 再生の音。
         let pitch = self.live_input_key(target.track_id, pitch);
         let note = common::model::Note { start_beat: cursor, duration_beats: step, pitch, velocity, ..Default::default() };
-        let placed = self.edit_song(|song| Some(place_notes(midi_content_in_clip_mut(song, target)?, [note])));
-        let Some(placed) = placed.flatten() else {
-            return;
-        };
-        let next_cursor = cursor + step;
-        self.set_note_selection(&NoteKey::in_clip(target, placed));
-        self.cur.recording.step_cursor_beat = next_cursor;
+        if self.write_step_note(target, note) {
+            self.cur.recording.step_cursor = Some((target, cursor + step));
+        }
     }
 
     /// Phase 7 B4 Step D: 録音中の note_on 処理。 armed track 全てに対して
@@ -504,8 +499,10 @@ impl AppData {
                 continue;
             };
             let local_start = playhead - clip_origin;
-            let note_id = self.edit_song(|song| {
+            let written = self.edit_song(|song| {
                 let content = midi_content_in_clip_mut(song, key)?;
+                // 歌詞の本文があれば、描いたノートと同じく本文を前から歌う (`docs/plan_note_ownership.md` §3)。
+                let sung = (!content.lyric_text.is_empty()).then(|| content.notes.clone());
                 // v29: 録音で入る note も allocator で安定 id を採番。
                 let note_id = content.alloc_note_id();
                 content.notes.push(common::model::Note {
@@ -518,35 +515,39 @@ impl AppData {
                     muted: false,
                     probability: common::model::FULL_NOTE_PROBABILITY,
                 });
-                Some(note_id)
+                if let Some(was) = &sung {
+                    common::lyric_text::reflow(was, content);
+                }
+                Some((note_id, sung.is_some()))
             });
             // r.md #51: 採番した id を控える。 note_off はこの id でノートを
             // 確定するので、同じ位置に同じ高さのノートが複数あっても取り違えない
             // (不変条件 1 — 位置照合で参照を貼り直さない)。 書き込みが拒否された
             // (書き出し中) 場合は id が無いので、note_off も何もしない。
-            if let Some(Some(note_id)) = note_id {
+            if let Some(Some((note_id, sings))) = written {
                 self.cur.recording
                     .midi_recording_active_notes
-                    .insert((track_id, played), (playhead, note_id));
+                    .insert((track_id, played), (playhead, NoteKey { clip: key, note: note_id }));
+                self.cur.recording.holds_singing |= sings && self.cur.recording.requested;
             }
         }
     }
 
     /// トラック `track_id` で押されたまま録っているノートのうち、書いた音程が `pitch` のもの (台帳の値)。音程は書いた
     /// ノートの側を読む (台帳に写さない — 押している間に消された / 音程を変えられたノートに相乗りしない)。
-    fn held_recorded_note(&self, track_id: u32, pitch: u8) -> Option<(f64, u32)> {
+    fn held_recorded_note(&self, track_id: u32, pitch: u8) -> Option<(f64, NoteKey)> {
         let song = self.cur.song_doc.song();
-        self.cur.recording.midi_recording_active_notes.iter().filter(|((t, _), _)| *t == track_id).find_map(|(_, &(start, id))| {
-            let clip = song.clip_by_key(self.find_midi_clip_containing_beat(track_id, start)?)?;
+        self.cur.recording.midi_recording_active_notes.iter().filter(|((t, _), _)| *t == track_id).find_map(|(_, &(start, key))| {
+            let clip = song.clip_by_key(key.clip)?;
             // id は content の中で一意 (`alloc_note_id`) なので、id で引いた時点で止める。録ったノートは末尾へ足すので、
             // 押しているノートは後ろにある (長いテイクでも打鍵ごとに全ノートを読まない)。
-            let held = song.clip_notes(clip).iter().rev().find(|n| n.id == id);
-            held.is_some_and(|n| n.pitch == pitch).then_some((start, id))
+            let held = song.clip_notes(clip).iter().rev().find(|n| n.id == key.note);
+            held.is_some_and(|n| n.pitch == pitch).then_some((start, key))
         })
     }
 
     /// Phase 7 B4 Step D: 録音中の note_off 処理。 `active_notes` から
-    /// `(start_beat, note_id)` を取り出し、 `length = playhead - start` で確定する。
+    /// `(弾いた拍, ノートの住所)` を取り出し、 `length = playhead - start` で確定する。
     /// 台帳は弾いた鍵盤 `pitch` で引く (note_on が Snap Live Input / コードへ寄せた音程はノートの側にある)。
     pub(crate) fn record_midi_note_off(&mut self, pitch: u8) {
         let playhead =
@@ -561,29 +562,26 @@ impl AppData {
             .copied()
             .collect();
         for key in held {
-            let Some((start, note_id)) = self.cur.recording.midi_recording_active_notes.remove(&key)
+            let Some((start, note)) = self.cur.recording.midi_recording_active_notes.remove(&key)
             else {
                 continue;
             };
-            self.finalize_recorded_note(key.0, start, note_id, playhead);
+            self.finalize_recorded_note(note, start, playhead);
         }
     }
 
     /// 押していたノートの長さを確定する (r.md #51)。 note_off と、録音セッションの
     /// クローズ (= 鍵盤を押したまま止めた場合) の共通口。
     ///
-    /// ノートは **`note_id` で引く**。旧実装は `start_beat` と pitch の値照合で
+    /// ノートは **id で引く**。旧実装は `start_beat` と pitch の値照合で
     /// 探し直していたため、同じ位置に同じ高さのノートが 2 本あると常に 1 本目に
     /// 当たり、2 本目以降が仮の長さ (0.05 拍) のまま残った (不変条件 1)。
-    fn finalize_recorded_note(&mut self, track_id: u32, start: f64, note_id: u32, end: f64) {
-        let Some(key) = self.find_midi_clip_containing_beat(track_id, start) else {
-            return;
-        };
+    fn finalize_recorded_note(&mut self, key: NoteKey, start: f64, end: f64) {
         let length = (end - start).max(0.05);
         self.edit_song(|song| {
             // 押していたノートは末尾近くにある (`held_recorded_note` と同じ理由で後ろから引く)。
-            if let Some(notes) = song.notes_in_clip_mut(key)
-                && let Some(n) = notes.iter_mut().rev().find(|n| n.id == note_id)
+            if let Some(notes) = song.notes_in_clip_mut(key.clip)
+                && let Some(n) = notes.iter_mut().rev().find(|n| n.id == key.note)
             {
                 n.duration_beats = length;
             }
@@ -648,17 +646,6 @@ impl AppData {
                 && playhead < c.start_beat + c.length_beats
         })?;
         Some(ClipKey { track_id, clip_id: clip.id })
-    }
-
-    /// 指定 beat 位置を含む MIDI clip の [`ClipKey`]。
-    /// `find_midi_clip_at_playhead` と同等だが、 引数を意味的に区別する
-    /// (= note_off 時は note_on 時刻、 note_on 時は playhead を渡す)。
-    pub(crate) fn find_midi_clip_containing_beat(
-        &self,
-        track_id: u32,
-        beat: f64,
-    ) -> Option<ClipKey> {
-        self.find_midi_clip_at_playhead(track_id, beat)
     }
 
     /// Phase 7 B4 Step C/D: Record toggle button click。
@@ -731,6 +718,7 @@ impl AppData {
         // `start_transport` を通るので、あちらの 1 箇所で畳まれる。パンチイン
         // (既に走っている transport に乗る) では畳まないのが正しい。
         self.cur.recording.requested = true;
+        self.cur.recording.ended_by_bake = false;
         // 録音 take 全体を 1 undo step に bracket する (r.md #51)。 これが無いと
         // note-on / note-off の song 編集が別々の step になり、8 音録ると
         // Ctrl+Z を 16 回押すことになる。 take の最中に触ったツマミ / 数値欄 / 色の bracket は take の step に入る。
@@ -773,7 +761,7 @@ impl AppData {
         Some(remaining.div_ceil(per_bar).clamp(1, bars))
     }
 
-    /// 録音セッションを閉じる (r.md #51)。 パンチアウト・停止・書き出し・
+    /// 録音セッションを閉じる (r.md #51)。 パンチアウト・停止・書き出し・焼き込み (Bounce / Glue) の始まり・
     /// 曲の入れ替え・子プロセス crash の **共通の出口**で、冪等。
     ///
     /// トランスポートは止めない — パンチアウトは再生を続けるのが参照 DAW 共通の
@@ -784,17 +772,17 @@ impl AppData {
         }
         self.cur.recording.requested = false;
         self.cur.recording.live = false;
+        // 読み込み待ちで預かった再生は、録音なしで走らせる (残すと、Rec が消えたまま後から録音が始まる)。
+        self.cur.transport.pending_play_record = None;
         // 押しっぱなしのノートは、ここで長さを確定する。放置すると仮の長さ
         // (0.05 拍) のまま残り、録り終わりの音だけ極端に短くなる。
         let playhead = self.cur.transport.playhead_beat.unwrap_or(0.0);
-        let held: Vec<(u32, f64, u32)> = self
-            .cur.recording
-            .midi_recording_active_notes
-            .drain()
-            .map(|((track_id, _pitch), (start, note_id))| (track_id, start, note_id))
-            .collect();
-        for (track_id, start, note_id) in held {
-            self.finalize_recorded_note(track_id, start, note_id, playhead);
+        let held: Vec<(f64, NoteKey)> = self.cur.recording.midi_recording_active_notes.drain().map(|(_, held)| held).collect();
+        for (start, note) in held {
+            self.finalize_recorded_note(note, start, playhead);
+        }
+        if std::mem::take(&mut self.cur.recording.holds_singing) {
+            self.sync_vocal_metadata();
         }
         // r.md #157: 押したままの和音も、ここでコードの箱にする。
         self.end_chord_recording(playhead);
@@ -808,5 +796,55 @@ impl AppData {
         self.send_audio(AudioCommand::StopRecording { project: self.pk() });
         // 録音 take の undo bracket を閉じる。
         self.cur.song_doc.end_gesture(crate::state::GestureOwner::RecordingTake);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use common::model::{Clip, ClipContent, ClipKey, MidiContent, Note, Track};
+
+    /// ステップ入力は見えている頭から書き、書き先が替わったらそのクリップの頭から、窓の終わりまで来たら頭へ戻る。クリップは
+    /// 伸びず、終わりを越える分は切る。
+    #[test]
+    fn ステップ入力はクリップごとに見えている頭から書く() {
+        let mut app = crate::test_support::headless_app();
+        let [a, b] = [1, 2].map(|clip_id| ClipKey { track_id: 1, clip_id });
+        app.edit_song(|song| {
+            song.tracks.clear();
+            // a は左へ 2 拍伸ばしたクリップ (中身の -2〜1.5 拍)、b は頭を 1 拍詰めたクリップ (1〜5 拍)。
+            let clips = [(1, 4.0, 3.5, -2.0), (2, 8.0, 4.0, 1.0)].map(|(id, start_beat, length_beats, content_offset_beats)| {
+                let content_id = song.alloc_content(ClipContent::Midi(MidiContent { next_note_id: 1, ..Default::default() }), String::new());
+                Clip { id, start_beat, length_beats, content_offset_beats, content_id, ..Clip::default() }
+            });
+            song.tracks.push(Track { id: 1, clips: clips.to_vec(), next_clip_id: 3, ..Track::default() });
+        });
+        app.cur.recording.step_size_beats = 1.0;
+        let notes = |app: &crate::app::AppData, key| {
+            let song = app.cur.song_doc.song();
+            let notes: Vec<&Note> = song.clip_notes(song.clip_by_key(key).expect("clip")).iter().collect();
+            notes.iter().map(|n| (n.start_beat, n.duration_beats)).collect::<Vec<_>>()
+        };
+        app.set_clip_selection(vec![a]);
+        for _ in 0..3 {
+            app.step_input_note_on(60, 100);
+        }
+        assert_eq!(notes(&app, a), [(-2.0, 1.0), (-1.0, 1.0), (0.0, 1.0)]);
+        app.set_clip_selection(vec![b]);
+        app.step_input_note_on(60, 100);
+        assert_eq!(notes(&app, b), [(1.0, 1.0)], "書き先が替わったら、その頭から");
+        app.set_clip_selection(vec![a]);
+        for pitch in [62, 62, 62, 62, 64] {
+            app.step_input_note_on(pitch, 100);
+        }
+        let all = notes(&app, a);
+        assert_eq!(all[3..], [(-2.0, 1.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 0.5), (-2.0, 1.0)], "終わりで切り、頭へ戻る");
+        let song = app.cur.song_doc.song();
+        assert_eq!(song.clip_by_key(a).expect("clip").content_window(), (-2.0, 1.5), "クリップは伸びない");
+        // 最短のノートより短いクリップでも伸びない。
+        app.edit_song(|song| song.clip_by_key_mut(b).expect("clip").length_beats = 0.02);
+        app.set_clip_selection(vec![b]);
+        app.step_input_note_on(65, 100);
+        let length = app.cur.song_doc.song().clip_by_key(b).expect("clip").length_beats;
+        assert_eq!((notes(&app, b).len(), length), (2, 0.02));
     }
 }

@@ -9,18 +9,18 @@
 //! RT-safe: no allocation, no I/O, no locking. Reads `Song` through a
 //! shared reference (`ArcSwap<Song>` already loaded by the caller).
 
-use common::automation::{LaneReader, apply_modulation_over};
+use common::automation::apply_modulation_over;
 use common::mod_plane::ModTickPlaneRef;
 use common::model::{AutomationTarget, MasterLimiterSettings, NativeDevice, Song, TrackBuiltinParam};
 use common::process_data::ProcessData;
 use common::song_index::{LaneView, ParamStore, ParamSubject, SongIndex, TargetRoutings};
 
 use crate::engine_shared::RecordingLanes;
+use crate::graph::ValuePlane;
 use crate::launcher::{RowPhase, TrackRows};
-use crate::launcher::render::{lane_value, phase_at_frame, read_lane};
 
 /// `owner` の置き場の `target` を録音中か (録音中はカーブを評価せずノブの値を素通しする)。
-fn is_recording(recording_lanes: &RecordingLanes, owner: u32, target: &AutomationTarget) -> bool {
+pub(crate) fn is_recording(recording_lanes: &RecordingLanes, owner: u32, target: &AutomationTarget) -> bool {
     // `AutomationTarget` の clone は確保しない (中身は数値だけ)。
     !recording_lanes.is_empty() && recording_lanes.contains(&(owner, target.clone()))
 }
@@ -69,7 +69,7 @@ pub fn fill_track_param_ramps(
     // (`ModSource::id` キー)。volume/pan lane の `mod_routings` がこれを引く。
     // 刻みの間は線形補間する — 64 サンプルの段 (48kHz で 750Hz) をそのまま
     // 音量に当てると段差が音として出る。空 = 変調なし。
-    mod_plane: ModTickPlaneRef<'_>,
+    values: ValuePlane<'_>,
 ) {
     let Some((song, track)) = song.and_then(|s| Some((s, s.tracks.get(track_idx as usize)?))) else {
         let n = (frames as usize).min(volume_per_sample.len()).min(pan_per_sample.len());
@@ -91,7 +91,7 @@ pub fn fill_track_param_ramps(
         track.volume,
         volume_per_sample,
         recording_lanes,
-        mod_plane,
+        values,
     );
     fill_target_ramp(
         song,
@@ -106,7 +106,7 @@ pub fn fill_track_param_ramps(
         track.pan,
         pan_per_sample,
         recording_lanes,
-        mod_plane,
+        values,
     );
 }
 
@@ -137,7 +137,7 @@ pub fn fill_target_ramp(
     constant: f32,
     buf: &mut [f32],
     recording_lanes: &RecordingLanes,
-    mod_plane: ModTickPlaneRef<'_>,
+    values: ValuePlane<'_>,
 ) {
     let frames = (frames as usize).min(buf.len());
     buf[..frames].fill(constant);
@@ -154,25 +154,13 @@ pub fn fill_target_ramp(
     if lane.is_none() && routings.is_empty() {
         return;
     }
-    // r.md #87: このレーン行の供給元。`switch_frame` を跨ぐと途中で変わる。
-    let src = lane.map(|v| rows.lane(v.pos)).unwrap_or_default();
-    let mut curve = lane.map(|view| (view, LaneReader::new(view.lane, &song.clip_contents)));
+    let mut curve = lane.map(|view| values.lane(view, rows, &song.clip_contents));
     for (i, slot) in buf.iter_mut().enumerate().take(frames) {
         let beat = playhead_beats + i as f64 * beats_per_frame;
         #[allow(clippy::cast_possible_truncation)]
         let f = i as u32;
-        let base = match &mut curve {
-            Some((view, reader)) => read_lane(reader, *view, phase_at_frame(src, f), beat),
-            None => f64::from(constant),
-        };
-        // r.md #89 Q9: 深さ自体が動く変調も刻みごとに解決する。
-        *slot = apply_modulation_over(
-            &target,
-            base,
-            routings.iter(),
-            |id| mod_plane.scalar_at_frame_opt(id, f),
-            |r| mod_plane.depth_at_frame(r.id, f).unwrap_or(r.depth),
-        ) as f32;
+        let base = curve.as_mut().and_then(|c| c.at(f, beat)).unwrap_or(f64::from(constant));
+        *slot = modulated_at(&target, base, routings, values, f) as f32;
     }
 }
 
@@ -196,7 +184,7 @@ pub fn resolve_native_device(
     frame: u32,
     beat: f64,
     recording_lanes: &RecordingLanes,
-    mod_plane: ModTickPlaneRef<'_>,
+    values: ValuePlane<'_>,
 ) -> NativeDevice {
     let mut out = *device;
     let subject = ParamSubject::Native(device.id);
@@ -210,8 +198,7 @@ pub fn resolve_native_device(
         if !lane.enabled || out.param(param).is_none() || is_recording(recording_lanes, owner, &lane.target) {
             continue;
         }
-        let phase = phase_at_frame(rows.lane(view.pos), frame);
-        let v = lane_value(view, clip_contents, phase, beat);
+        let Some(v) = values.lane(view, rows, clip_contents).at(frame, beat) else { continue };
         #[allow(clippy::cast_possible_truncation)]
         out.set_param(param, v as f32);
     }
@@ -224,16 +211,19 @@ pub fn resolve_native_device(
             continue;
         };
         #[allow(clippy::cast_possible_truncation)]
-        out.set_param(param, modulated_at(target, f64::from(base), routings, mod_plane, frame) as f32);
+        out.set_param(param, modulated_at(target, f64::from(base), routings, values, frame) as f32);
     }
     out
 }
 
-/// 内蔵 device の値が buffer の途中で変わりうるか。
+/// 内蔵 device の値が buffer の途中で変わりうるなら、その値が曲の位置から遅れている量 (遅れの無い所は 0)。
 #[must_use]
-pub fn native_values_move(store: ParamStore<'_>, rows: TrackRows<'_>, device_id: u64) -> bool {
+pub fn native_values_move(store: ParamStore<'_>, rows: TrackRows<'_>, device_id: u64, values: ValuePlane<'_>) -> Option<u32> {
     let subject = ParamSubject::Native(device_id);
-    store.lanes_of(subject).any(|v| v.lane.enabled && lane_moves(v, rows)) || store.targets_of(subject).next().is_some()
+    values.delay_of(store, subject).or_else(|| {
+        let moves = store.lanes_of(subject).any(|v| v.lane.enabled && lane_moves(v, rows)) || store.targets_of(subject).next().is_some();
+        moves.then_some(0)
+    })
 }
 
 /// レーンの値が buffer の途中で変わりうるか (アレンジ主導でクリップが無ければ、つまみの値のまま)。
@@ -242,20 +232,21 @@ fn lane_moves(view: LaneView<'_>, rows: TrackRows<'_>) -> bool {
     !(view.lane.clips.is_empty() && src.head == RowPhase::Arranger && src.tail == RowPhase::Arranger)
 }
 
-/// buffer の `frame` 番目の変調を `base` に乗せる。
+/// buffer の `frame` 番目の変調を `base` に乗せる (深さ自体が動く変調も、その frame の深さで)。
+#[inline]
 fn modulated_at(
     target: &AutomationTarget,
     base: f64,
     routings: TargetRoutings<'_>,
-    mod_plane: ModTickPlaneRef<'_>,
+    values: ValuePlane<'_>,
     frame: u32,
 ) -> f64 {
     apply_modulation_over(
         target,
         base,
         routings.iter(),
-        |id| mod_plane.scalar_at_frame_opt(id, frame),
-        |r| mod_plane.depth_at_frame(r.id, frame).unwrap_or(r.depth),
+        |r| values.scalar(r, frame),
+        |r| values.depth(r, frame),
     )
 }
 
@@ -270,7 +261,7 @@ pub fn resolve_master_limiter(
     rows: TrackRows<'_>,
     playhead_beats: f64,
     recording_lanes: &RecordingLanes,
-    mod_plane: ModTickPlaneRef<'_>,
+    values: ValuePlane<'_>,
 ) -> MasterLimiterSettings {
     let mut out = song.master_limiter;
     let master = common::model::MASTER_TRACK_ID;
@@ -282,8 +273,7 @@ pub fn resolve_master_limiter(
         if !lane.enabled || is_recording(recording_lanes, master, &lane.target) {
             continue;
         }
-        let phase = phase_at_frame(rows.lane(view.pos), 0);
-        let v = lane_value(view, &song.clip_contents, phase, playhead_beats);
+        let Some(v) = values.lane(view, rows, &song.clip_contents).at(0, playhead_beats) else { continue };
         #[allow(clippy::cast_possible_truncation)]
         out.set_param(param, v as f32);
     }
@@ -291,7 +281,7 @@ pub fn resolve_master_limiter(
         let AutomationTarget::MasterLimiter(param) = *target else {
             continue;
         };
-        let v = modulated_at(target, f64::from(out.param(param)), routings, mod_plane, 0);
+        let v = modulated_at(target, f64::from(out.param(param)), routings, values, 0);
         #[allow(clippy::cast_possible_truncation)]
         out.set_param(param, v as f32);
     }
@@ -366,7 +356,7 @@ pub fn fill_pd_param_events(
     recording_lanes: &RecordingLanes,
     // docs/plan_modulation.md §5 / r.md #89: **刻みごとの**変調値面 (id キー)。
     // PluginParam lane の `mod_routings` がこれを引く。空 = 変調なし。
-    mod_plane: ModTickPlaneRef<'_>,
+    values: ValuePlane<'_>,
     // r.md #117: この plugin の鳴っているノート (per-note 変調の評価点)。 `None` = ノート無し。
     voices: Option<&crate::graph::voices::VoiceTable>,
     // 値を Song が持つ plugin の値 (`PluginInstance::param_values`)。plugin は値を持たないので、レーンの無い param は
@@ -382,11 +372,11 @@ pub fn fill_pd_param_events(
     }
     let subject = ParamSubject::Plugin(device_id);
     const SUB_FRAMES: u32 = crate::mod_tick::MOD_TICK_FRAMES;
-    // r.md #87: レーン行の供給元 (`rows.lane`) がランチャー主導ならセルのカーブ。
+    // `None` = 録り終えた直後: 録音中と同じく、plugin 自身が持つ値には触らない。
     let value_at = |view: LaneView<'_>, f: u32| {
-        let beat = playhead_beats + f64::from(f) * beats_per_frame;
-        lane_value(view, &song.clip_contents, phase_at_frame(rows.lane(view.pos), f), beat)
+        values.lane(view, rows, &song.clip_contents).at(f, playhead_beats + f64::from(f) * beats_per_frame)
     };
+    let moves = |view: LaneView<'_>| lane_moves(view, rows) || values.is_late(view.lane);
     let mut moving = 0usize;
     for view in store.lanes_of(subject) {
         let lane = view.lane;
@@ -424,8 +414,10 @@ pub fn fill_pd_param_events(
         // 枠 (`events_in`) はノートと全レーンで分け合う。先に全レーンの frame 0 を積み、動くレーンの続きは残りに
         // 収まるように刻みを間引く (どのレーンも必ず値が届き、最後の刻みまで追う)。レーンの無い param の値
         // (`own_values`、FM4 で最大 51 件) も枠を使うので、その分だけ早く間引きが始まる。
-        pd.push_param(0, param_id, value_at(view, 0));
-        moving += usize::from(lane_moves(view, rows));
+        if let Some(v) = value_at(view, 0) {
+            pd.push_param(0, param_id, v);
+        }
+        moving += usize::from(moves(view));
     }
     for (&param_id, &value) in own_values.into_iter().flatten() {
         let has_lane = |v: LaneView<'_>| matches!(v.lane.target, AutomationTarget::PluginParam { param_id: p, .. } if p == param_id);
@@ -440,16 +432,16 @@ pub fn fill_pd_param_events(
             let AutomationTarget::PluginParam { param_id, .. } = view.lane.target else {
                 continue;
             };
-            if !view.lane.enabled || !lane_moves(view, rows) || is_recording(recording_lanes, track_id, &view.lane.target) {
+            if !view.lane.enabled || !moves(view) || is_recording(recording_lanes, track_id, &view.lane.target) {
                 continue;
             }
             let mut last_v = value_at(view, 0);
             for step in (0..n_steps).filter(|&s| sends_tick(s, n_steps, room)) {
                 let f = (step as u32 + 1) * SUB_FRAMES;
                 let v = value_at(view, f);
-                if (v - last_v).abs() > 1e-6 {
+                if let Some(v) = v.filter(|v| last_v.is_none_or(|last| (v - last).abs() > 1e-6)) {
                     pd.push_param(f, param_id, v);
-                    last_v = v;
+                    last_v = Some(v);
                 }
             }
         }
@@ -465,13 +457,13 @@ pub fn fill_pd_param_events(
     // 全刻み」= その param に 1 件も届かず、前 buffer の offset が解除されないまま
     // 居座る (毎 buffer 同じ順で溢れるので永久に戻らない)。件数が枠を超えるときは
     // **刻みを間引いて解像度を落とす** — どの param にも必ず最後の刻みが届く。
-    let n_ticks = mod_plane.starts(frames).count().max(1);
+    let n_ticks = values.starts(frames).count().max(1);
     let n_params = store.targets_of(subject).count().max(1);
     // r.md #117: per-note のストリーム (per-note 対象 param × ボイス) も **同じ枠**を食うので、
     // 予算はストリーム数の合計で割る。 別枠で数えると per-note が global を押し出し、 先頭
     // param の global offset が解除されずに居座る (上の r.md #89 と同じ事故)。
     let n_pn_params = voices.map_or(0, |vt| {
-        usize::from(!vt.is_empty()) * store.targets_of(subject).filter(|(_, rs)| has_per_note(mod_plane, *rs)).count()
+        usize::from(!vt.is_empty()) * store.targets_of(subject).filter(|(_, rs)| has_per_note(values, *rs)).count()
     });
     let n_streams = n_params + n_pn_params * voices.map_or(0, |vt| vt.len());
     // 1 ストリームあたりの件数。全ストリームが収まるので、積む順 (param の並び) で何かが落ちることは無い
@@ -488,15 +480,15 @@ pub fn fill_pd_param_events(
         // 位置が違う。値が変わらない刻みは縮退させる (automation 側の
         // `push_param` と同じ idiom — `param_mods` の枠を無駄に食わない)。
         let mut last = f64::NAN;
-        for (t, f) in mod_plane.starts(frames).enumerate() {
+        for (t, f) in values.starts(frames).enumerate() {
             if !sends_tick(t, n_ticks, budget) {
                 continue;
             }
             // r.md #89 Q9: 深さ自体が動く変調は面が持つ実効値を使う。
             let offset = f64::from(common::automation::modulation_offset_norm_over(
                 routings.iter(),
-                |id| mod_plane.scalar_at_frame_opt(id, f),
-                |rr| mod_plane.depth_at_frame(rr.id, f).unwrap_or(rr.depth),
+                |r| values.scalar(r, f),
+                |r| values.depth(r, f),
             ));
             if last.is_nan() || (offset - last).abs() > 1e-6 {
                 pd.push_param_mod(f, param_id, offset);
@@ -506,7 +498,7 @@ pub fn fill_pd_param_events(
     }
     if let Some(voices) = voices {
         push_per_note_param_mods(
-            pd, store, device_id, sample_rate, current_bpm, playhead_beats, frames, mod_plane, voices, budget, n_ticks,
+            pd, store, device_id, sample_rate, current_bpm, playhead_beats, frames, values, voices, budget, n_ticks,
         );
     }
 }
@@ -528,14 +520,14 @@ fn sends_tick(t: usize, n_ticks: usize, budget: usize) -> bool {
 
 /// r.md #117: この routing が **per-note 経路で評価される** か (source が有効な `Note` 起点)。source は値面の
 /// 列 (= 評価計画の slot) から引く — 計画に載るのは有効な source だけ (`Song::mod_sources` を id で線形に探さない)。
-fn is_per_note_routing(mod_plane: ModTickPlaneRef<'_>, r: &common::model::ModRouting) -> bool {
-    r.enabled && mod_plane.source_node(r.source_id).is_some_and(|n| n.kind.is_per_note())
+fn is_per_note_routing(values: ValuePlane<'_>, r: &common::model::ModRouting) -> bool {
+    r.enabled && values.source_node(r.source_id).is_some_and(|n| n.kind.is_per_note())
 }
 
 /// r.md #117: この target を指す routing に per-note 経路のものが 1 本でもあるか
 /// (= この param は per-note ストリームを持つ)。
-fn has_per_note(mod_plane: ModTickPlaneRef<'_>, routings: TargetRoutings<'_>) -> bool {
-    routings.iter().any(|r| is_per_note_routing(mod_plane, r))
+fn has_per_note(values: ValuePlane<'_>, routings: TargetRoutings<'_>) -> bool {
+    routings.iter().any(|r| is_per_note_routing(values, r))
 }
 
 /// r.md #117: 1 ボイス・1 刻みの正規化オフセット = **その param 宛の全 routing の和**。 `Note`
@@ -543,17 +535,17 @@ fn has_per_note(mod_plane: ModTickPlaneRef<'_>, routings: TargetRoutings<'_>) ->
 /// 面の実効値 — global と同じ)。
 fn per_note_offset_at(
     routings: TargetRoutings<'_>,
-    mod_plane: ModTickPlaneRef<'_>,
+    values: ValuePlane<'_>,
     f: u32,
     time: common::modulators::ModTime,
 ) -> f64 {
     f64::from(common::automation::modulation_offset_norm_over(
         routings.iter(),
-        |sid| match mod_plane.note_params_at(sid, f) {
+        |r| match values.note_params(r, f) {
             Some((n, params)) => Some(params.value(&n.kind, time).clamp(0.0, 1.0)),
-            None => mod_plane.scalar_at_frame_opt(sid, f),
+            None => values.scalar(r, f),
         },
-        |rr| mod_plane.depth_at_frame(rr.id, f).unwrap_or(rr.depth),
+        |r| values.depth(r, f),
     ))
 }
 
@@ -577,21 +569,21 @@ fn push_per_note_param_mods(
     current_bpm: f64,
     playhead_beats: f64,
     frames: u32,
-    mod_plane: ModTickPlaneRef<'_>,
+    values: ValuePlane<'_>,
     voices: &crate::graph::voices::VoiceTable,
     budget: usize,
     n_ticks: usize,
 ) {
     use common::modulators::ModTime;
     let sr = f64::from(sample_rate.max(1));
-    let secs0 = mod_plane.first_sample() as f64 / sr;
+    let secs0 = values.first_sample() as f64 / sr;
     let beats_per_frame = current_bpm / (60.0 * sr);
     // 同一 target は 1 度だけ (索引が target ごとに束ねてある)。
     for (target, routings) in store.targets_of(ParamSubject::Plugin(device_id)) {
         let AutomationTarget::PluginParam { param_id, .. } = *target else {
             continue;
         };
-        if !has_per_note(mod_plane, routings) {
+        if !has_per_note(values, routings) {
             continue;
         }
         for v in voices.iter() {
@@ -601,7 +593,7 @@ fn push_per_note_param_mods(
                 continue;
             };
             let mut last = f64::NAN;
-            for (t, f) in mod_plane.starts(frames).enumerate() {
+            for (t, f) in values.starts(frames).enumerate() {
                 if !sends_tick(t, n_ticks, budget) {
                     continue;
                 }
@@ -613,7 +605,7 @@ fn push_per_note_param_mods(
                     v.on_secs,
                     v.off_secs,
                 );
-                let offset = per_note_offset_at(routings, mod_plane, f, time);
+                let offset = per_note_offset_at(routings, values, f, time);
                 if last.is_nan() || (offset - last).abs() > 1e-6 {
                     pd.push_param_mod_note(f, param_id, offset, note_id, v.key, v.channel);
                     last = offset;
@@ -662,7 +654,7 @@ mod tests {
             volume_per_sample,
             pan_per_sample,
             recording_lanes,
-            mod_plane,
+            mod_plane.into(),
         );
     }
 
@@ -694,7 +686,7 @@ mod tests {
             playhead_beats,
             frames,
             recording_lanes,
-            mod_plane,
+            mod_plane.into(),
             None,
             None,
         );
@@ -1062,7 +1054,7 @@ mod tests {
         let index = SongIndex::build(&song);
         let resolve = |dev: &NativeDevice, rec| {
             let store = owner_store(&song, &index, 1);
-            resolve_native_device(&song.clip_contents, store, dev, 1, TrackRows::default(), 0, 0.0, rec, ModTickPlaneRef::default())
+            resolve_native_device(&song.clip_contents, store, dev, 1, TrackRows::default(), 0, 0.0, rec, ModTickPlaneRef::default().into())
         };
         let thr = |d: NativeDevice| d.param(NativeParamId::Comp(CompParam::Threshold)).unwrap();
         assert!((thr(resolve(&comp, &empty)) - -30.0).abs() < 1e-4);
@@ -1196,7 +1188,7 @@ mod tests {
         let mut pd = ProcessData::empty();
         let store = owner_store(&song, &index, 7);
         let empty = empty_recording_lanes();
-        fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, frames, &empty, plane, Some(&voices), None);
+        fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, frames, &empty, plane.into(), Some(&voices), None);
         assert_eq!(pd.param_mods_dropped, 0, "リングが溢れた");
         let last = plane.starts(frames).last().expect("刻みがある");
         for p in 0..20u32 {
@@ -1231,7 +1223,7 @@ mod tests {
             pd = ProcessData::empty();
             let store = owner_store(song, &index, 7);
             let none = empty_recording_lanes();
-            fill_pd_param_events(&mut pd, song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, head.beat, N, &none, runner.plane(), Some(voices), None);
+            fill_pd_param_events(&mut pd, song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, head.beat, N, &none, runner.plane().into(), Some(voices), None);
         }
         pd.param_mods_iter().filter(|m| !m.is_global() && m.time == 0).map(|m| (m.note_id, m.value)).collect()
     }
@@ -1296,7 +1288,7 @@ mod tests {
         let mut pd = ProcessData::empty();
         let index = SongIndex::build(&song);
         let store = owner_store(&song, &index, 7);
-        fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, 128, &empty, plane, Some(&voices), None);
+        fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, 128, &empty, plane.into(), Some(&voices), None);
         // global (最新ノート = 面の値、 ここでは 0 を入れてある) は従来どおり別に積まれる。
         let mods: Vec<_> = pd.param_mods_iter().copied().filter(|m| !m.is_global()).collect();
         let at0 = |nid: i32| mods.iter().find(|m| m.note_id == nid && m.time == 0).map(|m| m.value).expect("frame 0 の mod");
@@ -1316,7 +1308,7 @@ mod tests {
         // ボイス無し → per-note なし。 source バイパス → なし。
         let per_note = |pd: &ProcessData| pd.param_mods_iter().filter(|m| !m.is_global()).count();
         let mut pd = ProcessData::empty();
-        fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, 128, &empty, plane, None, None);
+        fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, 128, &empty, plane.into(), None, None);
         assert_eq!(per_note(&pd), 0);
         song.mod_sources[0].enabled = false;
         let (plan, rows) = note_plane(&song);
@@ -1324,7 +1316,7 @@ mod tests {
         let index = SongIndex::build(&song);
         let store = owner_store(&song, &index, 7);
         let mut pd = ProcessData::empty();
-        fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, 128, &empty, plane, Some(&voices), None);
+        fill_pd_param_events(&mut pd, &song, 7, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.5, 128, &empty, plane.into(), Some(&voices), None);
         assert_eq!(per_note(&pd), 0, "バイパス中の source は per-note も出さない");
     }
 
@@ -1362,7 +1354,7 @@ mod tests {
         let store = owner_store(&song, &index, track_id);
         let plane = ModTickPlaneRef::new(&[], &[], 64);
         let mut pd3 = ProcessData::empty();
-        fill_pd_param_events(&mut pd3, &song, track_id, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.0, 64, &rec, plane, None, Some(&own));
+        fill_pd_param_events(&mut pd3, &song, track_id, store, TrackRows::default(), DEVICE_ID, SR, 120.0, 0.0, 64, &rec, plane.into(), None, Some(&own));
         let sent: Vec<_> = pd3.events_in[..pd3.n_events_in as usize].iter().map(|e| (e.param_id, e.value)).collect();
         assert_eq!(sent, [(5, 0.5), (6, 0.25)]);
     }

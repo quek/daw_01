@@ -71,7 +71,7 @@ pub enum ModParam { …, AdsrAttack, AdsrDecay, AdsrSustain, AdsrRelease }  // �
   seqlock 面に毎 buffer publish し、 GUI の poller が `TrackVoicesTick` で `transport.track_voices`
   へ写す。 `Note` 起点の LFO / Random / Steps / MSEG はボイスごとに `ModTime::at_note` で位相を
   出し、 ADSR はプレビューと同じ時間軸 (押している間は保持区間の端で止まり、 離したら R を進む)
-  にボイスを置く。 鳴っていなければカーソル無し。
+  にボイスを置く。 鳴っていなければカーソル無し (つまみがレーンや変調で動いているソースも同じ。線は残す)。
 - ADSR 本体: プレビュー (1 拍押して離す) + `A [ms] D [ms] S [0..1] R [ms]` (`mod_param_field`、
   全部 ◉ で変調先)。 add-menu に `ADSR`。
 - ツマミの live tick / 深さ帯は global 値 (最新ノート)。

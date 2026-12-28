@@ -545,7 +545,7 @@ fn push_clip_events(
         // (warp_source_frame は sorted・non-degenerate を前提)。
         let mut warp_markers = event.beat_markers.clone();
         warp_markers.sort_by(|a, b| a.locked_beat.total_cmp(&b.locked_beat));
-        warp_markers.dedup_by(|a, b| (a.locked_beat - b.locked_beat).abs() < 1e-9);
+        warp_markers.dedup_by(|a, b| same_beat(a.locked_beat, b.locked_beat));
         schedule.push(RenderedEvent {
             track_idx,
             cell_clip_id,
@@ -2898,7 +2898,7 @@ mod wave_span_binding_tests {
         onsets.dedup();
         let mut beat_markers = event.beat_markers.clone();
         beat_markers.sort_by(|a, b| a.locked_beat.total_cmp(&b.locked_beat));
-        beat_markers.dedup_by(|a, b| (a.locked_beat - b.locked_beat).abs() < 1e-9);
+        beat_markers.dedup_by(|a, b| same_beat(a.locked_beat, b.locked_beat));
         let schedule = vec![RenderedEvent {
             track_idx: 0,
             cell_clip_id: 0,

@@ -472,3 +472,301 @@ fn 録音待機トラックは停止中でも弾いた音を鳴らす() {
         "arm 解除で鳴らしていた音を止める: {sent:?}"
     );
 }
+
+/// `(始まり, 長さ)` の空の MIDI クリップを先頭トラックに並べて、録音を始める。
+fn app_recording_over(clips: &[(f64, f64)]) -> AppData {
+    let empty = common::model::MidiContent { next_note_id: 1, ..Default::default() };
+    app_recording_into(clips.iter().map(|&(start, len)| (start, len, empty.clone())).collect())
+}
+
+/// `(始まり, 長さ, 中身)` の MIDI クリップを先頭トラックに並べて、録音を始める。
+fn app_recording_into(clips: Vec<(f64, f64, common::model::MidiContent)>) -> AppData {
+    use common::model::{Clip, ClipContent};
+    let (mut app, _a, _p) = build_app();
+    arm_first_track(&mut app);
+    app.edit_song(|song| {
+        song.tracks[0].clips.clear();
+        for (id, (start_beat, length_beats, content)) in (1..).zip(clips) {
+            let content_id = song.alloc_content(ClipContent::Midi(content), String::new());
+            song.tracks[0].clips.push(Clip { id, start_beat, length_beats, content_id, ..Clip::default() });
+        }
+        song.tracks[0].next_clip_id = 100;
+    });
+    app.handle_event(AppEvent::ToggleMidiRecording);
+    app
+}
+
+fn key_down(app: &mut AppData, at: f64, pitch: u8) {
+    tick(app, true, true, samples_at_beat(at));
+    app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch, velocity: 100 });
+}
+
+fn key_up(app: &mut AppData, at: f64, pitch: u8) {
+    tick(app, true, true, samples_at_beat(at));
+    app.handle_event(AppEvent::MidiNoteOff { channel: 0, pitch });
+}
+
+/// クリップごとの `(始まり, 長さ, (曲の拍, 長さ, 鳴る長さ) のノート)`。
+#[allow(clippy::type_complexity)]
+fn takes(app: &AppData) -> Vec<(f64, f64, Vec<(f64, f64, f64)>)> {
+    let song = app.cur.song_doc.song();
+    let mut clips: Vec<_> = song.tracks[0].clips.iter().collect();
+    clips.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
+    let note = |c: &common::model::Clip, n: &common::model::Note| {
+        (c.content_to_song_beat(n.start_beat), n.duration_beats, c.windowed_note_len(n).unwrap_or(0.0))
+    };
+    clips.into_iter().map(|c| (c.start_beat, c.length_beats, song.clip_notes(c).iter().map(|n| note(c, n)).collect())).collect()
+}
+
+/// 録音の動きは、ほかの置く操作 (`docs/plan_note_ownership.md` §0.4) と違う: 押したままクリップの終わりを越えると、
+/// クリップは伸びず音が切れる。終わりから 1 拍以内で弾くとそこから 4 拍伸び、次のクリップの頭を削る。離れた所では新しくできる。
+#[test]
+fn 録音はクリップを終わりの近くだけで伸ばし_離れた所では新しく作る() {
+    let mut app = app_recording_over(&[(0.0, 4.0), (8.0, 4.0)]);
+    key_down(&mut app, 3.5, 60);
+    key_up(&mut app, 5.5, 60);
+    assert_eq!(takes(&app)[0], (0.0, 4.0, vec![(3.5, 2.0, 0.5)]), "押したまま越えると、境目で切れる");
+    key_down(&mut app, 4.75, 62);
+    key_up(&mut app, 5.75, 62);
+    assert_eq!(
+        takes(&app),
+        [(0.0, 8.75, vec![(3.5, 2.0, 2.0), (4.75, 1.0, 1.0)]), (8.75, 3.25, vec![])],
+        "弾いた所から 4 拍伸び、次のクリップの頭が削れる"
+    );
+    key_down(&mut app, 20.0, 64);
+    key_up(&mut app, 20.5, 64);
+    assert_eq!(takes(&app)[2], (20.0, 4.0, vec![(20.0, 0.5, 0.5)]));
+}
+
+/// 押している間に、弾いたクリップが別の所へ動いても、離したときの長さはそのノートに付く。
+#[test]
+fn 押している間にクリップが動いても離した長さが付く() {
+    let mut app = app_recording_over(&[(0.0, 4.0)]);
+    key_down(&mut app, 1.0, 60);
+    app.edit_song(|song| song.tracks[0].clips[0].start_beat = 8.0);
+    key_up(&mut app, 2.5, 60);
+    assert_eq!(takes(&app), [(8.0, 4.0, vec![(9.0, 1.5, 1.5)])]);
+}
+
+/// 鍵盤を押したまま録っている間は、カーソルキーでノートを動かさない (録音中のノートに重ねたり、それを別のクリップへ移したりすると、
+/// 離した長さが付かない)。離せば動かせる。
+#[test]
+fn 鍵盤を押している間はカーソルキーで動かさない() {
+    use common::model::{ClipKey, Note};
+    let mut app = app_recording_over(&[(0.0, 8.0)]);
+    let clip = ClipKey { track_id: app.cur.song_doc.song().tracks[0].id, clip_id: 1 };
+    app.edit_song(|song| {
+        let notes = song.notes_in_clip_mut(clip).unwrap();
+        notes.push(Note { id: 50, start_beat: 5.0, duration_beats: 1.0, pitch: 60, ..Note::default() });
+    });
+    app.handle_event(AppEvent::SetClipSelection(vec![clip]));
+    app.handle_event(AppEvent::SetNoteSelection(vec![daw_gui::app::NoteKey { clip, note: 50 }]));
+    let left = |app: &mut AppData| app.handle_event(AppEvent::NudgeSelectedNoteTime { step: daw_gui::event::NudgeStep::Bar, steps: -1 });
+    key_down(&mut app, 1.0, 60);
+    left(&mut app);
+    key_up(&mut app, 2.5, 60);
+    assert_eq!(takes(&app), [(0.0, 8.0, vec![(5.0, 1.0, 1.0), (1.0, 1.5, 1.5)])]);
+    left(&mut app);
+    assert!(takes(&app)[0].2.contains(&(1.0, 1.0, 1.0)), "離せば動く: {:?}", takes(&app));
+}
+
+/// 歌詞の本文のあるクリップへ録ったノートも、描いたノートと同じく本文を前から歌う。本文も手で直したかなも変わらず、取り消しは 1 回で
+/// かなごと戻る。本文の無いクリップでは、歌詞なしのまま。
+#[test]
+fn 録ったノートも歌詞の本文を前から歌う() {
+    use common::model::{ClipContent, ClipKey, MidiContent, Note};
+    let kana = |app: &AppData| {
+        let song = app.cur.song_doc.song();
+        let ClipContent::Midi(c) = &song.clip_contents[&song.tracks[0].clips[0].content_id] else { panic!("midi") };
+        let mut notes: Vec<&Note> = c.notes.iter().collect();
+        notes.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
+        (c.lyric_text.clone(), notes.iter().map(|n| n.lyric.as_deref().unwrap_or("_")).collect::<Vec<_>>().join("・"))
+    };
+    let content = |text: &str| {
+        let notes = (1..).zip(["しゃ", "く", "ら"]).map(|(id, kana)| Note {
+            id,
+            start_beat: f64::from(id - 1),
+            duration_beats: 1.0,
+            pitch: 60,
+            lyric: Some(kana.into()),
+            ..Note::default()
+        });
+        MidiContent { notes: notes.collect(), next_note_id: 4, lyric_text: text.into(), ..Default::default() }
+    };
+    for (text, during, after) in [("さくら", "しゃ・く・ら・ら", "しゃ・く・ら・ら・_"), ("", "しゃ・く・_・ら", "しゃ・く・_・ら・_")] {
+        let mut app = app_recording_into(vec![(0.0, 8.0, content(text))]);
+        let start = kana(&app);
+        key_down(&mut app, 1.5, 64);
+        assert_eq!(kana(&app).1, during, "弾いたときに変わる");
+        key_up(&mut app, 1.75, 64);
+        key_down(&mut app, 3.0, 64);
+        tick(&mut app, true, true, samples_at_beat(3.5));
+        app.handle_event(AppEvent::ToggleMidiRecording);
+        assert_eq!(kana(&app), (text.to_string(), after.to_string()));
+        assert_eq!(takes(&app)[0].2[3..], [(1.5, 0.25, 0.25), (3.0, 0.5, 0.5)]);
+        app.handle_event(AppEvent::Undo);
+        assert_eq!((kana(&app), takes(&app)[0].2.len()), (start, 3), "取り消しは 1 回");
+    }
+
+    // 録っている間に録った音を描いたノートで上書きしても、手で直しても、そのまま正しい。
+    let mut app = app_recording_into(vec![(0.0, 8.0, content("さくら"))]);
+    let clip = ClipKey { track_id: app.cur.song_doc.song().tracks[0].id, clip_id: 1 };
+    key_down(&mut app, 0.5, 64);
+    key_up(&mut app, 0.75, 64);
+    app.handle_event(AppEvent::PlaceNotes(daw_gui::app::NotePlacement::drawing(clip, 0.5, 0.25, 64, false)));
+    assert_eq!(kana(&app).1, "しゃ・く・ら・ら");
+    app.handle_event(AppEvent::SetNoteLyrics(vec![(daw_gui::app::NoteKey { clip, note: 2 }, Some("らん".into()))]));
+    app.handle_event(AppEvent::ToggleMidiRecording);
+    assert_eq!(kana(&app), ("さくら".into(), "しゃ・く・らん・ら".into()));
+}
+
+/// 焼き始め (Bounce / オーディオの Glue) で録音は終わり、再生は続く。押したままの音は焼き始めた所までの長さになり、焼くのは録り終えた
+/// 曲。黙って終えず、焼いている間も焼き終わりも帯に出す。焼かないとき (断る・焼かない結合) は録音が続く。
+#[test]
+fn 焼き始めると録音を終え_押したままの音はそこまでの長さで残る() {
+    use common::model::{AudioContent, AudioEvent, Clip, ClipContent, ClipKey, LaneRef, Track};
+    use common::protocol::AudioEvent as Reply;
+    use daw_gui::event_split::{SplitJoinEvent, SplitSurface};
+
+    const NOTE: &str = "焼き始めたので録音を終えました";
+    /// 録音先 (先頭) と、2 拍ずつのオーディオ・字幕・無効なオーディオのトラック (`[録音先, オーディオ, 字幕, 無効]` の id) で、
+    /// 拍 1 から鍵を押したまま拍 3 まで録った所。
+    fn holding(dir: &std::path::Path) -> (AppData, UnboundedReceiver<AudioCommand>, [u32; 4]) {
+        let (mut app, mut audio_rx, _p) = build_app();
+        app.cur.song_doc.file_path = Some(dir.join("proj.daw"));
+        let rec = arm_first_track(&mut app);
+        app.edit_song(|song| {
+            song.tracks.truncate(1);
+            let audio = || {
+                let event = AudioEvent { id: 1, event_length_beats: 2.0, ..AudioEvent::default() };
+                ClipContent::Audio(AudioContent { events: vec![event], next_event_id: 2 })
+            };
+            for (id, content, enabled) in [(101, audio(), true), (102, ClipContent::Text(Default::default()), true), (103, audio(), false)] {
+                let content_id = song.alloc_content(content, "音".into());
+                let clip = Clip { id: 1, start_beat: 0.0, length_beats: 2.0, content_id, ..Clip::default() };
+                song.tracks.push(Track { id, clips: vec![clip], next_clip_id: 2, enabled, ..Track::default() });
+            }
+        });
+        app.handle_event(AppEvent::ToggleMidiRecording);
+        key_down(&mut app, 1.0, 64);
+        tick(&mut app, true, true, samples_at_beat(3.0));
+        drain(&mut audio_rx);
+        (app, audio_rx, [rec, 101, 102, 103])
+    }
+    let glue = |app: &mut AppData, track: u32| {
+        app.handle_event(AppEvent::SetTimeSelection { start_beat: 0.0, end_beat: 2.0, lanes: vec![LaneRef::Track(track)] });
+        app.handle_event(AppEvent::SplitJoin(SplitJoinEvent::Join { surface: SplitSurface::Clips }));
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let first = |track_id| ClipKey { track_id, clip_id: 1 };
+    let held = |app: &AppData| takes(app)[0].2.clone();
+
+    type Bake<'a> = (&'a str, &'a dyn Fn(&mut AppData, [u32; 4]));
+    let bakes: [Bake; 4] = [
+        ("In Place", &|app, [_, audio, ..]| app.handle_event(AppEvent::BounceClipInPlace(first(audio)))),
+        ("With FX", &|app, [_, audio, ..]| app.handle_event(AppEvent::BounceClipWithFx(first(audio)))),
+        ("Glue", &|app, [_, audio, ..]| glue(app, audio)),
+        ("録っているクリップ", &|app, [rec, ..]| {
+            let clip_id = app.cur.song_doc.song().tracks[0].clips[0].id;
+            app.handle_event(AppEvent::BounceClipInPlace(ClipKey { track_id: rec, clip_id }));
+        }),
+    ];
+    for (what, bake) in bakes {
+        let (mut app, mut audio_rx, ids) = holding(dir.path());
+        bake(&mut app, ids);
+        assert!(!app.cur.recording.requested, "{what}: 録音は終わる: {}", app.ui_ephemeral.status_message);
+        assert_eq!(held(&app), [(1.0, 2.0, 2.0)], "{what}: 焼き始めた所までの長さ");
+        assert!(app.ui_ephemeral.status_message.contains(NOTE), "{what}: {}", app.ui_ephemeral.status_message);
+        let sent = drain(&mut audio_rx);
+        assert!(!sent.iter().any(|m| matches!(m, AudioCommand::Stop { .. })), "{what}: 再生は止めない");
+        let stop = sent.iter().position(|m| matches!(m, AudioCommand::StopRecording { .. })).expect("録音を終える");
+        let (at, request) = sent.iter().enumerate().find(|(_, m)| matches!(m, AudioCommand::BounceClipFxOnline { .. })).expect("焼き始める");
+        assert!(stop < at, "{what}");
+        // 焼く曲 (直前の LoadSong) にも、録り終えた長さが入っている。
+        let baked = sent[..at].iter().rev().find_map(|m| if let AudioCommand::LoadSong { song, .. } = m { Some(song) } else { None });
+        if what == "録っているクリップ" {
+            let song = baked.expect("焼く曲");
+            assert_eq!(song.clip_notes(&song.tracks[0].clips[0])[0].duration_beats, 2.0);
+        }
+        // 焼いている間に離しても変わらない。
+        key_up(&mut app, 3.5, 64);
+        assert_eq!(held(&app), [(1.0, 2.0, 2.0)], "{what}: 後から離しても変わらない");
+
+        let AudioCommand::BounceClipFxOnline { path, source_track, source_clip, .. } = request.clone() else { unreachable!() };
+        let error = Some("焼けない".to_string());
+        app.handle_event(AppEvent::Audio(Reply::BounceClipFxComplete { project: app.pk(), path, source_track, source_clip, error, frames: 0 }));
+        assert!(app.ui_ephemeral.status_message.contains(NOTE), "{what}: 終わりの文 {}", app.ui_ephemeral.status_message);
+
+        // 弾き続けても、録っていたクリップを選んでいてもステップ入力にはならない。再生を止めたらステップ入力できる。
+        let clip_id = app.cur.song_doc.song().tracks[0].clips[0].id;
+        app.handle_event(AppEvent::SetClipSelection(vec![ClipKey { track_id: ids[0], clip_id }]));
+        tick(&mut app, true, false, samples_at_beat(4.0));
+        app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 65, velocity: 100 });
+        assert_eq!(held(&app), [(1.0, 2.0, 2.0)], "{what}: 弾き続けても書かない");
+        tick(&mut app, false, false, samples_at_beat(5.0));
+        app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 67, velocity: 100 });
+        assert_eq!(held(&app).len(), 2, "{what}: 止めたらステップ入力");
+        app.handle_event(AppEvent::Undo);
+        app.handle_event(AppEvent::Undo);
+        assert!(takes(&app).is_empty(), "{what}: 録音は取り消し 1 回: {:?}", takes(&app));
+    }
+
+    let refused: [Bake; 7] = [
+        ("字幕の Bounce", &|app, [_, _, text, _]| app.handle_event(AppEvent::BounceClipInPlace(first(text)))),
+        ("無効なトラックの Bounce", &|app, [.., off]| app.handle_event(AppEvent::BounceClipInPlace(first(off)))),
+        ("無効なトラックの Glue", &|app, [.., off]| glue(app, off)),
+        ("解析中の Bounce", &|app, [_, audio, ..]| {
+            app.cur.loudness.phase = daw_gui::state::LoudnessPhase::Running;
+            app.handle_event(AppEvent::BounceClipInPlace(first(audio)));
+            app.cur.loudness.phase = daw_gui::state::LoudnessPhase::Idle;
+        }),
+        ("置き場の無い Bounce", &|app, [_, audio, ..]| {
+            app.cur.song_doc.file_path = None;
+            app.handle_event(AppEvent::BounceClipInPlace(first(audio)));
+        }),
+        ("置き場の無い Glue", &|app, [_, audio, ..]| {
+            app.cur.song_doc.file_path = None;
+            glue(app, audio);
+        }),
+        ("字幕の結合 (焼かない)", &|app, [_, _, text, _]| glue(app, text)),
+    ];
+    for (what, bake) in refused {
+        let (mut app, mut audio_rx, ids) = holding(dir.path());
+        bake(&mut app, ids);
+        assert!(app.cur.recording.requested, "{what}: 録音は続く");
+        let ended = |m: &AudioCommand| matches!(m, AudioCommand::StopRecording { .. } | AudioCommand::BounceClipFxOnline { .. });
+        assert!(!drain(&mut audio_rx).iter().any(ended), "{what}");
+        assert!(!app.ui_ephemeral.status_message.contains(NOTE), "{what}: {}", app.ui_ephemeral.status_message);
+        key_up(&mut app, 3.5, 64);
+        assert_eq!(held(&app), [(1.0, 2.5, 2.5)], "{what}: 離した所までの長さ");
+    }
+
+    // 2 本のトラックを続けて焼く間に Rec を押しても、次を焼き始めるときにまた終える。
+    let (mut app, mut audio_rx, [_, audio, _, off]) = holding(dir.path());
+    app.edit_song(|song| song.track_by_id_mut(off).unwrap().enabled = true);
+    app.handle_event(AppEvent::SetTimeSelection { start_beat: 0.0, end_beat: 2.0, lanes: [audio, off].map(LaneRef::Track).to_vec() });
+    app.handle_event(AppEvent::SplitJoin(SplitJoinEvent::Join { surface: SplitSurface::Clips }));
+    app.handle_event(AppEvent::ToggleMidiRecording);
+    assert!(app.cur.recording.requested, "前提: 焼いている間に録り始めた");
+    let bake = |m: AudioCommand| if let AudioCommand::BounceClipFxOnline { path, source_track, .. } = m { Some((path, source_track)) } else { None };
+    let (path, source_track) = drain(&mut audio_rx).into_iter().find_map(bake).expect("1 本目");
+    app.handle_event(AppEvent::Audio(Reply::BounceClipFxComplete { project: app.pk(), path, source_track, source_clip: 0, error: None, frames: 1 }));
+    assert!(drain(&mut audio_rx).into_iter().find_map(bake).is_some_and(|(_, next)| next != source_track), "2 本目");
+    assert!(!app.cur.recording.requested);
+}
+
+/// 読み込み待ちで再生を預かっている間に録音をやめたら、読み込みの後は録音なしで再生する (Rec が消えたまま録音が始まらない)。
+#[test]
+fn 読み込み待ちの録音をやめたら_後から録音は始まらない() {
+    let (mut app, mut audio_rx, _p) = build_app();
+    arm_first_track(&mut app);
+    app.handle_event(AppEvent::ToggleMidiRecording);
+    // 読み込み待ちの形にする。
+    app.cur.transport.pending_play = Some(daw_gui::state::transport::PlayFrom::Home);
+    app.cur.transport.pending_play_record = Some(0);
+    drain(&mut audio_rx);
+    app.handle_event(AppEvent::ToggleMidiRecording);
+    let sent = drain(&mut audio_rx);
+    assert!(sent.iter().any(|m| matches!(m, AudioCommand::Play { .. })), "預かった再生は走る: {sent:?}");
+    assert!(!sent.iter().any(|m| matches!(m, AudioCommand::StartRecording { .. })), "{sent:?}");
+}

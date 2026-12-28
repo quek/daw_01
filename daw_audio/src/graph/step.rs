@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use common::model::{AutomationTarget, LoopRegion, Song, TapPoint};
+use common::model::{AutomationTarget, LoopRegion, MASTER_TRACK_ID, ParamStoreAt, Song, TapPoint};
 use common::mod_plane::ModTickPlaneRef;
 use common::song_index::SongIndex;
 
@@ -21,6 +21,8 @@ use crate::audio_clip_renderer::AudioClipRenderer;
 use crate::engine::{PairLease, PluginRefs, WorkerRig};
 use crate::graph::execute::{advance_follower, process_track_owned, run_group_fx_chain, run_master_stage};
 use crate::graph::delay_line::Delay;
+use crate::graph::late_values::{BlockValues, LateValues, ValuePlane};
+use crate::graph::program::TrackRole;
 use crate::graph::mix::{deliver_key, mix_send_into, mix_tracks, pour_into, program_tap_owner, resolve_program_tap, resolve_tap};
 use crate::graph::native::NativeIo;
 use crate::graph::render_graph::{RenderGraph, Step};
@@ -178,6 +180,8 @@ pub struct RenderCtx<'a> {
     n: usize,
     delay_lines: *mut DelayLine,
     n_delay_lines: usize,
+    send_gains: *mut LateValues,
+    n_send_gains: usize,
     follower_slots: *mut FollowerSlot,
     n_followers: usize,
     follower_hists: &'a [FollowerHist],
@@ -223,6 +227,7 @@ impl<'a> RenderCtx<'a> {
         unsafe {
             let programs = &mut (*schedule).track_programs;
             let delay_lines = &mut (*schedule).delay_lines;
+            let send_gains = &mut (*schedule).send_gains;
             let follower_slots = &mut (*schedule).follower_slots;
             Self {
                 song,
@@ -245,6 +250,8 @@ impl<'a> RenderCtx<'a> {
                 n,
                 n_delay_lines: delay_lines.len(),
                 delay_lines: delay_lines.as_mut_ptr(),
+                n_send_gains: send_gains.len(),
+                send_gains: send_gains.as_mut_ptr(),
                 n_followers: follower_slots.len(),
                 follower_slots: follower_slots.as_mut_ptr(),
                 follower_hists: &(*schedule).follower_hists,
@@ -273,7 +280,7 @@ impl<'a> RenderCtx<'a> {
     /// 列挙でなく機械で見るための列で、field を残らず分解する — 指す物を足すと、ここに足さない限り組めない。
     /// 空の slice の番地は dangling (どのスタックにも無い)。読むのは debug build の `audio_worker::off_stack` だけ。
     #[cfg(debug_assertions)]
-    pub fn referents(&self) -> [(&'static str, usize); 42] {
+    pub fn referents(&self) -> [(&'static str, usize); 44] {
         fn at<T: ?Sized>(r: &T) -> usize {
             std::ptr::from_ref(r).cast::<u8>() as usize
         }
@@ -298,6 +305,8 @@ impl<'a> RenderCtx<'a> {
             n: _,
             delay_lines,
             n_delay_lines: _,
+            send_gains,
+            n_send_gains: _,
             follower_slots,
             n_followers: _,
             follower_hists,
@@ -330,7 +339,7 @@ impl<'a> RenderCtx<'a> {
             transpose: _,
             master_gain: _,
         } = params;
-        let ModTickPlaneRef { ids, col_of, values, depth_ids, depth_col_of, depths, note_cols, note_params, lead: _, first_sample: _, nodes: mod_nodes } =
+        let ModTickPlaneRef { ids, col_of, values, depth_ids, depth_col_of, depths, depth_bases, note_cols, note_params, lead: _, first_sample: _, nodes: mod_nodes } =
             mod_plane;
         let FollowerDrive { spans, first_sample: _, col_of_slot, eff, n_cols: _ } = follower_drive;
         let NativeIo { sc_listen: _, scopes, delta: _, input, chord_audition } = native_io;
@@ -352,6 +361,7 @@ impl<'a> RenderCtx<'a> {
             ("master_l", *master_l as usize),
             ("master_r", *master_r as usize),
             ("delay_lines", *delay_lines as usize),
+            ("send_gains", *send_gains as usize),
             ("follower_slots", *follower_slots as usize),
             ("follower_hists", at(*follower_hists)),
             ("nodes", at(*nodes)),
@@ -368,6 +378,7 @@ impl<'a> RenderCtx<'a> {
             ("mod_plane.depth_ids", at(*depth_ids)),
             ("mod_plane.depth_col_of", at(*depth_col_of)),
             ("mod_plane.depths", at(*depths)),
+            ("mod_plane.depth_bases", at(*depth_bases)),
             ("mod_plane.nodes", at(*mod_nodes)),
             ("follower_drive.spans", at(*spans)),
             ("follower_drive.col_of_slot", at(*col_of_slot)),
@@ -420,10 +431,15 @@ impl<'a> RenderCtx<'a> {
         unsafe { (std::slice::from_raw_parts_mut(self.master_l, self.n), std::slice::from_raw_parts_mut(self.master_r, self.n)) }
     }
 
-    /// op の遅延線。遅延線 / follower は 1 つの手だけが持つ (資源にしない)。
+    /// op の遅延線。遅延線 / 送りの線 / follower は 1 つの手だけが持つ (資源にしない)。
     unsafe fn delay_mut(&self, delay: Option<Delay>) -> Option<&'a mut DelayLine> {
         let line = delay?.line as usize;
         (line < self.n_delay_lines).then(|| unsafe { &mut *self.delay_lines.add(line) })
+    }
+
+    unsafe fn send_gain_mut(&self, k: Option<u32>) -> Option<&'a mut LateValues> {
+        let k = k? as usize;
+        (k < self.n_send_gains).then(|| unsafe { &mut *self.send_gains.add(k) })
     }
 
     unsafe fn follower_mut(&self, k: u32) -> Option<&'a mut FollowerSlot> {
@@ -441,6 +457,31 @@ impl<'a> RenderCtx<'a> {
     }
 }
 
+impl RenderCtx<'_> {
+    /// つまみの値の線を進めるのに使う、このブロックの曲の側。
+    fn block_values(&self) -> BlockValues<'_> {
+        let p = &self.params;
+        BlockValues {
+            song: self.song,
+            index: self.index,
+            rows: p.rows,
+            plane: p.mod_plane,
+            recording_lanes: p.recording_lanes,
+            playhead_beats: p.playhead_beats,
+            bpm: p.current_bpm,
+            sample_rate: p.sample_rate,
+            frames: p.frames,
+        }
+    }
+
+    /// `program` のつまみの値の線を 1 ブロックぶん進めて取り出す (走らせる間は program と別に借りる。終えたら戻す)。
+    pub(super) fn advance_late(&self, program: &mut ChainProgram, at: ParamStoreAt) -> LateValues {
+        let mut late = std::mem::take(&mut program.late);
+        late.advance(at, &self.block_values());
+        late
+    }
+}
+
 /// 手 `step` を runner `slot` (callback スレッド = 0、worker i = i + 1) で実行する。
 pub fn run_step(ctx: &RenderCtx<'_>, step: Step, slot: usize) {
     let sync = ctx.rig.map(|rig| rig.lease(slot));
@@ -455,6 +496,7 @@ pub fn run_step(ctx: &RenderCtx<'_>, step: Step, slot: usize) {
                     return;
                 };
                 let out_ancestor_soloed = out.ancestor_soloed;
+                let late = ctx.advance_late(program, ParamStoreAt::Track(i));
                 process_track_owned(
                     i,
                     track,
@@ -475,12 +517,13 @@ pub fn run_step(ctx: &RenderCtx<'_>, step: Step, slot: usize) {
                     p.current_bpm,
                     p.playhead_beats,
                     p.loop_region,
-                    p.mod_plane,
+                    ValuePlane::new(p.mod_plane, &late),
                     p.rows.track_rows(i as usize),
                     p.native_io,
                     p.transpose,
                     ctx.events,
                 );
+                program.late = late;
                 out.capture_meters(program);
             }
             Step::Node(k) => {
@@ -547,6 +590,11 @@ unsafe fn run_node(ctx: &RenderCtx<'_>, op: &NodeOp, sync: Option<PairLease<'_>>
                     return;
                 };
                 let soloed = (out.contributor_soloed, out.ancestor_soloed);
+                // 楽器兼 group は、頭の区間がもう進めている。
+                let late = match program.role {
+                    TrackRole::Bus => ctx.advance_late(program, ParamStoreAt::Track(*track_idx)),
+                    _ => std::mem::take(&mut program.late),
+                };
                 run_group_fx_chain(
                     *track_idx,
                     track,
@@ -566,11 +614,12 @@ unsafe fn run_node(ctx: &RenderCtx<'_>, op: &NodeOp, sync: Option<PairLease<'_>>
                     p.current_bpm,
                     p.playhead_beats,
                     p.loop_region,
-                    p.mod_plane,
+                    ValuePlane::new(p.mod_plane, &late),
                     p.rows.track_rows(*track_idx as usize),
                     p.native_io,
                     ctx.events,
                 );
+                program.late = late;
                 out.capture_meters(program);
             }
             NodeOp::Key { src, owner, to, delay } => {
@@ -598,7 +647,7 @@ unsafe fn run_node(ctx: &RenderCtx<'_>, op: &NodeOp, sync: Option<PairLease<'_>>
             }
             // PR4 aux send: 送り元の post / pre fader を、live (オートメーション込み) の send gain で return /
             // bus の scratch へ足す。
-            NodeOp::MixSend { src_track_idx, dst: dst_idx, send_id, delay, .. } => {
+            NodeOp::MixSend { src_track_idx, dst: dst_idx, send_id, delay, gain, .. } => {
                 if src_track_idx == dst_idx {
                     return;
                 }
@@ -607,6 +656,12 @@ unsafe fn run_node(ctx: &RenderCtx<'_>, op: &NodeOp, sync: Option<PairLease<'_>>
                     return;
                 };
                 let contributor_soloed = src_s.contributor_soloed;
+                // 聞こえない間も進める (鳴り始めたときに古い値を出さない)。
+                let mut late = ctx.send_gain_mut(*gain);
+                if let Some(late) = &mut late {
+                    late.advance(ParamStoreAt::Track(*src_track_idx), &ctx.block_values());
+                }
+                let values = late.map_or(p.mod_plane.into(), |late| ValuePlane::new(p.mod_plane, late));
                 mix_send_into(
                     dst,
                     *dst_idx,
@@ -624,6 +679,7 @@ unsafe fn run_node(ctx: &RenderCtx<'_>, op: &NodeOp, sync: Option<PairLease<'_>>
                     n,
                     p.rows.track_rows(*src_track_idx as usize),
                     contributor_soloed,
+                    values,
                 );
             }
             // docs/plan_modulation.md §3/§6: この source の envelope follower を確定した信号で進める。

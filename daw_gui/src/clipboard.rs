@@ -7,7 +7,7 @@
 //!
 //! `source_project_id` は copy 元の `Song.project_id`、`source_session` は copy 元の文書の開き方
 //! (`SongDoc::id_session`)。paste 時に **両方** が現在の文書と一致すれば (`AppData::paste_source`)
-//! clip/track は **リンク共有** (content_id 流用、id の参照を保つ)、不一致なら inline payload から
+//! clip/track/device は **リンク共有** (content_id 流用、id の参照を保つ)、不一致なら inline payload から
 //! **独立コピー** (新 content_id 採番、外の id は捨てる) する。project id だけでは足りない — 保存せずに
 //! 閉じた / Revert した / Save As で分けた版は、同じ project id のまま採番が戻って同じ id が別の物を指す。
 //!
@@ -19,7 +19,7 @@ use std::collections::HashMap;
 
 use common::model::{
     AudioEvent, AutomationClip, AutomationContent, AutomationCurve, AutomationLaneKey, Clip, ClipChordBasis,
-    ClipContent, ClipFade, ClipWindow, ContentId, Note, ParamRange, Song, Track,
+    ClipContent, ClipFade, ClipWindow, ContentId, Note, ParamRange, Song, TempoStop, Track, sanitized_window,
 };
 use serde::{Deserialize, Serialize};
 
@@ -105,7 +105,7 @@ impl FollowingAutomation {
     pub fn sanitized(mut self) -> Option<Self> {
         self.lanes.iter_mut().for_each(|(_, clips)| clips.retain_mut(ClipWindow::sanitize));
         self.lanes.retain(|(_, clips)| !clips.is_empty());
-        self.contents.values_mut().for_each(|(content, _)| sanitize_content(content));
+        self.contents.values_mut().for_each(|(content, _)| content.sanitize());
         (self.span_beats.is_finite() && !self.lanes.is_empty()).then_some(self)
     }
 }
@@ -163,7 +163,11 @@ impl ClipboardPayload {
     /// payload が使う素材の写し。`song` = 写し元、`project_dir` = そのフォルダ (パスを絶対にする)。
     #[must_use]
     pub fn media_manifest(&self, song: &common::model::Song, project_dir: Option<&std::path::Path>) -> MediaManifest {
-        let mut media = song.media_manifest_with(self.clip_contents(), self.mouth_images());
+        let mut media = match self {
+            // イベントは content を持たずに音源を指す。
+            ClipboardPayload::AudioEvents(events) => song.audio_manifest(events.iter().map(|e| e.source_id).collect()),
+            _ => song.media_manifest_with(self.clip_contents(), self.mouth_images()),
+        };
         media.absolutize(project_dir);
         media
     }
@@ -263,13 +267,13 @@ pub fn cells_from_clips(clips: &[ClipCopy]) -> Vec<LauncherCellCopy> {
 }
 
 /// 正規化済み device。`order` は選択群内の相対順 (上から 0,1,2...) で、貼り付けで
-/// 相対順を保つ。`device.id` は読み込むときに **0 に落とす** (貼り先で必ず新採番する)。
+/// 相対順を保つ。id は元のまま運ぶ (貼り先が振り直し、写しの中どうしの参照もそこで指し直す)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeviceCopy {
     pub order: usize,
-    /// コピー元の所属トラック。貼り付け先が同じなら ARA アーカイブを引き継ぐ
-    /// (別トラックなら捨てて解析し直す — persistent id (`common::ara_ids`) が
-    /// 元トラックのクリップの content を指すため)。
+    /// コピー元の所属トラック。同じ曲の同じトラックへ貼るなら ARA アーカイブを引き継ぐ
+    /// (違えば捨てて解析し直す — persistent id (`common::ara_ids`) が
+    /// 元トラックのクリップの content を指すため)。自分のトラックを聴く aux 入力を、貼り先へ指し直すのにも使う。
     pub source_track: u32,
     /// plugin か Parallel (中身ごと)。 r.md #110。
     pub device: common::model::Device,
@@ -338,6 +342,9 @@ pub struct ClipCopy {
     pub fade: ClipFade,
     #[serde(default)]
     pub continuation: bool,
+    /// テンポで止まったクリップの記録 (`Clip::tempo_stop`)。
+    #[serde(default)]
+    pub tempo_stop: Option<TempoStop>,
 }
 
 impl ClipCopy {
@@ -363,6 +370,7 @@ impl ClipCopy {
             chord_basis: clip.chord_basis.clone(),
             fade: clip.fade,
             continuation: clip.continuation,
+            tempo_stop: clip.tempo_stop,
         }
     }
 
@@ -391,6 +399,7 @@ impl ClipCopy {
             chord_basis: self.chord_basis.clone().pasted(same_project),
             fade: self.fade,
             continuation: self.continuation,
+            tempo_stop: self.tempo_stop,
         }
     }
 }
@@ -584,7 +593,7 @@ impl ClipboardEnvelope {
     /// [`CopiedPoint::height`])。
     pub fn from_json(text: &str) -> Option<Self> {
         let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
-        if value.get("magic").and_then(serde_json::Value::as_str) != Some(CLIPBOARD_MAGIC) {
+        if value.get("magic").and_then(serde_json::Value::as_str) != Some(CLIPBOARD_MAGIC) || !fits_f32(&value) {
             return None;
         }
         migrate_legacy_tracks(&mut value);
@@ -596,6 +605,17 @@ impl ClipboardEnvelope {
             }
         }
         Some(envelope)
+    }
+}
+
+/// JSON の数がどれも f32 に収まるか。収まらない数は f32 の欄で無限大になり、保存すると `null` になって曲が開けなくなる。
+/// このアプリが書いた写しには現れない (無限大は写す時点で `null` になる) ので、あれば丸ごと読まない。
+fn fits_f32(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Number(n) => n.as_f64().is_none_or(|v| (v as f32).is_finite()),
+        serde_json::Value::Array(a) => a.iter().all(fits_f32),
+        serde_json::Value::Object(o) => o.values().all(fits_f32),
+        _ => true,
     }
 }
 
@@ -651,81 +671,6 @@ fn max_id_in(v: &serde_json::Value) -> u64 {
     }
 }
 
-/// 外部 clipboard 由来の `Note` 群を sanitize (pitch 0..=127 / velocity 1..=127 / 発音確率 0..=100 /
-/// start・duration が非有限のものと、長さ 0 以下は破棄)。負の start は正当 (左端を外へ伸ばしたクリップの中身)。
-pub fn sanitize_notes(notes: Vec<Note>) -> Vec<Note> {
-    notes
-        .into_iter()
-        .filter_map(|mut n| {
-            if !n.start_beat.is_finite()
-                || !n.duration_beats.is_finite()
-                || n.duration_beats <= 0.0
-            {
-                return None;
-            }
-            n.pitch = n.pitch.min(127);
-            n.velocity = n.velocity.clamp(1, 127);
-            n.probability = n.probability.min(common::model::FULL_NOTE_PROBABILITY);
-            Some(n)
-        })
-        .collect()
-}
-
-/// 外部 clipboard 由来の `AudioEvent` 群を sanitize (start / length 非有限と長さ 0 以下を破棄、
-/// 負の start はクリップの左端を外へ伸ばした中身にあるので通す、source frame の前後関係・各 gain/pan/pitch を clamp)。
-pub fn sanitize_audio_events(events: Vec<AudioEvent>) -> Vec<AudioEvent> {
-    events
-        .into_iter()
-        .filter_map(|mut e| {
-            if !e.event_start_in_clip_beats.is_finite()
-                || !e.event_length_beats.is_finite()
-                || e.event_length_beats <= 0.0
-            {
-                return None;
-            }
-            if e.source_end_frames < e.source_start_frames {
-                return None;
-            }
-            if !e.gain_db.is_finite() {
-                e.gain_db = 0.0;
-            }
-            e.gain_db = e.gain_db.clamp(-60.0, 24.0);
-            e.pan = if e.pan.is_finite() { e.pan.clamp(-1.0, 1.0) } else { 0.0 };
-            // 範囲は setter / inspector と同じ定数を引く (r.md #40 以前は
-            // setter ±96 / ここ ±48 と割れていて、コピー&ペーストするだけで
-            // ピッチが静かに切られていた)。
-            e.pitch_semitones = common::model::clamp_semitones(
-                e.pitch_semitones,
-                common::model::PITCH_SEMITONES_LIMIT,
-            );
-            e.formant_semitones = common::model::clamp_semitones(
-                e.formant_semitones,
-                common::model::FORMANT_SEMITONES_LIMIT,
-            );
-            e.fade_in_beats = if e.fade_in_beats.is_finite() {
-                e.fade_in_beats.max(0.0)
-            } else {
-                0.0
-            };
-            e.fade_out_beats = if e.fade_out_beats.is_finite() {
-                e.fade_out_beats.max(0.0)
-            } else {
-                0.0
-            };
-            // 窓 (take の頭 / 尻) と fade ランプの張り出しも、非有限・負は分割していない event の 0 へ。
-            for beats in [
-                &mut e.take_head_beats,
-                &mut e.take_tail_beats,
-                &mut e.fade_in_lead_beats,
-                &mut e.fade_out_trail_beats,
-            ] {
-                *beats = if beats.is_finite() { beats.max(0.0) } else { 0.0 };
-            }
-            Some(e)
-        })
-        .collect()
-}
-
 /// 外部 clipboard 由来の `CopiedPoint` 群を sanitize (非有限を破棄、高さを 0..=1 に clamp、時間順に並べる)。
 /// 負の拍は正当 (左端を外へ伸ばしたクリップの中身)。
 pub fn sanitize_points(points: Vec<CopiedPoint>) -> Vec<CopiedPoint> {
@@ -736,68 +681,26 @@ pub fn sanitize_points(points: Vec<CopiedPoint>) -> Vec<CopiedPoint> {
     points
 }
 
-/// `ClipContent` 内部の値域 sanitize。Midi notes / Audio events / Automation points を
-/// 既存 sanitizer や finite チェックで掃除し、字幕は描ける値にする。Video/Image は触らない。
-pub fn sanitize_content(content: &mut ClipContent) {
-    match content {
-        ClipContent::Midi(m) => {
-            let notes = std::mem::take(&mut m.notes);
-            m.notes = sanitize_notes(notes);
-        }
-        ClipContent::Audio(a) => {
-            let events = std::mem::take(&mut a.events);
-            a.events = sanitize_audio_events(events);
-        }
-        ClipContent::Automation(a) => {
-            // automation point は plain value (target 依存で値域不明) なので clamp せず、
-            // 非有限な time / value を持つ点だけ落とす。
-            a.points.retain(|p| p.time_beat.is_finite() && p.value.is_finite());
-            common::model::sort_automation_points(&mut a.points);
-        }
-        ClipContent::Text(t) => t.sanitize(),
-        ClipContent::Video(_) | ClipContent::Image(_) => {}
-    }
-}
-
-/// 外部 clipboard 由来の `ClipCopy` 群を sanitize。length_beats が非有限/<=0 のものは
-/// 破棄、start_beat 非有限は 0、content 内部も sanitize する。
+/// 外部 clipboard 由来の `ClipCopy` 群を sanitize。窓は [`sanitized_window`]、中身は [`ClipContent::sanitize`]。
 pub fn sanitize_clips(clips: Vec<ClipCopy>) -> Vec<ClipCopy> {
     clips
         .into_iter()
         .filter_map(|mut c| {
-            if !c.length_beats.is_finite() || c.length_beats <= 0.0 {
-                return None;
-            }
-            if !c.start_beat.is_finite() {
-                c.start_beat = 0.0;
-            }
-            // 窓 offset は負も正当 (左端を外へ伸ばした clip) だが、非有限は先頭扱い。
-            if !c.content_offset_beats.is_finite() {
-                c.content_offset_beats = 0.0;
-            }
+            (c.start_beat, c.content_offset_beats) = sanitized_window(c.start_beat, c.length_beats, c.content_offset_beats)?;
             c.fade.sanitize();
-            sanitize_content(&mut c.content);
+            c.tempo_stop = c.tempo_stop.and_then(TempoStop::sanitized);
+            c.content.sanitize();
             Some(c)
         })
         .collect()
 }
 
-/// 外部 clipboard 由来の `AutomationClipCopy` 群を sanitize。length_beats が非有限/<=0 の
-/// ものは破棄、start_beat 非有限は 0、各 curve 点は `sanitize_points` (time 非有限を破棄 +
-/// 高さを 0..=1 clamp) で掃除する。
+/// 外部 clipboard 由来の `AutomationClipCopy` 群を sanitize。窓は [`sanitized_window`]、点は [`sanitize_points`]。
 pub fn sanitize_automation_clips(clips: Vec<AutomationClipCopy>) -> Vec<AutomationClipCopy> {
     clips
         .into_iter()
         .filter_map(|mut c| {
-            if !c.length_beats.is_finite() || c.length_beats <= 0.0 {
-                return None;
-            }
-            if !c.start_beat.is_finite() {
-                c.start_beat = 0.0;
-            }
-            if !c.content_offset_beats.is_finite() {
-                c.content_offset_beats = 0.0;
-            }
+            (c.start_beat, c.content_offset_beats) = sanitized_window(c.start_beat, c.length_beats, c.content_offset_beats)?;
             c.points = sanitize_points(std::mem::take(&mut c.points));
             Some(c)
         })
@@ -884,55 +787,40 @@ pub fn sanitize_tracks(mut payload: TracksCopy) -> TracksCopy {
             lane.session_clips.retain_mut(|s| sanitize_cell(&mut s.clip, &mut s.launch));
         }
         for ce in &mut tc.contents {
-            sanitize_content(&mut ce.content);
+            ce.content.sanitize();
         }
-        tc.track.volume = if tc.track.volume.is_finite() {
-            tc.track.volume.clamp(0.0, 2.0)
-        } else {
-            1.0
-        };
-        tc.track.pan = if tc.track.pan.is_finite() {
-            tc.track.pan.clamp(-1.0, 1.0)
-        } else {
-            0.0
-        };
-        // r.md #129: 内蔵 device の値はフィールド単位で有限・値域内へ (NaN / inf を model に入れない)。
-        common::model::for_each_native_mut(&mut tc.track.devices, &mut common::model::NativeDevice::sanitize);
         let Track { devices, automation_lanes, .. } = &mut tc.track;
         common::model::for_each_plugin_mut(devices, &mut |p| {
             if p.param_values.is_empty() {
                 // 旧ビルドのコピー: 値はレーンにある。
                 p.adopt_lane_values(automation_lanes);
             }
-            p.complete_param_values();
         });
+        tc.track.sanitize_ranges();
     }
     payload
 }
 
 /// 外部 clipboard 由来の `DeviceCopy` 群を sanitize (`sanitize_tracks` と同じ流儀)。
-/// `plugin_id` が空のものは捨て、id は必ず 0 に落とし (貼り先で新採番する)、
-/// aux 参照の Vec 長だけ上限を掛ける。 aux の dangling track 参照は貼り付け時に
-/// 実在判定で落とすので、 ここでは見ない。 `ports` は bool の集合で値域が無い。
+/// `plugin_id` が空のものは捨て、
+/// aux 参照の Vec 長だけ上限を掛ける。 aux の参照先は貼り付け時に解く
+/// (`resolve_pasted_aux_refs`) ので、 ここでは見ない。 `ports` は bool の集合で値域が無い。
 pub fn sanitize_devices(devices: Vec<DeviceCopy>) -> Vec<DeviceCopy> {
     /// aux 入出力ポートの上限 (外部 clipboard が巨大 Vec を送り込むのを防ぐ)。
     const MAX_AUX_PORTS: usize = 64;
     // r.md #110: Parallel は中の plugin を全部見る。 plugin_id が空の plugin を 1 つでも
-    // 含む device は丸ごと捨てる。 id (plugin / Parallel / chain) は貼り先で採番するので 0 に落とす。
+    // 含む device は丸ごと捨てる。
     devices
         .into_iter()
         .filter(|d| {
             common::model::plugins(std::slice::from_ref(&d.device)).all(|p| !p.plugin_id.is_empty())
         })
         .map(|mut d| {
-            common::model::for_each_node_id_mut(std::slice::from_mut(&mut d.device), &mut |id| *id = 0);
             common::model::for_each_plugin_mut(std::slice::from_mut(&mut d.device), &mut |p| {
                 p.aux_inputs.truncate(MAX_AUX_PORTS);
                 p.aux_outputs.truncate(MAX_AUX_PORTS);
-                p.complete_param_values();
             });
-            // r.md #129: 内蔵 device の値はフィールド単位で有限・値域内へ (NaN / inf を model に入れない)。
-            common::model::for_each_native_mut(std::slice::from_mut(&mut d.device), &mut common::model::NativeDevice::sanitize);
+            common::model::sanitize_device_ranges(std::slice::from_mut(&mut d.device));
             d
         })
         .collect()
@@ -1005,7 +893,7 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_devices_drops_id_and_empty_id() {
+    fn sanitize_devices_drops_empty_id_and_bounds_aux() {
         use common::plugin_format::PluginFormat;
         let dev = |plugin_id: &str, id: u64| DeviceCopy {
             order: 0,
@@ -1019,7 +907,6 @@ mod tests {
         };
         let out = sanitize_devices(vec![dev("test.comp", 99), dev("", 1)]);
         assert_eq!(out.len(), 1, "plugin_id が空の device は捨てる");
-        assert_eq!(out[0].device.id(), 0, "id は貼り先で採番するので 0 に落とす");
         let p = out[0].device.as_plugin().unwrap();
         assert_eq!(p.aux_inputs.len(), 64);
         assert_eq!(p.aux_outputs.len(), 64);
@@ -1137,12 +1024,24 @@ mod tests {
             note(f64::NAN, 1.0, 60, 100),      // NaN start → drop
             note(2.0, 1.0, 60, 0),             // velocity 0 → clamp to 1
         ];
-        let out = sanitize_notes(input);
+        let mut out = input;
+        common::model::sanitize_notes(&mut out);
         assert_eq!(out.len(), 3);
         assert_eq!(out[0].pitch, 127);
         assert_eq!(out[0].velocity, 127);
         assert_eq!(out[1].start_beat, -1.0);
         assert_eq!(out[2].velocity, 1);
+    }
+
+    /// f32 に入らない数は無限大になり、保存した曲が開けなくなる。そういう写しは読まない。
+    #[test]
+    fn a_number_too_large_for_f32_is_not_pasted() {
+        let track = crate::app_types::track_with(|t| t.color = Some([0.5; 3]));
+        let copy = TracksCopy { tracks: vec![TrackCopy { order: 0, track, contents: Vec::new() }], scenes: Vec::new(), mod_sources: Vec::new() };
+        let mut json = serde_json::to_value(ClipboardEnvelope::new((3, 1), ClipboardPayload::Tracks(copy))).unwrap();
+        assert!(ClipboardEnvelope::from_json(&json.to_string()).is_some());
+        *json.pointer_mut("/payload/Tracks/tracks/0/track/color/1").unwrap() = serde_json::json!(1e300);
+        assert!(ClipboardEnvelope::from_json(&json.to_string()).is_none());
     }
 
     #[test]
@@ -1165,6 +1064,7 @@ mod tests {
             chord_basis: common::model::ClipChordBasis::default(),
             fade: ClipFade::default(),
             continuation: false,
+            tempo_stop: None,
         };
         let out = sanitize_clips(vec![
             mk(4.0, 0.0),          // valid

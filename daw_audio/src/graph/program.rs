@@ -43,15 +43,16 @@ use common::song_index::{ParamStore, SongIndex};
 use crate::engine::{PairLease, PluginRefs};
 use crate::graph::band_split::Splitter;
 use crate::graph::delay_line::{Delay, DelayLine};
+use crate::graph::late_values::{LateValues, ValuePlane};
 use crate::graph::mix::{deliver_key, resolve_program_tap};
 use crate::graph::native::{NativeIo, NativeScratch, ScMode, ScStage};
 use crate::graph::note_delay::NoteDelay;
 use crate::graph::schedule::{BufRef, KeyIndex};
+use crate::graph::selector_split::SelectorSplit;
 use crate::graph::voices::{VoiceTable, path_through};
 use crate::launcher::TrackRows;
 use crate::mixer::{MAX_EVENTS, MAX_FRAMES, add_into};
 use crate::sequencer::{NoteTransition, TimedNoteEvent};
-use common::mod_plane::ModTickPlaneRef;
 
 /// 命令 1 つ。slot 番号は同じ [`ChainProgram`] の `parallels` / `chains` の index。
 #[derive(Debug, Clone, PartialEq)]
@@ -298,8 +299,8 @@ pub enum TrackRole {
     /// パラアウトの楽器兼 group: 頭の区間は楽器の段 `[..head_end]`、残りとフェーダーは子と合流した後ろの区間。
     GroupWithInstrument,
     /// r.md #131: いま実行しないトラック (実効的に無効か、host への読み込み中の plugin を持つ — `Song::executable_mask`)。
-    /// device を持たない空の program で、`nodes` に手が無い (= CPU を使わない)。scratch は schedule を差し込むときに
-    /// 1 回だけ無音にする (`mixer::silence_disabled_rows`) — 誰も書かないので、メーター / Global Sampler が読んでも
+    /// device を持たない空の program で、`nodes` に手が無い (= CPU を使わない)。出力の器は、外れて
+    /// 最初に描くときに 1 回だけ無音にする (`mixer::TrackOut::set_idle`) — 誰も書かないので、メーター / Global Sampler が読んでも
     /// 無音のまま。
     Disabled,
 }
@@ -358,6 +359,8 @@ pub struct ChainProgram {
     /// 主役の楽器の直後から流すクリップの音 (`RenderedEvent::after_instrument`、`MAX_FRAMES`)。頭の区間が毎 buffer
     /// 描き直し、[`ChainOp::AfterInstrument`] が読む。その op が無ければ `None`。
     pub after_instrument: Option<(Vec<f32>, Vec<f32>)>,
+    /// 遅れのある所のつまみの値。区間を走らせる手 (`graph::step`) が、走らせる前に 1 ブロックぶん進める。
+    pub late: LateValues,
     /// いま MIDI バスにあるノートの経路 (`voices::path_through`)。op の列を回す前に
     /// 呼び側が決める (トラックのノートなら 0、ノートの来ない段は `voices::NO_NOTES`)。列を分けて回しても続きから。
     pub note_path: u64,
@@ -404,6 +407,7 @@ impl ChainProgram {
             mix_dry: Vec::new(),
             mix_ramp: Vec::new(),
             after_instrument: None,
+            late: LateValues::default(),
             note_path: 0,
             snapshot_pre_fx: false,
             snapshot_post_fx: false,
@@ -512,6 +516,7 @@ impl ChainProgram {
                 hint = j + 1;
             }
         }
+        self.late.adopt_state_from(&mut old.late);
         // r.md #129: 内蔵 device の DSP 状態は device id で (同じ種類のときだけ)。つまみのドラッグ中は
         // 編集のたびに再 compile されるので、ここで引き継がないとフィルタとコンプの平滑が毎回切れる。
         hint = 0;
@@ -538,7 +543,7 @@ pub struct ProgramCtx<'a> {
     pub playhead_beats: f64,
     pub loop_region: LoopRegion,
     pub recording_lanes: &'a std::collections::HashSet<(u32, AutomationTarget)>,
-    pub mod_plane: ModTickPlaneRef<'a>,
+    pub values: ValuePlane<'a>,
     pub rows: TrackRows<'a>,
     /// 自トラックの Pre-FX の音 ([`ChainOp::Key`] が読む)。Pre-FX の点より手前ではチェーンの頭の音
     /// (`execute::run_track_chain`)。取らない区間 (master / 楽器兼 group の頭) は `None`。
@@ -554,7 +559,7 @@ pub struct ProgramCtx<'a> {
 impl<'a> ProgramCtx<'a> {
     /// buffer の頭の絶対秒 (ボイスの起点と同じ軸)。
     pub(super) fn buffer_secs(&self) -> f64 {
-        self.mod_plane.first_sample() as f64 / f64::from(self.sample_rate.max(1))
+        self.values.first_sample() as f64 / f64::from(self.sample_rate.max(1))
     }
 
     /// buffer の `frame` 番目の拍 (buffer の中のテンポは一定)。
@@ -657,8 +662,7 @@ pub fn run_chain_program(
                     // クロスフェード時間は Song snapshot から live-read。
                     Some(Splitter::Selector(sel)) => {
                         let (pos, fade_ms) = selector_state(parallel);
-                        let target = TrackBuiltinParam::ParallelSelect { parallel_id };
-                        fill_parallel_ramp(ctx, track_id, target, pos, &mut sel.pos_ramp);
+                        fill_selector_ramps(ctx, track_id, parallel_id, pos, !rs.in_midi.is_empty(), sel);
                         sel.process(ctx.sample_rate, fade_ms, &rs.in_l, &rs.in_r, &rs.in_midi, n);
                     }
                     None => {}
@@ -928,6 +932,18 @@ fn selector_state(parallel: Option<&common::model::Parallel>) -> (f32, f32) {
     })
 }
 
+/// Selector の位置の ramp を埋める。`notes` = この buffer に配るノートがある (ノートは音と遅れが違うので、別に引く)。
+fn fill_selector_ramps(ctx: &ProgramCtx<'_>, track_id: u32, parallel_id: u64, pos: f32, notes: bool, sel: &mut SelectorSplit) {
+    let target = TrackBuiltinParam::ParallelSelect { parallel_id };
+    fill_parallel_ramp(ctx, track_id, target, pos, &mut sel.pos_ramp);
+    if notes && ctx.values.all_now() {
+        sel.note_pos_ramp.copy_from_slice(&sel.pos_ramp);
+    } else if notes {
+        let ctx = ProgramCtx { values: ctx.values.for_notes(), ..*ctx };
+        fill_parallel_ramp(&ctx, track_id, target, pos, &mut sel.note_pos_ramp);
+    }
+}
+
 /// Parallel の builtin param (クロスオーバー周波数 / Selector の位置) の ramp を埋める
 /// (`fill_parallel_out_ramp` と同じ経路)。 `constant` = snapshot の基準値。
 fn fill_parallel_ramp(
@@ -955,7 +971,7 @@ fn fill_parallel_ramp(
         constant,
         buf,
         ctx.recording_lanes,
-        ctx.mod_plane,
+        ctx.values,
     );
 }
 
@@ -985,7 +1001,7 @@ fn fill_parallel_out_ramp(
         out_gain,
         &mut rs.out_gain_ramp,
         ctx.recording_lanes,
-        ctx.mod_plane,
+        ctx.values,
     );
 }
 
@@ -1018,7 +1034,7 @@ fn fill_chain_ramps(
         gain,
         &mut cs.gain_ramp,
         ctx.recording_lanes,
-        ctx.mod_plane,
+        ctx.values,
     );
     crate::automation::fill_target_ramp(
         song,
@@ -1033,7 +1049,7 @@ fn fill_chain_ramps(
         pan,
         &mut cs.pan_ramp,
         ctx.recording_lanes,
-        ctx.mod_plane,
+        ctx.values,
     );
 }
 
@@ -1135,7 +1151,7 @@ fn run_plugin(
             ctx.playhead_beats,
             ctx.frames,
             ctx.recording_lanes,
-            ctx.mod_plane,
+            ctx.values,
             Some(&*voices).filter(|v| !v.is_empty()),
             own_values,
         );
@@ -1178,6 +1194,7 @@ fn run_plugin(
 mod tests {
     use super::*;
     use crate::graph::{DeviceLatencies, compile_devices_for_test};
+    use common::mod_plane::ModTickPlaneRef;
     use common::model::{Device, Parallel, ParallelChain, Track};
     use common::protocol::RenderScope;
 
@@ -1282,7 +1299,7 @@ mod tests {
             playhead_beats: 0.0,
             loop_region: LoopRegion::default(),
             recording_lanes: &lanes,
-            mod_plane: ModTickPlaneRef::default(),
+            values: ModTickPlaneRef::default().into(),
             own_pre_fx: None,
             rows: TrackRows::default(),
             native,
@@ -1443,7 +1460,7 @@ mod tests {
                 playhead_beats: 0.0,
                 loop_region: LoopRegion::default(),
                 recording_lanes: &lanes,
-                mod_plane: ModTickPlaneRef::default(),
+                values: ModTickPlaneRef::default().into(),
                 own_pre_fx: None,
                 rows: TrackRows::default(),
                 native: NativeIo::default(),
@@ -1523,7 +1540,7 @@ mod tests {
                 playhead_beats: 0.0,
                 loop_region: LoopRegion::default(),
                 recording_lanes: lanes,
-                mod_plane: ModTickPlaneRef::default(),
+                values: ModTickPlaneRef::default().into(),
                 own_pre_fx: None,
                 rows: TrackRows::default(),
                 native: NativeIo::default(),
@@ -1635,7 +1652,7 @@ mod tests {
             playhead_beats: 0.0,
             loop_region: LoopRegion::default(),
             recording_lanes: &lanes,
-            mod_plane: ModTickPlaneRef::default(),
+            values: ModTickPlaneRef::default().into(),
             rows: TrackRows::default(),
             own_pre_fx: None,
             native: NativeIo::default(),

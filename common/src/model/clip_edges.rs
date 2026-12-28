@@ -68,6 +68,7 @@ impl Song {
 
     /// 中身 `content_id` の範囲 `touched` (content-local 拍) を変える前の口: `is_ours` でないクリップにもそこが見えているなら、
     /// 中身を複製して `is_ours` のクリップだけのものにする (`is_ours` どうしのリンクは保つ)。 返り値は変えてよい中身。
+    /// テンポで止まって隠れている所 ([`Clip::tempo_stop`]) は、テンポを戻すと見えるので、見えている所に数える。
     pub(super) fn own_content_before_change(
         &mut self,
         content_id: ContentId,
@@ -82,7 +83,9 @@ impl Song {
                 if is_ours(key, clip) {
                     ours.push(key);
                 } else {
-                    seen_by_others |= touched.iter().any(|t| spans_overlap(*t, clip.content_window()));
+                    let (start, end) = clip.content_window();
+                    let window = (start, end + clip.tempo_hidden_beats());
+                    seen_by_others |= touched.iter().any(|t| spans_overlap(*t, window));
                 }
             }
         }
@@ -135,8 +138,7 @@ impl Song {
         let (start, old_end) = clip.song_window();
         let mut new_end = clip.content_to_song_beat(end);
         if !is_cell {
-            let heads = track.clips.iter().filter(|c| c.id != key.clip_id).map(|c| c.start_beat);
-            new_end = heads.filter(|&head| at_or_after(head, old_end)).fold(new_end, f64::min);
+            new_end = new_end.min(track.next_clip_head(start));
         }
         if !at_or_after(old_end, new_end)
             && let Some(clip) = track.clip_by_id_mut(key.clip_id)

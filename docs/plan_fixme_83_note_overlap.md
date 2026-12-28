@@ -21,6 +21,13 @@
 - **録音 (リアルタイム MIDI overdub) には適用しない**。Ableton / Bitwig も overdub は別系統で
   重なりを残す。本機能はエディタ操作のみ。
 
+## 比べる相手 (2026-12-28)
+
+曲の中のノートは、**一緒に見えている所だけ**を比べる (`resolve_visible_overlaps`、`common/src/model/note_overlap.rs`)。同じ中身を
+見せるクリップが複数あるとき (リンクした写し・割った片)、どのクリップの窓でも重なって見えないノートどうしは切らない。全長で
+比べると、割った片の片方を直しただけで、もう片方でだけ鳴るノートが切れる。全長で比べる `resolve_note_overlaps` は、まだ曲に
+置いていないノートの並び (クリップの結合) にだけ使う。勝ち負けと切り方は下のとおりで、どちらも同じ。
+
 ## SSoT: 解消は 1 つの純関数に集約
 
 ```rust
@@ -45,7 +52,12 @@ fn resolve_note_overlaps(notes: &mut Vec<Note>, winners: &[u32])
 (参照の付け替えは無い)。widget は commit-by-release なので各操作で解消は 1 回。notes は content_id 単位所有 = linked clip
 全 sibling に自動反映 (SSoT)。
 
-## 適用箇所 (sibling-occurrence 全列挙)
+## 適用箇所
+
+書く口は 3 つ: ノートを置く `Song::plan_note_landing` → `Song::land_notes` (描く・動かす・写す・貼る・伸縮する・D・カーソルキー・
+ステップ入力)、中身を書き換える `Song::rewrite_notes` (クオンタイズ・音階へ寄せる・消す・結合)、新しい中身を作るクリップの結合。
+下の表は導入したときの関数名で、勝つノートと選択の決まりは今も同じ。カーソルキーは押し始めの姿から置き直すので、通り過ぎただけの
+ノートは切れない (`handler::note_nudge`)。
 
 | 関数 | winners | 終わった後の選択 |
 |---|---|---|

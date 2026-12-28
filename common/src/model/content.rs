@@ -57,6 +57,24 @@ pub fn event_speed_or_unity(speed: f64) -> f64 {
     }
 }
 
+/// テンポで伸びたクリップが次のクリップの頭で止まった記録 (規則は `tempo_rescale` の module doc)。**クリップの右端が `end` に
+/// ある間だけ効く**ので、右端を動かす編集はこれを触らなくてよい。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Encode, Decode)]
+pub struct TempoStop {
+    /// 止めた右端 (content-local 拍)。
+    pub end: f64,
+    /// その先に隠れている長さ (拍)。
+    pub hidden: f64,
+}
+
+impl TempoStop {
+    /// 外から来た記録 (ファイル / クリップボード) のうち、使えるもの。
+    #[must_use]
+    pub fn sanitized(self) -> Option<Self> {
+        (self.end.is_finite() && self.hidden.is_finite() && self.hidden > 0.0).then_some(self)
+    }
+}
+
 /// A clip is a free-time container of notes positioned along the song
 /// timeline. `start_beat` and `length_beats` define where the clip lives;
 /// the actual notes are stored in `Song.clip_contents` keyed by
@@ -179,6 +197,9 @@ pub struct Clip {
     /// 最初の片を消しても、続きの片は読み上げを始めない。結合 (`J`) で前の片とつなぐと元の 1 つに戻る。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub continuation: bool,
+    /// v58: テンポを上げて伸びた Raw の音声クリップが、次のクリップの頭で止まったときの記録 ([`TempoStop`])。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tempo_stop: Option<TempoStop>,
 }
 
 impl Clip {
@@ -218,6 +239,13 @@ impl Clip {
             self.content_offset_beats,
             self.content_offset_beats + self.length_beats,
         )
+    }
+
+    /// テンポで止まって隠れている長さ (拍、止まっていなければ 0)。
+    #[must_use]
+    pub fn tempo_hidden_beats(&self) -> f64 {
+        let end = self.content_window().1;
+        self.tempo_stop.filter(|stop| same_beat(stop.end, end)).map_or(0.0, |stop| stop.hidden)
     }
 
     /// 中身の編集で event の頭を左へ動かせる限界 (content-local 拍)。 content の頭 (0)、窓の左端を外へ伸ばしたクリップでは
@@ -845,6 +873,7 @@ pub struct AudioEvent {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub take_origins: Vec<TakeOrigin>,
 
+    /// 音量 (dB)。有効範囲は [`EVENT_GAIN_DB`]。
     pub gain_db: f32,
     pub pan: f32,
     /// 移調量 (半音)。有効範囲は [`PITCH_SEMITONES_LIMIT`]。
@@ -964,6 +993,9 @@ pub struct TakeOrigin {
 /// r.md #40 以前は setter が ±96、貼り付け sanitize が ±48 と割れていて、
 /// コピー&ペーストするだけで値が静かに切られていた。
 pub const PITCH_SEMITONES_LIMIT: f32 = 96.0;
+
+/// [`AudioEvent::gain_db`] の範囲 (dB)。setter / inspector / 貼り付けの検査が引く。
+pub const EVENT_GAIN_DB: std::ops::RangeInclusive<f32> = -80.0..=24.0;
 
 /// [`AudioEvent::formant_semitones`] の絶対値上限 (半音)。±4 oct は Melodyne の
 /// フォルマントツール (cent 単位で数千 cent) の実用域を包含する。
@@ -1484,6 +1516,7 @@ impl crate::model::ClipWindow for Clip {
     }
     fn sanitize_edges(&mut self) {
         self.fade.sanitize();
+        self.tempo_stop = self.tempo_stop.and_then(TempoStop::sanitized);
     }
     fn mark_continuation(&mut self) {
         self.continuation = true;

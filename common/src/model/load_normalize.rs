@@ -15,6 +15,49 @@ pub fn fresh_nonzero_id() -> u64 {
     id.max(1)
 }
 
+/// `value` を `lo..=hi` へ。非有限なら `default`。
+pub(super) fn finite_in(value: f32, lo: f32, hi: f32, default: f32) -> f32 {
+    if value.is_finite() { value.clamp(lo, hi) } else { default }
+}
+
+/// 外から来た device の値を値域へ収める: RT が snapshot からそのまま使う (IPC の `SetChain*` などは境界で clamp するが、
+/// LoadSong は素通し)。**値だけ**で構造 (builtin / 番号 / 配線) には触らない — daw_audio の LoadSong でも走る。
+pub fn sanitize_device_ranges(devices: &mut [Device]) {
+    for_each_parallel_mut(devices, &mut |r| {
+        for c in &mut r.chains {
+            c.gain = finite_in(c.gain, 0.0, MAX_TRACK_GAIN, 1.0);
+            c.pan = finite_in(c.pan, -1.0, 1.0, 0.0);
+        }
+        r.out_gain = finite_in(r.out_gain, 0.0, MAX_TRACK_GAIN, 1.0);
+        r.mix = device_mix::sanitize(r.mix);
+        r.split.sanitize();
+        r.normalize_selector();
+    });
+    for_each_native_mut(devices, &mut NativeDevice::sanitize);
+    for_each_plugin_mut(devices, &mut |p| {
+        p.mix = device_mix::sanitize(p.mix);
+        // 内蔵シンセ / 映像効果の値: 後から足した param を既定値で埋める。
+        p.complete_param_values();
+    });
+}
+
+impl Track {
+    /// 外から来たトラック (ファイル / クリップボード) の値を値域へ収める。
+    pub fn sanitize_ranges(&mut self) {
+        self.volume = finite_in(self.volume, 0.0, MAX_TRACK_GAIN, 1.0);
+        self.pan = finite_in(self.pan, -1.0, 1.0, 0.0);
+        for send in &mut self.sends {
+            send.gain = finite_in(send.gain, 0.0, MAX_TRACK_GAIN, 1.0);
+        }
+        self.all_clips_mut().for_each(ClipWindow::sanitize_edges);
+        // 前の版は、一周を超えた回転もそのまま保存していた。
+        if let Some(shape) = &mut self.group_transform {
+            shape.sanitize_params();
+        }
+        sanitize_device_ranges(&mut self.devices);
+    }
+}
+
 impl Song {
     /// Clamp persisted scalar fields into valid ranges. The persistence
     /// layer is the trust boundary where data crosses back in from disk /
@@ -47,49 +90,10 @@ impl Song {
         // r.md #130: 移調の基準値は RT / VOICEVOX / SMF がそのまま使う (LoadSong は素通し)。
         let max = crate::transpose::TRANSPOSE_MAX_SEMITONES;
         self.transpose = self.transpose.clamp(-max, max);
-        // r.md #110: Parallel chain の gain / pan は RT が snapshot からそのまま掛ける
-        // (IPC の `SetChain*` は境界で clamp するが、LoadSong は素通し) ので、
-        // ここで値域に収める。
-        let mut fix_chain = |c: &mut ParallelChain| {
-            c.gain = if c.gain.is_finite() { c.gain.clamp(0.0, MAX_TRACK_GAIN) } else { 1.0 };
-            c.pan = if c.pan.is_finite() { c.pan.clamp(-1.0, 1.0) } else { 0.0 };
-        };
-        for t in &mut self.tracks {
-            for_each_chain_mut(&mut t.devices, &mut fix_chain);
-            t.all_clips_mut().for_each(ClipWindow::sanitize_edges);
-            // 前の版は、一周を超えた回転もそのまま保存していた。
-            if let Some(shape) = &mut t.group_transform {
-                shape.sanitize_params();
-            }
-        }
+        self.tracks.iter_mut().for_each(Track::sanitize_ranges);
         self.clip_contents.values_mut().for_each(ClipContent::sanitize_pictures);
-        for_each_chain_mut(&mut self.master_fx_chain, &mut fix_chain);
-        let mut fix_parallel = |r: &mut Parallel| {
-            r.out_gain = if r.out_gain.is_finite() { r.out_gain.clamp(0.0, MAX_TRACK_GAIN) } else { 1.0 };
-            r.mix = device_mix::sanitize(r.mix);
-            // r.md #112: クロスオーバーも RT がそのまま係数に使う。
-            r.split.sanitize();
-            // r.md #114: Selector のアクティブ chain を実在する id に揃える。
-            r.normalize_selector();
-        };
-        for t in &mut self.tracks {
-            for_each_parallel_mut(&mut t.devices, &mut fix_parallel);
-        }
-        for_each_parallel_mut(&mut self.master_fx_chain, &mut fix_parallel);
-        // r.md #129: 内蔵 device と master Limiter の値も RT がそのまま使う (LoadSong は素通し)。
-        // **値の clamp だけ**で構造 (builtin / 番号 / 配線) には触らない — daw_audio の LoadSong でも走る。
-        for t in &mut self.tracks {
-            for_each_native_mut(&mut t.devices, &mut NativeDevice::sanitize);
-        }
-        for_each_native_mut(&mut self.master_fx_chain, &mut NativeDevice::sanitize);
+        sanitize_device_ranges(&mut self.master_fx_chain);
         self.master_limiter.sanitize();
-        // r.md #151: device の Mix も RT が snapshot からそのまま使う (Parallel は上、内蔵 device は
-        // `NativeDevice::sanitize`)。
-        self.for_each_plugin_mut(&mut |p| {
-            p.mix = device_mix::sanitize(p.mix);
-            // 内蔵シンセ / 映像効果の値: 後から足した param を既定値で埋める。
-            p.complete_param_values();
-        });
         // r.md #116 / #117: LFO の Shape / Jitter / Smooth / Delay / Fade In と ADSR の時定数も RT が
         // そのまま使う (GUI の編集は clamp 済だが LoadSong は素通し)。
         for m in &mut self.mod_sources {

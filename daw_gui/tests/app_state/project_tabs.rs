@@ -470,6 +470,47 @@ fn audio_clips_carry_their_media_to_another_tab() {
     assert_eq!(entry.frames, 8 * 24_000);
 }
 
+/// オーディオのイベントを別の曲へ貼ると、音源を取り込んで指し直す (番号の一致した無関係な音源を鳴らさない)。
+#[test]
+fn audio_events_from_another_song_bring_their_own_source() {
+    use common::model::{AudioContent, AudioEvent, AudioSource, AudioSourcePath, Clip, ClipContent};
+
+    // 音源 1 本とそれを鳴らすクリップ 1 つの曲で、オーディオエディタを開く。どの曲でも音源の番号は同じになる。
+    let song_with = |file: &str| {
+        let (mut app, _a, _p, _d) = support::build_app();
+        let track_id = app.cur.song_doc.song().tracks[0].id;
+        app.edit_song(|song| {
+            let source_id = song.alloc_audio_source_id();
+            let path = AudioSourcePath::Absolute(std::path::PathBuf::from(file));
+            let source = AudioSource { path, sample_rate: 48_000, channels: 2, frames: 24_000, original_bpm: None, root_key: None };
+            song.media.audio_sources.insert(source_id, source);
+            let event = AudioEvent { id: 1, source_id, event_length_beats: 1.0, source_end_frames: 24_000, ..AudioEvent::default() };
+            let content_id = song.alloc_content(ClipContent::Audio(AudioContent { events: vec![event], next_event_id: 2 }), String::new());
+            song.tracks[0].clips = vec![Clip { id: 1, length_beats: 1.0, content_id, ..Default::default() }];
+        });
+        app.cur.peph.audio_editor_clip = Some(common::model::ClipKey { track_id, clip_id: 1 });
+        app
+    };
+    /// 開いているクリップの、イベントごとの音源のファイル。
+    fn files(app: &daw_gui::app::AppData) -> Vec<String> {
+        let song = app.cur.song_doc.song();
+        let content = &song.clip_contents[&song.tracks[0].clips[0].content_id];
+        let path = |e: &AudioEvent| format!("{:?}", song.media.audio_sources[&e.source_id].path);
+        content.audio_events().expect("audio").iter().map(path).collect()
+    }
+    let mut from = song_with("/a/first.wav");
+    from.handle_event(AppEvent::SelectAudioEditorEvent(Some(0)));
+    let (json, _) = from.copy_events_clip().expect("copy");
+    let env = daw_gui::clipboard::ClipboardEnvelope::from_json(&json).expect("envelope");
+    let daw_gui::clipboard::ClipboardPayload::AudioEvents(events) = env.payload else { unreachable!() };
+
+    let mut to = song_with("/b/second.wav");
+    let before = files(&to);
+    assert_eq!(to.paste_events_at(events.clone(), 0, &common::model::MediaManifest::default(), 2.0), 0, "音源の無い写しは貼らない");
+    assert_eq!(to.paste_events_at(events, 0, &env.media, 2.0), 1);
+    assert_eq!(files(&to), [before, files(&from)].concat());
+}
+
 /// レビューで出た穴の回帰: 持ち込みは常に独立コピー (`source_project_id = 0`) なので、
 /// **元のタブへ戻して落としても媒体の取り込みが走る**。写しは絶対パスなので、貼り先の
 /// フォルダ基準へ戻してから取り込まないと、同じ音源が `ProjectRelative` と `Absolute` の

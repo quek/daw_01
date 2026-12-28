@@ -60,10 +60,7 @@ impl TimeRangeCopy {
             ok(c.start_beat, c.length_beats, c.content_offset_beats)
         });
         for (content, _) in self.contents.values_mut() {
-            content.sanitize_pictures();
-            if let ClipContent::Automation(a) = content {
-                sort_automation_points(&mut a.points);
-            }
+            content.sanitize();
         }
         self.automation
             .retain(|(_, _, c)| ok(c.start_beat, c.length_beats, c.content_offset_beats));

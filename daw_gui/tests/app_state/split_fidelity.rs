@@ -214,7 +214,7 @@ fn 隣のクリップへ移したノートは移った先の声で_1_回だけ�
     let mut entries: Vec<(f64, String, u32)> =
         synced(&mut app, &mut rx, &mut last).0.iter().map(|e| (e.start_beat, e.lyric.clone(), e.speaker_id)).collect();
     entries.sort_by(|a, b| a.0.total_cmp(&b.0));
-    assert_eq!(entries, [(1.0, "い".into(), 3001), (4.0, "う".into(), 3002), (4.5, "あ".into(), 3002), (5.0, "え".into(), 3002)]);
+    assert_eq!(entries, [(1.0, "あ".into(), 3001), (4.0, "う".into(), 3002), (4.5, "え".into(), 3002), (5.0, "え".into(), 3002)]);
     let texts: Vec<&str> = app.cur.song_doc.song().tracks[0]
         .clips
         .iter()
@@ -223,7 +223,7 @@ fn 隣のクリップへ移したノートは移った先の声で_1_回だけ�
             _ => "",
         })
         .collect();
-    assert_eq!(texts, ["い", "うあえ"]);
+    assert_eq!(texts, ["あい", "うえ"], "本文は変えず、かなを前から流し直す");
 }
 
 /// オーディオエディタで割った片: 端 trim は **窓だけ** を動かす (見えている音は動かず、伸ばし戻すと隠れて

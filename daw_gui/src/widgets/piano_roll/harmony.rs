@@ -23,10 +23,9 @@ use daw_ui_renderer::{Color, Rect, RectCommand};
 
 use crate::app::{AppData, ClipKey, NoteKey};
 
-use super::draw::{note_ink, row_backdrops};
+use super::draw::{clip_to, main_rect, note_ink, row_backdrops};
 use super::{
     Note, PianoRollScale, PianoRollStyle, PianoRollView, RowGeometry, note_fill_color, note_geometry_to_rect,
-    note_to_rect,
 };
 
 /// ノートがその位置のコードにどう合うか。
@@ -217,7 +216,7 @@ impl Harmony {
             let Some(mark) = self.marks.get(&note.id) else { continue };
             let fill = note_fill_color(note, style.velocity_ramp, style.bg);
             if let Some(sp) = mark.sounding {
-                let r = note_geometry_to_rect(note.start_beat, note.len_beats, sp, view, grid);
+                let r = note_geometry_to_rect(note.start_beat, note.main_len(), sp, view, grid);
                 if let Some(r) = clip_to(r, grid) {
                     hctx.push_rect(RectCommand {
                         rect: r,
@@ -229,7 +228,7 @@ impl Harmony {
                     });
                 }
             }
-            let Some(r) = clip_to(note_to_rect(note, view, grid), grid) else { continue };
+            let Some(r) = main_rect(note, view, grid) else { continue };
             // 選択の塗りはこの後 (cached の外) に上から重なるので、ここでは選択していない塗りの上のインク。
             let ink = note_ink(p, style, note, false, view.scale);
             match mark.fit {
@@ -313,12 +312,4 @@ pub(super) fn draw_toggle(
             daw_ui_core::edit::Edit::mutate(|app: &mut AppData| app.freeze_shown_pitch())
         });
     }
-}
-
-fn clip_to(r: Rect, grid: Rect) -> Option<Rect> {
-    let x0 = r.x.max(grid.x);
-    let x1 = (r.x + r.w).min(grid.x + grid.w);
-    let y0 = r.y.max(grid.y);
-    let y1 = (r.y + r.h).min(grid.y + grid.h);
-    (x1 > x0 && y1 > y0).then_some(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
 }

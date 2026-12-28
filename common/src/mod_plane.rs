@@ -28,6 +28,9 @@ pub struct ModPlane {
     depth_ids: Vec<u32>,
     /// 上と対の実効深さ。空なら「深さは全部モデル値のまま」。
     depths: Vec<f32>,
+    /// `ids` と対の、刻み `phase_tick` の頭での位相 ([`crate::mod_graph::ModRuntime::phases`])。載せていなければ空。
+    phases: Vec<f64>,
+    phase_tick: i64,
 }
 
 impl ModPlane {
@@ -39,7 +42,28 @@ impl ModPlane {
             values: Vec::with_capacity(sources),
             depth_ids: Vec::with_capacity(depth_cols),
             depths: Vec::with_capacity(depth_cols),
+            phases: Vec::with_capacity(sources),
+            phase_tick: 0,
         }
+    }
+
+    /// 刻み `tick` の頭での各ソースの位相を載せる (並びは積んだソースの順)。
+    pub fn set_phases(&mut self, tick: i64, phases: impl Iterator<Item = f64>) {
+        self.phase_tick = tick;
+        self.phases.clear();
+        self.phases.extend(phases);
+    }
+
+    /// 載っている位相 (`ids` の順) と、その刻み。
+    #[must_use]
+    pub fn phases(&self) -> (i64, &[f64]) {
+        (self.phase_tick, &self.phases)
+    }
+
+    /// `source_id` の位相。載っていなければ `None`。
+    #[must_use]
+    pub fn phase(&self, source_id: u32) -> Option<f64> {
+        self.phases.get(self.ids.iter().position(|&id| id == source_id)?).copied().filter(|p| p.is_finite())
     }
 
     /// 中身を空にする (capacity は保つ = RT で確保が起きない)。
@@ -48,6 +72,19 @@ impl ModPlane {
         self.values.clear();
         self.depth_ids.clear();
         self.depths.clear();
+        self.phases.clear();
+    }
+
+    /// `other` の中身を写す (器が足りていれば確保しない)。
+    pub fn copy_from(&mut self, other: &Self) {
+        let Self { ids, values, depth_ids, depths, phases, phase_tick } = other;
+        self.clear();
+        self.ids.extend_from_slice(ids);
+        self.values.extend_from_slice(values);
+        self.depth_ids.extend_from_slice(depth_ids);
+        self.depths.extend_from_slice(depths);
+        self.phases.extend_from_slice(phases);
+        self.phase_tick = *phase_tick;
     }
 
     /// 深さが動く変調 1 本を追加する (r.md #89 Q9)。
@@ -206,6 +243,18 @@ mod tests {
         assert_eq!(a.scalar(0), 0.0);
     }
 
+    /// ソースが全部止まっていて深さのレーンだけがある面でも、読み終えた行を捨てる (捨てないと、再生中に伸び続けて確保する)。
+    #[test]
+    fn ソースの無い面の深さの行も捨てる() {
+        let mut plane = ModTickPlane::with_capacity(0, 1, 0, 4);
+        plane.reset(&[], &[7], &[], crate::mod_graph::MOD_TICK_FRAMES);
+        for _ in 0..3 {
+            plane.push_row(&[], &[0.5]);
+        }
+        plane.drop_leading_rows(2);
+        assert_eq!(plane.depths, [0.5]);
+    }
+
     /// 刻み面は id 索引で列を引く: ソースが何百あっても、並びがばらばらでも、索引なしの線形引きと同じ値を返す。
     #[test]
     fn 刻み面は索引で引いても線形引きと同じ値() {
@@ -251,6 +300,8 @@ pub struct ModTickPlane {
     depth_col_of: Vec<(u32, u32)>,
     /// `rows * depth_ids.len()` の row-major。深さも刻みごとに動く。
     depths: Vec<f32>,
+    /// `depths` の、変調を足す前の値 (同じ並び)。
+    depth_bases: Vec<f32>,
     /// ノート起点のソースの列 (昇順)。
     note_cols: Vec<u32>,
     /// `rows * note_cols.len()` の row-major。ボイスが自分の note-on からの時刻で評価するときのつまみ。
@@ -273,6 +324,7 @@ impl ModTickPlane {
             depth_ids: Vec::with_capacity(depth_cols),
             depth_col_of: Vec::with_capacity(depth_cols),
             depths: Vec::with_capacity(depth_cols * ticks),
+            depth_bases: Vec::with_capacity(depth_cols * ticks),
             note_cols: Vec::with_capacity(note_cols),
             note_params: Vec::with_capacity(note_cols * ticks),
             lead: crate::mod_graph::MOD_TICK_FRAMES,
@@ -297,6 +349,7 @@ impl ModTickPlane {
         self.depth_ids.extend_from_slice(depth_ids);
         index(&mut self.depth_col_of, depth_ids);
         self.depths.clear();
+        self.depth_bases.clear();
         self.note_cols.clear();
         self.note_cols.extend_from_slice(note_cols);
         self.note_params.clear();
@@ -322,6 +375,12 @@ impl ModTickPlane {
         }
     }
 
+    /// [`Self::push_row`] で足した行の、変調を足す前の深さ (`depth_ids` と同じ並び)。
+    pub fn push_depth_bases(&mut self, bases: impl Iterator<Item = f32>) {
+        self.depth_bases.extend(bases);
+        debug_assert_eq!(self.depth_bases.len(), self.depths.len());
+    }
+
     /// [`Self::push_row`] で足した行の、ノート起点のソースのつまみ (`note_cols` と同じ並び)。
     pub fn push_note_params(&mut self, params: impl Iterator<Item = NoteParams>) {
         self.note_params.extend(params);
@@ -331,19 +390,13 @@ impl ModTickPlane {
     /// 先頭 `n` 行を捨てる (buffer をまたいで持ち越した古い刻みの掃除)。
     /// `Vec::drain` は確保しないので RT 安全。
     pub fn drop_leading_rows(&mut self, n: usize) {
-        let cols = self.ids.len();
-        if cols == 0 || n == 0 {
-            return;
+        fn cut<T>(rows: &mut Vec<T>, len: usize) {
+            rows.drain(..len.min(rows.len()));
         }
-        let cut = (n * cols).min(self.values.len());
-        self.values.drain(..cut);
-        let dcols = self.depth_ids.len();
-        if dcols > 0 {
-            let dcut = (n * dcols).min(self.depths.len());
-            self.depths.drain(..dcut);
-        }
-        let ncut = (n * self.note_cols.len()).min(self.note_params.len());
-        self.note_params.drain(..ncut);
+        cut(&mut self.values, n * self.ids.len());
+        cut(&mut self.depths, n * self.depth_ids.len());
+        cut(&mut self.depth_bases, n * self.depth_ids.len());
+        cut(&mut self.note_params, n * self.note_cols.len());
     }
 
     /// `src` の中身を写す (容量内なら確保は起きない)。描き溜めるブロックごとに面を持つため。
@@ -358,6 +411,7 @@ impl ModTickPlane {
         copy(&mut self.depth_ids, &src.depth_ids);
         copy(&mut self.depth_col_of, &src.depth_col_of);
         copy(&mut self.depths, &src.depths);
+        copy(&mut self.depth_bases, &src.depth_bases);
         copy(&mut self.note_cols, &src.note_cols);
         copy(&mut self.note_params, &src.note_params);
         self.lead = src.lead;
@@ -386,6 +440,7 @@ impl ModTickPlane {
             depth_ids: &self.depth_ids,
             depth_col_of: &self.depth_col_of,
             depths: &self.depths,
+            depth_bases: &self.depth_bases,
             note_cols: &self.note_cols,
             note_params: &self.note_params,
             lead: self.lead,
@@ -412,6 +467,8 @@ pub struct ModTickPlaneRef<'a> {
     /// `(routing id, 列)` を id 昇順に並べた索引。空なら `depth_ids` を線形に引く。
     pub depth_col_of: &'a [(u32, u32)],
     pub depths: &'a [f32],
+    /// `depths` の、変調を足す前の値 ([`Self::depth_base_at_frame`])。
+    pub depth_bases: &'a [f32],
     /// ノート起点のソースの列と、行ごとのつまみ ([`Self::note_params_at`])。
     pub note_cols: &'a [u32],
     pub note_params: &'a [NoteParams],
@@ -435,6 +492,13 @@ impl<'a> ModTickPlaneRef<'a> {
     #[must_use]
     pub const fn with_nodes(self, nodes: &'a [crate::mod_graph::ModNode]) -> Self {
         Self { nodes, ..self }
+    }
+
+    /// 面に `source_id` の値があるか ([`Self::scalar_at_frame_opt`] が値を返すか)。
+    #[must_use]
+    #[inline]
+    pub fn has_source(&self, source_id: u32) -> bool {
+        self.rows() > 0 && self.column(source_id).is_some()
     }
 
     /// `source_id` のソース (評価計画に載っている = 有効なソースだけ)。
@@ -501,6 +565,7 @@ impl<'a> ModTickPlaneRef<'a> {
             depth_ids,
             depth_col_of: &[],
             depths,
+            depth_bases: &[],
             note_cols: &[],
             note_params: &[],
             lead,
@@ -609,6 +674,18 @@ impl<'a> ModTickPlaneRef<'a> {
     #[must_use]
     #[inline]
     pub fn depth_at_frame(&self, routing_id: u32, frame: u32) -> Option<f32> {
+        self.depth_cell(self.depths, routing_id, frame)
+    }
+
+    /// [`Self::depth_at_frame`] の、変調を足す前の値 (レーンの値か、つまみの値)。
+    #[must_use]
+    pub fn depth_base_at_frame(&self, routing_id: u32, frame: u32) -> Option<f32> {
+        self.depth_cell(self.depth_bases, routing_id, frame)
+    }
+
+    /// 深さの表 `table` の、`routing_id` の列の値 (刻みの間は線形補間)。
+    #[inline]
+    fn depth_cell(&self, table: &[f32], routing_id: u32, frame: u32) -> Option<f32> {
         let rows = self.rows();
         if rows == 0 {
             return None;
@@ -617,11 +694,11 @@ impl<'a> ModTickPlaneRef<'a> {
         let col = self.depth_column(routing_id)?;
         let dcols = self.depth_ids.len();
         let (a, b, t) = self.segment(frame);
-        let va = *self.depths.get(a.min(rows - 1) * dcols + col)?;
+        let va = *table.get(a.min(rows - 1) * dcols + col)?;
         if b >= rows {
             return Some(va);
         }
-        let vb = self.depths.get(b * dcols + col).copied().unwrap_or(va);
+        let vb = table.get(b * dcols + col).copied().unwrap_or(va);
         Some(va + (vb - va) * t)
     }
 }

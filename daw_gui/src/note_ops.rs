@@ -5,9 +5,9 @@
 //! 触る。ノートは **安定 id (`Note::id`)** で受け渡す — 添字は編集のたびにずれるので、引数にも戻り値にも使わない。
 use std::collections::{HashMap, HashSet};
 
-use common::model::{Clip, ClipKey, Note, NoteSource, NoteWant, Song};
+use common::model::{Clip, ClipKey, DEFAULT_NOTE_VELOCITY, MIN_NOTE_LEN_BEATS, Note, NoteSource, NoteWant, Song};
 pub use common::model::NoteKey;
-pub(crate) use common::model::{edit_notes, place_notes, resolve_note_overlaps};
+pub(crate) use common::model::{edit_notes, resolve_note_overlaps};
 
 /// ノートを置く操作の種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +20,8 @@ pub enum PlaceKind {
     Resize,
     /// 選択全体の伸縮 (Shift + 端)。
     Stretch,
+    /// 新しいノートを描く。
+    Draw,
 }
 
 /// ピアノロールでノートを置く操作 1 回。掴んでいる間の試し鳴らしと確定が同じ値を使う。
@@ -38,6 +40,15 @@ impl NotePlacement {
     pub fn moving(entries: impl IntoIterator<Item = (NoteKey, f64, u8)>) -> Self {
         let want = |(key, start, pitch)| NoteWant { source: NoteSource::Move(key), start, len: None, pitch };
         Self { kind: PlaceKind::Move, wants: entries.into_iter().map(want).collect(), alt: false }
+    }
+
+    /// クリップ `key` の拍 `at` (軸の拍) に、ノートを 1 つ描く。
+    #[must_use]
+    pub fn drawing(key: ClipKey, at: f64, len: f64, pitch: u8, alt: bool) -> Self {
+        let (duration_beats, velocity) = (len.max(MIN_NOTE_LEN_BEATS), DEFAULT_NOTE_VELOCITY);
+        let note = Box::new(Note { duration_beats, velocity, ..Note::default() });
+        let want = NoteWant { source: NoteSource::New { from: key, note }, start: at, len: None, pitch };
+        Self { kind: PlaceKind::Draw, wants: vec![want], alt }
     }
 }
 

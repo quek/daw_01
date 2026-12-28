@@ -7,7 +7,7 @@
 //! (`run` が caller の `notes` から抜く)。 commit-by-release なので、押したまま Esc
 //! (`cancel::dispatch`) で session を捨てれば何も起きない。
 //!
-//! 対象は左クリックで掴めるノートと同じ: ロック中クリップのノートは外す ([`note_hit_in`] と
+//! 対象は左クリックで掴めるノートと同じ (クリップの終わりを越えた薄い尻は、通っても当たらない): ロック中クリップのノートは外す ([`note_hit_in`] と
 //! 同じ規則)、 グリッドの外に隠れている部分は通っても当たらない。 ただしクリップの窓の外に隠れたノートは、
 //! 左クリックで選んであるときだけ消せる ([`NoteStyle::inert`])。 通った後に曲の側で動いた / 消えた
 //! (Undo など) ノートは対象から外れる ([`drop_outdated_drags`])。
@@ -101,15 +101,12 @@ fn sweep(
     b: (f32, f32),
     passed: &mut HashMap<NoteKey, (f64, f64, u8)>,
 ) {
-    // `notes` は start_beat 昇順 (`note_hit` と同じ前提)。 見えている拍の範囲だけ走査する。
-    let view_end = view.start_beat + view.len_beats;
-    let s_idx = notes.partition_point(|n| n.start_beat + n.len_beats < view.start_beat);
-    let e_idx = s_idx + notes[s_idx..].partition_point(|n| n.start_beat <= view_end);
-    for n in &notes[s_idx..e_idx] {
+    for n in on_screen(notes, view) {
         if n.style.locked || n.style.inert || passed.contains_key(&n.id) {
             continue;
         }
-        if segment_touches_rect(a, b, note_to_rect(n, view, grid).intersect(grid)) {
+        let r = note_geometry_to_rect(n.start_beat, n.main_len(), n.pitch, view, grid);
+        if segment_touches_rect(a, b, r.intersect(grid)) {
             passed.insert(n.id, n.place());
         }
     }

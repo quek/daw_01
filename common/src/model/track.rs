@@ -438,7 +438,10 @@ impl Track {
     /// これをやらないと [`Song::normalize_session`] が「鳴っていたセルが消えた」と
     /// 見て行を停止に落とし、**再生中のセルへ落とした瞬間に音が止まる**。
     /// 置き換えは必ずこの 1 本を通すこと (retain + push を手写しすると必ず漏れる)。
-    pub fn put_session_clip(&mut self, cell: SessionClip) {
+    ///
+    /// セルには次のクリップが無く、テンポで止まらない。止まっていたクリップを置いたら、見えている長さがセルの長さになる。
+    pub fn put_session_clip(&mut self, mut cell: SessionClip) {
+        cell.clip.tempo_stop = None;
         let new_id = cell.clip.id;
         let replaced: Option<u32> = self
             .session_clips
@@ -581,6 +584,11 @@ impl Track {
         }
         let i = self.session_clips.iter().position(|c| c.clip.id == clip_id)?;
         Some((self.session_clips.remove(i).clip, true))
+    }
+
+    /// アレンジで拍 `start` より後ろにある最初のクリップの頭 (無ければ無限大)。
+    pub(super) fn next_clip_head(&self, start: f64) -> f64 {
+        self.clips.iter().map(|c| c.start_beat).filter(|&head| !at_or_after(start, head)).fold(f64::INFINITY, f64::min)
     }
 
     /// アレンジにクリップを置く ([`Song::place_clip`](super::Song::place_clip) の 1 トラックぶん)。返り値は確定した

@@ -467,7 +467,7 @@ fn closing_during_a_bake_places_the_held_take_first() {
     let file = b.record();
     let sel = common::model::TimeSelection { start_beat: 0.0, end_beat: 1.0, lanes: Vec::new() };
     b.app.cur.pipc.pending_glue_bake =
-        Some(crate::handler::glue::PendingGlueBake { sel, jobs: Vec::new(), current: 0, label: "" });
+        Some(crate::handler::glue::PendingGlueBake { sel, jobs: Vec::new(), current: 0, label: "", ended_recording: true });
     b.finish(&file);
     assert_eq!(b.app.cur.recording.deferred_audio_takes.len(), 1);
     b.close();

@@ -14,7 +14,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use common::model::{AutomationClipKey, AutomationPoint, AutomationPointKey, AutomationTarget};
+use common::model::{AutomationClipKey, AutomationPoint, AutomationPointKey, AutomationTarget, same_span};
 use common::snap::{CLICK_SLOP_PX, SnapConfig};
 use daw_ui_core::{Edit, Ui, WidgetId};
 use daw_ui_platform::Modifiers;
@@ -388,7 +388,7 @@ fn wheel(ui: &mut Ui<'_, AppData>, fr: &Frame<'_>) {
         let dx = -f64::from(sx + sy) / fr.plot.px_per_beat * speed;
         ((start + dx).clamp(0.0, (total - len).max(0.0)), len)
     };
-    if (new_start - start).abs() > 1e-9 || (new_len - len).abs() > 1e-9 {
+    if !same_span((new_start, new_len), (start, len)) {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
             app.handle_event(AppEvent::SetAutomationEditorView { key, start_beat: new_start, len_beats: new_len });
         }));

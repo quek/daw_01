@@ -1176,7 +1176,9 @@ fn current_version_is_pinned() {
     // が移す)。
     // v55: 字幕は 1 クリップ = 1 つ (`project::subtitle_migration` が版に依存せず移す)。
     // v56: 曲線の式と目盛 (旧ファイルは `project::curve_migration` が同じに動く弧へ直す)。
-    assert_eq!(CURRENT_VERSION, 57);
+    // v57: 速さの段のレーン (旧ファイルには存在しない)。
+    // v58: `Clip.tempo_stop` (serde default の無しで読める)。
+    assert_eq!(CURRENT_VERSION, 58);
 }
 
 #[test]
@@ -2185,6 +2187,267 @@ fn rescale_degenerate_inputs_are_noop() {
             "old={old} new={new}"
         );
     }
+}
+
+/// 拍 0 から 4 拍の Raw のクリップ (id 1) と、拍 `next` から 4 拍の Stretch のクリップ (id 2)。fade は付いていない。
+fn raw_before(next: f64) -> Song {
+    let raw = AudioEvent { fade_in_beats: 0.0, fade_out_beats: 0.0, ..rescale_event(StretchMode::Raw, 0.0, 4.0) };
+    let (mut song, _) = rescale_song(vec![raw.clone()], 0.0, 4.0);
+    let follower = AudioContent { events: vec![AudioEvent { stretch_mode: StretchMode::Stretch, ..raw }], next_event_id: 0 };
+    let content_id = song.alloc_content(ClipContent::Audio(follower), String::new());
+    song.tracks[0].clips.push(Clip { id: 2, start_beat: next, length_beats: 4.0, content_id, ..Default::default() });
+    song.tracks[0].next_clip_id = 3;
+    song.ensure_ids();
+    song
+}
+
+const RAW: ClipKey = ClipKey { track_id: 1, clip_id: 1 };
+
+/// クリップ `RAW` の `(見えている長さ, 隠れた長さ)`。
+fn raw_len(song: &Song) -> (f64, f64) {
+    let clip = song.clip_by_key(RAW).unwrap();
+    (clip.length_beats, clip.tempo_hidden_beats())
+}
+
+#[test]
+fn rescale_raw_stops_at_the_next_clip_and_comes_back() {
+    let mut song = raw_before(5.0);
+    let original = song.clone();
+    song.rescale_raw_clips_for_bpm(120.0, 240.0);
+    assert_eq!(raw_len(&song), (5.0, 3.0), "次のクリップの頭で止まる");
+    assert_eq!(song.tracks[0].clips[1], original.tracks[0].clips[1], "次のクリップは変わらない");
+    // 止まったまま、さらに上げて下げる。
+    song.rescale_raw_clips_for_bpm(240.0, 360.0);
+    assert_eq!(raw_len(&song), (5.0, 7.0));
+    // 保存して開き直しても覚えている。
+    let json = serde_json::to_string(&song).unwrap();
+    let mut song: Song = serde_json::from_str(&json).unwrap();
+    song.normalize_after_load().unwrap();
+    song.rescale_raw_clips_for_bpm(360.0, 120.0);
+    assert_eq!(song.tracks, original.tracks);
+    assert_eq!(song.clip_contents, original.clip_contents);
+}
+
+/// 上げ下げを繰り返しても、元の長さが同じ位置とみなす幅 (`BEAT_EPS`) からずれない。
+#[test]
+fn rescale_raw_does_not_drift_over_many_tempo_changes() {
+    let mut song = raw_before(5.0);
+    let mut bpm = 120.0f32;
+    let mut change = |song: &mut Song, to: f32| song.rescale_raw_clips_for_bpm(std::mem::replace(&mut bpm, to), to);
+    for i in 0..10_000u32 {
+        change(&mut song, 40.0 + (i * 7919 % 3601) as f32 * 0.1);
+    }
+    change(&mut song, 120.0);
+    let clip = song.clip_by_key(RAW).unwrap();
+    let event = &song.clip_contents[&clip.content_id].audio_events().unwrap()[0];
+    for beats in [clip.length_beats + clip.tempo_hidden_beats(), event.event_length_beats] {
+        assert!((beats - 4.0).abs() < BEAT_EPS, "{beats}");
+    }
+}
+
+/// 隠れた長さを捨てる編集と、残す編集。
+#[test]
+fn edits_that_set_the_right_edge_forget_the_hidden_length() {
+    type Edit = (&'static str, fn(&mut Song), f64);
+    let edits: [Edit; 10] = [
+        ("右端を動かす", |s| assert!(s.trim_clip(RAW, |c| c.length_beats = 4.0)), 0.0),
+        ("左端を動かす", |s| assert!(s.trim_clip(RAW, |c| (c.start_beat, c.length_beats, c.content_offset_beats) = (1.0, 4.0, 1.0))), 3.0),
+        ("動かす", |s| assert!(s.trim_clip(RAW, |c| c.start_beat = 20.0)), 3.0),
+        ("中身ごと伸縮 (左端)", |s| {
+            assert!(s.stretch_clip(RAW, |c| (c.start_beat, c.length_beats, c.content_offset_beats) = (1.0, 4.0, 1.0)));
+        }, 0.0),
+        ("右端の上書き", |s| s.carve_clip_range(1, 4.0, 5.0, None), 0.0),
+        ("左端の上書き", |s| s.carve_clip_range(1, 0.0, 1.0, None), 3.0),
+        ("エディタの編集で右端が伸びる", |s| {
+            s.tracks[0].clips.truncate(1);
+            s.extend_clip_to(RAW, 6.0);
+        }, 0.0),
+        ("エディタの編集が窓の中で終わる", |s| s.extend_clip_to(RAW, 3.0), 3.0),
+        ("止まった長さで焼く", |s| {
+            let (id, window) = s.clip_by_key(RAW).map(|c| (c.content_id, c.content_window())).unwrap();
+            s.replace_window_content(id, window, ClipContent::Audio(AudioContent::default())).unwrap();
+        }, 0.0),
+        ("Raw でなくしてからテンポを変える", |s| {
+            let id = s.clip_by_key(RAW).unwrap().content_id;
+            let Some(ClipContent::Audio(audio)) = s.clip_contents.get_mut(&id) else { panic!("audio") };
+            audio.events[0].stretch_mode = StretchMode::Stretch;
+            s.rescale_raw_clips_for_bpm(240.0, 120.0);
+        }, 0.0),
+    ];
+    for (what, edit, hidden) in edits {
+        let mut song = raw_before(5.0);
+        song.rescale_raw_clips_for_bpm(120.0, 240.0);
+        edit(&mut song);
+        assert_eq!(raw_len(&song).1, hidden, "{what}");
+    }
+}
+
+/// 割ると後ろの片が隠れた長さを持ち、テンポを戻すと元の右端まで戻る。
+#[test]
+fn the_last_piece_of_a_stopped_clip_keeps_the_hidden_length() {
+    let mut song = raw_before(5.0);
+    song.rescale_raw_clips_for_bpm(120.0, 240.0);
+    let back = song.split_clip(RAW, &[2.0])[1];
+    assert_eq!(raw_len(&song), (2.0, 0.0));
+    assert_eq!(song.clip_by_key(back).unwrap().tempo_hidden_beats(), 3.0);
+    song.rescale_raw_clips_for_bpm(240.0, 120.0);
+    assert_eq!(raw_len(&song), (1.0, 0.0));
+    let back = song.clip_by_key(back).unwrap();
+    assert_eq!((back.start_beat, back.length_beats, back.tempo_hidden_beats()), (2.0, 3.0, 0.0));
+}
+
+/// 止まったクリップを消した後の空きには、次にテンポを変えたときだけ伸びる。
+#[test]
+fn a_stopped_clip_grows_into_free_room_at_the_next_tempo_change() {
+    let mut song = raw_before(5.0);
+    song.rescale_raw_clips_for_bpm(120.0, 240.0);
+    song.tracks[0].clips.truncate(1);
+    assert_eq!(raw_len(&song), (5.0, 3.0));
+    song.rescale_raw_clips_for_bpm(240.0, 180.0);
+    assert_eq!(raw_len(&song), (6.0, 0.0));
+}
+
+/// セルは止まらない。止まったクリップをセルへ置くと、見えている長さがセルの長さになる。
+#[test]
+fn cells_do_not_stop_and_drop_the_hidden_length() {
+    let mut song = raw_before(5.0);
+    let cell = |clip| SessionClip { scene_id: 1, clip, launch: LaunchSettings::default() };
+    let clip = Clip { id: 9, ..song.tracks[0].clips[0].clone() };
+    song.tracks[0].put_session_clip(cell(clip));
+    song.rescale_raw_clips_for_bpm(120.0, 240.0);
+    let c = &song.tracks[0].session_clips[0].clip;
+    assert_eq!((c.length_beats, c.tempo_hidden_beats()), (8.0, 0.0));
+    let stopped = Clip { id: 9, ..song.tracks[0].clips[0].clone() };
+    song.tracks[0].put_session_clip(cell(stopped));
+    let c = &song.tracks[0].session_clips[0].clip;
+    assert_eq!((c.length_beats, c.tempo_hidden_beats()), (5.0, 0.0));
+}
+
+/// 右端の fade は、止まっている間は隠れ、テンポを戻すと元に戻る。
+#[test]
+fn the_right_fade_hides_while_stopped_and_comes_back() {
+    let mut song = raw_before(5.0);
+    assert!(song.set_clip_fade(RAW, 0, |f| f.with_beats(FadeEdge::Out, 1.0)));
+    let original = song.clone();
+    song.rescale_raw_clips_for_bpm(120.0, 240.0);
+    let clip = song.clip_by_key(RAW).unwrap();
+    assert_eq!(clip.fades(&song.clip_contents[&clip.content_id])[0].1.fade_out_beats, 0.0);
+    song.rescale_raw_clips_for_bpm(240.0, 120.0);
+    assert_eq!((song.tracks, song.clip_contents), (original.tracks, original.clip_contents));
+}
+
+/// 止まっている間に fade を付けると、そこが新しい右端になる (戻しても、fade の先に無音の尻を残さない)。
+#[test]
+fn a_fade_made_while_stopped_makes_that_the_right_edge() {
+    let mut song = raw_before(5.0);
+    song.rescale_raw_clips_for_bpm(120.0, 240.0);
+    assert!(song.set_clip_fade(RAW, 0, |f| f.with_beats(FadeEdge::In, 1.0)));
+    assert_eq!(raw_len(&song), (5.0, 3.0), "左端の fade は右端を決めない");
+    assert!(song.set_clip_fade(RAW, 0, |f| f.with_beats(FadeEdge::Out, 1.0)));
+    song.rescale_raw_clips_for_bpm(240.0, 120.0);
+    assert_eq!(raw_len(&song), (2.5, 0.0));
+    let clip = song.clip_by_key(RAW).unwrap();
+    let fade = clip.fades(&song.clip_contents[&clip.content_id])[0].1;
+    assert_eq!((fade.span().1, fade.fade_out_beats), (2.5, 0.5));
+}
+
+/// エディタで音の尻を詰めたクリップは、止まって戻っても詰めたまま。
+#[test]
+fn a_shortened_event_stays_short_after_stopping() {
+    let mut song = raw_before(4.0);
+    let id = song.clip_by_key(RAW).unwrap().content_id;
+    let Some(ClipContent::Audio(audio)) = song.clip_contents.get_mut(&id) else { panic!("audio") };
+    audio.events[0] = event_piece(&audio.events[0], 0.0, 3.0);
+    let original = song.clone();
+    song.rescale_raw_clips_for_bpm(120.0, 180.0);
+    assert_eq!(raw_len(&song), (4.0, 2.0));
+    song.rescale_raw_clips_for_bpm(180.0, 120.0);
+    assert_eq!((song.tracks, song.clip_contents), (original.tracks, original.clip_contents));
+}
+
+/// 止まっている間にクロスフェードを掛けると、そこが新しい右端になる (戻しても、途中に谷を残さない)。
+#[test]
+fn a_crossfade_made_while_stopped_makes_that_the_right_edge() {
+    let mut song = raw_before(5.0);
+    song.rescale_raw_clips_for_bpm(120.0, 240.0);
+    assert!(song.crossfade_adjacent(RAW, ClipKey { track_id: 1, clip_id: 2 }, 0.5).applied);
+    song.rescale_raw_clips_for_bpm(240.0, 120.0);
+    assert_eq!(raw_len(&song), (2.5, 0.0));
+    let clip = song.clip_by_key(RAW).unwrap();
+    assert_eq!(clip.fades(&song.clip_contents[&clip.content_id]).len(), 1);
+}
+
+/// 同じ中身を同じ窓で見る Raw のクリップを、拍 0 / 4 / 8 に並べる (id 1・2・3)。
+fn raw_loop() -> Song {
+    let mut song = raw_before(4.0);
+    let first = song.tracks[0].clips[0].clone();
+    song.tracks[0].clips = [(1, 0.0), (2, 4.0), (3, 8.0)].map(|(id, start_beat)| Clip { id, start_beat, ..first.clone() }).into();
+    song
+}
+
+/// 並んだ Raw のクリップは一緒に伸び、最後のほかは次の頭で止まる。中身がいくつに割れていても元に戻る。
+#[test]
+fn neighbouring_raw_clips_stop_together_and_come_back() {
+    let mut song = raw_loop();
+    song.cut_clip_contents(&[(RAW, vec![1.0, 2.5])]);
+    let original = song.clone();
+    song.rescale_raw_clips_for_bpm(120.0, 240.0);
+    let lens: Vec<_> = song.tracks[0].clips.iter().map(|c| (c.length_beats, c.tempo_hidden_beats())).collect();
+    assert_eq!(lens, [(4.0, 4.0), (4.0, 4.0), (8.0, 0.0)]);
+    song.rescale_raw_clips_for_bpm(240.0, 120.0);
+    assert_eq!((song.tracks, song.clip_contents), (original.tracks, original.clip_contents));
+}
+
+/// リンクした 1 つの右端に fade を付けても、止まっているほかのクリップは、戻したとき最後まで鳴る。
+#[test]
+fn a_fade_on_a_linked_clip_leaves_the_hidden_part_of_a_stopped_one() {
+    let mut song = raw_loop();
+    // 1 つ目は 4 拍、2 つ目は 5 拍で止まる。3 つ目は別の中身。
+    song.tracks[0].clips[2].start_beat = 9.0;
+    song.unshare_clip(ClipKey { track_id: 1, clip_id: 3 });
+    song.rescale_raw_clips_for_bpm(120.0, 240.0);
+    assert!(song.set_clip_fade(ClipKey { track_id: 1, clip_id: 2 }, 0, |f| f.with_beats(FadeEdge::Out, 1.0)));
+    song.rescale_raw_clips_for_bpm(240.0, 120.0);
+    let clip = song.clip_by_key(RAW).unwrap();
+    let fade = clip.fades(&song.clip_contents[&clip.content_id])[0].1;
+    assert_eq!((clip.length_beats, fade.span().1, fade.fade_out_beats), (4.0, 4.0, 0.0));
+}
+
+/// 止まった所で中身が割れていても、そこへ付けた fade とクロスフェードは新しい右端を決める。同じ窓のリンク相手も同じ。
+#[test]
+fn a_right_edge_made_at_a_cut_forgets_the_hidden_length() {
+    let second = ClipKey { track_id: 1, clip_id: 2 };
+    type Edit = (&'static str, fn(&mut Song));
+    let edits: [Edit; 2] = [
+        ("fade", |s| assert!(s.set_clip_fade(RAW, 0, |f| f.with_beats(FadeEdge::Out, 1.0)))),
+        ("クロスフェード", |s| {
+            let third = ClipKey { track_id: 1, clip_id: 3 };
+            assert!(s.crossfade_adjacent(ClipKey { track_id: 1, clip_id: 2 }, third, 0.5).applied);
+        }),
+    ];
+    for (what, edit) in edits {
+        let mut song = raw_loop();
+        song.rescale_raw_clips_for_bpm(120.0, 240.0);
+        song.cut_clip_contents(&[(RAW, vec![4.0])]);
+        edit(&mut song);
+        for key in [RAW, second] {
+            assert_eq!(song.clip_by_key(key).unwrap().tempo_hidden_beats(), 0.0, "{what}");
+        }
+    }
+}
+
+/// 同じ中身を見るクリップは、片方だけ止まっても、片方だけ戻ってもリンクしたまま。
+#[test]
+fn stopping_one_linked_clip_keeps_the_link() {
+    let mut song = raw_before(5.0);
+    song.set_clip_fade(RAW, 0, |f| f.with_beats(FadeEdge::Out, 1.0));
+    song.rescale_raw_clips_for_bpm(120.0, 240.0);
+    let linked = Clip { id: 3, start_beat: 40.0, ..song.tracks[0].clips[0].clone() };
+    song.tracks[0].clips.push(linked);
+    song.rescale_raw_clips_for_bpm(240.0, 180.0);
+    let [stopped, _, linked] = &song.tracks[0].clips[..] else { panic!("クリップが 3 つ") };
+    assert_eq!((stopped.length_beats, linked.length_beats), (5.0, 6.0));
+    assert_eq!(stopped.content_id, linked.content_id);
 }
 
 #[test]

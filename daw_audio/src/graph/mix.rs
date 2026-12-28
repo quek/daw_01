@@ -18,6 +18,7 @@ use common::process_data::MAX_AUX_IN;
 use crate::engine::PluginRefs;
 use crate::graph::BufRef;
 use crate::graph::delay_line::{Delay, DelayLine};
+use crate::graph::late_values::ValuePlane;
 use crate::graph::native::NativeScratch;
 use crate::graph::program::{ChainProgram, ChainScratch, KeyTo, ParallelScratch};
 use crate::mixer::TrackOut;
@@ -255,6 +256,8 @@ pub(super) fn mix_send_into(
     rows: crate::launcher::TrackRows<'_>,
     // 送り元トラックへ流れ込む track に solo があるか (`SoloTables::of`)。
     src_contributor_soloed: bool,
+    // 送り元の音が遅れているとき、`SendGain` のカーブはここから遅れて届く。
+    values: ValuePlane<'_>,
 ) {
     use common::model::{AutomationTarget, TrackBuiltinParam};
 
@@ -290,19 +293,13 @@ pub(super) fn mix_send_into(
     let const_gain = send.gain;
 
     if let (Some(lane), true) = (lane, beats_per_frame > 0.0) {
-        // この行の供給元 (アレンジ / セル / 停止) を 1 度だけ解く。行はその lane id の (並びで先頭の) lane の席。
-        let lane_row = index
-            .track_store(song, src_track_idx as usize)
-            .lane_by_id(lane.lane.id)
-            .map_or(crate::launcher::RowTimeSource::default(), |view| rows.lane(view.pos));
-        let mut reader = common::automation::LaneReader::new(lane.lane, &song.clip_contents);
+        let mut lane = values.lane(lane, rows, &song.clip_contents);
         let gained = |i: usize| {
             // `fill_track_param_ramps` / `fill_pd_param_events` と同じ積分済み
             // anchor + per-frame 増分 (M5 の beat-domain 統一)。
             let beat = playhead_beats + i as f64 * beats_per_frame;
             #[allow(clippy::cast_possible_truncation)]
-            let phase = crate::launcher::render::phase_at_frame(lane_row, i as u32);
-            let g = crate::launcher::render::read_lane(&mut reader, lane, phase, beat) as f32;
+            let g = lane.at(i as u32, beat).unwrap_or(f64::from(const_gain)) as f32;
             (src.0[i] * g, src.1[i] * g)
         };
         pour_from(delay, n, gained, &mut add);

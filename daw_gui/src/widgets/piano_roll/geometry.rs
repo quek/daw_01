@@ -243,8 +243,9 @@ pub(super) fn note_zone_at(
     let near_left = cx < r.x + edge;
     let near_right = cx >= r.x + r.w - edge;
     let short_note = r.w <= edge * 2.0;
+    let main = note_geometry_to_rect(note.start_beat, note.main_len(), note.pitch, view, grid);
 
-    Some(if short_note && in_rect {
+    let kind = if short_note && in_rect {
         NoteDragKind::Move
     } else if !in_rect {
         // rect 外 (外側拡張ハンドル) は「rect のどちら側か」で決める。 near_left
@@ -261,7 +262,9 @@ pub(super) fn note_zone_at(
         NoteDragKind::ResizeRight
     } else {
         NoteDragKind::Move
-    })
+    };
+    // クリップの終わりを越えた薄い尻は、右端だけ掴める。
+    (cx < main.x + main.w || matches!(kind, NoteDragKind::ResizeRight)).then_some(kind)
 }
 
 /// visible note slice に対する hit-test 本体。`note_hit` (visible 絞り込み後) と
@@ -275,8 +278,8 @@ pub(super) fn note_zone_at(
 /// (両方 in-rect = overlap、または両方 outer = 微小 gap) は resize edge への水平距離が
 /// 近い方を採用し、同距離なら後勝ち (描画順で前面) を踏襲する。どの tier でも、操作の効くノートが
 /// 隠れたノート ([`NoteStyle::inert`]) に勝つ。
-pub(super) fn note_hit_in(
-    visible: &[Note],
+pub(super) fn note_hit_in<'a>(
+    visible: impl Iterator<Item = &'a Note>,
     view: PianoRollView,
     grid: Rect,
     cx: f32,

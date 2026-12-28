@@ -4,7 +4,9 @@
 //! 置換)、字幕は隣り合う同じ字幕だけをつなぎ ([`join_subtitles`])、それ以外の kind は非破壊 merge。設計正本は
 //! [`docs/plan_glue_bake.md`](../../../docs/plan_glue_bake.md)。
 use crate::state::*;
+use crate::handler::bounce_batch::ended_recording_note;
 use crate::note_ops::resolve_note_overlaps;
+use common::lyric_text::{JoinPart, JoinedLyrics};
 use common::model::{
     Clip, ClipContent, ClipFade, ClipKey, LaneRef, MidiContent, Note, Song, TimeSelection,
     TimedEvent, join_pieces, same_beat, spans_overlap,
@@ -40,6 +42,8 @@ pub struct PendingGlueBake {
     pub current: usize,
     /// `J` の履歴ラベル (完了を運ぶ `BounceClipFxComplete` の名前で積まない)。
     pub label: &'static str,
+    /// 焼き始めるときに録音を終えた ([`ended_recording_note`])。
+    pub ended_recording: bool,
 }
 
 /// Glue の対象種別 (= 1 トラック内で 1 つに畳める content variant)。
@@ -79,9 +83,10 @@ struct Fragments {
     midi_basis: Vec<common::model::NoteChordBasis>,
     video_events: Vec<common::model::VideoEvent>,
     image_events: Vec<common::model::ImageEvent>,
-    /// `docs/plan_daw_screen_mv.md` P5: 歌詞の本文 `(クリップの開始, 本文)` と読みの表 (結合では曲順に行を足す)。
-    lyric_texts: Vec<(f64, String)>,
-    lyric_readings: std::collections::BTreeMap<String, String>,
+    /// 仮の id - 1 → 元のクリップ (`lyrics` へ渡した番号) と、その中のノートの id。
+    note_from: Vec<(usize, u32)>,
+    /// まとめた歌詞の本文 (`docs/plan_note_ownership.md` §3)。
+    lyrics: JoinedLyrics,
 }
 
 /// clip 1 つの kind。`Track.clips` から辿れない variant は `None`。
@@ -122,6 +127,7 @@ fn glue_kind_of(song: &Song, refs: &[ClipKey]) -> Option<GlueKind> {
 /// これで左端 trim 済み clip を glue しても、隠れていた中身が復活しない。
 fn collect_fragments(song: &Song, refs: &[ClipKey], combined_start: f64) -> Fragments {
     let mut frags = Fragments::default();
+    let mut parts: Vec<JoinPart<'_>> = Vec::new();
     for r in refs {
         let Some(clip) = song.clip_by_key(*r) else {
             continue;
@@ -133,10 +139,7 @@ fn collect_fragments(song: &Song, refs: &[ClipKey], combined_start: f64) -> Frag
         let shift = clip.content_origin_beat() - combined_start;
         match content {
             ClipContent::Midi(midi) => {
-                if !midi.lyric_text.is_empty() {
-                    frags.lyric_texts.push((clip.start_beat, midi.lyric_text.clone()));
-                    frags.lyric_readings.extend(midi.lyric_readings.iter().map(|(k, v)| (k.clone(), v.clone())));
-                }
+                parts.push(JoinPart { content_id: clip.content_id, window: (win_start, win_end), content: midi });
                 // sequencer と同じ gate: 発音開始が窓内の note だけ、長さは窓末尾で clamp
                 // (`Clip::windowed_note_len`)。ミュートした note もミュートのまま運ぶ。
                 for note in &midi.notes {
@@ -145,6 +148,7 @@ fn collect_fragments(song: &Song, refs: &[ClipKey], combined_start: f64) -> Frag
                     let all = &clip.chord_basis.notes;
                     let (lo, hi) = (all.partition_point(|b| b.note_id < note.id), all.partition_point(|b| b.note_id <= note.id));
                     frags.midi_basis.extend(all[lo..hi].iter().map(|b| common::model::NoteChordBasis { note_id: id, ..*b }));
+                    frags.note_from.push((parts.len() - 1, note.id));
                     frags.midi_notes.push(Note { id, start_beat: note.start_beat + shift, duration_beats: dur, ..note.clone() });
                 }
             }
@@ -158,6 +162,7 @@ fn collect_fragments(song: &Song, refs: &[ClipKey], combined_start: f64) -> Frag
             ClipContent::Audio(_) | ClipContent::Text(_) | ClipContent::Automation(_) => {}
         }
     }
+    frags.lyrics = JoinedLyrics::of(&parts);
     frags
 }
 
@@ -190,24 +195,19 @@ fn merged_content(kind: GlueKind, frags: Fragments) -> (ClipContent, common::mod
             // v29: merged content では note id を振り直す (per-content unique が不変条件)。記録も新しい id へ。
             let mut by_tmp = frags.midi_basis;
             by_tmp.sort_by_key(|b| (b.note_id, b.lineage));
+            let mut from = Vec::with_capacity(notes.len());
             for (i, n) in notes.iter_mut().enumerate() {
                 let id = i as u32 + 1;
                 let lo = by_tmp.partition_point(|b| b.note_id < n.id);
                 let hi = by_tmp.partition_point(|b| b.note_id <= n.id);
                 basis.notes.extend(by_tmp[lo..hi].iter().map(|b| common::model::NoteChordBasis { note_id: id, ..*b }));
+                from.push(frags.note_from[n.id as usize - 1]);
                 n.id = id;
             }
             basis = basis.normalized();
-            // 歌詞の本文はクリップの曲順に行を続ける (同じ本文のリンクを並べて結合したら同じ行が続く)。
-            let mut texts = frags.lyric_texts;
-            texts.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let lyric_text = texts.into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("\n");
-            ClipContent::Midi(MidiContent {
-                next_note_id: notes.len() as u32 + 1,
-                notes,
-                lyric_text,
-                lyric_readings: frags.lyric_readings,
-            })
+            let mut midi = MidiContent { next_note_id: notes.len() as u32 + 1, notes, ..MidiContent::default() };
+            frags.lyrics.flow_into(&mut midi, |id| from.get(id as usize - 1).copied());
+            ClipContent::Midi(midi)
         }
     };
     (content, basis)
@@ -347,7 +347,10 @@ impl AppData {
 
     /// audio トラックの焼き込みキューを組んで 1 本目の render を撃つ。
     fn start_glue_bake(&mut self, sel: TimeSelection, tracks: &[u32], label: &'static str) {
-        self.settle_song_before_bake();
+        if sel.end_beat <= sel.start_beat.max(0.0) {
+            self.ui_ephemeral.status_message = "Glue: 焼き込みを開始できませんでした".into();
+            return;
+        }
         let refs_by_track = self.glue_refs_by_track(&sel, false);
         let mut jobs: Vec<GlueBakeJob> = Vec::with_capacity(tracks.len());
         for &track_id in tracks {
@@ -376,9 +379,11 @@ impl AppData {
         if jobs.is_empty() {
             return;
         }
+        // 断る理由を全部確かめてから (焼かないのに録音だけが終わらないように)。
+        let ended_recording = self.settle_song_before_bake();
         self.ui_ephemeral.status_message =
-            format!("Glue: {} トラックを焼き込み中...", jobs.len());
-        self.cur.pipc.pending_glue_bake = Some(PendingGlueBake { sel, jobs, current: 0, label });
+            format!("Glue: {} トラックを焼き込み中...{}", jobs.len(), ended_recording_note(ended_recording));
+        self.cur.pipc.pending_glue_bake = Some(PendingGlueBake { sel, jobs, current: 0, label, ended_recording });
         if !self.send_glue_bake(0) {
             self.abort_glue_bake("Glue: 焼き込みを開始できませんでした".into());
         }
@@ -387,17 +392,17 @@ impl AppData {
     /// `index` 番目の job を engine へ投げる (対象トラックだけを残した song を積んでから
     /// 範囲を offline render)。
     fn send_glue_bake(&mut self, index: usize) -> bool {
-        let Some(pending) = self.cur.pipc.pending_glue_bake.as_ref() else {
+        // 前の 1 本を焼いている間に Rec を押していれば、その録音もここで終える。
+        let ended = self.end_recording_for_bake();
+        let Some(pending) = self.cur.pipc.pending_glue_bake.as_mut() else {
             return false;
         };
+        pending.ended_recording |= ended;
         let (start_beat, end_beat) = (pending.sel.start_beat.max(0.0), pending.sel.end_beat);
         let Some(job) = pending.jobs.get(index) else {
             return false;
         };
         let (track_id, path, route) = (job.track_id, job.out_path.clone(), job.route);
-        if end_beat <= start_beat {
-            return false;
-        }
         // 素材の音だけを焼く (楽器まで通すかは `BakeRoute`。`RenderScope::Sources`、`docs/plan_glue_bake.md` §3): 焼いた音は元のトラックへ
         // 戻り、再生時にトラックの fx / フェーダーと master をもう一度通る。
         let Some(isolated) = self.cur.song_doc.song().isolated_track(track_id) else {
@@ -466,6 +471,7 @@ impl AppData {
         let baked: BTreeMap<u32, GlueBakeJob> =
             done.jobs.into_iter().map(|j| (j.track_id, j)).collect();
         self.apply_glue(&done.sel, &baked, done.label);
+        self.ui_ephemeral.status_message += ended_recording_note(done.ended_recording);
         // 適用**後**に engine の song を戻す (= 焼き上がった song をそのまま届ける)。
         // 先に戻すと isolated → 旧 song → 次フレームの epoch flush で新 song、と
         // LoadSong が 2 度走り、その間 engine は結合前の song で鳴る。
@@ -486,8 +492,9 @@ impl AppData {
 
     /// 焼き込みを中断する。**何も変更せず**、出力ファイルを消して engine を戻す
     /// (全か無かの原則、`docs/plan_glue_bake.md` §4)。
-    pub(crate) fn abort_glue_bake(&mut self, message: String) {
+    pub(crate) fn abort_glue_bake(&mut self, mut message: String) {
         if let Some(pending) = self.cur.pipc.pending_glue_bake.take() {
+            message += ended_recording_note(pending.ended_recording);
             for job in &pending.jobs {
                 let _ = std::fs::remove_file(&job.out_path);
             }

@@ -1,4 +1,4 @@
-//! 音の遅延線。長さは確保するとき (off-RT) に決まり、RT は変えない。
+//! 遅延線 (音とつまみの値)。長さは確保するとき (off-RT) に決まり、RT は変えない。
 
 /// 遅延線の使い方 1 つ: どの線で何サンプル遅らせるか。op が持つ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,10 +33,10 @@ impl Delay {
     }
 }
 
-/// ステレオの遅延線: 入れた音が、長さぶん後に出る (それまでは無音)。
-pub struct DelayLine {
-    /// 直近の音 (長さ = 遅延)。`next` が最古。
-    past: Vec<(f32, f32)>,
+/// 遅延線: 入れた物が、長さぶん後に出る。既定はステレオの音で、出てくるまでは無音。
+pub struct DelayLine<T = (f32, f32)> {
+    /// 直近に入れた物 (長さ = 遅延)。`next` が最古。
+    past: Vec<T>,
     next: usize,
 }
 
@@ -44,16 +44,13 @@ impl DelayLine {
     /// `frames` (> 0) サンプル遅らせる線。
     #[must_use]
     pub fn new(frames: usize) -> Self {
-        debug_assert!(frames > 0, "遅らせないなら線を置かない");
-        Self { past: vec![(0.0, 0.0); frames], next: 0 }
+        Self::filled(frames, (0.0, 0.0))
     }
 
     /// 1 サンプル入れ、長さぶん前の音を返す。
     #[inline]
     pub fn tick(&mut self, l: f32, r: f32) -> (f32, f32) {
-        let out = std::mem::replace(&mut self.past[self.next], (l, r));
-        self.next = if self.next + 1 == self.past.len() { 0 } else { self.next + 1 };
-        out
+        self.push((l, r))
     }
 
     /// `l` / `r` をその場で遅らせる。
@@ -62,10 +59,41 @@ impl DelayLine {
             (*l, *r) = self.tick(*l, *r);
         }
     }
+}
 
-    /// 再 compile 跨ぎの状態移送 (RT 上、確保も解放もしない)。`self` は確保直後 (無音)。長さが同じなら中身を交換する。
-    /// 違えば、`old` の過去のうち新しい方から入るだけを写す (無音のまま始めると、新しい遅れの長さぶん音が途切れる)。
-    pub fn adopt(&mut self, old: &mut DelayLine) {
+impl<T: Copy> DelayLine<T> {
+    /// `frames` (> 0) 個遅らせる線。それまでは `value` が出る。
+    #[must_use]
+    pub fn filled(frames: usize, value: T) -> Self {
+        debug_assert!(frames > 0, "遅らせないなら線を置かない");
+        Self { past: vec![value; frames], next: 0 }
+    }
+
+    pub fn len(&self) -> usize {
+        self.past.len()
+    }
+
+    /// 中身を全部 `value` にする。
+    pub fn fill(&mut self, value: T) {
+        self.past.fill(value);
+    }
+
+    /// 次に出てくる物。
+    pub fn oldest(&self) -> T {
+        self.past[self.next]
+    }
+
+    /// 1 つ入れ、長さぶん前の物を返す。
+    #[inline]
+    pub fn push(&mut self, value: T) -> T {
+        let out = std::mem::replace(&mut self.past[self.next], value);
+        self.next = if self.next + 1 == self.past.len() { 0 } else { self.next + 1 };
+        out
+    }
+
+    /// 再 compile 跨ぎの状態移送 (RT 上、確保も解放もしない)。`self` は一色に満ちたもの (音なら無音)。長さが同じなら中身を
+    /// 交換する。違えば、`old` の過去のうち新しい方から入るだけを写す (無音のまま始めると、新しい遅れの長さぶん音が途切れる)。
+    pub fn adopt(&mut self, old: &mut Self) {
         let (len, old_len) = (self.past.len(), old.past.len());
         if len == old_len {
             std::mem::swap(self, old);
