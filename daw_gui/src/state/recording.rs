@@ -200,6 +200,16 @@ pub struct RecordingState {
     /// r.md #156: 書き出し / 焼き込みの間 (曲を編集できない) に届いた録音の結果。終わったらクリップにする
     /// (`AppData::audio_rec_tick`)。録音中に書き出しを始めると録音が閉じ、その結果が書き出しの最中に届く。
     pub deferred_audio_takes: Vec<common::audio_take::AudioTakesFinished>,
+    /// クリップになったが、控えにも保存にもまだ書けていないかもしれない録音。session-only。
+    pub unwritten_takes: Vec<UnwrittenTake>,
+}
+
+/// クリップになった録音の、録っていたときの名前 (`common::audio_take::UNFINISHED_TAKE_SUFFIX`)。中身は普通の名前と同じ。
+/// クリップの載った控えか保存を書けるまで残し、その前に落ちても掃除に消されないようにする。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnwrittenTake {
+    pub source: common::model::AudioSourceId,
+    pub file: std::path::PathBuf,
 }
 
 impl RecordingState {
@@ -210,8 +220,34 @@ impl RecordingState {
         self.requested || self.audio_takes.iter().any(|t| t.wait_until.is_none_or(|until| now < until))
     }
 
+    /// `song` を書けたら消してよい、[`UnwrittenTake`] のファイル。`song` の参照は `project_dir` で解決し、そこに実体が無ければ
+    /// 消さない (保存先へ運べなかった)。もう消えたものは忘れる (消すのは書き手のスレッド)。
+    pub fn takes_written_with(
+        &mut self,
+        song: &common::model::Song,
+        project_dir: Option<&std::path::Path>,
+    ) -> Vec<std::path::PathBuf> {
+        self.unwritten_takes.retain(|t| t.file.exists());
+        let readable = |id| {
+            let source = song.media.audio_sources.get(id);
+            source.and_then(|s| s.path.resolve(project_dir)).is_some_and(|path| path.is_file())
+        };
+        self.unwritten_takes.iter().filter(|t| readable(&t.source)).map(|t| t.file.clone()).collect()
+    }
+
+    /// 曲を捨てる (閉じる / 終了 / 置き換え): クリップの無い録音として残さない。
+    pub fn retire_unwritten_takes(&mut self) {
+        let files: Vec<_> = std::mem::take(&mut self.unwritten_takes).into_iter().map(|t| t.file).collect();
+        crate::unsaved_place::remove_files(&files, "take name of a retired document");
+    }
+
     /// 結果を待っている録音のファイル。
     pub fn take_files(&self) -> impl Iterator<Item = &std::path::PathBuf> {
         self.audio_takes.iter().flat_map(|t| &t.tracks).map(|p| &p.file)
+    }
+
+    /// 録音のファイルのうち、どの曲にもまだ書けていないもの: 結果を待っているものと、控えに載るまで残しているもの。
+    pub fn held_files(&self) -> impl Iterator<Item = &std::path::PathBuf> {
+        self.take_files().chain(self.unwritten_takes.iter().map(|t| &t.file).filter(|f| f.exists()))
     }
 }

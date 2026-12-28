@@ -10,7 +10,8 @@
 //! - 録れた音を失わないこと: 閉じる / 終了は録音を止めてクリップになるのを待ち
 //!   ([`AppData::stop_recording_before_closing`])、engine が居なくなったら書けた所までをクリップにする
 //!   ([`AppData::salvage_recordings_of_lost_engine`])。クリップになれなかったファイルは残して
-//!   ([`UNFINISHED_TAKE_SUFFIX`](common::audio_take::UNFINISHED_TAKE_SUFFIX))、場所を知らせる。
+//!   ([`UNFINISHED_TAKE_SUFFIX`](common::audio_take::UNFINISHED_TAKE_SUFFIX))、場所を知らせる。クリップになったファイルも、
+//!   曲の控えか保存を書けるまでその名前を残す ([`UnwrittenTake`])。
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -19,7 +20,7 @@ use common::audio_take::{
     AudioTakeProgress, AudioTakeRequest, AudioTakeSegment, AudioTakeSpec, AudioTakesFinished,
 };
 pub use common::model::RecordableInputs;
-use common::model::{AudioSourcePath, InputRules, MonitorMode, RecordedWav, Song, TrackInput};
+use common::model::{AudioSourceId, AudioSourcePath, InputRules, MonitorMode, RecordedWav, Song, TrackInput};
 use common::protocol::AudioCommand;
 
 use crate::event_audio_rec::AudioRecEvent;
@@ -79,6 +80,16 @@ pub struct PendingTakeTrack {
     /// Song に記録する形 (bundle 相対。未保存なら絶対)。
     pub source_path: AudioSourcePath,
     pub channels: u16,
+}
+
+/// 録り終えて、クリップにできる WAV 1 本。
+struct FinishedTake {
+    track_id: u32,
+    wav: RecordedWav,
+    name: String,
+    file: PathBuf,
+    /// 録っていたときの名前 ([`AppData::settle_take`])。
+    kept_name: Option<PathBuf>,
 }
 
 /// 録音中にレーンへ出す帯。
@@ -323,7 +334,7 @@ impl AppData {
         }
 
         let song = self.cur.song_doc.song();
-        let mut wavs: Vec<(u32, RecordedWav, String, PathBuf)> = Vec::new();
+        let mut wavs: Vec<FinishedTake> = Vec::new();
         let mut errors: Vec<String> = Vec::new();
         let mut left: Vec<PathBuf> = Vec::new();
         let mut not_moved: Vec<String> = Vec::new();
@@ -354,14 +365,14 @@ impl AppData {
                 left.push(p.file.clone());
                 continue;
             }
-            // 普通の名前にする。録っている間に別のフォルダへ Save As していれば、新しいフォルダへ移す。移せなければ、録った
+            // 普通の名前にする。録っている間に別のフォルダへ Save As していれば、新しいフォルダへ置く。置けなければ、録った
             // 場所のファイルを使う。
             let mut file = p.file.clone();
-            let path = match self.settle_render_output(&mut file, &p.source_path) {
-                Ok(()) => p.source_path.clone(),
+            let (path, kept_name) = match self.settle_take(&mut file, &p.source_path) {
+                Ok(kept_name) => (p.source_path.clone(), kept_name),
                 Err(e) => {
                     not_moved.push(e);
-                    AudioSourcePath::Absolute(file.clone())
+                    (AudioSourcePath::Absolute(file.clone()), None)
                 }
             };
             dropped_frames += take.map_or(0, |t| t.dropped_frames);
@@ -372,38 +383,34 @@ impl AppData {
                 channels: p.channels,
                 frames,
             };
-            wavs.push((p.track_id, wav, name, file));
+            wavs.push(FinishedTake { track_id: p.track_id, wav, name, file, kept_name });
         }
 
         // 録音の step は MIDI の録音 (`GestureOwner::RecordingTake`) とは別 — engine の書き終わりは録音を閉じた
         // 後に届く。進行中のドラッグの bracket にも入れない。
         let gesture = self.cur.song_doc.enter_own_gesture("オーディオを録音");
-        let segments = result.segments;
-        let recorded = !wavs.is_empty();
-        let place = move |song: &mut Song| -> Vec<(PathBuf, bool)> {
-            wavs.into_iter()
-                .map(|(track_id, wav, name, file)| {
-                    let placed = song.place_recorded_take(track_id, wav, &segments, &name).is_some();
-                    (file, placed)
-                })
-                .collect()
+        let segments = &result.segments;
+        let place = |song: &mut Song| -> Vec<Option<AudioSourceId>> {
+            wavs.iter().map(|t| song.place_recorded_take(t.track_id, t.wav.clone(), segments, &t.name)).collect()
         };
         // 1 本も録れていなければ、空の undo step を積まない。
-        let placed = if recorded { self.edit_song(place) } else { None }.unwrap_or_default();
+        let placed = if wavs.is_empty() { None } else { self.edit_song(place) }.unwrap_or_default();
         self.cur.song_doc.leave_own_gesture(gesture);
         let mut count = 0;
-        for (file, ok) in &placed {
-            if *ok {
+        for (take, source) in wavs.into_iter().zip(placed) {
+            if let Some(source) = source {
                 count += 1;
+                self.cur.recording.unwritten_takes.extend(take.kept_name.map(|file| UnwrittenTake { source, file }));
             } else {
                 // 録音中にトラックが消えた: 置き先が無いので素材にしない。
-                let _ = std::fs::remove_file(file);
+                let files: Vec<PathBuf> = take.kept_name.into_iter().chain([take.file]).collect();
+                crate::unsaved_place::remove_files(&files, "take of a deleted track");
             }
         }
         if count > 0 {
             // 波形は裏で読む (長い録音で GUI を止めない)。
             self.begin_asset_decode("録音を読み込み中");
-            // 録ったファイルは、もう普通の名前。ここで落ちても次の起動の掃除に消されないよう、すぐ控えに載せる。
+            // ここで落ちてもクリップごと戻せるよう、すぐ控えに載せる。書けたら、録っていたときの名前を消す。
             self.write_autosave();
         }
 
@@ -546,12 +553,17 @@ impl AppData {
         if found.is_empty() {
             return;
         }
-        // 名前を変えられず、そのままクリップになったもの。
+        // ほかのタブが録っている最中か、まだ控えに書けていないもの (Save As の後に元の曲を開いた)。
+        let tabs = || std::iter::once(&self.cur).chain(&self.tabs.parked);
+        let held = |f: &PathBuf| tabs().any(|ps| ps.recording.held_files().any(|t| t == f));
         let sources = self.cur.song_doc.song().media.audio_sources.values();
         let used: Vec<PathBuf> = sources.filter_map(|s| s.path.resolve(project_dir.as_deref())).collect();
-        // ほかのタブが録っている最中のもの (Save As の後に元の曲を開いた)。
-        let tabs = || std::iter::once(&self.cur).chain(&self.tabs.parked);
-        found.retain(|f| !used.contains(f) && !tabs().any(|ps| ps.recording.take_files().any(|t| t == f)));
+        // `used` にあるのは、名前を変えられず、そのままクリップになったもの。
+        found.retain(|f| !used.contains(f) && !held(f));
+        // クリップになって曲も書けた後、録っていたときの名前を消す前に落ちたもの。
+        let written = |f: &PathBuf| common::audio_take::finished_take_name(f).is_some_and(|name| used.contains(&name) && name.is_file());
+        let (written, found): (Vec<PathBuf>, Vec<PathBuf>) = found.into_iter().partition(written);
+        crate::unsaved_place::remove_files(&written, "take name left after its song was written");
         self.report_unfinished_takes(&found);
     }
 

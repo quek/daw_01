@@ -305,9 +305,7 @@ fn losing_the_event_loop_while_recording_keeps_the_take_in_the_autosave() {
     let mut event = Some(b.finished(&file, None));
     b.app.rescue_unsaved_docs(|_| event.take());
     b.restart();
-    b.app.open_path_in_tab(b.daw("a"));
-    let kept = common::recovery::scan_kept_sidecars(&b.daw("a")).pop().expect("控え");
-    b.app.restore_recovery(kept);
+    b.reopen_and_restore();
     b.assert_clip();
 }
 
@@ -532,7 +530,7 @@ fn a_crash_right_after_the_clip_keeps_the_take() {
         let file = b.record();
         b.finish(&file);
         b.assert_clip();
-        crate::autosave_writer::writer().wait_idle();
+        settle_autosaves();
         b.restart();
         let kept = if saved {
             common::recovery::sidecar_for(&b.daw("a"))
@@ -555,4 +553,202 @@ fn losing_the_plugin_host_while_waiting_does_not_drop_the_close() {
     b.tick();
     assert!(b.asks(), "{}", b.status());
     b.assert_clip();
+}
+
+/// 頼んだ控えが全部書き終わるまで待つ。
+fn settle_autosaves() {
+    crate::autosave_writer::writer().wait_idle();
+}
+
+impl Bench {
+    /// アクティブな曲の控えの置き場所。
+    fn autosave(&self) -> PathBuf {
+        match &self.app.cur.song_doc.file_path {
+            Some(daw) => common::recovery::sidecar_for(daw),
+            None => common::recovery::recovery_path_for(&self.dirs.recovery_dir(), self.app.cur.song_doc.unsaved.id()),
+        }
+    }
+
+    /// 控えを書けなくする (ディスクが一杯のときなど。ここでは同じ名前のフォルダで塞ぐ)。
+    fn block(&self) {
+        std::fs::create_dir_all(self.autosave().join("x")).unwrap();
+    }
+
+    fn unblock(&self) {
+        std::fs::remove_dir_all(self.autosave()).unwrap();
+    }
+
+    /// `a/p.daw` を開き直し、残っていた控えを復元する。
+    fn reopen_and_restore(&mut self) {
+        self.app.open_path_in_tab(self.daw("a"));
+        let kept = common::recovery::scan_kept_sidecars(&self.daw("a")).pop().expect("控え");
+        self.app.restore_recovery(kept);
+    }
+
+    /// 控えを書けないまま録音をクリップにする。
+    fn finish_without_autosave(&mut self) -> PathBuf {
+        let file = self.record();
+        self.block();
+        self.finish(&file);
+        settle_autosaves();
+        self.assert_clip();
+        file
+    }
+}
+
+/// クリップになっても、控えを書けないまま落ちたら、録音は次の起動で消えず、場所を知らせる。
+#[test]
+fn a_crash_without_a_written_autosave_keeps_the_recording() {
+    for saved in [false, true] {
+        let mut b = Bench::new(saved);
+        let file = b.finish_without_autosave();
+        b.unblock();
+        b.restart();
+        if saved {
+            b.app.open_path_in_tab(b.daw("a"));
+        }
+        assert!(b.status().contains(file.to_str().unwrap()), "{}", b.status());
+        if saved {
+            b.app.edit_song(|song| song.tracks[0].name = "x".into());
+            b.save("a");
+        }
+        assert_eq!(recover_take(&file).unwrap(), u64::from(WRITTEN));
+    }
+}
+
+/// 控えか保存に載ったら、残しておいた名前は消える。捨てると答えたときも残さない。
+#[test]
+fn the_kept_name_goes_away_once_the_clip_is_written_or_discarded() {
+    for saved in [false, true] {
+        // 次の控え。
+        let mut b = Bench::new(saved);
+        let file = b.finish_without_autosave();
+        assert!(file.exists());
+        b.unblock();
+        b.app.write_autosave();
+        settle_autosaves();
+        assert!(!file.exists());
+        b.assert_clip();
+
+        // 保存。
+        let mut b = Bench::new(saved);
+        let file = b.finish_without_autosave();
+        b.unblock();
+        b.save("a");
+        assert!(!file.exists());
+        b.assert_clip();
+
+        // 「保存しない」。
+        let mut b = Bench::new(saved);
+        let file = b.finish_without_autosave();
+        b.unblock();
+        b.close();
+        assert!(b.asks());
+        b.app.handle_event(AppEvent::DirtyGuardDiscard);
+        assert!(!file.exists());
+        b.restart();
+        if saved {
+            b.app.open_path_in_tab(b.daw("a"));
+        }
+        assert!(!b.status().contains("録音"), "{}", b.status());
+    }
+}
+
+/// クリップより前の曲を写した保存は、残しておいた名前を消さない。
+#[test]
+fn a_save_without_the_clip_does_not_release_the_recording() {
+    let mut b = Bench::new(true);
+    let (epoch, before) = (b.app.cur.song_doc.edit_epoch(), Box::new(b.app.cur.song_doc.song().clone()));
+    let file = b.finish_without_autosave();
+    b.app.finish_save(before, b.daw("a"), epoch, None);
+    settle_autosaves();
+    assert!(file.exists());
+}
+
+/// クリップより前の曲を写した保存が、クリップの載った控えを消したら、書き直す。
+#[test]
+fn a_save_that_misses_the_clip_leaves_an_autosave_with_it() {
+    let mut b = Bench::new(true);
+    let (epoch, before) = (b.app.cur.song_doc.edit_epoch(), Box::new(b.app.cur.song_doc.song().clone()));
+    let file = b.record();
+    b.finish(&file);
+    settle_autosaves();
+    assert!(b.autosave().exists() && !file.exists());
+    b.app.finish_save(before, b.daw("a"), epoch, None);
+    settle_autosaves();
+    b.restart();
+    b.reopen_and_restore();
+    b.assert_clip();
+}
+
+/// 録音中にトラックを消したら、録ったファイルも消える。後から知らせも出ない。
+#[test]
+fn deleting_the_track_while_recording_deletes_the_recording() {
+    for saved in [false, true] {
+        let mut b = Bench::new(saved);
+        let file = b.record();
+        b.app.edit_song(|song| song.tracks.clear());
+        b.finish(&file);
+        settle_autosaves();
+        let left: Vec<_> = std::fs::read_dir(file.parent().unwrap()).unwrap().map(|e| e.unwrap().path()).collect();
+        assert!(left.is_empty(), "{left:?}");
+        assert!(!b.status().contains("ファイル"), "{}", b.status());
+        b.restart();
+        if saved {
+            b.app.open_path_in_tab(b.daw("a"));
+        }
+        assert!(!b.status().contains("録音"), "{}", b.status());
+    }
+}
+
+/// 控えを書けた後、残しておいた名前を消す前に落ちたら、開いたときに片付ける。知らせない。普通の名前の実体が無ければ消さない。
+#[test]
+fn a_kept_name_left_after_its_song_was_written_is_cleaned_up_on_open() {
+    for twin_exists in [true, false] {
+        let mut b = Bench::new(true);
+        let file = b.record();
+        b.finish(&file);
+        b.save("a");
+        settle_autosaves();
+        let twin = common::audio_take::finished_take_name(&file).unwrap();
+        std::fs::hard_link(&twin, &file).unwrap();
+        if !twin_exists {
+            std::fs::remove_file(&twin).unwrap();
+        }
+        b.restart();
+        b.app.open_path_in_tab(b.daw("a"));
+        assert_eq!(file.exists(), !twin_exists);
+        assert_eq!(b.status().contains(file.to_str().unwrap()), !twin_exists, "{}", b.status());
+    }
+}
+
+/// クリップを取り消した曲の控えは、録音の名前を消さない。やり直した後の控えは消す。
+#[test]
+fn an_undone_clip_keeps_the_recording_until_it_is_written() {
+    let mut b = Bench::new(true);
+    let file = b.finish_without_autosave();
+    b.unblock();
+    b.app.handle_event(AppEvent::Undo);
+    b.app.write_autosave();
+    settle_autosaves();
+    assert!(b.app.cur.song_doc.song().media.audio_sources.is_empty() && file.exists());
+    b.app.handle_event(AppEvent::Redo);
+    b.app.write_autosave();
+    settle_autosaves();
+    b.assert_clip();
+    assert!(!file.exists());
+}
+
+/// 別のフォルダへの Save As で録音を運べなかったら、録ったときの名前を消さない。
+#[test]
+fn a_save_as_that_cannot_carry_the_recording_keeps_it() {
+    let mut b = Bench::new(true);
+    let file = b.finish_without_autosave();
+    let daw = b.daw("b");
+    std::fs::create_dir_all(daw.parent().unwrap()).unwrap();
+    std::fs::write(daw.with_file_name("samples"), b"").unwrap();
+    let (epoch, snapshot) = (b.app.cur.song_doc.edit_epoch(), Box::new(b.app.cur.song_doc.song().clone()));
+    b.app.finish_save(snapshot, daw, epoch, None);
+    settle_autosaves();
+    assert!(file.exists(), "{}", b.status());
 }

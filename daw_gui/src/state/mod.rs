@@ -69,7 +69,9 @@ pub use selection::{PianorollOpened, SelectionState};
 pub use ipc::{DeviceParamKey, IpcState};
 pub use voicevox::VoicevoxState;
 pub use media::MediaState;
-pub use recording::{DragAuditionState, HeldPreview, NoteDragAudition, ParamSurface, RecordingState};
+pub use recording::{
+    DragAuditionState, HeldPreview, NoteDragAudition, ParamSurface, RecordingState, UnwrittenTake,
+};
 pub use ui_prefs::{SettingsCategory, UiPrefs};
 pub use ui_ephemeral::{ModRackHover, ScrubGesture, UiEphemeral};
 pub use launcher_ui::{LauncherFocus, LauncherUiState};

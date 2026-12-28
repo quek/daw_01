@@ -53,13 +53,21 @@ impl AppData {
         // autosave も表示状態を同梱する (= ダーティでなくても view が
         // 永続化される → スクロール/ズーム変更が `*` を立てずに次回 open で復元される)。
         // serialize と書き込みは worker (`autosave_writer`、UI を止めない)。ここは snapshot を渡すだけ
-        // (曲の複製は plugin の state を共有するので安い)。同じ path を書いている最中なら次の機会に回す。
+        // (曲の複製は plugin の state を共有するので安い)。
+        let content = self.autosave_content();
+        if crate::autosave_writer::writer().spawn_write(autosave_path, content) {
+            self.cur.song_doc.last_autosave = std::time::Instant::now();
+        }
+    }
+
+    /// 控えに書く、live の中身。
+    pub(crate) fn autosave_content(&mut self) -> crate::autosave_writer::AutosaveContent {
         let view = self.snapshot_view_state();
         let mut song = self.song_to_save();
         crate::app_types::stamp_plugin_names(&self.ipc.plugin_db, &mut song);
-        if crate::autosave_writer::writer().spawn_write(autosave_path, song, view) {
-            self.cur.song_doc.last_autosave = std::time::Instant::now();
-        }
+        let project_dir = self.project_dir();
+        let release = self.cur.recording.takes_written_with(&song, project_dir.as_deref());
+        crate::autosave_writer::AutosaveContent { song, view, release }
     }
 
     /// autosave (sidecar / recovery file) を消す唯一の口。書きかけの autosave が後から書き戻さないよう
@@ -220,11 +228,9 @@ impl AppData {
         };
         self.settle_unsaved_place_of_saved_doc().context("今の未保存の作業の素材を残せません")?;
         let kept = common::recovery::kept_sidecar_for(&daw);
-        let view = self.snapshot_view_state();
-        let mut song = self.song_to_save();
-        crate::app_types::stamp_plugin_names(&self.ipc.plugin_db, &mut song);
+        let content = self.autosave_content();
         crate::autosave_writer::writer()
-            .write_now(&kept, song, &view)
+            .write_now(&kept, content)
             .context("今の未保存の作業を退避できません")?;
         self.add_recovery_candidate(kept);
         Ok(())
@@ -394,6 +400,7 @@ impl AppData {
     }
 
     fn retire_doc_files(dirs: Option<&common::app_dirs::AppDirs>, ps: &mut ProjectState) {
+        ps.recording.retire_unwritten_takes();
         // sidecar (file_path が Some なら)。置き場より先 — 残っていると、置き場をまだ要るとみなす。
         if let Some(orig) = ps.song_doc.file_path.as_ref() {
             Self::remove_autosave_file(&common::recovery::sidecar_for(orig), "sidecar on shutdown");

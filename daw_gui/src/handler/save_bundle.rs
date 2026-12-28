@@ -24,6 +24,14 @@ use crate::handler::plugin_dirty::SavedPluginState;
 use crate::media_bundle::{self, TransferFailure};
 use crate::state::*;
 
+/// `from` を、まだ無い `to` へ複製する。戻り値は `from`。
+fn copy_wav(from: &Path, to: &Path) -> std::io::Result<PathBuf> {
+    match common::atomic_file::copy_new(from, to)? {
+        common::atomic_file::Published::Written => Ok(from.to_path_buf()),
+        common::atomic_file::Published::AlreadyPresent => Err(std::io::ErrorKind::AlreadyExists.into()),
+    }
+}
+
 impl AppData {
     /// serialize する `snapshot` の未保存の置き場の媒体を bundle 相対へ書き換え、 実ファイルの運び方を返す
     /// (I/O なし)。 未保存の置き場は注入された `app_dirs` の下だけ (`crate::media_dest` と同じ解決) —
@@ -211,7 +219,13 @@ impl AppData {
         // 参照が全部この bundle 相対になった **後**、 engine へ流す前に行う。
         self.sweep_bundle(&dir, &path, &snapshot);
         // 未保存の間の置き場は、 中身が bundle へ移って何も指さなくなったら消す (同じく migration の後)。
+        let written = self.cur.recording.takes_written_with(&snapshot, Some(&dir));
+        crate::unsaved_place::remove_files(&written, "take name kept until the save");
         self.release_unsaved_place_if_unreferenced(Some((&path, &snapshot)));
+        // 上で消した控えには、この保存に入っていない編集 (state を待つ間にクリップになった録音など) が載っていたかもしれない。
+        if edited_since_snapshot {
+            self.write_autosave();
+        }
         // 運べなかった媒体は、 掃除の報告より優先して出す (文書が未保存のまま残る理由)。
         Self::report_transfer_failures(&failures, &mut self.ui_ephemeral.status_message);
         // PR6: migration (直上の normalize) で audio_sources の path が
@@ -279,10 +293,10 @@ impl AppData {
         }
     }
 
-    /// 進行中の bounce / glue / 録音が書いているファイル (絶対)。 書き終わるまで song に載らないので、
-    /// 掃除 / 置き場の後始末はこれも「使用中」 に数える。
+    /// 進行中の bounce / glue / 録音が書いているファイルと、控えに書けるまで残している録音の名前 (絶対)。 どちらも song に
+    /// 載っていないので、 掃除 / 置き場の後始末はこれも「使用中」 に数える。
     pub(crate) fn in_flight_outputs(&self) -> impl Iterator<Item = &Path> + '_ {
-        self.in_flight_render_paths().chain(self.cur.recording.take_files().map(PathBuf::as_path))
+        self.in_flight_render_paths().chain(self.cur.recording.held_files().map(PathBuf::as_path))
     }
 
     /// 進行中の bounce / glue が名前を予約したファイル (絶対)。
@@ -300,43 +314,56 @@ impl AppData {
     /// 終了で途中になった Bounce / Glue の WAV を消す。どれもその焼き込みが新しく作ったファイルで
     /// ([`Self::reserve_wav_path`])、曲には載っていない。**daw_audio が終わってから呼ぶ** (書いている間に消すと作り直される)。
     pub(crate) fn remove_unfinished_bakes(&mut self) {
-        for path in self.in_flight_render_paths() {
-            match std::fs::remove_file(path) {
-                Ok(()) => tracing::info!(path = %path.display(), "removed the output of an unfinished bake"),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => tracing::warn!(error = %e, path = %path.display(), "cannot remove the output of an unfinished bake"),
-            }
-        }
+        let outputs: Vec<PathBuf> = self.in_flight_render_paths().map(Path::to_path_buf).collect();
+        crate::unsaved_place::remove_files(&outputs, "output of an unfinished bake");
     }
 
-    /// 焼き終えた / 録り終えた WAV `out` を、いま `source` が指す場所へ合わせる。bundle 相対の参照は、焼いている / 録っている間に別のフォルダへ
+    /// 焼き終えた WAV `out` を、いま `source` が指す場所へ合わせる。bundle 相対の参照は、焼いている間に別のフォルダへ
     /// Save As すると別の場所を指す (Save As が複製するのは song に載った参照だけ) ので、実体を移す。
     pub(crate) fn settle_render_output(
         &self,
         out: &mut PathBuf,
         source: &common::model::AudioSourcePath,
     ) -> Result<(), String> {
-        let Some(now) = source.resolve(self.project_dir().as_deref()).filter(|p| p != out) else { return Ok(()) };
-        let moved = now
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
+        let copied = self.settle_wav(out, source, |from, to| {
             // 別の filesystem なら rename できない。
-            .and_then(|()| {
-                std::fs::rename(&*out, &now).or_else(|_| match common::atomic_file::copy_new(out, &now)? {
-                    // 元を残すと、使われない写しがどこにも載らないまま残る。
-                    common::atomic_file::Published::Written => std::fs::remove_file(&*out).or_else(|e| {
-                        tracing::warn!(error = %e, path = %out.display(), "cannot remove a WAV copied to the current project folder");
-                        Ok(())
-                    }),
-                    common::atomic_file::Published::AlreadyPresent => Err(std::io::ErrorKind::AlreadyExists.into()),
-                })
-            });
-        moved.map_err(|e| {
+            Ok(if std::fs::rename(from, to).is_ok() { None } else { Some(copy_wav(from, to)?) })
+        })?;
+        // 元を残すと、使われない写しがどこにも載らないまま残る。
+        crate::unsaved_place::remove_files(copied.as_slice(), "WAV copied to the current project folder");
+        Ok(())
+    }
+
+    /// 録り終えた WAV の [`Self::settle_render_output`]。録っていたときの名前も残し、残した名前を返す
+    /// ([`crate::state::UnwrittenTake`])。同じ filesystem の中ではハードリンクなので、ディスクが一杯でも足せる。別の filesystem へは
+    /// 複製する。ハードリンクの無い filesystem (exFAT など) では改名し、残さない (`None`)。
+    pub(crate) fn settle_take(
+        &self,
+        file: &mut PathBuf,
+        source: &common::model::AudioSourcePath,
+    ) -> Result<Option<PathBuf>, String> {
+        self.settle_wav(file, source, |from, to| match std::fs::hard_link(from, to) {
+            Ok(()) => Ok(Some(from.to_path_buf())),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+            Err(_) if std::fs::rename(from, to).is_ok() => Ok(None),
+            Err(_) => copy_wav(from, to).map(Some),
+        })
+    }
+
+    /// `out` を、いま `source` が指す場所へ `put` で置き、`out` をその場所にする。`put` は元の場所に残した名前を返す。
+    fn settle_wav(
+        &self,
+        out: &mut PathBuf,
+        source: &common::model::AudioSourcePath,
+        put: impl FnOnce(&Path, &Path) -> std::io::Result<Option<PathBuf>>,
+    ) -> Result<Option<PathBuf>, String> {
+        let Some(now) = source.resolve(self.project_dir().as_deref()).filter(|p| p != out) else { return Ok(None) };
+        let left = now.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| put(out, &now)).map_err(|e| {
             tracing::error!(error = %e, from = %out.display(), to = %now.display(), "cannot move a finished WAV to the current project folder");
             format!("WAV を {} へ移せません: {e} (元の場所: {})", now.display(), out.display())
         })?;
         *out = now;
-        Ok(())
+        Ok(left)
     }
 
     /// [`Self::in_flight_outputs`] のうち bundle 内のもの (project-relative)。

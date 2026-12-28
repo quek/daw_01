@@ -4,7 +4,8 @@
 //! engine が WAV を書き、終わったら「どのトラックの・どの拍から・何フレーム書いたか」を返す
 //! ([`AudioTakesFinished`])。
 //!
-//! 録っている間のファイルは [`UNFINISHED_TAKE_SUFFIX`] の名前で、クリップになったときに GUI が普通の名前へ変える。
+//! 録っている間のファイルは [`UNFINISHED_TAKE_SUFFIX`] の名前で、クリップになったときに GUI が普通の名前を足し、クリップの
+//! 載った曲 (控えか保存) を書けてからこの名前を消す。
 //! **この名前のファイルは、どの掃除も消さない** — クリップになれなかった録音 (録音中に落ちた / engine が応答しない) は、
 //! この名前のまま残る。
 
@@ -100,6 +101,13 @@ pub const UNFINISHED_TAKE_SUFFIX: &str = ".unfinished.wav";
 #[must_use]
 pub fn is_unfinished_take(path: &Path) -> bool {
     path.file_name().is_some_and(|n| n.as_encoded_bytes().ends_with(UNFINISHED_TAKE_SUFFIX.as_bytes()))
+}
+
+/// [`is_unfinished_take`] のファイル `path` がクリップになったときの名前。
+#[must_use]
+pub fn finished_take_name(path: &Path) -> Option<PathBuf> {
+    let stem = path.file_name()?.to_str()?.strip_suffix(UNFINISHED_TAKE_SUFFIX)?;
+    Some(path.with_file_name(format!("{stem}.wav")))
 }
 
 /// `dir` 直下の [`is_unfinished_take`] のファイルのうち、音が入っている (か、読めない) もの (名前順)。

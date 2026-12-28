@@ -173,6 +173,7 @@ impl AppData {
     /// 文書の未保存の間の autosave と素材の置き場を消し、`next` (復元する recovery の置き場) が
     /// あれば差し替える。
     pub(crate) fn retire_replaced_unsaved_storage(&mut self, next: Option<UnsavedPlace>) {
+        self.cur.recording.retire_unwritten_takes();
         let Some(dirs) = self.ui_prefs.app_dirs.clone() else { return };
         Self::retire_unsaved_storage(&dirs, &mut self.cur.song_doc);
         if let Some(next) = next {
