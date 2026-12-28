@@ -707,25 +707,34 @@ fn text_clip_has_one_body_field_and_collapsing_commits_it() {
 }
 
 /// 名前の欄で改名する: 確定 (欄の外のクリック) で名前が変わり (1 undo step)、その間アレンジのクリップの上の
-/// 改名欄は出ない (同じ値の入力欄を 2 つ並べない)。
+/// 改名欄は出ない (同じ値の入力欄を 2 つ並べない)。押したのが別のクリップでも、打っていたクリップの名前になる。
 #[test]
 fn name_field_renames_without_the_arrangement_rename_box() {
-    let mut h = Harness::new(None);
-    let t0 = h.track(0);
-    let clip = place(&mut h.app, t0, 0.0, ClipContent::Midi(MidiContent::default()), "Lead");
-    h.app.handle_event(AppEvent::SelectClip { target: clip, additive: false });
-    let scene = h.settle();
-    let undo = h.app.cur.song_doc.undo_depth();
-    let name = field_value(&h, &scene, vocab::FIELD_NAME, "Lead");
-    h.click(center(&name));
-    h.type_text("Hook");
-    assert_eq!(h.app.cur.peph.inline_rename, None, "打っている間もアレンジの改名欄は出ない");
-    h.click(center(&one(&h, &scene, vocab::FIELD_NAME)));
-    let song = h.app.cur.song_doc.song();
-    let content_id = song.clip_by_key(clip).expect("clip").content_id;
-    assert_eq!(song.content_name(content_id), "Hook", "欄の外のクリックで確定した");
-    assert_eq!(h.app.cur.peph.inline_rename, None);
-    assert_eq!(h.app.cur.song_doc.undo_depth(), undo + 1, "改名は 1 undo step");
+    for press_another_clip in [false, true] {
+        let mut h = Harness::new(None);
+        let t0 = h.track(0);
+        let clip = place(&mut h.app, t0, 0.0, ClipContent::Midi(MidiContent::default()), "Lead");
+        let other = place(&mut h.app, t0, 8.0, ClipContent::Midi(MidiContent::default()), "Bass");
+        h.app.handle_event(AppEvent::SelectClip { target: clip, additive: false });
+        let scene = h.settle();
+        let undo = h.app.cur.song_doc.undo_depth();
+        let name = field_value(&h, &scene, vocab::FIELD_NAME, "Lead");
+        h.click(center(&name));
+        h.type_text("Hook");
+        assert_eq!(h.app.cur.peph.inline_rename, None, "打っている間もアレンジの改名欄は出ない");
+        if press_another_clip {
+            h.click(center(&find(&scene, W as f32, "Bass").expect("アレンジのクリップ")));
+            assert_eq!(h.app.selected_clip_ref(), Some(other), "押したクリップに替わった");
+        } else {
+            h.click(center(&one(&h, &scene, vocab::FIELD_NAME)));
+        }
+        h.settle();
+        let song = h.app.cur.song_doc.song();
+        let name_of = |key| song.content_name(song.clip_by_key(key).expect("clip").content_id);
+        assert_eq!((name_of(clip), name_of(other)), ("Hook", "Bass"), "欄の外のクリックで確定した");
+        assert_eq!(h.app.cur.peph.inline_rename, None);
+        assert_eq!(h.app.cur.song_doc.undo_depth(), undo + 1, "改名は 1 undo step");
+    }
 }
 
 /// 欄名は全部ラベル列に収まる (「…」で切れない)。帯の欄 (`vocab::FORM_LABELS`) は帯のラベル列、Rack の行の

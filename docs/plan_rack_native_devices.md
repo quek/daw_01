@@ -1361,7 +1361,7 @@ AudioSession { …, device_scope_shmem_id: String }                             
 **`AppEvent::Device(DeviceEvent)` に集約する**（K22。新設 `daw_gui/src/event_device.rs`、前例 event_launcher.rs / event_tabs.rs）
 
 - `AppData::handle_event` は 1603 ncloc で、天井が 1605（scripts/arch_lint_baseline.txt:156）。arm を足す前に分割する。
-- **S1c（挙動は変えない移設）**: event.rs:832, 840, 846, 850, 853, 855, 863, 869, 878, 886, 895, 903, 977, 984-1003 の 26 variant を、名前を変えずに `DeviceEvent` へ移す。`CloseAllPluginEditors`（:837）/ `SelectPluginFromDb` / `OpenPluginPicker` は `AppEvent` に残す。
+- **S1c（挙動は変えない移設）**: event.rs:832, 840, 846, 850, 853, 855, 863, 869, 878, 886, 895, 903, 977, 984-1003 の 26 variant を、名前を変えずに `DeviceEvent` へ移す。`CloseAllDeviceWindows`（:837）/ `SelectPluginFromDb` / `OpenPluginPicker` は `AppEvent` に残す。
 - **S1c**: `AddParallel { chain, index }` を `AddParallel { chain, at: InsertAt }` にし、`RelocateDevices.dest_index: u32`（device_addr.rs:65-76）を `InsertAt` にする。この段階では `InsertAt::Index` だけを使う。
 
 ```rust
@@ -1461,7 +1461,7 @@ plugin の `SetPluginParam` は bypass に触らない（今のまま）。
 
 | ファイル | 関数 | 責務 |
 |---|---|---|
-| `handler/device_event.rs`（S1c 新設） | `AppData::handle_device_event(ev)` | `DeviceEvent` の dispatch。app.rs:1202-1206, 1211-1251, 1301-1321 を移す（`CloseAllPluginEditors` :1208-1210 は残す） |
+| `handler/device_event.rs`（S1c 新設） | `AppData::handle_device_event(ev)` | `DeviceEvent` の dispatch。app.rs:1202-1206, 1211-1251, 1301-1321 を移す（`CloseAllDeviceWindows` :1208-1210 は残す） |
 | `handler/native_edit.rs`（F） | `apply_native_edit(device_id, &NativeEdit)` | ① `owner = song.device_owner_track(id)?` ② `edit_song_checked(\|s\| s.native_by_id_mut(id).is_some_and(\|d\| edit.apply(d)))` ③ 変わったら `send_native_value(id)` ④ `Params` なら `note_touched_target(NativeParam{id, On 以外の最後の p}, owner)` |
 | 同 | `apply_master_limiter_edit(MasterLimiterEdit)` | `edit_song_checked` → 変わったら `SetMasterLimiter` を送る（On / Ceiling どちらでも。遅延の変化は同じフレームの LoadSong が焼く）→ `note_touched_target(MasterLimiter(p), MASTER)` |
 | 同 | `send_native_value(device_id)` | `SetNativeDevice` を送る唯一の口 |

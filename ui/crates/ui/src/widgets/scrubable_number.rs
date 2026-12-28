@@ -30,7 +30,7 @@ use crate::scenegraph::hash_inputs;
 use crate::theme::Palette;
 use crate::ui::Ui;
 use crate::widgets::clamp_opt;
-use crate::widgets::text_input::TextInputStyle;
+use crate::widgets::text_input::{TextInputStyle, text_input_wid};
 use crate::widgets::value_drag::{DOUBLE_CLICK_MS, DOUBLE_CLICK_PX, FINE_DRAG_SCALE};
 
 /// drag → text edit 切替の閾値 (px)。 4px 未満の release は短 click 扱いで text input mode に入る。
@@ -722,6 +722,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         // (= 既存 widget の `impl Hash` のみと API 統一)、 hash 衝突は WidgetId のドメインで
         // unique 化された outer id に紐つくため実用上 zero。
         let id_seed: u64 = hash_inputs((b"scrubable_number_id_seed", &id));
+        let inner_id = ("scrubable_number_inner", id_seed);
         let pointer = self.pointer;
         let inside = pointer.pos.is_some_and(|(px, py)| rect.contains(px, py));
 
@@ -747,9 +748,8 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         let mut short_click_release = false;
         // depth gesture の release frame の pointer 位置 (= 最終 depth をブロックの外で再計算する)。
         let mut release_anchor: Option<(DragAnchor, f32, f32)> = None;
-        // 生の pointer で見る (他の窓や modal の下では `self.pointer` が隠れる)。
-        let raw = self.pointer_raw;
-        let button_idle = !raw.primary_pressed && !raw.primary_just_pressed && !raw.primary_just_released;
+        let button_idle = self.primary_idle();
+        let inner_shown = self.was_widget_visible_last_frame(text_input_wid(inner_id));
         let blocked = self.pointer_blocked_by_modal_popup();
         // daw_01 r.md #127: Esc でキャンセル → base drag は press 時の値へ戻す (depth gesture は
         // anchor を捨てるだけ)。 knob / fader と同 idiom。
@@ -759,9 +759,12 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         let (drag_anchor, drag_distance, was_editing) = {
             let now = self.now;
             let state: &mut ScrubableNumberState = self.widget_state(wid);
-            // 描かれていない間に離された (release を見ていない) drag は続けない (`value_drag` と同じ)。
             if button_idle {
                 state.drag_anchor = None;
+            }
+            if !inner_shown {
+                // 編集したまま描かれなくなった (窓を閉じた / 別のタブへ移った) 欄は、また描かれても続けない。
+                state.editing = false;
             }
             if drag_cancel && let Some(anchor) = state.drag_anchor {
                 let init = state.drag_initial_value.take();
@@ -974,8 +977,6 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         // Esc のみ確定せず rollback (= inner_resp.focused=false かつ committed/blurred でない経路)。
         if was_editing {
             let value_str = format_value(value, format);
-            // inner text_input の id は outer id を hash 化した seed で unique 化 (= `Clone` 要求回避)。
-            let inner_id = ("scrubable_number_inner", id_seed);
             // 編集モードのタイポグラフィは **表示と同一** にする (`style` の font_size /
             // pad_x)。 旧実装は text_input が font 14 / pad 8 固定だったため、
             // click した瞬間に文字サイズと位置が跳ね、 狭い欄では入力が欄からはみ出していた。
@@ -1676,6 +1677,37 @@ mod tests {
         assert_eq!(commit("-0"), 0.0);
         assert_eq!(commit("5"), 20.0, "range の外の数値は従来どおり clamp");
         assert_eq!(commit("300"), 300.0);
+    }
+
+    /// 数字を打っている途中で描かれなくなった欄と、[`Ui::drop_ongoing_input`] の後の同じ id の欄は、入力中のまま続けず、
+    /// 打ちかけの値も書き込まない。
+    #[test]
+    fn typing_does_not_go_on_after_the_field_was_hidden_or_replaced() {
+        use daw_ui_platform::{ElementState, KeyEvent, PhysicalKey};
+        let style = ScrubableNumberStyle::from_palette(&Palette::dark());
+        for replaced in [false, true] {
+            let mut host: UiHost<BpmModel> = UiHost::no_redraw();
+            let mut model = BpmModel { bpm: 120.0 };
+            let mut frame = |input, drop: bool, shown: bool| {
+                host.frame(&mut model, &mut Scene::new(), PhysicalSize { width: 200, height: 100 }, input, |m, ui| {
+                    if drop {
+                        ui.drop_ongoing_input();
+                    }
+                    if shown {
+                        let on_change = |v| Edit::mutate(move |m: &mut BpmModel| m.bpm = v);
+                        ui.scrubable_number_at("n", rect_default(), m.bpm, 120.0, ScrubableNumberFormat::Integer, &style, on_change, None, None);
+                    }
+                });
+                (host.is_typing(), model.bpm)
+            };
+            let digit = KeyEvent { physical_key: PhysicalKey::Digit(9), state: ElementState::Pressed, repeat: false, text: Some("9".into()) };
+            frame(FrameInput { pointer: press_at((40.0, 14.0), false), ..FrameInput::default() }, false, true);
+            frame(FrameInput { pointer: release_at((40.0, 14.0)), ..FrameInput::default() }, false, true);
+            frame(FrameInput::default(), false, true);
+            assert_eq!(frame(FrameInput { keyboard: vec![digit], ..FrameInput::default() }, false, true), (true, 120.0), "打っている間");
+            frame(FrameInput::default(), replaced, replaced);
+            assert_eq!(frame(FrameInput::default(), false, true), (false, 120.0), "replaced = {replaced}");
+        }
     }
 
     /// drag 上方向 (= dy negative) で値が増加、 sensitivity が units_per_pixel として効く。

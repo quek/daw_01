@@ -80,8 +80,8 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         } = content;
         let wid = piano_roll_state_id(app.pk());
         // r.md #127: ボタンを押したまま Esc = ドラッグのキャンセル。 右ドラッグ削除より先に捨てる
-        // (Esc のフレームから、隠していたノートを描き直す)。
-        cancel::on_escape(ui, wid);
+        // (Esc のフレームから、隠していたノートを描き直す)。 離したのを取りこぼしたドラッグもここで捨てる。
+        cancel::dispatch(ui, wid);
         // r.md #162: 右ドラッグ削除で通ったノートは、このフレームから描画・当たり判定の両方で消す。
         erase::run(ui, wid, app, &shown, &mut widget_notes, view, grid, style.resize_handle_px);
         // 押している間に Song / 表示集合が変わった drag は、掴んだ id が別のノートを指しうるので捨てる。

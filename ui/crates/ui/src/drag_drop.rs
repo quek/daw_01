@@ -142,6 +142,8 @@ mod tests {
             screen,
             FrameInput { pointer: pointer_at(40.0, 40.0, true), ..FrameInput::default() },
             |(), ui| {
+                // 別の文書へ切り替えても、運んでいる札は残る。
+                ui.drop_ongoing_input();
                 assert_eq!(ui.take_drag_payload::<Payload>(KIND).as_deref(), Some(&Payload(7)));
                 assert!(ui.dragging_kind().is_none());
             },

@@ -1064,6 +1064,58 @@ fn セルのルーラーの帯でループを編集する() {
 }
 
 // ============================================================
+// 離したのを受け取れなかったドラッグ
+// ============================================================
+
+/// 掴んだまま描かれなくなった / 浮かぶ窓の上で離したドラッグは捨てる。押していないポインタに付いて動かず、次の
+/// クリックで確定もしない。
+#[test]
+fn 離したのを取りこぼしたドラッグは捨てる() {
+    let window = Rect { x: 600.0, y: 300.0, w: 100.0, h: 100.0 };
+    let shift = modifiers(false, true, false);
+    for (name, (x, y), m) in [
+        ("ノート", (beat_x(2.5), pitch_y(60)), no_mods()),
+        ("ノートの右端", (beat_x(3.0) - 2.0, pitch_y(60)), no_mods()),
+        ("ベロシティ", (beat_x(2.0), VEL_Y_HIGH + 10.0), no_mods()),
+        ("再生位置", (beat_x(5.0), RULER_Y), no_mods()),
+        ("ループ", (beat_x(5.0), RULER_Y), shift),
+    ] {
+        for hidden in [true, false] {
+            let (mut app, _a, _p) = build_app();
+            setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 100)]);
+            let mut host = UiHost::<AppData>::no_redraw();
+            let mut frame = |p: PointerFrame, shown: bool| {
+                let screen = PhysicalSize { width: WIDGET_RECT.w as u32, height: WIDGET_RECT.h as u32 };
+                host.frame(&mut app, &mut Scene::new(), screen, pointer_input(p), |app, ui| {
+                    ui.reserve_floating_region("window", window);
+                    if shown {
+                        let _ = piano_roll(app, ui, WIDGET_RECT);
+                    }
+                });
+                let notes: Vec<_> =
+                    clip_notes(&app, 1, 10).iter().map(|n| (n.pitch, n.start_beat, n.duration_beats, n.velocity)).collect();
+                (notes, app.cur.transport.loop_region, app.cur.transport.playhead_beat)
+            };
+            let hover = |x: f32, y: f32| PointerFrame { pos: Some((x, y)), ..PointerFrame::default() };
+
+            frame(press(x, y, m), true);
+            frame(hold(x + 64.0, y, m), true);
+            let released = if hidden {
+                frame(release(x + 64.0, y, m), false)
+            } else {
+                frame(hold(650.0, 350.0, m), true);
+                frame(release(650.0, 350.0, m), true)
+            };
+            frame(hover(beat_x(8.0), y), true);
+            assert_eq!(frame(hover(beat_x(9.0), y), true), released, "{name} (hidden={hidden}): 付いて動かない");
+            frame(press(beat_x(9.0), pitch_y(80), no_mods()), true);
+            let clicked = frame(release(beat_x(9.0), pitch_y(80), no_mods()), true);
+            assert_eq!(clicked, released, "{name} (hidden={hidden}): 次のクリックで確定しない");
+        }
+    }
+}
+
+// ============================================================
 // edge auto-scroll
 // ============================================================
 

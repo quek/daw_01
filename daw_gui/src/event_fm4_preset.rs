@@ -7,12 +7,13 @@ use common::fm4_presets::Category;
 use common::recovery::DocId;
 use daw_ui_renderer::Rect;
 
+use crate::app::ParamSurface;
 use crate::state::fm4_preset::{PresetKey, Tab};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Fm4PresetEvent {
-    /// 一覧を開く。`anchor` = 押した名前の欄 (この下に出す)。
-    Open { device_id: u64, anchor: Rect },
+    /// 一覧を開く。`anchor` = 押した名前の欄 (この下に出す)。`surface` = その欄のある所。
+    Open { device_id: u64, anchor: Rect, surface: ParamSurface },
     Close,
     SetTab(Tab),
     SetQuery(String),

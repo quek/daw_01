@@ -122,7 +122,7 @@ OS 標準のデバイスは cpal で開く。**PipeWire に出力先 (sink) が�
   出さず、Par パネルで param を触る (`daw_plugin_host/src/lv2/ui.rs` の module doc)。
 - WSL では、プラグインの OpenGL の GUI を閉じた後にプロセス (のスレッド) が終わるときに落ちないよう、WSL の D3D12 の
   ライブラリを起動時に読んだまま手放さない (`daw_plugin_host/src/wsl_quirks.rs`。renderer の dzn と同じ型)。
-- エディタ窓に focus があるときのホストのショートカット (Space / Shift+Space / Ctrl+S / Ctrl+W / Ctrl+Shift+W): **ホストが先に
+- エディタ窓に focus があるときのホストのショートカット (再生・保存・閉じるなど。一覧は `forwarded_editor_chords`): **ホストが先に
   取る** (エディタ窓に passive key grab)。X11 には「プラグインが使わなかったキー」を見分ける作法が無い
   (`daw_plugin_host/src/editor_keys.rs` の module doc)。プラグインのテキスト欄に Space を
   打つときは、デバイス行の ⌨ (「全キーをプラグインへ」) を ON にする — Bitwig / REAPER / Ardour と同じ形。

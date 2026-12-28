@@ -286,13 +286,12 @@ pub fn draw<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, rect: Rect) {
                 AppEvent::Inspector(crate::event_inspector::InspectorEvent::ToggleVisible),
             );
             add_panel_items(m);
-            // r.md #55: 開いているプラグインエディタ窓を一括で閉じる
-            // (Cubase の Window > Close All Plug-in Windows 相当)。
+            // r.md #55: Cubase の Window > Close All Plug-in Windows 相当。
             event_item(
                 m,
                 "プラグインウィンドウをすべて閉じる",
-                "daw.close_all_plugin_editors",
-                AppEvent::CloseAllPluginEditors,
+                "daw.close_all_device_windows",
+                AppEvent::CloseAllDeviceWindows,
             );
             event_item(m, "カメラ (ショットに合わせて画面を切り替える)", "daw.toggle_camera", AppEvent::Camera(crate::event_camera::CameraEvent::ToggleCamera));
             event_item(m, "カメラのレーン", "daw.toggle_camera_lane", AppEvent::Camera(crate::event_camera::CameraEvent::ToggleLane));

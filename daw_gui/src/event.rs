@@ -788,11 +788,9 @@ pub enum AppEvent {
     /// チェーン上のデバイス (plugin / 映像 FX / Parallel / chain) の操作。 同じく
     /// 「1 arm = 1 サブ enum」 (`crate::event_device`)。
     Device(crate::event_device::DeviceEvent),
-    /// r.md #55: 開いているプラグインエディタ窓を全部閉じる
-    /// (`Ctrl+Shift+W` / View メニュー)。どれが開いているかを知っているのは
-    /// 窓の所有者である plugin_host なので、daw_gui は broadcast を 1 通投げるだけ。
+    /// r.md #55: 開いているプラグインの画面を、全部のタブで閉じる (`Ctrl+Shift+W` / View メニュー)。
     /// Song は触らないので Undo / dirty 対象外。
-    CloseAllPluginEditors,
+    CloseAllDeviceWindows,
     /// docs/plan_modulation.md §9: create a project-level `ModSource`
     /// of the given kind, owned by the cursor track. follower は cursor track を tap。
     AddModSource { kind: ModSourceKindTag },

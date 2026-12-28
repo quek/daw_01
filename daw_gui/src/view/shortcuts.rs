@@ -114,7 +114,7 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     // (運んでいるクリップを別タブへ持ち込む、Q10)。
     ShortcutDef { name: "daw.tab_next", keys: &["Ctrl+Tab"], category: ShortcutCategory::File, description: "次のプロジェクトタブへ", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.tab_prev", keys: &["Ctrl+Shift+Tab"], category: ShortcutCategory::File, description: "前のプロジェクトタブへ", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
-    ShortcutDef { name: "daw.tab_close", keys: &["Ctrl+W"], category: ShortcutCategory::File, description: "プロジェクトタブを閉じる (プラグインのエディタではその窓)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
+    ShortcutDef { name: "daw.tab_close", keys: &["Ctrl+W"], category: ShortcutCategory::File, description: "プロジェクトタブを閉じる (プラグインの画面ではその画面)", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "save", keys: &["Ctrl+S"], category: ShortcutCategory::File, description: "保存", hidden: false, forward_from_external_window: true, typing_only: false, repeatable: false },
     ShortcutDef { name: "save_as", keys: &["Ctrl+Shift+S"], category: ShortcutCategory::File, description: "名前を付けて保存", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.export_wav", keys: &["Ctrl+E"], category: ShortcutCategory::File, description: "WAV 書き出し", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
@@ -248,7 +248,7 @@ pub static SHORTCUTS: &[ShortcutDef] = &[
     // 永久に発火しない (先に宣言されている nudge が全部取る)。
     // 削除 (`Delete`) と複製 (`Ctrl+D`) も同じ理由で既存 binding に合流する。
     ShortcutDef { name: ENTER, keys: &["Enter"], category: ShortcutCategory::GridView, description: "ランチャーの選択セルを撃つ (空セルはその行を停止)", hidden: false, forward_from_external_window: false, typing_only: true, repeatable: false },
-    ShortcutDef { name: "daw.close_all_plugin_editors", keys: &["Ctrl+Shift+W"], category: ShortcutCategory::GridView, description: "開いているプラグインのエディタ窓をまとめて閉じる", hidden: false, forward_from_external_window: true, typing_only: false, repeatable: false },
+    ShortcutDef { name: "daw.close_all_device_windows", keys: &["Ctrl+Shift+W"], category: ShortcutCategory::GridView, description: "開いているプラグインの画面をまとめて閉じる", hidden: false, forward_from_external_window: true, typing_only: false, repeatable: false },
     // ----- オーディオエディタ -----
     ShortcutDef { name: "daw.duplicate_audio_event", keys: &["Ctrl+D"], category: ShortcutCategory::AudioEditor, description: "オーディオイベントを複製", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
     ShortcutDef { name: "daw.next_audio_event", keys: &["Ctrl+]"], category: ShortcutCategory::AudioEditor, description: "次のオーディオイベントへ", hidden: false, forward_from_external_window: false, typing_only: false, repeatable: false },
@@ -303,8 +303,8 @@ fn find(name: &str) -> Option<&'static ShortcutDef> {
     SHORTCUTS.iter().find(|d| d.name == name)
 }
 
-/// プラグインのエディタ窓で押したとき、そのエディタだけを閉じるキー。本体窓の同じキーはプロジェクトタブを閉じる
-/// (どちらも「前面のものを閉じる」)。効き先が窓で変わるので [`SHORTCUTS`] の行にはしない。
+/// プラグインのエディタ窓で押したとき、そのエディタだけを閉じるキー。本体窓の同じキーは、focus のある浮かぶ画面か、
+/// 無ければプロジェクトタブを閉じる (どれも「前面のものを閉じる」)。効き先が窓で変わるので [`SHORTCUTS`] の行にはしない。
 const CLOSE_FOCUSED_EDITOR_KEY: &str = "Ctrl+W";
 
 /// プラグインのエディタ窓から転送されてきたキーの意味。
@@ -491,8 +491,7 @@ mod tests {
 
     // -------- r.md #36: プラグインエディタ窓からの転送 -----------------------
 
-    /// 転送対象は Space (再生 / 停止)、Shift+Space (停止点から再開、r.md #118)、Ctrl+S (保存)、
-    /// Ctrl+Shift+W (エディタ窓を全部閉じる)、Ctrl+W (そのエディタを閉じる) の 5 つだけ。
+    /// 転送対象はここに並べたものだけ。
     ///
     /// 素の英数字キー (P / R / F / S / D / …) を足すとプラグイン自身のショートカットと
     /// 衝突する。 Home / End / Delete / Ctrl+X / Ctrl+C / Ctrl+V / Ctrl+A / 矢印は
@@ -516,7 +515,7 @@ mod tests {
                 Shortcut("daw.play_continue"),
                 Shortcut("daw.put_shot_global"),
                 Shortcut("daw.toggle_camera_global"),
-                Shortcut("daw.close_all_plugin_editors"),
+                Shortcut("daw.close_all_device_windows"),
             ]
         );
     }

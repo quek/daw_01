@@ -4,6 +4,7 @@ use common::fm4_presets::{Category, factory};
 use common::recovery::DocId;
 use daw_ui_renderer::Rect;
 
+use crate::app::ParamSurface;
 use crate::fm4_preset_store::UserPreset;
 use crate::state::EditScope;
 use crate::state::track_preset::RowAction;
@@ -72,6 +73,8 @@ impl Fm4PresetUi {
 pub struct Browser {
     pub device_id: u64,
     pub anchor: Rect,
+    /// 開いた所。浮かぶ画面から開いた一覧は、その画面と一緒に閉じる。
+    pub surface: ParamSurface,
     pub tab: Tab,
     pub query: String,
     pub row_action: Option<RowAction>,

@@ -1,6 +1,5 @@
-//! エディタ窓で拾ったキーをホスト (daw_gui) へ返す口 (r.md #36)。返すのは daw_gui の `forwarded_editor_chords`
-//! (Space / Shift+Space / Ctrl+S / Ctrl+W / Ctrl+Shift+W)。デバイスごとの逃げ道が「全キーをプラグインへ」
-//! ([`PluginCommand::SetEditorSendAllKeys`])。
+//! エディタ窓で拾ったキーをホスト (daw_gui) へ返す口 (r.md #36)。返すのは daw_gui の `forwarded_editor_chords` にある
+//! キー。デバイスごとの逃げ道が「全キーをプラグインへ」([`PluginCommand::SetEditorSendAllKeys`])。
 //!
 //! # プラグインより先にホストが取る
 //!

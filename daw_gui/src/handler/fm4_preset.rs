@@ -17,11 +17,12 @@ use crate::state::track_preset::RowAction;
 impl AppData {
     pub(crate) fn handle_fm4_preset_event(&mut self, ev: Ev) {
         match ev {
-            Ev::Open { device_id, anchor } => {
+            Ev::Open { device_id, anchor, surface } => {
                 self.reload_fm4_presets();
                 self.cur.peph.fm4_preset.browser = Some(Browser {
                     device_id,
                     anchor,
+                    surface,
                     tab: Tab::default(),
                     query: String::new(),
                     row_action: None,

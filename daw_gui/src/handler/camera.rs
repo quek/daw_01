@@ -455,7 +455,7 @@ mod tests {
             in_main: true,
         };
         app.cur.pipc.open_plugin_guis.insert(77, editor("a"));
-        app.show_device_window(77);
+        app.open_device_window(77);
         app.drive_camera(FREE);
         assert_eq!(app.cur.camera.mode, CameraMode::Following);
         let base_has = |app: &AppData| app.cur.view_base.as_ref().is_some_and(|b| b.look.device_windows.iter().any(|w| w.device_id == 77));
