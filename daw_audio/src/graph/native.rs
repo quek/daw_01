@@ -243,13 +243,15 @@ pub fn run_native(
         ns.readout = NativeReadout::default();
         return;
     };
-    let moves = crate::automation::native_values_move(ctx.owner_store(), ctx.rows, dev.id);
+    let late = crate::automation::native_values_move(ctx.owner_store(), ctx.rows, dev.id, ctx.values);
+    // 遅れて届く値の区切りは、届く音の位置で数える (曲の頭より前から数えてもよいよう、周期の中で引く)。
+    let grid = CONTROL as u64;
     #[allow(clippy::cast_possible_truncation)]
-    let offset = (ctx.mod_plane.first_sample() % CONTROL as u64) as usize;
+    let offset = ((ctx.values.first_sample() + grid - u64::from(late.unwrap_or(0)) % grid) % grid) as usize;
     let mut shown: Option<NativeReadout> = None;
     let mut start = 0;
     while start < n {
-        let end = if moves { (start + CONTROL - (offset + start) % CONTROL).min(n) } else { n };
+        let end = if late.is_some() { (start + CONTROL - (offset + start) % CONTROL).min(n) } else { n };
         let v = resolve_values(ctx, dev, track_id, start);
         if !v.bypassed && ns.listens(ctx) {
             *listen_pending = Some(native_slot);
@@ -327,7 +329,7 @@ impl NativeScratch {
             playing: ctx.playing,
             beat: ctx.beat_at(start),
             secs: ctx.buffer_secs() + start as f64 / f64::from(ctx.sample_rate.max(1)),
-            first_sample: ctx.mod_plane.first_sample() + start as u64,
+            first_sample: ctx.values.first_sample() + start as u64,
             // id は連番なので、混ぜないと隣の device と同じ乱数の並びになる。
             seed: common::modulators::reseed(self.device_id),
         };
@@ -374,7 +376,7 @@ fn resolve_values(ctx: &ProgramCtx<'_>, dev: &NativeDevice, owner: u32, start: u
         start as u32,
         ctx.beat_at(start),
         ctx.recording_lanes,
-        ctx.mod_plane,
+        ctx.values,
     )
 }
 

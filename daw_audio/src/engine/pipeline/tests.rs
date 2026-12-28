@@ -3,7 +3,7 @@
 use super::slot::ScopeCapture;
 use super::*;
 use crate::audio_worker::AudioWorkerPool;
-use crate::export::tests::{bounce_temp_dir, busy_song, curve_clip, lfo};
+use crate::export::tests::{bounce_temp_dir, busy_song, curve_clip, lfo, render_mix_with};
 use crate::mod_plan_publish::ModPhaseTableBuilder;
 use crate::project_ctl::{handle_project_command, open_project, publish_audio_clip_schedule};
 use common::model::{
@@ -371,5 +371,133 @@ fn 描き溜めた折返しは止めたら無かったことになる() {
     p.run(8);
     assert_eq!(p.project().launcher.jumped_beats(), 0.0);
     assert_eq!(p.shared.playhead.load(Ordering::Acquire), heard + N as u64);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 遅れのある所で動くつまみ (音量・Pan・送り。レーンのカーブとセル、深さの動く変調) は、曲の位置がどう飛んでも、計画が何度
+/// 差し替わっても、そこを流れる音と一緒に遅れるだけで、遅れの無い同じ曲と bit 一致する。
+#[test]
+fn 遅れのある所のつまみは何が起きても音と一緒に遅れる() {
+    use common::model::{Device, Send, SendMode, Track};
+    const LATENCY: usize = 700;
+    const BLOCKS: usize = 200;
+    let dir = bounce_temp_dir("pipeline_late");
+    let (mut song, _) = busy_song(&dir);
+    // 鳴るトラックと、遅れを申告するだけで黙っているトラックのグループ (= 音は遅延線だけで遅れる)。
+    let late = common::model::plugins(&song.tracks[1].devices).next().expect("遅れる plugin").clone();
+    let clip = song.tracks[0].clips.clone();
+    let sound = Track { id: 1, clips: clip, parent_group_id: Some(3), ..Track::default() };
+    let silent = Track { id: 2, devices: vec![Device::Plugin(late)], parent_group_id: Some(3), ..Track::default() };
+    let send = Send { id: 1, dest_track_id: 4, gain: 0.5, mode: SendMode::PostFader, enabled: true };
+    let group = Track { id: 3, sends: vec![send], ..Track::default() };
+    song.tracks = vec![sound, silent, group, Track { id: 4, ..Track::default() }];
+    song.mod_sources = vec![lfo(1, 3, 5.0), lfo(2, 3, 2.0)];
+    song.tracks[2].mod_routings = [(1, TrackBuiltinParam::Volume, 0.3), (2, TrackBuiltinParam::Pan, 0.5)]
+        .map(|(id, param, depth)| (id, 1, AutomationTarget::TrackBuiltin(param), depth))
+        .into_iter()
+        .chain([(3, 2, AutomationTarget::ModRoutingDepth { routing_id: 1 }, 0.4)])
+        .map(|(id, source_id, target, depth)| ModRouting { id, source_id, target, depth, polarity: Polarity::Bipolar, enabled: true })
+        .collect();
+    let scene_id = song.push_scene();
+    for (id, param) in [(1, TrackBuiltinParam::Volume), (2, TrackBuiltinParam::SendGain { send_id: 1, legacy_send_idx: None })] {
+        let mut lane = AutomationLane { id, ..AutomationLane::new(AutomationTarget::TrackBuiltin(param), 0.9) };
+        lane.clips.push(curve_clip(&mut song, 1, 1.5, &[(0.0, 0.2), (0.6, 0.8), (1.5, 0.1)]));
+        let clip = curve_clip(&mut song, 2, 0.4, &[(0.0, 1.0), (0.4, 0.0)]);
+        lane.put_session_clip(SessionAutomationClip { scene_id, clip, launch: LaunchSettings::default() });
+        song.tracks[2].automation_lanes.push(lane);
+    }
+    song.enforce_edit_invariants();
+
+    // ブロック `k` の前にすること。
+    type Act = fn(&mut Player, &Song, usize);
+    fn cell(p: &mut Player, lane_id: u32, pressed: bool) {
+        (p.send)(AudioCommand::LaunchCell { project: KEY, track_id: 3, lane_id, clip_id: 2, pressed, immediate: true });
+    }
+    let acts: [(&str, Act); 6] = [
+        ("通し", |_, _, _| {}),
+        ("ループ", |p, _, _| {
+            p.project().loop_region = common::model::LoopRegion { enabled: true, start_beat: 0.1, end_beat: 0.77 };
+        }),
+        ("seek", |p, _, k| {
+            if k % 37 == 20 {
+                p.shared.pending_seek.store(1_000 + 131 * k as u64, Ordering::Release);
+            }
+        }),
+        ("セル", |p, _, k| match k {
+            30 => cell(p, 1, true),
+            45 => cell(p, 2, true),
+            70 => (p.send)(AudioCommand::StopRow { project: KEY, track_id: 3, lane_id: 1, immediate: true }),
+            90 => cell(p, 1, true),
+            // 鳴っているクリップと同時に止まる。
+            120 => (p.send)(AudioCommand::StopAllRows { project: KEY, immediate: true }),
+            _ => {}
+        }),
+        ("編集", |p, song, k| {
+            // 頭に黙っているトラックを足したり消したりする (計画は毎回組み直され、行の番号もずれる)。
+            let mut song = song.clone();
+            if k % 2 == 0 {
+                song.tracks.insert(0, Track { id: 900, ..Track::default() });
+            }
+            (p.send)(AudioCommand::LoadSong { project: KEY, song });
+        }),
+        ("テンポ", |p, song, k| {
+            if k % 50 == 25 {
+                (p.send)(AudioCommand::LoadSong { project: KEY, song: Song { bpm: 90.0 + k as f32, ..song.clone() } });
+            }
+        }),
+    ];
+    let heard = |tag: &str, latency: u32, act: Act| {
+        let latencies = [(9004, latency)].into_iter().collect();
+        let mut p = player(tag, &dir, &song, &latencies, None);
+        p.run(4);
+        p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+        let mut out = Vec::new();
+        for k in 0..BLOCKS {
+            act(&mut p, &song, k);
+            p.callback();
+            out.extend((0..N).map(|i| (p.dev.master_l[i], p.dev.master_r[i])));
+        }
+        out
+    };
+    let through = heard("late_ref", 0, acts[0].1);
+    // worker と先読みがあっても同じ (次のブロックを重ねて流す)。
+    let latencies = [(9004, LATENCY as u32)].into_iter().collect();
+    let pooled = player("late_pool", &dir, &song, &latencies, Some(2)).record(180); // 曲末の手前まで
+    let pooled: Vec<_> = pooled.chunks(2 * N).flat_map(|b| (0..N).map(|i| (b[i], b[N + i]))).collect();
+    let differs = through.iter().zip(&pooled[LATENCY..]).skip(4 * N).position(|(a, b)| a != b);
+    assert_eq!(differs, None, "worker あり");
+    let written = render_mix_with(&EngineShared::new(), &[(9004, LATENCY as u32)].into_iter().collect(), &song, 0.0, 1.9);
+    // 再生だけは、始めに音を立ち上げる。
+    let differs = through.iter().zip(written.l.iter().zip(&written.r)).skip(4 * N).position(|(a, (&l, &r))| *a != (l, r));
+    assert_eq!(differs, None, "書き出し (遅れの分は切り落とされる)");
+    for (i, (what, act)) in acts.into_iter().enumerate() {
+        let want = heard(&format!("late_{i}a"), 0, act);
+        assert!(i == 0 || want != through, "前提: {what} で音が変わっている");
+        let got = heard(&format!("late_{i}b"), LATENCY as u32, act);
+        assert!(want.iter().any(|(l, _)| l.abs() > 0.05), "前提: 鳴っている");
+        let diff = want.iter().zip(&got[LATENCY..]).position(|(a, b)| a != b);
+        assert_eq!(diff.map(|i| (i / N, i % N, want[i], got[LATENCY + i])), None, "{what}: (ブロック, 位置, 正しい音, 出た音)");
+    }
+    // 音量のレーンを録る: 手を動かした所だけ、待たずに (= 遅れのぶん前の音から) 効く。録り終えた後は、録ったとおりに届く。
+    let (start, turn, end) = (60, 80, 110);
+    let record: Act = |p, song, k| {
+        let mut lanes = |lanes| (p.send)(AudioCommand::SetRecordingLanes { project: KEY, lanes });
+        match k {
+            60 => lanes(vec![(3, AutomationTarget::TrackBuiltin(TrackBuiltinParam::Volume))]),
+            110 => lanes(Vec::new()),
+            _ => {}
+        }
+        if k == 80 {
+            let mut song = song.clone();
+            song.tracks[2].volume = 0.25;
+            (p.send)(AudioCommand::LoadSong { project: KEY, song });
+        }
+    };
+    let (want, got) = (heard("late_ra", 0, record), heard("late_rb", LATENCY as u32, record));
+    assert_ne!(want[end * N - LATENCY..end * N], through[end * N - LATENCY..end * N], "前提: 録音で音が変わっている");
+    let differs: Vec<usize> = (0..got.len() - LATENCY).filter(|&i| want[i] != got[LATENCY + i]).collect();
+    let by_hand = |i: &usize| [start, turn].iter().any(|k| (k * N - LATENCY..k * N).contains(i));
+    assert!(differs.iter().any(|i| *i < start * N) && differs.iter().any(|i| *i > start * N), "つまみはすぐ効く");
+    assert_eq!(differs.iter().find(|i| !by_hand(i)), None, "録音で、手を動かした所のほかが違う");
     let _ = std::fs::remove_dir_all(&dir);
 }

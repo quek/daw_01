@@ -154,7 +154,7 @@ fn render(s: &Scenario) -> Vec<WindowStats> {
             playhead_beats: 0.0,
             loop_region: common::model::LoopRegion::default(),
             recording_lanes: &recording,
-            mod_plane: ModTickPlaneRef::default(),
+            values: ModTickPlaneRef::default().into(),
             rows: TrackRows::default(),
             own_pre_fx: None,
             native: NativeIo::default(),

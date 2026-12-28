@@ -1317,9 +1317,9 @@ pub(crate) mod tests {
 
     /// L / R を別々に受け取る sink。
     #[derive(Default)]
-    struct StereoCapture {
-        l: Vec<f32>,
-        r: Vec<f32>,
+    pub(crate) struct StereoCapture {
+        pub l: Vec<f32>,
+        pub r: Vec<f32>,
     }
 
     impl RenderSink for StereoCapture {
@@ -1343,7 +1343,7 @@ pub(crate) mod tests {
     }
 
     /// device の報告 latency (`latencies`、PDC の入力) も与えて書き出す。
-    fn render_mix_with(
+    pub(crate) fn render_mix_with(
         engine: &EngineShared,
         latencies: &crate::graph::DeviceLatencies,
         song: &Song,

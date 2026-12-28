@@ -702,11 +702,11 @@ impl ModRuntime {
         }
     }
 
-    /// `ModRoutingDepth` の automation lane が書いた深さ (r.md #89 Q9)。`group` は `plan.depth_groups` の添字
-    /// (刻みごとに routing id から群を探さない)。範囲外は no-op。
-    fn set_depth_base(&mut self, group: usize, plain: f32) {
-        if let Some(v) = self.depth_base.get_mut(group) {
-            *v = plain.clamp(-1.0, 1.0);
+    /// `ModRoutingDepth` の automation lane が書いた深さ (r.md #89 Q9)。`None` はつまみの値へ戻す。`group` は
+    /// `plan.depth_groups` の添字 (刻みごとに routing id から群を探さない)。範囲外は no-op。
+    fn set_depth_base(&mut self, plan: &ModPlan, group: usize, plain: Option<f64>) {
+        if let (Some(g), Some(v)) = (plan.depth_groups.get(group), self.depth_base.get_mut(group)) {
+            *v = plain.map_or(g.base_depth, |d| d as f32).clamp(-1.0, 1.0);
         }
     }
 
@@ -714,6 +714,12 @@ impl ModRuntime {
     #[must_use]
     pub fn depth_at(&self, group: usize) -> Option<f32> {
         self.depth.get(group).copied()
+    }
+
+    /// [`Self::depth_at`] の、変調を足す前の値 (レーンの値か、つまみの値)。
+    #[must_use]
+    pub fn depth_base_at(&self, group: usize) -> Option<f32> {
+        self.depth_base.get(group).copied()
     }
 
     /// `node` (`slot` 番) の、いまの刻みの速さ。音符の長さは、段のレーンがあればその段 (Hz のレーンと変調は含まない)。
@@ -868,7 +874,7 @@ pub fn tick(
         let plain = lane(l.store, &l.target);
         match l.to {
             LaneSlot::Param { slot, param } => rt.set_base(plan, slot, param, plain),
-            LaneSlot::Depth(i) => rt.set_depth_base(i, plain.map_or(plan.depth_groups[i].base_depth, |d| d as f32)),
+            LaneSlot::Depth(i) => rt.set_depth_base(plan, i, plain),
         }
     }
     if ctx.tick_index != rt.next_tick {
@@ -1043,7 +1049,7 @@ pub fn next_mark(
         &AutomationTarget::SongTempo,
         base,
         tempo.routings.iter(),
-        |id| plan.slot_of(id).map(|s| rt.value(s)),
+        |r| plan.slot_of(r.source_id).map(|s| rt.value(s)),
         |r| plan.depth_group_of(r.id).and_then(|g| rt.depth_at(usize::from(g))).unwrap_or(r.depth),
     )
     .max(1.0);

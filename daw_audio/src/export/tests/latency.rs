@@ -12,9 +12,10 @@ use std::thread::JoinHandle;
 
 use common::model::{
     AudioTap, AutoFilterSettings, AutomationClip, AutomationContent, AutomationCurve, AutomationLane, AutomationPoint, AutomationTarget,
-    AuxInputRoute, AuxOutputRoute, Clip, ClipContent, CompSettings, ContentId, Device, MidiContent,
-    NativeDevice, NativeParams, Note, Parallel, ParallelChain, PluginInstance, Send, SendMode, Split, TapPoint, TapSource,
-    Track, TrackBuiltinParam, for_each_native_mut,
+    AuxInputRoute, AuxOutputRoute, Clip, ClipContent, CompParam, CompSettings, ContentId, Device, FollowerConfig, LfoConfig, MidiContent, ModRate,
+    ModRateMode, ModRouting, ModSource, ModSourceKind, NativeDevice, NativeKind, NativeParamId, NativeParams, Note, Parallel,
+    ParallelChain, PluginInstance, Polarity, Send, SendMode, Split, SplitEdge, TapPoint, TapSource, Track, TrackBuiltinParam, for_each_native,
+    for_each_native_mut, for_each_parallel, plugins,
 };
 use common::os_event::NamedEvent;
 use common::plugin_format::PluginFormat;
@@ -398,6 +399,74 @@ impl Scene {
     }
 }
 
+/// `song` の音を通る所のつまみを全部、レーン・LFO・その両方のどれかで動かした曲。
+fn animated(song: &Song) -> Song {
+    let mut song = song.clone();
+    let lfo = |song: &mut Song, hz| {
+        let rate = ModRate { mode: ModRateMode::Free, hz, ..ModRate::default() };
+        let id = song.alloc_mod_source_id();
+        let kind = ModSourceKind::Lfo(LfoConfig { rate, ..LfoConfig::default() });
+        song.mod_sources.push(ModSource { id, owner_track_id: 0, color: [0.0; 3], kind, enabled: true });
+        id
+    };
+    let (fast, slow) = (lfo(&mut song, 7.0), lfo(&mut song, 3.0));
+    for at in 0..=song.tracks.len() {
+        let track = song.tracks.get(at);
+        let mut targets: Vec<(AutomationTarget, [f64; 2])> = Vec::new();
+        let mut knob = |param, range| targets.push((AutomationTarget::TrackBuiltin(param), range));
+        if let Some(t) = track {
+            knob(TrackBuiltinParam::Volume, [0.3, 1.0]);
+            knob(TrackBuiltinParam::Pan, [-0.8, 0.8]);
+            t.sends.iter().for_each(|s| knob(TrackBuiltinParam::SendGain { send_id: s.id, legacy_send_idx: None }, [0.1, 0.9]));
+        }
+        let devices = track.map_or(&song.master_fx_chain, |t| &t.devices);
+        for_each_parallel(devices, &mut |r| {
+            knob(TrackBuiltinParam::ParallelOutGain { parallel_id: r.id }, [0.4, 1.0]);
+            knob(TrackBuiltinParam::ParallelSelect { parallel_id: r.id }, [0.0, 0.9]);
+            knob(TrackBuiltinParam::DeviceMix { device_id: r.id }, [0.2, 1.0]);
+            for c in &r.chains {
+                knob(TrackBuiltinParam::ChainGain { chain_id: c.id }, [1.0, 0.3]);
+                knob(TrackBuiltinParam::ChainPan { chain_id: c.id }, [0.6, -0.6]);
+            }
+        });
+        plugins(devices).for_each(|p| knob(TrackBuiltinParam::DeviceMix { device_id: p.id }, [1.0, 0.3]));
+        for_each_native(devices, &mut |n| {
+            if n.kind() == NativeKind::Comp {
+                let param = NativeParamId::Comp(CompParam::Threshold);
+                targets.push((AutomationTarget::NativeParam { device_id: n.id, param }, [-35.0, -10.0]));
+            }
+        });
+        let (mut lanes, mut routings) = (Vec::new(), Vec::new());
+        for (k, (target, [from, to])) in (0u32..).zip(targets) {
+            if k % 3 != 1 {
+                // 途中でクリップの外 (レーンの既定値) へ出る。
+                let point = |id, time_beat, value| AutomationPoint { id, time_beat, value, curve: AutomationCurve::Linear };
+                let points = vec![point(1, 0.0, from), point(2, 0.4, to), point(3, 1.3, from)];
+                let curve = AutomationContent { points, next_point_id: 4 };
+                let content_id = song.alloc_content(ClipContent::Automation(curve), String::new());
+                let clip = AutomationClip { id: 1, content_id, length_beats: 1.4, ..AutomationClip::default() };
+                lanes.push(AutomationLane { id: k + 1, clips: vec![clip], ..AutomationLane::new(target.clone(), (from + to) / 2.0) });
+            }
+            if k % 3 != 0 {
+                let id = song.alloc_mod_routing_id();
+                routings.push(ModRouting { id, target, source_id: fast, depth: 0.3, polarity: Polarity::Bipolar, enabled: true });
+                // 深さも動く。
+                if k % 2 == 0 {
+                    let target = AutomationTarget::ModRoutingDepth { routing_id: id };
+                    let id = song.alloc_mod_routing_id();
+                    routings.push(ModRouting { id, target, source_id: slow, depth: 0.2, polarity: Polarity::Unipolar, enabled: true });
+                }
+            }
+        }
+        match song.tracks.get_mut(at) {
+            // 前からあるレーン (送りの音量) は、動かし方を選んだレーンに置き換える。
+            Some(t) => (t.automation_lanes, t.mod_routings) = (lanes, routings),
+            None => (song.song_lanes, song.song_mod_routings) = (lanes, routings),
+        }
+    }
+    song
+}
+
 /// `song` の内蔵 device の遅れを取った曲。
 fn without_latency(song: &Song) -> Song {
     let mut song = song.clone();
@@ -425,13 +494,14 @@ fn mismatch(want: &StereoCapture, got: &StereoCapture) -> Option<String> {
     Some(format!("{at} サンプル目が L {} / R {} (正しくは L {} / R {})", got.l[at], got.r[at], want.l[at], want.r[at]))
 }
 
-/// 遅れの無い同じ曲を長いバッファで描いた音との食い違い。
+/// 遅れの無い同じ曲を長いバッファで描いた音との食い違い。短いバッファの長さは、内蔵 device が値を引き直す刻み
+/// (`native_dsp::CONTROL`) の倍数 — 刻みの途中で切ると、遅れが無くてもバッファの頭で引き直すぶん変わる。
 fn first_difference(song: &Song, scope: RenderScope, beats: f64) -> Option<String> {
     let want = render(&without_latency(song), &DeviceLatencies::new(), scope, beats, MAX_FRAMES);
     if peak(&want) <= 0.01 {
         return Some(format!("前提: 鳴っている (peak {})", peak(&want)));
     }
-    [("遅れを申告", MAX_FRAMES), ("短いバッファ", 200)].into_iter().find_map(|(what, block)| {
+    [("遅れを申告", MAX_FRAMES), ("短いバッファ", 208)].into_iter().find_map(|(what, block)| {
         mismatch(&want, &render(song, &declared(song), scope, beats, block)).map(|d| format!("{what}: {d}"))
     })
 }
@@ -655,7 +725,7 @@ impl Dealer {
             })
             .collect();
         let active_chain = chains[0].id;
-        let split = self.pick(&[Split::None, Split::None, Split::MidSide, Split::Selector { active_chain, fade_ms: 20.0 }]);
+        let split = self.pick(&[Split::None, Split::None, Split::MidSide, Split::Selector { active_chain, fade_ms: 5.0 }]);
         Device::Parallel(Parallel { id: next_id(), chains, split, ..Parallel::new() })
     }
 
@@ -765,14 +835,113 @@ fn 遅れを申告する_device_を挿しても音は変わらない() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// レーンと変調で動くつまみは、そこを流れる音と一緒に遅れる。
+#[test]
+fn 遅れを申告する_device_を挿しても_動くつまみは同じ音に掛かる() {
+    let dir = bounce_temp_dir("pdc_animated");
+    let wrong: Vec<String> = scenes(&dir)
+        .iter()
+        .filter_map(|(name, song)| first_difference(&animated(song), RenderScope::Mix, 2.0).map(|d| format!("{name} — {d}")))
+        .collect();
+    assert!(wrong.is_empty(), "{} 曲\n{}", wrong.len(), wrong.join("\n"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 別のトラックの音量で動く変調 (ダッキング) は、聴く音と掛かる音の遅れの差だけ待つ。聴く音の方が遅ければ、待たずに効く。
+#[test]
+fn ダッキングは聴く音に合わせて掛かる() {
+    let dir = bounce_temp_dir("pdc_duck");
+    // (聴くトラックの遅れ, 掛かるトラックの遅れ)。follower の値は刻み (64 サンプル) ごとに読むので、聴く側はその倍数。
+    let duck = |heard: u32, ducked: u32, by_depth: bool| {
+        let mut s = Scene::new(&dir);
+        let kick = s.note_track(vec![synth(heard)]);
+        let pad = s.audio_track(vec![fx(ducked)]);
+        let kind = ModSourceKind::EnvelopeFollower { tap: Some(AudioTap::post_fader(kick)), follower: FollowerConfig::default() };
+        s.song.mod_sources.push(ModSource { id: 1, owner_track_id: pad, color: [0.0; 3], kind, enabled: true });
+        let target = AutomationTarget::TrackBuiltin(TrackBuiltinParam::Volume);
+        let mut route = |id, target, source_id, depth| {
+            s.edit(pad).mod_routings.push(ModRouting { id, target, source_id, depth, polarity: Polarity::Unipolar, enabled: true });
+        };
+        if by_depth {
+            // LFO が音量を揺らす深さを、follower が動かす。
+            route(2, target, 2, 0.0);
+            route(1, AutomationTarget::ModRoutingDepth { routing_id: 2 }, 1, -0.9);
+            let kind = ModSourceKind::Lfo(LfoConfig { rate: ModRate { mode: ModRateMode::Free, hz: 5.0, ..ModRate::default() }, ..LfoConfig::default() });
+            // 止めてあるソースとクリップの無いレーンは、深さを動かさない。
+            for (id, enabled) in [(2, true), (3, false)] {
+                s.song.mod_sources.push(ModSource { id, owner_track_id: pad, color: [0.0; 3], kind: kind.clone(), enabled });
+            }
+            let depth = AutomationTarget::ModRoutingDepth { routing_id: 2 };
+            s.edit(pad).mod_routings.push(ModRouting { id: 3, target: depth.clone(), source_id: 3, depth: 0.5, polarity: Polarity::Unipolar, enabled: true });
+            s.edit(pad).automation_lanes.push(AutomationLane { id: 1, ..AutomationLane::new(depth, 0.0) });
+        } else {
+            route(1, target, 1, -0.9);
+        }
+        s.song.enforce_edit_invariants();
+        s.song
+    };
+    for by_depth in [false, true] {
+        let song = duck(0, 0, by_depth);
+        let want = render(&song, &declared(&song), RenderScope::Mix, 1.0, MAX_FRAMES);
+        let mut off = song.clone();
+        off.tracks.iter_mut().for_each(|t| t.mod_routings.clear());
+        let dry = render(&off, &declared(&off), RenderScope::Mix, 1.0, MAX_FRAMES);
+        assert!(mismatch(&dry, &want).is_some(), "前提: 音量が下がっている");
+        for (heard, ducked) in [(0, 300), (640, 640), (320, 1_500)] {
+            let song = duck(heard, ducked, by_depth);
+            let got = render(&song, &declared(&song), RenderScope::Mix, 1.0, MAX_FRAMES);
+            assert_eq!(mismatch(&want, &got), None, "聴く音の遅れ {heard} / 掛かる音の遅れ {ducked} / 深さを動かす {by_depth}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// クロスオーバーの係数は、動き始めから 16 サンプルごとに組み直すので、遅れもその倍数にして、止まらない範囲で動かす。
+#[test]
+fn クロスオーバーの周波数も通る音に合わせて動く() {
+    let dir = bounce_temp_dir("pdc_bands");
+    let bands = |latency: u32| {
+        let mut s = Scene::new(&dir);
+        let chains = [0.2, 1.0, 0.5].map(|gain| ParallelChain { id: next_id(), gain, ..ParallelChain::new("") }).to_vec();
+        let parallel_id = next_id();
+        let split = Parallel { id: parallel_id, chains, split: Split::DEFAULT_FREQUENCY3, ..Parallel::new() };
+        let t = s.audio_track(vec![fx(latency), Device::Parallel(split)]);
+        let kind = ModSourceKind::Lfo(LfoConfig { rate: ModRate { mode: ModRateMode::Free, hz: 5.0, ..ModRate::default() }, ..LfoConfig::default() });
+        s.song.mod_sources.push(ModSource { id: 1, owner_track_id: t, color: [0.0; 3], kind, enabled: true });
+        for (id, edge) in [(1, SplitEdge::LowMid), (2, SplitEdge::MidHigh)] {
+            let target = AutomationTarget::TrackBuiltin(TrackBuiltinParam::ParallelSplitFreq { parallel_id, edge });
+            s.edit(t).mod_routings.push(ModRouting { id, target, source_id: 1, depth: 0.1, polarity: Polarity::Bipolar, enabled: true });
+        }
+        s.song.enforce_edit_invariants();
+        s.song
+    };
+    let render = |song: &Song| render(song, &declared(song), RenderScope::Mix, 1.0, MAX_FRAMES);
+    let want = render(&bands(0));
+    let mut still = bands(0);
+    still.tracks.iter_mut().for_each(|t| t.mod_routings.clear());
+    assert!(mismatch(&render(&still), &want).is_some(), "前提: 音が変わっている");
+    assert_eq!(mismatch(&want, &render(&bands(640))), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn でたらめに組んだ曲でも遅れは音に出ない() {
+    dealt_songs_ignore_latency("pdc_dealt", Song::clone);
+}
+
+#[test]
+fn でたらめに組んだ曲の_動くつまみも同じ音に掛かる() {
+    dealt_songs_ignore_latency("pdc_dealt_animated", animated);
+}
+
+/// でたらめに組んだ曲を `edit` で直して、遅れが音に出ないことを確かめる。
+fn dealt_songs_ignore_latency(name: &str, edit: fn(&Song) -> Song) {
     const LANES: u64 = 4;
     let lane = |k: u64| {
-        let dir = bounce_temp_dir(&format!("pdc_dealt_{k}"));
+        let dir = bounce_temp_dir(&format!("{name}_{k}"));
         let check = |seed| {
             let (song, scope) = Dealer::song(&dir, seed);
-            first_difference(&song, scope, 1.9).map(|d| format!("{seed} ({scope:?}) — {d}"))
+            first_difference(&edit(&song), scope, 1.9).map(|d| format!("{seed} ({scope:?}) — {d}"))
         };
         let wrong: Vec<String> = (0..30).filter_map(|i| check(i * LANES + k)).collect();
         let _ = std::fs::remove_dir_all(&dir);

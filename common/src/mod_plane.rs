@@ -300,6 +300,8 @@ pub struct ModTickPlane {
     depth_col_of: Vec<(u32, u32)>,
     /// `rows * depth_ids.len()` の row-major。深さも刻みごとに動く。
     depths: Vec<f32>,
+    /// `depths` の、変調を足す前の値 (同じ並び)。
+    depth_bases: Vec<f32>,
     /// ノート起点のソースの列 (昇順)。
     note_cols: Vec<u32>,
     /// `rows * note_cols.len()` の row-major。ボイスが自分の note-on からの時刻で評価するときのつまみ。
@@ -322,6 +324,7 @@ impl ModTickPlane {
             depth_ids: Vec::with_capacity(depth_cols),
             depth_col_of: Vec::with_capacity(depth_cols),
             depths: Vec::with_capacity(depth_cols * ticks),
+            depth_bases: Vec::with_capacity(depth_cols * ticks),
             note_cols: Vec::with_capacity(note_cols),
             note_params: Vec::with_capacity(note_cols * ticks),
             lead: crate::mod_graph::MOD_TICK_FRAMES,
@@ -346,6 +349,7 @@ impl ModTickPlane {
         self.depth_ids.extend_from_slice(depth_ids);
         index(&mut self.depth_col_of, depth_ids);
         self.depths.clear();
+        self.depth_bases.clear();
         self.note_cols.clear();
         self.note_cols.extend_from_slice(note_cols);
         self.note_params.clear();
@@ -371,6 +375,12 @@ impl ModTickPlane {
         }
     }
 
+    /// [`Self::push_row`] で足した行の、変調を足す前の深さ (`depth_ids` と同じ並び)。
+    pub fn push_depth_bases(&mut self, bases: impl Iterator<Item = f32>) {
+        self.depth_bases.extend(bases);
+        debug_assert_eq!(self.depth_bases.len(), self.depths.len());
+    }
+
     /// [`Self::push_row`] で足した行の、ノート起点のソースのつまみ (`note_cols` と同じ並び)。
     pub fn push_note_params(&mut self, params: impl Iterator<Item = NoteParams>) {
         self.note_params.extend(params);
@@ -385,6 +395,7 @@ impl ModTickPlane {
         }
         cut(&mut self.values, n * self.ids.len());
         cut(&mut self.depths, n * self.depth_ids.len());
+        cut(&mut self.depth_bases, n * self.depth_ids.len());
         cut(&mut self.note_params, n * self.note_cols.len());
     }
 
@@ -400,6 +411,7 @@ impl ModTickPlane {
         copy(&mut self.depth_ids, &src.depth_ids);
         copy(&mut self.depth_col_of, &src.depth_col_of);
         copy(&mut self.depths, &src.depths);
+        copy(&mut self.depth_bases, &src.depth_bases);
         copy(&mut self.note_cols, &src.note_cols);
         copy(&mut self.note_params, &src.note_params);
         self.lead = src.lead;
@@ -428,6 +440,7 @@ impl ModTickPlane {
             depth_ids: &self.depth_ids,
             depth_col_of: &self.depth_col_of,
             depths: &self.depths,
+            depth_bases: &self.depth_bases,
             note_cols: &self.note_cols,
             note_params: &self.note_params,
             lead: self.lead,
@@ -454,6 +467,8 @@ pub struct ModTickPlaneRef<'a> {
     /// `(routing id, 列)` を id 昇順に並べた索引。空なら `depth_ids` を線形に引く。
     pub depth_col_of: &'a [(u32, u32)],
     pub depths: &'a [f32],
+    /// `depths` の、変調を足す前の値 ([`Self::depth_base_at_frame`])。
+    pub depth_bases: &'a [f32],
     /// ノート起点のソースの列と、行ごとのつまみ ([`Self::note_params_at`])。
     pub note_cols: &'a [u32],
     pub note_params: &'a [NoteParams],
@@ -477,6 +492,13 @@ impl<'a> ModTickPlaneRef<'a> {
     #[must_use]
     pub const fn with_nodes(self, nodes: &'a [crate::mod_graph::ModNode]) -> Self {
         Self { nodes, ..self }
+    }
+
+    /// 面に `source_id` の値があるか ([`Self::scalar_at_frame_opt`] が値を返すか)。
+    #[must_use]
+    #[inline]
+    pub fn has_source(&self, source_id: u32) -> bool {
+        self.rows() > 0 && self.column(source_id).is_some()
     }
 
     /// `source_id` のソース (評価計画に載っている = 有効なソースだけ)。
@@ -543,6 +565,7 @@ impl<'a> ModTickPlaneRef<'a> {
             depth_ids,
             depth_col_of: &[],
             depths,
+            depth_bases: &[],
             note_cols: &[],
             note_params: &[],
             lead,
@@ -651,6 +674,18 @@ impl<'a> ModTickPlaneRef<'a> {
     #[must_use]
     #[inline]
     pub fn depth_at_frame(&self, routing_id: u32, frame: u32) -> Option<f32> {
+        self.depth_cell(self.depths, routing_id, frame)
+    }
+
+    /// [`Self::depth_at_frame`] の、変調を足す前の値 (レーンの値か、つまみの値)。
+    #[must_use]
+    pub fn depth_base_at_frame(&self, routing_id: u32, frame: u32) -> Option<f32> {
+        self.depth_cell(self.depth_bases, routing_id, frame)
+    }
+
+    /// 深さの表 `table` の、`routing_id` の列の値 (刻みの間は線形補間)。
+    #[inline]
+    fn depth_cell(&self, table: &[f32], routing_id: u32, frame: u32) -> Option<f32> {
         let rows = self.rows();
         if rows == 0 {
             return None;
@@ -659,11 +694,11 @@ impl<'a> ModTickPlaneRef<'a> {
         let col = self.depth_column(routing_id)?;
         let dcols = self.depth_ids.len();
         let (a, b, t) = self.segment(frame);
-        let va = *self.depths.get(a.min(rows - 1) * dcols + col)?;
+        let va = *table.get(a.min(rows - 1) * dcols + col)?;
         if b >= rows {
             return Some(va);
         }
-        let vb = self.depths.get(b * dcols + col).copied().unwrap_or(va);
+        let vb = table.get(b * dcols + col).copied().unwrap_or(va);
         Some(va + (vb - va) * t)
     }
 }

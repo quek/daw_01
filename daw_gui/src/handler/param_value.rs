@@ -112,9 +112,9 @@ impl AppData {
         let doc = &self.cur.song_doc;
         let song = doc.song();
         match target {
-            T::NativeParam { device_id, param } => doc.native_by_id(*device_id)?.param(*param).map(f64::from),
-            T::MasterLimiter(p) => Some(f64::from(song.master_limiter.param(*p))),
-            T::TrackBuiltin(param) => track_builtin_value(doc, owner, param),
+            T::NativeParam { .. } | T::MasterLimiter(_) | T::TrackBuiltin(_) => {
+                song.knob_value(song.track_by_id(owner), target, |id| doc.device_by_id(id), |id| doc.chain_by_id(id).map(|(_, c)| c))
+            }
             T::PluginParam { device_id, param_id, .. } => {
                 let inst = doc.plugin_by_id(*device_id)?;
                 if inst.song_owns_param_values() {
@@ -193,37 +193,6 @@ impl AppData {
     /// 種類ごとの常識値 ([`fallback_plain`]: model の既定値)。
     pub(crate) fn lane_default_for_target(&self, owner: u32, target: &AutomationTarget) -> f64 {
         self.target_plain_value(owner, target).unwrap_or_else(|| fallback_plain(target))
-    }
-}
-
-/// `TrackBuiltin` の現在値。Volume / Pan / Mute / SendGain は `owner` の track、Chain / Parallel は
-/// id (master fx chain の中でも引ける、`SongDoc` の node 索引)。
-fn track_builtin_value(doc: &SongDoc, owner: u32, param: &common::model::TrackBuiltinParam) -> Option<f64> {
-    use common::model::TrackBuiltinParam as B;
-    let song = doc.song();
-    match param {
-        B::Volume => song.track_by_id(owner).map(|t| f64::from(t.volume)),
-        B::Pan => song.track_by_id(owner).map(|t| f64::from(t.pan)),
-        B::Mute => song.track_by_id(owner).map(|t| f64::from(u8::from(t.muted))),
-        // A6 (r.md #8) / v29: send は安定 send id で引く。
-        B::SendGain { send_id, .. } => {
-            song.track_by_id(owner)?.sends.iter().find(|s| s.id == *send_id).map(|s| f64::from(s.gain))
-        }
-        // r.md #110: Parallel chain の gain / pan (安定 chain id で引く)。
-        B::ChainGain { chain_id } => doc.chain_by_id(*chain_id).map(|(_, c)| f64::from(c.gain)),
-        B::ChainPan { chain_id } => doc.chain_by_id(*chain_id).map(|(_, c)| f64::from(c.pan)),
-        B::ParallelOutGain { parallel_id } => doc.parallel_by_id(*parallel_id).map(|r| f64::from(r.out_gain)),
-        // r.md #112: 分割が off の Parallel は既定の境界周波数を出す。
-        B::ParallelSplitFreq { parallel_id, edge } => doc
-            .parallel_by_id(*parallel_id)?
-            .split
-            .freq(*edge)
-            .or_else(|| common::model::Split::DEFAULT_FREQUENCY3.freq(*edge))
-            .map(f64::from),
-        // r.md #114: アクティブ chain の中央の位置 (Selector でなければ中央 0.5)。
-        B::ParallelSelect { parallel_id } => doc.parallel_by_id(*parallel_id).map(|r| f64::from(r.select_pos())),
-        // r.md #151: device の Mix (種類を問わず device id で引く)。
-        B::DeviceMix { device_id } => song.device_by_id(*device_id).map(|d| f64::from(d.mix())),
     }
 }
 

@@ -19,6 +19,8 @@ pub mod execute;
 pub mod follower;
 /// r.md #156: デバイス入力をトラックのチェーン入口へ流す受け皿。
 pub mod input_stage;
+/// 遅れのある所のつまみの値の線。
+pub mod late_values;
 mod mix;
 pub mod native;
 mod note_delay;
@@ -39,6 +41,7 @@ pub use delay_line::DelayLine;
 pub use execute::execute_schedule_post_dispatch;
 pub use execute::{process_master_fx_chain, process_track_owned, render_master_buffer, prepare_block, set_pd_transport};
 pub use follower::{FollowerHist, FollowerSlot};
+pub use late_values::{LateValues, ValuePlane};
 pub use native::{DeviceScopeTap, NativeIo, ScopeSink};
 pub use profile::GraphProfile;
 pub use program::{ChainOp, ChainProgram, ProgramCtx, run_chain_program};

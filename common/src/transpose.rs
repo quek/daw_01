@@ -69,7 +69,7 @@ where
         Some((lane, clip)) => lane_value_in_clip(lane, clip, &song.clip_contents, beat),
         None => f64::from(song.transpose),
     };
-    quantize_transpose(apply_modulation_over(&AutomationTarget::SongTranspose, base, routings, scalar, depth))
+    quantize_transpose(apply_modulation_over(&AutomationTarget::SongTranspose, base, routings, |r| scalar(r.source_id), depth))
 }
 
 /// 移調を決める lane (`song_lanes` の並び順で最初の有効な `SongTranspose`)。off-RT 用 (RT は置き場の索引で引く)。

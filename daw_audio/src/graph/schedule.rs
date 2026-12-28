@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use common::model::SendMode;
 
 use super::delay_line::{Delay, DelayLine};
+use super::late_values::LateValues;
 use super::program::{ChainProgram, KeyTo};
 use super::render_graph::BLOCK_SLOTS;
 
@@ -89,7 +90,9 @@ pub enum NodeOp {
     /// is read live (not baked into the schedule) so knob drags / `SendGain`
     /// automation apply without recompiling, and a disabled send contributes
     /// silence. v29: `send_id` は `Send::id` (安定 id)。
-    MixSend { src_track_idx: u32, mode: SendMode, dst: u32, send_id: u32, delay: Option<Delay> },
+    ///
+    /// `gain` = 送り元の音が遅れているときの、`SendGain` のカーブの線 ([`Schedule::send_gains`] の index)。
+    MixSend { src_track_idx: u32, mode: SendMode, dst: u32, send_id: u32, delay: Option<Delay>, gain: Option<u32> },
 
     /// パラアウト (`docs/plan_paraout.md`): `owner` (song-track index か [`MASTER_OWNER`]) の plugin `device_id` が
     /// aux 出力 `port` (`pd.buffer_aux_out[port]`) に書いた音を、`dst_track` の合流へ足す。plugin が合流より後に
@@ -169,6 +172,11 @@ pub struct Schedule {
     pub delay_lines: Vec<DelayLine>,
     /// `delay_lines` と平行な stable key (§5 D 状態移送用)。
     pub delay_keys: Vec<DelayKey>,
+    /// 遅れのある送り元の `SendGain` の線。送りの手は送り元の program を読めない (次のブロックの手が先に進めうる) ので、
+    /// 送りごとに持つ。
+    pub send_gains: Vec<LateValues>,
+    /// `send_gains` と平行な `(送り元の track id, send id)`。
+    pub send_gain_keys: Vec<(u32, u32)>,
     /// docs/plan_modulation.md §3: per-`ModSource` envelope follower state +
     /// baked coefficients, indexed by slot。`NodeOp::EnvelopeFollow { slot, .. }`
     /// advances `follower_slots[slot].env` each buffer; engine はそれを
@@ -374,6 +382,8 @@ impl Schedule {
             nodes: Vec::new(),
             delay_lines: Vec::new(),
             delay_keys: Vec::new(),
+            send_gains: Vec::new(),
+            send_gain_keys: Vec::new(),
             follower_slots: Vec::new(),
             follower_hists: Vec::new(),
             follower_keys: Vec::new(),
@@ -411,6 +421,13 @@ impl Schedule {
             }
         }
         hint = 0;
+        for (i, key) in self.send_gain_keys.iter().enumerate() {
+            if let Some(j) = old.state_keys.send_gains.find_near(&old.send_gain_keys, *key, hint) {
+                self.send_gains[i].adopt_state_from(&mut old.send_gains[j]);
+                hint = j + 1;
+            }
+        }
+        hint = 0;
         for (i, key) in self.follower_keys.iter().enumerate() {
             if *key == 0 {
                 continue; // 未採番 sentinel は identity にならない
@@ -439,6 +456,7 @@ impl Schedule {
     pub fn index_state_keys(&mut self) {
         self.state_keys = ScheduleKeys {
             delay: KeyIndex::build(self.delay_keys.iter().copied()),
+            send_gains: KeyIndex::build(self.send_gain_keys.iter().copied()),
             followers: KeyIndex::build(self.follower_keys.iter().copied()),
             programs: KeyIndex::build(self.track_programs.iter().map(|p| p.track_id)),
         };
@@ -449,6 +467,7 @@ impl Schedule {
 #[derive(Debug, Default)]
 pub struct ScheduleKeys {
     delay: KeyIndex<DelayKey>,
+    send_gains: KeyIndex<(u32, u32)>,
     followers: KeyIndex<u32>,
     programs: KeyIndex<u32>,
 }
