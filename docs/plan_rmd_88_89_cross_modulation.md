@@ -377,9 +377,11 @@ pub struct ScrubableNumberStyle {
   `SetModSourceGain` / `SetModSourceMode` / `SetModSourceRectify` / `SetModSourceBand` を追加。
 - **バッジ**: 輪に属するソースに `⟳`、audio tier に「位置依存」。ヘッダ行に出す
   (行を太らせない)。可変背景ではないが、暗チップ + 明色文字でコントラストを保証する。
-- **プレビュー** (Q8): クロス変調が掛かっているソースは、再生位置中心の時間窓をスクロールさせ、
-  変調前の形を薄く重ねる (Random が既にこの形: `modulation_rack.rs:178-184`)。カーソル位相は
-  **engine が publish する実位相** (`mod_phases`) を読む — 自前計算しない。
+- **プレビュー** (Q8): 変調かオートメーションレーンがつまみを動かしているソースは、再生位置中心の時間窓を
+  スクロールさせ、設定のままの形を薄く重ねる (レーンも含めるのは 2026-12-28 のユーザーの決定)。効いていないレーン
+  (選んでいない方の速さ、切ったレーン、バイパス中) では切り替えない。位相は **engine が publish する実位相**
+  (`ModPlane::phases`) から続ける — 自前計算しない (`modulation_rack/preview.rs` の `MovedSource`)。
+  ADSR だけは 1 回分の形のまま、いま効いている値で描く (同日のユーザーの決定)。
 - **プレビューの秒 SSoT** (#88-7): `beat*60/bpm` をやめ、`common::automation::beats_to_samples` を
   通した秒に寄せる。**beat と secs は必ず同時に同じ SSoT へ寄せること** — 片方だけ直すと
   再生中に成立していた偶然の一致が壊れて悪化する。

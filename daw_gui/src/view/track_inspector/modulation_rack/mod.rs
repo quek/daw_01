@@ -161,7 +161,7 @@ pub(super) fn draw_modulation_rack(
     // その逆が起きる)。 バッジは plan を読むだけ。
     //
     // `anchor_secs` は `FromBeat` の anchor の秒換算。 バッジ (`in_cycle` / `tier`) は
-    // 読まないが、 **この plan はプレビューの評価入力でもある** (`preview::cross_mod_window`
+    // 読まないが、 **この plan はプレビューの評価入力でもある** (`preview::MovedSource`
     // → `mod_graph::tick`)。 0 で埋めると Hz モードの ⟲here がプレビュー上だけ
     // FreeRun として描かれるので、 transport 位置と同じ写像で解決する。
     let plan = common::mod_graph::build_plan(app.cur.song_doc.song(), 0, |anchor_beat| {
