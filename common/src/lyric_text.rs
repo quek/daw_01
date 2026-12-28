@@ -485,12 +485,35 @@ pub fn reflow(was: &[Note], now: &mut crate::model::MidiContent) {
     let was: std::collections::HashMap<u32, usize> = was.into_iter().zip(0..).collect();
     let mut al = align(&now.lyric_text, &now.lyric_readings, &now.notes);
     al.pairs.retain(|(id, slot)| was.get(id) != Some(slot));
-    let mut updates: std::collections::HashMap<u32, String> = lyric_updates(&al, &now.notes).into_iter().collect();
-    for n in &mut now.notes {
+    write_kana(&al, &mut now.notes);
+}
+
+/// 対応 `al` のとおりに、ノートへかなを書く。
+fn write_kana(al: &Alignment, notes: &mut [Note]) {
+    let mut updates: std::collections::HashMap<u32, String> = lyric_updates(al, notes).into_iter().collect();
+    for n in notes {
         if let Some(kana) = updates.remove(&n.id) {
             n.lyric = Some(kana);
         }
     }
+}
+
+/// 聞いた読み `(漢字など, かな)` のうち、本文がまだ知らないものを表に入れて流し込む。かなを変えるのは、その読みで受け持つ字が
+/// 変わった (分かった) ノートだけ ([`reflow`] と同じく、手で直したかなは戻らない)。表に入れたら `true`。
+pub fn add_readings(content: &mut crate::model::MidiContent, readings: &[(String, String)]) -> bool {
+    let missing = missing_readings(&content.lyric_text, &content.lyric_readings);
+    let new: Vec<_> = readings.iter().filter(|(surface, _)| missing.iter().any(|q| &q.surface == surface)).cloned().collect();
+    if new.is_empty() {
+        return false;
+    }
+    let was = align(&content.lyric_text, &content.lyric_readings, &content.notes);
+    content.lyric_readings.extend(new);
+    let mut al = align(&content.lyric_text, &content.lyric_readings, &content.notes);
+    // ノートは同じなので、n 番目のノートはどちらでも n 番目の字を受け持つ。
+    let slots = &al.slots;
+    al.pairs.retain(|&(_, k)| was.slots.get(k).map(|s| &s.kana) != slots.get(k).map(|s| &s.kana));
+    write_kana(&al, &mut content.notes);
+    true
 }
 
 /// ノートの歌詞を `(id, 歌詞)` で直したときに、本文へ書き戻す (本文が空なら何もしない)。書き戻せない

@@ -630,12 +630,26 @@ fn a_reading_that_arrives_midway_does_not_end_the_run() {
     let start = row(&app);
     time(&mut app, NudgeStep::Grid, 5);
     assert_ne!(row(&app)[1], start[1], "前提: 途中のノートに重なっている");
-    let project = app.pk();
-    let (readings_in, queried) = (vec![("雪".to_string(), "ゆき".to_string())], vec!["雪".to_string()]);
-    app.handle_event(AppEvent::Lyrics(daw_gui::event_lyrics::LyricEvent::ReadingsLoaded { project, readings: readings_in, queried }));
+    let arrive = |app: &AppData| {
+        let (project, readings, queried) = (app.pk(), vec![("雪".into(), "ゆき".into())], vec!["雪".into()]);
+        AppEvent::Lyrics(daw_gui::event_lyrics::LyricEvent::ReadingsLoaded { project, readings, queried })
+    };
+    app.handle_event(arrive(&app));
     assert_eq!(readings(&app), 1, "前提: 読みが入った");
     time(&mut app, NudgeStep::Grid, -5);
-    assert_eq!((row(&app), readings(&app)), (start, 1), "届いた読みは消えない");
+    assert_eq!((row(&app), readings(&app)), (start.clone(), 1), "届いた読みは消えない");
+
+    // 書き出し中で曲に入らなかった読みは、次の 1 押しでも入らない。
+    app.edit_song(|song| {
+        song.clip_contents.get_mut(&landed).and_then(ClipContent::midi_mut).unwrap().lyric_readings.clear();
+    });
+    time(&mut app, NudgeStep::Grid, 5);
+    app.cur.transport.export_stage = Some(daw_gui::app_types::ExportStage::AudioRender { done: 0, total: 0 });
+    app.handle_event(arrive(&app));
+    app.cur.transport.export_stage = None;
+    assert_eq!(readings(&app), 0, "前提: 書き出し中は入らない");
+    time(&mut app, NudgeStep::Grid, -5);
+    assert_eq!((row(&app), readings(&app)), (start, 0));
 }
 
 /// 続けて押す間にロックを外したら、外したトラックのノートも一緒に動く。

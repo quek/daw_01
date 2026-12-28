@@ -134,7 +134,8 @@ impl AppData {
     }
 
     /// 利用者の操作でない書き込み `edit` (届いた読みの流し込み。変えたら `true`) を、曲の全部の MIDI の中身に行う。続けて動かして
-    /// いる途中なら、押し始めの控えにも同じことをする (続きは切れず、次の 1 押しで書き込みが戻ることもない)。
+    /// いる途中なら、押し始めの控えにも同じことをする (続きは切れず、次の 1 押しで書き込みが戻ることもない)。書き出し中で曲に
+    /// 入らないときは、控えにも入れない。
     pub(super) fn edit_midi_contents_during_nudge(&mut self, edit: impl Fn(&mut MidiContent) -> bool) {
         let song = self.cur.song_doc.song();
         let run = self.cur.peph.nudge_run.take().filter(|run| run.after.reread(song) == run.after);
@@ -146,7 +147,9 @@ impl AppData {
             changed
         });
         self.cur.peph.nudge_run = run.map(|mut run| {
-            run.before.contents_mut().for_each(|content| _ = edit(content));
+            if !self.cur.song_doc.export_locked() {
+                run.before.contents_mut().for_each(|content| _ = edit(content));
+            }
             NudgeRun { after: run.after.reread(self.cur.song_doc.song()), ..run }
         });
     }

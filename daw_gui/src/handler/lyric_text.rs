@@ -88,25 +88,8 @@ impl AppData {
         if readings.is_empty() {
             return;
         }
-        self.edit_midi_contents_during_nudge(|content| take_readings(content, readings));
+        self.edit_midi_contents_during_nudge(|content| common::lyric_text::add_readings(content, readings));
     }
-}
-
-/// 届いた読み `readings` を使う本文なら、表に入れて流し込み直す (ほかの本文のノートには触らない)。変えたら `true`。
-fn take_readings(c: &mut common::model::MidiContent, readings: &[(String, String)]) -> bool {
-    if c.lyric_text.is_empty() {
-        return false;
-    }
-    let missing = common::lyric_text::missing_readings(&c.lyric_text, &c.lyric_readings);
-    let mut got = false;
-    for (surface, reading) in readings.iter().filter(|(surface, _)| missing.iter().any(|q| &q.surface == surface)) {
-        c.lyric_readings.insert(surface.clone(), reading.clone());
-        got = true;
-    }
-    if got {
-        common::lyric_text::apply(c);
-    }
-    got
 }
 
 /// クリップ `clip` の MIDI の中身。
@@ -186,13 +169,18 @@ mod tests {
     #[test]
     fn 同じクリップの中の操作は本文を変えず_かなを流し直す() {
         type Edit = (&'static str, &'static str, fn(&mut AppData));
-        let edits: [Edit; 6] = [
+        let edits: [Edit; 7] = [
             ("消す", "さ・く", |app| app.handle_event(AppEvent::DeleteNotes(vec![note(A, 2)]))),
             // 押し出された最後のノートは本文が足りずに余り、今のかなのまま。
             ("描く", "さ・く・ら・ら", |app| app.handle_event(AppEvent::PlaceNotes(NotePlacement::drawing(A, 1.5, 0.25, 64, false)))),
             ("動かす", "さ・く・ら", |app| app.handle_event(AppEvent::PlaceNotes(NotePlacement::moving([(note(A, 1), 3.0, 60)])))),
             ("上書きで消す", "さ・く", |app| app.handle_event(AppEvent::PlaceNotes(NotePlacement::moving([(note(A, 3), 1.0, 60)])))),
             ("割る", "さ・く・ら・ら", |app| split(app, 0.5)),
+            ("ステップ入力", "さ・く・ら・ら", |app| {
+                app.handle_event(AppEvent::SetClipSelection(vec![A]));
+                (app.cur.recording.step_size_beats, app.cur.recording.step_cursor) = (0.25, Some((A, 1.5)));
+                app.step_input_note_on(64, 100);
+            }),
             ("結合", "さ・く", |app| {
                 app.handle_event(AppEvent::SetNoteSelection(vec![note(A, 1), note(A, 2)]));
                 app.handle_event(AppEvent::SplitJoin(SplitJoinEvent::Join { surface: SplitSurface::Notes }));
@@ -248,6 +236,23 @@ mod tests {
         app.handle_event(AppEvent::PlaceNotes(NotePlacement::moving([(note(A, 1), 0.0, 65)])));
         app.handle_event(AppEvent::DeleteNotes(vec![note(A, 2)]));
         assert_eq!(lyrics(&app, A), pair("さくら", "しゃら・く"));
+
+        // 漢字の読みが届いても、その読みと関係の無いノートは戻らない。続けて動かして隣へ移っている途中でも同じ。
+        for away in [0, 1] {
+            let mut app = app_with(sung("さく雪", 4, 60), sung("", 0, 62));
+            app.handle_event(AppEvent::SetNoteLyrics(vec![(note(A, 1), Some("しゃら".into()))]));
+            app.handle_event(AppEvent::SetNoteSelection(vec![note(A, 1)]));
+            let press = |app: &mut AppData, steps| app.handle_event(AppEvent::NudgeSelectedNoteTime { step: NudgeStep::Bar, steps });
+            press(&mut app, 2 * away);
+            let readings = LyricEvent::ReadingsLoaded { project: app.pk(), readings: vec![pair("雪", "ゆき")], queried: vec!["雪".into()] };
+            app.handle_event(AppEvent::Lyrics(readings));
+            press(&mut app, away);
+            if away == 1 {
+                assert_eq!(lyrics(&app, B), pair("", "しゃら"));
+                press(&mut app, -3);
+            }
+            assert_eq!(lyrics(&app, A), pair("さく雪", "しゃら・く・ゆ・き"), "{away}");
+        }
     }
 
     /// 写しと貼り付けは、別のクリップへ入れても本文を変えない (歌詞が原本で、そこへノートを足したのと同じ)。写したノートは先の本文を
