@@ -25,15 +25,21 @@ const WINDOW_CYCLES: f64 = 4.0;
 const MAX_TICKS: i64 = 2048;
 const MIN_TICKS: i64 = PREVIEW_POINTS as i64;
 
+/// 再生位置より後ろの note-on を、いまのノートとみなす幅 (秒)。再生位置とボイスは別々に届くので、少し前後する。
+const VOICE_LEAD_SECS: f64 = 0.1;
+
 /// r.md #117: ソース `sid` が属するトラックで **いま鳴っているボイス** (engine が publish した `TrackVoicesTick` の値)。
-pub(super) fn owner_track_voices(app: &AppData, sid: u32) -> impl Iterator<Item = VoiceSnapshot> + '_ {
+///
+/// 再生位置 `secs` より後ろで押したものは除く。前へ戻して再生すると、戻す前に離したノートが engine の表に余韻として残る。
+pub(super) fn owner_track_voices(app: &AppData, sid: u32, secs: f64) -> impl Iterator<Item = VoiceSnapshot> + '_ {
     let owner = app.cur.song_doc.song().mod_source_owner(sid);
-    app.cur.transport.live.track_voices.iter().filter(move |(track, _)| Some(*track) == owner).map(|(_, v)| *v)
+    let voices = app.cur.transport.live.track_voices.iter().filter(move |(track, _)| Some(*track) == owner).map(|(_, v)| *v);
+    voices.filter(move |v| v.on_secs <= secs + VOICE_LEAD_SECS)
 }
 
 /// [`owner_track_voices`] のうち、最後に鳴り始めたノート。
-fn newest_note(app: &AppData, sid: u32) -> Option<NoteAnchor> {
-    let newest = owner_track_voices(app, sid).max_by(|a, b| a.on_secs.total_cmp(&b.on_secs))?;
+fn newest_note(app: &AppData, sid: u32, secs: f64) -> Option<NoteAnchor> {
+    let newest = owner_track_voices(app, sid, secs).max_by(|a, b| a.on_secs.total_cmp(&b.on_secs))?;
     Some(NoteAnchor { beat: newest.on_beat, secs: newest.on_secs, release_secs: newest.off_secs })
 }
 
@@ -84,7 +90,7 @@ impl<'a> MovedSource<'a> {
         let plane = &cx.app.cur.transport.live.mod_plane;
         for (slot, node) in (0u16..).zip(&plan.nodes) {
             // ノート起点のソースは、持ち主のトラックで最後に鳴ったノートから。鳴っていなければ、曲の頭で 1 音鳴らした形を描く。
-            rt.set_note_anchor(slot, Some(newest_note(cx.app, node.source_id).unwrap_or_default()));
+            rt.set_note_anchor(slot, Some(newest_note(cx.app, node.source_id, cx.secs).unwrap_or_default()));
             rt.set_follower(slot, plane.scalar(node.source_id));
         }
         #[allow(clippy::cast_possible_truncation)]
@@ -206,7 +212,7 @@ impl<'a> MovedSource<'a> {
         }
         let (params, secs) = (self.params(), self.tick as f64 * self.dt_secs);
         let time = |v: VoiceSnapshot| common::modulators::ModTime::at_note(self.beat, secs, v.on_beat, v.on_secs, v.off_secs);
-        owner_track_voices(self.app, node.source_id).map(|v| params.value(&node.kind, time(v))).collect()
+        owner_track_voices(self.app, node.source_id, secs).map(|v| params.value(&node.kind, time(v))).collect()
     }
 }
 
@@ -419,6 +425,23 @@ mod tests {
             let (now, still, dots) = with_cx(&app, |cx| MovedSource::at_playhead(cx, 1).expect("動いている").window());
             assert_eq!((now.len(), still.len(), dots.len()), (PREVIEW_POINTS + 1, PREVIEW_POINTS + 1, 0));
         }
+    }
+
+    /// 前へ戻して再生したとき、戻す前に離したノートが残っていても、絵は変わらない。
+    #[test]
+    fn notes_left_over_from_before_a_seek_are_ignored() {
+        let picture = |left_over: bool| {
+            let mut app = app(lfo(free(1.0), RetriggerMode::Note));
+            draw_lane(&mut app, ModParam::Rate, &[(0.0, 5.0)]);
+            let track = app.cur.song_doc.song().tracks[0].id;
+            let voices = &mut app.cur.transport.live.track_voices;
+            voices.push((track, VoiceSnapshot { on_beat: 8.0, on_secs: 4.0, off_secs: None }));
+            if left_over {
+                voices.push((track, VoiceSnapshot { on_beat: 18.0, on_secs: 9.0, off_secs: Some(9.1) }));
+            }
+            with_cx(&app, |cx| MovedSource::at_playhead(cx, 1).expect("動いている").window())
+        };
+        assert_eq!(picture(true), picture(false));
     }
 
     /// ノート起点は、鳴っているノートごとに、いま効いているつまみの値を出す。ADSR の点は、いまの形の線の上に乗る。
