@@ -132,23 +132,23 @@ pub struct ModBlock {
     eff: Vec<FollowerEff>,
     n_cols: usize,
     spans: Vec<TickSpan>,
-    /// ブロックを評価し終えた所の刻みと位相 ([`ModRuntime::phases`])。
-    phase_tick: i64,
-    phases: Vec<f64>,
+    /// GUI へ出す 1 点の面 (ブロックの頭の値)。聞こえる頃には plan が替わっているかもしれないので、描いた plan の id で
+    /// 先に解いておく。
+    shown: ModPlane,
 }
 
 impl ModBlock {
-    /// `plan` を走らせるのに要る器 (off-thread)。
+    /// `plan` を走らせるのに要る器 (off-thread)。`room` = GUI へ出す面の器の大きさ (`(ソース, 深さ)` の数。
+    /// [`Self::keep_shown`] で前の plan の値を引き継ぐので、これまでに配送したどの plan も入ること)。
     #[must_use]
-    pub fn for_plan(plan: &ModPlan) -> Self {
+    pub fn for_plan(plan: &ModPlan, room: (usize, usize)) -> Self {
         let (n, d) = (plan.nodes.len(), plan.depth_groups.len());
         Self {
             plane: ModTickPlane::with_capacity(n, d, plan.note_slots().len(), MAX_TICKS_PER_BUFFER),
             eff: Vec::with_capacity(n * MAX_TICKS_PER_BUFFER),
             n_cols: 0,
             spans: Vec::with_capacity(MAX_TICKS_PER_BUFFER),
-            phase_tick: 0,
-            phases: Vec::with_capacity(n),
+            shown: ModPlane::with_capacity(room.0, room.1),
         }
     }
 
@@ -162,9 +162,15 @@ impl ModBlock {
         FollowerDrive { spans: &self.spans, first_sample, col_of_slot, eff: &self.eff, n_cols: self.n_cols }
     }
 
-    /// GUI へ出す 1 点の面 (ブロックの頭の値) を `dst` へ写す。
-    pub fn publish_into(&self, plan: &ModPlan, dst: &mut ModPlane) {
-        publish_plane(&self.plane, plan, (self.phase_tick, &self.phases), dst);
+    /// GUI へ出す 1 点の面 (ブロックの頭の値)。
+    #[must_use]
+    pub fn shown(&self) -> &ModPlane {
+        &self.shown
+    }
+
+    /// まだ聞こえていないブロックの器を差し替えた: 前の器 `old` から、GUI へ出す値だけを引き継ぐ (RT 安全: [`Self::for_plan`])。
+    pub fn keep_shown(&mut self, old: &Self) {
+        self.shown.copy_from(&old.shown);
     }
 }
 
@@ -606,12 +612,6 @@ impl ModTickRunner {
         }
     }
 
-    /// 描き溜めたブロックの、GUI へ出す 1 点の面。
-    pub fn publish_block(&mut self, block: &ModBlock) -> &ModPlane {
-        block.publish_into(&self.plan, &mut self.publish);
-        &self.publish
-    }
-
     /// この buffer の値面を `dst` へ写す (RT 安全: 器は同じ plan の大きさ)。
     pub fn snapshot_into(&self, dst: &mut ModBlock) {
         dst.plane.copy_from(&self.plane);
@@ -620,10 +620,7 @@ impl ModTickRunner {
         dst.n_cols = self.follower_cols.len();
         dst.spans.clear();
         dst.spans.extend_from_slice(&self.spans);
-        let (tick, phases) = self.rt.phases();
-        dst.phase_tick = tick;
-        dst.phases.clear();
-        dst.phases.extend_from_slice(phases);
+        publish_plane(&self.plane, &self.plan, self.rt.phases(), &mut dst.shown);
     }
 
     /// GUI / sidecar へ出す 1 点の面 (buffer 頭の値)。
@@ -793,10 +790,10 @@ mod tests {
         let index = SongIndex::build(&song);
         let mut r = runner(&song, &index);
         play(&mut r, &song, &index, 0, &[480; 50]);
-        let mut block = ModBlock::for_plan(&r.plan);
+        let mut block = ModBlock::for_plan(&r.plan, (1, 0));
         r.snapshot_into(&mut block);
         let heard = play(&mut r, &song, &index, 24_000, &[480; 4]);
-        let shown = r.publish_block(&block).clone();
+        let shown = block.shown();
         let at = usize::try_from(shown.phases().0 * i64::from(MOD_TICK_FRAMES) - 24_000).expect("続きの中");
         let phase = shown.phase(1).expect("位相").rem_euclid(1.0);
         assert!((phase - f64::from(heard[at])).abs() < 1e-6, "位相 {phase} 音 {}", heard[at]);

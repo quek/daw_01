@@ -158,6 +158,59 @@ fn 先読みで重ねて流しても直列と_bit_一致する() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// つまみを動かしている間は、聞こえるブロックがどれも差し替えの前に描いたものになる。その間もメーター・内蔵 device の値・
+/// 変調の値は聞こえている音のもので、トラックや変調の増減・並べ替えの直後も、別の行の値にならない。
+#[test]
+fn 編集し続けてもメーターは聞こえている音のもの() {
+    use common::model::{Device, NativeDevice, NativeKind, Track};
+    let dir = bounce_temp_dir("pipeline_meters");
+    let (mut song, latencies) = busy_song(&dir);
+    song.mod_sources = vec![lfo(1, song.tracks[0].id, 3.0)];
+    for (t, volume) in song.tracks.iter_mut().zip([0.2, 0.35, 0.5, 0.65, 0.8, 0.95, 1.1, 1.25]) {
+        t.volume = volume;
+    }
+    let ids: Vec<u32> = song.tracks.iter().map(|t| t.id).collect();
+    // 音の変わらない編集: 2 本の並べ替えと、頭に足した黙っているトラック (Comp と LFO つき。消すと元へ戻る)。
+    let mut swapped = song.clone();
+    swapped.tracks.swap(3, 5);
+    let mut grown = song.clone();
+    let comp = Device::Native(NativeDevice::new_added(NativeKind::Comp, 9100, 2));
+    grown.tracks.insert(0, Track { id: 900, devices: vec![comp], ..Track::default() });
+    grown.mod_sources.insert(0, lfo(2, 900, 5.0));
+    let edits = [swapped, song.clone(), grown, song.clone()];
+
+    let shown = |tag: &str, edit: bool| {
+        let mut p = player(tag, &dir, &song, &latencies, Some(2));
+        p.run(4);
+        p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+        let (mut out, mut last) = (Vec::new(), 0);
+        let (mut peaks, mut voices, mut natives, mut mods) = (Vec::new(), Vec::new(), Vec::new(), common::mod_plane::ModPlane::default());
+        for k in 0..150 {
+            if edit {
+                (p.send)(AudioCommand::LoadSong { project: KEY, song: edits[k % edits.len()].clone() });
+            }
+            last = p.next_heard(last);
+            let plane = p.project().plane.clone().expect("面");
+            assert!(plane.read_tracks(&mut peaks, &mut voices) && plane.read_native_meters(&mut natives) && plane.read_mod_plane(&mut mods));
+            let peak = |id: &u32| peaks.iter().find(|(t, ..)| t == id).map(|&(_, l, r)| l.max(r));
+            let gr = |id: u64| natives.iter().find(|(d, _)| *d == id).map(|(_, v)| v.gr_db());
+            let mut row: Vec<Option<f32>> = ids.iter().map(peak).collect();
+            row.extend([gr(9001), gr(9002), mods.ids().contains(&1).then(|| mods.scalar(1))]);
+            out.push(row);
+        }
+        out
+    };
+    let (still, edited) = (shown("meters_still", false), shown("meters_edit", true));
+    assert!(still[149].iter().flatten().filter(|v| v.abs() > 0.01).count() > 8, "前提: 値が出ている {:?}", still[149]);
+    for (k, (want, got)) in still.iter().zip(&edited).enumerate() {
+        for (i, (w, g)) in want.iter().zip(got).enumerate() {
+            let near = matches!((w, g), (Some(w), Some(g)) if (w - g).abs() < 1e-3);
+            assert!(near, "{k} 個目のブロックの {i} 番の値: {g:?} (編集しなければ {w:?})");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// r.md #129 §11.2: 可視化の音は聞こえるときに出し、見出しは変わった slot だけ書き換える。
 #[test]
 fn 可視化の音は溜めてから見出しと一緒に出る() {
@@ -279,7 +332,7 @@ fn 巻き戻しても飛んでもセルの変調は途切れない() {
             let project = p.project();
             let heard = (0..project.pipe.play).rev().find(|&q| !project.pipe.slot(q).is_cancelled()).expect("鳴ったブロック");
             let block = &project.pipe.slots[slot_index(heard)].mods;
-            out.push(project.mod_tick.publish_block(block).depth(1).expect("深さ"));
+            out.push(block.shown().depth(1).expect("深さ"));
         }
         out
     };

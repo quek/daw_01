@@ -40,10 +40,16 @@ impl ModPlanDelivery {
     /// `plan` を走らせる RT 状態と器を確保する (off-thread)。
     #[must_use]
     pub fn new(plan: Arc<ModPlan>) -> Self {
+        Self::with_room(plan, (0, 0))
+    }
+
+    /// [`Self::new`] の、GUI へ出す面の器を `(ソース, 深さ)` の数 `room` 以上にする版 ([`ModBlock::for_plan`])。
+    fn with_room(plan: Arc<ModPlan>, room: (usize, usize)) -> Self {
+        let room = (room.0.max(plan.nodes.len()), room.1.max(plan.depth_groups.len()));
         let mut rt = ModRuntime::default();
         rt.install(&plan);
         let bufs = ModTickBuffers::for_plan(&plan);
-        let blocks = (0..BLOCK_SLOTS).map(|_| ModBlock::for_plan(&plan)).collect();
+        let blocks = (0..BLOCK_SLOTS).map(|_| ModBlock::for_plan(&plan, room)).collect();
         Self { plan, rt, bufs, blocks }
     }
 }
@@ -53,6 +59,8 @@ impl ModPlanDelivery {
 pub struct ModPlanPublisher {
     last: Option<Arc<ModPlan>>,
     generation: u64,
+    /// これまでに配送した計画の、`(ソース, 深さ)` の数の最大。
+    room: (usize, usize),
     /// 直近に計画を作った song と sample rate。同じ song (同じ `Arc`) の再配送は作るまでもなく同じ計画なので作らない
     /// (`Weak` なので中身は延命しないが、確保は残るのでアドレスが別の song に再利用されることもない)。
     built_from: Option<(std::sync::Weak<Song>, u32)>,
@@ -81,7 +89,8 @@ impl ModPlanPublisher {
         plan.generation = self.generation;
         let plan = Arc::new(plan);
         self.last = Some(Arc::clone(&plan));
-        Some(ModPlanDelivery::new(plan))
+        self.room = (self.room.0.max(plan.nodes.len()), self.room.1.max(plan.depth_groups.len()));
+        Some(ModPlanDelivery::with_room(plan, self.room))
     }
 
     /// 直近に配送した評価計画 (まだ無ければ `None`)。[`crate::mod_tick::FollowerMaps`] を

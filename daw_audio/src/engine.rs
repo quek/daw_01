@@ -623,13 +623,8 @@ impl ProjectRt {
                 sched.adopt_state_from(&mut self.cached_schedule);
             }
             let old = std::mem::replace(&mut self.cached_schedule, sched);
-            // r.md #131: 無効になった行は誰も書かないので、ここで 1 回だけ無音にする。
             let (before, now) = (&old.track_programs, &self.cached_schedule.track_programs);
-            crate::mixer::silence_disabled_rows(&mut self.scratch, before, now, |i| {
-                for out in self.pipe.outs().filter_map(|outs| outs.get_mut(i)) {
-                    out.silence();
-                }
-            });
+            crate::mixer::retire_disabled_rows(&mut self.scratch, before, now);
             self.swap_meter_bufs();
             old_schedule = Some(old);
         }
@@ -1310,11 +1305,12 @@ mod bundle_install_tests {
         assert_eq!(bus.len(), 4, "移った行で鳴り続け (On なし)、外したら Off を出す: {bus:?}");
     }
 
-    /// r.md #131: 無効にしたトラックの行は誰も書かない (手も op も無い) ので、schedule を差し込む瞬間に
-    /// 1 回だけ無音にする — メーター / Global Sampler が前の音を読み続けない。有効な行は触らない。
+    /// r.md #131: 無効にしたトラックの行は誰も書かない (手も op も無い) ので、差し込んだ後に最初に描くときに
+    /// 1 回だけ無音にする — メーター / Global Sampler が前の音を読み続けない。有効な行は触らない。差し込みの瞬間は
+    /// 触らない (聞こえるのを待っているブロックが、前の並びの音をまだ持っている)。
     /// 発音台帳も捨てる (plugin は host から降りるので、有効に戻したときに跨いでいる note を追い直す)。
     #[test]
-    fn 無効にしたトラックの_scratch_は差し込みで無音になる() {
+    fn 無効にしたトラックの行は次に描くとき無音になる() {
         let (mut local, mut bundle_tx, _recycle_rx) = harness();
         let mut song = Song { tracks: vec![track(1), track(2)], ..Song::default() };
         bundle_tx.push(make_bundle(&Arc::new(song.clone()))).unwrap();
@@ -1322,6 +1318,8 @@ mod bundle_install_tests {
         for s in &mut local.scratch {
             s.state.active_notes.note_on(1, 1, 60, 0);
         }
+        let slots = local.pipe.outs().count();
+        (0..slots).for_each(|i| local.silence_idle_rows(i));
         for o in local.pipe.outs().flatten() {
             o.track_l.fill(0.5);
             o.pre_fx_r.fill(0.25);
@@ -1336,6 +1334,8 @@ mod bundle_install_tests {
         let (off, on) = (&local.scratch[0], &local.scratch[1]);
         assert!(off.state.active_notes.is_empty(), "無効にした行の台帳は空");
         assert_eq!(on.state.active_notes.len(), 1, "有効な行の台帳は触らない");
+        assert!(local.pipe.outs().all(|outs| outs[0].peak_l == 0.5), "描き直すまでは残す");
+        (0..slots).for_each(|i| local.silence_idle_rows(i));
         for outs in local.pipe.outs() {
             let (off, on) = (&outs[0], &outs[1]);
             assert!(off.track_l.iter().chain(&off.pre_fx_r).chain(&off.pre_fader_l).all(|&x| x == 0.0));
@@ -1515,7 +1515,7 @@ mod bundle_install_tests {
             let (bridge, slot, plane) = telemetry(tag, &song, &local.cached_schedule);
             local.plane = Some(Arc::clone(&plane));
             local.stage_native_gr(|id| -(id as f32));
-            local.publish_meters(bridge.project(slot), &song, 0);
+            local.publish_meters(bridge.project(slot), 0);
             let mut out = Vec::new();
             assert!(plane.read_native_meters(&mut out));
             assert_eq!(out.len() as u64, added + 3, "追加 + 組み込み (11 / 21 / 31)");
