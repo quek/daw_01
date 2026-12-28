@@ -110,6 +110,9 @@ pub fn run(init: RunnerInit) -> Result<RunnerOutcome, winit::error::EventLoopErr
     let runner = Rc::new(RefCell::new(runner));
     let result = event_loop.run_app(Box::new(wake::RunnerHandle(Rc::clone(&runner))));
     let mut runner = runner.borrow_mut();
+    if result.is_err() {
+        runner.rescue_unsaved_docs();
+    }
     // 通常の終了は `drive_shutdown` が済ませている (idempotent)。ここで保存するのは Err の経路。
     runner.save_state_on_exit();
     result?;
@@ -686,6 +689,14 @@ impl Runner {
 }
 
 impl Runner {
+    /// event loop が `Err` で終わった (compositor が落ちた等)。終了シーケンスは回せないので、未保存の曲の控えだけ書く。
+    fn rescue_unsaved_docs(&mut self) {
+        // この後 `Bootstrap::shutdown` が、子の exit を `DRAIN_TIMEOUT` まで待つ。
+        crate::session_end::arm_backstop(1, crate::handler::rescue::RESCUE_LIMIT + crate::shutdown::DRAIN_TIMEOUT);
+        let Some(state) = self.state.as_mut() else { return };
+        state.app.rescue_unsaved_docs(|limit| self.events.recv_timeout(limit));
+    }
+
     /// r.md #61: 終了シーケンスを 1 段進める。**終了に関する唯一の口**。
     ///
     /// 旧実装は「`should_quit` を見て `on_shutdown()` + `exit()`」の 2 行が

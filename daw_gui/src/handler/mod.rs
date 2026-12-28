@@ -116,6 +116,7 @@ pub mod quantize;
 pub mod range_ops;
 /// autosave / クラッシュ復旧 modal / recovery file の掃除 (`project.rs` から分離)。
 pub mod recovery;
+pub mod rescue;
 /// inline 改名 (トラック / セクション / クリップ / Parallel・chain / 列見出し) の唯一の口。
 pub mod rename;
 /// r.md #129: Rack の Par パネルの開閉 (見方の都合)。

@@ -17,6 +17,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, LazyLock, Mutex, MutexGuard};
+use std::time::Instant;
 
 use common::atomic_file::PendingFile;
 use common::model::{Song, ViewState};
@@ -154,6 +155,13 @@ impl AutosaveWriter {
         while !st.in_flight.is_empty() {
             st = self.idle.wait(st).unwrap_or_else(std::sync::PoisonError::into_inner);
         }
+    }
+
+    /// [`Self::wait_idle`] を `deadline` まで。全部終わっていれば `true`。
+    pub fn wait_idle_until(&self, deadline: Instant) -> bool {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let idle = self.idle.wait_timeout_while(self.lock(), left, |st| !st.in_flight.is_empty());
+        idle.unwrap_or_else(std::sync::PoisonError::into_inner).0.in_flight.is_empty()
     }
 }
 
