@@ -163,7 +163,8 @@ pub fn active_text_sources_at(
 
 /// 歌声トラック `track_id` のクリップの本文の、いま出す行 (`common::lyric_karaoke`)。いま鳴っているクリップを
 /// 先に見て、無ければ歌い出しの少し前 / 歌い終えた少し後のクリップも見る (クリップの端でも先に出し、
-/// 少し残す)。ランチャーが握る行もアレンジ行も同じ [`RowTimeline::track_scan`] で見る (映像 / 字幕と同じ 1 本)。
+/// 少し残す)。歌い終えて残しているだけの行より、これから歌う行を優先する。ランチャーが握る行もアレンジ行も同じ
+/// [`RowTimeline::track_scan`] で見る (映像 / 字幕と同じ 1 本)。
 fn lyric_line_at(song: &Song, rows: &RowTimeline<'_>, track_id: u32) -> Option<common::lyric_karaoke::KaraokeLine> {
     use common::lyric_karaoke::{HOLD_BEATS, LEAD_BEATS};
     let track = song.tracks.iter().find(|t| t.id == track_id)?;
@@ -171,12 +172,20 @@ fn lyric_line_at(song: &Song, rows: &RowTimeline<'_>, track_id: u32) -> Option<c
     let b = scan.clip_beat;
     let inside = |c: &&common::model::Clip| b >= c.start_beat && b < c.start_beat + c.length_beats;
     let near = |c: &&common::model::Clip| b >= c.start_beat - LEAD_BEATS && b < c.start_beat + c.length_beats + HOLD_BEATS;
-    scan.clips.iter().filter(inside).chain(scan.clips.iter().filter(|c| !inside(c) && near(c))).find_map(|clip| {
+    let lines = scan.clips.iter().filter(inside).chain(scan.clips.iter().filter(|c| !inside(c) && near(c))).filter_map(|clip| {
         let common::model::ClipContent::Midi(content) = song.clip_contents.get(&clip.content_id)? else {
             return None;
         };
         common::lyric_karaoke::karaoke_at(clip, content, clip.song_to_content_beat(b))
-    })
+    });
+    let mut left = None;
+    for line in lines {
+        if !line.done {
+            return Some(line);
+        }
+        left = left.or(Some(line));
+    }
+    left
 }
 
 /// `common::model::TextAlign` を gui_01 renderer の `HAlign` へ写す
@@ -396,6 +405,30 @@ mod tests {
         assert_eq!(f.shadow_blur_px, 0.0);
         assert_eq!(f.shadow_offset_px, (0.0, 0.0));
         assert_eq!(f.align, TextAlign::Center);
+    }
+
+    /// 歌のクリップを行の境目で割っても、次の行は割る前と同じ拍で先に出る (前のクリップは 1 行目を残しているだけなので譲る)。
+    #[test]
+    fn 行の境目で割っても次の行を先に出す() {
+        use common::model::{MidiContent, Note};
+        let mut song = make_song_with_one_text("", 0.0, 0.0, 1.0, 1.0, 1.0, 16.0, 0.0, 0.0);
+        let sung = song.alloc_content_id();
+        let notes = [0.0, 1.0, 2.0, 3.5, 4.5].iter().zip(1..);
+        let notes = notes.map(|(&start_beat, id)| Note { id, start_beat, duration_beats: 1.0, pitch: 60, ..Note::default() }).collect();
+        song.clip_contents.insert(sung, ClipContent::Midi(MidiContent { notes, lyric_text: "あいう\nえお".into(), ..Default::default() }));
+        let whole = vec![Clip { id: 1, length_beats: 8.0, content_id: sung, ..Clip::default() }];
+        let pieces = vec![
+            Clip { length_beats: 3.5, ..whole[0].clone() },
+            Clip { id: 2, start_beat: 3.5, length_beats: 4.5, content_offset_beats: 3.5, ..whole[0].clone() },
+        ];
+        let singer = song.alloc_track_id();
+        song.tracks.push(crate::app::track_with(|t| (t.id, t.clips) = (singer, whole)));
+        let line = |song: &Song, beat| lyric_line_at(song, &RowTimeline::preview(beat), singer).map(|k| (k.text, k.sung_chars));
+        let beats = [2.8, 3.2, 3.6];
+        let before = beats.map(|b| line(&song, b));
+        assert_eq!(before[1], Some(("えお".into(), 0.0)), "前提: 割る前は先に出る");
+        song.tracks.last_mut().unwrap().clips = pieces;
+        assert_eq!(beats.map(|b| line(&song, b)), before);
     }
 
     /// r.md #87: ランチャー主導の行は、アレンジのクリップではなくセルの字幕を出す。

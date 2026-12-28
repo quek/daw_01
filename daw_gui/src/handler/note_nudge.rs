@@ -181,9 +181,16 @@ impl AppData {
             self.cur.peph.nudge_run = Some(run);
             return Vec::new();
         };
-        let writes = writes(&landing);
-        let outcome = base.note_outcome(&landing);
         let before = base.note_slots(&landing, clips());
+        let writes = writes(&landing) && {
+            // 隣の写しの、いまと同じ所へ着いたなら、曲は変わらない (空の取り消しの段を積まない)。
+            !moves(&landing) || {
+                let mut result = base.clone().into_owned();
+                result.land_notes(landing.clone());
+                run.after.reread(&result) != run.after || before.reread(&result) != before.reread(song)
+            }
+        };
+        let outcome = base.note_outcome(&landing);
         let target = self.pianoroll_target_clip();
         // 連続したカーソル操作は 1 undo step に畳む (押しっぱなしで 100 step は誤り)。
         self.cur.song_doc.use_stream_scope(gesture);

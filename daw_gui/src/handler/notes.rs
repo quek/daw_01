@@ -1,13 +1,13 @@
 //! handler::notes — note 編集 + scale + clip voice/talk param + lyric + note clipboard
 //!
 //! app.rs から機械分割した `impl AppData` メソッド群 (挙動は元と同一)。
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use crate::state::*;
 use crate::app_types::*;
 use crate::event::*;
 use crate::note_ops::{edit_notes, join_notes};
-use common::model::{ClipKey, Note};
+use common::model::{ClipKey, ContentId, Note};
 
 /// r.md #67: カーソルキーで音程を変えたときの試聴音の長さ。
 /// 消音は `on_tick` (33ms 間隔) が拾うので、それより十分長く取る。
@@ -326,33 +326,26 @@ impl AppData {
                 "Join: 同じ音のノートを 2 つ以上選択してください".into();
             return;
         }
-        let across = {
-            let mut rows: HashMap<(u32, u8), HashSet<ClipKey>> = HashMap::new();
-            for n in self.selected_notes() {
-                rows.entry((n.key.clip.track_id, n.note.pitch)).or_default().insert(n.key.clip);
+        let shown = self.shown_pianoroll_clips();
+        let mut by_clip: Vec<(ClipKey, HashSet<u32>)> = Vec::new();
+        let mut rows: HashMap<u8, HashSet<(ContentId, u32)>> = HashMap::new();
+        for n in self.selected_notes().filter(|n| !n.is_hidden() && !self.is_pianoroll_clip_locked_in(&shown, n.key.clip)) {
+            match by_clip.iter_mut().find(|(clip, _)| *clip == n.key.clip) {
+                Some((_, ids)) => _ = ids.insert(n.key.note),
+                None => by_clip.push((n.key.clip, HashSet::from([n.key.note]))),
             }
-            rows.values().any(|clips| clips.len() >= 2)
-        };
+            rows.entry(n.note.pitch).or_default().insert((n.clip.content_id, n.key.note));
+        }
         let mut joined = false;
-        self.for_each_note_clip_group(selected.into_iter().map(|k| (k, k.clip)), |app, key, items| {
-            // 割った片は中身を共有するので、束の中でもクリップごとに分ける。
-            let mut by_clip: BTreeMap<u32, HashSet<u32>> = BTreeMap::new();
-            for (id, clip) in items {
-                by_clip.entry(clip.clip_id).or_default().insert(id);
-            }
-            joined |= app.rewrite_clip_notes(key, |notes| {
-                let mut written = Vec::new();
-                for ids in by_clip.values().filter(|ids| join_notes(notes, ids)) {
-                    written.extend(ids);
-                }
-                (!written.is_empty()).then_some(written)
-            });
-        });
+        for (clip, ids) in by_clip {
+            // リンクした写しでは、先の写しでつないで消えたノートが見つからないだけなので、二重には効かない。
+            joined |= self.rewrite_clip_notes(clip, |notes| join_notes(notes, &ids).then(|| ids.into_iter().collect()));
+        }
         // (選択は範囲 1 本なので、ノートを結合しても指す先は変わらない。 捨てない。)
         self.ui_ephemeral.status_message = if joined {
             "Join: ノートを結合しました".into()
-        } else if across {
-            "Join: クリップの境目をまたぐノートはつなげません".into()
+        } else if rows.values().any(|notes| notes.len() >= 2) {
+            "Join: 別のクリップのノートとはつなげません".into()
         } else {
             "Join: 同じ音のノートが 2 つ以上ありません".into()
         };

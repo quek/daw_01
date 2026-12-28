@@ -19,6 +19,8 @@ pub struct KaraokeLine {
     pub text: String,
     /// 先頭から何文字目まで歌ったか (小数はその文字の途中)。
     pub sung_chars: f32,
+    /// このクリップの分は歌い終えて、残しているだけ (次のクリップの行があれば、そちらを出す)。
+    pub done: bool,
 }
 
 /// 表示の 1 かたまり: 文字数と、歌う区間 (ノートの無いかたまりは `None` = 前が終われば済み)。
@@ -86,7 +88,7 @@ pub fn karaoke_at(clip: &Clip, content: &MidiContent, beat: f64) -> Option<Karao
         let span = span.or_else(|| later.contains(&(li, ui)).then_some((f64::INFINITY, f64::INFINITY)));
         pieces.push(Piece { chars: base.chars().count(), span });
     }
-    Some(KaraokeLine { text: out, sung_chars: sung_chars(&pieces, beat) })
+    Some(KaraokeLine { text: out, sung_chars: sung_chars(&pieces, beat), done: at_or_after(beat, end) })
 }
 
 /// 歌い終えた文字数: 済んだかたまりの文字数 + 歌っている途中のかたまりの割合。

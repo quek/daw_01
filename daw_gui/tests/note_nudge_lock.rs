@@ -598,6 +598,23 @@ fn a_clip_length_step_walks_across_linked_copies() {
     assert_eq!(app.selected_note_ids().iter().map(|k| k.clip.clip_id).collect::<Vec<_>>(), [10]);
 }
 
+/// 動かした後に、手を止めてからリンクした隣の写しの同じノートへ渡る 1 押しは、曲を変えないので取り消しの段を積まない。
+#[test]
+fn walking_to_a_linked_copy_does_not_push_an_empty_undo_step() {
+    let (mut app, _) = app_with_row(&[(0.0, 4.0, vec![mk_note(60, 1.0, 1.0)])]);
+    app.edit_song(|song| {
+        let clips = &mut song.tracks[0].clips;
+        clips.push(Clip { id: 11, start_beat: 4.0, ..clips[0].clone() });
+    });
+    time(&mut app, NudgeStep::Grid, 1);
+    let moved = (row(&app), app.cur.song_doc.history_current());
+    app.cur.song_doc.begin_gesture(daw_gui::state::GestureOwner::InspectorScrub);
+    time(&mut app, NudgeStep::Bar, 1);
+    app.cur.song_doc.end_gesture(daw_gui::state::GestureOwner::InspectorScrub);
+    assert_eq!(app.selected_note_ids().iter().map(|k| k.clip.clip_id).collect::<Vec<_>>(), [11]);
+    assert_eq!((row(&app), app.cur.song_doc.history_current()), moved);
+}
+
 /// 続けて押す間にロックを外したら、外したトラックのノートも一緒に動く。
 #[test]
 fn unlocking_between_presses_includes_the_unlocked_notes() {
