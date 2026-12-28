@@ -81,6 +81,7 @@ impl AppData {
         // 既に解決済みの device は ports != default なので skip され、steady state
         // では bool 比較だけで安い。この単一 chokepoint で全 load 経路を保護する。
         self.resolve_default_device_ports();
+        self.join_split_mouths();
         // PR6: project_dir も送る (audio engine は AudioSourcePath::
         // ProjectRelative を解決するために必要、 §9.2)。 send_audio は
         // 順序保証付きの IPC なので SetProjectDir → LoadSong の順で

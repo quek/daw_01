@@ -32,7 +32,7 @@ use common::transpose::TrackTranspose;
 use common::voicevox::{frames_to_beats, talk_pre_silence_frames};
 use common::voicevox_phrase::{PHRASE_PAD_FRAMES, split_into_phrases};
 
-use super::mouth_rebuild::{rebuild_mouth_clip, rebuild_mouth_containers};
+use super::mouth_rebuild::{closed_mouth, join_mouths, rebuild_mouth_clip, rebuild_mouth_containers, split_mouths};
 use super::{clip_reading, is_unreachable, sung_notes, synth_clips_with_base, talk_speaker};
 use crate::app_types::{LipsyncClipResult, merge_lipsync_events_by_priority};
 use crate::event::AppEvent;
@@ -214,7 +214,7 @@ fn generated_mouth(song: &Song, id: u32) -> impl Iterator<Item = (&Clip, Option<
 /// 閉じ口は載せない — 埋めるのは `rebuild_mouth_clip` で、ここで拾うと merge で開き口に勝ってしまう。
 fn shown_open_mouths(song: &Song, id: u32) -> Vec<(f64, f64, u32)> {
     let Some(track) = song.track_by_id(id) else { return Vec::new() };
-    let closed_id = track.mouth_map.as_ref().map_or(0, |m| m.resolve(MouthShape::Closed));
+    let closed_id = closed_mouth(track);
     let mut spans: Vec<(f64, f64, u32, u32)> = Vec::new();
     for (order, clip) in (0..).zip(&track.clips) {
         let events = song.clip_contents.get(&clip.content_id).and_then(ClipContent::image_events);
@@ -481,6 +481,20 @@ impl AppData {
                 }
                 let spans = shown_open_mouths(song, mouth_id);
                 rebuild_mouth_clip(song, mouth_id, spans)
+            });
+        }
+    }
+
+    /// 割れた口の clip を、見えている口のままつなぐ。時間を動かす操作 (セクションの移動など) は口も境目で割るが、口を決める
+    /// 入力が変わらなければ作り直しは来ない。曲を子プロセスへ流す前に呼ぶ。
+    pub(crate) fn join_split_mouths(&mut self) {
+        let song = self.cur.song_doc.song();
+        let groups = |id| split_mouths(song, id).into_iter().map(move |clips| (id, clips));
+        let split: Vec<_> = lipsync_targets(song).into_iter().flat_map(groups).collect();
+        for (mouth_id, clips) in split {
+            self.normalize_song_checked(|song| {
+                let spans = shown_open_mouths(song, mouth_id);
+                join_mouths(song, mouth_id, &clips, &spans)
             });
         }
     }
