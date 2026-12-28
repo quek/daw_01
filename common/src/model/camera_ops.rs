@@ -4,7 +4,7 @@
 
 use super::{
     AutomationClipKey, CameraTrack, ClipKey, FollowMode, Ripple, Shot, ShotAutomationClip, ShotClip, ShotClipEditor,
-    ShotLook, ShotSelection, ShotSpan, Song, TimeRangeCopy, TimeSelection, at_or_after, beat_in_span,
+    ShotLook, ShotSelection, ShotSpan, Song, TimeRangeCopy, TimeSelection, at_or_after, beat_in_span, span_within,
 };
 use crate::timing::MAX_SONG_BEATS;
 
@@ -291,7 +291,7 @@ impl Shot {
         self.follow(
             |beat| if beat_in_span(beat, a, b) { at + (beat - a) } else { r.position(beat) },
             |start, end| {
-                let inside = at_or_after(start, a) && at_or_after(b, end);
+                let inside = span_within((start, end), (a, b));
                 if inside { Some((at + (start - a), at + (end - a))) } else { r.span(start, end) }
             },
             clip_moved,

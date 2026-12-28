@@ -12,7 +12,8 @@ use crate::event::AppEvent;
 use crate::event_range::{RangeEvent, RangeMoveMode, RowDest};
 use crate::state::*;
 use common::model::{
-    AutomationClip, AutomationLaneKey, ClipWindow, LaneRef, TimeSelection, mark_cut_tails,
+    AutomationClip, AutomationLaneKey, BEAT_EPS, ClipWindow, LaneRef, TimeSelection, at_or_after, mark_cut_tails, same_beat,
+    same_span, span_within,
 };
 
 impl AppData {
@@ -77,9 +78,6 @@ impl AppData {
         });
     }
 }
-
-/// 拍の同一視イプシロン。
-const EPS: f64 = common::model::BEAT_EPS;
 
 impl AppData {
     /// 範囲を **形のまま** クリップボードへ (`Ctrl+C` / `Ctrl+X`)。
@@ -236,7 +234,7 @@ impl AppData {
     /// 上書き規則で削ってから置く。 追従設定が ON ならそのトラックの automation も
     /// 同じ量だけ動く。
     pub fn nudge_time_selection(&mut self, delta_beats: f64) {
-        if delta_beats.abs() <= EPS {
+        if same_beat(delta_beats, 0.0) {
             return;
         }
         let Some(sel) = self.cur.selection.time.clone() else {
@@ -256,7 +254,7 @@ impl AppData {
         self.cur.selection
             .time
             .as_ref()
-            .filter(|t| (t.start_beat - a).abs() < EPS && (t.end_beat - b).abs() < EPS)
+            .filter(|t| same_span((t.start_beat, t.end_beat), (a, b)))
             .map_or_else(Vec::new, |t| {
                 t.lanes
                     .iter()
@@ -287,18 +285,18 @@ impl AppData {
         delta_beats: f64,
         track_map: &[(u32, u32)],
     ) {
-        if b <= a + EPS {
+        if at_or_after(a, b) {
             return;
         }
         // 曲頭より前へは動かさない (クランプ量ぶん全体を詰める)。
         let delta = delta_beats.max(-a);
         let vertical = track_map.iter().any(|(from, to)| from != to);
-        if delta.abs() <= EPS && !vertical {
+        if same_beat(delta, 0.0) && !vertical {
             return;
         }
         let follow = self.ui_prefs.automation_follows_clips;
         let same_range = self.cur.selection.time.as_ref().filter(|t| !is_note_range(t)).is_some_and(|t| {
-            (t.start_beat - a).abs() < EPS && (t.end_beat - b).abs() < EPS
+            same_span((t.start_beat, t.end_beat), (a, b))
         });
         let auto_lanes = self.range_automation_lanes(a, b);
         let map = track_map.to_vec();
@@ -376,7 +374,7 @@ impl AppData {
         track_map: &[(u32, u32)],
         unique: bool,
     ) {
-        if b <= a + EPS {
+        if at_or_after(a, b) {
             return;
         }
         let delta = delta_beats.max(-a);
@@ -440,7 +438,7 @@ impl AppData {
             return;
         };
         let next_end = sel.end_beat + delta_beats;
-        if next_end <= sel.start_beat + EPS {
+        if at_or_after(sel.start_beat, next_end) {
             return;
         }
         sel.end_beat = next_end;
@@ -461,8 +459,7 @@ impl AppData {
         edit(self);
         let after = span(self);
         if let (Some(sel), Some(before), Some(after)) = (self.cur.selection.time.as_mut(), before, after)
-            && (sel.start_beat - before.0).abs() < EPS
-            && (sel.end_beat - before.1).abs() < EPS
+            && same_span((sel.start_beat, sel.end_beat), before)
         {
             (sel.start_beat, sel.end_beat) = after;
         }
@@ -548,8 +545,7 @@ fn take_range_clips(
         return;
     };
     track.clips.retain(|c| {
-        let (s, e) = c.song_window();
-        if s < a - EPS || e > b + EPS {
+        if !span_within(c.song_window(), (a, b)) {
             return true;
         }
         let mut c = c.clone();
@@ -580,7 +576,7 @@ fn shift_one_lane(
     lane.split_at(b);
     let mut moving: Vec<common::model::AutomationClip> = Vec::new();
     lane.clips.retain(|c| {
-        let inside = c.start_beat >= a - EPS && c.start_beat + c.length_beats <= b + EPS;
+        let inside = span_within((c.window_start(), c.window_end()), (a, b));
         if inside {
             moving.push(c.clone());
         }
@@ -706,7 +702,7 @@ impl AppData {
     /// — 見るのは時間区間だけ。
     pub(crate) fn time_ops_range(&mut self) -> Option<(f64, f64)> {
         match self.song_time_selection() {
-            Some(sel) if sel.len_beats() > EPS => Some((sel.start_beat, sel.end_beat)),
+            Some(sel) if sel.len_beats() > BEAT_EPS => Some((sel.start_beat, sel.end_beat)),
             _ => {
                 self.ui_ephemeral.status_message =
                     "時間範囲を選んでください (アレンジの空きをドラッグ)".to_string();
