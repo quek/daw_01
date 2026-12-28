@@ -426,3 +426,137 @@ fn fine_step_is_one_sixteenth_of_the_grid() {
         notes_of(&app, 0)[0].start_beat
     );
 }
+
+// ============================================================
+// 続けて押している間は、押し始めの姿から置き直す
+// ============================================================
+
+/// 1 本のトラックに並ぶクリップ `(始まり, 長さ, ノート)`。ノートの無いものは字幕のクリップ。グリッドは 1/16、先頭のクリップの
+/// 1 つ目のノートを選んでおく。
+fn app_with_row(clips: &[(f64, f64, Vec<Note>)]) -> (AppData, ClipKey) {
+    let mut app = build_app();
+    let first = setup_tracks(&mut app, &[Vec::new()])[0];
+    let clips = clips.to_vec();
+    app.edit_song(|song| {
+        song.tracks[0].clips.clear();
+        for (id, (start_beat, length_beats, notes)) in (10..).zip(clips) {
+            let mut content = match notes.is_empty() {
+                true => ClipContent::Text(common::model::TextContent::default()),
+                false => ClipContent::Midi(MidiContent { notes, ..MidiContent::default() }),
+            };
+            content.ensure_element_ids();
+            let content_id = song.alloc_content(content, String::new());
+            song.tracks[0].clips.push(Clip { id, start_beat, length_beats, content_id, ..Clip::default() });
+        }
+    });
+    show_clips(&mut app, &[first]);
+    enable_grid(&mut app);
+    app.handle_event(AppEvent::SetNoteSelection(NoteKey::in_clip(first, [1])));
+    (app, first)
+}
+
+/// クリップの `(始まり, 長さ, (曲の拍, 長さ, 高さ) のノート)`。
+type Shown = (f64, f64, Vec<(f64, f64, u8)>);
+
+/// トラックに並ぶクリップの今の姿。
+fn row(app: &AppData) -> Vec<Shown> {
+    let song = app.cur.song_doc.song();
+    let clips = song.tracks[0].clips.iter();
+    let clips = clips.map(|c| {
+        let mut notes: Vec<(f64, f64, u8)> =
+            song.clip_notes(c).iter().map(|n| (c.content_to_song_beat(n.start_beat), n.duration_beats, n.pitch)).collect();
+        notes.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+        (c.start_beat, c.length_beats, notes)
+    });
+    clips.collect()
+}
+
+fn time(app: &mut AppData, step: NudgeStep, steps: i32) {
+    app.handle_event(AppEvent::NudgeSelectedNoteTime { step, steps });
+}
+
+/// 隣のクリップを通り抜けても、途中のクリップのノートは削れない。間にノートと関係の無い編集が入っても続き、まとめて届いても
+/// 1 押しずつでも同じ所へ着き、戻せば何も変わっていない。
+#[test]
+fn passing_through_a_clip_leaves_its_notes_alone() {
+    let clips = [
+        (0.0, 4.0, vec![mk_note(60, 3.0, 1.0)]),
+        (4.0, 4.0, vec![mk_note(60, 0.5, 1.0), mk_note(60, 2.0, 2.0), mk_note(64, 1.0, 1.0)]),
+        (8.0, 4.0, vec![mk_note(72, 0.0, 1.0)]),
+    ];
+    let (mut app, _) = app_with_row(&clips);
+    let start = row(&app);
+    for _ in 0..8 {
+        time(&mut app, NudgeStep::Grid, 1);
+    }
+    assert_eq!(row(&app)[1].2, [(4.5, 0.5, 60), (5.0, 1.0, 60), (5.0, 1.0, 64), (6.0, 2.0, 60)], "途中では重なった分が切れる");
+    app.edit_song(|song| song.tracks[0].volume = 0.5);
+    for _ in 0..16 {
+        time(&mut app, NudgeStep::Grid, 1);
+    }
+    let end = row(&app);
+    assert_eq!((&end[0].2, &end[1], &end[2].2), (&vec![], &start[1], &vec![(8.0, 1.0, 72), (9.0, 1.0, 60)]));
+    assert_eq!(app.selected_note_ids().iter().map(|k| k.clip.clip_id).collect::<Vec<_>>(), [12]);
+
+    let (mut batched, _) = app_with_row(&clips);
+    time(&mut batched, NudgeStep::Grid, 24);
+    assert_eq!(row(&batched), end);
+
+    time(&mut app, NudgeStep::Grid, -24);
+    assert_eq!(row(&app), start);
+}
+
+/// 高さと長さも同じ続きで動く: 通り過ぎた音・掛けて戻した音・伸びたクリップが元に戻る。
+#[test]
+fn pitch_length_and_growth_come_back_when_the_keys_come_back() {
+    let (mut app, _) = app_with_row(&[(0.0, 4.0, vec![mk_note(60, 1.0, 1.0), mk_note(61, 1.0, 1.0), mk_note(60, 2.0, 1.0)])]);
+    let start = row(&app);
+    let pitch = |app: &mut AppData, steps| app.handle_event(AppEvent::NudgeSelectedNotePitch { octave: false, steps });
+    let length = |app: &mut AppData, steps| {
+        app.handle_event(AppEvent::NudgeSelectedNoteLength { step: NudgeStep::Grid, steps });
+    };
+    pitch(&mut app, 1);
+    assert_eq!(row(&app)[0].2, [(1.0, 1.0, 61), (2.0, 1.0, 60)], "着いた所の同じ高さの音は、置いた音に替わる");
+    pitch(&mut app, 1);
+    assert_eq!(row(&app)[0].2, [(1.0, 1.0, 61), (1.0, 1.0, 62), (2.0, 1.0, 60)], "通り過ぎれば戻る");
+    pitch(&mut app, -2);
+    length(&mut app, 6);
+    assert_eq!(row(&app)[0].2, [(1.0, 2.5, 60), (1.0, 1.0, 61)], "覆われた音は消える");
+    length(&mut app, -6);
+    time(&mut app, NudgeStep::Bar, 1);
+    assert_eq!(row(&app)[0].1, 8.0);
+    time(&mut app, NudgeStep::Bar, -1);
+    assert_eq!(row(&app), start);
+}
+
+/// 間に取り消しやほかの操作が入ったら、いまの姿から始め直す (古い押し始めの姿へ戻さない)。
+#[test]
+fn a_nudge_after_another_edit_starts_over() {
+    let (mut app, clip) = app_with_row(&[(0.0, 8.0, vec![mk_note(60, 1.0, 1.0), mk_note(60, 4.0, 1.0)])]);
+    time(&mut app, NudgeStep::Bar, 1);
+    app.handle_event(AppEvent::Undo);
+    app.handle_event(AppEvent::SetNoteSelection(NoteKey::in_clip(clip, [1])));
+    time(&mut app, NudgeStep::Grid, 1);
+    assert_eq!(row(&app)[0].2, [(1.25, 1.0, 60), (4.0, 1.0, 60)]);
+    app.handle_event(AppEvent::PlaceNotes(NotePlacement::moving([(NoteKey { clip, note: 2 }, 6.0, 60)])));
+    app.handle_event(AppEvent::SetNoteSelection(NoteKey::in_clip(clip, [1])));
+    time(&mut app, NudgeStep::Grid, 1);
+    assert_eq!(row(&app)[0].2, [(1.5, 1.0, 60), (6.0, 1.0, 60)]);
+}
+
+/// ノートの入らないクリップは、1 押しで向こうの空きやクリップに届くときだけ越える。越えた後に戻るときも、向こう側の端で止まる。
+#[test]
+fn a_blocking_clip_stops_the_way_back_too() {
+    let (mut app, _) =
+        app_with_row(&[(0.0, 4.0, vec![mk_note(60, 3.0, 0.5)]), (4.0, 2.0, Vec::new()), (6.0, 6.0, vec![mk_note(72, 0.0, 1.0)])]);
+    let at = |app: &AppData| {
+        let all = row(app);
+        all.iter().flat_map(|c| &c.2).find(|n| n.2 == 60).expect("note").0
+    };
+    time(&mut app, NudgeStep::Grid, 9);
+    assert_eq!(at(&app), 3.75, "手前の線で止まる");
+    time(&mut app, NudgeStep::Bar, 1);
+    assert_eq!(at(&app), 7.75, "1 押しで届くなら越える");
+    time(&mut app, NudgeStep::Grid, -9);
+    assert_eq!(at(&app), 6.0, "戻るときは向こう側の端で止まる");
+}

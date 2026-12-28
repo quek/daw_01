@@ -1,16 +1,46 @@
 //! handler::note_nudge — r.md #67: カーソルキーによるノート編集 (移動 / 伸縮 / 音程) と、
 //! ナッジ後の追従スクロール (試聴は `handler/note_audition.rs`)。
 //!
-//! `handler/notes.rs` から切り出した `impl AppData` メソッド群 (挙動は元と同一、不変条件 9 の
-//! サイズ budget)。
+//! 続けて押している間は、1 押しごとに**押し始めの姿**から置き直す ([`NudgeRun`])。ドラッグと同じく、途中で通り過ぎただけの
+//! ノートは切れず、伸びたクリップも、戻せば元に戻る。取り消しの段の区切り ([`StreamGesture`]、1 秒) とは別で、間にほかの編集か
+//! 選び直しが入るまで続く。
 use crate::state::*;
 use crate::app_types::*;
 use crate::event::*;
 use crate::note_ops::{NoteLookup, NoteRef};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
-use common::model::{ContentId, MIN_NOTE_LEN_BEATS, NoteSource, NoteStop, NoteWant};
+use common::model::{ContentId, MIN_NOTE_LEN_BEATS, NoteLanding, NoteLimits, NoteSlots, NoteSource, NoteStop, NoteWant, same_beat};
+
+/// カーソルキーで動かし続けているノート。
+#[derive(Debug, Clone)]
+pub struct NudgeRun {
+    /// 書き換わった所の、押し始めの値。
+    before: NoteSlots,
+    /// 同じ所の、直前に書いた値。曲がこのとおりでなければ、間にほかの編集が入っている。
+    after: NoteSlots,
+    notes: Vec<NudgedNote>,
+    /// 一緒に選んであるが、動かさないノート (ロック中のトラックのもの・リンクした写しの側の同じノート)。
+    others: Vec<NoteKey>,
+    /// 直前に書いた後の選択 (範囲で選ぶので、間に居るほかのノートが入ることがある)。
+    selection: Vec<NoteKey>,
+}
+
+/// 動かしているノート 1 つ。拍はピアノロールの軸の拍。
+#[derive(Debug, Clone)]
+struct NudgedNote {
+    /// 押し始めの住所・始まり・高さ。
+    key: NoteKey,
+    was: (f64, u8),
+    /// 今の住所。隣のクリップへ移ると変わる。
+    now: NoteKey,
+    /// 行き先。高さは、Snap on Draw で寄せる前 ([`AppData::nudged_pitch`])。
+    start: f64,
+    len: f64,
+    pitch: u8,
+}
 
 impl AppData {
     /// カーソルキー 1 押しが動かす拍数。
@@ -67,33 +97,117 @@ impl AppData {
         out
     }
 
+    /// 続けて動かしているところなら、その続き。そうでなければ、選んでいるノートで始める。動かせるノートが無ければ `None`。
+    fn nudge_run(&mut self) -> Option<NudgeRun> {
+        let last = self.cur.peph.nudge_run.take();
+        let selection = self.selected_note_ids();
+        let song = self.cur.song_doc.song();
+        if let Some(run) = last.filter(|run| run.selection == selection && run.after.reread(song) == run.after) {
+            let shown = self.shown_pianoroll_clips();
+            if !run.notes.iter().any(|n| self.is_pianoroll_clip_locked_in(&shown, n.now.clip)) {
+                return Some(run);
+            }
+        }
+        let held = |n: &NoteRef<'_>| {
+            let (start, pitch) = (n.origin + n.note.start_beat, n.note.pitch);
+            NudgedNote { key: n.key, was: (start, pitch), now: n.key, start, len: n.note.duration_beats, pitch }
+        };
+        let notes: Vec<NudgedNote> = self.editable_selected_notes().iter().map(held).collect();
+        if notes.is_empty() {
+            return None;
+        }
+        let before = song.note_slots(&NoteLanding::default(), notes.iter().map(|n| n.key.clip));
+        let moving: std::collections::HashSet<NoteKey> = notes.iter().map(|n| n.key).collect();
+        let others = selection.iter().copied().filter(|key| !moving.contains(key)).collect();
+        Some(NudgeRun { after: before.clone(), before, notes, others, selection })
+    }
+
+    /// 動かしているノートが実際に取る高さ。動いていないノートは、スケールから外れていてもそのまま。
+    fn nudged_pitch(&self, n: &NudgedNote) -> u8 {
+        let still = same_beat(n.start, n.was.0) && n.pitch == n.was.1;
+        if still { n.pitch } else { self.drawn_note_pitch(n.now.clip, n.start, n.pitch) }
+    }
+
+    /// 選んでいるノートを `presses` 押し分動かし、選んだままにする。`press` は 1 押し分の行き先を書き、動く先が無ければ `false`
+    /// を返す ([`NoteLimits`] は押し始めの所から見たもの)。まとめて届いた分も 1 押しずつ計算する (描画の重さで結果を変えない)。
+    /// 戻り値は動かしたノート。
+    fn nudge_notes(
+        &mut self,
+        gesture: StreamGesture,
+        presses: u32,
+        press: impl Fn(&Self, &NoteLimits, &mut [NudgedNote]) -> bool,
+    ) -> Vec<NoteKey> {
+        let Some(run) = self.nudge_run() else { return Vec::new() };
+        let song = self.cur.song_doc.song();
+        let mut base = Cow::Borrowed(song);
+        if run.before != run.after {
+            base.to_mut().put_note_slots(&run.before);
+        }
+        let clips = || run.notes.iter().map(|n| n.key.clip);
+        let limits = base.note_room(clips()).limits(run.notes.iter().map(|n| (n.key.clip, n.was.0)));
+        let mut next: Option<(Vec<NudgedNote>, NoteLanding)> = None;
+        for _ in 0..presses {
+            let mut notes = next.as_ref().map_or(&run.notes, |(notes, _)| notes).clone();
+            if !press(self, &limits, &mut notes) {
+                break;
+            }
+            let want = |n: &NudgedNote| NoteWant {
+                source: NoteSource::Move(n.key),
+                start: n.start,
+                len: Some(n.len),
+                pitch: self.nudged_pitch(n),
+            };
+            let wants: Vec<NoteWant> = notes.iter().map(want).collect();
+            let Ok(landing) = base.plan_note_landing(&wants, None) else { break };
+            next = Some((notes, landing));
+        }
+        let changes = |(_, landing): &(_, NoteLanding)| !landing.is_noop() || run.before != run.after;
+        let Some((mut notes, landing)) = next.filter(changes) else {
+            self.cur.peph.nudge_run = Some(run);
+            return Vec::new();
+        };
+        let outcome = base.note_outcome(&landing);
+        let before = base.note_slots(&landing, clips());
+        let target = self.pianoroll_target_clip();
+        // 連続したカーソル操作は 1 undo step に畳む (押しっぱなしで 100 step は誤り)。
+        self.cur.song_doc.use_stream_scope(gesture);
+        let placed = self.write_landing(&outcome, |song| {
+            song.put_note_slots(&run.before);
+            song.land_notes(landing)
+        });
+        let Some(placed) = placed else {
+            self.cur.peph.nudge_run = Some(run);
+            return Vec::new();
+        };
+        let to: HashMap<NoteKey, NoteKey> = placed.iter().filter_map(|p| Some((p.from?, p.to))).collect();
+        for n in &mut notes {
+            n.now = to.get(&n.key).copied().unwrap_or(n.now);
+        }
+        if run.notes.first().is_some_and(|n| Some(n.now.clip) == target) {
+            self.cur.peph.pianoroll_focus_clip = notes.first().map(|n| n.now.clip);
+        }
+        // 選択は範囲からの導出なので、動いたノートは範囲から外れる。
+        let keys: Vec<NoteKey> = notes.iter().map(|n| n.now).chain(run.others.iter().copied()).collect();
+        self.set_note_selection(&keys);
+        self.follow_nudged_notes();
+        let moved = notes.iter().map(|n| n.now).collect();
+        let after = before.reread(self.cur.song_doc.song());
+        self.cur.peph.nudge_run = Some(NudgeRun { before, after, notes, others: run.others, selection: self.selected_note_ids() });
+        moved
+    }
+
     /// ←/→: 選択ノートを時間軸に移動する。ドラッグと同じく、空きへ出ればクリップが小節単位で伸び、置けない所の手前で
     /// 全体が止まる ([`common::model::NoteLimits::settle`])。
     pub(crate) fn nudge_selected_notes_time(&mut self, step: NudgeStep, steps: i32) {
-        if steps == 0 {
-            return;
-        }
-        let movable = self.editable_selected_notes();
-        if movable.is_empty() {
-            return;
-        }
-        let raw = self.nudge_beat_unit(step) * f64::from(steps);
+        let raw = self.nudge_beat_unit(step) * f64::from(steps.signum());
         // 1 小節の途中で止まるときは、格子 1 つ分の刻みで止まる。
         let unit = raw.abs().min(self.nudge_beat_unit(NudgeStep::Grid));
-        let room = self.cur.song_doc.song().note_room(movable.iter().map(|n| n.key.clip));
-        let starts = movable.iter().map(|n| (n.key.clip, n.origin + n.note.start_beat));
-        let delta = room.limits(starts).settle(raw, NoteStop { phase: 0.0, unit: Some(unit) });
-        if common::model::same_beat(delta, 0.0) {
-            return; // 端で止まっている (spurious な undo step を積まない)
-        }
-        let entries: Vec<(NoteKey, f64, u8)> = movable
-            .iter()
-            .map(|n| (n.key, n.origin + n.note.start_beat + delta, n.note.pitch))
-            .collect();
-        // 連続したカーソル操作は 1 undo step に畳む (押しっぱなしで 100 step は誤り)。
-        self.cur.song_doc.use_stream_scope(StreamGesture::NoteNudgeMove);
-        self.place_notes(&NotePlacement::moving(entries));
-        self.follow_nudged_notes();
+        self.nudge_notes(StreamGesture::NoteNudgeMove, steps.unsigned_abs(), |_, limits, notes| {
+            let moved = notes.first().map_or(0.0, |n| n.start - n.was.0);
+            let delta = limits.after(moved).settle(raw, NoteStop { phase: 0.0, unit: Some(unit) });
+            notes.iter_mut().for_each(|n| n.start += delta);
+            !same_beat(delta, 0.0)
+        });
     }
 
     /// Ctrl+←/→: 選択ノートの長さを伸縮する。
@@ -101,53 +215,34 @@ impl AppData {
     /// 位置と同じく **集合クランプ**。 1 音ずつ下限で止めると相対的な長さの比が壊れ、
     /// 逆キーを押しても元に戻らない (可逆でなくなる)。
     pub(crate) fn nudge_selected_notes_length(&mut self, step: NudgeStep, steps: i32) {
-        if steps == 0 {
-            return;
-        }
-        let movable = self.editable_selected_notes();
-        if movable.is_empty() {
-            return;
-        }
-        let raw = self.nudge_beat_unit(step) * f64::from(steps);
-        let lens = movable.iter().map(|n| n.note.duration_beats);
-        let delta = raw.max(-crate::widgets::piano_roll::shared_slack(lens, MIN_NOTE_LEN_BEATS));
-        if common::model::same_beat(delta, 0.0) {
-            return;
-        }
-        // アンカー (最後の 1 音) を主役にする。
-        let wants = movable.iter().rev().map(|n| NoteWant {
-            source: NoteSource::Resize(n.key),
-            start: n.origin + n.note.start_beat,
-            len: Some(n.note.duration_beats + delta),
-            pitch: n.note.pitch,
+        let raw = self.nudge_beat_unit(step) * f64::from(steps.signum());
+        let moved = self.nudge_notes(StreamGesture::NoteNudgeLength, steps.unsigned_abs(), |_, _, notes| {
+            let slack = crate::widgets::piano_roll::shared_slack(notes.iter().map(|n| n.len), MIN_NOTE_LEN_BEATS);
+            let delta = raw.max(-slack);
+            notes.iter_mut().for_each(|n| n.len += delta);
+            !same_beat(delta, 0.0)
         });
-        let placement = NotePlacement { kind: PlaceKind::Resize, wants: wants.collect(), alt: false };
-        self.cur.song_doc.use_stream_scope(StreamGesture::NoteNudgeLength);
-        self.place_notes(&placement);
-        self.follow_nudged_notes();
+        // 最後の 1 音の長さが、次に描くノートの既定長になる (端を引いたときと同じ)。
+        if let Some(run) = self.cur.peph.nudge_run.as_ref().filter(|_| !moved.is_empty())
+            && let Some(last) = run.notes.last()
+        {
+            self.cur.view.last_note_duration_beats = last.len.max(MIN_NOTE_LEN_BEATS);
+        }
     }
 
     /// ↑/↓ (`octave = false`) / Shift+↑/↓ (`octave = true`): 選択ノートの音程を変える。
     ///
     /// **スケールが効いているときは半音ではなくスケール音 1 つ単位**で動く:
     /// - Fold 表示中は行そのものが in-scale 音なので、 半音で動かすと画面の 1 行と一致しない。
-    /// - Snap on Draw 中は書き込み口 ([`AppData::plan_on_roll`]) が pitch を in-scale に吸着するので、
+    /// - Snap on Draw 中は書くときに pitch を in-scale へ寄せる ([`Self::nudged_pitch`]) ので、
     ///   半音で動かすと吸着で押し戻されて **キーが効かない** ように見える。
     ///
     /// オクターブは Fold / Snap on Draw 中は「そのスケールの音数」 ぶんの degree
     /// (7 音音階なら 7 degree = 12 半音)。
     pub(crate) fn nudge_selected_notes_pitch(&mut self, octave: bool, steps: i32) {
-        if steps == 0 {
-            return;
-        }
-        let movable = self.editable_selected_notes();
-        if movable.is_empty() {
-            return;
-        }
-        let scale = self.pianoroll_scale();
         // 「スケール音 1 つ単位で動かすか」。 Fold は表示がそうなっているから、
         // Snap on Draw は書き戻しで吸着されるから (どちらも半音移動が破綻する)。
-        let degree_scale = scale.filter(|sc| {
+        let degree_scale = self.pianoroll_scale().filter(|sc| {
             matches!(sc.mode, crate::widgets::piano_roll::PianoRollScaleMode::Fold)
                 || self.cur.view.snap_on_draw
         });
@@ -157,30 +252,22 @@ impl AppData {
             (true, None) => 12,
             (false, _) => 1,
         };
-        let raw = steps.saturating_mul(per_step);
-        let delta = crate::widgets::piano_roll::clamp_shared_pitch_delta(
-            movable.iter().map(|n| n.note.pitch),
-            raw,
-            degree_scale,
-        );
-        if delta == 0 {
-            return;
-        }
-        let entries: Vec<(NoteKey, f64, u8)> = movable
-            .iter()
-            .map(|n| {
-                let pitch = n.note.pitch;
-                let next = match degree_scale {
+        let raw = steps.signum() * per_step;
+        let moved = self.nudge_notes(StreamGesture::NoteNudgeMove, steps.unsigned_abs(), |app, _, notes| {
+            // 寄せた後の高さから数える (画面に見えている音から 1 つ動く)。
+            let from: Vec<u8> = notes.iter().map(|n| app.nudged_pitch(n)).collect();
+            let delta = crate::widgets::piano_roll::clamp_shared_pitch_delta(from.iter().copied(), raw, degree_scale);
+            for (n, pitch) in notes.iter_mut().zip(from) {
+                n.pitch = match degree_scale {
                     Some(sc) => sc.scale_degree_to_pitch(sc.pitch_to_scale_degree(pitch) + delta),
                     None => u8::try_from((i32::from(pitch) + delta).clamp(0, 127)).unwrap_or(pitch),
                 };
-                (n.key, n.origin + n.note.start_beat, next)
-            })
-            .collect();
-        self.cur.song_doc.use_stream_scope(StreamGesture::NoteNudgeMove);
-        let moved: Vec<NoteKey> = self.place_notes(&NotePlacement::moving(entries)).iter().map(|p| p.to).collect();
-        self.follow_nudged_notes();
-        self.audition_nudged_notes(&moved);
+            }
+            delta != 0
+        });
+        if !moved.is_empty() {
+            self.audition_nudged_notes(&moved);
+        }
     }
 
     /// 動かした選択が画面外へ出たらピアノロールをスクロールして追う。

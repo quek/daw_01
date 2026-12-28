@@ -147,6 +147,12 @@ impl NoteLanding {
         &self.windows
     }
 
+    /// 書き換わる中身と、窓かコードの記録が書き換わるクリップ。
+    pub(super) fn touched(&self) -> (Vec<ContentId>, Vec<ClipKey>) {
+        let clips = self.windows.iter().map(|(key, _)| *key).chain(self.basis.iter().map(|(key, _)| *key));
+        (self.contents.iter().map(|(id, _)| *id).collect(), clips.collect())
+    }
+
     /// 中身 `id` の、置いた後のノート。変わらない中身は `None`。
     pub(super) fn notes_after(&self, id: ContentId) -> Option<&[Note]> {
         self.contents.iter().find(|(c, _)| *c == id).map(|(_, c)| c.notes.as_slice())
@@ -645,7 +651,7 @@ impl Song {
             let is_cell = self.is_session_clip(key);
             let Some(clip) = self.clip_by_key_mut(key) else { continue };
             // 空きの中で伸ばすだけなので、窓の値だけを書く。[`Self::trim_clip`] は新しい窓の全体で隣を削るので、もともと
-            // 重なっていたクリップ (テンポを上げたオーディオ) まで切ってしまう。
+            // 重なっていたクリップ (前の版で保存した曲に残っているもの) まで切ってしまう。
             let head = super::moved_by(if is_cell { clip.content_offset_beats } else { clip.start_beat }, start);
             if head != 0.0 {
                 clip.content_offset_beats += head;
@@ -1021,7 +1027,7 @@ mod tests {
         assert_eq!(window(&after, 1), (0.0, 8.0));
     }
 
-    /// テンポを上げると、秒で長さの決まるオーディオのクリップは次のクリップに重なる。伸びる窓が、その分を削らない。
+    /// 前の版で保存した曲には、テンポを上げて次のクリップに重なったオーディオのクリップが残っていることがある。伸びる窓が、その分を削らない。
     #[test]
     fn もともと重なっていた隣のクリップは削らない() {
         let mut song = song(&[(1, 0.0, 6.0, 0.0), (2, 4.0, 4.0, 0.0)], &[(1.0, 1.0, 60)]);
