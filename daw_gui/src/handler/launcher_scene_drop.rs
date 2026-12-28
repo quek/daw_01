@@ -117,15 +117,12 @@ fn repeat_automation_clip(song: &mut Song, key: AutomationLaneKey, start: f64, s
     let Some(lane) = song.automation_lane_by_key_mut(key.track, key.lane) else {
         return;
     };
-    // レーンでは先にあったクリップがまだ削られていないので、`start` から始まるものが複数ありうる。置いたばかりのは末尾。
-    let Some(mut clip) = lane.clips.iter().rev().find(|c| c.start_beat == start).cloned() else {
+    let Some(mut clip) = lane.clips.iter().find(|c| c.start_beat == start).cloned() else {
         return;
     };
-    let end = spans.last().map_or(start, |(at, len)| at + len);
-    lane.carve_clip_range(start, end, Some(clip.id));
-    for &(at, len) in spans.iter().skip(1) {
+    for &(at, len) in spans {
         (clip.start_beat, clip.length_beats) = (at, len);
-        clip.id = lane.alloc_clip_id();
-        lane.clips.push(clip.clone());
+        lane.place_clip(clip.clone());
+        clip.id = 0; // 2 つ目からは新しいクリップ
     }
 }

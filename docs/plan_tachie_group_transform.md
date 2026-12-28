@@ -122,8 +122,8 @@ M_world = M_parent · M_local
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Encode, Decode)]
 pub struct GroupTransform {
-    pub x: f32,              // 位置 X（normalized 0..1 project 空間、AnchorをposでずらすオフセットはAE同様）
-    pub y: f32,              // 位置 Y
+    pub x: f32,              // 位置 X のずらし量（画面の幅 = 1。0 = 動かさない。レーンの範囲は -1..1）
+    pub y: f32,              // 位置 Y のずらし量（画面の高さ = 1）
     pub rotation_radians: f32, // clockwise positive（ImageEvent と同符号）
     pub scale_x: f32,        // 倍率 1.0 = 等倍
     pub scale_y: f32,        // 倍率（非一様可）
@@ -190,7 +190,9 @@ pub struct GroupTransform {
 - `plain_to_norm`（36-66）/ `norm_to_plain`（70-96）。`norm_to_plain` は **top-level wildcard が無い**
   ので `GroupTransform` arm は **必須**（追加しないとコンパイルエラー = landing 検知になる）。
 - 追加する分岐:
-  - `X / Y / AnchorX / AnchorY / Opacity`: **identity**（既に normalized 0..1。clamp 緩め。
+  - `X / Y`: **-1..1**（真ん中 = 動かさない）。最初の実装は 0..1 で、左や上へのずらしをレーンに置けなかった
+    （v56 で直した。変調の深さは同じ振れ幅になるよう load 時に半分にする）。
+  - `AnchorX / AnchorY / Opacity`: **identity**（既に normalized 0..1。clamp 緩め。
     Opacity は ImageBuiltin Opacity と同 idiom）。
   - `Rotation`: `(plain + PI) / (2 * PI)` ⇔ `n * 2 * PI - PI`（ImageBuiltin/TextBuiltin Rotation と同式）。
   - `ScaleX / ScaleY`: **log space** `0.1..10`。

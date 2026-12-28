@@ -56,6 +56,15 @@ impl LauncherRow {
             Self::Lane(k) => k.track,
         }
     }
+
+    /// レーン行ならそのレーン。
+    #[must_use]
+    pub fn lane_key(self) -> Option<AutomationLaneKey> {
+        match self {
+            Self::Track(_) => None,
+            Self::Lane(k) => Some(k),
+        }
+    }
 }
 
 /// ランチャーのセルを見せる面 (アレンジのランチャー帯 / Mixer の格子)。セルを選んだ面 (クリック / 矢印) を
@@ -228,6 +237,17 @@ pub struct LauncherCellMove {
 pub enum ArrangementClipRef {
     Track(ClipKey),
     Lane(AutomationClipKey),
+}
+
+impl ArrangementClipRef {
+    /// クリップが居る行。
+    #[must_use]
+    pub fn row(self) -> LauncherRow {
+        match self {
+            Self::Track(k) => LauncherRow::Track(k.track_id),
+            Self::Lane(k) => LauncherRow::Lane(k.lane_key()),
+        }
+    }
 }
 
 /// アレンジのクリップを**セルへ**落とした 1 件。

@@ -345,9 +345,7 @@ fn native_style(target: &AutomationTarget) -> KnobStyle {
 /// (対数の値域は正規化領域で動かす)。
 fn value_style(app: &AppData, display: &AutomationValueDisplay) -> ScrubableNumberStyle {
     let p = &app.theme.core;
-    // `LogWithOff` の OFF (0) は対数目盛に載らないので、欄のドラッグは載る範囲で動かす。
-    // OFF はつまみを左へ回し切る / ダブルクリック (既定値) / 欄に "OFF" か "0" を打つ
-    // (書式がラベルで名指しする値は確定時に range へ clamp されない、`labeled_value`)。
+    // 目盛に載らない `LogWithOff` の OFF (0) は、つまみと同じく左へ引き切ると出る (書式がラベルで名指しする値)。
     let (curve, (lo, hi)) = display.scrub;
     let sensitivity = match curve {
         ScrubCurve::Log => KNOB_UNITS_PER_PX,

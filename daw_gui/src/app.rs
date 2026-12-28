@@ -15,6 +15,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use common::model::{AutomationTarget, MASTER_TRACK_ID};
 use common::plugin_db::PluginDatabase;
 use common::protocol::{AudioCommand, PluginCommand};
 use tokio::sync::mpsc::UnboundedSender;
@@ -399,9 +400,11 @@ impl AppData {
         self.dispatch_app_event(event);
         // 閉じる (arm の途中 return でも必ず通るよう、match の外で)。 event の中でタブが
         // 切り替わっていたら、開いたタブの文書を閉じる (閉じたタブなら何もしない)。
-        // plugin の読み込み待ちで預かった再生 / オフライン描画は、一番外の操作の副作用が全部済んだここで出す。
+        // 待っていた口パクの作り直しと、plugin の読み込み待ちで預かった再生 / オフライン描画は、一番外の操作の
+        // 副作用が全部済んだここで出す。
         self.with_project(project, |app| {
             if outermost {
+                app.resume_lipsync();
                 app.resume_after_plugin_loads();
                 // r.md #160: 読み込みが確定した plugin の「閉じるときに比べる基準」を取る。
                 app.request_plugin_state_baseline_if_due();
@@ -552,6 +555,7 @@ impl AppData {
                         self.send_audio(AudioCommand::SetSongBpm { project: self.pk(), bpm: clamped });
                     }
                 }
+                self.recorded_value_arrived(MASTER_TRACK_ID, &AutomationTarget::SongTempo);
             }
             AppEvent::SetSongTimeSigNumFromScrub(next) => {
                 let clamped = next.clamp(1, 32);
@@ -560,6 +564,7 @@ impl AppData {
                     self.edit_song(|song| song.time_sig.0 = clamped);
                     self.send_audio(AudioCommand::SetSongTimeSigNumerator { project: self.pk(), num: clamped });
                 }
+                self.recorded_value_arrived(MASTER_TRACK_ID, &AutomationTarget::SongTimeSigNumerator);
             }
             AppEvent::SetSongTranspose(semitones) => self.set_song_transpose(semitones),
             AppEvent::SetTracksFollowTranspose { track_ids, follow } => self.set_tracks_follow_transpose(&track_ids, follow),
@@ -700,15 +705,9 @@ impl AppData {
             } => {
                 self.cur.view.look.track_row_overrides.insert(track_id, next_px);
             }
-            AppEvent::AddAutomationPoint {
-                track_id,
-                lane_id,
-                clip_id,
-                time_beat,
-                value_norm,
-            } => self.add_automation_point(track_id, lane_id, clip_id, time_beat, value_norm),
-            AppEvent::MoveAutomationPoints { deltas } => {
-                self.move_automation_points(&deltas)
+            AppEvent::AddAutomationPoint { clip, time_beat, value } => self.add_automation_point(clip, time_beat, value),
+            AppEvent::MoveAutomationPoints(moves) => {
+                self.move_automation_points(&moves);
             }
             AppEvent::DeleteAutomationPoints { points } => {
                 self.delete_automation_points(&points)
@@ -716,50 +715,24 @@ impl AppData {
             AppEvent::BeginEditAutomationPointValue { key } => {
                 // session-only: 該当 point が存在するときだけ編集開始 (race で
                 // 既に消えていれば no-op)。
-                if self.automation_point_value(&key).is_some() {
+                if self.cur.song_doc.song().automation_point(key).is_some() {
                     self.cur.peph.editing_automation_point = Some(key);
                 }
             }
             AppEvent::SetAutomationPointValue { key, value } => {
-                self.set_automation_point_value(&key, value);
+                self.set_automation_point_value(key, value);
                 self.cur.peph.editing_automation_point = None;
             }
-            AppEvent::SetAutomationCurve { track_id, lane_id, clip_id, point_id, next } => {
-                self.set_automation_curve(track_id, lane_id, clip_id, point_id, next);
-            }
-            AppEvent::MoveAutomationClips { deltas } => {
-                self.move_automation_clips(&deltas)
-            }
-            AppEvent::CloneAutomationClipsLinked { deltas } => {
-                self.clone_automation_clips_linked(&deltas)
-            }
-            AppEvent::CloneAutomationClipsIndependent { deltas } => {
-                self.clone_automation_clips_independent(&deltas)
-            }
+            AppEvent::SetAutomationCurves(edits) => self.set_automation_curves(&edits),
+            AppEvent::DropAutomationClips { drops, mode } => self.drop_automation_clips(&drops, mode),
             AppEvent::ResizeAutomationClips { deltas } => {
                 self.resize_automation_clips(&deltas)
             }
             AppEvent::DeleteAutomationClips { keys } => {
                 self.delete_automation_clips(&keys)
             }
-            AppEvent::SelectAutomationClips { prev: _, next } => {
-                // 選択の SSoT は範囲 1 本なので、**範囲もそのクリップ群へ張り直す**。
-                // これを飛ばすと、前に選んでいた MIDI クリップが選択表示のまま残り、
-                // `Z` が「選んで見えているクリップ」ではない方へズームする (実機で報告)。
-                self.select_automation_clip_range(&next);
-                // 直近に選択した編集面を記録 (= 共存選択されたときの
-                // copy/cut/delete 対象を「最後に選んだ面」 に決める last-wins)。
-                if !next.is_empty() {
-                    self.cur.selection.last_edit_select = Some(EditSurface::AutomationClips);
-                }
-                self.cur.selection.selected_automation_clips = next;
-            }
-            AppEvent::SelectAutomationPoints { prev: _, next } => {
-                if !next.is_empty() {
-                    self.cur.selection.last_edit_select = Some(EditSurface::AutomationPoints);
-                }
-                self.cur.selection.selected_automation_points = next;
-            }
+            AppEvent::SelectAutomationClips(next) => self.select_automation_clips(next),
+            AppEvent::SelectAutomationPoints(next) => self.select_automation_points(next),
             AppEvent::QuantizeSelectedAutomationPoints { grid_beats } => {
                 self.quantize_selected_automation_points(grid_beats);
             }
@@ -803,8 +776,16 @@ impl AppData {
                 // r.md #28: group transform の scrub / preview drag 全体を 1 undo step に
                 // bracket する (= ParamGestureBegin と同 idiom)。これが無いと per-frame の
                 // `SetGroupTransformField` が各々 fresh な event_scope で snapshot を積み、
-                // 1 回の drag が undo 履歴を大量の step で埋める。group lane recording は未対応。
+                // 1 回の drag が undo 履歴を大量の step で埋める。
                 self.cur.song_doc.begin_gesture(GestureOwner::GroupTransformDrag);
+            }
+            AppEvent::BeginGroupFrameDrag { track_id } => {
+                self.cur.song_doc.begin_gesture(GestureOwner::GroupTransformDrag);
+                self.begin_group_frame_recording(track_id);
+            }
+            AppEvent::EndGroupFrameDrag => {
+                self.end_preview_drag_recording();
+                self.cur.song_doc.end_gesture(GestureOwner::GroupTransformDrag);
             }
             AppEvent::SetGroupTransformField { track_id, param, value } => {
                 // scrubable_number / preview drag からの live 設定。inspector は
@@ -830,19 +811,15 @@ impl AppData {
                 // する (per-frame の `SetClipImageX/Y/W/H/Rotation` が各々 snapshot を積んで
                 // undo 履歴を溢れさせない = group transform / inspector scrub と同 idiom)。
                 self.cur.song_doc.begin_gesture(GestureOwner::ImagePipDrag);
-                // lane recording seed: selected_clip が指す image track に対し、lane を持つ
-                // field を `active_param_gestures` に登録する。record_automation_points_for
-                // _tick が再生中に 1/64 beat 刻みで point を打ち続ける。drag end (= MouseInput
-                // Released) で `image_drag_release` 経路から End を発火してクリアする。
-                self.begin_image_pip_drag_recording();
+                self.begin_clip_frame_recording();
             }
             AppEvent::EndImagePiPDrag => {
-                self.end_image_pip_drag_recording();
+                self.end_preview_drag_recording();
                 self.cur.song_doc.end_gesture(GestureOwner::ImagePipDrag);
             }
             AppEvent::SetRecordingMode(mode) => {
                 self.cur.recording.recording_mode = mode;
-                self.sync_recording_lanes_with_audio();
+                self.update_param_recordings();
             }
             AppEvent::SetMetronomeEnabled(enabled) => {
                 // Phase 7 B3 (2026-05-13): metronome on/off。 audio thread は
@@ -865,11 +842,9 @@ impl AppData {
             AppEvent::ParamGestureEnd { surface, track_id, target } => {
                 self.end_param_gesture(surface, track_id, target);
             }
-            AppEvent::CreateAutomationClip {
-                lane,
-                start_beat,
-                len_beats,
-            } => self.create_automation_clip(lane, start_beat, len_beats),
+            AppEvent::CreateAutomationClip { lane, at_beat, start_beat } => {
+                self.create_automation_clip(lane, at_beat, start_beat);
+            }
             AppEvent::UngroupTracks { track_ids } => {
                 self.action_ungroup_tracks(&track_ids);
             }
@@ -1489,7 +1464,7 @@ impl AppData {
                 match result {
                     Ok(path) => {
                         self.ui_ephemeral.status_message =
-                            format!("動画の書き出しが完了: {}{note}", path.display());
+                            format!("動画の書き出しが完了{note}: {}", path.display());
                     }
                     Err(e) if e == "export cancelled" => {
                         self.ui_ephemeral.status_message =
@@ -1566,10 +1541,10 @@ impl AppData {
                 // r.md #28: preview canvas 上の text PiP drag 全体を 1 undo step に bracket
                 // する (image PiP と同 idiom)。
                 self.cur.song_doc.begin_gesture(GestureOwner::TextPipDrag);
-                self.begin_text_pip_drag_recording();
+                self.begin_clip_frame_recording();
             }
             AppEvent::EndTextPiPDrag => {
-                self.end_text_pip_drag_recording();
+                self.end_preview_drag_recording();
                 self.cur.song_doc.end_gesture(GestureOwner::TextPipDrag);
             }
             AppEvent::SetClipTextContent { target, value } => {
@@ -1684,22 +1659,8 @@ impl AppData {
                 // Clip Inspector の 2 段 dropdown は `singers` を
                 // 直接読む (キャラ→style の階層が要るので flat cache は持たない)。
             }
-            AppEvent::LipsyncGenerated { vocal_track_id, target_track_id, bpm, clips, generation, .. } => {
-                // 成功/失敗/空に関わらず in-flight 解除 (= スピナーを止める)。
-                // generation が古くても (project 切替後でも) 必ず外す。
-                self.cur.pvv.lipsync_inflight.remove(&target_track_id);
-                // spawn 後に project が切り替わった (reset_saved_baseline
-                // が gen を bump した) 古い結果は捨てる。 適用すると別 project の口
-                // track を作り直して spurious dirty になる。 debounce leg と同 idiom。
-                if generation == self.cur.pvv.lipsync_gen && !clips.is_empty() {
-                    self.apply_lipsync_generated(vocal_track_id, bpm, clips);
-                } else if generation == self.cur.pvv.lipsync_gen {
-                    // 空 = 全 query 失敗 (engine 起動中等。 ソース無しは spawn 前に
-                    // return 済み)。 発注時に記録した fingerprint を rollback して、
-                    // 次の debounce で自動リトライさせる (残すと「最新」扱いになり
-                    // 入力を変えるまで口パクが欠けたまま再生成されない)。
-                    self.cur.pvv.lipsync_fingerprints.remove(&target_track_id);
-                }
+            AppEvent::LipsyncGenerated { target_track_id, order, clips, guessed, .. } => {
+                self.receive_lipsync(target_track_id, &order, clips, guessed);
             }
             AppEvent::SetLipsyncTarget { track, target } => {
                 self.set_lipsync_target(track, target);
@@ -1707,40 +1668,7 @@ impl AppData {
             AppEvent::SetMouthMapSlot { track, shape, source_id } => {
                 self.set_mouth_map_slot(track, shape, source_id);
             }
-            AppEvent::LipsyncDebounceFired { generation, .. } => {
-                if generation == self.cur.pvv.lipsync_gen {
-                    // (talk) regen は target 中心 (= その口 track を出力先にする全ソースを
-                    // まとめて再生成) なので、口 track ごとに 1 回だけ呼べば足りる。同じ
-                    // target を複数ソースぶん呼ぶと全ソース regen が重複するため、出力先
-                    // track 単位で dedup し代表ソースを 1 つ渡す。
-                    let mut targets: Vec<u32> = self
-                        .cur.song_doc.song()
-                        .tracks
-                        .iter()
-                        .filter_map(|t| t.lipsync_target_track)
-                        .collect();
-                    targets.sort_unstable();
-                    targets.dedup();
-                    for target in targets {
-                        // 入力 (notes / 歌詞 / bpm / mouth_map / binding / clip 位置) が
-                        // 前回の再生成時から変わっていなければスキップ。track rename / 色 /
-                        // mute / volume 等の非入力編集による無駄な再生成を防ぐ。
-                        let fp = Self::lipsync_input_fingerprint(self.cur.song_doc.song(), target);
-                        if self.cur.pvv.lipsync_fingerprints.get(&target) == Some(&fp) {
-                            continue;
-                        }
-                        if let Some(src_id) = self
-                            .cur.song_doc.song()
-                            .tracks
-                            .iter()
-                            .find(|t| t.lipsync_target_track == Some(target))
-                            .map(|t| t.id)
-                        {
-                            self.regenerate_lipsync_for_track(src_id);
-                        }
-                    }
-                }
-            }
+            AppEvent::LipsyncDebounceFired { generation, .. } => self.settle_lipsync(generation),
             AppEvent::SetClipVoice { clips, speaker_id, singer_name, style_name } => {
                 self.set_clip_voice(&clips, speaker_id, singer_name, style_name);
             }

@@ -42,7 +42,7 @@ pub fn arrangement(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> Arran
     drag::advance(ui, &f);
     launcher::drag::advance(ui, &f);
     // 4. session の overlay 用スナップショットと release take。
-    let (live, mut released) = sessions::take(ui, app, &f, &mut response);
+    let (live, mut released) = sessions::take(ui, app, &f);
     let launcher_sessions = launcher::drag::take(ui, &f);
     let overlays = sessions::overlays(app, &f, &live, &released);
     // 5. hover 判定 → cursor 決定 (cursor は hover が書いた response を読む)。

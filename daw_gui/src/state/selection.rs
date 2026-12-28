@@ -1,7 +1,7 @@
 //! S3b-1: AppData state group (SelectionState)。 docs/plan_arch_refactor.md §7.5
 //! の分割表に従って app.rs の AppData から機械移送したフィールド群。
 
-use crate::app::{AutomationPointKeyRef, EditSurface};
+use crate::app::EditSurface;
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct SelectionState {
@@ -68,12 +68,9 @@ pub struct SelectionState {
     /// タイブレーカ。 `None` は初期状態。 session-only。 edit_surface (view) が
     /// この値で対象面を解決する。
     pub last_edit_select: Option<EditSurface>,
-    /// Phase 3 (`docs/plan_automation.md` §10): 選択中の automation point。
-    /// gui_01 #033 で widget 側の lasso 矩形選択が landing するまで空のまま
-    /// だが、 copy / paste / quantize / delete のハンドラは selection を
-    /// 入力として動くので先行実装する。 widget からは
-    /// `SelectAutomationPoints` (#033) で上書き。 session-only。
-    pub selected_automation_points: Vec<AutomationPointKeyRef>,
+    /// 選択中のオートメーションの点。見えなくなった点が残っていることがあるので、編集の対象にする側は
+    /// [`AppData::live_automation_points`](crate::app::AppData::live_automation_points) から読む。session-only。
+    pub selected_automation_points: Vec<common::model::AutomationPointKey>,
     /// r.md #71 (プラグインのコピー / 移動): インスペクタのチェーンで選択中の
     /// device (安定 `PluginInstance::id`)。 末尾 = 「最後にクリックした anchor」。
     /// session-only (保存しない)。
@@ -94,7 +91,7 @@ pub struct SelectionState {
     /// Arranger セクション選択のアンカー (`Section::id`)。
     pub section_anchor: Option<u32>,
     /// automation point 選択のアンカー。
-    pub automation_point_anchor: Option<AutomationPointKeyRef>,
+    pub automation_point_anchor: Option<common::model::AutomationPointKey>,
     /// automation clip 選択のアンカー。
     pub automation_clip_anchor: Option<common::model::AutomationClipKey>,
     /// r.md #71 (プラグインのコピー / 移動): device 選択のアンカー

@@ -172,9 +172,8 @@ impl TextContent {
     /// 影のぼかしは負にしない。
     pub fn set_param(&mut self, p: TextBuiltinParam, value: f32) {
         use TextBuiltinParam as P;
-        use std::f32::consts::{PI, TAU};
         *param_field!(self, p, &mut) = match p {
-            P::Rotation => (value + PI).rem_euclid(TAU) - PI,
+            P::Rotation => super::wrap_angle(value),
             P::FontSize => value.clamp(FONT_SIZE_PX_MIN, FONT_SIZE_PX_MAX),
             P::OutlineWidth | P::ShadowBlur => value.max(0.0),
             P::ShadowOffsetX | P::ShadowOffsetY => value,

@@ -19,7 +19,7 @@
 //!   解析窓ぶんの欠けが出て、対照の何十倍にもなる。
 
 use super::*;
-use common::model::{AudioContent, AudioEvent, AudioSource, AudioSourcePath, BeatMarker, ClipKey, Track};
+use common::model::{AudioContent, AudioEvent, AudioSource, AudioSourcePath, BeatMarker, ClipKey, FadeEdge, Track};
 
 const ENGINE_SR: u32 = 48_000;
 const BPM: f32 = 120.0;
@@ -397,6 +397,11 @@ fn クロスフェードは隣の片を二度鳴らさず音量も落ち込ま�
     assert_eq!((clips[0].xfade_tail_beats, clips[1].xfade_lead_beats), (0.125, 0.125), "両側に半分ずつ張り出す");
     let (max, _) = difference(&reference, &render(&split_pair, &src, 4.5, 512, 0));
     assert!(max < tolerance, "分割の片のクロスフェードが分割前と最大 {max:.3e} 違う (隣の片を二度鳴らす / 境界で落ち込む)");
+    // 中身ごと伸ばしても、張り出して鳴る量はランプの張り出しと揃ったまま。
+    split_pair.stretch_clip(keys[1], |c| c.length_beats = 3.0);
+    let stretched = &split_pair.tracks[0].clips[1];
+    let (_, fade) = stretched.fades(&split_pair.clip_contents[&stretched.content_id])[0];
+    assert_eq!((stretched.xfade_lead_beats, fade.fade_in_lead_beats, fade.fade_in_beats), (0.1875, 0.1875, 0.375));
 
     // 連続した素材を別々の content に置いた 2 クリップ: event の端の外に隠れた素材は無いが、source には続きがある。
     let mut adjacent = whole.clone();
@@ -414,6 +419,172 @@ fn クロスフェードは隣の片を二度鳴らさず音量も落ち込ま�
     assert!(adjacent.crossfade_adjacent(keys[0], keys[1], 0.25).applied);
     let (max, _) = difference(&reference, &render(&adjacent, &src, 4.5, 512, 0));
     assert!(max < tolerance, "隣り合う content のクロスフェードで最大 {max:.3e} 違う (境界で音量が落ち込んでいる)");
+}
+
+/// アレンジに描く fade の線 (`Clip::fades`) の、曲の拍 `beat` での高さ。 クリップの無い所は 0。
+fn drawn_gain(song: &Song, beat: f64) -> f32 {
+    let shown = |c: &&Clip| (c.start_beat..c.start_beat + c.length_beats).contains(&beat);
+    let heights = song.tracks[0].clips.iter().filter(shown).flat_map(|c| {
+        let local = beat - c.content_origin_beat();
+        c.fades(&song.clip_contents[&c.content_id]).into_iter().map(move |(_, fade)| {
+            let (start, end) = fade.span();
+            if (start..end).contains(&local) { fade.gain_at(local - start) } else { 0.0 }
+        })
+    });
+    heights.sum()
+}
+
+/// 描いた線と鳴る音は、クリップの端をどう動かしても、中身をほかのクリップと共有していても一致する。
+#[test]
+fn 描いた_fade_の線は鳴る音のゲインと一致する() {
+    // 値が 1 のままの素材なので、出力がそのままゲインになる。
+    let src = Arc::new(AudioSourceBuffer {
+        origin: ORIGIN.into(),
+        sample_rate: ENGINE_SR,
+        channels: 2,
+        frames: 96_000,
+        samples: vec![vec![1.0; 96_000]; 2],
+    });
+    let faded = AudioEvent {
+        fade_in_beats: 1.0,
+        fade_in_curve: FadeCurve::SCurve,
+        fade_out_beats: 1.5,
+        fade_out_curve: FadeCurve::Arc { bend: 2.0 },
+        ..event(StretchMode::Repitch, 4.0)
+    };
+    // 拍 0 と拍 5 に、同じ中身の 4 拍のクリップ。
+    let mut song = Scene::new(faded, Arc::clone(&src)).song();
+    let linked = Clip { id: 2, start_beat: 5.0, ..song.tracks[0].clips[0].clone() };
+    song.tracks[0].clips.push(linked);
+    song.tracks[0].next_clip_id = 3;
+    let sound = |song: &Song| -> Vec<f32> { render(song, &src, 12.0, 512, 0).into_iter().step_by(2).collect() };
+    let original = sound(&song);
+
+    let key = ClipKey { track_id: 1, clip_id: 1 };
+    let tail = |song: &mut Song, length: f64| {
+        song.trim_clip(key, |c| c.length_beats = length);
+    };
+    let head = |song: &mut Song, by: f64| {
+        song.trim_clip(key, |c| {
+            c.start_beat += by;
+            c.content_offset_beats += by;
+            c.length_beats -= by;
+        });
+    };
+    let fade_out = |song: &mut Song, beats: f64| {
+        song.set_clip_fade(key, 0, |f| f.with_beats(FadeEdge::Out, beats));
+    };
+    let stretch = |song: &mut Song, length: f64| {
+        song.stretch_clip(key, |c| c.length_beats = length);
+    };
+    let unshare = |song: &mut Song| {
+        song.unshare_clip(key);
+    };
+    let heard_as_drawn = |what: &str, song: &Song| {
+        let heard = sound(song);
+        // クリップの端は 0.25 拍 (6,000 sample) の倍数にあるので、その前後は踏まない。
+        for i in (50..heard.len()).step_by(100) {
+            let beat = i as f64 / 24_000.0;
+            let drawn = drawn_gain(song, beat);
+            assert!((heard[i] - drawn).abs() < 1e-3, "{what}: 拍 {beat:.3} の音は {} で、線は {drawn}", heard[i]);
+        }
+        heard
+    };
+    type Edit<'a> = (&'a str, Box<dyn Fn(&mut Song) + 'a>);
+    let edits: Vec<Edit> = vec![
+        ("何もしない", Box::new(|_| {})),
+        ("リンクしたまま右端を縮める", Box::new(|s| tail(s, 3.0))),
+        ("リンクしたまま左端を縮める", Box::new(|s| head(s, 0.5))),
+        ("右端を縮める", Box::new(|s| {
+            unshare(s);
+            tail(s, 3.0);
+        })),
+        ("左端を縮める", Box::new(|s| {
+            unshare(s);
+            head(s, 0.5);
+        })),
+        ("リンクしたまま縮めて、掛け直す", Box::new(|s| {
+            tail(s, 3.0);
+            fade_out(s, 0.5);
+        })),
+        ("縮めて、掛け直す", Box::new(|s| {
+            unshare(s);
+            tail(s, 3.0);
+            fade_out(s, 2.0);
+        })),
+        ("両端の fade が重なるまで縮める", Box::new(|s| {
+            unshare(s);
+            fade_out(s, 3.5);
+            tail(s, 2.0);
+        })),
+        ("ほかのクリップで上書きする", Box::new(|s| s.carve_clip_range(1, 2.5, 5.0, None))),
+        ("上書きされてから、掛け直す", Box::new(|s| {
+            s.carve_clip_range(1, 2.5, 5.0, None);
+            fade_out(s, 1.0);
+        })),
+        ("割って、後ろの片の頭を縮める", Box::new(|s| {
+            s.split_clip(key, &[2.0]);
+            let second = s.tracks[0].clips.iter().find(|c| c.start_beat == 2.0).expect("後ろの片").id;
+            s.trim_clip(ClipKey { track_id: 1, clip_id: second }, |c| {
+                c.start_beat += 0.75;
+                c.content_offset_beats += 0.75;
+                c.length_beats -= 0.75;
+            });
+        })),
+        ("中身ごと伸ばす", Box::new(|s| stretch(s, 5.0))),
+        ("縮めてから、中身ごと縮める", Box::new(|s| {
+            tail(s, 3.0);
+            stretch(s, 2.0);
+        })),
+    ];
+    for (what, edit) in edits {
+        let mut edited = song.clone();
+        edit(&mut edited);
+        let heard = heard_as_drawn(what, &edited);
+        let second = 5 * 24_000..;
+        assert_eq!(heard[second.clone()], original[second], "{what}: リンクしたもう 1 つのクリップの音が変わった");
+    }
+
+    // 時間ごと動かしても同じ。境目は fade の途中・間・クリップの端の外。
+    type TimeEdit = fn(&mut Song) -> bool;
+    let times: [(&str, TimeEdit); 6] = [
+        ("間の時間を消す", |s| s.delete_time_range(1.5, 2.25).is_some()),
+        ("fade の途中から消す", |s| s.delete_time_range(3.0, 4.5).is_some()),
+        ("fade の途中まで消す", |s| s.delete_time_range(4.5, 5.5).is_some()),
+        ("fade の途中に差し込む", |s| s.insert_time(0.5, 1.0).is_some()),
+        ("fade の途中から複製する", |s| s.duplicate_time_range(3.0, 5.5).is_some()),
+        ("fade の途中で切って貼り戻す", |s| {
+            let (copy, _) = s.cut_time_range(0.5, 3.0).expect("カット");
+            s.paste_time_range(0.5, &copy, true).is_some()
+        }),
+    ];
+    for (what, edit) in times {
+        for own in [false, true] {
+            let mut edited = song.clone();
+            if own {
+                unshare(&mut edited);
+            }
+            assert!(edit(&mut edited), "{what}: 動かなかった");
+            heard_as_drawn(what, &edited);
+        }
+    }
+
+    // 縮めた端を戻せば、元の音に戻る。
+    for own in [false, true] {
+        let mut back = song.clone();
+        if own {
+            unshare(&mut back);
+        }
+        for (to_tail, to_head) in [(3.0, 0.5), (1.0, 1.25)] {
+            tail(&mut back, to_tail);
+            head(&mut back, to_head);
+            assert_ne!(sound(&back), original, "縮んでいる");
+            head(&mut back, -to_head);
+            tail(&mut back, 4.0);
+        }
+        let (max, _) = difference(&sound(&back), &original);
+        assert!(max < 1e-6, "縮めて戻したら最大 {max:.3e} 違う (自分だけの中身: {own})");
+    }
 }
 
 /// 片のストリームの引き継ぎ (buffer の途中で前の片が鳴り終え、同じエンジンを後ろの片が続ける) と、take の

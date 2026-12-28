@@ -1,9 +1,9 @@
-//! handler::tick — 再生 tick (playhead/meter) + automation 録音 + bpm/timesig commit
+//! handler::tick — 再生 tick (playhead/meter) + bpm/timesig commit
 //!
 //! app.rs から機械分割した `impl AppData` メソッド群 (挙動は元と同一)。
 use crate::state::*;
 use crate::app_types::*;
-use common::protocol::{AudioCommand, PluginCommand};
+use common::protocol::PluginCommand;
 
 impl AppData {
     // -------- Tick / metering ----------------------------------------------
@@ -120,8 +120,10 @@ impl AppData {
         // r.md #54: ラウドネス解析の watchdog。書き出しと同じ理由 (hang しても
         // ChildDisconnected は来ない) で、進捗が止まったら窓と入力 gate を解放する。
         // プラグイン再初期化待ち (`AwaitingReinit`) も対象 — plugin_host が hang して
-        // `PluginsReinitDone` が来ないと、走査を始める前の段階で固まるため。
+        // `PluginsReinitDone` が来ないと、走査を始める前の段階で固まるため。歌の合成を
+        // 待っている間は、書き出しと同じく対象外。
         if self.cur.loudness.phase.is_busy()
+            && self.cur.pipc.pending_vocal_synth_export.is_empty()
             && let Some(since) = self.cur.loudness.progress_at
             && since.elapsed()
                 > std::time::Duration::from_secs(crate::handler::loudness::LOUDNESS_WATCHDOG_SECS)
@@ -182,29 +184,8 @@ impl AppData {
         // エディタの段のクリップのエディタの view を動かす (`handler::view_follow`)。
         self.follow_playhead();
 
-        // Phase 4 Step C: recording tick。 is_playing 中で recording_mode が
-        // Read 以外、 かつ active ∪ latched gesture が non-empty なら、 各
-        // gesture の現在 plain 値を AutomationPoint として playhead 位置に
-        // 書き込む (1/64 beat throttle)。 Step C-2: audio thread は
-        // `SetRecordingLanes` で受け取った set の lane の curve eval を bypass
-        // しているので、 per-tick LoadSong は不要 (= recording 中は audio が
-        // track.volume / track.pan の live value をそのまま鳴らす、 recording
-        // 終了の瞬間に sync_recording_lanes_with_audio が LoadSong を送る)。
-        //
-        // `docs/plan_image_automation.md` §5: image PiP drag 中は再生
-        // していなくても record path を動かす (= 停止中の drag で現
-        // playhead に keyframe を打つ AE / Premiere 流 UX)。 image-only
-        // 例外なので audio 経路は従来通り is_playing 必須。
-        let image_dragging = self.image_pip_drag_active();
-        // image drag 中は recording_mode = Read でも record path を回す
-        // (= 「停止中の drag で現 playhead に keyframe」 を許可。 audio
-        // 経路は recording_mode を尊重)。
-        let audio_recording =
-            self.cur.transport.is_playing && self.cur.recording.recording_mode != common::model::RecordingMode::Read;
-        if (audio_recording || image_dragging)
-            && let Some(ph) = self.cur.transport.playhead_beat
-        {
-            let _inserted = self.record_automation_points_for_tick(ph);
+        if let Some(playhead) = self.cur.transport.playhead_beat {
+            self.record_automation_tick(playhead);
         }
 
         // the plugin editor's ✕ is now handled inside the
@@ -215,292 +196,6 @@ impl AppData {
         // r.md #50: マスターメーターの減衰はここに無い。規格準拠の弾道
         // (VU 2 次系 / dB 直線のピーク落下 / ピーク保持) はテレメトリスレッドの
         // `MasterAnalyzer` が持ち、`MasterMeterTick` で完成した表示値だけが届く。
-    }
-
-    /// Phase 4 Step C: tick ごとの automation recording。 `is_playing` と
-    /// `recording_mode != Read` が caller で確認済の前提。 各 active ∪ latched
-    /// gesture について、 該当 track に同 target を持つ lane を探し、 lane 内
-    /// で playhead を含む clip を探し、 1/64 beat throttle で AutomationPoint
-    /// を insert する。
-    ///
-    /// Touch mode は active のみ、 Latch / Write は active ∪ latched (latched は
-    /// `ParamGestureBegin` 時に再生中なら自動で insert 済)。
-    ///
-    /// 戻り値は今 tick で insert した点の総数 (= 0 なら sync skip)。 lane / clip が
-    /// 見つからない gesture は `ensure_recording_lane_clip` で自動生成してから記録する
-    /// (B5 r.md #8: Bitwig 流 auto-create。 旧実装は silently skip で「録音しても無反応」)。
-    pub(crate) fn record_automation_points_for_tick(&mut self, playhead_beat: f64) -> usize {
-        // recording_mode = Read でも image / text PiP drag 中だけは continue
-        // (= 「停止中の drag が AE/Premiere 流の auto-keyframe を打つ」
-        // 仕様。 audio gesture には影響しない、 drag が active な image /
-        // text lane だけが record される)。
-        let visual_dragging = self.image_pip_drag_active() || self.text_pip_drag_active();
-        if self.cur.recording.recording_mode == common::model::RecordingMode::Read && !visual_dragging {
-            return 0;
-        }
-        // active ∪ latched (Touch mode は latched が常に空なので active のみ)。
-        let mut recording: Vec<(u32, common::model::AutomationTarget)> = Vec::new();
-        for key in self.cur.recording.active_param_gestures.keys() {
-            recording.push(key.clone());
-        }
-        if matches!(
-            self.cur.recording.recording_mode,
-            common::model::RecordingMode::Latch | common::model::RecordingMode::Write
-        ) {
-            for key in self.cur.recording.latched_param_gestures.iter() {
-                if !self.cur.recording.active_param_gestures.contains_key(key) {
-                    recording.push(key.clone());
-                }
-            }
-        }
-        if recording.is_empty() {
-            return 0;
-        }
-        // 録音 1 回ぶん (レーン / クリップの自動生成 + 打った点) を 1 undo step に畳む。 ツマミを
-        // 掴んでいる間はその drag の bracket に入り (値の変更と打った点が 1 step、`use_stream_scope`)、
-        // 離した後の Latch / Write の継続は tick の途切れまでを 1 step にする。
-        self.cur.song_doc.use_stream_scope(crate::state::StreamGesture::AutomationRecord);
-
-        const THIN_INTERVAL_BEATS: f64 = 1.0 / 64.0;
-        let mut inserted = 0usize;
-        for (track_id, target) in recording {
-            let last = self
-                .cur.recording.recording_last_beat
-                .get(&(track_id, target.clone()))
-                .copied();
-            if let Some(prev) = last
-                && playhead_beat - prev < THIN_INTERVAL_BEATS
-            {
-                continue;
-            }
-            // 現在 plain 値 (= live knob 位置)。 レーン既定値 / `A` キーと同じ唯一の口
-            // (r.md #129 §7.5: 旧 `current_plain_value` は `_ => None` で Mute / SendGain /
-            // Chain / Parallel / 内蔵 device / 変調 / Group を録音していなかった)。 値の出所が
-            // 無ければ (束縛先が居ない / plugin が未報告) skip。
-            let Some(plain_value) = self.target_plain_value(track_id, &target) else {
-                continue;
-            };
-            // lane + clip を探す (戻り値は content 原点 = clip 開始 - 窓 offset)。
-            let (clip_origin, content_id) =
-                match self.find_recording_lane(track_id, &target, playhead_beat) {
-                    Some(ids) => ids,
-                    // B5 (r.md #8): lane / clip が無ければ自動生成して記録 (旧 silently skip)。
-                    None => match self.ensure_recording_lane_clip(track_id, &target, playhead_beat) {
-                        Some(ids) => ids,
-                        None => continue,
-                    },
-                };
-            // AutomationPoint は content-local 時間で保存するので、 playhead から
-            // content 原点を引いて local 化する (r.md #44)。
-            let clip_local_beat = playhead_beat - clip_origin;
-            if self.insert_recording_point(content_id, clip_local_beat, plain_value) {
-                self.cur.recording.recording_last_beat
-                    .insert((track_id, target.clone()), playhead_beat);
-                inserted += 1;
-            }
-        }
-        inserted
-    }
-
-    /// B5 (r.md #8): recording 中に対象 lane / clip が無ければ自動生成する
-    /// (Bitwig 流 auto-create)。 lane が無ければ `lane_default_for_target` の値で
-    /// 作り、 playhead を含む clip が無ければ playhead (floor) から曲末まで覆う clip を
-    /// 1 本足す。 戻り値 = `(content 原点, content_id)` (r.md #44: 窓 offset を引いた値。
-    /// caller は `playhead - 原点` で content-local 拍を得る)。 track 不在で作れなければ None。
-    pub(crate) fn ensure_recording_lane_clip(
-        &mut self,
-        track_id: u32,
-        target: &common::model::AutomationTarget,
-        playhead_beat: f64,
-    ) -> Option<(f64, common::model::ContentId)> {
-        use common::model::{AutomationClip, AutomationContent, AutomationLane, ClipContent};
-        // 置き場は target の持ち主 (tempo / master fx の device → `song_lanes`)、決まらない住所は
-        // gesture の track (r.md #129: `param_owner` 1 か所)。束縛先が居なければ作らない。
-        let owner = crate::handler::param_value::param_owner(&self.cur.song_doc, target, track_id)?;
-        // L8 (r.md #8): store が無ければ content_id を alloc する前に return する
-        // (orphan AutomationContent leak を防ぐ)。
-        let (lanes, _) = self.cur.song_doc.song().param_stores(owner)?;
-        let default_value = self.lane_default_for_target(&TouchedParam {
-            track_id,
-            target: target.clone(),
-            display_name: String::new(),
-            touched_at: std::time::Instant::now(),
-        });
-        let clip_start = playhead_beat.floor().max(0.0);
-        // M6 (r.md #8): 既存 lane の clip 配置を content alloc の前に読む (borrow 分離)。
-        let (reuse, next_clip_start) = recording_clip_slot(lanes.iter().find(|l| &l.target == target), clip_start);
-        if let Some(reuse) = reuse {
-            return Some(reuse);
-        }
-        // r.md #129: 束縛先が解決しない (種類違いの住所等) レーンを積むと enforce が同じ編集の中で消し、中身の無い
-        // undo step と `*` と孤児の content だけが残る。規則は enforce と同じ (`param_target_resolves`)。既存レーンの
-        // 再利用は上で済んでいるので、判定は作るときだけ。
-        if !self.cur.song_doc.song().param_target_resolves(target, owner) {
-            return None;
-        }
-        let clip_len = if next_clip_start.is_finite() {
-            (next_clip_start - clip_start).max(0.0)
-        } else {
-            (common::timing::song_end_beat(self.cur.song_doc.song()) - clip_start).max(4.0)
-        };
-        // content と clip / レーンは 1 回の編集で積む (store が無ければ content を採番しない)。
-        let mut content_id = None;
-        self.edit_song_checked(|song| {
-            if song.param_stores(owner).is_none() {
-                return false;
-            }
-            // L11 (r.md #8): alloc_content で content + 表示名 "Rec" を同時登録する。
-            // 旧実装は AutomationClip.name="Rec" を設定していたが、 arrangement view は
-            // content_name(content_id) を描くので "Rec" が表示されなかった。
-            let cid = song.alloc_content(ClipContent::Automation(AutomationContent::default()), "Rec".into());
-            content_id = Some(cid);
-            let rec_clip = |id: u32| AutomationClip {
-                id,
-                name: "Rec".into(),
-                start_beat: clip_start,
-                length_beats: clip_len,
-                content_id: cid,
-                content_offset_beats: 0.0,
-                color: None,
-            };
-            if let Some((lanes, _)) = song.param_stores_mut(owner)
-                && let Some(lane) = lanes.iter_mut().find(|l| &l.target == target)
-            {
-                lane.enabled = true;
-                let id = lane.next_clip_id;
-                lane.next_clip_id += 1;
-                lane.clips.push(rec_clip(id));
-                return true;
-            }
-            let lane = AutomationLane {
-                clips: vec![rec_clip(1)],
-                next_clip_id: 2,
-                ..AutomationLane::new(target.clone(), default_value)
-            };
-            song.push_lane(owner, lane).is_some()
-        });
-        let content_id = content_id?;
-        // 録音が開いたのであって、手で開いたのではない (カメラは外れない)。
-        self.edit_look_everywhere(|look| look.expand_automation(owner));
-        // 新規作成した clip は窓 offset 0 なので原点 = clip_start。
-        Some((clip_start, content_id))
-    }
-
-    /// Phase 4 Step C-2: GUI の currently recording set (= active ∪ latched
-    /// based on mode) を計算する。 audio thread に送る IPC の payload と、
-    /// `record_automation_points_for_tick` の iter source の両方で使う。
-    pub(crate) fn currently_recording_lanes(
-        &self,
-    ) -> std::collections::HashSet<(u32, common::model::AutomationTarget)> {
-        let mut set: std::collections::HashSet<(u32, common::model::AutomationTarget)> =
-            std::collections::HashSet::new();
-        if !self.cur.transport.is_playing || self.cur.recording.recording_mode == common::model::RecordingMode::Read {
-            return set;
-        }
-        for k in self.cur.recording.active_param_gestures.keys() {
-            set.insert(k.clone());
-        }
-        if matches!(
-            self.cur.recording.recording_mode,
-            common::model::RecordingMode::Latch | common::model::RecordingMode::Write
-        ) {
-            for k in &self.cur.recording.latched_param_gestures {
-                set.insert(k.clone());
-            }
-        }
-        set
-    }
-
-    /// Phase 4 Step C-2: GUI の currently recording set が前回 audio thread
-    /// に送った snapshot と異なる場合、 `SetRecordingLanes` IPC を送る。 set が
-    /// 縮んだ (= recording 終了した lane が出た) 場合は、 audio thread が
-    /// curve eval に戻るタイミングで最新 points を反映させるため、 LoadSong
-    /// も送る (= `flush_song_sync`)。
-    ///
-    /// 呼び出し場所:
-    /// - `ParamGestureBegin` handler (set が拡大する可能性)
-    /// - `ParamGestureEnd` handler (Touch mode で set が縮む)
-    /// - `stop()` (Latch / Write で latched 全 clear、 set が縮む)
-    /// - `SetRecordingMode(_)` handler (mode 変化で latched 寄与が変わる)
-    pub(crate) fn sync_recording_lanes_with_audio(&mut self) {
-        let next = self.currently_recording_lanes();
-        if next == self.cur.recording.last_sent_recording_lanes {
-            return;
-        }
-        let lanes_vec: Vec<(u32, common::model::AutomationTarget)> =
-            next.iter().cloned().collect();
-        // recording lane の bypass 切替は engine の curve eval を変える。 lane 集合を
-        // 送る前に最新 song (録音中に insert した points 含む) を epoch flush で先に
-        // 届ける (ensure-synced): bypass 解除の瞬間に record session 中の点列で正しい
-        // curve が引かれる。 epoch 未変化なら flush は no-op。
-        self.flush_song_sync();
-        self.send_audio(AudioCommand::SetRecordingLanes { project: self.pk(), lanes: lanes_vec });
-        self.cur.recording.last_sent_recording_lanes = next;
-    }
-
-    /// Phase 4 Step C: track の lane の中から、 同 target を持ち、 かつ playhead
-    /// を含む clip を持つ lane を返す。 戻り値は `(clip.start_beat, content_id)`
-    /// (clip-local 時間化に必要)。 lane が無い / clip が無い場合 `None`
-    /// (= record skip)。
-    pub(crate) fn find_recording_lane(
-        &self,
-        track_id: u32,
-        target: &common::model::AutomationTarget,
-        playhead_beat: f64,
-    ) -> Option<(f64, common::model::ContentId)> {
-        // 置き場は target の持ち主 (tempo / master fx の device → `song_lanes`)、決まらない住所は
-        // gesture の track (r.md #129: `param_owner` 1 か所)。
-        let song = self.cur.song_doc.song();
-        let owner = crate::handler::param_value::param_owner(&self.cur.song_doc, target, track_id)?;
-        let lane = song.param_stores(owner)?.0.iter().find(|l| l.enabled && l.target == *target)?;
-        let clip = lane.clips.iter().find(|c| {
-            playhead_beat >= c.start_beat && playhead_beat < c.start_beat + c.length_beats
-        })?;
-        // r.md #44: 返すのは **content 原点** (= clip 開始 - 窓 offset)。
-        // caller は `playhead - origin` で content-local 拍を得る。
-        Some((clip.content_origin_beat(), clip.content_id))
-    }
-
-    /// Phase 4 Step C: 指定 content (= shared automation curve) に
-    /// `(time_beat, value, Linear)` point を sort 順を保って insert する。
-    /// `time_beat` は **clip-local** (caller が `playhead_beat - clip.start_beat`
-    /// に変換済を渡す)。 content_id の entry が `Automation` variant でない場合は
-    /// false を返す。
-    ///
-    /// Step D thinning は `common::automation::thin_collinear_and_insert` に
-    /// 抽出 (pure fn、 unit test 付き)。 ε は plain 単位で固定 0.005
-    /// (Volume 範囲 0..=2 / Pan 範囲 -1..=1 のいずれでも 0.25% 程度)。
-    /// r.md #73: 同関数は **安定 id の採番も担う** ので `&mut AutomationContent` を渡す。
-    /// 旧実装は `&mut a.points` を渡していて、録音した点は保存 → 再読込の
-    /// `Song::ensure_ids` までずっと `id == 0` だった (= 曲線編集の id addressing が壊れる)。
-    pub(crate) fn insert_recording_point(
-        &mut self,
-        content_id: common::model::ContentId,
-        time_beat: f64,
-        plain_value: f64,
-    ) -> bool {
-        const THIN_EPSILON_PLAIN: f64 = 0.005;
-        // 録音 gesture 途中で crash しても、 挿入済の点が autosave に乗るよう
-        // dirty を立てる (= edit が epoch を bump)。 GUI tick 経路 (= audio
-        // callback でない) なので RT 制約に抵触しない。 undo step の畳み方は呼び出し側
-        // (`record_automation_points_for_tick`) が張った event の scope に従う。
-        self.edit_song_checked(move |song| {
-            let entry = song.clip_contents.entry(content_id).or_insert_with(|| {
-                common::model::ClipContent::Automation(common::model::AutomationContent::default())
-            });
-            let common::model::ClipContent::Automation(a) = entry else {
-                return false;
-            };
-            // r.md #73: content ごと渡して安定 id を採番させる (旧実装は id: 0 のまま
-            // 挿していたので、録音した点はセッション中ずっと未採番だった)。
-            common::automation::thin_collinear_and_insert(
-                a,
-                time_beat,
-                plain_value,
-                THIN_EPSILON_PLAIN,
-            );
-            true
-        })
     }
 
     /// `song.bpm` を変更した後に呼ぶ共通処理。Raw audio clip を「実時間 (秒)
@@ -528,25 +223,4 @@ impl AppData {
             self.edit_song(|song| song.time_sig.1 = den);
         }
     }
-}
-
-/// 録音 clip の置き場所 (M6 r.md #8)。`lane` (同じ target の既存レーン) の中で
-/// - `clip_start` を含む clip があれば、それを **再利用** する (重複 clip を作らない):
-///   戻り値の 1 つ目 = `(content 原点, content_id)`。
-/// - 無ければ新しい clip の長さを `clip_start` より後の最近接 clip 開始 (無ければ ∞ = 曲末) までに
-///   制限する (前方の既存 clip と重ならない): 戻り値の 2 つ目。
-fn recording_clip_slot(
-    lane: Option<&common::model::AutomationLane>,
-    clip_start: f64,
-) -> (Option<(f64, common::model::ContentId)>, f64) {
-    let Some(lane) = lane else {
-        return (None, f64::INFINITY);
-    };
-    let reuse = lane
-        .clips
-        .iter()
-        .find(|c| clip_start >= c.start_beat && clip_start < c.start_beat + c.length_beats)
-        .map(|c| (c.content_origin_beat(), c.content_id));
-    let next = lane.clips.iter().map(|c| c.start_beat).filter(|&s| s > clip_start).fold(f64::INFINITY, f64::min);
-    (reuse, next)
 }

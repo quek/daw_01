@@ -731,6 +731,9 @@ impl Runner {
     }
 
     fn render_frame(&mut self, event_loop: &dyn ActiveEventLoop) -> bool {
+        // 同じ回に届いた pointer が積んだ event (プレビューの配置のドラッグなど) は、このフレームがタブを替える前に、
+        // 掴んだ文書へ入れる。
+        self.drain_app_events(event_loop);
         // docs/plan_video.md P4: sync the preview window lifecycle
         // with `AppData.preview_window_visible` BEFORE everything
         // else — creating the window requires an ActiveEventLoop which
@@ -1107,6 +1110,8 @@ impl Runner {
                 {
                     state.preview_geometry = Some(g);
                 }
+                // 掴んだまま窓が閉じると、離した知らせは来ない。
+                state.preview_editor.pointer_released(&state.app, &self.proxy);
                 // Dropping `PreviewWindowState` releases the wgpu
                 // Renderer first (struct field order) then the Arc
                 // chain — winit closes the OS window when the last

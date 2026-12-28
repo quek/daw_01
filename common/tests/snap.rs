@@ -171,6 +171,21 @@ fn snap_delta_at_pivot_lands_pivot_on_grid() {
     assert!((off_grid - 0.4).abs() < 1e-9, "got {off_grid}");
 }
 
+/// 吸着が効いている間、手ぶれほどの動きでは grid から外れた pivot を寄せない。吸着が無ければ、そのまま効く。
+#[test]
+fn snap_delta_at_pivot_ignores_a_shaky_click() {
+    const PX: f64 = 1.0 / 64.0;
+    let on = SnapConfig { mode: SnapMode::Straight { div: 16 }, enabled: true, min_beat_unit: 1.0 / 128.0, time_sig: (4, 4) };
+    let delta = |cfg: SnapConfig, px: f64, alt: bool| cfg.snap_delta_at_pivot(1.1, px * PX, alt, 64.0);
+    for px in [-3.0, 0.0, 3.0] {
+        assert_eq!(delta(on, px, false), 0.0, "{px} px");
+        assert!((delta(on, px, true) - px * PX).abs() < 1e-12, "Alt: {px} px");
+        let off = SnapConfig { enabled: false, ..on };
+        assert!((delta(off, px, false) - px * PX).abs() < 1e-12, "吸着なし: {px} px");
+    }
+    assert!((delta(on, 5.0, false) - 0.15).abs() < 1e-9, "1.25 に乗る");
+}
+
 #[test]
 fn snap_beat_zero_returns_zero() {
     let cfg = SnapConfig::DEFAULT;

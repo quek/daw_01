@@ -9,7 +9,7 @@
 //! RT-safe: no allocation, no I/O, no locking. Reads `Song` through a
 //! shared reference (`ArcSwap<Song>` already loaded by the caller).
 
-use common::automation::apply_modulation_over;
+use common::automation::{LaneReader, apply_modulation_over};
 use common::mod_plane::ModTickPlaneRef;
 use common::model::{AutomationTarget, MasterLimiterSettings, NativeDevice, Song, TrackBuiltinParam};
 use common::process_data::ProcessData;
@@ -17,7 +17,7 @@ use common::song_index::{LaneView, ParamStore, ParamSubject, SongIndex, TargetRo
 
 use crate::engine_shared::RecordingLanes;
 use crate::launcher::{RowPhase, TrackRows};
-use crate::launcher::render::{lane_value, phase_at_frame};
+use crate::launcher::render::{lane_value, phase_at_frame, read_lane};
 
 /// `owner` の置き場の `target` を録音中か (録音中はカーブを評価せずノブの値を素通しする)。
 fn is_recording(recording_lanes: &RecordingLanes, owner: u32, target: &AutomationTarget) -> bool {
@@ -156,18 +156,15 @@ pub fn fill_target_ramp(
     }
     // r.md #87: このレーン行の供給元。`switch_frame` を跨ぐと途中で変わる。
     let src = lane.map(|v| rows.lane(v.pos)).unwrap_or_default();
+    let mut curve = lane.map(|view| (view, LaneReader::new(view.lane, &song.clip_contents)));
     for (i, slot) in buf.iter_mut().enumerate().take(frames) {
         let beat = playhead_beats + i as f64 * beats_per_frame;
-        let base = match lane {
-            #[allow(clippy::cast_possible_truncation)]
-            Some(view) => {
-                let phase = phase_at_frame(src, i as u32);
-                lane_value(view, &song.clip_contents, phase, beat)
-            }
-            None => f64::from(constant),
-        };
         #[allow(clippy::cast_possible_truncation)]
         let f = i as u32;
+        let base = match &mut curve {
+            Some((view, reader)) => read_lane(reader, *view, phase_at_frame(src, f), beat),
+            None => f64::from(constant),
+        };
         // r.md #89 Q9: 深さ自体が動く変調も刻みごとに解決する。
         *slot = apply_modulation_over(
             &target,
@@ -186,7 +183,7 @@ pub fn fill_target_ramp(
 /// `NativeDevice::{param, set_param}` が SSoT (`On` は `bypassed`、段階式は `set` が段へ丸める)。
 ///
 /// `owner` はその device を持つトラック (master fx chain なら `MASTER_TRACK_ID`) で、`store` はその置き場、
-/// `rows` は owner の行。**block-rate (buffer 先頭で 1 回)**。lane / routing は置き場の索引で device の分だけ引く。
+/// `rows` は owner の行。値は buffer の `frame` 番目 (拍は `beat`) のもの。lane / routing は置き場の索引で device の分だけ引く。
 ///
 /// RT 安全: 確保・ロックなし (`NativeDevice` は `Copy`)。
 #[allow(clippy::too_many_arguments)]
@@ -196,7 +193,8 @@ pub fn resolve_native_device(
     device: &NativeDevice,
     owner: u32,
     rows: TrackRows<'_>,
-    playhead_beats: f64,
+    frame: u32,
+    beat: f64,
     recording_lanes: &RecordingLanes,
     mod_plane: ModTickPlaneRef<'_>,
 ) -> NativeDevice {
@@ -212,8 +210,8 @@ pub fn resolve_native_device(
         if !lane.enabled || out.param(param).is_none() || is_recording(recording_lanes, owner, &lane.target) {
             continue;
         }
-        let phase = phase_at_frame(rows.lane(view.pos), 0);
-        let v = lane_value(view, clip_contents, phase, playhead_beats);
+        let phase = phase_at_frame(rows.lane(view.pos), frame);
+        let v = lane_value(view, clip_contents, phase, beat);
         #[allow(clippy::cast_possible_truncation)]
         out.set_param(param, v as f32);
     }
@@ -226,28 +224,43 @@ pub fn resolve_native_device(
             continue;
         };
         #[allow(clippy::cast_possible_truncation)]
-        out.set_param(param, modulated_at_block_start(target, f64::from(base), routings, mod_plane) as f32);
+        out.set_param(param, modulated_at(target, f64::from(base), routings, mod_plane, frame) as f32);
     }
     out
 }
 
-/// block-rate (buffer 頭の値面) で `base` に変調を乗せる。
-fn modulated_at_block_start(
+/// 内蔵 device の値が buffer の途中で変わりうるか。
+#[must_use]
+pub fn native_values_move(store: ParamStore<'_>, rows: TrackRows<'_>, device_id: u64) -> bool {
+    let subject = ParamSubject::Native(device_id);
+    store.lanes_of(subject).any(|v| v.lane.enabled && lane_moves(v, rows)) || store.targets_of(subject).next().is_some()
+}
+
+/// レーンの値が buffer の途中で変わりうるか (アレンジ主導でクリップが無ければ、つまみの値のまま)。
+fn lane_moves(view: LaneView<'_>, rows: TrackRows<'_>) -> bool {
+    let src = rows.lane(view.pos);
+    !(view.lane.clips.is_empty() && src.head == RowPhase::Arranger && src.tail == RowPhase::Arranger)
+}
+
+/// buffer の `frame` 番目の変調を `base` に乗せる。
+fn modulated_at(
     target: &AutomationTarget,
     base: f64,
     routings: TargetRoutings<'_>,
     mod_plane: ModTickPlaneRef<'_>,
+    frame: u32,
 ) -> f64 {
     apply_modulation_over(
         target,
         base,
         routings.iter(),
-        |id| mod_plane.scalar_at_frame_opt(id, 0),
-        |r| mod_plane.depth_at_frame(r.id, 0).unwrap_or(r.depth),
+        |id| mod_plane.scalar_at_frame_opt(id, frame),
+        |r| mod_plane.depth_at_frame(r.id, frame).unwrap_or(r.depth),
     )
 }
 
-/// この buffer で実際に効く **master のフェーダー後 Limiter** を解決する (r.md #129 §7.3)。
+/// この buffer で実際に効く **master のフェーダー後 Limiter** を解決する (r.md #129 §7.3)。buffer の頭で 1 回
+/// (Ceiling の動きは、先読みの窓が均す)。
 /// `store` は song 側の置き場 (`song_lanes` / `song_mod_routings`)、`rows` は master の行。
 ///
 /// RT 安全: 確保・ロックなし (`MasterLimiterSettings` は `Copy`)。
@@ -278,7 +291,7 @@ pub fn resolve_master_limiter(
         let AutomationTarget::MasterLimiter(param) = *target else {
             continue;
         };
-        let v = modulated_at_block_start(target, f64::from(out.param(param)), routings, mod_plane);
+        let v = modulated_at(target, f64::from(out.param(param)), routings, mod_plane, 0);
         #[allow(clippy::cast_possible_truncation)]
         out.set_param(param, v as f32);
     }
@@ -374,11 +387,6 @@ pub fn fill_pd_param_events(
         let beat = playhead_beats + f64::from(f) * beats_per_frame;
         lane_value(view, &song.clip_contents, phase_at_frame(rows.lane(view.pos), f), beat)
     };
-    // buffer の途中で値が変わりうるか (アレンジ主導でクリップが無ければ、つまみの値のまま)。
-    let moves = |view: LaneView<'_>| {
-        let src = rows.lane(view.pos);
-        !(view.lane.clips.is_empty() && src.head == RowPhase::Arranger && src.tail == RowPhase::Arranger)
-    };
     let mut moving = 0usize;
     for view in store.lanes_of(subject) {
         let lane = view.lane;
@@ -417,7 +425,7 @@ pub fn fill_pd_param_events(
         // 収まるように刻みを間引く (どのレーンも必ず値が届き、最後の刻みまで追う)。レーンの無い param の値
         // (`own_values`、FM4 で最大 51 件) も枠を使うので、その分だけ早く間引きが始まる。
         pd.push_param(0, param_id, value_at(view, 0));
-        moving += usize::from(moves(view));
+        moving += usize::from(lane_moves(view, rows));
     }
     for (&param_id, &value) in own_values.into_iter().flatten() {
         let has_lane = |v: LaneView<'_>| matches!(v.lane.target, AutomationTarget::PluginParam { param_id: p, .. } if p == param_id);
@@ -432,7 +440,7 @@ pub fn fill_pd_param_events(
             let AutomationTarget::PluginParam { param_id, .. } = view.lane.target else {
                 continue;
             };
-            if !view.lane.enabled || !moves(view) || is_recording(recording_lanes, track_id, &view.lane.target) {
+            if !view.lane.enabled || !lane_moves(view, rows) || is_recording(recording_lanes, track_id, &view.lane.target) {
                 continue;
             }
             let mut last_v = value_at(view, 0);
@@ -701,8 +709,15 @@ mod tests {
         AutomationPoint, ClipContent, Song, Track,
     };
 
+    /// [`one_volume_lane_song`] の線の真ん中 (2 拍目) で鳴る音量: フェーダーの、0 dB の半分の高さ。
+    fn halfway() -> f32 {
+        use common::automation::{norm_to_plain, plain_to_norm};
+        let volume = AutomationTarget::TrackBuiltin(TrackBuiltinParam::Volume);
+        norm_to_plain(&volume, plain_to_norm(&volume, 1.0) * 0.5) as f32
+    }
+
     /// Helper: build a song with one track owning a single automation
-    /// lane that ramps `Volume` from 0.0 → 1.0 across beats 0..4.
+    /// lane that ramps `Volume` from silence → 0 dB across beats 0..4.
     fn one_volume_lane_song() -> Song {
         let mut song = Song {
             bpm: 120.0,
@@ -826,7 +841,7 @@ mod tests {
         let empty = empty_recording_lanes();
         // Buffer of 16 samples starting at playhead 0 → first 16 samples
         // out of 24000 samples-per-beat × 4 = 96000 total. Volume should
-        // ramp from 0.0 toward ~16/96000 ≈ 0.000167.
+        // leave silence and climb the foot of the fader scale (-60 dB = 0.001).
         ramps(
             Some(&song),
             0,
@@ -840,7 +855,7 @@ mod tests {
             &[],
         );
         assert!(vol[0].abs() < 1e-6);
-        assert!(vol[15] > 0.0 && vol[15] < 0.001, "vol[15]={}", vol[15]);
+        assert!(vol[1] > 0.0 && vol[1] < vol[15] && vol[15] < 0.0011, "vol[1]={} vol[15]={}", vol[1], vol[15]);
         // Pan untouched (no Pan lane) → falls back to track.pan = 0.
         assert!(pan.iter().all(|&p| p.abs() < 1e-6));
     }
@@ -851,8 +866,7 @@ mod tests {
         let mut vol = vec![0.0_f32; 4];
         let mut pan = vec![0.0_f32; 4];
         let empty = empty_recording_lanes();
-        // Beat 2.0 = 48000 samples in. Curve linear 0→1 over beats 0..4
-        // → value 0.5 at beat 2.
+        // Beat 2.0 = 48000 samples in, halfway up the line.
         ramps(
             Some(&song),
             0,
@@ -866,7 +880,7 @@ mod tests {
             &[],
         );
         for &v in vol.iter() {
-            assert!((v - 0.5).abs() < 0.001, "expected ~0.5, got {}", v);
+            assert!((v - halfway()).abs() < 1e-5, "expected {}, got {}", halfway(), v);
         }
     }
 
@@ -975,7 +989,6 @@ mod tests {
         let mut vol = vec![0.0_f32; 4];
         let mut pan = vec![0.0_f32; 4];
         let empty = empty_recording_lanes();
-        // Beat 2.0 の curve eval は 0.5、 bypass されないので vol[i] = 0.5。
         ramps(
             Some(&song),
             0,
@@ -989,7 +1002,7 @@ mod tests {
             &[],
         );
         for &v in vol.iter() {
-            assert!((v - 0.5).abs() < 0.001, "expected curve eval (0.5), got {}", v);
+            assert!((v - halfway()).abs() < 1e-5, "expected curve eval ({}), got {}", halfway(), v);
         }
     }
 
@@ -1048,7 +1061,7 @@ mod tests {
         let index = SongIndex::build(&song);
         let resolve = |dev: &NativeDevice, rec| {
             let store = owner_store(&song, &index, 1);
-            resolve_native_device(&song.clip_contents, store, dev, 1, TrackRows::default(), 0.0, rec, ModTickPlaneRef::default())
+            resolve_native_device(&song.clip_contents, store, dev, 1, TrackRows::default(), 0, 0.0, rec, ModTickPlaneRef::default())
         };
         let thr = |d: NativeDevice| d.param(NativeParamId::Comp(CompParam::Threshold)).unwrap();
         assert!((thr(resolve(&comp, &empty)) - -30.0).abs() < 1e-4);

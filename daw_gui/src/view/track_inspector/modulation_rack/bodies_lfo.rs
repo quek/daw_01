@@ -3,6 +3,7 @@
 //! (`mod_param_field` / `mod_rate_full` / `mod_retrigger_toggle` / `preview_series`) は `bodies.rs`。
 
 use common::model::ModParam;
+use daw_ui_core::widgets::knob::KNOB_UNITS_PER_PX;
 use daw_ui_core::{Edit, ScrubCurve, ScrubableNumberFormat, ScrubableNumberStyle, Ui};
 use daw_ui_renderer::Rect;
 
@@ -12,6 +13,7 @@ use crate::view::track_inspector::scrub_style;
 use super::bodies::{
     ModParamField, mod_param_field, mod_rate_full, mod_retrigger_toggle, preview_series, series_refs,
 };
+use super::preview::owner_track_voices;
 use super::{MOD_CANVAS_H, ModBodyCtx, ROW_H, ROW_PITCH};
 
 /// r.md #117: ADSR のプレビュー — 「押して (A + D + [`ADSR_PREVIEW_HOLD_SECS`]) 離す (R)」 の
@@ -45,7 +47,7 @@ fn adsr_voice_cursors(cx: &ModBodyCtx<'_>, sid: u32, c: &common::model::AdsrConf
     let r = f64::from(c.release_ms.max(0.0)) * 1e-3;
     let gate = a + d + ADSR_PREVIEW_HOLD_SECS;
     let total = (gate + r).max(1e-3);
-    super::bodies::owner_track_voices(cx, sid)
+    owner_track_voices(cx.app, sid)
         .map(|v| {
             let t_on = cx.secs - v.on_secs;
             let released = v.off_secs.map(|off| (cx.secs - off).max(0.0));
@@ -188,10 +190,7 @@ pub(super) fn draw_lfo_body(
         ("inspector_lfo_steps", sid),
         Rect { x: lx + 32.0, y, w: 36.0, h: ROW_H },
         f64::from(c.steps),
-        0.0,
-        ScrubableNumberFormat::Integer,
-        (0.0, f64::from(common::model::LFO_STEPS_MAX)),
-        0.05,
+        STEPS_SCALE,
         &move |v| E::LfoSteps(v.round().clamp(0.0, 255.0) as u8),
     );
     ui.label_at(("inspector_lfo_dly_lbl", sid), "Dly", lx + 74.0, y + 4.0, 10.0, p.text);
@@ -201,10 +200,7 @@ pub(super) fn draw_lfo_body(
         ("inspector_lfo_delay", sid),
         Rect { x: lx + 96.0, y, w: 46.0, h: ROW_H },
         f64::from(c.delay_beats),
-        0.0,
-        ScrubableNumberFormat::Decimal(2),
-        (0.0, f64::from(common::model::LFO_TIME_BEATS_MAX)),
-        0.02,
+        BEATS_SCALE,
         &move |v| E::LfoDelay(v as f32),
     );
     ui.label_at(("inspector_lfo_fade_lbl", sid), "Fade", lx + 148.0, y + 4.0, 10.0, p.text);
@@ -214,10 +210,7 @@ pub(super) fn draw_lfo_body(
         ("inspector_lfo_fade", sid),
         Rect { x: lx + 174.0, y, w: 46.0, h: ROW_H },
         f64::from(c.fade_in_beats),
-        0.0,
-        ScrubableNumberFormat::Decimal(2),
-        (0.0, f64::from(common::model::LFO_TIME_BEATS_MAX)),
-        0.02,
+        BEATS_SCALE,
         &move |v| E::LfoFadeIn(v as f32),
     );
     (y + ROW_PITCH, drag)
@@ -288,34 +281,54 @@ struct LfoKnob {
     make: fn(f32) -> crate::app::ModSourceEdit,
 }
 
-/// r.md #116: LFO の **変調先にならない** 設定値の欄 (Steps / Delay / Fade In)。 undo bracket は
+/// 設定値の欄の書式と目盛。
+#[derive(Clone, Copy)]
+struct FieldScale {
+    format: ScrubableNumberFormat,
+    curve: ScrubCurve,
+    range: (f64, f64),
+    sensitivity: f32,
+}
+
+const STEPS_SCALE: FieldScale = FieldScale {
+    format: ScrubableNumberFormat::Integer,
+    curve: ScrubCurve::Linear,
+    range: (0.0, common::model::LFO_STEPS_MAX as f64),
+    sensitivity: 0.05,
+};
+
+/// Delay / Fade In の拍。短い所ほど細かく動く。左へ引き切ると 0 (無し)。
+const BEATS_SCALE: FieldScale = FieldScale {
+    format: ScrubableNumberFormat::SignificantZeroLabeled { digits: 3, zero: "0" },
+    curve: ScrubCurve::Log,
+    range: (1.0 / 64.0, common::model::LFO_TIME_BEATS_MAX as f64),
+    sensitivity: KNOB_UNITS_PER_PX,
+};
+
+/// r.md #116: LFO の **変調先にならない** 設定値の欄 (Steps / Delay / Fade In、 既定は 0)。 undo bracket は
 /// 呼び側の `any_mod_drag` (`ScrubGesture::ModRack`) に乗せる。 戻り値 = ドラッグ / 入力中か。
-#[allow(clippy::too_many_arguments)]
 fn lfo_plain_field(
     ui: &mut Ui<'_, AppData>,
     cx: &ModBodyCtx<'_>,
     id: (&'static str, u32),
     rect: Rect,
     value: f64,
-    default: f64,
-    fmt: ScrubableNumberFormat,
-    range: (f64, f64),
-    sensitivity: f32,
+    scale: FieldScale,
     make: &dyn Fn(f64) -> crate::app::ModSourceEdit,
 ) -> bool {
     let sid = id.1;
     let style = ScrubableNumberStyle {
-        range: Some(range),
-        curve: ScrubCurve::Linear,
-        sensitivity,
+        range: Some(scale.range),
+        curve: scale.curve,
+        sensitivity: scale.sensitivity,
         ..scrub_style(&cx.app.theme)
     };
     let resp = ui.scrubable_number_at(
         id,
         rect,
         value,
-        default,
-        fmt,
+        0.0,
+        scale.format,
         &style,
         move |v| {
             let edit = make(v);

@@ -12,6 +12,7 @@ pub mod chord_popup;
 pub mod chord_menu;
 pub mod audio_editor;
 pub mod automation_editor;
+pub(crate) mod automation_point_menu;
 pub(crate) mod automation_value_input;
 pub(crate) mod clip_ruler;
 /// 右カラムの一番下の段: クリップのエディタ / Sampler / MIDI Capture のタブ。
@@ -99,6 +100,15 @@ pub mod transport;
 mod transport_chord;
 pub(crate) mod value_chip;
 pub mod voicevox_overlay;
+
+/// 画面のフェーダーとメーターの目盛。音量系のつまみとレーンも同じ表 ([`common::fader`]) で動く。
+#[allow(clippy::cast_possible_truncation)]
+pub(crate) const FADER_SCALE: daw_ui_core::MeterScale = daw_ui_core::MeterScale {
+    labels_db: &[6.0, 0.0, -6.0, -12.0, -18.0, -24.0, -30.0, -36.0, -42.0, -48.0, -54.0, -60.0],
+    db_to_frac: |db| common::fader::db_to_frac(f64::from(db)) as f32,
+    frac_to_db: |frac| common::fader::frac_to_db(f64::from(frac)) as f32,
+    emphasize_zero: true,
+};
 
 /// 右クリックメニューの排他選択項目に ✓ を付けたラベルを作る
 /// (master panel のメーター設定 / transport のカウントイン)。

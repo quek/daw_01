@@ -7,9 +7,10 @@
 //! widget の id はトラック id / センド id で作る — 選択を変えたり上のセンドを消したりしても、ドラッグや入力中の
 //! 状態が別の行へ移らない。
 
+use common::fader::{amp_to_frac, frac_to_amp};
 use common::model::{AutomationTarget, MASTER_TRACK_ID, Send, SendMode, Track, TrackBuiltinParam};
 use daw_ui_core::{
-    Edit, LevelMeterStyle, MeterBallistic, MeterScale, Modulation, ScrubableNumberFormat, ScrubableNumberStyle,
+    Edit, LevelMeterStyle, MeterBallistic, Modulation, ScrubableNumberStyle,
     SliderStyle, Ui, slider_track,
 };
 use daw_ui_renderer::Rect;
@@ -22,6 +23,7 @@ use crate::app::{AppData, AppEvent, ParamSurface, ScrubGesture};
 use crate::app_types::ModControlDomain;
 use crate::automation_value::{AutomationValueDisplay, automation_value_display};
 use crate::handler::view_model::LiveParamScope;
+use crate::view::FADER_SCALE;
 use crate::view::mixer_strips::{style_armed, style_mute, style_send_mute, style_send_prepost, style_solo};
 use crate::view::modulation::{ModBuild, build_mod, push_mod_depth_bracket};
 use crate::view::native_device::ParamOwner;
@@ -104,29 +106,24 @@ fn gain_row(
     set: impl Fn(f32) -> Edit<AppData>,
     modulation: Option<Modulation<'_, AppData>>,
 ) -> RowDrag {
-    let scale = MeterScale::default();
-    let zero = scale.db_to_frac(0.0);
+    let zero = FADER_SCALE.db_to_frac(0.0);
+    let amp_at = |frac: f32| frac_to_amp(f64::from(frac)) as f32;
     let style = SliderStyle { mark: Some(zero), ..SliderStyle::UNIPOLAR };
-    let frac = scale.amp_to_frac(amp);
-    let slider = ui.slider_at((id, "slider"), c.slider(y), frac, zero, &style, |f| set(scale.frac_to_amp(f)), modulation);
+    let frac = amp_to_frac(f64::from(amp)) as f32;
+    let slider = ui.slider_at((id, "slider"), c.slider(y), frac, zero, &style, |f| set(amp_at(f)), modulation);
     // 数値はフェーダーが動いたフレームだけフェーダーの値を見せる (動いていないときは model の値そのもの)。
-    let shown = if slider.displayed_value == frac { amp } else { scale.frac_to_amp(slider.displayed_value) };
+    let shown = if slider.displayed_value == frac { amp } else { amp_at(slider.displayed_value) };
     let desc = automation_value_display(&AutomationTarget::TrackBuiltin(TrackBuiltinParam::Volume), None);
     let number = number_style(app, &desc, 0.1);
-    let floor = desc.range.0;
     let resp = ui.scrubable_number_at(
         (id, "number"),
         c.number(y),
         (desc.to_display)(f64::from(shown)),
         0.0,
-        // 下端は無音 (フェーダーの左端と同じ)。ドラッグ中・入力欄でも同じ表記にする。
-        ScrubableNumberFormat::DecimalFloorLabeled { digits: 1, floor, label: "-inf" },
+        desc.format,
         &number,
-        |db| {
-            #[allow(clippy::cast_possible_truncation)]
-            let amp = if db <= floor { 0.0 } else { (desc.from_display)(db) as f32 };
-            set(amp)
-        },
+        #[allow(clippy::cast_possible_truncation)]
+        |db| set((desc.from_display)(db) as f32),
         None,
         // 変調の表示と深さのドラッグは横フェーダーだけ (同じものを 2 か所で編集させない)。
         None,
@@ -153,9 +150,8 @@ fn draw_volume(app: &AppData, ui: &mut Ui<'_, AppData>, c: &MixCols, y: f32, tra
     let owner = ParamOwner::of_track(track);
     let target = AutomationTarget::TrackBuiltin(TrackBuiltinParam::Volume);
     let volume = app.live_lane_value(scope, owner, &target, track.volume);
-    let scale = MeterScale::default();
-    let modulation =
-        build_mod(app, target.clone(), f64::from(scale.amp_to_frac(volume)), ModControlDomain::FaderDb(scale), owner);
+    let position = amp_to_frac(f64::from(volume));
+    let modulation = build_mod(app, target.clone(), position, ModControlDomain::Norm(None), owner);
     let set = move |amp| {
         Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::SetTrackVolume { track: id, amp }))
     };
@@ -170,7 +166,7 @@ fn draw_volume(app: &AppData, ui: &mut Ui<'_, AppData>, c: &MixCols, y: f32, tra
 fn draw_meter(app: &AppData, ui: &mut Ui<'_, AppData>, c: &MixCols, y: f32, track_id: u32, index: usize) -> f32 {
     let (l, r) = app.cur.transport.live.track_peak_display.get(index).copied().unwrap_or((0.0, 0.0));
     let track = slider_track(c.slider(y));
-    let style = LevelMeterStyle { scale: Some(MeterScale::default()), ..LevelMeterStyle::from_palette(&app.theme.core) };
+    let style = LevelMeterStyle { scale: Some(FADER_SCALE), ..LevelMeterStyle::from_palette(&app.theme.core) };
     let rect = Rect { y, h: MIX_METER_H, ..track };
     ui.level_meter_horizontal(("inspector_mix_meter", track_id), rect, l, r, MeterBallistic::Peak, &style);
     y + MIX_METER_H + (FORM_ROW_PITCH - FORM_ROW_H) * 2.0

@@ -43,7 +43,7 @@ C のライブラリの場所が変わるぶんビルドし直しになる。
 flake が用意するもの:
 
 - Rust の最新の stable (fenix。flake.lock の fenix の rev で版が固定され、`nix flake update fenix` で上がる)。
-- ALSA / X11 / Wayland / Vulkan / GTK など、ビルドと実行に要る C のライブラリ。
+- ALSA / D-Bus / X11 / Wayland / Vulkan / GTK など、ビルドと実行に要る C のライブラリ。
 - **FFmpeg 7.1** (nixpkgs の `ffmpeg_7-headless`)。`FFMPEG_LIBS_DIR` / `FFMPEG_BINDING_PATH`
   (commit 済みの `daw_gui/ffmpeg/binding_ffmpeg_7.1_linux.rs`) / `FFMPEG_LINK_MODE=dynamic` / `FFMPEG_BIN_DIR` を
   環境変数で渡す。揃っているかは `make ffmpeg-env` が見る (`build` / `check` などの前提条件)。
@@ -131,15 +131,26 @@ OS 標準のデバイスは cpal で開く。**PipeWire に出力先 (sink) が�
 ### ダイアログ
 
 ファイルを開く / 保存のダイアログと確認のダイアログは rfd の xdg-portal backend。確認・通知は常に `zenity` を
-起こし、ファイルのダイアログは xdg-desktop-portal が居なければ `zenity` に落ちる。どちらも無いと **黙って
-Cancel 扱い** になる (開けない / 保存できない)。`nix develop` は zenity を PATH に入れる。
+起こし、ファイルのダイアログは xdg-desktop-portal が居ないか、libdbus (実行時に読む) が無ければ `zenity` に落ちる。どちらも無いと **黙って
+Cancel 扱い** になる (開けない / 保存できない)。`nix develop` は zenity を PATH に、libdbus を `LD_LIBRARY_PATH` に入れる。
 
 ### VOICEVOX
 
-ヘッドレスエンジン `run` (エンジン単体の配布を展開したもの) を自分で起こす。所在は `DAW_VOICEVOX_PATH` か
-`~/.local/share/daw_01/voicevox_engine_path.txt`、無ければ公式インストーラの置き場 `~/.voicevox/`
-(AppImage のエディタしか無ければエディタを起こす)。`--use_gpu` は CUDA 版のエンジンにだけ付ける
-(CPU 版に付けると起動しない — `daw_gui/src/voicevox_engine.rs`)。
+エンジンは DAW の外で用意する (dev shell には入れていない — 入れると OS に入れたエンジンより先に PATH で見つかり、
+版も CPU / GPU も flake が決めてしまう)。`http://localhost:50021` が応答していればそれを使い、無ければヘッドレスエンジンを
+自分で起こす。探す順は `DAW_VOICEVOX_PATH`、`~/.local/share/daw_01/voicevox_engine_path.txt`、エディタが展開したエンジン
+(`~/.config/voicevox/vvpp-engines/`)、公式インストーラの置き場 `~/.voicevox/`、PATH の `voicevox-engine`。どこにも無く、
+AppImage のエディタだけがあればエディタを起こす (`daw_gui/src/voicevox_engine.rs`)。
+
+- **NixOS**: OS の設定で `voicevox-engine` という名前のコマンドを PATH に置く。
+- **GPU**: 展開した `run` には、CUDA 版のときだけ `--use_gpu` を付ける (CPU 版に付けると起動しない)。`voicevox-engine` の
+  ように包んだコマンドには付けないので、GPU で動かすならコマンドの側で付ける。
+- **版**: ソングの小夜/SAYO・新しい波音リツ・ソングの 48 kHz は 0.27 から。古い版でも動く (小夜/SAYO はハミングだけになる)。
+- **メモリ**: エンジンは歌わせるほど主記憶と GPU のメモリを取り、止めるまで返さない (0.27 の GPU 版で、ふだんの曲なら
+  主記憶 5 GB・GPU 4 GB ほどで頭打ち)。
+- **エンジンの版を替えると、歌と読み上げは作り直される** (キャッシュの鍵に版が入っている —
+  `common/src/voicevox_engine_info.rs`)。作り直すのは、次にプロジェクトを開いたときか、歌を編集したとき。保存してある口パクは
+  そのまま使い、歌を編集したときに作り直す。
 
 ## OS の口
 

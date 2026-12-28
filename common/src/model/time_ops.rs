@@ -65,7 +65,7 @@ impl TimeRangeCopy {
         for (content, _) in self.contents.values_mut() {
             match content {
                 ClipContent::Text(text) => text.sanitize(),
-                ClipContent::Automation(a) => a.sort_points(),
+                ClipContent::Automation(a) => sort_automation_points(&mut a.points),
                 _ => {}
             }
         }
@@ -262,13 +262,7 @@ impl Song {
         for (tid, lid, c) in &copy.automation {
             let Some(content_id) = resolve(self, c.content_id) else { continue };
             let Some(lane) = self.automation_lane_by_key_mut(*tid, *lid) else { continue };
-            let id = lane.alloc_clip_id();
-            lane.clips.push(AutomationClip {
-                id,
-                start_beat: at + c.start_beat,
-                content_id,
-                ..c.clone()
-            });
+            let id = lane.place_clip(AutomationClip { id: 0, start_beat: at + c.start_beat, content_id, ..c.clone() });
             let key = |clip| AutomationClipKey { track: *tid, lane: *lid, clip };
             pasted.automation.push((key(c.id), key(id)));
         }

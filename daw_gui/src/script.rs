@@ -268,6 +268,8 @@ fn register_daw_globals(ctx: &mut Context) -> Result<()> {
 // &[JsValue], &mut Context) -> JsResult<JsValue>)
 // ---------------------------------------------------------------------------
 
+/// 曲を JS の object から読む。`version` を持たないので、版ごとの移行 (`common::project::load`) は通らない —
+/// 今の形で書くこと。古い `.daw` は `daw.loadSongFile` で開く。
 fn daw_load_song_from_object(
     _this: &JsValue,
     args: &[JsValue],
@@ -967,6 +969,7 @@ fn arg_to_string(args: &[JsValue], idx: usize, ctx: &mut Context) -> JsResult<St
         .to_std_string_escaped())
 }
 
+/// 曲を JSON から読む。今の形で書くこと (`daw_load_song_from_object` と同じ理由)。
 fn daw_app_load_song_json(
     _this: &JsValue,
     args: &[JsValue],

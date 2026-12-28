@@ -11,7 +11,6 @@
 use std::path::Path;
 use std::time::Instant;
 
-use common::model::Song;
 use daw_gui::render_video::{render_mp4, RenderConfig};
 
 fn main() {
@@ -20,20 +19,8 @@ fn main() {
         std::process::exit(2)
     };
     let daw = Path::new(&arg);
-    let json = std::fs::read_to_string(daw).unwrap_or_else(|e| {
-        eprintln!("read {}: {e}", daw.display());
-        std::process::exit(1);
-    });
-    // .daw is a `{ "version": N, "song": {..} }` envelope.
-    let envelope: serde_json::Value = serde_json::from_str(&json).unwrap_or_else(|e| {
-        eprintln!("parse .daw json from {}: {e}", daw.display());
-        std::process::exit(1);
-    });
-    // 旧 .daw の構造を現行へ移してから deserialize (ファイル load 経路と同じ前処理)。
-    let mut song_value = envelope["song"].clone();
-    common::project::migrate_legacy_song(&mut song_value);
-    let song: Song = serde_json::from_value(song_value).unwrap_or_else(|e| {
-        eprintln!("parse Song from {} envelope: {e}", daw.display());
+    let song = common::project::load(daw).unwrap_or_else(|e| {
+        eprintln!("load {}: {e:#}", daw.display());
         std::process::exit(1);
     });
 

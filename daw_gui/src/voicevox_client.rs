@@ -1,239 +1,235 @@
-//! VOICEVOX HTTP client — `/singers` `/speakers` fetch + 口パク (lip-sync) phoneme query。
+//! VOICEVOX HTTP client — 声の一覧 (`/singers` `/speakers`) と、口パクの音素・読みの問い合わせ。
 //!
-//! arch-refactor S5-2 で common::voicevox から分離した (reqwest を要する GUI 側の責務)。
-//! 音声 **合成** (frame_synthesis / synthesis) は daw_plugin_host の builtin
-//! (`daw_plugin_host::builtin::voicevox_synth`) が持つ。共有の純粋部分 (query builder /
-//! Phoneme / 各種 const / urlencoding) は `common::voicevox`。
+//! 音声の**合成**は daw_plugin_host の builtin (`daw_plugin_host::builtin::voicevox_synth`) が持つ。楽譜とクエリの形・
+//! キャッシュの鍵は両プロセスで使うので `common::voicevox*` にある。
 //!
-//! すべて blocking (background thread / `cx.spawn` worker で呼ぶ前提)。
+//! すべて blocking (background thread で呼ぶ前提)。
 
+use std::hash::{Hash, Hasher};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use reqwest::blocking::{Client, RequestBuilder};
 
-use common::model::{Note, TalkParams};
+use common::app_dirs::AppDirs;
 use common::voicevox::{
-    FRAME_RATE, Phoneme, QUERY_SPEAKER, VOICEVOX_URL, build_sing_query, normalize_frame_query,
+    DEFAULT_TALK_SPEAKER_ID, ENGINE_WORK_TIMEOUT, FRAME_RATE, Phoneme, REST_PHONEME, VOICEVOX_URL,
     talk_pre_silence_frames, urlencoding_encode,
 };
-use common::voicevox_cache::{CacheKind, VoiceVoxDiskCache, key_for_sing_query, key_for_talk_query};
+use common::voicevox_cache::{
+    CacheKey, CacheKind, VoiceVoxDiskCache, key_for_sing_phrase, key_for_sing_query, key_for_talk_query,
+};
+use common::voicevox_engine_info::{EngineInfo, Identified, identify, parse_voices};
+pub use common::voicevox_engine_info::{StyleKind, VoiceVoxSinger, VoiceVoxStyle};
+use common::voicevox_frame_query::FrameQuery;
+use common::voicevox_phrase::{Phrase, build_chunk_query};
 
-/// このファイルの HTTP はすべて **query 系** (声一覧の取得 / 口パク用の phoneme タイミング
-/// 取得) の timeout。 音声 **合成** は呼ばないので軽く、5 秒で足りる
-/// (合成は daw_plugin_host 側の責務で、あちらは数十秒かかり得るため
-/// `SYNTH_HTTP_TIMEOUT_SECS = 120` を別に持つ)。
-///
-/// **3 つの client すべてがこの 1 つを参照すること。** 以前は数値をリテラルで書いており、
-/// `query_phonemes` だけ timeout の指定が漏れていた (`Client::new()`)。engine が応答を
-/// 返さないと口パク生成の背景スレッドが永久に待ち、`lipsync_inflight` が解けず
-/// 「口パク生成中」 のオーバーレイとクリップ上スピナーが点いたままになる
-/// (2026-06-06 コードレビュー High #5 の同件、2026-08-22 修正)。
-const QUERY_HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+/// 声の一覧と版の timeout (どれも軽い)。計算を頼むときは [`ENGINE_WORK_TIMEOUT`] に延ばす。
+const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// `/singers` レスポンスの 1 entry。 1 キャラクターと、 そのスタイル (= sing 用 style id 群)。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct VoiceVoxSinger {
-    pub name: String,
-    pub styles: Vec<VoiceVoxStyle>,
+/// **HTTP はすべてここで作る client を通す** (timeout の無い client を作らない)。エンジンが応答を返さないと、背景
+/// thread が永久に待ち、「口パク生成中」の表示が点いたままになる (2026-08-22 修正)。
+fn http_client() -> Result<Client> {
+    Client::builder().timeout(HTTP_TIMEOUT).build().context("building HTTP client")
 }
 
-/// 各キャラクターのスタイル (= 表情 / 歌唱モード)。 `id` が `synthesize_song` に渡す singer_id。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct VoiceVoxStyle {
-    pub id: u32,
-    pub name: String,
+/// 送って本文を読む。`Ok(None)` = エンジンが断った (同じことを聞けば、また断られる)、`Err` = 届かない / 返事が来ない。
+fn send(what: &str, request: RequestBuilder) -> Result<Option<String>> {
+    let resp = request.send().with_context(|| format!("{what} request failed"))?;
+    let status = resp.status();
+    let body = resp.text().with_context(|| format!("reading {what} response"))?;
+    if status.is_success() {
+        return Ok(Some(body));
+    }
+    let preview: String = body.chars().take(200).collect();
+    tracing::warn!(what, %status, preview, "VOICEVOX エンジンが断った");
+    Ok(None)
 }
 
-/// VOICEVOX engine の `/singers` を叩いて全キャラクター + スタイル一覧を取得。blocking、5 秒
-/// timeout。engine 未起動なら `Err`。起動直後 (= まだ ready でない) なら 5 秒 timeout 内で接続
-/// エラー、リトライ可能。
-pub fn fetch_singers() -> anyhow::Result<Vec<VoiceVoxSinger>> {
+fn get(http: &Client, path: &str) -> Result<String> {
+    send(path, http.get(format!("{VOICEVOX_URL}{path}")))?.with_context(|| format!("{path} を断られた"))
+}
+
+/// VOICEVOX engine の `/singers` を叩いて、歌声に使えるキャラクター + スタイル一覧を取得。blocking。
+/// engine 未起動 / 起動直後 (= まだ ready でない) なら `Err`、リトライ可能。
+pub fn fetch_singers() -> Result<Vec<VoiceVoxSinger>> {
     fetch_voices("/singers")
 }
 
 /// (talk) VOICEVOX engine の `/speakers` を叩いて全 talk キャラクター + スタイル一覧を取得する
-/// (`docs/plan_voicevox_talk.md` §4)。レスポンス構造は `/singers` と同型。各 style の `id` が
-/// `/audio_query` + `/synthesis` に渡す talk speaker id。
-pub fn fetch_speakers() -> anyhow::Result<Vec<VoiceVoxSinger>> {
+/// (`docs/plan_voicevox_talk.md` §4)。各 style の `id` が `/audio_query` + `/synthesis` に渡す talk speaker id。
+pub fn fetch_speakers() -> Result<Vec<VoiceVoxSinger>> {
     fetch_voices("/speakers")
 }
 
-/// `/singers` (sing) / `/speakers` (talk) 共通の取得 + パース。両 endpoint は
-/// `[{name, styles:[{id, name}]}]` の同型レスポンスを返す。blocking、5 秒 timeout。
-fn fetch_voices(path: &str) -> anyhow::Result<Vec<VoiceVoxSinger>> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(QUERY_HTTP_TIMEOUT)
-        .build()?;
-    let resp = client.get(format!("{VOICEVOX_URL}{path}")).send()?;
-    let body = resp.text()?;
-    let json: serde_json::Value = serde_json::from_str(&body)?;
-    let arr = json
-        .as_array()
-        .ok_or_else(|| anyhow::anyhow!("{path} response is not a JSON array"))?;
-    let mut out = Vec::with_capacity(arr.len());
-    for item in arr {
-        let name = item["name"].as_str().unwrap_or("").to_string();
-        let styles = item["styles"]
-            .as_array()
-            .map(|sa| {
-                sa.iter()
-                    .filter_map(|s| {
-                        Some(VoiceVoxStyle {
-                            id: s["id"].as_u64()? as u32,
-                            name: s["name"].as_str()?.to_string(),
-                        })
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        out.push(VoiceVoxSinger { name, styles });
+/// 選べる声の一覧。歌い方だけのスタイルは、歌声に使うと合成が失敗するので外す。
+fn fetch_voices(path: &str) -> Result<Vec<VoiceVoxSinger>> {
+    let mut voices = parse_voices(&get(&http_client()?, path)?)?;
+    for v in &mut voices {
+        v.styles.retain(|s| s.kind != StyleKind::SingingTeacher);
     }
-    Ok(out)
+    voices.retain(|v| !v.styles.is_empty());
+    Ok(voices)
 }
 
-/// 口パク (lip-sync) 用: `sing_frame_audio_query` **だけ** を叩いて phoneme 列を取得する。
-/// `frame_synthesis` は呼ばない (口パクに音声 WAV は不要、phoneme タイミングだけ要る = 軽い)。
-/// `build_sing_query` を音声合成と共用するので、得られる phoneme は実際に鳴る歌唱と完全に一致する
-/// (= 口と音声が同期)。
-///
-/// 戻り値は先頭/末尾の `REST_FRAMES` 分の `pau` も含む VOICEVOX 生の phoneme 列 (frame 0 起点)。
-/// beat への配置は `common::lipsync` 側で行う。
-///
-/// r.md #75: 応答をディスクキャッシュする (`key_for_sing_query`、鍵は**入力の楽譜**)。
-/// これで「入力が変わっていないクリップ」の口パク再生成は HTTP が丸ごと消える。
-pub fn query_phonemes(notes: &[Note], bpm: f32) -> Result<Vec<Phoneme>> {
-    let query = build_sing_query(notes, bpm);
-    let cache = VoiceVoxDiskCache::production();
-    let key = key_for_sing_query(&query.json);
-    // キャッシュ hit は **parse できて初めて採用**する。壊れたエントリをそのまま
-    // 返すと、そのクリップの口パクは以後永久に生成できない (次も同じ壊れた JSON を
-    // 読むので HTTP へ落ちない)。取り直せば `put` が上書きして直る。
-    if let Some(hit) = cache.as_ref().and_then(|c| c.get(key, CacheKind::Json))
-        && let Ok(text) = String::from_utf8(hit)
-    {
-        match parse_phonemes(&text) {
-            Ok(ph) if !ph.is_empty() => return Ok(ph),
-            _ => tracing::warn!("voicevox cache: 壊れた口パク query を無視して再取得"),
+/// 口パクが音素を知りたい声 1 つ。
+pub enum LipsyncVoice {
+    /// 歌のフレーズ 1 つ。`bpm` と `chunk_secs` は、合成に渡すものと同じ。
+    Sing { phrase: Phrase, bpm: f32, chunk_secs: f32 },
+    /// 読み上げる文と声と話速 (高さ・抑揚・音量は、音素の長さを変えない)。
+    Talk { text: String, speaker_id: u32, speed_scale: f32 },
+}
+
+impl Hash for LipsyncVoice {
+    /// 混ぜるのは**音素を変えるものだけ**。歌はフレーズのキャッシュの鍵 ([`key_for_sing_phrase`]) と同じ材料。
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        match self {
+            Self::Sing { phrase, bpm, chunk_secs } => {
+                (phrase.score(*bpm).json, phrase.rests, phrase.speaker_id, chunk_secs.to_bits()).hash(h);
+            }
+            Self::Talk { text, speaker_id, speed_scale } => (text, speaker_id, speed_scale.to_bits()).hash(h),
+        }
+    }
+}
+
+/// 手元にある音素。
+pub struct KnownPhonemes {
+    pub phonemes: Vec<Phoneme>,
+    /// 声を作った音素か。
+    pub from_voice: bool,
+}
+
+/// 口パクの音素と読みを聞く client。背景 thread が 1 仕事につき 1 つ作る — 版を聞くのは最初の 1 回だけで、
+/// キャッシュの鍵と歌い方をそこから決める。キャッシュは daw_plugin_host の合成と共有する。
+pub struct VoicevoxClient {
+    engine: Result<(Client, Identified)>,
+    cache: VoiceVoxDiskCache,
+}
+
+impl VoicevoxClient {
+    /// 失敗しない: エンジンが応答しなくても、最後に応答した版の鍵でキャッシュは引ける。
+    #[must_use]
+    pub fn open() -> Self {
+        let dirs = AppDirs::production();
+        let engine = http_client().and_then(|http| {
+            let engine = identify(dirs.as_ref(), |path| get(&http, path))?;
+            Ok((http, engine))
+        });
+        Self { engine, cache: VoiceVoxDiskCache::in_dirs(dirs.as_ref()) }
+    }
+
+    /// エンジンに聞けるか (応答しているか)。
+    #[must_use]
+    pub fn answers(&self) -> bool {
+        self.answering().is_ok()
+    }
+
+    fn answering(&self) -> Result<(&Client, &EngineInfo)> {
+        let (http, identified) = self.engine.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        Ok((http, identified.answering()?))
+    }
+
+    /// `voice` の音素のうち、エンジンに聞かずに分かるもの。先頭と末尾の無音 (`pau`) も含む (frame 0 起点)。拍への配置は
+    /// `common::lipsync` が行う。
+    ///
+    /// 歌は、**その声を作ったクエリ** (合成が声と一緒に置く) から読む。無ければ前に別に聞いた答えで、こちらは子音の長さが
+    /// 声と違うことがある ([`KnownPhonemes::from_voice`])。
+    #[must_use]
+    pub fn known_phonemes(&self, voice: &LipsyncVoice) -> Option<KnownPhonemes> {
+        let (_, Identified { engine, .. }) = self.engine.as_ref().ok()?;
+        match voice {
+            LipsyncVoice::Sing { phrase, bpm, chunk_secs } => {
+                let sung = key_for_sing_phrase(engine, phrase, *bpm, *chunk_secs);
+                let (_, _, asked) = sing_question(engine, phrase, *bpm);
+                [(sung, true), (asked, false)].into_iter().find_map(|(key, from_voice)| {
+                    let phonemes = self.cache.load(key, CacheKind::Json, parse_sing_phonemes)?;
+                    Some(KnownPhonemes { phonemes, from_voice })
+                })
+            }
+            LipsyncVoice::Talk { text, speaker_id, speed_scale } => {
+                let key = key_for_talk_query(engine, text, *speaker_id);
+                let phonemes = self.cache.load(key, CacheKind::Json, |body| parse_talk_phonemes(body, *speed_scale))?;
+                // 読み上げは、誰が聞いても同じ答え。
+                Some(KnownPhonemes { phonemes, from_voice: true })
+            }
         }
     }
 
-    let client = reqwest::blocking::Client::builder()
-        .timeout(QUERY_HTTP_TIMEOUT)
-        .build()?;
-    let url = format!("{VOICEVOX_URL}/sing_frame_audio_query?speaker={QUERY_SPEAKER}");
-    let resp = client
-        .post(&url)
-        .header("Content-Type", "application/json")
-        .body(query.json)
-        .send()
-        .context("sing_frame_audio_query request failed")?;
-    let status = resp.status();
-    let body = resp.text().context("reading sing query response")?;
-    if !status.is_success() {
-        let preview: String = body.chars().take(200).collect();
-        anyhow::bail!("sing_frame_audio_query returned {}: {}", status, preview);
-    }
-    // 鍵空間は plugin host の塊クエリと共有なので、**正規化してから put する**
-    // (生 body を置くと、向こうが 24 kHz 指定の query をスライスして 24 kHz の WAV を
-    // 得る)。口パクは phoneme しか見ないのでこちらへの影響は無い。
-    let body = normalize_frame_query(&body);
-    if let Some(c) = cache.as_ref() {
-        c.put(key, CacheKind::Json, body.as_bytes());
-    }
-    parse_phonemes(&body)
-}
-
-/// `sing_frame_audio_query` 応答 JSON から `phonemes` 配列を抽出する。各要素は
-/// `{ "phoneme": "...", "frame_length": N }` (VOICEVOX FrameAudioQuery)。
-fn parse_phonemes(body: &str) -> Result<Vec<Phoneme>> {
-    let json: serde_json::Value =
-        serde_json::from_str(body).context("parsing sing_frame_audio_query JSON")?;
-    let arr = json["phonemes"]
-        .as_array()
-        .ok_or_else(|| anyhow::anyhow!("sing_frame_audio_query response has no phonemes array"))?;
-    let mut out = Vec::with_capacity(arr.len());
-    for p in arr {
-        let phoneme = p["phoneme"].as_str().unwrap_or("").to_string();
-        let frame_length = p["frame_length"].as_u64().unwrap_or(0) as u32;
-        if !phoneme.is_empty() {
-            out.push(Phoneme {
-                phoneme,
-                frame_length,
-            });
-        }
-    }
-    Ok(out)
-}
-
-/// (talk) `text` の `/audio_query` を叩き、phoneme 列を返す (口パク用、`/synthesis` は呼ばない)。
-/// 歌唱の `query_phonemes` と同じ `Vec<Phoneme>` を返すので、生成先 clip への配置は
-/// `common::lipsync::open_mouth_spans` をそのまま再利用できる。先頭/末尾の `pau` を含む。
-/// `scales.speed_scale` で frame_length を割り、実際に鳴る (= speed 適用後の) 音声と口を揃える。
-///
-/// r.md #75: 応答をディスクキャッシュする (`key_for_talk_query`)。**speed は鍵に混ぜない**
-/// — `parse_talk_phonemes` が応答を受けた後で割るので、話速を変えても query は再取得
-/// しなくてよい。鍵空間は plugin host の talk 合成側と共有する (どちらも生の応答を置く)。
-pub fn query_talk_phonemes(
-    text: &str,
-    speaker_id: u32,
-    scales: &TalkParams,
-) -> Result<Vec<Phoneme>> {
-    talk_query(text, speaker_id, |body| match parse_talk_phonemes(body, scales.speed_scale) {
-        Ok(ph) if !ph.is_empty() => Ok(ph),
-        Ok(_) => anyhow::bail!("audio_query response has no phonemes"),
-        Err(e) => Err(e),
-    })
-}
-
-/// `docs/plan_daw_screen_mv.md` P5: `text` の読み (カタカナ、ポーズを除くモーラの `text` の連結)。
-/// blocking、応答は talk query と同じ鍵でディスクキャッシュする (既定の talk 声で聞く。読みは声に依らない)。
-pub fn query_reading(text: &str) -> Result<String> {
-    talk_query(text, common::voicevox::DEFAULT_TALK_SPEAKER_ID, parse_reading)
-}
-
-/// `/audio_query` (talk) の応答を `parse` して返す。応答はディスクキャッシュする (`key_for_talk_query`)。
-/// 歌唱側と同じ規則: キャッシュの hit は `parse` できて初めて採用する (壊れたエントリを信じると
-/// その文が永久に引けない)。
-fn talk_query<T>(text: &str, speaker_id: u32, parse: impl Fn(&str) -> Result<T>) -> Result<T> {
-    let cache = VoiceVoxDiskCache::production();
-    let key = key_for_talk_query(text, speaker_id);
-    if let Some(hit) = cache.as_ref().and_then(|c| c.get(key, CacheKind::Json))
-        && let Ok(body) = String::from_utf8(hit)
-    {
-        match parse(&body) {
-            Ok(v) => return Ok(v),
-            Err(_) => tracing::warn!("voicevox cache: 壊れた talk query を無視して再取得"),
+    /// `voice` の音素をエンジンに聞く (声は作らせない)。`Ok(None)` = 断られた、`Err` = 届かない。
+    pub fn ask_phonemes(&self, voice: &LipsyncVoice) -> Result<Option<Vec<Phoneme>>> {
+        match voice {
+            LipsyncVoice::Sing { phrase, bpm, .. } => {
+                let (http, engine) = self.answering()?;
+                let (teacher, score, key) = sing_question(engine, phrase, *bpm);
+                let url = format!("{VOICEVOX_URL}/sing_frame_audio_query?speaker={teacher}");
+                let request = http.post(url).header("Content-Type", "application/json").body(score);
+                self.ask("sing_frame_audio_query", request, key, parse_sing_phonemes)
+            }
+            LipsyncVoice::Talk { text, speaker_id, speed_scale } => {
+                self.ask_talk(text, *speaker_id, |body| parse_talk_phonemes(body, *speed_scale))
+            }
         }
     }
 
-    let client = reqwest::blocking::Client::builder()
-        .timeout(QUERY_HTTP_TIMEOUT)
-        .build()?;
-    let url = format!(
-        "{}/audio_query?speaker={}&text={}",
-        VOICEVOX_URL,
-        speaker_id,
-        urlencoding_encode(text)
-    );
-    let resp = client
-        .post(&url)
-        .send()
-        .context("audio_query request failed")?;
-    let status = resp.status();
-    let body = resp.text().context("reading audio_query response")?;
-    if !status.is_success() {
-        let preview: String = body.chars().take(200).collect();
-        anyhow::bail!("audio_query returned {}: {}", status, preview);
+    /// `docs/plan_daw_screen_mv.md` P5: `text` の読み (カタカナ、ポーズを除くモーラの `text` の連結)。
+    /// 既定の talk 声で聞く (読みは声に依らない)。`Ok(None)` = 断られた、`Err` = 届かない。
+    pub fn reading(&self, text: &str) -> Result<Option<String>> {
+        if let Ok((_, Identified { engine, .. })) = &self.engine {
+            let key = key_for_talk_query(engine, text, DEFAULT_TALK_SPEAKER_ID);
+            if let Some(known) = self.cache.load(key, CacheKind::Json, parse_reading) {
+                return Ok(Some(known));
+            }
+        }
+        self.ask_talk(text, DEFAULT_TALK_SPEAKER_ID, parse_reading)
     }
-    if let Some(c) = cache.as_ref() {
-        c.put(key, CacheKind::Json, body.as_bytes());
+
+    fn ask_talk<T>(
+        &self,
+        text: &str,
+        speaker_id: u32,
+        parse: impl Fn(&[u8]) -> Result<T>,
+    ) -> Result<Option<T>> {
+        let (http, engine) = self.answering()?;
+        let key = key_for_talk_query(engine, text, speaker_id);
+        let text = urlencoding_encode(text);
+        let url = format!("{VOICEVOX_URL}/audio_query?speaker={speaker_id}&text={text}");
+        self.ask("audio_query", http.post(url), key, parse)
     }
-    parse(&body)
+
+    /// 計算を 1 本頼み、答えを `parse` で読む。読めた答えだけキャッシュに置く。読めない答えは、断られたのと同じに扱う。
+    fn ask<T>(
+        &self,
+        what: &str,
+        request: RequestBuilder,
+        key: CacheKey,
+        parse: impl Fn(&[u8]) -> Result<T>,
+    ) -> Result<Option<T>> {
+        let Some(body) = send(what, request.timeout(ENGINE_WORK_TIMEOUT))? else {
+            return Ok(None);
+        };
+        let answer = parse(body.as_bytes())
+            .inspect(|_| self.cache.put(key, CacheKind::Json, body.as_bytes()))
+            .inspect_err(|e| tracing::warn!(what, error = %format!("{e:#}"), "VOICEVOX の答えが読めない"));
+        Ok(answer.ok())
+    }
 }
 
-fn parse_reading(body: &str) -> Result<String> {
-    let json: serde_json::Value = serde_json::from_str(body).context("parsing audio_query JSON")?;
-    let phrases = json["accent_phrases"].as_array().ok_or_else(|| anyhow::anyhow!("audio_query response has no accent_phrases"))?;
+/// フレーズ 1 つの問い合わせ: 歌い方・楽譜・答えの鍵。塊に 1 つだけ入れるのと同じ形 = 端の余白が声の WAV と同じなので、
+/// frame 0 の位置も揃う。
+fn sing_question(engine: &EngineInfo, phrase: &Phrase, bpm: f32) -> (u32, String, CacheKey) {
+    let teacher = engine.teacher_for(phrase.speaker_id);
+    let score = build_chunk_query(std::slice::from_ref(phrase), bpm).json;
+    let key = key_for_sing_query(engine, teacher, &score);
+    (teacher, score, key)
+}
+
+fn parse_sing_phonemes(body: &[u8]) -> Result<Vec<Phoneme>> {
+    Ok(FrameQuery::parse(body)?.phonemes())
+}
+
+fn parse_reading(body: &[u8]) -> Result<String> {
+    let json: serde_json::Value = serde_json::from_slice(body).context("parsing audio_query JSON")?;
+    let phrases = json["accent_phrases"].as_array().context("audio_query response has no accent_phrases")?;
     Ok(phrases
         .iter()
         .filter_map(|p| p["moras"].as_array())
@@ -247,26 +243,24 @@ fn parse_reading(body: &str) -> Result<String> {
 /// 長さ (秒) を `FRAME_RATE` × `1/speed` で frame へ。末尾に `postPhonemeLength` 由来の
 /// `pau` を置く。
 ///
-/// 先頭 pau は **応答の `prePhonemeLength` を使わない**。合成側 (`apply_talk_params`) が
+/// 先頭 pau は **応答の `prePhonemeLength` を使わない**。合成側 (`talk_synthesis_body`) が
 /// [`common::voicevox::TALK_PRE_PHONEME_LENGTH`] (= 0) で必ず上書きするので、実際に鳴る
 /// wav の先頭無音は `talk_pre_silence_frames` が返す量 (= 現行 0 frame) だけ。応答の値
 /// (engine 既定 0.1s) をそのまま信じると口が音声より遅れる (r.md #39 付随 (a))。
-fn parse_talk_phonemes(body: &str, speed_scale: f32) -> Result<Vec<Phoneme>> {
-    let json: serde_json::Value =
-        serde_json::from_str(body).context("parsing audio_query JSON")?;
+fn parse_talk_phonemes(body: &[u8], speed_scale: f32) -> Result<Vec<Phoneme>> {
+    let json: serde_json::Value = serde_json::from_slice(body).context("parsing audio_query JSON")?;
     let speed = f64::from(speed_scale).max(0.01);
     let sec_to_frames = |s: f64| -> u32 { (s / speed * FRAME_RATE).round().max(0.0) as u32 };
+    let pause = |frame_length: u32| Phoneme { phoneme: REST_PHONEME.into(), frame_length };
 
     let mut out: Vec<Phoneme> = Vec::new();
     // 先頭 pau (合成時に注入する prePhonemeLength 由来。0 frame なら置かない)。
     let pre_frames = talk_pre_silence_frames(speed_scale);
     if pre_frames > 0 {
-        out.push(Phoneme { phoneme: "pau".into(), frame_length: pre_frames });
+        out.push(pause(pre_frames));
     }
 
-    let phrases = json["accent_phrases"]
-        .as_array()
-        .ok_or_else(|| anyhow::anyhow!("audio_query response has no accent_phrases array"))?;
+    let phrases = json["accent_phrases"].as_array().context("audio_query response has no accent_phrases")?;
     for phrase in phrases {
         if let Some(moras) = phrase["moras"].as_array() {
             for mora in moras {
@@ -282,18 +276,15 @@ fn parse_talk_phonemes(body: &str, speed_scale: f32) -> Result<Vec<Phoneme>> {
             }
         }
         // accent_phrase 間のポーズ (pause_mora、vowel は通常 "pau")。
-        if let Some(pause) = phrase["pause_mora"].as_object() {
-            let len = pause
-                .get("vowel_length")
-                .and_then(serde_json::Value::as_f64)
-                .unwrap_or(0.0);
-            out.push(Phoneme { phoneme: "pau".into(), frame_length: sec_to_frames(len) });
+        if let Some(mora) = phrase["pause_mora"].as_object() {
+            let len = mora.get("vowel_length").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+            out.push(pause(sec_to_frames(len)));
         }
     }
 
     // 末尾 pau (postPhonemeLength)。
     let post = json["postPhonemeLength"].as_f64().unwrap_or(0.1);
-    out.push(Phoneme { phoneme: "pau".into(), frame_length: sec_to_frames(post) });
+    out.push(pause(sec_to_frames(post)));
     Ok(out)
 }
 
@@ -314,7 +305,7 @@ mod tests {
           ],
           "prePhonemeLength":0.1,"postPhonemeLength":0.1
         }"#;
-        let ph = parse_talk_phonemes(body, 1.0).unwrap();
+        let ph = parse_talk_phonemes(body.as_bytes(), 1.0).unwrap();
         let syms: Vec<&str> = ph.iter().map(|p| p.phoneme.as_str()).collect();
         // r.md #39: 先頭 pau は出ない (合成側が prePhonemeLength=0 を注入するため)。
         assert_eq!(syms, vec!["k", "o", "pau", "N", "pau"]);
@@ -332,7 +323,7 @@ mod tests {
         // 口パクは wav 側に合わせる = 先頭 pau を作らない (r.md #39 付随 (a))。
         let body = r#"{"accent_phrases":[{"moras":[{"text":"ア","consonant":null,"consonant_length":null,"vowel":"a","vowel_length":0.2,"pitch":5.0}],"accent":1,"pause_mora":null}],"prePhonemeLength":0.1,"postPhonemeLength":0.0}"#;
         for speed in [0.5f32, 1.0, 1.5] {
-            let ph = parse_talk_phonemes(body, speed).unwrap();
+            let ph = parse_talk_phonemes(body.as_bytes(), speed).unwrap();
             assert_eq!(
                 ph.first().map(|p| p.phoneme.as_str()),
                 Some("a"),
@@ -344,7 +335,7 @@ mod tests {
     #[test]
     fn parse_talk_phonemes_divides_length_by_speed() {
         let body = r#"{"accent_phrases":[{"moras":[{"text":"ア","consonant":null,"consonant_length":null,"vowel":"a","vowel_length":0.2,"pitch":5.0}],"accent":1,"pause_mora":null}],"prePhonemeLength":0.0,"postPhonemeLength":0.0}"#;
-        let ph = parse_talk_phonemes(body, 2.0).unwrap();
+        let ph = parse_talk_phonemes(body.as_bytes(), 2.0).unwrap();
         let a = ph.iter().find(|p| p.phoneme == "a").expect("vowel a present");
         // speed 2.0 → 長さ半分。
         assert_eq!(a.frame_length, (0.2 / 2.0 * FRAME_RATE).round() as u32);

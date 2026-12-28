@@ -324,24 +324,38 @@ fn lfo_point(c: &LfoConfig, g: GenParams, cycle_pos: f64) -> f32 {
     v.clamp(0.0, 1.0)
 }
 
-/// Smooth の平均に使う点数 (前後対称、 中心を含む奇数)。
-const LFO_SMOOTH_TAPS: i32 = 9;
+/// Smooth の 1 目盛に対する平均の幅 (周、前後の合計)。
+const LFO_SMOOTH_WIDTH: f64 = 0.25;
+/// 平均の幅を、少なくともこの数の升に割る。
+const LFO_SMOOTH_CELLS: f64 = 8.0;
+
+/// 位相 `center` の前後 `width / 2` 周の平均。
+///
+/// 升は波形の側に固定し、窓の端がかかった升は、かかった割合だけ数える。窓と一緒に動く点で平均すると、波形の跳びが
+/// 点を 1 つ越えるたびに値が段で動く。
+fn lfo_average(c: &LfoConfig, g: GenParams, center: f64, width: f64) -> f32 {
+    let cell = (width / LFO_SMOOTH_CELLS).log2().floor().exp2();
+    let (from, to) = (center - width * 0.5, center + width * 0.5);
+    #[allow(clippy::cast_possible_truncation)]
+    let (first, last) = ((from / cell).floor() as i64, (to / cell).ceil() as i64);
+    let mut sum = 0.0;
+    #[allow(clippy::cast_precision_loss)]
+    for i in first..last {
+        let (a, b) = (i as f64 * cell, (i + 1) as f64 * cell);
+        let seen = b.min(to) - a.max(from);
+        sum += seen * f64::from(lfo_point(c, g, 0.5 * (a + b)));
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        (sum / width) as f32
+    }
+}
 
 #[inline]
 fn eval_lfo(c: &LfoConfig, g: GenParams) -> f32 {
-    let smooth = g.lfo_smooth.clamp(0.0, 1.0);
-    let v = if smooth <= 0.0 {
-        lfo_point(c, g, g.cycle_pos)
-    } else {
-        // 周期位置の前後 `smooth × 1/4 周` の箱平均 (時間の純関数のまま鈍らせる)。
-        let half = f64::from(smooth) * 0.125;
-        let mut sum = 0.0f32;
-        for i in -(LFO_SMOOTH_TAPS / 2)..=(LFO_SMOOTH_TAPS / 2) {
-            let off = half * f64::from(i) / f64::from(LFO_SMOOTH_TAPS / 2);
-            sum += lfo_point(c, g, g.cycle_pos + off);
-        }
-        sum / LFO_SMOOTH_TAPS as f32
-    };
+    let width = f64::from(g.lfo_smooth.clamp(0.0, 1.0)) * LFO_SMOOTH_WIDTH;
+    // これより狭い窓は、平均しても波形のまま。
+    let v = if width < 1e-4 { lfo_point(c, g, g.cycle_pos) } else { lfo_average(c, g, g.cycle_pos, width) };
     // Delay / Fade In: 起点からの経過拍で「開始値 → 波形」 を混ぜる。 どちらも 0 なら
     // 従来どおり (起点より前でも波形をそのまま出す)。
     let env = lfo_fade_env(c, g.elapsed_beats);
@@ -489,18 +503,6 @@ fn eval_steps(c: &StepsConfig, g: GenParams) -> f32 {
     v.clamp(0.0, 1.0)
 }
 
-/// セグメントの tension (-1..=1) で `t` (0..=1) を歪ませる。 0=linear、
-/// +=凸(ease-out)、 -=凹(ease-in)。 単調・端点固定 (0→0, 1→1)。
-#[inline]
-fn apply_tension(t: f32, curve: f32) -> f32 {
-    if curve.abs() < 1e-6 {
-        return t;
-    }
-    // curve= -0.25 → exponent 2 (t^2)、 +0.25 → 0.5 (sqrt)。
-    let k = 2.0_f32.powf(-curve * 4.0);
-    t.clamp(0.0, 1.0).powf(k)
-}
-
 /// MSEG を 1 周内の正規化位置 `q` (0..=1) でサンプル。 points は時刻昇順前提。
 #[inline]
 pub fn mseg_sample(points: &[MsegPoint], q: f32) -> f32 {
@@ -524,23 +526,32 @@ pub fn mseg_sample(points: &[MsegPoint], q: f32) -> f32 {
             let p1 = points[i + 1];
             let span = (p1.time - p0.time).max(f32::MIN_POSITIVE);
             let t = ((q - p0.time) / span).clamp(0.0, 1.0);
-            lerp(p0.value, p1.value, apply_tension(t, p0.curve)).clamp(0.0, 1.0)
+            #[allow(clippy::cast_possible_truncation)]
+            let height = crate::curve::arc(f64::from(t), p0.bend) as f32;
+            lerp(p0.value, p1.value, height).clamp(0.0, 1.0)
         }
     }
 }
 
+/// 周期の位置 `cycle` (1 で 1 周) に、MSEG の線の左端 (0) から右端 (1) のどこが鳴るか。
 #[inline]
-fn eval_mseg(c: &MsegConfig, g: GenParams) -> f32 {
-    let cp = g.cycle_pos;
-    let q = match c.play_mode {
-        MsegPlayMode::OneShot => cp.clamp(0.0, 1.0),
-        MsegPlayMode::Loop => cp.rem_euclid(1.0),
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub fn mseg_phase(mode: MsegPlayMode, cycle: f64) -> f32 {
+    let q = match mode {
+        MsegPlayMode::OneShot => cycle.clamp(0.0, 1.0),
+        MsegPlayMode::Loop => cycle.rem_euclid(1.0),
         MsegPlayMode::PingPong => {
-            let t = cp.rem_euclid(2.0);
+            let t = cycle.rem_euclid(2.0);
             if t <= 1.0 { t } else { 2.0 - t }
         }
     };
-    mseg_sample(&c.points, q as f32)
+    q as f32
+}
+
+#[inline]
+fn eval_mseg(c: &MsegConfig, g: GenParams) -> f32 {
+    mseg_sample(&c.points, mseg_phase(c.play_mode, g.cycle_pos))
 }
 
 #[cfg(test)]
@@ -697,6 +708,22 @@ mod tests {
         let v = lfo_at(sm, 0.5);
         assert!(v > 0.2 && v < 0.8, "段差が鈍る: {v}");
         assert_eq!(lfo_at(base, 0.5), 0.0, "smooth 0 は従来どおり");
+    }
+
+    /// Smooth は、段差のある形でも値を跳ばさない (窓の幅ぶんの時間をかけて、段差をなめらかに渡る)。
+    #[test]
+    fn lfo_smoothは値を跳ばさない() {
+        let saw = LfoConfig { shape: LfoShape::SawUp, rate: sync_quarter(), ..LfoConfig::default() };
+        for smooth in [0.05_f32, 0.3, 1.0] {
+            let c = LfoConfig { smooth, ..saw };
+            let step = 1.0 / 20_000.0;
+            let values: Vec<f32> = (0..40_000).map(|i| lfo_at(c, f64::from(i) * step)).collect();
+            let jump = values.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+            // 高さ 1 の段差を、幅 `smooth / 4` 周で渡る傾き (のこぎり自身の傾きのぶん余裕を見る)。
+            #[allow(clippy::cast_possible_truncation)]
+            let slope = step as f32 / (smooth * 0.25);
+            assert!(jump <= slope * 1.5 + 1e-5, "smooth {smooth}: 1 刻みで {jump} 動く (上限の目安 {slope})");
+        }
     }
 
     /// r.md #117: `Note` は note-on (`anchor_beat` / `anchor_secs`) を起点に走る。 起点が無い
@@ -894,12 +921,12 @@ mod tests {
             MsegPoint {
                 time: 0.0,
                 value: 0.0,
-                curve: 0.0,
+                bend: 0.0,
             },
             MsegPoint {
                 time: 1.0,
                 value: 1.0,
-                curve: 0.0,
+                bend: 0.0,
             },
         ];
         let one = MsegConfig {
@@ -919,17 +946,6 @@ mod tests {
         };
         let got = generator_scalar(&ModSourceKind::Mseg(lp), ModTime::new(1.5, 0.0)).unwrap();
         assert!((got - 0.5).abs() < 1e-6, "loop got={got}");
-    }
-
-    #[test]
-    fn mseg_tensionが補間を歪ませる() {
-        // curve=-0.25 → exponent 2 → t^2。 t=0.5 → 0.25。
-        assert!((apply_tension(0.5, -0.25) - 0.25).abs() < 1e-6);
-        // curve=0 → linear。
-        assert!((apply_tension(0.5, 0.0) - 0.5).abs() < 1e-6);
-        // 端点は常に固定。
-        assert!((apply_tension(0.0, 0.7) - 0.0).abs() < 1e-6);
-        assert!((apply_tension(1.0, -0.7) - 1.0).abs() < 1e-6);
     }
 
     #[test]

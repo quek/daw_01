@@ -447,3 +447,32 @@ s = waitSong("複数の Bounce In Place", (x) =>
 );
 expectEq(s.tracks[0].clips.length, 2, "In Place はクリップの数を変えない");
 expectSameLoudness(multiBefore, JSON.parse(daw.analyzeLoudnessJson(0.0, 4.0, 60000)), "複数の Bounce In Place", "");
+
+// ---- 13. 左端を外へ伸ばしたクリップの、中身の頭より前のノートも同じ所で焼けること ----
+// 窓は曲の 2..6 拍 (中身の -2..2 拍)。鳴るのは曲の 3 拍 (中身の -1 拍) からの 1 音だけ。
+const FM4 = "builtin://daw_01.fm4";
+const early = JSON.parse(JSON.stringify(song));
+early.tracks[0].clips = [
+  { id: 1, name: "early", start_beat: 2.0, length_beats: 4.0, content_offset_beats: -2.0, content_id: 1 },
+];
+early.tracks[0].devices = [
+  {
+    plugin_id: FM4,
+    format: "Builtin",
+    state: null,
+    ports: { has_note_input: true, has_note_output: false, has_audio_input: false, has_audio_output: true },
+  },
+];
+early.clip_contents = { "1": { notes: [{ start_beat: -1.0, duration_beats: 1.0, pitch: 60, velocity: 100 }] } };
+daw.appLoadSongJson(JSON.stringify(early));
+daw.setSlotPlugin(1, 0, "builtin", FM4, FM4);
+daw.waitForPluginLoaded(1, 0, 30000);
+const measure = (a, b) => JSON.parse(daw.analyzeLoudnessJson(a, b, 60000));
+const earlyBefore = [measure(0.0, 2.9), measure(3.0, 4.0)];
+if (earlyBefore[1].integrated_lufs === null) fail("中身の頭より前のノートが鳴らない");
+if (earlyBefore[0].integrated_lufs !== null) fail("ノートの前で鳴っている");
+daw.setTimeSelection(2.0, 6.0, JSON.stringify([1]));
+daw.dispatchBounceWithFx(JSON.stringify({ track_id: 1, clip_id: 1 }));
+waitSong("中身の頭より前のノートの Bounce", (x) => x.tracks.length === 2);
+expectEq(measure(0.0, 2.9).integrated_lufs, null, "焼いた後も、ノートの前は無音");
+expectSameLoudness(earlyBefore[1], measure(3.0, 4.0), "中身の頭より前のノートの Bounce", "焼いた位置のずれを疑う");

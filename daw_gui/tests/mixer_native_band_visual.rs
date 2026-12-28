@@ -179,10 +179,12 @@ fn eq_カーブは帯の背景に沈まない() {
         assert!(!pts.is_empty(), "{theme}: カーブが描かれていない");
         let rgba = renderer.render_to_rgba(&scene).expect("offscreen render");
 
-        // 山の頂点 (= 一番上の点) と、その 6px 下 (= 帯の素の背景) を比べる。
+        // 山の頂点 (= 一番上の点) と、その 6px 下 (= 帯の素の背景) を比べる。1px の線は画素の境目に来ると 2 行に
+        // 分かれるので、濃く出た行で見る。
         let top = pts.iter().min_by(|a, b| a[1].partial_cmp(&b[1]).unwrap()).copied().expect("点がある");
-        let on_curve = px(&rgba, top[0], top[1]);
         let under = px(&rgba, top[0], top[1] + 6.0);
+        let rows = [-1.0, 0.0, 1.0].map(|dy| px(&rgba, top[0], top[1] + dy));
+        let on_curve = rows.into_iter().max_by_key(|c| diff(*c, under)).expect("3 行");
         assert!(
             diff(on_curve, under) > 20,
             "{theme}: カーブが帯の背景に沈んでいる (curve {on_curve:?} / bg {under:?})"

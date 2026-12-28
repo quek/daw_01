@@ -16,7 +16,7 @@ use common::protocol::ProjectKey;
 
 use crate::app::{
     ArrLabelCache, ArrangeViewSnapshot,
-    ArrangeZoomAnchor, AutomationPointKeyRef, ClipKey, ColorPickerTarget, DEFAULT_NOTE_DURATION,
+    ArrangeZoomAnchor, ClipKey, ColorPickerTarget, DEFAULT_NOTE_DURATION,
     LoadedDeviceInfo, PendingStateRequest, PendingVocalSynthBounce,
     PluginParamsPanelCache, SendPickerState, TempoMapCache,
     TouchedParam, VocalSynthStatus, track_with,
@@ -147,13 +147,16 @@ pub struct ProjectIpc {
     /// `VocalSynthReady` を待つ間 stable id を退避し、 ready 受信で現在位置へ
     /// 解決して `start_clip_bounce` を呼ぶ。歌唱以外の bounce では使わない。
     pub pending_vocal_synth_bounce: Option<PendingVocalSynthBounce>,
-    /// r.md #75: WAV 書き出し前の合成完了待ち。`PrepareVocalSynth` を送った device の
+    /// r.md #75: 曲全体の書き出し / ラウドネス解析の前の合成完了待ち。`PrepareVocalSynth` を送った device の
     /// 集合で、`VocalSynthReady` で 1 つずつ減らす。空になったら `ReinitAllPlugins` へ
     /// 進む。bounce (1 件) と違い **曲中の全 VOICEVOX device** が対象。
     ///
     /// 逐次 publish (フレーズ単位) にした以上、待たずに render すると **部分ミックス**を
     /// 掴む。plugin host 側で `done_gen` を守っても、待つ人がいなければ意味がない。
     pub pending_vocal_synth_export: std::collections::HashSet<u64>,
+    /// いまの合成待ち (書き出し / 解析 / bounce のどれか 1 つ) の番号。待ちを始めるたびに進む。やめた待ちの返事も
+    /// 後から必ず届くので、番号の違う返事は捨てる。
+    pub vocal_synth_request: u64,
     /// which device (`PluginInstance::id`) plugin editors are currently open.
     /// The editor *windows* are created and owned by the plugin-host process;
     /// daw_gui only tracks open/closed state here for toggle / dedup / cleanup.
@@ -247,22 +250,47 @@ pub struct ProjectIpc {
     pub last_synced_epoch: u64,
 }
 
+/// 口パクの発注 1 つ ([`ProjectVoicevox::lipsync_inflight`]) を指す札。同じ入力で出し直しても、別の発注になる。
+#[derive(Debug, Clone)]
+pub struct LipsyncTicket(std::sync::Weak<u64>);
+
+impl LipsyncTicket {
+    #[must_use]
+    pub fn of(order: &std::sync::Arc<u64>) -> Self {
+        Self(std::sync::Arc::downgrade(order))
+    }
+
+    /// 結果をまだ待っているか。
+    #[must_use]
+    pub fn wanted(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+}
+
+impl PartialEq for LipsyncTicket {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
 /// 旧 `VoicevoxState` の per-project 部分 (口パク / 合成状態は track / device / clip id 付き)。
 pub struct ProjectVoicevox {
-    /// 口パク (lip-sync) 自動再生成の debounce 用世代カウンタ。song 変更で
-    /// bump し、`mark_lipsync_dirty` が timer thread に値を渡す。timer 発火時に
-    /// 値が一致していれば (= それ以降変更なし) 再生成する (rapid 編集を coalesce)。
+    /// 口パク (lip-sync) の見直しの世代。曲を編集するたびに進み、`AppData::mark_lipsync_dirty` の timer は、値が
+    /// 仕掛けたときのままなら (= それ以降変更なし) 発火する (続けた編集を 1 回にまとめる)。
     pub lipsync_gen: u64,
-    /// 口パク (lip-sync) 背景生成が in-flight な出力先 (口 track id) の集合。
-    /// `regenerate_lipsync_for_track` の spawn 時に insert、`LipsyncGenerated` 受信で remove。
-    /// クリップ上スピナー / 全体オーバーレイ「口パク生成中」の駆動に使う (派生 UI 状態、非保存)。
-    pub lipsync_inflight: std::collections::HashSet<u32>,
-    /// 口パク再生成の入力 fingerprint。target (口) track id → 最後に再生成を
-    /// 発注した時点の入力ハッシュ (`lipsync_input_fingerprint`)。`LipsyncDebounceFired`
-    /// で現在値と比較し、入力 (notes / 歌詞 / bpm / mouth_map / binding / clip 位置) が
-    /// 変わった target だけ再生成する。track rename / 色 / mute / volume 等、口パク
-    /// 出力に無関係な編集では fingerprint が変わらず再生成をスキップする (派生状態、非保存)。
+    /// 編集が落ち着くのを待っている (timer が仕掛かっている)。
+    pub lipsync_settling: bool,
+    /// 口を見直す用のある出力先 (口 track id)。`AppData::resume_lipsync` が、行けるようになったものから見に行く。
+    pub lipsync_due: std::collections::BTreeSet<u32>,
+    /// 結果を待っている口パクの背景生成: 出力先 → 発注した入力の fingerprint。待っていない発注の結果は捨てる (背景の
+    /// thread は、ここから消えたことを `Weak` で見て、残りを聞かずに抜ける)。クリップ上のスピナーと全体の表示
+    /// 「口パク生成中」も、これを見る (派生 UI 状態、非保存)。
+    pub lipsync_inflight: std::collections::HashMap<u32, std::sync::Arc<u64>>,
+    /// 出力先 → **いま曲にある口を作った入力** の fingerprint。いまの入力と違うものだけ作り直すので、track の名前・色・
+    /// 音量など口に関わらない編集では何も起きない。記録が無い = 何から作った口か分からない = 作り直す (派生状態、非保存)。
     pub lipsync_fingerprints: std::collections::HashMap<u32, u64>,
+    /// 声が無いうちに、別に聞いた音素で口を作った出力先。声ができたら作り直す (子音の長さが違うことがある)。
+    pub lipsync_guessed: std::collections::BTreeSet<u32>,
     /// builtin VOICEVOX (歌唱/読み上げ) 合成の per-plugin 状態。key = 安定
     /// device id (v29)。
     /// `VoicevoxSynthStatus` IPC で更新。`busy` = 合成中、`failing_since = Some` は直近 HTTP が
@@ -487,7 +515,7 @@ pub struct ProjectEphemeral {
     /// `arrangement_view` が当該 point の rect に `text_input_at_focused`
     /// overlay を出す)。session-only / Undo・save 対象外。点をダブルクリック
     /// で `Some`、 確定 (Enter) / blur / Esc で `None`。
-    pub editing_automation_point: Option<AutomationPointKeyRef>,
+    pub editing_automation_point: Option<common::model::AutomationPointKey>,
     /// gui_01 #028 §7.3: 最後にユーザーが触った parameter。`A` キー
     /// shortcut で「対応 lane を所有 track に追加」 する source。
     /// session-only (起動 None、Undo / save 対象外)。
@@ -891,8 +919,9 @@ impl ProjectState {
                 metronome_enabled_pre_recording: None,
                 midi_learn_target: None,
                 active_param_gestures: std::collections::HashMap::new(),
-                latched_param_gestures: std::collections::HashSet::new(),
-                recording_last_beat: std::collections::HashMap::new(),
+                param_recordings: std::collections::HashMap::new(),
+                automation_step: None,
+                automation_seek: None,
                 last_sent_recording_lanes: std::collections::HashSet::new(),
                 preview_note: None,
                 nudge_audition: None,
@@ -922,6 +951,7 @@ impl ProjectState {
                 pending_glue_bake: None,
                 pending_vocal_synth_bounce: None,
                 pending_vocal_synth_export: std::collections::HashSet::new(),
+                vocal_synth_request: 0,
                 open_plugin_guis: std::collections::HashMap::new(),
                 pending_plugin_loads: std::collections::HashMap::new(),
                 last_sent_loading_devices: std::collections::BTreeSet::new(),
@@ -942,8 +972,11 @@ impl ProjectState {
             },
             pvv: ProjectVoicevox {
                 lipsync_gen: 0,
-                lipsync_inflight: std::collections::HashSet::new(),
+                lipsync_settling: false,
+                lipsync_due: std::collections::BTreeSet::new(),
+                lipsync_inflight: std::collections::HashMap::new(),
                 lipsync_fingerprints: std::collections::HashMap::new(),
+                lipsync_guessed: std::collections::BTreeSet::new(),
                 voicevox_synth_status: std::collections::HashMap::new(),
                 voicevox_metadata_sent: std::collections::HashMap::new(),
                 priority_sent: std::collections::HashMap::new(),

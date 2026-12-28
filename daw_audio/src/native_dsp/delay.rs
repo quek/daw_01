@@ -44,34 +44,35 @@ impl Head {
         *self = Self { pos, prev: pos, xfade: 1.0, ..Self::default() };
     }
 
-    /// 目標遅延へヘッドを進める。戻り値 = このサンプルで読むべき値。
+    /// 目標遅延へヘッドを進める。`wobble` = 揺れ (サンプル)。戻り値 = このサンプルで読むべき値。
     #[inline]
-    fn read(&mut self, ring: &Ring, target: f32, mode: DelayMode, repitch_a: f32, fade_inc: f32) -> f32 {
-        match mode {
+    fn read(&mut self, ring: &Ring, target: f32, wobble: f32, c: &Coeffs, max_pos: f32) -> f32 {
+        let wobbled = |pos: f32| (pos + wobble).clamp(2.0, max_pos);
+        match c.mode {
             DelayMode::Jump => {
-                self.pos = target;
+                self.pos = wobbled(target);
                 self.xfade = 1.0;
                 ring.peek_frac(self.pos)
             }
             DelayMode::Repitch => {
-                self.pos += (target - self.pos) * repitch_a;
+                self.pos += (wobbled(target) - self.pos) * c.repitch_a;
                 self.xfade = 1.0;
                 ring.peek_frac(self.pos)
             }
             DelayMode::Fade => {
-                // 目標が動いたらクロスフェードを張り直す (進行中なら現在位置から)。
-                if (target - self.pos).abs() > 0.5 {
+                // 動き続ける目標には、フェードを終えるたびに追い付く (途中で張り直すと、混ぜている音が片方へ跳ぶ)。
+                if self.xfade >= 1.0 {
+                    if (target - self.pos).abs() <= 0.5 {
+                        return ring.peek_frac(wobbled(self.pos));
+                    }
                     self.prev = self.pos;
                     self.pos = target;
                     self.xfade = 0.0;
                 }
-                if self.xfade >= 1.0 {
-                    return ring.peek_frac(self.pos);
-                }
-                self.xfade = (self.xfade + fade_inc).min(1.0);
+                self.xfade = (self.xfade + c.fade_inc).min(1.0);
                 // 等電力クロスフェード (無相関な 2 点なので振幅和ではなく電力和で揃える)。
                 let (s, c) = (self.xfade * std::f32::consts::FRAC_PI_2).sin_cos();
-                ring.peek_frac(self.pos) * s + ring.peek_frac(self.prev) * c
+                ring.peek_frac(wobbled(self.pos)) * s + ring.peek_frac(wobbled(self.prev)) * c
             }
         }
     }
@@ -185,10 +186,8 @@ impl DelayState {
             if self.lfo_phase >= 1.0 {
                 self.lfo_phase -= 1.0;
             }
-            let (tl, tr) = ((c.target_l + wob).clamp(2.0, max_pos), (c.target_r - wob).clamp(2.0, max_pos));
-
-            let raw_l = self.head_l.read(&self.ring_l, tl, c.mode, c.repitch_a, c.fade_inc);
-            let raw_r = self.head_r.read(&self.ring_r, tr, c.mode, c.repitch_a, c.fade_inc);
+            let raw_l = self.head_l.read(&self.ring_l, c.target_l, wob, &c, max_pos);
+            let raw_r = self.head_r.read(&self.ring_r, c.target_r, -wob, &c, max_pos);
             let wet_l = self.head_l.filter(raw_l, &c.hp, &c.lp);
             let wet_r = self.head_r.filter(raw_r, &c.hp, &c.lp);
 
@@ -395,6 +394,27 @@ mod tests {
                     *v = 1.0;
                 }
             }
+        }
+    }
+
+    /// Fade: 遅延時間やテンポを動かし続けても、揺らしても、エコーが跳ばない。
+    #[test]
+    fn fade_は目標が動き続けても音が跳ばない() {
+        for (ms_per_block, wobble) in [(0.4, 0.0), (0.0, 20.0)] {
+            let mut st = DelayState::new(SR);
+            let mut out = Vec::new();
+            for k in 0..600 {
+                let ms = 250.0 + k as f32 * ms_per_block;
+                let s = DelaySettings { mode: DelayMode::Fade, time_l_ms: ms, time_r_ms: ms, mod_rate_hz: 1.0, mod_depth_pct: wobble, ..transparent() };
+                let mut l: Vec<f32> = (0..256).map(|i| ((k * 256 + i) as f32 * 440.0 / SR * std::f32::consts::TAU).sin()).collect();
+                let mut r = l.clone();
+                st.process(&s, NativeBlock { l: &mut l, r: &mut r, n: 256, sample_rate: SR, bpm: 120.0, sidechain: None, listen_out: None, at: Default::default() });
+                out.extend(l);
+            }
+            // 440 Hz の隣同士の差は最大 0.058。重なる 2 つのエコーが同じ向きに動くと、その √2 倍まで。
+            let steady = &out[SR as usize..];
+            let jump = steady.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+            assert!(jump < 0.09, "隣同士の差 {jump}");
         }
     }
 

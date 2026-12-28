@@ -13,8 +13,8 @@
 //! ```
 //!
 //! **行の縦位置は `ArrangementFrame::tops` をそのまま使う。** ヘッダ / レーンと
-//! 同じ 1 本を共有するので、行ズレは構造的に起きない (`for_each_visible_lane` も
-//! 同じ helper を通す)。行を引くキーは [`ArrangementRowKey`] (arrangement の行識別と
+//! 同じ 1 本を共有するので、行ズレは構造的に起きない (オートメーションレーンの
+//! 行も同じ 1 本から出す)。行を引くキーは [`ArrangementRowKey`] (arrangement の行識別と
 //! 同一の語彙) で、[`LauncherView::rows`] は `Vec` ではなく **map** にしてある —
 //! 並びを別に持つと「行の順序が 2 か所にある」状態になり、必ずどこかでズレる。
 //!
@@ -193,8 +193,7 @@ impl LauncherCellKey {
         if let Some(k) = self.clip_key() {
             return Some(Model::Track(k));
         }
-        // widget 層の `AutomationClipKey` はモデルと別型なので既存の変換を通す。
-        self.automation_clip_key().map(|k| Model::Lane(widget_to_model_clip_key(k)))
+        self.automation_clip_key().map(Model::Lane)
     }
 }
 
@@ -372,6 +371,15 @@ impl Default for LauncherResponse {
 // 1 フレーム分のビュー
 // ============================================================
 
+/// オートメーションのセルの線。
+#[derive(Clone, Debug)]
+pub(crate) struct CellLine {
+    /// 縦の目盛。
+    pub range: common::model::ParamRange,
+    /// 点 (中身の拍)。
+    pub points: Vec<common::model::AutomationPoint>,
+}
+
 /// 1 セル (クリップのある側) の描画情報。
 #[derive(Clone, Debug)]
 pub(crate) struct LauncherCellView {
@@ -397,10 +405,10 @@ pub(crate) struct LauncherCellView {
     /// ループするセルか (`LaunchSettings::looping`)。進捗の位相を解くのに要る
     /// (ワンショットは終端で止まるので、位相の折り返しがない)。
     pub looping: bool,
-    /// **オートメーションレーン行のセルだけ**が持つ曲線 (content-local 拍, 正規化値)。
+    /// オートメーションレーン行のセルだけが持つ線。
     /// トラック行のセルは空 (中身は波形 / MIDI で、描画時に
     /// [`content_build::build_one`](super::content_build::build_one) から組む)。
-    pub curve: Vec<(f64, f32)>,
+    pub line: Option<CellLine>,
     /// r.md #94: video / image クリップのセルのサムネイル (アレンジの
     /// [`ClipView::thumbnail`](super::ClipView::thumbnail) と同じ契約、同じ供給元
     /// [`view_build::clip_thumbnail`](super::view_build::clip_thumbnail))。

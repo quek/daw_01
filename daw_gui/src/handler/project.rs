@@ -198,7 +198,7 @@ impl AppData {
         // 走り、 口パク binding を持つ project だと mark_lipsync_dirty が 400ms
         // debounce で自動再生成をスケジュールする。 保存ファイル内の口パク clip は
         // 既に authoritative なので、 ここで再生成すると mouth clip が新しい
-        // clip id / content id で作り直され (apply_lipsync_generated)、
+        // clip id / content id で作り直され (receive_lipsync)、
         // saved_song と差分が出て「開いただけで '*' が付く」。 derived データの
         // 再計算は source 編集時だけに限定したいので、 baseline 確定と同時に
         // pending の再生成を無効化する (= 既存 clip をそのまま温存)。
@@ -211,7 +211,7 @@ impl AppData {
         // 保存ファイル内の口パク clip は既に authoritative。 その clip を生成した
         // 入力 (notes / 歌詞 / bpm / mouth_map / binding) を fingerprint のベースライン
         // として記録し、開いた直後の非入力編集 (track rename 等) で口パクが再生成
-        // されないようにする (= `LipsyncDebounceFired` が fingerprint 一致でスキップ)。
+        // されないようにする (= `resume_lipsync` が fingerprint 一致でスキップ)。
         self.seed_lipsync_fingerprints();
         // r.md #17/#18: 旧バージョンで生成した重なり口 clip / 隙間で口が消える clip を、
         // 現行の「1 本の連続 clip・隙間は閉じ口」不変条件へ決定論的に畳み直す。 既に
@@ -279,8 +279,7 @@ impl AppData {
         // `prune_selection_lanes` が落とす。 旧実装は positional な note index を
         // 選択に持っていた時代の名残で clear しており、undo のたびに範囲ごと消えて
         // **ピアノロールが閉じていた** (実機で報告)。
-        // (review) automation point 選択 (`point_idx` positional) は曲の編集でずれるため clear。
-        self.cur.selection.selected_automation_points.clear();
+        self.drop_undisplayed_automation_points();
         // audio_editor_clip は安定 id (`ClipKey`) なので、undo で track/clip の
         // 並びが詰まっても別 clip を指すことは無い。残る失敗は「対象そのものが
         // 消える / audio でなくなる」なので、退避した key で引き直して解決不能なら
@@ -328,8 +327,7 @@ impl AppData {
     pub(crate) fn after_undo_redo(&mut self, audio_editor_key: Option<common::model::ClipKey>) {
         // (epoch bump / gesture chain 切断は SongDoc::undo/redo が実施済み。)
         self.drop_dead_song_refs(audio_editor_key);
-        // inline 編集中の point は index で指しているのでずれる。改名は全部取り消す (undo で対象が消えれば commit 先が
-        // 無くなり、入力欄も描かれなくなる)。
+        // 入力中の値と名前は取り消す (undo で対象が消えれば commit 先が無くなり、入力欄も描かれなくなる)。
         self.cur.peph.editing_automation_point = None;
         self.cur.cancel_inline_renames();
         self.accept_camera_screen();
@@ -677,7 +675,7 @@ impl AppData {
         self.install_song(loaded, Some(path.clone()), None, overlaps_resolved);
         if overlaps_resolved {
             self.ui_ephemeral.status_message =
-                "重なっていたクリップを解消しました (上のクリップが優先)".to_string();
+                "重なっていたクリップを解消しました (上のクリップを優先。レーンは鳴っていた方を優先)".to_string();
         }
         self.list_sidecars_of_opened(&path);
         self.push_recent(path);
@@ -1211,6 +1209,7 @@ impl AppData {
         let Some(action) = self.ui_ephemeral.dirty_guard.take() else {
             return;
         };
+        self.end_param_recordings();
         self.action_save();
         if !self.cur.song_doc.is_dirty() {
             self.perform_guard_action(action);
@@ -1230,6 +1229,7 @@ impl AppData {
         let Some(action) = self.ui_ephemeral.dirty_guard.take() else {
             return;
         };
+        self.end_param_recordings();
         self.discard_current_autosave();
         // r.md #160: 答えは出た。このタブの plugin の中身をもう一度比べて聞き直さない。
         self.cur.pipc.unreported_check_passed = true;
@@ -1379,7 +1379,7 @@ impl AppData {
             Some(PendingStateRequest::Save { snapshot: None, .. })
         );
         if needs_snapshot {
-            let snap = Box::new(self.cur.song_doc.song().clone());
+            let snap = Box::new(self.song_to_save());
             let epoch = self.cur.song_doc.edit_epoch();
             if let Some(PendingStateRequest::Save {
                 snapshot,
@@ -1531,7 +1531,7 @@ impl AppData {
             // そのまま凍結して即 serialize する。 cache migration は finish_save 内で
             // 行う (= live と snapshot の両方に適用、 file_path は成功時のみ確定)。
             let snap_epoch = self.cur.song_doc.edit_epoch();
-            let snapshot = Box::new(self.cur.song_doc.song().clone());
+            let snapshot = Box::new(self.song_to_save());
             self.finish_save(snapshot, path, snap_epoch, None);
             return;
         }

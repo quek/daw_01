@@ -96,6 +96,8 @@ pub fn env_of(id: u32) -> Option<(usize, OpParam)> {
 /// Cutoff の値 0 の高さ [Hz] と、100 までに上がるオクターブ数 (100 = 20 kHz)。
 pub const CUTOFF_MIN_HZ: f32 = 20.0;
 pub const CUTOFF_OCTAVES: f32 = 9.965_784;
+/// 折れ点の上限 (発音部のレートに対する割合)。レートの半分では `tan` が発散する。
+pub const CUTOFF_RATE_LIMIT: f32 = 0.45;
 
 /// Cutoff の値 → Hz (画面の表示と入力)。
 #[must_use]
@@ -174,6 +176,12 @@ pub fn filter_damping(steep: bool, reso: f32) -> f32 {
     const SHARPEST: f32 = 1.0 / 12.0;
     let flat = if steep { FILTER_FLAT_24[1] } else { std::f32::consts::SQRT_2 };
     flat * (SHARPEST / flat).powf(reso * 0.01)
+}
+
+/// 発音部が、外の sample rate の何倍で計算するか (高いレートでは、折り返しが耳に届かないので 1 倍)。
+#[must_use]
+pub fn oversampling(sample_rate: f32) -> usize {
+    if sample_rate >= 80_000.0 { 1 } else { 2 }
 }
 
 /// フィルターの、折れ点の `x` 倍の高さでの振幅の倍率 (`damping` は [`filter_damping`])。

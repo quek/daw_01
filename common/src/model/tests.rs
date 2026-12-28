@@ -1175,7 +1175,8 @@ fn current_version_is_pinned() {
     // v54: `PluginInstance.param_values` を内蔵シンセも持つ (旧ファイルの値を持つだけのレーンは `Song::adopt_lane_values`
     // が移す)。
     // v55: 字幕は 1 クリップ = 1 つ (`project::subtitle_migration` が版に依存せず移す)。
-    assert_eq!(CURRENT_VERSION, 55);
+    // v56: 曲線の式と目盛 (旧ファイルは `project::curve_migration` が同じに動く弧へ直す)。
+    assert_eq!(CURRENT_VERSION, 56);
 }
 
 #[test]
@@ -1570,7 +1571,7 @@ fn automation_clip_content_roundtrip() {
                     id: 0,
                     time_beat: 4.0,
                     value: 1.0,
-                    curve: AutomationCurve::Bezier { tension: 0.25 },
+                    curve: AutomationCurve::SCurve { bend: 0.25 },
                 },
             ],
         }),
@@ -2519,6 +2520,29 @@ fn 読み込み時の重なり解消は後ろのクリップが勝ち冪等() {
     let before = t.clips.clone();
     assert!(!t.resolve_clip_overlaps().0, "2 回目は変更なし (開き直しで * が立たない)");
     assert_eq!(t.clips, before);
+}
+
+/// オートメーションは、重なった所で並びの先頭側のクリップが効いていた。それを残すので、値は変わらない。
+#[test]
+fn 読み込み時のオートメーションの重なり解消は値を変えず冪等() {
+    let mut store = std::collections::HashMap::new();
+    let mut lane = AutomationLane::new(AutomationTarget::TrackBuiltin(TrackBuiltinParam::Pan), -1.0);
+    for (id, start_beat, length_beats, value) in [(1, 4.0, 4.0, 0.1), (2, 0.0, 16.0, 0.2), (3, 12.0, 8.0, 0.3)] {
+        store.insert(id, ClipContent::Automation(AutomationContent::from_points([(0.0, value, AutomationCurve::Linear)])));
+        lane.clips.push(AutomationClip { id, start_beat, length_beats, content_id: id, ..AutomationClip::default() });
+    }
+    let values = |lane: &AutomationLane| -> Vec<f64> {
+        (0..22).map(|beat| crate::automation::lane_value_at(lane, &store, f64::from(beat))).collect()
+    };
+    let before = values(&lane);
+    assert!(lane.resolve_clip_overlaps());
+    assert_eq!(values(&lane), before);
+    let mut spans: Vec<(f64, f64)> = lane.clips.iter().map(|c| (c.start_beat, c.start_beat + c.length_beats)).collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert!(spans.windows(2).all(|w| w[0].1 <= w[1].0), "{spans:?}");
+    let clips = lane.clips.clone();
+    assert!(!lane.resolve_clip_overlaps(), "2 回目は変更なし (開き直しで * が立たない)");
+    assert_eq!(lane.clips, clips);
 }
 
 /// r.md #132 残件: audio event を複数の切り口で割っても、片は **元の take の窓** になるだけで写像

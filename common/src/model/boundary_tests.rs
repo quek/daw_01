@@ -135,7 +135,7 @@ fn 時間を動かしても残った拍の中身は変わらない() {
         ("帯 1 を拍 16 へ", |s| s.move_section(1, 16.0), &[(8.0, 24.0), (24.0, 8.0), (40.0, 40.0), (56.0, 56.0)]),
         ("帯 3 を拍 16 へ", |s| s.move_section(3, 16.0), &[(8.0, 8.0), (24.0, 40.0), (40.0, 56.0), (56.0, 24.0)]),
     ];
-    // レーンの値は元の拍 / 64。ノートとコードと調は拍 20 で替わる (写しは、範囲の頭をまたいで鳴っているノートを鳴らさない)。
+    // レーンは曲の頭から終わりまで上がり続ける。ノートとコードと調は拍 20 で替わる (写しは、範囲の頭をまたいで鳴っているノートを鳴らさない)。
     let mut base = one_note_song(0.0, 64.0, 0.0, 0.0, 20.0);
     let notes = base.clip_contents.values_mut().next().and_then(ClipContent::notes_mut).unwrap();
     notes.push(Note { id: 2, start_beat: 20.0, duration_beats: 44.0, ..notes[0].clone() });
@@ -171,6 +171,82 @@ fn 時間を動かしても残った拍の中身は変わらない() {
         let linked = song.tracks.iter().flat_map(|t| &t.clips).all(|c| c.content_id == base.tracks[0].clips[0].content_id);
         assert!(linked, "{what}: リンクが切れた");
     }
+}
+
+/// 時間を動かす境目が曲線の途中にあっても、残った拍はどれも元と同じ値で鳴る。差し込んだ空きは既定値、写しは写した所と同じ。
+#[test]
+fn 時間の境目が曲線の途中でも値は変わらない() {
+    use AutomationCurve::{Arc, Hold, Linear, SCurve};
+    let mut base = Song { length_beats: 32.0, ..Song::default() };
+    let curve = [
+        (0.0, 0.2, Linear),
+        (3.0, 1.6, Arc { bend: 4.0 }),
+        (7.0, 0.1, Arc { bend: -6.0 }),
+        (12.0, 1.0, SCurve { bend: 3.0 }),
+        (13.0, 0.5, Hold),
+        (18.0, 1.9, SCurve { bend: -5.0 }),
+        (24.0, 0.0, Linear),
+    ];
+    let content_id = base.alloc_content(ClipContent::Automation(AutomationContent::from_points(curve)), String::new());
+    // 中身の途中から始まるクリップ (拍 2〜14) と、その続きでない同じ中身のクリップ (拍 16〜30)。
+    let clips = [(1, 2.0, 12.0, 1.5), (2, 16.0, 14.0, 9.0)].map(|(id, start_beat, length_beats, content_offset_beats)| {
+        AutomationClip { id, start_beat, length_beats, content_offset_beats, content_id, ..AutomationClip::default() }
+    });
+    let lane = |target| AutomationLane { id: 1, clips: clips.to_vec(), next_clip_id: 3, ..AutomationLane::new(target, 0.7) };
+    let builtins = [TrackBuiltinParam::Volume, TrackBuiltinParam::Pan];
+    base.tracks = vec![Track {
+        id: 1,
+        automation_lanes: builtins.map(|b| lane(AutomationTarget::TrackBuiltin(b))).to_vec(),
+        ..Track::default()
+    }];
+    for (i, lane) in base.tracks[0].automation_lanes.iter_mut().enumerate() {
+        lane.id = i as u32 + 1;
+    }
+    base.sections = vec![mk_section(1, 0.0, 5.0), mk_section(2, 5.0, 6.25), mk_section(3, 11.25, 20.75)];
+    let values = |song: &Song, beat: f64| {
+        let lanes = &song.tracks[0].automation_lanes;
+        [&lanes[0], &lanes[1]].map(|lane| crate::automation::lane_value_at(lane, &song.clip_contents, beat))
+    };
+    let same = |what: &str, song: &Song, to: f64, want: [f64; 2]| {
+        let got = values(song, to);
+        assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-9), "{what}: 拍 {to} は {got:?} (期待 {want:?})");
+    };
+    // 境目ちょうどと、その間。
+    let beats = || (0..32 * 16).map(|i| f64::from(i) / 16.0);
+    type Case = (&'static str, fn(&mut Song) -> Option<Ripple>, Option<f64>);
+    let cases: [Case; 8] = [
+        ("曲線の中を消す", |s| s.delete_time_range(3.25, 6.5), None),
+        ("クリップの端をまたいで消す", |s| s.delete_time_range(12.0, 19.5), None),
+        ("帯 2 を範囲ごと消す", |s| s.delete_section_range(2), None),
+        ("曲線の中に空きを差し込む", |s| s.insert_time(9.75, 3.0), None),
+        ("曲線の中を複製", |s| s.duplicate_time_range(4.0, 10.5), Some(4.0)),
+        ("帯 1 を帯 2 の後ろへ", |s| s.move_section(1, 6.25), None),
+        ("帯 3 を頭へ", |s| s.move_section(3, 0.0), None),
+        ("帯 2 を頭へ複製", |s| s.duplicate_section(2, 0.0), Some(5.0)),
+    ];
+    for (what, edit, copied_from) in cases {
+        let mut song = base.clone();
+        let r = edit(&mut song).expect(what);
+        let removed = |beat| matches!(r, Ripple::Delete { a, b } if beat_in_span(beat, a, b));
+        for beat in beats().filter(|&beat| !removed(beat)) {
+            same(what, &song, r.position(beat), values(&base, beat));
+        }
+        if let Ripple::Insert { at, len } = r {
+            for into in beats().take_while(|&into| into < len) {
+                same(what, &song, at + into, copied_from.map_or([0.7; 2], |from| values(&base, from + into)));
+            }
+        }
+        for lane in &song.tracks[0].automation_lanes {
+            let mut spans: Vec<_> = lane.clips.iter().map(|c| (c.start_beat, c.start_beat + c.length_beats)).collect();
+            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert!(spans.windows(2).all(|w| at_or_after(w[1].0, w[0].1)), "{what}: 重なった {spans:?}");
+        }
+    }
+    // 切って貼り戻せば、全部の拍が元のまま。
+    let mut song = base.clone();
+    let (copy, _) = song.cut_time_range(6.0, 17.25).expect("カット");
+    song.paste_time_range(6.0, &copy.sanitized().expect("写し"), true).expect("貼り付け");
+    beats().for_each(|beat| same("カットして貼り戻す", &song, beat, values(&base, beat)));
 }
 
 /// 曲の頭に差し込んだ時間にも、曲の調が効く。差し込んだ写しが自分の調を持っていれば、写しの間はそちら。

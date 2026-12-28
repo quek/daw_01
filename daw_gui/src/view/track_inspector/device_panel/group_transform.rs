@@ -42,7 +42,7 @@ pub(super) fn draw_group_transform(app: &AppData, ui: &mut Ui<'_, AppData>, ctx:
                     0.0,
                     ScrubableNumberFormat::Decimal(1),
                     // 度域 range。modulation の色帯/live tick は range が要る (gui_01 overlay
-                    // は range なしだと枠強調のみ)。handler は従来どおり -π..π wrap。
+                    // は range なしだと枠強調のみ)。
                     Some((-180.0, 180.0)),
                     1.0,
                     vocab::FIELD_ROTATION,

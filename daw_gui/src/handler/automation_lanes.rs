@@ -124,187 +124,47 @@ impl AppData {
         );
     }
 
-    /// PiP drag 中に image lane gesture が `active_param_gestures` に
-    /// 残っているか。 record_automation_points_for_tick の起動条件で
-    /// 「停止中でも image drag 中なら record を回す」 ために使う。
-    pub(crate) fn image_pip_drag_active(&self) -> bool {
-        self.cur.recording.active_param_gestures
-            .keys()
-            .any(|(_, t)| matches!(t, common::model::AutomationTarget::ImageBuiltin(_)))
+    /// プレビューで選択中の画像 / 字幕を掴んだ ([`Self::begin_preview_drag_recording`])。
+    pub(crate) fn begin_clip_frame_recording(&mut self) {
+        use common::model::AutomationTarget as T;
+        if let Some(clip) = self.selected_clip_ref() {
+            self.begin_preview_drag_recording(clip.track_id, |t| matches!(t, T::ImageBuiltin(_) | T::TextBuiltin(_)));
+        }
     }
 
-    /// preview drag begin で呼ばれる。 選択中 image clip の track 上で
-    /// `AutomationTarget::ImageBuiltin(_)` lane を持つ全 field を
-    /// `active_param_gestures` に登録。 record_automation_points_for_tick
-    /// が再生中に 1/64 beat throttle で point を打つ pipeline に乗る
-    /// (`docs/plan_image_automation.md` §5)。
+    /// プレビューでトラックの Transform の枠を掴んだ ([`Self::begin_preview_drag_recording`])。
+    pub(crate) fn begin_group_frame_recording(&mut self, track_id: u32) {
+        use common::model::AutomationTarget as T;
+        self.begin_preview_drag_recording(track_id, |t| matches!(t, T::GroupTransform(_)));
+    }
+
+    /// プレビューで絵を掴んだ: `track_id` のトラックで、有効なレーンのある項目 (`placed` のもの) を録る対象にする
+    /// ([`crate::handler::automation_record`])。レーンの無い項目は、ドラッグが元の値を直接変えるだけ。
     ///
-    /// 停止中の drag は ImageEvent.field を直接編集する経路で UI を
-    /// 動かすが、 lane が override しているので preview は変化しない (=
-    /// default 値だけが変わる)。 「停止中の drag で keyframe を打つ」
-    /// UX は別途 follow-up (`docs/plan_image_automation.md` §8 未確定
-    /// 事項)。
-    pub(crate) fn begin_image_pip_drag_recording(&mut self) {
-        use common::model::{AutomationTarget, ImageBuiltinParam};
-        let Some(target_clip) = self.selected_clip_ref() else {
+    /// 所有者はプレビューの面 (描画の存在ではなくドラッグの終わりで閉じる、`ParamSurface::swept`)。別の面が既に
+    /// 握っていれば奪わない。
+    fn begin_preview_drag_recording(
+        &mut self,
+        track_id: u32,
+        placed: impl Fn(&common::model::AutomationTarget) -> bool,
+    ) {
+        let Some(track) = self.cur.song_doc.song().track_by_id(track_id) else {
             return;
         };
-        let Some(track) = self.cur.song_doc.song().track_by_id(target_clip.track_id) else {
-            return;
-        };
-        let track_id = track.id;
-        // lane が存在する field を全て active_param_gestures に。 record
-        // path が curve insert を行う。
-        let fields = [
-            ImageBuiltinParam::X,
-            ImageBuiltinParam::Y,
-            ImageBuiltinParam::W,
-            ImageBuiltinParam::H,
-            ImageBuiltinParam::Opacity,
-        ];
-        let mut seeded: Vec<AutomationTarget> = Vec::new();
-        for field in fields {
-            let target = AutomationTarget::ImageBuiltin(field);
-            let has_lane = track
-                .automation_lanes
-                .iter()
-                .any(|l| l.enabled && l.target == target);
-            if has_lane {
-                // 所有者は preview 窓 (描画の存在ではなく drag end で閉じる、`ParamSurface::swept`)。
-                // 別の面が既に握っていれば奪わない。
-                self.cur.recording
-                    .active_param_gestures
-                    .entry((track_id, target.clone()))
-                    .or_insert(crate::state::ParamSurface::VideoPreview);
-                if matches!(
-                    self.cur.recording.recording_mode,
-                    common::model::RecordingMode::Latch
-                        | common::model::RecordingMode::Write
-                ) && self.cur.transport.is_playing
-                {
-                    self.cur.recording.latched_param_gestures.insert((track_id, target.clone()));
-                }
-                seeded.push(target);
-            }
-        }
-        if !seeded.is_empty() {
-            self.sync_param_gesture_bracket();
-            self.sync_recording_lanes_with_audio();
-        }
+        let lanes = track.automation_lanes.iter().filter(|l| l.enabled && placed(&l.target));
+        let keys: Vec<_> = lanes.map(|l| (track_id, l.target.clone())).collect();
+        self.hold_params(crate::state::ParamSurface::VideoPreview, keys);
     }
 
-    /// preview drag end で呼ばれる。 begin で seed した全 ImageBuiltin
-    /// gesture を `active_param_gestures` から remove。 Touch mode では
-    /// `recording_last_beat` からも消す (= 連続録音停止)。 Latch / Write
-    /// では latched は stop まで残す (= 既存 ParamGestureEnd と同 idiom)。
-    pub(crate) fn end_image_pip_drag_recording(&mut self) {
-        use common::model::AutomationTarget;
-        // preview 窓が握った image lane gesture だけを掃除 (audio / plugin / 他の面の gesture は残す)。
-        let to_remove: Vec<(u32, AutomationTarget)> = self
-            .cur.recording.active_param_gestures
-            .iter()
-            .filter(|((_, t), s)| {
-                **s == crate::state::ParamSurface::VideoPreview && matches!(t, AutomationTarget::ImageBuiltin(_))
-            })
-            .map(|(k, _)| k.clone())
-            .collect();
-        let any = !to_remove.is_empty();
-        for key in to_remove {
-            self.cur.recording.active_param_gestures.remove(&key);
-            if self.cur.recording.recording_mode == common::model::RecordingMode::Touch {
-                self.cur.recording.recording_last_beat.remove(&key);
-            }
+    /// プレビューのドラッグを終えた: プレビューの面が開いた gesture だけを閉じる。
+    pub(crate) fn end_preview_drag_recording(&mut self) {
+        // 停止中は、最後の刻みから離すまでの動きもプレイヘッドの点に入れる。
+        if !self.cur.transport.is_playing
+            && let Some(playhead) = self.cur.transport.playhead_beat
+        {
+            self.record_automation_tick(playhead);
         }
-        if any {
-            self.sync_param_gesture_bracket();
-            self.sync_recording_lanes_with_audio();
-        }
-    }
-
-    /// docs/plan_text_overlay.md §4 P6: 選択中 text clip の track 上で
-    /// `TextBuiltin(_)` lane を持つ全 field を `active_param_gestures` に
-    /// 登録 (= image PiP drag と同 idiom)。 lane が無い field は drag が
-    /// 字幕の値を直接書くだけ (= lane override 無し時の単純経路)。
-    pub(crate) fn begin_text_pip_drag_recording(&mut self) {
-        use common::model::{AutomationTarget, TextBuiltinParam};
-        let Some(target_clip) = self.selected_clip_ref() else {
-            return;
-        };
-        let Some(track) = self.cur.song_doc.song().track_by_id(target_clip.track_id) else {
-            return;
-        };
-        let track_id = track.id;
-        let fields = [
-            TextBuiltinParam::X,
-            TextBuiltinParam::Y,
-            TextBuiltinParam::W,
-            TextBuiltinParam::H,
-            TextBuiltinParam::Rotation,
-        ];
-        let mut seeded = false;
-        for field in fields {
-            let target = AutomationTarget::TextBuiltin(field);
-            let has_lane = track
-                .automation_lanes
-                .iter()
-                .any(|l| l.enabled && l.target == target);
-            if has_lane {
-                self.cur.recording
-                    .active_param_gestures
-                    .entry((track_id, target.clone()))
-                    .or_insert(crate::state::ParamSurface::VideoPreview);
-                if matches!(
-                    self.cur.recording.recording_mode,
-                    common::model::RecordingMode::Latch
-                        | common::model::RecordingMode::Write
-                ) && self.cur.transport.is_playing
-                {
-                    self.cur.recording.latched_param_gestures.insert((track_id, target));
-                }
-                seeded = true;
-            }
-        }
-        if seeded {
-            self.sync_param_gesture_bracket();
-            self.sync_recording_lanes_with_audio();
-        }
-    }
-
-    /// docs/plan_text_overlay.md §4 P6: text PiP drag end で seed した
-    /// `TextBuiltin(_)` gesture を `active_param_gestures` から remove
-    /// (= image PiP drag end と同 idiom)。
-    pub(crate) fn end_text_pip_drag_recording(&mut self) {
-        use common::model::AutomationTarget;
-        let to_remove: Vec<(u32, AutomationTarget)> = self
-            .cur.recording.active_param_gestures
-            .iter()
-            .filter(|((_, t), s)| {
-                **s == crate::state::ParamSurface::VideoPreview && matches!(t, AutomationTarget::TextBuiltin(_))
-            })
-            .map(|(k, _)| k.clone())
-            .collect();
-        let any = !to_remove.is_empty();
-        for key in to_remove {
-            self.cur.recording.active_param_gestures.remove(&key);
-            if self.cur.recording.recording_mode == common::model::RecordingMode::Touch {
-                self.cur.recording.recording_last_beat.remove(&key);
-            }
-        }
-        if any {
-            self.sync_param_gesture_bracket();
-            self.sync_recording_lanes_with_audio();
-        }
-    }
-
-    /// text PiP drag が active (= `TextBuiltin(_)` lane gesture を保持)
-    /// なら true。 停止中の drag-while-stopped auto-keyframe を image と
-    /// 同様に許可するため、 `record_automation_points_for_tick` の gate
-    /// で `image_pip_drag_active() || text_pip_drag_active()` の OR で
-    /// 使う。
-    pub(crate) fn text_pip_drag_active(&self) -> bool {
-        self.cur.recording.active_param_gestures
-            .keys()
-            .any(|(_, t)| matches!(t, common::model::AutomationTarget::TextBuiltin(_)))
+        self.release_params(crate::state::ParamSurface::VideoPreview, |_| true);
     }
 
     /// 選択中 image clip の track から `ImageBuiltin(field)` lane を
@@ -454,7 +314,7 @@ impl AppData {
             match param {
                 G::X => gt.x = value,
                 G::Y => gt.y = value,
-                G::Rotation => gt.rotation_radians = value,
+                G::Rotation => gt.rotation_radians = common::model::wrap_angle(value),
                 G::ScaleX => gt.scale_x = value,
                 G::ScaleY => gt.scale_y = value,
                 G::AnchorX => gt.anchor_x = value,
@@ -466,12 +326,8 @@ impl AppData {
         if !__applied {
             return;
         }
-        self.cur.peph.last_touched_param = Some(TouchedParam {
-            track_id,
-            target: common::model::AutomationTarget::GroupTransform(param),
-            display_name: format!("Group {}", group_param_label(param)),
-            touched_at: std::time::Instant::now(),
-        });
+        let target = common::model::AutomationTarget::GroupTransform(param);
+        self.note_param_written(track_id, target, format!("Group {}", group_param_label(param)));
     }
 
     /// 拡大 X / Y を `value` にし、もう片方も同じ倍率で変える。どちらかが範囲を外れる倍率にはしない。
@@ -626,12 +482,7 @@ impl AppData {
         };
         self.edit_song_checked(|song| song.set_own_param(track_id, device_id, param_id, norm));
         // 「A」キー (last_touched_param) で automation lane を可視化/curve 化できる。
-        self.cur.peph.last_touched_param = Some(TouchedParam {
-            track_id,
-            target,
-            display_name,
-            touched_at: std::time::Instant::now(),
-        });
+        self.note_param_written(track_id, target, display_name);
     }
 
     /// 汎用 plugin の「Par」インライン param パネルの read snapshot。
@@ -738,12 +589,7 @@ impl AppData {
         // かつてここだけ `format!("{module} {name}")` を手組みしていたため、
         // 同じ param が経路によって別名で出ていた。
         let display_name = self.automation_target_label(&target);
-        self.cur.peph.last_touched_param = Some(TouchedParam {
-            track_id,
-            target,
-            display_name,
-            touched_at: std::time::Instant::now(),
-        });
+        self.note_param_written(track_id, target, display_name);
     }
 
     /// docs/plan_text_overlay.md §4 P8: 選択中 text clip の track に
@@ -925,7 +771,6 @@ impl AppData {
             app.cur.recording.active_param_gestures.clear();
             app.cur.pipc.inferred_plugin_gestures.clear();
             app.sync_param_gesture_bracket();
-            app.cur.recording.latched_param_gestures.clear();
         });
         // r.md #54: 走査中の解析も畳む。子が落ちた以上 `LoudnessAnalysisComplete` は
         // 永遠に来ないので、放置すると背景を暗転したまま watchdog の 60 秒まで
@@ -965,6 +810,8 @@ impl AppData {
                     let cur = &mut app.cur;
                     cur.load_report.note_crashed(cur.pipc.pending_plugin_loads.drain().map(|(device, _)| device));
                     cur.pipc.loaded_devices.clear();
+                    // 合成していた builtin も消えた。残すと「合成中」のまま、口パクも書き出しも待ち続ける。
+                    cur.pvv.voicevox_synth_status.clear();
                 });
                 // host が消えた時点で **全** device が未ロードなので、「一部だけ
                 // 未ロード」を示す失敗 entry は誤情報になる (respawn すれば
@@ -981,6 +828,7 @@ impl AppData {
                 tracing::warn!("daw_plugin_host child disconnected");
             }
         }
+        self.for_each_tab(AppData::update_param_recordings);
         // 進行中の bounce / 書き出しを畳む (脱出口は handler::export が持つ)。
         export_aborted |= self.any_tab_mut(AppData::abort_inflight_renders_on_disconnect);
 

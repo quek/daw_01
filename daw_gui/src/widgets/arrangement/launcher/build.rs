@@ -178,7 +178,7 @@ pub(crate) fn track_cell_view(
         content_offset_beats: sc.clip.content_offset_beats,
         len_beats: sc.clip.length_beats,
         looping: sc.launch.looping,
-        curve: Vec::new(),
+        line: None,
         // r.md #94: アレンジのクリップと同じ resolver (供給元は project 共有の
         // texture cache なので、セッションだけに居るクリップにも同じ絵が出る)。
         thumbnail: crate::widgets::arrangement::view_build::clip_thumbnail(
@@ -189,8 +189,8 @@ pub(crate) fn track_cell_view(
 }
 
 /// オートメーションレーン行のセル 1 個のビュー (曲線つき)。[`track_cell_view`] と同じく帯と Mixer の格子が共有する。
-/// 色はアレンジの automation clip と同じ規則 (`track_color::effective_automation_clip_color`)、曲線はアレンジの
-/// 曲線と同じ写像 (対象パラメータの値域 `AppData::plugin_param_range`) で正規化する。
+/// 色はアレンジの automation clip と同じ規則 (`track_color::effective_automation_clip_color`)、線の目盛もアレンジと同じ
+/// ([`AppData::target_scale`])。
 pub(crate) fn lane_cell_view(
     app: &AppData,
     lane: &common::model::AutomationLane,
@@ -198,20 +198,8 @@ pub(crate) fn lane_cell_view(
     shares: CellShares<'_>,
 ) -> LauncherCellView {
     let song = app.cur.song_doc.song();
-    let range = app.plugin_param_range(&lane.target);
-    let curve: Vec<(f64, f32)> = song
-        .clip_contents
-        .get(&sc.clip.content_id)
-        .and_then(common::model::ClipContent::automation_points)
-        .unwrap_or(&[])
-        .iter()
-        .map(|p| {
-            (
-                p.time_beat - sc.clip.content_offset_beats,
-                common::automation::plain_to_norm_ranged(&lane.target, p.value, range),
-            )
-        })
-        .collect();
+    let points = song.clip_contents.get(&sc.clip.content_id).and_then(common::model::ClipContent::automation_points);
+    let line = points.map(|points| CellLine { range: app.target_scale(&lane.target), points: points.to_vec() });
     LauncherCellView {
         clip_id: sc.clip.id,
         name: Arc::from(song.content_name(sc.clip.content_id)),
@@ -224,7 +212,7 @@ pub(crate) fn lane_cell_view(
         content_offset_beats: sc.clip.content_offset_beats,
         len_beats: sc.clip.length_beats,
         looping: sc.launch.looping,
-        curve,
+        line,
         // オートメーションの content に絵は無い。
         thumbnail: None,
     }

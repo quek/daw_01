@@ -480,6 +480,11 @@ impl<'a> ProgramCtx<'a> {
         self.mod_plane.first_sample() as f64 / f64::from(self.sample_rate.max(1))
     }
 
+    /// buffer の `frame` 番目の拍 (buffer の中のテンポは一定)。
+    pub(super) fn beat_at(&self, frame: usize) -> f64 {
+        self.playhead_beats + frame as f64 * f64::from(self.current_bpm) / (60.0 * f64::from(self.sample_rate.max(1)))
+    }
+
     /// 持ち主の lane / routing の置き場 (`song` が無ければ空)。
     #[must_use]
     pub fn owner_store(&self) -> ParamStore<'a> {
@@ -553,8 +558,7 @@ pub fn run_chain_program(
                 let parallel = ctx.song.and_then(|s| ctx.index.parallel(s, parallel_id));
                 // chain の solo は Parallel ごとに buffer 頭で 1 回だけ見る (`ChainEnd` ごとに全 chain を舐めない)。
                 rs.any_chain_solo = parallel.is_some_and(|p| p.chains.iter().any(|c| c.solo));
-                // r.md #112: 入力の分割。 帯域分割のクロスオーバーは automation / 変調 ramp の
-                // 終端値で係数を組む。
+                // r.md #112: 入力の分割。 帯域分割のクロスオーバーは automation / 変調 ramp に沿って動く。
                 match rs.split.as_mut() {
                     Some(Splitter::Frequency3(bs)) => {
                         let (low, high) = parallel.map_or(common::model::Split::DEFAULT_FREQS, |r| r.split.freqs_or_default());

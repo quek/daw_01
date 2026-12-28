@@ -20,6 +20,7 @@ use super::ClipFields;
 use super::voice_picker::{VoicePick, draw_voice_pick, same_voice};
 use crate::app::{AppData, AppEvent, InspectorScrubField, TalkParamKind};
 use crate::handler::inspector_selection::VoiceKind;
+use crate::handler::voicevox::talk_speaker;
 
 /// (欄名, 編集する項目, 値の取り出し, dblclick で戻す値)。
 type Scale = (&'static str, TalkParamKind, fn(&TalkParams) -> f32, f64);
@@ -85,7 +86,7 @@ pub(super) fn draw_talk(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ClipFields<
     let pick = VoicePick {
         id: "inspector_talk_voice",
         list: &app.voicevox.talk_speakers,
-        current: same.then_some(((cl.singer_name.as_str(), cl.style_name.as_str()), cl.speaker_id)),
+        current: same.then_some(((cl.singer_name.as_str(), cl.style_name.as_str()), talk_speaker(cl))),
         targets: |app| app.inspector_voice_targets(VoiceKind::Talk),
         refetch: || AppEvent::RefetchSpeakers,
     };

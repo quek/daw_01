@@ -1,10 +1,12 @@
 //! track header の音量フェーダー (名前の下の横帯 + つまみ): press / ドラッグ / 確定 / 描画。
 //!
 //! 操作はミキサーのフェーダーと同じ: つかんだ所からの相対移動 (押しただけでは変わらない)、
-//! Ctrl で 1/10、ダブルクリックで 0dB。値は `MeterScale::default()` 上の位置 (0..1) で持つ。
+//! Ctrl で 1/10、ダブルクリックで 0dB。値は `FADER_SCALE` 上の位置 (0..1) で持つ。
 
 use super::drag::{RewindAxes, accept_release_pos};
 use super::*;
+use crate::view::FADER_SCALE;
+use common::fader::{SILENCE_DB, amp_to_frac, frac_to_amp, frac_to_db};
 use daw_ui_core::widgets::xy_point::FINE_DRAG_SCALE;
 
 /// 帯の下にはみ出してつかめる幅 (px)。上は M/S/R の下端まで。
@@ -76,18 +78,23 @@ impl TrackVolumeDragSession {
     }
 }
 
+/// 音量 `amp` のときのつまみの位置 (`FADER_SCALE` の上の 0..1)。
+pub(super) fn position(amp: f32) -> f32 {
+    amp_to_frac(f64::from(amp)) as f32
+}
+
 pub(super) fn set_volume(track: u32, frac: f32) -> Edit<AppData> {
-    let amp = MeterScale::default().frac_to_amp(frac);
+    let amp = frac_to_amp(f64::from(frac)) as f32;
     Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::SetTrackVolume { track, amp }))
 }
 
 /// フェーダーの上の press。ダブルクリックなら 0dB に、そうでなければドラッグを始める。
 pub(super) fn press(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>, t: &ArrangementTrack, grab: Rect, x: f32) {
     if ui.take_double_click_press_in_rect(grab).is_some() {
-        ui.push_edit(set_volume(t.id, MeterScale::default().db_to_frac(0.0)));
+        ui.push_edit(set_volume(t.id, FADER_SCALE.db_to_frac(0.0)));
         return;
     }
-    let value = MeterScale::default().amp_to_frac(t.volume);
+    let value = position(t.volume);
     let state: &mut ArrangementState = ui.widget_state(f.wid);
     state.track_volume_drag =
         Some(TrackVolumeDragSession::new(t.id, value, x, f.pointer.modifiers.ctrl, grab.w));
@@ -113,7 +120,7 @@ pub(super) fn draw(ui: &mut Ui<'_, AppData>, track_id: u32, band: Rect, frac: f3
         ui.panel(("arr_tvol_fill", track_id), Rect { w: tip, ..band }, style.track_volume_band_fill, RADIUS);
     }
     // 0dB は帯の外へ 1px はみ出させ、塗りの上でも溝の上でも目盛りと読めるようにする。
-    let zero_x = (band.x + band.w * MeterScale::default().db_to_frac(0.0)).round();
+    let zero_x = (band.x + band.w * FADER_SCALE.db_to_frac(0.0)).round();
     ui.panel(
         ("arr_tvol_zero", track_id),
         Rect { x: zero_x, y: band.y - 1.0, w: 1.0, h: band.h + 2.0 },
@@ -138,8 +145,8 @@ pub(super) fn draw(ui: &mut Ui<'_, AppData>, track_id: u32, band: Rect, frac: f3
 /// 名前や M/S/R に重なるので、行の他の物を全部描いた後に呼ぶ。
 pub(super) fn draw_readout(ui: &mut Ui<'_, AppData>, row: Rect, band: Rect, frac: f32) {
     const FONT: f32 = 10.0;
-    let db = MeterScale::default().frac_to_db(frac);
-    let text: Arc<str> = if db.is_finite() && db > -60.0 {
+    let db = frac_to_db(f64::from(frac));
+    let text: Arc<str> = if db > SILENCE_DB {
         Arc::from(format!("{db:+.1} dB"))
     } else {
         Arc::from("-inf dB")

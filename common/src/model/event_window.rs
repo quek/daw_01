@@ -17,7 +17,7 @@
 //! [`join_pieces`] は [`event_piece`] の逆で、同じ event から切り出した隣り合う片を元の 1 つに戻す
 //! (Glue)。 片のあとで一方だけを編集した (fade を掛け直した / 別の素材に変えた) 片はつながない。
 
-use super::{AudioEvent, BEAT_EPS, EventFade, FadeEdge, ImageEvent, VideoEvent, moved_by};
+use super::{AudioEvent, BEAT_EPS, EventFade, ImageEvent, VideoEvent, moved_by};
 
 /// clip の中で時間の区間と fade を持つ event。
 pub trait TimedEvent: Clone + PartialEq {
@@ -35,9 +35,11 @@ pub trait TimedEvent: Clone + PartialEq {
     fn fade(&self) -> EventFade;
     /// fade の長さ / curve / ランプの張り出しを書き戻す (位置は無視する)。
     fn set_fade(&mut self, fade: &EventFade);
-    /// 端 `edge` の fade をその端から掛け直す ([`EventFade::with_beats`])。
-    fn set_edge_fade(&mut self, edge: FadeEdge, beats: f64) {
-        self.set_fade(&self.fade().with_beats(edge, beats));
+    /// 位置・長さ・fade の拍を `factor` 倍する (中身の写像は event ごとに違う)。
+    fn scale_window(&mut self, factor: f64) {
+        let scaled = self.fade().scaled(factor);
+        self.set_window(scaled.start_in_clip_beats, scaled.len_beats);
+        self.set_fade(&scaled);
     }
     /// 見えている窓を take の中で `head` 拍後ろから始め、`tail` 拍手前で終える。 画像 / 映像は負も受ける
     /// (take の頭より前から見せる、[`event_piece`])。
@@ -172,8 +174,7 @@ macro_rules! overlay_speed {
             /// `factor` 倍し、速度を `1 / factor` 倍にする。 **source の範囲は固定** なので、伸ばす前に各拍で映って
             /// いたコマが、伸ばした後の対応する拍で映る (静止画は窓が変わるだけ)。
             pub fn apply_time_stretch(&mut self, factor: f64) {
-                self.event_start_in_clip_beats *= factor;
-                self.event_length_beats *= factor;
+                self.scale_window(factor);
                 self.take_head_beats *= factor;
                 self.speed = super::event_speed_or_unity(self.playback_speed() / factor);
             }
@@ -215,6 +216,8 @@ impl EventFade {
     /// 落とすと、ランプの途中でゲインが跳ぶ)。掛かっていなければその端の fade は無し。
     ///
     /// 負の量はその端を外へ広げる: 外に残っていたランプが広げた分だけ中へ入り、残りが無ければランプは新しい端に付く。
+    ///
+    /// 残りの中から見た fade の書き方が変わるだけで、残りのどの拍でもゲインは同じ。
     #[must_use]
     pub fn narrowed(&self, head: f64, tail: f64) -> Self {
         let mut next = *self;
@@ -236,6 +239,20 @@ impl EventFade {
             next.fade_out_trail_beats = 0.0;
         }
         next
+    }
+}
+
+impl EventFade {
+    /// クリップの窓 `(lo, hi)` に見えている部分の fade。 窓が端を隠していれば、そこに付いていたランプのうち見えている分
+    /// だけが残る ([`Self::narrowed`])。 窓に掛かっていなければ元のまま。
+    #[must_use]
+    pub fn within(&self, (lo, hi): (f64, f64)) -> Self {
+        let (start, end) = self.span();
+        let (head, tail) = (moved_by(start, lo).max(0.0), moved_by(hi, end).max(0.0));
+        if (head == 0.0 && tail == 0.0) || !super::spans_overlap((start, end), (lo, hi)) {
+            return *self;
+        }
+        self.narrowed(head, tail)
     }
 }
 

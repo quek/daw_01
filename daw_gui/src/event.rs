@@ -245,86 +245,36 @@ pub enum AppEvent {
         prev_px: u16,
         next_px: u16,
     },
-    /// Lane body 内 dblclick で 1 point 追加。`time_beat` は clip-local、
-    /// `value_norm` は normalized 0..1 (widget が clip rect 内 cursor
-    /// 座標から計算済)。handler は norm → plain 変換 + `time_beat` 昇順
-    /// 維持を担当。
+    /// クリップの中のダブルクリックで点を足す。`time_beat` はクリップの左端からの拍、`value` は対象の単位。
     AddAutomationPoint {
-        track_id: u32,
-        lane_id: u32,
-        clip_id: u32,
+        clip: common::model::AutomationClipKey,
         time_beat: f64,
-        value_norm: f32,
-    },
-    /// 1 つ以上の point の position 更新 (release 時に 1 度発火)。
-    /// `MoveAutomationPointEntry` の `value_norm` は normalized、handler
-    /// 側で plain 化。`point_idx` は **同 frame 内のみ valid** なので、
-    /// drag session 内では gui_01 widget が prev_index を保持する前提
-    /// (本 event 受信時はそのフレームの index で OK)。
-    MoveAutomationPoints {
-        deltas: Vec<MoveAutomationPointEntry>,
-    },
-    /// Alt+click on point → 即時削除 (1 件)、もしくは将来の rect select
-    /// → 一括削除を batch で受ける。`Vec<AutomationPointKey>` を
-    /// daw_01 内部型 (`(track_id, lane_id, clip_id, point_idx)` 4-tuple
-    /// 相当) で運ぶ。
-    DeleteAutomationPoints {
-        points: Vec<AutomationPointKeyRef>,
-    },
-    /// 既存 point 上の dblclick → その point の値の **inline 数値入力**
-    /// を開始する。session-only (undo 対象外)。`editing_automation_point` を
-    /// セットするだけで、 描画は `arrangement_view` が `automation_point_rects`
-    /// から rect を引いて `text_input_at_focused` overlay を出す。
-    BeginEditAutomationPointValue {
-        key: AutomationPointKeyRef,
-    },
-    /// inline 数値入力の確定 → 1 point の `value` を **plain 単位の
-    /// 絶対値** で上書き (時間 = `time_beat` は不変、 sort 不要)。Undo step 化
-    /// (構造変化系)。`MoveAutomationPoints` (norm delta) と異なり absolute plain。
-    SetAutomationPointValue {
-        key: AutomationPointKeyRef,
         value: f64,
     },
-    /// r.md #73: 1 区間の補間形状を設定する **唯一の** event。
-    /// 右クリックメニュー (階段 / 直線 / 曲線 / S 字) と、レーン本体の線の
-    /// Alt+ドラッグ (release で 1 件)、Alt+ダブルクリック (直線に戻す) が
-    /// すべてこれを発火する。
-    ///
-    /// 点は **安定 id** (`common::model::AutomationPoint::id`) で指す —
-    /// 曲線編集は press → release を跨ぐので positional index では追加 / 削除で
-    /// ずれる (アーキテクチャ不変条件 1)。`point_id == 0` は未採番 sentinel で no-op。
-    ///
-    /// **`prev` は持たない。** undo は `SongDoc::edit` の snapshot 方式で、
-    /// 旧 `is_undoable` whitelist と手動 `push_undo_snapshot` は arch refactor で
-    /// 全廃されている (`daw_gui/src/state/song_doc.rs`)。旧 3 event は
-    /// `prev` を運んでいたが `app.rs` の dispatch で `prev: _` として捨てられており、
-    /// 誰も読んでいなかった。
-    SetAutomationCurve {
-        track_id: u32,
-        lane_id: u32,
-        clip_id: u32,
-        point_id: u32,
-        next: common::model::AutomationCurve,
+    /// 点のドラッグを離した (選んでいる点をまとめて動かして 1 undo step)。
+    MoveAutomationPoints(Vec<MoveAutomationPointEntry>),
+    /// 点を消す (Alt+クリック / Delete)。前後の区間は 1 本につながる。
+    DeleteAutomationPoints {
+        points: Vec<common::model::AutomationPointKey>,
     },
-    // ----------------------------------------------------------------
-    // gui_01 #028 (M14 Phase 63n-3) — automation clip drag / select
-    // ----------------------------------------------------------------
-    /// 修飾なし drag release → source lane から clip を remove + `to_lane`
-    /// に start_beat 昇順 insert。lane 跨ぎ accept (target 不一致も OK)。
-    MoveAutomationClips {
-        deltas: Vec<MoveAutomationClipEntry>,
+    /// 点のダブルクリック: 値の数値入力を開く (session-only、undo 対象外)。入力欄は点のある画面 (`arrangement_view` /
+    /// `automation_editor`) が出す。
+    BeginEditAutomationPointValue {
+        key: common::model::AutomationPointKey,
     },
-    /// Ctrl+drag release → source 残置 + 同一 `ContentId` を持つ新 clip
-    /// を `to_lane` に追加 (linked、curve を共有)。
-    CloneAutomationClipsLinked {
-        deltas: Vec<MoveAutomationClipEntry>,
+    /// 数値入力の確定: 点の値を `value` (対象の単位) にする。時刻は変えない。
+    SetAutomationPointValue {
+        key: common::model::AutomationPointKey,
+        value: f64,
     },
-    /// Ctrl+Shift+drag release → source 残置 + content を deep clone (新
-    /// `ContentId` 採番) した独立 clip を `to_lane` に追加。
-    CloneAutomationClipsIndependent {
-        deltas: Vec<MoveAutomationClipEntry>,
+    /// 区間の形を変える (右クリックメニュー / 線の Alt+ドラッグ / Alt+ダブルクリックで直線へ)。
+    SetAutomationCurves(Vec<AutomationCurveEdit>),
+    /// クリップのドラッグを離した。修飾なしは移動、Ctrl は中身を共有する複製、Ctrl+Shift は独立した複製。
+    DropAutomationClips {
+        drops: Vec<AutomationClipDrop>,
+        mode: crate::event_range::RangeMoveMode,
     },
-    /// 左右 edge drag release → 各 clip の start / len 上書き。
+    /// クリップの端のドラッグを離した。
     ResizeAutomationClips {
         deltas: Vec<ResizeAutomationClipEntry>,
     },
@@ -334,23 +284,12 @@ pub enum AppEvent {
     DeleteAutomationClips {
         keys: Vec<common::model::AutomationClipKey>,
     },
-    /// 短 click on automation clip → `selected_automation_clips` を
-    /// `next` で上書き。MIDI 用 `selected_clips` は触らない (= 共存)。
-    SelectAutomationClips {
-        prev: Vec<common::model::AutomationClipKey>,
-        next: Vec<common::model::AutomationClipKey>,
-    },
-    /// Phase 3 (gui_01 #033 widget 側 lasso 完了後に発火される想定):
-    /// `selected_automation_points` を `next` で上書き。 `prev` は Undo 用
-    /// (selection 自体は session state なので Undo 非対象だが、 `SelectClips`
-    /// と同じ idiom で signature を揃える)。
-    SelectAutomationPoints {
-        prev: Vec<AutomationPointKeyRef>,
-        next: Vec<AutomationPointKeyRef>,
-    },
+    /// `selected_automation_clips` を置き換える。MIDI 用 `selected_clips` は触らない (= 共存)。
+    SelectAutomationClips(Vec<common::model::AutomationClipKey>),
+    /// `selected_automation_points` を置き換える (選択は session state なので Undo 対象外)。
+    SelectAutomationPoints(Vec<common::model::AutomationPointKey>),
     /// `selected_automation_points` の時刻を `grid_beats` 拍の格子へ寄せる (`QuantizeSelectedNotes`
-    /// と同じ規則: アレンジのクリップは曲の拍で、ランチャーのセルはセルの先頭から)。同じ content の点は
-    /// 並びを保つため sort し直し、選択も新しい位置へ付け替える。1 undo step。`grid_beats` は送り手が
+    /// と同じ規則: アレンジのクリップは曲の拍で、ランチャーのセルはセルの先頭から)。1 undo step。`grid_beats` は送り手が
     /// [`AppData::automation_point_quantize_grid`](crate::app::AppData::automation_point_quantize_grid)
     /// で決める (点のドラッグと同じアレンジのスナップ設定。スナップ OFF でも同じ)。
     QuantizeSelectedAutomationPoints { grid_beats: f64 },
@@ -404,9 +343,12 @@ pub enum AppEvent {
     AddGroupAutomationLane { param: common::model::GroupTransformParam },
     /// automate toggle 再押しで `GroupTransform(param)` lane を削除。undoable。
     RemoveGroupAutomationLane { param: common::model::GroupTransformParam },
-    /// preview 上の group box drag 開始（undo snapshot を 1 個取る。group lane
-    /// recording は未対応）。undoable。
+    /// inspector の欄で group transform を動かし始めた / 終えた (その間が 1 undo step)。
     BeginGroupTransformDrag,
+    /// プレビューで、トラックの Transform の枠を掴んだ / 離した。[`Self::BeginGroupTransformDrag`] に加えて、レーンのある
+    /// 項目を録る。
+    BeginGroupFrameDrag { track_id: u32 },
+    EndGroupFrameDrag,
     /// preview drag 中の live 設定（非 undoable）。inspector も同じ値を毎フレーム曲から読む。
     SetGroupTransformField {
         track_id: u32,
@@ -483,8 +425,7 @@ pub enum AppEvent {
     /// Phase 4 Step B (`docs/plan_automation.md` §6): mixer / inspector /
     /// plugin GUI で parameter knob の drag が **開始** した瞬間に発火。
     /// `active_param_gestures` に insert + `last_touched_param` を更新
-    /// (= 既存 `TouchParam` の subsume)。 audio thread は Step C で
-    /// `recording_mode != Read` 時に該当 lane の curve eval を bypass する。
+    /// (= 既存 `TouchParam` の subsume)。 録音モードなら、ここから動きをレーンに書く (`handler::automation_record`)。
     /// session-only / Undo 対象外 (= mutation は全て session field)。
     /// r.md #129 (§7.6): 所有者は面つき。名前は handler が `automation_target_label` で作る。
     ParamGestureBegin {
@@ -493,24 +434,20 @@ pub enum AppEvent {
         target: common::model::AutomationTarget,
     },
     /// Phase 4 Step B: parameter knob の drag が **終了** した瞬間に発火。
-    /// `active_param_gestures` から remove。 Touch mode では これで該当
-    /// lane の recording が止まる (Latch / Write mode は別の latched set
-    /// が transport stop まで持続するので、 本イベントだけでは止まらない)。
+    /// `active_param_gestures` から remove。 Touch mode では、これで該当 lane の録音が終わる (Latch / Write は、
+    /// 動かしていれば停止まで書き続ける)。
     /// session-only / Undo 対象外。所有者が `surface` のときだけ閉じる。
     ParamGestureEnd {
         surface: crate::state::ParamSurface,
         track_id: u32,
         target: common::model::AutomationTarget,
     },
-    /// gui_01 #029 (M14 Phase 63n-4): lane body 内 clip ギャップ
-    /// dblclick で発行される clip 作成イベント。MIDI clip の
-    /// `DoubleClickEmpty → CreateClip` と同 idiom の lane 版。
-    /// `start_beat` は widget が snap 適用済、`len_beats` は widget
-    /// style の `automation_clip_default_len_beats` (default 4.0)。
+    /// レーンの空きのダブルクリックで、空のクリップを置く。`at_beat` = 押した拍、`start_beat` = 置きたい頭 (スナップ済み)。
+    /// 隣のクリップを避けて空きに収めるのは handler。
     CreateAutomationClip {
         lane: common::model::AutomationLaneKey,
+        at_beat: f64,
         start_beat: f64,
-        len_beats: f64,
     },
     /// Ungroup the selected group tracks. Children are reparented to
     /// the group's own parent (master or upper group), then the group
@@ -1114,28 +1051,19 @@ pub enum AppEvent {
     /// VOICEVOX engine `/singers` の取得結果。 起動時 background thread が
     /// 1 度発行する。 失敗時は空 Vec で送る。
     SingersLoaded(Vec<crate::voicevox_client::VoiceVoxSinger>),
-    /// 口パク (lip-sync) 背景ジョブ完了。`regenerate_lipsync_for_track` が
-    /// spawn したスレッドが `query_phonemes` の結果を vocal clip 単位で詰めて
-    /// 発行し、handler (`apply_lipsync_generated`) が口 track へ反映する。
-    /// 派生データなので Undo 対象外 (= `is_undoable` に入れない)。
-    /// `generation` は spawn 時点の `lipsync_gen` snapshot。 HTTP 完了が遅延して
-    /// いる間に別 project を開く (= `reset_saved_baseline` が gen を bump) と、
-    /// この古い結果を別 project に適用して spurious dirty を生むため、 handler は
-    /// `generation == lipsync_gen` のときだけ反映する (debounce
-    /// leg `LipsyncDebounceFired` と対称)。
-    /// 成功/失敗/空に関わらず **常に** 発行する。handler は generation に
-    /// 関わらず `target_track_id` を `lipsync_inflight` から外し (= クリップ上スピナー /
-    /// 全体オーバーレイの「口パク生成中」を解除)、その後 generation 一致 & `clips` 非空の
-    /// ときだけ口 track へ反映する。`target_track_id` は spawn 時に解決済の出力先 track id。
+    /// 口パク (lip-sync) の背景生成の結果 (`AppData::receive_lipsync`)。1 つの発注につき必ず 1 回届き、待ちと
+    /// スピナーを解くのはこの event だけ。派生データなので Undo 対象外 (= `is_undoable` に入れない)。
     LipsyncGenerated {
         /// 発注したタブ (`docs/plan_project_tabs.md` §5.1)。track id は Song スコープの
         /// 名前なので、住所が無いと別タブの同 id の track を作り直してしまう。
         project: common::protocol::ProjectKey,
-        vocal_track_id: u32,
+        /// 口を置く track。
         target_track_id: u32,
-        bpm: f32,
-        clips: Vec<LipsyncClipResult>,
-        generation: u64,
+        order: crate::state::project::LipsyncTicket,
+        /// 声 1 つずつの音素。`None` = 聞けない声があった。
+        clips: Option<Vec<LipsyncClipResult>>,
+        /// 声を作ったものでない音素が混ざっている (`ProjectVoicevox::lipsync_guessed`)。
+        guessed: bool,
     },
     /// Track Inspector: vocal track の口パク出力先 (口 track id) を設定。
     /// `None` で解除。設定後に口パクを再生成する。
@@ -1148,9 +1076,8 @@ pub enum AppEvent {
         shape: common::model::MouthShape,
         source_id: common::model::ImageSourceId,
     },
-    /// 口パク自動再生成 debounce timer の発火。`mark_lipsync_dirty` が
-    /// 立てた timer thread が送る。`lipsync_gen` と一致するときだけ
-    /// (= それ以降変更なし) 全 bound vocal track を再生成する。Undo 対象外。
+    /// 口パクの見直しの timer の発火 (`AppData::mark_lipsync_dirty` が仕掛け、`AppData::settle_lipsync` が受ける)。
+    /// Undo 対象外。
     LipsyncDebounceFired { project: common::protocol::ProjectKey, generation: u64 },
     /// Clip Inspector の 2 段 dropdown で選択された声を、 対象
     /// clip (stable `ClipKey`、複数選択なら全部 — 1 undo step) に焼き込む。 builtin へ再 flush して新しい声で
@@ -1602,7 +1529,7 @@ pub enum AppEvent {
     // ---- Audio Editor event 単位編集 (Phase 2 PR-D 段階 3) -----------
     /// Audio Editor で event の clip 内 start position を変更
     /// (= 中央 drag 移動)。 `clip` の `event_idx` 番目の event の
-    /// `event_start_in_clip_beats` を `new_start_beats` (clamp 0..) に
+    /// `event_start_in_clip_beats` を `new_start_beats` (クリップの左端まで) に
     /// 設定。 範囲外 / 非 audio clip / event_idx 範囲外なら no-op。
     /// clip.length_beats は新 event の終端を含むよう自動拡張。
     SetAudioEventStart {
@@ -1868,18 +1795,16 @@ impl AppEvent {
 
             // ---- オートメーション ----
             E::AddAutomationPoint { .. } => "ポイント追加",
-            E::MoveAutomationPoints { .. } => "ポイント移動",
+            E::MoveAutomationPoints(..) => "ポイント移動",
             E::DeleteAutomationPoints { .. } => "ポイント削除",
             E::SetAutomationPointValue { .. } => "ポイント値変更",
             E::QuantizeSelectedAutomationPoints { .. } => "点を格子に揃える",
-            E::SetAutomationCurve { .. } => "カーブ変更",
+            E::SetAutomationCurves(..) => "カーブ変更",
             E::CreateAutomationClip { .. } => "オートメーションクリップ作成",
-            E::MoveAutomationClips { .. } => "オートメーションクリップ移動",
+            E::DropAutomationClips { mode: crate::event_range::RangeMoveMode::Move, .. } => "オートメーションクリップ移動",
+            E::DropAutomationClips { .. } => "オートメーションクリップ複製",
             E::ResizeAutomationClips { .. } => "オートメーションクリップ長さ変更",
             E::DeleteAutomationClips { .. } => "オートメーションクリップ削除",
-            E::CloneAutomationClipsLinked { .. } | E::CloneAutomationClipsIndependent { .. } => {
-                "オートメーションクリップ複製"
-            }
             E::MakeAutomationClipUnique(..) => "オートメーションクリップを独立化",
             E::SetLaneEnabled { .. } => "オートメーション有効切替",
             E::ToggleAllAutomationLanesVisible => "全レーン表示切替",
@@ -1900,7 +1825,7 @@ impl AppEvent {
             | E::RemoveGroupAutomationLane { .. } => "オートメーションレーン削除",
 
             // ---- 立ち絵グループ変形 ----
-            E::BeginGroupTransformDrag | E::SetGroupTransformField { .. } | E::ScaleGroupTransform { .. } => "グループ変形",
+            E::BeginGroupTransformDrag | E::BeginGroupFrameDrag { .. } | E::SetGroupTransformField { .. } | E::ScaleGroupTransform { .. } => "グループ変形",
 
             // ---- スケール ----
             E::SetScaleAtPlayhead { .. } => "スケール変更",

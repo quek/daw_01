@@ -96,10 +96,13 @@ impl AppData {
 
     /// `key` のタブをアクティブにする (`cur` と swap)。閉じたタブ / 既にアクティブなら何もしない。
     pub(crate) fn switch_tab(&mut self, key: ProjectKey) {
-        if key == self.cur.key || !self.tabs.swap_in(&mut self.cur, key) {
+        if key == self.cur.key {
             return;
         }
-        self.on_active_tab_changed();
+        self.let_go_of_controls();
+        if self.tabs.swap_in(&mut self.cur, key) {
+            self.on_active_tab_changed();
+        }
     }
 
     /// `with_project` で背景タブを訪問している最中に、そのタブをアクティブにする (訪問中でなければ何もしない)。
@@ -107,9 +110,13 @@ impl AppData {
     /// モーダルは「アクティブなタブ」について出て、「保存」「保存しない」も `cur` に効くので、別のタブを
     /// 見せたまま出すと違うタブを保存 / 破棄する。
     pub(crate) fn activate_visited_tab(&mut self) {
-        if self.tabs.visiting_from.is_none() || self.tabs.keep_visited {
+        if self.tabs.keep_visited {
             return;
         }
+        let Some(left) = self.tabs.visiting_from else {
+            return;
+        };
+        self.with_project(left, Self::let_go_of_controls);
         self.tabs.keep_visited = true;
         self.on_active_tab_changed();
     }

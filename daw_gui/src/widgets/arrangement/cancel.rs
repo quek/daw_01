@@ -86,10 +86,9 @@ pub(super) fn dispatch(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
         state.range_drag = None;
         state.loop_drag = None;
         state.track_reorder = None;
-        state.audio_drag = None;
+        state.fade_drag = None;
         state.automation_point_drag = None;
         state.automation_clip_drag = None;
-        state.automation_lasso_drag = None;
         state.automation_segment_bend = None;
         state.section_drag = None;
         state.edge_scroll_press = None;

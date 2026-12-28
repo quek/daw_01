@@ -58,7 +58,7 @@ impl AppData {
         // serialize と書き込みは worker (`autosave_writer`、UI を止めない)。ここは snapshot を渡すだけ
         // (曲の複製は plugin の state を共有するので安い)。同じ path を書いている最中なら次の機会に回す。
         let view = self.snapshot_view_state();
-        let mut song = self.cur.song_doc.song().clone();
+        let mut song = self.song_to_save();
         crate::app_types::stamp_plugin_names(&self.ipc.plugin_db, &mut song);
         if crate::autosave_writer::writer().spawn_write(autosave_path, song, view) {
             self.cur.song_doc.last_autosave = std::time::Instant::now();
@@ -230,7 +230,7 @@ impl AppData {
         }
         let kept = common::recovery::kept_sidecar_for(&daw);
         let view = self.snapshot_view_state();
-        let mut song = self.cur.song_doc.song().clone();
+        let mut song = self.song_to_save();
         crate::app_types::stamp_plugin_names(&self.ipc.plugin_db, &mut song);
         crate::autosave_writer::writer()
             .write_now(&kept, song, &view)

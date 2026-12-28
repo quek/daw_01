@@ -3,25 +3,22 @@
 //! 音声は受け取らない。鳴っている音の値 (`common::fm4_view`) か、無音ならつまみの値から、発音部と同じ式で計算する。
 //! エンベロープ (線 = 時間) と見分けが付くよう、波形は塗り、フィルターは塗りの上の細い線にする。
 
-use std::sync::Arc;
-
-use common::fm4::{self, CARRIERS, CUTOFF_OCTAVES, FEEDBACK_TURNS, FILTER_TYPE, MOD_TURNS, MODULATORS, OPS, OpParam, PARAMS};
+use common::fm4::{self, CARRIERS, FEEDBACK_TURNS, FILTER_TYPE, MOD_TURNS, MODULATORS, OPS, OpParam, PARAMS};
 use common::fm4_view::Sound;
-use common::meter::{db_to_norm, linear_to_db};
-use daw_ui_core::Ui;
+use common::meter::linear_to_norm;
+use daw_ui_core::{Ui, polyline};
 use daw_ui_renderer::{Color, LineSegment, Rect};
 
 use super::algorithm::disc;
 use super::envelope::{EnvAxes, stroke};
 use super::{Panel, env_color};
 use crate::app::AppData;
+use crate::view::native_device::curve::sound_rate;
 
 /// 波形 1 周期の点の数。
 const POINTS: usize = 256;
 /// 図の高さに収めるフィルターの倍率 [dB] (上端、下端)。
 const FILTER_DB: (f32, f32) = (24.0, -36.0);
-/// 曲線を折れ線にする数。
-const FILTER_STEPS: usize = 96;
 
 /// 1 周期 (鍵の高さ) の波形。
 pub(super) struct Wave {
@@ -91,19 +88,13 @@ pub(super) fn draw_wave(app: &AppData, ui: &mut Ui<'_, AppData>, panel: &Panel<'
     let (mid, half) = (well.y + well.h * 0.5, well.h * 0.5 - 4.0);
     let step = well.w / POINTS as f32;
     let y = |i: usize| mid - half * wave[i.min(POINTS - 1)].clamp(-1.0, 1.0);
-    let bars: Arc<[_]> = (0..POINTS)
-        .map(|i| {
-            let x = well.x + step * (i as f32 + 0.5);
-            LineSegment { a: [x, mid], b: [x, y(i)], color: ink.with_alpha(fill) }
-        })
-        .collect();
+    let bars = (0..POINTS).map(|i| {
+        let x = well.x + step * (i as f32 + 0.5);
+        LineSegment { a: [x, mid], b: [x, y(i)], color: ink.with_alpha(fill) }
+    });
     stroke(ui, bars, step, well);
-    let outline: [_; POINTS + 1] = std::array::from_fn(|i| [well.x + step * i as f32, y(i)]);
-    stroke(ui, polyline(&outline, ink.with_alpha(line)), 1.0, well);
-}
-
-fn polyline(points: &[[f32; 2]], color: Color) -> Arc<[LineSegment]> {
-    points.windows(2).map(|p| LineSegment { a: p[0], b: p[1], color }).collect()
+    let outline: [_; POINTS + 1] = std::array::from_fn(|i| (well.x + step * i as f32, y(i)));
+    stroke(ui, polyline::segments(&outline, ink.with_alpha(line)), 1.0, well);
 }
 
 /// フィルターの曲線 (横 = 20 Hz〜20 kHz の対数、縦 = dB)。切ってあれば描かない。
@@ -112,30 +103,39 @@ pub(super) fn draw_filter(app: &AppData, ui: &mut Ui<'_, AppData>, panel: &Panel
     if s.filter == 0 {
         return;
     }
+    let rate = sound_rate(app);
+    let rate = rate * fm4::oversampling(rate) as f32;
+    // 横の位置 → 音のフィルター (台形則) で見た高さ。高い所ほど詰まる。
+    let warped = |t: f32| {
+        let turns = fm4::cutoff_hz(f64::from(t) * 100.0) as f32 / rate;
+        (std::f32::consts::PI * turns.min(fm4::CUTOFF_RATE_LIMIT)).tan()
+    };
+    let corner = s.cutoff * 0.01;
     let y = |t: f32| {
-        // 折れ点からのオクターブ数 → 倍率。
-        let x = ((t - s.cutoff * 0.01) * CUTOFF_OCTAVES).exp2();
-        let db = common::dsp::amp_to_db(fm4::filter_gain(s.filter, s.steep, s.damping, x));
+        let db = common::dsp::amp_to_db(fm4::filter_gain(s.filter, s.steep, s.damping, warped(t) / warped(corner)));
         well.y + well.h * ((FILTER_DB.0 - db) / (FILTER_DB.0 - FILTER_DB.1)).clamp(-0.1, 1.1)
     };
+    let x = |t: f32| well.x + well.w * t;
+    let mut line = vec![(well.x, y(0.0))];
+    // 山の先 (折れ点) には必ず点を置く。
+    for (from, to) in [(0.0, corner), (corner, 1.0)] {
+        polyline::flatten(|u| y(from + (to - from) * u as f32), (x(from), y(from)), (x(to), y(to)), &mut line);
+    }
     let color = env_color(app, fm4::FILTER_ENV, if panel.live.is_some() { 0.85 } else { 0.45 });
-    let points: [_; FILTER_STEPS + 1] = std::array::from_fn(|i| {
-        let t = i as f32 / FILTER_STEPS as f32;
-        [well.x + well.w * t, y(t)]
-    });
-    stroke(ui, polyline(&points, color), 1.0, well);
+    stroke(ui, polyline::segments(&line, color), 1.0, well);
 }
 
 /// 鳴っているボイスの点。`with_others` なら、図に重ねたほかの行の点も小さく出す。
-pub(super) fn draw_dots(app: &AppData, ui: &mut Ui<'_, AppData>, panel: &Panel<'_>, axes: &EnvAxes, env: usize, with_others: bool) {
+pub(super) fn draw_dots(app: &AppData, ui: &mut Ui<'_, AppData>, panel: &Panel<'_>, well: Rect, env: usize, with_others: bool) {
     let Some(live) = panel.live else { return };
     let mut row = |e: usize, r: f32, fill: Color, border: Color| {
         if !panel.env_in_use(e) {
             return;
         }
+        let axes = EnvAxes::new(well, e);
         let values = panel.modulated_envelope(app, e).unwrap_or_else(|| panel.envelope(e));
         for v in live.voices() {
-            disc(ui, axes.voice(values, v, e), r, fill, border, 1.0);
+            disc(ui, axes.voice(values, v), r, fill, border, 1.0);
         }
     };
     for other in (0..fm4::ENVS).filter(|&e| with_others && e != env) {
@@ -148,7 +148,7 @@ pub(super) fn draw_dots(app: &AppData, ui: &mut Ui<'_, AppData>, panel: &Panel<'
 /// オペレーター `op` のいまの強さ (0..=1)。鳴っていなければ `None`。
 pub(super) fn strength(panel: &Panel<'_>, op: usize) -> Option<f32> {
     // 耳に近い目盛 (メーターと同じ、-60 dB で 0)。
-    panel.live.map(|l| db_to_norm(linear_to_db(l.sound.amp[op])))
+    panel.live.map(|l| linear_to_norm(l.sound.amp[op]))
 }
 
 #[cfg(test)]
@@ -186,10 +186,11 @@ mod tests {
         println!("波形 1 枚 {:.1} us", start.elapsed().as_secs_f64() * 100.0);
     }
 
-    /// 点は attack / decay / 保持 / release で左から右へ進む (離した高さが Sustain でなくても)。
+    /// 点は attack / decay / 保持 / release で左から右へ進む (離した高さが Sustain でなくても)。押している間は線の上を
+    /// 離す位置まで進んで待つ。
     #[test]
     fn dots_move_rightwards_through_the_stages() {
-        let axes = EnvAxes::new(Rect { x: 0.0, y: 0.0, w: 323.0, h: 88.0 });
+        let axes = EnvAxes::new(Rect { x: 0.0, y: 0.0, w: 323.0, h: 88.0 }, 0);
         let values = [40.0, 60.0, 50.0, 60.0];
         let v = |level: f32, attacking: u8, from: Option<f32>| VoiceView {
             env: [level; fm4::ENVS],
@@ -198,12 +199,15 @@ mod tests {
             released: from.is_some(),
         };
         let stages = [
-            v(0.1, 1, None), v(0.9, 1, None), v(0.99, 0, None), v(0.6, 0, None), v(0.5, 0, None),
-            v(0.8, 0, Some(0.8)), v(0.1, 0, Some(0.8)), v(0.0, 0, Some(0.8)),
+            v(0.1, 1, None), v(0.9, 1, None), v(0.99, 0, None), v(0.6, 0, None), v(0.5005, 0, None), v(0.5, 0, None),
+            v(0.7, 0, Some(0.8)), v(0.1, 0, Some(0.8)), v(0.0, 0, Some(0.8)),
         ];
-        let xs: Vec<f32> = stages.iter().map(|v| axes.voice(values, v, 0).0).collect();
+        let xs: Vec<f32> = stages.iter().map(|v| axes.voice(values, v).0).collect();
         assert!(xs.windows(2).all(|w| w[0] < w[1]), "{xs:?}");
         let [_, hold, end] = axes.points(values);
-        assert_eq!((axes.voice(values, &stages[4], 0), xs[7]), (hold, end.0));
+        let decayed = axes.voice(values, &stages[4]);
+        assert!((decayed.0 - hold.0).hypot(decayed.1 - hold.1) < 0.1, "Decay の時間が経った点: {decayed:?} / {hold:?}");
+        let released = axes.voice(values, &v(0.8, 0, Some(0.8))).0;
+        assert_eq!((xs[5], xs[8]), (released, end.0));
     }
 }

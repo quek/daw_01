@@ -35,6 +35,11 @@ pub fn db_to_norm(db: f32) -> f32 {
     ((db - METER_DB_MIN) / (METER_DB_MAX - METER_DB_MIN)).clamp(0.0, 1.0)
 }
 
+/// Linear amplitude → meter-bar height (`db_to_norm` of `linear_to_db`).
+pub fn linear_to_norm(v: f32) -> f32 {
+    db_to_norm(linear_to_db(v))
+}
+
 /// Peak-meter release: classic fast-attack, exponential-release. When the
 /// incoming value is louder, it snaps in instantly; otherwise the previous
 /// displayed value decays by `release_factor` (typically `0.80`–`0.90` at a

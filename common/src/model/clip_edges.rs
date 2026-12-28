@@ -7,14 +7,16 @@
 //! - アレンジで伸ばした先に居た隣のクリップを、上書き規則で削る ([`Song::carve_clip_range`])。
 //! - 端まで見えていた中身を、新しい端に合わせる ([`ClipContent::follow_window`])。
 //! - fade は端と一緒に動く ([`EventFade::with_edges_moved`])。
-//! - **リンクしたほかのクリップの見え方は変えない**。 中身を合わせると変わってしまうときは、先に自分だけの中身にする。
+//! - **リンクしたほかのクリップの見え方は変えない**。 中身を合わせると変わってしまうときは、先に自分だけの中身にする
+//!   ([`Song::own_content_before_change`])。
 //!
 //! オーディオエディタとオートメーションの編集が窓からはみ出したときは [`Song::extend_clip_to`]、ピアノロールは
 //! [`Song::land_notes`]。
 
+use super::window_edit::on_timed_events;
 use super::{
-    AudioEvent, BEAT_EPS, Clip, ClipContent, ClipFade, ClipKey, ContentId, EventFade, FadeEdge, Song, TimedEvent, at_or_after,
-    cuts_span, event_piece, moved_by, spans_overlap,
+    BEAT_EPS, Clip, ClipContent, ClipFade, ClipKey, ContentId, EventFade, FadeEdge, Song, TimedEvent, at_or_after, cuts_span,
+    event_piece, moved_by, spans_overlap,
 };
 
 /// 区間 `(頭, 末尾)` (content-local 拍)。
@@ -56,27 +58,45 @@ impl Song {
     /// クリップ `linked` (同じ中身 `content_id` を見ている) の窓が `prev` から `next` へ動いた後、中身を合わせる。 合わせると
     /// ほかのクリップの見え方が変わるなら、先に `linked` だけの中身にする。
     fn follow_moved_window(&mut self, content_id: ContentId, prev: Span, next: Span, linked: &[ClipKey]) {
-        let others: Vec<Span> = self
-            .tracks
-            .iter()
-            .flat_map(|t| t.all_clips().map(|c| (ClipKey { track_id: t.id, clip_id: c.id }, c)))
-            .filter(|(k, c)| c.content_id == content_id && !linked.contains(k))
-            .map(|(_, c)| c.content_window())
-            .collect();
-        let changes_others = self.clip_contents.get(&content_id).is_some_and(|content| {
-            content.touched_by_window(prev, next).iter().any(|t| others.iter().any(|w| spans_overlap(*t, *w)))
-        });
-        let alone = others.is_empty() || (changes_others && self.unshare_clips(linked));
-        let content_id = linked.first().and_then(|&key| self.clip_by_key(key)).map(|c| c.content_id);
-        if let Some(content) = content_id.and_then(|id| self.clip_contents.get_mut(&id)) {
+        let touched = self.clip_contents.get(&content_id).map(|c| c.touched_by_window(prev, next)).unwrap_or_default();
+        let content_id = self.own_content_before_change(content_id, &touched, |key, _| linked.contains(&key));
+        let alone = self.clip_content_refcount(content_id) <= linked.len();
+        if let Some(content) = self.clip_contents.get_mut(&content_id) {
             content.follow_window(prev, next, alone);
         }
+    }
+
+    /// 中身 `content_id` の範囲 `touched` (content-local 拍) を変える前の口: `is_ours` でないクリップにもそこが見えているなら、
+    /// 中身を複製して `is_ours` のクリップだけのものにする (`is_ours` どうしのリンクは保つ)。 返り値は変えてよい中身。
+    pub(super) fn own_content_before_change(
+        &mut self,
+        content_id: ContentId,
+        touched: &[Span],
+        is_ours: impl Fn(ClipKey, &Clip) -> bool,
+    ) -> ContentId {
+        let mut ours = Vec::new();
+        let mut seen_by_others = false;
+        for track in &self.tracks {
+            for clip in track.all_clips().filter(|c| c.content_id == content_id) {
+                let key = ClipKey { track_id: track.id, clip_id: clip.id };
+                if is_ours(key, clip) {
+                    ours.push(key);
+                } else {
+                    seen_by_others |= touched.iter().any(|t| spans_overlap(*t, clip.content_window()));
+                }
+            }
+        }
+        if seen_by_others {
+            self.unshare_clips(&ours);
+        }
+        ours.first().and_then(|&key| self.clip_by_key(key)).map_or(content_id, |c| c.content_id)
     }
 
     /// time-stretch: クリップ `key` の窓を `edit` で新しい長さにし、中身をその長さへ伸縮する。 伸縮の概念を持たない中身
     /// (字幕) では [`Self::trim_clip`] と同じ。
     ///
-    /// 伸縮は **content の拍の軸と窓の起点を同じ倍率にする** ことで行う ([`ClipContent::apply_time_stretch`])。
+    /// 伸縮は **content の拍の軸と窓の起点を同じ倍率にする** ことで行う ([`ClipContent::apply_time_stretch`])。 fade も軸の上に
+    /// あるので、形を保ったまま一緒に伸び縮みする。
     /// 固定端 (右端の drag なら左端) は動かない。 共有している中身は先に独立させる — 同じ中身を別の長さで見る
     /// クリップを巻き込まない。
     pub fn stretch_clip(&mut self, key: ClipKey, edit: impl Fn(&mut Clip)) -> bool {
@@ -95,6 +115,8 @@ impl Song {
         };
         let factor = clip.length_beats / (prev.1 - prev.0);
         clip.content_offset_beats = prev.0 * factor;
+        clip.xfade_lead_beats *= factor;
+        clip.xfade_tail_beats *= factor;
         let content_id = clip.content_id;
         if let Some(content) = self.clip_contents.get_mut(&content_id) {
             content.apply_time_stretch(factor);
@@ -149,14 +171,16 @@ impl ClipContent {
     /// 見せる** (「クリップの長さ = 表示の長さ」)。 合わせるものがあれば `true`。
     ///
     /// - 画像 / 映像: 端の event を広げる。 画像は同じ絵 (アニメーションはその続き)、映像は端のコマが続く。
-    /// - audio: take の隠れている尻 (焼き込みの余韻など) だけを見せる。
+    /// - audio: take の隠れている頭と尻 (縮めて隠した分、焼き込みの余韻など) だけを見せる。 source の残りへは伸ばさない。
     /// - ほかの content は何もしない (字幕はいつもクリップの窓全体に出る)。
     ///
-    /// 端の手前で終わっていた中身には触らない (見えていた空白はそのまま)。 端に届いていても、content の一番端の event で
-    /// なければ、広げた先には隠れていた続きが見えるだけ。
+    /// 端の手前で終わっていた中身には触らない (見えていた空白はそのまま)。 端に届いていても、画像 / 映像では content の一番端の
+    /// event でなければ、広げた先には隠れていた続きが見えるだけ。 どれも隣の event の手前で止まる。
     ///
-    /// 縮めた端は窓が隠すだけで足りるが、端に付いた画像 / 映像の fade は中身の側にあるので、隠れないように絵の端ごと
-    /// 動かす。 この中身を見ているのが自分だけ (`alone`) のときだけで、共有しているなら窓だけが縮む。
+    /// 縮めた端は窓が隠すだけで足りるが、端に付いた fade は中身の側にあるので、隠れないように event の端ごと動かす。 この
+    /// 中身を見ているのが自分だけ (`alone`) のときだけで、共有しているなら窓だけが縮む (そこの fade は、線からも音からも
+    /// 消える)。 音声では、端が event を丸ごと通り過ぎたら、前に端と一緒に縮めた分の音を event へ戻し、
+    /// 途中まで引き戻したら fade をその端に付ける (何度に分けて動かしても、結果は最後の端の位置だけで決まる)。
     pub fn follow_window(&mut self, prev: Span, next: Span, alone: bool) -> bool {
         fn apply<E: TimedEvent>(events: &mut [E], spans: &[Span]) -> bool {
             let mut moved = false;
@@ -171,19 +195,15 @@ impl ClipContent {
             moved
         }
         let spans = self.spans_after(prev, next, alone);
-        match self {
-            ClipContent::Audio(c) => apply(&mut c.events, &spans),
-            ClipContent::Video(c) => apply(&mut c.events, &spans),
-            ClipContent::Image(c) => apply(&mut c.events, &spans),
-            ClipContent::Midi(_) | ClipContent::Text(_) | ClipContent::Automation(_) => false,
-        }
+        on_timed_events!(self, c => apply(&mut c.events, &spans), _ => false)
     }
 
     /// 共有したまま [`Self::follow_window`] を掛けると、見え方 (鳴り方) が変わる範囲。
     fn touched_by_window(&self, prev: Span, next: Span) -> Vec<Span> {
         let mut touched = Vec::new();
-        for (fade, (a, b)) in self.event_fades().iter().zip(self.spans_after(prev, next, false)) {
-            let (start, end) = (fade.start_in_clip_beats, fade.start_in_clip_beats + fade.len_beats);
+        let fades: Vec<EventFade> = on_timed_events!(self, c => c.events.iter().map(TimedEvent::fade).collect(), _ => Vec::new());
+        for (fade, (a, b)) in fades.iter().zip(self.spans_after(prev, next, false)) {
+            let (start, end) = fade.span();
             // 広げた所と、端と一緒に動いた fade が元あった所。
             if a < start {
                 touched.push((a, start + fade.visible_beats(FadeEdge::In)));
@@ -197,21 +217,79 @@ impl ClipContent {
 
     /// [`Self::follow_window`] の後の、各 event の区間 (event を持たない content は空)。
     fn spans_after(&self, prev: Span, next: Span, alone: bool) -> Vec<Span> {
-        match self {
-            ClipContent::Audio(c) => revealed_takes(&c.events, prev.1, next.1),
-            ClipContent::Video(_) | ClipContent::Image(_) => overlay_spans(&self.event_fades(), prev, next, alone),
-            ClipContent::Midi(_) | ClipContent::Text(_) | ClipContent::Automation(_) => Vec::new(),
+        let events: Vec<EventFade> =
+            on_timed_events!(self, c => c.events.iter().map(TimedEvent::fade).collect(), _ => Vec::new());
+        let mut spans: Vec<Span> = events.iter().map(EventFade::span).collect();
+        for (i, (head, tail)) in self.room_outside(&events, prev).into_iter().enumerate() {
+            let (start, end) = spans[i];
+            let others = || events.iter().enumerate().filter(move |(j, _)| *j != i).map(|(_, e)| e.span());
+            let head_limit = others().map(|o| o.1).filter(|&e| e < end && at_or_after(start, e)).fold(next.0, f64::max);
+            let tail_limit = others().map(|o| o.0).filter(|&s| s > start && at_or_after(s, end)).fold(next.1, f64::min);
+            if head.min(start - head_limit) > BEAT_EPS {
+                spans[i].0 = head_limit.max(start - head);
+            }
+            if tail.min(tail_limit - end) > BEAT_EPS {
+                spans[i].1 = tail_limit.min(end + tail);
+            }
         }
+        if alone {
+            // 縮める端は、両端を広げ終えてから決める (窓ごと離れた所へ移ったとき、先に縮めると消える)。
+            for (i, event) in events.iter().enumerate() {
+                let (start, end) = event.span();
+                let (head, tail) = self.hidden_take(i);
+                let others = || events.iter().enumerate().filter(move |(j, _)| *j != i).map(|(_, e)| e.span());
+                let span = &mut spans[i];
+                // 端に付いているか、前の窓に丸ごと隠れていた音声の fade。
+                let audio = matches!(self, ClipContent::Audio(_));
+                let came_back = |edge, own, hidden: bool| audio && hidden && event.fades_at(edge, own);
+                if event.fades_at(FadeEdge::In, prev.0) || came_back(FadeEdge::In, start, at_or_after(prev.0, end)) {
+                    if cuts_span(next.0, span.0, span.1) {
+                        span.0 = next.0;
+                    } else if at_or_after(next.0, end) {
+                        let ends = others().map(|o| o.1).filter(|&e| e < end && at_or_after(start, e));
+                        span.0 = ends.fold(start - head, f64::max).min(start);
+                    }
+                }
+                if event.fades_at(FadeEdge::Out, prev.1) || came_back(FadeEdge::Out, end, at_or_after(start, prev.1)) {
+                    if cuts_span(next.1, span.0, span.1) {
+                        span.1 = next.1;
+                    } else if at_or_after(start, next.1) {
+                        let starts = others().map(|o| o.0).filter(|&s| s > start && at_or_after(s, end));
+                        span.1 = starts.fold(end + tail, f64::min).max(end);
+                    }
+                }
+            }
+        }
+        spans
     }
 
-    /// 各 event の区間と fade (event を持たない content は空)。
-    fn event_fades(&self) -> Vec<EventFade> {
-        match self {
-            ClipContent::Audio(c) => c.events.iter().map(TimedEvent::fade).collect(),
-            ClipContent::Video(c) => c.events.iter().map(TimedEvent::fade).collect(),
-            ClipContent::Image(c) => c.events.iter().map(TimedEvent::fade).collect(),
-            ClipContent::Midi(_) | ClipContent::Text(_) | ClipContent::Automation(_) => Vec::new(),
+    /// event `i` が頭と尻に隠している長さ (拍)。 覚えているのは audio の take だけで、絵は 0。
+    fn hidden_take(&self, i: usize) -> (f64, f64) {
+        let ClipContent::Audio(c) = self else { return (0.0, 0.0) };
+        c.events.get(i).map_or((0.0, 0.0), |e| (e.take_head_beats.max(0.0), e.take_tail_beats.max(0.0)))
+    }
+
+    /// 窓 `prev` の端まで見えていた各 event を、頭と尻からどれだけ外へ広げられるか (拍)。 届いていなければ 0。
+    fn room_outside(&self, events: &[EventFade], prev: Span) -> Vec<(f64, f64)> {
+        let reach = |span: Span| (at_or_after(prev.0, span.0), at_or_after(span.1, prev.1));
+        if let ClipContent::Audio(c) = self {
+            let room = |e: &super::AudioEvent| {
+                let (head, tail) = reach((e.start(), e.end()));
+                let seen = spans_overlap((e.start(), e.end()), prev);
+                (if head && seen { e.take_head_beats } else { 0.0 }, if tail && seen { e.take_tail_beats } else { 0.0 })
+            };
+            return c.events.iter().map(room).collect();
         }
+        // 絵はどこまでも続くので、広げるのは一番端の event だけ。 端に fade が付いているなら、そこが絵の端として動く。
+        let first = events.iter().map(|e| e.span().0).fold(f64::INFINITY, f64::min);
+        let last = events.iter().map(|e| e.span().1).fold(f64::NEG_INFINITY, f64::max);
+        let room = |e: &EventFade| {
+            let ((start, end), (head, tail)) = (e.span(), reach(e.span()));
+            let head = head && (start <= first || e.fades_at(FadeEdge::In, prev.0));
+            let tail = tail && (end >= last || e.fades_at(FadeEdge::Out, prev.1));
+            (if head { f64::INFINITY } else { 0.0 }, if tail { f64::INFINITY } else { 0.0 })
+        };
+        events.iter().map(room).collect()
     }
 
     /// クリップの time-stretch (Shift + 端 drag) で中身が伸び縮みするか。 字幕 / automation は伸縮の概念を持たず、
@@ -251,57 +329,17 @@ impl ClipContent {
     }
 }
 
-/// 画像 / 映像の event の、窓が `prev` から `next` へ動いた後の区間 ([`ClipContent::follow_window`])。
-fn overlay_spans(events: &[EventFade], prev: Span, next: Span, alone: bool) -> Vec<Span> {
-    let mut spans: Vec<Span> = events.iter().map(|e| (e.start_in_clip_beats, e.start_in_clip_beats + e.len_beats)).collect();
-    let first = (0..spans.len()).min_by(|&a, &b| spans[a].0.total_cmp(&spans[b].0));
-    let last = (0..spans.len()).max_by(|&a, &b| spans[a].1.total_cmp(&spans[b].1));
-    let (Some(first), Some(last)) = (first, last) else {
-        return spans;
-    };
-    let (head, tail) = (spans[first].0, spans[last].1);
-    if at_or_after(prev.0, head) {
-        spans[first].0 = head.min(next.0);
-    }
-    if at_or_after(tail, prev.1) {
-        spans[last].1 = tail.max(next.1);
-    }
-    if alone {
-        // 縮める端は、両端を広げ終えてから決める (窓ごと離れた所へ移ったとき、先に縮めると消える)。
-        let (f, l) = (&events[first], &events[last]);
-        let rides = |ramp: f64, overhang: f64, edge: f64, window: f64| {
-            ramp > 0.0 && overhang <= 0.0 && moved_by(edge, window) == 0.0
-        };
-        if rides(f.fade_in_beats, f.fade_in_lead_beats, head, prev.0) && cuts_span(next.0, spans[first].0, spans[first].1) {
-            spans[first].0 = next.0;
-        }
-        if rides(l.fade_out_beats, l.fade_out_trail_beats, tail, prev.1) && cuts_span(next.1, spans[last].0, spans[last].1) {
-            spans[last].1 = next.1;
-        }
-    }
-    spans
-}
-
-/// audio event の、窓の末尾が `prev_end` から `new_end` へ動いた後の区間: `prev_end` まで鳴っていた event の take の隠れた
-/// 尻を `new_end` まで見せる。
-///
-/// 出すのは take の中の素材だけで、source の残りへは伸ばさない。 `prev_end` より手前で終わっていた event は、見えていた
-/// 無音をそのまま保つ。 次の event の頭で止める。
-fn revealed_takes(events: &[AudioEvent], prev_end: f64, new_end: f64) -> Vec<Span> {
-    let span = |e: &AudioEvent| (e.start(), e.end());
-    let revealed = |e: &AudioEvent| {
-        let (start, end) = span(e);
-        if at_or_after(start, prev_end) || !at_or_after(end, prev_end) {
-            return (start, end);
-        }
-        let limit = events.iter().map(TimedEvent::start).filter(|&s| s > start && at_or_after(s, end)).fold(new_end, f64::min);
-        let grow = (limit - end).min(e.take_tail_beats);
-        (start, if grow > BEAT_EPS { end + grow } else { end })
-    };
-    events.iter().map(revealed).collect()
-}
-
 impl EventFade {
+    /// 端 `edge` が拍 `at` にあって、そこに fade が付いているか (端の外へ張り出しているランプは、端に付いていない)。
+    fn fades_at(&self, edge: FadeEdge, at: f64) -> bool {
+        let (beats, outside) = self.ramp(edge);
+        let own = match edge {
+            FadeEdge::In => self.span().0,
+            FadeEdge::Out => self.span().1,
+        };
+        beats > 0.0 && outside <= 0.0 && moved_by(own, at) == 0.0
+    }
+
     /// 区間の頭を `head` 拍・尻を `tail` 拍縮めた (負は広げた) 後の fade: **端に付いたランプは、長さを保って新しい端に
     /// 付く**。 端の外へ張り出しているランプ (分割の片) は元の位置に留まり、端を外へ戻した分だけ続きが見える
     /// ([`Self::narrowed`])。

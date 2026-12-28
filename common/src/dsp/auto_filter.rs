@@ -13,7 +13,7 @@
 
 use std::f32::consts::{PI, SQRT_2};
 
-use super::{Biquad, db_to_amp};
+use super::{Biquad, below_nyquist, catmull_rom, db_to_amp};
 use crate::model::{AutoFilterSettings, FilterCircuit, FilterKind, FilterSlope, LfoWave, ScFilterKind};
 use crate::modulators::{lfo_shape_value, random_unit, smoothstep, warp_phase};
 
@@ -128,6 +128,13 @@ pub struct Design {
     pub comb_gain: f32,
     /// Hold: 1 サンプルで進む周期。
     pub hold_rate: f32,
+}
+
+/// フィルタを回す速さ。HQ は 2 倍のレートで回す。
+#[inline]
+#[must_use]
+pub fn processing_rate(hi_quality: bool, sample_rate: f32) -> f32 {
+    if hi_quality { sample_rate * 2.0 } else { sample_rate }
 }
 
 impl Design {
@@ -246,7 +253,8 @@ impl Design {
     /// `hz` での振幅の倍率 (小さい音のとき)。
     #[must_use]
     pub fn magnitude(&self, hz: f32, sample_rate: f32) -> f32 {
-        let warped = || (PI * hz.min(sample_rate * 0.499) / sample_rate).tan();
+        let hz = below_nyquist(hz, sample_rate);
+        let warped = || (PI * hz / sample_rate).tan();
         let product = |stages: &[Stage], t: f32| stages.iter().map(|s| length(s.response(t))).product::<f32>();
         match self.topology {
             Topology::Cascade { stages, core: Core::Ladder } => {
@@ -260,8 +268,13 @@ impl Design {
                 length(sum)
             }
             Topology::Comb => {
-                let (sin, cos) = (std::f32::consts::TAU * hz / sample_rate * self.delay).sin_cos();
-                let one_minus = |a: f32| (1.0 - a * cos).hypot(a * sin);
+                // 遅れた音は、音と同じ 4 点の補間で読む (半端な遅延では、高い所ほど痩せる)。
+                let whole = self.delay.floor();
+                let [a, b, c, d] =
+                    [-1.0, 0.0, 1.0, 2.0].map(|i| (std::f32::consts::TAU * hz / sample_rate * (whole + i)).sin_cos());
+                let t = self.delay - whole;
+                let (sin, cos) = (catmull_rom(a.0, b.0, c.0, d.0, t), catmull_rom(a.1, b.1, c.1, d.1, t));
+                let one_minus = |k: f32| (1.0 - k * cos).hypot(k * sin);
                 self.comb_gain * one_minus(self.comb_subtract) / one_minus(self.comb_feedback)
             }
             Topology::Hold => {
@@ -269,6 +282,20 @@ impl Design {
                 if x.abs() < 1e-3 { 1.0 } else { (x.sin() / x).abs() }
             }
         }
+    }
+
+    /// 応答の山と谷の先がある高さ (Hz)。`None` = 高い所まで数え切れないほど並ぶ。
+    #[must_use]
+    pub fn tips(&self, sample_rate: f32) -> Option<impl Iterator<Item = f32> + '_> {
+        let (stages, ladder) = match self.topology {
+            Topology::Cascade { stages, core } => (stages, (core == Core::Ladder).then(|| stages - 1)),
+            Topology::Bank => (FORMANTS, None),
+            Topology::Comb | Topology::Hold => return None,
+        };
+        // ラダーの山は、帰還が強いほどカットオフに近づく: `(1+s)^4 = -K` の根の虚部。谷 (12 dB の Notch) はカットオフにある。
+        let peak = move |i: usize| if ladder == Some(i) { self.feedback.sqrt().sqrt() / SQRT_2 } else { 1.0 };
+        let peaks = self.stages[..stages].iter().enumerate().map(move |(i, s)| s.g * peak(i));
+        Some(peaks.chain(ladder.map(|i| self.stages[i].g)).map(move |g| g.atan() * sample_rate / PI))
     }
 
     fn ladder_magnitude(&self, x: f32) -> f32 {

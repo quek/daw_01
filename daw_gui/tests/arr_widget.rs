@@ -20,8 +20,8 @@
 use std::sync::Arc;
 
 use common::model::{
-    AutomationClip, AutomationContent, AutomationCurve, AutomationLane, AutomationPoint,
-    AutomationTarget, Clip, ClipContent, ContentId, MidiContent, Note, Section, TrackBuiltinParam,
+    AutomationClip, AutomationClipKey, AutomationContent, AutomationCurve, AutomationLane, AutomationPoint,
+    AutomationPointKey, AutomationTarget, Clip, ClipContent, ContentId, MidiContent, Note, ParamRange, Section, TrackBuiltinParam,
 };
 use common::protocol::{AudioCommand, PluginCommand};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
@@ -412,6 +412,69 @@ fn clip_right_edge_drag_resizes() {
         .and_then(|t| t.clips.iter().find(|c| c.id == 10))
         .map(|c| c.length_beats);
     assert!(len.is_some_and(|l| (l - 5.0).abs() < 1e-3), "len 4.0 → 5.0: got {len:?}");
+}
+
+/// 格子に乗っていない端は、押して離しただけでは動かない (動くと、隣のクリップを上書きして消す)。引けば格子に乗り、Alt なら
+/// 手ぶれほどの動きもそのまま効く。格子の 1 マスより短いクリップも、縮める向きに引いて伸びることはない。ふつうのクリップも、
+/// オートメーションのクリップも同じ。
+#[test]
+fn an_off_grid_clip_edge_moves_only_when_dragged() {
+    const PX: f64 = 1.0 / ZOOM as f64;
+    const CLIP: (f64, f64) = (1.1, 3.8);
+    const SHORT: (f64, f64) = (1.1, 1.2);
+    fn midi((start, end): (f64, f64)) -> AppData {
+        let (mut app, _a, _p) = build_app();
+        add_midi_track_with_clip(&mut app, 1, 10, start, end - start);
+        app
+    }
+    fn lane((start, end): (f64, f64)) -> AppData {
+        let (mut app, _a, _p) = app_with_bend_lane(0.0, (0.2, 1.8), AutomationCurve::Linear);
+        app.edit_song(|song| {
+            let clip = &mut song.tracks[0].automation_lanes[0].clips[0];
+            (clip.start_beat, clip.length_beats) = (start, end - start);
+        });
+        app
+    }
+    fn midi_span(app: &AppData) -> (f64, f64) {
+        let clip = &app.cur.song_doc.song().tracks[0].clips[0];
+        (clip.start_beat, clip.start_beat + clip.length_beats)
+    }
+    fn lane_span(app: &AppData) -> (f64, f64) {
+        let clip = &app.cur.song_doc.song().tracks[0].automation_lanes[0].clips[0];
+        (clip.start_beat, clip.start_beat + clip.length_beats)
+    }
+    type Kind = (&'static str, fn((f64, f64)) -> AppData, fn(&AppData) -> (f64, f64));
+    let kinds: [Kind; 2] = [("クリップ", midi, midi_span), ("オートメーション", lane, lane_span)];
+    // (クリップの (頭, 終わり), 掴む端, 引く px, Alt, 離した後の (頭, 終わり))。格子は 0.25 拍。
+    let cases = [
+        (CLIP, CLIP.0, 2.0, false, CLIP),
+        (CLIP, CLIP.1, -3.0, false, CLIP),
+        (CLIP, CLIP.0, 20.0, false, (1.5, CLIP.1)),
+        (CLIP, CLIP.1, 20.0, false, (CLIP.0, 4.0)),
+        (CLIP, CLIP.0, 2.0, true, (CLIP.0 + 2.0 * PX, CLIP.1)),
+        (CLIP, CLIP.1, -3.0, true, (CLIP.0, CLIP.1 - 3.0 * PX)),
+        (SHORT, SHORT.1, -6.0, false, SHORT),
+        (SHORT, SHORT.1, 10.0, false, (SHORT.0, 1.25)),
+    ];
+    for (name, make, span) in kinds {
+        for (clip, edge, dx, alt, want) in cases {
+            let mut app = make(clip);
+            app.cur.view.arrange_snap_enabled = true;
+            app.cur.view.arrange_snap_choice = 3; // 1/16
+            let y = if name == "クリップ" { track0_y() } else { lane_clip_rect(&mut app).y + 4.0 };
+            let x = edge as f32 * ZOOM;
+            let m = modifiers(false, false, alt);
+            let mut host = UiHost::no_redraw();
+            drive(&mut host, &mut app, press(x, y, no_mods()));
+            drive(&mut host, &mut app, hold(x + dx, y, m));
+            drive(&mut host, &mut app, release(x + dx, y, m));
+            let got = span(&app);
+            assert!(
+                (got.0 - want.0).abs() < 1e-4 && (got.1 - want.1).abs() < 1e-4,
+                "{name}: 端 {edge} を {dx} px (Alt {alt}) → {got:?}、期待 {want:?}"
+            );
+        }
+    }
 }
 
 /// clip 短 click → その clip が選択される。
@@ -1056,7 +1119,7 @@ fn add_expanded_automation_lane(app: &mut AppData, track_id: u32, lane_id: u32) 
                         id: 2,
                         time_beat: 2.0,
                         value: 0.8,
-                        curve: AutomationCurve::Bezier { tension: 0.5 },
+                        curve: AutomationCurve::SCurve { bend: 3.0 },
                     },
                     AutomationPoint {
                         id: 3,
@@ -1105,8 +1168,6 @@ fn app_with_lane(
 }
 
 /// 1 フレーム走らせて `ArrangementResponse` を返す (`arrange_fit_layout.rs` と同じ捕捉手口)。
-/// point rect の実座標は response から引く — lane 内の y は `value_norm` 依存なので
-/// 座標を当て推量で書くと分岐に届かない。
 fn drive_response(
     host: &mut UiHost<AppData>,
     app: &mut AppData,
@@ -1121,16 +1182,18 @@ fn drive_response(
     captured.expect("arrangement() は毎フレーム response を返す")
 }
 
-/// `point_idx` 番目の automation point の中心 (screen 座標)。
-fn point_center(app: &mut AppData, point_idx: u32) -> (f32, f32) {
-    let mut host = UiHost::no_redraw();
-    let r = drive_response(&mut host, app, PointerFrame::default());
-    let (_, rect) = r
-        .automation_point_rects
-        .iter()
-        .find(|(k, _)| k.point_idx == point_idx)
-        .copied()
-        .expect("automation_point_rects に対象 point が居る");
+/// track 1 / lane 1 / clip 1 の、id `point` の点。
+fn point_key(point: u32) -> AutomationPointKey {
+    AutomationPointKey { clip: AutomationClipKey { track: 1, lane: 1, clip: 1 }, point }
+}
+
+/// id `point` の点の中心 (screen 座標)。**レイアウト式をテスト側で複製しない**ため、widget が数値入力欄の置き場所として
+/// 返す矩形を使う。
+fn point_center(app: &mut AppData, point: u32) -> (f32, f32) {
+    let editing = app.cur.peph.editing_automation_point.replace(point_key(point));
+    let r = drive_response(&mut UiHost::no_redraw(), app, PointerFrame::default());
+    app.cur.peph.editing_automation_point = editing;
+    let rect = r.editing_point_rect.expect("点が描かれている");
     (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
 }
 
@@ -1524,7 +1587,7 @@ fn header_splitter_in_ruler_does_not_seek_playhead() {
 fn point_press_does_not_start_automation_clip_drag() {
     let (mut app, _a, _p) = app_with_lane(0.0);
     let clip_before = lane_clip_start(&app, 1, 1);
-    let (px, py) = point_center(&mut app, 0);
+    let (px, py) = point_center(&mut app, 1);
     let mut host = UiHost::no_redraw();
     drive(&mut host, &mut app, press(px, py, no_mods()));
     drive(&mut host, &mut app, hold(px + ZOOM, py, no_mods()));
@@ -1547,7 +1610,7 @@ fn point_press_does_not_start_automation_clip_drag() {
 fn alt_click_on_point_deletes_without_resizing_the_lane() {
     let (mut app, _a, _p) = app_with_lane(0.0);
     let h_before = lane_height(&app, 1, 1);
-    let (px, py) = point_center(&mut app, 1);
+    let (px, py) = point_center(&mut app, 2);
     let alt = modifiers(false, false, true);
     let mut host = UiHost::no_redraw();
     drive(&mut host, &mut app, press(px, py, alt));
@@ -1579,6 +1642,21 @@ fn drag_on_automation_clip_moves_it_instead_of_lassoing() {
         "lasso は起動しない: {:?}",
         app.cur.selection.selected_automation_points
     );
+}
+
+/// 置いたばかりのクリップは、選び直さなくても続けて運べる。
+#[test]
+fn a_dropped_automation_clip_can_be_dragged_again() {
+    let (mut app, _a, _p) = app_with_lane(0.0);
+    let y = lane_clip_rect(&mut app).y + 4.0;
+    let mut host = UiHost::no_redraw();
+    for (from, to) in [(4.0, 5.0), (5.0, 7.0), (7.0, 6.0)] {
+        drive(&mut host, &mut app, press(from * ZOOM, y, no_mods()));
+        drive(&mut host, &mut app, hold(to * ZOOM, y, no_mods()));
+        drive(&mut host, &mut app, release(to * ZOOM, y, no_mods()));
+        assert_eq!(lane_clip_start(&app, 1, 1), Some(f64::from(to - 4.0)));
+        assert_eq!(lane_field(&app, 1, 1, |l| l.clips.len()), Some(1));
+    }
 }
 
 /// r.md #109: automation clip の **本体** (名前帯より下、線からも点からも離れた場所) の
@@ -1624,6 +1702,58 @@ fn drag_on_empty_lane_zone_makes_a_time_range() {
         "横切ったオートメーションレーン行が範囲に入る: {:?}",
         sel.lanes
     );
+}
+
+/// 空きのダブルクリックで作るクリップは、押した所を含んで空きに収まり、隣のクリップを削らない。
+#[test]
+fn double_click_in_a_gap_makes_a_clip_that_fits_the_gap() {
+    // 拍 0..2 と 5..8 にクリップ。スナップなし / 1 拍 / 1 小節 (マスの頭が手前のクリップの中) / 後ろに何も無い所。
+    let cases = [
+        (None, 3.25, (3.25, 1.75)),
+        (Some(1), 3.75, (3.0, 2.0)),
+        (Some(17), 4.5, (4.0, 1.0)),
+        (Some(17), 2.5, (2.0, 3.0)),
+        (Some(17), 9.5, (8.0, 4.0)),
+    ];
+    for (snap, at, want) in cases {
+        let (mut app, _a, _p) = app_with_lane(0.0);
+        app.edit_song(|song| {
+            let clips = &mut song.tracks[0].automation_lanes[0].clips;
+            clips[0].length_beats = 2.0;
+            clips.push(AutomationClip { id: 7, start_beat: 5.0, length_beats: 3.0, ..clips[0].clone() });
+        });
+        app.cur.view.arrange_snap_enabled = snap.is_some();
+        app.cur.view.arrange_snap_choice = snap.unwrap_or_default();
+        let mut host = UiHost::no_redraw();
+        let (x, y) = (at * ZOOM, (track0_bottom() + lane_bottom()) * 0.5);
+        for _ in 0..2 {
+            drive(&mut host, &mut app, press(x, y, no_mods()));
+            drive(&mut host, &mut app, release(x, y, no_mods()));
+        }
+        let clips = &app.cur.song_doc.song().tracks[0].automation_lanes[0].clips;
+        let mut windows: Vec<(f64, f64)> = clips.iter().map(|c| (c.start_beat, c.length_beats)).collect();
+        windows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut expected: Vec<(f64, f64)> = vec![(0.0, 2.0), (5.0, 3.0), want];
+        expected.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (got, want) in windows.iter().zip(&expected) {
+            assert!((got.0 - want.0).abs() < 0.02 && (got.1 - want.1).abs() < 0.02, "{at}: {windows:?}");
+        }
+        assert_eq!(windows.len(), 3);
+    }
+}
+
+/// 点の右クリックは、当たり判定が左クリックと同じ一番近い点で返る。点から離れた所では返らない。
+#[test]
+fn right_click_reports_the_nearest_point() {
+    let (mut app, _a, _p) = app_with_lane(0.0);
+    let (x, y) = point_center(&mut app, 2);
+    let mut host = UiHost::no_redraw();
+    for (dx, want) in [(0.0, Some(point_key(2))), (5.0, Some(point_key(2))), (40.0, None)] {
+        let at = PointerFrame { pos: Some((x + dx, y)), ..PointerFrame::default() };
+        drive_response(&mut host, &mut app, PointerFrame { secondary_just_pressed: true, ..at });
+        let r = drive_response(&mut host, &mut app, PointerFrame { secondary_just_released: true, ..at });
+        assert_eq!(r.automation_point_menu.map(|(_, k)| k), want, "{dx} px ずれた所");
+    }
 }
 
 // ------------------------------------------------------------
@@ -1685,7 +1815,7 @@ fn heavy_lanes_bg_is_drawn_before_header_rows() {
 // ============================================================
 
 /// r.md #73: 区間 1 本だけの automation lane (track 1 / lane 1 / clip 1、clip は `[0, 8)`)。
-/// `values` は **plain** (Volume は `0.0..=2.0`、norm = plain / 2)。
+/// `values` は **plain** (Volume は `0.0..=2.0`。高さはフェーダーの目盛)。
 /// 曲線編集は「区間の向き」で保存値の符号が変わるので、上り / 下りを引数で作り分ける。
 /// `curve` は **入射側** (= 後ろの点、id = 2) に付く。
 fn add_bend_lane(app: &mut AppData, values: (f64, f64), curve: AutomationCurve) {
@@ -1740,21 +1870,6 @@ fn app_with_bend_lane(
     (app, a, p)
 }
 
-/// 2 つの point dot の中心 (x 昇順)。**レイアウト式をテスト側で複製しない**ため、
-/// widget が返す `automation_point_rects` を SSoT にする。
-fn point_dots(app: &mut AppData) -> ((f32, f32), (f32, f32)) {
-    let mut host = UiHost::no_redraw();
-    let r = drive_response(&mut host, app, PointerFrame::default());
-    let mut c: Vec<(f32, f32)> = r
-        .automation_point_rects
-        .iter()
-        .map(|(_, rect)| (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5))
-        .collect();
-    c.sort_by(|a, b| a.0.total_cmp(&b.0));
-    assert_eq!(c.len(), 2, "点 2 つを想定: {c:?}");
-    (c[0], c[1])
-}
-
 /// automation clip の描画域 (縦 padding 適用済)。 これも widget の実 rect を使う。
 fn lane_clip_rect(app: &mut AppData) -> Rect {
     let mut host = UiHost::no_redraw();
@@ -1764,7 +1879,7 @@ fn lane_clip_rect(app: &mut AppData) -> Rect {
 
 /// `Linear` 区間の進捗 `u` にあたる screen 座標 (= 2 dot を結ぶ直線上)。
 fn linear_segment_point(app: &mut AppData, u: f32) -> (f32, f32) {
-    let (p0, p1) = point_dots(app);
+    let (p0, p1) = (point_center(app, 1), point_center(app, 2));
     (p0.0 + (p1.0 - p0.0) * u, p0.1 + (p1.1 - p0.1) * u)
 }
 
@@ -1779,7 +1894,7 @@ fn point_curve(app: &AppData, id: u32) -> Option<AutomationCurve> {
 }
 
 /// 区間の進捗 `u` における **plain 値** (= 実際に鳴る値)。
-/// 数式は production の `apply_curve` をそのまま呼ぶ (テストに式を写さない)。
+/// 式は再生と同じものをそのまま呼ぶ (テストに式を写さない)。
 fn curve_value_at(app: &AppData, u: f64) -> f64 {
     let pts = app
         .cur.song_doc
@@ -1789,12 +1904,16 @@ fn curve_value_at(app: &AppData, u: f64) -> f64 {
         .and_then(common::model::ClipContent::automation_points)
         .expect("automation content が居る");
     assert!(pts.len() >= 2, "区間が 1 本以上ある: {pts:?}");
-    common::automation::apply_curve(pts[0].value, pts[1].value, u, pts[1].curve)
+    common::automation::evaluate_clip(
+        &AutomationContent { points: pts.to_vec(), next_point_id: 0 },
+        ParamRange::Linear { lo: 0.0, hi: 2.0 },
+        pts[1].time_beat * u,
+    )
 }
 
 /// Alt+ドラッグで線を **画面上へ**曲げ、鳴る値が直線より上へ動いたことを確かめる。
 ///
-/// **保存される `bend` の符号は assert しない** — 値は progress 基準なので上り区間と
+/// **保存される `bend` の符号は assert しない** — 前の点から進んだ割合なので上り区間と
 /// 下り区間で逆符号になる (それが #73 の核心)。見えるもの (= 値の上下) だけを見る。
 fn assert_alt_drag_bends_upward(values: (f64, f64)) {
     let (mut app, _a, _p) = app_with_bend_lane(0.0, values, AutomationCurve::Linear);
@@ -1807,8 +1926,8 @@ fn assert_alt_drag_bends_upward(values: (f64, f64)) {
     drive(&mut host, &mut app, hold(gx, gy - 12.0, alt));
     drive(&mut host, &mut app, release(gx, gy - 12.0, alt));
     assert!(
-        matches!(point_curve(&app, 2), Some(AutomationCurve::Exponential { .. })),
-        "Linear 区間は「曲線」(Exponential) へ自動変換される: got {:?}",
+        matches!(point_curve(&app, 2), Some(AutomationCurve::Arc { .. })),
+        "直線の区間は弧になる: got {:?}",
         point_curve(&app, 2)
     );
     let bent = curve_value_at(&app, U);
@@ -1837,7 +1956,7 @@ fn alt_drag_bends_a_falling_segment_upward_too() {
 #[test]
 fn alt_drag_converts_hold_segment_to_a_curve() {
     let (mut app, _a, _p) = app_with_bend_lane(0.0, (0.2, 1.8), AutomationCurve::Hold);
-    let (p0, p1) = point_dots(&mut app);
+    let (p0, p1) = (point_center(&mut app, 1), point_center(&mut app, 2));
     let gx = p0.0 + (p1.0 - p0.0) * 0.25;
     let gy = p0.1; // Hold は前値で水平
     let alt = modifiers(false, false, true);
@@ -1846,8 +1965,8 @@ fn alt_drag_converts_hold_segment_to_a_curve() {
     drive(&mut host, &mut app, hold(gx, gy - 12.0, alt));
     drive(&mut host, &mut app, release(gx, gy - 12.0, alt));
     assert!(
-        matches!(point_curve(&app, 2), Some(AutomationCurve::Exponential { .. })),
-        "Hold 区間も「曲線」へ自動変換される: got {:?}",
+        matches!(point_curve(&app, 2), Some(AutomationCurve::Arc { .. })),
+        "階段の区間も弧になる: got {:?}",
         point_curve(&app, 2)
     );
 }
@@ -1873,21 +1992,17 @@ fn alt_drag_commits_once_on_release() {
 
 /// **動かさない Alt+クリック (線の上) は何も変えない。**
 ///
-/// `preview_curve` を毎フレーム無条件に逆算すると、Hold / Linear 区間では
-/// `start_curve` が `Exponential { bend: 0.0 }` なので dy = 0 でも
-/// `Exponential { bend: 0.0 }` が返り、`anchor_curve` (= Linear) と異なるため
-/// release の no-op 判定をすり抜けて **クリックしただけで dirty + undo 1 段**になる。
-/// 既に曲がっている区間でも逆算の丸めで同じことが起きる。
+/// 直線や階段を弧に読み替えたまま確定すると、クリックしただけで dirty + undo 1 段になる。
 #[test]
 fn alt_click_on_the_line_without_moving_changes_nothing() {
     for curve in [
         AutomationCurve::Linear,
         AutomationCurve::Hold,
-        AutomationCurve::Exponential { bend: 0.5 },
+        AutomationCurve::Arc { bend: 1.0 },
     ] {
         let (mut app, _a, _p) = app_with_bend_lane(0.0, (0.2, 1.8), curve);
-        let (p0, p1) = point_dots(&mut app);
-        // Hold は水平なので前の点の y、それ以外は直線 (Exponential は掴めなくてもよい —
+        let (p0, p1) = (point_center(&mut app, 1), point_center(&mut app, 2));
+        // Hold は水平なので前の点の y、それ以外は直線 (弧は掴めなくてもよい —
         // session が起動しなければそもそも何も起きないので、どちらでも assert は成立する)。
         let gx = p0.0 + (p1.0 - p0.0) * 0.25;
         let gy = if matches!(curve, AutomationCurve::Hold) {
@@ -1906,12 +2021,12 @@ fn alt_click_on_the_line_without_moving_changes_nothing() {
 }
 
 /// Alt+ダブルクリック (線の上) で直線に戻る。
-/// S 字 (`Bezier`) は u=0.5 を必ず通る (数学的な固定点) ので、
+/// S 字は u=0.5 を必ず通るので、
 /// 2 dot の中点がそのまま曲線の上になる。
 #[test]
 fn alt_double_click_on_the_line_resets_to_linear() {
     let (mut app, _a, _p) =
-        app_with_bend_lane(0.0, (0.2, 1.8), AutomationCurve::Bezier { tension: 0.5 });
+        app_with_bend_lane(0.0, (0.2, 1.8), AutomationCurve::SCurve { bend: 3.0 });
     let (mx, my) = linear_segment_point(&mut app, 0.5);
     let alt = modifiers(false, false, true);
     let mut host = UiHost::no_redraw();
@@ -2000,7 +2115,7 @@ fn clicking_a_point_keeps_the_automation_clip_selection() {
     let (mut app, _a, _p) = app_with_bend_lane(0.0, (0.2, 1.8), AutomationCurve::Linear);
     app.cur.selection.selected_automation_clips =
         vec![common::model::AutomationClipKey { track: 1, lane: 1, clip: 1 }];
-    let (p0, _p1) = point_dots(&mut app);
+    let p0 = point_center(&mut app, 1);
     let mut host = UiHost::no_redraw();
     drive(&mut host, &mut app, press(p0.0, p0.1, no_mods()));
     drive(&mut host, &mut app, release(p0.0, p0.1, no_mods()));
@@ -2020,12 +2135,7 @@ fn clicking_a_point_keeps_the_automation_clip_selection() {
 #[test]
 fn clicking_an_automation_clip_keeps_the_point_selection() {
     let (mut app, _a, _p) = app_with_bend_lane(0.0, (0.2, 1.8), AutomationCurve::Linear);
-    app.cur.selection.selected_automation_points = vec![daw_gui::app_types::AutomationPointKeyRef {
-        track_id: 1,
-        lane_id: 1,
-        clip_id: 1,
-        point_idx: 0,
-    }];
+    app.cur.selection.selected_automation_points = vec![point_key(1)];
     let clip_rect = lane_clip_rect(&mut app);
     // 線からも点からも離れた clip 内 (上端寄り、 拍 2 付近 = 線はまだ下にいる)。
     let x = 2.0_f32 * ZOOM;
@@ -2128,7 +2238,7 @@ fn alt_click_on_a_point_only_deletes_it() {
     let (mut app, _a, _p) = app_with_bend_lane(0.0, (0.2, 1.8), AutomationCurve::Linear);
     let clip_before = lane_clip_start(&app, 1, 1);
     let curve_before = point_curve(&app, 2);
-    let (p0, _p1) = point_dots(&mut app);
+    let p0 = point_center(&mut app, 1);
     let alt = modifiers(false, false, true);
     let mut host = UiHost::no_redraw();
     drive(&mut host, &mut app, press(p0.0, p0.1, alt));
@@ -2474,6 +2584,39 @@ fn launcher_cell_play_button_reports_a_launch_intent() {
         common::model::RowPlayback::Arranger,
         "widget は主導権を書き換えない"
     );
+}
+
+/// 1 行の 2 つのセルをまとめてアレンジへ運ぶと、列の順に続けて並ぶ (同じ拍に重ねると、先のものが上書きで消える)。
+#[test]
+fn cells_of_one_row_dropped_on_the_arranger_line_up() {
+    use daw_gui::app::AppEvent;
+    use daw_gui::event_launcher::{LauncherEvent, LauncherPane, LauncherRow};
+    use daw_gui::widgets::arrangement::LauncherIntent;
+    use daw_gui::widgets::select_modifier::SelectModifier;
+    let (mut app, _a, _p) = app_with_launcher(0.0, 240.0);
+    add_midi_track_with_clip(&mut app, 1, 1, 0.0, 1.0);
+    add_session_cell(&mut app, 1, 9, 3.0);
+    add_session_cell(&mut app, 1, 10, 2.0);
+    for (scene_index, modifier) in [(1, SelectModifier::Single), (0, SelectModifier::Toggle)] {
+        let (row, pane) = (LauncherRow::Track(1), LauncherPane::Band);
+        app.handle_event(AppEvent::Launcher(LauncherEvent::SelectSlot { row, scene_index, modifier, pane }));
+    }
+    let mut host = UiHost::no_redraw();
+    let shown = drive_response(&mut host, &mut app, PointerFrame::default());
+    let (_, grabbed) = shown.launcher.cell_rects.iter().copied().find(|(k, _)| k.clip_id == 10).expect("セル");
+    // ▶ を避けて、セルの右寄りの名前の帯を掴む。
+    let (x, y) = (grabbed.x + grabbed.w * 0.7, grabbed.y + 6.0);
+    let (to_x, to_y) = (shown.lanes_rect.x + 2.0 * ZOOM, track0_y());
+    drive_response(&mut host, &mut app, press(x, y, no_mods()));
+    drive_response(&mut host, &mut app, hold(to_x, to_y, no_mods()));
+    let dropped = drive_response(&mut host, &mut app, release(to_x, to_y, no_mods()));
+    let starts = dropped.launcher.intents.iter().find_map(|i| match i {
+        LauncherIntent::DropCellsToArranger { drops, .. } => {
+            Some(drops.iter().map(|d| (d.from.clip_id, d.to_start_beat)).collect::<Vec<_>>())
+        }
+        _ => None,
+    });
+    assert_eq!(starts.expect("アレンジへ置く"), [(9, 2.0), (10, 5.0)]);
 }
 
 /// 空セルのダブルクリック → `CreateCell` の意図。**列はまだ実体化しない**

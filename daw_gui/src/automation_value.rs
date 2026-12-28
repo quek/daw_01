@@ -14,6 +14,7 @@
 //! `common::automation::{plain_to_norm, norm_to_plain}` が plain↔正規化 (0..1)
 //! の SSoT であるのと対称に、ここは plain↔display の SSoT。
 
+use common::fader::SILENCE_DB;
 use common::model::{
     AutomationTarget, GroupTransformParam, ImageBuiltinParam, ParamRange, TextBuiltinParam, TrackBuiltinParam,
 };
@@ -137,18 +138,14 @@ fn id(v: f64) -> f64 {
     v
 }
 
-/// 線形ゲイン (`0..=2`) → dB。`-60 dB` を floor (= 0 / 負値で `-inf` を避ける)。
+/// 線形ゲイン (`0..=2`) → dB。
 fn lin_to_db(v: f64) -> f64 {
-    if v <= 1e-4 {
-        -60.0
-    } else {
-        (20.0 * v.log10()).max(-60.0)
-    }
+    if v > 0.0 { (20.0 * v.log10()).max(SILENCE_DB) } else { SILENCE_DB }
 }
 
 /// dB → 線形ゲイン (`lin_to_db` の逆)。
 fn db_to_lin(v: f64) -> f64 {
-    10f64.powf(v / 20.0)
+    if v <= SILENCE_DB { 0.0 } else { 10f64.powf(v / 20.0) }
 }
 
 fn rad_to_deg(v: f64) -> f64 {
@@ -183,7 +180,11 @@ fn describe((unit, format, to_display, from_display): Units, plain: ParamRange) 
     let range = shown(plain.display_range());
     let scrub = match plain {
         ParamRange::Log { lo, hi } | ParamRange::LogWithOff { lo, hi } => (ScrubCurve::Log, shown((lo, hi))),
-        ParamRange::Linear { .. } | ParamRange::Quadratic { .. } | ParamRange::Toggle | ParamRange::Stepped { .. } => (ScrubCurve::Linear, range),
+        ParamRange::Linear { .. }
+        | ParamRange::Quadratic { .. }
+        | ParamRange::Fader
+        | ParamRange::Toggle
+        | ParamRange::Whole { .. } => (ScrubCurve::Linear, range),
     };
     AutomationValueDisplay { unit, format, range, scrub, whole: false, to_display, from_display }
 }
@@ -236,13 +237,13 @@ fn display_units(target: &AutomationTarget) -> Units {
     use AutomationTarget as T;
     use ScrubableNumberFormat as F;
     match target {
-        // dB ゲイン (線形 0..=2 ↔ -60..+6 dB)。
+        // dB ゲイン (線形 0..=2 ↔ -inf..+6 dB)。
         T::TrackBuiltin(
             TrackBuiltinParam::Volume
             | TrackBuiltinParam::SendGain { .. }
             | TrackBuiltinParam::ChainGain { .. }
             | TrackBuiltinParam::ParallelOutGain { .. },
-        ) => ("dB", F::Decimal(1), lin_to_db, db_to_lin),
+        ) => ("dB", F::DecimalFloorLabeled { digits: 1, floor: SILENCE_DB, label: "-inf" }, lin_to_db, db_to_lin),
         // 単位は表記自身が持つ (`"L50"`) ので unit ラベルは空。
         T::TrackBuiltin(TrackBuiltinParam::Pan | TrackBuiltinParam::ChainPan { .. }) => ("", PAN_FORMAT, id, id),
         T::TrackBuiltin(TrackBuiltinParam::Mute) => ("", F::Integer, id, id),
@@ -394,8 +395,8 @@ mod tests {
         // 線形 1.0 = 0 dB、 2.0 \u{2248} +6.02 dB。
         assert!((d.to_display)(1.0).abs() < 1e-6);
         assert!(((d.to_display)(2.0) - 6.0206).abs() < 1e-3);
-        // 0 / 負は floor -60 dB。
-        assert!(((d.to_display)(0.0) - (-60.0)).abs() < 1e-9);
+        // 下端は本当の無音 (-60 dB の小さな音ではない)。
+        assert_eq!(((d.to_display)(0.0), (d.from_display)(-60.0)), (-60.0, 0.0));
     }
 
     #[test]

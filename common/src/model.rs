@@ -101,7 +101,7 @@ pub use view_state::{
     ViewState,
 };
 pub use window_edit::{
-    Crossfade, edit_run, edit_runs, joined_run, piece_runs, run_around, run_fade, shown_in, shown_indices, sorted_by_start,
+    Crossfade, edit_run, edit_runs, fade_targets, joined_run, piece_runs, run_around, run_fade, shown_in, shown_indices, sorted_by_start,
 };
 
 /// `28` ビュー状態の保存: `ProjectFile.view: Option<ViewState>` 追加。
@@ -402,7 +402,10 @@ pub use window_edit::{
 /// v55: 字幕は 1 クリップ = 1 つ ([`TextContent`] は文と見た目だけになり、fade と「読み上げない続きの片」は [`Clip::fade`] /
 /// [`Clip::continuation`] へ)。旧ファイルは読み込みの前処理 (`project::migrate_legacy_song`) が、見えている字幕ごとの
 /// クリップへ割る。旧ビルドは字幕の中身を読めない (空の字幕になる) ので版で断る。
-pub const CURRENT_VERSION: u32 = 55;
+/// v56: オートメーションと MSEG の曲線の式 ([`AutomationCurve::Arc`] / [`AutomationCurve::SCurve`]、[`MsegPoint::bend`]) と、
+/// 音量の類・グループの X / Y の目盛。旧ファイルは同じに動く弧と深さへ直して開く (`project::curve_migration`)。旧ビルドは
+/// 曲線の名前を知らず開けない。
+pub const CURRENT_VERSION: u32 = 56;
 
 /// Stable id for shared clip content (notes). Allocated by
 /// `Song::alloc_content_id` and referenced by `Clip::content_id`.
@@ -1055,7 +1058,7 @@ impl Song {
     pub fn ensure_automation_points_sorted(&mut self) {
         for content in self.clip_contents.values_mut() {
             if let ClipContent::Automation(a) = content {
-                a.sort_points();
+                sort_automation_points(&mut a.points);
             }
         }
     }
@@ -1422,14 +1425,7 @@ impl Song {
                 continue;
             }
             for event in &mut audio.events {
-                event.event_start_in_clip_beats *= ratio;
-                event.event_length_beats *= ratio;
-                event.fade_in_beats *= ratio;
-                event.fade_out_beats *= ratio;
-                event.fade_in_lead_beats *= ratio;
-                event.fade_out_trail_beats *= ratio;
-                // take の隠れている頭と尻も同じ秒で留める (分割の片の時間写像を保つ)。
-                event.scale_take(ratio);
+                event.scale_beats(ratio);
             }
             raw_content_ids.insert(cid);
         }

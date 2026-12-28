@@ -15,7 +15,6 @@ use daw_ui_renderer::{Renderer, Scene, TextureHandle};
 use crate::app::AppData;
 use crate::group_compose::{CompositeItem, TrackComposite};
 use crate::image_frames::{ImagePixels, ImageTextures};
-use crate::launcher_time::RowTimeline;
 use crate::video_fx::{ResolvedEffect, VideoFxEngine};
 use crate::video_playback::DecodedFrame;
 use crate::video_playback_worker::PreviewDecodeWorker;
@@ -126,8 +125,8 @@ pub(crate) fn build_frame_plan(
     // `LauncherSidecar` から差した `RowTimeline::with_running`)。
     // engine の走行状態を差す (フォローアクションで移った先まで絵が追う)。
     // publish されていない行は `RowTimeline` が `Song.launcher` へ倒す。
-    let running = app.launcher_running_rows();
-    let rows = RowTimeline::with_running(0.0, playhead_beat, &running);
+    let scope = app.live_param_scope();
+    let rows = scope.timeline_at(playhead_beat);
     let active = {
         let tempo = app.tempo_map_cached();
         crate::video_playback::VideoPlaybackEngine::active_sources_with_tempo(song, tempo.as_ref(), &rows)

@@ -664,3 +664,29 @@ fn feedback_on_a_carrier_leaves_no_offset() {
     assert!(steepest(&out[50_000..]) < 1e-3, "{}", steepest(&out[50_000..]));
     assert!(out[71_000..].iter().all(|v| *v == 0.0));
 }
+
+/// Decay は、つまみの時間で -60 dB まで、dB でまっすぐに落ちる (エンベロープの図も同じ形で描く)。
+#[test]
+fn decay_falls_straight_in_decibels_over_its_time() {
+    for ms in [100.0f64, 1_000.0] {
+        let mut p = pure_sine();
+        p.extend([
+            set(fm4::op_param(0, OpParam::Attack), 0.0),
+            set(fm4::op_param(0, OpParam::Decay), (ms.log10() / 0.04) as f32),
+            set(fm4::op_param(0, OpParam::Sustain), 0.0),
+        ]);
+        let len = (f64::from(SR) * ms * 1.2e-3) as usize;
+        let out = render(&mut synth(SR), len, 256, &[on(0, 1, 93)], &p);
+        // 1760 Hz の 1 周期 (約 27 サンプル) より長い窓の RMS。
+        let win = 96;
+        let rms = |c: &[f32]| (c.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / c.len() as f64).sqrt();
+        let level: Vec<f64> = out.chunks(win).map(rms).collect();
+        let top = level.iter().copied().fold(0.0, f64::max);
+        for part in [1.0, 2.0] {
+            let db = -20.0 * part;
+            let i = level.iter().rposition(|l| 20.0 * (l / top).log10() > db).unwrap();
+            let at = (i * win) as f64 / f64::from(SR) * 1e3;
+            assert!((at / ms - part / 3.0).abs() < 0.03, "Decay {ms} ms: {db} dB に {at:.0} ms");
+        }
+    }
+}

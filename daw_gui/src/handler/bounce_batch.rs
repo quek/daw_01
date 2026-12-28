@@ -222,6 +222,9 @@ impl AppData {
                 report.push(format!("{name} 完了: 新トラック '{}' を追加 (元クリップはミュート)", new_tracks.join("', '")));
             }
         }
+        if let Some(done) = report.first_mut() {
+            *done += &self.unsung_note(|track| alive.iter().any(|b| b.clip.source.track_id == track));
+        }
         for (id, b) in placed.into_iter().zip(alive) {
             if let Some(buffer) = b.buffer {
                 self.cur.media.audio_source_cache.insert(id, buffer);

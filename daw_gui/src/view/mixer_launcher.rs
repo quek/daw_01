@@ -263,14 +263,14 @@ fn cell_label<'a>(view: &View, cell: &'a LauncherCellView) -> std::borrow::Cow<'
 }
 
 /// レーンのセルの曲線 (トラックのセルは曲線を持たないので何も描かない)。線分はランチャー帯のセルと同じ 1 本
-/// (`cell_curve::curve_segments`)。帯は名前の下に描くが、Mixer のセルは 1 行 (20px) しか無いので
+/// (`cell_curve::cell_line`)。帯は名前の下に描くが、Mixer のセルは 1 行 (20px) しか無いので
 /// セルの高さいっぱいに描いて名前を重ねる (名前が読めるように線は少し沈める)。
 fn push_curve(ui: &mut Ui<'_, AppData>, view: &View, cell: &LauncherCellView, r: Rect, ink: Color) {
-    use crate::widgets::arrangement::launcher::cell_curve::curve_segments;
-    let segs = curve_segments(cell, r, r.y + 2.0, (r.h - 4.0).max(1.0), Color { a: ink.a * 0.6, ..ink });
-    if !segs.is_empty() {
-        let line_width_px = view.style.automation_curve_line_width_px;
-        ui.push_lines(daw_ui_renderer::LineBatch { segments: segs.into(), line_width_px, clip_rect: Some(r) });
+    use crate::widgets::arrangement::launcher::cell_curve::cell_line;
+    let band = (r.y + 2.0, (r.h - 4.0).max(1.0));
+    let ink = Color { a: ink.a * 0.6, ..ink };
+    if let Some(batch) = cell_line(cell, r, band, ink, view.style.automation_curve_line_width_px) {
+        ui.push_lines(batch);
     }
 }
 

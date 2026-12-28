@@ -26,6 +26,10 @@ pub(crate) fn copy_for_surface(app: &AppData, ui: &mut Ui<'_, AppData>, surface:
     let Some(surface) = surface else {
         return;
     };
+    if app.selection_lacks_scale(surface) {
+        ui.push_edit(Edit::mutate(AppData::say_unknown_scale));
+        return;
+    }
     // r.md #87: 選択が **ランチャーのセル** (`EditSurface::LauncherCells`) なら
     // セルとしてコピーする。貼り先の座標系が (トラック, 拍) ではなく (行, 列) なので
     // payload がアレンジのクリップと別 (`copy_launcher_cells_clip` は面タグを見るので
@@ -96,6 +100,10 @@ pub(crate) fn cut_for_surface(app: &AppData, ui: &mut Ui<'_, AppData>, surface: 
     let Some(surface) = surface else {
         return;
     };
+    if app.selection_lacks_scale(surface) {
+        ui.push_edit(Edit::mutate(AppData::say_unknown_scale));
+        return;
+    }
     // r.md #87: セルの cut は「セルとしてコピー + セル削除」。 削除は
     // `DeleteCells` (アレンジのクリップは触らない) を使う。
     if let Some((json, count)) = app.copy_launcher_cells_clip() {
@@ -116,9 +124,7 @@ pub(crate) fn cut_for_surface(app: &AppData, ui: &mut Ui<'_, AppData>, surface: 
         let del = match surface {
             EditSurface::AudioEvents => AppEvent::DeleteAudioEditorSelection,
             EditSurface::Notes => AppEvent::DeleteSelectedNotes,
-            EditSurface::AutomationPoints => AppEvent::DeleteAutomationPoints {
-                points: app.cur.selection.selected_automation_points.clone(),
-            },
+            EditSurface::AutomationPoints => AppEvent::DeleteAutomationPoints { points: app.live_automation_points() },
             EditSurface::TimeRange => AppEvent::Clipboard(ClipboardEvent::CutTimeSelection),
             EditSurface::Chords => AppEvent::Chord(crate::event_chord::ChordTrackEvent::Delete { ids: app.live_chord_ids() }),
             EditSurface::AutomationClips => AppEvent::DeleteAutomationClips {
@@ -159,6 +165,7 @@ pub(crate) fn paste_from_clipboard(
     let source_project_id = app.paste_source(env.source());
     // 別プロジェクトからの貼り付けで取り込む媒体の写し (音源 / 映像 / 画像)。
     let media = env.media;
+    let automation = env.automation.and_then(crate::clipboard::FollowingAutomation::sanitized);
     let peph = &app.cur.peph;
     // ポインタの下にある automation lane と拍 (点 / オートメーションクリップの貼り先)。
     let lane_at = peph.arrange_hovered_automation_lane.zip(peph.arrangement_hover_beat);
@@ -194,6 +201,7 @@ pub(crate) fn paste_from_clipboard(
             };
             track_at.map(|(track, at)| PasteContent::Clips {
                 clips: crate::clipboard::sanitize_clips(clips),
+                automation,
                 source_project_id,
                 media,
                 dest: ClipPasteDest::Track(track),
@@ -204,6 +212,7 @@ pub(crate) fn paste_from_clipboard(
         // (= automation point paste と同じく lane + beat が揃ったときのみ)。
         P::AutomationClips(clips) => lane_at.map(|(lane, at)| PasteContent::AutomationClips {
             clips: crate::clipboard::sanitize_automation_clips(clips),
+            source_project_id,
             lane,
             at,
         }),

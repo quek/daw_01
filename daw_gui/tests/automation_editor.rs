@@ -8,14 +8,14 @@ use std::sync::Arc;
 use common::app_dirs::AppDirs;
 use common::model::{
     AutomationClip, AutomationClipKey, AutomationContent, AutomationCurve, AutomationLane,
-    AutomationPoint, AutomationTarget, ClipContent, ClipKey, ContentId, Device, LaunchSettings,
-    PluginInstance, SessionAutomationClip, TrackBuiltinParam,
+    AutomationPoint, AutomationPointKey, AutomationTarget, ClipContent, ClipKey, ContentId, Device, LaunchSettings,
+    ParamRange, PluginInstance, SessionAutomationClip, Track, TrackBuiltinParam,
 };
 use common::plugin_format::PluginFormat;
 use common::protocol::{PluginCommand, PluginParamInfo};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
-use daw_gui::app::{track_with, AppData, AppEvent, AutomationPointKeyRef};
+use daw_gui::app::{track_with, AppData, AppEvent};
 use daw_gui::app_types::EditSurface;
 use daw_gui::dispatcher::{
     BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher,
@@ -57,7 +57,12 @@ fn point(id: u32, time_beat: f64, value: f64, curve: AutomationCurve) -> Automat
     AutomationPoint { id, time_beat, value, curve }
 }
 
-/// track 1 の Volume レーン (plain `0..=2`) に、拍 16 のアレンジのクリップと列 0 のセルを置く。
+/// セルの、id `point` の点。
+fn key(point: u32) -> AutomationPointKey {
+    AutomationPointKey { clip: CELL, point }
+}
+
+/// track 1 の Volume レーンに、拍 16 のアレンジのクリップと列 0 のセルを置く。
 /// セルの点は `cell_points`。
 fn seed(app: &mut AppData, target: AutomationTarget, cell_points: Vec<AutomationPoint>) {
     let next_point_id = cell_points.len() as u32 + 1;
@@ -116,6 +121,11 @@ fn volume() -> AutomationTarget {
     AutomationTarget::TrackBuiltin(TrackBuiltinParam::Volume)
 }
 
+/// 音量のレーンの高さ (0..=1) → 値。
+fn at_height(norm: f32) -> f64 {
+    common::automation::norm_to_plain(&volume(), norm)
+}
+
 /// 空のセルを開いた状態。
 fn app_with_cell(points: Vec<AutomationPoint>) -> (AppData, UnboundedReceiver<PluginCommand>) {
     let (mut app, rx) = build_app();
@@ -138,7 +148,7 @@ fn layout() -> EditorLayout {
     EditorLayout::new(AREA)
 }
 
-/// 全体表示 (拍 0..CLIP_LEN) の画面座標。`norm` は値域の高さ (Volume は plain の半分)。
+/// 全体表示 (拍 0..CLIP_LEN) の画面座標。`norm` は値域の高さ。
 fn at(beat: f64, norm: f32) -> (f32, f32) {
     let plot = layout().plot;
     (plot.x + (beat / CLIP_LEN) as f32 * plot.w, plot.y + (1.0 - norm) * plot.h)
@@ -198,10 +208,11 @@ fn drag(from: (f32, f32), to: (f32, f32), m: Modifiers) -> [PointerFrame; 3] {
     [press(from, m), hold(to, m), release(to, m)]
 }
 
+/// 拍 1 の高さ 1/4 と、拍 5 の高さ 3/4。
 fn two_points() -> Vec<AutomationPoint> {
     vec![
-        point(1, 1.0, 0.5, AutomationCurve::Linear),
-        point(2, 5.0, 1.5, AutomationCurve::Linear),
+        point(1, 1.0, at_height(0.25), AutomationCurve::Linear),
+        point(2, 5.0, at_height(0.75), AutomationCurve::Linear),
     ]
 }
 
@@ -303,18 +314,33 @@ fn 閉じるとセルの点は_delete_の宛先から外れる() {
     assert_eq!(app.automation_editor_target(), None);
 }
 
-/// アレンジのクリップの点はレーンに見えているので、閉じても選択は残る。
+/// アレンジのクリップの点は、閉じてもレーンに見えていれば選択に残る。レーンか、トラックの入ったグループを畳んでいれば、
+/// もうどこにも見えない。
 #[test]
-fn 閉じてもアレンジのクリップの点の選択は残る() {
-    let (mut app, _rx) = build_app();
-    seed(&mut app, volume(), Vec::new());
-    app.open_automation_editor(ARR);
-    run(&mut app, &[press(at(0.0, 0.5), no_mods()), release(at(0.0, 0.5), no_mods())]);
-    assert_eq!(app.cur.selection.selected_automation_points.len(), 1, "前提: 点を選んだ");
+fn 閉じてもレーンに見えている点の選択は残る() {
+    const GROUP: u32 = 50;
+    for (expanded, collapsed, left) in [(true, false, 1), (false, false, 0), (true, true, 0)] {
+        let (mut app, _rx) = build_app();
+        seed(&mut app, volume(), Vec::new());
+        app.edit_song(|song| {
+            song.tracks[0].parent_group_id = Some(GROUP);
+            song.tracks.insert(0, Track { id: GROUP, ..Track::default() });
+        });
+        if collapsed {
+            app.cur.view.look.collapsed_groups.insert(GROUP);
+        }
+        if expanded {
+            app.cur.view.look.expanded_automation_tracks.insert(1);
+        }
+        app.open_automation_editor(ARR);
+        // 0 dB の点。
+        run(&mut app, &[press(at(0.0, 0.89), no_mods()), release(at(0.0, 0.89), no_mods())]);
+        assert_eq!(app.cur.selection.selected_automation_points.len(), 1, "前提: 点を選んだ");
 
-    app.close_automation_editor();
+        app.close_automation_editor();
 
-    assert_eq!(app.cur.selection.selected_automation_points.len(), 1);
+        assert_eq!(app.cur.selection.selected_automation_points.len(), left, "レーンを開いている: {expanded}、グループを畳んでいる: {collapsed}");
+    }
 }
 
 // ---- 点の編集 (ダブルクリック / ドラッグ / Alt) ---------------------------
@@ -330,7 +356,7 @@ fn 空のセルにダブルクリックで点を足せる() {
     let pts = points_of(&app, CELL_CONTENT);
     assert_eq!(pts.len(), 1, "点が 1 つ増える: {pts:?}");
     assert!((pts[0].time_beat - 2.0).abs() < 1e-3, "拍 2: {:?}", pts[0]);
-    assert!((pts[0].value - 1.0).abs() < 1e-3, "高さ半分 = Volume の 1.0: {:?}", pts[0]);
+    assert!((pts[0].value - at_height(0.5)).abs() < 1e-3, "押した高さの音量: {:?}", pts[0]);
     assert_eq!(app.cur.song_doc.undo_depth() - before, 1, "1 回の操作 = 1 undo step");
 }
 
@@ -380,7 +406,7 @@ fn ドラッグで点を動かし離すまで確定しない() {
 
     let p = points_of(&app, CELL_CONTENT)[0].clone();
     assert!((p.time_beat - 2.0).abs() < 1e-3, "{p:?}");
-    assert!((p.value - 1.0).abs() < 1e-3, "{p:?}");
+    assert!((p.value - at_height(0.5)).abs() < 1e-3, "{p:?}");
     assert_eq!(app.cur.song_doc.undo_depth() - before, 1);
 }
 
@@ -400,12 +426,11 @@ fn 選択中の点を掴むと全部動く() {
 fn クリックで選択しctrlで足しdeleteで消す() {
     let (mut app, _rx) = app_with_cell(two_points());
     let ctrl = Modifiers { ctrl: true, ..Modifiers::empty() };
-    let key = |point_idx| AutomationPointKeyRef { track_id: 1, lane_id: 1, clip_id: 2, point_idx };
 
     run(&mut app, &[press(at(1.0, 0.25), no_mods()), release(at(1.0, 0.25), no_mods())]);
-    assert_eq!(app.cur.selection.selected_automation_points, vec![key(0)]);
+    assert_eq!(app.cur.selection.selected_automation_points, vec![key(1)]);
     run(&mut app, &[press(at(5.0, 0.75), ctrl), release(at(5.0, 0.75), ctrl)]);
-    assert_eq!(app.cur.selection.selected_automation_points, vec![key(0), key(1)]);
+    assert_eq!(app.cur.selection.selected_automation_points, vec![key(1), key(2)]);
 
     app.delete_current_surface(false);
 
@@ -417,10 +442,7 @@ fn クリックで選択しctrlで足しdeleteで消す() {
 fn 空きのドラッグで囲んだ点を選ぶ() {
     let (mut app, _rx) = app_with_cell(two_points());
     run(&mut app, &drag(at(0.5, 0.05), at(1.5, 0.45), no_mods()));
-    assert_eq!(
-        app.cur.selection.selected_automation_points,
-        vec![AutomationPointKeyRef { track_id: 1, lane_id: 1, clip_id: 2, point_idx: 0 }]
-    );
+    assert_eq!(app.cur.selection.selected_automation_points, vec![key(1)]);
     // 空きの短いクリックで解除。
     run(&mut app, &[press(at(7.0, 0.9), no_mods()), release(at(7.0, 0.9), no_mods())]);
     assert!(app.cur.selection.selected_automation_points.is_empty());
@@ -449,16 +471,18 @@ fn altで線をドラッグすると曲がる() {
     );
 
     run(&mut app, &drag(mid, (mid.0, mid.1 - 40.0), alt()));
-    let AutomationCurve::Exponential { bend } = points_of(&app, CELL_CONTENT)[1].curve else {
-        panic!("曲線になる: {:?}", points_of(&app, CELL_CONTENT)[1]);
-    };
-    assert!(bend < 0.0, "上り区間を上へ引くと bend は負: {bend}");
-
-    // Alt+ダブルクリックで直線へ戻す (点は増やさない)。曲がった線の中点は固定点ではないので、
-    // 実際の値から画面位置を出す。
     let pts = points_of(&app, CELL_CONTENT);
-    let v = common::automation::apply_curve(pts[0].value, pts[1].value, 0.5, pts[1].curve);
-    run(&mut app, &double_click(at(3.0, (v / 2.0) as f32), alt()));
+    assert!(matches!(pts[1].curve, AutomationCurve::Arc { .. }), "曲線になる: {:?}", pts[1]);
+    // 掴んだ所 (拍 3) の線は、指と同じだけ上がっている。
+    let value = |app: &AppData| {
+        let content = AutomationContent { points: points_of(app, CELL_CONTENT), next_point_id: 0 };
+        common::automation::evaluate_clip(&content, ParamRange::Fader, 3.0)
+    };
+    let bent = at(3.0, common::automation::plain_to_norm(&volume(), value(&app)));
+    assert!((bent.1 - (mid.1 - 40.0)).abs() < 0.5, "線 {} / 指 {}", bent.1, mid.1 - 40.0);
+
+    // Alt+ダブルクリックで直線へ戻す (点は増やさない)。
+    run(&mut app, &double_click(bent, alt()));
     let pts = points_of(&app, CELL_CONTENT);
     assert_eq!(pts.len(), 2, "点は増えない: {pts:?}");
     assert_eq!(pts[1].curve, AutomationCurve::Linear);
@@ -468,14 +492,11 @@ fn altで線をドラッグすると曲がる() {
 fn 点のダブルクリックで数値入力が始まる() {
     let (mut app, _rx) = app_with_cell(two_points());
     run(&mut app, &double_click(at(1.0, 0.25), no_mods()));
-    assert_eq!(
-        app.cur.peph.editing_automation_point,
-        Some(AutomationPointKeyRef { track_id: 1, lane_id: 1, clip_id: 2, point_idx: 0 })
-    );
+    assert_eq!(app.cur.peph.editing_automation_point, Some(key(1)));
     assert_eq!(points_of(&app, CELL_CONTENT).len(), 2, "点は増えない");
 }
 
-/// 掴んだ点の index は position なので、途中で点列が変わったら別の点を動かしてはいけない。
+/// 途中で点列が変わっても、別の点を動かしてはいけない。
 #[test]
 fn ドラッグ中に点が消えたら確定しない() {
     let (mut app, _rx) = app_with_cell(two_points());
@@ -494,8 +515,7 @@ fn ドラッグ中に点が消えたら確定しない() {
     assert_eq!(pts[0].time_beat, 5.0, "残った別の点を動かさない");
 }
 
-/// 隣の点を追い越しても、選択は掴んだ点についてくる (sort で index が変わる)。
-/// 追いかけないと、次の Delete が隣の点を消す。
+/// 隣の点を追い越しても、選択は掴んだ点のまま (次の Delete が隣の点を消さない)。
 #[test]
 fn 点が隣を追い越しても選択はついてくる() {
     let (mut app, _rx) = app_with_cell(two_points());
@@ -505,10 +525,7 @@ fn 点が隣を追い越しても選択はついてくる() {
 
     let pts = points_of(&app, CELL_CONTENT);
     assert_eq!((pts[0].id, pts[1].id), (2, 1), "前提: 追い越して並びが入れ替わった");
-    assert_eq!(
-        app.cur.selection.selected_automation_points,
-        vec![AutomationPointKeyRef { track_id: 1, lane_id: 1, clip_id: 2, point_idx: 1 }]
-    );
+    assert_eq!(app.cur.selection.selected_automation_points, vec![key(1)]);
     app.delete_current_surface(false);
     assert_eq!(points_of(&app, CELL_CONTENT)[0].id, 2, "掴んだ点だけが消える");
 }
@@ -546,19 +563,18 @@ fn ドラッグ中のescで動かさない() {
 #[test]
 fn 数値入力は本体クリックで閉じ入力欄の上では何もしない() {
     let (mut app, _rx) = app_with_cell(two_points());
-    let key = AutomationPointKeyRef { track_id: 1, lane_id: 1, clip_id: 2, point_idx: 0 };
     run(&mut app, &[press(at(5.0, 0.75), no_mods()), release(at(5.0, 0.75), no_mods())]);
     let selected = app.cur.selection.selected_automation_points.clone();
-    app.handle_event(AppEvent::BeginEditAutomationPointValue { key });
+    app.handle_event(AppEvent::BeginEditAutomationPointValue { key: key(1) });
     let mut host = UiHost::no_redraw();
     drive(&mut host, &mut app, PointerFrame::default());
 
-    // 点 0 の真上にある入力欄の中を押す。
+    // 点の真上にある入力欄の中を押す。
     let (px, py) = at(1.0, 0.25);
     let in_field = (px, py - 18.0);
     drive(&mut host, &mut app, press(in_field, no_mods()));
     drive(&mut host, &mut app, release(in_field, no_mods()));
-    assert_eq!(app.cur.peph.editing_automation_point, Some(key), "入力欄の中では閉じない");
+    assert_eq!(app.cur.peph.editing_automation_point, Some(key(1)), "入力欄の中では閉じない");
     assert_eq!(app.cur.selection.selected_automation_points, selected, "選択も変わらない");
 
     let away = at(7.0, 0.9);
@@ -624,6 +640,40 @@ fn 点の右クリックメニューで形を変え外クリックは閉じる�
     drive(&mut host, &mut app, release(item, no_mods()));
     assert_eq!(points_of(&app, CELL_CONTENT)[1].curve, AutomationCurve::Hold);
     assert!(!menu_open(&mut host, &mut app));
+}
+
+/// 選んでいる点の上で開いたメニューは、選んでいる点の全部に 1 回の編集として効く。選んでいない点の上なら、その点だけ。
+#[test]
+fn 点のメニューは選択中の点すべてに効く() {
+    let mut seeded = two_points();
+    seeded.extend([
+        point(3, 6.0, at_height(0.25), AutomationCurve::Linear),
+        point(4, 7.0, at_height(0.75), AutomationCurve::Linear),
+    ]);
+    let curves = |app: &AppData| points_of(app, CELL_CONTENT).iter().map(|p| p.curve).collect::<Vec<_>>();
+    let choose_first_item = |app: &mut AppData, on: (f32, f32)| {
+        let mut host = UiHost::no_redraw();
+        for p in secondary_click(on) {
+            drive(&mut host, app, p);
+        }
+        assert!(menu_open(&mut host, app));
+        let item = (on.0 + 20.0, on.1 + 12.0);
+        for p in [hold(item, no_mods()), press(item, no_mods()), release(item, no_mods())] {
+            drive(&mut host, app, p);
+        }
+    };
+    let (hold_, linear) = (AutomationCurve::Hold, AutomationCurve::Linear);
+
+    let (mut app, _rx) = app_with_cell(seeded);
+    app.cur.selection.selected_automation_points = vec![key(1), key(2), key(3)];
+    choose_first_item(&mut app, at(5.0, 0.75));
+    assert_eq!(curves(&app), [linear, hold_, hold_, linear], "最初の点には手前の線が無い");
+    app.handle_event(AppEvent::Undo);
+    assert_eq!(curves(&app), [linear; 4], "1 回の undo で全部戻る");
+
+    app.cur.selection.selected_automation_points = vec![key(1), key(2), key(3)];
+    choose_first_item(&mut app, at(7.0, 0.75));
+    assert_eq!(curves(&app), [linear, linear, linear, hold_]);
 }
 
 /// メニューを開いたまま持ち主が消えても (タブ切替 / Esc でエディタを閉じる)、見えないメニューが
@@ -733,11 +783,13 @@ fn 点をコピーして同じセルへ貼れる() {
     let daw_gui::clipboard::ClipboardPayload::AutomationPoints(points) = env.payload else {
         panic!("点の payload");
     };
-    // 先頭の点が窓の 3 拍に来る。1 拍 → 3 拍 / 5 拍 → 7 拍。
+    // 先頭の点が窓の 3 拍に来る (1 拍 → 3 拍 / 5 拍 → 7 拍)。間にあった 5 拍の点は消え、3 拍の手前までは元の線のまま。
     let pasted = app.paste_points_into_clip(points, CELL, 3.0);
     assert_eq!(pasted, 2);
-    let times: Vec<f64> = points_of(&app, CELL_CONTENT).iter().map(|p| p.time_beat).collect();
-    assert_eq!(times, vec![1.0, 3.0, 5.0, 7.0]);
+    let now = points_of(&app, CELL_CONTENT);
+    let want = [(1.0, 0.25), (3.0, 0.5), (3.0, 0.25), (7.0, 0.75)];
+    let is = |p: &AutomationPoint, (beat, height)| p.time_beat == beat && (p.value - at_height(height)).abs() < 1e-6;
+    assert!(now.len() == want.len() && now.iter().zip(want).all(|(p, w)| is(p, w)), "{now:?}");
     assert_eq!(app.cur.selection.selected_automation_points.len(), 2, "貼った点が選択される");
 }
 
@@ -840,13 +892,12 @@ fn drive_root_with(
 #[test]
 fn セルの点の数値入力はアレンジ側に取り消されない() {
     let (mut app, _rx) = app_with_cell(two_points());
-    let key = AutomationPointKeyRef { track_id: 1, lane_id: 1, clip_id: 2, point_idx: 0 };
-    app.handle_event(AppEvent::BeginEditAutomationPointValue { key });
+    app.handle_event(AppEvent::BeginEditAutomationPointValue { key: key(1) });
     let mut host = UiHost::no_redraw();
     for _ in 0..3 {
         drive_root_with(&mut host, &mut app, Vec::new());
     }
-    assert_eq!(app.cur.peph.editing_automation_point, Some(key));
+    assert_eq!(app.cur.peph.editing_automation_point, Some(key(1)));
 }
 
 fn press_escape(host: &mut UiHost<AppData>, app: &mut AppData) {
@@ -869,8 +920,7 @@ fn escは数値入力を取り消してから閉じる() {
     let (mut app, _rx) = app_with_cell(two_points());
     let mut host: UiHost<AppData> = UiHost::no_redraw();
     *host.shortcut_map_mut() = daw_gui::view::shortcuts::daw_shortcut_map();
-    let key = AutomationPointKeyRef { track_id: 1, lane_id: 1, clip_id: 2, point_idx: 0 };
-    app.handle_event(AppEvent::BeginEditAutomationPointValue { key });
+    app.handle_event(AppEvent::BeginEditAutomationPointValue { key: key(1) });
     drive_root_with(&mut host, &mut app, Vec::new());
 
     press_escape(&mut host, &mut app);

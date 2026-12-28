@@ -31,12 +31,11 @@ pub(super) struct LiveSessions {
     pub section_drag: Option<SectionDragSession>,
     pub track_reorder: Option<TrackReorderSession>,
     pub track_volume: Option<TrackVolumeDragSession>,
-    pub audio_drag: Option<AudioDragSession>,
-    pub point_drag: Option<AutomationPointDragSession>,
+    pub fade_drag: Option<FadeDrag>,
+    pub point_drag: Option<PointDrag>,
     pub automation_clip_drag: Option<AutomationClipDragSession>,
-    pub automation_lasso: Option<AutomationLassoSession>,
     /// r.md #73: 旧 `automation_curve_param` (中央ハンドル drag) の差し替え。
-    pub automation_segment_bend: Option<AutomationSegmentBendSession>,
+    pub automation_segment_bend: Option<SegmentBend>,
 }
 
 /// release フレームで `take()` した session。 **`release::commit_releases` だけが読む。**
@@ -51,12 +50,11 @@ pub(super) struct ReleasedSessions {
     /// `(掴んだクリップ, last_shift, last_ctrl)`。 格下げ先は automation クリップの選択
     /// (単独 drag の demote と同じ経路) で、 `clip_short_click_pos` とは排他。
     pub automation_short_click: Option<(AutomationClipKey, bool, bool)>,
-    pub audio_drag: Option<AudioDragSession>,
-    pub point_drag: Option<AutomationPointDragSession>,
+    pub fade_drag: Option<FadeDrag>,
+    pub point_drag: Option<PointDrag>,
     pub automation_clip_drag: Option<AutomationClipDragSession>,
     /// r.md #73: 旧 `automation_curve_param` (中央ハンドル drag) の差し替え。
-    pub automation_segment_bend: Option<AutomationSegmentBendSession>,
-    pub automation_lasso: Option<AutomationLassoSession>,
+    pub automation_segment_bend: Option<SegmentBend>,
     pub lane_resize: Option<AutomationLaneResizeDragSession>,
     pub section_drag: Option<SectionDragSession>,
     pub loop_drag: Option<LoopDragSession>,
@@ -68,7 +66,6 @@ pub(super) struct ReleasedSessions {
 }
 
 /// session の clone (overlay 用) と release take を 1 度に行う。
-/// `response.automation_lasso_active` はここで立てる。
 ///
 /// **`playhead_drag` / `track_row_resize_drag` / `header_resize_drag` は release フレームで
 /// `take()` して捨てるだけ** (per-frame emit で最終値が出ているので release commit は不要)。
@@ -76,7 +73,6 @@ pub(super) fn take(
     ui: &mut Ui<'_, AppData>,
     app: &AppData,
     f: &ArrangementFrame<'_>,
-    response: &mut ArrangementResponse,
 ) -> (LiveSessions, ReleasedSessions) {
     let wid = f.wid;
     let pointer = f.pointer;
@@ -223,14 +219,13 @@ pub(super) fn take(
         let _ = state.playhead_drag.take();
     }
 
-    // M14 Phase 63k (#025): audio_drag overlay 用 clone と release 取り出し。
-    live.audio_drag = {
+    live.fade_drag = {
         let state: &mut ArrangementState = ui.widget_state(wid);
-        state.audio_drag
+        state.fade_drag
     };
-    released.audio_drag = if pointer.primary_just_released {
+    released.fade_drag = if pointer.primary_just_released {
         let state: &mut ArrangementState = ui.widget_state(wid);
-        state.audio_drag.take()
+        state.fade_drag.take()
     } else {
         None
     };
@@ -273,9 +268,7 @@ pub(super) fn take(
     }
 
     // M14 Phase 63n-3 (#028): automation_clip_drag overlay clone + release take。
-    // overlay は ghost clip rect を cached 外で重ねる、 release で 1 度だけ
-    // `MoveAutomationClips` / `CloneAutomationClipsLinked` / `CloneAutomationClipsIndependent` /
-    // `ResizeAutomationClips` / (短 click 時) `SelectAutomationClips` のいずれかを発行。
+    // overlay はゴーストを cached 外で重ね、 release で 1 度だけ確定する (`lane_clip_drag`)。
     live.automation_clip_drag = {
         let state: &mut ArrangementState = ui.widget_state(wid);
         state.automation_clip_drag.clone()
@@ -287,29 +280,9 @@ pub(super) fn take(
         None
     };
 
-    // M14 Phase 63n-8 (#033): automation_lasso_drag overlay clone + release take。
-    // overlay は drag 中の lasso rect を cached 外で描画 (style.automation_lasso_fill / border)、
-    // release で 1 度だけ `SelectAutomationPoints` を発行 (next 計算は anchor 時の modifier で
-    // replace / union / XOR 分岐)。
-    live.automation_lasso = {
-        let state: &mut ArrangementState = ui.widget_state(wid);
-        state.automation_lasso_drag
-    };
-    released.automation_lasso = if pointer.primary_just_released {
-        let state: &mut ArrangementState = ui.widget_state(wid);
-        state.automation_lasso_drag.take()
-    } else {
-        None
-    };
-    if live.automation_lasso.is_some() {
-        response.automation_lasso_active = true;
-    }
-
     // r.md #73: automation_segment_bend overlay clone + release take。
-    // overlay は drag 中の preview curve を cached 外で描画 (`preview_curve` で再 flatten した
-    // polyline を `automation_curve_bend_preview_color` で描く。 掴んでいる区間の base curve は
-    // cached 側が描かないので、 これが唯一の線)、 release で 1 度だけ
-    // `SetAutomationCurve { .., point_id, next }` を発行 (anchor と同値なら no-op)。
+    // overlay は drag 中の形を cached 外で描画し (そのクリップの線は cached 側が描かないので、 これが唯一の線)、
+    // release で 1 度だけ形を書き込む。
     //
     // **`live` の clone は `released` の take より前**。 release frame でも overlay が Some で
     // 残るので、 「base は既に skip、 preview はもう無い」 の 1 frame 抜けが起きない。
@@ -333,15 +306,12 @@ pub(super) struct Overlays {
     /// `(session, beat_delta, track_delta)`。 press 直後 (delta=0) から出す — 閾値ゲートを
     /// 張ると mouse down のハイライトが消える (r.md #24)。
     pub clip: Option<(ClipDragSession, f64, i32)>,
-    /// Resize ゴーストの最小長 (snap unit と `MIN_CLIP_LEN_BEATS` の大きい方)。
-    /// alt の真値は session の `last_alt` (r.md #68: preview ≠ commit を防ぐ)。
+    /// Resize ゴーストの最小長 ([`ArrangementFrame::min_clip_len`])。
     pub clip_min_len: f64,
-    pub audio: Option<AudioDragSession>,
-    pub point: Option<AutomationPointDragSession>,
+    pub fade: Option<FadeDrag>,
+    /// 点や線をドラッグ中の automation クリップ (途中経過を重ねたもの)。
+    pub edited_clips: Vec<lane_line::EditedClip>,
     pub automation_clip: Option<AutomationClipDragSession>,
-    /// r.md #73: 旧 `curve_param` (中央ハンドル) の差し替え。
-    pub segment_bend: Option<AutomationSegmentBendSession>,
-    pub lasso: Option<AutomationLassoSession>,
     pub section: Option<SectionDragSession>,
     pub reorder: Option<ReorderOverlay>,
     /// snap 適用済の loop preview 範囲 (commit と同一値)。
@@ -425,23 +395,8 @@ pub(super) fn overlays(
         compute_loop_drag_endpoints(&ld, cur_beat, &f.view.snap, f.zoom_x_px_per_beat)
     });
 
-    // M9 Phase 45f: drag overlay の Resize min_len は snap unit。 下限は model の
-    // `MIN_CLIP_LEN_BEATS` (= `resize_clip` の clamp と同じ値)。 r.md #68: ここが
-    // 0.05 だったので、 snap off (Alt) で 1/16 未満までゴーストが縮み、 release で
-    // 1/16 に戻る = preview ≠ commit だった。
-    // release 側 min_len と一貫させるため、 alt 真値は drag session の `last_alt` を使う
-    // (overlay と release commit が必ず同一 unit で確定する)。 overlay 不在時 (drag していない)
-    // は min_len 自体使われないので、 alt = false で適当な値で初期化しておけばよい。
-    const MIN_CLIP_LEN: f64 = common::model::MIN_CLIP_LEN_BEATS;
-    let overlay_alt = clip.as_ref().is_some_and(|(nd, _, _)| nd.last_alt);
-    let clip_min_len: f64 = if f.view.snap.is_active(overlay_alt) {
-        f.view
-            .snap
-            .beat_unit(f.zoom_x_px_per_beat)
-            .map_or(MIN_CLIP_LEN, |u| u.max(MIN_CLIP_LEN))
-    } else {
-        MIN_CLIP_LEN
-    };
+    // 縮められる下限は確定 (`release`) と同じ。ドラッグしていなければ使われない。
+    let clip_min_len = f.min_clip_len(clip.as_ref().is_some_and(|(nd, _, _)| nd.last_alt));
 
     // M10 Phase 46 → 101 (daw_01 #072): track reorder の drag preview geometry。
     // dist >= 閾値 のときのみ overlay 描画 (短 click 中は静止 = button click と区別がつかないため
@@ -482,21 +437,9 @@ pub(super) fn overlays(
     Overlays {
         clip,
         clip_min_len,
-        // M14 Phase 63k (#025): audio_drag overlay (ghost = drag 中の preview line / fade
-        // envelope / label) は cached 外で描画する。
-        audio: live.audio_drag,
-        // M14 Phase 63n-2 (#028): point ghost は drag 中の preview を新位置に上書き
-        // (cached 内描画は anchor 値のまま)。
-        point: live.point_drag,
-        // M14 Phase 63n-3 (#028): ghost rect は drag 中の preview (新位置 / 新長さ、
-        // cross-lane drop なら新 lane の body 内) を cached 外で重ねる。 base 描画 (cached 内) も
-        // 同 frame 表示されるが、 ghost が上に重なる。
+        fade: live.fade_drag,
+        edited_clips: lane_line::edited_clips(f, live),
         automation_clip: live.automation_clip_drag.clone(),
-        // r.md #73: 区間 bend は preview curve を cached 外で描画
-        // (drag 中のみ逆算した `preview_curve` で live update)。
-        segment_bend: live.automation_segment_bend,
-        // M14 Phase 63n-8 (#033): lasso rect を cached 外で描画。
-        lasso: live.automation_lasso,
         // M14 Phase 127 (daw_01 #105): Arranger レーン overlay 用 capture。
         section: live.section_drag,
         reorder,

@@ -34,40 +34,21 @@ use crate::widgets::select_modifier::SelectModifier;
 pub(crate) fn row_of(row: ArrangementRowKey) -> LauncherRow {
     match row {
         ArrangementRowKey::Track(id) => LauncherRow::Track(id),
-        ArrangementRowKey::Lane(l) => LauncherRow::Lane(common::model::AutomationLaneKey {
-            track: l.track,
-            lane: l.lane,
-        }),
+        ArrangementRowKey::Lane(l) => LauncherRow::Lane(l),
     }
 }
 
 /// widget のセルキー → handler のセルキー。**空セルは `None`**
 /// (handler 側の鍵は「実在するクリップ」を指す形なので、空セルは表現できない)。
 fn cell_of(cell: LauncherCellKey) -> Option<EvCellKey> {
-    // `ClipKey` は widget と model で **同じ型** (r.md #87 で mirror を畳んだ)。
-    // `AutomationClipKey` だけまだ widget 側の同名型が居るので詰め替える。
-    if let Some(k) = cell.clip_key() {
-        return Some(EvCellKey::Track(k));
-    }
-    cell.automation_clip_key().map(|k| {
-        EvCellKey::Lane(common::model::AutomationClipKey {
-            track: k.track,
-            lane: k.lane,
-            clip: k.clip,
-        })
-    })
+    cell.clip_key().map(EvCellKey::Track).or_else(|| cell.automation_clip_key().map(EvCellKey::Lane))
 }
 
-/// widget が掴んだアレンジのクリップ → handler の参照 (レーンの key は widget の mirror 型
-/// から common の型へ詰め替える、`cell_of` と同じ理由)。
+/// widget が掴んだアレンジのクリップ → handler の参照。
 fn clip_ref_of(r: WidgetClipRef) -> EvClipRef {
     match r {
         WidgetClipRef::Track(k) => EvClipRef::Track(k),
-        WidgetClipRef::Lane(k) => EvClipRef::Lane(common::model::AutomationClipKey {
-            track: k.track,
-            lane: k.lane,
-            clip: k.clip,
-        }),
+        WidgetClipRef::Lane(k) => EvClipRef::Lane(k),
     }
 }
 

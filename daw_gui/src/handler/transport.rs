@@ -181,6 +181,7 @@ impl AppData {
         self.resume_camera();
         self.cur.transport.playhead_beat = Some(beat);
         self.cur.transport.home_beat = Some(beat);
+        self.recordings_follow_seek(beat);
         // ensure-synced: 換算は song のテンポカーブを使う。 直前の BPM 編集が
         // 未 flush だと engine の再生グリッドが旧 tempo のままで seek 位置がずれる。
         // epoch 未変化なら no-op。
@@ -316,7 +317,7 @@ impl AppData {
     ///
     /// 録音セッションだけはここでも即座に閉じる。ユーザーが明示的に止めた以上、
     /// 観測が届くまでの数十 ms に鍵盤を叩いたぶんが録音に混ざってはいけない。
-    /// クローズは冪等なので二重に呼ばれても害はない。
+    /// クローズは冪等なので二重に呼ばれても害はない。つまみの録音も同じ (書き出しは、この直後の曲をそのまま焼く)。
     ///
     /// 読み込み待ちで預かった再生 (A7 の `pending_play`) も取り消す —
     /// 止めた後に読み込みが確定して (応答 / 失敗 / 読み込み中の device を消す undo) 勝手に走り出さないように。
@@ -324,14 +325,15 @@ impl AppData {
         self.cur.transport.pending_play = None;
         self.cur.transport.pending_play_record = None;
         self.cur.transport.pending_play_cell_from = None;
+        self.end_param_recordings();
         self.send_audio(AudioCommand::Stop { project: self.pk() });
         self.close_recording_session();
     }
 
     /// engine が止まったことを観測したときの後始末 (r.md #51)。
     ///
-    /// 手動停止・曲末の auto-stop・書き出し・パニック・子プロセスの crash が
-    /// **すべてここへ収束する**。 r.md #121: プレイヘッドは **止まった位置に留める**
+    /// 手動停止・曲末の auto-stop・書き出し・パニックが **すべてここへ収束する**
+    /// (子プロセスの crash だけは観測が来ないので、`recover_child` が自分で畳む)。 r.md #121: プレイヘッドは **止まった位置に留める**
     /// (ホームへは戻さない、 engine のカーソルも動かさない)。 次の Space は
     /// `start_transport` がホームへ頭出しする。
     pub(crate) fn on_transport_stopped(&mut self) {
@@ -339,17 +341,7 @@ impl AppData {
         // (旧実装は stop() が録音フラグに触れず、停止後も Rec が点灯したまま
         // 凍ったプレイヘッドへノートが積み上がっていた)。
         self.close_recording_session();
-        // Phase 4 Step C: recording session を transport stop でクローズ。
-        // Latch / Write の latched set + per-param 直近 record 位置を全て
-        // clear。 これで次の Play 時には latched / last_beat が空からスタート、
-        // touching しない limit 何も record されない (Touch / Latch / Write 共通)。
-        self.cur.recording.latched_param_gestures.clear();
-        self.cur.recording.recording_last_beat.clear();
-        // Phase 4 Step C-2: audio thread の recording bypass を解除 +
-        // 最新 song を送る (= curve eval に戻る瞬間に正しい point sequence
-        // が反映される)。 currently_recording_lanes は !is_playing なので
-        // 必ず empty に解決する。
-        self.sync_recording_lanes_with_audio();
+        self.update_param_recordings();
     }
 
     /// パニック — 鳴っている全ての音を即座に止める。
@@ -398,6 +390,15 @@ impl AppData {
         self.cur.transport.panic_reinit_due = Some(std::time::Instant::now());
         self.cur.transport.panic_release_pending = true;
         self.ui_ephemeral.status_message = "パニック: 全ての音を停止しました".into();
+    }
+
+    /// パニックの起こし直しが済んだ: engine の declick hold を解き、静かになった mix へフェードで戻す。続けてもう一度
+    /// 押されていて、その起こし直しがまだなら (`panic_reinit_due`)、前の返事では解かない。
+    pub(crate) fn release_panic(&mut self) {
+        if self.cur.transport.panic_release_pending && self.cur.transport.panic_reinit_due.is_none() {
+            self.cur.transport.panic_release_pending = false;
+            self.send_audio(AudioCommand::PanicRelease);
+        }
     }
 
     /// 再生ループ (ON/OFF + 範囲) を更新する **唯一の口**。 session state を書き、

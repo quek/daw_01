@@ -1059,12 +1059,8 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
                     all_points.iter().all(|p| cur.contains(p))
                 });
             if !points_done {
-                let prev = app.cur.selection.selected_automation_points.clone();
                 ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                    app.handle_event(AppEvent::SelectAutomationPoints {
-                        prev: prev.clone(),
-                        next: all_points.clone(),
-                    });
+                    app.handle_event(AppEvent::SelectAutomationPoints(all_points));
                 }));
             } else {
                 let all_clips = app.all_automation_clips_in_lane(lane);
@@ -1075,12 +1071,8 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
                         all_clips.iter().all(|c| cur.contains(c))
                     });
                 if !clips_done {
-                    let prev = app.cur.selection.selected_automation_clips.clone();
                     ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                        app.handle_event(AppEvent::SelectAutomationClips {
-                            prev: prev.clone(),
-                            next: all_clips.clone(),
-                        });
+                        app.handle_event(AppEvent::SelectAutomationClips(all_clips));
                     }));
                 } else {
                     let track = Some(lane.track);
@@ -1682,6 +1674,7 @@ mod tests {
         app.cur.view.pianoroll_snap_choice = 1; // 1/4
         app.cur.view.arrange_snap_enabled = false;
         app.cur.view.arrange_snap_choice = 0; // 1/2
+        app.cur.view.look.expanded_automation_tracks.insert(1);
         app.edit_song(|song| {
             let cid = song.alloc_content_id();
             let point = AutomationPoint { id: 1, time_beat: 4.6, value: 1.0, ..AutomationPoint::default() };
@@ -1700,17 +1693,18 @@ mod tests {
             app.cur.song_doc.song().clip_contents[&lane.clips[0].content_id].automation_points().expect("points")[0].time_beat
         };
         let ctrl = Modifiers { ctrl: true, ..Modifiers::empty() };
-        let point = crate::app::AutomationPointKeyRef { track_id: 1, lane_id: 1, clip_id: 1, point_idx: 0 };
+        let clip = common::model::AutomationClipKey { track: 1, lane: 1, clip: 1 };
+        let point = common::model::AutomationPointKey { clip, point: 1 };
 
         // 点を選んだ後にノートを選び直す → ノートだけ。
-        app.handle_event(AppEvent::SelectAutomationPoints { prev: Vec::new(), next: vec![point] });
+        app.handle_event(AppEvent::SelectAutomationPoints(vec![point]));
         app.handle_event(AppEvent::SetNoteSelection(vec![SELECTED_NOTE]));
         dispatch_arrow(&mut app, PhysicalKey::Char('U'), ctrl, 1);
         assert!((note_start(&app) - 4.0).abs() < 1e-9, "ノートは 1 拍の格子へ: {}", note_start(&app));
         assert!((point_time(&app) - 4.6).abs() < 1e-9, "点は動かない");
 
         // 点を選び直す → 点だけ。
-        app.handle_event(AppEvent::SelectAutomationPoints { prev: vec![point], next: vec![point] });
+        app.handle_event(AppEvent::SelectAutomationPoints(vec![point]));
         dispatch_arrow(&mut app, PhysicalKey::Char('U'), ctrl, 1);
         assert!((point_time(&app) - 4.0).abs() < 1e-9, "点は 2 拍の格子へ: {}", point_time(&app));
         assert!((note_start(&app) - 4.0).abs() < 1e-9);

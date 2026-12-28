@@ -94,16 +94,8 @@ fn widget_cells_to_handler(
     cells
         .iter()
         .filter_map(|c| {
-            if let Some(k) = c.clip_key() {
-                return Some(LauncherCellKey::Track(k));
-            }
-            c.automation_clip_key().map(|k| {
-                LauncherCellKey::Lane(common::model::AutomationClipKey {
-                    track: k.track,
-                    lane: k.lane,
-                    clip: k.clip,
-                })
-            })
+            let track = c.clip_key().map(LauncherCellKey::Track);
+            track.or_else(|| c.automation_clip_key().map(LauncherCellKey::Lane))
         })
         .collect()
 }

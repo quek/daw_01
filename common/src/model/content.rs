@@ -224,6 +224,13 @@ impl Clip {
         )
     }
 
+    /// 中身の編集で event の頭を左へ動かせる限界 (content-local 拍)。 content の頭 (0)、窓の左端を外へ伸ばしたクリップでは
+    /// その左端。
+    #[must_use]
+    pub fn leftmost_beat(&self) -> f64 {
+        self.content_offset_beats.min(0.0)
+    }
+
     /// この clip の song-absolute な占有範囲 `[start, start + length)`。
     #[must_use]
     #[inline]
@@ -326,7 +333,14 @@ pub struct EventFade {
 }
 
 impl EventFade {
-    /// event-local 拍 `local` (= event の左端から) の fade ゲイン (`0..=1`)。 event より前は `0`。
+    /// 区間 `(頭, 末尾)` (content-local 拍)。
+    #[must_use]
+    pub fn span(&self) -> (f64, f64) {
+        (self.start_in_clip_beats, self.start_in_clip_beats + self.len_beats)
+    }
+
+    /// event-local 拍 `local` (= event の左端から) の fade ゲイン (`0..=1`)。 event より前と、fade-out の
+    /// ランプが終わった後は `0`。
     ///
     /// **拍領域の fade envelope の SSoT** — 映像 (`video_playback`) / 画像 (`image_compose`) /
     /// 字幕 (`text_compose`) / アレンジ画面の描画が通る。 音 (`audio_clip_renderer`) は同じ
@@ -345,7 +359,7 @@ impl EventFade {
             gain *= crate::audio_render::fade_curve_at(progress, self.fade_in_curve);
         }
         let remaining = self.len_beats + self.fade_out_trail_beats - local;
-        if self.fade_out_beats > 0.0 && remaining > 0.0 && remaining < self.fade_out_beats {
+        if self.fade_out_beats > 0.0 && remaining < self.fade_out_beats {
             #[allow(clippy::cast_possible_truncation)]
             let progress = (remaining / self.fade_out_beats) as f32;
             gain *= crate::audio_render::fade_curve_at(progress, self.fade_out_curve);
@@ -365,6 +379,20 @@ impl EventFade {
         }
     }
 
+    /// 拍の軸を `factor` 倍した fade (位置・長さ・ランプ)。
+    #[must_use]
+    pub fn scaled(self, factor: f64) -> Self {
+        Self {
+            start_in_clip_beats: self.start_in_clip_beats * factor,
+            len_beats: self.len_beats * factor,
+            fade_in_beats: self.fade_in_beats * factor,
+            fade_out_beats: self.fade_out_beats * factor,
+            fade_in_lead_beats: self.fade_in_lead_beats * factor,
+            fade_out_trail_beats: self.fade_out_trail_beats * factor,
+            ..self
+        }
+    }
+
     /// 端 `edge` のカーブを替える (長さと張り出しはそのまま)。
     #[must_use]
     pub fn with_curve(self, edge: FadeEdge, curve: FadeCurve) -> Self {
@@ -377,12 +405,25 @@ impl EventFade {
     /// 頭 (位置と fade-in) は自分、尻 (終わりの拍と fade-out) は `tail` の区間 = 隣り合う 2 つをつないだ 1 つ。
     #[must_use]
     pub fn with_tail(self, tail: &Self) -> Self {
-        Self {
-            len_beats: tail.start_in_clip_beats + tail.len_beats - self.start_in_clip_beats,
-            fade_out_beats: tail.fade_out_beats,
-            fade_out_curve: tail.fade_out_curve,
-            fade_out_trail_beats: tail.fade_out_trail_beats,
-            ..self
+        Self { len_beats: tail.span().1 - self.start_in_clip_beats, ..self }.with_edge(FadeEdge::Out, tail)
+    }
+
+    /// 端 `edge` のランプ (長さ・カーブ・張り出し) を `from` のものにする。
+    #[must_use]
+    pub fn with_edge(self, edge: FadeEdge, from: &Self) -> Self {
+        match edge {
+            FadeEdge::In => Self {
+                fade_in_beats: from.fade_in_beats,
+                fade_in_curve: from.fade_in_curve,
+                fade_in_lead_beats: from.fade_in_lead_beats,
+                ..self
+            },
+            FadeEdge::Out => Self {
+                fade_out_beats: from.fade_out_beats,
+                fade_out_curve: from.fade_out_curve,
+                fade_out_trail_beats: from.fade_out_trail_beats,
+                ..self
+            },
         }
     }
 
@@ -396,7 +437,7 @@ impl EventFade {
     }
 
     /// 端 `edge` のランプの (長さ, 区間の外へ張り出している分)。
-    fn ramp(&self, edge: FadeEdge) -> (f64, f64) {
+    pub(super) fn ramp(&self, edge: FadeEdge) -> (f64, f64) {
         match edge {
             FadeEdge::In => (self.fade_in_beats, self.fade_in_lead_beats),
             FadeEdge::Out => (self.fade_out_beats, self.fade_out_trail_beats),
@@ -940,35 +981,16 @@ pub enum StretchMode {
     Slice,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, Encode, Decode)]
+/// fade の線の形 (進度 0 = 無音 → 1 = フル)。式は [`crate::audio_render::fade_curve_at`]。
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, Encode, Decode)]
 pub enum FadeCurve {
     #[default]
     Linear,
+    /// 進度の 2 乗。
     Exponential,
     SCurve,
-}
-
-impl FadeCurve {
-    /// Vertical drag で次の curve に進める (`Linear → Exponential → SCurve → Linear`)。
-    /// r.md #38 で arrangement widget の mirror enum を撤去し、 順送りの SSoT をここに移した。
-    #[must_use]
-    pub fn next(self) -> Self {
-        match self {
-            FadeCurve::Linear => FadeCurve::Exponential,
-            FadeCurve::Exponential => FadeCurve::SCurve,
-            FadeCurve::SCurve => FadeCurve::Linear,
-        }
-    }
-
-    /// ghost label / debug 表示用の英語名 (Bitwig / Reaper と整合)。
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            FadeCurve::Linear => "Linear",
-            FadeCurve::Exponential => "Exponential",
-            FadeCurve::SCurve => "SCurve",
-        }
-    }
+    /// 線を引いて曲げた形 ([`crate::curve::arc`])。`bend` が負ならふくらみ、正ならへこむ。
+    Arc { bend: f32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode)]

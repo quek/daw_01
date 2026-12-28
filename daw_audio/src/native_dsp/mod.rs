@@ -7,7 +7,7 @@
 //! ON/OFF (bypass) と切り替えの crossfade は呼び出し側 (`graph::native::run_native`) が持つので、
 //! ここの `process` は常に「効いている」ものとして処理する。
 //!
-//! RT 規約: 確保・ロック・I/O なし。三角関数を呼ぶ係数の組み直しは値が変わった buffer だけ。
+//! RT 規約: 確保・ロック・I/O なし。三角関数を呼ぶ係数の組み直しは、値が変わった区間だけ。
 //! Comp / EQ / Bus Comp / Tone EQ の状態は固定長なので引き継ぎ ([`NativeDsp::adopt_state_from`])
 //! は構造体のコピー、Reverb / Delay / Auto Filter は遅延メモリを持つので **swap で move** する。
 //! どちらも RT 上では確保も解放もしない — 遅延メモリを確保するのは [`NativeDsp::new`]
@@ -32,6 +32,9 @@ use common::model::{NativeKind, NativeParams};
 
 pub use limiter::MasterLimiterState;
 
+/// 動いている値から係数を作り直す間隔 (サンプル)。変調の刻み (64) では、速い動きが段になって聞こえる。
+pub const CONTROL: usize = 16;
+
 /// 内蔵 device の遅れ (サンプル)。compile 時の Song の値で決まり、bypass 中も同じ (`run_native` が素通しも同じだけ遅らせる)。
 #[must_use]
 pub fn native_latency(params: &NativeParams) -> usize {
@@ -41,7 +44,7 @@ pub fn native_latency(params: &NativeParams) -> usize {
     }
 }
 
-/// [`NativeDsp::process`] に渡す 1 buffer。
+/// [`NativeDsp::process`] に渡す 1 区間 (値が動かなければ buffer 全体、動く間は [`CONTROL`] サンプル)。
 pub struct NativeBlock<'a> {
     /// 処理するバス (in-place)。
     pub l: &'a mut [f32],
@@ -56,22 +59,20 @@ pub struct NativeBlock<'a> {
     /// SC Listen: SC フィルタを通した後の検出信号の書き先 (`NativeKind::accepts_listen` でない種類では常に `None`)。
     /// バス自体は通常どおり処理する。
     pub listen_out: Option<(&'a mut [f32], &'a mut [f32])>,
-    /// 曲の中の位置と device ごとの値 (Auto Filter の LFO)。
-    pub at: BlockAt<'a>,
+    /// 曲の中の位置と乱数の種 (Auto Filter の LFO)。
+    pub at: BlockAt,
 }
 
-/// buffer の頭の曲の位置と、時間で動く device だけが使う値。
+/// 区間の頭の曲の位置と、時間で動く device だけが使う値。
 #[derive(Clone, Copy, Default)]
-pub struct BlockAt<'a> {
+pub struct BlockAt {
     pub playing: bool,
     pub beat: f64,
     pub secs: f64,
-    /// buffer の頭の絶対サンプル位置 (続きかどうかの判定)。
+    /// 区間の頭の絶対サンプル位置 (続きかどうかの判定)。
     pub first_sample: u64,
     /// 乱数の波形の種 (device id)。
     pub seed: u64,
-    /// LFO が動かす値のサンプルごとの列 (オートメーションか変調があるとき)。
-    pub main: Option<&'a [f32]>,
 }
 
 /// 内蔵 device 1 台ぶんの DSP 状態 (種類ごと)。

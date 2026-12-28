@@ -33,6 +33,8 @@ pub(super) struct ArrangementFrame<'a> {
     pub selected_tracks: &'a [u32],
     pub selected_automation_clips: &'a [AutomationClipKey],
     pub selected_automation_points: &'a [AutomationPointKey],
+    /// 値を数値で入力している点。
+    pub editing_point: Option<AutomationPointKey>,
 
     // ---- rect 分割 ----
     pub rect: Rect,
@@ -89,6 +91,18 @@ pub(super) struct ArrangementFrame<'a> {
     /// **hover 用**のポインタ位置 (`Ui::hover_pos`)。 別 widget がドラッグ中は `None`
     /// (r.md #124)。 当たり判定 (press / release / drop) は `pointer.pos` を使う。
     pub hover_pos: Option<(f32, f32)>,
+}
+
+impl ArrangementFrame<'_> {
+    /// 端のドラッグで縮められる下限 (拍): スナップの 1 目盛。スナップが切れていれば model の下限
+    /// (`resize_clip` の clamp と同じ値)。`alt` は session の `last_alt`。
+    ///
+    /// ゴーストと確定が同じ値を使う (r.md #68: 別々に持つと、最小長の近くで見えていた長さと確定した長さがずれる)。
+    pub(super) fn min_clip_len(&self, alt: bool) -> f64 {
+        let snap = &self.view.snap;
+        let unit = snap.is_active(alt).then(|| snap.beat_unit(self.zoom_x_px_per_beat)).flatten();
+        unit.unwrap_or(0.0).max(common::model::MIN_CLIP_LEN_BEATS)
+    }
 }
 
 /// retained state (`ArrangementState`) の id。`docs/plan_project_tabs.md` §5.6: タブごとに
@@ -219,6 +233,7 @@ pub(super) fn build<'a>(
         selected_tracks,
         selected_automation_clips,
         selected_automation_points,
+        editing_point: built.editing_point,
         rect,
         header_pane,
         ruler,

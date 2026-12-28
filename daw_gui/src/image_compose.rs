@@ -78,7 +78,7 @@ pub struct ActiveImageFrame {
 ///
 /// v35 (r.md #87): 「どのクリップを、どの拍で見るか」は
 /// [`RowTimeline::track_scan`] が、オートメーションレーンの値は
-/// [`RowTimeline::lane_value`] が行ごとに解く — 映像 / 字幕と**同じ 1 本**。
+/// [`RowTimeline::param_value`] が行ごとに解く — 映像 / 字幕と**同じ 1 本**。
 /// アレンジ主導の行は従来と完全に同一の経路になる。
 ///
 /// Muted events and events whose fade envelope evaluates to 0 are
@@ -253,7 +253,7 @@ impl<'a> ImageLaneIndex<'a> {
 /// lane で override する。 lane が存在し enabled / clip カバー範囲内 /
 /// point 列を持つ場合のみ lane の値、 さもなくば event の値を返す。 lane
 /// 探索は呼び出し前に [`ImageLaneIndex`] へ済ませてあるので、 ここでは
-/// index 参照 + `RowTimeline::lane_value` のみ。
+/// index 参照 + `RowTimeline::param_value` のみ。
 fn resolve_image_fields(
     lanes: &ImageLaneIndex<'_>,
     song: &Song,
@@ -274,10 +274,7 @@ fn resolve_image_fields(
         let target = AutomationTarget::ImageBuiltin(param);
         // r.md #87: lane の値はレーン行の主導権で供給元が変わる (アレンジ行は
         // song 拍で `lane.clips`、ランチャー行はセル 1 つ、停止中は既定値)。
-        let base = match lane {
-            Some(l) => rows.lane_value(track.id, l, song),
-            None => f64::from(fallback),
-        };
+        let base = rows.param_value(track.id, lane, song, f64::from(fallback));
         let v = common::automation::apply_modulation_with_plane(
             &target,
             base,

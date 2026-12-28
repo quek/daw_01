@@ -93,16 +93,13 @@ pub(crate) fn build_mod(
         .collect();
     let edit = d.armed.map(|(c, cur, sid)| {
         let track_id = d.track_id;
-        let base_norm = d.base_norm;
         let edit_target = target.clone();
-        let plugin_range = app.plugin_param_range(&target);
+        let (range, model_base) = (app.target_scale(&target), domain.to_model(&target, display_base));
         let f: OnModChange = Box::new(move |new_depth_display: f64| {
-            // 表示 depth → model 正規化 depth (affine / 回転 / log すべてここで逆変換)。
-            let reach_model = domain.to_model(&edit_target, display_base + new_depth_display);
-            let reach_norm =
-                f64::from(common::automation::plain_to_norm_ranged(&edit_target, reach_model, plugin_range));
+            // 届かせたい値 → 変調の深さ (`inspector_mod_data` の逆)。
+            let reach = domain.to_model(&edit_target, display_base + new_depth_display);
             #[allow(clippy::cast_possible_truncation)]
-            let norm_depth = (reach_norm - base_norm).clamp(-1.0, 1.0) as f32;
+            let depth = range.offset_to(model_base, reach).clamp(-1.0, 1.0) as f32;
             let t = edit_target.clone();
             Edit::mutate(move |app: &mut AppData| {
                 // 未割当 (target, source) への初回ドラッグで routing を作る。
@@ -115,7 +112,7 @@ pub(crate) fn build_mod(
                     track_id,
                     target: t,
                     source_id: sid,
-                    depth: norm_depth,
+                    depth,
                 });
             })
         });

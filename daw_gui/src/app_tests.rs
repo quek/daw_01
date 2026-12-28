@@ -29,11 +29,11 @@ mod lipsync_merge_tests {
 
 #[cfg(test)]
 mod lipsync_fingerprint_tests {
-    //! `lipsync_input_fingerprint` が「口パク出力に影響する入力が変わったときだけ」
+    //! 口パクの入力の fingerprint が「口パク出力に影響する入力が変わったときだけ」
     //! 変化することを保証する。報告バグ (背景 track の rename で口パクが再生成
     //! される) の回帰ガード + 入力フィールド選択の精度ガード。
-    use crate::app::AppData;
     use crate::app_types::track_with;
+    use crate::handler::voicevox::lipsync::LipsyncOrder;
     use common::model::{Clip, ClipContent, MidiContent, MouthMap, Note, Song};
 
     const MOUTH_TRACK_ID: u32 = 2;
@@ -88,7 +88,7 @@ mod lipsync_fingerprint_tests {
     }
 
     fn fp(song: &Song) -> u64 {
-        AppData::lipsync_input_fingerprint(song, MOUTH_TRACK_ID)
+        LipsyncOrder::new(song, MOUTH_TRACK_ID, 60.0).fingerprint
     }
 
     fn first_note(song: &mut Song, f: impl FnOnce(&mut Note)) {

@@ -522,7 +522,7 @@ fn dragging_the_envelope_point_moves_decay_and_sustain_together() {
     let (decay, sustain) = (fm4::op_param(1, OpParam::Decay), fm4::op_param(1, OpParam::Sustain));
     let before = (h.value(id, decay), h.value(id, sustain));
     let values = STAGES.map(|(p, _)| h.value(id, fm4::op_param(1, p)) as f32);
-    let point = EnvAxes::new(l.envelope).points(values)[1];
+    let point = EnvAxes::new(l.envelope, 1).points(values)[1];
     let depth = h.app.cur.song_doc.undo_depth();
     h.drag(point, (-30.0, -20.0));
     let after = (h.value(id, decay), h.value(id, sustain));
@@ -694,7 +694,7 @@ fn closing_by_key_ends_what_is_held() {
         h.toggle_window(id);
         let (x, y) = if point {
             let values = STAGES.map(|(p, _)| h.value(id, fm4::op_param(0, p)) as f32);
-            EnvAxes::new(layout::large(h.window(id)).ops[0].envelope).points(values)[1]
+            EnvAxes::new(layout::large(h.window(id)).ops[0].envelope, 0).points(values)[1]
         } else {
             center(large_cells(h.window(id))[3].1)
         };
@@ -1181,7 +1181,7 @@ fn whole_numbers_stay_whole_and_only_moved_axes_are_recorded() {
 
     let envelope = layout::compact(panel).envelope;
     let values = STAGES.map(|(p, _)| h.value(id, fm4::op_param(0, p)) as f32);
-    let point = EnvAxes::new(envelope).points(values)[1];
+    let point = EnvAxes::new(envelope, 0).points(values)[1];
     let depth = h.app.cur.song_doc.undo_depth();
     h.press(point);
     h.hold(point);

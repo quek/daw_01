@@ -1,8 +1,14 @@
 //! 画像 / 映像クリップの端を外へ伸ばすと、伸ばした分にも絵が映る。もともと空いていた所は空いたままで、アニメーション画像は
 //! どの編集をしても、もともと映っていた拍に同じコマが映る。
+//!
+//! 端の fade は、絵も音も見えている端に付く。
 
-use common::model::{ClipContent, FadeEdge, ImageContent, ImageEvent, TextContent, VideoContent, VideoEvent};
-use daw_gui::app::{AppData, AppEvent};
+use common::model::{
+    AudioContent, AudioEvent, AudioSource, AudioSourcePath, ClipContent, FadeEdge, ImageContent, ImageEvent, LaneRef, TextContent, VideoContent, VideoEvent,
+};
+use daw_gui::app::{AppData, AppEvent, ClipEventRef};
+use daw_gui::clipboard::sanitize_audio_events;
+use daw_gui::event::AudioEventTrimSide;
 use daw_gui::event_launcher::{LauncherCellKey, LauncherEvent, LauncherRow};
 use daw_gui::image_compose::active_image_sources_at;
 use daw_gui::launcher_time::RowTimeline;
@@ -128,6 +134,138 @@ fn 端の_fade_は端と一緒に動く() {
     }
 }
 
+/// 音声クリップの端を縮めると、自分だけの中身なら fade が付いてくる。リンクしていれば隠れるだけで、付け直すとどの口からでも
+/// 見えている端に付く。隠れた端が見えているリンク先は変わらない。
+#[test]
+fn 縮めた音声クリップの_fade_は見えている端に付く() {
+    let by_square = |app: &mut AppData| {
+        let target = ClipEventRef { clip: key(1), event: 0 };
+        app.handle_event(AppEvent::SetRunFadeBeats { target, edge: FadeEdge::Out, beats: 1.0 });
+    };
+    let by_field = |app: &mut AppData| {
+        app.handle_event(AppEvent::SetClipFadeBeats {
+            target: key(1),
+            kind: ClipBandKind::Audio,
+            edge: FadeEdge::Out,
+            beats: 1.0,
+        });
+    };
+    let by_auto_fade = |app: &mut AppData| {
+        app.handle_event(AppEvent::SelectClip { target: key(1), additive: false });
+        app.handle_event(AppEvent::AutoFadeSelectedClips);
+    };
+    // 4 ms (120 BPM)。
+    let auto = 0.008;
+    type Way<'a> = (&'a str, &'a dyn Fn(&mut AppData), f64);
+    let ways: [Way<'_>; 3] =
+        [("正方形", &by_square, 1.0), ("インスペクタの欄", &by_field, 1.0), ("Auto-Fade", &by_auto_fade, auto)];
+    let drawn = |app: &AppData, i: usize| {
+        let song = app.cur.song_doc.song();
+        let clip = &song.tracks[0].clips[i];
+        let fades = clip.fades(&song.clip_contents[&clip.content_id]);
+        fades.iter().map(|(_, f)| (f.span(), f.visible_beats(FadeEdge::Out))).collect::<Vec<_>>()
+    };
+    let event = AudioEvent { id: 1, event_length_beats: 4.0, fade_out_beats: 0.5, ..AudioEvent::default() };
+    let audio = ClipContent::Audio(AudioContent { events: vec![event], next_event_id: 2 });
+    let mut own = app_with_clips(vec![(0.0, 4.0, audio.clone())]);
+    for end in [3.0, 1.5, 4.0] {
+        resize(&mut own, 1, 0.0, end);
+        assert_eq!(drawn(&own, 0), [((0.0, end), 0.5)]);
+    }
+
+    for (way, edit, beats) in ways {
+        let mut app = app_with_clips(vec![(0.0, 4.0, audio.clone()), (8.0, 4.0, image(1.0))]);
+        link(&mut app);
+        resize(&mut app, 1, 0.0, 3.0);
+        assert_eq!(drawn(&app, 0), [((0.0, 3.0), 0.0)], "{way}: 前提: 端は隠れている");
+        edit(&mut app);
+        assert_eq!(drawn(&app, 0), [((0.0, 3.0), beats)], "{way}");
+        assert_eq!(drawn(&app, 1), [((0.0, 4.0), 0.5)], "{way}: リンク先");
+        // 端を伸ばし直すと、隠れていた続きが出て、fade は端に付いてくる。
+        resize(&mut app, 1, 0.0, 4.0);
+        assert_eq!(drawn(&app, 0), [((0.0, 4.0), beats)], "{way}: 伸ばし直す");
+    }
+}
+
+/// 音声の端を何度に分けて動かしても、音と fade は最後の端の位置だけで決まる (片を丸ごと通り過ぎてから戻しても)。
+#[test]
+fn 音声の端は_どう動かしても最後の位置だけで決まる() {
+    let piece = |i: u32| AudioEvent {
+        id: i + 1,
+        event_start_in_clip_beats: f64::from(i),
+        event_length_beats: 1.0,
+        fade_in_beats: if i == 0 { 0.25 } else { 0.0 },
+        fade_out_beats: if i == 3 { 0.25 } else { 0.0 },
+        ..AudioEvent::default()
+    };
+    let content = ClipContent::Audio(AudioContent { events: (0..4).map(piece).collect(), next_event_id: 5 });
+    let after = |steps: &[(f64, f64)]| {
+        let mut app = app_with_clips(vec![(0.0, 4.0, content.clone())]);
+        for &(start, end) in steps {
+            resize(&mut app, 1, start, end);
+        }
+        let song = app.cur.song_doc.song();
+        song.clip_contents[&song.tracks[0].clips[0].content_id].clone()
+    };
+    assert_eq!([after(&[(1.5, 4.0), (0.0, 4.0)]), after(&[(0.0, 2.5), (0.0, 4.0)])], [content.clone(), content.clone()]);
+    for (near, far) in [((0.5, 4.0), (1.5, 4.0)), ((0.0, 3.5), (0.0, 2.5))] {
+        assert_eq!(after(&[near, far, (0.0, 4.0)]), content, "{near:?} {far:?}");
+        assert_ne!(after(&[near]), content, "前提: fade は端に付いて動く");
+        assert_eq!(after(&[near, far, near]), after(&[near]), "{near:?} {far:?}");
+        assert_eq!(after(&[far, near]), after(&[near]), "{near:?} {far:?}");
+    }
+}
+
+/// 左端を外へ伸ばして負の拍から始まるようになった音も、コピーで消えず、オーディオエディタの編集で飛ばない。
+#[test]
+fn 負の拍から始まる音も_コピーと編集で動かない() {
+    let event = AudioEvent { id: 1, source_id: 1, event_length_beats: 3.0, take_head_beats: 1.0, ..AudioEvent::default() };
+    let events = |app: &AppData| {
+        let song = app.cur.song_doc.song();
+        song.clip_contents[&song.tracks[0].clips[0].content_id].audio_events().expect("audio").to_vec()
+    };
+    let content = ClipContent::Audio(AudioContent { events: vec![event], next_event_id: 2 });
+    let mut app = app_with_clips(vec![(4.0, 4.0, content)]);
+    app.edit_song(|song| {
+        let path = AudioSourcePath::Absolute("take.wav".into());
+        let source = AudioSource { path, sample_rate: 48_000, channels: 1, frames: 480_000, original_bpm: None, root_key: None };
+        song.media.audio_sources.insert(1, source);
+    });
+    resize(&mut app, 1, 3.0, 8.0);
+    assert_eq!(events(&app)[0].event_start_in_clip_beats, -1.0, "前提");
+    assert_eq!(sanitize_audio_events(events(&app)), events(&app));
+
+    let start_after = |app: &mut AppData, event: AppEvent| {
+        app.handle_event(event);
+        events(app)[0].event_start_in_clip_beats
+    };
+    let trim = |delta_beats| AppEvent::SetAudioEventTrim { clip: key(1), event_idx: 0, side: AudioEventTrimSide::Left, delta_beats };
+    let place = |new_start_beats| AppEvent::SetAudioEventStart { clip: key(1), event_idx: 0, new_start_beats };
+    assert_eq!(start_after(&mut app, trim(0.25)), -0.75);
+    assert_eq!(start_after(&mut app, trim(-0.25)), -1.0);
+    assert_eq!(start_after(&mut app, place(-0.75)), -0.75);
+    assert_eq!(start_after(&mut app, place(-3.0)), -1.0, "クリップの左端で止まる");
+}
+
+/// 分割した片方を Audio Editor で開いて全部選ぶと、窓に隠れたもう片方の片も選ばれる。それでも欄に入れた fade は見えて
+/// いる端に付き、欄はその値を示す。
+#[test]
+fn 隠れた片ごと選んで入れた_fade_は欄に出る() {
+    let event = AudioEvent { id: 1, event_length_beats: 4.0, ..AudioEvent::default() };
+    let audio = ClipContent::Audio(AudioContent { events: vec![event], next_event_id: 2 });
+    for (start, edge) in [(0.0, FadeEdge::Out), (2.0, FadeEdge::In)] {
+        let mut app = app_with_clips(vec![(0.0, 4.0, audio.clone())]);
+        split_clip(&mut app, 1, 2.0);
+        let half = app.cur.song_doc.song().tracks[0].clips.iter().find(|c| c.start_beat == start).expect("片方").id;
+        app.cur.peph.audio_editor_clip = Some(key(half));
+        app.handle_event(AppEvent::SetTimeSelection { start_beat: 0.0, end_beat: 4.0, lanes: vec![LaneRef::AudioLane(key(half))] });
+        assert_eq!(app.selected_audio_event_indices(), [0, 1], "前提: 隠れた片も選ばれている");
+        app.handle_event(AppEvent::SetClipFadeBeats { target: key(half), kind: ClipBandKind::Audio, edge, beats: 0.5 });
+        let fade = app.audio_first_fade(key(half)).expect("fade");
+        assert_eq!((fade.span(), fade.visible_beats(edge)), ((start, start + 2.0), 0.5), "{edge:?}");
+    }
+}
+
 /// 同じ中身を見ているほかのクリップの見え方は、端を動かしても変わらない。変わってしまうときだけ、動かしたクリップが
 /// 自分の中身を持つ。
 #[test]
@@ -145,6 +283,16 @@ fn リンクした画像の端を動かしてもほかのクリップは変わ�
     resize(&mut app, 1, 0.0, 6.0);
     assert!(alpha(&app, 4.5) > 0.0, "伸ばした所にも映る");
     assert_eq!(shown(&app), before, "隣の空いた所は空いたまま");
+
+    // 2 本目は fade の所だけを見ている (1 本目の端を外へ伸ばすと、fade は新しい端へ動く)。
+    for (offset, (start, end), old, new) in [(0.0, (2.0, 8.0), 4.5, 2.5), (3.0, (4.0, 10.0), 7.5, 9.5)] {
+        let mut app = app_with_clips(vec![(4.0, 4.0, faded_image(4.0, 1.0)), (12.0, 1.0, image(1.0))]);
+        link(&mut app);
+        app.edit_song(|song| song.tracks[0].clips[1].content_offset_beats = offset);
+        assert_eq!([alpha(&app, old), alpha(&app, 12.5)], [0.5; 2]);
+        resize(&mut app, 1, start, end);
+        assert_eq!([alpha(&app, old), alpha(&app, new), alpha(&app, 12.5)], [1.0, 0.5, 0.5]);
+    }
 
     // 見えている所が変わらない伸ばし方ではリンクを保つ。
     let mut app = app_with_clips(vec![(4.0, 4.0, image(4.0)), (8.0, 4.0, image(1.0))]);

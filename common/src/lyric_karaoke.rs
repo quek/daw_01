@@ -137,5 +137,11 @@ mod tests {
         assert!((karaoke_at(&c, 3.0).unwrap().sung_chars - 1.0).abs() < 1e-6);
         assert!((karaoke_at(&c, 3.5).unwrap().sung_chars - 1.5).abs() < 1e-6);
         assert!((karaoke_at(&c, 4.5).unwrap().sung_chars - 2.0).abs() < 1e-6);
+        // 左端を外へ伸ばしたクリップの、中身の頭より前のノートでも同じ。
+        let mut early = c.clone();
+        early.notes.iter_mut().for_each(|n| n.start_beat -= 3.0);
+        for beat in [-0.5, 1.5, 3.0, 3.5, 4.5] {
+            assert_eq!(karaoke_at(&early, beat - 3.0), karaoke_at(&c, beat), "{beat}");
+        }
     }
 }

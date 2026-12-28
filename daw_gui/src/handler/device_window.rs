@@ -3,7 +3,7 @@
 //!
 //! 描くのは `view::device_windows`。値は Song の device が持ち (`PluginInstance::param_values`)、ここにあるのは「見方の都合」だけ (`*` は付かない)。
 
-use common::model::AutomationTarget;
+use common::model::{AutomationTarget, ParamRange};
 use common::protocol::{PluginParamInfo, plugin_param_flags};
 
 use crate::state::AppData;
@@ -89,6 +89,16 @@ impl AppData {
         let AutomationTarget::PluginParam { device_id, param_id, .. } = target else { return false };
         self.plugin_param_info(*device_id, *param_id).is_some_and(|i| i.flags & plugin_param_flags::STEPPED != 0)
             && self.plugin_node(*device_id).is_some_and(|(p, _)| p.song_owns_param_values())
+    }
+
+    /// `target` の目盛と値域 ([`target_range`](common::automation::target_range) に、プラグインの実 min/max と内蔵シンセの
+    /// 段を足したもの)。レーンの点を描く / 動かす / 写す所は、どこもこれで高さと値を行き来する。
+    #[must_use]
+    pub fn target_scale(&self, target: &AutomationTarget) -> ParamRange {
+        match self.plugin_param_range(target) {
+            Some((lo, hi)) if self.param_is_whole(target) => ParamRange::Whole { lo, hi },
+            range => common::automation::target_range(target, range),
+        }
     }
 
     /// `DeviceEvent::ToggleDeviceWindow`。

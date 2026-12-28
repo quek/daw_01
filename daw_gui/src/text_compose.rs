@@ -78,7 +78,7 @@ pub struct ActiveTextFrame {
 ///
 /// v35 (r.md #87): 「どのクリップを、どの拍で見るか」は
 /// [`RowTimeline::track_scan`] が、オートメーションレーンの値は
-/// [`RowTimeline::lane_value`] が行ごとに解く — 映像 / 画像と**同じ 1 本**。
+/// [`RowTimeline::param_value`] が行ごとに解く — 映像 / 画像と**同じ 1 本**。
 pub fn active_text_sources_at(
     song: &Song,
     rows: &RowTimeline<'_>,
@@ -240,10 +240,7 @@ fn resolve_text_fields(
     // r.md #87: lane の値はレーン行の主導権で供給元が変わる (アレンジ行は song 拍で
     // `lane.clips`、ランチャー行はセル 1 つ、停止中は既定値)。
     let base_for = |field: TextBuiltinParam, fallback: f32| -> f64 {
-        match lane_index.get(&field) {
-            Some(l) => rows.lane_value(track.id, l, song),
-            None => f64::from(fallback),
-        }
+        rows.param_value(track.id, lane_index.get(&field).copied(), song, f64::from(fallback))
     };
     let plain = |field: TextBuiltinParam| -> f32 {
         let target = AutomationTarget::TextBuiltin(field);

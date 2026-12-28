@@ -205,15 +205,15 @@ impl DelayParam {
     pub fn range(self) -> ParamRange {
         match self {
             Self::Sync | Self::Link | Self::Freeze => ParamRange::Toggle,
-            Self::DivL | Self::DivR => ParamRange::Stepped { count: 18 },
+            Self::DivL | Self::DivR => ParamRange::steps(18),
             Self::TimeL | Self::TimeR => ParamRange::Log { lo: 1.0, hi: 5_000.0 },
             Self::OffsetL | Self::OffsetR => ParamRange::Linear { lo: -33.0, hi: 33.0 },
             Self::Feedback | Self::Cross | Self::ModDepth | Self::Mix => ParamRange::Linear { lo: 0.0, hi: 100.0 },
-            Self::Pattern => ParamRange::Stepped { count: 4 },
-            Self::Mode => ParamRange::Stepped { count: 3 },
+            Self::Pattern => ParamRange::steps(4),
+            Self::Mode => ParamRange::steps(3),
             Self::Hp => ParamRange::LogWithOff { lo: 20.0, hi: 2_000.0 },
             Self::Lp => ParamRange::Log { lo: 200.0, hi: 20_000.0 },
-            Self::Drive => ParamRange::Stepped { count: 4 },
+            Self::Drive => ParamRange::steps(4),
             Self::ModRate => ParamRange::Log { lo: 0.01, hi: 20.0 },
             Self::Width => ParamRange::Linear { lo: 0.0, hi: 200.0 },
         }
