@@ -1,15 +1,15 @@
 //! handler::unsaved_storage — 取り込み / 生成したメディアの置き場 ([`crate::media_dest`]) の解決と、
-//! 未保存の文書の置き場 ([`crate::unsaved_place`]) の持ち主としての操作 (書く前の使用中の記録 /
-//! 別の文書の置き場から運んできた媒体の複製 / 保存後・破棄時の後始末)。
+//! 未保存の文書の置き場 ([`crate::unsaved_place`]) の持ち主としての操作 (書く前の使用中の記録 / 保存した曲の印と
+//! 引き継ぎ / 別の文書の置き場から運んできた媒体の複製 / 保存後・破棄時の後始末)。
 
 use std::path::{Path, PathBuf};
 
 use common::app_dirs::AppDirs;
-use common::model::{AudioSourcePath, ImageSourcePath, MediaManifest, VideoSourcePath};
+use common::model::{AudioSourcePath, ImageSourcePath, MediaManifest, Song, VideoSourcePath};
 
 use crate::media_dest::{MediaDest, MediaPool, TransferMode};
 use crate::state::{AppData, SongDoc};
-use crate::unsaved_place::UnsavedPlace;
+use crate::unsaved_place::{Mark, UnsavedPlace};
 
 impl AppData {
     /// 保存済みプロジェクトのディレクトリ (`samples/` の親)。未保存なら `None`。
@@ -39,7 +39,7 @@ impl AppData {
     /// 別の文書から運んできた媒体の写し (clipboard / タブ間ドラッグ) のうち、**別の文書の未保存の
     /// 置き場** かトラックプリセットの中にあるものをこの文書の置き場 (保存済みなら bundle) へ複製し、写しのパスを張り替える。
     ///
-    /// 置き場の持ち主はその文書だけ (保存で自分の bundle へ移し、閉じたら消す) なので、パスを
+    /// 置き場はその文書のもの (保存で自分の bundle へ移し、要らなくなれば消す) なので、パスを
     /// 借りたまま取り込むと、持ち主の保存 / 破棄で貼り先の音源が消える。複製できなかったもの
     /// (元が既に無い) はパスを変えない (decode が「見つからない」を出す)。戻り値 = 複製が
     /// 要るものを全部複製できたか。
@@ -109,9 +109,8 @@ impl AppData {
     }
 
     /// この文書の未保存の置き場のフォルダ (作ってあるかは問わない)。
-    pub(crate) fn own_unsaved_place_dirs(&self, dirs: &AppDirs) -> Vec<PathBuf> {
-        let id = self.cur.song_doc.unsaved.id();
-        MediaPool::UNSAVED_ROOTS.iter().map(|pool| pool.unsaved_dir(dirs, id)).collect()
+    pub(crate) fn own_unsaved_place_dirs(&self, dirs: &AppDirs) -> [PathBuf; 2] {
+        MediaPool::unsaved_dirs(dirs, self.cur.song_doc.unsaved.id())
     }
 
     /// live か undo / redo のどれかの媒体が `place` の中のファイルを指しているか。
@@ -122,18 +121,52 @@ impl AppData {
             .any(|song| crate::media_bundle::references_inside(song, place))
     }
 
-    /// 保存済みの文書の未保存の置き場を、live / undo / redo のどれも指さず、進行中の Bounce / Glue も書いて
-    /// いなければ消す (保存の後 / [`Self::settle_unsaved_place_of_saved_doc`])。指すものが残っていれば置き場ごと
+    /// 保存済みの文書の未保存の置き場を、live / undo / redo のどれも指さず、進行中の Bounce / Glue / 録音も書いて
+    /// いなければ消す (保存の後は `written` = 書いた曲 / [`Self::settle_unsaved_place_of_saved_doc`])。指すものが残っていれば置き場ごと
     /// 残す — 保存で運べなかった実体 (Bounce / Sampler の出力はほかに実体が無い) や、オフライン描画中の保存で
-    /// 書き換えられなかった live の参照先。残った参照は sidecar の autosave の前か次の保存で運ばれ、保存せずに
-    /// 閉じれば置き場ごと消える。
-    pub(crate) fn release_unsaved_place_if_unreferenced(&mut self) {
+    /// 書き換えられなかった live の参照先。残った参照は sidecar の autosave の前か次の保存で運ばれる。
+    /// 印の付いた曲のファイルか控えがまだ要るときも残す ([`UnsavedPlace::release`])。
+    pub(crate) fn release_unsaved_place_if_unreferenced(&mut self, written: Option<(&Path, &Song)>) {
         let Some(dirs) = self.ui_prefs.app_dirs.clone() else { return };
         let place = self.own_unsaved_place_dirs(&dirs);
-        let writing = self.in_flight_render_paths().any(|p| place.iter().any(|d| p.starts_with(d)));
+        let writing = self.in_flight_outputs().any(|p| place.iter().any(|d| p.starts_with(d)));
         if !writing && !self.doc_references_inside(&place) {
-            self.cur.song_doc.unsaved.release(&dirs);
+            self.cur.song_doc.unsaved.release(&dirs, written);
         }
+    }
+
+    /// 保存済みの曲 `daw` (かその控え) に置き場を指す参照を書く前に、置き場に印を付ける ([`UnsavedPlace::mark`])。
+    pub(crate) fn mark_unsaved_place(&mut self, daw: &Path) -> std::io::Result<bool> {
+        let Some(dirs) = self.ui_prefs.app_dirs.as_ref() else { return Ok(false) };
+        let mark = Mark { project_id: self.cur.song_doc.song().project_id, daw: daw.to_path_buf() };
+        self.cur.song_doc.unsaved.mark(dirs, mark).inspect_err(|e| {
+            tracing::error!(error = %e, daw = %daw.display(), "cannot mark the unsaved media place as used by this project");
+        })
+    }
+
+    /// 保存先 `daw` のある曲を据える前: 前の保存で運べずに置き場に残った素材へ `song` を向け直し、その置き場を引き継ぐ
+    /// (次の保存が bundle へ運んで置き場を片付ける)。未保存にはしない — 保存せずに閉じても、素材は置き場に残る。
+    /// 使用中の置き場と、復元か破棄をまだ選んでいない recovery の置き場は引き継がない (保存では複製する)。
+    pub(crate) fn take_over_marked_place(&mut self, song: &mut Song, daw: &Path) -> Option<UnsavedPlace> {
+        let (dirs, dir) = (self.ui_prefs.app_dirs.clone()?, daw.parent()?);
+        let mut marked = crate::unsaved_place::marked_places(&dirs);
+        // 同じ素材が別の曲の置き場にもあれば、この曲の印のある方。
+        marked.sort_by_key(|id| !crate::unsaved_place::marks(&dirs, *id).is_ok_and(|m| m.iter().any(|m| m.daw == daw)));
+        crate::media_bundle::relink_to_bundle(song, dir, &dirs);
+        crate::media_bundle::relink_to_places(song, dir, &dirs, &marked);
+        let id = marked
+            .into_iter()
+            .find(|id| crate::media_bundle::references_inside(song, &MediaPool::unsaved_dirs(&dirs, *id)))?;
+        // 同じ曲をこのタブで開いていて、もう引き継いでいる。
+        if self.cur.song_doc.unsaved.id() == id && self.cur.song_doc.unsaved.is_claimed() {
+            return Some(std::mem::take(&mut self.cur.song_doc.unsaved));
+        }
+        if common::recovery::recovery_path_for(&dirs.recovery_dir(), id).exists() {
+            return None;
+        }
+        UnsavedPlace::adopt(&dirs, id)
+            .inspect_err(|e| tracing::warn!(error = %e, %id, daw = %daw.display(), "cannot take over the unsaved media place"))
+            .ok()
     }
 
     /// アクティブなタブの文書を別の文書で置き換える前 (Open / recovery の復元): 置き換えられる
@@ -148,12 +181,12 @@ impl AppData {
     }
 
     /// 文書を捨てるとき (閉じる / 終了 / 置き換え) の共通部分: `recovery/<id>.autosave.daw` を消し、
-    /// 未保存の置き場を消す。autosave が先 — 間で落ちても中身の欠けた復元候補を残さない
+    /// 未保存の置き場を、印の付いた曲が要らなければ消す。autosave が先 — 間で落ちても中身の欠けた復元候補を残さない
     /// (持ち主の記録が無くなった置き場は起動時の掃除が拾う)。
     pub(crate) fn retire_unsaved_storage(dirs: &AppDirs, doc: &mut SongDoc) {
         let autosave = common::recovery::recovery_path_for(&dirs.recovery_dir(), doc.unsaved.id());
         Self::remove_autosave_file(&autosave, "session autosave");
-        doc.unsaved.release(dirs);
+        doc.unsaved.release(dirs, None);
     }
 }
 
@@ -164,13 +197,13 @@ mod tests {
 
     use common::app_dirs::AppDirs;
     use common::model::{AudioSourcePath, ClipKey};
-    use common::recovery::{DocId, lock_path_for, recovery_path_for};
+    use common::recovery::{DocId, lock_path_for, recovery_path_for, scan_kept_sidecars, sidecar_for, used_by_path_for};
 
     use crate::app_types::{BounceMode, ImportTrackTarget};
     use crate::media_dest::MediaPool;
     use crate::state::AppData;
     use crate::test_support::headless_app_with_data_root;
-    use crate::unsaved_place::{ClaimError, UnsavedPlace};
+    use crate::unsaved_place::{ClaimError, Mark, UnsavedPlace};
 
     fn write_wav(path: &Path) {
         let spec = hound::WavSpec {
@@ -216,10 +249,11 @@ mod tests {
         assert!(daw.exists(), "saved: {}", app.ui_ephemeral.status_message);
     }
 
-    /// 置き場のフォルダかロックファイルが 1 つでも残っているか。
+    /// 置き場のフォルダかロックファイルか印が 1 つでも残っているか。
     fn place_exists(dirs: &AppDirs, id: DocId) -> bool {
         MediaPool::UNSAVED_ROOTS.iter().any(|p| p.unsaved_dir(dirs, id).exists())
             || lock_path_for(&dirs.recovery_dir(), id).exists()
+            || used_by_path_for(&dirs.recovery_dir(), id).exists()
     }
 
     /// 取り込んで autosave を書いた未保存の文書を残し、プロセスが落ちたのと同じ状態にする
@@ -366,8 +400,7 @@ mod tests {
 
     /// Bounce の最中に保存した: Song が凍っていて live を書き換えられないので、置き場の実体は移さずに複製する
     /// (保存したファイルは bundle の複製を、live は置き場の実体を指して鳴り、bundle の掃除も複製を消さない)。
-    /// 焼き上がった出力も含めて、sidecar の autosave を書く前に bundle へ移って置き場が消える — sidecar に
-    /// 置き場のパスを書くと、落ちた後の起動時の掃除が復元先の音源を消す。
+    /// 焼き上がった出力も含めて、sidecar の autosave を書く前に bundle へ移って置き場が消える。
     #[test]
     fn saving_during_a_bounce_settles_the_place_before_the_sidecar_autosave() {
         let tmp = tempfile::tempdir().unwrap();
@@ -518,6 +551,230 @@ mod tests {
         assert_eq!(before[0], after[0], "編集したクリップは元のまま");
         assert_ne!(before[1], after[1], "もう片方は焼いた音になる");
         assert!(app.ui_ephemeral.status_message.contains("待つ間に編集された"), "{}", app.ui_ephemeral.status_message);
+    }
+
+    /// 一時フォルダ・データの場所・音源 1 つを取り込んだ未保存の文書。
+    fn imported() -> (tempfile::TempDir, AppDirs, AppData, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let wav = tmp.path().join("ride.wav");
+        write_wav(&wav);
+        let dirs = AppDirs::under(tmp.path().join("appdata"));
+        let mut app = headless_app_with_data_root(dirs.root());
+        let in_place = import(&mut app, &wav);
+        (tmp, dirs, app, in_place)
+    }
+
+    /// 書き出しの最中に控えを書いて、プロセスが落ちる。
+    fn crash_while_exporting(mut app: AppData) {
+        app.cur.transport.export_stage = Some(crate::app_types::ExportStage::VideoRender { done: 0, total: 1 });
+        app.write_autosave();
+        crate::autosave_writer::writer().wait_idle();
+    }
+
+    /// `daw` を開き、控えがあれば復元する。
+    fn reopen(dirs: &AppDirs, daw: &Path) -> AppData {
+        let mut app = headless_app_with_data_root(dirs.root());
+        app.open_path_in_tab(daw.to_path_buf());
+        assert_eq!(app.cur.song_doc.file_path.as_deref(), Some(daw), "{}", app.ui_ephemeral.status_message);
+        if let Some(kept) = scan_kept_sidecars(daw).pop() {
+            app.restore_recovery(kept);
+        }
+        app
+    }
+
+    /// アクティブな曲の音源が全部、`dir` に保存された曲として読める。
+    #[track_caller]
+    fn assert_audio_is_there(app: &AppData, dir: &Path) {
+        for source in app.cur.song_doc.song().media.audio_sources.values() {
+            let path = source.path.resolve(Some(dir)).unwrap();
+            assert!(crate::import_audio::decode_audio(&path).is_ok(), "{}", path.display());
+        }
+    }
+
+    /// 保存すると素材が全部 bundle へ入り、置き場も印も残らない。
+    #[track_caller]
+    fn assert_saving_settles(app: &mut AppData, dirs: &AppDirs, id: DocId, daw: &Path) {
+        save(app, daw);
+        let dir = daw.parent().unwrap();
+        for source in app.cur.song_doc.song().media.audio_sources.values() {
+            assert!(matches!(source.path, AudioSourcePath::ProjectRelative(_)), "{:?}", source.path);
+        }
+        assert_audio_is_there(app, dir);
+        assert!(!place_exists(dirs, id), "{}", app.ui_ephemeral.status_message);
+    }
+
+    /// Bounce の最中に保存し、焼き上がった後の書き出しの最中に落ちた: 焼いた音は置き場にしか無い。
+    #[test]
+    fn audio_baked_after_the_save_survives_a_crash_during_the_next_render() {
+        let (tmp, dirs, mut app, _) = imported();
+        let id = app.cur.song_doc.unsaved.id();
+        let daw = tmp.path().join("p").join("p.daw");
+        let track = &app.cur.song_doc.song().tracks[0];
+        let key = ClipKey { track_id: track.id, clip_id: track.clips[0].id };
+        app.bounce_clips(key, BounceMode::InPlace);
+        save(&mut app, &daw);
+        finish_render(&mut app, key);
+        crash_while_exporting(app);
+        assert!(sidecar_for(&daw).exists());
+
+        let mut app = reopen(&dirs, &daw);
+        assert!(source_path(&app).starts_with(MediaPool::Bounce.unsaved_dir(&dirs, id)), "控えの中身");
+        assert_audio_is_there(&app, daw.parent().unwrap());
+        assert_saving_settles(&mut app, &dirs, id, &daw);
+    }
+
+    /// 書き出しの最中に保存し、編集して、次の書き出しの最中に落ちた: 素材は bundle に写しがあるので、置き場は起動時に
+    /// 片付き、復元した曲は bundle の方を指す。
+    #[test]
+    fn media_copied_into_the_bundle_is_found_after_a_crash() {
+        let (tmp, dirs, mut app, in_place) = imported();
+        let id = app.cur.song_doc.unsaved.id();
+        let daw = tmp.path().join("p").join("p.daw");
+        app.cur.transport.export_stage = Some(crate::app_types::ExportStage::VideoRender { done: 0, total: 1 });
+        save(&mut app, &daw);
+        assert!(in_place.exists());
+        app.cur.transport.export_stage = None;
+        app.edit_song(|song| song.tracks[0].name = "renamed".into());
+        crash_while_exporting(app);
+
+        let mut app = reopen(&dirs, &daw);
+        assert_eq!(app.cur.song_doc.song().tracks[0].name, "renamed");
+        assert!(!place_exists(&dirs, id));
+        assert_audio_is_there(&app, daw.parent().unwrap());
+        assert_saving_settles(&mut app, &dirs, id, &daw);
+    }
+
+    /// 保存で bundle へ運べなかった素材は、控えの有無にかかわらず、落ちた後も開いた曲から見つかる。開いて保存せずに
+    /// 閉じても、曲のファイルが要る間は残る。取り込みでなく、ほかに実体の無い Sampler の出力で見る。
+    #[test]
+    fn media_that_never_reached_the_bundle_survives_a_crash() {
+        for with_autosave in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dirs = AppDirs::under(tmp.path().join("appdata"));
+            let mut app = headless_app_with_data_root(dirs.root());
+            let id = app.cur.song_doc.unsaved.id();
+            let dest = app.media_dest(MediaPool::Samples, "Sampler").unwrap();
+            let captured = crate::handler::sampler::materialize_capture("Sampler_x", &[[0.5, 0.5]; 4_800], 48_000, &dest).unwrap();
+            let mut placement = app.begin_audio_placement(ImportTrackTarget::NoHint, None).unwrap();
+            assert!(app.place_imported_audio(&mut placement, captured));
+            let daw = tmp.path().join("p").join("p.daw");
+            let blocker = touch(daw.with_file_name("samples"));
+            save(&mut app, &daw);
+            if with_autosave {
+                app.write_autosave();
+                crate::autosave_writer::writer().wait_idle();
+            }
+            drop(app);
+            std::fs::remove_file(blocker).unwrap();
+
+            let mut app = reopen(&dirs, &daw);
+            assert_audio_is_there(&app, daw.parent().unwrap());
+            let key = app.cur.key;
+            app.close_tab_now(key);
+            drop(app);
+
+            let mut app = reopen(&dirs, &daw);
+            assert_audio_is_there(&app, daw.parent().unwrap());
+            assert_eq!(app.cur.song_doc.unsaved.id(), id, "置き場を引き継ぐ");
+            assert_saving_settles(&mut app, &dirs, id, &daw);
+        }
+    }
+
+    /// 運べなかった曲を別のフォルダへ Save As しても、元の曲と控えの素材は置き場に残る。
+    #[test]
+    fn save_as_elsewhere_keeps_what_the_original_file_still_needs() {
+        let (tmp, dirs, mut app, in_place) = imported();
+        let id = app.cur.song_doc.unsaved.id();
+        let daw = tmp.path().join("a").join("p.daw");
+        let blocker = touch(daw.with_file_name("samples"));
+        save(&mut app, &daw);
+        let moved = tmp.path().join("b").join("p.daw");
+        save(&mut app, &moved);
+        assert_audio_is_there(&app, moved.parent().unwrap());
+        assert!(!app.cur.song_doc.is_dirty() && in_place.exists());
+        drop(app);
+        std::fs::remove_file(blocker).unwrap();
+
+        let mut app = reopen(&dirs, &daw);
+        assert_audio_is_there(&app, daw.parent().unwrap());
+        assert_saving_settles(&mut app, &dirs, id, &daw);
+    }
+
+    /// 録音の最中に保存しても、録っているファイルは消えず、録り終えたらクリップになる。録音中に別のフォルダへ
+    /// Save As しても同じ。
+    #[test]
+    fn saving_while_recording_keeps_the_take() {
+        for saves in [&["a"][..], &["a", "a"], &["a", "b"]] {
+            for saved_first in [false, true] {
+                let (tmp, dirs, mut app, _) = imported();
+                let id = app.cur.song_doc.unsaved.id();
+                let daw = |dir: &str| tmp.path().join(dir).join("p.daw");
+                if saved_first {
+                    save(&mut app, &daw("a"));
+                }
+                let track_id = app.cur.song_doc.song().tracks[0].id;
+                let (file, source_path) = app.reserve_wav_path(MediaPool::Samples, "録音", "x", "track", "_rec").unwrap();
+                write_wav(&file);
+                let track = crate::handler::audio_rec::PendingTakeTrack { track_id, file: file.clone(), source_path, channels: 1 };
+                app.cur.recording.audio_takes.push(crate::handler::audio_rec::PendingAudioTake { take_id: 1, tracks: vec![track] });
+                for dir in saves {
+                    save(&mut app, &daw(dir));
+                }
+                assert!(file.exists(), "録っている間に消えた ({saves:?} {saved_first})");
+                app.handle_audio_takes_finished(common::audio_take::AudioTakesFinished {
+                    take_id: 1,
+                    sample_rate: 48_000,
+                    segments: vec![common::audio_take::AudioTakeSegment { start_beat: 8.0, file_frame: 0 }],
+                    segments_dropped: 0,
+                    takes: vec![common::audio_take::AudioTakeResult { track_id, path: file, frames: 4_800, dropped_frames: 0, error: None }],
+                });
+                let last = daw(saves.last().unwrap());
+                assert_eq!(app.cur.song_doc.song().media.audio_sources.len(), 2, "{}", app.ui_ephemeral.status_message);
+                assert_audio_is_there(&app, last.parent().unwrap());
+                assert_saving_settles(&mut app, &dirs, id, &last);
+            }
+        }
+    }
+
+    /// 印を書けない (データの場所が一杯など) 間は、保存で運べなかった素材を、閉じても消さない。
+    #[test]
+    fn a_place_is_not_removed_while_its_mark_cannot_be_written() {
+        let (tmp, dirs, mut app, in_place) = imported();
+        let daw = tmp.path().join("p").join("p.daw");
+        touch(daw.with_file_name("samples"));
+        std::fs::create_dir(used_by_path_for(&dirs.recovery_dir(), app.cur.song_doc.unsaved.id())).unwrap();
+        save(&mut app, &daw);
+        let key = app.cur.key;
+        app.close_tab_now(key);
+        assert!(in_place.exists());
+    }
+
+    /// 起動時の掃除は、印の付いた曲が要らないと確かめられた置き場だけを消す: 別の daw_gui が使っている / 曲のファイルが
+    /// 見つからない / 読めない / 別の曲に替わっているものは残す。
+    #[test]
+    fn startup_sweep_keeps_marked_places_it_cannot_rule_out() {
+        let (tmp, dirs, mut app, in_use) = imported();
+        let saved = tmp.path().join("p").join("p.daw");
+        touch(saved.with_file_name("samples"));
+        save(&mut app, &saved);
+        let good = tmp.path().join("good.daw");
+        common::project::save_project(&good, &common::model::Song { project_id: 7, ..Default::default() }, None).unwrap();
+        let marked = |daw: PathBuf, project_id: u64| {
+            let mut place = UnsavedPlace::adopt(&dirs, DocId::new()).unwrap();
+            assert!(place.mark(&dirs, Mark { project_id, daw }).unwrap());
+            (touch(MediaPool::Bounce.unsaved_dir(&dirs, place.id()).join("a.wav")), place.id())
+        };
+        let project_id = common::project::load_project(&good).unwrap().song.project_id;
+        let (unneeded, unneeded_id) = marked(good.clone(), project_id);
+        let (unnumbered, _) = marked(good.clone(), 0);
+        let (replaced, _) = marked(good, project_id ^ 1);
+        let (missing, _) = marked(tmp.path().join("unplugged").join("x.daw"), 1);
+        let (broken, _) = marked(touch(tmp.path().join("broken.daw")), 1);
+
+        let _second = headless_app_with_data_root(dirs.root());
+        assert!(!unneeded.exists() && !place_exists(&dirs, unneeded_id) && !unnumbered.exists());
+        assert!(missing.exists() && broken.exists() && replaced.exists() && in_use.exists());
+        assert_audio_is_there(&app, saved.parent().unwrap());
     }
 
     #[test]

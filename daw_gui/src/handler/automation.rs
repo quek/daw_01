@@ -460,18 +460,23 @@ impl AppData {
             }
         }
         let count = copied.len();
-        let json = crate::clipboard::ClipboardEnvelope::new(
-            self.clipboard_source(),
-            crate::clipboard::ClipboardPayload::AudioEvents(copied),
-        )
-        .to_json()?;
+        let json = self.envelope_with_media(crate::clipboard::ClipboardPayload::AudioEvents(copied)).to_json()?;
         Some((json, count))
     }
 
     /// イベント群を「編集中オーディオクリップ (`audio_editor_clip`)」の `at_beat`
     /// (clip-local 拍) に貼る。`events` は最早=0 正規化済み相対。値域は呼び出し側で
     /// sanitize 済み。clip 長を必要なら拡張し、貼ったイベント群を新選択にする。戻り値は挿入数。
-    pub fn paste_events_at(&mut self, mut events: Vec<AudioEvent>, at_beat: f64) -> usize {
+    ///
+    /// 別の曲 (`source_project_id`、`AppData::paste_source`) からなら、音源を写し `media` から取り込んで指し直す。
+    /// 写しに音源の無いイベントは貼らない (元の番号のままだと、たまたま同じ番号の無関係な音源が鳴る)。
+    pub fn paste_events_at(
+        &mut self,
+        mut events: Vec<AudioEvent>,
+        source_project_id: u64,
+        media: &common::model::MediaManifest,
+        at_beat: f64,
+    ) -> usize {
         if events.is_empty() {
             return 0;
         }
@@ -494,9 +499,21 @@ impl AppData {
             self.ui_ephemeral.status_message = "貼り付け先 clip が audio でない".to_string();
             return 0;
         }
+        let same_project = source_project_id == self.cur.song_doc.song().project_id;
+        if !same_project {
+            events.retain(|e| media.audio.iter().any(|(id, _)| *id == e.source_id));
+            if events.is_empty() {
+                self.ui_ephemeral.status_message = "コピーに音源が入っていないため、貼り付けられません".to_string();
+                return 0;
+            }
+        }
+        // 取り込みは **貼り先のフォルダ基準** で (`media_for_import` の doc)。
+        let imported = if same_project { common::model::MediaManifest::default() } else { self.media_for_import(media) };
+        let media = &imported;
         let anchor = at_beat.max(leftmost);
         let count = events.len();
         let Some(Some(new_indices)) = self.edit_song(move |song| {
+            let remap = song.import_media(media);
             let Some(common::model::ClipContent::Audio(audio)) =
                 song.clip_contents.get_mut(&content_id)
             else {
@@ -504,6 +521,9 @@ impl AppData {
             };
             let mut max_end = 0.0f64;
             for e in &mut events {
+                if let Some(&id) = remap.audio.get(&e.source_id) {
+                    e.source_id = id;
+                }
                 e.event_start_in_clip_beats += anchor;
                 max_end = max_end.max(e.event_start_in_clip_beats + e.event_length_beats);
             }
@@ -517,6 +537,7 @@ impl AppData {
         }) else {
             return 0;
         };
+        self.decode_imported_media(media);
         self.set_audio_event_selection(&(new_indices));
         count
     }

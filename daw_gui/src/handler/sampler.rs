@@ -452,7 +452,7 @@ fn local_utc_offset_secs() -> i64 {
 /// (`<stem>_<sha256 先頭 8 桁>.wav`、保存済みなら `samples/` = `ProjectRelative`、
 /// 未保存なら import cache = `Absolute` で save 時に移動、[`crate::media_dest`])。decode し直さないので
 /// バッファはメモリ上の PCM から直接組む。
-fn materialize_capture(
+pub(crate) fn materialize_capture(
     stem: &str,
     frames: &[[f32; 2]],
     sample_rate: u32,

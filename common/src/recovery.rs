@@ -21,14 +21,16 @@ use std::path::{Path, PathBuf};
 
 const AUTOSAVE_SUFFIX: &str = ".autosave.daw";
 const LOCK_SUFFIX: &str = ".lock";
+const USED_BY_SUFFIX: &str = ".used_by";
 const HELD_OVER_FILE: &str = "held_over.txt";
 
 /// 未保存の文書を per-user データフォルダの中で識別する id (uuid v4)。
 ///
 /// 1 つの id が、その文書の **autosave** (`recovery/<id>.autosave.daw`)、**素材の置き場**
 /// (`import_cache/<id>/` / `bounce_cache/<id>/`、`daw_gui::unsaved_place`)、置き場の
-/// **使用中ロック** (`recovery/<id>.lock`) の名前をそろえる。recovery から復元した文書は
-/// ファイル名の id を引き継ぐので、復元前に取り込んだ素材の置き場もそのまま自分のものになる。
+/// **使用中ロック** (`recovery/<id>.lock`)、保存した後もその置き場を使う曲の **印**
+/// (`recovery/<id>.used_by`) の名前をそろえる。recovery から復元した文書と、印のある曲を開いた文書は
+/// id を引き継ぐので、それまでに取り込んだ素材の置き場もそのまま自分のものになる。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(into = "String", try_from = "String")]
 pub struct DocId(uuid::Uuid);
@@ -51,15 +53,23 @@ impl DocId {
     /// recovery dir の `<id>.autosave.daw` の id。sidecar (`<file>.daw.autosave.daw`) は `None`。
     #[must_use]
     pub fn of_recovery_file(autosave: &Path) -> Option<Self> {
-        let name = autosave.file_name()?.to_str()?;
-        Self::parse(name.strip_suffix(AUTOSAVE_SUFFIX)?)
+        Self::of_file(autosave, AUTOSAVE_SUFFIX)
     }
 
     /// `recovery/<id>.lock` の id。
     #[must_use]
     pub fn of_lock_file(lock: &Path) -> Option<Self> {
-        let name = lock.file_name()?.to_str()?;
-        Self::parse(name.strip_suffix(LOCK_SUFFIX)?)
+        Self::of_file(lock, LOCK_SUFFIX)
+    }
+
+    /// `recovery/<id>.used_by` の id。
+    #[must_use]
+    pub fn of_used_by_file(used_by: &Path) -> Option<Self> {
+        Self::of_file(used_by, USED_BY_SUFFIX)
+    }
+
+    fn of_file(path: &Path, suffix: &str) -> Option<Self> {
+        Self::parse(path.file_name()?.to_str()?.strip_suffix(suffix)?)
     }
 }
 
@@ -161,6 +171,11 @@ pub fn recovery_path_for(dir: &Path, id: DocId) -> PathBuf {
 /// 未保存の文書 `id` の素材の置き場を使用中と示すロックファイル (`dir / "<id>.lock"`)。
 pub fn lock_path_for(dir: &Path, id: DocId) -> PathBuf {
     dir.join(format!("{id}{LOCK_SUFFIX}"))
+}
+
+/// 置き場 `id` を使っている保存済みの曲の一覧 (`dir / "<id>.used_by"`、`daw_gui::unsaved_place`)。
+pub fn used_by_path_for(dir: &Path, id: DocId) -> PathBuf {
+    dir.join(format!("{id}{USED_BY_SUFFIX}"))
 }
 
 /// `<file>.daw` に対する sidecar autosave path (`<file>.daw.autosave.daw`)。

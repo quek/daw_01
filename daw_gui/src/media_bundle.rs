@@ -138,7 +138,7 @@ pub fn plan_unsaved_migration(
 /// 次の保存でやり直せる。 失敗は `failures` に足す。
 ///
 /// `keep_sources` = 自分の置き場の実体も移さずに複製する (置き場を指したまま書き換えられない参照が
-/// 残るとき — 移すとその参照の実体が消える)。
+/// 残るとき / 別のフォルダの曲も同じ置き場を使っているとき — 移すとその参照の実体が消える)。
 pub fn migrate_unsaved(
     song: &mut Song,
     project_dir: &Path,
@@ -206,10 +206,120 @@ fn rewrite_unsaved_sources(
 /// `song` の媒体が `dirs` (フォルダ) の中のファイルを絶対パスで指しているか (到達可能性ではなく pool 全体 —
 /// Undo で戻る参照も実体が要る)。
 pub fn references_inside(song: &Song, dirs: &[PathBuf]) -> bool {
-    let inside = |p: &Path| dirs.iter().any(|d| p.starts_with(d));
-    song.media.audio_sources.values().any(|s| matches!(&s.path, AudioSourcePath::Absolute(p) if inside(p)))
-        || song.media.video_sources.values().any(|s| matches!(&s.path, VideoSourcePath::Absolute(p) if inside(p)))
-        || song.media.image_sources.values().any(|s| matches!(&s.path, ImageSourcePath::Absolute(p) if inside(p)))
+    media_paths(song).any(|(path, _)| matches!(path, MediaPath::Absolute(p) if dirs.iter().any(|d| p.starts_with(d))))
+}
+
+/// Song に記録された媒体の場所 (`Generated` は実体を持たないので出てこない)。
+enum MediaPath<P> {
+    Absolute(P),
+    Relative(P),
+}
+
+/// `song` の pool 全体の媒体の場所と、取り込んだものが bundle で入るプール。
+fn media_paths(song: &Song) -> impl Iterator<Item = (MediaPath<&Path>, MediaPool)> {
+    let audio = song.media.audio_sources.values().filter_map(|s| match &s.path {
+        AudioSourcePath::Absolute(p) => Some(MediaPath::Absolute(p.as_path())),
+        AudioSourcePath::ProjectRelative(p) => Some(MediaPath::Relative(p.as_path())),
+        AudioSourcePath::Generated { .. } => None,
+    });
+    let video = song.media.video_sources.values().map(|s| match &s.path {
+        VideoSourcePath::Absolute(p) => MediaPath::Absolute(p.as_path()),
+        VideoSourcePath::ProjectRelative(p) => MediaPath::Relative(p.as_path()),
+    });
+    let image = song.media.image_sources.values().map(|s| match &s.path {
+        ImageSourcePath::Absolute(p) => MediaPath::Absolute(p.as_path()),
+        ImageSourcePath::ProjectRelative(p) => MediaPath::Relative(p.as_path()),
+    });
+    audio.chain(video).map(|p| (p, MediaPool::Samples)).chain(image.map(|p| (p, MediaPool::Images)))
+}
+
+/// [`media_paths`] を 1 件ずつ `f` に渡し、 返した場所へ書き換える。
+fn rewrite_media_paths(song: &mut Song, mut f: impl FnMut(MediaPath<&Path>, MediaPool) -> Option<MediaPath<PathBuf>>) {
+    for s in song.media.audio_sources.values_mut() {
+        let new = match &s.path {
+            AudioSourcePath::Absolute(p) => f(MediaPath::Absolute(p), MediaPool::Samples),
+            AudioSourcePath::ProjectRelative(p) => f(MediaPath::Relative(p), MediaPool::Samples),
+            AudioSourcePath::Generated { .. } => None,
+        };
+        match new {
+            Some(MediaPath::Absolute(p)) => s.path = AudioSourcePath::Absolute(p),
+            Some(MediaPath::Relative(p)) => s.path = AudioSourcePath::ProjectRelative(p),
+            None => {}
+        }
+    }
+    for s in song.media.video_sources.values_mut() {
+        let new = match &s.path {
+            VideoSourcePath::Absolute(p) => f(MediaPath::Absolute(p), MediaPool::Samples),
+            VideoSourcePath::ProjectRelative(p) => f(MediaPath::Relative(p), MediaPool::Samples),
+        };
+        match new {
+            Some(MediaPath::Absolute(p)) => s.path = VideoSourcePath::Absolute(p),
+            Some(MediaPath::Relative(p)) => s.path = VideoSourcePath::ProjectRelative(p),
+            None => {}
+        }
+    }
+    for s in song.media.image_sources.values_mut() {
+        let new = match &s.path {
+            ImageSourcePath::Absolute(p) => f(MediaPath::Absolute(p), MediaPool::Images),
+            ImageSourcePath::ProjectRelative(p) => f(MediaPath::Relative(p), MediaPool::Images),
+        };
+        match new {
+            Some(MediaPath::Absolute(p)) => s.path = ImageSourcePath::Absolute(p),
+            Some(MediaPath::Relative(p)) => s.path = ImageSourcePath::ProjectRelative(p),
+            None => {}
+        }
+    }
+}
+
+/// 未保存の置き場 (どの文書のものでも) のファイル `abs` が `project_dir` の bundle へ運ばれていれば、その場所。
+fn carried_to(abs: &Path, imported: MediaPool, project_dir: &Path, dirs: &AppDirs) -> Option<PathBuf> {
+    let pool = match MediaPool::of_unsaved_audio(abs, dirs)? {
+        MediaPool::Samples => imported,
+        pool => pool,
+    };
+    pool.bundle_rel(abs).filter(|rel| project_dir.join(rel).exists())
+}
+
+/// `project_dir` に保存された `song` の媒体に、置き場 `id` にしか実体の無いものがあるか。
+pub fn needs_place(song: &Song, project_dir: &Path, dirs: &AppDirs, id: DocId) -> bool {
+    let place = MediaPool::unsaved_dirs(dirs, id);
+    media_paths(song).any(|(path, imported)| match path {
+        MediaPath::Absolute(abs) => {
+            place.iter().any(|d| abs.starts_with(d))
+                && abs.exists()
+                && carried_to(abs, imported, project_dir, dirs).is_none()
+        }
+        MediaPath::Relative(rel) => {
+            !project_dir.join(rel).exists()
+                && MediaPool::unsaved_file_of(rel, dirs, id).is_some_and(|p| p.exists())
+        }
+    })
+}
+
+/// 控えから読んだ `song` が指す置き場のファイルのうち、控えを書いた後に bundle へ運ばれて無くなったものを、bundle の方へ向け直す。
+pub fn relink_to_bundle(song: &mut Song, project_dir: &Path, dirs: &AppDirs) {
+    rewrite_media_paths(song, |path, imported| match path {
+        MediaPath::Absolute(abs) if !abs.exists() => {
+            carried_to(abs, imported, project_dir, dirs).map(MediaPath::Relative)
+        }
+        _ => None,
+    });
+}
+
+/// 曲のファイルから読んだ `song` が指す bundle のファイルのうち、保存で運べずに `places` の置き場に残っているものを、
+/// 置き場の方へ向け直す。
+pub fn relink_to_places(song: &mut Song, project_dir: &Path, dirs: &AppDirs, places: &[DocId]) {
+    if places.is_empty() {
+        return;
+    }
+    rewrite_media_paths(song, |path, _| match path {
+        MediaPath::Relative(rel) if !project_dir.join(rel).exists() => places
+            .iter()
+            .filter_map(|id| MediaPool::unsaved_file_of(rel, dirs, *id))
+            .find(|p| p.exists())
+            .map(MediaPath::Absolute),
+        _ => None,
+    });
 }
 
 /// `abs` が `pool` の未保存の置き場にあれば、 bundle へ運ぶ手順と Song に記録する相対パス。
@@ -221,7 +331,7 @@ fn plan_cache_transfer(
     project_dir: &Path,
 ) -> Option<(MediaTransfer, PathBuf)> {
     let mode = pool.transfer_mode(abs, dirs, own)?;
-    let rel = PathBuf::from(pool.bundle_subdir()).join(abs.file_name()?);
+    let rel = pool.bundle_rel(abs)?;
     Some((MediaTransfer { src: abs.to_path_buf(), dst: project_dir.join(&rel), mode }, rel))
 }
 

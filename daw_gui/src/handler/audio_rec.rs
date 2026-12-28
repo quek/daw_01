@@ -318,6 +318,12 @@ impl AppData {
                 let _ = std::fs::remove_file(&p.file);
                 continue;
             }
+            // 録っている間に別のフォルダへ Save As した。移せなかったファイルは、録った場所に残る。
+            let mut file = p.file.clone();
+            if let Err(e) = self.settle_render_output(&mut file, &p.source_path) {
+                errors.push(e);
+                continue;
+            }
             dropped_frames += take.dropped_frames;
             let name = song.track_by_id(p.track_id).map_or_else(String::new, |t| format!("{} 録音", t.name));
             let wav = RecordedWav {
@@ -326,7 +332,7 @@ impl AppData {
                 channels: p.channels,
                 frames: take.frames,
             };
-            wavs.push((p.track_id, wav, name, p.file.clone()));
+            wavs.push((p.track_id, wav, name, file));
         }
 
         // 録音の step は MIDI の録音 (`GestureOwner::RecordingTake`) とは別 — engine の書き終わりは録音を閉じた

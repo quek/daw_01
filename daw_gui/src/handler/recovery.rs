@@ -30,11 +30,8 @@ impl AppData {
     /// 未保存の中身 (live の Song) を autosave の置き場へ書く。間隔と plugin state の取り直しは
     /// [`Self::maybe_autosave`] が見る。
     pub(crate) fn write_autosave(&mut self) {
-        // sidecar に未保存の置き場のパスを書かない (置き場は sidecar を持ち主と見なさないので、
-        // 落ちた後の起動時の掃除に消される。 `settle_unsaved_place_of_saved_doc` の doc)。
-        if self.cur.song_doc.file_path.is_some() {
-            self.settle_unsaved_place_of_saved_doc();
-        }
+        // 印を付けられなくても書く (書かないと作業ごと失う。理由はログに出ている)。
+        let _ = self.settle_unsaved_place_of_saved_doc();
         // 保存先決定: file_path Some なら sidecar、 None なら recovery_dir。
         let autosave_path = match self.cur.song_doc.file_path.as_ref() {
             Some(orig) => common::recovery::sidecar_for(orig),
@@ -221,13 +218,7 @@ impl AppData {
         let Some(daw) = self.cur.song_doc.file_path.clone().filter(|_| self.cur.song_doc.is_dirty()) else {
             return Ok(());
         };
-        self.settle_unsaved_place_of_saved_doc();
-        // 置き場は置き換えで消える。運べなかった素材を指したままの控えを残しても、開いたときに音が無い。
-        if let Some(dirs) = self.ui_prefs.app_dirs.as_ref()
-            && crate::media_bundle::references_inside(self.cur.song_doc.song(), &self.own_unsaved_place_dirs(dirs))
-        {
-            anyhow::bail!("今の未保存の作業の素材を、プロジェクトのフォルダへ運べていません");
-        }
+        self.settle_unsaved_place_of_saved_doc().context("今の未保存の作業の素材を残せません")?;
         let kept = common::recovery::kept_sidecar_for(&daw);
         let view = self.snapshot_view_state();
         let mut song = self.song_to_save();
@@ -349,7 +340,7 @@ impl AppData {
     }
 
     /// recovery_dir 内の `<id>.autosave.daw` (`untitled`) なら、その id の置き場を引き継ぐ。
-    /// sidecar / per-user データフォルダ無しは `Ok(None)` (引き継ぐ置き場が無い)。
+    /// sidecar は `Ok(None)` (印のある置き場を `install_song` が引き継ぐ)。per-user データフォルダ無しも `Ok(None)`。
     /// 別のプロセスが使用中などで引き継げなければ `Err`。
     fn adopt_recovery_place(
         &self,
@@ -364,7 +355,7 @@ impl AppData {
     }
 
     /// Recovery modal で「破棄」 を押した処理。 file 削除 + candidates から外す。
-    /// recovery_dir 内のもの (`<id>.autosave.daw`) は、その id の未保存の置き場も消す。
+    /// recovery_dir 内のもの (`<id>.autosave.daw`) は、その id の未保存の置き場も、印の付いた曲が要らなければ消す。
     pub(crate) fn discard_recovery(&mut self, autosave_path: PathBuf) {
         if let Err(e) = Self::try_remove_autosave_file(&autosave_path, "recovery file") {
             self.report_recovery_failure(autosave_path, "破棄", &e.into());
@@ -380,7 +371,7 @@ impl AppData {
     }
 
     /// アプリ終了の完了時 (`finish_shutdown`) に呼ぶ cleanup。 **全タブ** の文書が per-user
-    /// データフォルダに持つもの (recovery_dir の autosave / sidecar / 未保存の置き場) を削除。
+    /// データフォルダに持つもの (recovery_dir の autosave / sidecar / 印の付いた曲が要らない未保存の置き場) を削除。
     /// 無ければ no-op。 削除失敗は warn でログのみ (残った置き場は次の起動の掃除が拾う)。
     /// 次の起動へ持ち越すタブ (`handler::hold_over`) のものは残す — それが持ち越しの実体。
     pub fn on_shutdown(&mut self) {
@@ -402,13 +393,13 @@ impl AppData {
     }
 
     fn retire_doc_files(dirs: Option<&common::app_dirs::AppDirs>, ps: &mut ProjectState) {
+        // sidecar (file_path が Some なら)。置き場より先 — 残っていると、置き場をまだ要るとみなす。
+        if let Some(orig) = ps.song_doc.file_path.as_ref() {
+            Self::remove_autosave_file(&common::recovery::sidecar_for(orig), "sidecar on shutdown");
+        }
         // 自セッションの recovery_dir file と未保存の置き場
         if let Some(dirs) = dirs {
             Self::retire_unsaved_storage(dirs, &mut ps.song_doc);
-        }
-        // sidecar (file_path が Some なら)
-        if let Some(orig) = ps.song_doc.file_path.as_ref() {
-            Self::remove_autosave_file(&common::recovery::sidecar_for(orig), "sidecar on shutdown");
         }
     }
 }
