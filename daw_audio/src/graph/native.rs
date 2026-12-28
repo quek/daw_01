@@ -16,6 +16,7 @@ use common::model::NativeDevice;
 
 use super::DelayLine;
 use super::mix::pour;
+use super::late_transport::Here;
 use super::program::{ChainProgram, ProgramCtx};
 use crate::mixer::MAX_FRAMES;
 use crate::native_dsp::{BlockAt, CONTROL, NativeBlock, NativeDsp, native_latency};
@@ -223,11 +224,12 @@ impl ScopeSink for DeviceScopeBridgeHandle {
 ///
 /// 値がレーンか変調で動く間は [`CONTROL`] サンプルずつ解き直す (buffer ごとの値では、大きな buffer や書き出しで段に
 /// なって聞こえる)。区切りは曲の中のサンプル位置で数える (buffer の大きさで音が変わらないように)。動かない device は
-/// buffer をまとめて 1 回。区間の中の順は [`NativeScratch::run_span`]。
+/// buffer をまとめて 1 回。遅れ (`lag`) のある所では、届く音の位置が飛ぶ所 (ループの折り返しなど) とテンポの変わる所でも
+/// 区切る。区間の中の順は [`NativeScratch::run_span`]。
 #[allow(clippy::too_many_arguments)]
 pub fn run_native(
     ns: &mut NativeScratch,
-    native_slot: u32,
+    (native_slot, lag): (u32, u32),
     (dry_l, dry_r): (&mut [f32], &mut [f32]),
     listen_pending: &mut Option<u32>,
     track_id: u32,
@@ -251,13 +253,16 @@ pub fn run_native(
     let mut shown: Option<NativeReadout> = None;
     let mut start = 0;
     while start < n {
+        #[allow(clippy::cast_possible_truncation)]
+        let here = ctx.transport(lag, start as u32);
         let end = if late.is_some() { (start + CONTROL - (offset + start) % CONTROL).min(n) } else { n };
+        let end = end.min(start + here.steady as usize);
         let v = resolve_values(ctx, dev, track_id, start);
         if !v.bypassed && ns.listens(ctx) {
             *listen_pending = Some(native_slot);
         }
         let bus = (&mut bus_l[start..end], &mut bus_r[start..end]);
-        let now = ns.run_span(&v, start, bus, (&mut dry_l[start..end], &mut dry_r[start..end]), ctx);
+        let now = ns.run_span(&v, start, bus, (&mut dry_l[start..end], &mut dry_r[start..end]), &here, ctx);
         shown = Some(shown.map_or(now, |s| s.merged(now)));
         start = end;
     }
@@ -271,7 +276,7 @@ impl NativeScratch {
         self.dsp.kind().accepts_listen() && ctx.native.sc_listen == self.device_id
     }
 
-    /// buffer の `start` から `bus` の長さぶんを、値 `v` で処理する。戻り値 = 表示用の値。
+    /// buffer の `start` から `bus` の長さぶんを、値 `v` と、届く音の再生の状態 `here` で処理する。戻り値 = 表示用の値。
     ///
     /// 1. crossfade を進める (落ち着いた bypass はここで抜ける。OFF → ON は DSP を無音から再開)
     /// 2. SC を解決する / 3. Listen / 4. DSP / 5. フェード中なら dry と混ぜる
@@ -281,6 +286,7 @@ impl NativeScratch {
         start: usize,
         (bus_l, bus_r): (&mut [f32], &mut [f32]),
         (dry_l, dry_r): (&mut [f32], &mut [f32]),
+        here: &Here,
         ctx: &ProgramCtx<'_>,
     ) -> NativeReadout {
         let n = bus_l.len();
@@ -326,10 +332,10 @@ impl NativeScratch {
         };
         let from_start = |s: &'_ [f32]| start.min(s.len());
         let at = BlockAt {
-            playing: ctx.playing,
-            beat: ctx.beat_at(start),
-            secs: ctx.buffer_secs() + start as f64 / f64::from(ctx.sample_rate.max(1)),
-            first_sample: ctx.values.first_sample() + start as u64,
+            playing: here.moment.playing,
+            beat: here.beat(),
+            secs: here.secs(),
+            first_sample: here.sample(),
             // id は連番なので、混ぜないと隣の device と同じ乱数の並びになる。
             seed: common::modulators::reseed(self.device_id),
         };
@@ -340,7 +346,7 @@ impl NativeScratch {
                 r: bus_r,
                 n,
                 sample_rate,
-                bpm: ctx.current_bpm,
+                bpm: here.moment.bpm,
                 sidechain: sidechain.map(|(l, r)| (&l[from_start(l)..], &r[from_start(r)..])),
                 listen_out,
                 at,

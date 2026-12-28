@@ -43,6 +43,7 @@ use common::song_index::{ParamStore, SongIndex};
 use crate::engine::{PairLease, PluginRefs};
 use crate::graph::band_split::Splitter;
 use crate::graph::delay_line::{Delay, DelayLine};
+use crate::graph::late_transport::{Here, Moment};
 use crate::graph::late_values::{LateValues, ValuePlane};
 use crate::graph::mix::{deliver_key, resolve_program_tap};
 use crate::graph::native::{NativeIo, NativeScratch, ScMode, ScStage};
@@ -94,7 +95,8 @@ pub enum ChainOp {
     /// r.md #129: 内蔵 DSP を現在のバスへその場で適用する (audio 置換・MIDI 素通し)。
     /// bypass 中でも op は出す (実効 ON/OFF は block 頭で解決し、切り替えは crossfade)。
     /// `native_slot` = `ChainProgram::natives` の index (状態は値型の op に持てないので scratch 側)。
-    Native { device_id: u64, native_slot: u32 },
+    /// `at` = 届く音の遅れ (拍に合わせる device が、その音の位置で動く)。
+    Native { device_id: u64, native_slot: u32, at: u32 },
     /// r.md #151: Mix (原音との混ぜ具合) を持つ device の手前。現在のバスを原音として
     /// `ChainProgram::mix_dry[depth]` に退避する。`depth` = 入れ子の深さ (Parallel の Mix の中に
     /// device の Mix が入る。区間は必ず入れ子なので、退避先は深さごとに 1 組で足りる)。
@@ -426,6 +428,13 @@ impl ChainProgram {
         }
     }
 
+    /// 曲の位置を読む device に届く音の、一番大きい遅れ。
+    #[must_use]
+    pub fn transport_reach(&self) -> u32 {
+        let at = |op: &ChainOp| if let ChainOp::Native { at, .. } = *op { at } else { 0 };
+        self.ops.iter().map(at).max().unwrap_or(0)
+    }
+
     /// op を組み終えた program の仕上げ (off-RT)。`read` = 曲のどこかの op が読む器 — 取る snapshot はそれで決まる
     /// (r.md #129 §8.3.2: RT で Song を歩いて判定しない)。`owner` = song-track index か `MASTER_OWNER`。
     pub fn finish(&mut self, owner: u32, read: &HashSet<BufRef>) {
@@ -565,6 +574,22 @@ impl<'a> ProgramCtx<'a> {
     /// buffer の `frame` 番目の拍 (buffer の中のテンポは一定)。
     pub(super) fn beat_at(&self, frame: usize) -> f64 {
         self.playhead_beats + frame as f64 * f64::from(self.current_bpm) / (60.0 * f64::from(self.sample_rate.max(1)))
+    }
+
+    /// buffer の `frame` 番目に、`lag` サンプル遅れて届く音の、再生の状態。
+    pub(super) fn transport(&self, lag: u32, frame: u32) -> Here {
+        (lag > 0).then(|| self.values.transport(lag, frame)).flatten().unwrap_or_else(|| {
+            let moment = Moment {
+                playing: self.playing,
+                first_sample: self.values.first_sample() as i64,
+                beat: self.playhead_beats,
+                bpm: self.current_bpm,
+                loop_region: self.loop_region,
+                row: self.rows.track(),
+                sample_rate: self.sample_rate,
+            };
+            Here { moment, offset: i64::from(frame), steady: self.frames.saturating_sub(frame) }
+        })
     }
 
     /// 持ち主の lane / routing の置き場 (`song` が無ければ空)。
@@ -768,11 +793,11 @@ pub fn run_chain_program(
                 midi_replaced = rs.outer_midi_replaced || rs.any_midi_replaced;
                 *path = rs.out_path;
             }
-            ChainOp::Native { native_slot, .. } => {
+            ChainOp::Native { native_slot, at, .. } => {
                 let Some(ns) = natives.get_mut(*native_slot as usize) else { continue };
                 super::native::run_native(
                     ns,
-                    *native_slot,
+                    (*native_slot, *at),
                     (native_dry_l.as_mut_slice(), native_dry_r.as_mut_slice()),
                     listen_pending,
                     track_id,

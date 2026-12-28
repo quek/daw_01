@@ -17,10 +17,11 @@ use std::collections::HashMap;
 use common::automation::LaneReader;
 use common::mod_graph::{ModNode, NoteParams};
 use common::mod_plane::ModTickPlaneRef;
-use common::model::{AutomationLane, AutomationTarget, ClipContent, ContentId, Device, MASTER_TRACK_ID, ModRouting, ParamStoreAt, PluginInstance, Song};
+use common::model::{AutomationLane, AutomationTarget, ClipContent, ContentId, Device, LoopRegion, MASTER_TRACK_ID, ModRouting, ParamStoreAt, PluginInstance, Song};
 use common::song_index::{LaneView, ParamStore, ParamSubject, SongIndex};
 
 use super::delay_line::DelayLine;
+use super::late_transport::{Here, LateTransport, Moment};
 use crate::automation::is_recording;
 use crate::engine_shared::RecordingLanes;
 use crate::launcher::render::{phase_at_frame, read_curve, read_lane};
@@ -175,9 +176,11 @@ pub struct SourceTrait {
 pub struct LateValues {
     lanes: Vec<LaneLine>,
     routings: Vec<RoutingLine>,
+    /// 同じ所に届く音の、曲の位置。
+    pub transport: LateTransport,
 }
 
-static NOTHING_LATE: LateValues = LateValues { lanes: Vec::new(), routings: Vec::new() };
+static NOTHING_LATE: LateValues = LateValues { lanes: Vec::new(), routings: Vec::new(), transport: LateTransport::NONE };
 
 /// 線を進めるのに要る、このブロックの曲の側。
 #[derive(Clone, Copy)]
@@ -188,8 +191,10 @@ pub struct BlockValues<'a> {
     pub rows: &'a RowSourceTable,
     pub plane: ModTickPlaneRef<'a>,
     pub recording_lanes: &'a RecordingLanes,
+    pub playing: bool,
     pub playhead_beats: f64,
     pub bpm: f32,
+    pub loop_region: LoopRegion,
     pub sample_rate: u32,
     pub frames: u32,
 }
@@ -266,6 +271,15 @@ impl LateValues {
 
     /// 置き場 `at` の線を 1 ブロックぶん進める。
     pub fn advance(&mut self, at: ParamStoreAt, now: &BlockValues<'_>) {
+        self.transport.advance(now.frames, || Moment {
+            playing: now.playing,
+            first_sample: now.plane.first_sample() as i64,
+            beat: now.playhead_beats,
+            bpm: now.bpm,
+            loop_region: now.loop_region,
+            row: now.rows.store_rows(at).track(),
+            sample_rate: now.sample_rate,
+        });
         if self.is_empty() {
             return;
         }
@@ -316,6 +330,7 @@ impl LateValues {
 
     /// 再 compile を跨いで線の中身を引き継ぐ (RT 上)。引き継がないと、曲を編集し続けている間、値が止まる。
     pub fn adopt_state_from(&mut self, old: &mut Self) {
+        self.transport.adopt(&mut old.transport);
         for new in &mut self.lanes {
             // つまみを替えたレーンの値は単位が違う。
             let found = old.lanes.binary_search_by_key(&new.key, |l| l.key).ok().map(|i| &mut old.lanes[i]);
@@ -401,6 +416,12 @@ impl<'a> ValuePlane<'a> {
     #[must_use]
     pub fn first_sample(&self) -> u64 {
         self.now.first_sample()
+    }
+
+    /// いまのブロックの `frame` サンプル目に、`lag` サンプル遅れて届く音の、再生の状態。
+    #[must_use]
+    pub fn transport(&self, lag: u32, frame: u32) -> Option<Here> {
+        self.late.transport.at(lag, frame)
     }
 
     /// 変調の刻みの頭の frame。
@@ -516,8 +537,10 @@ mod tests {
             rows: &RowSourceTable::default(),
             plane,
             recording_lanes: rec,
+            playing: true,
             playhead_beats: f64::from(block * FRAMES) / 24_000.0,
             bpm: 120.0,
+            loop_region: LoopRegion::default(),
             sample_rate: 48_000,
             frames: FRAMES,
         });

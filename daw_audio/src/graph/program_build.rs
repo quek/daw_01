@@ -123,7 +123,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                 self.program.natives.push(NativeScratch::new(nd, self.wires.sample_rate));
                 let ports = PortConfig { has_audio_input: true, has_audio_output: true, ..PortConfig::default() };
                 let lag = crate::native_dsp::native_latency(&nd.params) as u32;
-                self.play(d, ports, lag, at, ChainOp::Native { device_id: nd.id, native_slot })
+                self.play(d, ports, lag, at, ChainOp::Native { device_id: nd.id, native_slot, at: 0 })
             }
             Device::Parallel(r) => self.mixed(d, at.audio, |b| b.parallel(r, at)),
         }
@@ -146,7 +146,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
     /// 遅れ `lag` の plugin / 内蔵 device を、届く音・ノート・鍵を揃えてから `op` で走らせる。
     ///
     /// 音声入力の無い device (音源) の音はバスへ足されるので、揃えるのは音源を **出た** 音とバスの音。
-    fn play(&mut self, d: &Device, ports: PortConfig, lag: u32, at: Pos, op: ChainOp) -> Pos {
+    fn play(&mut self, d: &Device, ports: PortConfig, lag: u32, at: Pos, mut op: ChainOp) -> Pos {
         let keys = self.keys(d, &op);
         let notes = at.notes.filter(|_| ports.has_note_input);
         let audio = match (ports.has_audio_input, ports.has_audio_output) {
@@ -171,6 +171,9 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             self.deliver(d.id(), key, input);
         }
         self.wires.devices.insert(d.id(), input);
+        if let ChainOp::Native { at, .. } = &mut op {
+            *at = input;
+        }
         self.notes_replaced |= ports.has_note_output;
         let after = Pos {
             audio: if ports.has_audio_input && ports.has_audio_output { output } else { bus },

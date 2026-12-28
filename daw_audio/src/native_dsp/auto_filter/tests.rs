@@ -41,7 +41,7 @@ impl<'a> Run<'a> {
                     bpm: 120.0,
                     sidechain: sc,
                     listen_out: None,
-                    at: BlockAt { playing: self.from.is_some(), beat: secs * 2.0, secs, first_sample, seed: 5 },
+                    at: BlockAt { playing: self.from.is_some(), beat: secs * 2.0, secs, first_sample: first_sample as i64, seed: 5 },
                 },
             );
             at += n;

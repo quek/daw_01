@@ -19,6 +19,8 @@ pub mod execute;
 pub mod follower;
 /// r.md #156: デバイス入力をトラックのチェーン入口へ流す受け皿。
 pub mod input_stage;
+/// 遅れのある所の、曲の位置と再生の状態。
+pub mod late_transport;
 /// 遅れのある所のつまみの値の線。
 pub mod late_values;
 mod mix;

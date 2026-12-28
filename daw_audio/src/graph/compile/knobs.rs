@@ -1,4 +1,4 @@
-//! 遅れのある所のつまみの線 ([`LateValues`]) を作る。区間を全部組み、信号の位置が決まった後に走る。
+//! 遅れのある所のつまみの線と、再生の状態の記録 ([`LateValues`]) を作る。区間を全部組み、信号の位置が決まった後に走る。
 //!
 //! **規則は 1 つ**: つまみの値は、そのつまみが効く所を流れる音の位置まで遅らせる。例外は次の 2 つ。
 //! - 曲全体のもの (テンポ・拍子・移調) と、変調そのもの (ソースのつまみ・深さ) は遅らせない。変調の値と深さは、行き先の
@@ -13,6 +13,7 @@ use common::model::{AudioTap, AutomationTarget, Song, TapPoint, TapSource, Track
 use common::song_index::ParamSubject;
 
 use super::wires::Wires;
+use crate::graph::late_transport::LateTransport;
 use crate::graph::late_values::{Flow, LateValues, SourceTrait, lane_moves};
 use crate::graph::program::{ChainProgram, TrackRole};
 
@@ -87,9 +88,11 @@ impl Wires<'_> {
         for ((program, track), &out) in programs.iter_mut().zip(&song.tracks).zip(&self.tracks) {
             if program.role != TrackRole::Disabled {
                 program.late = build(&track.automation_lanes, &track.mod_routings, out);
+                program.late.transport = LateTransport::new(program.transport_reach());
             }
         }
         master_program.late = build(&song.song_lanes, &song.song_mod_routings, master);
+        master_program.late.transport = LateTransport::new(master_program.transport_reach());
     }
 }
 
