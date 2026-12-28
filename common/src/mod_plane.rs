@@ -28,6 +28,9 @@ pub struct ModPlane {
     depth_ids: Vec<u32>,
     /// 上と対の実効深さ。空なら「深さは全部モデル値のまま」。
     depths: Vec<f32>,
+    /// `ids` と対の、刻み `phase_tick` の頭での位相 ([`crate::mod_graph::ModRuntime::phases`])。載せていなければ空。
+    phases: Vec<f64>,
+    phase_tick: i64,
 }
 
 impl ModPlane {
@@ -39,7 +42,28 @@ impl ModPlane {
             values: Vec::with_capacity(sources),
             depth_ids: Vec::with_capacity(depth_cols),
             depths: Vec::with_capacity(depth_cols),
+            phases: Vec::with_capacity(sources),
+            phase_tick: 0,
         }
+    }
+
+    /// 刻み `tick` の頭での各ソースの位相を載せる (並びは積んだソースの順)。
+    pub fn set_phases(&mut self, tick: i64, phases: impl Iterator<Item = f64>) {
+        self.phase_tick = tick;
+        self.phases.clear();
+        self.phases.extend(phases);
+    }
+
+    /// 載っている位相 (`ids` の順) と、その刻み。
+    #[must_use]
+    pub fn phases(&self) -> (i64, &[f64]) {
+        (self.phase_tick, &self.phases)
+    }
+
+    /// `source_id` の位相。載っていなければ `None`。
+    #[must_use]
+    pub fn phase(&self, source_id: u32) -> Option<f64> {
+        self.phases.get(self.ids.iter().position(|&id| id == source_id)?).copied().filter(|p| p.is_finite())
     }
 
     /// 中身を空にする (capacity は保つ = RT で確保が起きない)。
@@ -48,6 +72,7 @@ impl ModPlane {
         self.values.clear();
         self.depth_ids.clear();
         self.depths.clear();
+        self.phases.clear();
     }
 
     /// 深さが動く変調 1 本を追加する (r.md #89 Q9)。

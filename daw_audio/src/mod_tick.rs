@@ -132,6 +132,9 @@ pub struct ModBlock {
     eff: Vec<FollowerEff>,
     n_cols: usize,
     spans: Vec<TickSpan>,
+    /// ブロックを評価し終えた所の刻みと位相 ([`ModRuntime::phases`])。
+    phase_tick: i64,
+    phases: Vec<f64>,
 }
 
 impl ModBlock {
@@ -144,6 +147,8 @@ impl ModBlock {
             eff: Vec::with_capacity(n * MAX_TICKS_PER_BUFFER),
             n_cols: 0,
             spans: Vec::with_capacity(MAX_TICKS_PER_BUFFER),
+            phase_tick: 0,
+            phases: Vec::with_capacity(n),
         }
     }
 
@@ -159,17 +164,18 @@ impl ModBlock {
 
     /// GUI へ出す 1 点の面 (ブロックの頭の値) を `dst` へ写す。
     pub fn publish_into(&self, plan: &ModPlan, dst: &mut ModPlane) {
-        publish_plane(&self.plane, plan, dst);
+        publish_plane(&self.plane, plan, (self.phase_tick, &self.phases), dst);
     }
 }
 
-/// 値面の頭の行を、id つきの 1 点の面へ写す。
-fn publish_plane(plane: &ModTickPlane, plan: &ModPlan, dst: &mut ModPlane) {
+/// 値面の頭の行と位相を、id つきの 1 点の面へ写す。
+fn publish_plane(plane: &ModTickPlane, plan: &ModPlan, (tick, phases): (i64, &[f64]), dst: &mut ModPlane) {
     dst.clear();
     let row = plane.as_ref().row(0);
     for (i, id) in plan.slot_ids.iter().enumerate() {
         dst.push(*id, row.values.get(i).copied().unwrap_or(0.0));
     }
+    dst.set_phases(tick, phases.iter().copied());
     // r.md #89 Q9: 深さの実効値も一緒に出す — GUI の深さリング / 到達値表示が
     // 「動いている深さ」を見られないと、ラックの表示と音が食い違う。
     for (i, g) in plan.depth_groups.iter().enumerate() {
@@ -614,11 +620,15 @@ impl ModTickRunner {
         dst.n_cols = self.follower_cols.len();
         dst.spans.clear();
         dst.spans.extend_from_slice(&self.spans);
+        let (tick, phases) = self.rt.phases();
+        dst.phase_tick = tick;
+        dst.phases.clear();
+        dst.phases.extend_from_slice(phases);
     }
 
     /// GUI / sidecar へ出す 1 点の面 (buffer 頭の値)。
     pub fn publish_plane(&mut self) -> &ModPlane {
-        publish_plane(&self.plane, &self.plan, &mut self.publish);
+        publish_plane(&self.plane, &self.plan, self.rt.phases(), &mut self.publish);
         &self.publish
     }
 }
@@ -771,6 +781,26 @@ mod tests {
     fn walk(song: &Song, chunks: &[u32]) -> Vec<f32> {
         let index = SongIndex::build(song);
         play(&mut runner(song, &index), song, &index, 0, chunks)
+    }
+
+    /// 画面へ出す位相は、添えた刻みの頭のもの (画面はそこから続けて描く)。写しを後から出しても、進んだ先の位相は混ざらない。
+    #[test]
+    fn 画面へ出す位相はその刻みの音の位相() {
+        let mut song = Song { tracks: vec![Track { id: 1, ..Track::default() }], mod_sources: vec![lfo(1, 1, 1.0)], ..Song::default() };
+        let clip = curve_clip(&mut song, 1, 16.0, &[(0.0, 0.5), (16.0, 6.0)]);
+        let target = AutomationTarget::ModSourceParam { source_id: 1, param: ModParam::Rate };
+        song.push_lane(1, AutomationLane { clips: vec![clip], ..AutomationLane::new(target, 1.0) });
+        let index = SongIndex::build(&song);
+        let mut r = runner(&song, &index);
+        play(&mut r, &song, &index, 0, &[480; 50]);
+        let mut block = ModBlock::for_plan(&r.plan);
+        r.snapshot_into(&mut block);
+        let heard = play(&mut r, &song, &index, 24_000, &[480; 4]);
+        let shown = r.publish_block(&block).clone();
+        let at = usize::try_from(shown.phases().0 * i64::from(MOD_TICK_FRAMES) - 24_000).expect("続きの中");
+        let phase = shown.phase(1).expect("位相").rem_euclid(1.0);
+        assert!((phase - f64::from(heard[at])).abs() < 1e-6, "位相 {phase} 音 {}", heard[at]);
+        assert_ne!(r.publish_plane().phases().0, shown.phases().0);
     }
 
     /// **live (可変 buffer 長) と書き出し (1024 固定) が同じ刻み列を踏む。**

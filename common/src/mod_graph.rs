@@ -17,6 +17,8 @@
 //! 刻みが **絶対 song サンプル位置に整列**しているので、遅延量は buffer 長に依らず一定 =
 //! 再生と書き出しが一致する。
 
+mod preview;
+
 use crate::automation::mod_param_range;
 use crate::model::{
     AutomationClip, AutomationLane, AutomationTarget, MASTER_TRACK_ID, ModParam, ModRate, ModRateMode, ModSource,
@@ -718,7 +720,7 @@ impl ModRuntime {
     /// `node` (`slot` 番) の、いまの刻みの速さ。音符の長さは、段のレーンがあればその段 (Hz のレーンと変調は含まない)。
     #[must_use]
     #[inline]
-    pub fn rate_now(&self, node: &ModNode, slot: usize) -> Option<ModRate> {
+    fn rate_now(&self, node: &ModNode, slot: usize) -> Option<ModRate> {
         let div = ModParam::RateDiv.index();
         let rate = node.rate?;
         Some(if self.base_from_lane[slot][div] { rate.with_division(self.base[slot][div]) } else { rate })
@@ -744,7 +746,8 @@ impl ModRuntime {
             .map_or(0.0, |row| row[param.index()])
     }
 
-    /// 積分中のソースの位相 (cycles)。GUI のカーソルはこれを読む (自前計算しない)。
+    /// ソースの位相 (cycles)。積分するソースは**次の刻みの頭**、閉形式のソースは直近の刻みのもの。GUI のカーソルはこれを
+    /// 読む (自前計算しない)。
     #[must_use]
     pub fn phase(&self, slot: u16) -> f64 {
         self.phase.get(usize::from(slot)).copied().unwrap_or(0.0)
@@ -939,7 +942,8 @@ pub fn tick(
         let speed = rate.map(|rate| Speed { rate, hz: base_hz, mult: if base_hz > 0.0 { hz_eff / base_hz } else { 1.0 } });
         let cp = match (speed, node.tier) {
             (Some(speed), ModTier::Closed) => {
-                speed.cycles(elapsed_beats(time, &node.retrigger), elapsed_secs(time, &node.retrigger))
+                rt.phase[slot] = speed.cycles(elapsed_beats(time, &node.retrigger), elapsed_secs(time, &node.retrigger));
+                rt.phase[slot]
             }
             (Some(speed), _) => {
                 // 位相は瞬時周波数の積分。未変調なら閉形式と telescoping で一致する。

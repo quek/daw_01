@@ -45,6 +45,7 @@ mod project_tabs;
 mod parallel;
 mod range_edit;
 mod render_wait;
+mod rescue;
 mod shutdown_sequence;
 mod song_refs;
 mod split_fidelity;

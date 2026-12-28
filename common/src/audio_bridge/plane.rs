@@ -28,7 +28,7 @@ use crate::mod_plane::ModPlane;
 use crate::shmem::NamedShmem;
 
 /// 面の先頭に置く印 (壊れた / 別レイアウトの面を開いたら弾く)。
-const PLANE_MAGIC: u32 = 0x4441_5450; // "DATP"
+const PLANE_MAGIC: u32 = 0x4441_5451; // "DATQ" ("DATP" = 変調ソースの位相が無い旧い形)
 
 /// 読み手が seqlock の読み直しを諦めるまでの回数。書き手は 1 buffer に 1 回しか面を触らないので、
 /// 30Hz の読み手が 8 回連続で書き込み中に当たることは実質ない (当たったら「今回は更新なし」)。
@@ -96,6 +96,8 @@ struct Header {
     _pad1: u32,
     native_generation: AtomicU64,
     mod_generation: AtomicU64,
+    /// 変調ソースの位相の刻み (`i64` のビット)。
+    mod_phase_tick: AtomicU64,
 }
 
 /// 鳴っているボイス 1 つ (値は `f64::to_bits`、`off_secs` の `NaN` = まだ押している)。
@@ -182,11 +184,12 @@ struct NativeMeterSlot {
     _pad: u32,
 }
 
-/// 変調ソース 1 つの値 (`ModSource::id`、`f32::to_bits`)。
+/// 変調ソース 1 つの値 (`ModSource::id`、`f32::to_bits`) と位相 (`f64::to_bits`、`NaN` = 無し)。
 #[repr(C)]
 struct ModSlot {
     source_id: AtomicU32,
     value: AtomicU32,
+    phase: AtomicU64,
 }
 
 /// r.md #87: 1 行ぶんの走行状態 (表示専用)。
@@ -475,10 +478,12 @@ impl TelemetryPlane {
         let g = h.mod_generation.load(Ordering::Relaxed);
         h.mod_generation.store(g.wrapping_add(1), Ordering::Relaxed);
         fence(Ordering::Release);
-        let (ids, values) = (plane.ids(), plane.values());
+        let (ids, values, (tick, phases)) = (plane.ids(), plane.values(), plane.phases());
+        h.mod_phase_tick.store(tick.cast_unsigned(), Ordering::Relaxed);
         for (i, slot) in self.mod_sources().iter().enumerate() {
             slot.source_id.store(ids.get(i).copied().unwrap_or(0), Ordering::Relaxed);
             slot.value.store(values.get(i).copied().unwrap_or(0.0).to_bits(), Ordering::Relaxed);
+            slot.phase.store(phases.get(i).copied().unwrap_or(f64::NAN).to_bits(), Ordering::Relaxed);
         }
         h.mod_generation.store(g.wrapping_add(2), Ordering::Release);
     }
@@ -492,12 +497,12 @@ impl TelemetryPlane {
                 continue;
             }
             out.clear();
-            for slot in self.mod_sources() {
-                let id = slot.source_id.load(Ordering::Relaxed);
-                if id != 0 {
-                    out.push(id, f32::from_bits(slot.value.load(Ordering::Relaxed)));
-                }
+            let used = || self.mod_sources().iter().filter(|slot| slot.source_id.load(Ordering::Relaxed) != 0);
+            for slot in used() {
+                out.push(slot.source_id.load(Ordering::Relaxed), f32::from_bits(slot.value.load(Ordering::Relaxed)));
             }
+            let tick = h.mod_phase_tick.load(Ordering::Relaxed).cast_signed();
+            out.set_phases(tick, used().map(|slot| f64::from_bits(slot.phase.load(Ordering::Relaxed))));
             fence(Ordering::Acquire);
             if h.mod_generation.load(Ordering::Relaxed) == g0 {
                 return true;
@@ -664,15 +669,18 @@ mod tests {
         let mut plane = ModPlane::default();
         plane.push(11, 0.25);
         plane.push(4, 0.5);
+        plane.set_phases(-7, [1.5, 1234.25].into_iter());
         w.publish_mod_plane(&plane);
         let mut got = ModPlane::default();
         assert!(w.read_mod_plane(&mut got));
         assert_eq!((got.len(), got.scalar(4)), (2, 0.5));
+        assert_eq!((got.phases().0, got.phase(4), got.phase(9)), (-7, Some(1234.25), None));
         let mut next = ModPlane::default();
         next.push(11, 0.1);
         w.publish_mod_plane(&next);
         assert!(w.read_mod_plane(&mut got));
         assert_eq!((got.len(), got.scalar(4)), (1, 0.0), "消えたソースは残らない");
+        assert_eq!((got.phase(4), got.phase(11)), (None, None), "載せていない位相は無し");
 
         let mut out = Vec::new();
         w.publish_native_meters([(11, NativeReadout::GainReduction(-3.0)), (4, NativeReadout::Motion([0.5, -0.5]))].into_iter());
