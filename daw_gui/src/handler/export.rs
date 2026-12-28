@@ -251,6 +251,7 @@ impl AppData {
         // freewheel に入り、書き出し後に勝手に再生が続く。 stop() は録音セッションの
         // クローズも兼ねる (録音中の書き出しで Rec が点きっぱなしにならない)。
         self.stop();
+        self.end_recordings_in_other_tabs("書き出しを始めた");
         self.cur.transport.pending_export = Some((path, range, kind));
         self.cur.transport.export_cancel_requested = false;
         self.prepare_offline_render();

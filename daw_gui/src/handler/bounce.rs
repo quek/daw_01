@@ -85,23 +85,13 @@ impl AppData {
         Some((dir.join(&filename), dest.audio_path(&filename)))
     }
 
-    /// 焼く間は編集を受けず、engine は対象だけにした song を持つ。その前に、録音と、録っているつまみを録り終えて engine へ
+    /// 焼く間は編集を受けず、engine は対象だけにした song を持つ。その前に、録音 (ほかのタブのものも) と、録っているつまみを録り終えて engine へ
     /// 送っておく (残すと、フレーム末の [`Self::flush_song_sync`] が曲全体を送り直し、焼いている song を上書きする)。
-    /// 断る理由を全部確かめた後に呼ぶ。録音を終えたら `true`。
-    pub(crate) fn settle_song_before_bake(&mut self) -> bool {
-        let ended = self.end_recording_for_bake();
+    /// 断る理由を全部確かめた後に呼ぶ。
+    pub(crate) fn settle_song_before_bake(&mut self) {
+        self.end_recordings_for_bake();
         self.end_param_recordings();
         self.flush_song_sync();
-        ended
-    }
-
-    /// 焼き始めるので録音を終える (再生は続く)。焼く間は曲を編集できず、離した鍵の長さを書けないので、押したままの音は
-    /// ここまでの長さで残す (2026-12-28 ユーザー決定)。録音していたら `true`。
-    pub(crate) fn end_recording_for_bake(&mut self) -> bool {
-        let recording = self.cur.recording.requested;
-        self.close_recording_session();
-        self.cur.recording.ended_by_bake |= recording && self.cur.transport.is_playing;
-        recording
     }
 
     /// 歌唱トラックで、載っている builtin VOICEVOX の device id (合成を待ってから焼く)。
@@ -166,10 +156,7 @@ impl AppData {
             return Err(self.ui_ephemeral.status_message.clone());
         };
         // ここから先は断らない (断ると、焼かないのに録音だけが終わる)。焼くのは録り終えた曲。
-        let ended = self.settle_song_before_bake();
-        if let Some(batch) = self.cur.pipc.bounce_batch.as_mut() {
-            batch.ended_recording |= ended;
-        }
+        self.settle_song_before_bake();
         let song = self.cur.song_doc.song();
         let (Some(clip), Some(isolated)) = (song.clip_by_key(target).cloned(), song.isolated_clip(target)) else {
             return Err("Bounce: 対象クリップが消えました".into());
@@ -299,10 +286,7 @@ impl AppData {
             return Err(self.ui_ephemeral.status_message.clone());
         }
         // 合成は録り終えた曲で頼む (焼き始めてから録り終えると、合成した歌が古くなる)。
-        let ended = self.end_recording_for_bake();
-        if let Some(batch) = self.cur.pipc.bounce_batch.as_mut() {
-            batch.ended_recording |= ended;
-        }
+        self.end_recording_for_bake();
         self.cur.pipc.pending_vocal_synth_bounce = Some(PendingVocalSynthBounce { target });
         // r.md #27: bounce は合成完了 (`VocalSynthReady`) を待つので、metadata が
         // 前回送信と不変でも必ず再送して synth 世代を進める。差分キャッシュを迂回
