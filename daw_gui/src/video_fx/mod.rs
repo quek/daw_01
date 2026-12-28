@@ -30,6 +30,7 @@ use common::automation;
 use common::model::{
     AutomationLane, AutomationTarget, GroupTransform, MASTER_TRACK_ID, ModRouting, Song, Track,
 };
+use common::tempo_map::TempoMap;
 use common::video_fx::{PassKind, VideoFxCategory, VideoFxDef, VideoFxPass, def_by_id, device_param, param_lane, vis_param};
 
 use crate::visualizer::figure::Flow;
@@ -281,38 +282,43 @@ fn resolve_video_chain(
     out
 }
 
-/// 抽象図形の「動きの速さ」を曲頭から積分したもの。絵は「曲の時刻 × 速さ」の位置を描くので、いまの値をそのまま使うと、
-/// オートメーションで値が動いたときに位置が経過時間ぶん跳ぶ。
+/// 抽象図形の「動きの速さ」のアレンジの線を、曲頭から再生位置 (曲の時刻 `song_secs`) まで積分したもの。`tempo` = テンポカーブの
+/// ある曲のテンポ表。
 fn speed_flow(
     song: &Song,
     inst: &common::model::PluginInstance,
     param: &common::video_fx::VideoFxParam,
     lanes: &[AutomationLane],
     rows: &RowTimeline<'_>,
+    song_secs: f64,
+    tempo: Option<&TempoMap>,
 ) -> Flow {
     let real = |norm: f64| param.kind.norm_to_real(norm);
     let Some(lane) = param_lane(inst.id, param.id, lanes) else { return Flow::steady(real(device_param(inst, param))) };
     if lane.clips.is_empty() || !lane.enabled {
         return Flow::steady(real(lane.default_value));
     }
-    let at = |beat: f64| f64::from(real(automation::lane_value_at(lane, &song.clip_contents, beat)));
-    if common::tempo_map::has_tempo_automation(song) {
-        let map = common::tempo_map::TempoMap::from_song(song);
-        Flow::integrate(map.beat_to_seconds(rows.playhead_beat()), |secs| at(map.seconds_to_beat(secs)))
-    } else {
-        let beat_secs = 60.0 / f64::from(song.bpm.max(1.0));
-        Flow::integrate(rows.playhead_beat() * beat_secs, |secs| at(secs / beat_secs))
-    }
+    let beat_secs = 60.0 / f64::from(song.bpm.max(1.0));
+    let beat_at = |secs: f64| match tempo {
+        // 再生位置は、いまの値を引くのと同じ拍で引く (秒から戻すと丸めで段差の反対側に落ちることがある)。
+        _ if secs >= song_secs => rows.playhead_beat(),
+        Some(map) => map.seconds_to_beat(secs),
+        None => secs / beat_secs,
+    };
+    let speed_at = |secs: f64| f64::from(real(automation::lane_value_at(lane, &song.clip_contents, beat_at(secs))));
+    Flow::integrate(song_secs, speed_at)
 }
 
 /// トラックの可視化 device (`docs/plan_daw_screen_mv.md` P4) を、このフレームの実値で解決する。bypass 中
-/// (と bypass 中の Parallel の中) は映さない。
+/// (と bypass 中の Parallel の中) は映さない。`song_secs` = 再生位置の曲の時刻、`tempo` = テンポカーブのある曲のテンポ表。
 #[must_use]
 pub fn resolve_track_visualizers(
     song: &Song,
     track: &Track,
     rows: &RowTimeline<'_>,
     mod_plane: common::mod_plane::ModPlaneRef<'_>,
+    song_secs: f64,
+    tempo: Option<&TempoMap>,
 ) -> Vec<crate::visualizer::VisualizerFrame> {
     common::video_fx::active_visualizers(song, track)
         .filter_map(|(inst, kind)| {
@@ -331,11 +337,7 @@ pub fn resolve_track_visualizers(
             if let crate::visualizer::VisLook::Figure(st) = &mut style
                 && let Some(param) = def.param_index(vis_param::SPEED).map(|i| &def.params[i])
             {
-                let flow = speed_flow(song, inst, param, &track.automation_lanes, rows);
-                let mean = if flow.head_secs > 0.0 { (flow.total / flow.head_secs) as f32 } else { flow.speed_now };
-                // 変調やランチャーのセルによる今だけのずれは、経過時間に依らない小さな揺れとして足す。
-                let nudge = (st.speed - flow.speed_now) / flow.head_secs.max(1.0) as f32;
-                (st.speed, st.flow) = (mean + nudge, flow);
+                st.flow = speed_flow(song, inst, param, &track.automation_lanes, rows, song_secs, tempo);
             }
             Some(crate::visualizer::VisualizerFrame {
                 device_id: inst.id,
@@ -1180,6 +1182,97 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// 変調やランチャーのセルが「動きの速さ」を動かしたときの絵のずれは、曲のどこでも同じ大きさ (曲の後ろほど跳ばない)。
+    #[test]
+    fn a_moved_speed_shifts_the_shape_by_the_same_amount_anywhere() {
+        use common::model::{
+            AutomationClip, AutomationContent, AutomationPoint, ClipContent, Device, LaunchSettings, PluginInstance, Polarity,
+            RowPlayback, SessionAutomationClip,
+        };
+        use common::plugin_format::PluginFormat;
+        const DEVICE: u64 = 9;
+        const NORM: f64 = 0.6;
+        let def = def_by_id("builtin.video.vis_orb").expect("Orb");
+        let speed = def.params.iter().find(|p| p.key == vis_param::SPEED).expect("動きの速さ");
+        let target = AutomationTarget::PluginParam { device_id: DEVICE, param_id: speed.id, legacy_device_index: None };
+        let still = || {
+            let mut device = PluginInstance::with_ports(def.id.into(), PluginFormat::Builtin, common::port_config::PortConfig::default());
+            device.id = DEVICE;
+            Song { tracks: vec![Track { id: 1, devices: vec![Device::Plugin(device)], ..Track::default() }], ..Song::default() }
+        };
+        let modulated = {
+            let mut song = still();
+            song.tracks[0].mod_routings = vec![ModRouting {
+                id: 1,
+                source_id: 5,
+                target: target.clone(),
+                depth: (NORM - speed.kind.default_norm()) as f32,
+                polarity: Polarity::Unipolar,
+                enabled: true,
+            }];
+            song
+        };
+        let launched = {
+            let mut song = still();
+            let point = AutomationPoint { id: 1, time_beat: 0.0, value: NORM, ..AutomationPoint::default() };
+            let curve = AutomationContent { next_point_id: 2, points: vec![point] };
+            let content_id = song.alloc_content(ClipContent::Automation(curve), String::new());
+            let clip = AutomationClip { id: 1, length_beats: 4.0, content_id, ..AutomationClip::default() };
+            let mut lane = AutomationLane::new(target.clone(), speed.kind.default_norm());
+            lane.session_clips.push(SessionAutomationClip { scene_id: 1, clip, launch: LaunchSettings::default() });
+            lane.launcher = RowPlayback::Launcher { clip_id: 1 };
+            song.tracks[0].automation_lanes = vec![lane];
+            song
+        };
+        let mut plane = common::mod_plane::ModPlane::with_capacity(1, 0);
+        plane.push(5, 1.0);
+        let position = |song: &Song, secs: f64| {
+            let rows = RowTimeline::preview(secs * f64::from(song.bpm) / 60.0);
+            let looks = resolve_track_visualizers(song, &song.tracks[0], &rows, plane.as_ref(), secs, None);
+            let crate::visualizer::VisLook::Figure(st) = &looks[0].style else { panic!("図形") };
+            st.travel(secs)
+        };
+        let want = f64::from(speed.kind.norm_to_real(NORM) - speed.kind.norm_to_real(speed.kind.default_norm()));
+        assert!(want.abs() > 0.1, "前提: 速さが動く ({want})");
+        for (name, moved) in [("変調", &modulated), ("セル", &launched)] {
+            for secs in [2.0, 10.0, 180.0] {
+                let shift = position(moved, secs) - position(&still(), secs);
+                assert!((shift - want).abs() < 1e-3, "{name}: {secs} 秒でのずれ {shift} (どこでも {want})");
+            }
+        }
+    }
+
+    /// 速さのカーブの段差にちょうど乗ったコマでも、絵は前のコマから続く (150 BPM・30 fps では 192 コマ目が拍 16)。
+    #[test]
+    fn a_frame_on_a_speed_step_continues_from_the_previous_one() {
+        use common::model::{AutomationClip, AutomationContent, AutomationPoint, ClipContent, Device, PluginInstance};
+        let def = def_by_id("builtin.video.vis_orb").expect("Orb");
+        let speed = def.params.iter().find(|p| p.key == vis_param::SPEED).expect("動きの速さ");
+        let mut device =
+            PluginInstance::with_ports(def.id.into(), common::plugin_format::PluginFormat::Builtin, common::port_config::PortConfig::default());
+        device.id = 9;
+        let target = AutomationTarget::PluginParam { device_id: 9, param_id: speed.id, legacy_device_index: None };
+        let mut lane = AutomationLane::new(target, speed.kind.default_norm());
+        let mut song = Song { bpm: 150.0, ..Song::default() };
+        let points = vec![AutomationPoint { id: 1, value: 1.0, ..AutomationPoint::default() }];
+        let content_id = song.alloc_content(ClipContent::Automation(AutomationContent { next_point_id: 2, points }), String::new());
+        lane.clips.push(AutomationClip { id: 1, start_beat: 16.0, length_beats: 16.0, content_id, ..AutomationClip::default() });
+        song.tracks = vec![Track { id: 1, devices: vec![Device::Plugin(device)], automation_lanes: vec![lane], ..Track::default() }];
+        let map = TempoMap::from_song(&song);
+        let plane = common::mod_plane::ModPlane::with_capacity(0, 0);
+        let travel = |frame: u32| {
+            let secs = f64::from(frame) / 30.0;
+            let rows = RowTimeline::preview(map.seconds_to_beat(secs));
+            let looks = resolve_track_visualizers(&song, &song.tracks[0], &rows, plane.as_ref(), secs, None);
+            let crate::visualizer::VisLook::Figure(st) = &looks[0].style else { panic!("図形") };
+            st.travel(secs)
+        };
+        for frame in 190..195 {
+            let step = travel(frame + 1) - travel(frame);
+            assert!((0.0..0.2).contains(&step), "{frame} → {} コマ目で {step} 進んだ", frame + 1);
         }
     }
 

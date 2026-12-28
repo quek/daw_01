@@ -5,20 +5,20 @@ const TAU: f32 = 6.28318531;
 const BANDS: i32 = 48;
 
 struct Frame {
-    // (幅 px, 高さ px, 曲の時刻 秒, シード)
+    // (幅 px, 高さ px, 絵が進んだ量 (速さ 1 なら秒), シード)
     view: vec4<f32>,
     // (色 1, 大きさ) / (中間の色, 音への反応) / (色 2, いまの行の番号)
     a: vec4<f32>,
     m: vec4<f32>,
     b: vec4<f32>,
-    // (動きの速さ, 細かさ, 光のにじみ, 背景の不透明度)
+    // (空き, 細かさ, 光のにじみ, 背景の不透明度)
     look: vec4<f32>,
     // (音量, 低域, 中域, 高域)
     level: vec4<f32>,
     // (ゆっくりした音量, 音の高さの重心, 立ち上がりの数, いまの行の進み)
     slow: vec4<f32>,
     bands: array<vec4<f32>, 12>,
-    // (何秒前, 強さ, 音の高さ, 古い順に押し出される前の薄れ 1..0)
+    // (何秒前 (Ripples は輪の広がり具合の年齢), 強さ, 音の高さ, 古い順に押し出される前の薄れ 1..0)
     onsets: array<vec4<f32>, 16>,
     // 64 行 × 48 帯 (0 行目 = いま)
     rows: array<vec4<f32>, 768>,
@@ -37,7 +37,7 @@ fn tint(t: f32) -> vec3<f32> {
     return mix(mix(F.a.rgb, F.m.rgb, min(k, 1.0)), F.b.rgb, max(k - 1.0, 0.0));
 }
 
-fn time() -> f32 { return F.view.z * F.look.x; }
+fn time() -> f32 { return F.view.z; }
 
 // シードごとに違う 0..1。
 fn seeded(salt: f32) -> f32 { return hash3(vec3<i32>(i32(F.view.w), i32(salt), 5)); }

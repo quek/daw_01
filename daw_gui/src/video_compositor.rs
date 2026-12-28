@@ -218,7 +218,10 @@ pub(crate) fn build_frame_plan(
         let mut items: Vec<PlanItem> = children.into_iter().map(|c| PlanItem::Track(Box::new(c))).collect();
         items.extend(buckets.remove(&track.id).unwrap_or_default());
         // 可視化は合成画の上 (動画 / 画像 / 字幕の後) に置く。
-        for v in crate::video_fx::resolve_track_visualizers(song, track, &rows, mods) {
+        let tempo = app.tempo_map_cached();
+        let looks = crate::video_fx::resolve_track_visualizers(song, track, &rows, mods, song_secs, tempo.as_ref());
+        drop(tempo);
+        for v in looks {
             vis_ids.push(v.device_id);
             items.push(match vis.picture(&v, song_secs, song.video_resolution) {
                 crate::visualizer::VisPicture::Image(image) => PlanItem::Vis { device_id: v.device_id, image },

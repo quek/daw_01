@@ -28,8 +28,8 @@ pub const UNIFORM_FLOATS: usize = HEAD_FLOATS + BANDS + MAX_ONSETS * 4 + MAX_ROW
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Flow {
     /// ここまで積分した曲の時刻 (秒) と、そこでの値。
-    pub head_secs: f64,
-    pub total: f64,
+    head_secs: f64,
+    total: f64,
     pub speed_now: f32,
     /// [`Self::STEP`] 刻みの時刻 (`floor(head / STEP) - j`) での値の、`total` との差。
     past: [f32; Self::NODES],
@@ -101,9 +101,9 @@ pub struct FigureStyle {
     pub brightness: f32,
     pub size: f32,
     pub reaction: f32,
-    /// 曲頭からの平均 (絵は「曲の時刻 × 速さ」の位置を描く。`video_fx::steady_speed`)。
+    /// いまの速さ (変調とランチャーのセルを含む)。
     pub speed: f32,
-    /// `speed` の積分の、直前数秒の経過 (Terrain の行の区切り)。
+    /// アレンジの速さを曲頭から積分したもの (`video_fx::resolve_track_visualizers` が入れる)。
     pub flow: Flow,
     pub detail: f32,
     pub glow: f32,
@@ -130,6 +130,25 @@ impl FigureStyle {
             glow: get(vis_param::GLOW),
             bg_opacity: get(vis_param::BG_OPACITY),
         }
+    }
+
+    /// 曲の時刻 `secs` までに絵が進んだ量 (速さ 1 なら秒)。変調やランチャーのセルによる今だけのずれは、経過時間に依らない
+    /// 小さな揺れとして足す (経過時間を掛けると、曲の後ろほど大きく跳ぶ)。
+    #[must_use]
+    pub fn travel(&self, secs: f64) -> f64 {
+        self.flow.at(secs) + self.shift() * secs.clamp(0.0, 1.0)
+    }
+
+    /// `age` 秒前に生まれた Ripples の輪の、広がり具合の年齢。速さ 0 でも少しずつ広がる。
+    fn ring_age(&self, secs: f64, age: f32) -> f32 {
+        let age = f64::from(age);
+        let grown = self.flow.at(secs) - self.flow.at(secs - age) + self.shift() * age;
+        (0.35 * age + 0.65 * grown) as f32
+    }
+
+    /// いまの速さの、アレンジの線からのずれ。
+    fn shift(&self) -> f64 {
+        f64::from(self.speed - self.flow.speed_now)
     }
 }
 
@@ -168,7 +187,8 @@ struct Scene<'a> {
     st: &'a FigureStyle,
     f: &'a Features,
     an: &'a Analyzer,
-    time: f32,
+    /// 絵が進んだ量 ([`FigureStyle::travel`])。
+    travel: f32,
     /// 画面の右端 / 下端の座標 (短い方が 1)。
     half: (f32, f32),
     out: Vec<Stroke>,
@@ -187,8 +207,8 @@ pub fn build(
     let short = canvas.0.min(canvas.1).max(1) as f32;
     let half = (canvas.0 as f32 / short, canvas.1 as f32 / short);
     // f32 で刻みが粗くならない範囲に畳む (動きは何重もの周期の重ね合わせなので、1 時間に 1 度の継ぎ目だけ)。
-    let time = (time.rem_euclid(3_600.0)) as f32;
-    let mut s = Scene { st, f: &f, an, time, half, out: Vec::new() };
+    let travel = st.travel(time).rem_euclid(3_600.0) as f32;
+    let mut s = Scene { st, f: &f, an, travel, half, out: Vec::new() };
     match kind {
         VisualizerKind::Radial => radial(&mut s),
         VisualizerKind::Particles => particles(&mut s),
@@ -197,11 +217,11 @@ pub fn build(
         _ => {}
     }
     let strokes = s.out;
-    FigureFrame { kind, uniform: uniform(kind, st, an, &f, time), strokes, silent: an.is_silent() }
+    FigureFrame { kind, uniform: uniform(kind, st, an, &f, time, travel), strokes, silent: an.is_silent() }
 }
 
 /// `shaders/common.wgsl` の `Frame` と同じ並び。
-fn uniform(kind: VisualizerKind, st: &FigureStyle, an: &Analyzer, f: &Features, time: f32) -> Vec<f32> {
+fn uniform(kind: VisualizerKind, st: &FigureStyle, an: &Analyzer, f: &Features, time: f64, travel: f32) -> Vec<f32> {
     let mut u = Vec::with_capacity(UNIFORM_FLOATS);
     let n_onsets = f.onsets.len().min(MAX_ONSETS);
     let (rows, row_frac, row_id) = if kind == VisualizerKind::Terrain {
@@ -213,13 +233,13 @@ fn uniform(kind: VisualizerKind, st: &FigureStyle, an: &Analyzer, f: &Features, 
     } else {
         (Vec::new(), 0.0, 0.0)
     };
-    u.extend([0.0, 0.0, time, st.seed as f32]);
+    u.extend([0.0, 0.0, travel, st.seed as f32]);
     // 明るさは色に畳み込む。
     for (color, w) in st.colors.iter().zip([st.size.max(0.01), st.reaction, row_id]) {
         u.extend(color.map(|v| v * st.brightness));
         u.push(w);
     }
-    u.extend([st.speed, st.detail, st.glow, st.bg_opacity]);
+    u.extend([0.0, st.detail, st.glow, st.bg_opacity]);
     u.extend([f.loud, f.low, f.mid, f.high]);
     u.extend([f.swell, f.tone, n_onsets as f32, row_frac]);
     u.extend(&f.bands);
@@ -227,7 +247,8 @@ fn uniform(kind: VisualizerKind, st: &FigureStyle, an: &Analyzer, f: &Features, 
     let pushed_out = f.onsets.get(MAX_ONSETS).map(|o| o.age);
     for o in f.onsets.iter().take(n_onsets) {
         let keep = pushed_out.map_or(1.0, |age| ((age - o.age) / 0.5).clamp(0.0, 1.0));
-        u.extend([o.age, o.strength, o.tone, keep]);
+        let age = if kind == VisualizerKind::Ripples { st.ring_age(time, o.age) } else { o.age };
+        u.extend([age, o.strength, o.tone, keep]);
     }
     u.resize(HEAD_FLOATS + BANDS + MAX_ONSETS * 4, 0.0);
     u.extend(rows.iter().flatten());
@@ -325,10 +346,10 @@ fn radial(s: &mut Scene) {
     // 伸びる長さの、外と内への分け方。内は中心に届かない長さまで。
     let outward = s.vary(8, 0.45, 1.0);
     let inward = (1.25 - outward).min(radius * 1.5);
-    let spin = dir * s.time * 0.09 * s.st.speed;
+    let spin = dir * s.travel * 0.09;
     let base = radius + 0.08 * low * re;
     let ring = |a: f32, time: f32| base * (1.0 + petal_depth * (petals as f32 * a + time * 0.7).sin());
-    let speed_time = s.time * s.st.speed;
+    let speed_time = s.travel;
     for i in 0..n {
         let u = (i as f32 + 0.5) / n as f32;
         let a = u * TAU;
@@ -371,7 +392,7 @@ fn radial(s: &mut Scene) {
 fn particles(s: &mut Scene) {
     let n = s.st.detail.round().max(0.0) as u32;
     let re = s.st.reaction;
-    let t = s.time * s.st.speed;
+    let t = s.travel;
     let (low, high, swell) = (s.f.low * re, s.f.high * re, s.f.swell * re);
     let seed = s.st.seed.wrapping_mul(7_919);
     let arms = s.pick(1, [1.0f32, 2.0, 3.0, 4.0, 6.0]);
@@ -434,7 +455,7 @@ fn lissajous(s: &mut Scene) {
     const RATIOS: [(f32, f32); 6] = [(1.0, 2.0), (2.0, 3.0), (1.0, 3.0), (3.0, 4.0), (2.0, 5.0), (3.0, 5.0)];
     let turns = s.st.detail.clamp(1.0, 60.0);
     let (m, n) = RATIOS[(s.seeded(1) * RATIOS.len() as f32) as usize % RATIOS.len()];
-    let t = s.time * s.st.speed;
+    let t = s.travel;
     let re = s.st.reaction;
     let (low, mid, high) = (s.f.low * re, s.f.mid * re, s.f.high * re);
     // 縦横の比をわずかに外すと、1 周ごとに少しずつずれて糸の面になる。
@@ -490,7 +511,7 @@ fn chord(s: &mut Scene) {
     let dent = s.vary(6, 0.22, 0.46);
     let (shrink, coil) = (s.vary(7, 0.66, 0.88), s.vary(8, -0.45, 0.45));
     let turn = if s.seeded(3) < 0.5 { -1.0 } else { 1.0 };
-    let t = s.time * s.st.speed;
+    let t = s.travel;
     let re = s.st.reaction;
     let ghosts = s.st.detail.round().max(0.0) as usize;
     let low = s.f.low * re;
