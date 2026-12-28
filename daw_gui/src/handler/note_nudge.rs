@@ -52,7 +52,7 @@ impl AppData {
         let mut lookup = NoteLookup::new(self.cur.song_doc.song());
         let mut seen: HashMap<(ContentId, u32), usize> = HashMap::new();
         let mut out: Vec<NoteRef<'_>> = Vec::new();
-        let rank = |n: &NoteRef<'_>| (n.clip.window_has_onset(n.note.start_beat), Some(n.key.clip) == target);
+        let rank = |n: &NoteRef<'_>| (!n.is_hidden(), Some(n.key.clip) == target);
         for n in self.selected_notes().filter(|n| !self.is_pianoroll_clip_locked_in(&shown, n.key.clip)) {
             let Some(n) = lookup.get(homes.of(&n)) else { continue };
             match seen.entry((n.clip.content_id, n.note.id)) {

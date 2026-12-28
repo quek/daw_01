@@ -107,7 +107,7 @@ impl AppData {
     }
 
     /// note の pitch を最寄り in-scale に一括補正。対象は選択ノート (表示中の全クリップに跨る) か、
-    /// 選択が無ければ `selected_clip` の全ノート。
+    /// 選択が無ければ `selected_clip` の鳴る全ノート。
     /// 各 note の start_beat 時点の scale を尊重 (転調をまたぐ note は
     /// それぞれの local scale で snap される)。
     pub(crate) fn quantize_pitches_to_scale(&mut self, target: QuantizePitchTarget) {
@@ -125,7 +125,8 @@ impl AppData {
                 if self.reject_write_if_pianoroll_locked(r) {
                     return;
                 }
-                NoteKey::in_clip(r, self.notes_of(r).iter().map(|n| n.id))
+                let notes = crate::note_ops::NoteRef::in_clip(self.cur.song_doc.song(), r);
+                notes.filter(|n| !n.is_hidden()).map(|n| n.key).collect()
             }
         };
         let mut count = 0;
@@ -279,7 +280,7 @@ impl AppData {
 
     /// gui_01 #017 (M14 Phase 59): piano_roll widget が L キー → Enter
     /// commit で発行する歌詞分配 batch を適用する。 各 entry は `(ノート, Option<String>)`
-    /// (分配は後続のクリップのノートへも続くので、所属クリップごとに分けて書く)。 widget 側で空文字列
+    /// (所属クリップごとに分けて書く)。 widget 側で空文字列
     /// は `None` に正規化済み (= 歌詞削除)。
     pub(crate) fn set_note_lyrics(&mut self, updates: &[(NoteKey, Option<String>)]) {
         // r.md #64: ロック中トラックの note は編集不可 (歌詞編集は選択ノートから起動するので通常ここへ

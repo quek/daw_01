@@ -275,7 +275,7 @@ pub(super) fn build_widget_notes(app: &AppData, shown: &[ClipKey], target_track:
                 lyric: n.lyric.as_deref().filter(|s| !s.is_empty()).map(Arc::from),
                 muted: n.muted,
                 probability: probability_applies.then_some(n.probability),
-                style: NoteStyle { color: Some(color), dimmed, locked },
+                style: NoteStyle { color: Some(color), dimmed, locked, inert: !app.is_note_workable(&at) },
             });
         }
     }

@@ -273,7 +273,8 @@ pub(super) fn note_zone_at(
 /// (outer-extension) しか当たらない note より無条件で優先**する。これにより A の右端を
 /// 掴みたいのに B の左端 resize に奪われる問題 (daw_01 #053) を解消。同 tier
 /// (両方 in-rect = overlap、または両方 outer = 微小 gap) は resize edge への水平距離が
-/// 近い方を採用し、同距離なら後勝ち (描画順で前面) を踏襲する。
+/// 近い方を採用し、同距離なら後勝ち (描画順で前面) を踏襲する。どの tier でも、操作の効くノートが
+/// 隠れたノート ([`NoteStyle::inert`]) に勝つ。
 pub(super) fn note_hit_in(
     visible: &[Note],
     view: PianoRollView,
@@ -283,6 +284,7 @@ pub(super) fn note_hit_in(
     edge: f32,
 ) -> Option<(NoteKey, NoteDragKind)> {
     let mut hit: Option<(NoteKey, NoteDragKind)> = None;
+    let mut hit_inert = true;
     let mut hit_inside = false;
     let mut hit_edge_dist = f32::INFINITY;
     for note in visible {
@@ -303,14 +305,17 @@ pub(super) fn note_hit_in(
             NoteDragKind::Move => cx,
         };
         let dist = (cx - edge_x).abs();
-        // in-rect は outer に無条件で勝つ。同 tier は近い edge 優先 (同距離は後勝ち)。
-        let better = if inside == hit_inside {
+        // 鳴るノートは隠れたノートに勝ち、in-rect は outer に勝つ。同 tier は近い edge 優先 (同距離は後勝ち)。
+        let better = if note.style.inert != hit_inert {
+            hit_inert
+        } else if inside == hit_inside {
             dist <= hit_edge_dist
         } else {
             inside
         };
         if better {
             hit = Some((note.id, kind));
+            hit_inert = note.style.inert;
             hit_inside = inside;
             hit_edge_dist = dist;
         }

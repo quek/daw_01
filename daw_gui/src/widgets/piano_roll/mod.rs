@@ -130,6 +130,9 @@ pub struct NoteStyle {
     /// lock されたクリップの note。描画はされるが **hit-test (`note_hit`) / marquee 選択から
     /// 除外**され掴めない (参照専用ゴースト)。`dimmed` より強く沈める。
     pub locked: bool,
+    /// 見せているクリップの窓の外に隠れた note (直接クリックして選んであるものは除く)。クリックして選ぶ・掴むことだけ
+    /// でき、まとめての操作 (右ドラッグの削除・下の段・歌詞の続けての入力・ポインタの下に効くキー) は効かない。
+    pub inert: bool,
 }
 
 /// note drag の種別 (hit-test 結果)。
@@ -905,7 +908,7 @@ pub fn is_black_key(pitch: u8) -> bool {
     matches!(pitch % 12, 1 | 3 | 6 | 8 | 10)
 }
 
-/// `from_id` を起点に、(start_beat asc → 同 beat なら pitch desc) 順で `count` 個の
+/// `from_id` を起点に、同じクリップの鳴る note を (start_beat asc → 同 beat なら pitch desc) 順で `count` 個の
 /// 後続 note id を返す (起点 note 自身を `out[0]` に含む)。
 ///
 /// `Ui::piano_roll` の歌詞 inline 編集 (M14 Phase 59 / daw_01 #017) が「Enter で commit
@@ -933,7 +936,8 @@ fn collect_next_notes_for_lyric(notes: &[Note], from_id: NoteKey, count: usize) 
     let Some(pos) = sorted.iter().position(|n| n.id == from_id) else {
         return Vec::new();
     };
-    sorted[pos..].iter().take(count).map(|n| n.id).collect()
+    let follows = |n: &&&Note| n.id == from_id || (n.id.clip == from_id.clip && !n.style.inert);
+    sorted[pos..].iter().filter(follows).take(count).map(|n| n.id).collect()
 }
 
 // ============================================================
@@ -1321,6 +1325,16 @@ mod tests {
         assert_eq!(hit, None, "lock note は中央でも hit しない");
     }
 
+    /// 隠れたノートと重なった所では、後に描かれる方でなく鳴るノートに当たる。隠れたノートだけの所では当たる。
+    #[test]
+    fn note_hit_prefers_a_sounding_note_over_a_hidden_one() {
+        let (mut notes, view, grid) = make_test_setup();
+        notes.push(note(1, 1.0, 2.0, 60));
+        notes[1].style.inert = true;
+        assert_eq!(note_hit(&notes, view, grid, 200.0, 102.0, 4.0), Some((key(0), NoteDragKind::Move)));
+        assert_eq!(note_hit(&notes, view, grid, 300.0, 102.0, 4.0), Some((key(1), NoteDragKind::Move)));
+    }
+
     #[test]
     fn note_hit_returns_resize_left_at_left_edge() {
         let (notes, view, grid) = make_test_setup();
@@ -1582,6 +1596,16 @@ mod tests {
         assert_eq!(result, [10, 20].map(key), "残数が count より少ないとき truncate");
     }
 
+    /// 続けての入力は、打ち始めたクリップの鳴るノートだけへ進む。
+    #[test]
+    fn collect_next_notes_skips_hidden_notes_and_other_clips() {
+        let mut notes = [(10, 0.0), (20, 1.0), (30, 2.0), (40, 3.0)].map(|(id, at)| note(id, at, 1.0, 60));
+        notes[0].style.inert = true;
+        notes[1].style.inert = true;
+        notes[2].id.clip.clip_id += 1;
+        assert_eq!(collect_next_notes_for_lyric(&notes, key(10), 5), [10, 40].map(key));
+    }
+
     #[test]
     fn collect_next_notes_empty_when_id_not_found() {
         let notes = vec![note(10, 0.0, 1.0, 60)];
@@ -1798,7 +1822,7 @@ mod tests {
                             n.velocity = velocity;
                             n.muted = muted;
                             n.probability = Some(50);
-                            n.style = NoteStyle { color: c, dimmed, locked };
+                            n.style = NoteStyle { color: c, dimmed, locked, inert: false };
                             let top = if sel { style.note_selected_fill } else { note_fill_color(&n, style.velocity_ramp, style.bg) };
                             let what = format!("{place} / 色 {i} / vel {velocity} / {variant}");
                             f(theme_id, p, &style, &n, sel, scale, top, ground, &what);

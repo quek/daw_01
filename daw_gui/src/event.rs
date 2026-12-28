@@ -646,7 +646,7 @@ pub enum AppEvent {
     DuplicateSelectedNotes,
     /// gui_01 #017 (M14 Phase 59) で piano_roll widget が L キー → Enter
     /// commit 時に発行する歌詞分配バッチ。 各 `(ノート, 歌詞)` は表示中の全クリップに跨る
-    /// (分配は後続のクリップのノートへも続く)。 widget が空文字列を
+    /// (分配は打ち始めたクリップの中だけ)。 widget が空文字列を
     /// `None` に正規化済み (None = 歌詞削除)。 1 batch = 1 undo。
     SetNoteLyrics(Vec<(NoteKey, Option<String>)>),
     /// 複数表示ピアノロールの凡例 (legend) で対象 (target) クリップを切り替える。
