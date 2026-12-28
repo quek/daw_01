@@ -6,6 +6,7 @@
 #![allow(clippy::too_many_arguments)]
 
 use super::*;
+use daw_ui_core::widgets::heavy::HeavyCtx;
 
 use common::scale::{pitch_class_name_spelled, pitch_name};
 
@@ -26,7 +27,8 @@ pub(super) fn note_ink(
     selected: bool,
     scale: Option<PianoRollScale>,
 ) -> Color {
-    let fill = if selected { style.note_selected_fill } else { note_fill_color(note, style.velocity_ramp, style.bg) };
+    // 選択の塗りが乗るのは鳴る所だけ ([`draw_selection_overlay`])。
+    let fill = if selected && note.sounding.is_some() { style.note_selected_fill } else { note_fill_color(note, style.velocity_ramp, style.bg) };
     p.ink_for_all(&row_backdrops(style, scale, note.pitch).map(|under| daw_ui_core::color::composite_over(fill, under)))
 }
 
@@ -59,19 +61,44 @@ pub(super) fn note_fill_color(note: &Note, velocity_ramp: VelocityRamp, bg: Colo
         Some(c) => shade_by_velocity(c, note.velocity),
         None => velocity_ramp.fill(note.velocity),
     };
-    // lock は dim より強く沈める (参照専用を明示)、次いで非対象 dimmed。
-    let base = if note.style.locked {
-        dim_toward(base, bg, 0.72)
-    } else if note.style.dimmed {
-        dim_toward(base, bg, 0.48)
-    } else {
-        base
-    };
+    let base = dim_toward(base, bg, sink_of(note));
     if note.muted {
         daw_ui_core::widgets::muted_dim_fill(base)
     } else {
         base
     }
+}
+
+/// ノートの色を地へ寄せる量。ロック (参照専用) は非対象のトラックより強く、鳴らない所 (窓の外に隠れたノート・クリップの
+/// 終わりを越えた尻) はどちらの中でも見分けられるように。
+pub(super) fn sink_of(note: &Note) -> f32 {
+    match (note.style.locked, note.sounding.is_none()) {
+        (true, true) => 0.85,
+        (true, false) => 0.72,
+        (false, true) => 0.62,
+        (false, false) if note.style.dimmed => 0.48,
+        (false, false) => 0.0,
+    }
+}
+
+/// `r` のグリッドに入る部分。無ければ `None`。
+pub(super) fn clip_to(r: Rect, grid: Rect) -> Option<Rect> {
+    let x0 = r.x.max(grid.x);
+    let x1 = (r.x + r.w).min(grid.x + grid.w);
+    let y0 = r.y.max(grid.y);
+    let y1 = (r.y + r.h).min(grid.y + grid.h);
+    (x1 > x0 && y1 > y0).then_some(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+}
+
+/// ノートの、薄い尻を除いた所のグリッドに入る部分。
+pub(super) fn main_rect(note: &Note, view: PianoRollView, grid: Rect) -> Option<Rect> {
+    clip_to(note_geometry_to_rect(note.start_beat, note.main_len(), note.pitch, view, grid), grid)
+}
+
+/// ノートの薄い尻 (クリップの終わりを越えて鳴らない所) のグリッドに入る部分。
+fn tail_rect((start, len, pitch): (f64, f64, u8), sounding: Option<f64>, view: PianoRollView, grid: Rect) -> Option<Rect> {
+    let sounding = sounding.filter(|s| *s < len - common::model::BEAT_EPS)?;
+    clip_to(note_geometry_to_rect(start + sounding, len - sounding, pitch, view, grid), grid)
 }
 
 /// note rect を生成 (角丸 + radius 指定)。
@@ -138,7 +165,7 @@ pub(super) fn lyric_color_for(
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::too_many_lines)]
 pub(super) fn draw_grid_background<M: ?Sized + 'static>(
-    hctx: &mut daw_ui_core::widgets::heavy::HeavyCtx<'_, '_, M>,
+    hctx: &mut HeavyCtx<'_, '_, M>,
     grid: Rect,
     kbd: Rect,
     view: PianoRollView,
@@ -415,7 +442,7 @@ fn highlight_overlay(style: &PianoRollStyle, scale: Option<PianoRollScale>, pitc
 /// 決めるので、白鍵・黒鍵・scale overlay のどれの上でも読める。鍵盤の右端で切る。
 #[allow(clippy::too_many_arguments)]
 fn draw_key_name<M: ?Sized + 'static>(
-    hctx: &mut daw_ui_core::widgets::heavy::HeavyCtx<'_, '_, M>,
+    hctx: &mut HeavyCtx<'_, '_, M>,
     p: &Palette,
     style: &PianoRollStyle,
     kbd: Rect,
@@ -437,54 +464,79 @@ fn draw_key_name<M: ?Sized + 'static>(
     });
 }
 
-/// visible note を grid 内に clip して描画。M9 Phase 44c 以降 `lyric: Some(...)` が
-/// あれば note rect の左端に重ねて描画する (note 高さが lyric font 1 行分以上あるときのみ)。
-#[allow(clippy::too_many_arguments)]
+/// ノートの本体 1 枚。
+fn push_body<M: ?Sized + 'static>(hctx: &mut HeavyCtx<'_, '_, M>, note: &Note, r: Rect, view: PianoRollView, style: &PianoRollStyle) {
+    // クリップ色 (色 None なら velocity 色) → dim / lock / 鳴らない所の沈め → mute 沈め。
+    let fill = note_fill_color(note, style.velocity_ramp, style.bg);
+    // 輪郭は塗りに対して読めるインク (`note_ink`) を薄めたもの。 隣接 / 分割した音の継ぎ目を
+    // 塗りの中の線として残す (輪郭が無いと同色の 2 音が 1 本に見える)。
+    let mut cmd = note_rect_command(r, fill, style.note_border_radius_px);
+    if style.note_outline_w > 0.0 {
+        cmd.border = note_ink(hctx.palette(), style, note, false, view.scale).with_alpha(style.note_outline_alpha);
+        cmd.border_width = style.note_outline_w;
+    }
+    hctx.push_rect(cmd);
+    if note.muted {
+        daw_ui_core::widgets::push_muted_hatch(
+            hctx,
+            r,
+            r,
+            style.note_muted_hatch_color,
+            style.note_muted_hatch_spacing_px,
+            style.note_muted_hatch_width_px,
+        );
+    }
+}
+
+/// 鳴らない所 (隠れたノートと尻) を描く。同じ高さに薄いノート `faint` があれば、そこは空けておく: 実際に鳴るのはそちら。
+pub(super) fn draw_silent<M: ?Sized + 'static>(
+    hctx: &mut HeavyCtx<'_, '_, M>,
+    visible: &[Note],
+    faint: &[Note],
+    view: PianoRollView,
+    grid: Rect,
+    style: &PianoRollStyle,
+) {
+    for note in visible {
+        let (from, end) = (note.start_beat + note.sounding.unwrap_or(0.0), note.start_beat + note.len_beats);
+        if end - from <= common::model::BEAT_EPS {
+            continue;
+        }
+        let silent = Note { sounding: None, ..note.clone() };
+        for (start, end) in uncovered((from, end), note.pitch, faint) {
+            if let Some(r) = clip_to(note_geometry_to_rect(start, end - start, note.pitch, view, grid), grid) {
+                push_body(hctx, &silent, r, view, style);
+            }
+        }
+    }
+}
+
+/// 区間から、高さ `pitch` の `notes` (`start_beat` 昇順) がある所を除いた残り。
+fn uncovered((mut at, end): (f64, f64), pitch: u8, notes: &[Note]) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    for n in notes.iter().take_while(|n| n.start_beat < end).filter(|n| n.pitch == pitch) {
+        if n.start_beat > at {
+            out.push((at, n.start_beat));
+        }
+        at = at.max(n.start_beat + n.main_len());
+    }
+    if at < end {
+        out.push((at, end));
+    }
+    out
+}
+
+/// note rect (塗り = クリップ色) の、鳴る所。鳴らない所は [`draw_silent`]。
 pub(super) fn draw_notes<M: ?Sized + 'static>(
-    hctx: &mut daw_ui_core::widgets::heavy::HeavyCtx<'_, '_, M>,
+    hctx: &mut HeavyCtx<'_, '_, M>,
     visible: &[Note],
     view: PianoRollView,
     grid: Rect,
     style: &PianoRollStyle,
 ) {
-    let velocity_ramp = style.velocity_ramp;
-    let bg = style.bg;
-    let radius_px = style.note_border_radius_px;
-    let p = hctx.palette();
-    for note in visible {
-        let r = note_to_rect(note, view, grid);
-        let x_left = r.x.max(grid.x);
-        let x_right = (r.x + r.w).min(grid.x + grid.w);
-        let y_top = r.y.max(grid.y);
-        let y_bot = (r.y + r.h).min(grid.y + grid.h);
-        if x_right <= x_left || y_bot <= y_top {
-            continue;
-        }
-        let clipped = Rect {
-            x: x_left,
-            y: y_top,
-            w: x_right - x_left,
-            h: y_bot - y_top,
-        };
-        // クリップ色 (色 None なら velocity 色) → dim/lock 沈め → mute 沈め。
-        let fill = note_fill_color(note, velocity_ramp, bg);
-        // 輪郭は塗りに対して読めるインク (`note_ink`) を薄めたもの。 隣接 / 分割した音の継ぎ目を
-        // 塗りの中の線として残す (輪郭が無いと同色の 2 音が 1 本に見える)。
-        let mut cmd = note_rect_command(clipped, fill, radius_px);
-        if style.note_outline_w > 0.0 {
-            cmd.border = note_ink(p, style, note, false, view.scale).with_alpha(style.note_outline_alpha);
-            cmd.border_width = style.note_outline_w;
-        }
-        hctx.push_rect(cmd);
-        if note.muted {
-            daw_ui_core::widgets::push_muted_hatch(
-                hctx,
-                clipped,
-                clipped,
-                style.note_muted_hatch_color,
-                style.note_muted_hatch_spacing_px,
-                style.note_muted_hatch_width_px,
-            );
+    for note in visible.iter().filter(|n| n.sounding.is_some()) {
+        if let Some(r) = main_rect(note, view, grid) {
+            push_body(hctx, note, r, view, style);
         }
     }
 }
@@ -497,7 +549,7 @@ pub(super) fn draw_notes<M: ?Sized + 'static>(
 /// 縦方向中央寄せで note 内に収める。 lyric_editing 中の note は text_input overlay が
 /// 出ているので skip (= 編集中歌詞は text_input 内で表示される)。
 pub(super) fn draw_lyrics<M: ?Sized + 'static>(
-    hctx: &mut daw_ui_core::widgets::heavy::HeavyCtx<'_, '_, M>,
+    hctx: &mut HeavyCtx<'_, '_, M>,
     visible: &[Note],
     view: PianoRollView,
     grid: Rect,
@@ -516,20 +568,7 @@ pub(super) fn draw_lyrics<M: ?Sized + 'static>(
         let Some(lyric) = note.lyric.as_ref() else {
             continue;
         };
-        let r = note_to_rect(note, view, grid);
-        let x_left = r.x.max(grid.x);
-        let x_right = (r.x + r.w).min(grid.x + grid.w);
-        let y_top = r.y.max(grid.y);
-        let y_bot = (r.y + r.h).min(grid.y + grid.h);
-        if x_right <= x_left || y_bot <= y_top {
-            continue;
-        }
-        let clipped = Rect {
-            x: x_left,
-            y: y_top,
-            w: x_right - x_left,
-            h: y_bot - y_top,
-        };
+        let Some(clipped) = main_rect(note, view, grid) else { continue };
         // note 高さに比例した font (cap = lyric_font_px_max)、 最低 7px 以上で描画。
         // caller が lyric_font_px < 7.0 を style に設定した場合、 floor を cap まで下げて
         // `f32::clamp(min > max)` の panic を防ぐ (cap が勝つ動作)。
@@ -555,7 +594,7 @@ pub(super) fn draw_lyrics<M: ?Sized + 'static>(
 
 /// selected note に黄色ハイライト + 白枠 overlay を描画 (cached の外、毎フレーム)。
 pub(super) fn draw_selection_overlay<M: ?Sized + 'static>(
-    hctx: &mut daw_ui_core::widgets::heavy::HeavyCtx<'_, '_, M>,
+    hctx: &mut HeavyCtx<'_, '_, M>,
     visible: &[Note],
     selected_set: &HashSet<NoteKey>,
     view: PianoRollView,
@@ -566,16 +605,17 @@ pub(super) fn draw_selection_overlay<M: ?Sized + 'static>(
     // の後ろ側の塗りが前の枠を覆って 1 本の黄色い塊に見える。 枠を後から重ねれば継ぎ目に
     // 両方の枠が残り、 「2 本」 と分かる。
     let pad = style.note_selected_pad_px;
-    let rect_of = |note: &Note| {
-        let r = note_to_rect(note, view, grid);
+    let rect_of = |note: &Note, len: f64| {
+        let r = note_geometry_to_rect(note.start_beat, len, note.pitch, view, grid);
         Rect { x: r.x - pad, y: r.y - pad, w: r.w + pad * 2.0, h: r.h + pad * 2.0 }
     };
     // grid で clip する — 他 pass (draw_notes / drag preview / lyrics) は全て clamp/clip 済みで、
     // ここだけ無 clip だと視界端の選択 note のハイライトが keyboard / ruler / velocity lane に
     // はみ出す (review)。
-    for note in visible.iter().filter(|n| selected_set.contains(&n.id)) {
+    // 塗るのは鳴る所だけ。隠れたノートと尻は、選んでいても枠だけにして、鳴らないことが分かるようにする。
+    for (note, len) in visible.iter().filter(|n| selected_set.contains(&n.id)).filter_map(|n| Some((n, n.sounding?))) {
         hctx.push_rect(RectCommand {
-            rect: rect_of(note),
+            rect: rect_of(note, len),
             fill: style.note_selected_fill,
             border: Color::TRANSPARENT,
             border_width: 0.0,
@@ -585,7 +625,7 @@ pub(super) fn draw_selection_overlay<M: ?Sized + 'static>(
     }
     for note in visible.iter().filter(|n| selected_set.contains(&n.id)) {
         hctx.push_rect(RectCommand {
-            rect: rect_of(note),
+            rect: rect_of(note, note.len_beats),
             fill: Color::TRANSPARENT,
             border: style.note_selected_border,
             border_width: style.note_selected_border_w,
@@ -595,45 +635,35 @@ pub(super) fn draw_selection_overlay<M: ?Sized + 'static>(
     }
 }
 
-/// drag 中の shifted note rect (drag preview) を描画。
-#[allow(clippy::too_many_arguments)]
-pub(super) fn draw_drag_preview<M: ?Sized + 'static>(
-    hctx: &mut daw_ui_core::widgets::heavy::HeavyCtx<'_, '_, M>,
-    nd: &NoteDragSession,
+/// 掴んでいる / 描いているノート 1 つを、置いた後の姿 (始まり・長さ・高さと、鳴る長さ) で描く。`copying` = Ctrl の複製
+/// (M14 Phase 83 / daw_01 #054: 緑系で、移動の黄と見分ける)。
+pub(super) fn draw_placed_note<M: ?Sized + 'static>(
+    hctx: &mut HeavyCtx<'_, '_, M>,
+    place: (f64, f64, u8),
+    sounding: Option<f64>,
     view: PianoRollView,
     grid: Rect,
     style: &PianoRollStyle,
-    map: NoteDragMap,
+    copying: bool,
 ) {
-    // M14 Phase 83 / daw_01 #054: Ctrl 保持の copy drag は ghost を clone 色 (緑系) で描き、
-    // move drag (黄) と視覚区別する。`nd.last_ctrl` は release commit と同じ careful-update 値。
-    let (ghost_fill, ghost_border) = if nd.last_ctrl {
+    let (fill, border) = if copying {
         (style.note_clone_ghost_fill, style.note_clone_ghost_border)
     } else {
         (style.note_selected_fill, style.note_selected_border)
     };
-    for (_, (start_beat, len_beats, pitch)) in map.placed(nd, view) {
-        let r = note_geometry_to_rect(start_beat, len_beats, pitch, view, grid);
-        let x_left = r.x.max(grid.x);
-        let x_right = (r.x + r.w).min(grid.x + grid.w);
-        let y_top = r.y.max(grid.y);
-        let y_bot = (r.y + r.h).min(grid.y + grid.h);
-        if x_right <= x_left || y_bot <= y_top {
-            continue;
-        }
-        hctx.push_rect(RectCommand {
-            rect: Rect {
-                x: x_left,
-                y: y_top,
-                w: x_right - x_left,
-                h: y_bot - y_top,
-            },
-            fill: ghost_fill,
-            border: ghost_border,
-            border_width: style.note_selected_border_w,
-            radius: [style.note_border_radius_px; 4],
-            clip_rect: None,
-        });
+    let (start, len, pitch) = place;
+    if let Some(r) = tail_rect(place, sounding, view, grid) {
+        hctx.push_rect(note_rect_command(r, fill.with_alpha(0.35), style.note_border_radius_px));
+    }
+    // 窓の外に隠れたまま動かすノートは、枠だけ。
+    let main = clip_to(note_geometry_to_rect(start, sounding.unwrap_or(len), pitch, view, grid), grid);
+    if let Some(r) = main.filter(|_| sounding.is_some()) {
+        hctx.push_rect(note_rect_command(r, fill, style.note_border_radius_px));
+    }
+    if let Some(r) = clip_to(note_geometry_to_rect(start, len, pitch, view, grid), grid) {
+        let mut cmd = note_rect_command(r, Color::TRANSPARENT, style.note_border_radius_px);
+        (cmd.border, cmd.border_width) = (border, style.note_selected_border_w);
+        hctx.push_rect(cmd);
     }
 }
 
@@ -643,7 +673,7 @@ pub(super) fn draw_drag_preview<M: ?Sized + 'static>(
 /// **鍵盤の行** (Live の "key track") なので、範囲に入っている鍵盤の行だけを塗る。
 /// ノートより手前に重ねるので、範囲がノートを部分的に覆っているときも境目が見える。
 pub(super) fn draw_time_range_overlay<M: ?Sized + 'static>(
-    hctx: &mut daw_ui_core::widgets::heavy::HeavyCtx<'_, '_, M>,
+    hctx: &mut HeavyCtx<'_, '_, M>,
     grid: Rect,
     view: PianoRollView,
     range: (f64, f64),

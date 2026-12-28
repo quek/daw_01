@@ -108,6 +108,8 @@ pub struct NoteLanding {
     placed: Vec<PlacedNote>,
     appeared: Vec<NoteKey>,
     silenced: Vec<NoteKey>,
+    /// 置いたノートに覆われて、切れる / 消えるノート。
+    lost: Vec<(ContentId, u32)>,
 }
 
 impl NoteLanding {
@@ -133,6 +135,21 @@ impl NoteLanding {
     #[must_use]
     pub fn silenced(&self) -> &[NoteKey] {
         &self.silenced
+    }
+
+    /// 置いたノートに覆われて、切れる / 消えるノート。
+    pub(super) fn lost(&self) -> &[(ContentId, u32)] {
+        &self.lost
+    }
+
+    /// 広げた窓 (軸の拍)。
+    pub(super) fn windows(&self) -> &[(ClipKey, Span)] {
+        &self.windows
+    }
+
+    /// 中身 `id` の、置いた後のノート。変わらない中身は `None`。
+    pub(super) fn notes_after(&self, id: ContentId) -> Option<&[Note]> {
+        self.contents.iter().find(|(c, _)| *c == id).map(|(_, c)| c.notes.as_slice())
     }
 }
 
@@ -493,7 +510,7 @@ impl Song {
     }
 
     /// 中身 `id` を見せているクリップと、その窓 (中身の拍。`grown` = 広げる窓)。
-    fn viewers<'a>(
+    pub(super) fn viewers<'a>(
         &'a self,
         id: ContentId,
         grown: &'a [(ClipKey, Span)],
@@ -557,16 +574,21 @@ impl Song {
         }
     }
 
-    /// 置く前と後で、鳴るノートを比べる ([`NoteLanding::appeared`] / [`NoteLanding::silenced`])。
+    /// 置く前と後のノートを比べる ([`NoteLanding::appeared`] / [`NoteLanding::silenced`] / [`NoteLanding::lost`])。
     fn compare_sounding(&self, moved: &[Moved], landing: &mut NoteLanding) {
         let placed: HashSet<NoteKey> = landing.placed.iter().map(|p| p.to).collect();
         let grown = landing.windows.iter().filter_map(|(key, _)| Some(self.clip_by_key(*key)?.content_id));
         let ids: BTreeSet<ContentId> = landing.contents.iter().map(|(id, _)| *id).chain(grown).collect();
         let moved: HashMap<(ContentId, u32), &Moved> = moved.iter().map(|m| ((m.content, m.from.note), m)).collect();
-        let (mut appeared, mut silenced) = (Vec::new(), Vec::new());
+        let written: HashSet<(ContentId, u32)> =
+            landing.placed.iter().filter_map(|p| Some((self.clip_by_key(p.to.clip)?.content_id, p.to.note))).collect();
+        let (mut appeared, mut silenced, mut lost) = (Vec::new(), Vec::new(), Vec::new());
         for id in ids {
             let old = self.clip_contents.get(&id).and_then(ClipContent::notes).unwrap_or_default();
-            let new = landing.contents.iter().find(|(c, _)| *c == id).map_or(old, |(_, c)| c.notes.as_slice());
+            let new = landing.notes_after(id).unwrap_or(old);
+            let spans: HashMap<u32, Span> = new.iter().map(|n| (n.id, (n.start_beat, n.duration_beats))).collect();
+            let covered = old.iter().filter(|n| spans.get(&n.id) != Some(&(n.start_beat, n.duration_beats))).map(|n| (id, n.id));
+            lost.extend(covered.filter(|note| !written.contains(note) && !moved.contains_key(note)));
             // `(ノートの id, 前の始まり, 後の始まり)`。同じ中身を見せるクリップは多いことがあるので、窓の変わらない
             // クリップでは、始まりの変わったノートだけを比べる。
             let was: HashMap<u32, f64> = old.iter().map(|n| (n.id, n.start_beat)).collect();
@@ -575,18 +597,23 @@ impl Song {
             let now: HashMap<u32, f64> = new.iter().map(|n| (n.id, n.start_beat)).collect();
             let left = old.iter().filter_map(|n| Some((n, moved.get(&(id, n.id))?)));
             let left: Vec<_> = left.map(|(n, m)| (*m, n.start_beat, now.get(&n.id).copied())).collect();
-            for (clip, view, window) in self.viewers(id, &landing.windows) {
+            // ミュートしたノートとクリップは、もともと鳴らない。
+            let muted: HashSet<u32> = old.iter().chain(new).filter(|n| n.muted).map(|n| n.id).collect();
+            for (clip, view, window) in self.viewers(id, &landing.windows).filter(|(_, clip, _)| !clip.muted) {
                 let sounds = |start: f64| beat_in_span(start, window.0, window.1);
                 let notes = if window == view.content_window() { &shifted } else { &all };
                 let came = notes.iter().filter(|(_, was, now)| sounds(*now) && !was.is_some_and(|was| view.window_has_onset(was)));
+                let came = came.filter(|(note, ..)| !muted.contains(note));
                 appeared.extend(came.map(|&(note, ..)| NoteKey { clip, note }).filter(|key| !placed.contains(key)));
-                let gone = left.iter().filter(|(_, was, now)| view.window_has_onset(*was) && !now.is_some_and(sounds));
+                let gone = left.iter().filter(|(m, was, now)| {
+                    !muted.contains(&m.from.note) && view.window_has_onset(*was) && !now.is_some_and(sounds)
+                });
                 silenced.extend(gone.map(|(m, ..)| (NoteKey { clip, note: m.from.note }, m)).filter_map(|(key, m)| {
                     (key != m.from && key != m.to).then_some(key)
                 }));
             }
         }
-        (landing.appeared, landing.silenced) = (appeared, silenced);
+        (landing.appeared, landing.silenced, landing.lost) = (appeared, silenced, lost);
     }
 
     /// [`Self::plan_note_landing`] の結果を曲へ書く。返り値は置いたノート。

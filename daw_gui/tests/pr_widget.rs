@@ -321,6 +321,164 @@ fn 隣のクリップへ動かすとその中へ移って隣も開く() {
     assert_eq!(app.cur.song_doc.undo_depth(), undos);
 }
 
+/// トラック 2 の、開いているクリップ 20 (曲の 4 拍から 4 拍、`right`) と、その左に接した開いていないクリップ 21 (曲の頭から
+/// 4 拍、`left`)。画面の左端は曲の頭。
+fn app_with_a_closed_neighbour(left: Vec<Note>, right: Vec<Note>) -> AppData {
+    let mut app = app_with_two_clips(Vec::new(), right, false);
+    app.edit_song(|song| {
+        let content_id = song.alloc_content(midi_content(left), String::new());
+        song.tracks[1].clips[0].length_beats = 4.0;
+        song.tracks[1].clips.push(Clip { id: 21, start_beat: 0.0, length_beats: 4.0, content_id, ..Clip::default() });
+    });
+    app.handle_event(AppEvent::SetClipSelection(vec![ClipKey { track_id: 2, clip_id: 20 }]));
+    app.cur.peph.pending_pianoroll_fit = false;
+    app.handle_event(AppEvent::SetPianoRollScrollX(-4.0));
+    app
+}
+
+/// 開いていないクリップの薄いノートを押すと、そのクリップが開き、同じ押下のまま動かせる。画面の位置と倍率は動かない。
+/// 掴んで戻せば、クリップが開くだけで曲は変わらない。
+#[test]
+fn 薄いノートを押すと開いて同じ押下のまま動かせる() {
+    // 尻が境目 (4 拍) をまたぐ薄いノート。
+    let mut app = app_with_a_closed_neighbour(vec![mk_note(64, 3.0, 2.0, 100)], vec![mk_note(60, 1.0, 1.0, 100)]);
+    let [right, left] = [20, 21].map(|clip_id| ClipKey { track_id: 2, clip_id });
+    let mut host = UiHost::<AppData>::no_redraw();
+    // 画面の同じ所の拍と、倍率。
+    let place = |host: &mut UiHost<AppData>, app: &mut AppData| {
+        drive_pointer(host, app, PointerFrame { pos: Some((beat_x(6.0), pitch_y(70))), ..PointerFrame::default() });
+        let view = app.piano_roll_view_state();
+        (app.cur.peph.pianoroll_hover_beat_song_raw.map(f64::round), view.zoom_x, view.zoom_y, view.top_pitch)
+    };
+    let was = place(&mut host, &mut app);
+    let (before, undos) = (app.cur.song_doc.song().clone(), app.cur.song_doc.undo_depth());
+    let y = pitch_y(64);
+    drive_pointer(&mut host, &mut app, press(beat_x(3.5), y, no_mods()));
+    assert_eq!(app.shown_pianoroll_clips(), [right, left]);
+    assert_eq!(app.pianoroll_target_clip(), Some(right), "描く・貼る先は、離すまで替わらない");
+    drive_pointer(&mut host, &mut app, hold(beat_x(2.5), y, no_mods()));
+    drive_pointer(&mut host, &mut app, hold(beat_x(3.5), y, no_mods()));
+    drive_pointer(&mut host, &mut app, release(beat_x(3.5), y, no_mods()));
+    assert_eq!(app.cur.song_doc.song().clip_contents, before.clip_contents);
+    assert_eq!((app.cur.song_doc.undo_depth(), place(&mut host, &mut app)), (undos, was));
+    assert_eq!(app.pianoroll_target_clip(), Some(left), "掴んで戻しただけでも、離すと対象になる");
+
+    // 押して離すのが 1 フレームに収まっても、押したノートが選ばれる。
+    app.handle_event(AppEvent::SetClipSelection(vec![right]));
+    app.handle_event(AppEvent::SetPianoRollScrollX(-4.0));
+    drive_pointer(&mut host, &mut app, PointerFrame::default());
+    let tap = PointerFrame { primary_just_released: true, primary_pressed: false, ..press(beat_x(3.5), y, no_mods()) };
+    drive_pointer(&mut host, &mut app, tap);
+    assert_eq!(app.selected_note_ids(), [NoteKey { clip: left, note: 1 }]);
+    assert_eq!((app.shown_pianoroll_clips(), app.pianoroll_target_clip()), (vec![right, left], Some(left)));
+
+    app.handle_event(AppEvent::SetClipSelection(vec![right]));
+    app.handle_event(AppEvent::SetPianoRollScrollX(-4.0));
+    drive_pointer(&mut host, &mut app, PointerFrame::default());
+    drive_pointer(&mut host, &mut app, press(beat_x(3.5), y, no_mods()));
+    drive_pointer(&mut host, &mut app, hold(beat_x(2.5), y, no_mods()));
+    drive_pointer(&mut host, &mut app, hold(beat_x(1.5), y, no_mods()));
+    drive_pointer(&mut host, &mut app, release(beat_x(1.5), y, no_mods()));
+    assert_spans(&app, 2, 21, &[(1.0, 2.0)]);
+    assert_eq!((app.shown_pianoroll_clips(), app.cur.song_doc.undo_depth()), (vec![right, left], undos + 1));
+    assert_eq!(place(&mut host, &mut app), was);
+}
+
+/// 薄いノートの上では、そのノートが掴まれる: 接して終わる開いているノートの外側の端や、下に伸びる隠れたノートに負けない。
+#[test]
+fn 見えている薄いノートは開いているノートの端に負けない() {
+    for (right, at) in [(mk_note(60, 0.0, 4.0, 100), 8.01), (mk_note(60, 4.5, 4.0, 100), 10.5)] {
+        let mut app = app_with_a_closed_neighbour(vec![], vec![right]);
+        app.edit_song(|song| {
+            let content_id = song.alloc_content(midi_content(vec![mk_note(60, 0.0, 1.0, 100), mk_note(60, 2.0, 1.0, 100)]), String::new());
+            // 隠れたノートは空き (8.5 拍) に始まり、9 拍からのクリップの下まで伸びる。
+            let start_beat = if at < 9.0 { 8.0 } else { 9.0 };
+            song.tracks[1].clips.push(Clip { id: 22, start_beat, length_beats: 4.0, content_id, ..Clip::default() });
+        });
+        let at = if at < 9.0 { at } else { 11.5 };
+        let mut host = UiHost::<AppData>::no_redraw();
+        drive_pointer(&mut host, &mut app, press(beat_x(at), pitch_y(60), no_mods()));
+        drive_pointer(&mut host, &mut app, release(beat_x(at), pitch_y(60), no_mods()));
+        assert_eq!(app.shown_pianoroll_clips().last(), Some(&ClipKey { track_id: 2, clip_id: 22 }), "{at}");
+    }
+}
+
+/// 両方のクリップのノートを選んで動かしても、隣へ移るノートの落ち先と、切れるノートの印が出る。
+#[test]
+fn 両方を選んで動かしても落ち先と切れる所が出る() {
+    let mut app = app_with_a_closed_neighbour(vec![mk_note(60, 3.0, 1.0, 100)], vec![mk_note(60, 0.5, 3.0, 100), mk_note(70, 1.0, 1.0, 100)]);
+    let [right, left] = [20, 21].map(|clip_id| ClipKey { track_id: 2, clip_id });
+    app.handle_event(AppEvent::SelectNote { note: NoteKey { clip: left, note: 1 }, additive: false });
+    app.handle_event(AppEvent::SetNoteSelection(vec![NoteKey { clip: left, note: 1 }, NoteKey { clip: right, note: 2 }]));
+    let mut host = UiHost::<AppData>::no_redraw();
+    drive_pointer(&mut host, &mut app, press(beat_x(3.5), pitch_y(60), no_mods()));
+    let scene = drive(&mut host, &mut app, pointer_input(hold(beat_x(5.5), pitch_y(60), no_mods())));
+    let label = scene.primitives.iter().find_map(|p| match p {
+        daw_ui_renderer::Primitive::Glyph(g) if g.text.starts_with("→ ") => Some(g.text.to_string()),
+        _ => None,
+    });
+    assert!(label.as_deref().is_some_and(|l| l.ends_with("・切れる / 消えるノート 1")), "{label:?}");
+    // 置いた 5 拍から、7.5 拍までが無くなる。
+    let bg = daw_gui::widgets::piano_roll::PianoRollStyle::from_theme(&app.theme).bg;
+    let cut = app.theme.core.adapt_on(bg, app.theme.core.text_error);
+    let marks = rects_at(&scene, beat_x(5.0), pitch_y(60) - 7.0);
+    assert!(marks.iter().any(|r| r.border == cut && (r.rect.w - beat_x(2.5) + beat_x(0.0)).abs() < 0.5), "{marks:?}");
+}
+
+/// クリップの終わりを越えた薄い尻は、右端だけ掴める。窓の外に隠れたノートは、そこに別のクリップがあれば掴めない。
+#[test]
+fn 鳴らない所は右端のほか掴めない() {
+    let mut app = app_with_a_closed_neighbour(vec![], vec![mk_note(60, -2.0, 1.0, 100), mk_note(62, 3.0, 3.0, 100)]);
+    let mut host = UiHost::<AppData>::no_redraw();
+    let mut cursor = |app: &mut AppData, beat: f64, pitch| {
+        drive_pointer(&mut host, app, PointerFrame { pos: Some((beat_x(beat), pitch_y(pitch))), ..PointerFrame::default() });
+        app.cur.peph.pianoroll_hover_note.is_some()
+    };
+    assert!(cursor(&mut app, 7.5, 62), "鳴る所");
+    assert!(!cursor(&mut app, 9.0, 62), "尻の中ほど");
+    assert!(cursor(&mut app, 9.98, 62), "尻の右端");
+    // 隠れたノート (曲の 2 拍) の所には、左のクリップがある。
+    let mut host = UiHost::<AppData>::no_redraw();
+    let y = pitch_y(60);
+    drive_pointer(&mut host, &mut app, press(beat_x(2.5), y, no_mods()));
+    drive_pointer(&mut host, &mut app, release(beat_x(2.5), y, no_mods()));
+    assert!(app.selected_note_ids().is_empty());
+}
+
+/// 転調のある曲の Snap on Draw でも、掴んでいる間の絵・試し鳴らし・確定の高さが同じ。落ち先のクリップの声で鳴る。
+#[test]
+fn 掴んでいる間の絵と音は離した後と同じ() {
+    use common::scale::{Scale, ScaleChange};
+    let mut app = app_with_a_closed_neighbour(vec![], vec![mk_note(71, 1.0, 1.0, 100)]);
+    app.edit_song(|song| {
+        // 前半はヘ長調 (シは無く、ドへ寄る)、後半はハ長調。
+        song.scale_changes = vec![
+            ScaleChange { beat: 0.0, root: 5, scale: Scale::Major },
+            ScaleChange { beat: 4.0, root: 0, scale: Scale::Major },
+        ];
+        let clips = &mut song.tracks[1].clips;
+        (clips[0].speaker_id, clips[1].speaker_id) = (3, 7);
+    });
+    app.cur.view.snap_on_draw = true;
+    let mut host = UiHost::<AppData>::no_redraw();
+    let y = pitch_y(71);
+    drive_pointer(&mut host, &mut app, press(beat_x(5.5), y, no_mods()));
+    let held = |app: &AppData| {
+        let held = &app.cur.recording.drag_audition.as_ref().expect("鳴っている").held;
+        held.iter().map(|h| (h.pitch, h.singer)).collect::<Vec<_>>()
+    };
+    assert_eq!(held(&app), [(71, Some(3))]);
+    let scene = drive(&mut host, &mut app, pointer_input(hold(beat_x(2.5), y, no_mods())));
+    assert_eq!(held(&app), [(72, Some(7))]);
+    let fill = daw_gui::widgets::piano_roll::PianoRollStyle::from_theme(&app.theme).note_selected_fill;
+    let drawn = |pitch| rects_at(&scene, beat_x(2.0), pitch_y(pitch) - 7.0).iter().any(|r| r.fill == fill);
+    assert_eq!((drawn(71), drawn(72)), (false, true));
+    assert!(scene.primitives.iter().any(|p| matches!(p, daw_ui_renderer::Primitive::Glyph(g) if g.text.starts_with("→ "))));
+    drive_pointer(&mut host, &mut app, release(beat_x(2.5), y, no_mods()));
+    let notes = clip_notes(&app, 2, 21);
+    assert_eq!(notes.iter().map(|n| (n.start_beat, n.pitch)).collect::<Vec<_>>(), [(2.0, 72)]);
+}
+
 /// リンクした 2 つのクリップで同じノートを選んで Ctrl+ドラッグすると、それぞれの隣のクリップに 1 つずつ増える。
 #[test]
 fn リンクした写しの両方から写すと両方の隣に増える() {

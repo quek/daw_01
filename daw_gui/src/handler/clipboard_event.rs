@@ -24,8 +24,16 @@ impl AppData {
     fn paste_content(&mut self, content: PasteContent, origin: PasteOrigin) {
         match content {
             PasteContent::Notes { notes, at } => {
+                // 貼った数に、貼った結果 (伸びたクリップなど) の知らせを続ける。
+                let before = std::mem::take(&mut self.ui_ephemeral.status_message);
                 let n = self.paste_notes_at(notes, at);
+                let landed = std::mem::replace(&mut self.ui_ephemeral.status_message, before);
                 self.report_paste(n, "ノート", origin, None);
+                match (n, landed.is_empty()) {
+                    (_, true) => {}
+                    (0, false) => self.ui_ephemeral.status_message = landed,
+                    (_, false) => self.ui_ephemeral.status_message += &format!("・{landed}"),
+                }
             }
             PasteContent::AudioEvents { events, at } => {
                 let n = self.paste_events_at(events, at);

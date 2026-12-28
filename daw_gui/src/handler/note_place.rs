@@ -7,14 +7,14 @@
 use std::collections::{HashMap, HashSet};
 
 use common::model::{
-    Clip, ClipKey, ContentId, LaneRef, MIN_NOTE_LEN_BEATS, Note, NoteBlocked, NoteLanding, NoteSource, NoteWant, PlacedNote,
-    RangeCopy, TimeSelection,
+    Clip, ClipKey, ContentId, LaneRef, MIN_NOTE_LEN_BEATS, Note, NoteBlocked, NoteLanding, NoteOutcome, NoteSource, NoteWant,
+    PlacedNote, RangeCopy, TimeSelection,
 };
 
 use crate::note_ops::{NoteKey, NoteLookup, NotePlacement, NoteRef, PlaceKind};
 use crate::state::AppData;
 
-const BLOCKED: &str = "ノートの入らないクリップの上には置けません";
+pub(crate) const BLOCKED: &str = "ノートの入らないクリップの上には置けません";
 
 /// 同じ中身を同じ所に重ねて出しているクリップ (割った片・並べて開いたセル) の表。そこでは 1 つのノートがどのクリップの
 /// 住所でも出るので、窓の外にある方は、鳴っているクリップ (複数なら対象のクリップ優先) のものとみなす。画面にも
@@ -39,12 +39,11 @@ impl NoteHomes<'_> {
 }
 
 impl AppData {
-    /// 操作 `placement` を今確定したときの、置いた後の姿。動かす・写す・長さを変える操作の、試し鳴らしと確定が
-    /// 同じこれを見る。
+    /// 操作 `placement` を今確定したときの、置いた後の姿。掴んでいる間の絵・試し鳴らし・確定が同じこれを見る。
     ///
-    /// ロック中のトラックのノートは動かさない。Snap on Draw は、動いたノートの行き先の拍のスケールで高さを寄せる。
+    /// ロック中のトラックのノートは動かさない。Snap on Draw は、描いた・動いたノートの行き先の拍のスケールで高さを寄せる。
     pub(crate) fn plan_on_roll(&self, placement: &NotePlacement) -> Result<NoteLanding, NoteBlocked> {
-        let snap = matches!(placement.kind, PlaceKind::Move | PlaceKind::Copy) && !placement.alt;
+        let snap = !matches!(placement.kind, PlaceKind::Resize | PlaceKind::Stretch) && !placement.alt;
         self.cur.song_doc.song().plan_note_landing(&self.editable_wants(&placement.wants, snap), None)
     }
 
@@ -58,6 +57,9 @@ impl AppData {
             .filter_map(|want| {
                 let mut want = want.clone();
                 let (NoteSource::Move(key) | NoteSource::Resize(key) | NoteSource::Copy(key)) = &mut want.source else {
+                    if snap_pitch {
+                        want.pitch = self.drawn_note_pitch(want.from(), want.start, want.pitch);
+                    }
                     return Some(want);
                 };
                 let note = lookup.get(*key)?;
@@ -95,9 +97,30 @@ impl AppData {
         if landing.is_noop() {
             return Some(landing.placed().to_vec());
         }
+        let changes = self.describe_outcome(&self.cur.song_doc.song().note_outcome(&landing));
+        if !changes.is_empty() {
+            self.ui_ephemeral.status_message = changes.join("・");
+        }
         // 表示の位置をまだ覚えていないクリップは頭から見せるので、頭が伸びる前の位置をここで覚える。
         self.piano_roll_view_entry();
         self.edit_song(|song| song.land_notes(landing))
+    }
+
+    /// 置いた結果のうち、置いたノートそのもののほかに変わることの文 (掴んでいる間の札と、置いた後の下の帯)。
+    pub(crate) fn describe_outcome(&self, outcome: &NoteOutcome) -> Vec<String> {
+        let bar = common::note_value::beats_per_bar(self.cur.song_doc.song().time_sig);
+        let grown: f64 = outcome.grown.iter().map(|(_, was, now)| (now.1 - now.0) - (was.1 - was.0)).sum();
+        let mut out = Vec::new();
+        if grown > 0.0 {
+            let bars = format!("{:.2}", grown / bar);
+            out.push(format!("クリップ +{} 小節", bars.trim_end_matches('0').trim_end_matches('.')));
+        }
+        for (notes, what) in [(&outcome.appeared, "鳴り出すノート"), (&outcome.silenced, "ほかの写しで鳴らなくなるノート")] {
+            if !notes.is_empty() {
+                out.push(format!("{what} {}", notes.len()));
+            }
+        }
+        out
     }
 
     /// 置いた `placed` を選ぶ。描く・貼る先は、先頭 (掴んだ / 描いたノート) のクリップになる。何も残らなければ `false`。
@@ -149,16 +172,11 @@ impl AppData {
         if self.reject_write_if_pianoroll_locked(key) {
             return;
         }
-        let len = len.max(MIN_NOTE_LEN_BEATS);
-        let pitch = if alt { pitch } else { self.drawn_note_pitch(key, at, pitch) };
-        let velocity = common::model::DEFAULT_NOTE_VELOCITY;
-        let note = Note { duration_beats: len, velocity, ..Note::default() };
-        let want = NoteWant { source: NoteSource::New { from: key, note: Box::new(note) }, start: at, len: None, pitch };
-        let landing = self.cur.song_doc.song().plan_note_landing(&[want], None);
+        let landing = self.plan_on_roll(&NotePlacement::drawing(key, at, len, pitch, alt));
         if let Some(placed) = self.land(landing)
             && self.select_placed(&placed)
         {
-            self.cur.view.last_note_duration_beats = len;
+            self.cur.view.last_note_duration_beats = len.max(MIN_NOTE_LEN_BEATS);
         }
     }
 

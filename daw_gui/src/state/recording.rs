@@ -1,5 +1,9 @@
 //! S3b-1: AppData state group (RecordingState)。 docs/plan_arch_refactor.md §7.5
 //! の分割表に従って app.rs の AppData から機械移送したフィールド群。
+use std::sync::Arc;
+
+use common::model::NoteLanding;
+
 use crate::handler::automation_record::RecordingKey;
 
 /// r.md #129 (§7.6): パラメーターのジェスチャーを**開いた面**。
@@ -38,15 +42,28 @@ pub struct HeldPreview {
     pub pitch: u8,
     /// 実際に送った鍵盤 (`AppData::send_preview_on`)。`None` = 移調で範囲外になり送っていない。
     pub key: Option<u8>,
+    /// 歌うトラックで歌わせる声 (`None` = トラックで選んでいるクリップの声)。
+    pub singer: Option<u32>,
 }
 
 /// ピアノロールで掴んで動かしているノート (試聴用、`AppEvent::NoteDragAudition`)。どちらも先頭が掴んだノート。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum NoteDragAudition {
     /// いま離しても何も動かない (click)。
     InPlace(Vec<crate::note_ops::NoteKey>),
     /// いま離すとこう置く。
-    Placed(crate::note_ops::NotePlacement),
+    Placed(Arc<NoteLanding>),
+}
+
+impl PartialEq for NoteDragAudition {
+    /// 計画は、作り直したときだけ別の `Arc` になる (`widgets::piano_roll::held_plan`)。
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::InPlace(a), Self::InPlace(b)) => a == b,
+            (Self::Placed(a), Self::Placed(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
 }
 
 /// [`NoteDragAudition`] と、それで鳴らしている音。

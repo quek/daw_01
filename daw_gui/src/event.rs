@@ -591,6 +591,9 @@ pub enum AppEvent {
 
     // -------- Piano roll / note operations --------------------------------
     SelectNote { note: NoteKey, additive: bool },
+    /// 開いていないクリップの薄いノートを押した: 選んでそのクリップを開く。描く・貼る先は離すまで変えない
+    /// (押したまま替わると、Fold の行の並びが変わって掴んだ高さが飛ぶ)。
+    PressFaintNote { note: NoteKey, additive: bool },
     ClearNoteSelection,
     /// ノートを 1 つ描く (ダブルクリック / Insert)。`at` は**ピアノロールの軸の拍** (アレンジのクリップは曲の拍、セルは
     /// 中身の拍)、`alt` は Snap on Draw も外す。
@@ -1620,6 +1623,7 @@ impl AppEvent {
                 PlaceKind::Copy => "ノート複製",
                 PlaceKind::Resize => "ノート長さ変更",
                 PlaceKind::Stretch => "ノートの伸縮",
+                PlaceKind::Draw => "ノート追加",
             },
             E::NudgeSelectedNoteTime { .. } | E::NudgeSelectedNotePitch { .. } => "ノート移動",
             E::NudgeSelectedNoteLength { .. } => "ノート長さ変更",

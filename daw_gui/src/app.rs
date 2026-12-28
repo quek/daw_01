@@ -962,6 +962,11 @@ impl AppData {
             AppEvent::SelectNote { note, additive } => {
                 self.select_note(note, additive);
             }
+            AppEvent::PressFaintNote { note, additive } => {
+                let target = self.pianoroll_target_clip();
+                self.select_note(note, additive);
+                self.cur.peph.pianoroll_focus_clip = target;
+            }
             AppEvent::ClearNoteSelection => self.clear_note_selection(),
             AppEvent::DrawNote { key, at, len, pitch, alt } => self.draw_note(key, at, len, pitch, alt),
             AppEvent::PlaceNotes(placement) => {

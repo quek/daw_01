@@ -64,6 +64,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         };
         let view_build::PrContent {
             notes: mut widget_notes,
+            faint,
             view,
             style,
             selected,
@@ -177,13 +178,9 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
 
         // grid / kbd / ruler / vel_area は build() が算出済 (レイアウト SSoT、上で destructure)。
 
-        // visible filter (二分探索)
-        let view_end_beat = view.start_beat + view.len_beats;
-        let s_idx =
-            notes.partition_point(|n| n.start_beat + n.len_beats < view.start_beat);
-        let e_idx = s_idx
-            + notes[s_idx..].partition_point(|n| n.start_beat <= view_end_beat);
-        let visible: &[Note] = &notes[s_idx..e_idx];
+        // visible filter
+        let visible_owned: Vec<Note> = on_screen(notes, view).cloned().collect();
+        let visible: &[Note] = &visible_owned;
 
         // ----- press 振り分け (state 更新) -----
         // 空き grid の drag は marquee (take_drag_rect_in_rect) が drag state を握るので (#102、
@@ -198,13 +195,22 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             && pointer.primary_just_pressed
             && pointer.pos.is_some_and(|(px, py)| grid.contains(px, py));
 
-        if just_pressed_on_note
-            && let Some((px, py)) = pointer.pos
-            && let Some((hit_id, kind)) =
-                note_hit(notes, view, grid, px, py, style.resize_handle_px)
-        {
+        let grabbed = pointer
+            .pos
+            .filter(|_| just_pressed_on_note)
+            .and_then(|at| Some((at, note_drag::grab(notes, &faint, view, grid, at, style.resize_handle_px)?)));
+        if let Some(((px, py), (hit_id, kind))) = grabbed {
+            // 薄いノートなら、そのクリップを開きながら同じ押下のまま掴む (次のフレームからは `notes` に居る)。
+            let is_faint = faint.iter().any(|n| n.id == hit_id);
+            let pool = if is_faint { &faint } else { notes };
+            if is_faint {
+                let additive = pointer.modifiers.ctrl || pointer.modifiers.shift;
+                ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+                    app.handle_event(AppEvent::PressFaintNote { note: hit_id, additive });
+                }));
+            }
             let ids = if selected.contains(&hit_id) { selected } else { std::slice::from_ref(&hit_id) };
-            let (anchors, room, limits) = note_drag::drag_anchors(app, notes, ids, hit_id);
+            let (anchors, room, limits) = note_drag::drag_anchors(app, pool, ids, hit_id);
             if !anchors.is_empty() {
                 let press_alt = pointer.modifiers.alt;
                 let press_ctrl = pointer.modifiers.ctrl;
@@ -655,14 +661,14 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         #[allow(clippy::type_complexity)]
         let (drag_release, drag_short_click_pos): (
             Option<NoteDragSession>,
-            Option<((f32, f32), bool, bool)>,
+            Option<((f32, f32), bool, bool, Option<NoteKey>)>,
         ) =
             if let Some(nd) = drag_release_raw {
                 // dist 判定 / delta 計算は両者とも `nd.last_mouse` を真値とする (pointer.pos の
                 // winit-bug 化を上の continuation block で吸収済み)。 click 短縮は pointer.pos
                 // ではなく last_mouse 基準。
                 if nd.is_click() {
-                    (None, pointer.pos.map(|p| (p, nd.last_ctrl, nd.last_shift)))
+                    (None, pointer.pos.map(|p| (p, nd.last_ctrl, nd.last_shift, Some(nd.grabbed))))
                 } else {
                     (Some(nd), None)
                 }
@@ -678,11 +684,21 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             .filter(|_| pointer.pos.is_some())
             .map(|nd| (nd.clone(), NoteDragMap::resolve(nd, view, grid, beat_per_px, zoom_x_px_per_beat)));
 
+        // いま離すとどうなるか (絵・試聴・札が同じこれを見る)。
+        let asked = match (&drag_overlay, &note_create_session) {
+            (Some((nd, map)), _) if !nd.is_click() => note_drag::placement(nd, *map, view),
+            (None, Some(nc)) => {
+                let (at, len, pitch) = note_create_geometry(nc, view, beat_per_px, zoom_x_px_per_beat);
+                Some(crate::app::NotePlacement::drawing(target, at, len, pitch, nc.last_alt))
+            }
+            _ => None,
+        };
+        let held_plan = held_plan::plan(app, ui, wid, &shown, asked);
         // 掴んでいるノートの試聴 (離したフレームは None = 消音)。
         let dragged_notes = drag_overlay
             .as_ref()
             .filter(|_| pointer.primary_pressed)
-            .and_then(|(nd, map)| audition::dragged_notes(nd, *map, view));
+            .and_then(|(nd, _)| audition::dragged_notes(nd, held_plan.as_deref()));
 
         // ----- Response 初期値 + hover 計算 -----
         let mut response = PianoRollResponse {
@@ -734,7 +750,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             ui.set_cursor(cursor);
         } else if let Some((cx, cy)) = ui.hover_pos()
             && let Some(cursor) =
-                note_hover_cursor(visible, view, grid, cx, cy, style.resize_handle_px)
+                note_drag::grab(visible, &faint, view, grid, (cx, cy), style.resize_handle_px).map(|(_, kind)| kind.cursor())
         {
             ui.set_cursor(cursor);
         }
@@ -758,7 +774,8 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             && note_create_press.is_none()
             && let Some((px, py)) = pointer.pos
             && grid.contains(px, py)
-            && note_hit(notes, view, grid, px, py, style.resize_handle_px).is_none()
+            // 同じフレームで離すとドラッグはもう片付いているので、掴んだかどうかは press の結果で見る。
+            && grabbed.is_none()
         {
             let s: &PianoRollState = ui.widget_state(wid);
             s.note_drag.is_none()
@@ -812,7 +829,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // (r.md #35) modifier も一緒に持つ: `((x, y), ctrl, shift)`。 note 上の click は drag session
         // の careful-update 値、 空白 release は生読み (drag session が無いので race の余地がない)。
         #[allow(clippy::type_complexity)]
-        let pending_click: Option<((f32, f32), bool, bool)> = if editing_mode
+        let pending_click: Option<((f32, f32), bool, bool, Option<NoteKey>)> = if editing_mode
             || drag_release.is_some()
             || lane_drag_release.is_some()
             || marquee_active
@@ -829,7 +846,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             && let Some((px, py)) = pointer.pos
             && grid.contains(px, py)
         {
-            Some(((px, py), pointer.modifiers.ctrl, pointer.modifiers.shift))
+            Some(((px, py), pointer.modifiers.ctrl, pointer.modifiers.shift, None))
         } else {
             None
         };
@@ -842,7 +859,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // 変化を widget 側で hash して 2 要素 outer tuple に wrap + v3 に bump (arrangement の
         // clip drag 残像と同根の予防、 caller の notes_generation は note 数や編集 epoch のみで
         // 不十分なケースを吸収)。
-        let internal_note_hash = fold_piano_roll_note_hash(visible);
+        let internal_note_hash = (fold_piano_roll_note_hash(visible), fold_piano_roll_note_hash(&faint));
         // (M14 Phase 70 / daw_01 #042) `view.scale` を hash に含めて、 scale 切替 (root / mask / mode)
         // が起きたとき cache invalidate されるようにする。 None は (0, 0, 0) で表現 (= scale OFF
         // が連続するときは同じ hash 寄与で cache hit、 None ↔ Some の遷移時は差分が出る)。
@@ -935,11 +952,20 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         };
         let id_for_inner: u64 = hash_inputs(id);
 
-        let visible_owned: Vec<Note> = visible.to_vec();
+        let edges = faint::Edges::build(app, drag_session.as_ref().map_or(target, |nd| nd.grabbed.clip), view);
         let style_copy = *style;
         // selected は heavy 内 borrow 不可なので Vec を所有権渡しで closure に取り込む
         let selected_set: HashSet<NoteKey> = selected.iter().copied().collect();
-        let drag_overlay_clone = drag_overlay.clone();
+        // 押しただけでまだ動いていないノートは、今の所に。
+        let still: Vec<Note> = match (&drag_session, &held_plan) {
+            (Some(nd), None) => {
+                let held: HashSet<NoteKey> = nd.anchors.iter().map(|a| a.id).collect();
+                visible.iter().filter(|n| held.contains(&n.id)).cloned().collect()
+            }
+            _ => Vec::new(),
+        };
+        let copying = drag_session.as_ref().is_some_and(|nd| nd.last_ctrl);
+        let plan_overlay = held_plan.clone();
         // `docs/plan_daw_screen_mv.md` P6: 歌詞の本文の漢字 (ノートの上に添える)。
         let kanji = super::kanji::kanji_labels(app, &shown);
         // (M14 Phase 64 / daw_01 #018) レーン drag preview: drag 中なら target の柱を current pointer.y →
@@ -956,14 +982,6 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         let loop_band_color = style.loop_band;
         let loop_handle_color = style.loop_handle;
         let loop_handle_w = style.loop_handle_w;
-
-        // note_create preview: 作成中 note の rect (drag preview と同じ helper で
-        // 長さ確定値を計算 → grid clamp)。session 不在なら None。色は resize ghost (selected) と同じ。
-        let note_create_preview: Option<Rect> = note_create_session.map(|nc| {
-            let (start_beat, len_beats, pitch) =
-                note_create_geometry(&nc, view, beat_per_px, zoom_x_px_per_beat);
-            note_geometry_to_rect(start_beat, len_beats, pitch, view, grid)
-        });
 
         // 時間範囲の帯 (`docs/plan_range_selection.md` §4)。 レーンは鍵盤行なので、
         // 範囲に入っている **ピッチだけ** を塗る。 closure へ move するので先に畳む。
@@ -1022,10 +1040,13 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                         ruler_style_pr,
                     );
                 }
+                draw_silent(hctx, &visible_owned, &faint, view, grid, &style_copy);
+                faint::draw(hctx, &faint, view, grid, &style_copy);
                 draw_notes(hctx, &visible_owned, view, grid, &style_copy);
                 harmony.draw_marks(hctx, &visible_owned, view, grid, &style_copy);
             });
 
+            edges.draw(hctx, view, grid, &style_copy);
             press_ruler::draw_outside_loop(hctx, &view, loop_drag_preview_range, grid, style_copy.outside_loop_overlay);
 
             // === cached の外: 動的 overlay (selection / 下段レーン / drag preview / lyric / cursor / playhead) ===
@@ -1074,31 +1095,12 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 lyric_editing,
             );
             super::kanji::draw_kanji(hctx, &kanji, &visible_owned, view, grid, &style_copy);
-            // drag preview (drag 中の shifted rect)
-            if let Some((nd, map)) = drag_overlay_clone {
-                draw_drag_preview(hctx, &nd, view, grid, &style_copy, map);
+            // 掴んでいる / 描いているノートと、離したときに変わること。
+            for n in &still {
+                draw_placed_note(hctx, n.place(), n.sounding, view, grid, &style_copy, copying);
             }
-            // note_create preview (作成中の note を selection ghost 色で描画)。
-            if let Some(r) = note_create_preview {
-                let x_left = r.x.max(grid.x);
-                let x_right = (r.x + r.w).min(grid.x + grid.w);
-                let y_top = r.y.max(grid.y);
-                let y_bot = (r.y + r.h).min(grid.y + grid.h);
-                if x_right > x_left && y_bot > y_top {
-                    hctx.push_rect(RectCommand {
-                        rect: Rect {
-                            x: x_left,
-                            y: y_top,
-                            w: x_right - x_left,
-                            h: y_bot - y_top,
-                        },
-                        fill: style_copy.note_selected_fill,
-                        border: style_copy.note_selected_border,
-                        border_width: style_copy.note_selected_border_w,
-                        radius: [style_copy.note_border_radius_px; 4],
-                        clip_rect: None,
-                    });
-                }
+            if let Some(plan) = plan_overlay {
+                plan.draw(hctx, view, grid, &style_copy, copying);
             }
             // (M14 Phase 69 / daw_01 #041) loop band overlay (ruler 上、 cached の外で毎 frame 描画)。
             // drag preview range があれば preview を、 無ければ `view.loop_range` を描画。 ruler_h <= 0
@@ -1157,6 +1159,9 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 );
             }
         });
+        if let (Some(plan), Some(cursor)) = (&held_plan, pointer.pos) {
+            plan.draw_label(ui, cursor, view, grid);
+        }
         chord_strip::draw(app, ui, chord_lane, kbd.x, view);
         lane::draw_switch(ui, lane_switch, lane.kind);
         // 離したフレームには出さない (click は Edit を積まず、次のフレームが来るまで画面に残る)。
@@ -1197,18 +1202,15 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         }
 
         // ----- pending click → selection 切替 (Edit 発行のみ、外部 selected は frame 末で apply 後に反映) -----
-        if let Some(((cx, cy), click_ctrl, click_shift)) = pending_click {
+        if let Some(((cx, cy), click_ctrl, click_shift, grabbed)) = pending_click {
             // r.md #35: note click も全選択面共通の `SelectModifier` で読む (`docs/plan_selection_modifiers.md` §3)。
             // 選択の SSoT は範囲 1 本なので、修飾キーの意味は 2 つだけ: 無修飾 = そのノートだけ / Ctrl・Shift =
             // 外接まで広げる (`docs/plan_range_selection.md` §3.1、アレンジャーの clip click と同規則)。
             // ロック中のクリップのノートには当たらない (`note_hit`)。
-            let hit = if grid.contains(cx, cy) {
-                note_hit(notes, view, grid, cx, cy, style.resize_handle_px)
-            } else {
-                None
-            };
+            // 掴んだノートがあればそれ (薄いノートを 1 フレームで押して離すと、まだ `notes` に居ない)。
+            let hit = grabbed.or_else(|| note_hit(notes, view, grid, cx, cy, style.resize_handle_px).map(|(id, _)| id));
             let modifier = SelectModifier::from_modifiers(click_shift, click_ctrl);
-            if let Some((hit_id, _)) = hit {
+            if let Some(hit_id) = hit {
                 let additive = modifier != SelectModifier::Single;
                 ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                     app.handle_event(AppEvent::SelectNote { note: hit_id, additive });
@@ -1238,6 +1240,10 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             let map = NoteDragMap::resolve(&nd, view, grid, beat_per_px, zoom_x_px_per_beat);
             if let Some(placement) = note_drag::placement(&nd, map, view) {
                 ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::PlaceNotes(placement))));
+            } else {
+                // 掴んで戻しただけでも、描く・貼る先は掴んだノートのクリップになる。
+                let key = nd.grabbed.clip;
+                ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::SetPianoRollTargetClip(key))));
             }
         }
 
@@ -1598,6 +1604,8 @@ fn fold_piano_roll_note_hash(notes: &[Note]) -> u64 {
         h ^= n.start_beat.to_bits();
         h = h.wrapping_mul(PRIME);
         h ^= n.len_beats.to_bits();
+        h = h.wrapping_mul(PRIME);
+        h ^= n.sounding.map_or(u64::MAX, f64::to_bits);
         h = h.wrapping_mul(PRIME);
         h ^= u64::from(n.pitch);
         h = h.wrapping_mul(PRIME);
