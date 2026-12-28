@@ -651,18 +651,6 @@ pub struct ProjectEphemeral {
     pub section_menu: Option<(u32, (f32, f32))>,
     /// 上記セクションメニューの 1-shot open trigger (`clip_create_menu_open` と同 idiom)。
     pub section_menu_open: bool,
-    /// 現 buffer がどの clip 用にロードされているか。 `selected_clip` が
-    /// 変わったら view 側が `AppEvent::ResyncClipEditBuffers(target)` を
-    /// 発火して `resync_clip_audio_event_edit_buffers` で再生成。 `None`
-    /// は「未ロード」 (= 起動直後 / clip 未選択)。 編集 buffer の中身が
-    /// この target の現値と整合する保証はないが (= ユーザー入力中はズレる)、
-    /// commit / resync で必ず書き戻す。
-    /// audio / image inspector の数値 field は scrubable_number
-    /// (drag + type) 化されたため、 個別の名前付き edit-buffer
-    /// (`clip_gain_db_edit_text` 等 / `clip_image_*_edit_text`) は撤去
-    /// (scrubable が編集状態を自前で内包)。 `clip_edit_buffer_target` は
-    /// content / font_family 文字列 buffer の resync 判定に引き続き使う。
-    pub clip_edit_buffer_target: Option<ClipKey>,
     /// **いま開いている undo bracket の所有者** (`None` = idle)。
     ///
     /// インスペクタ / レーン既定値 / 変調深さ / 変調ラック / グループ変換の
@@ -701,18 +689,12 @@ pub struct ProjectEphemeral {
     /// 中身が下に開くので開示軸 Block = 折り畳み中 ▶ / 展開中 ▼) クリックで toggle。
     /// session-only (not persisted)。
     pub expanded_mod_sources: std::collections::HashSet<u32>,
-    /// docs/plan_text_overlay.md §4 P5: text inspector の文字列 edit buffer。
-    /// `text` / `font_family` は文字列 field なので text_input のまま
-    /// standalone (= scrubable 化されない)。 Enter / focus 喪失で
-    /// `CommitClipText{Content,FontFamily}Edit` を発火。
-    /// 25 numeric field は scrubable_number 化され、 `clip_text_num_edits`
-    /// HashMap は撤去 (scrubable が編集状態を自前で内包)。
-    pub clip_text_content_edit_text: String,
-    pub clip_text_font_family_edit_text: String,
     /// 「＋ Send」 ボタンで開く宛先トラックピッカーの状態。 `Some` の間
     /// modal が開いており、 宛先選択 or 閉じる操作で `None` に戻る。
     /// plugin picker の `is_plugin_picker_open` と同 idiom。
     pub send_picker: Option<SendPickerState>,
+    /// 字幕のフォントピッカー。`Some` の間 modal が開いている (一覧と検索は `UiEphemeral::font_picker_*`)。
+    pub font_picker: Option<crate::app_types::FontPickerState>,
     /// r.md #157: コードトラックの帯のポップアップ / 右クリックメニュー / 帯の位置の mirror。
     pub chord_band: crate::state::chord_band::ChordBandEphemeral,
     /// 内蔵 FM シンセの音色の一覧 / 保存の画面。
@@ -1049,15 +1031,13 @@ impl ProjectState {
                 clip_create_menu_open: false,
                 section_menu: None,
                 section_menu_open: false,
-                clip_edit_buffer_target: None,
                 scrub_gesture: None,
                 scrub_gesture_seen: false,
                 mod_follower_scrub_active: false,
                 armed_mod_source: None,
                 expanded_mod_sources: std::collections::HashSet::new(),
-                clip_text_content_edit_text: String::new(),
-                clip_text_font_family_edit_text: String::new(),
                 send_picker: None,
+                font_picker: None,
                 chord_band: crate::state::chord_band::ChordBandEphemeral::default(),
                 fm4_preset: crate::state::fm4_preset::Fm4PresetUi::default(),
             },

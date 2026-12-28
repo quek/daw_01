@@ -191,7 +191,7 @@ pub enum DelayKey {
 pub struct TapLatency {
     /// `song.tracks` と同じ並びの、トラックの出口 (合流の遅延補償の手前)。
     pub tracks: Vec<u32>,
-    /// 内蔵 device id → その処理位置、可視化 device id → 映す音の読み元 (`NodeOp::ScopeTap::src`)。
+    /// 音を通す device の id → その処理位置、可視化 device id → 映す音の読み元 (`NodeOp::ScopeTap::src`)。
     pub devices: HashMap<u64, u32>,
     /// master の出口 (= `Schedule::master_latency_samples`)。どの場所の遅れもこれ以下。
     pub master: u32,

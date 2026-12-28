@@ -114,10 +114,13 @@ async fn main() -> Result<()> {
     );
     device_scope.set_sample_rate(session.sample_rate);
 
+    let fm4_view = common::fm4_view::Fm4ViewBridge::open_for_recording(&session.fm4_view_shmem_id)
+        .context("failed to open fm4 view shmem")?;
+
     let shared = Arc::new(SharedState::new());
     // Engine resources shared between the CPAL closure, the export thread and
     // the notify thread.
-    let engine_shared = Arc::new(EngineShared::new());
+    let engine_shared = Arc::new(EngineShared { fm4_view: Some(Arc::new(fm4_view)), ..EngineShared::new() });
 
     // Transport / launcher / preview channel: the receive loop pushes light commands here;
     // the audio thread drains it at the top of every buffer (rtrb、RT で確保も解放もしない)。

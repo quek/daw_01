@@ -701,22 +701,13 @@ impl AppData {
             // per-content 一意 id 不変条件 (invariant #1) を守るため新しい id と take で足す
             // (一緒に貼った同じ take の片は同じ take のまま、paste_points_at と同 idiom、 M4 sibling)。
             let new_indices = audio.adopt_events(events);
-            // clip 長が足りなければ拡張 (add_audio_event_from_file と同 idiom)。
-            // r.md #44: `max_end` は content-local。 clip の窓の末尾を基準に伸ばす。
-            if let Some(track) = song.track_by_id_mut(target.track_id)
-                && let Some(clip) = track.clip_by_id_mut(target.clip_id)
-                && max_end > clip.content_offset_beats + clip.length_beats
-            {
-                clip.length_beats = max_end - clip.content_offset_beats;
-            }
+            // 貼った音まで見えるように窓を伸ばす (`max_end` は content-local、r.md #44)。
+            song.extend_clip_to(target, max_end);
             Some(new_indices)
         }) else {
             return 0;
         };
         self.set_audio_event_selection(&(new_indices));
-        if self.cur.peph.clip_edit_buffer_target == Some(target) {
-            self.resync_clip_audio_event_edit_buffers(target);
-        }
         count
     }
 
@@ -835,17 +826,16 @@ impl AppData {
                     content_remap.insert(cc.content_id, resolved);
                     resolved
                 };
-                let Some(to_track) = song.tracks.get_mut(target_idx) else {
-                    continue;
-                };
-                let to_track_id = to_track.id;
+                let track_id = song.tracks[target_idx].id;
                 // clipboard が運んできた窓・声・mute・コードの記録 (同じプロジェクトだけ) を復元する (`ClipCopy::to_clip`)。
                 let start = (at_beat + cc.start_beat).max(0.0);
-                let new_clip_id = to_track.place_clip(cc.to_clip(start, content_id, same_project));
+                let Some(clip_id) = song.place_clip(track_id, cc.to_clip(start, content_id, same_project)) else {
+                    continue;
+                };
                 // 住所は **安定 id**。 index (`target_idx` / `clips.len()`) で組むと
                 // paste 直後の選択が別のクリップを指す (= 貼った先ではないものが
                 // 選択され、 続く操作がそちらに当たる)。
-                new_refs.push(ClipKey { track_id: to_track_id, clip_id: new_clip_id });
+                new_refs.push(ClipKey { track_id, clip_id });
             }
             new_refs
         }) else {

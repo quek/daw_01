@@ -12,8 +12,8 @@
 
 use common::audio_render::{TempoMap, event_wave_spans, source_frame_at_beat};
 use common::model::{
-    AudioContent, AudioEvent, Clip, ClipContent, ClipKey, Device, LaneRef, MidiContent, Note, PluginInstance,
-    StretchMode, TextContent, TextEvent,
+    AudioContent, AudioEvent, Clip, ClipContent, ClipFade, ClipKey, Device, FadeEdge, LaneRef, MidiContent, Note,
+    PluginInstance, StretchMode, TextContent,
 };
 use common::plugin_metadata::{NoteMetadata, TalkMetadata};
 use common::protocol::PluginCommand;
@@ -22,6 +22,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use daw_gui::app::{AppData, AppEvent};
 use daw_gui::event_range::{RangeEvent, RangeMoveMode, RowDest};
 use daw_gui::event_split::{SplitAt, SplitJoinEvent, SplitSurface};
+use daw_gui::state::inspector_view::ClipBandKind;
 use daw_gui::state::{RenameSurface, RenameTarget};
 
 use super::support::{build_app, drain};
@@ -59,6 +60,13 @@ fn vocal_app(content: ClipContent, len: f64) -> (AppData, UnboundedReceiver<Plug
     (app, plugin_rx)
 }
 
+/// インスペクタの種類 `kind` の帯から、クリップの両端のフェードの長さを書く。
+fn set_fades(app: &mut AppData, kind: ClipBandKind, fade_in: f64, fade_out: f64) {
+    for (edge, beats) in [(FadeEdge::In, fade_in), (FadeEdge::Out, fade_out)] {
+        app.handle_event(AppEvent::SetClipFadeBeats { target: CLIP, kind, edge, beats });
+    }
+}
+
 /// 送り直しを flush して、builtin VOICEVOX が今持っている歌唱 / 読み上げの一覧を返す (変わっていなければ
 /// 送り直されないので、最後に送った一覧を `last` に持ち回る)。
 fn synced(
@@ -83,38 +91,36 @@ fn split_clip_on_grid(app: &mut AppData) {
     app.cur.peph.arrangement_hover_clip = None;
 }
 
-fn text_events(app: &AppData) -> Vec<TextEvent> {
+fn subtitle(text: &str) -> ClipContent {
+    ClipContent::Text(TextContent { text: text.into(), ..TextContent::default() })
+}
+
+/// 字幕クリップの並び (開始拍の順) の、文・fade・読み上げない続きの片か。
+fn subtitles(app: &AppData) -> Vec<(String, ClipFade, bool)> {
     let song = app.cur.song_doc.song();
-    let mut clips: Vec<&Clip> = song.tracks[0].clips.iter().collect();
-    clips.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
-    let mut ids: Vec<u32> = clips.iter().map(|c| c.content_id).collect();
-    ids.dedup();
-    ids.iter()
-        .filter_map(|id| song.clip_contents.get(id).and_then(|c| c.text_events()))
-        .flat_map(|events| events.iter().cloned())
+    let clips = sorted_clip_keys(app).into_iter().filter_map(|key| song.clip_by_key(key));
+    clips
+        .map(|c| (song.clip_contents[&c.content_id].text().expect("字幕").text.clone(), c.fade, c.continuation))
         .collect()
 }
 
 #[test]
 fn 読み上げは最初の片だけが読み_動かしても読み直さず_glue_で元に戻る() {
-    let original = TextEvent {
-        text: "今日はいい天気ですね".into(),
-        event_length_beats: 8.0,
-        fade_in_beats: 3.0,
-        fade_out_beats: 2.5,
-        ..TextEvent::default()
-    };
-    let (mut app, mut rx) = vocal_app(ClipContent::Text(TextContent { events: vec![original.clone()] }), 8.0);
+    const LINE: &str = "今日はいい天気ですね";
+    let (mut app, mut rx) = vocal_app(subtitle(LINE), 8.0);
+    set_fades(&mut app, ClipBandKind::Text, 3.0, 2.5);
+    let original = subtitles(&app);
+    assert_eq!((original[0].1.in_beats, original[0].1.out_beats), (3.0, 2.5), "前提: fade が付いた");
     let mut last = Default::default();
     let readings = |talk: &[TalkMetadata]| talk.iter().map(|t| (t.start_beat, t.text.clone())).collect::<Vec<_>>();
-    let once = vec![(0.0, original.text.clone())];
+    let once = vec![(0.0, LINE.to_string())];
     assert_eq!(readings(&synced(&mut app, &mut rx, &mut last).1), once, "前提: 分割前は 1 回");
 
-    // Shift+E で 2 拍ごとに 4 片。 片は同じ content を別の窓で見る。
+    // Shift+E で 2 拍ごとに 4 片。
     split_clip_on_grid(&mut app);
     assert_eq!(app.cur.song_doc.song().tracks[0].clips.len(), 4);
     assert_eq!(readings(&synced(&mut app, &mut rx, &mut last).1), once, "読み上げは最初の片の 1 回だけ");
-    let marks: Vec<bool> = text_events(&app).iter().map(|e| e.continuation).collect();
+    let marks: Vec<bool> = subtitles(&app).iter().map(|s| s.2).collect();
     assert_eq!(marks, vec![false, true, true, true], "続きの片は読み上げない印を持つ");
 
     // 続きの片 (拍 4〜6) を拍 16 へ動かしても、動かした先で読み直さない (クリップヘッダの drag の確定と同じ
@@ -128,20 +134,20 @@ fn 読み上げは最初の片だけが読み_動かしても読み直さず_glu
     assert!(app.cur.song_doc.song().tracks[0].clips.iter().any(|c| c.start_beat == 16.0), "前提: 片が動いた");
     assert_eq!(readings(&synced(&mut app, &mut rx, &mut last).1), once, "動かした続きの片は読まない");
     app.cur.song_doc.undo();
-    assert_eq!(text_events(&app).len(), 4, "undo で移動だけが戻る");
+    assert_eq!(subtitles(&app).len(), 4, "undo で移動だけが戻る");
 
     // 範囲 [0, 8) で J → 元の 1 つ (本文・位置・長さ・fade・読み上げる印) に戻る。
     app.handle_event(AppEvent::SetTimeSelection { start_beat: 0.0, end_beat: 8.0, lanes: vec![LaneRef::Track(TRACK)] });
     app.handle_event(AppEvent::SplitJoin(SplitJoinEvent::Join { surface: SplitSurface::Clips }));
     assert_eq!(app.cur.song_doc.song().tracks[0].clips.len(), 1, "{}", app.ui_ephemeral.status_message);
-    assert_eq!(text_events(&app), vec![original.clone()], "Glue で分割前の 1 つに戻る");
+    assert_eq!(subtitles(&app), original, "Glue で分割前の 1 つに戻る");
     assert_eq!(readings(&synced(&mut app, &mut rx, &mut last).1), once);
 
     // undo を 2 回 (Glue / 分割) で分割前の姿そのもの。
     app.cur.song_doc.undo();
-    assert_eq!(text_events(&app).len(), 4);
+    assert_eq!(subtitles(&app).len(), 4);
     app.cur.song_doc.undo();
-    assert_eq!(text_events(&app), vec![original]);
+    assert_eq!(subtitles(&app), original);
 }
 
 #[test]
@@ -275,8 +281,7 @@ fn オーディオエディタの片の_trim_は窓を動かし_移調は片の�
 /// 1 回の undo で戻り、同じトグルで続きの片に戻せる (ノートの歌詞を「ー」に書き換えられるのと同じ対称性)。
 #[test]
 fn 続きの片は_ここから読む_で読み上げに戻せて_undo_で戻る() {
-    let original = TextEvent { text: "おはようございます".into(), event_length_beats: 8.0, ..TextEvent::default() };
-    let (mut app, mut rx) = vocal_app(ClipContent::Text(TextContent { events: vec![original] }), 8.0);
+    let (mut app, mut rx) = vocal_app(subtitle("おはようございます"), 8.0);
     let mut last = Default::default();
     let readings = |talk: &[TalkMetadata]| talk.iter().map(|t| t.start_beat).collect::<Vec<_>>();
     split_clip_on_grid(&mut app);
@@ -303,13 +308,12 @@ fn 続きの片は_ここから読む_で読み上げに戻せて_undo_で戻る
     assert_eq!(readings(&synced(&mut app, &mut rx, &mut last).1), vec![0.0]);
 }
 
-/// 分割した字幕クリップの rename (= 本文の編集) は **そのクリップの窓の片** だけを書き換え、編集の口
-/// (rename の初期値と「変わっていなければ何もしない」判定) も同じ片から読む。 content の先頭の片を読むと、
-/// 片ごとに本文が違うとき rename の初期値が別の片の本文になり、その本文へ戻す rename が黙って無視される。
+/// 分割した字幕クリップは片ごとに別の字幕なので、rename (= 本文の編集) はそのクリップの文だけを書き換え、
+/// rename の初期値と「変わっていなければ何もしない」判定も同じクリップの文から読む。
 #[test]
-fn 分割した字幕クリップの_rename_は窓の片を書き換えその片から読む() {
-    let original = TextEvent { text: "はじめまして".into(), event_length_beats: 8.0, ..TextEvent::default() };
-    let (mut app, _rx) = vocal_app(ClipContent::Text(TextContent { events: vec![original.clone()] }), 8.0);
+fn 分割した字幕クリップの_rename_はそのクリップの文だけを書き換える() {
+    const LINE: &str = "はじめまして";
+    let (mut app, _rx) = vocal_app(subtitle(LINE), 8.0);
     split_clip_on_grid(&mut app);
     let pieces = sorted_clip_keys(&app);
     let begin = |clip: ClipKey| AppEvent::BeginRename { target: RenameTarget::Clip(clip), surface: RenameSurface::Header };
@@ -319,19 +323,18 @@ fn 分割した字幕クリップの_rename_は窓の片を書き換えその片
         app.handle_event(AppEvent::RenameTextChanged { target, text: name.into() });
         app.handle_event(AppEvent::CommitRename(target));
     };
-    let texts = |app: &AppData| text_events(app).iter().map(|e| e.text.clone()).collect::<Vec<_>>();
+    let texts = |app: &AppData| subtitles(app).into_iter().map(|s| s.0).collect::<Vec<_>>();
 
     rename(&mut app, pieces[1], "よろしく");
-    let renamed = vec![original.text.clone(), "よろしく".into(), original.text.clone(), original.text.clone()];
-    assert_eq!(texts(&app), renamed, "書き換わるのは 2 つ目のクリップの窓の片だけ");
+    assert_eq!(texts(&app), [LINE, "よろしく", LINE, LINE], "書き換わるのは 2 つ目のクリップの文だけ");
 
     app.handle_event(begin(pieces[1]));
     let initial = app.cur.peph.inline_rename.as_ref().map(|r| r.text.as_str());
-    assert_eq!(initial, Some("よろしく"), "rename の初期値はそのクリップの窓の本文");
+    assert_eq!(initial, Some("よろしく"), "rename の初期値はそのクリップの文");
     app.handle_event(AppEvent::CancelRename(RenameTarget::Clip(pieces[1])));
 
-    rename(&mut app, pieces[1], &original.text);
-    assert_eq!(texts(&app), vec![original.text.clone(); 4], "別の片と同じ本文へ戻す rename も効く");
+    rename(&mut app, pieces[1], LINE);
+    assert_eq!(texts(&app), [LINE; 4], "別の片と同じ文へ戻す rename も効く");
 }
 
 /// ARA (Melodyne) トラックを割ると、片は **同じ audio modification** の region になり (Melodyne の編集が続く)、
@@ -523,8 +526,7 @@ fn split_events_in_audio_editor(app: &mut AppData) {
 #[test]
 fn ひと続きの片への_inspector_編集は分割前に掛けてから割ったのと同じ() {
     let edit = |app: &mut AppData| {
-        app.handle_event(AppEvent::SetClipFadeInBeats { target: CLIP, beats: 3.0 });
-        app.handle_event(AppEvent::SetClipFadeOutBeats { target: CLIP, beats: 1.5 });
+        set_fades(app, ClipBandKind::Audio, 3.0, 1.5);
         app.handle_event(AppEvent::SetClipReversed { target: CLIP, reversed: true });
         app.handle_event(AppEvent::SetClipGainDb { target: CLIP, gain_db: -4.0 });
     };
@@ -541,7 +543,7 @@ fn ひと続きの片への_inspector_編集は分割前に掛けてから割っ
     // Inspector の表示もひと続きから読む (fade の長さはひと続きの端のランプ、上限はひと続きの長さ)。
     after.handle_event(AppEvent::SelectClip { target: CLIP, additive: false });
     let fade = after.audio_first_fade(CLIP).expect("audio clip");
-    assert_eq!((fade.visible_fade_in_beats(), fade.visible_fade_out_beats(), fade.len_beats), (3.0, 1.5, 8.0));
+    assert_eq!((fade.visible_beats(FadeEdge::In), fade.visible_beats(FadeEdge::Out), fade.len_beats), (3.0, 1.5, 8.0));
 }
 
 /// クリップごと割った片 (content を共有して別の窓を見る) へのクリップ単位の編集は、そのクリップの窓の片にだけ

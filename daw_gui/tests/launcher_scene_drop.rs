@@ -275,7 +275,7 @@ fn 先にあったクリップは重なる分だけ削られる() {
     app.edit_song(|song| {
         let content_id = song.alloc_content(ClipContent::default(), String::new());
         let clip = Clip { start_beat: 2.0, length_beats: 18.0, content_id, ..Clip::default() };
-        song.track_by_id_mut(2).unwrap().place_clip(clip);
+        song.place_clip(2, clip);
     });
 
     drop_scene(&mut app, 4.0, LauncherDropMode::Move);
@@ -298,6 +298,20 @@ fn 並べた継ぎ目でクロスフェードを鳴らさない() {
     let clips = &track(&app, 2).clips;
     assert_eq!(clips.len(), 2);
     assert!(clips.iter().all(|c| c.xfade_lead_beats == 0.0 && c.xfade_tail_beats == 0.0));
+}
+
+/// 字幕の fade はクリップの端に付く。列の終わりで短く切った 1 つは、まだ末尾に来ていないので、そこで消えていかない。
+#[test]
+fn 短く切った字幕は途中で消えていかない() {
+    let mut app = app_with_scene(&[(16.0, true), (6.0, true)]);
+    app.edit_song(|song| {
+        song.track_by_id_mut(2).unwrap().session_clips[0].clip.fade.out_beats = 1.0;
+    });
+
+    drop_scene(&mut app, 0.0, LauncherDropMode::Move);
+
+    let fades = in_order(track(&app, 2).clips.iter().map(|c| (c.start_beat, c.fade.out_beats)));
+    assert_eq!(fades, [(0.0, 1.0), (6.0, 1.0), (12.0, 0.0)]);
 }
 
 /// セルの無い列を落としても曲は変わらず (undo にも積まない)、理由をステータスに出す。

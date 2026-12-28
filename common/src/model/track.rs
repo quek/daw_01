@@ -582,68 +582,49 @@ impl Track {
         Some((self.session_clips.remove(i).clip, true))
     }
 
-    /// アレンジにクリップを置く**唯一の口**。
-    ///
-    /// `clip` の占有区間に掛かる既存クリップを上書き規則で削り取ってから push する
-    /// (`Track::clips` の非重なり不変条件)。 同じ id のクリップが既に居れば取り除いてから
-    /// 置き直すので、「このクリップをここへ動かす」にもそのまま使える (冪等)。
-    /// `id == 0` なら採番する。 返り値は確定した `Clip::id`。
-    pub fn place_clip(&mut self, mut clip: Clip) -> u32 {
+    /// アレンジにクリップを置く ([`Song::place_clip`](super::Song::place_clip) の 1 トラックぶん)。返り値は確定した
+    /// `Clip::id` と、真ん中を抜かれたクリップの右片の id。
+    pub(super) fn place_clip(&mut self, mut clip: Clip) -> (u32, Vec<u32>) {
         if clip.id == 0 {
             clip.id = self.alloc_clip_id();
         }
         let id = clip.id;
         self.clips.retain(|c| c.id != id);
         let (start, end) = clip.song_window();
-        self.carve_clip_range(start, end, None);
+        let pieces = self.carve_clip_range(start, end, None);
         self.clips.push(clip);
-        id
+        (id, pieces)
     }
 
-    /// `[start, end)` に掛かる既存クリップを**上書き規則**で削り取る。
-    /// 規則の実装は [`crate::model::carve_range`] 1 本
-    /// (automation クリップと共有 — 2 か所に書くと片方だけ直って静かに食い違う)。
+    /// `[start, end)` に掛かる既存クリップを**上書き規則**で削り取る
+    /// ([`Song::carve_clip_range`](super::Song::carve_clip_range) の 1 トラックぶん)。返り値は右片の id。
+    pub(super) fn carve_clip_range(&mut self, start: f64, end: f64, except_clip_id: Option<u32>) -> Vec<u32> {
+        self.with_piece_ids(|clips, alloc| super::carve_range(clips, start, end, except_clip_id, alloc)).1
+    }
+
+    /// 既存の重なりを解消する ([`Song::resolve_clip_overlaps`](super::Song::resolve_clip_overlaps) の 1 トラックぶん)。
+    /// 返り値は 1 つでも変更したかと、右片の id。
+    pub(super) fn resolve_clip_overlaps(&mut self) -> (bool, Vec<u32>) {
+        self.with_piece_ids(|clips, alloc| super::resolve_overlaps(clips, alloc))
+    }
+
+    /// 右片の採番を渡して `edit` を回し、`edit` の結果と採番した id を返す。
     ///
-    /// `except_clip_id` はその id のクリップを対象から外す (自分自身を削らないため)。
-    /// 返り値は 1 つでも変更したか。
-    pub fn carve_clip_range(
-        &mut self,
-        start: f64,
-        end: f64,
-        except_clip_id: Option<u32>,
-    ) -> bool {
-        // 分割断片の id は **実在 id と衝突させない** ([`Track::alloc_clip_id`] と同じ規則)。
-        // counter だけを信じると、counter が遅れている Track (旧ファイル / 手組み) で
-        // 断片が既存クリップと同じ id を持ち、`place_clip` の「同じ id を置き直す」
-        // 規則に巻き込まれて無関係なクリップが黙って消える。
-        let mut next = self.next_clip_id.max(1).max(
-            self.all_clips().map(|c| c.id).max().unwrap_or(0).saturating_add(1),
-        );
-        let changed = crate::model::carve_range(&mut self.clips, start, end, except_clip_id, || {
+    /// 断片の id は **実在 id と衝突させない** ([`Track::alloc_clip_id`] と同じ規則)。 counter だけを信じると、counter が
+    /// 遅れている Track (旧ファイル / 手組み) で断片が既存クリップと同じ id を持ち、`place_clip` の「同じ id を
+    /// 置き直す」規則に巻き込まれて無関係なクリップが黙って消える。
+    fn with_piece_ids<R>(&mut self, edit: impl FnOnce(&mut Vec<Clip>, &mut dyn FnMut() -> u32) -> R) -> (R, Vec<u32>) {
+        let max_used = self.all_clips().map(|c| c.id).max().unwrap_or(0);
+        let mut next = self.next_clip_id.max(1).max(max_used.saturating_add(1));
+        let mut made = Vec::new();
+        let out = edit(&mut self.clips, &mut || {
             let id = next;
             next = next.saturating_add(1);
+            made.push(id);
             id
         });
         self.next_clip_id = next;
-        changed
-    }
-
-    /// 既存の重なりを解消する (プロジェクト読み込み時の移行)。
-    ///
-    /// **配列順で後ろにあるもの (= 描画で前面に来ているもの) が勝つ。** 返り値は
-    /// 1 つでも変更したか (= `*` を立てるか)。 **冪等** — 2 回目以降は重なりが無いので
-    /// `false` を返す (開き直すだけで `*` が立たない)。
-    pub fn resolve_clip_overlaps(&mut self) -> bool {
-        let mut next = self.next_clip_id.max(1).max(
-            self.all_clips().map(|c| c.id).max().unwrap_or(0).saturating_add(1),
-        );
-        let changed = crate::model::resolve_overlaps(&mut self.clips, || {
-            let id = next;
-            next = next.saturating_add(1);
-            id
-        });
-        self.next_clip_id = next;
-        changed
+        (out, made)
     }
 
     /// Allocate a new stable lane id, bumping the per-track counter.

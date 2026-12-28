@@ -107,7 +107,9 @@ pub fn target_range(target: &AutomationTarget, plugin_range: Option<(f64, f64)>)
         // 潰れる / レーンの上端に張り付く形で食い違う (§18.2-3)。
         AutomationTarget::TextBuiltin(p) => match p {
             X::Rotation => ROTATION,
-            X::FontSize => ParamRange::Linear { lo: 1.0, hi: 4096.0 },
+            X::FontSize => {
+                ParamRange::Linear { lo: f64::from(crate::model::FONT_SIZE_PX_MIN), hi: f64::from(crate::model::FONT_SIZE_PX_MAX) }
+            }
             X::OutlineWidth | X::ShadowBlur => ParamRange::Linear { lo: 0.0, hi: 1024.0 },
             X::ShadowOffsetX | X::ShadowOffsetY => ParamRange::Linear { lo: -1024.0, hi: 1024.0 },
             X::X

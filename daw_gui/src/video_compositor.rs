@@ -206,7 +206,7 @@ pub(crate) fn build_frame_plan(
     }
 
     // テキスト → owning track の bucket (合成画に焼き込んで track 効果を乗せる)。
-    for tf in crate::text_compose::active_text_sources_at(song, &rows, mods) {
+    for tf in app.shown_texts(&rows) {
         buckets.entry(tf.owning_track_id).or_default().push(PlanItem::Text(tf));
     }
 

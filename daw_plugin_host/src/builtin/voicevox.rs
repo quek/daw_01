@@ -913,7 +913,7 @@ impl VocalSynth for VoicevoxBuiltin {
         let talk_specs: Vec<TalkSynthSpec> = talk
             .iter()
             .map(|t| TalkSynthSpec {
-                event_id: t.event_id,
+                event_id: common::plugin_metadata::talk_event_id(t.clip_id),
                 start_beat: t.start_beat,
                 text: t.text.clone(),
                 speaker_id: if t.speaker_id != 0 {
@@ -1230,9 +1230,8 @@ mod tests {
     fn talk_metadata_synthesizes_via_real_engine() {
         let mut p = VoicevoxBuiltin::new(noop_report());
         p.activate(48000.0, 0, 256).unwrap();
-        let eid = common::plugin_metadata::talk_event_id(1, 0);
+        let eid = common::plugin_metadata::talk_event_id(1);
         let talk = vec![TalkMetadata {
-            event_id: eid,
             start_beat: 0.0,
             text: "こんにちは".to_string(),
             speaker_id: common::voicevox::DEFAULT_TALK_SPEAKER_ID,

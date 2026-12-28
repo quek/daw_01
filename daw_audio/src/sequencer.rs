@@ -143,29 +143,23 @@ impl BufferWindow {
 const MAX_WINDOW_CLIPS: usize = 64;
 const MAX_WINDOW_NOTES: usize = 256;
 
-/// `items` のうち拍の範囲 `window` に掛かりうるものを **元の並び順で** `f(位置, 要素)` に渡す。索引が無い / 別の
+/// `items` のうち拍の範囲 `window` に掛かりうるものを **元の並び順で** `f` に渡す。索引が無い / 別の
 /// snapshot の索引 / 候補が `N` を超える / 範囲が解けないときは全件を渡す (呼び出し側の判定はどちらでも同じ)。
 /// RT 安全: 候補はスタックの配列に置く。
 fn for_each_in_window<T, const N: usize>(
     items: &[T],
     ranges: Option<&RangeIndex>,
     window: Option<(f64, f64)>,
-    mut f: impl FnMut(usize, &T),
+    f: impl FnMut(&T),
 ) {
     if let (Some(ranges), Some((lo, hi))) = (ranges.filter(|r| r.built_for(items.len())), window) {
         let mut candidates = [0u32; N];
         if let Some(n) = ranges.overlapping(lo, hi, &mut candidates) {
-            for &i in &candidates[..n] {
-                if let Some(item) = items.get(i as usize) {
-                    f(i as usize, item);
-                }
-            }
+            candidates[..n].iter().filter_map(|&i| items.get(i as usize)).for_each(f);
             return;
         }
     }
-    for (i, item) in items.iter().enumerate() {
-        f(i, item);
-    }
+    items.iter().for_each(f);
 }
 
 /// 台帳の発音 `s` を `time` で止める Off。
@@ -368,12 +362,7 @@ pub fn collect_events_for_buffer<'p>(
     // note の住所は `(clip.id, note.id)` (安定 id、アーキ不変条件 1)。 プラグインへ渡す note_id は
     // 台帳が note-on ごとに振る (`note_ledger`)。 通し番号の bookkeeping は要らない
     // (どの clip を skip しても影響しない)。
-    for_each_in_window::<_, MAX_WINDOW_CLIPS>(clips, clip_ranges, window, |_, clip| {
-        // muted clip は全 note を skip。
-        if clip.muted {
-            return;
-        }
-
+    for_each_in_window::<_, MAX_WINDOW_CLIPS>(clips, clip_ranges, window, |clip| {
         if clip.length_beats <= 0.0 {
             return;
         }
@@ -390,25 +379,16 @@ pub fn collect_events_for_buffer<'p>(
         let notes: &[Note] = song.clip_contents.get(&clip.content_id).and_then(|c| c.notes()).unwrap_or(&[]);
         // r.md #44: clip は content への窓。 鳴らす note は content-local 拍で
         // `[content_offset_beats, +length_beats)` に **発音開始が入る** ものだけ
-        // (= 左端 trim で隠れた note は鳴らない、門は `Clip::window_has_onset`)。 linked clip は
+        // (= 左端 trim で隠れた note は鳴らない、門は `Clip::sounding_note_len`)。 linked clip は
         // content を共有するが窓は clip ごとに独立する。
 
         // 台帳は note の住所 `(clip.id, note.id)` で引くので、linked clip が同じ content を
         // 別の窓で鳴らしても off が取り違わない。
         let local = window.map(|(lo, hi)| (clip.song_to_content_beat(lo), clip.song_to_content_beat(hi)));
         let note_ranges = index.content_ranges(clip.content_id);
-        for_each_in_window::<_, MAX_WINDOW_NOTES>(notes, note_ranges, local, |_, note| {
-            // muted note は On/Off を一切 emit しない (On を出さないので
-            // stuck note にならない)。
-            if note.muted {
-                return;
-            }
-            if note.duration_beats <= 0.0 {
-                return;
-            }
-            // Skip notes whose On is outside the clip — otherwise we could
-            // emit On but lose Off to clamping, leaving a stuck note.
-            if !clip.window_has_onset(note.start_beat) {
+        for_each_in_window::<_, MAX_WINDOW_NOTES>(notes, note_ranges, local, |note| {
+            // 鳴らない note (ミュート / 窓の外 / 長さ 0) は On も Off も出さない (On だけ出すと stuck note になる)。
+            if clip.sounding_note_len(note).is_none() {
                 return;
             }
             let key = pitch.note_key(clip, note, clip.content_to_song_beat(note.start_beat));
@@ -428,45 +408,31 @@ pub fn collect_events_for_buffer<'p>(
     });
 
     // (talk) 読み上げトリガ (`docs/plan_voicevox_talk.md` §3.4)。VOICEVOX デバイス付き
-    // トラックの `ClipContent::Text` の各 TextEvent 開始位置で、合成 note_on を発火する。
-    // note_id = `talk_event_id(clip.id, event_index)` (= builtin の note_offsets と対応する
+    // トラックの字幕クリップの頭で、合成 note_on を発火する。
+    // note_id = `talk_event_id(clip.id)` (= builtin の note_offsets と対応する
     // high band id)。builtin は wav 終端で自動 drain するので note_off は不要 (= 台帳
-    // にも積まない)。読み上げを始めない event (空テキスト / 分割の続きの片) は flush 側
-    // (sync_vocal_metadata) と同条件 (`TextEvent::starts_reading`) で skip して
-    // event_id の対応を保つ。歌唱 MIDI clip と talk Text clip が混在しても、
+    // にも積まない)。読み上げない字幕 (空テキスト / 分割の続きの片 / ミュート) は flush 側
+    // (sync_vocal_metadata) と同条件 (`Clip::reading`) で skip する。歌唱 MIDI clip と
+    // talk Text clip が混在しても、
     // note_id (= `sing_note_id`、`[0, TALK_EVENT_ID_BASE)`) と event_id (= high band) は
     // 衝突しない。
     if index.is_voicevox_vocal(track_idx as usize) {
-        // 発火する event は clip の窓 `[start, start + length)` の中で始まるので、窓に掛からない clip は何も出さない。
-        for_each_in_window::<_, MAX_WINDOW_CLIPS>(clips, clip_ranges, window, |_, clip| {
-            // muted な Text(読み上げ) clip は talk note_on を発火しない。
-            if clip.muted {
-                return;
+        // 発火するのは clip の頭なので、窓に掛からない clip は何も出さない。
+        for_each_in_window::<_, MAX_WINDOW_CLIPS>(clips, clip_ranges, window, |clip| {
+            if clip.length_beats > 0.0
+                && let Some(time) = win.frame_in(clip.start_beat)
+                && song.clip_contents.get(&clip.content_id).and_then(|c| clip.reading(c)).is_some()
+                && out.len() < MAX_EVENTS
+            {
+                out.push(TimedNoteEvent {
+                    time,
+                    event: NoteTransition::On {
+                        note_id: common::plugin_metadata::talk_event_id(clip.id),
+                        key: 0,
+                        velocity: 1.0,
+                    },
+                });
             }
-            let Some(events) = song.clip_contents.get(&clip.content_id).and_then(|c| c.text_events()) else {
-                return;
-            };
-            // r.md #44: 読み上げも clip の窓の中で始まる event だけ発火する。
-            let local = window.map(|(lo, hi)| (clip.song_to_content_beat(lo), clip.song_to_content_beat(hi)));
-            let event_ranges = index.content_ranges(clip.content_id);
-            for_each_in_window::<_, MAX_WINDOW_NOTES>(events, event_ranges, local, |event_index, ev| {
-                if !ev.starts_reading() || !clip.window_has_onset(ev.event_start_in_clip_beats) {
-                    return;
-                }
-                let on_abs_beat = clip.content_to_song_beat(ev.event_start_in_clip_beats);
-                if let Some(time) = win.frame_in(on_abs_beat)
-                    && out.len() < MAX_EVENTS
-                {
-                    out.push(TimedNoteEvent {
-                        time,
-                        event: NoteTransition::On {
-                            note_id: common::plugin_metadata::talk_event_id(clip.id, event_index as u32),
-                            key: 0,
-                            velocity: 1.0,
-                        },
-                    });
-                }
-            });
         });
     }
 
@@ -1159,22 +1125,11 @@ mod tests {
             };
             assert_eq!(m.split_notes(|_| vec![at], 0.0).len(), 1);
         }
-        /// アレンジの E: clip を拍 `at` で割る (`daw_gui::handler::split::split_clip_window` と同じ形 —
-        /// content を切り、前の片は元の id のまま短く、後ろの片は新しい id で同じ content の続きを見る)。
+        /// アレンジの E: clip を拍 `at` で割る。
         fn split_clip(song: &mut Song, at: f64) {
-            let clip = song.tracks[0].clips[0].clone();
-            let content_id = song.split_content_at_points(clip.content_id, &[at]);
-            let front = &mut song.tracks[0].clips[0];
-            front.content_id = content_id;
-            front.length_beats = at - clip.start_beat;
-            song.tracks[0].clips.push(Clip {
-                id: 2,
-                content_id,
-                start_beat: at,
-                length_beats: clip.start_beat + clip.length_beats - at,
-                content_offset_beats: clip.content_offset_beats + (at - clip.start_beat),
-                ..clip
-            });
+            let (track, clip) = (&song.tracks[0], &song.tracks[0].clips[0]);
+            let key = common::model::ClipKey { track_id: track.id, clip_id: clip.id };
+            assert_eq!(song.split_clip(key, &[at]).len(), 2);
         }
         let cases: [LabeledEditAt; 2] = [("note の分割", split_note), ("clip の分割", split_clip)];
         let buf = 512u32;
@@ -1453,16 +1408,14 @@ mod tests {
         assert_eq!(out[1].time, out[2].time);
     }
 
-    /// r.md #132 残件 (2026-09-15 ユーザー決定): 読み上げの Text クリップを割っても、読み上げのトリガは
-    /// **最初の片の 1 回だけ** (続きの片は字幕だけ)。 クリップの分割 (片は同じ content を別の窓で見る) と
-    /// content の中の分割 (`Shift+E` の片) の両方で、曲を頭から鳴らして数える。
+    /// r.md #132 残件 (2026-09-15 ユーザー決定): 読み上げの字幕クリップを割っても、読み上げのトリガは
+    /// **最初の片の 1 回だけ** (続きの片は字幕だけ)。曲を頭から鳴らして数える。
     #[test]
     fn 分割した読み上げのトリガは最初の片の_1_回だけ() {
-        use common::model::{Device, PluginInstance, TextContent, TextEvent};
+        use common::model::{Device, PluginInstance, TextContent};
         let mut song = Song { bpm: 120.0, ..Song::default() };
         let content_id = song.alloc_content_id();
-        let text = TextEvent { text: "こんにちは".into(), event_length_beats: 8.0, ..TextEvent::default() };
-        song.clip_contents.insert(content_id, ClipContent::Text(TextContent { events: vec![text] }));
+        song.clip_contents.insert(content_id, ClipContent::Text(TextContent { text: "こんにちは".into(), ..TextContent::default() }));
         song.tracks.push(track(|t| {
             t.id = 1;
             t.devices.push(Device::Plugin(PluginInstance::with_ports(
@@ -1493,10 +1446,7 @@ mod tests {
         clips_split.split_clips_at(3.0);
         clips_split.split_clips_at(5.5);
         assert_eq!(clips_split.tracks[0].clips.len(), 3);
-        assert_eq!(talk_ons(&clips_split).iter().map(|&(at, _)| at).collect::<Vec<_>>(), vec![0], "クリップの分割");
-        let mut content_split = song.clone();
-        content_split.split_content_at_points(content_id, &[2.0, 4.0, 6.0]);
-        assert_eq!(talk_ons(&content_split).iter().map(|&(at, _)| at).collect::<Vec<_>>(), vec![0], "content の分割");
+        assert_eq!(talk_ons(&clips_split).iter().map(|&(at, _)| at).collect::<Vec<_>>(), vec![0]);
     }
 
     /// r.md #163: 拍 1..3 の note を `(pitch, 発音確率)` ごとに 1 本ずつ置いた曲 (clip は 0..8 拍)。

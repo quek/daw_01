@@ -1519,10 +1519,7 @@ pub(super) fn draw_fade_curve<M: ?Sized + 'static>(
         return;
     }
     let (fg, backing) = fade_colors_for(hctx.palette(), style, clip_bg, style.bg);
-    let curve = match edge {
-        FadeEdge::In => fade.fade.fade_in_curve,
-        FadeEdge::Out => fade.fade.fade_out_curve,
-    };
+    let curve = fade.fade.curve(edge);
     // 曲線を px 単位で刻む。 分割粒度は既存の lane curve flatten と同じ 2px
     // (`curve::flatten_clip_curve` の呼び出し側 `max_segment_px`)。
     const MAX_SEGMENT_PX: f32 = 2.0;
@@ -1646,7 +1643,7 @@ pub(super) fn draw_fade_handle_overlay<M: ?Sized + 'static>(
                 // 大きい方**を採るので、 描画も「大きい方を後に (= 手前に) 描く」 に
                 // 揃える (SSoT)。 この規則は正方形にだけ意味がある。
                 let mut edges = [FadeEdge::In, FadeEdge::Out];
-                if f.fade.visible_fade_in_beats() > f.fade.visible_fade_out_beats() {
+                if f.fade.visible_beats(FadeEdge::In) > f.fade.visible_beats(FadeEdge::Out) {
                     edges.swap(0, 1);
                 }
                 for edge in edges {
@@ -1678,11 +1675,8 @@ pub(super) fn draw_audio_drag_ghost<M: ?Sized + 'static>(
     let label_text: Option<String> = match (ad.kind, outcome) {
         (_, Some(AudioDragOutcome::FadeLength { edge, next_beats })) => {
             if let Some(mut preview) = ad.anchor_fade {
-                // 確定と同じく、掛け直した fade は端から始まる (`SetClipFadeBeatsBatch`)。
-                match edge {
-                    FadeEdge::In => (preview.fade.fade_in_beats, preview.fade.fade_in_lead_beats) = (next_beats, 0.0),
-                    FadeEdge::Out => (preview.fade.fade_out_beats, preview.fade.fade_out_trail_beats) = (next_beats, 0.0),
-                }
+                // 確定 (`SetRunFadeBeats`) と同じく、掛け直した fade は端から始まる。
+                preview.fade = preview.fade.with_beats(edge, next_beats);
                 draw_fade_envelope(hctx, r, ad.content_map_anchor, &preview, edge, clip_bg, style);
             }
             None
@@ -1691,10 +1685,7 @@ pub(super) fn draw_audio_drag_ghost<M: ?Sized + 'static>(
             // r.md #38: curve drag 中も **形** をプレビューする (以前はラベルだけで、
             // 線が直線のままだったので何が変わるのか見えなかった)。
             if let Some(mut preview) = ad.anchor_fade {
-                match edge {
-                    FadeEdge::In => preview.fade.fade_in_curve = next_curve,
-                    FadeEdge::Out => preview.fade.fade_out_curve = next_curve,
-                }
+                preview.fade = preview.fade.with_curve(edge, next_curve);
                 draw_fade_envelope(hctx, r, ad.content_map_anchor, &preview, edge, clip_bg, style);
             }
             Some(format!("Curve: {}", next_curve.name()))

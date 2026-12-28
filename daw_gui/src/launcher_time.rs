@@ -58,6 +58,7 @@ use common::model::{
     AutomationClip, AutomationLane, Clip, LAUNCH_EPSILON_BEATS, RowPlayback, SessionAutomationClip,
     SessionClip, Song, Track,
 };
+use common::tempo_map::TempoMap;
 
 /// 行の identity。行 = arrangement の 1 行と 1:1 で、トラック行と展開した
 /// オートメーションレーン行の両方がある (計画書 Q4)。
@@ -150,6 +151,23 @@ impl<C> RowScan<'_, C> {
     #[inline]
     pub fn song_origin(&self) -> f64 {
         self.song_beat - self.clip_beat
+    }
+}
+
+impl RowScan<'_, Clip> {
+    /// クリップ `clip` の中身の拍 `from` (content-local) から、いま見ている拍までの実時間 (秒)。素材の時刻 (映像 /
+    /// アニメ画像のコマ) はこれで進む。
+    ///
+    /// テンポの動く曲 (`tempo_map`) では曲の拍で積分し、一定なら `bpm` で割る。content-local の拍を曲の拍へ写すのは
+    /// [`Clip::content_to_song_beat`] だけ (`clip.start_beat + from` と書くと、左端を切ったクリップで起点がずれる)。
+    #[must_use]
+    pub fn secs_since(&self, clip: &Clip, from: f64, tempo_map: Option<&TempoMap>, bpm: f64) -> f64 {
+        match tempo_map {
+            Some(m) => {
+                m.beat_to_seconds(self.song_beat) - m.beat_to_seconds(self.song_origin() + clip.content_to_song_beat(from))
+            }
+            None => (clip.song_to_content_beat(self.clip_beat) - from) * 60.0 / bpm,
+        }
     }
 }
 
@@ -635,6 +653,26 @@ mod tests {
         // 停止した行はレーン既定値 (計画書 Q11)。
         lane.launcher = RowPlayback::LauncherStopped;
         assert_eq!(rows.lane_value(1, &lane, &song), 0.25);
+    }
+
+    /// テンポ表のある曲と無い曲で、素材の時刻は同じ: 一定のテンポなら 2 つの経路が一致する (頭を切って曲頭へ寄せた
+    /// クリップの、曲頭より前にある take の頭から数えても)。
+    #[test]
+    fn 素材の時刻はテンポ表の有無で変わらない() {
+        let clip = Clip { start_beat: 0.0, length_beats: 8.0, content_offset_beats: 2.0, ..Clip::default() };
+        let song = Song { bpm: 90.0, length_beats: 8.0, ..Song::default() };
+        let map = TempoMap::from_song(&song);
+        for scan in [
+            RowScan { clips: std::slice::from_ref(&clip), clip_beat: 3.0, song_beat: 3.0 },
+            RowScan { clips: std::slice::from_ref(&clip), clip_beat: 3.0, song_beat: 20.0 },
+        ] {
+            for (from, beats) in [(0.0, 5.0), (2.0, 3.0), (6.0, -1.0)] {
+                let expected = beats * 60.0 / 90.0;
+                for secs in [scan.secs_since(&clip, from, None, 90.0), scan.secs_since(&clip, from, Some(&map), 90.0)] {
+                    assert!((secs - expected).abs() < 1e-9, "from {from}: {secs} / {expected}");
+                }
+            }
+        }
     }
 
     /// 走行状態は **行 id** で引く。マスター行のレーン

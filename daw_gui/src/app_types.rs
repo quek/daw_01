@@ -242,133 +242,23 @@ impl PluginPickEntry {
     }
 }
 
-/// 画像クリップの帯の欄のうち、**代表クリップから読むもの** (`docs/plan_image_overlay.md` §4 P4、
-/// `AppData::inspector_image_event_summary`)。値の欄 (位置 / 大きさ / 不透明度 / 回転 / フェード / 反転) は
-/// 選んでいるクリップ全部を畳む (`handler::inspector_selection`) ので、ここには持たない。
-///
-/// `{x,y,w,h,opacity}_automated` は対応する `ImageBuiltin` lane が
-/// 存在する (`Track.automation_lanes` 上の visible 不問) か。 lane が
-/// あれば automate toggle は ON 表示で「もう一度押すと削除」、 無ければ
-/// OFF 表示で「押すと lane を作る」 動作になる
-/// (`docs/plan_image_automation.md` §4.3 / §5)。
-#[derive(Debug, Clone, Copy)]
-pub struct InspectorImageEventSummary {
-    pub x_automated: bool,
-    pub y_automated: bool,
-    pub w_automated: bool,
-    pub h_automated: bool,
-    pub opacity_automated: bool,
-    pub rotation_automated: bool,
-    /// dblclick で大きさを戻す先 (今の値。0 に潰さない、縦横比を保つ)。
-    pub w: f32,
-    pub h: f32,
-    /// r.md #38: fade scrub の range 上限 = **この event の長さ** (拍)。
-    /// fade は clip 長ではなく event 長に対して掛かる (音 / 映像 / 画像 / 字幕の
-    /// 適用側が全部 event 長基準)。 handler 側の clamp (`e.event_length_beats`) と
-    /// ここが食い違うと、 入力した値が clamp で切られて表示が巻き戻る。
-    pub fade_max_beats: f64,
-}
-
-/// docs/plan_text_overlay.md §4 P5: text inspector の編集対象 numeric
-/// field 列挙。 image inspector が field 毎に個別 `SetClipImage*` event を
-/// 持つのに対し、 text は 23 field と多いため `SetClipTextNumField` 1 event と
-/// `TextNumField` discriminator で集約する。 inspector の数値
-/// 入力は scrubable_number 化され、 on_change が直接 `SetClipTextNumField` を
-/// 発火する (= 旧 `ClipTextNumEditChanged` / `CommitClipTextNumEdit` の
-/// buffer 経路は撤去)。
-///
-/// FadeInBeats / FadeOutBeats は automation lane 対象外 (= `_automated`
-/// は常に false)、 残 21 field は対応する `TextBuiltinParam` 経由で
-/// lane override 可能。 `text_num_to_builtin` で `TextBuiltinParam` への
-/// 対応 mapping を提供。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TextNumField {
-    X,
-    Y,
-    W,
-    H,
-    Rotation,
-    FontSize,
-    Opacity,
-    FillR,
-    FillG,
-    FillB,
-    FillA,
-    OutlineR,
-    OutlineG,
-    OutlineB,
-    OutlineA,
-    OutlineWidth,
-    ShadowR,
-    ShadowG,
-    ShadowB,
-    ShadowA,
-    ShadowOffsetX,
-    ShadowOffsetY,
-    ShadowBlur,
-    FadeInBeats,
-    FadeOutBeats,
-}
-
-/// `TextNumField` → `TextBuiltinParam` mapping (lane-eligible のみ)。
-/// FadeInBeats / FadeOutBeats は lane 対象外なので `None` を返す。
-pub fn text_num_to_builtin(field: TextNumField) -> Option<common::model::TextBuiltinParam> {
-    use TextNumField as F;
-    use common::model::TextBuiltinParam as B;
-    Some(match field {
-        F::X => B::X,
-        F::Y => B::Y,
-        F::W => B::W,
-        F::H => B::H,
-        F::Rotation => B::Rotation,
-        F::FontSize => B::FontSize,
-        F::Opacity => B::Opacity,
-        F::FillR => B::FillR,
-        F::FillG => B::FillG,
-        F::FillB => B::FillB,
-        F::FillA => B::FillA,
-        F::OutlineR => B::OutlineR,
-        F::OutlineG => B::OutlineG,
-        F::OutlineB => B::OutlineB,
-        F::OutlineA => B::OutlineA,
-        F::OutlineWidth => B::OutlineWidth,
-        F::ShadowR => B::ShadowR,
-        F::ShadowG => B::ShadowG,
-        F::ShadowB => B::ShadowB,
-        F::ShadowA => B::ShadowA,
-        F::ShadowOffsetX => B::ShadowOffsetX,
-        F::ShadowOffsetY => B::ShadowOffsetY,
-        F::ShadowBlur => B::ShadowBlur,
-        F::FadeInBeats | F::FadeOutBeats => return None,
-    })
-}
-
 /// inspector の scrubable_number
 /// で drag / text 編集中の field を識別する key。
 /// [`ScrubGesture::Inspector`](crate::state::ScrubGesture) の中身として
 /// [`crate::view::scrub_gesture`] に渡り、drag / text 編集の一連を 1 undo step に
 /// bracket する (面ごとに追跡フィールドを分けない理由は `ScrubGesture` の doc)。
-/// audio / image は fixed な variant、 text は 25 numeric field を
-/// `TextNumField` で内包。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InspectorScrubField {
     Gain,
     Pan,
     Pitch,
     Formant,
-    FadeIn,
-    FadeOut,
-    ImageX,
-    ImageY,
-    ImageW,
-    ImageH,
-    ImageOpacity,
-    ImageRotation,
-    ImageFadeIn,
-    ImageFadeOut,
-    /// クリップの帯の字幕の数値欄 (r.md #158 で字幕デバイスの Par から移した。インスペクタに字幕の欄は
-    /// 1 組しかないので、欄の種類だけで同時に描かれる欄と重ならない)。
-    Text { field: TextNumField },
+    /// フェードの長さ (音声 / 画像 / 字幕。帯に出る種類は 1 つなので、同時に描かれる欄と重ならない)。
+    Fade(common::model::FadeEdge),
+    /// 画像の位置 / 大きさ / 不透明度 / 回転。
+    Image(common::model::ImageBuiltinParam),
+    /// クリップの帯の字幕の数値欄 (r.md #158 で字幕デバイスの Par から移した)。
+    Text(common::model::TextBuiltinParam),
     /// 内蔵映像 FX param scrub（device_id, param_id 単位で
     /// drag stroke を undo 1 step に bracket する）。
     VideoFx { device_id: u64, param_id: u32 },
@@ -603,55 +493,6 @@ pub struct InspectorModData {
     pub base_norm: f64,
 }
 
-/// docs/plan_text_overlay.md §4 P5: 字幕の欄のうち **代表クリップから読むもの** (= image idiom、
-/// `AppData::inspector_text_event_summary`)。 `automated` は lane を持つ全 `TextBuiltinParam` の集合 (=
-/// inspector 各 「A」 toggle が ON / OFF 判定に使う)。 値の欄 (数値 / 揃え / フェードのカーブ) は選んでいる
-/// クリップ全部を畳む (`handler::inspector_selection`) ので、ここには持たない。
-#[derive(Debug, Clone)]
-pub struct InspectorTextEventSummary {
-    pub automated: std::collections::HashSet<common::model::TextBuiltinParam>,
-    /// r.md #38: fade scrub の range 上限 = **この event の長さ** (拍)。
-    /// fade は clip 長ではなく event 長に対して掛かる (音 / 映像 / 画像 / 字幕の
-    /// 適用側が全部 event 長基準)。 handler 側の clamp (`e.event_length_beats`) と
-    /// ここが食い違うと、 入力した値が clamp で切られて表示が巻き戻る。
-    pub fade_max_beats: f64,
-}
-
-/// `TextEvent` 1 つから `TextNumField` の現値 (f64) を取り出す。
-/// inspector の mixed 畳み込み (`AppData::text_num_value_of`) と、dblclick で戻す既定値 (`TextEvent::default()`
-/// から読む。automation lane の既定値 `param_value::fallback_plain` と同じ出どころ) が使う single source。
-/// Rotation は内部 radians を degree に変換。
-pub fn text_event_num_value(ev: &common::model::TextEvent, field: TextNumField) -> f64 {
-    use TextNumField as F;
-    match field {
-        F::X => ev.x.into(),
-        F::Y => ev.y.into(),
-        F::W => ev.w.into(),
-        F::H => ev.h.into(),
-        F::Rotation => ev.rotation_radians.to_degrees().into(),
-        F::FontSize => ev.font_size_px.into(),
-        F::Opacity => ev.opacity.into(),
-        F::FillR => ev.fill_color[0].into(),
-        F::FillG => ev.fill_color[1].into(),
-        F::FillB => ev.fill_color[2].into(),
-        F::FillA => ev.fill_color[3].into(),
-        F::OutlineR => ev.outline_color[0].into(),
-        F::OutlineG => ev.outline_color[1].into(),
-        F::OutlineB => ev.outline_color[2].into(),
-        F::OutlineA => ev.outline_color[3].into(),
-        F::OutlineWidth => ev.outline_width_px.into(),
-        F::ShadowR => ev.shadow_color[0].into(),
-        F::ShadowG => ev.shadow_color[1].into(),
-        F::ShadowB => ev.shadow_color[2].into(),
-        F::ShadowA => ev.shadow_color[3].into(),
-        F::ShadowOffsetX => ev.shadow_offset_px.0.into(),
-        F::ShadowOffsetY => ev.shadow_offset_px.1.into(),
-        F::ShadowBlur => ev.shadow_blur_px.into(),
-        F::FadeInBeats => ev.fade_in_beats,
-        F::FadeOutBeats => ev.fade_out_beats,
-    }
-}
-
 /// Sidechain source picker choice: `None` = "—" (disconnected),
 /// `Some(track_id)` = a specific track. Self-track is filtered out by
 /// the picker because feeding a track its own output into a sidechain
@@ -685,6 +526,18 @@ pub struct ParallelOutputEntry {
 pub struct SendPickerState {
     /// この track に新しい send を追加する (= send 元)。
     pub src_track_id: u32,
+}
+
+/// 開いている、字幕のフォントピッカー (`docs/plan_font_picker.md`)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FontPickerState {
+    /// 開いたときに選んでいた字幕クリップ。
+    pub targets: Vec<ClipKey>,
+    /// 一覧で辿っている書体 (`""` = renderer default。辿り始めるまで `None`)。
+    ///
+    /// **画面だけの仮の値**: 対象の字幕を描くときに差し替える (`AppData::shown_texts`)。曲を書き換えるのは確定の 1 回
+    /// だけなので、辿っただけでは undo も未保存の印も付かず、保存や書き出しにも出ない。
+    pub preview: Option<std::sync::Arc<str>>,
 }
 
 /// どの種類の export がレンジピッカーを開いたか。 ピッカー確定後に
@@ -967,7 +820,7 @@ pub struct PluginParamRow {
     pub readonly: bool,
 }
 
-/// inspector / resync が走査する `GroupTransformParam` の固定順
+/// inspector が走査する `GroupTransformParam` の固定順
 /// （`group_param_index` の index と一致）。
 pub const GROUP_PARAMS: [common::model::GroupTransformParam; 8] = {
     use common::model::GroupTransformParam as G;
@@ -983,7 +836,7 @@ pub const GROUP_PARAMS: [common::model::GroupTransformParam; 8] = {
     ]
 };
 
-/// `GroupTransformParam` の edit buffer / `automated` 配列 index（固定順）。
+/// `GroupTransformParam` の `automated` 配列 index（固定順）。
 pub fn group_param_index(p: common::model::GroupTransformParam) -> usize {
     use common::model::GroupTransformParam as G;
     match p {
@@ -1512,31 +1365,17 @@ pub struct VocalSynthStatus {
 /// までの猶予。engine 起動 (boot) に数秒かかるので、その間は「合成中」に見せる。
 pub const VOICEVOX_ENGINE_WARNING: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// 口パク (lip-sync) 背景ジョブの 1 vocal clip 分の結果。`query_phonemes` の
-/// 出力と、生成先 clip の配置情報 (start / length / earliest note) をまとめて
-/// main thread へ渡す (`AppEvent::LipsyncGenerated`)。docs/plan_pakupaku.md §7。
+/// 口パク (lip-sync) 背景ジョブの声 1 つ分の結果。`query_phonemes` の出力と、口の置き先をまとめて main thread へ渡す
+/// (`AppEvent::LipsyncGenerated`)。docs/plan_pakupaku.md §7。
 #[derive(Debug, Clone, PartialEq)]
 pub struct LipsyncClipResult {
-    /// 生成先 clip の start_beat (= 元 vocal clip と揃える)。
-    pub clip_start_beat: f64,
-    /// 生成先 clip の length_beats (= 元 vocal clip と揃える)。
-    pub clip_len_beats: f64,
-    /// phoneme 列の **frame 0** が来る clip-local beat (= 合成 wav の先頭が来る位置)。
-    /// 歌なら `voicevox::sing_head_beat(基準ノート)`、talk なら「発話開始 − pre-silence」。
-    /// `common::lipsync::build_mouth_events` にそのまま渡す (r.md #39)。
-    pub first_phoneme_local_beat: f64,
-    /// (talk) この結果の元ソーストラックの並び順 index (= 口パク優先度)。複数の
-    /// ソーストラック (歌唱 Vox / 読み上げ Talk 等) が同じ口 track を出力先に
-    /// 指定したとき、時間が重なる部分は **index が小さい (= 上の) トラック**が
-    /// 優先される (`docs/plan_voicevox_talk.md`、apply 側で区間マージ)。
-    pub priority: u32,
+    pub place: common::lipsync::MouthPlacement,
     /// VOICEVOX phoneme 列 (先頭/末尾 pau 込み、frame 0 起点)。
     pub phonemes: Vec<common::voicevox::Phoneme>,
 }
 
 /// (talk) 複数ソーストラックの口パク mouth event 区間を、上位トラック優先で重なり
-/// なく統合する (`docs/plan_voicevox_talk.md`)。入力は `(song-absolute start, end,
-/// image_id, priority)` — priority はソーストラックの並び順 index (小 = 上 = 優先)。
+/// なく統合する (`docs/plan_voicevox_talk.md`)。入力は `(start, end, image_id, 優先順位)` — 小さいほど優先。
 /// 戻り値は start 昇順・非重複の `(start, end, image_id)`。上位が claim した時間帯は
 /// 下位が埋めず、隙間 (どのソースも clip を持たない時間) は event 無し。これで Vox
 /// (歌唱) と Talk (読み上げ) が同じ口 track を共有でき、重なりは上のトラックが勝つ。

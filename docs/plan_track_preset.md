@@ -33,4 +33,4 @@
 
 - 口パクの画像の割り当て (`Track.mouth_map`) — 画像も一緒に運び、取り込んだ先の id へ張り替える。
 - トラックに帰属するモジュレーター (`TracksCopy.mod_sources`)。
-- 歌詞の字幕が指す歌声トラック (`TextEvent.lyric_track`)。
+- 歌詞の字幕が指す歌声トラック (`TextContent.lyric_track`)。

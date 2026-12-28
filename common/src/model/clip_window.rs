@@ -1,9 +1,12 @@
-//! 「content への窓」を持つクリップの共通操作 — **非重なり不変条件の唯一の実装**。
+//! 「content への窓」を持つクリップの共通操作 — **窓を詰める規則と、非重なり不変条件の唯一の実装**。
 //!
 //! アレンジのクリップ (`Clip`) とオートメーションクリップ (`AutomationClip`) は
 //! `start_beat` / `length_beats` / `content_offset_beats` / `id` という同じ窓を持つ。
-//! 上書き規則 (`docs/plan_range_selection.md` §6.2) を 2 か所に書くと片方だけ直って
+//! 上書き規則 (`docs/plan_range_selection.md` §6.2) と、窓の一部だけを見せる片の作り方
+//! ([`ClipWindow::piece`]: 分割 / 範囲のコピー / 時間のコピー) を経路ごとに書くと片方だけ直って
 //! 静かに食い違うので、ここ 1 本に集約する。
+
+use super::{BEAT_EPS, at_or_after, moved_by, spans_overlap};
 
 /// content への窓を持つクリップ。
 pub trait ClipWindow: Clone {
@@ -15,18 +18,72 @@ pub trait ClipWindow: Clone {
     fn set_window_len(&mut self, v: f64);
     fn window_offset(&self) -> f64;
     fn set_window_offset(&mut self, v: f64);
-    /// **切り口で作り直した端**から、窓の外へ鳴らす張り出し (クロスフェード) を外す
-    /// (`lead` = 先頭側 / `tail` = 末尾側)。
+    fn window_end(&self) -> f64 {
+        self.window_start() + self.window_len()
+    }
+    /// 窓の先頭を `head` 拍・末尾を `tail` 拍削る (`0` = その端はそのまま) ときの、**端に付くもの**の作り直し。
+    /// 窓そのものはまだ動かしていない状態で呼ばれる ([`Self::trim_to`])。
     ///
-    /// 張り出しは組んだ相手との境界のための量なので、新しい端は継がない。 継ぐと、その端に
-    /// 接するもの (分割した同じ content の続き / 上書きで置いたクリップ) の上で窓の外の素材が
-    /// 重なって鳴る (再生側は「隣が接していれば張り出す」だけを見るため)。 張り出しを持たない
-    /// 窓は何もしない。
-    fn clear_overhang(&mut self, lead: bool, tail: bool);
-}
+    /// - 窓の外へ鳴らす張り出し (クロスフェード) は組んだ相手との境界のための量なので、新しい端は継がない。
+    ///   継ぐと、その端に接するもの (分割した同じ content の続き / 上書きで置いたクリップ) の上で窓の外の素材が
+    ///   重なって鳴る (再生側は「隣が接していれば張り出す」だけを見るため)。
+    /// - 端の fade (字幕、[`super::Clip::fade`]) は、切り口を跨ぐランプの続きだけが残る。
+    ///
+    /// 端に付くものを持たない窓 (オートメーション) は何もしない。
+    fn cut_edges(&mut self, _head: f64, _tail: f64) {}
 
-/// 拍の同一視イプシロン。これ以下の長さになった断片は落とす。
-const EPS: f64 = 1e-9;
+    /// 外から来た窓 (ファイル / クリップボード) を使える値にする: 非有限の位置は 0 に、端に付くもの
+    /// ([`Self::sanitize_edges`]) は値域へ。 長さが正でなければ `false` (= 捨てる)。
+    fn sanitize(&mut self) -> bool {
+        if !self.window_start().is_finite() {
+            self.set_window_start(0.0);
+        }
+        // offset は負も正当 (左端を外へ伸ばした clip)。
+        if !self.window_offset().is_finite() {
+            self.set_window_offset(0.0);
+        }
+        self.sanitize_edges();
+        self.window_len().is_finite() && self.window_len() > 0.0
+    }
+
+    /// 端に付くもの ([`Self::cut_edges`]) の値域を正す。
+    fn sanitize_edges(&mut self) {}
+
+    /// 前の片の続きにする ([`super::Clip::continuation`])。
+    fn mark_continuation(&mut self) {}
+
+    /// 窓を song 拍 `[start, end)` (いまの窓の内側) へ詰める。**content には触らない** — 見せている中身は曲の上の
+    /// 同じ位置に留まる。端ちょうど ([`BEAT_EPS`] 以内) は元の値のまま使い、浮動小数の往復で窓の端を 1 ulp もずらさない。
+    fn trim_to(&mut self, start: f64, end: f64) {
+        let (s0, e0) = (self.window_start(), self.window_end());
+        let (head, tail) = (moved_by(s0, start), moved_by(end, e0));
+        if head == 0.0 && tail == 0.0 {
+            return;
+        }
+        self.cut_edges(head, tail);
+        let new_start = if head == 0.0 { s0 } else { start };
+        self.set_window_offset(self.window_offset() + head);
+        self.set_window_start(new_start);
+        self.set_window_len(if tail == 0.0 { e0 } else { end } - new_start);
+    }
+
+    /// 窓の一部 `[start, end)` だけを見せる片 (元はそのまま)。頭を切った片は前の片の続きになる
+    /// ([`Self::mark_continuation`])。窓と重ならなければ `None`。
+    #[must_use]
+    fn piece(&self, start: f64, end: f64) -> Option<Self> {
+        let (s0, e0) = (self.window_start(), self.window_end());
+        let (a, b) = (start.max(s0), end.min(e0));
+        if at_or_after(a, b) {
+            return None;
+        }
+        let mut piece = self.clone();
+        piece.trim_to(a, b);
+        if !at_or_after(s0, a) {
+            piece.mark_continuation();
+        }
+        Some(piece)
+    }
+}
 
 /// `[start, end)` に掛かるクリップを**上書き規則**で削り取る。
 ///
@@ -37,7 +94,8 @@ const EPS: f64 = 1e-9;
 /// | 真ん中を覆われる | 2 つに分割され、覆われた部分が消える |
 ///
 /// trim / 分割は **content を一切触らない** — 窓だけを動かす。 分割後の 2 断片は
-/// 同じ content を共有した 2 つの窓になるので、linked clip の関係も壊れない。
+/// 同じ content を共有した 2 つの窓になるので、linked clip の関係も壊れない (字幕の右断片だけは、呼び側の
+/// [`super::Song::carve_clip_range`] / [`super::Song::place_clip`] が後から自分の中身を持たせる)。
 ///
 /// `except_id` はその id を対象から外す (自分自身を削らないため)。
 /// `alloc_id` は分割で生じる右断片に振る新しい id を返す。
@@ -49,7 +107,7 @@ pub fn carve_range<T: ClipWindow>(
     except_id: Option<u32>,
     mut alloc_id: impl FnMut() -> u32,
 ) -> bool {
-    if end <= start + EPS {
+    if at_or_after(start, end) {
         return false;
     }
     let mut changed = false;
@@ -58,41 +116,28 @@ pub fn carve_range<T: ClipWindow>(
         if Some(c.window_id()) == except_id {
             return true;
         }
-        let c0 = c.window_start();
-        let c1 = c0 + c.window_len();
-        if c1 <= start + EPS || c0 >= end - EPS {
-            return true; // 交差しない
+        let (c0, c1) = (c.window_start(), c.window_end());
+        if !spans_overlap((c0, c1), (start, end)) {
+            return true;
         }
         changed = true;
-        let keep_left = c0 < start - EPS;
-        let keep_right = c1 > end + EPS;
+        let keep_left = !at_or_after(c0, start);
+        let keep_right = !at_or_after(end, c1);
         match (keep_left, keep_right) {
             (false, false) => false, // 完全被覆
             (true, false) => {
-                c.set_window_len(start - c0); // 右側を削る (content 不変)
-                c.clear_overhang(false, true);
+                c.trim_to(c0, start); // 右側を削る
                 true
             }
             (false, true) => {
-                // 左側を削る = 窓を右へ進める。
-                let delta = end - c0;
-                c.set_window_offset(c.window_offset() + delta);
-                c.set_window_start(end);
-                c.set_window_len(c1 - end);
-                c.clear_overhang(true, false);
+                // 左側を削る。頭が隠れても前の片が残っていないので、続きの片にはしない (字幕は新しい頭から読む)。
+                c.trim_to(end, c1);
                 true
             }
             (true, true) => {
-                // 真ん中を抜く。 自分は左断片になり、右断片を後で足す。
-                let mut right = c.clone();
-                let delta = end - c0;
-                right.set_window_offset(right.window_offset() + delta);
-                right.set_window_start(end);
-                right.set_window_len(c1 - end);
-                right.clear_overhang(true, false);
-                split_right.push(right);
-                c.set_window_len(start - c0);
-                c.clear_overhang(false, true);
+                // 真ん中を抜く。 自分は左断片になり、右断片 (= 続きの片) を後で足す。
+                split_right.extend(c.piece(end, c1));
+                c.trim_to(c0, start);
                 true
             }
         }
@@ -116,15 +161,11 @@ pub fn resolve_overlaps<T: ClipWindow>(
     let mut changed = false;
     let src = std::mem::take(clips);
     for clip in src {
-        if clip.window_len() <= EPS {
+        if clip.window_len() <= BEAT_EPS {
             changed = true;
             continue;
         }
-        let start = clip.window_start();
-        let end = start + clip.window_len();
-        if carve_range(clips, start, end, None, &mut alloc_id) {
-            changed = true;
-        }
+        changed |= carve_range(clips, clip.window_start(), clip.window_end(), None, &mut alloc_id);
         clips.push(clip);
     }
     changed

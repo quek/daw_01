@@ -1773,7 +1773,7 @@ mod multi_project_tests {
             let mut song = Song::default();
             if image {
                 let content_id = song.alloc_content(ClipContent::Image(ImageContent::default()), String::new());
-                t.place_clip(Clip { start_beat: 64.0, length_beats: 4.0, content_id, ..Clip::default() });
+                t.clips = vec![Clip { id: 1, start_beat: 64.0, length_beats: 4.0, content_id, ..Clip::default() }];
             }
             song.tracks = vec![t];
             let song = Arc::new(song);

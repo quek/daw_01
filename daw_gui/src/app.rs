@@ -87,7 +87,7 @@ use crate::dispatcher::{BackgroundDispatcher, JobDispatcher};
 
 pub use crate::app_types::*;
 pub use crate::event::{
-    AppEvent, AudioEventTrimSide, DiscreteClipEdit, FadeEdgeKind, QuantizePitchTarget,
+    AppEvent, AudioEventTrimSide, DiscreteClipEdit, QuantizePitchTarget,
 };
 
 pub use crate::state::{
@@ -248,8 +248,6 @@ impl AppData {
                 font_picker_query: String::new(),
                 font_picker_cursor: 0,
                 font_picker_loading: false,
-                font_picker_target: None,
-                font_picker_restore: String::new(),
                 anim_epoch: std::time::Instant::now(),
                 frame_now: std::time::Instant::now(),
                 status_message: String::new(),
@@ -1003,7 +1001,7 @@ impl AppData {
                 self.create_clip(track, start_beat);
             }
             AppEvent::DeleteSelectedClip => self.delete_selected_clip(),
-            AppEvent::DeleteTimeSelection => self.apply_delete_time_selection(),
+            AppEvent::DeleteTimeSelection => self.remove_time_selection(false),
             AppEvent::SelectNote { note, additive } => {
                 self.select_note(note, additive);
             }
@@ -1093,14 +1091,14 @@ impl AppData {
                 }
             }
             AppEvent::OpenFontPicker => self.open_font_picker(),
-            AppEvent::CloseFontPicker => self.close_font_picker(),
+            AppEvent::CloseFontPicker => self.cur.peph.font_picker = None,
             AppEvent::SetFontPickerQuery(query) => {
                 self.ui_ephemeral.font_picker_query = query;
                 self.refresh_font_picker_visible();
             }
             AppEvent::MoveFontPickerCursor(delta) => self.move_font_picker_cursor(delta),
             AppEvent::HoverFontInPicker(idx) => self.hover_font_in_picker(idx),
-            AppEvent::CommitFontFromPicker(family) => self.commit_font_from_picker(family),
+            AppEvent::CommitFontFromPicker(family) => self.commit_font_from_picker(&family),
             AppEvent::FontFamiliesLoaded(families) => self.on_font_families_loaded(families),
             AppEvent::AssetDecodeTick { .. } => self.on_asset_decode_tick(),
             AppEvent::RescanProgress { done, total } => {
@@ -1573,11 +1571,6 @@ impl AppData {
                 // `q` で選択 note / カーソル直下 note (packed id) を一括 toggle。
                 self.set_notes_muted(&notes, muted);
             }
-            AppEvent::ResyncClipEditBuffers(target) => {
-                // 数値 buffer は撤去済み。 text section と共有する
-                // `clip_edit_buffer_target` を target に向ける純 sync。
-                self.cur.peph.clip_edit_buffer_target = Some(target);
-            }
             AppEvent::SetClipGainDb { target, gain_db } => {
                 self.set_clip_audio_event_gain_db(target, gain_db);
             }
@@ -1590,19 +1583,8 @@ impl AppData {
             AppEvent::SetClipFormantSemitones { target, semitones } => {
                 self.set_clip_audio_event_formant_semitones(target, semitones);
             }
-            AppEvent::SetClipFadeInBeats { target, beats } => {
-                if self.is_image_clip(target) {
-                    self.set_clip_image_event_fade_in_beats(target, beats);
-                } else {
-                    self.set_clip_audio_event_fade_in_beats(target, beats);
-                }
-            }
-            AppEvent::SetClipFadeOutBeats { target, beats } => {
-                if self.is_image_clip(target) {
-                    self.set_clip_image_event_fade_out_beats(target, beats);
-                } else {
-                    self.set_clip_audio_event_fade_out_beats(target, beats);
-                }
+            AppEvent::SetClipFadeBeats { target, kind, edge, beats } => {
+                self.edit_clip_fades(target, kind, |f| f.with_beats(edge, beats));
             }
             AppEvent::SetClipImageX { target, value } => self.set_clip_image_event_x(target, value),
             AppEvent::SetClipImageY { target, value } => self.set_clip_image_event_y(target, value),
@@ -1612,21 +1594,6 @@ impl AppData {
             AppEvent::SetClipImageOpacity { target, value } => self.set_clip_image_event_opacity(target, value),
             AppEvent::SetClipImageRotation { target, value } => {
                 self.set_clip_image_event_rotation_radians(target, value);
-            }
-            AppEvent::SetClipTextX { target, value } => {
-                self.set_clip_text_event_x(target, value);
-            }
-            AppEvent::SetClipTextY { target, value } => {
-                self.set_clip_text_event_y(target, value);
-            }
-            AppEvent::SetClipTextW { target, value } => {
-                self.set_clip_text_event_w(target, value);
-            }
-            AppEvent::SetClipTextH { target, value } => {
-                self.set_clip_text_event_h(target, value);
-            }
-            AppEvent::SetClipTextRotation { target, value } => {
-                self.set_clip_text_event_rotation_radians(target, value);
             }
             AppEvent::BeginTextPiPDrag => {
                 // r.md #28: preview canvas 上の text PiP drag 全体を 1 undo step に bracket
@@ -1639,13 +1606,10 @@ impl AppData {
                 self.cur.song_doc.end_gesture(GestureOwner::TextPipDrag);
             }
             AppEvent::SetClipTextContent { target, value } => {
-                self.set_clip_text_event_content(target, value);
+                self.set_clip_text_content(target, value);
             }
-            AppEvent::SetClipTextNumField { target, field, value } => {
-                self.set_clip_text_num_field(target, field, value);
-            }
-            AppEvent::ResyncClipTextEditBuffers(target) => {
-                self.resync_clip_text_event_edit_buffers(target);
+            AppEvent::SetClipTextParam { target, param, value } => {
+                self.mutate_clip_text(target, |t| t.set_param(param, value));
             }
             AppEvent::AutoFadeSelectedClips => {
                 self.auto_fade_selected_clips();
@@ -1725,35 +1689,11 @@ impl AppData {
             AppEvent::BounceClipWithFx(target) => {
                 self.bounce_clips(target, BounceMode::WithFx);
             }
-            AppEvent::SetClipFadeBeatsBatch(entries) => {
-                for (target, edge, beats) in &entries {
-                    let beats = *beats;
-                    let edge = *edge;
-                    self.set_clip_event_fade(*target, move |mut f| {
-                        // 上限は event 長 (音 / 映像 / 画像 / 字幕が全部 event 長基準で
-                        // fade を適用するため。 r.md #38)。 掴んで掛け直した fade は端から始まる
-                        // (分割の片が持っていたランプの張り出しを捨てる)。
-                        let v = beats.clamp(0.0, f.len_beats.max(0.0));
-                        match edge {
-                            FadeEdgeKind::In => (f.fade_in_beats, f.fade_in_lead_beats) = (v, 0.0),
-                            FadeEdgeKind::Out => (f.fade_out_beats, f.fade_out_trail_beats) = (v, 0.0),
-                        }
-                        f
-                    });
-                }
+            AppEvent::SetRunFadeBeats { target, edge, beats } => {
+                self.edit_run_fade(target, |f| f.with_beats(edge, beats));
             }
-            AppEvent::SetClipFadeCurveBatch(entries) => {
-                for (target, edge, curve) in &entries {
-                    let curve = *curve;
-                    let edge = *edge;
-                    self.set_clip_event_fade(*target, move |mut f| {
-                        match edge {
-                            FadeEdgeKind::In => f.fade_in_curve = curve,
-                            FadeEdgeKind::Out => f.fade_out_curve = curve,
-                        }
-                        f
-                    });
-                }
+            AppEvent::SetRunFadeCurve { target, edge, curve } => {
+                self.edit_run_fade(target, |f| f.with_curve(edge, curve));
             }
             AppEvent::BroadcastDiscreteClipEdit { targets, edit } => self.broadcast_discrete_clip_edit(&targets, edit),
             AppEvent::SplitJoin(ev) => self.handle_split_join_event(ev),

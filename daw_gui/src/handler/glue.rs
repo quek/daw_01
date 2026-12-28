@@ -1,12 +1,13 @@
 //! handler::glue — 選択範囲の Glue (結合)
 //!
 //! **audio は焼き込み** (選択範囲を 1 本の WAV へ offline render して 1 clip / 1 event に
-//! 置換)、それ以外の kind は非破壊 merge。設計正本は
+//! 置換)、字幕は隣り合う同じ字幕だけをつなぎ ([`join_subtitles`])、それ以外の kind は非破壊 merge。設計正本は
 //! [`docs/plan_glue_bake.md`](../../../docs/plan_glue_bake.md)。
 use crate::state::*;
 use crate::app_types::*;
 use common::model::{
-    Clip, ClipContent, ClipKey, LaneRef, MidiContent, Note, Song, TimeSelection, TimedEvent, join_pieces,
+    BEAT_EPS, Clip, ClipContent, ClipFade, ClipKey, LaneRef, MidiContent, Note, Song, TimeSelection,
+    TimedEvent, join_pieces, spans_overlap,
 };
 use std::collections::BTreeMap;
 
@@ -53,16 +54,14 @@ pub(crate) enum GlueKind {
 }
 
 /// clip の内容窓 `[win_start, win_end)` (content-local 拍) で event を切り出し、`shift` 拍ずらす
-/// (video / image / text 共通)。
+/// (video / image 共通)。
 ///
 /// Glue は複数 clip を **1 つの新しい content へ焼き込む**破壊的操作なので、
 /// 「鳴っている範囲」をそのまま新 event として作り直す必要がある (窓は clip 側に
-/// 残せない)。 切り出しは分割と同じ [`common::model::event_piece`] — 映像の source 時刻 (take の頭)、
-/// 窓の端を跨ぐ fade のランプ、字幕の読み上げ (窓より前で始まった文は読まない) が、窓の中で
-/// 見えていた姿のまま残る。
+/// 残せない)。 切り出しは分割と同じ [`common::model::event_piece`] — 映像の source 時刻 (take の頭) と
+/// 窓の端を跨ぐ fade のランプが、窓の中で見えていた姿のまま残る。
 fn crop_event<E: TimedEvent>(ev: &E, win_start: f64, win_end: f64, shift: f64) -> Option<E> {
-    let (e0, e1) = (ev.start(), ev.start() + ev.len_beats());
-    let (c0, c1) = (e0.max(win_start), e1.min(win_end));
+    let (c0, c1) = (ev.start().max(win_start), ev.end().min(win_end));
     if c1 <= c0 {
         return None;
     }
@@ -71,7 +70,7 @@ fn crop_event<E: TimedEvent>(ev: &E, win_start: f64, win_end: f64, shift: f64) -
     Some(out)
 }
 
-/// 非 audio kind の結合素材 (窓で切り出して combined-local 拍へ寄せ終えたもの)。
+/// MIDI / 映像 / 画像の結合素材 (窓で切り出して combined-local 拍へ寄せ終えたもの)。
 #[derive(Default)]
 struct Fragments {
     /// id は集めた順の仮の通し番号 (元のクリップの id は content ごとなので重なりうる。[`merged_content`] が振り直す)。
@@ -80,7 +79,6 @@ struct Fragments {
     midi_basis: Vec<common::model::NoteChordBasis>,
     video_events: Vec<common::model::VideoEvent>,
     image_events: Vec<common::model::ImageEvent>,
-    text_events: Vec<common::model::TextEvent>,
     /// `docs/plan_daw_screen_mv.md` P5: 歌詞の本文 `(クリップの開始, 本文)` と読みの表 (結合では曲順に行を足す)。
     lyric_texts: Vec<(f64, String)>,
     lyric_readings: std::collections::BTreeMap<String, String>,
@@ -115,7 +113,7 @@ fn glue_kind_of(song: &Song, refs: &[ClipKey]) -> Option<GlueKind> {
     kind
 }
 
-/// 非 audio kind の素材集め。
+/// MIDI / 映像 / 画像の素材集め。
 ///
 /// r.md #44: clip は content への「窓」なので、
 /// (a) content-local 拍 → combined-local 拍の換算は clip 開始ではなく **content 原点**
@@ -140,9 +138,9 @@ fn collect_fragments(song: &Song, refs: &[ClipKey], combined_start: f64) -> Frag
                     frags.lyric_readings.extend(midi.lyric_readings.iter().map(|(k, v)| (k.clone(), v.clone())));
                 }
                 // sequencer と同じ gate: 発音開始が窓内の note だけ、長さは窓末尾で clamp
-                // (= 実際に鳴っている姿、`Clip::sounding_note_len`)。
+                // (`Clip::windowed_note_len`)。ミュートした note もミュートのまま運ぶ。
                 for note in &midi.notes {
-                    let Some(dur) = clip.sounding_note_len(note) else { continue };
+                    let Some(dur) = clip.windowed_note_len(note) else { continue };
                     let id = u32::try_from(frags.midi_notes.len()).unwrap_or(u32::MAX).saturating_add(1);
                     let all = &clip.chord_basis.notes;
                     let (lo, hi) = (all.partition_point(|b| b.note_id < note.id), all.partition_point(|b| b.note_id <= note.id));
@@ -156,17 +154,14 @@ fn collect_fragments(song: &Song, refs: &[ClipKey], combined_start: f64) -> Frag
             ClipContent::Image(image) => frags
                 .image_events
                 .extend(image.events.iter().filter_map(|ev| crop_event(ev, win_start, win_end, shift))),
-            ClipContent::Text(text) => frags
-                .text_events
-                .extend(text.events.iter().filter_map(|ev| crop_event(ev, win_start, win_end, shift))),
-            // Audio は焼き込み (`place_baked_glue_clip`) が担うのでここには来ない。
-            ClipContent::Audio(_) | ClipContent::Automation(_) => {}
+            // Audio は焼き込み (`place_baked_glue_clip`)、字幕は [`join_subtitles`] が担うのでここには来ない。
+            ClipContent::Audio(_) | ClipContent::Text(_) | ClipContent::Automation(_) => {}
         }
     }
     frags
 }
 
-/// 非 audio kind の結合 content と、結合したクリップの記録 (r.md #159: 元のクリップの置いた時点のコードを系統ごと、
+/// MIDI / 映像 / 画像の結合 content と、結合したクリップの記録 (r.md #159: 元のクリップの置いた時点のコードを系統ごと、
 /// 振り直した note id へ写したもの)。
 ///
 /// 時間軸を持つ event は、分割で切り出したまま隣り合っている片を元の 1 つへつなぐ
@@ -184,10 +179,8 @@ fn merged_content(kind: GlueKind, frags: Fragments) -> (ClipContent, common::mod
         GlueKind::Image => ClipContent::Image(common::model::ImageContent {
             events: joined(frags.image_events),
         }),
-        GlueKind::Text => ClipContent::Text(common::model::TextContent {
-            events: joined(frags.text_events),
-        }),
-        GlueKind::Midi | GlueKind::Audio => {
+        // 音声は焼き込み (`place_baked_glue_clip`)、字幕は [`join_subtitles`] なので、ここへ来るのは MIDI だけ。
+        GlueKind::Midi | GlueKind::Audio | GlueKind::Text => {
             let mut notes = frags.midi_notes;
             notes.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
             // glue で別 clip 由来の同一ピッチ note が時間的に重なり得るので、
@@ -218,6 +211,47 @@ fn merged_content(kind: GlueKind, frags: Fragments) -> (ClipContent, common::mod
         }
     };
     (content, basis)
+}
+
+/// `track_id` の範囲 `[a, b)` で隣り合う **同じ字幕** (文と見た目) を 1 つのクリップへつなぎ、つないだクリップを返す
+/// (分割の逆)。 1 つのクリップは 1 つの字幕しか持てないので、違う字幕は別々のまま。
+///
+/// 範囲からはみ出す端は、ほかの種類の結合と同じく範囲の境界で割る。 色と声は先頭のクリップのもの (ほかの種類の結合と
+/// 同じ)、fade は並びの両端のものが残る。 後ろのクリップが VOICEVOX の読み上げを始めるならつながない (その読み上げが
+/// 黙って消えるため)。
+fn join_subtitles(song: &mut Song, track_id: u32, (a, b): (f64, f64)) -> Vec<ClipKey> {
+    let Some(track) = song.track_by_id(track_id) else {
+        return Vec::new();
+    };
+    let vocal = track.is_voicevox_vocal();
+    let text = |c: &Clip| song.clip_contents.get(&c.content_id).and_then(ClipContent::text);
+    let joins = |prev: &Clip, next: &Clip| {
+        (prev.song_window().1 - next.start_beat).abs() <= BEAT_EPS
+            && prev.muted == next.muted
+            && text(next).is_some_and(|t| text(prev) == Some(t) && !(vocal && !next.continuation && t.is_speakable()))
+    };
+    let mut clips: Vec<&Clip> = track.clips.iter().filter(|c| spans_overlap(c.song_window(), (a, b))).collect();
+    clips.sort_by(|x, y| x.start_beat.total_cmp(&y.start_beat));
+    let runs = clips.chunk_by(|prev, next| joins(prev, next)).filter(|run| run.len() > 1);
+    let runs: Vec<Vec<ClipKey>> = runs.map(|run| run.iter().map(|c| ClipKey { track_id, clip_id: c.id }).collect()).collect();
+    let mut joined = Vec::new();
+    for run in runs {
+        let (Some(&first), Some(&last)) = (run.first(), run.last()) else { continue };
+        let head = super::split::split_clip_window(song, first, &[a]).last().copied().unwrap_or(first);
+        super::split::split_clip_window(song, last, &[b]);
+        let Some((end, tail)) = song.clip_by_key(last).map(|c| (c.song_window().1, c.window_fade())) else { continue };
+        if let Some(track) = song.track_by_id_mut(track_id) {
+            for key in &run[1..] {
+                track.remove_clip_by_id(key.clip_id);
+            }
+        }
+        if let Some(clip) = song.clip_by_key_mut(head) {
+            clip.length_beats = end - clip.start_beat;
+            clip.fade = ClipFade::of(&clip.window_fade().with_tail(&tail));
+            joined.push(head);
+        }
+    }
+    joined
 }
 
 impl AppData {
@@ -468,7 +502,7 @@ impl AppData {
     }
 
     /// 結合を song へ適用する。`baked` に居るトラックは焼いた WAV へ置換、
-    /// それ以外は非破壊 merge。**1 gesture = 1 undo step** (`label` = `J` の履歴ラベル)。
+    /// 字幕は同じ字幕どうしをつなぎ、それ以外は非破壊 merge。**1 gesture = 1 undo step** (`label` = `J` の履歴ラベル)。
     fn apply_glue(&mut self, sel: &TimeSelection, baked: &BTreeMap<u32, GlueBakeJob>, label: &'static str) {
         if !sel.start_beat.is_finite() || !sel.end_beat.is_finite() {
             return;
@@ -479,12 +513,14 @@ impl AppData {
         // `docs/plan_glue_bake.md` §4)。
         let (a, b) = (sel.start_beat, sel.end_beat);
         let mut tracks: Vec<u32> = Vec::new();
+        let mut subtitle_tracks: Vec<u32> = Vec::new();
         for (track_id, refs) in self.glue_refs_by_track(sel, false) {
             match glue_kind_of(self.cur.song_doc.song(), &refs) {
                 // audio は焼けたトラックだけ (render 失敗は無変更)。
                 Some(GlueKind::Audio) if baked.contains_key(&track_id) => tracks.push(track_id),
                 Some(GlueKind::Audio) | None => {}
-                Some(_) => tracks.push(track_id),
+                Some(GlueKind::Text) => subtitle_tracks.push(track_id),
+                Some(GlueKind::Midi | GlueKind::Video | GlueKind::Image) => tracks.push(track_id),
             }
         }
         // `J` は 1 回の操作なので 1 undo step に束ねる。 境界の分割 (1 回) と
@@ -495,13 +531,14 @@ impl AppData {
         // **範囲の境界でクリップを割ってから集める。** はみ出した部分は元のクリップと
         // して残り、範囲の中身だけが 1 クリップへ焼き込まれる (Live の `Ctrl+E`
         // "Split Clip at Selection" と同じ切り出し、`docs/plan_range_selection.md` §7.1)。
-        let split_tracks = tracks.clone();
-        self.edit_song(move |song| {
-            for track_id in &split_tracks {
-                crate::handler::range_ops::split_track_at(song, *track_id, a);
-                crate::handler::range_ops::split_track_at(song, *track_id, b);
-            }
-        });
+        if !tracks.is_empty() {
+            self.edit_song(|song| {
+                for &track_id in &tracks {
+                    crate::handler::range_ops::split_track_at(song, track_id, a);
+                    crate::handler::range_ops::split_track_at(song, track_id, b);
+                }
+            });
+        }
 
         let mut new_refs: Vec<ClipKey> = Vec::new();
         let mut decoded: Vec<(common::model::AudioSourceId, std::path::PathBuf)> = Vec::new();
@@ -536,6 +573,15 @@ impl AppData {
                 glued_count += 1;
             }
         }
+        for &track_id in &subtitle_tracks {
+            let mut joined = Vec::new();
+            self.edit_song_checked(|song| {
+                joined = join_subtitles(song, track_id, (a, b));
+                !joined.is_empty()
+            });
+            glued_count += joined.len();
+            new_refs.extend(joined);
+        }
         self.cur.song_doc.leave_own_gesture(gesture);
 
         // 焼いた WAV を即再生できるよう decode cache へ (失敗しても保存/再読込で回復)。
@@ -554,6 +600,8 @@ impl AppData {
         if glued_count == 0 {
             self.ui_ephemeral.status_message = if had_mixed_kind {
                 "Glue: 種類が混在しているため結合できません".into()
+            } else if !subtitle_tracks.is_empty() {
+                "Glue: つなげる字幕がありません (文と見た目が同じで隣り合う字幕だけをつなぎます)".into()
             } else {
                 "Glue: 範囲の中にクリップがありません".into()
             };
@@ -608,7 +656,7 @@ impl AppData {
             for id in &clip_ids {
                 track.remove_clip_by_id(*id);
             }
-            let clip_id = track.place_clip(clip);
+            let clip_id = song.place_clip(track_id, clip)?;
             Some((source_id, ClipKey { track_id, clip_id }))
         })?;
         let (source_id, key) = placed?;
@@ -616,7 +664,7 @@ impl AppData {
         Some(key)
     }
 
-    /// 非 audio kind の非破壊 merge (元 clip の中身を 1 content へ寄せる)。
+    /// MIDI / 映像 / 画像の非破壊 merge (元 clip の中身を 1 content へ寄せる)。
     fn place_merged_glue_clip(
         &mut self,
         sel: &TimeSelection,
@@ -649,7 +697,7 @@ impl AppData {
             for id in &clip_ids {
                 track.remove_clip_by_id(*id);
             }
-            let clip_id = track.place_clip(Clip {
+            let clip = Clip {
                 start_beat: start,
                 length_beats: len,
                 content_id,
@@ -660,7 +708,8 @@ impl AppData {
                 talk,
                 chord_basis,
                 ..Clip::default()
-            });
+            };
+            let clip_id = song.place_clip(track_id, clip)?;
             Some(ClipKey { track_id, clip_id })
         })?
     }

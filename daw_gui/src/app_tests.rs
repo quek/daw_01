@@ -111,15 +111,12 @@ mod lipsync_fingerprint_tests {
     }
 
     #[test]
-    fn velocity_and_mute_keep_fingerprint() {
-        // phoneme query が読まないフィールド (velocity / muted) は再生成不要。
+    fn velocity_keeps_fingerprint() {
+        // phoneme query が読まないフィールドは再生成不要。
         let song = base_song();
         let before = fp(&song);
         let mut edited = song.clone();
-        first_note(&mut edited, |n| {
-            n.velocity = 1;
-            n.muted = true;
-        });
+        first_note(&mut edited, |n| n.velocity = 1);
         assert_eq!(fp(&edited), before);
     }
 

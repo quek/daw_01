@@ -309,7 +309,7 @@ fn synthesize_talk(
 }
 
 /// talk builtin 向けラッパ: `text` を talk 合成して **mono f32 + sample_rate** を返す。
-/// builtin (plugin host) が 1 TextEvent につき 1 回呼び、結果を song-absolute 位置へ配置する。
+/// builtin (plugin host) が 1 つの字幕クリップにつき 1 回呼び、結果を song-absolute 位置へ配置する。
 pub fn synthesize_talk_for_builtin(
     text: &str,
     speaker_id: u32,

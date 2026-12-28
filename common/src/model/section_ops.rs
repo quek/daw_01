@@ -22,7 +22,7 @@ pub struct Ripple {
 impl Ripple {
     /// 1 つの拍位置に適用する。 結果は `0.0` 以上に clamp。
     pub fn shift(&self, beat: &mut f64) {
-        if *beat >= self.from_beat {
+        if at_or_after(*beat, self.from_beat) {
             *beat = (*beat + self.delta).max(0.0);
         }
     }
@@ -67,7 +67,7 @@ where
     let b = moved_start + moved_len;
     resolve_section_drop_start(
         others.into_iter().map(|(start, len)| {
-            (if start >= b { start - moved_len } else { start }, len)
+            (if at_or_after(start, b) { start - moved_len } else { start }, len)
         }),
         desired_start,
     )
@@ -99,10 +99,6 @@ where
     dest
 }
 
-/// r.md #71: 「帯が動いた / 動かなかった」 を判定する拍スケールの許容差。
-/// 落とし先は算術で導かれるので、元位置へ寄せ戻された場合でも bit 一致しない。
-const SECTION_MOVE_EPS_BEATS: f64 = 1e-9;
-
 impl Song {
     /// `sections` の invariant を回復する: `start_beat` 昇順、互いに非交差
     /// (重複なし、隙間は許容)、`len_beats > 0`。セクションを追加 / 移動 / リサイズした
@@ -124,7 +120,7 @@ impl Song {
             }
             prev_end = s.end_beat();
         }
-        self.sections.retain(|s| s.len_beats > f64::EPSILON);
+        self.sections.retain(|s| s.len_beats > BEAT_EPS);
     }
 
     /// タイムライン全体の ripple シフト。
@@ -182,9 +178,7 @@ impl Song {
                 r.shift(&mut s.start_beat);
             }
         }
-        if self.length_beats >= from_beat {
-            self.length_beats = (self.length_beats + delta).max(0.0);
-        }
+        r.shift(&mut self.length_beats);
         self.ensure_scale_changes_sorted();
         self.normalize_sections();
         self.normalize_chords();
@@ -236,10 +230,12 @@ impl Song {
         // `start - moved_len` 等の算術で導くので、 元位置へ寄せ戻された場合でも `a` と
         // bit 一致するとは限らない (小数拍の帯だと 1e-15 ずれる)。 `f64::EPSILON` だと
         // それをすり抜け、 見た目 no-op の drag で clip 分割 + undo + dirty が走る。
-        if len <= 0.0 || (dest_start - a).abs() < SECTION_MOVE_EPS_BEATS {
+        if len <= 0.0 || (dest_start - a).abs() < BEAT_EPS {
             return Vec::new();
         }
-        let in_range = |start: f64| start >= a && start < b;
+        let in_range = |start: f64| beat_in_span(start, a, b);
+        // 帯の先頭からの位置 (先頭ちょうどのものが丸めで負にならないように)。
+        let local = |beat: f64| (beat - a).max(0.0);
 
         // 0. 境界をまたぐ clip を a / b で分割し、 以降の membership 抽出を正確にする。
         let mut made_shots = self.split_shots_at(&[0.0, a, b]);
@@ -255,7 +251,7 @@ impl Song {
             while i < t.clips.len() {
                 if in_range(t.clips[i].start_beat) {
                     let mut c = t.clips.remove(i);
-                    c.start_beat -= a;
+                    c.start_beat = local(c.start_beat);
                     taken_clips.push((t.id, c));
                 } else {
                     i += 1;
@@ -271,7 +267,7 @@ impl Song {
                 while i < lane.clips.len() {
                     if in_range(lane.clips[i].start_beat) {
                         let mut c = lane.clips.remove(i);
-                        c.start_beat -= a;
+                        c.start_beat = local(c.start_beat);
                         taken_auto.push((tid, lid, c));
                     } else {
                         i += 1;
@@ -286,7 +282,7 @@ impl Song {
             while i < lane.clips.len() {
                 if in_range(lane.clips[i].start_beat) {
                     let mut c = lane.clips.remove(i);
-                    c.start_beat -= a;
+                    c.start_beat = local(c.start_beat);
                     taken_song_auto.push((lid, c));
                 } else {
                     i += 1;
@@ -297,7 +293,7 @@ impl Song {
         self.scale_changes.retain(|sc| {
             if in_range(sc.beat) {
                 let mut s = *sc;
-                s.beat -= a;
+                s.beat = local(s.beat);
                 taken_scales.push(s);
                 false
             } else {
@@ -308,7 +304,7 @@ impl Song {
         let mut taken_chords: Vec<ChordEvent> = Vec::new();
         self.chords.retain(|c| {
             if in_range(c.start_beat) {
-                taken_chords.push(ChordEvent { start_beat: c.start_beat - a, ..c.clone() });
+                taken_chords.push(ChordEvent { start_beat: local(c.start_beat), ..c.clone() });
                 false
             } else {
                 true
@@ -339,11 +335,9 @@ impl Song {
         // 5. 取り出した content を `dest2` 基準で戻す。
         for (tid, mut c) in taken_clips {
             c.start_beat += dest2;
-            if let Some(t) = self.tracks.iter_mut().find(|t| t.id == tid) {
-                // 非重なり不変条件はここも通す (帯は ripple で空けた所へ戻すので
-                // 実際には削られないが、規則の適用点を 1 つに保つ)。
-                t.place_clip(c);
-            }
+            // 非重なり不変条件はここも通す (帯は ripple で空けた所へ戻すので
+            // 実際には削られないが、規則の適用点を 1 つに保つ)。
+            self.place_clip(tid, c);
         }
         for (tid, lid, mut c) in taken_auto {
             c.start_beat += dest2;
@@ -371,7 +365,7 @@ impl Song {
             self.chords.push(c);
         }
         for mut s in taken_shots {
-            s.start_beat += dest2 - a;
+            s.start_beat = dest2 + local(s.start_beat);
             self.camera.shots.push(s);
         }
         self.camera.sort();
@@ -448,97 +442,24 @@ impl Song {
         self.delete_time_range(sec.start_beat, sec.start_beat + sec.len_beats)
     }
 
-    /// 全トラック clip / track automation clip /
-    /// `song_lanes` clip のうち `beat` を**厳密にまたぐ** (`start < beat < start+len`) ものを
-    /// 2 つに分割する。 跨ぐ note / event は [`Self::split_clip_content_at`] で content 側を切り
-    /// (共有されている MIDI は CoW、割ったノートの片へ置いた時点のコードの記録を写す)、その上で窓
-    /// (`start_beat` / `length_beats` / `content_offset_beats`) を 2 つに割る — 左断片は長さを `beat` まで詰め、
-    /// 右断片は `content_offset_beats` を `cut = beat - start` ぶん進める。 両断片は同じ
-    /// `content_id` を共有した 2 つの窓になるので、 linked clip の関係も、 窓の外に隠れて
-    /// いた素材も壊れない (窓モデル、 `docs/plan_clip_content_window.md`)。 セクション移動の
-    /// 前にこれを境界 `a` / `b` で呼ぶと、 以降の「`start_beat ∈ [a,b)`」 membership 抽出が
-    /// 境界跨ぎ clip でも正確になる。 歌声 clip も MIDI として分割され、 右断片は note 集合が
-    /// 変わるのでキャッシュ key が変化し自動で再合成される。
+    /// 全トラックのクリップと、全オートメーションレーンのクリップのうち、`beat` を**厳密にまたぐ**ものを 2 つに割る
+    /// ([`Self::split_clip`] / [`super::AutomationLane::split_at`])。 セクション移動や時間の削除の前にこれを境界
+    /// `a` / `b` で呼ぶと、 以降の「`start_beat ∈ [a,b)`」 membership 抽出が境界跨ぎ clip でも正確になる。
+    /// 歌声 clip も MIDI として分割され、 右断片は note 集合が変わるのでキャッシュ key が変化し自動で再合成される。
     pub fn split_clips_at(&mut self, beat: f64) {
-        for ti in 0..self.tracks.len() {
-            let mut i = 0;
-            while i < self.tracks[ti].clips.len() {
-                let (start, len, cid, off) = {
-                    let c = &self.tracks[ti].clips[i];
-                    (c.start_beat, c.length_beats, c.content_id, c.content_offset_beats)
-                };
-                if start < beat && beat < start + len {
-                    let cut = beat - start;
-                    // 跨ぐ note / event は content 側で切る (共有されている MIDI は CoW、割った片へ記録を写す)。
-                    // その上で窓を 2 つに割る — 両断片は同じ content を別の窓で見る。
-                    let key = ClipKey { track_id: self.tracks[ti].id, clip_id: self.tracks[ti].clips[i].id };
-                    let cid = self.split_clip_content_at(key, &[off + cut]).unwrap_or(cid);
-                    let right_id = self.tracks[ti].alloc_clip_id();
-                    let mut right = self.tracks[ti].clips[i].clone();
-                    right.id = right_id;
-                    right.content_id = cid;
-                    right.start_beat = beat;
-                    right.length_beats = len - cut;
-                    right.content_offset_beats = off + cut;
-                    // 切り口の両側は新しい端 (張り出しを継がない、`ClipWindow::clear_overhang`)。
-                    right.clear_overhang(true, false);
-                    self.tracks[ti].clips[i].content_id = cid;
-                    self.tracks[ti].clips[i].length_beats = cut;
-                    self.tracks[ti].clips[i].clear_overhang(false, true);
-                    self.tracks[ti].clips.insert(i + 1, right);
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-            }
-            for li in 0..self.tracks[ti].automation_lanes.len() {
-                let mut j = 0;
-                while j < self.tracks[ti].automation_lanes[li].clips.len() {
-                    let (start, len, off) = {
-                        let c = &self.tracks[ti].automation_lanes[li].clips[j];
-                        (c.start_beat, c.length_beats, c.content_offset_beats)
-                    };
-                    if start < beat && beat < start + len {
-                        let cut = beat - start;
-                        let lane = &mut self.tracks[ti].automation_lanes[li];
-                        let right_id = lane.alloc_clip_id();
-                        let mut right = lane.clips[j].clone();
-                        right.id = right_id;
-                        right.start_beat = beat;
-                        right.length_beats = len - cut;
-                        right.content_offset_beats = off + cut;
-                        lane.clips[j].length_beats = cut;
-                        lane.clips.insert(j + 1, right);
-                        j += 2;
-                    } else {
-                        j += 1;
-                    }
-                }
-            }
+        let keys: Vec<ClipKey> = self
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter().map(move |c| (t.id, c)))
+            .filter(|(_, c)| cuts_span(beat, c.start_beat, c.start_beat + c.length_beats))
+            .map(|(track_id, c)| ClipKey { track_id, clip_id: c.id })
+            .collect();
+        for key in keys {
+            self.split_clip(key, &[beat]);
         }
-        for li in 0..self.song_lanes.len() {
-            let mut j = 0;
-            while j < self.song_lanes[li].clips.len() {
-                let (start, len, off) = {
-                    let c = &self.song_lanes[li].clips[j];
-                    (c.start_beat, c.length_beats, c.content_offset_beats)
-                };
-                if start < beat && beat < start + len {
-                    let cut = beat - start;
-                    let lane = &mut self.song_lanes[li];
-                    let right_id = lane.alloc_clip_id();
-                    let mut right = lane.clips[j].clone();
-                    right.id = right_id;
-                    right.start_beat = beat;
-                    right.length_beats = len - cut;
-                    right.content_offset_beats = off + cut;
-                    lane.clips[j].length_beats = cut;
-                    lane.clips.insert(j + 1, right);
-                    j += 2;
-                } else {
-                    j += 1;
-                }
-            }
+        let track_lanes = self.tracks.iter_mut().flat_map(|t| &mut t.automation_lanes);
+        for lane in track_lanes.chain(&mut self.song_lanes) {
+            lane.split_at(beat);
         }
     }
 }

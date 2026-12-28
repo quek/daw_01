@@ -115,15 +115,21 @@ impl TempoMap {
         self.varies
     }
 
+    /// 先頭の刻みのテンポでの 1 拍の秒数 (曲頭より前へ外挿する)。
+    fn head_secs_per_beat(&self) -> f64 {
+        self.secs.get(1).map_or(60.0 / self.tail_bpm, |s| s / STEP_BEATS)
+    }
+
     fn last_beat(&self) -> f64 {
         (self.secs.len() - 1) as f64 * STEP_BEATS
     }
 
-    /// Song beat → elapsed seconds from beat 0 (tempo-integrated).
+    /// Song beat → elapsed seconds from beat 0 (tempo-integrated). 曲頭より前の拍 (頭を切って曲頭へ寄せたクリップの、
+    /// 見えていない take の頭) は、定 BPM の曲と同じく負の秒になる。
     #[must_use]
     pub fn beat_to_seconds(&self, beat: f64) -> f64 {
         if beat <= 0.0 {
-            return 0.0;
+            return beat * self.head_secs_per_beat();
         }
         let idx_f = beat / STEP_BEATS;
         // 巨大な拍では `as usize` が usize::MAX に飽和する。`i + 1` と書くと溢れて panic する
@@ -143,7 +149,7 @@ impl TempoMap {
     #[must_use]
     pub fn seconds_to_beat(&self, seconds: f64) -> f64 {
         if seconds <= 0.0 {
-            return 0.0;
+            return seconds / self.head_secs_per_beat();
         }
         let last = *self.secs.last().unwrap_or(&0.0);
         if seconds >= last {
@@ -290,11 +296,14 @@ mod tests {
     }
 
     #[test]
-    fn zero_and_negative_clamp() {
-        let m = TempoMap::from_song(&const_song(120.0, 4.0));
-        assert_eq!(m.beat_to_seconds(0.0), 0.0);
-        assert_eq!(m.beat_to_seconds(-1.0), 0.0);
-        assert_eq!(m.seconds_to_beat(0.0), 0.0);
-        assert_eq!(m.seconds_to_beat(-5.0), 0.0);
+    fn before_the_song_head_extrapolates_at_the_head_tempo() {
+        for (song, head_bpm) in [(const_song(120.0, 4.0), 120.0), (ramp_song(60.0, 180.0, 4.0), 60.0)] {
+            let m = TempoMap::from_song(&song);
+            assert_eq!((m.beat_to_seconds(0.0), m.seconds_to_beat(0.0)), (0.0, 0.0));
+            let secs = m.beat_to_seconds(-4.0);
+            assert!((secs + 4.0 * 60.0 / head_bpm).abs() < 0.1, "{secs}");
+            assert!((m.seconds_to_beat(secs) + 4.0).abs() < 1e-9);
+            assert_eq!(m.beat_to_samples(-4.0, 48_000), 0, "出力のサンプル位置は曲頭より前へ行かない");
+        }
     }
 }

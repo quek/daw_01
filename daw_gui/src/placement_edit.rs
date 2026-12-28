@@ -5,7 +5,7 @@
 //! winit の pointer をそのまま渡す。座標は窓の px、`project_box` はその窓でプロジェクトの縦横比に収めた箱
 //! (描画・当たり判定・ドラッグが同じ箱を使う)。確定は `AppEvent` で送る (Undo / lane 録りは handler 側)。
 
-use common::model::GroupTransform;
+use common::model::{GroupTransform, TextBuiltinParam};
 use daw_ui_renderer::{Color, Scene};
 
 use crate::group_compose::CanvasMap;
@@ -42,7 +42,7 @@ pub(crate) fn selection_overlay(app: &AppData, rows: &RowTimeline<'_>) -> Option
     let track = song.track_by_id(target.track_id)?;
     let clip = track.clip_by_id(target.clip_id)?;
     let content = song.clip_contents.get(&clip.content_id)?;
-    if content.text_events().is_some() && !track.has_subtitle_device() {
+    if content.text().is_some() && !track.has_subtitle_device() {
         return None;
     }
     let (rect, rotation_radians) = pip_geometry(app, target)?;
@@ -721,20 +721,14 @@ fn handle_clip_drag(
             // 値が変わったときだけ発火 (= 0.001 rad ≒ 0.057° 未満は skip)。
             // Move/Resize と同じく **model の現値** と比較する (drag 開始値と
             // 比較すると静止カーソルでも同値イベントを再発火し続ける)。
-            // 同 idiom で image / text どちらかの SetClip*Rotation を撃つ。
             let kind = drag_target_kind(app, drag.target);
             let cur_rot =
                 pip_geometry(app, drag.target).map_or(drag.start_rotation_radians, |(_, rot)| rot);
             if (new_rotation - cur_rot).abs() > 1e-3 {
+                let (target, value) = (drag.target, new_rotation);
                 let ev = match kind {
-                    DragTargetKind::Text => AppEvent::SetClipTextRotation {
-                        target: drag.target,
-                        value: new_rotation,
-                    },
-                    _ => AppEvent::SetClipImageRotation {
-                        target: drag.target,
-                        value: new_rotation,
-                    },
+                    DragTargetKind::Text => AppEvent::SetClipTextParam { target, param: TextBuiltinParam::Rotation, value },
+                    DragTargetKind::Image => AppEvent::SetClipImageRotation { target, value },
                 };
                 let _ = proxy.send_event(ev);
             }
@@ -748,33 +742,19 @@ fn handle_clip_drag(
     let Some(((cx, cy, cw, ch), _)) = pip_geometry(app, target) else {
         return;
     };
-    let send = |ev: AppEvent| {
-        let _ = proxy.send_event(ev);
+    let set = |now: f32, value: f32, param: TextBuiltinParam, image: fn(ClipKey, f32) -> AppEvent| {
+        if (value - now).abs() <= 1e-5 {
+            return;
+        }
+        let _ = proxy.send_event(match kind {
+            DragTargetKind::Text => AppEvent::SetClipTextParam { target, param, value },
+            DragTargetKind::Image => image(target, value),
+        });
     };
-    if (nx - cx).abs() > 1e-5 {
-        send(match kind {
-            DragTargetKind::Text => AppEvent::SetClipTextX { target, value: nx },
-            _ => AppEvent::SetClipImageX { target, value: nx },
-        });
-    }
-    if (ny - cy).abs() > 1e-5 {
-        send(match kind {
-            DragTargetKind::Text => AppEvent::SetClipTextY { target, value: ny },
-            _ => AppEvent::SetClipImageY { target, value: ny },
-        });
-    }
-    if (nw - cw).abs() > 1e-5 {
-        send(match kind {
-            DragTargetKind::Text => AppEvent::SetClipTextW { target, value: nw },
-            _ => AppEvent::SetClipImageW { target, value: nw },
-        });
-    }
-    if (nh - ch).abs() > 1e-5 {
-        send(match kind {
-            DragTargetKind::Text => AppEvent::SetClipTextH { target, value: nh },
-            _ => AppEvent::SetClipImageH { target, value: nh },
-        });
-    }
+    set(cx, nx, TextBuiltinParam::X, |target, value| AppEvent::SetClipImageX { target, value });
+    set(cy, ny, TextBuiltinParam::Y, |target, value| AppEvent::SetClipImageY { target, value });
+    set(cw, nw, TextBuiltinParam::W, |target, value| AppEvent::SetClipImageW { target, value });
+    set(ch, nh, TextBuiltinParam::H, |target, value| AppEvent::SetClipImageH { target, value });
 }
 
 /// docs/plan_text_overlay.md §4 P6: drag target の clip kind
@@ -786,13 +766,13 @@ enum DragTargetKind {
     Text,
 }
 
-/// PiP 枠が映す clip `target` の rect `(x, y, w, h)` と回転。 drag が確定する
-/// `SetClipImage*` / `SetClipText*` と Inspector の値と同じく、**編集が効く片** (窓に見えている最初の
+/// PiP 枠が映す clip `target` の rect `(x, y, w, h)` と回転。 画像は drag が確定する
+/// `SetClipImage*` と Inspector の値と同じく、**編集が効く片** (窓に見えている最初の
 /// ひと続き、`handler::clip_window`) から読む — content の先頭 event を読むと、分割の片のクリップで
-/// 枠と drag の起点が別の片の値になる。 image / text clip でない / 見えている片が無ければ `None`。
+/// 枠と drag の起点が別の片の値になる。 image / text clip でない / 見えている画像が無ければ `None`。
 fn pip_geometry(app: &AppData, target: ClipKey) -> Option<((f32, f32, f32, f32), f32)> {
     app.image_first_event(target, |e| ((e.x, e.y, e.w, e.h), e.rotation_radians))
-        .or_else(|| app.text_first_event(target, |e| ((e.x, e.y, e.w, e.h), e.rotation_radians)))
+        .or_else(|| app.clip_text(target).map(|t| ((t.x, t.y, t.w, t.h), t.rotation_radians)))
 }
 
 fn drag_target_kind(app: &AppData, target: ClipKey) -> DragTargetKind {

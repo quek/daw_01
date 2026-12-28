@@ -8,7 +8,7 @@
 //! いる分割)、原点は曲の拍 0。
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use common::model::{ClipContent, ClipKey, ClipWindow, Song, MIN_CLIP_LEN_BEATS, MIN_NOTE_LEN_BEATS};
+use common::model::{ClipContent, ClipKey, Song, TimedEvent, MIN_CLIP_LEN_BEATS, MIN_NOTE_LEN_BEATS};
 use common::snap::grid_lines_within;
 
 use crate::app_types::*;
@@ -183,8 +183,7 @@ impl AppData {
     /// - 対象 (`E` と `Shift+E` で共通): ポインタ直下のクリップ、無ければ選択クリップ。
     /// - `Grid` はクリップの最短長より短い片を作らない ([`MIN_CLIP_LEN_BEATS`])。
     ///
-    /// 片は全部選択される。 content は切り口で 1 回だけ切り、片は同じ content を別の窓で
-    /// 見る ([`split_clip_window`])。
+    /// 片は全部選択される。 割り方は [`split_clip_window`]。
     pub(crate) fn split_clips(&mut self, at: SplitAt) {
         if self.cur.peph.audio_editor_clip.is_some()
             && self.cur.peph.audio_editor_hover_beat_in_clip.is_some()
@@ -307,16 +306,14 @@ impl AppData {
         // 切るのは「ポインタが乗っている event」。 1 点で切るときは切り口が端に来ない event
         // (= 内側に乗っている) を選ぶ。
         let under = |s: f64, e: f64| match at {
-            SplitAt::Cursor { .. } => hover > s + 1e-9 && hover < e - 1e-9,
+            SplitAt::Cursor { .. } => common::model::cuts_span(hover, s, e),
             SplitAt::Grid => hover >= s && hover < e,
         };
         let event_id = match self.cur.song_doc.song().clip_contents.get(&content_id) {
             Some(ClipContent::Audio(audio)) => audio
                 .events
                 .iter()
-                .find(|e| {
-                    under(e.event_start_in_clip_beats, e.event_start_in_clip_beats + e.event_length_beats)
-                })
+                .find(|e| under(e.start(), e.end()))
                 .map(|e| e.id),
             _ => return,
         };
@@ -343,7 +340,7 @@ impl AppData {
             pieces = audio.split_events(
                 |e| {
                     if e.id == event_id {
-                        cuts(e.event_start_in_clip_beats, e.event_start_in_clip_beats + e.event_length_beats)
+                        cuts(e.start(), e.end())
                     } else {
                         Vec::new()
                     }
@@ -377,66 +374,22 @@ impl AppData {
         };
         self.set_audio_event_selection(&indices);
         self.ui_ephemeral.status_message = "Split: event を分割しました".into();
-        if self.cur.peph.clip_edit_buffer_target == Some(target) {
-            self.resync_clip_audio_event_edit_buffers(target);
-        }
     }
 }
 
-/// アレンジのクリップ `key` を song 拍の切り口 `cuts` (昇順・窓の内側、 [`common::model::split_boundaries`]
-/// を通したもの) で割り、片の `ClipKey` を先頭から返す (先頭 = 元のクリップ。 割れなければ空)。
+/// アレンジのクリップ `key` を song 拍の切り口 `cuts` で割り、片の `ClipKey` を先頭から返す (先頭 = 元のクリップ。
+/// 割れなければ空)。 割り方の規則は [`Song::split_clip`] (`docs/plan_range_selection.md` §10)。
 ///
-/// **content は切り口で 1 回だけ切り、窓を割る** (`docs/plan_range_selection.md` §10)。 跨ぐ
-/// note / event は [`Song::split_clip_content_at`] が割る (共有されている MIDI は 1 回だけ fork
-/// するので linked clip は無傷。 時間軸を持つ event は切っても鳴り方が変わらないので共有のまま。割ったノートの
-/// 片へ置いた時点のコードの記録を写す)。
-/// 片は**同じ content を別の窓で見る**ので、窓の外に隠れていた
-/// 素材は失われない。 後ろの片は口パク自動生成の再生成対象から外す (手で割った片を
-/// 再生成で消さない)。
+/// 後ろの片は口パク自動生成の再生成対象から外す (手で割った片を再生成で消さない)。
 ///
 /// `E` / `Shift+E` と範囲操作の両端 (`handler::range_ops::split_track_at`) が共有する 1 本。
 pub(crate) fn split_clip_window(song: &mut Song, key: ClipKey, cuts: &[f64]) -> Vec<ClipKey> {
-    let Some(clip) = song.clip_by_key(key).cloned() else {
-        return Vec::new();
-    };
-    let (start, end) = clip.song_window();
-    let Some(&first) = cuts.first() else {
-        return Vec::new();
-    };
-    let off = clip.content_offset_beats;
-    // 切る位置は **content-local** 拍 (= 窓の offset ぶん進んだ位置)。
-    let local: Vec<f64> = cuts.iter().map(|c| off + (c - start)).collect();
-    // content を切って front を張り替え、割ったノートの片へ記録を写す (r.md #159)。片は写した後の front から作る。
-    let Some(content_id) = song.split_clip_content_at(key, &local) else {
-        return Vec::new();
-    };
-    let Some(clip) = song.clip_by_key(key).cloned() else {
-        return Vec::new();
-    };
-    let Some(track) = song.track_by_id_mut(key.track_id) else {
-        return Vec::new();
-    };
-    if let Some(front) = track.clip_by_id_mut(key.clip_id) {
-        front.length_beats = first - start;
-        front.clear_overhang(false, true);
-    }
-    let mut pieces = vec![key];
-    for (i, &at) in cuts.iter().enumerate() {
-        let next = cuts.get(i + 1).copied();
-        let mut piece = common::model::Clip {
-            id: 0,
-            content_id,
-            start_beat: at,
-            length_beats: next.unwrap_or(end) - at,
-            content_offset_beats: off + (at - start),
-            auto_lipsync: false,
-            lipsync_gen: 0,
-            ..clip.clone()
-        };
-        // 切り口の端はクロスフェードの張り出しを継がない (外側の端 = 末尾の片の尻だけが継ぐ)。
-        piece.clear_overhang(true, next.is_some());
-        let clip_id = track.place_clip(piece);
-        pieces.push(ClipKey { track_id: key.track_id, clip_id });
+    let pieces = song.split_clip(key, cuts);
+    for piece in pieces.iter().skip(1) {
+        if let Some(clip) = song.clip_by_key_mut(*piece) {
+            clip.auto_lipsync = false;
+            clip.lipsync_gen = 0;
+        }
     }
     pieces
 }

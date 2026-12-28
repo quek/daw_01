@@ -119,13 +119,8 @@ fn every_track_removal_path_reaps_orphan_lipsync_clips() {
         app.edit_song(|song| {
             let content = song.alloc_content(ClipContent::Image(ImageContent { events: Vec::new() }), String::new());
             song.track_by_id_mut(source).expect("source").lipsync_target_track = Some(mouth);
-            song.track_by_id_mut(mouth).expect("mouth").place_clip(Clip {
-                start_beat: 0.0,
-                length_beats: 4.0,
-                content_id: content,
-                auto_lipsync: true,
-                ..Default::default()
-            });
+            let clip = Clip { start_beat: 0.0, length_beats: 4.0, content_id: content, auto_lipsync: true, ..Clip::default() };
+            song.place_clip(mouth, clip).expect("mouth");
         });
         assert_eq!(auto_clips(app, mouth), 1);
     };

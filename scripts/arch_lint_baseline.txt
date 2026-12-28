@@ -100,13 +100,9 @@ FILE-BUDGET | daw_gui/src/widgets/arrangement/mod.rs      | 1210 | #77 の分割
 FILE-BUDGET | daw_gui/src/app.rs                       | 1576 | 巨大 draw / match。未起票 r.md #110 (Parallel、docs/plan_parallel.md) で Parallel / chain の event arm (Group/Ungroup/AddParallelChain/SetChain*) +11。 2026-09-06: ParamGestureBegin/End の arm 本体を handler/param_gesture.rs へ移して 1983 (締まる方向なので実測値へ下げた)。 同日: 全レーン表示切替 (Alt+A) と時間範囲操作 5 本 (docs/plan_time_ops.md、本体は handler/range_ops.rs::handle_time_event に集約) の arm 各 1 行で +2。 r.md #113 (仮想鍵盤、docs/plan_virtual_keyboard.md) で event arm +1 / state 初期化 +1 / UiPrefs 初期化 +3 (フィールド初期化は構造体定義と同居させるほかない)。 2026-12-22: Video Preview / 重ね表示の切り替えの arm 本体を handler/video_view.rs へ移して 1576 (docs/plan_daw_screen_mv.md P1)。
 FILE-BUDGET | daw_gui/src/handler/automation.rs        | 1166 | 巨大 draw / match。未起票
 FILE-BUDGET | daw_gui/src/handler/selection_view.rs    | 1147 | 範囲選択 (`docs/plan_range_selection.md`) で automation 選択の剪定 + automation クリップ→範囲の変換 +15。面の SSoT (`set_time_selection` 1 本) と離せない。分割はユーザー判断で保留 r.md #110 (Parallel、docs/plan_parallel.md) で device 選択が Parallel / chain id も含むよう +3。
-# #71 は **天井へ逃がさず分割した** 2 件。天井は縮んだ実測値へ下げてある
-# (縮んだぶんを残すと、そのぶん黙って太り直せてしまう)。
-#   app_types.rs 1436 -> 1332: device の宛先解決 + host load 差分を
-#                              `daw_gui/src/device_addr.rs` へ (不変条件 1 の中枢)。
-#   root.rs      1055 ->  budget 内: Ctrl+C/X/V/D の面別規則を
-#                              `daw_gui/src/view/clipboard_ops.rs` へ (行ごと削除)。
-FILE-BUDGET | daw_gui/src/app_types.rs                 | 1126 | #71 で device_addr.rs を切り出して縮小。残りも責務ごとに割れる。未起票 r.md #110 (Parallel、docs/plan_parallel.md) で `SidechainPort` / `ChainRow` の型 +2。 Parallel ヘッダ行の out_gain / gain_match +8。 r.md #112 (帯域分割) の `SplitParams` 行と scrub field +3。 2026-09-06: ノート集合のピュア関数 4 本を note_ops.rs へ切り出して 1197 (実測値へ下げた)。 r.md #114 (`ChainRowKind::Chain.inactive` / Selector の scrub field 2 本) と #115 (`ModSourceRow.enabled` / `ModRoutingRow.enabled` `effective`) のフィールド +6 (行の view-model 型は定義と同居させるほかない。 `ModRackHover` は state/ui_ephemeral.rs へ置いた)。 r.md #116 (LFO の Shape / Steps / Jitter / Smooth / Delay / Fade In) の `ModSourceEdit` variant +6。 r.md #117 (ADSR) の `ModSourceKindTag::Adsr` + `ModSourceEdit::Adsr*` 4 本 +5。 r.md #129 (プロジェクトタブ) のタブ間 D&D payload (`ProjectTransferPayload`) +5。
+# #71 は **天井へ逃がさず分割した** 2 件。どちらも budget 内に入ったので行ごと無い。
+#   app_types.rs: device の宛先解決 + host load 差分を `daw_gui/src/device_addr.rs` へ (不変条件 1 の中枢)。
+#   root.rs:      Ctrl+C/X/V/D の面別規則を `daw_gui/src/view/clipboard_ops.rs` へ。
 
 # C. プロセス境界の実装 (FFI / IPC / plugin host / audio engine)。
 #    CLAP / VST3 の C ABI 実装と、shmem + ring buffer の往復が 1 ファイルに集まっている。
@@ -239,7 +235,6 @@ FN-NESTING | daw_plugin_host/src/plugin_scan.rs::scan_system                    
 #    形にする必要がある。
 #    いつ消えるか: **未起票**。#76 の完了報告でユーザーへ起票を提案する。
 FN-NESTING | daw_audio/src/audio_clip_renderer.rs::render_audio_events    | 9/64 | audio graph。未起票
-FN-NESTING | daw_audio/src/sequencer.rs::collect_events_for_buffer        | 7/6 | audio graph。未起票
 
 # 7. 映像 / メディアパイプライン (GPU 効果チェイン / デコード / 立ち絵合成 / preview)。
 #    `for source` → `for pass` → `if 有効` → `for param` と下がる。
@@ -281,5 +276,4 @@ FN-NESTING | ui/crates/ui/src/widgets/goniometer.rs::Ui::goniometer             
 # --- 時間範囲選択 (docs/plan_range_selection.md) で増えた分 ---------------------
 # ユーザー判断で「ソース規模による分割は行わない」。 機能が landing した後の整理課題として残す。
 FN-NESTING | daw_gui/src/handler/notes.rs::AppData::action_join_selected_notes | 7/28 | Join Notes (ピアノロールの j)。分割は後回し (ユーザー判断)
-FN-NESTING | daw_gui/src/handler/range_ops.rs::AppData::apply_delete_time_selection | 7/11 | 範囲削除のレーン別分岐。分割は後回し (ユーザー判断)
-FN-NESTING | daw_gui/src/handler/range_ops.rs::AppData::apply_mute_time_selection | 7/4 | 同上
+FN-NESTING | daw_gui/src/handler/range_ops.rs::AppData::apply_mute_time_selection | 7/4 | 範囲ミュートのレーン別分岐。分割は後回し (ユーザー判断)

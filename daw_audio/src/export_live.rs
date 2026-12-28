@@ -5,6 +5,7 @@ use std::io;
 use std::path::Path;
 
 use common::audio_bridge::{LauncherRowSnapshot, NativeReadout, VoiceSnapshot};
+use common::fm4_view::Fm4ViewRecorder;
 use common::live_sidecar::{LiveValue, LiveWriter, ScopeBlock};
 use common::mod_plane::ModPlane;
 
@@ -26,18 +27,20 @@ pub(crate) struct LiveBlock {
 
 pub(crate) struct LiveRecorder {
     out: LiveWriter,
-    eqs: Vec<u64>,
+    /// 通った音を録る device (`ScreenDevices::spectra`)。
+    spectra: Vec<u64>,
+    fm4: Option<Fm4ViewRecorder>,
     /// WAV の長さ (余韻を除く)。
     range_len: i64,
 }
 
 impl LiveRecorder {
-    pub(crate) fn create(path: &Path, eqs: &[u64], range_len: u64) -> io::Result<Self> {
-        Ok(Self { out: LiveWriter::create(path)?, eqs: eqs.to_vec(), range_len: range_len.cast_signed() })
+    pub(crate) fn create(path: &Path, spectra: &[u64], fm4: Option<Fm4ViewRecorder>, range_len: u64) -> io::Result<Self> {
+        Ok(Self { out: LiveWriter::create(path)?, spectra: spectra.to_vec(), fm4, range_len: range_len.cast_signed() })
     }
 
     pub(crate) fn devices(&self) -> impl Iterator<Item = u64> + '_ {
-        self.eqs.iter().copied()
+        self.spectra.iter().copied()
     }
 
     /// `start` = ブロックの頭の曲の位置、`scopes` = EQ を通った音の `(終わりの位置, device id, 音)`。位置はどれも
@@ -64,6 +67,18 @@ impl LiveRecorder {
         self.out.push(heard(latency.master), LiveValue::LimiterGr(b.limiter_gr_db));
         for (at, id, frames) in scopes {
             self.out.push(*at, LiveValue::Scope(ScopeBlock::new(*id, frames)));
+        }
+        if let Some(fm4) = &mut self.fm4 {
+            fm4.read(|id, view| {
+                let at = heard(latency.devices.get(&id).copied().unwrap_or(0));
+                // 変わったときだけ来るので、頭のコマに掛かるブロックまでの中身は頭にも置く (後から来たものが残る)。
+                if at <= b.frames as i64 {
+                    self.out.push(0, LiveValue::Fm4 { id, view: Box::new(view) });
+                }
+                if at > 0 {
+                    self.out.push(at, LiveValue::Fm4 { id, view: Box::new(view) });
+                }
+            });
         }
         // 曲の位置で決まる値。頭のコマには、まだ終わりの来ていない最初のブロックの状態を出す。
         self.out.push(start, LiveValue::Mods(b.mods));

@@ -19,8 +19,7 @@
 //! 段 3 (仕様 2・9): 欄の値の列は帯でも Par / SC でも同じ x。読み込み失敗と aux 出力は行の中。
 //!
 //! 段 4 (レビューの指摘): 描いた欄名が「…」で切れない、隠れた行の読み込み失敗が見出しに出る、タイトル / 帯の対象が
-//! 正しい相手を指す、複数選択の声 / 読み上げは全部へ書く、字幕の片が無いテキストクリップで resync が落ち着く、
-//! 幅のドラッグで縁が跳ばない。
+//! 正しい相手を指す、複数選択の声 / 読み上げは全部へ書く、幅のドラッグで縁が跳ばない。
 //!
 //! daw_gui 本体は起動しない (AppData を直に組む)。
 
@@ -30,7 +29,7 @@ use std::sync::Arc;
 use common::app_dirs::AppDirs;
 use common::model::{
     AudioContent, AudioEvent, Clip, ClipContent, ClipKey, ImageContent, ImageEvent, MidiContent, NativeKind, RackPanelKey,
-    TextContent, TextEvent,
+    TextContent,
 };
 use common::plugin_db::{BUILTIN_ID_VOICEVOX, PluginDatabase, SUBTITLE_ID, builtin_descriptors};
 use common::protocol::{AudioCommand, PluginCommand};
@@ -248,11 +247,10 @@ fn place(app: &mut AppData, track: u32, start: f64, content: ClipContent, name: 
     let clip_id = app
         .edit_song(move |song| {
             let content_id = song.alloc_content(content, name);
-            song.track_by_id_mut(track)
-                .expect("track")
-                .place_clip(Clip { start_beat: start, length_beats: 4.0, content_id, ..Clip::default() })
+            song.place_clip(track, Clip { start_beat: start, length_beats: 4.0, content_id, ..Clip::default() })
         })
-        .expect("edit_song");
+        .flatten()
+        .expect("track");
     ClipKey { track_id: track, clip_id }
 }
 
@@ -678,8 +676,8 @@ fn text_clip_has_one_body_field_and_collapsing_commits_it() {
     let t0 = h.track(0);
     let vv = h.add_builtin(t0, BUILTIN_ID_VOICEVOX);
     let sub = h.add_builtin(t0, SUBTITLE_ID);
-    let line = TextEvent { text: "こんにちは".to_string(), event_length_beats: 4.0, ..TextEvent::default() };
-    let clip = place(&mut h.app, t0, 0.0, ClipContent::Text(TextContent { events: vec![line] }), "");
+    let line = TextContent { text: "こんにちは".to_string(), ..TextContent::default() };
+    let clip = place(&mut h.app, t0, 0.0, ClipContent::Text(line), "");
     h.app.handle_event(AppEvent::SelectClip { target: clip, additive: false });
     h.app.handle_event(AppEvent::Device(DeviceEvent::ToggleRackPanel(RackPanelKey::Device(vv))));
 
@@ -705,7 +703,7 @@ fn text_clip_has_one_body_field_and_collapsing_commits_it() {
     let band = one(&h, &scene, vocab::clip_band_title(ClipBandKind::Text));
     h.click(center(&band));
     assert!(!h.app.inspector_band_open(InspectorBand::Clip(ClipBandKind::Text)), "帯が畳まれた");
-    assert_eq!(h.app.text_first_event(clip, |e| e.text.clone()).as_deref(), Some("さようなら"), "入力中のセリフが確定した");
+    assert_eq!(h.app.clip_text(clip).map(|t| t.text.as_str()), Some("さようなら"), "入力中のセリフが確定した");
 }
 
 /// 名前の欄で改名する: 確定 (欄の外のクリック) で名前が変わり (1 undo step)、その間アレンジのクリップの上の
@@ -784,8 +782,8 @@ fn drawn_inspector_labels_are_never_cut() {
     assert_ne!(talk, t0);
     h.add_builtin(talk, BUILTIN_ID_VOICEVOX);
     h.add_builtin(talk, SUBTITLE_ID);
-    let line = TextEvent { text: "こんにちは".to_string(), event_length_beats: 4.0, ..TextEvent::default() };
-    let text = place(&mut h.app, talk, 0.0, ClipContent::Text(TextContent { events: vec![line] }), "");
+    let line = TextContent { text: "こんにちは".to_string(), ..TextContent::default() };
+    let text = place(&mut h.app, talk, 0.0, ClipContent::Text(line), "");
     let mut checked = 0;
     let mut check = |h: &mut Harness, what: &str| {
         let scene = h.settle();
@@ -820,8 +818,8 @@ fn subtitle_field_drag_is_one_undo_step() {
     let mut h = Harness::with_builtins();
     let t0 = h.track(0);
     h.add_builtin(t0, SUBTITLE_ID);
-    let line = TextEvent { text: "字幕".to_string(), event_length_beats: 4.0, x: 0.1, y: 0.4, ..TextEvent::default() };
-    let clip = place(&mut h.app, t0, 0.0, ClipContent::Text(TextContent { events: vec![line] }), "");
+    let line = TextContent { text: "字幕".to_string(), x: 0.1, y: 0.4, ..TextContent::default() };
+    let clip = place(&mut h.app, t0, 0.0, ClipContent::Text(line), "");
     h.app.handle_event(AppEvent::SelectClip { target: clip, additive: false });
     let scene = h.settle();
     let x = field_value(&h, &scene, "X", "0.100");
@@ -843,7 +841,7 @@ fn subtitle_field_drag_is_one_undo_step() {
     }
     frame(&mut h, (at.0 + 50.0, at.1), false, false, true);
     h.settle();
-    let (x, y) = h.app.text_first_event(clip, |e| (e.x, e.y)).expect("字幕");
+    let (x, y) = h.app.clip_text(clip).map(|t| (t.x, t.y)).expect("字幕");
     assert!(x > 0.15, "右へ引いたので X が増える: {x}");
     assert!((y - 0.4).abs() < 1e-6, "Y は動かない: {y}");
     assert_eq!(h.app.cur.song_doc.undo_depth(), undo + 1, "1 ドラッグ = 1 undo step");
@@ -1062,9 +1060,9 @@ fn voice_and_talk_edits_reach_every_selected_clip() {
     assert_eq!(h.app.cur.song_doc.undo_depth(), undo + 1, "1 undo step");
 
     // 読み上げのスケール: 割れていれば「—」、書けば全部が揃う。
-    let line = || TextEvent { text: "あ".to_string(), event_length_beats: 4.0, ..TextEvent::default() };
-    let x = place(&mut h.app, t0, 16.0, ClipContent::Text(TextContent { events: vec![line()] }), "");
-    let y = place(&mut h.app, t0, 24.0, ClipContent::Text(TextContent { events: vec![line()] }), "");
+    let line = || ClipContent::Text(TextContent { text: "あ".to_string(), ..TextContent::default() });
+    let x = place(&mut h.app, t0, 16.0, line(), "");
+    let y = place(&mut h.app, t0, 24.0, line(), "");
     let speed = daw_gui::app::TalkParamKind::Speed;
     h.app.handle_event(AppEvent::SetClipTalkParam { clips: vec![x], param: speed, value: 1.5 });
     h.app.handle_event(AppEvent::SelectClip { target: x, additive: false });
@@ -1076,27 +1074,6 @@ fn voice_and_talk_edits_reach_every_selected_clip() {
     let speeds: Vec<f32> =
         [x, y].iter().map(|k| song.clip_by_key(*k).and_then(|c| c.talk).map_or(1.0, |t| t.speed_scale)).collect();
     assert_eq!(speeds, vec![1.25, 1.25]);
-}
-
-/// 窓に字幕の片が 1 つも見えていないテキストクリップを選んでも、編集バッファの resync は 1 回で落ち着く
-/// (毎フレーム積み続けると再描画が止まらない)。
-#[test]
-fn text_clip_without_visible_lines_settles_its_edit_buffers() {
-    let mut h = Harness::with_builtins();
-    let t0 = h.track(0);
-    h.add_builtin(t0, SUBTITLE_ID);
-    let clip = place(&mut h.app, t0, 0.0, ClipContent::Text(TextContent { events: Vec::new() }), "");
-    h.app.handle_event(AppEvent::SelectClip { target: clip, additive: false });
-    let scene = h.settle();
-    assert_eq!(h.app.cur.peph.clip_edit_buffer_target, Some(clip), "対象はそのクリップに揃う");
-    // 書く先の片が無いので本文の欄は出さない (打っても確定で黙って消える欄を残さない)。
-    assert_eq!(count(&h, &scene, vocab::FIELD_TEXT) + count(&h, &scene, vocab::FIELD_LINE), 0, "本文の欄が無い");
-    let idle = PointerFrame { pos: Some((W as f32 - 5.0, H as f32 - 5.0)), ..PointerFrame::default() };
-    let mut scene = Scene::new();
-    let edits = h.host.frame_to_edits(&h.app, &mut scene, SCREEN, FrameInput { pointer: idle, ..FrameInput::default() }, |app, ui| {
-        daw_gui::view::root::build_root(app, ui, SCREEN);
-    });
-    assert!(edits.is_empty(), "落ち着いたフレームは Edit を積まない ({} 件)", edits.len());
 }
 
 /// 種類の違うクリップを一緒に選ぶと、タイトルと帯の見出しは代表の種類を名乗らず「種類の違うクリップ」、帯の対象は
@@ -1153,8 +1130,8 @@ fn split_discrete_values_fold_like_mute() {
 fn add_subtitle_device_goes_to_the_clip_track() {
     let mut h = Harness::with_builtins();
     let t0 = h.track(0);
-    let line = TextEvent { text: "あ".to_string(), event_length_beats: 4.0, ..TextEvent::default() };
-    let clip = place(&mut h.app, t0, 0.0, ClipContent::Text(TextContent { events: vec![line] }), "");
+    let line = TextContent { text: "あ".to_string(), ..TextContent::default() };
+    let clip = place(&mut h.app, t0, 0.0, ClipContent::Text(line), "");
     h.app.cur.selection.selected_track_ids.clear();
     h.app.handle_event(AppEvent::AddInstrumentTrack);
     let t1 = h.app.cursor_track_id().expect("足したトラック");

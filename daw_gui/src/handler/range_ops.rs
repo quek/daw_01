@@ -11,7 +11,7 @@
 use crate::event::AppEvent;
 use crate::event_range::{RangeEvent, RangeMoveMode, RowDest};
 use crate::state::*;
-use common::model::{ClipKey, LaneRef, TimeSelection};
+use common::model::{ClipKey, ClipWindow, LaneRef, TimeSelection, at_or_after, cuts_span};
 
 /// 範囲が掛かっているレーンを種類ごとに仕分けた結果。
 ///
@@ -85,13 +85,41 @@ fn cut_content_at_range(
     Some((cid, a, b))
 }
 
+/// クリップの content を範囲の両端で切り、範囲に入る片を消す。 `pitches` は鍵盤の行の範囲 (その高さのノートだけ)、
+/// `None` は audio の行。
+fn remove_content_in_range(
+    song: &mut common::model::Song,
+    key: ClipKey,
+    (start_beat, end_beat): (f64, f64),
+    origin: f64,
+    pitches: Option<&[u8]>,
+) {
+    use common::model::ClipContent;
+    let Some((cid, a, b)) = cut_content_at_range(song, key, start_beat, end_beat, origin) else {
+        return;
+    };
+    let inside = |start: f64, len: f64| start >= a - EPS && start + len <= b + EPS;
+    match (song.clip_contents.get_mut(&cid), pitches) {
+        (Some(ClipContent::Midi(midi)), Some(pitches)) => {
+            midi.notes.retain(|n| !(inside(n.start_beat, n.duration_beats) && pitches.contains(&n.pitch)));
+        }
+        (Some(ClipContent::Audio(audio)), None) => {
+            audio.events.retain(|e| !inside(e.event_start_in_clip_beats, e.event_length_beats));
+        }
+        _ => {}
+    }
+}
+
 impl AppData {
-    /// 範囲がアクティブなときの `Delete`。
+    /// 範囲がアクティブなときの `Delete` と、`Ctrl+X` の消す側 (`cut`)。
     ///
     /// 範囲の境界で分割し、**範囲部分だけ**を削除する。時間は詰めない
     /// (詰めるのは Live の "Delete Time" 相当で、今回は入れていない)。
     /// 選択範囲そのものは残す (Live と同じ — 続けて別の操作ができる)。
-    pub(crate) fn apply_delete_time_selection(&mut self) {
+    ///
+    /// 違うのは、字幕の頭を取ったあとに残る片: Delete では新しい頭から読み上げ、カットでは範囲の移動と同じく
+    /// 続きの片になる (読み上げは写した頭の片が持っていくので、貼り戻しても同じ文を 2 回読まない)。
+    pub(crate) fn remove_time_selection(&mut self, cut: bool) {
         let Some(sel) = self.cur.selection.time.clone() else {
             return;
         };
@@ -100,13 +128,18 @@ impl AppData {
             let g = group_lanes(&sel);
             let (a, b) = (sel.start_beat, sel.end_beat);
             for track_id in &g.tracks {
-                if let Some(track) = song.track_by_id_mut(*track_id) {
-                    track.carve_clip_range(a, b, None);
-                    // 追従 ON なら、閉じているレーンも含めて同じ範囲を automation にも当てる。
-                    if follow {
-                        for lane in &mut track.automation_lanes {
-                            lane.carve_clip_range(a, b, None);
-                        }
+                if cut && let Some(track) = song.track_by_id_mut(*track_id) {
+                    let loses_head = |c: &&mut common::model::Clip| {
+                        let (start, end) = c.song_window();
+                        at_or_after(start, a) && cuts_span(b, start, end)
+                    };
+                    track.clips.iter_mut().filter(loses_head).for_each(|c| c.continuation = true);
+                }
+                song.carve_clip_range(*track_id, a, b, None);
+                // 追従 ON なら、閉じているレーンも含めて同じ範囲を automation にも当てる。
+                if follow && let Some(track) = song.track_by_id_mut(*track_id) {
+                    for lane in &mut track.automation_lanes {
+                        lane.carve_clip_range(a, b, None);
                     }
                 }
             }
@@ -117,30 +150,11 @@ impl AppData {
             }
             for (clip, pitches) in &g.key_tracks {
                 let origin = song.editor_origin_beat(*clip);
-                if let Some((cid, ca, cb)) = cut_content_at_range(song, *clip, a, b, origin)
-                    && let Some(common::model::ClipContent::Midi(midi)) =
-                        song.clip_contents.get_mut(&cid)
-                {
-                    midi.notes.retain(|n| {
-                        let inside = n.start_beat >= ca - EPS
-                            && n.start_beat + n.duration_beats <= cb + EPS;
-                        !(inside && pitches.contains(&n.pitch))
-                    });
-                }
+                remove_content_in_range(song, *clip, (a, b), origin, Some(pitches));
             }
             for clip in &g.audio {
-                let Some(origin) = song.clip_by_key(*clip).map(common::model::Clip::content_origin_beat) else {
-                    continue;
-                };
-                if let Some((cid, ca, cb)) = cut_content_at_range(song, *clip, a, b, origin)
-                    && let Some(common::model::ClipContent::Audio(audio)) =
-                        song.clip_contents.get_mut(&cid)
-                {
-                    audio.events.retain(|e| {
-                        let inside = e.event_start_in_clip_beats >= ca - EPS
-                            && e.event_start_in_clip_beats + e.event_length_beats <= cb + EPS;
-                        !inside
-                    });
+                if let Some(origin) = song.clip_by_key(*clip).map(common::model::Clip::content_origin_beat) {
+                    remove_content_in_range(song, *clip, (a, b), origin, None);
                 }
             }
         });
@@ -187,15 +201,19 @@ impl AppData {
 
 /// 1 トラックのクリップを `beat` で分割する (content の切り口も揃える)。
 ///
-/// 範囲操作 (Delete / ミュート / `J`) が範囲の両端で共有する 1 本。 窓の割り方は
-/// `E` / `Shift+E` と同じ [`super::split::split_clip_window`]。
+/// 範囲の両端で割ってから中のクリップを扱う操作 (ミュート / `J` / 範囲の移動) が共有する 1 本。 窓の割り方は
+/// `E` / `Shift+E` と同じ [`super::split::split_clip_window`]。 消すだけの操作は割らずに削る
+/// ([`common::model::Song::carve_clip_range`])。
 pub(crate) fn split_track_at(song: &mut common::model::Song, track_id: u32, beat: f64) {
     let targets: Vec<u32> = song
         .track_by_id(track_id)
         .map(|t| {
             t.clips
                 .iter()
-                .filter(|c| c.start_beat < beat - EPS && c.start_beat + c.length_beats > beat + EPS)
+                .filter(|c| {
+                    let (start, end) = c.song_window();
+                    cuts_span(beat, start, end)
+                })
                 .map(|c| c.id)
                 .collect()
         })
@@ -206,7 +224,7 @@ pub(crate) fn split_track_at(song: &mut common::model::Song, track_id: u32, beat
 }
 
 /// 拍の同一視イプシロン。
-const EPS: f64 = 1e-9;
+const EPS: f64 = common::model::BEAT_EPS;
 
 impl AppData {
     /// 範囲を **形のまま** クリップボードへ (`Ctrl+C` / `Ctrl+X`)。
@@ -236,17 +254,7 @@ impl AppData {
             else {
                 continue;
             };
-            let (s, e) = clip.song_window();
-            let (cs, ce) = (s.max(sel.start_beat), e.min(sel.end_beat));
-            if ce <= cs + EPS {
-                continue;
-            }
-            let mut cropped = clip.clone();
-            // 窓を範囲へ詰める (左を削った分だけ content 側の起点を進める)。
-            cropped.content_offset_beats += cs - s;
-            cropped.start_beat = cs;
-            cropped.length_beats = ce - cs;
-            resolved.push((t_idx, cropped));
+            resolved.extend(clip.piece(sel.start_beat, sel.end_beat).map(|c| (t_idx, c)));
         }
         if resolved.is_empty() {
             return None;
@@ -411,9 +419,7 @@ impl AppData {
             }
             // 2. 行き先へ置く (上書き規則は `place_clip` が持つ)。
             for (to, clip) in moving {
-                if let Some(track) = song.track_by_id_mut(to) {
-                    track.place_clip(clip);
-                }
+                song.place_clip(to, clip);
             }
             // 3. automation。 追従 (トラック行ごと) と明示レーンは**同じレーンを
             //    二度ずらさない** (二重にずらすと 2 倍動く)。
@@ -494,9 +500,7 @@ impl AppData {
                 if unique {
                     clip.content_id = song.fork_content(clip.content_id);
                 }
-                if let Some(track) = song.track_by_id_mut(to) {
-                    track.place_clip(clip);
-                }
+                song.place_clip(to, clip);
             }
             // automation は移動と同じ規約 — 追従は同じトラックへ置くときだけ、
             // 同じレーンを二度複製しない。
@@ -604,17 +608,9 @@ fn collect_range_copies(
     let Some(track) = song.track_by_id(from) else {
         return;
     };
-    for c in &track.clips {
-        let (s, e) = c.song_window();
-        let (cs, ce) = (s.max(a), e.min(b));
-        if ce - cs <= EPS {
-            continue;
-        }
-        let mut copy = c.clone();
+    for mut copy in track.clips.iter().filter_map(|c| c.piece(a, b)) {
         copy.id = 0;
-        copy.start_beat = cs + delta;
-        copy.length_beats = ce - cs;
-        copy.content_offset_beats += cs - s;
+        copy.start_beat += delta;
         // 新規クリップにクロスフェードの張り出しは無い。
         copy.xfade_lead_beats = 0.0;
         copy.xfade_tail_beats = 0.0;

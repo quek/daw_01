@@ -33,7 +33,7 @@ pub const MAX_CHORD_VOICES: usize = common::chord_voicing::MAX_CHORD_KEYS;
 const _: () = assert!(MAX_CHORD_VOICES <= u16::BITS as usize);
 
 /// 試聴の voice id の帯。sequencer の台帳 (`sing_note_id`、`[0, 1 << 28)`) と talk の読み上げ
-/// (`TALK_EVENT_ID_BASE` = `1 << 28` から `1 << 26` 幅) の上、`i32` の非負の範囲。
+/// (`talk_event_id` = `1 << 28` + clip id) の上、`i32` の非負の範囲。
 const VOICE_ID_BASE: u32 = (1 << 28) | (1 << 27);
 
 /// 試聴の発音の強さ (GUI の `PREVIEW_VELOCITY` = 100 と同じ)。

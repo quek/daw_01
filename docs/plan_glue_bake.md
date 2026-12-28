@@ -21,7 +21,8 @@ event が 2 つ残るので戻っていなかった。
 |---|---|
 | **Audio** | 選択範囲を pre-FX でレンダリング → 1 clip / 1 event へ置換 (**焼き込み**) |
 | MIDI / 歌唱 | 従来どおり note を非破壊で merge (WAV に焼くと note 編集が消える) |
-| Video / Image / Text | 従来どおり event を非破壊で merge (音声ではないので焼けない) |
+| Video / Image | 従来どおり event を非破壊で merge (音声ではないので焼けない) |
+| Text (字幕) | 隣り合う **同じ字幕** (文と見た目) だけを 1 つの clip へつなぐ。 1 clip = 1 字幕なので、違う字幕と隙間は別々のまま (v55) |
 
 Bounce In Place との役割の重なりは許容する — Bounce は 1 クリップ、Glue は
 **範囲 × レーン**が単位で、隙間と複数クリップを 1 本に畳む。

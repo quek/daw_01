@@ -1,4 +1,4 @@
-//! Clip / ClipContent とその content variant (midi/audio/video/image/text) + source/event/Note
+//! Clip / ClipContent とその content variant (midi/audio/video/image) + source/event/Note (字幕は [`super::text_content`])
 //!
 //! arch-refactor #9 (god-file budget) で model.rs から分割。pure code movement で
 //! 挙動・serialize 形式は不変。sibling 型は `use super::*` 経由で参照する。
@@ -31,11 +31,6 @@ pub const MIN_CLIP_LEN_BEATS: f64 = 1.0 / 32.0;
 /// `ResizeLeft` ではさらに悪く、start は見えたとおりに確定するのに長さだけ伸ばされる
 /// ので、**固定していたはずの右端が動く**。
 pub const MIN_NOTE_LEN_BEATS: f64 = 1.0 / 32.0;
-
-/// `skip_serializing_if` 用: 既定 (張り出しなし) の拍量か。
-fn is_zero_beats(v: &f64) -> bool {
-    *v == 0.0
-}
 
 /// 映像 / アニメーション画像 event の再生速度 ([`VideoEvent::speed`] / [`ImageEvent::speed`]) の
 /// 有効範囲。 伸縮 ([`VideoEvent::apply_time_stretch`]) と再生側の読み出し
@@ -118,9 +113,9 @@ pub struct Clip {
     ///
     /// **再生側は隣接クリップが実在するときだけこの値を使う** — クリップを動かして
     /// 隣が居なくなったら値が残っていても無視されるので、stale で音が漏れない。
-    #[serde(default, skip_serializing_if = "is_zero_beats")]
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
     pub xfade_lead_beats: f64,
-    #[serde(default, skip_serializing_if = "is_zero_beats")]
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
     pub xfade_tail_beats: f64,
     /// v21 (`docs/plan_pakupaku.md`): 口パク自動生成 clip の印。`true` ⇒ この
     /// clip は vocal の notes+歌詞+`mouth_map` から導出された派生物で、再生成時に
@@ -178,6 +173,17 @@ pub struct Clip {
     /// は同じノートを別の位置 (別の箱の下) で鳴らすので、記録はクリップごとに違う。
     #[serde(default, skip_serializing_if = "ClipChordBasis::is_empty")]
     pub chord_basis: ClipChordBasis,
+    /// v55: **字幕** の窓の両端の fade ([`Self::window_fade`])。字幕の中身 ([`TextContent`]) は時間軸を持たないので、
+    /// fade はクリップの窓に付く。時間軸を持つ content (audio / video / image) の fade は content の event が持ち、
+    /// ここは見ない — 種類を問わず読み書きする口は [`Self::fades`] / [`Song::set_clip_fade`]。
+    #[serde(default, skip_serializing_if = "ClipFade::is_default")]
+    pub fade: ClipFade,
+    /// v55 (r.md #132 残件、2026-09-15 ユーザー決定): **分割でできた続きの片** (種類を問わず同じ規則で立てる)。
+    /// 読むのは字幕の読み上げ ([`Self::reading`]) だけ — 1 つの文は最初の片だけが 1 回読み、続きの片はその間も
+    /// 字幕を切れ目なく出し続ける (ノートの後ろの片を長音「ー」にするのと同じ考え方)。片を単独で動かしても、
+    /// 最初の片を消しても、続きの片は読み上げを始めない。結合 (`J`) で前の片とつなぐと元の 1 つに戻る。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continuation: bool,
 }
 
 impl Clip {
@@ -204,7 +210,8 @@ impl Clip {
     #[must_use]
     #[inline]
     pub fn song_to_content_beat(&self, song_beat: f64) -> f64 {
-        song_beat - self.content_origin_beat()
+        // クリップの頭が窓の頭 (`content_offset_beats`) にちょうど写る形で足す ([`super::ClipWindow::trim_to`] と同じ式)。
+        self.content_offset_beats + (song_beat - self.start_beat)
     }
 
     /// この clip が見せる content の窓 `[offset, offset + length)` (content-local 拍)。
@@ -225,85 +232,80 @@ impl Clip {
         (self.start_beat, self.start_beat + self.length_beats)
     }
 
-    /// content-local 拍 `beat` に始まる発音 (note / 読み上げ) を **この clip が鳴らすか** =
+    /// content-local 拍 `beat` に始まる note を **この clip が鳴らすか** =
     /// 始まりが窓 `[offset, offset + length)` に入るか。
     ///
-    /// **発音の窓の門の SSoT**。 sequencer (note / 読み上げのトリガ)・VOICEVOX へ渡す歌唱 /
-    /// 読み上げの一覧・口パク・Glue が同じ門を通る。 1 つでも窓を見ないと、分割の片 (同じ
-    /// content を別の窓で見る) を動かしたときに、窓の外に隠れている前後の片まで鳴らす。
+    /// **発音の窓の門の SSoT** ([`Self::sounding_note_len`] / [`Self::windowed_note_len`] もここを通る)。
+    /// 1 か所でも窓を見ないと、分割の片 (同じ content を別の窓で見る) を動かしたときに、窓の外に
+    /// 隠れている前後の片まで鳴らす。
     #[must_use]
     #[inline]
     pub fn window_has_onset(&self, beat: f64) -> bool {
         let (lo, hi) = self.content_window();
-        beat >= lo && beat < hi
+        super::beat_in_span(beat, lo, hi)
     }
 
-    /// note がこの clip で **実際に鳴る長さ** (拍)。 始まりが窓の外なら `None`、窓の末尾を越える
-    /// note は末尾で切る (sequencer が note-off を clip の末尾で出すのと同じ姿)。
+    /// note がこの clip の窓に **見えている長さ** (拍)。 始まりが窓の外なら `None`、窓の末尾を越える note は末尾で切る
+    /// (sequencer が note-off を clip の末尾で出すのと同じ姿)。 ミュートは見ない。
     #[must_use]
-    pub fn sounding_note_len(&self, note: &Note) -> Option<f64> {
+    pub fn windowed_note_len(&self, note: &Note) -> Option<f64> {
         self.window_has_onset(note.start_beat)
             .then(|| note.duration_beats.min(self.content_window().1 - note.start_beat).max(0.0))
+    }
+
+    /// note がこの clip で **実際に鳴る長さ** (拍)。 鳴らないもの — 窓の外に始まる note、ミュートしたクリップ / note —
+    /// は `None`。
+    ///
+    /// **「このクリップが鳴らす note」の SSoT**。 sequencer・VOICEVOX へ渡す歌唱の一覧・口パク・コードの検出が同じ門を
+    /// 通る (合成した歌は再生位置から通しで読まれるので、ミュートした note が一覧に載っていると、sequencer が note-on を
+    /// 止めても歌う)。
+    #[must_use]
+    pub fn sounding_note_len(&self, note: &Note) -> Option<f64> {
+        if self.muted || note.muted {
+            return None;
+        }
+        self.windowed_note_len(note).filter(|&len| len > 0.0)
     }
 }
 
 /// Shared content referenced by one or more `Clip`s via
-/// `Clip.content_id`. Stored on `Song.clip_contents`. Carries either
-/// MIDI notes (`Midi(MidiContent)`) or audio events
-/// (`Audio(AudioContent)`) depending on the variant.
+/// `Clip.content_id`. Stored on `Song.clip_contents`.
 ///
-/// `#[serde(untagged)]` lets v6 `.daw` files (which serialised
-/// `ClipContent` as a flat struct `{ "notes": [...] }`) deserialize
-/// directly into `Midi(MidiContent { notes })` — `MidiContent.notes`
-/// vs `AudioContent.events` are disjoint field sets so the dispatch
-/// is unambiguous. bincode (used over IPC) ignores the serde-untagged
-/// attribute and encodes the variant index as usual.
+/// ファイルでは明示の `type` タグで種類を見分ける (v30、arch-refactor §10)。タグの無い v29 までのファイルには、読み込みの
+/// 前処理 (`crate::project::migrate_legacy_song`) がタグを付ける。bincode (IPC) はタグを見ず variant の番号を使う。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode)]
-// v30 (arch-refactor §10): 明示 `type` タグで variant を判別する (旧 `#[serde(untagged)]` は
-// content 型数の 2 乗で silent-misparse リスクがあり、空 content が `{}` で型消失していた)。
-// 旧 untagged ファイル (v<30) は `project.rs` の `migrate_clip_content_add_tag` が load 時に
-// `type` を注入して変換する。bincode (IPC) は serde tag を無視し variant index を使うので
-// wire 互換は不変。
 #[serde(tag = "type")]
 pub enum ClipContent {
     Midi(MidiContent),
     Audio(AudioContent),
     Automation(AutomationContent),
-    /// v12 (`docs/plan_video.md` §2.2): video clip payload. Untagged
-    /// disambiguation from `Audio` works because `VideoEvent` requires
-    /// `source_start_micros` while `AudioEvent` requires
-    /// `source_start_frames` — neither field has a serde default, so
-    /// a JSON shaped for one variant fails inner deserialization for
-    /// the other and serde falls through to the matching variant.
+    /// v12 (`docs/plan_video.md` §2.2): video clip payload.
     Video(VideoContent),
     /// v13 (`docs/plan_image_overlay.md` §2.2): image overlay (PiP)
-    /// clip payload. Untagged disambiguation from `Audio` / `Video`
-    /// works because `ImageEvent` requires `opacity` while neither
-    /// `AudioEvent` nor `VideoEvent` has that field, and all three
-    /// content structs use `deny_unknown_fields` so a JSON object
-    /// carrying `opacity` fails the Audio / Video inner deserialize
-    /// and falls through to `Image`.
+    /// clip payload.
     Image(ImageContent),
-    /// v16 (`docs/plan_text_overlay.md` §2.2): text overlay (title /
-    /// 字幕 / credits) clip payload。 untagged disambiguation:
-    /// `TextEvent.text: String` + `font_family: String` を持ち、 他
-    /// variant の inner struct には `String` の required field 無し
-    /// (Image は `opacity` 数値、 Video は `source_start_micros`、
-    /// Audio は `source_start_frames`、 Midi は `notes`、 Automation
-    /// は `points`)。 `deny_unknown_fields` で意図しない fallthrough
-    /// を防止。
+    /// 字幕 1 つ (title / 字幕 / credits、`docs/plan_text_overlay.md`)。他の種類と違って event の列を持たない
+    /// ([`super::text_content`] の module doc)。
     Text(TextContent),
+}
+
+/// fade を掛ける端: 区間の左端 (fade-in) / 右端 (fade-out)。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FadeEdge {
+    In,
+    Out,
 }
 
 /// r.md #38: 1 event 分の fade 情報を content 種別に依らず表す値型。
 ///
-/// audio / video / image / text の event が共通で持つ「clip 内のどこに、 どれだけの
-/// 長さで居て、 その両端にどんな fade が掛かっているか」。 アレンジ画面の fade 描画・
+/// audio / video / image の event が共通で持つ「clip 内のどこに、 どれだけの
+/// 長さで居て、 その両端にどんな fade が掛かっているか」。 字幕は event を持たないので、クリップの窓全体が
+/// 1 つの区間になる ([`Clip::window_fade`])。 アレンジ画面の fade 描画・
 /// hit-test・drag と、 fade の編集 setter がこの型 1 つを見る。
 ///
-/// **fade は clip 長ではなく `len_beats` (= event 長) に対して掛かる**。 音側
+/// **event の fade は clip 長ではなく `len_beats` (= event 長) に対して掛かる**。 音側
 /// (`daw_audio::audio_clip_renderer`) / 映像 (`video_playback`) / 画像
-/// (`image_compose`) / 字幕 (`text_compose`) が全部 event 長基準で適用しているので、
+/// (`image_compose`) が全部 event 長基準で適用しているので、
 /// 描画も clamp もここに揃える (r.md #38 以前は描画と clamp だけが clip 長基準で、
 /// clip より短い event では絵・音・編集可能範囲が三者三様にずれていた)。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -352,41 +354,74 @@ impl EventFade {
         gain.clamp(0.0, 1.0)
     }
 
-    /// fade-in のランプのうち event の中に見えている長さ (拍) = 掴む正方形の位置。
+    /// 端 `edge` の fade を **その端から** `beats` 拍で掛け直す: 長さは区間の長さまで、分割の片が持っていたランプの
+    /// 張り出しは捨てる。 ユーザーの fade 編集 (Inspector / アレンジの fade の角とそのゴースト / Auto-Fade) は全部
+    /// ここを通る。
     #[must_use]
-    pub fn visible_fade_in_beats(&self) -> f64 {
-        (self.fade_in_beats - self.fade_in_lead_beats).clamp(0.0, self.len_beats.max(0.0))
+    pub fn with_beats(self, edge: FadeEdge, beats: f64) -> Self {
+        let beats = beats.clamp(0.0, self.len_beats.max(0.0));
+        match edge {
+            FadeEdge::In => Self { fade_in_beats: beats, fade_in_lead_beats: 0.0, ..self },
+            FadeEdge::Out => Self { fade_out_beats: beats, fade_out_trail_beats: 0.0, ..self },
+        }
     }
 
-    /// fade-out のランプのうち event の中に見えている長さ (拍)。
+    /// 端 `edge` のカーブを替える (長さと張り出しはそのまま)。
     #[must_use]
-    pub fn visible_fade_out_beats(&self) -> f64 {
-        (self.fade_out_beats - self.fade_out_trail_beats).clamp(0.0, self.len_beats.max(0.0))
+    pub fn with_curve(self, edge: FadeEdge, curve: FadeCurve) -> Self {
+        match edge {
+            FadeEdge::In => Self { fade_in_curve: curve, ..self },
+            FadeEdge::Out => Self { fade_out_curve: curve, ..self },
+        }
     }
 
-    /// event の左端から `inward` 拍の位置での fade-in ランプの進度 (0 = 無音側の端、1 = フル)。
-    /// fade が無ければ 0。 分割の片の端はランプの途中にありうる (`fade_in_lead_beats`)。
+    /// 頭 (位置と fade-in) は自分、尻 (終わりの拍と fade-out) は `tail` の区間 = 隣り合う 2 つをつないだ 1 つ。
     #[must_use]
-    pub fn fade_in_progress(&self, inward: f64) -> f32 {
-        ramp_progress(self.fade_in_lead_beats + inward, self.fade_in_beats)
+    pub fn with_tail(self, tail: &Self) -> Self {
+        Self {
+            len_beats: tail.start_in_clip_beats + tail.len_beats - self.start_in_clip_beats,
+            fade_out_beats: tail.fade_out_beats,
+            fade_out_curve: tail.fade_out_curve,
+            fade_out_trail_beats: tail.fade_out_trail_beats,
+            ..self
+        }
     }
 
-    /// event の右端から `inward` 拍の位置での fade-out ランプの進度 (0 = 無音側の端、1 = フル)。
-    /// fade が無ければ 0。
+    /// 端 `edge` のカーブ。
     #[must_use]
-    pub fn fade_out_progress(&self, inward: f64) -> f32 {
-        ramp_progress(self.fade_out_trail_beats + inward, self.fade_out_beats)
+    pub fn curve(&self, edge: FadeEdge) -> FadeCurve {
+        match edge {
+            FadeEdge::In => self.fade_in_curve,
+            FadeEdge::Out => self.fade_out_curve,
+        }
     }
-}
 
-/// ランプの無音側の端から `offset` 拍の進度 (`0..=1`)。 ランプが無ければ 0。
-fn ramp_progress(offset: f64, ramp: f64) -> f32 {
-    if ramp > 0.0 {
+    /// 端 `edge` のランプの (長さ, 区間の外へ張り出している分)。
+    fn ramp(&self, edge: FadeEdge) -> (f64, f64) {
+        match edge {
+            FadeEdge::In => (self.fade_in_beats, self.fade_in_lead_beats),
+            FadeEdge::Out => (self.fade_out_beats, self.fade_out_trail_beats),
+        }
+    }
+
+    /// 端 `edge` のランプのうち区間の中に見えている長さ (拍) = 掴む正方形の位置。
+    #[must_use]
+    pub fn visible_beats(&self, edge: FadeEdge) -> f64 {
+        let (beats, outside) = self.ramp(edge);
+        (beats - outside).clamp(0.0, self.len_beats.max(0.0))
+    }
+
+    /// 端 `edge` から区間の内側へ `inward` 拍の位置でのランプの進度 (0 = 無音側の端、1 = フル)。 fade が無ければ 0。
+    /// 分割の片の端はランプの途中にありうる (張り出し) ので、端でも 0 とは限らない。
+    #[must_use]
+    pub fn progress(&self, edge: FadeEdge, inward: f64) -> f32 {
+        let (beats, outside) = self.ramp(edge);
+        if beats <= 0.0 {
+            return 0.0;
+        }
         #[allow(clippy::cast_possible_truncation)]
-        let p = (offset / ramp).clamp(0.0, 1.0) as f32;
-        p
-    } else {
-        0.0
+        let progress = ((outside + inward) / beats).clamp(0.0, 1.0) as f32;
+        progress
     }
 }
 
@@ -397,45 +432,9 @@ impl Default for ClipContent {
 }
 
 impl ClipContent {
-    /// 窓の末尾が content-local 拍 `prev_end` から `new_end` へ動いた後始末: 隠れていた take の尻を見せ、
-    /// overlay の末尾 event を窓の末尾まで伸ばす (どちらも該当しない content では no-op)。
-    pub fn follow_window_end(&mut self, prev_end: f64, new_end: f64) {
-        self.reveal_take_tail(prev_end, new_end);
-        self.ensure_event_covers_clip(new_end);
-    }
-
-    /// overlay content (image / video / text) の末尾 (`event_start`
-    /// 最大) event を、 その end が `clip_length_beats` に届くよう extend する
-    /// (extend-only)。 単一 event なら clip 全長を覆い「clip 長 = 表示長」を保証。
-    /// 縮めはしない (linked clip / `event > clip` の無害な不整合や多 event の
-    /// 前方タイルは温存)。 Audio / Midi / Automation は時間軸 gate を持たないので
-    /// no-op。
-    pub fn ensure_event_covers_clip(&mut self, clip_length_beats: f64) {
-        macro_rules! extend_last {
-            ($events:expr) => {{
-                if let Some(ev) = $events.iter_mut().max_by(|a, b| {
-                    a.event_start_in_clip_beats
-                        .total_cmp(&b.event_start_in_clip_beats)
-                }) {
-                    let needed = (clip_length_beats - ev.event_start_in_clip_beats).max(0.0);
-                    if ev.event_length_beats < needed {
-                        ev.event_length_beats = needed;
-                    }
-                }
-            }};
-        }
-        match self {
-            ClipContent::Image(c) => extend_last!(c.events),
-            ClipContent::Video(c) => extend_last!(c.events),
-            ClipContent::Text(c) => extend_last!(c.events),
-            _ => {}
-        }
-    }
-
     /// v29: 要素 (note / audio event / automation point) の安定 id を採番
     /// する。 sentinel (0) のみ上書き、 既存非 0 id は counter を bump する
-    /// だけ。 Video / Image / Text の event は単一 event 中心の運用で
-    /// 選択集合を持たないため対象外。
+    /// だけ。 Video / Image の event は選択集合を持たないため対象外 (字幕は要素の列そのものを持たない)。
     pub fn ensure_element_ids(&mut self) {
         fn alloc(id: &mut u32, next: &mut u32) {
             if *id == 0 {
@@ -586,41 +585,24 @@ impl ClipContent {
         }
     }
 
-    /// Borrow the text events slice if this is a `Text` variant.
-    /// v16 (`docs/plan_text_overlay.md` §2.2).
-    pub fn text_events(&self) -> Option<&[TextEvent]> {
+    /// 字幕 1 つの中身 (`Text` 以外は `None`)。
+    pub fn text(&self) -> Option<&TextContent> {
         match self {
-            ClipContent::Text(t) => Some(t.events.as_slice()),
-            ClipContent::Midi(_)
-            | ClipContent::Audio(_)
-            | ClipContent::Automation(_)
-            | ClipContent::Video(_)
-            | ClipContent::Image(_) => None,
+            ClipContent::Text(t) => Some(t),
+            _ => None,
         }
     }
 
-    /// Mutably borrow the events vec for a `Text` variant. v16.
-    pub fn text_events_mut(&mut self) -> Option<&mut Vec<TextEvent>> {
+    /// [`Self::text`] の可変版。
+    pub fn text_mut(&mut self) -> Option<&mut TextContent> {
         match self {
-            ClipContent::Text(t) => Some(&mut t.events),
-            ClipContent::Midi(_)
-            | ClipContent::Audio(_)
-            | ClipContent::Automation(_)
-            | ClipContent::Video(_)
-            | ClipContent::Image(_) => None,
+            ClipContent::Text(t) => Some(t),
+            _ => None,
         }
     }
 }
 
 /// MIDI clip content — a bag of notes positioned in clip-local beats.
-///
-/// `deny_unknown_fields` is required: `ClipContent` is `#[serde(untagged)]`
-/// so the deserializer tries each variant in order until one succeeds.
-/// Without `deny_unknown_fields`, a JSON object with only an `events`
-/// or `points` key would happily deserialize into `MidiContent { notes:
-/// vec![] }` (because every field has a default), making it impossible
-/// to disambiguate variants. With `deny_unknown_fields`, only the
-/// matching variant succeeds.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Encode, Decode)]
 pub struct MidiContent {
     /// Notes are in arbitrary order — readers that care about time
@@ -818,9 +800,9 @@ pub struct AudioEvent {
     /// 写像に触らないので、片を並べた再生・描画は分割前と一致する (クリップの
     /// `content_offset_beats` と同じ窓モデルを event の中に持ち込んだもの)。 分割していない
     /// event は両方 0 (= 旧版の「event = take」そのもの、v41 以前はこれで読める)。
-    #[serde(default, skip_serializing_if = "is_zero_beats")]
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
     pub take_head_beats: f64,
-    #[serde(default, skip_serializing_if = "is_zero_beats")]
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
     pub take_tail_beats: f64,
     /// v42 (r.md #132 残件): **take の安定 id** (content 内)。 `0` = この event 自身が take
     /// (= [`Self::id`])、それ以外は分割の片が継いだ元の event の take。 読み出しは
@@ -867,9 +849,9 @@ pub struct AudioEvent {
     pub fade_in_curve: FadeCurve,
     pub fade_out_curve: FadeCurve,
     /// v42: fade ランプの張り出し ([`EventFade::fade_in_lead_beats`] / `fade_out_trail_beats`)。
-    #[serde(default, skip_serializing_if = "is_zero_beats")]
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
     pub fade_in_lead_beats: f64,
-    #[serde(default, skip_serializing_if = "is_zero_beats")]
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
     pub fade_out_trail_beats: f64,
 
     pub reversed: bool,
@@ -1031,13 +1013,6 @@ pub struct BeatMarker {
 /// position in the clip. Events on the same clip can overlap (= the
 /// preview composite alpha-blends them per #043 wgpu pipeline) or sit
 /// side by side (= split clip).
-///
-/// `#[serde(deny_unknown_fields)]` is required so the `#[serde(untagged)]`
-/// dispatch on `ClipContent` distinguishes `Audio` vs `Video` when the
-/// outer field name (`events`) collides — disjoint inner required fields
-/// (`source_start_frames` vs `source_start_micros`) handle the actual
-/// disambiguation, but denying unknowns here prevents a future field
-/// addition from accidentally widening the match.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Encode, Decode)]
 pub struct VideoContent {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1048,11 +1023,6 @@ pub struct VideoContent {
 /// `VideoSource` (`source_*_micros`) to a position in the clip
 /// (`event_start_in_clip_beats` + `event_length_beats`) and applies
 /// per-event playback parameters (mute / fade).
-///
-/// **Required-field invariant**: `source_start_micros` MUST stay as a
-/// required (no `#[serde(default)]`) field of distinct name from any
-/// required field of `AudioEvent`. The untagged `ClipContent` dispatch
-/// relies on this to disambiguate Video vs Audio JSON.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode)]
 pub struct VideoEvent {
     pub source_id: VideoSourceId,
@@ -1070,9 +1040,7 @@ pub struct VideoEvent {
     /// time-stretch (Shift + edge drag, [`Self::apply_time_stretch`]) changes the speed.
     pub event_length_beats: f64,
     /// Source-relative start position in microseconds (libav
-    /// `AV_TIME_BASE` units). Disjoint from `AudioEvent`'s
-    /// `source_start_frames` so untagged `ClipContent` can dispatch
-    /// unambiguously.
+    /// `AV_TIME_BASE` units).
     pub source_start_micros: u64,
     pub source_end_micros: u64,
 
@@ -1080,7 +1048,8 @@ pub struct VideoEvent {
     /// 何拍後か。 source の時刻は take の頭からの実時間で進む
     /// (`source_micros = source_start_micros + 実時間(take の頭 → 今) × speed`) ので、分割の片は
     /// source の範囲を配り直さずにこれだけを進める ([`AudioEvent::take_head_beats`] と同じ窓モデル)。
-    #[serde(default, skip_serializing_if = "is_zero_beats")]
+    /// 左端を頭より前へ伸ばすと負になり、伸ばした分は最初のコマで止まる。
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
     pub take_head_beats: f64,
     /// r.md #152: **再生速度** (source の進みが実時間の何倍か)。 `1.0` = 等速、`0.5` = 半分の速さ。
     /// クリップの time-stretch (Shift + 端 drag) が書く — 長さを `k` 倍にすると速度は `1/k` 倍に
@@ -1100,9 +1069,9 @@ pub struct VideoEvent {
     pub fade_in_curve: FadeCurve,
     pub fade_out_curve: FadeCurve,
     /// v42: fade ランプの張り出し ([`EventFade::fade_in_lead_beats`] / `fade_out_trail_beats`)。
-    #[serde(default, skip_serializing_if = "is_zero_beats")]
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
     pub fade_in_lead_beats: f64,
-    #[serde(default, skip_serializing_if = "is_zero_beats")]
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
     pub fade_out_trail_beats: f64,
 }
 
@@ -1204,12 +1173,6 @@ impl ImageSourcePath {
 /// applies uniformly. Multiple events on the same clip can overlap
 /// (= the preview composite alpha-blends them, top-event-wins by
 /// emit order) or sit side by side (= splittable PiP montage).
-///
-/// `#[serde(deny_unknown_fields)]` is required so `#[serde(untagged)]`
-/// `ClipContent` distinguishes `Image` vs `Audio` / `Video`: the
-/// disjoint required field is `ImageEvent.opacity`, absent from both
-/// `AudioEvent` and `VideoEvent`. Denying unknowns prevents a future
-/// field addition from widening the match unexpectedly.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Encode, Decode)]
 pub struct ImageContent {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1220,12 +1183,6 @@ pub struct ImageContent {
 /// `ImageSource` to a position in the clip
 /// (`event_start_in_clip_beats` + `event_length_beats`) and a PiP
 /// rect in normalized 0-1 preview coordinates.
-///
-/// **Required-field invariant**: `opacity` MUST stay as a required
-/// (no `#[serde(default)]`) field of distinct name from any required
-/// field of `AudioEvent` and `VideoEvent`. The untagged `ClipContent`
-/// dispatch relies on this to disambiguate Image vs Audio / Video
-/// JSON.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode)]
 pub struct ImageEvent {
     pub source_id: ImageSourceId,
@@ -1233,9 +1190,14 @@ pub struct ImageEvent {
     pub event_start_in_clip_beats: f64,
     /// Duration of the event in clip-local beats. The source has no
     /// inherent duration — the user freely extends the event by
-    /// drag-trim (an animated GIF / APNG / WebP loops from the event
-    /// start for as long as the event lasts).
+    /// drag-trim (an animated GIF / APNG / WebP loops for as long as
+    /// the event lasts, phase-anchored by [`Self::take_head_beats`]).
     pub event_length_beats: f64,
+    /// v55: 見えている先頭が、アニメーション画像 (GIF / APNG / WebP) の頭から何拍後か
+    /// ([`VideoEvent::take_head_beats`] と同じ窓モデル)。 分割の片は続きのコマから始まり、左端を外へ伸ばすと
+    /// 負になる (頭から逆にたどった続きが映る)。 静止画では何にも効かない。
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub take_head_beats: f64,
     /// r.md #152: アニメーション画像 (GIF / APNG / WebP) の **再生速度** (`1.0` = 等速)。
     /// クリップの time-stretch (Shift + 端 drag) が書く ([`Self::apply_time_stretch`]、
     /// [`VideoEvent::speed`] と同じ意味)。 静止画では何にも効かない。 読み出しは
@@ -1287,9 +1249,9 @@ pub struct ImageEvent {
     pub fade_in_curve: FadeCurve,
     pub fade_out_curve: FadeCurve,
     /// v42: fade ランプの張り出し ([`EventFade::fade_in_lead_beats`] / `fade_out_trail_beats`)。
-    #[serde(default, skip_serializing_if = "is_zero_beats")]
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
     pub fade_in_lead_beats: f64,
-    #[serde(default, skip_serializing_if = "is_zero_beats")]
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
     pub fade_out_trail_beats: f64,
 }
 
@@ -1299,6 +1261,7 @@ impl Default for ImageEvent {
             source_id: 0,
             event_start_in_clip_beats: 0.0,
             event_length_beats: 0.0,
+            take_head_beats: 0.0,
             speed: 1.0,
             // PiP rect defaults to "full screen" so a freshly-dropped
             // image immediately shows something visible; the user can
@@ -1397,147 +1360,6 @@ impl MouthMap {
     }
 }
 
-/// Text clip content — `docs/plan_text_overlay.md` §2.2 (v16)。 単一行
-/// の text overlay。 1 clip = 1 text、 複数行は禁止 (\n を含む `text`
-/// は描画時に最初の改行で truncate するか、 model 側で reject する)。
-///
-/// `#[serde(deny_unknown_fields)]` は `ClipContent` の `#[serde(untagged)]`
-/// dispatch のため必須。 `TextEvent.text` 等の disjoint required field で
-/// Audio / Video / Image / Automation / MIDI と判別される。
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Encode, Decode)]
-pub struct TextContent {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub events: Vec<TextEvent>,
-}
-
-/// `TextEvent.align` 用 enum。 horizontal alignment 3 選択
-/// (`docs/plan_text_overlay.md` §1.5)。 vertical は単一行 text のため
-/// 常に center (= box の縦中央 baseline) 固定。
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Encode, Decode,
-)]
-pub enum TextAlign {
-    #[default]
-    Left,
-    Center,
-    Right,
-}
-
-/// One playable text event inside a `TextContent` (`docs/plan_text_overlay.md`
-/// §2.2)。 単一行 text、 PiP rect + font + color + outline + shadow + rotation
-/// 等の描画属性を持つ。 image PiP の `(x, y, w, h)` は project resolution の
-/// letterbox 内 normalized 0..=1 で展開される (= 画像 PiP と同 idiom、 window
-/// resize で aspect 維持)。
-///
-/// **JSON disambiguation required field**: `text: String` と
-/// `font_family: String` の同時保持で他 variant と disjoint。 ただし
-/// `ImageEvent` も `String` field を間接保持していないので衝突無し。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode)]
-pub struct TextEvent {
-    /// 表示する文字列 (単一行、 UTF-8、 改行禁止)。
-    pub text: String,
-    /// system font 名 (例 `"Yu Gothic"` / `""` で default)。 glyphon が
-    /// 解決失敗時は fallback chain で代替。
-    pub font_family: String,
-    /// project resolution 基準 px (= 1920x1080 で 48 px なら 48.0)。
-    pub font_size_px: f32,
-    /// 塗り色 RGBA (0.0..=1.0)。
-    pub fill_color: [f32; 4],
-    /// アウトライン色 RGBA。 `outline_width_px == 0.0` ならアウトライン無効。
-    pub outline_color: [f32; 4],
-    /// アウトライン太さ (project resolution 基準 px、 0.0 で無効)。
-    pub outline_width_px: f32,
-    /// ドロップシャドウ色 RGBA。 `shadow_offset == (0, 0)` && `shadow_blur
-    /// == 0.0` && color alpha == 0.0 のとき shadow 無し。
-    pub shadow_color: [f32; 4],
-    /// シャドウオフセット (project resolution 基準 px、 (dx, dy))。
-    pub shadow_offset_px: (f32, f32),
-    /// シャドウぼかし半径 (project resolution 基準 px、 0.0 で hard shadow)。
-    pub shadow_blur_px: f32,
-    /// horizontal alignment (vertical は単一行 text で center 固定)。
-    pub align: TextAlign,
-    /// Clip-local beat (image / audio event と同 idiom)。
-    pub event_start_in_clip_beats: f64,
-    pub event_length_beats: f64,
-    /// PiP rect in normalized 0-1 letterbox coordinates (image と同 idiom)。
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-    /// 全体 opacity (0..=1)。 fade envelope と multiply。
-    pub opacity: f32,
-    /// box 中心を旋回中心とする 2D 回転 (radians、 clockwise positive)。
-    pub rotation_radians: f32,
-    pub muted: bool,
-    pub fade_in_beats: f64,
-    pub fade_out_beats: f64,
-    pub fade_in_curve: FadeCurve,
-    pub fade_out_curve: FadeCurve,
-    /// v42: fade ランプの張り出し ([`EventFade::fade_in_lead_beats`] / `fade_out_trail_beats`)。
-    #[serde(default, skip_serializing_if = "is_zero_beats")]
-    pub fade_in_lead_beats: f64,
-    #[serde(default, skip_serializing_if = "is_zero_beats")]
-    pub fade_out_trail_beats: f64,
-    /// v42 (r.md #132 残件、2026-09-15 ユーザー決定): **分割でできた続きの片**。 字幕は出すが
-    /// VOICEVOX の読み上げは始めない — 1 つの文は最初の片だけが 1 回読み、続きの片はその
-    /// 読み上げの間も字幕を切れ目なく出し続ける (ノートの後ろの片を長音「ー」にするのと同じ
-    /// 考え方)。 片を単独で動かしても、最初の片を消しても続きの片は読み上げを始めない
-    /// (「ー」が歌い直さないのと同じ)。 Glue (`J`) で前の片とつなぐと元の 1 つに戻る。
-    /// 読み上げの判定は [`TextEvent::starts_reading`] 1 本を通す。
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub continuation: bool,
-    /// `docs/plan_daw_screen_mv.md` P7: **歌詞の字幕**。`Some(歌声トラックの id)` なら `text` の代わりに、
-    /// そのトラックでいま鳴っている歌声クリップの本文の 1 行を出し、歌った所まで wipe する
-    /// (`common::lyric_karaoke`)。読み上げはしない ([`Self::starts_reading`])。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lyric_track: Option<u32>,
-}
-
-impl TextEvent {
-    /// この event が **読み上げを始める**か: 本文があり、分割の続きの片 ([`Self::continuation`])
-    /// ではない。 sequencer の読み上げトリガ・VOICEVOX へ渡す読み上げの一覧・口パクの入力が
-    /// 全部これを通る (どれか 1 つでも続きの片を読むと、切り口ごとに同じ文を読み直す)。
-    #[must_use]
-    pub fn starts_reading(&self) -> bool {
-        !self.text.is_empty() && !self.continuation && self.lyric_track.is_none()
-    }
-}
-
-impl Default for TextEvent {
-    fn default() -> Self {
-        Self {
-            text: String::new(),
-            font_family: String::new(),
-            font_size_px: 64.0,
-            fill_color: [1.0, 1.0, 1.0, 1.0],
-            outline_color: [0.0, 0.0, 0.0, 1.0],
-            outline_width_px: 0.0,
-            shadow_color: [0.0, 0.0, 0.0, 0.5],
-            shadow_offset_px: (0.0, 0.0),
-            shadow_blur_px: 0.0,
-            align: TextAlign::Center,
-            event_start_in_clip_beats: 0.0,
-            event_length_beats: 0.0,
-            // 既定 PiP rect = 「中央付近の横帯」 (= 標準 title 位置)。
-            x: 0.0,
-            y: 0.4,
-            w: 1.0,
-            h: 0.2,
-            opacity: 1.0,
-            rotation_radians: 0.0,
-            muted: false,
-            fade_in_beats: 0.0,
-            fade_out_beats: 0.0,
-            fade_in_curve: FadeCurve::Linear,
-            fade_out_curve: FadeCurve::Linear,
-            fade_in_lead_beats: 0.0,
-            fade_out_trail_beats: 0.0,
-            continuation: false,
-            lyric_track: None,
-        }
-    }
-}
-
 /// A free-time note inside a clip. `start_beat` is relative to the clip
 /// start; `duration_beats` is the note length. `pitch` is a MIDI key
 /// (0..=127), `velocity` is 0..=127. `lyric` is attached for VOICEVOX
@@ -1615,8 +1437,7 @@ impl Default for Note {
 //   `ContentId` in `Song.clip_contents` — the same shared store MIDI / Audio
 //   clips use, so linked / independent copy machinery transparently applies.
 // - `ClipContent::Automation(AutomationContent { points })` stores the actual
-//   curve data. `#[serde(untagged)]` dispatch on `ClipContent` picks the
-//   variant based on the disjoint field set (`notes` / `events` / `points`).
+//   curve data.
 
 
 impl crate::model::ClipWindow for Clip {
@@ -1644,12 +1465,19 @@ impl crate::model::ClipWindow for Clip {
     fn set_window_offset(&mut self, v: f64) {
         self.content_offset_beats = v;
     }
-    fn clear_overhang(&mut self, lead: bool, tail: bool) {
-        if lead {
+    fn cut_edges(&mut self, head: f64, tail: f64) {
+        if head > 0.0 {
             self.xfade_lead_beats = 0.0;
         }
-        if tail {
+        if tail > 0.0 {
             self.xfade_tail_beats = 0.0;
         }
+        self.fade = ClipFade::of(&self.window_fade().narrowed(head, tail));
+    }
+    fn sanitize_edges(&mut self) {
+        self.fade.sanitize();
+    }
+    fn mark_continuation(&mut self) {
+        self.continuation = true;
     }
 }

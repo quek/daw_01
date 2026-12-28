@@ -630,6 +630,8 @@ pub struct EngineShared {
     pub worker: ArcSwapOption<WorkerRig>,
     /// Global Sampler のリングのミラー ([`DeviceBundle`] に載せる元)。
     pub sampler: ArcSwapOption<SamplerRig>,
+    /// 鳴っている FM4 の中身 (画面ごとの書き出しだけが読む)。検査では `None`。
+    pub fm4_view: Option<Arc<common::fm4_view::Fm4ViewBridge>>,
     /// Set by the export thread while it owns the audio path. CPAL
     /// callback skips its `process_buffer` and writes silence so the
     /// export render can drive `plugin.process()` exclusively.
@@ -673,6 +675,7 @@ impl EngineShared {
             projects: ArcSwap::from_pointee(HashMap::new()),
             worker: ArcSwapOption::empty(),
             sampler: ArcSwapOption::empty(),
+            fm4_view: None,
             export_running: AtomicBool::new(false),
             export_cancel: AtomicBool::new(false),
             live_rendering: AtomicBool::new(false),

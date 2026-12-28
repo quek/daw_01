@@ -62,7 +62,7 @@ pub enum AutomationTarget {
     /// v16 (`docs/plan_text_overlay.md` §2.3): text overlay の各 field を
     /// automation。 計 23 lane (位置 4 + 形 3 + fill RGBA + outline RGBA + width +
     /// shadow RGBA + offset xy + blur)。 image と同じく track-level、 text clip が
-    /// 存在する時間範囲だけ lane 値が `TextEvent.<field>` を override。
+    /// 存在する時間範囲だけ lane 値が `TextContent.<field>` を override。
     TextBuiltin(TextBuiltinParam),
     /// v19 (`docs/plan_tachie_group_transform.md` §4.3): 親グループトラックの
     /// 2D affine + opacity を automation する。`TrackBuiltin` (volume/pan) と同じ
@@ -156,8 +156,8 @@ pub enum TrackBuiltinParam {
 }
 
 /// v16 (`docs/plan_text_overlay.md` §2.3): text overlay の各 field
-/// selector。 計 23 variants で TextEvent 全描画属性 + 位置 + 形を
-/// automation 可能。 lane の値は plain (= TextEvent field と同単位)、
+/// selector。 計 23 variants で `TextContent` の全描画属性 + 位置 + 形を
+/// automation 可能。 lane の値は plain (= `TextContent` の field と同単位)、
 /// normalize 経路 (= UI 表示の 0..=1) は `common::automation::target_range` が
 /// target ごとに定義 (Color channel は 0..=1 そのまま、 size / outline width /
 /// shadow offset / blur は px の値域)。
@@ -544,7 +544,7 @@ impl AutomationClip {
     /// song-absolute 拍 → content-local 拍。
     #[must_use]
     pub fn song_to_content_beat(&self, song_beat: f64) -> f64 {
-        song_beat - self.content_origin_beat()
+        self.content_offset_beats + (song_beat - self.start_beat)
     }
 
     /// この clip が見せる content の窓 `[offset, offset + length)` (content-local 拍)。
@@ -649,8 +649,6 @@ impl crate::model::ClipWindow for AutomationClip {
     fn set_window_offset(&mut self, v: f64) {
         self.content_offset_beats = v;
     }
-    /// オートメーションクリップは窓の外へ張り出さない。
-    fn clear_overhang(&mut self, _lead: bool, _tail: bool) {}
 }
 
 impl AutomationLane {
@@ -668,42 +666,28 @@ impl AutomationLane {
         changed
     }
 
-    /// `beat` を厳密にまたぐ automation クリップを 2 つに割る (**窓を割るだけ**)。
+    /// `beat` をまたぐ automation クリップを 2 つに割る (**窓を割るだけ**)。
     ///
     /// automation の point は幅を持たないので content は切らない — 窓の外の point も
-    /// 補間には効くので、境界に point を挿す必要も無い。 返り値は分割したか。
-    pub fn split_at(&mut self, beat: f64) -> bool {
-        const EPS: f64 = 1e-9;
-        let targets: Vec<usize> = self
-            .clips
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| {
-                c.start_beat < beat - EPS && c.start_beat + c.length_beats > beat + EPS
-            })
-            .map(|(i, _)| i)
-            .collect();
-        if targets.is_empty() {
-            return false;
-        }
+    /// 補間には効くので、境界に point を挿す必要も無い。
+    pub fn split_at(&mut self, beat: f64) {
+        use crate::model::ClipWindow;
         let mut next = self.next_free_clip_id();
         let mut rights: Vec<AutomationClip> = Vec::new();
-        for i in targets {
-            let c = &mut self.clips[i];
-            let (start, len, off) = (c.start_beat, c.length_beats, c.content_offset_beats);
-            let cut = beat - start;
-            let mut right = c.clone();
-            c.length_beats = cut;
-            right.id = next;
-            next += 1;
-            right.start_beat = beat;
-            right.length_beats = len - cut;
-            right.content_offset_beats = off + cut;
-            rights.push(right);
+        for c in &mut self.clips {
+            let (start, end) = (c.start_beat, c.start_beat + c.length_beats);
+            if !crate::model::cuts_span(beat, start, end) {
+                continue;
+            }
+            if let Some(mut right) = c.piece(beat, end) {
+                right.id = next;
+                next += 1;
+                rights.push(right);
+            }
+            c.trim_to(start, beat);
         }
         self.next_clip_id = next;
         self.clips.extend(rights);
-        true
     }
 
     /// 既存の重なりを解消する (読み込み時の移行、後ろ勝ち・冪等)。

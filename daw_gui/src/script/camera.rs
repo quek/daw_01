@@ -57,7 +57,7 @@ pub(super) fn daw_app_set_screen_layout(_this: &JsValue, args: &[JsValue], ctx: 
             let devices = app.cur.song_doc.song().chain_devices(common::model::ChainRef::Track(track));
             let devices = devices.map_or(&[][..], Vec::as_slice);
             common::model::for_each_native(devices, &mut |n| ids.push(n.id));
-            ids.extend(common::model::plugins(devices).filter(|p| p.plugin_id == common::plugin_db::BUILTIN_ID_FM4).map(|p| p.id));
+            ids.extend(common::model::plugins(devices).filter(|p| p.is_fm4()).map(|p| p.id));
             let keys = ids.into_iter().map(common::model::RackPanelKey::Device);
             app.cur.view.look.open_rack_panels = if open { keys.collect() } else { Default::default() };
         }

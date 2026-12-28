@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use common::model::{Clip, ClipContent, ClipKey, LaneRef};
 use common::plugin_db::{PluginDatabase, PluginEntry};
 use common::plugin_format::PluginFormat;
 use common::protocol::{AudioCommand, PluginCommand, PluginEvent};
@@ -12,7 +13,11 @@ use daw_gui::app::{AppData, AppEvent};
 use daw_gui::dispatcher::{
     BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher,
 };
+use daw_gui::event_split::{SplitAt, SplitJoinEvent, SplitSurface};
 use daw_gui::widgets::select_modifier::SelectModifier;
+
+/// [`build_app`] の 1 本目のトラックの id。
+const FIRST_TRACK: u32 = 1;
 
 fn entry(id: &str, name: &str, instrument: bool, path: &str) -> PluginEntry {
     PluginEntry {
@@ -102,6 +107,45 @@ pub fn select_track_single(app: &mut AppData, idx: usize) {
     let visible: Vec<u32> = app.cur.song_doc.song().tracks.iter().map(|t| t.id).collect();
     let id = visible[idx];
     app.apply_select_tracks(id, SelectModifier::Single, &visible);
+}
+
+/// 1 本目のトラックに `(開始拍, 長さ, 中身)` のクリップを並べる (id は並びの順に 1 から)。120 BPM = 1 拍 0.5 秒。
+pub fn app_with_clips(clips: impl IntoIterator<Item = (f64, f64, ClipContent)>) -> AppData {
+    let (mut app, _audio, _plugin, _d) = build_app();
+    app.edit_song(|song| {
+        song.bpm = 120.0;
+        let clips = clips.into_iter().zip(1..).map(|((start_beat, length_beats, content), id)| {
+            Clip { id, start_beat, length_beats, content_id: song.alloc_content(content, String::new()), ..Clip::default() }
+        });
+        let clips = clips.collect();
+        let track = &mut song.tracks[0];
+        track.clips = clips;
+        track.next_clip_id = 100;
+    });
+    app
+}
+
+/// 1 本目のトラックのクリップ。
+pub fn clip_key(clip_id: u32) -> ClipKey {
+    ClipKey { track_id: FIRST_TRACK, clip_id }
+}
+
+/// 1 本目のトラックの拍 `[start_beat, end_beat)` を範囲で選ぶ。
+pub fn select_range(app: &mut AppData, start_beat: f64, end_beat: f64) {
+    app.handle_event(AppEvent::SetTimeSelection { start_beat, end_beat, lanes: vec![LaneRef::Track(FIRST_TRACK)] });
+}
+
+/// 1 本目のトラックのクリップ `clip_id` を拍 `beat` で割る (アレンジの `E`)。
+pub fn split_clip(app: &mut AppData, clip_id: u32, beat: f64) {
+    app.cur.peph.arrangement_hover_clip = Some(clip_key(clip_id));
+    app.cur.peph.arrangement_hover_beat = Some(beat);
+    let at = SplitAt::Cursor { snap: false };
+    app.handle_event(AppEvent::SplitJoin(SplitJoinEvent::Split { surface: SplitSurface::Clips, at }));
+}
+
+/// 選んでいる範囲のクリップをつなぐ (アレンジの `J`)。
+pub fn join_range(app: &mut AppData) {
+    app.handle_event(AppEvent::SplitJoin(SplitJoinEvent::Join { surface: SplitSurface::Clips }));
 }
 
 /// 楽器 (test.synth) を track 0 に picker 経由でロードし、plugin_host からの

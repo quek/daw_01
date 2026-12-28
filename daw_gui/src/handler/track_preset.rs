@@ -222,7 +222,7 @@ mod tests {
     use common::app_dirs::AppDirs;
     use common::model::{
         AutomationTarget, Clip, ClipContent, ImageContent, ImageEvent, ImageSource, ImageSourcePath, ModRouting, ModSource, MouthMap, Polarity,
-        TextContent, TextEvent, Track, TrackBuiltinParam,
+        TextContent, Track, TrackBuiltinParam,
     };
 
     use crate::app::AppEvent;
@@ -259,8 +259,8 @@ mod tests {
             let open = image(song, &media.join("b/体.png"), b"mouth");
             let event = ImageEvent { source_id: body, event_length_beats: 4.0, ..ImageEvent::default() };
             let picture = song.alloc_content(ClipContent::Image(ImageContent { events: vec![event] }), "絵".into());
-            let event = TextEvent { event_length_beats: 4.0, lyric_track: Some(VOCAL), ..TextEvent::default() };
-            let lyric = song.alloc_content(ClipContent::Text(TextContent { events: vec![event] }), "字幕".into());
+            let lyric = TextContent { lyric_track: Some(VOCAL), ..TextContent::default() };
+            let lyric = song.alloc_content(ClipContent::Text(lyric), "字幕".into());
             let clip = |id, content_id, start_beat| Clip { id, content_id, start_beat, length_beats: 4.0, ..Clip::default() };
             let source_id = song.alloc_mod_source_id();
             song.mod_sources.push(ModSource { id: source_id, owner_track_id: MOUTH, color: [1.0; 3], kind: Default::default(), enabled: true });
@@ -339,7 +339,7 @@ mod tests {
         let content = |i: usize| &song.clip_contents[&mouth.clips[i].content_id];
         assert_eq!(bytes(content(0).image_events().unwrap()[0].source_id), b"body");
         assert_eq!(bytes(mouth.mouth_map.as_ref().unwrap().a), b"mouth");
-        assert_eq!(content(1).text_events().unwrap()[0].lyric_track, Some(vocal.id));
+        assert_eq!(content(1).text().unwrap().lyric_track, Some(vocal.id));
         let source = song.mod_sources.iter().find(|m| m.id == mouth.mod_routings[0].source_id).unwrap();
         assert_eq!(source.owner_track_id, mouth.id);
 
@@ -384,7 +384,7 @@ mod tests {
         let find = |name: &str| song.tracks.iter().find(|t| t.name == name).unwrap();
         let (vocal, mouth) = (find("歌"), song.tracks.iter().find(|t| t.name == "口" && t.parent_group_id == Some(find("立ち絵").id)).unwrap());
         assert_eq!(song.mod_sources.iter().map(|m| (m.id, m.owner_track_id)).collect::<Vec<_>>(), [(mouth.mod_routings[0].source_id, mouth.id)]);
-        let lyric = song.clip_contents[&mouth.clips[1].content_id].text_events().unwrap()[0].lyric_track;
+        let lyric = song.clip_contents[&mouth.clips[1].content_id].text().unwrap().lyric_track;
         assert_eq!(lyric, Some(vocal.id));
     }
 

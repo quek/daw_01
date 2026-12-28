@@ -708,46 +708,14 @@ impl AppData {
         self.selected_audio_event_indices().last().copied()
     }
 
-    /// 代表クリップ `rep` が `ClipContent::Image` で、窓に見えている片があれば、画像クリップの帯の欄のうち
-    /// **代表から読むもの** (「A」のレーンの有無・dblclick で戻す大きさ・フェードの上限) を返す。値の欄は
-    /// 選んでいる全部を畳む (`InspectorSelection::fold_*`)。
-    pub fn inspector_image_event_summary(
-        &self,
-        rep: crate::handler::selection_view::LiveClip<'_>,
-    ) -> Option<InspectorImageEventSummary> {
-        // 値は窓に見えている最初のひと続きから読む (`handler::clip_window`)。
-        let events_of = common::model::ClipContent::image_events;
-        let (event, fade) = self.clip_edit_anchor(self.clip_shown_targets_of(rep.clip, events_of)?, events_of, None)?;
-        let has_lane = |field: common::model::ImageBuiltinParam| {
-            rep.track.automation_lanes.iter().any(|l| {
-                matches!(l.target, common::model::AutomationTarget::ImageBuiltin(p) if p == field)
-            })
-        };
-        Some(InspectorImageEventSummary {
-            x_automated: has_lane(common::model::ImageBuiltinParam::X),
-            y_automated: has_lane(common::model::ImageBuiltinParam::Y),
-            w_automated: has_lane(common::model::ImageBuiltinParam::W),
-            h_automated: has_lane(common::model::ImageBuiltinParam::H),
-            opacity_automated: has_lane(common::model::ImageBuiltinParam::Opacity),
-            rotation_automated: has_lane(common::model::ImageBuiltinParam::Rotation),
-            w: event.w,
-            h: event.h,
-            fade_max_beats: fade.len_beats,
-        })
-    }
-
     /// set_clip_audio_event_* 系の集約 helper: `target` clip の編集が効く片
     /// ([`Self::audio_edit_targets`] = Audio Editor の選択、無ければ窓に見えている片) を、窓の中で
-    /// ひと続きの片ごとに 1 つの event として `f` で編集する (`common::model::edit_runs`)。 戻り値は
-    /// 「実際に何らかの event を更新したか」 (= caller が edit buffer resync を呼ぶかの判断に使う)。
-    pub(crate) fn mutate_audio_events_in_clip<F>(&mut self, target: ClipKey, f: F) -> bool
-    where
-        F: FnMut(&mut common::model::AudioEvent),
-    {
-        let Some(targets) = self.audio_edit_targets(target) else {
-            return false;
-        };
-        self.edit_event_runs(targets, common::model::ClipContent::audio_events_mut, f)
+    /// ひと続きの片ごとに 1 つの event として `f` で編集する (`common::model::edit_runs`)。 audio clip で
+    /// なければ何もしない。
+    pub(crate) fn mutate_audio_events_in_clip(&mut self, target: ClipKey, f: impl FnMut(&mut common::model::AudioEvent)) {
+        if let Some(targets) = self.audio_edit_targets(target) {
+            self.edit_event_runs(targets, common::model::ClipContent::audio_events_mut, f);
+        }
     }
 
     /// **時間写像を変える編集** (移調 / 逆再生 / 伸縮 mode) を [`Self::mutate_audio_events_in_clip`] と
@@ -760,7 +728,7 @@ impl AppData {
         target: ClipKey,
         changes: impl Fn(&common::model::AudioEvent) -> bool,
         mut f: impl FnMut(&mut common::model::AudioEvent),
-    ) -> bool {
+    ) {
         let song = self.cur.song_doc.song();
         // クリップの窓の中の平均テンポで測る (テンポカーブのある曲でも、窓ちょうどの event の終わりが合う)。
         let secs_per_beat = song.clip_by_key(target).filter(|c| c.length_beats > 0.0).map_or_else(
@@ -787,27 +755,17 @@ impl AppData {
                 e.rebase_take(fpb);
             }
             f(e);
-        })
+        });
     }
 
     /// B12-manual (r.md #8): `audio_editor_clip` の `event_idx` 番目 AudioEvent の
     /// `beat_markers` に `f` を適用する (= warp marker 手動編集)。 `mutate_audio_events_in_clip`
     /// と違い選択ではなく特定 event を対象にする (marker drag/add/delete は対象 event が確定して
-    /// いるため)。 適用したら plugin host へ song を sync。 戻り値 = 実際に適用したか。
-    pub(crate) fn mutate_warp_markers<F>(&mut self, event_idx: usize, f: F) -> bool
-    where
-        F: FnOnce(&mut Vec<common::model::BeatMarker>),
-    {
-        let Some(target) = self.cur.peph.audio_editor_clip else {
-            return false;
-        };
-        let Some(content_id) = self
-            .cur.song_doc.song()
-            .track_by_id(target.track_id)
-            .and_then(|t| t.clip_by_id(target.clip_id))
-            .map(|c| c.content_id)
-        else {
-            return false;
+    /// いるため)。
+    pub(crate) fn mutate_warp_markers(&mut self, event_idx: usize, f: impl FnOnce(&mut Vec<common::model::BeatMarker>)) {
+        let clip = self.cur.peph.audio_editor_clip.and_then(|target| self.cur.song_doc.song().clip_by_key(target));
+        let Some(content_id) = clip.map(|c| c.content_id) else {
+            return;
         };
         self.edit_song(|song| {
             if let Some(common::model::ClipContent::Audio(audio)) =
@@ -815,25 +773,17 @@ impl AppData {
                 && let Some(event) = audio.events.get_mut(event_idx)
             {
                 f(&mut event.beat_markers);
-                true
-            } else {
-                false
             }
-        }) == Some(true)
+        });
     }
 
     /// `target` clip が `ClipContent::Image` の場合、 窓に見えている ImageEvent (ひと続きは 1 つとして)
     /// に `f` を適用する (image clip は audio_editor のような per-event 選択 UI を持たない、
-    /// `handler::clip_window`)。 戻り値は「実際に何らかの event を更新したか」 (= caller が edit buffer
-    /// resync を呼ぶかの判断に使う)。
-    pub(crate) fn mutate_image_events_in_clip<F>(&mut self, target: ClipKey, f: F) -> bool
-    where
-        F: FnMut(&mut common::model::ImageEvent),
-    {
-        let Some(targets) = self.clip_shown_targets(target, common::model::ClipContent::image_events) else {
-            return false;
-        };
-        self.edit_event_runs(targets, common::model::ClipContent::image_events_mut, f)
+    /// `handler::clip_window`)。
+    pub(crate) fn mutate_image_events_in_clip(&mut self, target: ClipKey, f: impl FnMut(&mut common::model::ImageEvent)) {
+        if let Some(targets) = self.clip_shown_targets(target, common::model::ClipContent::image_events) {
+            self.edit_event_runs(targets, common::model::ClipContent::image_events_mut, f);
+        }
     }
 
     /// 単一デバイスチェーン (`docs/plan_linear_chain.md` §5): `Track.devices`

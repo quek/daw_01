@@ -103,6 +103,27 @@ fn meters_move_with_the_exported_sound() {
     }
 }
 
+/// 内蔵シンセ FM4 の図 (エンベロープの上の今の位置と、鳴っている波形) が、書き出した音に合わせて動く。
+#[test]
+#[ignore = "make test-wayland"]
+fn fm4_moves_with_the_exported_sound() {
+    wl_support::write_empty_plugin_db();
+    let tmp = tempfile::tempdir().unwrap();
+    let out = screen_export_support::out_dir(tmp.path());
+    run_script("screen_export_fm4.js", &[format!("out={}", out.display())], tmp.path());
+
+    // ラックの FM4 のエンベロープの図 (1600x1100 の絵の中の位置)。鍵盤を押しているのは 0.5〜1 秒。
+    let view = screen_export_support::frames(&out.join("fm4.mp4"), "crop=322:86:20:824", 322 * 86);
+    assert_eq!(view.len(), 90);
+    let moved = |from: f64, to: f64| {
+        screen_export_support::changed(&view[(from * 30.0) as usize], &view[(to * 30.0) as usize])
+    };
+    assert!(moved(0.0, 0.4) < 50, "鳴る前は動かない: {}", moved(0.0, 0.4));
+    assert!(moved(0.4, 0.6) > 1000, "鳴り始めると動く: {}", moved(0.4, 0.6));
+    assert!(moved(0.6, 0.9) > 1000, "鳴っている間も動く: {}", moved(0.6, 0.9));
+    assert!(moved(0.4, 2.0) < 50, "鳴り終わると元に戻る: {}", moved(0.4, 2.0));
+}
+
 /// カメラ ON の間、窓の画面がショットに従う (手で動かすと外れ、シーク / 再生で戻り、OFF で元の画面へ戻る)。
 /// 判定は script の中。
 #[test]

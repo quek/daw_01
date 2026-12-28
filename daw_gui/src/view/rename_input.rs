@@ -24,7 +24,7 @@ pub(crate) fn draw(
         return false;
     };
     let resp = inline_field::draw(ui, InlineField::Rename, rect, |ui| {
-        ui.text_input_at_focused(("inline_rename", target, surface), rect, text, &ui.text_input_style(), |text| {
+        ui.text_input_at_focused(("inline_rename", app.pk(), target, surface), rect, text, &ui.text_input_style(), |text| {
             Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::RenameTextChanged { target, text }))
         })
     });

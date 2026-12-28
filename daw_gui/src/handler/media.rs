@@ -230,16 +230,9 @@ impl AppData {
                 }
             };
             // r.md #87: ランチャーのセルへ落としたときは **arrangement ではなく
-            // その行のセル**に置く。列は表示順 index で来るので、ここで
-            // `ensure_scene_at` が実体化する (load 時に列を補わない規約のまま)。
-            let cell_scene = cell_index.map(|i| song.ensure_scene_at(i));
-            place_audio_clip(
-                &mut song.tracks[dest_idx],
-                cell_scene,
-                next_start_beat,
-                place_len,
-                content_id,
-            );
+            // その行のセル**に置く。
+            let clip = Clip { start_beat: next_start_beat, length_beats: place_len, content_id, ..Clip::default() };
+            place_imported_clip(song, dest_idx, cell_index, clip);
             (source_id, new_track_id)
         }) else {
             return false;
@@ -573,14 +566,13 @@ impl AppData {
                     }
                 };
                 // r.md #87: セルへ落としたときは **アレンジではなくその行のセル**へ。
-                place_new_clip(
-                    song,
-                    place_idx,
-                    cell_idx,
-                    next_start_beat,
-                    image_clip_length_beats,
-                    i_content_id,
-                );
+                let clip = Clip {
+                    start_beat: next_start_beat,
+                    length_beats: image_clip_length_beats,
+                    content_id: i_content_id,
+                    ..Clip::default()
+                };
+                place_imported_clip(song, place_idx, cell_idx, clip);
                 new_track_id
             }) else {
                 return;
@@ -617,41 +609,29 @@ impl AppData {
 
     /// docs/plan_text_clip_creation.md: 空きレーン右クリック → "Text クリップ" 経路。
     /// `track_id` の track の `start_beat` 位置に `ClipContent::Text` clip を 1 個追加する。
-    /// clip は default 体裁 ("Title" / 64px / 中央横帯) の単一 `TextEvent` を持つ。
+    /// 字幕は default 体裁 ("Title" / 64px / 中央横帯)。
     /// 「text トラック」 は存在せず (v16 で全 track 統一済み)、 text は他 clip と同じく
     /// 任意の track 上にタイムラインで生成する。 content / styles は inspector、 PiP rect は
     /// preview drag で編集。 clip 長は他 clip 生成 (`create_clip`) と同じ `DEFAULT_CLIP_LENGTH`。
     pub(crate) fn add_text_clip_to_track(&mut self, track_id: u32, start_beat: f64) {
-        let Some(track_idx) = self.cur.song_doc.song().track_index_by_id(track_id) else {
+        if self.cur.song_doc.song().track_by_id(track_id).is_none() {
             return;
-        };
+        }
         let start_beat = start_beat.max(0.0);
         let length_beats = DEFAULT_CLIP_LENGTH;
 
-        let Some(new_clip_id) = self.edit_song(|song| {
+        let Some(Some(new_clip_id)) = self.edit_song(|song| {
             let content_id = song.alloc_content(
                 common::model::ClipContent::Text(common::model::TextContent {
-                    events: vec![common::model::TextEvent {
-                        text: "Title".into(),
-                        event_length_beats: length_beats,
-                        ..common::model::TextEvent::default()
-                    }],
+                    text: "Title".into(),
+                    ..common::model::TextContent::default()
                 }),
                 // デフォルトでクリップ名は無し。 表示名は clip_display_label が
-                // TextEvent.text ("Title") から導出する (= 名前 == 本文)。
+                // 本文 ("Title") から導出する (= 名前 == 本文)。
                 String::new(),
             );
 
-            let track = &mut song.tracks[track_idx];
-            track.place_clip(common::model::Clip {
-                id: 0,
-                start_beat,
-                length_beats,
-                content_id,
-                color: None,
-                auto_lipsync: false,
-                ..Default::default()
-            })
+            song.place_clip(track_id, Clip { start_beat, length_beats, content_id, ..Clip::default() })
         }) else {
             return;
         };
@@ -880,13 +860,14 @@ impl AppData {
                     // SMF が複数トラックを作る場合も同じ列に 1 つずつ並べる。
                     let start_beat = drop_beat + win_start;
                     let length_beats = win_end - win_start;
-                    place_new_midi_clip(
-                        song,
-                        dest_idx,
-                        import_cell_index(target, 0),
-                        (start_beat, length_beats, win_start),
+                    let clip = Clip {
+                        start_beat,
+                        length_beats,
+                        content_offset_beats: win_start,
                         content_id,
-                    );
+                        ..Clip::default()
+                    };
+                    place_imported_clip(song, dest_idx, import_cell_index(target, 0), clip);
                     song_end = song_end.max(start_beat + length_beats);
                     placed_clips += 1;
                     notes_total += ptrack.notes.len();
@@ -1047,85 +1028,33 @@ pub(crate) struct AudioPlacement {
     cell_offset: usize,
 }
 
-fn place_audio_clip(
-    track: &mut common::model::Track,
-    cell_scene: Option<u32>,
-    start_beat: f64,
-    length_beats: f64,
-    content_id: common::model::ContentId,
-) {
-    let id = track.alloc_clip_id();
-    place_imported_clip(
-        track,
-        cell_scene,
-        Clip {
-            id,
-            start_beat,
-            length_beats,
-            content_id,
-            color: None,
-            auto_lipsync: false,
-            ..Default::default()
-        },
-    );
-}
-
-/// 取り込んだ 1 クリップを `track_idx` の行へ置く (アレンジ / セル共通)。
-/// `cell_index` が `Some` ならその表示順の列を実体化してセルにする。
-fn place_new_clip(
+/// 取り込んだクリップを `track_idx` (表示順) の行へ置く **唯一の口** (オーディオ / 画像 / 映像 / MIDI の全部が通る)。
+///
+/// `cell_index` (表示順の列) が `Some` なら、列を実体化してランチャーのセルとして置く (`start_beat` は捨てて 0 —
+/// セルは「撃った瞬間」を原点にする契約)。置き換えは `put_session_clip` を通すので、**鳴っているセルの上に落としても
+/// 主導権が新しい id へ移り、音が止まらない**。経路ごとに `clips.push` を手写しすると、その経路だけセルに落ちない。
+pub(crate) fn place_imported_clip(
     song: &mut common::model::Song,
     track_idx: usize,
     cell_index: Option<usize>,
-    start_beat: f64,
-    length_beats: f64,
-    content_id: common::model::ContentId,
+    clip: Clip,
 ) {
     let cell_scene = cell_index.map(|i| song.ensure_scene_at(i));
     let Some(track) = song.tracks.get_mut(track_idx) else {
         return;
     };
-    let id = track.alloc_clip_id();
-    place_imported_clip(
-        track,
-        cell_scene,
-        Clip {
-            id,
-            start_beat,
-            length_beats,
-            content_id,
-            color: None,
-            auto_lipsync: false,
-            ..Default::default()
-        },
-    );
-}
-
-/// [`place_new_clip`] の MIDI 版 (窓の開始 `content_offset_beats` を持つ)。
-/// `span` = `(start_beat, length_beats, content_offset_beats)`。
-pub(crate) fn place_new_midi_clip(
-    song: &mut common::model::Song,
-    track_idx: usize,
-    cell_index: Option<usize>,
-    span: (f64, f64, f64),
-    content_id: common::model::ContentId,
-) {
-    let cell_scene = cell_index.map(|i| song.ensure_scene_at(i));
-    let Some(track) = song.tracks.get_mut(track_idx) else {
-        return;
-    };
-    let id = track.alloc_clip_id();
-    place_imported_clip(
-        track,
-        cell_scene,
-        Clip {
-            id,
-            start_beat: span.0,
-            length_beats: span.1,
-            content_id,
-            content_offset_beats: span.2,
-            ..Default::default()
-        },
-    );
+    let track_id = track.id;
+    match cell_scene {
+        Some(scene_id) => {
+            let clip = Clip { id: track.alloc_clip_id(), start_beat: 0.0, ..clip };
+            let launch = common::model::LaunchSettings::default();
+            track.put_session_clip(common::model::SessionClip { scene_id, clip, launch });
+        }
+        // アレンジ側は非重なり不変条件があるので `Song::place_clip` (上書き規則) を通す。
+        None => {
+            song.place_clip(track_id, clip);
+        }
+    }
 }
 
 /// セルへ落とすときの長さと伸縮モード。
@@ -1229,14 +1158,13 @@ fn place_video_pair(
             (at, Some(video_track_id))
         }
     };
-    place_new_clip(
-        song,
-        video_track_idx,
-        placement.cell_idx,
-        placement.start_beat,
-        video.length_beats,
-        v_content_id,
-    );
+    let clip = |length_beats, content_id| Clip {
+        start_beat: placement.start_beat,
+        length_beats,
+        content_id,
+        ..Clip::default()
+    };
+    place_imported_clip(song, video_track_idx, placement.cell_idx, clip(video.length_beats, v_content_id));
     let Some(audio) = audio else {
         return video_new;
     };
@@ -1273,40 +1201,8 @@ fn place_video_pair(
     // アレンジでは各自の自然長 (従来どおり)。
     let audio_place_len =
         if placement.cell_idx.is_some() { video.length_beats } else { audio.length_beats };
-    place_new_clip(
-        song,
-        audio_insert_at,
-        placement.cell_idx,
-        placement.start_beat,
-        audio_place_len,
-        a_content_id,
-    );
+    place_imported_clip(song, audio_insert_at, placement.cell_idx, clip(audio_place_len, a_content_id));
     Some(audio_track_id)
-}
-
-/// 取り込んだクリップを行へ置く **唯一の口**。
-///
-/// `cell_scene` が `Some` ならランチャーのセルとして置く (`start_beat` は捨てて
-/// 0 — セルは「撃った瞬間」を原点にする契約)。置き換えは `put_session_clip` を
-/// 通すので、**鳴っているセルの上に落としても主導権が新しい id へ移り、音が
-/// 止まらない**。取り込み経路 (オーディオ / 画像 / MIDI) は全部ここを通すこと —
-/// 経路ごとに `clips.push` を手写しすると、その経路だけセルに落ちない。
-pub(crate) fn place_imported_clip(
-    track: &mut common::model::Track,
-    cell_scene: Option<u32>,
-    clip: Clip,
-) {
-    match cell_scene {
-        Some(scene_id) => track.put_session_clip(common::model::SessionClip {
-            scene_id,
-            clip: Clip { start_beat: 0.0, ..clip },
-            launch: common::model::LaunchSettings::default(),
-        }),
-        // アレンジ側は非重なり不変条件があるので `place_clip` (上書き規則) を通す。
-        None => {
-            track.place_clip(clip);
-        }
-    }
 }
 
 /// セルへの取り込み先トラック (表示順 index)。**セルを置けない行 (グループ) は

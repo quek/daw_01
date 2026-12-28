@@ -8,12 +8,14 @@
 use daw_ui_core::{Edit, ScrubableNumberFormat, ScrubableNumberStyle, Ui};
 use daw_ui_renderer::Rect;
 
-use common::model::FadeCurve;
+use common::model::{EventFade, FadeCurve, FadeEdge};
 
 use super::vocab;
 use super::layout::{FORM_AUTO_W, FORM_GAP, FORM_LABEL_W, FORM_ROW_H, FORM_ROW_PITCH, LABEL_FONT};
 use crate::app::{AppData, AppEvent, ClipKey, DiscreteClipEdit, InspectorScrubField};
 use crate::event_video_view::VideoViewEvent;
+use crate::handler::inspector_selection::{fold_eq, fold_num};
+use crate::state::inspector_view::ClipBandKind;
 
 /// 欄の列の x。帯の中なら `cols(area.x + PAD, area.w - 2 * PAD)`、Rack の行の直下 (Par / SC / 出力) なら
 /// [`cols_nested`]。
@@ -168,51 +170,49 @@ fn fade_curve_from_index(i: usize) -> FadeCurve {
     }
 }
 
-/// フェード 1 行の中身 (音声 / 画像 / 字幕で同じ形)。
-pub(super) struct FadeRowSpec {
-    /// widget id の頭。
-    pub id: &'static str,
-    pub label: &'static str,
-    /// 長さ (拍、割れていれば `None`)。
-    pub beats: Option<f64>,
-    /// 長さの上限 (ひと続きの長さ)。
-    pub max_beats: f64,
-    /// カーブ (割れていれば `None` = 空の dropdown)。
-    pub curve: Option<FadeCurve>,
-    pub key: InspectorScrubField,
-    /// 長さの欄の変調の持ち主 ([`scrub_row`] と同じ)。
-    pub owner: u32,
-    /// 長さの編集。
-    pub set_beats: fn(ClipKey, f64) -> AppEvent,
-    /// カーブの編集。
-    pub set_curve: fn(FadeCurve) -> DiscreteClipEdit,
-}
-
 /// カーブの dropdown の幅。
 const FADE_CURVE_W: f32 = 84.0;
 
-/// フェード 1 行: `[ラベル][長さ (拍)][カーブ ▾]`。返り値 = 次の行の y。
-pub(super) fn fade_row(ui: &mut Ui<'_, AppData>, app: &AppData, c: &FormCols, y: f32, spec: &FadeRowSpec) -> f32 {
-    label(ui, app, (spec.id, "label"), spec.label, c, y);
-    let len_w = (c.value_w - FADE_CURVE_W - FORM_GAP).max(40.0);
+/// フェード 2 行 (イン / アウト、音声 / 画像 / 字幕で同じ形): `[ラベル][長さ (拍)][カーブ ▾]`。`fades` = 選んでいる
+/// 種類 `kind` のクリップ全部の fade (値はこれを畳む)、`owner` = 変調の持ち主 ([`scrub_row`] と同じ)。
+/// 返り値 = 次の行の y。
+pub(super) fn fade_rows(
+    ui: &mut Ui<'_, AppData>,
+    app: &AppData,
+    c: &FormCols,
+    mut y: f32,
+    kind: ClipBandKind,
+    fades: &[EventFade],
+    owner: u32,
+) -> f32 {
+    // 長さの上限は、いちばん短いものの長さ (超えると、短い側だけ書くときに切られて欄の値が割れる)。
+    let max_beats = fades.iter().map(|f| f.len_beats).reduce(f64::min).unwrap_or(0.0);
     let style = ScrubableNumberStyle {
         sensitivity: 0.01,
-        range: Some((0.0, spec.max_beats.max(0.0))),
+        range: Some((0.0, max_beats.max(0.0))),
         ..super::scrub_style(&app.theme)
     };
-    let field = super::ScrubFieldSpec {
-        value: spec.beats,
-        default: 0.0,
-        fmt: ScrubableNumberFormat::Decimal(3),
-        style: &style,
-        key: spec.key,
-        mod_owner: spec.owner,
-    };
-    super::scrub_field(ui, app, (spec.id, "input"), Rect { w: len_w, ..c.value(y) }, &field, spec.set_beats);
-    let curve_rect = Rect { x: c.value_x + len_w + FORM_GAP, w: c.value_w - len_w - FORM_GAP, ..c.value(y) };
-    let selected = spec.curve.map_or(usize::MAX, fade_curve_to_index);
-    if let Some(picked) = ui.dropdown((spec.id, "curve"), curve_rect, FADE_CURVE_LABELS, selected) {
-        ui.push_edit(broadcast((spec.set_curve)(fade_curve_from_index(picked))));
+    let len_w = (c.value_w - FADE_CURVE_W - FORM_GAP).max(40.0);
+    for (text, edge) in [(vocab::FIELD_FADE_IN, FadeEdge::In), (vocab::FIELD_FADE_OUT, FadeEdge::Out)] {
+        let id = ("inspector_fade", kind, edge);
+        label(ui, app, (id, "label"), text, c, y);
+        let field = super::ScrubFieldSpec {
+            value: fold_num(fades.iter().map(|f| f.visible_beats(edge))),
+            default: 0.0,
+            fmt: ScrubableNumberFormat::Decimal(3),
+            style: &style,
+            key: InspectorScrubField::Fade(edge),
+            mod_owner: owner,
+        };
+        super::scrub_field(ui, app, (id, "input"), Rect { w: len_w, ..c.value(y) }, &field, move |target, beats| {
+            AppEvent::SetClipFadeBeats { target, kind, edge, beats }
+        });
+        let curve_rect = Rect { x: c.value_x + len_w + FORM_GAP, w: c.value_w - len_w - FORM_GAP, ..c.value(y) };
+        let selected = fold_eq(fades.iter().map(|f| f.curve(edge))).map_or(usize::MAX, fade_curve_to_index);
+        if let Some(picked) = ui.dropdown((id, "curve"), curve_rect, FADE_CURVE_LABELS, selected) {
+            ui.push_edit(broadcast(DiscreteClipEdit::FadeCurve(kind, edge, fade_curve_from_index(picked))));
+        }
+        y += FORM_ROW_PITCH;
     }
-    y + FORM_ROW_PITCH
+    y
 }

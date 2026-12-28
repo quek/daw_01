@@ -3,8 +3,8 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use common::model::{ChainRef, for_each_native};
-use common::protocol::{DeviceAddr, PluginCommand, WavExportKind};
+use common::model::{ChainRef, for_each_native, plugins};
+use common::protocol::{DeviceAddr, PluginCommand, ScreenDevices, WavExportKind};
 
 use crate::editor_reel::{self, EditorCapture, EditorReel};
 use crate::handler::device_window::editors_reach_main;
@@ -118,32 +118,36 @@ impl AppData {
     /// 動画の音声の本番の種類。
     pub(crate) fn main_render_kind(&self) -> WavExportKind {
         let screen = self.cur.transport.pending_video_export.as_ref().is_some_and(|p| p.opts.screen);
-        WavExportKind::Video { paced: self.editor_capture().is_some(), screen: screen.then(|| self.screen_eqs()) }
+        WavExportKind::Video { paced: self.editor_capture().is_some(), screen: screen.then(|| self.screen_devices()) }
     }
 
-    /// 画面の書き出しでスペクトラムが映りうる内蔵 device: インスペクタに出すトラック (ショットごと / ショットの無い時刻は
-    /// 手元のもの) の全部と、浮かぶ画面のもの。どの行が見えるかは、画面を組むまで決まらない。
-    fn screen_eqs(&self) -> Vec<u64> {
+    /// 画面の書き出しで、動く図が映りうる device: 浮かぶ画面のものと、インスペクタに出すトラック (ショットごと / ショットの
+    /// 無い時刻は手元のもの) の全部。どの行が見えるかは、画面を組むまで決まらない。録れる数には限りがあるので、必ず映る
+    /// 浮かぶ画面のものを先に並べる。
+    pub(crate) fn screen_devices(&self) -> ScreenDevices {
         let song = self.cur.song_doc.song();
+        let floating = song.camera.shots.iter().flat_map(|s| &s.look.device_windows).map(|w| w.device_id);
+        let mut ids: Vec<u64> = floating.chain(self.cur.view.look.device_windows.iter().map(|w| w.device_id)).collect();
         let shots = song.camera.shots.iter().filter_map(|s| self.shot_selection(s).selected_track_ids.last().copied());
         let tracks: BTreeSet<u32> = shots.chain(self.cursor_track_id()).collect();
-        let mut eqs = Vec::new();
-        for id in tracks {
-            for_each_native(song.chain_devices(ChainRef::Track(id)).map_or(&[], Vec::as_slice), &mut |n| {
-                if n.kind().shows_spectrum() {
-                    eqs.push(n.id);
-                }
-            });
+        for devices in tracks.into_iter().filter_map(|id| song.chain_devices(ChainRef::Track(id))) {
+            for_each_native(devices, &mut |n| ids.push(n.id));
+            ids.extend(plugins(devices).map(|p| p.id));
         }
-        // 浮かぶ画面の図。
-        let look = &self.cur.view.look;
-        let windows = song.camera.shots.iter().flat_map(|s| &s.look.device_windows).map(|w| w.device_id);
-        for id in windows.chain(look.device_windows.iter().map(|w| w.device_id)) {
-            if !eqs.contains(&id) && self.cur.song_doc.native_by_id(id).is_some_and(|n| n.kind().shows_spectrum()) {
-                eqs.push(id);
+        let mut out = ScreenDevices::default();
+        for id in ids {
+            let shown = if self.is_fm4(id) {
+                &mut out.fm4
+            } else if self.cur.song_doc.native_by_id(id).is_some_and(|n| n.kind().shows_spectrum()) {
+                &mut out.spectra
+            } else {
+                continue;
+            };
+            if !shown.contains(&id) {
+                shown.push(id);
             }
         }
-        eqs
+        out
     }
 
     /// 撮るのに失敗していれば、書き出しごと止める。

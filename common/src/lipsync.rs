@@ -1,19 +1,19 @@
 //! 口パク (lip-sync) 生成ロジック。docs/plan_pakupaku.md §6。
 //!
-//! VOICEVOX の phoneme 列 (各 `frame_length` 付き) を、口形状画像の `ImageEvent`
-//! 列へ変換する純粋関数。REAPER `pakupaku.lua` の挙動を移植する:
+//! VOICEVOX の phoneme 列 (各 `frame_length` 付き) を、口形状画像の区間の列へ変換する純粋関数。
+//! REAPER `pakupaku.lua` の挙動を移植する:
 //!   - 子音は次の母音の口形状を借用 (pau / cl で打ち切り、無ければ閉口)
 //!   - cl (促音) / pau (ポーズ) は閉口
-//!   - 連続同形はマージ (1 つの長い `ImageEvent` にまとめる)
-//!   - phoneme 列の frame 0 を呼び出し側が指定した位置に置く (音声 WAV の先頭と同じ位置)
-//!   - clip 範囲外はクランプ、前後の隙間は閉口で埋める
+//!   - 連続同形はマージ (1 つの長い区間にまとめる)
+//!   - phoneme 列の frame 0 を音声 WAV の先頭と同じ位置に置き ([`open_mouth_spans`])、声が鳴っている間は口も動かす
+//!   - 全部の声を重ね終えた後に、立ち絵が出ている間の隙間を閉口で埋める ([`fill_mouth_timeline`])
 //!
 //! 副作用なし・純粋関数なので unit test しやすい。実際の HTTP 取得は
 //! `crate::voicevox::query_phonemes`、生成先 clip への適用は daw_gui 側。
 
 use crate::model::{
-    Clip, ClipContent, ImageEvent, LaunchQuantize, LaunchSettings, MouthMap, MouthShape, Note,
-    Song, TextEvent, Track,
+    Clip, ClipContent, ImageSourceId, LaunchQuantize, LaunchSettings, MouthMap, MouthShape, Note,
+    Song, TextContent, Track,
 };
 use crate::voicevox::{Phoneme, frames_to_beats};
 
@@ -26,7 +26,9 @@ use crate::voicevox::{Phoneme, frames_to_beats};
 ///
 /// - 1: r.md #39 — anchor を「phoneme 列 frame 0 が来る位置」に統一し、talk の
 ///   先頭 pau (prePhonemeLength 由来 ~96ms) を廃止
-pub const PLACEMENT_GEN: u32 = 1;
+/// - 2: 声が鳴っている間は口も動かす — 読み上げは、クリップが終わっても立ち絵が映っている間は切らない / ミュートした
+///   クリップと note では動かさない
+pub const PLACEMENT_GEN: u32 = 2;
 
 /// phoneme 文字列が母音 (a/i/u/e/o/N) なら対応する口形状。子音 / cl / pau は
 /// `None`。REAPER の VOWELS セット (撥音 N を含む) と同じ判定。
@@ -69,104 +71,57 @@ fn effective_shape(phonemes: &[Phoneme], i: usize) -> MouthShape {
     MouthShape::Closed
 }
 
-/// phoneme 列 → 口画像 `ImageEvent` 列 (clip-local beats)。
+/// 口パクの生成結果が置かれる**入れ物**。 口の区間の拍はその入れ物の座標で数える
+/// ([`Clip::content_to_song_beat`] がそのまま使える — セルの `start_beat` は常に 0)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LipsyncContainer {
+    /// 口 track のアレンジ (`Track::clips` の 1 本の `auto_lipsync` clip)。 song 絶対拍。
+    Arrangement,
+    /// 口 track の列 `scene_id` のセル (`Track::session_clips`)。 撃った瞬間が 0 の位相拍。
+    Scene(u32),
+}
+
+/// 声 1 つ (歌うクリップ 1 つ / 読み上げ 1 つ) の口をどこへ置くか。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MouthPlacement {
+    pub container: LipsyncContainer,
+    /// **phoneme 列の frame 0** が来る拍 (`container` の座標)。 音声 WAV の先頭が来る位置と同一 (r.md #39: 合成 buffer /
+    /// phoneme 列 / 曲位置を「先頭を揃える」1 本の契約で結ぶ)。 歌は `voicevox::sing_head_beat` (= 基準 note の
+    /// `REST_FRAMES` 手前)、読み上げはクリップの頭 − `voicevox::talk_pre_silence_frames` 相当。
+    pub head_beat: f64,
+    /// これより後ろに口を置かない拍。 セルはループの終わり (声もそこで頭へ戻る)、アレンジはクリップと立ち絵の遅い方の
+    /// 終わり (声はクリップの窓を越えて最後まで鳴る)。
+    pub end_beat: f64,
+    /// ソース track の並び順 index (小さい = 上 = 重なったら勝つ、`docs/plan_voicevox_talk.md`)。
+    pub priority: u32,
+}
+
+/// phoneme 列 → **開いている口**の区間 `(開始拍, 終わりの拍, 画像)` (start 昇順・非重複、`place.container` の座標)。
 ///
-/// 引数:
-/// - `phonemes`: `query_phonemes` の生出力 (先頭/末尾の pau 込み、frame 0 起点)。
-/// - `mouth_map`: 口形状 → `ImageSourceId`。未割当 slot は閉口へ fallback。
-/// - `bpm`: 曲の BPM (frame → beat 変換に使用)。
-/// - `first_phoneme_local_beat`: **phoneme 列の frame 0** が来る clip-local beat。
-///   これは音声 WAV の先頭が来る位置と同一 (r.md #39: 合成 buffer / phoneme 列 /
-///   曲位置を「先頭を揃える」1 本の契約で結ぶ)。呼び出し側が渡す値:
-///     - 歌: `voicevox::sing_head_beat(sing_base_beat(notes), bpm)` (= 基準 note の
-///       `REST_FRAMES` 手前)
-///     - talk: `TextEvent 開始 − voicevox::talk_pre_silence_frames()` 相当の beats
+/// `phonemes` は query の生出力 (先頭/末尾の pau 込み、frame 0 起点) で、`place.head_beat` から frame_length を積む
+/// だけ。 ここで先頭 pau を引く等の経路別補正は **しない** (多重 SSoT を作らない)。
 ///
-///   ここで先頭 pau を引く等の経路別補正は **しない** (多重 SSoT を作らない)。
-/// - `clip_len_beats`: 生成先 clip の長さ。範囲外の event はクランプ/破棄する。
-///
-/// 戻り値の `ImageEvent` は `source_id` / `event_start_in_clip_beats` /
-/// `event_length_beats` のみ設定し、rect は全画面・opacity 1・fade 0
-/// (`ImageEvent::default()`)。
-pub fn build_mouth_events(
+/// 閉じ口は載せない — 複数の声が同じ口を使うとき、上の声の閉じ口が下の声の開き口を潰すため。 隙間は全部を重ね
+/// 終えた後に [`fill_mouth_timeline`] が敷く。
+#[must_use]
+pub fn open_mouth_spans(
     phonemes: &[Phoneme],
     mouth_map: &MouthMap,
     bpm: f32,
-    first_phoneme_local_beat: f64,
-    clip_len_beats: f64,
-) -> Vec<ImageEvent> {
-    if phonemes.is_empty() || clip_len_beats <= 0.0 || bpm <= 0.0 {
-        return Vec::new();
-    }
-
-    // phoneme 列 frame 0 = 音声 WAV 先頭。以降は frame_length を積むだけ。
-    let mut cursor = first_phoneme_local_beat;
-
-    // 1) phoneme ごとの raw 区間 (source_id 付き、まだクランプ/マージ前)。
-    struct Raw {
-        start: f64,
-        end: f64,
-        source_id: u32,
-    }
-    let mut raw: Vec<Raw> = Vec::with_capacity(phonemes.len() + 2);
+    place: &MouthPlacement,
+) -> Vec<(f64, f64, ImageSourceId)> {
+    let closed = mouth_map.resolve(MouthShape::Closed);
+    let mut spans = Vec::new();
+    let mut cursor = place.head_beat;
     for (i, p) in phonemes.iter().enumerate() {
-        let dur = frames_to_beats(p.frame_length as f64, bpm);
-        let source_id = mouth_map.resolve(effective_shape(phonemes, i));
-        raw.push(Raw {
-            start: cursor,
-            end: cursor + dur,
-            source_id,
-        });
-        cursor += dur;
-    }
-
-    // 2) phoneme 列が覆わない前後の隙間を閉口で埋める。
-    let closed_id = mouth_map.resolve(MouthShape::Closed);
-    let span_start = raw.first().map(|r| r.start).unwrap_or(0.0);
-    let span_end = raw.last().map(|r| r.end).unwrap_or(0.0);
-    if span_start > 0.0 {
-        raw.insert(
-            0,
-            Raw {
-                start: 0.0,
-                end: span_start,
-                source_id: closed_id,
-            },
-        );
-    }
-    if span_end < clip_len_beats {
-        raw.push(Raw {
-            start: span_end,
-            end: clip_len_beats,
-            source_id: closed_id,
-        });
-    }
-
-    // 3) [0, clip_len] にクランプ → 連続同形マージ → ImageEvent 化。
-    let mut events: Vec<ImageEvent> = Vec::new();
-    for r in raw {
-        let start = r.start.max(0.0);
-        let end = r.end.min(clip_len_beats);
-        if end - start <= 1e-9 {
-            continue;
+        let start = cursor;
+        cursor += frames_to_beats(f64::from(p.frame_length), bpm);
+        let image = mouth_map.resolve(effective_shape(phonemes, i));
+        if image != closed {
+            push_coalesced(&mut spans, start.max(0.0), cursor.min(place.end_beat), image);
         }
-        if let Some(last) = events.last_mut() {
-            let last_end = last.event_start_in_clip_beats + last.event_length_beats;
-            if last.source_id == r.source_id && (start - last_end).abs() <= 1e-6 {
-                // 連続する同形 → 直前 event を延長してマージ。
-                last.event_length_beats = end - last.event_start_in_clip_beats;
-                continue;
-            }
-        }
-        events.push(ImageEvent {
-            source_id: r.source_id,
-            event_start_in_clip_beats: start,
-            event_length_beats: end - start,
-            ..ImageEvent::default()
-        });
     }
-
-    events
+    spans
 }
 
 /// `out` の末尾へ `(s, e, img)` を push する。 末尾が同一 image で連続 (端が
@@ -315,24 +270,16 @@ pub fn tachie_body_range(song: &Song, mouth_track_id: u32) -> Option<(f64, f64)>
 /// 口パクの入力になる clip の中身。
 #[derive(Debug, Clone, PartialEq)]
 pub enum LipsyncSource<'a> {
-    /// 歌唱。`notes` は **この clip が歌う** note (始まりが窓の中、長さは窓の末尾まで =
-    /// [`Clip::sounding_note_len`]、VOICEVOX へ渡す歌唱の一覧と同じ)。`base_beat` は
-    /// `voicevox::sing_base_beat` の解 (= 歌う note のいちばん早い開始、content-local)。
-    /// **呼び側が引き直さなくて済むよう** ここへ載せる (分類と基準拍で条件が食い違わない)。
-    Sing { notes: Vec<Note>, base_beat: f64 },
-    /// 読み上げ。この clip が **読み上げを始める** 先頭の `TextEvent` 1 つ
-    /// ([`TextEvent::starts_reading`] かつ始まりが窓の中)。
-    Talk(&'a TextEvent),
+    /// 歌唱。**この clip が歌う** note ([`Clip::sounding_note_len`]、VOICEVOX へ渡す歌唱の一覧と同じ)。
+    Sing(Vec<Note>),
+    /// 読み上げ。この clip が頭から読む字幕 ([`Clip::reading`])。
+    Talk(&'a TextContent),
 }
 
 /// `clip` が口パクの入力になるなら、その中身。
 ///
-/// **入力 fingerprint と phoneme query の snap 収集は必ずこの 1 本で分類すること。**
-/// 片方だけ条件がずれると「歌詞を変えたのに口パクが再生成されない」/「無関係な
-/// 編集のたびに再生成される」が静かに起きる (どちらもログにも `*` にも出ない)。
-///
-/// 窓の門は歌唱 / 読み上げと同じ [`Clip::window_has_onset`]: 分割の片 (同じ content を別の窓で
-/// 見る) を動かしても、窓の外に隠れている前後の片の口は動かさない。
+/// 門は音と同じ [`Clip::sounding_note_len`] / [`Clip::reading`]: ミュートしたもの、分割の片 (同じ content を別の窓で
+/// 見る) の窓の外に隠れている前後の片では、声が出ないので口も動かさない。
 #[must_use]
 pub fn lipsync_source_of<'a>(song: &'a Song, clip: &Clip) -> Option<LipsyncSource<'a>> {
     let content = song.clip_contents.get(&clip.content_id)?;
@@ -341,170 +288,11 @@ pub fn lipsync_source_of<'a>(song: &'a Song, clip: &Clip) -> Option<LipsyncSourc
             .iter()
             .filter_map(|n| Some(Note { duration_beats: clip.sounding_note_len(n)?, ..n.clone() }))
             .collect();
-        if let Some(base_beat) = crate::voicevox::sing_base_beat(&sounding) {
-            return Some(LipsyncSource::Sing { notes: sounding, base_beat });
+        if crate::voicevox::sing_base_beat(&sounding).is_some() {
+            return Some(LipsyncSource::Sing(sounding));
         }
     }
-    let ev = content
-        .text_events()?
-        .iter()
-        .find(|e| e.starts_reading() && clip.window_has_onset(e.event_start_in_clip_beats))?;
-    Some(LipsyncSource::Talk(ev))
-}
-
-/// 口パクの生成結果が最終的に置かれる**入れ物**。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum LipsyncContainer {
-    /// 口 track のアレンジ (`Track::clips` の 1 本の `auto_lipsync` clip)。
-    Arrangement,
-    /// 口 track の列 `scene_id` のセル (`Track::session_clips`)。
-    Scene(u32),
-}
-
-/// **平坦化タイムライン**上で 1 つの入力 clip をどこへ置くか。
-///
-/// phoneme 列は clip-local (content 原点基準) で出てくるので、口 event の位置は
-/// `origin + (content-local 拍 - shift)` で決まる。`window_len` は
-/// `build_mouth_events` に渡す「その座標系での窓の長さ」。
-///
-/// - アレンジの clip: `origin = content_origin_beat()` / `shift = 0` →
-///   従来どおり song 絶対拍。
-/// - ランチャーのセル: `origin = 帯の原点` / `shift = content_offset_beats` →
-///   **セル内の位相** (0 = 撃った瞬間) が帯の原点に乗る。窓の外の note が
-///   隣の帯へはみ出さないよう、窓の長さはセルの `length_beats` そのもの。
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FlatPlacement {
-    pub container: LipsyncContainer,
-    pub origin: f64,
-    pub window_len: f64,
-    pub shift: f64,
-}
-
-/// 帯どうし / 帯とアレンジの間に空ける隙間 (拍)。
-///
-/// 平坦化タイムラインは **口 event の区間がどの入れ物のものか判別するためだけの
-/// 合成座標**で、音にも保存内容にもならない。区間は必ず自分の帯の内側に収まる
-/// ([`FlatPlacement::window_len`] で clamp する) ので隙間は本来 0 でも足りるが、
-/// 境界の float 比較を安全側に倒すために 1 拍空ける。
-pub const LIPSYNC_BAND_GAP_BEATS: f64 = 1.0;
-
-/// 平坦化タイムラインの 1 帯 = ランチャーの 1 列ぶん。
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct LipsyncBand {
-    pub scene_id: u32,
-    /// 帯の原点 (= その列のセルの位相 0)。
-    pub base_beat: f64,
-    /// 帯の長さ = その列にあるソースセルの**最大長**。
-    pub len_beats: f64,
-}
-
-/// アレンジと各列を 1 本の拍軸へ重ならないように並べた表。
-///
-/// # なぜ平坦化するのか
-///
-/// phoneme query は背景スレッドで走り、結果は `AppEvent::LipsyncGenerated` で
-/// 戻ってくる。複数のソーストラックが同じ口 track を共有するので、戻ってきた区間は
-/// **優先度つきで 1 本にマージ**してから入れ物へ配る (上のトラックが勝つ)。
-/// マージは 1 本の拍軸の上でしか定義できないので、アレンジと列を重ならない帯へ
-/// 並べ、マージ後に帯で切り分けて入れ物へ戻す。
-///
-/// # 前提 (これが崩れると列を取り違える)
-///
-/// 発注時と適用時で **同じ `Song` から同じ表**が引けること。口パクの再生成は
-/// `AppData::mark_lipsync_dirty` が Song 編集のたびに世代を上げ、
-/// `LipsyncGenerated` は世代一致のときだけ適用されるので、飛行中に Song が
-/// 変わった結果はそもそも捨てられる。
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct LipsyncLayout {
-    /// アレンジの寄与が収まる上限拍 (= ソースのアレンジ clip の右端の最大)。
-    pub arrangement_end: f64,
-    /// 列の帯 (表示順、`base_beat` 昇順)。ソースセルの無い列は入らない。
-    pub bands: Vec<LipsyncBand>,
-}
-
-impl LipsyncLayout {
-    /// 口 track `mouth_track_id` を出力先にする全ソーストラックから表を組む。
-    #[must_use]
-    pub fn build(song: &Song, mouth_track_id: u32) -> Self {
-        let mut arrangement_end = 0.0_f64;
-        for src in lipsync_sources(song, mouth_track_id) {
-            for clip in &src.clips {
-                if lipsync_source_of(song, clip).is_some() {
-                    arrangement_end = arrangement_end.max(clip.start_beat + clip.length_beats);
-                }
-            }
-        }
-        let mut bands = Vec::new();
-        let mut cursor = arrangement_end + LIPSYNC_BAND_GAP_BEATS;
-        for scene in &song.scenes {
-            let Some(len) = source_cell_len(song, mouth_track_id, scene.id) else {
-                continue;
-            };
-            bands.push(LipsyncBand { scene_id: scene.id, base_beat: cursor, len_beats: len });
-            cursor += len + LIPSYNC_BAND_GAP_BEATS;
-        }
-        Self { arrangement_end, bands }
-    }
-
-    /// 列 `scene_id` の帯。
-    #[must_use]
-    pub fn band(&self, scene_id: u32) -> Option<&LipsyncBand> {
-        self.bands.iter().find(|b| b.scene_id == scene_id)
-    }
-
-    /// この source track の口パク入力 clip と、平坦化タイムラインへの置き方。
-    ///
-    /// **fingerprint と snap 収集はこの 1 本を通す** (走査対象がずれると、
-    /// 「入力が変わったのに再生成されない」が静かに起きる)。帯を持たない列
-    /// (= その列にソースセルが 1 つも無い = 呼び側の表が古い) のセルは落とす。
-    #[must_use]
-    pub fn placements<'a>(&self, src: &'a Track) -> Vec<(&'a Clip, FlatPlacement)> {
-        let mut out: Vec<(&Clip, FlatPlacement)> = src
-            .clips
-            .iter()
-            .map(|c| {
-                (
-                    c,
-                    FlatPlacement {
-                        container: LipsyncContainer::Arrangement,
-                        origin: c.content_origin_beat(),
-                        window_len: c.content_offset_beats + c.length_beats,
-                        shift: 0.0,
-                    },
-                )
-            })
-            .collect();
-        for cell in &src.session_clips {
-            let Some(band) = self.band(cell.scene_id) else {
-                continue;
-            };
-            out.push((
-                &cell.clip,
-                FlatPlacement {
-                    container: LipsyncContainer::Scene(cell.scene_id),
-                    origin: band.base_beat,
-                    window_len: cell.clip.length_beats,
-                    shift: cell.clip.content_offset_beats,
-                },
-            ));
-        }
-        out
-    }
-
-    /// 平坦化タイムライン上の拍 `beat` (= 口 event 区間の開始) がどの入れ物のものか。
-    /// どの帯にもアレンジにも属さない (帯の隙間) なら `None` = 捨てる。
-    #[must_use]
-    pub fn container_at(&self, beat: f64) -> Option<LipsyncContainer> {
-        if let Some(b) = self
-            .bands
-            .iter()
-            .find(|b| beat >= b.base_beat && beat < b.base_beat + b.len_beats)
-        {
-            return Some(LipsyncContainer::Scene(b.scene_id));
-        }
-        let first_base = self.bands.first().map_or(f64::INFINITY, |b| b.base_beat);
-        (beat < first_base).then_some(LipsyncContainer::Arrangement)
-    }
+    clip.reading(content).map(LipsyncSource::Talk)
 }
 
 /// 口 track を出力先にするソーストラック (並び順 = 口パクの優先度)。
@@ -515,8 +303,7 @@ fn lipsync_sources(song: &Song, mouth_track_id: u32) -> impl Iterator<Item = &Tr
 }
 
 /// `track` が口 track `mouth_track_id` の口パクの入力か: 出力先がそこで、実効的に有効 (r.md #131 — 無効なトラックは
-/// 歌わないので口も動かさない。VOICEVOX にも問い合わせない)。入力を列挙する口 (`LipsyncLayout` / 再生成の発注 /
-/// 入力 fingerprint) は必ずこの 1 本を通す — 片方だけ無効を見落とすと「入力が変わったのに作り直さない」になる。
+/// 歌わないので口も動かさない。VOICEVOX にも問い合わせない)。
 #[must_use]
 pub fn is_lipsync_source(song: &Song, track: &Track, mouth_track_id: u32) -> bool {
     track.lipsync_target_track == Some(mouth_track_id) && song.track_effectively_enabled(track.id)
@@ -658,120 +445,46 @@ mod tests {
         frames_to_beats(frames, bpm)
     }
 
-    fn ids(events: &[ImageEvent]) -> Vec<u32> {
-        events.iter().map(|e| e.source_id).collect()
+    fn at(head_beat: f64) -> MouthPlacement {
+        MouthPlacement { container: LipsyncContainer::Arrangement, head_beat, end_beat: f64::INFINITY, priority: 0 }
     }
 
-    /// event 列が [0, clip_len] を隙間なく連続で覆うこと。
-    fn assert_contiguous(events: &[ImageEvent], clip_len: f64) {
-        assert!(!events.is_empty());
-        assert!((events[0].event_start_in_clip_beats).abs() < 1e-6, "starts at 0");
-        let mut cur = 0.0;
-        for e in events {
-            assert!(
-                (e.event_start_in_clip_beats - cur).abs() < 1e-6,
-                "event starts where previous ended"
-            );
-            cur = e.event_start_in_clip_beats + e.event_length_beats;
-        }
-        assert!((cur - clip_len).abs() < 1e-6, "covers up to clip_len");
+    /// 拍 `(開始, 終わり, 画像)` の列が `want` (frame 単位) と同じか。
+    fn assert_frames(spans: &[(f64, f64, u32)], bpm: f32, want: &[(f64, f64, u32)]) {
+        let want: Vec<_> = want.iter().map(|&(s, e, img)| (b(s, bpm), b(e, bpm), img)).collect();
+        let same = |x: &(f64, f64, u32), y: &(f64, f64, u32)| (x.0 - y.0).abs() < 1e-6 && (x.1 - y.1).abs() < 1e-6 && x.2 == y.2;
+        assert!(spans.len() == want.len() && spans.iter().zip(&want).all(|(x, y)| same(x, y)), "{spans:?} != {want:?}");
     }
 
     #[test]
-    fn consonant_borrows_next_vowel_and_merges() {
-        let bpm = 120.0;
-        // 先頭 pau(10) → k(5) → a(20) → 末尾 pau(10)。
-        let phs = vec![ph("pau", 10), ph("k", 5), ph("a", 20), ph("pau", 10)];
-        // frame 0 を clip 頭に置く。
-        let head = 0.0;
-        let clip_len = b(45.0, bpm); // 10+5+20+10
-        let events = build_mouth_events(&phs, &full_map(), bpm, head, clip_len);
-        // k(子音)→a を借用し id=1、a も id=1 → マージ。前後 pau は閉口 id=7。
-        assert_eq!(ids(&events), vec![7, 1, 7]);
-        assert_contiguous(&events, clip_len);
-        // 借用+マージ区間は frame [10,35] = b(10)..b(35)。
-        assert!((events[1].event_start_in_clip_beats - b(10.0, bpm)).abs() < 1e-6);
-        assert!((events[1].event_length_beats - b(25.0, bpm)).abs() < 1e-6);
+    fn 子音は次の母音の形を借りて_1_つにつながり_閉じた口は載らない() {
+        let phs = [ph("pau", 10), ph("k", 5), ph("a", 20), ph("cl", 5), ph("i", 10), ph("o", 10), ph("pau", 10)];
+        let spans = open_mouth_spans(&phs, &full_map(), 120.0, &at(0.0));
+        assert_frames(&spans, 120.0, &[(10.0, 35.0, 1), (40.0, 50.0, 2), (50.0, 60.0, 5)]);
     }
 
+    /// r.md #39: `head_beat` は「phoneme 列 frame 0 が来る拍」。歌なら `sing_head_beat` (= 基準 note の REST_FRAMES
+    /// 手前) を渡すので、先頭の pau の直後 = 基準 note の位置に最初の母音が来る。
     #[test]
-    fn distinct_vowels_are_separate_events() {
-        let bpm = 100.0;
-        let phs = vec![ph("pau", 10), ph("a", 10), ph("i", 10), ph("o", 10), ph("pau", 10)];
-        let clip_len = b(50.0, bpm);
-        let events = build_mouth_events(&phs, &full_map(), bpm, 0.0, clip_len);
-        assert_eq!(ids(&events), vec![7, 1, 2, 5, 7]);
-        assert_contiguous(&events, clip_len);
-    }
-
-    #[test]
-    fn frame_zero_anchors_at_head_beat_and_phonemes_follow_in_order() {
-        // r.md #39: 引数は「phoneme 列 frame 0 が来る clip-local beat」。歌なら
-        // `sing_head_beat` (= 基準 note の REST_FRAMES 手前) を渡すので、先頭 pau(10)
-        // の直後 = 基準 note 位置に最初の母音が来る。
-        let bpm = 120.0;
-        let phs = vec![ph("pau", 10), ph("a", 20), ph("pau", 10)];
+    fn 口は声の頭から始まり_置いてよい範囲で切れる() {
+        let phs = [ph("pau", crate::voicevox::REST_FRAMES), ph("a", 20), ph("i", 20)];
         let first_note = 2.0;
-        let head = crate::voicevox::sing_head_beat(first_note, bpm);
-        let clip_len = 8.0;
-        let events = build_mouth_events(&phs, &full_map(), bpm, head, clip_len);
-        let a_event = events.iter().find(|e| e.source_id == 1).expect("has 'a' event");
-        assert!(
-            (a_event.event_start_in_clip_beats - first_note).abs() < 1e-6,
-            "first vowel starts at the base note, got {}",
-            a_event.event_start_in_clip_beats
-        );
-        // 先頭は [0, head] の閉口 fill + 先頭 pau [head, first_note] が同じ閉口で
-        // merge され、ちょうど [0, first_note] の 1 本になる。
-        // (この長さ assert は先頭 fill / 連続同形マージの回帰検出そのもの。
-        //  contiguous / start≈0 だけでは merge が壊れても素通りする。)
-        assert_eq!(events[0].source_id, 7);
-        assert!((events[0].event_start_in_clip_beats).abs() < 1e-6);
-        assert!(
-            (events[0].event_length_beats - first_note).abs() < 1e-6,
-            "先頭閉口は [0, {first_note}] の 1 本にマージされる: {}",
-            events[0].event_length_beats
-        );
-        assert_contiguous(&events, clip_len);
+        let head = crate::voicevox::sing_head_beat(first_note, 120.0);
+        let spans = open_mouth_spans(&phs, &full_map(), 120.0, &at(head));
+        assert!((spans[0].0 - first_note).abs() < 1e-6, "{spans:?}");
+        // 入れ物の頭より前と、`end_beat` より後ろには置かない。
+        let end_beat = b(25.0, 120.0);
+        let spans = open_mouth_spans(&phs[1..], &full_map(), 120.0, &MouthPlacement { end_beat, ..at(-b(10.0, 120.0)) });
+        assert_frames(&spans, 120.0, &[(0.0, 10.0, 1), (10.0, 25.0, 2)]);
     }
 
     #[test]
-    fn trailing_gap_filled_with_closed() {
-        let bpm = 120.0;
-        let phs = vec![ph("pau", 10), ph("a", 20), ph("pau", 10)];
-        // clip_len を phoneme 終端 (b(40)) より長く。
-        let clip_len = b(40.0, bpm) + 1.0;
-        let events = build_mouth_events(&phs, &full_map(), bpm, 0.0, clip_len);
-        assert_contiguous(&events, clip_len);
-        // 末尾は閉口。
-        assert_eq!(events.last().unwrap().source_id, 7);
-    }
-
-    #[test]
-    fn unmapped_shape_falls_back_to_closed() {
-        let bpm = 120.0;
-        // closed のみ割当、母音は未割当 (0)。
-        let map = MouthMap {
-            a: 0,
-            i: 0,
-            u: 0,
-            e: 0,
-            o: 0,
-            n: 0,
-            closed: 9,
-        };
-        let phs = vec![ph("pau", 10), ph("a", 20), ph("pau", 10)];
-        let clip_len = b(40.0, bpm);
-        let events = build_mouth_events(&phs, &map, bpm, 0.0, clip_len);
-        // 全部 closed(9) に解決 → 1 つにマージ。
-        assert_eq!(ids(&events), vec![9]);
-    }
-
-    #[test]
-    fn empty_or_invalid_inputs_yield_nothing() {
-        assert!(build_mouth_events(&[], &full_map(), 120.0, 0.0, 4.0).is_empty());
-        assert!(build_mouth_events(&[ph("a", 10)], &full_map(), 120.0, 0.0, 0.0).is_empty());
-        assert!(build_mouth_events(&[ph("a", 10)], &full_map(), 0.0, 0.0, 4.0).is_empty());
+    fn 割り当ての無い形は閉じた口として扱う() {
+        let map = MouthMap { closed: 9, i: 2, ..MouthMap::default() };
+        let phs = [ph("a", 20), ph("i", 20)];
+        assert_frames(&open_mouth_spans(&phs, &map, 120.0, &at(0.0)), 120.0, &[(20.0, 40.0, 2)]);
+        let none = MouthMap { closed: 0, ..map };
+        assert_frames(&open_mouth_spans(&phs, &none, 120.0, &at(0.0)), 120.0, &[(20.0, 40.0, 2)]);
     }
 
     // ---- fill_mouth_timeline (r.md #18) ------------------------------------
@@ -914,59 +627,25 @@ mod tests {
         assert!(vocal_tracks_with_outdated_lipsync(&song).is_empty());
     }
 
-    // ---- 平坦化タイムライン (r.md #87) --------------------------------------
+    // ---- 列の口パクセル (r.md #87) ------------------------------------------
 
-    /// 歌 track(1, 出力先 = 口 track 9) + 口 track(9)。`cells` は
-    /// `(scene_id, length_beats)`。アレンジには `[0, arr_len)` の歌 clip を 1 本。
-    fn launcher_song(arr_len: f64, cells: &[(u32, f64)]) -> Song {
+    /// 歌 track(1, 出力先 = 口 track 9) + 口 track(9)。歌 track の列 7 に 4 拍のセルを置く。
+    fn launcher_song() -> Song {
         use crate::model::{Clip, LaunchSettings, MidiContent, Note, SessionClip, Track};
         let mut song = Song::default();
-        let sung = |song: &mut Song| {
-            let cid = song.alloc_content_id();
-            song.clip_contents.insert(
-                cid,
-                ClipContent::Midi(MidiContent {
-                    notes: vec![Note {
-                        start_beat: 1.0,
-                        duration_beats: 1.0,
-                        pitch: 60,
-                        ..Default::default()
-                    }],
-                    next_note_id: 2,
-                    ..Default::default()
-                }),
-            );
-            cid
-        };
-        let arr_cid = sung(&mut song);
-        let mut session_clips = Vec::new();
-        for (i, &(scene_id, len)) in cells.iter().enumerate() {
-            let cid = sung(&mut song);
-            song.scenes.push(crate::model::Scene::new(scene_id));
-            session_clips.push(SessionClip {
-                scene_id,
-                clip: Clip {
-                    id: 10 + i as u32,
-                    start_beat: 0.0,
-                    length_beats: len,
-                    content_id: cid,
-                    ..Default::default()
-                },
-                launch: LaunchSettings::default(),
-            });
-        }
+        let notes = vec![Note { start_beat: 1.0, duration_beats: 1.0, pitch: 60, ..Default::default() }];
+        let content = ClipContent::Midi(MidiContent { notes, next_note_id: 2, ..Default::default() });
+        let content_id = song.alloc_content(content, String::new());
+        song.scenes.push(crate::model::Scene::new(7));
         song.tracks = vec![
             Track {
                 id: 1,
                 lipsync_target_track: Some(9),
-                clips: vec![Clip {
-                    id: 1,
-                    start_beat: 0.0,
-                    length_beats: arr_len,
-                    content_id: arr_cid,
-                    ..Default::default()
+                session_clips: vec![SessionClip {
+                    scene_id: 7,
+                    clip: Clip { id: 10, length_beats: 4.0, content_id, ..Default::default() },
+                    launch: LaunchSettings::default(),
                 }],
-                session_clips,
                 ..Default::default()
             },
             Track { id: 9, ..Default::default() },
@@ -975,69 +654,10 @@ mod tests {
     }
 
     #[test]
-    fn 帯はアレンジとも互いとも重ならず入れ物へ戻せる() {
-        // ここが壊れると **静かに** 壊れる — 別の列の口が動く / 曲頭に口パクが湧く。
-        let mut song = launcher_song(8.0, &[(7, 4.0), (8, 2.0)]);
-        // 左端を trim したセル (窓の外に note がある) を混ぜる — `shift` を効かせないと
-        // 窓の外の口が手前の帯へはみ出し、**別の列の口が動く**。
-        song.tracks[0].session_clips[1].clip.content_offset_beats = 1.0;
-        let layout = LipsyncLayout::build(&song, 9);
-        assert_eq!(layout.arrangement_end, 8.0);
-        assert_eq!(layout.bands.len(), 2);
-        // 帯は昇順で、隣とアレンジの間に隙間がある。
-        let b0 = layout.bands[0];
-        let b1 = layout.bands[1];
-        assert!(b0.base_beat > layout.arrangement_end);
-        assert!(b1.base_beat >= b0.base_beat + b0.len_beats);
-        // 発注 (placements) → 適用 (container_at) の往復で入れ物が一致する。
-        // 発注側が置く区間は `origin + [0, window_len]` (= apply 側の
-        // `clip_start_beat + event_start_in_clip_beats`) なので、その全域を見る。
-        let src = song.track_by_id(1).unwrap();
-        for (clip, place) in layout.placements(src) {
-            for frac in [0.0, 0.5, 0.999] {
-                let beat = place.origin + place.window_len * frac;
-                assert_eq!(
-                    layout.container_at(beat),
-                    Some(place.container),
-                    "clip {} の {frac} 地点が別の入れ物へ落ちた",
-                    clip.id
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn 歌の無い列には帯を作らない() {
-        use crate::model::{Clip, LaunchSettings, SessionClip};
-        // 列 7 に「歌わないセル」(空 content) だけ置く → 帯なし = 発注対象外。
-        let mut song = launcher_song(4.0, &[]);
-        let cid = song.alloc_content_id();
-        song.clip_contents
-            .insert(cid, ClipContent::Image(crate::model::ImageContent { events: vec![] }));
-        song.scenes.push(crate::model::Scene::new(7));
-        song.tracks[0].session_clips.push(SessionClip {
-            scene_id: 7,
-            clip: Clip { id: 10, length_beats: 4.0, content_id: cid, ..Default::default() },
-            launch: LaunchSettings::default(),
-        });
-        let layout = LipsyncLayout::build(&song, 9);
-        assert!(layout.bands.is_empty());
-        // 帯の無い列のセルは placements にも出ない (fingerprint と snap が揃う)。
-        let src = song.track_by_id(1).unwrap();
-        assert!(
-            layout
-                .placements(src)
-                .iter()
-                .all(|(_, p)| p.container == LipsyncContainer::Arrangement)
-        );
-    }
-
-    #[test]
     fn 列の口パクセルの長さは歌のセルに従い立ち絵セルへは伸びない() {
         use crate::model::{Clip, LaunchQuantize, LaunchSettings, SessionClip, Track};
         // 立ち絵 group G(20): body track(21) と 口 track(9)。
-        let mut song = launcher_song(0.0, &[(7, 4.0)]);
-        song.tracks[0].clips.clear();
+        let mut song = launcher_song();
         song.tracks[1].parent_group_id = Some(20);
         let body_cid = song.alloc_content_id();
         song.clip_contents

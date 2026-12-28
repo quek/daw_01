@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use crate::app::{ClipKey, DirtyGuardAction, ExportRangePicker, InspectorScrubField, PluginPickEntry};
+use crate::app::{DirtyGuardAction, ExportRangePicker, InspectorScrubField, PluginPickEntry};
 
 /// **いま 1 本の undo step へ束ねている UI ジェスチャの所有者。**
 ///
@@ -149,11 +149,6 @@ pub struct UiEphemeral {
     pub font_picker_cursor: usize,
     /// background のフォント列挙が走行中。
     pub font_picker_loading: bool,
-    /// 編集対象の text クリップ (open 時に anchor から確定)。**`Some` = ピッカーが開いている**
-    /// (modal の可視性の SSoT。閉じる / commit で `None` に戻す)。
-    pub font_picker_target: Option<ClipKey>,
-    /// open 時の元フォント。cancel / commit の undo 復元元。
-    pub font_picker_restore: String,
 
     /// スピナー回転位相の基準時刻 (construction で固定、単調増加)。
     pub anim_epoch: std::time::Instant,
@@ -173,14 +168,6 @@ pub struct UiEphemeral {
     /// **shortcut レイヤという一段上の高さ**に注入する (r.md #36 の
     /// `EditorKey` 転送と同じ idiom)。
     pub pending_shortcut_injections: Vec<&'static str>,
-
-
-
-
-
-
-
-    // ---- Audio event 数値 field 編集 buffer (Phase 2 PR2) ---------------
 
     /// Export WAV / Video のレンジピッカーモーダルの状態。 `Some` の
     /// 間だけ `export_range_modal` を描画してレンジ確定を待つ。 確定後は元の

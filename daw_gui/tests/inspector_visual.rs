@@ -22,7 +22,7 @@ use std::sync::Arc;
 use common::model::{
     AudioContent, AudioEvent, AudioSource, AudioSourcePath, ChainRef, Clip, ClipContent, ClipKey, Device,
     ImageContent, ImageEvent, ImageSource, ImageSourcePath, MASTER_TRACK_ID, MidiContent, NativeKind, Note,
-    RackPanelKey, Split, StretchMode, TextContent, TextEvent, VideoContent,
+    RackPanelKey, Split, StretchMode, TextContent, VideoContent,
 };
 use common::plugin_db::{BUILTIN_ID_VOICEVOX, PluginDatabase, SUBTITLE_ID, builtin_descriptors};
 use common::protocol::{AudioCommand, PluginCommand};
@@ -139,7 +139,7 @@ impl Harness {
         daw_gui::view::track_inspector::panel_width(&self.app)
     }
 
-    /// 数フレーム回して (インスペクタの本文高さの lag-by-one / edit buffer の resync を落ち着かせる) 最後の Scene。
+    /// 数フレーム回して (インスペクタの本文高さの lag-by-one を落ち着かせる) 最後の Scene。
     /// ポインタはステータスバーの右端 (どの行にも hover しない)。
     fn settle(&mut self) -> Scene {
         self.settle_at((W as f32 - 5.0, H as f32 - 5.0))
@@ -188,11 +188,10 @@ fn place(app: &mut AppData, track: u32, start: f64, len: f64, content: ClipConte
     let clip_id = app
         .edit_song(move |song| {
             let content_id = song.alloc_content(content, name);
-            song.track_by_id_mut(track)
-                .expect("track")
-                .place_clip(Clip { start_beat: start, length_beats: len, content_id, ..Clip::default() })
+            song.place_clip(track, Clip { start_beat: start, length_beats: len, content_id, ..Clip::default() })
         })
-        .expect("edit_song");
+        .flatten()
+        .expect("track");
     ClipKey { track_id: track, clip_id }
 }
 
@@ -374,8 +373,8 @@ fn populate(app: &mut AppData) -> Project {
         },
     );
     add_plugin(app, talk, SUBTITLE_ID);
-    let line = TextEvent { text: "こんにちは".to_string(), event_length_beats: 4.0, ..TextEvent::default() };
-    let talk_clip = place(app, talk, 0.0, 4.0, ClipContent::Text(TextContent { events: vec![line] }), "");
+    let line = TextContent { text: "こんにちは".to_string(), ..TextContent::default() };
+    let talk_clip = place(app, talk, 0.0, 4.0, ClipContent::Text(line), "");
     app.handle_event(AppEvent::SpeakersLoaded(vec![
         singer("四国めたん", &[(2, "ノーマル"), (0, "あまあま")]),
         singer("ずんだもん", &[(3, "ノーマル"), (1, "あまあま")]),

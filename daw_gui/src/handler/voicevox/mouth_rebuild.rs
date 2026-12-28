@@ -10,6 +10,9 @@
 //! 返して `Song` を触らない。load 時の畳み直しや無変更の再生成でも `*` を立てない
 //! ため (r.md #9 / `feedback_derived_load_collapse_idempotency`)。
 
+use std::collections::HashMap;
+
+use common::lipsync::LipsyncContainer;
 use common::model::Clip;
 
 use crate::app_types::aspect_fit_pip_rect;
@@ -36,18 +39,13 @@ pub(super) fn mouth_events_equivalent(
         })
 }
 
-/// 口画像の区間 `(start, end, image_id)` 列。座標系は入れ物ごとに違う —
-/// アレンジは song 絶対拍、ランチャーのセルは位相拍 (0 = 撃った瞬間)。
+/// 口画像の区間 `(start, end, image_id)` 列。拍は入れ物の座標 ([`LipsyncContainer`])。
 pub(super) type MouthSpans = Vec<(f64, f64, u32)>;
-
-/// 列ごとの口画像の区間 `(scene_id, 位相拍の区間列)`。
-pub(super) type MouthCellSpans = Vec<(u32, MouthSpans)>;
 
 /// 隙間を埋めた区間列 `filled` (原点 `r0` の座標系) を、生成先 clip / セルの
 /// clip-local `ImageEvent` 列にする。
 ///
-/// `build_mouth_events` は rect を全画面 default で返すので、素材寸法から
-/// aspect-fit rect を計算して上書きする (立ち絵の他の子レイヤーと収まりを揃える)。
+/// rect は素材寸法から aspect-fit で決める (立ち絵の他の子レイヤーと収まりを揃える)。
 /// アレンジの clip とランチャーのセルで**同じ 1 本**を通す (rect の出し方が
 /// 片方だけずれると、撃った瞬間に口の大きさが変わる)。
 pub(super) fn mouth_events_for_range(
@@ -129,6 +127,10 @@ pub(super) fn rebuild_mouth_clip(
         (None, None) => None,
     };
 
+    // 世代は元の生成物のまま (読み込み時の畳み直しは並べ直すだけ。上げるのは [`rebuild_mouth_containers`])。
+    let auto_clips = song.tracks[m_idx].clips.iter().filter(|c| c.auto_lipsync);
+    let lipsync_gen = auto_clips.map(|c| c.lipsync_gen).min().unwrap_or(common::lipsync::PLACEMENT_GEN);
+
     // 目標イベント列 (clip-local) を組む。
     let target: Option<(f64, f64, Vec<common::model::ImageEvent>)> =
         fill_range.and_then(|(r0, r1)| {
@@ -180,19 +182,15 @@ pub(super) fn rebuild_mouth_clip(
                 }),
                 "口パク".to_string(),
             );
-            let m = &mut song.tracks[m_idx];
-            m.place_clip(Clip {
-                id: 0,
+            let clip = Clip {
                 start_beat: *new_start,
                 length_beats: *new_len,
                 content_id,
-                color: None,
                 auto_lipsync: true,
-                // 生成した配置ルールの世代を焼き込む (r.md #39)。load 時に
-                // 古い世代を見つけたら一度だけ再生成する。
-                lipsync_gen: common::lipsync::PLACEMENT_GEN,
+                lipsync_gen,
                 ..Default::default()
-            });
+            };
+            song.place_clip(song.tracks[m_idx].id, clip);
             song.gc_clip_contents();
             true
         }
@@ -304,48 +302,16 @@ pub(super) fn rebuild_mouth_cell(
     true
 }
 
-/// マージ済みの開き口区間を、平坦化タイムラインの帯ごとに切り分けて入れ物へ戻す。
-///
-/// マージ自体は 1 本の拍軸の上でやる (= 複数ソースの重なりが列を跨いでも上位優先で
-/// 正しく解ける)。帯は重ならないので、この切り分けはマージ結果を壊さない。
-/// 列の区間は帯の原点を引いて**位相座標**へ戻す。
-pub(super) fn split_spans_by_container(
-    layout: &common::lipsync::LipsyncLayout,
-    open: MouthSpans,
-) -> (MouthSpans, MouthCellSpans) {
-    let mut arrangement: MouthSpans = Vec::new();
-    let mut cells: MouthCellSpans = Vec::new();
-    for (s, e, img) in open {
-        let Some(container) = layout.container_at(s) else {
-            // 帯の隙間 = どの入れ物のものでもない (発注時の表と食い違ったときだけ
-            // 起きる)。曲頭や別の列へ紛れ込ませるより捨てる方が安全。
-            continue;
-        };
-        let common::lipsync::LipsyncContainer::Scene(scene_id) = container else {
-            arrangement.push((s, e, img));
-            continue;
-        };
-        let base = layout.band(scene_id).map_or(0.0, |b| b.base_beat);
-        let span = (s - base, e - base, img);
-        match cells.iter_mut().find(|(id, _)| *id == scene_id) {
-            Some(entry) => entry.1.push(span),
-            None => cells.push((scene_id, vec![span])),
-        }
-    }
-    (arrangement, cells)
-}
-
 /// 口 track の口パク生成物を **まとめて**作り直す — アレンジの 1 本 + 列ごとのセル。
 ///
-/// `arrangement` は song 絶対拍、`cells` は列ごとの位相拍 (`(scene_id, 区間列)`)。
-/// **今回の入力に現れなかった列も必ず通す** — 通さないと、歌のセルを消した列に
+/// `open` は入れ物ごとの開き口。**今回の入力に現れなかった列も必ず通す** — 通さないと、歌のセルを消した列に
 /// 口パクセルが取り残される (撃つと歌わないのに口だけ動く)。
 pub(super) fn rebuild_mouth_containers(
     song: &mut common::model::Song,
     mouth_track_id: u32,
-    arrangement: MouthSpans,
-    mut cells: MouthCellSpans,
+    mut open: HashMap<LipsyncContainer, MouthSpans>,
 ) -> bool {
+    let arrangement = open.remove(&LipsyncContainer::Arrangement).unwrap_or_default();
     let changed = rebuild_mouth_clip(song, mouth_track_id, arrangement);
     // 出力先がセルを持てる行か。 判定の SSoT は `handler::launcher_cells`
     // (グループトラックは自分のクリップを鳴らさないので、置いたセルは永久に鳴らない)。
@@ -353,7 +319,7 @@ pub(super) fn rebuild_mouth_containers(
         song,
         crate::event_launcher::LauncherRow::Track(mouth_track_id),
     );
-    if !allow_cells && !cells.is_empty() {
+    if !allow_cells && !open.is_empty() {
         tracing::warn!(
             mouth_track_id,
             "口パクの出力先がセルを置けない行 (グループトラック) なので、ランチャーのセルの口パクは作らない"
@@ -362,11 +328,7 @@ pub(super) fn rebuild_mouth_containers(
     let scene_ids: Vec<u32> = song.scenes.iter().map(|s| s.id).collect();
     let mut cells_changed = false;
     for scene_id in scene_ids {
-        let open = cells
-            .iter()
-            .position(|(id, _)| *id == scene_id)
-            .map(|i| cells.swap_remove(i).1)
-            .unwrap_or_default();
+        let open = open.remove(&LipsyncContainer::Scene(scene_id)).unwrap_or_default();
         cells_changed |= rebuild_mouth_cell(song, mouth_track_id, scene_id, open, allow_cells);
     }
     if cells_changed {
@@ -376,7 +338,14 @@ pub(super) fn rebuild_mouth_containers(
         // 「鳴っているセルが存在しない行」が `.daw` に保存される。
         song.normalize_session();
     }
-    changed || cells_changed
+    // いまの配置ルールで作った印 (r.md #39)。中身が前と同じでも進める — 古いままだと、開くたびに作り直しを頼む。
+    let mut stamped = false;
+    if let Some(track) = song.track_by_id_mut(mouth_track_id) {
+        for clip in track.all_clips_mut().filter(|c| c.auto_lipsync) {
+            stamped |= std::mem::replace(&mut clip.lipsync_gen, common::lipsync::PLACEMENT_GEN) != common::lipsync::PLACEMENT_GEN;
+        }
+    }
+    changed || cells_changed || stamped
 }
 
 #[cfg(test)]
@@ -467,6 +436,26 @@ mod rebuild_mouth_clip_tests {
         assert_eq!(clip.lipsync_gen, common::lipsync::PLACEMENT_GEN);
         // 世代が現行なので、もう再生成対象にならない。
         assert!(common::lipsync::vocal_tracks_with_outdated_lipsync(&song).is_empty());
+    }
+
+    /// 中身が前と同じでも、音素から作り直せば世代は進む (古いままだと、開くたびに作り直しを頼む)。並べ直すだけでは進まない。
+    #[test]
+    fn regenerating_the_same_mouth_still_updates_the_generation() {
+        use super::{LipsyncContainer, rebuild_mouth_containers};
+        let open = || std::collections::HashMap::from([(LipsyncContainer::Arrangement, vec![(2.0, 4.0, 5)])]);
+        let generation = |song: &Song| song.track_by_id(3).unwrap().clips[0].lipsync_gen;
+        let mut song = tachie_song(99);
+        assert!(rebuild_mouth_containers(&mut song, 3, open()));
+        song.track_by_id_mut(3).unwrap().clips[0].lipsync_gen = 1;
+        assert!(!rebuild_mouth_clip(&mut song, 3, vec![(2.0, 4.0, 5)]));
+        assert!(rebuild_mouth_clip(&mut song, 3, vec![(2.0, 5.0, 5)]));
+        assert_eq!(generation(&song), 1);
+        assert!(rebuild_mouth_containers(&mut song, 3, open()));
+        assert_eq!(generation(&song), common::lipsync::PLACEMENT_GEN);
+        song.track_by_id_mut(3).unwrap().clips[0].lipsync_gen = 1;
+        assert!(rebuild_mouth_containers(&mut song, 3, open()), "世代だけが変わっても保存し直しが要る");
+        assert_eq!(generation(&song), common::lipsync::PLACEMENT_GEN);
+        assert!(!rebuild_mouth_containers(&mut song, 3, open()));
     }
 
     #[test]

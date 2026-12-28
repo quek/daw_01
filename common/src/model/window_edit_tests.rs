@@ -55,14 +55,14 @@ fn assert_edit_commutes_with_split(label: &str, edit: impl Fn(&mut AudioEvent)) 
     let mut got = split_pieces(&take(), CUTS, 0.0);
     let all: Vec<usize> = (0..got.len()).collect();
     assert_eq!(piece_runs(&got, &all), vec![all.clone()], "{label}: 割った片は 1 つのひと続き");
-    assert_eq!(edit_runs(&mut got, &all, &edit), 1);
+    edit_runs(&mut got, &all, &edit);
     assert_same_pieces(label, &got, &want);
 }
 
 #[test]
 fn ひと続きの片への編集は分割前に掛けてから割ったのと同じ() {
-    assert_edit_commutes_with_split("fade-in を端から掛け直す", |e| e.set_edge_fade_in(1.6));
-    assert_edit_commutes_with_split("fade-out を端から掛け直す", |e| e.set_edge_fade_out(2.9));
+    assert_edit_commutes_with_split("fade-in を端から掛け直す", |e| e.set_edge_fade(FadeEdge::In, 1.6));
+    assert_edit_commutes_with_split("fade-out を端から掛け直す", |e| e.set_edge_fade(FadeEdge::Out, 2.9));
     assert_edit_commutes_with_split("gain", |e| e.gain_db = -6.0);
     // 写像を変える編集 (take を窓へ詰め直してから掛ける) もひと続き全体を 1 つの take として掛かる。
     assert_edit_commutes_with_split("逆再生", |e| {
@@ -80,11 +80,11 @@ fn ひと続きの片への編集は分割前に掛けてから割ったのと�
 #[test]
 fn 対照_片ごとに掛けると分割前と一致しない() {
     let mut edited = take();
-    edited.set_edge_fade_in(1.6);
+    edited.set_edge_fade(FadeEdge::In, 1.6);
     let want = split_pieces(&edited, CUTS, 0.0);
     let mut per_piece = split_pieces(&take(), CUTS, 0.0);
     for e in &mut per_piece {
-        e.set_edge_fade_in(1.6_f64.min(e.event_length_beats));
+        e.set_edge_fade(FadeEdge::In, 1.6_f64.min(e.event_length_beats));
     }
     let same = std::panic::catch_unwind(|| assert_same_pieces("per piece", &per_piece, &want)).is_ok();
     assert!(!same, "片ごとの fade が分割前と区別できない");
@@ -101,7 +101,7 @@ fn 窓に見えている片だけに効き_反対側の窓の片は変わらな�
     let mut events = pieces.clone();
     let targets = shown_indices(&events, right);
     edit_runs(&mut events, &targets, |e| {
-        e.set_edge_fade_in(0.5);
+        e.set_edge_fade(FadeEdge::In, 0.5);
         e.gain_db = 3.0;
     });
     assert_eq!(events[0], pieces[0], "左の窓の片は 1 bit も変わらない");

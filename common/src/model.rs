@@ -15,12 +15,15 @@ use crate::scale::ScaleChange;
 // (ロジックの変更で fingerprint を動かさない、build.rs 冒頭)。
 mod audio_take;
 mod automation;
+mod beats;
 mod bounce_ops;
 mod camera;
 mod camera_ops;
 mod chord_basis;
 mod chord_ops;
 mod chords;
+mod clip_edges;
+mod clip_place;
 mod clip_window;
 mod master_limiter;
 mod media_manifest;
@@ -44,6 +47,7 @@ mod section_ops;
 mod sections;
 mod session;
 mod source_pools;
+mod text_content;
 mod time_ops;
 mod time_selection;
 mod view_state;
@@ -54,6 +58,7 @@ mod track_slot;
 mod window_edit;
 pub use audio_take::TAKE_ORIGIN_DEPTH;
 pub use automation::*;
+pub use beats::*;
 pub use bounce_ops::*;
 pub use camera::*;
 pub use camera_ops::editor_left;
@@ -82,6 +87,7 @@ pub use track_slot::TrackSlot;
 pub use sections::*;
 pub use session::*;
 pub use source_pools::*;
+pub use text_content::*;
 pub use time_ops::*;
 pub use time_selection::*;
 pub use track::*;
@@ -90,7 +96,9 @@ pub use view_state::{
     ChordToolsView, DEFAULT_TIER_FRAC, EditorTab, PanelLayout, PianoRollLane, RackPanelKey, TIER_FRAC_RANGE,
     ViewState,
 };
-pub use window_edit::{Crossfade, edit_run, edit_runs, joined_run, piece_runs, run_fade, shown_in, shown_indices};
+pub use window_edit::{
+    Crossfade, edit_run, edit_runs, joined_run, piece_runs, run_around, run_fade, shown_in, shown_indices, sorted_by_start,
+};
 
 /// `28` ビュー状態の保存: `ProjectFile.view: Option<ViewState>` 追加。
 /// ズーム / スクロール / 行高 / スナップ設定等の表示状態を `Song` の **兄弟**として
@@ -102,7 +110,7 @@ pub use window_edit::{Crossfade, edit_run, edit_runs, joined_run, piece_runs, ru
 /// 共通の clip-level mute の SSoT) と `Note.muted: bool` (note 単位 mute) が追加される。
 /// `true` の clip / note は再生 / 書き出しから除外され、GUI は dim + 斜線ハッチで表示する。
 /// `q` ショートカットと inspector の "Mute" トグルが SSoT としてここを読み書きする。v26
-/// 以前は per-event mute (`AudioEvent`/`ImageEvent`/`VideoEvent`/`TextEvent` の `muted`) で
+/// 以前は per-event mute (`AudioEvent`/`ImageEvent`/`VideoEvent`/字幕の `muted`) で
 /// clip mute を表現していたので、load 時に `project::migrate_per_event_mute_to_clip_mute` が
 /// 「event が muted な clip」を `Clip.muted = true` へ畳み込み、event 側を false に戻す
 /// (version-gate)。両 field とも `#[serde(default)]` で v26 以前は `false` に forward-migrate。
@@ -319,7 +327,7 @@ pub use window_edit::{Crossfade, edit_run, edit_runs, joined_run, piece_runs, ru
 /// [`Device::Native`] (`{"Native": {..}}`) にした。master の Limiter は [`Song::master_limiter`]。
 /// オートメーション住所の `TrackBuiltin(Strip*)` / `MasterStrip(..)` は
 /// [`AutomationTarget::NativeParam`] / [`AutomationTarget::MasterLimiter`] (実 device id) に変わる。
-/// 旧ファイルは `project::migrate_legacy_song` の末尾 (`native_migration::migrate_strips_to_native`) が
+/// 旧ファイルは `project::migrate_legacy_song` (`native_migration::migrate_strips_to_native`) が
 /// 版に依存せず deserialize 前に移す (旧形と新形は重ならないので冪等)。
 ///
 /// v40 (r.md #131 トラック無効化、`docs/plan_rmd_131_track_disable.md`): `Track.enabled` を追加。
@@ -334,7 +342,8 @@ pub use window_edit::{Crossfade, edit_run, edit_runs, joined_run, piece_runs, ru
 /// v42 (r.md #132 残件、分割の忠実度): 分割が「切れ目を入れるだけ」になるよう、時間軸を持つ event に
 /// 窓を持たせた — `AudioEvent` / `VideoEvent` の `take_head_beats` (audio は `take_tail_beats` も、
 /// warp marker の拍は take の座標)、4 種の event の fade ランプの張り出し
-/// (`fade_in_lead_beats` / `fade_out_trail_beats`)、`TextEvent::continuation` (読み上げない続きの片)、
+/// (`fade_in_lead_beats` / `fade_out_trail_beats`)、字幕の event の `continuation` (読み上げない続きの片。v55 で
+/// [`Clip::continuation`] へ)、
 /// `AudioEvent::take_id` (片が継ぐ take の安定 id = ARA の audio modification の単位)、`Song::content_forked_from`
 /// (共有を解いた content の複製元 = modification の編集を写す元、v43 で撤去)。 ARA のアーカイブ
 /// は位置由来の旧 persistent id から安定 id へ読み替える表を `PluginInstance::ara_archive_ids` に持つ
@@ -386,7 +395,10 @@ pub use window_edit::{Crossfade, edit_run, edit_runs, joined_run, piece_runs, ru
 /// v53: 内蔵 Auto Filter (`NativeKind::AutoFilter`)。旧ファイルには存在しないので migration は要らない。
 /// v54: 内蔵シンセの値を device が持つ ([`PluginInstance::param_values`]。v53 までは値を持つだけのレーン)。旧ファイルは
 /// [`Song::adopt_lane_values`] が移す。旧ビルドは値を捨てて既定の音で鳴るので版で断る。
-pub const CURRENT_VERSION: u32 = 54;
+/// v55: 字幕は 1 クリップ = 1 つ ([`TextContent`] は文と見た目だけになり、fade と「読み上げない続きの片」は [`Clip::fade`] /
+/// [`Clip::continuation`] へ)。旧ファイルは読み込みの前処理 (`project::migrate_legacy_song`) が、見えている字幕ごとの
+/// クリップへ割る。旧ビルドは字幕の中身を読めない (空の字幕になる) ので版で断る。
+pub const CURRENT_VERSION: u32 = 55;
 
 /// Stable id for shared clip content (notes). Allocated by
 /// `Song::alloc_content_id` and referenced by `Clip::content_id`.
@@ -1325,6 +1337,27 @@ impl Song {
         id
     }
 
+    /// クリップ `key` が中身をほかのクリップと共有していれば、複製 ([`Self::fork_content`]) して自分だけのものにする。
+    /// 複製したら `true` (共有していない / クリップが無ければ何もしない)。
+    pub fn unshare_clip(&mut self, key: ClipKey) -> bool {
+        self.unshare_clips(&[key])
+    }
+
+    /// [`Self::unshare_clip`] を、同じ中身を見ているクリップ `linked` にまとめて (`linked` どうしのリンクは保つ)。
+    fn unshare_clips(&mut self, linked: &[ClipKey]) -> bool {
+        let content_id = linked.first().and_then(|&key| self.clip_by_key(key)).map(|c| c.content_id);
+        let Some(shared) = content_id.filter(|&id| self.clip_content_refcount(id) > linked.len()) else {
+            return false;
+        };
+        let own = self.fork_content(shared);
+        for &key in linked {
+            if let Some(clip) = self.clip_by_key_mut(key) {
+                clip.content_id = own;
+            }
+        }
+        true
+    }
+
     /// Migrate v5 `.daw` files: legacy `Clip.notes` (deserialize-only)
     /// gets moved into `clip_contents` keyed by a freshly allocated
     /// `content_id`. Idempotent — clips that already have non-zero
@@ -1637,7 +1670,7 @@ fn is_zero_f64(v: &f64) -> bool {
 }
 
 /// (talk) VOICEVOX 読み上げの全体スケール。`ClipContent::Text` clip が VOICEVOX
-/// デバイス付きトラックに居るとき、その clip の全 `TextEvent` をこの 1 声・1 スケールで
+/// デバイス付きトラックに居るとき、その字幕をこの声・スケールで
 /// 読み上げる。値は VOICEVOX `audio_query` 応答 JSON の同名フィールドへ patch してから
 /// `/synthesis` に渡す (`docs/plan_voicevox_talk.md` §3.1)。VOICEVOX talk UI の
 /// 話速 / 音高 / 抑揚 / 音量 に対応。`Clip::talk == None` は「全部既定」を意味する。
@@ -1669,6 +1702,8 @@ impl Default for TalkParams {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod boundary_tests;
 #[cfg(test)]
 mod native_tests;
 #[cfg(test)]

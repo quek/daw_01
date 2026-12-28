@@ -24,7 +24,7 @@
   (ナッジの前例 `handler/note_nudge.rs:27-33`)。Adaptive は現在のズームの単位。ピアノロールは `piano_roll_snap_config`、
   アレンジ / オーディオエディタは `arrange_snap_config` (それぞれの画面の設定)。
 - **分割後の選択**: 分割片はすべて選択されたまま (E と同じ)。
-- **リンクしたクリップ**: 各画面の E と同じ扱い (ノート編集はその場、クリップ分割は `split_content_at` の fork — MIDI だけ。 下の「残件の続き」)。
+- **リンクしたクリップ**: 各画面の E と同じ扱い (ノート編集はその場、クリップ分割は `Song::split_clip` — fork するのは MIDI だけ。 下の「残件の続き」)。
 - velocity / muted は全片が継ぐ。重なり解消は不要 (分割は新しい同音程の重なりを作らない、`plan_fixme_83_note_overlap.md:68-70`)。
 - ノート単位の変調 (ADSR / retrigger=Note) は分割点で再トリガされる — 新しい note-on なので正しい挙動。
 
@@ -73,7 +73,7 @@
 
 | 欠陥 | 根 | 直し方 (正本) |
 |---|---|---|
-| Text を割ると切り口ごとに同じ文を読み直す | 続きの片を表現できない + 読み上げの一覧が clip の窓を見ない | `TextEvent::continuation` (ユーザー決定: 読むのは最初の片だけ) と `TextEvent::starts_reading`、窓の門 `Clip::window_has_onset` を sequencer / VOICEVOX / 口パク / Glue で共有 |
+| Text を割ると切り口ごとに同じ文を読み直す | 続きの片を表現できない + 読み上げの一覧が clip の窓を見ない | `Clip::continuation` (ユーザー決定: 読むのは最初の片だけ)。 読み上げの判定は `Clip::reading` 1 本を sequencer / VOICEVOX / 口パクで共有 (v54 までは `TextEvent` が持っていた) |
 | audio を割ると元の音にならない | event に「写像の単位」と「見せる窓」の区別が無い | `AudioEvent::take_head_beats` / `take_tail_beats` (take の窓)、`VideoEvent::take_head_beats`、fade ランプの張り出し `fade_in_lead_beats` / `fade_out_trail_beats`、片の作り方の SSoT `model::event_window::event_piece` (逆は `join_pieces`) |
 | 片の境界でスペクトル処理 / tape の積分が途切れる | engine の状態を event 単位の位置 / id で持つ | `RenderedEvent::stream_key` = 素材 id、`acquire_engine` / `acquire_tape_cursor` が出力位置の連続で引き継ぐ (tape の積分器は event 数の上限も無くなった) |
 
@@ -88,11 +88,11 @@
 | 決定 | 内容 | 正本 |
 |---|---|---|
 | 続きの片の見え方 = 3 | アレンジに「続き」のチップ (逆極性の縁取り、どのクリップ色でも読める)、Inspector の読み上げ節に「ここから読む」トグル (1 undo step、ひと続きは窓の頭から読む) | `AppData::clip_text_reads` / `set_clip_text_reads`、`view::arrangement_view::draw_clip_continuation_badge` |
-| 編集の効く範囲 = 1 | クリップへの編集 (Inspector の値・fade・写像、Auto-Fade、Auto-Warp / onset、アレンジの fade 角) は **窓に見えている片だけ**。 窓の中でひと続きの片 (同じ take の連続) はつないで編集して切り直す = 分割前に掛けてから割ったのと同じ。 表示もひと続きから読む | `common::model::window_edit`、`handler::clip_window`、`ClipContent::window_fades` |
+| 編集の効く範囲 = 1 | クリップへの編集 (Inspector の値・fade・写像、Auto-Fade、Auto-Warp / onset、アレンジの fade 角) は **窓に見えている片だけ**。 窓の中でひと続きの片 (同じ take の連続) はつないで編集して切り直す = 分割前に掛けてから割ったのと同じ。 表示もひと続きから読む | `common::model::window_edit`、`handler::clip_window`、`Clip::fades` |
 | Auto-Crossfade | 窓の端に接する片の take の続きを、両側で揃えた 1 本の区間だけ重ねる (素材の足りない側で落ち込まない)。 再生は窓に見えている片だけを載せ、張り出しは端の片の take を伸ばす (隣の片を 2 回鳴らさない) | `Song::crossfade_adjacent`、`audio_clip_renderer::push_clip_events` |
 | Bounce In Place | 同じ窓を見るクリップだけが焼いた content に置き換わる (別の窓を見る分割の片は元の content) | `Song::replace_window_content` |
 | ARA = 1 | persistent id を安定 id に (素材 / content と take と素材 / クリップと event)。 片は modification を共有し、document は差分で編集 (作り直さない)、restore は新しい object にだけ filter で。 destroy する modification は直前にその状態を partial archive に取り、作り直す (undo / redo) ときはそこから戻す。 写した take (Make Unique / 独立な複製 / 貼り付け / 別のプロジェクトから) の modification は、document に初めて現れるとき写した元の編集から始める (v43 で `Song::content_forked_from` を take ごとの `AudioEvent::take_origins` に置き換え、別の document / 取っておいた状態 / クリップボードの写し / 無効のトラックの device の保存したアーカイブからも引き、写す先に初めて現れる素材は source の状態も運ぶ、`daw_plugin_host::ara::states`)。 v41 以前のアーカイブは読み替え表 (linked clip は content を分けてクリップごとの編集を保つ) | `common::ara_ids`、`daw_plugin_host::ara::graph_plan` / `session` |
 
 付随して決めたこと:
-- 時間軸を持つ event (audio / video / image / text) の content は、共有されていても分割で fork しない (切れ目を入れるだけで鳴り方が変わらない。 リンクと ARA の編集の共有を保つ)。 MIDI は切り口で発音し直すので従来どおり fork する (`Song::split_content_at_points`)。
+- 時間軸を持つ event (audio / video / image) の content は、共有されていても分割で fork しない (切れ目を入れるだけで鳴り方が変わらない。 リンクと ARA の編集の共有を保つ)。 MIDI は切り口で発音し直すので従来どおり fork し (`Song::split_content_at_points`)、 字幕は 1 clip = 1 字幕なので後ろの片が別の字幕になる (v55、`Song::split_clip`)。
 - `AudioEvent::take_id` (片が継ぐ take の安定 id)。 貼り付け / 複製は別の take (ARA の編集を共有しない、`AudioContent::adopt_events`)。

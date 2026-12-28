@@ -610,8 +610,7 @@ mod launcher_cell_editing_tests {
         );
         let rep = app.inspector_selection().rep().expect("代表はセル");
         assert_eq!(rep.key, cell);
-        assert!(app.inspector_image_event_summary(rep).is_some(), "画像の欄が出る");
-        assert_eq!(app.image_first_event(cell, |e| e.x), Some(0.25));
+        assert_eq!(app.image_first_event_of(rep.clip, |e| e.x), Some(0.25), "画像の欄が出る");
 
         app.handle_event(AppEvent::SetClipImageX { target: cell, value: 0.75 });
         assert_eq!(app.image_first_event(cell, |e| e.x), Some(0.75), "編集がセルの event に届く");

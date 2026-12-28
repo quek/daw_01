@@ -37,9 +37,15 @@ song                    ---------------------------------> song-absolute 拍
   - 左端 trim: `start_beat += δ`, `length_beats -= δ`, `content_offset_beats += δ`
   - 左端を外へ伸ばすと `content_offset_beats` は負になり得る (= 先頭に無音/空白が付く)。
     content を壊さないので、伸ばし直せば元の中身がそのまま復帰する。
+  - 例外は絵 (画像 / 映像): 端を動かす前に窓いっぱいに出ていた絵は、動かした後も窓いっぱいに出る
+    (`ClipContent::follow_window`)。字幕は時間軸を持たず、窓が見えている間ずっと出る。
 - `AutomationClip` も同一フィールドを持つ (`Clip` と同形なので対称に扱う)。
 
-Stretch (Shift+端 drag) は content を書き換える操作なので従来どおり共有時は fork する。
+Stretch (Shift+端 drag) は content を書き換える操作なので従来どおり共有時は fork する (伸び縮みする中身の無い字幕は
+trim と同じ)。
+
+端を動かす口は `common/src/model/clip_edges.rs` の `Song::trim_clip` / `stretch_clip` / `extend_clip_to` だけ。隣の
+クリップを削るのも、絵と fade を端に合わせるのも、ここが一度に行う。
 
 ## 3. 再生・描画の gate
 
@@ -47,7 +53,8 @@ Stretch (Shift+端 drag) は content を書き換える操作なので従来ど�
 |---|---|---|
 | MIDI (sequencer) | `note.start_beat ∈ [0, length)` | `∈ [offset, offset+length)`、絶対位置は `content_origin_beat() + note.start_beat` |
 | audio (clip renderer) | gate 無し | event の**時間写像は据え置き**のまま、出力範囲を clip 窓と交差させる (`gate_start_beat` / `gate_end_beat`) |
-| 映像 / 画像 / 字幕 | clip 範囲で gate 済 | `clip_local = playhead - start_beat + offset` に変更するだけ |
+| 映像 / 画像 | clip 範囲で gate 済 | `clip_local = playhead - start_beat + offset` に変更するだけ |
+| 字幕 | clip 範囲で gate 済 | 中身に時間軸が無い (v55) ので、窓が見えている間ずっと出る |
 | automation | `local = song_beat - clip.start_beat` | `song_beat_to_content(song_beat)` |
 
 audio を「source 窓を切り詰める」のではなく「出力範囲を交差させる」形にするのが要点。
@@ -66,19 +73,15 @@ song-absolute 化は `clip.start_beat` ではなく `content_origin_beat()` を�
 
 ## 5. split の扱い
 
-split は **content を 2 つに焼き直す破壊的操作** なので、窓モデルでも従来どおり両断片を
-fork する (跨ぐ note の「前半は歌詞あり / 後半は継続で歌詞なし」という VOICEVOX 向けの
-分割規則は、窓 gate では表現できない — 窓は発音開始が窓内の note しか鳴らさないため、
-跨ぐ note が後半から消えてしまう)。
+口は `Song::split_clip` (`common/src/model/content_split.rs`) 1 本 (`E` / `Shift+E`・セクションの境界・範囲操作の両端)。
+content の要素を切り口で切ってから、**窓を片に割る**。片は同じ content を別の窓で見るので、窓の外に隠れていた素材は
+失われず、切った後に端を伸ばせば続きが出る。
 
-窓の導入で変わるのは **切る位置の座標系** だけ:
-
-- 切断位置は clip-local ではなく **content-local** (`content_offset_beats + (beat - start)`)
-- 左断片: `content_id` を fork した前半へ、`content_offset_beats` は据え置き
-- 右断片: `content_offset_beats = 0.0` (content 側が切断位置ぶん左シフト済のため)
-
-`Song::split_clips_at` (セクション境界) / `AppData::split_clip_at_beat` (E キー) の
-両方に同じ規律を当てる。
+- 切断位置は clip-local ではなく **content-local** (`Clip::song_to_content_beat`)。右の片の `content_offset_beats` は
+  切り口まで進む。
+- 切り口を跨ぐ note は「元 + 『ー』」の 2 つにする (窓は発音開始が窓内の note しか鳴らさないので、切らないと右の片から
+  消える)。鳴り方が変わるので、**共有している MIDI の content だけ**は先に fork する。
+- 字幕は中身が 1 つの文なので、右の片は自分の中身を持つ (`Song::give_pieces_own_text`)。
 
 ## 5.1 glue の扱い
 

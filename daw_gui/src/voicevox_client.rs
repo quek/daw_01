@@ -167,7 +167,7 @@ fn parse_phonemes(body: &str) -> Result<Vec<Phoneme>> {
 
 /// (talk) `text` の `/audio_query` を叩き、phoneme 列を返す (口パク用、`/synthesis` は呼ばない)。
 /// 歌唱の `query_phonemes` と同じ `Vec<Phoneme>` を返すので、生成先 clip への配置は
-/// `common::lipsync::build_mouth_events` をそのまま再利用できる。先頭/末尾の `pau` を含む。
+/// `common::lipsync::open_mouth_spans` をそのまま再利用できる。先頭/末尾の `pau` を含む。
 /// `scales.speed_scale` で frame_length を割り、実際に鳴る (= speed 適用後の) 音声と口を揃える。
 ///
 /// r.md #75: 応答をディスクキャッシュする (`key_for_talk_query`)。**speed は鍵に混ぜない**

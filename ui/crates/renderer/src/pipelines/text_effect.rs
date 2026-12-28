@@ -262,6 +262,7 @@ pub struct TextEffectCompositor {
     sampler: wgpu::Sampler,
 
     frame_counter: u64,
+    prepare_failures: super::FailureLog,
 }
 
 impl TextEffectCompositor {
@@ -473,6 +474,7 @@ impl TextEffectCompositor {
             composite_bgl,
             sampler,
             frame_counter: 0,
+            prepare_failures: super::FailureLog::default(),
         }
     }
 
@@ -857,7 +859,9 @@ impl TextEffectCompositor {
             std::iter::once(text_area),
             swash_cache,
         ) {
-            eprintln!("text_effect glyph prepare error: {e:?}");
+            if self.prepare_failures.begins(self.frame_counter) {
+                tracing::error!(error = ?e, "縁取り・影の付いた文字を組めない");
+            }
             return;
         }
 
@@ -878,7 +882,7 @@ impl TextEffectCompositor {
             occlusion_query_set: None,
         });
         if let Err(e) = self.renderers[idx].render(&self.atlas, &self.viewports[idx], &mut pass) {
-            eprintln!("text_effect glyph render error: {e:?}");
+            tracing::error!(error = ?e, "縁取り・影の付いた文字を描けない");
         }
     }
 

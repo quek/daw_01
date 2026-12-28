@@ -11,7 +11,7 @@
 //!   二乗になっていた)。lane の automation clip は点を覆う clip を引く。
 //! - ランチャーの行の並びと鍵 → 行、行のセルは clip id / scene id → 位置、列ごとの最長のセル ([`launcher`])。
 //! - device / chain は id → 位置の道 ([`nodes`])。トラック / シーンは id → 位置。
-//! - トラックのアレンジ clip と、MIDI の note / 読み上げの event は「窓に掛かりうるもの」を元の並び順で引く
+//! - トラックのアレンジ clip と、MIDI の note は「窓に掛かりうるもの」を元の並び順で引く
 //!   ([`RangeIndex`])。
 
 mod launcher;
@@ -82,7 +82,7 @@ pub struct SongIndex {
     track_pos: Vec<(u32, u32)>,
     scene_pos: Vec<(u32, u32)>,
     nodes: nodes::NodeIndex,
-    /// content id → MIDI の note `[start, start + duration)` / 読み上げの event `[start, start]` (content-local 拍)。
+    /// content id → MIDI の note `[start, start + duration)` (content-local 拍)。
     contents: HashMap<ContentId, RangeIndex>,
     launcher: launcher::LauncherIndex,
 }
@@ -137,14 +137,8 @@ impl SongIndex {
             .clip_contents
             .iter()
             .filter_map(|(&id, content)| {
-                let ranges = match (content.notes(), content.text_events()) {
-                    (Some(notes), _) => RangeIndex::build(notes.iter().map(|n| (n.start_beat, n.start_beat + n.duration_beats))),
-                    (None, Some(events)) => {
-                        RangeIndex::build(events.iter().map(|e| (e.event_start_in_clip_beats, e.event_start_in_clip_beats)))
-                    }
-                    (None, None) => return None,
-                };
-                Some((id, ranges))
+                let notes = content.notes()?;
+                Some((id, RangeIndex::build(notes.iter().map(|n| (n.start_beat, n.start_beat + n.duration_beats)))))
             })
             .collect();
         memo.sweep();
@@ -252,7 +246,7 @@ impl SongIndex {
         song.tracks.get(track_idx)?.session_clips.get(pos)
     }
 
-    /// content の note / 読み上げ event の区間索引 (content-local 拍)。
+    /// content の note の区間索引 (content-local 拍)。
     #[must_use]
     pub fn content_ranges(&self, content_id: ContentId) -> Option<&RangeIndex> {
         self.contents.get(&content_id)

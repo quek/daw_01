@@ -413,7 +413,7 @@ mod tests {
             let mut second = song.tracks[0].clips[0].clone();
             (second.id, second.start_beat) = (0, 32.0);
             second.content_id = song.fork_content(second.content_id);
-            song.tracks[0].place_clip(second);
+            song.place_clip(track_id, second);
         });
         let keys = [0, 1].map(|i| ClipKey { track_id, clip_id: app.cur.song_doc.song().tracks[0].clips[i].id });
         app.handle_event(crate::app::AppEvent::SetTimeSelection {

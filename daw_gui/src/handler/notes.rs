@@ -518,7 +518,7 @@ impl AppData {
     }
 
     /// 範囲を `offset` 拍後ろへ複製したときに、行き先が窓の外へ出る**アレンジのクリップ**の
-    /// 窓を伸ばす。 伸ばせるのは**隣のクリップの手前まで**。 セルは自分の時間軸で回り、隣が
+    /// 窓を伸ばす ([`common::model::Song::extend_clip_to`])。 セルは自分の時間軸で回り、隣が
     /// 居ないので別の規則 ([`Self::grow_cells`])。
     fn extend_clips_to_cover(&mut self, sel: &common::model::TimeSelection, offset: f64) {
         let need_end = sel.end_beat + offset;
@@ -541,29 +541,8 @@ impl AppData {
         }
         self.edit_song(move |song| {
             for key in clips {
-                let Some(track) = song.track_by_id_mut(key.track_id) else {
-                    continue;
-                };
-                let Some(cur) = track.clip_by_id(key.clip_id).map(common::model::Clip::song_window)
-                else {
-                    continue;
-                };
-                if cur.1 >= need_end {
-                    continue;
-                }
-                // 直後のクリップの頭が上限 (削って広げたりはしない)。
-                let limit = track
-                    .clips
-                    .iter()
-                    .filter(|c| c.id != key.clip_id && c.start_beat >= cur.1)
-                    .map(|c| c.start_beat)
-                    .fold(f64::INFINITY, f64::min);
-                let next_end = need_end.min(limit);
-                if next_end <= cur.1 {
-                    continue;
-                }
-                if let Some(clip) = track.clip_by_id_mut(key.clip_id) {
-                    clip.length_beats = next_end - clip.start_beat;
+                if let Some(end) = song.clip_by_key(key).map(|c| c.song_to_content_beat(need_end)) {
+                    song.extend_clip_to(key, end);
                 }
             }
         });

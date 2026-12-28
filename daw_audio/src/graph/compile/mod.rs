@@ -200,7 +200,7 @@ pub fn compile_schedule(
             master_latency_samples,
             tap_latency: TapLatency {
                 tracks: Vec::new(),
-                devices: master_built.native_positions(0, 0).collect(),
+                devices: master_built.device_positions(0, 0).collect(),
                 master: master_latency_samples,
             },
             master_limiter_latency,
@@ -259,9 +259,9 @@ pub fn compile_schedule(
 
     // 測る場所ごとの遅れ。pass 1 の device の入口は main に掛けた input delay、pass 2 は合流した音。
     let mix_latency = compensated.master_mix_latency;
-    let mut devices: HashMap<u64, u32> = master_built.native_positions(mix_latency, mix_latency).collect();
+    let mut devices: HashMap<u64, u32> = master_built.device_positions(mix_latency, mix_latency).collect();
     for ((b, &input_delay), &path) in built.iter().zip(&input_delay_per_track).zip(&path_latency) {
-        devices.extend(b.native_positions(input_delay, path.saturating_sub(b.latency)));
+        devices.extend(b.device_positions(input_delay, path.saturating_sub(b.latency)));
     }
     emit::emit_scope_taps(song, &topo.id_to_idx, &mut compensated, &mut devices);
     // r.md #39: click / export が基準にするのは master **出力** の遅延量。

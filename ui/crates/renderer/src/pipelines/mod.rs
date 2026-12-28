@@ -29,6 +29,21 @@ use crate::fonts::FontAssets;
 use crate::scene::{GlyphArea, LineBatch, Primitive, Rect, RectCommand, TextHighlight, TexturedQuad};
 use crate::texture_store::TextureStore;
 
+/// 毎フレーム起きうる失敗のログの間引き: 続いている間は黙り、 しばらく起きなかった後の 1 回だけ残す
+/// (atlas が埋まると、 直るまで毎フレーム・run ごとに失敗する)。
+#[derive(Debug, Default)]
+struct FailureLog {
+    last_frame: Option<u64>,
+}
+
+impl FailureLog {
+    /// フレーム `frame` で失敗した。 ログに残すなら `true`。
+    fn begins(&mut self, frame: u64) -> bool {
+        const QUIET_FRAMES: u64 = 300;
+        self.last_frame.replace(frame).is_none_or(|last| frame.saturating_sub(last) > QUIET_FRAMES)
+    }
+}
+
 /// M14 Phase 78 (daw_01 #049): scene primitive を walk して effect 付き `Primitive::Glyph` を
 /// `TextEffectCompositor` で render → `Primitive::Texture` に substitute する。 effect 無し
 /// Glyph と他 type は pass-through。 戻り値は substituted primitive list で、 直後の
@@ -102,7 +117,7 @@ fn push_substituted(
                 area,
             ) {
                 // M14 Phase 122 (daw_01 #097): box 指定時は **box 中心** を旋回中心にする
-                // (daw_01 の TextEvent.rotation は box 中心を旋回中心とする仕様)。 pivot は
+                // (字幕は箱の中心を軸に回る)。 pivot は
                 // quad 左上 (x, y) を原点とした相対座標。 box 未指定の軸は rect 中心 (= 従来の
                 // `None` pivot と同値) に落とす。 `box_width` / `box_height` が **両方 None** の
                 // ときだけ pivot 自体を `None` にするので、 box 無しは byte 完全互換。

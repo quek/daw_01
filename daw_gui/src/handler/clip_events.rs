@@ -1,10 +1,11 @@
-//! handler::clip_events — clip 内 audio/image/text event の field 編集 + font picker
-//!
-//! app.rs から機械分割した `impl AppData` メソッド群 (挙動は元と同一)。
+//! handler::clip_events — クリップの中身 (音声 / 画像の event・字幕) と fade の編集 + フォントピッカー。
 use crate::state::*;
 use crate::app_types::*;
 use crate::event::*;
-use common::model::TimedEvent;
+use crate::launcher_time::RowTimeline;
+use crate::state::inspector_view::ClipBandKind;
+use crate::text_compose::{ActiveTextFrame, active_text_sources_at};
+use common::model::{EventFade, TimedEvent};
 
 impl AppData {
     /// `target` clip の編集が効く最初の片の `reversed` 値を読む (`handler::clip_window`)。 audio で
@@ -241,13 +242,11 @@ impl AppData {
     pub(crate) fn set_clip_audio_event_gain_db(&mut self, target: ClipKey, gain_db: f32) {
         let gain_db = gain_db.clamp(-80.0, 24.0);
         self.mutate_audio_events_in_clip(target, |e| e.gain_db = gain_db);
-        self.resync_clip_audio_event_edit_buffers(target);
     }
 
     pub(crate) fn set_clip_audio_event_pan(&mut self, target: ClipKey, pan: f32) {
         let pan = pan.clamp(-1.0, 1.0);
         self.mutate_audio_events_in_clip(target, |e| e.pan = pan);
-        self.resync_clip_audio_event_edit_buffers(target);
     }
 
     pub(crate) fn set_clip_audio_event_pitch_semitones(&mut self, target: ClipKey, semitones: f32) {
@@ -260,7 +259,6 @@ impl AppData {
             |e| e.pitch_semitones != semitones,
             |e| e.pitch_semitones = semitones,
         );
-        self.resync_clip_audio_event_edit_buffers(target);
     }
 
     /// r.md #40: スペクトル包絡 (フォルマント) の移調量。 `0` の意味は
@@ -273,81 +271,27 @@ impl AppData {
         let semitones =
             common::model::clamp_semitones(semitones, common::model::FORMANT_SEMITONES_LIMIT);
         self.mutate_audio_events_in_clip(target, |e| e.formant_semitones = semitones);
-        self.resync_clip_audio_event_edit_buffers(target);
     }
 
-    /// audio inspector の数値 field は scrubable_number 化され
-    /// 現値を summary から直接読むため、 専用 edit buffer は撤去。 この関数
-    /// は text section と共有する `clip_edit_buffer_target` を current audio
-    /// clip に同期する純 marker (= 多数の audio 編集パス / song 差し替えから
-    /// 呼ばれる)。 target が audio clip を解決できなければ `None` 化する。
-    pub(crate) fn resync_clip_audio_event_edit_buffers(&mut self, target: ClipKey) {
-        self.cur.peph.clip_edit_buffer_target = self.is_audio_clip(target).then_some(target);
+    /// r.md #38: クリップの **fade 1 つ** を content 種別に依らず書き換える ([`common::model::Song::set_clip_fade`]。
+    /// 音声 / 映像 / 画像は `target.event` を含む窓の中のひと続き、字幕はクリップの窓)。
+    pub(crate) fn edit_run_fade(&mut self, target: ClipEventRef, f: impl FnOnce(EventFade) -> EventFade) {
+        self.edit_song_checked(|song| song.set_clip_fade(target.clip, target.event as usize, f));
     }
 
-
-    /// r.md #38: clip 内の **1 event (を含む窓の中のひと続き)** の fade を content 種別に依らず書き換える。
-    ///
-    /// アレンジ画面の fade 角 drag はこれを使う。 audio / video / image / text の
-    /// 4 種は同じ fade フィールドを持ち、 適用側も同じ curve 式を通るので、
-    /// 種別ごとの setter を 4 本用意する必要はない
-    /// (`ClipContent::set_window_fade` が唯一の書き込み口。 掴み所はひと続きの外側の端にだけ出る)。
-    ///
-    /// clamp は caller (`f`) の責務。 `EventFade::len_beats` が上限。
-    pub(crate) fn set_clip_event_fade(
-        &mut self,
-        target: crate::app_types::ClipEventRef,
-        f: impl FnOnce(common::model::EventFade) -> common::model::EventFade,
-    ) {
-        let Some((content_id, window)) =
-            self.cur.song_doc.song().clip_by_key(target.clip).map(|c| (c.content_id, c.content_window()))
-        else {
-            return;
-        };
-        let index = target.event as usize;
-        self.edit_song_checked(|song| {
-            song.clip_contents
-                .get_mut(&content_id)
-                .is_some_and(|c| c.set_window_fade(window, index, f))
-        });
-        // audio の inspector edit buffer はこの clip の値を映すので resync する
-        // (他 content 種別の setter は自前の resync を持つが、 fade は arrangement 側
-        // からしか来ないので audio 側だけで十分)。
-        self.resync_clip_audio_event_edit_buffers(target.clip);
-    }
-
-    pub(crate) fn set_clip_audio_event_fade_in_beats(&mut self, target: ClipKey, beats: f64) {
-        // r.md #38: 上限は **event 長**。 音 (`audio_clip_renderer`) は event 長基準で
-        // fade を掛けるので、 clip 長で clamp すると clip より短い event
-        // (trim / split 後) で fade がフルゲインに到達せず絵と音がずれる。
-        // 掛け直した fade は左端から始まる (分割の片が持っていたランプの続きは捨てる)。
-        self.mutate_audio_events_in_clip(target, |e| {
-            e.set_edge_fade_in(beats.clamp(0.0, e.event_length_beats.max(0.0)));
-        });
-        self.resync_clip_audio_event_edit_buffers(target);
-    }
-
-    pub(crate) fn set_clip_audio_event_fade_out_beats(&mut self, target: ClipKey, beats: f64) {
-        self.mutate_audio_events_in_clip(target, |e| {
-            e.set_edge_fade_out(beats.clamp(0.0, e.event_length_beats.max(0.0)));
-        });
-        self.resync_clip_audio_event_edit_buffers(target);
-    }
-
-    pub(crate) fn set_clip_audio_event_fade_in_curve(
-        &mut self,
-        target: ClipKey,
-        curve: common::model::FadeCurve,
-    ) {
-        self.mutate_audio_events_in_clip(target, |e| e.fade_in_curve = curve);
-    }
-
-    pub(crate) fn set_clip_audio_event_fade_out_curve(
-        &mut self,
-        target: ClipKey,
-        curve: common::model::FadeCurve,
-    ) {
-        self.mutate_audio_events_in_clip(target, |e| e.fade_out_curve = curve);
+    /// 種類 `kind` の帯のフェードの欄から: クリップ `target` の fade を `f` で書き換える。 音声 / 画像は編集が効く片の
+    /// ひと続きごと、字幕はクリップの窓に 1 つ。 宛先には選んでいるクリップが全部来るので、`kind` でないものには
+    /// 効かせない (帯の「… だけに効く」)。
+    pub(crate) fn edit_clip_fades(&mut self, target: ClipKey, kind: ClipBandKind, f: impl Fn(EventFade) -> EventFade) {
+        match kind {
+            ClipBandKind::Audio => self.mutate_audio_events_in_clip(target, |e| e.set_fade(&f(e.fade()))),
+            ClipBandKind::Image => self.mutate_image_events_in_clip(target, |e| e.set_fade(&f(e.fade()))),
+            ClipBandKind::Text if self.clip_text(target).is_some() => {
+                self.edit_run_fade(ClipEventRef { clip: target, event: 0 }, f);
+            }
+            // フェードの欄の無い種類。
+            ClipBandKind::Text | ClipBandKind::Midi | ClipBandKind::Video | ClipBandKind::Automation => {}
+        }
     }
 
     // -------- Image event editors (`docs/plan_image_overlay.md` §4 P4) ----
@@ -355,25 +299,21 @@ impl AppData {
     pub(crate) fn set_clip_image_event_x(&mut self, target: ClipKey, value: f32) {
         let value = value.clamp(0.0, 1.0);
         self.mutate_image_events_in_clip(target, |e| e.x = value);
-        self.resync_clip_image_event_edit_buffers(target);
     }
 
     pub(crate) fn set_clip_image_event_y(&mut self, target: ClipKey, value: f32) {
         let value = value.clamp(0.0, 1.0);
         self.mutate_image_events_in_clip(target, |e| e.y = value);
-        self.resync_clip_image_event_edit_buffers(target);
     }
 
     pub(crate) fn set_clip_image_event_w(&mut self, target: ClipKey, value: f32) {
         let value = value.clamp(0.0, 1.0);
         self.mutate_image_events_in_clip(target, |e| e.w = value);
-        self.resync_clip_image_event_edit_buffers(target);
     }
 
     pub(crate) fn set_clip_image_event_h(&mut self, target: ClipKey, value: f32) {
         let value = value.clamp(0.0, 1.0);
         self.mutate_image_events_in_clip(target, |e| e.h = value);
-        self.resync_clip_image_event_edit_buffers(target);
     }
 
     /// discrete トグル/ドロップダウンを選択全クリップへ一括適用。
@@ -388,20 +328,11 @@ impl AppData {
                 DiscreteClipEdit::StretchMode(m) => {
                     self.set_clip_audio_event_stretch_mode(t, m);
                 }
-                DiscreteClipEdit::FadeCurve(edge, c) => match (edge, self.is_image_clip(t)) {
-                    (FadeEdgeKind::In, true) => self.set_clip_image_event_fade_in_curve(t, c),
-                    (FadeEdgeKind::In, false) => self.set_clip_audio_event_fade_in_curve(t, c),
-                    (FadeEdgeKind::Out, true) => self.set_clip_image_event_fade_out_curve(t, c),
-                    (FadeEdgeKind::Out, false) => self.set_clip_audio_event_fade_out_curve(t, c),
-                },
+                DiscreteClipEdit::FadeCurve(kind, edge, c) => self.edit_clip_fades(t, kind, |f| f.with_curve(edge, c)),
                 DiscreteClipEdit::ImageNativeAspect => self.restore_clip_image_aspect(t),
                 DiscreteClipEdit::ImageFlipH(v) => self.set_clip_image_event_flip_h(t, v),
                 DiscreteClipEdit::ImageFlipV(v) => self.set_clip_image_event_flip_v(t, v),
-                DiscreteClipEdit::TextAlign(a) => self.set_clip_text_event_align(t, a),
-                DiscreteClipEdit::TextFadeCurve(edge, c) => match edge {
-                    FadeEdgeKind::In => self.set_clip_text_event_fade_in_curve(t, c),
-                    FadeEdgeKind::Out => self.set_clip_text_event_fade_out_curve(t, c),
-                },
+                DiscreteClipEdit::TextAlign(a) => self.mutate_clip_text(t, |text| text.align = a),
             }
         }
     }
@@ -422,7 +353,6 @@ impl AppData {
             let scale = (value / *side).max(crate::placement_edit::min_scale(w, h)).min(1.0 / w.max(h));
             (e.w, e.h) = (w * scale, h * scale);
         });
-        self.resync_clip_image_event_edit_buffers(target);
     }
 
     /// 高さを、今の幅に対する画像本来の縦横比に合わせる (画面からはみ出すなら幅ごと縮める)。中心は動かさない。
@@ -441,13 +371,11 @@ impl AppData {
             e.y = (e.y + (e.h - h) * 0.5).clamp(0.0, 1.0 - h);
             (e.w, e.h) = (w, h);
         });
-        self.resync_clip_image_event_edit_buffers(target);
     }
 
     pub(crate) fn set_clip_image_event_opacity(&mut self, target: ClipKey, value: f32) {
         let value = value.clamp(0.0, 1.0);
         self.mutate_image_events_in_clip(target, |e| e.opacity = value);
-        self.resync_clip_image_event_edit_buffers(target);
     }
 
     pub(crate) fn set_clip_image_event_rotation_radians(&mut self, target: ClipKey, value: f32) {
@@ -457,11 +385,9 @@ impl AppData {
         let wrapped =
             ((value + std::f32::consts::PI).rem_euclid(two_pi)) - std::f32::consts::PI;
         self.mutate_image_events_in_clip(target, |e| e.rotation_radians = wrapped);
-        self.resync_clip_image_event_edit_buffers(target);
     }
 
-    /// r.md #98: 左右反転。 discrete toggle なので edit buffer の resync は不要
-    /// (数値 field ではない)。 image clip 以外は `mutate_image_events_in_clip` が no-op。
+    /// r.md #98: 左右反転。 image clip 以外は `mutate_image_events_in_clip` が no-op。
     pub(crate) fn set_clip_image_event_flip_h(&mut self, target: ClipKey, value: bool) {
         self.mutate_image_events_in_clip(target, |e| e.flip_h = value);
     }
@@ -471,212 +397,65 @@ impl AppData {
         self.mutate_image_events_in_clip(target, |e| e.flip_v = value);
     }
 
-    /// docs/plan_text_overlay.md §4 P6: image と同 idiom の text event
-    /// setter 群。 drag / inspector commit / lane override 経由のいずれも
-    /// このパスで TextEvent.field を直接書く。 書くのは窓に見えている片 (ひと続きは 1 つとして、
-    /// `handler::clip_window`) で、値が変わらなければ履歴にも dirty にも残さない。
-    pub(crate) fn mutate_text_events_in_clip<F>(&mut self, target: ClipKey, mut f: F) -> bool
-    where
-        F: FnMut(&mut common::model::TextEvent),
-    {
-        let Some(targets) = self.clip_shown_targets(target, common::model::ClipContent::text_events) else {
-            return false;
+    /// 字幕クリップ `target` の字幕 (文と見た目) を `f` で書き換える。 枠の drag / Inspector / font picker /
+    /// 改名のどれもここを通り、値が変わらなければ履歴にも dirty にも残さない。 content を共有するリンクした
+    /// クリップには一緒に効く (fade と「ここから読む」はクリップごと)。
+    pub(crate) fn mutate_clip_text(&mut self, target: ClipKey, f: impl FnOnce(&mut common::model::TextContent)) {
+        let Some(content_id) = self.cur.song_doc.song().clip_by_key(target).map(|c| c.content_id) else {
+            return;
         };
-        self.edit_event_runs(targets, common::model::ClipContent::text_events_mut, &mut f)
+        self.edit_song_checked(|song| {
+            let Some(text) = song.clip_contents.get_mut(&content_id).and_then(|c| c.text_mut()) else {
+                return false;
+            };
+            let before = text.clone();
+            f(text);
+            *text != before
+        });
     }
 
-    pub(crate) fn set_clip_text_event_x(&mut self, target: ClipKey, value: f32) {
-        let value = value.clamp(0.0, 1.0);
-        self.mutate_text_events_in_clip(target, |e| e.x = value);
+    /// 字幕クリップ `clip` が **頭から読み上げる** か (`Some(true)`)、前の片の読み上げの続きで読まないか
+    /// ([`common::model::Clip::continuation`]、`Some(false)`)。 声にする文を持たないクリップ (字幕でない・本文が空・歌詞を
+    /// 映す字幕) は `None`。 アレンジの「続き」の印と Inspector の「ここから読む」が同じこれを読む。
+    pub fn clip_text_reads(&self, clip: ClipKey) -> Option<bool> {
+        let clip = self.cur.song_doc.song().clip_by_key(clip)?;
+        self.clip_text_of(clip).filter(|t| t.is_speakable()).map(|_| !clip.continuation)
     }
 
-    pub(crate) fn set_clip_text_event_y(&mut self, target: ClipKey, value: f32) {
-        let value = value.clamp(0.0, 1.0);
-        self.mutate_text_events_in_clip(target, |e| e.y = value);
+    /// 「ここから読む」 (`AppEvent::SetClipTextReads`): 字幕クリップ `clip` を、頭から読み上げる (`reads = true`) /
+    /// 前の片の続きで読まない (`false`) にする。 ノートの歌詞を「ー」と書き換えられるのと同じ対称性で、分割の片に
+    /// 限らずどの字幕にも効く。 読み上げの一覧と口パクの送り直しは、編集で epoch が進んだフレームの `flush_song_sync` が
+    /// 担う。
+    pub(crate) fn set_clip_text_reads(&mut self, clip: ClipKey, reads: bool) {
+        if self.clip_text_reads(clip).is_none_or(|now| now == reads) {
+            return;
+        }
+        self.edit_song(|song| {
+            if let Some(c) = song.clip_by_key_mut(clip) {
+                c.continuation = !reads;
+            }
+        });
     }
 
-    pub(crate) fn set_clip_text_event_w(&mut self, target: ClipKey, value: f32) {
-        let value = value.clamp(0.0, 1.0);
-        self.mutate_text_events_in_clip(target, |e| e.w = value);
-    }
-
-    pub(crate) fn set_clip_text_event_h(&mut self, target: ClipKey, value: f32) {
-        let value = value.clamp(0.0, 1.0);
-        self.mutate_text_events_in_clip(target, |e| e.h = value);
-    }
-
-    pub(crate) fn set_clip_text_event_rotation_radians(&mut self, target: ClipKey, value: f32) {
-        let two_pi = std::f32::consts::TAU;
-        let wrapped =
-            ((value + std::f32::consts::PI).rem_euclid(two_pi)) - std::f32::consts::PI;
-        self.mutate_text_events_in_clip(target, |e| e.rotation_radians = wrapped);
-    }
-
-    pub(crate) fn set_clip_text_event_content(&mut self, target: ClipKey, value: String) {
+    pub(crate) fn set_clip_text_content(&mut self, target: ClipKey, value: String) {
         // 単一行 text のみ (`plan_text_overlay.md` §1.1)、 '\n' は除外。
         let value = value.replace(['\n', '\r'], " ");
         // (talk) Text は VOICEVOX トラックでは読み上げ原稿。新テキストでの再合成と口パクの再生成は、
         // 編集で epoch が進んだフレームの `flush_song_sync` が担う。
-        self.mutate_text_events_in_clip(target, |e| e.text = value.clone());
-        self.resync_clip_text_event_edit_buffers(target);
+        self.mutate_clip_text(target, |t| t.text = value);
     }
 
-    pub(crate) fn set_clip_text_event_font_family(&mut self, target: ClipKey, value: String) {
-        self.mutate_text_events_in_clip(target, |e| e.font_family = value.clone());
-        self.resync_clip_text_event_edit_buffers(target);
-    }
+    // -------- Font picker (`docs/plan_font_picker.md`) ---------
 
-    pub(crate) fn set_clip_text_event_align(&mut self, target: ClipKey, value: common::model::TextAlign) {
-        self.mutate_text_events_in_clip(target, |e| e.align = value);
-    }
-
-    pub(crate) fn set_clip_text_event_fade_in_curve(
-        &mut self,
-        target: ClipKey,
-        curve: common::model::FadeCurve,
-    ) {
-        self.mutate_text_events_in_clip(target, |e| e.fade_in_curve = curve);
-    }
-
-    pub(crate) fn set_clip_text_event_fade_out_curve(
-        &mut self,
-        target: ClipKey,
-        curve: common::model::FadeCurve,
-    ) {
-        self.mutate_text_events_in_clip(target, |e| e.fade_out_curve = curve);
-    }
-
-    /// docs/plan_text_overlay.md §4 P5: 23 numeric field + 2 fade beats
-    /// を 1 関数で dispatch。 各 field の clamp / wrap rule を inline 適用。
-    /// X/Y/W/H/Rotation は P6 drag 経路の setter を流用して double-define
-    /// を回避。
-    pub(crate) fn set_clip_text_num_field(
-        &mut self,
-        target: ClipKey,
-        field: TextNumField,
-        value: f32,
-    ) {
-        use TextNumField as F;
-        match field {
-            F::X => self.set_clip_text_event_x(target, value),
-            F::Y => self.set_clip_text_event_y(target, value),
-            F::W => self.set_clip_text_event_w(target, value),
-            F::H => self.set_clip_text_event_h(target, value),
-            F::Rotation => self.set_clip_text_event_rotation_radians(target, value),
-            F::FontSize => {
-                let v = value.max(1.0);
-                self.mutate_text_events_in_clip(target, |e| e.font_size_px = v);
-            }
-            F::Opacity => {
-                let v = value.clamp(0.0, 1.0);
-                self.mutate_text_events_in_clip(target, |e| e.opacity = v);
-            }
-            F::FillR => {
-                let v = value.clamp(0.0, 1.0);
-                self.mutate_text_events_in_clip(target, |e| e.fill_color[0] = v);
-            }
-            F::FillG => {
-                let v = value.clamp(0.0, 1.0);
-                self.mutate_text_events_in_clip(target, |e| e.fill_color[1] = v);
-            }
-            F::FillB => {
-                let v = value.clamp(0.0, 1.0);
-                self.mutate_text_events_in_clip(target, |e| e.fill_color[2] = v);
-            }
-            F::FillA => {
-                let v = value.clamp(0.0, 1.0);
-                self.mutate_text_events_in_clip(target, |e| e.fill_color[3] = v);
-            }
-            F::OutlineR => {
-                let v = value.clamp(0.0, 1.0);
-                self.mutate_text_events_in_clip(target, |e| e.outline_color[0] = v);
-            }
-            F::OutlineG => {
-                let v = value.clamp(0.0, 1.0);
-                self.mutate_text_events_in_clip(target, |e| e.outline_color[1] = v);
-            }
-            F::OutlineB => {
-                let v = value.clamp(0.0, 1.0);
-                self.mutate_text_events_in_clip(target, |e| e.outline_color[2] = v);
-            }
-            F::OutlineA => {
-                let v = value.clamp(0.0, 1.0);
-                self.mutate_text_events_in_clip(target, |e| e.outline_color[3] = v);
-            }
-            F::OutlineWidth => {
-                let v = value.max(0.0);
-                self.mutate_text_events_in_clip(target, |e| e.outline_width_px = v);
-            }
-            F::ShadowR => {
-                let v = value.clamp(0.0, 1.0);
-                self.mutate_text_events_in_clip(target, |e| e.shadow_color[0] = v);
-            }
-            F::ShadowG => {
-                let v = value.clamp(0.0, 1.0);
-                self.mutate_text_events_in_clip(target, |e| e.shadow_color[1] = v);
-            }
-            F::ShadowB => {
-                let v = value.clamp(0.0, 1.0);
-                self.mutate_text_events_in_clip(target, |e| e.shadow_color[2] = v);
-            }
-            F::ShadowA => {
-                let v = value.clamp(0.0, 1.0);
-                self.mutate_text_events_in_clip(target, |e| e.shadow_color[3] = v);
-            }
-            F::ShadowOffsetX => {
-                self.mutate_text_events_in_clip(target, |e| e.shadow_offset_px.0 = value);
-            }
-            F::ShadowOffsetY => {
-                self.mutate_text_events_in_clip(target, |e| e.shadow_offset_px.1 = value);
-            }
-            F::ShadowBlur => {
-                let v = value.max(0.0);
-                self.mutate_text_events_in_clip(target, |e| e.shadow_blur_px = v);
-            }
-            F::FadeInBeats => {
-                // r.md #38: text_compose も event 長基準で fade を適用するので上限は event 長。
-                let v = f64::from(value);
-                self.mutate_text_events_in_clip(target, |e| {
-                    e.set_edge_fade_in(v.clamp(0.0, e.event_length_beats.max(0.0)));
-                });
-            }
-            F::FadeOutBeats => {
-                let v = f64::from(value);
-                self.mutate_text_events_in_clip(target, |e| {
-                    e.set_edge_fade_out(v.clamp(0.0, e.event_length_beats.max(0.0)));
-                });
-            }
-        }
-        self.resync_clip_text_event_edit_buffers(target);
-    }
-
-    // -------- Font picker -------------------------------------
-
-    /// 編集対象 text クリップの現在のフォント名 (窓に見えている最初の片)。text クリップで
-    /// なければ `None`。
-    pub(crate) fn clip_text_font_family(&self, target: ClipKey) -> Option<String> {
-        self.text_first_event(target, |e| e.font_family.clone())
-    }
-
+    /// 選んでいる字幕全部の書体を選ぶピッカーを開く (字幕を選んでいなければ開かない)。
     pub(crate) fn open_font_picker(&mut self) {
-        // anchor が text クリップのときだけ開く (Font ボタンは text inspector に
-        // しか出ないが防衛的に確認)。
-        let Some(target) = self.selected_clip_ref() else {
+        let targets: Vec<ClipKey> =
+            self.inspector_target_refs().into_iter().filter(|&key| self.clip_text(key).is_some()).collect();
+        if targets.is_empty() {
             return;
-        };
-        let Some(original) = self.clip_text_font_family(target) else {
-            return;
-        };
-        self.ui_ephemeral.font_picker_target = Some(target);
-        self.ui_ephemeral.font_picker_restore = original;
+        }
+        self.cur.peph.font_picker = Some(FontPickerState { targets, preview: None });
         self.ui_ephemeral.font_picker_query.clear();
-        self.ui_ephemeral.font_picker_cursor = 0;
-        // ピッカー session 全体 (プレビュー hover/arrow 群 + commit) を 1 gesture に
-        // bracket する。 これで最初のプレビューが「元フォント」を snapshot し、 以後の
-        // プレビュー/commit は squash されて **1 undo で元に戻る**。 bracket が無いと
-        // hover ごとに fresh gesture id → プレビュー 1 回ごとに undo step が積まれ、
-        // commit も元を復元しない (M3)。 commit / cancel で end_gesture する。
-        self.cur.song_doc.begin_gesture(GestureOwner::FontPicker);
         self.refresh_font_picker_visible();
         // システムフォント列挙は重い (~20-860ms) ので background で 1 度だけ。
         if self.ui_ephemeral.font_picker_families.is_empty() && !self.ui_ephemeral.font_picker_loading {
@@ -737,131 +516,37 @@ impl AppData {
         self.preview_font_at_cursor();
     }
 
-    /// cursor 位置のフォントを編集対象クリップへライブ適用する。 ピッカー
-    /// session の gesture (open_font_picker が begin) 内なので、 プレビュー群 +
-    /// commit は 1 undo step に squash され、 最初のプレビューが元フォントを
-    /// snapshot する (`""` = renderer default)。 song を書き換えるため dirty には
-    /// なる (epoch ベース dirty の性質)。
-    pub(crate) fn preview_font_at_cursor(&mut self) {
-        let Some(target) = self.ui_ephemeral.font_picker_target else {
-            return;
-        };
-        let Some(family) = self.ui_ephemeral.font_picker_visible.get(self.ui_ephemeral.font_picker_cursor).cloned() else {
-            return;
-        };
-        self.set_clip_text_event_font_family(target, family);
-    }
-
-    pub(crate) fn commit_font_from_picker(&mut self, family: String) {
-        let Some(target) = self.ui_ephemeral.font_picker_target else {
-            return;
-        };
-        // 元 → 選択 を 1 undo step にするため、 一旦元へ戻してから snapshot し
-        // (= undo 先 = 元フォント)、 選択フォントを適用する (preview で既に選択
-        // 値になっていても結果は同じ)。
-        self.set_clip_text_event_font_family(target, self.ui_ephemeral.font_picker_restore.clone());
-        self.set_clip_text_event_font_family(target, family);
-        // target を落とす = ピッカーを閉じる。 close_font_picker (on_close) の restore も
-        // これで no-op になる。
-        self.ui_ephemeral.font_picker_target = None;
-        // session gesture を閉じる (open_font_picker の begin_gesture と対)。
-        self.cur.song_doc.end_gesture(GestureOwner::FontPicker);
-    }
-
-    pub(crate) fn close_font_picker(&mut self) {
-        // cancel: preview で変えた font を元へ戻す。commit 済みなら target は
-        // None なので no-op。
-        if let Some(target) = self.ui_ephemeral.font_picker_target {
-            self.set_clip_text_event_font_family(target, self.ui_ephemeral.font_picker_restore.clone());
+    fn preview_font_at_cursor(&mut self) {
+        let family = self.ui_ephemeral.font_picker_visible.get(self.ui_ephemeral.font_picker_cursor);
+        if let (Some(picker), Some(family)) = (self.cur.peph.font_picker.as_mut(), family) {
+            picker.preview = Some(family.as_str().into());
         }
-        self.ui_ephemeral.font_picker_target = None;
-        // session gesture を閉じる (open_font_picker の begin_gesture と対)。
-        // commit 済み (target 既に None) でも呼ぶ: begin/end を必ず対にする (閉じ済みの所有者の End は何も閉じない)。
-        self.cur.song_doc.end_gesture(GestureOwner::FontPicker);
     }
 
-    /// docs/plan_text_overlay.md §4 P5: clip 切替 / Undo / Redo / lane
-    /// override 変化等で文字列 edit buffer (content / font_family) を current
-    /// TextEvent の値で再構築。 25 numeric field は scrubable_number
-    /// 化され現値を summary から直接読むため、 数値 buffer の再生成は不要に
-    /// なった。 target が Text variant でないなら文字列 buffer を空にして
-    /// `clip_edit_buffer_target` を `None`。
-    ///
-    /// Text clip なのに窓に字幕の片が 1 つも見えていない (行と行の間の空白だけになるよう trim / split した
-    /// 読み上げクリップ) ときは、buffer を空にして **target は `Some(target)` に揃える**。`None` に戻すと
-    /// インスペクタが「target が代表クリップと違う」と見て毎フレーム resync を積み、再描画が止まらない
-    /// (アイドル省電力が効かない)。
-    pub(crate) fn resync_clip_text_event_edit_buffers(&mut self, target: ClipKey) {
-        let event_snapshot = self.text_first_event(target, |e| (e.text.clone(), e.font_family.clone()));
-        let (text, font_family) = event_snapshot.unwrap_or_default();
-        self.cur.peph.clip_text_content_edit_text = text;
-        self.cur.peph.clip_text_font_family_edit_text = font_family;
-        let is_text = matches!(self.cur.song_doc.song().content_by_key(target), Some(common::model::ClipContent::Text(_)));
-        self.cur.peph.clip_edit_buffer_target = is_text.then_some(target);
+    /// 行の確定: 対象の字幕全部をその書体にして閉じる (1 undo step)。
+    pub(crate) fn commit_font_from_picker(&mut self, family: &str) {
+        for key in self.cur.peph.font_picker.take().map_or_else(Vec::new, |p| p.targets) {
+            self.mutate_clip_text(key, |t| t.font_family = family.to_string());
+        }
     }
 
-    /// docs/plan_text_overlay.md §4 P5: 代表クリップ `rep` が Text variant で、窓に見えている片があれば、字幕の欄の
-    /// うち代表から読むもの (「A」のレーンの有無とフェードの上限) を返す (= image idiom)。 各 numeric
-    /// field の `*_automated` は対応する TextBuiltin lane が track に存在するか。
-    pub fn inspector_text_event_summary(
-        &self,
-        rep: crate::handler::selection_view::LiveClip<'_>,
-    ) -> Option<InspectorTextEventSummary> {
-        // 値は窓に見えている最初のひと続きから読む (`handler::clip_window`)。
-        let (_, fade) = self.text_first_run_of(rep.clip)?;
-        let mut automated = std::collections::HashSet::new();
-        for lane in &rep.track.automation_lanes {
-            if let common::model::AutomationTarget::TextBuiltin(p) = lane.target {
-                automated.insert(p);
+    /// `rows` の時刻に画面へ出す字幕。 フォントピッカーで辿っている書体は、ここで対象の字幕 (と、中身を共有していて確定で
+    /// 一緒に変わる字幕) にだけ仮に差し替える。
+    pub fn shown_texts(&self, rows: &RowTimeline<'_>) -> Vec<ActiveTextFrame> {
+        let mods = self.cur.transport.live.mod_plane.as_ref();
+        let song = self.cur.song_doc.song();
+        let mut frames = active_text_sources_at(song, rows, mods);
+        if let Some(FontPickerState { targets, preview: Some(family) }) = &self.cur.peph.font_picker {
+            let content_id = |key: ClipKey| song.clip_by_key(key).map(|c| c.content_id);
+            let changing: Vec<_> = targets.iter().filter_map(|&key| content_id(key)).collect();
+            for f in &mut frames {
+                let key = ClipKey { track_id: f.owning_track_id, clip_id: f.clip_id };
+                if content_id(key).is_some_and(|id| changing.contains(&id)) {
+                    f.font_family = family.clone();
+                }
             }
         }
-        Some(InspectorTextEventSummary { automated, fade_max_beats: fade.len_beats })
-    }
-
-    pub(crate) fn set_clip_image_event_fade_in_beats(&mut self, target: ClipKey, beats: f64) {
-        // r.md #38: image_compose も event 長基準で fade を適用するので上限は event 長。
-        self.mutate_image_events_in_clip(target, |e| {
-            e.set_edge_fade_in(beats.clamp(0.0, e.event_length_beats.max(0.0)));
-        });
-        self.resync_clip_image_event_edit_buffers(target);
-    }
-
-    pub(crate) fn set_clip_image_event_fade_out_beats(&mut self, target: ClipKey, beats: f64) {
-        self.mutate_image_events_in_clip(target, |e| {
-            e.set_edge_fade_out(beats.clamp(0.0, e.event_length_beats.max(0.0)));
-        });
-        self.resync_clip_image_event_edit_buffers(target);
-    }
-
-    pub(crate) fn set_clip_image_event_fade_in_curve(
-        &mut self,
-        target: ClipKey,
-        curve: common::model::FadeCurve,
-    ) {
-        self.mutate_image_events_in_clip(target, |e| e.fade_in_curve = curve);
-    }
-
-    pub(crate) fn set_clip_image_event_fade_out_curve(
-        &mut self,
-        target: ClipKey,
-        curve: common::model::FadeCurve,
-    ) {
-        self.mutate_image_events_in_clip(target, |e| e.fade_out_curve = curve);
-    }
-
-    /// image inspector の数値 field は scrubable_number 化され
-    /// 現値を summary から直接読むため、 専用 edit buffer は撤去。 この関数
-    /// は text section と共有する `clip_edit_buffer_target` を current image
-    /// clip に同期する純 marker (= image 編集パス各所から呼ばれる)。 target
-    /// が image clip を解決できなければ `None` 化する。
-    pub(crate) fn resync_clip_image_event_edit_buffers(&mut self, target: ClipKey) {
-        self.cur.peph.clip_edit_buffer_target = self.is_image_clip(target).then_some(target);
-    }
-
-    /// `target` が指す clip が `ClipContent::Image` か。 commit / fade /
-    /// mute handler の kind dispatch で使う。 範囲外 / 別 variant は false。
-    pub fn is_image_clip(&self, target: ClipKey) -> bool {
-        matches!(self.cur.song_doc.song().content_by_key(target), Some(common::model::ClipContent::Image(_)))
+        frames
     }
 
     /// audio clip 判定。 `target` が指す clip が `ClipContent::Audio` か。

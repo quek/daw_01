@@ -48,20 +48,11 @@ impl AppData {
             if !song.is_session_clip(key) {
                 return false;
             }
-            let Some(clip) = song.clip_by_key_mut(key) else {
-                return false;
-            };
-            let (old_start, old_end) = clip.content_window();
-            if (old_start - start).abs() <= EPS && (old_end - end).abs() <= EPS {
+            let same = |(a, b): (f64, f64)| (a - start).abs() <= EPS && (b - end).abs() <= EPS;
+            if song.clip_by_key(key).is_none_or(|c| same(c.content_window())) {
                 return false;
             }
-            clip.content_offset_beats = start;
-            clip.length_beats = len;
-            let content_id = clip.content_id;
-            if let Some(content) = song.clip_contents.get_mut(&content_id) {
-                content.follow_window_end(old_end, end);
-            }
-            true
+            song.trim_clip(key, |clip| (clip.content_offset_beats, clip.length_beats) = (start, len))
         });
     }
 

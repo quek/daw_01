@@ -155,8 +155,8 @@ impl Song {
     ) -> ContentId {
         let mut content = copied.clone();
         content.remap_media(remap);
-        for ev in content.text_events_mut().into_iter().flatten() {
-            ev.lyric_track = ev.lyric_track.and_then(|id| resolve_track(self, id));
+        if let Some(text) = content.text_mut() {
+            text.lyric_track = text.lyric_track.and_then(|id| resolve_track(self, id));
         }
         self.alloc_content(content, name)
     }
@@ -275,13 +275,12 @@ mod tests {
     /// 歌詞の字幕が指す歌声トラックは、解けたときだけ残る (別の曲の同じ番号のトラックの歌詞を出さない)。
     #[test]
     fn imported_lyrics_drop_a_track_of_another_song() {
-        use crate::model::{TextContent, TextEvent, Track};
+        use crate::model::{TextContent, Track};
         let mut song = Song { tracks: vec![Track { id: 7, ..Track::default() }], ..Song::default() };
-        let event = TextEvent { lyric_track: Some(7), ..TextEvent::default() };
-        let copied = ClipContent::Text(TextContent { events: vec![event] });
+        let copied = ClipContent::Text(TextContent { lyric_track: Some(7), ..TextContent::default() });
         for (same, want) in [(true, Some(7)), (false, None)] {
             let id = song.import_content(&copied, String::new(), &MediaRemap::default(), |song, id| song.kept_track(same, id));
-            assert_eq!(song.clip_contents[&id].text_events().unwrap()[0].lyric_track, want);
+            assert_eq!(song.clip_contents[&id].text().unwrap().lyric_track, want);
         }
     }
 

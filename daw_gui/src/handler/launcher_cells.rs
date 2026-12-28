@@ -47,45 +47,23 @@ fn new_cell_length_beats(song: &Song) -> f64 {
     common::model::beats_per_bar(song.time_sig)
 }
 
-/// 長さを書き換えて「実際に変わったか」を返す (変わらないなら `*` も undo step も
-/// 積まない)。[`resize_cell`] のトラック行 / レーン行の 2 分岐が同じ判定を持つための 1 本。
-fn set_len(slot: &mut f64, beats: f64) -> bool {
-    if (*slot - beats).abs() <= f64::EPSILON {
-        return false;
-    }
-    *slot = beats;
-    true
-}
-
-/// セル 1 つの長さを `beats` にする。実際に変わったら
-/// `(content_id, 元の窓の末尾, 新しい窓の末尾)` を返す (呼び側が event 長を補完する)。
-fn resize_cell(
-    song: &mut Song,
-    cell: LauncherCellKey,
-    beats: f64,
-) -> Option<(common::model::ContentId, f64, f64)> {
-    match cell {
-        LauncherCellKey::Track(k) => {
-            let c = song
-                .track_by_id_mut(k.track_id)?
-                .session_clips
-                .iter_mut()
-                .find(|c| c.clip.id == k.clip_id)?;
-            let prev_end = c.clip.content_offset_beats + c.clip.length_beats;
-            set_len(&mut c.clip.length_beats, beats)
-                .then_some((c.clip.content_id, prev_end, c.clip.content_offset_beats + beats))
-        }
-        LauncherCellKey::Lane(k) => {
-            let c = song
-                .automation_lane_by_key_mut(k.track, k.lane)?
-                .session_clips
-                .iter_mut()
-                .find(|c| c.clip.id == k.clip)?;
-            let prev_end = c.clip.content_offset_beats + c.clip.length_beats;
-            set_len(&mut c.clip.length_beats, beats)
-                .then_some((c.clip.content_id, prev_end, c.clip.content_offset_beats + beats))
+/// セル `cells` の長さを `beats` にする。返り値は実際に変わったか (変わらないなら `*` も undo step も積まない)。
+fn resize_cells(song: &mut Song, cells: &[LauncherCellKey], beats: f64) -> bool {
+    let mut clips = Vec::new();
+    let mut changed = false;
+    for cell in cells {
+        match *cell {
+            LauncherCellKey::Track(k) if song.is_session_clip(k) => clips.push(k),
+            LauncherCellKey::Track(_) => {}
+            LauncherCellKey::Lane(k) => {
+                changed |= song
+                    .automation_lane_by_key_mut(k.track, k.lane)
+                    .and_then(|l| l.session_clips.iter_mut().find(|c| c.clip.id == k.clip))
+                    .is_some_and(|c| std::mem::replace(&mut c.clip.length_beats, beats) != beats);
+            }
         }
     }
+    song.trim_clips(&clips, |clip| clip.length_beats = beats) | changed
 }
 
 impl AppData {
@@ -198,32 +176,14 @@ impl AppData {
     /// (窓の開始 `content_offset_beats` は据え置き = 「どこから鳴らすか」は
     /// 変えずに「どこまで鳴らすか」だけを変える)。
     ///
-    /// アレンジの `resize_clip` と同じく、伸ばしたあとは overlay (画像 / 映像 /
-    /// 字幕) の末尾 event を窓の末尾まで伸ばす — 「クリップ長 = 表示長」が
-    /// overlay の不変条件で、伸ばした分が空白になると**セルの後半だけ絵が消える**。
-    /// extend-only なので共有 content を伸ばしてもリンク先は自分の窓で clamp される
-    /// ([`ClipContent::ensure_event_covers_clip`](common::model::ClipContent::ensure_event_covers_clip) の契約)。
+    /// アレンジの `resize_clip` と同じく、画像 / 映像は伸ばした分にも続く (続かないと**セルの後半だけ絵が
+    /// 消える**、[`Song::trim_clips`])。
     pub fn set_cell_length(&mut self, cells: &[LauncherCellKey], beats: f64) {
         if cells.is_empty() || !beats.is_finite() {
             return;
         }
         let beats = beats.max(common::model::MIN_CLIP_LEN_BEATS);
-        let cells = cells.to_vec();
-        self.edit_song_checked(|song| {
-            // content の可変借用がセルの可変借用と重なるので、先に
-            // 「(content_id, 元の窓の末尾, 新しい窓の末尾)」を集めてから content を触る。
-            let covers: Vec<(common::model::ContentId, f64, f64)> =
-                cells.iter().filter_map(|c| resize_cell(song, *c, beats)).collect();
-            if covers.is_empty() {
-                return false;
-            }
-            for (content_id, prev_end, window_end) in covers {
-                if let Some(content) = song.clip_contents.get_mut(&content_id) {
-                    content.follow_window_end(prev_end, window_end);
-                }
-            }
-            true
-        });
+        self.edit_song_checked(|song| resize_cells(song, cells, beats));
     }
 
     /// セルのダブルクリック: 選択してから**そのセルの編集面**を開く。
@@ -1090,10 +1050,9 @@ fn drop_one_cell_to_arranger(
                 .track_by_id(from.track_id)
                 .and_then(|t| t.session_clip_by_id(from.clip_id))
                 .map(|c| c.clip.clone())?;
-            let track = song.track_by_id_mut(dest_track)?;
-            let id = track.place_clip(Clip { id: 0, start_beat: start, ..src });
+            let id = song.place_clip(dest_track, Clip { id: 0, start_beat: start, ..src })?;
             if mode == LauncherDropMode::CopyIndependent {
-                fork_clip_content(song, ClipKey { track_id: dest_track, clip_id: id });
+                song.unshare_clip(ClipKey { track_id: dest_track, clip_id: id });
             }
             Some(Some(ClipKey { track_id: dest_track, clip_id: id }))
         }
@@ -1115,21 +1074,8 @@ fn drop_one_cell_to_arranger(
     }
 }
 
-/// クリップの content を fork して独立させる (`Make Unique` と同じ 1 式)。
-/// [`Track::clip_by_id_mut`](common::model::Track::clip_by_id_mut) がアレンジの
-/// クリップとセルの両方を引くので、**どちらに落ちた先でも同じ関数**で済む。
-fn fork_clip_content(song: &mut Song, key: ClipKey) {
-    let Some(old) = song.clip_by_key(key).map(|c| c.content_id) else {
-        return;
-    };
-    let new_id = song.fork_content(old);
-    if let Some(clip) = song.clip_by_key_mut(key) {
-        clip.content_id = new_id;
-    }
-}
-
 /// オートメーションクリップの content を fork して独立させる
-/// ([`fork_clip_content`] のレーン版)。
+/// ([`Song::unshare_clip`] のレーン版)。
 fn fork_automation_clip_content(song: &mut Song, lane_key: AutomationLaneKey, clip_id: u32) {
     let Some(old) = song
         .automation_lane_by_key(lane_key.track, lane_key.lane)
@@ -1151,34 +1097,25 @@ fn fork_automation_clip_content(song: &mut Song, lane_key: AutomationLaneKey, cl
 /// `content_id` を採り直して中身を複製するので、以後の編集は元と連動しない ([`Song::fork_content`] =
 /// Make Unique と同じ 1 式: audio の take は元の Melodyne の編集から始める)。
 pub(crate) fn make_cell_content_unique(song: &mut Song, row: LauncherRow, clip_id: u32) {
-    let Some(old) = (match row {
-        LauncherRow::Track(id) => song
-            .track_by_id(id)
-            .and_then(|t| t.session_clip_by_id(clip_id))
-            .map(|c| c.clip.content_id),
-        LauncherRow::Lane(k) => song
-            .automation_lane_by_key(k.track, k.lane)
-            .and_then(|l| l.session_clips.iter().find(|c| c.clip.id == clip_id))
-            .map(|c| c.clip.content_id),
-    }) else {
+    let k = match row {
+        LauncherRow::Track(track_id) => {
+            song.unshare_clip(ClipKey { track_id, clip_id });
+            return;
+        }
+        LauncherRow::Lane(k) => k,
+    };
+    let Some(old) = song
+        .automation_lane_by_key(k.track, k.lane)
+        .and_then(|l| l.session_clips.iter().find(|c| c.clip.id == clip_id))
+        .map(|c| c.clip.content_id)
+    else {
         return;
     };
     let new_id = song.fork_content(old);
-    match row {
-        LauncherRow::Track(id) => {
-            if let Some(t) = song.track_by_id_mut(id)
-                && let Some(c) = t.session_clips.iter_mut().find(|c| c.clip.id == clip_id)
-            {
-                c.clip.content_id = new_id;
-            }
-        }
-        LauncherRow::Lane(k) => {
-            if let Some(l) = song.automation_lane_by_key_mut(k.track, k.lane)
-                && let Some(c) = l.session_clips.iter_mut().find(|c| c.clip.id == clip_id)
-            {
-                c.clip.content_id = new_id;
-            }
-        }
+    if let Some(l) = song.automation_lane_by_key_mut(k.track, k.lane)
+        && let Some(c) = l.session_clips.iter_mut().find(|c| c.clip.id == clip_id)
+    {
+        c.clip.content_id = new_id;
     }
 }
 

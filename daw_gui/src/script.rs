@@ -292,10 +292,8 @@ fn daw_load_song_from_object(
     let mut value: serde_json::Value = serde_json::from_str(&json_str).map_err(|e| {
         JsError::from_native(JsNativeError::error().with_message(format!("song JSON parse: {e}")))
     })?;
-    // (§10) 旧構造 (sidechain / 3-split chain / per-clip name+notes) を現行へ移してから untagged
-    // clip_contents に type タグを注入し deserialize (ファイル load 経路 migrate_legacy_song と同じ)。
+    // 旧構造を現行へ移してから deserialize する (ファイル load 経路と同じ前処理)。
     common::project::migrate_legacy_song(&mut value);
-    common::project::tag_clip_contents_in_song(&mut value);
     let mut song: Song = serde_json::from_value(value).map_err(|e| {
         JsError::from_native(JsNativeError::error().with_message(format!("song deserialize: {e}")))
     })?;
@@ -977,11 +975,8 @@ fn daw_app_load_song_json(
     let json = arg_to_string(args, 0, ctx)?;
     let mut value: serde_json::Value = serde_json::from_str(&json)
         .map_err(|e| js_native(format!("appLoadSongJson: parse: {e}")))?;
-    // (§10) 旧構造 (sidechain / 3-split chain / per-clip name+notes) を現行へ移してから untagged
-    // clip_contents に `type` タグを注入し deserialize (ファイル load 経路 migrate_legacy_song +
-    // migrate_clip_content_add_tag と同じ前処理)。
+    // 旧構造を現行へ移してから deserialize する (ファイル load 経路と同じ前処理)。
     common::project::migrate_legacy_song(&mut value);
-    common::project::tag_clip_contents_in_song(&mut value);
     let mut song: Song = serde_json::from_value(value)
         .map_err(|e| js_native(format!("appLoadSongJson: deserialize: {e}")))?;
     song.ensure_ids();

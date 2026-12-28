@@ -79,8 +79,6 @@ pub enum GestureOwner {
     ImagePipDrag,
     /// preview canvas 上の text PiP drag。
     TextPipDrag,
-    /// フォントピッカーの session (開いてから確定 / 取り消しまで)。
-    FontPicker,
     /// カラーピッカーの session (開いてから閉じるまで)。
     ColorPicker,
 }
@@ -1220,8 +1218,8 @@ mod tests {
             doc.edit(doc.event_scope(), |s| s.bpm = 141.0);
         });
         in_event(&mut doc, "音量変更", |doc| doc.end_gesture(GestureOwner::ParamGestures));
-        // 確定と取り消しの両方が閉じる口 (フォントピッカー) の 2 回目は、開いていない所有者の End。
-        in_event(&mut doc, "フォント", |doc| doc.end_gesture(GestureOwner::FontPicker));
+        // 開いていない所有者の End。
+        in_event(&mut doc, "色", |doc| doc.end_gesture(GestureOwner::ColorPicker));
         assert!(doc.gesture_open(GestureOwner::RecordingTake), "内側の End で外側は閉じない");
         in_event(&mut doc, "MIDI 入力", |doc| doc.edit(doc.event_scope(), |s| s.bpm = 142.0));
         in_event(&mut doc, "色", |doc| {

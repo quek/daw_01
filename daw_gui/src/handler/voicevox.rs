@@ -6,81 +6,62 @@
 use crate::state::*;
 use crate::app_types::*;
 use crate::event::*;
+use common::lipsync::{LipsyncContainer, LipsyncSource, MouthPlacement};
 use common::model::Clip;
 use common::plugin_format::PluginFormat;
 use common::protocol::{PluginCommand, VocalSynthFailure};
 use common::transpose::TrackTranspose;
+use std::collections::HashMap;
 
 /// 口パクの生成物 (アレンジの clip / 列のセル) を目標形へ畳む純関数群。
 /// `AppData` 側の面倒 (発注 / debounce / binding) とは分けて持つ。
 mod mouth_rebuild;
 
-use mouth_rebuild::{rebuild_mouth_clip, rebuild_mouth_containers, split_spans_by_container};
+use mouth_rebuild::{rebuild_mouth_clip, rebuild_mouth_containers};
 
 /// `clip` のノート `note` を **歌う音程** (r.md #157 のコード追従 → r.md #130 の移調、範囲外で歌わないなら `None`)。
 ///
-/// 歌唱のメタデータ ([`collect_sing_metadata`])・口パクの問い合わせ ([`collect_lipsync_snaps`])・その入力
-/// fingerprint ([`hash_lipsync_clip`]) が **この 1 本** を通す (合成と口の形で別の音程を使わない / 開いただけで
-/// fingerprint がずれない)。`in_song` = アレンジのクリップ (ノート開始の曲の拍で移調量とコードを解く)。ランチャーの
-/// セルは曲の位置を持たないので曲の基準値の移調だけ (`TrackTranspose::key`)。
+/// 歌唱のメタデータ ([`collect_sing_metadata`]) と口パクの問い合わせ ([`collect_lipsync_queries`]、入力 fingerprint も
+/// ここから作る) が **この 1 本** を通す (合成と口の形で別の音程を使わない / 開いただけで fingerprint がずれない)。
+/// `in_song` = アレンジのクリップ (ノート開始の曲の拍で移調量とコードを解く)。ランチャーのセルは曲の位置を持たないので
+/// 曲の基準値の移調だけ (`TrackTranspose::key`)。
 /// 範囲外を 0 に丸めない — 0 は VOICEVOX で休符と衝突する。
 fn sung_pitch(transpose: &TrackTranspose<'_>, clip: &Clip, in_song: bool, note: &common::model::Note) -> Option<u8> {
     transpose.key(clip, note, in_song.then(|| clip.content_to_song_beat(note.start_beat)))
 }
 
-/// 口パクの入力 clip / セル 1 つを fingerprint へ混ぜる
-/// ([`AppData::lipsync_input_fingerprint`] の 1 要素ぶん)。
-///
-/// 混ぜるのは **出力を変える値だけ**。位置はセルとアレンジで意味が違う —
-/// セルは song 絶対位置を持たない (`start_beat` は常に 0) ので列 id が位置そのもので、
-/// アレンジの clip は `start_beat` が効く。
-fn hash_lipsync_clip(
-    h: &mut std::collections::hash_map::DefaultHasher,
-    clip: &Clip,
-    place: &common::lipsync::FlatPlacement,
-    source: &common::lipsync::LipsyncSource<'_>,
-    transpose: &TrackTranspose<'_>,
-) {
-    use std::hash::Hash;
-    place.container.hash(h);
-    let in_song = place.container == common::lipsync::LipsyncContainer::Arrangement;
-    if in_song {
-        clip.start_beat.to_bits().hash(h);
-    }
-    // r.md #44: 窓 (offset) も配置に効くので fingerprint に含める
-    // (含めないと端 trim しても口パクが再生成されない)。
-    clip.length_beats.to_bits().hash(h);
-    clip.content_offset_beats.to_bits().hash(h);
-    match source {
-        // sing: build_sing_query が読む note フィールドのみ
-        // (`velocity` / `muted` は phoneme へ影響しないので含めない)。音程は歌う音程 (移調込み)。
-        common::lipsync::LipsyncSource::Sing { notes, .. } => {
-            for n in notes {
-                n.start_beat.to_bits().hash(h);
-                n.duration_beats.to_bits().hash(h);
-                sung_pitch(transpose, clip, in_song, n).hash(h);
-                n.lyric.hash(h);
+/// 口パクの phoneme query 1 件の発注 = 声 1 つと、その口の置き先。
+struct LipsyncQuery {
+    place: MouthPlacement,
+    voice: LipsyncVoice,
+}
+
+enum LipsyncVoice {
+    /// 歌うノート (移調済みの音程)。
+    Sing(Vec<common::model::Note>),
+    /// 読み上げる文と声。
+    Talk { text: String, speaker_id: u32, scales: common::model::TalkParams },
+}
+
+impl std::hash::Hash for LipsyncQuery {
+    /// 混ぜるのは **出力を変える値だけ** (`AppData::lipsync_input_fingerprint`)。
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.place.container.hash(h);
+        self.place.head_beat.to_bits().hash(h);
+        self.place.end_beat.to_bits().hash(h);
+        self.place.priority.hash(h);
+        match &self.voice {
+            // build_sing_query が読む note フィールドのみ (`velocity` は phoneme へ影響しないので含めない)。
+            LipsyncVoice::Sing(notes) => {
+                for n in notes {
+                    (n.start_beat.to_bits(), n.duration_beats.to_bits(), n.pitch, &n.lyric).hash(h);
+                }
             }
-        }
-        // talk: 読み上げを始める先頭の TextEvent + 声 + 話速のみ (pitch / intonation / volume は
-        // phoneme 長に効かないので含めない)。
-        common::lipsync::LipsyncSource::Talk(ev) => {
-            ev.text.hash(h);
-            ev.event_start_in_clip_beats.to_bits().hash(h);
-            clip.speaker_id.hash(h);
-            clip.talk.unwrap_or_default().speed_scale.to_bits().hash(h);
+            // 読み上げる文 + 声 + 話速のみ (pitch / intonation / volume は phoneme 長に効かないので含めない)。
+            LipsyncVoice::Talk { text, speaker_id, scales } => (text, speaker_id, scales.speed_scale.to_bits()).hash(h),
         }
     }
 }
-
-/// 歌の phoneme query 1 件ぶんの発注:
-/// `(clip_start_beat, clip_len_beats, first_phoneme_local_beat, priority, notes)`。
-/// 前 3 つの意味は [`LipsyncClipResult`] と同じ (背景スレッドがそのまま詰め替える)。
-type SingSnap = (f64, f64, f64, u32, Vec<common::model::Note>);
-
-/// 読み上げ (talk) の発注。[`SingSnap`] の notes を
-/// `(text, speaker_id, talk スケール)` に置き換えたもの。
-type TalkSnap = (f64, f64, f64, u32, String, u32, common::model::TalkParams);
 
 /// 口 track `target_id` の口パクを作り直すのに要る phoneme query の発注を組む。
 ///
@@ -88,66 +69,68 @@ type TalkSnap = (f64, f64, f64, u32, String, u32, common::model::TalkParams);
 /// (`docs/plan_voicevox_talk.md`)。トラック並び順 index を priority にし、apply 側で
 /// 重なりを上位優先で解決する。各 clip は notes (歌唱) があれば sing、無く Text なら talk。
 ///
-/// r.md #87: アレンジの clip とランチャーのセルを **1 本の平坦化タイムライン**へ並べる
-/// ([`common::lipsync::LipsyncLayout`] の doc に理由)。セルの区間は「撃った瞬間 = 0」の
-/// 位相座標で、`place.shift` (= セルの `content_offset_beats`) を引くことで**窓の外の
-/// note が隣の列の帯へはみ出さない**。
-fn collect_lipsync_snaps(
-    song: &common::model::Song,
-    target_id: u32,
-    bpm: f32,
-) -> (Vec<SingSnap>, Vec<TalkSnap>) {
-    let mut snaps: Vec<SingSnap> = Vec::new();
-    let mut talk_snaps: Vec<TalkSnap> = Vec::new();
-    let layout = common::lipsync::LipsyncLayout::build(song, target_id);
-    for (idx, src) in song.tracks.iter().enumerate() {
+/// 口の位置は声の頭 (= 合成 wav の先頭、r.md #39)。 アレンジの声はクリップの窓で切られずに最後まで鳴るので、立ち絵が
+/// 映っている間は口も続ける。 立ち絵より先へは出さない (顔の無い所に口だけを出さず、生成した口で曲も延ばさない)。
+/// ランチャーのセルは「撃った瞬間 = 0」の位相で数え、声が頭へ戻るループの終わりで切る。
+fn collect_lipsync_queries(song: &common::model::Song, target_id: u32) -> Vec<LipsyncQuery> {
+    let mut queries = Vec::new();
+    let face_end = common::lipsync::tachie_body_range(song, target_id).map_or(0.0, |(_, end)| end);
+    for (priority, src) in (0..).zip(&song.tracks) {
         if !common::lipsync::is_lipsync_source(song, src, target_id) {
             continue;
         }
-        let priority = idx as u32;
         let transpose = TrackTranspose::of(song, src.id);
-        for (clip, place) in layout.placements(src) {
-            match common::lipsync::lipsync_source_of(song, clip) {
-                // sing: phoneme 列 frame 0 は「基準ノートの `REST_FRAMES` 手前」に来る
-                // (= 合成 wav 先頭と同じ位置、r.md #39)。r.md #44: phoneme は
-                // content-local 起点なので原点基準で置き、長さの上限は窓の末尾にする。
-                // r.md #130: 問い合わせるのは **歌う音程** のノート (合成のメタデータと同じ移調、範囲外は
-                // 歌わないので除く)。基準ノートも歌うノートから引き直す。 ノートは既にこの clip の窓で
-                // 歌う分だけ (`lipsync_source_of`、歌唱のメタデータと同じ門)。
-                Some(common::lipsync::LipsyncSource::Sing { notes, .. }) => {
-                    let in_song = place.container == common::lipsync::LipsyncContainer::Arrangement;
+        let arrangement = src.clips.iter().map(|c| (LipsyncContainer::Arrangement, c.song_window().1.max(face_end), c));
+        let cells = src.session_clips.iter().map(|c| (LipsyncContainer::Scene(c.scene_id), c.clip.length_beats, &c.clip));
+        for (container, end_beat, clip) in arrangement.chain(cells) {
+            let Some(source) = common::lipsync::lipsync_source_of(song, clip) else { continue };
+            let (head, voice) = match source {
+                // 問い合わせるのは **歌う音程** のノート (r.md #130、合成のメタデータと同じ移調、範囲外は歌わないので
+                // 除く)。基準ノートも歌うノートから引く。
+                LipsyncSource::Sing(notes) => {
+                    let in_song = container == LipsyncContainer::Arrangement;
                     let sung: Vec<common::model::Note> = notes
-                        .iter()
-                        .filter_map(|n| Some(common::model::Note { pitch: sung_pitch(&transpose, clip, in_song, n)?, ..n.clone() }))
+                        .into_iter()
+                        .filter_map(|n| Some(common::model::Note { pitch: sung_pitch(&transpose, clip, in_song, &n)?, ..n }))
                         .collect();
                     let Some(base_beat) = common::voicevox::sing_base_beat(&sung) else { continue };
-                    let head = common::voicevox::sing_head_beat(base_beat, bpm) - place.shift;
-                    snaps.push((place.origin, place.window_len, head, priority, sung));
+                    let base_beat = clip.content_to_song_beat(base_beat);
+                    (common::voicevox::sing_head_beat(base_beat, song.bpm), LipsyncVoice::Sing(sung))
                 }
-                // talk: phoneme 列 frame 0 = wav 先頭 = 「発話開始の pre-silence 分手前」
-                // (現行 pre-silence は 0 なので event 開始)。
-                Some(common::lipsync::LipsyncSource::Talk(ev)) => {
+                LipsyncSource::Talk(text) => {
                     let scales = clip.talk.unwrap_or_default();
                     let pre_frames = common::voicevox::talk_pre_silence_frames(scales.speed_scale);
-                    let pre = common::voicevox::frames_to_beats(f64::from(pre_frames), bpm);
-                    let head = ev.event_start_in_clip_beats - pre - place.shift;
-                    talk_snaps.push((
-                        place.origin,
-                        place.window_len,
-                        head,
-                        priority,
-                        ev.text.clone(),
-                        clip.speaker_id,
-                        scales,
-                    ));
+                    let pre = common::voicevox::frames_to_beats(f64::from(pre_frames), song.bpm);
+                    let voice = LipsyncVoice::Talk { text: text.text.clone(), speaker_id: clip.speaker_id, scales };
+                    (clip.start_beat - pre, voice)
                 }
-                None => {}
-            }
+            };
+            queries.push(LipsyncQuery { place: MouthPlacement { container, head_beat: head, end_beat, priority }, voice });
         }
     }
-    (snaps, talk_snaps)
+    queries
 }
 
+/// phoneme query の結果 `results` から、口 track `target_id` の口パクを作り直す。 変わったら `true`。
+///
+/// 同じ口 track を使う声 (歌唱 Vox / 読み上げ Talk) の **開き口** を、置き先ごとに 1 本へ重ねる。 勝つのは上のトラック、
+/// 同じトラックでは後から始まる声 (前の読み上げが次のクリップに掛かっても、次の声の口を見せる)。 これを立ち絵の範囲まで
+/// 閉じ口で埋めて **1 本の連続 auto_lipsync clip** に畳む (r.md #17/#18)。
+fn place_mouths(song: &mut common::model::Song, target_id: u32, bpm: f32, mut results: Vec<LipsyncClipResult>) -> bool {
+    let Some(mouth_map) = song.track_by_id(target_id).and_then(|t| t.mouth_map.clone()) else {
+        return false;
+    };
+    results.sort_by(|a, b| {
+        (a.place.priority.cmp(&b.place.priority)).then(b.place.head_beat.total_cmp(&a.place.head_beat))
+    });
+    let mut spans: HashMap<LipsyncContainer, Vec<(f64, f64, u32, u32)>> = HashMap::new();
+    for (order, r) in (0..).zip(&results) {
+        let open = common::lipsync::open_mouth_spans(&r.phonemes, &mouth_map, bpm, &r.place);
+        spans.entry(r.place.container).or_default().extend(open.into_iter().map(|(s, e, img)| (s, e, img, order)));
+    }
+    let open = spans.into_iter().map(|(container, spans)| (container, merge_lipsync_events_by_priority(spans)));
+    rebuild_mouth_containers(song, target_id, open.collect())
+}
 
 /// r.md #87: ランチャーのセル用の仮想区間どうし (およびアレンジとの間) に空ける隙間 (秒)。
 ///
@@ -157,7 +140,7 @@ fn collect_lipsync_snaps(
 /// 混ざらない (歌の先頭 rest `REST_FRAMES` ≒ 0.107 秒も含めて余裕がある)。
 const CELL_REGION_GAP_SECS: f64 = 2.0;
 
-/// この track の「合成対象クリップ」と、それを合成タイムラインへ置く**区間の原点** (拍)。
+/// この track の「合成対象クリップ」と、それを合成タイムラインへ置く**区間の原点** (拍)。並びはアレンジ → セル。
 ///
 /// - アレンジのクリップ (`Track::clips`) は原点 `0.0` = song 拍そのまま。
 /// - ランチャーのセル (`Track::session_clips`) は song 絶対位置を持たない
@@ -197,41 +180,25 @@ fn synth_clips_with_base<'a>(
 
 /// 読み上げ (talk) の WAV 長は **合成してみるまで分からない** (テキスト → 秒の
 /// 予測式を持たない) ので、Text クリップを持つトラックではセル区間をこの秒数ぶん
-/// 余分に後ろへずらす。1 つの `TextEvent` = 字幕 1 行なので、これを超える発話は
+/// 余分に後ろへずらす。字幕は 1 行なので、これを超える発話は
 /// 現実的に無い。足りなかった場合も builtin 側が区間の境界で書き込みを打ち切るので
 /// **セルの音に混ざることはない** (末尾が切れるだけ)。
 const TALK_TAIL_ALLOWANCE_SECS: f64 = 60.0;
 
 /// アレンジのクリップ 1 つが合成タイムラインで占める終端の拍。
 ///
-/// **クリップの窓だけでは足りない** — 読み上げ ([`collect_talk_metadata`]) は窓の中で始まっても
-/// WAV が窓の末尾を越えて鳴り続けるので、窓の終端で測るとセルの仮想区間がアレンジの尻尾に
-/// 食い込む (= セルの声に前の読み上げが混ざる)。実際に置かれる拍で測る (歌唱は窓の末尾で
-/// 切るので窓の終端に収まる)。
+/// **クリップの窓だけでは足りない** — 読み上げ ([`collect_talk_metadata`]) は WAV が窓の末尾を越えて
+/// 鳴り続けるので、窓の終端で測るとセルの仮想区間がアレンジの尻尾に食い込む (= セルの声に前の読み上げが
+/// 混ざる)。実際に置かれる拍で測る (歌唱は窓の末尾で切るので窓の終端に収まる)。
 fn arrangement_synth_end_beat(song: &common::model::Song, clip: &Clip, bpm: f32) -> f64 {
     let end = clip.start_beat + clip.length_beats;
     let allowance = TALK_TAIL_ALLOWANCE_SECS * f64::from(bpm) / 60.0;
-    clip_readings(song, clip)
-        .map(|(_, ev)| clip.content_to_song_beat(ev.event_start_in_clip_beats) + allowance)
-        .fold(end, f64::max)
+    if clip_reading(song, clip).is_some() { end.max(clip.start_beat + allowance) } else { end }
 }
 
-/// この clip が **読み上げる** TextEvent (content 内の index 付き): 読み上げを始める event
-/// ([`common::model::TextEvent::starts_reading`]、分割の続きの片は読まない) で、始まりが窓の中
-/// ([`Clip::window_has_onset`]、sequencer の読み上げトリガと同じ門)。
-///
-/// 分割の片は同じ content を別の窓で見るので、窓を見ないと片の数だけ同じ文を合成して重ねる。
-fn clip_readings<'a>(
-    song: &'a common::model::Song,
-    clip: &'a Clip,
-) -> impl Iterator<Item = (usize, &'a common::model::TextEvent)> + 'a {
-    song.clip_contents
-        .get(&clip.content_id)
-        .and_then(|c| c.text_events())
-        .unwrap_or(&[])
-        .iter()
-        .enumerate()
-        .filter(|(_, ev)| ev.starts_reading() && clip.window_has_onset(ev.event_start_in_clip_beats))
+/// この clip が **読み上げる** 字幕 ([`Clip::reading`]、sequencer の読み上げトリガと同じ条件)。
+fn clip_reading<'a>(song: &'a common::model::Song, clip: &Clip) -> Option<&'a common::model::TextContent> {
+    clip.reading(song.clip_contents.get(&clip.content_id)?)
 }
 
 /// 1 clip の notes を builtin VOICEVOX 向けの [`NoteMetadata`] へ変換する。
@@ -285,12 +252,9 @@ fn collect_sing_metadata(
         .collect()
 }
 
-/// (talk) 1 clip の `ClipContent::Text` を [`TalkMetadata`] へ変換する
-/// (`docs/plan_voicevox_talk.md` §3.2)。
+/// (talk) 1 clip の `ClipContent::Text` を [`TalkMetadata`] へ変換する (`docs/plan_voicevox_talk.md` §3.2)。
 ///
-/// `event_id` は `talk_event_id(clip.id, event_index)` で決定論的に導出する
-/// (sequencer の talk-trigger と同式)。**読み上げを始めない event (空テキスト / 分割の続きの片) と
-/// 窓の外で始まる event は両側で skip** して event_id の対応を保つ ([`clip_readings`]) — 1 つの文は
+/// **読み上げない字幕 (空テキスト / 分割の続きの片) は両側で skip** する ([`Clip::reading`]) — 1 つの文は
 /// 最初の片が 1 回だけ読み、読み上げの WAV は片の終わりで切られずに最後まで鳴る。声は per-clip
 /// (`clip.speaker_id` を talk style として解釈)、スケールは `clip.talk`。`clip_id` は合成進捗の
 /// クリップ帰属 (r.md #75) — これが無いと Text クリップにスピナーが一切点かない。
@@ -298,22 +262,20 @@ fn collect_talk_metadata(
     song: &common::model::Song,
     clip: &Clip,
     base_beat: f64,
-) -> Vec<common::plugin_metadata::TalkMetadata> {
+) -> Option<common::plugin_metadata::TalkMetadata> {
+    let text = clip_reading(song, clip)?;
     let scales = clip.talk.unwrap_or_default();
-    clip_readings(song, clip)
-        .map(|(event_index, ev)| common::plugin_metadata::TalkMetadata {
-            event_id: common::plugin_metadata::talk_event_id(clip.id, event_index as u32),
-            start_beat: base_beat + clip.content_to_song_beat(ev.event_start_in_clip_beats),
-            text: ev.text.clone(),
-            speaker_id: clip.speaker_id,
-            speed_scale: scales.speed_scale,
-            pitch_scale: scales.pitch_scale,
-            intonation_scale: scales.intonation_scale,
-            volume_scale: scales.volume_scale,
-            clip_id: clip.id,
-            cell_base_beat: base_beat,
-        })
-        .collect()
+    Some(common::plugin_metadata::TalkMetadata {
+        start_beat: base_beat + clip.start_beat,
+        text: text.text.clone(),
+        speaker_id: clip.speaker_id,
+        speed_scale: scales.speed_scale,
+        pitch_scale: scales.pitch_scale,
+        intonation_scale: scales.intonation_scale,
+        volume_scale: scales.volume_scale,
+        clip_id: clip.id,
+        cell_base_beat: base_beat,
+    })
 }
 
 impl AppData {
@@ -573,7 +535,7 @@ impl AppData {
             };
 
             let song = self.cur.song_doc.song();
-            // 全 clip (アレンジ + ランチャーのセル) の notes / TextEvent を metadata
+            // 全 clip (アレンジ + ランチャーのセル) の notes / 字幕を metadata
             // 配列へ flatten する (組み立ての規則は下の 3 つの純粋関数が持つ)。
             // **セルを落とすと撃っても無音**、**原点を 0 のまま足すと撃たなくても
             // 曲頭で歌い出す** ので、走査と原点は必ず `synth_clips_with_base` 1 本で
@@ -590,14 +552,16 @@ impl AppData {
             };
             let entries: Vec<common::plugin_metadata::NoteMetadata> = clips
                 .iter()
-                .flat_map(|&(clip, base)| {
-                    let in_song = track.clip_index_by_id(clip.id).is_some();
+                .enumerate()
+                .flat_map(|(i, &(clip, base))| {
+                    // 前半がアレンジのクリップ (`synth_clips_with_base` の並び)。
+                    let in_song = i < track.clips.len();
                     collect_sing_metadata(song, clip, base, &transpose, in_song)
                 })
                 .collect();
             let talk: Vec<common::plugin_metadata::TalkMetadata> = clips
                 .iter()
-                .flat_map(|&(clip, base)| collect_talk_metadata(song, clip, base))
+                .filter_map(|&(clip, base)| collect_talk_metadata(song, clip, base))
                 .collect();
             // r.md #27: この device の歌唱/読み上げ入力 (bpm/notes/talk) が前回送信から
             // 変わっていなければ再送しない (= builtin plugin が不要な再合成を走らせない)。
@@ -769,31 +733,17 @@ impl AppData {
     }
 
     /// `target` (口 track) の口パク出力を決定する入力すべての 64-bit fingerprint。
-    /// `regenerate_lipsync_for_track` が phoneme query / `build_mouth_events` に渡す
+    /// `regenerate_lipsync_for_track` が phoneme query / `open_mouth_spans` に渡す
     /// 入力と **厳密に一致** させる (= ここに含めた値が変わったときだけ再生成が要る):
     ///
     /// - song の `bpm`
     /// - `target` の `mouth_map` (7 slot の `ImageSourceId`)
-    /// - `target` を出力先にする全ソーストラックの **並び順 (priority)** と、各 clip の
-    ///   `start_beat` / `length_beats`、および
-    ///     - sing clip: notes の `start_beat` / `duration_beats` / `pitch` / `lyric`
-    ///       (= `build_sing_query` が読むフィールド。`velocity` / `muted` は phoneme へ
-    ///       影響しないので **含めない**)
-    ///     - talk clip: 先頭の非空 `TextEvent` の `text` / `event_start_in_clip_beats`、
-    ///       および clip の `speaker_id` / `talk.speed_scale` (= `query_talk_phonemes` が
-    ///       phoneme 長に使う値。pitch / intonation / volume は無関係なので含めない)
+    /// - phoneme query の発注そのもの ([`collect_lipsync_queries`]) — 再生成と同じ列なので、「入力を変えたのに
+    ///   再生成されない」が起きない
+    /// - r.md #87: 列ごとに作る口パクセルの**長さと発火設定** ([`common::lipsync::mouth_cell_shape`])
     ///
-    /// - r.md #87: 上の走査は**ランチャーのセルも含む** (アレンジの clip と同じ規則。
-    ///   ただしセルは song 絶対位置を持たないので `start_beat` の代わりに列 id)。
-    ///   加えて、列ごとに作る口パクセルの**長さと発火設定**
-    ///   ([`common::lipsync::mouth_cell_shape`]) も入力に含める
-    ///
-    /// track 名 / 色 / mute / volume / plugin 等の **非入力** は含めないので、それらの
+    /// track 名 / 色 / volume / plugin 等の **非入力** は含めないので、それらの
     /// 編集では fingerprint が不変 → `LipsyncDebounceFired` が再生成をスキップする。
-    /// 走査は `regenerate_lipsync_for_track` の snap 収集と**同じ**
-    /// [`common::lipsync::LipsyncLayout::placements`] /
-    /// [`common::lipsync::lipsync_source_of`] を通す (対象が食い違うと、
-    /// 「入力を変えたのに再生成されない」が静かに起きる)。
     pub(crate) fn lipsync_input_fingerprint(song: &common::model::Song, target_id: u32) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -813,23 +763,7 @@ impl AppData {
         }
         song.video_resolution.0.hash(&mut h);
         song.video_resolution.1.hash(&mut h);
-        // r.md #87: アレンジの clip とランチャーのセルの**両方**が入力。走査は
-        // `LipsyncLayout::placements` 1 本で、`regenerate_lipsync_for_track` の
-        // snap 収集と**同じ関数**を通る (片方だけ条件が変わる余地を無くす)。
-        let layout = common::lipsync::LipsyncLayout::build(song, target_id);
-        for (idx, src) in song.tracks.iter().enumerate() {
-            if !common::lipsync::is_lipsync_source(song, src, target_id) {
-                continue;
-            }
-            (idx as u32).hash(&mut h); // priority (= トラック並び順)
-            let transpose = TrackTranspose::of(song, src.id);
-            for (clip, place) in layout.placements(src) {
-                // snap を生成する clip (notes 有り / 非空 text 有り) だけが出力に効く。
-                if let Some(source) = common::lipsync::lipsync_source_of(song, clip) {
-                    hash_lipsync_clip(&mut h, clip, &place, &source, &transpose);
-                }
-            }
-        }
+        collect_lipsync_queries(song, target_id).hash(&mut h);
         // 列ごとに作る口パクセルの形 (長さ + 写す発火設定) も出力を決める入力。
         // ここを落とすと、立ち絵セルを伸ばしたりローンチ量子化を変えても口パクセルが
         // 追従しない (歌と口の発火がズレたまま直らない)。
@@ -998,15 +932,15 @@ impl AppData {
             return;
         }
         let bpm = self.cur.song_doc.song().bpm;
-        let (snaps, talk_snaps) = collect_lipsync_snaps(self.cur.song_doc.song(), target_id, bpm);
-        if snaps.is_empty() && talk_snaps.is_empty() {
+        let queries = collect_lipsync_queries(self.cur.song_doc.song(), target_id);
+        if queries.is_empty() {
             // r.md #18: 開き口ソースが 1 つも無くても、 立ち絵が映っている間は口を
             // 消さない。 HTTP は不要 (phoneme が無い) ので、 立ち絵範囲を閉じ口だけで
             // 埋めた単一 clip を同期適用する (body / closed 未設定なら rebuild が
             // 既存 auto clip を掃除するだけ)。r.md #87: 列の生成物も同じ規則で
             // 通す (歌のセルを最後の 1 つまで消したときに取り残さない)。
             self.normalize_song_checked(|song| {
-                rebuild_mouth_containers(song, target_id, Vec::new(), Vec::new())
+                rebuild_mouth_containers(song, target_id, Default::default())
             });
             return;
         }
@@ -1028,37 +962,17 @@ impl AppData {
             // 全件失敗し、fingerprint は記録済みなので次の編集まで作り直されない (/singers 等の取得と同じく待つ。
             // 未起動のままなら timeout で抜けて、下の問い合わせが失敗を記録する)。
             crate::voicevox_engine::wait_until_ready();
-            let mut clips = Vec::with_capacity(snaps.len() + talk_snaps.len());
-            for (clip_start_beat, clip_len_beats, first_phoneme_local_beat, priority, notes) in snaps {
-                match crate::voicevox_client::query_phonemes(&notes, bpm) {
-                    Ok(phonemes) => clips.push(LipsyncClipResult {
-                        clip_start_beat,
-                        clip_len_beats,
-                        first_phoneme_local_beat,
-                        priority,
-                        phonemes,
-                    }),
-                    Err(e) => {
-                        tracing::warn!(error = ?e, vocal_track_id, "lip-sync phoneme query failed");
+            let mut clips = Vec::with_capacity(queries.len());
+            for LipsyncQuery { place, voice } in queries {
+                let phonemes = match &voice {
+                    LipsyncVoice::Sing(notes) => crate::voicevox_client::query_phonemes(notes, bpm),
+                    LipsyncVoice::Talk { text, speaker_id, scales } => {
+                        crate::voicevox_client::query_talk_phonemes(text, *speaker_id, scales)
                     }
-                }
-            }
-            // (talk) 読み上げ phoneme を `query_talk_phonemes` で取り、同じ
-            // `LipsyncClipResult` に詰める (= apply 経路は歌唱と共通)。
-            for (clip_start_beat, clip_len_beats, first_phoneme_local_beat, priority, text, speaker_id, scales) in
-                talk_snaps
-            {
-                match crate::voicevox_client::query_talk_phonemes(&text, speaker_id, &scales) {
-                    Ok(phonemes) => clips.push(LipsyncClipResult {
-                        clip_start_beat,
-                        clip_len_beats,
-                        first_phoneme_local_beat,
-                        priority,
-                        phonemes,
-                    }),
-                    Err(e) => {
-                        tracing::warn!(error = ?e, vocal_track_id, "talk lip-sync phoneme query failed");
-                    }
+                };
+                match phonemes {
+                    Ok(phonemes) => clips.push(LipsyncClipResult { place, phonemes }),
+                    Err(e) => tracing::warn!(error = ?e, vocal_track_id, "lip-sync phoneme query failed"),
                 }
             }
             // 成功/失敗/空に関わらず **必ず** 送る。handler が
@@ -1092,54 +1006,8 @@ impl AppData {
         // 進めない (= 再生成トリガのたびに無変更で '*' が付くのを防ぐ)。
         self.normalize_song_checked(|song| {
             // HTTP 中に song が変わっている可能性があるため id ベースで再解決。
-            let Some(target_id) = song
-                .tracks
-                .iter()
-                .find(|t| t.id == vocal_track_id)
-                .and_then(|t| t.lipsync_target_track)
-            else {
-                return false;
-            };
-            let Some(mouth_map) = song.track_by_id(target_id).and_then(|t| t.mouth_map.clone())
-            else {
-                return false;
-            };
-            let closed_id = mouth_map.resolve(common::model::MouthShape::Closed);
-            // (talk) 全ソースの **開き口** event を song-absolute (start, end, image_id,
-            // priority) に展開する。複数ソース (歌唱 Vox / 読み上げ Talk) が同じ口 track を
-            // 共有しても、次の merge で重なりが上位 (priority 小 = 上のトラック) 優先で解決
-            // される (`docs/plan_voicevox_talk.md`)。 閉じ口 padding は merge に載せない
-            // ——上位ソースの閉じ口が下位ソースの開き口を潰すのを防ぐため。 隙間の閉じ口は
-            // rebuild 内の fill が立ち絵範囲で一括して敷き直す (code review)。
-            let mut spans: Vec<(f64, f64, u32, u32)> = Vec::new();
-            for r in &results {
-                let events = common::lipsync::build_mouth_events(
-                    &r.phonemes,
-                    &mouth_map,
-                    bpm,
-                    r.first_phoneme_local_beat,
-                    r.clip_len_beats,
-                );
-                for ev in events {
-                    if closed_id != 0 && ev.source_id == closed_id {
-                        continue; // 閉じ口は fill が敷くので merge から除外
-                    }
-                    let s = r.clip_start_beat + ev.event_start_in_clip_beats;
-                    let e = s + ev.event_length_beats;
-                    if e > s {
-                        spans.push((s, e, ev.source_id, r.priority));
-                    }
-                }
-            }
-            // 上位優先で重なりを解決した非重複な開き口区間。 これを立ち絵範囲まで
-            // 閉じ口で埋めて **1 本の連続 auto_lipsync clip** に畳む (r.md #17/#18)。
-            let open = merge_lipsync_events_by_priority(spans);
-            // r.md #87: マージは 1 本の平坦化タイムラインの上でやり (= 複数ソースの
-            // 重なりが列を跨いでも上位優先で正しく解ける)、ここで帯ごとに切り分けて
-            // 入れ物へ戻す。帯は重ならないので、切り分けはマージ結果を壊さない。
-            let layout = common::lipsync::LipsyncLayout::build(song, target_id);
-            let (arrangement, cells) = split_spans_by_container(&layout, open);
-            rebuild_mouth_containers(song, target_id, arrangement, cells)
+            let target_id = song.track_by_id(vocal_track_id).and_then(|t| t.lipsync_target_track);
+            target_id.is_some_and(|id| place_mouths(song, id, bpm, results))
         });
     }
 
@@ -1307,6 +1175,9 @@ impl AppData {
     }
 
 }
+
+#[cfg(test)]
+mod lipsync_tests;
 
 #[cfg(test)]
 mod cell_region_tests {

@@ -60,9 +60,9 @@ pub(super) fn draw_talk(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ClipFields<
     }
     let mut y = band::sub_heading(app, ui, "inspector_talk_head", c.label_x, f.w, y + 2.0, vocab::SUB_TALK, None);
 
-    // r.md #132 残件: 「ここから読む」。点灯 = このクリップの窓の頭から読み上げる、消灯 = 前の片の読み上げの
-    // 続き (字幕だけを出す)。押すと普通の読み上げ / 続きの片を入れ替える (1 undo step)。窓で始まる字幕が
-    // 無いクリップには出さない。クリップの窓ごとの値なので、代表クリップを 1 つだけ選んでいるときだけ。
+    // r.md #132 残件: 「ここから読む」。点灯 = このクリップの頭から読み上げる、消灯 = 前の片の読み上げの
+    // 続き (字幕だけを出す)。押すと普通の読み上げ / 続きの片を入れ替える (1 undo step)。代表クリップを
+    // 1 つだけ選んでいて、それが声にする文を持つときだけ。
     if let Some(reads) = app.clip_text_reads(rep.key).filter(|_| f.sel.single()) {
         form::label(ui, app, "inspector_talk_reads_label", vocab::FIELD_READ_START, c, y);
         let clip = rep.key;

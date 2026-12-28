@@ -39,16 +39,15 @@ pub(super) struct StretchPreview {
 pub(super) enum GhostEdit {
     /// Shift + 端 drag。
     Stretch(StretchPreview),
-    /// 右へ伸ばす trim: 窓の末尾が `prev_end` から `new_end` (content-local 拍) へ動く
-    /// ([`ClipContent::reveal_take_tail`])。
-    Reveal { prev_end: f64, new_end: f64 },
+    /// 右へ伸ばす trim: 窓が `prev` から `next` (content-local 拍) へ動く ([`ClipContent::follow_window`])。
+    Trim { prev: (f64, f64), next: (f64, f64) },
 }
 
 /// この drag が time-stretch (Shift + 端 drag) なら、その倍率 (= 新しい長さ ÷ 元の長さ)。
 ///
 /// Shift が効くのは端 drag だけ (`release.rs` は Resize の arm でしか `stretch: nd.last_shift`
 /// を送らない。 Move の Shift は clone 種別の修飾)。 退化した長さでは確定処理
-/// (`stretch_clip_content`) も伸縮しないので `None`。
+/// (`Song::stretch_clip`) も伸縮しないので `None`。
 fn stretch_factor(nd: &ClipDragSession, anchor: &ClipDragAnchor, new_len: f64) -> Option<f64> {
     (nd.last_shift
         && matches!(nd.kind, ClipDragKind::ResizeLeft | ClipDragKind::ResizeRight)
@@ -61,7 +60,7 @@ fn stretch_factor(nd: &ClipDragSession, anchor: &ClipDragAnchor, new_len: f64) -
 ///
 /// - トリム: `resize_clip` が `content_offset_beats += Δstart` を行う (content 原点は不動)。
 /// - time-stretch: content の拍の軸ごと伸縮するので、起点も同じ倍率になる
-///   (`stretch_clip_content`)。
+///   (`Song::stretch_clip`)。
 pub(super) fn resize_ghost_offset(
     nd: &ClipDragSession,
     anchor: &ClipDragAnchor,
@@ -76,8 +75,8 @@ pub(super) fn resize_ghost_offset(
 
 /// r.md #152: ゴーストに載せる video / image clip のサムネイル。
 ///
-/// サムネイルは「それが表す event の content-local 開始拍」を位相に敷き詰める
-/// ([`super::thumbnail::thumbnail_tiling`])。 time-stretch は event の開始拍も倍率ぶん写すので、
+/// サムネイルは絵の頭の content-local 拍を位相に敷き詰める
+/// ([`super::thumbnail::thumbnail_tiling`])。 time-stretch は絵の頭も倍率ぶん写すので、
 /// 同じ倍率を掛けて確定後の位相にする。 トリム / 移動では中身が動かないので元のまま返す。
 pub(super) fn ghost_thumbnail(
     nd: &ClipDragSession,
@@ -177,9 +176,9 @@ pub(super) fn build_stretch_ghost_content(
         };
         let edit = match factor {
             Some(factor) => GhostEdit::Stretch(StretchPreview { new_start, factor }),
-            None => GhostEdit::Reveal {
-                prev_end: mc.content_offset_beats + mc.length_beats,
-                new_end: mc.content_offset_beats + new_len,
+            None => GhostEdit::Trim {
+                prev: mc.content_window(),
+                next: (mc.content_offset_beats, mc.content_offset_beats + new_len),
             },
         };
         if let Some(content) = build_one(app, tempo_map, mc, Some(edit), &mut spans) {
@@ -200,7 +199,7 @@ pub(super) fn build_one(
     spans: &mut Vec<WaveSpan>,
 ) -> Option<ClipContentDraw> {
     let base = app.cur.song_doc.song().clip_contents.get(&mc.content_id)?;
-    // 確定 (`stretch_clip_content` / `resize_clip`) と同じ 1 本を複製に掛ける
+    // 確定 (`Song::stretch_clip` / `Song::trim_clip`) と同じ 1 本を複製に掛ける
     // (take の軸の伸縮と Raw→Stretch の昇格まで揃えないと、 span の張る範囲が確定後と食い違う)。
     // base は借用のまま。
     let edited = match edit {
@@ -210,12 +209,12 @@ pub(super) fn build_one(
             c.apply_time_stretch(st.factor);
             Some(c)
         }
-        Some(GhostEdit::Reveal { prev_end, new_end }) => {
+        Some(GhostEdit::Trim { prev, next }) => {
             if !matches!(base, ClipContent::Audio(_)) {
                 return None;
             }
             let mut c = base.clone();
-            if !c.reveal_take_tail(prev_end, new_end) {
+            if !c.follow_window(prev, next, true) {
                 return None;
             }
             Some(c)

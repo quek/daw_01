@@ -150,11 +150,20 @@ pub enum WavExportKind {
         /// daw_gui がプラグインのエディタの絵を撮りながら少しずつ進めさせる
         /// ([`crate::audio_bridge::ProjectTelemetry::export_limit`])。
         paced: bool,
-        /// DAW の画面ごとの書き出しなら、スペクトラムを出しうる内蔵 device の id (`.live` に音を録る)。
-        screen: Option<Vec<u64>>,
+        /// DAW の画面ごとの書き出しなら、動く図のもとを `.live` に録る device。
+        screen: Option<ScreenDevices>,
     },
     /// 動画書き出しの範囲の**直前**。可視化に渡す音を録るだけなので、余韻は描かない。
     VideoLead,
+}
+
+/// 画面ごとの書き出しで、動く図が映りうる device の id。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Encode, Decode)]
+pub struct ScreenDevices {
+    /// スペクトラムを出す内蔵 device (通った音を録る)。
+    pub spectra: Vec<u64>,
+    /// 内蔵シンセ FM4 (鳴っている中身を録る、[`crate::fm4_view::Fm4ViewRecorder`])。
+    pub fm4: Vec<u64>,
 }
 
 impl WavExportKind {
@@ -241,7 +250,7 @@ pub struct AudioSession {
     /// 出力を書き込む。daw_plugin_host は使わない。
     pub device_scope_shmem_id: String,
     /// 鳴っている FM4 の中身を画面へ返す面 (`fm4_view::fm4_view_shmem_id(pid)`) の shmem os_id。daw_plugin_host が
-    /// 開いて書く。daw_audio は使わない。
+    /// 開いて書き、daw_audio は画面ごとの書き出しの間だけ読む。
     pub fm4_view_shmem_id: String,
     pub sample_rate: u32,
     pub max_frames: u32,
@@ -1863,7 +1872,6 @@ mod tests {
                 cell_base_beat: 0.0,
             }],
             talk: vec![crate::plugin_metadata::TalkMetadata {
-                event_id: crate::plugin_metadata::talk_event_id(7, 0),
                 start_beat: 4.0,
                 text: "こんにちは".to_string(),
                 speaker_id: 3,

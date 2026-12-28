@@ -94,19 +94,19 @@ impl AppData {
 
 /// トラック行の `start` に置いたばかりのクリップを `spans` のとおりに並べ、置いたクリップを返す (中身は共有)。
 fn repeat_clip(song: &mut Song, track_id: u32, start: f64, spans: &[(f64, f64)]) -> Vec<ClipKey> {
-    let Some(track) = song.track_by_id_mut(track_id) else {
-        return Vec::new();
-    };
     // クリップは重ならないので、`start` から始まるのは置いたばかりの 1 つだけ。
-    let Some(mut clip) = track.clips.iter().find(|c| c.start_beat == start).cloned() else {
+    let placed = song.track_by_id(track_id).and_then(|t| t.clips.iter().find(|c| c.start_beat == start));
+    let Some(mut clip) = placed.cloned() else {
         return Vec::new();
     };
     // セルは隣とのクロスフェードを鳴らさない。アレンジから来たセルに残っている分を、継ぎ目で鳴らさない。
-    clip.clear_overhang(true, true);
+    (clip.xfade_lead_beats, clip.xfade_tail_beats) = (0.0, 0.0);
     let mut keys = Vec::with_capacity(spans.len());
     for &(at, len) in spans {
-        (clip.start_beat, clip.length_beats) = (at, len);
-        keys.push(ClipKey { track_id, clip_id: track.place_clip(clip.clone()) });
+        clip.start_beat = at;
+        let mut one = clip.clone();
+        one.trim_to(at, at + len); // 短く切る最後の 1 つには、字幕の末尾の fade を付けない
+        keys.extend(song.place_clip(track_id, one).map(|clip_id| ClipKey { track_id, clip_id }));
         clip.id = 0; // 2 つ目からは新しいクリップ
     }
     keys

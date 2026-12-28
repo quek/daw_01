@@ -9,6 +9,7 @@ use crate::model::{
 };
 
 mod native_migration;
+mod subtitle_migration;
 
 /// v39 (r.md #129): 旧 strip を持つトラック 1 本 (JSON) を組み込み native へ移す
 /// (クリップボードの旧形式 `TracksCopy` も使う)。
@@ -89,10 +90,9 @@ const CHORD_BASIS_VERSION: u32 = 48;
 /// この版未満のファイルは `Song::adopt_lane_values` が移す。
 const OWN_PARAM_VALUES_VERSION: u32 = 54;
 
-/// v30 (§10) で `ClipContent` を `#[serde(untagged)]` から tagged (`type` field) 化した。
-/// この版未満のファイルは content を untagged (flat `{"notes":[...]}` 等) で保存しているので、
-/// `migrate_clip_content_add_tag` で `type` を注入してから deserialize する。
-const CLIP_CONTENT_TAG_VERSION: u32 = 30;
+/// v55 で、画像 / 映像クリップの空いている所を読み込みで埋めなくなった。この版未満のファイルだけ
+/// `Song::ensure_overlay_event_coverage` が埋める。
+const OVERLAY_GAPS_KEPT_VERSION: u32 = 55;
 
 /// Save without GUI view state (legacy callers / tests / headless `--script`).
 /// Delegates to `save_project` with `view = None`.
@@ -377,7 +377,7 @@ fn migrate_legacy_device_chains(value: &mut serde_json::Value) {
 /// (per-clip 名) → `clip_content_names[cid]` (共有名 map、同一 content_id は先勝ち)。content_id が
 /// 未採番 (0/欠落) の legacy clip には fresh id を採番し `next_content_id` を進める (runtime clip の
 /// 採番は `Song::ensure_clip_contents` が引き継ぐ)。automation lane / song lane の clip は name のみ
-/// (payload はインラインに持たない)。作った Midi は未 tag なので、後続の `migrate_clip_content_add_tag`
+/// (payload はインラインに持たない)。作った Midi は未 tag なので、後続の `tag_clip_contents_in_song`
 /// (`notes` → Midi) が tag する。旧 in-memory 移行 (`ensure_clip_contents` の name/notes ドレイン、
 /// §10 で撤去) の JSON 前処理版。
 fn migrate_legacy_clip_content(value: &mut serde_json::Value) {
@@ -516,18 +516,23 @@ fn migrate_legacy_clip_content(value: &mut serde_json::Value) {
 
 /// 全 song-load 経路 (`load_project` のファイル load、script の `appLoadSongJson` /
 /// `loadSongFromObject`) が deserialize 前に通す legacy song migration の束。song value を受け、
-/// 旧 sidechain / 3-split device chain / per-clip インライン content (v5 notes / v19 name) を
-/// 現行構造へ移す。1 箇所に集約することで load 経路ごとの migration 漏れ (= 旧データ欠落) を防ぐ。
-/// tagged ClipContent 化 (`tag_clip_contents_in_song`) は呼び元が続けて適用する
-/// (作った Midi content が tag される順序)。
+/// 旧 sidechain / 3-split device chain / per-clip インライン content (v5 notes / v19 name) / untagged な content
+/// (v29 まで) / content ごとの複製の記録 (v42) / strip / 時間軸を持つ字幕 (v54 まで) を現行構造へ移す。1 箇所に集約することで load 経路ごとの
+/// migration 漏れ (= 旧データ欠落) を防ぐ。どれも旧形だけを見るので冪等 (版に依らず通す)。
 pub fn migrate_legacy_song(song: &mut serde_json::Value) {
     migrate_legacy_sidechain_to_aux(song);
     migrate_legacy_device_chains(song);
     migrate_legacy_clip_content(song);
+    // 上が作った Midi content も tag するので、その後。
+    tag_clip_contents_in_song(song);
+    // v43: content の `type` を読む。
+    migrate_forked_contents_to_take_origins(song);
     migrate_flat_media_to_pools(song);
     migrate_flat_ids_to_allocators(song);
-    // v39 (r.md #129): strip / master_strip → 組み込み native device。`ids` を読むので最後。
+    // v39 (r.md #129): strip / master_strip → 組み込み native device。`ids` を読む。
     native_migration::migrate_strips_to_native(song);
+    // v55: 字幕を 1 クリップ = 1 字幕へ。content の `type` と `ids` を読む。
+    subtitle_migration::migrate_subtitles_to_clips(song);
 }
 
 /// deserialize 前に旧 .daw のフラットな media source マップ (`audio_sources` / `video_sources` /
@@ -592,10 +597,10 @@ fn migrate_flat_ids_to_allocators(song: &mut serde_json::Value) {
 /// `#[serde(untagged)]` + `deny_unknown_fields` と同じ:
 /// `notes` → Midi / `points` → Automation / `events[0]` の
 /// `source_start_micros` → Video / `text` → Text / `opacity` → Image / それ以外 → Audio
-/// (TextEvent も `opacity` を持つので text を opacity より先に判定する)。
+/// (字幕も `opacity` を持つので text を opacity より先に判定する)。
 /// 空 content (`{}`、旧 untagged では先頭 variant に落ちていた) は Midi。`type` を既に持つ
 /// content は no-op (idempotent)。content は `song.clip_contents` (content_id → content の map)。
-pub fn tag_clip_contents_in_song(song: &mut serde_json::Value) {
+fn tag_clip_contents_in_song(song: &mut serde_json::Value) {
     let Some(contents) = song
         .get_mut("clip_contents")
         .and_then(serde_json::Value::as_object_mut)
@@ -619,8 +624,8 @@ pub fn tag_clip_contents_in_song(song: &mut serde_json::Value) {
             .and_then(|a| a.first())
             .and_then(serde_json::Value::as_object)
         {
-            // 判定順が重要: TextEvent は `opacity` を **持つ** (テキストオーバーレイの不透明度)
-            // ので、`text` (TextEvent 固有) を `opacity` (Image/Text 共有) より先に見る。
+            // 判定順が重要: 字幕は `opacity` を **持つ** (テキストオーバーレイの不透明度)
+            // ので、`text` (字幕固有) を `opacity` (Image/Text 共有) より先に見る。
             // 旧 untagged + deny_unknown_fields の exact-match と同じ結果になるよう:
             // source_start_micros(Video 固有) → text(Text 固有) → opacity(Text 除外後は Image) → Audio。
             if ev0.contains_key("source_start_micros") {
@@ -650,14 +655,6 @@ pub fn tag_clip_contents_in_song(song: &mut serde_json::Value) {
             "Midi"
         };
         obj.insert("type".to_string(), serde_json::Value::String(ty.to_string()));
-    }
-}
-
-/// project value (`{version, song, ...}`) の `song.clip_contents` に v30 `type` タグを注入する。
-/// `load_project` が version-gate 越しに呼ぶ。Song 単体 JSON は [`tag_clip_contents_in_song`]。
-fn migrate_clip_content_add_tag(value: &mut serde_json::Value) {
-    if let Some(song) = value.get_mut("song") {
-        tag_clip_contents_in_song(song);
     }
 }
 
@@ -699,8 +696,8 @@ fn migrate_text_overlay_to_subtitle_device(song: &mut Song) {
 }
 
 /// (v27) per-event mute → clip-level mute 統合。v26 以前は clip の mute を
-/// audio / image / video / text event の `muted` フラグ (inspector の "Mute" トグルが clip 内
-/// 全 event を mute) で表現していた。v27 で `Clip.muted` を SSoT に一本化したので、旧プロジェクトの
+/// audio / image / video event の `muted` フラグ (inspector の "Mute" トグルが clip 内
+/// 全 event を mute) で表現していた (字幕の分は `subtitle_migration` が移す)。v27 で `Clip.muted` を SSoT に一本化したので、旧プロジェクトの
 /// 「event が muted な content」を `Clip.muted = true` へ畳み込み、event 側の `muted` は false に戻す。
 /// 共有 content (linked clip) は 1 度 false 化すれば全 clip に効く。idempotent。**version-gate 前提** —
 /// v27 以降のプロジェクトの event.muted は触らない (将来 per-event mute UI 用に温存)。caller が
@@ -726,12 +723,7 @@ fn migrate_per_event_mute_to_clip_mute(song: &mut Song) {
                 c.events.iter_mut().for_each(|e| e.muted = false);
                 m
             }
-            ClipContent::Text(c) => {
-                let m = c.events.iter().any(|e| e.muted);
-                c.events.iter_mut().for_each(|e| e.muted = false);
-                m
-            }
-            ClipContent::Midi(_) | ClipContent::Automation(_) => false,
+            ClipContent::Midi(_) | ClipContent::Automation(_) | ClipContent::Text(_) => false,
         };
         if any_muted {
             muted_contents.insert(*id);
@@ -825,24 +817,15 @@ pub fn load(path: impl AsRef<Path>) -> Result<Song> {
 }
 
 /// version-gated migration の 1 entry: `(introduced_in, apply)`。ファイルの `version` が
-/// `introduced_in` 未満のときだけ `apply` を走らせる。`T` は適用対象 (生 JSON `Value` か `Song`)。
-type Migration<T> = (u32, fn(&mut T));
-
-/// deserialize が成立する前に生の JSON `Value` へ当てる version-gated migration の表。
-/// tagged ClipContent の `type` 注入等、型 deserialize の前提を作るものを置く。
-/// version 非依存 (idempotent) な前処理 (`migrate_vocal_source_to_clips`) は
-/// gate せず `load_project` 冒頭で無条件に呼ぶ。
-const VALUE_MIGRATIONS: &[Migration<serde_json::Value>] = &[
-    (CLIP_CONTENT_TAG_VERSION, migrate_clip_content_add_tag),
-    (ARA_TAKE_ORIGIN_VERSION, migrate_forked_contents_to_take_origins),
-];
+/// `introduced_in` 未満のときだけ `apply` を走らせる。旧形だけを見る (版に依らない) 前処理は [`migrate_legacy_song`]。
+type Migration = (u32, fn(&mut Song));
 
 /// v42 の `song.content_forked_from` (共有を解いた audio content → 複製元) を撤去し、複製の各 event の
 /// `take_origins` に「複製元の同じ take から写した」を 1 段書く (`AudioEvent::record_copied_from` と同じ中身)。
 /// 複製元のプロジェクトは自分 (`song.project_id`)。
-fn migrate_forked_contents_to_take_origins(value: &mut serde_json::Value) {
+fn migrate_forked_contents_to_take_origins(song: &mut serde_json::Value) {
     use serde_json::{Value, json};
-    let Some(song) = value.get_mut("song").and_then(Value::as_object_mut) else {
+    let Some(song) = song.as_object_mut() else {
         return;
     };
     let Some(Value::Object(forked)) = song.remove("content_forked_from") else {
@@ -873,7 +856,7 @@ fn migrate_forked_contents_to_take_origins(value: &mut serde_json::Value) {
 
 /// deserialize 後の `Song` へ当てる version-gated migration の表。`< CURRENT_VERSION` で
 /// gate してはならない (version bump のたびに一つ前のバージョンのファイルへ誤再適用される)。
-const SONG_MIGRATIONS: &[Migration<Song>] = &[
+const SONG_MIGRATIONS: &[Migration] = &[
     // (v26) device-gated text overlay 以前の Text 持ちトラックへ字幕デバイスを補い表示を保つ。
     // normalize の前に走るので、補った device も他 device と同じ正規化 (aux migration 等) を通る。
     (SUBTITLE_DEVICE_VERSION, migrate_text_overlay_to_subtitle_device),
@@ -922,9 +905,7 @@ pub fn load_project(path: impl AsRef<Path>) -> Result<LoadedProject> {
     }
     migrate_vocal_source_to_clips(&mut value);
     migrate_view_panels(&mut value);
-    // 旧 sidechain / 3-split device chain / per-clip インライン content (v5 notes / v19 name) を
-    // deserialize 前に現行構造へ移す (全 load 経路共通の SSoT、clip_content_add_tag より前 =
-    // 作った Midi content が tag される)。
+    // 旧構造を deserialize 前に現行構造へ移す (全 load 経路共通の SSoT)。
     if let Some(song) = value.get_mut("song") {
         migrate_legacy_song(song);
     }
@@ -941,14 +922,6 @@ pub fn load_project(path: impl AsRef<Path>) -> Result<LoadedProject> {
     } else {
         Vec::new()
     };
-    // deserialize が成立する前に生の JSON を整える version-gated migration を単一 dispatch
-    // table (VALUE_MIGRATIONS) から適用する (例: v30 の tagged ClipContent `type` 注入 —
-    // tagged deserialize は `type` が無いと失敗するため from_value の前に当てる)。
-    for &(introduced_in, migrate) in VALUE_MIGRATIONS {
-        if file_version < u64::from(introduced_in) {
-            migrate(&mut value);
-        }
-    }
     let project: ProjectFile = serde_json::from_value(value)
         .context("failed to deserialize project")?;
     if project.version < MIN_LOADABLE_VERSION {
@@ -1013,6 +986,9 @@ pub fn load_project(path: impl AsRef<Path>) -> Result<LoadedProject> {
     if project.version < OWN_PARAM_VALUES_VERSION {
         song.adopt_lane_values();
     }
+    if project.version < OVERLAY_GAPS_KEPT_VERSION {
+        song.ensure_overlay_event_coverage();
+    }
     Ok(LoadedProject { song, view, loop_region, hidden_automation_lanes, overlaps_resolved })
 }
 
@@ -1021,7 +997,7 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use crate::model::{
-        Clip, ClipChordBasis, ClipContent, InstrumentSource, MidiContent, Note, TextContent, TextEvent, Track,
+        Clip, ClipContent, InstrumentSource, MidiContent, Note, TextContent, Track,
     };
     use crate::model::{
         AudioEditorViewState, ClipKey, EditorWindowGeometry, FollowMode, PianoRollViewState,
@@ -1333,8 +1309,8 @@ mod tests {
     }
 
     /// r.md #132 残件 (v42): 分割の片の窓 (audio の take の頭 / 尻と warp marker、映像の take の頭、
-    /// fade ランプの張り出し、読み上げない続きの片) は保存して開き直すと戻る。 分割していない event は
-    /// 新しいフィールドを書かない (= v41 以前の file と同じ形で、読むと分割していない event)。
+    /// fade ランプの張り出し、字幕の読み上げない続きの片) は保存して開き直すと戻る。 分割していない event と
+    /// クリップは新しいフィールドを書かない (= v41 以前の file と同じ形で、読むと分割していない)。
     #[test]
     fn split_pieces_roundtrip_and_unsplit_events_keep_the_legacy_shape() {
         use crate::model::{AudioContent, AudioEvent, BeatMarker, StretchMode, VideoContent, VideoEvent};
@@ -1367,9 +1343,7 @@ mod tests {
             String::new(),
         );
         let text = song.alloc_content(
-            ClipContent::Text(TextContent {
-                events: vec![TextEvent { text: "こんにちは".into(), event_length_beats: 4.0, ..TextEvent::default() }],
-            }),
+            ClipContent::Text(TextContent { text: "こんにちは".into(), ..TextContent::default() }),
             String::new(),
         );
         // 参照されない content は読み込みで掃除されるので、それぞれを clip に置く。
@@ -1382,21 +1356,24 @@ mod tests {
         });
         song.tracks = vec![Track { id: 1, clips: clips.collect(), next_clip_id: 4, ..Track::default() }];
         let unsplit = song.clone();
-        for content in [audio, video, text] {
+        for content in [audio, video] {
             song.split_content_at_points(content, &[1.0, 3.25]);
         }
+        let subtitle = song.tracks[0].clips[2].clone();
+        song.tracks[0].clips[2].fade.in_beats = 2.0;
+        song.split_clip(ClipKey { track_id: 1, clip_id: subtitle.id }, &[subtitle.start_beat + 1.0]);
         let path = dir.path().join("pieces.daw");
         save(&path, &song).unwrap();
         let loaded = load_project(&path).unwrap().song;
-        for content in [audio, video, text] {
-            assert_eq!(loaded.clip_contents[&content], song.clip_contents[&content], "content {content}");
-        }
-        let ClipContent::Text(t) = &loaded.clip_contents[&text] else { panic!("text") };
-        assert_eq!(t.events.iter().map(|e| e.continuation).collect::<Vec<_>>(), vec![false, true, true]);
+        assert_eq!(loaded.clip_contents, song.clip_contents);
+        assert_eq!(loaded.tracks[0].clips, song.tracks[0].clips);
+        let edges = |c: &Clip| (c.fade.in_beats, c.fade.in_lead_beats, c.continuation);
+        let subtitles: Vec<_> = loaded.tracks[0].clips[2..].iter().map(edges).collect();
+        assert_eq!(subtitles, vec![(2.0, 0.0, false), (2.0, 1.0, true)]);
 
         let raw = serde_json::to_value(&unsplit).unwrap().to_string();
-        for key in ["take_head_beats", "take_tail_beats", "fade_in_lead_beats", "fade_out_trail_beats", "continuation"] {
-            assert!(!raw.contains(key), "分割していない event は {key} を書かない");
+        for key in ["take_head_beats", "take_tail_beats", "fade_in_lead_beats", "fade_out_trail_beats", "\"fade\"", "continuation"] {
+            assert!(!raw.contains(key), "分割していない event とクリップは {key} を書かない");
         }
     }
 
@@ -1707,16 +1684,7 @@ mod tests {
     fn song_with_one_text_clip() -> Song {
         let mut song = Song::default();
         let cid = song.alloc_content_id();
-        song.clip_contents.insert(
-            cid,
-            ClipContent::Text(TextContent {
-                events: vec![TextEvent {
-                    text: "こんにちは".into(),
-                    event_length_beats: 8.0,
-                    ..TextEvent::default()
-                }],
-            }),
-        );
+        song.clip_contents.insert(cid, ClipContent::Text(TextContent { text: "こんにちは".into(), ..TextContent::default() }));
         let mut track = Track {
             id: 1,
             name: "Subs".into(),
@@ -1737,28 +1705,38 @@ mod tests {
     /// event 側の `muted` を false に戻す。
     #[test]
     fn migrate_per_event_mute_folds_into_clip_and_clears_event() {
-        let mut song = song_with_one_text_clip();
-        let cid = song.tracks[0].clips[0].content_id;
-        if let Some(ClipContent::Text(t)) = song.clip_contents.get_mut(&cid) {
-            t.events[0].muted = true;
+        use crate::model::{ImageContent, ImageEvent};
+        for muted in [true, false] {
+            let mut song = Song::default();
+            let event = ImageEvent { event_length_beats: 8.0, muted, ..ImageEvent::default() };
+            let content_id = song.alloc_content(ClipContent::Image(ImageContent { events: vec![event] }), String::new());
+            let clip = Clip { id: 1, length_beats: 8.0, content_id, ..Clip::default() };
+            song.tracks = vec![Track { id: 1, clips: vec![clip], ..Track::default() }];
+            migrate_per_event_mute_to_clip_mute(&mut song);
+            assert_eq!(song.tracks[0].clips[0].muted, muted, "event の mute はクリップの mute になる");
+            let ClipContent::Image(image) = &song.clip_contents[&content_id] else { panic!("image") };
+            assert!(!image.events[0].muted, "畳み込み後は event.muted = false に戻る");
         }
-        migrate_per_event_mute_to_clip_mute(&mut song);
-        assert!(
-            song.tracks[0].clips[0].muted,
-            "event が muted な clip は Clip.muted = true に畳み込まれる"
-        );
-        let Some(ClipContent::Text(t)) = song.clip_contents.get(&cid) else {
-            panic!("expected Text content");
-        };
-        assert!(!t.events[0].muted, "畳み込み後は event.muted = false に戻る");
     }
 
-    /// 元々 mute されていない clip は migration で変化しない。
+    /// 窓の末尾に届かない画像を伸ばす修復は、昔のファイルにだけ掛かる (いまのファイルで空いている所は、結合などで
+    /// ユーザーが空けた所)。
     #[test]
-    fn migrate_per_event_mute_leaves_unmuted_clip_untouched() {
-        let mut song = song_with_one_text_clip();
-        migrate_per_event_mute_to_clip_mute(&mut song);
-        assert!(!song.tracks[0].clips[0].muted);
+    fn 画像クリップの空いている所は_v55_からは読み込みで埋めない() {
+        use crate::model::{ImageContent, ImageEvent};
+        let mut song = Song::default();
+        let event = ImageEvent { event_length_beats: 4.0, ..ImageEvent::default() };
+        let content_id = song.alloc_content(ClipContent::Image(ImageContent { events: vec![event] }), String::new());
+        let clip = Clip { id: 1, length_beats: 8.0, content_id, ..Clip::default() };
+        song.tracks = vec![Track { id: 1, clips: vec![clip], next_clip_id: 2, ..Track::default() }];
+        let dir = tempdir().unwrap();
+        for (version, length) in [(OVERLAY_GAPS_KEPT_VERSION - 1, 8.0), (OVERLAY_GAPS_KEPT_VERSION, 4.0)] {
+            let path = dir.path().join(format!("{version}.daw"));
+            write_project_with_version(&path, &song, version);
+            let loaded = load_project(&path).unwrap().song;
+            let events = loaded.clip_contents[&content_id].image_events().expect("画像");
+            assert_eq!(events[0].event_length_beats, length, "v{version}");
+        }
     }
 
     /// (§10) 旧 `sidechain_sources` を deserialize 前に `aux_inputs` (PostFader タップ) へ lift。
@@ -1910,10 +1888,10 @@ mod tests {
         assert_eq!(song, before, "ids 済みは no-op");
     }
 
-    /// (v30 §10) untagged content JSON へ `migrate_clip_content_add_tag` が正しい `type` を
+    /// (v30 §10) untagged content JSON へ `tag_clip_contents_in_song` が正しい `type` を
     /// 注入することを全 variant + 空 content で検証する (旧 untagged 判別規則の再現)。
     #[test]
-    fn migrate_clip_content_add_tag_disambiguates_all_variants() {
+    fn tag_clip_contents_disambiguates_all_variants() {
         let cases: &[(&str, serde_json::Value)] = &[
             ("Midi", serde_json::json!({ "notes": [] })),
             ("Automation", serde_json::json!({ "points": [] })),
@@ -1921,7 +1899,7 @@ mod tests {
             ("Video", serde_json::json!({ "events": [{ "source_start_micros": 0 }] })),
             ("Image", serde_json::json!({ "events": [{ "opacity": 1.0 }] })),
             ("Text", serde_json::json!({ "events": [{ "text": "hi" }] })),
-            // 回帰 (実機 v28 project): TextEvent は `opacity` を持つ (テキストオーバーレイの
+            // 回帰 (実機 v28 project): 字幕も `opacity` を持つ (テキストオーバーレイの
             // 不透明度)。text を opacity より先に判定しないと Image 誤判定 → ImageEvent の
             // source_id 欠落で load 失敗 (`missing field source_id`)。
             ("Text", serde_json::json!({ "events": [{ "text": "hi", "opacity": 0.8 }] })),
@@ -1936,13 +1914,10 @@ mod tests {
             ("Automation", serde_json::json!({ "next_point_id": 2 })),
         ];
         for (expected, content) in cases {
-            let mut proj = serde_json::json!({
-                "version": 29,
-                "song": { "clip_contents": { "1": content } }
-            });
-            migrate_clip_content_add_tag(&mut proj);
+            let mut song = serde_json::json!({ "clip_contents": { "1": content } });
+            tag_clip_contents_in_song(&mut song);
             assert_eq!(
-                proj["song"]["clip_contents"]["1"]["type"].as_str(),
+                song["clip_contents"]["1"]["type"].as_str(),
                 Some(*expected),
                 "content {content:?} は type={expected} に判別される"
             );
@@ -1951,18 +1926,15 @@ mod tests {
 
     /// (v30 §10) idempotent: 既に `type` を持つ tagged content は上書きしない。
     #[test]
-    fn migrate_clip_content_add_tag_is_idempotent() {
-        let mut proj = serde_json::json!({
-            "version": 30,
-            "song": { "clip_contents": { "1": { "type": "Audio", "events": [] } } }
-        });
-        migrate_clip_content_add_tag(&mut proj);
-        assert_eq!(proj["song"]["clip_contents"]["1"]["type"].as_str(), Some("Audio"));
+    fn tag_clip_contents_is_idempotent() {
+        let mut song = serde_json::json!({ "clip_contents": { "1": { "type": "Audio", "events": [] } } });
+        tag_clip_contents_in_song(&mut song);
+        assert_eq!(song["clip_contents"]["1"]["type"].as_str(), Some("Audio"));
     }
 
     // 注: untagged → tagged の実 load 経路 (migration → from_value) は既存の
     // `load_v6_clip_content_struct_form_deserializes_as_midi_variant` が既にカバーする
-    // (v6 < CLIP_CONTENT_TAG_VERSION なので同 migration を通り、flat `{notes}` が Midi に載る)。
+    // (flat `{notes}` が Midi に載る)。
 
     #[test]
     fn migrate_v25_text_overlay_adds_subtitle_device() {
@@ -2012,21 +1984,12 @@ mod tests {
     #[test]
     #[ignore = "fixture generator: writes target/talk_fixture.daw"]
     fn gen_talk_fixture() {
-        use crate::model::{PluginInstance, TextContent, TextEvent};
+        use crate::model::PluginInstance;
         use crate::port_config::PortConfig;
         let mut song = Song { bpm: 120.0, length_beats: 16.0, ..Default::default() };
         let cid = song.alloc_content_id();
-        song.clip_contents.insert(
-            cid,
-            ClipContent::Text(TextContent {
-                events: vec![TextEvent {
-                    text: "こんにちは。これは読み上げのテストです。".into(),
-                    event_start_in_clip_beats: 0.0,
-                    event_length_beats: 8.0,
-                    ..TextEvent::default()
-                }],
-            }),
-        );
+        let text = "こんにちは。これは読み上げのテストです。".into();
+        song.clip_contents.insert(cid, ClipContent::Text(TextContent { text, ..TextContent::default() }));
         let mut track = Track {
             id: 1,
             name: "Talk".into(),
@@ -2136,19 +2099,10 @@ mod tests {
                 start_beat: 0.0,
                 length_beats: 16.0,
                 content_id: cid,
-                content_offset_beats: 0.0,
-                // 新規クリップにクロスフェードの張り出しは無い。
-                xfade_lead_beats: 0.0,
-                xfade_tail_beats: 0.0,
-                color: None,
-                auto_lipsync: false,
-                lipsync_gen: 0,
-                muted: false,
                 speaker_id: 3061,
                 singer_name: "中国うさぎ".into(),
                 style_name: "ノーマル".into(),
-                talk: None,
-                chord_basis: ClipChordBasis::default(),
+                ..Clip::default()
             }],
             ..Track::default()
         });

@@ -3,9 +3,9 @@
 //!
 //! plugin_picker.rs を下敷きにしつつ、 **各行をそのフォント自身で描画**するため
 //! row callback で `ui.push_text(GlyphArea { font_family: Some(name), .. })` を呼ぶ
-//! (`label_at` は default フォント固定なので使わない)。↑↓ / ホバーで編集対象の
-//! テキストクリップがキャンバス上で即ライブプレビューされ、 確定で固定・Esc /
-//! 外クリックで元に戻る (復元は `AppData::close_font_picker`)。
+//! (`label_at` は default フォント固定なので使わない)。↑↓ / ホバーで、選んでいる
+//! テキストクリップ全部がキャンバス上で即ライブプレビューされる (画面だけの仮の書体
+//! `FontPickerState::preview`)。曲を書き換えるのは確定だけで、Esc / 外クリックなら何も残らない。
 
 use daw_ui_core::{Edit, ListViewStyle, ModalStyle, Ui};
 use daw_ui_platform::PhysicalSize;
@@ -20,9 +20,9 @@ const SEARCH_H: f32 = 26.0;
 const ROW_FONT: f32 = 15.0;
 
 pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
-    // font_picker_target の有無を modal 可視性の SSoT にする (plugin_picker と同 idiom)。
-    // commit / cancel が target を落としたフレームで modal を閉じる。
-    let open = app.ui_ephemeral.font_picker_target.is_some();
+    // `peph.font_picker` の有無を modal 可視性の SSoT にする (plugin_picker と同 idiom)。
+    // commit / cancel がそれを落としたフレームで modal を閉じる。
+    let open = app.cur.peph.font_picker.is_some();
     if open && !ui.is_modal_open("font_picker") {
         ui.open_modal("font_picker");
     } else if !open && ui.is_modal_open("font_picker") {
@@ -40,7 +40,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
         "font_picker",
         (PANEL_W, PANEL_H),
         &modal_style,
-        // Esc / 外クリックで閉じたら cancel = 元フォントへ復元。
+        // Esc / 外クリックで閉じたら cancel (仮の書体を捨てるだけ)。
         Some(Box::new(|| {
             Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::CloseFontPicker))
         })),

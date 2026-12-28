@@ -76,7 +76,7 @@ pub(super) fn thumbnail_tiling(
     if !tile_w.is_finite() || tile_w <= 0.0 {
         return None;
     }
-    // 位相の原点 = この thumbnail が表す event の content 上の開始拍。高倍率では原点が画面から
+    // 位相の原点 = 絵の頭 (`ClipThumbnail::start_in_content_beats`)。高倍率では原点が画面から
     // 遠く離れるので、可視域に掛かる最初のタイルの x は f64 で求めてから丸める。
     let origin_x = map.x_f64(thumb.start_in_content_beats);
     // 可視域に掛かる最初の整数枚目 (原点より左でも負の index で正しく続く)。

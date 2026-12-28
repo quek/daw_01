@@ -6,13 +6,15 @@
 
 use daw_ui_core::{ScrubableNumberFormat, ScrubableNumberStyle, Ui};
 
-use common::model::{AudioEvent, StretchMode};
+use common::model::{AudioEvent, EventFade, StretchMode};
 
-use super::super::form::{self, FadeRowSpec};
+use super::super::form;
 use super::super::layout::{FORM_ROW_PITCH, HINT_FONT, HINT_PITCH};
 use super::super::{scrub_style, vocab};
 use super::ClipFields;
-use crate::app::{AppData, AppEvent, DiscreteClipEdit, FadeEdgeKind, InspectorScrubField};
+use crate::app::{AppData, AppEvent, DiscreteClipEdit, InspectorScrubField};
+use crate::handler::inspector_selection::{ShownRun, fold_eq, fold_num};
+use crate::state::inspector_view::ClipBandKind;
 
 const STRETCH_MODE_LABELS: &[&str] = &["Raw", "Repitch", "Stretch", "Slice"];
 
@@ -34,25 +36,27 @@ fn stretch_mode_from_index(i: usize) -> StretchMode {
     }
 }
 
-/// 選んでいる音声クリップ全部の片の値を畳む。
-fn fold_event<T: PartialEq>(app: &AppData, f: &ClipFields<'_, '_>, get: impl Fn(&AudioEvent) -> T) -> Option<T> {
-    f.sel.fold_eq(|c| app.audio_first_event_of(c.key, c.clip, &get))
-}
-
-fn fold_num(app: &AppData, f: &ClipFields<'_, '_>, get: impl Fn(&AudioEvent) -> f32) -> Option<f64> {
-    f.sel.fold_num(|c| app.audio_first_event_of(c.key, c.clip, |e| f64::from(get(e))))
-}
-
-/// 伸縮 / ゲイン / パン / ピッチ / フォルマント / フェード。`max_beats` = 代表の片のひと続きの長さ (フェードの上限)。
-pub(super) fn draw_audio_fields(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ClipFields<'_, '_>, max_beats: f64, mut y: f32) -> f32 {
+/// 伸縮 / ゲイン / パン / ピッチ / フォルマント / フェード。`runs` = 選んでいる音声クリップ全部のひと続き
+/// ([`AppData::selected_audio_runs`]、空なら何も描かない)。
+pub(super) fn draw_audio_fields(
+    app: &AppData,
+    ui: &mut Ui<'_, AppData>,
+    f: &ClipFields<'_, '_>,
+    runs: &[ShownRun<'_, AudioEvent>],
+    mut y: f32,
+) -> f32 {
+    if runs.is_empty() {
+        return y;
+    }
     let c = &f.c;
+    let num = |get: fn(&AudioEvent) -> f32| fold_num(runs.iter().map(|(e, _)| f64::from(get(e))));
     if f.sel.band.is_some_and(|b| b.mixed()) {
         form::label(ui, app, "inspector_audio_playback_label", vocab::FIELD_PLAYBACK, c, y);
-        reverse_toggle(app, ui, f, c.value_part(y, 2, 0));
+        reverse_toggle(app, ui, runs, c.value_part(y, 2, 0));
         y += FORM_ROW_PITCH;
     }
     // ---- 伸縮 (Raw / Repitch / Stretch / Slice)。割れていれば空 ----
-    let stretch = fold_event(app, f, |e| e.stretch_mode);
+    let stretch = fold_eq(runs.iter().map(|(e, _)| e.stretch_mode));
     form::label(ui, app, "inspector_audio_stretch_label", vocab::FIELD_STRETCH, c, y);
     if let Some(picked) = ui.dropdown(
         "inspector_audio_stretch_dropdown",
@@ -77,7 +81,7 @@ pub(super) fn draw_audio_fields(app: &AppData, ui: &mut Ui<'_, AppData>, f: &Cli
         y,
         "inspector_audio_gain",
         vocab::FIELD_GAIN,
-        fold_num(app, f, |e| e.gain_db),
+        num(|e| e.gain_db),
         0.0,
         ScrubableNumberFormat::Decimal(1),
         &st(0.1, -80.0, 24.0),
@@ -92,7 +96,7 @@ pub(super) fn draw_audio_fields(app: &AppData, ui: &mut Ui<'_, AppData>, f: &Cli
         y,
         "inspector_audio_pan",
         vocab::FIELD_PAN,
-        fold_num(app, f, |e| e.pan),
+        num(|e| e.pan),
         0.0,
         // pan の表記は mixer / automation と同一 (`"L50"` / `"C"` / `"R100"`、r.md #47)。
         crate::automation_value::PAN_FORMAT,
@@ -109,7 +113,7 @@ pub(super) fn draw_audio_fields(app: &AppData, ui: &mut Ui<'_, AppData>, f: &Cli
         y,
         "inspector_audio_pitch",
         vocab::FIELD_PITCH,
-        fold_num(app, f, |e| e.pitch_semitones),
+        num(|e| e.pitch_semitones),
         0.0,
         ScrubableNumberFormat::Decimal(1),
         &st(0.05, -pitch_limit, pitch_limit),
@@ -128,7 +132,7 @@ pub(super) fn draw_audio_fields(app: &AppData, ui: &mut Ui<'_, AppData>, f: &Cli
         y,
         "inspector_audio_formant",
         vocab::FIELD_FORMANT,
-        fold_num(app, f, |e| e.formant_semitones),
+        num(|e| e.formant_semitones),
         0.0,
         ScrubableNumberFormat::Decimal(1),
         &st(0.05, -formant_limit, formant_limit),
@@ -145,38 +149,19 @@ pub(super) fn draw_audio_fields(app: &AppData, ui: &mut Ui<'_, AppData>, f: &Cli
     y += HINT_PITCH - 3.0;
 
     // ---- フェード (長さ + カーブ) ----
-    let fade = |get: fn(&common::model::EventFade) -> f64| f.sel.fold_num(|c| app.audio_first_fade_of(c.key, c.clip).map(|x| get(&x)));
-    let curve = |get: fn(&common::model::EventFade) -> common::model::FadeCurve| {
-        f.sel.fold_eq(|c| app.audio_first_fade_of(c.key, c.clip).map(|x| get(&x)))
-    };
-    y = form::fade_row(ui, app, c, y, &FadeRowSpec {
-        id: "inspector_audio_fade_in",
-        label: vocab::FIELD_FADE_IN,
-        beats: fade(common::model::EventFade::visible_fade_in_beats),
-        max_beats,
-        curve: curve(|x| x.fade_in_curve),
-        key: InspectorScrubField::FadeIn,
-        owner,
-        set_beats: |t, beats| AppEvent::SetClipFadeInBeats { target: t, beats },
-        set_curve: |c| DiscreteClipEdit::FadeCurve(FadeEdgeKind::In, c),
-    });
-    form::fade_row(ui, app, c, y, &FadeRowSpec {
-        id: "inspector_audio_fade_out",
-        label: vocab::FIELD_FADE_OUT,
-        beats: fade(common::model::EventFade::visible_fade_out_beats),
-        max_beats,
-        curve: curve(|x| x.fade_out_curve),
-        key: InspectorScrubField::FadeOut,
-        owner,
-        set_beats: |t, beats| AppEvent::SetClipFadeOutBeats { target: t, beats },
-        set_curve: |c| DiscreteClipEdit::FadeCurve(FadeEdgeKind::Out, c),
-    })
+    let fades: Vec<EventFade> = runs.iter().map(|(_, fade)| *fade).collect();
+    form::fade_rows(ui, app, c, y, ClipBandKind::Audio, &fades, owner)
 }
 
 /// [逆再生] (音声クリップだけ)。選んでいる音声クリップ全部が逆再生なら点灯、割れていれば消灯で、押すと
 /// 全部を点灯の反対に揃える (ミュートと同じ規則)。
-pub(super) fn reverse_toggle(app: &AppData, ui: &mut Ui<'_, AppData>, f: &ClipFields<'_, '_>, rect: daw_ui_renderer::Rect) {
-    let on = fold_event(app, f, |e| e.reversed) == Some(true);
+pub(super) fn reverse_toggle(
+    app: &AppData,
+    ui: &mut Ui<'_, AppData>,
+    runs: &[ShownRun<'_, AudioEvent>],
+    rect: daw_ui_renderer::Rect,
+) {
+    let on = fold_eq(runs.iter().map(|(e, _)| e.reversed)) == Some(true);
     ui.toggle_button_at(
         "inspector_audio_reverse",
         vocab::TOGGLE_REVERSE,

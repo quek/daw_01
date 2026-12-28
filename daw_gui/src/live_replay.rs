@@ -118,6 +118,12 @@ impl LiveReplay {
                     .process(&block.frames().collect::<Vec<_>>());
                 spectra.insert(block.device_id);
             }
+            LiveValue::Fm4 { id, view } => {
+                live.fm4.retain(|(shown, _)| *shown != id);
+                if view.n_voices > 0 {
+                    live.fm4.push((id, *view));
+                }
+            }
             LiveValue::Song { voices, rows } => (live.track_voices, *launcher_rows) = (voices, rows),
             LiveValue::Mods(mods) => live.mod_plane = mods,
         })?;
@@ -170,6 +176,9 @@ mod tests {
             live.push(at, LiveValue::Native { id: 9, readout: NativeReadout::GainReduction(if on { -6.0 } else { 0.0 }) });
             live.push(at, LiveValue::Scope(ScopeBlock::new(7, &frames)));
         }
+        let voices = |n_voices| Box::new(common::fm4_view::Fm4View { n_voices, ..Default::default() });
+        live.push(BLOCK, LiveValue::Fm4 { id: 8, view: voices(2) });
+        live.push(i64::from(SR), LiveValue::Fm4 { id: 8, view: voices(0) });
         live.finish().unwrap();
         path
     }
@@ -199,7 +208,9 @@ mod tests {
             assert!((on.native_gr.get(9) - 6.0).abs() < 1e-4);
             assert!((on.master_meter.peak[0] - 0.5).abs() < 0.01, "{:?}", on.master_meter.peak);
             assert!(on.master_meter.loudness_running);
+            assert_eq!(on.fm4.iter().map(|(id, v)| (*id, v.n_voices)).collect::<Vec<_>>(), [(8, 2)]);
             let off = shown_at(&wav, fps, 1.5);
+            assert!(off.fm4.is_empty(), "鳴り止んだ FM4 は消える");
             assert!(loudest(&off) < loudest(&on) - 6.0, "スペクトラムも落ちる");
             fallen.push(off.track_peak_display[0].0);
         }
