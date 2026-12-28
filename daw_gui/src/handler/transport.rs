@@ -400,6 +400,15 @@ impl AppData {
         self.ui_ephemeral.status_message = "パニック: 全ての音を停止しました".into();
     }
 
+    /// パニックの起こし直しが済んだ: engine の declick hold を解き、静かになった mix へフェードで戻す。続けてもう一度
+    /// 押されていて、その起こし直しがまだなら (`panic_reinit_due`)、前の返事では解かない。
+    pub(crate) fn release_panic(&mut self) {
+        if self.cur.transport.panic_release_pending && self.cur.transport.panic_reinit_due.is_none() {
+            self.cur.transport.panic_release_pending = false;
+            self.send_audio(AudioCommand::PanicRelease);
+        }
+    }
+
     /// 再生ループ (ON/OFF + 範囲) を更新する **唯一の口**。 session state を書き、
     /// 同じ値を `AudioCommand::SetLoop` で engine へ送る (ON/OFF と範囲を別経路に
     /// しない = SSoT)。 ループは `Song` に属さないので `edit_song()` を通さず、

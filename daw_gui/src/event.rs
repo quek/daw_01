@@ -1120,28 +1120,19 @@ pub enum AppEvent {
     /// VOICEVOX engine `/singers` の取得結果。 起動時 background thread が
     /// 1 度発行する。 失敗時は空 Vec で送る。
     SingersLoaded(Vec<crate::voicevox_client::VoiceVoxSinger>),
-    /// 口パク (lip-sync) 背景ジョブ完了。`regenerate_lipsync_for_track` が
-    /// spawn したスレッドが `query_phonemes` の結果を vocal clip 単位で詰めて
-    /// 発行し、handler (`apply_lipsync_generated`) が口 track へ反映する。
-    /// 派生データなので Undo 対象外 (= `is_undoable` に入れない)。
-    /// `generation` は spawn 時点の `lipsync_gen` snapshot。 HTTP 完了が遅延して
-    /// いる間に別 project を開く (= `reset_saved_baseline` が gen を bump) と、
-    /// この古い結果を別 project に適用して spurious dirty を生むため、 handler は
-    /// `generation == lipsync_gen` のときだけ反映する (debounce
-    /// leg `LipsyncDebounceFired` と対称)。
-    /// 成功/失敗/空に関わらず **常に** 発行する。handler は generation に
-    /// 関わらず `target_track_id` を `lipsync_inflight` から外し (= クリップ上スピナー /
-    /// 全体オーバーレイの「口パク生成中」を解除)、その後 generation 一致 & `clips` 非空の
-    /// ときだけ口 track へ反映する。`target_track_id` は spawn 時に解決済の出力先 track id。
+    /// 口パク (lip-sync) の背景生成の結果 (`AppData::receive_lipsync`)。1 つの発注につき必ず 1 回届き、待ちと
+    /// スピナーを解くのはこの event だけ。派生データなので Undo 対象外 (= `is_undoable` に入れない)。
     LipsyncGenerated {
         /// 発注したタブ (`docs/plan_project_tabs.md` §5.1)。track id は Song スコープの
         /// 名前なので、住所が無いと別タブの同 id の track を作り直してしまう。
         project: common::protocol::ProjectKey,
-        vocal_track_id: u32,
+        /// 口を置く track。
         target_track_id: u32,
-        bpm: f32,
-        clips: Vec<LipsyncClipResult>,
-        generation: u64,
+        order: crate::state::project::LipsyncTicket,
+        /// 声 1 つずつの音素。`None` = 聞けない声があった。
+        clips: Option<Vec<LipsyncClipResult>>,
+        /// 声を作ったものでない音素が混ざっている (`ProjectVoicevox::lipsync_guessed`)。
+        guessed: bool,
     },
     /// Track Inspector: vocal track の口パク出力先 (口 track id) を設定。
     /// `None` で解除。設定後に口パクを再生成する。
@@ -1154,9 +1145,8 @@ pub enum AppEvent {
         shape: common::model::MouthShape,
         source_id: common::model::ImageSourceId,
     },
-    /// 口パク自動再生成 debounce timer の発火。`mark_lipsync_dirty` が
-    /// 立てた timer thread が送る。`lipsync_gen` と一致するときだけ
-    /// (= それ以降変更なし) 全 bound vocal track を再生成する。Undo 対象外。
+    /// 口パクの見直しの timer の発火 (`AppData::mark_lipsync_dirty` が仕掛け、`AppData::settle_lipsync` が受ける)。
+    /// Undo 対象外。
     LipsyncDebounceFired { project: common::protocol::ProjectKey, generation: u64 },
     /// Clip Inspector の 2 段 dropdown で選択された声を、 対象
     /// clip (stable `ClipKey`、複数選択なら全部 — 1 undo step) に焼き込む。 builtin へ再 flush して新しい声で

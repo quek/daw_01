@@ -36,7 +36,7 @@ use daw_gui::event_inspector::InspectorEvent;
 use daw_gui::event_launcher::{LaunchEdit, LauncherEvent, LauncherRow};
 use daw_gui::state::inspector_view::{ClipBandKind, InspectorBand, InspectorDetail};
 use daw_gui::view::track_inspector::vocab;
-use daw_gui::voicevox_client::{VoiceVoxSinger, VoiceVoxStyle};
+use daw_gui::voicevox_client::{StyleKind, VoiceVoxSinger, VoiceVoxStyle};
 use daw_gui::widgets::select_modifier::SelectModifier;
 use daw_ui_core::{FrameInput, PointerFrame, UiHost};
 use daw_ui_platform::PhysicalSize;
@@ -289,7 +289,10 @@ fn populate(app: &mut AppData) -> Project {
     );
     let singer = |name: &str, styles: &[(u32, &str)]| VoiceVoxSinger {
         name: name.to_string(),
-        styles: styles.iter().map(|&(id, n)| VoiceVoxStyle { id, name: n.to_string() }).collect(),
+        styles: styles
+            .iter()
+            .map(|&(id, n)| VoiceVoxStyle { id, name: n.to_string(), kind: StyleKind::FrameDecode })
+            .collect(),
     };
     app.handle_event(AppEvent::SingersLoaded(vec![
         singer(common::voicevox::DEFAULT_SINGER_NAME, &[(common::voicevox::DEFAULT_SINGER_ID, "ノーマル")]),

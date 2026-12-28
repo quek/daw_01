@@ -97,10 +97,9 @@ impl AppDirs {
     }
 
     /// `<root>/voicevox_cache/` — VOICEVOX 合成結果 (WAV) の per-user 永続
-    /// キャッシュ。 合成 wav は (歌詞 / pitch / bpm / speaker) の
-    /// 純粋関数 = コンテンツアドレス可能なので、 プロジェクト跨ぎで再利用できる
-    /// per-user global に置く。 プロジェクトを開き直しても再合成しないための
-    /// ディスクキャッシュ。 合成プロセス (daw_plugin_host) も
+    /// キャッシュ ([`crate::voicevox_cache`])。鍵は合成の入力 (歌詞 / pitch / bpm / speaker / エンジンの版) だけで
+    /// 決まるので、プロジェクト跨ぎで再利用できる per-user global に置く。 プロジェクトを開き直しても再合成しない
+    /// ためのディスクキャッシュ。 合成プロセス (daw_plugin_host) も
     /// `dirs::data_local_dir` で同じ root を解決できる。
     pub fn voicevox_cache_dir(&self) -> PathBuf {
         self.root.join("voicevox_cache")
@@ -138,6 +137,12 @@ impl AppDirs {
     /// `<root>/voicevox_engine_path.txt` — VOICEVOX engine の場所の設定。
     pub fn voicevox_engine_path_config(&self) -> PathBuf {
         self.root.join("voicevox_engine_path.txt")
+    }
+
+    /// `<root>/voicevox_engine_seen.json` — 最後に応答した VOICEVOX エンジンの版と歌手
+    /// ([`crate::voicevox_engine_info`]。エンジンが応答する前に、合成キャッシュの鍵を作るのに使う)。
+    pub fn voicevox_engine_seen(&self) -> PathBuf {
+        self.root.join("voicevox_engine_seen.json")
     }
 }
 

@@ -693,7 +693,7 @@ impl AppData {
         let proxy = self.ipc.event_proxy.clone();
         std::thread::spawn(move || {
             // engine が ready になるまで待つ (未起動なら timeout で抜ける)。
-            crate::voicevox_engine::wait_until_ready();
+            crate::voicevox_engine::wait_until_ready(|| true);
             let singers = crate::voicevox_client::fetch_singers().unwrap_or_else(|e| {
                 tracing::warn!(error = ?e, "VOICEVOX /singers fetch failed");
                 Vec::new()
@@ -708,7 +708,7 @@ impl AppData {
     pub(crate) fn spawn_fetch_speakers(&self) {
         let proxy = self.ipc.event_proxy.clone();
         std::thread::spawn(move || {
-            crate::voicevox_engine::wait_until_ready();
+            crate::voicevox_engine::wait_until_ready(|| true);
             let speakers = crate::voicevox_client::fetch_speakers().unwrap_or_else(|e| {
                 tracing::warn!(error = ?e, "VOICEVOX /speakers fetch failed");
                 Vec::new()

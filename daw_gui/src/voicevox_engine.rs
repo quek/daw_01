@@ -13,13 +13,14 @@
 //!    - エンジン単体の配布 (`voicevox_engine-linux-*`) を展開したもの: `run`。
 //!    - エンジン非同梱のエディタ (0.26 から。エンジンをエディタと別に更新する): エディタがエンジンを VVPP として
 //!      userData の `vvpp-engines/<name>+<uuid>/` に展開する ([`default_vvpp_engine`])。
-//!    - distro のパッケージ (nixpkgs の `voicevox-engine` ほか): PATH 上の `voicevox-engine`
-//!      ([`PACKAGED_ENGINE_FILE`])。nixpkgs のエディタ (`voicevox`) は store 内のエンジンを直接指していてエディタの
-//!      置き場からは辿れないので、PATH を探す ([`engine_on_path`])。
+//!    - distro や OS の設定で入れたもの: PATH 上の `voicevox-engine` ([`PACKAGED_ENGINE_FILE`])。nixpkgs のエディタ
+//!      (`voicevox`) は store 内のエンジンを直接指していてエディタの置き場からは辿れないので、PATH を探す
+//!      ([`engine_on_path`])。
 //! 3. **spawn**: `std::process::Command` で起動 (stdout/stderr は null)。`--use_gpu` は **CUDA 版のエンジンにだけ**
 //!    付ける ([`engine_supports_gpu`])。CPU 版の core に GPU を求めると core の初期化が失敗してエンジンが起動しない
 //!    (`voicevox_engine/core/core_wrapper.py` の `initialize(use_gpu, …)` を `assert_core_success` で検査し、
-//!    `core_initializer.py` が例外を上げる)。
+//!    `core_initializer.py` が例外を上げる)。PATH の `voicevox-engine` は包んだコマンドなので中身を見分けられず、
+//!    付けない (GPU で動かすならコマンドの側が付ける)。
 //!    呼び出し側が daw_gui の job (`JobHandle::spawn_std`) の中に起こして daw_01 終了時の自動 kill を担保
 //! 4. **wait_until_ready**: `/version` を 500ms 間隔で polling、 60 秒 timeout
 //!
@@ -276,17 +277,12 @@ pub fn is_running() -> bool {
         .unwrap_or(false)
 }
 
-/// `/version` を polling して engine が ready になるまで wait。 ready なら
-/// `true`、 60 秒 timeout なら `false`。
-pub fn wait_until_ready() -> bool {
+/// `/version` を polling して engine が ready になるまで待つ。60 秒たつか、待つ用がなくなったら (`wanted`) 諦める。
+pub fn wait_until_ready(wanted: impl Fn() -> bool) {
     let start = Instant::now();
-    while start.elapsed() < POLL_TIMEOUT {
-        if is_running() {
-            return true;
-        }
+    while start.elapsed() < POLL_TIMEOUT && wanted() && !is_running() {
         std::thread::sleep(POLL_INTERVAL);
     }
-    false
 }
 
 /// 解決した engine / editor を起こす `Command`。 stdout/stderr は捨てる。

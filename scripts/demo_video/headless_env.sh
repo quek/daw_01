@@ -2,7 +2,7 @@
 # 初回起動のプラグイン走査を避ける: アプリのキャッシュ (VOICEVOX / プラグイン一覧) と VCV Rack の読み取り物を、私設の XDG_DATA_HOME に置く
 # (一覧が無いと VCV Rack まで走査され、GLFW のエラーダイアログで止まる)
 mkdir -p "$XDG_DATA_HOME/daw_01" "$XDG_DATA_HOME/Rack2"
-for f in voicevox_cache plugin_database.json; do
+for f in voicevox_cache voicevox_engine_seen.json plugin_database.json; do
   [ -e ~/.local/share/daw_01/$f ] && cp -r ~/.local/share/daw_01/$f "$XDG_DATA_HOME/daw_01/"
 done
 if [ -d ~/.local/share/Rack2 ]; then

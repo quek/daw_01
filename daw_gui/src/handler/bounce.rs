@@ -226,7 +226,7 @@ impl AppData {
         // engine 未起動等で失敗していても bounce で確実に再試行される)。
         self.cur.pvv.voicevox_metadata_sent.remove(&device_id);
         self.sync_vocal_metadata();
-        self.send_plugin(PluginCommand::PrepareVocalSynth { device: self.dev(device_id) });
+        self.await_vocal_synth(&[device_id]);
         self.ui_ephemeral.status_message = format!("Bounce: 歌唱を合成中...{}", self.bounce_progress());
         Ok(())
     }

@@ -249,6 +249,17 @@ impl AppData {
         // freewheel に入り、書き出し後に勝手に再生が続く。 stop() は録音セッションの
         // クローズも兼ねる (録音中の書き出しで Rec が点きっぱなしにならない)。
         self.stop();
+        self.cur.transport.pending_export = Some((path, range, kind));
+        self.cur.transport.export_cancel_requested = false;
+        self.prepare_offline_render();
+    }
+
+    /// 曲のオフライン描画 (書き出し / ラウドネス解析) の前段: 最新の曲を届け、plugin を Offline にし、歌を描き終えるのを
+    /// 待ってから、全 plugin を deactivate→activate で初期化する。済むと [`PluginEvent::PluginsReinitDone`] で、控えて
+    /// おいた描画 (`pending_export` / `LoudnessPhase::AwaitingReinit`) が走る。
+    ///
+    /// [`PluginEvent::PluginsReinitDone`]: common::protocol::PluginEvent::PluginsReinitDone
+    pub(crate) fn prepare_offline_render(&mut self) {
         // ensure-synced: freewheel 開始前に最新 song + project_dir を daw_audio へ
         // 確実に届ける (SetRenderMode(Offline) より前)。 epoch 未変化 (= frame flush
         // 済) なら no-op で engine は既に最新を持つ。
@@ -256,16 +267,8 @@ impl AppData {
         self.send_plugin(PluginCommand::SetRenderMode(
             common::protocol::RenderMode::Offline,
         ));
-        // 全 plugin を deactivate→activate でクリーンにしてから export する。
-        // 完了 (`PluginsReinitDone`) で stashed export を発火。
-        self.cur.transport.pending_export = Some((path, range, kind));
-        self.cur.transport.export_cancel_requested = false;
-
-        // r.md #75: 合成が終わる前に render すると部分ミックスが焼かれる (フレーズ単位で
-        // 逐次 publish するようになったため)。全 VOICEVOX device に最新メタデータを
-        // 流し直して完了を待つ。
-        // **reinit より前**に待つ — deactivate は synth thread を止めるので、走っている
-        // job があるとそこで捨てられ、`done_gen` が永久に追いつかない。
+        // r.md #75: 歌はフレーズ単位で出来た順に鳴らすので、待たずに描くと途中までの歌が焼かれる。全 VOICEVOX device に
+        // 最新のメタデータを流し直して、描き終えるのを待つ ([`Self::vocal_synth_ready`])。
         let devices = self.all_vocal_synth_device_ids();
         if devices.is_empty() {
             self.send_plugin(PluginCommand::ReinitAllPlugins { project: Some(self.pk()) });
@@ -278,8 +281,56 @@ impl AppData {
         }
         self.sync_vocal_metadata();
         self.cur.pipc.pending_vocal_synth_export = devices.iter().copied().collect();
-        for device_id in devices {
-            self.send_plugin(PluginCommand::PrepareVocalSynth { device: self.dev(device_id) });
+        self.await_vocal_synth(&devices);
+    }
+
+    /// `devices` の歌を描き終えるのを待ち始める。返事は [`Self::vocal_synth_ready`] へ来る。
+    pub(crate) fn await_vocal_synth(&mut self, devices: &[u64]) {
+        self.cur.pipc.vocal_synth_request += 1;
+        let request = self.cur.pipc.vocal_synth_request;
+        for &device_id in devices {
+            self.send_plugin(PluginCommand::PrepareVocalSynth { device: self.dev(device_id), request });
+        }
+    }
+
+    /// `PluginEvent::VocalSynthReady` handler: `device_id` の歌を描き終えた (`finished`) か、待つのをやめた。
+    pub(crate) fn vocal_synth_ready(&mut self, device_id: u64, request: u64, finished: bool) {
+        if request != self.cur.pipc.vocal_synth_request {
+            return;
+        }
+        let gave_up = (!finished).then(|| self.unfinished_vocal_reason(device_id));
+        if self.cur.pipc.pending_vocal_synth_export.contains(&device_id) {
+            if let Some(reason) = gave_up {
+                // 途中までの歌を焼かない。
+                self.abort_vocal_synth_wait(reason);
+                return;
+            }
+            self.cur.pipc.pending_vocal_synth_export.remove(&device_id);
+            if self.cur.pipc.pending_vocal_synth_export.is_empty() {
+                // 合成に掛かった時間を watchdog の 60 秒に食わせないため、ここで進捗時刻を打ち直す。
+                let now = Some(std::time::Instant::now());
+                if self.cur.loudness.phase.is_busy() {
+                    self.cur.loudness.progress_at = now;
+                } else {
+                    self.cur.transport.export_progress_at = now;
+                }
+                self.send_plugin(PluginCommand::ReinitAllPlugins { project: Some(self.pk()) });
+            }
+            return;
+        }
+        // 同時 bounce は 1 件。合成待ち中に編集が入っていても、 住所が安定 id なので解決は
+        // 「まだ在るか」 の確認だけで足りる。 **index へ落とし直さない** —
+        // 落とすと `ClipKey` が index の住所を持つことになり、 合成中に
+        // クリップが 1 つ増減しただけで bounce が別のクリップに当たる。
+        if let Some(p) = self.cur.pipc.pending_vocal_synth_bounce.take() {
+            let started = match gave_up {
+                Some(reason) => Err(format!("Bounce: {reason}")),
+                None => self.start_clip_bounce(p.target),
+            };
+            self.continue_bounce(started);
+            // r.md #130: 合成待ちの間は書いた音で送っていた。render に進めなかったら移調込みへ戻す
+            // (進んだなら焼いている間は書いた音のままなので差分キャッシュが何も送らない)。
+            self.sync_vocal_metadata();
         }
     }
 
@@ -315,7 +366,7 @@ impl AppData {
             aborted = true;
         }
         aborted
-            | self.abort_vocal_synth_export_gate("子プロセスが切断されたため書き出しを中止しました")
+            | self.abort_vocal_synth_wait("子プロセスが切断されました")
     }
 
     /// 進捗オーバーレイの キャンセル / Esc (`AppEvent::CancelExport`)。読み込み待ちなら預かった書き出しを捨てるだけ、
@@ -351,7 +402,8 @@ impl AppData {
     /// ただし r.md #75 の **合成完了ゲート**で待っている間は daw_audio がまだ render を
     /// 始めていないので cancel が届かない。その段階ではゲートごと畳んで中止する。
     pub(crate) fn cancel_audio_render(&mut self) {
-        if self.abort_vocal_synth_export_gate("書き出しをキャンセルしました") {
+        if self.abort_vocal_synth_wait("キャンセル") {
+            self.ui_ephemeral.status_message = "書き出しをキャンセルしました".into();
             return;
         }
         // plugin の再初期化を待っている間は `ExportWav` をまだ送っていないので、engine への cancel は効かない。
@@ -364,8 +416,8 @@ impl AppData {
         self.ui_ephemeral.status_message = "書き出しをキャンセル中...".into();
     }
 
-    /// r.md #75: WAV 書き出しの **合成完了ゲート**で待っている最中なら、それを畳んで
-    /// 書き出しごと中止する。畳んだら `true`、待っていなければ `false` (呼び出し側は
+    /// r.md #75: 書き出し / 解析の **合成完了ゲート**で待っている最中なら、それを畳んで
+    /// 描画ごと中止する。畳んだら `true`、待っていなければ `false` (呼び出し側は
     /// 通常の中止手順へ進む)。
     ///
     /// この段階では daw_audio はまだ render を始めていないので、`AudioCommand::CancelExport`
@@ -373,15 +425,18 @@ impl AppData {
     /// cancel flag を消すので、**待ちが明けたあと書き出しがそのまま完走してしまう**。
     /// 子プロセス切断 (`handle_child_disconnected`) とユーザーの Cancel/ESC の両方が
     /// ここを通る (待ちを畳む手順は 1 か所)。
-    pub(crate) fn abort_vocal_synth_export_gate(&mut self, reason: &str) -> bool {
+    pub(crate) fn abort_vocal_synth_wait(&mut self, reason: &str) -> bool {
         if self.cur.pipc.pending_vocal_synth_export.is_empty() {
             return false;
         }
-        self.cur.pipc.pending_vocal_synth_export.clear();
-        self.cur.transport.pending_export = None;
-        // `export_stage` は既に `AudioRender` なので、既存の脱出口がそのまま効く
-        // (overlay / 入力 gate / temp WAV / SetRenderMode(Realtime) を畳む)。
-        self.abort_audio_export(reason.into());
+        if self.cur.loudness.phase.is_busy() {
+            self.abort_loudness_analysis(format!("ラウドネス解析を中止しました: {reason}"));
+            self.cur.loudness.error = Some(reason.into());
+        } else {
+            // `export_stage` は既に `AudioRender` なので、既存の脱出口がそのまま効く
+            // (overlay / 入力 gate / temp WAV / SetRenderMode(Realtime) を畳む)。
+            self.abort_audio_export(format!("書き出しを中止しました: {reason}"));
+        }
         true
     }
 
@@ -440,7 +495,8 @@ impl AppData {
     /// dialog 別スレッド化に伴いここへ移設した。 `range_beats` は
     /// 書き出し窓 (拍)。 音声 temp WAV はこの窓に trim して書き、 video render も
     /// 同じ窓で回す (`PendingVideoExport::range_beats` 経由) ので A/V が揃う。
-    /// plugin の読み込みが残っていれば確定を待ってから始める (`PendingRender::Video`、読み込み待ちからの再開もここ)。
+    /// plugin の読み込みか口パクの作り直しが残っていれば、済むのを待ってから始める (`PendingRender::Video`、待ちからの
+    /// 再開もここ)。
     pub(crate) fn action_begin_export_mp4(
         &mut self,
         output_path: PathBuf,
@@ -458,7 +514,11 @@ impl AppData {
         if self.refuse_render_while_another(ExportRangeKind::Mp4.name()) {
             return;
         }
-        if self.offline_render_must_wait() {
+        // 先に、直前の編集を流す (止めると録音中のノートも閉じる)。口パクの見直しはそこで予約されるので、流す前に見ると、
+        // 直したばかりの口を待たずに始めてしまう。
+        self.stop();
+        self.flush_song_sync();
+        if self.video_export_must_wait() {
             return self.defer_render(PendingRender::Video { output_path, range_beats, opts });
         }
         let capture = if opts.screen { self.begin_editor_capture(range_beats, opts.framerate) } else { Ok(None) };
@@ -521,6 +581,7 @@ impl AppData {
         self.cur.transport.export_stage = None;
         self.cur.transport.export_progress_at = None;
         self.cur.transport.pending_video_export = None;
+        self.cur.pipc.pending_vocal_synth_export.clear();
         // 再初期化の返事が後から来ても、畳んだ書き出しを始めない。
         self.cur.transport.pending_export = None;
         self.cur.transport.export_cancel_requested = false;
@@ -678,7 +739,9 @@ impl AppData {
             }
         };
         self.cur.transport.export_editors = editors;
-        self.cur.transport.export_note = reel.as_ref().and_then(|r| self.missing_editors_note(r));
+        let missing_editors = reel.as_ref().and_then(|r| self.missing_editors_note(r));
+        let note = missing_editors.unwrap_or_default() + &self.unsung_note(|_| true) + self.stale_mouth_note();
+        self.cur.transport.export_note = Some(note);
         if opts.screen {
             self.begin_screen_export(pending.path, wav, pending.range_beats, opts, reel);
         } else {

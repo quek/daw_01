@@ -198,7 +198,7 @@ impl AppData {
         // 走り、 口パク binding を持つ project だと mark_lipsync_dirty が 400ms
         // debounce で自動再生成をスケジュールする。 保存ファイル内の口パク clip は
         // 既に authoritative なので、 ここで再生成すると mouth clip が新しい
-        // clip id / content id で作り直され (apply_lipsync_generated)、
+        // clip id / content id で作り直され (receive_lipsync)、
         // saved_song と差分が出て「開いただけで '*' が付く」。 derived データの
         // 再計算は source 編集時だけに限定したいので、 baseline 確定と同時に
         // pending の再生成を無効化する (= 既存 clip をそのまま温存)。
@@ -211,7 +211,7 @@ impl AppData {
         // 保存ファイル内の口パク clip は既に authoritative。 その clip を生成した
         // 入力 (notes / 歌詞 / bpm / mouth_map / binding) を fingerprint のベースライン
         // として記録し、開いた直後の非入力編集 (track rename 等) で口パクが再生成
-        // されないようにする (= `LipsyncDebounceFired` が fingerprint 一致でスキップ)。
+        // されないようにする (= `resume_lipsync` が fingerprint 一致でスキップ)。
         self.seed_lipsync_fingerprints();
         // r.md #17/#18: 旧バージョンで生成した重なり口 clip / 隙間で口が消える clip を、
         // 現行の「1 本の連続 clip・隙間は閉じ口」不変条件へ決定論的に畳み直す。 既に
@@ -1379,7 +1379,7 @@ impl AppData {
             Some(PendingStateRequest::Save { snapshot: None, .. })
         );
         if needs_snapshot {
-            let snap = Box::new(self.cur.song_doc.song().clone());
+            let snap = Box::new(self.song_to_save());
             let epoch = self.cur.song_doc.edit_epoch();
             if let Some(PendingStateRequest::Save {
                 snapshot,
@@ -1531,7 +1531,7 @@ impl AppData {
             // そのまま凍結して即 serialize する。 cache migration は finish_save 内で
             // 行う (= live と snapshot の両方に適用、 file_path は成功時のみ確定)。
             let snap_epoch = self.cur.song_doc.edit_epoch();
-            let snapshot = Box::new(self.cur.song_doc.song().clone());
+            let snapshot = Box::new(self.song_to_save());
             self.finish_save(snapshot, path, snap_epoch, None);
             return;
         }

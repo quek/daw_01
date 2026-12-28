@@ -140,7 +140,7 @@ impl LaunchSettings {
 /// **`Bars` を beats へ落とすのに拍子が要る**ので、換算は
 /// [`LaunchQuantize::beats`] を唯一の口にすること (`4.0` 決め打ちを散らさない)。
 // `Eq` / `Hash`: 中身は整数と bool だけ。口パクの入力 fingerprint
-// (`AppData::lipsync_input_fingerprint`) が、生成する口パクセルへ写す発火設定として
+// (daw_gui の `LipsyncOrder`) が、生成する口パクセルへ写す発火設定として
 // この値を直接ハッシュする。
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, Encode, Decode,

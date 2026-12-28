@@ -6,8 +6,8 @@
 //! - 口パク生成中 (= `lipsync_inflight` 非空) → スピナー + 「口パク生成中…」。
 //! - engine 未接続が確定 (= `Unreachable` が `VOICEVOX_ENGINE_WARNING` 以上継続) → static の
 //!   amber 警告「VOICEVOX エンジンに接続できません / エンジンを起動してください」に切替。
-//! - 内容エラー (= engine は到達できたが歌詞等を `Rejected`) → static の amber 警告
-//!   「合成できない歌詞があります / <理由>」。engine 起動を促す警告とは区別する。
+//! - engine は到達できたのに合成できなかった (`Rejected`: 歌詞が不正 / engine の中の失敗) → static の
+//!   amber 警告「合成できない箇所があります / <理由>」。engine 起動を促す警告とは区別する。
 //!
 //! HTTP は中間進捗を返さないので **percent は出さない** (indeterminate のスピナー +
 //! 残件数のみ)。完了時はスピナーが静かに消えるだけ (= 反映完了の合図、grill-me 確定)。
@@ -79,7 +79,9 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, screen: PhysicalSize) {
     // 進行中: スピナー + 1〜2 行のラベル。
     let mut lines: Vec<String> = Vec::with_capacity(2);
     if wav_busy {
-        lines.push(format!("VOICEVOX 合成中\u{2026}  残り {phrases_left} フレーズ"));
+        // エンジンが一度も応答したことが無いと、いくつ残っているかがまだ分からない。
+        let left = if phrases_left > 0 { format!("  残り {phrases_left} フレーズ") } else { String::new() };
+        lines.push(format!("VOICEVOX 合成中\u{2026}{left}"));
     }
     if lipsync {
         lines.push("口パク生成中\u{2026}".to_string());
@@ -169,8 +171,8 @@ fn draw_warning_panel(
     );
 }
 
-/// 歌詞などの入力が VOICEVOX に拒否された内容エラーの static 警告パネル。engine には
-/// 到達できているので「起動してください」ではなく、直すべき歌詞を提示する。
+/// engine が合成できなかった箇所がある static 警告パネル。engine には到達できているので
+/// 「起動してください」ではなく、engine の返した理由 (直すべき歌詞など) を提示する。
 fn draw_rejected_panel(
     ui: &mut Ui<'_, AppData>,
     theme: &Theme,
@@ -205,7 +207,7 @@ fn draw_rejected_panel(
     let text_w = (x + PANEL_W - PAD - text_x).max(1.0);
     ui.label_at_clipped(
         "vox_overlay_reject_head",
-        "合成できない歌詞があります",
+        "合成できない箇所があります",
         Rect { x: text_x, y: y + PAD, w: text_w, h: LINE_H },
         FONT,
         theme.daw.solo,

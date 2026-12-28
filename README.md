@@ -63,12 +63,13 @@ repo 直下で `nix develop` (flake.nix。direnv なら `direnv allow`) して�
 RT スケジューリング (rtkit)・プラグインの置き場・VOICEVOX の所在は [docs/linux.md](docs/linux.md)。
 
 VOICEVOX の合成機能を使うには **VOICEVOX を別途インストール**しておく
-(daw_01 は `http://localhost:50021` に HTTP で話しかけるだけで、VOICEVOX 本体は同梱しない)。
+(daw_01 は `http://localhost:50021` に HTTP で話しかけるだけで、VOICEVOX 本体は同梱しない。`nix develop` にも入れていない)。
 **手で起動しておく必要は無い** — vocal トラックが 1 つでもできた時点で、daw_01 が
 ヘッドレスエンジン (`run`) を自分で立ち上げ、daw_01 の終了と一緒に落とす。
 既に :50021 が応答していれば (VOICEVOX エディタを手で開いている場合も含め) それを使う。
 
-公式インストーラの置き場 (`~/.voicevox/`) と `PATH` 上の `voicevox-engine` は自動で見つける。
+VOICEVOX エディタが展開したエンジン (`~/.config/voicevox/vvpp-engines/`)、公式インストーラの置き場 (`~/.voicevox/`)、`PATH` 上の `voicevox-engine` は自動で見つける (NixOS なら、OS の設定で
+`voicevox-engine` を PATH に置けばよい)。
 それ以外に入れているときだけ、環境変数 `DAW_VOICEVOX_PATH` か
 `~/.local/share/daw_01/voicevox_engine_path.txt` に所在 (install root / エディタ / `run` のいずれか) を書く。
 

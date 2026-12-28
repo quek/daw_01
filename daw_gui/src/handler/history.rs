@@ -92,6 +92,9 @@ impl AppData {
         // audio editor の対象は song を差し替えると消えている可能性があるので、**前** に key を退避して
         // `after_undo_redo` で引き直す。
         let key = self.audio_editor_target_key();
+        if !self.cur.song_doc.export_locked() {
+            self.forget_lipsync_replaced_by(jump);
+        }
         if self.cur.song_doc.jump(jump) {
             self.after_undo_redo(key);
         }

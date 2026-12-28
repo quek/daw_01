@@ -43,7 +43,7 @@ use daw_gui::handler::inspector_view::{INSPECTOR_DEFAULT_W, INSPECTOR_MAX_W, INS
 use daw_gui::state::inspector_view::{ClipBandKind, InspectorBand, InspectorDetail, InspectorFolds};
 use daw_gui::view::track_inspector::layout::{FORM_GAP, FORM_LABEL_W, FORM_ROW_H, LABEL_FONT, RACK_INDENT, ROW_NAME_X};
 use daw_gui::view::track_inspector::{panel_width, vocab};
-use daw_gui::voicevox_client::{VoiceVoxSinger, VoiceVoxStyle};
+use daw_gui::voicevox_client::{StyleKind, VoiceVoxSinger, VoiceVoxStyle};
 use daw_gui::widgets::select_modifier::SelectModifier;
 use daw_ui_core::{FrameInput, ImeEvent, PointerFrame, UiHost};
 use daw_ui_platform::{ElementState, KeyEvent, PhysicalKey, PhysicalSize};
@@ -631,11 +631,10 @@ fn a_pressed_track_does_not_outlive_the_next_action() {
     assert_eq!(title_of(&h.app).main, "A");
 }
 
+/// 歌手 1 人 (スタイルは全部ハミング)。
 fn singer(name: &str, styles: &[(u32, &str)]) -> VoiceVoxSinger {
-    VoiceVoxSinger {
-        name: name.to_string(),
-        styles: styles.iter().map(|&(id, n)| VoiceVoxStyle { id, name: n.to_string() }).collect(),
-    }
+    let style = |&(id, n): &(u32, &str)| VoiceVoxStyle { id, name: n.to_string(), kind: StyleKind::FrameDecode };
+    VoiceVoxSinger { name: name.to_string(), styles: styles.iter().map(style).collect() }
 }
 
 /// `label` の欄の値 (同じ行で、ラベル列より右にある `text`)。
@@ -1042,6 +1041,35 @@ fn title_and_band_targets_name_the_right_track() {
     let targets = h.app.input_targets();
     assert_eq!(targets.iter().map(|t| t.track.id).collect::<Vec<_>>(), vec![t1]);
     assert_eq!(h.app.input_band_target(&targets), b_name, "入力の帯の対象は書き込み先の 1 本");
+}
+
+/// 同じキャラに同じ名前のスタイルがあっても (波音リツの「ノーマル」)、ソングとハミングを見分けて選べる。
+#[test]
+fn song_and_humming_styles_are_told_apart() {
+    let mut h = Harness::with_builtins();
+    let t0 = h.track(0);
+    h.add_builtin(t0, BUILTIN_ID_VOICEVOX);
+    let mut ritsu = singer("波音リツ", &[(6000, "ノーマル"), (3009, "ノーマル")]);
+    ritsu.styles[0].kind = StyleKind::Sing;
+    h.app.handle_event(AppEvent::SingersLoaded(vec![ritsu]));
+    let clip = place(&mut h.app, t0, 0.0, ClipContent::Midi(MidiContent::default()), "Verse");
+    h.app.handle_event(AppEvent::SetClipVoice {
+        clips: vec![clip],
+        speaker_id: 3009,
+        singer_name: "波音リツ".to_string(),
+        style_name: "ノーマル".to_string(),
+    });
+    h.app.handle_event(AppEvent::SelectClip { target: clip, additive: false });
+    let scene = h.settle();
+    h.click(center(&field_value(&h, &scene, vocab::FIELD_STYLE, "ハミング・ノーマル")));
+    let scene = h.settle();
+    let song = scene.iter_popup_glyphs().find(|g| g.text.as_ref() == "ソング・ノーマル").expect("一覧のソング");
+    h.click((song.left + 8.0, song.top + 6.0));
+    let song = h.app.cur.song_doc.song();
+    let picked = song.clip_by_key(clip).expect("clip");
+    assert_eq!((picked.speaker_id, picked.style_name.as_str()), (6000, "ノーマル"));
+    let scene = h.settle();
+    field_value(&h, &scene, vocab::FIELD_STYLE, "ソング・ノーマル");
 }
 
 /// 歌声の声と読み上げのスケールは、選んでいる同じ種類のクリップ全部へ 1 undo step で書く。値が割れていれば欄は「—」。

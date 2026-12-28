@@ -94,7 +94,7 @@ impl AppData {
                 } else if let Some(err) = error {
                     self.ui_ephemeral.status_message = format!("WAV 書き出し失敗: {err}");
                 } else {
-                    self.ui_ephemeral.status_message = "WAV 書き出し完了".to_string();
+                    self.ui_ephemeral.status_message = format!("WAV 書き出し完了{}", self.unsung_note(|_| true));
                 }
             }
             AudioEvent::ExportWavProgress { done, total, .. } => {
@@ -188,18 +188,13 @@ impl AppData {
                 self.sync_app_active_with_audio();
                 self.handle_child_disconnected(ChildKind::PluginHost);
             }
-            // `docs/plan_project_tabs.md` §5.1: Panic (`ReinitAllPlugins { project: None }`) の
-            // 完了は **デバイス全体** の事実なので `project` が無く、`target_project` の配送に
-            // 乗らない = 「いま見えているタブ」に着弾する。Panic を撃ったタブの declick 解除と
-            // VOICEVOX 再 flush が別のタブに適用されると、撃ったタブは master が下がったまま
-            // 戻らない。全タブへ配ってから本体を回す (project 付きの完了は配送済みなのでそのまま)。
+            // `docs/plan_project_tabs.md` §5.1: Panic (`ReinitAllPlugins { project: None }`) の完了は **デバイス全体** の
+            // 事実なので `project` が無く、`target_project` の配送に乗らない (いま見えているタブに着弾する)。撃ったタブは
+            // ここで master を戻すので、全タブを見る。**待っている書き出し / 解析は始めない** — 待っているのは自分が
+            // 頼んだ起こし直しの返事で、歌の合成待ちの間にこれが届くこともある。
             PluginEvent::PluginsReinitDone { project: None } => {
                 for key in self.tabs.order.clone() {
-                    self.with_project(key, |app| {
-                        app.dispatch_plugin_event(PluginEvent::PluginsReinitDone {
-                            project: Some(app.pk()),
-                        });
-                    });
+                    self.with_project(key, Self::release_panic);
                 }
             }
             PluginEvent::PluginsReinitDone { .. } => {
@@ -207,12 +202,6 @@ impl AppData {
                 if self.cur.transport.export_cancel_requested && self.cur.transport.pending_export.is_some() {
                     self.abort_audio_export("書き出しをキャンセルしました".into());
                 }
-                // r.md #75: 下の VOICEVOX 再 flush の可否は **`pending_export` を take する
-                // 前**に見る (take した後だと必ず「render 中でない」に見えてしまう)。
-                let render_pending = self.cur.transport.pending_export.is_some()
-                    || self.cur.pipc.pending_clip_fx_bounce.is_some()
-                    || self.cur.pipc.pending_vocal_synth_bounce.is_some()
-                    || !self.cur.pipc.pending_vocal_synth_export.is_empty();
                 // plugins are now reinitialised to a clean state —
                 // fire the stashed offline export. (If nothing is pending, a
                 // stray reply; ignore.)
@@ -228,56 +217,9 @@ impl AppData {
                 // (書き出しと解析は engine 側で排他なので、両方 pending になる
                 // ことはない)。
                 self.fire_pending_loudness_analysis();
-                // a panic's reinit just completed — release the audio
-                // engine's master declick hold so it fades back in over a now
-                // clean (silent) mix. Guard on `panic_reinit_due.is_none()` so a
-                // rapid second panic (whose reinit is still queued for `on_tick`)
-                // doesn't release early on the previous reinit's reply.
-                if self.cur.transport.panic_release_pending && self.cur.transport.panic_reinit_due.is_none() {
-                    self.cur.transport.panic_release_pending = false;
-                    self.send_audio(AudioCommand::PanicRelease);
-                }
-                // r.md #75: reinit は builtin VOICEVOX を deactivate する = 走っていた
-                // 合成 job が捨てられる。合成は **フレーズ単位で逐次 publish** するように
-                // なったので、job の途中で捨てられると **部分ミックスが公開されたまま**
-                // 残り、しかも `done_gen` が進まず誰も再送しない (metadata が変わって
-                // いないので差分キャッシュが送信を skip する) → そのトラックが以後ずっと
-                // 途中までしか鳴らない。device (re)load 時と同じ理由で差分キャッシュを
-                // 落として必ず流し直す (キャッシュが効くので HTTP はほぼ走らない)。
-                //
-                // **書き出し / bounce の最中は流し直さない** (`render_pending`) — あちらは
-                // reinit の前に合成完了を待ち終えており、ここで新しい job を走らせると
-                // 逐次 publish が render 中の buffer を差し替えてしまう。
-                if !render_pending {
-                    self.cur.pvv.voicevox_metadata_sent.clear();
-                    self.sync_vocal_metadata();
-                }
             }
-            PluginEvent::VocalSynthReady { device: DeviceAddr { device_id, .. } } => {
-                // r.md #75: 曲全体の WAV 書き出しの合成完了ゲート。全 VOICEVOX device の
-                // ready が揃ってから reinit → render へ進む (揃う前に render すると
-                // 部分ミックスが焼かれる)。
-                if self.cur.pipc.pending_vocal_synth_export.remove(&device_id)
-                    && self.cur.pipc.pending_vocal_synth_export.is_empty()
-                {
-                    // 合成に掛かった時間を書き出し watchdog の 60 秒に食わせないため、
-                    // ここで進捗時刻を打ち直す。
-                    self.cur.transport.export_progress_at = Some(std::time::Instant::now());
-                    self.send_plugin(PluginCommand::ReinitAllPlugins { project: Some(self.pk()) });
-                }
-                // 歌唱合成完了 (or timeout) 通知。 同時 bounce は 1 件なので
-                // device_id は echo back 用。 pending があれば offline render を開始する。
-                // 合成待ち中に編集が入っていても、 住所が安定 id なので解決は
-                // 「まだ在るか」 の確認だけで足りる。 **index へ落とし直さない** —
-                // 落とすと `ClipKey` が index の住所を持つことになり、 合成中に
-                // クリップが 1 つ増減しただけで bounce が別のクリップに当たる。
-                if let Some(p) = self.cur.pipc.pending_vocal_synth_bounce.take() {
-                    let started = self.start_clip_bounce(p.target);
-                    self.continue_bounce(started);
-                    // r.md #130: 合成待ちの間は書いた音で送っていた。render に進めなかったら移調込みへ戻す
-                    // (進んだなら焼いている間は書いた音のままなので差分キャッシュが何も送らない)。
-                    self.sync_vocal_metadata();
-                }
+            PluginEvent::VocalSynthReady { device: DeviceAddr { device_id, .. }, request, finished } => {
+                self.vocal_synth_ready(device_id, request, finished);
             }
             PluginEvent::SlotPluginLoaded {
                 device: DeviceAddr { device_id, .. },

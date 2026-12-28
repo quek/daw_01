@@ -338,6 +338,9 @@ fn draw_progress(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect, y: f32) ->
     let (frac, label) = match app.cur.loudness.phase {
         // plugin の読み込み (と state の往復) が確定したら走査を始める (中止は預かった解析を捨てる)。
         _ if waiting => (0.0, app.render_wait_label()),
+        LoudnessPhase::AwaitingReinit { .. } if !app.cur.pipc.pending_vocal_synth_export.is_empty() => {
+            (0.0, "歌声の合成を待っています...".to_string())
+        }
         LoudnessPhase::AwaitingReinit { .. } => (0.0, "プラグインを初期化中...".to_string()),
         _ => {
             let f = app.cur.loudness.report.as_ref().map_or(0.0, |r| r.progress());

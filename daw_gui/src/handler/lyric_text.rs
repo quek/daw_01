@@ -62,11 +62,12 @@ impl AppData {
         let proxy = self.ipc.event_proxy.clone();
         let project = self.pk();
         std::thread::spawn(move || {
-            crate::voicevox_engine::wait_until_ready();
+            crate::voicevox_engine::wait_until_ready(|| true);
+            let client = crate::voicevox_client::VoicevoxClient::open();
             let readings = queries
                 .iter()
-                .filter_map(|q| match crate::voicevox_client::query_reading(&q.text()) {
-                    Ok(r) => Some((q.surface.clone(), q.strip(&r))),
+                .filter_map(|q| match client.reading(&q.text()) {
+                    Ok(r) => r.map(|r| (q.surface.clone(), q.strip(&r))),
                     Err(e) => {
                         tracing::warn!(error = ?e, text = %q.text(), "VOICEVOX reading query failed");
                         None

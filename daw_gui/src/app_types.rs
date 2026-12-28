@@ -1356,8 +1356,8 @@ pub struct VocalSynthStatus {
     /// `Some` のまま `VOICEVOX_ENGINE_WARNING` 経過 = engine 未接続として警告に切替。
     /// `progress.failure` から**時間をかけて導出**する状態なので、こちらは GUI が持つ。
     pub failing_since: Option<std::time::Instant>,
-    /// engine には**到達できたが入力を拒否**された内容エラーの理由 (例: `lyricが不正です: ー`)。
-    /// `Some` の間は「合成できない歌詞」警告を即時表示 (閾値なし)。到達成功/新規合成で `None`。
+    /// engine には**到達できたのに合成できなかった**理由 (例: `lyricが不正です: ー`)。
+    /// `Some` の間は「合成できない箇所」警告を即時表示 (閾値なし)。到達成功/新規合成で `None`。
     pub rejected: Option<String>,
 }
 
@@ -1365,8 +1365,8 @@ pub struct VocalSynthStatus {
 /// までの猶予。engine 起動 (boot) に数秒かかるので、その間は「合成中」に見せる。
 pub const VOICEVOX_ENGINE_WARNING: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// 口パク (lip-sync) 背景ジョブの声 1 つ分の結果。`query_phonemes` の出力と、口の置き先をまとめて main thread へ渡す
-/// (`AppEvent::LipsyncGenerated`)。docs/plan_pakupaku.md §7。
+/// 口パク (lip-sync) 背景ジョブの問い合わせ 1 本 (歌のフレーズ 1 つ / 読み上げ 1 つ) の結果。phoneme 列と、口の置き先をまとめて
+/// main thread へ渡す (`AppEvent::LipsyncGenerated`)。docs/plan_pakupaku.md §7。
 #[derive(Debug, Clone, PartialEq)]
 pub struct LipsyncClipResult {
     pub place: common::lipsync::MouthPlacement,

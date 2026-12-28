@@ -9,18 +9,20 @@
 //!   - 全部の声を重ね終えた後に、立ち絵が出ている間の隙間を閉口で埋める ([`fill_mouth_timeline`])
 //!
 //! 副作用なし・純粋関数なので unit test しやすい。実際の HTTP 取得は
-//! `crate::voicevox::query_phonemes`、生成先 clip への適用は daw_gui 側。
+//! `daw_gui::voicevox_client`、生成先 clip への適用は `daw_gui::handler::voicevox`。
+
+use std::collections::BTreeSet;
 
 use crate::model::{
     Clip, ClipContent, ImageSourceId, LaunchQuantize, LaunchSettings, MouthMap, MouthShape, Note,
-    Song, TextContent, Track,
+    Song, Track,
 };
-use crate::voicevox::{Phoneme, frames_to_beats};
+use crate::voicevox::{Phoneme, REST_PHONEME, frames_to_beats};
 
 /// 口パク **配置ルール** の世代。生成した clip に [`crate::model::Clip::lipsync_gen`]
 /// として焼き込み、load 時にこれより古い clip を見つけたら一度だけ再生成する。
 ///
-/// **phoneme 列 → clip-local beat の対応を変えたら必ず +1 する。** 入力
+/// **同じ入力から違う口ができる変更をしたら必ず +1 する。** 入力
 /// (notes / text / bpm / mouth_map) が同じでも出力が変わる変更は fingerprint では
 /// 検出できないため (合成 WAV 側の `CACHE_SCHEMA_VERSION` と対になる仕組み)。
 ///
@@ -28,7 +30,9 @@ use crate::voicevox::{Phoneme, frames_to_beats};
 ///   先頭 pau (prePhonemeLength 由来 ~96ms) を廃止
 /// - 2: 声が鳴っている間は口も動かす — 読み上げは、クリップが終わっても立ち絵が映っている間は切らない / ミュートした
 ///   クリップと note では動かさない
-pub const PLACEMENT_GEN: u32 = 2;
+/// - 3: 歌の口を、声と同じフレーズの、声を作ったクエリの音素で動かす (別に聞いた音素とは子音の長さが違った)。フレーズを
+///   クリップごとに割るのもやめたので、クリップの境目で息継ぎの閉じ口と伸ばす母音が声と揃う
+pub const PLACEMENT_GEN: u32 = 3;
 
 /// phoneme 文字列が母音 (a/i/u/e/o/N) なら対応する口形状。子音 / cl / pau は
 /// `None`。REAPER の VOWELS セット (撥音 N を含む) と同じ判定。
@@ -45,7 +49,7 @@ fn vowel_shape(phoneme: &str) -> Option<MouthShape> {
 }
 
 fn is_pause(phoneme: &str) -> bool {
-    phoneme == "pau" || phoneme == "cl"
+    phoneme == REST_PHONEME || phoneme == "cl"
 }
 
 /// `phonemes[i]` が実際に表示すべき口形状。母音/撥音はそのまま、cl/pau は閉口、
@@ -81,16 +85,16 @@ pub enum LipsyncContainer {
     Scene(u32),
 }
 
-/// 声 1 つ (歌うクリップ 1 つ / 読み上げ 1 つ) の口をどこへ置くか。
+/// 声 1 つ (歌のフレーズ 1 つ / 読み上げ 1 つ) の口をどこへ置くか。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MouthPlacement {
     pub container: LipsyncContainer,
     /// **phoneme 列の frame 0** が来る拍 (`container` の座標)。 音声 WAV の先頭が来る位置と同一 (r.md #39: 合成 buffer /
-    /// phoneme 列 / 曲位置を「先頭を揃える」1 本の契約で結ぶ)。 歌は `voicevox::sing_head_beat` (= 基準 note の
-    /// `REST_FRAMES` 手前)、読み上げはクリップの頭 − `voicevox::talk_pre_silence_frames` 相当。
+    /// phoneme 列 / 曲位置を「先頭を揃える」1 本の契約で結ぶ)。 歌はフレーズの最初の note の
+    /// `voicevox_phrase::PHRASE_PAD_FRAMES` 手前、読み上げはクリップの頭 − `voicevox::talk_pre_silence_frames` 相当。
     pub head_beat: f64,
-    /// これより後ろに口を置かない拍。 セルはループの終わり (声もそこで頭へ戻る)、アレンジはクリップと立ち絵の遅い方の
-    /// 終わり (声はクリップの窓を越えて最後まで鳴る)。
+    /// これより後ろに口を置かない拍。 セルはループの終わり (声もそこで頭へ戻る)、アレンジは声と立ち絵の遅い方の
+    /// 終わり。
     pub end_beat: f64,
     /// ソース track の並び順 index (小さい = 上 = 重なったら勝つ、`docs/plan_voicevox_talk.md`)。
     pub priority: u32,
@@ -181,45 +185,27 @@ pub fn fill_mouth_timeline(
     out
 }
 
-/// **古い配置ルール** ([`PLACEMENT_GEN`]) で作られた `auto_lipsync` clip を持つ口 track の、
-/// ソース vocal track id 群 (昇順・重複なし)。
+/// 口 track `mouth` に、**古い配置ルール** ([`PLACEMENT_GEN`]) で作った生成物があるか。
 ///
 /// r.md #39: 口パク event は project に永続化される派生データで、通常の再生成トリガは
 /// 入力 fingerprint の差分だけ。配置ルール自体を変えると入力が同じままなので、この世代
 /// チェックが「開いたときに一度だけ作り直す」唯一のトリガになる。現行世代しか無い
-/// project では空 Vec (= 何もしない → dirty-on-open しない、r.md #9)。
+/// project では `false` (= 何もしない → dirty-on-open しない、r.md #9)。
 ///
 /// r.md #87: 走査は [`Track::all_clips`] — 数えているのは口パクの**生成物**で、
-/// アレンジの clip とランチャーのセルの**両方**に生えるようになった
+/// アレンジの clip とランチャーのセルの**両方**に生える
 /// (列ごとの口パクセル、[`MouthCellShape`])。`clips` だけを見ると、
 /// セルにだけ口パクがある project の
 /// 世代更新が黙って効かない (時間軸を扱う関数ではないので `all_clips` が正しい側)。
 #[must_use]
-pub fn vocal_tracks_with_outdated_lipsync(song: &Song) -> Vec<u32> {
-    let outdated: Vec<u32> = song
-        .tracks
-        .iter()
-        .filter(|t| {
-            t.all_clips()
-                .any(|c| c.auto_lipsync && c.lipsync_gen < PLACEMENT_GEN)
-        })
-        .map(|t| t.id)
-        .collect();
-    if outdated.is_empty() {
-        return Vec::new();
-    }
-    let mut vocals: Vec<u32> = song
-        .tracks
-        .iter()
-        .filter(|t| {
-            t.lipsync_target_track
-                .is_some_and(|target| outdated.contains(&target))
-        })
-        .map(|t| t.id)
-        .collect();
-    vocals.sort_unstable();
-    vocals.dedup();
-    vocals
+pub fn has_outdated_lipsync(mouth: &Track) -> bool {
+    mouth.all_clips().any(|c| c.auto_lipsync && c.lipsync_gen < PLACEMENT_GEN)
+}
+
+/// どれかのトラックが口パクの出力先に選んでいる口 track の id。
+#[must_use]
+pub fn lipsync_targets(song: &Song) -> BTreeSet<u32> {
+    song.tracks.iter().filter_map(|t| t.lipsync_target_track).collect()
 }
 
 /// 口 track (`mouth_track_id`) が属する立ち絵 group の「body が映っている」
@@ -267,32 +253,16 @@ pub fn tachie_body_range(song: &Song, mouth_track_id: u32) -> Option<(f64, f64)>
 // 歌唱セルと同じ列の口パクセルが一緒に撃たれる。
 // ===========================================================================
 
-/// 口パクの入力になる clip の中身。
-#[derive(Debug, Clone, PartialEq)]
-pub enum LipsyncSource<'a> {
-    /// 歌唱。**この clip が歌う** note ([`Clip::sounding_note_len`]、VOICEVOX へ渡す歌唱の一覧と同じ)。
-    Sing(Vec<Note>),
-    /// 読み上げ。この clip が頭から読む字幕 ([`Clip::reading`])。
-    Talk(&'a TextContent),
-}
-
-/// `clip` が口パクの入力になるなら、その中身。
+/// `clip` に声があるか (= 口パクの入力になるか)。
 ///
 /// 門は音と同じ [`Clip::sounding_note_len`] / [`Clip::reading`]: ミュートしたもの、分割の片 (同じ content を別の窓で
 /// 見る) の窓の外に隠れている前後の片では、声が出ないので口も動かさない。
-#[must_use]
-pub fn lipsync_source_of<'a>(song: &'a Song, clip: &Clip) -> Option<LipsyncSource<'a>> {
-    let content = song.clip_contents.get(&clip.content_id)?;
-    if let Some(notes) = content.notes() {
-        let sounding: Vec<Note> = notes
-            .iter()
-            .filter_map(|n| Some(Note { duration_beats: clip.sounding_note_len(n)?, ..n.clone() }))
-            .collect();
-        if crate::voicevox::sing_base_beat(&sounding).is_some() {
-            return Some(LipsyncSource::Sing(sounding));
-        }
-    }
-    clip.reading(content).map(LipsyncSource::Talk)
+fn has_voice(song: &Song, clip: &Clip) -> bool {
+    let Some(content) = song.clip_contents.get(&clip.content_id) else {
+        return false;
+    };
+    let sings = |n: &Note| n.pitch > 0 && clip.sounding_note_len(n).is_some();
+    content.notes().is_some_and(|notes| notes.iter().any(sings)) || clip.reading(content).is_some()
 }
 
 /// 口 track を出力先にするソーストラック (並び順 = 口パクの優先度)。
@@ -314,7 +284,7 @@ fn source_cell_len(song: &Song, mouth_track_id: u32, scene_id: u32) -> Option<f6
     let mut len = f64::NEG_INFINITY;
     for src in lipsync_sources(song, mouth_track_id) {
         for cell in src.session_clips.iter().filter(|c| c.scene_id == scene_id) {
-            if lipsync_source_of(song, &cell.clip).is_some() {
+            if has_voice(song, &cell.clip) {
                 len = len.max(cell.clip.length_beats);
             }
         }
@@ -363,7 +333,7 @@ impl MouthCellShape {
 pub fn mouth_cell_shape(song: &Song, mouth_track_id: u32, scene_id: u32) -> Option<MouthCellShape> {
     let lead = lipsync_sources(song, mouth_track_id)
         .filter_map(|src| src.session_clip(scene_id))
-        .find(|cell| lipsync_source_of(song, &cell.clip).is_some());
+        .find(|cell| has_voice(song, &cell.clip));
     if let (Some(len), Some(lead)) = (source_cell_len(song, mouth_track_id, scene_id), lead) {
         return Some(MouthCellShape {
             len_beats: len,
@@ -463,13 +433,14 @@ mod tests {
         assert_frames(&spans, 120.0, &[(10.0, 35.0, 1), (40.0, 50.0, 2), (50.0, 60.0, 5)]);
     }
 
-    /// r.md #39: `head_beat` は「phoneme 列 frame 0 が来る拍」。歌なら `sing_head_beat` (= 基準 note の REST_FRAMES
-    /// 手前) を渡すので、先頭の pau の直後 = 基準 note の位置に最初の母音が来る。
+    /// r.md #39: `head_beat` は「phoneme 列 frame 0 が来る拍」。歌なら最初の note の先頭の pau ぶん手前を渡すので、
+    /// pau の直後 = note の位置に最初の母音が来る。
     #[test]
     fn 口は声の頭から始まり_置いてよい範囲で切れる() {
-        let phs = [ph("pau", crate::voicevox::REST_FRAMES), ph("a", 20), ph("i", 20)];
+        let pad = crate::voicevox_phrase::PHRASE_PAD_FRAMES as u32;
+        let phs = [ph("pau", pad), ph("a", 20), ph("i", 20)];
         let first_note = 2.0;
-        let head = crate::voicevox::sing_head_beat(first_note, 120.0);
+        let head = first_note - b(f64::from(pad), 120.0);
         let spans = open_mouth_spans(&phs, &full_map(), 120.0, &at(head));
         assert!((spans[0].0 - first_note).abs() < 1e-6, "{spans:?}");
         // 入れ物の頭より前と、`end_beat` より後ろには置かない。
@@ -586,45 +557,18 @@ mod tests {
 
     // ---- 配置ルールの世代 (r.md #39) ---------------------------------------
 
-    /// vocal track(1) → 口 track(2)。口 track に指定世代の auto clip を 1 本。
-    fn lipsync_gen_song(generation: u32) -> Song {
-        let mut song = Song::default();
-        let mut auto = img_clip(&mut song, 0.0, 8.0, true);
-        auto.lipsync_gen = generation;
-        song.tracks.push(crate::model::Track {
-            id: 1,
-            lipsync_target_track: Some(2),
-            ..Default::default()
-        });
-        song.tracks.push(img_track(2, None, vec![auto]));
-        song
-    }
-
     #[test]
     fn outdated_lipsync_generation_is_detected_and_current_is_not() {
-        // 旧世代 (0 = 世代を持たない旧 file) → ソース vocal track を再生成対象に。
-        assert_eq!(
-            vocal_tracks_with_outdated_lipsync(&lipsync_gen_song(0)),
-            vec![1]
-        );
+        let mouth = |auto: bool, generation: u32| {
+            let clip = img_clip(&mut Song::default(), 0.0, 8.0, auto);
+            img_track(2, None, vec![Clip { lipsync_gen: generation, ..clip }])
+        };
+        // 旧世代 (0 = 世代を持たない旧 file) は作り直す。
+        assert!(has_outdated_lipsync(&mouth(true, 0)));
         // 現行世代 → 何もしない (= 開いただけで dirty にならない、r.md #9)。
-        assert!(
-            vocal_tracks_with_outdated_lipsync(&lipsync_gen_song(PLACEMENT_GEN)).is_empty()
-        );
-    }
-
-    #[test]
-    fn hand_placed_clips_never_trigger_regeneration() {
-        // auto_lipsync == false の手置き clip は世代 0 でも対象外。
-        let mut song = Song::default();
-        let manual = img_clip(&mut song, 0.0, 8.0, false);
-        song.tracks.push(crate::model::Track {
-            id: 1,
-            lipsync_target_track: Some(2),
-            ..Default::default()
-        });
-        song.tracks.push(img_track(2, None, vec![manual]));
-        assert!(vocal_tracks_with_outdated_lipsync(&song).is_empty());
+        assert!(!has_outdated_lipsync(&mouth(true, PLACEMENT_GEN)));
+        // 手置きの clip は世代 0 でも対象外。
+        assert!(!has_outdated_lipsync(&mouth(false, 0)));
     }
 
     // ---- 列の口パクセル (r.md #87) ------------------------------------------
@@ -684,15 +628,5 @@ mod tests {
         assert_eq!(shape.quantize, LaunchQuantize::Off, "立ち絵セルの発火設定を写す");
         // 立ち絵セルも無い列には何も置かない。
         assert_eq!(mouth_cell_shape(&song, 9, 8), None);
-    }
-
-    #[test]
-    fn outdated_mouth_track_without_source_yields_nothing() {
-        // 口 track だけ残ってソース vocal が消えている project では再生成できない。
-        let mut song = Song::default();
-        let mut auto = img_clip(&mut song, 0.0, 8.0, true);
-        auto.lipsync_gen = 0;
-        song.tracks.push(img_track(2, None, vec![auto]));
-        assert!(vocal_tracks_with_outdated_lipsync(&song).is_empty());
     }
 }

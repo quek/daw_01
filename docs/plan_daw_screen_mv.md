@@ -119,7 +119,7 @@ DAW 本体の画面に透過で重ね、その画面をオフラインで書き�
   VOICEVOX から取った値を保存し、engine が無くても対応を引ける)。規則は `common::lyric_text`:
   1 行 = 1 フレーズ、かなは 1 モーラ (拗音込み)、漢字の並びは直後のルビ `明日(あした)` / `（）` か表の読み、
   `ー` はメリスマ、空白・句読点はノートを取らない。
-- 読みは `voicevox_client::query_reading` (`/audio_query` の既定 talk 声、talk query と同じディスクキャッシュ)。
+- 読みは `VoicevoxClient::reading` (`/audio_query` の既定 talk 声、talk query と同じディスクキャッシュ)。
   送り仮名で読みが変わるので直後のかなも付けて聞き、返った読みの末尾から外す (`ReadingQuery`)。
 - 対応は前から 1 モーラ = 1 ノート (時刻順、同時刻は高い音が先)。読みの分からない漢字に当たったらそこで
   止め (`Alignment::unresolved`)、先を割り当てない。余ったノート / モーラは `extra_notes` / `extra_morae`。

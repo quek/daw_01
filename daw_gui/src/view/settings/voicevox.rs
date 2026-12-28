@@ -67,7 +67,7 @@ pub(super) fn draw(ui: &mut Ui<'_, AppData>, pg: &mut Page<'_>) {
             }
         }));
     }
-    pg.hint(ui, "vv_chunk_1", "短いほど 1 音直したときが速く、長いほど音量が揃う。既定 60 秒。");
+    pg.hint(ui, "vv_chunk_1", "短いほど 1 音直したときが速く、長いほど音量が揃う。既定は上限の 60 秒。");
     pg.hint(
         ui,
         "vv_chunk_2",
