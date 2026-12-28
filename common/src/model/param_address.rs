@@ -112,6 +112,53 @@ impl Song {
             .map(ParamStoreAt::Track)
     }
 
+    /// 置き場 `at` の持ち主 (track id か `MASTER_TRACK_ID`。[`Self::param_store_at`] の逆)。確保なし (RT 可)。
+    #[must_use]
+    pub fn store_owner(&self, at: ParamStoreAt) -> Option<u32> {
+        match at {
+            ParamStoreAt::Song => Some(MASTER_TRACK_ID),
+            ParamStoreAt::Track(i) => self.tracks.get(i as usize).map(|t| t.id),
+        }
+    }
+
+    /// 置いてあるつまみの値 (レーンと同じ単位)。`track` = 持ち主。device と chain は、索引を持つ側がそれぞれの引き方を渡す。
+    /// 値の出所が Song の外にある・レーンと分け合う住所 (plugin の param) と、曲全体・絵・変調の住所は `None`。
+    /// 確保なし (RT 可)。
+    #[must_use]
+    pub fn knob_value<'a>(
+        &'a self,
+        track: Option<&'a Track>,
+        target: &AutomationTarget,
+        device: impl Fn(u64) -> Option<&'a Device>,
+        chain: impl Fn(u64) -> Option<&'a ParallelChain>,
+    ) -> Option<f64> {
+        use TrackBuiltinParam as B;
+        let parallel = |id| device(id)?.as_parallel();
+        let param = match target {
+            AutomationTarget::NativeParam { device_id, param } => return device(*device_id)?.as_native()?.param(*param).map(f64::from),
+            AutomationTarget::MasterLimiter(p) => return Some(f64::from(self.master_limiter.param(*p))),
+            AutomationTarget::TrackBuiltin(param) => param,
+            _ => return None,
+        };
+        let value = match *param {
+            B::Volume => track?.volume,
+            B::Pan => track?.pan,
+            B::Mute => f32::from(u8::from(track?.muted)),
+            B::SendGain { send_id, .. } => track?.sends.iter().find(|s| s.id == send_id)?.gain,
+            B::ChainGain { chain_id } => chain(chain_id)?.gain,
+            B::ChainPan { chain_id } => chain(chain_id)?.pan,
+            B::ParallelOutGain { parallel_id } => parallel(parallel_id)?.out_gain,
+            // 分割が off の Parallel は既定の境界周波数を出す。
+            B::ParallelSplitFreq { parallel_id, edge } => {
+                parallel(parallel_id)?.split.freq(edge).or_else(|| super::Split::DEFAULT_FREQUENCY3.freq(edge))?
+            }
+            // アクティブ chain の中央の位置 (Selector でなければ中央 0.5)。
+            B::ParallelSelect { parallel_id } => parallel(parallel_id)?.select_pos(),
+            B::DeviceMix { device_id } => device(device_id)?.mix(),
+        };
+        Some(f64::from(value))
+    }
+
     /// 解決済みの置き場の lane (位置が外れていれば空)。確保なし (RT 可)。
     #[must_use]
     pub fn lanes_at(&self, at: ParamStoreAt) -> &[AutomationLane] {

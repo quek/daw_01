@@ -7,8 +7,8 @@
 //! **sample ごと** に `pos_ramp` (automation + 変調の per-sample 値) から決める
 //! (`Split::select_index` が GUI と共通の写像)。
 //!
-//! MIDI: note-on はその時刻に選ばれている chain へ、 note-off は **その note の note-on を受けた
-//! chain** へ (Bitwig: "each sounding note continues until its output is silent")。 宛先は
+//! MIDI: note-on はその時刻に選ばれている chain へ (ノートは音より早くここへ着くので、音の `pos_ramp` とは別に、ノートの
+//! 位置で読んだ `note_pos_ramp` で決める)、 note-off は **その note の note-on を受けた chain** へ (Bitwig: "each sounding note continues until its output is silent")。 宛先は
 //! `ParallelBegin` で event ごとに 1 回だけ決め ([`Self::midi_dest`])、 `ChainBegin` は自分宛の
 //! event を写すだけ ([`Self::copy_midi_for`])。 鳴っている note の表は固定長
 //! ([`MAX_HELD`]、 溢れたら最古を捨てる = その note-off は現在の chain へ)。
@@ -43,8 +43,8 @@ pub struct SelectorSplit {
     /// アクティブ chain の位置 (`0..=1`) の per-sample ramp (automation + 変調)。 呼び側が
     /// `process` の前に埋める。
     pub pos_ramp: Vec<f32>,
-    /// sample ごとの選ばれている chain の index。
-    sel: Vec<u8>,
+    /// `pos_ramp` と同じつまみの、ノートの位置での値。`in_midi` があるときだけ埋める。
+    pub note_pos_ramp: Vec<f32>,
     /// 鳴っている note → 受けた chain (`held[..held_len]` が有効)。
     held: [HeldNote; MAX_HELD],
     held_len: usize,
@@ -62,7 +62,7 @@ impl SelectorSplit {
                 .map(|_| [vec![0.0; MAX_FRAMES], vec![0.0; MAX_FRAMES]])
                 .collect(),
             pos_ramp: vec![0.5; MAX_FRAMES],
-            sel: vec![0; MAX_FRAMES],
+            note_pos_ramp: vec![0.5; MAX_FRAMES],
             held: [HeldNote::default(); MAX_HELD],
             held_len: 0,
             midi_dest: Vec::with_capacity(MAX_EVENTS),
@@ -75,8 +75,8 @@ impl SelectorSplit {
         &self.weights
     }
 
-    /// `in_l/r[..n]` を chain ごとの出力へ配り、 `in_midi` の宛先を決める。 位置は `pos_ramp`
-    /// (呼び側が先に埋める)、 クロスフェードは `fade_ms` (0 = 1 sample で切替)。
+    /// `in_l/r[..n]` を chain ごとの出力へ配り、 `in_midi` の宛先を決める。 位置は `pos_ramp` と
+    /// `note_pos_ramp` (呼び側が先に埋める)、 クロスフェードは `fade_ms` (0 = 1 sample で切替)。
     pub fn process(
         &mut self,
         sample_rate: u32,
@@ -97,12 +97,10 @@ impl SelectorSplit {
         };
         let step = if fade_samples >= 1.0 { 1.0 / fade_samples } else { 1.0 };
         for i in 0..n {
-            self.sel[i] = Split::select_index(self.pos_ramp[i], self.n_chains) as u8;
-        }
-        for i in 0..n {
+            let selected = Split::select_index(self.pos_ramp[i], self.n_chains);
             let mut sum = 0.0f32;
             for (k, w) in self.weights.iter_mut().enumerate() {
-                let target = if usize::from(self.sel[i]) == k { 1.0 } else { 0.0 };
+                let target = if selected == k { 1.0 } else { 0.0 };
                 *w += (target - *w).clamp(-step, step);
                 sum += *w;
             }
@@ -125,7 +123,7 @@ impl SelectorSplit {
         self.midi_dest.clear();
         for ev in in_midi.iter().take(self.midi_dest.capacity()) {
             let t = (ev.time as usize).min(n - 1);
-            let current = self.sel[t];
+            let current = Split::select_index(self.note_pos_ramp[t], self.n_chains) as u8;
             let dest = match ev.event {
                 NoteTransition::On { note_id, key, .. } => {
                     self.remember_held(HeldNote { note_id, key, chain: current });
@@ -212,6 +210,12 @@ impl SelectorSplit {
 mod tests {
     use super::*;
 
+    /// 音もノートも `at` のサンプルで `pos` の chain を選ぶ。
+    fn aim(s: &mut SelectorSplit, at: impl std::slice::SliceIndex<[f32], Output = [f32]> + Clone, pos: f32) {
+        s.pos_ramp[at.clone()].fill(pos);
+        s.note_pos_ramp[at].fill(pos);
+    }
+
     fn on(time: u32, note_id: u32, key: u8) -> TimedNoteEvent {
         TimedNoteEvent { time, event: NoteTransition::On { note_id, key, velocity: 1.0 } }
     }
@@ -245,7 +249,7 @@ mod tests {
         s.process(48_000, 0.0, &one, &one, &[], 16);
         assert_eq!(s.weights(), &[0.0, 1.0, 0.0]);
         // chain 2 へ、 8 sample のフェード (8 / 48 ms)。
-        s.pos_ramp[..16].fill(0.9);
+        aim(&mut s, ..16, 0.9);
         s.process(48_000, 8.0 / 48.0, &one, &one, &[], 16);
         let (o1, _) = s.output(1).unwrap();
         let (o2, _) = s.output(2).unwrap();
@@ -257,8 +261,8 @@ mod tests {
         assert!((o1[7]).abs() < 1e-5 && (o2[7] - 1.0).abs() < 1e-5, "8 sample で完了");
         assert_eq!(s.weights(), &[0.0, 0.0, 1.0]);
         // sample 途中の切替 (pos ramp が buffer 内で変わる) も sample 単位で追う。
-        s.pos_ramp[..8].fill(0.9);
-        s.pos_ramp[8..16].fill(0.1);
+        aim(&mut s, ..8, 0.9);
+        aim(&mut s, 8..16, 0.1);
         s.process(48_000, 0.0, &one, &one, &[], 16);
         let (o0, _) = s.output(0).unwrap();
         assert_eq!((o0[7], o0[8]), (0.0, 1.0));
@@ -270,20 +274,20 @@ mod tests {
     fn note_off_follows_the_chain_that_received_the_note_on() {
         let mut s = SelectorSplit::new(2);
         let z = vec![0.0f32; 16];
-        s.pos_ramp[..16].fill(0.1); // chain 0
+        aim(&mut s, ..16, 0.1); // chain 0
         let midi = [on(0, 100, 60), on(2, 101, 64)];
         s.process(48_000, 0.0, &z, &z, &midi, 16);
         assert_eq!(dests(&s, &midi), vec![0, 0]);
 
-        s.pos_ramp[..16].fill(0.9); // chain 1
+        aim(&mut s, ..16, 0.9); // chain 1
         let midi = [on(0, 102, 67), off(4, 100, 60), off(5, 0, 64), off(6, 999, 72)];
         s.process(48_000, 0.0, &z, &z, &midi, 16);
         assert_eq!(dests(&s, &midi), vec![1, 0, 0, 1], "off は on を受けた chain 0 へ、 未知の off は現在の chain 1 へ");
         assert_eq!(s.held_len, 1, "鳴っているのは 102 だけ");
 
         // buffer 内で切り替わる: 時刻ごとの選択で配る。
-        s.pos_ramp[..8].fill(0.1);
-        s.pos_ramp[8..16].fill(0.9);
+        aim(&mut s, ..8, 0.1);
+        aim(&mut s, 8..16, 0.9);
         let midi = [on(3, 103, 60), on(12, 104, 61), off(15, 102, 67)];
         s.process(48_000, 0.0, &z, &z, &midi, 16);
         assert_eq!(dests(&s, &midi), vec![0, 1, 1]);
@@ -294,9 +298,9 @@ mod tests {
     fn adopt_state_keeps_weights_and_held_notes_within_the_new_chain_count() {
         let mut old = SelectorSplit::new(3);
         let z = vec![0.0f32; 4];
-        old.pos_ramp[..4].fill(0.9); // chain 2
+        aim(&mut old, ..4, 0.9); // chain 2
         old.process(48_000, 0.0, &z, &z, &[on(0, 1, 60)], 4);
-        old.pos_ramp[..4].fill(0.1); // chain 0
+        aim(&mut old, ..4, 0.1); // chain 0
         old.process(48_000, 0.0, &z, &z, &[on(0, 2, 61)], 4);
         assert_eq!(old.held_len, 2);
 
@@ -304,7 +308,7 @@ mod tests {
         new.adopt_state_from(&old);
         assert_eq!(new.weights(), &[1.0, 0.0]);
         assert_eq!(new.held_len, 1, "chain 2 宛の note 1 は落ちる");
-        new.pos_ramp[..4].fill(0.9); // chain 1
+        aim(&mut new, ..4, 0.9); // chain 1
         let midi = [off(0, 2, 61), off(1, 1, 60)];
         new.process(48_000, 0.0, &z, &z, &midi, 4);
         assert_eq!(dests(&new, &midi), vec![0, 1]);
