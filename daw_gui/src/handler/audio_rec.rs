@@ -7,11 +7,13 @@
 //!   ([`AppData::send_start_recording`])、engine が書き終えたら WAV を素材にしてクリップを置く
 //!   ([`AppData::handle_audio_takes_finished`])。音は wire を通らない (不変条件 2)。位置の補正
 //!   (入出力のレイテンシ・先読み) は engine が済ませていて、返ってきた拍へそのまま置く。
-//! - 録れた音を失わないこと: engine が居なくなったら書けた所までをクリップにする
+//! - 録れた音を失わないこと: 閉じる / 終了は録音を止めてクリップになるのを待ち
+//!   ([`AppData::stop_recording_before_closing`])、engine が居なくなったら書けた所までをクリップにする
 //!   ([`AppData::salvage_recordings_of_lost_engine`])。クリップになれなかったファイルは残して
 //!   ([`UNFINISHED_TAKE_SUFFIX`](common::audio_take::UNFINISHED_TAKE_SUFFIX))、場所を知らせる。
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use common::audio_take::{
     AudioTakeProgress, AudioTakeRequest, AudioTakeSegment, AudioTakeSpec, AudioTakesFinished,
@@ -31,6 +33,11 @@ pub const INPUT_MISSING: &str = "無い入力";
 /// 「入力元」に今の入力が無いときの注記: そのトラックで録れない入力 (`common::model::InputRules`)。
 pub const INPUT_NOT_RECORDABLE: &str = "録れない";
 
+/// 閉じる / 終了の前に、止めた録音の結果を待つ上限。engine は普通なら入出力のレイテンシぶん (数十 ms)、デバイスが止まって
+/// いても 1 秒 (`daw_audio::audio_rec::writer` の `ABANDON_AFTER`) で返す。
+const TAKE_LIMIT: Duration = Duration::from_secs(3);
+/// 上の結果を待つ間の status。
+const FINISHING_TAKES: &str = "録音を止めて、クリップにしています…";
 /// [`AppData::report_unfinished_takes`] の status の始まり。
 const UNFINISHED_TAKES: &str = "クリップになっていない録音のファイルがあります";
 
@@ -59,6 +66,8 @@ pub struct PendingAudioTake {
     /// 途中経過で届いた区間の全部。最後のものがいま録っている区間: WAV のこのフレームから先が、曲のこの拍から。engine が
     /// 居なくなったら、これでクリップにする。
     pub segments: Vec<AudioTakeSegment>,
+    /// 閉じる / 終了がこの結果を待っている期限。過ぎた後は待たない (遅れて届けばクリップにする)。
+    pub wait_until: Option<Instant>,
 }
 
 /// 録音 1 回のうちの 1 トラックぶん。
@@ -247,6 +256,7 @@ impl AppData {
             tracks,
             sample_rate: 0,
             segments: Vec::new(),
+            wait_until: None,
         });
         self.send_audio(AudioCommand::StartAudioTakes { project: self.pk(), request: AudioTakeRequest { take_id, takes } });
     }
@@ -442,6 +452,55 @@ impl AppData {
                 takes: Vec::new(),
             });
         }
+    }
+
+    /// このタブを閉じる / 終了する前: 録音中なら止め、録った音がクリップになるのを待つ。`true` = まだ待つ
+    /// ([`TAKE_LIMIT`] まで)。待ち切れなかった録音はファイルのまま残し、場所を知らせる。
+    pub(crate) fn stop_recording_before_closing(&mut self) -> bool {
+        if self.cur.recording.requested {
+            self.stop();
+        }
+        let until = Instant::now() + TAKE_LIMIT;
+        for take in &mut self.cur.recording.audio_takes {
+            take.wait_until.get_or_insert(until);
+        }
+        // 焼き込みは閉じるときに中止する (`close_tab_now`)。録った音が終わりを待っているなら、先に中止して置く。
+        if !self.cur.recording.deferred_audio_takes.is_empty() && !self.export_or_analysis_busy() {
+            self.cancel_glue_bake("録音をクリップにするため、Glue の焼き込みを中止しました");
+            self.abort_bounce();
+            self.place_deferred_takes();
+        }
+        if self.cur.recording.is_unsettled() {
+            self.ui_ephemeral.status_message = FINISHING_TAKES.into();
+            return true;
+        }
+        let left: Vec<PathBuf> = self.cur.recording.take_files().cloned().collect();
+        self.report_unfinished_takes(&left);
+        false
+    }
+
+    /// 録音の終わりを待っていた「閉じる / 終了」の続き (全タブ)。どの event の後にも呼ばれる — engine が応答しないタブには
+    /// Tick も来ない。plugin の state も待っていれば、そちらの応答が続ける ([`Self::advance_state_queue`])。
+    pub(crate) fn resume_guards_after_takes(&mut self) {
+        let waits = |ps: &crate::state::ProjectState| ps.pipc.guard_pending_action.is_some();
+        if !waits(&self.cur) && !self.tabs.parked.iter().any(waits) {
+            return;
+        }
+        self.for_each_tab(|app| {
+            // ほかのことを聞いている間は残す (`request_guarded_action` が捨てる)。
+            let asking = app.ui_ephemeral.dirty_guard.is_some() || app.ui_ephemeral.guard_after_save.is_some();
+            if asking
+                || app.cur.pipc.guard_pending_action.is_none()
+                || !app.cur.pipc.pending_state_queue.is_empty()
+                || app.cur.recording.is_unsettled()
+            {
+                return;
+            }
+            if app.ui_ephemeral.status_message == FINISHING_TAKES {
+                app.ui_ephemeral.status_message.clear();
+            }
+            app.advance_state_queue();
+        });
     }
 
     /// 今の status の後ろに `note` を並べる。

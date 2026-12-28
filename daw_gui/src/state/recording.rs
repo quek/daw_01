@@ -176,6 +176,13 @@ pub struct RecordingState {
 }
 
 impl RecordingState {
+    /// 録音中か、閉じる前に待つべき録音の結果があるか。
+    #[must_use]
+    pub fn is_unsettled(&self) -> bool {
+        let now = std::time::Instant::now();
+        self.requested || self.audio_takes.iter().any(|t| t.wait_until.is_none_or(|until| now < until))
+    }
+
     /// 結果を待っている録音のファイル。
     pub fn take_files(&self) -> impl Iterator<Item = &std::path::PathBuf> {
         self.audio_takes.iter().flat_map(|t| &t.tracks).map(|p| &p.file)

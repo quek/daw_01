@@ -416,6 +416,7 @@ impl AppData {
         });
         if outermost {
             self.resume_renders_in_other_tabs(project);
+            self.resume_guards_after_takes();
         }
         // edit_song が export 中拒否を予約していたら status に表示する
         // (song 凍結の単一保証点は SongDoc::edit、 旧 allow-list gate の置換)。

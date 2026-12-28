@@ -687,6 +687,10 @@ impl AppData {
         if self.cur.recording.requested {
             return;
         }
+        if self.cur.pipc.guard_pending_action.is_some() {
+            self.ui_ephemeral.status_message = "このタブを閉じる途中なので、録音を始められません".into();
+            return;
+        }
         // 録音先が無いまま走り出すと、何も記録されないのに再生だけ始まって
         // 「録れているつもり」になる。トラックの arm 状態を勝手に変えるのではなく、
         // 理由を出して始めない。

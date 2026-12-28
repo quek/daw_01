@@ -1126,6 +1126,11 @@ impl AppData {
         {
             return;
         }
+        // 録音中なら止めて、録った音がクリップになってから聞く。続きは `resume_guards_after_takes`。
+        if self.stop_recording_before_closing() {
+            self.cur.pipc.guard_pending_action = Some(action);
+            return;
+        }
         // plugin-state round-trip (Save / Deferred edit / Copy) が in-flight の間は、
         // self.cur.song_doc.song() も dirty 判定も確定していない (Deferred edit は完了時に track を
         // 削除する等)。 確認モーダルを出さず、 破壊操作も走らせず、 queue が drain
@@ -1173,6 +1178,11 @@ impl AppData {
             && matches!(action, DirtyGuardAction::CloseTabs(_))
         {
             self.cur.pipc.guard_pending_action = Some(action);
+            return;
+        }
+        // 保存先を選んでいる間に録り始めた。クリップになってから聞き直す。
+        if self.cur.recording.is_unsettled() && matches!(action, DirtyGuardAction::CloseTabs(_)) {
+            self.request_guarded_action(action);
             return;
         }
         match action {
@@ -1423,7 +1433,9 @@ impl AppData {
         self.settle_aborted_plugin_state_requests(&dropped);
         // 両方とも無条件に take する (`||` の短絡で 2 つ目が消えないように)。
         let after_save = self.ui_ephemeral.guard_after_save.take().map(|g| g.action);
-        let pending = self.cur.pipc.guard_pending_action.take();
+        // 録音の終わりを待っているだけの「閉じる / 終了」は、そのまま続ける (`resume_guards_after_takes`)。
+        let waits_for_takes = self.cur.recording.is_unsettled();
+        let pending = self.cur.pipc.guard_pending_action.take_if(|_| !waits_for_takes);
         if after_save.is_none() && pending.is_none() {
             return;
         }

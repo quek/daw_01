@@ -717,6 +717,7 @@ mod tests {
             tracks,
             sample_rate: 48_000,
             segments: Vec::new(),
+            wait_until: None,
         });
         files
     }

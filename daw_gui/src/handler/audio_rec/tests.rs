@@ -1,6 +1,7 @@
 //! 録った音が、クリップになる前に無くならないこと。
 
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use common::app_dirs::AppDirs;
 use common::audio_device::{AudioChannelInfo, AudioDeviceInfo, ChannelRange};
@@ -8,9 +9,12 @@ use common::audio_take::{
     AudioTakeProgress, AudioTakeResult, AudioTakeSegment, AudioTakesFinished, is_unfinished_take, recover_take,
 };
 use common::model::{Track, TrackInput};
-use common::protocol::AudioEvent;
+use common::protocol::{AudioEvent, ProjectKey};
 
+use crate::app_types::DirtyGuardAction;
 use crate::event::AppEvent;
+use crate::event_tabs::TabEvent;
+use crate::shutdown::QuitRequest;
 use crate::state::AppData;
 use crate::test_support::headless_app_with_data_root;
 
@@ -98,8 +102,45 @@ impl Bench {
         self.app.handle_event(event);
     }
 
+    fn tick(&mut self) {
+        self.tick_tab(self.app.pk());
+    }
+
+    fn tick_tab(&mut self, project: ProjectKey) {
+        self.app.handle_event(AppEvent::Tick {
+            project,
+            samples: 0,
+            beat: 0.0,
+            preroll: 0,
+            playing: false,
+            recording_live: false,
+        });
+    }
+
+    /// 結果を待つ上限が過ぎた。
+    fn expire(&mut self) {
+        for take in &mut self.app.cur.recording.audio_takes {
+            assert!(take.wait_until.is_some_and(|t| t > Instant::now()), "待っている");
+            take.wait_until = Some(Instant::now());
+        }
+    }
+
+    fn close(&mut self) -> ProjectKey {
+        let key = self.app.pk();
+        self.app.handle_event(AppEvent::Tab(TabEvent::Close(key)));
+        key
+    }
+
+    fn is_open(&self, key: ProjectKey) -> bool {
+        self.app.tab(key).is_some()
+    }
+
     fn status(&self) -> &str {
         &self.app.ui_ephemeral.status_message
+    }
+
+    fn asks(&self) -> bool {
+        self.app.ui_ephemeral.dirty_guard.is_some()
     }
 
     /// 録った音が、全部の長さで 1 つのクリップになっていて、読める。
@@ -149,6 +190,125 @@ fn write_partial(path: &Path) {
     let flushed = write(path, FLUSHED);
     let written = write(path, WRITTEN);
     std::fs::write(path, [&flushed[..68], &written[68..]].concat()).unwrap();
+}
+
+/// 録音中にタブを閉じると、録り終えてクリップになってから、保存するかを聞く。どの答えでも、録った音はその答えのとおりになる。
+#[test]
+fn closing_a_tab_while_recording_makes_a_clip_and_then_asks() {
+    for saved in [false, true] {
+        for answer in [AppEvent::DirtyGuardCancel, AppEvent::DirtyGuardDiscard, AppEvent::DirtyGuardSave] {
+            let save = matches!(answer, AppEvent::DirtyGuardSave);
+            if save && !saved {
+                continue; // 保存先を聞く。
+            }
+            let mut b = Bench::new(saved);
+            let file = b.record();
+            let key = b.close();
+            assert!(b.is_open(key) && !b.asks(), "録り終えるのを待つ");
+            assert!(!b.app.cur.recording.requested);
+            b.tick();
+            assert!(b.is_open(key) && !b.asks());
+            b.finish(&file);
+            b.tick();
+            assert!(b.is_open(key) && b.asks(), "{}", b.status());
+            b.assert_clip();
+            let cancel = matches!(answer, AppEvent::DirtyGuardCancel);
+            b.app.handle_event(answer);
+            assert_eq!(b.is_open(key), cancel);
+            if cancel {
+                b.assert_clip();
+                assert!(!b.app.cur.recording.requested);
+            }
+            if save {
+                b.app.handle_event(AppEvent::Tab(TabEvent::Open(b.daw("a"))));
+                b.assert_clip();
+            }
+        }
+    }
+}
+
+/// 録音中の終了も同じ。一度も保存していない曲は、録ったクリップごと次の起動へ持ち越す。
+#[test]
+fn quitting_while_recording_keeps_the_take() {
+    for saved in [false, true] {
+        let mut b = Bench::new(saved);
+        let file = b.record();
+        b.app.handle_event(AppEvent::Quit(QuitRequest::USER));
+        assert!(!b.app.shutdown.is_shutting_down() && !b.asks());
+        b.finish(&file);
+        b.tick();
+        b.assert_clip();
+        if saved {
+            assert!(matches!(b.app.ui_ephemeral.dirty_guard, Some(DirtyGuardAction::Quit(_))));
+            b.app.handle_event(AppEvent::DirtyGuardSave);
+        }
+        assert!(b.app.shutdown.is_shutting_down());
+        while b.app.shutdown.is_draining() {
+            b.app.poll_shutdown();
+        }
+        b.restart();
+        if saved {
+            b.app.open_path_in_tab(b.daw("a"));
+        } else {
+            b.app.reopen_held_over_docs();
+        }
+        b.assert_clip();
+    }
+}
+
+/// 待っている間にもう一度閉じる / 終了しても、待つのも聞くのも 1 回。
+#[test]
+fn closing_or_quitting_again_while_waiting_asks_once() {
+    let mut b = Bench::new(true);
+    let file = b.record();
+    let key = b.close();
+    b.close();
+    b.app.handle_event(AppEvent::Quit(QuitRequest::USER));
+    b.app.handle_event(AppEvent::Quit(QuitRequest::USER));
+    b.close();
+    assert!(b.is_open(key) && !b.asks());
+    b.finish(&file);
+    b.tick();
+    assert!(matches!(b.app.ui_ephemeral.dirty_guard, Some(DirtyGuardAction::Quit(_))), "後から頼んだ終了が残る");
+    b.app.handle_event(AppEvent::DirtyGuardCancel);
+    b.tick();
+    assert!(b.is_open(key) && !b.asks() && !b.app.shutdown.is_shutting_down());
+    b.assert_clip();
+}
+
+/// 裏のタブを閉じても同じ。聞くときは、そのタブを見せる。
+#[test]
+fn closing_a_background_tab_while_it_records() {
+    let mut b = Bench::new(true);
+    let file = b.record();
+    let (key, event) = (b.app.pk(), b.finished(&file, None));
+    b.app.handle_event(AppEvent::Tab(TabEvent::New));
+    let front = b.app.pk();
+    b.app.handle_event(AppEvent::Tab(TabEvent::Close(key)));
+    b.app.handle_event(AppEvent::Tab(TabEvent::Switch(front)));
+    recover_take(&file).unwrap();
+    b.app.handle_event(event);
+    b.tick_tab(front);
+    b.tick_tab(key);
+    assert!(b.asks() && b.app.pk() == key, "{}", b.status());
+    b.assert_clip();
+    b.app.handle_event(AppEvent::DirtyGuardDiscard);
+    assert!(!b.is_open(key) && b.is_open(front));
+}
+
+/// 画面側が落ちて終わるときは、聞かずに、録った分をクリップにした控えを残す。
+#[test]
+fn losing_the_event_loop_while_recording_keeps_the_take_in_the_autosave() {
+    let mut b = Bench::new(true);
+    let file = b.record();
+    recover_take(&file).unwrap();
+    let mut event = Some(b.finished(&file, None));
+    b.app.rescue_unsaved_docs(|_| event.take());
+    b.restart();
+    b.app.open_path_in_tab(b.daw("a"));
+    let kept = common::recovery::scan_kept_sidecars(&b.daw("a")).pop().expect("控え");
+    b.app.restore_recovery(kept);
+    b.assert_clip();
 }
 
 /// 録音中に音声エンジンが居なくなったら、録れた所までをクリップにする。保存してもファイルは消えない。
@@ -211,6 +371,53 @@ fn saving_the_original_song_in_another_tab_keeps_the_take() {
     b.assert_clip();
 }
 
+/// 録音中の空のタブを、別の曲で置き換えない。
+#[test]
+fn opening_a_song_does_not_replace_a_recording_tab() {
+    let mut b = Bench::new(true);
+    b.app.handle_event(AppEvent::Tab(TabEvent::New));
+    b.app.cur.recording.requested = true;
+    let recording = b.app.pk();
+    let daw = b.daw("a");
+    let other = b.tmp.path().join("other.daw");
+    std::fs::copy(daw, &other).unwrap();
+    b.app.open_path_in_tab(other);
+    assert!(b.is_open(recording) && b.app.pk() != recording);
+}
+
+/// engine が応答しなければ、上限の後に先へ進む。ファイルは残し、場所を知らせる。遅れて届いた結果は、曲がまだ開いていれば
+/// クリップになる。
+#[test]
+fn an_unresponsive_engine_does_not_block_closing() {
+    // 変更の無い曲はそのまま閉じる。
+    let mut b = Bench::new(true);
+    let file = b.record();
+    let late = b.finished(&file, None);
+    let key = b.close();
+    b.expire();
+    // engine の Tick は届かない。
+    b.app.handle_event(AppEvent::DirtyGuardCancel);
+    assert!(!b.is_open(key) && file.exists());
+    assert!(b.status().contains(file.to_str().unwrap()), "{}", b.status());
+    b.app.handle_event(late);
+    assert!(file.exists(), "閉じた後に届いた結果で消えない");
+    b.app.open_path_in_tab(b.daw("a"));
+    b.save("a");
+    assert!(file.exists());
+
+    // 確認をキャンセルした後に届いた。
+    let mut b = Bench::new(true);
+    let file = b.record();
+    b.app.edit_song(|song| song.tracks[0].name = "x".into());
+    let key = b.close();
+    b.expire();
+    b.tick();
+    assert!(b.asks() && b.is_open(key));
+    b.app.handle_event(AppEvent::DirtyGuardCancel);
+    b.finish(&file);
+    b.assert_clip();
+}
+
 /// 位置の分からない録音 (始まりの知らせが届く前に engine が落ちた) は、クリップにできないのでファイルのまま残し、場所を知らせる。
 #[test]
 fn a_take_without_a_known_position_stays_as_a_file() {
@@ -221,6 +428,73 @@ fn a_take_without_a_known_position_stays_as_a_file() {
     assert!(b.status().contains(file.to_str().unwrap()), "{}", b.status());
     b.app.edit_song(|song| song.tracks[0].name = "x".into());
     b.save("a");
+    assert!(file.exists());
+}
+
+/// 一度も保存していない曲を応答しない engine のまま終了しても、次の起動で録音の場所を知らせる。
+#[test]
+fn a_take_left_behind_by_quitting_is_reported_after_the_next_start() {
+    let mut b = Bench::new(false);
+    let file = b.record();
+    b.app.handle_event(AppEvent::Quit(QuitRequest::USER));
+    b.expire();
+    b.tick();
+    assert!(b.app.shutdown.is_shutting_down());
+    while b.app.shutdown.is_draining() {
+        b.app.poll_shutdown();
+    }
+    b.restart();
+    b.app.reopen_held_over_docs();
+    assert!(b.status().contains("開き直しました") && b.status().contains(file.to_str().unwrap()), "{}", b.status());
+}
+
+/// 閉じるのを待っている間は、録音を始めない (閉じる操作が、その録音の終わりまで宙に浮く)。
+#[test]
+fn recording_does_not_start_while_closing() {
+    let mut b = Bench::new(true);
+    let file = b.record();
+    b.close();
+    b.app.start_recording();
+    assert!(!b.app.cur.recording.requested && b.status().contains("閉じる途中"), "{}", b.status());
+    b.finish(&file);
+    assert!(b.asks());
+}
+
+/// 録音が閉じて焼き込みが始まった後に閉じると、焼き込みをやめ、預かっていた結果をクリップにしてから聞く。
+#[test]
+fn closing_during_a_bake_places_the_held_take_first() {
+    let mut b = Bench::new(true);
+    let file = b.record();
+    let sel = common::model::TimeSelection { start_beat: 0.0, end_beat: 1.0, lanes: Vec::new() };
+    b.app.cur.pipc.pending_glue_bake =
+        Some(crate::handler::glue::PendingGlueBake { sel, jobs: Vec::new(), current: 0, label: "" });
+    b.finish(&file);
+    assert_eq!(b.app.cur.recording.deferred_audio_takes.len(), 1);
+    b.close();
+    assert!(b.asks(), "{}", b.status());
+    b.assert_clip();
+}
+
+/// 2 つのタブが待っているとき、先の確認に答えている間に後の方が録り終わっても、後の「閉じる」は残る。
+#[test]
+fn a_second_waiting_tab_is_asked_after_the_first() {
+    let mut b = Bench::new(true);
+    b.record();
+    let first = b.close();
+    b.app.handle_event(AppEvent::Tab(TabEvent::New));
+    b.app.edit_song(|song| song.tracks = vec![Track { id: 1, armed: true, input: TrackInput::AudioMono { channel: 0 }, ..Track::default() }]);
+    let file = b.record();
+    let second = b.close();
+    b.app.switch_tab(first);
+    b.expire();
+    b.app.edit_song(|song| song.tracks[0].name = "x".into());
+    b.tick();
+    assert!(b.asks() && b.app.pk() == first);
+    b.app.with_project(second, |app| app.cur.recording.audio_takes[0].wait_until = Some(Instant::now()));
+    b.tick_tab(second);
+    b.app.handle_event(AppEvent::DirtyGuardCancel);
+    b.tick();
+    assert!(b.asks() && b.app.pk() == second, "{}", b.status());
     assert!(file.exists());
 }
 
@@ -242,4 +516,17 @@ fn a_crash_right_after_the_clip_keeps_the_take() {
         b.app.restore_recovery(kept);
         b.assert_clip();
     }
+}
+
+/// 録音の終わりを待つ間に plugin host が落ちても、閉じる操作は続く。
+#[test]
+fn losing_the_plugin_host_while_waiting_does_not_drop_the_close() {
+    let mut b = Bench::new(true);
+    let file = b.record();
+    b.close();
+    b.app.handle_event(AppEvent::Plugin(common::protocol::PluginEvent::ChildDisconnected));
+    b.finish(&file);
+    b.tick();
+    assert!(b.asks(), "{}", b.status());
+    b.assert_clip();
 }
