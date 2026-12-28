@@ -97,19 +97,17 @@ pub(super) fn daw_midi_attach_virtual_controller(
     let id = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
     with_app(move |app, _side, _io| {
         app.handle_event(AppEvent::Midi(MidiEvent::ControllerConnected(std::sync::Arc::from(id.as_str()))));
-        app.sync_surfaces();
     });
     Ok(JsValue::undefined())
 }
 
 /// `daw.midiControllerInput(id, [b0, b1, …])` — コントローラー `id` から 1 メッセージ届いた (hub の受信と同じ
-/// `MidiEvent::ControllerInput`)。届いた後の LED まで揃える。
+/// `MidiEvent::ControllerInput`)。
 pub(super) fn daw_midi_controller_input(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let id = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
     let bytes = bytes_arg(args.get_or_undefined(1), ctx)?;
     with_app(move |app, _side, _io| {
         app.handle_event(AppEvent::Midi(MidiEvent::ControllerInput { controller: std::sync::Arc::from(id.as_str()), bytes }));
-        app.sync_surfaces();
     });
     Ok(JsValue::undefined())
 }

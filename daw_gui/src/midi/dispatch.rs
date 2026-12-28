@@ -7,12 +7,32 @@
 //! `midir` のコールバックは別スレッドで動く。`AppEventSender` は
 //! `Send + Sync + Clone` なのでそのままクロージャに渡せる。
 
+use std::collections::HashSet;
+
+use common::model::MidiBindInput;
+
 use crate::app_event_sender::AppEventSender;
 
 use crate::app::AppEvent;
+use crate::event_midi::MidiEvent;
 use crate::event_sampler::SamplerEvent;
 
-pub(super) fn dispatch(msg: &[u8], proxy: &AppEventSender) {
+/// 1 つの入力で押したままの鍵と CC (チャンネル, 入力)。
+pub(super) type HeldInputs = HashSet<(u8, MidiBindInput)>;
+
+/// 入力が閉じた (抜いた / OFF にした)。押したままのものは、もう離しが届かないので、ここで離す。
+pub(super) fn release(held: HeldInputs, proxy: &AppEventSender) {
+    for (channel, input) in held {
+        match input {
+            MidiBindInput::Note(pitch) => dispatch(&[0x80 | channel, pitch], &mut HeldInputs::new(), proxy),
+            MidiBindInput::ControlChange(controller) => {
+                let _ = proxy.send_event(AppEvent::Midi(MidiEvent::ControlLost { channel, controller }));
+            }
+        }
+    }
+}
+
+pub(super) fn dispatch(msg: &[u8], held: &mut HeldInputs, proxy: &AppEventSender) {
     let Some(&status) = msg.first() else { return };
     let kind = status & 0xF0;
     let channel = status & 0x0F;
@@ -33,14 +53,17 @@ pub(super) fn dispatch(msg: &[u8], proxy: &AppEventSender) {
             // r.md #87: channel も運ぶ (パッドをノートで撃つ binding が
             // 「ch 10 のノート 36」 のように channel 込みで指すため)。
             let event = if velocity == 0 {
+                held.remove(&(channel, MidiBindInput::Note(pitch)));
                 AppEvent::MidiNoteOff { channel, pitch }
             } else {
+                held.insert((channel, MidiBindInput::Note(pitch)));
                 AppEvent::MidiNoteOn { channel, pitch, velocity }
             };
             let _ = proxy.send_event(event);
         }
         0x80 => {
             let Some(&pitch) = msg.get(1) else { return };
+            held.remove(&(channel, MidiBindInput::Note(pitch)));
             let _ = proxy.send_event(AppEvent::Sampler(SamplerEvent::MidiCaptured {
                 at_ns: crate::state::sampler::wall_clock_ns(),
                 channel,
@@ -59,6 +82,12 @@ pub(super) fn dispatch(msg: &[u8], proxy: &AppEventSender) {
             else {
                 return;
             };
+            let input = (channel, MidiBindInput::ControlChange(controller));
+            if value >= super::CC_PRESSED {
+                held.insert(input);
+            } else {
+                held.remove(&input);
+            }
             // CC 120 / 123 は「全ノート消音」。MIDI Capture の押しっぱなしも閉じる。
             if controller == 120 || controller == 123 {
                 let _ = proxy.send_event(AppEvent::Sampler(SamplerEvent::MidiAllNotesOff {

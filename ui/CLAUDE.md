@@ -55,7 +55,8 @@ example を実機検証する前に必ず `cargo run --bin <name>` または `ca
 - **AppData は plain mutable struct**。Signal / Memo / derive は使わない。派生は method
   (`app.track_headers() -> Vec<TrackHeader>`) として毎フレーム計算し、重ければ view 側で
   1 frame 分キャッシュする。
-- **イベント dispatch**: view から `Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::X))`、
+- **イベント dispatch**: view から `Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::X))`
+  (event 1 つなら `view::push_event(ui, event)`。表示中のタブを替えうる event は必ずこちら)、
   background thread から `AppEventSender::send_event` (winit 0.31 に user event は無いので、mpsc で運んで `EventLoopProxy::wake_up` で起こす。`daw_gui/src/app_event_sender.rs`)。`impl Model` 的な trait 接続は不要。
 - **immediate-mode + `heavy()` escape hatch**: 大量描画 (ピアノロール / アレンジ) は
   `ui.heavy(id, |hctx| { ... })` の中で `hctx.push_rect` / `push_text` / `push_lines` を呼び、変わらない
@@ -180,6 +181,7 @@ sub-pixel quad / wgpu 29.x の offscreen・uniform / text_input のタイポグ�
   最初の値より後ろに並ぶ (press で飛ぶ値 / 閾値を越えたフレームの値 / ホイールの最初の notch)。
   宣言を開く側は `Ui::push_prelude_edit` (通常の Edit より先に適用)、閉じる側は `push_edit` で積む。
   適用順と「同じフレームに A を離して B を掴む」ときの挙動は [`crates/ui/src/edit.rs`](crates/ui/src/edit.rs) のモジュール doc。
+- 他の Edit の宛先を替える Edit (表示中の文書の切り替え) は `Ui::push_epilogue_edit` で積む (理由は同じモジュール doc)。
 
 ### 子 widget がホイールを使う: `claim_wheel_in_rect` は 1 フレーム遅れで効く
 

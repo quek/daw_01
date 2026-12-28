@@ -28,9 +28,10 @@ use daw_ui_renderer::{Color, Rect, RectCommand};
 use crate::app::{AppData, AppEvent};
 use crate::event_launcher::{LauncherCellKey, LauncherEvent, LauncherPane, LauncherRow};
 use crate::handler::launcher::LauncherRowLive;
-use crate::view::icons;
+use crate::state::HeldPress;
 use crate::view::mixer_columns::{MixerColumn, MixerColumns};
 use crate::view::track_color;
+use crate::view::{icons, mouse_hold, push_event};
 use crate::widgets::arrangement::ArrangementStyle;
 use crate::widgets::arrangement::launcher::LauncherCellView;
 use crate::widgets::arrangement::launcher::build::{CellShares, lane_cell_view, track_cell_view};
@@ -213,47 +214,13 @@ fn col_view(ctx: &ColCtx<'_>, row: LauncherRow) -> Option<ColView> {
     Some(ColView { cells, live, takes_cells })
 }
 
-/// 押したままの ▶ (離しで `pressed: false` を出す相手)。
-#[derive(Default)]
-struct Held {
-    target: Option<HeldTarget>,
-}
-
-#[derive(Clone, Copy)]
-enum HeldTarget {
-    Cell(crate::event_launcher::LauncherCellKey),
-    Scene(u32),
-}
-
-fn held_wid() -> WidgetId {
-    WidgetId::ROOT.child(b"mixer_launcher_held")
-}
-
 fn send(ui: &mut Ui<'_, AppData>, ev: LauncherEvent) {
-    ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::Launcher(ev))));
+    push_event(ui, AppEvent::Launcher(ev));
 }
 
-/// 離したフレームなら、押したままの ▶ を離す。**Mixer を描かないフレームも含めて毎フレーム** root が呼ぶ
-/// (押したまま Mixer の段を閉じると、Mixer の描画の中だけで見ていては離しを取り落とし、
-/// Gate / Repeat のセルが握られたまま鳴り続ける)。浮かぶ窓の上で離したのも見えるように、生のポインタで見る。
-pub fn release_held(ui: &mut Ui<'_, AppData>) {
-    if !ui.raw_pointer().primary_just_released {
-        return;
-    }
-    let Some(target) = ui.widget_state::<Held>(held_wid()).target.take() else {
-        return;
-    };
-    send(
-        ui,
-        match target {
-            HeldTarget::Cell(cell) => LauncherEvent::LaunchCell { cell, pressed: false, immediate: false },
-            HeldTarget::Scene(scene_id) => LauncherEvent::LaunchScene { scene_id, pressed: false, immediate: false },
-        },
-    );
-}
-
-/// ▶ の press。押したら撃って、離すまで覚える。`avoid` (境目のつかみ代) の上では取らない。
-fn press_launch(ui: &mut Ui<'_, AppData>, id: WidgetId, rect: Rect, avoid: Rect, target: HeldTarget) {
+/// ▶ の press。押したら `launch` を撃って、離しを預ける (`view::mouse_hold`)。`avoid` (境目のつかみ代) の上では
+/// 取らない。
+fn press_launch(app: &AppData, ui: &mut Ui<'_, AppData>, id: WidgetId, rect: Rect, avoid: Rect, launch: LauncherEvent) {
     let pointer = ui.pointer();
     let inside = !ui.has_open_popups()
         && pointer.pos.is_some_and(|(x, y)| rect.contains(x, y) && !avoid.contains(x, y));
@@ -261,26 +228,9 @@ fn press_launch(ui: &mut Ui<'_, AppData>, id: WidgetId, rect: Rect, avoid: Rect,
         return;
     }
     ui.claim_press(id);
-    let immediate = pointer.modifiers.alt;
-    send(
-        ui,
-        match target {
-            HeldTarget::Cell(cell) => LauncherEvent::LaunchCell { cell, pressed: true, immediate },
-            HeldTarget::Scene(scene_id) => LauncherEvent::LaunchScene { scene_id, pressed: true, immediate },
-        },
-    );
-    // 押して離したのが同じフレーム (重いフレーム) なら、ここで離す (`release_held` はこのフレームでもう済んでいる)。
-    if pointer.primary_just_released {
-        send(
-            ui,
-            match target {
-                HeldTarget::Cell(cell) => LauncherEvent::LaunchCell { cell, pressed: false, immediate: false },
-                HeldTarget::Scene(scene_id) => LauncherEvent::LaunchScene { scene_id, pressed: false, immediate: false },
-            },
-        );
-    } else {
-        ui.widget_state::<Held>(held_wid()).target = Some(target);
-    }
+    let press = HeldPress::launch(app.pk(), std::slice::from_ref(&launch));
+    send(ui, launch);
+    mouse_hold::hold(ui, press);
 }
 
 /// 走行中セルの再生位置 (下端の溝 + バー + セルを横切る縦線)。形と色はランチャー帯と同じ 1 本
@@ -434,7 +384,9 @@ fn draw_cell(
     }
     // 入力: ▶ = 撃つ (離すまで握る)、本体 = 選ぶ / ドラッグで運ぶ、本体のダブルクリック = エディタを開く、
     // 右クリック = ランチャー帯と同じメニュー。
-    press_launch(ui, wid.child(b"play"), launch, view.handle, HeldTarget::Cell(key));
+    let immediate = ui.pointer().modifiers.alt;
+    let play = LauncherEvent::LaunchCell { cell: key, pressed: true, immediate };
+    press_launch(app, ui, wid.child(b"play"), launch, view.handle, play);
     let body = Rect { x: launch.x + launch.w, w: (r.w - launch.w).max(0.0), ..r };
     // 境目のつかみ代の上で押したなら、ドラッグを始めない (始まった後は掴んだまま続ける)。
     let pointer = ui.pointer();
@@ -612,13 +564,10 @@ pub fn draw_scene_column(app: &AppData, ui: &mut Ui<'_, AppData>, view: &View, r
             ui.push_lines(icons::play_triangle(launch, ink, Some(r)));
             let label = Rect { x: launch.x + launch.w, w: (r.w - launch.w).max(0.0), ..r };
             ui.label_at_clipped(("mixer_launcher_scene_name", scene.id), &scene.name, text_row(label), FONT, ink);
-            press_launch(
-                ui,
-                WidgetId::ROOT.child((b"mixer_launcher_scene", scene.id)),
-                launch,
-                view.handle,
-                HeldTarget::Scene(scene.id),
-            );
+            let id = WidgetId::ROOT.child((b"mixer_launcher_scene", scene.id));
+            let immediate = ui.pointer().modifiers.alt;
+            let play = LauncherEvent::LaunchScene { scene_id: scene.id, pressed: true, immediate };
+            press_launch(app, ui, id, launch, view.handle, play);
             // 名前の上の右クリック = ランチャー帯の列見出しと同じメニュー (名前を変更 / 色 / 複製 / 取り込む / 削除)。
             crate::view::launcher_bridge::scene_menu(app, ui, scene.id, r, crate::state::RenameSurface::Mixer);
         }
