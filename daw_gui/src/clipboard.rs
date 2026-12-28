@@ -263,7 +263,7 @@ pub fn cells_from_clips(clips: &[ClipCopy]) -> Vec<LauncherCellCopy> {
 }
 
 /// 正規化済み device。`order` は選択群内の相対順 (上から 0,1,2...) で、貼り付けで
-/// 相対順を保つ。`device.id` は読み込むときに **0 に落とす** (貼り先で必ず新採番する)。
+/// 相対順を保つ。id は元のまま運ぶ (貼り先が振り直し、写しの中どうしの参照もそこで指し直す)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeviceCopy {
     pub order: usize,
@@ -798,21 +798,20 @@ pub fn sanitize_tracks(mut payload: TracksCopy) -> TracksCopy {
 }
 
 /// 外部 clipboard 由来の `DeviceCopy` 群を sanitize (`sanitize_tracks` と同じ流儀)。
-/// `plugin_id` が空のものは捨て、id は必ず 0 に落とし (貼り先で新採番する)、
+/// `plugin_id` が空のものは捨て、
 /// aux 参照の Vec 長だけ上限を掛ける。 aux の dangling track 参照は貼り付け時に
 /// 実在判定で落とすので、 ここでは見ない。 `ports` は bool の集合で値域が無い。
 pub fn sanitize_devices(devices: Vec<DeviceCopy>) -> Vec<DeviceCopy> {
     /// aux 入出力ポートの上限 (外部 clipboard が巨大 Vec を送り込むのを防ぐ)。
     const MAX_AUX_PORTS: usize = 64;
     // r.md #110: Parallel は中の plugin を全部見る。 plugin_id が空の plugin を 1 つでも
-    // 含む device は丸ごと捨てる。 id (plugin / Parallel / chain) は貼り先で採番するので 0 に落とす。
+    // 含む device は丸ごと捨てる。
     devices
         .into_iter()
         .filter(|d| {
             common::model::plugins(std::slice::from_ref(&d.device)).all(|p| !p.plugin_id.is_empty())
         })
         .map(|mut d| {
-            common::model::for_each_node_id_mut(std::slice::from_mut(&mut d.device), &mut |id| *id = 0);
             common::model::for_each_plugin_mut(std::slice::from_mut(&mut d.device), &mut |p| {
                 p.aux_inputs.truncate(MAX_AUX_PORTS);
                 p.aux_outputs.truncate(MAX_AUX_PORTS);
@@ -890,7 +889,7 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_devices_drops_id_and_empty_id() {
+    fn sanitize_devices_drops_empty_id_and_bounds_aux() {
         use common::plugin_format::PluginFormat;
         let dev = |plugin_id: &str, id: u64| DeviceCopy {
             order: 0,
@@ -904,7 +903,6 @@ mod tests {
         };
         let out = sanitize_devices(vec![dev("test.comp", 99), dev("", 1)]);
         assert_eq!(out.len(), 1, "plugin_id が空の device は捨てる");
-        assert_eq!(out[0].device.id(), 0, "id は貼り先で採番するので 0 に落とす");
         let p = out[0].device.as_plugin().unwrap();
         assert_eq!(p.aux_inputs.len(), 64);
         assert_eq!(p.aux_outputs.len(), 64);

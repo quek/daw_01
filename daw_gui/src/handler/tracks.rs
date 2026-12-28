@@ -346,16 +346,7 @@ impl AppData {
             // 重複 id のままだと find_device_by_id が元 device に解決して
             // しまい、 paste 側の param 系イベントが誤配される)。
             {
-                let mut device_remap: std::collections::HashMap<u64, u64> =
-                    std::collections::HashMap::new();
-                // r.md #110: plugin / Parallel / chain の id 全部を振り直す。
-                common::model::for_each_node_id_mut(&mut t.devices, &mut |id| {
-                    let new_id = song.alloc_device_id();
-                    if *id != 0 {
-                        device_remap.insert(*id, new_id);
-                    }
-                    *id = new_id;
-                });
+                let device_remap = common::model::renumber_devices(&mut t.devices, || song.alloc_device_id());
                 Self::remap_pasted_device_refs(&mut t, &device_remap);
                 node_remap.extend(device_remap);
             }
@@ -414,7 +405,7 @@ impl AppData {
     }
 
     /// [`Self::build_pasted_tracks`] step 3.5: 複製した device / chain の新 id へ、track 内の
-    /// automation lane / mod routing / 同 track chain を指す sidechain を貼り替える。
+    /// automation lane / mod routing を貼り替える。
     fn remap_pasted_device_refs(
         t: &mut common::model::Track,
         device_remap: &std::collections::HashMap<u64, u64>,
@@ -434,15 +425,6 @@ impl AppData {
         for r in &mut t.mod_routings {
             remap_target(&mut r.target);
         }
-        // r.md #110: 同 track の chain を source にする sidechain も複製後の chain id へ (内蔵も含む)。
-        common::model::for_each_aux_slot_mut(&mut t.devices, &mut |_, _, slot| {
-            if let Some(route) = slot
-                && let common::model::TapSource::Chain(c) = &mut route.tap.source
-                && let Some(&nid) = device_remap.get(c)
-            {
-                *c = nid;
-            }
-        });
     }
 
     /// 貼り付けた track の device の aux 参照を解決する。**sidechain (aux 入力) と

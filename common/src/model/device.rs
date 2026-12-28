@@ -837,7 +837,7 @@ pub fn for_each_parallel<'a>(devices: &'a [Device], f: &mut impl FnMut(&'a Paral
     }
 }
 
-/// plugin / native / parallel / chain の **id を全部** 可変で訪問する (`Song::ensure_ids` の採番用)。
+/// plugin / native / parallel / chain の **id を全部** 可変で訪問する (採番用)。写しの振り直しは [`renumber_devices`]。
 pub fn for_each_node_id_mut(devices: &mut [Device], f: &mut impl FnMut(&mut u64)) {
     for d in devices {
         match d {
@@ -852,6 +852,39 @@ pub fn for_each_node_id_mut(devices: &mut [Device], f: &mut impl FnMut(&mut u64)
             }
         }
     }
+}
+
+/// 写しの device の id を全部 `alloc` で振り直す。写しの中どうしの参照 (Selector が選んでいる chain、chain から取るサイド
+/// チェイン) も新しい id を指す。戻り値 = 元の id → 新しい id (device を指すレーンと変調の貼り替えに使う)。
+pub fn renumber_devices(devices: &mut [Device], mut alloc: impl FnMut() -> u64) -> HashMap<u64, u64> {
+    let mut ids = HashMap::new();
+    for_each_node_id_mut(devices, &mut |id| {
+        let old = std::mem::replace(id, alloc());
+        if old != 0 {
+            ids.insert(old, *id);
+        }
+    });
+    for_each_parallel_mut(devices, &mut |r| {
+        if let Split::Selector { active_chain, .. } = &mut r.split
+            && let Some(&new) = ids.get(active_chain)
+        {
+            *active_chain = new;
+        }
+    });
+    retarget_chain_taps(devices, |chain| ids.get(&chain).copied());
+    ids
+}
+
+/// `devices` の中の、chain から取るサイドチェインの取り元を `to` で指し直す (`None` = そのまま)。
+pub fn retarget_chain_taps(devices: &mut [Device], to: impl Fn(u64) -> Option<u64>) {
+    for_each_aux_slot_mut(devices, &mut |_, _, slot| {
+        if let Some(route) = slot
+            && let TapSource::Chain(chain) = &mut route.tap.source
+            && let Some(new) = to(*chain)
+        {
+            *chain = new;
+        }
+    });
 }
 
 /// [`for_each_node_id_mut`] の不変版 (運ぶサブツリーの id を集める)。

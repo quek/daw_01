@@ -492,3 +492,66 @@ fn selector_pads_to_two_chains_and_switches_the_active_chain_value_only() {
     assert_eq!(r.active_chain_index(), Some(0));
     assert_eq!(inactive(&app), vec![false]);
 }
+
+/// 写しの中どうしの参照 (Selector が選んでいる chain、chain から取るサイドチェイン) は、どの写し方でも写しの中を指す。
+#[test]
+fn copies_of_a_parallel_refer_to_their_own_chains() {
+    use common::model::{AudioTap, AuxInputRoute, Device, NativeDevice, NativeKind, Parallel, ParallelChain, Split, TapPoint, TapSource};
+    let (mut app, _audio_rx, _plugin_rx, _proxy) = build_app();
+    let (track_id, _) = setup_chain(&mut app);
+    let comp = |id, chain, tap_point| {
+        let tap = AudioTap::new(TapSource::Chain(chain), tap_point);
+        Device::Native(NativeDevice { aux_input: Some(AuxInputRoute { tap }), ..NativeDevice::new_added(NativeKind::Comp, id, 2) })
+    };
+    // 2 本目の chain を選び、その中の Comp は 1 本目と自分の chain の頭を聴く。別の曲の写しなので、id はこの曲に無い。
+    let chains = vec![
+        ParallelChain { id: 9001, ..ParallelChain::new("a") },
+        ParallelChain {
+            id: 9002,
+            devices: vec![comp(9003, 9001, TapPoint::PostFader), comp(9004, 9002, TapPoint::PreFx)],
+            ..ParallelChain::new("b")
+        },
+    ];
+    let split = Split::Selector { active_chain: 9002, fade_ms: 20.0 };
+    let device = Device::Parallel(Parallel { id: 9000, chains, split, ..Parallel::new() });
+
+    /// Parallel ごとの (選んでいる chain の番号, 中の Comp が聴く chain の番号)。`None` = その Parallel の外を指している。
+    fn refs(app: &daw_gui::app::AppData) -> Vec<(Option<usize>, Vec<Option<usize>>)> {
+        let mut out = Vec::new();
+        for t in &app.cur.song_doc.song().tracks {
+            common::model::for_each_parallel(&t.devices, &mut |r| {
+                let mut heard = Vec::new();
+                for c in &r.chains {
+                    common::model::for_each_aux_input(&c.devices, &mut |_, _, route| {
+                        heard.push(r.chains.iter().position(|c| route.tap.source == TapSource::Chain(c.id)));
+                    });
+                }
+                out.push((r.active_chain_index(), heard));
+            });
+        }
+        out
+    }
+    let paste = |app: &mut daw_gui::app::AppData, device: Device| {
+        let copy = daw_gui::clipboard::DeviceCopy { order: 0, source_track: track_id, device };
+        assert_eq!(app.paste_devices(daw_gui::clipboard::sanitize_devices(vec![copy]), track_id), 1);
+    };
+    let own = (Some(1), vec![Some(0), Some(1)]);
+
+    paste(&mut app, device);
+    assert_eq!(refs(&app), vec![own.clone(); 1], "別の曲から");
+    let pasted = app.cur.song_doc.song().tracks[0].devices.iter().find(|d| matches!(d, Device::Parallel(_))).unwrap().clone();
+    let Device::Parallel(first) = &pasted else { unreachable!() };
+    let second_chain = first.chains[1].id;
+    paste(&mut app, pasted);
+    assert_eq!(refs(&app), vec![own.clone(); 2], "同じ曲の中で");
+
+    app.handle_event(AppEvent::DuplicateTracksUnique(vec![track_id]));
+    // トラックの複製は、プラグインの最新の状態が届いてから行う。
+    let request = app.awaited_state_request();
+    app.handle_event(AppEvent::Plugin(common::protocol::PluginEvent::AllPluginStates { project: app.pk(), request, entries: Vec::new() }));
+    assert_eq!(refs(&app), vec![own; 4], "トラックごと");
+
+    app.handle_event(AppEvent::Device(DeviceEvent::DuplicateParallelChain { chain_id: second_chain }));
+    let with_copy = (Some(1), vec![Some(0), Some(1), Some(0), Some(2)]);
+    assert!(refs(&app).contains(&with_copy), "chain の写しは、自分の頭を聴く: {:?}", refs(&app));
+}
