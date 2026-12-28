@@ -3,37 +3,15 @@
 //! app.rs から機械分割した `impl AppData` メソッド群 (挙動は元と同一)。
 use std::collections::HashSet;
 
-use super::launcher_cell_loop::Landing;
 use crate::state::*;
 use crate::app_types::*;
 use crate::event::*;
-use crate::note_ops::{copy_notes_into, duplicate_notes_over, edit_notes, join_notes, place_notes};
+use crate::note_ops::{edit_notes, join_notes};
 use common::model::Note;
 
 /// r.md #67: カーソルキーで音程を変えたときの試聴音の長さ。
 /// 消音は `on_tick` (33ms 間隔) が拾うので、それより十分長く取る。
 pub(super) const NUDGE_AUDITION_LEN: std::time::Duration = std::time::Duration::from_millis(220);
-
-/// クリップ `r` で「複製の行き先」を出す。 返り値は
-/// `(content-local な行き先区間, 範囲が掛かっている鍵盤行)`。
-fn dup_dest_in_clip(
-    app: &AppData,
-    sel: &common::model::TimeSelection,
-    r: ClipKey,
-    offset: f64,
-) -> ((f64, f64), Vec<u8>) {
-    let origin = app.clip_start_beat_of(r);
-    let dest = (sel.start_beat - origin + offset, sel.end_beat - origin + offset);
-    let pitches: Vec<u8> = sel
-        .lanes
-        .iter()
-        .filter_map(|l| match *l {
-            common::model::LaneRef::KeyTrack { clip, pitch } if clip == r => Some(pitch),
-            _ => None,
-        })
-        .collect();
-    (dest, pitches)
-}
 
 impl AppData {
     /// 選択中ノートを clipboard envelope (`ClipboardPayload::Notes`) JSON に。
@@ -66,38 +44,6 @@ impl AppData {
         )
         .to_json()?;
         Some((json, count))
-    }
-
-    /// ノート群を「編集中クリップ ([`Self::pianoroll_target_clip`])」の `at_beat`
-    /// (clip-local 拍) に貼る。`notes` は最早=0 正規化済み相対 → 各 `start_beat += at_beat`。
-    /// 値域は呼び出し側で sanitize 済み。貼った note 群を新選択にする。戻り値は挿入数。
-    pub fn paste_notes_at(&mut self, notes: Vec<Note>, at_beat: f64) -> usize {
-        if notes.is_empty() {
-            return 0;
-        }
-        // `at_beat` (ポインタの拍) は対象クリップの座標なので、貼る先も対象クリップ。
-        let Some(r) = self.pianoroll_target_clip().or_else(|| self.selected_clip_ref()) else {
-            self.ui_ephemeral.status_message = "貼り付け先のクリップが選択されていません".to_string();
-            return 0;
-        };
-        // r.md #64: ロック中トラックには **新規ノートも入れない** (既存ノートを掴めない
-        // のに貼り付けだけ通ると、貼った直後から編集不能なノートが増える)。
-        if self.reject_write_if_pianoroll_locked(r) {
-            return 0;
-        }
-        let anchor = at_beat.max(0.0);
-        let count = notes.len();
-        // 貼り付け先 clip が実在しなければ (edit 前に判定して) spurious な
-        // undo snapshot を積まない。
-        let Some(placed) = self.edit_song(|song| {
-            let dest = midi_content_in_clip_mut(song, r)?;
-            Some(place_notes(dest, notes.into_iter().map(|n| Note { start_beat: n.start_beat + anchor, ..n })))
-        }).flatten() else {
-            return 0;
-        };
-        self.grow_cell_to_placed(r, &placed);
-        self.set_note_selection(&NoteKey::in_clip(r, placed));
-        count
     }
 
     /// gui_01 #018 (M14 Phase 64) / r.md #163: piano_roll 下段のレーン (ベロシティ / 発音確率) の drag の
@@ -199,8 +145,9 @@ impl AppData {
     /// クリップ `r` のノート `ids` の pitch を、各ノートの開始位置の scale へ寄せる。戻り値は寄せたノートの数。
     fn snap_note_pitches_to_scale(&mut self, r: ClipKey, ids: &HashSet<u32>) -> usize {
         let song = self.cur.song_doc.song();
+        let origin = song.editor_origin_beat(r);
         let snap = |n: &Note| {
-            let pitch = song.scale_at(self.scale_beat_of(r, n.start_beat))?.snap(n.pitch);
+            let pitch = song.scale_at(self.scale_beat_of(r, origin + n.start_beat))?.snap(n.pitch);
             (pitch != n.pitch).then_some((n.id, pitch))
         };
         let snaps: Vec<(u32, u8)> = self.notes_of(r).iter().filter(|n| ids.contains(&n.id)).filter_map(snap).collect();
@@ -210,204 +157,6 @@ impl AppData {
             self.edit_clip_notes(r, snaps, |n, pitch| n.pitch = pitch);
         }
         count
-    }
-
-    pub(crate) fn add_note(
-        &mut self,
-        key: ClipKey,
-        start_beat: f64,
-        duration: f64,
-        pitch: u8,
-    ) {
-        // r.md #64: ロック中トラックへは鉛筆 / Insert でも描けない
-        // (既存ノートが掴めないのに新規だけ描ける、 という判定の食い違いを消す)。
-        if self.reject_write_if_pianoroll_locked(key) {
-            return;
-        }
-        let start_beat = start_beat.max(0.0);
-        let duration = duration.max(common::model::MIN_NOTE_LEN_BEATS);
-        // Phase 7 B5 (`docs/plan_scale.html` §5.1): Snap on Draw。
-        // scale_changes が空なら scale_at が None → unwrap_or で raw pitch
-        // 維持 = 機能 OFF と同じ挙動。
-        let pitch = self.drawn_note_pitch(key, start_beat, pitch);
-        let velocity = common::model::DEFAULT_NOTE_VELOCITY;
-        let note = Note { start_beat, duration_beats: duration, pitch, velocity, ..Note::default() };
-        let placed = self.edit_song(|song| Some(place_notes(midi_content_in_clip_mut(song, key)?, [note])));
-        let Some(placed) = placed.flatten() else {
-            return;
-        };
-        self.grow_cell_to_placed(key, &placed);
-        // 新規ノートは「対象クリップ」へ入る。 focus をこのクリップに揃えるだけで
-        // 選択 (範囲) は縮小しない (複数同時表示を保持)。
-        self.cur.peph.pianoroll_focus_clip = Some(key);
-        self.set_note_selection(&NoteKey::in_clip(key, placed));
-        self.cur.view.last_note_duration_beats = duration;
-    }
-
-    /// クリップ `key` の content-local 拍 `beat` に `pitch` で置いたノートが実際に取る pitch (Snap on Draw なら
-    /// その位置のスケールへ寄せる)。追加・移動の確定と、ドラッグ中の試聴が同じこれを引く。
-    pub(crate) fn drawn_note_pitch(&self, key: ClipKey, beat: f64, pitch: u8) -> u8 {
-        if !self.cur.view.snap_on_draw {
-            return pitch;
-        }
-        let song_beat = self.scale_beat_of(key, beat.max(0.0));
-        self.cur.song_doc.song().scale_at(song_beat).map_or(pitch, |sc| sc.snap(pitch))
-    }
-
-    /// クリップ `key` の content-local 拍 `beat` のスケールを引く曲の拍。セルは曲の時間軸に居ないので、画面の
-    /// スケール表示 ([`Self::pianoroll_scale`]) と同じ窓の頭で引く。
-    fn scale_beat_of(&self, key: ClipKey, beat: f64) -> f64 {
-        let song = self.cur.song_doc.song();
-        let Some(clip) = song.clip_by_key(key) else {
-            return beat;
-        };
-        if song.is_session_clip(key) { clip.start_beat } else { clip.content_to_song_beat(beat) }
-    }
-
-    pub(crate) fn set_note_positions(&mut self, entries: &[(NoteKey, f64, u8)]) {
-        // 所属クリップごとに分配して位置を書き換える。`beat` は view が既に
-        // 各 note の所属クリップ clip-local に戻している (per-note offset)。
-        let moves = entries.iter().map(|&(key, beat, pitch)| (key, (beat, pitch)));
-        self.keep_note_selection(|app| {
-            app.for_each_note_clip_group(moves, |app, r, mut items| {
-                // Phase 7 B5 (`docs/plan_scale.html` §5.1): Snap on Draw を note 移動
-                // (y-drag で pitch 変更) にも適用。Fold mode のときは widget が既に in-scale pitch を
-                // push しているので idempotent。
-                for (_, (beat, pitch)) in &mut items {
-                    *pitch = app.drawn_note_pitch(r, *beat, *pitch);
-                }
-                let growth = app.cell_growth(r, items.iter().map(|&(id, (beat, _))| (id, beat, None)), Landing::Move);
-                app.edit_clip_notes(r, items, |note, (beat, pitch)| {
-                    note.start_beat = beat.max(0.0);
-                    note.pitch = pitch;
-                });
-                app.grow_cells(growth);
-            });
-        });
-    }
-
-    /// 端ドラッグの長さ変更。最後の長さは次に描くノートの既定長になる。
-    pub(crate) fn resize_notes(&mut self, entries: &[(NoteKey, f64, f64)]) {
-        self.set_note_spans(entries);
-        if let Some(&(_, _, duration)) = entries.last() {
-            self.cur.view.last_note_duration_beats =
-                duration.max(common::model::MIN_NOTE_LEN_BEATS);
-        }
-    }
-
-    /// 各ノートの `(ノート, start, 長さ)` を書き換える。`start` は view が各 note の所属クリップ clip-local に戻している。
-    pub(crate) fn set_note_spans(&mut self, entries: &[(NoteKey, f64, f64)]) {
-        let spans = entries.iter().map(|&(key, start, dur)| (key, (start, dur)));
-        self.keep_note_selection(|app| {
-            app.for_each_note_clip_group(spans, |app, r, items| {
-                let moves = items.iter().map(|&(id, (start, dur))| (id, start, Some(dur)));
-                let growth = app.cell_growth(r, moves, Landing::Move);
-                app.edit_clip_notes(r, items, |note, (start, duration)| {
-                    note.start_beat = start.max(0.0);
-                    note.duration_beats = duration.max(common::model::MIN_NOTE_LEN_BEATS);
-                });
-                app.grow_cells(growth);
-            });
-        });
-    }
-
-    /// ピアノロールの D = **範囲を 1 つ後ろへ複製**する
-    /// (`docs/plan_range_selection.md` §6)。
-    ///
-    /// 送る量は**選択範囲の長さ**で、ノートの外接 span ではない。 裏拍のパターンは
-    /// 頭と尻に空白があるので、外接 span で送ると 1 回ごとに詰まってグリッドから
-    /// 外れる (実機で報告された症状)。 範囲そのものも同じだけ後ろへ動くので、
-    /// D 連打でパターンが後方へ連鎖する。
-    ///
-    /// 行き先が窓 (クリップ) の外へ出るなら**窓を伸ばして**鳴るようにする。
-    /// 伸ばせるのは隣のクリップの手前まで (`Track::clips` の非重なり不変条件)。
-    /// ランチャーのセルには隣が居ないので、小節単位で必ず伸ばす ([`Self::grow_cells`])。
-    pub(crate) fn duplicate_selected_notes(&mut self) {
-        let Some(sel) = self.cur.selection.time.clone() else {
-            return;
-        };
-        let offset = sel.len_beats();
-        let sources: Vec<(NoteKey, f64)> = self.selected_notes().map(|n| (n.key, n.note.start_beat)).collect();
-        if sources.is_empty() || offset <= f64::EPSILON {
-            return;
-        }
-        // クリップごとの `edit_song` + 窓伸ばしは、 1 回の D (`DuplicateSelectedNotes` の 1 event) の
-        // scope で **1 undo step** に入る。 ここで bracket を張り直すと、 進行中の bracket (録音 take /
-        // ピッカーの session) を閉じてしまい、 以後その操作の編集が 1 回ずつ別 step に割れる。
-        self.for_each_note_clip_group(sources, |app, r, items| {
-            let (dest, pitches) = dup_dest_in_clip(app, &sel, r, offset);
-            // ノートだけでなく範囲の行き先まで (範囲の尻の空白も複製の一部)。
-            let copies = items.iter().map(|&(id, start)| (id, start + offset, None));
-            let mut growth = app.cell_growth(r, copies, Landing::Copy);
-            for (_, e) in &mut growth {
-                *e = (e.0.min(dest.0), e.1.max(dest.1));
-            }
-            let ids: HashSet<u32> = items.into_iter().map(|(id, _)| id).collect();
-            app.edit_song(move |song| {
-                if let Some(content) = midi_content_in_clip_mut(song, r) {
-                    duplicate_notes_over(content, &ids, offset, dest, &pitches);
-                }
-            });
-            app.grow_cells(growth);
-        });
-        self.extend_clips_to_cover(&sel, offset);
-        // 範囲を 1 つ後ろへ送る。 選択されたノートは範囲から導出されるので、
-        // これだけで「複製が新しい選択」になる。
-        if let Some(t) = self.cur.selection.time.as_mut() {
-            t.start_beat += offset;
-            t.end_beat += offset;
-        }
-    }
-
-    /// 範囲を `offset` 拍後ろへ複製したときに、行き先が窓の外へ出る**アレンジのクリップ**の
-    /// 窓を伸ばす ([`common::model::Song::extend_clip_to`])。 セルは自分の時間軸で回り、隣が
-    /// 居ないので別の規則 ([`Self::grow_cells`])。
-    fn extend_clips_to_cover(&mut self, sel: &common::model::TimeSelection, offset: f64) {
-        let need_end = sel.end_beat + offset;
-        let clips: Vec<ClipKey> = sel
-            .lanes
-            .iter()
-            .filter_map(|l| match l {
-                common::model::LaneRef::KeyTrack { clip, .. } => Some(*clip),
-                _ => None,
-            })
-            .filter(|k| !self.cur.song_doc.song().is_session_clip(*k))
-            .fold(Vec::new(), |mut acc, k| {
-                if !acc.contains(&k) {
-                    acc.push(k);
-                }
-                acc
-            });
-        if clips.is_empty() {
-            return;
-        }
-        self.edit_song(move |song| {
-            for key in clips {
-                if let Some(end) = song.clip_by_key(key).map(|c| c.song_to_content_beat(need_end)) {
-                    song.extend_clip_to(key, end);
-                }
-            }
-        });
-    }
-
-    /// gui_01 #054 (Ctrl+drag コピー): `entries` = [(元のノート, new_start_beat, new_pitch)]。
-    /// 各ノートを deep clone して指定位置へ配置し (元は据え置き)、複製を新選択にする。
-    pub(crate) fn copy_notes(&mut self, entries: &[(NoteKey, f64, u8)]) {
-        // 所属クリップごとに分配し、各ノートを同じクリップ内へ複製。
-        // 新しい選択 = 全クリップの複製。`beat` は view が clip-local 化済。
-        let mut placed: Vec<NoteKey> = Vec::new();
-        let copies = entries.iter().map(|&(key, beat, pitch)| (key, (beat, pitch)));
-        self.for_each_note_clip_group(copies, |app, r, items| {
-            let growth = app.cell_growth(r, items.iter().map(|&(id, (beat, _))| (id, beat, None)), Landing::Copy);
-            let new_ids = app.edit_song(|song| Some(copy_notes_into(midi_content_in_clip_mut(song, r)?, items)));
-            if let Some(new_ids) = new_ids.flatten() {
-                app.grow_cells(growth);
-                placed.extend(NoteKey::in_clip(r, new_ids));
-            }
-        });
-        if !placed.is_empty() {
-            self.set_note_selection(&placed);
-        }
     }
 
     /// ノートを消す。 Delete キー (`DeleteSelectedNotes` = 選択ノート) と

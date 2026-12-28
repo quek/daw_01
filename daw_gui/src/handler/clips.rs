@@ -47,9 +47,11 @@ impl AppData {
             clip.start_beat = new_start_beat;
             clip.length_beats = new_length_beats;
         };
-        self.keeping_range_on_clips(|app| {
-            app.edit_song_checked(|song| {
-                if stretch { song.stretch_clip(target, window) } else { song.trim_clip(target, window) }
+        self.keep_piano_roll_heads(|app| {
+            app.keeping_range_on_clips(|app| {
+                app.edit_song_checked(|song| {
+                    if stretch { song.stretch_clip(target, window) } else { song.trim_clip(target, window) }
+                });
             });
         });
     }

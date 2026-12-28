@@ -13,9 +13,9 @@
 //! - **Edit 発行はインライン**: 各 interaction site が `ui.push_edit(Edit::mutate(|app| ...))` を
 //!   直接発行する (`app.handle_event(AppEvent::X)` / `app.seek_playhead_to(..)` へ流す)。
 //! - **commit-by-release**: drag 中は library が overlay 描画、release frame で初めて
-//!   `SetNotePositions` / `ResizeNotes` / `StretchNotes` / `SetLoopRange` 等を発行する。
-//! - **座標系**: widget は song-absolute 拍で動き、note 書き戻し出口で `clip_start` を減算する
-//!   (note は共有 content のため clip-local 保持)。
+//!   `PlaceNotes` / `DrawNote` / `SetLoopRange` 等を発行する。
+//! - **座標系**: 拍はどれもピアノロールの軸の拍 (`Song::editor_origin_beat`)。中身の拍へ戻すのは
+//!   `Song::plan_note_landing` だけ。
 //!
 //! # モジュール構成 (arrangement と平行)
 //! - [`view_build`] — `AppData` → `BuiltPianoRoll` (レイアウト SSoT 込み)。
@@ -65,7 +65,7 @@ mod geometry;
 use geometry::*;
 /// r.md #67: 「選択集合に共通の delta を端で縮める」 規則は drag (widget) と
 /// カーソルキー nudge (handler) の共有 SSoT。
-pub(crate) use geometry::{clamp_shared_delta, clamp_shared_pitch_delta};
+pub(crate) use geometry::{clamp_shared_pitch_delta, shared_slack};
 mod run;
 pub use run::{piano_roll, piano_roll_state_id};
 
@@ -333,11 +333,8 @@ pub struct PianoRollView {
     /// ダブルクリック作成でボタンを放さず左右ドラッグしたときは、 ドラッグ長 (snap 済み右端 −
     /// start) が優先され、 この既定長は使われない。 値は widget 側で `MIN_NOTE_LEN` 下限に clamp。
     pub default_note_len_beats: f64,
-    /// `start_beat` が左へスクロールできる下限 (song-absolute 拍)。daw_01 では編集対象 clip の
-    /// 開始拍 (= `pianoroll_scroll_beat >= 0` を絶対拍に直したもの)。edge auto-scroll が左端で view を
-    /// この値で clamp し、「実際に適用される scroll 量」 を正しく算出して掴んでいる対象を追従させる
-    /// (caller の `SetPianoRollScrollX(_.max(0))` clamp と一致させ、anchor が過剰 shift して対象が
-    /// 飛ぶのを防ぐ)。clip 概念の無い context (example / test) では `0.0`。
+    /// `start_beat` が左へスクロールできる下限 (軸の拍、`AppData::pianoroll_scroll_floor_in`)。端の自動スクロールが
+    /// 「実際に動いた量」だけ掴んでいる対象を追従させるのに使う。
     pub min_start_beat: f64,
 }
 
@@ -950,17 +947,8 @@ struct NoteDragAnchor {
     start_beat: f64,
     pitch: u8,
     len_beats: f64,
-    /// この note が **content-local 拍 0** に来る song-absolute 拍
-    /// (= 所属クリップの content 原点、`AppData::clip_start_beat_of`)。
-    ///
-    /// r.md #67 の集合クランプの下限。 note は共有 content への相対位置で保存され、
-    /// model 側 (`set_note_positions`) が content-local 拍を 0 で clamp するので、
-    /// widget が song-absolute 0 で clamp すると「widget では動いたのに handler で
-    /// 潰れる」 ずれになる (小節 5 から始まるクリップで顕著)。 複数クリップ同時表示では
-    /// note ごとに原点が違うので anchor 単位で持つ。
-    min_start_beat: f64,
-    /// 同じ content を見せる別のクリップにも出ている同じノートの写し (掴んだクリップの側、無ければ先のものを
-    /// 本体とする)。
+    /// 同じ content を見せる別のクリップにも出ている同じノートの写し (どれを本体とするかは
+    /// [`note_drag::drag_anchors`])。
     linked_dup: bool,
 }
 
@@ -993,6 +981,8 @@ struct NoteDragSession {
     anchors: Vec<NoteDragAnchor>,
     /// 掴んだノート (`anchors` のどれか)。試聴の主役 (上限で切るときも残す)。
     grabbed: NoteKey,
+    /// 掴んだノートのクリップごとの、始まりを置ける区間 (掴んだときに 1 回だけ作る)。
+    room: common::model::NoteRoom,
     /// drag 中の最終 pointer 位置 (M9 Phase 60、 arrangement.rs と同パターン)。
     /// winit は release frame で `pointer.pos` を press 位置に戻すことがあり、 そのまま delta
     /// 計算すると beat_delta = 0 で commit されない / 「元に戻る」 ように見える bug への対策。
@@ -1043,7 +1033,7 @@ impl NoteDragSession {
 const NOTE_CREATE_DRAG_PX: f32 = 4.0;
 
 /// r.md #68 同件: ノート長の下限は **model と共有** する
-/// (`AppData::add_note` / `set_note_spans` の clamp と同じ値)。
+/// (`Song::plan_note_landing` の下限と同じ値)。
 /// widget 側だけ別リテラル (旧: `0.05`) を持つと、 snap off (Alt) の端 drag /
 /// ドラッグ作成で「ゴーストより長く確定する」 = preview ≠ commit になる。
 const MIN_NOTE_LEN: f64 = common::model::MIN_NOTE_LEN_BEATS;
@@ -1052,7 +1042,7 @@ const MIN_NOTE_LEN: f64 = common::model::MIN_NOTE_LEN_BEATS;
 /// 左右ドラッグで note 長を決める」)。
 ///
 /// `take_double_click_press_in_rect` が返した「2 度目の press」 が空白 grid 上だったときに開始。
-/// press → drag → release で完結し、 release frame で **1 個の `AddNote` Edit** を
+/// press → drag → release で完結し、 release frame で **1 個の `DrawNote` Edit** を
 /// 発行する (= note 作成と長さ確定が 1 undo step に収まる)。 note drag (Move/Resize) と同 frame
 /// に両方 active にならない (作成 press は空白 grid なので note_hit が None)。
 ///
@@ -1152,8 +1142,7 @@ pub(crate) struct PianoRollState {
     /// `dy_px * pitch_per_px` を貯め、|累積| ≥ 1 で整数 semitone ぶん `SetTopPitch` を発火する
     /// (= zone 内側ほどゆっくり、外側ほど速く滑らかにスクロール)。縦 zone を外れた frame で 0 に reset。
     edge_pitch_accum: f32,
-    /// edge auto-scroll の移動量ゲート用 press 位置。press からの移動が `ACTIVATE_PX`
-    /// 以上のときのみ端スクロールを許可し、端近くの note を click-and-hold しただけで view が動くのを防ぐ。
+    /// edge auto-scroll の向きを決める press 位置。ここから端の側へ動かしたときだけ流す (`edge_scroll::drag_edge_scroll`)。
     edge_scroll_press: Option<(f32, f32)>,
 }
 

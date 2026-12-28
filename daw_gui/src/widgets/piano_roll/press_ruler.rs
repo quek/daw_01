@@ -82,14 +82,7 @@ pub(super) fn drag_range(ld: &LoopDragSession, view: &PianoRollView, ruler: Rect
         return ld.anchor_loop;
     }
     let cur = view.start_beat + f64::from(ld.last_mouse_x - ruler.x) * view.len_beats / f64::from(ruler.w.max(1.0));
-    let (start, end) = compute_loop_drag_endpoints(ld, cur, &view.snap, zoom_x);
-    if view.loop_owner == LoopOwner::Song {
-        return (start, end);
-    }
-    // セルは content の頭 (0) より前へ出さない (元から前に出ているループはその位置まで)。平行移動は長さを保つ。
-    let floor = if ld.kind == LoopDragKind::NewRange { 0.0 } else { ld.anchor_loop.0.min(0.0) };
-    let push = (floor - start).max(0.0);
-    (start + push, if ld.kind == LoopDragKind::Middle { end + push } else { end.max(floor) })
+    compute_loop_drag_endpoints(ld, cur, &view.snap, zoom_x)
 }
 
 /// 確定した範囲の書き戻し先 (セルのピアノロールの拍は content の拍そのもの)。

@@ -23,19 +23,20 @@ impl AppData {
 
     /// 再生追従スクロールの新しい左端拍を計算する純関数 (テスト可能)。
     /// `scroll` は現在の左端拍、 `visible_beats` は可視拍数、 `playhead` は現在の再生位置
-    /// (どれも同じ軸の拍)。 view を動かす必要が無ければ `None`。
+    /// `floor` は左端の限り (どれも同じ軸の拍)。 view を動かす必要が無ければ `None`。
     ///
     /// - `Page`: プレイヘッドが可視範囲 `[scroll, scroll+visible)` の外 (右端到達 or
     ///   逆方向シーク / ループ折返し) なら、 プレイヘッドが左端に来るようページめくり。
     ///   範囲内なら据え置き (= Ableton "Page" の「据え置き + 1 ページジャンプ」)。
     /// - `Scroll`: プレイヘッドを画面中央に固定 (`scroll = playhead - visible/2`、
-    ///   曲頭付近は 0 で頭打ち)。 微小変化は無視して無駄な再描画を避ける。
+    ///   頭の付近は `floor` で頭打ち)。 微小変化は無視して無駄な再描画を避ける。
     /// - `Off`: 常に `None`。
     pub(crate) fn follow_scroll_beat(
         mode: FollowMode,
         playhead: f64,
         scroll: f64,
         visible_beats: f64,
+        floor: f64,
     ) -> Option<f64> {
         if visible_beats <= 0.0 {
             return None;
@@ -44,10 +45,10 @@ impl AppData {
             FollowMode::Off => None,
             FollowMode::Page => {
                 let right = scroll + visible_beats;
-                (playhead >= right || playhead < scroll).then(|| playhead.max(0.0))
+                (playhead >= right || playhead < scroll).then(|| playhead.max(floor))
             }
             FollowMode::Scroll => {
-                let target = (playhead - visible_beats * 0.5).max(0.0);
+                let target = (playhead - visible_beats * 0.5).max(floor);
                 // 1/1000 拍未満の揺れでは動かさない (毎 tick の無駄な scroll 更新を避ける)。
                 ((target - scroll).abs() > 1e-3).then_some(target)
             }
@@ -92,7 +93,7 @@ impl AppData {
         {
             let visible = self.arrange_visible_beats();
             if let Some(new_scroll) =
-                Self::follow_scroll_beat(mode, ph, self.cur.view.look.arrange_scroll_beat, visible)
+                Self::follow_scroll_beat(mode, ph, self.cur.view.look.arrange_scroll_beat, visible, 0.0)
             {
                 self.cur.view.look.arrange_scroll_beat = new_scroll;
             }
@@ -145,7 +146,7 @@ impl AppData {
     }
 
     /// ピアノロールの `(playhead, 左端, 可視幅, 窓)`。拍はすべて `scroll_beat` の軸
-    /// ([`AppData::pianoroll_scroll_origin`] からの拍)。窓は表示中のクリップ全部を覆う範囲。
+    /// ([`AppData::pianoroll_origin_in`] からの拍)。窓は表示中のクリップ全部を覆う範囲。
     fn piano_roll_follow_frame(&self) -> Option<(f64, f64, f64, (f64, f64))> {
         let shown = self.shown_pianoroll_clips();
         let target = self.pianoroll_target_in(&shown)?;
@@ -167,11 +168,11 @@ impl AppData {
 
 /// クリップのエディタの追従 1 回分。全体が見えている (動かす余地が無い) か、playhead がクリップの窓
 /// `[lo, hi]` の外なら動かさない (窓の外では見せるものが無く、端に張り付いた view を毎 tick 書き直す
-/// だけになる)。それ以外は [`AppData::follow_scroll_beat`] と同じ。
+/// だけになる)。それ以外は、窓の頭を左の限りにした [`AppData::follow_scroll_beat`]。
 fn follow_in_window(mode: FollowMode, playhead: f64, start: f64, len: f64, window: (f64, f64)) -> Option<f64> {
     let all_visible = start <= window.0 && start + len >= window.1;
     if all_visible || !(window.0..=window.1).contains(&playhead) {
         return None;
     }
-    AppData::follow_scroll_beat(mode, playhead, start, len)
+    AppData::follow_scroll_beat(mode, playhead, start, len, window.0)
 }

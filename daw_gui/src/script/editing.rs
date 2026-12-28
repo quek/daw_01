@@ -8,7 +8,7 @@ use boa_engine::value::TryFromJs;
 use boa_engine::{Context, JsArgs, JsNativeError, JsResult, JsValue};
 
 use super::with_app;
-use crate::app::{AppEvent, ClipKey, NoteKey};
+use crate::app::{AppEvent, ClipKey, NoteKey, NotePlacement};
 
 fn scale_from_name(name: &str) -> Option<common::scale::Scale> {
     use common::scale::Scale;
@@ -235,6 +235,7 @@ pub(super) fn daw_quantize_pitches_to_scale(
     Ok(JsValue::undefined())
 }
 
+/// `daw.addNote(トラック, クリップ, 始まり, 長さ, 高さ)`。拍はピアノロールの軸の拍 (アレンジは曲の拍、セルは中身の拍)。
 pub(super) fn daw_add_note(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     // 住所は **安定 id** (`Track.id` / `Clip.id`)。index ではない。
     let track_id = args.get_or_undefined(0).to_number(ctx)? as u32;
@@ -243,17 +244,14 @@ pub(super) fn daw_add_note(_this: &JsValue, args: &[JsValue], ctx: &mut Context)
     let duration = args.get_or_undefined(3).to_number(ctx)?;
     let pitch = args.get_or_undefined(4).to_number(ctx)? as u8;
     with_app(move |app, _side, _io| {
-        app.handle_event(AppEvent::AddNote {
-            key: ClipKey { track_id, clip_id },
-            start_beat,
-            duration,
-            pitch,
-        });
+        let key = ClipKey { track_id, clip_id };
+        app.handle_event(AppEvent::DrawNote { key, at: start_beat, len: duration, pitch, alt: false });
     });
     Ok(JsValue::undefined())
 }
 
-/// `[[trackId, clipId, noteId, beat, pitch], …]`。住所は全部安定 id (`noteId` = `Note::id`)、拍は content-local。
+/// `[[trackId, clipId, noteId, beat, pitch], …]`。住所は全部安定 id (`noteId` = `Note::id`)、拍はピアノロールの軸の拍 (アレンジは曲の拍、
+/// セルは中身の拍)。
 pub(super) fn daw_set_note_positions_json(
     _this: &JsValue,
     args: &[JsValue],
@@ -269,10 +267,10 @@ pub(super) fn daw_set_note_positions_json(
     })?;
     let entries = entries
         .into_iter()
-        .map(|(track_id, clip_id, note, beat, pitch)| (NoteKey { clip: ClipKey { track_id, clip_id }, note }, beat, pitch))
-        .collect();
+        .map(|(track_id, clip_id, note, beat, pitch)| (NoteKey { clip: ClipKey { track_id, clip_id }, note }, beat, pitch));
+    let placement = NotePlacement::moving(entries);
     with_app(move |app, _side, _io| {
-        app.handle_event(AppEvent::SetNotePositions(entries));
+        app.handle_event(AppEvent::PlaceNotes(placement));
     });
     Ok(JsValue::undefined())
 }

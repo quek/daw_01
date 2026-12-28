@@ -40,23 +40,13 @@ pub struct HeldPreview {
     pub key: Option<u8>,
 }
 
-/// ピアノロールで掴んで動かしているノート (試聴用、`AppEvent::NoteDragAudition`)。
+/// ピアノロールで掴んで動かしているノート (試聴用、`AppEvent::NoteDragAudition`)。どちらも先頭が掴んだノート。
 #[derive(Debug, Clone, PartialEq)]
-pub struct NoteDragAudition {
-    /// `(ノート, content-local の開始拍, pitch)`。拍と pitch は離したときに確定する値。先頭が掴んだノート。
-    pub notes: Vec<(crate::note_ops::NoteKey, f64, u8)>,
-    pub commit: DragCommit,
-}
-
-/// ノートのドラッグをいま離すと何が起きるか。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DragCommit {
-    /// 何も動かない (click)。
-    InPlace,
-    /// 移動 (Snap on Draw が掛かる)。
-    Move,
-    /// 複製 (Ctrl)。元のノートは残り、Snap on Draw は掛からない。
-    Copy,
+pub enum NoteDragAudition {
+    /// いま離しても何も動かない (click)。
+    InPlace(Vec<crate::note_ops::NoteKey>),
+    /// いま離すとこう置く。
+    Placed(crate::note_ops::NotePlacement),
 }
 
 /// [`NoteDragAudition`] と、それで鳴らしている音。

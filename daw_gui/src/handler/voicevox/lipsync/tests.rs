@@ -4,7 +4,7 @@
 use super::super::{collect_sing_metadata, collect_talk_metadata};
 use super::*;
 use crate::device_addr::LoadedDeviceInfo;
-use common::model::{Device, MidiContent, PluginInstance, Note, Scene, SessionClip, TextContent};
+use common::model::{Device, MidiContent, PluginInstance, Note, Scene, Section, SessionClip, TextContent};
 use common::plugin_db::BUILTIN_ID_VOICEVOX as VOX;
 use common::plugin_format::PluginFormat;
 use common::port_config::PortConfig;
@@ -354,4 +354,71 @@ fn 作り直す前に保存した口は開いたときに作り直す() {
     say(&mut app, "い");
     assert!(outdated(&app));
     assert!(!has_outdated_lipsync(app.cur.song_doc.song().track_by_id(MOUTH).expect("口")), "開いている曲は変えない");
+}
+
+/// 歌の無いセクション [4, 6) と [6, 8) を入れ替える。
+fn swap_silent_sections(app: &mut AppData) {
+    let section = |id, start_beat| Section { id, name: String::new(), color: [0.0; 3], start_beat, len_beats: 2.0 };
+    app.edit_song(|s| s.sections = vec![section(1, 4.0), section(2, 6.0)]);
+    app.handle_event(AppEvent::Section(crate::event_section::SectionEvent::Move { id: 1, start: 6.0 }));
+    app.flush_song_sync();
+}
+
+fn generated_clips(app: &AppData) -> Vec<Clip> {
+    generated_mouth(app.cur.song_doc.song(), MOUTH).map(|(clip, _)| clip.clone()).collect()
+}
+
+/// 歌の無いセクションを入れ替えると、口の clip は境目で割れるが、口を決める入力は変わらないので作り直しは来ない。それでも
+/// 1 本のままにする (割れたまま保存すると、開いただけで畳まれて '*' が付く)。クリップに付けたものは残り、Ctrl+Z 1 回で戻る。
+#[test]
+fn 時間を動かしても口は1本のまま() {
+    let (mut app, order) = app_waiting_for_mouth();
+    deliver(&mut app, &order, true);
+    app.edit_song(|song| {
+        let clip = &mut song.track_by_id_mut(MOUTH).expect("口").clips[0];
+        (clip.muted, clip.color) = (true, Some([0.1, 0.2, 0.3]));
+        let content_id = clip.content_id;
+        song.clip_content_names.insert(content_id, "主役の口".into());
+    });
+    app.flush_song_sync();
+    let shown = |app: &AppData| shown_open_mouths(app.cur.song_doc.song(), MOUTH);
+    let look = |c: &Clip| (c.id, c.song_window(), c.muted, c.color);
+    let (before, open) = (generated_clips(&app), shown(&app));
+    assert!(before.len() == 1 && !open.is_empty());
+
+    swap_silent_sections(&mut app);
+    assert!(is_latest(&app), "前提: 入力は変わらない");
+    let after = generated_clips(&app);
+    assert_eq!((after.iter().map(look).collect::<Vec<_>>(), shown(&app)), (vec![look(&before[0])], open));
+    assert_eq!(app.cur.song_doc.song().clip_content_names[&after[0].content_id], "主役の口");
+    let epoch = app.cur.song_doc.sync_epoch();
+    app.normalize_lipsync_clips_on_load();
+    assert_eq!(app.cur.song_doc.sync_epoch(), epoch, "開いただけで変わる");
+
+    app.undo();
+    app.flush_song_sync();
+    assert_eq!(app.cur.song_doc.song().sections.iter().map(|s| s.start_beat).collect::<Vec<_>>(), [4.0, 6.0]);
+    assert_eq!(generated_clips(&app), before);
+}
+
+/// つなぐと画像の調整が消える口と、一部を消した口は、曲を送るときに触らない。
+#[test]
+fn 手を入れた口と消した隙間はつながない() {
+    let (mut app, order) = app_waiting_for_mouth();
+    deliver(&mut app, &order, true);
+    app.edit_song(|song| {
+        let id = song.track_by_id(MOUTH).expect("口").clips[0].content_id;
+        let Some(ClipContent::Image(image)) = song.clip_contents.get_mut(&id) else { panic!("画像") };
+        image.events.iter_mut().for_each(|e| e.opacity = 0.5);
+    });
+    swap_silent_sections(&mut app);
+    let song = app.cur.song_doc.song();
+    let mut events = generated_mouth(song, MOUTH).filter_map(|(_, content)| content?.image_events()).flatten();
+    assert!(events.all(|e| e.opacity == 0.5), "画像の調整が消えた");
+
+    let (mut app, order) = app_waiting_for_mouth();
+    deliver(&mut app, &order, true);
+    app.edit_song(|song| song.carve_clip_range(MOUTH, 5.0, 6.0, None));
+    app.flush_song_sync();
+    assert_eq!(generated_clips(&app).iter().map(Clip::song_window).collect::<Vec<_>>(), [(0.0, 5.0), (6.0, 8.0)]);
 }

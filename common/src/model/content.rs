@@ -25,8 +25,7 @@ pub const MIN_CLIP_LEN_BEATS: f64 = 1.0 / 32.0;
 /// この値まで縮められる。[`MIN_CLIP_LEN_BEATS`] と同じく、グリッドの最も細かい選択肢に合わせる。
 ///
 /// r.md #68 同件: [`MIN_CLIP_LEN_BEATS`] と同じ理由で **preview と commit の共通下限**。
-/// widget 側 (`piano_roll` の resize preview) が `0.05`、handler 側
-/// (`AppData::set_note_spans`) が `0.0625` と割れていたため、
+/// widget 側 (`piano_roll` の resize preview) が `0.05`、確定する側が `0.0625` と割れていたため、
 /// snap off (Alt) で 1/16 未満まで縮めるとゴーストより長く確定していた。
 /// `ResizeLeft` ではさらに悪く、start は見えたとおりに確定するのに長さだけ伸ばされる
 /// ので、**固定していたはずの右端が動く**。
@@ -120,7 +119,8 @@ pub struct Clip {
     /// v21 (`docs/plan_pakupaku.md`): 口パク自動生成 clip の印。`true` ⇒ この
     /// clip は vocal の notes+歌詞+`mouth_map` から導出された派生物で、再生成時に
     /// 口 track 上の `auto_lipsync == true` clip は全削除 → 再構築される
-    /// (手編集は保持しない)。ユーザが手で置いた clip は `false` のまま温存。
+    /// (手編集は保持しない)。ユーザが手で置いた clip は `false` だが、新しい生成物を
+    /// 置く範囲にあれば上書きされる (`docs/plan_pakupaku.md` §3 の 8)。
     /// v20 files forward-migrate to `false`。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_lipsync: bool,

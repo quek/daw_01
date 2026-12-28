@@ -42,7 +42,7 @@ REAPER 版との差分: daw_01 は per-note 歌詞 (`Note.lyric`) を SSoT に�
 | 5 | mapping | **口 track に `mouth_map`** (7形 → ImageSourceId)、inspector で割当。 |
 | 6 | モード | **歌唱のみ** (talk は UI ごと未実装なので対象外)。 |
 | 7 | 古び | **自動再生成** (notes/歌詞/mapping 変更で debounce + 背景スレッド)。 |
-| 8 | 手編集 | **保持しない** (口 track の生成済み clip は派生物、再生成で置換)。 |
+| 8 | 手編集 | **保持しない** (口 track の生成済み clip は派生物、再生成で置換)。口のトラックは自動の物で、手で割った片や手で置いた clip も、自動の口を置く範囲にあれば作り直しで上書きされる。手を入れるなら別のトラックに置く (ユーザー確定 2026-12-28)。隣と接している自動の片は、曲を子プロセスへ流す前に 1 本につなぐ。 |
 
 SSoT = vocal の notes+lyric + 口 track の `mouth_map` + vocal→口 binding。
 口画像実体は `Song.image_sources` プール 1 箇所 (mapping は id 参照のみ、

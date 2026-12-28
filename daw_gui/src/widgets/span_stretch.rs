@@ -8,11 +8,11 @@ pub(crate) struct SpanStretch {
 }
 
 impl SpanStretch {
-    /// `spans` = 対象の `(開始, 長さ, 開始の下限)`。`right` = 右端を掴んだ (軸は集合の先頭、左端なら集合の末尾)。
-    /// 掴んだ端 `edge` を `delta` 動かす。倍率は全区間が下限を守れる範囲に収める (1 つずつ clamp すると比率が
+    /// `spans` = 対象の `(開始, 長さ, 開始を置ける (下限, 上限))`。`right` = 右端を掴んだ (軸は集合の先頭、左端なら集合の末尾)。
+    /// 掴んだ端 `edge` を `delta` 動かす。倍率は全区間の開始が限りを守れる範囲に収める (1 つずつ clamp すると比率が
     /// 崩れる)。既に `min_len` より短い区間は縮小を妨げない。対象が無い / 端が軸と重なるなら `None`。
     pub(crate) fn new(
-        spans: impl Iterator<Item = (f64, f64, f64)> + Clone,
+        spans: impl Iterator<Item = (f64, f64, (f64, f64))> + Clone,
         right: bool,
         edge: f64,
         delta: f64,
@@ -30,13 +30,15 @@ impl SpanStretch {
         let shortest = spans.clone().map(|(_, len, _)| len).filter(|&len| len >= min_len).fold(f64::INFINITY, f64::min);
         let mut lo = if shortest.is_finite() { min_len / shortest } else { 1.0 };
         let mut hi = f64::INFINITY;
-        for (start, _, min_start) in spans {
-            // 開始が下限に着く倍率。軸より右の区間は縮めると、左の区間は伸ばすと下限へ近づく。
-            let limit = (min_start - pivot) / (start - pivot);
+        for (start, _, (min_start, max_start)) in spans {
+            // 開始が限りに着く倍率。軸より右の区間は縮めると下限へ、伸ばすと上限へ近づき、左の区間はその逆。
+            let limit = |bound: f64| (bound - pivot) / (start - pivot);
             if start > pivot {
-                lo = lo.max(limit.min(1.0));
+                lo = lo.max(limit(min_start).min(1.0));
+                hi = hi.min(limit(max_start).max(1.0));
             } else if start < pivot {
-                hi = hi.min(limit.max(1.0));
+                hi = hi.min(limit(min_start).max(1.0));
+                lo = lo.max(limit(max_start).min(1.0));
             }
         }
         Some(Self { pivot, factor: (1.0 + delta / extent).clamp(lo, hi) })

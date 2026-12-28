@@ -31,7 +31,16 @@ cleanup() {
     kill "$sway_pid" 2>/dev/null || true
     wait "$sway_pid" 2>/dev/null || true
   fi
-  rm -rf "$dir"
+  # `doc` は document portal の FUSE で、中は検査が渡した本物のファイル。検査の D-Bus が終わると portal が自分で外すので少し待ち、
+  # 外れなければこちらで外す。それでも残ったら中へ入らない (--one-file-system)。片付けの失敗は知らせるだけで、検査の終了コードは変えない。
+  for _ in $(seq 20); do
+    grep -qF " $dir/doc " /proc/self/mounts || break
+    sleep 0.1
+  done
+  if grep -qF " $dir/doc " /proc/self/mounts; then
+    fusermount3 -uz "$dir/doc" || true
+  fi
+  rm -rf --one-file-system "$dir" || echo "wl_headless: 片付けられずに残った: $dir" >&2
 }
 trap cleanup EXIT
 

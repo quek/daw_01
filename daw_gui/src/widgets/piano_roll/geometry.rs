@@ -5,39 +5,22 @@
 #![allow(clippy::too_many_arguments)]
 
 use crate::widgets::span_stretch::SpanStretch;
+use common::model::NoteStop;
 use super::*;
 
-/// **選択集合に共通の delta** を、集合のどれか 1 つが `[lo, hi]` を出る分だけ縮める
-/// (r.md #67)。
-///
-/// note の一括編集で `値 + delta` を **1 つずつ** clamp すると、 和音を拍 0 や
-/// pitch 0/127 に押し付けたときに端の音だけ止まって **相対位置が潰れる** (団子になる)。
-/// さらに逆方向に戻しても元に戻らない (可逆でない)。 delta 側を縮めれば集合の形は
-/// 常に保たれ、 端で止まったあと逆キーを押せば必ず元の配置へ戻る。
-///
-/// 空集合 / 非有限値しか無いときは `delta` をそのまま返す (defensive)。
-#[must_use]
-pub(crate) fn clamp_shared_delta(
-    values: impl IntoIterator<Item = f64>,
-    delta: f64,
-    lo: f64,
-    hi: f64,
-) -> f64 {
-    let mut min_delta = f64::NEG_INFINITY;
-    let mut max_delta = f64::INFINITY;
-    for v in values {
-        if !v.is_finite() {
-            continue;
-        }
-        min_delta = min_delta.max(lo - v);
-        max_delta = max_delta.min(hi - v);
-    }
-    // `f64::clamp` は lo > hi で panic するので min/max を順に当てる
-    // (既に下限を割っている degenerate な集合でも落ちない)。
-    delta.max(min_delta).min(max_delta)
+/// 端を引いたときの、長さ `len` のノートの長さの下限。もともと `min_len` より短いノートは、その長さ (触れただけで
+/// 伸びない)。
+fn len_floor(len: f64, min_len: f64) -> f64 {
+    min_len.min(len)
 }
 
-/// [`clamp_shared_delta`] の pitch 版 (r.md #67)。
+/// 長さ `lens` のどのノートも縮められる量。1 つずつ下限で止めると長さの比が崩れ、逆へ戻しても元に戻らない。
+pub(crate) fn shared_slack(lens: impl IntoIterator<Item = f64>, min_len: f64) -> f64 {
+    lens.into_iter().map(|len| len - len_floor(len, min_len)).fold(f64::INFINITY, f64::min)
+}
+
+/// **選択集合に共通の音程の delta** を、集合のどれか 1 つが端 (pitch 0 / 127) を出る分だけ縮める (r.md #67)。1 つずつ
+/// 止めると、端へ押し付けた和音の形が潰れ、逆へ戻しても元に戻らない。
 ///
 /// `fold_scale` が `Some` のときは **scale degree 空間** で clamp する
 /// (Fold 表示 / Snap on Draw では 1 ステップ = スケール音 1 つなので、
@@ -72,8 +55,8 @@ pub(crate) fn clamp_shared_pitch_delta(
 /// r.md #64: drag overlay / release commit / 集合クランプが **同じ値** を使うための SSoT
 /// (別々に書くと overlay と確定値がずれる)。
 /// r.md #68 同件: 下限そのものも **model と共有** する (`MIN_NOTE_LEN` =
-/// `common::model::MIN_NOTE_LEN_BEATS`)。 ここが `0.05` だった頃は、 handler 側
-/// (`AppData::set_note_spans` / `add_note`) が別の下限に clamp するため、
+/// `common::model::MIN_NOTE_LEN_BEATS`)。 ここが `0.05` だった頃は、 確定する側が
+/// 別の下限に clamp していたため、
 /// snap off (Alt) でその下限未満まで縮めるとゴーストより長く確定していた。
 /// `ResizeLeft` では start だけ見えたとおりに確定して長さが伸ばされるので、
 /// **固定していたはずの右端が動く**。 ドラッグ作成 ([`note_create_geometry`]) も同じ値を使う。
@@ -340,12 +323,8 @@ pub(super) fn note_hit_in(
 /// snap → その差分を全 anchor に適用 (相対関係維持 + anchor 0 が grid に着地)。 anchors が
 /// 空のときは raw を返す (defensive)。
 ///
-/// 最後に **集合クランプ** ([`clamp_shared_delta`]) を通す (r.md #67 同件)。 旧実装は
-/// commit 側で 1 音ずつ `.max(0.0)` / `.max(min_len)` していたため、 和音を左端や最短長へ
-/// 押し付けると相対位置 / 相対長が潰れ、 逆方向へ戻しても元に戻らなかった。
-/// 位置の下限は **各 note の content-local 0** (`anchor.min_start_beat`) — model 側
-/// (`set_note_positions`) が content-local 拍を 0 で clamp するので、 widget の下限も
-/// song-absolute 0 ではなくそこに合わせないと handler 側で結局潰れる。
+/// 最後に、集合の全部が置ける所・最短の長さを割らない所まで **delta を縮める** ([`common::model::NoteRoom::settle`])。
+/// 1 音ずつ止めると、端へ押し付けた和音の並びが崩れ、逆へ戻しても元に戻らない。
 fn compute_note_drag_beat_delta(
     nd: &NoteDragSession,
     raw_beat_delta: f64,
@@ -361,36 +340,21 @@ fn compute_note_drag_beat_delta(
         NoteDragKind::ResizeRight => a0.start_beat + a0.len_beats,
     };
     let delta = snap.snap_delta_at_pivot(pivot, raw_beat_delta, nd.last_alt, zoom_x_px_per_beat);
-    match nd.kind {
-        // start + delta >= min_start ⟺ (start - min_start) + delta >= 0
-        NoteDragKind::Move => clamp_shared_delta(
-            nd.anchors.iter().map(|a| a.start_beat - a.min_start_beat),
-            delta,
-            0.0,
-            f64::INFINITY,
-        ),
-        // len + delta >= min_len
-        NoteDragKind::ResizeRight => clamp_shared_delta(
-            nd.anchors.iter().map(|a| a.len_beats),
-            delta,
-            min_len,
-            f64::INFINITY,
-        ),
-        // 左端を動かすので start は下限、 len (= -delta ぶん縮む) は最短長の 2 条件。
-        NoteDragKind::ResizeLeft => {
-            let d = clamp_shared_delta(
-                nd.anchors.iter().map(|a| a.start_beat - a.min_start_beat),
-                delta,
-                0.0,
-                f64::INFINITY,
-            );
-            -clamp_shared_delta(
-                nd.anchors.iter().map(|a| a.len_beats),
-                -d,
-                min_len,
-                f64::INFINITY,
-            )
+    // 始まりを動かすとき、全部が置ける所。
+    let settled = || {
+        let unit = snap.is_active(nd.last_alt).then(|| snap.beat_unit(zoom_x_px_per_beat)).flatten();
+        let starts = nd.anchors.iter().filter(|a| !a.linked_dup).map(|a| (a.id.clip, a.start_beat));
+        let stop = NoteStop { phase: -pivot, unit };
+        match nd.kind {
+            NoteDragKind::ResizeLeft => nd.room.settle_left_edge(starts, delta, stop),
+            _ => nd.room.settle(starts, delta, stop),
         }
+    };
+    let slack = || shared_slack(nd.anchors.iter().map(|a| a.len_beats), min_len);
+    match nd.kind {
+        NoteDragKind::Move => settled(),
+        NoteDragKind::ResizeRight => delta.max(-slack()),
+        NoteDragKind::ResizeLeft => settled().min(slack()),
     }
 }
 
@@ -398,8 +362,8 @@ fn compute_note_drag_beat_delta(
 #[derive(Clone, Copy, Debug)]
 pub(super) enum NoteDragMap {
     Move { beat_delta: f64, pitch_delta: i32 },
-    ResizeLeft { beat_delta: f64, min_len: f64 },
-    ResizeRight { beat_delta: f64, min_len: f64 },
+    ResizeLeft { beat_delta: f64 },
+    ResizeRight { beat_delta: f64 },
     /// 選択全体の伸縮 (Shift + 端ドラッグ)。
     Stretch(SpanStretch),
 }
@@ -424,8 +388,8 @@ impl NoteDragMap {
                 beat_delta,
                 pitch_delta: compute_pitch_drag_delta(nd, view, grid, nd.last_mouse.1 - nd.anchor_mouse.1),
             },
-            NoteDragKind::ResizeLeft => Self::ResizeLeft { beat_delta, min_len },
-            NoteDragKind::ResizeRight => Self::ResizeRight { beat_delta, min_len },
+            NoteDragKind::ResizeLeft => Self::ResizeLeft { beat_delta },
+            NoteDragKind::ResizeRight => Self::ResizeRight { beat_delta },
         }
     }
 
@@ -433,22 +397,16 @@ impl NoteDragMap {
     pub(super) fn apply(self, a: &NoteDragAnchor, view: PianoRollView, last_alt: bool) -> (f64, f64, u8) {
         match self {
             Self::Move { beat_delta, pitch_delta } => (
-                (a.start_beat + beat_delta).max(0.0),
+                a.start_beat + beat_delta,
                 a.len_beats,
                 apply_pitch_drag_delta(a.pitch, pitch_delta, view, last_alt),
             ),
-            Self::ResizeRight { beat_delta, min_len } => {
-                (a.start_beat, (a.len_beats + beat_delta).max(min_len), a.pitch)
-            }
-            Self::ResizeLeft { beat_delta, min_len } => {
-                // 頭にある `min_len` より短いノートでは max_start が負になる (`clamp` は panic する)。
-                let max_start = a.start_beat + a.len_beats - min_len;
-                let new_start = (a.start_beat + beat_delta).min(max_start).max(0.0);
-                (new_start, (a.len_beats - (new_start - a.start_beat)).max(min_len), a.pitch)
-            }
+            Self::ResizeRight { beat_delta } => (a.start_beat, a.len_beats + beat_delta, a.pitch),
+            // 右端は動かさない。
+            Self::ResizeLeft { beat_delta } => (a.start_beat + beat_delta, a.len_beats - beat_delta, a.pitch),
             Self::Stretch(stretch) => {
                 let (start, len) = stretch.apply(a.start_beat, a.len_beats);
-                (start, len.max(MIN_NOTE_LEN), a.pitch)
+                (start, len.max(len_floor(a.len_beats, MIN_NOTE_LEN)), a.pitch)
             }
         }
     }
@@ -487,7 +445,13 @@ fn resolve_stretch(
     } else {
         snap.snap_delta_at_pivot(edge, raw_beat_delta, nd.last_alt, zoom_x_px_per_beat)
     };
-    let spans = nd.anchors.iter().filter(|a| !a.linked_dup).map(|a| (a.start_beat, a.len_beats, a.min_start_beat));
+    let own = || nd.anchors.iter().filter(|a| !a.linked_dup);
+    let led = own().any(|a| nd.room.sounds(a.id.clip, a.start_beat));
+    let starts = |a: &NoteDragAnchor| {
+        let (lo, hi) = nd.room.bounds(a.id.clip, a.start_beat, led);
+        (lo, hi - MIN_NOTE_LEN)
+    };
+    let spans = own().map(|a| (a.start_beat, a.len_beats, starts(a)));
     SpanStretch::new(spans, right, edge, delta, MIN_NOTE_LEN)
 }
 

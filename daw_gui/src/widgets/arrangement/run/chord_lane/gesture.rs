@@ -124,7 +124,7 @@ impl ChordDrag {
         let right = self.grab == Grab::Right;
         let edge = if right { self.anchor.0 + self.anchor.1 } else { self.anchor.0 };
         let delta = if self.is_click() { 0.0 } else { self.snapped_delta(s) };
-        let spans = self.targets.iter().map(|&(_, start, len)| (start, len, 0.0));
+        let spans = self.targets.iter().map(|&(_, start, len)| (start, len, (0.0, f64::INFINITY)));
         let Some(stretch) = SpanStretch::new(spans, right, edge, delta, MIN_LEN) else {
             return self.targets.clone();
         };

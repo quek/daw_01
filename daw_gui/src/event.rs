@@ -623,17 +623,18 @@ pub enum AppEvent {
     // -------- Piano roll / note operations --------------------------------
     SelectNote { note: NoteKey, additive: bool },
     ClearNoteSelection,
-    AddNote {
+    /// ノートを 1 つ描く (ダブルクリック / Insert)。`at` は**ピアノロールの軸の拍** (アレンジのクリップは曲の拍、セルは
+    /// 中身の拍)、`alt` は Snap on Draw も外す。
+    DrawNote {
         key: ClipKey,
-        start_beat: f64,
-        duration: f64,
+        at: f64,
+        len: f64,
         pitch: u8,
+        alt: bool,
     },
-    SetNotePositions(Vec<(NoteKey, f64, u8)>),
+    /// ノートを動かす / 写す / 伸縮する (ドラッグを離したとき)。拍は軸の拍。
+    PlaceNotes(NotePlacement),
     SetNoteSelection(Vec<NoteKey>),
-    ResizeNotes(Vec<(NoteKey, f64, f64)>),
-    /// 選択ノート全体の伸縮 (Shift + 端ドラッグ)。中身は [`Self::ResizeNotes`] と同じ `(ノート, start, len)`。
-    StretchNotes(Vec<(NoteKey, f64, f64)>),
     DeleteSelectedNotes,
     /// r.md #162: 指定したノートを消す。 ピアノロールの右ドラッグ削除が
     /// 離したときに 1 回だけ発行する (undo 1 回)。 選択には触らない — 選択は範囲からの導出
@@ -643,10 +644,6 @@ pub enum AppEvent {
     /// 複製し、元ノートは据え置き、複製を新しい選択にする (連打で後方へ連鎖)。
     /// selected_clip 無し / 選択空なら no-op。Undoable。
     DuplicateSelectedNotes,
-    /// gui_01 #054: piano_roll widget が Ctrl+drag コピー release で発行する。各 `(元のノート,
-    /// new_start_beat, new_pitch)` で source を deep clone し新 note として追加
-    /// (元は据え置き)、複製を新選択にする。Undoable。
-    CopyNotes(Vec<(NoteKey, f64, u8)>),
     /// gui_01 #017 (M14 Phase 59) で piano_roll widget が L キー → Enter
     /// commit 時に発行する歌詞分配バッチ。 各 `(ノート, 歌詞)` は表示中の全クリップに跨る
     /// (分配は後続のクリップのノートへも続く)。 widget が空文字列を
@@ -1657,14 +1654,17 @@ impl AppEvent {
             E::SetTracksFollowTranspose { .. } => "移調への追従を切替",
 
             // ---- ノート ----
-            E::AddNote { .. } => "ノート追加",
-            E::SetNotePositions(..)
-            | E::NudgeSelectedNoteTime { .. }
-            | E::NudgeSelectedNotePitch { .. } => "ノート移動",
-            E::StretchNotes(..) => "ノートの伸縮",
-            E::ResizeNotes(..) | E::NudgeSelectedNoteLength { .. } => "ノート長さ変更",
+            E::DrawNote { .. } => "ノート追加",
+            E::PlaceNotes(p) => match p.kind {
+                PlaceKind::Move => "ノート移動",
+                PlaceKind::Copy => "ノート複製",
+                PlaceKind::Resize => "ノート長さ変更",
+                PlaceKind::Stretch => "ノートの伸縮",
+            },
+            E::NudgeSelectedNoteTime { .. } | E::NudgeSelectedNotePitch { .. } => "ノート移動",
+            E::NudgeSelectedNoteLength { .. } => "ノート長さ変更",
             E::DeleteSelectedNotes | E::DeleteNotes(..) => "ノート削除",
-            E::DuplicateSelectedNotes | E::CopyNotes(..) => "ノート複製",
+            E::DuplicateSelectedNotes => "ノート複製",
             E::SetNoteLaneValues { lane: common::model::PianoRollLane::Velocity, .. } => "ベロシティ変更",
             E::SetNoteLaneValues { lane: common::model::PianoRollLane::Probability, .. } => "発音確率変更",
             E::SetNotesMuted { .. } => "ノートミュート",

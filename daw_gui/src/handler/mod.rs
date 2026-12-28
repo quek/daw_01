@@ -98,6 +98,7 @@ pub mod modulation;
 pub mod native_edit;
 pub mod note_selection;
 pub mod note_nudge;
+pub mod note_place;
 pub mod notes;
 /// 右カラムの段 (アレンジ / Mixer / エディタ) の開閉。
 pub mod panels;

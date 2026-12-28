@@ -1,8 +1,8 @@
 // MIDI ノート非重なりの AppData-driven JS smoke test。
 // `daw_gui --script` で headless 実行。exit code 0 で pass。
 //
-// 純ロジック (resolve_note_overlaps) は app.rs の単体テストで検証済。ここでは
-// AppEvent::AddNote / SetNotePositions ハンドラが実際に解消を呼び出している
+// 純ロジック (resolve_note_overlaps) は common の単体テスト (model/note_landing.rs) で検証済。ここでは
+// AppEvent::DrawNote / PlaceNotes ハンドラが実際に解消を呼び出している
 // (= 配線) ことを end-to-end で確認する。
 //
 // 検証:

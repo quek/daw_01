@@ -422,3 +422,12 @@ fn cell_start_never_jumps_to_the_next_cell() {
     // Alt は吸着なし
     assert!((cfg.snap_beat_to_cell_start(1.24, true, 64.0) - 1.24).abs() < 1e-12);
 }
+
+/// 左端を外へ伸ばしたクリップ (窓が負の拍から始まる) のノートも、0 へ寄らずに近い線へ寄る。
+#[test]
+fn quantize_in_window_reaches_lines_before_content_zero() {
+    use common::snap::quantize_content_beat_in_window as quantize;
+    for (beat, want) in [(-0.6, -0.5), (-1.9, -2.0), (0.1, 0.0), (3.9, 3.5)] {
+        assert_eq!(quantize(beat, 8.0, 0.5, (-2.0, 4.0)), want, "{beat}");
+    }
+}

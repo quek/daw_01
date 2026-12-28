@@ -6,14 +6,14 @@
 //! phoneme query / 発注 / debounce / binding の面倒 (= `AppData` の側) は
 //! [`super`] が持ち、ここは `&mut Song` を渡されて目標形へ畳むだけ。
 //!
-//! **どの関数も冪等**でなければならない — 目標形が現状と一致するなら `false` を
+//! **どの関数も冪等**でなければならない ([`join_mouths`] は、つなぐ組が無ければ呼ばれない) — 目標形が現状と一致するなら `false` を
 //! 返して `Song` を触らない。load 時の畳み直しや無変更の再生成でも `*` を立てない
 //! ため (r.md #9 / `feedback_derived_load_collapse_idempotency`)。
 
 use std::collections::HashMap;
 
 use common::lipsync::LipsyncContainer;
-use common::model::Clip;
+use common::model::{Clip, Song, Track, same_beat, shown_indices};
 
 use crate::app_types::aspect_fit_pip_rect;
 
@@ -108,10 +108,7 @@ pub(super) fn rebuild_mouth_clip(
         return false;
     };
     // 閉じ口 image。 mouth_map 未設定 or Closed 未割当なら 0 (= 埋めない)。
-    let closed_id = song.tracks[m_idx]
-        .mouth_map
-        .as_ref()
-        .map_or(0, |m| m.resolve(common::model::MouthShape::Closed));
+    let closed_id = closed_mouth(&song.tracks[m_idx]);
 
     // 充填範囲: 立ち絵 body が映る範囲 (閉じ口を敷く) ∪ open 区間の広がり。
     // 閉じ口が未割当 (closed_id == 0) のときは body へ広げても埋められないので open のみ。
@@ -197,6 +194,63 @@ pub(super) fn rebuild_mouth_clip(
     }
 }
 
+/// 閉じ口の画像。 mouth_map 未設定 or Closed 未割当なら 0 (= 埋めない)。
+pub(super) fn closed_mouth(mouth: &Track) -> u32 {
+    mouth.mouth_map.as_ref().map_or(0, |m| m.resolve(common::model::MouthShape::Closed))
+}
+
+/// **隣と接している** 生成物の組 (clip の id、開始順)。時間を動かす操作に割られたもののほか、動かして隣に付けた片も入る。
+/// 離れているもの (間を消した) は組にしない。つなぐと失われるもの (片ごとに違う色・ミュート・名前、画像の調整) があるときも。
+pub(super) fn split_mouths(song: &Song, mouth_track_id: u32) -> Vec<Vec<u32>> {
+    let Some(track) = song.track_by_id(mouth_track_id) else { return Vec::new() };
+    let mut clips: Vec<&Clip> = track.clips.iter().filter(|c| c.auto_lipsync).collect();
+    clips.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
+    // 窓と中身のほかが同じか。
+    let alike = |a: &Clip, b: &Clip| {
+        let Clip { id, start_beat, length_beats, content_id, content_offset_beats, continuation, .. } = *b;
+        Clip { id, start_beat, length_beats, content_id, content_offset_beats, continuation, ..a.clone() } == *b
+            && song.clip_content_names.get(&a.content_id) == song.clip_content_names.get(&b.content_id)
+    };
+    let one = |a: &&Clip, b: &&Clip| same_beat(a.song_window().1, b.song_window().0) && alike(a, b);
+    let runs = clips.chunk_by(one).filter(|run| run.len() > 1 && run.iter().all(|c| as_generated(song, c)));
+    runs.map(|run| run.iter().map(|c| c.id).collect()).collect()
+}
+
+/// 生成物 `clip` に見えている画像が、作ったときのままか (位置・不透明度・フェードなどに手を入れていない)。
+fn as_generated(song: &Song, clip: &Clip) -> bool {
+    let events = song.clip_contents.get(&clip.content_id).and_then(|c| c.image_events()).unwrap_or_default();
+    // 割った片は同じ content を見るので、窓の外は問わない。
+    shown_indices(events, clip.content_window()).into_iter().all(|i| {
+        let e = &events[i];
+        let (start, end) = (e.event_start_in_clip_beats, e.event_start_in_clip_beats + e.event_length_beats);
+        let made = mouth_events_for_range(song, &[(start, end, e.source_id)], 0.0);
+        let same = |made: common::model::ImageEvent| {
+            // 割った後ろの片は、素材の頭からの位置を持つ。長さは引き算の誤差を含む。
+            *e == common::model::ImageEvent { take_head_beats: e.take_head_beats, event_length_beats: e.event_length_beats, ..made }
+        };
+        made.into_iter().all(same)
+    })
+}
+
+/// 割れた生成物 `ids` ([`split_mouths`] の 1 組) を、見えている開き口 `open` のまま先頭の clip 1 本につなぐ。
+pub(super) fn join_mouths(song: &mut Song, mouth_track_id: u32, ids: &[u32], open: &[(f64, f64, u32)]) -> bool {
+    let Some(track) = song.track_by_id(mouth_track_id) else { return false };
+    let find = |id: Option<&u32>| track.clips.iter().find(|c| Some(&c.id) == id);
+    let (Some(first), Some(last)) = (find(ids.first()), find(ids.last())) else { return false };
+    let (start, end) = (first.song_window().0, last.song_window().1);
+    let filled = common::lipsync::fill_mouth_timeline(open, (start, end), closed_mouth(track));
+    let events = mouth_events_for_range(song, &filled, start);
+    let joined = Clip { length_beats: end - start, content_offset_beats: 0.0, ..first.clone() };
+    let name = song.clip_content_names.get(&first.content_id).cloned().unwrap_or_default();
+    let content_id = song.alloc_content(common::model::ClipContent::Image(common::model::ImageContent { events }), name);
+    if let Some(track) = song.track_by_id_mut(mouth_track_id) {
+        track.clips.retain(|c| !ids.contains(&c.id));
+    }
+    song.place_clip(mouth_track_id, Clip { content_id, ..joined });
+    song.gc_clip_contents();
+    true
+}
+
 /// 口 track (`mouth_track_id`) の列 `scene_id` の **口パクセル**を再構築する
 /// ([`rebuild_mouth_clip`] のランチャー版、設計正本 §3.7)。
 ///
@@ -235,10 +289,7 @@ pub(super) fn rebuild_mouth_cell(
             )),
             None => None,
         };
-    let closed_id = song.tracks[m_idx]
-        .mouth_map
-        .as_ref()
-        .map_or(0, |m| m.resolve(common::model::MouthShape::Closed));
+    let closed_id = closed_mouth(&song.tracks[m_idx]);
     let shape = common::lipsync::mouth_cell_shape(song, mouth_track_id, scene_id);
     // 閉じ口が割り当ててあれば「列で立ち絵が出ている長さ」ぶん敷き詰める。
     // 未割当なら埋められないので開き口の広がりだけ (アレンジ版と同じ規則)。

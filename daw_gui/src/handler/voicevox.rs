@@ -707,6 +707,31 @@ mod cell_region_tests {
         assert!(cells[1].1 >= cells[0].1 + 2.0 + gap, "セル同士が重なっている: {cells:?}");
     }
 
+    /// 左端を外へ伸ばしたクリップの、中身の頭より前のノートも、見えている所で歌い、続くノートと 1 つのフレーズになる。
+    /// 口パクも同じノートから作る。
+    #[test]
+    fn 中身の頭より前のノートも見えている所で歌う() {
+        use common::model::{ClipContent, MidiContent, Note, Song};
+        let mut song = Song::default();
+        let lyric = || Some("あ".to_string());
+        let note = |id, start_beat| Note { id, start_beat, duration_beats: 1.0, pitch: 60, lyric: lyric(), ..Note::default() };
+        let notes = vec![note(1, -1.0), note(2, 0.0), note(3, -9.0)];
+        let content_id = song.alloc_content(ClipContent::Midi(MidiContent { notes, ..MidiContent::default() }), String::new());
+        let window = Clip { length_beats: 8.0, content_offset_beats: -4.0, content_id, ..Clip::default() };
+        let mut one_bar_cell = cell(2, 8.0);
+        one_bar_cell.clip = Clip { id: 2, ..window.clone() };
+        let clips = vec![Clip { id: 1, start_beat: 4.0, ..window }];
+        let track = Track { id: 1, clips, session_clips: vec![one_bar_cell], ..Track::default() };
+        let placed = synth_clips_with_base(&song, &track, 120.0);
+        let cell_base = placed[1].1;
+        let sung = super::sung_notes(&song, &track, &placed, &common::transpose::TrackTranspose::written(&song));
+        let starts: Vec<f64> = sung.iter().map(|n| n.start_beat).collect();
+        assert_eq!(starts, [7.0, 8.0, cell_base + 3.0, cell_base + 4.0]);
+        let phrases = common::voicevox_phrase::split_into_phrases(&sung, 120.0);
+        let spans: Vec<(f64, f64)> = phrases.iter().map(|p| (p.start_beat, p.end_beat)).collect();
+        assert_eq!(spans, [(7.0, 9.0), (cell_base + 3.0, cell_base + 5.0)]);
+    }
+
     #[test]
     fn cells_stay_after_the_arrangement_even_when_it_is_empty() {
         // アレンジのクリップが 1 つも無い (= セルだけのトラック) でも、原点は必ず

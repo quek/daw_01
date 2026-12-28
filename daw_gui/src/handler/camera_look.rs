@@ -174,16 +174,17 @@ impl AppData {
             let left_beats = left(clip.is_cell(), c.start_beat, start - c.content_offset_beats);
             return Some(ShotClipEditor::Audio { clip, span: ShotSpan { left_beats, visible_beats } });
         }
-        let key = self.pianoroll_target_clip()?;
+        let shown = self.shown_pianoroll_clips();
+        let key = self.pianoroll_target_in(&shown)?;
         let (grid_w, grid_h) = self.cur.peph.last_pianoroll_grid_size;
         if grid_w < 1.0 || grid_h < 1.0 {
             return None;
         }
         let v = self.piano_roll_view_state();
         let clip = ShotClip::new(song, key, head);
-        let origin = self.pianoroll_scroll_origin();
+        let origin = self.pianoroll_origin_in(&shown);
         // セルはループの頭からの拍 (曲の頭を持たない)。
-        let zero = if clip.is_cell() { self.pianoroll_window_in(&self.shown_pianoroll_clips()).0 } else { head };
+        let zero = if clip.is_cell() { self.pianoroll_window_in(&shown).0 } else { head };
         let left_beats = origin + f64::from(v.scroll_beat) - zero;
         Some(ShotClipEditor::PianoRoll {
             clip,
@@ -406,7 +407,7 @@ impl AppData {
                     zoom_x,
                     zoom_y: clamp_piano_roll_zoom_y(grid_h / visible_pitches),
                     top_pitch: (*top_pitch).clamp(11, 127),
-                    scroll_beat: (window.0 + start - origin).max(0.0) as f32,
+                    scroll_beat: ((window.0 + start).max(self.pianoroll_scroll_floor_in(&shown)) - origin) as f32,
                 };
                 if let Some(v) = self.piano_roll_view_entry_in(&shown) {
                     *v = view;

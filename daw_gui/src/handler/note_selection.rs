@@ -400,7 +400,7 @@ mod tests {
     use common::model::{Clip, ClipContent, ClipKey, LaneRef, MidiContent, Note, TimeSelection, Track};
     use common::scale::{Scale, ScaleChange};
 
-    use crate::app::{AppData, AppEvent, NoteKey, QuantizePitchTarget};
+    use crate::app::{AppData, AppEvent, NoteKey, NotePlacement, QuantizePitchTarget};
 
     /// `tracks` = トラックごとのノート `(拍, 長さ, pitch)` (id は並び順に 1 から)。1 本に頭 0 拍・64 拍のクリップを 1 つ
     /// ずつ置き、全部をピアノロールに出す。
@@ -449,7 +449,7 @@ mod tests {
         let (mut app, clips) = app_with_tracks(&[&[(0.0, 1.0, 60), (10.0, 1.0, 60)], &[(8.0, 1.0, 62)]]);
         let picked = [clips[0], clips[1]].map(|clip| NoteKey { clip, note: 1 });
         app.handle_event(AppEvent::SetNoteSelection(picked.to_vec()));
-        app.handle_event(AppEvent::SetNotePositions(vec![(picked[0], 20.0, 60), (picked[1], 28.0, 62)]));
+        app.handle_event(AppEvent::PlaceNotes(NotePlacement::moving([(picked[0], 20.0, 60), (picked[1], 28.0, 62)])));
         assert_eq!(app.selected_note_ids(), picked);
     }
 
@@ -554,12 +554,7 @@ mod launcher_cell_editing_tests {
         assert_eq!(app.shown_pianoroll_clips(), vec![cell], "空白クリック後も開いたまま");
 
         // ノートを選んで (= 面タグが Notes へ移る) から、もう一度空白クリック。
-        app.handle_event(AppEvent::AddNote {
-            key: cell,
-            start_beat: 1.0,
-            duration: 1.0,
-            pitch: 60,
-        });
+        app.handle_event(AppEvent::DrawNote { key: cell, at: 1.0, len: 1.0, pitch: 60, alt: false });
         assert_eq!(app.shown_pianoroll_clips(), vec![cell]);
         app.set_pianoroll_rect_selection(2.0, 2.0, 60, 60);
         assert_eq!(app.shown_pianoroll_clips(), vec![cell], "ノート選択を解除しても開いたまま");
@@ -576,12 +571,7 @@ mod launcher_cell_editing_tests {
         let arranged = put_arrangement_clip(&mut app);
         app.open_cell_editor(LauncherCellKey::Track(cell));
 
-        app.handle_event(AppEvent::AddNote {
-            key: cell,
-            start_beat: 1.0,
-            duration: 1.0,
-            pitch: 60,
-        });
+        app.handle_event(AppEvent::DrawNote { key: cell, at: 1.0, len: 1.0, pitch: 60, alt: false });
 
         assert_eq!(app.shown_pianoroll_clips(), vec![cell], "映るのはセルだけ");
         assert!(
@@ -666,12 +656,7 @@ mod launcher_cell_editing_tests {
         let mut app = build_app();
         let cell = seed_with_cell(&mut app);
         app.open_cell_editor(LauncherCellKey::Track(cell));
-        app.handle_event(AppEvent::AddNote {
-            key: cell,
-            start_beat: 1.0,
-            duration: 1.0,
-            pitch: 60,
-        });
+        app.handle_event(AppEvent::DrawNote { key: cell, at: 1.0, len: 1.0, pitch: 60, alt: false });
         app.set_pianoroll_rect_selection(0.5, 1.5, 59, 61);
 
         assert_eq!(app.shown_pianoroll_clips(), vec![cell], "ノートを囲んでもセルは開いたまま");
@@ -688,7 +673,7 @@ mod launcher_cell_editing_tests {
         let cell = seed_with_cell(&mut app);
         app.open_cell_editor(LauncherCellKey::Track(cell));
         for (start, pitch) in [(0.0, 60), (2.0, 60), (1.0, 64)] {
-            app.handle_event(AppEvent::AddNote { key: cell, start_beat: start, duration: 1.0, pitch });
+            app.handle_event(AppEvent::DrawNote { key: cell, at: start, len: 1.0, pitch, alt: false });
         }
         let row60 = LaneRef::KeyTrack { clip: cell, pitch: 60 };
         let row64 = LaneRef::KeyTrack { clip: cell, pitch: 64 };

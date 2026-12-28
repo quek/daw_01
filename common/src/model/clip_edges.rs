@@ -10,7 +10,8 @@
 //! - **リンクしたほかのクリップの見え方は変えない**。 中身を合わせると変わってしまうときは、先に自分だけの中身にする
 //!   ([`Song::own_content_before_change`])。
 //!
-//! ピアノロールとオーディオエディタの中の編集が窓からはみ出したときは [`Song::extend_clip_to`]。
+//! オーディオエディタとオートメーションの編集が窓からはみ出したときは [`Song::extend_clip_to`]、ピアノロールは
+//! [`Song::land_notes`]。
 
 use super::window_edit::on_timed_events;
 use super::{
