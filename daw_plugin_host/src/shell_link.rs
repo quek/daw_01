@@ -80,11 +80,11 @@ fn start_nested(notes: &mut Vec<Note>) -> (EditorShellMode, Option<ShellLink>) {
     set_nested_env(n);
     let wake: std::sync::Arc<OnceLock<crate::loop_wake::Wake>> = Default::default();
     let wake_for_shell = wake.clone();
-    let wake_fn = Box::new(move || {
+    let wake_fn = move || {
         if let Some(w) = wake_for_shell.get() {
             w.wake();
         }
-    });
+    };
     match prepared.spawn(wake_fn) {
         Ok(handle) => {
             let _ = COMMANDER.set(handle.commander());
@@ -170,6 +170,13 @@ impl CatchUp {
     }
 }
 
+/// wl-shell が終わった ([`ShellLink::poll`])。
+pub(crate) struct Lost {
+    pub reason: String,
+    /// session の compositor ごと失った。daw_gui も同じものに繋いでいるので、未保存の曲の控えを書いて終わるところ。
+    pub session: bool,
+}
+
 /// Ready を待つ上限 (§13.4 の 7)。
 const READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -206,7 +213,7 @@ impl ShellLink {
                 Some(editor_shell::ShellEvent::EditorPointer { down }) => self.pointer_change = Some(down),
                 Some(editor_shell::ShellEvent::CatchUp { seq }) => self.catch_up = Some(CatchUp::Draw(seq)),
                 Some(editor_shell::ShellEvent::Settle { seq }) => self.catch_up = Some(CatchUp::Settle(seq)),
-                Some(editor_shell::ShellEvent::Exited { reason }) => {
+                Some(editor_shell::ShellEvent::Exited { reason, .. }) => {
                     return Err(format!("wl-shell が Ready の前に終わった: {}", reason.as_deref().unwrap_or("(理由なし)")));
                 }
                 None => return Err(format!("wl-shell が {READY_TIMEOUT:?} 以内に Ready にならない")),
@@ -214,16 +221,17 @@ impl ShellLink {
         }
     }
 
-    /// 溜まった通知を見る。wl-shell が終わっていれば理由を返す (Xwayland の死 / panic。§11 の 3 行目)。
-    pub(crate) fn poll(&mut self) -> Option<String> {
+    /// 溜まった通知を見る。wl-shell が終わっていれば理由を返す (Xwayland の死 / panic / session の compositor の喪失。§11)。
+    pub(crate) fn poll(&mut self) -> Option<Lost> {
         while let Some(ev) = self.handle.try_recv() {
             match ev {
                 editor_shell::ShellEvent::Ready => self.ready = true,
                 editor_shell::ShellEvent::EditorPointer { down } => self.pointer_change = Some(down),
                 editor_shell::ShellEvent::CatchUp { seq } => self.catch_up = Some(CatchUp::Draw(seq)),
                 editor_shell::ShellEvent::Settle { seq } => self.catch_up = Some(CatchUp::Settle(seq)),
-                editor_shell::ShellEvent::Exited { reason } => {
-                    return Some(reason.unwrap_or_else(|| "wl-shell が終わった".into()));
+                editor_shell::ShellEvent::Exited { reason, parent_lost } => {
+                    let reason = reason.unwrap_or_else(|| "wl-shell が終わった".into());
+                    return Some(Lost { reason, session: parent_lost });
                 }
             }
         }

@@ -143,23 +143,33 @@ pub(crate) async fn run(early: Early) -> Result<()> {
     // plugin-main が終わるのは普通 `pipe_loop` が終わった後 (下の `plugin_thread.shutdown()` が頼む)。先に
     // 終わったら **自分から終わった** (worker の wedge / panic): 命令を受ける
     // 相手がもう居ないので、pipe を開いたまま残らずにプロセスを終えて daw_gui の respawn に任せる
-    // (`plugin_thread` の module doc)。`None` = panic (送らずに sender が落ちた)。
+    // (`plugin_thread` の module doc)。`None` = panic (送らずに sender が落ちた)。`SessionLost` だけは終わる前に来る。
+    let mut io = std::pin::pin!(pipe_loop(pipe, plugin_thread.sender(), evt_rx));
     let early_exit = tokio::select! {
-        () = pipe_loop(pipe, plugin_thread.sender(), evt_rx) => None,
+        () = &mut io => None,
         exit = &mut exit_rx => Some(exit.ok()),
     };
+    if early_exit == Some(Some(MainLoopExit::SessionLost)) {
+        // daw_gui が控えを書き終えて居なくなる (pipe が切れる) まで、応答を返し続ける。
+        let gui_ended = tokio::time::timeout(plugin_thread::SESSION_LOST_LIMIT, io).await.is_ok();
+        tracing::info!(gui_ended, "answered daw_gui after losing the session compositor");
+    }
     match early_exit {
         Some(Some(MainLoopExit::Wedged)) => plugin_thread::terminate_wedged(log_guard),
-        Some(Some(MainLoopExit::EditorShellLost)) => plugin_thread::terminate_editor_shell_lost(log_guard),
+        Some(Some(MainLoopExit::EditorShellLost | MainLoopExit::SessionLost)) => plugin_thread::terminate_editor_shell_lost(log_guard),
         Some(exit) => {
             tracing::error!(?exit, "plugin-main thread ended on its own; exiting daw_plugin_host so daw_gui respawns it");
         }
         None => tracing::info!("daw_plugin_host shutting down"),
     }
     plugin_thread.shutdown();
-    // 終了要求で畳んだときに worker が固まっていた場合も、普通の終了 (共有ライブラリの後始末) を通さない。
-    if early_exit.is_none() && matches!(exit_rx.try_recv(), Ok(MainLoopExit::Wedged)) {
-        plugin_thread::terminate_wedged(log_guard);
+    // 終了要求と同時に worker が固まった / editor shell を失った場合も、普通の終了 (共有ライブラリの後始末) を通さない。
+    if early_exit.is_none() {
+        match exit_rx.try_recv() {
+            Ok(MainLoopExit::Wedged) => plugin_thread::terminate_wedged(log_guard),
+            Ok(MainLoopExit::EditorShellLost | MainLoopExit::SessionLost) => plugin_thread::terminate_editor_shell_lost(log_guard),
+            Ok(MainLoopExit::Normal) | Err(_) => {}
+        }
     }
     tracing::info!("daw_plugin_host exiting");
     Ok(())

@@ -2,7 +2,7 @@
 
 use std::sync::mpsc;
 
-use common::protocol::{AudioSession, PluginEvent};
+use common::protocol::{AudioSession, PluginCommand, PluginEvent};
 use tokio::sync::mpsc as tmpsc;
 
 use crate::host_notify::{HostNotify, NotifySender};
@@ -18,6 +18,7 @@ pub(crate) fn plugin_main_loop(
     inbox: loop_wake::Inbox,
     wake: loop_wake::Wake,
     mut shell: Option<ShellLink>,
+    report: &mut dyn FnMut(MainLoopExit),
 ) -> MainLoopExit {
     // `--editor-shell nested`: :N の XWM が動くまで :N に触らない (GUI の open も LoadSong の読み込みも、この後の
     // 命令の処理で起きる。handshake は待たない)。
@@ -46,8 +47,8 @@ pub(crate) fn plugin_main_loop(
     // plugin-main 自身の周期 timer (ARA の notify / 鍵盤の名前 / プラグインの idle)。要るときだけ回す。
     let mut timers = os_loop::HostTimers::new();
 
-    // (r.md #61) 抜け方は 4 通り (cmd channel 切断 / `HostMsg::Shutdown` / worker の wedge /
-    // editor shell の喪失) あるが、**後始末は loop の直後 1 箇所**に集約する。
+    // (r.md #61) 抜け方は 5 通り (cmd channel 切断 / `HostMsg::Shutdown` / worker の wedge /
+    // editor shell の喪失 / session の compositor の喪失) あるが、**後始末は loop の直後 1 箇所**に集約する。
     let exit_reason = 'main: loop {
         loop {
             let msg = match cmd_rx.try_recv() {
@@ -71,10 +72,10 @@ pub(crate) fn plugin_main_loop(
         }
 
         if let Some(s) = &mut shell
-            && let Some(reason) = s.poll()
+            && let Some(lost) = s.poll()
         {
-            tracing::error!(%reason, "editor shell lost");
-            break 'main EDITOR_SHELL_LOST_REASON;
+            tracing::error!(reason = %lost.reason, session = lost.session, "editor shell lost");
+            break 'main if lost.session { SESSION_LOST_REASON } else { EDITOR_SHELL_LOST_REASON };
         }
         if let Some(s) = &mut shell
             && let Some(down) = s.take_pointer_change()
@@ -113,14 +114,22 @@ pub(crate) fn plugin_main_loop(
     };
 
     timers.stop_all();
-    if exit_reason == WEDGED_REASON || exit_reason == EDITOR_SHELL_LOST_REASON {
+    if exit_reason == SESSION_LOST_REASON {
+        report(MainLoopExit::SessionLost);
+        answer_state_requests(&mut host, &cmd_rx);
+    }
+    if matches!(exit_reason, WEDGED_REASON | EDITOR_SHELL_LOST_REASON | SESSION_LOST_REASON) {
         // ほかの plugin を畳まずに抜ける: 固まったスレッドが握っているロックを teardown が待つと (同じ DSO の
         // 別 instance など)、ここから戻れず、プロセスが終わらない。すぐ `terminate_wedged` に渡す。
         tracing::error!(reason = exit_reason, "plugin-main thread exiting without teardown");
         std::mem::forget(host);
         // 登録簿に残った VST3 の handler も `release` しない (プラグインのコードへ入らない — 同じ理由)。
         run_loop.leak();
-        return if exit_reason == WEDGED_REASON { MainLoopExit::Wedged } else { MainLoopExit::EditorShellLost };
+        return match exit_reason {
+            WEDGED_REASON => MainLoopExit::Wedged,
+            SESSION_LOST_REASON => MainLoopExit::SessionLost,
+            _ => MainLoopExit::EditorShellLost,
+        };
     }
     let wedged = host.shutdown();
     // エディタ (X の窓) を全部畳んだ後で、私設の Xwayland ごと止める。
@@ -137,4 +146,19 @@ const WEDGED_REASON: &str = "worker wedged in plugin process()";
 /// [`plugin_main_loop`] が「入れ子の compositor が終わった」で抜けるときの理由 (wedge と同じく畳まずに抜ける:
 /// プラグインの X の接続は既に切れている)。
 const EDITOR_SHELL_LOST_REASON: &str = "editor shell lost";
+
+/// [`plugin_main_loop`] が「session の compositor が終わった」で抜けるときの理由 (同じく畳まない)。
+const SESSION_LOST_REASON: &str = "session compositor lost";
+
+/// session の compositor を失った後: daw_gui が未保存の曲の控えに入れる plugin の state だけを返す。プロセスは
+/// `startup::run` が、daw_gui が終わる (pipe が切れる) か上限が来たときに終える (ここへ戻らなくてよい)。
+///
+/// ほかの命令は捨て、窓の event もプラグインの fd / タイマーも回さない — 画面はもう無く、触らせても固まる機会が増えるだけ。
+fn answer_state_requests(host: &mut PluginHost, cmd_rx: &mpsc::Receiver<HostMsg>) {
+    while let Ok(HostMsg::Cmd(cmd)) = cmd_rx.recv() {
+        if matches!(cmd, PluginCommand::RequestAllStates { .. }) {
+            host.handle_command(cmd);
+        }
+    }
+}
 

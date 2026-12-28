@@ -182,11 +182,11 @@ impl Prepared {
     }
 
     /// §13.4 の 5: wl-shell のスレッドを起こす。`wake` は通知を積んだ後に plugin-main を起こす口。
-    pub fn spawn(self, wake: Box<dyn Fn() + Send>) -> std::io::Result<ShellHandle> {
+    pub fn spawn(self, wake: impl Fn() + Send + Sync + 'static) -> std::io::Result<ShellHandle> {
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (evt_tx, events) = mpsc::channel();
         let (ping, ping_source) = calloop::ping::make_ping()?;
-        let link = shell::Link { tx: evt_tx, wake };
+        let link = shell::Link { tx: evt_tx, wake: std::sync::Arc::new(wake) };
         let thread = std::thread::Builder::new()
             .name("wl-shell".into())
             .spawn(move || shell::run_guarded(self, cmd_rx, ping_source, link))?;

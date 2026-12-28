@@ -35,7 +35,7 @@ fn run() -> i32 {
     let n = prepared.display_number();
     // SAFETY: ここまでスレッドは main 1 本だけ (§13.4 の 4)。
     unsafe { std::env::set_var("DISPLAY", format!(":{n}")) };
-    let shell = match prepared.spawn(Box::new(|| {})) {
+    let shell = match prepared.spawn(|| {}) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("wl-shell を起こせない: {e}");
@@ -64,7 +64,7 @@ fn run() -> i32 {
     });
     let status =
         std::process::Command::new(&cmd[0]).args(&cmd[1..]).stdin(std::process::Stdio::null()).status();
-    if let Some(ShellEvent::Exited { reason }) = shell.try_recv() {
+    if let Some(ShellEvent::Exited { reason, .. }) = shell.try_recv() {
         eprintln!("wl-shell が先に終わった: {reason:?}");
         return 4;
     }
