@@ -689,6 +689,7 @@ fn carrying_devices_keeps_unrelated_existing_sidechain_routes() {
 /// 運び込んだ配線が循環するときは落とし、落とした本数を status に出す。
 #[test]
 fn carrying_a_cyclic_sidechain_route_drops_it_with_a_status() {
+    use daw_gui::event_clipboard::{ClipboardEvent, PasteContent, PasteOrigin};
     use common::model::{ChainRef, NativeKind, TapSource};
     let (mut app, _audio_rx, _plugin_rx, _proxy) = build_app();
     let g = app.cur.song_doc.song().tracks[0].id;
@@ -700,6 +701,17 @@ fn carrying_a_cyclic_sidechain_route_drops_it_with_a_status() {
     let added = app.cur.selection.selected_device_ids[0];
     app.handle_event(AppEvent::Device(DeviceEvent::SetSidechainSource { device_id: added, port: 0, source: Some(TapSource::Track(g)) }));
     assert!(app.cur.song_doc.song().native_by_id(added).expect("added").aux_input.is_some());
+
+    // G の子へ貼っても循環する。貼った数の後に、落とした知らせが続く。
+    let device = common::model::Device::Native(*app.cur.song_doc.song().native_by_id(added).expect("added"));
+    let copy = daw_gui::clipboard::DeviceCopy { order: 0, source_track: x, device };
+    let source_project_id = app.cur.song_doc.song().project_id;
+    app.handle_event(AppEvent::Clipboard(ClipboardEvent::Paste {
+        content: PasteContent::Devices { devices: vec![copy], source_project_id, dest_track: child },
+        origin: PasteOrigin::Clipboard,
+    }));
+    let status = &app.ui_ephemeral.status_message;
+    assert!(status.starts_with("貼り付け: 1") && status.ends_with("外しました"), "{status}");
 
     // G の子へ運ぶと G←child←G で循環するので、運び込んだ配線だけ落ちる。
     app.handle_event(AppEvent::Device(DeviceEvent::RelocateDevices(RelocateDevices {
