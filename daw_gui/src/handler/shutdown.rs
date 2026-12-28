@@ -228,6 +228,10 @@ impl AppData {
     fn finish_shutdown(&mut self) {
         // 書き出しの完了の知らせは、終了に入ると届かない。
         self.for_each_tab(AppData::remove_export_temp_wav);
+        // 期限を過ぎたときは daw_audio がまだ書いていることがあり、消しても作り直されうる (残したものは、保存のときの掃除 `sweep_bundle` が拾う)。
+        if !self.shutdown.forced() {
+            self.for_each_tab(AppData::remove_unfinished_bakes);
+        }
         self.for_each_tab(|app| {
             drop(app.cur.transport.pending_video_export.take().and_then(|p| p.capture).map(crate::editor_reel::EditorCapture::finish));
         });
