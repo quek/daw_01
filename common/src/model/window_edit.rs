@@ -365,7 +365,8 @@ impl Song {
     }
 
     /// `clip` の窓の端 `edge` に接する audio の片のランプ `(長さ, 端の外へ張り出している分)`。 重なる片がいくつも接して
-    /// いれば、最も張り出しているもの。
+    /// いれば、張り出しているうち最も短いもの (無ければ張り出しの無いもの) — 長い fade の途中で割った片の続きを、
+    /// クロスフェードの長さと取り違えない。
     fn ramp_at_window_edge(&self, clip: &Clip, edge: FadeEdge) -> Option<(f64, f64)> {
         let at = edge.of(clip.content_window());
         let fades = self.clip_contents.get(&clip.content_id)?.audio_events()?.iter().map(TimedEvent::fade);
@@ -373,7 +374,7 @@ impl Song {
             .filter(|fade| same_beat(edge.of(fade.span()), at))
             .map(|fade| fade.ramp(edge))
             .filter(|ramp| ramp.0 > 0.0)
-            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .min_by(|a, b| (a.1 <= 0.0).cmp(&(b.1 <= 0.0)).then(a.1.total_cmp(&b.1)))
     }
 
     /// クリップ `key` の窓の端 (`at_end` = 末尾、`false` = 先頭) で audio の片が鳴っているか (窓に見えている片が

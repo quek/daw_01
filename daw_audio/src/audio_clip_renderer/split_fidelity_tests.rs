@@ -564,7 +564,7 @@ fn 素材が片側にしか無いクロスフェードも境界で途切れな�
         song
     };
     // (いつ, 何をするか): クロスフェードを掛ける前か後か。
-    let edits: [(bool, Edit); 8] = [
+    let edits: [(bool, Edit); 11] = [
         (false, ("掛けただけ", |_| {})),
         (true, ("境界の片をエディタで割ってから掛ける", |s| {
             s.cut_clip_contents(&[(CLIP, vec![1.5]), (NEXT, vec![0.5])]);
@@ -585,10 +585,26 @@ fn 素材が片側にしか無いクロスフェードも境界で途切れな�
             s.set_clip_fade(NEXT, 0, |f| f.with_beats(FadeEdge::Out, 0.5));
         })),
         (false, ("前を割る", |s| {
-            s.split_clip(CLIP, &[1.0]);
+            assert_eq!(s.split_clip(CLIP, &[1.5]).len(), 2);
         })),
         (false, ("後ろを割る", |s| {
-            s.split_clip(NEXT, &[1.0]);
+            assert_eq!(s.split_clip(NEXT, &[2.5]).len(), 2);
+        })),
+        (false, ("クリップの並びが拍の順でない", |s| s.tracks[0].clips.reverse())),
+        (false, ("後ろだけがテンポに合わせて縮む", |s| {
+            let next = s.tracks[0].clips[1].content_id;
+            let Some(ClipContent::Audio(audio)) = s.clip_contents.get_mut(&next) else { panic!("audio") };
+            audio.events[0].stretch_mode = StretchMode::Raw;
+            s.rescale_raw_clips_for_bpm(120.0, 90.0);
+            assert_eq!(s.tracks[0].clips[1].length_beats, 1.5);
+        })),
+        (false, ("後ろの右端にも続けて掛ける", |s| {
+            let third = Clip { id: 3, start_beat: 3.5, length_beats: 0.5, ..s.tracks[0].clips[1].clone() };
+            s.trim_clip(NEXT, |c| c.length_beats = 1.5);
+            s.tracks[0].clips.push(third);
+            let third = ClipKey { track_id: 1, clip_id: 3 };
+            s.unshare_clip(third);
+            assert!(s.crossfade_adjacent(NEXT, third, 0.25).applied);
         })),
     ];
     for tail_only in [true, false] {
@@ -631,6 +647,27 @@ fn 境界に重なる別の片はクロスフェードに乗って漏れない()
     assert!((at(1.5) - 2.0).abs() < 1e-3, "前提: 前は 2 つ重なって鳴る ({})", at(1.5));
     for beat in [2.01, 2.05, 2.1, 2.5] {
         assert!((at(beat) - 1.0).abs() < 1e-3, "拍 {beat}: {} (重なる片が境界の先へ漏れている)", at(beat));
+    }
+}
+
+/// 長い fade の途中で割った片が境界に重なっていても、クロスフェードの長さはその fade の残りにはならない。
+#[test]
+fn 重なる片の長い_fade_の残りはクロスフェードに乗らない() {
+    let mut song = Scene::new(event(StretchMode::Repitch, 4.0), constant_source()).song();
+    let content_id = song.tracks[0].clips[0].content_id;
+    let Some(ClipContent::Audio(audio)) = song.clip_contents.get_mut(&content_id) else { panic!("audio") };
+    let faded = AudioEvent { fade_in_beats: 3.0, fade_out_beats: 3.0, ..audio.events[0].clone() };
+    audio.adopt_events(vec![faded]);
+    song.split_clip(CLIP, &[2.0]);
+    let before = heard_gain(&song, 4.5);
+    assert!(song.crossfade_adjacent(CLIP, NEXT, 0.25).applied, "前提: 掛かる");
+    let after = heard_gain(&song, 4.5);
+    for i in (50..after.len()).step_by(100) {
+        let beat = i as f64 / BEAT_FRAMES;
+        // ランプは境界の前後 0.125 拍。
+        if (beat - 2.0).abs() > 0.13 {
+            assert!((after[i] - before[i]).abs() < 1e-3, "拍 {beat:.3}: 掛ける前 {} / 後 {}", before[i], after[i]);
+        }
     }
 }
 
