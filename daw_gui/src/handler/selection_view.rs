@@ -8,7 +8,7 @@ use crate::app_types::*;
 use crate::event::AppEvent;
 use crate::event_device::DeviceEvent;
 use crate::event_launcher::LauncherEvent;
-use crate::note_ops::{edit_notes, resolve_note_overlaps};
+use crate::note_ops::edit_notes;
 use common::model::Note;
 
 /// 生きているクリップ 1 本: 住所と、その持ち主のトラック / クリップ本体 (歩いたときに引いたもの。引き直さない)。
@@ -733,15 +733,10 @@ impl AppData {
     }
 
     /// クリップ `r` の content のノートを書き換え (`edits` = `(ノートの id, 値)` を `set` で書く)、書いたノートを勝者として
-    /// 同じ音程の重なりを解消する ([`resolve_note_overlaps`])。複数クリップのノート編集の共通の書き込み口
+    /// 同じ音程の重なりを解消する ([`common::model::Song::rewrite_notes`])。複数クリップのノート編集の共通の書き込み口
     /// (選択の追従は [`Self::keep_note_selection`])。
     pub(crate) fn edit_clip_notes<T>(&mut self, r: ClipKey, edits: Vec<(u32, T)>, set: impl FnMut(&mut Note, T)) {
-        self.edit_song(move |song| {
-            if let Some(notes) = song.notes_in_clip_mut(r) {
-                let written = edit_notes(notes, edits, set);
-                resolve_note_overlaps(notes, &written);
-            }
-        });
+        self.edit_song_checked(move |song| song.rewrite_notes(r, |notes| Some(edit_notes(notes, edits, set))));
     }
 
     /// クリップの **content 原点** の song-absolute 拍。content-local note ⇄
@@ -956,7 +951,7 @@ impl AppData {
             if let Some(tid) = self.time_selection_home_track() {
                 self.select_track(tid);
             }
-            self.cur.recording.step_cursor_beat = 0.0;
+            self.cur.recording.step_cursor = None;
             return;
         }
         self.apply_clip_range(&[target], true);
@@ -987,7 +982,7 @@ impl AppData {
     fn apply_clip_range(&mut self, targets: &[ClipKey], jump_view: bool) {
         let next = clip_range(self.cur.song_doc.song(), targets);
         self.set_time_selection(next);
-        self.cur.recording.step_cursor_beat = 0.0;
+        self.cur.recording.step_cursor = None;
         if jump_view
             && let Some(p) = self.selected_clip_ref()
             && !self.cur.view.look.piano_roll_views.contains_key(&p)

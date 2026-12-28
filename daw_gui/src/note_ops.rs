@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use common::model::{Clip, ClipKey, DEFAULT_NOTE_VELOCITY, MIN_NOTE_LEN_BEATS, Note, NoteSource, NoteWant, Song};
 pub use common::model::NoteKey;
-pub(crate) use common::model::{edit_notes, place_notes, resolve_note_overlaps};
+pub(crate) use common::model::{edit_notes, resolve_note_overlaps};
 
 /// ノートを置く操作の種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

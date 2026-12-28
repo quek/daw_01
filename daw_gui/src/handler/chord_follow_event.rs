@@ -559,7 +559,7 @@ mod tests {
         let (track_id, clips) = linked_triads(&mut app, ChordFollow::Narrow);
         app.cur.transport.playhead_beat = Some(0.0); // Am の上 (D は E へ寄る)
         app.set_clip_selection(vec![crate::app::ClipKey { track_id, clip_id: clips[1] }]);
-        app.cur.recording.step_cursor_beat = 3.0; // 拍 11 = F の箱 (D は C へ寄る)
+        app.cur.recording.step_cursor = Some((crate::app::ClipKey { track_id, clip_id: clips[1] }, 3.0)); // 拍 11 = F の箱 (D は C へ寄る)
         app.step_input_note_on(62, 100);
         let song = app.cur.song_doc.song();
         let clip = song.track_by_id(track_id).and_then(|t| t.clip_by_id(clips[1])).expect("clip");
@@ -665,7 +665,7 @@ mod tests {
             song.clip_notes(clip).iter().find(|n| n.start_beat == beat).expect("書いたノート").clone()
         };
         // MIDI 入力: カーソル 3.0 (拍 11 = F の箱) で D (62) → C (60)。
-        app.cur.recording.step_cursor_beat = 3.0;
+        app.cur.recording.step_cursor = Some((crate::app::ClipKey { track_id, clip_id: clips[1] }, 3.0));
         monitored(&mut rx);
         app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 62, velocity: 100 });
         app.handle_event(AppEvent::MidiNoteOff { channel: 0, pitch: 62 });
@@ -673,7 +673,7 @@ mod tests {
         assert_eq!((monitored(&mut rx), note.pitch), (vec![60], 60), "MIDI 入力: モニター = 書いた音");
         assert_eq!(app.clip_sounding_keys(track_id, clips[1]).expect("keys").key(&note), Some(60), "再生も同じ");
         // 仮想鍵盤 (カーソルトラック宛): カーソル 2.0 (拍 10 = F の箱) で B (71) → C (72)。
-        app.cur.recording.step_cursor_beat = 2.0;
+        app.cur.recording.step_cursor = Some((crate::app::ClipKey { track_id, clip_id: clips[1] }, 2.0));
         app.handle_event(AppEvent::VirtualKeyboard(VirtualKeyboardEvent::MousePitch(Some(71))));
         app.handle_event(AppEvent::VirtualKeyboard(VirtualKeyboardEvent::MousePitch(None)));
         assert_eq!((monitored(&mut rx), written_at(&app, clips[1], 2.0).pitch), (vec![72], 72), "仮想鍵盤も同じ");
@@ -694,7 +694,7 @@ mod tests {
         let cell = crate::app::ClipKey { track_id, clip_id: cell_id };
         app.set_launcher_cell_selection(&[crate::event_launcher::LauncherCellKey::Track(cell)]);
         assert_eq!(app.selected_clip_ref(), Some(cell));
-        app.cur.recording.step_cursor_beat = 1.0;
+        app.cur.recording.step_cursor = Some((cell, 1.0));
         app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 62, velocity: 100 });
         app.handle_event(AppEvent::MidiNoteOff { channel: 0, pitch: 62 });
         assert_eq!((monitored(&mut rx), written_at(&app, cell_id, 1.0).pitch), (vec![62], 62), "セルは弾いた音");

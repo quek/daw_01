@@ -2,7 +2,7 @@
 //! の分割表に従って app.rs の AppData から機械移送したフィールド群。
 use std::sync::Arc;
 
-use common::model::NoteLanding;
+use common::model::{ClipKey, NoteLanding};
 
 use crate::handler::automation_record::RecordingKey;
 
@@ -171,7 +171,9 @@ pub struct RecordingState {
     /// ピアノロールで掴んでいるノートの発音 (`handler::note_audition`)。session-only / Undo 対象外。
     pub drag_audition: Option<DragAuditionState>,
 
-    pub step_cursor_beat: f64,
+    /// ステップ入力で次に書く所 (書いているクリップと、その中身の拍)。`None` や別のクリップなら、窓の頭から
+    /// (`AppData::step_input_cursor`)。
+    pub step_cursor: Option<(ClipKey, f64)>,
     pub step_size_beats: f64,
     /// Phase 7 B5 (`docs/plan_scale.html` §5.2): Snap Live Input toggle。 ON
     /// のとき MIDI 録音中の note_on pitch を `Song.scale_at(playhead).snap(pitch)`

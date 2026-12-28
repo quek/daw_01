@@ -166,10 +166,11 @@ impl AppData {
         // 所属クリップごとに分配し、複数クリップに跨るノートをまとめて消す (1 event = 1 undo step)。
         self.for_each_note_clip_group(keys.iter().map(|&k| (k, ())), |app, r, items| {
             let gone: HashSet<u32> = items.into_iter().map(|(id, ())| id).collect();
-            app.edit_song(move |song| {
-                if let Some(notes) = song.notes_in_clip_mut(r) {
+            app.edit_song_checked(move |song| {
+                song.rewrite_notes(r, |notes| {
                     notes.retain(|n| !gone.contains(&n.id));
-                }
+                    Some(Vec::new())
+                })
             });
         });
     }
@@ -330,7 +331,7 @@ impl AppData {
         self.for_each_note_clip_group(selected.into_iter().map(|k| (k, ())), |app, key, items| {
             let ids: HashSet<u32> = items.into_iter().map(|(id, ())| id).collect();
             joined |= app.edit_song_checked(|song| {
-                song.notes_in_clip_mut(key).is_some_and(|notes| join_notes(notes, &ids))
+                song.rewrite_notes(key, |notes| join_notes(notes, &ids).then(|| ids.iter().copied().collect()))
             });
         });
         // (選択は範囲 1 本なので、ノートを結合しても指す先は変わらない。 捨てない。)
@@ -418,5 +419,28 @@ mod tests {
         };
         let starts: Vec<f64> = notes.iter().map(|n| n.start_beat).collect();
         assert_eq!(starts, vec![0.0, 8.0]);
+    }
+
+    /// 歌のノートを消すと、本文からもその字が抜け、残ったノートの字はずれない。
+    #[test]
+    fn 歌のノートを消すと本文の字も抜ける() {
+        let (mut app, a, _) = app_selecting_across_two_clips();
+        app.edit_song(|song| {
+            let note = |id: u32, lyric: &str| Note {
+                id,
+                start_beat: f64::from(id),
+                duration_beats: 1.0,
+                pitch: 60,
+                lyric: Some(lyric.into()),
+                ..Note::default()
+            };
+            let notes = vec![note(1, "さ"), note(2, "く"), note(3, "ら")];
+            let content = MidiContent { notes, next_note_id: 4, lyric_text: "さくら".into(), ..Default::default() };
+            song.clip_contents.insert(101, ClipContent::Midi(content));
+        });
+        app.delete_notes(&[NoteKey { clip: a, note: 2 }]);
+        let Some(ClipContent::Midi(content)) = app.cur.song_doc.song().clip_contents.get(&101) else { panic!("midi") };
+        assert_eq!(content.lyric_text, "さら");
+        assert_eq!(content.notes.iter().map(|n| n.lyric.as_deref()).collect::<Vec<_>>(), [Some("さ"), Some("ら")]);
     }
 }

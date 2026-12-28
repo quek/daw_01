@@ -3,14 +3,14 @@
 use std::collections::{HashMap, HashSet};
 
 use super::note_room::{EVERYWHERE, Span};
-use super::{BEAT_EPS, MidiContent, Note, at_or_after, beat_in_span};
+use super::{BEAT_EPS, Note, at_or_after, beat_in_span};
 
 pub(super) fn end_of(n: &Note) -> f64 {
     n.start_beat + n.duration_beats
 }
 
 /// `edits` = `(ノートの id, 値)` のノートを `f` で書き換える。戻り値は書いたノートの id
-/// ([`resolve_note_overlaps`] の勝者)。
+/// ([`resolve_visible_overlaps`] の勝者)。
 pub fn edit_notes<T>(
     notes: &mut [Note],
     edits: impl IntoIterator<Item = (u32, T)>,
@@ -25,21 +25,6 @@ pub fn edit_notes<T>(
         }
     }
     written
-}
-
-/// `src` に新しい id を振って `content` の末尾へ置き、置いたノートを勝者として重なりを解消する。戻り値は新しい id。
-pub fn place_notes(content: &mut MidiContent, src: impl IntoIterator<Item = Note>) -> Vec<u32> {
-    let placed: Vec<u32> = src
-        .into_iter()
-        .map(|n| {
-            // 元の id (別の content や複製元のもの) は使わない — id は content の中で一意。
-            let id = content.alloc_note_id();
-            content.notes.push(Note { id, ..n });
-            id
-        })
-        .collect();
-    resolve_note_overlaps(&mut content.notes, &placed);
-    placed
 }
 
 /// 同一ピッチの MIDI ノートが時間的に重ならない不変条件を強制する
@@ -165,6 +150,7 @@ fn yield_to(loser: &mut Note, (start, end): (f64, f64)) -> bool {
 mod tests {
     //! [`resolve_note_overlaps`] の規則 (`docs/plan_fixme_83_note_overlap.md`)。
     use super::*;
+    use crate::model::MidiContent;
 
     /// id は [`content`] が振る。
     fn note(start_beat: f64, duration_beats: f64, pitch: u8) -> Note {

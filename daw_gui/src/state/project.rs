@@ -934,7 +934,7 @@ impl ProjectState {
                 preview_note: None,
                 nudge_audition: None,
                 drag_audition: None,
-                step_cursor_beat: 0.0,
+                step_cursor: None,
                 step_size_beats: DEFAULT_NOTE_DURATION,
                 snap_live_input: false,
                 audio_takes: Vec::new(),

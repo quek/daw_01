@@ -370,4 +370,23 @@ mod tests {
         app.handle_event(AppEvent::QuantizeSelectedAutomationPoints { grid_beats: GRID });
         assert_eq!(times(&app, LANE_CONTENT), vec![(1, -3.0), (2, -2.0), (3, 0.0)]);
     }
+
+    /// 割った片の片方だけを直しても、もう片方でだけ見える同じ高さのノートは切れない。
+    #[test]
+    fn 割った片の片方を寄せても_もう片方のノートは切れない() {
+        let mut app = crate::test_support::headless_app();
+        let [left, right] = [1, 2].map(|clip_id| ClipKey { track_id: 1, clip_id });
+        app.edit_song(|song| {
+            song.tracks.clear();
+            let long = Note { duration_beats: 1.5, ..note(1, 3.3, 60) };
+            let notes = vec![long, note(2, 4.0, 60)];
+            song.clip_contents.insert(101, ClipContent::Midi(MidiContent { notes, next_note_id: 3, ..Default::default() }));
+            let clip = |id, at| Clip { id, start_beat: at, length_beats: 4.0, content_offset_beats: at, content_id: 101, ..Clip::default() };
+            song.tracks.push(Track { id: 1, clips: vec![clip(1, 0.0), clip(2, 4.0)], next_clip_id: 3, ..Track::default() });
+        });
+        app.quantize_clip_notes(left, GRID);
+        let song = app.cur.song_doc.song();
+        let notes = song.clip_notes(song.clip_by_key(right).expect("clip"));
+        assert_eq!(notes.iter().map(|n| (n.id, n.start_beat, n.duration_beats)).collect::<Vec<_>>(), [(1, 3.0, 1.5), (2, 4.0, 0.5)]);
+    }
 }

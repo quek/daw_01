@@ -616,6 +616,21 @@ impl Song {
         (landing.appeared, landing.silenced, landing.lost) = (appeared, silenced, lost);
     }
 
+    /// クリップ `key` の中身のノートを、窓も持ち主も変えずに書き換える (クオンタイズ・消す・結合)。`f` は書いたノートの id を
+    /// 返し (`None` = 何も変えない)、同じ高さで重なったらそちらが残る。歌詞の本文は、残ったノートの並びに合わせる。
+    /// 書いたら `true`。
+    pub fn rewrite_notes(&mut self, key: ClipKey, f: impl FnOnce(&mut Vec<Note>) -> Option<Vec<u32>>) -> bool {
+        let Some(id) = self.clip_by_key(key).map(|c| c.content_id) else { return false };
+        let Some(ClipContent::Midi(content)) = self.clip_contents.get(&id) else { return false };
+        let mut content = content.clone();
+        let Some(written) = f(&mut content.notes) else { return false };
+        resolve_visible_overlaps(&mut content.notes, &written, &self.content_windows(id, &[]));
+        let mut after = BTreeMap::from([(id, content)]);
+        self.carry_lyrics(&mut after, &HashMap::new());
+        self.clip_contents.extend(after.into_iter().map(|(id, content)| (id, ClipContent::Midi(content))));
+        true
+    }
+
     /// [`Self::plan_note_landing`] の結果を曲へ書く。返り値は置いたノート。
     pub fn land_notes(&mut self, landing: NoteLanding) -> Vec<PlacedNote> {
         for (id, content) in landing.contents {
