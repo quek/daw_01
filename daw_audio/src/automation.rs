@@ -20,7 +20,7 @@ use crate::launcher::{RowPhase, TrackRows};
 use crate::launcher::render::{lane_value, phase_at_frame, read_lane};
 
 /// `owner` の置き場の `target` を録音中か (録音中はカーブを評価せずノブの値を素通しする)。
-fn is_recording(recording_lanes: &RecordingLanes, owner: u32, target: &AutomationTarget) -> bool {
+pub(crate) fn is_recording(recording_lanes: &RecordingLanes, owner: u32, target: &AutomationTarget) -> bool {
     // `AutomationTarget` の clone は確保しない (中身は数値だけ)。
     !recording_lanes.is_empty() && recording_lanes.contains(&(owner, target.clone()))
 }

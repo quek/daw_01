@@ -73,7 +73,7 @@ pub(super) fn adsr_preview(cx: &ModBodyCtx<'_>, sid: u32, c: &common::model::Ads
     let now = MovedSource::at_playhead(cx, sid).map(|moved| AdsrPress { knobs: moved.params().adsr() });
     let width = still.total().max(now.map_or(0.0, AdsrPress::total)).max(1e-3);
     let front = now.unwrap_or(still);
-    let cursors = owner_track_voices(cx.app, sid).map(|v| front.cursor(width, cx.secs, v)).collect();
+    let cursors = owner_track_voices(cx.app, sid, cx.secs).map(|v| front.cursor(width, cx.secs, v)).collect();
     (front.line(width, 160), now.map(|_| still.line(width, 160)).into_iter().collect(), cursors)
 }
 

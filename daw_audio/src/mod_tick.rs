@@ -43,8 +43,10 @@ use common::song_index::SongIndex;
 /// これを引く — automation の段と変調の段は **同じ格子でなければならない**)。
 pub use common::mod_graph::MOD_TICK_FRAMES;
 use common::mod_plane::{ModPlane, ModTickPlane, ModTickPlaneRef};
-use common::model::{AutomationTarget, ModParam, ParamStoreAt, Song};
+use common::model::{AutomationTarget, MASTER_TRACK_ID, ModParam, ParamStoreAt, Song};
 
+use crate::automation::is_recording;
+use crate::engine_shared::RecordingLanes;
 use crate::graph::follower::FollowerHist;
 use crate::launcher::render::{lane_value, phase_at_frame};
 use crate::launcher::{RowPhase, RowSourceTable};
@@ -489,6 +491,7 @@ impl ModTickRunner {
                 prev_frame: before.saturating_sub(rem),
                 // 張り直した直後の最初の刻みは、その刻み自身で引く。
                 prev_beat: self.marks.last().map_or(beat, |m| m.beat),
+                recording: inputs.recording_lanes,
             };
             self.eval_tick(tempo, lanes, inputs, k, dt);
         }
@@ -686,6 +689,8 @@ pub struct TickInputs<'a> {
     pub env_of_slot: &'a [u16],
     /// トラックの並びの描画の状態。
     pub scratch: &'a [TrackScratch],
+    /// 録音中のレーン (書き出しには無い)。
+    pub recording_lanes: Option<&'a RecordingLanes>,
 }
 
 impl TickInputs<'_> {
@@ -714,16 +719,25 @@ struct LaneClock<'a> {
     /// 1 つ前の刻みの buffer 内 frame と拍 (ランチャーの行)。
     prev_frame: u32,
     prev_beat: f64,
+    recording: Option<&'a RecordingLanes>,
 }
 
 impl LaneClock<'_> {
-    /// 置き場 `at` の `target` のレーンの、この刻みの値 (有効なレーンが無ければ `None`)。
+    /// 置き場 `at` の `target` のレーンの、この刻みの値。有効なレーンが無いか、録音中なら `None` (= つまみの値で鳴らす。
+    /// 録っている線は、いま動かしている値より後ろにしか無い)。
     ///
     /// **ランチャーの行は 1 刻み前の位置で引く。** 刻みは buffer の末尾の先まで評価するが、そこで別のセルへ替わるかは次の
     /// buffer にならないと決まらない。この刻みの位置で引くと、替わり目が buffer の切れ目に重なったかどうかで値が変わり、
     /// 積分した位相が live と書き出しでずれたまま残る。1 つ前の刻みはどう切っても今の buffer の中にある。
     fn value(self, at: ParamStoreAt, target: &AutomationTarget) -> Option<f64> {
         let view = self.index.store(self.song, at).enabled_lane(target)?;
+        let owner = match at {
+            ParamStoreAt::Song => MASTER_TRACK_ID,
+            ParamStoreAt::Track(i) => self.song.tracks.get(i as usize)?.id,
+        };
+        if self.recording.is_some_and(|lanes| is_recording(lanes, owner, target)) {
+            return None;
+        }
         let phase = phase_at_frame(self.rows.store_rows(at).lane(view.pos), self.prev_frame);
         let beat = match phase {
             RowPhase::Arranger | RowPhase::Silent => self.beat,
@@ -778,6 +792,74 @@ mod tests {
     fn walk(song: &Song, chunks: &[u32]) -> Vec<f32> {
         let index = SongIndex::build(song);
         play(&mut runner(song, &index), song, &index, 0, chunks)
+    }
+
+    /// 録音中のレーンの線は外れ、つまみの値で鳴る。録り終えたら線へ戻る (どちらも計画の差し替えを待たない)。
+    #[test]
+    fn 録音中のレーンはつまみの値で鳴る() {
+        use common::model::{AdsrConfig, FollowerConfig, ModRate, ModRateMode, ModSource, ModSourceKind};
+        let source = |kind| ModSource { kind, ..lfo(1, 1, 2.0) };
+        let mut by_note = lfo(1, 1, 2.0);
+        if let ModSourceKind::Lfo(c) = &mut by_note.kind {
+            c.rate = ModRate { mode: ModRateMode::Sync, numerator: 1, denominator: 4, ..c.rate };
+        }
+        let follower = ModSourceKind::EnvelopeFollower { tap: None, follower: FollowerConfig { attack_ms: 20.0, ..FollowerConfig::default() } };
+        let adsr = ModSourceKind::Adsr(AdsrConfig { attack_ms: 20.0, ..AdsrConfig::default() });
+        // (ソース, つまみ, レーンの値)。
+        let cases = [
+            (lfo(1, 1, 2.0), ModParam::Rate, 5.0),
+            (by_note, ModParam::RateDiv, 0.0),
+            (lfo(1, 1, 2.0), ModParam::LfoPhase, 0.25),
+            (source(adsr), ModParam::AdsrAttack, 400.0),
+            (source(follower), ModParam::FollowerAttack, 400.0),
+        ];
+        for (src, param, line) in cases {
+            let bare = Song { tracks: vec![Track { id: 7, ..Track::default() }], mod_sources: vec![ModSource { owner_track_id: 7, ..src }], ..Song::default() };
+            let mut song = bare.clone();
+            let clip = curve_clip(&mut song, 1, 16.0, &[(0.0, line), (16.0, line)]);
+            let target = AutomationTarget::ModSourceParam { source_id: 1, param };
+            song.push_lane(7, AutomationLane { clips: vec![clip], ..AutomationLane::new(target.clone(), line) });
+            let after = |song: &Song, phases: &[bool]| {
+                let index = SongIndex::build(song);
+                let (mut r, mut launcher) = (runner(song, &index), LauncherRuntime::for_song(song));
+                let lanes = RecordingLanes::from([(7, target.clone())]);
+                for (k, &on) in (0u64..).zip(phases) {
+                    let span = BufferSpan::new(k as f64 * 0.04, 120.0, SR, 960);
+                    let rows = launcher.update(song, &index, span, LaunchQuantize::Off, true);
+                    let inputs = TickInputs { recording_lanes: on.then_some(&lanes), ..TickInputs::default() };
+                    r.run_buffer(song, &index, rows, k * 960, 960, SR, inputs);
+                }
+                r.rt.effective(0, param)
+            };
+            let (knob, drawn) = (after(&bare, &[false]), after(&song, &[false]));
+            assert!((knob - drawn).abs() > 0.1, "前提 {param:?}: {knob} {drawn}");
+            assert_eq!(after(&song, &[false, true]), knob, "{param:?}: 録音中");
+            assert_eq!(after(&song, &[true, false]), drawn, "{param:?}: 録り終えた");
+        }
+    }
+
+    /// 変調の深さのレーンも、録音中はつまみの深さで掛かる。
+    #[test]
+    fn 録音中の深さのレーンはつまみの深さで掛かる() {
+        let routing = common::model::ModRouting { id: 5, target: AutomationTarget::TrackBuiltin(common::model::TrackBuiltinParam::Volume), source_id: 1, depth: 0.7, polarity: common::model::Polarity::Unipolar, enabled: true };
+        let mut song = Song {
+            tracks: vec![Track { id: 7, mod_routings: vec![routing], ..Track::default() }],
+            mod_sources: vec![common::model::ModSource { owner_track_id: 7, ..lfo(1, 1, 2.0) }],
+            ..Song::default()
+        };
+        let clip = curve_clip(&mut song, 1, 16.0, &[(0.0, 0.1), (16.0, 0.1)]);
+        let target = AutomationTarget::ModRoutingDepth { routing_id: 5 };
+        song.push_lane(7, AutomationLane { clips: vec![clip], ..AutomationLane::new(target.clone(), 0.1) });
+        let index = SongIndex::build(&song);
+        let (mut r, mut launcher) = (runner(&song, &index), LauncherRuntime::for_song(&song));
+        let lanes = RecordingLanes::from([(7, target)]);
+        for (k, on, want) in [(0u64, false, 0.1), (1, true, 0.7), (2, false, 0.1)] {
+            let span = BufferSpan::new(k as f64 * 0.04, 120.0, SR, 960);
+            let rows = launcher.update(&song, &index, span, LaunchQuantize::Off, true);
+            let inputs = TickInputs { recording_lanes: on.then_some(&lanes), ..TickInputs::default() };
+            r.run_buffer(&song, &index, rows, k * 960, 960, SR, inputs);
+            assert_eq!(r.rt.depth_at(0), Some(want), "buffer {k}");
+        }
     }
 
     /// 画面へ出す位相は、添えた刻みの頭のもの (画面はそこから続けて描く)。写しを後から出しても、進んだ先の位相は混ざらない。
