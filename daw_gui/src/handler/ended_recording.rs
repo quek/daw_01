@@ -50,11 +50,17 @@ impl AppData {
 
     fn end_recording_for_render(&mut self, why: &'static str) {
         let recording = self.cur.recording.requested;
+        let transport = &mut self.cur.transport;
+        // 読み込み待ちで預かった録音は、まだ始まっていない: 再生ごとやめる (録音なしの再生だけが後から走り出さないように)。
+        let waiting = transport.pending_play_record.is_some();
+        if waiting {
+            (transport.pending_play, transport.pending_play_cell_from) = (None, None);
+        }
         self.close_recording_session();
         if !recording {
             return;
         }
-        self.cur.recording.ended_by_render |= self.cur.transport.is_playing;
+        self.cur.recording.ended_by_render = !waiting;
         let key = self.cur.key;
         let ended = self.ui_ephemeral.ended_recordings.get_or_insert_default();
         if !ended.tabs.contains(&key) {

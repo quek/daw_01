@@ -406,6 +406,7 @@ impl AppData {
         self.with_project(project, |app| {
             if outermost {
                 app.resume_lipsync();
+                app.resume_lyric_readings();
                 app.resume_after_plugin_loads();
                 // r.md #160: 読み込みが確定した plugin の「閉じるときに比べる基準」を取る。
                 app.request_plugin_state_baseline_if_due();
@@ -1621,6 +1622,7 @@ impl AppData {
                     count = singers.len(),
                     "VOICEVOX singers loaded"
                 );
+                self.voicevox.lyric_engine_silent &= singers.is_empty();
                 self.voicevox.singers = singers;
                 // Clip Inspector の 2 段 dropdown は `singers` を
                 // 直接読む (キャラ→style の階層が要るので flat cache は持たない)。
@@ -1641,6 +1643,7 @@ impl AppData {
             AppEvent::RefetchSingers => self.spawn_fetch_singers(),
             AppEvent::SpeakersLoaded(speakers) => {
                 tracing::info!(count = speakers.len(), "VOICEVOX talk speakers loaded");
+                self.voicevox.lyric_engine_silent &= speakers.is_empty();
                 self.voicevox.talk_speakers = speakers;
             }
             AppEvent::RefetchSpeakers => {

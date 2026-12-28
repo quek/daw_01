@@ -49,6 +49,8 @@ pub struct VoicevoxState {
     /// 聞かない)。答えが返れば (失敗も) 消す。答えを受けるタブが閉じられて返らなくても、
     /// [`LYRIC_READING_RETRY`] 経てば聞き直せる (この表はアプリ全体で 1 つ)。
     pub lyric_reading_inflight: std::collections::HashMap<String, std::time::Instant>,
+    /// 読みを聞いてもエンジンが応答しなかった。応答したと分かるまで、自分からは聞き直さない (歌詞を直したときは聞く)。
+    pub(crate) lyric_engine_silent: bool,
 }
 
 impl VoicevoxState {
@@ -66,7 +68,14 @@ impl VoicevoxState {
             spawned_engine: Arc::new(std::sync::Mutex::new(VoicevoxEngineSlot::default())),
             voicevox_launch_attempted: false,
             lyric_reading_inflight: std::collections::HashMap::new(),
+            lyric_engine_silent: false,
         }
+    }
+
+    /// 答えを待っている読みの数。
+    #[must_use]
+    pub fn lyric_readings_asked(&self) -> usize {
+        self.lyric_reading_inflight.values().filter(|t| t.elapsed() < LYRIC_READING_RETRY).count()
     }
 }
 

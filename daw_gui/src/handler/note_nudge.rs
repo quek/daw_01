@@ -133,19 +133,25 @@ impl AppData {
         Some(NudgeRun { after: before.clone(), before, notes, others, selection, locked, target, joined: Vec::new(), told: String::new() })
     }
 
-    /// 利用者の操作でない書き込み `edit` (届いた読みの流し込み。変えたら `true`) を、曲の全部の MIDI の中身に行う。続けて動かして
+    /// 利用者の操作でない書き込み `edit` (届いた読みの流し込み。変えたら `true`) を、曲の全部の MIDI の中身に行う。`undoable` なら
+    /// 取り消しの 1 段、でなければ派生データとして、取り消しの履歴の中の曲にも書く。続けて動かして
     /// いる途中なら、押し始めの控えにも同じことをする (続きは切れず、次の 1 押しで書き込みが戻ることもない)。書き出し中で曲に
     /// 入らないときは、控えにも入れない。
-    pub(super) fn edit_midi_contents_during_nudge(&mut self, edit: impl Fn(&mut MidiContent) -> bool) {
+    pub(super) fn edit_midi_contents_during_nudge(&mut self, undoable: bool, edit: impl Fn(&mut MidiContent) -> bool) {
         let song = self.cur.song_doc.song();
         let run = self.cur.peph.nudge_run.take().filter(|run| run.after.reread(song) == run.after);
-        self.edit_song_checked(|song| {
+        let write = |song: &mut common::model::Song| {
             let mut changed = false;
             for content in song.clip_contents.values_mut().filter_map(ClipContent::midi_mut) {
                 changed |= edit(content);
             }
             changed
-        });
+        };
+        if undoable {
+            self.edit_song_checked(write);
+        } else if self.write_derived_song(write) == Some(true) {
+            self.cur.song_doc.derived_content_changed();
+        }
         self.cur.peph.nudge_run = run.map(|mut run| {
             if !self.cur.song_doc.export_locked() {
                 run.before.contents_mut().for_each(|content| _ = edit(content));

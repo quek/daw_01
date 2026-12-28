@@ -569,8 +569,9 @@ impl JoinedLyrics {
 }
 
 /// 聞いた読み `(漢字など, かな)` のうち、本文がまだ知らないものを表に入れて流し込む。かなを変えるのは、その読みで受け持つ字が
-/// 変わった (分かった) ノートだけ ([`reflow`] と同じく、手で直したかなは戻らない)。表に入れたら `true`。
-pub fn add_readings(content: &mut crate::model::MidiContent, readings: &[(String, String)]) -> bool {
+/// 変わった (分かった) ノートだけ ([`reflow`] と同じく、手で直したかなは戻らない)。`keep_written` なら、そのうち本文から流した
+/// のでないかな (読みを待つ間に手で入れたかななど) が入っているノートも変えない。表に入れたら `true`。
+pub fn add_readings(content: &mut crate::model::MidiContent, readings: &[(String, String)], keep_written: bool) -> bool {
     let missing = missing_readings(&content.lyric_text, &content.lyric_readings);
     let new: Vec<_> = readings.iter().filter(|(surface, _)| missing.iter().any(|q| &q.surface == surface)).cloned().collect();
     if new.is_empty() {
@@ -578,17 +579,28 @@ pub fn add_readings(content: &mut crate::model::MidiContent, readings: &[(String
     }
     let was = align(&content.lyric_text, &content.lyric_readings, &content.notes);
     content.lyric_readings.extend(new);
-    reflow_slots(&was, content);
+    let from_text = |&(id, k): &(u32, usize)| {
+        let kana = content.notes.iter().find(|n| n.id == id).and_then(|n| n.lyric.as_deref()).unwrap_or_default();
+        kana.is_empty() || was.slots.get(k).is_some_and(|s| s.kana == kana)
+    };
+    let mut al = changed_slots(&was, content);
+    al.pairs.retain(|pair| !keep_written || from_text(pair));
+    write_kana(&al, &mut content.notes);
     true
 }
 
 /// ノートはそのままで本文か読みの表を変えた後 (前の対応 `was`)、受け持つ字が変わったノートだけにかなを書く。
 fn reflow_slots(was: &Alignment, now: &mut crate::model::MidiContent) {
+    write_kana(&changed_slots(was, now), &mut now.notes);
+}
+
+/// ノートはそのままで本文か読みの表を変えた後 (前の対応 `was`) の、受け持つ字が変わったノートの対応。
+fn changed_slots(was: &Alignment, now: &crate::model::MidiContent) -> Alignment {
     let mut al = align(&now.lyric_text, &now.lyric_readings, &now.notes);
     // ノートは同じなので、n 番目のノートはどちらでも n 番目の字を受け持つ。
     let slots = &al.slots;
     al.pairs.retain(|&(_, k)| was.slots.get(k).map(|s| &s.kana) != slots.get(k).map(|s| &s.kana));
-    write_kana(&al, &mut now.notes);
+    al
 }
 
 /// ノートの歌詞を `(id, 歌詞)` で直したときに、本文へ書き戻す (本文が空なら何もしない)。書き戻せない
