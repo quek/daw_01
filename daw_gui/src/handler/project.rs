@@ -671,8 +671,7 @@ impl AppData {
         // 置き換えられる Untitled (pristine) が未保存の間に持っていた autosave / 置き場を片付ける。
         self.install_song(loaded, Some(path.clone()), None, overlaps_resolved);
         if overlaps_resolved {
-            self.ui_ephemeral.status_message =
-                "重なっていたクリップを解消しました (上のクリップを優先。レーンは鳴っていた方を優先)".to_string();
+            self.set_status_beside_takes("重なっていたクリップを解消しました (上のクリップを優先。レーンは鳴っていた方を優先)".into());
         }
         self.list_sidecars_of_opened(&path);
         self.push_recent(path);
@@ -736,6 +735,7 @@ impl AppData {
         self.settle_load_report();
         // 歌詞の本文に、まだ聞いていない読み (漢字 / 助詞の「は」「へ」) があれば聞く。
         self.request_lyric_readings();
+        self.report_unfinished_takes_of_cur();
     }
 
     /// 消えた / 移動したファイルを Open Recent / Recently Saved から外す (Reaper と同じ:

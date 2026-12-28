@@ -174,3 +174,10 @@ pub struct RecordingState {
     /// (`AppData::audio_rec_tick`)。録音中に書き出しを始めると録音が閉じ、その結果が書き出しの最中に届く。
     pub deferred_audio_takes: Vec<common::audio_take::AudioTakesFinished>,
 }
+
+impl RecordingState {
+    /// 結果を待っている録音のファイル。
+    pub fn take_files(&self) -> impl Iterator<Item = &std::path::PathBuf> {
+        self.audio_takes.iter().flat_map(|t| &t.tracks).map(|p| &p.file)
+    }
+}

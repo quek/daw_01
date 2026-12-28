@@ -145,8 +145,7 @@ impl AppData {
         }
         // 開けなかったものがあれば、その理由 (`restore_recovery` の status) を残す。
         if reopened > 0 && failed == 0 {
-            self.ui_ephemeral.status_message =
-                format!("前回保存しなかったプロジェクトを開き直しました ({reopened} 件)");
+            self.set_status_beside_takes(format!("前回保存しなかったプロジェクトを開き直しました ({reopened} 件)"));
         }
     }
 }
