@@ -167,6 +167,11 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
             let cursor = app
                 .ui_ephemeral.plugin_picker_cursor
                 .min(visible.len().saturating_sub(1));
+            if app.ui_ephemeral.plugin_picker_reveal {
+                super::reveal_row(ui, "pp_list", list_rect, Some(cursor), &list_style, |app| {
+                    app.ui_ephemeral.plugin_picker_reveal = false;
+                });
+            }
             // row callback は label のみ描画 (背景は list_view が selected / hover /
             // 通常で塗り分けてくれる)。 旧来 `button_at` で row 全面を塗っていたため
             // 選択ハイライト (`row_bg_selected` = 青) が button bg に隠れて見えなかった。

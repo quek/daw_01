@@ -103,6 +103,13 @@ fn browse_body(app: &AppData, ui: &mut Ui<'_, AppData>, panel: Rect, d: &BrowseD
         return;
     }
     let style = ListViewStyle { row_height: 40.0, radius: 3.0, ..ListViewStyle::from_palette(p) };
+    if d.reveal {
+        super::reveal_row(ui, "tp_list", list, Some(d.cursor), &style, |app| {
+            if let Some(TrackPresetDialog::Browse(d)) = &mut app.ui_ephemeral.track_preset_dialog {
+                d.reveal = false;
+            }
+        });
+    }
     let resp = ui.list_view("tp_list", list, &visible, Some(d.cursor), &style, |ui, entry, _, row, selected| {
         preset_row(app, ui, d, entry, row, selected);
     });

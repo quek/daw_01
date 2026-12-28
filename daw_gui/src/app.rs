@@ -245,6 +245,7 @@ impl AppData {
                 is_plugin_picker_open: false,
                 plugin_picker_target: None,
                 plugin_picker_cursor: 0,
+                plugin_picker_reveal: false,
                 font_picker_families: Vec::new(),
                 font_picker_loading: false,
                 anim_epoch: std::time::Instant::now(),
@@ -1026,6 +1027,7 @@ impl AppData {
                     let new = (self.ui_ephemeral.plugin_picker_cursor as i32 + delta)
                         .clamp(0, len as i32 - 1) as usize;
                     self.ui_ephemeral.plugin_picker_cursor = new;
+                    self.ui_ephemeral.plugin_picker_reveal = true;
                 }
             }
             AppEvent::OpenFontPicker => self.open_font_picker(),

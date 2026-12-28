@@ -138,6 +138,8 @@ pub struct UiEphemeral {
     /// `plugin_picker_visible.get(cursor)` を確定する。 `refresh_picker_visible` が
     /// 呼ばれる度 (絞り込み再計算 / モーダル open / rescan 完了) に 0 にリセット。
     pub plugin_picker_cursor: usize,
+    /// 次の描画で、`plugin_picker_cursor` の行が見える所まで一覧を送る。
+    pub plugin_picker_reveal: bool,
 
     // -------- Font picker (Text クリップのフォント選択) ----------
     /// `available_font_families()` で列挙したシステムフォント名 (キャッシュ)。
