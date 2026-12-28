@@ -555,7 +555,7 @@ fn 描いた_fade_の線は鳴る音のゲインと一致する() {
         ("fade の途中から複製する", |s| s.duplicate_time_range(3.0, 5.5).is_some()),
         ("fade の途中で切って貼り戻す", |s| {
             let (copy, _) = s.cut_time_range(0.5, 3.0).expect("カット");
-            s.paste_time_range(0.5, &copy, true).is_some()
+            s.paste_time_range(0.5, &copy).is_some()
         }),
     ];
     for (what, edit) in times {

@@ -130,8 +130,8 @@ fn 時間を動かしても残った拍の中身は変わらない() {
         ("[20, 28) を複製", |s| s.duplicate_time_range(20.0, 28.0), &[(8.0, 8.0), (22.0, 22.0), (30.0, 22.0), (38.0, 30.0), (56.0, 48.0)]),
         ("帯 1 を拍 32 へ複製", |s| s.duplicate_section(1, 32.0), &[(8.0, 8.0), (24.0, 24.0), (40.0, 8.0), (56.0, 40.0)]),
         ("帯 2 を拍 32 へ複製", |s| s.duplicate_section(2, 32.0), &[(8.0, 8.0), (38.0, 22.0), (56.0, 40.0)]),
-        ("[20, 28) をカットして貼り戻す", |s| s.cut_time_range(20.0, 28.0).and_then(|(copy, _)| s.paste_time_range(20.0, &copy, true)), &[(8.0, 8.0), (22.0, 22.0), (30.0, 30.0)]),
-        ("帯 2 をカットして貼り戻す", |s| s.cut_time_range(16.0, 32.0).and_then(|(copy, _)| s.paste_time_range(16.0, &copy, true)), &[(8.0, 8.0), (18.0, 18.0), (22.0, 22.0), (40.0, 40.0)]),
+        ("[20, 28) をカットして貼り戻す", |s| s.cut_time_range(20.0, 28.0).and_then(|(copy, _)| s.paste_time_range(20.0, &copy)), &[(8.0, 8.0), (22.0, 22.0), (30.0, 30.0)]),
+        ("帯 2 をカットして貼り戻す", |s| s.cut_time_range(16.0, 32.0).and_then(|(copy, _)| s.paste_time_range(16.0, &copy)), &[(8.0, 8.0), (18.0, 18.0), (22.0, 22.0), (40.0, 40.0)]),
         ("帯 1 を拍 16 へ", |s| s.move_section(1, 16.0), &[(8.0, 24.0), (24.0, 8.0), (40.0, 40.0), (56.0, 56.0)]),
         ("帯 3 を拍 16 へ", |s| s.move_section(3, 16.0), &[(8.0, 8.0), (24.0, 40.0), (40.0, 56.0), (56.0, 24.0)]),
     ];
@@ -245,7 +245,7 @@ fn 時間の境目が曲線の途中でも値は変わらない() {
     // 切って貼り戻せば、全部の拍が元のまま。
     let mut song = base.clone();
     let (copy, _) = song.cut_time_range(6.0, 17.25).expect("カット");
-    song.paste_time_range(6.0, &copy.sanitized().expect("写し"), true).expect("貼り付け");
+    song.paste_time_range(6.0, &copy.sanitized().expect("写し")).expect("貼り付け");
     beats().for_each(|beat| same("カットして貼り戻す", &song, beat, values(&base, beat)));
 }
 
@@ -256,7 +256,7 @@ fn 曲の頭に時間を差し込んでも調は頭から効く() {
     for (copied, want) in [(vec![], vec![key(0.0, 3)]), (vec![key(0.0, 5)], vec![key(0.0, 5), key(4.0, 3)])] {
         let mut song = Song { scale_changes: vec![key(0.0, 3)], ..Song::default() };
         let copy = TimeRangeCopy { span_beats: 4.0, scale_changes: copied, ..TimeRangeCopy::default() };
-        song.paste_time_range(0.0, &copy, true).unwrap();
+        song.paste_time_range(0.0, &copy).unwrap();
         assert_eq!(song.scale_changes, want);
     }
 }
@@ -354,7 +354,7 @@ fn 隠れたノートだけが貼り先をまたぐならリンクは切れな�
     for (note_at, splits) in [(0.0, false), (2.0, true)] {
         let mut song = one_note_song(0.0, 6.0, 2.0, note_at, 6.0);
         let copy = song.copy_time_range(0.0, 6.0).unwrap();
-        song.paste_time_range(3.0, &copy, true).unwrap();
+        song.paste_time_range(3.0, &copy).unwrap();
         let content_at = |beat: f64| song.tracks[0].clips.iter().find(|c| c.start_beat == beat).unwrap().content_id;
         assert_eq!(content_at(0.0), content_at(9.0), "ノートの頭 {note_at}: 割れた片どうし");
         assert_eq!(content_at(0.0) == content_at(3.0), !splits, "ノートの頭 {note_at}: 元と貼ったもの");

@@ -4,7 +4,7 @@
 
 use super::camera_ops::PastedClips;
 use super::content_split::note_cuts;
-use super::{MediaManifest, MediaRemap};
+use super::MediaRemap;
 use super::*;
 use crate::timing::MAX_SONG_BEATS;
 
@@ -16,9 +16,7 @@ fn is_time_range(a: f64, b: f64) -> bool {
 /// 時間範囲 `[a, b)` の中身の写し。clipboard で運ぶ単位で、
 /// Duplicate Time はプロセス内でそのまま貼る。位置はすべて **範囲の先頭 `a` からの相対**。
 ///
-/// 貼り先は同じプロジェクトを前提にトラック id / レーン id で宛先を引く (無いものは
-/// 落とす)。content は `contents` に写しを持ち、貼り先に同じ content が現存すれば
-/// 共有 (linked)、無ければ写しから作る (`Song::alloc_content`)。
+/// 貼り先は写し元と同じ曲だけ ([`Song::paste_time_range`])。トラック / レーン / content は id で引く。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TimeRangeCopy {
     /// 範囲の長さ (拍)。貼るときに差し込む時間の長さ。
@@ -32,17 +30,13 @@ pub struct TimeRangeCopy {
     pub automation: Vec<(u32, u32, AutomationClip)>,
     /// 参照している content の写し (`content_id` → (content, 共有名))。
     pub contents: HashMap<ContentId, (ClipContent, String)>,
-    /// content が参照する媒体 (音源 / 映像 / 画像) の写し。別プロジェクトへ貼るとき
-    /// `Song::import_media` で取り込む (無いと `source_id` が宙に浮いて殻だけ貼られる)。
-    #[serde(default, skip_serializing_if = "MediaManifest::is_empty")]
-    pub media: MediaManifest,
     pub scale_changes: Vec<ScaleChange>,
     /// 範囲に完全に入っていたセクション帯 (`id` は貼り先で採番し直す)。
     pub sections: Vec<Section>,
     /// 範囲に詰めたコードトラックの箱 (`id` は貼り先で採番し直す)。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chords: Vec<ChordEvent>,
-    /// 範囲で効いていたカメラのショット。範囲の頭で割って作った写しは `id = 0`。同じプロジェクトへ貼るときだけ使う。
+    /// 範囲で効いていたカメラのショット。範囲の頭で割って作った写しは `id = 0`。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shots: Vec<Shot>,
 }
@@ -130,12 +124,11 @@ impl Song {
             }
             if let Some(content) = self.clip_contents.get(&cid) {
                 let name = self.clip_content_names.get(&cid).cloned().unwrap_or_default();
-                // 写しから content を作る貼り付け (別のプロジェクト / 元が消えた後) は、audio の take を元の編集から
+                // 写しから content を作る貼り付け (元が消えた後) は、audio の take を元の編集から
                 // 始める (`AudioEvent::take_origins`)。 現物を共有する貼り付けは写しを使わない。
                 out.contents.insert(cid, (content.copied_from(self.project_id, cid), name));
             }
         }
-        out.media = self.media_manifest_for(out.contents.values().map(|(c, _)| c));
         // 調は次の変化点まで続くので、範囲の頭で効いていた調も運ぶ。
         let head = self.scale_at(a).map(|sc| ScaleChange { beat: 0.0, ..*sc });
         let inside = self.scale_changes.iter().filter(|sc| cuts_span(sc.beat, a, b));
@@ -178,7 +171,7 @@ impl Song {
 
     /// `at` に `len` 拍の空き時間を差し込む (Live の Insert Silence)。`len <= 0` なら `None`。
     pub fn insert_time(&mut self, at: f64, len: f64) -> Option<Ripple> {
-        self.paste_time_range(at, &TimeRangeCopy { span_beats: len, ..Default::default() }, true)
+        self.paste_time_range(at, &TimeRangeCopy { span_beats: len, ..Default::default() })
     }
 
     /// `at` でノートが割れ、その後ろの片を `linked` (この後に content を共有したまま置くクリップ) の窓が鳴らすことになる
@@ -206,73 +199,60 @@ impl Song {
         }
     }
 
-    /// `copy` を `at` に**時間ごと**貼る (Live の Paste Time)。`copy.span_beats` の空き時間を
-    /// 差し込んでから中身を置く。`same_project` なら現存する content を共有 (linked)、
-    /// そうでなければ写しから作る。宛先のトラック / レーンが無い中身は落とす。
-    pub fn paste_time_range(
-        &mut self,
-        at: f64,
-        copy: &TimeRangeCopy,
-        same_project: bool,
-    ) -> Option<Ripple> {
+    /// `copy` を `at` に**時間ごと**貼る (Live の Paste Time)。`copy.span_beats` の空き時間を差し込んでから中身を置く。
+    /// 写し元と同じ曲だけに貼る: 現存する content は共有し (linked)、もう無ければ写しから作る。貼り先のトラック / レーンが
+    /// 無い中身は落とす (数は [`Self::missing_time_targets`])。
+    pub fn paste_time_range(&mut self, at: f64, copy: &TimeRangeCopy) -> Option<Ripple> {
         let len = copy.span_beats;
         if !(len.is_finite() && len > 0.0 && at.is_finite() && at >= 0.0) {
             return None;
         }
-        if same_project {
-            self.unshare_cut_notes(at, &copy.clips);
-        }
-        Some(self.ripple(Ripple::Insert { at, len }, |song| song.fill_time(at, copy, same_project)))
+        self.unshare_cut_notes(at, &copy.clips);
+        Some(self.ripple(Ripple::Insert { at, len }, |song| song.fill_time(at, copy)))
+    }
+
+    /// `copy` のうち、貼り先のトラック / レーンがもう無いクリップの数。
+    #[must_use]
+    pub fn missing_time_targets(&self, copy: &TimeRangeCopy) -> usize {
+        let clips = copy.clips.iter().filter(|(track, _)| self.track_by_id(*track).is_none()).count();
+        let lanes = copy.automation.iter().filter(|(track, lane, _)| self.automation_lane_by_key(*track, *lane).is_none());
+        clips + lanes.count()
     }
 
     /// 空けた時間へ `copy` の中身を置く ([`Song::paste_time_range`])。
-    fn fill_time(&mut self, at: f64, copy: &TimeRangeCopy, same_project: bool) {
-        // 別プロジェクトからなら媒体を先に取り込む (content の source_id を張り替える)。
-        let media_remap =
-            if same_project { MediaRemap::default() } else { self.import_media(&copy.media) };
+    fn fill_time(&mut self, at: f64, copy: &TimeRangeCopy) {
         let mut remap: HashMap<ContentId, ContentId> = HashMap::new();
-        let mut resolve = |song: &mut Song, cid: ContentId| -> Option<ContentId> {
-            if let Some(&new) = remap.get(&cid) {
-                return Some(new);
-            }
-            let new = if same_project && song.clip_contents.contains_key(&cid) {
-                cid
-            } else if let Some((content, name)) = copy.contents.get(&cid) {
-                song.import_content(content, name.clone(), &media_remap, |song, id| song.kept_track(same_project, id))
-            } else if same_project {
-                // 写しにも現物にも無い (未採番 content の手組み Song 等)。 同じプロジェクト
-                // なら id をそのまま共有する (旧 `duplicate_section` と同じ)。
-                cid
-            } else {
-                return None;
-            };
-            remap.insert(cid, new);
-            Some(new)
+        let mut resolve = |song: &mut Song, cid: ContentId| -> ContentId {
+            *remap.entry(cid).or_insert_with(|| match copy.contents.get(&cid) {
+                Some((content, name)) if !song.clip_contents.contains_key(&cid) => {
+                    song.import_content(content, name.clone(), &MediaRemap::default(), |song, id| song.kept_track(true, id))
+                }
+                // 現物がある。写しにも現物にも無い (未採番 content の手組み Song 等) ときも、id をそのまま共有する。
+                _ => cid,
+            })
         };
         // r.md #159: 貼った箱は写しの系統ごとに新しい系統になる。貼ったクリップの記録も同じ表で付け替える
         // (表に無い系統 = 範囲の外の箱の下で書いた記録は捨てる)。貼った区間は元と同じ音で鳴り、以後は独立する。
         let lineages = self.push_chords_at(at, &copy.chords);
         let mut pasted = PastedClips::default();
         for (tid, c) in &copy.clips {
-            let Some(content_id) = resolve(self, c.content_id) else { continue };
+            let content_id = resolve(self, c.content_id);
             let chord_basis = c.chord_basis.relineaged(&lineages);
             let clip = Clip { id: 0, start_beat: at + c.start_beat, content_id, chord_basis, ..c.clone() };
             let key = |clip_id| ClipKey { track_id: *tid, clip_id };
             pasted.clips.extend(self.place_clip(*tid, clip).map(|id| (key(c.id), key(id))));
         }
         for (tid, lid, c) in &copy.automation {
-            let Some(content_id) = resolve(self, c.content_id) else { continue };
+            let content_id = resolve(self, c.content_id);
             let Some(lane) = self.automation_lane_by_key_mut(*tid, *lid) else { continue };
             let id = lane.place_clip(AutomationClip { id: 0, start_beat: at + c.start_beat, content_id, ..c.clone() });
             let key = |clip| AutomationClipKey { track: *tid, lane: *lid, clip };
             pasted.automation.push((key(c.id), key(id)));
         }
-        if same_project {
-            for s in &copy.shots {
-                let id = if s.id == 0 { 0 } else { self.alloc_shot_id() };
-                let shot = Shot { id, ..s.clone().pasted(self, copy, at, &pasted) };
-                self.camera.shots.push(shot);
-            }
+        for s in &copy.shots {
+            let id = if s.id == 0 { 0 } else { self.alloc_shot_id() };
+            let shot = Shot { id, ..s.clone().pasted(self, copy, at, &pasted) };
+            self.camera.shots.push(shot);
         }
         for sc in &copy.scale_changes {
             self.set_scale_from(ScaleChange { beat: sc.beat + at, ..*sc });
@@ -297,7 +277,7 @@ impl Song {
         // つながる。
         self.split_time_at(&[at]);
         let copy = self.copy_time_range(a, b)?;
-        self.paste_time_range(at, &copy, true)
+        self.paste_time_range(at, &copy)
     }
 }
 

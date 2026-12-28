@@ -682,7 +682,7 @@ impl AppData {
             AppEvent::DuplicateTime => self.duplicate_time(),
             AppEvent::InsertSilence => self.insert_silence(),
             AppEvent::PasteTime { copy, source_project_id } => {
-                self.paste_time(*copy, source_project_id);
+                self.paste_time(&copy, source_project_id);
             }
             _ => {}
         }
@@ -723,9 +723,7 @@ impl AppData {
         Some((self.time_clip_json(copy.clone())?, copy))
     }
 
-    fn time_clip_json(&self, mut copy: common::model::TimeRangeCopy) -> Option<String> {
-        // 媒体の写しは別プロジェクトのフォルダで解けるよう絶対パスに。
-        copy.media.absolutize(self.project_dir().as_deref());
+    fn time_clip_json(&self, copy: common::model::TimeRangeCopy) -> Option<String> {
         let payload = crate::clipboard::ClipboardPayload::Time(Box::new(copy));
         crate::clipboard::ClipboardEnvelope::new(self.clipboard_source(), payload).to_json()
     }
@@ -782,18 +780,19 @@ impl AppData {
         self.insert_time_with("無音を挿入", |song| song.insert_time(a, b - a));
     }
 
-    /// Paste Time (`Ctrl+Shift+V`): clipboard の時間ごとの写しを範囲選択の先頭に差し込む。
-    pub(crate) fn paste_time(&mut self, mut copy: common::model::TimeRangeCopy, source_project_id: u64) {
-        let Some((a, _)) = self.time_ops_range() else { return };
-        let same_project = source_project_id == self.cur.song_doc.song().project_id;
-        if !same_project {
-            // 写しの媒体は絶対パス: 貼り先のフォルダ基準へ戻し、別の文書の置き場のものは複製する
-            // (クリップ / セル / トラックの貼り付けと同じ口、`media_for_import`)。
-            copy.media = self.media_for_import(&copy.media);
+    /// Paste Time (`Ctrl+Shift+V`): clipboard の時間ごとの写しを範囲選択の先頭に差し込む。写し元と違う曲
+    /// (`AppData::paste_source`) へは貼らない。
+    pub(crate) fn paste_time(&mut self, copy: &common::model::TimeRangeCopy, source_project_id: u64) {
+        let song = self.cur.song_doc.song();
+        if source_project_id != song.project_id {
+            self.ui_ephemeral.status_message = "時間は、コピーした曲の中にだけ貼れます (閉じて開き直した曲にも貼れません)".into();
+            return;
         }
-        let pasted = self.insert_time_with("時間を貼り付け", |song| song.paste_time_range(a, &copy, same_project));
-        if pasted && !same_project {
-            self.decode_imported_media(&copy.media);
+        let missing = song.missing_time_targets(copy);
+        let Some((a, _)) = self.time_ops_range() else { return };
+        if self.insert_time_with("時間を貼り付け", |song| song.paste_time_range(a, copy)) && missing > 0 {
+            let note = format!(" (貼り先のトラックかレーンが無い {missing} 個は貼れませんでした)");
+            self.ui_ephemeral.status_message.push_str(&note);
         }
     }
 

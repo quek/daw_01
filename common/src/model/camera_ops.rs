@@ -671,18 +671,6 @@ mod tests {
         assert_eq!(s.camera.shots.iter().map(|x| x.id).collect::<Vec<_>>(), vec![1]);
     }
 
-    /// 別のプロジェクトへ貼るときは、番号がたまたま一致した別のトラックを指さないようショットを運ばない。
-    #[test]
-    fn paste_into_another_project_carries_no_shots() {
-        let src = song(vec![shot(1, 0.0, 0.0, FollowMode::Off, 1.0)]);
-        let copy = src.copy_time_range(4.0, 8.0).unwrap();
-        let mut dst = song(Vec::new());
-        dst.paste_time_range(0.0, &copy, false).unwrap();
-        assert!(dst.camera.is_empty());
-        dst.paste_time_range(0.0, &copy, true).unwrap();
-        assert_eq!(dst.camera.shots.len(), 1);
-    }
-
     #[test]
     fn wire_carries_no_shots() {
         let cfg = bincode::config::standard();

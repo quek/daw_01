@@ -57,8 +57,8 @@ pub struct ClipboardEnvelope {
     pub source_session: u64,
     pub payload: ClipboardPayload,
     /// `payload` の content が参照する媒体 (音源 / 映像 / 画像) の写し (パスは絶対)。
-    /// 別プロジェクトへ貼るとき `Song::import_media` で取り込む。`Time` は
-    /// `TimeRangeCopy` が自分で運ぶのでここは空。旧 JSON との互換のため serde default。
+    /// 別プロジェクトへ貼るとき `Song::import_media` で取り込む。`Time` は同じ曲にだけ貼るので空。旧 JSON との
+    /// 互換のため serde default。
     #[serde(default, skip_serializing_if = "MediaManifest::is_empty")]
     pub media: MediaManifest,
     /// `ClipboardPayload::Clips` に付いてくるオートメーション。
@@ -134,8 +134,8 @@ pub enum ClipboardPayload {
 }
 
 impl ClipboardPayload {
-    /// payload が運ぶ content (媒体の写しを組むため)。`Time` は `TimeRangeCopy` が
-    /// 自分の `media` を持つので空。
+    /// payload が運ぶ content (媒体の写しを組むため)。`Time` は同じ曲にだけ
+    /// 貼るので空。
     #[must_use]
     pub fn clip_contents(&self) -> Vec<&ClipContent> {
         match self {

@@ -2780,10 +2780,10 @@ fn paste_time_range_recreates_missing_content_and_copies_inner_sections() {
     assert_eq!(copy.span_beats, 4.0);
     assert_eq!(copy.sections.iter().map(|s| s.id).collect::<Vec<_>>(), vec![1], "完全に入る帯だけ");
     assert!(copy.contents.contains_key(&7));
-    // 別プロジェクト扱いで貼る: content は写しから採番し直され、 帯は新 id で置かれる。
+    // 元が消えた後に貼る: content は写しから採番し直され、 帯は新 id で置かれる。
     let mut dest = Song::default();
     dest.tracks.push(Track { id: 1, ..Track::default() });
-    dest.paste_time_range(2.0, &copy, false).unwrap();
+    dest.paste_time_range(2.0, &copy).unwrap();
     assert_eq!(dest.sections.len(), 1);
     let c = &dest.tracks[0].clips[0];
     assert_eq!((c.start_beat, c.length_beats), (2.0, 4.0));
@@ -2824,7 +2824,7 @@ fn paste_time_range_into_the_copied_range_keeps_the_copied_notes_whole() {
         song.tracks.push(Track { id: 1, clips: vec![clip], next_clip_id: 2, ..Track::default() });
 
         let copy = song.copy_time_range(4.0, 8.0).unwrap();
-        song.paste_time_range(at, &copy, true).unwrap();
+        song.paste_time_range(at, &copy).unwrap();
 
         let clip_at = |start: f64| song.tracks[0].clips.iter().find(|c| c.start_beat == start).unwrap();
         let pasted = clip_at(at);
