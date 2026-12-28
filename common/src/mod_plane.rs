@@ -14,6 +14,8 @@
 //! - [`ModPlaneRef`] — `Copy` な借用ビュー。RT パス (worker の raw pointer 越しを含む) は
 //!   こちらを回す。
 
+use crate::mod_graph::NoteParams;
+
 /// 所有型の値面。`ids[i]` と `values[i]` が対。
 ///
 /// slot の並びは engine の compile 順 (= `Song::mod_sources` の評価順) だが、
@@ -208,8 +210,8 @@ mod tests {
     #[test]
     fn 刻み面は索引で引いても線形引きと同じ値() {
         let ids: Vec<u32> = (1..=300u32).rev().map(|i| i * 7).collect();
-        let mut plane = ModTickPlane::with_capacity(ids.len(), 0, 4);
-        plane.reset(&ids, &[], crate::mod_graph::MOD_TICK_FRAMES);
+        let mut plane = ModTickPlane::with_capacity(ids.len(), 0, 0, 4);
+        plane.reset(&ids, &[], &[], crate::mod_graph::MOD_TICK_FRAMES);
         let row0: Vec<f32> = (0..ids.len()).map(|c| c as f32).collect();
         let row1: Vec<f32> = (0..ids.len()).map(|c| c as f32 + 1.0).collect();
         plane.push_row(&row0, &[]);
@@ -249,6 +251,10 @@ pub struct ModTickPlane {
     depth_col_of: Vec<(u32, u32)>,
     /// `rows * depth_ids.len()` の row-major。深さも刻みごとに動く。
     depths: Vec<f32>,
+    /// ノート起点のソースの列 (昇順)。
+    note_cols: Vec<u32>,
+    /// `rows * note_cols.len()` の row-major。ボイスが自分の note-on からの時刻で評価するときのつまみ。
+    note_params: Vec<NoteParams>,
     /// buffer 頭から **最初の刻み境界**までの frame 数。
     /// buffer 頭がちょうど境界なら [`crate::mod_graph::MOD_TICK_FRAMES`]
     /// (= 行 0 が buffer 頭の値、行 1 が 64 frame 目の値)。
@@ -259,7 +265,7 @@ pub struct ModTickPlane {
 
 impl ModTickPlane {
     #[must_use]
-    pub fn with_capacity(sources: usize, depth_cols: usize, ticks: usize) -> Self {
+    pub fn with_capacity(sources: usize, depth_cols: usize, note_cols: usize, ticks: usize) -> Self {
         Self {
             ids: Vec::with_capacity(sources),
             col_of: Vec::with_capacity(sources),
@@ -267,6 +273,8 @@ impl ModTickPlane {
             depth_ids: Vec::with_capacity(depth_cols),
             depth_col_of: Vec::with_capacity(depth_cols),
             depths: Vec::with_capacity(depth_cols * ticks),
+            note_cols: Vec::with_capacity(note_cols),
+            note_params: Vec::with_capacity(note_cols * ticks),
             lead: crate::mod_graph::MOD_TICK_FRAMES,
             first_sample: 0,
         }
@@ -274,7 +282,7 @@ impl ModTickPlane {
 
     /// 列 (= slot の id 表) を張り直し、行を空にする。容量内なら確保は起きない
     /// (索引の並べ替えは in-place)。
-    pub fn reset(&mut self, ids: &[u32], depth_ids: &[u32], lead: u32) {
+    pub fn reset(&mut self, ids: &[u32], depth_ids: &[u32], note_cols: &[u32], lead: u32) {
         fn index(dst: &mut Vec<(u32, u32)>, ids: &[u32]) {
             dst.clear();
             #[allow(clippy::cast_possible_truncation)]
@@ -289,6 +297,9 @@ impl ModTickPlane {
         self.depth_ids.extend_from_slice(depth_ids);
         index(&mut self.depth_col_of, depth_ids);
         self.depths.clear();
+        self.note_cols.clear();
+        self.note_cols.extend_from_slice(note_cols);
+        self.note_params.clear();
         self.lead = lead.max(1);
     }
 
@@ -311,6 +322,12 @@ impl ModTickPlane {
         }
     }
 
+    /// [`Self::push_row`] で足した行の、ノート起点のソースのつまみ (`note_cols` と同じ並び)。
+    pub fn push_note_params(&mut self, params: impl Iterator<Item = NoteParams>) {
+        self.note_params.extend(params);
+        debug_assert_eq!(self.note_params.len(), self.rows() * self.note_cols.len());
+    }
+
     /// 先頭 `n` 行を捨てる (buffer をまたいで持ち越した古い刻みの掃除)。
     /// `Vec::drain` は確保しないので RT 安全。
     pub fn drop_leading_rows(&mut self, n: usize) {
@@ -325,6 +342,8 @@ impl ModTickPlane {
             let dcut = (n * dcols).min(self.depths.len());
             self.depths.drain(..dcut);
         }
+        let ncut = (n * self.note_cols.len()).min(self.note_params.len());
+        self.note_params.drain(..ncut);
     }
 
     /// `src` の中身を写す (容量内なら確保は起きない)。描き溜めるブロックごとに面を持つため。
@@ -339,6 +358,8 @@ impl ModTickPlane {
         copy(&mut self.depth_ids, &src.depth_ids);
         copy(&mut self.depth_col_of, &src.depth_col_of);
         copy(&mut self.depths, &src.depths);
+        copy(&mut self.note_cols, &src.note_cols);
+        copy(&mut self.note_params, &src.note_params);
         self.lead = src.lead;
         self.first_sample = src.first_sample;
     }
@@ -365,6 +386,8 @@ impl ModTickPlane {
             depth_ids: &self.depth_ids,
             depth_col_of: &self.depth_col_of,
             depths: &self.depths,
+            note_cols: &self.note_cols,
+            note_params: &self.note_params,
             lead: self.lead,
             first_sample: self.first_sample,
             nodes: &[],
@@ -389,6 +412,9 @@ pub struct ModTickPlaneRef<'a> {
     /// `(routing id, 列)` を id 昇順に並べた索引。空なら `depth_ids` を線形に引く。
     pub depth_col_of: &'a [(u32, u32)],
     pub depths: &'a [f32],
+    /// ノート起点のソースの列と、行ごとのつまみ ([`Self::note_params_at`])。
+    pub note_cols: &'a [u32],
+    pub note_params: &'a [NoteParams],
     /// buffer 頭から最初の刻み境界までの frame 数 (境界に乗っているなら 64)。
     pub lead: u32,
     /// r.md #117: この buffer の先頭の **絶対 song サンプル位置** (ボイスの起点秒と ADSR の
@@ -402,7 +428,7 @@ pub struct ModTickPlaneRef<'a> {
 impl<'a> ModTickPlaneRef<'a> {
     #[must_use]
     pub const fn new(ids: &'a [u32], values: &'a [f32], lead: u32) -> Self {
-        Self { ids, col_of: &[], values, depth_ids: &[], depth_col_of: &[], depths: &[], lead, first_sample: 0, nodes: &[] }
+        Self::with_depths(ids, values, &[], &[], lead)
     }
 
     /// 列ごとのソース (列 = plan の slot のとき、`plan.nodes`) を付けたビュー。
@@ -416,6 +442,17 @@ impl<'a> ModTickPlaneRef<'a> {
     #[inline]
     pub fn source_node(&self, source_id: u32) -> Option<&'a crate::mod_graph::ModNode> {
         self.nodes.get(self.column(source_id)?)
+    }
+
+    /// ノート起点の `source_id` の、`frame` を含む刻みでのソースとつまみ (値と違って刻みの間は補間しない — 段や形は間の値を
+    /// 持たない)。ノート起点でないソースと、面に無い id は `None`。
+    #[must_use]
+    #[inline]
+    pub fn note_params_at(&self, source_id: u32, frame: u32) -> Option<(&'a crate::mod_graph::ModNode, NoteParams)> {
+        let col = self.column(source_id)?;
+        let i = self.note_cols.binary_search(&u32::try_from(col).ok()?).ok()?;
+        let params = self.note_params.get(self.segment(frame).0 * self.note_cols.len() + i)?;
+        Some((self.nodes.get(col)?, *params))
     }
 
     /// `routing_id` の深さの列。
@@ -457,7 +494,19 @@ impl<'a> ModTickPlaneRef<'a> {
         depths: &'a [f32],
         lead: u32,
     ) -> Self {
-        Self { ids, col_of: &[], values, depth_ids, depth_col_of: &[], depths, lead, first_sample: 0, nodes: &[] }
+        Self {
+            ids,
+            col_of: &[],
+            values,
+            depth_ids,
+            depth_col_of: &[],
+            depths,
+            note_cols: &[],
+            note_params: &[],
+            lead,
+            first_sample: 0,
+            nodes: &[],
+        }
     }
 
     #[must_use]

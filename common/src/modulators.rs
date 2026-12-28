@@ -134,8 +134,14 @@ pub fn eval_generator(kind: &ModSourceKind, p: GenParams) -> Option<f32> {
 /// global の最新ノート / GUI プレビュー)。
 #[inline]
 pub fn generator_scalar(kind: &ModSourceKind, t: ModTime) -> Option<f32> {
+    generator_scalar_at_rate(kind, kind.rate(), t)
+}
+
+/// [`generator_scalar`] の、速さを設定ではなく `rate` で走らせる版 (音符の長さの段のレーン)。
+#[inline]
+pub fn generator_scalar_at_rate(kind: &ModSourceKind, rate: Option<ModRate>, t: ModTime) -> Option<f32> {
     let retrig = kind.retrigger()?;
-    let cp = kind.rate().map_or(0.0, |rate| cycle_pos(&rate, t, &retrig));
+    let cp = rate.map_or(0.0, |rate| cycle_pos(&rate, t, &retrig));
     eval_generator(kind, GenParams::from_config(kind, cp, t, &retrig))
 }
 

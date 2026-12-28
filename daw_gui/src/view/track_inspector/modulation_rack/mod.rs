@@ -107,6 +107,8 @@ struct ModBodyCtx<'a> {
     /// 輪 / tier / 入力辺の **唯一の判定者** (`mod_graph::build_plan` の結果)。
     /// GUI は読むだけで、 自前で輪や tier を判定しない。
     plan: &'a common::mod_graph::ModPlan,
+    /// 再生中の値を引く文脈 (1 フレームに 1 度だけ組む)。
+    live: crate::handler::view_model::LiveParamScope,
 }
 
 /// プレビューの transport 位置 `(beat, secs)` を **engine / export と同じ写像** で出す。
@@ -175,6 +177,7 @@ pub(super) fn draw_modulation_rack(
         row_w,
         beat,
         secs,
+        live: app.live_param_scope(),
     };
 
     let mod_track_choices = app.mod_source_track_choices();

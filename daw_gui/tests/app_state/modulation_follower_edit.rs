@@ -131,3 +131,22 @@ fn band_records_only_the_cutoff_that_moved() {
         Some(AutomationTarget::ModSourceParam { source_id: sid, param: ModParam::FollowerGain }),
     );
 }
+
+/// 速さの欄を触った直後の `A` は、いまの選び方 (音符の長さ / Hz) で効く方のレーンを、いまの値で作る。
+#[test]
+fn a_key_after_the_rate_makes_the_lane_that_works_in_the_current_mode() {
+    use common::model::{ModRate, ModRateMode};
+    use daw_gui::app::ModSourceEdit;
+    let sync = ModRate { mode: ModRateMode::Sync, numerator: 1, denominator: 8, hz: 3.0 };
+    for (rate, param, value) in [(sync, ModParam::RateDiv, 2.0), (ModRate { mode: ModRateMode::Free, ..sync }, ModParam::Rate, 3.0)] {
+        let (mut app, id) = build_app_with_follower();
+        app.edit_song(|song| song.mod_sources[0].kind = ModSourceKind::Lfo(common::model::LfoConfig::default()));
+        app.handle_event(AppEvent::EditModSource { id, edit: ModSourceEdit::Rate(rate) });
+        app.handle_event(AppEvent::AddAutomationFromLastTouched);
+        let song = app.cur.song_doc.song();
+        let (lanes, _) = song.param_stores(TRACK_A).unwrap();
+        let lane = lanes.last().expect("レーンができる");
+        assert_eq!(lane.target, AutomationTarget::ModSourceParam { source_id: id, param });
+        assert!((lane.default_value - value).abs() < 1e-6, "{}", lane.default_value);
+    }
+}

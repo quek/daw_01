@@ -80,27 +80,29 @@ fn param_is_read_only(cx: &ModBodyCtx<'_>, sid: u32, param: ModParam) -> bool {
 ///
 /// 戻り値 = ドラッグ / 数値入力中か。
 pub(super) fn mod_param_field(ui: &mut Ui<'_, AppData>, cx: &ModBodyCtx<'_>, f: ModParamField<'_>) -> bool {
-    // `mod_param_range` の `None` は「レンジ無し」 ではなく **0..=1 の恒等** (同関数の契約)。
-    // widget へ `None` をそのまま渡すと `clamp_opt` が素通しになり、 (a) 0..=1 の外の値が
-    // モデルへ入り、 (b) 値→x 写像が立たないので変調の色帯と live tick が描かれない。
-    // 対数かどうかの判定だけを別に持ち、 widget には必ず実レンジを渡す。
-    let log = common::automation::mod_param_range(f.param);
+    // widget には必ずレンジを渡す (`None` だと範囲の外の値がモデルへ入り、 変調の色帯と live tick も描かれない)。
+    let range = common::automation::mod_param_range(f.param);
+    let log = matches!(range, common::model::ParamRange::Log { .. });
     let style = ScrubableNumberStyle {
-        range: Some(log.unwrap_or((0.0, 1.0))),
-        curve: if log.is_some() { ScrubCurve::Log } else { ScrubCurve::Linear },
+        range: Some(range.display_range()),
+        curve: if log { ScrubCurve::Log } else { ScrubCurve::Linear },
         unit: f.unit,
         read_only: param_is_read_only(cx, f.sid, f.param),
         // 対数欄は正規化領域の units_per_pixel なので、 何桁またいでもつまみと同じ幅で全域が動く。
         // 恒等 0..=1 の欄は従来の細かい感度を保つ。
-        sensitivity: if log.is_some() { KNOB_UNITS_PER_PX } else { 0.006 },
+        sensitivity: if log { KNOB_UNITS_PER_PX } else { 0.006 },
         ..scrub_style(&cx.app.theme)
     };
-    let fmt = if log.is_some() {
+    let fmt = if log {
         ScrubableNumberFormat::Significant { digits: 3 }
     } else {
         ScrubableNumberFormat::Decimal(2)
     };
-    let base = cx.app.mod_param_plain_value(f.sid, f.param);
+    // 読み取り専用の速さ (音価同期) は、いま鳴っている段の速さを見せる。
+    let base = match cx.app.live_mod_rate(&cx.live, f.sid) {
+        Some(rate) if style.read_only => rate.base_hz(f64::from(cx.app.cur.song_doc.song().bpm)),
+        _ => cx.app.mod_param_plain_value(f.sid, f.param),
+    };
     // 置き場は「そのソースが属するトラック」。 target だけから決める全域関数は作らない。
     let track_id = cx
         .app
@@ -141,46 +143,32 @@ pub(super) fn mod_param_field(ui: &mut Ui<'_, AppData>, cx: &ModBodyCtx<'_>, f: 
     resp.dragging || resp.editing_text
 }
 
-// generator の rate (tempo 同期 division か Free Hz) 選択肢。
-const MOD_RATE_DIVS: [(&str, u32, u32); 9] = [
-    ("1/16", 1, 16),
-    ("1/8T", 1, 12),
-    ("1/8", 1, 8),
-    ("1/4T", 1, 6),
-    ("1/4", 1, 4),
-    ("1/2", 1, 2),
-    ("1bar", 1, 1),
-    ("2bar", 2, 1),
-    ("4bar", 4, 1),
-];
-
 /// rate ドロップダウン (tempo 同期 division + 絶対周波数)。pick で `EditModSource::Rate` を emit。
 ///
 /// **末尾は `"Hz"`** (旧 `"Free"`)。 retrigger トグルの `"Free"` (= FreeRun) と語が衝突し、
 /// LFO では 22px 上下に並んで「どちらの Free か」 が読めなかった。 意味が違う 2 つに
 /// 別の名前を与える (r.md #88-5)。
+///
+/// 出すのは `live` (いま鳴っている段)、書くのは `rate` (設定) から。
 fn mod_rate_control(
     ui: &mut Ui<'_, AppData>,
     rect: Rect,
     rate: &common::model::ModRate,
+    live: &common::model::ModRate,
     sid: u32,
 ) {
-    use common::model::{ModRate, ModRateMode};
-    let mut labels: Vec<&str> = MOD_RATE_DIVS.iter().map(|(l, _, _)| *l).collect();
+    use common::model::{MOD_DIVISION_LABELS, ModRate, ModRateMode};
+    let mut labels = MOD_DIVISION_LABELS.to_vec();
     labels.push("Hz");
-    let sel = match rate.mode {
-        ModRateMode::Sync => MOD_RATE_DIVS
-            .iter()
-            .position(|(_, n, d)| *n == rate.numerator && *d == rate.denominator)
-            .unwrap_or(4),
-        ModRateMode::Free => MOD_RATE_DIVS.len(),
+    let sel = match live.mode {
+        ModRateMode::Sync => live.division(),
+        ModRateMode::Free => MOD_DIVISION_LABELS.len(),
     };
     if let Some(picked) = ui.dropdown(("inspector_mod_rate", sid), rect, &labels, sel) {
         // r.md #88 Q5: 拍と Hz の値は **両方保持**する。 切り替えても値が消えない。
         let base = *rate;
-        let new_rate = if picked < MOD_RATE_DIVS.len() {
-            let (_, n, d) = MOD_RATE_DIVS[picked];
-            ModRate { mode: ModRateMode::Sync, numerator: n, denominator: d, ..base }
+        let new_rate = if picked < MOD_DIVISION_LABELS.len() {
+            ModRate { mode: ModRateMode::Sync, ..base.with_division(picked as f64) }
         } else {
             ModRate { mode: ModRateMode::Free, ..base }
         };
@@ -246,7 +234,7 @@ fn source_times(cx: &ModBodyCtx<'_>, src: &ModSourceRow) -> Vec<ModTime> {
 fn generator_preview(cx: &ModBodyCtx<'_>, src: &ModSourceRow) -> (Series, Vec<Series>, Vec<(f32, f32)>) {
     use common::model::ModSourceKind as K;
     let kind = &src.kind;
-    let (Some(rate), Some(retrig)) = (kind.rate(), kind.retrigger()) else {
+    let (Some(rate), Some(retrig)) = (cx.app.live_mod_rate(&cx.live, src.id), kind.retrigger()) else {
         return (Series::new(), Vec::new(), Vec::new());
     };
     let times = source_times(cx, src);
@@ -268,7 +256,7 @@ fn generator_preview(cx: &ModBodyCtx<'_>, src: &ModSourceRow) -> (Series, Vec<Se
             _ => cycle(t).rem_euclid(1.0),
         };
         #[allow(clippy::cast_possible_truncation)]
-        cursors.push((x as f32, common::modulators::generator_scalar(kind, t).unwrap_or(0.0)));
+        cursors.push((x as f32, common::modulators::generator_scalar_at_rate(kind, Some(rate), t).unwrap_or(0.0)));
         if let K::Lfo(c) = kind {
             let env = common::modulators::lfo_fade_env(c, common::modulators::elapsed_beats(t, &retrig));
             if env < 1.0 {
@@ -307,7 +295,8 @@ pub(super) fn mod_rate_full(
     sid: u32,
 ) -> bool {
     use common::model::ModRate;
-    mod_rate_control(ui, Rect { x, y, w: MOD_RATE_DROPDOWN_W, h: ROW_H }, rate, sid);
+    let live = cx.app.live_mod_rate(&cx.live, sid).unwrap_or(*rate);
+    mod_rate_control(ui, Rect { x, y, w: MOD_RATE_DROPDOWN_W, h: ROW_H }, rate, &live, sid);
     // r.md #89: **速さ欄は両モードで常に出す。** 音価モードでは「今の実効の速さ」を
     // 読み取り専用で見せる欄になり、そこを ◉ 待受中にドラッグすれば変調が乗る。
     // ここを Hz モードのときだけ出していた頃は、音価同期の LFO の速さを ◉ で
@@ -370,7 +359,7 @@ pub(super) fn mod_retrigger_toggle(
 /// 速さが変調されている間、 閉形式の `cycle_pos` は engine の積分位相と食い違うので、窓と同じ walk で積分位相を読む
 /// (`preview::cross_mod_phase`)。ノート起点の位相は、変調されていても engine も閉形式で出す。
 fn source_cycles(cx: &ModBodyCtx<'_>, src: &ModSourceRow) -> Vec<f64> {
-    let (Some(rate), Some(retrig)) = (src.kind.rate(), src.kind.retrigger()) else {
+    let (Some(rate), Some(retrig)) = (cx.app.live_mod_rate(&cx.live, src.id), src.kind.retrigger()) else {
         return Vec::new();
     };
     if is_cross_modulated(cx, src.id)
@@ -927,6 +916,7 @@ mod tests {
                     beat,
                     secs: app.song_beat_to_seconds(beat),
                     plan: &plan,
+                    live: app.live_param_scope(),
                 };
                 let (line, faint, cursors) = generator_preview(&cx, src);
                 let &[(x, value)] = &cursors[..] else { panic!("{case}: 点は 1 つ: {cursors:?}") };

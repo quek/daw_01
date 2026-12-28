@@ -111,72 +111,38 @@ pub fn target_range(target: &AutomationTarget, plugin_range: Option<(f64, f64)>)
             G::X | G::Y => BIPOLAR,
             G::AnchorX | G::AnchorY | G::Opacity => UNIT,
         },
-        // r.md #89: モジュレーター自身のツマミ。log か恒等かの SSoT は [`mod_param_range`]。
-        AutomationTarget::ModSourceParam { param, .. } => {
-            mod_param_range(*param).map_or(UNIT, |(lo, hi)| ParamRange::Log { lo, hi })
-        }
+        AutomationTarget::ModSourceParam { param, .. } => mod_param_range(*param),
         AutomationTarget::ModRoutingDepth { .. } => BIPOLAR,
     }
 }
 
-/// [`ModParam`] の plain 値域。`Some((min, max))` は **log 正規化** (min > 0 が前提)、
-/// `None` は 0..=1 の恒等。`plain_to_norm` / `norm_to_plain` / UI のスクラブレンジが
-/// この 1 本を引く (SSoT)。
+/// [`ModParam`] の plain の可動範囲と目盛。レーン・変調・UI のスクラブレンジがこの 1 本を引く (SSoT)。
 #[must_use]
-pub fn mod_param_range(param: ModParam) -> Option<(f64, f64)> {
+pub fn mod_param_range(param: ModParam) -> ParamRange {
+    const UNIT: ParamRange = ParamRange::Linear { lo: 0.0, hi: 1.0 };
+    use crate::model as m;
+    let log = |lo: f32, hi: f32| ParamRange::Log { lo: f64::from(lo), hi: f64::from(hi) };
     match param {
+        #[allow(clippy::cast_possible_truncation)]
+        ModParam::RateDiv => ParamRange::steps(m::MOD_DIVISIONS.len() as u8),
         // 実効周波数 (Hz)。Free の指定レンジと同じ (`MOD_RATE_HZ_MIN`..=`MOD_RATE_HZ_MAX`)。
-        ModParam::Rate => Some((
-            f64::from(crate::model::MOD_RATE_HZ_MIN),
-            f64::from(crate::model::MOD_RATE_HZ_MAX),
-        )),
+        ModParam::Rate => log(m::MOD_RATE_HZ_MIN, m::MOD_RATE_HZ_MAX),
         ModParam::LfoPhase
         | ModParam::LfoPulseWidth
         | ModParam::LfoShapeAmt
         | ModParam::LfoJitter
         | ModParam::LfoSmooth
         | ModParam::RandomSmooth
-        | ModParam::StepsSlew => None,
+        | ModParam::StepsSlew => UNIT,
         // フォロワーの時定数 / ゲイン / 帯域。端点は `common::model` の定数が SSoT で、
         // UI のスクラブレンジも同じ 1 本を引く (数値を写すと、ツマミの端と変調の端が
         // 静かにずれる)。
-        ModParam::FollowerAttack | ModParam::FollowerRelease => Some((
-            f64::from(crate::model::MOD_FOLLOWER_TIME_MS_MIN),
-            f64::from(crate::model::MOD_FOLLOWER_TIME_MS_MAX),
-        )),
-        ModParam::FollowerGain => Some((
-            f64::from(crate::model::MOD_FOLLOWER_GAIN_MIN),
-            f64::from(crate::model::MOD_FOLLOWER_GAIN_MAX),
-        )),
-        ModParam::FollowerHpHz | ModParam::FollowerLpHz => Some((
-            f64::from(crate::model::MOD_BAND_HZ_MIN),
-            f64::from(crate::model::MOD_BAND_HZ_MAX),
-        )),
+        ModParam::FollowerAttack | ModParam::FollowerRelease => log(m::MOD_FOLLOWER_TIME_MS_MIN, m::MOD_FOLLOWER_TIME_MS_MAX),
+        ModParam::FollowerGain => log(m::MOD_FOLLOWER_GAIN_MIN, m::MOD_FOLLOWER_GAIN_MAX),
+        ModParam::FollowerHpHz | ModParam::FollowerLpHz => log(m::MOD_BAND_HZ_MIN, m::MOD_BAND_HZ_MAX),
         // r.md #117: ADSR の時定数 (ms、 対数)。 sustain は 0..=1 の恒等。
-        ModParam::AdsrAttack | ModParam::AdsrDecay | ModParam::AdsrRelease => Some((
-            f64::from(crate::model::ADSR_TIME_MS_MIN),
-            f64::from(crate::model::ADSR_TIME_MS_MAX),
-        )),
-        ModParam::AdsrSustain => None,
-    }
-}
-
-/// [`ModParam`] の plain → 正規化 0..=1。log 値域は対数、それ以外は恒等。
-/// [`mod_param_plain`] の厳密逆 (`clamp` の外側を除く)。
-#[must_use]
-pub fn mod_param_norm(param: ModParam, plain: f64) -> f64 {
-    match mod_param_range(param) {
-        Some((min, max)) => (plain.clamp(min, max) / min).ln() / (max / min).ln(),
-        None => plain,
-    }
-}
-
-/// [`mod_param_norm`] の逆。
-#[must_use]
-pub fn mod_param_plain(param: ModParam, norm: f64) -> f64 {
-    match mod_param_range(param) {
-        Some((min, max)) => min * (max / min).powf(norm.clamp(0.0, 1.0)),
-        None => norm.clamp(0.0, 1.0),
+        ModParam::AdsrAttack | ModParam::AdsrDecay | ModParam::AdsrRelease => log(m::ADSR_TIME_MS_MIN, m::ADSR_TIME_MS_MAX),
+        ModParam::AdsrSustain => UNIT,
     }
 }
 

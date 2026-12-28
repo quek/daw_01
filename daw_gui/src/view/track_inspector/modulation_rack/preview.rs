@@ -152,7 +152,7 @@ fn walk_window(
 
 /// 再生位置中心の窓で `(変調後, 変調前)` の 2 系列をサンプルする。
 /// 前景は `mod_graph::tick` の出力、 薄く重ねる基準は同じ transport 位置での
-/// `generator_scalar` (= 変調前)。
+/// `generator_scalar_at_rate` (= 変調前)。
 ///
 /// 点は **必ず `PREVIEW_POINTS + 1` 個**、 `x` は `0.0` で始まり `1.0` で終わる
 /// (刻み側を `i * ticks / PREVIEW_POINTS` で引く。 剰余で間引くと窓長次第で
@@ -186,7 +186,7 @@ pub(super) fn cross_mod_window(
             let x = next_point as f32 / PREVIEW_POINTS as f32;
             out.push((x, rt.value(slot)));
             let time = rt.time_for(node, usize::from(slot), b, s);
-            let plain = common::modulators::generator_scalar(&node.kind, time).unwrap_or(0.0);
+            let plain = common::modulators::generator_scalar_at_rate(&node.kind, rt.rate_now(node, usize::from(slot)), time).unwrap_or(0.0);
             ghost.push((x, plain));
             next_point += 1;
         }
