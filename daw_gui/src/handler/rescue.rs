@@ -5,13 +5,14 @@
 
 use std::time::{Duration, Instant};
 
-use common::protocol::PluginEvent;
+use common::protocol::{AudioEvent, PluginEvent};
 
 use crate::app::{AppEvent, PendingStateRequest};
 use crate::state::AppData;
 
-/// plugin の state の応答を待つ上限。過ぎたら、今 Song にある state (最後に取り寄せたもの) のまま書く。
-const STATE_LIMIT: Duration = Duration::from_secs(2);
+/// plugin の state の応答と、録っていた音が書き終わるのを待つ上限。過ぎたら、今 Song にある中身 (state は最後に取り寄せた
+/// もの) のまま書く。書き終わらなかった録音は、ファイルのまま残る。
+const ANSWER_LIMIT: Duration = Duration::from_secs(2);
 /// 控えを書き終えるのを待つ上限 (state を待つ時間を含む)。過ぎても、公開は rename なので前の控えは壊れない。
 /// 先に頼まれていた保存 (待ち行列の `Save`) はこのスレッドで書き切るので、この上限の外 — 呼び出し側が
 /// [`crate::session_end::arm_backstop`] で打ち切る。
@@ -31,10 +32,13 @@ impl AppData {
         let closing = self.any_tab_mut(|app| !app.save_guard_idle());
         // 途中だった「閉じる / 終了」を、state の応答で再開させない。
         self.clear_pending_guards();
-        self.for_each_tab(Self::end_param_recordings);
+        self.for_each_tab(|app| {
+            app.end_param_recordings();
+            app.stop_recording_before_closing();
+        });
         // 曲の編集だけの控えを先に出しておく (state を待つ間に打ち切られても残る)。
         self.autosave_unsaved_tabs(deadline);
-        if self.refresh_plugin_states(closing, start + STATE_LIMIT, next_event) {
+        if self.refresh_before_exit(closing, start + ANSWER_LIMIT, next_event) {
             self.autosave_unsaved_tabs(deadline);
         }
         // 書けたかどうかは、書き手が path ごとにログへ出す。
@@ -52,14 +56,14 @@ impl AppData {
         });
     }
 
-    /// 全タブの plugin の state を取り直す。報告の無い変更も、閉じるときと同じ比較で未保存にする。何か変わりえたら `true`。
+    /// 録っていた音をクリップにし、全タブの plugin の state を取り直す。報告の無い変更も、閉じるときと同じ比較で未保存にする。何か変わりえたら `true`。
     /// 応答が来なかったタブは、未保存の印も state も今のまま (印だけ立てても、書けるのは古い state しか無い)。
     ///
     /// `closing` = 閉じる / 終了の確認の途中だった。確かめ終えたタブ (「保存しない」と答えたものを含む) は比べ直さない —
     /// 捨てた変更を未保存に戻してしまう。
     ///
     /// 書き出しの間も取り直す: 応答を捨てる gate (`dispatch_app_event`) は走っている描画を守るためのもので、描画はもう使わない。
-    fn refresh_plugin_states(
+    fn refresh_before_exit(
         &mut self,
         closing: bool,
         deadline: Instant,
@@ -77,7 +81,10 @@ impl AppData {
             app.enqueue_state_request(PendingStateRequest::UnreportedCheck);
         });
         let mut changed = false;
-        while self.any_tab_mut(|app| !app.cur.pipc.pending_state_queue.is_empty()) {
+        let mut host_alive = true;
+        while self.any_tab_mut(|app| {
+            (host_alive && !app.cur.pipc.pending_state_queue.is_empty()) || app.cur.recording.is_unsettled()
+        }) {
             match next_event(deadline.saturating_duration_since(Instant::now())) {
                 Some(AppEvent::Plugin(PluginEvent::AllPluginStates { project, request, entries })) => {
                     self.with_project(project, |app| app.on_all_states_from_child(request, entries));
@@ -87,8 +94,27 @@ impl AppData {
                     self.with_project(device.project, |app| app.on_plugin_state_changed(device.device_id));
                     changed = true;
                 }
-                Some(AppEvent::Plugin(PluginEvent::ChildDisconnected)) | None => {
+                Some(AppEvent::Audio(AudioEvent::AudioTakesFinished { project, result })) => {
+                    self.with_project(project, |app| {
+                        app.handle_audio_takes_finished(*result);
+                        // 焼き込みの間で預かりになったら、焼き込みをやめて置く。
+                        app.stop_recording_before_closing();
+                    });
+                    changed = true;
+                }
+                Some(AppEvent::Audio(AudioEvent::AudioTakeProgress { project, progress })) => {
+                    self.with_project(project, |app| app.handle_audio_take_progress(*progress));
+                }
+                Some(AppEvent::Audio(AudioEvent::ChildDisconnected)) => {
+                    let _ = self.salvage_recordings_of_lost_engine();
+                    changed = true;
+                }
+                Some(AppEvent::Plugin(PluginEvent::ChildDisconnected)) => {
                     tracing::warn!("no plugin state before exiting; keeping the last one in the song");
+                    host_alive = false;
+                }
+                None => {
+                    tracing::warn!("gave up waiting for the plugin states and recordings before exiting");
                     break;
                 }
                 Some(_) => {}

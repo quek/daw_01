@@ -40,7 +40,7 @@ impl AppData {
             return;
         };
         supervisor.set_device_config(self.audio_device.config.clone());
-        self.restart_audio_child();
+        let salvaged = self.restart_audio_child();
         self.ui_ephemeral.status_message = match (&self.audio_device.error, &self.audio_device.info) {
             (Some(e), _) => format!("オーディオデバイスを開けませんでした: {e}"),
             (None, Some(info)) => match &info.fallback_reason {
@@ -52,6 +52,7 @@ impl AppData {
             },
             (None, None) => "オーディオデバイスを開けませんでした".to_string(),
         };
+        self.append_status(&salvaged);
     }
 
     /// 起こし直した daw_audio が handshake で報告したデバイス。

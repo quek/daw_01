@@ -141,15 +141,13 @@ impl TakeFile {
         }
     }
 
-    /// WAV を閉じて結果にする。1 フレームも書けなかったファイルは消す。
+    /// WAV を閉じて結果にする。1 フレームも録らなかったファイルは消す。書けなくなったファイルは残す — そこまでの音が
+    /// 入っている (`common::audio_take::recover_take`)。
     fn finish(mut self) -> AudioTakeResult {
         if let Some(Err(e)) = self.wav.take().map(hound::WavWriter::finalize) {
             self.fail(e.to_string());
         }
-        if self.error.is_some() {
-            self.frames = 0;
-        }
-        if self.frames == 0 {
+        if self.frames == 0 && self.error.is_none() {
             let _ = std::fs::remove_file(&self.path);
         }
         AudioTakeResult {

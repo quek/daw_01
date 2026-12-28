@@ -707,12 +707,18 @@ mod tests {
         let mut tracks = Vec::new();
         for &track_id in track_ids {
             let name = format!("t{track_id}");
-            let (file, source_path) = app.reserve_wav_path(MediaPool::Samples, "録音", &name, "track", "_rec").unwrap();
+            let (file, source_path) = app.reserve_take_path(&name).unwrap();
             write_wav(&file);
             tracks.push(PendingTakeTrack { track_id, file, source_path, channels: 1 });
         }
         let files = tracks.iter().map(|t| (t.track_id, t.file.clone())).collect();
-        app.cur.recording.audio_takes.push(PendingAudioTake { take_id: 1, tracks });
+        app.cur.recording.audio_takes.push(PendingAudioTake {
+            take_id: 1,
+            tracks,
+            sample_rate: 48_000,
+            segments: Vec::new(),
+            wait_until: None,
+        });
         files
     }
 
@@ -768,7 +774,8 @@ mod tests {
         let files = start_take(&mut app, &tracks);
         save(&mut app, &daw("b"));
         let stuck = files[0].1.clone();
-        std::fs::create_dir_all(tmp.path().join("b/samples").join(stuck.file_name().unwrap()).join("x")).unwrap();
+        let dest = app.cur.recording.audio_takes[0].tracks[0].source_path.resolve(Some(&tmp.path().join("b"))).unwrap();
+        std::fs::create_dir_all(dest.join("x")).unwrap();
         finish_take(&mut app, files, 4_800);
 
         let sources = &app.cur.song_doc.song().media.audio_sources;

@@ -139,6 +139,8 @@ impl DeviceRt {
     /// RT から外した project を off-thread へ返す。まだ手が触っていれば、終わるまで `closing` で預かる。
     fn retire(&mut self, mut rt: Box<ProjectRt>) {
         rt.cancel_all();
+        // もう描かないので、録音の終わりはここで決める (決めないと、tap が入力を録り続ける)。
+        rt.take.close();
         if self.closing.len() < self.closing.capacity() {
             self.closing.push(rt);
         } else {

@@ -15,11 +15,28 @@
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
 
+use anyhow::{Context, Result};
 use com_scrape_types::Class;
+use vst3::Steinberg::Vst::{IComponent, IComponentTrait};
 use vst3::Steinberg::{
     IBStream, IBStreamTrait,
-    int32, int64, kInvalidArgument, kResultOk, tresult,
+    int32, int64, kInvalidArgument, kNotImplemented, kResultOk, tresult,
 };
+use vst3::{ComPtr, ComWrapper};
+
+/// component の今の設定 (`IComponent::getState`)。`None` = 設定を持たない plugin (`kNotImplemented`)。
+///
+/// ほかの失敗は `Err`: `None` にすると、曲に保存済みの設定が空で上書きされる (`SlotState::error`)。
+pub fn component_state(component: &ComPtr<IComponent>) -> Result<Option<Vec<u8>>> {
+    let write = ComWrapper::new(Vst3WriteStream::new());
+    let stream = write.to_com_ptr::<IBStream>().context("Vst3WriteStream has no IBStream")?;
+    let res = unsafe { component.getState(stream.as_ptr()) };
+    if res == kNotImplemented {
+        return Ok(None);
+    }
+    anyhow::ensure!(res == kResultOk, "IComponent::getState -> {res:#x}");
+    Ok(Some(write.take_buffer()))
+}
 
 // --- Write stream ----------------------------------------------------------
 
@@ -234,5 +251,72 @@ impl IBStreamTrait for Vst3ReadStream {
         let self_pos = &*self.pos.get();
         *pos = *self_pos as i64;
         kResultOk
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vst3::Steinberg::Vst::{BusDirection, BusInfo, IoMode, MediaType, RoutingInfo};
+    use vst3::Steinberg::{FUnknown, IPluginBaseTrait, TBool, TUID, kInternalError, kResultFalse};
+
+    /// `getState` が途中まで書いて `.0` を返す component。
+    struct Component(tresult);
+
+    impl Class for Component {
+        type Interfaces = (IComponent,);
+    }
+
+    impl IPluginBaseTrait for Component {
+        unsafe fn initialize(&self, _: *mut FUnknown) -> tresult {
+            kResultOk
+        }
+        unsafe fn terminate(&self) -> tresult {
+            kResultOk
+        }
+    }
+
+    impl IComponentTrait for Component {
+        unsafe fn getControllerClassId(&self, _: *mut TUID) -> tresult {
+            kNotImplemented
+        }
+        unsafe fn setIoMode(&self, _: IoMode) -> tresult {
+            kNotImplemented
+        }
+        unsafe fn getBusCount(&self, _: MediaType, _: BusDirection) -> int32 {
+            0
+        }
+        unsafe fn getBusInfo(&self, _: MediaType, _: BusDirection, _: int32, _: *mut BusInfo) -> tresult {
+            kNotImplemented
+        }
+        unsafe fn getRoutingInfo(&self, _: *mut RoutingInfo, _: *mut RoutingInfo) -> tresult {
+            kNotImplemented
+        }
+        unsafe fn activateBus(&self, _: MediaType, _: BusDirection, _: int32, _: TBool) -> tresult {
+            kNotImplemented
+        }
+        unsafe fn setActive(&self, _: TBool) -> tresult {
+            kResultOk
+        }
+        unsafe fn setState(&self, _: *mut IBStream) -> tresult {
+            kResultOk
+        }
+        unsafe fn getState(&self, state: *mut IBStream) -> tresult {
+            let stream = vst3::ComRef::from_raw(state).unwrap();
+            let mut data = *b"abc";
+            assert_eq!(stream.write(data.as_mut_ptr().cast(), 3, std::ptr::null_mut()), kResultOk);
+            self.0
+        }
+    }
+
+    /// 読み出しの失敗は「設定なし」ではない (曲に保存済みの設定を空で上書きしない)。
+    #[test]
+    fn a_failed_get_state_is_an_error_not_an_empty_state() {
+        let state = |res| component_state(&ComWrapper::new(Component(res)).to_com_ptr::<IComponent>().unwrap());
+        assert_eq!(state(kResultOk).unwrap().as_deref(), Some(&b"abc"[..]));
+        assert_eq!(state(kNotImplemented).unwrap(), None);
+        for res in [kInternalError, kResultFalse, kInvalidArgument] {
+            assert!(state(res).is_err(), "{res:#x}");
+        }
     }
 }

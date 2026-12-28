@@ -13,7 +13,9 @@
 //!   印のある置き場は、並んだ曲と控えを読み、どれも要らないと確かめられたときだけ消す ([`still_needed`])。
 //!   その曲を次に開いた / 復元した文書が置き場を引き継ぎ (`AppData::take_over_marked_place`)、保存で bundle へ運ぶ。
 //!
-//! どれも無い置き場は誰のものでもない。消す時機は、保存して中身が bundle へ移り、live / 履歴の
+//! クリップになっていない録音 ([`common::audio_take::is_unfinished_take`]) だけは、持ち主がいなくても消さない。
+//!
+//! ほかの、どれも無い置き場は誰のものでもない。消す時機は、保存して中身が bundle へ移り、live / 履歴の
 //! どれも指さなくなったとき (`AppData::release_unsaved_place_if_unreferenced`)、保存せずに閉じた /
 //! 終了したとき (recovery ファイルと一緒に。次の起動へ持ち越す文書のものは残す)、recovery を破棄したとき、起動時に持ち主の記録が無い
 //! ものを見つけたとき ([`sweep_orphans`])。
@@ -283,11 +285,26 @@ fn still_needed(dirs: &AppDirs, id: DocId, written: Option<(&Path, &Song)>) -> b
     })
 }
 
+/// 置き場 `id` に残っている、クリップになっていない録音。
+pub fn unfinished_takes(dirs: &AppDirs, id: DocId) -> Vec<PathBuf> {
+    common::audio_take::unfinished_takes_in(&MediaPool::Samples.unsaved_dir(dirs, id))
+}
+
 /// ロックを握ったまま置き場と印とロックファイルを消し、最後に手放す。消せなかったもの (別の
-/// スレッドがまだ開いている動画など) は残り、次の起動の [`sweep_orphans`] が拾う。
+/// スレッドがまだ開いている動画など) は残り、次の起動の [`sweep_orphans`] が拾う。[`unfinished_takes`] は残す。
 fn remove_place(dirs: &AppDirs, id: DocId, lock: PlaceLock) {
+    let takes = unfinished_takes(dirs, id);
     for dir in MediaPool::unsaved_dirs(dirs, id) {
-        remove_logged(&dir, fs::remove_dir_all(&dir));
+        if !takes.iter().any(|t| t.starts_with(&dir)) {
+            remove_logged(&dir, fs::remove_dir_all(&dir));
+            continue;
+        }
+        for (name, is_dir) in entries(&dir) {
+            let path = dir.join(name);
+            if !takes.contains(&path) {
+                remove_logged(&path, if is_dir { fs::remove_dir_all(&path) } else { fs::remove_file(&path) });
+            }
+        }
     }
     let marks = used_by_path_for(&dirs.recovery_dir(), id);
     remove_logged(&marks, fs::remove_file(&marks));
@@ -305,32 +322,34 @@ fn remove_logged(path: &Path, removed: io::Result<()>) {
 }
 
 /// どの文書も持っていない `id` の置き場を消す (recovery を破棄したとき / 起動時の掃除)。
-/// recovery ファイルが残っている、別の持ち主がロックしている、印の付いた曲がまだ要るなら消さずに `false`。
-pub fn remove_unowned(dirs: &AppDirs, id: DocId) -> bool {
+/// recovery ファイルが残っている、別の持ち主がロックしている、印の付いた曲がまだ要るなら消さない。
+/// 戻り値は、持ち主がいないのに残した、クリップになっていない録音。
+pub fn remove_unowned(dirs: &AppDirs, id: DocId) -> Vec<PathBuf> {
     if recovery_path_for(&dirs.recovery_dir(), id).exists() {
-        return false;
+        return Vec::new();
     }
     match PlaceLock::acquire(dirs, id) {
-        Ok(_) if still_needed(dirs, id, None) => {
-            tracing::info!(%id, "keeping an unsaved media place that a saved project still needs");
-            false
-        }
         Ok(lock) => {
-            remove_place(dirs, id, lock);
-            true
+            if still_needed(dirs, id, None) {
+                tracing::info!(%id, "keeping an unsaved media place that a saved project still needs");
+            } else {
+                remove_place(dirs, id, lock);
+            }
+            unfinished_takes(dirs, id)
         }
-        Err(ClaimError::Busy) => false,
+        Err(ClaimError::Busy) => Vec::new(),
         Err(ClaimError::Io(e)) => {
             tracing::warn!(error = %e, %id, "cannot lock unsaved media place; leaving it");
-            false
+            Vec::new()
         }
     }
 }
 
 /// 起動時: 持ち主の記録 (起動中の文書 `live` / recovery ファイル / ロック / 印) が無い置き場を消す。
 /// 対象は id の名前を持つフォルダとロックファイルと印だけで、文書ごとに分ける前の版が直下に置いた
-/// ファイルには触らない ([`AppDirs::import_cache_dir`] の doc)。
-pub fn sweep_orphans(dirs: &AppDirs, live: &[DocId]) {
+/// ファイルには触らない ([`AppDirs::import_cache_dir`] の doc)。戻り値は、持ち主のいない置き場に残した、クリップに
+/// なっていない録音。
+pub fn sweep_orphans(dirs: &AppDirs, live: &[DocId]) -> Vec<PathBuf> {
     let mut ids: Vec<DocId> = Vec::new();
     for pool in MediaPool::UNSAVED_ROOTS {
         ids.extend(
@@ -347,11 +366,7 @@ pub fn sweep_orphans(dirs: &AppDirs, live: &[DocId]) {
     ids.extend(marked_places(dirs));
     ids.sort_unstable();
     ids.dedup();
-    for id in ids.into_iter().filter(|id| !live.contains(id)) {
-        if remove_unowned(dirs, id) {
-            tracing::info!(%id, "swept orphaned unsaved media place");
-        }
-    }
+    ids.into_iter().filter(|id| !live.contains(id)).flat_map(|id| remove_unowned(dirs, id)).collect()
 }
 
 /// `dir` 直下の (名前, フォルダか)。読めなければ空。

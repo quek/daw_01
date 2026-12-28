@@ -1,6 +1,7 @@
 //! handler::bounce — bounce (in-place / with-fx / 分離 render)
 //!
 //! app.rs から機械分割した `impl AppData` メソッド群 (挙動は元と同一)。
+use common::audio_take::UNFINISHED_TAKE_SUFFIX;
 use crate::state::*;
 use crate::app_types::*;
 use crate::handler::bounce_batch::{PendingClipFxBounce, mode_name};
@@ -24,7 +25,13 @@ impl AppData {
         clip_name: &str,
         infix: &str,
     ) -> Option<(PathBuf, common::model::AudioSourcePath)> {
-        self.reserve_wav_path(crate::media_dest::MediaPool::Bounce, "Bounce", clip_name, "bounce", infix)
+        self.reserve_wav_path(crate::media_dest::MediaPool::Bounce, "Bounce", clip_name, "bounce", infix, ".wav")
+    }
+
+    /// 録音 1 本の書き先を決める。書いている間のファイルは [`UNFINISHED_TAKE_SUFFIX`] の名前で (どの掃除も消さない)、
+    /// 戻り値の 2 つ目 (曲に記録するパス) は、クリップになったときの普通の名前。
+    pub(crate) fn reserve_take_path(&mut self, name: &str) -> Option<(PathBuf, common::model::AudioSourcePath)> {
+        self.reserve_wav_path(crate::media_dest::MediaPool::Samples, "録音", name, "track", "_rec", UNFINISHED_TAKE_SUFFIX)
     }
 
     /// `pool` の置き場と、そのフォルダ (無ければ作る)。使えなければ理由を status に出して `None`。
@@ -39,15 +46,17 @@ impl AppData {
     }
 
     /// engine に書かせる WAV の置き先を `pool` に 1 つ予約する ([`Self::bounce_output_path`] の本体。
-    /// 録音 (r.md #156) も使う)。名前は `<name をサニタイズ><infix>_<ts>.wav` で、`name` が空なら `fallback`。
-    /// `what` は失敗を status に出すときの見出し。
-    pub(crate) fn reserve_wav_path(
+    /// 録音 ([`Self::reserve_take_path`]) も使う)。名前は `<name をサニタイズ><infix>_<ts>.wav` で、`name` が空なら `fallback`。
+    /// `what` は失敗を status に出すときの見出し。`suffix` は予約するファイルの名前の終わりで、戻り値の 2 つ目 (曲に記録する
+    /// パス) では `.wav` になる。
+    fn reserve_wav_path(
         &mut self,
         pool: crate::media_dest::MediaPool,
         what: &str,
         name: &str,
         fallback: &str,
         infix: &str,
+        suffix: &str,
     ) -> Option<(PathBuf, common::model::AudioSourcePath)> {
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -63,26 +72,30 @@ impl AppData {
         let unique_in = |dir: &std::path::Path| -> String {
             let mut n = 0u32;
             loop {
-                let filename = if n == 0 {
-                    format!("{safe_name}{infix}_{ts:08}.wav")
+                let stem = if n == 0 {
+                    format!("{safe_name}{infix}_{ts:08}")
                 } else {
-                    format!("{safe_name}{infix}_{ts:08}_{n}.wav")
+                    format!("{safe_name}{infix}_{ts:08}_{n}")
                 };
+                if dir.join(format!("{stem}.wav")).exists() {
+                    n += 1;
+                    continue;
+                }
                 match std::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
-                    .open(dir.join(&filename))
+                    .open(dir.join(format!("{stem}{suffix}")))
                 {
-                    Ok(_) => return filename,
+                    Ok(_) => return stem,
                     // 予約できない (権限等) なら名前だけ返す — render 側が同じ理由で
                     // 失敗して status に出る。無限ループにはしない。
-                    Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return filename,
+                    Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return stem,
                     Err(_) => n += 1,
                 }
             }
         };
-        let filename = unique_in(&dir);
-        Some((dir.join(&filename), dest.audio_path(&filename)))
+        let stem = unique_in(&dir);
+        Some((dir.join(format!("{stem}{suffix}")), dest.audio_path(&format!("{stem}.wav"))))
     }
 
     /// 焼く間は編集を受けず、engine は対象だけにした song を持つ。その前に、録音 (ほかのタブのものも) と、録っているつまみを録り終えて engine へ
