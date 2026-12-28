@@ -112,6 +112,9 @@ pub struct RecordingState {
     /// ここを見て長さを確定する。
     pub midi_recording_active_notes:
         std::collections::HashMap<(u32, u8), (f64, crate::note_ops::NoteKey)>,
+    /// 歌詞の本文のあるクリップへ録っている間、歌の合成と口パクの作り直しを録り終えるまで待たせる。1 音入るとその先の字が全部
+    /// ずれるので、弾くたびに合成すると、鳴っている歌の残り全部がそのつど作り直しになる。曲のかなは待たずに変わる。
+    pub holds_singing: bool,
     /// r.md #51: モニターで鳴らしている `(track_id, 弾いた pitch) → 送った鍵盤`。
     ///
     /// 録音待機トラックは transport 状態に関わらず入力を発音する

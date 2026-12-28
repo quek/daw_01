@@ -125,6 +125,49 @@ fn transform_edit_does_not_resend_vocal_metadata() {
     );
 }
 
+/// 歌詞の本文のあるクリップへ録っている間は、弾くたびに歌を合成し直さず、録り終えたときに 1 回だけ送る。焼く前の送り直し (前に
+/// 送った控えを消す) は待たせない。本文の無いクリップは、弾くたびに送る。
+#[test]
+fn recording_into_a_lyric_clip_sends_the_song_once_at_the_end() {
+    for (text, during) in [("さくら", 0), ("", 2)] {
+        let (mut app, _audio_rx, mut plugin_rx, _proxy) = build_app();
+        add_loaded_vocal_track(&mut app);
+        app.edit_song(|song| {
+            for content in song.clip_contents.values_mut().filter_map(ClipContent::midi_mut) {
+                content.lyric_text = text.into();
+            }
+        });
+        app.handle_event(AppEvent::ToggleTrackArmed(VOCAL_ID));
+        app.handle_event(AppEvent::ToggleMidiRecording);
+        let play = |app: &mut daw_gui::app::AppData, beat: f64| {
+            let project = app.pk();
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let samples = (beat * 24_000.0) as u64;
+            app.handle_event(AppEvent::Tick { project, samples, beat, preroll: 0, playing: true, recording_live: true });
+        };
+        let mut sent = |app: &mut daw_gui::app::AppData| {
+            app.flush_song_sync();
+            count_note_metadata(&drain(&mut plugin_rx))
+        };
+        sent(&mut app);
+        play(&mut app, 0.5);
+        app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 64, velocity: 100 });
+        let on = sent(&mut app);
+        play(&mut app, 0.75);
+        app.handle_event(AppEvent::MidiNoteOff { channel: 0, pitch: 64 });
+        assert_eq!(on + sent(&mut app), during, "本文「{text}」");
+        if during == 0 {
+            app.cur.pvv.voicevox_metadata_sent.clear();
+            app.sync_vocal_metadata();
+            assert_eq!(sent(&mut app), 1, "送り直しは待たせない");
+            app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch: 65, velocity: 100 });
+            assert_eq!(sent(&mut app), 0);
+        }
+        app.handle_event(AppEvent::ToggleMidiRecording);
+        assert_eq!(sent(&mut app), usize::from(during == 0), "録り終えたとき");
+    }
+}
+
 /// r.md #28: group transform の drag (Begin → 複数 Set → End) は undo 履歴を
 /// **1 step だけ** 増やす。arch refactor で bracket が no-op のまま残り per-frame
 /// の Set がそれぞれ undo step を積んで履歴を溢れさせていた回帰のガード。

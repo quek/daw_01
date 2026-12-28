@@ -502,6 +502,11 @@ impl AppData {
             {
                 continue;
             }
+            // 歌詞のあるクリップへ録っている間は、前に合成した歌を鳴らし続け、録り終えたときに 1 回だけ送る
+            // (`close_recording_session`)。前に送った控えの無いもの (読み込み直後 / 焼く前の送り直し) は待たせない。
+            if self.cur.recording.holds_singing && self.cur.pvv.voicevox_metadata_sent.contains_key(&host_plugin_id) {
+                continue;
+            }
             self.cur.pvv.voicevox_metadata_sent.insert(
                 host_plugin_id,
                 (bpm, chunk_secs, entries.clone(), talk.clone()),
