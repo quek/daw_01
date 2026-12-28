@@ -1474,8 +1474,9 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 app.cur.peph.pianoroll_hover_beat_song_raw = hover_beat_song_raw;
             }));
         }
-        // q キー用に、ポインタ直下のノートを毎フレーム mirror。
-        let hover_note = response.hovered_note_id;
+        // q / e キー用に、ポインタ直下のノートを毎フレーム mirror。隠れたノートには効かない。
+        let works = |id: &NoteKey| notes.iter().any(|n| n.id == *id && !n.style.inert);
+        let hover_note = response.hovered_note_id.filter(works);
         if app.cur.peph.pianoroll_hover_note != hover_note {
             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                 app.cur.peph.pianoroll_hover_note = hover_note;

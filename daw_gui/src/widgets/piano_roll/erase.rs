@@ -8,7 +8,8 @@
 //! (`cancel::dispatch`) で session を捨てれば何も起きない。
 //!
 //! 対象は左クリックで掴めるノートと同じ: ロック中クリップのノートは外す ([`note_hit_in`] と
-//! 同じ規則)、 グリッドの外に隠れている部分は通っても当たらない。 通った後に曲の側で動いた / 消えた
+//! 同じ規則)、 グリッドの外に隠れている部分は通っても当たらない。 ただしクリップの窓の外に隠れたノートは、
+//! 左クリックで選んであるときだけ消せる ([`NoteStyle::inert`])。 通った後に曲の側で動いた / 消えた
 //! (Undo など) ノートは対象から外れる ([`drop_outdated_drags`])。
 
 use super::*;
@@ -62,7 +63,7 @@ pub(super) fn run(
         && !lyric_editing
     {
         let hit = note_hit(notes, view, grid, p.0, p.1, resize_handle_px).map(|(id, _)| id);
-        let passed = notes.iter().filter(|n| Some(n.id) == hit).map(|n| (n.id, n.place())).collect();
+        let passed = notes.iter().filter(|n| Some(n.id) == hit && !n.style.inert).map(|n| (n.id, n.place())).collect();
         state.erase = Some(EraseSession { passed, press: p, last: p });
     }
     let Some(session) = state.erase.as_mut() else {
@@ -105,7 +106,7 @@ fn sweep(
     let s_idx = notes.partition_point(|n| n.start_beat + n.len_beats < view.start_beat);
     let e_idx = s_idx + notes[s_idx..].partition_point(|n| n.start_beat <= view_end);
     for n in &notes[s_idx..e_idx] {
-        if n.style.locked || passed.contains_key(&n.id) {
+        if n.style.locked || n.style.inert || passed.contains_key(&n.id) {
             continue;
         }
         if segment_touches_rect(a, b, note_to_rect(n, view, grid).intersect(grid)) {

@@ -12,9 +12,6 @@ use crate::app_types::*;
 
 use common::snap::{quantize_content_beat_in_window, round_to_grid};
 
-/// 窓の端の許容 (浮動小数の誤差で窓の中の点を「外」と判定しない)。
-const WINDOW_EPS: f64 = 1e-9;
-
 /// ノート `n` の始まりを、見せているクリップの原点で `grid_beats` 拍の格子へ寄せた拍 (content-local)。
 fn note_grid_beat(n: &NoteRef<'_>, grid_beats: f64) -> f64 {
     quantize_content_beat_in_window(n.note.start_beat, n.origin, grid_beats, n.clip.content_window())
@@ -97,18 +94,12 @@ impl AppData {
         if !(grid_beats.is_finite() && grid_beats > 0.0) {
             return;
         }
-        // 窓の端の許容は点の寄せ方 (`quantize_selected_automation_points`) と同じ (浮動小数の誤差で窓の頭の
-        // ノートを「外」と判定しない)。
-        let in_window = |n: &NoteRef<'_>| {
-            let (start, end) = n.clip.content_window();
-            n.note.start_beat >= start - WINDOW_EPS && n.note.start_beat < end
-        };
         let to_grid = |n: NoteRef<'_>| {
             let to = note_grid_beat(&n, grid_beats);
             (to != n.note.start_beat).then_some((n.key.note, to))
         };
         let moves: Vec<(u32, f64)> =
-            NoteRef::in_clip(self.cur.song_doc.song(), key).filter(in_window).filter_map(to_grid).collect();
+            NoteRef::in_clip(self.cur.song_doc.song(), key).filter(|n| !n.is_hidden()).filter_map(to_grid).collect();
         if !moves.is_empty() {
             self.keep_note_selection(|app| app.edit_clip_notes(key, moves, |n, start| n.start_beat = start));
         }

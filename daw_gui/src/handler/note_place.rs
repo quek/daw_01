@@ -26,7 +26,7 @@ pub(crate) struct NoteHomes<'s> {
 impl NoteHomes<'_> {
     /// ノート `n` の、1 つに決めた住所。
     pub(crate) fn of(&self, n: &NoteRef<'_>) -> NoteKey {
-        if n.clip.window_has_onset(n.note.start_beat) {
+        if !n.is_hidden() {
             return n.key;
         }
         let same_place = self.clips.get(&n.clip.content_id).into_iter().flatten();
@@ -199,11 +199,12 @@ impl AppData {
         };
         let landing = self.cur.song_doc.song().plan_note_landing(&copies, Some(&range));
         // 範囲を 1 つ後ろへ送る。 選択されたノートは範囲から導出されるので、これだけで「複製が新しい選択」になる。
-        if self.land(landing).is_some()
+        if let Some(placed) = self.land(landing)
             && let Some(t) = self.cur.selection.time.as_mut()
         {
             t.start_beat += offset;
             t.end_beat += offset;
+            self.hold_hidden_note(&placed);
         }
     }
 

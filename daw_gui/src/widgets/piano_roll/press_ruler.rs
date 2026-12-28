@@ -107,7 +107,7 @@ pub(super) fn cursor(
     Some(if kind == LoopDragKind::Middle { CursorIcon::Move } else { CursorIcon::EwResize })
 }
 
-/// ループの外 (鳴らない区間) を沈める。ノートは見えて編集もできる。
+/// ループの外 (鳴らない区間) を沈める。ノートは見えるが、編集できるのは直接クリックして選んだ 1 つだけ。
 pub(super) fn draw_outside_loop(
     hctx: &mut HeavyCtx<'_, '_, AppData>,
     view: &PianoRollView,
