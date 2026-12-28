@@ -467,12 +467,38 @@ fn closing_during_a_bake_places_the_held_take_first() {
     let file = b.record();
     let sel = common::model::TimeSelection { start_beat: 0.0, end_beat: 1.0, lanes: Vec::new() };
     b.app.cur.pipc.pending_glue_bake =
-        Some(crate::handler::glue::PendingGlueBake { sel, jobs: Vec::new(), current: 0, label: "", ended_recording: true });
+        Some(crate::handler::glue::PendingGlueBake { sel, jobs: Vec::new(), current: 0, label: "" });
     b.finish(&file);
     assert_eq!(b.app.cur.recording.deferred_audio_takes.len(), 1);
     b.close();
     assert!(b.asks(), "{}", b.status());
     b.assert_clip();
+}
+
+/// ほかのタブで焼き始めて終えた録音は、焼いている間に届いても、録ったタブの曲に 1 回だけ置く。焼いているタブには何も置かない。
+#[test]
+fn a_take_ended_by_a_bake_in_another_tab_is_placed_once_in_its_own_tab() {
+    let mut b = Bench::new(true);
+    let file = b.record();
+    recover_take(&file).unwrap();
+    let (rec_tab, finished) = (b.app.pk(), b.finished(&file, None));
+    let steps = b.app.cur.song_doc.history_current();
+    b.app.handle_event(AppEvent::Tab(TabEvent::New));
+    let bake_tab = b.app.pk();
+    b.app.end_recordings_for_bake();
+    assert!(!b.app.tab(rec_tab).unwrap().recording.requested);
+    let sel = common::model::TimeSelection { start_beat: 0.0, end_beat: 1.0, lanes: Vec::new() };
+    b.app.cur.pipc.pending_glue_bake = Some(crate::handler::glue::PendingGlueBake { sel, jobs: Vec::new(), current: 0, label: "" });
+    b.app.handle_event(finished.clone());
+    assert!(b.app.cur.pipc.pending_glue_bake.is_some() && b.app.cur.recording.deferred_audio_takes.is_empty());
+    b.app.cur.pipc.pending_glue_bake = None;
+    b.tick_tab(bake_tab);
+    b.tick_tab(rec_tab);
+    b.app.handle_event(finished);
+    assert!(b.app.cur.song_doc.song().tracks.iter().all(|t| t.clips.is_empty()));
+    b.app.switch_tab(rec_tab);
+    b.assert_clip();
+    assert_eq!(b.app.cur.song_doc.history_current(), steps + 1);
 }
 
 /// 2 つのタブが待っているとき、先の確認に答えている間に後の方が録り終わっても、後の「閉じる」は残る。

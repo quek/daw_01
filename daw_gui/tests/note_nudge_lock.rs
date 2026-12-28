@@ -632,7 +632,7 @@ fn a_reading_that_arrives_midway_does_not_end_the_run() {
     assert_ne!(row(&app)[1], start[1], "前提: 途中のノートに重なっている");
     let arrive = |app: &AppData| {
         let (project, readings, queried) = (app.pk(), vec![("雪".into(), "ゆき".into())], vec!["雪".into()]);
-        AppEvent::Lyrics(daw_gui::event_lyrics::LyricEvent::ReadingsLoaded { project, readings, queried })
+        AppEvent::Lyrics(daw_gui::event_lyrics::LyricEvent::ReadingsLoaded { project, readings, queried, answered: true })
     };
     app.handle_event(arrive(&app));
     assert_eq!(readings(&app), 1, "前提: 読みが入った");

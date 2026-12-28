@@ -584,6 +584,12 @@ impl SongDoc {
         Some(changed)
     }
 
+    /// [`Self::write_derived`] で、画面に出るものか鳴る音が変わった (歌詞のかな)。`edit_epoch` を見る表示を作り直させる。
+    /// undo step も `*` も作らない。
+    pub fn derived_content_changed(&mut self) {
+        self.bump_edit_epoch();
+    }
+
     pub fn edit_epoch(&self) -> u64 {
         self.edit_epoch
     }

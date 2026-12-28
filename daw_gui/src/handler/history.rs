@@ -98,6 +98,8 @@ impl AppData {
         }
         if self.keep_piano_roll_heads(|app| app.cur.song_doc.jump(jump)) {
             self.after_undo_redo(key);
+            // 行き先の本文に、まだ聞けていない漢字があるかもしれない。
+            self.cur.pvv.lyric_readings_due = true;
         }
     }
 

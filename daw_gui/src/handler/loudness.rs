@@ -67,6 +67,7 @@ impl AppData {
         // (押しっぱなしノートの長さ確定 = Song 編集) を含むので、順序を逆にすると
         // その編集がロックに弾かれてノートが伸びたままになる。
         self.stop();
+        self.end_recordings_in_other_tabs("解析を始めた");
 
         self.cur.loudness.generation = self.cur.loudness.generation.wrapping_add(1);
         self.cur.loudness.phase = LoudnessPhase::AwaitingReinit { range };

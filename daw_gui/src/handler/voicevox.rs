@@ -219,6 +219,10 @@ impl AppData {
             .entry(device_id)
             .or_default();
         let was_busy = entry.progress.busy;
+        let recovered = entry.failing_since.is_some() || (was_busy && !progress.busy);
+        if recovered && failure != VocalSynthFailure::Unreachable {
+            self.voicevox.lyric_engine_silent = false;
+        }
         entry.progress = progress;
         match failure {
             VocalSynthFailure::None => {

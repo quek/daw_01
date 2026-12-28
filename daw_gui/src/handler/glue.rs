@@ -4,7 +4,6 @@
 //! 置換)、字幕は隣り合う同じ字幕だけをつなぎ ([`join_subtitles`])、それ以外の kind は非破壊 merge。設計正本は
 //! [`docs/plan_glue_bake.md`](../../../docs/plan_glue_bake.md)。
 use crate::state::*;
-use crate::handler::bounce_batch::ended_recording_note;
 use crate::note_ops::resolve_note_overlaps;
 use common::lyric_text::{JoinPart, JoinedLyrics};
 use common::model::{
@@ -42,8 +41,6 @@ pub struct PendingGlueBake {
     pub current: usize,
     /// `J` の履歴ラベル (完了を運ぶ `BounceClipFxComplete` の名前で積まない)。
     pub label: &'static str,
-    /// 焼き始めるときに録音を終えた ([`ended_recording_note`])。
-    pub ended_recording: bool,
 }
 
 /// Glue の対象種別 (= 1 トラック内で 1 つに畳める content variant)。
@@ -380,10 +377,8 @@ impl AppData {
             return;
         }
         // 断る理由を全部確かめてから (焼かないのに録音だけが終わらないように)。
-        let ended_recording = self.settle_song_before_bake();
-        self.ui_ephemeral.status_message =
-            format!("Glue: {} トラックを焼き込み中...{}", jobs.len(), ended_recording_note(ended_recording));
-        self.cur.pipc.pending_glue_bake = Some(PendingGlueBake { sel, jobs, current: 0, label, ended_recording });
+        self.settle_song_before_bake();
+        self.cur.pipc.pending_glue_bake = Some(PendingGlueBake { sel, jobs, current: 0, label });
         if !self.send_glue_bake(0) {
             self.abort_glue_bake("Glue: 焼き込みを開始できませんでした".into());
         }
@@ -393,11 +388,11 @@ impl AppData {
     /// 範囲を offline render)。
     fn send_glue_bake(&mut self, index: usize) -> bool {
         // 前の 1 本を焼いている間に Rec を押していれば、その録音もここで終える。
-        let ended = self.end_recording_for_bake();
-        let Some(pending) = self.cur.pipc.pending_glue_bake.as_mut() else {
+        self.end_recordings_for_bake();
+        let Some(pending) = self.cur.pipc.pending_glue_bake.as_ref() else {
             return false;
         };
-        pending.ended_recording |= ended;
+        self.ui_ephemeral.status_message = format!("Glue: {} トラックを焼き込み中...", pending.jobs.len());
         let (start_beat, end_beat) = (pending.sel.start_beat.max(0.0), pending.sel.end_beat);
         let Some(job) = pending.jobs.get(index) else {
             return false;
@@ -471,7 +466,6 @@ impl AppData {
         let baked: BTreeMap<u32, GlueBakeJob> =
             done.jobs.into_iter().map(|j| (j.track_id, j)).collect();
         self.apply_glue(&done.sel, &baked, done.label);
-        self.ui_ephemeral.status_message += ended_recording_note(done.ended_recording);
         // 適用**後**に engine の song を戻す (= 焼き上がった song をそのまま届ける)。
         // 先に戻すと isolated → 旧 song → 次フレームの epoch flush で新 song、と
         // LoadSong が 2 度走り、その間 engine は結合前の song で鳴る。
@@ -492,9 +486,8 @@ impl AppData {
 
     /// 焼き込みを中断する。**何も変更せず**、出力ファイルを消して engine を戻す
     /// (全か無かの原則、`docs/plan_glue_bake.md` §4)。
-    pub(crate) fn abort_glue_bake(&mut self, mut message: String) {
+    pub(crate) fn abort_glue_bake(&mut self, message: String) {
         if let Some(pending) = self.cur.pipc.pending_glue_bake.take() {
-            message += ended_recording_note(pending.ended_recording);
             for job in &pending.jobs {
                 let _ = std::fs::remove_file(&job.out_path);
             }

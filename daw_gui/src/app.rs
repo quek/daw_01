@@ -226,6 +226,7 @@ impl AppData {
                 available_themes: Vec::new(),
                 project_generation: 0,
                 pending_tab_switch: None,
+                ended_recordings: None,
                 retained_state_to_drop: Vec::new(),
                 pending_texture_destroys: Vec::new(),
                 voicevox_chunk_editing: false,
@@ -405,6 +406,7 @@ impl AppData {
         self.with_project(project, |app| {
             if outermost {
                 app.resume_lipsync();
+                app.resume_lyric_readings();
                 app.resume_after_plugin_loads();
                 // r.md #160: 読み込みが確定した plugin の「閉じるときに比べる基準」を取る。
                 app.request_plugin_state_baseline_if_due();
@@ -422,6 +424,9 @@ impl AppData {
         // (song 凍結の単一保証点は SongDoc::edit、 旧 allow-list gate の置換)。
         if let Some(msg) = self.cur.song_doc.take_rejection() {
             self.ui_ephemeral.status_message = msg.into();
+        }
+        if outermost {
+            self.announce_ended_recordings();
         }
     }
 
@@ -1617,6 +1622,7 @@ impl AppData {
                     count = singers.len(),
                     "VOICEVOX singers loaded"
                 );
+                self.voicevox.lyric_engine_silent &= singers.is_empty();
                 self.voicevox.singers = singers;
                 // Clip Inspector の 2 段 dropdown は `singers` を
                 // 直接読む (キャラ→style の階層が要るので flat cache は持たない)。
@@ -1637,6 +1643,7 @@ impl AppData {
             AppEvent::RefetchSingers => self.spawn_fetch_singers(),
             AppEvent::SpeakersLoaded(speakers) => {
                 tracing::info!(count = speakers.len(), "VOICEVOX talk speakers loaded");
+                self.voicevox.lyric_engine_silent &= speakers.is_empty();
                 self.voicevox.talk_speakers = speakers;
             }
             AppEvent::RefetchSpeakers => {

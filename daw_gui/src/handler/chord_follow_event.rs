@@ -215,8 +215,11 @@ fn freeze_clips(song: &mut Song, targets: &[FreezeTarget], verify: bool) -> (boo
         let key = common::model::ClipKey { track_id, clip_id };
         song.unshare_clip(key);
         let Some(content_id) = song.clip_by_key(key).map(|c| c.content_id) else { continue };
-        let Some(notes) = song.clip_contents.get_mut(&content_id).and_then(|c| c.notes_mut()) else { continue };
-        apply_freeze(notes, &changes);
+        let Some(content) = song.clip_contents.get_mut(&content_id).and_then(|c| c.midi_mut()) else { continue };
+        let was = content.notes.clone();
+        apply_freeze(&mut content.notes, &changes);
+        // 同時に始まる音の上下が入れ替わると、歌う順も替わる。
+        common::lyric_text::reflow(&was, content);
     }
     (true, refused)
 }
@@ -405,6 +408,36 @@ mod tests {
                 assert_eq!(moved, before[1].iter().map(|p| p + 2).collect::<Vec<_>>(), "{mode:?}: Dm → Em の +2 だけ");
             }
         }
+    }
+
+    /// 同時に始まる 2 音の上下が確定で入れ替わったら、歌詞の本文を前から流し直す (同時に始まる音は高い方が先に歌う)。
+    #[test]
+    fn freezing_that_swaps_simultaneous_notes_reflows_the_lyrics() {
+        let mut app = crate::test_support::headless_app();
+        let (_, melody) = piano_and_melody(&mut app, ChordFollow::Parallel);
+        app.edit_song(|song| {
+            song.place_chord(ChordEvent::new(0.0, 4.0, Chord::new(0, ChordKind::Major)));
+        });
+        let id = app.cur.song_doc.song().chords[0].id;
+        app.handle_event(AppEvent::Chord(crate::event_chord::ChordTrackEvent::SetChord { ids: vec![id], chord: Chord::new(2, ChordKind::Minor) }));
+        // 記録のある 1 番 (書いた音 76、鳴る音 78) に、記録の無い 5 番 (77) を重ねる。
+        app.edit_song(|song| {
+            let content_id = song.tracks[1].clips[0].content_id;
+            let content = song.clip_contents.get_mut(&content_id).and_then(ClipContent::midi_mut).expect("midi");
+            content.notes.push(Note { id: 5, duration_beats: 1.0, pitch: 77, ..Note::default() });
+            content.lyric_text = "さくらんぼ".into();
+            common::lyric_text::apply(content);
+        });
+        let sung = |app: &AppData| {
+            let song = app.cur.song_doc.song();
+            let notes = song.clip_notes(&song.tracks[1].clips[0]);
+            [5, 1, 2].map(|id| notes.iter().find(|n| n.id == id).and_then(|n| n.lyric.clone()).unwrap_or_default())
+        };
+        assert_eq!((sounding(&app, melody)[0], sounding(&app, melody)[4]), (78, 77), "前提: 鳴る音では 1 番が上");
+        assert_eq!(sung(&app), ["さ", "く", "ら"], "前提: 書いた音では 5 番が上");
+        let targets = vec![FreezeTarget { track_id: melody.0, clip_id: melody.1, note_ids: Vec::new() }];
+        app.handle_event(AppEvent::ChordFollow(ChordFollowEvent::FreezePitch { targets }));
+        assert_eq!(sung(&app), ["く", "さ", "ら"]);
     }
 
     /// クリップの窓の外に隠れたノートは、クリップの確定では書き換わらない。
