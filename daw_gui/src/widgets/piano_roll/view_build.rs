@@ -10,9 +10,11 @@
 //! 計算し [`PrContent`] に格納する。`run.rs` の state machine と、旧 `piano_roll_view` に
 //! あった hover / hit-test mirror は同じ `grid` を参照する (= 定数からの再計算 drift を排除)。
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use daw_ui_renderer::Rect;
+use common::model::{Clip, Track};
+use daw_ui_renderer::{Color, Rect};
 
 use crate::app::{AppData, ClipKey, NoteKey};
 use crate::note_ops::NoteRef;
@@ -48,6 +50,8 @@ pub(super) struct BuiltPianoRoll {
 /// 表示クリップがあるときの widget 入力一式 (レイアウト rect 込み = 内部レイアウト SSoT)。
 pub(super) struct PrContent {
     pub notes: Vec<Note>,
+    /// 開いていないクリップの薄いノート (`notes` には混ぜない)。
+    pub faint: Vec<Note>,
     pub view: PianoRollView,
     pub style: PianoRollStyle,
     pub selected: Vec<NoteKey>,
@@ -206,6 +210,7 @@ pub(super) fn build(
         toolbar_rect,
         body_full,
         content: Some(PrContent {
+            faint: super::faint::build(app, &shown, view, target.track_id),
             notes,
             view,
             style,
@@ -239,50 +244,94 @@ pub(crate) fn key_names_device(app: &AppData, track_id: u32) -> Option<u64> {
     track.plugins().find(|p| p.ports.has_note_input && p.ports.has_audio_output).map(|p| p.id)
 }
 
-/// 表示対象クリップ群 (`shown`) の note を **すべて** `super::Note` に変換する。
+/// トラック 1 本の、ノートの描き方。
+pub(super) struct TrackLook {
+    color: Color,
+    dimmed: bool,
+    locked: bool,
+    /// r.md #163: 発音確率は歌唱トラック (事前合成) には効かないので、印もレーンも出さない。
+    probability_applies: bool,
+}
+
+impl TrackLook {
+    /// `target_track` = 編集対象クリップのトラックの id (それ以外のトラックは淡色)。
+    pub(super) fn of(app: &AppData, shown: &[ClipKey], track: &Track, target_track: Option<u32>) -> Self {
+        Self {
+            color: track_color::to_renderer(track_color::effective_track_color(track)),
+            dimmed: Some(track.id) != target_track,
+            locked: app.is_pianoroll_track_locked_in(shown, track.id),
+            probability_applies: !track.is_voicevox_vocal(),
+        }
+    }
+}
+
+/// `at` を画面のノートにする。`inert` = 直接クリックして選ぶことしかできない。
+pub(super) fn widget_note(look: &TrackLook, at: &NoteRef<'_>, inert: bool) -> Note {
+    let n = at.note;
+    Note {
+        id: at.key,
+        // 軸の拍へ: 中身の拍 + 中身の 0 拍。
+        start_beat: n.start_beat + at.origin,
+        len_beats: n.duration_beats,
+        pitch: n.pitch,
+        velocity: n.velocity,
+        lyric: n.lyric.as_deref().filter(|s| !s.is_empty()).map(Arc::from),
+        muted: n.muted || at.clip.muted,
+        sounding: at.clip.windowed_note_len(n),
+        probability: look.probability_applies.then_some(n.probability),
+        style: NoteStyle { color: Some(look.color), dimmed: look.dimmed, locked: look.locked, inert },
+    }
+}
+
+/// 表示対象クリップ群 (`shown`) の note を [`Note`] に変換する。
 ///
 /// 各 note の id は [`NoteKey`] (見せているクリップ + `Note::id`) なので複数クリップでも衝突しない。
 /// **色はそのクリップが乗っている _トラック_ の実効色** (`effective_track_color`、凡例がトラック単位なので
 /// ノートもトラック色)、非対象 _トラック_ のノートは `dimmed`、ロック中トラックのノートは `locked`
-/// (widget 側で hit-test 除外)。`target_track` = 編集対象クリップのトラックの id。
-/// v6 linked clip の notes は `Song.clip_contents` 経由で lookup する。
+/// (widget 側で hit-test 除外)。窓の外に隠れたノートは、そこに別のクリップがあれば出さない (そのクリップのノートだけを
+/// 見せる)。直接クリックして選んだ 1 つは除く。
 pub(super) fn build_widget_notes(app: &AppData, shown: &[ClipKey], target_track: Option<u32>) -> Vec<Note> {
     let mut out: Vec<Note> = Vec::new();
     let homes = app.note_homes(shown);
+    let song = app.cur.song_doc.song();
+    let mut taken: HashMap<u32, Vec<(f64, f64)>> = HashMap::new();
     for &r in shown {
-        let Some(track) = app.cur.song_doc.song().track_by_id(r.track_id) else {
+        let Some(track) = song.track_by_id(r.track_id) else {
             continue;
         };
-        let color = track_color::to_renderer(track_color::effective_track_color(track));
-        // トラック基準の dim: 編集対象トラック以外のノートを淡色に。
-        let dimmed = Some(r.track_id) != target_track;
-        // r.md #64: 効力は「凡例に行がある」 ∧ 「ロック集合に居る」 の派生値。
-        let locked = app.is_pianoroll_clip_locked_in(shown, r);
-        // r.md #44: note は content-local なので song-absolute 化は content 原点基準
-        // (左端 trim した clip でも note は song 上の同じ位置に描かれる)。
-        let clip_start = app.clip_start_beat_of(r);
-        // r.md #163: 発音確率は歌唱トラック (事前合成) には効かないので、そのノートは `None` (印もレーンも出さない)。
-        let probability_applies = !track.is_voicevox_vocal();
-        for at in NoteRef::in_clip(app.cur.song_doc.song(), r).filter(|at| homes.of(at) == at.key) {
-            let n = at.note;
-            out.push(Note {
-                id: at.key,
-                // 軸の拍へ: 中身の拍 + 中身の 0 拍。
-                start_beat: n.start_beat + clip_start,
-                len_beats: n.duration_beats,
-                pitch: n.pitch,
-                velocity: n.velocity,
-                lyric: n.lyric.as_deref().filter(|s| !s.is_empty()).map(Arc::from),
-                muted: n.muted,
-                probability: probability_applies.then_some(n.probability),
-                style: NoteStyle { color: Some(color), dimmed, locked, inert: !app.is_note_workable(&at) },
-            });
+        let look = TrackLook::of(app, shown, track, target_track);
+        let is_cell = song.is_session_clip(r);
+        for at in NoteRef::in_clip(song, r).filter(|at| homes.of(at) == at.key) {
+            let inert = !app.is_note_workable(&at);
+            if inert && !is_cell {
+                let taken = taken.entry(r.track_id).or_insert_with(|| taken_spans(track));
+                let start = at.origin + at.note.start_beat;
+                let i = taken.partition_point(|s| common::model::at_or_after(start, s.0));
+                if i > 0 && !common::model::at_or_after(start, taken[i - 1].1) {
+                    continue;
+                }
+            }
+            out.push(widget_note(&look, &at, inert));
         }
     }
-    // widget の `note_hit` は note が start_beat 昇順ソート済を仮定して二分探索する。
+    // widget の `note_hit` は note が start_beat 昇順ソート済を仮定する。
     // 複数クリップは時間的に交錯する。同じ拍のノートは積んだ順 (表示順 × content の中の並び順) のまま。
     out.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
     out
+}
+
+/// トラックの、クリップがある区間 (曲の拍、昇順。続く区間は 1 つにしてある)。
+fn taken_spans(track: &Track) -> Vec<(f64, f64)> {
+    let mut spans: Vec<(f64, f64)> = track.clips.iter().map(Clip::song_window).collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    spans.dedup_by(|next, last| {
+        let joins = common::model::at_or_after(last.1, next.0);
+        if joins {
+            last.1 = last.1.max(next.1);
+        }
+        joins
+    });
+    spans
 }
 
 #[cfg(test)]

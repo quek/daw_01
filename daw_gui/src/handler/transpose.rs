@@ -151,14 +151,15 @@ impl AppData {
     /// (呼び出し側の台帳はこれを持ち、消音は [`Self::send_preview_off`] にこの鍵盤を渡す)。範囲外なら送らない。
     pub(crate) fn send_preview_on(&self, track_id: u32, pitch: u8, velocity: u8) -> Option<u8> {
         let key = self.preview_key(track_id, pitch)?;
-        self.send_preview_key_on(track_id, key, velocity);
+        self.send_preview_key_on(track_id, key, velocity, None);
         Some(key)
     }
 
     /// 解いた鍵盤 `key` をそのまま鳴らす ([`Self::send_preview_on`] / 既にあるノートの試聴 `handler::note_audition`)。
-    pub(crate) fn send_preview_key_on(&self, track_id: u32, key: u8, velocity: u8) {
+    /// `singer` = 歌わせる声 (`None` = トラックで選んでいるクリップの声)。
+    pub(crate) fn send_preview_key_on(&self, track_id: u32, key: u8, velocity: u8, singer: Option<u32>) {
         // VOICEVOX のトラックは、その高さの 1 音を先に用意させる (歌声は合成済みのノートしか持たない)。
-        self.prepare_vocal_key_preview(track_id, key);
+        self.prepare_vocal_key_preview(track_id, key, singer);
         self.send_audio(AudioCommand::PreviewNoteOn { project: self.pk(), track_id, pitch: key, velocity });
     }
 
@@ -187,7 +188,7 @@ impl AppData {
                 }
                 PreviewAction::NoteOn { track_id, pitch } => {
                     let key = self.send_preview_on(track_id, pitch, PREVIEW_VELOCITY);
-                    self.cur.recording.preview_note = Some(HeldPreview { track_id, pitch, key });
+                    self.cur.recording.preview_note = Some(HeldPreview { track_id, pitch, key, singer: None });
                 }
             }
         }

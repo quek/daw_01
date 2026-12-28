@@ -58,6 +58,8 @@ mod key_names;
 pub use key_names::KeyNames;
 mod lane;
 mod note_drag;
+mod faint;
+mod held_plan;
 use lane::{LaneDragSession, NoteLane};
 mod press_ruler;
 use draw::*;
@@ -97,6 +99,9 @@ pub struct Note {
     /// (`muted_dim_fill`)、 斜線ハッチを重ねて「再生されない」 を示す。 caller は
     /// `Note.muted` をそのまま渡す。 `false` のとき描画は既存と完全一致。
     pub muted: bool,
+    /// クリップの窓に見えている長さ ([`common::model::Clip::windowed_note_len`])。窓の終わりを越えた尻は鳴らないので薄く
+    /// 描き、右端しか掴めない。`None` = 始まりが窓の外に隠れていて鳴らない (全体を沈める)。`len_beats` はいつも元の長さ。
+    pub sounding: Option<f64>,
     /// r.md #163: 発音確率 (%、`Note.probability`)。`None` = 確率の効かないノート (VOICEVOX の歌唱トラック、
     /// 事前合成)。100% 未満のノートの右上に印を出し、下段レーンを「確率」にしたとき値を見せて編集する
     /// (`None` のノートは確率のレーンに出さない)。
@@ -111,6 +116,11 @@ impl Note {
     /// `(開始, 長さ, 音程)`。掴んだ後に曲の側で変わったかの照合に使う ([`drop_outdated_drags`])。
     fn place(&self) -> (f64, f64, u8) {
         (self.start_beat, self.len_beats, self.pitch)
+    }
+
+    /// 薄い尻を除いた長さ。隠れたノートは全体。
+    fn main_len(&self) -> f64 {
+        self.sounding.unwrap_or(self.len_beats)
     }
 }
 
@@ -144,6 +154,15 @@ pub enum NoteDragKind {
     ResizeLeft,
     /// note 右端 4px drag = 右端 resize (len_beats のみ更新)。
     ResizeRight,
+}
+
+impl NoteDragKind {
+    fn cursor(self) -> CursorIcon {
+        match self {
+            Self::Move => CursorIcon::Move,
+            Self::ResizeLeft | Self::ResizeRight => CursorIcon::EwResize,
+        }
+    }
 }
 
 /// (M14 Phase 70 / daw_01 #042) piano_roll に渡す scale 情報。
@@ -851,7 +870,7 @@ impl RowGeometry {
 /// rect 外側のみ resize 判定。隣接 note でハンドル帯が重なる座標の解決規則は
 /// [`note_hit_in`] を参照 (in-rect 優先 / daw_01 #053)。
 ///
-/// `notes` は start_beat 昇順にソート済を仮定 (二分探索で visible 範囲を絞る)。
+/// `notes` は start_beat 昇順にソート済を仮定 ([`on_screen`])。
 #[must_use]
 pub fn note_hit(
     notes: &[Note],
@@ -864,12 +883,18 @@ pub fn note_hit(
     if !grid.contains(cx, cy) {
         return None;
     }
-    let view_start = view.start_beat;
-    let view_end = view_start + view.len_beats;
-    let s_idx = notes.partition_point(|n| n.start_beat + n.len_beats < view_start);
-    let e_idx = s_idx + notes[s_idx..].partition_point(|n| n.start_beat <= view_end);
-    let visible = &notes[s_idx..e_idx];
-    note_hit_in(visible, view, grid, cx, cy, resize_handle_px)
+    note_hit_in(on_screen(notes, view), view, grid, cx, cy, resize_handle_px)
+}
+
+/// 画面に掛かるノートか。
+fn is_on_screen(n: &Note, view: PianoRollView) -> bool {
+    n.start_beat <= view.start_beat + view.len_beats && n.start_beat + n.len_beats >= view.start_beat
+}
+
+/// `notes` (`start_beat` 昇順) のうち、画面に掛かるもの。長いノートの後ろに短いノートが並ぶので、終わりは昇順ではない。
+fn on_screen(notes: &[Note], view: PianoRollView) -> impl Iterator<Item = &Note> {
+    let end = notes.partition_point(|n| n.start_beat <= view.start_beat + view.len_beats);
+    notes[..end].iter().filter(move |n| is_on_screen(n, view))
 }
 
 /// hover 中の note hit zone から cursor 形状を決める。
@@ -887,13 +912,7 @@ pub fn note_hover_cursor(
     cy: f32,
     resize_handle_px: f32,
 ) -> Option<CursorIcon> {
-    if !grid.contains(cx, cy) {
-        return None;
-    }
-    note_hit_in(visible, view, grid, cx, cy, resize_handle_px).map(|(_, kind)| match kind {
-        NoteDragKind::Move => CursorIcon::Move,
-        NoteDragKind::ResizeLeft | NoteDragKind::ResizeRight => CursorIcon::EwResize,
-    })
+    note_hit(visible, view, grid, cx, cy, resize_handle_px).map(|(_, kind)| kind.cursor())
 }
 
 /// 2 つの矩形が交差するか (Shift+drag rect select で使う)。接するだけは交差扱いしない。
@@ -965,6 +984,7 @@ fn drop_outdated_drags(state: &mut PianoRollState, epoch: u64, shown: &[ClipKey]
         return;
     }
     state.checked = (epoch, shown.to_vec());
+    state.held = None;
     if state.note_drag.is_none() && state.lane_drag.is_none() && state.erase.is_none() {
         return;
     }
@@ -1110,6 +1130,8 @@ pub(crate) struct PrRangeDragSession {
 pub(crate) struct PianoRollState {
     /// note drag (Move / ResizeLeft / ResizeRight) の anchor。drag release で None に戻す。
     note_drag: Option<NoteDragSession>,
+    /// 掴んでいる / 描いているノートを、いま離したときの結果。
+    held: Option<Arc<held_plan::HeldPlan>>,
     /// 時間範囲のドラッグ (空き grid の press で張る)。
     range_drag: Option<PrRangeDragSession>,
     /// r.md #162: 右ドラッグのノート削除 (grid の右 press で張り、右 release で 1 回消す)。
@@ -1174,6 +1196,7 @@ mod tests {
             velocity: 96,
             lyric: None,
             muted: false,
+            sounding: Some(len),
             probability: Some(100),
             style: NoteStyle::default(),
         }
@@ -1402,6 +1425,18 @@ mod tests {
 
     // -------- Hit-test extension tests (rect 外側 ±resize_handle_px) --------
     // note (id 0) start=1, len=1 → rect x∈[150,250]、edge=4 で拡張範囲 x∈[146,254)。
+
+    /// 先頭に長いノートがあり、その後ろの短いノートが画面の左へ出ていても、長いノートは画面に残る。
+    #[test]
+    fn 画面の左から伸びる長いノートは_短いノートの前でも掴める() {
+        let (view, grid) = (test_view(), Rect { x: 50.0, y: 0.0, w: 400.0, h: 400.0 });
+        let mut notes: Vec<Note> = (1..20).map(|i| note(i, f64::from(i) * 0.1, 0.05, 40)).collect();
+        notes.insert(0, note(0, 0.0, 100.0, 60));
+        let view = PianoRollView { start_beat: 50.0, ..view };
+        assert_eq!(on_screen(&notes, view).map(|n| n.id).collect::<Vec<_>>(), [key(0)]);
+        let r = note_to_rect(&notes[0], view, grid);
+        assert_eq!(note_hit(&notes, view, grid, grid.x + 9.0, r.y + 1.0, 4.0).map(|h| h.0), Some(key(0)));
+    }
 
     #[test]
     fn note_hit_returns_resize_left_at_outer_left_handle() {
@@ -1811,20 +1846,24 @@ mod tests {
             let colors = crate::view::track_color::palette_colors().into_iter().chain(user_colors).map(Some).chain([None]);
             for (i, c) in colors.enumerate() {
                 for velocity in [127u8, 64, 1] {
-                    for (variant, dimmed, locked, muted, sel) in [
-                        ("通常", false, false, false, false),
-                        ("非対象", true, false, false, false),
-                        ("ロック", false, true, false, false),
-                        ("ミュート", false, false, true, false),
-                        ("選択中", false, false, false, true),
+                    for (variant, dimmed, locked, muted, sel, hidden) in [
+                        ("通常", false, false, false, false, false),
+                        ("非対象", true, false, false, false, false),
+                        ("ロック", false, true, false, false, false),
+                        ("ミュート", false, false, true, false, false),
+                        ("選択中", false, false, false, true, false),
+                        ("窓の外", false, false, false, false, true),
+                        ("窓の外で選択中", false, false, false, true, true),
+                        ("窓の外でロック", false, true, false, false, true),
                     ] {
                         for (place, scale, pitch, ground) in places {
                             let mut n = note(1, 0.0, 1.0, pitch);
                             n.velocity = velocity;
                             n.muted = muted;
+                            n.sounding = n.sounding.filter(|_| !hidden);
                             n.probability = Some(50);
                             n.style = NoteStyle { color: c, dimmed, locked, inert: false };
-                            let top = if sel { style.note_selected_fill } else { note_fill_color(&n, style.velocity_ramp, style.bg) };
+                            let top = if sel && !hidden { style.note_selected_fill } else { note_fill_color(&n, style.velocity_ramp, style.bg) };
                             let what = format!("{place} / 色 {i} / vel {velocity} / {variant}");
                             f(theme_id, p, &style, &n, sel, scale, top, ground, &what);
                         }

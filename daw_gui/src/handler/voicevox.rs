@@ -272,7 +272,7 @@ impl AppData {
     ///
     /// 発音そのものは `AudioCommand::PreviewNoteOn` が運ぶ (呼び出し側 = `send_preview_key_on`)。こちらを
     /// 先に送るが、経路が別なので順序は保証されない — device は「押されている間に届いたら鳴らす」。
-    pub(crate) fn prepare_vocal_key_preview(&self, track_id: u32, key: u8) {
+    pub(crate) fn prepare_vocal_key_preview(&self, track_id: u32, key: u8, singer: Option<u32>) {
         let Some(track) = self.cur.song_doc.song().track_by_id(track_id) else {
             return;
         };
@@ -282,7 +282,7 @@ impl AppData {
         self.send_plugin(PluginCommand::PrepareVocalKeyPreview {
             device: self.dev(device_id),
             key,
-            singer_id: self.key_preview_singer_id(track),
+            singer_id: singer.unwrap_or_else(|| self.key_preview_singer_id(track)),
         });
     }
 

@@ -619,7 +619,8 @@ mod tests {
                             want.source = NoteSource::Copy(NoteKey { clip, note });
                         }
                     }
-                    app.set_note_drag_audition(Some(NoteDragAudition::Placed(placement.clone())));
+                    let landing = app.plan_on_roll(&placement).expect("置ける");
+                    app.set_note_drag_audition(Some(NoteDragAudition::Placed(landing.into())));
                     let held = &app.cur.recording.drag_audition.as_ref().expect("鳴っている").held;
                     let mut heard: Vec<u8> = held.iter().filter_map(|h| h.key).collect();
                     heard.sort_unstable();

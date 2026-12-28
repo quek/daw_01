@@ -38,9 +38,7 @@ impl AppData {
             .as_ref()
             .map(|d| match d {
                 NoteDragAudition::InPlace(keys) => self.audition_sounds(keys, None),
-                NoteDragAudition::Placed(p) => {
-                    self.plan_on_roll(p).map(|landing| self.audition_landing(landing)).unwrap_or_default()
-                }
+                NoteDragAudition::Placed(landing) => self.audition_landing(landing),
             })
             .unwrap_or_default();
         let held = self.replace_held_previews(prev, &sounds);
@@ -75,20 +73,20 @@ impl AppData {
 
     /// `landing` を今確定したら、置いたノートが鳴らす音。コード追従はクリップの窓・重なり・記録で決まるので、置いた後の曲を
     /// 作って確定した後と同じ口で読む (編集 1 回の写しと同じ重さで、格子を越えたときだけ)。
-    fn audition_landing(&self, landing: NoteLanding) -> Vec<Sound> {
+    fn audition_landing(&self, landing: &NoteLanding) -> Vec<Sound> {
         let keys: Vec<NoteKey> = landing.placed().iter().map(|p| p.to).collect();
         if landing.is_noop() {
             return self.audition_sounds(&keys, None);
         }
         let mut song = self.cur.song_doc.song().clone();
-        song.land_notes(landing);
+        song.land_notes(landing.clone());
         self.audition_sounds(&keys, Some(&song))
     }
 
     /// ノート `keys` が鳴らす音。先頭が主役で、上限で切るときも必ず残す。ロック中のクリップのノートは動かないので
-    /// 鳴らさない。`after` = これから置いた後の曲で鳴らすとき。
+    /// 鳴らさない。歌うトラックでは、ノートのあるクリップの声で歌わせる。`after` = これから置いた後の曲で鳴らすとき。
     fn audition_sounds(&self, keys: &[NoteKey], after: Option<&Song>) -> Vec<Sound> {
-        type Clips<'a> = HashMap<ClipKey, Option<(ClipSoundingKeys<'a>, HashMap<u32, &'a Note>)>>;
+        type Clips<'a> = HashMap<ClipKey, Option<(ClipSoundingKeys<'a>, HashMap<u32, &'a Note>, u32)>>;
         let song = after.unwrap_or_else(|| self.cur.song_doc.song());
         let shown = self.shown_pianoroll_clips();
         let mut own: HashMap<OwnScope, Arc<[SourceChord]>> = HashMap::new();
@@ -101,7 +99,7 @@ impl AppData {
             } else {
                 self.clip_sounding_keys(key.track_id, key.clip_id)?
             };
-            Some((keys, song.clip_notes(clip).iter().map(|n| (n.id, n)).collect()))
+            Some((keys, song.clip_notes(clip).iter().map(|n| (n.id, n)).collect(), clip.speaker_id))
         };
         let mut clips: Clips<'_> = HashMap::new();
         let mut sounds: Vec<Sound> = Vec::new();
@@ -111,24 +109,24 @@ impl AppData {
             if sounds.len() >= MAX_AUDITION_KEYS {
                 break;
             }
-            let Some((clip_keys, notes)) = clips.entry(clip).or_insert_with(|| read(clip)) else { continue };
+            let Some((clip_keys, notes, singer)) = clips.entry(clip).or_insert_with(|| read(clip)) else { continue };
             let Some(&note) = notes.get(&note) else { continue };
             let Some(followed) = clip_keys.key(note) else { continue };
             if !seen.insert((clip.track_id, followed)) {
                 continue;
             }
             if let Some(key) = self.transposed_preview_key(clip.track_id, followed) {
-                let held = HeldPreview { track_id: clip.track_id, pitch: note.pitch, key: Some(key) };
+                let held = HeldPreview { track_id: clip.track_id, pitch: note.pitch, key: Some(key), singer: Some(*singer) };
                 sounds.push((held, note.velocity));
             }
         }
         sounds
     }
 
-    /// 鳴らしている `prev` を `next` に替え、いま鳴らしている音を返す。鳴る鍵盤の組が同じなら何も送らない。
+    /// 鳴らしている `prev` を `next` に替え、いま鳴らしている音を返す。鳴る鍵盤と声の組が同じなら何も送らない。
     fn replace_held_previews(&self, prev: Vec<HeldPreview>, next: &[Sound]) -> Vec<HeldPreview> {
         let same = prev.len() == next.len()
-            && next.iter().all(|(n, _)| prev.iter().any(|p| (p.track_id, p.key) == (n.track_id, n.key)));
+            && next.iter().all(|(n, _)| prev.iter().any(|p| (p.track_id, p.key, p.singer) == (n.track_id, n.key, n.singer)));
         if same {
             return prev;
         }
@@ -138,7 +136,7 @@ impl AppData {
         // 主役を最後に送る (単音の VOICEVOX は最後の音が鳴る)。
         for &(held, velocity) in next.iter().rev() {
             if let Some(key) = held.key {
-                self.send_preview_key_on(held.track_id, key, velocity);
+                self.send_preview_key_on(held.track_id, key, velocity, held.singer);
             }
         }
         next.iter().map(|&(held, _)| held).collect()

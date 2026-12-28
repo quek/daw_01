@@ -857,12 +857,14 @@ impl AppData {
     /// 解除できないロックが存在しえない。
     #[must_use]
     pub fn is_pianoroll_clip_locked_in(&self, shown: &[ClipKey], r: ClipKey) -> bool {
-        Self::has_pianoroll_lock_row(shown, r.track_id)
-            && self
-                .cur.song_doc
-                .song()
-                .track_by_id(r.track_id)
-                .is_some_and(|t| self.cur.view.locked_pr_tracks.contains(&t.id))
+        self.is_pianoroll_track_locked_in(shown, r.track_id)
+    }
+
+    /// [`Self::is_pianoroll_clip_locked_in`] の、トラックで聞く版。
+    pub(crate) fn is_pianoroll_track_locked_in(&self, shown: &[ClipKey], track_id: u32) -> bool {
+        Self::has_pianoroll_lock_row(shown, track_id)
+            && self.cur.view.locked_pr_tracks.contains(&track_id)
+            && self.cur.song_doc.song().track_by_id(track_id).is_some()
     }
 
     /// 単発版 (内部で `shown_pianoroll_clips()` を 1 度計算)。多数の clip を捌く

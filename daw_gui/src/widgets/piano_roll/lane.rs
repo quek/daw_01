@@ -312,9 +312,7 @@ impl NoteLane {
                 (style.note_selected_fill, Some(style.note_selected_border))
             } else {
                 let base = match n.style.color {
-                    Some(c) if n.style.locked => dim_toward(c, style.velocity_lane_bg, 0.72),
-                    Some(c) if n.style.dimmed => dim_toward(c, style.velocity_lane_bg, 0.48),
-                    Some(c) => c,
+                    Some(c) => dim_toward(c, style.velocity_lane_bg, sink_of(n)),
                     None => style.velocity_bar_color,
                 };
                 (if has_selection { base.with_alpha(style.velocity_unselected_alpha) } else { base }, None)
@@ -411,22 +409,15 @@ pub(super) fn draw_probability_marks<M: ?Sized + 'static>(
     // `HeavyCtx::palette` は host 寿命の参照なので、以降 `hctx` を可変で使っても衝突しない (draw_lyrics と同じ)。
     let p = hctx.palette();
     for n in visible.iter().filter(|n| n.probability.is_some_and(|p| p < FULL_NOTE_PROBABILITY)) {
-        let r = note_to_rect(n, view, grid);
-        let x0 = r.x.max(grid.x);
-        let x1 = (r.x + r.w).min(grid.x + grid.w);
-        let y0 = r.y.max(grid.y);
-        let y1 = (r.y + r.h).min(grid.y + grid.h);
-        if x1 <= x0 || y1 <= y0 {
-            continue;
-        }
-        let mark = probability_mark_rect(r);
+        let Some(shown) = main_rect(n, view, grid) else { continue };
+        let mark = probability_mark_rect(note_geometry_to_rect(n.start_beat, n.main_len(), n.pitch, view, grid));
         hctx.push_rect(RectCommand {
             rect: mark,
             fill: note_ink(p, style, n, selected.contains(&n.id), view.scale),
             border: Color::TRANSPARENT,
             border_width: 0.0,
             radius: [mark.w * 0.5; 4],
-            clip_rect: Some(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }),
+            clip_rect: Some(shown),
         });
     }
 }
