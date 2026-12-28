@@ -3,7 +3,8 @@
 use super::geometry::NoteDragMap;
 use super::*;
 use crate::app::{AppData, AppEvent};
-use crate::state::{DragCommit, NoteDragAudition};
+use crate::state::{DragCommit, HeldPress, NoteDragAudition};
+use crate::view::{mouse_hold, push_event};
 
 /// 移動ドラッグで動かしている全ノートの、離したときに確定する位置 (確定と同じ helper を通す)。長さのドラッグは
 /// 鳴らさない。
@@ -44,9 +45,12 @@ pub(super) fn sync(
     let rec = &app.cur.recording;
     // gui_01 #055: 鍵盤レーン。鳴らす track は描画中 clip の track。
     if keyboard_pitch != rec.preview_note.map(|h| h.pitch) {
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.handle_event(AppEvent::PreviewPitchChanged { track_id, pitch: keyboard_pitch });
-        }));
+        push_event(ui, AppEvent::PreviewPitchChanged { track_id, pitch: keyboard_pitch });
+        if keyboard_pitch.is_some() {
+            // 押したまま別のタブへ替えると、ここからは離したことを伝えられない。
+            let releases = vec![AppEvent::PreviewPitchChanged { track_id, pitch: None }];
+            mouse_hold::hold(ui, HeldPress { project: app.pk(), releases });
+        }
     }
     if dragged.as_ref() != rec.drag_audition.as_ref().map(|a| &a.notes) {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {

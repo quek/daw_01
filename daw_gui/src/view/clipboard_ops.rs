@@ -31,11 +31,11 @@ pub(crate) fn copy_for_surface(app: &AppData, ui: &mut Ui<'_, AppData>, surface:
     // payload がアレンジのクリップと別 (`copy_launcher_cells_clip` は面タグを見るので
     // 別の面を選んでいるときは `None` を返す)。
     if let Some((json, count)) = app.copy_launcher_cells_clip() {
-        finish_copy(ui, json, count, "セル");
+        finish_copy(ui, json, format!("コピー: {count} セル"));
         return;
     }
     if let Some((json, count, label)) = synced_copy(app, surface) {
-        finish_copy(ui, json, count, label);
+        finish_copy(ui, json, format!("コピー: {count} {label}"));
         return;
     }
     if matches!(surface, EditSurface::Tracks) {
@@ -80,13 +80,12 @@ fn synced_copy(app: &AppData, surface: EditSurface) -> Option<(String, usize, &'
     }
 }
 
-/// copy 成立時の共通後始末 (clipboard へ書いて、写した take の Melodyne の編集を取っておかせ、status に件数を出す)。
-fn finish_copy(ui: &mut Ui<'_, AppData>, json: String, count: usize, label: &str) {
+/// copy 成立時の共通後始末 (clipboard へ書いて、写した take の Melodyne の編集を取っておかせ、`status` を出す)。
+fn finish_copy(ui: &mut Ui<'_, AppData>, json: String, status: String) {
     ui.set_clipboard_text(json.clone());
-    let label = label.to_string();
     ui.push_edit(Edit::mutate(move |app: &mut AppData| {
         app.snapshot_ara_for_clipboard(&json);
-        app.ui_ephemeral.status_message = format!("コピー: {count} {label}");
+        app.ui_ephemeral.status_message = status;
     }));
 }
 
@@ -246,7 +245,7 @@ pub(crate) fn paste_from_clipboard(
             }
             return;
         }
-        // Cut Time で載せた時間ごとの写しは、 素の Ctrl+V でも Paste Time として貼る
+        // 時間ごとの写しは、 素の Ctrl+V でも Paste Time として貼る
         // (貼り先は範囲選択の先頭 = ポインタ位置ではない。 `paste_time` と同じ経路)。
         P::Time(copy) => {
             if let Some(copy) = copy.sanitized() {
@@ -263,14 +262,15 @@ pub(crate) fn paste_from_clipboard(
     }
 }
 
-/// Live §6.11 "…Time" (docs/plan_time_ops.md) のショートカット 5 本。 範囲選択の時間
+/// Live §6.11 "…Time" (docs/plan_time_ops.md) のショートカット。 範囲選択の時間
 /// そのものを全トラック縦断で動かす — 面 (surface) は見ない、 時間区間だけを見る。
 /// `root::dispatch_shortcuts` から 1 行で呼ぶ (巨大 match を太らせない)。
-pub(crate) fn dispatch_time_shortcuts(ui: &mut Ui<'_, AppData>) {
-    if ui.take_shortcut("daw.paste_time")
-        && let Some(text) = ui.read_clipboard_text()
-    {
-        paste_time(ui, &text);
+pub(crate) fn dispatch_time_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>) {
+    if ui.take_shortcut("daw.copy_time") {
+        copy_time(app, ui);
+    }
+    if ui.take_shortcut("daw.paste_time") {
+        paste_time(ui);
     }
     for (name, ev) in [
         ("daw.cut_time", AppEvent::CutTime),
@@ -284,17 +284,26 @@ pub(crate) fn dispatch_time_shortcuts(ui: &mut Ui<'_, AppData>) {
     }
 }
 
+/// Ctrl+Shift+C / Edit メニュー (Live "Copy Time"): 範囲選択の時間ごとの写しを clipboard へ載せる。
+/// 曲も範囲選択も変えない。
+pub(crate) fn copy_time(app: &AppData, ui: &mut Ui<'_, AppData>) {
+    if let Some((json, copy)) = app.copy_time_clip() {
+        finish_copy(ui, json, format!("時間をコピー: {:.2} 拍", copy.span_beats));
+    } else {
+        // 範囲が無い理由を status に出す。
+        ui.push_edit(Edit::mutate(|app: &mut AppData| {
+            let _ = app.time_ops_range();
+        }));
+    }
+}
+
 /// Ctrl+Shift+V / Edit メニュー (Live §6.11 "Paste Time"): clipboard の時間ごとの写しを
-/// 範囲選択の先頭に差し込む。 時間の写し以外 (クリップ / ノート …) が載っているときは
-/// 何もしない (素の Ctrl+V へ誘導)。 `text` は `Ui::read_clipboard_text` で読む
-/// (paste 先読みは "paste" ショートカットにしか付かない)。
-pub(crate) fn paste_time(ui: &mut Ui<'_, AppData>, text: &str) {
-    let Some(env) = crate::clipboard::ClipboardEnvelope::from_json(text) else {
-        return;
-    };
-    let source = env.source();
-    match env.payload {
-        crate::clipboard::ClipboardPayload::Time(copy) => {
+/// 範囲選択の先頭に差し込む。 時間の写しが載っていなければ (空 / 他アプリの text / クリップ …)
+/// 貼らずに、時間の写し方を status に出す。
+pub(crate) fn paste_time(ui: &mut Ui<'_, AppData>) {
+    let env = ui.read_clipboard_text().and_then(|text| crate::clipboard::ClipboardEnvelope::from_json(&text));
+    match env.map(|env| (env.source(), env.payload)) {
+        Some((source, crate::clipboard::ClipboardPayload::Time(copy))) => {
             // 外部入力 (OS clipboard) なので値域を検証してから (他の payload の sanitize_* と同じ)。
             let Some(copy) = copy.sanitized() else { return };
             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
@@ -304,8 +313,12 @@ pub(crate) fn paste_time(ui: &mut Ui<'_, AppData>, text: &str) {
             }));
         }
         _ => ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.ui_ephemeral.status_message =
-                "clipboard に時間の写しがありません (Ctrl+Shift+X で時間をカットしてから)".to_string();
+            let key = |name| crate::view::shortcuts::shortcut_hint(name).unwrap_or_default();
+            app.ui_ephemeral.status_message = format!(
+                "clipboard に時間の写しがありません ({} で時間をコピーするか、{} でカットしてから)",
+                key("daw.copy_time"),
+                key("daw.cut_time"),
+            );
         })),
     }
 }

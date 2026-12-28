@@ -372,7 +372,7 @@ loop region / sampler ring の再送。
 - **script (`--script`)**: `daw.newTab()`, `daw.closeTab()`, `daw.switchTab(index)`,
   `daw.tabsJson()` (`[{index, key, path, dirty, playing, active}]`) を追加。既存関数は active に効く。
 
-### 5.5 装置に 1 つしかない状態 (Global Sampler / MIDI 試聴 / スコープ)
+### 5.5 装置に 1 つしかない状態 (Global Sampler / MIDI 試聴 / スコープ / 押している鍵とボタン)
 
 `SamplerRig` / `SamplerRt` / `ScopeBridge` は **デバイスに 1 つ** (`DeviceRt` 側) で、
 project ごとには増やさない。開いているタブの数だけ毎 buffer 呼ばれるので、**「持ち主の
@@ -395,6 +395,13 @@ project の buffer でだけ進める」** を守る:
   (波形も MIDI Capture の時間軸も理由なく止まる)。録音源が **別のタブ** の track のときは、
   サンプラータブの録音源 dropdown にその項目を `[タブ名] トラック名 · tap` で出す
   (出さないと「Master」を指したまま別タブの音を録り続ける)。
+- **押したものの離しは、押したときのタブへ届ける**。MIDI 鍵盤・パッド・Launchpad・仮想鍵盤・マウス (▶ と
+  ピアノロールの鍵盤) は装置に 1 つなので、押している間の記録は `AppData` か画面全体に 1 つ持つ
+  (`MidiState` / `Launchpad` / `VirtualKeyboardState` / `view::mouse_hold`)。控える型はどれも `state::HeldPress` =
+  押したときの `ProjectKey` と、離したときに送る event (離すときに割り当てやセルの位置を引き直さない)。離しは
+  `AppData::release` だけを通り、そのタブの `handle_event` へ届く (閉じたタブなら何も起きない)。
+  離したときに見えているタブへ届けると、元のタブの音が鳴り続け (録音中のノートは伸び続け)、見えているタブの同じ
+  番号のセルが止まる。
 
 ### 5.6 タブをまたぐ D&D (Q10)
 
@@ -453,6 +460,8 @@ payload を `view/capture_drop.rs` がアレンジへ落とす経路 = **「別�
 - **それ以外の部品 (BPM・フェーダー・Rack・浮かぶ画面) の id はタブで共通**: タブが替わった (同じタブで別のファイルを
   開いた) フレームに、打ちかけの文字と掴んでいるドラッグを捨てる (`Ui::drop_ongoing_input`)。続けると、前のプロジェクトに
   向けた入力が、替わった先の同じ部品に書き込まれる。
+- **タブを替える操作は、同じフレームの他の操作が全部済んでから効かせる** (`view::push_event` →
+  `Ui::push_epilogue_edit`)。先に替えると、ドラッグしながら `Ctrl+Tab` を押したフレームの動きが、替わった先のタブに入る。
 
 ### 5.7 テスト (`daw_gui`)
 
@@ -461,7 +470,8 @@ payload を `view/capture_drop.rs` がアレンジへ落とす経路 = **「別�
   Close 最後 → Untitled が残りタブ帯は非表示相当 (`tabs.len()==1`) / Next / Prev の巡回 /
   Move の並び / 編集は active にだけ入り undo も別 / `SlotPluginLoaded { project: 背景 }` が
   背景タブの `loaded_devices` に入る / Quit の dirty 確認が順番に出る / 32 個目以降の New は拒否 /
-  ドラッグ中の `Ctrl+Tab` で payload が立ち元タブの Song が無変更、落とすと独立コピー。
+  ドラッグ中の `Ctrl+Tab` で payload が立ち元タブの Song が無変更、落とすと独立コピー /
+  鍵・パッド・▶ を押したままタブを替えて離すと、離しは押したときのタブだけに届く。
 - headless: `tests/scripts/project_tabs.js` — 2 ファイルを 2 タブに load、両方 play、
   `transportState` が独立、switch、close。起動を伴うので統合後に 1 回。
 
@@ -552,9 +562,8 @@ payload を `view/capture_drop.rs` がアレンジへ落とす経路 = **「別�
   press 位置を前提にした既存のゲートでは永久に発火しなかった。payload が生きている間は
   クリップ移動と同じ両軸で許可する (ゴーストと着地位置は毎フレーム解き直すので anchor 補正は不要)。
 - **確認モーダルはボタンから閉じない**: `Ui::modal` は close を検出したフレームに `on_close`
-  (= `DirtyGuardCancel`) を積み、それがボタンの edit の **後** に走る。終了シーケンスの
-  「保存せず終了」は次の未保存タブの確認を再武装するので、その Cancel に消されて 2 つ目以降の
-  タブを聞かないまま止まっていた。閉じる判断は `dirty_guard` を SSoT にする
+  (= `DirtyGuardCancel`) を積む。ボタンの答えはフレームの最後に効くので、その前に Cancel が保留を消して
+  答えが捨てられる。閉じる判断は `dirty_guard` を SSoT にする
   (回帰網は実ポインタで駆動する `tests/dirty_guard_click.rs`)。
 - **終了時の「保存せず終了」はタブを閉じない**: 閉じる経路は書き出し / 解析中のタブを拒否するので、
   拒否されると dirty が残ったまま同じタブを永久に聞き続ける。変更を捨てるだけにして、

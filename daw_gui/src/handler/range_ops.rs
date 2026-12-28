@@ -794,7 +794,7 @@ impl AppData {
     ///
     /// "…Time" コマンド群は**レーンの選択を見ない** (Live §6.11 と同じく全トラックに効く)
     /// — 見るのは時間区間だけ。
-    fn time_ops_range(&mut self) -> Option<(f64, f64)> {
+    pub(crate) fn time_ops_range(&mut self) -> Option<(f64, f64)> {
         match self.song_time_selection() {
             Some(sel) if sel.len_beats() > EPS => Some((sel.start_beat, sel.end_beat)),
             _ => {
@@ -805,7 +805,7 @@ impl AppData {
         }
     }
 
-    /// Cut Time / Paste Time が運ぶ **全トラック** の時間ごとの写しを clipboard JSON に。
+    /// **全トラック** の時間ごとの写しを clipboard JSON に。
     /// 範囲が無ければ `None`。
     pub fn copy_time_clip(&self) -> Option<(String, common::model::TimeRangeCopy)> {
         let sel = self.song_time_selection()?;

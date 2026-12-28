@@ -157,7 +157,7 @@ impl App {
     fn build_ui(&mut self) {
         self.scene.clear();
         let screen = self.renderer.size();
-        let input = self.input.take_input();
+        let input = self.input.take_input(&self.ui);
 
         // 1 万矩形ベンチ: bench_active なら 100x100 グリッドを背景に積む
         if self.model.bench_active {

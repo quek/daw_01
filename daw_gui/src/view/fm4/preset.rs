@@ -165,9 +165,8 @@ fn browser_body(app: &AppData, ui: &mut Ui<'_, AppData>, b: &Browser, l: &Browse
     if b.query.is_empty() && !resp.focused {
         ui.label_at("fm4_preset_search_hint", "検索", l.search.x + 8.0, l.search.y + 5.0, FONT, p.text_dim);
     }
-    let by = i32::from(resp.nav_down) - i32::from(resp.nav_up);
-    if by != 0 {
-        ui.push_edit(send(Ev::Move(by)));
+    if resp.nav != 0 {
+        ui.push_edit(send(Ev::Move(resp.nav)));
     }
     let tabs = [Tab::All].into_iter().chain(Category::ALL.map(Tab::Category)).chain([Tab::Mine]);
     let style = ToggleButtonStyle { font_size: FONT, radius: 3.0, ..ToggleButtonStyle::from_palette(p) };

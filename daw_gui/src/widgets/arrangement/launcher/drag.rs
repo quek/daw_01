@@ -183,20 +183,19 @@ fn scroll_scenes(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
 /// session の overlay 用スナップショットと release take。
 pub(crate) fn take(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) -> LauncherSessions {
     let released = f.pointer.primary_just_released;
-    // ▶ は、浮かぶ窓の上で離しても離したことにする (取り落とすと、Gate / Repeat のセルが握られたまま鳴り続ける)。
+    // 浮かぶ窓の上や別のタブで離しても、押した見た目を残さない。
     let button_up = !ui.raw_pointer().primary_pressed;
     let state: &mut ArrangementState = ui.widget_state(f.wid);
     let s = &mut state.launcher;
+    if button_up {
+        s.held_button = None;
+    }
     let mut out = LauncherSessions {
         live_cell_drag: s.cell_drag.clone(),
         live_scene_drag: s.scene_drag,
-        // 押下中の見た目に使うので **take せず覗くだけ** (take は離したとき)。
         live_held_button: s.held_button,
         ..LauncherSessions::default()
     };
-    if button_up {
-        out.released_button = s.held_button.take();
-    }
     if released {
         out.released_cell_drag = s.cell_drag.take();
         out.released_scene_drag = s.scene_drag.take();

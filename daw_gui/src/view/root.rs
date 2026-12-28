@@ -18,7 +18,7 @@ use crate::view::{
     about, arrangement_view, bypass_toggle, clipboard_ops, device_windows, dirty_guard_modal, editor_panel, export_overlay,
     export_range_modal, right_column,
     shutdown_overlay,
-    font_picker, load_overlay, loudness_report, master_panel, menu_bar, mixer_strips, plugin_picker,
+    font_picker, load_overlay, loudness_report, master_panel, menu_bar, mixer_strips, plugin_picker, push_event,
     recovery_modal,
     resource_monitor,
     settings, shortcuts_help, snap, split_keys, status_bar, tab_strip, track_inspector, track_picker,
@@ -146,9 +146,8 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     // ないので右カラムの段より前に描いてよい。
     track_inspector::draw(app, ui, inspector_rect);
 
-    // Mixer の格子で押したままの ▶ を、離したフレームで離す (Mixer を描かないフレームも — 押したまま Mixer を
-    // 閉じても、Gate / Repeat のセルが握られたまま残らない)。
-    crate::view::mixer_launcher::release_held(ui);
+    // 押したままの ▶ / 鍵盤を、離したフレームで離す (押した部品を描かないフレームも)。
+    crate::view::mouse_hold::release(ui);
     // 右カラムを上から アレンジ / Mixer / エディタ の段に分ける (`view::right_column`)。境目の press を段の中身より
     // 先に取るので、段を描く前に呼ぶ。閉じている段は高さ 0 = `dispatch_shortcuts` の「pointer がその段の上か」が
     // 必ず偽になり、その段の文脈のショートカットが誤発火しない。
@@ -606,10 +605,11 @@ fn camera_shortcuts(ui: &mut Ui<'_, AppData>) {
     on_shortcut(ui, "daw.toggle_camera_lane", AppEvent::Camera(C::ToggleLane));
 }
 
-/// `name` の shortcut が押されたら `event` を発火する (`dispatch_shortcuts` で最も多い形)。
+/// `name` の shortcut が届いた回数だけ `event` を発火する (`dispatch_shortcuts` で最も多い形)。undo / redo の続け打ちと、
+/// プラグイン窓から転送されたキーは、1 フレームにまとめて届くことがある。
 fn on_shortcut(ui: &mut Ui<'_, AppData>, name: &'static str, event: AppEvent) {
-    if ui.take_shortcut(name) {
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(event)));
+    for _ in 0..ui.take_shortcut_count(name) {
+        push_event(ui, event.clone());
     }
 }
 
@@ -764,9 +764,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     // r.md #61: Ctrl+Q。File > 終了 / ✕ / Alt+F4 と同じ `AppEvent::Quit` に合流する。
     if ui.take_shortcut("quit") {
         tracing::info!("quit shortcut (Ctrl+Q) taken");
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::Quit(crate::shutdown::QuitRequest::USER))
-        }));
+        push_event(ui, AppEvent::Quit(crate::shutdown::QuitRequest::USER));
     }
     // ----- Edit -----
     // undo/redo は daw_gui の SongDoc snapshot が SSoT (AppEvent::Undo/Redo → song_doc.undo())。
@@ -831,7 +829,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
         }));
     }
 
-    // トラック copy/cut の非同期結果 (plugin state 収集後) を OS clipboard へ flush。
+    // handler が積んだ写し (`UiEphemeral::pending_clipboard_write`) を OS clipboard へ flush。
     if let Some(text) = app.ui_ephemeral.pending_clipboard_write.clone() {
         ui.set_clipboard_text(text.clone());
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
@@ -856,7 +854,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
             app.delete_current_surface(is_pianoroll_active);
         }));
     }
-    clipboard_ops::dispatch_time_shortcuts(ui);
+    clipboard_ops::dispatch_time_shortcuts(app, ui);
 
     // ----- Grid snap / fit -----
     // active view 判定は上で算出した `is_pianoroll_active` を共有する
@@ -953,9 +951,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     //   同じトラック行を返し、 ruler / master 行 / トラック外は None で no-op。
     //   mixer とアレンジは選択トラックではなく「カーソルがあるトラック」を solo する。
     // text_input focus 中は gui_01 が単キーを抑制するので rename / 歌詞編集中は発火しない。
-    // 1 フレームに 2 打入っても取りこぼさないよう、届いた回数ぶん流す。
-    let solo_taps = ui.take_shortcut_count("daw.toggle_track_solo");
-    if solo_taps > 0 {
+    if ui.take_shortcut("daw.toggle_track_solo") {
         let target_track_id = if let Some(key) = automation_editor_active {
             // 編集しているレーンのトラック (マスター行はソロが無い)。
             (key.track != common::model::MASTER_TRACK_ID).then_some(key.track)
@@ -976,9 +972,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
         };
         if let Some(track_id) = target_track_id {
             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                for _ in 0..solo_taps {
-                    app.handle_event(AppEvent::SoloKeyTap(track_id));
-                }
+                app.handle_event(AppEvent::SoloKeyTap(track_id));
             }));
         }
     }
@@ -1193,14 +1187,15 @@ fn dispatch_close_keys(app: &AppData, ui: &mut Ui<'_, AppData>) {
         ui.clear_focus_if_focused(field);
     }
     if one {
-        let window = device_windows::focused(app, ui.focused_floating_window());
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| match window {
-            Some(device_id) => app.close_device_window(device_id),
-            None => app.handle_event(AppEvent::Tab(TabEvent::Close(app.pk()))),
-        }));
+        match device_windows::focused(app, ui.focused_floating_window()) {
+            Some(device_id) => {
+                ui.push_edit(Edit::mutate(move |app: &mut AppData| app.close_device_window(device_id)));
+            }
+            None => push_event(ui, AppEvent::Tab(TabEvent::Close(app.pk()))),
+        }
     }
     if all {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::CloseAllDeviceWindows)));
+        push_event(ui, AppEvent::CloseAllDeviceWindows);
     }
 }
 

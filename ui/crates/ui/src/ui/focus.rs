@@ -11,7 +11,6 @@ use super::{Ui, UiHost};
 use crate::floating::floating_window_id;
 use crate::id::WidgetId;
 use crate::input::PointerFrame;
-use crate::popup::PopupOpenState;
 
 /// キーを受けるもの。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -31,7 +30,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
     /// [`Ui::focused_floating_window`] の、直前の `frame()` が終わった時点の値。
     #[must_use]
     pub fn focused_floating_window(&self) -> Option<WidgetId> {
-        self.focused.window.filter(|_| !self.open_popups.values().any(PopupOpenState::is_dialog))
+        self.focused.window.filter(|_| !self.dialog_open())
     }
 }
 
@@ -98,7 +97,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
     /// 登場順で Tab next / Shift+Tab prev、arrow は方向別の最近傍移動。
     ///
     /// M14 Phase 94 (daw_01 #065): 真のモーダル中の background widget は登録しない。
-    /// これにより Tab traversal の対象が modal panel 内 (`drawing_in_popup == true`) の
+    /// これにより Tab traversal の対象が modal panel 内 (`drawing_in_dialog == true`) の
     /// widget のみになり、background へ focus が漏れない。
     pub fn focusable(&mut self, wid: WidgetId, rect: daw_ui_renderer::Rect) {
         if self.keyboard_blocked_by_modal() {

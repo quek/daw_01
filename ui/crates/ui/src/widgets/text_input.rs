@@ -48,16 +48,6 @@ pub(crate) struct TextInputState {
     /// `was_focused == true && last_focused == false` で「focus 取得」と判定し全選択する。
     /// `last_focused == true` なのに今は focus が無ければ「外で失った」(`blurred` に載せる)。
     last_focused: bool,
-    /// **(daw_01 #067)** 直前フレームに IME composition 活動 (Commit/Preedit)
-    /// があり、その確定/取消 key (Enter/Esc) の KeyEvent が **次フレームに割れて
-    /// 届く**可能性があるか。立っている間の Enter/Esc は composition 操作とみなし
-    /// `committed`/blur に昇格させない (frame 跨ぎ guard)。
-    ///
-    /// `ime_activity && !composition_key_this_frame` で更新する点が肝: Commit と Enter が **同
-    /// frame に batched** されたケースでは `composition_key_this_frame == true` で false に落ちる
-    /// ので、直後に押す **意図的な submit Enter は抑制されない** (daw_01 提案の単純 1-frame bool
-    /// だと batched 後の submit Enter まで誤抑制する欠陥があったため refine)。
-    composing_last_frame: bool,
     /// 編集を始めたときの文 ([`TextInputResponse::retyped`] の基準)。
     opened_text: String,
     /// 横スクロール量 (px)。 欄より長いテキストを打ったとき、 **cursor が常に見えるよう**
@@ -131,10 +121,9 @@ impl TextInputStyle {
     }
 }
 
-// `focused` / `committed` / `nav_up` / `nav_down` は **意味の異なる 1 frame edge** で、
-// state machine や enum にまとめると caller の `if resp.nav_up { ... }` 等の自然な扱いが
-// 損なわれる (例: ↑↓ 同フレーム push を 1 つの Option<NavKey> に潰すと丸める情報が出る)。
-// この struct に限り `struct_excessive_bools` を許容する。
+// `focused` / `committed` / `blurred` などは **意味の異なる 1 frame edge** で、
+// state machine や enum にまとめると caller の `if resp.committed { ... }` 等の自然な扱いが
+// 損なわれる。この struct に限り `struct_excessive_bools` を許容する。
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Default)]
 pub struct TextInputResponse {
@@ -163,13 +152,12 @@ pub struct TextInputResponse {
     /// いなかった widget でも false (見えない間に外れた focus で確定しない)。 blur frame でも
     /// [`Self::committed_text`] に確定 text を載せる (typing の source-of-truth = buffer)。
     pub blurred: bool,
-    /// (M14 Phase 86 / daw_01 #057) focus 中にこのフレームで ↑ キーが押されたか。
+    /// (M14 Phase 86 / daw_01 #057) focus 中にこのフレームで ↑↓ が押された段数 (↓ が正、↑ が負)。
+    /// 押しっぱなしや続け打ちは 1 フレームに何回も届くので、回数ぶん動かす。
     /// text_input は単一行で ↑↓ を内部利用しないため、 type-ahead picker / combobox 等
     /// 「検索ボックスに focus を保ったまま候補リストの cursor を上下移動したい」 caller に
     /// 委譲する。 Left/Right は cursor 移動に使うため返さない。
-    pub nav_up: bool,
-    /// (M14 Phase 86 / daw_01 #057) focus 中にこのフレームで ↓ キーが押されたか。 詳細は [`Self::nav_up`]。
-    pub nav_down: bool,
+    pub nav: i32,
     /// focus 中にこのフレームでキーの押下 / IME / 編集 shortcut の入力を受けたか (text が変わったかは
     /// 問わない。キーの解放と修飾キー単独は数えない)。
     /// 「打っている間はカーソルを隠す」([`Ui::hide_cursor_until_pointer_moves`]) の合図に使う。
@@ -305,8 +293,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
             committed_text,
             retyped,
             blurred: blurred || lost_focus_elsewhere,
-            nav_up: keys.nav_up,
-            nav_down: keys.nav_down,
+            nav: keys.nav,
             typed: keys.typed,
         }
     }
@@ -1185,12 +1172,11 @@ mod tests {
     }
 
     // ============================================================================
-    // M14 Phase 86 (daw_01 #057): focus 中の ↑↓ を `TextInputResponse` に edge 返却
+    // M14 Phase 86 (daw_01 #057): focus 中の ↑↓ を `TextInputResponse::nav` で返す
     // ============================================================================
 
-    /// focus 中の ArrowUp → `resp.nav_up == true` / text 不変 / cursor 不変。
-    /// ArrowDown も同様。 type-ahead picker (検索ボックスに focus を保ったまま
-    /// 候補リストの cursor を上下移動) 用。
+    /// focus 中の ↑ → `resp.nav` が負 / ↓ → 正。 続けて届いた分は回数ぶん。 text 不変 / cursor 不変。
+    /// type-ahead picker (検索ボックスに focus を保ったまま候補リストの cursor を上下移動) 用。
     #[test]
     fn arrow_up_down_reported_via_response_without_text_change() {
         use std::cell::Cell;
@@ -1203,61 +1189,34 @@ mod tests {
         run_focus_frame(&mut host, &mut scene, screen, "abc");
         scene.clear();
 
-        // Frame 2: ArrowUp → nav_up = true、 text に影響なし
-        let nav_up = Cell::new(false);
-        let nav_down = Cell::new(false);
-        let mut m = ();
-        host.frame(
-            &mut m,
-            &mut scene,
-            screen,
-            frame_with_keys(vec![key_pressed(PhysicalKey::ArrowUp)], Modifiers::default()),
-            |(), ui| {
-                let resp = ui.text_input_at_focused(
-                    "ti",
-                    Rect { x: 10.0, y: 10.0, w: 200.0, h: 28.0 },
-                    "abc",
-                    &TextInputStyle::default(),
-                    |new| {
+        // Frame 2 / 3: ↑ 1 回、↓ 3 回。 text に影響なし
+        for (keys, want) in [(vec![PhysicalKey::ArrowUp], -1), (vec![PhysicalKey::ArrowDown; 3], 3)] {
+            let nav = Cell::new(0);
+            host.frame(
+                &mut (),
+                &mut scene,
+                screen,
+                frame_with_keys(keys.into_iter().map(key_pressed).collect(), Modifiers::default()),
+                |(), ui| {
+                    let resp = ui.text_input_at_focused(
+                        "ti",
+                        Rect { x: 10.0, y: 10.0, w: 200.0, h: 28.0 },
+                        "abc",
+                        &TextInputStyle::default(),
                         // 反映しない (controlled caller の最小形): on_change が呼ばれたら不正。
-                        panic!("ArrowUp で on_change が呼ばれた (text={new})");
-                    },
-                );
-                nav_up.set(resp.nav_up);
-                nav_down.set(resp.nav_down);
-            },
-        );
-        assert!(nav_up.get(), "ArrowUp で nav_up=true");
-        assert!(!nav_down.get(), "ArrowUp 単独で nav_down は false のまま");
-        scene.clear();
-
-        // Frame 3: ArrowDown → nav_down = true
-        let nav_up = Cell::new(false);
-        let nav_down = Cell::new(false);
-        host.frame(
-            &mut m,
-            &mut scene,
-            screen,
-            frame_with_keys(vec![key_pressed(PhysicalKey::ArrowDown)], Modifiers::default()),
-            |(), ui| {
-                let resp = ui.text_input_at_focused(
-                    "ti",
-                    Rect { x: 10.0, y: 10.0, w: 200.0, h: 28.0 },
-                    "abc",
-                    &TextInputStyle::default(),
-                    |new| panic!("ArrowDown で on_change が呼ばれた (text={new})"),
-                );
-                nav_up.set(resp.nav_up);
-                nav_down.set(resp.nav_down);
-            },
-        );
-        assert!(!nav_up.get(), "ArrowDown 単独で nav_up は false のまま");
-        assert!(nav_down.get(), "ArrowDown で nav_down=true");
+                        |new| panic!("↑↓ で on_change が呼ばれた (text={new})"),
+                    );
+                    nav.set(resp.nav);
+                },
+            );
+            assert_eq!(nav.get(), want);
+            scene.clear();
+        }
     }
 
     /// focus を持たない widget は ↑↓ を Response に積まない (keyboard_events に届かない)。
     /// ↑↓ は global shortcut layer を通り抜けるが、 take_keyboard_events_if_focused が
-    /// focus 持ちにのみ events を渡すので、 非 focus widget の Response は false のまま。
+    /// focus 持ちにのみ events を渡すので、 非 focus widget の Response は 0 のまま。
     #[test]
     fn arrow_up_down_not_reported_when_not_focused() {
         use std::cell::Cell;
@@ -1291,17 +1250,13 @@ mod tests {
         );
         scene.clear();
 
-        // Frame 3: ArrowUp/Down を送る → 非 focus なので Response は false のまま
-        let nav_up = Cell::new(true);
-        let nav_down = Cell::new(true);
+        // Frame 3: ArrowDown を送る → 非 focus なので Response は 0 のまま
+        let nav = Cell::new(1);
         host.frame(
             &mut (),
             &mut scene,
             screen,
-            frame_with_keys(
-                vec![key_pressed(PhysicalKey::ArrowUp), key_pressed(PhysicalKey::ArrowDown)],
-                Modifiers::default(),
-            ),
+            frame_with_keys(vec![key_pressed(PhysicalKey::ArrowDown)], Modifiers::default()),
             |(), ui| {
                 let resp = ui.text_input_at_focused(
                     "ti",
@@ -1310,12 +1265,10 @@ mod tests {
                     &TextInputStyle::default(),
                     |_new| Edit::mutate(|()| {}),
                 );
-                nav_up.set(resp.nav_up);
-                nav_down.set(resp.nav_down);
+                nav.set(resp.nav);
             },
         );
-        assert!(!nav_up.get(), "非 focus widget は nav_up を返さない");
-        assert!(!nav_down.get(), "非 focus widget は nav_down を返さない");
+        assert_eq!(nav.get(), 0, "非 focus widget は nav を返さない");
     }
 
     #[test]
@@ -1342,7 +1295,7 @@ mod tests {
     }
 
     // ============================================================================
-    // daw_01 #067: IME composition 確定 Enter を text_input commit に昇格させない
+    // daw_01 #067: 変換と、欄の確定の Enter
     // ============================================================================
 
     /// 1 frame 回して `resp.committed` を返す。
@@ -1367,86 +1320,24 @@ mod tests {
         committed.get()
     }
 
-    /// Commit と Enter が同 frame (batched) → Enter は commit に昇格しない。
+    /// 変換に続く Enter は、同じフレームに届いても次のフレームに割れても、欄の確定。変換中の文字が残っている間は確定しない。
     #[test]
-    fn ime_commit_enter_same_frame_does_not_commit() {
-
-        let mut host: UiHost<()> = UiHost::no_redraw();
-        let mut scene = Scene::new();
-        let screen = PhysicalSize { width: 800, height: 600 };
-        run_focus_frame(&mut host, &mut scene, screen, "abc");
-        scene.clear();
-
-        let input = FrameInput {
-            ime: vec![ImeEvent::Commit("猫".to_string())],
-            keyboard: vec![key_pressed(PhysicalKey::Enter)],
-            ..Default::default()
-        };
-        assert!(
-            !committed_for(&mut host, &mut scene, screen, input),
-            "composition 確定と同 frame の Enter は commit しない (daw_01 #067)"
-        );
-    }
-
-    /// Commit と Enter が別 frame に割れても (frame 跨ぎ guard) → Enter は commit しない。
-    #[test]
-    fn ime_commit_then_split_enter_does_not_commit() {
-
-        let mut host: UiHost<()> = UiHost::no_redraw();
-        let mut scene = Scene::new();
-        let screen = PhysicalSize { width: 800, height: 600 };
-        run_focus_frame(&mut host, &mut scene, screen, "abc");
-        scene.clear();
-
-        // frame: Commit のみ (Enter は次 frame に割れる)。
-        let _ = committed_for(
-            &mut host,
-            &mut scene,
-            screen,
-            FrameInput { ime: vec![ImeEvent::Commit("猫".to_string())], ..Default::default() },
-        );
-        scene.clear();
-        // frame: Enter のみ → composing_last_frame guard で抑制。
-        let c = committed_for(
-            &mut host,
-            &mut scene,
-            screen,
-            frame_with_keys(vec![key_pressed(PhysicalKey::Enter)], Modifiers::default()),
-        );
-        assert!(!c, "frame 跨ぎで割れた確定 Enter も commit しない (daw_01 #067)");
-    }
-
-    /// batched commit の **直後**に押す意図的な submit Enter は commit する
-    /// (daw_01 提案の単純 1-frame bool だと誤抑制する箇所を refine で回避していることの検証)。
-    #[test]
-    fn deliberate_enter_after_batched_commit_commits() {
-
-        let mut host: UiHost<()> = UiHost::no_redraw();
-        let mut scene = Scene::new();
-        let screen = PhysicalSize { width: 800, height: 600 };
-        run_focus_frame(&mut host, &mut scene, screen, "abc");
-        scene.clear();
-
-        // frame: Commit + Enter batched → 抑制 (composing_last_frame は false に落ちる)。
-        let _ = committed_for(
-            &mut host,
-            &mut scene,
-            screen,
-            FrameInput {
-                ime: vec![ImeEvent::Commit("猫".to_string())],
-                keyboard: vec![key_pressed(PhysicalKey::Enter)],
-                ..Default::default()
-            },
-        );
-        scene.clear();
-        // frame: 意図的な submit Enter → commit する (誤抑制しない)。
-        let c = committed_for(
-            &mut host,
-            &mut scene,
-            screen,
-            frame_with_keys(vec![key_pressed(PhysicalKey::Enter)], Modifiers::default()),
-        );
-        assert!(c, "batched commit 直後の意図的 submit Enter は commit する");
+    fn enter_commits_once_the_conversion_is_over() {
+        let preedit = || ImeEvent::Preedit { text: "ねこ".to_string(), cursor: None };
+        let converted = || vec![preedit(), ImeEvent::Commit("猫".to_string())];
+        let enter = || vec![key_pressed(PhysicalKey::Enter)];
+        for (frames, want) in [
+            (vec![FrameInput { ime: converted(), keyboard: enter(), ..Default::default() }], true),
+            (vec![FrameInput { ime: converted(), ..Default::default() }, FrameInput { keyboard: enter(), ..Default::default() }], true),
+            (vec![FrameInput { ime: vec![preedit()], keyboard: enter(), ..Default::default() }], false),
+        ] {
+            let mut host: UiHost<()> = UiHost::no_redraw();
+            let mut scene = Scene::new();
+            let screen = PhysicalSize { width: 800, height: 600 };
+            run_focus_frame(&mut host, &mut scene, screen, "abc");
+            let committed = frames.into_iter().map(|f| committed_for(&mut host, &mut scene, screen, f)).last();
+            assert_eq!(committed, Some(want));
+        }
     }
 
     // ============================================================================

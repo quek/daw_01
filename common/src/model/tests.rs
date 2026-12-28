@@ -3119,3 +3119,51 @@ fn paste_time_range_recreates_missing_content_and_copies_inner_sections() {
     assert_eq!(dest.sections[0].start_beat, 2.0);
     assert_eq!(dest.sections[0].name, "S1");
 }
+
+/// 写した範囲の中へ貼ると、差し込む位置で元のノートが割れる。貼ったぶんは割れる前のノートで鳴る。
+#[test]
+fn paste_time_range_into_the_copied_range_keeps_the_copied_notes_whole() {
+    const T: f64 = 1.0 / 3.0;
+    // クリップの (開始拍, 窓の頭)。3 連の格子で左端を詰めると、割る位置と写しの窓の端が丸めで 1 ulp ずれる。
+    let (whole, trimmed) = ((0.0, 0.0), (2.0 * T, T));
+    // (クリップ, 貼る位置, 貼ったぶんが鳴らすノート (拍, 長さ), 元と content を共有したままか)
+    let cases = [
+        // 範囲の頭。範囲の前から伸びるノートは割れて後ろの片ができるが、写しには無い発音なので鳴らさない。
+        (whole, 4.0, vec![(5.0, 2.0), (7.0, 1.0)], false),
+        (trimmed, 4.0, vec![(5.0 + T, 2.0), (7.0 + T, 1.0 - T)], false),
+        // 範囲の中。割れるのは元のノートだけ。
+        (whole, 6.0, vec![(7.0, 2.0), (9.0, 1.0)], false),
+        // 範囲の終わり (時間を複製と同じ)。写しの窓の外で割れるだけなので、リンクは切らない。
+        (whole, 8.0, vec![(9.0, 2.0), (11.0, 1.0)], true),
+        (trimmed, 8.0, vec![(9.0 + T, 2.0), (11.0 + T, 1.0 - T)], true),
+    ];
+    for ((start_beat, content_offset_beats), at, sounding, linked) in cases {
+        let notes = [(3.0, 2.0), (5.0, 2.0), (7.0, 2.0)].into_iter().zip(1..).map(|((start_beat, duration_beats), id)| Note {
+            id,
+            start_beat,
+            duration_beats,
+            ..Note::default()
+        });
+        let mut song = Song::default();
+        let midi = MidiContent { notes: notes.collect(), next_note_id: 4, ..MidiContent::default() };
+        let content_id = song.alloc_content(ClipContent::Midi(midi), String::new());
+        let clip = Clip { id: 1, start_beat, content_offset_beats, length_beats: 16.0, content_id, ..Clip::default() };
+        song.tracks.push(Track { id: 1, clips: vec![clip], next_clip_id: 2, ..Track::default() });
+
+        let copy = song.copy_time_range(4.0, 8.0).unwrap();
+        song.paste_time_range(at, &copy, true).unwrap();
+
+        let clip_at = |start: f64| song.tracks[0].clips.iter().find(|c| c.start_beat == start).unwrap();
+        let pasted = clip_at(at);
+        let ClipContent::Midi(midi) = &song.clip_contents[&pasted.content_id] else { unreachable!() };
+        let heard: Vec<(f64, f64)> = midi
+            .notes
+            .iter()
+            .filter_map(|n| pasted.sounding_note_len(n).map(|len| (pasted.content_to_song_beat(n.start_beat), len)))
+            .collect();
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let same = heard.len() == sounding.len() && heard.iter().zip(&sounding).all(|(h, s)| near(h.0, s.0) && near(h.1, s.1));
+        assert!(same, "{start_beat} 拍からのクリップを {at} 拍へ貼ったぶん: {heard:?} (期待 {sounding:?})");
+        assert_eq!(pasted.content_id == clip_at(start_beat).content_id, linked, "{at} 拍: 元とのリンク");
+    }
+}

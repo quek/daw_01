@@ -40,11 +40,6 @@ pub struct LauncherUiState {
     /// **貼り付け先の解決**に使う — arrangement の
     /// `arrange_hovered_track` + `arrangement_hover_beat` と同じ役割。
     pub hover: Option<LauncherFocus>,
-    /// CC でランチャーを撃つときの **前回の押下状態** (`(channel, input)` ごと)。
-    /// CC は動かすたびに値が届くので、`value >= 64` を毎回「押下」にすると
-    /// ノブを回しただけで `Toggle` のセルが再生 ⇔ 停止 を往復する。**0→1 /
-    /// 1→0 の遷移だけ**を発火にするための直前値。
-    pub cc_pressed: Vec<((u8, common::model::MidiBindInput), bool)>,
     /// Learn 待ち。`Some` の間、次に届いたノート / CC を `target` へ bind する。
     ///
     /// bind 表そのものは `Song.midi_bindings` (パラメータもランチャーも 1 本)。
@@ -86,8 +81,5 @@ impl LauncherUiState {
         // engine は 30Hz で丸ごと入れ替えるが、次の tick までは前の曲の行を
         // 見せてしまう (グリッドが鳴ってもいないセルを光らせる)。
         self.running.clear();
-        // MIDI の押下エッジも曲を跨いで持ち越さない (bind 表が入れ替わるので
-        // 「前の曲で押しっぱなし」の記憶に意味が無い)。
-        self.cc_pressed.clear();
     }
 }

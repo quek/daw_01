@@ -268,7 +268,7 @@ pub(crate) fn dispatch(
             claim.session = true;
         }
         Zone::SceneLaunch(scene_id) => {
-            s.pending_intents.push(LauncherIntent::LaunchScene { scene_id, pressed: true, immediate: alt });
+            s.pending_intents.push(LauncherIntent::LaunchScene { scene_id, immediate: alt });
             s.held_button = Some(LauncherButton::Scene(scene_id));
             claim.session = true;
         }
@@ -298,7 +298,7 @@ pub(crate) fn dispatch(
                 s.pending_intents.push(LauncherIntent::StopRow { row: cell.row, immediate: true });
             } else {
                 for c in launch_cells {
-                    s.pending_intents.push(LauncherIntent::Launch { cell: c, pressed: true, immediate: alt });
+                    s.pending_intents.push(LauncherIntent::Launch { cell: c, immediate: alt });
                 }
             }
             s.held_button = Some(LauncherButton::Cell(cell));

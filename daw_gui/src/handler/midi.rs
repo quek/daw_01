@@ -1,6 +1,8 @@
 //! handler::midi — MIDI 入力 / learn / binding / step & realtime 録音
 //!
 //! app.rs から機械分割した `impl AppData` メソッド群 (挙動は元と同一)。
+use common::model::MidiBindInput;
+
 use crate::handler::transport::PlayOutcome;
 use crate::state::*;
 use crate::app_types::*;
@@ -66,11 +68,7 @@ impl AppData {
     /// パッドで撃ったノートがトラックの音源も鳴らしてしまうと、セルを 1 つ撃つ
     /// たびに余計な音が出る。Learn 待ちのときも同じくここで消費する。
     pub(crate) fn handle_midi_note_on(&mut self, channel: u8, pitch: u8, velocity: u8) {
-        if self.consume_launcher_midi(
-            channel,
-            common::model::MidiBindInput::Note(pitch),
-            true,
-        ) {
+        if self.press_midi(channel, MidiBindInput::Note(pitch)) {
             return;
         }
         // r.md #157: 弾いた和音をコードに (帯の録音 / ポップアップの Instrument Input)。
@@ -85,28 +83,45 @@ impl AppData {
         }
     }
 
-    /// Phase 7 B4 Step D: MIDI input note_off dispatcher。 録音中は length 確定、
-    /// step-input mode は no-op (既存挙動)。 モニターの消音は常に行う。
     pub(crate) fn handle_midi_note_off(&mut self, channel: u8, pitch: u8) {
-        // r.md #87: note-on を飲んだ binding は note-off も飲む (`Gate` の
-        // 「離すと停止」がここを通る)。Learn は note-on だけで確定するので、
-        // ここでは新規 bind はしない。
-        //
-        // **モニター中の音は必ず止める。** note-on の後に割り当てが増えると
-        // note-off だけが飲まれ、鳴らしっぱなしになる (押している最中に Learn を
-        // 済ませると起こる)。飲むかどうかに関係なく先に消音する。
-        let monitoring = self.cur.recording.monitor_notes.keys().any(|(_, p)| *p == pitch);
-        // r.md #157: 和音のまとめも、飲まれるかに関係なく先に離す (押したまま残すと和音が確定しない)。
-        self.chord_capture_note_off(pitch);
-        if self.fire_launcher_bindings(
-            channel,
-            common::model::MidiBindInput::Note(pitch),
-            false,
-        ) {
-            if monitoring {
-                self.monitor_note_off(pitch);
-            }
-            return;
+        self.release_midi(channel, MidiBindInput::Note(pitch));
+    }
+
+    /// 鍵 / CC を押した。先にランチャーへ回し、受けたら `true`。
+    ///
+    /// 離しが届かないままもう一度押されたなら、前の押しはここで終わる。ただし、このタブで弾いている音を弾き直した
+    /// だけなら続ける (同じ演奏が 2 つの入力から届くことがある。モニターと録音は 1 回に畳む)。
+    fn press_midi(&mut self, channel: u8, input: MidiBindInput) -> bool {
+        let project = self.cur.key;
+        let events = self.launcher_events_for(channel, input);
+        let taken = events.is_some();
+        let playing = self.midi.held.get(&(channel, input)).is_some_and(|h| !h.taken && h.press.project == project);
+        if taken || !playing {
+            self.release_midi(channel, input);
+        }
+        let press = match (events, input) {
+            (Some(events), _) => self.launch(events),
+            (None, MidiBindInput::Note(pitch)) => HeldPress::note(project, pitch, true),
+            (None, MidiBindInput::ControlChange(_)) => HeldPress::launch(project, &[]),
+        };
+        self.midi.held.insert((channel, input), HeldMidi { taken, press });
+        taken
+    }
+
+    /// 離した (押したのを見ていない入力なら何もしない)。ランチャーが受けた押しだったら `true`。
+    pub(crate) fn release_midi(&mut self, channel: u8, input: MidiBindInput) -> bool {
+        let Some(HeldMidi { taken, press }) = self.midi.held.remove(&(channel, input)) else {
+            return false;
+        };
+        self.release(press);
+        taken
+    }
+
+    /// 弾いた 1 音を終える: モニターを消し、録音中なら長さを確定する (MIDI 入力と仮想鍵盤の共通口)。
+    pub(crate) fn end_played_note(&mut self, pitch: u8, chord: bool) {
+        if chord {
+            // r.md #157: 弾いた和音は、全部の鍵が離れたところで確定する。
+            self.chord_capture_note_off(pitch);
         }
         self.monitor_note_off(pitch);
         if self.cur.recording.live {
@@ -213,21 +228,33 @@ impl AppData {
         controller: u8,
         value: u8,
     ) {
-        // r.md #87: ランチャーの binding / Learn が先。CC でセルを撃つときは
-        // 値 >= 64 を「押下」、< 64 を「離す」とみなす (パッドの CC モードの慣例)。
+        // r.md #87: ランチャーの binding / Learn が先。CC でセルを撃つときは、値で「押下」「離す」とみなす。
         //
-        // ただし **パラメータの MIDI Learn 待ちのときは飛ばす** — 既存の
+        // ただし **パラメータの MIDI Learn 待ちのときは、ランチャーへ回さない** — 既存の
         // ランチャー割り当てがある CC を Learn に使うと、ここで消費されて
         // Learn が永久に完了しなくなる。
-        let input = common::model::MidiBindInput::ControlChange(controller);
-        let pressed = value >= 64;
-        // 値が動くたびに届く CC を毎回「押下」にすると `Toggle` が往復するので、
-        // **押下状態が変わったフレームだけ**ランチャーへ回す。
-        let edge = self.launcher_cc_edge(channel, input, pressed);
-        if self.cur.recording.midi_learn_target.is_none()
-            && (self.cur.launcher.learn_target.is_some() || edge)
-            && self.consume_launcher_midi(channel, input, pressed)
-        {
+        let input = MidiBindInput::ControlChange(controller);
+        let launcher_learn = self.cur.launcher.learn_target.is_some();
+        let pressed = value >= crate::midi::CC_PRESSED;
+        let taken = if self.cur.recording.midi_learn_target.is_some() {
+            // ここからはつまみ。押して撃ったものがあれば離し、上げたままなら次の値で撃たない。
+            self.release_midi(channel, input);
+            if pressed {
+                let press = HeldPress::launch(self.cur.key, &[]);
+                self.midi.held.insert((channel, input), HeldMidi { taken: false, press });
+            }
+            false
+        } else if !pressed {
+            // 撃った押しの離しは、つまみの値にしない (パッドを離すたびに、見えているタブのパラメータが 0 になる)。
+            // Learn は押下だけを合図にする (離した側で bind すると、押した瞬間に何が起きたか分からない)。
+            self.release_midi(channel, input) || launcher_learn
+        } else if self.midi.held.contains_key(&(channel, input)) && !launcher_learn {
+            // 押したまま値が動いただけ (途中でタブや曲を替えても)。毎回「押下」にすると `Toggle` が往復する。
+            false
+        } else {
+            self.press_midi(channel, input)
+        };
+        if taken {
             return;
         }
         if let Some(target) = self.cur.recording.midi_learn_target.take() {
@@ -293,7 +320,7 @@ impl AppData {
         value: u8,
     ) {
         // r.md #87: ランチャー宛の bind は「押した / 離した」で効くので、
-        // ここ (連続値の反映) には来ない。`fire_launcher_bindings` が先に消費する。
+        // ここ (連続値の反映) では何もしない (`Self::press_midi` が撃つ)。
         if target.is_launcher() {
             return;
         }

@@ -1,5 +1,4 @@
-//! r.md #87 クリップランチャーの **キーボード操作** と、
-//! ランチャー widget (束 C) から受けたイベントの流し込み。
+//! r.md #87 クリップランチャーの **キーボード操作**。
 //!
 //! `root.rs` から分けてあるのは不変条件 9 (サイズ budget) のため
 //! — `dispatch_shortcuts` は実コード 300 行 budget の天井に張り付いている。
@@ -201,19 +200,4 @@ pub(crate) fn duplicate_cells_if_launcher(
         }));
     }));
     true
-}
-
-/// 束 C のランチャー widget が 1 フレームに集めたイベントを流し込む。
-///
-/// **接点はこの 1 本だけ**。`ArrangementResponse` に
-/// `pub launcher: Vec<LauncherEvent>` を足して、`arrangement_view::draw` の
-/// widget 呼び出し直後に `dispatch_launcher_events(ui, &resp.launcher)` を
-/// 1 行書けば繋がる (widget 側は `Song` を触らず「何が押されたか」だけ返す)。
-pub fn dispatch_launcher_events(ui: &mut Ui<'_, AppData>, events: &[LauncherEvent]) {
-    for ev in events {
-        let ev = ev.clone();
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.handle_event(AppEvent::Launcher(ev.clone()));
-        }));
-    }
 }

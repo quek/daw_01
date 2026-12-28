@@ -85,14 +85,10 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
                     })
                 },
             );
-            if search_resp.nav_down {
-                ui.push_edit(Edit::mutate(|app: &mut AppData| {
-                    app.handle_event(AppEvent::MoveFontPickerCursor(1))
-                }));
-            }
-            if search_resp.nav_up {
-                ui.push_edit(Edit::mutate(|app: &mut AppData| {
-                    app.handle_event(AppEvent::MoveFontPickerCursor(-1))
+            let nav = search_resp.nav;
+            if nav != 0 {
+                ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+                    app.handle_event(AppEvent::MoveFontPickerCursor(nav))
                 }));
             }
             if app.ui_ephemeral.font_picker_query.is_empty() {

@@ -1,6 +1,5 @@
-//! 時間範囲操作 — Live §6.11 の "…Time" コマンド群 (Cut / Paste / Duplicate / Delete Time /
-//! Insert Silence) の Song 側プリミティブ。**全トラック縦断**で時間そのものを削除 / 挿入 /
-//! 複製し、以降を ripple で詰める / 押し出す (`docs/plan_time_ops.md`)。
+//! 時間範囲操作 — Live の "…Time" コマンド群 (`docs/plan_time_ops.md`) の Song 側プリミティブ。
+//! **全トラック縦断**で時間そのものを削除 / 挿入 / 複製し、以降を ripple で詰める / 押し出す。
 //!
 //! Arranger セクションの範囲削除 / 複製 (`delete_section_range` / `duplicate_section`) も
 //! ここの [`Song::delete_time_range`] / [`Song::paste_time_range`] を通る (時間を動かす
@@ -17,7 +16,7 @@
 use super::{MediaManifest, MediaRemap};
 use super::*;
 
-/// 時間範囲 `[a, b)` の中身の写し。Cut Time / Paste Time が clipboard で運ぶ単位で、
+/// 時間範囲 `[a, b)` の中身の写し。clipboard で運ぶ単位で、
 /// Duplicate Time はプロセス内でそのまま貼る。位置はすべて **範囲の先頭 `a` からの相対**。
 ///
 /// 貼り先は同じプロジェクトを前提にトラック id / レーン id で宛先を引く (無いものは
@@ -204,18 +203,20 @@ impl Song {
     /// `at` をまたぐ窓は割り、以降を `+len` ripple する。`at` をまたぐセクション帯は
     /// `len` ぶん伸びる。`len <= 0` なら `None`。
     pub fn insert_time(&mut self, at: f64, len: f64) -> Option<Ripple> {
-        let (open, made) = self.open_time(at, len)?;
+        let (open, made) = self.open_time(at, len, &[])?;
         self.drop_redundant_shots(&made);
         Some(open)
     }
 
     /// [`Song::insert_time`] の本体。割って置いたカメラのショットの id も返す — 貼り付けは、空けた所へショットを置いて
-    /// からでないと、どれが要らないか決められない。
-    fn open_time(&mut self, at: f64, len: f64) -> Option<(Ripple, Vec<u32>)> {
+    /// からでないと、どれが要らないか決められない。`linked` は、この後に content を共有したまま置くクリップ
+    /// ([`Self::unshare_cut_notes`])。
+    fn open_time(&mut self, at: f64, len: f64, linked: &[(u32, Clip)]) -> Option<(Ripple, Vec<u32>)> {
         if !len.is_finite() || len <= 0.0 || !at.is_finite() || at < 0.0 {
             return None;
         }
         let made = self.split_shots_at(&[0.0, at]);
+        self.unshare_cut_notes(at, linked);
         self.split_clips_at(at);
         self.split_chords_at(at);
         for s in &mut self.sections {
@@ -228,6 +229,31 @@ impl Song {
         Some((open, made))
     }
 
+    /// `at` でノートが割れ、その後ろの片を `linked` の窓が鳴らすことになるクリップの content を、割る前に分ける。
+    /// これから置くクリップも共有相手の 1 つで、割る前のまま鳴らす — [`Self::split_clips_at`] の copy-on-write は
+    /// 曲にもう居るクリップしか数えない。
+    fn unshare_cut_notes(&mut self, at: f64, linked: &[(u32, Clip)]) {
+        let mut cut: Vec<(ClipKey, ContentId)> = Vec::new();
+        for track in &self.tracks {
+            for c in track.clips.iter().filter(|c| cuts_span(at, c.start_beat, c.start_beat + c.length_beats)) {
+                let beat = c.song_to_content_beat(at);
+                let splits_notes = matches!(
+                    self.clip_contents.get(&c.content_id),
+                    Some(content @ ClipContent::Midi(_)) if Self::content_crosses(content, beat)
+                );
+                if splits_notes && linked.iter().any(|(_, l)| l.content_id == c.content_id && l.window_has_onset(beat)) {
+                    cut.push((ClipKey { track_id: track.id, clip_id: c.id }, c.content_id));
+                }
+            }
+        }
+        for (key, shared) in cut {
+            let own = self.fork_content(shared);
+            if let Some(clip) = self.clip_by_key_mut(key) {
+                clip.content_id = own;
+            }
+        }
+    }
+
     /// `copy` を `at` に**時間ごと**貼る (Live の Paste Time)。`copy.span_beats` の空き時間を
     /// 差し込んでから中身を置く。`same_project` なら現存する content を共有 (linked)、
     /// そうでなければ写しから作る。宛先のトラック / レーンが無い中身は落とす。
@@ -237,7 +263,8 @@ impl Song {
         copy: &TimeRangeCopy,
         same_project: bool,
     ) -> Option<PastedTime> {
-        let (ripple, mut made) = self.open_time(at, copy.span_beats)?;
+        let linked: &[(u32, Clip)] = if same_project { &copy.clips } else { &[] };
+        let (ripple, mut made) = self.open_time(at, copy.span_beats, linked)?;
         if same_project {
             for s in &copy.shots {
                 let id = self.alloc_shot_id();
