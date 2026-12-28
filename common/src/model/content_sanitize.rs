@@ -2,7 +2,7 @@
 
 use super::load_normalize::finite_in;
 use super::{
-    AudioEvent, ClipContent, FORMANT_SEMITONES_LIMIT, FULL_NOTE_PROBABILITY, Note, PITCH_SEMITONES_LIMIT, clamp_semitones,
+    AudioEvent, ClipContent, EVENT_GAIN_DB, FORMANT_SEMITONES_LIMIT, FULL_NOTE_PROBABILITY, Note, PITCH_SEMITONES_LIMIT, clamp_semitones,
     sort_automation_points,
 };
 
@@ -40,7 +40,7 @@ pub fn sanitize_notes(notes: &mut Vec<Note>) {
 /// 外から来たオーディオの event のうち使えないもの (音源の終わりが始まりより前のものも) を捨て、ほかの値を値域へ収める。
 pub fn sanitize_audio_events(events: &mut Vec<AudioEvent>) {
     events.retain_mut(|e| {
-        e.gain_db = finite_in(e.gain_db, -60.0, 24.0, 0.0);
+        e.gain_db = finite_in(e.gain_db, *EVENT_GAIN_DB.start(), *EVENT_GAIN_DB.end(), 0.0);
         e.pan = finite_in(e.pan, -1.0, 1.0, 0.0);
         // 範囲は setter / inspector と同じ定数を引く (割れていると、コピー&ペーストするだけで値が静かに切られる)。
         e.pitch_semitones = clamp_semitones(e.pitch_semitones, PITCH_SEMITONES_LIMIT);

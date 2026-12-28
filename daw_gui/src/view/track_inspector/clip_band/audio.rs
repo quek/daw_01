@@ -6,7 +6,7 @@
 
 use daw_ui_core::{ScrubableNumberFormat, ScrubableNumberStyle, Ui};
 
-use common::model::{AudioEvent, EventFade, StretchMode};
+use common::model::{AudioEvent, EVENT_GAIN_DB, EventFade, StretchMode};
 
 use super::super::form;
 use super::super::layout::{FORM_ROW_PITCH, HINT_FONT, HINT_PITCH};
@@ -84,7 +84,7 @@ pub(super) fn draw_audio_fields(
         num(|e| e.gain_db),
         0.0,
         ScrubableNumberFormat::Decimal(1),
-        &st(0.1, -80.0, 24.0),
+        &st(0.1, f64::from(*EVENT_GAIN_DB.start()), f64::from(*EVENT_GAIN_DB.end())),
         InspectorScrubField::Gain,
         owner,
         |t, v| AppEvent::SetClipGainDb { target: t, gain_db: v as f32 },
