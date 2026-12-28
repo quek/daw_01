@@ -104,6 +104,7 @@ pub mod notes;
 pub mod panels;
 pub mod plugin_dirty;
 pub mod project;
+pub mod save_as;
 pub mod parallel;
 pub mod param_gesture;
 /// パラメーターの現在値と、 それを初期値にする `A` キーのレーン追加 (`automation_lanes.rs` から分離)。

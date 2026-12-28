@@ -96,12 +96,12 @@ pub(super) fn daw_app_redo(_this: &JsValue, _args: &[JsValue], _ctx: &mut Contex
     Ok(JsValue::undefined())
 }
 
-/// `daw.appSaveAs(path)` — 「名前を付けて保存」で保存先を決めた後と同じ `AppEvent::SaveAsResolved`
+/// `daw.appSaveAs(path)` — 「名前を付けて保存」で保存先を決めた後と同じ保存
 /// (`path` は `.daw` のフルパス)。未保存の置き場の素材は bundle へ移る。プラグインの無い曲なら戻った時点で
 /// 保存が済んでいる (ある曲は state の収集を待つので、`sleepMs` で event を捌かせる)。
 pub(super) fn daw_app_save_as(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let path = std::path::PathBuf::from(arg_to_string(args, 0, ctx)?);
-    with_app(move |app, _side, _io| app.handle_event(AppEvent::SaveAsResolved { path: Some(path) }));
+    with_app(move |app, _side, _io| app.save_as_to(path));
     Ok(JsValue::undefined())
 }
 

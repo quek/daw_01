@@ -3,6 +3,7 @@
 //! app.rs から機械分割した `impl AppData` メソッド群 (挙動は元と同一)。 autosave /
 //! recovery は `handler::recovery`。
 use crate::state::*;
+use crate::state::ui_ephemeral::GuardAfterSave;
 use crate::app_types::*;
 use crate::event::*;
 use std::path::{Path, PathBuf};
@@ -698,6 +699,8 @@ impl AppData {
         // project 切替時の teardown が漏れ、前プロジェクトの editor 窓が残って
         // いた回帰の修正 (load 成功後・新 plugin load 前に実行)。
         self.teardown_all_loaded_plugins();
+        // 前の曲のために開いた保存先の選択で、この曲を保存しない。
+        self.forget_save_as_of(self.cur.key);
         // r.md #165: ここから読み込みが確定するまでの失敗を一覧に集める (plugin の要求を出す前に始める)。
         self.cur.load_report.begin();
         self.restore_plugin_from_song(&song);
@@ -1197,12 +1200,37 @@ impl AppData {
             && self.cur.pipc.guard_pending_action.is_none()
     }
 
+    /// 手動の保存 (Ctrl+S / Save As) を受けてよいか。ガードが何かを待つ間に別経路の保存を走らせると
+    /// pending_state_queue に余分な Save が積まれ、 続く破棄系の操作が project を破壊しうる (guard_save が発行する
+    /// 保存に一本化する)。保存先の選択を待っているだけなら、押し直しで開き直せるように通す。 finish_save の
+    /// 再保存ループは begin_save 直呼びなのでここを通らない。
+    #[must_use]
+    pub(crate) fn manual_save_allowed(&self) -> bool {
+        self.save_guard_idle() || self.guard_waits_for_save_as()
+    }
+
+    /// このタブの保存を待っている「保存して続行」があるか。
+    pub(crate) fn guard_waits_for_cur(&self) -> bool {
+        self.ui_ephemeral.guard_after_save.as_ref().is_some_and(|g| g.project == self.cur.key)
+    }
+
+    /// このタブの保存を待っている「保存して続行」を捨てる (保存できなかった)。
+    pub(crate) fn drop_guard_of_cur(&mut self) {
+        self.ui_ephemeral.guard_after_save.take_if(|g| g.project == self.cur.key);
+    }
+
+    /// 「保存して続行」が保存先の選択を待っているか。
+    pub(crate) fn guard_waits_for_save_as(&self) -> bool {
+        let guard = self.ui_ephemeral.guard_after_save.as_ref();
+        guard.is_some_and(|g| self.ui_ephemeral.save_as_dialog.waiting_for(&g.project))
+    }
+
     /// ガードモーダルで「保存して続行」 を選んだ処理。 save を発行し:
     /// - 同期保存が済んだ (plugin 無し / 既存 path) → 即 `action` を実行
     /// - plugin state 取得待ちで非同期保存が enqueue された → `guard_after_save`
     ///   を立て、 `on_all_states_from_child` の完了で `action` を実行する
     /// - 新規 project で Save As ダイアログが非同期に開いた → `guard_after_save`
-    ///   を立て、 dialog 解決後の begin_save 完了 (`SaveAsResolved`) で実行する
+    ///   を立て、 答えの保存が済んだところ (`finish_save`) で実行する
     /// - Save As ダイアログをキャンセルした (保存されず pending も無い) →
     ///   何もしない (モーダルは閉じてアプリに留まる)
     pub(crate) fn guard_save(&mut self) {
@@ -1213,11 +1241,9 @@ impl AppData {
         self.action_save();
         if !self.cur.song_doc.is_dirty() {
             self.perform_guard_action(action);
-        } else if self.has_pending_save() {
-            self.ui_ephemeral.guard_after_save = Some(action);
-        } else if self.ui_ephemeral.save_as_dialog_open {
-            // dialog をキャンセルしたら `SaveAsResolved` 側でこの intent を取り消す。
-            self.ui_ephemeral.guard_after_save = Some(action);
+        } else if self.has_pending_save() || self.ui_ephemeral.save_as_dialog.waiting_for(&self.cur.key) {
+            // 保存先の選択を取り消したら `on_save_as_resolved` がこの保留を捨てる。
+            self.ui_ephemeral.guard_after_save = Some(GuardAfterSave { project: self.cur.key, action });
         }
     }
 
@@ -1253,61 +1279,6 @@ impl AppData {
         self.cur.pipc.pending_state_queue
             .iter()
             .any(|r| matches!(r, PendingStateRequest::Save { .. }))
-    }
-
-    /// Bitwig / Ableton / Logic 流: project = bundle directory。 UX として
-    /// ユーザーは普通の「名前を付けて保存」 dialog でプロジェクト名
-    /// (例: `wav03.daw`) を入力する。 daw_01 はその親フォルダ内に
-    /// **同名のフォルダを作成** し、 中に project file (`wav03.daw`) と
-    /// `samples/` (imported audio copy)、 将来 `bounce/` 等を配置する。
-    /// = ユーザー入力 `<parent>/wav03.daw` → 実際の保存先は
-    /// `<parent>/wav03/wav03.daw`。 これにより
-    /// 「ファイル名だけ選んだら samples/ がどこに作られるか分からない」
-    /// 旧挙動と「pick_folder dialog では新規フォルダを作れない」 問題を同時に解消する。 仕様書:
-    /// `docs/plan_audio_clip.md` §5 / §13 Q2。
-    pub(crate) fn action_save_as(&mut self) {
-        if self.ui_ephemeral.save_as_dialog_open {
-            return;
-        }
-        self.ui_ephemeral.save_as_dialog_open = true;
-        let dialog = rfd::FileDialog::new()
-            .add_filter("daw", &["daw"])
-            .set_title("プロジェクト名 / 保存先を選択 (フォルダは自動作成されます)");
-        // save dialog + 上書き確認 (MessageDialog) を **worker thread** で開く。 GUI
-        // スレッドで同期に開くと preview window 等の再描画 flood で modal pump が枯れて
-        // フリーズするため (spawn_file_dialog と同じ理由)。 ここは 2 段 dialog + path
-        // 導出があるので generic helper ではなく専用 worker。 最終 .daw path を
-        // `SaveAsResolved` で返し、 GUI スレッドで create_dir_all + begin_save する。
-        let proxy = self.ipc.event_proxy.clone();
-        std::thread::spawn(move || {
-            let resolved = (|| {
-                let picked = dialog.save_file()?;
-                let stem = picked
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .map(str::to_string)?;
-                let parent = picked
-                    .parent()
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(|| PathBuf::from("."));
-                let project_dir = parent.join(&stem);
-                let path = project_dir.join(format!("{stem}.daw"));
-                if path.exists() {
-                    let confirm = rfd::MessageDialog::new()
-                        .set_title("プロジェクトの上書き確認")
-                        .set_description(format!(
-                            "{} は既に存在します。 上書きしますか？",
-                            path.display()
-                        ))
-                        .set_buttons(rfd::MessageButtons::YesNo);
-                    if confirm.show() != rfd::MessageDialogResult::Yes {
-                        return None;
-                    }
-                }
-                Some(path)
-            })();
-            proxy.send(AppEvent::SaveAsResolved { path: resolved });
-        });
     }
 
     /// Song 内に CLAP/VST3 plugin が 1 つでもあるか。 何も無ければ
@@ -1453,7 +1424,7 @@ impl AppData {
         // (再評価が確認モーダルを出せるように)。
         self.settle_aborted_plugin_state_requests(&dropped);
         // 両方とも無条件に take する (`||` の短絡で 2 つ目が消えないように)。
-        let after_save = self.ui_ephemeral.guard_after_save.take();
+        let after_save = self.ui_ephemeral.guard_after_save.take().map(|g| g.action);
         let pending = self.cur.pipc.guard_pending_action.take();
         if after_save.is_none() && pending.is_none() {
             return;

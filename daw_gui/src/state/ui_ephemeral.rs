@@ -3,7 +3,10 @@
 
 use std::path::PathBuf;
 
+use common::protocol::ProjectKey;
+
 use crate::app::{DirtyGuardAction, ExportRangePicker, InspectorScrubField, PluginPickEntry};
+use crate::state::file_dialog::DialogSlot;
 
 /// **いま 1 本の undo step へ束ねている UI ジェスチャの所有者。**
 ///
@@ -187,13 +190,10 @@ pub struct UiEphemeral {
     /// **モーダルは常にアクティブなタブについて出る** ので、呼び出し側は対象タブへ
     /// 切り替えてから立てる (`docs/plan_project_tabs.md` §5.2)。
     pub dirty_guard: Option<DirtyGuardAction>,
-    /// ガードモーダルで「保存して続行」 を選んだが plugin state 取得待ちで
-    /// save が非同期 (`PendingStateRequest::Save`) になっている間
-    /// `Some(action)`。 `on_all_states_from_child` で save が完了
-    /// (is_dirty=false) したら `action` を実行する。 save 試行が終われば
-    /// (= pending Save が消えれば) クリアする (後続の手動 save が誤って
-    /// action を実行しないように)。
-    pub guard_after_save: Option<DirtyGuardAction>,
+    /// ガードモーダルで「保存して続行」 を選び、保存が済むのを待っている間 `Some` (plugin state の取得か、
+    /// 保存先の選択を待つ)。そのタブの保存が済んだら `action` を実行する。保存が失敗 / 取り消しなら捨てる
+    /// (後続の手動 save が誤って action を実行しないように)。
+    pub guard_after_save: Option<GuardAfterSave>,
 
     /// 本体窓の xdg-foreign v2 の handle (runner が export して書く)。エディタの親にする (§7.1)。
     pub main_window_foreign_handle: Option<String>,
@@ -206,13 +206,16 @@ pub struct UiEphemeral {
     /// `AppData::request_os_file_drag` が積み、runner がフレームの後に取り出して
     /// OS のドラッグを始める (空 = 予約なし)。
     pub pending_os_file_drag: Vec<PathBuf>,
-    /// video export の保存先選択 dialog (background thread) が開いている間 true。
-    /// 二重起動防止。 `FileDialogResult { kind: ExportMp4 }` 受信でクリアする。
-    pub export_dialog_open: bool,
-    /// Save As dialog (background thread) が開いている間 true。 二重起動防止に加え、
-    /// ガードの「保存して続行」 が新規 project で Save As を非同期に開いたとき、
-    /// dialog 解決後 (`SaveAsResolved`) の begin_save 完了で action を実行するよう
-    /// `guard_after_save` を立てる判定に使う。 `SaveAsResolved` 受信でクリアする。
-    pub save_as_dialog_open: bool,
+    /// 動画の書き出し先の選択の返事待ち。
+    pub export_dialog: DialogSlot<()>,
+    /// Save As の保存先の選択の返事待ち。持ち主 = 保存するタブ (待つ間に別のタブへ移っても、そのタブを保存する)。
+    pub save_as_dialog: DialogSlot<ProjectKey>,
 }
 
+/// 「保存して続行」の続き ([`UiEphemeral::guard_after_save`])。
+#[derive(Debug, Clone, PartialEq)]
+pub struct GuardAfterSave {
+    /// 保存を待っているタブ。ほかのタブの保存が先に済んでも `action` は実行しない。
+    pub project: ProjectKey,
+    pub action: DirtyGuardAction,
+}

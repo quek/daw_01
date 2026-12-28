@@ -28,6 +28,7 @@ pub mod fm4_preset;
 pub mod track_preset;
 pub mod ui_ephemeral;
 pub mod editor_panel;
+pub mod file_dialog;
 pub mod activity;
 /// r.md #87: クリップランチャーの session-only な UI 状態。
 pub mod launcher_ui;

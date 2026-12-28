@@ -11,6 +11,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use daw_gui::app::{AppData, AppEvent, ExportStage, FileDialogKind};
 use daw_gui::event_split::{SplitJoinEvent, SplitSurface};
+use daw_gui::state::file_dialog::STILL_OPEN;
+use daw_gui::state::transport::VideoExportOpts;
 use daw_gui::state::{LoudnessPhase, PendingRender};
 
 use super::support::{build_app, drain, fake_plugin_load_failed, fake_plugin_loaded, select_track_single};
@@ -259,4 +261,28 @@ fn midi_clip(app: &mut AppData, track_id: u32, start: f64) -> u32 {
     })
     .flatten()
     .expect("track")
+}
+
+/// 動画の保存先の選択が開いたままでも、知らせた次は範囲の選択からやり直せる。前の画面の答えでは書き出さない。
+#[test]
+fn 動画の保存先の選択が開いたままでも押し直せて_前の答えでは書き出さない() {
+    let (mut app, _audio_rx, _plugin_rx, _proxy) = build_app();
+    let press = |app: &mut AppData| app.ui_ephemeral.export_dialog.press((), &mut app.ui_ephemeral.status_message);
+    let first = press(&mut app).unwrap();
+
+    app.handle_event(AppEvent::OpenExportMp4Dialog);
+    assert_eq!(app.ui_ephemeral.status_message, STILL_OPEN);
+    assert!(app.ui_ephemeral.export_range_picker.is_none());
+    app.handle_event(AppEvent::OpenExportMp4Dialog);
+    let picker = app.ui_ephemeral.export_range_picker.take().expect("もう一度押すと範囲の選択が開く");
+
+    let second = press(&mut app).expect("書き出すを押すと開き直せる");
+    let opts = VideoExportOpts { resolution: picker.resolution, framerate: picker.framerate, screen: picker.screen };
+    app.handle_event(AppEvent::FileDialogResult {
+        kind: FileDialogKind::ExportMp4 { request: first, range_beats: None, opts },
+        paths: vec!["/nonexistent/old.mp4".into()],
+    });
+    assert!(app.ui_ephemeral.status_message.contains("書き出していません"));
+    assert!(app.cur.transport.export_stage.is_none() && app.cur.transport.pending_render.is_none());
+    assert_eq!(app.ui_ephemeral.export_dialog.answer(second), Some(()), "新しい方はまだ待っている");
 }

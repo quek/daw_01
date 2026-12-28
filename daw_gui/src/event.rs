@@ -1269,10 +1269,8 @@ pub enum AppEvent {
     /// カメラのレーン (`docs/plan_daw_screen_mv.md` §5)。
     Camera(crate::event_camera::CameraEvent),
 
-    /// File menu → "Export Video..." (`docs/plan_video.md` P8). Opens
-    /// a save dialog for the output mp4 path + a second open dialog
-    /// (cancelable) for an optional audio WAV to mux in. The picked paths
-    /// come back as `FileDialogResult { kind: FileDialogKind::ExportMp4 }`.
+    /// File menu → "Export Video..." (`docs/plan_video.md` P8). 範囲を選ばせてから mp4 の保存先を選ぶ
+    /// 画面を開く。選んだ保存先は `FileDialogResult { kind: FileDialogKind::ExportMp4 }` で返る。
     OpenExportMp4Dialog,
 
     /// 別スレッドで開いた native file dialog の結果。 `kind` で振り分け、 `paths`
@@ -1288,6 +1286,8 @@ pub enum AppEvent {
     /// で確定、 `None` でキャンセル / 上書き拒否。 GUI スレッドで `create_dir_all` +
     /// `begin_save` を行う。
     SaveAsResolved {
+        /// 開いた選択の番号 (`state::file_dialog`)。待っている番号と違えば保存しない。
+        request: u64,
         path: Option<PathBuf>,
     },
 

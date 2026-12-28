@@ -14,6 +14,7 @@ use common::protocol::{AudioCommand, AudioEvent, PluginCommand, PluginEvent, Voc
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use daw_gui::shutdown::QuitRequest;
+use daw_gui::state::ui_ephemeral::GuardAfterSave;
 use daw_gui::app::{AppData, AppEvent, DirtyGuardAction, ExportStage};
 use daw_gui::event_tabs::TabEvent;
 
@@ -66,7 +67,7 @@ fn hang_during_save_and_quit_reasks_the_guard() {
     assert!(!app.cur.pipc.pending_state_queue.is_empty(), "save round-trip in flight");
     assert_eq!(
         app.ui_ephemeral.guard_after_save,
-        Some(DirtyGuardAction::Quit(QuitRequest::USER)),
+        Some(GuardAfterSave { project: app.pk(), action: DirtyGuardAction::Quit(QuitRequest::USER) }),
         "quit-after-save intent pending"
     );
 
@@ -78,7 +79,7 @@ fn hang_during_save_and_quit_reasks_the_guard() {
     );
     assert_eq!(
         app.ui_ephemeral.guard_after_save,
-        Some(DirtyGuardAction::Quit(QuitRequest::USER)),
+        Some(GuardAfterSave { project: app.pk(), action: DirtyGuardAction::Quit(QuitRequest::USER) }),
         "intent intact before timeout"
     );
 
