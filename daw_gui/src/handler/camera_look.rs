@@ -13,6 +13,7 @@ use crate::app_types::{clamp_arrange_header_w, clamp_arrange_row_h, clamp_piano_
 use crate::event_launcher::{LauncherCellKey, LauncherRow};
 use crate::handler::device_window::{DeviceWindow, clamp_scale};
 use crate::handler::launcher_cells::cell_exists;
+use crate::handler::pianoroll_open::clip_range;
 use crate::state::camera::{ScreenLook, ScreenState, SidePanels};
 use crate::state::chord_band::ChordBandView;
 use crate::state::inspector_view::InspectorFolds;
@@ -133,7 +134,20 @@ impl AppData {
                 LauncherCellKey::Lane(k) => ShotCell::Lane(k),
             })
             .collect();
-        let selection = self.cur.selection.time.as_ref().and_then(|t| {
+        // ショットは選択からクリップを開くので、ノートの面で開いたままのクリップは、それを選ぶ範囲にして覚える。
+        // 窓がどれも重なる所があればそこだけにする (外側まで取ると、同じトラックのほかのクリップまで開く)。
+        let range = if self.cur.selection.opened.clips.is_empty() {
+            self.cur.selection.time.clone()
+        } else {
+            let shown = self.shown_pianoroll_clips();
+            let windows = shown.iter().filter_map(|k| song.clip_by_key(*k)).map(common::model::Clip::song_window);
+            let common = windows.reduce(|a, b| (a.0.max(b.0), a.1.min(b.1))).filter(|(a, b)| a < b);
+            clip_range(song, &shown).map(|mut range| {
+                (range.start_beat, range.end_beat) = common.unwrap_or((range.start_beat, range.end_beat));
+                range
+            })
+        };
+        let selection = range.and_then(|t| {
             let (mut start, mut end) = (t.start_beat, t.end_beat);
             let mut lanes: Vec<LaneRef> = Vec::new();
             for lane in &t.lanes {

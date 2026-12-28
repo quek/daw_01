@@ -328,6 +328,78 @@ fn 左端のノートを縦に引いても画面は横へ流れない() {
     assert!(app.pianoroll_scroll_beat() < 0.0);
 }
 
+/// 空白のクリックはノートの選択だけを外す。クリップは開いたままで、続けて Delete・D を押しても消えも増えもしない。
+#[test]
+fn 空白をクリックした後の削除と複製はクリップに効かない() {
+    use daw_gui::event_range::RangeEvent;
+    for select in [true, false] {
+        let (mut app, _a, _p) = build_app();
+        setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.0, 1.0, 100)]);
+        if select {
+            app.handle_event(AppEvent::SetNoteSelection(vec![note_key(1)]));
+        }
+        let depth = app.cur.song_doc.undo_depth();
+        let mut host = UiHost::<AppData>::no_redraw();
+        click(&mut host, &mut app, beat_x(6.0), pitch_y(70));
+        let key = note_key(1).clip;
+        assert_eq!(app.shown_pianoroll_clips(), vec![key], "開いたまま");
+        assert_eq!((app.selected_note_ids(), app.edit_surface(true)), (vec![], None));
+        app.delete_current_surface(true);
+        app.handle_event(AppEvent::Range(RangeEvent::Duplicate { unique: false }));
+        assert_eq!(app.cur.song_doc.song().tracks[0].clips.len(), 1);
+        assert_eq!(clip_notes(&app, 1, 10).len(), 1);
+        assert_eq!(app.cur.song_doc.undo_depth(), depth);
+        assert_eq!(app.inspector_target_refs(), vec![key], "インスペクタの相手は開いているクリップ");
+        // 選択を外した後の Esc は閉じる。
+        app.handle_event(AppEvent::ClearSelection);
+        assert_eq!(app.shown_pianoroll_clips(), vec![]);
+    }
+}
+
+/// 2 つ開いてノートを 1 つクリックしても、もう片方は開いたままで、画面の位置も変わらない。描く先はクリックした側になる。
+#[test]
+fn ノートをクリックしてももう片方のクリップは閉じない() {
+    let mut app = app_with_two_clips(vec![mk_note(60, 1.0, 1.0, 100)], vec![mk_note(64, 4.0, 1.0, 100)], false);
+    let shown = app.shown_pianoroll_clips();
+    let view = app.piano_roll_view_state();
+    let mut host = UiHost::<AppData>::no_redraw();
+    click(&mut host, &mut app, beat_x(8.5), pitch_y(64));
+    drive_pointer(&mut host, &mut app, PointerFrame::default());
+    assert_eq!(app.shown_pianoroll_clips(), shown);
+    assert_eq!(app.selected_note_ids(), NoteKey::in_clip(shown[1], [1]));
+    assert_eq!(app.pianoroll_target_clip(), Some(shown[1]));
+    assert_eq!(app.piano_roll_view_state(), view);
+}
+
+/// 開いているクリップが消えて減っても、取り消して戻っても、位置と倍率は変わらない (全体表示も起きない)。
+#[test]
+fn 開いているクリップが減っても戻っても画面は動かない() {
+    let mut app = app_with_two_clips(vec![mk_note(60, 1.0, 1.0, 100)], vec![mk_note(64, 4.0, 1.0, 100)], false);
+    let keys = app.shown_pianoroll_clips();
+    app.edit_song(|song| song.tracks[0].clips[0].start_beat = 2.0);
+    let view = common::model::PianoRollViewState { scroll_beat: 3.0, zoom_x: 50.0, zoom_y: 11.0, top_pitch: 80 };
+    app.cur.view.look.multi_clip_view = view;
+    let mut host = UiHost::<AppData>::no_redraw();
+    let mut shown = |app: &mut AppData| {
+        drive_pointer(&mut host, app, PointerFrame::default());
+        drive_pointer(&mut host, app, PointerFrame::default());
+        let clips = app.shown_pianoroll_clips();
+        let mut view = app.piano_roll_view_state();
+        if let [one] = clips[..] {
+            view.scroll_beat += app.cur.song_doc.song().editor_origin_beat(one) as f32;
+        }
+        (clips, view)
+    };
+    assert_eq!(shown(&mut app), (keys.clone(), view));
+    app.edit_song(|song| song.tracks[1].clips.clear());
+    app.handle_event(AppEvent::CloseHelp);
+    assert_eq!(shown(&mut app), (vec![keys[0]], view));
+    // 複数表示の位置を、ほかのクリップで使った後でも。
+    app.cur.view.look.multi_clip_view_key.clear();
+    app.handle_event(AppEvent::Undo);
+    assert_eq!(shown(&mut app), (keys, view));
+}
+
 /// 送られた試聴の `(on か, track, 鍵盤)`。
 fn previews(rx: &mut UnboundedReceiver<AudioCommand>) -> Vec<(bool, u32, u8)> {
     std::iter::from_fn(|| rx.try_recv().ok())

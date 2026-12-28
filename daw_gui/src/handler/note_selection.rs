@@ -12,6 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::handler::pianoroll_open::is_note_range;
 use crate::note_ops::{NoteKey, NoteLookup, NoteRef};
 use crate::state::*;
 use common::model::{ClipKey, ContentId, LaneRef, Song, TimeSelection};
@@ -153,19 +154,12 @@ impl AppData {
     }
 
     /// ノート選択を差し替える = **範囲を張り直す** ([`range_covering`])。消えたノートは飛ばす。
-    /// 選ぶノートが無ければ選択解除。
+    /// 選ぶノートが無ければ選択解除 (クリップは開いたまま、[`Self::set_note_range`])。
     pub(crate) fn set_note_selection(&mut self, keys: &[NoteKey]) {
         let song = self.cur.song_doc.song();
         let mut lookup = NoteLookup::new(song);
         let next = range_covering(song, keys.iter().filter_map(|&k| lookup.get(k)));
-        if next.is_some() {
-            self.set_time_selection(next);
-        } else {
-            // ノート選択の解除。 **範囲を捨てずにクリップの範囲へ落とす** —
-            // 捨てるとピアノロールに出ていたクリップまで消えて、空白クリック 1 回で
-            // エディタが真っ白になる。
-            self.collapse_note_selection_to_clips(&self.shown_pianoroll_clips());
-        }
+        self.set_note_range(next);
     }
 
     /// 編集 `edit` の間、選んでいるノートを選んだままにする (ノートの位置や音程を書き換える操作の共通の口)。
@@ -186,41 +180,6 @@ impl AppData {
         out
     }
 
-    /// ノート選択だけを解除し、表示していたクリップの範囲へ落とす。
-    fn collapse_note_selection_to_clips(&mut self, shown: &[ClipKey]) {
-        let song = self.cur.song_doc.song();
-        let mut start = f64::INFINITY;
-        let mut end = f64::NEG_INFINITY;
-        let mut lanes: Vec<LaneRef> = Vec::new();
-        for key in shown {
-            // ランチャーのセルは曲の時間軸に居ないので、落とせる範囲が無い
-            // ([`Song::content_lanes_for`] と同じ理由)。 セルを開いているときはセル選択
-            // (`live_launcher_cells`) が表示を支えるので、範囲は捨ててよい —
-            // ここで無理にトラック行の区間を張ると、面タグがアレンジへ倒れて
-            // **セルのピアノロールで空白を 1 回クリックしただけで
-            // 「クリップが選択されていません」** になる (r.md #90)。
-            if song.is_session_clip(*key) {
-                continue;
-            }
-            let Some(clip) = song.clip_by_key(*key) else {
-                continue;
-            };
-            let (s, e) = clip.song_window();
-            start = start.min(s);
-            end = end.max(e);
-            let lane = LaneRef::Track(key.track_id);
-            if !lanes.contains(&lane) {
-                lanes.push(lane);
-            }
-        }
-        let next = if lanes.is_empty() {
-            None
-        } else {
-            common::model::TimeSelection::new(start, end, lanes)
-        };
-        self.set_time_selection(next);
-    }
-
     /// ピアノロールの 2 次元ドラッグ (時間 × 鍵盤行) を範囲にする。
     ///
     /// `pitch_lo` / `pitch_hi` は掴んだ鍵盤行の範囲 (両端含む)。 対象クリップは
@@ -236,36 +195,35 @@ impl AppData {
         let shown = self.shown_pianoroll_clips();
         let rows = shown.iter().flat_map(|&clip| (lo..=hi).map(move |pitch| (clip, pitch)));
         let lanes = key_track_lanes(self.cur.song_doc.song(), rows);
-        match common::model::TimeSelection::new(start_beat, end_beat, lanes) {
-            Some(next) => self.set_time_selection(Some(next)),
-            // 幅ゼロのドラッグ (= ただのクリック) はノート選択の解除。
-            None => self.collapse_note_selection_to_clips(&shown),
-        }
+        // 幅ゼロのドラッグ (= ただのクリック) はノート選択の解除。
+        self.set_note_range(TimeSelection::new(start_beat, end_beat, lanes));
     }
 
     /// 1 つのノートをクリックで選ぶ (`docs/plan_range_selection.md` §1)。
     ///
     /// `additive` (Ctrl・Shift+クリック) ならその鍵盤行を範囲に足し、時間を外接まで広げる
-    /// (アレンジャーの Ctrl+クリックと同じ規則)。 そうでなければそのノートだけ。
+    /// (アレンジャーの Ctrl+クリックと同じ規則)。 そうでなければそのノートだけ。描く・貼る先もそのクリップになる。
     pub(crate) fn select_note(&mut self, key: NoteKey, additive: bool) {
         let song = self.cur.song_doc.song();
         let found = NoteRef::in_clip(song, key.clip).find(|n| n.key == key);
         let Some(next) = range_covering(song, found.into_iter()) else {
             return;
         };
-        if additive && let Some(sel) = self.cur.selection.time.as_mut() {
+        self.cur.peph.pianoroll_focus_clip = Some(key.clip);
+        if additive && let Some(sel) = self.cur.selection.time.as_mut().filter(|sel| is_note_range(sel)) {
             sel.extend(next.start_beat, next.end_beat, next.lanes);
+            self.open_selected_note_clips();
             self.drop_cell_selection_if_arrangement();
             self.follow_edited_time_selection();
         } else {
-            self.set_time_selection(Some(next));
+            self.set_note_range(Some(next));
         }
     }
 
     /// 表示中クリップの**全ノート**を選択する (`Ctrl+A` の最上段)。
     pub(crate) fn select_all_shown_notes(&mut self) {
         let next = self.shown_notes_selection(|_| true);
-        self.set_time_selection(next);
+        self.set_note_range(next);
     }
 
     /// r.md #119: ピアノロールの `Ctrl+A` — **段階拡大**。
@@ -280,7 +238,7 @@ impl AppData {
     pub(crate) fn select_all_pianoroll(&mut self, hover_pitch: Option<u8>) {
         let row = hover_pitch.and_then(|p| self.shown_notes_selection(|n| n.note.pitch == p));
         match row {
-            Some(row) if self.cur.selection.time.as_ref() != Some(&row) => self.set_time_selection(Some(row)),
+            Some(row) if self.cur.selection.time.as_ref() != Some(&row) => self.set_note_range(Some(row)),
             _ => self.select_all_shown_notes(),
         }
     }
@@ -299,13 +257,8 @@ impl AppData {
     /// ときだけ**捨てる。 アレンジャーの範囲が立っている状態でノート編集の後始末が
     /// 走っても、アレンジの選択を巻き込まない。
     pub(crate) fn clear_note_selection(&mut self) {
-        let is_note_range = self
-            .cur.selection
-            .time
-            .as_ref()
-            .is_some_and(|t| t.lanes.iter().any(|l| matches!(l, LaneRef::KeyTrack { .. })));
-        if is_note_range {
-            self.cur.selection.time = None;
+        if self.cur.selection.time.as_ref().is_some_and(is_note_range) {
+            self.set_note_range(None);
         }
     }
 }

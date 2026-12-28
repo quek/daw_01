@@ -42,7 +42,7 @@ impl AppData {
         // 「Ctrl+A = 範囲面を選んだ」 という意図は確定している)。
         self.cur.selection.last_edit_select = Some(EditSurface::TimeRange);
         if self.cur.selection.time.as_ref() != Some(&next) {
-            self.cur.selection.time = Some(next);
+            self.write_clip_range(Some(next));
         }
         // 冪等 early-return より後 (既に全選択でも「アレンジの面を選んだ」は確定)。
         self.cur.selection.track_pressed = false;

@@ -11,7 +11,7 @@ use common::model::{
     ClipContent, ClipKey, LaneRef, MidiContent, Note, NoteSource, NoteWant, Track, TrackBuiltinParam,
 };
 
-use daw_gui::app::{AppData, AppEvent, NotePlacement, PlaceKind};
+use daw_gui::app::{AppData, AppEvent, NoteKey, NotePlacement, PlaceKind};
 use daw_gui::clipboard::{ClipboardEnvelope, ClipboardPayload};
 use daw_gui::event_clipboard::{ClipPasteDest, ClipboardEvent, PasteContent, PasteOrigin};
 use daw_gui::event_range::RangeEvent;
@@ -203,6 +203,54 @@ fn アレンジで引いた範囲がピアノロールの表示クリップに�
         "その MIDI クリップがピアノロールに出る"
     );
     assert_eq!(app.pianoroll_target_clip(), Some(key(1)), "対象は範囲の先頭に近い方");
+}
+
+/// 同じトラックの 2 つを開いてノートを選んでも両方出たまま。声などの相手は、尻が隣へかかるノートでもそのノートのクリップだけ。
+/// アレンジで選び直せば、選んだものだけになる。
+#[test]
+fn ノートを選んでも開いているクリップは変わらず_相手はそのノートのクリップだけ() {
+    let mut app = app_with_clips(&[(1, 0.0, 8.0), (2, 8.0, 8.0)]);
+    app.edit_song(|song| song.notes_in_clip_mut(key(1)).unwrap()[7].duration_beats = 3.0);
+    set_range(&mut app, 0.0, 16.0);
+    app.handle_event(AppEvent::SelectNote { note: NoteKey { clip: key(1), note: 8 }, additive: false });
+    assert_eq!(app.shown_pianoroll_clips(), vec![key(1), key(2)]);
+    assert_eq!(app.inspector_target_refs(), vec![key(1)]);
+    assert!(AppData::pianoroll_lock_rows_in(&[key(1), key(2)]).is_empty(), "1 トラックだけなら右側の一覧もロックも無い");
+    // アレンジの Ctrl+クリックは、いまの相手のクリップに足す。
+    app.handle_event(AppEvent::SelectClip { target: key(2), additive: true });
+    assert_eq!(app.selected_clip_refs(), vec![key(1), key(2)]);
+    app.handle_event(AppEvent::SelectClip { target: key(2), additive: false });
+    assert_eq!(app.shown_pianoroll_clips(), vec![key(2)]);
+}
+
+/// 選んでいるノートのクリップだけが消えても、残りは開いたまま相手になる (同じトラックの別のクリップが相手にならない)。
+#[test]
+fn 選んだノートのクリップが消えたら開いている残りが相手になる() {
+    let mut app = app_with_clips(&[(1, 0.0, 8.0), (2, 8.0, 8.0)]);
+    set_range(&mut app, 0.0, 16.0);
+    app.handle_event(AppEvent::SelectNote { note: NoteKey { clip: key(2), note: 1 }, additive: false });
+    app.edit_song(|song| {
+        let clips = &mut song.tracks[0].clips;
+        clips[1].id = 3;
+        clips.push(Clip { id: 4, start_beat: 20.0, ..clips[1].clone() });
+    });
+    app.handle_event(AppEvent::Undo);
+    app.handle_event(AppEvent::Redo);
+    assert_eq!(app.shown_pianoroll_clips(), vec![key(1)]);
+    assert_eq!(app.inspector_target_refs(), vec![key(1)]);
+}
+
+/// ノートの範囲を割ってミュートした後、同じキーで戻せる。
+#[test]
+fn ノートを選んだままのミュートは_2_回で戻る() {
+    let mut app = app_with_clips(&[(1, 0.0, 8.0)]);
+    app.handle_event(AppEvent::SelectClip { target: key(1), additive: false });
+    app.handle_event(AppEvent::SelectNote { note: NoteKey { clip: key(1), note: 3 }, additive: false });
+    let muted = |app: &AppData| app.cur.song_doc.song().tracks[0].clips.iter().filter(|c| c.muted).count();
+    app.handle_event(AppEvent::Range(RangeEvent::Mute));
+    assert_eq!(muted(&app), 1);
+    app.handle_event(AppEvent::Range(RangeEvent::Mute));
+    assert_eq!(muted(&app), 0);
 }
 
 #[test]

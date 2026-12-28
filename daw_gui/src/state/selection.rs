@@ -3,6 +3,15 @@
 
 use crate::app::EditSurface;
 
+/// ピアノロールに開いているクリップ。空なら、選択から求める (`handler::pianoroll_open`)。
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct PianorollOpened {
+    /// 開いた順。消えたクリップも残る (読むときに除く) ので、取り消しで戻る。
+    pub clips: Vec<common::model::ClipKey>,
+    /// いまの位置と倍率が、どのクリップを出しているときのものか。
+    pub viewed: Vec<common::model::ClipKey>,
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct SelectionState {
     /// **選択の SSoT** — 「時間区間 × レーン集合」1 本
@@ -13,6 +22,8 @@ pub struct SelectionState {
     /// 「レーン」 は面ごとに読み替える — アレンジャーはトラック行 /
     /// オートメーションレーン行、 ピアノロールは鍵盤行、 オーディオエディタは波形行。
     pub time: Option<common::model::TimeSelection>,
+    /// ピアノロールに開いているクリップ。session-only (保存しない・カメラのショットにも入れない)。
+    pub opened: PianorollOpened,
     /// ランチャー (セッション) のセル選択。 **グリッドに時間軸が無いので範囲では
     /// 表せない**唯一の「オブジェクト選択」。 session-only。
     ///
