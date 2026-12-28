@@ -8,8 +8,10 @@
 //! - カーソルキーは離すイベントが無いので、時間で止める one-shot ([`NUDGE_AUDITION_LEN`])。
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-use common::model::{ClipKey, Note, NoteLanding};
+use common::chord_follow::{OwnScope, own_chords_in};
+use common::model::{ClipKey, Note, NoteLanding, Song, SourceChord};
 
 use crate::handler::chord_follow_view::ClipSoundingKeys;
 use crate::state::{AppData, DragAuditionState, HeldPreview, NoteDragAudition};
@@ -37,7 +39,7 @@ impl AppData {
             .map(|d| match d {
                 NoteDragAudition::InPlace(keys) => self.audition_sounds(keys, None),
                 NoteDragAudition::Placed(p) => {
-                    self.plan_on_roll(p).map(|landing| self.audition_sounds(landing.placed(), Some(&landing))).unwrap_or_default()
+                    self.plan_on_roll(p).map(|landing| self.audition_landing(landing)).unwrap_or_default()
                 }
             })
             .unwrap_or_default();
@@ -71,24 +73,35 @@ impl AppData {
         }
     }
 
+    /// `landing` を今確定したら、置いたノートが鳴らす音。コード追従はクリップの窓・重なり・記録で決まるので、置いた後の曲を
+    /// 作って確定した後と同じ口で読む (編集 1 回の写しと同じ重さで、格子を越えたときだけ)。
+    fn audition_landing(&self, landing: NoteLanding) -> Vec<Sound> {
+        let keys: Vec<NoteKey> = landing.placed().iter().map(|p| p.to).collect();
+        if landing.is_noop() {
+            return self.audition_sounds(&keys, None);
+        }
+        let mut song = self.cur.song_doc.song().clone();
+        song.land_notes(landing);
+        self.audition_sounds(&keys, Some(&song))
+    }
+
     /// ノート `keys` が鳴らす音。先頭が主役で、上限で切るときも必ず残す。ロック中のクリップのノートは動かないので
-    /// 鳴らさない。`landing` は、これから置いた後の姿で鳴らすとき — コード追従は自分の和音を基準に動かすので、置いた後の
-    /// ノート (重なり解消込み) で和音を検出し直す。
-    fn audition_sounds(&self, keys: &[NoteKey], landing: Option<&NoteLanding>) -> Vec<Sound> {
+    /// 鳴らさない。`after` = これから置いた後の曲で鳴らすとき。
+    fn audition_sounds(&self, keys: &[NoteKey], after: Option<&Song>) -> Vec<Sound> {
         type Clips<'a> = HashMap<ClipKey, Option<(ClipSoundingKeys<'a>, HashMap<u32, &'a Note>)>>;
-        let song = self.cur.song_doc.song();
+        let song = after.unwrap_or_else(|| self.cur.song_doc.song());
         let shown = self.shown_pianoroll_clips();
-        let read = |key: ClipKey| {
+        let mut own: HashMap<OwnScope, Arc<[SourceChord]>> = HashMap::new();
+        let mut read = |key: ClipKey| {
             let clip = song.clip_by_key(key).filter(|_| !self.is_pianoroll_clip_locked_in(&shown, key))?;
-            let now = self.clip_sounding_keys(key.track_id, key.clip_id)?;
-            let (keys, notes) = match landing.and_then(|l| l.notes(clip.content_id)) {
-                Some(notes) if now.is_active() => {
-                    (ClipSoundingKeys::with(song, key.track_id, clip, notes, &clip.chord_basis.notes), notes)
-                }
-                Some(notes) => (now, notes),
-                None => (now, song.clip_notes(clip)),
+            let keys = if after.is_some() {
+                ClipSoundingKeys::of(song, key.track_id, clip, &clip.chord_basis.notes, |scope| {
+                    Arc::clone(own.entry(scope).or_insert_with(|| own_chords_in(song, scope, None).into()))
+                })
+            } else {
+                self.clip_sounding_keys(key.track_id, key.clip_id)?
             };
-            Some((keys, notes.iter().map(|n| (n.id, n)).collect()))
+            Some((keys, song.clip_notes(clip).iter().map(|n| (n.id, n)).collect()))
         };
         let mut clips: Clips<'_> = HashMap::new();
         let mut sounds: Vec<Sound> = Vec::new();

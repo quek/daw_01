@@ -708,11 +708,56 @@ fn アレンジのクリップはノートを外に置いた分だけ小節単�
         let wants = vec![NoteWant { source: NoteSource::Move(id), start: 9.0, len: Some(5.0), pitch: 60 }];
         app.handle_event(AppEvent::PlaceNotes(NotePlacement { kind: PlaceKind::Resize, wants, alt: false }));
         check(&mut app, (8.0, 16.0), &[9.0], "長くする");
-        // 隣のクリップの上には置けない。何も変わらず、理由が出る。
+        // 隣のクリップの上に貼ると、隣のものになる。
+        assert_eq!(app.paste_notes_at(vec![note.clone()], 21.0), 1);
+        assert_eq!((window_of(&app), starts(&app)), ((8.0, 12.0), vec![9.0]));
+        assert_eq!(app.selected_note_ids().iter().map(|k| k.clip).collect::<Vec<_>>(), [key(2)]);
+        assert_eq!(app.shown_pianoroll_clips(), [key(1), key(2)], "隣も一緒に開く");
+        app.handle_event(AppEvent::Undo);
+        // ノートの入らないクリップの上には置けない。何も変わらず、理由が出る。
+        app.edit_song(|song| {
+            let id = song.tracks[0].clips[1].content_id;
+            song.clip_contents.insert(id, ClipContent::Audio(common::model::AudioContent::default()));
+        });
+        app.handle_event(AppEvent::SetPianoRollTargetClip(key(1)));
         assert_eq!(app.paste_notes_at(vec![note], 21.0), 0);
         assert_eq!((window_of(&app), starts(&app)), ((8.0, 12.0), vec![9.0]));
-        assert!(app.ui_ephemeral.status_message.contains("ほかのクリップ"), "{}", app.ui_ephemeral.status_message);
+        assert!(app.ui_ephemeral.status_message.contains("ノートの入らないクリップ"), "{}", app.ui_ephemeral.status_message);
     }
+}
+
+/// 複製の行き先が次のクリップなら、写しはそのクリップのものになり、その範囲の同じ高さのノートと置き換わる。写しが
+/// 選ばれているので、続けて押せる。
+#[test]
+fn 複製が次のクリップに落ちても続けて複製できる() {
+    let mut app = app_with_clips(&[(1, 0.0, 4.0), (2, 4.0, 4.0), (3, 8.0, 4.0)]);
+    app.edit_song(|song| {
+        song.notes_in_clip_mut(key(1)).expect("notes").retain(|n| n.start_beat == 1.0);
+        song.notes_in_clip_mut(key(3)).expect("notes").iter_mut().for_each(|n| n.pitch = 72);
+    });
+    app.handle_event(AppEvent::SelectClip { target: key(1), additive: false });
+    app.handle_event(AppEvent::SetTimeSelection {
+        start_beat: 0.0,
+        end_beat: 4.0,
+        lanes: vec![LaneRef::KeyTrack { clip: key(1), pitch: 60 }],
+    });
+    let notes = |app: &AppData, clip| {
+        let song = app.cur.song_doc.song();
+        let mut notes: Vec<(f64, u8)> =
+            song.clip_notes(song.clip_by_key(key(clip)).expect("clip")).iter().map(|n| (n.start_beat, n.pitch)).collect();
+        notes.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        notes
+    };
+    let before = [1, 2, 3].map(|clip| notes(&app, clip));
+    app.handle_event(AppEvent::DuplicateSelectedNotes);
+    assert_eq!((notes(&app, 1), notes(&app, 2)), (vec![(1.0, 60)], vec![(1.0, 60)]));
+    assert_eq!(app.selected_note_ids().iter().map(|k| k.clip).collect::<Vec<_>>(), [key(2)]);
+    app.handle_event(AppEvent::DuplicateSelectedNotes);
+    assert_eq!(notes(&app, 3), [(0.0, 72), (1.0, 60), (1.0, 72), (2.0, 72), (3.0, 72)], "別の高さは残る");
+    assert_eq!(app.shown_pianoroll_clips(), [key(1), key(2), key(3)]);
+    app.handle_event(AppEvent::Undo);
+    app.handle_event(AppEvent::Undo);
+    assert_eq!([1, 2, 3].map(|clip| notes(&app, clip)), before);
 }
 
 /// 1 行に並ぶ 2 つの 1 小節のセルを両方開く。 `linked` なら中身を共有し、窓は [0,4) と [4,8)。

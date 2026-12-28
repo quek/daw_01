@@ -44,6 +44,30 @@ impl SpanStretch {
         Some(Self { pivot, factor: (1.0 + delta / extent).clamp(lo, hi) })
     }
 
+    /// 開始 `from` が置けない所に着くなら ([`Self::apply`] の後の拍を渡した `blocked` がその区間を返す)、元の倍率 (1) へ向けて、
+    /// 全部の開始が置ける所まで引き戻す。左は区間の終わりちょうど、右は区間の頭から `margin` だけ手前で止まる。
+    pub(crate) fn settle(
+        mut self,
+        starts: impl Iterator<Item = f64> + Clone,
+        margin: f64,
+        blocked: impl Fn(usize, f64) -> Option<(f64, f64)>,
+    ) -> Self {
+        // 1 つを引き戻した先で別の区間が置けなくなることがあるので、変わらなくなるまで。1 へ向かう一方なので必ず止まる。
+        loop {
+            let before = self.factor;
+            for (i, from) in starts.clone().enumerate().filter(|(_, from)| *from != self.pivot) {
+                let to = self.apply(from, 0.0).0;
+                let Some((lo, hi)) = blocked(i, to) else { continue };
+                let limit = if to < from { hi.min(from) } else { (lo - margin).max(from) };
+                let factor = (limit - self.pivot) / (from - self.pivot);
+                self.factor = if self.factor < 1.0 { factor.clamp(self.factor, 1.0) } else { factor.clamp(1.0, self.factor) };
+            }
+            if self.factor == before {
+                return self;
+            }
+        }
+    }
+
     pub(crate) fn apply(self, start: f64, len: f64) -> (f64, f64) {
         if self.factor == 1.0 {
             // 計算を通すと丸めで値が動き、触っただけで曲が変わる。

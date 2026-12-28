@@ -52,7 +52,7 @@ fn display_order(shown: &[ClipKey]) -> impl Fn(&ClipKey) -> usize + use<> {
 }
 
 /// 鍵盤行 `rows` (クリップと pitch) を選ぶときに範囲へ入れるレーン ([`Song::content_lanes_for`])。重複は除く。
-fn key_track_lanes(song: &Song, rows: impl IntoIterator<Item = (ClipKey, u8)>) -> Vec<LaneRef> {
+pub(super) fn key_track_lanes(song: &Song, rows: impl IntoIterator<Item = (ClipKey, u8)>) -> Vec<LaneRef> {
     let mut rows_seen = HashSet::new();
     let mut lanes_seen = HashSet::new();
     rows.into_iter()

@@ -252,14 +252,15 @@ fn note_center_drag_moves_note() {
 }
 
 /// クリップの頭より左の空きへ動かすと、クリップが小節単位で伸びて、ノートは離した所にそのまま見える (画面は横へ
-/// 飛ばない)。左の隣のクリップには重ならず、その手前で止まる。
+/// 飛ばない)。ノートの入らないクリップには重ならず、その手前で止まる。
 #[test]
 fn 頭より左の空きへ動かすとクリップが伸びて画面は動かない() {
     let mut app = app_with_two_clips(Vec::new(), vec![mk_note(60, 1.0, 1.0, 100)], false);
     app.edit_song(|song| {
+        let content_id = song.alloc_content(audio_content(), String::new());
         let clips = &mut song.tracks[1].clips;
         clips[0].start_beat = 8.0;
-        clips.push(Clip { id: 21, start_beat: 0.0, length_beats: 2.0, ..clips[0].clone() });
+        clips.push(Clip { id: 21, start_beat: 0.0, length_beats: 2.0, content_id, ..Clip::default() });
     });
     let key = ClipKey { track_id: 2, clip_id: 20 };
     app.handle_event(AppEvent::SetClipSelection(vec![key]));
@@ -275,6 +276,68 @@ fn 頭より左の空きへ動かすとクリップが伸びて画面は動か�
         let note = &clip_notes(&app, 2, 20)[0];
         assert!((clip.content_to_song_beat(note.start_beat) - start).abs() < 1e-3, "{from} → {to}: {note:?}");
     }
+}
+
+/// 選んでいないノートを隣のクリップの上へ動かすと、そのクリップのものになる。隣も一緒に開き、画面は動かず、続けて動かせる。
+/// 掴んだまま元の所へ戻せば、曲も取り消しの段も変わらない。
+#[test]
+fn 隣のクリップへ動かすとその中へ移って隣も開く() {
+    let mut app = app_with_two_clips(Vec::new(), vec![mk_note(60, 0.0, 1.0, 100), mk_note(62, 2.0, 1.0, 100)], false);
+    app.edit_song(|song| {
+        let content_id = song.alloc_content(midi_content(vec![mk_note(64, 1.0, 1.0, 100)]), String::new());
+        song.tracks[1].clips.push(Clip { id: 21, start_beat: 0.0, length_beats: 4.0, content_id, ..Clip::default() });
+    });
+    let (right, left) = (ClipKey { track_id: 2, clip_id: 20 }, ClipKey { track_id: 2, clip_id: 21 });
+    app.handle_event(AppEvent::SetClipSelection(vec![right]));
+    app.cur.peph.pending_pianoroll_fit = false;
+    app.handle_event(AppEvent::SetPianoRollScrollX(-4.0));
+    drag_edge(&mut app, 4.5, 3.5, 60, no_mods());
+    assert_spans(&app, 2, 20, &[(2.0, 1.0)]);
+    assert_spans(&app, 2, 21, &[(1.0, 1.0), (3.0, 1.0)]);
+    assert_eq!(app.shown_pianoroll_clips(), [right, left]);
+    assert_eq!(app.pianoroll_target_clip(), Some(left), "描く・貼る先も移った先になる");
+    assert_eq!(app.selected_note_ids().iter().map(|k| k.clip).collect::<Vec<_>>(), [left]);
+    // 同じ画面の拍にノートがあるので、そのまま掴み直して動かせる。
+    drag_edge(&mut app, 3.5, 2.5, 60, no_mods());
+    assert_spans(&app, 2, 21, &[(1.0, 1.0), (2.0, 1.0)]);
+    // 取り消し 1 回で両方のクリップが戻る。
+    app.handle_event(AppEvent::Undo);
+    app.handle_event(AppEvent::Undo);
+    assert_spans(&app, 2, 20, &[(0.0, 1.0), (2.0, 1.0)]);
+    assert_spans(&app, 2, 21, &[(1.0, 1.0)]);
+
+    let before = app.cur.song_doc.song().clone();
+    let undos = app.cur.song_doc.undo_depth();
+    // 掴んで隣の上を通り、離さずに戻す。
+    let mut host = UiHost::<AppData>::no_redraw();
+    let y = pitch_y(60);
+    drive_pointer(&mut host, &mut app, press(beat_x(4.5), y, no_mods()));
+    for beat in [3.5, 1.5, 4.5] {
+        drive_pointer(&mut host, &mut app, hold(beat_x(beat), y, no_mods()));
+    }
+    drive_pointer(&mut host, &mut app, release(beat_x(4.5), y, no_mods()));
+    let after = app.cur.song_doc.song();
+    assert_eq!((&after.tracks, &after.clip_contents), (&before.tracks, &before.clip_contents));
+    assert_eq!(app.cur.song_doc.undo_depth(), undos);
+}
+
+/// リンクした 2 つのクリップで同じノートを選んで Ctrl+ドラッグすると、それぞれの隣のクリップに 1 つずつ増える。
+#[test]
+fn リンクした写しの両方から写すと両方の隣に増える() {
+    let mut app = app_with_two_clips(vec![mk_note(60, 1.0, 1.0, 100)], Vec::new(), true);
+    app.edit_song(|song| {
+        for (track, start) in [(0, 0.0), (1, 4.0)] {
+            let content_id = song.alloc_content(midi_content(Vec::new()), String::new());
+            let clips = &mut song.tracks[track].clips;
+            (clips[0].start_beat, clips[0].length_beats) = (start, 4.0);
+            clips.push(Clip { id: 30, start_beat: start + 4.0, length_beats: 4.0, content_id, ..Clip::default() });
+        }
+    });
+    assert_eq!(app.selected_note_ids().len(), 2);
+    drag_edge(&mut app, 1.5, 5.5, 60, modifiers(true, false, false));
+    assert_spans(&app, 1, 10, &[(1.0, 1.0)]);
+    assert_spans(&app, 1, 30, &[(1.0, 1.0)]);
+    assert_spans(&app, 2, 30, &[(1.0, 1.0)]);
 }
 
 /// 割った 2 片を並べて出すと、同じノートが同じ所に重なる。どちらの片のノートも、鳴っている片のものとして動く。
@@ -553,6 +616,11 @@ fn app_with_two_selected_notes() -> AppData {
     app
 }
 
+/// ノートの入らない中身。
+fn audio_content() -> common::model::ClipContent {
+    common::model::ClipContent::Audio(common::model::AudioContent::default())
+}
+
 /// トラック 1 のクリップ 10 (頭 0) と、トラック 2 のクリップ 20 (頭 4、`linked` なら 10 と同じ content) を
 /// 並べて表示し、全ノートを選んだ状態。
 fn app_with_two_clips(first: Vec<Note>, second: Vec<Note>, linked: bool) -> AppData {
@@ -621,14 +689,13 @@ fn shift_edge_drag_stretches_the_whole_selection() {
     assert_spans(&after(5.0, 6.0, 62, no_mods()), 1, 10, &[(2.0, 2.0), (4.0, 2.0)]);
 }
 
-/// 縮めて 2 つ目のクリップの前の隣 (終わり 4) に重なる倍率にはならない (1 音だけ止まって比率が崩れない)。
+/// 縮めて 2 つ目のクリップの前にあるオーディオ (終わり 4) に重なる倍率にはならない (1 音だけ止まって比率が崩れない)。
 #[test]
 fn stretch_across_clips_stops_at_every_neighbour() {
     let mut app = app_with_two_clips(vec![mk_note(60, 0.0, 1.0, 100)], vec![mk_note(62, 1.0, 1.0, 100)], false);
     app.edit_song(|song| {
-        let clips = &mut song.tracks[1].clips;
-        let before = Clip { id: 21, start_beat: 0.0, length_beats: 4.0, ..clips[0].clone() };
-        clips.push(before);
+        let content_id = song.alloc_content(audio_content(), String::new());
+        song.tracks[1].clips.push(Clip { id: 21, start_beat: 0.0, length_beats: 4.0, content_id, ..Clip::default() });
     });
     drag_edge(&mut app, 6.0, 1.0, 62, SHIFT);
     assert_spans(&app, 1, 10, &[(0.0, 0.8)]);
