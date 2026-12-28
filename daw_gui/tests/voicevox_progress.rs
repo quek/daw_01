@@ -214,6 +214,7 @@ fn 動画の書き出しは口パクがそろうのを待つ() {
     let opts = VideoExportOpts { resolution: (64, 64), framerate: 30.0, screen: false };
     let request = app.ui_ephemeral.export_dialog.press((), &mut app.ui_ephemeral.status_message).unwrap();
     app.handle_event(AppEvent::FileDialogResult {
+        owner: app.dialog_owner(),
         kind: FileDialogKind::ExportMp4 { request, range_beats: Some((0.0, 1.0)), opts },
         paths: vec!["/nonexistent/out.mp4".into()],
     });
@@ -391,7 +392,7 @@ fn 歌がそろわなければ書き出しも解析も始めない() {
     };
     let export = |app: &mut AppData| {
         let kind = FileDialogKind::ExportWav { range: Some((0.0, 1.0)) };
-        app.handle_event(AppEvent::FileDialogResult { kind, paths: vec!["/nonexistent/out.wav".into()] });
+        app.handle_event(AppEvent::FileDialogResult { owner: app.dialog_owner(), kind, paths: vec!["/nonexistent/out.wav".into()] });
     };
     let rejected = VocalSynthFailure::Rejected { detail: "lyricが不正です: ー".into() };
 

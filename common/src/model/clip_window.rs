@@ -158,6 +158,12 @@ pub fn carve_range<T: ClipWindow>(
     changed
 }
 
+/// 実在 id と衝突しない次の clip id。`counter` が `clips` (アレンジとセルの両方) より遅れていても安全。
+pub(super) fn next_free_clip_id<'a, T: ClipWindow + 'a>(counter: u32, clips: impl Iterator<Item = &'a T>) -> u32 {
+    let max_used = clips.map(ClipWindow::window_id).max().unwrap_or(0);
+    counter.max(1).max(max_used.saturating_add(1))
+}
+
 /// 既存の重なりを解消する (読み込み時の移行)。
 ///
 /// **配列順で後ろにあるもの (= 描画で前面に来ているもの) が勝つ。**

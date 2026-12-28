@@ -136,7 +136,7 @@ fn ミュートした声は合成せず口も動かない() {
     let voices = |song: &Song| {
         let clips = song.tracks[0].clips.iter();
         let transpose = TrackTranspose::written(song);
-        let sung = clips.clone().flat_map(|c| collect_sing_metadata(song, c, 0.0, &transpose, true)).map(|n| n.start_beat);
+        let sung = clips.clone().flat_map(|c| collect_sing_metadata(song, c, 0.0, &transpose)).map(|n| n.start_beat);
         let read = clips.filter_map(|c| collect_talk_metadata(song, c, 0.0)).map(|t| t.start_beat);
         (sung.collect::<Vec<_>>(), read.collect::<Vec<_>>())
     };

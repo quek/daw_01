@@ -192,10 +192,11 @@ fn audio_drop_on_existing_track_adds_there() {
     let (mut app, src, _a, _p) = build_app();
     let wav = write_wav(src.path(), "kick.wav", 4800);
     let before = app.cur.song_doc.song().tracks.len();
+    let track_id = app.cur.song_doc.song().tracks[0].id;
 
     app.handle_event(AppEvent::ImportAudio {
         paths: vec![wav],
-        target: ImportTrackTarget::Track(0),
+        target: ImportTrackTarget::Track(track_id),
         target_beat: Some(2.0),
     });
 

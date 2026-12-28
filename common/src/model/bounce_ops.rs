@@ -456,8 +456,7 @@ impl Song {
 /// 一緒に置き換えるクリップの判定。r.md #159 の記録の写し `Song::baked_window_bases` も同じこれを通す)。
 #[must_use]
 pub fn shows_window(c: &Clip, content_id: ContentId, window: (f64, f64)) -> bool {
-    let (lo, hi) = c.content_window();
-    c.content_id == content_id && (lo - window.0).abs() <= BEAT_EPS && (hi - window.1).abs() <= BEAT_EPS
+    c.content_id == content_id && same_span(c.content_window(), window)
 }
 
 /// Bounce with FX で新しいトラックへ写す、セル `cell` (`track` の行) の発火の設定。`baked` = 一緒に焼いたクリップ。

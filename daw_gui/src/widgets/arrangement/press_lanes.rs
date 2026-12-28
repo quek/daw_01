@@ -169,7 +169,7 @@ fn start_range_move(
         for c in &t.clips {
             let (s, e) = (c.start_beat, c.start_beat + c.len_beats);
             let (cs, ce) = (s.max(ra), e.min(rb));
-            if ce - cs <= 1e-9 {
+            if common::model::at_or_after(cs, ce) {
                 continue;
             }
             anchors.push(ClipDragAnchor {
@@ -234,7 +234,7 @@ fn collect_automation_anchors(
         for c in &lane.clips {
             let (s, e) = (c.start_beat, c.start_beat + c.len_beats);
             let (cs, ce) = (s.max(ra), e.min(rb));
-            if ce - cs <= 1e-9 {
+            if common::model::at_or_after(cs, ce) {
                 continue;
             }
             out.push(AutomationDragAnchor {

@@ -350,19 +350,14 @@ impl AppData {
             self.ui_ephemeral.status_message = "MIDI Capture: 選択範囲にノートがありません".into();
             return;
         };
-        let n_tracks = song.tracks.len();
-        let cell_track_idx = match target {
-            ImportTrackTarget::LauncherCell { track_id, .. } => song.track_index_by_id(track_id),
-            _ => None,
-        };
-        let dest = cell_track_idx.or_else(|| resolve_media_drop_target(target, n_tracks));
+        let dest = crate::handler::media::existing_import_track(song, target);
         let start_beat = target_beat
             .unwrap_or(self.cur.transport.playhead_beat.unwrap_or(0.0))
             .max(0.0);
         let cell_index = crate::handler::media::import_cell_index(target, 0);
         // r.md #159 Q2: 最寄りのコード音 / スケールで追従するトラックのアレンジへ置くなら、置く位置のコードへ寄せた音を
         // 書く (書いたノートに記録は無いので、再生は書いた音のまま)。セル / 新しいトラックは弾いた音のまま。
-        if let Some(track_id) = dest.filter(|_| cell_index.is_none()).and_then(|i| song.tracks.get(i)).map(|t| t.id) {
+        if let Some(track_id) = dest.filter(|_| cell_index.is_none()) {
             for n in &mut notes {
                 n.pitch = self.live_input_key_at(track_id, n.pitch, start_beat + n.start_beat);
             }
@@ -378,18 +373,11 @@ impl AppData {
                 }),
                 name.clone(),
             );
-            let dest_idx = match dest {
-                Some(i) => i,
-                None => {
-                    let track_id = song.alloc_track_id();
-                    song.insert_track(target.new_track_slot(), track_with(|t| {
-                        t.id = track_id;
-                        t.name = name.clone();
-                    }))
-                }
-            };
+            let dest = dest.unwrap_or_else(|| {
+                crate::handler::media::new_import_track(song, target.new_track_slot(), name.clone())
+            });
             let clip = common::model::Clip { start_beat, length_beats, content_id, ..Default::default() };
-            crate::handler::media::place_imported_clip(song, dest_idx, cell_index, clip);
+            crate::handler::media::place_imported_clip(song, dest, cell_index, clip);
             song.length_beats = song.length_beats.max(start_beat + length_beats);
         });
         if applied.is_some() {

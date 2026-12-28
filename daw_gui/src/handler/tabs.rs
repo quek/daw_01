@@ -15,14 +15,31 @@ use std::sync::atomic::Ordering;
 
 use common::protocol::{AudioCommand, ProjectKey};
 
-use crate::app_types::DirtyGuardAction;
+use crate::app_types::{DirtyGuardAction, PendingStateRequest};
 use crate::event_tabs::TabEvent;
 use crate::shutdown::QuitRequest;
 use crate::state::{AppData, ProjectState};
 
-/// 同じファイルか。symlink や相対 path で別の綴りになっていても同じとみなす。
+/// 同じファイルか。symlink や相対 path で別の綴りになっていても同じとみなす (ファイルがまだ無い / 消されたときは、
+/// 置き場のフォルダと名前で比べる)。
 pub(crate) fn is_same_file(a: &Path, b: &Path) -> bool {
-    a == b || std::fs::canonicalize(a).is_ok_and(|real| std::fs::canonicalize(b).is_ok_and(|b| b == real))
+    a == b || real_path(a).is_some_and(|a| real_path(b).is_some_and(|b| a == b))
+}
+
+/// `path` を開いている (または、そこへの保存が plugin の state 待ちの) タブか。
+fn holds_path(ps: &ProjectState, path: &Path) -> bool {
+    let saving = ps.pipc.pending_state_queue.iter().filter_map(|r| match r {
+        PendingStateRequest::Save { path, .. } => Some(path.as_path()),
+        _ => None,
+    });
+    ps.song_doc.file_path.as_deref().into_iter().chain(saving).any(|open| is_same_file(open, path))
+}
+
+fn real_path(path: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(path).ok().or_else(|| {
+        let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        Some(std::fs::canonicalize(dir).ok()?.join(path.file_name()?))
+    })
 }
 
 impl AppData {
@@ -176,18 +193,19 @@ impl AppData {
             && !self.cur.song_doc.can_undo()
     }
 
-    /// `path` を開いているタブ (アクティブ含む)。
+    /// `path` を開いている (そこへ保存中を含む) タブ (アクティブ含む)。
     #[must_use]
     pub(crate) fn tab_with_path(&self, path: &Path) -> Option<ProjectKey> {
-        let same = |open: Option<&Path>| open.is_some_and(|open| is_same_file(open, path));
-        if same(self.cur.song_doc.file_path.as_deref()) {
+        if holds_path(&self.cur, path) {
             return Some(self.cur.key);
         }
-        self.tabs
-            .parked
-            .iter()
-            .find(|p| same(p.song_doc.file_path.as_deref()))
-            .map(|p| p.key)
+        self.other_tab_with_path(path)
+    }
+
+    /// `path` を開いている (そこへ保存中を含む) タブ (アクティブを除く)。
+    #[must_use]
+    pub(crate) fn other_tab_with_path(&self, path: &Path) -> Option<ProjectKey> {
+        self.tabs.parked.iter().find(|p| holds_path(p, path)).map(|p| p.key)
     }
 
     // ---- 閉じる ------------------------------------------------------------

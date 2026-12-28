@@ -17,7 +17,7 @@
 //! [`join_pieces`] は [`event_piece`] の逆で、同じ event から切り出した隣り合う片を元の 1 つに戻す
 //! (Glue)。 片のあとで一方だけを編集した (fade を掛け直した / 別の素材に変えた) 片はつながない。
 
-use super::{AudioEvent, BEAT_EPS, EventFade, ImageEvent, VideoEvent, moved_by};
+use super::{AudioEvent, BEAT_EPS, EventFade, ImageEvent, VideoEvent, moved_by, same_beat};
 
 /// clip の中で時間の区間と fade を持つ event。
 pub trait TimedEvent: Clone + PartialEq {
@@ -126,8 +126,8 @@ impl TimedEvent for AudioEvent {
     }
 
     fn take_continues_into(&self, next: &Self) -> bool {
-        (next.take_head_beats - (self.take_head_beats + self.event_length_beats)).abs() <= BEAT_EPS
-            && (self.take_tail_beats - (next.event_length_beats + next.take_tail_beats)).abs() <= BEAT_EPS
+        same_beat(next.take_head_beats, self.take_head_beats + self.event_length_beats)
+            && same_beat(self.take_tail_beats, next.event_length_beats + next.take_tail_beats)
     }
 
     fn absorb_take_tail(&mut self, next: &Self) {
@@ -156,7 +156,7 @@ impl TimedEvent for VideoEvent {
     }
 
     fn take_continues_into(&self, next: &Self) -> bool {
-        (next.take_head_beats - (self.take_head_beats + self.event_length_beats)).abs() <= BEAT_EPS
+        same_beat(next.take_head_beats, self.take_head_beats + self.event_length_beats)
     }
 }
 
@@ -168,6 +168,12 @@ macro_rules! overlay_speed {
             #[must_use]
             pub fn playback_speed(&self) -> f64 {
                 super::event_speed_or_unity(self.speed)
+            }
+
+            /// take の頭 (= 映像 / アニメーションの時間の 0 点) が置かれる content-local 拍。
+            #[must_use]
+            pub fn take_start_in_clip_beats(&self) -> f64 {
+                self.event_start_in_clip_beats - self.take_head_beats
             }
 
             /// クリップの time-stretch を 1 event に掛ける ([`AudioEvent::apply_time_stretch`] と同じ): 拍の軸を
@@ -299,7 +305,7 @@ pub fn split_pieces<E: TimedEvent>(ev: &E, cuts: impl IntoIterator<Item = f64>, 
 /// `next` を `prev` の直後の片として 1 つにつなげるか ([`event_piece`] の逆) = 同じ event から切り出した
 /// ままの隣り合う片 (「窓の中でひと続きの片」、`window_edit` の run の単位)。
 pub(super) fn joinable<E: TimedEvent>(prev: &E, next: &E) -> bool {
-    if (prev.end() - next.start()).abs() > BEAT_EPS
+    if !same_beat(prev.end(), next.start())
         || !prev.take_continues_into(next)
         || prev.material() != next.material()
     {
@@ -310,7 +316,7 @@ pub(super) fn joinable<E: TimedEvent>(prev: &E, next: &E) -> bool {
     let fade_in_ok = if n.fade_in_beats > 0.0 {
         n.fade_in_beats == p.fade_in_beats
             && n.fade_in_curve == p.fade_in_curve
-            && (n.fade_in_lead_beats - (p.fade_in_lead_beats + p.len_beats)).abs() <= BEAT_EPS
+            && same_beat(n.fade_in_lead_beats, p.fade_in_lead_beats + p.len_beats)
     } else {
         p.fade_in_beats <= 0.0 || p.fade_in_beats - p.fade_in_lead_beats <= p.len_beats + BEAT_EPS
     };
@@ -318,7 +324,7 @@ pub(super) fn joinable<E: TimedEvent>(prev: &E, next: &E) -> bool {
     let fade_out_ok = if p.fade_out_beats > 0.0 {
         p.fade_out_beats == n.fade_out_beats
             && p.fade_out_curve == n.fade_out_curve
-            && (p.fade_out_trail_beats - (n.len_beats + n.fade_out_trail_beats)).abs() <= BEAT_EPS
+            && same_beat(p.fade_out_trail_beats, n.len_beats + n.fade_out_trail_beats)
     } else {
         n.fade_out_beats <= 0.0 || n.len_beats + n.fade_out_trail_beats - n.fade_out_beats >= -BEAT_EPS
     };

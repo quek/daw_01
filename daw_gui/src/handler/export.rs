@@ -451,6 +451,16 @@ impl AppData {
         self.spawn_file_dialog(dialog, FileDialogMode::Save, FileDialogKind::ExportMidi);
     }
 
+    pub(crate) fn export_midi_to(&mut self, path: &Path) {
+        self.ui_ephemeral.status_message = match crate::midi_export::export_midi(self.cur.song_doc.song(), path) {
+            Ok(()) => format!("MIDI 書き出し完了: {}", path.display()),
+            Err(e) => {
+                tracing::error!(error = %e, path = %path.display(), "MIDI export failed");
+                format!("MIDI 書き出し失敗: {e}")
+            }
+        };
+    }
+
     /// File menu → "Export Video..." (`docs/plan_video.md` P8)。
     /// **mp4 出力先を選ぶダイアログ 1 つだけ**。プロジェクト音声は temp WAV へ
     /// 自動レンダリング（daw_audio の freewheel）し、完了（`ExportWavComplete`）
@@ -598,120 +608,6 @@ impl AppData {
         ));
         self.ui_ephemeral.status_message = reason;
         true
-    }
-
-    /// native file dialog を **別スレッド** で開く共通処理。 dialog を
-    /// GUI スレッドで同期に開くと、 dialog を閉じるまで event loop が
-    /// 止まり、 描画も入力も固まる。 構築済み dialog (`rfd::FileDialog` は `Send`) を
-    /// 専用スレッドへ move して開く。 結果は `FileDialogResult { kind,
-    /// paths }` で GUI スレッドへ返し、 `handle_file_dialog_result` が振り分ける。
-    pub(crate) fn spawn_file_dialog(
-        &self,
-        dialog: rfd::FileDialog,
-        mode: FileDialogMode,
-        kind: FileDialogKind,
-    ) {
-        let proxy = self.ipc.event_proxy.clone();
-        std::thread::spawn(move || {
-            let paths: Vec<PathBuf> = match mode {
-                FileDialogMode::Save => dialog.save_file().into_iter().collect(),
-                FileDialogMode::PickFile => dialog.pick_file().into_iter().collect(),
-                FileDialogMode::PickFiles => dialog.pick_files().unwrap_or_default(),
-            };
-            proxy.send(AppEvent::FileDialogResult { kind, paths });
-        });
-    }
-
-    /// `FileDialogResult` を kind で振り分け、 旧 dialog action の後段ロジックを
-    /// GUI スレッドで実行する。 `paths` 空 = キャンセル。
-    pub(crate) fn handle_file_dialog_result(&mut self, kind: FileDialogKind, paths: Vec<PathBuf>) {
-        match kind {
-            FileDialogKind::OpenProject => {
-                if let Some(path) = paths.into_iter().next() {
-                    // `docs/plan_project_tabs.md` Q4: 新しいタブ (pristine なら置き換え)。
-                    self.open_path_in_tab(path);
-                }
-            }
-            FileDialogKind::ExportMp4 { request, range_beats, opts } => {
-                let path = paths.into_iter().next();
-                if self.ui_ephemeral.export_dialog.answer(request).is_none() {
-                    if let Some(path) = path {
-                        self.ui_ephemeral.status_message =
-                            format!("前に開いた画面で選んだ保存先なので、書き出していません: {}", path.display());
-                    }
-                    return;
-                }
-                match path {
-                    Some(output_path) => {
-                        self.action_begin_export_mp4(output_path, range_beats, opts)
-                    }
-                    None => {
-                        self.ui_ephemeral.status_message =
-                            "動画の書き出しをキャンセルしました".into();
-                    }
-                }
-            }
-            FileDialogKind::ExportWav { range } => {
-                if let Some(path) = paths.into_iter().next() {
-                    self.export_wav_to(path, range);
-                }
-            }
-            FileDialogKind::ExportMidi => {
-                let Some(path) = paths.into_iter().next() else {
-                    return;
-                };
-                match crate::midi_export::export_midi(self.cur.song_doc.song(), &path) {
-                    Ok(()) => {
-                        self.ui_ephemeral.status_message =
-                            format!("MIDI 書き出し完了: {}", path.display());
-                    }
-                    Err(e) => {
-                        self.ui_ephemeral.status_message = format!("MIDI 書き出し失敗: {e}");
-                        tracing::error!(error = %e, path = %path.display(), "MIDI export failed");
-                    }
-                }
-            }
-            FileDialogKind::ImportAudio => {
-                if !paths.is_empty() {
-                    // dialog 経由は位置情報がないので NoHint (cursor track / playhead)。
-                    self.action_import_audio(paths, ImportTrackTarget::NoHint, None);
-                }
-            }
-            FileDialogKind::ImportVideo => {
-                if !paths.is_empty() {
-                    // dialog 経由は位置情報がないので NoHint (= 一番下に video + audio)。
-                    self.action_import_video(paths, ImportTrackTarget::NoHint, None);
-                }
-            }
-            FileDialogKind::ImportImage => {
-                if !paths.is_empty() {
-                    // dialog 経由は位置情報がないので NoHint (= 一番下に新規 track)。
-                    self.action_import_image(paths, ImportTrackTarget::NoHint, None);
-                }
-            }
-            FileDialogKind::ImportMidi => {
-                if !paths.is_empty() {
-                    // dialog 経由は位置情報がないので NoHint (= 一番下に新規 track、
-                    // 開始位置は playhead)。
-                    self.action_import_midi(paths, ImportTrackTarget::NoHint, None);
-                }
-            }
-            FileDialogKind::AddAudioEvent {
-                clip,
-                position_in_clip_beats,
-            } => {
-                if let Some(path) = paths.into_iter().next() {
-                    self.handle_event(AppEvent::AddAudioEventFromFile {
-                        clip,
-                        path,
-                        position_in_clip_beats,
-                    });
-                }
-            }
-            // r.md #157: コード進行プリセット。
-            FileDialogKind::SaveChordPreset { ids } => paths.first().into_iter().for_each(|p| self.save_chord_preset(p, &ids)),
-            FileDialogKind::InsertChordPreset { at } => paths.first().into_iter().for_each(|p| self.insert_chord_preset(p, at)),
-        }
     }
 
     /// Synchronous mp4 render (`docs/plan_video.md` P8). Blocks the

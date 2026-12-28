@@ -240,7 +240,7 @@ fn push_clip_video_frames(
         }
         // source の時刻は **take の頭** (= 分割する前の event の頭、`VideoEvent::take_head_beats`) からの
         // 実時間 (× `VideoEvent::speed`) で進む。 分割の片は take の頭を共有するので、片を並べると分割前と同じ frame を映す。
-        let take_start_in_clip = event.event_start_in_clip_beats - event.take_head_beats;
+        let take_start_in_clip = event.take_start_in_clip_beats();
         let event_progress_secs = scan.secs_since(clip, take_start_in_clip, tempo_map, bpm);
         // r.md #152: source は実時間 × 速度で進む (time-stretch した event は速度が 1 でない)。
         let event_progress_micros =

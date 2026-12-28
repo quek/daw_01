@@ -539,7 +539,7 @@ fn save_as_removes_the_previous_files_sidecar() {
     common::project::save(&sidecar_a, app.cur.song_doc.song()).expect("write sidecar autosave");
 
     let request = press_save_as(&mut app).unwrap();
-    app.handle_event(AppEvent::SaveAsResolved { request, path: Some(b.clone()) });
+    app.handle_event(AppEvent::SaveAsResolved { request, path: Some(b.clone()), overwrite_asked: false });
     assert!(b.exists(), "Save As が書いた: {}", app.ui_ephemeral.status_message);
     assert!(!sidecar_a.exists(), "元のファイルの sidecar が残った");
 }
@@ -557,12 +557,12 @@ fn stuck_save_as_can_be_reopened_and_the_old_answer_is_not_saved() {
     assert_eq!(app.ui_ephemeral.status_message, STILL_OPEN);
     let second = press_save_as(&mut app).expect("知らせた次は開き直せる");
 
-    app.handle_event(AppEvent::SaveAsResolved { request: first, path: Some(old.clone()) });
+    app.handle_event(AppEvent::SaveAsResolved { request: first, path: Some(old.clone()), overwrite_asked: false });
     assert!(!old.parent().unwrap().exists(), "開き直す前の画面の答えで保存した");
     assert!(app.ui_ephemeral.status_message.contains("保存していません"));
-    app.handle_event(AppEvent::SaveAsResolved { request: first, path: None });
+    app.handle_event(AppEvent::SaveAsResolved { request: first, path: None, overwrite_asked: false });
 
-    app.handle_event(AppEvent::SaveAsResolved { request: second, path: Some(new.clone()) });
+    app.handle_event(AppEvent::SaveAsResolved { request: second, path: Some(new.clone()), overwrite_asked: false });
     assert_eq!(app.cur.song_doc.file_path.as_ref(), Some(&new), "{}", app.ui_ephemeral.status_message);
     assert!(new.exists());
 }
@@ -588,7 +588,7 @@ fn save_as_answer_goes_to_the_tab_that_asked() {
     let other = app.pk();
     assert_ne!(other, asked);
     app.cur.song_doc.normalize(|_| {});
-    app.handle_event(AppEvent::SaveAsResolved { request, path: Some(path.clone()) });
+    app.handle_event(AppEvent::SaveAsResolved { request, path: Some(path.clone()), overwrite_asked: false });
 
     assert!(path.exists(), "{}", app.ui_ephemeral.status_message);
     assert_eq!(app.tabs.order, vec![other], "保存したタブだけが閉じる");
@@ -618,7 +618,7 @@ fn closing_another_tab_cancels_only_the_pending_close() {
     app.handle_event(AppEvent::Tab(TabEvent::Close(other)));
     assert_eq!(app.ui_ephemeral.dirty_guard, Some(DirtyGuardAction::CloseTabs(vec![other])));
 
-    app.handle_event(AppEvent::SaveAsResolved { request, path: Some(path.clone()) });
+    app.handle_event(AppEvent::SaveAsResolved { request, path: Some(path.clone()), overwrite_asked: false });
     assert!(path.exists(), "{}", app.ui_ephemeral.status_message);
     assert_eq!(app.tabs.order, vec![waiting, other], "どちらのタブも閉じない");
 }
@@ -635,7 +635,7 @@ fn save_as_answer_is_dropped_when_the_tab_opened_another_project() {
 
     app.handle_event(AppEvent::OpenRecent(opened.clone()));
     assert_eq!(app.pk(), key, "まだ何もしていないタブは置き換わる");
-    app.handle_event(AppEvent::SaveAsResolved { request, path: Some(late.clone()) });
+    app.handle_event(AppEvent::SaveAsResolved { request, path: Some(late.clone()), overwrite_asked: false });
     assert!(!late.exists());
     assert_eq!(app.cur.song_doc.file_path.as_ref(), Some(&opened));
 }

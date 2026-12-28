@@ -14,8 +14,8 @@
 use std::collections::BTreeSet;
 
 use crate::model::{
-    Clip, ClipContent, ImageSourceId, LaunchQuantize, LaunchSettings, MouthMap, MouthShape, Note,
-    Song, Track,
+    BEAT_EPS, Clip, ClipContent, ImageSourceId, LaunchQuantize, LaunchSettings, MouthMap, MouthShape, Note, Song, Track,
+    at_or_after,
 };
 use crate::voicevox::{Phoneme, REST_PHONEME, frames_to_beats};
 
@@ -131,7 +131,7 @@ pub fn open_mouth_spans(
 /// `out` の末尾へ `(s, e, img)` を push する。 末尾が同一 image で連続 (端が
 /// 一致) していれば区間を延長して 1 本に coalesce する。 長さ ≈ 0 は捨てる。
 fn push_coalesced(out: &mut Vec<(f64, f64, u32)>, s: f64, e: f64, img: u32) {
-    if e - s <= 1e-9 {
+    if at_or_after(s, e) {
         return;
     }
     if let Some(last) = out.last_mut()
@@ -159,7 +159,7 @@ pub fn fill_mouth_timeline(
     closed_id: u32,
 ) -> Vec<(f64, f64, u32)> {
     let (r0, r1) = range;
-    if r1 - r0 <= 1e-9 {
+    if at_or_after(r0, r1) {
         return Vec::new();
     }
     let mut out: Vec<(f64, f64, u32)> = Vec::new();
@@ -167,11 +167,11 @@ pub fn fill_mouth_timeline(
     for &(s, e, img) in open_spans {
         let s = s.max(r0);
         let e = e.min(r1);
-        if e - s <= 1e-9 {
+        if at_or_after(s, e) {
             continue;
         }
         // 直前 open span との隙間を閉じ口で埋める (closed_id == 0 なら空けたまま)。
-        if closed_id != 0 && s - cursor > 1e-9 {
+        if closed_id != 0 && !at_or_after(cursor, s) {
             push_coalesced(&mut out, cursor, s, closed_id);
         }
         // open span 本体 (直前区間と重ならないよう cursor 以降にクランプ)。
@@ -179,10 +179,57 @@ pub fn fill_mouth_timeline(
         cursor = cursor.max(e);
     }
     // range 末尾の余りを閉じ口で埋める。
-    if closed_id != 0 && r1 - cursor > 1e-9 {
+    if closed_id != 0 && !at_or_after(cursor, r1) {
         push_coalesced(&mut out, cursor, r1, closed_id);
     }
     out
+}
+
+/// (talk) 複数ソーストラックの口パク mouth event 区間を、上位トラック優先で重なり
+/// なく統合する (`docs/plan_voicevox_talk.md`)。入力は `(start, end, image_id, 優先順位)` — 小さいほど優先。
+/// 戻り値は start 昇順・非重複の `(start, end, image_id)`。上位が claim した時間帯は
+/// 下位が埋めず、隙間 (どのソースも clip を持たない時間) は event 無し。これで Vox
+/// (歌唱) と Talk (読み上げ) が同じ口 track を共有でき、重なりは上のトラックが勝つ。
+#[must_use]
+pub fn merge_lipsync_events_by_priority(mut events: Vec<(f64, f64, u32, u32)>) -> Vec<(f64, f64, u32)> {
+    // 上 (priority 小) → 下、同 priority 内は start 昇順。上位から claim させる。
+    events.sort_by(|a, b| a.3.cmp(&b.3).then(a.0.total_cmp(&b.0)));
+    let mut claimed: Vec<(f64, f64)> = Vec::new(); // start 昇順 (重なりうる)
+    let mut out: Vec<(f64, f64, u32)> = Vec::new();
+    for (s, e, img, _prio) in events {
+        if at_or_after(s, e) {
+            continue;
+        }
+        // [s, e] から既 claim を引いた未 claim 部分だけ emit。
+        let mut cursor = s;
+        for &(cs, ce) in &claimed {
+            if ce <= cursor {
+                continue;
+            }
+            if cs >= e {
+                break;
+            }
+            if cs > cursor {
+                out.push((cursor, cs.min(e), img));
+            }
+            cursor = cursor.max(ce);
+            if cursor >= e {
+                break;
+            }
+        }
+        if cursor < e {
+            out.push((cursor, e, img));
+        }
+        claimed.push((s, e));
+        claimed.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+    // start 昇順に並べ、隣接同 image をマージ。
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut merged: Vec<(f64, f64, u32)> = Vec::with_capacity(out.len());
+    for (s, e, img) in out {
+        push_coalesced(&mut merged, s, e, img);
+    }
+    merged
 }
 
 /// 口 track `mouth` に、**古い配置ルール** ([`PLACEMENT_GEN`]) で作った生成物があるか。
@@ -240,7 +287,7 @@ pub fn tachie_body_range(song: &Song, mouth_track_id: u32) -> Option<(f64, f64)>
             }
         }
     }
-    (hi - lo > 1e-9).then_some((lo, hi))
+    (hi - lo > BEAT_EPS).then_some((lo, hi))
 }
 
 // ===========================================================================
@@ -277,19 +324,6 @@ fn lipsync_sources(song: &Song, mouth_track_id: u32) -> impl Iterator<Item = &Tr
 #[must_use]
 pub fn is_lipsync_source(song: &Song, track: &Track, mouth_track_id: u32) -> bool {
     track.lipsync_target_track == Some(mouth_track_id) && song.track_effectively_enabled(track.id)
-}
-
-/// 列 `scene_id` にあるソースセル (口パクの入力を持つセル) の最大長。
-fn source_cell_len(song: &Song, mouth_track_id: u32, scene_id: u32) -> Option<f64> {
-    let mut len = f64::NEG_INFINITY;
-    for src in lipsync_sources(song, mouth_track_id) {
-        for cell in src.session_clips.iter().filter(|c| c.scene_id == scene_id) {
-            if has_voice(song, &cell.clip) {
-                len = len.max(cell.clip.length_beats);
-            }
-        }
-    }
-    (len > 1e-9).then_some(len)
 }
 
 /// 列 `scene_id` の口パクセルの形 = 長さと発火設定。
@@ -331,19 +365,16 @@ impl MouthCellShape {
 /// - 発火設定: いちばん上のソーストラックのセル、無ければ body セルから写す。
 #[must_use]
 pub fn mouth_cell_shape(song: &Song, mouth_track_id: u32, scene_id: u32) -> Option<MouthCellShape> {
-    let lead = lipsync_sources(song, mouth_track_id)
+    let mut voiced = lipsync_sources(song, mouth_track_id)
         .filter_map(|src| src.session_clip(scene_id))
-        .find(|cell| has_voice(song, &cell.clip));
-    if let (Some(len), Some(lead)) = (source_cell_len(song, mouth_track_id, scene_id), lead) {
-        return Some(MouthCellShape {
-            len_beats: len,
-            quantize: lead.launch.quantize,
-            looping: lead.launch.looping,
-            legato: lead.launch.legato,
-        });
-    }
+        .filter(|cell| has_voice(song, &cell.clip));
+    let voice = voiced.next().map(|lead| {
+        (voiced.fold(lead.clip.length_beats, |len, cell| len.max(cell.clip.length_beats)), &lead.launch)
+    });
     // 歌が無い列でも、立ち絵が映っているなら閉じ口を置く。
-    let (len_beats, launch) = tachie_body_cell(song, mouth_track_id, scene_id)?;
+    let (len_beats, launch) = voice
+        .filter(|(len, _)| *len > BEAT_EPS)
+        .or_else(|| tachie_body_cell(song, mouth_track_id, scene_id))?;
     Some(MouthCellShape {
         len_beats,
         quantize: launch.quantize,
@@ -362,15 +393,15 @@ fn tachie_body_cell(
     song: &Song,
     mouth_track_id: u32,
     scene_id: u32,
-) -> Option<(f64, LaunchSettings)> {
+) -> Option<(f64, &LaunchSettings)> {
     let group_id = song.track_by_id(mouth_track_id)?.parent_group_id?;
-    let mut best: Option<(f64, LaunchSettings)> = None;
+    let mut best: Option<(f64, &LaunchSettings)> = None;
     for t in &song.tracks {
         if t.id != group_id && t.parent_group_id != Some(group_id) {
             continue;
         }
         for cell in t.session_clips.iter().filter(|c| c.scene_id == scene_id) {
-            if cell.clip.auto_lipsync || cell.clip.length_beats <= 1e-9 {
+            if cell.clip.auto_lipsync || cell.clip.length_beats <= BEAT_EPS {
                 continue;
             }
             if !matches!(
@@ -380,7 +411,7 @@ fn tachie_body_cell(
                 continue;
             }
             if best.as_ref().is_none_or(|(len, _)| cell.clip.length_beats > *len) {
-                best = Some((cell.clip.length_beats, cell.launch.clone()));
+                best = Some((cell.clip.length_beats, &cell.launch));
             }
         }
     }
@@ -456,6 +487,29 @@ mod tests {
         assert_frames(&open_mouth_spans(&phs, &map, 120.0, &at(0.0)), 120.0, &[(20.0, 40.0, 2)]);
         let none = MouthMap { closed: 0, ..map };
         assert_frames(&open_mouth_spans(&phs, &none, 120.0, &at(0.0)), 120.0, &[(20.0, 40.0, 2)]);
+    }
+
+    // ---- merge_lipsync_events_by_priority ----------------------------------
+
+    #[test]
+    fn non_overlapping_sources_both_kept() {
+        // 上(prio 0) [0,2) img1、下(prio 1) [3,5) img2 — 重ならない → 両方残る。
+        let m = merge_lipsync_events_by_priority(vec![(0.0, 2.0, 1, 0), (3.0, 5.0, 2, 1)]);
+        assert_eq!(m, vec![(0.0, 2.0, 1), (3.0, 5.0, 2)]);
+    }
+
+    #[test]
+    fn overlap_upper_priority_wins() {
+        // 上(prio 0) [1,3) img1、下(prio 1) [0,4) img2。重なる [1,3) は上が勝ち、
+        // 下は [0,1) と [3,4) のみ残る。
+        let m = merge_lipsync_events_by_priority(vec![(1.0, 3.0, 1, 0), (0.0, 4.0, 2, 1)]);
+        assert_eq!(m, vec![(0.0, 1.0, 2), (1.0, 3.0, 1), (3.0, 4.0, 2)]);
+    }
+
+    #[test]
+    fn adjacent_same_image_coalesced() {
+        let m = merge_lipsync_events_by_priority(vec![(0.0, 1.0, 5, 0), (1.0, 2.0, 5, 1)]);
+        assert_eq!(m, vec![(0.0, 2.0, 5)]);
     }
 
     // ---- fill_mouth_timeline (r.md #18) ------------------------------------

@@ -174,7 +174,7 @@ fn draw_style_details(
     y
 }
 
-/// 数値欄 1 行 (+「A」)。書式・範囲・単位はレーンの値の表示 ([`automation_value_display`]) と同じ。
+/// 数値欄 1 行 (+「A」)。書式・範囲・度とラジアンの換算は、レーンの値の表示 ([`automation_value_display`]) から引く。
 fn num_row(
     app: &AppData,
     ui: &mut Ui<'_, AppData>,

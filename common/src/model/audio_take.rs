@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use super::{AudioContent, AudioEvent, ClipContent, ContentId, StretchMode, TakeOrigin, TimedEvent};
+use super::{AudioContent, AudioEvent, BEAT_EPS, ClipContent, ContentId, StretchMode, TakeOrigin, TimedEvent};
 
 /// [`AudioEvent::take_origins`] を何段まで覚えるか。 写した元がどこにも状態を残していなくても、さらにその元から
 /// 写せるように祖先を持つ (元の content が消えても辿れる)。
@@ -77,7 +77,7 @@ impl AudioEvent {
         let window = self.source_window_frames();
         #[allow(clippy::cast_precision_loss)]
         let rate = window as f64 / take_len;
-        if take_len > 1e-9 && window > 0 && rate.is_finite() { rate } else { fallback }
+        if take_len > BEAT_EPS && window > 0 && rate.is_finite() { rate } else { fallback }
     }
 
     /// クリップの time-stretch (Shift+端 drag) を 1 event に掛ける: 見えている窓と fade と take の軸を同じ倍率 `factor` で
