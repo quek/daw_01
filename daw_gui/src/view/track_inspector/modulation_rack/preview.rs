@@ -154,7 +154,7 @@ impl<'a> MovedSource<'a> {
     /// 再生位置中心の窓の `(いま鳴っている形, 設定のままの形, カーソル)`。
     ///
     /// 窓は [`WINDOW_CYCLES`] 周期を目安に [`MIN_TICKS`]..=[`MAX_TICKS`] で挟む。曲頭近くでは左端が 0 に張り付くので、
-    /// 再生位置は窓の中央とは限らない。カーソルは、ノート起点なら鳴っているノートごとの値。
+    /// 再生位置は窓の中央とは限らない。カーソルは、ノート起点なら鳴っているノートごとの値 (鳴っていなければ無し)。
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
     pub(super) fn window(mut self) -> (Series, Series, Vec<(f32, f32)>) {
         let (start, ticks) = self.span();
@@ -197,14 +197,15 @@ impl<'a> MovedSource<'a> {
         ((self.tick - ticks / 2).max(0), ticks)
     }
 
-    /// いま出ている値。ノート起点で、鳴っているノートがあれば、ノートごと。
+    /// いま出ている値。ノート起点なら鳴っているノートごと (鳴っていなければ無し)。
     fn values(&self) -> Vec<f32> {
         let node = self.node();
+        if node.retrigger != RetriggerMode::Note {
+            return vec![self.rt.value(self.slot)];
+        }
         let (params, secs) = (self.params(), self.tick as f64 * self.dt_secs);
-        let voices = owner_track_voices(self.app, node.source_id).filter(|_| node.retrigger == RetriggerMode::Note);
         let time = |v: VoiceSnapshot| common::modulators::ModTime::at_note(self.beat, secs, v.on_beat, v.on_secs, v.off_secs);
-        let by_note: Vec<f32> = voices.map(|v| params.value(&node.kind, time(v))).collect();
-        if by_note.is_empty() { vec![self.rt.value(self.slot)] } else { by_note }
+        owner_track_voices(self.app, node.source_id).map(|v| params.value(&node.kind, time(v))).collect()
     }
 }
 
@@ -379,6 +380,19 @@ mod tests {
         bypassed.edit_song(|song| song.mod_sources[0].enabled = false);
         assert_eq!(shown(bypassed), still, "バイパス中のソース");
         assert_ne!(shown(lane(ModParam::Rate)), still, "効くレーンなら窓になる");
+    }
+
+    /// ノート起点で、鳴っているノートが無い間は、線だけを出して点は出さない。変調だけで動いているときも同じ。
+    #[test]
+    fn a_note_source_without_a_sounding_note_has_no_dot() {
+        let mut lane = app(lfo(free(1.0), RetriggerMode::Note));
+        draw_lane(&mut lane, ModParam::Rate, &[(0.0, 5.0)]);
+        let mut modulated = app(lfo(free(1.0), RetriggerMode::Note));
+        modulate_rate(&mut modulated);
+        for app in [lane, modulated] {
+            let (now, still, dots) = with_cx(&app, |cx| MovedSource::at_playhead(cx, 1).expect("動いている").window());
+            assert_eq!((now.len(), still.len(), dots.len()), (PREVIEW_POINTS + 1, PREVIEW_POINTS + 1, 0));
+        }
     }
 
     /// ノート起点は、鳴っているノートごとに、いま効いているつまみの値を出す。ADSR の点は、いまの形の線の上に乗る。
