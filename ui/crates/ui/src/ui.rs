@@ -697,14 +697,8 @@ impl<M: ?Sized + 'static> UiHost<M> {
             }
         });
 
-        // M8 Phase 31: paste shortcut が global に発火したら provider から read しておく。1 フレーム内で paste と他の
-        // shortcut が同時に発生しても、paste の取り出しは 1 度限り。入力中の paste は欄が自分で読む。
-        let pending_clipboard_paste: Option<String> =
-            if pending_shortcuts.contains(&"paste") {
-                self.clipboard.as_mut().and_then(|c| c.get_text())
-            } else {
-                None
-            };
+        // M8 Phase 31: 入力中の paste は global に発火せず、欄が自分で読む。
+        let paste_requested = pending_shortcuts.contains(&"paste");
 
         // transient outputs (`frame()` 後半で読まれる) を frame 頭でクリア。
         self.transient_clipboard_writes.clear();
@@ -805,7 +799,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             text_metrics: &mut self.text_metrics,
             font_system,
             shortcut_map: &self.shortcut_map,
-            pending_clipboard_paste,
+            paste_requested,
             pending_clipboard_writes: &mut self.transient_clipboard_writes,
             clipboard: self.clipboard.as_deref_mut(),
             focus_order: &mut focus_order,
@@ -1044,14 +1038,11 @@ pub struct Ui<'a, M: ?Sized + 'static> {
     /// shortcut display_for などの query 用 (mutable は UiHost::shortcut_map_mut 経由)。
     pub(crate) shortcut_map: &'a ShortcutMap,
     // ---- M8 Phase 31 clipboard ----
-    /// frame 頭に paste shortcut が match していれば provider から read 済み。`take_clipboard_paste`
-    /// で widget が 1 度だけ取り出す。
-    pub(crate) pending_clipboard_paste: Option<String>,
+    /// このフレームに paste shortcut が global に発火し、まだ `take_clipboard_paste` で取り出していない。
+    pub(crate) paste_requested: bool,
     /// `set_clipboard_text` で積まれる write リクエスト (frame 末尾に provider.set_text)。
     pub(crate) pending_clipboard_writes: &'a mut Vec<String>,
-    /// OS clipboard provider (`read_clipboard_text` の on-demand 読み出し用)。 `None` なら
-    /// 読めない (test / provider 未設定)。 frame 頭の paste 先読みとは別経路 — 「paste」
-    /// 以外のショートカットやメニュー項目が clipboard を要るときに使う。
+    /// OS clipboard provider (`read_clipboard_text` が読む)。 `None` なら読めない (test / provider 未設定)。
     pub(crate) clipboard: Option<&'a mut (dyn ClipboardProvider + 'static)>,
     // ---- M8 Phase 30 focus traversal ----
     /// このフレームに `Ui::focusable(wid, rect)` で登録された一覧。
@@ -1959,28 +1950,27 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     // M8 Phase 31: clipboard
     // ============================================================
 
-    /// このフレームに paste shortcut (Ctrl+V) が **global に** 発火していれば OS clipboard から
-    /// 読み出した text を返す。同フレームに 2 度目の呼び出しは None。入力中 (`set_typing_focus(true)`) の Ctrl+V は
-    /// キーのまま focus 中の widget に届くので、ここには来ない (widget が `read_clipboard_text` で読む)。
-    /// clipboard provider 未設定時 / clipboard 操作失敗時は None。
+    /// このフレームに paste shortcut (Ctrl+V) が **global に** 発火していれば clipboard の text を返す
+    /// ([`Self::read_clipboard_text`])。同フレームに 2 度目の呼び出しは None。入力中 (`set_typing_focus(true)`) の
+    /// Ctrl+V はキーのまま focus 中の widget に届くので、ここには来ない (widget が `read_clipboard_text` で読む)。
     pub fn take_clipboard_paste(&mut self) -> Option<String> {
+        if self.keyboard_blocked_by_modal() || !std::mem::take(&mut self.paste_requested) {
+            return None;
+        }
+        self.read_clipboard_text()
+    }
+
+    /// clipboard の text を読む (`paste` 以外のショートカット、メニュー項目、入力欄も使う)。
+    ///
+    /// このフレームに [`Self::set_clipboard_text`] で書いたぶんがあれば、それを返す (OS へ渡るのはフレームの末尾なので、
+    /// 書いた直後に読んでも前の中身にならないように)。 provider が無い / 読めなければ `None`。
+    pub fn read_clipboard_text(&mut self) -> Option<String> {
         // M14 Phase 94 (daw_01 #065): 真のモーダル中は background の paste 取得を遮断。
         if self.keyboard_blocked_by_modal() {
             return None;
         }
-        self.pending_clipboard_paste.take()
-    }
-
-    /// OS clipboard のテキストを **その場で** 読む (frame 頭の paste 先読みとは独立)。
-    ///
-    /// `paste` 以外のショートカット (例: "時間を貼り付け") やメニュー項目が clipboard を
-    /// 要るときに使う。 provider が無ければ `None`。 モーダル中の遮断は
-    /// [`Ui::take_clipboard_paste`] と同じ。
-    pub fn read_clipboard_text(&mut self) -> Option<String> {
-        if self.keyboard_blocked_by_modal() {
-            return None;
-        }
-        self.clipboard.as_deref_mut().and_then(ClipboardProvider::get_text)
+        let provider = self.clipboard.as_deref_mut()?;
+        self.pending_clipboard_writes.last().cloned().or_else(|| provider.get_text())
     }
 
     /// 任意の文字列を OS clipboard に書き込む (frame 末尾で provider.set_text)。

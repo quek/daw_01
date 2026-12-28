@@ -96,6 +96,11 @@ pub struct FrameInput {
 /// 修飾キーが変わったら、そこから先を持ち越す。畳むと「Ctrl を押す → Tab → Ctrl を離す」が
 /// 1 フレームに入ったとき、Tab が Ctrl なしで照合される (Ctrl+Tab がランチャーの Tab になった)。
 ///
+/// **Ctrl / Alt / Logo を押したまま続けて打ったキーは、1 フレームに 1 つ**。ショートカットは選択や clipboard を
+/// 変え、変更はフレームの末尾で効く。同じフレームに載せると、次のショートカットが前の結果を見ずに走る
+/// (「Ctrl+C → Ctrl+V」はその前に写したものを貼り、続けた Ctrl+Z は 1 回ぶんしか戻らなかった)。
+/// 文字の入力は分けない (描画が重いと遅れていく)。
+///
 /// bool は primary / secondary の press / release transition + 押下中 (`PointerFrame` と同じ
 /// canonical な pointer state) と file drag の有無で、`struct_excessive_bools` は allow。
 #[allow(clippy::struct_excessive_bools)]
@@ -149,6 +154,7 @@ impl InputAccumulator {
         if !self.backlog.is_empty()
             || (self.has_button_transition() && self.moves_pointer(ev))
             || (self.reads_modifiers() && self.changes_modifiers(ev))
+            || (self.has_key_press() && self.is_next_chord(ev))
         {
             self.defer(ev);
             return;
@@ -270,9 +276,17 @@ impl InputAccumulator {
 
     /// このフレームに、今の修飾キーと組みで読まれる入力 (押したキー / ボタンの変化 / ホイール) が積まれているか。
     fn reads_modifiers(&self) -> bool {
-        self.has_button_transition()
-            || self.accumulated_scroll != (0.0, 0.0)
-            || self.pending_keys.iter().any(|k| k.state == ElementState::Pressed)
+        self.has_button_transition() || self.accumulated_scroll != (0.0, 0.0) || self.has_key_press()
+    }
+
+    fn has_key_press(&self) -> bool {
+        self.pending_keys.iter().any(|k| k.state == ElementState::Pressed)
+    }
+
+    /// `ev` が、Ctrl / Alt / Logo を押したまま新しく押したキーか (押しっぱなしの repeat は数えない)。
+    fn is_next_chord(&self, ev: &AppEvent) -> bool {
+        (self.modifiers.ctrl || self.modifiers.alt || self.modifiers.logo)
+            && matches!(ev, AppEvent::Keyboard(k) if k.state == ElementState::Pressed && !k.repeat)
     }
 
     /// 次のフレームへ持ち越す。続けて来た移動は最後の 1 つだけ残す (途中の位置はどのフレームにも載らない)。
@@ -474,6 +488,38 @@ mod tests {
         assert!(f1.pointer.modifiers.ctrl);
         assert!(f1.pointer.scroll_delta.1 < 0.0);
         assert!(!acc.take_input().pointer.modifiers.ctrl);
+    }
+
+    /// Ctrl を押したまま続けて打ったキーは 1 つずつ別のフレームに載る (次のショートカットが前の結果を見る)。
+    /// 押しっぱなしの repeat と、修飾キーなしの文字は分けない。
+    #[test]
+    fn chords_in_a_row_get_their_own_frames() {
+        let press = |k| key(PhysicalKey::Char(k), ElementState::Pressed);
+        let repeat = AppEvent::Keyboard(KeyEvent {
+            state: ElementState::Pressed,
+            text: None,
+            physical_key: PhysicalKey::Char('V'),
+            repeat: true,
+        });
+        let frames = |events: &[AppEvent]| {
+            let mut acc = InputAccumulator::new();
+            for ev in events {
+                acc.ingest(ev);
+            }
+            let mut frames = Vec::new();
+            loop {
+                let f = acc.take_input();
+                frames.push(f.keyboard.iter().map(|k| k.physical_key).collect::<Vec<_>>());
+                if !f.input_backlog {
+                    return frames;
+                }
+            }
+        };
+        let (c, v) = (PhysicalKey::Char('C'), PhysicalKey::Char('V'));
+        let release_c = key(c, ElementState::Released);
+        let chords = frames(&[ctrl(true), press('C'), release_c, press('V'), repeat.clone(), repeat, press('C')]);
+        assert_eq!(chords, [vec![c, c], vec![v, v, v], vec![c]]);
+        assert_eq!(frames(&[press('C'), press('V')]), [vec![c, v]]);
     }
 
     /// 修飾キーを先に押してからキーを押すのは、今まで通り 1 フレーム。

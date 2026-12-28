@@ -4,9 +4,8 @@
 //! UiHost は構築時に provider を渡し (`UiHost::with_clipboard(provider)`)、Ui::frame 内で
 //! request/response 形式で読み書きする。
 //!
-//! - text 取得: shortcut "paste" がマッチしたフレームの開始時に provider.get_text() で読み出し
-//!   → `Ui::take_clipboard_paste()` で widget が 1 度だけ消費
-//!   (入力中の paste は global に発火せず、focus 中の widget が `Ui::read_clipboard_text()` で自分で読む)
+//! - text 取得: `Ui::read_clipboard_text()`。 shortcut "paste" は `Ui::take_clipboard_paste()` で widget が 1 度だけ消費
+//!   (入力中の paste は global に発火せず、focus 中の widget が `read_clipboard_text` で自分で読む)
 //! - text 書込: `Ui::set_clipboard_text(s)` でフレーム末尾の "pending write" に積む
 //!   → `UiHost::frame` 末尾で provider.set_text(s)
 //!

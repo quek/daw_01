@@ -13,7 +13,7 @@
 use std::path::PathBuf;
 
 use daw_ui_core::{
-    DroppedFiles, FrameInput, InputAccumulator, NoopClipboard, PointerFrame, UiHost, WidgetId,
+    ClipboardProvider, DroppedFiles, FrameInput, InputAccumulator, NoopClipboard, PointerFrame, UiHost, WidgetId,
 };
 use daw_ui_platform::{
     AppEvent, ElementState, KeyEvent, Modifiers, PhysicalKey, PhysicalPosition, PhysicalSize,
@@ -145,6 +145,36 @@ fn noop_clipboard_paste_returns_none() {
         paste_result = ui.take_clipboard_paste();
     });
     assert!(paste_result.is_none(), "NoopClipboard should return None on paste");
+}
+
+/// 書いた text が provider へ渡るのはフレームの末尾。同じフレームで読めば、いま書いたほうが返る。
+#[test]
+fn paste_reads_the_text_written_in_the_same_frame() {
+    struct Before;
+    impl ClipboardProvider for Before {
+        fn get_text(&mut self) -> Option<String> {
+            Some("before".into())
+        }
+        fn set_text(&mut self, _text: String) {}
+    }
+    let mut host: UiHost<Model> = UiHost::no_redraw().with_clipboard(Before);
+    let mut input = FrameInput::default();
+    input.pointer.modifiers = Modifiers { ctrl: true, ..Modifiers::empty() };
+    input.keyboard = vec![KeyEvent {
+        state: ElementState::Pressed,
+        text: None,
+        physical_key: PhysicalKey::Char('V'), repeat: false
+    }];
+
+    let mut read = Vec::new();
+    run(&mut host, &mut model(), input, |_, ui| {
+        read.push(ui.read_clipboard_text());
+        ui.set_clipboard_text("written".into());
+        read.push(ui.read_clipboard_text());
+        read.push(ui.take_clipboard_paste());
+        read.push(ui.take_clipboard_paste());
+    });
+    assert_eq!(read, [Some("before".into()), Some("written".into()), Some("written".into()), None]);
 }
 
 // ============================================================
