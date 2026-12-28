@@ -737,6 +737,34 @@ mod cell_region_tests {
         assert_eq!(spans, [(7.0, 9.0), (cell_base + 3.0, cell_base + 5.0)]);
     }
 
+    /// セルに歌詞の本文を入れると、そのセルのノートがその字で歌う。取り消し 1 回で戻る。
+    #[test]
+    fn セルに入れた本文を_そのセルが歌う() {
+        use crate::app::{AppEvent, ClipKey};
+        use common::model::{ClipContent, MidiContent, Note, Scene};
+        let mut app = crate::test_support::headless_app();
+        app.edit_song(|song| {
+            song.scenes = vec![Scene::new(9)];
+            let note = |id: u32| Note { id, start_beat: f64::from(id), duration_beats: 1.0, pitch: 60, ..Note::default() };
+            let content_id = song.alloc_content(ClipContent::Midi(MidiContent { notes: vec![note(1), note(2)], ..MidiContent::default() }), String::new());
+            let mut sung = cell(9, 4.0);
+            sung.clip.content_id = content_id;
+            song.tracks = vec![Track { id: 1, session_clips: vec![sung], next_clip_id: 10, ..Track::default() }];
+        });
+        let sings = |app: &crate::app::AppData| {
+            let song = app.cur.song_doc.song();
+            let placed = synth_clips_with_base(song, &song.tracks[0], 120.0);
+            let sung = super::sung_notes(song, &placed, &common::transpose::TrackTranspose::written(song));
+            sung.into_iter().map(|n| (n.clip_id, n.lyric)).collect::<Vec<_>>()
+        };
+        let before = sings(&app);
+        let clip = ClipKey { track_id: 1, clip_id: 9 };
+        app.handle_event(AppEvent::Lyrics(crate::event_lyrics::LyricEvent::SetClipText { clip, text: "ゆき".into() }));
+        assert_eq!(sings(&app), [(9, "ゆ".to_string()), (9, "き".to_string())]);
+        app.handle_event(AppEvent::Undo);
+        assert_eq!((sings(&app), before.len()), (before, 2));
+    }
+
     #[test]
     fn cells_stay_after_the_arrangement_even_when_it_is_empty() {
         // アレンジのクリップが 1 つも無い (= セルだけのトラック) でも、原点は必ず

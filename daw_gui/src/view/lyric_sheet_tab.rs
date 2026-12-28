@@ -1,21 +1,23 @@
-//! エディタの段の「歌詞」タブ (`docs/plan_daw_screen_mv.md` P6): 歌声トラックのクリップを曲順に縦に並べ、
-//! 見出しの下に歌詞の本文を 1 行 = 1 フレーズの入力欄で並べる。行の右に読み (ノートへ流れるかな) を出し、
-//! 合わないところ (読みの取得待ち / ノートが足りない / ノートが余る) に印を付ける。
+//! エディタの段の「歌詞」タブ (`docs/plan_daw_screen_mv.md` P6): 歌声トラックのクリップを曲順に、続けてランチャーの
+//! セルを列の並び順に、縦に並べる。見出しの下に歌詞の本文を 1 行 = 1 フレーズの入力欄で並べる。行の右に読み
+//! (ノートへ流れるかな) を出し、合わないところ (読みの取得待ち / ノートが足りない / ノートが余る) に印を付ける。
 //!
 //! 入力欄は 1 行ずつ (本文の 1 行 = 1 フレーズ)。Enter / 外クリックで確定し、空にして確定するとその行を
 //! 消す。末尾の空欄に書くと行を足す。確定は `LyricEvent::SetClipText` (本文の正本は
 //! `MidiContent::lyric_text`、流し込みの規則は `common::lyric_text`)。リンクしたクリップは中身を共有する
-//! ので 1 回だけ出す。
+//! ので 1 回だけ出す (アレンジにもセルにもあれば、アレンジの側に)。
 
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use common::lyric_text::{Alignment, UnitKind};
-use common::model::{ClipContent, MidiContent};
+use common::model::{Clip, ClipContent, ContentId, MidiContent, Song, Track};
 use daw_ui_core::{Edit, TextInputStyle, Ui};
 use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent, ClipKey};
 use crate::event_lyrics::LyricEvent;
+use crate::view::track_inspector::vocab::scene_title;
 
 const PAD: f32 = 6.0;
 const FONT: f32 = 12.0;
@@ -24,11 +26,19 @@ const HEADING_H: f32 = 24.0;
 const ROW_H: f32 = 26.0;
 const NUM_W: f32 = 26.0;
 
+/// クリップの居る場所。
+enum Place {
+    /// アレンジ: 始まりの拍。
+    Song(f64),
+    /// ランチャーのセル: `Song::scenes` の中の並び順 (描く間だけの添字)。
+    Scene(usize),
+}
+
 /// 1 クリップ (中身) ぶん。
 struct Sheet<'a> {
     clip: ClipKey,
     name: &'a str,
-    start_beat: f64,
+    place: Place,
     linked: usize,
     content: &'a MidiContent,
 }
@@ -37,7 +47,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     let p = &app.theme.core;
     ui.panel("lyric_sheet_bg", area, p.panel, 0.0);
     let song = app.cur.song_doc.song();
-    let vocals: Vec<&common::model::Track> = song.tracks.iter().filter(|t| t.is_voicevox_vocal()).collect();
+    let vocals: Vec<&Track> = song.tracks.iter().filter(|t| t.is_voicevox_vocal()).collect();
     let header = Rect { x: area.x, y: area.y, w: area.w, h: HEADER_H };
     let Some(track) = app
         .cursor_track_id()
@@ -61,7 +71,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     });
 }
 
-fn draw_header(app: &AppData, ui: &mut Ui<'_, AppData>, header: Rect, vocals: &[&common::model::Track], current: u32) {
+fn draw_header(app: &AppData, ui: &mut Ui<'_, AppData>, header: Rect, vocals: &[&Track], current: u32) {
     let p = &app.theme.core;
     let y = header.y + (HEADER_H - 22.0) / 2.0;
     ui.label_at("lyric_sheet_track_label", "歌声トラック", header.x + PAD, y + 5.0, FONT, p.text_dim);
@@ -83,24 +93,39 @@ fn draw_header(app: &AppData, ui: &mut Ui<'_, AppData>, header: Rect, vocals: &[
     ui.label_at("lyric_sheet_hint", &hint, rect.x + rect.w + PAD * 2.0, y + 5.0, FONT, p.text_dim);
 }
 
-/// トラックのクリップを曲順に、中身ごとに 1 つ。
-fn sheets_of<'a>(song: &'a common::model::Song, track: &'a common::model::Track) -> Vec<Sheet<'a>> {
-    let mut clips: Vec<&common::model::Clip> = track.clips.iter().collect();
+/// トラックのクリップを曲順に、続けてランチャーのセルを列の並び順に、中身ごとに 1 つ (リンクは先に出た方にまとめる)。
+fn sheets_of<'a>(song: &'a Song, track: &'a Track) -> Vec<Sheet<'a>> {
+    let mut clips: Vec<&Clip> = track.clips.iter().collect();
     clips.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
-    let mut seen = HashSet::new();
+    let clips = clips.into_iter().map(|c| (c, Place::Song(c.start_beat)));
+    let cells = song.scenes.iter().enumerate().filter_map(|(i, s)| Some((&track.session_clip(s.id)?.clip, Place::Scene(i))));
     let mut out: Vec<Sheet<'a>> = Vec::new();
-    for c in clips {
-        if !seen.insert(c.content_id) {
-            if let Some(s) = out.iter_mut().find(|s| s.clip.clip_id != c.id && song.clip_by_key(s.clip).is_some_and(|k| k.content_id == c.content_id)) {
-                s.linked += 1;
-            }
-            continue;
-        }
+    let mut shown: HashMap<ContentId, usize> = HashMap::new();
+    for (c, place) in clips.chain(cells) {
         let Some(ClipContent::Midi(content)) = song.clip_contents.get(&c.content_id) else { continue };
-        let name = song.clip_content_names.get(&c.content_id).map_or("", String::as_str);
-        out.push(Sheet { clip: ClipKey { track_id: track.id, clip_id: c.id }, name, start_beat: c.start_beat, linked: 1, content });
+        match shown.entry(c.content_id) {
+            Entry::Occupied(e) => out[*e.get()].linked += 1,
+            Entry::Vacant(e) => {
+                e.insert(out.len());
+                let clip = ClipKey { track_id: track.id, clip_id: c.id };
+                out.push(Sheet { clip, name: song.content_name(c.content_id), place, linked: 1, content });
+            }
+        }
     }
     out
+}
+
+/// 見出しの、合い具合の前まで: 名前・場所 (曲の小節.拍 / ランチャーの列の名前)・リンクの数。
+fn heading(song: &Song, s: &Sheet<'_>) -> String {
+    let place = match s.place {
+        Place::Song(start) => {
+            let (bar, beat) = common::timing::beat_to_bar_beat(start, song.time_sig);
+            format!("{bar}.{}", beat.floor() as u32)
+        }
+        Place::Scene(i) => scene_title(&song.scenes[i].display_name(i)),
+    };
+    let linked = if s.linked > 1 { format!("  (リンク ×{})", s.linked) } else { String::new() };
+    format!("{}  {place}{linked}", if s.name.is_empty() { "クリップ" } else { s.name })
 }
 
 /// 本文の行 (改行で割っただけ。空行も 1 行)。空の本文は 0 行。
@@ -113,10 +138,8 @@ fn draw_sheet(app: &AppData, ui: &mut Ui<'_, AppData>, s: &Sheet<'_>, at: Rect) 
     let p = &app.theme.core;
     let c = s.content;
     let al = common::lyric_text::align(&c.lyric_text, &c.lyric_readings, &c.notes);
-    let (bar, beat) = common::timing::beat_to_bar_beat(s.start_beat, app.cur.song_doc.song().time_sig);
-    let linked = if s.linked > 1 { format!("  (リンク ×{})", s.linked) } else { String::new() };
     let (status, bad) = sheet_status(&al, c);
-    let heading = format!("{}  {}.{}{}  —  {}", if s.name.is_empty() { "クリップ" } else { s.name }, bar, beat.floor() as u32, linked, status);
+    let heading = format!("{}  —  {status}", heading(app.cur.song_doc.song(), s));
     ui.label_at(("lyric_sheet_heading", s.clip.clip_id), &heading, at.x, at.y + 6.0, FONT, if bad { p.text_error } else { p.text });
     let mut y = at.y + HEADING_H;
     let lines = raw_lines(&c.lyric_text);
@@ -215,4 +238,38 @@ fn line_reading(c: &MidiContent, al: &Alignment, parsed_idx: Option<usize>) -> (
         }
     }
     (out, bad)
+}
+
+#[cfg(test)]
+mod tests {
+    use common::model::{LaunchSettings, Note, Scene, SessionClip};
+
+    use super::*;
+
+    /// アレンジのクリップの後ろに、セルが列の並び順 (id の順ではない) で続く。中身が同じものは 1 つにまとまり、アレンジにもあれば
+    /// アレンジの側に出て、セルもリンクの数に入る。セルの見出しはランチャーの列の名前 (無名なら並び順の番号)。
+    #[test]
+    fn アレンジのクリップに続けて_セルが列の並び順に並ぶ() {
+        let scenes = [(30, ""), (10, "サビ"), (20, "")].map(|(id, name)| Scene { name: name.into(), ..Scene::new(id) }).into();
+        let mut song = Song { scenes, ..Song::default() };
+        let mut content = |name: &str| {
+            let notes = vec![Note { id: 1, duration_beats: 1.0, pitch: 60, ..Note::default() }];
+            song.alloc_content(ClipContent::Midi(MidiContent { notes, ..MidiContent::default() }), name.into())
+        };
+        let (early, late, chorus, last) = (content("A"), content("B"), content(""), content("D"));
+        let clip = |id, start_beat, content_id| Clip { id, start_beat, length_beats: 4.0, content_id, ..Clip::default() };
+        let cell = |scene_id, id, content_id| SessionClip { scene_id, clip: clip(id, 0.0, content_id), launch: LaunchSettings::default() };
+        let mut track = Track { id: 1, clips: vec![clip(1, 8.0, late), clip(2, 0.0, early)], ..Track::default() };
+        let shown = |track: &Track| sheets_of(&song, track).iter().map(|s| (s.clip.clip_id, heading(&song, s))).collect::<Vec<_>>();
+        let want = |rows: &[(u32, &str)]| rows.iter().map(|&(id, h)| (id, h.to_string())).collect::<Vec<_>>();
+
+        track.session_clips = vec![cell(10, 11, chorus), cell(20, 12, last), cell(30, 13, chorus)];
+        assert_eq!(shown(&track), want(&[(2, "A  1.1"), (1, "B  3.1"), (13, "クリップ  列「1」  (リンク ×2)"), (12, "D  列「3」")]));
+        track.session_clips[1].clip.content_id = late;
+        assert_eq!(shown(&track), want(&[(2, "A  1.1"), (1, "B  3.1  (リンク ×2)"), (13, "クリップ  列「1」  (リンク ×2)")]));
+        track.clips.clear();
+        assert_eq!(shown(&track), want(&[(13, "クリップ  列「1」  (リンク ×2)"), (12, "B  列「3」")]));
+        track.session_clips.pop();
+        assert_eq!(shown(&track), want(&[(11, "クリップ  列「サビ」"), (12, "B  列「3」")]));
+    }
 }
