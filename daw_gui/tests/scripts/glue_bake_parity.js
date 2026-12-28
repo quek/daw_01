@@ -471,8 +471,6 @@ const measure = (a, b) => JSON.parse(daw.analyzeLoudnessJson(a, b, 60000));
 const earlyBefore = [measure(0.0, 2.9), measure(3.0, 4.0)];
 if (earlyBefore[1].integrated_lufs === null) fail("中身の頭より前のノートが鳴らない");
 if (earlyBefore[0].integrated_lufs !== null) fail("ノートの前で鳴っている");
-// 測定で鳴らした音源の余韻を焼き込まない (Bounce は書き出しと違い、焼く前に音源を初期化しない)。
-daw.reinitForExport(30000);
 daw.setTimeSelection(2.0, 6.0, JSON.stringify([1]));
 daw.dispatchBounceWithFx(JSON.stringify({ track_id: 1, clip_id: 1 }));
 waitSong("中身の頭より前のノートの Bounce", (x) => x.tracks.length === 2);

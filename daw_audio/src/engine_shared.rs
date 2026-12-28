@@ -645,6 +645,8 @@ pub struct EngineShared {
     /// `run_export` / the freewheel loop only **read** it (every buffer)
     /// and abort (deleting the partial WAV) when set.
     pub export_cancel: AtomicBool,
+    /// 焼く plugin を初期化し終えた、と最後に知らされた番号 (`AudioCommand::BakePluginsReady`)。
+    pub bake_ready: AtomicU64,
     /// CPAL callback が buffer を処理している間 `true` (`EngineRt::process_buffer` の頭で立て、抜けるときに下ろす)。
     ///
     /// 書き出しとの排他は Dekker 型: callback は **これを立ててから** `export_running` を読み、書き出しは
@@ -673,6 +675,7 @@ impl EngineShared {
             fm4_view: None,
             export_running: AtomicBool::new(false),
             export_cancel: AtomicBool::new(false),
+            bake_ready: AtomicU64::new(0),
             live_rendering: AtomicBool::new(false),
             rt_join_failed: AtomicBool::new(false),
             rt_warned: AtomicBool::new(false),

@@ -13,6 +13,7 @@ mod audio_thread;
 mod ara_host;
 mod builtin;
 mod clap_scan;
+mod clean_state;
 mod plugin_paths;
 mod plugin_scan;
 mod vst3_scan;
@@ -69,10 +70,10 @@ use common::protocol::{AudioSession, DeviceAddr, InstanceToken, PluginCommand, P
 use tokio::sync::mpsc as tmpsc;
 
 use crate::host_notify::{HostNotify, NotifySender, RestartKind};
-use crate::plugin_instance::{HostCallbacks, LoadAudioFormat, LoadedPlugin, load_plugin};
+use crate::plugin_instance::{HostCallbacks, LoadAudioFormat, LoadedPlugin, TransportContext, load_plugin};
 use crate::process_server::{
     METRIC_SLOT_UNASSIGNED, PluginEntry, PluginRegistry, registry_insert, registry_release_metric_slot,
-    registry_remove, registry_take_all,
+    registry_remove,
 };
 
 /// (r.md #5 ARA2) Thread-timer interval used by the plugin-main thread to
@@ -137,7 +138,7 @@ struct InstanceRecord {
     state_load_error: Option<String>,
     /// この device の `ProcessData` shmem の RAII owner (作成者 = 本
     /// プロセス)。record が生きている間 mapping を保持する。
-    _shmem: common::process_data::ProcessDataHandle,
+    shmem: common::process_data::ProcessDataHandle,
     shmem_id: String,
     /// この instantiation の token (`docs/plan_project_tabs.md` §1.3) — worker registry /
     /// metrics slot / shmem 名の incarnation を兼ねる。プロセス生存中に再利用しない。
@@ -431,6 +432,11 @@ impl PluginHost {
                 tracing::info!(?mode, "render mode broadcast to all plugins");
             }
             PluginCommand::ReinitAllPlugins { project } => self.reinit_all_plugins(project),
+            PluginCommand::ReinitDevices { project, device_ids, request } => {
+                let devices = device_ids.into_iter().map(|id| DeviceAddr::new(project, id)).collect();
+                self.reinit_plugins(devices);
+                self.emit(PluginEvent::DevicesReinitDone { project, request });
+            }
             // r.md #156: レートは activate のたびに `session` から読むので、書き換えてから全 plugin を
             // activate し直せば全員が新しいレートになる。
             PluginCommand::SetSessionSampleRate(sample_rate) => {
@@ -825,7 +831,7 @@ impl PluginHost {
                 aux_input_count,
                 ports,
                 state_load_error: state_load_error.clone(),
-                _shmem: shmem,
+                shmem,
                 shmem_id: shmem_id.clone(),
                 token,
                 restarts: RestartWindowTracker::default(),
@@ -925,7 +931,7 @@ impl PluginHost {
             }
             self.emit(PluginEvent::SlotGuiClosed { device });
         }
-        // (6) shmem handle は rec ごと drop 済 (rec._shmem)。名前は
+        // (6) shmem handle は rec ごと drop 済 (rec.shmem)。名前は
         //     incarnation 入りで二度と再利用されないので、daw_audio 側の
         //     解放が遅れても次の create と衝突しない。
         if emit_unloaded {
@@ -938,35 +944,33 @@ impl PluginHost {
     /// ReinitAllPlugins: plugin を clean state へ (export 前 / パニック)。
     /// `project = None` は全 instance、`Some` はその project だけ (背景タブの再生を乱さない)。
     fn reinit_all_plugins(&mut self, project: Option<ProjectKey>) {
-        // Force every plugin back to a clean, silent state with a
-        // two-pronged reset (deactivate→activate + reset())。
-        //   - deactivate→activate clears stubborn held voices (VCV Rack 2);
-        //   - `reset()` clears CLAP DSP tails (reverb feedback network)。
+        let devices = self.instances.keys().copied().filter(|d| project.is_none_or(|p| d.project == p)).collect();
+        self.reinit_plugins(devices);
+        self.emit(PluginEvent::PluginsReinitDone { project });
+    }
+
+    /// `device_ids` の plugin を clean state へ (居ないものは飛ばす)。
+    fn reinit_plugins(&mut self, mut device_ids: Vec<DeviceAddr>) {
+        // 中身は `clean_state::restore`。
         // Safety contract: registry detach → quiesce → mutate (this thread)
         // → republish。
-        let mut device_ids: Vec<DeviceAddr> = self
-            .instances
-            .keys()
-            .copied()
-            .filter(|d| project.is_none_or(|p| d.project == p))
-            .collect();
         device_ids.sort_unstable();
-        let saved: HashMap<InstanceToken, PluginEntry> = match project {
-            None => registry_take_all(&self.registry),
-            Some(_) => device_ids
-                .iter()
-                .filter_map(|d| {
-                    let token = self.instances.get(d)?.token;
-                    registry_remove(&self.registry, token).map(|e| (token, e))
-                })
-                .collect(),
-        };
+        let saved: HashMap<InstanceToken, PluginEntry> = device_ids
+            .iter()
+            .filter_map(|d| {
+                let token = self.instances.get(d)?.token;
+                registry_remove(&self.registry, token).map(|e| (token, e))
+            })
+            .collect();
         let stuck = self.quiesce(&saved.keys().copied().collect::<Vec<_>>());
         let sr = f64::from(self.session.sample_rate);
         let mf = self.session.max_frames;
         let mut restored: HashMap<InstanceToken, PluginEntry> = HashMap::new();
         let mut reinitialised: Vec<DeviceAddr> = Vec::new();
-        for device in &device_ids {
+        let ring_out_end = Instant::now() + clean_state::RING_OUT_BUDGET;
+        for (i, device) in device_ids.iter().enumerate() {
+            // 残りの時間を、残りの plugin で分ける (先に鳴り続ける plugin が居ても、後ろの分を残す)。
+            let limit = ring_out_end.saturating_duration_since(Instant::now()) / (device_ids.len() - i) as u32;
             let Some(rec) = self.instances.get_mut(device) else {
                 continue;
             };
@@ -978,13 +982,11 @@ impl PluginHost {
                 }
                 continue;
             }
-            rec.plugin.stop_processing();
-            rec.plugin.deactivate();
-            let ok = match rec
-                .plugin
-                .activate(sr, 64, mf)
-                .and_then(|()| rec.plugin.start_processing())
-            {
+            // SAFETY: `ProcessData` は record の shmem が生きている間有効。読むだけ。
+            let transport =
+                TransportContext::from_process_data(unsafe { &*rec.shmem.ptr() }, rec.plugin.has_ara_session());
+            // SAFETY: 上で registry から外し、quiesce で worker が抜けている。
+            let ok = match unsafe { clean_state::restore(&mut *rec.plugin, sr, mf, transport, limit) } {
                 Ok(()) => true,
                 Err(e) => {
                     tracing::error!(error = ?e, ?device, "reinit: activate/start failed; leaving detached");
@@ -992,7 +994,6 @@ impl PluginHost {
                 }
             };
             if ok {
-                rec.plugin.reset();
                 reinitialised.push(*device);
                 // 成功したものだけ republish (v29: 失敗 plugin をゾンビ
                 // publish しない — worker は無音バイパス)。
@@ -1015,8 +1016,7 @@ impl PluginHost {
         for device in reinitialised {
             self.requery_latency_and_emit(device);
         }
-        tracing::info!(?project, plugins = n, "reinitialised plugins to clean state (export prep / panic)");
-        self.emit(PluginEvent::PluginsReinitDone { project });
+        tracing::info!(plugins = n, "reinitialised plugins to clean state (render prep / panic)");
     }
 
     /// plugin 発 restart (CLAP `request_restart` / VST3 `restartComponent`)
@@ -1334,6 +1334,13 @@ mod tests {
         }
         assert_eq!(done, Some(Some(ProjectKey(1))));
         assert_eq!(host.registry.snapshot().len(), 2, "他 project の entry が registry から消えない");
+
+        // 焼き込みの前の初期化: 居ない device (焼く直前に消えた) が混ざっていても、返事は要求の番号で必ず返る。
+        host.handle_command(PluginCommand::ReinitDevices { project: ProjectKey(1), device_ids: vec![5, 99], request: 7 });
+        let done = std::iter::from_fn(|| evt_rx.try_recv().ok())
+            .any(|ev| matches!(ev, PluginEvent::DevicesReinitDone { project: ProjectKey(1), request: 7 }));
+        assert!(done);
+        assert_eq!(host.registry.snapshot().len(), 2, "初期化した device も registry へ戻る");
         host.shutdown();
     }
 

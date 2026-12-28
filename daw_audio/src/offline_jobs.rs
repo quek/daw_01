@@ -272,6 +272,25 @@ pub fn analyze_loudness(
     }
 }
 
+/// 焼く plugin の初期化を待つ上限。host の順番待ちになる plugin の読み込みは、daw_gui が全タブぶん
+/// 済むのを待ってから頼んでくる。落ちたときは daw_gui が中止するので、時間切れになるのは host が固まったとき。
+const CLEAN_PLUGINS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// `request` 番の初期化が済む (`AudioCommand::BakePluginsReady`) まで待つ。中止と時間切れは `Err`。
+fn wait_for_clean_plugins(engine_shared: &EngineShared, request: u64, timeout: std::time::Duration) -> anyhow::Result<()> {
+    let deadline = std::time::Instant::now() + timeout;
+    while engine_shared.bake_ready.load(Ordering::Acquire) != request {
+        if engine_shared.export_cancel.load(Ordering::Acquire) {
+            anyhow::bail!("中止しました");
+        }
+        if std::time::Instant::now() >= deadline {
+            anyhow::bail!("プラグインの初期化が終わりません");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    Ok(())
+}
+
 /// `BounceClipFxOnline`: クリップ範囲のオフライン bounce。予約 / park / cancel は
 /// ExportWav と共通 (run_export は export_running を立てないので、ここで予約しないと
 /// bounce 中に CPAL callback が無音にならない)。
@@ -288,6 +307,7 @@ pub fn bounce_clip_fx(
     end_beat: f64,
     warm: bool,
     scope: common::protocol::RenderScope,
+    clean_start: Option<u64>,
 ) {
     let key: ProjectKey = project.key;
     let failed = |path: std::path::PathBuf, error: String| AudioEvent::BounceClipFxComplete {
@@ -327,28 +347,34 @@ pub fn bounce_clip_fx(
             } else {
                 export::RenderSpan::RangeCold { start_beat, end_beat }
             };
-            let result = export::run_export(
-                path_for_thread,
-                engine_shared_clone,
-                project,
-                song,
-                sample_rate,
-                common::process_data::MAX_FRAMES,
-                span,
-                scope,
-                common::protocol::WavExportKind::Audio,
-                // Clip-range bounce has no progress overlay (it
-                // completes quickly and replaces the clip in place).
-                |_, _, _| {},
-            );
+            let clean = clean_start.map_or(Ok(()), |request| {
+                export::wait_for_live_exit(&engine_shared_clone)?;
+                let _ = out_tx_clone.send(AudioEvent::BakeAwaitsPlugins { project: key, request });
+                wait_for_clean_plugins(&engine_shared_clone, request, CLEAN_PLUGINS_TIMEOUT)
+            });
+            let result = clean.and_then(|()| {
+                export::run_export(
+                    path_for_thread,
+                    engine_shared_clone,
+                    project,
+                    song,
+                    sample_rate,
+                    common::process_data::MAX_FRAMES,
+                    span,
+                    scope,
+                    common::protocol::WavExportKind::Audio,
+                    // Clip-range bounce has no progress overlay (it
+                    // completes quickly and replaces the clip in place).
+                    |_, _, _| {},
+                )
+            });
             // Release the engine reservation on every path.
             engine_shared_release
                 .export_running
                 .store(false, Ordering::Release);
             let (error_msg, frames) = match result {
-                // Bounce has no Cancel UI; `outcome.cancelled` is
-                // ignored (it can only be set if a stale cancel
-                // slipped through, which the recv-loop reset prevents).
+                // daw_gui が焼き込みを捨てた (タブを閉じた等)。
+                Ok(outcome) if outcome.cancelled => (Some("中止しました".into()), 0),
                 Ok(outcome) => (None, outcome.frames),
                 Err(e) => {
                     tracing::error!(error = ?e, "offline plugin-FX bounce failed");

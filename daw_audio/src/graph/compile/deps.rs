@@ -13,7 +13,7 @@ use common::routing_deps::{DepGraph, EdgeScope, TrackDeps, aux_consumer};
 
 use super::{GraphError, master_chain};
 use crate::graph::program::TrackRole;
-use crate::graph::program_build::{for_each_played, scoped_devices};
+use common::model::{for_each_played, scoped_devices};
 use crate::graph::schedule::{MASTER_OWNER, SoloTables};
 
 /// 描画の区間 (`docs/plan_parallel_graph.md` §1): トラック (song-track index) を、ほかの音が合流する所で分けたもの。
