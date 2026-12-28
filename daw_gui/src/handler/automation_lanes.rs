@@ -9,15 +9,13 @@ impl AppData {
     /// clip の track に `AutomationTarget::ImageBuiltin(field)` lane を
     /// 追加する (= `docs/plan_image_automation.md` §4.1)。 既存 lane が
     /// 同 target で見つかれば visible / enabled を `true` に戻して
-    /// 終わり (= 削除復活 UX)、 無ければ新規作成。 default_value は
-    /// 同 track 上の first image event の field 値、 image event が
-    /// 解決できなければ image field 共通 default (0 for x/y、 1 for w/h
-    /// /opacity)。
+    /// 終わり (= 削除復活 UX)、 無ければ新規作成。 default_value は選択中の
+    /// クリップの画像の現値 ([`Self::lane_default_for_target`])。
     pub(crate) fn add_image_automation_lane(
         &mut self,
         field: common::model::ImageBuiltinParam,
     ) {
-        use common::model::{AutomationLane, AutomationTarget, ClipContent, ImageBuiltinParam};
+        use common::model::{AutomationLane, AutomationTarget};
         let Some(target_clip) = self.selected_clip_ref() else {
             self.ui_ephemeral.status_message =
                 "Image Automation: 画像 clip を選択してください".into();
@@ -61,48 +59,12 @@ impl AppData {
             return;
         }
 
-        // default_value: 同 track 上の first image event の field 値。
-        // r.md #87: 走査は `all_clips` (= clips + session_clips) — content を探す
-        // 走査なので、素材がランチャーのセルにしか無い track で常識値へ落ちない。
-        // image event が無ければ field ごとの常識値。 clamp 範囲は field
-        // 種別で異なる (x/y/w/h/opacity = [0,1]、 rotation = [-π, π])。
-        let default_value: f64 = {
-            let Some(track) = self.cur.song_doc.song().track_by_id(track_id) else {
-                return;
-            };
-            let event = track.all_clips().find_map(|c| {
-                self.cur.song_doc.song().clip_contents.get(&c.content_id).and_then(|content| {
-                    match content {
-                        ClipContent::Image(img) => img.events.first(),
-                        _ => None,
-                    }
-                })
-            });
-            let v = match event {
-                Some(ev) => match field {
-                    ImageBuiltinParam::X => ev.x,
-                    ImageBuiltinParam::Y => ev.y,
-                    ImageBuiltinParam::W => ev.w,
-                    ImageBuiltinParam::H => ev.h,
-                    ImageBuiltinParam::Opacity => ev.opacity,
-                    ImageBuiltinParam::Rotation => ev.rotation_radians,
-                },
-                None => match field {
-                    ImageBuiltinParam::X | ImageBuiltinParam::Y => 0.0,
-                    ImageBuiltinParam::W
-                    | ImageBuiltinParam::H
-                    | ImageBuiltinParam::Opacity => 1.0,
-                    ImageBuiltinParam::Rotation => 0.0,
-                },
-            };
-            let v = f64::from(v);
-            match field {
-                ImageBuiltinParam::Rotation => {
-                    v.clamp(-std::f64::consts::PI, std::f64::consts::PI)
-                }
-                _ => v.clamp(0.0, 1.0),
-            }
-        };
+        let default_value = self.lane_default_for_target(&TouchedParam {
+            track_id,
+            target: target.clone(),
+            display_name: automation_target_display_name(&target).to_string(),
+            touched_at: std::time::Instant::now(),
+        });
 
         let __applied = self.edit_song_checked(|song| {
             let Some(track) = song.track_by_id_mut(track_id) else {

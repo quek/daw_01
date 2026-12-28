@@ -344,3 +344,15 @@ fn 帯のフェードはその種類のクリップだけに効く() {
     let clips = &app.cur.song_doc.song().tracks[0].clips;
     assert_eq!((alpha(&app, 1.0), clips[1].fade.in_beats), (1.0, 2.0));
 }
+
+/// 「A」で足したレーンは、**選んでいる画像の値**から始まる (トラックの最初の画像の値だと、押した途端に絵が跳ぶ)。
+#[test]
+fn 画像の欄のレーンは選んだ画像の値で始まる() {
+    let mut app = app_with_clips(vec![(0.0, 4.0, image(4.0)), (4.0, 4.0, image(4.0))]);
+    let second = key(2);
+    select_range(&mut app, 4.0, 8.0);
+    app.handle_event(AppEvent::SetClipImageX { target: second, value: 0.25 });
+    app.handle_event(AppEvent::AddImageAutomationLane { field: common::model::ImageBuiltinParam::X });
+    let lanes = &app.cur.song_doc.song().track_by_id(second.track_id).expect("トラック").automation_lanes;
+    assert_eq!(lanes.iter().map(|l| l.default_value).collect::<Vec<_>>(), [0.25]);
+}
