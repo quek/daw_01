@@ -378,6 +378,12 @@ impl PluginHost {
         self.emit(PluginEvent::PluginLatencyChanged { device, samples, from_song });
     }
 
+    /// 前の plugin を片付けた後で、新しい plugin の読み込みに失敗した。device は空なので、前の plugin の遅れも取り消す。
+    fn emit_load_failed_empty(&self, device: DeviceAddr, plugin_id: &str, reason: String, generation: u64) {
+        self.emit(PluginEvent::PluginLatencyChanged { device, samples: 0, from_song: false });
+        self.emit(PluginEvent::SlotPluginLoadFailed { device, plugin_id: plugin_id.to_string(), reason, generation });
+    }
+
     /// param 一覧を (再) 送信する (activate 直後 / CLAP params.rescan)。
     fn emit_param_list(&mut self, device: DeviceAddr) {
         let Some(rec) = self.instances.get_mut(&device) else {
@@ -753,12 +759,7 @@ impl PluginHost {
         {
             tracing::error!(error = ?e, ?device, "activate/start_processing failed; not publishing");
             teardown_plugin(plugin);
-            self.emit(PluginEvent::SlotPluginLoadFailed {
-                device,
-                plugin_id: plugin_id.to_string(),
-                reason: format!("activate failed: {e:#}"),
-                generation,
-            });
+            self.emit_load_failed_empty(device, plugin_id, format!("activate failed: {e:#}"), generation);
             return;
         }
 
@@ -787,12 +788,7 @@ impl PluginHost {
             Err(e) => {
                 tracing::error!(error = ?e, ?device, %shmem_id, "failed to create ProcessData shmem");
                 teardown_plugin(plugin);
-                self.emit(PluginEvent::SlotPluginLoadFailed {
-                    device,
-                    plugin_id: plugin_id.to_string(),
-                    reason: format!("shmem create failed: {e}"),
-                    generation,
-                });
+                self.emit_load_failed_empty(device, plugin_id, format!("shmem create failed: {e}"), generation);
                 return;
             }
         };
