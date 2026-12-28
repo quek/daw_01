@@ -126,16 +126,15 @@ pub(super) fn draw_filter(app: &AppData, ui: &mut Ui<'_, AppData>, panel: &Panel
 }
 
 /// 鳴っているボイスの点。`with_others` なら、図に重ねたほかの行の点も小さく出す。
-pub(super) fn draw_dots(app: &AppData, ui: &mut Ui<'_, AppData>, panel: &Panel<'_>, well: Rect, env: usize, with_others: bool) {
+pub(super) fn draw_dots(app: &AppData, ui: &mut Ui<'_, AppData>, panel: &Panel<'_>, axes: &EnvAxes, env: usize, with_others: bool) {
     let Some(live) = panel.live else { return };
     let mut row = |e: usize, r: f32, fill: Color, border: Color| {
         if !panel.env_in_use(e) {
             return;
         }
-        let axes = EnvAxes::new(well, e);
         let values = panel.modulated_envelope(app, e).unwrap_or_else(|| panel.envelope(e));
         for v in live.voices() {
-            disc(ui, axes.voice(values, v), r, fill, border, 1.0);
+            disc(ui, axes.voice(values, v, e), r, fill, border, 1.0);
         }
     };
     for other in (0..fm4::ENVS).filter(|&e| with_others && e != env) {
@@ -190,7 +189,7 @@ mod tests {
     /// 離す位置まで進んで待つ。
     #[test]
     fn dots_move_rightwards_through_the_stages() {
-        let axes = EnvAxes::new(Rect { x: 0.0, y: 0.0, w: 323.0, h: 88.0 }, 0);
+        let axes = EnvAxes::new(Rect { x: 0.0, y: 0.0, w: 323.0, h: 88.0 });
         let values = [40.0, 60.0, 50.0, 60.0];
         let v = |level: f32, attacking: u8, from: Option<f32>| VoiceView {
             env: [level; fm4::ENVS],
@@ -202,12 +201,12 @@ mod tests {
             v(0.1, 1, None), v(0.9, 1, None), v(0.99, 0, None), v(0.6, 0, None), v(0.5005, 0, None), v(0.5, 0, None),
             v(0.7, 0, Some(0.8)), v(0.1, 0, Some(0.8)), v(0.0, 0, Some(0.8)),
         ];
-        let xs: Vec<f32> = stages.iter().map(|v| axes.voice(values, v).0).collect();
+        let xs: Vec<f32> = stages.iter().map(|v| axes.voice(values, v, 0).0).collect();
         assert!(xs.windows(2).all(|w| w[0] < w[1]), "{xs:?}");
         let [_, hold, end] = axes.points(values);
-        let decayed = axes.voice(values, &stages[4]);
+        let decayed = axes.voice(values, &stages[4], 0);
         assert!((decayed.0 - hold.0).hypot(decayed.1 - hold.1) < 0.1, "Decay の時間が経った点: {decayed:?} / {hold:?}");
-        let released = axes.voice(values, &v(0.8, 0, Some(0.8))).0;
+        let released = axes.voice(values, &v(0.8, 0, Some(0.8)), 0).0;
         assert_eq!((xs[5], xs[8]), (released, end.0));
     }
 }

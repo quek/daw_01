@@ -665,7 +665,7 @@ fn feedback_on_a_carrier_leaves_no_offset() {
     assert!(out[71_000..].iter().all(|v| *v == 0.0));
 }
 
-/// Decay は、つまみの時間で -60 dB まで、dB でまっすぐに落ちる (エンベロープの図も同じ形で描く)。
+/// Decay は、つまみの時間で -60 dB まで、dB でまっすぐに落ちる (エンベロープの図は、同じ指数を振幅の目盛りで描く)。
 #[test]
 fn decay_falls_straight_in_decibels_over_its_time() {
     for ms in [100.0f64, 1_000.0] {

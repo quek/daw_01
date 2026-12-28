@@ -333,9 +333,9 @@ pub struct ProjectView {
     ///
     /// **これは「ユーザーの意思」 であって効力ではない** (r.md #64)。 実際に効くのは
     /// `AppData::is_pianoroll_clip_locked_in` = 「凡例に行が出ているトラック
-    /// (`AppData::pianoroll_lock_rows_in`)」 ∧ 「この集合に居る」 の派生値。 凡例は複数クリップ
-    /// 同時表示のときだけ出るので、 単一表示に絞ると **ロックは自動的に効かなくなり**、
-    /// 複数表示に戻すと元どおり効く。 こうしないと「ロック中トラックのクリップを 1 つだけ開くと
+    /// (`AppData::pianoroll_lock_rows_in`)」 ∧ 「この集合に居る」 の派生値。 凡例は 2 つ以上の
+    /// トラックを出しているときだけ出るので、 1 トラックに絞ると **ロックは自動的に効かなくなり**、
+    /// 戻すと元どおり効く。 こうしないと「ロック中トラックのクリップを 1 つだけ開くと
     /// ゴーストのまま編集できず、解除ボタンも画面に無い」 詰みが起きる。
     /// 効力を毎回導出することで『効いている ⟺ 解除ボタンが見えている』 が構造的に保たれる。
     pub locked_pr_tracks: std::collections::HashSet<u32>,
@@ -580,7 +580,7 @@ pub struct ProjectEphemeral {
     /// 「同時表示している MIDI クリップのうち、どれを編集の主対象にするか」 という
     /// カーソル位置に相当する。 凡例の行クリック (`SetPianoRollTargetClip`) で動き、
     /// 表示集合に居ない値は [`AppData::pianoroll_target_clip`] が無視するので stale で
-    /// 壊れない。 `None` なら「範囲の先頭に最も近いクリップ」 が対象になる。
+    /// 壊れない。 `None` なら、出ている並びの先頭が対象になる。
     pub pianoroll_focus_clip: Option<ClipKey>,
     /// Audio Editor 内のマウス hover 位置を **content-local** 拍 (content 原点 = 0。左端を trim した
     /// クリップでは窓の頭が 0 ではない) に変換した値。 audio_editor.rs が毎フレーム push、 マウスが

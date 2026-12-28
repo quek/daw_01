@@ -1285,6 +1285,7 @@ fn dispatch_escape_key(app: &AppData, ui: &mut Ui<'_, AppData>) {
             // 内蔵シンセの画面とエディタは 1 枚ずつ、focus のあるもの、無ければ一番上から閉じる (同順)。
             ui.push_edit(Edit::mutate(move |app: &mut AppData| app.close_device_window(device_id)));
         } else if app.cur.selection.time.is_some()
+            || !app.cur.selection.opened.clips.is_empty()
             || !app.cur.selection.selected_launcher_cells.is_empty()
             // 空セルに居るランチャーの焦点 (選択集合は空でも選択と同じ枠が出ている) も Esc で外す。
             || app.launcher_focus_ring().is_some()

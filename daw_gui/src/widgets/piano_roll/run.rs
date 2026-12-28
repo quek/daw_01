@@ -1210,8 +1210,8 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                     app.handle_event(AppEvent::SelectNote { note: hit_id, additive });
                 }));
                 response.selection_changed = true;
-            } else if !selected.is_empty() {
-                // grid の空白 click → 選択クリア。
+            } else {
+                // grid の空白 click → ノートの選択だけを外す (選んでいなくても、Delete の相手をクリップから外す)。
                 ui.push_edit(Edit::mutate(|app: &mut AppData| {
                     app.handle_event(AppEvent::SetNoteSelection(Vec::new()));
                 }));
@@ -1420,7 +1420,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
 
         // ===== 旧 piano_roll_view::draw の widget 呼び出し後ロジックを吸収 =====
 
-        // 複数表示時のみ右側に凡例パネル (色 swatch / クリップ名 / 対象切替 / ロックトグル)。
+        // 2 つ以上のトラックを出しているときだけ、右側に凡例パネル (色 swatch / クリップ名 / 対象切替 / ロックトグル)。
         if let Some(legend_rect) = legend_rect {
             draw_legend(app, ui, legend_rect, &shown, target);
         }
@@ -1722,7 +1722,7 @@ fn draw_snap_toolbar(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect) {
     harmony::draw_toggle(app, ui, Rect { x, y, w: 60.0, h }, &toggle_style);
 }
 
-/// 複数表示時に右側へ出す凡例パネル。各行 = **1 トラック** = [色 swatch][トラック名][L ロック]。
+/// 2 つ以上のトラックを出しているとき、右側へ出す凡例パネル。各行 = **1 トラック** = [色 swatch][トラック名][L ロック]。
 /// トラック行クリックで対象 (target) をそのトラックの (表示中) クリップへ切替、L トグルでそのトラックの
 /// ロック (参照専用) を反転。対象トラックの行は左端 accent バー + 通常文字色で強調 (非対象は淡色)。
 /// ノート色・dim もトラック基準なので整合する (REAPER / Cakewalk のトラックペイン流)。`target` は

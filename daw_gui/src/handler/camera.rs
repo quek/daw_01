@@ -430,6 +430,39 @@ mod tests {
         assert_eq!((app.cur.camera.mode, app.cur.view.look.piano_roll_fold), (CameraMode::Detached, made));
     }
 
+    /// ピアノロールの空白をクリックして選択が無くても、撮ったショットは出していたクリップだけを開く。
+    #[test]
+    fn a_shot_opens_the_clips_left_open_by_the_piano_roll() {
+        let mut app = following();
+        let first = app.cur.song_doc.song().tracks[0].id;
+        let clip = |id: u32, start: f64, len: f64, content_id| common::model::Clip {
+            id,
+            content_id,
+            start_beat: start,
+            length_beats: len,
+            ..Default::default()
+        };
+        app.edit_song(|song| {
+            let cid = song.alloc_content(common::model::ClipContent::default(), String::new());
+            song.tracks[0].clips = vec![clip(1, 4.0, 4.0, cid), clip(2, 8.0, 4.0, cid)];
+            song.tracks.push(crate::app::track_with(|t| {
+                t.id = 90;
+                t.clips = vec![clip(3, 4.0, 16.0, cid)];
+            }));
+        });
+        let key = |track_id, clip_id| common::model::ClipKey { track_id, clip_id };
+        for clips in [vec![key(first, 1), key(first, 2)], vec![key(first, 1), key(90, 3)]] {
+            app.set_time_selection(None);
+            app.cur.selection.opened.clips = clips.clone();
+            app.set_note_selection(&[]);
+            let shot = app.put_shot(Some(16.0)).unwrap();
+            app.set_time_selection(None);
+            let shot = app.cur.song_doc.song().camera.shots.iter().find(|s| s.id == shot).unwrap().clone();
+            app.apply_shot_look(&shot);
+            assert_eq!(app.shown_pianoroll_clips(), clips);
+        }
+    }
+
     /// 手で開いたエディタの絵が届いても、ショットを当て直さない (当て直すと消える)。
     #[test]
     fn only_editors_in_the_shot_make_it_fit_again() {
