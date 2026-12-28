@@ -127,6 +127,7 @@ pub struct GlyphPipeline {
     renderers: Vec<TextRenderer>,
     /// 現フレームで使った run 数。`begin_frame` で 0 にリセット、`enqueue_run` で increment。
     next_renderer_idx: usize,
+    prepare_failures: super::FailureLog,
 }
 
 impl GlyphPipeline {
@@ -149,6 +150,7 @@ impl GlyphPipeline {
             frame_counter: 0,
             renderers: vec![initial_renderer],
             next_renderer_idx: 0,
+            prepare_failures: super::FailureLog::default(),
         }
     }
 
@@ -235,7 +237,7 @@ impl GlyphPipeline {
         }
         let renderer = &self.renderers[run.idx as usize];
         if let Err(e) = renderer.render(&self.atlas, &self.viewport, pass) {
-            eprintln!("glyph render error: {e:?}");
+            tracing::error!(error = ?e, "文字を描けない");
         }
     }
 
@@ -333,8 +335,9 @@ impl GlyphPipeline {
             &self.viewport,
             text_areas,
             swash_cache,
-        ) {
-            eprintln!("glyph prepare error: {e:?}");
+        ) && self.prepare_failures.begins(self.frame_counter)
+        {
+            tracing::error!(error = ?e, "文字を組めない");
         }
     }
 }
