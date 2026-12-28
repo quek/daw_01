@@ -67,7 +67,7 @@ impl Runner {
             // `docs/plan_image_overlay.md` §4 P5: PiP rect の drag 編集。
             // CursorMoved / MouseInput を捕捉して、 hit-test → drag
             // state 開始 → MouseMoved delta から normalized rect 更新
-            // → AppEvent::SetClipImage{X,Y,W,H} 発火。
+            // → AppEvent::SetClipImageParam / SetClipTextParam 発火。
             WindowEvent::PointerMoved {
                 position,
                 primary: true,

@@ -12,8 +12,7 @@
 //!   from `video_playback::active_sources_at` by `z_index`.
 
 use common::model::{
-    AutomationLane, AutomationTarget, ImageBuiltinParam, ImageEvent, ImageSourceId, Song, TimedEvent,
-    Track,
+    AutomationTarget, ImageBuiltinParam, ImageEvent, ImageSourceId, Song, TimedEvent,
 };
 
 use crate::launcher_time::RowTimeline;
@@ -123,10 +122,6 @@ pub fn active_image_sources_at(
         let Some(scan) = rows.track_scan(track) else {
             continue;
         };
-        // Build the per-track `ImageBuiltin` lane index once (= a single
-        // pass over `track.automation_lanes`) instead of re-`find`ing
-        // each of the 6 fields for every event below (`[Mid]`).
-        let lanes = image_lanes(track);
         for clip in scan.clips {
             // muted clip は image overlay から除外する。
             if clip.muted {
@@ -164,7 +159,12 @@ pub fn active_image_sources_at(
                 // opacity は fade envelope と multiply (= override しても
                 // fade が効く)。 rotation は lane 経路の override のみ
                 // (= fade 無関係)。
-                let shown = resolve_image_fields(&lanes, song, track, rows, event, mod_plane);
+                // レーンと変調を乗せ、欄の持てる値へ揃えたもの。
+                let mut shown = event.clone();
+                for p in ImageBuiltinParam::ALL {
+                    let target = AutomationTarget::ImageBuiltin(p);
+                    shown.set_param(p, rows.shown_value(track, &target, song, event.param(p), mod_plane));
+                }
                 let alpha = shown.opacity * env;
                 if alpha <= 0.0 {
                     continue;
@@ -192,36 +192,6 @@ pub fn active_image_sources_at(
         }
     }
     out
-}
-
-/// `track` の画像の欄ごとのレーン ([`ImageBuiltinParam::ALL`] の並び)。画像 1 枚ごとに探さないよう、トラックごとに引く。
-type ImageLanes<'a> = [Option<&'a AutomationLane>; ImageBuiltinParam::ALL.len()];
-
-fn image_lanes(track: &Track) -> ImageLanes<'_> {
-    ImageBuiltinParam::ALL
-        .map(|p| track.automation_lanes.iter().find(|l| l.target == AutomationTarget::ImageBuiltin(p)))
-}
-
-/// `event` の数値の欄に、トラックのレーンと変調を乗せたもの。
-///
-/// 元の値はレーンがあればレーンの値、無ければ `event` の値 (レーンの値はレーン行の主導権で供給元が変わる:
-/// [`RowTimeline::param_value`])。そこに `Track.mod_routings` の変調を乗せ (レーンが無くても掛かる)、欄の持てる値へ揃える。
-fn resolve_image_fields(
-    lanes: &ImageLanes<'_>,
-    song: &Song,
-    track: &Track,
-    rows: &RowTimeline<'_>,
-    event: &ImageEvent,
-    mod_plane: common::mod_plane::ModPlaneRef<'_>,
-) -> ImageEvent {
-    let mut shown = event.clone();
-    for (p, lane) in ImageBuiltinParam::ALL.into_iter().zip(lanes) {
-        let target = AutomationTarget::ImageBuiltin(p);
-        let base = rows.param_value(track.id, *lane, song, f64::from(event.param(p)));
-        let value = common::automation::apply_modulation_with_plane(&target, base, &track.mod_routings, mod_plane);
-        shown.set_param(p, value as f32);
-    }
-    shown
 }
 
 /// Per-event fade envelope at the given clip-local beat. Range `0.0..=1.0`.

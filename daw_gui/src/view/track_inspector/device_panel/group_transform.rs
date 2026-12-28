@@ -3,7 +3,9 @@
 //! `device_panel/mod.rs` が順に呼ぶセクションの 1 つ (contract は同 mod の doc)。
 use super::super::*;
 use super::PanelCtx;
+use crate::automation_value::automation_value_display;
 use crate::event::ImageAxis;
+use common::model::{GroupTransform, GroupTransformParam};
 
 pub(super) fn draw_group_transform(app: &AppData, ui: &mut Ui<'_, AppData>, ctx: PanelCtx) -> f32 {
     let mut y = ctx.y;
@@ -19,79 +21,29 @@ pub(super) fn draw_group_transform(app: &AppData, ui: &mut Ui<'_, AppData>, ctx:
         let owner = crate::view::native_device::ParamOwner::resolve(app.cur.song_doc.song(), track_id);
 
         let locked = app.ui_prefs.aspect_locked;
-        for param in common::model::GroupTransformParam::ALL {
-            use common::model::GroupTransformParam as G;
-            // param 別の (現値, default, 書式, range, sensitivity[units/px], label)。
-            // Rotation は degree 表示 / 入力（model は radians）。
-            #[allow(clippy::type_complexity)]
-            let (value, default, fmt, range, sens, label): (
-                f64,
-                f64,
-                ScrubableNumberFormat,
-                Option<(f64, f64)>,
-                f32,
-                &str,
-            ) = match param {
-                G::X => (gt.x.into(), 0.0, ScrubableNumberFormat::Decimal(3), None, 0.004, vocab::FIELD_X),
-                G::Y => (gt.y.into(), 0.0, ScrubableNumberFormat::Decimal(3), None, 0.004, vocab::FIELD_Y),
-                G::Rotation => (
-                    gt.rotation_radians.to_degrees().into(),
-                    0.0,
-                    ScrubableNumberFormat::Decimal(1),
-                    // 度域 range。modulation の色帯/live tick は range が要る (gui_01 overlay
-                    // は range なしだと枠強調のみ)。
-                    Some((-180.0, 180.0)),
-                    1.0,
-                    vocab::FIELD_ROTATION,
-                ),
-                G::ScaleX => (
-                    gt.scale_x.into(),
-                    1.0,
-                    ScrubableNumberFormat::Decimal(3),
-                    Some((0.1, 10.0)),
-                    0.01,
-                    vocab::FIELD_SCALE_X,
-                ),
-                G::ScaleY => (
-                    gt.scale_y.into(),
-                    1.0,
-                    ScrubableNumberFormat::Decimal(3),
-                    Some((0.1, 10.0)),
-                    0.01,
-                    vocab::FIELD_SCALE_Y,
-                ),
-                G::AnchorX => (
-                    gt.anchor_x.into(),
-                    0.5,
-                    ScrubableNumberFormat::Decimal(3),
-                    Some((0.0, 1.0)),
-                    0.004,
-                    vocab::FIELD_ANCHOR_X,
-                ),
-                G::AnchorY => (
-                    gt.anchor_y.into(),
-                    0.5,
-                    ScrubableNumberFormat::Decimal(3),
-                    Some((0.0, 1.0)),
-                    0.004,
-                    vocab::FIELD_ANCHOR_Y,
-                ),
-                G::Opacity => (
-                    gt.opacity.into(),
-                    1.0,
-                    ScrubableNumberFormat::Decimal(3),
-                    Some((0.0, 1.0)),
-                    0.004,
-                    vocab::FIELD_OPACITY,
-                ),
+        for param in GroupTransformParam::ALL {
+            use GroupTransformParam as G;
+            let g_target = AutomationTarget::GroupTransform(param);
+            let display = automation_value_display(&g_target, None);
+            let shown = |t: &GroupTransform| (display.to_display)(f64::from(t.param(param)));
+            let value = shown(&gt);
+            let (sensitivity, label) = match param {
+                G::X => (0.004, vocab::FIELD_X),
+                G::Y => (0.004, vocab::FIELD_Y),
+                G::Rotation => (1.0, vocab::FIELD_ROTATION),
+                G::ScaleX => (0.01, vocab::FIELD_SCALE_X),
+                G::ScaleY => (0.01, vocab::FIELD_SCALE_Y),
+                G::AnchorX => (0.004, vocab::FIELD_ANCHOR_X),
+                G::AnchorY => (0.004, vocab::FIELD_ANCHOR_Y),
+                G::Opacity => (0.004, vocab::FIELD_OPACITY),
             };
+            // 位置のずれは、レーンの目盛の外へも置ける。
+            let range = (!matches!(param, G::X | G::Y)).then_some(display.range);
             form::label(ui, app, (device_id, param, "group_label"), label, &c, y);
-            let style =
-                ScrubableNumberStyle { sensitivity: sens, range, ..scrub_style(&app.theme) };
+            let style = ScrubableNumberStyle { sensitivity, range, ..scrub_style(&app.theme) };
             // per-control modulation (docs/plan_modulation_routing_redesign.md §6):
             // 立ち絵を音でドラッグ変調する Bitwig 流。全 8 param を対象 (Rotation は
             // deg↔rad、ScaleX/Y は log space を `build_mod` が到達値ベースで吸収)。
-            let g_target = AutomationTarget::GroupTransform(param);
             let g_domain = if matches!(param, G::Rotation) {
                 mod_widget::PLAIN_ROTATION
             } else {
@@ -103,10 +55,10 @@ pub(super) fn draw_group_transform(app: &AppData, ui: &mut Ui<'_, AppData>, ctx:
                 (device_id, param, "group_scrub"),
                 c.value(y),
                 value,
-                default,
-                fmt,
+                shown(&GroupTransform::default()),
+                display.format,
                 &style,
-                move |v| set_group_field_edit(track_id, param, v, locked),
+                move |v| set_group_field_edit(track_id, param, (display.from_display)(v) as f32, locked),
                 None,
                 g_modulation,
             );
@@ -133,7 +85,7 @@ pub(super) fn draw_group_transform(app: &AppData, ui: &mut Ui<'_, AppData>, ctx:
             if param == G::ScaleY {
                 // 元の比率 = 拡大 X と Y が同じ。X に揃える。
                 y = form::aspect_row(ui, app, (device_id, "group"), &c, y, || {
-                    set_group_field_edit(track_id, G::ScaleY, gt.scale_x.into(), false)
+                    set_group_field_edit(track_id, G::ScaleY, gt.scale_x, false)
                 });
             }
         }
@@ -141,26 +93,14 @@ pub(super) fn draw_group_transform(app: &AppData, ui: &mut Ui<'_, AppData>, ctx:
     y
 }
 
-/// group transform の 1 param 値変更 `Edit`。
-/// **Rotation だけ degree 入力 → radians** (表示単位と保存単位が違うのはここだけ)。
+/// group transform の 1 param 値変更 `Edit` (`value` は model の単位)。
 /// `locked` なら拡大 X と Y は比率を保って一緒に変わる。
-#[allow(clippy::cast_possible_truncation)]
-fn set_group_field_edit(
-    track_id: u32,
-    param: common::model::GroupTransformParam,
-    v: f64,
-    locked: bool,
-) -> Edit<AppData> {
-    use common::model::GroupTransformParam as G;
+fn set_group_field_edit(track_id: u32, param: GroupTransformParam, value: f32, locked: bool) -> Edit<AppData> {
+    use GroupTransformParam as G;
     let axis = match param {
         G::ScaleX if locked => Some(ImageAxis::Width),
         G::ScaleY if locked => Some(ImageAxis::Height),
         _ => None,
-    };
-    let value = if matches!(param, common::model::GroupTransformParam::Rotation) {
-        (v as f32).to_radians()
-    } else {
-        v as f32
     };
     Edit::mutate(move |app: &mut AppData| {
         app.handle_event(match axis {

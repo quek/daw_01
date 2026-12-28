@@ -59,7 +59,7 @@ impl Song {
             t.all_clips_mut().for_each(ClipWindow::sanitize_edges);
             // 前の版は、一周を超えた回転もそのまま保存していた。
             if let Some(shape) = &mut t.group_transform {
-                shape.rotation_radians = super::wrap_angle(shape.rotation_radians);
+                shape.sanitize_params();
             }
         }
         self.clip_contents.values_mut().for_each(ClipContent::sanitize_pictures);

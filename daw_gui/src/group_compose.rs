@@ -107,23 +107,8 @@ pub fn group_active_transform(
         return None;
     }
     let mut t = group_track.group_transform.unwrap_or_default();
-    let resolve = |param: GroupTransformParam, fallback: f32| -> f32 {
-        let target = AutomationTarget::GroupTransform(param);
-        // base = lane があれば lane 値 (plain)、無ければ group_transform の値。
-        // そこに当該 GroupTransform 変調を正規化領域で合成 (lane 無しでも)。
-        // r.md #87: lane の値はレーン行の主導権で供給元が変わる (アレンジ行は
-        // song 拍で `lane.clips`、ランチャー行はセル 1 つ、停止中は既定値)。
-        let lane = group_track.automation_lanes.iter().find(|l| l.target == target);
-        let base = rows.param_value(group_track.id, lane, song, f64::from(fallback));
-        common::automation::apply_modulation_with_plane(
-            &target,
-            base,
-            &group_track.mod_routings,
-            mod_plane,
-        ) as f32
-    };
     for p in GroupTransformParam::ALL {
-        t.set_param(p, resolve(p, t.param(p)));
+        t.set_param(p, rows.shown_value(group_track, &AutomationTarget::GroupTransform(p), song, t.param(p), mod_plane));
     }
     Some(t)
 }

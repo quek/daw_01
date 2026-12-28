@@ -346,14 +346,8 @@ pub enum AppEvent {
     /// undoable、 begin 側に snapshot あり)。
     EndInspectorScrub,
 
-    /// preview window で PiP rect の drag 操作を始めた瞬間に発火する
-    /// marker event (`docs/plan_image_overlay.md` §4 P5)。 handler 本体
-    /// は no-op、 is_undoable に含まれるので handle_event 冒頭の
-    /// auto push_undo_snapshot だけが効く。 drag 中の SetClipImageParam
-    /// 連発を 1 個の Undo step に集約する用途 (= AE / Premiere 流の
-    /// 「drag 1 stroke = 1 undo」 UX)。 同時に「drag 中の lane recording」
-    /// の `ParamGestureBegin` 相当として、 lane を持つ image field を
-    /// active_param_gestures に登録する。
+    /// プレビューで画像 / 字幕の枠を掴んだ。離す ([`Self::EndImagePiPDrag`]) までの変更を 1 undo step にし、レーンのある
+    /// 欄は録る (`docs/plan_image_overlay.md` §4 P5)。
     BeginImagePiPDrag,
 
     /// preview window で PiP rect の drag を終了した瞬間に発火する

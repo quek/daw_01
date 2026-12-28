@@ -42,7 +42,7 @@ impl GroupTransformParam {
     ];
 
     /// 目盛の範囲。X/Y は元の位置からのずれ (画面の幅 / 高さを 1 とした割合) なので、左右・上下へ同じだけ動ける範囲を
-    /// 取る。欄からは範囲の外の値も書ける。
+    /// 取る。X/Y だけは、欄から範囲の外の値も書ける。
     #[must_use]
     pub fn range(self) -> ParamRange {
         match self {
@@ -126,6 +126,14 @@ impl GroupTransform {
     /// 数値の欄 `p` へ書く。回転は `-π..π` へ折り返し、ほかはそのまま (目盛の外へも置ける)。
     pub fn set_param(&mut self, p: GroupTransformParam, value: f32) {
         *group_field!(self, p, &mut) = if p == GroupTransformParam::Rotation { wrap_angle(value) } else { value };
+    }
+
+    /// 外から来た値を描ける値にする: 非有限は既定値に、回転は折り返す。
+    pub fn sanitize_params(&mut self) {
+        for p in GroupTransformParam::ALL {
+            let value = self.param(p);
+            self.set_param(p, if value.is_finite() { value } else { Self::default().param(p) });
+        }
     }
 }
 
