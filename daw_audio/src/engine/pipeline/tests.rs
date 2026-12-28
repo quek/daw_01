@@ -3,9 +3,13 @@
 use super::slot::ScopeCapture;
 use super::*;
 use crate::audio_worker::AudioWorkerPool;
-use crate::export::tests::{bounce_temp_dir, busy_song};
+use crate::export::tests::{bounce_temp_dir, busy_song, curve_clip, lfo};
 use crate::mod_plan_publish::ModPhaseTableBuilder;
 use crate::project_ctl::{handle_project_command, open_project, publish_audio_clip_schedule};
+use common::model::{
+    AutomationLane, AutomationTarget, LaunchSettings, ModRouting, Polarity, RowPlayback, SessionAutomationClip,
+    TrackBuiltinParam,
+};
 use common::protocol::AudioCommand;
 use common::worker_bridge::WorkerBridgeHandle;
 
@@ -20,6 +24,8 @@ struct Player {
     bridge: AudioBridgeHandle,
     scope: common::scope_bridge::ScopeBridgeHandle,
     device_scope: DeviceScopeBridgeHandle,
+    /// project への command (本番の受信ループと同じ口)。
+    send: Box<dyn FnMut(AudioCommand)>,
     // 生かしておくだけ (落とすと RT 側の受け口が閉じる)。
     _keep: Box<dyn std::any::Any>,
 }
@@ -58,17 +64,21 @@ fn player(tag: &str, dir: &std::path::Path, song: &Song, latencies: &crate::grap
     publish_audio_clip_schedule(&ctl.shared, 0, full, SR);
     let phase_tables = ModPhaseTableBuilder::spawn();
     let (decode_tx, decode_rx) = std::sync::mpsc::channel();
-    let load = AudioCommand::LoadSong { project: KEY, song: song.clone() };
-    handle_project_command(ctl, load, SR, &mut cmd_tx, &decode_tx, &phase_tables);
-    ctl.housekeeping(SR, &phase_tables, None);
     let shared = Arc::clone(&ctl.shared);
+    let mut send: Box<dyn FnMut(AudioCommand)> = Box::new(move |cmd| {
+        let ctl = projects.get_mut(&KEY).unwrap();
+        handle_project_command(ctl, cmd, SR, &mut cmd_tx, &decode_tx, &phase_tables);
+        ctl.housekeeping(SR, &phase_tables, None);
+    });
+    send(AudioCommand::LoadSong { project: KEY, song: song.clone() });
     Player {
         dev,
         shared,
         bridge,
         scope: common::scope_bridge::ScopeBridgeHandle::create(&format!("daw01_test_pipe_sc_{tag}_{pid}")).unwrap(),
         device_scope: DeviceScopeBridgeHandle::create(&format!("daw01_test_pipe_ds_{tag}_{pid}")).unwrap(),
-        _keep: Box::new((projects, cmd_tx, project_tx, project_recycle_rx, device_tx, device_recycle_rx, phase_tables, decode_rx)),
+        send,
+        _keep: Box::new((project_tx, project_recycle_rx, device_tx, device_recycle_rx, decode_rx)),
     }
 }
 
@@ -99,20 +109,27 @@ impl Player {
         }
         self.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
         let (mut out, mut last) = (Vec::new(), 0);
-        let until = Instant::now() + Duration::from_secs(5);
         while out.len() < blocks * 2 * N {
+            let at = self.next_heard(last);
+            assert_eq!(at, last + N as u64, "ブロックが欠けた");
+            last = at;
+            out.extend_from_slice(&self.dev.master_l[..N]);
+            out.extend_from_slice(&self.dev.master_r[..N]);
+        }
+        out
+    }
+
+    /// 再生位置が `last` から動くまで回す。戻り値 = 鳴ったブロックの末尾の再生位置。
+    fn next_heard(&mut self, last: u64) -> u64 {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
             assert!(Instant::now() < until, "進まない");
             let at = self.callback();
             if at != last {
-                assert_eq!(at, last + N as u64, "ブロックが欠けた");
-                last = at;
-                out.extend_from_slice(&self.dev.master_l[..N]);
-                out.extend_from_slice(&self.dev.master_r[..N]);
-            } else {
-                std::thread::sleep(Duration::from_micros(200));
+                return at;
             }
+            std::thread::sleep(Duration::from_micros(200));
         }
-        out
     }
 }
 
@@ -192,6 +209,92 @@ fn count_in_の間に離した鍵の_off_は消えない() {
     p.project().push_preview(0, off);
     p.run(4);
     assert!(p.project().pipe.previews_next.iter().any(|&(t, ev)| t == 0 && matches!(ev, NoteTransition::Off { .. })));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 最初のトラックの音量を揺らす LFO の深さ (変調 1) を、`length_beats` 拍のセルの `points` が動かす曲。
+fn song_with_depth_cell(dir: &std::path::Path, length_beats: f64, points: &[(f64, f64)]) -> (Song, crate::graph::DeviceLatencies) {
+    let (mut song, latencies) = busy_song(dir);
+    song.mod_sources.push(lfo(2, song.tracks[0].id, 2.0));
+    song.tracks[0].mod_routings.push(ModRouting {
+        id: 1,
+        source_id: 2,
+        target: AutomationTarget::TrackBuiltin(TrackBuiltinParam::Volume),
+        depth: 0.0,
+        polarity: Polarity::Unipolar,
+        enabled: true,
+    });
+    let clip = curve_clip(&mut song, 1, length_beats, points);
+    let mut lane = AutomationLane::new(AutomationTarget::ModRoutingDepth { routing_id: 1 }, 0.0);
+    lane.put_session_clip(SessionAutomationClip { scene_id: song.push_scene(), clip, launch: LaunchSettings::default() });
+    song.push_lane(song.tracks[0].id, lane);
+    song.enforce_edit_invariants();
+    (song, latencies)
+}
+
+/// 止まっている間に撃ったセルの変調のレーンは、鳴り始めの最初のブロックから効く。止まっている間も刻みは評価されていて、
+/// それを使い回すと、最初のブロックだけ撃つ前の値で鳴る。
+#[test]
+fn 止まっている間に撃ったセルの変調は鳴り始めから効く() {
+    let dir = bounce_temp_dir("pipeline_mod_cell");
+    let (song, latencies) = song_with_depth_cell(&dir, 4.0, &[(0.0, -1.0)]);
+    let mut launched = song.clone();
+    launched.tracks[0].automation_lanes[0].launcher = RowPlayback::Launcher { clip_id: 1 };
+    let mut arranged = song.clone();
+    let lane = &mut arranged.tracks[0].automation_lanes[0];
+    lane.clips.push(lane.session_clips[0].clip.clone());
+
+    const BLOCKS: usize = 8;
+    let want = player("mod_arr", &dir, &arranged, &latencies, None).record(BLOCKS);
+    let mut p = player("mod_cell", &dir, &song, &latencies, None);
+    p.run(4);
+    (p.send)(AudioCommand::LoadSong { project: KEY, song: launched });
+    let got = p.record(BLOCKS);
+    let without = player("mod_none", &dir, &song, &latencies, None).record(BLOCKS);
+    assert_ne!(want, without, "前提: 深さのレーンが音に効いている");
+    let diff = want.iter().zip(&got).position(|(a, b)| a.to_bits() != b.to_bits());
+    assert_eq!(diff.map(|i| (i / (2 * N), i % (2 * N))), None, "(ブロック, 位置)");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 描き溜めを捨てて戻しても、位置を飛ばしても、セルのレーンが動かす変調は通して鳴らしたときと同じに進む (セルの時計は続くので、
+/// ランチャーの行と変調の刻みが同じ位置へ戻らないとずれる)。
+#[test]
+fn 巻き戻しても飛んでもセルの変調は途切れない() {
+    let dir = bounce_temp_dir("pipeline_mod_jump");
+    let (mut song, latencies) = song_with_depth_cell(&dir, 2.0, &[(0.0, -1.0), (2.0, 1.0)]);
+    song.tracks[0].automation_lanes[0].launcher = RowPlayback::Launcher { clip_id: 1 };
+    type Act = fn(&mut Player);
+    // 40 個鳴らして `act` をし、もう 80 個鳴らす間の、鳴ったブロックの頭の深さ。
+    let depths = |tag: &str, act: Act| {
+        let mut p = player(tag, &dir, &song, &latencies, Some(2));
+        p.run(4);
+        p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+        let (mut out, mut last) = (Vec::new(), 0);
+        while out.len() < 120 {
+            if out.len() == 40 {
+                act(&mut p);
+            }
+            last = p.next_heard(last);
+            let project = p.project();
+            let heard = (0..project.pipe.play).rev().find(|&q| !project.pipe.slot(q).is_cancelled()).expect("鳴ったブロック");
+            let block = &project.pipe.slots[slot_index(heard)].mods;
+            out.push(project.mod_tick.publish_block(block).depth(1).expect("深さ"));
+        }
+        out
+    };
+    let through = depths("jump_none", |_| {});
+    assert!(through[119] - through[0] > 1.0, "前提: 深さが動いている");
+    let jumps: [(&str, Act); 2] = [
+        ("jump_rewind", |p| p.project().rewind(true)),
+        ("jump_seek", |p| p.shared.pending_seek.store(100 * N as u64, Ordering::Release)),
+    ];
+    for (tag, act) in jumps {
+        for (k, (want, got)) in through.iter().zip(depths(tag, act)).enumerate() {
+            // 張り直した直後の刻みは 1 刻みぶん先を引く。1 ブロック (4 刻み) ずれたら落ちる。
+            assert!((want - got).abs() < 0.005, "{tag}: {k} 個目のブロックの深さ {got} (通すと {want})");
+        }
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

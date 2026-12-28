@@ -80,7 +80,7 @@ pub struct ModEdge {
 ///
 /// `ModRouting` の深さは、`AutomationTarget::ModRoutingDepth { routing_id }` を
 /// 指す変調とオートメーションレーンで動かせる。動く深さは
-/// [`ModRuntime::depth_for`] が刻みごとに解決し、変調先が
+/// [`ModRuntime::depth_at`] が刻みごとに解決し、変調先が
 /// モジュレーターのツマミなら [`tick`] が、track / plugin param なら
 /// [`crate::automation::modulation_offset_norm`] 系がそれを使う。
 #[derive(Debug, Clone, PartialEq)]
@@ -91,12 +91,12 @@ pub struct DepthGroup {
     pub base_depth: f32,
     /// この深さを動かす変調の辺。加算スタック (`modulation_offset_norm` と同契約)。
     pub edges: Vec<DepthEdge>,
-    /// `ModRoutingDepth` の automation lane の置き場 (無ければ `None`。engine が刻みごとに解決して
+    /// `ModRoutingDepth` の有効な automation lane の置き場 (無ければ `None`。engine が刻みごとに解決して
     /// [`ModRuntime::set_depth_base`] へ書く)。
     pub lane: Option<ParamStoreAt>,
 }
 
-/// automation lane が base を上書きする 1 param ([`ModPlan::lane_params`])。
+/// 有効な automation lane が base を上書きする 1 param ([`ModPlan::lane_params`])。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LaneParam {
     pub slot: u16,
@@ -145,7 +145,7 @@ pub struct ModPlan {
     pub slot_ids: Vec<u32>,
     /// slot_ids と値面を跨いで読む瞬間のレースを塞ぐ世代。
     pub generation: u64,
-    /// automation lane が base を上書きする param の一覧 (engine が刻みごとに解決して
+    /// 有効な automation lane が base を上書きする param の一覧 (engine が刻みごとに解決して
     /// [`ModRuntime::set_base`] へ書く)。置き場は位置で持つので、plan は同じ `Song` の snapshot と組で使う。
     pub lane_params: Vec<LaneParam>,
     /// **深さが動く変調** (r.md #89 Q9)。添字が [`ModEdge::depth_group`] /
@@ -470,7 +470,7 @@ struct PlanLookup<'a> {
     /// `ModRouting::id` → 持ち主の track id (`Song::mod_routing_owner` と同じ) / 深さ (並びで先頭の routing)。
     routing_owner: std::collections::HashMap<u32, u32>,
     routing_depth: std::collections::HashMap<u32, f32>,
-    /// レーンがある (置き場, target)。
+    /// 有効なレーンがある (置き場, target)。無効なレーンは無いのと同じ (つまみの値で動く)。
     lane_targets: std::collections::HashSet<(ParamStoreAt, &'a AutomationTarget)>,
 }
 
@@ -498,7 +498,7 @@ impl<'a> PlanLookup<'a> {
         });
         let lane_targets = track_lanes
             .chain(std::iter::once((ParamStoreAt::Song, song.song_lanes.as_slice())))
-            .flat_map(|(at, lanes)| lanes.iter().map(move |l| (at, &l.target)))
+            .flat_map(|(at, lanes)| lanes.iter().filter(|l| l.enabled).map(move |l| (at, &l.target)))
             .collect();
         Self { source_pos, track_pos, routing_owner, routing_depth, lane_targets }
     }
@@ -1565,6 +1565,10 @@ mod tests {
             2.0,
         ));
         assert_eq!(tier_of(&song, 1), ModTier::Integrated, "レーンで速さが動く");
+        // 無効なレーンは無いのと同じ = つまみの速さで走る。
+        song.tracks[0].automation_lanes[0].enabled = false;
+        let plan = build_plan(&song, 1, |_| 0.0);
+        assert_eq!((plan.nodes[0].tier, plan.lane_params.len()), (ModTier::Closed, 0), "無効なレーン");
 
         // 4) テンポ自体が音で動く → 表で再現できないので Audio。
         let mut song = song_with(
