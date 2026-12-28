@@ -19,7 +19,7 @@ use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnec
 use crate::app_event_sender::AppEventSender;
 
 use super::dispatch::{HeldInputs, dispatch, release};
-use super::ports::{self, ControllerPorts};
+use super::ports::{self, CLIENT_NAME, ControllerPorts};
 use super::{ControllerStatus, InputStatus, MidiDevices};
 use crate::app::AppEvent;
 use crate::event_midi::MidiEvent;
@@ -31,7 +31,6 @@ const RESCAN_INTERVAL: Duration = Duration::from_secs(1);
 const RETRY_INTERVAL: Duration = Duration::from_secs(15);
 /// 終了時に、コントローラーを Standalone へ戻し終えるのを待つ上限。
 const SHUTDOWN_WAIT: Duration = Duration::from_millis(500);
-const CLIENT_NAME: &str = "daw_01";
 
 /// OFF にしたもの (名前の集合)。これに無いものは ON。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
