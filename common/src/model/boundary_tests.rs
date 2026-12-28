@@ -435,12 +435,15 @@ fn 割っても切り口を鳴らさないリンク先とは中身を分けな�
 /// 左端を縮めて頭が隠れ、鳴っていなかったノートは、割っても時間を動かしても鳴り出さない。隣の鳴っているノートは切れる。
 #[test]
 fn 頭の隠れたノートは割っても鳴り出さない() {
-    type Case = (&'static str, fn(&mut Song), [(f64, f64); 2]);
-    let edits: [Case; 4] = [
-        ("割る", |s| assert_eq!(s.split_clip(ClipKey { track_id: 1, clip_id: 1 }, &[3.0]).len(), 2), [(1.0, 2.0), (3.0, 2.0)]),
-        ("差し込む", |s| assert!(s.insert_time(3.0, 1.0).is_some()), [(1.0, 2.0), (4.0, 2.0)]),
-        ("複製する", |s| assert!(s.duplicate_time_range(2.0, 3.0).is_some()), [(1.0, 2.0), (4.0, 2.0)]),
-        ("手前を消す", |s| assert!(s.delete_time_range(2.0, 3.0).is_some()), [(1.0, 1.0), (2.0, 2.0)]),
+    type Case = (&'static str, fn(&mut Song), &'static [(f64, f64)]);
+    let edits: [Case; 7] = [
+        ("割る", |s| assert_eq!(s.split_clip(ClipKey { track_id: 1, clip_id: 1 }, &[3.0]).len(), 2), &[(1.0, 2.0), (3.0, 2.0)]),
+        ("差し込む", |s| assert!(s.insert_time(3.0, 1.0).is_some()), &[(1.0, 2.0), (4.0, 2.0)]),
+        ("複製する", |s| assert!(s.duplicate_time_range(2.0, 3.0).is_some()), &[(1.0, 2.0), (4.0, 2.0)]),
+        ("手前を消す", |s| assert!(s.delete_time_range(2.0, 3.0).is_some()), &[(1.0, 1.0), (2.0, 2.0)]),
+        ("貼る", |s| assert!(s.copy_time_range(0.0, 1.0).and_then(|c| s.paste_time_range(3.0, &c)).is_some()), &[(1.0, 2.0), (4.0, 2.0)]),
+        ("セクションを動かす", |s| assert!(with_section(s, 3.0).move_section(1, 0.0).is_some()), &[(0.0, 1.0), (2.0, 2.0), (4.0, 1.0)]),
+        ("セクションごと消す", |s| assert!(with_section(s, 2.0).delete_section_range(1).is_some()), &[(1.0, 1.0), (2.0, 2.0)]),
     ];
     // 窓は中身の [2, 8)。拍 0 から 8 拍のノートは頭が隠れていて、中身の拍 3 から 4 拍のノートだけが鳴る。
     let mut base = one_note_song(0.0, 6.0, 2.0, 0.0, 8.0);
@@ -460,8 +463,25 @@ fn 頭の隠れたノートは割っても鳴り出さない() {
     let right = Clip { id: 2, start_beat: 4.0, content_offset_beats: 4.0, ..song.tracks[0].clips[0].clone() };
     song.tracks[0].clips.push(right);
     song.tracks[0].next_clip_id = 3;
-    assert_eq!(song.split_clip(ClipKey { track_id: 1, clip_id: 2 }, &[6.0]).len(), 2);
-    assert_eq!(sounding(&song), [(0.0, 4.0)]);
+    type Edit = (&'static str, fn(&mut Song));
+    let edits: [Edit; 5] = [
+        ("割る", |s| assert_eq!(s.split_clip(ClipKey { track_id: 1, clip_id: 2 }, &[6.0]).len(), 2)),
+        ("差し込む", |s| assert!(s.insert_time(6.0, 1.0).is_some())),
+        ("複製する", |s| assert!(s.duplicate_time_range(6.0, 7.0).is_some())),
+        ("消す", |s| assert!(s.delete_time_range(6.0, 7.0).is_some())),
+        ("セクションごと消す", |s| assert!(with_section(s, 6.0).delete_section_range(1).is_some())),
+    ];
+    for (what, edit) in edits {
+        let mut song = song.clone();
+        edit(&mut song);
+        assert_eq!(sounding(&song), [(0.0, 4.0)], "右の片を{what}");
+    }
+}
+
+/// 拍 `at` から 1 拍の帯 1 だけを置く。
+fn with_section(song: &mut Song, at: f64) -> &mut Song {
+    song.sections = vec![mk_section(1, at, 1.0)];
+    song
 }
 
 #[test]
