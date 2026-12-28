@@ -290,10 +290,9 @@ pub fn render_mp4_cancellable(
     layers.release(&mut offscreen);
 
     if cancelled {
-        encoder.cancel(cfg.output_path);
         return Err("export cancelled".to_string());
     }
-    encoder.finish(cfg.audio_wav_path)?;
+    encoder.finish(cfg.audio_wav_path, cancel)?;
 
     on_progress(total_frames, total_frames);
     Ok(RenderStats {
@@ -309,16 +308,24 @@ pub(crate) fn frame_count(window_seconds: f64, framerate: f32) -> u64 {
 
 /// 映像の encode と mux を別スレッドで回す口 (in-process libav: NVENC H.264 + 任意で AAC → mp4、
 /// docs/plan_video_export_libav.md)。フレーム N+1 の合成 / 読み戻しとフレーム N の encode を重ねる。
-/// libav の encoder は `Send` でないので、作るのも持つのも worker 側で、呼び出し側は RGBA を
+/// libav の encoder は `Send` でないので、作るのも持つのも worker 側で、呼び出し側は RGBA と音声を
 /// 有界 channel で渡すだけ (encoder が遅れたら channel が背圧をかける)。
+///
+/// [`Self::finish`] まで行かずに捨てると中止: worker が encoder を閉じ終えるのを待ち、途中の mp4 を消す。待たずに
+/// 切り離すと、続けて終了したときに NVENC を閉じる処理と `exit()` が重なり、プロセスが残る。
 pub(crate) struct EncoderWorker {
-    tx: std::sync::mpsc::SyncSender<EncCmd>,
-    handle: std::thread::JoinHandle<Result<(), String>>,
+    output: PathBuf,
+    /// `None` = もう渡すものが無い。
+    tx: Option<std::sync::mpsc::SyncSender<EncCmd>>,
+    /// `None` = worker は終わった。
+    handle: Option<std::thread::JoinHandle<Result<(), String>>>,
+    complete: bool,
 }
 
 enum EncCmd {
     Video(Vec<u8>),
-    FinishWithAudio(Option<PathBuf>),
+    Audio(Vec<f32>),
+    Finish,
 }
 
 impl EncoderWorker {
@@ -352,34 +359,78 @@ impl EncoderWorker {
             .recv()
             .map_err(|_| "encoder thread died during init".to_string())?
             .map_err(|e| format!("libav encoder init: {e}"))?;
-        Ok(Self { tx, handle })
+        Ok(Self { output: output.to_path_buf(), tx: Some(tx), handle: Some(handle), complete: false })
     }
 
     /// 1 フレーム (RGBA8、行 stride `width * 4`) を渡す。worker が死んでいたら `false`
     /// (本当のエラーは [`Self::finish`] が返す)。
     pub(crate) fn push(&self, rgba: Vec<u8>) -> bool {
-        self.tx.send(EncCmd::Video(rgba)).is_ok()
+        self.send(EncCmd::Video(rgba))
     }
 
-    /// 音声を流して trailer を書き、worker の終わりを待つ。
-    pub(crate) fn finish(self, audio_wav: Option<&Path>) -> Result<(), String> {
-        let _ = self.tx.send(EncCmd::FinishWithAudio(audio_wav.map(Path::to_path_buf)));
-        drop(self.tx);
-        self.handle
+    fn send(&self, cmd: EncCmd) -> bool {
+        self.tx.as_ref().is_some_and(|tx| tx.send(cmd).is_ok())
+    }
+
+    /// 音声を流して trailer を書き、worker の終わりを待つ。音声を流す間も `cancel` を見る (長い曲では秒単位で
+    /// かかるので、終了の待ちに収まるように)。
+    pub(crate) fn finish(
+        mut self,
+        audio_wav: Option<&Path>,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), String> {
+        if let Some(wav) = audio_wav {
+            self.push_wav_audio(wav, cancel)?;
+        }
+        self.send(EncCmd::Finish);
+        self.close()?;
+        self.complete = true;
+        Ok(())
+    }
+
+    /// 書き出しの WAV (PCM Float32、interleaved) を少しずつ渡す。worker が死んでいたら途中でやめる
+    /// (本当のエラーは [`Self::close`] が返す)。
+    fn push_wav_audio(&self, wav_path: &Path, cancel: &std::sync::atomic::AtomicBool) -> Result<(), String> {
+        const CHUNK: usize = 8192;
+        let mut reader = hound::WavReader::open(wav_path)
+            .map_err(|e| format!("reopen audio wav {}: {e}", wav_path.display()))?;
+        let mut samples = reader.samples::<f32>();
+        loop {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("export cancelled".to_string());
+            }
+            let chunk = samples
+                .by_ref()
+                .take(CHUNK)
+                .collect::<Result<Vec<f32>, _>>()
+                .map_err(|e| format!("audio sample read: {e}"))?;
+            if chunk.is_empty() || !self.send(EncCmd::Audio(chunk)) {
+                return Ok(());
+            }
+        }
+    }
+
+    /// 渡すのをやめ、worker が encoder を閉じて終わるのを待つ。
+    fn close(&mut self) -> Result<(), String> {
+        self.tx = None;
+        let Some(handle) = self.handle.take() else { return Ok(()) };
+        handle
             .join()
             .map_err(|_| "encoder thread panicked".to_string())?
             .map_err(|e| format!("export encode: {e}"))
     }
+}
 
-    /// 中止: trailer を書かずに encoder を捨て、途中の mp4 を消す (壊れた中途ファイルを残さない)。
-    pub(crate) fn cancel(self, output: &Path) {
-        drop(self.tx);
-        let _ = self.handle.join();
-        let _ = std::fs::remove_file(output);
+impl Drop for EncoderWorker {
+    fn drop(&mut self) {
+        if !self.complete {
+            let _ = self.close();
+            let _ = std::fs::remove_file(&self.output);
+        }
     }
 }
 
-/// encoder worker の本体: フレームを encode し、Finish で音声を流して trailer を書く。
+/// encoder worker の本体: フレームと音声を encode し、Finish で trailer を書く。
 /// Finish の前に channel が閉じたら中止で、trailer を書かずに encoder を捨てる。
 fn run_encoder(
     mut encoder: crate::libav_encoder::LibavEncoder,
@@ -388,12 +439,10 @@ fn run_encoder(
     while let Ok(cmd) = rx.recv() {
         match cmd {
             EncCmd::Video(rgba) => encoder.push_video_rgba(&rgba)?,
-            EncCmd::FinishWithAudio(wav) => {
-                if let Some(w) = wav {
-                    push_wav_audio(&mut encoder, &w)?;
-                }
-                return encoder.finish();
+            EncCmd::Audio(samples) => {
+                encoder.push_audio_interleaved(&samples).map_err(|e| format!("push audio: {e}"))?;
             }
+            EncCmd::Finish => return encoder.finish(),
         }
     }
     Ok(())
@@ -421,34 +470,6 @@ fn probe_audio_spec(wav_path: &Path, bitrate: u32) -> Result<crate::libav_encode
         channels: u32::from(spec.channels),
         bitrate,
     })
-}
-
-/// Stream the export WAV (PCM Float32, interleaved, native rate) into the
-/// encoder's AAC stream in ~8k-sample chunks. The encoder buffers partial AAC
-/// frames internally, so chunk size only affects call granularity.
-fn push_wav_audio(
-    encoder: &mut crate::libav_encoder::LibavEncoder,
-    wav_path: &Path,
-) -> Result<(), String> {
-    let mut reader = hound::WavReader::open(wav_path)
-        .map_err(|e| format!("reopen audio wav {}: {e}", wav_path.display()))?;
-    const CHUNK: usize = 8192;
-    let mut buf: Vec<f32> = Vec::with_capacity(CHUNK);
-    for sample in reader.samples::<f32>() {
-        buf.push(sample.map_err(|e| format!("audio sample read: {e}"))?);
-        if buf.len() >= CHUNK {
-            encoder
-                .push_audio_interleaved(&buf)
-                .map_err(|e| format!("push audio: {e}"))?;
-            buf.clear();
-        }
-    }
-    if !buf.is_empty() {
-        encoder
-            .push_audio_interleaved(&buf)
-            .map_err(|e| format!("push audio: {e}"))?;
-    }
-    Ok(())
 }
 
 /// Returned by `render_mp4` so the caller can populate `status_message`
@@ -638,6 +659,52 @@ mod tests {
         });
         song.tracks.push(track);
         song
+    }
+
+    /// 音声を流している途中の中止も、完了させずに捨てたときも、encoder を閉じ終えてから戻り、途中の mp4 を残さない
+    /// (NVENC を閉じている途中で終了すると、プロセスが残る)。
+    #[test]
+    fn an_unfinished_encoder_is_closed_and_leaves_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (out, wav) = (dir.path().join("v.mp4"), dir.path().join("a.wav"));
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 48_000,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut writer = hound::WavWriter::create(&wav, spec).unwrap();
+        for _ in 0..48_000 * 2 {
+            writer.write_sample(0.0f32).unwrap();
+        }
+        writer.finalize().unwrap();
+        let started = || {
+            let encoder = EncoderWorker::spawn(&out, (640, 360), 30.0, (2_000_000, 192_000), Some(&wav));
+            match encoder {
+                Ok(encoder) => {
+                    assert!(encoder.push(vec![0; 640 * 360 * 4]));
+                    assert!(out.exists());
+                    Some(encoder)
+                }
+                Err(e) => {
+                    eprintln!("encoder unavailable ({e}); skipping");
+                    None
+                }
+            }
+        };
+        let flag = std::sync::atomic::AtomicBool::new;
+
+        let Some(encoder) = started() else { return };
+        encoder.finish(Some(&wav), &flag(false)).unwrap();
+        assert!(out.exists(), "最後まで書いたものは残す");
+
+        let Some(encoder) = started() else { return };
+        assert_eq!(encoder.finish(Some(&wav), &flag(true)), Err("export cancelled".to_string()));
+        assert!(!out.exists());
+
+        let Some(encoder) = started() else { return };
+        drop(encoder);
+        assert!(!out.exists());
     }
 
     /// End-to-end smoke: build a tiny project with one video track +

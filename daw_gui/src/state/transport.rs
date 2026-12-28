@@ -192,6 +192,9 @@ pub struct TransportState {
     /// 実行中 export のキャンセルフラグ。UI の Cancel ボタンで `true` にすると
     /// render loop が次フレームで中断し出力を破棄する。`None` = export 非実行。
     pub export_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// 動画のファイルを閉じるまでを受け持つスレッド。`None` = まだ起こしていない (画面ごとの書き出しは、コマを
+    /// 描き終えてから起こす)。終了の処理がこの終わりを待つ ([`Self::is_writing_video`])。
+    pub export_worker: Option<std::thread::JoinHandle<()>>,
     /// 1 ステップ video export 中、 音声レンダリング完了待ちの後段。
     /// export ダイアログで mp4 を選ぶ → 音声を temp WAV へ自動レンダリング →
     /// `ExportWavComplete` でこの設定の video export（+ WAV mux）を開始する。
@@ -217,6 +220,13 @@ pub struct TransportState {
 }
 
 impl TransportState {
+    /// 動画のファイルを書いている途中か (中止を伝えた後の、閉じて消すまでを含む)。
+    #[must_use]
+    pub fn is_writing_video(&self) -> bool {
+        matches!(self.export_stage, Some(ExportStage::VideoRender { .. }))
+            && self.export_worker.as_ref().is_none_or(|worker| !worker.is_finished())
+    }
+
     /// 起動時の状態 (停止中、 ループ無し、 メーターは track 数ぶんの無音)。
     /// `track_peak_display` は曲の track 数に揃えた `(peak_l, peak_r)` の列。
     pub fn new(track_peak_display: Vec<(f32, f32)>) -> Self {
@@ -237,6 +247,7 @@ impl TransportState {
             export_stage: None,
             export_progress_at: None,
             export_cancel: None,
+            export_worker: None,
             pending_video_export: None,
             screen_export_request: None,
             export_editors: Default::default(),

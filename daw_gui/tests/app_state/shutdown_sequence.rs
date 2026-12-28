@@ -205,3 +205,57 @@ fn 終了待ちは監視対象が無ければ即完了する() {
     assert!(app.shutdown.stragglers().is_empty());
 }
 
+
+/// 動画を閉じている途中で終わると、NVIDIA のライブラリの中で待ち合ってプロセスが残る。書き出したタブが裏にあっても
+/// 終わるまで待ち、待つ間も画面は止めず (`poll_shutdown` はすぐ戻る)、閉じ終わらなければ期限で諦める。
+#[test]
+fn 動画の書き出しが閉じ終わるまで期限つきで終了を待つ() {
+    use std::time::{Duration, Instant};
+    let quit_while_writing = || {
+        let (mut app, _audio_rx, _plugin_rx) = build_app();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        app.cur.transport.export_stage = Some(daw_gui::app::ExportStage::VideoRender { done: 1, total: 10 });
+        app.cur.transport.export_worker = Some(std::thread::spawn(move || {
+            let _ = held.recv();
+        }));
+        app.handle_event(AppEvent::New);
+        app.handle_event(AppEvent::Quit(QuitRequest::automated(0)));
+        app.poll_shutdown();
+        assert!(app.shutdown.is_draining(), "閉じ終わる前に終わらない");
+        (app, release)
+    };
+
+    let (mut app, release) = quit_while_writing();
+    drop(release);
+    let limit = Instant::now() + Duration::from_secs(2);
+    while !app.shutdown.is_finished() && Instant::now() < limit {
+        app.poll_shutdown();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(app.shutdown.is_finished(), "閉じ終わったら終わる");
+
+    let (mut app, _release) = quit_while_writing();
+    app.shutdown = Default::default();
+    app.shutdown.begin(0, Instant::now() - daw_gui::shutdown::DRAIN_TIMEOUT);
+    app.poll_shutdown();
+    assert!(app.shutdown.is_finished(), "期限を過ぎたら、閉じ終わらなくても終わる");
+}
+
+/// まだ描き始めていない画面の書き出しは、終了のときに捨てて待たない (待つと必ず期限いっぱいかかる)。
+#[test]
+fn 始まっていない画面の書き出しは終了を待たせない() {
+    let (mut app, _audio_rx, _plugin_rx) = build_app();
+    let opts = daw_gui::state::transport::VideoExportOpts { resolution: (320, 180), framerate: 30.0, screen: true };
+    app.cur.transport.export_stage = Some(daw_gui::app::ExportStage::VideoRender { done: 0, total: 0 });
+    app.cur.transport.screen_export_request = Some(daw_gui::state::transport::ScreenExportRequest {
+        project: app.pk(),
+        path: "/nonexistent/v.mp4".into(),
+        audio_wav: None,
+        range_beats: None,
+        opts,
+        reel: None,
+    });
+    app.handle_event(AppEvent::Quit(QuitRequest::automated(0)));
+    app.poll_shutdown();
+    assert!(app.shutdown.is_finished());
+}

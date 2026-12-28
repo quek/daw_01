@@ -27,7 +27,7 @@
 //! - `--smoke-test` オーケストレータ (終了コード付き)
 //! - 終了シグナル = サインアウト / シャットダウン (`crate::session_end`)
 //!
-//! 完了判定は **子プロセスの exit そのもの**を真実源にする。返信 event ではない
+//! 完了判定は **子プロセスの exit そのもの** (と、動画のファイルを閉じるスレッドの終わり) を真実源にする。返信 event ではない
 //! —「返事を書けた」と「プラグインを unload し終えた」は別の事実で、欲しい保証は後者
 //! だけだから。待ちは [`DRAIN_TIMEOUT`] で有界 (アーキテクチャ不変条件 4)。
 
@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 
 use common::protocol::ChildKind;
 
-/// 子プロセスの graceful teardown を待つ上限。超えたら backstop (job)
+/// 子プロセスの graceful teardown と、動画の書き出しの後始末を待つ上限。超えたら backstop (job)
 /// に委ねて先へ進む。**無限待ちにしない** — 応答しないプラグインの
 /// `deactivate` / `dlclose` でアプリの終了が固まってはいけない。
 pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -77,10 +77,10 @@ pub enum ShutdownPhase {
     /// 通常運転。
     #[default]
     Running,
-    /// 子プロセスへ終了を伝え、exit を待っている。UI は「終了処理中…」の
+    /// 子プロセスへ終了を伝え、exit と動画の書き出しの後始末を待っている。UI は「終了処理中…」の
     /// モーダルだけを見せ、編集入力は受け付けない。
     Draining,
-    /// 全子プロセスが exit した (or 期限超過)。`event_loop.exit()` してよい。
+    /// 全子プロセスが exit し、動画も閉じ終わった (or 期限超過)。`event_loop.exit()` してよい。
     Finished,
 }
 

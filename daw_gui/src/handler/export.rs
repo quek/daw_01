@@ -637,6 +637,8 @@ impl AppData {
         let missing_editors = reel.as_ref().and_then(|r| self.missing_editors_note(r));
         let note = missing_editors.unwrap_or_default() + &self.unsung_note(|_| true) + self.stale_mouth_note();
         self.cur.transport.export_note = Some(note);
+        // 前の書き出しのスレッドを、これから起こすものと取り違えない。
+        self.cur.transport.export_worker = None;
         if opts.screen {
             self.begin_screen_export(pending.path, wav, pending.range_beats, opts, reel);
         } else {
@@ -673,7 +675,7 @@ impl AppData {
         self.cur.transport.export_cancel = Some(cancel.clone());
         self.cur.transport.export_stage = Some(ExportStage::VideoRender { done: 0, total: 0 });
         self.ui_ephemeral.status_message = format!("動画の書き出しを開始: {}", output_path.display());
-        std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             // video の render 窓も拍範囲に合わせる (audio temp WAV は
             // 既に同じ窓に trim 済み → frame 0 で A/V が揃う)。
             // per-export override を分解 (None ならビルダーに None を渡し、
@@ -705,6 +707,7 @@ impl AppData {
             .map(|stats| stats.output_path);
             proxy.send(AppEvent::ExportFinished { project, result });
         });
+        self.cur.transport.export_worker = Some(worker);
     }
 
 }
