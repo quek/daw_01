@@ -1141,7 +1141,9 @@ fn run_plugin(
         let ws = lease.slot()?;
         super::execute::pair_usable(ws, entry).then_some((entry, lease, ws))
     });
-    let secs0 = ctx.buffer_secs();
+    // ノートの起点 (per-note 変調) は、届くノートの所の時刻で数える。
+    let note_time = |frame: u32| ctx.transport(lag, frame).note_time();
+    let (_, secs0) = note_time(0);
     let Some((entry, lease, ws)) = usable else {
         voices.skip(note_path, secs0, notes);
         pour(None, out_delay, n, |_, _, _| {});
@@ -1156,21 +1158,19 @@ fn run_plugin(
     // M1 (r.md #8): note を param automation より **先に** push する (events_in の
     // 溢れで NoteOff を落とさない)。
     // r.md #117: この plugin が受けるノートをボイス表に記録する (per-note 変調の起点)。
-    let sr = f64::from(ctx.sample_rate.max(1));
-    let beats_per_frame = f64::from(ctx.current_bpm) / (60.0 * sr);
     if ports.has_note_input {
         // 期限で捨てる前に、届いていない note-off を送る。
         voices.hear(note_path, secs0, |v| pd.push_note_off(0, v.key, v.channel, v.note_id));
         voices.expire(secs0);
         for ev in notes {
-            let t = f64::from(ev.time);
+            let (beat, secs) = note_time(ev.time);
             match ev.event {
                 NoteTransition::On { note_id, key, velocity } => {
-                    voices.note_on(note_id, key, 0, ctx.playhead_beats + t * beats_per_frame, secs0 + t / sr, velocity as f32);
+                    voices.note_on(note_id, key, 0, beat, secs, velocity as f32);
                     pd.push_note_on(ev.time, key, velocity, 0, note_id)
                 }
                 NoteTransition::Off { note_id, key } => {
-                    voices.note_off(note_id, key, secs0 + t / sr);
+                    voices.note_off(note_id, key, secs);
                     pd.push_note_off(ev.time, key, 0, note_id)
                 }
             }
@@ -1193,7 +1193,7 @@ fn run_plugin(
             ctx.playhead_beats,
             ctx.frames,
             ctx.recording_lanes,
-            ctx.values,
+            ctx.values.with_notes_late_by(lag),
             Some(&*voices).filter(|v| !v.is_empty()),
             own_values,
         );
@@ -1211,7 +1211,7 @@ fn run_plugin(
     let events = &pd.events_out[..(pd.n_events_out as usize).min(pd.events_out.len())];
     for ev in events {
         if ev.kind == EventKind::NoteEnd {
-            voices.note_end(ev.note_id, ev.key, secs0 + f64::from(ev.time) / sr);
+            voices.note_end(ev.note_id, ev.key, note_time(ev.time).1);
         }
     }
     let mut replaced = false;

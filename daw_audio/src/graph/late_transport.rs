@@ -76,6 +76,13 @@ impl Here {
         self.moment.beat_at(self.offset)
     }
 
+    /// ノートの起点と経過を測る時刻 (拍, 秒)。止まっていても、ブロックの中では進む。
+    #[must_use]
+    pub fn note_time(&self) -> (f64, f64) {
+        let (m, frames, sr) = (&self.moment, self.offset as f64, f64::from(self.moment.sample_rate.max(1)));
+        (m.beat + frames * (f64::from(m.bpm) / (60.0 * sr)), m.first_sample as f64 / sr + frames / sr)
+    }
+
     /// 曲の頭からの秒。
     #[must_use]
     pub fn secs(&self) -> f64 {

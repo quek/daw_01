@@ -28,6 +28,8 @@ pub(crate) struct Seen {
     pub bpm: f32,
     pub loop_end: f64,
     pub param: Option<f64>,
+    /// ノートごとの変調 (最後の 1 つ)。
+    pub note_mod: Option<f64>,
 }
 
 type SeenLog = Arc<std::sync::Mutex<HashMap<u64, Vec<Seen>>>>;
@@ -168,7 +170,9 @@ impl Host {
                     let pd = unsafe { &*fake.pd };
                     let events = &pd.events_in[..pd.n_events_in as usize];
                     let param = events.iter().rfind(|e| e.kind == EventKind::ParamValue).map(|e| e.value);
-                    let now = Seen { playing: pd.playing != 0, beat: pd.row.pos_beats, cell: pd.row.cell_clip_id, bpm: pd.bpm, loop_end: pd.loop_end_beats, param };
+                    let mods = pd.param_mods_head as usize..(pd.param_mods_head + pd.n_param_mods) as usize;
+                    let note_mod = mods.map(|i| pd.param_mods[i % pd.param_mods.len()]).rfind(|m| m.note_id >= 0).map(|m| m.value);
+                    let now = Seen { playing: pd.playing != 0, beat: pd.row.pos_beats, cell: pd.row.cell_clip_id, bpm: pd.bpm, loop_end: pd.loop_end_beats, param, note_mod };
                     seen.lock().unwrap().entry(token.0).or_default().push(now);
                     fake.process();
                     ch.complete(req, &done);

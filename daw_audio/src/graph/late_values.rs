@@ -378,6 +378,8 @@ pub struct ValuePlane<'a> {
     now: ModTickPlaneRef<'a>,
     late: &'a LateValues,
     flow: Flow,
+    /// 鳴っているノートの所の遅れ ([`Self::late_note_time`])。
+    notes_lag: u32,
 }
 
 /// 遅れの無い読み口。
@@ -414,7 +416,7 @@ impl LaneValues<'_> {
 impl<'a> ValuePlane<'a> {
     #[must_use]
     pub fn new(now: ModTickPlaneRef<'a>, late: &'a LateValues) -> Self {
-        Self { now, late, flow: Flow::Audio }
+        Self { now, late, flow: Flow::Audio, notes_lag: 0 }
     }
 
     /// 音ではなくノートの位置の値を読む口。
@@ -431,6 +433,18 @@ impl<'a> ValuePlane<'a> {
     #[must_use]
     pub fn first_sample(&self) -> u64 {
         self.now.first_sample()
+    }
+
+    /// `lag` 遅れてノートが届く plugin のための読み口。
+    #[must_use]
+    pub fn with_notes_late_by(self, lag: u32) -> Self {
+        Self { notes_lag: lag, ..self }
+    }
+
+    /// `frame` に鳴っているノートの所の時刻 (拍, 秒)。遅れが無ければ `None` (いまの時刻のまま)。
+    #[must_use]
+    pub fn late_note_time(&self, frame: u32) -> Option<(f64, f64)> {
+        (self.notes_lag > 0).then(|| self.late.transport.at(self.notes_lag, frame)).flatten().map(|here| here.note_time())
     }
 
     /// 遅れて届く音の、再生の状態の記録。

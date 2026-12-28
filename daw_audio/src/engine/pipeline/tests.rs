@@ -696,6 +696,60 @@ fn 遅れのある所のプラグインには音の位置が渡る() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 遅れて届くノートごとの変調 (ADSR) は、そのノートの位置で進む: 折り返し・seek・停止のとき、いまの位置が先に飛んでも、
+/// まだ鳴っているノートの値は飛ばない。
+#[test]
+fn 遅れて届くノートごとの変調は音の位置で進む() {
+    use common::model::{AdsrConfig, Clip, ClipContent, Device, MidiContent, ModSource, ModSourceKind, Note, PluginInstance, Track};
+    use common::port_config::PortConfig;
+    use crate::mod_tick::MOD_TICK_FRAMES;
+    const BLOCKS: usize = 200;
+    const LATE: usize = 3;
+    let dir = bounce_temp_dir("pipeline_note_origin");
+    let plugin = |id, ports| Device::Plugin(PluginInstance { id, ..PluginInstance::with_ports("p".into(), common::plugin_format::PluginFormat::Clap, ports) });
+    let notes = PortConfig { has_note_input: true, ..PortConfig::default() };
+    let devices = vec![
+        plugin(9004, PortConfig { has_note_output: true, ..notes }),
+        plugin(FX, PortConfig { has_audio_output: true, ..notes }),
+    ];
+    let mut midi = MidiContent::default();
+    for (start_beat, duration_beats) in [(0.15, 2.0), (2.3, 0.2), (2.6, 1.0)] {
+        let (id, probability) = (midi.alloc_note_id(), common::model::FULL_NOTE_PROBABILITY);
+        midi.notes.push(Note { id, start_beat, duration_beats, pitch: 60, velocity: 100, lyric: None, muted: false, probability });
+    }
+    let mut song = Song { tracks: vec![Track { id: 3, devices, ..Track::default() }], ..busy_song(&dir).0 };
+    song.mod_sources.clear();
+    let content_id = song.alloc_content(ClipContent::Midi(midi), String::new());
+    song.place_clip(3, Clip { length_beats: 4.0, content_id, ..Clip::default() });
+    let adsr = AdsrConfig { attack_ms: 900.0, decay_ms: 10.0, sustain: 1.0, release_ms: 300.0 };
+    song.mod_sources.push(ModSource { id: 1, owner_track_id: 3, color: [0.0; 3], kind: ModSourceKind::Adsr(adsr), enabled: true });
+    let target = AutomationTarget::PluginParam { device_id: FX, param_id: 1, legacy_device_index: None };
+    song.tracks[0].mod_routings = vec![ModRouting { id: 1, target, source_id: 1, depth: 0.8, polarity: Polarity::Unipolar, enabled: true }];
+    song.enforce_edit_invariants();
+
+    let heard = |tag: &str, latency: usize, act: Act| {
+        let latencies = [(9004, latency as u32)].into();
+        let host = Host::start(&song, &latencies);
+        let mut p = player_with(tag, &dir, &song, &latencies, None, Some(&host));
+        play_through(&mut p, &song, BLOCKS, act);
+        host.seen(FX)
+    };
+    for (i, (what, act)) in transport_acts().into_iter().enumerate() {
+        let now = heard(&format!("origin_{i}a"), 0, act);
+        let late = heard(&format!("origin_{i}b"), LATE * N, act);
+        assert!(now.iter().any(|s| s.note_mod.is_some_and(|v| v > 0.0)), "前提: {what}: 変調が動いている");
+        for (k, (now, late)) in now.iter().zip(&late[LATE..]).enumerate() {
+            let same = match (now.note_mod, late.note_mod) {
+                // 値を送る刻みは、いまの曲の位置で数える (ずれは 1 刻みまで)。
+                (Some(a), Some(b)) => (a - b).abs() < 0.8 * f64::from(MOD_TICK_FRAMES) / f64::from(SR) / 0.3,
+                (a, b) => a == b,
+            };
+            assert!(same, "{what}: ブロック {k} {:?} (正しくは {:?})", late.note_mod, now.note_mod);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// まだクリップの無いレーンを、遅れより短く 1 回だけ録る。クリップの入った曲と「録り終わり」が続けて届いても、手で動かした
 /// 値は、録っている間の音が通り過ぎるまで残る (レーンの値を送ると、それで上書きされる)。
 #[test]

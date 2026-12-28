@@ -598,13 +598,9 @@ fn push_per_note_param_mods(
                     continue;
                 }
                 let ft = f64::from(f);
-                let time = ModTime::at_note(
-                    playhead_beats + ft * beats_per_frame,
-                    secs0 + ft / sr,
-                    v.on_beat,
-                    v.on_secs,
-                    v.off_secs,
-                );
+                let (beat, secs) =
+                    values.late_note_time(f).unwrap_or((playhead_beats + ft * beats_per_frame, secs0 + ft / sr));
+                let time = ModTime::at_note(beat, secs, v.on_beat, v.on_secs, v.off_secs);
                 let offset = per_note_offset_at(routings, values, f, time);
                 if last.is_nan() || (offset - last).abs() > 1e-6 {
                     pd.push_param_mod_note(f, param_id, offset, note_id, v.key, v.channel);
