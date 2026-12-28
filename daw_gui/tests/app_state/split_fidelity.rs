@@ -19,7 +19,7 @@ use common::plugin_metadata::{NoteMetadata, TalkMetadata};
 use common::protocol::PluginCommand;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use daw_gui::app::{AppData, AppEvent};
+use daw_gui::app::{AppData, AppEvent, NoteKey, NotePlacement};
 use daw_gui::event_range::{RangeEvent, RangeMoveMode, RowDest};
 use daw_gui::event_split::{SplitAt, SplitJoinEvent, SplitSurface};
 use daw_gui::state::inspector_view::ClipBandKind;
@@ -189,6 +189,41 @@ fn 歌唱の片を動かしても隠れている前後のノートを歌わな�
         vec![(0.0, 2.0, "あ".into()), (2.0, 1.0, "ー".into()), (12.0, 2.0, "い".into()), (14.0, 2.0, "う".into())],
         "動かした片は自分の窓のノートだけを動かした先で歌う"
     );
+}
+
+/// 声の違う隣のクリップへ移したノートは、移った先の声で 1 回だけ歌い、歌詞の字も一緒に移る。
+#[test]
+fn 隣のクリップへ移したノートは移った先の声で_1_回だけ歌う() {
+    let sung = |text: &str| {
+        let note = |id: u32| Note { id, start_beat: f64::from(id - 1), duration_beats: 1.0, pitch: 64, ..Note::default() };
+        let mut content = MidiContent { notes: vec![note(1), note(2)], next_note_id: 3, lyric_text: text.into(), ..Default::default() };
+        common::lyric_text::apply(&mut content);
+        ClipContent::Midi(content)
+    };
+    let (mut app, mut rx) = vocal_app(sung("あい"), 4.0);
+    app.edit_song(|song| {
+        let content_id = song.alloc_content(sung("うえ"), String::new());
+        let clips = &mut song.tracks[0].clips;
+        clips[0].speaker_id = 3001;
+        clips.push(Clip { id: 2, start_beat: 4.0, length_beats: 4.0, content_id, speaker_id: 3002, ..Clip::default() });
+    });
+    let mut last = Default::default();
+    synced(&mut app, &mut rx, &mut last);
+    let grabbed = NoteKey { clip: CLIP, note: 1 };
+    app.handle_event(AppEvent::PlaceNotes(NotePlacement::moving([(grabbed, 4.5, 72)])));
+    let mut entries: Vec<(f64, String, u32)> =
+        synced(&mut app, &mut rx, &mut last).0.iter().map(|e| (e.start_beat, e.lyric.clone(), e.speaker_id)).collect();
+    entries.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(entries, [(1.0, "い".into(), 3001), (4.0, "う".into(), 3002), (4.5, "あ".into(), 3002), (5.0, "え".into(), 3002)]);
+    let texts: Vec<&str> = app.cur.song_doc.song().tracks[0]
+        .clips
+        .iter()
+        .map(|c| match &app.cur.song_doc.song().clip_contents[&c.content_id] {
+            ClipContent::Midi(content) => content.lyric_text.as_str(),
+            _ => "",
+        })
+        .collect();
+    assert_eq!(texts, ["い", "うあえ"]);
 }
 
 /// オーディオエディタで割った片: 端 trim は **窓だけ** を動かす (見えている音は動かず、伸ばし戻すと隠れて

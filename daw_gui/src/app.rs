@@ -977,10 +977,11 @@ impl AppData {
             AppEvent::ClearNoteSelection => self.clear_note_selection(),
             AppEvent::DrawNote { key, at, len, pitch, alt } => self.draw_note(key, at, len, pitch, alt),
             AppEvent::PlaceNotes(placement) => {
-                self.place_notes(&placement);
-                // 掴んだノートのクリップが、描く・貼る先になる。
-                if let Some(grabbed) = placement.wants.first() {
-                    self.set_pianoroll_target_clip(grabbed.from());
+                let placed = self.place_notes(&placement);
+                // 掴んだノートの (隣へ移ったなら移った先の) クリップが、描く・貼る先になる。
+                let grabbed = placed.first().map(|p| p.to.clip).or_else(|| Some(placement.wants.first()?.from()));
+                if let Some(clip) = grabbed {
+                    self.set_pianoroll_target_clip(clip);
                 }
             }
             AppEvent::SetNoteSelection(targets) => {

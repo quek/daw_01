@@ -201,7 +201,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 note_hit(notes, view, grid, px, py, style.resize_handle_px)
         {
             let ids = if selected.contains(&hit_id) { selected } else { std::slice::from_ref(&hit_id) };
-            let (anchors, room) = note_drag::drag_anchors(app, notes, ids, hit_id);
+            let (anchors, room, limits) = note_drag::drag_anchors(app, notes, ids, hit_id);
             if !anchors.is_empty() {
                 let press_alt = pointer.modifiers.alt;
                 let press_ctrl = pointer.modifiers.ctrl;
@@ -209,6 +209,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 let state: &mut PianoRollState = ui.widget_state(wid);
                 state.note_drag = Some(NoteDragSession {
                     room,
+                    limits,
                     kind,
                     anchor_mouse: (px, py),
                     anchors,

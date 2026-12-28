@@ -20,6 +20,10 @@ use std::ops::Range;
 
 use crate::model::Note;
 
+mod recompose;
+
+pub use recompose::{SungText, recompose};
+
 /// 本文の 1 かたまり。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LyricUnit {
@@ -425,28 +429,45 @@ impl Alignment {
     }
 }
 
-/// 本文 `text` と `notes` を前から突き合わせる。ノートは時刻順 (同時刻は音の高い順 = 主旋律が先)。
-#[must_use]
-pub fn align(text: &str, readings: &BTreeMap<String, String>, notes: &[Note]) -> Alignment {
-    let mut al = Alignment { lines: parse(text), ..Alignment::default() };
-    'outer: for (li, line) in al.lines.iter().enumerate() {
-        let spoken = spoken_kana(text, line, readings);
-        for (ui, u) in line.units.iter().enumerate() {
-            if let Some(kana) = spoken.get(&ui) {
-                al.slots.push(MoraSlot { line: li, unit: ui, mora_in_unit: 0, kana: (*kana).to_string() });
+/// 本文 `text` を割った `lines` の歌う音 (読みが分かったところまで) と、読みが分からずに止まったかたまり。
+fn lay_out(
+    text: &str,
+    lines: &[LyricLine],
+    readings: &BTreeMap<String, String>,
+) -> (Vec<MoraSlot>, Option<(usize, usize)>) {
+    let mut slots = Vec::new();
+    for (line, l) in lines.iter().enumerate() {
+        let spoken = spoken_kana(text, l, readings);
+        for (unit, u) in l.units.iter().enumerate() {
+            if let Some(kana) = spoken.get(&unit) {
+                slots.push(MoraSlot { line, unit, mora_in_unit: 0, kana: (*kana).to_string() });
                 continue;
             }
             let Some(morae) = unit_morae(text, u, readings) else {
-                al.unresolved = Some((li, ui));
-                break 'outer;
+                return (slots, Some((line, unit)));
             };
-            for (mi, kana) in morae.into_iter().enumerate() {
-                al.slots.push(MoraSlot { line: li, unit: ui, mora_in_unit: mi, kana });
+            for (mora_in_unit, kana) in morae.into_iter().enumerate() {
+                slots.push(MoraSlot { line, unit, mora_in_unit, kana });
             }
         }
     }
+    (slots, None)
+}
+
+/// 本文を当てる順のノート = 時刻順 (同時刻は音の高い順 = 主旋律が先)。
+fn sung_order(notes: &[Note]) -> Vec<&Note> {
     let mut order: Vec<&Note> = notes.iter().collect();
     order.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat).then(b.pitch.cmp(&a.pitch)));
+    order
+}
+
+/// 本文 `text` と `notes` を前から突き合わせる ([`sung_order`])。
+#[must_use]
+pub fn align(text: &str, readings: &BTreeMap<String, String>, notes: &[Note]) -> Alignment {
+    let lines = parse(text);
+    let (slots, unresolved) = lay_out(text, &lines, readings);
+    let mut al = Alignment { lines, slots, unresolved, ..Alignment::default() };
+    let order = sung_order(notes);
     for (k, n) in order.iter().enumerate() {
         if k < al.slots.len() {
             al.pairs.push((n.id, k));

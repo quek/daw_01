@@ -238,6 +238,30 @@ impl LineageEdges {
     }
 }
 
+impl ClipChordBasis {
+    /// ノート `note_id` の記録。引くのは二分探索 (グリッドで割ると片も記録も数千になる — 総当たりは二乗)。
+    #[must_use]
+    pub fn notes_of(&self, note_id: u32) -> &[NoteChordBasis] {
+        let lo = self.notes.partition_point(|b| b.note_id < note_id);
+        let hi = self.notes.partition_point(|b| b.note_id <= note_id);
+        &self.notes[lo..hi]
+    }
+
+    /// ノートの記録 `copies` を足す。同じ `(ノート, 系統)` の古い記録は置き換える (残すと、二分探索で引く区間に同じ鍵が
+    /// 2 件入る)。
+    pub fn put_notes(&mut self, mut copies: Vec<NoteChordBasis>) {
+        if copies.is_empty() {
+            return;
+        }
+        let key = |b: &NoteChordBasis| (b.note_id, b.lineage);
+        copies.sort_by_key(key);
+        copies.dedup_by_key(|b| key(b));
+        self.notes.retain(|b| copies.binary_search_by_key(&key(b), key).is_err());
+        self.notes.extend(copies);
+        self.notes.sort_by_key(key);
+    }
+}
+
 impl Song {
     /// オーディオ event `event` (クリップ `clip` の content) の、曲の拍 `[a, b)` が読む音源フレームの範囲の列
     /// (見えている event とクリップの窓で切る)。音源が無ければ空。
@@ -427,26 +451,12 @@ impl Song {
         for track in &mut self.tracks {
             let clips = track.clips.iter_mut().chain(track.session_clips.iter_mut().map(|c| &mut c.clip));
             for clip in clips.filter(|c| c.content_id == content_id && !c.chord_basis.notes.is_empty()) {
-                let basis = &mut clip.chord_basis.notes;
-                let mut copies: Vec<NoteChordBasis> = pairs
+                let basis = &mut clip.chord_basis;
+                let copies = pairs
                     .iter()
-                    .flat_map(|&(from, to)| {
-                        let lo = basis.partition_point(|b| b.note_id < from);
-                        let hi = basis.partition_point(|b| b.note_id <= from);
-                        basis[lo..hi].iter().map(move |b| NoteChordBasis { note_id: to, ..*b })
-                    })
+                    .flat_map(|&(from, to)| basis.notes_of(from).iter().map(move |b| NoteChordBasis { note_id: to, ..*b }))
                     .collect();
-                if copies.is_empty() {
-                    continue;
-                }
-                // 写す先に同じ `(note, 系統)` の古い記録があれば写しで置き換える (写す先は新しく採番した id なので通常は
-                // 何も消えないが、残すと二分探索で引く区間に同じ鍵が 2 件入る)。`to` は一意 (`split_notes` が保証)。
-                // 引くのは二分探索 (グリッドで割ると片も記録も数千になる — 総当たりは二乗)。
-                let key = |b: &NoteChordBasis| (b.note_id, b.lineage);
-                copies.sort_by_key(key);
-                basis.retain(|b| copies.binary_search_by_key(&key(b), key).is_err());
-                basis.extend(copies);
-                basis.sort_by_key(key);
+                basis.put_notes(copies);
             }
         }
     }

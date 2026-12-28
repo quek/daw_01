@@ -1,19 +1,20 @@
 //! handler::note_place — ピアノロールでノートを置く (動かす / 描く / 貼る / 写す / 伸縮する) 口。
 //!
-//! どれも [`common::model::Song::plan_note_landing`] が出した「置いた後の姿」を書く: 置いた所にクリップが無ければ、窓が
-//! 小節単位で伸びる (`docs/plan_note_ownership.md`)。掴んでいる間の試し鳴らし (`handler::note_audition`) も同じ計画を見る。
+//! どれも [`common::model::Song::plan_note_landing`] が出した「置いた後の姿」を書く: ノートは置いた所のクリップのものになり、
+//! クリップが無ければ窓が小節単位で伸びる (`docs/plan_note_ownership.md`)。掴んでいる間の試し鳴らし (`handler::note_audition`) も同じ計画を見る。
 //! 拍はどれも**ピアノロールの軸の拍** ([`common::model::Song::editor_origin_beat`])。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use common::model::{
-    Clip, ClipKey, ContentId, LaneRef, MIN_NOTE_LEN_BEATS, Note, NoteBlocked, NoteLanding, NoteSource, NoteWant, RangeCopy,
+    Clip, ClipKey, ContentId, LaneRef, MIN_NOTE_LEN_BEATS, Note, NoteBlocked, NoteLanding, NoteSource, NoteWant, PlacedNote,
+    RangeCopy, TimeSelection,
 };
 
 use crate::note_ops::{NoteKey, NoteLookup, NotePlacement, NoteRef, PlaceKind};
 use crate::state::AppData;
 
-const BLOCKED: &str = "ほかのクリップの上には置けません";
+const BLOCKED: &str = "ノートの入らないクリップの上には置けません";
 
 /// 同じ中身を同じ所に重ねて出しているクリップ (割った片・並べて開いたセル) の表。そこでは 1 つのノートがどのクリップの
 /// 住所でも出るので、窓の外にある方は、鳴っているクリップ (複数なら対象のクリップ優先) のものとみなす。画面にも
@@ -56,11 +57,13 @@ impl AppData {
         wants
             .filter_map(|want| {
                 let mut want = want.clone();
-                let (NoteSource::Move(key) | NoteSource::Copy(key)) = &mut want.source else { return Some(want) };
+                let (NoteSource::Move(key) | NoteSource::Resize(key) | NoteSource::Copy(key)) = &mut want.source else {
+                    return Some(want);
+                };
                 let note = lookup.get(*key)?;
                 *key = homes.of(&note);
                 let clip = key.clip;
-                let still = matches!(want.source, NoteSource::Move(_))
+                let still = !matches!(want.source, NoteSource::Copy(_))
                     && want.pitch == note.note.pitch
                     && (want.start - note.origin - note.note.start_beat).abs() <= 1e-6;
                 if snap_pitch && !still {
@@ -84,7 +87,7 @@ impl AppData {
     }
 
     /// 計画を曲へ書く。置けなければ理由を出して `None`。何も変わらなければ、取り消しの段を増やさない。
-    fn land(&mut self, landing: Result<NoteLanding, NoteBlocked>) -> Option<Vec<NoteKey>> {
+    fn land(&mut self, landing: Result<NoteLanding, NoteBlocked>) -> Option<Vec<PlacedNote>> {
         let Ok(landing) = landing else {
             self.ui_ephemeral.status_message = BLOCKED.into();
             return None;
@@ -97,22 +100,46 @@ impl AppData {
         self.edit_song(|song| song.land_notes(landing))
     }
 
-    /// ドラッグ / カーソルキーの確定。写しは写しを、それ以外は動いた後の同じノートを選んだままにする。
-    pub(crate) fn place_notes(&mut self, placement: &NotePlacement) {
+    /// 置いた `placed` を選ぶ。描く・貼る先は、先頭 (掴んだ / 描いたノート) のクリップになる。何も残らなければ `false`。
+    fn select_placed(&mut self, placed: &[PlacedNote]) -> bool {
+        let keys: Vec<NoteKey> = placed.iter().map(|p| p.to).collect();
+        let Some(first) = keys.first() else { return false };
+        self.cur.peph.pianoroll_focus_clip = Some(first.clip);
+        self.set_note_selection(&keys);
+        true
+    }
+
+    /// ドラッグ / カーソルキーの確定。写しは写しを、それ以外は動いた後の同じノートを選んだままにする (隣のクリップへ移った
+    /// ノートは、移った先で選ぶ)。選んでいないノートを掴んで動かしたら、そのノートを選ぶ。戻り値は置いたノート。
+    pub(crate) fn place_notes(&mut self, placement: &NotePlacement) -> Vec<PlacedNote> {
         let landing = self.plan_on_roll(placement);
         if placement.kind == PlaceKind::Copy {
-            if let Some(placed) = self.land(landing).filter(|placed| !placed.is_empty()) {
-                self.set_note_selection(&placed);
-            }
-            return;
+            let placed = self.land(landing).unwrap_or_default();
+            self.select_placed(&placed);
+            return placed;
         }
-        self.keep_note_selection(|app| app.land(landing));
+        let (selected, target) = (self.selected_note_ids(), self.pianoroll_target_clip());
+        let changes = landing.as_ref().is_ok_and(|l| !l.is_noop() || l.placed().iter().any(|p| p.from != Some(p.to)));
+        let placed = self.land(landing).unwrap_or_default();
+        if changes {
+            // 選択は範囲からの導出なので、動いたノートは範囲から外れる。
+            let to: HashMap<NoteKey, NoteKey> = placed.iter().filter_map(|p| Some((p.from?, p.to))).collect();
+            let mut keys: Vec<NoteKey> = selected.iter().map(|key| to.get(key).copied().unwrap_or(*key)).collect();
+            if !placed.iter().any(|p| p.from.is_some_and(|from| selected.contains(&from))) {
+                keys = placed.iter().map(|p| p.to).collect();
+            }
+            if let Some(first) = placed.first().filter(|p| p.from.map(|from| from.clip) == target) {
+                self.cur.peph.pianoroll_focus_clip = Some(first.to.clip);
+            }
+            self.set_note_selection(&keys);
+        }
         // 端を引いた長さは、次に描くノートの既定長になる。
         if placement.kind == PlaceKind::Resize
             && let Some(len) = placement.wants.first().and_then(|w| w.len)
         {
             self.cur.view.last_note_duration_beats = len.max(MIN_NOTE_LEN_BEATS);
         }
+        placed
     }
 
     /// クリップ `key` の拍 `at` にノートを 1 つ描き、選ぶ。
@@ -128,13 +155,11 @@ impl AppData {
         let note = Note { duration_beats: len, velocity, ..Note::default() };
         let want = NoteWant { source: NoteSource::New { from: key, note: Box::new(note) }, start: at, len: None, pitch };
         let landing = self.cur.song_doc.song().plan_note_landing(&[want], None);
-        let Some(placed) = self.land(landing).filter(|placed| !placed.is_empty()) else {
-            return;
-        };
-        // 描いたクリップを対象に揃えるだけで、出しているほかのクリップはそのまま。
-        self.cur.peph.pianoroll_focus_clip = Some(key);
-        self.set_note_selection(&placed);
-        self.cur.view.last_note_duration_beats = len;
+        if let Some(placed) = self.land(landing)
+            && self.select_placed(&placed)
+        {
+            self.cur.view.last_note_duration_beats = len;
+        }
     }
 
     /// ノート群を対象クリップ ([`Self::pianoroll_target_clip`]) の拍 `at` に貼り、選ぶ。`notes` は最早 = 0 に正規化済みで、
@@ -161,11 +186,8 @@ impl AppData {
         };
         let wants: Vec<NoteWant> = notes.into_iter().map(want).collect();
         let landing = self.cur.song_doc.song().plan_note_landing(&wants, None);
-        let Some(placed) = self.land(landing).filter(|placed| !placed.is_empty()) else {
-            return 0;
-        };
-        self.set_note_selection(&placed);
-        count
+        let placed = self.land(landing).unwrap_or_default();
+        if self.select_placed(&placed) { count } else { 0 }
     }
 
     /// ピアノロールの D = **範囲を 1 つ後ろへ複製**する (`docs/plan_range_selection.md` §6)。
@@ -198,14 +220,18 @@ impl AppData {
             rows: sel.lanes.iter().filter_map(row).collect(),
         };
         let landing = self.cur.song_doc.song().plan_note_landing(&copies, Some(&range));
-        // 範囲を 1 つ後ろへ送る。 選択されたノートは範囲から導出されるので、これだけで「複製が新しい選択」になる。
-        if let Some(placed) = self.land(landing)
-            && let Some(t) = self.cur.selection.time.as_mut()
-        {
-            t.start_beat += offset;
-            t.end_beat += offset;
-            self.hold_hidden_note(&placed);
-        }
+        let Some(placed) = self.land(landing) else { return };
+        // 範囲を 1 つ後ろへ送る。 選択されたノートは範囲から導出されるので、これだけで「複製が新しい選択」になる。隣の
+        // クリップに落ちた写しの鍵盤行は、そのクリップのものに付け替える。
+        let moved: HashSet<(ClipKey, ClipKey)> = placed.iter().filter_map(|p| Some((p.from?.clip, p.to.clip))).collect();
+        let song = self.cur.song_doc.song();
+        let rows = range.rows.iter().flat_map(|&(from, pitch)| {
+            let to: Vec<ClipKey> = moved.iter().filter(|m| m.0 == from).map(|m| m.1).collect();
+            (if to.is_empty() { vec![from] } else { to }).into_iter().map(move |clip| (clip, pitch))
+        });
+        let lanes = super::note_selection::key_track_lanes(song, rows);
+        self.set_note_range(TimeSelection::new(sel.start_beat + offset, sel.end_beat + offset, lanes));
+        self.hold_hidden_note(&placed.iter().map(|p| p.to).collect::<Vec<_>>());
     }
 
     /// クリップ `key` の拍 `beat` に `pitch` で置いたノートが実際に取る高さ (Snap on Draw なら、その位置のスケールへ

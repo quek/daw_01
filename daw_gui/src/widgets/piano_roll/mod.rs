@@ -987,6 +987,7 @@ struct NoteDragSession {
     grabbed: NoteKey,
     /// 掴んだノートのクリップごとの、始まりを置ける区間 (掴んだときに 1 回だけ作る)。
     room: common::model::NoteRoom,
+    limits: note_drag::DragLimits,
     /// drag 中の最終 pointer 位置 (M9 Phase 60、 arrangement.rs と同パターン)。
     /// winit は release frame で `pointer.pos` を press 位置に戻すことがあり、 そのまま delta
     /// 計算すると beat_delta = 0 で commit されない / 「元に戻る」 ように見える bug への対策。

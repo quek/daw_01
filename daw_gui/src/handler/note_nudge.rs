@@ -68,7 +68,7 @@ impl AppData {
     }
 
     /// ←/→: 選択ノートを時間軸に移動する。ドラッグと同じく、空きへ出ればクリップが小節単位で伸び、置けない所の手前で
-    /// 全体が止まる ([`common::model::NoteRoom::settle`])。
+    /// 全体が止まる ([`common::model::NoteLimits::settle`])。
     pub(crate) fn nudge_selected_notes_time(&mut self, step: NudgeStep, steps: i32) {
         if steps == 0 {
             return;
@@ -82,7 +82,7 @@ impl AppData {
         let unit = raw.abs().min(self.nudge_beat_unit(NudgeStep::Grid));
         let room = self.cur.song_doc.song().note_room(movable.iter().map(|n| n.key.clip));
         let starts = movable.iter().map(|n| (n.key.clip, n.origin + n.note.start_beat));
-        let delta = room.settle(starts, raw, NoteStop { phase: 0.0, unit: Some(unit) });
+        let delta = room.limits(starts).settle(raw, NoteStop { phase: 0.0, unit: Some(unit) });
         if delta.abs() < 1e-9 {
             return; // 端で止まっている (spurious な undo step を積まない)
         }
@@ -116,7 +116,7 @@ impl AppData {
         }
         // アンカー (最後の 1 音) を主役にする。
         let wants = movable.iter().rev().map(|n| NoteWant {
-            source: NoteSource::Move(n.key),
+            source: NoteSource::Resize(n.key),
             start: n.origin + n.note.start_beat,
             len: Some(n.note.duration_beats + delta),
             pitch: n.note.pitch,
@@ -178,8 +178,7 @@ impl AppData {
             })
             .collect();
         self.cur.song_doc.use_stream_scope(StreamGesture::NoteNudgeMove);
-        let moved: Vec<NoteKey> = entries.iter().map(|&(key, ..)| key).collect();
-        self.place_notes(&NotePlacement::moving(entries));
+        let moved: Vec<NoteKey> = self.place_notes(&NotePlacement::moving(entries)).iter().map(|p| p.to).collect();
         self.follow_nudged_notes();
         self.audition_nudged_notes(&moved);
     }

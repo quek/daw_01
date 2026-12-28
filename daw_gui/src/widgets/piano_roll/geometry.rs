@@ -328,7 +328,7 @@ pub(super) fn note_hit_in(
 /// snap → その差分を全 anchor に適用 (相対関係維持 + anchor 0 が grid に着地)。 anchors が
 /// 空のときは raw を返す (defensive)。
 ///
-/// 最後に、集合の全部が置ける所・最短の長さを割らない所まで **delta を縮める** ([`common::model::NoteRoom::settle`])。
+/// 最後に、集合の全部が置ける所・最短の長さを割らない所まで **delta を縮める** ([`common::model::NoteLimits::settle`])。
 /// 1 音ずつ止めると、端へ押し付けた和音の並びが崩れ、逆へ戻しても元に戻らない。
 fn compute_note_drag_beat_delta(
     nd: &NoteDragSession,
@@ -352,7 +352,8 @@ fn compute_note_drag_beat_delta(
         let stop = NoteStop { phase: -pivot, unit };
         match nd.kind {
             NoteDragKind::ResizeLeft => nd.room.settle_left_edge(starts, delta, stop),
-            _ => nd.room.settle(starts, delta, stop),
+            _ if nd.last_ctrl => nd.limits.copying.settle(delta, stop),
+            _ => nd.limits.moving.settle(delta, stop),
         }
     };
     let slack = || shared_slack(nd.anchors.iter().map(|a| a.len_beats), min_len);
@@ -451,13 +452,13 @@ fn resolve_stretch(
         snap.snap_delta_at_pivot(edge, raw_beat_delta, nd.last_alt, zoom_x_px_per_beat)
     };
     let own = || nd.anchors.iter().filter(|a| !a.linked_dup);
-    let led = own().any(|a| nd.room.sounds(a.id.clip, a.start_beat));
-    let starts = |a: &NoteDragAnchor| {
-        let (lo, hi) = nd.room.bounds(a.id.clip, a.start_beat, led);
-        (lo, hi - MIN_NOTE_LEN)
-    };
-    let spans = own().map(|a| (a.start_beat, a.len_beats, starts(a)));
-    SpanStretch::new(spans, right, edge, delta, MIN_NOTE_LEN)
+    let everywhere = (f64::NEG_INFINITY, f64::INFINITY);
+    let stretch =
+        SpanStretch::new(own().map(|a| (a.start_beat, a.len_beats, everywhere)), right, edge, delta, MIN_NOTE_LEN)?;
+    let notes: Vec<&NoteDragAnchor> = own().collect();
+    let led = notes.iter().any(|a| nd.room.sounds(a.id.clip, a.start_beat));
+    let blocked = |i: usize, to: f64| nd.room.blocked(notes[i].id.clip, notes[i].start_beat, to, led);
+    Some(stretch.settle(notes.iter().map(|a| a.start_beat), MIN_NOTE_LEN, blocked))
 }
 
 /// note_create session の現在の `(start_beat, len_beats, pitch)` を計算
