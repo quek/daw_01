@@ -15,7 +15,7 @@
 //! ([`Song::edit_clip_fades`])。
 
 use super::event_window::{event_piece, join_into, joinable};
-use super::{BEAT_EPS, Clip, ClipContent, ClipFade, ClipKey, EventFade, FadeEdge, Song, TimedEvent, at_or_after, spans_overlap};
+use super::{BEAT_EPS, Clip, ClipContent, ClipFade, ClipKey, EventFade, FadeEdge, Song, TimedEvent, at_or_after, same_beat, spans_overlap};
 
 /// `content` が時間軸を持つ event の列 (audio / video / image) を持つなら `$c.events` で `$then` を、持たないなら `$other` を
 /// 評価する。
@@ -289,7 +289,7 @@ impl Song {
     /// **持ち方は窓の定義から決める**:
     /// - 鳴らし合う素材は、それぞれの窓の端に接する片 (のひと続き) の **take の続き** — 前のクリップは
     ///   窓の末尾で終わる片の隠れている尻を境界の先まで、次のクリップは窓の先頭から始まる片の隠れている
-    ///   頭を境界の手前から鳴らす (張り出しは `Clip::xfade_*`、鳴らすのは `audio_clip_renderer`)。 窓の外の
+    ///   頭を境界の手前から鳴らす (鳴らす量は [`Self::crossfade_overhang`]、鳴らすのは `audio_clip_renderer`)。 窓の外の
     ///   別の片は鳴らさない — content を共有する 2 クリップ (分割の片) で隣の片を 2 回鳴らしていたのを直す。
     /// - 重なる区間は `[境界 - lead, 境界 + tail]` の 1 本で、前の fade-out と次の fade-in がちょうどこの
     ///   区間を覆う。 `lead` / `tail` は `xfade_beats / 2` を上限に、**鳴らせる素材がある分だけ** (take の
@@ -338,6 +338,42 @@ impl Song {
             c.xfade_lead_beats = lead;
         }
         Crossfade { applied: true, changed: true }
+    }
+
+    /// 接している `prev` と `next` の境界で、クロスフェードとして窓の外へ鳴らす長さ (拍) `(prev の先, next の手前)`。
+    ///
+    /// 掛けた印 (`Clip::xfade_*`) は、端を動かす・隣を差し替える・fade を掛け直すなどの後も残るので、鳴らすのは
+    /// [`Self::crossfade_adjacent`] の置いた形のランプが**いま向かい合っているときだけ**。 印だけを見ると、覆うランプの
+    /// 無い所で隣と二重に鳴る。
+    #[must_use]
+    pub fn crossfade_overhang(&self, prev: &Clip, next: &Clip) -> (f64, f64) {
+        let marked = (prev.xfade_tail_beats > 0.0, next.xfade_lead_beats > 0.0);
+        if !(marked.0 || marked.1) {
+            return (0.0, 0.0);
+        }
+        let ramps = (self.ramp_at_window_edge(prev, FadeEdge::Out), self.ramp_at_window_edge(next, FadeEdge::In));
+        let (Some((out_beats, trail)), Some((in_beats, lead))) = ramps else {
+            return (0.0, 0.0);
+        };
+        // 素材の足りない側は張り出さない。 そのとき、相手のランプは丸ごと境界の外にある (長さは比べない: 片方だけ
+        // 伸縮すると変わる)。
+        let whole_outside = |beats: f64, outside: f64| outside > 0.0 && same_beat(beats, outside);
+        if !((trail > 0.0 && lead > 0.0) || whole_outside(out_beats, trail) || whole_outside(in_beats, lead)) {
+            return (0.0, 0.0);
+        }
+        (if marked.0 { trail } else { 0.0 }, if marked.1 { lead } else { 0.0 })
+    }
+
+    /// `clip` の窓の端 `edge` に接する audio の片のランプ `(長さ, 端の外へ張り出している分)`。 重なる片がいくつも接して
+    /// いれば、最も張り出しているもの。
+    fn ramp_at_window_edge(&self, clip: &Clip, edge: FadeEdge) -> Option<(f64, f64)> {
+        let at = edge.of(clip.content_window());
+        let fades = self.clip_contents.get(&clip.content_id)?.audio_events()?.iter().map(TimedEvent::fade);
+        fades
+            .filter(|fade| same_beat(edge.of(fade.span()), at))
+            .map(|fade| fade.ramp(edge))
+            .filter(|ramp| ramp.0 > 0.0)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
     }
 
     /// クリップ `key` の窓の端 (`at_end` = 末尾、`false` = 先頭) で audio の片が鳴っているか (窓に見えている片が
