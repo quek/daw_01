@@ -6,7 +6,7 @@ use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent};
 use crate::event_launcher::LauncherEvent;
-use crate::view::shortcuts;
+use crate::view::{push_event, shortcuts};
 
 /// r.md #87: View メニューに出すランチャー帯の見せ方 3 項目 (計画書 Q5-b)。
 /// 並びは `LauncherLayout::cycle` の巡回順と揃える (メニューとキーで順序が
@@ -28,9 +28,7 @@ fn event_item<'a>(
 ) {
     m.item_with(daw_ui_core::MenuItemSpec {
         label,
-        on_click: Box::new(move |ui| {
-            ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(event)));
-        }),
+        on_click: Box::new(move |ui| push_event(ui, event)),
         enabled: true,
         shortcut_hint: shortcuts::shortcut_hint(shortcut),
     });
@@ -93,11 +91,7 @@ fn recent_open_item<'a>(
         .or_else(|| path.to_str())
         .unwrap_or("(unreadable file name)");
     let path = path.to_path_buf();
-    m.item(label, move |ui| {
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.handle_event(AppEvent::OpenRecent(path))
-        }));
-    });
+    m.item(label, move |ui| push_event(ui, AppEvent::OpenRecent(path)));
 }
 
 /// File メニュー先頭に cascade なしで直接並べる「最近保存した」件数 (r.md #111)。

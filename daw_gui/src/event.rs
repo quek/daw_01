@@ -1681,17 +1681,6 @@ pub enum AppEvent {
 }
 
 impl AppEvent {
-    /// r.md #29: この event が undo step (Song snapshot) を積んだとき、 履歴
-    /// リストに出す **日本語ラベル**。 「command → 名前」 の SSoT。
-    ///
-    /// - 編集 (undoable) event には具体的な名前を与える。
-    /// - 非編集 event (transport / 選択 / view / IPC / 高頻度 tick 等) は
-    ///   snapshot を積まないのでラベルは記録されない → catch-all `"編集"` で足りる。
-    ///   万一ラベル漏れの編集 event があっても catch-all が名前を保証する
-    ///   (= 履歴が空欄にならない graceful degradation)。
-    ///
-    /// `begin_event` が **全 event** で呼ぶので安価であること (heap を持たない
-    /// `&'static str` の純 match)。
     /// この event が向く project (`docs/plan_project_tabs.md` §5.1)。子プロセスからの
     /// protocol event は `project` / `device.project` を載せているので、`handle_event` は
     /// それが **アクティブでないタブ** 宛なら `with_project` でそのタブへ配る。
@@ -1713,6 +1702,28 @@ impl AppEvent {
         }
     }
 
+    /// 画面からの操作で、表示中のタブを替えうるもの (閉じる / 終了は、保存を聞くタブへ替える)。view は
+    /// `view::push_event` で送る。
+    #[must_use]
+    pub(crate) fn may_switch_tab(&self) -> bool {
+        use AppEvent as E;
+        matches!(
+            self,
+            E::Tab(_) | E::New | E::OpenRecent(_) | E::Quit(_) | E::DirtyGuardSave | E::DirtyGuardDiscard | E::RecoveryRestore(_)
+        )
+    }
+
+    /// r.md #29: この event が undo step (Song snapshot) を積んだとき、 履歴
+    /// リストに出す **日本語ラベル**。 「command → 名前」 の SSoT。
+    ///
+    /// - 編集 (undoable) event には具体的な名前を与える。
+    /// - 非編集 event (transport / 選択 / view / IPC / 高頻度 tick 等) は
+    ///   snapshot を積まないのでラベルは記録されない → catch-all `"編集"` で足りる。
+    ///   万一ラベル漏れの編集 event があっても catch-all が名前を保証する
+    ///   (= 履歴が空欄にならない graceful degradation)。
+    ///
+    /// `begin_event` が **全 event** で呼ぶので安価であること (heap を持たない
+    /// `&'static str` の純 match)。
     pub fn undo_label(&self) -> &'static str {
         use AppEvent as E;
         match self {

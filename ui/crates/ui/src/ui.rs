@@ -21,7 +21,7 @@ use daw_ui_renderer::{
 };
 
 use crate::clipboard::ClipboardProvider;
-use crate::edit::Edit;
+use crate::edit::{Edit, EditQueue};
 use crate::id::WidgetId;
 use crate::input::{DroppedFiles, FrameInput, ImeEvent, PointerFrame};
 use crate::key_grab::{GrabbedKey, KeyGrab};
@@ -454,8 +454,8 @@ impl<M: ?Sized + 'static> UiHost<M> {
     /// `f` は `(&model, &mut Ui)` を受け取り、ウィジェットを呼び出して UI を組む。
     /// 内部動作:
     /// 1. scene を積みつつ edits を収集 (build クロージャは古い model 値で 1 度だけ実行)
-    /// 2. 収集した edits を `&mut model` に apply (forward mutation のみ)。順は prelude
-    ///    ([`Ui::push_prelude_edit`](crate::edit)) → 通常 ([`Ui::push_edit`])、それぞれ push 順
+    /// 2. 収集した edits を `&mut model` に apply (forward mutation のみ)。順は prelude → 通常 ([`Ui::push_edit`]) →
+    ///    epilogue、それぞれ push 順 ([`crate::edit`])
     /// 3. **M8**: clipboard write / file dialog 同期実行 / dialog 結果クリーンアップ
     /// 4. edits / focus 変化があった場合は `redraw_request` を呼ぶ
     ///    → 次フレームで apply 後の値で再描画される (immediate-mode + Edit queue の必然対処)
@@ -537,8 +537,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
     ///
     /// 挙動の特徴:
     /// - 戻り値の `Vec<Edit<M>>` は **apply されていない**。 caller が `apply` を呼ぶ責任を負う。
-    ///   並びがそのまま適用順: prelude ([`Ui::push_prelude_edit`](crate::edit)、push 順) → 通常
-    ///   ([`Ui::push_edit`]、push 順)。 caller は並べ替えずに先頭から apply すること。
+    ///   並びがそのまま適用順 (prelude → 通常 → epilogue。[`crate::edit`])。 caller は並べ替えずに先頭から apply すること。
     /// - **自動 `request_redraw` は呼ばれない**。 caller が edits 検出時と、渡した
     ///   [`FrameInput::input_backlog`] が立っているとき (持ち越した入力が残っている) に手動で
     ///   `WindowBackend::request_redraw` を呼ぶ責任を負う。
@@ -579,7 +578,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
     where
         F: for<'a> FnOnce(&'a M, &mut Ui<'a, M>),
     {
-        let mut edits: Vec<Edit<M>> = Vec::new();
+        let mut edits = EditQueue::new();
         let FrameInput { pointer, keyboard, ime, file_drop, file_hover, input_backlog: _, now } = input;
         let now = now.unwrap_or_else(std::time::Instant::now);
         let mut keyboard_events = keyboard;
@@ -767,7 +766,6 @@ impl<M: ?Sized + 'static> UiHost<M> {
             state: &mut self.state,
             scene,
             edits: &mut edits,
-            prelude_len: 0,
             pointer: effective_pointer,
             pointer_raw: pointer,
             modal_capturing,
@@ -903,7 +901,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             // daw_01 r.md #122: press の所有者は release で終わる ([`crate::click`])。
             self.pointer_claims.end_press();
         }
-        edits
+        edits.into_apply_order()
     }
 }
 
@@ -930,11 +928,7 @@ pub struct Ui<'a, M: ?Sized + 'static> {
     control_font_size: f32,
     state: &'a mut HashMap<WidgetId, Box<dyn WidgetState>>,
     scene: &'a mut Scene,
-    /// このフレームに積まれた Edit。先頭 [`Self::prelude_len`] 個が prelude
-    /// ([`Ui::push_prelude_edit`](crate::edit))、残りが通常 ([`Ui::push_edit`]) で、この並びが適用順。
-    pub(crate) edits: &'a mut Vec<Edit<M>>,
-    /// `edits` の先頭にある prelude の個数 (prelude は通常の Edit より先に適用される)。
-    pub(crate) prelude_len: usize,
+    pub(crate) edits: &'a mut EditQueue<M>,
     /// widget が読む pointer。`modal_capturing` 中の background 描画 (`drawing_in_popup ==
     /// false`) では `masked_pointer` に差し替わり (pos = None / 全 button false / scroll 0)、
     /// `popup_layer` の body 内 (`drawing_in_popup == true`) では `pointer_raw` に戻る。
@@ -1462,12 +1456,6 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     /// body / 内部 internal traversal は別 API) では遮断しない。
     fn keyboard_blocked_by_modal(&self) -> bool {
         self.modal_capturing_keyboard && !self.drawing_in_popup
-    }
-
-    /// エディットを Scene に積む (外部 widget extension で利用可能)。
-    /// 同じフレームの [`Ui::push_prelude_edit`](crate::edit) の Edit より後に適用される。
-    pub fn push_edit(&mut self, edit: Edit<M>) {
-        self.edits.push(edit);
     }
 
     /// M11 Phase 52: `wid` が前フレームの描画 (= `with_widget_node` 経由) に登場していたかを返す。

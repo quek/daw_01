@@ -182,7 +182,6 @@ FN-NESTING | daw_gui/src/widgets/arrangement/mod.rs::fold_arrangement_clip_hash 
 #    いつ消えるか: **未起票**。#76 の完了報告でユーザーへ起票を提案する。
 FN-NESTING | daw_gui/src/view/audio_editor.rs::draw                                    | 8/92  | 巨大 draw。未起票
 FN-NESTING | daw_gui/src/view/arrangement_view.rs::draw                                | 8/42  | 巨大 draw。未起票
-FN-NESTING | daw_gui/src/view/recovery_modal.rs::draw                                  | 7/8   | 巨大 draw。未起票
 
 # 3. IPC / イベント / ショートカットの巨大 match。
 #    `loop` → `match メッセージ` → `if 状態` → `for 対象` と下がる。variant ごとの

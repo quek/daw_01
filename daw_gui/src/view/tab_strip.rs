@@ -17,12 +17,13 @@ use std::time::{Duration, Instant};
 
 use common::protocol::ProjectKey;
 use daw_ui_core::widgets::drag_in_rect::DragKind;
-use daw_ui_core::{Edit, Ui, WidgetId};
+use daw_ui_core::{Ui, WidgetId};
 use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent};
 use crate::app_types::PROJECT_XFER_DRAG_KIND;
 use crate::event_tabs::TabEvent;
+use crate::view::push_event;
 
 /// タブ帯の高さ (2 タブ以上のとき)。
 pub const TAB_H: f32 = 26.0;
@@ -127,9 +128,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     {
         let st: &mut TabStripState = ui.widget_state(state_id());
         st.sprung = Some(k);
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.handle_event(AppEvent::Tab(TabEvent::Switch(k)));
-        }));
+        push_event(ui, AppEvent::Tab(TabEvent::Switch(k)));
     }
     // hover の**経過で何かが変わる間だけ**描き続ける (spring-loaded で切り替わるまで)。出たあとも要求し続けると、タブの上にポインタを置いたままにしただけで
     // アイドル省電力 (r.md #49) が効かなくなる。
@@ -161,9 +160,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     let used = tabs.last().map_or(area.x + PAD_X, |(_, r)| r.x + r.w + TAB_GAP);
     let empty = Rect { x: used, y: area.y, w: (area.x + area.w - used).max(0.0), h: area.h };
     if empty.w > 0.0 && ui.take_double_click_in_rect(empty).is_some() {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            app.handle_event(AppEvent::Tab(TabEvent::New));
-        }));
+        push_event(ui, AppEvent::Tab(TabEvent::New));
     }
 }
 
@@ -202,16 +199,12 @@ fn draw_tab(
             2 => TabEvent::CloseOthers(key),
             _ => TabEvent::CloseAll,
         };
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.handle_event(AppEvent::Tab(ev));
-        }));
+        push_event(ui, AppEvent::Tab(ev));
     });
 
     // ✕ (先に取る: ここで消費すれば下のドラッグ / 切替が始まらない)。
     if has_close && ui.take_primary_press_in_rect(close_rect).is_some() {
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.handle_event(AppEvent::Tab(TabEvent::Close(key)));
-        }));
+        push_event(ui, AppEvent::Tab(TabEvent::Close(key)));
     }
 
     // クリック = 切替、ドラッグ = 並べ替え (同じ press から始まる)。
@@ -221,9 +214,7 @@ fn draw_tab(
                 let st: &mut TabStripState = ui.widget_state(state_id());
                 st.drag = Some((key, false));
                 if !active {
-                    ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                        app.handle_event(AppEvent::Tab(TabEvent::Switch(key)));
-                    }));
+                    push_event(ui, AppEvent::Tab(TabEvent::Switch(key)));
                 }
             }
             DragKind::Continuing => {
@@ -244,9 +235,7 @@ fn draw_tab(
                     let to = insert_index(tabs, drag.current.0);
                     // 自分より右へ落とすときは自分が抜けるぶん 1 つ詰める。
                     let to = if to > i { to - 1 } else { to };
-                    ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                        app.handle_event(AppEvent::Tab(TabEvent::Move { key, to }));
-                    }));
+                    push_event(ui, AppEvent::Tab(TabEvent::Move { key, to }));
                 }
             }
         }

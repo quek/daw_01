@@ -13,6 +13,7 @@ use daw_ui_platform::PhysicalSize;
 use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent, DirtyGuardAction};
+use crate::view::push_event;
 use crate::view::shortcuts::{CONFIRM_NO, CONFIRM_YES, shortcut_hint};
 
 const PANEL_W: f32 = 460.0;
@@ -120,15 +121,11 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
             ) || ui.take_shortcut(CONFIRM_YES)
             {
                 // **ここで `close_modal` を呼ばない。** 呼ぶと `Ui::modal` の close 検出が
-                // 同じフレームに `on_close` (= `DirtyGuardCancel`) を積み、それが
-                // **この edit の後** に走る。終了シーケンスの「保存せず終了」は次の未保存タブの
-                // 確認を `dirty_guard` に再武装するので、その Cancel に消されて
-                // **2 つ目以降のタブを一切聞かないまま止まる** (実機で発覚)。
+                // 同じフレームに `on_close` (= `DirtyGuardCancel`) を積む。答えはタブを替えうるので
+                // フレームの最後に効き (`push_event`)、その前に Cancel が保留を消して、答えが捨てられる。
                 // 閉じるのは状態が SSoT — `dirty_guard` が `None` になったフレームに
                 // この関数の冒頭が閉じる。
-                ui.push_edit(Edit::mutate(|app: &mut AppData| {
-                    app.handle_event(AppEvent::DirtyGuardSave)
-                }));
+                push_event(ui, AppEvent::DirtyGuardSave);
             }
 
             if ui.button_at_clicked(
@@ -138,9 +135,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
             ) || ui.take_shortcut(CONFIRM_NO)
             {
                 // `close_modal` は呼ばない (上の理由。閉じるのは状態が SSoT)。
-                ui.push_edit(Edit::mutate(|app: &mut AppData| {
-                    app.handle_event(AppEvent::DirtyGuardDiscard)
-                }));
+                push_event(ui, AppEvent::DirtyGuardDiscard);
             }
 
             if ui.button_at_clicked(
@@ -149,9 +144,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
                 Rect { x: cancel_x, y: btn_y, w: BTN_CANCEL_W, h: BTN_H },
             ) {
                 // `close_modal` は呼ばない (上の理由。閉じるのは状態が SSoT)。
-                ui.push_edit(Edit::mutate(|app: &mut AppData| {
-                    app.handle_event(AppEvent::DirtyGuardCancel)
-                }));
+                push_event(ui, AppEvent::DirtyGuardCancel);
             }
         },
     );
