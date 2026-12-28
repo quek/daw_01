@@ -218,7 +218,7 @@ fn generator_shape(kind: &common::model::ModSourceKind, n: usize, from: f64) -> 
 /// 無し)、それ以外は再生位置の 1 つ。
 fn source_times(cx: &ModBodyCtx<'_>, src: &ModSourceRow) -> Vec<ModTime> {
     if src.kind.retrigger() == Some(common::model::RetriggerMode::Note) {
-        return owner_track_voices(cx.app, src.id)
+        return owner_track_voices(cx.app, src.id, cx.secs)
             .map(|v| ModTime::at_note(cx.beat, cx.secs, v.on_beat, v.on_secs, v.off_secs))
             .collect();
     }

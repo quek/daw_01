@@ -1022,6 +1022,7 @@ fn render_loop(
             follower_hists: &w.schedule.follower_hists,
             env_of_slot: &follower_env_of_slot,
             scratch: &w.scratch,
+            recording_lanes: None,
         };
         w.mod_tick.run_buffer(song, &w.song_index, rows, playhead, frames as u32, sample_rate, inputs);
         let transport = BufferTransport {

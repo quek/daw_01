@@ -726,6 +726,7 @@ impl ProjectRt {
             follower_hists: &self.cached_schedule.follower_hists,
             env_of_slot: &self.follower_maps.env_of_slot,
             scratch: &self.scratch,
+            recording_lanes: Some(&self.recording_lanes),
         };
         let rows = self.launcher.rows();
         self.mod_tick.run_buffer(song, &self.song_index, rows, playhead, frames, sample_rate, inputs);
