@@ -449,27 +449,4 @@ mod tests {
         let starts: Vec<f64> = notes.iter().map(|n| n.start_beat).collect();
         assert_eq!(starts, vec![0.0, 8.0]);
     }
-
-    /// 歌のノートを消すと、本文からもその字が抜け、残ったノートの字はずれない。
-    #[test]
-    fn 歌のノートを消すと本文の字も抜ける() {
-        let (mut app, a, _) = app_selecting_across_two_clips();
-        app.edit_song(|song| {
-            let note = |id: u32, lyric: &str| Note {
-                id,
-                start_beat: f64::from(id),
-                duration_beats: 1.0,
-                pitch: 60,
-                lyric: Some(lyric.into()),
-                ..Note::default()
-            };
-            let notes = vec![note(1, "さ"), note(2, "く"), note(3, "ら")];
-            let content = MidiContent { notes, next_note_id: 4, lyric_text: "さくら".into(), ..Default::default() };
-            song.clip_contents.insert(101, ClipContent::Midi(content));
-        });
-        app.delete_notes(&[NoteKey { clip: a, note: 2 }]);
-        let Some(ClipContent::Midi(content)) = app.cur.song_doc.song().clip_contents.get(&101) else { panic!("midi") };
-        assert_eq!(content.lyric_text, "さら");
-        assert_eq!(content.notes.iter().map(|n| n.lyric.as_deref()).collect::<Vec<_>>(), [Some("さ"), Some("ら")]);
-    }
 }

@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::lyric_text::{SungText, recompose};
+use crate::lyric_text::reflow;
 
 use super::note_overlap::end_of;
 use super::note_room::{ClipRoom, Span};
@@ -266,8 +266,8 @@ impl Song {
     /// - 同じ中身の同じノートを何度動かそうとしても、効くのは先に来た 1 つ。写しは、行き先まで同じものだけ 1 つになる。
     /// - 同じ高さで重なったら、いま置いた方が残る ([`resolve_visible_overlaps`])。
     /// - 窓が広がるのは、いま置いたノートのためだけ。高さだけ・短くするだけでは広がらない。
-    /// - 隣のクリップへ移るノートは、歌詞の本文の字 ([`crate::lyric_text::recompose`]) と、置いた時点のコードの記録も
-    ///   一緒に移る。
+    /// - 隣のクリップへ移るノートは、置いた時点のコードの記録も一緒に移る。歌詞の本文はどのクリップも変えず、かなを本文から
+    ///   流し直す ([`crate::lyric_text::reflow`]。本文の無いクリップでは、ノートのかなのまま)。
     pub fn plan_note_landing(&self, wants: &[NoteWant], range: Option<&RangeCopy>) -> Result<NoteLanding, NoteBlocked> {
         let mut homes = Homes::new(self);
         let found = self.find_sources(wants, &mut homes);
@@ -445,7 +445,6 @@ impl Song {
             let moves = moves.remove(id).unwrap_or_default();
             written.insert(*id, edit_notes(&mut content.notes, moves, Note::clone_from));
         }
-        let mut origins: HashMap<ContentId, HashMap<u32, (ContentId, u32)>> = HashMap::new();
         for put in puts {
             let mut note = put.same_as.map_or(put.note.id, |i| landing.placed[i].to.note);
             if let Some(content) = after.get_mut(&put.content_id)
@@ -456,16 +455,13 @@ impl Song {
                 note = content.alloc_note_id();
                 content.notes.push(Note { id: note, ..put.note.clone() });
                 written.entry(put.content_id).or_default().push(note);
-                if let Some(source) = put.source {
-                    origins.entry(put.content_id).or_default().insert(note, (put.from_content, source.note));
-                }
             }
             landing.placed.push(PlacedNote { from: put.source, to: NoteKey { clip: put.clip, note } });
         }
         for (id, content) in &mut after {
             resolve_visible_overlaps(&mut content.notes, &written[id], &self.content_windows(*id, &landing.windows));
+            reflow(self.clip_contents.get(id).and_then(ClipContent::notes).unwrap_or_default(), content);
         }
-        self.carry_lyrics(&mut after, &origins);
         let alive: HashSet<(ContentId, u32)> =
             after.iter().flat_map(|(id, c)| c.notes.iter().map(move |n| (*id, n.id))).collect();
         let mut moved: Vec<Moved> = Vec::new();
@@ -537,30 +533,6 @@ impl Song {
         self.viewers(id, grown).map(|(.., window)| window).collect()
     }
 
-    /// 歌詞の本文を、置いた後のノートの並びに合わせて組み直す。`origins` = 中身ごとの、足したノートの元。
-    fn carry_lyrics(
-        &self,
-        after: &mut BTreeMap<ContentId, MidiContent>,
-        origins: &HashMap<ContentId, HashMap<u32, (ContentId, u32)>>,
-    ) {
-        let from = origins.values().flat_map(|o| o.values().map(|(id, _)| *id));
-        let ids: BTreeSet<ContentId> = after.keys().copied().chain(from).collect();
-        let before: HashMap<ContentId, SungText<'_>> = ids
-            .into_iter()
-            .filter_map(|id| match self.clip_contents.get(&id) {
-                Some(ClipContent::Midi(content)) if !content.lyric_text.is_empty() => Some((id, SungText::new(content))),
-                _ => None,
-            })
-            .collect();
-        if before.is_empty() {
-            return;
-        }
-        let none = HashMap::new();
-        for (id, content) in after {
-            recompose(*id, content, &before, origins.get(id).unwrap_or(&none));
-        }
-    }
-
     /// 鳴るクリップが変わるノートの、置いた時点のコードの記録を、先のクリップへ写す。
     fn carry_basis(&self, moved: &[Moved], landing: &mut NoteLanding) {
         let mut records: HashMap<ClipKey, Option<&ClipChordBasis>> = HashMap::new();
@@ -624,7 +596,7 @@ impl Song {
     }
 
     /// クリップ `key` の中身のノートを、窓も持ち主も変えずに書き換える (クオンタイズ・消す・結合)。`f` は書いたノートの id を
-    /// 返し (`None` = 何も変えない)、同じ高さで重なったらそちらが残る。歌詞の本文は、残ったノートの並びに合わせる。
+    /// 返し (`None` = 何も変えない)、同じ高さで重なったらそちらが残る。歌詞の本文は変えず、残ったノートへかなを流し直す。
     /// 書いたら `true`。
     pub fn rewrite_notes(&mut self, key: ClipKey, f: impl FnOnce(&mut Vec<Note>) -> Option<Vec<u32>>) -> bool {
         let Some(id) = self.clip_by_key(key).map(|c| c.content_id) else { return false };
@@ -632,9 +604,8 @@ impl Song {
         let mut content = content.clone();
         let Some(written) = f(&mut content.notes) else { return false };
         resolve_visible_overlaps(&mut content.notes, &written, &self.content_windows(id, &[]));
-        let mut after = BTreeMap::from([(id, content)]);
-        self.carry_lyrics(&mut after, &HashMap::new());
-        self.clip_contents.extend(after.into_iter().map(|(id, content)| (id, ClipContent::Midi(content))));
+        reflow(self.clip_contents.get(&id).and_then(ClipContent::notes).unwrap_or_default(), &mut content);
+        self.clip_contents.insert(id, ClipContent::Midi(content));
         true
     }
 
@@ -847,27 +818,15 @@ mod tests {
         assert!(song.clip_notes(&song.tracks[0].clips[0]).iter().all(|n| !n.muted));
     }
 
-    /// 隣のクリップへ移ったノートと一緒に、歌詞の本文の字と、置いた時点のコードの記録も移る。
+    /// 隣のクリップへ移ったノートと一緒に、置いた時点のコードの記録も移る。
     #[test]
-    fn 歌詞の字とコードの記録も隣へ移る() {
+    fn コードの記録も隣へ移る() {
         let mut song = song(&[(1, 0.0, 4.0, 0.0), (2, 4.0, 4.0, 0.0)], &[(0.0, 1.0, 60), (1.0, 1.0, 60)]);
-        for (clip, text) in [(0, "雪"), (1, "あい")] {
-            let id = song.tracks[0].clips[clip].content_id;
-            let Some(ClipContent::Midi(content)) = song.clip_contents.get_mut(&id) else { panic!("midi") };
-            content.lyric_text = text.into();
-            content.lyric_readings.insert("雪".into(), "ゆき".into());
-            crate::lyric_text::apply(content);
-        }
         let record = |note_id, lineage| NoteChordBasis { note_id, lineage, chord: Chord::default() };
         song.tracks[0].clips[0].chord_basis.notes = vec![record(1, 7), record(1, 9), record(2, 7)];
         song.tracks[0].clips[1].chord_basis.notes = vec![record(1, 7)];
         let landing = song.plan_note_landing(&[put(1, 2, 4.5, 0.5), put(1, 1, 6.0, 1.0)], None).expect("置ける");
         let placed = song.land_notes(landing);
-        let text = |clip: usize| match &song.clip_contents[&song.tracks[0].clips[clip].content_id] {
-            ClipContent::Midi(content) => content.lyric_text.as_str(),
-            _ => "",
-        };
-        assert_eq!((text(0), text(1)), ("", "あきいゆ"));
         let [ki, yu] = placed[..] else { panic!("2 つ") };
         assert_eq!(
             song.tracks[0].clips[1].chord_basis.notes,

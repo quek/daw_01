@@ -112,8 +112,6 @@ impl AppData {
         if !changes.is_empty() {
             self.ui_ephemeral.status_message = changes.join("・");
         }
-        // 本文が変わると、助詞の「は」「へ」を聞いた文節も変わりうる。
-        self.request_lyric_readings();
         Some(written)
     }
 

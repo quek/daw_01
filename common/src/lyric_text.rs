@@ -20,10 +20,6 @@ use std::ops::Range;
 
 use crate::model::Note;
 
-mod recompose;
-
-pub use recompose::{SungText, recompose};
-
 /// 本文の 1 かたまり。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LyricUnit {
@@ -476,6 +472,25 @@ pub fn apply(content: &mut crate::model::MidiContent) -> bool {
         }
     }
     !updates.is_empty()
+}
+
+/// ノートを足し引き・移動した後 (`was` → `now`)、本文を変えずに、かなを前から流し直す。変えるのは、受け持つ字が変わった
+/// ノートだけ (手で直したかなは、関係の無い編集では戻らない)。本文が足りずに余ったノートは、今のかなのまま。
+pub fn reflow(was: &[Note], now: &mut crate::model::MidiContent) {
+    let ids = |notes: &[Note]| sung_order(notes).iter().map(|n| n.id).collect::<Vec<_>>();
+    let was = ids(was);
+    if now.lyric_text.is_empty() || was == ids(&now.notes) {
+        return;
+    }
+    let was: std::collections::HashMap<u32, usize> = was.into_iter().zip(0..).collect();
+    let mut al = align(&now.lyric_text, &now.lyric_readings, &now.notes);
+    al.pairs.retain(|(id, slot)| was.get(id) != Some(slot));
+    let mut updates: std::collections::HashMap<u32, String> = lyric_updates(&al, &now.notes).into_iter().collect();
+    for n in &mut now.notes {
+        if let Some(kana) = updates.remove(&n.id) {
+            n.lyric = Some(kana);
+        }
+    }
 }
 
 /// ノートの歌詞を `(id, 歌詞)` で直したときに、本文へ書き戻す (本文が空なら何もしない)。書き戻せない

@@ -741,12 +741,7 @@ impl AppData {
 
     /// [`common::model::Song::rewrite_notes`] を 1 つの編集として行う。書いたら `true`。
     pub(crate) fn rewrite_clip_notes(&mut self, key: ClipKey, f: impl FnOnce(&mut Vec<Note>) -> Option<Vec<u32>>) -> bool {
-        let written = self.edit_song_checked(|song| song.rewrite_notes(key, f));
-        if written {
-            // 本文が変わると、助詞の「は」「へ」を聞いた文節も変わりうる。
-            self.request_lyric_readings();
-        }
-        written
+        self.edit_song_checked(|song| song.rewrite_notes(key, f))
     }
 
     /// クリップの **content 原点** の song-absolute 拍。content-local note ⇄
