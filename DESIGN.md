@@ -119,21 +119,19 @@ event 名は **generation** 込みで、旧世代の依頼や signal が新 pool
 ### daw_audio エンジン
 
 - **live と export は同じ render 関数**: `graph/execute.rs::render_master_buffer` =
-  clear → pass-1 dispatch → schedule 実行 → master fx chain → master gain。
+  schedule (トラックと合流の依存グラフ) → master fx chain → master gain。
   WAV export / bounce も同経路 (master limiter がエクスポートに乗らない、という
   非対称は構造的に起きない)。metronome / panic declick だけが live 側。
 - **値更新 vs topology の分離**: volume / pan / send gain / BPM scrub 等は song
   snapshot の clone-mutate-store のみ (graph 再 compile なし)。topology 変更
-  (LoadSong) の再 compile では `Schedule::adopt_state_from` が PDC DelayLine
-  (`DelayKey` = track_id) と follower env (`ModSource.id`) を旧 schedule から
+  (LoadSong) の再 compile では `Schedule::adopt_state_from` が遅延線・ノートの待ち列・
+  follower env などの走行状態を、Song の安定 id を鍵に旧 schedule から
   install 時 `mem::swap` で移送 (alloc/free 0) — fader drag 中に補償パスが
   ミュートされたり follower が段差を出したりしない。
-- PDC は plugin 報告 latency + sidechain の staging lag (consumer が走る pass で決まる: pass 1 は
-  1 buffer、pass 2 は 0) を算入して全経路の位相を揃える。pass 1 の consumer は
-  `input_delay_per_track`、pass 2 (bus) の consumer は `ApplyDelay(BusScAlign)` で main を揃える
-  ([plan_rack_native_devices.md](docs/plan_rack_native_devices.md) §8.3.3)。
+- 遅延補正: 信号 (音・ノート・鍵) はどれも「曲の位置からの遅れ」を持ち、合流する所と同じ device に届く所で一番遅いものに
+  揃える。規則と、前のブロックを読む例外は `daw_audio/src/graph/compile/wires.rs` の module doc。
 - モジュール: `engine.rs` (状態 + transport 駆動) / `graph/{compile,schedule,execute,
-  delay_line,port_buffer,follower}.rs` / `native_dsp/` と `graph/native.rs` (内蔵 device の DSP と
+  delay_line,note_delay,follower}.rs` / `native_dsp/` と `graph/native.rs` (内蔵 device の DSP と
   チェーン op、[plan_rack_native_devices.md](docs/plan_rack_native_devices.md) §8) / `mixer.rs`
   (track scratch と volume / pan) / `metronome.rs` / `sequencer.rs` / `export.rs` / `audio_worker.rs` /
   `audio_clip_renderer.rs`。

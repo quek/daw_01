@@ -206,10 +206,9 @@ build / clippy + clip_rename/video smoke)。**S8 実機 sign-off 完了 = arch-r
 - **値更新 vs topology 分離**: SetTrackVolume/Pan/SendGain/SetSongBpm 等は song snapshot
   差し替えのみで `compile_schedule` を走らせない。topology 変更 (LoadSong) の再 compile 時は
   `Schedule::adopt_state_from(old)` で DelayLine / FollowerSlot を stable key
-  (track_id, device_id / mod_source_id) で移送 (delay 長不変のもののみ、変わったものはリセット)。
+  (track_id, device_id / mod_source_id) で移送 (遅れの長さが変わっても、過去の音を写して続ける)。
 - **cpal 0.17 へ更新** + RT 優先度の方針の SSoT を自プロセスに持つ (今は `common::rt_thread`)。
-- sidechain tap: leaf 宛 tap の 1-buffer lag を `input_delay_per_track` に算入して位相統一
-  (依存 wave 分割 dispatch は将来課題として docs に明記)。
+- sidechain tap: 位置を揃える規則は `graph/compile/wires.rs` (2026-12-28 に作り直し。鍵は同じブロックで読む)。
 - engine.rs 分割: schedule 実行 + mix helpers → `graph/execute.rs`、strip 適用
   (equal-power pan/volume/peak の二重インライン) を関数化して `mixer.rs` へ、metronome →
   独立 module。stale module doc (「PR3 stub」) と dead `reduce_master` を削除。

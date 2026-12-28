@@ -15,9 +15,9 @@
 //! - `ChainBegin`: バス := parallel 入力のコピー (各 chain は同じ入力を受ける)。 r.md #112 の
 //!   `Split` (帯域分割 / Mid-Side) では chain k が `ParallelBegin` で `band_split::Splitter` が
 //!   作った k 番目の出力を受け、 出力数を超える chain は素通し入力のまま。
-//! - `ChainEnd`: 並列 PDC の delay → post-fx snapshot → chain の gain/pan/mute →
-//!   post-fader snapshot → sum に加算。MIDI は「この chain の中で note_out device が
-//!   バスを置換した」ときだけ merged に寄与する。
+//! - `ChainEnd`: post-fx snapshot → chain の gain/pan/mute → post-fader snapshot → 並列 PDC の
+//!   delay → sum に加算。MIDI は「この chain の中で note_out device がバスを置換した」ときだけ
+//!   merged に寄与する。
 //! - `ParallelEnd`: バス := sum。MIDI := 置換した chain があれば merged (time 順)、無ければ
 //!   parallel 入力の素通し。
 //! - **素材の音だけを描く Parallel** (`RenderScope::Sources`、compile が [`ParallelScratch::sources`] に焼く):
@@ -26,10 +26,13 @@
 //!   最大 latency ぶん遅らせる) + chain 出力の和。入力は 1 回だけ通り、chain の中の音源はそのまま足される。
 //! - `Native` (r.md #129): 内蔵 device をバスへその場で適用する (audio 置換・MIDI 素通し、
 //!   `graph::native::run_native`)。bypass 中でも op は出ていて、実効の ON/OFF は block 頭で解決する。
+//! - device の手前の `DelayAudio` / `Key` と、plugin が持つノートの遅延 (`note_delay`) は、その device に届く音・鍵・ノートを
+//!   一番遅い者に揃える (遅らせる量は `program_build` が位置から決める)。
 //!
 //! RT 規約: 確保・ロック・I/O なし。scratch は compile 時に Parallel / chain / 内蔵 device ごとに
 //! 1 slot ずつ確保済み。
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use common::model::{AutomationTarget, Device, LoopRegion, ParamStoreAt, Song, SplitEdge, TrackBuiltinParam};
@@ -38,13 +41,15 @@ use common::process_data::EventKind;
 use common::song_index::{ParamStore, SongIndex};
 
 use crate::engine::{PairLease, PluginRefs};
-use crate::graph::DelayLine;
 use crate::graph::band_split::Splitter;
-use crate::graph::native::{NativeIo, NativeScratch};
-use crate::graph::schedule::KeyIndex;
+use crate::graph::delay_line::{Delay, DelayLine};
+use crate::graph::mix::{deliver_key, resolve_program_tap};
+use crate::graph::native::{NativeIo, NativeScratch, ScMode, ScStage};
+use crate::graph::note_delay::NoteDelay;
+use crate::graph::schedule::{BufRef, KeyIndex};
 use crate::graph::voices::{VoiceTable, path_through};
 use crate::launcher::TrackRows;
-use crate::mixer::{MAX_EVENTS, MAX_FRAMES};
+use crate::mixer::{MAX_EVENTS, MAX_FRAMES, add_into};
 use crate::sequencer::{NoteTransition, TimedNoteEvent};
 use common::mod_plane::ModTickPlaneRef;
 
@@ -52,19 +57,19 @@ use common::mod_plane::ModTickPlaneRef;
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChainOp {
     /// plugin を現在のバスへ dispatch する (bypass 中の device は compile が落とす)。
-    /// `own_prefx_ports`: bit k = aux 入力 port k が **自 track の Pre-FX** (この device が
-    /// その点より手前なら、チェーンの頭の音) を key にする。 他 track / chain の tap は schedule の
-    /// `SidechainTap` が事前に staging するが、 自 track の Pre-FX は同じ pass の snapshot を
-    /// ここで直接載せる (lag 0、依存辺なし)。
     Plugin {
         device_id: u64,
         ports: PortConfig,
-        own_prefx_ports: u8,
         /// r.md #117: この plugin のボイス表 (`ChainProgram::voices` の index)。
         voice_slot: u32,
     },
     /// 鳴らさない plugin (バイパス中)。届かない note-off を覚えるだけ (`VoiceTable::skip`)。
     SkipNotes { voice_slot: u32 },
+    /// 現在のバスの音を遅らせる (ノートの遅れは受け取る側が持つ — [`NoteInput::delay`] / [`ChainScratch::notes`])。
+    DelayAudio(Delay),
+    /// 同じ program の音 (chain / Parallel の途中か、自トラックの Pre-FX = [`ProgramCtx::own_pre_fx`]) を、次の
+    /// device の鍵として届ける。別の program の音は `NodeOp::Key` が、この program を走らせる前に届ける。
+    Key { src: BufRef, to: KeyTo, delay: Option<Delay> },
     ParallelBegin { parallel_slot: u32 },
     /// `output`: この chain が受ける `Split` の出力番号 (`Split::output_of`)。 `None` = Parallel
     /// 入力そのもの。 compile 時に chain の並び順から決める。
@@ -75,18 +80,16 @@ pub enum ChainOp {
         /// mute / solo / gain / pan を Song snapshot から live-read するためのキー。
         parallel_id: u64,
         chain_id: u64,
-        /// 並列 PDC: `(delay_lines の index, frames)`。この chain の latency が Parallel 内
-        /// 最大より小さいときだけ `Some`。
-        delay: Option<(u32, u32)>,
+        /// 並列 PDC: この chain の音を Parallel の中で一番遅い chain に揃える。
+        delay: Option<Delay>,
         /// chain の PostFx tap (device 通過後・gain/pan 前) を誰かが読む。
         snapshot_post_fx: bool,
         /// chain の PostFader tap (gain/pan/mute 後) を誰かが読む。
         snapshot_post_fader: bool,
     },
     /// `parallel_id`: 出力 trim / gain match を Song snapshot から live-read するためのキー。
-    /// `input_delay`: 素材の音だけを描く Parallel ([`ParallelScratch::sources`]) で、入力を chain の
-    /// 最大 latency に揃える `(delay_lines の index, frames)`。それ以外 / 遅延 0 は `None`。
-    ParallelEnd { parallel_slot: u32, parallel_id: u64, input_delay: Option<(u32, u32)> },
+    /// `input_delay`: 素材の音だけを描く Parallel ([`ParallelScratch::sources`]) で、入力を一番遅い chain に揃える。
+    ParallelEnd { parallel_slot: u32, parallel_id: u64, input_delay: Option<Delay> },
     /// r.md #129: 内蔵 DSP を現在のバスへその場で適用する (audio 置換・MIDI 素通し)。
     /// bypass 中でも op は出す (実効 ON/OFF は block 頭で解決し、切り替えは crossfade)。
     /// `native_slot` = `ChainProgram::natives` の index (状態は値型の op に持てないので scratch 側)。
@@ -100,17 +103,45 @@ pub enum ChainOp {
     /// [`ChainOp::MixBegin`] と対。バス := 原音 + (エフェクト後 − 原音) × mix。Δ (差分試聴、
     /// `NativeIo::delta`) 中は原音を引いた差分だけにする。mix が 1 で Δ でなければバスに触らない
     /// (= この段が無いのと同じ音)。
-    /// `delay`: 原音を device の latency に揃える `(delay_lines の index, frames)`。遅延 0 は `None`。
-    MixEnd { depth: u32, device_id: u64, delay: Option<(u32, u32)> },
+    /// `delay`: 原音を device の latency に揃える。
+    MixEnd { depth: u32, device_id: u64, delay: Option<Delay> },
     /// 主役の楽器の直後 (`common::model::after_instrument_index`、必ず top-level): 焼いた楽器の音
-    /// (`ChainProgram::after_instrument`) をバスへ足す。`latency` = ここまでの device 列の latency、
-    /// `delay` = それに track の input delay を足して揃える `(delay_lines の index, frames)`
-    /// ([`ChainProgram::align_after_instrument`])。
-    AfterInstrument { latency: u32, delay: Option<(u32, u32)> },
+    /// (`ChainProgram::after_instrument`) を、ここまで通ってきた音に揃えてバスへ足す。
+    AfterInstrument { delay: Option<Delay> },
 }
 
-/// [`ChainOp::AfterInstrument`] の遅延線の `ChainProgram::delay_keys` (device / chain の id と衝突しない)。
-const AFTER_INSTRUMENT_KEY: u64 = u64::MAX;
+impl ChainOp {
+    /// ほかの所の音を読む op の読み元。
+    #[must_use]
+    pub fn tap(&self) -> Option<BufRef> {
+        if let Self::Key { src, .. } = *self { Some(src) } else { None }
+    }
+}
+
+/// 鍵 (サイドチェイン) の届け先。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyTo {
+    /// plugin の aux 入力。
+    Plugin { device_id: u64, port: u8 },
+    /// 内蔵 device (受ける program の [`ChainProgram::natives`] の index)。
+    Native { slot: u32 },
+}
+
+/// [`ChainProgram::delay_lines`] の安定した鍵 (再 compile 跨ぎの状態移送)。id は device / chain / Parallel の安定 id。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LineKey {
+    /// chain の出口 (`ChainOp::ChainEnd::delay`)。
+    Chain(u64),
+    /// 素材の音だけを描く Parallel の入力 (`ChainOp::ParallelEnd::input_delay`)。
+    ParallelInput(u64),
+    /// Mix の原音 (`ChainOp::MixEnd::delay`)。
+    Dry(u64),
+    /// device の手前のバス (`ChainOp::DelayAudio`)。
+    Bus(u64),
+    /// device の port へ届ける鍵 (`ChainOp::Key`)。
+    Key(u64, u8),
+    AfterInstrument,
+}
 
 /// Parallel 1 つぶんの RT scratch。
 pub struct ParallelScratch {
@@ -126,6 +157,8 @@ pub struct ParallelScratch {
     /// MIDI を置換した chain の出力を集めたもの。
     pub merged_midi: Vec<TimedNoteEvent>,
     pub any_midi_replaced: bool,
+    /// この Parallel に入る前に、包んでいる区間でノートがもう置き換わっていたか。
+    outer_midi_replaced: bool,
     /// 入力 / 出力のノートの経路 (`voices::path_through`)。
     pub in_path: u64,
     pub out_path: u64,
@@ -166,6 +199,7 @@ impl ParallelScratch {
             sum_r: vec![0.0; MAX_FRAMES],
             merged_midi: Vec::with_capacity(MAX_EVENTS),
             any_midi_replaced: false,
+            outer_midi_replaced: false,
             in_path: 0,
             out_path: 0,
             out_gain_ramp: vec![1.0; MAX_FRAMES],
@@ -213,6 +247,8 @@ pub struct ChainScratch {
     /// `TapPoint::PostFader` (gain/pan/mute 後) の snapshot。
     pub post_fader_l: Vec<f32>,
     pub post_fader_r: Vec<f32>,
+    /// この chain が置き換えたノートを、置き換えた chain の中で一番遅いものに揃える。置き換えない chain は `None`。
+    pub notes: Option<NoteDelay>,
 }
 
 impl ChainScratch {
@@ -225,6 +261,7 @@ impl ChainScratch {
             post_fx_r: vec![0.0; MAX_FRAMES],
             post_fader_l: vec![0.0; MAX_FRAMES],
             post_fader_r: vec![0.0; MAX_FRAMES],
+            notes: None,
         }
     }
 }
@@ -249,24 +286,42 @@ impl Default for MixScratch {
     }
 }
 
-/// pass 1 (`process_track_owned`) でこの track が何をするか。compile 時に配線トポロジから焼く
+/// トラックをどの区間で処理するか (`NodeOp::ProcessTrack` / `ProcessGroupFx`)。compile 時に配線トポロジから焼く
 /// (RT で Song を歩いて判定しない — plugin を列挙する判定は確保を伴う、r.md #129 §18-B と同じ理由)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Pass1Role {
-    /// leaf: device チェーン全部 → PostFx 点 → フェーダー。
+pub enum TrackRole {
+    /// 頭の区間だけ: device チェーン全部 → PostFx 点 → フェーダー。
     #[default]
     Leaf,
-    /// group / return / パラアウト先: pass 1 では何もしない (合流と device は pass 2 の `ProcessGroupFx`)。
+    /// 後ろの区間だけ (group / return / パラアウト先): 合流した音に device チェーン全部とフェーダーを掛ける。
     Bus,
-    /// パラアウトの楽器兼 group: 楽器の prefix `[..pass1_end]` だけ。残りとフェーダーは pass 2。
-    /// `main_to_child` = 楽器の main 出力も子トラックへ送る (全部子、`Track::paraout_main_to_child`)。
-    /// pass 1 は自分の scratch を空にし、pass 2 の合流は clearing `Mix` になる (compile の emit と同じ値)。
-    GroupWithInstrument { main_to_child: bool },
+    /// パラアウトの楽器兼 group: 頭の区間は楽器の段 `[..head_end]`、残りとフェーダーは子と合流した後ろの区間。
+    GroupWithInstrument,
     /// r.md #131: いま実行しないトラック (実効的に無効か、host への読み込み中の plugin を持つ — `Song::executable_mask`)。
-    /// device を持たない空の program で、直列トレースにも `nodes` にも手が
-    /// 無い (= CPU を使わない)。scratch は schedule を差し込むときに 1 回だけ無音にする
-    /// (`mixer::silence_disabled_rows`) — 誰も書かないので、メーター / Global Sampler が読んでも無音のまま。
+    /// device を持たない空の program で、`nodes` に手が無い (= CPU を使わない)。scratch は schedule を差し込むときに
+    /// 1 回だけ無音にする (`mixer::silence_disabled_rows`) — 誰も書かないので、メーター / Global Sampler が読んでも
+    /// 無音のまま。
     Disabled,
+}
+
+/// plugin 1 つの、buffer を跨ぐノートの状態。
+pub struct NoteInput {
+    /// r.md #117: ボイス表。
+    pub voices: VoiceTable,
+    /// 受け取るノートの遅延。ノートを受けない / 流れてこない plugin は `None`。
+    pub delay: Option<NoteDelay>,
+}
+
+impl NoteInput {
+    /// `dispatched` = この program がその plugin を走らせる ([`VoiceTable::dispatched`])。
+    pub fn new(device_id: u64, dispatched: bool, delay: Option<NoteDelay>) -> Self {
+        Self { voices: VoiceTable::new(device_id, dispatched), delay }
+    }
+
+    /// 流れている `notes` のうち、この buffer で受け取るもの。
+    fn due<'a>(delay: &'a mut Option<NoteDelay>, path: u64, notes: &[TimedNoteEvent], n: usize) -> &'a [TimedNoteEvent] {
+        delay.as_mut().map_or(&[], |q| q.pass(path, notes, n))
+    }
 }
 
 /// 1 track (または master) の device ツリーを展開した命令列 + その scratch。
@@ -274,26 +329,23 @@ pub enum Pass1Role {
 pub struct ChainProgram {
     /// 所有 track (`MASTER_TRACK_ID` = master)。automation / 変調の store を引くキー。
     pub track_id: u32,
-    /// pass 1 の役割 (`compile_schedule` が Topology から設定する。master は使わない)。
-    pub pass1_role: Pass1Role,
+    /// どの区間で処理するか (`compile_schedule` が Topology から設定する。master は使わない)。
+    pub role: TrackRole,
     pub ops: Vec<ChainOp>,
-    /// パラアウト (`docs/plan_paraout.md`): pass 1 で走らせる op の終端 (exclusive)。
-    /// 通常は `ops.len()`。group-with-instrument では instrument prefix の終端で、
-    /// `[pass1_end..]` は pass 2 (`ProcessGroupFx`) が走らせる。
-    pub pass1_end: usize,
+    /// 頭の区間の終わり (exclusive): `ops[..head_end]` を `ProcessTrack`、残りを `ProcessGroupFx` が走らせる。
+    /// leaf は `ops.len()`、バスは 0。
+    pub head_end: usize,
     /// トラックの Pre-FX (`TapPoint::PreFx`) を取る点: この op の手前 (必ず top-level の device の境目)。
-    /// `common::model::pre_fx_index` を役割に合わせたもの (`BuiltProgram::set_pass1_role`)。
+    /// leaf は楽器の直後 (`common::model::pre_fx_index`)、後ろの区間を持つトラックは合流した音。
     pub pre_fx_op: usize,
     pub parallels: Vec<ParallelScratch>,
     pub chains: Vec<ChainScratch>,
-    /// 並列 PDC の delay line (`ChainOp::ChainEnd::delay` / `ChainOp::ParallelEnd::input_delay` の index)。
+    /// 遅延線 (`ops` の [`Delay::line`] が指す)。
     pub delay_lines: Vec<DelayLine>,
-    /// `delay_lines` と平行な stable key (= `ParallelChain::id`、素材の音だけを描く Parallel の入力は
-    /// `Parallel::id`、r.md #151 の Mix の原音は `Device::id`。どれも同じ id 空間で、Mix の段は素材だけを
-    /// 描く scope には置かないので衝突しない。再 compile 跨ぎの状態移送)。
-    pub delay_keys: Vec<u64>,
-    /// r.md #117: plugin ごとのボイス表 (`ChainOp::Plugin::voice_slot`)。 device id で移送。
-    pub voices: Vec<VoiceTable>,
+    /// `delay_lines` と平行な鍵。
+    pub delay_keys: Vec<LineKey>,
+    /// plugin ごとのノートの受け口 (`ChainOp::Plugin::voice_slot`)。 device id で移送。
+    pub note_inputs: Vec<NoteInput>,
     /// r.md #129: 内蔵 device の scratch (`ChainOp::Native::native_slot`)。device id で移送。
     pub natives: Vec<NativeScratch>,
     /// crossfade 中の dry 退避。op は直列なので 1 組。`natives` が空なら確保しない。
@@ -303,7 +355,7 @@ pub struct ChainProgram {
     pub mix_dry: Vec<MixScratch>,
     /// r.md #151: Mix の per-sample ramp (automation + 変調)。op は直列なので 1 本。`mix_dry` が空なら確保しない。
     pub mix_ramp: Vec<f32>,
-    /// 主役の楽器の直後から流すクリップの音 (`RenderedEvent::after_instrument`、`MAX_FRAMES`)。pass 1 が毎 buffer
+    /// 主役の楽器の直後から流すクリップの音 (`RenderedEvent::after_instrument`、`MAX_FRAMES`)。頭の区間が毎 buffer
     /// 描き直し、[`ChainOp::AfterInstrument`] が読む。その op が無ければ `None`。
     pub after_instrument: Option<(Vec<f32>, Vec<f32>)>,
     /// いま MIDI バスにあるノートの経路 (`voices::path_through`)。op の列を回す前に
@@ -319,14 +371,14 @@ pub struct ChainProgram {
     /// SC Listen: この buffer で検出信号を書いた Comp の slot。トラック出力 (PostFx 点) で消費する
     /// (`graph::native::apply_listen_override`)。
     pub listen_pending: Option<u32>,
-    /// 再 compile 跨ぎの状態移送で、この program が「旧」になったときに引く鍵の索引 ([`Self::index_state_keys`])。
+    /// 再 compile 跨ぎの状態移送で、この program が「旧」になったときに引く鍵の索引 ([`Self::finish`])。
     pub state_keys: ProgramKeys,
 }
 
 /// [`ChainProgram::adopt_state_from`] の突き合わせの鍵の索引。
 #[derive(Debug, Default)]
 pub struct ProgramKeys {
-    delay: KeyIndex<u64>,
+    delay: KeyIndex<LineKey>,
     chains: KeyIndex<u64>,
     parallels: KeyIndex<u64>,
     voices: KeyIndex<u64>,
@@ -337,15 +389,15 @@ impl ChainProgram {
     pub fn empty(track_id: u32) -> Self {
         Self {
             track_id,
-            pass1_role: Pass1Role::Leaf,
+            role: TrackRole::Leaf,
             ops: Vec::new(),
-            pass1_end: 0,
+            head_end: 0,
             pre_fx_op: 0,
             parallels: Vec::new(),
             chains: Vec::new(),
             delay_lines: Vec::new(),
             delay_keys: Vec::new(),
-            voices: Vec::new(),
+            note_inputs: Vec::new(),
             natives: Vec::new(),
             native_dry_l: Vec::new(),
             native_dry_r: Vec::new(),
@@ -361,35 +413,47 @@ impl ChainProgram {
         }
     }
 
-    /// [`Self::adopt_state_from`] の鍵の索引を作る (off-thread、program を組み終えた後)。
-    pub fn index_state_keys(&mut self) {
+    /// 内蔵 device `to` が、届く鍵で検出するようにする (off-RT)。plugin の受け口は `ProcessData` にある。
+    pub fn expect_key(&mut self, to: KeyTo) {
+        if let KeyTo::Native { slot } = to {
+            let ns = &mut self.natives[slot as usize];
+            ns.sc_mode = ScMode::Staged;
+            ns.sc.get_or_insert_with(ScStage::new);
+        }
+    }
+
+    /// op を組み終えた program の仕上げ (off-RT)。`read` = 曲のどこかの op が読む器 — 取る snapshot はそれで決まる
+    /// (r.md #129 §8.3.2: RT で Song を歩いて判定しない)。`owner` = song-track index か `MASTER_OWNER`。
+    pub fn finish(&mut self, owner: u32, read: &HashSet<BufRef>) {
+        self.snapshot_pre_fx = read.contains(&BufRef::PreFxScratch(owner));
+        self.snapshot_post_fx = read.contains(&BufRef::PreFaderScratch(owner));
+        for op in &mut self.ops {
+            if let ChainOp::ChainEnd { chain_slot, snapshot_post_fx, snapshot_post_fader, .. } = op {
+                *snapshot_post_fx = read.contains(&BufRef::ChainPostFx { owner, slot: *chain_slot });
+                *snapshot_post_fader = read.contains(&BufRef::ChainPostFader { owner, slot: *chain_slot });
+            }
+        }
+        // crossfade の dry 退避は内蔵 device が 1 つでもあるときだけ (op は直列なので 1 組)。
+        if !self.natives.is_empty() {
+            self.native_dry_l = vec![0.0; MAX_FRAMES];
+            self.native_dry_r = vec![0.0; MAX_FRAMES];
+        }
+        if !self.mix_dry.is_empty() {
+            self.mix_ramp = vec![1.0; MAX_FRAMES];
+        }
         self.state_keys = ProgramKeys {
             delay: KeyIndex::build(self.delay_keys.iter().copied()),
             chains: KeyIndex::build(self.chains.iter().map(|c| c.chain_id)),
             parallels: KeyIndex::build(self.parallels.iter().map(|r| r.parallel_id)),
-            voices: KeyIndex::build(self.voices.iter().map(|v| v.device_id)),
+            voices: KeyIndex::build(self.note_inputs.iter().map(|i| i.voices.device_id)),
             natives: KeyIndex::build(self.natives.iter().map(|n| n.device_id)),
         };
     }
 
-    /// [`ChainOp::AfterInstrument`] の音を、頭からチェーンを通ってきた音に揃える (off-thread。track の input delay は
-    /// program を組んだ後に決まるので、compile が最後に呼ぶ)。
-    pub fn align_after_instrument(&mut self, input_delay: u32) {
-        let found = self.ops.iter_mut().find_map(|op| match op {
-            ChainOp::AfterInstrument { latency, delay } => Some((latency.saturating_add(input_delay), delay)),
-            _ => None,
-        });
-        let Some((frames @ 1.., delay)) = found else { return };
-        *delay = Some((self.delay_lines.len() as u32, frames));
-        self.delay_lines.push(DelayLine::with_capacity(frames as usize + 1));
-        self.delay_keys.push(AFTER_INSTRUMENT_KEY);
-        self.state_keys.delay = KeyIndex::build(self.delay_keys.iter().copied());
-    }
-
     /// 再 compile 跨ぎの状態移送 (`Schedule::adopt_state_from` と同じ契約、RT 上で
-    /// 呼ばれる = ポインタ swap と f32 コピーのみ)。delay line は chain id で、chain の
-    /// tap snapshot も chain id で引き継ぐ (同 track 内 chain sidechain は前 buffer の
-    /// snapshot を読むので、捨てると編集のたびに 1 buffer 無音が入る)。
+    /// 呼ばれる = ポインタ swap と f32 コピーのみ)。chain と Parallel の入力の tap snapshot も id で
+    /// 引き継ぐ (後に鳴る所を読む鍵は前 buffer の snapshot を読むので、捨てると編集の
+    /// たびに 1 buffer 無音が入る)。
     /// 突き合わせは旧 program の鍵の索引 ([`ProgramKeys`]、compile 時に作ってある) — device や chain の数に上限が
     /// 無いので、入れ替わった / 消えた要素があっても二乗にしない。
     pub fn adopt_state_from(&mut self, old: &mut ChainProgram) {
@@ -404,11 +468,14 @@ impl ChainProgram {
         hint = 0;
         for cs in &mut self.chains {
             if let Some(j) = keys.chains.find_near_by(cs.chain_id, hint, |j| old.chains.get(j).map(|o| o.chain_id)) {
-                let o = &old.chains[j];
-                cs.post_fx_l.copy_from_slice(&o.post_fx_l);
-                cs.post_fx_r.copy_from_slice(&o.post_fx_r);
-                cs.post_fader_l.copy_from_slice(&o.post_fader_l);
-                cs.post_fader_r.copy_from_slice(&o.post_fader_r);
+                let o = &mut old.chains[j];
+                if let (Some(new), Some(old)) = (&mut cs.notes, &mut o.notes) {
+                    new.adopt_state_from(old);
+                }
+                std::mem::swap(&mut cs.post_fx_l, &mut o.post_fx_l);
+                std::mem::swap(&mut cs.post_fx_r, &mut o.post_fx_r);
+                std::mem::swap(&mut cs.post_fader_l, &mut o.post_fader_l);
+                std::mem::swap(&mut cs.post_fader_r, &mut o.post_fader_r);
                 hint = j + 1;
             }
         }
@@ -416,7 +483,9 @@ impl ChainProgram {
         hint = 0;
         for rs in &mut self.parallels {
             if let Some(j) = keys.parallels.find_near_by(rs.parallel_id, hint, |j| old.parallels.get(j).map(|o| o.parallel_id)) {
-                let o = &old.parallels[j];
+                let o = &mut old.parallels[j];
+                std::mem::swap(&mut rs.in_l, &mut o.in_l);
+                std::mem::swap(&mut rs.in_r, &mut o.in_r);
                 rs.in_ms = o.in_ms;
                 rs.out_ms = o.out_ms;
                 rs.match_gain = o.match_gain;
@@ -429,9 +498,17 @@ impl ChainProgram {
         // r.md #117: 鳴っているノートは plugin id で引き継ぐ (捨てると編集のたびに
         // per-note 変調が起点を失う)。
         hint = 0;
-        for vt in &mut self.voices {
-            if let Some(j) = keys.voices.find_near_by(vt.device_id, hint, |j| old.voices.get(j).map(|o| o.device_id)) {
-                vt.adopt_state_from(&old.voices[j]);
+        for i in &mut self.note_inputs {
+            let id_of = |j| old.note_inputs.get(j).map(|o: &NoteInput| o.voices.device_id);
+            if let Some(j) = keys.voices.find_near_by(i.voices.device_id, hint, id_of) {
+                let o = &mut old.note_inputs[j];
+                i.voices.adopt_state_from(&o.voices);
+                if let (Some(new), Some(old)) = (&mut i.delay, &mut o.delay) {
+                    new.adopt_state_from(old);
+                }
+                if self.role == TrackRole::Disabled {
+                    i.voices.set_away();
+                }
                 hint = j + 1;
             }
         }
@@ -463,8 +540,8 @@ pub struct ProgramCtx<'a> {
     pub recording_lanes: &'a std::collections::HashSet<(u32, AutomationTarget)>,
     pub mod_plane: ModTickPlaneRef<'a>,
     pub rows: TrackRows<'a>,
-    /// この pass で捕捉した所有 track の Pre-FX snapshot (`ChainOp::Plugin::own_prefx_ports`
-    /// の key)。Pre-FX の点より手前の区間ではチェーンの頭の音 (`execute::run_track_chain`)。 捕捉していない pass (master / group-with-instrument の pass 1) は `None`。
+    /// 自トラックの Pre-FX の音 ([`ChainOp::Key`] が読む)。Pre-FX の点より手前ではチェーンの頭の音
+    /// (`execute::run_track_chain`)。取らない区間 (master / 楽器兼 group の頭) は `None`。
     pub own_pre_fx: Option<(&'a [f32], &'a [f32])>,
     /// r.md #129: 「聴き方・見方」(SC Listen / device scope)。書き出しは既定値。
     pub native: NativeIo<'a>,
@@ -488,7 +565,6 @@ impl<'a> ProgramCtx<'a> {
 }
 
 /// `program.ops[range]` を現在のバス (`bus_l/r` + `midi_a/b`) に対して走らせる。
-/// 戻り値 = この区間で MIDI バスが (note_out device か Parallel の merge で) 置換されたか。
 ///
 /// `midi_a` が現在の MIDI バス、`midi_b` は ping-pong 用の空き。
 #[allow(clippy::too_many_arguments)]
@@ -500,7 +576,7 @@ pub fn run_chain_program(
     midi_a: &mut Vec<TimedNoteEvent>,
     midi_b: &mut Vec<TimedNoteEvent>,
     ctx: &ProgramCtx<'_>,
-) -> bool {
+) {
     let n = (ctx.frames as usize).min(bus_l.len()).min(bus_r.len());
     let ChainProgram {
         track_id,
@@ -508,7 +584,7 @@ pub fn run_chain_program(
         parallels,
         chains,
         delay_lines,
-        voices,
+        note_inputs,
         natives,
         native_dry_l,
         native_dry_r,
@@ -525,19 +601,27 @@ pub fn run_chain_program(
     let mut midi_replaced = false;
     for op in &ops[start..end] {
         match op {
-            ChainOp::Plugin { device_id, ports, own_prefx_ports, voice_slot } => {
-                let vt = voices.get_mut(*voice_slot as usize);
-                if run_plugin(
-                    *device_id, *ports, *own_prefx_ports, track_id, bus_l, bus_r, midi_a, midi_b, n, ctx, vt, *path,
-                ) {
+            ChainOp::Plugin { device_id, ports, voice_slot } => {
+                let Some(NoteInput { voices, delay }) = note_inputs.get_mut(*voice_slot as usize) else { continue };
+                let notes = NoteInput::due(delay, *path, midi_a, n);
+                if run_plugin(*device_id, *ports, track_id, bus_l, bus_r, notes, midi_b, n, ctx, voices, *path) {
+                    std::mem::swap(midi_a, midi_b);
                     midi_replaced = true;
                     *path = path_through(*path, *device_id);
                 }
             }
             ChainOp::SkipNotes { voice_slot } => {
-                if let Some(vt) = voices.get_mut(*voice_slot as usize) {
-                    vt.skip(*path, ctx.buffer_secs(), midi_a);
+                if let Some(NoteInput { voices, delay }) = note_inputs.get_mut(*voice_slot as usize) {
+                    voices.skip(*path, ctx.buffer_secs(), NoteInput::due(delay, *path, midi_a, n));
                 }
+            }
+            ChainOp::DelayAudio(delay) => delay.run(delay_lines, &mut bus_l[..n], &mut bus_r[..n]),
+            ChainOp::Key { src, to, delay } => {
+                let key = match src {
+                    BufRef::PreFxScratch(_) => ctx.own_pre_fx,
+                    _ => resolve_program_tap(chains, parallels, *src),
+                };
+                deliver_key(*to, ctx.plugin_refs, natives, key, delay.and_then(|d| d.line(delay_lines)), n);
             }
             ChainOp::ParallelBegin { parallel_slot } => {
                 let Some(rs) = parallels.get_mut(*parallel_slot as usize) else { continue };
@@ -548,6 +632,7 @@ pub fn run_chain_program(
                 rs.sum_r[..n].fill(0.0);
                 rs.merged_midi.clear();
                 rs.any_midi_replaced = false;
+                rs.outer_midi_replaced = midi_replaced;
                 (rs.in_path, rs.out_path) = (*path, *path);
                 let parallel_id = rs.parallel_id;
                 let parallel = ctx.song.and_then(|s| ctx.index.parallel(s, parallel_id));
@@ -621,33 +706,30 @@ pub fn run_chain_program(
                 else {
                     continue;
                 };
-                // 並列 PDC: 短い chain を Parallel 内最大 latency に揃える。
-                if let Some((line_idx, frames)) = delay
-                    && let Some(line) = delay_lines.get_mut(*line_idx as usize)
-                {
-                    line.step_in_place(&mut bus_l[..n], &mut bus_r[..n], *frames as usize);
-                }
                 if *snapshot_post_fx {
                     cs.post_fx_l[..n].copy_from_slice(&bus_l[..n]);
                     cs.post_fx_r[..n].copy_from_slice(&bus_r[..n]);
                 }
-                if rs.sources {
-                    // 素材の音だけ: chain の gain / pan / mute / solo を通さない。
-                    if *snapshot_post_fader {
-                        cs.post_fader_l[..n].copy_from_slice(&bus_l[..n]);
-                        cs.post_fader_r[..n].copy_from_slice(&bus_r[..n]);
-                    }
-                    for i in 0..n {
-                        rs.sum_l[i] += bus_l[i];
-                        rs.sum_r[i] += bus_r[i];
-                    }
-                } else {
+                // 素材の音だけを描くなら、chain の gain / pan / mute / solo を通さない。
+                if !rs.sources {
                     let (gain, pan, effective_mute) = resolve_chain_mixer(ctx, *parallel_id, *chain_id, rs.any_chain_solo);
                     fill_chain_ramps(ctx, track_id, *chain_id, gain, pan, cs);
-                    mix_chain_into_sum(bus_l, bus_r, n, effective_mute, *snapshot_post_fader, cs, rs);
+                    apply_chain_mixer(&mut bus_l[..n], &mut bus_r[..n], effective_mute, cs);
                 }
+                if *snapshot_post_fader {
+                    cs.post_fader_l[..n].copy_from_slice(&bus_l[..n]);
+                    cs.post_fader_r[..n].copy_from_slice(&bus_r[..n]);
+                }
+                // 並列 PDC。tap の点より後に掛ける — 鍵の位置は chain の出口で数える。
+                if let Some(delay) = delay {
+                    delay.run(delay_lines, &mut bus_l[..n], &mut bus_r[..n]);
+                }
+                add_into(&mut rs.sum_l[..n], &bus_l[..n]);
+                add_into(&mut rs.sum_r[..n], &bus_r[..n]);
+                // plugin が止まって置き換わらなかった buffer は、経路が変わる = 待っていたノートは捨てる。
+                let notes = NoteInput::due(&mut cs.notes, *path, if midi_replaced { &midi_a[..] } else { &[] }, n);
                 if midi_replaced {
-                    append_midi(&mut rs.merged_midi, midi_a);
+                    notes.iter().for_each(|ev| insert_midi(&mut rs.merged_midi, *ev));
                     rs.any_midi_replaced = true;
                     rs.out_path = path_through(rs.out_path, *path);
                 }
@@ -658,15 +740,11 @@ pub fn run_chain_program(
                     // 素材の音だけ: 入力 (chain の最大 latency に揃える) + chain 出力の和。
                     bus_l[..n].copy_from_slice(&rs.in_l[..n]);
                     bus_r[..n].copy_from_slice(&rs.in_r[..n]);
-                    if let Some((line_idx, frames)) = input_delay
-                        && let Some(line) = delay_lines.get_mut(*line_idx as usize)
-                    {
-                        line.step_in_place(&mut bus_l[..n], &mut bus_r[..n], *frames as usize);
+                    if let Some(delay) = input_delay {
+                        delay.run(delay_lines, &mut bus_l[..n], &mut bus_r[..n]);
                     }
-                    for i in 0..n {
-                        bus_l[i] += rs.sum_l[i];
-                        bus_r[i] += rs.sum_r[i];
-                    }
+                    add_into(&mut bus_l[..n], &rs.sum_l[..n]);
+                    add_into(&mut bus_r[..n], &rs.sum_r[..n]);
                 } else {
                     // 出力 trim (automation / 変調 ramp) × gain match (buffer 内で線形に追従)。
                     let (out_gain, gain_match) = resolve_parallel_out(ctx, *parallel_id);
@@ -674,13 +752,12 @@ pub fn run_chain_program(
                     apply_parallel_out(bus_l, bus_r, n, gain_match, ctx.sample_rate, rs);
                 }
                 if rs.any_midi_replaced {
-                    rs.merged_midi.sort_unstable_by_key(|e| e.time);
                     copy_midi(midi_a, &rs.merged_midi);
                 } else {
                     copy_midi(midi_a, &rs.in_midi);
                 }
-                // 外側の chain から見ると「この Parallel が MIDI を置換したか」。
-                midi_replaced = rs.any_midi_replaced;
+                // 外側の区間から見て、この Parallel までにノートが置き換わったか。
+                midi_replaced = rs.outer_midi_replaced || rs.any_midi_replaced;
                 *path = rs.out_path;
             }
             ChainOp::Native { native_slot, .. } => {
@@ -708,10 +785,8 @@ pub fn run_chain_program(
             ChainOp::MixEnd { depth, device_id, delay } => {
                 let Some(ms) = mix_dry.get_mut(*depth as usize).filter(|ms| ms.active) else { continue };
                 // 原音を device の latency に揃える。mix が 1 の間も進める (履歴を切らさない)。
-                if let Some((line_idx, frames)) = delay
-                    && let Some(line) = delay_lines.get_mut(*line_idx as usize)
-                {
-                    line.step_in_place(&mut ms.dry_l[..n], &mut ms.dry_r[..n], *frames as usize);
+                if let Some(delay) = delay {
+                    delay.run(delay_lines, &mut ms.dry_l[..n], &mut ms.dry_r[..n]);
                 }
                 let base = device_mix_base(ctx, *device_id);
                 fill_parallel_ramp(ctx, track_id, TrackBuiltinParam::DeviceMix { device_id: *device_id }, base, mix_ramp);
@@ -719,19 +794,16 @@ pub fn run_chain_program(
                 let m = n.min(mix_ramp.len());
                 apply_device_mix(&mut bus_l[..m], &mut bus_r[..m], &ms.dry_l, &ms.dry_r, &mix_ramp[..m], delta);
             }
-            ChainOp::AfterInstrument { delay, .. } => {
+            ChainOp::AfterInstrument { delay } => {
                 let Some((l, r)) = after_instrument.as_mut() else { continue };
-                if let Some((line_idx, frames)) = delay
-                    && let Some(line) = delay_lines.get_mut(*line_idx as usize)
-                {
-                    line.step_in_place(&mut l[..n], &mut r[..n], *frames as usize);
+                if let Some(delay) = delay {
+                    delay.run(delay_lines, &mut l[..n], &mut r[..n]);
                 }
-                crate::mixer::add_into(&mut bus_l[..n], &l[..n]);
-                crate::mixer::add_into(&mut bus_r[..n], &r[..n]);
+                add_into(&mut bus_l[..n], &l[..n]);
+                add_into(&mut bus_r[..n], &r[..n]);
             }
         }
     }
-    midi_replaced
 }
 
 /// device の Mix の基準値を Song snapshot から live-read する (再 compile なしで効く)。無ければ 1。
@@ -764,36 +836,23 @@ fn apply_device_mix(bus_l: &mut [f32], bus_r: &mut [f32], dry_l: &[f32], dry_r: 
     }
 }
 
-/// `ChainEnd`: chain の出力 (`bus`) に gain / pan / mute の ramp を掛けて Parallel の和へ足す。
-/// `snapshot_post_fader` なら掛けた後の音を chain の PostFader tap に残す。
-fn mix_chain_into_sum(
-    bus_l: &[f32],
-    bus_r: &[f32],
-    n: usize,
-    effective_mute: bool,
-    snapshot_post_fader: bool,
-    cs: &mut ChainScratch,
-    rs: &mut ParallelScratch,
-) {
-    let ChainScratch { gain_ramp, pan_ramp, post_fader_l, post_fader_r, .. } = cs;
-    let mut post_fader = snapshot_post_fader.then_some((post_fader_l, post_fader_r));
-    let frame = |i: usize, (pl, pr): (f32, f32)| {
-        let g = gain_ramp[i];
-        if effective_mute { (0.0, 0.0) } else { (bus_l[i] * pl * g, bus_r[i] * pr * g) }
-    };
-    let mut put = |i: usize, (l, r): (f32, f32)| {
-        if let Some((fl, fr)) = post_fader.as_mut() {
-            fl[i] = l;
-            fr[i] = r;
-        }
-        rs.sum_l[i] += l;
-        rs.sum_r[i] += r;
+/// `ChainEnd`: chain の出力 (バス) に gain / pan / mute の ramp を掛ける。
+fn apply_chain_mixer(bus_l: &mut [f32], bus_r: &mut [f32], effective_mute: bool, cs: &ChainScratch) {
+    if effective_mute {
+        bus_l.fill(0.0);
+        bus_r.fill(0.0);
+        return;
+    }
+    let n = bus_l.len();
+    let mut put = |i: usize, (pl, pr): (f32, f32)| {
+        bus_l[i] = bus_l[i] * pl * cs.gain_ramp[i];
+        bus_r[i] = bus_r[i] * pr * cs.gain_ramp[i];
     };
     // pan 則はトラックと同じ (中央 0 dB の等パワー則。空 chain 1 本の Parallel は素通しと同じ音量)。
     // 一定の buffer では三角関数をループの外で 1 回だけ計算する。
-    match common::audio_render::constant_pan_gains(&pan_ramp[..n]) {
-        Some(pan) => (0..n).for_each(|i| put(i, frame(i, pan))),
-        None => (0..n).for_each(|i| put(i, frame(i, common::audio_render::pan_gains(pan_ramp[i])))),
+    match common::audio_render::constant_pan_gains(&cs.pan_ramp[..n]) {
+        Some(pan) => (0..n).for_each(|i| put(i, pan)),
+        None => (0..n).for_each(|i| put(i, common::audio_render::pan_gains(cs.pan_ramp[i]))),
     }
 }
 
@@ -823,7 +882,6 @@ fn apply_parallel_out(
     }
 }
 
-
 /// `dst := src` (容量の範囲で。RT 確保なし — 両者とも `MAX_EVENTS` 容量で確保済み)。
 fn copy_midi(dst: &mut Vec<TimedNoteEvent>, src: &[TimedNoteEvent]) {
     dst.clear();
@@ -831,10 +889,12 @@ fn copy_midi(dst: &mut Vec<TimedNoteEvent>, src: &[TimedNoteEvent]) {
     dst.extend_from_slice(&src[..src.len().min(cap)]);
 }
 
-/// `dst += src` (容量の範囲で)。
-fn append_midi(dst: &mut Vec<TimedNoteEvent>, src: &[TimedNoteEvent]) {
-    let room = dst.capacity().saturating_sub(dst.len());
-    dst.extend_from_slice(&src[..src.len().min(room)]);
+/// 時刻順の `dst` へ `ev` を入れる (容量の範囲で)。同じ時刻のものは入れた順のまま — 同じ鍵の note-off と次の note-on が
+/// 入れ替わらない。
+fn insert_midi(dst: &mut Vec<TimedNoteEvent>, ev: TimedNoteEvent) {
+    if dst.len() < dst.capacity() {
+        dst.insert(dst.partition_point(|e| e.time <= ev.time), ev);
+    }
 }
 
 /// chain の (gain, pan, effective_mute) を Song snapshot から live-read する
@@ -979,15 +1039,14 @@ fn fill_chain_ramps(
 fn run_plugin(
     device_id: u64,
     ports: PortConfig,
-    own_prefx_ports: u8,
     track_id: u32,
     bus_l: &mut [f32],
     bus_r: &mut [f32],
-    midi_a: &mut Vec<TimedNoteEvent>,
-    midi_b: &mut Vec<TimedNoteEvent>,
+    notes: &[TimedNoteEvent],
+    notes_out: &mut Vec<TimedNoteEvent>,
     n: usize,
     ctx: &ProgramCtx<'_>,
-    mut voices: Option<&mut VoiceTable>,
+    voices: &mut VoiceTable,
     note_path: u64,
 ) -> bool {
     // quarantine / poison gate — 通らない device は pd にも触らない
@@ -999,9 +1058,7 @@ fn run_plugin(
     });
     let secs0 = ctx.buffer_secs();
     let Some((entry, lease, ws)) = usable else {
-        if let Some(vt) = voices {
-            vt.skip(note_path, secs0, midi_a);
-        }
+        voices.skip(note_path, secs0, notes);
         return false;
     };
     let pd = entry.plugin_ref.data_mut();
@@ -1024,24 +1081,18 @@ fn run_plugin(
     let sr = f64::from(ctx.sample_rate.max(1));
     let beats_per_frame = f64::from(ctx.current_bpm) / (60.0 * sr);
     if ports.has_note_input {
-        if let Some(vt) = voices.as_deref_mut() {
-            // 期限で捨てる前に、届いていない note-off を送る。
-            vt.hear(note_path, secs0, |v| pd.push_note_off(0, v.key, v.channel, v.note_id));
-            vt.expire(secs0);
-        }
-        for ev in midi_a.iter() {
+        // 期限で捨てる前に、届いていない note-off を送る。
+        voices.hear(note_path, secs0, |v| pd.push_note_off(0, v.key, v.channel, v.note_id));
+        voices.expire(secs0);
+        for ev in notes {
             let t = f64::from(ev.time);
             match ev.event {
                 NoteTransition::On { note_id, key, velocity } => {
-                    if let Some(vt) = voices.as_deref_mut() {
-                        vt.note_on(note_id, key, 0, ctx.playhead_beats + t * beats_per_frame, secs0 + t / sr, velocity as f32);
-                    }
+                    voices.note_on(note_id, key, 0, ctx.playhead_beats + t * beats_per_frame, secs0 + t / sr, velocity as f32);
                     pd.push_note_on(ev.time, key, velocity, 0, note_id)
                 }
                 NoteTransition::Off { note_id, key } => {
-                    if let Some(vt) = voices.as_deref_mut() {
-                        vt.note_off(note_id, key, secs0 + t / sr);
-                    }
+                    voices.note_off(note_id, key, secs0 + t / sr);
                     pd.push_note_off(ev.time, key, 0, note_id)
                 }
             }
@@ -1065,7 +1116,7 @@ fn run_plugin(
             ctx.frames,
             ctx.recording_lanes,
             ctx.mod_plane,
-            voices.as_deref().filter(|v| !v.is_empty()),
+            Some(&*voices).filter(|v| !v.is_empty()),
             own_values,
         );
     }
@@ -1073,60 +1124,29 @@ fn run_plugin(
         pd.buffer_in[0][..n].copy_from_slice(&bus_l[..n]);
         pd.buffer_in[1][..n].copy_from_slice(&bus_r[..n]);
     }
-    // 自 track の Pre-FX を key にする aux port: この pass の snapshot を直接載せる。
-    if own_prefx_ports != 0 && let Some((pl, pr)) = ctx.own_pre_fx {
-        let copy_n = n.min(pl.len()).min(pr.len());
-        for port in 0..common::process_data::MAX_AUX_IN.min(8) {
-            if own_prefx_ports & (1 << port) == 0 {
-                continue;
-            }
-            pd.buffer_aux_in[port][0][..copy_n].copy_from_slice(&pl[..copy_n]);
-            pd.buffer_aux_in[port][1][..copy_n].copy_from_slice(&pr[..copy_n]);
-            pd.aux_in_active[port] = 1;
-        }
-    }
     if !super::execute::dispatch_bounded(lease, ws, entry) {
         return false;
     }
     // ---- outputs ----
     // r.md #117: plugin がボイスを閉じた通知 (`NoteEnd`) でボイス表から外す。
-    if let Some(vt) = voices {
-        let n_out = pd.n_events_out as usize;
-        for ev in &pd.events_out[..n_out.min(pd.events_out.len())] {
-            if ev.kind == EventKind::NoteEnd {
-                vt.note_end(ev.note_id, ev.key, secs0 + f64::from(ev.time) / sr);
-            }
+    let n_out = pd.n_events_out as usize;
+    for ev in &pd.events_out[..n_out.min(pd.events_out.len())] {
+        if ev.kind == EventKind::NoteEnd {
+            voices.note_end(ev.note_id, ev.key, secs0 + f64::from(ev.time) / sr);
         }
     }
     let mut replaced = false;
     if ports.has_note_output {
-        midi_b.clear();
-        let n_out = pd.n_events_out as usize;
+        notes_out.clear();
         for ev in &pd.events_out[..n_out.min(pd.events_out.len())] {
-            let timed = match ev.kind {
-                EventKind::NoteOn => TimedNoteEvent {
-                    time: ev.time,
-                    event: NoteTransition::On {
-                        note_id: ev.note_id,
-                        key: ev.key,
-                        velocity: ev.velocity,
-                    },
-                },
-                EventKind::NoteOff => TimedNoteEvent {
-                    time: ev.time,
-                    event: NoteTransition::Off {
-                        note_id: ev.note_id,
-                        key: ev.key,
-                    },
-                },
+            let event = match ev.kind {
+                EventKind::NoteOn => NoteTransition::On { note_id: ev.note_id, key: ev.key, velocity: ev.velocity },
+                EventKind::NoteOff => NoteTransition::Off { note_id: ev.note_id, key: ev.key },
                 EventKind::ParamValue | EventKind::NoteEnd => continue,
             };
-            if midi_b.len() < midi_b.capacity() {
-                midi_b.push(timed);
-            }
+            // buffer の外の時刻は plugin の間違い。そのままだと、受け取る側の待ち列でその時刻まで止まる。
+            insert_midi(notes_out, TimedNoteEvent { time: ev.time.min(ctx.frames.saturating_sub(1)), event });
         }
-        midi_b.sort_unstable_by_key(|e| e.time);
-        std::mem::swap(midi_a, midi_b);
         replaced = true;
     }
     if ports.has_audio_output {
@@ -1146,11 +1166,18 @@ fn run_plugin(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::build_program;
-    use crate::graph::compile::DeviceLatencies;
+    use crate::graph::{DeviceLatencies, compile_devices_for_test};
     use common::model::{Device, Parallel, ParallelChain, Track};
     use common::protocol::RenderScope;
-    use std::collections::HashSet;
+
+    const FX: PortConfig = PortConfig {
+        has_note_input: false,
+        has_note_output: false,
+        has_audio_output: true,
+        has_audio_input: true,
+        has_video_input: false,
+        has_video_output: false,
+    };
 
     fn parallel(id: u64, chains: Vec<ParallelChain>) -> Device {
         Device::Parallel(Parallel {
@@ -1174,12 +1201,13 @@ mod tests {
         }
     }
 
+    fn plugin(id: u64, ports: PortConfig) -> common::model::PluginInstance {
+        let format = common::plugin_format::PluginFormat::Clap;
+        common::model::PluginInstance { id, ..common::model::PluginInstance::with_ports("p".into(), format, ports) }
+    }
+
     fn hybrid(id: u64) -> Device {
-        Device::Plugin(common::model::PluginInstance {
-            id,
-            hybrid_instrument: true,
-            ..common::model::PluginInstance::new("rack".into(), common::plugin_format::PluginFormat::Clap)
-        })
+        Device::Plugin(common::model::PluginInstance { hybrid_instrument: true, ..plugin(id, FX) })
     }
 
     fn song_with(devices: Vec<Device>) -> Song {
@@ -1188,6 +1216,11 @@ mod tests {
             tracks: vec![t],
             ..Song::default()
         }
+    }
+
+    /// `song` の 1 本目のトラックの program。
+    fn program_of(song: &Song, latencies: &DeviceLatencies, scope: RenderScope) -> ChainProgram {
+        compile_devices_for_test(&song.tracks[0].devices, latencies, scope).track_programs.swap_remove(0)
     }
 
     /// plugin 無しで program を走らせる (dispatch 先が無いので `Plugin` op は素通し)。
@@ -1203,8 +1236,7 @@ mod tests {
         bus: &mut (Vec<f32>, Vec<f32>),
         midi: &mut Vec<TimedNoteEvent>,
     ) -> ChainProgram {
-        let built = build_program(&song.tracks[0].devices, 1, None, latencies, &HashSet::new(), scope, 48_000);
-        let mut program = built.program;
+        let mut program = program_of(song, latencies, scope);
         run_block(&mut program, song, NativeIo::default(), frames, bus, midi);
         program
     }
@@ -1253,8 +1285,7 @@ mod tests {
     #[test]
     fn pre_fx_snapshot_holds_the_instrument_sound_before_the_fx() {
         let song = song_with(vec![hybrid(5), parallel(10, vec![ParallelChain { gain: 0.5, ..chain(11, vec![]) }])]);
-        let mut program =
-            build_program(&song.tracks[0].devices, 1, None, &DeviceLatencies::new(), &HashSet::new(), RenderScope::Mix, 48_000).program;
+        let mut program = program_of(&song, &DeviceLatencies::new(), RenderScope::Mix);
         program.after_instrument.as_mut().unwrap().0[..8].fill(10.0);
         let (mut out, mut scratch) = (crate::mixer::TrackOut::new(), crate::mixer::TrackScratch::new());
         let len = program.ops.len();
@@ -1280,8 +1311,7 @@ mod tests {
             let mut bus = ramp(n);
             let mut io = NativeIo::default();
             io.delta[3] = if delta { 10 } else { 0 };
-            let built = build_program(&song.tracks[0].devices, 1, None, &DeviceLatencies::new(), &HashSet::new(), RenderScope::Mix, 48_000);
-            let mut program = built.program;
+            let mut program = program_of(&song, &DeviceLatencies::new(), RenderScope::Mix);
             run_block(&mut program, &song, io, n as u32, &mut bus, &mut Vec::with_capacity(MAX_EVENTS));
             bus.0
         };
@@ -1294,11 +1324,7 @@ mod tests {
 
         // latency のある device: 原音は同じだけ遅れて混ざる (Parallel の中に latency 3 の plugin。
         // dispatch 先が無いので plugin は素通し = エフェクト後は遅れない入力 × 0.5)。
-        let fx = Device::Plugin(common::model::PluginInstance {
-            id: 20,
-            ..common::model::PluginInstance::new("p".into(), common::plugin_format::PluginFormat::Clap)
-        });
-        let mut p = parallel(10, vec![ParallelChain { gain: 0.5, ..chain(11, vec![fx]) }]);
+        let mut p = parallel(10, vec![ParallelChain { gain: 0.5, ..chain(11, vec![Device::Plugin(plugin(20, FX))]) }]);
         p.as_parallel_mut().unwrap().mix = 0.0;
         let song = song_with(vec![p]);
         let lat: DeviceLatencies = [(20, 3)].into();
@@ -1349,14 +1375,7 @@ mod tests {
     /// 素材の音だけを描く Parallel は、chain を通らない入力を chain の最大 latency (音源の報告値) に揃える。
     #[test]
     fn sources_scope_delays_the_parallel_input_to_the_longest_chain() {
-        let instrument = Device::Plugin(common::model::PluginInstance {
-            id: 5,
-            ..common::model::PluginInstance::with_ports(
-                "synth".into(),
-                common::plugin_format::PluginFormat::Clap,
-                PortConfig { has_note_input: true, has_audio_output: true, ..PortConfig::default() },
-            )
-        });
+        let instrument = Device::Plugin(plugin(5, PortConfig { has_note_input: true, has_audio_input: false, ..FX }));
         let song = song_with(vec![parallel(10, vec![chain(11, vec![instrument]), chain(12, vec![])])]);
         let mut lat = DeviceLatencies::new();
         lat.insert(5, 4);
@@ -1372,9 +1391,7 @@ mod tests {
     #[test]
     fn after_instrument_audio_skips_the_devices_before_it() {
         let song = song_with(vec![parallel(10, vec![ParallelChain { gain: 0.5, ..chain(11, vec![hybrid(5)]) }])]);
-        let mut program =
-            build_program(&song.tracks[0].devices, 1, None, &DeviceLatencies::new(), &HashSet::new(), RenderScope::Mix, 48_000).program;
-        program.align_after_instrument(2);
+        let mut program = program_of(&song, &[(5, 2)].into(), RenderScope::Mix);
         let (l, r) = program.after_instrument.as_mut().unwrap();
         l[..8].fill(10.0);
         r[..8].fill(20.0);
@@ -1401,9 +1418,7 @@ mod tests {
         fn steady_rms(song: &Song, f: f32) -> f32 {
             let sr = 48_000u32;
             let n = 960usize; // 20 ms: 50 / 700 / 8000 Hz の周期が整数個乗る
-            let built =
-                build_program(&song.tracks[0].devices, 1, None, &DeviceLatencies::new(), &HashSet::new(), RenderScope::Mix, 48_000);
-            let mut program = built.program;
+            let mut program = program_of(song, &DeviceLatencies::new(), RenderScope::Mix);
             let refs: PluginRefs = std::collections::HashMap::new();
             let lanes = HashSet::new();
             let ctx = ProgramCtx {
@@ -1475,9 +1490,8 @@ mod tests {
         // 8 sample のフェード (48 kHz で 1/6 ms)。
         song.tracks[0].devices[0].as_parallel_mut().unwrap().split =
             common::model::Split::Selector { active_chain: 11, fade_ms: 8.0 / 48.0 };
-        let taps: HashSet<(u64, common::model::TapPoint)> = [(12, common::model::TapPoint::PostFx)].into();
-        let built = build_program(&song.tracks[0].devices, 1, None, &DeviceLatencies::new(), &taps, RenderScope::Mix, 48_000);
-        let mut program = built.program;
+        let mut program = program_of(&song, &DeviceLatencies::new(), RenderScope::Mix);
+        program.finish(0, &[BufRef::ChainPostFx { owner: 0, slot: 1 }].into());
         let refs: PluginRefs = std::collections::HashMap::new();
         let lanes = HashSet::new();
         let index = SongIndex::build(&song);
@@ -1545,18 +1559,17 @@ mod tests {
         // `heard` で届けたノート 1・2・3 (鍵 61・62・63) のうち、`events` の後に送るもの。
         let owed = |device: Device, heard: u64, events: &[TimedNoteEvent]| {
             let song = song_with(vec![device]);
-            let mut p =
-                build_program(&song.tracks[0].devices, 1, None, &DeviceLatencies::new(), &HashSet::new(), RenderScope::Mix, 48_000).program;
-            p.voices[0].hear(heard, 0.0, |_| {});
+            let mut p = program_of(&song, &DeviceLatencies::new(), RenderScope::Mix);
+            p.note_inputs[0].voices.hear(heard, 0.0, |_| {});
             for id in 1..=3 {
-                p.voices[0].note_on(id, 60 + id as u8, 0, 0.0, 0.0, 1.0);
+                p.note_inputs[0].voices.note_on(id, 60 + id as u8, 0, 0.0, 0.0, 1.0);
             }
             let mut midi = Vec::with_capacity(MAX_EVENTS);
             midi.extend_from_slice(events);
             run_block(&mut p, &song, NativeIo::default(), 8, &mut ramp(8), &mut midi);
             let mut got = Vec::new();
             for _ in 0..2 {
-                p.voices[0].hear(heard, 1.0, |v| got.push(v.note_id));
+                p.note_inputs[0].voices.hear(heard, 1.0, |v| got.push(v.note_id));
             }
             got
         };
@@ -1597,9 +1610,7 @@ mod tests {
         let frames = 256usize;
         let mut midi = Vec::with_capacity(MAX_EVENTS);
         // 同じ program を buffer 跨ぎで回すため `run` ではなく手で組む (`run` は毎回 build する)。
-        let built =
-            build_program(&song.tracks[0].devices, 1, None, &DeviceLatencies::new(), &HashSet::new(), RenderScope::Mix, 48_000);
-        let mut program = built.program;
+        let mut program = program_of(&song, &DeviceLatencies::new(), RenderScope::Mix);
         let refs: PluginRefs = std::collections::HashMap::new();
         let lanes = HashSet::new();
         let ctx = ProgramCtx {
@@ -1699,6 +1710,17 @@ mod tests {
         assert_eq!(bus.1, vec![6.0; 4]);
     }
 
+    /// 同じ時刻の note-off → note-on が入れ替わると、鳴らし直した音がすぐ切れる。
+    #[test]
+    fn 混ぜたノートは時刻順で_同じ時刻なら入れた順() {
+        let mut bus = Vec::with_capacity(4);
+        for (time, note_id) in [(5, 1), (2, 2), (5, 3), (2, 4), (0, 5)] {
+            insert_midi(&mut bus, TimedNoteEvent { time, event: NoteTransition::Off { note_id, key: 60 } });
+        }
+        let ids = bus.iter().map(|ev| if let NoteTransition::Off { note_id, .. } = ev.event { note_id } else { 0 });
+        assert_eq!(ids.collect::<Vec<_>>(), [2, 4, 1, 3], "容量 (4) を超えた分は入れない");
+    }
+
     #[test]
     fn midi_passes_through_a_parallel_without_note_out_devices() {
         let song = song_with(vec![parallel(10, vec![chain(11, vec![]), chain(12, vec![])])]);
@@ -1712,51 +1734,5 @@ mod tests {
         // 置換した chain が無いので入力 MIDI が **1 回だけ** 素通し (2 倍にならない)。
         assert_eq!(midi.len(), 1);
         assert_eq!(midi[0].time, 3);
-    }
-
-    #[test]
-    fn parallel_pdc_aligns_the_shorter_chain() {
-        // chain 11 が 4 sample 遅い device を持つ (報告値のみ、実 device は無い) →
-        // chain 12 (空) に 4 sample の delay が入る。impulse を入れて sum を見る。
-        let mut lat = DeviceLatencies::new();
-        lat.insert(5, 4);
-        let latent = Device::Plugin(common::model::PluginInstance {
-            id: 5,
-            ..common::model::PluginInstance::new("latent".into(), common::plugin_format::PluginFormat::Clap)
-        });
-        let song = song_with(vec![parallel(10, vec![chain(11, vec![latent]), chain(12, vec![])])]);
-        let built = build_program(&song.tracks[0].devices, 1, None, &lat, &HashSet::new(), RenderScope::Mix, 48_000);
-        let mut program = built.program;
-        let refs: PluginRefs = std::collections::HashMap::new();
-        let lanes = HashSet::new();
-        let ctx = ProgramCtx {
-            song: Some(&song),
-            plugin_refs: &refs,
-            worker_sync: None,
-            sample_rate: 48_000,
-            frames: 8,
-            playing: true,
-            current_bpm: 120.0,
-            playhead_beats: 0.0,
-            loop_region: LoopRegion::default(),
-            recording_lanes: &lanes,
-            mod_plane: ModTickPlaneRef::default(),
-            own_pre_fx: None,
-            rows: TrackRows::default(),
-            native: NativeIo::default(),
-            index: &SongIndex::build(&song),
-            owner: ParamStoreAt::Track(0),
-        };
-        let mut l = vec![0.0; 8];
-        l[0] = 1.0;
-        let mut r = l.clone();
-        let mut a = Vec::with_capacity(MAX_EVENTS);
-        let mut b = Vec::with_capacity(MAX_EVENTS);
-        let len = program.ops.len();
-        run_chain_program(&mut program, 0..len, &mut l, &mut r, &mut a, &mut b, &ctx);
-        // chain 11: plugin は dispatch されない (素通し) → impulse @0。
-        // chain 12: 4 sample 遅延 → impulse @4。合算 = [1,0,0,0,1,0,0,0]。
-        assert_eq!(l, vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
-        assert_eq!(r, l);
     }
 }

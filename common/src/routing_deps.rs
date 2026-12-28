@@ -1,10 +1,11 @@
 //! トラック間の配線の依存 (children / サイドチェイン / send) と、その循環の判定
 //! (`docs/plan_rack_native_devices.md` §5.9)。
 //!
-//! 依存辺の定義はここが唯一の実装。engine の実行順 (`graph/compile/deps.rs`) は
+//! トラック単位の依存辺の定義はここが唯一の実装。engine (`graph/compile/deps.rs`) は
 //! [`EdgeScope::Active`]、Song 側のガード (SC の配線 / send の追加 / 貼り付けで持ち込んだ配線) は
 //! [`EdgeScope::Structural`] で同じ辺を数える。循環した graph は engine が
 //! `GraphError::Cycle` で空の schedule にする (= master が無音) ので、編集の口で拒否する。
+//! 描く順は、engine がトラックを区間に分けた graph ([`DepGraph`]) で決める。
 //!
 //! 非 RT (確保する)。wire に載らない。
 
@@ -18,7 +19,7 @@ use crate::model::{
 /// どの配線を辺に数えるか。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EdgeScope {
-    /// いま処理されうる consumer だけ (plugin は `!bypassed`、native は `can_activate`)。engine の実行順。
+    /// いま処理されうる consumer だけ (plugin は `!bypassed`、native は `can_activate`)。engine の循環の検査。
     /// r.md #131: 実効的に無効なトラックに触れる辺 (その子 / その consumer / そこを読む tap / その send) も数えない。
     Active,
     /// 配線がある consumer は全部 (bypass 中の配線を後で ON にすると循環しうるので、ガードはこちら)。
@@ -29,84 +30,30 @@ pub enum EdgeScope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DependencyCycle;
 
-/// トラックの依存 graph。node は `song.tracks` の並び (song-track index)。
+/// 処理の順番の依存 graph。node は 0 からの番号。
 #[derive(Debug, Clone)]
-pub struct TrackDeps {
-    ids: Vec<u32>,
-    index: HashMap<u32, usize>,
-    /// `deps[i]` = track i が依存する (先に処理される必要がある) track の index。
-    /// 並びは children → サイドチェイン source → send source (DFS の訪問順 = 実行順を決める)。
+pub struct DepGraph {
+    /// `deps[i]` = node i より先に処理するもの。並び (足した順) が DFS の訪問順 = [`Self::order`] の並びを決める。
     deps: Vec<Vec<usize>>,
 }
 
-impl TrackDeps {
-    /// 辺: children → group / SC consumer → source track (`TapSource::Chain` はその chain を持つ
-    /// track、同じ track と master の chain は辺にしない) / send source → dest。
+impl DepGraph {
     #[must_use]
-    pub fn build(song: &Song, scope: EdgeScope) -> Self {
-        let ids: Vec<u32> = song.tracks.iter().map(|t| t.id).collect();
-        let index: HashMap<u32, usize> =
-            ids.iter().enumerate().filter(|(_, id)| **id != 0).map(|(i, id)| (*id, i)).collect();
-        let mut chain_owner: HashMap<u64, usize> = HashMap::new();
-        for (i, t) in song.tracks.iter().enumerate() {
-            for_each_chain(&t.devices, &mut |_, c| {
-                chain_owner.insert(c.id, i);
-            });
-        }
-        let mut deps: Vec<Vec<usize>> = vec![Vec::new(); ids.len()];
-        // Active は実効的に無効なトラックの辺を張らない (Structural は全部)。
-        let enabled = match scope {
-            EdgeScope::Active => song.effectively_enabled_mask(),
-            EdgeScope::Structural => vec![true; ids.len()],
-        };
-        let live = |i: usize| enabled[i];
-        // children (song 順)。
-        for (j, t) in song.tracks.iter().enumerate().filter(|&(j, _)| live(j)) {
-            if let Some(pid) = t.parent_group_id
-                && let Some(&g) = index.get(&pid)
-            {
-                deps[g].push(j);
-            }
-        }
-        // サイドチェイン。
-        for (i, t) in song.tracks.iter().enumerate().filter(|&(i, _)| live(i)) {
-            for c in aux_consumers(&t.devices, &t.automation_lanes, &t.mod_routings) {
-                if scope == EdgeScope::Active && c.inactive {
-                    continue;
-                }
-                for route in c.routes.iter().flatten() {
-                    let src = match route.tap.source {
-                        TapSource::Track(id) => index.get(&id).copied(),
-                        TapSource::Chain(cid) => chain_owner.get(&cid).copied(),
-                    };
-                    if let Some(s) = src
-                        && s != i
-                        && live(s)
-                    {
-                        deps[i].push(s);
-                    }
-                }
-            }
-        }
-        // send (source の song 順)。
-        for (src, t) in song.tracks.iter().enumerate().filter(|&(src, _)| live(src)) {
-            for s in &t.sends {
-                if let Some(&dest) = index.get(&s.dest_track_id)
-                    && live(dest)
-                {
-                    deps[dest].push(src);
-                }
-            }
-        }
-        Self { ids, index, deps }
+    pub fn new(nodes: usize) -> Self {
+        Self { deps: vec![Vec::new(); nodes] }
     }
 
-    /// 依存の post-order (= 実行順、song-track index)。循環していれば `Err`。
-    /// 開始 node は index 順、辺は `deps` の並び順で辿る (3 色 DFS)。
-    pub fn dependency_order(&self) -> Result<Vec<u32>, DependencyCycle> {
-        let n = self.ids.len();
+    /// `node` より先に `before` を処理する。
+    pub fn add(&mut self, node: usize, before: usize) {
+        self.deps[node].push(before);
+    }
+
+    /// 依存の post-order (= 処理する順)。循環していれば `Err`。
+    /// 開始 node は番号順、辺は足した順で辿る (3 色 DFS)。
+    pub fn order(&self) -> Result<Vec<usize>, DependencyCycle> {
+        let n = self.deps.len();
         let mut state = vec![0u8; n]; // 0 = 未訪問、1 = 経路上、2 = 完了
-        let mut order: Vec<u32> = Vec::with_capacity(n);
+        let mut order: Vec<usize> = Vec::with_capacity(n);
         for start in 0..n {
             if state[start] != 0 {
                 continue;
@@ -117,7 +64,7 @@ impl TrackDeps {
                 let (node, edge_i) = *top;
                 let Some(&target) = self.deps[node].get(edge_i) else {
                     state[node] = 2;
-                    order.push(node as u32);
+                    order.push(node);
                     stack.pop();
                     continue;
                 };
@@ -135,6 +82,99 @@ impl TrackDeps {
         Ok(order)
     }
 
+    /// 「`node` より先に `before`」を足すと循環するか (`before` が `node` に推移的に依存しているか、同じ node)。
+    #[must_use]
+    pub fn would_cycle(&self, node: usize, before: usize) -> bool {
+        let mut seen = vec![false; self.deps.len()];
+        let mut stack = vec![before];
+        while let Some(at) = stack.pop() {
+            if at == node {
+                return true;
+            }
+            if std::mem::replace(&mut seen[at], true) {
+                continue;
+            }
+            stack.extend(self.deps[at].iter().copied());
+        }
+        false
+    }
+}
+
+/// トラックの依存 graph。node は `song.tracks` の並び (song-track index)。
+#[derive(Debug, Clone)]
+pub struct TrackDeps {
+    index: HashMap<u32, usize>,
+    /// 1 つの track の辺は children → サイドチェイン source → send source の順に足す。
+    graph: DepGraph,
+}
+
+impl TrackDeps {
+    /// 辺: children → group / SC consumer → source track (`TapSource::Chain` はその chain を持つ
+    /// track、同じ track と master の chain は辺にしない) / send source → dest。
+    #[must_use]
+    pub fn build(song: &Song, scope: EdgeScope) -> Self {
+        let n = song.tracks.len();
+        let index: HashMap<u32, usize> =
+            song.tracks.iter().enumerate().filter(|(_, t)| t.id != 0).map(|(i, t)| (t.id, i)).collect();
+        let mut chain_owner: HashMap<u64, usize> = HashMap::new();
+        for (i, t) in song.tracks.iter().enumerate() {
+            for_each_chain(&t.devices, &mut |_, c| {
+                chain_owner.insert(c.id, i);
+            });
+        }
+        let mut graph = DepGraph::new(n);
+        // Active は実効的に無効なトラックの辺を張らない (Structural は全部)。
+        let enabled = match scope {
+            EdgeScope::Active => song.effectively_enabled_mask(),
+            EdgeScope::Structural => vec![true; n],
+        };
+        let live = |i: usize| enabled[i];
+        // children (song 順)。
+        for (j, t) in song.tracks.iter().enumerate().filter(|&(j, _)| live(j)) {
+            if let Some(pid) = t.parent_group_id
+                && let Some(&g) = index.get(&pid)
+            {
+                graph.add(g, j);
+            }
+        }
+        // サイドチェイン。
+        for (i, t) in song.tracks.iter().enumerate().filter(|&(i, _)| live(i)) {
+            for c in aux_consumers(&t.devices, &t.automation_lanes, &t.mod_routings) {
+                if scope == EdgeScope::Active && c.inactive {
+                    continue;
+                }
+                for route in c.routes.iter().flatten() {
+                    let src = match route.tap.source {
+                        TapSource::Track(id) => index.get(&id).copied(),
+                        TapSource::Chain(cid) => chain_owner.get(&cid).copied(),
+                    };
+                    if let Some(s) = src
+                        && s != i
+                        && live(s)
+                    {
+                        graph.add(i, s);
+                    }
+                }
+            }
+        }
+        // send (source の song 順)。
+        for (src, t) in song.tracks.iter().enumerate().filter(|&(src, _)| live(src)) {
+            for s in &t.sends {
+                if let Some(&dest) = index.get(&s.dest_track_id)
+                    && live(dest)
+                {
+                    graph.add(dest, src);
+                }
+            }
+        }
+        Self { index, graph }
+    }
+
+    /// 依存の post-order (song-track index)。循環していれば `Err`。
+    pub fn dependency_order(&self) -> Result<Vec<usize>, DependencyCycle> {
+        self.graph.order()
+    }
+
     /// track `consumer` が track `producer` に依存する辺を足すと循環するか (track id で指定)。
     /// `consumer == producer` か、`producer` が `consumer` に推移的に依存していれば true。
     /// どちらかが track でなければ (master / 不在) false。
@@ -146,18 +186,7 @@ impl TrackDeps {
         let (Some(&c), Some(&p)) = (self.index.get(&consumer), self.index.get(&producer)) else {
             return false;
         };
-        let mut seen = vec![false; self.ids.len()];
-        let mut stack = vec![p];
-        while let Some(node) = stack.pop() {
-            if node == c {
-                return true;
-            }
-            if std::mem::replace(&mut seen[node], true) {
-                continue;
-            }
-            stack.extend(self.deps[node].iter().copied());
-        }
-        false
+        self.graph.would_cycle(c, p)
     }
 }
 
@@ -167,33 +196,44 @@ pub struct AuxConsumer<'a> {
     pub device_id: u64,
     /// 処理されない (plugin: bypassed / native: `!can_activate`)。
     pub inactive: bool,
-    /// audio in + out を持つ (input delay の対象)。
-    pub audio_io: bool,
     /// port ごとの配線 (native は `std::slice::from_ref(&aux_input)`)。
     pub routes: &'a [Option<AuxInputRoute>],
-    pub native: bool,
-    /// この consumer を含む最上位 device の index (engine の pass 判定)。
-    pub top_index: u32,
+}
+
+/// device 1 つ (plugin / native) が持つサイドチェインの配線。配線が無い / Parallel なら `None`。`lanes` / `routings` は
+/// その持ち主の store (native の `can_activate` に使う)。
+#[must_use]
+pub fn aux_consumer<'a>(d: &'a Device, lanes: &[AutomationLane], routings: &[ModRouting]) -> Option<AuxConsumer<'a>> {
+    match d {
+        Device::Plugin(p) => p.aux_inputs.iter().any(Option::is_some).then(|| AuxConsumer {
+            device_id: p.id,
+            inactive: p.bypassed,
+            routes: &p.aux_inputs,
+        }),
+        Device::Native(n) => n.sidechain_input().is_some().then(|| AuxConsumer {
+            device_id: n.id,
+            inactive: !n.can_activate(lanes, routings),
+            routes: std::slice::from_ref(&n.aux_input),
+        }),
+        Device::Parallel(_) => None,
+    }
 }
 
 /// `devices` 上の配線済み consumer を信号順 (pre-order) に辿る iterator。非 RT。
 pub struct AuxConsumerIter<'a> {
     lanes: &'a [AutomationLane],
     routings: &'a [ModRouting],
-    top: std::iter::Enumerate<std::slice::Iter<'a, Device>>,
-    nested: Vec<std::slice::Iter<'a, Device>>,
-    top_index: u32,
+    stack: Vec<std::slice::Iter<'a, Device>>,
 }
 
-/// `devices` (1 トラックの最上位チェーン) の consumer。`lanes` / `routings` はその持ち主の store
-/// (native の `can_activate` に使う)。
+/// `devices` (1 トラックの最上位チェーン) の consumer。`lanes` / `routings` は [`aux_consumer`] と同じ。
 #[must_use]
 pub fn aux_consumers<'a>(
     devices: &'a [Device],
     lanes: &'a [AutomationLane],
     routings: &'a [ModRouting],
 ) -> AuxConsumerIter<'a> {
-    AuxConsumerIter { lanes, routings, top: devices.iter().enumerate(), nested: Vec::new(), top_index: 0 }
+    AuxConsumerIter { lanes, routings, stack: vec![devices.iter()] }
 }
 
 impl<'a> Iterator for AuxConsumerIter<'a> {
@@ -201,45 +241,16 @@ impl<'a> Iterator for AuxConsumerIter<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            let d = if let Some(it) = self.nested.last_mut() {
-                let Some(d) = it.next() else {
-                    self.nested.pop();
-                    continue;
-                };
-                d
-            } else {
-                let (i, d) = self.top.next()?;
-                self.top_index = i as u32;
-                d
+            let Some(d) = self.stack.last_mut()?.next() else {
+                self.stack.pop();
+                continue;
             };
-            match d {
-                Device::Parallel(r) => {
-                    // 逆順に積むと pop 順が chain 順になる。
-                    for c in r.chains.iter().rev() {
-                        self.nested.push(c.devices.iter());
-                    }
-                }
-                Device::Plugin(p) if p.aux_inputs.iter().any(Option::is_some) => {
-                    return Some(AuxConsumer {
-                        device_id: p.id,
-                        inactive: p.bypassed,
-                        audio_io: p.ports.has_audio_input && p.ports.has_audio_output,
-                        routes: &p.aux_inputs,
-                        native: false,
-                        top_index: self.top_index,
-                    });
-                }
-                Device::Native(n) if n.sidechain_input().is_some() => {
-                    return Some(AuxConsumer {
-                        device_id: n.id,
-                        inactive: !n.can_activate(self.lanes, self.routings),
-                        audio_io: true,
-                        routes: std::slice::from_ref(&n.aux_input),
-                        native: true,
-                        top_index: self.top_index,
-                    });
-                }
-                Device::Plugin(_) | Device::Native(_) => {}
+            if let Device::Parallel(r) = d {
+                // 逆順に積むと pop 順が chain 順になる。
+                self.stack.extend(r.chains.iter().rev().map(|c| c.devices.iter()));
+            }
+            if let Some(consumer) = aux_consumer(d, self.lanes, self.routings) {
+                return Some(consumer);
             }
         }
     }
@@ -541,7 +552,7 @@ mod tests {
         assert_eq!(s2.drop_cyclic_aux_routes(&[21]), 1, "持ち込んだ配線は判定して落とす");
         assert!(TrackDeps::build(&s2, EdgeScope::Structural).dependency_order().is_ok());
 
-        // 自分の chain を source にする tap は辺にしない (前 buffer の snapshot = 循環ではない)。
+        // 自分の chain を source にする tap は辺にしない (トラックの中で順に読むので、循環ではない)。
         let s = song(vec![sc_plugin(22, TapSource::Chain(51), false)]);
         let order = TrackDeps::build(&s, EdgeScope::Active).dependency_order().expect("自己 chain は循環しない");
         assert_eq!(order.len(), 3);

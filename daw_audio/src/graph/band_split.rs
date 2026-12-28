@@ -108,7 +108,7 @@ impl MidSideSplit {
         Some((o[0].as_slice(), o[1].as_slice()))
     }
 
-    /// 前 buffer の出力を引き継ぐ (同 track 内の chain tap が前 buffer の snapshot を読むため)。
+    /// 前 buffer の出力を引き継ぐ (後に鳴る chain を読む鍵は前の buffer の音を読む)。
     pub fn adopt_state_from(&mut self, old: &Self) {
         for k in 0..2 {
             for ch in 0..2 {

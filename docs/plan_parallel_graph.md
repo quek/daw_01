@@ -3,6 +3,10 @@
 > **live の流し方はその後変わった** (2026-12-23): 1 buffer ずつでなく複数ブロックを重ねて流す。窓 (`inside`) と
 > `gate::in_flight` は無くなり、完了は job の残数で見る。今の形は [plan_anticipative_render.md](plan_anticipative_render.md)。
 > 依存の求め方 (直列トレースとの突き合わせ) はここのまま。
+>
+> **pass 1 / pass 2 も無くなった** (2026-12-28): 直列トレース T は `Schedule::nodes` そのもの (トラックの依存順に、
+> `ProcessTrack` も合流も並ぶ)。遅延は独立した op (`ApplyDelay`) でなく、読む側の op が持つ。op の一覧は
+> `graph/schedule.rs` の `NodeOp`、読み書きは `graph/render_graph.rs`。§0・§2・§6 の op の名前と §2.1 の op の表は書いた当時のもの。
 
 ## 0. 現状と根
 

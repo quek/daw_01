@@ -2,9 +2,8 @@
 //! (`docs/plan_arch_refactor.md` §5)。
 //!
 //! [`render_master_buffer`] が「1 buffer を master へ描く」単一経路:
-//! worker dispatch (per-track pass 1) → schedule 実行 (group mix / PDC /
-//! send / sidechain / follower) → master fx chain (組み込み Bus Comp / Tone EQ を含む) →
-//! master gain → master limiter。
+//! schedule の手 (トラックの区間 / 合流 / send / サイドチェイン / follower) →
+//! master fx chain (組み込み Bus Comp / Tone EQ を含む) → master gain → master limiter。
 //! **live (CPAL callback) と offline export (freewheel) の両方がこれを呼ぶ**
 //! ので、master に挿した limiter が WAV に乗らない類の live/export 乖離が
 //! 構造的に起きない。違うのは「聴き方・見方」の [`NativeIo`] (SC Listen / device scope) だけで、
@@ -28,7 +27,7 @@ use crate::audio_clip_renderer::AudioClipRenderer;
 use crate::audio_worker::PoolRun;
 use crate::engine::{PairLease, PluginEntry, PluginRefs, SyncSlot, WorkerRig};
 use crate::graph::native::{NativeIo, apply_listen_override};
-use crate::graph::program::Pass1Role;
+use crate::graph::program::TrackRole;
 use crate::graph::step::{BlockEvents, BlockIo, BufferParams, MasterParts, RenderCtx, run_serial};
 use crate::graph::{ChainProgram, ProgramCtx, Schedule, run_chain_program};
 use crate::launcher::{RowSourceTable, TrackRows};
@@ -123,11 +122,17 @@ pub fn set_pd_transport(
     pd.looping = if loop_region.enabled { 1 } else { 0 };
 }
 
+/// トラックの頭の区間 (`NodeOp::ProcessTrack`、`docs/plan_parallel_graph.md` §1)。
+///
 /// Render one track's contribution into its `TrackScratch`. Walks the
 /// single device chain (Reaper 流 serial port connection), dispatches every
 /// plugin via the assigned worker pair, then applies the mixer strip
 /// (equal-power pan + volume + mute/solo). The post-fader audio ends
 /// up in `out.track_l/r` along with the peak meter info.
+///
+/// パラアウトの楽器兼 group (`docs/plan_paraout.md`、[`TrackRole::GroupWithInstrument`]) は楽器の段
+/// (`ChainProgram::head_end`) まで: 自分の音と、子が読む `buffer_aux_out` を作る。子との合流と、その後ろの device と
+/// フェーダーは [`run_group_fx_chain`]。純粋なバスには頭の区間が無い。
 ///
 /// Master accumulation into the bus happens **outside** this function
 /// (schedule の `Mix` op) so concurrent workers never race on the same
@@ -138,12 +143,6 @@ pub fn set_pd_transport(
 ///
 /// `worker_sync` may be `None` if `OpenWorkerPool` hasn't arrived yet
 /// — in that case plugin chains are skipped entirely (silent track)。
-///
-/// `input_delay_samples`: PR4.5 sidechain plugin-internal alignment. If
-/// non-zero, the track's main signal (vocal / instrument output) is
-/// delayed by that many samples **before** the audio FX chain runs.
-/// The caller passes `Schedule::input_delay_per_track[track_idx]`.
-/// 0 = no delay (the common case).
 #[allow(clippy::too_many_arguments)]
 pub fn process_track_owned(
     track_idx: u32,
@@ -164,7 +163,6 @@ pub fn process_track_owned(
     any_solo: bool,
     // この track の祖先 group に solo があるか (`SoloTables::of`、folder solo)。
     ancestor_soloed: bool,
-    input_delay_samples: u32,
     recording_lanes: &std::collections::HashSet<(u32, common::model::AutomationTarget)>,
     // Phase 5 Step 5.2: 当該 buffer の effective bpm (= SongTempo lane 評価
     // or song.bpm fallback)。 set_pd_transport / fill_track_param_ramps /
@@ -199,52 +197,10 @@ pub fn process_track_owned(
         Some(song) => crate::pitch_map::PitchMap::for_track(song, index, track_idx as usize, transpose),
         None => transpose.into(),
     };
-    // r.md #129: SC Listen の置換要求は program の実行開始時に消す (GWI は pass 1 の開始 = ここ。
-    // pass 2 の `run_group_fx_chain` は prefix で立った要求を PostFx 点で消費する)。
+    // r.md #129: SC Listen の置換要求は program の実行開始時に消す (楽器兼 group は、頭の区間で立った要求を
+    // `run_group_fx_chain` が PostFx 点で消費する)。
     program.listen_pending = None;
-
-    // Tracks that have children (i.e. behave as a "group" / folder)
-    // are handled by the post-dispatch schedule walk: the children's
-    // outputs are mixed into this track's scratch by a `Mix` op, then
-    // `ProcessGroupFx` applies the audio fx_chain and strip. Skip the
-    // sequencer / midi_fx / instrument stages here so the dispatch
-    // doesn't smear plugin output into a buffer the schedule is about
-    // to overwrite.
-    // パラアウト (docs/plan_paraout.md) + pass-1 bus classification.
-    // A group / return / parallel-out-dest track is summed + FX'd in pass 2
-    // (`run_group_fx_chain`), so it must NOT run its device chain here in pass 1
-    // — doing so would double-process stateful FX (a return's delay / reverb
-    // would advance at 2× and any aux-dest EQ would see a spurious silent
-    // block). This also fixes a latent bug where returns (incoming sends, no
-    // children) were not skipped before paraout existed.
-    //
-    // EXCEPTION — group-with-instrument: a group whose own device chain has a
-    // routed aux output (a multi-out instrument feeding child tracks that sum
-    // back into it). Its **instrument prefix** `[0..split]` runs here in pass 1
-    // to produce the track's own main signal AND fill `buffer_aux_out` for the
-    // children; the **suffix FX** `[split..]` + strip run in pass 2 on the
-    // summed bus (own main + children). `device_end` bounds the pass-1 device
-    // loop; `skip_strip` defers the volume/pan strip + pre-fader/pre-fx
-    // snapshots to pass 2.
-    // r.md #110: pass 1 で走らせる op 区間。group-with-instrument は instrument prefix
-    // (`program.pass1_end`) まで、leaf は全部。
-    // r.md #129: 役割は compile 時に焼いた値 (旧実装は毎 buffer Song を歩き、パラアウト先の判定が
-    // plugin を列挙する iterator の確保を RT で起こしていた)。
-    let (skip_strip, main_to_child) = match program.pass1_role {
-        Pass1Role::Leaf => (false, false),
-        Pass1Role::GroupWithInstrument { main_to_child } => (true, main_to_child),
-        // r.md #131: 無効トラックの手は直列トレースに載らない (`RenderGraph::build`) ので本来ここへは来ない。
-        // 来ても何も処理せず無音にする (bus と同じ)。
-        Pass1Role::Bus | Pass1Role::Disabled => {
-            out.track_l[..n].fill(0.0);
-            out.track_r[..n].fill(0.0);
-            out.peak_l = 0.0;
-            out.peak_r = 0.0;
-            out.effective_mute = false;
-            return;
-        }
-    };
-    let op_end = if skip_strip { program.pass1_end } else { program.ops.len() };
+    let leaf = program.role == TrackRole::Leaf;
     if events.flush_notes {
         crate::mixer::queue_notes_off(scratch);
     }
@@ -323,10 +279,9 @@ pub fn process_track_owned(
     // ---- v23 single-chain: serial port connection (Reaper 流) -----------
     // 役割判定はしない。track の MIDI (notes, midi_bus_a) と audio (clips) を
     // 起点に、各 device を順に処理し、device の port 構成に従って MIDI / audio を
-    // 接続する。先に audio source (audio clip + sidechain alignment delay) を
-    // track_l/r に入れてからチェーンを通す (clips → エフェクトで処理 / 音源出力に
-    // 加算される)。playing == false では audio clip を mix しない (Stop で鳴り
-    // 続けるバグ防止)。
+    // 接続する。先に audio source (audio clip) を track_l/r に入れてからチェーンを
+    // 通す (clips → エフェクトで処理 / 音源出力に加算される)。playing == false では
+    // audio clip を mix しない (Stop で鳴り続けるバグ防止)。
     if playing && let Some(renderer) = audio_renderer {
         crate::launcher::render::render_row_audio(
             renderer,
@@ -356,25 +311,14 @@ pub fn process_track_owned(
     {
         slot.mix_into(&mut out.track_l[..n], &mut out.track_r[..n]);
     }
-    // PR4.5 sidechain plugin-internal alignment: main 信号を遅延させて sidechain
-    // source と musical time を揃える。capacity は edit-time 確保済 (RT で再確保なし)。
-    if input_delay_samples > 0 {
-        scratch.input_delay_line.step_in_place(
-            &mut out.track_l[..n],
-            &mut out.track_r[..n],
-            input_delay_samples as usize,
-        );
-    }
 
-    // Pre-FX の snapshot (楽器の直後) は `run_track_chain` が取る。楽器兼 group の prefix (`skip_strip`) では取らない —
-    // 点は合流した後なので、pass 2 (`run_group_fx_chain`) が取る。
+    // Pre-FX の snapshot (楽器の直後) は `run_track_chain` が取る。楽器兼 group の点は合流した後なので、
+    // `run_group_fx_chain` が取る。
     // r.md #129 §18-B: 「誰かが読むか」は compile 時に焼いた値 (RT で Song を歩かない)。
-    let captured_prefx = !skip_strip && (sampler_tap == Some(TapPoint::PreFx) || program.snapshot_pre_fx);
-    let snapshot_post_fx = program.snapshot_post_fx;
+    let capture = leaf && (sampler_tap == Some(TapPoint::PreFx) || program.snapshot_pre_fx);
 
     // ---- device chain (r.md #110: 展開済み program を 1 本の walker で走らせる) ----
     // port 直結規則 / Parallel の fork-join / 内蔵 device は `run_chain_program` (`program.rs`)。
-    // group-with-instrument は instrument prefix `[0..pass1_end]` だけ (残りは pass 2)。
     let ctx = ProgramCtx {
         song,
         plugin_refs,
@@ -394,24 +338,9 @@ pub fn process_track_owned(
         owner: ParamStoreAt::Track(track_idx),
     };
     program.note_path = 0;
-    run_track_chain(program, 0..op_end, out, scratch, captured_prefx, &ctx);
-
-    // パラアウト (docs/plan_paraout.md): a parallel-out source's pass-1 work
-    // ends here — its output buses are in `buffer_aux_out` (and, for 楽器兼バス
-    // mode, its main signal in `track_l/r`). The children sum + suffix FX +
-    // strip all run in pass 2 (`Mix`/`MixAdditive` → `ProcessGroupFx`), so do
-    // NOT apply the pre-fader snapshot / strip / mute here.
-    if skip_strip {
-        // 全部子 (`paraout_main_to_child`): the instrument's MAIN output goes to
-        // its OWN child track (port 0 → `buffer_aux_out[0]`), so clear it from
-        // the parent's scratch — the parent's clearing `Mix` then sums only the
-        // children. 楽器兼バス mode (port 0 unrouted) keeps main for `MixAdditive`.
-        if main_to_child {
-            out.track_l[..n].fill(0.0);
-            out.track_r[..n].fill(0.0);
-            out.peak_l = 0.0;
-            out.peak_r = 0.0;
-        }
+    let head_end = program.head_end;
+    run_track_chain(program, 0..head_end, out, scratch, capture, &ctx);
+    if !leaf {
         return;
     }
 
@@ -426,7 +355,7 @@ pub fn process_track_owned(
     // §6: a PostFx aux-input route or mod source also reads this snapshot, so
     // capture it for those too. Only copied when something actually needs it
     // (`ChainProgram::snapshot_post_fx` は pre-fader send を含めて compile 時に焼いた値)。
-    if sampler_tap == Some(TapPoint::PostFx) || snapshot_post_fx {
+    if sampler_tap == Some(TapPoint::PostFx) || program.snapshot_post_fx {
         out.pre_fader_l[..n].copy_from_slice(&out.track_l[..n]);
         out.pre_fader_r[..n].copy_from_slice(&out.track_r[..n]);
     }
@@ -558,9 +487,8 @@ pub fn process_master_fx_chain(
     run_chain_program(program, 0..len, master_l, master_r, midi_a, midi_b, &ctx);
 }
 
-/// 旧 pass 2 (`Schedule::nodes` の op) だけを直列トレースの順に 1 buffer 走らせる (テスト用)。pass 1 の出力は
-/// 呼び側が scratch に置く。本番は [`render_master_buffer`] が pass 1 と合わせたグラフで流す。plugin host は居ない
-/// (plugin の依頼口を持たない)。
+/// `Schedule::nodes` のうち、トラックの頭の区間 (`ProcessTrack`) と master の段を除いた op だけを 1 buffer 走らせる
+/// (テスト用)。頭の区間の出力は呼び側が `outs` に置く。plugin host は居ない (plugin の依頼口を持たない)。
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn execute_schedule_post_dispatch(
@@ -601,7 +529,7 @@ pub fn execute_schedule_post_dispatch(
         follower_drive,
         rows,
         native_io,
-        // pass 2 の op は移調を読まない (移調は pass 1 のノート / クリップだけに効く)。
+        // 移調は頭の区間のノート / クリップだけに効く。
         transpose: 0,
         master_gain: 1.0,
     };
@@ -625,11 +553,9 @@ pub fn execute_schedule_post_dispatch(
     crate::graph::step::run_nodes_for_test(&ctx, |_| true);
 }
 
-/// Run a Group track's audio fx chain on its already-mixed input
-/// scratch, then apply the group's mixer strip (volume / pan / mute /
-/// solo + peak meter). Mirrors the audio-fx tail of `process_track_owned`,
-/// but skips the sequencer / MIDI FX / instrument stages because groups
-/// have no clips of their own.
+/// バス (group / return / パラアウト先 / 楽器兼 group) の後ろの区間 (`NodeOp::ProcessGroupFx`): 合流し終えた音に
+/// device 列 `[ChainProgram::head_end..]` と mixer strip (volume / pan / mute / solo + peak meter) を掛ける。
+/// Mirrors the audio-fx tail of `process_track_owned`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_group_fx_chain(
     track_idx: u32,
@@ -654,11 +580,6 @@ pub(super) fn run_group_fx_chain(
     loop_region: LoopRegion,
     // B3 (r.md #8): group fx PluginParam の変調の値面。
     mod_plane: ModTickPlaneRef<'_>,
-    // パラアウト (docs/plan_paraout.md): first program op to run. `0` for a
-    // pure group / return (whole chain is bus FX). For a group-with-instrument
-    // it's the prefix split point — the instrument `[0..pass1_end]` ran in
-    // pass 1, so here we run only the suffix FX `[start_op..]` on the bus.
-    start_op: usize,
     // r.md #87: この group の行の供給元 (レーン行の automation に効く)。
     rows: TrackRows<'_>,
     // r.md #129: 「聴き方・見方」(SC Listen / device scope)。書き出しは既定値。
@@ -666,21 +587,18 @@ pub(super) fn run_group_fx_chain(
     events: BlockEvents<'_>,
 ) {
     let n = frames as usize;
-    // r.md #129: 純粋な bus はここが program の実行開始。GWI (`start_op > 0`) は pass 1 で
-    // 立った Listen の要求を PostFx 点で消費するので消さない。
-    if start_op == 0 {
+    // r.md #129: 純粋なバスはここが program の実行開始。楽器兼 group は、頭の区間で立った Listen の要求を PostFx 点で
+    // 消費するので消さない。
+    if program.role == TrackRole::Bus {
         program.listen_pending = None;
     }
 
     // group の Pre-FX = 子の合流 (楽器兼 group は、楽器の音と焼いた音も合わせた後)。`run_track_chain` が取る。
-    // 「誰かが読むか」は compile 時に焼いた値 (r.md #129 §18-B)。`BusScAlign` の遅延はこの
-    // snapshot より前に掛かっているので、自トラック Pre-FX を読む SC も揃う。
+    // 「誰かが読むか」は compile 時に焼いた値 (r.md #129 §18-B)。
     let sampler_tap = events.sampler_tap.filter(|&(t, _)| t == track_idx).map(|(_, tap)| tap);
-    let captured_prefx = sampler_tap == Some(TapPoint::PreFx) || program.snapshot_pre_fx;
-    let snapshot_post_fx = program.snapshot_post_fx;
+    let capture = sampler_tap == Some(TapPoint::PreFx) || program.snapshot_pre_fx;
 
-    // r.md #110: bus の device 列も同じ walker。summed audio を入力に、MIDI バスは空
-    // (bus は note を持たない) で `[start_op..]` を走らせる。
+    // r.md #110: bus の device 列も同じ walker。summed audio を入力に、MIDI バスは空 (bus は note を持たない) で走らせる。
     scratch.midi_bus_a.clear();
     let ctx = ProgramCtx {
         song: Some(song),
@@ -700,9 +618,9 @@ pub(super) fn run_group_fx_chain(
         index,
         owner: ParamStoreAt::Track(track_idx),
     };
-    let len = program.ops.len();
+    let tail = program.head_end..program.ops.len();
     program.note_path = super::voices::NO_NOTES;
-    run_track_chain(program, start_op..len, out, scratch, captured_prefx, &ctx);
+    run_track_chain(program, tail, out, scratch, capture, &ctx);
 
     // ---- PostFx 点: SC Listen の置換 (r.md #129 K25d、leaf と同じ位置) ----
     apply_listen_override(program, &mut out.track_l, &mut out.track_r, n);
@@ -710,7 +628,7 @@ pub(super) fn run_group_fx_chain(
     // ---- Pre-fader send tap (bus / return source) ----
     // A pre-fader send from this bus reads its post-fx, pre-strip signal. PostFx の tap /
     // mod source も同じ snapshot を読む (r.md #129 §18-C: 以前は leaf だけがこの条件を持っていた)。
-    if sampler_tap == Some(TapPoint::PostFx) || snapshot_post_fx {
+    if sampler_tap == Some(TapPoint::PostFx) || program.snapshot_post_fx {
         out.pre_fader_l[..n].copy_from_slice(&out.track_l[..n]);
         out.pre_fader_r[..n].copy_from_slice(&out.track_r[..n]);
     }
@@ -1024,7 +942,7 @@ mod sidechain_tests {
     }
 
     /// PR4 Sidechain engine-handler test: 実 plugin を立てなくても、
-    /// `execute_schedule_post_dispatch` の `NodeOp::SidechainTap` ハンドラ
+    /// `execute_schedule_post_dispatch` の `NodeOp::Key` ハンドラ
     /// が source TrackOut の signal を `pd.buffer_aux_in[port]` に正しく
     /// copy することを直接検証する。 ProcessData は heap に Box で置き、
     /// `PluginEntry` を手書きして plugin_refs に登録する (v29: 安定 device id)。
@@ -1062,8 +980,8 @@ mod sidechain_tests {
             ],
             ..Song::default()
         };
-        let mut schedule = compile_schedule_for_test(&song, 48_000, 0).unwrap();
-        assert!(schedule.nodes.iter().any(|op| matches!(op, NodeOp::SidechainTap { .. })));
+        let mut schedule = compile_schedule_for_test(&song, 48_000).unwrap();
+        assert!(schedule.nodes.iter().any(|op| matches!(op, NodeOp::Key { .. })));
 
         const FRAMES: usize = 64;
         let mut scratch: Vec<TrackOut> = song.tracks.iter().map(|_| TrackOut::new()).collect();
@@ -1109,7 +1027,7 @@ mod sidechain_tests {
         assert_eq!(pd.aux_in_active[0], 1);
     }
 
-    /// plan §4: quarantined device の shmem には SidechainTap も触らない
+    /// plan §4: quarantined device の shmem には鍵を届ける op も触らない
     /// (まだ走っている process() と並行に書かない — poisoning contract)。
     #[test]
     fn sidechain_tap_skips_quarantined_device() {
@@ -1140,7 +1058,7 @@ mod sidechain_tests {
             ],
             ..Song::default()
         };
-        let mut schedule = compile_schedule_for_test(&song, 48_000, 0).unwrap();
+        let mut schedule = compile_schedule_for_test(&song, 48_000).unwrap();
 
         const FRAMES: usize = 16;
         let mut scratch: Vec<TrackOut> = song.tracks.iter().map(|_| TrackOut::new()).collect();
@@ -1228,11 +1146,12 @@ mod send_tests {
     /// track 0 の send (`send_id`) を track 1 の scratch へ足す (`mix_send_into` を 1 回)。
     fn send_0_to_1(scratch: &mut [TrackOut], pre_fader: bool, song: &Song, send_id: u32, any_solo: bool) {
         let [src, dst] = scratch.get_disjoint_mut([0, 1]).expect("2 本");
+        let src = if pre_fader { (&src.pre_fader_l[..], &src.pre_fader_r[..]) } else { (&src.track_l[..], &src.track_r[..]) };
         crate::graph::mix::mix_send_into(
             dst,
             1,
             src,
-            pre_fader,
+            None,
             song,
             &SongIndex::build(song),
             0,
@@ -1380,7 +1299,7 @@ mod send_tests {
     fn soloed_send_source_keeps_return_solo_safe() {
         // song_with_send: Vocal (id 1) post-fader sends to Reverb (id 2).
         let mut song = song_with_send(1.0, SendMode::PostFader, true);
-        let mut sched = crate::graph::compile_schedule_for_test(&song, 48_000, 0).expect("compile");
+        let mut sched = crate::graph::compile_schedule_for_test(&song, 48_000).expect("compile");
         song.tracks[0].solo = true; // solo the send SOURCE (Vocal)
         sched.solo.resolve(&song);
         assert!(sched.solo.of(1).0, "Reverb return must be solo-safe when its send source is soloed");
@@ -1414,7 +1333,7 @@ mod send_tests {
             ..Default::default()
         };
 
-        let mut sched = crate::graph::compile_schedule_for_test(&song, 48_000, 0).expect("compile");
+        let mut sched = crate::graph::compile_schedule_for_test(&song, 48_000).expect("compile");
         sched.solo.resolve(&song);
         // child: not soloed itself, but its ancestor group is → audible.
         assert!(sched.solo.of(1).1, "child sees the soloed ancestor group");
@@ -1447,7 +1366,7 @@ mod send_tests {
             mode: SendMode::PostFader,
             enabled: false,
         });
-        let mut sched = crate::graph::compile_schedule_for_test(&song, 48_000, 0).expect("compile");
+        let mut sched = crate::graph::compile_schedule_for_test(&song, 48_000).expect("compile");
         // (solo にする track, 透過の解 [(流れ込む側に solo, 祖先に solo)] × 5)
         let cases: [(usize, [(bool, bool); 5]); 3] = [
             (2, [(true, false), (true, false), (false, false), (true, false), (false, false)]),
@@ -1489,7 +1408,7 @@ mod render_master_tests {
         recording_lanes: &std::collections::HashSet<(u32, common::model::AutomationTarget)>,
         master_gain: f32,
     ) {
-        let mut schedule = compile_schedule_for_test(song, 48_000, 0).unwrap();
+        let mut schedule = compile_schedule_for_test(song, 48_000).unwrap();
         let mut outs: Vec<TrackOut> = song.tracks.iter().map(|_| TrackOut::new()).collect();
         let ran = render_master_buffer(
             song,
@@ -1533,7 +1452,7 @@ mod render_master_tests {
     /// master gain が render 経路内で適用される (= export にも乗る)。
     /// track 出力は無音 (plugin なし / clip なし) なので、 gain 適用の検証は
     /// scratch に事前注入した信号を master Mix が拾う形で行う…はできない
-    /// (pass 1 が scratch をクリアする) ため、 gain != 1.0 でも無音が保たれる
+    /// (頭の区間が scratch をクリアする) ため、 gain != 1.0 でも無音が保たれる
     /// こと + 経路が panic しないことの smoke に留める。 実信号での検証は
     /// export 統合テスト (headless script) が担う。
     #[test]

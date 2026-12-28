@@ -3,6 +3,9 @@
 > [plan_modulation.md](plan_modulation.md) / [plan_modulation_routing_redesign.md](plan_modulation_routing_redesign.md)
 > の積み残し 2 件。**#56 (LFO/Random/MSEG ソース) は別セッション/worktree で進行中なので本 plan の対象外**。
 > 専用の worktree (branch `feature/modulation-followups`) で最終形まで一括実装する。
+>
+> サイドチェインと遅延補正は 2026-12-28 に作り直した。本文の `SidechainTap` / `emit_sidechain_taps` /
+> `compute_path_latency` / `track_needs_prefx_snapshot` は書いた当時の名前 (今は `daw_audio/src/graph/compile/wires.rs`)。
 
 ## 1. Pre-FX タップ (3 段タップの完成)
 

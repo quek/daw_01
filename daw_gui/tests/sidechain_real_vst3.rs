@@ -11,9 +11,9 @@
 //! 別 plugin を用意する必要がある (M3 で対応予定)。
 //!
 //! ここで checking する PR4 不変量:
-//! - schedule layer の `compile_schedule` が `SidechainTap` を emit する
-//!   (= unit test `sidechain_emits_tap_before_destination_process_track`)
-//! - engine の `NodeOp::SidechainTap` ハンドラが source TrackScratch の
+//! - schedule layer の `compile_schedule` が `NodeOp::Key` を emit する
+//!   (= unit test `a_key_is_delivered_between_its_source_and_its_destination`)
+//! - engine の `NodeOp::Key` ハンドラが source TrackScratch の
 //!   signal を `pd.buffer_aux_in` にコピーする
 //!   (= unit test `sidechain_tap_copies_source_track_into_plugin_aux_in_buffer`)
 //! - plugin_host が `pd.buffer_aux_in` を `LoadedPlugin::process` に渡す

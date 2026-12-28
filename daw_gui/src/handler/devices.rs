@@ -238,7 +238,7 @@ impl AppData {
         // from a saved .daw file) gets clobbered to `Vec::new()` here,
         // which then (a) makes the inspector dropdown display "—" instead
         // of the wired source / destination track, and (b) propagates to
-        // daw_audio via the next LoadSong, killing the SidechainTap /
+        // daw_audio via the next LoadSong, killing the `NodeOp::Key` /
         // ParallelOutTap in `compile_schedule`. パラアウト
         // (docs/plan_paraout.md) も sidechain と同じく再ロードで生存させる。
         // r.md #9: no-op 検出付き normalize を使う。 保存ファイルと同一な再構築
@@ -754,12 +754,6 @@ impl AppData {
         }
     }
 
-    /// PR4 sidechain: route a track's output into a plugin's `aux_in_port`.
-    /// `source = None` disconnects. The plugin's
-    /// `PluginInstance.aux_inputs[port]` slot is created on demand;
-    /// shorter vectors are extended with `None` placeholders so port `port`
-    /// becomes addressable. After mutation we re-`flush_song_sync`
-    /// so `compile_schedule` regenerates the `SidechainTap` ops.
     /// r.md #36: この device のエディタ窓で 「キーを全部プラグインに送る」 かを設定する。
     /// project に保存し (undo 対象)、 plugin-host にも即時反映する。
     pub(crate) fn set_plugin_send_all_keys(&mut self, device_id: u64, enabled: bool) {

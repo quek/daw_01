@@ -830,10 +830,8 @@ fn render_loop(
     }
 
     // Compile the routing schedule once for the whole render — same
-    // structure as the live audio thread's cached schedule. PDC compensation
-    // (`ApplyDelay`), group buses, SidechainTap and master fx all flow from
-    // it via `render_master_buffer`. `buffer_frames` = このループの処理単位
-    // `max_frames` (leaf 宛 sidechain tap の 1-buffer 補償量、 live と同規則)。
+    // structure as the live audio thread's cached schedule. PDC, group buses,
+    // sidechains and master fx all flow from it via `render_master_buffer`.
     // PDC の入力 (device 単位の報告 latency) と読み込み中の device (r.md #131) は live publish と同じ表を読む
     // (`compile_schedule` は live / export 共通なので入力も共通)。GUI はオフライン描画を plugin の読み込みが全部
     // 確定するまで待ってから始める (`AppData::resume_after_plugin_loads`) ので、ここで表は空のはず。
@@ -843,17 +841,9 @@ fn render_loop(
         &device_latencies,
         &project.loading_devices.load(), // arch-lint: allow-arcswap-load (off-RT: 書き出しの走査スレッド)
         sample_rate,
-        max_frames as u32,
         scope,
     )
     .map_err(|e| anyhow::anyhow!("export schedule compile failed: {e:?}"))?;
-    // 入力遅延線は live と同じく schedule が要る分だけ確保する (`TrackScratch` は先に確保しない、
-    // `docs/plan_unbounded_tracks.md` §2.2)。
-    for (s, line) in scratch.iter_mut().zip(crate::project_ctl::build_input_delay_replacements(&schedule)) {
-        if let Some(line) = line {
-            s.input_delay_line = line;
-        }
-    }
 
     // r.md #39: PDC 遅延ぶん書き出し窓を後ろへずらす (下の helper に理由を集約)。
     let song_start = write_start;
@@ -1167,6 +1157,8 @@ fn render_loop(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    mod latency;
 
     #[test]
     fn no_master_latency_leaves_the_write_window_untouched() {
@@ -2132,13 +2124,13 @@ pub(crate) mod tests {
         let comp = |id: u64, tap: AudioTap| {
             Device::Native(NativeDevice { aux_input: Some(AuxInputRoute { tap }), ..NativeDevice::new_added(NativeKind::Comp, id, 2) })
         };
-        // G2 (6) ⊃ { G1 (4) ⊃ { 0, 1 }, 2 }。G1 の Comp は 2 の PostFader で検出する (bus = pass 2 の consumer)。
+        // G2 (6) ⊃ { G1 (4) ⊃ { 0, 1 }, 2 }。G1 の Comp は 2 の PostFader で検出する (bus で受ける鍵)。
         song.tracks[0].parent_group_id = Some(ids[4]);
         song.tracks[1].parent_group_id = Some(ids[4]);
         song.tracks[4].parent_group_id = Some(ids[6]);
         song.tracks[2].parent_group_id = Some(ids[6]);
         song.tracks[4].devices.push(comp(9001, AudioTap::post_fader(ids[2])));
-        // 3 は G1 の PostFader で検出し (leaf = pass 1 の consumer)、return R (7) へ post / pre fader で送る。5 も R へ。
+        // 3 は G1 の PostFader で検出し (leaf で受ける鍵)、return R (7) へ post / pre fader で送る。5 も R へ。
         song.tracks[3].devices.push(comp(9002, AudioTap::post_fader(ids[4])));
         let send = |id: u32, gain: f32, mode: SendMode| Send { id, dest_track_id: ids[7], gain, mode, enabled: true };
         song.tracks[3].sends = vec![send(1, 0.7, SendMode::PostFader), send(2, 0.4, SendMode::PreFader)];
@@ -2174,20 +2166,18 @@ pub(crate) mod tests {
     }
 
     /// 1 buffer の処理を依存グラフで worker pool に流しても直列と bit 一致する (`docs/plan_parallel_graph.md`)。
-    /// 入れ子の group と return の chain、post / pre fader の send、内蔵 Comp のサイドチェイン (bus で消費する
-    /// pass 2 の consumer と leaf が次 buffer で消費する pass 1 の consumer)、PDC の遅延、envelope follower を含む曲を、
-    /// runner の数を変えて何度流しても同じ音になる。
+    /// 入れ子の group と return の chain、post / pre fader の send、内蔵 Comp のサイドチェイン (bus で受ける鍵と leaf で受ける鍵)、
+    /// PDC の遅延、envelope follower を含む曲を、runner の数を変えて何度流しても同じ音になる。
     #[test]
     fn bus_を含む曲を_pool_で並列に流しても直列と_bit_一致する() {
         let dir = bounce_temp_dir("pool_busy_graph");
         let (song, latencies) = busy_song(&dir);
         let loading = crate::graph::LoadingDevices::new();
-        let sched = compile_schedule(&song, &latencies, &loading, BOUNCE_SR, common::process_data::MAX_FRAMES as u32, RenderScope::Mix)
-            .expect("compile");
+        let sched = compile_schedule(&song, &latencies, &loading, BOUNCE_SR, RenderScope::Mix).expect("compile");
         let has = |pred: fn(&crate::graph::NodeOp) -> bool| sched.nodes.iter().any(pred);
         use crate::graph::NodeOp as Op;
-        assert!(has(|op| matches!(op, Op::ApplyDelay { .. })), "前提: PDC");
-        assert!(has(|op| matches!(op, Op::NativeSidechainTap { .. })), "前提: サイドチェイン");
+        assert!(has(|op| matches!(op, Op::MixSend { delay: Some(_), .. })), "前提: PDC");
+        assert!(has(|op| matches!(op, Op::Key { .. })), "前提: サイドチェイン");
         assert!(has(|op| matches!(op, Op::MixSend { .. })), "前提: send");
         assert!(has(|op| matches!(op, Op::EnvelopeFollow { .. })), "前提: follower");
         assert!(sched.nodes.iter().filter(|op| matches!(op, Op::ProcessGroupFx { .. })).count() >= 3, "前提: bus 3 本");

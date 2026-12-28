@@ -92,7 +92,7 @@ pub struct ProcessData {
     pub buffer_out: [[f32; MAX_FRAMES]; MAX_CHANNELS],
     /// PR4 sidechain: planar f32 aux input audio
     /// (port × channel × frame). Filled by the audio engine's
-    /// `NodeOp::SidechainTap` handler before plugin.process(). The
+    /// `NodeOp::Key` handler before plugin.process(). The
     /// per-port `aux_in_active` flag tells the plugin host whether to
     /// pass that port to the plugin (CLAP `clap_audio_buffer` /
     /// VST3 `AudioBusBuffers`); inactive ports are skipped or fed

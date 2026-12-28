@@ -6,6 +6,9 @@
 >
 > 関連: [plan_video_fx.md](plan_video_fx.md)（消費側の映像効果）、[plan_linear_chain.md](plan_linear_chain.md)
 > （device chain）、[plan_routing_graph.md](plan_routing_graph.md)（NodeOp / schedule）。
+>
+> サイドチェインと遅延補正は 2026-12-28 に作り直した。本文の `SidechainTap` / `emit_sidechain_taps` /
+> `compute_path_latency` / `track_needs_prefx_snapshot` は書いた当時の名前 (今は `daw_audio/src/graph/compile/wires.rs`)。
 
 ## 0. 原則（SSoT）
 

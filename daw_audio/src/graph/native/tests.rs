@@ -15,8 +15,9 @@ use common::model::{
 
 use super::*;
 use crate::engine::PluginRefs;
+use crate::graph::program::KeyTo;
 use crate::graph::{
-    ChainProgram, DeviceLatencies, NodeOp, ProgramCtx, Schedule, build_program, compile_schedule_for_test,
+    BufRef, ChainOp, ChainProgram, DeviceLatencies, NodeOp, ProgramCtx, Schedule, compile_devices_for_test, compile_schedule_for_test,
     execute_schedule_post_dispatch, run_chain_program,
 };
 use crate::launcher::{RowSourceTable, TrackRows};
@@ -101,9 +102,8 @@ fn ctx<'a>(env: &'a Env, song: &'a Song, index: &'a SongIndex, n: usize) -> Prog
     }
 }
 
-fn build(devices: &[Device], track_id: u32) -> ChainProgram {
-    build_program(devices, track_id, None, &DeviceLatencies::new(), &HashSet::new(), common::protocol::RenderScope::Mix, 48_000)
-        .program
+fn build(devices: &[Device]) -> ChainProgram {
+    compile_devices_for_test(devices, &DeviceLatencies::new(), common::protocol::RenderScope::Mix).track_programs.swap_remove(0)
 }
 
 fn run(program: &mut ChainProgram, l: &mut [f32], r: &mut [f32], ctx: &ProgramCtx<'_>) {
@@ -120,7 +120,7 @@ fn scratches(n: usize) -> Vec<TrackOut> {
     (0..n).map(|_| TrackOut::new()).collect()
 }
 
-/// pass 2 (`execute_schedule_post_dispatch`) を 1 buffer 走らせる。pass 1 の出力は呼び側が scratch に置く。
+/// `Schedule::nodes` のうちトラック本体の後の op を 1 buffer 走らせる。トラック本体の出力は呼び側が scratch に置く。
 fn post_dispatch(
     sched: &mut Schedule,
     scratch: &mut [TrackOut],
@@ -173,7 +173,7 @@ fn state_follows_the_device_id_across_a_reordering_recompile() {
         (l, r)
     };
     let before = vec![Device::Native(slow)];
-    let (mut old, mut uninterrupted) = (build(&before, 1), build(&before, 1));
+    let (mut old, mut uninterrupted) = (build(&before), build(&before));
     for b in 0..20 {
         block(&mut old, &before, b);
         block(&mut uninterrupted, &before, b);
@@ -188,21 +188,21 @@ fn state_follows_the_device_id_across_a_reordering_recompile() {
         ..PluginInstance::new("p".into(), common::plugin_format::PluginFormat::Clap)
     });
     let after = vec![Device::Native(NativeDevice::new_added(NativeKind::Eq, 11, 1)), plugin, Device::Native(slow)];
-    let mut adopted = build(&after, 1);
+    let mut adopted = build(&after);
     adopted.adopt_state_from(&mut old);
     block(&mut adopted, &after, 20);
     let gr = adopted.natives[slot_of(&adopted, 10)].readout.gr_db();
     assert!((gr - settled).abs() < 0.05, "引き継いだ GR が連続する: {gr} vs {settled}");
-    let mut fresh = build(&after, 1);
+    let mut fresh = build(&after);
     block(&mut fresh, &after, 20);
     let fresh_gr = fresh.natives[slot_of(&fresh, 10)].readout.gr_db();
     assert!((fresh_gr - settled).abs() > 1.0, "引き継がなければ無音の状態から始まる: {fresh_gr}");
 
     // 同じ id でも種類が違えば引き継がない = 新品の EQ と同じ出力。
     let other = vec![Device::Native(eq_boost(10))];
-    let mut swapped = build(&other, 1);
+    let mut swapped = build(&other);
     swapped.adopt_state_from(&mut old);
-    let mut reference = build(&other, 1);
+    let mut reference = build(&other);
     assert_eq!(block(&mut swapped, &other, 21), block(&mut reference, &other, 21));
     assert_eq!(swapped.natives[0].readout.gr_db(), 0.0);
 }
@@ -218,7 +218,7 @@ fn bypass_crossfades_then_settles_bit_exact_and_restarts_from_a_reset_dsp() {
     let off = vec![Device::Native(NativeDevice { bypassed: true, ..on_dev })];
     let (on_song, on_index) = fixture(&on);
     let (off_song, off_index) = fixture(&off);
-    let mut p = build(&on, 1);
+    let mut p = build(&on);
     let (mut input, mut output, mut grs) = (Vec::new(), Vec::new(), Vec::new());
     // 40 block ON → 40 block OFF → 40 block ON (1 block = 64 frame、フェード 5 ms = 240 frame)。
     for b in 0..120 {
@@ -257,8 +257,8 @@ fn bypass_crossfades_then_settles_bit_exact_and_restarts_from_a_reset_dsp() {
     assert!(grs[100] < -10.0, "再開後は効いている: {}", grs[100]);
 }
 
-/// `NativeSidechainTap` の staging だけを本番と同じ手 (`graph::step::run_step`) で 1 buffer 走らせる。確保しない。
-fn stage_native_taps(sched: &mut Schedule, outs: &mut [TrackOut], song: &Song, index: &SongIndex, n: usize) {
+/// 別のトラックの音を鍵として届ける op だけを本番と同じ手 (`graph::step::run_step`) で 1 buffer 走らせる。確保しない。
+fn stage_keys(sched: &mut Schedule, outs: &mut [TrackOut], song: &Song, index: &SongIndex, n: usize) {
     let refs: PluginRefs = HashMap::new();
     let rec = HashSet::new();
     let rows = RowSourceTable::default();
@@ -293,17 +293,7 @@ fn stage_native_taps(sched: &mut Schedule, outs: &mut [TrackOut], song: &Song, i
     let none = (std::ptr::null_mut(), 0);
     // SAFETY: 走らせるのは staging の op だけで、走行状態 (0 本) と limiter には触らない。
     let ctx = unsafe { crate::graph::step::RenderCtx::new(song, index, sched, none, io, std::ptr::null_mut(), &refs, None, None, params) };
-    crate::graph::step::run_nodes_for_test(&ctx, |op| matches!(op, NodeOp::NativeSidechainTap { .. }));
-}
-
-fn native_taps(s: &Schedule) -> Vec<(BufRef, u32, u32)> {
-    s.nodes
-        .iter()
-        .filter_map(|op| match op {
-            NodeOp::NativeSidechainTap { src, owner, native_slot } => Some((*src, *owner, *native_slot)),
-            _ => None,
-        })
-        .collect()
+    crate::graph::step::run_nodes_for_test(&ctx, |op| matches!(op, NodeOp::Key { .. }));
 }
 
 fn parallel(id: u64, chain_id: u64, devices: Vec<Device>) -> Device {
@@ -314,9 +304,9 @@ fn parallel(id: u64, chain_id: u64, devices: Vec<Device>) -> Device {
     })
 }
 
-/// T5: `NativeSidechainTap` の staging は 3 通りの借用 (scratch / 同じ program の chain / 別 program、master を
-/// 含む) で正しいバッファを写す。自トラック Pre-FX は tap を出さず `OwnPreFx`、自トラックの PostFx は feedback なので
-/// `None`、bypass 中の Parallel の中の native は op が無いので tap も無い。
+/// T5: 鍵は、別のトラックの音なら `NodeOp::Key` がトラックの出力からも別の program の中 (master を含む) からも正しい
+/// バッファを写し、同じ program の音 (手前の chain / 自トラックの Pre-FX) なら program の中の `ChainOp::Key` が届ける。
+/// 自トラックの PostFx は feedback なので受けず、bypass 中の Parallel の中の native は op が無い。
 #[test]
 fn native_sidechain_is_staged_from_scratch_the_same_program_and_other_programs() {
     let n = 32;
@@ -352,28 +342,34 @@ fn native_sidechain_is_staged_from_scratch_the_same_program_and_other_programs()
         ],
         ..Song::default()
     };
-    let mut sched = compile_schedule_for_test(&song, SR, 256).expect("compile");
-    let taps = native_taps(&sched);
-    assert_eq!(taps.len(), 5, "20 / 21 / 22 / 23 / 30 の 5 本: {taps:?}");
+    let mut sched = compile_schedule_for_test(&song, SR).expect("compile");
+    // program の中で届く鍵 (受ける device, 読む音)。
+    let inner = |p: &ChainProgram| -> Vec<(u64, BufRef)> {
+        let key = |op: &ChainOp| match *op {
+            ChainOp::Key { src, to: KeyTo::Native { slot }, .. } => Some((p.natives[slot as usize].device_id, src)),
+            _ => None,
+        };
+        p.ops.iter().filter_map(key).collect()
+    };
+    assert_eq!(inner(&sched.track_programs[0]), [(20, BufRef::ChainPostFx { owner: 0, slot: 0 })], "手前の chain");
     let t2 = &sched.track_programs[1];
-    assert_eq!(t2.natives[slot_of(t2, 24)].sc_mode, ScMode::OwnPreFx);
-    assert!(t2.natives[slot_of(t2, 24)].sc.is_none());
+    assert_eq!(inner(t2), [(24, BufRef::PreFxScratch(1))], "自トラックの Pre-FX");
     assert_eq!(t2.natives[slot_of(t2, 25)].sc_mode, ScMode::None, "自トラックの PostFx は feedback");
     assert!(!t2.natives.iter().any(|ns| ns.device_id == 26), "bypass 中の Parallel の中には op も slot も無い");
+    let outer = sched.nodes.iter().filter(|op| matches!(op, NodeOp::Key { .. })).count();
+    assert_eq!(outer, 4, "21 / 22 / 23 / 30 の 4 本");
 
     let mut scratch = scratches(2);
     scratch[0].track_l[..n].copy_from_slice(&ramp(n, 1.0));
     scratch[0].track_r[..n].copy_from_slice(&ramp(n, -1.0));
     let p1 = &mut sched.track_programs[0];
-    p1.chains[0].post_fx_l[..n].copy_from_slice(&ramp(n, 2.0));
-    p1.chains[0].post_fx_r[..n].copy_from_slice(&ramp(n, -2.0));
     p1.chains[0].post_fader_l[..n].copy_from_slice(&ramp(n, 3.0));
     p1.chains[0].post_fader_r[..n].copy_from_slice(&ramp(n, -3.0));
     p1.parallels[0].in_l[..n].copy_from_slice(&ramp(n, 4.0));
     p1.parallels[0].in_r[..n].copy_from_slice(&ramp(n, -4.0));
     sched.master_program.chains[0].post_fx_l[..n].copy_from_slice(&ramp(n, 5.0));
     sched.master_program.chains[0].post_fx_r[..n].copy_from_slice(&ramp(n, -5.0));
-    stage_native_taps(&mut sched, &mut scratch, &song, &SongIndex::build(&song), n);
+    stage_keys(&mut sched, &mut scratch, &song, &SongIndex::build(&song), n);
     let staged = |p: &ChainProgram, id: u64| {
         let ns = &p.natives[slot_of(p, id)];
         assert_eq!(ns.sc_mode, ScMode::Staged, "device {id}");
@@ -381,7 +377,6 @@ fn native_sidechain_is_staged_from_scratch_the_same_program_and_other_programs()
         (l.to_vec(), r.to_vec())
     };
     let want = |k: f32| (ramp(n, k), ramp(n, -k));
-    assert_eq!(staged(&sched.track_programs[0], 20), want(2.0), "同じ program の chain");
     assert_eq!(staged(&sched.track_programs[1], 21), want(1.0), "scratch");
     assert_eq!(staged(&sched.track_programs[1], 22), want(3.0), "別 track の program");
     assert_eq!(staged(&sched.track_programs[1], 23), want(5.0), "master の program から track へ");
@@ -416,7 +411,7 @@ fn a_group_native_comp_detects_its_external_sidechain_in_pass_two() {
             ],
             ..Song::default()
         };
-        let mut sched = compile_schedule_for_test(&song, SR, n as u32).expect("compile");
+        let mut sched = compile_schedule_for_test(&song, SR).expect("compile");
         let mut scratch = scratches(3);
         let loud = sine(n, 0, 440.0, 0.9);
         let quiet = sine(n, 0, 440.0, 0.005);
@@ -456,7 +451,7 @@ fn 読み元が無効なトラックの内蔵_comp_は無音で検出する() {
         ..Song::default()
     };
     song.set_tracks_enabled(&[1], false);
-    let mut sched = compile_schedule_for_test(&song, SR, n as u32).expect("compile");
+    let mut sched = compile_schedule_for_test(&song, SR).expect("compile");
     assert_eq!(sched.track_programs[1].natives[0].sc_mode, ScMode::Silent);
     let mut scratch = scratches(3);
     let loud = sine(n, 0, 440.0, 0.9);
@@ -491,7 +486,7 @@ fn group_song(comp_dev: NativeDevice, lanes: Vec<AutomationLane>, routings: Vec<
 /// G を `blocks` 回走らせ、最後の block の (Comp の GR, G の出力ピーク) を返す。
 fn run_group(song: &Song, rec: &HashSet<(u32, AutomationTarget)>, plane: ModTickPlaneRef<'_>, blocks: usize) -> (f32, f32) {
     let n = 256;
-    let mut sched = compile_schedule_for_test(song, SR, n as u32).expect("compile");
+    let mut sched = compile_schedule_for_test(song, SR).expect("compile");
     let mut scratch = scratches(2);
     for b in 0..blocks {
         let x = sine(n, b * n, 440.0, 0.5);
@@ -507,7 +502,7 @@ fn routing(target: AutomationTarget, depth: f32) -> ModRouting {
     ModRouting { id: 1, target, source_id: 7, depth, polarity: Polarity::Unipolar, enabled: true }
 }
 
-/// T6: group / return の pass 2 でも、組み込み Comp のパラメーターと volume に変調が効く (§18-A)。
+/// T6: group / return でも、組み込み Comp のパラメーターと volume に変調が効く (§18-A)。
 /// 録音中のレーンは解決しない。On のレーンで実効の ON / OFF が切り替わる。
 #[test]
 fn group_builtins_and_volume_follow_modulation_lanes_and_on_automation() {
@@ -563,7 +558,7 @@ fn sc_listen_replaces_the_chain_output_with_the_detection_signal_and_keeps_later
     };
     let sc = common::dsp::sc_filter(&settings, SR as f32).expect("SC フィルタ");
     let mut det = BiquadState::default();
-    let (mut listened, mut reference) = (build(&devices, 1), build(&devices, 1));
+    let (mut listened, mut reference) = (build(&devices), build(&devices));
     for b in 0..8 {
         let io = if b < 6 { listen(10) } else { NativeIo::default() };
         let got = block(&mut listened, &devices, io, b);
@@ -580,10 +575,10 @@ fn sc_listen_replaces_the_chain_output_with_the_detection_signal_and_keeps_later
         }
     }
 
-    let (mut a, mut b) = (build(&devices, 1), build(&devices, 1));
+    let (mut a, mut b) = (build(&devices), build(&devices));
     assert_eq!(block(&mut a, &devices, listen(11), 0), block(&mut b, &devices, NativeIo::default(), 0), "EQ の id");
     let off = vec![Device::Native(NativeDevice { bypassed: true, ..comp(10, settings) }), Device::Native(eq_boost(11))];
-    let (mut a, mut b) = (build(&off, 1), build(&off, 1));
+    let (mut a, mut b) = (build(&off), build(&off));
     assert_eq!(block(&mut a, &off, listen(10), 0), block(&mut b, &off, NativeIo::default(), 0), "bypass 中の Comp");
 }
 
@@ -607,7 +602,7 @@ fn sc_listen_on_a_group_replaces_its_post_fx_point() {
             ],
             ..Song::default()
         };
-        let mut sched = compile_schedule_for_test(&song, SR, n as u32).expect("compile");
+        let mut sched = compile_schedule_for_test(&song, SR).expect("compile");
         let mut scratch = scratches(2);
         let x = sine(n, 0, 300.0, 0.6);
         scratch[1].track_l[..n].copy_from_slice(&x);
@@ -621,7 +616,7 @@ fn sc_listen_on_a_group_replaces_its_post_fx_point() {
     assert_ne!(render(chain, NativeIo::default()), listened);
 }
 
-/// T12: 内蔵 device の op (Staged / OwnPreFx / crossfade / Listen / scope)、SC の staging、PreFx tap を持つ
+/// T12: 内蔵 device の op (外の鍵 / 自トラックの Pre-FX の鍵 / crossfade / Listen / scope)、鍵を届ける op、PreFx tap を持つ
 /// track の `process_track_owned` は RT で確保も解放もしない (`cargo test -p daw_audio --features rt-assert`)。
 #[cfg(feature = "rt-assert")]
 #[test]
@@ -650,7 +645,7 @@ fn native_ops_and_sidechain_staging_do_not_allocate() {
         s.tracks[1].devices[2] = Device::Native(NativeDevice { bypassed: true, ..hard_comp(22) });
         s
     };
-    let mut sched = compile_schedule_for_test(&song, SR, n as u32).expect("compile");
+    let mut sched = compile_schedule_for_test(&song, SR).expect("compile");
     let mut scratch = scratches(2);
     let x = sine(n, 0, 440.0, 0.7);
     let bridge = DeviceScopeBridgeHandle::create(&format!("daw01_test_native_rt_{}", std::process::id())).unwrap();
@@ -667,7 +662,7 @@ fn native_ops_and_sidechain_staging_do_not_allocate() {
     let mut step = |b: usize, song: &Song, index: &SongIndex, scratch: &mut Vec<TrackOut>, sched: &mut Schedule| {
         scratch[0].track_l[..n].copy_from_slice(&x);
         scratch[0].track_r[..n].copy_from_slice(&x);
-        stage_native_taps(sched, scratch, song, index, n);
+        stage_keys(sched, scratch, song, index, n);
         l.copy_from_slice(&x);
         r.copy_from_slice(&x);
         let ctx = ProgramCtx {
@@ -692,9 +687,9 @@ fn native_ops_and_sidechain_staging_do_not_allocate() {
         let len = p.ops.len();
         run_chain_program(p, 0..len, &mut l, &mut r, &mut midi_a, &mut midi_b, &ctx);
         apply_listen_override(p, &mut l, &mut r, n);
-        // PreFx tap (自トラック Pre-FX を読む Comp 21) を持つ track の pass 1 全体。
+        // PreFx tap (自トラック Pre-FX を読む Comp 21) を持つ track の全体。
         crate::graph::process_track_owned(
-            1, &song.tracks[1], &mut run, &mut scratch[1], p, &refs, None, None, SR, n as u32, true, Some(song), index, false, false, 0,
+            1, &song.tracks[1], &mut run, &mut scratch[1], p, &refs, None, None, SR, n as u32, true, Some(song), index, false, false,
             &rec, 120.0, b as f64, LoopRegion::default(), ModTickPlaneRef::default(), TrackRows::default(), io, 0,
             crate::graph::step::BlockEvents::default(),
         );
@@ -720,17 +715,16 @@ fn hq_auto_filter_stays_aligned_with_the_dry_signal() {
     let hq = NativeDevice { params: NativeParams::AutoFilter(s), ..NativeDevice::new_added(NativeKind::AutoFilter, 7, 1) };
     for (what, dev) in [("mix", NativeDevice { mix: 0.5, ..hq }), ("bypass", NativeDevice { bypassed: true, ..hq })] {
         let devices = [Device::Native(dev)];
-        let built =
-            build_program(&devices, 1, None, &DeviceLatencies::new(), &HashSet::new(), common::protocol::RenderScope::Mix, SR);
-        assert_eq!(built.latency as usize, latency, "{what}");
-        let mut program = built.program;
+        let mut sched = compile_devices_for_test(&devices, &DeviceLatencies::new(), common::protocol::RenderScope::Mix);
+        assert_eq!(sched.tap_latency.tracks, [latency as u32], "{what}");
+        let program = &mut sched.track_programs[0];
         let (env, (song, index)) = (Env::new(), fixture(&devices));
         for hz in [1_000.0, 7_500.0, 15_000.0] {
             let mut out = Vec::new();
             for b in 0..4 {
                 let mut l = sine(n, b * n, hz, 0.5);
                 let mut r = l.clone();
-                run(&mut program, &mut l, &mut r, &ctx(&env, &song, &index, n));
+                run(program, &mut l, &mut r, &ctx(&env, &song, &index, n));
                 out.extend(l);
             }
             let want = sine(n, 3 * n - latency, hz, 0.5);

@@ -119,13 +119,11 @@ fn bundle(song: &Arc<Song>) -> RtBundle {
                 &HashMap::new(),
                 &crate::graph::LoadingDevices::new(),
                 SR,
-                FRAMES as u32,
                 common::protocol::RenderScope::Mix,
             )
             .unwrap(),
         ),
         reset_song_scoped_state: false,
-        input_delay_replacements: Vec::new(),
         scratch_growth: Some(crate::mixer::ScratchGrowth::new(0, song.tracks.len())),
         launcher_growth: Some(crate::launcher::LauncherGrowth::for_song(song)),
         plane: None,

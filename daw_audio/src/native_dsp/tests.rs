@@ -1,20 +1,20 @@
 //! r.md #129 §15.3 T1: 内蔵 DSP が golden (`golden_v38.txt`、旧 strip DSP のシナリオ) と一致する。
 //!
 //! 刺激・窓統計・形式は `crate::dsp_golden` (記録側と同じコード)。ここは比較側で、各シナリオの meta
-//! から内蔵 device と Limiter の設定を組み、**本番と同じ経路** (`build_program` → `run_chain_program`
+//! から内蔵 device と Limiter の設定を組み、**本番と同じ経路** (`compile_schedule` → `run_chain_program`
 //! → `MasterLimiterState`) で走らせて窓ごとに比べる。許容誤差は `|Δ| ≤ 1e-6 + 2e-4·|ref|`、
 //! `|Δgr| ≤ 1e-4 dB` (§8.8 の CPU 最適化で出る丸めの差と、OS の libm の差を含む — [`within`])。
 
 use std::collections::{HashMap, HashSet};
 
 use common::model::{
-    BusCompParam, CompMode, CompSettings, Device, EqBand, EqSettings, MASTER_TRACK_ID, MasterLimiterSettings,
+    BusCompParam, CompMode, CompSettings, Device, EqBand, EqSettings, MasterLimiterSettings,
     NativeDevice, NativeKind, NativeParamId, NativeParams, Song, ToneEqSettings,
 };
 
 use crate::dsp_golden::{self, BlockGr, Scenario, Stimulus, WindowStats};
 use crate::engine::PluginRefs;
-use crate::graph::{DeviceLatencies, NativeIo, ProgramCtx, build_program, run_chain_program};
+use crate::graph::{NativeIo, ProgramCtx, compile_schedule_for_test, run_chain_program};
 use crate::launcher::TrackRows;
 use crate::mixer::MAX_EVENTS;
 use crate::native_dsp::MasterLimiterState;
@@ -126,19 +126,17 @@ fn render(s: &Scenario) -> Vec<WindowStats> {
     let mut song = Song { master_limiter: limiter, ..Song::default() };
     let latency_active = song.master_limiter_latency_active();
     // 内蔵 device は描画中に song の索引で id から引かれるので、置き場 (master / トラック 1) に置く。
-    let track_id = if master { MASTER_TRACK_ID } else { 1 };
+    song.master_fx_chain = Vec::new();
     if master {
-        song.master_fx_chain = devices.clone();
+        song.master_fx_chain = devices;
     } else {
         let mut track = common::model::Track::default();
-        (track.id, track.devices) = (1, devices.clone());
-        song.master_fx_chain = Vec::new();
+        (track.id, track.devices) = (1, devices);
         song.tracks = vec![track];
     }
     let index = common::song_index::SongIndex::build(&song);
-    let mut program =
-        build_program(&devices, track_id, None, &DeviceLatencies::new(), &HashSet::new(), common::protocol::RenderScope::Mix, 48_000)
-            .program;
+    let mut sched = compile_schedule_for_test(&song, SR).expect("compile");
+    let mut program = if master { sched.master_program } else { sched.track_programs.swap_remove(0) };
     let mut limiter_state = MasterLimiterState::new();
     let refs: PluginRefs = HashMap::new();
     let recording = HashSet::new();

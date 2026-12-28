@@ -21,6 +21,7 @@ pub mod follower;
 pub mod input_stage;
 mod mix;
 pub mod native;
+mod note_delay;
 pub mod profile;
 pub mod program;
 mod program_build;
@@ -32,7 +33,7 @@ pub mod voices;
 
 pub use compile::{DeviceLatencies, GraphError, LoadingDevices, compile_schedule, executable_tracks};
 #[cfg(test)]
-pub(crate) use compile::compile_schedule_for_test;
+pub(crate) use compile::{compile_devices_for_test, compile_schedule_for_test};
 pub use delay_line::DelayLine;
 #[cfg(test)]
 pub use execute::execute_schedule_post_dispatch;
@@ -41,5 +42,4 @@ pub use follower::{FollowerHist, FollowerSlot};
 pub use native::{DeviceScopeTap, NativeIo, ScopeSink};
 pub use profile::GraphProfile;
 pub use program::{ChainOp, ChainProgram, ProgramCtx, run_chain_program};
-pub use program_build::build_program;
 pub use schedule::{BufRef, DelayKey, NodeOp, Schedule, TapLatency};

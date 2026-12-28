@@ -210,7 +210,7 @@ impl Song {
     /// このトラックが自分のクリップを鳴らすか。入力を受けるバス (子を持つ group / send を受ける return /
     /// パラアウトの宛先) は入力の合流だけを描き、自分のクリップを鳴らさない — 楽器兼バスの group
     /// (`Track::paraout_split_device` を持つ) だけは自分の楽器を鳴らす。engine の bus / leaf 分類
-    /// (`daw_audio::graph::compile::deps` の `bus_flags` / `gwi_split`) と同じ規則。
+    /// (`daw_audio::graph::compile::deps` の `roles`) と同じ規則。
     #[must_use]
     pub fn track_sounds_own_clips(&self, track_id: u32) -> bool {
         let is_group = self.tracks.iter().any(|t| t.parent_group_id == Some(track_id));

@@ -3,6 +3,9 @@
 `docs/plan_routing_graph.md` PR4 の最後の未実装ピース。サイドチェイン (aux **入力**)
 の対称機能として aux **出力** を実装する。本ファイルがこの機能の SSoT。
 
+> パス 1 / パス 2、`Pass1Mode`、`compute_path_latency` は書いた当時の作り。今はトラックを依存順に描き (楽器兼バスは頭と後ろの 2 区間)、サイドチェインは
+> 同じブロックで読む (2026-12-28、`daw_audio/src/graph/compile/{deps,wires}.rs`)。
+
 ## 確定仕様 (2026-06-28 ユーザー確認)
 
 | # | 問い | 決定 |
@@ -254,8 +257,6 @@ VST3 backend は既に extra output bus をプラグインから受け取って�
 セマンティクスに統一。
 
 ### PDC
-- 全部子: 全子 (main 含む) を clearing `Mix` の src 整合 (既存 group PDC) で揃える。
-- 楽器兼バス: `MixAdditive` の dst (= 親自身の main、相対 latency 0) も子の最大 path
-  latency に揃える (`emit_mix_src_alignment` + dst ApplyDelay)。
-- 独立 dest (子でない track へ): `compute_path_latency` 後の bounded fixpoint で
-  source の path latency を fan-in (相互 paraout の発散を n 回で打ち切り)。
+- 位置を揃える規則は全部の合流で 1 つ (`graph/compile/wires.rs`)。全部子なら全子 (main 含む) を、楽器兼バスなら親自身の
+  main と子を、一番遅いものに揃える。
+- 独立 dest (子でない track へ): 楽器を先に描き、受け手の合流で揃える。

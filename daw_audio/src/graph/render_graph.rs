@@ -1,6 +1,6 @@
 //! 描画の依存グラフ (`docs/plan_parallel_graph.md`、ブロックを重ねる形は `docs/plan_anticipative_render.md` §2)。
 //!
-//! 基準の順序は **直列トレース** `T = [Process(0..n)] ++ [nodes (ProcessTrack 以外)] ++ [Master]`。
+//! 基準の順序は **直列トレース** `T = nodes ++ [Master]` (`Schedule::nodes` は依存の順に並んでいる)。
 //! T の上で同じ資源を読み書きする手の相対順だけを辺にするので、辺を守る任意の順で実行した結果は T の順と
 //! bit 一致する。ブロックを跨ぐ辺も同じ規則 — T を 2 ブロック分つなぎ、ブロックごとに別の器を持つ資源
 //! (トラックの出力 / master バス) だけを改名して、同じ衝突の数え方をする。
@@ -8,10 +8,7 @@
 //! compile 時 (off-thread) に [`RenderGraph::build`] で組む。RT は待ちの数 (`pending`) だけを書く。走らせるのは
 //! `crate::audio_worker`。参照実装: Ardour `libs/ardour/graph.cc` (`Graph::trigger` / `Graph::run_one`)。
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
-
-use common::model::{Device, Song, plugins};
 
 use crate::graph::schedule::{BufRef, MASTER_OWNER, NodeOp};
 
@@ -22,9 +19,9 @@ pub const BLOCK_SLOTS: usize = 17;
 /// 直列トレースの 1 手。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Step {
-    /// track `i` の `process_track_owned` (旧 pass 1)。
+    /// track `i` の頭の区間 (`NodeOp::ProcessTrack`、`process_track_owned`)。
     Process(u32),
-    /// `Schedule::nodes[k]` (旧 pass 2)。
+    /// `Schedule::nodes[k]` (`ProcessTrack` 以外)。
     Node(u32),
     /// master の段 (fx chain → 音量 → Limiter)。
     Master,
@@ -53,40 +50,23 @@ pub struct RenderGraph {
     steps: Vec<Step>,
     jobs: Vec<Job>,
     succs: Vec<u32>,
-    /// track index → その `Process` の job (無効トラックは `u32::MAX`)。
+    /// track index → その `Process` の job (頭の区間の無いトラック = バスと無効トラックは `u32::MAX`)。
     process_job: Vec<u32>,
     /// `pending[slot * jobs + j]` = slot のブロックの job `j` がまだ待っている数 (前駆 + 計画の札 1 枚)。
     pending: Vec<AtomicU32>,
 }
 
-/// 資源の番号。`Out(i) = i` と master バス `n` はブロックごとに別の器 ([`Resources::per_block`])。残りはブロックを
-/// 跨いで持ち越す: `Program(i) = n + 1 + i` (発音台帳・遅延線などトラックの走行状態 `TrackScratch` も、触るのは
-/// 必ず同じ手なのでここに含む)、master の program `2n + 1`、持ち主の分からない device `2n + 2` (直列化するだけの
-/// 受け皿)、手そのものの状態 (PDC の遅延線 / follower) `2n + 3 + s`。
+/// 資源の番号 (トラック数 `n`)。`Out(i) = i` と master バス `n` はブロックごとに別の器 ([`Resources::per_block`])。残りは
+/// ブロックを跨いで持ち越す: `Program(i) = n + 1 + i` (plugin の `ProcessData` と、発音台帳などトラックの走行状態
+/// `TrackScratch` も、触るのは必ず同じ手なのでここに含む)、master の program `2n + 1`、手そのものの状態
+/// (PDC の遅延線 / follower) `2n + 2 + s`。
 struct Resources {
     n: usize,
-    /// device id → 持ち主の program の資源番号。
-    device_owner: HashMap<u64, usize>,
 }
 
 impl Resources {
-    fn new(song: &Song) -> Self {
-        let n = song.tracks.len();
-        let mut device_owner = HashMap::new();
-        let mut add = |devices: &[Device], res: usize| {
-            for p in plugins(devices) {
-                device_owner.insert(p.id, res);
-            }
-        };
-        for (i, t) in song.tracks.iter().enumerate() {
-            add(&t.devices, n + 1 + i);
-        }
-        add(&song.master_fx_chain, 2 * n + 1);
-        Self { n, device_owner }
-    }
-
     fn step_state(&self, s: usize) -> usize {
-        2 * self.n + 3 + s
+        2 * self.n + 2 + s
     }
 
     /// ブロックごとに別の器を持つ資源か。
@@ -109,10 +89,6 @@ impl Resources {
         self.n
     }
 
-    fn device(&self, id: u64) -> usize {
-        self.device_owner.get(&id).copied().unwrap_or(2 * self.n + 2)
-    }
-
     /// tap / 合流の読み元の資源。
     fn buf(&self, b: BufRef) -> Option<usize> {
         match b {
@@ -125,7 +101,7 @@ impl Resources {
         }
     }
 
-    /// 手 `step` が読む資源と書く資源 (`docs/plan_parallel_graph.md` §2.1 の表。手そのものの状態は [`step_preds`] が足す)。
+    /// 手 `step` が読む資源と書く資源 (手そのものの状態は [`step_preds`] が足す)。
     fn access(&self, step: Step, nodes: &[NodeOp], reads: &mut Vec<usize>, writes: &mut Vec<usize>) {
         reads.clear();
         writes.clear();
@@ -142,46 +118,29 @@ impl Resources {
         };
         match node {
             NodeOp::ProcessTrack { .. } => {}
-            NodeOp::Mix { srcs, dst } | NodeOp::MixAdditive { srcs, dst } => {
-                let dst = match *dst {
-                    BufRef::TrackScratch(t) => self.scratch(t),
-                    BufRef::Master => Some(self.master_bus()),
-                    _ => None,
-                };
-                if dst.is_some() {
-                    reads.extend(srcs.iter().filter_map(|&(b, _)| match b {
-                        BufRef::TrackScratch(s) => self.scratch(s),
-                        _ => None,
-                    }));
-                    writes.extend(dst);
-                }
+            NodeOp::Mix { srcs, dst } => {
+                reads.extend(srcs.iter().filter_map(|&(t, _)| self.scratch(t)));
+                writes.extend(self.buf(*dst));
             }
-            NodeOp::ProcessGroupFx { track_idx, .. } => {
+            NodeOp::MixAdditive { srcs, dst, .. } => {
+                reads.extend(srcs.iter().filter_map(|&(t, _)| self.scratch(t)));
+                writes.extend(self.scratch(*dst));
+            }
+            NodeOp::ProcessGroupFx { track_idx } => {
                 writes.extend(self.scratch(*track_idx).into_iter().chain(self.program(*track_idx)));
             }
-            NodeOp::ApplyDelay { buf, .. } => {
-                if let BufRef::TrackScratch(i) = *buf {
-                    writes.extend(self.scratch(i));
-                }
-            }
-            NodeOp::SidechainTap { src, device_id, .. } => {
-                reads.extend(self.buf(*src));
-                writes.push(self.device(*device_id));
-            }
-            NodeOp::NativeSidechainTap { src, owner, .. } => {
+            NodeOp::Key { src, owner, .. } => {
                 reads.extend(self.buf(*src));
                 writes.extend(self.program(*owner));
             }
-            NodeOp::ParallelOutTap { device_id, dst_track, .. } => {
-                reads.push(self.device(*device_id));
+            NodeOp::ParallelOutTap { owner, dst_track, .. } => {
+                reads.extend(self.program(*owner));
                 writes.extend(self.scratch(*dst_track));
             }
             // solo の表 (`SoloTables`) は program の外にある読むだけの表なので資源にしない。
-            NodeOp::MixSend { src, dst, .. } => {
-                reads.extend(self.buf(*src));
-                if let BufRef::TrackScratch(d) = *dst {
-                    writes.extend(self.scratch(d));
-                }
+            NodeOp::MixSend { src_track_idx, dst, .. } => {
+                reads.extend(self.scratch(*src_track_idx));
+                writes.extend(self.scratch(*dst));
             }
             NodeOp::EnvelopeFollow { src, .. } | NodeOp::ScopeTap { src, .. } => reads.extend(self.buf(*src)),
         }
@@ -269,21 +228,17 @@ fn index_edges(mut edges: Vec<(u32, u32)>, n_jobs: usize, succs: &mut Vec<u32>) 
 }
 
 impl RenderGraph {
-    /// `nodes` (compile 済みの op 列) と `song` から組む (off-thread)。`enabled[i]` = track `i` が実効的に有効か —
-    /// r.md #131: 無効トラックの `Process` は直列トレースに載せない (job にならない = worker を起こさない)。
+    /// `n_tracks` トラックの曲の `nodes` (compile 済みの op 列) から組む (off-thread)。
     #[must_use]
-    pub fn build(song: &Song, nodes: &[NodeOp], enabled: &[bool]) -> Self {
-        let res = Resources::new(song);
-        let trace: Vec<Step> = (0..song.tracks.len() as u32)
-            .filter(|&i| enabled.get(i as usize).copied().unwrap_or(true))
-            .map(Step::Process)
-            .chain(
-                nodes
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, op)| !matches!(op, NodeOp::ProcessTrack { .. }))
-                    .map(|(k, _)| Step::Node(k as u32)),
-            )
+    pub fn build(n_tracks: usize, nodes: &[NodeOp]) -> Self {
+        let res = Resources { n: n_tracks };
+        let trace: Vec<Step> = nodes
+            .iter()
+            .enumerate()
+            .map(|(k, op)| match *op {
+                NodeOp::ProcessTrack { track_idx } => Step::Process(track_idx),
+                _ => Step::Node(k as u32),
+            })
             .chain(std::iter::once(Step::Master))
             .collect();
         let preds = step_preds(&trace, nodes, &res);
@@ -324,7 +279,7 @@ impl RenderGraph {
         let mut succs = Vec::new();
         let (same_ranges, same_preds) = index_edges(same, n_jobs, &mut succs);
         let (next_ranges, prev_preds) = index_edges(to_jobs(&preds.prev), n_jobs, &mut succs);
-        let mut process_job = vec![u32::MAX; song.tracks.len()];
+        let mut process_job = vec![u32::MAX; n_tracks];
         for (s, step) in trace.iter().enumerate() {
             if let Step::Process(i) = *step {
                 process_job[i as usize] = job_of[s];
@@ -355,7 +310,7 @@ impl RenderGraph {
         self.jobs.len()
     }
 
-    /// track `i` の `Process` の job (無効トラック / 範囲外は `None`)。
+    /// track `i` の頭の区間の job (無いトラック / 範囲外は `None`)。
     #[must_use]
     pub fn process_job(&self, track: u32) -> Option<u32> {
         self.process_job.get(track as usize).copied().filter(|&j| j != u32::MAX)

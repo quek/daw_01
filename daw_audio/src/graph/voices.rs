@@ -6,7 +6,8 @@
 //! 通知が無い plugin) / 同じ note_id の再 note-on。 容量 [`MAX_VOICES`]、 溢れたら離し終えた最古を捨てる。
 //!
 //! plugin に届かなかった note-off (バイパス中・読み込み中・隔離中に来たもの) は [`VoiceTable::skip`] が覚え、次に渡せる
-//! buffer の頭で [`VoiceTable::hear`] が送る。送らないと鳴りっぱなしになる。
+//! buffer の頭で [`VoiceTable::hear`] が送る。送らないと鳴りっぱなしになる。トラックが実行から外れている間も表は残し
+//! ([`VoiceTable::set_away`])、戻ったときに同じ口で送る。
 //! RT 規約: 固定長配列のみ (確保・ロック・I/O なし)。 再 compile 跨ぎは device id で移送。
 
 use common::process_data::NOTE_ID_NONE;
@@ -48,6 +49,9 @@ pub fn path_through(path: u64, id: u64) -> u64 {
 
 /// ノートが来ない所 (他のトラックの音を受ける段) の経路。前にここへ届けたノートの note-off も来ない。
 pub const NO_NOTES: u64 = u64::MAX;
+
+/// 実行から外れている間の経路 ([`path_through`] は奇数、トラックのノートは 0 なので重ならない)。
+const AWAY: u64 = u64::MAX - 1;
 
 /// plugin 1 つぶんのボイス表。
 pub struct VoiceTable {
@@ -167,6 +171,11 @@ impl VoiceTable {
                 self.any_unheard = true;
             }
         }
+    }
+
+    /// トラックが実行から外れた: 外れている間に来るはずだった note-off も、出る前に待っていた note-off も来ない。
+    pub fn set_away(&mut self) {
+        self.heard_path = AWAY;
     }
 
     /// 押している全ノートの note-off を「届いていない」にする。

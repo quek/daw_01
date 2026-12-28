@@ -20,8 +20,9 @@ use common::song_index::SongIndex;
 use crate::audio_clip_renderer::AudioClipRenderer;
 use crate::engine::{PairLease, PluginRefs, WorkerRig};
 use crate::graph::execute::{advance_follower, process_track_owned, run_group_fx_chain, run_master_stage};
-use crate::graph::mix::{mix_into, mix_into_master, mix_send_into, program_tap_owner, resolve_program_tap, resolve_tap};
-use crate::graph::native::{NativeIo, stage_into};
+use crate::graph::delay_line::Delay;
+use crate::graph::mix::{deliver_key, mix_send_into, mix_tracks, pour_into, program_tap_owner, resolve_program_tap, resolve_tap};
+use crate::graph::native::NativeIo;
 use crate::graph::render_graph::{RenderGraph, Step};
 use crate::graph::schedule::MASTER_OWNER;
 use crate::graph::{BufRef, ChainProgram, DelayLine, FollowerHist, FollowerSlot, NodeOp, Schedule};
@@ -181,7 +182,6 @@ pub struct RenderCtx<'a> {
     n_followers: usize,
     follower_hists: &'a [FollowerHist],
     nodes: &'a [NodeOp],
-    input_delays: &'a [u32],
     pub graph: &'a RenderGraph,
     /// plugin を依頼する pair の束 (runner ごとの借り口、`WorkerRig::lease`)。無ければ plugin は素通し。
     pub rig: Option<&'a WorkerRig>,
@@ -249,7 +249,6 @@ impl<'a> RenderCtx<'a> {
                 follower_slots: follower_slots.as_mut_ptr(),
                 follower_hists: &(*schedule).follower_hists,
                 nodes: &(*schedule).nodes,
-                input_delays: &(*schedule).input_delay_per_track,
                 graph: &(*schedule).graph,
                 rig,
                 plugin_refs,
@@ -274,7 +273,7 @@ impl<'a> RenderCtx<'a> {
     /// 列挙でなく機械で見るための列で、field を残らず分解する — 指す物を足すと、ここに足さない限り組めない。
     /// 空の slice の番地は dangling (どのスタックにも無い)。読むのは debug build の `audio_worker::off_stack` だけ。
     #[cfg(debug_assertions)]
-    pub fn referents(&self) -> [(&'static str, usize); 41] {
+    pub fn referents(&self) -> [(&'static str, usize); 40] {
         fn at<T: ?Sized>(r: &T) -> usize {
             std::ptr::from_ref(r).cast::<u8>() as usize
         }
@@ -303,7 +302,6 @@ impl<'a> RenderCtx<'a> {
             n_followers: _,
             follower_hists,
             nodes,
-            input_delays,
             graph,
             rig,
             plugin_refs,
@@ -357,7 +355,6 @@ impl<'a> RenderCtx<'a> {
             ("follower_slots", *follower_slots as usize),
             ("follower_hists", at(*follower_hists)),
             ("nodes", at(*nodes)),
-            ("input_delays", at(*input_delays)),
             ("graph", at(*graph)),
             ("rig", rig.map_or(0, at)),
             ("plugin_refs", at(*plugin_refs)),
@@ -421,13 +418,19 @@ impl<'a> RenderCtx<'a> {
         unsafe { (std::slice::from_raw_parts_mut(self.master_l, self.n), std::slice::from_raw_parts_mut(self.master_r, self.n)) }
     }
 
-    /// delay line / follower は 1 つの手だけが持つ (資源にしない)。
-    unsafe fn delay_line_mut(&self, k: u32) -> Option<&'a mut DelayLine> {
-        ((k as usize) < self.n_delay_lines).then(|| unsafe { &mut *self.delay_lines.add(k as usize) })
+    /// op の遅延線。遅延線 / follower は 1 つの手だけが持つ (資源にしない)。
+    unsafe fn delay_mut(&self, delay: Option<Delay>) -> Option<&'a mut DelayLine> {
+        let line = delay?.line as usize;
+        (line < self.n_delay_lines).then(|| unsafe { &mut *self.delay_lines.add(line) })
     }
 
     unsafe fn follower_mut(&self, k: u32) -> Option<&'a mut FollowerSlot> {
         ((k as usize) < self.n_followers).then(|| unsafe { &mut *self.follower_slots.add(k as usize) })
+    }
+
+    /// `dst` へ合流するトラック `i` の出口。`dst` 自身は返さない (書いている器を読まない)。
+    unsafe fn source(&self, i: u32, dst: BufRef) -> Option<&'a TrackOut> {
+        if dst == BufRef::TrackScratch(i) { None } else { unsafe { self.out(i) } }
     }
 
     /// tap の読み元 (scratch 系か program 系)。
@@ -449,7 +452,6 @@ pub fn run_step(ctx: &RenderCtx<'_>, step: Step, slot: usize) {
                 else {
                     return;
                 };
-                let input_delay = ctx.input_delays.get(i as usize).copied().unwrap_or(0);
                 let out_ancestor_soloed = out.ancestor_soloed;
                 process_track_owned(
                     i,
@@ -467,7 +469,6 @@ pub fn run_step(ctx: &RenderCtx<'_>, step: Step, slot: usize) {
                     ctx.index,
                     p.any_solo,
                     out_ancestor_soloed,
-                    input_delay,
                     p.recording_lanes,
                     p.current_bpm,
                     p.playhead_beats,
@@ -504,30 +505,36 @@ pub fn run_step(ctx: &RenderCtx<'_>, step: Step, slot: usize) {
     }
 }
 
-/// `Schedule::nodes` の 1 op (旧 `execute_schedule_post_dispatch` の 1 arm)。
+/// `Schedule::nodes` の 1 op。
 ///
 /// SAFETY: [`run_step`] と同じ (op ごとの資源は `Resources::access` の表)。
 unsafe fn run_node(ctx: &RenderCtx<'_>, op: &NodeOp, sync: Option<PairLease<'_>>) {
     let (n, p, song) = (ctx.n, ctx.params, ctx.song);
     unsafe {
         match op {
-            // pass 1 の手 (`Step::Process`) が担う。
+            // `Step::Process` が担う。
             NodeOp::ProcessTrack { .. } => {}
-            // clearing `Mix` (group / return の入力) と、パラアウト楽器兼バスの `MixAdditive` (pass 1 の
-            // prefix が置いた自分の main の上に子を足す)。
-            NodeOp::Mix { srcs, dst: BufRef::TrackScratch(t) } | NodeOp::MixAdditive { srcs, dst: BufRef::TrackScratch(t) } => {
-                let clear = matches!(op, NodeOp::Mix { .. });
-                if let Some(target) = ctx.out_mut(*t) {
-                    mix_into(target, *t, srcs, n, clear, |s| ctx.out(s));
+            NodeOp::Mix { srcs, dst } => {
+                let (l, r) = match *dst {
+                    BufRef::TrackScratch(t) => match ctx.out_mut(t) {
+                        Some(out) => (&mut out.track_l[..n], &mut out.track_r[..n]),
+                        None => return,
+                    },
+                    _ => ctx.master_mut(),
+                };
+                l.fill(0.0);
+                r.fill(0.0);
+                mix_tracks(srcs, (l, r), |s| ctx.source(s, *dst), |d| ctx.delay_mut(d));
+            }
+            NodeOp::MixAdditive { srcs, dst, own } => {
+                let Some(out) = ctx.out_mut(*dst) else { return };
+                let (l, r) = (&mut out.track_l[..n], &mut out.track_r[..n]);
+                if let Some(line) = ctx.delay_mut(*own) {
+                    line.step_in_place(l, r);
                 }
+                mix_tracks(srcs, (l, r), |s| ctx.source(s, BufRef::TrackScratch(*dst)), |d| ctx.delay_mut(d));
             }
-            NodeOp::Mix { srcs, dst: BufRef::Master } => {
-                let (l, r) = ctx.master_mut();
-                mix_into_master(srcs, l, r, n, |s| ctx.out(s));
-            }
-            // Pre* / chain 系の dst は emit されない (match を網羅するための arm)。
-            NodeOp::Mix { .. } | NodeOp::MixAdditive { .. } => {}
-            NodeOp::ProcessGroupFx { track_idx, start_op } => {
+            NodeOp::ProcessGroupFx { track_idx } => {
                 let (Some(track), Some(scratch), Some(out), Some(program)) = (
                     song.tracks.get(*track_idx as usize),
                     ctx.scratch_mut(*track_idx),
@@ -558,90 +565,51 @@ unsafe fn run_node(ctx: &RenderCtx<'_>, op: &NodeOp, sync: Option<PairLease<'_>>
                     p.playhead_beats,
                     p.loop_region,
                     p.mod_plane,
-                    *start_op as usize,
                     p.rows.track_rows(*track_idx as usize),
                     p.native_io,
                     ctx.events,
                 );
                 out.capture_meters(program);
             }
-            // PR3: `buf` の scratch を in-place で `delay_frames` だけ遅らせる (compile は小さい path latency の側の
-            // `TrackScratch` だけを指す)。
-            NodeOp::ApplyDelay { buf: BufRef::TrackScratch(i), line_idx, frames: delay } => {
-                let (Some(s), Some(line)) = (ctx.out_mut(*i), ctx.delay_line_mut(*line_idx)) else {
-                    return;
+            NodeOp::Key { src, owner, to, delay } => {
+                // 読み元が同じ program なら、フィールドで借用を分ける。
+                let (key, program) = match program_tap_owner(*src) {
+                    Some(o) if o == *owner => {
+                        let Some(ChainProgram { chains, parallels, natives, .. }) = ctx.program_mut(*owner) else { return };
+                        (resolve_program_tap(chains, parallels, *src), Some(natives))
+                    }
+                    _ => (ctx.tap(*src), ctx.program_mut(*owner).map(|p| &mut p.natives)),
                 };
-                let n = n.min(s.track_l.len()).min(s.track_r.len());
-                line.step_in_place(&mut s.track_l[..n], &mut s.track_r[..n], *delay as usize);
+                let Some(natives) = program else { return };
+                deliver_key(*to, ctx.plugin_refs, natives, key, ctx.delay_mut(*delay), n);
             }
-            NodeOp::ApplyDelay { .. } => {}
-            // PR4 sidechain: 読み元 (PostFader / PostFx / PreFx / chain) を plugin `device_id` の
-            // `buffer_aux_in[port]` へ写し、次の `process()` で aux bus として渡させる。quarantine 中の device の
-            // pd には触らない (process が走ったままの可能性がある — poisoning contract)。
-            NodeOp::SidechainTap { src, device_id, aux_in_port } => {
-                let port = *aux_in_port as usize;
-                if port >= common::process_data::MAX_AUX_IN {
-                    return;
-                }
-                let (Some((src_l, src_r)), Some(entry)) = (ctx.tap(*src), ctx.plugin_refs.get(device_id)) else {
-                    return;
-                };
-                if entry.quarantined.load(Ordering::Acquire) {
-                    return;
-                }
-                let pd = entry.plugin_ref.data_mut();
-                let copy_n = n.min(src_l.len()).min(src_r.len());
-                pd.buffer_aux_in[port][0][..copy_n].copy_from_slice(&src_l[..copy_n]);
-                pd.buffer_aux_in[port][1][..copy_n].copy_from_slice(&src_r[..copy_n]);
-                pd.aux_in_active[port] = 1;
-            }
-            // r.md #129: 内蔵 device (Comp / Bus Comp) の外部サイドチェインの staging。
-            NodeOp::NativeSidechainTap { src, owner, native_slot } => {
-                stage_native_sidechain(ctx, *src, *owner, *native_slot, n);
-            }
-            // パラアウト (docs/plan_paraout.md): source plugin の aux 出力 `port` (pass 1 の process が書いた
-            // `buffer_aux_out`) を dst track の入力 scratch へ足す。宣言して書いた port だけが active。
-            NodeOp::ParallelOutTap { device_id, port, dst_track } => {
+            // パラアウト (docs/plan_paraout.md): 書いた port だけが active。quarantine 中の device の pd は読まない。
+            NodeOp::ParallelOutTap { device_id, port, dst_track, delay, .. } => {
+                let Some(target) = ctx.out_mut(*dst_track) else { return };
                 let port = *port as usize;
-                if port >= common::process_data::MAX_AUX_OUT {
-                    return;
-                }
-                let (Some(entry), Some(target)) = (ctx.plugin_refs.get(device_id), ctx.out_mut(*dst_track)) else {
-                    return;
-                };
-                if entry.quarantined.load(Ordering::Acquire) {
-                    return;
-                }
-                let pd = entry.plugin_ref.data();
-                if pd.aux_out_active[port] == 0 {
-                    return;
-                }
-                let copy_n = n.min(target.track_l.len()).min(target.track_r.len());
-                for i in 0..copy_n {
-                    target.track_l[i] += pd.buffer_aux_out[port][0][i];
-                    target.track_r[i] += pd.buffer_aux_out[port][1][i];
-                }
+                let entry = ctx.plugin_refs.get(device_id).filter(|e| !e.quarantined.load(Ordering::Acquire));
+                let src = entry.map(|e| e.plugin_ref.data()).and_then(|pd| {
+                    let [l, r] = pd.buffer_aux_out.get(port).filter(|_| pd.aux_out_active[port] != 0)?;
+                    Some((&l[..], &r[..]))
+                });
+                pour_into((&mut target.track_l[..n], &mut target.track_r[..n]), src, ctx.delay_mut(*delay));
             }
             // PR4 aux send: 送り元の post / pre fader を、live (オートメーション込み) の send gain で return /
             // bus の scratch へ足す。
-            NodeOp::MixSend { src, dst: BufRef::TrackScratch(dst_idx), src_track_idx, send_id } => {
-                let (src_idx, pre_fader) = match *src {
-                    BufRef::TrackScratch(i) => (i, false),
-                    BufRef::PreFaderScratch(i) => (i, true),
-                    _ => return,
-                };
-                if src_idx == *dst_idx {
+            NodeOp::MixSend { src_track_idx, dst: dst_idx, send_id, delay, .. } => {
+                if src_track_idx == dst_idx {
                     return;
                 }
-                let (Some(dst), Some(src_s)) = (ctx.out_mut(*dst_idx), ctx.out(src_idx)) else {
+                let src = op.tap().and_then(|src| ctx.tap(src));
+                let (Some(dst), Some(src), Some(src_s)) = (ctx.out_mut(*dst_idx), src, ctx.out(*src_track_idx)) else {
                     return;
                 };
                 let contributor_soloed = src_s.contributor_soloed;
                 mix_send_into(
                     dst,
                     *dst_idx,
-                    src_s,
-                    pre_fader,
+                    src,
+                    ctx.delay_mut(*delay),
                     song,
                     ctx.index,
                     *src_track_idx,
@@ -656,7 +624,6 @@ unsafe fn run_node(ctx: &RenderCtx<'_>, op: &NodeOp, sync: Option<PairLease<'_>>
                     contributor_soloed,
                 );
             }
-            NodeOp::MixSend { .. } => {}
             // docs/plan_modulation.md §3/§6: この source の envelope follower を確定した信号で進める。
             NodeOp::EnvelopeFollow { src, slot } => {
                 let (Some((src_l, src_r)), Some(fs), Some(hist)) =
@@ -677,27 +644,6 @@ unsafe fn run_node(ctx: &RenderCtx<'_>, op: &NodeOp, sync: Option<PairLease<'_>>
                     },
                 };
                 crate::graph::native::write_scope_tap(Some(scopes), *device_id, l, r, n);
-            }
-        }
-    }
-}
-
-/// r.md #129: 内蔵 device の外部サイドチェインを `owner` の program の `natives[native_slot]` の受け皿へ写す。
-/// 読み元が同じ program の chain / Parallel ならフィールドで借用を分ける。
-///
-/// SAFETY: [`run_step`] と同じ (読むのは `src` の資源、書くのは `Program(owner)`)。
-unsafe fn stage_native_sidechain(ctx: &RenderCtx<'_>, src: BufRef, owner: u32, native_slot: u32, n: usize) {
-    let slot = native_slot as usize;
-    unsafe {
-        match program_tap_owner(src) {
-            Some(o) if o == owner => {
-                let Some(ChainProgram { chains, parallels, natives, .. }) = ctx.program_mut(owner) else { return };
-                let Some((l, r)) = resolve_program_tap(chains, parallels, src) else { return };
-                stage_into(natives.get_mut(slot), l, r, n);
-            }
-            _ => {
-                let (Some((l, r)), Some(dst)) = (ctx.tap(src), ctx.program_mut(owner)) else { return };
-                stage_into(dst.natives.get_mut(slot), l, r, n);
             }
         }
     }

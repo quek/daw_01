@@ -4,6 +4,9 @@
 device chain に入れる。呼称: track の device 列 = **Rack** (インスペクタ見出し、Reason と同じ)、入れ子の並列容器 = **Parallel** (UI 表記 / 型名 / picker とも)。
 chain UI は全面作り直し。本ファイルがこの機能の SSoT。
 
+> §4 と §7 の engine の型・op の名前は書いた当時のもの。今の op は `daw_audio/src/graph/program.rs` の `ChainOp`、
+> 遅延の揃え方は `graph/compile/wires.rs` の module doc。
+
 ## 1. 一次情報
 
 - **Live manual §24.3/24.4** (Instrument, Drum and Effect Racks)
@@ -149,28 +152,21 @@ pub struct ChainProgram { pub ops: Vec<ChainOp>, pub pass1_end: usize }
 
 ### 4.2 PDC
 
-- `chain_latency(&[Device])` を再帰化: Plugin = 報告値、Parallel = max(chain latency)。
-- Parallel 内で latency が最大 chain より小さい chain には `ChainEnd.delay` を入れる。DelayLine は
-  `DelayKey::Chain { chain_id }` で recompile を跨いで走行状態を移送。
-- chain tap の source latency = 「所有 track の入力 latency + その chain 出力までの累積」を compile 中に
-  計算して `compute_path_latency` に渡す。
+- Parallel の遅れ = 一番遅い chain。ほかの chain は出口 (`ChainEnd.delay`) で揃える。走行状態は chain id で再 compile を跨ぐ。
 
 ### 4.3 sidechain / follower の chain source
 
 - `BufRef::ChainPostFx(slot)` / `ChainPostFader(slot)` / `ChainInput(parallel_slot)` を追加。
-  `SidechainTap` / `EnvelopeFollow` の src に使える。
-- 同 track の chain を同 track の device が tap する場合は **1 buffer 遅れ** (leaf 宛 tap と同じ
-  staging 規則)。依存グラフの自己辺にはしない (cycle ではない)。他 track の chain は所有
-  track と同じ扱い。
+  `NodeOp::Key` / `EnvelopeFollow` の src に使える。
+- 同 track の chain を同 track の device が tap しても、依存グラフの自己辺にはしない (cycle ではない)。手前の chain は
+  同じブロックの音、後ろの chain だけ前のブロックの音を読む。他 track の chain は所有 track と同じ扱い。
 
 ### 4.3b 自 track の Pre-FX を SC の key にする
 
 source 候補に「このトラック (Pre-FX)」 (= `TapSource::Track(自 track)` + `PreFx` 固定)。
-他 track / chain の tap は schedule の `SidechainTap` (1 buffer lag、`compute_input_delays` で
-main を揃える) だが、 自 track の Pre-FX は **同じ pass で捕捉した `pre_fx_l/r` snapshot を
-`run_plugin` が直接 aux port に載せる** (`ChainOp::Plugin::own_prefx_ports`、lag 0、依存辺なし、
-input delay 不要)。 compile は自 track 宛の route を `SidechainTap` から除外する。 自 track の
-Post-FX / Post-Fader は出力側 (feedback) なので選べない (setter が Pre-FX に固定)。
+自 track の Pre-FX は、描いている途中の自分の音なので、`Schedule::nodes` でなくチェーンの中の op
+(`ChainOp::Key`) が直接 device へ渡す (依存辺なし)。 自 track の Post-FX / Post-Fader は出力側 (feedback) なので選べない
+(setter が Pre-FX に固定)。
 
 ### 4.3c 出力 trim と gain match (ヘッダ行)
 

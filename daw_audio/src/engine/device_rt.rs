@@ -284,15 +284,6 @@ impl DeviceRt {
         self.refresh_device_bundle();
         self.pump_commands();
 
-        // recv loop が schedule compile の buffer_frames (leaf sidechain の
-        // 1-buffer 補償量) に使う実測値。変化時のみ store (steady state では
-        // load 1 回で済む)。
-        if self.shared.last_buffer_frames.load(Ordering::Relaxed) != frames as u32 {
-            self.shared
-                .last_buffer_frames
-                .store(frames as u32, Ordering::Release);
-        }
-
         let n = frames;
         self.master_l[..n].fill(0.0);
         self.master_r[..n].fill(0.0);

@@ -63,7 +63,7 @@ fn pdc_real_mcenter_aligns_master_output() {
     //    - Track A: plugin 無し (latency 0)、パルス @0
     //    - Track B: MCenter が自分で 4096 を報告 (`PluginLatencyChanged` →
     //      `AudioCommand::SetDeviceLatency`)、パルス @0
-    //    PDC が効いていれば Track A に `ApplyDelay(4096)` が刺さり、2 本のパルスが重なる
+    //    PDC が効いていれば master の合流が Track A を 4096 遅らせて読み、2 本のパルスが重なる
     //    (振幅 2 × PULSE_AMP)。PDC が無効なら PULSE_AMP の山が 2 つ、4096 離れて出る。
     //
     // r.md #39: 書き出しは `daw_audio::export::shift_window_for_master_latency` で窓を
