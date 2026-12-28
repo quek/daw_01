@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use super::super::{
     AutomationLane, AutomationTarget, BindingTarget, ChainRef, Device, IdAllocators, MASTER_TRACK_ID, ModRouting,
-    NativeDevice, NativeKind, Song, TapSource, device_in, for_each_node_id_mut,
+    NativeDevice, NativeKind, Song, TapSource, device_in, renumber_devices,
 };
 
 /// [`Song::assign_native_ordinals`] の番号の決め方。
@@ -371,10 +371,11 @@ impl Song {
         });
     }
 
-    /// コピー / 貼り付けする一括を `dest_owner` へ入れる準備: 全ノードに新しい id、native は
+    /// コピー / 貼り付けする一括を `dest_owner` へ入れる準備: 全ノードに新しい id
+    /// ([`renumber_devices`])、native は
     /// 追加分 (`builtin = false`) にして値を sanitize、番号を `Fresh` で振る。splice の前に 1 回だけ呼ぶ。
     pub fn prepare_device_copies(&mut self, dest_owner: u32, devices: &mut [Device]) {
-        for_each_node_id_mut(devices, &mut |id| *id = self.ids.alloc_device_id());
+        renumber_devices(devices, || self.ids.alloc_device_id());
         walk_natives_mut(devices, 0, &mut |n, _| {
             n.builtin = false;
             n.ordinal = 0;

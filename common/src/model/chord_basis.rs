@@ -597,7 +597,7 @@ impl Song {
         out
     }
 
-    /// クリップ `clip` (`key`) の素材が箱ごとに動いていた元のコードを、鳴る長さ (MIDI はノートの長さ、オーディオは
+    /// クリップ `clip` (`key`) の素材が箱ごとに動いていた元のコードを、鳴る長さ (MIDI は窓に見えているノートの長さ、オーディオは
     /// 音源フレーム) で `weights` (箱の id ごと) に足す。動いていない素材は足さない。`own` は素材ごとの自分の和音の
     /// 置き場 (無ければここで検出して入れる)。
     fn add_moved_basis(
@@ -634,17 +634,18 @@ impl Song {
         }
     }
 
-    /// [`Self::add_moved_basis`] の MIDI: ノートごとの (従う箱の id, 動いていた元のコード, ノートの長さ)。モードは問わない
+    /// [`Self::add_moved_basis`] の MIDI: ノートごとの (従う箱の id, 動いていた元のコード, 窓に見えている長さ)。モードは問わない
     /// (記録と同じく素材の事実。焼いた音源は元のトラックのモードを継ぐ)。
     fn moved_note_basis(&self, track_id: u32, clip: &Clip, notes: &[Note], own: &[SourceChord]) -> Vec<(u32, Chord, f64)> {
         let follow = crate::chord_follow::TrackChordFollow::of(self, track_id);
         notes
             .iter()
-            .filter(|n| !n.muted && clip.window_has_onset(n.start_beat))
+            .filter(|n| !n.muted)
             .filter_map(|n| {
+                let len = clip.windowed_note_len(n)?;
                 let src = crate::chord_follow::NoteSource::of(own, &clip.chord_basis.notes, clip, n);
                 let (ev, basis) = follow.note_basis(clip.content_to_song_beat(n.start_beat), &src)?;
-                Some((ev.id, *crate::chord_follow::effective_basis(basis)?, n.duration_beats))
+                Some((ev.id, *crate::chord_follow::effective_basis(basis)?, len))
             })
             .collect()
     }

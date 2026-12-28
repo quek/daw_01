@@ -139,6 +139,7 @@ impl AppData {
             copy.name = format!("{} copy", chain.name);
             song.prepare_device_copies(owner, &mut copy.devices);
             copy.id = song.alloc_device_id();
+            common::model::retarget_chain_taps(&mut copy.devices, |c| (c == chain_id).then_some(copy.id));
             let ancestors = ancestor_colors(song, ChainRef::Chain(0), Some(parallel_id));
             let Some(parallel) = song.parallel_by_id_mut(parallel_id) else {
                 return false;

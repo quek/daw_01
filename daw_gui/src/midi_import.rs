@@ -24,7 +24,7 @@ use std::path::Path;
 
 use midly::{Format, MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
 
-use common::model::Note;
+use common::model::{Note, at_or_after, same_beat};
 
 /// D&D / file dialog が受け付ける MIDI 拡張子の SSoT。`rmi` (RMID) は midly が
 /// 先頭 RIFF チャンクを剥がして読む (`midly-0.5.3/src/smf.rs:262-267`)。
@@ -366,7 +366,7 @@ pub fn parse_midi_bytes(
         match tempo.last() {
             // 同じ BPM が続く / 同じ拍に複数ある場合は畳む。
             Some(&(_, prev)) if (prev - bpm).abs() < 1e-4 => {}
-            Some(&(prev_beat, _)) if (prev_beat - beat).abs() < 1e-9 => {
+            Some(&(prev_beat, _)) if same_beat(prev_beat, beat) => {
                 tempo.pop();
                 tempo.push((beat, bpm));
             }
@@ -787,20 +787,18 @@ fn build_parsed_tracks(raw: &RawTrack, basis: &TimeBasis<'_>) -> Vec<ParsedTrack
 /// 取り込みで GUI が数分止まる。取り込みは「全ノートが winner で、かつ既に
 /// start 昇順」という特殊形なので、直前の同ピッチ 1 個だけ見れば足りる。
 fn truncate_same_pitch_overlaps(notes: &mut Vec<Note>) {
-    const EPS: f64 = 1e-9;
     let mut last_by_pitch: HashMap<u8, usize> = HashMap::new();
     let mut dead: std::collections::HashSet<usize> = std::collections::HashSet::new();
     for i in 0..notes.len() {
         let pitch = notes[i].pitch;
         if let Some(&prev) = last_by_pitch.get(&pitch) {
             let prev_end = notes[prev].start_beat + notes[prev].duration_beats;
-            if prev_end > notes[i].start_beat + EPS {
-                let trimmed = notes[i].start_beat - notes[prev].start_beat;
-                if trimmed <= EPS {
+            if !at_or_after(notes[i].start_beat, prev_end) {
+                if at_or_after(notes[prev].start_beat, notes[i].start_beat) {
                     // 完全被覆 (同じ開始) → 前のノートを捨てる。
                     dead.insert(prev);
                 } else {
-                    notes[prev].duration_beats = trimmed;
+                    notes[prev].duration_beats = notes[i].start_beat - notes[prev].start_beat;
                 }
             }
         }
