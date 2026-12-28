@@ -4,7 +4,7 @@
 //! `AppData::audio_rec_tick` が伸ばす)。録り終えてから engine の書き終わりが届いてクリップが置かれる
 //! までの間も、帯はそのまま残る。行の縦位置は他の overlay と同じ `f.rows` 1 本から読む。
 //!
-//! 波形は engine が録りながら送ってくる山 (`LiveTakeWave`) を、いま録っている区間の頭から並べる。山が届くのは
+//! 波形は engine が録りながら送ってくる山 (`LiveTakeRegion::peaks`) を、いま録っている区間の頭から並べる。山が届くのは
 //! プレイヘッドより少し遅れるので、帯の右端の手前までしか描かれない。録音中のテンポの変化は均して置く
 //! (録り終えて置かれるクリップは正確な位置になる)。
 //!
@@ -33,10 +33,10 @@ struct WaveMap {
 pub(super) fn draw(ui: &mut Ui<'_, AppData>, app: &AppData, f: &ArrangementFrame<'_>) {
     let Some(region) = app.cur.recording.audio_rec_region.as_ref() else { return };
     let Some((start, end)) = region.span else { return };
-    let wave = &region.wave;
+    let take = app.cur.recording.audio_takes.iter().find(|t| t.take_id == region.take_id);
     // いま録っている区間が届いていれば、帯の頭はその拍 (Tick の刻みより正確)。折り返した直後は、まだ前の周の
     // 区間のままのことがある — 頭が帯の終わりより先なら Tick の値を使う。
-    let segment = wave.segment.filter(|s| s.start_beat <= end);
+    let segment = take.and_then(|t| t.segments.last()).filter(|s| s.start_beat <= end);
     let start = segment.map_or(start, |s| s.start_beat);
     let x_of = |beat: f64| f.lanes.x + ((beat - f.view.start_beat) / f.beat_per_px) as f32;
     // 録り始めの 1 フレームでも見えるよう、幅は 1px を下回らせない。
@@ -46,7 +46,7 @@ pub(super) fn draw(ui: &mut Ui<'_, AppData>, app: &AppData, f: &ArrangementFrame
     }
     let map = segment.map(|s| {
         let song = app.cur.song_doc.song();
-        let sr = wave.sample_rate;
+        let sr = take.map_or(0, |t| t.sample_rate);
         let frames = beats_to_samples(song, sr, end).saturating_sub(beats_to_samples(song, sr, s.start_beat));
         WaveMap { frame0: s.file_frame as f64, frames_per_px: frames as f64 / f64::from(x1 - x0) }
     });
@@ -65,7 +65,7 @@ pub(super) fn draw(ui: &mut Ui<'_, AppData>, app: &AppData, f: &ArrangementFrame
                 }
                 let r = Rect { x: x0, y: top, w: x1 - x0, h: row.height };
                 push_filled_rect(hctx, r, fill);
-                let peaks = wave.peaks.iter().find(|(id, _)| *id == track_id).map(|(_, p)| p.as_slice());
+                let peaks = region.peaks.iter().find(|(id, _)| *id == track_id).map(|(_, p)| p.as_slice());
                 if let (Some(map), Some(peaks)) = (map, peaks) {
                     push_wave(hctx, f, r, map, peaks);
                 }

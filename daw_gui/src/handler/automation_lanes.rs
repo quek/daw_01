@@ -382,25 +382,38 @@ impl AppData {
     /// 自動 seek すると意図しない位置から再生になるので、 user に明示
     /// 操作してもらう方が安全。
     pub(crate) fn handle_child_disconnected(&mut self, kind: common::protocol::ChildKind) {
-        self.recover_child(kind, false);
+        let salvaged = self.recover_child(kind, false);
+        self.append_status(&salvaged);
     }
 
     /// r.md #156: daw_audio を **こちらの都合で** 起こし直す (オーディオデバイスの切り替え)。crash からの復帰と
     /// 同じ道 (全タブの transport を畳む → respawn → 全タブを復元) を通るが、crash としては数えない。
     /// 開くデバイスは `ChildSupervisor::set_device_config` で先に渡しておく。結果は
     /// `audio_device.info` / `audio_device.error` に入る。
-    pub(crate) fn restart_audio_child(&mut self) {
+    /// 戻り値は、録音中だった音をどうしたかの知らせ (無ければ空)。
+    #[must_use]
+    pub(crate) fn restart_audio_child(&mut self) -> String {
         // 今の daw_audio には自分で終わってもらう (stream を止めてデバイスを手放してから exit する)。その切断を
         // crash として拾わないよう、先に pipe loop へ知らせる。respawn は古い方の exit を有界に待ってから起こす。
         if let Some(supervisor) = &self.ipc.supervisor {
             supervisor.expect_audio_exit();
         }
         self.send_audio(common::protocol::AudioCommand::Shutdown);
-        self.recover_child(common::protocol::ChildKind::Audio, true);
+        self.recover_child(common::protocol::ChildKind::Audio, true)
     }
 
-    /// `planned`: 子が落ちたのではなく、こちらが起こし直す ([`Self::restart_audio_child`])。
-    fn recover_child(&mut self, kind: common::protocol::ChildKind, planned: bool) {
+    /// 子を起こし直し、録音中だった音を拾う。`planned`: 子が落ちたのではなく、こちらが起こし直す
+    /// ([`Self::restart_audio_child`])。戻り値は、録音の知らせ (無ければ空)。
+    fn recover_child(&mut self, kind: common::protocol::ChildKind, planned: bool) -> String {
+        self.replace_child(kind, planned);
+        if kind == common::protocol::ChildKind::Audio && !self.shutdown.is_shutting_down() {
+            self.salvage_recordings_of_lost_engine()
+        } else {
+            String::new()
+        }
+    }
+
+    fn replace_child(&mut self, kind: common::protocol::ChildKind, planned: bool) {
         use common::protocol::ChildKind;
         // (r.md #61) 終了シーケンス中の切断は crash ではなく **こちらが頼んだ
         // 結果**。ここで respawn すると「終了しようとしているのに子が生き返る」。
@@ -444,8 +457,6 @@ impl AppData {
         match kind {
             ChildKind::Audio => {
                 self.ipc.audio_tx = None;
-                // r.md #156: 結果待ちのオーディオ入力の録音はもう返ってこない。
-                self.for_each_tab(AppData::abort_pending_audio_takes);
                 // 音声 render 中の crash なら ExportWavComplete が永遠に来ない。
                 // export を強制終了して overlay / 入力 gate を解除する（解除しないと
                 // GUI が永久ロックする）。AudioRender 中でなければ no-op。中止した

@@ -18,10 +18,10 @@ fn sample(ch: u16, device_frame: u64) -> f32 {
 }
 
 /// テストごとの書き先 (終わったら消す)。
-struct TempWav(PathBuf);
+pub(crate) struct TempWav(pub(crate) PathBuf);
 
 impl TempWav {
-    fn new(tag: &str) -> Self {
+    pub(crate) fn new(tag: &str) -> Self {
         Self(std::env::temp_dir().join(format!("daw01_take_{tag}_{}.wav", std::process::id())))
     }
 }
@@ -252,4 +252,49 @@ fn ring_が溢れた分は無音で埋めて位置を保つ() {
     drain(&mut rx, &mut out);
     assert_eq!(out, [1., 2., 3., 4., 5., 6., 7., 8., 0., 0., 0., 0., 0., 0., 15., 16.]);
     assert_eq!(lane.gap, 0);
+}
+
+/// 録音の途中でディスクが一杯になっても、そこまでに書けた音はファイルに残り、読み戻せる。本物のディスクの代わりに、
+/// 書けるファイルの大きさを制限した子プロセス (このテスト自身) で録る。
+#[test]
+fn 書けなくなった録音は_そこまでの音が残る() {
+    const CHILD: &str = "DAW01_TAKE_FULL_DISK";
+    const LIMIT: u64 = 100_000;
+    let spec = |path: &std::path::Path| AudioTakeSpec {
+        track_id: 1,
+        input: TrackInput::AudioStereo { left: 0 },
+        path: path.to_path_buf(),
+    };
+    if let Some(path) = std::env::var_os(CHILD) {
+        // SAFETY: この子プロセスだけの設定。SIGXFSZ を無視すると、制限を超えた書き込みはエラーになる。
+        unsafe {
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            let limit = libc::rlimit { rlim_cur: LIMIT, rlim_max: LIMIT };
+            assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit), 0);
+        }
+        let mut rig = Rig::new(vec![spec(std::path::Path::new(&path))], 0);
+        for k in 0..200 {
+            rig.callback(true, k * BLOCK as u64);
+        }
+        rig.ctl.request_stop();
+        rig.callback(false, 0);
+        assert!(rig.finished().takes[0].error.is_some());
+        return;
+    }
+    let wav = TempWav::new("full");
+    let test = std::thread::current().name().unwrap().to_string();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &test])
+        .env(CHILD, &wav.0)
+        .output()
+        .unwrap();
+    assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stdout));
+
+    let frames = common::audio_take::recover_take(&wav.0).expect("途中までのファイルが残る");
+    assert_eq!(frames, (LIMIT - 68) / 8);
+    let (_, samples) = read_wav(&wav.0);
+    assert_eq!(samples.len() as u64, frames * 2);
+    for (i, frame) in samples.as_chunks::<2>().0.iter().enumerate() {
+        assert_eq!(*frame, [sample(0, i as u64), sample(1, i as u64)], "frame {i}");
+    }
 }

@@ -282,8 +282,7 @@ impl AppData {
     /// 進行中の bounce / glue / 録音が書いているファイル (絶対)。 書き終わるまで song に載らないので、
     /// 掃除 / 置き場の後始末はこれも「使用中」 に数える。
     pub(crate) fn in_flight_outputs(&self) -> impl Iterator<Item = &Path> + '_ {
-        let takes = self.cur.recording.audio_takes.iter().flat_map(|t| &t.tracks);
-        self.in_flight_render_paths().chain(takes.map(|t| t.file.as_path()))
+        self.in_flight_render_paths().chain(self.cur.recording.take_files().map(PathBuf::as_path))
     }
 
     /// 進行中の bounce / glue が名前を予約したファイル (絶対)。
@@ -324,7 +323,11 @@ impl AppData {
             // 別の filesystem なら rename できない。
             .and_then(|()| {
                 std::fs::rename(&*out, &now).or_else(|_| match common::atomic_file::copy_new(out, &now)? {
-                    common::atomic_file::Published::Written => Ok(()),
+                    // 元を残すと、使われない写しがどこにも載らないまま残る。
+                    common::atomic_file::Published::Written => std::fs::remove_file(&*out).or_else(|e| {
+                        tracing::warn!(error = %e, path = %out.display(), "cannot remove a WAV copied to the current project folder");
+                        Ok(())
+                    }),
                     common::atomic_file::Published::AlreadyPresent => Err(std::io::ErrorKind::AlreadyExists.into()),
                 })
             });

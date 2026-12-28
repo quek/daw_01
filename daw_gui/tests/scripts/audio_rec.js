@@ -14,6 +14,7 @@
 //   loop     ループ録音: 後の周が前の周を上書きする
 //   loopback 位置の補正: 鳴らしたクリックを LOOPBACK で録り、録れた位置が曲の位置と一致する
 //   ahead    先読みのまま、モニターの音が聞こえる
+//   cutoff   録音中にデバイスを切り替える / タブを閉じる: 録れた所までがクリップになる
 //   bake     録っている間に別のクリップを焼く (Bounce / Glue): 録音は焼き始めで終わってクリップになり、再生は続く
 //
 // 共通の引数: dir=<書いてよいフォルダ>、renderAhead=0|1 (先読み。省略 = 環境設定のまま)、
@@ -101,6 +102,13 @@ function track(id, name, clips) {
     clips: clips,
     next_clip_id: clips.length + 1,
   };
+}
+
+// 録音先の空のトラック 1 本の曲。
+function loadRecSong() {
+  daw.appLoadSongJson(
+    JSON.stringify({ bpm: 120.0, time_sig: [4, 4], length_beats: 16.0, tracks: [track(1, "Rec", [])], next_track_id: 2 }),
+  );
 }
 
 // 録音を始めて `ms` だけ録り、止めて、クリップが置かれるまで待つ。録音中の最後の状態を返す。
@@ -331,9 +339,7 @@ function stageRamp() {
 // ---- 段 "loop": ループ録音 --------------------------------------------------------
 function stageLoop() {
   openSynthetic("ramp");
-  daw.appLoadSongJson(
-    JSON.stringify({ bpm: 120.0, time_sig: [4, 4], length_beats: 16.0, tracks: [track(1, "Rec", [])], next_track_id: 2 }),
-  );
+  loadRecSong();
   daw.sleepMs(300);
   daw.setTrackInput(1, "mono", 1);
   daw.setTrackMonitor(1, "off");
@@ -446,9 +452,7 @@ function stageLoopback() {
 function stageAhead() {
   const renderAhead = () => JSON.parse(daw.perfJson()).renderAhead;
   daw.sleepMs(1000);
-  daw.appLoadSongJson(
-    JSON.stringify({ bpm: 120.0, time_sig: [4, 4], length_beats: 16.0, tracks: [track(1, "Rec", [])], next_track_id: 2 }),
-  );
+  loadRecSong();
   openSynthetic("ramp");
   check(renderAhead() === true, "前提: 先読みで描いている");
   daw.setTrackInput(1, "stereo", 0);
@@ -463,6 +467,46 @@ function stageAhead() {
   daw.setTrackMonitor(1, "off");
   daw.sleepMs(500);
   check(daw.masterPeakDbfs(300) === null, "モニターをやめても聞こえる");
+}
+
+// ---- 段 "cutoff": 録音中にデバイスを切り替える / タブを閉じる ------------------------
+function stageCutoff() {
+  openSynthetic("ramp");
+  loadRecSong();
+  daw.sleepMs(300);
+  daw.setTrackInput(1, "stereo", 0);
+  daw.setTrackMonitor(1, "off");
+  daw.toggleTrackArmed(1);
+  daw.sleepMs(300);
+  daw.appSaveAs(daw.scriptArgs.dir + "/proj/cut.daw");
+  tickFor(300);
+
+  // 録音中にデバイスを切り替える (daw_audio を起こし直す)。
+  daw.appRecord();
+  tickUntil(() => rec().live, 8000, "録音が始まらない");
+  tickFor(1300);
+  daw.setAudioDevice({ driver: "synthetic", device: "ramp", sampleRate: SR, bufferFrames: 256 });
+  const st = rec();
+  check(!st.requested && st.pendingTakes === 0 && st.region === null, "録音が閉じていない: " + JSON.stringify(st));
+  check(st.status.indexOf("録れた所まで") >= 0, "知らせが無い: " + st.status);
+  const cut = recordedClips(song());
+  check(cut.length === 1 && cut[0].clip.start_beat === 0, "クリップ: " + JSON.stringify(cut));
+  check(cut[0].source.frames > SR, "録れた長さ: " + cut[0].source.frames);
+  daw.appSave();
+  tickFor(300);
+
+  // 録音中にタブを閉じる: クリップになってから聞く。
+  daw.sleepMs(500);
+  daw.appSeek(8.0);
+  daw.appRecord();
+  tickUntil(() => rec().live, 8000, "2 回目の録音が始まらない");
+  tickFor(600);
+  daw.appCloseTab();
+  const modal = () => JSON.parse(daw.appCloseGuardJson()).modal;
+  check(modal() === null, "録り終える前に聞いた");
+  tickUntil(() => modal() === "close", 2500, "保存するかを聞かない");
+  check(rec().pendingTakes === 0, "録音が残っている: " + daw.audioRecStateJson());
+  check(Object.keys(audioSources(song())).length === 2, "2 回目の録音: " + JSON.stringify(audioSources(song())));
 }
 
 // ---- 段 "bake": 録っている間に焼き始めると、録音はそこで終わる ----------------------
@@ -572,6 +616,7 @@ const stages = {
   loop: stageLoop,
   loopback: stageLoopback,
   ahead: stageAhead,
+  cutoff: stageCutoff,
   bake: stageBake,
 };
 const stage = stages[daw.scriptArgs.stage];

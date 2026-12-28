@@ -299,7 +299,8 @@ impl AppData {
         // 持ち主の記録 (起動中の文書 / recovery ファイル / 別プロセスのロック / 保存した曲の印) が無い未保存の
         // 置き場を消す — 前回落ちて recovery も残っていないもの (`crate::unsaved_place`)。
         if let Some(dirs) = app.ui_prefs.app_dirs.as_ref() {
-            crate::unsaved_place::sweep_orphans(dirs, &[app.cur.song_doc.unsaved.id()]);
+            let left = crate::unsaved_place::sweep_orphans(dirs, &[app.cur.song_doc.unsaved.id()]);
+            app.report_unfinished_takes(&left);
         }
         // Global Sampler は起動時から録り続ける (原典と同じ「常に背後で回っている」)。
         // 子プロセスが居ない経路 (test / script) では中で no-op。
@@ -415,6 +416,7 @@ impl AppData {
         });
         if outermost {
             self.resume_renders_in_other_tabs(project);
+            self.resume_guards_after_takes();
         }
         // edit_song が export 中拒否を予約していたら status に表示する
         // (song 凍結の単一保証点は SongDoc::edit、 旧 allow-list gate の置換)。

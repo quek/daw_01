@@ -1961,6 +1961,43 @@ mod multi_project_tests {
         assert_eq!(r.dev.projects.len(), 1);
     }
 
+    /// 録音の途中で閉じた project の録音は、閉じた所で終わる (入力が届き続けても、録り続けない)。
+    #[test]
+    fn 録音中に_close_した_project_の録音は終わる() {
+        use common::audio_take::{AudioTakeRequest, AudioTakeSpec};
+        use common::protocol::AudioEvent;
+        let key = ProjectKey(1);
+        let mut r = rig("close_recording");
+        let (_a, _a_tx) = open(&mut r, key);
+        run(&mut r, 1);
+        let wav = crate::audio_rec::tests::TempWav::new("close");
+        let (mut hub, mut tap) = crate::audio_rec::channel();
+        let (out_tx, mut done) = tokio::sync::mpsc::unbounded_channel();
+        let input = common::model::TrackInput::AudioMono { channel: 0 };
+        let takes = vec![AudioTakeSpec { track_id: 1, input, path: wav.0.clone() }];
+        let ctl = hub.start(key, AudioTakeRequest { take_id: 1, takes }, 48_000, out_tx);
+        let take = &mut r.dev.projects[0].take;
+        take.install(Some(Arc::clone(&ctl)));
+        let block =
+            TakeBlock { live: true, playhead: 0, beat: 0.0, out_frame: 0, frames: 256, latency: 0, pdc: 0 };
+        take.observe(block);
+
+        r.project_tx.push(ProjectDelivery::Close(key)).ok().unwrap();
+        ctl.request_stop();
+        run(&mut r, 1);
+
+        let input = [0.5_f32; 256];
+        let frames = (0..300_u64).find_map(|k| {
+            tap.capture_block(k * 256, 256, |_| Some(&input));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::iter::from_fn(|| done.try_recv().ok()).find_map(|e| match e {
+                AudioEvent::AudioTakesFinished { result, .. } => Some(result.takes[0].frames),
+                _ => None,
+            })
+        });
+        assert_eq!(frames, Some(256), "閉じた後も録り続けている");
+    }
+
     #[test]
     fn 書き出し中は全_project_の_playhead_が止まり_解除で続く() {
         let mut r = rig("export");

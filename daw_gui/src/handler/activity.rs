@@ -112,6 +112,8 @@ impl AppData {
         mix(self.cur.song_doc.edit_epoch());
         // 補った plugin の gesture は Tick で閉じる (本物と違い、閉じたことを知らせる event が無い)。
         mix(self.cur.pipc.inferred_plugin_gestures.len() as u64);
+        // 録音の終わりを待っていた「閉じる / 終了」は、Tick で確認を出す。
+        mix(u64::from(self.ui_ephemeral.dirty_guard.is_some()));
         // playhead / スクロールは丸めずに比べる。どちらも動くのは再生中か操作したときだけなので
         // 丸めて得をする場面が無く、拍の刻みで丸めるとサンプル単位まで拡大したときに数百 px の
         // 動きを見落とす。

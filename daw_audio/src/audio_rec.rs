@@ -23,7 +23,7 @@ use common::protocol::{AudioEvent, ProjectKey};
 pub mod writer;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// 「まだ決まっていない」デバイスのフレーム。
 const NOT_SET: u64 = u64::MAX;
@@ -166,8 +166,8 @@ impl TakeDrive {
         std::mem::replace(&mut self.ctl, new)
     }
 
-    /// 今の録音を、最後に描いた block の末尾で閉じる。
-    fn close(&mut self) {
+    /// 今の録音を、最後に描いた block の末尾で閉じる (次の録音が来た / project を閉じた)。
+    pub fn close(&mut self) {
         let Some(ctl) = &self.ctl else { return };
         match self.phase {
             Phase::Armed => {
