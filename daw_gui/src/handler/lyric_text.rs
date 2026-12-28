@@ -237,6 +237,15 @@ mod tests {
         app.handle_event(AppEvent::DeleteNotes(vec![note(A, 2)]));
         assert_eq!(lyrics(&app, A), pair("さくら", "しゃら・く"));
 
+        // 直した字で隣の「う」の歌い方が変わったら、隣のかなも変わる。
+        let mut spoken = sung("そうだ", 3, 60);
+        spoken.midi_mut().unwrap().lyric_readings.insert("そうだ".into(), "そおだ".into());
+        common::lyric_text::apply(spoken.midi_mut().unwrap());
+        let mut app = app_with(spoken, sung("", 0, 62));
+        assert_eq!(lyrics(&app, A), pair("そうだ", "そ・お・だ"), "前提");
+        app.handle_event(AppEvent::SetNoteLyrics(vec![(note(A, 1), Some("か".into()))]));
+        assert_eq!(lyrics(&app, A), pair("かうだ", "か・う・だ"));
+
         // 漢字の読みが届いても、その読みと関係の無いノートは戻らない。続けて動かして隣へ移っている途中でも同じ。
         for away in [0, 1] {
             let mut app = app_with(sung("さく雪", 4, 60), sung("", 0, 62));

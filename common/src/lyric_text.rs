@@ -508,12 +508,17 @@ pub fn add_readings(content: &mut crate::model::MidiContent, readings: &[(String
     }
     let was = align(&content.lyric_text, &content.lyric_readings, &content.notes);
     content.lyric_readings.extend(new);
-    let mut al = align(&content.lyric_text, &content.lyric_readings, &content.notes);
+    reflow_slots(&was, content);
+    true
+}
+
+/// ノートはそのままで本文か読みの表を変えた後 (前の対応 `was`)、受け持つ字が変わったノートだけにかなを書く。
+fn reflow_slots(was: &Alignment, now: &mut crate::model::MidiContent) {
+    let mut al = align(&now.lyric_text, &now.lyric_readings, &now.notes);
     // ノートは同じなので、n 番目のノートはどちらでも n 番目の字を受け持つ。
     let slots = &al.slots;
     al.pairs.retain(|&(_, k)| was.slots.get(k).map(|s| &s.kana) != slots.get(k).map(|s| &s.kana));
-    write_kana(&al, &mut content.notes);
-    true
+    write_kana(&al, &mut now.notes);
 }
 
 /// ノートの歌詞を `(id, 歌詞)` で直したときに、本文へ書き戻す (本文が空なら何もしない)。書き戻せない
@@ -530,6 +535,8 @@ pub fn write_back_all(content: &mut crate::model::MidiContent, edits: &[(u32, St
             && text != content.lyric_text
         {
             content.lyric_text = text;
+            // 直した字で、隣の「う」「は」「へ」の歌い方も変わりうる (『そうだ』→『かうだ』)。
+            reflow_slots(&al, content);
             changed = true;
         }
     }

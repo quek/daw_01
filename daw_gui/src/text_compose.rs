@@ -180,7 +180,7 @@ fn lyric_line_at(song: &Song, rows: &RowTimeline<'_>, track_id: u32) -> Option<c
     };
     let clips = scan.clips.iter().filter(inside).chain(scan.clips.iter().filter(|c| !inside(c) && near(c)));
     let mut lines: Vec<_> = clips.filter_map(|clip| Some((clip, line(clip)?))).collect();
-    let singing = lines.first().is_some_and(|(clip, line)| inside(clip) && !line.done);
+    let singing = lines.first().is_some_and(|(clip, line)| inside(clip) && !clip.muted && !line.done);
     // クリップの並びは時刻順とは限らないので、これから歌う行は始まりのいちばん早いものを選ぶ。
     let next = lines.iter().enumerate().filter(|(_, (clip, line))| !singing && !clip.muted && !line.done);
     let next = next.min_by(|a, b| a.1.0.start_beat.total_cmp(&b.1.0.start_beat));
@@ -451,7 +451,7 @@ mod tests {
         assert_eq!([3.7, 3.8, 4.2].map(|b| line(&song, b).map(|(_, sung)| sung.ceil())), [Some(5.0); 3]);
         // 後ろの片がミュートなら、歌った前の片の行が残る。
         song.tracks.last_mut().unwrap().clips = vec![piece(1, 0.0, 3.5), Clip { muted: true, ..piece(2, 3.5, 4.0) }];
-        assert_eq!(line(&song, 4.2), Some(("あいうえお".into(), 4.0)));
+        assert_eq!([3.6, 3.9, 4.2].map(|b| line(&song, b)), [3.6, 3.9, 4.2].map(|_| Some(("あいうえお".into(), 4.0))));
     }
 
     /// r.md #87: ランチャー主導の行は、アレンジのクリップではなくセルの字幕を出す。
