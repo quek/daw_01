@@ -243,6 +243,18 @@ mod tests {
         assert_eq!(a.scalar(0), 0.0);
     }
 
+    /// ソースが全部止まっていて深さのレーンだけがある面でも、読み終えた行を捨てる (捨てないと、再生中に伸び続けて確保する)。
+    #[test]
+    fn ソースの無い面の深さの行も捨てる() {
+        let mut plane = ModTickPlane::with_capacity(0, 1, 0, 4);
+        plane.reset(&[], &[7], &[], crate::mod_graph::MOD_TICK_FRAMES);
+        for _ in 0..3 {
+            plane.push_row(&[], &[0.5]);
+        }
+        plane.drop_leading_rows(2);
+        assert_eq!(plane.depths, [0.5]);
+    }
+
     /// 刻み面は id 索引で列を引く: ソースが何百あっても、並びがばらばらでも、索引なしの線形引きと同じ値を返す。
     #[test]
     fn 刻み面は索引で引いても線形引きと同じ値() {
@@ -368,19 +380,12 @@ impl ModTickPlane {
     /// 先頭 `n` 行を捨てる (buffer をまたいで持ち越した古い刻みの掃除)。
     /// `Vec::drain` は確保しないので RT 安全。
     pub fn drop_leading_rows(&mut self, n: usize) {
-        let cols = self.ids.len();
-        if cols == 0 || n == 0 {
-            return;
+        fn cut<T>(rows: &mut Vec<T>, len: usize) {
+            rows.drain(..len.min(rows.len()));
         }
-        let cut = (n * cols).min(self.values.len());
-        self.values.drain(..cut);
-        let dcols = self.depth_ids.len();
-        if dcols > 0 {
-            let dcut = (n * dcols).min(self.depths.len());
-            self.depths.drain(..dcut);
-        }
-        let ncut = (n * self.note_cols.len()).min(self.note_params.len());
-        self.note_params.drain(..ncut);
+        cut(&mut self.values, n * self.ids.len());
+        cut(&mut self.depths, n * self.depth_ids.len());
+        cut(&mut self.note_params, n * self.note_cols.len());
     }
 
     /// `src` の中身を写す (容量内なら確保は起きない)。描き溜めるブロックごとに面を持つため。
