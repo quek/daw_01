@@ -29,7 +29,7 @@ impl NoteSlots {
 }
 
 impl Song {
-    /// `landing` で書き換わる所と、クリップ `clips` の、今の値。
+    /// `landing` で書き換わる所と着いた先、クリップ `clips` の、今の値。着いた先が動いたら、置いた拍はもう当てにならない。
     #[must_use]
     pub fn note_slots(&self, landing: &NoteLanding, clips: impl IntoIterator<Item = ClipKey>) -> NoteSlots {
         let (mut ids, mut keys) = landing.touched();
@@ -62,11 +62,12 @@ impl Song {
         }
     }
 
-    /// `slots` の値へ戻す。
+    /// `slots` の値へ戻す。ノートの番号は戻さない (一度使った番号を別のノートに付けると、残っている記録が当たる)。
     pub fn put_note_slots(&mut self, slots: &NoteSlots) {
         for (id, content) in &slots.contents {
-            if let Some(content) = content {
-                self.clip_contents.insert(*id, ClipContent::Midi(content.clone()));
+            if let (Some(content), Some(ClipContent::Midi(now))) = (content, self.clip_contents.get_mut(id)) {
+                let next_note_id = content.next_note_id.max(now.next_note_id);
+                *now = MidiContent { next_note_id, ..content.clone() };
             }
         }
         for (key, slot) in &slots.clips {

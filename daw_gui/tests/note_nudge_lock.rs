@@ -498,12 +498,15 @@ fn passing_through_a_clip_leaves_its_notes_alone() {
     assert_eq!((&end[0].2, &end[1], &end[2].2), (&vec![], &start[1], &vec![(8.0, 1.0, 72), (9.0, 1.0, 60)]));
     assert_eq!(app.selected_note_ids().iter().map(|k| k.clip.clip_id).collect::<Vec<_>>(), [12]);
 
-    let (mut batched, _) = app_with_row(&clips);
+    let opened: Vec<u32> = app.shown_pianoroll_clips().iter().map(|k| k.clip_id).collect();
+    assert_eq!(opened, [10, 12], "開くのは元と着いた先だけ");
+
+    let (mut batched, first) = app_with_row(&clips);
     time(&mut batched, NudgeStep::Grid, 24);
     assert_eq!(row(&batched), end);
 
     time(&mut app, NudgeStep::Grid, -24);
-    assert_eq!(row(&app), start);
+    assert_eq!((row(&app), app.shown_pianoroll_clips()), (start, vec![first]));
 }
 
 /// 高さと長さも同じ続きで動く: 通り過ぎた音・掛けて戻した音・伸びたクリップが元に戻る。
@@ -525,8 +528,9 @@ fn pitch_length_and_growth_come_back_when_the_keys_come_back() {
     length(&mut app, -6);
     time(&mut app, NudgeStep::Bar, 1);
     assert_eq!(row(&app)[0].1, 8.0);
+    assert!(app.ui_ephemeral.status_message.contains("小節"), "{}", app.ui_ephemeral.status_message);
     time(&mut app, NudgeStep::Bar, -1);
-    assert_eq!(row(&app), start);
+    assert_eq!((row(&app), app.ui_ephemeral.status_message.as_str()), (start, ""), "伸びたことの文も消える");
 }
 
 /// 間に取り消しやほかの操作が入ったら、いまの姿から始め直す (古い押し始めの姿へ戻さない)。
@@ -559,4 +563,63 @@ fn a_blocking_clip_stops_the_way_back_too() {
     assert_eq!(at(&app), 7.75, "1 押しで届くなら越える");
     time(&mut app, NudgeStep::Grid, -9);
     assert_eq!(at(&app), 6.0, "戻るときは向こう側の端で止まる");
+}
+
+/// 着いた先のクリップを動かしたら、続きにしない: 次の 1 押しは、いまの所から動く (前に着いた拍へは戻らない)。
+#[test]
+fn moving_the_landing_clip_starts_over() {
+    let (mut app, _) = app_with_row(&[(0.0, 4.0, vec![mk_note(60, 3.0, 0.5)]), (4.0, 4.0, vec![mk_note(72, 0.0, 1.0)])]);
+    time(&mut app, NudgeStep::Grid, 8);
+    app.edit_song(|song| song.tracks[0].clips[1].start_beat = 8.0);
+    let landed = app.shown_pianoroll_clips()[1];
+    let note = app.cur.song_doc.song().tracks[0].clips[1].clone();
+    let id = app.cur.song_doc.song().clip_notes(&note).iter().find(|n| n.pitch == 60).expect("着いたノート").id;
+    app.handle_event(AppEvent::SetNoteSelection(NoteKey::in_clip(landed, [id])));
+    assert_eq!(app.selected_note_ids().len(), 1, "前提");
+    time(&mut app, NudgeStep::Grid, 1);
+    let row = row(&app);
+    assert_eq!((row[0].1, &row[1].2), (4.0, &vec![(8.0, 1.0, 72), (9.25, 0.5, 60)]));
+}
+
+/// リンクした写しが並ぶ所をクリップの長さずつ動かすと、写しを順に渡って、列の外の空きへ出る。
+#[test]
+fn a_clip_length_step_walks_across_linked_copies() {
+    let (mut app, _) = app_with_row(&[(0.0, 4.0, vec![mk_note(60, 1.0, 1.0)])]);
+    app.edit_song(|song| {
+        let clips = &mut song.tracks[0].clips;
+        clips.push(Clip { id: 11, start_beat: 4.0, ..clips[0].clone() });
+    });
+    time(&mut app, NudgeStep::Bar, 1);
+    assert_eq!(app.selected_note_ids().iter().map(|k| k.clip.clip_id).collect::<Vec<_>>(), [11]);
+    time(&mut app, NudgeStep::Bar, 1);
+    let row = row(&app);
+    assert_eq!((row[0].1, row[1].1, &row[1].2), (4.0, 8.0, &vec![(9.0, 1.0, 60)]));
+    time(&mut app, NudgeStep::Bar, -2);
+    assert_eq!(app.selected_note_ids().iter().map(|k| k.clip.clip_id).collect::<Vec<_>>(), [10]);
+}
+
+/// 続けて押す間にロックを外したら、外したトラックのノートも一緒に動く。
+#[test]
+fn unlocking_between_presses_includes_the_unlocked_notes() {
+    let mut app = build_app();
+    let keys = setup_tracks(&mut app, &[vec![mk_note(60, 4.0, 1.0)], vec![mk_note(64, 4.0, 1.0)]]);
+    show_clips(&mut app, &keys);
+    enable_grid(&mut app);
+    app.handle_event(AppEvent::SetNoteSelection(keys.iter().map(|&clip| NoteKey { clip, note: 1 }).collect()));
+    app.cur.view.locked_pr_tracks.insert(keys[1].track_id);
+    time(&mut app, NudgeStep::Grid, 1);
+    app.cur.view.locked_pr_tracks.clear();
+    time(&mut app, NudgeStep::Grid, 1);
+    assert_eq!([0, 1].map(|t| notes_of(&app, t)[0].start_beat), [4.5, 4.25]);
+}
+
+/// 長さのキーは、Snap on Draw を途中で入れても高さを変えない。
+#[test]
+fn the_length_keys_never_change_the_pitch() {
+    let (mut app, _) = app_with_row(&[(0.0, 8.0, vec![mk_note(61, 1.0, 1.0)])]);
+    app.edit_song(|song| song.scale_changes.push(ScaleChange { beat: 0.0, root: 0, scale: Scale::Major }));
+    time(&mut app, NudgeStep::Grid, 1);
+    app.cur.view.snap_on_draw = true;
+    app.handle_event(AppEvent::NudgeSelectedNoteLength { step: NudgeStep::Grid, steps: 1 });
+    assert_eq!(row(&app)[0].2, [(1.25, 1.25, 61)]);
 }

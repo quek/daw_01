@@ -147,9 +147,10 @@ impl NoteLanding {
         &self.windows
     }
 
-    /// 書き換わる中身と、窓かコードの記録が書き換わるクリップ。
+    /// 書き換わる中身と、窓かコードの記録が書き換わるか、ノートが着いたクリップ。
     pub(super) fn touched(&self) -> (Vec<ContentId>, Vec<ClipKey>) {
         let clips = self.windows.iter().map(|(key, _)| *key).chain(self.basis.iter().map(|(key, _)| *key));
+        let clips = clips.chain(self.placed.iter().map(|p| p.to.clip));
         (self.contents.iter().map(|(id, _)| *id).collect(), clips.collect())
     }
 
