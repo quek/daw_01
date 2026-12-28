@@ -55,8 +55,8 @@ impl AppDirs {
     }
 
     /// `<root>/recovery/` — autosave / crash-recovery ディレクトリ。 未保存の文書の
-    /// 素材の置き場を使用中と示すロック (`<id>.lock`) も同じ id でここに置く
-    /// ([`crate::recovery::lock_path_for`])。
+    /// 素材の置き場を使用中と示すロック (`<id>.lock`) と、保存した後もまだ使っている曲の一覧
+    /// (`<id>.used_by`) も同じ id でここに置く ([`crate::recovery::lock_path_for`] / [`crate::recovery::used_by_path_for`])。
     pub fn recovery_dir(&self) -> PathBuf {
         self.root.join("recovery")
     }

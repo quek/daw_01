@@ -296,7 +296,7 @@ impl AppData {
         };
         let mut app = app;
         app.prune_missing_recent_files();
-        // 持ち主の記録 (起動中の文書 / recovery ファイル / 別プロセスのロック) が無い未保存の
+        // 持ち主の記録 (起動中の文書 / recovery ファイル / 別プロセスのロック / 保存した曲の印) が無い未保存の
         // 置き場を消す — 前回落ちて recovery も残っていないもの (`crate::unsaved_place`)。
         if let Some(dirs) = app.ui_prefs.app_dirs.as_ref() {
             crate::unsaved_place::sweep_orphans(dirs, &[app.cur.song_doc.unsaved.id()]);

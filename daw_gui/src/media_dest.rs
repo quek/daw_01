@@ -39,7 +39,7 @@ pub enum MediaPool {
 /// 未保存の置き場にあるファイルを、保存 (や別の文書への取り込み) で自分の置き場へ運ぶ方法。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransferMode {
-    /// 自分の置き場のもの。持ち主は自分だけなので移す。
+    /// 自分の置き場のもの。ほかに使う文書が居ない限り移す (居るときの扱いは `media_bundle::migrate_unsaved`)。
     Move,
     /// 別の文書の置き場 (や文書ごとに分ける前の共有の置き場) のもの。持ち主がまだ使うので複製する。
     Copy,
@@ -69,6 +69,24 @@ impl MediaPool {
     /// 未保存の文書 `doc` の置き場。
     pub fn unsaved_dir(self, dirs: &AppDirs, doc: DocId) -> PathBuf {
         self.unsaved_root(dirs).join(doc.to_string())
+    }
+
+    /// 未保存の文書 `doc` の置き場の全フォルダ。
+    pub fn unsaved_dirs(dirs: &AppDirs, doc: DocId) -> [PathBuf; 2] {
+        Self::UNSAVED_ROOTS.map(|pool| pool.unsaved_dir(dirs, doc))
+    }
+
+    /// 置き場のファイル `abs` を bundle へ運んだときの場所 (bundle 相対)。
+    pub fn bundle_rel(self, abs: &Path) -> Option<PathBuf> {
+        Some(Path::new(self.bundle_subdir()).join(abs.file_name()?))
+    }
+
+    /// [`Self::bundle_rel`] の逆: bundle 相対の `rel` が、文書 `doc` の置き場にあったときの場所。
+    pub fn unsaved_file_of(rel: &Path, dirs: &AppDirs, doc: DocId) -> Option<PathBuf> {
+        let pool = [Self::Samples, Self::Images, Self::Bounce]
+            .into_iter()
+            .find(|p| rel.parent() == Some(Path::new(p.bundle_subdir())))?;
+        Some(pool.unsaved_dir(dirs, doc).join(rel.file_name()?))
     }
 
     /// `abs` がこのプールの未保存の置き場にあるなら、文書 `own` へ運ぶ方法。トラックプリセットの中のものも、
