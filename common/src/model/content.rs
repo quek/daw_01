@@ -119,7 +119,8 @@ pub struct Clip {
     /// v21 (`docs/plan_pakupaku.md`): 口パク自動生成 clip の印。`true` ⇒ この
     /// clip は vocal の notes+歌詞+`mouth_map` から導出された派生物で、再生成時に
     /// 口 track 上の `auto_lipsync == true` clip は全削除 → 再構築される
-    /// (手編集は保持しない)。ユーザが手で置いた clip は `false` のまま温存。
+    /// (手編集は保持しない)。ユーザが手で置いた clip は `false` だが、新しい生成物を
+    /// 置く範囲にあれば上書きされる (`docs/plan_pakupaku.md` §3 の 8)。
     /// v20 files forward-migrate to `false`。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_lipsync: bool,

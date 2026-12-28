@@ -351,7 +351,8 @@ impl AppData {
 
 /// アレンジのクリップを、それぞれの song 拍で割り、割れたクリップごとの全片を返す ([`Song::split_clips`])。
 ///
-/// 時間を動かす操作の境目と違うのは、後ろの片を口パク自動生成の再生成対象から外すこと (手で割った片を再生成で消さない)。
+/// 時間を動かす操作の境目と違うのは、後ろの片から口パク自動生成の印を外すこと (それでも口の作り直しは、自動の口を
+/// 置く範囲にある片を上書きする。`docs/plan_pakupaku.md` §3 の 8)。
 pub(crate) fn split_clips_by_hand(song: &mut Song, cuts: &[(ClipKey, Vec<f64>)]) -> Vec<Vec<ClipKey>> {
     let split = song.split_clips(cuts);
     for piece in split.iter().flat_map(|pieces| pieces.iter().skip(1)) {
