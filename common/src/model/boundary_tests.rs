@@ -346,9 +346,10 @@ fn 割っても切り口を鳴らさないリンク先とは中身を分けな�
 #[test]
 fn 頭の隠れたノートは割っても鳴り出さない() {
     type Case = (&'static str, fn(&mut Song), [(f64, f64); 2]);
-    let edits: [Case; 3] = [
+    let edits: [Case; 4] = [
         ("割る", |s| assert_eq!(s.split_clip(ClipKey { track_id: 1, clip_id: 1 }, &[3.0]).len(), 2), [(1.0, 2.0), (3.0, 2.0)]),
         ("差し込む", |s| assert!(s.insert_time(3.0, 1.0).is_some()), [(1.0, 2.0), (4.0, 2.0)]),
+        ("複製する", |s| assert!(s.duplicate_time_range(2.0, 3.0).is_some()), [(1.0, 2.0), (4.0, 2.0)]),
         ("手前を消す", |s| assert!(s.delete_time_range(2.0, 3.0).is_some()), [(1.0, 1.0), (2.0, 2.0)]),
     ];
     // 窓は中身の [2, 8)。拍 0 から 8 拍のノートは頭が隠れていて、中身の拍 3 から 4 拍のノートだけが鳴る。
@@ -363,6 +364,14 @@ fn 頭の隠れたノートは割っても鳴り出さない() {
         edit(&mut song);
         assert_eq!(sounding(&song), want, "{what}");
     }
+
+    // 左のクリップのノートが、同じ中身を見る右のクリップまで伸びている。右をさらに割っても、右は無音のまま。
+    let mut song = one_note_song(0.0, 4.0, 0.0, 0.0, 8.0);
+    let right = Clip { id: 2, start_beat: 4.0, content_offset_beats: 4.0, ..song.tracks[0].clips[0].clone() };
+    song.tracks[0].clips.push(right);
+    song.tracks[0].next_clip_id = 3;
+    assert_eq!(song.split_clip(ClipKey { track_id: 1, clip_id: 2 }, &[6.0]).len(), 2);
+    assert_eq!(sounding(&song), [(0.0, 4.0)]);
 }
 
 #[test]

@@ -2,10 +2,11 @@
 //! プラグインエディタ (`crate::editor_link` の絵)。
 //!
 //! 開いたまま背後を操作できる (`Ui::reserve_floating_region`)。device ごとに 1 枚、何枚でも開け、押した画面が
-//! 一番上に来る。閉じるのは ✕ / Esc / Rack の行の [GUI]。位置はプロジェクトに残る。
+//! 一番上に来て focus を持つ ([`focused`])。閉じるのは ✕ / Ctrl+W / Esc / Rack の行の [GUI]。位置はプロジェクトに残る。
 
 use std::time::{Duration, Instant};
 
+use daw_ui_core::floating::floating_window_id;
 use daw_ui_core::{DragKind, Edit, Ui, WidgetId};
 use daw_ui_platform::CursorIcon;
 use daw_ui_renderer::{Rect, TexturedQuad};
@@ -15,8 +16,7 @@ use crate::handler::device_window::OwnWindow;
 use super::editor_input::{Router, Shown};
 use super::fm4::{self, layout::{LARGE_H, LARGE_W}};
 use super::native_device::ParamOwner;
-use crate::app::{AppData, AppEvent, ParamSurface};
-use crate::event_device::DeviceEvent;
+use crate::app::{AppData, ParamSurface};
 use crate::handler::device_window::{DeviceWindow, clamp_scale};
 use crate::handler::view_model::LiveParamScope;
 use crate::state::editor_panel::{EditorPanel, EditorPicture};
@@ -76,23 +76,75 @@ pub fn body_rect(window: Rect) -> Rect {
     Rect { y: window.y + TITLE_H, h: window.h - TITLE_H, ..window }
 }
 
+/// focus を持つ画面: 最後に押したか、開いたばかりのもの。本体の窓が前面に無ければ `None`。
+///
+/// タイトルバーの色・Ctrl+W と Esc が閉じる画面・キーを送るエディタは、全部これを見る。`focus` = daw-ui の答え (`Ui` /
+/// `UiHost` の `focused_floating_window`)。
+#[must_use]
+pub fn focused(app: &AppData, focus: Option<WidgetId>) -> Option<u64> {
+    device_of(app, focus.filter(|_| app.activity.main_focused)?)
+}
+
+/// daw-ui の窓 `window` に出している device。
+fn device_of(app: &AppData, window: WidgetId) -> Option<u64> {
+    app.shown_device_windows().map(|w| w.device_id).find(|id| floating_window_id(region_id(app, *id)) == window)
+}
+
+/// 開いたばかりの画面に focus を渡す (プラグインのエディタは、絵が出てから)。
+fn focus_opened(app: &AppData, ui: &mut Ui<'_, AppData>) {
+    let Some(opened) = app.ui_ephemeral.focus_on_open else { return };
+    // 確認の画面が閉じるのを待つ (それまでは、その中の欄が focus を持っている)。書き出しの絵は、手元の画面の代わりに受け取らない。
+    if ui.is_dialog_open() || app.ui_ephemeral.capturing_screen {
+        return;
+    }
+    let id = opened.device_id;
+    // 待っている間に、閉じた / 別のタブへ移った。
+    let gone = opened.project != app.pk() || !app.device_window_open(id);
+    if !gone {
+        if !app.shown_device_windows().any(|w| w.device_id == id) {
+            return;
+        }
+        // 使っている最中の文字の欄とエディタからは、キーを奪わない。
+        let editor = ui.focused_floating_window().and_then(|w| accepts_input(app, device_of(app, w)?));
+        if ui.focused_widget().is_none() && editor.is_none() {
+            ui.focus_floating_window(region_id(app, id));
+        }
+    }
+    ui.push_edit(Edit::mutate(move |app: &mut AppData| {
+        app.ui_ephemeral.focus_on_open.take_if(|d| *d == opened);
+    }));
+}
+
+/// 押した画面を一番上へ。
+fn raise_pressed(app: &AppData, ui: &mut Ui<'_, AppData>) {
+    let Some(device_id) = ui.pressed_floating_window().and_then(|w| device_of(app, w)) else { return };
+    if app.shown_device_windows().next_back().is_some_and(|top| top.device_id != device_id) {
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.raise_device_window(device_id)));
+    }
+}
+
 /// 背景より前に呼ぶ (重なりの順 = 予約の順)。
 pub fn reserve(app: &AppData, ui: &mut Ui<'_, AppData>, screen: Rect) {
     for w in app.shown_device_windows() {
         let id = region_id(app, w.device_id);
         // 選択肢の一覧は画面の外へはみ出すので、開いている間は全体を占有する。
         if ui.floating_region_has_popup(&id) {
-            ui.reserve_floating_region_exclusive(id, screen);
+            ui.reserve_floating_region_exclusive(&id, screen);
         } else {
-            ui.reserve_floating_region(id, window_rect(app, w, screen));
+            ui.reserve_floating_region(&id, window_rect(app, w, screen));
         }
+        ui.floating_region_takes_focus(&id, &id);
         if app.editor_panel(w.device_id).is_some() {
-            ui.reserve_floating_region(corner_id(app, w.device_id), corner_rect(window_rect(app, w, screen), screen));
+            let corner = corner_id(app, w.device_id);
+            ui.reserve_floating_region(&corner, corner_rect(window_rect(app, w, screen), screen));
+            ui.floating_region_takes_focus(&corner, &id);
         }
     }
     // メニューは、どの画面よりも上。
-    for (_, popup) in shown_popups(app, screen) {
-        ui.reserve_floating_region(popup_id(app, popup.window.xid), popup.window.rect);
+    for (device_id, popup) in shown_popups(app, screen) {
+        let id = popup_id(app, popup.window.xid);
+        ui.reserve_floating_region(&id, popup.window.rect);
+        ui.floating_region_takes_focus(&id, region_id(app, device_id));
     }
 }
 
@@ -130,7 +182,7 @@ struct Asked {
 const RESIZE_WAIT: Duration = Duration::from_millis(100);
 
 /// 角のドラッグ: プラグイン自身のリサイズ。`Ctrl` を押して始めたら、縦横比を保った絵の拡大縮小。
-fn draw_corner(app: &AppData, ui: &mut Ui<'_, AppData>, router: &mut Router, w: DeviceWindow, screen: Rect) {
+fn draw_corner(app: &AppData, ui: &mut Ui<'_, AppData>, w: DeviceWindow, screen: Rect) {
     let device_id = w.device_id;
     let window = window_rect(app, w, screen);
     let corner = corner_rect(window, screen);
@@ -144,11 +196,9 @@ fn draw_corner(app: &AppData, ui: &mut Ui<'_, AppData>, router: &mut Router, w: 
         }
     }
     let Some(d) = drag else { return };
-    router.frame_held = Some(device_id);
     let grab_id = WidgetId::ROOT.child(("device_window_corner_grab", device_id));
     if matches!(d.kind, DragKind::Started) {
         *ui.widget_state(grab_id) = CornerGrab { start: Some((body_rect(window), w.scale)), asked: None };
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.raise_device_window(device_id)));
     }
     let grab: &mut CornerGrab = ui.widget_state(grab_id);
     let Some((body, scale)) = grab.start else { return };
@@ -231,38 +281,37 @@ fn place_popup(parent: Rect, submenu: bool, at: (i32, i32), size: (u32, u32), sc
     }
 }
 
-/// [`draw`] の代わりに呼ぶ (画面全体が塞がれている間)。エディタの focus と押しているボタンを放す。
+/// [`draw`] の代わりに呼ぶ (画面全体が塞がれている間)。エディタの、押しているボタンを放す。
 pub fn release_input(app: &AppData, ui: &mut Ui<'_, AppData>) {
     Router::default().finish(app, ui);
 }
 
 /// 背景の後に呼ぶ。
 pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, screen: Rect) {
-    let mut windows = app.shown_device_windows().peekable();
-    if windows.peek().is_none() {
+    focus_opened(app, ui);
+    if app.shown_device_windows().next().is_none() {
         release_input(app, ui);
         return;
     }
     let mut router = Router::default();
-    let popups = shown_popups(app, screen);
     let scope = app.live_param_scope();
-    while let Some(w) = windows.next() {
-        let on_top = windows.peek().is_none();
+    let focused = focused(app, ui.focused_floating_window());
+    for w in app.shown_device_windows() {
         ui.with_floating_region(region_id(app, w.device_id), |ui| {
-            let body = draw_window(app, ui, &mut router, w, on_top, &scope, screen);
+            let body = draw_window(app, ui, w, focused == Some(w.device_id), &scope, screen);
             if let Some(editor) = accepts_input(app, w.device_id) {
                 router.offer(ui, Shown { xid: editor.xid, rect: body, scale: w.scale });
             }
         });
         if app.editor_panel(w.device_id).is_some() {
-            ui.with_floating_region(corner_id(app, w.device_id), |ui| draw_corner(app, ui, &mut router, w, screen));
+            ui.with_floating_region(corner_id(app, w.device_id), |ui| draw_corner(app, ui, w, screen));
         }
     }
-    for (device_id, p) in &popups {
+    for (device_id, p) in shown_popups(app, screen) {
         ui.with_floating_region(popup_id(app, p.window.xid), |ui| {
             ui.push_textured_quad(TexturedQuad::new(p.window.rect, p.picture.texture));
             // 自分の窓にも出しているエディタのメニューは、窓の側だけが動かす。
-            if accepts_input(app, *device_id).is_none() {
+            if accepts_input(app, device_id).is_none() {
                 return;
             }
             router.offer(ui, p.window);
@@ -272,51 +321,29 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, screen: Rect) {
             }
         });
     }
-    for w in app.shown_device_windows() {
-        let Some(editor) = accepts_input(app, w.device_id) else { continue };
-        let window = window_rect(app, w, screen);
-        let mut pressed = pressed_in(ui, region_id(app, w.device_id), window);
-        for (_, p) in popups.iter().filter(|(id, _)| *id == w.device_id) {
-            pressed |= pressed_in(ui, popup_id(app, p.window.xid), p.window.rect);
-        }
-        router.focus(app, ui, w.device_id, editor, pressed);
-    }
+    raise_pressed(app, ui);
     router.finish(app, ui);
 }
 
 /// 本体の中で操作するエディタ (自分の窓にも出しているときは、操作は窓の側)。
-fn accepts_input(app: &AppData, device_id: u64) -> Option<&EditorPanel> {
+pub(crate) fn accepts_input(app: &AppData, device_id: u64) -> Option<&EditorPanel> {
     app.editor_panel(device_id).filter(|_| app.editor_in_main(device_id))
-}
-
-/// `region` の `rect` の上が、このフレームに押されたか。
-fn pressed_in(ui: &mut Ui<'_, AppData>, region: impl std::hash::Hash, rect: Rect) -> bool {
-    ui.with_floating_region(region, |ui| {
-        let p = ui.pointer();
-        (p.primary_just_pressed || p.secondary_just_pressed) && p.pos.is_some_and(|(x, y)| rect.contains(x, y))
-    })
 }
 
 fn draw_window(
     app: &AppData,
     ui: &mut Ui<'_, AppData>,
-    router: &mut Router,
     w: DeviceWindow,
-    on_top: bool,
+    focused: bool,
     scope: &LiveParamScope,
     screen: Rect,
 ) -> Rect {
     let device_id = w.device_id;
     let committed = window_rect(app, w, screen);
-    let pointer = ui.pointer();
-    if !on_top && (pointer.primary_just_pressed || pointer.secondary_just_pressed) && pointer.pos.is_some_and(|(x, y)| committed.contains(x, y)) {
-        ui.push_edit(Edit::mutate(move |app: &mut AppData| app.raise_device_window(device_id)));
-    }
     let mut rect = committed;
     let shown_w = committed.w.min(screen.x + screen.w - committed.x);
     let title_drag = Rect { w: shown_w - CLOSE_W, h: TITLE_H, ..committed };
     if let Some(d) = ui.take_drag_in_rect(("device_window_move", app.cur.key, device_id), title_drag) {
-        router.frame_held = Some(device_id);
         let moved = Rect { x: committed.x + d.delta.0, y: committed.y + d.delta.1, ..committed };
         rect = floating_window::clamp_to_screen(moved, screen, committed.w, committed.h);
         // 押しただけでは位置を決めない (決めると、次からインスペクタの隣に出なくなる)。
@@ -327,9 +354,8 @@ fn draw_window(
     let title = app.device_window_title(device_id);
     // 本体の窓より広くても、✕ は見える所に置く。
     let rect = Rect { w: rect.w.min(screen.x + screen.w - rect.x), ..rect };
-    let keys = app.editor_receives_keys(device_id);
-    floating_window::draw_focusable_chrome(ui, &app.theme.core, ("device_window", device_id), rect, &title, keys, move |app| {
-        app.handle_event(AppEvent::Device(DeviceEvent::ToggleDeviceWindow { device_id }));
+    floating_window::draw_focusable_chrome(ui, &app.theme.core, ("device_window", device_id), rect, &title, focused, move |app| {
+        app.close_device_window(device_id);
     });
     let body = Rect { w: committed.w, ..body_rect(rect) };
     if let Some(editor) = app.editor_panel(device_id) {

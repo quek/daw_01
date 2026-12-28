@@ -583,3 +583,304 @@ fn sc_listen_is_resent_per_tab_after_audio_respawn_before_load_song() {
     }
     assert!(app.cur.peph.device_scopes_sent.is_empty(), "scope の送信記憶は捨てて次のフレームで再送する");
 }
+
+/// §5.5: 押したままタブを替えて離す。離しは押したときのタブへ届き、替えた先のタブには何も起きない。
+mod release_after_a_switch {
+    use common::model::{BindingTarget, LaunchMode, LauncherLayout, MidiBindInput, MidiBinding, PanelLayout};
+    use daw_gui::app::AppData;
+    use daw_gui::event_launcher::{
+        LaunchEdit, LauncherCellKey, LauncherCellMove, LauncherDropMode, LauncherEvent, LauncherRow,
+    };
+    use daw_gui::event_midi::MidiEvent;
+    use daw_gui::event_virtual_keyboard::VirtualKeyboardEvent;
+    use daw_gui::midi::MidiDevices;
+    use daw_ui_core::{FrameInput, GrabbedKey, PointerFrame, UiHost};
+    use daw_ui_platform::{PhysicalKey, PhysicalSize};
+    use daw_ui_renderer::Scene;
+    use tokio::sync::mpsc::UnboundedReceiver;
+
+    use super::*;
+
+    /// 1 本目のトラックを録音待機にして選び、先頭のシーン (名前は SCENE) に Gate のセル (CELL) を置いて、エディタで開く。
+    /// ch 10 のノート 36 と CC 20 で撃てる。
+    fn put_gate_cell(app: &mut AppData) -> LauncherCellKey {
+        let track_id = app.cur.song_doc.song().tracks[0].id;
+        app.handle_event(AppEvent::ToggleTrackArmed(track_id));
+        support::select_track_single(app, 0);
+        let row = LauncherRow::Track(track_id);
+        app.handle_event(AppEvent::Launcher(LauncherEvent::CreateCell { row, scene_index: 0 }));
+        let scene_id = app.cur.song_doc.song().scenes[0].id;
+        let cell = app.cell_in_row_at_scene(row, scene_id).expect("置いたセル");
+        let edit = LaunchEdit::Mode(LaunchMode::Gate);
+        app.handle_event(AppEvent::Launcher(LauncherEvent::SetLaunchSettings { cells: vec![cell], edit }));
+        app.handle_event(AppEvent::Launcher(LauncherEvent::OpenCellEditor(cell)));
+        app.edit_song(|song| {
+            let content_id = song.tracks[0].session_clips[0].clip.content_id;
+            song.clip_content_names.insert(content_id, "CELL".into());
+            song.scenes[0].name = "SCENE".into();
+            let target = BindingTarget::LaunchCell { track_id, scene_id };
+            let bind = |input| MidiBinding { channel: 9, input, legacy_controller: None, target };
+            song.midi_bindings = vec![bind(MidiBindInput::Note(36)), bind(MidiBindInput::cc(20))];
+        });
+        cell
+    }
+
+    /// 同じ番号の Gate のセルを持つ 2 つのタブ。2 つ目では鳴っていて、CC 20 は音量に割り当ててある。1 つ目を表示している。
+    fn two_tabs() -> (AppData, UnboundedReceiver<AudioCommand>, ProjectKey, ProjectKey) {
+        let (mut app, mut audio_rx, _plugin_rx, _d) = support::build_app();
+        let a = app.pk();
+        put_gate_cell(&mut app);
+        app.handle_event(AppEvent::Tab(TabEvent::New));
+        let b = app.pk();
+        let cell = put_gate_cell(&mut app);
+        app.edit_song(|song| song.midi_bindings[1].target = BindingTarget::TrackVolume(song.tracks[0].id));
+        app.launch_cell(cell, true, false);
+        app.handle_event(AppEvent::Tab(TabEvent::Switch(a)));
+        let _ = drain(&mut audio_rx);
+        (app, audio_rx, a, b)
+    }
+
+    /// engine へ届いた押し (`true`) と離し (`false`)。
+    fn held(audio_rx: &mut UnboundedReceiver<AudioCommand>) -> Vec<(ProjectKey, bool)> {
+        drain(audio_rx)
+            .into_iter()
+            .filter_map(|c| match c {
+                AudioCommand::PreviewNoteOn { project, .. } => Some((project, true)),
+                AudioCommand::PreviewNoteOff { project, .. } => Some((project, false)),
+                AudioCommand::LaunchCell { project, pressed, .. } | AudioCommand::LaunchScene { project, pressed, .. } => {
+                    Some((project, pressed))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn note(channel: u8, pitch: u8, on: bool) -> AppEvent {
+        if on {
+            AppEvent::MidiNoteOn { channel, pitch, velocity: 100 }
+        } else {
+            AppEvent::MidiNoteOff { channel, pitch }
+        }
+    }
+
+    /// Launchpad の左上のパッド (0x90, 81) や、いちばん上のシーンのボタン (0xB0, 89)。
+    fn launchpad(status: u8, number: u8, on: bool) -> AppEvent {
+        let bytes = vec![status, number, if on { 100 } else { 0 }];
+        AppEvent::Midi(MidiEvent::ControllerInput { controller: "lp".into(), bytes })
+    }
+
+    fn connect_launchpad(app: &mut AppData) {
+        app.handle_event(AppEvent::Midi(MidiEvent::ControllerConnected("lp".into())));
+        app.sync_surfaces();
+    }
+
+    /// ch 10 の CC 20。
+    fn knob(value: u8) -> AppEvent {
+        AppEvent::MidiControlChange { channel: 9, controller: 20, value }
+    }
+
+    type Input = (&'static str, fn(bool) -> AppEvent);
+
+    /// セル 1 つを撃つパッド。
+    const PADS: [Input; 3] = [
+        ("パッド (ノート)", |on| note(9, 36, on)),
+        ("パッド (CC)", |on| knob(if on { 127 } else { 0 })),
+        ("Launchpad のパッド", |on| launchpad(0x90, 81, on)),
+    ];
+    const KEYS: [Input; 4] = [
+        ("鍵盤", |on| note(0, 60, on)),
+        ("Launchpad のシーン", |on| launchpad(0xB0, 89, on)),
+        ("仮想鍵盤の PC キー", |pressed| {
+            let key = GrabbedKey { key: PhysicalKey::Char('Z'), pressed, repeat: false, shift: false };
+            AppEvent::VirtualKeyboard(VirtualKeyboardEvent::Key(key))
+        }),
+        ("仮想鍵盤のマウス", |on| {
+            AppEvent::VirtualKeyboard(VirtualKeyboardEvent::MousePitch(on.then_some(60)))
+        }),
+    ];
+
+    #[test]
+    fn keys_and_pads() {
+        for (name, input) in PADS.into_iter().chain(KEYS) {
+            let (mut app, mut audio_rx, a, b) = two_tabs();
+            connect_launchpad(&mut app);
+
+            app.handle_event(input(true));
+            assert_eq!(held(&mut audio_rx), [(a, true)], "{name}: 押した");
+            app.handle_event(AppEvent::Tab(TabEvent::Switch(b)));
+            app.sync_surfaces();
+            let epoch = app.cur.song_doc.sync_epoch();
+            app.handle_event(input(false));
+            assert_eq!(held(&mut audio_rx), [(a, false)], "{name}: 離した");
+            assert_eq!(app.cur.song_doc.sync_epoch(), epoch, "{name}: 表示中のタブのセルも音量も変わらない");
+
+            app.handle_event(AppEvent::Tab(TabEvent::Switch(a)));
+            app.sync_surfaces();
+            app.handle_event(input(true));
+            assert_eq!(held(&mut audio_rx), [(a, true)], "{name}: 戻って押し直した");
+        }
+    }
+
+    /// 離しが届かないままもう一度押した。同じタブなら鳴っている音を続け、別のタブなら前の押しはそこで終わる。
+    #[test]
+    fn a_key_pressed_again() {
+        let (mut app, mut audio_rx, a, b) = two_tabs();
+        app.handle_event(note(0, 60, true));
+        app.handle_event(note(0, 60, true));
+        assert_eq!(held(&mut audio_rx), [(a, true)]);
+        app.handle_event(AppEvent::Tab(TabEvent::Switch(b)));
+        app.handle_event(note(0, 60, true));
+        assert_eq!(held(&mut audio_rx), [(a, false), (b, true)]);
+    }
+
+    /// 押している間にセルを隣のシーンへ動かしても、離しはそのセルへ届く。
+    #[test]
+    fn a_cell_moved_while_its_pad_is_held() {
+        for (name, input) in PADS {
+            let (mut app, mut audio_rx, a, _b) = two_tabs();
+            connect_launchpad(&mut app);
+            app.handle_event(input(true));
+            let song = app.cur.song_doc.song();
+            let row = LauncherRow::Track(song.tracks[0].id);
+            let from = app.cell_in_row_at_scene(row, song.scenes[0].id).expect("置いたセル");
+            let moves = vec![LauncherCellMove { from, to_row: row, to_scene_index: 1 }];
+            app.handle_event(AppEvent::Launcher(LauncherEvent::MoveCells { moves, mode: LauncherDropMode::Move }));
+            app.handle_event(input(false));
+            assert_eq!(held(&mut audio_rx), [(a, true), (a, false)], "{name}");
+        }
+    }
+
+    /// セルを撃ったつまみを上げたまま回しても撃ち直さず、値は、見えているタブでの割り当てに効く。
+    #[test]
+    fn a_knob_that_stays_up() {
+        let (mut app, mut audio_rx, a, b) = two_tabs();
+        let volume = |app: &AppData| app.cur.song_doc.song().tracks[0].volume;
+        app.handle_event(knob(100));
+        app.handle_event(knob(110));
+        app.handle_event(AppEvent::Tab(TabEvent::Switch(b)));
+        app.handle_event(knob(80));
+        assert!((volume(&app) - 80.0 / 127.0).abs() < 1e-6, "{}", volume(&app));
+        assert_eq!(held(&mut audio_rx), [(a, true)]);
+        app.handle_event(knob(0));
+        assert_eq!(held(&mut audio_rx), [(a, false)]);
+        assert!(volume(&app) > 0.5, "撃った押しの離しは、つまみの値にしない");
+    }
+
+    /// セルを撃って上げたままのつまみをパラメータに Learn すると、下げる 1 通でも割り当てが済み、撃ったセルは離れる。
+    #[test]
+    fn a_knob_learned_while_it_stays_up() {
+        let (mut app, mut audio_rx, a, _b) = two_tabs();
+        app.handle_event(knob(100));
+        let volume = BindingTarget::TrackVolume(app.cur.song_doc.song().tracks[0].id);
+        app.handle_event(AppEvent::StartMidiLearn(volume));
+        app.handle_event(knob(40));
+        assert_eq!(app.cur.recording.midi_learn_target, None);
+        assert!(app.cur.song_doc.song().midi_bindings.iter().any(|b| b.target == volume));
+        assert_eq!(held(&mut audio_rx), [(a, true), (a, false)]);
+    }
+
+    /// 押したまま機器が消えたら、その場で離れる。つなぎ直した後は、1 回目の押しから効く。
+    #[test]
+    fn a_device_that_went_away() {
+        let (mut app, mut audio_rx, a, _b) = two_tabs();
+        connect_launchpad(&mut app);
+        let lost = [
+            MidiEvent::ControlLost { channel: 9, controller: 20 },
+            MidiEvent::Devices(MidiDevices::default()),
+        ];
+        for ((name, input), lost) in PADS.into_iter().skip(1).zip(lost) {
+            app.handle_event(input(true));
+            app.handle_event(AppEvent::Midi(lost));
+            assert_eq!(held(&mut audio_rx), [(a, true), (a, false)], "{name}: 消えた");
+            connect_launchpad(&mut app);
+            app.handle_event(input(true));
+            assert_eq!(held(&mut audio_rx), [(a, true)], "{name}: つなぎ直した");
+        }
+    }
+
+    /// 録音中のノートの長さは、離したところで決まる (届かないと、録音を止めるまで伸びる)。
+    #[test]
+    fn a_recorded_note() {
+        let (mut app, _audio_rx, a, b) = two_tabs();
+        app.handle_event(AppEvent::ToggleMidiRecording);
+        let tick = |app: &mut AppData, beat: f64| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let samples = (beat * 24_000.0) as u64;
+            app.handle_event(AppEvent::Tick { project: a, samples, beat, preroll: 0, playing: true, recording_live: true });
+        };
+        tick(&mut app, 1.0);
+        app.handle_event(note(0, 60, true));
+        app.handle_event(AppEvent::Tab(TabEvent::Switch(b)));
+        tick(&mut app, 2.0);
+        app.handle_event(note(0, 60, false));
+        tick(&mut app, 8.0);
+        app.handle_event(AppEvent::Tab(TabEvent::Switch(a)));
+        app.handle_event(AppEvent::ToggleMidiRecording);
+        let song = app.cur.song_doc.song();
+        let notes: Vec<(f64, f64)> =
+            song.clip_notes(&song.tracks[0].clips[0]).iter().map(|n| (n.start_beat, n.duration_beats)).collect();
+        assert_eq!(notes, [(0.0, 1.0)]);
+    }
+
+    fn frame(host: &mut UiHost<AppData>, app: &mut AppData, pointer: PointerFrame) -> Scene {
+        let screen = PhysicalSize { width: 1280, height: 1000 };
+        let mut scene = Scene::new();
+        host.frame(app, &mut scene, screen, FrameInput { pointer, ..FrameInput::default() }, |app, ui| {
+            daw_gui::view::root::build_root(app, ui, screen);
+        });
+        scene
+    }
+
+    #[test]
+    fn the_mouse() {
+        let arrangement = PanelLayout { mixer_open: false, editor_open: false, ..PanelLayout::default() };
+        let mixer = PanelLayout { mixer_open: true, arrangement_collapsed: true, ..arrangement };
+        let editor = PanelLayout { editor_open: true, arrangement_collapsed: true, ..arrangement };
+        // (面, 段の開閉, 目印の文字, そこから押す所までのずれ)。
+        let surfaces = [
+            ("アレンジのセルの ▶", arrangement, "CELL", (-8.0, 6.0)),
+            ("アレンジのシーンの ▶", arrangement, "SCENE", (-8.0, 6.0)),
+            ("Mixer のセルの ▶", mixer, "CELL", (-8.0, 6.0)),
+            ("Mixer のシーンの ▶", mixer, "SCENE", (-8.0, 6.0)),
+            ("ピアノロールの鍵盤", editor, "C4", (0.0, 4.0)),
+        ];
+        for (name, panels, mark, offset) in surfaces {
+            let (mut app, mut audio_rx, a, b) = two_tabs();
+            let mut host = UiHost::no_redraw();
+            app.ui_prefs.side.inspector_open = false;
+            for key in [b, a] {
+                app.handle_event(AppEvent::Tab(TabEvent::Switch(key)));
+                app.cur.view.look.panels = panels;
+                app.cur.view.look.launcher_layout = LauncherLayout::Both;
+                app.cur.view.look.mixer_launcher_open = true;
+            }
+            frame(&mut host, &mut app, PointerFrame::default());
+            let scene = frame(&mut host, &mut app, PointerFrame::default());
+            let marks: Vec<(f32, f32)> =
+                scene.iter_glyphs().filter(|g| g.text.as_ref() == mark).map(|g| (g.left, g.top)).collect();
+            let [(x, y)] = marks[..] else { panic!("{name}: 目印は 1 つ: {marks:?}") };
+            let hover = PointerFrame { pos: Some((x + offset.0, y + offset.1)), ..PointerFrame::default() };
+            let hold = PointerFrame { primary_pressed: true, ..hover };
+            let _ = drain(&mut audio_rx);
+
+            // 重いフレームでは、押して離したのが 1 フレームに届く (鍵盤は鳴らさない)。
+            let click = PointerFrame { primary_just_pressed: true, primary_just_released: true, ..hover };
+            frame(&mut host, &mut app, click);
+            frame(&mut host, &mut app, hover);
+            let launched: &[(ProjectKey, bool)] = if mark == "C4" { &[] } else { &[(a, true), (a, false)] };
+            assert_eq!(held(&mut audio_rx), launched, "{name}: 1 フレームのクリック");
+
+            frame(&mut host, &mut app, PointerFrame { primary_just_pressed: true, ..hold });
+            frame(&mut host, &mut app, hold);
+            assert_eq!(held(&mut audio_rx), [(a, true)], "{name}: 押した");
+            app.handle_event(AppEvent::Tab(TabEvent::Switch(b)));
+            let epoch = app.cur.song_doc.sync_epoch();
+            frame(&mut host, &mut app, hold);
+            assert_eq!(held(&mut audio_rx), [], "{name}: まだ押している");
+            frame(&mut host, &mut app, PointerFrame { primary_just_released: true, ..hover });
+            frame(&mut host, &mut app, hover);
+            assert_eq!(held(&mut audio_rx), [(a, false)], "{name}: 離した");
+            assert_eq!(app.cur.song_doc.sync_epoch(), epoch, "{name}: 表示中のタブのセルは変わらない");
+        }
+    }
+}

@@ -77,7 +77,7 @@ impl App {
     fn build_ui(&mut self) {
         self.scene.clear();
         let screen = self.renderer.size();
-        let input = self.input.take_input();
+        let input = self.input.take_input(&self.ui);
 
         self.ui.frame(&mut self.model, &mut self.scene, screen, input, |m, ui| {
             ui.label_at(

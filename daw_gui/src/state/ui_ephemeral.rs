@@ -101,10 +101,9 @@ pub struct UiEphemeral {
     pub voicevox_chunk_editing: bool,
     /// Global Sampler の「長さ (秒)」欄をドラッグ / 入力中か (立ち下がりで確定)。
     pub sampler_secs_editing: bool,
-    /// view 層が OS clipboard へ書く保留テキスト。トラック copy/cut は
-    /// plugin state 収集が非同期 (`on_all_states_from_child`、Ui 非保持) なので、
-    /// そこで serialize した envelope JSON をここに積み、`dispatch_shortcuts` が
-    /// 毎フレーム drain して `Ui::set_clipboard_text` する。
+    /// view 層が OS clipboard へ書く保留テキスト。`Ui` を持たない handler (plugin state の収集を待つ
+    /// トラック / デバイスの copy / cut、時間の cut) が serialize した envelope JSON をここに積み、
+    /// `dispatch_shortcuts` が毎フレーム drain して `Ui::set_clipboard_text` する。
     pub pending_clipboard_write: Option<String>,
     /// 詳細パネルが開いているか (session-only、 Esc / 再クリックで閉じる)。
     pub resource_panel_open: bool,
@@ -131,7 +130,7 @@ pub struct UiEphemeral {
     /// 値は読まない (`AppData::select_plugin_from_db`)。
     pub plugin_picker_target: Option<common::model::ChainRef>,
     /// 検索結果リスト ([`plugin_picker_visible`]) 内のカーソル位置 (0-based)。
-    /// `text_input` focus 中の ↑↓ (gui_01 #057 / Phase 86 `TextInputResponse::nav_up/nav_down`)
+    /// `text_input` focus 中の ↑↓ (gui_01 #057 / Phase 86 `TextInputResponse::nav`)
     /// で [`AppEvent::MovePluginPickerCursor`] を発火して移動し、 Enter で
     /// `plugin_picker_visible.get(cursor)` を確定する。 `refresh_picker_visible` が
     /// 呼ばれる度 (絞り込み再計算 / モーダル open / rescan 完了) に 0 にリセット。
@@ -201,6 +200,8 @@ pub struct UiEphemeral {
     /// 本体の中に出しているプラグインエディタの絵 (runner が UI を組む前に書く)。
     pub editor_panels: std::collections::HashMap<common::protocol::DeviceAddr, super::editor_panel::EditorPanel>,
     pub editor_input: super::editor_panel::EditorInput,
+    /// 開いたばかりで、画面に出たら focus を渡す浮かぶ画面 (`view::device_windows`)。
+    pub focus_on_open: Option<common::protocol::DeviceAddr>,
     /// r.md #141: アレンジのクリップを窓の外へ運んだときに OS のファイルドラッグで渡す素材ファイル。
     /// `AppData::request_os_file_drag` が積み、runner がフレームの後に取り出して
     /// OS のドラッグを始める (空 = 予約なし)。

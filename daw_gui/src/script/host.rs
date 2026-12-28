@@ -428,11 +428,12 @@ impl ScriptHost {
         }
     }
 
-    /// `daw.*` 1 呼び出し = GUI の 1 frame とみなし、抜けたところで frame 末と同じ子プロセス sync を
-    /// 回す (headless には frame loop が無い)。GUI では runner が手の後に回すので何もしない。
+    /// `daw.*` 1 呼び出し = GUI の 1 frame とみなし、抜けたところで frame 末と同じ子プロセスと
+    /// コントローラーの sync を回す (headless には frame loop が無い)。GUI では runner が手の後に回すので何もしない。
     pub(super) fn flush_after_call(&mut self) {
         if let Link::Headless(h) = &mut self.link {
             h.app.flush_all_song_sync();
+            h.app.sync_surfaces();
         }
     }
 

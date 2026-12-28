@@ -64,11 +64,9 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>) {
     if app.cur.chord_tools.played.is_some_and(|(_, seq)| seq != popup.played_seen) {
         ui.push_edit(Edit::mutate(|app: &mut AppData| app.chord_popup_take_played()));
     }
-    // 開いたまま曲の側でコードが変わった (Ctrl+Z など) → 打ち換えていない入力欄は追いかける。
-    if !popup.typed && popup.box_id().is_some() && app.chord_entry_text(&ev.chord, ev.start_beat) != popup.text {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| app.refresh_chord_popup_text()));
-    }
-    let (id, rev, typed, text, candidate) = (popup.box_id(), popup.rev, popup.typed, popup.text.clone(), popup.candidate);
+    // 打ち換えていない入力欄は箱のコード名を追う (開いたまま Ctrl+Z などで変わっても)。
+    let (id, rev, typed, candidate) = (popup.box_id(), popup.rev, popup.typed.is_some(), popup.candidate);
+    let text = popup.typed.clone().unwrap_or_else(|| app.chord_entry_text(&ev.chord, ev.start_beat));
     ui.popup_layer(("overlay", OVERLAY_ID), |ui| {
         let p = &app.theme.core;
         ui.panel_with_border("chord_popup_bg", rect, p.panel_raised, p.border, 1.0, 6.0);
@@ -131,7 +129,7 @@ fn text_row(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect, (id, rev, typed
     if resp.committed {
         ui.push_edit(Edit::mutate(|app: &mut AppData| app.chord_popup_enter()));
     }
-    let nav = i32::from(resp.nav_down) - i32::from(resp.nav_up);
+    let nav = resp.nav;
     if nav != 0 {
         ui.push_edit(Edit::mutate(move |app: &mut AppData| app.chord_popup_cycle(nav)));
     }

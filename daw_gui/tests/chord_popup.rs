@@ -13,7 +13,7 @@ use common::model::{Chord, ChordEvent, ChordKind};
 use common::protocol::{AudioCommand, PluginCommand};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
-use daw_gui::app::AppData;
+use daw_gui::app::{AppData, AppEvent};
 use daw_gui::dispatcher::{BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher};
 use daw_gui::widgets::arrangement::arrangement;
 use daw_ui_core::{FrameInput, PointerFrame, UiHost};
@@ -234,6 +234,25 @@ fn down_arrow_cycles_the_candidates() {
     // G の次 (キー無し → G メジャーを推す) の先頭は 5 度下の C。
     assert_eq!(chord_of(&app, b), Some(Chord::new(0, ChordKind::Major)));
     assert_eq!(app.cur.peph.chord_band.popup.as_ref().and_then(|p| p.candidate), Some(0));
+}
+
+/// 候補を入れて `Ctrl+Z` で戻した後、続けて打った名前は、最初の字から欄に入る (`Ctrl+Z` の次の 1 フレームを描けば、欄は
+/// 戻ったコードの名前を見せて待っている)。
+#[test]
+fn typing_right_after_an_undo_reaches_the_field() {
+    let (mut app, _a, _p) = build_app();
+    let id = place(&mut app, 0.0, 2.0, Chord::new(7, ChordKind::Major));
+    let mut h = host();
+    open_on(&mut h, &mut app, 1.0);
+    run(&mut h, &mut app, PointerFrame::default(), vec![key(PhysicalKey::ArrowDown)]);
+    idle(&mut h, &mut app);
+    assert_eq!(chord_of(&app, id), Some(Chord::new(0, ChordKind::Major)));
+    app.handle_event(AppEvent::Undo);
+    assert_eq!(chord_of(&app, id), Some(Chord::new(7, ChordKind::Major)));
+    idle(&mut h, &mut app);
+    run(&mut h, &mut app, PointerFrame::default(), typed("Am"));
+    run(&mut h, &mut app, PointerFrame::default(), vec![key(PhysicalKey::Enter)]);
+    assert_eq!(chord_of(&app, id), Some(Chord::new(9, ChordKind::Minor)));
 }
 
 /// ポップアップの地 (ボタンでも入力欄でもない所) を押しても、↑↓ はポップアップの候補の巡回のまま (入力欄が

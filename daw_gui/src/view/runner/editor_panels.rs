@@ -12,6 +12,7 @@ use winit::platform::scancode::PhysicalKeyExtScancode as _;
 use super::*;
 use crate::editor_link::{Request, send_input};
 use crate::state::editor_panel::{EditorPanel, EditorPicture, EditorPopup};
+use crate::view::device_windows;
 use crate::view::wayland_seat::{GuestSeat, Locks, Motion};
 
 /// 本体の中のエディタが使う、窓の側の状態。
@@ -137,8 +138,10 @@ pub(super) fn send_frame_input(state: &mut RunnerState) {
 
 /// キーを受けるエディタを知らせる (変わったときだけ)。
 fn sync_key_focus(state: &mut RunnerState) {
+    let app = &state.app;
+    let focused = device_windows::focused(app, state.ui.focused_floating_window());
+    let want = focused.and_then(|id| device_windows::accepts_input(app, id)).map(|e| e.xid);
     let seat = &mut state.editor_seat;
-    let want = state.app.key_receiving_editor();
     if std::mem::replace(&mut seat.focus, want) == want {
         return;
     }

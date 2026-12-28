@@ -158,7 +158,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         let style_copy = *style;
 
         self.popup_layer(("modal", &id), |ui| {
-            // ESC ハンドラ (M14 Phase 94: 真のモーダル中の keyboard guard は drawing_in_popup
+            // ESC ハンドラ (M14 Phase 94: 真のモーダル中の keyboard guard は drawing_in_dialog
             // の外でのみ効くため、popup_layer の body 内 = guard 対象外でここに置く。これで
             // capture_input = true でも ESC が確実に modal を閉じられる)。閉じるフレームは
             // overlay / panel / body を描かず (= 従来の早期 return と同じ見た目)、popup_layer 出口
@@ -214,7 +214,7 @@ mod tests {
     use crate::edit::Edit;
     use crate::input::{FrameInput, PointerFrame};
     use crate::theme::Palette;
-    use crate::ui::UiHost;
+    use crate::ui::{Ui, UiHost};
 
     #[test]
     fn modal_body_runs_only_when_open() {
@@ -671,6 +671,55 @@ mod tests {
             },
         );
         assert!(!got.get(), "真のモーダル中は background の shortcut が遮断される");
+    }
+
+    /// 欄に focus があるまま dialog が開いても、開いた次のフレームから、文字キーは dialog の shortcut になる (先に描いた欄 /
+    /// 後に描いた欄 / 後ろで開いている overlay の中の欄が、「入力中」を残さない)。dialog の中の欄は、開いたフレームから入力中。
+    #[test]
+    fn keys_belong_to_the_dialog_from_the_frame_after_it_opens() {
+        use crate::widgets::text_input::TextInputStyle;
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Field {
+            Before,
+            After,
+            Overlay,
+            Inside,
+        }
+        let style = ModalStyle::from_palette(&Palette::dark());
+        for place in [Field::Before, Field::After, Field::Overlay, Field::Inside] {
+            let mut host: UiHost<()> = UiHost::no_redraw();
+            host.shortcut_map_mut().bind("yes", "Y");
+            let mut frame = |open: bool, keyboard: Vec<KeyEvent>| {
+                let screen = PhysicalSize { width: 800, height: 600 };
+                let yes = Cell::new(false);
+                host.frame(&mut (), &mut Scene::new(), screen, FrameInput { keyboard, ..FrameInput::default() }, |(), ui| {
+                    let field = |ui: &mut Ui<'_, ()>, here: Field| {
+                        if place == here {
+                            let rect = Rect { x: 0.0, y: 0.0, w: 80.0, h: 20.0 };
+                            ui.text_input_at_focused("name", rect, "", &TextInputStyle::default(), |_| Edit::mutate(|()| {}));
+                        }
+                    };
+                    field(ui, Field::Before);
+                    if !ui.is_overlay_open("panel") {
+                        ui.open_overlay("panel");
+                    }
+                    ui.popup_layer(("overlay", "panel"), |ui| field(ui, Field::Overlay));
+                    if open {
+                        ui.open_modal("dlg");
+                    }
+                    ui.modal("dlg", (200.0, 100.0), &style, None, |ui, _| {
+                        field(ui, Field::Inside);
+                        yes.set(ui.take_shortcut("yes"));
+                    });
+                    field(ui, Field::After);
+                });
+                yes.get()
+            };
+            let y = || vec![KeyEvent { state: ElementState::Pressed, text: Some("y".into()), physical_key: PhysicalKey::Char('Y'), repeat: false }];
+            frame(false, Vec::new());
+            frame(true, Vec::new());
+            assert_eq!([frame(false, y()), frame(false, y())], [place != Field::Inside; 2], "{place:?}");
+        }
     }
 
     /// review fix: capturing modal が開いている間、**同時に開いている background の非 capturing

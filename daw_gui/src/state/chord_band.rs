@@ -104,11 +104,9 @@ pub struct ChordPopup {
     /// 入力欄の世代。ボタン / 候補でコードを変えるたびに進め、入力欄を作り直して今の名前を
     /// 全選択で出し直す (入力欄は focus 中は自分の buffer を正とするので、値を差し替えるには作り直す)。
     pub rev: u32,
-    /// 入力欄の編集中の文字列 (`parse_chord` で読めたときだけ確定する)。
-    pub text: String,
-    /// 入力欄を打ち換えたか。打ち換えている間だけ ←→ を入力欄の caret 移動に譲る
-    /// (触っていなければ ←→ は隣の箱へ移る)。
-    pub typed: bool,
+    /// 入力欄を打ち換えている途中の文 (`parse_chord` で読めたときだけ確定する)。打ち換えている間だけ ←→ を入力欄の
+    /// caret 移動に譲る。`None` の間の入力欄は箱のコード名を見せ、←→ は隣の箱へ移る。
+    pub typed: Option<String>,
     /// 次のコードの候補のうち上下キーで選んでいるもの。
     pub candidate: Option<usize>,
     /// MIDI 鍵盤で弾いた和音 (`ChordToolsState::played`) の通し番号のうち、もう拾ったもの。開いた時点の
@@ -123,13 +121,13 @@ pub struct ChordPopup {
 impl ChordPopup {
     /// 曲にある箱 `chord_id` のポップアップ。
     #[must_use]
-    pub fn new(chord_id: u32, text: String) -> Self {
-        Self::on(PopupTarget::Box(chord_id), text)
+    pub fn new(chord_id: u32) -> Self {
+        Self::on(PopupTarget::Box(chord_id))
     }
 
     #[must_use]
-    pub fn on(target: PopupTarget, text: String) -> Self {
-        Self { target, rev: 0, text, typed: false, candidate: None, played_seen: 0, placing: Vec::new() }
+    pub fn on(target: PopupTarget) -> Self {
+        Self { target, rev: 0, typed: None, candidate: None, played_seen: 0, placing: Vec::new() }
     }
 
     /// 編集中の箱の id (置く前の箱なら `None`)。

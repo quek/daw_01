@@ -91,12 +91,19 @@ impl AppData {
             && self.plugin_node(*device_id).is_some_and(|(p, _)| p.song_owns_param_values())
     }
 
-    /// `DeviceEvent::ToggleDeviceWindow` / ✕ / Esc。プラグインのエディタは、自分の窓にも出ていれば本体の中の絵だけを
-    /// 消し、出ていなければエディタごと閉じる。
+    /// `DeviceEvent::ToggleDeviceWindow`。
     pub(crate) fn toggle_device_window(&mut self, device_id: u64) {
-        if !self.device_window_open(device_id) {
-            self.show_device_window(device_id);
-        } else if self.cur.pipc.open_plugin_guis.contains_key(&device_id) && self.editor_in_main(device_id) {
+        if self.device_window_open(device_id) {
+            self.close_device_window(device_id);
+        } else {
+            self.open_device_window(device_id);
+        }
+    }
+
+    /// ✕ / Ctrl+W / Esc。プラグインのエディタは、自分の窓にも出ていれば本体の中の絵だけを消し、出ていなければエディタごと
+    /// 閉じる。
+    pub(crate) fn close_device_window(&mut self, device_id: u64) {
+        if self.cur.pipc.open_plugin_guis.contains_key(&device_id) && self.editor_in_main(device_id) {
             self.send_plugin(common::protocol::PluginCommand::CloseSlotGui { device: self.dev(device_id) });
         } else {
             self.hide_device_window(device_id);
@@ -115,8 +122,6 @@ impl AppData {
 
     /// 本体の中から消す。
     pub(crate) fn hide_device_window(&mut self, device_id: u64) {
-        let device = self.dev(device_id);
-        self.ui_ephemeral.editor_input.focus_on_open.take_if(|d| *d == device);
         self.edit_device_windows(device_id, |windows| windows.retain(|w| w.device_id != device_id));
     }
 
@@ -125,19 +130,28 @@ impl AppData {
     pub(crate) fn forget_open_editors(&mut self) {
         let open = std::mem::take(&mut self.cur.pipc.open_plugin_guis);
         self.cur.camera.editors = Default::default();
-        let key = self.pk();
-        self.ui_ephemeral.editor_input.focus_on_open.take_if(|d| d.project == key && open.contains_key(&d.device_id));
         self.edit_look_everywhere(|look| look.device_windows.retain(|w| !open.contains_key(&w.device_id)));
     }
 
-    /// エディタを本体の中に出し、絵が出たらキーを受けさせる。
-    pub(crate) fn show_editor_in_main(&mut self, device_id: u64) {
-        self.ui_ephemeral.editor_input.focus_on_open = Some(self.dev(device_id));
-        self.show_device_window(device_id);
+    /// `AppEvent::CloseAllDeviceWindows`: 全部のタブの浮かぶ画面と、自分の窓に出しているエディタを閉じる。
+    pub(crate) fn close_all_device_windows(&mut self) {
+        // エディタは plugin_host が閉じ、1 枚ごとに `SlotGuiClosed` が返ってくる。帳簿と本体の中の絵はそこで消す
+        // (✕ と同じ。先回りして二重に管理しない)。
+        self.send_plugin(common::protocol::PluginCommand::CloseAllSlotGuis);
+        self.for_each_tab(|app| {
+            let cur = &mut app.cur;
+            let editors = &cur.pipc.open_plugin_guis;
+            // カメラ OFF で戻る見方からも消す (戻ったときに、閉じた画面がまた出る)。`edit_look_everywhere` でないのは、
+            // 手で画面を変えたことになるから (カメラは ✕ と同じく外れる)。
+            for look in [Some(&mut cur.view.look), cur.view_base.as_mut().map(|b| &mut b.look)].into_iter().flatten() {
+                look.device_windows.retain(|w| editors.contains_key(&w.device_id));
+            }
+        });
     }
 
-    /// 一番上に出す。
-    pub(crate) fn show_device_window(&mut self, device_id: u64) {
+    /// 利用者が開いた画面を一番上に出し、focus を渡す (エディタは、絵が出たら)。
+    pub(crate) fn open_device_window(&mut self, device_id: u64) {
+        self.ui_ephemeral.focus_on_open = Some(self.dev(device_id));
         let window = self.placed_device_window(device_id);
         self.edit_device_windows(device_id, |windows| {
             windows.retain(|w| w.device_id != device_id);
@@ -225,7 +239,7 @@ impl AppData {
             open.in_main = in_main;
         }
         if in_main {
-            self.show_editor_in_main(device_id);
+            self.open_device_window(device_id);
         } else {
             self.hide_device_window(device_id);
         }
@@ -235,20 +249,6 @@ impl AppData {
     #[must_use]
     pub fn editor_panel(&self, device_id: u64) -> Option<&crate::state::editor_panel::EditorPanel> {
         self.ui_ephemeral.editor_panels.get(&self.dev(device_id))
-    }
-
-    /// 本体の中のエディタが、いまキーを受けているか (本体の窓が前面でなければ届かない)。書き出しの絵では、手元の操作の
-    /// 状態を映さない。
-    #[must_use]
-    pub fn editor_receives_keys(&self, device_id: u64) -> bool {
-        !self.ui_ephemeral.capturing_screen
-            && self.editor_panel(device_id).is_some_and(|e| self.key_receiving_editor() == Some(e.xid))
-    }
-
-    /// いまキーを受けるエディタの X 窓。
-    #[must_use]
-    pub fn key_receiving_editor(&self) -> Option<u32> {
-        self.ui_ephemeral.editor_input.key_focus.filter(|_| self.activity.main_focused)
     }
 
     #[must_use]
@@ -343,5 +343,40 @@ mod tests {
             assert_eq!(asked, has_window, "{id}");
             assert_eq!(app.cur.view.look.open_rack_panels.contains(&RackPanelKey::Device(device_id)), !has_window, "{id}");
         }
+    }
+
+    /// Ctrl+Shift+W: 内蔵シンセの画面はその場で消え、エディタの絵は host が閉じた後に消える。カメラ OFF で戻る見方にも残らない。
+    #[test]
+    fn closing_everything_leaves_nothing_in_the_view_behind_the_camera() {
+        let mut app = crate::test_support::headless_app();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        app.ipc.plugin_tx = Some(tx);
+        let track = app.cur.song_doc.song().tracks[0].id;
+        let mut add = |id: &str, format| {
+            app.edit_song(|song| {
+                let mut inst = PluginInstance::new(id.into(), format);
+                inst.id = song.alloc_device_id();
+                let device_id = inst.id;
+                song.insert_device(ChainRef::Track(track), 0, Device::Plugin(inst));
+                device_id
+            })
+            .unwrap()
+        };
+        let (own, editor) = (add(common::plugin_db::BUILTIN_ID_FM4, PluginFormat::Builtin), add("com.example.synth", PluginFormat::Clap));
+        let open = crate::state::project::OpenEditor { title: "Synth".into(), route: common::protocol::EditorRoute::WINDOW, in_main: true };
+        app.cur.pipc.open_plugin_guis.insert(editor, open);
+        app.open_device_window(own);
+        app.open_device_window(editor);
+        app.cur.view_base = Some(crate::state::camera::ScreenState::capture(&app.cur));
+        let windows = |app: &crate::app::AppData| {
+            let ids = |look: &crate::state::camera::ScreenLook| look.device_windows.iter().map(|w| w.device_id).collect::<Vec<_>>();
+            (ids(&app.cur.view.look), ids(&app.cur.view_base.as_ref().expect("カメラが ON").look))
+        };
+        assert_eq!(windows(&app), (vec![own, editor], vec![own, editor]));
+        app.handle_event(crate::app::AppEvent::CloseAllDeviceWindows);
+        assert_eq!(windows(&app), (vec![editor], vec![editor]));
+        assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|c| matches!(c, PluginCommand::CloseAllSlotGuis)));
+        app.on_gui_closed(editor);
+        assert_eq!(windows(&app), (vec![], vec![]));
     }
 }

@@ -41,6 +41,8 @@ pub mod virtual_keyboard;
 pub mod audio_device;
 /// MIDI 機器 (入力デバイスの ON/OFF / コントローラー)。
 pub mod midi_devices;
+/// 押したままのもの (鍵盤 / パッド / ▶) の離しを、押したときのタブへ届ける。
+pub mod held_press;
 /// カメラのショットを当てている間に退避しておく元の見方。
 pub mod camera;
 /// r.md #157: コードトラックの帯の表示状態とポップアップ。
@@ -72,9 +74,10 @@ pub use ui_ephemeral::{ModRackHover, ScrubGesture, UiEphemeral};
 pub use launcher_ui::{LauncherFocus, LauncherUiState};
 pub use sampler::SamplerState;
 pub use midi_capture::MidiCaptureState;
-pub use virtual_keyboard::VirtualKeyboardState;
+pub use virtual_keyboard::{HeldKey, VirtualKeyboardState};
 pub use audio_device::AudioDeviceState;
-pub use midi_devices::MidiState;
+pub use midi_devices::{HeldMidi, MidiState};
+pub use held_press::HeldPress;
 pub use load_report::{LoadReport, PluginProblem};
 
 /// GUI プロセスの全アプリ状態 (composition of state groups)。
@@ -147,8 +150,8 @@ impl AppData {
     /// 保存確認など、「アクティブでないタブ」に既存 handler をそのまま効かせる唯一の口)。
     /// `key == cur.key` なら swap せずに回す。閉じたタブ (parked にも居ない) なら `None`。
     ///
-    /// **view は呼ばない** — swap 中は `cur` が別タブなので、描画中に呼ぶと 1 フレームだけ
-    /// 別のタブが見える。handler (`handle_event` の内側) と frame 末の sync だけが使う。
+    /// **描画中に呼ばない** — swap 中は `cur` が別タブなので、1 フレームだけ別のタブが見える。
+    /// handler (`handle_event` の内側) と、frame 末に適用する Edit / sync だけが使う。
     pub fn with_project<R>(
         &mut self,
         key: common::protocol::ProjectKey,

@@ -80,8 +80,8 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         } = content;
         let wid = piano_roll_state_id(app.pk());
         // r.md #127: ボタンを押したまま Esc = ドラッグのキャンセル。 右ドラッグ削除より先に捨てる
-        // (Esc のフレームから、隠していたノートを描き直す)。
-        cancel::on_escape(ui, wid);
+        // (Esc のフレームから、隠していたノートを描き直す)。 離したのを取りこぼしたドラッグもここで捨てる。
+        cancel::dispatch(ui, wid);
         // r.md #162: 右ドラッグ削除で通ったノートは、このフレームから描画・当たり判定の両方で消す。
         erase::run(ui, wid, app, &shown, &mut widget_notes, view, grid, style.resize_handle_px);
         // 押している間に Song / 表示集合が変わった drag は、掴んだ id が別のノートを指しうるので捨てる。
@@ -140,7 +140,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // L キー検知: lyric_editing == None かつ selected.len() == 1 のときのみ起動。
         // `"piano_roll.edit_lyric"` は `SHORTCUTS` 表で typing_only 宣言済 (M14 Phase 59 / r.md #67)。
         // 編集中 (typing_focus = true) は shortcut layer を素通りして text_input に届く
-        // (= `'l'` 文字としてタイプ可能)。take_shortcut は frame 頭の typing_lock 判定後
+        // (= `'l'` 文字としてタイプ可能)。take_shortcut は frame 頭に (欄へ残すキーを除いて)
         // pending_shortcuts に積まれた name を引くので、編集中は false を返す。
         // 選択条件 (`selected.len() == 1`) を `take_shortcut` より **先** に評価する —
         // 逆順だと条件を満たさない instance が L を黙って消費し、 同 frame の後続

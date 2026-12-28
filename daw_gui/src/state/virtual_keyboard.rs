@@ -5,15 +5,23 @@
 
 use daw_ui_platform::PhysicalKey;
 
+use crate::state::HeldPress;
+
+/// 押している鍵 1 つ。 離すときはここから引く (押している間にオクターブを変えても、 鳴っている音を正しく止められる)。
+#[derive(Debug, PartialEq)]
+pub struct HeldKey {
+    pub pitch: u8,
+    pub press: HeldPress,
+}
+
 #[derive(Debug, Default)]
 pub struct VirtualKeyboardState {
     /// 窓が開いているか = PC キーを横取りしているか。 起動時は常に閉 (保存しない)。
     pub open: bool,
-    /// いま押されている PC キーと、 押した瞬間に決めたピッチ。 離すときはここから
-    /// 引く (押している間にオクターブを変えても、 鳴っている音を正しく止められる)。
-    pub held: Vec<(PhysicalKey, u8)>,
-    /// マウスで押している鍵のピッチ (ピアノロール左の鍵盤と同じ held-value)。
-    pub mouse_pitch: Option<u8>,
+    /// いま押されている PC キー。
+    pub held: Vec<(PhysicalKey, HeldKey)>,
+    /// マウスで押している鍵 (ピアノロール左の鍵盤と同じ held-value)。
+    pub mouse: Option<HeldKey>,
     /// ベロシティの数値欄をドラッグ / 入力中か (立ち下がりで app_config へ保存する
     /// edge 検出用、 Sampler の「長さ」 欄と同 idiom)。
     pub velocity_editing: bool,

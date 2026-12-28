@@ -56,7 +56,8 @@ impl AppData {
             self.persist_app_config();
         }
         self.ui_ephemeral.status_message = if on {
-            "配置編集: 絵をクリックで選択、枠とハンドルをドラッグで移動 / 拡大 / 回転 (Alt+F12 で終了)".into()
+            let key = crate::view::shortcuts::shortcut_hint("daw.toggle_placement_edit").unwrap_or_default();
+            format!("配置編集: 絵をクリックで選択、枠とハンドルをドラッグで移動 / 拡大 / 回転 ({key} で終了)")
         } else {
             "配置編集: 終了".into()
         };

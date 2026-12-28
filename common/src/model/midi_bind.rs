@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 /// MIDI Learn で受ける入力。**MIDI 割り当ての表は 1 本** ([`Song::midi_bindings`])
 /// で、パラメータもランチャーも同じ表に載る。パッドはノートで撃つので CC だけでは
 /// 足りない (v35 / r.md #87、`docs/plan_rmd_87_clip_launcher.md` §3.5)。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Encode, Decode)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Encode, Decode)]
 pub enum MidiBindInput {
     /// CC 番号 0..=127。連続値のパラメータはこれ。押下判定は値 `>= 64`。
     ControlChange(u8),

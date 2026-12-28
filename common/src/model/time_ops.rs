@@ -12,7 +12,7 @@ fn is_time_range(a: f64, b: f64) -> bool {
     a.is_finite() && b.is_finite() && !at_or_after(a, b)
 }
 
-/// 時間範囲 `[a, b)` の中身の写し。Cut Time / Paste Time が clipboard で運ぶ単位で、
+/// 時間範囲 `[a, b)` の中身の写し。clipboard で運ぶ単位で、
 /// Duplicate Time はプロセス内でそのまま貼る。位置はすべて **範囲の先頭 `a` からの相対**。
 ///
 /// 貼り先は同じプロジェクトを前提にトラック id / レーン id で宛先を引く (無いものは
@@ -180,6 +180,31 @@ impl Song {
         self.paste_time_range(at, &TimeRangeCopy { span_beats: len, ..Default::default() }, true)
     }
 
+    /// `at` でノートが割れ、その後ろの片を `linked` (この後に content を共有したまま置くクリップ) の窓が鳴らすことになる
+    /// クリップの content を、割る前に分ける。これから置くクリップも共有相手の 1 つで、割る前のまま鳴らす —
+    /// [`Self::cut_clip_contents`] は曲にもう居るクリップしか数えない。一緒に割れるクリップどうしは同じ中身を見たまま。
+    fn unshare_cut_notes(&mut self, at: f64, linked: &[(u32, Clip)]) {
+        let mut cut: std::collections::BTreeMap<ContentId, Vec<ClipKey>> = std::collections::BTreeMap::new();
+        for (key, c) in self.clips_crossing(&[at]) {
+            let beat = c.song_to_content_beat(at);
+            let splits_notes = matches!(
+                self.clip_contents.get(&c.content_id),
+                Some(content @ ClipContent::Midi(_)) if Self::content_crosses(content, beat)
+            );
+            if splits_notes && linked.iter().any(|(_, l)| l.content_id == c.content_id && l.window_has_onset(beat)) {
+                cut.entry(c.content_id).or_default().push(key);
+            }
+        }
+        for (shared, keys) in cut {
+            let own = self.fork_content(shared);
+            for key in keys {
+                if let Some(clip) = self.clip_by_key_mut(key) {
+                    clip.content_id = own;
+                }
+            }
+        }
+    }
+
     /// `copy` を `at` に**時間ごと**貼る (Live の Paste Time)。`copy.span_beats` の空き時間を
     /// 差し込んでから中身を置く。`same_project` なら現存する content を共有 (linked)、
     /// そうでなければ写しから作る。宛先のトラック / レーンが無い中身は落とす。
@@ -192,6 +217,9 @@ impl Song {
         let len = copy.span_beats;
         if !(len.is_finite() && len > 0.0 && at.is_finite() && at >= 0.0) {
             return None;
+        }
+        if same_project {
+            self.unshare_cut_notes(at, &copy.clips);
         }
         Some(self.ripple(Ripple::Insert { at, len }, |song| song.fill_time(at, copy, same_project)))
     }

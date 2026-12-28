@@ -10,6 +10,7 @@ use daw_ui_platform::PhysicalSize;
 use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, AppEvent};
+use crate::view::push_event;
 
 const PANEL_W: f32 = 720.0;
 const ROW_H: f32 = 60.0;
@@ -71,9 +72,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
 
             // 候補 row
             let mut y = panel.y + TITLE_H + PAD;
-            // clone してから iterate (closure 内で AppData mut 参照を作るため)
-            let candidates = app.ui_ephemeral.recovery_candidates.clone();
-            for (i, candidate) in candidates.iter().enumerate() {
+            for (i, candidate) in app.ui_ephemeral.recovery_candidates.iter().enumerate() {
                 let row_rect = Rect {
                     x: panel.x + PAD,
                     y,
@@ -108,31 +107,15 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
                 let restore_x = row_rect.x + row_rect.w - BTN_W * 2.0 - 8.0;
                 let discard_x = row_rect.x + row_rect.w - BTN_W;
 
-                let restore_path = candidate.clone();
-                ui.button_at(
-                    ("rec_restore", i),
-                    "復元",
-                    Rect { x: restore_x, y: btn_y, w: BTN_W, h: BTN_H },
-                    move || {
-                        let restore_path = restore_path.clone();
-                        Edit::mutate(move |app: &mut AppData| {
-                            app.handle_event(AppEvent::RecoveryRestore(restore_path))
-                        })
-                    },
-                );
+                let restore_rect = Rect { x: restore_x, y: btn_y, w: BTN_W, h: BTN_H };
+                if ui.button_at_clicked(("rec_restore", i), "復元", restore_rect) {
+                    push_event(ui, AppEvent::RecoveryRestore(candidate.clone()));
+                }
 
-                let discard_path = candidate.clone();
-                ui.button_at(
-                    ("rec_discard", i),
-                    "破棄",
-                    Rect { x: discard_x, y: btn_y, w: BTN_W, h: BTN_H },
-                    move || {
-                        let discard_path = discard_path.clone();
-                        Edit::mutate(move |app: &mut AppData| {
-                            app.handle_event(AppEvent::RecoveryDiscard(discard_path))
-                        })
-                    },
-                );
+                let discard_rect = Rect { x: discard_x, y: btn_y, w: BTN_W, h: BTN_H };
+                if ui.button_at_clicked(("rec_discard", i), "破棄", discard_rect) {
+                    push_event(ui, AppEvent::RecoveryDiscard(candidate.clone()));
+                }
 
                 y += ROW_H + ROW_GAP;
             }

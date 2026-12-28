@@ -66,6 +66,7 @@ pub mod mixer_columns;
 pub mod mixer_launcher;
 pub mod mixer_strips;
 pub mod modulation;
+pub(crate) mod mouse_hold;
 /// r.md #129: 内蔵 device の共有描画部品 (Rack / Mixer 帯 / マスターパネル)。
 pub mod native_device;
 pub mod param_gesture;
@@ -103,4 +104,18 @@ pub mod voicevox_overlay;
 /// (master panel のメーター設定 / transport のカウントイン)。
 pub(crate) fn checked(label: &str, on: bool) -> String {
     if on { format!("\u{2713} {label}") } else { format!("  {label}") }
+}
+
+/// `event` を 1 つ送る。表示中のタブを替えうるもの ([`AppEvent::may_switch_tab`]) は、同じフレームの他の操作が全部
+/// 済んでから効かせる: 先に替えると、ドラッグの最後の動きが替えた先のタブに入る。
+///
+/// [`AppEvent::may_switch_tab`]: crate::app::AppEvent::may_switch_tab
+pub(crate) fn push_event(ui: &mut daw_ui_core::Ui<'_, crate::app::AppData>, event: crate::app::AppEvent) {
+    let last = event.may_switch_tab();
+    let edit = daw_ui_core::Edit::mutate(move |app: &mut crate::app::AppData| {
+        let shown = app.cur.song_doc.id_session();
+        app.handle_event(event);
+        debug_assert!(last || app.cur.song_doc.id_session() == shown, "`AppEvent::may_switch_tab` に足りない event");
+    });
+    if last { ui.push_epilogue_edit(edit) } else { ui.push_edit(edit) }
 }

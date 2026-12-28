@@ -672,7 +672,7 @@ fn typing_focus_blocks_global_delete_shortcut() {
         );
     });
 
-    // Frame 2: Delete を送る。typing_lock が立っているので shortcut layer は delete を
+    // Frame 2: Delete を送る。入力中なので shortcut layer は delete を
     // pending_shortcuts に積まず、keyboard_events に残す。take_shortcut("delete") は false。
     let delete_ev = KeyEvent {
         state: ElementState::Pressed,
@@ -987,7 +987,7 @@ fn typing_focus_blocks_declared_typing_only_arrow() {
 }
 
 /// (daw_01 #056) typing focus が無ければ素の文字キー shortcut は従来どおり global 発火する
-/// (suppress は typing_lock 中のみ、非テキスト文脈の素キー shortcut を壊さない)。
+/// (suppress は入力中のみ、非テキスト文脈の素キー shortcut を壊さない)。
 #[test]
 fn non_typing_bare_char_shortcut_still_fires() {
     use daw_ui_platform::{ElementState, KeyEvent, PhysicalKey};
@@ -1000,7 +1000,7 @@ fn non_typing_bare_char_shortcut_still_fires() {
         height: 600,
     };
 
-    // text_input を出さない (typing_lock = false) フレームで素 R → 発火する
+    // text_input を出さない (入力中でない) フレームで素 R → 発火する
     let r_ev = KeyEvent {
         state: ElementState::Pressed,
         text: Some("r".to_string()),

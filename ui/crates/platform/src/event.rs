@@ -92,6 +92,15 @@ pub struct KeyEvent {
     pub repeat: bool,
 }
 
+impl KeyEvent {
+    /// キーを押したか (repeat も数える)。離したのと、修飾キーだけの押下 (文字の無い `Other`。変化は
+    /// [`AppEvent::ModifiersChanged`] が運ぶ) は数えない。
+    #[must_use]
+    pub fn is_press(&self) -> bool {
+        self.state == ElementState::Pressed && (self.text.is_some() || !matches!(self.physical_key, PhysicalKey::Other(_)))
+    }
+}
+
 /// 物理キー。
 ///
 /// M1: 制御キー / arrow / Other(u32) のみ。
