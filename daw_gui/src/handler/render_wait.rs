@@ -160,7 +160,7 @@ impl AppData {
 
     /// オフライン描画 `what` を新しく始められないなら、理由を status に出して `true`。engine の offline render は
     /// 同時に 1 本なので、走っている描画か、読み込み待ちで開始を預かっている描画があれば始めない。全入口 (書き出し /
-    /// 解析 / Bounce / Glue) がこれ 1 つを見る — 入口ごとに「自分と同じ種類だけ」を見ていると、別の種類が走っている
+    /// 解析 / Bounce / Glue) がこれ 1 つを見て、ほかのタブの描画も数える — 入口ごとに「自分と同じ種類だけ」を見ていると、別の種類が走っている
     /// 最中に始めて engine に弾かれる (書き出し中の Bounce、Bounce 中の書き出し)。
     pub(crate) fn refuse_render_while_another(&mut self, what: &str) -> bool {
         let busy = if let Some(render) = &self.cur.transport.pending_render {
@@ -173,6 +173,8 @@ impl AppData {
             "Bounce の実行中".to_string()
         } else if self.cur.pipc.pending_glue_bake.is_some() {
             "Glue の実行中".to_string()
+        } else if self.tabs.parked.iter().any(ProjectState::holds_offline_render) {
+            "別のタブの書き出し・解析・Bounce・Glue の実行中".to_string()
         } else {
             return false;
         };

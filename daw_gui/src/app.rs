@@ -1418,9 +1418,7 @@ impl AppData {
             AppEvent::Lyrics(ev) => self.handle_lyric_event(ev),
             AppEvent::Camera(ev) => self.handle_camera_event(ev),
             AppEvent::OpenExportMp4Dialog => self.open_export_range_picker(ExportRangeKind::Mp4),
-            AppEvent::FileDialogResult { kind, paths } => {
-                self.handle_file_dialog_result(kind, paths);
-            }
+            AppEvent::FileDialogResult { owner, kind, paths } => self.on_file_dialog_result(owner, kind, paths),
             AppEvent::SaveAsResolved { request, path, overwrite_asked } => {
                 self.on_save_as_resolved(request, path, overwrite_asked);
             }

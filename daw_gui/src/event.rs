@@ -1278,6 +1278,7 @@ pub enum AppEvent {
     /// 閉じるまで event loop が止まるため、 全 native file dialog をこの経路 (別スレッド)
     /// に統一している。
     FileDialogResult {
+        owner: crate::state::file_dialog::DialogOwner,
         kind: FileDialogKind,
         paths: Vec<PathBuf>,
     },
@@ -1618,6 +1619,8 @@ impl AppEvent {
             | AppEvent::ExportFinished { project, .. }
             | AppEvent::LipsyncGenerated { project, .. }
             | AppEvent::LipsyncDebounceFired { project, .. } => Some(*project),
+            // ファイル選択の答えは、選択を開いたタブへ (プロジェクトを開くのは、どのタブから頼んでも同じ)。
+            AppEvent::FileDialogResult { owner, kind, .. } if kind.is_for_song() => Some(owner.project),
             _ => None,
         }
     }
@@ -1851,7 +1854,7 @@ impl AppEvent {
             }
 
             // ---- メディア読み込み ----
-            // ファイルダイアログから選んだときも同じ読み込み (`handle_file_dialog_result`)。
+            // ファイルダイアログから選んだときも同じ読み込み (`handler::file_dialog`)。
             E::ImportAudio { .. } | E::FileDialogResult { kind: FileDialogKind::ImportAudio, .. } => {
                 "オーディオ読み込み"
             }
