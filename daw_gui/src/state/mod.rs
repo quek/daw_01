@@ -247,35 +247,29 @@ impl AppData {
         self.cur.song_doc.edit_playback(f) == Some(true)
     }
 
-    /// タイムラインを ripple する Song 編集 (セクションの移動 / 複製 / 範囲削除) の
-    /// 標準口。 closure が返した [`common::model::Ripple`] 列を、 **`Song` の外に住む
-    /// 時間位置** — 再生ループ範囲 (session state、`common::model::LoopRegion`) —
-    /// にも同じ規則で適用する。
+    /// 時間を動かす Song 編集 (セクションの移動 / 複製 / 範囲削除、時間の挿入 / 削除 / 貼り付け) の
+    /// 標準口。 closure が返した [`common::model::Ripple`] に、 **`Song` の外に住む
+    /// 時間の範囲** — 再生ループ範囲 (session state、`common::model::LoopRegion`) と範囲選択 — も付いていかせる。
+    /// 操作が新しい範囲を選ぶなら、この後で選び直す。
     ///
-    /// ループが Song を出た以上、 「時間を挿入 / 削除したらループ範囲も一緒に動く」
-    /// 責務はここが負う。 呼び出し側が帯の幾何 (`[a,b)` / dest の詰め直し) を再計算
-    /// する補償コードを書かないよう、 ripple は `Song` 側が「実際に適用したもの」 を
-    /// 返す。 戻り値 = 実際に編集が起きたか (export 中拒否は false)。
+    /// 戻り値 = 起きた編集の時間の動き (何も起きなかった / export 中に拒否された = `None`)。
     pub fn edit_song_rippling(
         &mut self,
-        f: impl FnOnce(&mut common::model::Song) -> Vec<common::model::Ripple>,
-    ) -> bool {
-        let mut ripples = Vec::new();
-        let changed = self.edit_song_checked(|song| {
-            ripples = f(song);
-            !ripples.is_empty()
+        f: impl FnOnce(&mut common::model::Song) -> Option<common::model::Ripple>,
+    ) -> Option<common::model::Ripple> {
+        let mut ripple = None;
+        self.edit_song_checked(|song| {
+            ripple = f(song);
+            ripple.is_some()
         });
-        if !changed {
-            return false;
-        }
+        let ripple = ripple?;
         let mut region = self.cur.transport.loop_region;
-        for r in &ripples {
-            region.apply_ripple(*r);
-        }
+        region.apply_ripple(ripple);
         if region != self.cur.transport.loop_region {
             self.set_loop_region(region);
         }
-        true
+        self.keep_camera_through(|app| app.ripple_time_selection(ripple));
+        Some(ripple)
     }
 
     /// 派生データ正規化 / save 後 path 書換など undo 非対象の song 変更

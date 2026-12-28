@@ -158,7 +158,7 @@ pub struct ShotLauncher {
 #[serde(default)]
 pub struct ShotLook {
     // ---- アレンジの横 ----
-    /// 左端。**ショットの頭からの差** (拍、負もある) なので、時間操作は `Shot::start_beat` だけを動かせばよい。
+    /// 左端。**ショットの頭からの差** (拍、負もある)。頭と一緒に動くものを指している限り、時間操作で直さなくてよい (`Shot::ripple`)。
     pub left_beats: f64,
     pub visible_beats: f64,
     pub follow: FollowMode,

@@ -19,28 +19,37 @@
 | 無音を挿入 (Insert Silence) | `Ctrl+I` | **範囲の先頭に範囲の長さぶん** の空き時間を差し込む (ダイアログ無し)。範囲選択はそのまま (= 差し込んだ空き時間) |
 
 - **スコープは全トラック** (Live §6.11)。範囲選択のレーン集合は見ない — 時間区間だけを見る。
-  clip / automation clip (トラック + master の song lane) / scale 変化点 / セクション帯 /
-  `length_beats` / 再生ループ範囲 (`edit_song_rippling`) が一緒に動く。
+  clip / automation clip (トラック + master の song lane) / scale 変化点 / コードの箱 / カメラのショット /
+  曲の拍を起点にするモジュレーターの起点 / セクション帯 / `length_beats` が一緒に動く。曲の外に住む再生ループ範囲と
+  範囲選択も、中身に付いていく (`edit_song_rippling`)。再生位置とホーム位置は動かさない。
 - **差し込み位置は範囲選択の先頭** (daw_01 は insert marker を持たない — plan_range_selection
   §2.3。範囲が無ければ status に理由を出して何もしない)。
 - **Cut Time が載せる clipboard** は `ClipboardPayload::Time(TimeRangeCopy)`: 範囲の長さ +
   全トラックの clip / automation clip (トラック id / レーン id で宛先を引く) + content の写し +
-  scale 変化点 + 範囲に完全に入る帯。素の `Ctrl+V` に載っていても Paste Time として貼る。
+  scale 変化点 + コードの箱 + カメラのショット (置くのは同じプロジェクトへ貼るときだけ) + 媒体の写し +
+  範囲に完全に入る帯。素の `Ctrl+V` に載っていても Paste Time として貼る。
   同じプロジェクトなら content を共有 (linked)、無ければ写しから作る。宛先が無い中身は落とす。
+- **写しが持つもの**: 範囲の頭で効いていた調も運ぶ。カメラのショットは、範囲の中を指していれば写しの方を、外を指していれば
+  そのまま同じ所を見せる。複製の写しは、範囲の頭より前から鳴っているノートを鳴らさない (窓は、頭が中にあるノートだけを
+  鳴らす)。カットは両端でノートを切ってから写すので、貼り戻せば元どおり鳴る。
 - **セクション帯** (Studio One 流): 削除範囲に完全に入る帯は消え、またぐ帯は重なりぶん縮む。
-  挿入点をまたぐ帯は挿入ぶん伸びる。複製 / 貼り付けで運ぶ帯は範囲に完全に入っていたものだけ。
-- **境界をまたぐクリップ**は境界で窓を割る (`split_clips_at`、content は触らない)。
-  挿入点をまたぐクリップも割れて右半分が押し出される (Live と同じ)。
+  挿入点をまたぐ帯は挿入ぶん伸びる。複製 / 貼り付けで運ぶ帯は範囲に完全に入っていたものだけで、帯は重ねられないので、
+  別の帯の途中へ貼ると運んだ帯は残らない。
+- **境界をまたぐもの** (クリップ・オートメーション・コードの箱・カメラのショット) は、何かを動かす前に全部の境界で割る。
+  跨ぐノートも割れる (削除では、後ろに残る片のために範囲の終わりだけで切る)。頭が窓の外に隠れていて鳴っていなかった
+  ノートは割らない (`Song::cut_clip_contents`)。挿入点をまたぐクリップも割れて右半分が押し出される (Live と同じ)。調は次の変化点まで続くので
+  割らず、境界から先で効いていた調を、動いた先へ置き直す。
 
 ## 2. 実装
 
-- `common/src/model/time_ops.rs` — `Song::copy_time_range` / `delete_time_range` /
+- `common/src/model/ripple.rs` — 時間の動かし方 `Ripple` (差し込む / 取り除く / 入れ替える) と、曲をそのとおりに動かす
+  唯一の口 `Song::ripple`。セクションの移動・複製・範囲ごとの削除 (`section_ops.rs`) もここを通る。
+- `common/src/model/time_ops.rs` — `Song::copy_time_range` / `delete_time_range` / `cut_time_range` /
   `insert_time` / `paste_time_range` / `duplicate_time_range` と `TimeRangeCopy`。
-  Arranger の `delete_section_range` / `duplicate_section` もここを通る (時間を動かす規則は 1 本)。
-- `daw_gui/src/handler/range_ops.rs` — `cut_time` / `delete_time` / `duplicate_time` /
-  `insert_silence` / `paste_time` (`edit_song_rippling` でループ範囲も追従)。
+- `daw_gui/src/handler/range_ops.rs` — `remove_time` (削除とカット) / `duplicate_time` /
+  `insert_silence` / `paste_time`。
 - 入口: `view/shortcuts.rs` (5 本) / `view/root.rs` / `view/clipboard_ops.rs::paste_time` /
   Edit メニュー (`view/menu_bar.rs`)。Paste Time は `Ui::read_clipboard_text` (on-demand 読み) を使う —
   paste 先読みは "paste" ショートカットにしか付かないため daw-ui に足した。
-- テスト: `common/src/model/tests.rs` の `delete_time_range_*` / `insert_time_*` /
-  `duplicate_time_range_*` / `paste_time_range_*`。
+- テスト: `common/src/model/boundary_tests.rs` (時間に置くもの全種類の表)、`common/src/model/tests.rs` の
+  `delete_time_range_*` / `insert_time_*` / `duplicate_time_range_*` / `paste_time_range_*`。

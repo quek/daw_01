@@ -3,7 +3,7 @@
 use super::*;
 use crate::audio_render::TempoMap;
 use crate::chord_detect::DetectOptions;
-use crate::model::{AudioEvent, ChordEvent, Clip, ClipContent, MidiContent, Note, Track};
+use crate::model::{AudioEvent, ChordEvent, Clip, ClipContent, ClipKey, MidiContent, Note, Track};
 use crate::transpose::TrackTranspose;
 
 fn note(id: u32, start: f64, len: f64, pitch: u8) -> Note {
@@ -29,6 +29,11 @@ fn song_with(tracks: &[(u32, ChordFollow, Vec<Note>)]) -> Song {
         song.tracks.push(Track { id: *id, follow_chords: *mode, clips: vec![clip], ..Track::default() });
     }
     song
+}
+
+/// [`song_with`] が置いた、トラック `track_id` のクリップを拍 `at` で割る。
+fn split(song: &mut Song, track_id: u32, at: f64) {
+    assert_eq!(song.split_clip(ClipKey { track_id, clip_id: 100 + track_id }, &[at]).len(), 2);
 }
 
 /// トラック `track_id` のクリップ `clip` のノートが鳴らす鍵盤 (書いた順、移調 0)。
@@ -192,10 +197,10 @@ fn hidden_notes_outside_the_window_do_not_make_a_chord_part() {
     song.place_chord(boxed(0.0, 8.0, "Am"));
     let whole = keys(&[72, 74, 76, 77, 76, 57, 61, 64]);
     assert_eq!(sounding(&song, MELODY), whole, "和音と、それに接する 79 が動く");
-    let mut split = song.clone();
-    split.split_clips_at(3.0);
-    let track = split.track_by_id(MELODY).expect("track");
-    let pieces: Vec<Option<u8>> = track.clips.iter().flat_map(|c| audible(&split, MELODY, c)).collect();
+    let mut cut = song.clone();
+    split(&mut cut, MELODY, 3.0);
+    let track = cut.track_by_id(MELODY).expect("track");
+    let pieces: Vec<Option<u8>> = track.clips.iter().flat_map(|c| audible(&cut, MELODY, c)).collect();
     assert_eq!(pieces, whole, "分割の前後で鳴る音は同じ");
     song.tracks[0].clips[0].length_beats = 5.0;
     assert_eq!(audible(&song, MELODY, &song.tracks[0].clips[0]), keys(&[72, 74, 76, 77, 79]), "隠れた和音に接しても動かない");
@@ -377,7 +382,7 @@ fn splitting_a_clip_keeps_the_rewritten_sound_of_both_pieces() {
     song.place_chord(boxed(0.0, 4.0, "C"));
     let id = song.chords[0].id;
     assert!(song.set_chord(&[id], chord("D")));
-    song.split_clips_at(2.0);
+    split(&mut song, MELODY, 2.0);
     let track = song.track_by_id(MELODY).expect("track");
     let back = track.clips.iter().find(|c| c.start_beat == 2.0).expect("後ろの片");
     assert_ne!(back.content_id, track.clips.iter().find(|c| c.id == 200).expect("linked").content_id, "fork される");

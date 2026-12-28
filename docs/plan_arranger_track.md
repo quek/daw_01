@@ -89,37 +89,23 @@ pub next_section_id: u32,
 
 ### 3.1 同時に動く対象（フルスコープ）
 
-時間レンジ `[a, b)` を「持ち上げる/詰める/挿入する」とき、全トラックにわたって以下を一括処理:
+時間に置いたもの全部が、全トラックにわたって一緒に動く。一覧と、境界をまたぐものの割り方は
+[plan_time_ops.md](plan_time_ops.md) §1。
 
-1. **clip**（audio / MIDI / 歌声 / video / image — トラック上のすべて）
-2. **per-track automation**（`Track` の automation lane clips）
-3. **song-level automation**（`song_lanes` の clips: SongTempo / 拍子）
-4. **`scale_changes`**（歌唱キー/音階）
-5. **既存ループ領域 `loop_start/end_beat`・playhead・`length_beats`** をリフロー量に合わせて整合シフト
-6. 歌声クリップの **絶対時間アンカー（REST_FRAMES ≈107ms リードイン）** をシフト後も保持
+### 3.2 時間の動かし方
 
-### 3.2 プリミティブ: cut-time / insert-time
-
-破壊的移動はこの 2 つの合成で表現する（Ableton "...Time" / Studio One ripple と同型）:
-
-- **split_at(t)**: 時刻 `t` をまたぐ全クリップを分割。歌声/audio は **同一 content の別 offset を指す 2 クリップ**に分ける
-  （既存の content+offset 参照パターン。再合成・キャッシュ複製はしない）。第 2 断片の再生開始は
-  リードイン（REST_FRAMES）を二重適用/欠落しないよう再計算。
-- **lift(a, b)**: `split_at(a)`, `split_at(b)` 後、`[a,b)` 内の全対象（3.1 の 1–4）を取り出し、時刻を `-a` 正規化して保持。
-- **close(a, b)**: `[a,b)` を削除し、`>= b` の全対象を `-(b-a)` シフト（ripple 詰め）。
-- **open(dest, len)**: `>= dest` の全対象を `+len` シフト（ripple 挿入）して空きを作る。
-- **drop(dest, payload)**: `lift` した payload を `dest` に再配置（時刻を `+dest`）。
+曲のどの時間がどこへ行くかは `Ripple`（`common/src/model/ripple.rs`）1 つで表し、3.1 の全部が同じ規則で動く
+（口は `Song::ripple` 1 本）。行き先の変わる境目は、移動なら帯の両端と落とし先。
 
 ### 3.3 操作
 
-- **移動 / 並べ替え（レーン上で帯をドラッグ）**:
-  `payload = lift(a,b)` → `close(a,b)` → `open(dest,len)` → `drop(dest,payload)`。
-  Section 自身の `start_beat` も更新。`normalize_sections()`。並び順は start_beat で自動決定（順序 index 不要）。
-- **複製（Alt-ドラッグ）**: `lift` の代わりに **copy**（元を残す）→ `open(dest,len)` → `drop`。新 Section を採番。
+- **移動 / 並べ替え（レーン上で帯をドラッグ）**: 帯と、通り過ぎた区間との `Swap`。並び順は start_beat で自動決定
+  （順序 index 不要）。
+- **複製（Ctrl-ドラッグ）**: `Insert` で空けた時間へ、帯の範囲の写しを置く（元は残す。中身は共有）。新 Section を採番。
 - **リサイズ（端ドラッグ）**: Section の `start/len` のみ変更（内容は動かさない＝被覆範囲の再定義）。
   隣接帯に食い込む場合はクランプ（重複禁止の不変条件を守る）。
 - **削除・帯のみ（Backspace 相当）**: `sections` から当該 Section を除くだけ。内容は温存。
-- **削除・範囲ごと（Delete Range 相当、破壊的・確認ダイアログ）**: `close(a,b)` で時間と内容を削除し詰める。
+- **削除・範囲ごと（Delete Range 相当、破壊的・確認ダイアログ）**: `Delete`。時間と内容を削除し詰める。
 
 ### 3.4 ドラッグの所有（Studio One の decouple gotcha 対策）
 
@@ -132,12 +118,11 @@ pub next_section_id: u32,
 ## 4. 歌唱 DAW 固有の扱い
 
 - **通常は再合成不要**: フルスコープ移動でテンポ/キーが同伴するので、移動先でも歌声は同じ音楽文脈に置かれる。
-- **再合成が要る唯一のケース**: 分割断片が**異なるテンポ/キー領域下に着地**したとき。
+- **再合成が要るケース**: 境目がノートを割ったフレーズと、分割断片が**異なるテンポ/キー領域下に着地**したとき。
   → 歌声合成キャッシュの **cache key に tempo + key を含める**。relocate 後にキー不一致なら自動 invalidate → 再合成。
   キャッシュ一致なら **参照のまま**（再 render しない）。
-- **リードイン保持**: `split_at` で分割した歌声断片は、先頭リードイン（REST_FRAMES ≈107ms、
+- **リードイン保持**: 分割した歌声断片は、先頭リードイン（REST_FRAMES ≈107ms、
   `project_voicevox_leadin_offset` 参照）を片側で二重適用・他方で欠落させないよう再生開始を再計算。
-- ripple（cut/insert-time）は **絶対時間アンカーを持つ歌声 offset** も整合シフトする（3.1-5/6）。
 
 ---
 
@@ -184,7 +169,7 @@ pub next_section_id: u32,
 ## 7. 実装フェーズ
 
 1. **モデル**: `Section` 型 + `Song.sections` / `next_section_id` + `normalize_sections()` + bincode/serde。`cargo build --workspace`。
-2. **プリミティブ**: `split_at` / `lift` / `close` / `open` / `drop`（フルスコープ: clip + 全 automation + scale_changes + loop/playhead/length 整合）。ユニットテスト（ripple 量・分割 offset・歌声リードイン）。
+2. **時間の動かし方**（§3.2。フルスコープ: §3.1）。ユニットテスト（動く量・分割 offset・歌声リードイン）。
 3. **歌声キャッシュ**: cache key に tempo+key を追加、relocate 時の invalidate/参照判定。
 4. **AppData ハンドラ**: `ArrangementEditRequest` の Section 系を受けて §3 を適用。
 5. **gui_01 要望提出** → landing 後にレーン widget を wire（`ArrangementView.sections`、edit request 配線）。
@@ -199,7 +184,7 @@ pub next_section_id: u32,
 
 - **decouple**: レーンドラッグ＝内容同伴 / クリップ直ドラッグ＝クリップのみ。混同するとデシンク（§3.4）。
 - **歌声分割の offset**: 分割 2 断片が同一キャッシュの正しい offset を指し、リードインを二重/欠落させない（§4）。
-- **ripple は右側全体の時間シフト**: ループ領域・playhead・歌声絶対 offset・song length を同一コマンド内で整合シフト（§3.1）。
+- **時間を動かすと曲全体がずれる**: ループ領域・範囲選択・song length を同一コマンド内で整合シフト（§3.1）。
 - **tempo を置き去りにしない**: Logic はスコープに tempo を含めない。daw_01 は Studio One の全スコープを採る（§1 #5）。
 - **dual-delete は安全機構**: 帯のみ削除 と 範囲ごと削除 を別コマンドに（§3.3）。後者は確認必須。
 - **重複禁止を editor で強制**: 後から nesting バグを発見しないよう、編集のたび `normalize_sections()`。
@@ -209,7 +194,7 @@ pub next_section_id: u32,
 
 ## 9. 検証
 
-- ユニット: ripple 量、分割 offset、フルスコープ（automation/tempo/scale が一緒に動く）、ループ/playhead/length 整合。
+- ユニット: 動く量、分割 offset、フルスコープ（automation/tempo/scale が一緒に動く）、ループ/length 整合。
 - 実機（要 VOICEVOX server）:
   - サビをイントロ前に並べ替え → 全トラックの clip・テンポ・キー・歌声が一緒に動き、鳴り方が変わらない。
   - 境界をまたぐ歌声ロングトーンを分割移動 → 断片が正しい音/位置で鳴る（再合成は文脈変化時のみ）。

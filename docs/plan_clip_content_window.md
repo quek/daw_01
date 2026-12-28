@@ -73,14 +73,14 @@ song-absolute 化は `clip.start_beat` ではなく `content_origin_beat()` を�
 
 ## 5. split の扱い
 
-口は `Song::split_clip` (`common/src/model/content_split.rs`) 1 本 (`E` / `Shift+E`・セクションの境界・範囲操作の両端)。
+口は `Song::split_clips` (`common/src/model/content_split.rs`) 1 本 (`E` / `Shift+E`・セクションの境界・範囲操作の両端)。
 content の要素を切り口で切ってから、**窓を片に割る**。片は同じ content を別の窓で見るので、窓の外に隠れていた素材は
 失われず、切った後に端を伸ばせば続きが出る。
 
 - 切断位置は clip-local ではなく **content-local** (`Clip::song_to_content_beat`)。右の片の `content_offset_beats` は
   切り口まで進む。
 - 切り口を跨ぐ note は「元 + 『ー』」の 2 つにする (窓は発音開始が窓内の note しか鳴らさないので、切らないと右の片から
-  消える)。鳴り方が変わるので、**共有している MIDI の content だけ**は先に fork する。
+  消える)。同じ content を見るほかのクリップの鳴り方を変えないために分ける条件は、`Song::cut_clip_contents` の doc。
 - 字幕は中身が 1 つの文なので、右の片は自分の中身を持つ (`Song::give_pieces_own_text`)。
 
 ## 5.1 glue の扱い

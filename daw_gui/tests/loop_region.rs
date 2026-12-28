@@ -6,8 +6,8 @@
 //!   付かず、undo 履歴も汚さない (= ズーム / スクロールと同じ扱い)。
 //! - **engine には届く**: それでも `AudioCommand::SetLoop` は毎回送られる
 //!   (「保存しない」 のではなく「Song の編集ではない」 だけ)。
-//! - **ripple 追従**: 時間の挿入 / 削除 (破壊的セクション編集) では、`Song` の外に
-//!   住むループ範囲も clip / セクションと同じ規則でシフトする。
+//! - **時間への追従**: 時間を動かす編集では、`Song` の外に住むループ範囲と範囲選択も一緒に動く
+//!   (動き方の規則は `common` の `loop_region_follows_the_time_it_covers`)。
 //!
 //! save / load 往復と旧 `.daw` からの移行は `common::project` 側のテストが持つ
 //! (`loop_region_roundtrips_through_view_state` /
@@ -15,7 +15,7 @@
 
 use std::sync::Arc;
 
-use common::model::{LoopRegion, Section};
+use common::model::{LaneRef, LoopRegion, Section};
 use common::protocol::{AudioCommand, PluginCommand};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
@@ -23,6 +23,7 @@ use daw_gui::app::{AppData, AppEvent};
 use daw_gui::dispatcher::{
     BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher,
 };
+use daw_gui::event_section::SectionEvent;
 
 fn build_app() -> (AppData, UnboundedReceiver<AudioCommand>, UnboundedReceiver<PluginCommand>) {
     let (audio_tx, audio_rx) = mpsc::unbounded_channel();
@@ -52,18 +53,6 @@ fn last_set_loop(rx: &mut UnboundedReceiver<AudioCommand>) -> Option<LoopRegion>
         }
     }
     last
-}
-
-fn add_section(app: &mut AppData, id: u32, start: f64, len: f64) {
-    app.edit_song(|song| {
-        song.sections.push(Section {
-            id,
-            name: "A".to_string(),
-            color: [0.3, 0.4, 0.5],
-            start_beat: start,
-            len_beats: len,
-        });
-    });
 }
 
 /// (a) ループ範囲 / ON-OFF の変更は dirty を立てず、undo 履歴も増やさない。
@@ -109,49 +98,21 @@ fn degenerate_loop_range_collapses_to_undefined() {
     assert_eq!(app.cur.transport.loop_region.end_beat, 0.0);
 }
 
-/// (d) 時間の挿入 / 削除 (破壊的セクション編集の ripple) でループ範囲もシフトする。
-/// `Song` から出た後もこの追従が消えないことが要求 (責務は `edit_song_rippling`)。
+/// 手前のセクションを範囲ごと消すと、ループ範囲も範囲選択も、指していた中身と一緒に前へ詰まる。
 #[test]
-fn ripple_from_section_edit_shifts_the_loop_range() {
+fn loop_and_selection_follow_the_time_they_cover() {
     let (mut app, mut audio_rx, _p) = build_app();
-    add_section(&mut app, 1, 0.0, 4.0);
-    // ループが open の起点をまたぐように取る (close で start、open で end が動く =
-    // 2 つの ripple の**両方**が効いていないと下の期待値にならない)。
-    app.handle_event(AppEvent::SetLoopRange { start: 16.0, end: 24.0 });
-    let _ = last_set_loop(&mut audio_rx);
+    app.edit_song(|song| {
+        song.sections = vec![Section { id: 1, name: "A".to_string(), color: [0.5; 3], start_beat: 0.0, len_beats: 4.0 }];
+    });
+    let lanes = vec![LaneRef::Track(app.cur.song_doc.song().tracks[0].id)];
+    app.handle_event(AppEvent::SetTimeSelection { start_beat: 8.0, end_beat: 10.0, lanes });
+    app.handle_event(AppEvent::SetLoopRange { start: 4.0, end: 12.0 });
 
-    // r.md #71: `move_section` の `dest_start` は **移動後の帯の開始拍**。 beat 20 を指せば
-    // 帯は [20,24) に着地する (旧契約は「[0,4) を close した中間座標系の拍」 で、 20 を
-    // 指すと帯は 16 に落ちていた = 1 セクションぶんのズレ)。
-    // 内訳は「[0,4) を詰める (close: from 4, -4)」 + 「20 に 4 拍空ける (open: from 20, +4)」。
-    // ループ 16..24 は close で 12..20、open で 12..24 になる
-    // (start は open の起点より手前なので動かない = clip / セクションと同じ規則)。
-    let changed = app.edit_song_rippling(|song| song.move_section(1, 20.0));
-    assert!(changed, "セクションは実際に移動する");
-    assert_eq!(
-        app.cur.song_doc.song().sections.iter().find(|s| s.id == 1).map(|s| s.start_beat),
-        Some(20.0),
-        "帯は指した拍に着地する (r.md #71)"
-    );
-    assert_eq!(
-        (app.cur.transport.loop_region.start_beat, app.cur.transport.loop_region.end_beat),
-        (12.0, 24.0),
-        "ripple close + open がループ範囲にも同じ規則で効く"
-    );
+    app.handle_event(AppEvent::Section(SectionEvent::DeleteRange(1)));
 
-    // 帯は今 [20,24)。範囲ごと削除すると close(from 24, -4) だけが効き、
-    // 24 以降だけが前へ詰まる (12 は不変、24 → 20)。
-    let changed =
-        app.edit_song_rippling(|song| song.delete_section_range(1).into_iter().collect());
-    assert!(changed, "範囲削除は実際に起きる");
-    assert_eq!(
-        (app.cur.transport.loop_region.start_beat, app.cur.transport.loop_region.end_beat),
-        (12.0, 20.0),
-        "削除した 4 拍ぶんループ末尾も前へ詰まる"
-    );
-    assert_eq!(
-        last_set_loop(&mut audio_rx),
-        Some(app.cur.transport.loop_region),
-        "シフト後の範囲が engine にも届く"
-    );
+    let region = app.cur.transport.loop_region;
+    assert_eq!(region.range(), Some((0.0, 8.0)));
+    assert_eq!(last_set_loop(&mut audio_rx), Some(region), "engine にも届く");
+    assert_eq!(app.time_selection().map(|t| (t.start_beat, t.end_beat)), Some((4.0, 6.0)));
 }

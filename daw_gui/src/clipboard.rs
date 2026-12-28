@@ -78,7 +78,7 @@ pub enum ClipboardPayload {
     /// Live §6.11 "Cut Time": 全トラック縦断の **時間ごと** の写し (`docs/plan_time_ops.md`)。
     /// `Clips` (選んだ行だけ、貼り先はポインタ下) と違い、貼り先は範囲選択の先頭で、
     /// 貼るときに `span_beats` の時間を差し込んでから元のトラック / レーンへ戻す。
-    Time(common::model::TimeRangeCopy),
+    Time(Box<common::model::TimeRangeCopy>),
     /// r.md #157: コードトラックの箱。位置は最も早い箱を 0 とした相対、id は 0 (貼るときに振る)。
     Chords(Vec<common::model::ChordEvent>),
 }
