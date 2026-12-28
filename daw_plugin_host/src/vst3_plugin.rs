@@ -56,7 +56,7 @@ use crate::vst3_host::{Vst3ComponentHandler, Vst3HostApp, Vst3PlugFrame};
 use crate::gui_param_edits::GuiParamEditQueue;
 use crate::vst3_controller_feed::{ControllerFeed, Vst3OutParamChanges};
 use crate::vst3_params::{ParamFold, Vst3InParamChanges};
-use crate::{vst3_enums, vst3_stream::{Vst3ReadStream, Vst3WriteStream}};
+use crate::{vst3_enums, vst3_stream::{Vst3ReadStream, component_state}};
 
 // ====================================================================
 // Audio half
@@ -878,22 +878,11 @@ fn transfer_component_state(
     component: &ComPtr<IComponent>,
     controller: &ComPtr<IEditController>,
 ) {
-    let write = ComWrapper::new(Vst3WriteStream::new());
-    let Some(write_ibstream) = write.to_com_ptr::<IBStream>() else {
-        tracing::warn!("Vst3WriteStream has no IBStream; cannot transfer component state");
-        return;
-    };
-    let write_raw = write_ibstream.into_raw();
-    let get_res = unsafe { component.getState(write_raw) };
-    let _ = unsafe { ComPtr::<IBStream>::from_raw(write_raw) };
-    if get_res != kResultOk {
-        tracing::debug!(
-            res = format!("{get_res:#x}"),
-            "IComponent::getState non-OK; skipping setComponentState"
-        );
-        return;
+    match component_state(component) {
+        Ok(Some(state)) => set_controller_state(controller, &state),
+        Ok(None) => {}
+        Err(e) => tracing::debug!(error = %e, "no component state yet; skipping setComponentState"),
     }
-    set_controller_state(controller, &write.take_buffer());
 }
 
 /// component の state (`IComponent::getState` の byte 列) を controller へ渡す (best-effort)。
@@ -1405,16 +1394,7 @@ impl LoadedPlugin for Vst3Plugin {
     }
 
     fn state_save(&self) -> Result<Option<Vec<u8>>> {
-        let write = ComWrapper::new(Vst3WriteStream::new());
-        let stream_ptr = write
-            .to_com_ptr::<IBStream>()
-            .context("Vst3WriteStream has no IBStream")?;
-        let res = unsafe { self.component.getState(stream_ptr.as_ptr()) };
-        if res != kResultOk {
-            tracing::warn!(res = format!("{res:#x}"), "IComponent::getState non-OK");
-            return Ok(None);
-        }
-        Ok(Some(write.take_buffer()))
+        component_state(&self.component)
     }
 
     fn state_load(&mut self, data: &[u8]) -> Result<()> {

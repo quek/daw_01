@@ -92,6 +92,15 @@ fn read_take(dir: &Path) -> (hound::WavSpec, Vec<f32>) {
 }
 
 /// 16-bit PCM mono の WAV を書く (`frames` フレームのうち `click` フレーム目だけ 0.5、他は無音)。
+/// 先頭のフレームがのこぎり波のどこかを ch 0 から決め、そこから先の全フレーム・全 ch が続きであること。
+fn assert_ramp(samples: &[f32]) {
+    let phase = (0..RAMP_PERIOD).find(|&p| samples[0] == ramp_sample(0, p)).expect("先頭が RAMP の値でない");
+    for (i, frame) in samples.as_chunks::<2>().0.iter().enumerate() {
+        let want = [ramp_sample(0, phase + i as u64), ramp_sample(1, phase + i as u64)];
+        assert_eq!(*frame, want, "frame {i} (phase {phase})");
+    }
+}
+
 fn write_click_wav(path: &Path, frames: u32, click: u32) {
     let spec =
         hound::WavSpec { channels: 1, sample_rate: 48_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
@@ -121,12 +130,7 @@ fn 合成入力を録音してクリップにし_保存して開き直しても�
 
     let (spec, samples) = read_take(&dir.path().join("proj"));
     assert_eq!(spec.channels, 2);
-    // 先頭のフレームがのこぎり波のどこかを ch 0 から決める。そこから先は全フレーム・全 ch が続きであること。
-    let phase = (0..RAMP_PERIOD).find(|&p| samples[0] == ramp_sample(0, p)).expect("先頭が RAMP の値でない");
-    for (i, frame) in samples.as_chunks::<2>().0.iter().enumerate() {
-        let want = [ramp_sample(0, phase + i as u64), ramp_sample(1, phase + i as u64)];
-        assert_eq!(*frame, want, "frame {i} (phase {phase})");
-    }
+    assert_ramp(&samples);
 
     // 書き出しは、モニターがオンのトラックがあっても入力音を含まない (曲には音が無いので無音)。
     let mut export = hound::WavReader::open(dir.path().join("export.wav")).unwrap();
@@ -144,6 +148,21 @@ fn 合成入力を録音してクリップにし_保存して開き直しても�
 fn ループ録音は後の周が前の周を上書きする() {
     let dir = tempfile::tempdir().expect("tempdir");
     run_stage("loop", &[("dir", &js_path(dir.path())), ("sampleRate", "44100")]);
+}
+
+/// 録音中にデバイスを切り替えると、engine が落ちた所までの WAV がクリップになり (途中のフレームも欠けない)、録音中に
+/// タブを閉じると、クリップになってから保存するかを聞く。
+#[test]
+fn 録音中のデバイスの切り替えとタブを閉じる操作で_録れた音を失わない() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    run_stage("cutoff", &[("dir", &js_path(dir.path()))]);
+    let takes = find_takes(&dir.path().join("proj"));
+    assert_eq!(takes.len(), 2, "{takes:?}");
+    assert!(!takes.iter().any(|t| common::audio_take::is_unfinished_take(t)), "{takes:?}");
+    for take in takes {
+        let samples: Vec<f32> = hound::WavReader::open(&take).unwrap().samples::<f32>().map(Result::unwrap).collect();
+        assert_ramp(&samples);
+    }
 }
 
 /// 先読み on のまま、モニター中のトラックの入力が聞こえ、やめたら聞こえなくなる (script が見る)。

@@ -185,12 +185,13 @@ impl AppData {
         self.install_loaded_project(path, loaded);
     }
 
-    /// アクティブなタブが「まだ何もしていない Untitled」か (Open が置き換えてよい条件)。
+    /// アクティブなタブが「まだ何もしていない Untitled」か (Open が置き換えてよい条件)。録音中なら違う。
     #[must_use]
     pub(crate) fn cur_tab_is_pristine(&self) -> bool {
         self.cur.song_doc.file_path.is_none()
             && !self.cur.song_doc.is_dirty()
             && !self.cur.song_doc.can_undo()
+            && !self.cur.recording.is_unsettled()
     }
 
     /// `path` を開いている (そこへ保存中を含む) タブ (アクティブ含む)。
@@ -248,6 +249,7 @@ impl AppData {
     fn tab_needs_guard(&mut self, key: ProjectKey) -> bool {
         self.with_project(key, |app| {
             app.cur.song_doc.is_dirty()
+                || app.cur.recording.is_unsettled()
                 || !app.cur.pipc.pending_state_queue.is_empty()
                 // r.md #160: 変更を報告しない plugin の中身を、閉じる前に基準と比べる。
                 || app.needs_unreported_check()
@@ -256,10 +258,12 @@ impl AppData {
     }
 
     /// 終了の前にまだ待つ / 聞くことがあるタブか。次の起動へ持ち越すと決まったタブ (`handler::hold_over`) は
-    /// 未保存のままでよく、round-trip の drain だけを待つ。
+    /// 未保存のままでよく、round-trip の drain と録音の終わりだけを待つ。
     fn tab_blocks_quit(&mut self, key: ProjectKey) -> bool {
         if self.tab(key).is_some_and(Self::is_held_over) {
-            return self.tab(key).is_some_and(|ps| !ps.pipc.pending_state_queue.is_empty());
+            return self
+                .tab(key)
+                .is_some_and(|ps| !ps.pipc.pending_state_queue.is_empty() || ps.recording.is_unsettled());
         }
         self.tab_needs_guard(key)
     }
@@ -331,6 +335,10 @@ impl AppData {
     /// (タブは閉じない — `guard_discard`)。一度も保存していないプロジェクトは聞かずに次の起動へ
     /// 持ち越す (`handler::hold_over`)。
     pub(crate) fn continue_quit(&mut self, req: QuitRequest) {
+        // 録音は全タブ一度に止める (1 つずつ聞いている間、残りが録り続けないように)。
+        self.for_each_tab(|app| {
+            app.stop_recording_before_closing();
+        });
         for key in self.tabs.order.clone() {
             if self.tab_blocks_quit(key) {
                 self.switch_tab(key);

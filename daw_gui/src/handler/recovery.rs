@@ -365,7 +365,8 @@ impl AppData {
             common::recovery::DocId::of_recovery_file(&autosave_path),
             self.ui_prefs.app_dirs.as_ref(),
         ) {
-            crate::unsaved_place::remove_unowned(dirs, id);
+            let left = crate::unsaved_place::remove_unowned(dirs, id);
+            self.report_unfinished_takes(&left);
         }
         self.forget_recovery_candidate(&autosave_path);
     }

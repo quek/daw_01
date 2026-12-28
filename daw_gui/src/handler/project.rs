@@ -672,8 +672,7 @@ impl AppData {
         // 置き換えられる Untitled (pristine) が未保存の間に持っていた autosave / 置き場を片付ける。
         self.install_song(loaded, Some(path.clone()), None, overlaps_resolved);
         if overlaps_resolved {
-            self.ui_ephemeral.status_message =
-                "重なっていたクリップを解消しました (上のクリップを優先。レーンは鳴っていた方を優先)".to_string();
+            self.set_status_beside_takes("重なっていたクリップを解消しました (上のクリップを優先。レーンは鳴っていた方を優先)".into());
         }
         self.list_sidecars_of_opened(&path);
         self.push_recent(path);
@@ -737,6 +736,7 @@ impl AppData {
         self.settle_load_report();
         // 歌詞の本文に、まだ聞いていない読み (漢字 / 助詞の「は」「へ」) があれば聞く。
         self.request_lyric_readings();
+        self.report_unfinished_takes_of_cur();
     }
 
     /// 消えた / 移動したファイルを Open Recent / Recently Saved から外す (Reaper と同じ:
@@ -1127,6 +1127,11 @@ impl AppData {
         {
             return;
         }
+        // 録音中なら止めて、録った音がクリップになってから聞く。続きは `resume_guards_after_takes`。
+        if self.stop_recording_before_closing() {
+            self.cur.pipc.guard_pending_action = Some(action);
+            return;
+        }
         // plugin-state round-trip (Save / Deferred edit / Copy) が in-flight の間は、
         // self.cur.song_doc.song() も dirty 判定も確定していない (Deferred edit は完了時に track を
         // 削除する等)。 確認モーダルを出さず、 破壊操作も走らせず、 queue が drain
@@ -1174,6 +1179,11 @@ impl AppData {
             && matches!(action, DirtyGuardAction::CloseTabs(_))
         {
             self.cur.pipc.guard_pending_action = Some(action);
+            return;
+        }
+        // 保存先を選んでいる間に録り始めた。クリップになってから聞き直す。
+        if self.cur.recording.is_unsettled() && matches!(action, DirtyGuardAction::CloseTabs(_)) {
+            self.request_guarded_action(action);
             return;
         }
         match action {
@@ -1424,7 +1434,9 @@ impl AppData {
         self.settle_aborted_plugin_state_requests(&dropped);
         // 両方とも無条件に take する (`||` の短絡で 2 つ目が消えないように)。
         let after_save = self.ui_ephemeral.guard_after_save.take().map(|g| g.action);
-        let pending = self.cur.pipc.guard_pending_action.take();
+        // 録音の終わりを待っているだけの「閉じる / 終了」は、そのまま続ける (`resume_guards_after_takes`)。
+        let waits_for_takes = self.cur.recording.is_unsettled();
+        let pending = self.cur.pipc.guard_pending_action.take_if(|_| !waits_for_takes);
         if after_save.is_none() && pending.is_none() {
             return;
         }

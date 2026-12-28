@@ -433,7 +433,8 @@ pub enum SweepSkip {
 }
 
 /// `project_dir` の [`MEDIA_SUBDIRS`] 直下にあって `keep` (project-relative) に無い
-/// ファイルを列挙する (絶対 path、 昇順)。 `project_file` は今保存した `.daw`。
+/// ファイルを列挙する (絶対 path、 昇順)。 `project_file` は今保存した `.daw`。 クリップになっていない録音
+/// ([`common::audio_take::is_unfinished_take`]) は、 ほかに実体が無いので挙げない。
 pub fn orphan_media_files(
     project_dir: &Path,
     project_file: &Path,
@@ -450,7 +451,7 @@ pub fn orphan_media_files(
                 continue;
             }
             let rel = PathBuf::from(subdir).join(entry.file_name());
-            if !keep.contains(&rel) {
+            if !keep.contains(&rel) && !common::audio_take::is_unfinished_take(&rel) {
                 orphans.push(entry.path());
             }
         }

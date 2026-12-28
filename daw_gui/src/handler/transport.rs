@@ -334,7 +334,7 @@ impl AppData {
     /// engine が止まったことを観測したときの後始末 (r.md #51)。
     ///
     /// 手動停止・曲末の auto-stop・書き出し・パニックが **すべてここへ収束する**
-    /// (子プロセスの crash だけは観測が来ないので、`recover_child` が自分で畳む)。 r.md #121: プレイヘッドは **止まった位置に留める**
+    /// (子プロセスの crash だけは観測が来ないので、`replace_child` が自分で畳む)。 r.md #121: プレイヘッドは **止まった位置に留める**
     /// (ホームへは戻さない、 engine のカーソルも動かさない)。 次の Space は
     /// `start_transport` がホームへ頭出しする。
     pub(crate) fn on_transport_stopped(&mut self) {
