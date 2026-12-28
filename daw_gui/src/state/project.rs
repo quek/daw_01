@@ -284,6 +284,8 @@ pub struct ProjectVoicevox {
     pub lipsync_settling: bool,
     /// 口を見直す用のある出力先 (口 track id)。`AppData::resume_lipsync` が、行けるようになったものから見に行く。
     pub lipsync_due: std::collections::BTreeSet<u32>,
+    /// まだ聞けていない歌詞の読みがある。`AppData::resume_lyric_readings` が、聞けるようになったら聞く。
+    pub(crate) lyric_readings_due: bool,
     /// 結果を待っている口パクの背景生成: 出力先 → 発注した入力の fingerprint。待っていない発注の結果は捨てる (背景の
     /// thread は、ここから消えたことを `Weak` で見て、残りを聞かずに抜ける)。クリップ上のスピナーと全体の表示
     /// 「口パク生成中」も、これを見る (派生 UI 状態、非保存)。
@@ -987,6 +989,7 @@ impl ProjectState {
                 lipsync_gen: 0,
                 lipsync_settling: false,
                 lipsync_due: std::collections::BTreeSet::new(),
+                lyric_readings_due: false,
                 lipsync_inflight: std::collections::HashMap::new(),
                 lipsync_fingerprints: std::collections::HashMap::new(),
                 lipsync_guessed: std::collections::BTreeSet::new(),

@@ -14,8 +14,8 @@ pub enum LyricEvent {
     /// 字幕クリップ `clips` を歌詞の字幕にする (`Some(歌声トラック)`) / 本文の字幕に戻す (`None`)。
     SetSubtitleTrack { clips: Vec<ClipKey>, track: Option<u32> },
     /// VOICEVOX から漢字の読みが届いた `(漢字の並び, ひらがな)`。発注したタブへ配る。
-    /// `queried` は聞いた全部 (読めなかったものを含む。問い合わせ中から外す)。
-    ReadingsLoaded { project: ProjectKey, readings: Vec<(String, String)>, queried: Vec<String> },
+    /// `queried` は聞いた全部 (読めなかったものを含む。問い合わせ中から外す)。`answered` = エンジンが応答した。
+    ReadingsLoaded { project: ProjectKey, readings: Vec<(String, String)>, queried: Vec<String>, answered: bool },
 }
 
 impl LyricEvent {

@@ -1,6 +1,6 @@
 //! 歌詞の本文 → ノートのかな歌詞 (`docs/plan_daw_screen_mv.md` P5)。対応の規則は `common::lyric_text`。
 
-use common::model::Song;
+use common::model::{ClipContent, MidiContent, Song};
 
 use crate::app::{AppData, AppEvent, ClipKey};
 use crate::event_lyrics::LyricEvent;
@@ -9,7 +9,7 @@ impl AppData {
     pub(crate) fn handle_lyric_event(&mut self, ev: LyricEvent) {
         match ev {
             LyricEvent::SetClipText { clip, text } => self.set_clip_lyric_text(clip, text),
-            LyricEvent::ReadingsLoaded { readings, queried, .. } => self.apply_lyric_readings(&readings, &queried),
+            LyricEvent::ReadingsLoaded { readings, queried, answered, .. } => self.apply_lyric_readings(&readings, &queried, answered),
             LyricEvent::SetSubtitleTrack { clips, track } => {
                 for clip in clips {
                     self.mutate_clip_text(clip, |t| t.lyric_track = track);
@@ -46,6 +46,8 @@ impl AppData {
         }) {
             for q in common::lyric_text::missing_readings(&c.lyric_text, &c.lyric_readings) {
                 let asking = self.voicevox.lyric_reading_inflight.get(&q.surface).is_some_and(|t| t.elapsed() < crate::state::voicevox::LYRIC_READING_RETRY);
+                // ほかのタブが聞いている漢字は、答えがそのタブにだけ届くので、済んだら聞く (答えは手元に残っていて、すぐ返る)。
+                self.cur.pvv.lyric_readings_due |= asking;
                 if !asking && !queries.iter().any(|o| o.surface == q.surface) {
                     queries.push(q);
                 }
@@ -64,31 +66,61 @@ impl AppData {
         std::thread::spawn(move || {
             crate::voicevox_engine::wait_until_ready(|| true);
             let client = crate::voicevox_client::VoicevoxClient::open();
+            let mut answered = true;
             let readings = queries
                 .iter()
                 .filter_map(|q| match client.reading(&q.text()) {
                     Ok(r) => r.map(|r| (q.surface.clone(), q.strip(&r))),
                     Err(e) => {
                         tracing::warn!(error = ?e, text = %q.text(), "VOICEVOX reading query failed");
+                        answered = false;
                         None
                     }
                 })
                 .collect();
-            proxy.send(AppEvent::Lyrics(LyricEvent::ReadingsLoaded { project, readings, queried }));
+            proxy.send(AppEvent::Lyrics(LyricEvent::ReadingsLoaded { project, readings, queried, answered }));
         });
     }
 
+    /// 聞けていない読みを、聞けるようになったら聞く。`handle_event` の一番外側の終わりから呼ぶ。待つのは、曲に書けない間
+    /// (書き出し / 焼き込み)、ほかの問い合わせの答えを待つ間、エンジンが応答しない間 (声の一覧か歌の合成が通れば明ける)。
+    /// エンジンが断った漢字は、同じことを聞いても断られるので、歌詞を直す・取り消す・曲を開き直すまで聞かない。
+    pub(crate) fn resume_lyric_readings(&mut self) {
+        let waits = self.voicevox.lyric_engine_silent || self.voicevox.lyric_readings_asked() > 0 || self.offline_render_busy();
+        if self.cur.pvv.lyric_readings_due && !waits {
+            self.cur.pvv.lyric_readings_due = false;
+            self.request_lyric_readings();
+        }
+    }
+
     /// 届いた読みを、その漢字を使っている本文の表に入れて流し込み直す。聞いたもの (`queried`、読めなかった
-    /// ものも) は問い合わせ中から外す (次に本文かかなを直したときに聞き直す)。
-    fn apply_lyric_readings(&mut self, readings: &[(String, String)], queried: &[String]) {
+    /// ものも) は問い合わせ中から外す。
+    ///
+    /// 読みは本文から決まるので、取り消しの段にせず、履歴の中の曲にも書く (段にすると、取り消しで読みが消え、聞き直すとやり直しが
+    /// 消える)。手で入れたかなを替えるときだけは、元のかなへ戻せるよう 1 段積む (やり直しが残っていれば、替えない)。
+    fn apply_lyric_readings(&mut self, readings: &[(String, String)], queried: &[String], answered: bool) {
         tracing::info!(count = readings.len(), asked = queried.len(), "lyric: 読みが届いた");
         for surface in queried {
             self.voicevox.lyric_reading_inflight.remove(surface);
         }
-        if readings.is_empty() {
+        self.voicevox.lyric_engine_silent = !answered;
+        let locked = self.offline_render_busy();
+        self.cur.pvv.lyric_readings_due |= !answered || locked;
+        if readings.is_empty() || locked {
             return;
         }
-        self.edit_midi_contents_during_nudge(|content| common::lyric_text::add_readings(content, readings));
+        let add = |content: &mut MidiContent, keep_written| common::lyric_text::add_readings(content, readings, keep_written);
+        let replaces = |content: &MidiContent| {
+            let (mut kept, mut replaced) = (content.clone(), content.clone());
+            add(&mut kept, true);
+            add(&mut replaced, false);
+            kept != replaced
+        };
+        let mut contents = self.cur.song_doc.song().clip_contents.values();
+        if !self.cur.song_doc.can_redo() && contents.any(|c| matches!(c, ClipContent::Midi(m) if replaces(m))) {
+            self.edit_midi_contents_during_nudge(true, |content| add(content, false));
+        }
+        self.edit_midi_contents_during_nudge(false, |content| add(content, true));
     }
 }
 
@@ -100,7 +132,7 @@ pub(crate) fn midi_content_mut(song: &mut Song, clip: ClipKey) -> Option<&mut co
 
 #[cfg(test)]
 mod tests {
-    use common::model::{Clip, ClipContent, ClipKey, MidiContent, Note, NoteSource, NoteWant, Track};
+    use common::model::{Clip, ClipKey, Note, NoteSource, NoteWant, Track};
 
     use super::*;
     use crate::app::{NoteKey, NotePlacement};
@@ -253,7 +285,7 @@ mod tests {
             app.handle_event(AppEvent::SetNoteSelection(vec![note(A, 1)]));
             let press = |app: &mut AppData, steps| app.handle_event(AppEvent::NudgeSelectedNoteTime { step: NudgeStep::Bar, steps });
             press(&mut app, 2 * away);
-            let readings = LyricEvent::ReadingsLoaded { project: app.pk(), readings: vec![pair("雪", "ゆき")], queried: vec!["雪".into()] };
+            let readings = LyricEvent::ReadingsLoaded { project: app.pk(), readings: vec![pair("雪", "ゆき")], queried: vec!["雪".into()], answered: true };
             app.handle_event(AppEvent::Lyrics(readings));
             press(&mut app, away);
             if away == 1 {
@@ -443,5 +475,112 @@ mod tests {
         };
         let mut app = app_with(read("雪", 2, 60, "雪", "ゆき"), read("空", 2, 62, "空", "そら"));
         assert_eq!(glue_all(&mut app), pair("雪\n空", "ゆ・き・そ・ら"));
+    }
+
+    fn arrives(app: &AppData) -> AppEvent {
+        AppEvent::Lyrics(LyricEvent::ReadingsLoaded { project: app.pk(), readings: vec![pair("雪", "ゆき")], queried: vec!["雪".into()], answered: true })
+    }
+
+    /// 読みは VOICEVOX から決まるので、取り消しの段にならない: 1 回の取り消しで本文を打つ前に戻り、やり直しても読みは残る。
+    #[test]
+    fn 届いた読みは取り消しで消えない() {
+        let mut app = app_with(sung("", 2, 60), sung("", 0, 62));
+        app.handle_event(AppEvent::Lyrics(LyricEvent::SetClipText { clip: A, text: "雪".into() }));
+        app.cur.song_doc.mark_saved();
+        let depth = app.cur.song_doc.history_current();
+        let epoch = app.cur.song_doc.edit_epoch();
+        app.handle_event(arrives(&app));
+        assert_eq!(lyrics(&app, A), pair("雪", "ゆ・き"));
+        assert_eq!(app.cur.song_doc.history_current(), depth);
+        assert!(!app.cur.song_doc.is_dirty(), "未保存の印は付かない");
+        assert_ne!(app.cur.song_doc.edit_epoch(), epoch, "かなから作るクリップの名前も変わる");
+        app.handle_event(AppEvent::Undo);
+        assert_eq!(lyrics(&app, A), pair("", "_・_"));
+        app.handle_event(AppEvent::Redo);
+        assert_eq!(lyrics(&app, A), pair("雪", "ゆ・き"));
+    }
+
+    /// 読みを待つ間に手で入れたかなが読みで替わるときは、1 回の取り消しでそのかなに戻る。やり直しが残っていれば替えない。
+    #[test]
+    fn 読みを待つ間に手で入れたかなは_取り消しで戻る() {
+        let typed = || {
+            let mut app = app_with(sung("雪", 2, 60), sung("", 0, 62));
+            app.handle_event(AppEvent::SetNoteLyrics(vec![(note(A, 1), Some("す".into()))]));
+            app
+        };
+        let mut app = typed();
+        app.handle_event(arrives(&app));
+        assert_eq!(lyrics(&app, A), pair("雪", "ゆ・き"));
+        app.handle_event(AppEvent::Undo);
+        assert_eq!(lyrics(&app, A), pair("雪", "す・き"));
+        app.handle_event(AppEvent::Redo);
+        assert_eq!(lyrics(&app, A), pair("雪", "ゆ・き"), "やり直しも残る");
+
+        let mut app = typed();
+        app.edit_song(|song| song.tracks[0].name = "x".into());
+        app.handle_event(AppEvent::Undo);
+        app.handle_event(arrives(&app));
+        assert_eq!(lyrics(&app, A), pair("雪", "す・き"));
+        app.handle_event(AppEvent::Redo);
+        assert_eq!((app.cur.song_doc.song().tracks[0].name.as_str(), lyrics(&app, A)), ("x", pair("雪", "す・き")));
+    }
+
+    /// 取り消しで戻った本文に、まだ聞けていない漢字があれば聞く。
+    #[test]
+    fn 取り消しで戻った漢字も聞く() {
+        let mut app = app_with(sung("雪", 2, 60), sung("", 0, 62));
+        app.handle_event(AppEvent::Lyrics(LyricEvent::SetClipText { clip: A, text: "うみ".into() }));
+        app.voicevox.lyric_reading_inflight.clear();
+        app.handle_event(AppEvent::Undo);
+        assert!(app.voicevox.lyric_reading_inflight.contains_key("雪"));
+    }
+
+    /// 書き出しの間に届いた読みは曲に入れられないので、終わったら聞き直す。
+    #[test]
+    fn 書き出しの間に届いた読みは_終わったら聞き直す() {
+        let mut app = app_with(sung("雪", 2, 60), sung("", 0, 62));
+        app.cur.transport.export_stage = Some(crate::app_types::ExportStage::AudioRender { done: 0, total: 0 });
+        app.handle_event(arrives(&app));
+        assert_eq!(lyrics(&app, A), pair("雪", "_・_"), "前提: 書き出し中は入らない");
+        app.handle_event(AppEvent::SetPianoRollSnapEnabled(true));
+        assert!(app.voicevox.lyric_reading_inflight.is_empty(), "書き出し中は聞かない");
+        app.cur.transport.export_stage = None;
+        app.handle_event(AppEvent::SetPianoRollSnapEnabled(true));
+        assert!(app.voicevox.lyric_reading_inflight.contains_key("雪"), "終わったら聞く");
+    }
+
+    /// エンジンが応答しなければ、応答したと分かるまで聞き続けない。断られた漢字は聞き直さない。
+    #[test]
+    fn 応答しなかったエンジンには_つながったと分かってから聞き直す() {
+        let singer = || crate::voicevox_client::VoiceVoxSinger { name: "声".into(), styles: Vec::new() };
+        let mut app = app_with(sung("雪", 2, 60), sung("", 0, 62));
+        let other = |app: &mut AppData| app.handle_event(AppEvent::SetPianoRollSnapEnabled(true));
+        let asked = |app: &AppData| app.voicevox.lyric_reading_inflight.contains_key("雪");
+        let unread = |app: &AppData, answered| {
+            AppEvent::Lyrics(LyricEvent::ReadingsLoaded { project: app.pk(), readings: Vec::new(), queried: vec!["雪".into()], answered })
+        };
+        app.handle_event(unread(&app, false));
+        other(&mut app);
+        app.handle_event(AppEvent::SingersLoaded(Vec::new()));
+        assert!(!asked(&app), "つながらない間は聞かない");
+        app.handle_event(AppEvent::SingersLoaded(vec![singer()]));
+        assert!(asked(&app), "つながったら聞く");
+        app.handle_event(unread(&app, true));
+        other(&mut app);
+        assert!(!asked(&app), "断られた漢字");
+    }
+
+    /// 2 つのタブに同じ漢字があると、後のタブは先のタブの答えを待ってから聞く (答えは聞いたタブにだけ届く)。
+    #[test]
+    fn ほかのタブが聞いている漢字は_済んだら聞く() {
+        let mut app = app_with(sung("雪", 2, 60), sung("", 0, 62));
+        app.voicevox.lyric_reading_inflight.insert("雪".into(), std::time::Instant::now());
+        app.request_lyric_readings();
+        let first = app.voicevox.lyric_reading_inflight["雪"];
+        app.handle_event(AppEvent::SetPianoRollSnapEnabled(true));
+        assert_eq!(app.voicevox.lyric_reading_inflight["雪"], first, "前提: 待っている");
+        app.voicevox.lyric_reading_inflight.clear();
+        app.handle_event(AppEvent::SetPianoRollSnapEnabled(true));
+        assert!(app.voicevox.lyric_reading_inflight.contains_key("雪"));
     }
 }
