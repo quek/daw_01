@@ -11,7 +11,7 @@
 //! `Song` の変化を期待するのは層をまたいだ誤った assert になる (intent → 挙動は
 //! `launcher_wiring.rs` が別に固定している)。
 //!
-//! ここで固定する契約は 1 つ:
+//! 当たり判定で固定する契約は 1 つ:
 //!
 //! > **押せる場所は列の実体の有無で変わらない。** 実体のある列もプレースホルダ列も
 //! > `▶` の上だけが発火ボタンで、本体は発火しない。
@@ -19,10 +19,16 @@
 //! 以前はプレースホルダ列だけ本体ぜんぶがボタン (= 全行停止) で、しかも
 //! `launch_scene` が transport を回すので「空きヘッダを押したら再生が始まる」に
 //! なっていた。
+//!
+//! 見出しのドラッグ (どこで離すと何が起きるか / 修飾キー / 運んでいる間のゴースト) もここで確かめる。落とした曲が
+//! どう変わるかは `launcher_scene_drop.rs`。
 
 use std::sync::Arc;
 
-use common::model::{LauncherLayout, Track};
+use common::model::{
+    AutomationClip, AutomationLane, AutomationTarget, ClipContent, LaunchSettings, LauncherLayout,
+    SessionAutomationClip, Track, TrackBuiltinParam,
+};
 use common::protocol::{AudioCommand, PluginCommand};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
@@ -31,10 +37,12 @@ use daw_gui::dispatcher::{
     BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher,
 };
 use daw_gui::event_launcher::{LauncherEvent, LauncherRow};
-use daw_gui::widgets::arrangement::{arrangement, ArrangementResponse, LauncherIntent};
+use daw_gui::widgets::arrangement::{
+    arrangement, ArrangementResponse, ArrangementStyle, ClipCopyMode, LauncherIntent,
+};
 use daw_ui_core::{FrameInput, PointerFrame, UiHost};
-use daw_ui_platform::PhysicalSize;
-use daw_ui_renderer::{Rect, Scene};
+use daw_ui_platform::{Modifiers, PhysicalSize};
+use daw_ui_renderer::{Color, Rect, RectCommand, Scene};
 
 const WIDGET_RECT: Rect = Rect { x: 0.0, y: 0.0, w: 900.0, h: 600.0 };
 
@@ -80,17 +88,30 @@ fn build_app() -> (AppData, UnboundedReceiver<AudioCommand>, UnboundedReceiver<P
     (app, audio_rx, plugin_rx)
 }
 
-/// 1 フレーム走らせて widget の response を返す。
-fn drive(host: &mut UiHost<AppData>, app: &mut AppData, p: PointerFrame) -> ArrangementResponse {
+/// 1 フレーム走らせて widget の response と描かれた Scene を返す。`window` = 手前に浮かぶ窓の位置。
+fn frame(
+    host: &mut UiHost<AppData>,
+    app: &mut AppData,
+    p: PointerFrame,
+    window: Option<Rect>,
+) -> (ArrangementResponse, Scene) {
     let mut scene = Scene::new();
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let screen = PhysicalSize { width: WIDGET_RECT.w as u32, height: WIDGET_RECT.h as u32 };
     let mut out = None;
     let input = FrameInput { pointer: p, ..FrameInput::default() };
     host.frame(app, &mut scene, screen, input, |app, ui| {
+        if let Some(rect) = window {
+            ui.reserve_floating_region("window", rect);
+        }
         out = Some(arrangement(app, ui, WIDGET_RECT));
     });
-    out.expect("arrangement は必ず response を返す")
+    (out.expect("arrangement は必ず response を返す"), scene)
+}
+
+/// 1 フレーム走らせて widget の response を返す。
+fn drive(host: &mut UiHost<AppData>, app: &mut AppData, p: PointerFrame) -> ArrangementResponse {
+    frame(host, app, p, None).0
 }
 
 fn press(x: f32, y: f32) -> PointerFrame {
@@ -124,14 +145,7 @@ fn hold(x: f32, y: f32) -> PointerFrame {
 
 /// 1 フレーム走らせて **描かれた Scene** を返す (`drive` の描画版)。
 fn drive_scene(host: &mut UiHost<AppData>, app: &mut AppData, p: PointerFrame) -> Scene {
-    let mut scene = Scene::new();
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let screen = PhysicalSize { width: WIDGET_RECT.w as u32, height: WIDGET_RECT.h as u32 };
-    let input = FrameInput { pointer: p, ..FrameInput::default() };
-    host.frame(app, &mut scene, screen, input, |app, ui| {
-        let _ = arrangement(app, ui, WIDGET_RECT);
-    });
-    scene
+    frame(host, app, p, None).1
 }
 
 /// `(掴むセルの rect, 運ぶ先の空きスロットの rect)`。どちらも同じ行の隣り合う列。
@@ -322,4 +336,242 @@ fn アレンジから帯へ運ぶとゴーストが着地スロットに出る()
         }),
         "帯の上に着地スロットのゴーストが出る"
     );
+}
+
+// ============================================================
+// 見出しのドラッグ (並べ替え / アレンジへ置く)
+// ============================================================
+
+/// 列 0 の見出しを掴んで `to` まで運び、`(運んでいる途中の画面, 離したときの intent)` を返す。
+fn drag_head(
+    host: &mut UiHost<AppData>,
+    app: &mut AppData,
+    to: (f32, f32),
+    modifiers: Modifiers,
+) -> (Scene, Vec<LauncherIntent>) {
+    let (head, _) = scene_head_rects(host, app);
+    drive(host, app, press(body_x(head), head.y + head.h * 0.5));
+    let dragging = drive_scene(host, app, PointerFrame { modifiers, ..hold(to.0, to.1) });
+    // 修飾キーを先に離しても、離す直前の状態で決まる (release フレームの修飾は読まない)。
+    (dragging, drive(host, app, release(to.0, to.1)).launcher.intents)
+}
+
+/// アレンジの上で離すと列をアレンジへ置き、帯の中なら並べ替え、アレンジの外 (下のパネル) では何もしない。
+#[test]
+fn 見出しはアレンジの上で離すとアレンジへ置く() {
+    let (mut app, _a, _p) = build_app();
+    let mut host: UiHost<AppData> = UiHost::no_redraw();
+    let resp = drive(&mut host, &mut app, PointerFrame::default());
+    let (lanes, ruler, grid) = (resp.lanes_rect, resp.ruler_rect, resp.launcher.grid_rect);
+    let scene_id = app.cur.song_doc.song().scenes[0].id;
+    let line = ArrangementStyle::from_theme(&app.theme).reorder_drop_indicator;
+    let x = lanes.x + 200.0;
+    let mut drop_at = |to| drag_head(&mut host, &mut app, to, Modifiers::default());
+
+    for y in [ruler.y + 2.0, lanes.y + 60.0, lanes.y + lanes.h - 5.0] {
+        let (_, intents) = drop_at((x, y));
+        assert!(
+            matches!(
+                intents[..],
+                [LauncherIntent::DropSceneToArranger { scene_id: s, mode: ClipCopyMode::Move, .. }] if s == scene_id
+            ),
+            "見出しと同じ高さのルーラーの上でも、トラックの行の上でも、下の余白でも置く (y = {y}): {intents:?}"
+        );
+    }
+    let (dragging, intents) = drop_at((grid.x + 110.0, grid.y + 60.0));
+    assert_eq!(intents, [LauncherIntent::ReorderScene { scene_id, to_index: 1 }], "帯の中は並べ替え");
+    let lines: Vec<Rect> = dragging.iter_rects().filter(|r| r.fill == line).map(|r| r.rect).collect();
+    assert!(
+        matches!(lines[..], [r] if (r.x + r.w * 0.5 - (grid.x + 96.0)).abs() < 0.5),
+        "着地する列の左端に縦線が 1 本出る: {lines:?}"
+    );
+    assert_eq!(drop_at((x, lanes.y + lanes.h + 40.0)).1, [], "アレンジより下では何もしない");
+}
+
+/// 「ランチャーのみ」で右端に残っているレーンは幅を戻すためのつかみ代で、アレンジは見えていない。列を末尾へ動かすつもりで
+/// 右端まで引いても、並べ替えのまま (セルもアレンジへは置かない)。
+#[test]
+fn ランチャーのみの右端ではアレンジへ置かない() {
+    let (mut app, _a, _p) = build_app();
+    app.cur.view.look.launcher_layout = LauncherLayout::LauncherOnly;
+    let mut host: UiHost<AppData> = UiHost::no_redraw();
+    let lanes = drive(&mut host, &mut app, PointerFrame::default()).lanes_rect;
+    let scene_id = app.cur.song_doc.song().scenes[0].id;
+    let edge = (lanes.x + lanes.w * 0.5, lanes.y + 60.0);
+
+    let (_, intents) = drag_head(&mut host, &mut app, edge, Modifiers::default());
+    assert_eq!(intents, [LauncherIntent::ReorderScene { scene_id, to_index: 1 }]);
+
+    let (cell, _) = drag_cells(&mut host, &mut app);
+    drive(&mut host, &mut app, press(cell.x + cell.w - 8.0, cell.y + cell.h * 0.5));
+    drive(&mut host, &mut app, hold(edge.0, edge.1));
+    assert_eq!(drive(&mut host, &mut app, release(edge.0, edge.1)).launcher.intents, []);
+}
+
+/// 見出しを掴んだまま `Tab` で帯を畳んでも、アレンジの上ならゴーストが出て、離せば置く。畳んだ帯の側では何も起きない。
+#[test]
+fn 運んでいる途中で帯を畳んでもアレンジへ置ける() {
+    let (mut app, _a, _p) = build_app();
+    let mut host: UiHost<AppData> = UiHost::no_redraw();
+    let fill = ArrangementStyle::from_theme(&app.theme).clip_selected_fill.with_alpha(0.6);
+    let (head, _) = scene_head_rects(&mut host, &mut app);
+    // 帯の側は 2 列目で試す (1 列目だと、先頭への並べ替えに化けていても動かないので見分けられない)。
+    for (column, to, placed) in [(0.0, (500.0, 100.0), 1), (1.0, (4.0, 100.0), 0)] {
+        app.cur.view.look.launcher_layout = LauncherLayout::Both;
+        drive(&mut host, &mut app, press(body_x(head) + column * 96.0, head.y + head.h * 0.5));
+        app.cur.view.look.launcher_layout = LauncherLayout::ArrangerOnly;
+        let dragging = drive_scene(&mut host, &mut app, hold(to.0, to.1));
+        let intents = drive(&mut host, &mut app, release(to.0, to.1)).launcher.intents;
+        assert_eq!(dragging.iter_rects().filter(|r| r.fill == fill).count(), placed, "ゴースト ({to:?})");
+        let drops = intents.iter().filter(|i| matches!(i, LauncherIntent::DropSceneToArranger { .. })).count();
+        assert_eq!((drops, intents.len()), (placed, placed), "{to:?}: {intents:?}");
+    }
+}
+
+/// 浮かぶ窓の上で離した見出しは、そこで捨てる。残すと、押していないのに運び続け、次のクリックで落ちる。運んでいる間は
+/// 再生追従を止める (止めないと、狙った拍がポインタの下から流れていく)。
+#[test]
+fn 浮かぶ窓の上で離した見出しは次のクリックで落ちない() {
+    let (mut app, _a, _p) = build_app();
+    let mut host: UiHost<AppData> = UiHost::no_redraw();
+    let lanes = drive(&mut host, &mut app, PointerFrame::default()).lanes_rect;
+    let (head, _) = scene_head_rects(&mut host, &mut app);
+    let window = Rect { x: lanes.x + 300.0, y: lanes.y + 40.0, w: 100.0, h: 100.0 };
+    let (lane, over) = ((lanes.x + 100.0, lanes.y + 60.0), (window.x + 50.0, window.y + 50.0));
+    let mut under_window = |p| frame(&mut host, &mut app, p, Some(window)).0;
+
+    under_window(press(body_x(head), head.y + head.h * 0.5));
+    assert!(under_window(hold(lane.0, lane.1)).follow_paused_by_drag);
+    under_window(hold(over.0, over.1));
+    assert!(under_window(hold(lane.0, lane.1)).follow_paused_by_drag, "窓の上を通っただけなら運び続ける");
+    under_window(release(over.0, over.1));
+    let hover = PointerFrame { pos: Some(lane), ..PointerFrame::default() };
+    assert!(!under_window(hover).follow_paused_by_drag, "離したら終わり");
+    let mut intents = under_window(press(lane.0, lane.1)).launcher.intents;
+    intents.extend(under_window(release(lane.0, lane.1)).launcher.intents);
+    assert_eq!(intents, []);
+}
+
+/// 動かしながら値を書いているドラッグ (帯の幅など) は、窓の上で離しても、動かした所の値のまま残る (`Esc` なら元へ戻る)。
+#[test]
+fn 浮かぶ窓の上で離した帯の幅は元へ戻らない() {
+    let (mut app, _a, _p) = build_app();
+    let mut host: UiHost<AppData> = UiHost::no_redraw();
+    let pane = drive(&mut host, &mut app, PointerFrame::default()).launcher.pane_rect;
+    let (edge, y) = (pane.x + pane.w - 2.0, pane.y + 60.0);
+    let window = Rect { x: edge + 100.0, y, w: 100.0, h: 100.0 };
+    let over = (window.x + 50.0, window.y + 50.0);
+    let hover = PointerFrame { pos: Some((edge, y)), ..PointerFrame::default() };
+    for p in [press(edge, y), hold(edge + 40.0, y), hold(over.0, over.1), release(over.0, over.1), hover] {
+        frame(&mut host, &mut app, p, Some(window));
+    }
+    assert_eq!(app.cur.view.look.launcher_width, pane.w + 40.0);
+}
+
+/// ▶ を押したまま浮かぶ窓の上へ運んで離しても、離したことが伝わる (取り落とすと、Gate のセルが鳴り続ける)。
+#[test]
+fn 発火ボタンは浮かぶ窓の上で離しても離したことになる() {
+    let (mut app, _a, _p) = build_app();
+    let mut host: UiHost<AppData> = UiHost::no_redraw();
+    let lanes = drive(&mut host, &mut app, PointerFrame::default()).lanes_rect;
+    let (head, _) = scene_head_rects(&mut host, &mut app);
+    let window = Rect { x: lanes.x + 300.0, y: lanes.y + 40.0, w: 100.0, h: 100.0 };
+    let over = (window.x + 50.0, window.y + 50.0);
+    let frames = [press(glyph_x(head), head.y + head.h * 0.5), hold(over.0, over.1), release(over.0, over.1)];
+    let pressed = frames.map(|p| -> Vec<bool> {
+        let intents = frame(&mut host, &mut app, p, Some(window)).0.launcher.intents;
+        let launch = |i: &LauncherIntent| match i {
+            LauncherIntent::LaunchScene { pressed, .. } => Some(*pressed),
+            _ => None,
+        };
+        intents.iter().filter_map(launch).collect()
+    });
+    assert_eq!(pressed, [vec![true], vec![], vec![false]], "押す / 窓の上でも押したまま / 窓の上で離す");
+}
+
+/// 修飾キーはセルのドラッグと同じ: Ctrl = 共有コピー / Ctrl+Shift = 独立コピー / Alt = スナップしない。
+#[test]
+fn 見出しのドラッグの修飾キーはセルのドラッグと同じ() {
+    let (mut app, _a, _p) = build_app();
+    let mut host: UiHost<AppData> = UiHost::no_redraw();
+    let lanes = drive(&mut host, &mut app, PointerFrame::default()).lanes_rect;
+    let mut dropped = |modifiers| {
+        let to = (lanes.x + 201.5, lanes.y + 60.0);
+        match drag_head(&mut host, &mut app, to, modifiers).1[..] {
+            [LauncherIntent::DropSceneToArranger { to_start_beat, mode, .. }] => (to_start_beat, mode),
+            ref other => panic!("アレンジへ置く intent が 1 つ出る: {other:?}"),
+        }
+    };
+
+    let (snapped, mode) = dropped(Modifiers::default());
+    assert_eq!(mode, ClipCopyMode::Move);
+    assert_eq!(dropped(Modifiers { ctrl: true, ..Modifiers::default() }), (snapped, ClipCopyMode::CloneLinked));
+    assert_eq!(
+        dropped(Modifiers { ctrl: true, shift: true, ..Modifiers::default() }),
+        (snapped, ClipCopyMode::CloneIndependent)
+    );
+    let (raw, _) = dropped(Modifiers { alt: true, ..Modifiers::default() });
+    assert!(raw != snapped && (raw - snapped).abs() < 1.0, "Alt ならポインタの位置そのまま: {raw} / {snapped}");
+}
+
+/// 見えない行 (隠したレーン / 畳んだグループの中) に置かれる分は、見えているいちばん近い行に、枠だけのゴースト 1 つで出る。
+#[test]
+fn 見えない行に置かれる分は近い行に枠だけのゴーストで出る() {
+    let (mut app, _a, _p) = build_app();
+    let mut host: UiHost<AppData> = UiHost::no_redraw();
+    app.handle_event(AppEvent::Launcher(LauncherEvent::CreateCell { row: LauncherRow::Track(2), scene_index: 0 }));
+    app.edit_song(|song| {
+        song.tracks.insert(0, Track { id: 3, next_clip_id: 1, ..Track::default() });
+        song.ids.next_track_id = 4;
+        for id in [1, 2] {
+            song.track_by_id_mut(id).unwrap().parent_group_id = Some(3);
+        }
+        song.track_by_id_mut(2).unwrap().session_clips[0].clip.length_beats = 6.0;
+        // トラック 1 の、画面に出していない音量のレーン。
+        let mut lane = AutomationLane::new(AutomationTarget::TrackBuiltin(TrackBuiltinParam::Volume), 1.0);
+        let content_id = song.alloc_content(ClipContent::Automation(Default::default()), String::new());
+        lane.put_session_clip(SessionAutomationClip {
+            scene_id: song.scenes[0].id,
+            clip: AutomationClip { id: 1, length_beats: 2.0, content_id, ..AutomationClip::default() },
+            launch: LaunchSettings::default(),
+        });
+        song.push_lane(1, lane);
+    });
+    let style = ArrangementStyle::from_theme(&app.theme);
+    let lanes = drive(&mut host, &mut app, PointerFrame::default()).lanes_rect;
+    // `(塗りのゴースト, 枠だけのゴースト)`
+    let mut ghosts = |app: &mut AppData| -> (Vec<Rect>, Vec<Rect>) {
+        let (scene, _) = drag_head(&mut host, app, (lanes.x + 100.0, lanes.y + 60.0), Modifiers::default());
+        let with_fill = |fill: Color| -> Vec<Rect> {
+            let ghost = |r: &&RectCommand| r.fill == fill && r.border == style.clip_selected_border && r.rect.x >= lanes.x;
+            scene.iter_rects().filter(ghost).map(|r| r.rect).collect()
+        };
+        (with_fill(style.clip_selected_fill.with_alpha(0.6)), with_fill(Color::TRANSPARENT))
+    };
+    let (open, lane) = ghosts(&mut app);
+    assert_eq!(open.len(), 3, "見えている行には、置かれるとおりに (短い方は繰り返す): {open:?}");
+    let end = open.iter().map(|r| r.x + r.w).fold(0.0, f32::max);
+    let ends_together = |r: Rect| (r.x + r.w - end).abs() < 0.5;
+    assert!(matches!(lane[..], [r] if r.y == open[0].y && ends_together(r)), "隠したレーンの分はトラックの行: {lane:?}");
+
+    // 先に出てくるセルが 1 回だけの短いものでも、まとめた枠は列の終わりまで伸びる。
+    app.edit_song(|song| song.track_by_id_mut(1).unwrap().session_clips[0].launch.looping = false);
+    app.cur.view.look.collapsed_groups.insert(3);
+    let (shown, folded) = ghosts(&mut app);
+    assert!(shown.is_empty(), "{shown:?}");
+    assert!(matches!(folded[..], [r] if r.y < open[0].y && ends_together(r)), "畳んだら全部まとめて親の行: {folded:?}");
+}
+
+/// 着地する列の左端が横スクロールの外にあるとき、縦線は格子の端に出る (はみ出すと、トラックの見出しの上に立つか、消える)。
+#[test]
+fn 並べ替えの縦線は格子の外へ出ない() {
+    let (mut app, _a, _p) = build_app();
+    app.cur.view.look.launcher_scroll_scene = 1.4;
+    let mut host: UiHost<AppData> = UiHost::no_redraw();
+    let grid = drive(&mut host, &mut app, PointerFrame::default()).launcher.grid_rect;
+    let line = ArrangementStyle::from_theme(&app.theme).reorder_drop_indicator;
+
+    let (dragging, _) = drag_head(&mut host, &mut app, (grid.x + 1.0, grid.y + 60.0), Modifiers::default());
+    let lines: Vec<Rect> = dragging.iter_rects().filter(|r| r.fill == line).map(|r| r.rect).collect();
+    assert!(matches!(lines[..], [r] if (r.x + r.w * 0.5 - grid.x).abs() < 0.5), "{lines:?} / {grid:?}");
 }

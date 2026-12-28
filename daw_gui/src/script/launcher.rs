@@ -1,11 +1,13 @@
 //! r.md #161: クリップランチャーの script API。フォローアクションの全体 on/off と、engine が publish している
-//! 行の走行状態 (フォローアクションで移った先はここにしか出ない — `Song` には書かれない)。
+//! 行の走行状態 (フォローアクションで移った先はここにしか出ない — `Song` には書かれない)、シーンのアレンジへの
+//! ドロップとアレンジ主導への復帰。
 
+use boa_engine::value::TryFromJs;
 use boa_engine::{Context, JsArgs, JsResult, JsString, JsValue};
 
 use super::{js_native, with_app};
 use crate::app::AppEvent;
-use crate::event_launcher::LauncherEvent;
+use crate::event_launcher::{LauncherDropMode, LauncherEvent};
 
 /// `daw.appSetFollowActionsEnabled(on)` — トランスポートの `Follow` ボタンと同じ
 /// `LauncherEvent::SetFollowActionsEnabled`。`on` は真偽値だけ受ける。
@@ -21,6 +23,28 @@ pub(super) fn daw_app_set_follow_actions_enabled(
     with_app(move |app, _side, _io| {
         app.handle_event(AppEvent::Launcher(LauncherEvent::SetFollowActionsEnabled(on)));
     });
+    Ok(JsValue::undefined())
+}
+
+/// `daw.appDropSceneToArranger(sceneId, startBeat)` — 列の見出しを修飾キーなしでアレンジへ落とすのと同じ
+/// `LauncherEvent::DropSceneToArranger`。
+pub(super) fn daw_app_drop_scene_to_arranger(
+    _this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let scene_id = u32::try_from_js(args.get_or_undefined(0), ctx)?;
+    let to_start_beat = f64::try_from_js(args.get_or_undefined(1), ctx)?;
+    with_app(move |app, _side, _io| {
+        let mode = LauncherDropMode::Move;
+        app.handle_event(AppEvent::Launcher(LauncherEvent::DropSceneToArranger { scene_id, to_start_beat, mode }));
+    });
+    Ok(JsValue::undefined())
+}
+
+/// `daw.appAllToArranger()` — 帯の返す列の上端 (全行をアレンジへ返す) と同じ `LauncherEvent::AllToArranger`。
+pub(super) fn daw_app_all_to_arranger(_this: &JsValue, _args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
+    with_app(|app, _side, _io| app.handle_event(AppEvent::Launcher(LauncherEvent::AllToArranger)));
     Ok(JsValue::undefined())
 }
 

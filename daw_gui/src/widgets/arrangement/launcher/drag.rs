@@ -62,10 +62,11 @@ fn update_sessions(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
         d.last_shift = m.shift;
         d.last_alt = m.alt;
     }
-    if let Some(d) = s.scene_reorder.as_mut() {
+    if let Some(d) = s.scene_drag.as_mut() {
         d.last_mouse = pos;
         d.last_ctrl = m.ctrl;
         d.last_shift = m.shift;
+        d.last_alt = m.alt;
     }
 }
 
@@ -179,40 +180,26 @@ fn scroll_scenes(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) {
     }));
 }
 
-/// シーン並べ替えの落とし先 (表示 index)。**overlay の指標線と commit が同じこの 1 本を通る**
-/// ので、線が指す位置と着地位置が必ず一致する。
-#[must_use]
-pub(super) fn drop_scene_index(f: &ArrangementFrame<'_>, x: f32) -> usize {
-    let n = f.launcher_view.scenes.len();
-    if n == 0 {
-        return 0;
-    }
-    let l = &f.launcher;
-    // 列の**中心**を境に着地先を決める (中心より右なら 1 つ右の列)。
-    // `Song::move_scene` は remove → insert なので、指標線を「列の左端」に出す
-    // だけだと右方向のドラッグで 1 列ずれて着地する。
-    let rel = ((x - l.grid.x) / l.col_w.max(1.0) + l.scroll_scene).max(0.0);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let raw = (rel + 0.5).floor() as usize;
-    raw.min(n.saturating_sub(1))
-}
-
 /// session の overlay 用スナップショットと release take。
 pub(crate) fn take(ui: &mut Ui<'_, AppData>, f: &ArrangementFrame<'_>) -> LauncherSessions {
     let released = f.pointer.primary_just_released;
+    // ▶ は、浮かぶ窓の上で離しても離したことにする (取り落とすと、Gate / Repeat のセルが握られたまま鳴り続ける)。
+    let button_up = !ui.raw_pointer().primary_pressed;
     let state: &mut ArrangementState = ui.widget_state(f.wid);
     let s = &mut state.launcher;
     let mut out = LauncherSessions {
         live_cell_drag: s.cell_drag.clone(),
-        live_scene_reorder: s.scene_reorder,
-        // 押下中の見た目に使うので **take せず覗くだけ** (take は release 時のみ)。
+        live_scene_drag: s.scene_drag,
+        // 押下中の見た目に使うので **take せず覗くだけ** (take は離したとき)。
         live_held_button: s.held_button,
         ..LauncherSessions::default()
     };
+    if button_up {
+        out.released_button = s.held_button.take();
+    }
     if released {
         out.released_cell_drag = s.cell_drag.take();
-        out.released_scene_reorder = s.scene_reorder.take();
-        out.released_button = s.held_button.take();
+        out.released_scene_drag = s.scene_drag.take();
         // 幅 / 列幅は per-frame で最終値まで書き終わっているので take して捨てるだけ
         // (アレンジの `header_resize_drag` / `track_row_resize_drag` と同 idiom)。
         s.pane_width_drag = None;

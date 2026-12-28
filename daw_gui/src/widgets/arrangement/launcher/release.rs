@@ -40,8 +40,8 @@ pub(crate) fn commit(
             }
         }
     }
-    if let Some(sr) = sessions.released_scene_reorder {
-        commit_scene_reorder(f, &sr, response);
+    if let Some(sd) = sessions.released_scene_drag {
+        scene_drag::commit(f, &sd, response);
     }
     if let Some(cd) = sessions.released_cell_drag {
         commit_cell_drag(f, &cd, response);
@@ -99,42 +99,6 @@ fn double_click(
 }
 
 // ============================================================
-// シーン列の並べ替え
-// ============================================================
-
-fn commit_scene_reorder(
-    f: &ArrangementFrame<'_>,
-    sr: &SceneReorderSession,
-    response: &mut ArrangementResponse,
-) {
-    let dx = sr.last_mouse.0 - sr.anchor_mouse.0;
-    let dy = sr.last_mouse.1 - sr.anchor_mouse.1;
-    if (dx * dx + dy * dy).sqrt() < REORDER_DRAG_THRESHOLD_PX {
-        // 短クリックは **列の選択**に格下げ (セル本体の drag と同じ demote)。
-        // 以前はここで黙って捨てていたので、シーン見出しは押しても何も起きず、
-        // 列を選ぶ手段が存在しなかった (= 列のフォローアクションは「その列に
-        // セルを持つ行を選ぶ」経由でしか触れず、空の列は設定できなかった)。
-        response.launcher.intents.push(LauncherIntent::SelectScene {
-            scene_id: sr.scene_id,
-            additive: sr.last_ctrl && !sr.last_shift,
-            range: sr.last_shift,
-        });
-        return;
-    }
-    // overlay の指標線と **同じ 1 本** を通す (指した位置 = 着地位置)。
-    let to = drag::drop_scene_index(f, sr.last_mouse.0);
-    #[allow(clippy::cast_possible_truncation)]
-    let to_index = to as u32;
-    if to_index == sr.anchor_index {
-        return;
-    }
-    response
-        .launcher
-        .intents
-        .push(LauncherIntent::ReorderScene { scene_id: sr.scene_id, to_index });
-}
-
-// ============================================================
 // セルのドラッグ
 // ============================================================
 
@@ -189,7 +153,7 @@ pub(super) fn plan_arranger_drops(
     cd: &CellDragSession,
 ) -> Vec<CellToClipDrop> {
     let (mx, my) = cd.last_mouse;
-    if !f.lanes.contains(mx, my) {
+    if !f.lanes.contains(mx, my) || !layout::arranger_shown(f) {
         return Vec::new();
     }
     let Some(base_row) = arrangement_row_at_y(f, my) else {
@@ -201,8 +165,7 @@ pub(super) fn plan_arranger_drops(
     let Some(anchor_idx) = row_index(f, cd.primary.row) else {
         return Vec::new();
     };
-    let raw = px_to_beat(mx, f.lanes.x, f.lanes.w, f.view);
-    let start = f.view.snap.snap_beat(raw, cd.last_alt, f.zoom_x_px_per_beat).max(0.0);
+    let start = arranger_drop_beat(f, mx, cd.last_alt);
     cd.cells
         .iter()
         .filter_map(|cell| {
@@ -211,6 +174,13 @@ pub(super) fn plan_arranger_drops(
             Some(CellToClipDrop { from: *cell, to_row: to, to_start_beat: start })
         })
         .collect()
+}
+
+/// 帯からアレンジのレーンの `x` へ落としたときの開始拍 (スナップ済み。`alt` = スナップしない)。
+#[must_use]
+pub(super) fn arranger_drop_beat(f: &ArrangementFrame<'_>, x: f32, alt: bool) -> f64 {
+    let raw = px_to_beat(x, f.lanes.x, f.lanes.w, f.view);
+    f.view.snap.snap_beat(raw, alt, f.zoom_x_px_per_beat).max(0.0)
 }
 
 /// セルを別のセルへ運んだ (帯の中の移動 / 複製)。

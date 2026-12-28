@@ -337,6 +337,9 @@ impl AppData {
             E::MoveCells { moves, mode } => self.move_launcher_cells(&moves, mode),
             E::DropClipsToCells { drops, mode } => self.drop_clips_to_cells(&drops, mode),
             E::DropCellsToArranger { drops, mode } => self.drop_cells_to_arranger(&drops, mode),
+            E::DropSceneToArranger { scene_id, to_start_beat, mode } => {
+                self.drop_scene_to_arranger(scene_id, to_start_beat, mode);
+            }
             E::SetLaunchSettings { cells, edit } => self.set_launch_settings(&cells, edit),
             E::SetCellLength { cells, beats } => self.set_cell_length(&cells, beats),
             E::SetCellLoop { cell, start, end } => self.set_cell_loop(cell, start, end),
@@ -537,7 +540,7 @@ impl AppData {
         {
             return None;
         }
-        let (len, looping) = self.cell_loop_of(cell)?;
+        let (len, looping) = cell_loop_of(self.cur.song_doc.song(), cell)?;
         let playhead = self.cur.transport.playhead_beat?;
         let now = crate::launcher_time::cell_phase(snap.launch_beat, playhead, len, looping)?;
         let want = if !len.is_finite() || len <= 0.0 || !phase_beats.is_finite() {
@@ -548,22 +551,6 @@ impl AppData {
             phase_beats.clamp(0.0, len)
         };
         Some(playhead - now + want)
-    }
-
-    /// セルのループ長と looping 設定。セルが無ければ `None`。
-    #[must_use]
-    fn cell_loop_of(&self, cell: LauncherCellKey) -> Option<(f64, bool)> {
-        let song = self.cur.song_doc.song();
-        match cell {
-            LauncherCellKey::Track(k) => song
-                .track_by_id(k.track_id)
-                .and_then(|t| t.session_clip_by_id(k.clip_id))
-                .map(|c| (c.clip.length_beats, c.launch.looping)),
-            LauncherCellKey::Lane(k) => song
-                .automation_lane_by_key(k.track, k.lane)
-                .and_then(|l| l.session_clips.iter().find(|c| c.clip.id == k.clip))
-                .map(|c| (c.clip.length_beats, c.launch.looping)),
-        }
     }
 
     /// 列 (シーン) を撃つ。
@@ -680,7 +667,7 @@ impl AppData {
         self.send_launcher_audio(LauncherAudioCommand::SwitchRowToArranger { row });
     }
 
-    /// 全行をアレンジ主導へ戻す (トランスポートのボタン)。
+    /// 全行をアレンジ主導へ戻す (帯の返す列の上端)。
     /// 列の連鎖の起点も降ろす ([`Self::stop_all_launcher_rows`] と同じ理由)。
     pub fn all_rows_to_arranger(&mut self) {
         for row in self.all_launcher_rows() {
@@ -1269,8 +1256,23 @@ pub(crate) fn all_rows_of(song: &common::model::Song) -> Vec<LauncherRow> {
     rows
 }
 
+/// セルのループ長 (拍) と、ループするか。セルが無ければ `None`。
+#[must_use]
+pub(crate) fn cell_loop_of(song: &common::model::Song, cell: LauncherCellKey) -> Option<(f64, bool)> {
+    match cell {
+        LauncherCellKey::Track(k) => song
+            .track_by_id(k.track_id)
+            .and_then(|t| t.session_clip_by_id(k.clip_id))
+            .map(|c| (c.clip.length_beats, c.launch.looping)),
+        LauncherCellKey::Lane(k) => song
+            .automation_lane_by_key(k.track, k.lane)
+            .and_then(|l| l.session_clips.iter().find(|c| c.clip.id == k.clip))
+            .map(|c| (c.clip.length_beats, c.launch.looping)),
+    }
+}
+
 /// 列 `scene_id` に置かれているセルを全行ぶん集める (行の表示順)。
-fn cells_in_scene(song: &common::model::Song, scene_id: u32) -> Vec<LauncherCellKey> {
+pub(crate) fn cells_in_scene(song: &common::model::Song, scene_id: u32) -> Vec<LauncherCellKey> {
     all_rows_of(song)
         .into_iter()
         .filter_map(|row| {

@@ -49,9 +49,9 @@ impl AppData {
     }
 
     /// `Ctrl+Alt+B`: アレンジを畳む / 戻す。下の段が 1 つも開いていなければ畳めない (右カラムが空になる)。アレンジの中を
-    /// ドラッグしている間も畳まない (描かなくなった widget はドラッグの離しを見られず、戻したときに古い掴みで確定する)。
+    /// ドラッグしている間も畳まない (描かなくなった widget はドラッグを続けられない)。
     pub(crate) fn toggle_arrangement_collapsed(&mut self) {
-        let dragging = self.cur.peph.arrange_drag_active || self.cur.peph.arrange_xfer_drag_active;
+        let dragging = self.cur.peph.arrange_drag_active;
         let p = &mut self.cur.view.look.panels;
         if p.arrangement_hidden() {
             p.arrangement_collapsed = false;

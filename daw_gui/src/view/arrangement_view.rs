@@ -684,7 +684,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) {
     let hovered_header_track = ui
         .hover_pos()
         .and_then(|(px, py)| resp.track_header_rects.iter().find(|(_, r)| r.contains(px, py)).map(|(id, _)| *id));
-    let drag_active = resp.edge_scroll_drag;
+    let drag_active = resp.follow_paused_by_drag;
     if app.cur.peph.arrangement_hover_beat != snapped_beat
         || app.cur.peph.arrangement_hover_beat_raw != raw_beat
         || app.cur.peph.arrangement_hover_clip != hover_clip

@@ -168,6 +168,7 @@ pub(crate) fn dispatch(
             .playhead_beat
             .is_none_or(|b| b.rem_euclid(1.0) < 0.5),
     };
+    let song = app.cur.song_doc.song();
     if f.launcher.collapsed {
         // つかみ代だけまで畳んだ状態。格子は描かないが、**ランチャー主導の行の減光は
         // 出す** — 帯を隠していても「この行はアレンジを鳴らしていない」は要る情報。
@@ -180,17 +181,19 @@ pub(crate) fn dispatch(
             if f.launcher.return_col.w > 0.0 {
                 return_col_only(hctx, f, fb);
             }
+            // 運んでいる途中で `Tab` を押して帯を畳んでも、アレンジへは落とせる。
+            drag_overlays(hctx, f, song, sessions, clip_drag, automation_clip_drag);
         });
         return;
     }
-    let tempo_map = common::audio_render::TempoMap::from_song(app.cur.song_doc.song());
+    let tempo_map = common::audio_render::TempoMap::from_song(song);
     let out = &mut response.launcher;
     ui.heavy(("arrangement_launcher", &f.id), |hctx| {
         chrome(hctx, f);
         dim_launcher_rows(hctx, f);
         head_row(hctx, f, fb, out);
         grid_rows(hctx, app, &tempo_map, f, fb, out);
-        drag_overlays(hctx, f, sessions, clip_drag, automation_clip_drag);
+        drag_overlays(hctx, f, song, sessions, clip_drag, automation_clip_drag);
         if let Some(p) = xfer.as_ref() {
             super::xfer::overlays(hctx, f, p);
         }
@@ -1088,6 +1091,7 @@ fn push_progress(hctx: &mut HeavyCtx<'_, '_, AppData>, cell: Rect, fill: Color, 
 fn drag_overlays(
     hctx: &mut HeavyCtx<'_, '_, AppData>,
     f: &ArrangementFrame<'_>,
+    song: &common::model::Song,
     sessions: &LauncherSessions,
     clip_drag: Option<&ClipDragSession>,
     automation_clip_drag: Option<&AutomationClipDragSession>,
@@ -1116,34 +1120,8 @@ fn drag_overlays(
             push_slot_ghosts(hctx, f, &slots, ghost_style(f, mode));
         }
     }
-    if let Some(sr) = sessions.live_scene_reorder.as_ref() {
-        // **preview と commit は同じ閾値を使う** (`geometry::REORDER_DRAG_THRESHOLD_PX`
-        // の doc)。押しただけで線が出ると「線は出ているのに離しても動かない」に
-        // 見える (確定は 16px 動かしてから)。
-        let dx = sr.last_mouse.0 - sr.anchor_mouse.0;
-        let dy = sr.last_mouse.1 - sr.anchor_mouse.1;
-        if (dx * dx + dy * dy).sqrt() < REORDER_DRAG_THRESHOLD_PX {
-            return;
-        }
-        // 落とし先の縦線 (commit と同じ `drop_scene_index` を通すので指す位置 = 着地位置)。
-        //
-        // **帯でクリップする。** `drag_overlays` は `with_clip_rect` の外で呼ばれ、
-        // `push_filled_rect` は `clip_rect: None` なので、そのまま積むと線が帯の外へ出る
-        // — 横スクロール中にポインタをヘッダ側へ引くと `col_x` が負方向へ回り、
-        // トラックヘッダ列や widget の左外に縦線が立つ (`push_slot_ghosts` は
-        // 既に `with_clip_rect(grid, ..)` を張っているのに、ここだけ非対称だった)。
-        let idx = drag::drop_scene_index(f, sr.last_mouse.0);
-        let x = f.launcher.col_x(idx);
-        let line = Rect {
-            x: x - f.style.reorder_drop_indicator_h * 0.5,
-            y: f.launcher.head.y,
-            w: f.style.reorder_drop_indicator_h,
-            h: f.launcher.pane.h,
-        };
-        let pane = f.launcher.pane;
-        hctx.with_clip_rect(pane, |hctx| {
-            push_filled_rect(hctx, line, f.style.reorder_drop_indicator);
-        });
+    if let Some(sd) = sessions.live_scene_drag.as_ref() {
+        super::scene_drag::overlay(hctx, f, song, sd);
     }
     if let Some(cd) = sessions.live_cell_drag.as_ref() {
         let dx = cd.last_mouse.0 - cd.anchor_mouse.0;
@@ -1180,35 +1158,33 @@ fn drag_overlays(
     }
 }
 
-/// アレンジのレーン上の着地先にゴーストを敷く (r.md #123)。
-///
-/// x / 幅は **クリップと同じ写像** (`f.view.start_beat` 原点 × `zoom_x_px_per_beat`)、
-/// 縦はクリップと同じインセット (`cell_rect` の `+2 / -4`)。長さは運ぶセルの
-/// `len_beats` (= 落としたクリップの長さ)。
+/// アレンジのレーン上の着地先にゴーストを敷く (r.md #123)。長さは運ぶセルの `len_beats` (= 落としたクリップの長さ)。
 fn push_arranger_ghosts(
     hctx: &mut HeavyCtx<'_, '_, AppData>,
     f: &ArrangementFrame<'_>,
     drops: &[CellToClipDrop],
+    style: (Color, Color),
+) {
+    let ghosts = drops.iter().filter_map(|d| {
+        let row = f.rows.iter().find(|r| r.key == d.to_row).copied()?;
+        let cell = f.launcher_view.rows.get(&d.from.row).and_then(|r| r.cells.get(&d.from.scene_id));
+        Some((row, d.to_start_beat, cell.map_or(0.0, |c| c.len_beats)))
+    });
+    push_lane_ghosts(hctx, f, ghosts, style);
+}
+
+/// アレンジのレーンの `(行, 開始拍, 長さ)` にゴーストを敷く (矩形はクリップと同じ式)。
+pub(super) fn push_lane_ghosts(
+    hctx: &mut HeavyCtx<'_, '_, AppData>,
+    f: &ArrangementFrame<'_>,
+    ghosts: impl Iterator<Item = (ArrangementRow, f64, f64)>,
     (fill, border): (Color, Color),
 ) {
     let lanes = f.lanes;
-    let ppb = f64::from(f.zoom_x_px_per_beat);
     hctx.with_clip_rect(lanes, |hctx| {
-        for d in drops {
-            let Some(row) = f.rows.iter().find(|r| r.key == d.to_row) else {
-                continue;
-            };
-            let len_beats = f
-                .launcher_view
-                .rows
-                .get(&d.from.row)
-                .and_then(|r| r.cells.get(&d.from.scene_id))
-                .map_or(0.0, |c| c.len_beats);
-            let x0 = f64::from(lanes.x) + (d.to_start_beat - f.view.start_beat) * ppb;
-            #[allow(clippy::cast_possible_truncation)]
-            let (x, w) = (x0 as f32, (len_beats * ppb).max(2.0) as f32);
-            let top = layout::row_screen_top(f, row);
-            let r = Rect { x, y: top + 2.0, w, h: (row.height - 4.0).max(2.0) };
+        for (row, start_beat, len_beats) in ghosts {
+            let body = Rect { y: layout::row_screen_top(f, &row), h: row.height, ..lanes };
+            let r = automation_clip_rect(body, f.view, start_beat, len_beats, f.style);
             if r.x + r.w < lanes.x || r.x > lanes.x + lanes.w {
                 continue;
             }

@@ -101,6 +101,10 @@ name = "follow_global_smoke"
 required-features = ["script"]
 
 [[test]]
+name = "launcher_scene_drop_smoke"
+required-features = ["script"]
+
+[[test]]
 name = "clip_label_display_smoke"
 required-features = ["script"]
 

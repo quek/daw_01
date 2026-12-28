@@ -738,9 +738,9 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 None => CursorIcon::Default,
             };
             ui.set_cursor(cursor);
-        } else if let Some(cursor) = press_ruler::cursor(&view, ruler, loop_drag_session, pointer.pos) {
+        } else if let Some(cursor) = press_ruler::cursor(&view, ruler, loop_drag_session, ui.hover_pos()) {
             ui.set_cursor(cursor);
-        } else if let Some((cx, cy)) = pointer.pos
+        } else if let Some((cx, cy)) = ui.hover_pos()
             && let Some(cursor) =
                 note_hover_cursor(visible, view, grid, cx, cy, style.resize_handle_px)
         {

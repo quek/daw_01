@@ -836,10 +836,8 @@ pub struct ArrangementResponse {
     pub hovered_clip: Option<ClipKey>,
     pub hovered_zone: Option<ClipDragKind>,
     pub dragging: Option<ClipDragKind>,
-    /// 端オートスクロールの対象になるドラッグ (`arrangement_edge_scroll_axes` が `Some` を
-    /// 返す session) が進行中か。caller は再生追従をこの間だけ止める
-    /// (`ui_ephemeral.arrange_drag_active`)。
-    pub edge_scroll_drag: bool,
+    /// 再生追従を止めるドラッグが進行中か (対象は `run.rs` の算出箇所)。caller が `peph.arrange_drag_active` に写す。
+    pub follow_paused_by_drag: bool,
     /// `docs/plan_project_tabs.md` §5.6: 別タブへ持ち込める drag (クリップ Move /
     /// トラック並べ替え) が生きているか。caller が `peph.arrange_xfer_drag_active` に写す。
     pub xfer_drag_active: bool,
@@ -976,7 +974,7 @@ impl Default for ArrangementResponse {
             hovered_clip: None,
             hovered_zone: None,
             dragging: None,
-            edge_scroll_drag: false,
+            follow_paused_by_drag: false,
             xfer_drag_active: false,
             selection_changed: false,
             clicked_at_track_beat: None,
@@ -1962,7 +1960,7 @@ pub(crate) struct ArrangementState {
     /// 端スクロールは「press からここまでの移動が `ACTIVATE_PX` 以上」 のときのみ発火させ、端近くの
     /// clip を click-and-hold しただけで view が動くのを防ぐ (実 DAW は実ドラッグで初めて端スクロール)。
     edge_scroll_press: Option<(f32, f32)>,
-    /// r.md #87: クリップランチャー帯の drag session 群 (帯幅 / 列幅 / 列の並べ替え /
+    /// r.md #87: クリップランチャー帯の drag session 群 (帯幅 / 列幅 / シーンの見出し /
     /// セルの移動 / 押しっぱなしのボタン)。 帯の session は 5 種あるので、
     /// `ArrangementState` を 5 フィールド太らせず 1 つの束にまとめて持つ。
     pub(crate) launcher: launcher::LauncherState,
@@ -1995,7 +1993,7 @@ impl ArrangementState {
             || self.section_drag.is_some()
             || self.launcher.pane_width_drag.is_some()
             || self.launcher.col_width_drag.is_some()
-            || self.launcher.scene_reorder.is_some()
+            || self.launcher.scene_drag.is_some()
             || self.launcher.cell_drag.is_some()
     }
 }
