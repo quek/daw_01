@@ -335,7 +335,7 @@ impl Synth {
         &self.ended[..self.n_ended]
     }
 
-    /// いまの中身 (画面が出ているときだけ、buffer の終わりに呼ばれる)。
+    /// いまの中身 (読む側 = 画面か書き出しがいるときだけ、buffer の終わりに呼ばれる)。
     pub fn view(&self) -> Fm4View {
         let mut view = Fm4View::default();
         for (i, v) in self.voices.iter().enumerate().filter(|(_, v)| v.is_note()) {

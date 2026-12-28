@@ -51,7 +51,7 @@ impl AppData {
     /// `device_id` が内蔵 FM シンセか。
     #[must_use]
     pub fn is_fm4(&self, device_id: u64) -> bool {
-        self.plugin_node(device_id).is_some_and(|(p, _)| p.plugin_id == common::plugin_db::BUILTIN_ID_FM4)
+        self.plugin_node(device_id).is_some_and(|(p, _)| p.is_fm4())
     }
 
     /// `device_id` の画面を daw_gui 自身が描くなら、その種類。`None` の窓はプラグインのエディタ。

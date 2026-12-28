@@ -623,7 +623,7 @@ pub fn bootstrap_subprocess(profile: RunProfile, device_config: AudioDeviceConfi
         common::device_scope_bridge::DeviceScopeBridgeHandle::create(&session.device_scope_shmem_id)
             .context("failed to create device scope shmem")?,
     );
-    // 鳴っている FM4 の中身 (daw_plugin_host が書き、テレメトリポーラが読む)。
+    // 鳴っている FM4 の中身 (daw_plugin_host が書き、テレメトリポーラと daw_audio の書き出しが読む)。
     let fm4_view = Arc::new(
         common::fm4_view::Fm4ViewBridge::create(&session.fm4_view_shmem_id)
             .context("failed to create fm4 view shmem")?,

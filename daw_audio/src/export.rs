@@ -233,7 +233,7 @@ pub(crate) fn export_wav(
     let live_path = common::live_sidecar::sidecar_path(&path);
     let video = write_video_sidecars.then_some(VideoRecords {
         live: match &kind {
-            WavExportKind::Video { screen: Some(eqs), .. } => Some((live_path.as_path(), eqs.as_slice())),
+            WavExportKind::Video { screen: Some(devices), .. } => Some((live_path.as_path(), devices)),
             _ => None,
         },
     });
@@ -606,8 +606,8 @@ struct Walk {
 /// 動画の後段のために取る記録 ([`render_loop`])。
 #[derive(Clone, Copy)]
 struct VideoRecords<'a> {
-    /// 画面の表示値の記録先と、音を録る EQ (`WavExportKind::Video::screen`)。
-    live: Option<(&'a std::path::Path, &'a [u64])>,
+    /// 画面の表示値の記録先と、図のもとを録る device (`WavExportKind::Video::screen`)。
+    live: Option<(&'a std::path::Path, &'a common::protocol::ScreenDevices)>,
 }
 
 /// buffer ごとに読み直す表 (live の notify thread が見るのと同じ wait-free の snapshot。この走査は off-RT なので
@@ -937,8 +937,9 @@ fn render_loop(
     launcher.arm_reseed();
     let live = video
         .and_then(|v| v.live)
-        .map(|(path, eqs)| {
-            LiveRecorder::create(path, eqs, write_end.saturating_sub(write_start))
+        .map(|(path, devices)| {
+            let fm4 = engine_shared.fm4_view.clone().map(|b| common::fm4_view::Fm4ViewRecorder::new(b, project.key, &devices.fm4));
+            LiveRecorder::create(path, &devices.spectra, fm4, write_end.saturating_sub(write_start))
                 .with_context(|| format!("failed to create {}", path.display()))
         })
         .transpose()?;
@@ -1595,23 +1596,90 @@ pub(crate) mod tests {
     }
 
     /// 動画の前段と同じ形で 1..3 拍を書き出し、WAV の音 (L, R の交互) を返す (記録は `path` の隣)。
-    fn export_video(song: Song, latencies: crate::graph::DeviceLatencies, path: &std::path::Path, eqs: Vec<u64>) -> Vec<f32> {
+    fn export_video(song: Song, latencies: crate::graph::DeviceLatencies, path: &std::path::Path, spectra: Vec<u64>) -> Vec<f32> {
         let project = ProjectShared::new(common::protocol::ProjectKey(1), 0);
         project.device_latencies.store(Arc::new(latencies));
+        let screen = common::protocol::ScreenDevices { spectra, fm4: Vec::new() };
+        export_screen(EngineShared::new(), project, song, path, screen, |_, _, _| {});
+        hound::WavReader::open(path).unwrap().into_samples::<f32>().map(Result::unwrap).collect()
+    }
+
+    fn export_screen(
+        engine: EngineShared,
+        project: ProjectShared,
+        song: Song,
+        path: &std::path::Path,
+        screen: common::protocol::ScreenDevices,
+        on_progress: impl FnMut(u64, u64, u64),
+    ) {
         run_export(
             path.to_path_buf(),
-            Arc::new(EngineShared::new()),
+            Arc::new(engine),
             Arc::new(project),
             song,
             BOUNCE_SR,
             common::process_data::MAX_FRAMES,
             RenderSpan::RangeCold { start_beat: 1.0, end_beat: 3.0 },
             RenderScope::Mix,
-            WavExportKind::Video { paced: false, screen: Some(eqs) },
-            |_, _, _| {},
+            WavExportKind::Video { paced: false, screen: Some(screen) },
+            on_progress,
         )
         .expect("export");
-        hound::WavReader::open(path).unwrap().into_samples::<f32>().map(Result::unwrap).collect()
+    }
+
+    /// 鳴っている FM4 の中身は、描いたブロックの終わりに載る。音が遅れて出る FM4 は、その音が WAV に載る位置に置き、頭の
+    /// ブロックに掛かるものは頭にも置く (その間のコマが無音の図にならない)。FM4 の代わりに、描き終えるたびに書く
+    /// (載るのは次のブロック)。
+    #[test]
+    fn the_sounding_fm4_is_recorded_where_it_is_heard() {
+        use common::fm4_view::{Fm4View, Fm4ViewBridge};
+        use common::live_sidecar::{LiveReader, LiveValue, sidecar_path};
+        const BLOCK: i64 = common::process_data::MAX_FRAMES as i64;
+        let sounding = |level: f32| {
+            let mut view = Fm4View { n_voices: 1, ..Fm4View::default() };
+            view.voices[0].env[0] = level;
+            view
+        };
+        // FM4 の手前に、`latency` だけ遅れるプラグインがある。
+        let recorded = |name: &str, latency: u32| {
+            let dir = bounce_temp_dir(name);
+            let (mut song, _) = bounce_source_song(&dir, 1.0, 0.0, false);
+            let (before, fm4) = (song.alloc_device_id(), song.alloc_device_id());
+            song.tracks[0].devices = [before, fm4].map(|id| common::model::Device::Plugin(unloaded_plugin(id))).into();
+            let bridge = Fm4ViewBridge::create(&format!("daw_01_fm4_{name}_{}", std::process::id())).unwrap();
+            let bridge = Arc::new(bridge);
+            let engine = EngineShared { fm4_view: Some(Arc::clone(&bridge)), ..EngineShared::new() };
+            let project = ProjectShared::new(common::protocol::ProjectKey(1), 0);
+            project.device_latencies.store(Arc::new([(before, latency)].into()));
+            let (key, path) = (project.key, dir.join("out.wav"));
+            let mut levels = [0.5, 0.25, 0.25].into_iter();
+            let host = |_, _, _| {
+                if let Some(level) = levels.next() {
+                    bridge.publish(key, fm4, || sounding(level));
+                }
+            };
+            let screen = common::protocol::ScreenDevices { spectra: Vec::new(), fm4: vec![fm4] };
+            export_screen(engine, project, song, &path, screen, host);
+            let mut got = Vec::new();
+            let mut reader = LiveReader::open(&sidecar_path(&path)).unwrap();
+            let record = |at: i64, v: LiveValue| {
+                if let LiveValue::Fm4 { id, view } = v {
+                    assert_eq!(id, fm4);
+                    got.push((at, *view));
+                }
+            };
+            reader.advance(i64::MAX, record).unwrap();
+            bridge.publish(key, fm4, || panic!("書き出しの後に中身を作った"));
+            let _ = std::fs::remove_dir_all(&dir);
+            got
+        };
+        let silent = Fm4View::default();
+        let on_time = [(2 * BLOCK, sounding(0.5)), (3 * BLOCK, sounding(0.25)), (5 * BLOCK, silent)];
+        assert_eq!(recorded("live_fm4", 0), on_time);
+        // 2 ブロックと 8 サンプル遅れる: 1 つ目は頭より前の音、2 つ目は頭のブロックの音。
+        let late = u32::try_from(2 * BLOCK + 8).unwrap();
+        let heard = [(0, sounding(0.5)), (0, sounding(0.25)), (BLOCK - 8, sounding(0.25)), (3 * BLOCK - 8, silent)];
+        assert_eq!(recorded("live_fm4_late", late), heard);
     }
 
     /// 可視化の音は、合流先に揃えた後のトラック出力 / master の和を、WAV と同じ位置に置いたもの: 遅れの違うトラックが

@@ -16,9 +16,10 @@ use bincode::config::{Configuration, Fixint, Limit, LittleEndian};
 use bincode::{Decode, Encode};
 
 use crate::audio_bridge::{LauncherRowSnapshot, NativeReadout, VoiceSnapshot};
+use crate::fm4_view::Fm4View;
 use crate::mod_plane::ModPlane;
 
-const MAGIC: u32 = 0x4c49_5632; // "LIV2"
+const MAGIC: u32 = 0x4c49_5633; // "LIV3"
 
 /// 1 件の上限。壊れた長さを信じて確保しない。
 const MAX_RECORD_BYTES: usize = 64 << 20;
@@ -36,6 +37,8 @@ pub enum LiveValue {
     LimiterGr(f32),
     /// 位置は音の終わり。
     Scope(ScopeBlock),
+    /// FM4 の中身。変わったときだけ置く。位置はブロックの終わり (WAV の頭に掛かるブロックまでのものは頭にも置く)。
+    Fm4 { id: u64, view: Box<Fm4View> },
     Song {
         voices: Vec<(u32, VoiceSnapshot)>,
         /// `(行の key, 走行状態)`。
