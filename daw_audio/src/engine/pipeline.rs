@@ -15,6 +15,7 @@ use self::slot::{BlockSlot, slot_index};
 use super::*;
 use crate::audio_worker::{Waited, buffer_period, spin_budget};
 use crate::graph::follower::FOLLOWER_LAG_TICKS;
+use crate::graph::notes::{NoteBlock, run_modulation};
 use crate::graph::prepare_block;
 use crate::graph::native::ScopeSink;
 use crate::graph::render_graph::BLOCK_SLOTS;
@@ -22,6 +23,7 @@ use crate::graph::step::{BlockEvents, BlockIo, BufferParams, LiveNotes, MasterMe
 use crate::launcher::LauncherBlock;
 use crate::mixer::{HeldJob, LiveTracks, MAX_FRAMES, TrackOut, add_into};
 use crate::mod_tick::{ModBlock, tick_of};
+use crate::sequencer::NoteClock;
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::time::{Duration, Instant};
@@ -779,7 +781,7 @@ impl ProjectRt {
         self.was_playing = playing;
         self.pipe.slots[i].index = Some(Arc::clone(&self.song_index));
         self.pipe.slots[i].launcher.rows.copy_from(self.launcher.rows());
-        self.run_mod_ticks(song, self.pipe.slots[i].playhead, n as u32, sample_rate);
+        self.run_mod_ticks(song, seq, n as u32, bpm, sample_rate);
         self.mod_tick.snapshot_into(&mut self.pipe.slots[i].mods);
         self.silence_idle_rows(i);
         self.hold_live_tracks(song, i, ctx.scope.is_some());
@@ -840,6 +842,7 @@ impl ProjectRt {
                     live: Some(&s.live_notes),
                     monitored: &s.live.monitored,
                     sampler_tap,
+                    number: seq,
                 },
                 cancelled: Some(&s.cancelled),
                 due: s.due,
@@ -875,6 +878,40 @@ impl ProjectRt {
                 run_serial(&ctx_block);
             }
         }
+    }
+
+    /// r.md #89: ブロック `seq` の変調の値面を作る (行の供給元が要るので `launcher.update` の後)。
+    fn run_mod_ticks(&mut self, song: &Song, seq: u64, frames: u32, bpm: f32, sample_rate: u32) {
+        let s = &self.pipe.slots[slot_index(seq)];
+        let block = NoteBlock {
+            song: Some(song),
+            index: &self.song_index,
+            playing: self.playing,
+            frames,
+            clock: NoteClock { first_sample: s.playhead, beat: s.beat, bpm, sample_rate },
+            transpose: 0,
+            chord_audition: Some(&self.chord_audition),
+            // 生で弾くノートはまだ無い: 描く手が足し、変調には次のブロックから効く。
+            events: BlockEvents {
+                flush_notes: s.flush_notes,
+                clear_ledger: s.clear_ledger,
+                previews: &s.previews,
+                number: seq,
+                ..BlockEvents::default()
+            },
+        };
+        // ノートを読まない曲は、前のブロックを描いている手を待たずにここへ来る。手が持っている行への参照を作らない。
+        let scratch = if self.mod_tick.plan.reads_notes() { &mut self.scratch[..] } else { &mut [] };
+        run_modulation(
+            &mut self.mod_tick,
+            song,
+            &self.cached_schedule,
+            &self.follower_maps.env_of_slot,
+            scratch,
+            self.launcher.rows(),
+            &self.recording_lanes,
+            block,
+        );
     }
 
     /// 生で弾くトラック (入力モニター中 / 録音待機 / 鍵盤で弾いた) の `Process` を札で留める。

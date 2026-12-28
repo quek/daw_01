@@ -164,7 +164,7 @@ impl ModPlan {
     /// ノート起点のソースがあるか (値面を作るのに、トラックが直前に鳴らしたノートが要る)。
     #[must_use]
     pub fn reads_notes(&self) -> bool {
-        self.nodes.iter().any(|n| n.kind.is_per_note() || n.retrigger == RetriggerMode::Note)
+        self.nodes.iter().any(|n| n.kind.is_per_note())
     }
 }
 
@@ -770,7 +770,7 @@ impl ModRuntime {
     }
 
     /// r.md #117: `Note` 起点のソースの **最新ノート** の起点を書く (global 落とし込み用。
-    /// engine が刻みごとに `PerTrackState::latest_note` から写す、 `set_follower` と同じ契約)。
+    /// engine が刻みごとに写す、 `set_follower` と同じ契約)。
     /// `None` = 鳴ったノートが無い (開始値を出す)。
     pub fn set_note_anchor(&mut self, slot: u16, anchor: Option<NoteAnchor>) {
         if let Some(v) = self.note_anchor.get_mut(usize::from(slot)) {

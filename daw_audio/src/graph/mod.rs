@@ -24,6 +24,7 @@ pub mod late_values;
 mod mix;
 pub mod native;
 mod note_delay;
+pub mod notes;
 pub mod profile;
 pub mod program;
 mod program_build;

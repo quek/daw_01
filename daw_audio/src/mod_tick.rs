@@ -52,6 +52,7 @@ use crate::launcher::render::{lane_value, phase_at_frame};
 use crate::launcher::{RowPhase, RowSourceTable};
 use crate::mixer::TrackScratch;
 use crate::mod_plan_publish::ModPlanDelivery;
+use crate::sequencer::NoteClock;
 
 /// 1 buffer で踏みうる刻みの上限 (`MAX_FRAMES / MOD_TICK_FRAMES` + 前後の端数 2)。
 /// 行 / mark の器はこの数で事前確保して RT で伸ばさない。
@@ -516,8 +517,10 @@ impl ModTickRunner {
             self.rt.set_follower(s, inputs.follower_env(s, env_tick));
             // r.md #117: ノート起点の slot だけ最新ノートを写す (他は None のまま = 使われない)。
             let node = &self.plan.nodes[slot];
-            if node.retrigger == common::model::RetriggerMode::Note {
-                self.rt.set_note_anchor(s, inputs.latest_note(node.owner_track_index));
+            // buffer の末尾の次の刻みまで評価するので、その刻みに間に合うか分からないノートは使えない。1 つ前の刻みまでの
+            // ノートを使えば、いつも揃っていて、buffer の長さに依らない。
+            if node.kind.is_per_note() {
+                self.rt.set_note_anchor(s, inputs.latest_note(node.owner_track_index, (k - 1) * i64::from(MOD_TICK_FRAMES)));
             }
         }
         let mark = self.next_mark;
@@ -690,7 +693,9 @@ pub struct TickInputs<'a> {
     pub env_of_slot: &'a [u16],
     /// トラックの並びの描画の状態。
     pub scratch: &'a [TrackScratch],
-    /// 録音中のレーン (書き出しには無い)。
+    /// `scratch` にノートを先に集めてあるブロック ([`TrackScratch::collected`]) の番号と時計。
+    pub collected: Option<(u64, NoteClock)>,
+    /// 録音中のレーン (書き出しでは空)。
     pub recording_lanes: Option<&'a RecordingLanes>,
 }
 
@@ -702,10 +707,18 @@ impl TickInputs<'_> {
         at.and_then(|&i| self.follower_hists.get(usize::from(i))).map_or(0.0, |f| f.env_at_tick(tick))
     }
 
-    /// r.md #117: `Note` 起点のソースの最新ノート = 帰属トラック `owner` の device chain 入力で最後に鳴った note-on
-    /// (無ければ `None` = 開始値)。
-    fn latest_note(self, owner: Option<u32>) -> Option<NoteAnchor> {
-        self.scratch.get(owner? as usize)?.state.latest_note
+    /// r.md #117: `Note` 起点のソースの最新ノート = 帰属トラック `owner` の device chain 入力で、`before` サンプル目より前に
+    /// 最後に鳴った note-on (無ければ `None` = 開始値)。
+    fn latest_note(self, owner: Option<u32>, before: i64) -> Option<NoteAnchor> {
+        let s = self.scratch.get(owner? as usize)?;
+        let mut latest = s.state.latest;
+        if let Some((_, clock)) = self.collected.filter(|&(number, _)| s.collected.is_some_and(|c| c.number == number)) {
+            let first = i64::try_from(clock.first_sample).unwrap_or(i64::MAX);
+            for ev in s.midi_bus_a.iter().take_while(|ev| first.saturating_add(i64::from(ev.time)) < before) {
+                latest.hear(ev, &clock);
+            }
+        }
+        latest.anchor
     }
 }
 
