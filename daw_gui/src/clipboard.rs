@@ -546,14 +546,12 @@ fn max_id_in(v: &serde_json::Value) -> u64 {
 }
 
 /// 外部 clipboard 由来の `Note` 群を sanitize (pitch 0..=127 / velocity 1..=127 / 発音確率 0..=100 /
-/// start・duration が非有限 or 負/0 のものは破棄)。既存 `paste_notes_from_json` の
-/// 値域チェックと同一。
+/// start・duration が非有限のものと、長さ 0 以下は破棄)。負の start は正当 (左端を外へ伸ばしたクリップの中身)。
 pub fn sanitize_notes(notes: Vec<Note>) -> Vec<Note> {
     notes
         .into_iter()
         .filter_map(|mut n| {
             if !n.start_beat.is_finite()
-                || n.start_beat < 0.0
                 || !n.duration_beats.is_finite()
                 || n.duration_beats <= 0.0
             {
@@ -1035,16 +1033,17 @@ mod tests {
     fn sanitize_notes_clamps_and_drops() {
         let input = vec![
             note(0.0, 1.0, 200, 200),          // pitch/vel over → clamp
-            note(-1.0, 1.0, 60, 100),          // negative start → drop
+            note(-1.0, 1.0, 60, 100),          // negative start → 残す (左へ伸ばしたクリップの中身)
             note(0.0, 0.0, 60, 100),           // zero duration → drop
             note(f64::NAN, 1.0, 60, 100),      // NaN start → drop
             note(2.0, 1.0, 60, 0),             // velocity 0 → clamp to 1
         ];
         let out = sanitize_notes(input);
-        assert_eq!(out.len(), 2);
+        assert_eq!(out.len(), 3);
         assert_eq!(out[0].pitch, 127);
         assert_eq!(out[0].velocity, 127);
-        assert_eq!(out[1].velocity, 1);
+        assert_eq!(out[1].start_beat, -1.0);
+        assert_eq!(out[2].velocity, 1);
     }
 
     #[test]
