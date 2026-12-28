@@ -2504,7 +2504,7 @@ fn 真ん中を抜かれた両断片は同じcontentを別の窓で見る() {
     assert_eq!(frags[1].content_offset_beats, 8.0, "右断片は窓が 8 拍進む");
     assert_ne!(frags[0].id, frags[1].id, "断片には別々の id が振られる");
     // 削られてできた端 (置いたクリップに接する側) は張り出しを継がない。 継ぐと、置いた
-    // クリップの頭と尻に消したはずの素材が重なって鳴る (再生側は「隣が接していれば張り出す」)。
+    // クリップの頭と尻に消したはずの素材が重なって鳴る (印は、掛けた境界の端だけのもの)。
     assert_eq!(
         [(frags[0].xfade_lead_beats, frags[0].xfade_tail_beats), (frags[1].xfade_lead_beats, frags[1].xfade_tail_beats)],
         [(0.01, 0.0), (0.0, 0.02)],

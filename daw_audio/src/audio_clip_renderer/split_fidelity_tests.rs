@@ -397,11 +397,11 @@ fn クロスフェードは隣の片を二度鳴らさず音量も落ち込ま�
     assert_eq!((clips[0].xfade_tail_beats, clips[1].xfade_lead_beats), (0.125, 0.125), "両側に半分ずつ張り出す");
     let (max, _) = difference(&reference, &render(&split_pair, &src, 4.5, 512, 0));
     assert!(max < tolerance, "分割の片のクロスフェードが分割前と最大 {max:.3e} 違う (隣の片を二度鳴らす / 境界で落ち込む)");
-    // 中身ごと伸ばしても、張り出して鳴る量はランプの張り出しと揃ったまま。
+    // 中身ごと伸ばすと、ランプも張り出しごと伸びる。
     split_pair.stretch_clip(keys[1], |c| c.length_beats = 3.0);
     let stretched = &split_pair.tracks[0].clips[1];
     let (_, fade) = stretched.fades(&split_pair.clip_contents[&stretched.content_id])[0];
-    assert_eq!((stretched.xfade_lead_beats, fade.fade_in_lead_beats, fade.fade_in_beats), (0.1875, 0.1875, 0.375));
+    assert_eq!((fade.fade_in_lead_beats, fade.fade_in_beats), (0.1875, 0.375));
 
     // 連続した素材を別々の content に置いた 2 クリップ: event の端の外に隠れた素材は無いが、source には続きがある。
     let mut adjacent = whole.clone();
@@ -421,6 +421,17 @@ fn クロスフェードは隣の片を二度鳴らさず音量も落ち込ま�
     assert!(max < tolerance, "隣り合う content のクロスフェードで最大 {max:.3e} 違う (境界で音量が落ち込んでいる)");
 }
 
+/// 値が 1 のままの素材。 出力がそのままゲインになる。
+fn constant_source() -> Arc<AudioSourceBuffer> {
+    Arc::new(AudioSourceBuffer {
+        origin: ORIGIN.into(),
+        sample_rate: ENGINE_SR,
+        channels: 2,
+        frames: 96_000,
+        samples: vec![vec![1.0; 96_000]; 2],
+    })
+}
+
 /// アレンジに描く fade の線 (`Clip::fades`) の、曲の拍 `beat` での高さ。 クリップの無い所は 0。
 fn drawn_gain(song: &Song, beat: f64) -> f32 {
     let shown = |c: &&Clip| (c.start_beat..c.start_beat + c.length_beats).contains(&beat);
@@ -434,17 +445,235 @@ fn drawn_gain(song: &Song, beat: f64) -> f32 {
     heights.sum()
 }
 
+/// 値 1 の素材 ([`constant_source`]) で鳴らした L = ゲイン。
+fn heard_gain(song: &Song, beats: f64) -> Vec<f32> {
+    render(song, &constant_source(), beats, 512, 0).into_iter().step_by(2).collect()
+}
+
+/// 鳴る音のゲインが、描いた線 ([`drawn_gain`]) と一致する。
+fn assert_heard_as_drawn(what: &str, song: &Song, beats: f64) -> Vec<f32> {
+    let heard = heard_gain(song, beats);
+    // クリップの端は 0.25 拍 (6,000 sample) の倍数にあるので、その前後は踏まない。
+    for i in (50..heard.len()).step_by(100) {
+        let beat = i as f64 / BEAT_FRAMES;
+        let drawn = drawn_gain(song, beat);
+        assert!((heard[i] - drawn).abs() < 1e-3, "{what}: 拍 {beat:.3} の音は {} で、線は {drawn}", heard[i]);
+    }
+    heard
+}
+
+/// 1 拍の sample 数 ([`BPM`] / [`ENGINE_SR`])。
+const BEAT_FRAMES: f64 = 24_000.0;
+
+fn trim_tail(song: &mut Song, key: ClipKey, length: f64) {
+    song.trim_clip(key, |c| c.length_beats = length);
+}
+
+fn trim_head(song: &mut Song, key: ClipKey, by: f64) {
+    song.trim_clip(key, |c| {
+        c.start_beat += by;
+        c.content_offset_beats += by;
+        c.length_beats -= by;
+    });
+}
+
+/// [`CLIP`] の後ろに続くクリップ。
+const NEXT: ClipKey = ClipKey { track_id: 1, clip_id: 2 };
+
+type Edit = (&'static str, fn(&mut Song));
+
+/// クロスフェードの張り出しは、境界に向かい合うランプが揃っている間だけ鳴る: 端を動かしたり隣を差し替えたりした後は
+/// 描いた線のとおりに鳴り (張り出しだけが残ると隣と二重に鳴る)、元へ戻せばクロスフェードも戻る。
+#[test]
+fn クロスフェードの張り出しは相手のランプがある間だけ鳴る() {
+    let mut song = Scene::new(event(StretchMode::Repitch, 4.0), constant_source()).song();
+    song.split_clip(CLIP, &[2.0]);
+    assert!(song.crossfade_adjacent(CLIP, NEXT, 0.25).applied, "前提: 掛かる");
+    /// 後ろを消し、fade の無い別のクリップを `start` に置く。
+    fn replace_next(s: &mut Song, start: f64) {
+        s.tracks[0].clips.retain(|c| c.id == CLIP.clip_id);
+        let plain = AudioContent { events: vec![AudioEvent { id: 1, source_id: 1, ..event(StretchMode::Repitch, 4.0) }], next_event_id: 2 };
+        let content_id = s.alloc_content(ClipContent::Audio(plain), String::new());
+        let clip = Clip { id: 3, start_beat: start, length_beats: 1.0, content_id, content_offset_beats: start, ..Clip::default() };
+        s.tracks[0].clips.push(clip);
+    }
+    let broken: [Edit; 6] = [
+        ("後ろの左端を縮めて、前を伸ばす", |s| {
+            trim_head(s, NEXT, 0.5);
+            trim_tail(s, CLIP, 2.5);
+        }),
+        ("前の右端を縮めて、後ろを伸ばす", |s| {
+            trim_tail(s, CLIP, 1.5);
+            trim_head(s, NEXT, -0.5);
+        }),
+        ("前を中身ごと伸ばす", |s| {
+            s.stretch_clip(CLIP, |c| c.length_beats = 2.5);
+        }),
+        ("後ろを別のクリップに替える", |s| replace_next(s, 2.0)),
+        ("エディタの編集で前を伸ばして別のクリップに接する", |s| {
+            replace_next(s, 3.0);
+            s.extend_clip_to(CLIP, 3.0);
+        }),
+        ("前の fade を消す", |s| {
+            s.set_clip_fade(CLIP, 0, |f| f.with_beats(FadeEdge::Out, 0.0));
+        }),
+    ];
+    for (what, edit) in broken {
+        let mut edited = song.clone();
+        edit(&mut edited);
+        let clips = &edited.tracks[0].clips;
+        assert_eq!(clips[0].song_window().1, clips[1].start_beat, "{what}: 前提: 接している");
+        assert_heard_as_drawn(what, &edited, 4.5);
+    }
+    let restored: [Edit; 2] = [
+        ("後ろの左端を縮めて戻す", |s| {
+            trim_head(s, NEXT, 0.5);
+            trim_head(s, NEXT, -0.5);
+        }),
+        ("前の右端を縮めて戻す", |s| {
+            trim_tail(s, CLIP, 1.5);
+            trim_tail(s, CLIP, 2.0);
+        }),
+    ];
+    let crossfaded = heard_gain(&song, 4.5);
+    for (what, edit) in restored {
+        let mut edited = song.clone();
+        edit(&mut edited);
+        let (max, _) = difference(&heard_gain(&edited, 4.5), &crossfaded);
+        assert!(max < 1e-3, "{what}: 最大 {max:.3e} 違う");
+    }
+}
+
+/// 境界の片側にしか素材の続きが無いクロスフェード (前がファイルの末尾で終わる / 後ろがファイルの頭から始まる) は、
+/// 続きのある側だけが張り出す。境界に触らない編集をしても、境界で音は途切れない。
+#[test]
+fn 素材が片側にしか無いクロスフェードも境界で途切れない() {
+    let half = |frames: (u64, u64)| AudioEvent {
+        source_start_frames: frames.0,
+        source_end_frames: frames.1,
+        ..event(StretchMode::Repitch, 2.0)
+    };
+    // 前と後ろの event。`true` = 前に続きがあり、後ろはファイルの頭から。
+    let pair = |tail_only: bool| {
+        let (prev, next) = if tail_only { ((0, 48_000), (0, 48_000)) } else { ((48_000, 96_000), (48_000, 96_000)) };
+        let mut song = Scene::new(half(prev), constant_source()).song();
+        let content = AudioContent { events: vec![AudioEvent { id: 1, source_id: 1, ..half(next) }], next_event_id: 2 };
+        let content_id = song.alloc_content(ClipContent::Audio(content), String::new());
+        song.tracks[0].clips.push(Clip { id: 2, start_beat: 2.0, length_beats: 2.0, content_id, ..Clip::default() });
+        song.tracks[0].next_clip_id = 3;
+        song
+    };
+    // (いつ, 何をするか): クロスフェードを掛ける前か後か。
+    let edits: [(bool, Edit); 11] = [
+        (false, ("掛けただけ", |_| {})),
+        (true, ("境界の片をエディタで割ってから掛ける", |s| {
+            s.cut_clip_contents(&[(CLIP, vec![1.5]), (NEXT, vec![0.5])]);
+        })),
+        (false, ("前を中身ごと縮める", |s| {
+            s.stretch_clip(CLIP, |c| {
+                c.start_beat = 0.5;
+                c.length_beats = 1.5;
+            });
+        })),
+        (false, ("後ろを中身ごと縮める", |s| {
+            s.stretch_clip(NEXT, |c| c.length_beats = 1.5);
+        })),
+        (false, ("前の頭に fade を付ける", |s| {
+            s.set_clip_fade(CLIP, 0, |f| f.with_beats(FadeEdge::In, 0.5));
+        })),
+        (false, ("後ろの尻に fade を付ける", |s| {
+            s.set_clip_fade(NEXT, 0, |f| f.with_beats(FadeEdge::Out, 0.5));
+        })),
+        (false, ("前を割る", |s| {
+            assert_eq!(s.split_clip(CLIP, &[1.5]).len(), 2);
+        })),
+        (false, ("後ろを割る", |s| {
+            assert_eq!(s.split_clip(NEXT, &[2.5]).len(), 2);
+        })),
+        (false, ("クリップの並びが拍の順でない", |s| s.tracks[0].clips.reverse())),
+        (false, ("後ろだけがテンポに合わせて縮む", |s| {
+            let next = s.tracks[0].clips[1].content_id;
+            let Some(ClipContent::Audio(audio)) = s.clip_contents.get_mut(&next) else { panic!("audio") };
+            audio.events[0].stretch_mode = StretchMode::Raw;
+            s.rescale_raw_clips_for_bpm(120.0, 90.0);
+            assert_eq!(s.tracks[0].clips[1].length_beats, 1.5);
+        })),
+        (false, ("後ろの右端にも続けて掛ける", |s| {
+            let third = Clip { id: 3, start_beat: 3.5, length_beats: 0.5, ..s.tracks[0].clips[1].clone() };
+            s.trim_clip(NEXT, |c| c.length_beats = 1.5);
+            s.tracks[0].clips.push(third);
+            let third = ClipKey { track_id: 1, clip_id: 3 };
+            s.unshare_clip(third);
+            assert!(s.crossfade_adjacent(NEXT, third, 0.25).applied);
+        })),
+    ];
+    for tail_only in [true, false] {
+        for (before, (what, edit)) in edits {
+            let mut song = pair(tail_only);
+            if before {
+                edit(&mut song);
+            }
+            assert!(song.crossfade_adjacent(CLIP, NEXT, 0.25).applied, "{what}: 掛かる");
+            let clips = &song.tracks[0].clips;
+            let overhang = if tail_only { (0.125, 0.0) } else { (0.0, 0.125) };
+            assert_eq!((clips[0].xfade_tail_beats, clips[1].xfade_lead_beats), overhang, "前提: 片側だけ張り出す");
+            if !before {
+                edit(&mut song);
+            }
+            // 境界は拍 2。0.125 拍 (3,000 sample) のランプの 1 sample の差は 1e-3 より小さい。
+            let heard = heard_gain(&song, 4.5);
+            for i in (1.0 * BEAT_FRAMES) as usize + 100..(3.0 * BEAT_FRAMES) as usize {
+                let step = (heard[i] - heard[i - 1]).abs();
+                assert!(step < 1e-3, "{what} (前だけ {tail_only}): 拍 {:.4} で {step} 跳ぶ", i as f64 / BEAT_FRAMES);
+            }
+        }
+    }
+}
+
+/// クロスフェードで境界の先へ鳴るのは、ランプを持つ片だけ。境界に重なっている別の片は、クリップの端で止まる。
+#[test]
+fn 境界に重なる別の片はクロスフェードに乗って漏れない() {
+    let mut song = Scene::new(event(StretchMode::Repitch, 4.0), constant_source()).song();
+    song.split_clip(CLIP, &[2.0]);
+    song.unshare_clip(CLIP);
+    song.unshare_clip(NEXT);
+    let prev = song.tracks[0].clips[0].content_id;
+    let Some(ClipContent::Audio(audio)) = song.clip_contents.get_mut(&prev) else { panic!("audio") };
+    let below = audio.events[0].clone();
+    audio.adopt_events(vec![below]);
+    assert!(song.crossfade_adjacent(CLIP, NEXT, 0.25).applied, "前提: 掛かる");
+    let heard = heard_gain(&song, 4.5);
+    let at = |beat: f64| heard[(beat * BEAT_FRAMES) as usize];
+    assert!((at(1.5) - 2.0).abs() < 1e-3, "前提: 前は 2 つ重なって鳴る ({})", at(1.5));
+    for beat in [2.01, 2.05, 2.1, 2.5] {
+        assert!((at(beat) - 1.0).abs() < 1e-3, "拍 {beat}: {} (重なる片が境界の先へ漏れている)", at(beat));
+    }
+}
+
+/// 長い fade の途中で割った片が境界に重なっていても、クロスフェードの長さはその fade の残りにはならない。
+#[test]
+fn 重なる片の長い_fade_の残りはクロスフェードに乗らない() {
+    let mut song = Scene::new(event(StretchMode::Repitch, 4.0), constant_source()).song();
+    let content_id = song.tracks[0].clips[0].content_id;
+    let Some(ClipContent::Audio(audio)) = song.clip_contents.get_mut(&content_id) else { panic!("audio") };
+    let faded = AudioEvent { fade_in_beats: 3.0, fade_out_beats: 3.0, ..audio.events[0].clone() };
+    audio.adopt_events(vec![faded]);
+    song.split_clip(CLIP, &[2.0]);
+    let before = heard_gain(&song, 4.5);
+    assert!(song.crossfade_adjacent(CLIP, NEXT, 0.25).applied, "前提: 掛かる");
+    let after = heard_gain(&song, 4.5);
+    for i in (50..after.len()).step_by(100) {
+        let beat = i as f64 / BEAT_FRAMES;
+        // ランプは境界の前後 0.125 拍。
+        if (beat - 2.0).abs() > 0.13 {
+            assert!((after[i] - before[i]).abs() < 1e-3, "拍 {beat:.3}: 掛ける前 {} / 後 {}", before[i], after[i]);
+        }
+    }
+}
+
 /// 描いた線と鳴る音は、クリップの端をどう動かしても、中身をほかのクリップと共有していても一致する。
 #[test]
 fn 描いた_fade_の線は鳴る音のゲインと一致する() {
-    // 値が 1 のままの素材なので、出力がそのままゲインになる。
-    let src = Arc::new(AudioSourceBuffer {
-        origin: ORIGIN.into(),
-        sample_rate: ENGINE_SR,
-        channels: 2,
-        frames: 96_000,
-        samples: vec![vec![1.0; 96_000]; 2],
-    });
     let faded = AudioEvent {
         fade_in_beats: 1.0,
         fade_in_curve: FadeCurve::SCurve,
@@ -453,42 +682,22 @@ fn 描いた_fade_の線は鳴る音のゲインと一致する() {
         ..event(StretchMode::Repitch, 4.0)
     };
     // 拍 0 と拍 5 に、同じ中身の 4 拍のクリップ。
-    let mut song = Scene::new(faded, Arc::clone(&src)).song();
+    let mut song = Scene::new(faded, constant_source()).song();
     let linked = Clip { id: 2, start_beat: 5.0, ..song.tracks[0].clips[0].clone() };
     song.tracks[0].clips.push(linked);
     song.tracks[0].next_clip_id = 3;
-    let sound = |song: &Song| -> Vec<f32> { render(song, &src, 12.0, 512, 0).into_iter().step_by(2).collect() };
-    let original = sound(&song);
+    let original = heard_gain(&song, 12.0);
 
-    let key = ClipKey { track_id: 1, clip_id: 1 };
-    let tail = |song: &mut Song, length: f64| {
-        song.trim_clip(key, |c| c.length_beats = length);
-    };
-    let head = |song: &mut Song, by: f64| {
-        song.trim_clip(key, |c| {
-            c.start_beat += by;
-            c.content_offset_beats += by;
-            c.length_beats -= by;
-        });
-    };
+    let tail = |song: &mut Song, length: f64| trim_tail(song, CLIP, length);
+    let head = |song: &mut Song, by: f64| trim_head(song, CLIP, by);
     let fade_out = |song: &mut Song, beats: f64| {
-        song.set_clip_fade(key, 0, |f| f.with_beats(FadeEdge::Out, beats));
+        song.set_clip_fade(CLIP, 0, |f| f.with_beats(FadeEdge::Out, beats));
     };
     let stretch = |song: &mut Song, length: f64| {
-        song.stretch_clip(key, |c| c.length_beats = length);
+        song.stretch_clip(CLIP, |c| c.length_beats = length);
     };
     let unshare = |song: &mut Song| {
-        song.unshare_clip(key);
-    };
-    let heard_as_drawn = |what: &str, song: &Song| {
-        let heard = sound(song);
-        // クリップの端は 0.25 拍 (6,000 sample) の倍数にあるので、その前後は踏まない。
-        for i in (50..heard.len()).step_by(100) {
-            let beat = i as f64 / 24_000.0;
-            let drawn = drawn_gain(song, beat);
-            assert!((heard[i] - drawn).abs() < 1e-3, "{what}: 拍 {beat:.3} の音は {} で、線は {drawn}", heard[i]);
-        }
-        heard
+        song.unshare_clip(CLIP);
     };
     type Edit<'a> = (&'a str, Box<dyn Fn(&mut Song) + 'a>);
     let edits: Vec<Edit> = vec![
@@ -523,7 +732,7 @@ fn 描いた_fade_の線は鳴る音のゲインと一致する() {
             fade_out(s, 1.0);
         })),
         ("割って、後ろの片の頭を縮める", Box::new(|s| {
-            s.split_clip(key, &[2.0]);
+            s.split_clip(CLIP, &[2.0]);
             let second = s.tracks[0].clips.iter().find(|c| c.start_beat == 2.0).expect("後ろの片").id;
             s.trim_clip(ClipKey { track_id: 1, clip_id: second }, |c| {
                 c.start_beat += 0.75;
@@ -540,7 +749,7 @@ fn 描いた_fade_の線は鳴る音のゲインと一致する() {
     for (what, edit) in edits {
         let mut edited = song.clone();
         edit(&mut edited);
-        let heard = heard_as_drawn(what, &edited);
+        let heard = assert_heard_as_drawn(what, &edited, 12.0);
         let second = 5 * 24_000..;
         assert_eq!(heard[second.clone()], original[second], "{what}: リンクしたもう 1 つのクリップの音が変わった");
     }
@@ -565,7 +774,7 @@ fn 描いた_fade_の線は鳴る音のゲインと一致する() {
                 unshare(&mut edited);
             }
             assert!(edit(&mut edited), "{what}: 動かなかった");
-            heard_as_drawn(what, &edited);
+            assert_heard_as_drawn(what, &edited, 12.0);
         }
     }
 
@@ -578,11 +787,11 @@ fn 描いた_fade_の線は鳴る音のゲインと一致する() {
         for (to_tail, to_head) in [(3.0, 0.5), (1.0, 1.25)] {
             tail(&mut back, to_tail);
             head(&mut back, to_head);
-            assert_ne!(sound(&back), original, "縮んでいる");
+            assert_ne!(heard_gain(&back, 12.0), original, "縮んでいる");
             head(&mut back, -to_head);
             tail(&mut back, 4.0);
         }
-        let (max, _) = difference(&sound(&back), &original);
+        let (max, _) = difference(&heard_gain(&back, 12.0), &original);
         assert!(max < 1e-6, "縮めて戻したら最大 {max:.3e} 違う (自分だけの中身: {own})");
     }
 }
