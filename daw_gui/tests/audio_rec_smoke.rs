@@ -153,6 +153,17 @@ fn 先読みのままモニターの音が聞こえる() {
     run_stage("ahead", &[("dir", &js_path(dir.path())), ("renderAhead", "1")]);
 }
 
+/// 録っている間に別のクリップを焼く (Bounce / オーディオの Glue) と、録音は焼き始めで終わる: オーディオも、押したままの鍵の
+/// 音も、そこまでの長さで残り、再生は続く (script が見る)。
+#[test]
+fn 録っている間に焼き始めると録音はそこで終わってクリップになる() {
+    const FRAMES: u32 = 48_000 * 120;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let wav = dir.path().join("bake.wav");
+    write_click_wav(&wav, FRAMES, 0);
+    run_stage("bake", &[("dir", &js_path(dir.path())), ("wav", &js_path(&wav)), ("wavFrames", &FRAMES.to_string())]);
+}
+
 /// 録音の位置の補正: 曲の `CLICK` フレーム目で鳴らしたクリックを LOOPBACK (出力が「入力レイテンシ + 出力
 /// レイテンシ」遅れて入力に戻る) で録ると、録れた WAV の同じフレームにクリックがある。先読みの on / off と、
 /// デバイスの 1 回が engine の作業場 (1024 フレーム) より大きい場合も同じ。

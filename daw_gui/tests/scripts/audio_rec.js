@@ -14,6 +14,7 @@
 //   loop     ループ録音: 後の周が前の周を上書きする
 //   loopback 位置の補正: 鳴らしたクリックを LOOPBACK で録り、録れた位置が曲の位置と一致する
 //   ahead    先読みのまま、モニターの音が聞こえる
+//   bake     録っている間に別のクリップを焼く (Bounce / Glue): 録音は焼き始めで終わってクリップになり、再生は続く
 //
 // 共通の引数: dir=<書いてよいフォルダ>、renderAhead=0|1 (先読み。省略 = 環境設定のまま)、
 // bufferFrames=<合成デバイスのバッファ長。省略 = 既定>、sampleRate=<合成デバイスのレート。省略 = 48000>
@@ -464,7 +465,115 @@ function stageAhead() {
   check(daw.masterPeakDbfs(300) === null, "モニターをやめても聞こえる");
 }
 
-const stages = { old: stageOld, ramp: stageRamp, loop: stageLoop, loopback: stageLoopback, ahead: stageAhead };
+// ---- 段 "bake": 録っている間に焼き始めると、録音はそこで終わる ----------------------
+// 引数: wav=<焼くクリップの WAV (48 kHz mono)>、wavFrames=<その長さ>。トラック 1 にオーディオ、トラック 2 に MIDI (鍵を押したまま) を録る。
+function stageBake() {
+  openSynthetic("ramp");
+  const frames = Number(daw.scriptArgs.wavFrames) | 0;
+  const beats = frames / 24000;
+  const event = {
+    source_id: 1,
+    event_start_in_clip_beats: 0.0,
+    event_length_beats: beats,
+    source_start_frames: 0,
+    source_end_frames: frames,
+    gain_db: 0.0,
+    pan: 0.0,
+    pitch_semitones: 0.0,
+    formant_semitones: 0.0,
+    stretch_mode: "Raw",
+    fade_in_beats: 0.0,
+    fade_out_beats: 0.0,
+    fade_in_curve: "Linear",
+    fade_out_curve: "Linear",
+    reversed: false,
+    muted: false,
+  };
+  const bakes = {
+    Bounce: () => daw.dispatchBounceInPlace(JSON.stringify({ track_id: 3, clip_id: 1 })),
+    Glue: () => {
+      daw.setTimeSelection(0.0, beats, JSON.stringify([3]));
+      daw.dispatchGlue();
+    },
+  };
+  for (const [what, bake] of Object.entries(bakes)) {
+    daw.appLoadSongJson(
+      JSON.stringify({
+        bpm: 120.0,
+        time_sig: [4, 4],
+        length_beats: beats,
+        tracks: [
+          track(1, "Rec", []),
+          track(2, "Keys", [{ id: 1, start_beat: 0.0, length_beats: 32.0, content_id: 2 }]),
+          track(3, "Bake", [{ id: 1, start_beat: 0.0, length_beats: beats, content_id: 1 }]),
+        ],
+        next_track_id: 4,
+        clip_contents: { "1": { events: [event] }, "2": { notes: [], next_note_id: 1 } },
+        next_content_id: 3,
+        audio_sources: { "1": { path: { Absolute: daw.scriptArgs.wav }, sample_rate: 48000, channels: 1, frames: frames } },
+        next_audio_source_id: 2,
+      }),
+    );
+    daw.sleepMs(1500);
+    daw.setTrackInput(1, "mono", 0);
+    daw.setTrackMonitor(1, "off");
+    daw.toggleTrackArmed(1);
+    daw.toggleTrackArmed(2);
+    // 鍵盤の音は、選んだトラックに入る。
+    daw.setSelection(JSON.stringify([{ track_id: 2, clip_id: 1 }]));
+    daw.appSeek(0);
+    daw.sleepMs(300);
+    daw.appRecord();
+    tickUntil(() => rec().live, 8000, what + ": 録音が始まらない");
+    tickFor(600);
+    daw.virtualKeyboardKey("Z", true);
+    tickFor(900);
+    const at = daw.transportState().playhead / FRAMES_PER_BEAT;
+    bake();
+    const started = rec();
+    check(!started.requested && started.status.indexOf("録音を終えました") >= 0, what + ": 焼き始め " + JSON.stringify(started));
+    // 焼いている間に鍵を離す。
+    tickFor(60);
+    daw.virtualKeyboardKey("Z", false);
+    tickUntil(
+      () => {
+        const s = rec();
+        return s.pendingTakes === 0 && s.region === null && /完了|結合しました/.test(s.status);
+      },
+      60000,
+      what + ": 焼き終わらない / 録音がクリップにならない",
+    );
+    check(rec().status.indexOf("録音を終えました") >= 0, what + ": 焼き終わりの文 " + rec().status);
+    // 再生は続く。
+    const after = daw.transportState();
+    tickFor(300);
+    check(after.playing && daw.transportState().playhead > after.playhead, what + ": 再生が止まった " + JSON.stringify(after));
+    daw.appStop();
+    tickFor(200);
+
+    const s = song();
+    const clips = recordedClips(s);
+    const note = s.clip_contents[String(s.tracks[1].clips[0].content_id)].notes[0];
+    daw.log("BAKE " + what + " at=" + at + " clips=" + JSON.stringify(clips) + " note=" + JSON.stringify(note));
+    check(clips.length === 1 && clips[0].clip.start_beat === 0, what + ": 録音のクリップ " + JSON.stringify(clips));
+    const end = clips[0].clip.length_beats;
+    check(end >= at - 0.05 && end < at + 1.0, what + ": 録音の終わり " + end + " (焼き始め " + at + ")");
+    check(
+      Math.abs(clips[0].source.frames / FRAMES_PER_BEAT - end) < 1e-6,
+      what + ": 録れた長さ " + JSON.stringify(clips[0]),
+    );
+    check(Math.abs(note.start_beat + note.duration_beats - at) < 0.5, what + ": 押したままの音 " + JSON.stringify(note));
+  }
+}
+
+const stages = {
+  old: stageOld,
+  ramp: stageRamp,
+  loop: stageLoop,
+  loopback: stageLoopback,
+  ahead: stageAhead,
+  bake: stageBake,
+};
 const stage = stages[daw.scriptArgs.stage];
 check(stage !== undefined, "unknown stage: " + daw.scriptArgs.stage);
 stage();
