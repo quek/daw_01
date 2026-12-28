@@ -145,7 +145,7 @@ pub struct TransportBlock {
     /// 同じ位置の秒表現 (= beats × 60 / bpm、sanitized)。engine は
     /// `steady_time` を設定しないので sample 由来の秒は使えない。
     pub pos_seconds: f64,
-    /// 同じ位置の sample 表現 (= seconds × sample_rate、下へ丸める)。曲の頭より前 (遅れのある所の、鳴り始める前) は負。
+    /// 同じ位置の sample 表現 (= seconds × sample_rate。ブロックの頭はサンプルの境目なので、拍から戻すときの誤差を四捨五入で落とす)。曲の頭より前 (遅れのある所の、鳴り始める前) は負。
     pub pos_samples: i64,
     /// 現在の小節 index (floor(beats / tsig_num))。
     pub bar_number: f64,
@@ -169,7 +169,7 @@ impl TransportBlock {
         let tl = t.plugin_timeline();
         let pos_beats = sanitize_pos(tl.pos_beats);
         let pos_seconds = sanitize_pos(pos_beats * 60.0 / bpm);
-        let pos_samples = (pos_seconds * sample_rate.max(0.0)).floor() as i64;
+        let pos_samples = (pos_seconds * sample_rate.max(0.0)).round() as i64;
         let tsig_num = t.tsig_num.max(1);
         let bar_number = (pos_beats / f64::from(tsig_num)).floor();
         let bar_start_beats = bar_number * f64::from(tsig_num);
@@ -370,15 +370,19 @@ mod tests {
         assert!(!b.cycle_active);
     }
 
-    /// 遅れのある所の plugin には、曲の頭の音が届くまで負の位置が渡る。小節もサンプルも 0 へ向けて切らず、下へ丸める。
+    /// 遅れのある所の plugin には、曲の頭の音が届くまで負の位置が渡る。小節は 0 へ向けて切らず、下へ丸める。サンプルは、拍から
+    /// 戻すときの誤差で 1 ずれない。
     #[test]
     fn 曲の頭より前は下へ丸める() {
         let mut c = ctx();
         c.row.pos_beats = -0.01;
         let b = TransportBlock::derive(&c, 48_000.0);
         assert_eq!((b.bar_number, b.bar_start_beats, b.pos_samples), (-1.0, -4.0, -240));
-        c.row.pos_beats = -0.000_01;
-        assert_eq!(TransportBlock::derive(&c, 48_000.0).pos_samples, -1);
+        c.bpm = 128.0;
+        for at in -5_000..5_000 {
+            c.row.pos_beats = at as f64 * (128.0 / (60.0 * 48_000.0));
+            assert_eq!(TransportBlock::derive(&c, 48_000.0).pos_samples, at);
+        }
     }
 
     /// r.md #87: ランチャーで撃った行の plugin は **セルの窓**で動く。位置だけ
