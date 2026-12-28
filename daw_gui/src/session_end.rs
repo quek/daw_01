@@ -16,7 +16,8 @@
 //!
 //! event loop がまだ無い (起動途中 / 窓の無い `--script`) ときと、**終了シーケンスに入った後**の要求 (固まった
 //! 終了シーケンスからの逃げ口) は待たずにプロセスを終える。未保存の確認を出している間の要求は確認に合流し
-//! (`AppData::request_quit` が重ねて開かない)、確認を Cancel したら次の要求でまた確認が出る。子は親の死で終わる
+//! (`AppData::request_quit` が重ねて開かない)、確認を Cancel したら次の要求でまた確認が出る。event loop がエラーで
+//! 終わった後の要求は、控えを書く時間 ([`arm_backstop`] が上限を持つ) を残すために見送る。子は親の死で終わる
 //! (`crate::job` の PDEATHSIG。子孫は残りうる)。
 //!
 //! 待たずに終えるときと、期限を過ぎた終了シーケンスの最後は [`terminate_now`] (`_exit(2)`) で終える。普通の
@@ -119,16 +120,19 @@ pub fn install(proxy: AppEventSender) {
 }
 
 /// 終了シーケンス (`AppData::begin_shutdown`) に入った。以後の終了シグナルは待たずにプロセスを終える。
-///
-/// main thread が片付けの途中で何かを待ったまま戻らなくても、期限 + [`CLEANUP_GRACE`] で終える。窓が無い (`--script` /
-/// テスト) ときは見張らない: 終わった後もプロセスは続き、終了コードは呼び出し側が決める。
 pub fn shutdown_began(exit_code: u8) {
     SHUTTING_DOWN.store(true, Ordering::Release);
+    arm_backstop(exit_code, crate::shutdown::DRAIN_TIMEOUT);
+}
+
+/// main thread が片付けの途中で何かを待ったまま戻らなくても、今から `limit` + [`CLEANUP_GRACE`] でプロセスを終える。窓が無い
+/// (`--script` / テスト) ときは見張らない: 終わった後もプロセスは続き、終了コードは呼び出し側が決める。
+pub fn arm_backstop(exit_code: u8, limit: Duration) {
     if PROXY.get().is_none() {
         return;
     }
     let watch = move || {
-        std::thread::sleep(crate::shutdown::DRAIN_TIMEOUT + CLEANUP_GRACE);
+        std::thread::sleep(limit + CLEANUP_GRACE);
         terminate_now(if exit_code == 0 { EXIT_STUCK } else { i32::from(exit_code) }, || {
             tracing::error!("shutdown is stuck past its deadline; exiting without the remaining cleanup");
         });

@@ -57,7 +57,7 @@ impl AppData {
     }
 
     /// 保留中のガード意図を全部捨てる (置き換えの前段)。
-    fn clear_pending_guards(&mut self) {
+    pub(crate) fn clear_pending_guards(&mut self) {
         self.ui_ephemeral.dirty_guard = None;
         self.ui_ephemeral.guard_after_save = None;
         // 保留は **タブごと** なので全部落とす (`docs/plan_project_tabs.md` §5.1)。
