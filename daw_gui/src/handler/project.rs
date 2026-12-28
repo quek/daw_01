@@ -668,7 +668,7 @@ impl AppData {
         // 重なっていたクリップを上書き規則で解消していたら、中身が変わって
         // いるので正直に `*` を立てる (`docs/plan_range_selection.md` §6.4)。
         let overlaps_resolved = loaded.overlaps_resolved;
-        // 置き換えられる Untitled (pristine) が未保存の間に持っていた autosave / 置き場を片付ける (引き継ぐ置き場は無い)。
+        // 置き換えられる Untitled (pristine) が未保存の間に持っていた autosave / 置き場を片付ける。
         self.install_song(loaded, Some(path.clone()), None, overlaps_resolved);
         if overlaps_resolved {
             self.ui_ephemeral.status_message =
@@ -679,7 +679,7 @@ impl AppData {
     }
 
     /// 読み込んだ曲を今のタブに据える (Open と復元の共通部)。`file_path` は据えた後の保存先 (無ければ未保存)、
-    /// `adopted` は引き継ぐ未保存の置き場、`dirty` は据えた直後から `*` を付けるか (読み込みで中身を直した / 復元)。
+    /// `adopted` は引き継ぐ recovery の置き場 (保存先があれば、印のある置き場をここで引き継ぐ)、`dirty` は据えた直後から `*` を付けるか (読み込みで中身を直した / 復元)。
     pub(crate) fn install_song(
         &mut self,
         loaded: common::project::LoadedProject,
@@ -688,6 +688,8 @@ impl AppData {
         dirty: bool,
     ) {
         let common::project::LoadedProject { mut song, view, loop_region, hidden_automation_lanes, .. } = loaded;
+        let marked = file_path.as_deref().and_then(|daw| self.take_over_marked_place(&mut song, daw));
+        let adopted = adopted.or(marked);
         song.ensure_ids();
         Self::migrate_legacy_vocal_tracks(&mut song);
         // 別プロジェクトへの丸ごと差し替えなので、現プロジェクトの plugin と

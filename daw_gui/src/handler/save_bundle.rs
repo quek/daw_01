@@ -2,15 +2,17 @@
 //! (`crate::media_bundle`)。 `begin_save` (plugin state の回収) は `project.rs`、
 //! こちらは凍結済み snapshot を受け取ってからの後半。
 //!
+//! serialize の前に、 未保存の置き場へ「この曲が使っている」と印を付ける (`crate::unsaved_place`)。
+//!
 //! 順序 (どれも serialize 成功が前提):
 //! 1. 未保存の置き場 → bundle の運搬を commit (snapshot 由来。 自分の置き場は move、
-//!    別の文書の置き場は copy。 Song が凍っている間は自分の置き場も copy)
+//!    別の文書の置き場は copy。 Song が凍っている間と、 別のフォルダの曲も使っているときは自分の置き場も copy)
 //! 2. Save As なら旧 bundle の参照ファイルを新 bundle へ複製
 //! 3. live と undo / redo 全段の path も bundle 相対へ書き換え (履歴側の
 //!    `Absolute(cache)` を残すと Undo で音源を見失う)。 運べなかったものは置き場を指したまま残す
 //! 4. file_path 確定 (運び切れなければ未保存のまま) → autosave 掃除 → recent 更新
-//! 5. bundle 内の未参照ファイルをゴミ箱へ (書いた snapshot + live + 履歴 + 進行中 render の予約が「参照」)
-//! 6. 何も指さなくなった未保存の置き場を消す
+//! 5. bundle 内の未参照ファイルをゴミ箱へ (書いた snapshot + live + 履歴 + 進行中の render と録音の書き先が「参照」)
+//! 6. 何も指さなくなった未保存の置き場を消す (印の付いた曲がまだ要れば残す)
 //! 7. audio engine へ新 project_dir + song を流す
 
 use std::collections::HashSet;
@@ -41,43 +43,55 @@ impl AppData {
     /// 実体は移さずに複製する (移すと live が指す実体が消える)。 残った参照は sidecar の autosave の前
     /// ([`Self::settle_unsaved_place_of_saved_doc`]) か次の保存で運ぶ。 書き換えられるときは運ぶものが無くても
     /// `normalize_song` を通す — epoch が進み、 保存の最後の `flush_song_sync` が新しい project_dir を engine へ届ける。
-    fn migrate_doc_into_bundle(&mut self, project_dir: &Path, failures: &mut Vec<TransferFailure>) {
+    ///
+    /// `keep_sources` = [`Self::must_keep_place_files`]。
+    fn migrate_doc_into_bundle(&mut self, project_dir: &Path, keep_sources: bool, failures: &mut Vec<TransferFailure>) {
         let unsaved = self.ui_prefs.app_dirs.clone().map(|d| (d, self.cur.song_doc.unsaved.id()));
-        let frozen = self.offline_render_busy();
-        if !frozen {
+        if !self.offline_render_busy() {
             self.normalize_song(|song| {
                 if let Some((dirs, own)) = &unsaved {
-                    media_bundle::migrate_unsaved(song, project_dir, dirs, *own, false, failures);
+                    media_bundle::migrate_unsaved(song, project_dir, dirs, *own, keep_sources, failures);
                 }
             });
         }
         if let Some((dirs, own)) = &unsaved {
             self.cur.song_doc.rewrite_history(|song| {
-                media_bundle::migrate_unsaved(song, project_dir, dirs, *own, frozen, failures);
+                media_bundle::migrate_unsaved(song, project_dir, dirs, *own, keep_sources, failures);
             });
         }
+    }
+
+    /// `project_dir` へ運ぶとき、 自分の置き場の実体も移さずに複製するか: Song が凍っていて live が置き場を指し続ける /
+    /// 別のフォルダの曲も使っている (Save As の元。 移すと、 その曲と控えが実体を見失う)。
+    fn must_keep_place_files(&self, project_dir: &Path) -> bool {
+        let place = &self.cur.song_doc.unsaved;
+        let elsewhere = |m: &crate::unsaved_place::Mark| m.daw.parent() != Some(project_dir);
+        let shared = |dirs| crate::unsaved_place::marks(dirs, place.id()).map_or(true, |m| m.iter().any(elsewhere));
+        self.offline_render_busy() || (place.is_claimed() && self.ui_prefs.app_dirs.as_ref().is_some_and(shared))
     }
 
     /// 保存済みの文書がまだ未保存の置き場を指していれば、 bundle へ運んで何も指さなくなった置き場を消す。
     /// 指したまま残るのは、 保存で運べなかったとき / オフライン描画中の保存で live を書き換えられなかったとき /
     /// 未保存の間に始めた Bounce・Glue が保存の後に焼き上がったとき。
     ///
-    /// **sidecar の autosave を書く前に呼ぶ** (`maybe_autosave`)。 置き場を残す持ち主の記録は起動中のロックと
-    /// recovery_dir の autosave だけ (`crate::unsaved_place`) で、 sidecar はそれにならない — sidecar に置き場の
-    /// パスを書いたまま落ちると、 次の起動の掃除が置き場を消し、 復元した文書の音源が無くなる。 Song が凍っている
-    /// 間は live を書き換えられないので運ばない。
-    pub(crate) fn settle_unsaved_place_of_saved_doc(&mut self) {
-        let (Some(dir), Some(dirs)) = (self.project_dir(), self.ui_prefs.app_dirs.clone()) else { return };
+    /// **sidecar の autosave / 退避する控えを書く前に呼ぶ**。 Song が凍っている間は live を書き換えられないので運ばない。
+    /// 運べずに残った置き場には印を付ける (`crate::unsaved_place`)。 `Err` = 付けられなかった。
+    pub(crate) fn settle_unsaved_place_of_saved_doc(&mut self) -> std::io::Result<()> {
+        let (Some(dir), Some(dirs)) = (self.project_dir(), self.ui_prefs.app_dirs.clone()) else { return Ok(()) };
         // 置き場を指す参照があるのは、 このプロセスが置き場へ書いた / 引き継いだ文書だけ。
         if !self.cur.song_doc.unsaved.is_claimed() {
-            return;
+            return Ok(());
         }
         if !self.offline_render_busy() && self.doc_references_inside(&self.own_unsaved_place_dirs(&dirs)) {
             let mut failures = Vec::new();
-            self.migrate_doc_into_bundle(&dir, &mut failures);
+            self.migrate_doc_into_bundle(&dir, self.must_keep_place_files(&dir), &mut failures);
             Self::report_transfer_failures(&failures, &mut self.ui_ephemeral.status_message);
         }
-        self.release_unsaved_place_if_unreferenced();
+        self.release_unsaved_place_if_unreferenced(None);
+        match self.cur.song_doc.file_path.clone() {
+            Some(daw) => self.mark_unsaved_place(&daw).map(|_| ()),
+            None => Ok(()),
+        }
     }
 
     fn report_transfer_failures(failures: &[TransferFailure], status: &mut String) {
@@ -127,8 +141,15 @@ impl AppData {
         // 現在の表示状態を同梱して保存する (snapshot は楽曲のみ凍結、
         // view は presentation なので保存実行時の live を採るので十分)。
         let view = self.snapshot_view_state();
+        // ここから運び終えるまでに落ちるか、 運べなければ、 書いた曲の素材は置き場にしか無い。
+        // 印を付けられなくても保存は続ける (付くまで置き場は消さない)。
+        let marked = self.mark_unsaved_place(&path).unwrap_or(true);
         if let Err(e) = common::project::save_project(&path, &snapshot, Some(&view)) {
             tracing::error!(error = ?e, path = %path.display(), "failed to save project");
+            if let (Some(dirs), true) = (self.ui_prefs.app_dirs.as_ref(), marked) {
+                let mark = crate::unsaved_place::Mark { project_id: snapshot.project_id, daw: path };
+                self.cur.song_doc.unsaved.unmark(dirs, &mark);
+            }
             self.ui_ephemeral.status_message = format!("保存に失敗しました: {e}");
             // 保存失敗 → 操作を実行しない (データ損失回避)。 保留操作はクリアして、
             // state 待ちのたびに再保存が走り続ける無限ループを防ぐ。
@@ -140,8 +161,9 @@ impl AppData {
         // ファイルを move (plan を commit)、 次に live / 履歴を migrate して
         // ProjectRelative + 自己完結にする (plan 済みファイルは dst.exists で
         // dedup、 live 固有 source があれば move)。 Song が凍っていて live を書き換えられない
-        // 間は移さずに複製する (`migrate_doc_into_bundle` の doc)。
-        let mut failures = media_bundle::commit_transfers(&moves, self.offline_render_busy());
+        // 間と、 別のフォルダの曲も使っているときは、 移さずに複製する (`must_keep_place_files`)。
+        let keep_sources = self.must_keep_place_files(&dir);
+        let mut failures = media_bundle::commit_transfers(&moves, keep_sources);
         // Save As (保存先フォルダが変わった): 旧 bundle の参照ファイルを新 bundle へ
         // 複製する。 live と履歴の `ProjectRelative` はこの時点ではまだ旧 bundle 相対
         // なので、 file_path を差し替える **前** に旧 dir を読む。
@@ -154,7 +176,7 @@ impl AppData {
         // (下の live migration は「保存完了処理の正規化」 で epoch を進める
         // ため、 記録後に行う)。
         let edited_since_snapshot = self.cur.song_doc.edit_epoch() != snap_epoch;
-        self.migrate_doc_into_bundle(&dir, &mut failures);
+        self.migrate_doc_into_bundle(&dir, keep_sources, &mut failures);
         // serialize 成功時のみ file_path を確定する (旧契約)。
         self.cur.song_doc.file_path = Some(path.clone());
         // 保存が現在の live 内容を含む (= round-trip 中の編集なし) なら
@@ -189,7 +211,7 @@ impl AppData {
         // 参照が全部この bundle 相対になった **後**、 engine へ流す前に行う。
         self.sweep_bundle(&dir, &path, &snapshot);
         // 未保存の間の置き場は、 中身が bundle へ移って何も指さなくなったら消す (同じく migration の後)。
-        self.release_unsaved_place_if_unreferenced();
+        self.release_unsaved_place_if_unreferenced(Some((&path, &snapshot)));
         // 運べなかった媒体は、 掃除の報告より優先して出す (文書が未保存のまま残る理由)。
         Self::report_transfer_failures(&failures, &mut self.ui_ephemeral.status_message);
         // PR6: migration (直上の normalize) で audio_sources の path が
@@ -209,7 +231,7 @@ impl AppData {
         // 再保存ループに陥らない。
         if self.guard_waits_for_cur() {
             if !failures.is_empty() {
-                // 媒体を運び切れなかった: 保留操作 (終了 / タブを閉じる) を実行すると置き場ごと消える。
+                // 媒体を運び切れなかった: 保留操作 (終了 / タブを閉じる) を実行すると、 bundle に入っていないまま気付かずに終わる。
                 // 再保存しても同じ理由で失敗し続けるので、 保存失敗と同じく保留を捨てる。
                 self.drop_guard_of_cur();
             } else if self.cur.song_doc.is_dirty() {
@@ -257,9 +279,15 @@ impl AppData {
         }
     }
 
-    /// 進行中の bounce / glue が名前を予約したファイル (絶対)。 render が書き終わるまで song に
-    /// 載らないので、 掃除 / 置き場の後始末はこれも「使用中」 に数える。
-    pub(crate) fn in_flight_render_paths(&self) -> impl Iterator<Item = &Path> + '_ {
+    /// 進行中の bounce / glue / 録音が書いているファイル (絶対)。 書き終わるまで song に載らないので、
+    /// 掃除 / 置き場の後始末はこれも「使用中」 に数える。
+    pub(crate) fn in_flight_outputs(&self) -> impl Iterator<Item = &Path> + '_ {
+        let takes = self.cur.recording.audio_takes.iter().flat_map(|t| &t.tracks);
+        self.in_flight_render_paths().chain(takes.map(|t| t.file.as_path()))
+    }
+
+    /// 進行中の bounce / glue が名前を予約したファイル (絶対)。
+    fn in_flight_render_paths(&self) -> impl Iterator<Item = &Path> + '_ {
         let bounce = self.cur.pipc.pending_clip_fx_bounce.as_ref().map(|p| p.out_path.as_path());
         let glue = self
             .cur.pipc
@@ -282,7 +310,7 @@ impl AppData {
         }
     }
 
-    /// 焼き終えた WAV `out` を、いま `source` が指す場所へ合わせる。bundle 相対の参照は、焼いている間に別のフォルダへ
+    /// 焼き終えた / 録り終えた WAV `out` を、いま `source` が指す場所へ合わせる。bundle 相対の参照は、焼いている / 録っている間に別のフォルダへ
     /// Save As すると別の場所を指す (Save As が複製するのは song に載った参照だけ) ので、実体を移す。
     pub(crate) fn settle_render_output(
         &self,
@@ -295,29 +323,35 @@ impl AppData {
             .map_or(Ok(()), std::fs::create_dir_all)
             // 別の filesystem なら rename できない。
             .and_then(|()| std::fs::rename(&*out, &now).or_else(|_| std::fs::copy(&*out, &now).map(drop)));
-        moved.map_err(|e| format!("焼いた WAV を {} へ移せません: {e}", now.display()))?;
+        moved.map_err(|e| format!("WAV を {} へ移せません: {e}", now.display()))?;
         *out = now;
         Ok(())
     }
 
-    /// [`Self::in_flight_render_paths`] のうち bundle 内のもの (project-relative)。
-    fn in_flight_render_outputs(&self, project_dir: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    /// [`Self::in_flight_outputs`] のうち bundle 内のもの (project-relative)。
+    fn in_flight_bundle_outputs(&self, project_dir: &Path) -> impl Iterator<Item = PathBuf> + '_ {
         let dir = project_dir.to_path_buf();
-        self.in_flight_render_paths()
+        self.in_flight_outputs()
             .filter_map(move |abs| abs.strip_prefix(&dir).ok().map(Path::to_path_buf))
     }
 
     /// bundle 内の未参照ファイルをゴミ箱へ送る。 「参照」 = 書いた `snapshot` + live + undo / redo 全段 +
-    /// 進行中 render の予約 + 復元か破棄をまだ選んでいない控え。 読めない控え (新しい版で書かれた等) があれば、
+    /// 進行中の render と録音の書き先 + 復元か破棄をまだ選んでいない控え。 読めない控え (新しい版で書かれた等) があれば、
     /// 何を参照しているか分からないので見送る。 同じフォルダに別 project があれば見送る。 `snapshot` を数えるのは、 live を
     /// 書き換えられなかった保存 (オフライン描画中) では、 保存したファイルだけが bundle の複製を指すから。
     fn sweep_bundle(&mut self, project_dir: &Path, project_file: &Path, snapshot: &Song) {
         let mut keep = self.bundle_refs(project_dir);
         media_bundle::collect_bundle_refs(snapshot, project_dir, &mut keep);
-        keep.extend(self.in_flight_render_outputs(project_dir));
+        keep.extend(self.in_flight_bundle_outputs(project_dir));
         for kept in common::recovery::scan_kept_sidecars(project_file) {
             match common::project::load_project(&kept) {
-                Ok(loaded) => media_bundle::collect_bundle_refs(&loaded.song, project_dir, &mut keep),
+                Ok(mut loaded) => {
+                    // 置き場から運ばれた素材は、 復元で bundle の方へ向け直される。
+                    if let Some(dirs) = self.ui_prefs.app_dirs.as_ref() {
+                        media_bundle::relink_to_bundle(&mut loaded.song, project_dir, dirs);
+                    }
+                    media_bundle::collect_bundle_refs(&loaded.song, project_dir, &mut keep);
+                }
                 Err(e) => {
                     let error = format!("{e:#}");
                     tracing::info!(%error, path = %kept.display(), "bundle sweep skipped: unreadable kept autosave");

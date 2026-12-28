@@ -251,7 +251,7 @@ pub struct SongDoc {
     pub last_autosave: Instant,
     /// この文書が per-user データフォルダに持つもの (未保存の間の autosave
     /// `recovery/<id>.autosave.daw` と、取り込んだ素材の置き場) の名前と持ち主の記録
-    /// (`crate::unsaved_place`)。 recovery から復元すると、その recovery の id を引き継ぐ。
+    /// (`crate::unsaved_place`)。 recovery から復元するか、印のある曲を開くと、その id を引き継ぐ。
     pub unsaved: crate::unsaved_place::UnsavedPlace,
 }
 
