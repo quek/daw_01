@@ -118,6 +118,8 @@ fn 空の範囲の編集は曲を変更済みにしない() {
         let state = app.cur.song_doc.edit_epoch();
         app.handle_event(event.clone());
         assert_eq!(app.cur.song_doc.edit_epoch(), state, "{event:?}");
+        app.copy_time_range(4.0, 8.0, 4.0, &[(1, 1)], false);
+        assert_eq!(app.cur.song_doc.edit_epoch(), state, "複製");
     }
 }
 
