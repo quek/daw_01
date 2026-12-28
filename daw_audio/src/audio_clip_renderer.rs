@@ -23,7 +23,7 @@ use common::audio_render::{
     fade_envelope, pitch_factor, sample_rate_ratio, stretch_ratio_for, tempo_follow_ratio,
 };
 use common::model::{
-    AudioSourceId, Clip, ClipContent, FadeCurve, Song, StretchMode,
+    AudioSourceId, Clip, ClipContent, FadeCurve, FadeEdge, Song, StretchMode, TimedEvent,
     clamp_semitones, FORMANT_SEMITONES_LIMIT, PITCH_SEMITONES_LIMIT,
 };
 
@@ -376,16 +376,7 @@ pub fn compile_audio_schedule(
             .any(|c| c.xfade_lead_beats > 0.0 || c.xfade_tail_beats > 0.0)
             .then(|| ClipNeighbors::of(&track.clips));
         for clip in &track.clips {
-            // 隣接クリップとのクロスフェード: **隣が実在するときだけ**窓を外へ緩める。
-            // これで、クリップを動かして隣が居なくなったら `xfade_*` が残っていても
-            // 無視され、stale な音漏れが起きない (`Clip::xfade_lead_beats` の doc)。
-            let want_lead = clip.xfade_lead_beats > 0.0;
-            let want_tail = clip.xfade_tail_beats > 0.0;
-            let (s0, e0) = clip.song_window();
-            let has_prev = want_lead && neighbors.as_ref().is_some_and(|n| ClipNeighbors::touches(&n.ends, s0, clip.id));
-            let has_next = want_tail && neighbors.as_ref().is_some_and(|n| ClipNeighbors::touches(&n.starts, e0, clip.id));
-            let lead = if has_prev { clip.xfade_lead_beats.max(0.0) } else { 0.0 };
-            let tail = if has_next { clip.xfade_tail_beats.max(0.0) } else { 0.0 };
+            let xfade = neighbors.as_ref().map_or((0.0, 0.0), |n| n.crossfade(song, clip));
             push_clip_events(
                 &mut schedule,
                 song,
@@ -393,7 +384,7 @@ pub fn compile_audio_schedule(
                 track_idx,
                 clip,
                 engine_sample_rate,
-                ClipPlacement { cell_clip_id: 0, xfade: (lead, tail), transposable, follows_chords, chord_tempo },
+                ClipPlacement { cell_clip_id: 0, xfade, transposable, follows_chords, chord_tempo },
             );
         }
         // r.md #87: ランチャーのセルも同じ schedule に載せる。`clip.start_beat` は
@@ -441,7 +432,7 @@ pub fn compile_audio_schedule(
 ///
 /// `cell_clip_id` は 0 = アレンジのクリップ、それ以外 = そのランチャーセルの `clip.id`。
 /// `xfade` は隣接クリップとのクロスフェードで窓の外へ鳴らし進める量 `(先頭側, 末尾側)` (拍)
-/// で、**隣が実在するときだけ**非ゼロで渡ってくる。
+/// で、**境界の両側にランプがあるときだけ**非ゼロで渡ってくる ([`ClipNeighbors::crossfade`])。
 /// `transposable` / `follows_chords` はトラックの event が移動されうるか / コードに追従するか
 /// ([`RenderedEvent::transposable`] / [`RenderedEvent::follows_chords`])。`chord_tempo` は記録を曲の拍へ写す写像
 /// (追従するアレンジのクリップだけ。セルは記録を読まないので `None`)。
@@ -454,29 +445,69 @@ struct ClipPlacement<'t> {
     chord_tempo: Option<&'t common::audio_render::TempoMap<'t>>,
 }
 
-/// トラック 1 本のアレンジのクリップの境界 `(拍, clip id)` を拍の昇順に (NaN は載せない)。隣接の突き合わせを
+/// トラック 1 本のアレンジのクリップを、終わりの拍の順と頭の拍の順に (NaN は載せない)。隣接の突き合わせを
 /// クリップ数の二乗にしない。
-struct ClipNeighbors {
-    /// 終端 `start_beat + length_beats`。
-    ends: Vec<(f64, u32)>,
-    starts: Vec<(f64, u32)>,
+struct ClipNeighbors<'a> {
+    ends: Vec<(f64, &'a Clip)>,
+    starts: Vec<(f64, &'a Clip)>,
 }
 
-impl ClipNeighbors {
-    fn of(clips: &[Clip]) -> Self {
+impl<'a> ClipNeighbors<'a> {
+    fn of(clips: &'a [Clip]) -> Self {
         let sorted = |edge: fn(&Clip) -> f64| {
-            let mut v: Vec<(f64, u32)> = clips.iter().map(|c| (edge(c), c.id)).filter(|(b, _)| !b.is_nan()).collect();
+            let mut v: Vec<(f64, &Clip)> = clips.iter().map(|c| (edge(c), c)).filter(|(b, _)| !b.is_nan()).collect();
             v.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
             v
         };
-        Self { ends: sorted(|c| c.start_beat + c.length_beats), starts: sorted(|c| c.start_beat) }
+        Self { ends: sorted(|c| c.song_window().1), starts: sorted(|c| c.start_beat) }
     }
 
-    /// `edges` に `own_id` 以外で `|境界 - beat| < 1e-6` のものがあるか。
-    fn touches(edges: &[(f64, u32)], beat: f64, own_id: u32) -> bool {
-        let lo = edges.partition_point(|&(b, _)| b - beat <= -1e-6);
-        edges[lo..].iter().take_while(|&&(b, _)| b - beat < 1e-6).any(|&(_, id)| id != own_id)
+    /// `edges` のうち、拍 `beat` にある `own` 以外のクリップ。
+    fn at(edges: &[(f64, &'a Clip)], beat: f64, own: &Clip) -> Option<&'a Clip> {
+        let lo = edges.partition_point(|&(b, _)| b - beat <= -EDGE_EPS);
+        edges[lo..].iter().take_while(|&&(b, _)| b - beat < EDGE_EPS).map(|&(_, c)| c).find(|c| c.id != own.id)
     }
+
+    /// 隣とのクロスフェードで、`clip` を窓の外へ鳴らし進める量 `(頭の手前, 末尾の先)`。
+    ///
+    /// 鳴らすのは、**境界で向かい合うランプが両側に残っているときだけ**。`Clip::xfade_*` は掛けた印で、端を動かす・隣を
+    /// 差し替える・fade を掛け直すなどの後も残る。印だけを見ると、覆うランプの無い所で隣と二重に鳴る。
+    fn crossfade(&self, song: &Song, clip: &Clip) -> (f64, f64) {
+        let (start, end) = clip.song_window();
+        let lead = (clip.xfade_lead_beats > 0.0)
+            .then(|| facing_ramps(song, Self::at(&self.ends, start, clip)?, clip))
+            .flatten()
+            .map_or(0.0, |(_, lead)| lead);
+        let tail = (clip.xfade_tail_beats > 0.0)
+            .then(|| facing_ramps(song, clip, Self::at(&self.starts, end, clip)?))
+            .flatten()
+            .map_or(0.0, |(tail, _)| tail);
+        (lead, tail)
+    }
+}
+
+/// 同じ端とみなす拍の差。
+const EDGE_EPS: f64 = 1e-6;
+
+/// 接している `prev` と `next` の境界を、`prev` の fade-out と `next` の fade-in が一緒に覆っていれば、境界の先・手前へ
+/// 張り出している長さ `(prev の先, next の手前)`。
+fn facing_ramps(song: &Song, prev: &Clip, next: &Clip) -> Option<(f64, f64)> {
+    let ramp = |clip: &Clip, edge: FadeEdge| {
+        let ClipContent::Audio(audio) = song.clip_contents.get(&clip.content_id)? else { return None };
+        let (window_start, window_end) = clip.content_window();
+        audio.events.iter().find_map(|e| {
+            let fade = e.fade();
+            let off = match edge {
+                FadeEdge::In => fade.span().0 - window_start,
+                FadeEdge::Out => fade.span().1 - window_end,
+            };
+            Some(fade.ramp(edge)).filter(|r| off.abs() < EDGE_EPS && r.0 > 0.0)
+        })
+    };
+    let ((out_beats, trail), (in_beats, lead)) = (ramp(prev, FadeEdge::Out)?, ramp(next, FadeEdge::In)?);
+    // 素材の足りない側は張り出さない。そのときは、相手のランプと同じ区間を覆っているはず。
+    let same_span = (out_beats - in_beats).abs() < EDGE_EPS && (trail + lead - out_beats).abs() < EDGE_EPS;
+    ((trail > 0.0 && lead > 0.0) || same_span).then_some((trail, lead))
 }
 
 fn push_clip_events(
@@ -1594,8 +1625,8 @@ mod render_tests {
             let (s0, e0) = c.song_window();
             let prev = clips.iter().any(|o| o.id != c.id && (o.start_beat + o.length_beats - s0).abs() < 1e-6);
             let next = clips.iter().any(|o| o.id != c.id && (o.start_beat - e0).abs() < 1e-6);
-            assert_eq!(ClipNeighbors::touches(&n.ends, s0, c.id), prev, "prev of {}", c.id);
-            assert_eq!(ClipNeighbors::touches(&n.starts, e0, c.id), next, "next of {}", c.id);
+            assert_eq!(ClipNeighbors::at(&n.ends, s0, c).is_some(), prev, "prev of {}", c.id);
+            assert_eq!(ClipNeighbors::at(&n.starts, e0, c).is_some(), next, "next of {}", c.id);
         }
     }
 

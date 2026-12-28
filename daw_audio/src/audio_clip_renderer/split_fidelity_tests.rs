@@ -421,6 +421,17 @@ fn クロスフェードは隣の片を二度鳴らさず音量も落ち込ま�
     assert!(max < tolerance, "隣り合う content のクロスフェードで最大 {max:.3e} 違う (境界で音量が落ち込んでいる)");
 }
 
+/// 値が 1 のままの素材。 出力がそのままゲインになる。
+fn constant_source() -> Arc<AudioSourceBuffer> {
+    Arc::new(AudioSourceBuffer {
+        origin: ORIGIN.into(),
+        sample_rate: ENGINE_SR,
+        channels: 2,
+        frames: 96_000,
+        samples: vec![vec![1.0; 96_000]; 2],
+    })
+}
+
 /// アレンジに描く fade の線 (`Clip::fades`) の、曲の拍 `beat` での高さ。 クリップの無い所は 0。
 fn drawn_gain(song: &Song, beat: f64) -> f32 {
     let shown = |c: &&Clip| (c.start_beat..c.start_beat + c.length_beats).contains(&beat);
@@ -434,17 +445,81 @@ fn drawn_gain(song: &Song, beat: f64) -> f32 {
     heights.sum()
 }
 
+/// クロスフェードの張り出しは、境界に向かい合うランプが揃っている間だけ鳴る: 端を動かしたり隣を差し替えたりした後は
+/// 描いた線のとおりに鳴り (張り出しだけが残ると隣と二重に鳴る)、元へ戻せばクロスフェードも戻る。
+#[test]
+fn クロスフェードの張り出しは相手のランプがある間だけ鳴る() {
+    let src = constant_source();
+    let mut song = Scene::new(event(StretchMode::Repitch, 4.0), Arc::clone(&src)).song();
+    song.split_clip(CLIP, &[2.0]);
+    let keys = [1, 2].map(|clip_id| ClipKey { track_id: 1, clip_id });
+    assert!(song.crossfade_adjacent(keys[0], keys[1], 0.25).applied, "前提: 掛かる");
+    let sound = |song: &Song| -> Vec<f32> { render(song, &src, 4.5, 512, 0).into_iter().step_by(2).collect() };
+    let crossfaded = sound(&song);
+    let tail = |s: &mut Song, end: f64| s.trim_clip(keys[0], |c| c.length_beats = end);
+    let head = |s: &mut Song, to: f64| {
+        s.trim_clip(keys[1], |c| {
+            c.content_offset_beats += to - c.start_beat;
+            c.length_beats -= to - c.start_beat;
+            c.start_beat = to;
+        })
+    };
+    // 後ろを消し、fade の無い別のクリップを `start` に置く。
+    let replace = |s: &mut Song, start: f64| {
+        s.tracks[0].clips.retain(|c| c.id == 1);
+        let plain = AudioContent { events: vec![AudioEvent { id: 1, source_id: 1, ..event(StretchMode::Repitch, 4.0) }], next_event_id: 2 };
+        let content_id = s.alloc_content(ClipContent::Audio(plain), String::new());
+        let clip = Clip { id: 3, start_beat: start, length_beats: 1.0, content_id, content_offset_beats: start, ..Clip::default() };
+        s.tracks[0].clips.push(clip);
+    };
+    type Edit<'a> = (&'a str, bool, Box<dyn Fn(&mut Song) + 'a>);
+    let edits: [Edit; 8] = [
+        ("後ろの左端を縮めて、前を伸ばす", false, Box::new(|s| {
+            head(s, 2.5);
+            tail(s, 2.5);
+        })),
+        ("前の右端を縮めて、後ろを伸ばす", false, Box::new(|s| {
+            tail(s, 1.5);
+            head(s, 1.5);
+        })),
+        ("前を中身ごと伸ばす", false, Box::new(|s| {
+            s.stretch_clip(keys[0], |c| c.length_beats = 2.5);
+        })),
+        ("後ろを別のクリップに替える", false, Box::new(|s| replace(s, 2.0))),
+        ("エディタの編集で前を伸ばして別のクリップに接する", false, Box::new(|s| {
+            replace(s, 3.0);
+            s.extend_clip_to(keys[0], 3.0);
+        })),
+        ("前の fade を消す", false, Box::new(|s| {
+            s.set_clip_fade(keys[0], 0, |f| f.with_beats(FadeEdge::Out, 0.0));
+        })),
+        ("後ろの左端を縮めて戻す", true, Box::new(|s| {
+            head(s, 2.5);
+            head(s, 2.0);
+        })),
+        ("前の右端を縮めて戻す", true, Box::new(|s| {
+            tail(s, 1.5);
+            tail(s, 2.0);
+        })),
+    ];
+    for (what, restored, edit) in edits {
+        let mut edited = song.clone();
+        edit(&mut edited);
+        let clips = &edited.tracks[0].clips;
+        assert_eq!(clips[0].song_window().1, clips[1].start_beat, "{what}: 前提: 接している");
+        let heard = sound(&edited);
+        for i in (50..heard.len()).step_by(100) {
+            let beat = i as f64 / 24_000.0;
+            let want = if restored { crossfaded[i] } else { drawn_gain(&edited, beat) };
+            assert!((heard[i] - want).abs() < 1e-3, "{what}: 拍 {beat:.3} の音は {} (期待 {want})", heard[i]);
+        }
+    }
+}
+
 /// 描いた線と鳴る音は、クリップの端をどう動かしても、中身をほかのクリップと共有していても一致する。
 #[test]
 fn 描いた_fade_の線は鳴る音のゲインと一致する() {
-    // 値が 1 のままの素材なので、出力がそのままゲインになる。
-    let src = Arc::new(AudioSourceBuffer {
-        origin: ORIGIN.into(),
-        sample_rate: ENGINE_SR,
-        channels: 2,
-        frames: 96_000,
-        samples: vec![vec![1.0; 96_000]; 2],
-    });
+    let src = constant_source();
     let faded = AudioEvent {
         fade_in_beats: 1.0,
         fade_in_curve: FadeCurve::SCurve,

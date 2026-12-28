@@ -111,8 +111,8 @@ pub struct Clip {
     /// `fade_in_beats` / `fade_out_beats` のランプが覆うので、境界を中心に
     /// 左が下がりながら右が上がる = 真のクロスフェードになる。
     ///
-    /// **再生側は隣接クリップが実在するときだけこの値を使う** — クリップを動かして
-    /// 隣が居なくなったら値が残っていても無視されるので、stale で音が漏れない。
+    /// **クロスフェードを掛けた印** で、端を動かしたり隣を差し替えたりした後も残る。 再生側が張り出して鳴らすのは、境界で
+    /// 向かい合うランプが両側に残っているときだけで、量はランプの張り出しから採る (`audio_clip_renderer`)。
     #[serde(default, skip_serializing_if = "is_zero_f64")]
     pub xfade_lead_beats: f64,
     #[serde(default, skip_serializing_if = "is_zero_f64")]
@@ -438,7 +438,8 @@ impl EventFade {
     }
 
     /// 端 `edge` のランプの (長さ, 区間の外へ張り出している分)。
-    pub(super) fn ramp(&self, edge: FadeEdge) -> (f64, f64) {
+    #[must_use]
+    pub fn ramp(&self, edge: FadeEdge) -> (f64, f64) {
         match edge {
             FadeEdge::In => (self.fade_in_beats, self.fade_in_lead_beats),
             FadeEdge::Out => (self.fade_out_beats, self.fade_out_trail_beats),
