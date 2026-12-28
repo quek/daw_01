@@ -15,6 +15,7 @@ use std::sync::Arc;
 use daw_ui_renderer::Rect;
 
 use crate::app::{AppData, ClipKey, NoteKey};
+use crate::note_ops::NoteRef;
 use crate::view::snap;
 use crate::view::track_color;
 
@@ -52,9 +53,6 @@ pub(super) struct PrContent {
     pub selected: Vec<NoteKey>,
     pub shown: Vec<ClipKey>,
     pub target: ClipKey,
-    /// 対象 (target) クリップの **content 原点** の song-absolute 拍。
-    /// note の song ⇄ content 変換はこれ 1 本 (`clip.start_beat` ではない)。
-    pub clip_origin_beat: f64,
     /// 2 クリップ以上を同時表示中か (legend パネル + union-fit)。
     pub multi: bool,
     /// 複数表示時の legend パネル rect (単一表示は `None`)。
@@ -163,44 +161,14 @@ pub(super) fn build(
         LoopOwner::Song => app.cur.transport.loop_region.range(),
     };
     // piano roll を song-absolute 座標系に統一 (セルだけは content の拍。原点の SSoT は `Song::editor_origin_beat`)。
-    // view 入口で加算 (ruler/grid/playhead/loop が曲の絶対小節位置)、note の model 書き戻し出口で
-    // 減算する (note は共有 content のため clip-local 保持)。
-    // r.md #44: note の song ⇄ content 変換は content 原点、view の起点 (単一表示の
-    // scroll 基準 / scale 判定) は clip の窓の開始 = `start_beat`。両者は左端 trim した
-    // clip で食い違うので別々に持つ。
-    let target_clip = app
-        .cur.song_doc
-        .song()
-        .track_by_id(target.track_id)
-        .and_then(|t| t.clip_by_id(target.clip_id));
-    let clip_origin_beat = app.clip_start_beat_of(target);
-    let clip_window_start_beat = target_clip.map_or(0.0, |c| c.start_beat);
+    // ノートを軸の拍で並べ、書き戻しも軸の拍のまま渡す (中身の拍へ戻すのは `Song::plan_note_landing`)。
     // 編集中 clip の start_beat 位置の scale を採用 (単一 view 内で動的に scale が変わらない)。
     // r.md #67: 導出は `AppData::pianoroll_scale` が SSoT — カーソルキーの ↑/↓ (handler 側) が
     // 同じ関数を読むので、「画面は Fold なのにキーは半音で動く」 食い違いが起きない。
     let scale = app.pianoroll_scale();
 
-    // 複数表示は song-absolute scroll (`multi_clip_view`)、左下限は最早クリップ開始拍。
-    // 単一表示は clip-local scroll + 対象クリップ開始位置。
-    let (view_start_beat, view_min_start) = if multi {
-        let earliest = shown
-            .iter()
-            .filter_map(|r| {
-                app.cur.song_doc
-                    .song()
-                    .track_by_id(r.track_id)
-                    .and_then(|t| t.clip_by_id(r.clip_id))
-                    .map(|c| c.start_beat)
-            })
-            .fold(f64::INFINITY, f64::min);
-        let earliest = if earliest.is_finite() { earliest } else { 0.0 };
-        (f64::from(pr_view.scroll_beat), earliest)
-    } else {
-        (
-            f64::from(pr_view.scroll_beat) + clip_window_start_beat,
-            clip_window_start_beat,
-        )
-    };
+    let view_start_beat = f64::from(pr_view.scroll_beat) + app.pianoroll_origin_in(&shown);
+    let view_min_start = app.pianoroll_scroll_floor_in(&shown);
 
     let snap_cfg = snap::piano_roll_snap_config(app);
     #[allow(clippy::cast_possible_truncation)]
@@ -228,7 +196,10 @@ pub(super) fn build(
         default_note_len_beats: app.cur.view.last_note_duration_beats,
     };
 
-    let selected = app.selected_note_ids();
+    // `notes` に出ている住所で持つ。
+    let homes = app.note_homes(&shown);
+    let mut seen = std::collections::HashSet::new();
+    let selected = app.selected_notes().map(|n| homes.of(&n)).filter(|key| seen.insert(*key)).collect();
     let harmony = super::harmony::Harmony::build(app, &shown, view);
 
     BuiltPianoRoll {
@@ -241,7 +212,6 @@ pub(super) fn build(
             selected,
             shown,
             target,
-            clip_origin_beat,
             multi,
             legend_rect,
             grid,
@@ -278,11 +248,9 @@ pub(crate) fn key_names_device(app: &AppData, track_id: u32) -> Option<u64> {
 /// v6 linked clip の notes は `Song.clip_contents` 経由で lookup する。
 pub(super) fn build_widget_notes(app: &AppData, shown: &[ClipKey], target_track: Option<u32>) -> Vec<Note> {
     let mut out: Vec<Note> = Vec::new();
+    let homes = app.note_homes(shown);
     for &r in shown {
         let Some(track) = app.cur.song_doc.song().track_by_id(r.track_id) else {
-            continue;
-        };
-        let Some(clip) = track.clip_by_id(r.clip_id) else {
             continue;
         };
         let color = track_color::to_renderer(track_color::effective_track_color(track));
@@ -295,10 +263,11 @@ pub(super) fn build_widget_notes(app: &AppData, shown: &[ClipKey], target_track:
         let clip_start = app.clip_start_beat_of(r);
         // r.md #163: 発音確率は歌唱トラック (事前合成) には効かないので、そのノートは `None` (印もレーンも出さない)。
         let probability_applies = !track.is_voicevox_vocal();
-        for n in app.cur.song_doc.song().clip_notes(clip) {
+        for at in NoteRef::in_clip(app.cur.song_doc.song(), r).filter(|at| homes.of(at) == at.key) {
+            let n = at.note;
             out.push(Note {
-                id: NoteKey { clip: r, note: n.id },
-                // song-absolute 化: clip-local note + clip 開始位置。
+                id: at.key,
+                // 軸の拍へ: 中身の拍 + 中身の 0 拍。
                 start_beat: n.start_beat + clip_start,
                 len_beats: n.duration_beats,
                 pitch: n.pitch,

@@ -64,7 +64,6 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             selected,
             shown,
             target,
-            clip_origin_beat,
             multi,
             legend_rect,
             grid,
@@ -202,13 +201,14 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 note_hit(notes, view, grid, px, py, style.resize_handle_px)
         {
             let ids = if selected.contains(&hit_id) { selected } else { std::slice::from_ref(&hit_id) };
-            let anchors = note_drag::drag_anchors(app, notes, ids, hit_id);
+            let (anchors, room) = note_drag::drag_anchors(app, notes, ids, hit_id);
             if !anchors.is_empty() {
                 let press_alt = pointer.modifiers.alt;
                 let press_ctrl = pointer.modifiers.ctrl;
                 let press_shift = pointer.modifiers.shift;
                 let state: &mut PianoRollState = ui.widget_state(wid);
                 state.note_drag = Some(NoteDragSession {
+                    room,
                     kind,
                     anchor_mouse: (px, py),
                     anchors,
@@ -282,11 +282,8 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             && ui.widget_state::<PianoRollState>(wid).note_drag.is_none()
         {
             let press_alt = pointer.modifiers.alt;
-            let raw_start = (view.start_beat + f64::from(px - grid.x) * beat_per_px).max(0.0);
-            let start_beat = view
-                .snap
-                .snap_beat_to_cell_start(raw_start, press_alt, zoom_x_px_per_beat)
-                .max(0.0);
+            let raw_start = view.start_beat + f64::from(px - grid.x) * beat_per_px;
+            let start_beat = view.snap.snap_beat_to_cell_start(raw_start, press_alt, zoom_x_px_per_beat);
             // Insert / 旧 dbl-click 作成と同じ ceil 逆写像 (#012)。Fold mode も RowGeometry が吸収。
             let geom = RowGeometry::compute(view, grid);
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -376,6 +373,8 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                     // 右端 (anchor) は press_x 以上にあるので、 中点以上 = warp が反映された。
                     if px >= mid {
                         nc.warp_settled = true;
+                        // 端スクロールは、カーソルを飛ばした先から数える。
+                        state.edge_scroll_press = Some(nc.anchor_mouse);
                     }
                 }
                 if nc.warp_settled {
@@ -440,8 +439,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // 掴んだ行の y だけ)。ruler の loop/playhead は絶対 px→beat 再解決で自動追従するため shift しない。`request_redraw` で次フレーム
         // を確保し、カーソルを端で止めたままでもスクロール継続させる。
         if pointer.primary_pressed && !pointer.primary_just_released {
-            // 移動量ゲート: press からの移動が ACTIVATE_PX 以上のときのみ端スクロールを許可。
-            let moved_enough = {
+            let press = {
                 let state: &mut PianoRollState = ui.widget_state(wid);
                 if pointer.primary_just_pressed {
                     state.edge_scroll_press = pointer.pos;
@@ -449,12 +447,15 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                     // 残って次 drag 初回フレームで pitch がジャンプするのを防ぐ)。
                     state.edge_pitch_accum = 0.0;
                 }
-                let gate = daw_ui_core::widgets::edge_scroll::ACTIVATE_PX;
-                matches!((state.edge_scroll_press, pointer.pos),
-                    (Some(p), Some(c)) if (c.0 - p.0).powi(2) + (c.1 - p.1).powi(2) >= gate * gate)
+                state.edge_scroll_press
             };
-            let axes: Option<(bool, bool)> = if moved_enough {
+            // ルーラーのドラッグは、ルーラーの上に居ても流す。
+            let mut zone = grid;
+            let axes: Option<(bool, bool)> = {
                 let state: &mut PianoRollState = ui.widget_state(wid);
+                if state.loop_drag.is_some() || state.playhead_drag.is_some() {
+                    zone = Rect { y: ruler.y, h: grid.y + grid.h - ruler.y, ..grid };
+                }
                 if let Some(nd) = state.note_drag.as_ref() {
                     Some(match nd.kind {
                         NoteDragKind::Move => (true, true), // 移動は横 + 縦 (pitch)。
@@ -471,20 +472,13 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 } else {
                     None
                 }
-            } else {
-                None
             };
             if let Some((ax, ay)) = axes {
                 let cfg = daw_ui_core::widgets::edge_scroll::EdgeScrollCfg::default();
-                let (dx, dy) = daw_ui_core::widgets::edge_scroll::edge_scroll_delta(
-                    pointer.pos,
-                    grid,
-                    cfg,
-                    ax,
-                    ay,
-                );
+                let (dx, dy) =
+                    daw_ui_core::widgets::edge_scroll::drag_edge_scroll(press, pointer.pos, zone, cfg, ax, ay);
                 // 横: view を min_start_beat で clamp して **実際に適用される** delta 拍を求める
-                // (arrangement と同パターン)。view 層の `SetPianoRollScrollX(_.max(0))` clamp と一致し、
+                // (arrangement と同パターン)。`AppData::set_piano_roll_scroll` の下限と同じ値で、
                 // 左端で anchor が要求 px 分だけ過剰 shift して対象が飛ぶ runaway を防ぐ。
                 // `applied_beat_px` は beat (横) 軸の anchor 補正量 (単位は px)。
                 let (scroll_by_beats, applied_beat_px) = if dx == 0.0 || beat_per_px <= 1e-6 {
@@ -531,7 +525,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 let scrolled_x = scroll_by_beats != 0.0;
                 if scrolled_x {
                     // edge auto-scroll の横スクロール (delta 拍)。widget は clip 相対オフセットを
-                    // 知らないので delta で渡り、ここで `pianoroll_scroll_beat` に加算 (handler が `>= 0` clamp)。
+                    // 知らないので delta で渡り、ここで `pianoroll_scroll_beat` に加算 (下限は handler)。
                     let by = scroll_by_beats;
                     ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                         #[allow(clippy::cast_possible_truncation)]
@@ -1174,13 +1168,11 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             && grid.contains(cx, cy)
         {
             let beat_to_px = f64::from(grid.w) / view.len_beats.max(1e-6);
-            let raw_start = (view.start_beat + f64::from(cx - grid.x) / beat_to_px).max(0.0);
+            let raw_start = view.start_beat + f64::from(cx - grid.x) / beat_to_px;
             // M9 Phase 45f: Insert は widget 内発火、grid 吸着が UX 自然 (#010 [Replied])。
             // single frame の click なので drag state は関与せず、 直接 `pointer.modifiers.alt` を読む。
-            let start_beat = view
-                .snap
-                .snap_beat_to_cell_start(raw_start, pointer.modifiers.alt, zoom_x_px_per_beat)
-                .max(0.0);
+            let alt = pointer.modifiers.alt;
+            let start_beat = view.snap.snap_beat_to_cell_start(raw_start, alt, zoom_x_px_per_beat);
             // M14 Phase 70 / daw_01 #042: RowGeometry 経由で Fold mode も対応 (Fold では
             // y_to_pitch_f が在 row index → in-scale pitch を返すので、 ceil で確実に in-scale)。
             let geom = RowGeometry::compute(view, grid);
@@ -1192,16 +1184,11 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             // (Fold mode では y_to_pitch_f が既に in-scale pitch を整数で返すので ceil は no-op)。
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let pitch = (pitch_f.ceil() as i32).clamp(0, 127) as u8;
-            // 長さは caller の既定長 (= last_note_duration_beats) に統一。下限は `MIN_NOTE_LEN`。widget は
-            // song-absolute → model は clip-local (clip_origin_beat を引く)。id は handler が採番。
+            // 長さは caller の既定長 (= last_note_duration_beats) に統一。下限は `MIN_NOTE_LEN`。id は handler が
+            // 採番。
             let insert_len = view.default_note_len_beats.max(MIN_NOTE_LEN);
             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                app.handle_event(AppEvent::AddNote {
-                    key: target,
-                    start_beat: start_beat - clip_origin_beat,
-                    duration: insert_len,
-                    pitch,
-                });
+                app.handle_event(AppEvent::DrawNote { key: target, at: start_beat, len: insert_len, pitch, alt });
             }));
         }
 
@@ -1245,7 +1232,9 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // `pointer` は press 位置に戻る / ModifiersChanged が先に届くことがあるため見ない。
         if let Some(nd) = drag_release {
             let map = NoteDragMap::resolve(&nd, view, grid, beat_per_px, zoom_x_px_per_beat);
-            note_drag::commit(ui, &nd, map, view);
+            if let Some(placement) = note_drag::placement(&nd, map, view) {
+                ui.push_edit(Edit::mutate(move |app: &mut AppData| app.handle_event(AppEvent::PlaceNotes(placement))));
+            }
         }
 
         // ----- レーン drag release → SetNoteLaneValues 発行 (M14 Phase 64 / daw_01 #018、r.md #163) -----
@@ -1263,14 +1252,9 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             let (start_beat, len_beats, pitch) =
                 note_create_geometry(&nc, view, beat_per_px, zoom_x_px_per_beat);
             // widget が決めた長さ (即放し=既定長 / ドラッグ=ドラッグ長) を尊重する。id は handler が採番。
-            // song-absolute → model は clip-local (clip_origin_beat を引く)。
+            let alt = nc.last_alt;
             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                app.handle_event(AppEvent::AddNote {
-                    key: target,
-                    start_beat: start_beat - clip_origin_beat,
-                    duration: len_beats,
-                    pitch,
-                });
+                app.handle_event(AppEvent::DrawNote { key: target, at: start_beat, len: len_beats, pitch, alt });
             }));
             // 入力完了後、 press 時に既定長ノートの右端へ warp した
             // カーソルを元のクリック位置へ戻す (warp しっぱなしだと「ノートの右端のまま」
@@ -1463,8 +1447,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
 
         audition::sync(app, ui, target.track_id, response.keyboard_active_pitch, dragged_notes);
 
-        // ノート paste の配置位置。grid 上のポインタを **clip-local** snapped beat にして毎フレーム
-        // mirror。view.start_beat は song-absolute なので clip_origin_beat を引いて clip-local に変換 (grid 外は None)。
+        // ノート paste の配置位置。grid 上のポインタの軸の拍 (snap 済) を毎フレーム mirror (grid 外は None)。
         let hover_beat: Option<f64> = ui.pointer().pos.and_then(|(px, py)| {
             if !grid.contains(px, py) {
                 return None;
@@ -1473,10 +1456,9 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             let beat_raw = view.start_beat + f64::from(px - grid.x) / beat_to_px;
             let cfg = snap::piano_roll_snap_config(app);
             let alt = ui.pointer().modifiers.alt;
-            let snapped = cfg.snap_beat(beat_raw, alt, app.pianoroll_zoom_x());
-            Some(snapped - clip_origin_beat)
+            Some(cfg.snap_beat(beat_raw, alt, app.pianoroll_zoom_x()))
         });
-        // f キー用に **song-absolute かつ snap なし** の生 beat も mirror (clip_origin_beat を引く前)。
+        // f キー用に **snap なし** の生 beat も mirror。
         let hover_beat_song_raw: Option<f64> = ui.pointer().pos.and_then(|(px, py)| {
             if !grid.contains(px, py) {
                 return None;
@@ -1536,7 +1518,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                                 f64::from(scroll_beat) + f64::from((anchor_px - grid.x) / zoom_x);
                             #[allow(clippy::cast_possible_truncation)]
                             let new_scroll =
-                                (anchor_beat - f64::from((anchor_px - grid.x) / new_zoom)).max(0.0) as f32;
+                                (anchor_beat - f64::from((anchor_px - grid.x) / new_zoom)) as f32;
                             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                                 app.handle_event(AppEvent::SetPianoRollZoomX(new_zoom));
                                 app.handle_event(AppEvent::SetPianoRollScrollX(new_scroll));
@@ -1560,7 +1542,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                         }
                     } else if modifiers.shift {
                         let dx_beats = -(sx + sy) / zoom_x;
-                        let new_scroll = (scroll_beat + dx_beats).max(0.0);
+                        let new_scroll = scroll_beat + dx_beats;
                         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                             app.handle_event(AppEvent::SetPianoRollScrollX(new_scroll));
                         }));
@@ -1568,7 +1550,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                         // 横ホイール軸 (チルト / トラックパッド水平) は修飾なしで横スクロール。
                         // 縦軸 (top_pitch) とは独立に同フレームで両方効く。
                         if sx.abs() > 0.001 {
-                            let new_scroll = (scroll_beat - sx / zoom_x).max(0.0);
+                            let new_scroll = scroll_beat - sx / zoom_x;
                             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                                 app.handle_event(AppEvent::SetPianoRollScrollX(new_scroll));
                             }));

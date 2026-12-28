@@ -10,7 +10,7 @@ use common::protocol::{AudioCommand, PluginCommand};
 use common::scale::{Scale, ScaleChange};
 use tokio::sync::mpsc;
 
-use daw_gui::app::{track_with, AppData, AppEvent, NoteKey, QuantizePitchTarget};
+use daw_gui::app::{track_with, AppData, AppEvent, NoteKey, NotePlacement, QuantizePitchTarget};
 use daw_gui::dispatcher::{
     BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher,
 };
@@ -99,7 +99,7 @@ fn lock_has_no_effect_while_its_toggle_is_offscreen() {
 
     // ロックしたトラックのノートを `pitch` へ動かしてみた後の、そのノートの音程。
     let after_move_to = |app: &mut AppData, pitch: u8| {
-        app.handle_event(AppEvent::SetNotePositions(vec![(NoteKey { clip: keys[0], note: 1 }, 1.0, pitch)]));
+        app.handle_event(AppEvent::PlaceNotes(NotePlacement::moving([(NoteKey { clip: keys[0], note: 1 }, 1.0, pitch)])));
         notes_of(app, 0)[0].pitch
     };
     assert_eq!(after_move_to(&mut app, 61), 60, "2 クリップ表示中はロックが効く (凡例が出ている)");
@@ -120,7 +120,7 @@ fn locked_track_notes_are_not_moved() {
     let keys = setup_tracks(&mut app, &[vec![mk_note(60, 1.0, 1.0)], vec![mk_note(64, 1.0, 1.0)]]);
     show_clips(&mut app, &keys);
     app.handle_event(AppEvent::TogglePianoRollTrackLock(1));
-    app.handle_event(AppEvent::SetNotePositions(vec![(NoteKey { clip: keys[0], note: 1 }, 9.0, 72)]));
+    app.handle_event(AppEvent::PlaceNotes(NotePlacement::moving([(NoteKey { clip: keys[0], note: 1 }, 9.0, 72)])));
     let n = &notes_of(&app, 0)[0];
     assert!((n.start_beat - 1.0).abs() < 1e-9, "ロック中トラックの note は動かない");
     assert_eq!(n.pitch, 60);
@@ -146,12 +146,7 @@ fn locked_track_rejects_new_notes_from_every_path() {
     app.handle_event(AppEvent::TogglePianoRollTrackLock(1));
 
     // (a) 鉛筆 / Insert
-    app.handle_event(AppEvent::AddNote {
-        key: keys[0],
-        start_beat: 2.0,
-        duration: 1.0,
-        pitch: 60,
-    });
+    app.handle_event(AppEvent::DrawNote { key: keys[0], at: 2.0, len: 1.0, pitch: 60, alt: false });
     assert!(notes_of(&app, 0).is_empty(), "ロック中トラックには新規ノートを描けない");
     assert!(
         app.ui_ephemeral.status_message.contains("ロック"),
@@ -168,12 +163,7 @@ fn locked_track_rejects_new_notes_from_every_path() {
 
     // ロックを外せば通る (= 拒否がロック起因であることの対)。
     app.handle_event(AppEvent::TogglePianoRollTrackLock(1));
-    app.handle_event(AppEvent::AddNote {
-        key: keys[0],
-        start_beat: 2.0,
-        duration: 1.0,
-        pitch: 60,
-    });
+    app.handle_event(AppEvent::DrawNote { key: keys[0], at: 2.0, len: 1.0, pitch: 60, alt: false });
     assert_eq!(notes_of(&app, 0).len(), 1, "解除後は描ける");
 }
 
@@ -293,33 +283,41 @@ fn ctrl_arrow_resizes_notes_as_a_set() {
     }
 }
 
-/// **クリップの端ではクランプしない** (設計判断の固定)。
-///
-/// daw_01 の clip は共有 content への「窓」なので、窓の外へ出たノートは鳴らない / 描かれない
-/// だけでデータは無傷 — 窓を広げれば戻ってくる。他 DAW も矢印移動でクリップを伸ばさない。
-/// 唯一の下限は content-local 拍 0 (model が保持できる最小位置、ドラッグと同じ)。
+/// クリップの端から先が空いていれば、クリップが小節単位で伸びて付いてくる。続けて押した分は 1 手で戻る。
 #[test]
-fn nudge_may_push_notes_outside_the_clip_window() {
+fn nudge_grows_the_clip_when_notes_leave_its_window() {
     let mut app = build_app();
     let keys = setup_tracks(&mut app, &[vec![mk_note(60, 31.5, 1.0)]]); // clip 長 32 拍の末尾
     show_clips(&mut app, &keys);
     enable_grid(&mut app);
     app.handle_event(AppEvent::SetNoteSelection(NoteKey::in_clip(keys[0], [1])));
+    let state = |app: &AppData| (notes_of(app, 0)[0].start_beat, app.cur.song_doc.song().tracks[0].clips[0].length_beats);
 
-    app.handle_event(AppEvent::NudgeSelectedNoteTime { step: NudgeStep::Bar, steps: 2 });
-    assert!(
-        (notes_of(&app, 0)[0].start_beat - 39.5).abs() < 1e-9,
-        "窓 (32 拍) の外へも出られる: got {}",
-        notes_of(&app, 0)[0].start_beat
-    );
-    // クリップ自体は伸びない (窓は不変)。
-    assert!(
-        (app.cur.song_doc.song().tracks[0].clips[0].length_beats - 32.0).abs() < 1e-9,
-        "クリップは伸びない"
-    );
-    // 戻せば窓の中へ戻る (データは無傷)。
-    app.handle_event(AppEvent::NudgeSelectedNoteTime { step: NudgeStep::Bar, steps: -2 });
-    assert!((notes_of(&app, 0)[0].start_beat - 31.5).abs() < 1e-9, "戻すと元位置");
+    app.handle_event(AppEvent::NudgeSelectedNoteTime { step: NudgeStep::Bar, steps: 1 });
+    app.handle_event(AppEvent::NudgeSelectedNoteTime { step: NudgeStep::Bar, steps: 1 });
+    assert_eq!(state(&app), (39.5, 44.0));
+    app.handle_event(AppEvent::Undo);
+    assert_eq!(state(&app), (31.5, 32.0));
+}
+
+/// リンクした写しを両方開いて選んだとき、キーは対象のクリップの側の限りだけで止まる (もう片方の右はすぐ隣で塞がっている)。
+#[test]
+fn nudge_uses_the_target_side_of_linked_clips() {
+    let mut app = build_app();
+    let first = setup_tracks(&mut app, &[vec![mk_note(60, 3.0, 1.0)]])[0];
+    app.edit_song(|song| {
+        let clips = &mut song.tracks[0].clips;
+        clips[0].length_beats = 4.0;
+        clips.push(Clip { id: 11, start_beat: 4.0, ..clips[0].clone() });
+    });
+    let second = ClipKey { clip_id: 11, ..first };
+    show_clips(&mut app, &[first, second]);
+    enable_grid(&mut app);
+    app.cur.peph.pianoroll_focus_clip = Some(second);
+    app.handle_event(AppEvent::SetNoteSelection([first, second].map(|clip| NoteKey { clip, note: 1 }).to_vec()));
+    app.handle_event(AppEvent::NudgeSelectedNoteTime { step: NudgeStep::Bar, steps: 1 });
+    let lengths: Vec<f64> = app.cur.song_doc.song().tracks[0].clips.iter().map(|c| c.length_beats).collect();
+    assert_eq!((notes_of(&app, 0)[0].start_beat, lengths), (7.0, vec![4.0, 8.0]));
 }
 
 /// ロック中トラックのノートは delta 決定からも書き込みからも外れる。

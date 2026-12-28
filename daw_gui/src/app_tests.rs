@@ -290,29 +290,32 @@ mod follow_scroll_tests {
     /// Scroll の中央固定 + 頭打ち、Off / 可視幅 0 の退化を 1 表で網羅する。
     #[test]
     fn follow_scroll_beat_pages_and_centers() {
-        // (mode, playhead, scroll, visible_beats, expected_new_scroll)
+        // (mode, playhead, scroll, visible_beats, floor, expected_new_scroll)
         let cases = [
             // Off は常に view を動かさない。
-            (FollowMode::Off, 100.0_f64, 0.0_f64, 16.0_f64, None),
+            (FollowMode::Off, 100.0_f64, 0.0_f64, 16.0_f64, 0.0_f64, None),
             // Page: 可視範囲 [scroll, scroll+visible) 内なら据え置き。
-            (FollowMode::Page, 0.0, 0.0, 16.0, None),
-            (FollowMode::Page, 8.0, 0.0, 16.0, None),
+            (FollowMode::Page, 0.0, 0.0, 16.0, 0.0, None),
+            (FollowMode::Page, 8.0, 0.0, 16.0, 0.0, None),
             // Page: 右端 (= scroll+visible) 到達でプレイヘッドを左端へページめくり。
-            (FollowMode::Page, 16.0, 0.0, 16.0, Some(16.0)),
-            (FollowMode::Page, 20.0, 0.0, 16.0, Some(20.0)),
+            (FollowMode::Page, 16.0, 0.0, 16.0, 0.0, Some(16.0)),
+            (FollowMode::Page, 20.0, 0.0, 16.0, 0.0, Some(20.0)),
             // Page: 逆方向 (playhead < scroll、シーク / ループ折返し) も左端へ。
-            (FollowMode::Page, 4.0, 16.0, 16.0, Some(4.0)),
+            (FollowMode::Page, 4.0, 16.0, 16.0, 0.0, Some(4.0)),
             // Scroll: プレイヘッドを中央へ (playhead - visible/2)。
-            (FollowMode::Scroll, 100.0, 0.0, 16.0, Some(92.0)),
-            (FollowMode::Scroll, 10.0, 0.0, 16.0, Some(2.0)),
+            (FollowMode::Scroll, 100.0, 0.0, 16.0, 0.0, Some(92.0)),
+            (FollowMode::Scroll, 10.0, 0.0, 16.0, 0.0, Some(2.0)),
             // Scroll: 曲頭付近 (playhead < visible/2) は 0 で頭打ち → 据え置き。
-            (FollowMode::Scroll, 4.0, 0.0, 16.0, None),
+            (FollowMode::Scroll, 4.0, 0.0, 16.0, 0.0, None),
+            // 負の拍から始まる窓 (頭を前へ伸ばしたセル)。
+            (FollowMode::Scroll, -3.0, 0.0, 16.0, -4.0, Some(-4.0)),
+            (FollowMode::Page, -3.0, 0.0, 16.0, -4.0, Some(-3.0)),
             // 可視幅 0 / 負は計算不能 → None (0 除算を避ける)。
-            (FollowMode::Page, 100.0, 0.0, 0.0, None),
-            (FollowMode::Scroll, 100.0, 0.0, 0.0, None),
+            (FollowMode::Page, 100.0, 0.0, 0.0, 0.0, None),
+            (FollowMode::Scroll, 100.0, 0.0, 0.0, 0.0, None),
         ];
-        for (mode, ph, scroll, vis, expected) in cases {
-            let got = AppData::follow_scroll_beat(mode, ph, scroll, vis);
+        for (mode, ph, scroll, vis, floor, expected) in cases {
+            let got = AppData::follow_scroll_beat(mode, ph, scroll, vis, floor);
             match (got, expected) {
                 (None, None) => {}
                 (Some(g), Some(e)) => assert!(
@@ -522,196 +525,6 @@ mod preview_tests {
                 PreviewAction::NoteOn { track_id: 5, pitch: 60 },
             ],
         );
-    }
-}
-
-#[cfg(test)]
-mod note_duplicate_tests {
-    use std::collections::HashSet;
-
-    use crate::note_ops::{copy_notes_into, duplicate_notes_over};
-    use common::model::{MidiContent, Note};
-
-    /// id は [`content`] が振る。
-    pub(super) fn note(start_beat: f64, duration_beats: f64, pitch: u8) -> Note {
-        Note { start_beat, duration_beats, pitch, velocity: 100, ..Note::default() }
-    }
-
-    /// `notes` に並び順で id 1, 2, … を振った content。
-    pub(super) fn content(mut notes: Vec<Note>) -> MidiContent {
-        for (n, id) in notes.iter_mut().zip(1..) {
-            n.id = id;
-        }
-        let next_note_id = notes.len() as u32 + 1;
-        MidiContent { notes, next_note_id, ..Default::default() }
-    }
-
-    /// 全ノートの `(id, 開始, 長さ, pitch)`。
-    fn rows(c: &MidiContent) -> Vec<(u32, f64, f64, u8)> {
-        c.notes.iter().map(|n| (n.id, n.start_beat, n.duration_beats, n.pitch)).collect()
-    }
-
-    #[test]
-    fn duplicate_copies_only_the_sources_and_keeps_the_originals() {
-        // [0, 3) の 1 音目と 3 音目だけ。範囲の長さ = 3。
-        let mut c = content(vec![note(0.0, 1.0, 60), note(1.0, 1.0, 62), note(2.0, 1.0, 64)]);
-        duplicate_notes_over(&mut c, &HashSet::from([1, 3]), 3.0, (3.0, 6.0), &[60, 64]);
-        let originals = [(1, 0.0, 1.0, 60), (2, 1.0, 1.0, 62), (3, 2.0, 1.0, 64)];
-        assert_eq!(rows(&c), [&originals[..], &[(4, 3.0, 1.0, 60), (5, 5.0, 1.0, 64)]].concat());
-    }
-
-    /// 複製するノートが無ければ、行き先に居るノートも消さない。
-    #[test]
-    fn duplicate_without_sources_is_noop() {
-        for sources in [HashSet::new(), HashSet::from([9])] {
-            let mut c = content(vec![note(0.0, 1.0, 60), note(1.0, 1.0, 60)]);
-            duplicate_notes_over(&mut c, &sources, 1.0, (1.0, 2.0), &[60]);
-            assert_eq!(rows(&c), [(1, 0.0, 1.0, 60), (2, 1.0, 1.0, 60)]);
-        }
-    }
-
-    /// Ctrl+drag: 元は据え置き、複製は指定の位置と音程へ (長さは元のまま)。無い id は飛ばす。
-    #[test]
-    fn copy_places_clones_at_their_targets() {
-        let mut c = content(vec![note(0.0, 1.0, 60), note(1.0, 0.5, 62)]);
-        let placed = copy_notes_into(&mut c, [(1, (2.0, 60)), (9, (5.0, 60)), (2, (3.0, 64))]);
-        assert_eq!(placed, [3, 4]);
-        assert_eq!(rows(&c), [(1, 0.0, 1.0, 60), (2, 1.0, 0.5, 62), (3, 2.0, 1.0, 60), (4, 3.0, 0.5, 64)]);
-    }
-}
-
-#[cfg(test)]
-mod note_overlap_tests {
-    // resolve_note_overlaps の純ロジック検証
-    // (docs/plan_fixme_83_note_overlap.md)。
-    use super::note_duplicate_tests::{content, note};
-    use crate::note_ops::resolve_note_overlaps;
-    use common::model::Note;
-
-    fn ids(notes: &[Note]) -> Vec<u32> {
-        notes.iter().map(|n| n.id).collect()
-    }
-
-    #[test]
-    fn full_cover_deletes_existing() {
-        // 既存 [0,4) の上に同一ピッチ winner [0,4) → 既存削除、winner だけ残る。
-        let mut notes = content(vec![note(0.0, 4.0, 60), note(0.0, 4.0, 60)]).notes;
-        resolve_note_overlaps(&mut notes, &[2]);
-        assert_eq!(ids(&notes), vec![2]);
-        assert_eq!(notes[0].start_beat, 0.0);
-        assert_eq!(notes[0].duration_beats, 4.0);
-    }
-
-    #[test]
-    fn tail_overlap_trims_existing_tail() {
-        // 既存 [0,4)、winner [2,6) が既存の末尾に食い込む → 既存を [0,2) にトリム。
-        let mut notes = content(vec![note(0.0, 4.0, 60), note(2.0, 4.0, 60)]).notes;
-        resolve_note_overlaps(&mut notes, &[2]);
-        assert_eq!(ids(&notes), vec![1, 2]);
-        assert_eq!(notes[0].start_beat, 0.0);
-        assert_eq!(notes[0].duration_beats, 2.0); // 末尾を winner 開始でトリム
-        assert_eq!(notes[1].start_beat, 2.0);
-        assert_eq!(notes[1].duration_beats, 4.0); // winner は不変
-    }
-
-    #[test]
-    fn head_overlap_keeps_remnant() {
-        // winner [0,4) が既存 [2,12) の先頭を覆う。後半 [4,12) を残す (REAPER 流)。
-        let mut notes = content(vec![note(0.0, 4.0, 60), note(2.0, 10.0, 60)]).notes;
-        resolve_note_overlaps(&mut notes, &[1]);
-        assert_eq!(notes.len(), 2);
-        assert_eq!(notes[0].start_beat, 0.0);
-        assert_eq!(notes[0].duration_beats, 4.0); // winner 不変
-        assert_eq!(notes[1].start_beat, 4.0); // 開始を winner 終端へ前送り
-        assert_eq!(notes[1].duration_beats, 8.0); // 12 - 4 = 8
-    }
-
-    #[test]
-    fn middle_insertion_truncates_not_split() {
-        // 長い既存 [0,8) の中央に短い winner [3,5) → 既存を [0,3) に切り詰め。
-        // 自動 split しない (= note 数は 2 のまま、後半 [5,8) は残さない)。
-        let mut notes = content(vec![note(0.0, 8.0, 60), note(3.0, 2.0, 60)]).notes;
-        resolve_note_overlaps(&mut notes, &[2]);
-        assert_eq!(notes.len(), 2); // split されない
-        assert_eq!(notes[0].start_beat, 0.0);
-        assert_eq!(notes[0].duration_beats, 3.0); // 切り詰め
-        assert_eq!(notes[1].start_beat, 3.0); // winner 不変
-        assert_eq!(notes[1].duration_beats, 2.0);
-    }
-
-    #[test]
-    fn different_pitch_untouched() {
-        // ピッチが違えば重なってよい (= 和音)。何も変わらない。
-        let mut notes = content(vec![note(0.0, 4.0, 60), note(1.0, 2.0, 62)]).notes;
-        resolve_note_overlaps(&mut notes, &[2]);
-        assert_eq!(notes.len(), 2);
-        assert_eq!(notes[0].duration_beats, 4.0);
-        assert_eq!(notes[1].start_beat, 1.0);
-        assert_eq!(notes[1].duration_beats, 2.0);
-    }
-
-    #[test]
-    fn adjacent_notes_not_trimmed() {
-        // 隣接 (既存 [0,2)、winner [2,2)+) は重なっていないので不干渉。
-        let mut notes = content(vec![note(0.0, 2.0, 60), note(2.0, 2.0, 60)]).notes;
-        resolve_note_overlaps(&mut notes, &[2]);
-        assert_eq!(notes.len(), 2);
-        assert_eq!(notes[0].duration_beats, 2.0);
-        assert_eq!(notes[1].start_beat, 2.0);
-    }
-
-    #[test]
-    fn winner_trims_multiple_losers() {
-        // winner [0.5,3.5) が前後 2 つの loser を同時に解消。
-        // B1 [0,2) → 末尾トリム [0,0.5)、B2 [2,4) → 先頭前送り [3.5,4)。
-        let mut notes = content(vec![note(0.0, 2.0, 60), note(2.0, 2.0, 60), note(0.5, 3.0, 60)]).notes;
-        resolve_note_overlaps(&mut notes, &[3]);
-        assert_eq!(notes.len(), 3);
-        assert_eq!(notes[0].start_beat, 0.0);
-        assert_eq!(notes[0].duration_beats, 0.5);
-        assert_eq!(notes[1].start_beat, 3.5);
-        assert!((notes[1].duration_beats - 0.5).abs() < 1e-9);
-        assert_eq!(notes[2].start_beat, 0.5); // winner 不変
-        assert_eq!(notes[2].duration_beats, 3.0);
-    }
-
-    #[test]
-    fn winner_winner_quantize_collision() {
-        // 量子化で同一ピッチの 2 winner が重なる → 後勝ち、前の末尾をトリム。
-        let mut notes = content(vec![note(0.0, 2.0, 60), note(1.0, 2.0, 60)]).notes;
-        resolve_note_overlaps(&mut notes, &[1, 2]);
-        assert_eq!(notes.len(), 2);
-        assert_eq!(notes[0].start_beat, 0.0);
-        assert_eq!(notes[0].duration_beats, 1.0); // [0,2)→[0,1)
-        assert_eq!(notes[1].start_beat, 1.0);
-        assert_eq!(notes[1].duration_beats, 2.0); // 後発は不変
-    }
-
-    #[test]
-    fn coincident_winners_dedup() {
-        // 同位置・同ピッチの 2 winner → 前を削除 (長さ 0)、1 つに集約。
-        let mut notes = content(vec![note(0.0, 2.0, 60), note(0.0, 2.0, 60)]).notes;
-        resolve_note_overlaps(&mut notes, &[1, 2]);
-        assert_eq!(ids(&notes), vec![2]);
-        assert_eq!(notes[0].start_beat, 0.0);
-        assert_eq!(notes[0].duration_beats, 2.0);
-    }
-
-    #[test]
-    fn group_translation_preserves_all() {
-        // move/copy 相当: winner 2 つが並進 (互いに重ならない)、loser 無し → 無変化。
-        let mut notes = content(vec![note(0.0, 1.0, 60), note(2.0, 1.0, 60)]).notes;
-        resolve_note_overlaps(&mut notes, &[1, 2]);
-        assert_eq!(notes.len(), 2);
-        assert_eq!(notes[0].duration_beats, 1.0);
-        assert_eq!(notes[1].start_beat, 2.0);
-    }
-
-    #[test]
-    fn empty_winners_is_noop() {
-        let mut notes = content(vec![note(0.0, 4.0, 60), note(1.0, 4.0, 60)]).notes;
-        resolve_note_overlaps(&mut notes, &[]);
-        assert_eq!(notes.len(), 2); // 重なりがあっても winner 無しなら触らない
     }
 }
 

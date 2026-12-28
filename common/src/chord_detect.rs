@@ -289,8 +289,8 @@ pub fn extract_chords(notes: &[DetectNote], opts: &DetectOptions) -> Vec<SourceC
     let mut next = 0usize;
     let mut budget = MAX_WINDOWS;
     for (g0, g1) in gaps {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let mut cell = (g0 / ARP_WINDOW_BEATS).floor().max(0.0) as u64;
+        #[allow(clippy::cast_possible_truncation)]
+        let mut cell = (g0 / ARP_WINDOW_BEATS).floor() as i64;
         while budget > 0 {
             #[allow(clippy::cast_precision_loss)]
             let a = cell as f64 * ARP_WINDOW_BEATS;
@@ -516,13 +516,13 @@ pub fn detect_chords(notes: &[DetectNote], opts: &DetectOptions) -> Vec<SourceCh
     let window = opts.window_beats;
     let sorted = usable_notes(notes, &opts);
     let Some(first) = sorted.first() else { return Vec::new() };
-    let window_of = |beat: f64| -> u64 {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let w = (beat / window).floor().max(0.0) as u64;
+    let window_of = |beat: f64| -> i64 {
+        #[allow(clippy::cast_possible_truncation)]
+        let w = (beat / window).floor() as i64;
         w
     };
     // (窓の番号の始め, 終わり (含まない), コード)。位置は最後に番号 × 窓で出す (足し合わせの誤差を溜めない)。
-    let mut runs: Vec<(u64, u64, Chord)> = Vec::new();
+    let mut runs: Vec<(i64, i64, Chord)> = Vec::new();
     // 窓 `w` に掛かりうるノート (開始が窓の終わりより前で、まだ外していないもの)。
     let mut active: Vec<&DetectNote> = Vec::new();
     let mut next = 0usize;
@@ -587,6 +587,21 @@ mod tests {
 
     fn n(start: f64, len: f64, pitch: u8) -> DetectNote {
         DetectNote { start_beat: start, len_beats: len, pitch }
+    }
+
+    /// 0 拍より前のノート (左端を外へ伸ばしたクリップの中身) からも、同じように取れる。
+    #[test]
+    fn notes_before_beat_zero_are_detected() {
+        let notes = [n(-4.0, 0.5, 57), n(-3.5, 0.5, 60), n(-3.0, 0.5, 64), n(-2.5, 0.5, 60)];
+        let shifted: Vec<DetectNote> = notes.iter().map(|x| n(x.start_beat + 4.0, x.len_beats, x.pitch)).collect();
+        for auto_length in [false, true] {
+            let opts = DetectOptions { auto_length, ..DetectOptions::default() };
+            let at = |notes: &[DetectNote], by: f64| -> Vec<(f64, f64, Chord)> {
+                extract_chords(notes, &opts).into_iter().map(|c| (c.start_beat + by, c.len_beats, c.chord)).collect()
+            };
+            assert!(!at(&notes, 0.0).is_empty(), "auto_length {auto_length}");
+            assert_eq!(at(&notes, 4.0), at(&shifted, 0.0), "auto_length {auto_length}");
+        }
     }
 
     /// C → Am → F/A → G7 のブロックコードと分散和音が、それぞれのコードとして取れる。単音の区間は取らない。

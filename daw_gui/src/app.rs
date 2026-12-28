@@ -1004,18 +1004,8 @@ impl AppData {
                 self.select_note(note, additive);
             }
             AppEvent::ClearNoteSelection => self.clear_note_selection(),
-            AppEvent::AddNote { key, start_beat, duration, pitch } => {
-                self.add_note(key, start_beat, duration, pitch);
-            }
-            AppEvent::SetNotePositions(entries) => {
-                self.set_note_positions(&entries);
-            }
-            AppEvent::ResizeNotes(entries) => {
-                self.resize_notes(&entries);
-            }
-            AppEvent::StretchNotes(entries) => {
-                self.set_note_spans(&entries);
-            }
+            AppEvent::DrawNote { key, at, len, pitch, alt } => self.draw_note(key, at, len, pitch, alt),
+            AppEvent::PlaceNotes(placement) => self.place_notes(&placement),
             AppEvent::SetNoteSelection(targets) => {
                 self.set_note_selection(&targets);
                 // 最後 (アンカー) のノートの、(1) **クリップを対象 (target) に切替** — 非対象クリップのノートを掴むと
@@ -1030,7 +1020,6 @@ impl AppData {
             AppEvent::DeleteSelectedNotes => self.delete_notes(&self.selected_note_ids()),
             AppEvent::DeleteNotes(ids) => self.delete_notes(&ids),
             AppEvent::DuplicateSelectedNotes => self.duplicate_selected_notes(),
-            AppEvent::CopyNotes(entries) => self.copy_notes(&entries),
             AppEvent::SetNoteLyrics(lyrics) => self.set_note_lyrics(&lyrics),
             AppEvent::SetPianoRollTargetClip(key) => {
                 self.set_pianoroll_target_clip(key);

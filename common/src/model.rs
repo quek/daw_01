@@ -39,6 +39,7 @@ mod midi_bind;
 mod modulation;
 mod native;
 mod native_param;
+mod note_landing;
 mod param_address;
 mod param_range;
 mod plugin_instance;
@@ -80,6 +81,7 @@ pub use midi_bind::*;
 pub use modulation::*;
 pub use native::*;
 pub use native_param::*;
+pub use note_landing::*;
 pub use param_address::ParamStoreAt;
 pub use param_range::*;
 pub use plugin_instance::*;
@@ -522,7 +524,8 @@ pub struct PianoRollViewState {
     pub zoom_y: f32,
     /// 表示上端のピッチ (MIDI note)。clamp 11..=127。
     pub top_pitch: u8,
-    /// 横スクロール (clip-local beats、`>= 0`)。
+    /// 横スクロール (拍、負にもなる)。0 の位置は使う所で違う: 1 つのクリップを開いた画面では**中身の 0 拍**、ファイル
+    /// ではクリップの頭 (セルは中身の 0 拍)、複数を並べた画面では曲の頭。画面とファイルの換算は `AppData` の保存と読み込み。
     pub scroll_beat: f32,
 }
 

@@ -442,22 +442,25 @@ impl AppData {
     // -------- per-clip piano roll / audio editor view 状態 --------
 
     /// 現在ピアノロールで開いている (= 対象) クリップの表示状態。
-    /// entry が無ければ `PianoRollViewState::default()` (= 64/14/84/0)。
+    /// entry が無ければ [`Self::first_piano_roll_view`]。
     pub fn piano_roll_view_state(&self) -> common::model::PianoRollViewState {
-        // 複数表示は共有 viewport (`multi_clip_view`、song-absolute scroll)、
-        // 単一は per-clip 永続 state (clip-local scroll) を返す。
-        if self.shown_pianoroll_clips().len() >= 2 {
+        // 複数表示は共有 viewport (`multi_clip_view`)、単一は per-clip 永続 state。
+        let shown = self.shown_pianoroll_clips();
+        let mut view = if shown.len() >= 2 {
             self.cur.view.look.multi_clip_view
         } else {
-            self.pianoroll_target_clip()
-                .and_then(|k| self.cur.view.look.piano_roll_views.get(&k).copied())
-                .unwrap_or_default()
-        }
+            self.pianoroll_target_in(&shown).map_or_else(Default::default, |k| {
+                self.cur.view.look.piano_roll_views.get(&k).copied().unwrap_or_else(|| self.first_piano_roll_view(k))
+            })
+        };
+        // クリップを前へ動かすと、覚えている位置が左の限りより前になる。
+        view.scroll_beat = view.scroll_beat.max(self.pianoroll_scroll_min_in(&shown));
+        view
     }
 
     /// piano roll view を可変で得る。複数表示中は共有 transient viewport
     /// (`multi_clip_view`、song-absolute scroll、非永続) を返し、単一表示は per-clip 永続 state
-    /// (`piano_roll_views[anchor]`、無ければ default 挿入) を返す。読み出し (`piano_roll_view_state`)
+    /// (`piano_roll_views[anchor]`、無ければ [`Self::first_piano_roll_view`] を入れる) を返す。読み出し (`piano_roll_view_state`)
     /// と同じ分岐 (`shown_pianoroll_clips().len() >= 2`) を使い、scroll/zoom/top_pitch の編集が
     /// 表示と同じ viewport に書かれることを保証する。選択クリップが無いときは `None` (no-op)。
     pub(crate) fn piano_roll_view_entry(&mut self) -> Option<&mut common::model::PianoRollViewState> {
@@ -469,29 +472,56 @@ impl AppData {
         &mut self,
         shown: &[ClipKey],
     ) -> Option<&mut common::model::PianoRollViewState> {
+        let min = self.pianoroll_scroll_min_in(shown);
+        let view = self.stored_piano_roll_view(shown)?;
+        view.scroll_beat = view.scroll_beat.max(min);
+        Some(view)
+    }
+
+    /// 覚えている表示状態そのもの (左の限りを掛ける前)。
+    fn stored_piano_roll_view(&mut self, shown: &[ClipKey]) -> Option<&mut common::model::PianoRollViewState> {
         if shown.len() >= 2 {
             return Some(&mut self.cur.view.look.multi_clip_view);
         }
         let key = self.pianoroll_target_in(shown)?;
-        Some(self.cur.view.look.piano_roll_views.entry(key).or_default())
+        let first = self.first_piano_roll_view(key);
+        Some(self.cur.view.look.piano_roll_views.entry(key).or_insert(first))
     }
 
-    /// ピアノロールの `scroll_beat` の原点 (song 拍)。複数表示は song 原点 (0)、単一表示は
-    /// **対象クリップの窓の開始** (`clip.start_beat`。content 原点ではない — 左端を trim した
-    /// クリップでは両者がずれる。r.md #44)。セルは `start_beat` = 0 = content の頭
-    /// ([`common::model::Song::editor_origin_beat`])。`piano_roll::view_build` の view 原点と同じ規則。
-    pub(crate) fn pianoroll_scroll_origin(&self) -> f64 {
-        self.pianoroll_origin_in(&self.shown_pianoroll_clips())
+    /// `scroll_beat` の下限 ([`Self::pianoroll_scroll_floor_in`] を [`Self::pianoroll_origin_in`] から数えたもの)。
+    #[allow(clippy::cast_possible_truncation)]
+    fn pianoroll_scroll_min_in(&self, shown: &[ClipKey]) -> f32 {
+        (self.pianoroll_scroll_floor_in(shown) - self.pianoroll_origin_in(shown)) as f32
     }
 
-    /// [`Self::pianoroll_scroll_origin`] の、表示集合を引いてある版。
+    /// 位置と倍率をまだ覚えていないクリップの表示: アレンジはクリップの頭から、セルは中身の頭から。
+    fn first_piano_roll_view(&self, key: ClipKey) -> common::model::PianoRollViewState {
+        common::model::PianoRollViewState {
+            scroll_beat: self.piano_roll_view_head(key).unwrap_or(0.0),
+            ..Default::default()
+        }
+    }
+
+    /// ピアノロールの `scroll_beat` の原点 (軸の拍)。複数表示は曲の頭 (0)、単一表示は**対象クリップの中身の 0 拍**
+    /// ([`common::model::Song::editor_origin_beat`])。クリップの頭ではない — 頭が伸び縮みしても画面が横へ飛ばず、
+    /// クリップを動かせば画面も付いていく。
     pub(crate) fn pianoroll_origin_in(&self, shown: &[ClipKey]) -> f64 {
         if shown.len() >= 2 {
             return 0.0;
         }
-        self.pianoroll_target_in(shown)
-            .and_then(|k| self.cur.song_doc.song().clip_by_key(k))
-            .map_or(0.0, |c| c.start_beat)
+        self.pianoroll_target_in(shown).map_or(0.0, |k| self.cur.song_doc.song().editor_origin_beat(k))
+    }
+
+    /// ピアノロールを左へどこまでスクロールできるか (軸の拍)。アレンジは曲の頭。セルは、ループの頭と最初のノートの早い方の
+    /// 1 小節前 — ノートをループの頭より前へ持って行けるように。
+    pub(crate) fn pianoroll_scroll_floor_in(&self, shown: &[ClipKey]) -> f64 {
+        let song = self.cur.song_doc.song();
+        let cells = shown.iter().filter(|k| song.is_session_clip(**k)).filter_map(|k| song.clip_by_key(*k));
+        let first = |c: &common::model::Clip| {
+            song.clip_notes(c).iter().map(|n| n.start_beat).fold(c.content_window().0, f64::min)
+        };
+        let bar = common::model::beats_per_bar(song.time_sig);
+        cells.map(|c| first(c) - bar).fold(0.0, f64::min)
     }
 
     /// クリップ `k` の窓 (ピアノロールの軸)。アレンジは曲の拍の占有区間、セルはループ範囲。
@@ -510,10 +540,13 @@ impl AppData {
         )
     }
 
-    /// ピアノロール横スクロールを書く (`>= 0`)。手動か端オートスクロールかの区別 (追従の解除) は呼び側。
+    /// ピアノロール横スクロールを書く ([`Self::pianoroll_scroll_floor_in`] まで)。手動か端オートスクロールかの区別
+    /// (追従の解除) は呼び側。
     pub(crate) fn set_piano_roll_scroll(&mut self, scroll: f32) {
-        if let Some(v) = self.piano_roll_view_entry() {
-            v.scroll_beat = scroll.max(0.0);
+        let shown = self.shown_pianoroll_clips();
+        let min = self.pianoroll_scroll_min_in(&shown);
+        if let Some(v) = self.stored_piano_roll_view(&shown) {
+            v.scroll_beat = scroll.max(min);
         }
     }
 
@@ -532,7 +565,7 @@ impl AppData {
         self.piano_roll_view_state().top_pitch
     }
 
-    /// ピアノロール横スクロール (clip-local beats)。
+    /// ピアノロール横スクロール ([`Self::pianoroll_origin_in`] からの拍)。
     pub fn pianoroll_scroll_beat(&self) -> f32 {
         self.piano_roll_view_state().scroll_beat
     }
@@ -1063,9 +1096,17 @@ impl AppData {
             ((i32::from(hi) + 2).clamp(11, 127) as u8, z)
         };
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
+        let fit_x = (f64::from(grid_w) / span_beats) as f32;
+        let zoom_x = crate::app_types::clamp_piano_roll_zoom_x(fit_x);
+        let mut left = sel.start_beat - 1.0;
+        if zoom_x > fit_x {
+            // いちばん引いても入り切らない長い範囲は、クリップの頭から見せる (範囲の頭からだと、クリップが画面の外になる)。
+            left = left.max(self.pianoroll_window_in(&shown).0 - 1.0);
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
         let fitted = common::model::PianoRollViewState {
-            scroll_beat: (sel.start_beat - 1.0 - origin).max(0.0) as f32,
-            zoom_x: crate::app_types::clamp_piano_roll_zoom_x((f64::from(grid_w) / span_beats) as f32),
+            scroll_beat: (left.max(self.pianoroll_scroll_floor_in(&shown)) - origin) as f32,
+            zoom_x,
             top_pitch,
             zoom_y,
         };
@@ -1130,6 +1171,10 @@ impl AppData {
             }
         }
 
+        // 左の限り。1 つだけのときはクリップの頭 (セルは中身の頭) より前を空けない。
+        let floor = self.pianoroll_scroll_floor_in(&shown) - origin;
+        let cell = self.cur.song_doc.song().is_session_clip(shown[0]);
+        let left = if multi || !union_start.is_finite() { floor } else if cell { union_start.min(0.0) } else { union_start };
         let fitted = if note_count == 0 {
             let start = if union_start.is_finite() { union_start } else { 0.0 };
             let span = if union_end > union_start {
@@ -1139,7 +1184,7 @@ impl AppData {
             }
             .max(1.0);
             common::model::PianoRollViewState {
-                scroll_beat: start.max(0.0) as f32,
+                scroll_beat: start.max(left) as f32,
                 zoom_x: crate::app_types::clamp_piano_roll_zoom_x((f64::from(grid_w) / span) as f32),
                 top_pitch: 84,
                 zoom_y: 14.0,
@@ -1148,7 +1193,7 @@ impl AppData {
             let span_beats = (max_beat - min_beat + 2.0).max(1.0);
             let span_pitch = (i32::from(max_pitch) - i32::from(min_pitch) + 4).max(4);
             common::model::PianoRollViewState {
-                scroll_beat: (min_beat - 1.0).max(0.0) as f32,
+                scroll_beat: (min_beat - 1.0).max(left) as f32,
                 zoom_x: crate::app_types::clamp_piano_roll_zoom_x((f64::from(grid_w) / span_beats) as f32),
                 top_pitch: (i32::from(max_pitch) + 2).clamp(11, 127) as u8,
                 zoom_y: crate::app_types::clamp_piano_roll_zoom_y(grid_h / span_pitch as f32),

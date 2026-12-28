@@ -313,8 +313,8 @@ pub struct ProjectView {
     pub locked_pr_tracks: std::collections::HashSet<u32>,
     /// FL Studio の smart length 互換: 直近に作成 / リサイズ / クリック選択した
     /// ノートの長さ (拍)。次の新規追加時のデフォルト長として使う。session 内
-    /// in-memory のみ、永続化はしない。`add_note` / `resize_notes` /
-    /// `SetNoteSelection` ハンドラで更新。
+    /// in-memory のみ、永続化はしない。`DrawNote` / `PlaceNotes` /
+    /// `SetNoteSelection` で更新。
     pub last_note_duration_beats: f64,
     /// piano_roll の Snap on/off (Snap toggle / `G` キー)。
     pub pianoroll_snap_enabled: bool,
@@ -467,14 +467,14 @@ pub struct ProjectEphemeral {
     /// 同じ param を描いたら入る。フレーム末の `view::param_gesture::sweep_param_gestures` が
     /// 見て、入っていない (= 描かれなくなった) gesture を閉じる (`scrub_gesture_seen` と同じ作り)。
     pub param_gesture_seen: std::collections::HashSet<(u32, common::model::AutomationTarget)>,
-    /// ピアノロール grid 上のポインタ拍 (clip-local, snap 済)。
+    /// ピアノロール grid 上のポインタ拍 (**ピアノロールの軸の拍**, snap 済)。
     /// ノート paste の配置位置に使う。`piano_roll` widget が毎フレーム更新、
     /// grid 外 / 非 piano-roll は `None`。
     pub pianoroll_hover_beat: Option<f64>,
     /// ピアノロール grid 上のポインタ拍を **song-absolute かつ snap なし**
-    /// (= clip_start_beat を引く前の生 beat) で mirror。`f` キー (PlayFromCursor) は
+    /// (= 生 beat) で mirror。`f` キー (PlayFromCursor) は
     /// song-absolute の grid で snap する必要があるため、`pianoroll_hover_beat`
-    /// (clip-local snap 済) とは別に保持する。grid 外 / 非 piano-roll は `None`。
+    /// (snap 済) とは別に保持する。grid 外 / 非 piano-roll は `None`。
     pub pianoroll_hover_beat_song_raw: Option<f64>,
     /// ピアノロール grid 上のポインタ直下の note。`q` キーで「選択が無ければカーソル直下 note を
     /// mute」する対象解決に使う。`piano_roll` widget が `note_hit` で毎フレーム更新、

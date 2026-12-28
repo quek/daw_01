@@ -9,7 +9,8 @@
 //! - fade は端と一緒に動く ([`EventFade::with_edges_moved`])。
 //! - **リンクしたほかのクリップの見え方は変えない**。 中身を合わせると変わってしまうときは、先に自分だけの中身にする。
 //!
-//! ピアノロールとオーディオエディタの中の編集が窓からはみ出したときは [`Song::extend_clip_to`]。
+//! オーディオエディタとオートメーションの編集が窓からはみ出したときは [`Song::extend_clip_to`]、ピアノロールは
+//! [`Song::land_notes`]。
 
 use super::{
     AudioEvent, BEAT_EPS, Clip, ClipContent, ClipFade, ClipKey, ContentId, EventFade, FadeEdge, Song, TimedEvent, at_or_after,

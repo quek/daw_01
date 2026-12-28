@@ -6,9 +6,11 @@
 use crate::state::*;
 use crate::app_types::*;
 use crate::event::*;
-use crate::note_ops::NoteRef;
+use crate::note_ops::{NoteLookup, NoteRef};
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
-use common::model::MIN_NOTE_LEN_BEATS;
+use common::model::{ContentId, MIN_NOTE_LEN_BEATS, NoteSource, NoteStop, NoteWant};
 
 impl AppData {
     /// カーソルキー 1 押しが動かす拍数。
@@ -38,22 +40,35 @@ impl AppData {
         }
     }
 
-    /// 選択ノートのうち **いま編集できるもの** (拍は content-local = model の値そのもの)。
+    /// 選択ノートのうち **いま編集できるもの**。同じノートが複数のクリップに出ているときは 1 つにまとめ、鳴っている側、
+    /// その中では対象クリップの側を残す (ドラッグは掴んだ側を残す、`widgets::piano_roll::note_drag`)。
     ///
     /// ロック中クリップのノートは除外する。 **除外を delta 決定の前に
     /// やる** のが要点で、 ロック中の音が端に居るせいで選択全体が動かない、 を防ぐ。
     fn editable_selected_notes(&self) -> Vec<NoteRef<'_>> {
         let shown = self.shown_pianoroll_clips();
-        self.selected_notes().filter(|n| !self.is_pianoroll_clip_locked_in(&shown, n.key.clip)).collect()
+        let target = self.pianoroll_target_in(&shown);
+        let homes = self.note_homes(&shown);
+        let mut lookup = NoteLookup::new(self.cur.song_doc.song());
+        let mut seen: HashMap<(ContentId, u32), usize> = HashMap::new();
+        let mut out: Vec<NoteRef<'_>> = Vec::new();
+        let rank = |n: &NoteRef<'_>| (n.clip.window_has_onset(n.note.start_beat), Some(n.key.clip) == target);
+        for n in self.selected_notes().filter(|n| !self.is_pianoroll_clip_locked_in(&shown, n.key.clip)) {
+            let Some(n) = lookup.get(homes.of(&n)) else { continue };
+            match seen.entry((n.clip.content_id, n.note.id)) {
+                Entry::Vacant(e) => {
+                    e.insert(out.len());
+                    out.push(n);
+                }
+                Entry::Occupied(e) if rank(&n) > rank(&out[*e.get()]) => out[*e.get()] = n,
+                Entry::Occupied(_) => {}
+            }
+        }
+        out
     }
 
-    /// ←/→: 選択ノートを時間軸に移動する。
-    ///
-    /// **クリップの端ではクランプしない**。 daw_01 の clip は共有 content への「窓」 なので
-    /// (`Clip::content_origin_beat`)、 窓の外へ出たノートは鳴らない / 描かれないだけで
-    /// データは無傷 — 窓を広げれば戻ってくる。 ランチャーのセルだけはドラッグと同じくループが
-    /// 小節単位で伸びる ([`AppData::grow_cells`])。
-    /// 下限だけは content-local 拍 0 (= model が保持できる最小位置、 ドラッグと同じ)。
+    /// ←/→: 選択ノートを時間軸に移動する。ドラッグと同じく、空きへ出ればクリップが小節単位で伸び、置けない所の手前で
+    /// 全体が止まる ([`common::model::NoteRoom::settle`])。
     pub(crate) fn nudge_selected_notes_time(&mut self, step: NudgeStep, steps: i32) {
         if steps == 0 {
             return;
@@ -63,23 +78,21 @@ impl AppData {
             return;
         }
         let raw = self.nudge_beat_unit(step) * f64::from(steps);
-        // 集合クランプ: 端に当たった 1 音のために全体の相対位置が潰れないようにする。
-        let delta = crate::widgets::piano_roll::clamp_shared_delta(
-            movable.iter().map(|n| n.note.start_beat),
-            raw,
-            0.0,
-            f64::INFINITY,
-        );
+        // 1 小節の途中で止まるときは、格子 1 つ分の刻みで止まる。
+        let unit = raw.abs().min(self.nudge_beat_unit(NudgeStep::Grid));
+        let room = self.cur.song_doc.song().note_room(movable.iter().map(|n| n.key.clip));
+        let starts = movable.iter().map(|n| (n.key.clip, n.origin + n.note.start_beat));
+        let delta = room.settle(starts, raw, NoteStop { phase: 0.0, unit: Some(unit) });
         if delta.abs() < 1e-9 {
             return; // 端で止まっている (spurious な undo step を積まない)
         }
         let entries: Vec<(NoteKey, f64, u8)> = movable
             .iter()
-            .map(|n| (n.key, n.note.start_beat + delta, n.note.pitch))
+            .map(|n| (n.key, n.origin + n.note.start_beat + delta, n.note.pitch))
             .collect();
         // 連続したカーソル操作は 1 undo step に畳む (押しっぱなしで 100 step は誤り)。
         self.cur.song_doc.use_stream_scope(StreamGesture::NoteNudgeMove);
-        self.set_note_positions(&entries);
+        self.place_notes(&NotePlacement::moving(entries));
         self.follow_nudged_notes();
     }
 
@@ -96,21 +109,21 @@ impl AppData {
             return;
         }
         let raw = self.nudge_beat_unit(step) * f64::from(steps);
-        let delta = crate::widgets::piano_roll::clamp_shared_delta(
-            movable.iter().map(|n| n.note.duration_beats),
-            raw,
-            MIN_NOTE_LEN_BEATS,
-            f64::INFINITY,
-        );
+        let lens = movable.iter().map(|n| n.note.duration_beats);
+        let delta = raw.max(-crate::widgets::piano_roll::shared_slack(lens, MIN_NOTE_LEN_BEATS));
         if delta.abs() < 1e-9 {
             return;
         }
-        let entries: Vec<(NoteKey, f64, f64)> = movable
-            .iter()
-            .map(|n| (n.key, n.note.start_beat, n.note.duration_beats + delta))
-            .collect();
+        // アンカー (最後の 1 音) を主役にする。
+        let wants = movable.iter().rev().map(|n| NoteWant {
+            source: NoteSource::Move(n.key),
+            start: n.origin + n.note.start_beat,
+            len: Some(n.note.duration_beats + delta),
+            pitch: n.note.pitch,
+        });
+        let placement = NotePlacement { kind: PlaceKind::Resize, wants: wants.collect(), alt: false };
         self.cur.song_doc.use_stream_scope(StreamGesture::NoteNudgeLength);
-        self.resize_notes(&entries);
+        self.place_notes(&placement);
         self.follow_nudged_notes();
     }
 
@@ -118,7 +131,7 @@ impl AppData {
     ///
     /// **スケールが効いているときは半音ではなくスケール音 1 つ単位**で動く:
     /// - Fold 表示中は行そのものが in-scale 音なので、 半音で動かすと画面の 1 行と一致しない。
-    /// - Snap on Draw 中は書き込み口 (`set_note_positions`) が pitch を in-scale に吸着するので、
+    /// - Snap on Draw 中は書き込み口 ([`AppData::plan_on_roll`]) が pitch を in-scale に吸着するので、
     ///   半音で動かすと吸着で押し戻されて **キーが効かない** ように見える。
     ///
     /// オクターブは Fold / Snap on Draw 中は「そのスケールの音数」 ぶんの degree
@@ -161,13 +174,14 @@ impl AppData {
                     Some(sc) => sc.scale_degree_to_pitch(sc.pitch_to_scale_degree(pitch) + delta),
                     None => u8::try_from((i32::from(pitch) + delta).clamp(0, 127)).unwrap_or(pitch),
                 };
-                (n.key, n.note.start_beat, next)
+                (n.key, n.origin + n.note.start_beat, next)
             })
             .collect();
         self.cur.song_doc.use_stream_scope(StreamGesture::NoteNudgeMove);
-        self.set_note_positions(&entries);
+        let moved: Vec<NoteKey> = entries.iter().map(|&(key, ..)| key).collect();
+        self.place_notes(&NotePlacement::moving(entries));
         self.follow_nudged_notes();
-        self.audition_nudged_notes(entries.iter().map(|&(key, ..)| key));
+        self.audition_nudged_notes(&moved);
     }
 
     /// 動かした選択が画面外へ出たらピアノロールをスクロールして追う。
@@ -189,9 +203,10 @@ impl AppData {
         // widget が note を描く位置は song-absolute (= content-local + content 原点)。
         let song_start = anchor.origin + anchor.note.start_beat;
         let song_end = song_start + anchor.note.duration_beats;
-        let scroll_origin = self.pianoroll_scroll_origin();
+        let shown = self.shown_pianoroll_clips();
+        let (scroll_origin, floor) = (self.pianoroll_origin_in(&shown), self.pianoroll_scroll_floor_in(&shown));
         let rows = f64::from(visible_pitches).floor().max(1.0);
-        let Some(view) = self.piano_roll_view_entry() else {
+        let Some(view) = self.piano_roll_view_entry_in(&shown) else {
             return;
         };
         #[allow(clippy::cast_possible_truncation)]
@@ -199,9 +214,9 @@ impl AppData {
             let left = f64::from(view.scroll_beat) + scroll_origin;
             let right = left + visible_beats;
             if song_start < left {
-                view.scroll_beat = (song_start - scroll_origin).max(0.0) as f32;
+                view.scroll_beat = (song_start.max(floor) - scroll_origin) as f32;
             } else if song_end > right {
-                view.scroll_beat = (song_end - visible_beats - scroll_origin).max(0.0) as f32;
+                view.scroll_beat = ((song_end - visible_beats).max(floor) - scroll_origin) as f32;
             }
             // 可視 MIDI pitch 範囲は Fold / linear どちらも `[pitch_top - pitch_visible, pitch_top]`
             // (Fold は同じ範囲を in-scale 行だけで並べ直すだけ、`RowGeometry::compute`)。

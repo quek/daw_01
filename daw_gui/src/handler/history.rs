@@ -92,7 +92,7 @@ impl AppData {
         // audio editor の対象は song を差し替えると消えている可能性があるので、**前** に key を退避して
         // `after_undo_redo` で引き直す。
         let key = self.audio_editor_target_key();
-        if self.cur.song_doc.jump(jump) {
+        if self.keep_piano_roll_heads(|app| app.cur.song_doc.jump(jump)) {
             self.after_undo_redo(key);
         }
     }

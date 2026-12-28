@@ -3,36 +3,24 @@
 use super::geometry::NoteDragMap;
 use super::*;
 use crate::app::{AppData, AppEvent};
-use crate::state::{DragCommit, HeldPress, NoteDragAudition};
+use crate::state::{HeldPress, NoteDragAudition};
 use crate::view::{mouse_hold, push_event};
 
-/// 移動ドラッグで動かしている全ノートの、離したときに確定する位置 (確定と同じ helper を通す)。長さのドラッグは
+/// 移動ドラッグで動かしている全ノートの、離したときに確定する姿 (確定と同じ [`note_drag::placement`])。長さのドラッグは
 /// 鳴らさない。
-pub(super) fn dragged_notes(
-    nd: &NoteDragSession,
-    map: NoteDragMap,
-    view: PianoRollView,
-) -> Option<NoteDragAudition> {
+pub(super) fn dragged_notes(nd: &NoteDragSession, map: NoteDragMap, view: PianoRollView) -> Option<NoteDragAudition> {
     if !matches!(nd.kind, NoteDragKind::Move) {
         return None;
     }
-    let click = nd.is_click();
-    let place = |a: &NoteDragAnchor| {
-        if click {
-            return (a.id, a.start_beat - a.min_start_beat, a.pitch);
-        }
-        let (start, _, pitch) = map.apply(a, view, nd.last_alt);
-        (a.id, start - a.min_start_beat, pitch)
-    };
-    let is_grabbed = |a: &&NoteDragAnchor| a.id == nd.grabbed;
-    let grabbed = nd.anchors.iter().filter(is_grabbed);
-    let notes = grabbed.chain(nd.anchors.iter().filter(|a| !is_grabbed(a))).map(place).collect();
-    let commit = match (click, nd.last_ctrl) {
-        (true, _) => DragCommit::InPlace,
-        (false, true) => DragCommit::Copy,
-        (false, false) => DragCommit::Move,
-    };
-    Some(NoteDragAudition { notes, commit })
+    let placement = if nd.is_click() { None } else { note_drag::placement(nd, map, view) };
+    Some(placement.map_or_else(
+        || {
+            let mut keys: Vec<NoteKey> = nd.anchors.iter().map(|a| a.id).collect();
+            keys.sort_by_key(|key| *key != nd.grabbed);
+            NoteDragAudition::InPlace(keys)
+        },
+        NoteDragAudition::Placed,
+    ))
 }
 
 pub(super) fn sync(

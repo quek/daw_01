@@ -225,7 +225,7 @@ fn double_click_empty_creates_note() {
     assert_eq!(clip_notes(&app, 1, 10).len(), 0, "1 度目 click では作成しない");
     // Frame2: 2 度目 press (double-click 検出) → 作成 session 開始。
     drive_pointer(&mut host, &mut app, press(x, y, no_mods()));
-    // Frame3: 放す (ドラッグ無し) → 既定長で AddNote。
+    // Frame3: 放す (ドラッグ無し) → 既定長で DrawNote。
     drive_pointer(&mut host, &mut app, release(x, y, no_mods()));
     let notes = clip_notes(&app, 1, 10);
     assert_eq!(notes.len(), 1, "ダブルクリックで 1 note 作成: got {}", notes.len());
@@ -249,6 +249,83 @@ fn note_center_drag_moves_note() {
     let notes = clip_notes(&app, 1, 10);
     assert!((notes[0].start_beat - 3.0).abs() < 1e-3, "2.0 → 3.0 へ移動: got {}", notes[0].start_beat);
     assert_eq!(notes[0].pitch, 60, "pitch 不変 (水平移動)");
+}
+
+/// クリップの頭より左の空きへ動かすと、クリップが小節単位で伸びて、ノートは離した所にそのまま見える (画面は横へ
+/// 飛ばない)。左の隣のクリップには重ならず、その手前で止まる。
+#[test]
+fn 頭より左の空きへ動かすとクリップが伸びて画面は動かない() {
+    let mut app = app_with_two_clips(Vec::new(), vec![mk_note(60, 1.0, 1.0, 100)], false);
+    app.edit_song(|song| {
+        let clips = &mut song.tracks[1].clips;
+        clips[0].start_beat = 8.0;
+        clips.push(Clip { id: 21, start_beat: 0.0, length_beats: 2.0, ..clips[0].clone() });
+    });
+    let key = ClipKey { track_id: 2, clip_id: 20 };
+    app.handle_event(AppEvent::SetClipSelection(vec![key]));
+    app.cur.peph.pending_pianoroll_fit = false;
+    // 覚えていない表示位置はクリップの頭 (8) から。画面の左端を 1 小節目へ。
+    app.handle_event(AppEvent::SetPianoRollScrollX(-8.0));
+    let clip = |app: &AppData| app.cur.song_doc.song().clip_by_key(key).expect("clip").clone();
+    // 離した後に、同じ画面の拍にノートがあるか (掴み直せるか) も続けてのドラッグで確かめる。
+    for (from, to, window, start) in [(9.5, 6.5, (4.0, 20.0), 6.0), (6.5, 1.0, (2.0, 20.0), 2.0)] {
+        drag_edge(&mut app, from, to, 60, no_mods());
+        let clip = clip(&app);
+        assert_eq!(clip.song_window(), window, "{from} → {to}");
+        let note = &clip_notes(&app, 2, 20)[0];
+        assert!((clip.content_to_song_beat(note.start_beat) - start).abs() < 1e-3, "{from} → {to}: {note:?}");
+    }
+}
+
+/// 割った 2 片を並べて出すと、同じノートが同じ所に重なる。どちらの片のノートも、鳴っている片のものとして動く。
+#[test]
+fn 割った片を両方開いていてもノートを動かせる() {
+    let split = || {
+        let mut app = app_with_two_clips(vec![mk_note(60, 1.0, 1.0, 100), mk_note(60, 5.0, 1.0, 100)], Vec::new(), true);
+        app.edit_song(|song| {
+            song.tracks.pop();
+            let clips = &mut song.tracks[0].clips;
+            clips[0].length_beats = 4.0;
+            clips.push(Clip { id: 11, start_beat: 4.0, content_offset_beats: 4.0, ..clips[0].clone() });
+        });
+        let keys = [10, 11].map(|clip_id| ClipKey { track_id: 1, clip_id });
+        app.handle_event(AppEvent::SetClipSelection(keys.to_vec()));
+        assert_eq!(app.shown_pianoroll_clips(), keys);
+        app.cur.peph.pending_pianoroll_fit = false;
+        app.cur.view.look.multi_clip_view_key = keys.to_vec();
+        app.cur.view.look.multi_clip_view = common::model::PianoRollViewState::default();
+        app
+    };
+    for (from, to, want) in [(1.5, 2.5, [2.0, 5.0]), (5.5, 6.5, [1.0, 6.0])] {
+        let mut app = split();
+        drag_edge(&mut app, from, to, 60, no_mods());
+        assert_spans(&app, 1, 10, &want.map(|start| (start, 1.0)));
+    }
+    // 左の片の側だけで両方を選んであっても、どちらを掴んでも一緒に動く。
+    for (from, to) in [(1.5, 2.5), (5.5, 6.5)] {
+        let mut app = split();
+        app.handle_event(AppEvent::SetNoteSelection([1, 2].map(note_key).to_vec()));
+        drag_edge(&mut app, from, to, 60, no_mods());
+        assert_spans(&app, 1, 10, &[(2.0, 1.0), (6.0, 1.0)]);
+    }
+}
+
+/// クリップの頭が画面の左端にあっても、頭のノートを縦に引くだけでは画面は横へ流れない。左へ引けば流れる。
+#[test]
+fn 左端のノートを縦に引いても画面は横へ流れない() {
+    let mut app = app_with_two_clips(Vec::new(), vec![mk_note(60, 0.0, 1.0, 100)], false);
+    app.edit_song(|song| song.tracks[1].clips[0].start_beat = 8.0);
+    app.handle_event(AppEvent::SetClipSelection(vec![ClipKey { track_id: 2, clip_id: 20 }]));
+    app.cur.peph.pending_pianoroll_fit = false;
+    let mut host = UiHost::<AppData>::no_redraw();
+    let (x, m) = (GRID_X + 15.0, no_mods());
+    drive_pointer(&mut host, &mut app, press(x, pitch_y(60), m));
+    for _ in 0..5 {
+        drive_pointer(&mut host, &mut app, hold(x, pitch_y(64), m));
+    }
+    assert_eq!(app.pianoroll_scroll_beat(), 0.0);
+    drive_pointer(&mut host, &mut app, hold(x - 10.0, pitch_y(64), m));
+    assert!(app.pianoroll_scroll_beat() < 0.0);
 }
 
 /// 送られた試聴の `(on か, track, 鍵盤)`。
@@ -428,10 +505,15 @@ fn shift_edge_drag_stretches_the_whole_selection() {
     assert_spans(&after(5.0, 6.0, 62, no_mods()), 1, 10, &[(2.0, 2.0), (4.0, 2.0)]);
 }
 
-/// 縮めて 2 つ目のクリップの頭 (4) を割る倍率にはならない (1 音だけ頭で止まって比率が崩れない)。
+/// 縮めて 2 つ目のクリップの前の隣 (終わり 4) に重なる倍率にはならない (1 音だけ止まって比率が崩れない)。
 #[test]
-fn stretch_across_clips_stops_at_every_clip_head() {
+fn stretch_across_clips_stops_at_every_neighbour() {
     let mut app = app_with_two_clips(vec![mk_note(60, 0.0, 1.0, 100)], vec![mk_note(62, 1.0, 1.0, 100)], false);
+    app.edit_song(|song| {
+        let clips = &mut song.tracks[1].clips;
+        let before = Clip { id: 21, start_beat: 0.0, length_beats: 4.0, ..clips[0].clone() };
+        clips.push(before);
+    });
     drag_edge(&mut app, 6.0, 1.0, 62, SHIFT);
     assert_spans(&app, 1, 10, &[(0.0, 0.8)]);
     assert_spans(&app, 2, 20, &[(0.0, 0.8)]);
@@ -448,6 +530,23 @@ fn stretch_counts_a_linked_note_once() {
     let mut app = app_with_two_clips(vec![mk_note(60, 0.0, 1.0, 100)], Vec::new(), true);
     drag_edge(&mut app, 5.0, 6.0, 60, SHIFT);
     assert_spans(&app, 2, 20, &[(0.0, 2.0)]);
+}
+
+/// 左端を外へ伸ばして空けた所に描くと、見えている所にそのまま入る (中身の拍は負)。中身の頭のノートは無傷。
+#[test]
+fn 左へ伸ばした空きに描くと見えた所に入る() {
+    let mut app = app_with_two_clips(vec![mk_note(72, 0.0, 1.0, 100)], vec![mk_note(60, 0.0, 1.0, 100)], false);
+    app.edit_song(|song| {
+        let clip = &mut song.tracks[1].clips[0];
+        (clip.start_beat, clip.length_beats, clip.content_offset_beats) = (2.0, 14.0, -2.0);
+    });
+    app.handle_event(AppEvent::SetPianoRollTargetClip(ClipKey { track_id: 2, clip_id: 20 }));
+    let mut host = UiHost::<AppData>::no_redraw();
+    host.shortcut_map_mut().bind("add_note", "Insert");
+    let mut input = pointer_input(PointerFrame { pos: Some((beat_x(2.5), pitch_y(60))), ..PointerFrame::default() });
+    input.keyboard = vec![key(PhysicalKey::Insert)];
+    drive(&mut host, &mut app, input);
+    assert_spans(&app, 2, 20, &[(0.0, 1.0), (-1.5, 1.0)]);
 }
 
 /// ロック中のトラックのノートは軸にならない。
@@ -1024,8 +1123,10 @@ fn セルのルーラーの帯でループを編集する() {
     near(window(&app), (2.0, 8.0));
     drag_ruler(&mut app, 5.0, 6.0, no_mods());
     near(window(&app), (3.0, 9.0));
-    // content の頭より前へは出ず、長さを保つ。
+    // 中身の頭より前へも出せる。
     drag_ruler(&mut app, 5.0, 1.0, no_mods());
+    near(window(&app), (-1.0, 5.0));
+    drag_ruler(&mut app, 2.0, 3.0, no_mods());
     near(window(&app), (0.0, 6.0));
     // 帯の外の素のドラッグは何もしない (曲の再生位置も動かさない)。
     let playhead = app.cur.transport.playhead_beat;

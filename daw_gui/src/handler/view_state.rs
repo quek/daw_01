@@ -45,6 +45,41 @@ impl AppData {
         v
     }
 
+    /// ファイルに書くピアノロールの横位置の 0 (画面の持ち方 = 中身の 0 拍から数えた拍)。アレンジはクリップの頭、セルは
+    /// 中身の 0 拍。クリップが無ければ `None`。
+    #[allow(clippy::cast_possible_truncation)]
+    pub(crate) fn piano_roll_view_head(&self, key: common::model::ClipKey) -> Option<f32> {
+        let song = self.cur.song_doc.song();
+        let clip = song.clip_by_key(key)?;
+        Some(if song.is_session_clip(key) { 0.0 } else { clip.content_offset_beats as f32 })
+    }
+
+    /// `change` で中身の拍の軸が伸び縮みしたクリップ (Shift + 端の伸縮と、その取り消し) の、ピアノロールの横位置を頭からの
+    /// 距離で保つ。横位置は中身の 0 拍から数えるので、軸の倍率が変わると頭がずれる。伸縮は、頭の拍と長さが同じ倍率で
+    /// 変わり、中身の 0 拍の所が動いたことで見分ける (動かしただけ・端を引いただけでは、どれかが変わらない)。
+    pub(crate) fn keep_piano_roll_heads<R>(&mut self, change: impl FnOnce(&mut Self) -> R) -> R {
+        let read = |app: &Self, key| {
+            let (song, head) = (app.cur.song_doc.song(), app.piano_roll_view_head(key)?);
+            Some((head, song.clip_by_key(key)?.length_beats, song.editor_origin_beat(key)))
+        };
+        let looks = std::iter::once(&self.cur.view.look).chain(self.cur.view_base.as_ref().map(|base| &base.look));
+        let keys: std::collections::HashSet<_> = looks.flat_map(|look| look.piano_roll_views.keys().copied()).collect();
+        let before: Vec<_> = keys.into_iter().filter_map(|key| Some((key, read(self, key)?))).collect();
+        let out = change(self);
+        for (key, (old_head, old_len, old_origin)) in before {
+            let Some((head, len, origin)) = read(self, key) else { continue };
+            let same_ratio = (f64::from(head) * old_len - f64::from(old_head) * len).abs() <= 1e-3 * old_len.max(len);
+            if same_ratio && head != old_head && !common::model::same_beat(origin, old_origin) {
+                self.edit_look_everywhere(|look| {
+                    if let Some(view) = look.piano_roll_views.get_mut(&key) {
+                        view.scroll_beat += head - old_head;
+                    }
+                });
+            }
+        }
+        out
+    }
+
     /// 現在の表示状態 (ズーム / スクロール / 行高 / スナップ等 + per-clip view) を
     /// `ViewState` にスナップショットする。 save / autosave 時に呼ぶ。 per-clip map は
     /// 現存しないクリップの orphan entry を GC して書き出す。
@@ -57,8 +92,10 @@ impl AppData {
         let mut piano_roll_views: Vec<(common::model::ClipKey, common::model::PianoRollViewState)> =
             base.piano_roll_views
                 .iter()
-                .filter(|(k, _)| self.live_clip_key(**k).is_some())
-                .map(|(k, v)| (*k, *v))
+                .filter_map(|(k, v)| {
+                    let head = self.piano_roll_view_head(*k)?;
+                    Some((*k, common::model::PianoRollViewState { scroll_beat: v.scroll_beat - head, ..*v }))
+                })
                 .collect();
         piano_roll_views.sort_by_key(|(k, _)| (k.track_id, k.clip_id));
         let mut audio_editor_views: Vec<(
@@ -267,7 +304,9 @@ impl AppData {
             pv.zoom_x = crate::app_types::clamp_piano_roll_zoom_x(pv.zoom_x);
             pv.zoom_y = crate::app_types::clamp_piano_roll_zoom_y(pv.zoom_y);
             pv.top_pitch = pv.top_pitch.clamp(11, 127);
-            pv.scroll_beat = pv.scroll_beat.max(0.0);
+            let Some(head) = self.piano_roll_view_head(k) else { continue };
+            // 左の限りは、読むとき・動かすときに掛ける (`AppData::piano_roll_view_state`)。
+            pv.scroll_beat = if pv.scroll_beat.is_finite() { head + pv.scroll_beat } else { head };
             self.cur.view.look.piano_roll_views.insert(k, pv);
         }
         for (k, mut av) in v.audio_editor_views {

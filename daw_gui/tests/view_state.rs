@@ -117,7 +117,11 @@ fn view_state_snapshot_restore_roundtrips() {
     }
     let folds = app.cur.view.look.inspector_folds.clone();
 
+    // 左を詰めたクリップ。横位置は、画面では中身の頭から、ファイルではクリップの頭から数える (前からの形)。
+    app.edit_song(|song| song.clip_by_key_mut(key_a).expect("clip").content_offset_beats = 1.5);
+
     let snap = app.snapshot_view_state();
+    assert_eq!(snap.piano_roll_views.iter().find(|(k, _)| *k == key_a).expect("view").1.scroll_beat, 0.5);
     assert_eq!(snap.collapsed_groups, vec![group]);
 
     // すべて別の値へ壊してから restore。
@@ -249,4 +253,31 @@ fn snapshot_uses_the_held_view_while_a_shot_is_applied() {
 
     app.cur.view_base = None;
     assert_ne!(app.snapshot_view_state(), before);
+}
+
+/// クリップの側が変わっても、ピアノロールの左端は曲の頭より前へ出ず、伸縮とその取り消しでは頭が画面の同じ所に残る。
+#[test]
+fn クリップを動かす_伸縮する_とピアノロールの左端が付いてくる() {
+    let (mut app, _rx) = build_two_clip_app();
+    let head = |app: &AppData| {
+        let clip = app.cur.song_doc.song().clip_by_key(CLIP_A).expect("clip");
+        clip.start_beat - (app.clip_start_beat_of(CLIP_A) + f64::from(app.pianoroll_scroll_beat()))
+    };
+    app.edit_song(|song| {
+        let clip = song.clip_by_key_mut(CLIP_A).expect("clip");
+        (clip.start_beat, clip.content_offset_beats) = (16.0, 4.0);
+    });
+    app.handle_event(AppEvent::SetClipSelection(vec![CLIP_A]));
+    app.cur.view.look.piano_roll_views.insert(CLIP_A, PianoRollViewState { scroll_beat: 2.0, ..Default::default() });
+    assert_eq!(head(&app), 2.0);
+
+    app.handle_event(AppEvent::ResizeClip { target: CLIP_A, start_beat: 16.0, length: 8.0, stretch: true });
+    assert_eq!(app.cur.song_doc.song().clip_by_key(CLIP_A).expect("clip").content_offset_beats, 8.0, "2 倍に伸びた");
+    assert_eq!(head(&app), 2.0);
+    app.handle_event(AppEvent::Undo);
+    assert_eq!(head(&app), 2.0);
+
+    app.edit_song(|song| song.clip_by_key_mut(CLIP_A).expect("clip").start_beat = 0.0);
+    app.handle_event(AppEvent::SetClipSelection(vec![CLIP_A]));
+    assert_eq!(head(&app), 0.0, "左端は曲の頭");
 }
