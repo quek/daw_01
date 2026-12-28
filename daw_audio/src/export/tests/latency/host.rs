@@ -18,13 +18,14 @@ const AUX_OUTS: usize = 3;
 /// この名前のプラグインは、入力ではなく曲の位置から音を作る。
 pub(super) const SINGER: &str = "歌";
 
-/// 1 ブロックで受け取った曲の位置。
+/// 1 ブロックで受け取った曲の位置と、つまみの値 (最後の 1 つ)。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Seen {
     pub playing: bool,
     pub beat: f64,
     pub bpm: f32,
     pub loop_end: f64,
+    pub param: Option<f64>,
 }
 
 type SeenLog = Arc<std::sync::Mutex<HashMap<u64, Vec<Seen>>>>;
@@ -163,7 +164,9 @@ impl Host {
                     let fake = fakes.get_mut(&token.0).expect("曲の plugin");
                     // SAFETY: `Fake` の doc。
                     let pd = unsafe { &*fake.pd };
-                    let now = Seen { playing: pd.playing != 0, beat: pd.row.pos_beats, bpm: pd.bpm, loop_end: pd.loop_end_beats };
+                    let events = &pd.events_in[..pd.n_events_in as usize];
+                    let param = events.iter().rfind(|e| e.kind == EventKind::ParamValue).map(|e| e.value);
+                    let now = Seen { playing: pd.playing != 0, beat: pd.row.pos_beats, bpm: pd.bpm, loop_end: pd.loop_end_beats, param };
                     seen.lock().unwrap().entry(token.0).or_default().push(now);
                     fake.process();
                     ch.complete(req, &done);

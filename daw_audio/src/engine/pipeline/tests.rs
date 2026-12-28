@@ -628,17 +628,14 @@ fn 遅れのある所の_lfo_は音の位置で動く() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 遅れのある所のプラグインへは、届く音の位置が渡る: 遅れの無い同じ曲で受け取るものが、遅れのぶん後に来る。
-/// まだ止まっている所では、始まりへ向かって走っている位置になる。
-#[test]
-fn 遅れのある所のプラグインには音の位置が渡る() {
+/// [`fx_after_a_late_track`] の、遅れて音が届くプラグイン。
+const FX: u64 = 9100;
+
+/// 音のトラックと、遅れるプラグイン (9004) だけのトラックが、プラグイン [`FX`] を持つグループ (3) に入る曲。
+fn fx_after_a_late_track(dir: &std::path::Path) -> Song {
     use common::model::{Device, PluginInstance, Track};
     use common::port_config::PortConfig;
-    const BLOCKS: usize = 200;
-    const LATE: usize = 3;
-    const FX: u64 = 9100;
-    let dir = bounce_temp_dir("pipeline_transport");
-    let (mut song, _) = busy_song(&dir);
+    let (mut song, _) = busy_song(dir);
     let late = common::model::plugins(&song.tracks[1].devices).next().expect("遅れる plugin").clone();
     let ports = PortConfig { has_audio_input: true, has_audio_output: true, ..PortConfig::default() };
     let fx = PluginInstance { id: FX, ..PluginInstance::with_ports("fx".into(), late.format, ports) };
@@ -646,6 +643,17 @@ fn 遅れのある所のプラグインには音の位置が渡る() {
     let silent = Track { id: 2, devices: vec![Device::Plugin(late)], parent_group_id: Some(3), ..Track::default() };
     song.tracks = vec![sound, silent, Track { id: 3, devices: vec![Device::Plugin(fx)], ..Track::default() }];
     song.enforce_edit_invariants();
+    song
+}
+
+/// 遅れのある所のプラグインへは、届く音の位置が渡る: 遅れの無い同じ曲で受け取るものが、遅れのぶん後に来る。
+/// まだ止まっている所では、始まりへ向かって走っている位置になる。
+#[test]
+fn 遅れのある所のプラグインには音の位置が渡る() {
+    const BLOCKS: usize = 200;
+    const LATE: usize = 3;
+    let dir = bounce_temp_dir("pipeline_transport");
+    let song = fx_after_a_late_track(&dir);
 
     let heard = |tag: &str, latency: usize, act: Act| {
         let latencies = [(9004, latency as u32)].into();
@@ -674,5 +682,35 @@ fn 遅れのある所のプラグインには音の位置が渡る() {
             assert_eq!(Seen { beat: 0.0, ..late[k] }, Seen { beat: 0.0, ..want }, "{what}: ブロック {k}");
         }
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// まだクリップの無いレーンを、遅れより短く 1 回だけ録る。クリップの入った曲と「録り終わり」が続けて届いても、手で動かした
+/// 値は、録っている間の音が通り過ぎるまで残る (レーンの値を送ると、それで上書きされる)。
+#[test]
+fn クリップの無いレーンを短く録っても手で動かした値が残る() {
+    const LATE: usize = 6;
+    let dir = bounce_temp_dir("pipeline_short_take");
+    let target = AutomationTarget::PluginParam { device_id: FX, param_id: 1, legacy_device_index: None };
+    let mut song = fx_after_a_late_track(&dir);
+    song.tracks[2].automation_lanes = vec![AutomationLane { id: 1, ..AutomationLane::new(target.clone(), 0.5) }];
+    let mut recorded = song.clone();
+    let clip = curve_clip(&mut recorded, 1, 4.0, &[(0.0, 0.8), (4.0, 0.8)]);
+    recorded.tracks[2].automation_lanes[0].clips = vec![clip];
+
+    let latencies = [(9004, (LATE * N) as u32)].into();
+    let host = Host::start(&song, &latencies);
+    let mut p = player_with("short_take", &dir, &song, &latencies, None, Some(&host));
+    let lanes = |on: bool| AudioCommand::SetRecordingLanes { project: KEY, lanes: on.then(|| (3, target.clone())).into_iter().collect() };
+    play_through(&mut p, &song, 20, |_, _, _| {});
+    (p.send)(lanes(true));
+    let start = host.seen(FX).len();
+    (0..2).for_each(|_| _ = p.callback());
+    (p.send)(AudioCommand::LoadSong { project: KEY, song: recorded });
+    (p.send)(lanes(false));
+    (0..20).for_each(|_| _ = p.callback());
+    let sent: Vec<_> = host.seen(FX)[start..].iter().map(|s| s.param).collect();
+    assert_eq!(sent[..2 + LATE], [None; 2 + LATE], "録っている間の音が通り過ぎるまで送らない: {sent:?}");
+    assert_eq!(sent.last(), Some(&Some(0.8)), "その後はレーンの値: {sent:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }

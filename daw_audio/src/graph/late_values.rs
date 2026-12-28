@@ -348,6 +348,16 @@ impl LateValues {
         }
     }
 
+    /// 直前まで録音中だった plugin のつまみ `target` に、いま線が付いた (クリップの無いレーンに録った)。録っている間の値は
+    /// plugin だけが持つので、その間の音が通り過ぎるまで送らない (`advance` の録り始めと同じ)。
+    pub fn hold_recorded(&mut self, target: &AutomationTarget) {
+        let AutomationTarget::PluginParam { .. } = target else { return };
+        for line in self.lanes.iter_mut().filter(|l| l.target == *target && !l.curve.primed) {
+            line.curve.past.fill(LaneAt::Held);
+            line.curve.primed = true;
+        }
+    }
+
     fn lane(&self, key: (u32, Flow)) -> Option<&LaneLine> {
         self.lanes.binary_search_by_key(&key, |l| l.key).ok().map(|i| &self.lanes[i])
     }
