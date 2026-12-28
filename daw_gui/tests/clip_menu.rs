@@ -85,7 +85,9 @@ impl Rig {
     /// 名前 `name` の描かれている所を右クリックし、出たメニューの項目を上から返す。
     fn open(&mut self, name: &str) -> Vec<(String, (f32, f32))> {
         let scene = self.idle();
-        let g = scene.iter_glyphs().find(|g| g.text.contains(name)).unwrap_or_else(|| panic!("{name} が見えない"));
+        // 左のインスペクタにも同じ名前が出るので、一番右のもの。
+        let named = scene.iter_glyphs().filter(|g| g.text.contains(name));
+        let g = named.max_by(|a, b| a.left.total_cmp(&b.left)).unwrap_or_else(|| panic!("{name} が見えない"));
         let pos = Some((g.left + 4.0, g.top + 4.0));
         self.frame(PointerFrame { pos, secondary_just_pressed: true, secondary_pressed: true, ..PointerFrame::default() });
         self.frame(PointerFrame { pos, secondary_just_released: true, ..PointerFrame::default() });
@@ -146,6 +148,22 @@ fn 選択の外のクリップにはそれだけに効く() {
     assert_eq!(rig.cells(), vec![cells[0]]);
     rig.choose("arr-a", "削除");
     assert_eq!((rig.arranged(), rig.cells()), (vec![101], vec![cells[0]]), "アレンジの削除はセルに触らない");
+}
+
+/// ピアノロールの空白をクリックしてクリップの範囲が無くても、右クリックしたクリップは消える。
+#[test]
+fn ノートの選択を外した後もクリップの削除は効く() {
+    let mut rig = Rig::new();
+    let key = ClipKey { track_id: rig.track, clip_id: 100 };
+    rig.app.edit_song(|song| {
+        let content_id = song.tracks[0].clips[0].content_id;
+        song.clip_contents.insert(content_id, ClipContent::default());
+    });
+    rig.app.handle_event(AppEvent::SelectClip { target: key, additive: false });
+    rig.app.handle_event(AppEvent::SetNoteSelection(Vec::new()));
+    assert_eq!(rig.app.shown_pianoroll_clips(), vec![key]);
+    rig.choose("arr-a", "削除");
+    assert_eq!(rig.arranged(), vec![101]);
 }
 
 #[test]

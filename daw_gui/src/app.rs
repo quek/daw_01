@@ -410,6 +410,7 @@ impl AppData {
                 app.request_plugin_state_baseline_if_due();
                 // r.md #165: 開いたときの読み込みが全部確定していれば、読めなかったものの一覧を出す。
                 app.settle_load_report();
+                app.carry_piano_roll_view();
             }
             app.cur.song_doc.end_event(opened);
         });
@@ -950,7 +951,7 @@ impl AppData {
                 self.select_all_arrangement(track);
             }
             AppEvent::ClearSelection => {
-                self.cur.selection.time = None;
+                self.set_time_selection(None);
                 self.cur.selection.selected_launcher_cells.clear();
                 // 選択を捨てたら Shift+click 範囲選択の基点も捨てる。ランチャーの焦点も (焦点と選択は 1 つ — 空セルに
                 // 居る焦点の枠と、それが掴んでいた矢印 / `Enter` を離す)。
@@ -975,7 +976,13 @@ impl AppData {
             }
             AppEvent::ClearNoteSelection => self.clear_note_selection(),
             AppEvent::DrawNote { key, at, len, pitch, alt } => self.draw_note(key, at, len, pitch, alt),
-            AppEvent::PlaceNotes(placement) => self.place_notes(&placement),
+            AppEvent::PlaceNotes(placement) => {
+                self.place_notes(&placement);
+                // 掴んだノートのクリップが、描く・貼る先になる。
+                if let Some(grabbed) = placement.wants.first() {
+                    self.set_pianoroll_target_clip(grabbed.from());
+                }
+            }
             AppEvent::SetNoteSelection(targets) => {
                 self.set_note_selection(&targets);
                 // 最後 (アンカー) のノートの、(1) **クリップを対象 (target) に切替** — 非対象クリップのノートを掴むと

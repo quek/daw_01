@@ -4,6 +4,7 @@
 //! ([`common::model::carve_range`] = 非重なり規則と同じ 1 本)、中のクリップを残して扱うなら両端で割る
 //! ([`super::split::split_tracks_by_hand`])。ノートとオーディオ event の選択の削除はここを通らない (選んだもの自体を消す)。
 
+use super::pianoroll_open::is_note_range;
 use super::split::split_tracks_by_hand;
 use crate::app_types::EditSurface;
 use crate::clipboard::FollowingAutomation;
@@ -54,11 +55,10 @@ impl AppData {
         // 反転方向は「1 つでも鳴っていればミュート」 (トグルの一般規約)。
         let all_muted = {
             let song = self.cur.song_doc.song();
-            let refs = self.selected_clip_refs();
-            !refs.is_empty()
-                && refs
-                    .iter()
-                    .all(|k| song.clip_by_key(*k).is_some_and(|c| c.muted))
+            let rows = sel.track_row_ids().filter_map(|id| song.track_by_id(id));
+            let mut clips =
+                rows.flat_map(|t| &t.clips).filter(|c| sel.intersects(c.start_beat, c.length_beats)).peekable();
+            clips.peek().is_some() && clips.all(|c| c.muted)
         };
         let next = !all_muted;
         self.edit_song(|song| {
@@ -297,7 +297,7 @@ impl AppData {
             return;
         }
         let follow = self.ui_prefs.automation_follows_clips;
-        let same_range = self.cur.selection.time.as_ref().is_some_and(|t| {
+        let same_range = self.cur.selection.time.as_ref().filter(|t| !is_note_range(t)).is_some_and(|t| {
             (t.start_beat - a).abs() < EPS && (t.end_beat - b).abs() < EPS
         });
         let auto_lanes = self.range_automation_lanes(a, b);

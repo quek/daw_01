@@ -318,6 +318,7 @@ fn nudge_uses_the_target_side_of_linked_clips() {
     app.handle_event(AppEvent::NudgeSelectedNoteTime { step: NudgeStep::Bar, steps: 1 });
     let lengths: Vec<f64> = app.cur.song_doc.song().tracks[0].clips.iter().map(|c| c.length_beats).collect();
     assert_eq!((notes_of(&app, 0)[0].start_beat, lengths), (7.0, vec![4.0, 8.0]));
+    assert_eq!(app.pianoroll_target_clip(), Some(second), "キーで動かしても描く先は替わらない");
 }
 
 /// ロック中トラックのノートは delta 決定からも書き込みからも外れる。

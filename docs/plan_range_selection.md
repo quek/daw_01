@@ -408,11 +408,11 @@ Live の "…Time" コマンド群 (Cut/Copy/Paste/Duplicate/Delete Time / Inser
 の 2 つが起きる。 ノート選択の範囲には `LaneRef::Track(clip.track_id)` も入れる。
 面の判定は「`KeyTrack` があれば `Notes`」なので、Delete はノートに効く。
 
-### 13.3 ノート選択の解除は**クリップの範囲へ落とす**
+### 13.3 ノート選択の解除は範囲を捨てる
 
-範囲を捨てるとピアノロールに出ていたクリップまで消え、空白クリック 1 回で
-エディタが真っ白になる。 `set_note_selection(&[])` は範囲を捨てずに
-「表示していたクリップの区間 × そのトラック行」へ落とす。
+`set_note_selection(&[])` は範囲を `None` にし、開いているクリップは別に覚えておく (`handler::pianoroll_open`、
+[plan_note_ownership.md](plan_note_ownership.md) §4)。クリップの範囲へ落とすと、続けて押した Delete や D が
+クリップに効いてしまう。
 
 ### 13.4 選択は編集の**前**に捕まえる
 

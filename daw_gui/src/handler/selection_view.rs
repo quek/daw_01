@@ -2,6 +2,7 @@
 //!
 //! app.rs から機械分割した `impl AppData` メソッド群 (挙動は元と同一)。
 use super::note_selection::group_by_rep;
+use super::pianoroll_open::{clip_range, is_note_range, key_track_clips};
 use crate::state::*;
 use crate::app_types::*;
 use crate::event::AppEvent;
@@ -16,6 +17,13 @@ pub struct LiveClip<'s> {
     pub key: ClipKey,
     pub track: &'s common::model::Track,
     pub clip: &'s common::model::Clip,
+}
+
+impl<'s> LiveClip<'s> {
+    fn find(song: &'s common::model::Song, key: ClipKey) -> Option<Self> {
+        let track = song.track_by_id(key.track_id)?;
+        Some(Self { key, track, clip: track.clip_by_id(key.clip_id)? })
+    }
 }
 
 /// 選ばれているクリップ ([`AppData::selected_clips`])。
@@ -268,12 +276,12 @@ impl AppData {
         if selected.contains(&target) { selected } else { vec![target] }
     }
 
-    /// 対象 (代表) クリップ = **範囲の先頭に最も近い**交差クリップ ([`Self::selected_clips`] の先頭と同じ 1 本)。
+    /// 対象 (代表) クリップ = [`Self::selected_clips`] の、開始が一番早い 1 本。
     ///
     /// 旧「最後にクリックした anchor」 の後継。 選択の SSoT が範囲 1 本になったので
     /// 代表も範囲から導出する — クリップヘッダをクリックすれば範囲はそのクリップの
     /// 占有区間になるので、結果は「クリックしたクリップ」で一致する。
-    /// 開始拍が同じなら選択を歩いた順で先のもの (stable sort の先頭と同じ)。確保せずに 1 回だけ歩く。
+    /// 開始拍が同じなら選択を歩いた順で先のもの (stable sort の先頭と同じ)。並べ替えずに 1 回だけ歩く。
     pub fn selected_clip_ref(&self) -> Option<ClipKey> {
         let mut best: Option<LiveClip<'_>> = None;
         self.visit_selected_clips(|c| {
@@ -287,13 +295,15 @@ impl AppData {
     /// 選択範囲から**消えた行**を落とす (トラック削除 / undo / グループ解除の後始末)。
     ///
     /// 範囲はクリップ id を持たず「区間 × 行」しか持たないので、後始末は
-    /// 「行がまだ在るか」 を見るだけで済む。 行が全部消えたら選択解除。
+    /// 「行がまだ在るか」 を見るだけで済む。 行が全部消えたら選択解除。ノートの選択も、ノートのクリップが全部消えたら
+    /// 解除する (トラック行だけ残すと、そこにある別のクリップを選んだことになる)。
     /// **冪等** — 何度呼んでも同じ結果。
     pub(crate) fn prune_selection_lanes(&mut self) {
         let Some(sel) = self.cur.selection.time.as_mut() else {
             return;
         };
         let song = self.cur.song_doc.song();
+        let notes = is_note_range(sel);
         sel.lanes.retain(|lane| match *lane {
             common::model::LaneRef::Track(id) => song.track_by_id(id).is_some(),
             common::model::LaneRef::Automation(key) => {
@@ -302,7 +312,7 @@ impl AppData {
             common::model::LaneRef::KeyTrack { clip, .. }
             | common::model::LaneRef::AudioLane(clip) => song.clip_by_key(clip).is_some(),
         });
-        if sel.lanes.is_empty() {
+        if sel.lanes.is_empty() || notes != is_note_range(sel) {
             self.cur.selection.time = None;
         }
     }
@@ -313,12 +323,19 @@ impl AppData {
         self.cur.selection.time.as_ref()
     }
 
-    /// 選択範囲を差し替える**唯一の口**。
-    ///
-    /// 範囲が非空なら `last_edit_select` を `TimeRange` に倒し、掛かっている
-    /// トラックを追従選択する ([`Self::time_selection_home_track`])。
+    /// 選択範囲を差し替える**唯一の口**。鍵盤行の範囲 (ノートの選択) は [`Self::set_note_range`] へ、それ以外はアレンジ /
+    /// セルの面の選び直しなので、ピアノロールに開いているクリップも選択から求め直す。
     pub(crate) fn set_time_selection(&mut self, next: Option<common::model::TimeSelection>) {
-        self.cur.selection.time = next;
+        if next.as_ref().is_some_and(is_note_range) {
+            return self.set_note_range(next);
+        }
+        self.write_clip_range(next);
+        self.follow_time_selection();
+    }
+
+    /// 差し替えた範囲に、他の面の選択とカーソルトラックを追従させる。範囲が非空なら `last_edit_select` をその面へ倒し、
+    /// 掛かっているトラックを選ぶ ([`Self::time_selection_home_track`])。
+    pub(super) fn follow_time_selection(&mut self) {
         self.cur.selection.track_pressed = false;
         self.drop_cell_selection_if_arrangement();
         // 範囲を張り直したら、そこに**入っていない** automation クリップ / 点の選択は
@@ -423,7 +440,7 @@ impl AppData {
     pub fn time_selection_surface(&self) -> Option<EditSurface> {
         use common::model::LaneRef as L;
         let sel = self.cur.selection.time.as_ref()?;
-        if sel.lanes.iter().any(|l| matches!(l, L::KeyTrack { .. })) {
+        if is_note_range(sel) {
             return Some(EditSurface::Notes);
         }
         if sel.lanes.iter().any(|l| matches!(l, L::AudioLane(_))) {
@@ -437,17 +454,20 @@ impl AppData {
     /// 現在ピアノロールで開いている (= 対象) クリップの表示状態。
     /// entry が無ければ [`Self::first_piano_roll_view`]。
     pub fn piano_roll_view_state(&self) -> common::model::PianoRollViewState {
-        // 複数表示は共有 viewport (`multi_clip_view`)、単一は per-clip 永続 state。
-        let shown = self.shown_pianoroll_clips();
+        self.piano_roll_view_state_in(&self.shown_pianoroll_clips())
+    }
+
+    /// クリップ群 `shown` を出しているときの表示状態。複数は共有 viewport (`multi_clip_view`)、単一は per-clip 永続 state。
+    pub(super) fn piano_roll_view_state_in(&self, shown: &[ClipKey]) -> common::model::PianoRollViewState {
         let mut view = if shown.len() >= 2 {
             self.cur.view.look.multi_clip_view
         } else {
-            self.pianoroll_target_in(&shown).map_or_else(Default::default, |k| {
+            self.pianoroll_target_in(shown).map_or_else(Default::default, |k| {
                 self.cur.view.look.piano_roll_views.get(&k).copied().unwrap_or_else(|| self.first_piano_roll_view(k))
             })
         };
         // クリップを前へ動かすと、覚えている位置が左の限りより前になる。
-        view.scroll_beat = view.scroll_beat.max(self.pianoroll_scroll_min_in(&shown));
+        view.scroll_beat = view.scroll_beat.max(self.pianoroll_scroll_min_in(shown));
         view
     }
 
@@ -472,7 +492,7 @@ impl AppData {
     }
 
     /// 覚えている表示状態そのもの (左の限りを掛ける前)。
-    fn stored_piano_roll_view(&mut self, shown: &[ClipKey]) -> Option<&mut common::model::PianoRollViewState> {
+    pub(super) fn stored_piano_roll_view(&mut self, shown: &[ClipKey]) -> Option<&mut common::model::PianoRollViewState> {
         if shown.len() >= 2 {
             return Some(&mut self.cur.view.look.multi_clip_view);
         }
@@ -593,6 +613,8 @@ impl AppData {
     ///   で、 last-wins タグ (`last_edit_select`) は見ない — あれは「Delete / Cut が
     ///   どの面に効くか」 の関心事で、 ピアノロール内でノートを選んだだけで `Notes` へ
     ///   倒れる (r.md #90)。
+    /// - ピアノロールでノートの選択だけを外したとき (範囲が無く、クリップは開いている) は、描く先のクリップ
+    ///   ([`Self::pianoroll_target_clip`])。
     /// - そうでなければ [`Self::arrangement_selected_clip_refs`]。
     ///
     /// 以前はアレンジ側しか導出しておらず、 セルを選ぶとインスペクタの画像 / テキスト /
@@ -615,11 +637,15 @@ impl AppData {
     /// 選ばれているクリップを選択の並び (セルは選んだ順、アレンジは行 → 行の中のクリップの順) で 1 回だけ歩く。
     /// 返り値 = セル選択から来たか (択一の判定は [`Self::selected_clip_refs`] の doc)。
     fn visit_selected_clips<'s>(&'s self, mut f: impl FnMut(LiveClip<'s>)) -> bool {
+        let song = self.cur.song_doc.song();
         if !self.has_live_launcher_cells() {
-            self.visit_arrangement_selected_clips(f);
+            if self.cur.selection.time.is_some() || self.cur.selection.opened.clips.is_empty() {
+                self.visit_arrangement_selected_clips(f);
+            } else if let Some(clip) = self.pianoroll_target_clip().and_then(|key| LiveClip::find(song, key)) {
+                f(clip);
+            }
             return false;
         }
-        let song = self.cur.song_doc.song();
         for cell in &self.cur.selection.selected_launcher_cells {
             let crate::event_launcher::LauncherCellKey::Track(key) = *cell else { continue };
             let Some(track) = song.track_by_id(key.track_id) else { continue };
@@ -630,12 +656,17 @@ impl AppData {
         true
     }
 
-    /// 選択範囲と交差するアレンジのクリップを、範囲の行の順 → 行の中のクリップの順で歩く。
+    /// 選択範囲と交差するアレンジのクリップを、範囲の行の順 → 行の中のクリップの順で歩く。ノートの選択なら、交差でなく
+    /// そのノートのクリップ (尻が隣へかかったノートを選んで声を変えたとき、隣の声まで変わらないように)。
     pub(crate) fn visit_arrangement_selected_clips<'s>(&'s self, mut f: impl FnMut(LiveClip<'s>)) {
         let Some(sel) = self.cur.selection.time.as_ref() else {
             return;
         };
         let song = self.cur.song_doc.song();
+        if is_note_range(sel) {
+            let clips = key_track_clips(sel).into_iter().filter(|key| !song.is_session_clip(*key));
+            return clips.filter_map(|key| LiveClip::find(song, key)).for_each(f);
+        }
         for lane in &sel.lanes {
             let common::model::LaneRef::Track(track_id) = lane else {
                 continue;
@@ -699,56 +730,6 @@ impl AppData {
         }
         out.sort_by(|a, b| a.0.total_cmp(&b.0));
         out.into_iter().map(|(_, k)| k).collect()
-    }
-
-    /// ピアノロールに同時表示する MIDI クリップ群を開始拍順で返す
-    /// ([`Self::selected_clip_refs`] → MIDI のみ filter)。 ランチャーのセルを
-    /// 選んでいるときは**そのセル**が開く (セルは時間軸に居ないので範囲では
-    /// 表せず、唯一のオブジェクト選択として残っている —
-    /// `docs/plan_range_selection.md` §2.2。 判定の根拠は `selected_clip_refs` の doc)。
-    ///
-    /// 範囲が部分的にしか掛かっていないクリップも**表示する** — 範囲でノートを
-    /// 編集する用途 (Live §10.8.3 の multi-clip editing) がそこで成立する。
-    #[must_use]
-    pub fn shown_pianoroll_clips(&self) -> Vec<ClipKey> {
-        // トラック行 / セルから拾ったクリップに加えて、**鍵盤行が直接指しているクリップ**も
-        // 表示集合に入れる。 ノート選択の範囲は鍵盤行が主役なので、これが無いと
-        // 「ノートを選んだ瞬間にピアノロールが空になる」。
-        let mut out = self.selected_clip_refs();
-        if let Some(sel) = self.cur.selection.time.as_ref() {
-            // 鍵盤行はクリップごとに続けて並ぶ (1 クリップで最大 128 行) ので、直前と同じクリップは調べ直さない。
-            let mut last = None;
-            for lane in &sel.lanes {
-                if let common::model::LaneRef::KeyTrack { clip, .. } = lane
-                    && last.replace(*clip) != Some(*clip)
-                    && !out.contains(clip)
-                    && self.live_clip_key(*clip).is_some()
-                {
-                    out.push(*clip);
-                }
-            }
-        }
-        out.retain(|r| self.is_midi_clip(*r));
-        out
-    }
-
-    /// 現在の対象 (target) クリップ = 新規ノートの所属先・凡例で強調される行。
-    /// focus ヒント (`ui_ephemeral.pianoroll_focus_clip`) が表示集合に含まれていれば
-    /// それを、含まれなければ**範囲の先頭に最も近い**表示クリップを返す。
-    /// 表示 MIDI クリップが無いときは `None`。
-    #[must_use]
-    pub fn pianoroll_target_clip(&self) -> Option<ClipKey> {
-        self.pianoroll_target_in(&self.shown_pianoroll_clips())
-    }
-
-    /// [`Self::pianoroll_target_clip`] の、表示集合 (`shown_pianoroll_clips`) を引いてある版。
-    pub(crate) fn pianoroll_target_in(&self, shown: &[ClipKey]) -> Option<ClipKey> {
-        if let Some(focus) = self.cur.peph.pianoroll_focus_clip
-            && shown.contains(&focus)
-        {
-            return Some(focus);
-        }
-        shown.first().copied()
     }
 
     /// クリップ `r` の content のノートを書き換え (`edits` = `(ノートの id, 値)` を `set` で書く)、書いたノートを勝者として
@@ -835,8 +816,8 @@ impl AppData {
     /// そのトラックがピアノロールの凡例に **行を持つか**
     /// (`shown` = [`Self::shown_pianoroll_clips`] の結果)。
     ///
-    /// **これがロックの効力範囲の SSoT** (r.md #64)。 凡例パネルは複数クリップ表示
-    /// (`shown.len() >= 2`) のときだけ出るので、単一表示では空 = ロックは効かない。
+    /// **これがロックの効力範囲の SSoT** (r.md #64)。 凡例パネルは**2 つ以上のトラック**を出しているときだけ出るので、
+    /// 1 トラックだけなら空 = ロックは効かない (同じトラックのクリップが加わっただけで幅やロックが変わらない)。
     ///
     /// 旧実装は「効力 = `locked_pr_tracks` を直接読む (常時)」 と「解除 UI = 複数表示のとき
     /// だけ描く」 が別々に書かれていた。 ロックしたトラックのクリップを 1 つだけ開くと
@@ -850,8 +831,7 @@ impl AppData {
     /// 「参照を貼り替える補償コード」 (アーキテクチャ不変条件 1 が禁じるパターン) になる。
     #[must_use]
     pub fn has_pianoroll_lock_row(shown: &[ClipKey], track: u32) -> bool {
-        // 凡例パネルは複数クリップ表示のときだけ出て、行は表示クリップのトラック 1 つにつき 1 行。
-        shown.len() >= 2 && shown.iter().any(|r| r.track_id == track)
+        shown.iter().any(|r| r.track_id == track) && shown.iter().any(|r| r.track_id != track)
     }
 
     /// [`Self::has_pianoroll_lock_row`] が真になるトラック index を **初出順** で列挙する
@@ -960,6 +940,12 @@ impl AppData {
             return;
         };
         let (start, end) = clip.song_window();
+        // ピアノロールを触っていて、クリップの範囲を持っていない: いまの相手のクリップに足す。
+        if additive && !self.cur.selection.opened.clips.is_empty() {
+            let mut targets = self.selected_clip_refs();
+            targets.push(target);
+            return self.apply_clip_range(&targets, true);
+        }
         if additive && let Some(sel) = self.cur.selection.time.as_mut() {
             sel.extend(start, end, [common::model::LaneRef::Track(target.track_id)]);
             self.cur.selection.last_edit_select = Some(EditSurface::TimeRange);
@@ -997,27 +983,7 @@ impl AppData {
     /// (= 初めて開く) ときだけピアノロールを auto-fit する。 記憶があれば復元に任せ、
     /// 再選択で view が飛ばないようにする (明示的な再 fit は `X` キー)。
     fn apply_clip_range(&mut self, targets: &[ClipKey], jump_view: bool) {
-        let song = self.cur.song_doc.song();
-        let mut start = f64::INFINITY;
-        let mut end = f64::NEG_INFINITY;
-        let mut lanes: Vec<common::model::LaneRef> = Vec::new();
-        for key in targets {
-            let Some(clip) = song.clip_by_key(*key) else {
-                continue;
-            };
-            let (s, e) = clip.song_window();
-            start = start.min(s);
-            end = end.max(e);
-            let lane = common::model::LaneRef::Track(key.track_id);
-            if !lanes.contains(&lane) {
-                lanes.push(lane);
-            }
-        }
-        let next = if lanes.is_empty() {
-            None
-        } else {
-            common::model::TimeSelection::new(start, end, lanes)
-        };
+        let next = clip_range(self.cur.song_doc.song(), targets);
         self.set_time_selection(next);
         self.cur.recording.step_cursor_beat = 0.0;
         if jump_view

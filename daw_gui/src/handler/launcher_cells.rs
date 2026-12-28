@@ -171,6 +171,17 @@ impl AppData {
         }
     }
 
+    /// セルの選択を落とす (列を選んだ)。ピアノロールに開いているセルも、中のノートの選択ごと閉じる。アレンジのクリップは
+    /// 開いたまま。
+    pub(super) fn drop_cell_selection(&mut self) {
+        self.cur.selection.selected_launcher_cells.clear();
+        self.cur.selection.launcher_cell_anchor = None;
+        let song = self.cur.song_doc.song();
+        if self.cur.selection.opened.clips.iter().any(|key| song.is_session_clip(*key)) {
+            self.set_time_selection(None);
+        }
+    }
+
     /// セルの長さ (= ループ長) を変える。選択している全セルへ一括で効く。
     ///
     /// セルの `start_beat` は常に 0 なので、変わるのは `length_beats` だけ

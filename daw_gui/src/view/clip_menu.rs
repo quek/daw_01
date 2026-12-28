@@ -189,7 +189,8 @@ fn apply(app: &mut AppData, item: ClipMenuItem, target: ClipMenuTarget, surface:
 fn select_if_outside(app: &mut AppData, target: ClipMenuTarget, surface: RenameSurface) {
     match target {
         ClipMenuTarget::Arranged(k) => {
-            if !app.selected_clip_refs().contains(&k) {
+            // ノートを選んでいる・ノートの選択を外しただけのときは、クリップの範囲を持っていない。
+            if !app.has_clip_range() || !app.selected_clip_refs().contains(&k) {
                 app.handle_event(AppEvent::SelectClip { target: k, additive: false });
             }
         }

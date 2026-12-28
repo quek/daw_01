@@ -53,9 +53,9 @@ pub(super) struct PrContent {
     pub selected: Vec<NoteKey>,
     pub shown: Vec<ClipKey>,
     pub target: ClipKey,
-    /// 2 クリップ以上を同時表示中か (legend パネル + union-fit)。
+    /// 2 クリップ以上を同時表示中か (共有の表示位置 + union-fit)。
     pub multi: bool,
-    /// 複数表示時の legend パネル rect (単一表示は `None`)。
+    /// 2 つ以上のトラックを出しているときの legend パネル rect。
     pub legend_rect: Option<Rect>,
     /// note grid (レイアウト SSoT。hover / hit-test / drag / 描画すべてが参照)。
     pub grid: Rect,
@@ -98,15 +98,15 @@ pub(super) fn build(
         return BuiltPianoRoll { toolbar_rect, body_full, content: None };
     };
 
-    // 複数表示 (2 つ以上) のとき右側に legend パネルを出し、widget 本体をその分狭める。
+    // 2 つ以上のトラックを出しているとき右側に legend パネルを出し、widget 本体をその分狭める。
     //
     // r.md #64: legend を出すかどうかは **ロックが効くトラック行の有無** から導く。
     // `AppData::pianoroll_lock_rows_in` はロックの効力判定
     // (`is_pianoroll_clip_locked_in`) と同じ 1 式なので、「ロックが効いている ⟺ 解除ボタンが
     // 見えている」 が構造的に保たれる (片方だけ条件が変わる事故が起きない)。
     let lock_rows = AppData::pianoroll_lock_rows_in(&shown);
-    let multi = !lock_rows.is_empty();
-    let (body, legend_rect) = if multi {
+    let multi = shown.len() >= 2;
+    let (body, legend_rect) = if !lock_rows.is_empty() {
         let lw = LEGEND_W.min(body_full.w * 0.4);
         (
             Rect { x: body_full.x, y: body_full.y, w: (body_full.w - lw).max(0.0), h: body_full.h },

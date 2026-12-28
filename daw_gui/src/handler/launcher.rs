@@ -929,10 +929,8 @@ impl AppData {
         // これを書かないと、列を選んでも `last_edit_select` が前の面 (アレンジの
         // 範囲など) を指したままになり、続く Delete がそちらを消す。
         self.cur.selection.last_edit_select = Some(crate::app::EditSurface::Scenes);
-        // 列を選んだらセル側は空にする (上記の排他)。セルは行の種類に関わらず
-        // この 1 本に居るので、ここで落とすのも 1 本で足りる。
-        self.cur.selection.selected_launcher_cells.clear();
-        self.cur.selection.launcher_cell_anchor = None;
+        // 列を選んだらセル側は空にする (上記の排他)。
+        self.drop_cell_selection();
     }
 
     /// 行 `row` の列 `scene_id` にあるセル。
@@ -1296,8 +1294,7 @@ impl AppData {
             return;
         }
         // 列選択へ倒す手順は `select_scene` と同じ (セル面とは排他、anchor も貼り替え)。
-        self.cur.selection.selected_launcher_cells.clear();
-        self.cur.selection.launcher_cell_anchor = None;
+        self.drop_cell_selection();
         self.cur.selection.scene_anchor = made.first().copied();
         self.cur.selection.selected_scene_ids = made;
         self.cur.selection.last_edit_select = Some(crate::app::EditSurface::Scenes);
