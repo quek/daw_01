@@ -993,6 +993,46 @@ fn 素通しの_parallel_をどこに挟んでも音は変わらない() {
 }
 
 /// 走らない楽器の aux 出力には、最後に鳴らした音が残っている。
+/// 自分のトラックを Post-FX / Post-Fader で聴く内蔵 Comp の入る曲を開くと、その入力が外れ、音は変わらない。Pre-FX と、
+/// Parallel の chain を聴く入力は残る。
+#[test]
+fn 聴けないサイドチェインは開いたときに外れて音は変わらない() {
+    let dir = bounce_temp_dir("self_tap");
+    let split = parallel(vec![vec![], vec![]]);
+    let chain = chain_tap(&split, 0, TapPoint::PostFader);
+    type Tap = fn(u32, AudioTap) -> AudioTap;
+    let song = |tap: Tap| {
+        let mut s = Scene::new(&dir);
+        let t = s.audio_track(vec![]);
+        // 前の Comp が音を下げるので、Pre-FX を聴くのと自分に入る音で効くのとは違う音になる。
+        s.edit(t).devices = vec![comp(track_tap(t, TapPoint::PreFx)), split.clone(), comp(tap(t, chain))];
+        s.song
+    };
+    let heard = |song: &Song, k: usize| match &song.tracks[0].devices[k] {
+        Device::Native(n) => n.aux_input.map(|r| r.tap),
+        _ => panic!("Comp ではない"),
+    };
+    let play = |song: &Song| render(song, &DeviceLatencies::new(), RenderScope::Mix, 1.0, MAX_FRAMES);
+    let cases: [(Tap, bool); 4] = [
+        (|t, _| track_tap(t, TapPoint::PostFader), false),
+        (|t, _| track_tap(t, TapPoint::PostFx), false),
+        (|t, _| track_tap(t, TapPoint::PreFx), true),
+        (|_, chain| chain, true),
+    ];
+    let mut sounds = Vec::new();
+    for (tap, stays) in cases {
+        let mut song = song(tap);
+        let (before, was) = (play(&song), heard(&song, 2));
+        song.normalize_after_load().expect("開ける");
+        let at = song.tracks[0].devices.iter().rposition(|d| matches!(d, Device::Native(n) if n.aux_input == was.map(|tap| AuxInputRoute { tap })));
+        assert_eq!(at.is_some_and(|k| k >= 2), stays, "{was:?}");
+        assert_eq!(mismatch(&before, &play(&song)), None, "{was:?}");
+        sounds.push(before);
+    }
+    assert!(mismatch(&sounds[0], &sounds[2]).is_some(), "前提: Pre-FX を聴くと違う音になる");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn バイパスした楽器のパラアウトは黙る() {
     let dir = bounce_temp_dir("pdc_bypassed_kit");

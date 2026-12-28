@@ -696,6 +696,37 @@ fn pasted_devices_listen_to_the_track_they_land_on() {
     assert_eq!(heard.collect::<Vec<_>>(), [TapSource::Track(dest), TapSource::Track(src)]);
 }
 
+/// 置いた先のトラックを Post-Fader で聴くことになるサイドチェインは、どう置いても Pre-FX に揃う (そこは自分の下流)。
+#[test]
+fn devices_landing_on_the_track_they_listen_to_tap_its_pre_fx() {
+    use common::model::{AudioTap, ChainRef, NativeKind, TapPoint, TapSource};
+    for how in ["貼り付け", "移動", "写し"] {
+        let (mut app, _audio_rx, _plugin_rx, _proxy) = build_app();
+        let a = app.cur.song_doc.song().tracks[0].id;
+        let b = add_empty_track(&mut app);
+        app.handle_event(AppEvent::Device(DeviceEvent::AddNative { chain: ChainRef::Track(a), kind: NativeKind::Comp, open_panel: false }));
+        let id = app.cur.selection.selected_device_ids[0];
+        app.handle_event(AppEvent::Device(DeviceEvent::SetSidechainSource { device_id: id, port: 0, source: Some(TapSource::Track(b)) }));
+        let tap = |app: &AppData, id| app.cur.song_doc.song().native_by_id(id).expect("comp").aux_input.map(|r| r.tap);
+        assert_eq!(tap(&app, id), Some(AudioTap::new(TapSource::Track(b), TapPoint::PostFader)), "前提");
+        if how == "貼り付け" {
+            let song = app.cur.song_doc.song();
+            let (device, project) = (song.device_by_id(id).expect("comp").clone(), song.project_id);
+            app.paste_devices(vec![daw_gui::clipboard::DeviceCopy { order: 0, source_track: a, device }], project, b);
+        } else {
+            app.handle_event(AppEvent::Device(DeviceEvent::RelocateDevices(RelocateDevices {
+                device_ids: vec![id],
+                dest: ChainRef::Track(b),
+                dest_index: InsertAt::Default,
+                copy: how == "写し",
+            })));
+        }
+        let placed = app.cur.selection.selected_device_ids[0];
+        assert_eq!(app.cur.song_doc.song().device_owner_track(placed), Some(b), "{how}");
+        assert_eq!(tap(&app, placed), Some(AudioTap::new(TapSource::Track(b), TapPoint::PreFx)), "{how}");
+    }
+}
+
 /// r.md #129 (§5.9): 運搬 / コピー / 貼り付けの循環判定は、**運び込んだ配線**と**運んだ node を読む配線**
 /// だけに掛ける。無関係な既存の SC 配線 (main でビルドした .daw にある、bypass 中の Comp が親 group を読む
 /// = Structural だけの循環) は黙って消さない。

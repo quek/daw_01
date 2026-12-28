@@ -138,6 +138,10 @@ impl Song {
         // r.md #89 / #129: dangling な信号経路 / lane / routing / MIDI binding を掃除する。id 採番と組み込みの
         // 正規化の後 (track id の remap / routing id / device id が確定してから解決する) でなければならない。
         self.prune_dangling_refs();
+        let dropped = self.drop_self_taps();
+        if dropped > 0 {
+            tracing::info!(dropped, "自分のトラックを Pre-FX 以外の点で聴くサイドチェインを外した (今まで鳴っていなかったので、音は同じ)");
+        }
         self.normalize_session();
         self.ensure_id_headroom(super::id_headroom::EmptySpace::Reset)?;
         self.ensure_scale_changes_sorted();
