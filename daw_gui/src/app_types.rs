@@ -734,17 +734,6 @@ pub struct ResizeAutomationClipEntry {
     pub len_beats: f64,
 }
 
-/// 立ち絵 group transform inspector 用 snapshot（automate トグルの点灯状態）。
-/// `docs/plan_tachie_group_transform.md` §5.5。
-pub struct GroupTransformInspectorSummary {
-    pub track_id: u32,
-    /// `group_param_index` 順に、各 param の `GroupTransform` lane の有無。
-    pub automated: [bool; 8],
-    /// 編集対象の base transform（`group_transform` 無しなら default）。
-    /// inspector の scrubable_number が毎フレーム現値として表示する。
-    pub transform: common::model::GroupTransform,
-}
-
 /// 開いている内蔵映像 FX param パネルのデータ（inspector が
 /// scrubable_number 行に展開する）。`def` はカタログ定義、`values` は `def.params`
 /// 同順の現在実値（レーンの既定値、無ければ device の値を実レンジへ展開）。
@@ -781,70 +770,6 @@ pub struct PluginParamRow {
     pub stepped: bool,
     /// `READONLY` フラグ。 編集不可なので scrubable でなくラベル表示にする。
     pub readonly: bool,
-}
-
-/// inspector が走査する `GroupTransformParam` の固定順
-/// （`group_param_index` の index と一致）。
-pub const GROUP_PARAMS: [common::model::GroupTransformParam; 8] = {
-    use common::model::GroupTransformParam as G;
-    [
-        G::X,
-        G::Y,
-        G::Rotation,
-        G::ScaleX,
-        G::ScaleY,
-        G::AnchorX,
-        G::AnchorY,
-        G::Opacity,
-    ]
-};
-
-/// `GroupTransformParam` の `automated` 配列 index（固定順）。
-pub fn group_param_index(p: common::model::GroupTransformParam) -> usize {
-    use common::model::GroupTransformParam as G;
-    match p {
-        G::X => 0,
-        G::Y => 1,
-        G::Rotation => 2,
-        G::ScaleX => 3,
-        G::ScaleY => 4,
-        G::AnchorX => 5,
-        G::AnchorY => 6,
-        G::Opacity => 7,
-    }
-}
-
-/// inspector ラベル / status 用の短い param 名。
-pub fn group_param_label(p: common::model::GroupTransformParam) -> &'static str {
-    use common::model::GroupTransformParam as G;
-    match p {
-        G::X => "X",
-        G::Y => "Y",
-        G::Rotation => "Rotation",
-        G::ScaleX => "ScaleX",
-        G::ScaleY => "ScaleY",
-        G::AnchorX => "AnchorX",
-        G::AnchorY => "AnchorY",
-        G::Opacity => "Opacity",
-    }
-}
-
-/// `GroupTransform` の指定 param の plain 値を取り出す。
-pub(crate) fn group_transform_field(
-    gt: &common::model::GroupTransform,
-    p: common::model::GroupTransformParam,
-) -> f32 {
-    use common::model::GroupTransformParam as G;
-    match p {
-        G::X => gt.x,
-        G::Y => gt.y,
-        G::Rotation => gt.rotation_radians,
-        G::ScaleX => gt.scale_x,
-        G::ScaleY => gt.scale_y,
-        G::AnchorX => gt.anchor_x,
-        G::AnchorY => gt.anchor_y,
-        G::Opacity => gt.opacity,
-    }
 }
 
 pub use crate::automation_label::automation_target_display_name;

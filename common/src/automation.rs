@@ -65,7 +65,6 @@ pub const ROTATION: ParamRange = ParamRange::Linear { lo: -std::f64::consts::PI,
 /// 無ければ (audio engine 経路) `0..=1` の恒等。
 #[must_use]
 pub fn target_range(target: &AutomationTarget, plugin_range: Option<(f64, f64)>) -> ParamRange {
-    use crate::model::{GroupTransformParam as G, ImageBuiltinParam as I};
     use TrackBuiltinParam as B;
     const UNIT: ParamRange = ParamRange::Linear { lo: 0.0, hi: 1.0 };
     const BIPOLAR: ParamRange = ParamRange::Linear { lo: -1.0, hi: 1.0 };
@@ -97,20 +96,10 @@ pub fn target_range(target: &AutomationTarget, plugin_range: Option<(f64, f64)>)
             let max = f64::from(crate::transpose::TRANSPOSE_MAX_SEMITONES);
             ParamRange::Whole { lo: -max, hi: max }
         }
-        AutomationTarget::ImageBuiltin(p) => match p {
-            I::Rotation => ROTATION,
-            I::X | I::Y | I::W | I::H | I::Opacity => UNIT,
-        },
         // 表示レンジ (`daw_gui::automation_value`) もここを引く (§18.2-3)。
+        AutomationTarget::ImageBuiltin(p) => p.range(),
         AutomationTarget::TextBuiltin(p) => p.range(),
-        // Group transform (§4.4): ScaleX/ScaleY は 0.1..=10 の log space。X/Y は元の位置からのずれ (画面の幅 / 高さを 1 と
-        // した割合) なので、左右・上下へ同じだけ動ける範囲を取る。
-        AutomationTarget::GroupTransform(p) => match p {
-            G::Rotation => ROTATION,
-            G::ScaleX | G::ScaleY => ParamRange::Log { lo: 0.1, hi: 10.0 },
-            G::X | G::Y => BIPOLAR,
-            G::AnchorX | G::AnchorY | G::Opacity => UNIT,
-        },
+        AutomationTarget::GroupTransform(p) => p.range(),
         // r.md #89: モジュレーター自身のツマミ。log か恒等かの SSoT は [`mod_param_range`]。
         AutomationTarget::ModSourceParam { param, .. } => {
             mod_param_range(*param).map_or(UNIT, |(lo, hi)| ParamRange::Log { lo, hi })

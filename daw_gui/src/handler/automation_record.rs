@@ -998,7 +998,7 @@ mod tests {
         fader(&mut app, false);
         app.select_clip(clip, false);
         app.handle_event(AppEvent::BeginImagePiPDrag);
-        app.handle_event(AppEvent::SetClipImageX { target: clip, value: 0.4 });
+        app.handle_event(AppEvent::SetClipImageParam { target: clip, param: common::model::ImageBuiltinParam::X, value: 0.4 });
         app.handle_event(AppEvent::EndImagePiPDrag);
         run(&mut app, (1.0, 3.0));
         app.stop();
@@ -1364,7 +1364,7 @@ mod tests {
         app.select_clip(grabbed, false);
         app.handle_event(AppEvent::BeginImagePiPDrag);
         app.record_automation_tick(0.5);
-        app.handle_event(AppEvent::SetClipImageX { target: grabbed, value: 0.4 });
+        app.handle_event(AppEvent::SetClipImageParam { target: grabbed, param: common::model::ImageBuiltinParam::X, value: 0.4 });
         run(&mut app, (0.5, 1.5));
         app.handle_event(AppEvent::EndImagePiPDrag);
         for (selected, span) in [(other, (1.5, 3.0)), (grabbed, (3.0, 6.0)), (other, (6.0, 7.0))] {
@@ -1423,7 +1423,7 @@ mod tests {
             app.handle_event(AppEvent::BeginImagePiPDrag);
             for i in 0..=120_u32 {
                 let beat = f64::from(i) / 15.0;
-                app.handle_event(AppEvent::SetClipImageRotation { target: clip, value: turned(beat) as f32 });
+                app.handle_event(AppEvent::SetClipImageParam { target: clip, param: common::model::ImageBuiltinParam::Rotation, value: turned(beat) as f32 });
                 app.record_automation_tick(beat);
             }
             app.handle_event(AppEvent::EndImagePiPDrag);
@@ -1493,7 +1493,7 @@ mod tests {
         app.handle_event(AppEvent::BeginImagePiPDrag);
         app.record_automation_tick(9.25);
         for i in 1..=5_u8 {
-            app.handle_event(AppEvent::SetClipImageX { target: clip, value: 0.1 + f32::from(i) * 0.1 });
+            app.handle_event(AppEvent::SetClipImageParam { target: clip, param: common::model::ImageBuiltinParam::X, value: 0.1 + f32::from(i) * 0.1 });
             if i % 2 == 0 {
                 app.record_automation_tick(9.25);
             }

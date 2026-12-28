@@ -313,36 +313,11 @@ pub enum AppEvent {
     /// にも所有 track を insert して即時展開。
     AddAutomationFromLastTouched,
 
-    /// Inspector の image event section「📈」 ボタンから発火。 選択中
-    /// image clip の track に `ImageBuiltin(field)` lane を追加 (既存
-    /// あれば visible / enabled 復活)。 default_value は first ImageEvent
-    /// の現値 (`docs/plan_image_automation.md` §4.1)。 undoable。
-    AddImageAutomationLane { field: common::model::ImageBuiltinParam },
-
-    /// Inspector の automate toggle が ON 状態のとき、 もう一度押すと
-    /// 該当 `ImageBuiltin(field)` lane を track から削除する。 削除後は
-    /// ImageEvent.field がふたたび effective (= override 解除)。 lane
-    /// が無ければ no-op。 undoable。
-    RemoveImageAutomationLane { field: common::model::ImageBuiltinParam },
-
-    /// docs/plan_text_overlay.md §4 P8: Inspector の text section「A」
-    /// ボタンから発火。 選択中 text clip の track に `TextBuiltin(field)`
-    /// lane を追加 (既存あれば visible / enabled 復活)。 default_value は
-    /// `lane_default_for_target` 経由で字幕の現値。 undoable。
-    AddTextAutomationLane { field: common::model::TextBuiltinParam },
-
-    /// Inspector の automate toggle が ON 状態で再押し → 該当
-    /// `TextBuiltin(field)` lane を track から削除 (= override 解除、
-    /// 字幕自身の値が effective に戻る)。 lane が無ければ no-op。
-    /// undoable。
-    RemoveTextAutomationLane { field: common::model::TextBuiltinParam },
-
-    /// v19 (`docs/plan_tachie_group_transform.md` §5.5): 選択中 visual group
-    /// track に `GroupTransform(param)` lane を追加（既存あれば visible /
-    /// enabled 復活）。default_value は現 group_transform の field 値。undoable。
-    AddGroupAutomationLane { param: common::model::GroupTransformParam },
-    /// automate toggle 再押しで `GroupTransform(param)` lane を削除。undoable。
-    RemoveGroupAutomationLane { param: common::model::GroupTransformParam },
+    /// インスペクタの欄の「A」(画像 / 字幕 / グループの Transform): トラック `track_id` に `target` のレーンを足す。
+    /// 既にあれば見えるようにして有効へ戻す。始まりの値は今の値。undoable。
+    AddAutomationLane { track_id: u32, target: common::model::AutomationTarget },
+    /// 点いている「A」をもう一度押した: `target` のレーンを消す (元の値がまた効く)。undoable。
+    RemoveAutomationLane { track_id: u32, target: common::model::AutomationTarget },
     /// inspector の欄で group transform を動かし始めた / 終えた (その間が 1 undo step)。
     BeginGroupTransformDrag,
     /// プレビューで、トラックの Transform の枠を掴んだ / 離した。[`Self::BeginGroupTransformDrag`] に加えて、レーンのある
@@ -374,7 +349,7 @@ pub enum AppEvent {
     /// preview window で PiP rect の drag 操作を始めた瞬間に発火する
     /// marker event (`docs/plan_image_overlay.md` §4 P5)。 handler 本体
     /// は no-op、 is_undoable に含まれるので handle_event 冒頭の
-    /// auto push_undo_snapshot だけが効く。 drag 中の SetClipImage*
+    /// auto push_undo_snapshot だけが効く。 drag 中の SetClipImageParam
     /// 連発を 1 個の Undo step に集約する用途 (= AE / Premiere 流の
     /// 「drag 1 stroke = 1 undo」 UX)。 同時に「drag 中の lane recording」
     /// の `ParamGestureBegin` 相当として、 lane を持つ image field を
@@ -1384,23 +1359,11 @@ pub enum AppEvent {
     SetClipFadeBeats { target: ClipKey, kind: ClipBandKind, edge: common::model::FadeEdge, beats: f64 },
 
     // ---- Image event 編集 (`docs/plan_image_overlay.md` §4 P4) -----------
-    /// PiP rect / opacity / rotation の programmatic 設定 (Inspector の
-    /// scrubable_number on_change から / preview drag handle / JS test API
-    /// 経由)。 全 ImageEvent に broadcast。 各値は仕様に従って clamp:
-    /// x/y/w/h は [0.0, 1.0]、 opacity も [0.0, 1.0]、 rotation は
-    /// `-π..=π` で wrap (= 360° 連続入力可)。 inspector の
-    /// scrubable 化で `ClipImage*EditChanged` / `CommitClipImage*Edit` は
-    /// 撤去 (drag stroke を `Begin/EndInspectorScrub` で bracket)。
-    SetClipImageX { target: ClipKey, value: f32 },
-    SetClipImageY { target: ClipKey, value: f32 },
-    SetClipImageW { target: ClipKey, value: f32 },
-    SetClipImageH { target: ClipKey, value: f32 },
+    /// 数値の欄 (位置 / 大きさ / 不透明度 / 回転)。`target` の見えているひと続きに書き、値は欄の持てる値へ揃える
+    /// ([`common::model::ImageBuiltinParam::fit`]、回転は radians)。
+    SetClipImageParam { target: ClipKey, param: common::model::ImageBuiltinParam, value: f32 },
     /// 幅 / 高さ (`axis`) を `value` にし、もう片方も同じ倍率で変える (縦横比を保つ)。
     ScaleClipImage { target: ClipKey, axis: ImageAxis, value: f32 },
-    SetClipImageOpacity { target: ClipKey, value: f32 },
-    /// `value` は radians 単位 (= 内部単位)。 inspector は degree で
-    /// 入力するが commit で radians に変換してから発火する。
-    SetClipImageRotation { target: ClipKey, value: f32 },
 
     // ---- Auto-Fade / Auto-Crossfade (Phase 2 PR5) -----------------------
     /// 全選択 audio clip に短 (≒4 ms 相当) fade を一括適用 (`docs
@@ -1713,13 +1676,7 @@ impl AppEvent {
             // ---- テキスト / 画像 クリップ ----
             E::SetClipTextContent { .. } | E::SetClipTextParam { .. } => "テキスト編集",
             E::CommitFontFromPicker(..) => "フォント変更",
-            E::SetClipImageX { .. }
-            | E::SetClipImageY { .. }
-            | E::SetClipImageW { .. }
-            | E::SetClipImageH { .. }
-            | E::ScaleClipImage { .. }
-            | E::SetClipImageOpacity { .. }
-            | E::SetClipImageRotation { .. } => "画像変形",
+            E::SetClipImageParam { .. } | E::ScaleClipImage { .. } => "画像変形",
 
             // ---- トラック ----
             E::AddInstrumentTrack => "トラック追加",
@@ -1819,13 +1776,8 @@ impl AppEvent {
             E::SetLaneDefault { .. } => "レーン既定値変更",
             E::SetLaneHeight { .. } | E::SetSingleTrackRowH { .. } => "レーン高さ変更",
             E::DeleteLane { .. } => "レーン削除",
-            E::AddImageAutomationLane { .. }
-            | E::AddTextAutomationLane { .. }
-            | E::AddGroupAutomationLane { .. }
-            | E::AddAutomationFromLastTouched => "オートメーションレーン追加",
-            E::RemoveImageAutomationLane { .. }
-            | E::RemoveTextAutomationLane { .. }
-            | E::RemoveGroupAutomationLane { .. } => "オートメーションレーン削除",
+            E::AddAutomationLane { .. } | E::AddAutomationFromLastTouched => "オートメーションレーン追加",
+            E::RemoveAutomationLane { .. } => "オートメーションレーン削除",
 
             // ---- 立ち絵グループ変形 ----
             E::BeginGroupTransformDrag | E::BeginGroupFrameDrag { .. } | E::SetGroupTransformField { .. } | E::ScaleGroupTransform { .. } => "グループ変形",

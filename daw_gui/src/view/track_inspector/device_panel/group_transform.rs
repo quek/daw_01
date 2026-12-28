@@ -13,17 +13,14 @@ pub(super) fn draw_group_transform(app: &AppData, ui: &mut Ui<'_, AppData>, ctx:
     // 数値編集 + per-param「A」automate トグルで expose。image inspector と同
     // idiom (ラベル左・値右の欄 + A 列)。group は表示 clip を持たないので clip 選択ではなく track 選択が
     // トリガ（§5.5）。純 audio バスには出ない（§5.6 group_has_visual_content）。見出しは描かない (行の名前と同じ)。
-    if let Some(summary) = app.inspector_group_transform_summary(device_id) {
+    if let Some((track_id, gt)) = app.inspector_group_transform(device_id) {
         let c = ctx.cols();
-        let track_id = summary.track_id;
-        let gt = summary.transform;
         // 変調の持ち主 (このグループのトラック) はパネルにつき 1 回だけ解決する。
         let owner = crate::view::native_device::ParamOwner::resolve(app.cur.song_doc.song(), track_id);
 
         let locked = app.ui_prefs.aspect_locked;
-        for param in crate::app::GROUP_PARAMS {
+        for param in common::model::GroupTransformParam::ALL {
             use common::model::GroupTransformParam as G;
-            let idx = crate::app::group_param_index(param);
             // param 別の (現値, default, 書式, range, sensitivity[units/px], label)。
             // Rotation は degree 表示 / 入力（model は radians）。
             #[allow(clippy::type_complexity)]
@@ -131,10 +128,7 @@ pub(super) fn draw_group_transform(app: &AppData, ui: &mut Ui<'_, AppData>, ctx:
                 crate::app::ScrubGesture::GroupTransform { device_id, param },
                 resp.dragging || resp.editing_text,
             );
-            let auto_on = summary.automated[idx];
-            form::auto_toggle(ui, app, (device_id, param, "group_auto"), &c, y, auto_on, move |_| {
-                toggle_group_automation_edit(param, auto_on)
-            });
+            form::auto_toggle(ui, app, (device_id, param, "group_auto"), &c, y, track_id, g_target);
             y += layout::FORM_ROW_PITCH;
             if param == G::ScaleY {
                 // 元の比率 = 拡大 X と Y が同じ。X に揃える。
@@ -172,20 +166,6 @@ fn set_group_field_edit(
         app.handle_event(match axis {
             Some(axis) => AppEvent::ScaleGroupTransform { track_id, axis, value },
             None => AppEvent::SetGroupTransformField { track_id, param, value },
-        });
-    })
-}
-
-/// 「A」ボタン: この param の group automation lane を足す / 外す。
-fn toggle_group_automation_edit(
-    param: common::model::GroupTransformParam,
-    auto_on: bool,
-) -> Edit<AppData> {
-    Edit::mutate(move |app: &mut AppData| {
-        app.handle_event(if auto_on {
-            AppEvent::RemoveGroupAutomationLane { param }
-        } else {
-            AppEvent::AddGroupAutomationLane { param }
         });
     })
 }

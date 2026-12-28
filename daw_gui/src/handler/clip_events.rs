@@ -277,26 +277,6 @@ impl AppData {
 
     // -------- Image event editors (`docs/plan_image_overlay.md` §4 P4) ----
 
-    pub(crate) fn set_clip_image_event_x(&mut self, target: ClipKey, value: f32) {
-        let value = value.clamp(0.0, 1.0);
-        self.mutate_image_events_in_clip(target, |e| e.x = value);
-    }
-
-    pub(crate) fn set_clip_image_event_y(&mut self, target: ClipKey, value: f32) {
-        let value = value.clamp(0.0, 1.0);
-        self.mutate_image_events_in_clip(target, |e| e.y = value);
-    }
-
-    pub(crate) fn set_clip_image_event_w(&mut self, target: ClipKey, value: f32) {
-        let value = value.clamp(0.0, 1.0);
-        self.mutate_image_events_in_clip(target, |e| e.w = value);
-    }
-
-    pub(crate) fn set_clip_image_event_h(&mut self, target: ClipKey, value: f32) {
-        let value = value.clamp(0.0, 1.0);
-        self.mutate_image_events_in_clip(target, |e| e.h = value);
-    }
-
     /// discrete トグル/ドロップダウンを選択全クリップへ一括適用。
     /// 1 イベント = 1 undo snapshot (is_undoable)、 ここで per-clip setter を
     /// ループする。 各 setter は variant-safe なので種別違いは no-op。
@@ -352,16 +332,6 @@ impl AppData {
             e.y = (e.y + (e.h - h) * 0.5).clamp(0.0, 1.0 - h);
             (e.w, e.h) = (w, h);
         });
-    }
-
-    pub(crate) fn set_clip_image_event_opacity(&mut self, target: ClipKey, value: f32) {
-        let value = value.clamp(0.0, 1.0);
-        self.mutate_image_events_in_clip(target, |e| e.opacity = value);
-    }
-
-    pub(crate) fn set_clip_image_event_rotation_radians(&mut self, target: ClipKey, value: f32) {
-        let value = common::model::wrap_angle(value);
-        self.mutate_image_events_in_clip(target, |e| e.rotation_radians = value);
     }
 
     /// r.md #98: 左右反転。 image clip 以外は `mutate_image_events_in_clip` が no-op。

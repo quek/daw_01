@@ -126,7 +126,7 @@ pub fn active_image_sources_at(
         // Build the per-track `ImageBuiltin` lane index once (= a single
         // pass over `track.automation_lanes`) instead of re-`find`ing
         // each of the 6 fields for every event below (`[Mid]`).
-        let lanes = ImageLaneIndex::build(track);
+        let lanes = image_lanes(track);
         for clip in scan.clips {
             // muted clip は image overlay から除外する。
             if clip.muted {
@@ -164,15 +164,8 @@ pub fn active_image_sources_at(
                 // opacity は fade envelope と multiply (= override しても
                 // fade が効く)。 rotation は lane 経路の override のみ
                 // (= fade 無関係)。
-                let (x, y, w, h, opacity, rotation) = resolve_image_fields(
-                    &lanes,
-                    song,
-                    track,
-                    rows,
-                    event,
-                    mod_plane,
-                );
-                let alpha = opacity * env;
+                let shown = resolve_image_fields(&lanes, song, track, rows, event, mod_plane);
+                let alpha = shown.opacity * env;
                 if alpha <= 0.0 {
                     continue;
                 }
@@ -184,12 +177,12 @@ pub fn active_image_sources_at(
                     image_source_id: event.source_id,
                     owning_track_id: track.id,
                     clip_id: clip.id,
-                    x,
-                    y,
-                    w,
-                    h,
+                    x: shown.x,
+                    y: shown.y,
+                    w: shown.w,
+                    h: shown.h,
                     alpha,
-                    rotation_radians: rotation,
+                    rotation_radians: shown.rotation_radians,
                     flip_h: event.flip_h,
                     flip_v: event.flip_v,
                     anim_secs,
@@ -201,101 +194,34 @@ pub fn active_image_sources_at(
     out
 }
 
-/// Per-track index of the `ImageBuiltin` automation lanes, built once
-/// in [`active_image_sources_at`] before walking a track's events so
-/// the 6 lane lookups become array indexing instead of 6 linear
-/// `find` scans of `track.automation_lanes` per event (= mirrors the
-/// per-track resolve idiom of `text_compose`). Each slot is `None`
-/// when the track has no lane targeting that field.
-struct ImageLaneIndex<'a> {
-    x: Option<&'a AutomationLane>,
-    y: Option<&'a AutomationLane>,
-    w: Option<&'a AutomationLane>,
-    h: Option<&'a AutomationLane>,
-    opacity: Option<&'a AutomationLane>,
-    rotation: Option<&'a AutomationLane>,
+/// `track` の画像の欄ごとのレーン ([`ImageBuiltinParam::ALL`] の並び)。画像 1 枚ごとに探さないよう、トラックごとに引く。
+type ImageLanes<'a> = [Option<&'a AutomationLane>; ImageBuiltinParam::ALL.len()];
+
+fn image_lanes(track: &Track) -> ImageLanes<'_> {
+    ImageBuiltinParam::ALL
+        .map(|p| track.automation_lanes.iter().find(|l| l.target == AutomationTarget::ImageBuiltin(p)))
 }
 
-impl<'a> ImageLaneIndex<'a> {
-    /// Single pass over `track.automation_lanes` recording the first
-    /// lane found for each `ImageBuiltinParam`. (Lane ids are unique
-    /// per target in practice, so "first" is the only one.)
-    fn build(track: &'a Track) -> Self {
-        let mut index = ImageLaneIndex {
-            x: None,
-            y: None,
-            w: None,
-            h: None,
-            opacity: None,
-            rotation: None,
-        };
-        for lane in &track.automation_lanes {
-            let AutomationTarget::ImageBuiltin(param) = lane.target else {
-                continue;
-            };
-            let slot = match param {
-                ImageBuiltinParam::X => &mut index.x,
-                ImageBuiltinParam::Y => &mut index.y,
-                ImageBuiltinParam::W => &mut index.w,
-                ImageBuiltinParam::H => &mut index.h,
-                ImageBuiltinParam::Opacity => &mut index.opacity,
-                ImageBuiltinParam::Rotation => &mut index.rotation,
-            };
-            if slot.is_none() {
-                *slot = Some(lane);
-            }
-        }
-        index
-    }
-}
-
-/// `ImageEvent.{x,y,w,h,opacity}` + rotation を track-level `ImageBuiltin`
-/// lane で override する。 lane が存在し enabled / clip カバー範囲内 /
-/// point 列を持つ場合のみ lane の値、 さもなくば event の値を返す。 lane
-/// 探索は呼び出し前に [`ImageLaneIndex`] へ済ませてあるので、 ここでは
-/// index 参照 + `RowTimeline::param_value` のみ。
+/// `event` の数値の欄に、トラックのレーンと変調を乗せたもの。
+///
+/// 元の値はレーンがあればレーンの値、無ければ `event` の値 (レーンの値はレーン行の主導権で供給元が変わる:
+/// [`RowTimeline::param_value`])。そこに `Track.mod_routings` の変調を乗せ (レーンが無くても掛かる)、欄の持てる値へ揃える。
 fn resolve_image_fields(
-    lanes: &ImageLaneIndex<'_>,
+    lanes: &ImageLanes<'_>,
     song: &Song,
     track: &Track,
     rows: &RowTimeline<'_>,
     event: &ImageEvent,
     mod_plane: common::mod_plane::ModPlaneRef<'_>,
-) -> (f32, f32, f32, f32, f32, f32) {
-    // docs/plan_modulation_routing_redesign.md §3.1: base = lane があれば lane 値、
-    // 無ければ event の field 値。そこに `Track.mod_routings` の当該 `ImageBuiltin`
-    // 変調を正規化領域で乗せる (lane 無しでも変調する)。lane も routing も無ければ
-    // apply_modulation は base をそのまま返すので従来挙動 (= 無回帰)。
-    let resolve = |lane: Option<&AutomationLane>,
-                   param: ImageBuiltinParam,
-                   fallback: f32,
-                   clamp01: bool|
-     -> f32 {
-        let target = AutomationTarget::ImageBuiltin(param);
-        // r.md #87: lane の値はレーン行の主導権で供給元が変わる (アレンジ行は
-        // song 拍で `lane.clips`、ランチャー行はセル 1 つ、停止中は既定値)。
-        let base = rows.param_value(track.id, lane, song, f64::from(fallback));
-        let v = common::automation::apply_modulation_with_plane(
-            &target,
-            base,
-            &track.mod_routings,
-            mod_plane,
-        ) as f32;
-        if clamp01 { v.clamp(0.0, 1.0) } else { v }
-    };
-    let x = resolve(lanes.x, ImageBuiltinParam::X, event.x, true);
-    let y = resolve(lanes.y, ImageBuiltinParam::Y, event.y, true);
-    let w = resolve(lanes.w, ImageBuiltinParam::W, event.w, true);
-    let h = resolve(lanes.h, ImageBuiltinParam::H, event.h, true);
-    let opacity = resolve(lanes.opacity, ImageBuiltinParam::Opacity, event.opacity, true);
-    // Rotation は plain radians (clamp なし、modulo 2π wrap は下流)。
-    let rotation = resolve(
-        lanes.rotation,
-        ImageBuiltinParam::Rotation,
-        event.rotation_radians,
-        false,
-    );
-    (x, y, w, h, opacity, rotation)
+) -> ImageEvent {
+    let mut shown = event.clone();
+    for (p, lane) in ImageBuiltinParam::ALL.into_iter().zip(lanes) {
+        let target = AutomationTarget::ImageBuiltin(p);
+        let base = rows.param_value(track.id, *lane, song, f64::from(event.param(p)));
+        let value = common::automation::apply_modulation_with_plane(&target, base, &track.mod_routings, mod_plane);
+        shown.set_param(p, value as f32);
+    }
+    shown
 }
 
 /// Per-event fade envelope at the given clip-local beat. Range `0.0..=1.0`.
