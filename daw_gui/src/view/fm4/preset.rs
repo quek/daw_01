@@ -8,7 +8,7 @@
 use common::fm4_presets::Category;
 use daw_ui_core::widgets::button::ButtonTextAlign;
 use daw_ui_core::widgets::toggle_button::ToggleButtonStyle;
-use daw_ui_core::{Edit, ListViewStyle, ModalStyle, Ui, WidgetId};
+use daw_ui_core::{Edit, ListViewStyle, ModalStyle, Ui, text_input_wid};
 use daw_ui_renderer::Rect;
 
 use super::Panel;
@@ -233,7 +233,7 @@ fn preset_row(app: &AppData, ui: &mut Ui<'_, AppData>, b: &Browser, entry: &Entr
             let resp = ui.text_input_at_focused(input_id, input, name, &ui.text_input_style(), |new| send(Ev::SetRename(new)));
             // 行の地を押しても欄が keyboard を持ち続ける (打った文字を shortcut にしない。`chord_popup` と同じ)。
             if !pressed_outside {
-                ui.set_focus(WidgetId::ROOT.child((b"text_input", &input_id)));
+                ui.set_focus(text_input_wid(input_id));
             }
             if resp.committed {
                 ui.push_edit(send(Ev::CommitRename));
