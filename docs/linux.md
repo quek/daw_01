@@ -158,7 +158,7 @@ AppImage のエディタだけがあればエディタを起こす (`daw_gui/src
 |---|---|
 | 親子プロセスの stream | `$XDG_RUNTIME_DIR` の Unix domain socket (`common::ipc`) |
 | worker pool の起こし | 名前つき共有メモリの futex (`common::os_event`) |
-| 子プロセスの後始末 | 専用スレッドから spawn + `PR_SET_PDEATHSIG` + 子ごとの process group を kill (`daw_gui::job`)。daw_gui が crash したときに死ぬのは子だけで、子が起こした子孫 (プラグインの helper 等) は残りうる (残さないようにするには cgroup が要る) |
+| 子プロセスの後始末 | 専用スレッドから spawn + `PR_SET_PDEATHSIG` + 子ごとの process group を kill (`daw_gui::job`)。daw_gui が crash したとき・後片付けを飛ばして終えたときに死ぬのは子だけで、子が起こした子孫 (プラグインの helper 等) は残りうる (残さないようにするには cgroup が要る) |
 | 共有メモリの名前 | `/dev/shm` に残るので、異常終了の残りを各プロセスの起動時に回収 (`common::shmem::reclaim_orphans`) |
 | RT スケジューリング | `SCHED_RR` (`RLIMIT_RTPRIO` か rtkit。`common::rt_thread`) |
 | plugin-main の待ち | `poll(2)` (`daw_plugin_host/src/os_loop.rs`) |

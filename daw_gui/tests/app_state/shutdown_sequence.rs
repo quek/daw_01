@@ -202,12 +202,12 @@ fn 終了待ちは監視対象が無ければ即完了する() {
 
     assert!(app.shutdown.is_finished());
     assert!(!app.shutdown.forced(), "待つ相手が居ないのは強制終了ではない");
-    assert!(app.shutdown.stragglers().is_empty());
 }
 
 
-/// 動画を閉じている途中で終わると、NVIDIA のライブラリの中で待ち合ってプロセスが残る。書き出したタブが裏にあっても
-/// 終わるまで待ち、待つ間も画面は止めず (`poll_shutdown` はすぐ戻る)、閉じ終わらなければ期限で諦める。
+/// 動画を閉じている途中で普通に終わると、NVIDIA のライブラリの中で待ち合ってプロセスが残る。書き出したタブが裏にあっても
+/// 終わるまで待ち、待つ間も画面は止めず (`poll_shutdown` はすぐ戻る)、閉じ終わらなければ期限で諦めて `forced` にする
+/// (`main` が普通の終了処理を通さずに終える)。
 #[test]
 fn 動画の書き出しが閉じ終わるまで期限つきで終了を待つ() {
     use std::time::{Duration, Instant};
@@ -232,13 +232,13 @@ fn 動画の書き出しが閉じ終わるまで期限つきで終了を待つ()
         app.poll_shutdown();
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert!(app.shutdown.is_finished(), "閉じ終わったら終わる");
+    assert!(app.shutdown.is_finished() && !app.shutdown.forced(), "閉じ終わったら、普段どおりに終わる");
 
     let (mut app, _release) = quit_while_writing();
     app.shutdown = Default::default();
     app.shutdown.begin(0, Instant::now() - daw_gui::shutdown::DRAIN_TIMEOUT);
     app.poll_shutdown();
-    assert!(app.shutdown.is_finished(), "期限を過ぎたら、閉じ終わらなくても終わる");
+    assert!(app.shutdown.is_finished() && app.shutdown.forced(), "期限を過ぎたら、閉じ終わらなくても待たずに終える");
 }
 
 /// まだ描き始めていない画面の書き出しは、終了のときに捨てて待たない (待つと必ず期限いっぱいかかる)。

@@ -85,7 +85,7 @@ impl AppData {
     ///    残しておくと「終了処理中…」の下に居座って見た目が壊れる。
     ///
     /// recovery ファイルの削除 (`on_shutdown`) は **ここではやらない**。
-    /// 本当に終わるとき (`poll_shutdown` の `finish`) に寄せる — drain の途中で
+    /// 本当に終わるとき (`finish_shutdown`) に寄せる — drain の途中で
     /// OS に強制終了された場合、まだ終われていないのだから復旧候補は残るのが
     /// 正しい。
     ///
@@ -98,7 +98,7 @@ impl AppData {
             return;
         }
         tracing::info!(exit_code = req.exit_code, "shutdown sequence started");
-        crate::session_end::shutdown_began();
+        crate::session_end::shutdown_began(req.exit_code);
 
         // (0) pipe loop に「これ以降の切断は crash ではない」と伝える。
         //     子が自力 exit すると pipe は子側から先に閉じるので、これが無いと
@@ -178,8 +178,8 @@ impl AppData {
     /// 子プロセスの exit と動画の書き出しの後始末を観測し、全部終わっていれば (or 期限を過ぎていれば)
     /// 終了シーケンスを完了させる。runner が frame ごと + deadline 到達で呼ぶ。
     ///
-    /// 動画を待つのは、encoder (NVENC) を閉じている途中で `exit()` に入ると、NVIDIA のライブラリの終了処理と
-    /// 待ち合ってプロセスが残るため。
+    /// 動画を待つのは、書きかけのファイルを消してから終わるためと、encoder (NVENC) を閉じている途中で普通の `exit()` に
+    /// 入るとプロセスが残るため (期限を過ぎたら `_exit` で終える — [`crate::session_end`])。
     ///
     /// 子の完了判定に返信 event を使わないのは、「返事を書けた」と「プラグインを unload
     /// し終えた」が別の事実だから。欲しい保証は後者だけで、それを外から
@@ -197,19 +197,21 @@ impl AppData {
                 elapsed_ms = self.shutdown.elapsed(now).as_millis() as u64,
                 "all child processes exited and no video is being written"
             );
-            self.finish_shutdown(Vec::new());
+            self.shutdown.finish();
+            self.finish_shutdown();
             return;
         }
         if self.shutdown.deadline().is_some_and(|d| now >= d) {
+            // 知らせる先はログだけ (画面はもう畳まれる)。
             let names: Vec<&str> = live.iter().map(|k| k.as_str()).collect();
             tracing::warn!(
                 stragglers = ?names,
                 writing_video,
                 timeout_ms = crate::shutdown::DRAIN_TIMEOUT.as_millis() as u64,
-                "shutdown did not complete in time; remaining children go to the job-object backstop, \
-                 a video still being closed may keep this process alive in exit()"
+                "shutdown did not complete in time; killing the remaining children and exiting without waiting"
             );
-            self.finish_shutdown(live);
+            self.shutdown.give_up();
+            self.finish_shutdown();
         }
     }
 
@@ -217,14 +219,13 @@ impl AppData {
         self.cur.transport.is_writing_video() || self.tabs.parked.iter().any(|ps| ps.transport.is_writing_video())
     }
 
-    /// `Draining` → `Finished`。**recovery ファイルと未保存の置き場の削除はここ** (次の起動へ持ち越す
+    /// `Finished` になったときの片付け。**recovery ファイルと未保存の置き場の削除はここ** (次の起動へ持ち越す
     /// タブのものは残す)。
     ///
     /// drain の開始時に消すと、teardown に数秒かかる間に autosave が書き直したり
     /// (event gate で塞いだが)、OS に強制終了されて「まだ終われていないのに
     /// 復旧候補だけ消えている」状態になりうる。「本当に終わる瞬間に消す」が正しい。
-    fn finish_shutdown(&mut self, stragglers: Vec<ChildKind>) {
-        self.shutdown.finish(stragglers);
+    fn finish_shutdown(&mut self) {
         // 書き出しの完了の知らせは、終了に入ると届かない。
         self.for_each_tab(AppData::remove_export_temp_wav);
         self.for_each_tab(|app| {
@@ -249,29 +250,6 @@ impl AppData {
             0 => doing.to_string(),
             secs => format!("{doing} ({secs} 秒)"),
         }
-    }
-
-    /// 期限超過で backstop (job の強制 kill) に落ちたときの説明。
-    ///
-    /// 出し先は **ログだけ** — この時点で画面はもう畳まれる直前で、読める時間が
-    /// 無い。次回起動時に見せるには「前回の終了が強制だった」を永続化する必要が
-    /// あるが、それは終了の失敗という稀な事象のために保存状態を 1 つ増やすことに
-    /// なるので採らない。調べに行く先は `~/.local/share/daw_01/logs`。
-    #[must_use]
-    pub fn shutdown_forced_message(&self) -> Option<String> {
-        if !self.shutdown.forced() {
-            return None;
-        }
-        let names: Vec<&str> = self
-            .shutdown
-            .stragglers()
-            .iter()
-            .map(|k| k.as_str())
-            .collect();
-        Some(format!(
-            "{} が応答しなかったため強制終了しました",
-            names.join(" / ")
-        ))
     }
 
     /// (r.md #61) **我々が spawn した** VOICEVOX engine を止める。

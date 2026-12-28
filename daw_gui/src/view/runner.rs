@@ -117,10 +117,12 @@ pub fn run(init: RunnerInit) -> Result<RunnerOutcome, winit::error::EventLoopErr
         RunnerOutcome {
             exit_code: 0,
             drained: false,
+            forced: false,
         },
         |s| RunnerOutcome {
             exit_code: s.app.shutdown.exit_code(),
             drained: s.app.shutdown.is_finished(),
+            forced: s.app.shutdown.forced(),
         },
     ))
 }
@@ -133,6 +135,9 @@ pub struct RunnerOutcome {
     /// `false` なら event loop がエラーで落ちた等でシーケンスを通っていない。
     /// `Bootstrap::shutdown` はこれを見て待ちを二重にしないか決める。
     pub drained: bool,
+    /// 待つのを途中でやめた (期限切れ / event loop のエラー)。何かがまだ動いているので、プロセスは普通の `exit()` を通さずに終える
+    /// ([`crate::session_end::terminate_now`])。
+    pub forced: bool,
 }
 
 struct RunnerState {
@@ -691,7 +696,7 @@ impl Runner {
     ///   `ControlFlow::WaitUntil(deadline)` を張って期限で必ず起き直し、
     ///   再描画を要求して「終了処理中…」の経過表示を回す。
     /// - `Finished` … `event_loop.exit()`。cleanup (recovery file 削除) は
-    ///   `begin_shutdown` が済ませている。
+    ///   `poll_shutdown` が済ませている。
     /// - `Running` … no-op (close 確認をキャンセルした場合など)。
     fn drive_shutdown(&mut self, event_loop: &dyn ActiveEventLoop) {
         let Some(state) = self.state.as_mut() else { return };
@@ -700,9 +705,6 @@ impl Runner {
         }
         state.app.poll_shutdown();
         if state.app.shutdown.is_finished() {
-            if let Some(msg) = state.app.shutdown_forced_message() {
-                tracing::warn!(message = %msg, "shutdown fell back to the backstop");
-            }
             self.save_state_on_exit();
             event_loop.exit();
             return;

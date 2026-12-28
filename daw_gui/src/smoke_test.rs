@@ -338,7 +338,7 @@ fn spawn_watchdog() {
         .spawn(move || {
             thread::sleep(Duration::from_secs(30));
             eprintln!("smoke test watchdog: run did not finish within 30s, killing process");
-            std::process::exit(2);
+            crate::session_end::terminate_now(2, || ());
         })
         .expect("spawn smoke-test-watchdog");
 }
