@@ -96,7 +96,7 @@ impl AppData {
     /// 録った箱 `id` の終わりを `end` まで伸ばす (次の和音を弾き始めた位置まで。縮めはしない)。
     fn extend_recorded_chord_to(&mut self, id: u32, end: f64) {
         let Some(c) = self.cur.song_doc.song().chord_by_id(id).cloned() else { return };
-        if end > c.end_beat() + 1e-9 {
+        if !common::model::at_or_after(c.end_beat(), end) {
             self.edit_song(|song| song.resize_chord(id, c.start_beat, end - c.start_beat));
         }
     }

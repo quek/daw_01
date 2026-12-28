@@ -285,6 +285,22 @@ impl<'a> RowTimeline<'a> {
         recorded.copied().unwrap_or_else(|| self.lane_value(track_id, lane, song))
     }
 
+    /// 絵に出す、パラメータ `target` の今の値: `track` のレーンの値 (無ければ `fixed`、[`Self::param_value`]) に、
+    /// `Track.mod_routings` の変調を乗せたもの (レーンが無くても掛かる)。
+    #[must_use]
+    pub fn shown_value(
+        &self,
+        track: &Track,
+        target: &AutomationTarget,
+        song: &Song,
+        fixed: f32,
+        mod_plane: common::mod_plane::ModPlaneRef<'_>,
+    ) -> f32 {
+        let lane = track.automation_lanes.iter().find(|l| l.target == *target);
+        let base = self.param_value(track.id, lane, song, f64::from(fixed));
+        common::automation::apply_modulation_with_plane(target, base, &track.mod_routings, mod_plane) as f32
+    }
+
     /// 再生位置 (拍)。
     #[must_use]
     pub fn playhead_beat(&self) -> f64 {

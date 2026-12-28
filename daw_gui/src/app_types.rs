@@ -509,15 +509,28 @@ pub struct SendPickerState {
 }
 
 /// 開いている、字幕のフォントピッカー (`docs/plan_font_picker.md`)。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FontPickerState {
     /// 開いたときに選んでいた字幕クリップ。
     pub targets: Vec<ClipKey>,
-    /// 一覧で辿っている書体 (`""` = renderer default。辿り始めるまで `None`)。
+    pub query: String,
+    /// `query` で絞り込んだ一覧。`query` が空なら先頭に `""` (renderer default =「デフォルト」行) が付く。
+    pub visible: Vec<std::sync::Arc<str>>,
+    /// 強調している `visible` の行 (Enter で確定する行)。
+    pub cursor: usize,
+    /// 行を辿ったか、検索したか。開いただけ (検索を空へ戻したときも) は `false` で、字幕の見た目を変えない。
+    pub browsing: bool,
+}
+
+impl FontPickerState {
+    /// 対象の字幕を仮に描く書体 = 強調している行。
     ///
     /// **画面だけの仮の値**: 対象の字幕を描くときに差し替える (`AppData::shown_texts`)。曲を書き換えるのは確定の 1 回
     /// だけなので、辿っただけでは undo も未保存の印も付かず、保存や書き出しにも出ない。
-    pub preview: Option<std::sync::Arc<str>>,
+    #[must_use]
+    pub fn preview(&self) -> Option<&std::sync::Arc<str>> {
+        self.visible.get(self.cursor).filter(|_| self.browsing)
+    }
 }
 
 /// どの種類の export がレンジピッカーを開いたか。 ピッカー確定後に
@@ -734,17 +747,6 @@ pub struct ResizeAutomationClipEntry {
     pub len_beats: f64,
 }
 
-/// 立ち絵 group transform inspector 用 snapshot（automate トグルの点灯状態）。
-/// `docs/plan_tachie_group_transform.md` §5.5。
-pub struct GroupTransformInspectorSummary {
-    pub track_id: u32,
-    /// `group_param_index` 順に、各 param の `GroupTransform` lane の有無。
-    pub automated: [bool; 8],
-    /// 編集対象の base transform（`group_transform` 無しなら default）。
-    /// inspector の scrubable_number が毎フレーム現値として表示する。
-    pub transform: common::model::GroupTransform,
-}
-
 /// 開いている内蔵映像 FX param パネルのデータ（inspector が
 /// scrubable_number 行に展開する）。`def` はカタログ定義、`values` は `def.params`
 /// 同順の現在実値（レーンの既定値、無ければ device の値を実レンジへ展開）。
@@ -781,70 +783,6 @@ pub struct PluginParamRow {
     pub stepped: bool,
     /// `READONLY` フラグ。 編集不可なので scrubable でなくラベル表示にする。
     pub readonly: bool,
-}
-
-/// inspector が走査する `GroupTransformParam` の固定順
-/// （`group_param_index` の index と一致）。
-pub const GROUP_PARAMS: [common::model::GroupTransformParam; 8] = {
-    use common::model::GroupTransformParam as G;
-    [
-        G::X,
-        G::Y,
-        G::Rotation,
-        G::ScaleX,
-        G::ScaleY,
-        G::AnchorX,
-        G::AnchorY,
-        G::Opacity,
-    ]
-};
-
-/// `GroupTransformParam` の `automated` 配列 index（固定順）。
-pub fn group_param_index(p: common::model::GroupTransformParam) -> usize {
-    use common::model::GroupTransformParam as G;
-    match p {
-        G::X => 0,
-        G::Y => 1,
-        G::Rotation => 2,
-        G::ScaleX => 3,
-        G::ScaleY => 4,
-        G::AnchorX => 5,
-        G::AnchorY => 6,
-        G::Opacity => 7,
-    }
-}
-
-/// inspector ラベル / status 用の短い param 名。
-pub fn group_param_label(p: common::model::GroupTransformParam) -> &'static str {
-    use common::model::GroupTransformParam as G;
-    match p {
-        G::X => "X",
-        G::Y => "Y",
-        G::Rotation => "Rotation",
-        G::ScaleX => "ScaleX",
-        G::ScaleY => "ScaleY",
-        G::AnchorX => "AnchorX",
-        G::AnchorY => "AnchorY",
-        G::Opacity => "Opacity",
-    }
-}
-
-/// `GroupTransform` の指定 param の plain 値を取り出す。
-pub(crate) fn group_transform_field(
-    gt: &common::model::GroupTransform,
-    p: common::model::GroupTransformParam,
-) -> f32 {
-    use common::model::GroupTransformParam as G;
-    match p {
-        G::X => gt.x,
-        G::Y => gt.y,
-        G::Rotation => gt.rotation_radians,
-        G::ScaleX => gt.scale_x,
-        G::ScaleY => gt.scale_y,
-        G::AnchorX => gt.anchor_x,
-        G::AnchorY => gt.anchor_y,
-        G::Opacity => gt.opacity,
-    }
 }
 
 pub use crate::automation_label::automation_target_display_name;

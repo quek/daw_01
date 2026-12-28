@@ -107,29 +107,9 @@ pub fn group_active_transform(
         return None;
     }
     let mut t = group_track.group_transform.unwrap_or_default();
-    let resolve = |param: GroupTransformParam, fallback: f32| -> f32 {
-        let target = AutomationTarget::GroupTransform(param);
-        // base = lane があれば lane 値 (plain)、無ければ group_transform の値。
-        // そこに当該 GroupTransform 変調を正規化領域で合成 (lane 無しでも)。
-        // r.md #87: lane の値はレーン行の主導権で供給元が変わる (アレンジ行は
-        // song 拍で `lane.clips`、ランチャー行はセル 1 つ、停止中は既定値)。
-        let lane = group_track.automation_lanes.iter().find(|l| l.target == target);
-        let base = rows.param_value(group_track.id, lane, song, f64::from(fallback));
-        common::automation::apply_modulation_with_plane(
-            &target,
-            base,
-            &group_track.mod_routings,
-            mod_plane,
-        ) as f32
-    };
-    t.x = resolve(GroupTransformParam::X, t.x);
-    t.y = resolve(GroupTransformParam::Y, t.y);
-    t.rotation_radians = resolve(GroupTransformParam::Rotation, t.rotation_radians);
-    t.scale_x = resolve(GroupTransformParam::ScaleX, t.scale_x);
-    t.scale_y = resolve(GroupTransformParam::ScaleY, t.scale_y);
-    t.anchor_x = resolve(GroupTransformParam::AnchorX, t.anchor_x);
-    t.anchor_y = resolve(GroupTransformParam::AnchorY, t.anchor_y);
-    t.opacity = resolve(GroupTransformParam::Opacity, t.opacity);
+    for p in GroupTransformParam::ALL {
+        t.set_param(p, rows.shown_value(group_track, &AutomationTarget::GroupTransform(p), song, t.param(p), mod_plane));
+    }
     Some(t)
 }
 

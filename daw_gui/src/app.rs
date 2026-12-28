@@ -246,9 +246,6 @@ impl AppData {
                 plugin_picker_target: None,
                 plugin_picker_cursor: 0,
                 font_picker_families: Vec::new(),
-                font_picker_visible: Vec::new(),
-                font_picker_query: String::new(),
-                font_picker_cursor: 0,
                 font_picker_loading: false,
                 anim_epoch: std::time::Instant::now(),
                 frame_now: std::time::Instant::now(),
@@ -754,24 +751,11 @@ impl AppData {
             AppEvent::AddAutomationFromLastTouched => {
                 self.add_automation_from_last_touched();
             }
-            AppEvent::AddImageAutomationLane { field } => {
-                self.add_image_automation_lane(field);
+            AppEvent::AddAutomationLane { track_id, target } => {
+                let name = automation_target_display_name(&target);
+                self.add_automation_lane(track_id, target, &name);
             }
-            AppEvent::RemoveImageAutomationLane { field } => {
-                self.remove_image_automation_lane(field);
-            }
-            AppEvent::AddTextAutomationLane { field } => {
-                self.add_text_automation_lane(field);
-            }
-            AppEvent::RemoveTextAutomationLane { field } => {
-                self.remove_text_automation_lane(field);
-            }
-            AppEvent::AddGroupAutomationLane { param } => {
-                self.add_group_automation_lane(param);
-            }
-            AppEvent::RemoveGroupAutomationLane { param } => {
-                self.remove_group_automation_lane(param);
-            }
+            AppEvent::RemoveAutomationLane { track_id, target } => self.remove_automation_lane(track_id, &target),
             AppEvent::BeginGroupTransformDrag => {
                 // r.md #28: group transform の scrub / preview drag 全体を 1 undo step に
                 // bracket する (= ParamGestureBegin と同 idiom)。これが無いと per-frame の
@@ -808,7 +792,7 @@ impl AppData {
             }
             AppEvent::BeginImagePiPDrag => {
                 // r.md #28: preview canvas 上の image PiP drag 全体を 1 undo step に bracket
-                // する (per-frame の `SetClipImageX/Y/W/H/Rotation` が各々 snapshot を積んで
+                // する (per-frame の `SetClipImageParam` が各々 snapshot を積んで
                 // undo 履歴を溢れさせない = group transform / inspector scrub と同 idiom)。
                 self.cur.song_doc.begin_gesture(GestureOwner::ImagePipDrag);
                 self.begin_clip_frame_recording();
@@ -1045,10 +1029,7 @@ impl AppData {
             }
             AppEvent::OpenFontPicker => self.open_font_picker(),
             AppEvent::CloseFontPicker => self.cur.peph.font_picker = None,
-            AppEvent::SetFontPickerQuery(query) => {
-                self.ui_ephemeral.font_picker_query = query;
-                self.refresh_font_picker_visible();
-            }
+            AppEvent::SetFontPickerQuery(query) => self.set_font_picker_query(query),
             AppEvent::MoveFontPickerCursor(delta) => self.move_font_picker_cursor(delta),
             AppEvent::HoverFontInPicker(idx) => self.hover_font_in_picker(idx),
             AppEvent::CommitFontFromPicker(family) => self.commit_font_from_picker(&family),
@@ -1503,15 +1484,10 @@ impl AppData {
             AppEvent::SetClipFadeBeats { target, kind, edge, beats } => {
                 self.edit_clip_fades(target, kind, |f| f.with_beats(edge, beats));
             }
-            AppEvent::SetClipImageX { target, value } => self.set_clip_image_event_x(target, value),
-            AppEvent::SetClipImageY { target, value } => self.set_clip_image_event_y(target, value),
-            AppEvent::SetClipImageW { target, value } => self.set_clip_image_event_w(target, value),
-            AppEvent::SetClipImageH { target, value } => self.set_clip_image_event_h(target, value),
-            AppEvent::ScaleClipImage { target, axis, value } => self.scale_clip_image(target, axis, value),
-            AppEvent::SetClipImageOpacity { target, value } => self.set_clip_image_event_opacity(target, value),
-            AppEvent::SetClipImageRotation { target, value } => {
-                self.set_clip_image_event_rotation_radians(target, value);
+            AppEvent::SetClipImageParam { target, param, value } => {
+                self.mutate_image_events_in_clip(target, |e| e.set_param(param, value));
             }
+            AppEvent::ScaleClipImage { target, axis, value } => self.scale_clip_image(target, axis, value),
             AppEvent::BeginTextPiPDrag => {
                 // r.md #28: preview canvas 上の text PiP drag 全体を 1 undo step に bracket
                 // する (image PiP と同 idiom)。

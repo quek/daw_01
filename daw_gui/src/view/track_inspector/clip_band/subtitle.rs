@@ -210,8 +210,7 @@ fn num_row(
         f.mod_owner(),
         move |t, v| AppEvent::SetClipTextParam { target: t, param: field, value: (display.from_display)(v) as f32 },
     );
-    let on = f.automated(&AutomationTarget::TextBuiltin(field));
-    form::auto_toggle(ui, app, (text_field_id(field), "auto"), c, y, on, move |_| toggle_text_automation(field, on));
+    form::auto_toggle(ui, app, (text_field_id(field), "auto"), c, y, f.mod_owner(), AutomationTarget::TextBuiltin(field));
     next
 }
 
@@ -243,15 +242,4 @@ fn text_field_id(field: TextBuiltinParam) -> &'static str {
         F::ShadowOffsetY => "inspector_text_shadow_y",
         F::ShadowBlur => "inspector_text_shadow_blur",
     }
-}
-
-/// 数値欄の「A」: この欄の text automation lane を足す / 外す。
-fn toggle_text_automation(field: TextBuiltinParam, on: bool) -> Edit<AppData> {
-    Edit::mutate(move |app: &mut AppData| {
-        app.handle_event(if on {
-            AppEvent::RemoveTextAutomationLane { field }
-        } else {
-            AppEvent::AddTextAutomationLane { field }
-        });
-    })
 }

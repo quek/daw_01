@@ -44,10 +44,10 @@ grill-me（2026-06-10）。
 
 ## 実装メモ
 
-- `view/font_picker.rs`（`plugin_picker.rs` を template に新設）。開いているかどうかと仮の書体は
-  `ProjectEphemeral::font_picker: Option<FontPickerState { targets, preview }>`、一覧と検索は
-  `UiEphemeral::font_picker_*`（フォントの一覧は初回に background thread で 1 回だけ列挙する）。
-- **ライブプレビュー**: 画面へ出す字幕は `AppData::shown_texts` が集め、対象の字幕の書体だけを仮の値に差し替える
+- `view/font_picker.rs`（`plugin_picker.rs` を template に新設）。ピッカー 1 回分の状態 (対象・検索・
+  絞り込んだ一覧・強調行) は `ProjectEphemeral::font_picker: Option<FontPickerState>`、フォントの一覧は
+  `UiEphemeral::font_picker_families`（初回に background thread で 1 回だけ列挙する）。
+- **ライブプレビュー**: 画面へ出す字幕は `AppData::shown_texts` が集め、対象の字幕の書体だけを、強調している行の書体に差し替える
   （プレビュー窓と本体の画面が同じ 1 本を通る。書き出しは曲だけを読む）。SSoT（字幕の `font_family`）を書き換えるのは
   **確定時のみ**。タブを切り替える / 終了に入るときは、仮の書体ごと閉じる。
   （2026-12-28 まではプレビューのたびに曲を書き換え、取り消しで元の値を書き戻していた。最初の字幕 1 つにしか効かず、

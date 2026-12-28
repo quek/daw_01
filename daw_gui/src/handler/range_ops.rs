@@ -12,7 +12,8 @@ use crate::event::AppEvent;
 use crate::event_range::{RangeEvent, RangeMoveMode, RowDest};
 use crate::state::*;
 use common::model::{
-    AutomationClip, AutomationLaneKey, ClipWindow, LaneRef, TimeSelection, mark_cut_tails,
+    AutomationClip, AutomationLaneKey, BEAT_EPS, ClipWindow, LaneRef, TimeSelection, at_or_after, mark_cut_tails, same_beat,
+    same_span, span_within, spans_overlap,
 };
 
 impl AppData {
@@ -26,8 +27,11 @@ impl AppData {
             return;
         };
         let lanes = self.range_lanes(&sel);
+        let (a, b) = (sel.start_beat, sel.end_beat);
+        if !has_clips_in(self.cur.song_doc.song(), (a, b), sel.track_row_ids(), &lanes) {
+            return;
+        }
         self.edit_song(|song| {
-            let (a, b) = (sel.start_beat, sel.end_beat);
             for track_id in sel.track_row_ids() {
                 if cut && let Some(track) = song.track_by_id_mut(track_id) {
                     mark_cut_tails(&mut track.clips, a, b);
@@ -53,14 +57,13 @@ impl AppData {
             return;
         };
         // 反転方向は「1 つでも鳴っていればミュート」 (トグルの一般規約)。
-        let all_muted = {
-            let song = self.cur.song_doc.song();
-            let rows = sel.track_row_ids().filter_map(|id| song.track_by_id(id));
-            let mut clips =
-                rows.flat_map(|t| &t.clips).filter(|c| sel.intersects(c.start_beat, c.length_beats)).peekable();
-            clips.peek().is_some() && clips.all(|c| c.muted)
-        };
-        let next = !all_muted;
+        let song = self.cur.song_doc.song();
+        let rows = sel.track_row_ids().filter_map(|id| song.track_by_id(id));
+        let mut clips = rows.flat_map(|t| &t.clips).filter(|c| sel.intersects(c.start_beat, c.length_beats)).peekable();
+        if clips.peek().is_none() {
+            return;
+        }
+        let next = !clips.all(|c| c.muted);
         self.edit_song(|song| {
             // 境界で割ってから、範囲に完全に入るクリップだけを反転する。
             let tracks: Vec<u32> = sel.track_row_ids().collect();
@@ -78,8 +81,36 @@ impl AppData {
     }
 }
 
-/// 拍の同一視イプシロン。
-const EPS: f64 = common::model::BEAT_EPS;
+/// 範囲の移動 / 複製で一緒に運ぶレーン: 明示して選んだ `lanes` と、`follow` なら同じトラックへ置く行のレーン。
+/// **同じレーンを二度運ばない** (二重にずらすと 2 倍動く)。
+fn carried_lanes(
+    song: &common::model::Song,
+    track_map: &[(u32, u32)],
+    follow: bool,
+    mut lanes: Vec<AutomationLaneKey>,
+) -> Vec<AutomationLaneKey> {
+    let kept_rows = track_map.iter().filter(|(from, to)| follow && from == to);
+    for key in kept_rows.flat_map(|&(id, _)| lane_keys_of(song, id)) {
+        if !lanes.contains(&key) {
+            lanes.push(key);
+        }
+    }
+    lanes
+}
+
+/// トラック `tracks` とレーン `lanes` の `[a, b)` に、クリップが掛かっているか。無ければ範囲の編集は何も変えない。
+fn has_clips_in(
+    song: &common::model::Song,
+    (a, b): (f64, f64),
+    tracks: impl IntoIterator<Item = u32>,
+    lanes: &[AutomationLaneKey],
+) -> bool {
+    fn any_in<T: ClipWindow>(clips: &[T], range: (f64, f64)) -> bool {
+        clips.iter().any(|c| spans_overlap((c.window_start(), c.window_end()), range))
+    }
+    tracks.into_iter().filter_map(|id| song.track_by_id(id)).any(|t| any_in(&t.clips, (a, b)))
+        || lanes.iter().filter_map(|k| song.automation_lane_by_key(k.track, k.lane)).any(|l| any_in(&l.clips, (a, b)))
+}
 
 impl AppData {
     /// 範囲を **形のまま** クリップボードへ (`Ctrl+C` / `Ctrl+X`)。
@@ -236,7 +267,7 @@ impl AppData {
     /// 上書き規則で削ってから置く。 追従設定が ON ならそのトラックの automation も
     /// 同じ量だけ動く。
     pub fn nudge_time_selection(&mut self, delta_beats: f64) {
-        if delta_beats.abs() <= EPS {
+        if same_beat(delta_beats, 0.0) {
             return;
         }
         let Some(sel) = self.cur.selection.time.clone() else {
@@ -256,7 +287,7 @@ impl AppData {
         self.cur.selection
             .time
             .as_ref()
-            .filter(|t| (t.start_beat - a).abs() < EPS && (t.end_beat - b).abs() < EPS)
+            .filter(|t| same_span((t.start_beat, t.end_beat), (a, b)))
             .map_or_else(Vec::new, |t| {
                 t.lanes
                     .iter()
@@ -287,55 +318,44 @@ impl AppData {
         delta_beats: f64,
         track_map: &[(u32, u32)],
     ) {
-        if b <= a + EPS {
+        if at_or_after(a, b) {
             return;
         }
         // 曲頭より前へは動かさない (クランプ量ぶん全体を詰める)。
         let delta = delta_beats.max(-a);
         let vertical = track_map.iter().any(|(from, to)| from != to);
-        if delta.abs() <= EPS && !vertical {
+        if same_beat(delta, 0.0) && !vertical {
             return;
         }
         let follow = self.ui_prefs.automation_follows_clips;
         let same_range = self.cur.selection.time.as_ref().filter(|t| !is_note_range(t)).is_some_and(|t| {
-            (t.start_beat - a).abs() < EPS && (t.end_beat - b).abs() < EPS
+            same_span((t.start_beat, t.end_beat), (a, b))
         });
         let auto_lanes = self.range_automation_lanes(a, b);
-        let map = track_map.to_vec();
-        self.edit_song(move |song| {
+        let lanes = carried_lanes(self.cur.song_doc.song(), track_map, follow, auto_lanes);
+        let sources: Vec<u32> = track_map.iter().map(|&(from, _)| from).collect();
+        // 中身の無い範囲なら、動くのは範囲そのものだけ。
+        let filled = has_clips_in(self.cur.song_doc.song(), (a, b), sources.iter().copied(), &lanes);
+        let edit = |song: &mut common::model::Song| {
             // 1. 元の場所から全部抜く。 行き先を空ける前に抜き終える — 移動元と
             //    行き先が交差していても、抜いたものを削ってしまわない。
-            let sources: Vec<u32> = map.iter().map(|&(from, _)| from).collect();
             split_tracks_by_hand(song, &sources, &[a, b]);
             let mut moving: Vec<(u32, common::model::Clip)> = Vec::new();
-            for &(from, to) in &map {
+            for &(from, to) in track_map {
                 take_range_clips(song, from, to, (a, b), delta, &mut moving);
             }
             // 2. 行き先へ置く (上書き規則は `place_clip` が持つ)。
             for (to, clip) in moving {
                 song.place_clip(to, clip);
             }
-            // 3. automation。 追従 (トラック行ごと) と明示レーンは**同じレーンを
-            //    二度ずらさない** (二重にずらすと 2 倍動く)。
-            let mut shifted: Vec<common::model::AutomationLaneKey> = Vec::new();
-            for &(from, to) in &map {
-                if !follow || from != to {
-                    continue;
-                }
-                for key in lane_keys_of(song, from) {
-                    if !shifted.contains(&key) {
-                        shift_one_lane(song, key, a, b, delta);
-                        shifted.push(key);
-                    }
-                }
+            // 3. automation。
+            for key in lanes {
+                shift_one_lane(song, key, a, b, delta);
             }
-            for key in &auto_lanes {
-                if !shifted.contains(key) {
-                    shift_one_lane(song, *key, a, b, delta);
-                    shifted.push(*key);
-                }
-            }
-        });
+        };
+        if filled {
+            self.edit_song(edit);
+        }
         // 4. 範囲そのものも一緒に動く (行き先トラックへ貼り替える)。 この区間を
         //    選んでいなかった (= ヘッダを掴んだのが選択外のクリップ) なら、動かした
         //    先を新しい選択にする。
@@ -376,46 +396,31 @@ impl AppData {
         track_map: &[(u32, u32)],
         unique: bool,
     ) {
-        if b <= a + EPS {
+        if at_or_after(a, b) {
             return;
         }
         let delta = delta_beats.max(-a);
         let follow = self.ui_prefs.automation_follows_clips;
         let auto_lanes = self.range_automation_lanes(a, b);
-        let map = track_map.to_vec();
-        let copied_lanes = auto_lanes.clone();
-        self.edit_song(move |song| {
-            let mut copies: Vec<(u32, common::model::Clip)> = Vec::new();
-            for &(from, to) in &map {
-                collect_range_copies(song, from, to, (a, b), delta, &mut copies);
-            }
-            for (to, mut clip) in copies {
-                if unique {
-                    clip.content_id = song.fork_content(clip.content_id);
+        let song = self.cur.song_doc.song();
+        let lanes = carried_lanes(song, track_map, follow, auto_lanes.clone());
+        if has_clips_in(song, (a, b), track_map.iter().map(|&(from, _)| from), &lanes) {
+            self.edit_song(|song| {
+                let mut copies: Vec<(u32, common::model::Clip)> = Vec::new();
+                for &(from, to) in track_map {
+                    collect_range_copies(song, from, to, (a, b), delta, &mut copies);
                 }
-                song.place_clip(to, clip);
-            }
-            // automation は移動と同じ規約 — 追従は同じトラックへ置くときだけ、
-            // 同じレーンを二度複製しない。
-            let mut done: Vec<common::model::AutomationLaneKey> = Vec::new();
-            for &(from, to) in &map {
-                if !follow || from != to {
-                    continue;
-                }
-                for key in lane_keys_of(song, from) {
-                    if !done.contains(&key) {
-                        copy_one_lane(song, key, (a, b), delta, unique);
-                        done.push(key);
+                for (to, mut clip) in copies {
+                    if unique {
+                        clip.content_id = song.fork_content(clip.content_id);
                     }
+                    song.place_clip(to, clip);
                 }
-            }
-            for key in &copied_lanes {
-                if !done.contains(key) {
-                    copy_one_lane(song, *key, (a, b), delta, unique);
-                    done.push(*key);
+                for key in lanes {
+                    copy_one_lane(song, key, (a, b), delta, unique);
                 }
-            }
-        });
+            });
+        }
         // 複製を選択にする (D 連打の後方連鎖と同じ規約)。 行は複製した先の
         // トラック行 + 明示的に選ばれていたオートメーションレーン行。
         let mut lanes: Vec<LaneRef> = Vec::new();
@@ -440,7 +445,7 @@ impl AppData {
             return;
         };
         let next_end = sel.end_beat + delta_beats;
-        if next_end <= sel.start_beat + EPS {
+        if at_or_after(sel.start_beat, next_end) {
             return;
         }
         sel.end_beat = next_end;
@@ -461,8 +466,7 @@ impl AppData {
         edit(self);
         let after = span(self);
         if let (Some(sel), Some(before), Some(after)) = (self.cur.selection.time.as_mut(), before, after)
-            && (sel.start_beat - before.0).abs() < EPS
-            && (sel.end_beat - before.1).abs() < EPS
+            && same_span((sel.start_beat, sel.end_beat), before)
         {
             (sel.start_beat, sel.end_beat) = after;
         }
@@ -548,8 +552,7 @@ fn take_range_clips(
         return;
     };
     track.clips.retain(|c| {
-        let (s, e) = c.song_window();
-        if s < a - EPS || e > b + EPS {
+        if !span_within(c.song_window(), (a, b)) {
             return true;
         }
         let mut c = c.clone();
@@ -580,7 +583,7 @@ fn shift_one_lane(
     lane.split_at(b);
     let mut moving: Vec<common::model::AutomationClip> = Vec::new();
     lane.clips.retain(|c| {
-        let inside = c.start_beat >= a - EPS && c.start_beat + c.length_beats <= b + EPS;
+        let inside = span_within((c.window_start(), c.window_end()), (a, b));
         if inside {
             moving.push(c.clone());
         }
@@ -706,7 +709,7 @@ impl AppData {
     /// — 見るのは時間区間だけ。
     pub(crate) fn time_ops_range(&mut self) -> Option<(f64, f64)> {
         match self.song_time_selection() {
-            Some(sel) if sel.len_beats() > EPS => Some((sel.start_beat, sel.end_beat)),
+            Some(sel) if sel.len_beats() > BEAT_EPS => Some((sel.start_beat, sel.end_beat)),
             _ => {
                 self.ui_ephemeral.status_message =
                     "時間範囲を選んでください (アレンジの空きをドラッグ)".to_string();

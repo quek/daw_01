@@ -164,8 +164,10 @@ pub struct TextInputResponse {
     pub typed: bool,
 }
 
-/// [`Ui::text_input_at`] に `id` で描く欄の widget id。
-pub(crate) fn text_input_wid(id: impl Hash) -> WidgetId {
+/// [`Ui::text_input_at`] / [`Ui::text_input_at_focused`] に `id` で描く欄の widget id
+/// ([`Ui::set_focus`] などで欄を名指すとき)。
+#[must_use]
+pub fn text_input_wid(id: impl Hash) -> WidgetId {
     WidgetId::ROOT.child((b"text_input", &id))
 }
 
@@ -537,14 +539,10 @@ mod tests {
 
     use super::{TextInputResponse, TextInputStyle};
     use crate::edit::Edit;
+    use super::text_input_wid;
     use crate::id::WidgetId;
     use crate::input::FrameInput;
     use crate::ui::UiHost;
-
-    /// `text_input_at_focused` が内部で計算する WidgetId と同じ式。テスト用 helper。
-    fn text_input_wid(id: &str) -> WidgetId {
-        WidgetId::ROOT.child((b"text_input", &id))
-    }
 
     #[test]
     fn focused_variant_takes_focus_on_first_show() {

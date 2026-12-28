@@ -5,123 +5,49 @@ use crate::state::*;
 use crate::app_types::*;
 
 impl AppData {
-    /// Inspector の image event「📈」 ボタンから呼ばれる。 選択中 image
-    /// clip の track に `AutomationTarget::ImageBuiltin(field)` lane を
-    /// 追加する (= `docs/plan_image_automation.md` §4.1)。 既存 lane が
-    /// 同 target で見つかれば visible / enabled を `true` に戻して
-    /// 終わり (= 削除復活 UX)、 無ければ新規作成。 default_value は
-    /// 同 track 上の first image event の field 値、 image event が
-    /// 解決できなければ image field 共通 default (0 for x/y、 1 for w/h
-    /// /opacity)。
-    pub(crate) fn add_image_automation_lane(
-        &mut self,
-        field: common::model::ImageBuiltinParam,
-    ) {
-        use common::model::{AutomationLane, AutomationTarget, ClipContent, ImageBuiltinParam};
-        let Some(target_clip) = self.selected_clip_ref() else {
-            self.ui_ephemeral.status_message =
-                "Image Automation: 画像 clip を選択してください".into();
+    /// `owner` (track id か `MASTER_TRACK_ID`) に `target` のレーンを足し、行を開く。既にあれば見えるようにして有効へ
+    /// 戻すだけ。始まりの値は今の値 ([`Self::lane_default_for_target`])。`name` は知らせに出す名前。
+    pub(crate) fn add_automation_lane(&mut self, owner: u32, target: common::model::AutomationTarget, name: &str) {
+        let Some((lanes, _)) = self.cur.song_doc.song().param_stores(owner) else {
             return;
         };
-        let track_id_opt = self
-            .cur.song_doc.song()
-            .track_by_id(target_clip.track_id)
-            .map(|t| t.id);
-        let Some(track_id) = track_id_opt else {
-            return;
-        };
-        let target = AutomationTarget::ImageBuiltin(field);
-
-        // 既存 lane を find。 あれば visible / enabled を true に。
-        let mut found_id = None;
-        self.edit_song_checked(|song| {
-            if let Some(track) = song.track_by_id_mut(track_id)
-                && let Some(lane) = track
-                    .automation_lanes
-                    .iter_mut()
-                    .find(|l| l.target == target)
-            {
-                found_id = Some(lane.id);
-                let changed = !lane.enabled;
-                lane.enabled = true;
-                changed
-            } else {
-                false
-            }
-        });
-        if let Some(lane_id) = found_id {
-            self.cur.view.look
-                .hidden_automation_lanes
-                .remove(&common::model::AutomationLaneKey { track: track_id, lane: lane_id });
-            self.cur.view.look.expanded_automation_tracks.insert(track_id);
-            self.ui_ephemeral.status_message = format!(
-                "オートメーションレーン「{}」は既にあります",
-                automation_target_display_name(&target)
-            );
-            return;
-        }
-
-        // default_value: 同 track 上の first image event の field 値。
-        // r.md #87: 走査は `all_clips` (= clips + session_clips) — content を探す
-        // 走査なので、素材がランチャーのセルにしか無い track で常識値へ落ちない。
-        // image event が無ければ field ごとの常識値。 clamp 範囲は field
-        // 種別で異なる (x/y/w/h/opacity = [0,1]、 rotation = [-π, π])。
-        let default_value: f64 = {
-            let Some(track) = self.cur.song_doc.song().track_by_id(track_id) else {
-                return;
-            };
-            let event = track.all_clips().find_map(|c| {
-                self.cur.song_doc.song().clip_contents.get(&c.content_id).and_then(|content| {
-                    match content {
-                        ClipContent::Image(img) => img.events.first(),
-                        _ => None,
-                    }
-                })
+        let existing = lanes.iter().find(|l| l.target == target).map(|l| l.id);
+        if let Some(lane) = existing {
+            self.cur.view.look.hidden_automation_lanes.remove(&common::model::AutomationLaneKey { track: owner, lane });
+            self.edit_song_checked(|song| {
+                song.automation_lane_by_key_mut(owner, lane).is_some_and(|l| !std::mem::replace(&mut l.enabled, true))
             });
-            let v = match event {
-                Some(ev) => match field {
-                    ImageBuiltinParam::X => ev.x,
-                    ImageBuiltinParam::Y => ev.y,
-                    ImageBuiltinParam::W => ev.w,
-                    ImageBuiltinParam::H => ev.h,
-                    ImageBuiltinParam::Opacity => ev.opacity,
-                    ImageBuiltinParam::Rotation => ev.rotation_radians,
-                },
-                None => match field {
-                    ImageBuiltinParam::X | ImageBuiltinParam::Y => 0.0,
-                    ImageBuiltinParam::W
-                    | ImageBuiltinParam::H
-                    | ImageBuiltinParam::Opacity => 1.0,
-                    ImageBuiltinParam::Rotation => 0.0,
-                },
-            };
-            let v = f64::from(v);
-            match field {
-                ImageBuiltinParam::Rotation => {
-                    v.clamp(-std::f64::consts::PI, std::f64::consts::PI)
-                }
-                _ => v.clamp(0.0, 1.0),
+        } else {
+            let value = self.lane_default_for_target(owner, &target);
+            let lane = common::model::AutomationLane::new(target, value);
+            if !self.edit_song_checked(|song| song.push_lane(owner, lane).is_some()) {
+                return;
             }
+        }
+        self.cur.view.look.expand_automation(owner);
+        self.ui_ephemeral.status_message = if existing.is_some() {
+            format!("オートメーションレーン「{name}」は既にあります")
+        } else {
+            format!("オートメーションレーンを追加: {name}")
         };
+    }
 
-        let __applied = self.edit_song_checked(|song| {
-            let Some(track) = song.track_by_id_mut(track_id) else {
+    /// `owner` から `target` のレーンを消す (元の値がまた効く)。
+    pub(crate) fn remove_automation_lane(&mut self, owner: u32, target: &common::model::AutomationTarget) {
+        let removed = self.edit_song_checked(|song| {
+            let Some((lanes, _)) = song.param_stores_mut(owner) else {
                 return false;
             };
-            let lane_id = track.alloc_lane_id();
-            let new_lane =
-                AutomationLane { id: lane_id, ..AutomationLane::new(target.clone(), default_value) };
-            track.automation_lanes.push(new_lane);
-            true
+            let before = lanes.len();
+            lanes.retain(|l| l.target != *target);
+            before != lanes.len()
         });
-        if !__applied {
-            return;
-        }
-        self.cur.view.look.expanded_automation_tracks.insert(track_id);
-        self.ui_ephemeral.status_message = format!(
-            "オートメーションレーンを追加: {}",
-            automation_target_display_name(&target)
-        );
+        let name = automation_target_display_name(target);
+        self.ui_ephemeral.status_message = if removed {
+            format!("オートメーションレーンを削除: {name}")
+        } else {
+            format!("オートメーションレーン「{name}」が見つかりません")
+        };
     }
 
     /// プレビューで選択中の画像 / 字幕を掴んだ ([`Self::begin_preview_drag_recording`])。
@@ -167,134 +93,7 @@ impl AppData {
         self.release_params(crate::state::ParamSurface::VideoPreview, |_| true);
     }
 
-    /// 選択中 image clip の track から `ImageBuiltin(field)` lane を
-    /// 削除 (= override 解除)。 lane が見つからない場合は no-op + status
-    /// 表示。 削除後は ImageEvent.field がふたたび effective。
-    pub(crate) fn remove_image_automation_lane(
-        &mut self,
-        field: common::model::ImageBuiltinParam,
-    ) {
-        use common::model::AutomationTarget;
-        let Some(target_clip) = self.selected_clip_ref() else {
-            return;
-        };
-        let target = AutomationTarget::ImageBuiltin(field);
-        let removed = self.edit_song_checked(|song| {
-            let Some(track) = song.track_by_id_mut(target_clip.track_id) else {
-                return false;
-            };
-            let before = track.automation_lanes.len();
-            track.automation_lanes.retain(|l| l.target != target);
-            before != track.automation_lanes.len()
-        });
-        if !removed {
-            self.ui_ephemeral.status_message = format!(
-                "オートメーションレーン「{}」が見つかりません",
-                automation_target_display_name(&target)
-            );
-            return;
-        }
-        self.ui_ephemeral.status_message = format!(
-            "オートメーションレーンを削除: {}",
-            automation_target_display_name(&target)
-        );
-    }
-
     // ---- 立ち絵 group transform (`docs/plan_tachie_group_transform.md` §5.5) --
-
-    /// 選択中（cursor）group track に `GroupTransform(param)` lane を追加。
-    /// 既存があれば visible / enabled 復活のみ。default_value は現
-    /// `group_transform` の field 値（plain）。`add_image_automation_lane` と同型。
-    pub(crate) fn add_group_automation_lane(&mut self, param: common::model::GroupTransformParam) {
-        use common::model::{AutomationLane, AutomationTarget};
-        let Some(track_id) = self.cursor_track_id() else {
-            self.ui_ephemeral.status_message =
-                "Group Transform: group track を選択してください".into();
-            return;
-        };
-        let target = AutomationTarget::GroupTransform(param);
-        let mut found_id = None;
-        self.edit_song_checked(|song| {
-            if let Some(track) = song.track_by_id_mut(track_id)
-                && let Some(lane) =
-                    track.automation_lanes.iter_mut().find(|l| l.target == target)
-            {
-                found_id = Some(lane.id);
-                let changed = !lane.enabled;
-                lane.enabled = true;
-                changed
-            } else {
-                false
-            }
-        });
-        if let Some(lane_id) = found_id {
-            self.cur.view.look
-                .hidden_automation_lanes
-                .remove(&common::model::AutomationLaneKey { track: track_id, lane: lane_id });
-            self.cur.view.look.expanded_automation_tracks.insert(track_id);
-            self.ui_ephemeral.status_message = format!(
-                "オートメーションレーン「{}」は既にあります",
-                automation_target_display_name(&target)
-            );
-            return;
-        }
-        let gt = self
-            .cur.song_doc.song()
-            .track_by_id(track_id)
-            .and_then(|t| t.group_transform)
-            .unwrap_or_default();
-        let default_value = f64::from(group_transform_field(&gt, param));
-        let __applied = self.edit_song_checked(|song| {
-            let Some(track) = song.track_by_id_mut(track_id) else {
-                return false;
-            };
-            let lane_id = track.alloc_lane_id();
-            track.automation_lanes.push(AutomationLane {
-                id: lane_id,
-                ..AutomationLane::new(target.clone(), default_value)
-            });
-            true
-        });
-        if !__applied {
-            return;
-        }
-        self.cur.view.look.expanded_automation_tracks.insert(track_id);
-        self.ui_ephemeral.status_message = format!(
-            "オートメーションレーンを追加: {}",
-            automation_target_display_name(&target)
-        );
-    }
-
-    /// 選択中 group track から `GroupTransform(param)` lane を削除。
-    pub(crate) fn remove_group_automation_lane(
-        &mut self,
-        param: common::model::GroupTransformParam,
-    ) {
-        use common::model::AutomationTarget;
-        let Some(track_id) = self.cursor_track_id() else {
-            return;
-        };
-        let target = AutomationTarget::GroupTransform(param);
-        let removed = self.edit_song_checked(|song| {
-            let Some(track) = song.track_by_id_mut(track_id) else {
-                return false;
-            };
-            let before = track.automation_lanes.len();
-            track.automation_lanes.retain(|l| l.target != target);
-            before != track.automation_lanes.len()
-        });
-        if !removed {
-            self.ui_ephemeral.status_message = format!(
-                "オートメーションレーン「{}」が見つかりません",
-                automation_target_display_name(&target)
-            );
-            return;
-        }
-        self.ui_ephemeral.status_message = format!(
-            "オートメーションレーンを削除: {}",
-            automation_target_display_name(&target)
-        );
-    }
 
     /// `Track.group_transform`（無ければ default を Some 化）の該当 field を
     /// 設定。`last_touched_param` も更新（touch+A 用）。純 visual なので audio
@@ -305,29 +104,20 @@ impl AppData {
         param: common::model::GroupTransformParam,
         value: f32,
     ) {
-        use common::model::GroupTransformParam as G;
         let __applied = self.edit_song_checked(|song| {
             let Some(track) = song.track_by_id_mut(track_id) else {
                 return false;
             };
             let gt = track.group_transform.get_or_insert_with(Default::default);
-            match param {
-                G::X => gt.x = value,
-                G::Y => gt.y = value,
-                G::Rotation => gt.rotation_radians = common::model::wrap_angle(value),
-                G::ScaleX => gt.scale_x = value,
-                G::ScaleY => gt.scale_y = value,
-                G::AnchorX => gt.anchor_x = value,
-                G::AnchorY => gt.anchor_y = value,
-                G::Opacity => gt.opacity = value,
-            }
+            gt.set_param(param, value);
             true
         });
         if !__applied {
             return;
         }
         let target = common::model::AutomationTarget::GroupTransform(param);
-        self.note_param_written(track_id, target, format!("Group {}", group_param_label(param)));
+        let name = automation_target_display_name(&target);
+        self.note_param_written(track_id, target, name);
     }
 
     /// 拡大 X / Y を `value` にし、もう片方も同じ倍率で変える。どちらかが範囲を外れる倍率にはしない。
@@ -369,12 +159,9 @@ impl AppData {
         Some((device.as_plugin()?, owner))
     }
 
-    /// group inspector 用 summary。Par を開いた `open_device` が cursor track の Transform 配置
-    /// device なら、各 param に `GroupTransform(param)` lane があるか（=「A」 トグル点灯）を返す。
-    pub fn inspector_group_transform_summary(
-        &self,
-        open_device: u64,
-    ) -> Option<GroupTransformInspectorSummary> {
+    /// Par を開いた `open_device` が cursor track の Transform 配置 device なら、そのトラックと今の配置
+    /// (`group_transform` 無しなら default)。
+    pub fn inspector_group_transform(&self, open_device: u64) -> Option<(u32, common::model::GroupTransform)> {
         // Transform もチェーン行の "GUI" ボタンでトグル開閉する（他 FX と統一、
         // 出っぱなしにしない）。開いている device が cursor track の Transform 配置 device の
         // ときだけ Group Transform セクションを出す。
@@ -386,17 +173,7 @@ impl AppData {
             return None;
         }
         let track = self.cur.song_doc.song().track_by_id(open_track)?;
-        let mut automated = [false; 8];
-        for param in GROUP_PARAMS {
-            automated[group_param_index(param)] = track.automation_lanes.iter().any(
-                |l| matches!(l.target, common::model::AutomationTarget::GroupTransform(p) if p == param),
-            );
-        }
-        Some(GroupTransformInspectorSummary {
-            track_id: track.id,
-            automated,
-            transform: track.group_transform.unwrap_or_default(),
-        })
+        Some((track.id, track.group_transform.unwrap_or_default()))
     }
 
     /// Par を開いた映像 FX `device_id` が cursor track に居るとき、その device の def + 各 param の
@@ -590,124 +367,6 @@ impl AppData {
         // 同じ param が経路によって別名で出ていた。
         let display_name = self.automation_target_label(&target);
         self.note_param_written(track_id, target, display_name);
-    }
-
-    /// docs/plan_text_overlay.md §4 P8: 選択中 text clip の track に
-    /// `TextBuiltin(field)` lane を追加。 既存 lane があれば visible /
-    /// enabled を再有効化のみ。 default_value は `lane_default_for_target`
-    /// 経由で字幕の現値 (= image lane と同 idiom、 23 field 分の
-    /// match は `lane_default_for_target` 内に集約済)。
-    pub(crate) fn add_text_automation_lane(
-        &mut self,
-        field: common::model::TextBuiltinParam,
-    ) {
-        use common::model::{AutomationLane, AutomationTarget};
-        let Some(target_clip) = self.selected_clip_ref() else {
-            self.ui_ephemeral.status_message =
-                "Text Automation: text clip を選択してください".into();
-            return;
-        };
-        let track_id_opt = self
-            .cur.song_doc.song()
-            .track_by_id(target_clip.track_id)
-            .map(|t| t.id);
-        let Some(track_id) = track_id_opt else {
-            return;
-        };
-        let target = AutomationTarget::TextBuiltin(field);
-
-        // 既存 lane があれば visible / enabled だけを true に。
-        let mut found_id = None;
-        self.edit_song_checked(|song| {
-            if let Some(track) = song.track_by_id_mut(track_id)
-                && let Some(lane) = track
-                    .automation_lanes
-                    .iter_mut()
-                    .find(|l| l.target == target)
-            {
-                found_id = Some(lane.id);
-                let changed = !lane.enabled;
-                lane.enabled = true;
-                changed
-            } else {
-                false
-            }
-        });
-        if let Some(lane_id) = found_id {
-            self.cur.view.look
-                .hidden_automation_lanes
-                .remove(&common::model::AutomationLaneKey { track: track_id, lane: lane_id });
-            self.cur.view.look.expanded_automation_tracks.insert(track_id);
-            self.ui_ephemeral.status_message = format!(
-                "オートメーションレーン「{}」は既にあります",
-                automation_target_display_name(&target)
-            );
-            return;
-        }
-
-        // 23 field 分の現値解決は `lane_default_for_target` が TextBuiltin
-        // を扱う。 caller は track_id
-        // + target を流すだけ。
-        let touched = TouchedParam {
-            track_id,
-            target: target.clone(),
-            display_name: automation_target_display_name(&target).to_string(),
-            touched_at: std::time::Instant::now(),
-        };
-        let default_value = self.lane_default_for_target(&touched);
-
-        let __applied = self.edit_song_checked(|song| {
-            let Some(track) = song.track_by_id_mut(track_id) else {
-                return false;
-            };
-            let lane_id = track.alloc_lane_id();
-            track.automation_lanes.push(AutomationLane {
-                id: lane_id,
-                ..AutomationLane::new(target.clone(), default_value)
-            });
-            true
-        });
-        if !__applied {
-            return;
-        }
-        self.cur.view.look.expanded_automation_tracks.insert(track_id);
-        self.ui_ephemeral.status_message = format!(
-            "オートメーションレーンを追加: {}",
-            automation_target_display_name(&target)
-        );
-    }
-
-    /// 選択中 text clip の track から `TextBuiltin(field)` lane を削除
-    /// (= override 解除、 字幕自身の値が ふたたび effective)。 lane
-    /// が無ければ no-op + status 表示。
-    pub(crate) fn remove_text_automation_lane(
-        &mut self,
-        field: common::model::TextBuiltinParam,
-    ) {
-        use common::model::AutomationTarget;
-        let Some(target_clip) = self.selected_clip_ref() else {
-            return;
-        };
-        let target = AutomationTarget::TextBuiltin(field);
-        let removed = self.edit_song_checked(|song| {
-            let Some(track) = song.track_by_id_mut(target_clip.track_id) else {
-                return false;
-            };
-            let before = track.automation_lanes.len();
-            track.automation_lanes.retain(|l| l.target != target);
-            before != track.automation_lanes.len()
-        });
-        if !removed {
-            self.ui_ephemeral.status_message = format!(
-                "オートメーションレーン「{}」が見つかりません",
-                automation_target_display_name(&target)
-            );
-            return;
-        }
-        self.ui_ephemeral.status_message = format!(
-            "オートメーションレーンを削除: {}",
-            automation_target_display_name(&target)
-        );
     }
 
     /// 子プロセス (daw_audio / daw_plugin_host) の pipe loop が break

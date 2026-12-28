@@ -206,6 +206,14 @@ fn フォントは辿る間は画面だけに出て_確定で選んだ字幕全�
         assert_eq!(fonts(&app), before, "開いただけでは変わらない");
         app.handle_event(AppEvent::MoveFontPickerCursor(1));
         assert_eq!(fonts(&app), ["Arial", "Arial", "", "Arial"]);
+        // 検索しても、強調している行 (Enter で確定する行) と絵の書体は揃う。
+        app.handle_event(AppEvent::SetFontPickerQuery("zzz".into()));
+        assert_eq!(fonts(&app), before, "当たるものが無い");
+        app.handle_event(AppEvent::SetFontPickerQuery("ari".into()));
+        assert_eq!(fonts(&app), ["Arial", "Arial", "", "Arial"]);
+        app.handle_event(AppEvent::SetFontPickerQuery(String::new()));
+        assert_eq!(fonts(&app), before, "検索を空に戻すと、開いたときと同じ");
+        app.handle_event(AppEvent::MoveFontPickerCursor(1));
         leave.into_iter().for_each(|event| app.handle_event(event));
         assert!(app.cur.peph.font_picker.is_none());
         assert_eq!(fonts(&app), before);

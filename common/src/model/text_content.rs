@@ -277,7 +277,13 @@ impl Clip {
     /// 条件がずれると、鳴らない文の口が動いたり、切り口ごとに同じ文を読み直したりする)。
     #[must_use]
     pub fn reading<'a>(&self, content: &'a ClipContent) -> Option<&'a TextContent> {
-        content.text().filter(|t| t.is_speakable() && !self.continuation && !self.muted)
+        content.text().filter(|t| self.reads_from_head(t) && !self.muted)
+    }
+
+    /// ミュートを見ない [`Self::reading`]: この clip の字幕 `text` は、頭から読み上げるものか。
+    #[must_use]
+    pub fn reads_from_head(&self, text: &TextContent) -> bool {
+        text.is_speakable() && !self.continuation
     }
 }
 

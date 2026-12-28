@@ -59,10 +59,10 @@ impl Song {
             t.all_clips_mut().for_each(ClipWindow::sanitize_edges);
             // 前の版は、一周を超えた回転もそのまま保存していた。
             if let Some(shape) = &mut t.group_transform {
-                shape.rotation_radians = super::wrap_angle(shape.rotation_radians);
+                shape.sanitize_params();
             }
         }
-        self.clip_contents.values_mut().filter_map(ClipContent::text_mut).for_each(TextContent::sanitize);
+        self.clip_contents.values_mut().for_each(ClipContent::sanitize_pictures);
         for_each_chain_mut(&mut self.master_fx_chain, &mut fix_chain);
         let mut fix_parallel = |r: &mut Parallel| {
             r.out_gain = if r.out_gain.is_finite() { r.out_gain.clamp(0.0, MAX_TRACK_GAIN) } else { 1.0 };
