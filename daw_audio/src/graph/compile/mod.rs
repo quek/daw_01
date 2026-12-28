@@ -41,14 +41,65 @@ pub enum GraphError {
     DanglingReference(u32),
 }
 
-/// 安定 `device_id` → プラグインが報告した processing latency (samples)。
+/// 安定 `device_id` → プラグインが報告した processing latency (samples) と、曲の位置から自分で音を作るか。
 ///
 /// r.md #9: 報告値は plugin host が持つ **実行時の観測値** であって曲の中身ではない
 /// ので `Song` には載せない (載せると保存され、開き直したときに host の報告と
 /// 食い違って「開いただけで `*`」 になる)。 engine は
 /// `AudioCommand::SetDeviceLatency` でこの表を更新し、 信号の位置は [`wires`] が device ごとに
 /// 数える (GUI 側では集計しない)。
-pub type DeviceLatencies = HashMap<u64, u32>;
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeviceLatencies {
+    samples: HashMap<u64, u32>,
+    from_song: HashSet<u64>,
+}
+
+impl DeviceLatencies {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `device_id` の遅れ (報告が無ければ 0)。
+    #[must_use]
+    pub fn of(&self, device_id: u64) -> u32 {
+        self.samples.get(&device_id).copied().unwrap_or(0)
+    }
+
+    /// `device_id` は、届く音やノートではなく、曲の位置から自分で音を作るか (VOICEVOX / ARA)。
+    #[must_use]
+    pub fn plays_from_song(&self, device_id: u64) -> bool {
+        self.from_song.contains(&device_id)
+    }
+
+    /// 報告 1 つ。
+    pub fn report(&mut self, device_id: u64, samples: u32, from_song: bool) {
+        if samples > 0 {
+            self.samples.insert(device_id, samples);
+        } else {
+            self.samples.remove(&device_id);
+        }
+        if from_song {
+            self.from_song.insert(device_id);
+        } else {
+            self.from_song.remove(&device_id);
+        }
+    }
+}
+
+impl FromIterator<(u64, u32)> for DeviceLatencies {
+    fn from_iter<I: IntoIterator<Item = (u64, u32)>>(reports: I) -> Self {
+        let mut all = Self::new();
+        reports.into_iter().for_each(|(id, samples)| all.report(id, samples, false));
+        all
+    }
+}
+
+impl<const N: usize> From<[(u64, u32); N]> for DeviceLatencies {
+    fn from(reports: [(u64, u32); N]) -> Self {
+        reports.into_iter().collect()
+    }
+}
 
 /// r.md #131: host への読み込みがまだ確定していない安定 `device_id` の集合 (`AudioCommand::SetLoadingDevices`)。
 ///

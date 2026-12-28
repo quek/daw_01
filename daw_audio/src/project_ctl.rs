@@ -819,8 +819,8 @@ pub fn handle_project_command(
             let clamped = gain.clamp(0.0, common::model::MAX_TRACK_GAIN);
             shared.master_gain.store(clamped.to_bits(), Ordering::Relaxed);
         }
-        AudioCommand::SetDeviceLatency { device_id, samples, .. } => {
-            set_device_latency(ctl, device_id, samples, session_sample_rate, phase_tables);
+        AudioCommand::SetDeviceLatency { device_id, samples, from_song, .. } => {
+            set_device_latency(ctl, device_id, (samples, from_song), session_sample_rate, phase_tables);
         }
         AudioCommand::SetLoadingDevices { device_ids, .. } => {
             set_loading_devices(ctl, device_ids.into_iter().collect(), session_sample_rate, phase_tables);
@@ -1111,7 +1111,7 @@ fn load_song(
 fn set_device_latency(
     ctl: &mut ProjectCtl,
     device_id: u64,
-    samples: u32,
+    (samples, from_song): (u32, bool),
     session_sample_rate: u32,
     phase_tables: &ModPhaseTableBuilder,
 ) {
@@ -1138,22 +1138,13 @@ fn set_device_latency(
     // 0 でも必ず報告してくるので、 無条件 recompile は起動時に
     // device 数ぶんの無駄な再 compile を生む)。
     let current = shared.device_latencies.load(); // arch-lint: allow-arcswap-load (off-RT: recv loop)
-    let unchanged = match (current.get(&device_id), samples) {
-        (None, 0) => true,
-        (Some(&prev), s) => prev == s,
-        _ => false,
-    };
-    if unchanged {
+    let mut next = (**current).clone();
+    next.report(device_id, samples, from_song);
+    if next == **current {
         return;
     }
-    let mut next = (**current).clone();
-    if samples == 0 {
-        next.remove(&device_id);
-    } else {
-        next.insert(device_id, samples);
-    }
     drop(current);
-    tracing::info!(project = shared.key.0, device_id, samples, "device latency updated (PDC 再 compile)");
+    tracing::info!(project = shared.key.0, device_id, samples, from_song, "device latency updated (PDC 再 compile)");
     shared.device_latencies.store(Arc::new(next));
     // song が届く前の報告もあり得る (plugin load の方が速い) —
     // その場合は表だけ更新し、 次の LoadSong の compile が拾う。

@@ -373,9 +373,9 @@ impl PluginHost {
         let Some(rec) = self.instances.get_mut(&device) else {
             return;
         };
-        let samples = rec.plugin.query_latency();
-        tracing::info!(?device, samples, "plugin reported latency");
-        self.emit(PluginEvent::PluginLatencyChanged { device, samples });
+        let (samples, from_song) = (rec.plugin.query_latency(), rec.plugin.plays_from_song());
+        tracing::info!(?device, samples, from_song, "plugin reported latency");
+        self.emit(PluginEvent::PluginLatencyChanged { device, samples, from_song });
     }
 
     /// param 一覧を (再) 送信する (activate 直後 / CLAP params.rescan)。
@@ -806,7 +806,7 @@ impl PluginHost {
         let aux_output_count = plugin.aux_output_port_count().min(u8::MAX as usize) as u8;
         let aux_input_count = plugin.aux_input_port_count().min(u8::MAX as usize) as u8;
         let ports = plugin.port_config();
-        let latency_samples = plugin.query_latency();
+        let (latency_samples, from_song) = (plugin.query_latency(), plugin.plays_from_song());
         let params = plugin.enumerate_params();
         // 埋め込み GUI の有無はここで聞かない (VST3 では `createView` = エディタ実体の
         // 生成で、1 本あたり +130 MiB / +860 ms)。plugin DB が SSoT。
@@ -877,10 +877,11 @@ impl PluginHost {
             n_params = params.len(),
             "plugin load timing"
         );
-        tracing::info!(?device, samples = latency_samples, "plugin reported latency");
+        tracing::info!(?device, samples = latency_samples, from_song, "plugin reported latency");
         self.emit(PluginEvent::PluginLatencyChanged {
             device,
             samples: latency_samples,
+            from_song,
         });
         if !params.is_empty() {
             tracing::info!(?device, count = params.len(), "plugin enumerated params");

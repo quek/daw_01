@@ -471,7 +471,7 @@ impl AppData {
         // 「もう送った」と誤判定して最初のヒントを落とさない)。
         self.cur.pvv.priority_sent.remove(&device_id);
         // 消えた device の PDC 寄与も畳む (0 = entry を落とす)。
-        self.set_device_latency(device_id, 0);
+        self.set_device_latency(device_id, 0, false);
     }
 
     /// r.md #71 (プラグインのコピー / 移動): device 単位の帳簿から 1 台分を落とす。
@@ -508,13 +508,13 @@ impl AppData {
     /// という 2 つの問題があった。 いまは device 単位のまま engine へ送り、
     /// track / master の合計は `compile_schedule` が chain から導出する
     /// (集計の実装を GUI と engine に二重に持たない)。
-    pub(crate) fn on_plugin_latency_changed(&mut self, device_id: u64, samples: u32) {
-        self.set_device_latency(device_id, samples);
+    pub(crate) fn on_plugin_latency_changed(&mut self, device_id: u64, samples: u32, from_song: bool) {
+        self.set_device_latency(device_id, samples, from_song);
     }
 
     /// `AudioCommand::SetDeviceLatency` を送る唯一の口。
-    fn set_device_latency(&mut self, device_id: u64, samples: u32) {
-        self.send_audio(AudioCommand::SetDeviceLatency { project: self.pk(), device_id, samples });
+    fn set_device_latency(&mut self, device_id: u64, samples: u32, from_song: bool) {
+        self.send_audio(AudioCommand::SetDeviceLatency { project: self.pk(), device_id, samples, from_song });
     }
 
     pub(crate) fn toggle_slot_gui(&mut self, device_id: u64) {

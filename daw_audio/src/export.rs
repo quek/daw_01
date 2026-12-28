@@ -2293,7 +2293,7 @@ pub(crate) mod tests {
         }];
         song.enforce_edit_invariants();
         let mut latencies = crate::graph::DeviceLatencies::new();
-        latencies.insert(9004, 300);
+        latencies.report(9004, 300, false);
         (song, latencies)
     }
 

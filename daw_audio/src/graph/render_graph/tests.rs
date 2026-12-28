@@ -47,7 +47,7 @@ fn comp_with_sc(id: u64, tap: AudioTap) -> Device {
 /// - R1 (return) の出力を envelope follower が聴く
 fn busy_song() -> (Song, DeviceLatencies) {
     let mut lat = DeviceLatencies::new();
-    lat.insert(21, 128);
+    lat.report(21, 128, false);
     let song = Song {
         tracks: vec![
             track(1, |t| t.parent_group_id = Some(10)),

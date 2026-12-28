@@ -5,10 +5,10 @@
 //! - 遅れを申告する device を挿しても、出てくる音は遅れの無い同じ曲と変わらない。
 //! - 1 回に描く長さを変えても変わらない (どこかで 1 バッファ遅れて届いていれば変わる)。
 
-use std::collections::{HashMap, VecDeque};
+mod host;
+
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
-use std::thread::JoinHandle;
+use std::sync::atomic::AtomicU64;
 
 use common::model::{
     AudioTap, AutoFilterSettings, AutomationClip, AutomationContent, AutomationCurve, AutomationLane, AutomationPoint, AutomationTarget,
@@ -17,19 +17,14 @@ use common::model::{
     ParallelChain, PluginInstance, Polarity, Send, SendMode, Split, SplitEdge, TapPoint, TapSource, Track, TrackBuiltinParam, for_each_native,
     for_each_native_mut, for_each_parallel, plugins,
 };
-use common::os_event::NamedEvent;
 use common::plugin_format::PluginFormat;
-use common::plugin_ref::WorkerSyncRef;
 use common::port_config::PortConfig;
-use common::process_data::{Event, EventKind, MAX_AUX_IN, MAX_FRAMES, ProcessData};
-use common::worker_bridge::{WorkerBridgeHandle, WorkerChannel};
+use common::process_data::MAX_FRAMES;
 
+use self::host::{Host, SINGER};
 use super::*;
-use crate::engine::{PluginEntry, SyncSlot, WorkerRig};
 use crate::graph::DeviceLatencies;
 
-/// 偽のプラグインが音を書く aux 出力の数。
-const AUX_OUTS: usize = 3;
 /// 1 拍のサンプル数 (120 BPM / 48 kHz)。
 const BEAT: f64 = 24_000.0;
 
@@ -46,176 +41,6 @@ const NOTE_FX: PortConfig = PortConfig { has_note_output: true, has_audio_output
 /// 音声入力も持つ楽器。
 const HYBRID: PortConfig = PortConfig { has_audio_input: true, ..SYNTH };
 
-// ---- 偽の plugin host ----
-
-/// 偽のプラグイン 1 台の走行状態。
-struct Fake {
-    ports: PortConfig,
-    pd: *mut ProcessData,
-    latency: u64,
-    now: u64,
-    audio: VecDeque<[f32; 2]>,
-    notes: VecDeque<(u64, Event)>,
-}
-
-// SAFETY: `pd` は `Host` が持ち、触るのは依頼を受けている間だけ (本物の plugin host と同じ受け渡し)。
-unsafe impl std::marker::Send for Fake {}
-
-impl Fake {
-    fn process(&mut self) {
-        // SAFETY: 型の doc。
-        let pd = unsafe { &mut *self.pd };
-        let n = pd.frames as usize;
-        let mut sum = vec![[0.0f32; 2]; n];
-        let mut add = |src: &[[f32; MAX_FRAMES]; 2], gain: f32| {
-            for (i, s) in sum.iter_mut().enumerate() {
-                s[0] += src[0][i] * gain;
-                s[1] += src[1][i] * gain;
-            }
-        };
-        if self.ports.has_audio_input {
-            add(&pd.buffer_in, 1.0);
-        }
-        for port in 0..MAX_AUX_IN {
-            if std::mem::take(&mut pd.aux_in_active[port]) != 0 {
-                add(&pd.buffer_aux_in[port], 0.5);
-            }
-        }
-        for ev in &pd.events_in[..pd.n_events_in as usize] {
-            let level = match ev.kind {
-                EventKind::NoteOn => 1.0,
-                EventKind::NoteOff => -0.5,
-                EventKind::ParamValue | EventKind::NoteEnd => continue,
-            } * f32::from(ev.key)
-                / 128.0;
-            sum[ev.time as usize][0] += level;
-            sum[ev.time as usize][1] -= level;
-            self.notes.push_back((self.now + u64::from(ev.time) + self.latency, *ev));
-        }
-        self.audio.extend(sum);
-        for i in 0..n {
-            let out = self.audio.pop_front().expect("遅れのぶん先に積んである");
-            for ch in 0..2 {
-                pd.buffer_out[ch][i] = out[ch];
-                for (port, aux) in pd.buffer_aux_out[..AUX_OUTS].iter_mut().enumerate() {
-                    aux[ch][i] = out[ch] * 0.25 * (port + 1) as f32;
-                }
-            }
-        }
-        pd.aux_out_active[..AUX_OUTS].fill(1);
-        pd.n_events_out = 0;
-        while let Some((at, ev)) = self.notes.pop_front_if(|(at, _)| *at < self.now + n as u64) {
-            pd.events_out[pd.n_events_out as usize] = Event { time: (at - self.now) as u32, ..ev };
-            pd.n_events_out += 1;
-        }
-        self.now += n as u64;
-    }
-}
-
-/// plugin host の代わり (依頼口 1 本)。
-struct Host {
-    engine: EngineShared,
-    project: ProjectShared,
-    stop: Arc<AtomicBool>,
-    wake: NamedEvent,
-    thread: Option<JoinHandle<()>>,
-    /// `Fake::pd` の先。
-    _pds: Vec<Box<ProcessData>>,
-}
-
-impl Host {
-    /// `song` の全 plugin を `latencies` のとおりに遅れて鳴らし、そう申告する。
-    fn start(song: &Song, latencies: &DeviceLatencies) -> Self {
-        static SEQ: AtomicU32 = AtomicU32::new(0);
-        const GEN: u32 = 1;
-        let tag = format!("daw01_test_pdc_{}_{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
-        let bridge = WorkerBridgeHandle::create(&tag).expect("bridge");
-        let (wake_name, done_name) = (format!("{tag}_w"), format!("{tag}_d"));
-        let channel: *const WorkerChannel = &raw const bridge.bridge().channels[0];
-        let sync = WorkerSyncRef {
-            worker_idx: 0,
-            channel,
-            generation: GEN,
-            event_wake: NamedEvent::create(&wake_name).expect("wake"),
-            event_done: NamedEvent::create(&done_name).expect("done"),
-        };
-        let engine = EngineShared::new();
-        let slots = vec![SyncSlot { sync, poisoned: AtomicBool::new(false) }];
-        engine.worker.store(Some(Arc::new(WorkerRig::new(None, slots, 1, bridge))));
-
-        let mut pds: Vec<Box<ProcessData>> = Vec::new();
-        let mut fakes = HashMap::new();
-        let mut refs = crate::engine::PluginRefs::new();
-        for p in song.all_plugins() {
-            let mut pd = Box::new(ProcessData::empty());
-            let latency = latencies.get(&p.id).copied().unwrap_or(0);
-            let silence = std::iter::repeat_n([0.0; 2], latency as usize).collect();
-            let fake = Fake { ports: p.ports, pd: &raw mut *pd, latency: latency.into(), now: 0, audio: silence, notes: VecDeque::new() };
-            refs.insert(p.id, Arc::new(PluginEntry::for_test(p.id, fake.pd)));
-            fakes.insert(p.id, fake);
-            pds.push(pd);
-        }
-        let project = ProjectShared::new(common::protocol::ProjectKey(1), 0);
-        project.plugin_refs.store(Arc::new(refs));
-        project.device_latencies.store(Arc::new(latencies.clone()));
-
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread = {
-            let stop = Arc::clone(&stop);
-            let bridge = WorkerBridgeHandle::open(&tag).expect("bridge");
-            let (wake, done) = (NamedEvent::open(&wake_name).expect("wake"), NamedEvent::open(&done_name).expect("done"));
-            std::thread::spawn(move || {
-                let ch = &bridge.bridge().channels[0];
-                let mut last = ch.host_start(GEN);
-                while let Some((req, token)) = ch.wait_request(GEN, last, &wake, std::time::Duration::from_micros(50), &stop) {
-                    last = req;
-                    fakes.get_mut(&token.0).expect("曲の plugin").process();
-                    ch.complete(req, &done);
-                }
-            })
-        };
-        let wake = NamedEvent::open(&wake_name).expect("wake");
-        Self { engine, project, stop, wake, thread: Some(thread), _pds: pds }
-    }
-
-    /// `song` の `[0, beats)` 拍を `block` サンプルずつ描く。
-    fn render(&self, song: &Song, scope: RenderScope, beats: f64, block: usize) -> StereoCapture {
-        let span = RenderSpan::RangeWarm { start_beat: 0.0, end_beat: beats };
-        let win = RenderWindow::resolve(song, BOUNCE_SR, span, false).expect("window");
-        let mut sink = StereoCapture::default();
-        render_loop(
-            &self.engine,
-            &self.project,
-            &Arc::new(song.clone()),
-            scope,
-            BOUNCE_SR,
-            block,
-            win.total_samples,
-            win.write_start,
-            win.write_end,
-            win.walk_start,
-            None,
-            WINDOW_CLOSE_TIMEOUT,
-            &mut sink,
-            |_, _, _| {},
-        )
-        .expect("render");
-        let refs = self.project.plugin_refs.load(); // arch-lint: allow-arcswap-load (test)
-        assert!(refs.values().all(|e| !e.quarantined.load(Ordering::Acquire)), "前提: 偽のプラグインが時間内に返している");
-        sink
-    }
-}
-
-impl Drop for Host {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        self.wake.set();
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-    }
-}
-
 // ---- 曲の部品 ----
 
 /// device / chain の id (全部の曲を通して連番)。
@@ -231,7 +56,9 @@ fn plugin(ports: PortConfig, latency: u32) -> PluginInstance {
 
 /// 偽のプラグインが申告する遅れ。
 fn declared(song: &Song) -> DeviceLatencies {
-    song.all_plugins().map(|p| (p.id, p.plugin_id.parse().expect("偽のプラグイン"))).collect()
+    let mut all = DeviceLatencies::new();
+    song.all_plugins().for_each(|p| all.report(p.id, p.plugin_id.parse().expect("偽のプラグイン"), p.name == SINGER));
+    all
 }
 
 fn synth(latency: u32) -> Device {
@@ -240,6 +67,11 @@ fn synth(latency: u32) -> Device {
 
 fn fx(latency: u32) -> Device {
     Device::Plugin(plugin(FX, latency))
+}
+
+/// 曲の位置から自分で音を作るプラグイン (VOICEVOX、ARA)。音声入力があっても聴かない。
+fn singer(ports: PortConfig, latency: u32) -> Device {
+    Device::Plugin(PluginInstance { name: SINGER.into(), ..plugin(ports, latency) })
 }
 
 fn note_fx(latency: u32) -> Device {
@@ -536,6 +368,27 @@ fn scenes(dir: &Path) -> Vec<(&'static str, Song)> {
     scene("遅れる MIDI FX の後ろの楽器", &|s| {
         let t = s.audio_track(vec![note_fx(200), synth(0), half_mix(fx(1_500))]);
         s.play_notes(t);
+    });
+    scene("遅れる MIDI FX の後ろの歌", &|s| {
+        s.note_track(vec![note_fx(200), singer(SYNTH, 0), fx(20)]);
+        s.note_track(vec![synth(0)]);
+    });
+    scene("遅れる楽器に重ねる歌", &|s| {
+        s.note_track(vec![synth(300), singer(SYNTH, 40)]);
+    });
+    scene("遅れる歌に重ねる楽器", &|s| {
+        s.note_track(vec![singer(SYNTH, 300), synth(40)]);
+    });
+    scene("遅れる FX の後ろの ARA", &|s| {
+        s.audio_track(vec![fx(300), singer(FX, 100), fx(20)]);
+        s.audio_track(vec![fx(500), half_mix(singer(FX, 700))]);
+    });
+    scene("Parallel の中の ARA と鍵を受ける ARA", &|s| {
+        let kick = s.audio_track(vec![fx(300)]);
+        s.audio_track(vec![fx(100), parallel(vec![vec![singer(FX, 0)], vec![fx(250)]])]);
+        let mut keyed = singer(FX, 50);
+        keyed.as_plugin_mut().expect("plugin").aux_inputs = vec![Some(AuxInputRoute { tap: AudioTap::post_fader(kick) })];
+        s.audio_track(vec![keyed]);
     });
     scene("音声入力も持つ楽器と焼いた音", &|s| {
         let hybrid = PluginInstance { hybrid_instrument: true, ..plugin(HYBRID, 100) };

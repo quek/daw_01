@@ -529,8 +529,10 @@ pub enum AudioCommand {
     ///
     /// 宛先は安定 `device_id` (アーキ不変条件 1)。 track 合計は engine 側が
     /// `compile_schedule` で chain から導出するので、 GUI は集計しない。
-    /// device が消えたときは `samples = 0` を送って entry を畳む。
-    SetDeviceLatency { project: ProjectKey, device_id: u64, samples: u32 },
+    /// device が消えたときは `samples = 0` / `from_song = false` を送って entry を畳む。
+    ///
+    /// `from_song` = 届く音やノートではなく、曲の位置から自分で音を作る (VOICEVOX / ARA)。
+    SetDeviceLatency { project: ProjectKey, device_id: u64, samples: u32, from_song: bool },
     /// r.md #131: **host への読み込みがまだ確定しておらず、確定までトラックを止める device** の全集合 (置き換え、
     /// 空 = 無し)。
     ///
@@ -1461,7 +1463,7 @@ pub enum PluginEvent {
     /// 直後、および restart / reinit 完了直後に発火。 daw_gui は
     /// これを [`AudioCommand::SetDeviceLatency`] としてそのまま engine へ中継し、
     /// engine が PDC を再計算する (集計も保存もしない — r.md #9)。
-    PluginLatencyChanged { device: DeviceAddr, samples: u32 },
+    PluginLatencyChanged { device: DeviceAddr, samples: u32, from_song: bool },
     /// Plugin の parameter 一覧。 activate 完了直後に 1 度、 rescan 要求で
     /// 再送。
     /// **埋め込み GUI の有無はここに載せない。** それは plugin の**クラス**の性質で、

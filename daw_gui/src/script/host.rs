@@ -568,15 +568,17 @@ fn dispatch_incoming_headless(app: &mut AppData, msg: &ChildEvent) {
                 project: app.pk(),
                 device_id: *device_id,
                 samples: 0,
+                from_song: false,
             });
         }
-        PluginEvent::PluginLatencyChanged { device: DeviceAddr { device_id, .. }, samples } => {
+        PluginEvent::PluginLatencyChanged { device: DeviceAddr { device_id, .. }, samples, from_song } => {
             // GUI mode と同じく **device 単位のまま** engine へ中継する
             // (track 合計は `compile_schedule` が導出する = 集計を二重に持たない)。
             app.send_audio(AudioCommand::SetDeviceLatency {
                 project: app.pk(),
                 device_id: *device_id,
                 samples: *samples,
+                from_song: *from_song,
             });
         }
         _ => {}

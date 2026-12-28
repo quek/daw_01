@@ -114,8 +114,8 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             Device::Plugin(p) => {
                 let voice_slot = self.program.note_inputs.len() as u32;
                 self.program.note_inputs.push(NoteInput::new(p.id, true, None));
-                let lag = self.wires.latencies.get(&p.id).copied().unwrap_or(0);
-                self.play(d, p.ports, lag, at, ChainOp::Plugin { device_id: p.id, ports: p.ports, voice_slot })
+                let lag = self.wires.latencies.of(p.id);
+                self.play(d, p.ports, lag, at, ChainOp::Plugin { device_id: p.id, ports: p.ports, voice_slot, delay: None })
             }
             // 遅れは bypass 中も同じ (`run_native`)。
             Device::Native(nd) => {
@@ -145,7 +145,8 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
 
     /// 遅れ `lag` の plugin / 内蔵 device を、届く音・ノート・鍵を揃えてから `op` で走らせる。
     ///
-    /// 音声入力の無い device (音源) の音はバスへ足されるので、揃えるのは音源を **出た** 音とバスの音。
+    /// 音声入力の無い device (音源) の音はバスへ足されるので、揃えるのは音源を **出た** 音とバスの音。曲の位置から自分で
+    /// 音を作る plugin は、届くものに合わせて遅れないので、出た音の方を遅らせる。
     fn play(&mut self, d: &Device, ports: PortConfig, lag: u32, at: Pos, mut op: ChainOp) -> Pos {
         let keys = self.keys(d, &op);
         let notes = at.notes.filter(|_| ports.has_note_input);
@@ -154,18 +155,28 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             (false, true) => at.audio.saturating_sub(lag),
             (false, false) => 0,
         };
-        let input = keys.iter().map(|k| k.at).chain(notes).fold(audio, u32::max);
+        let input = if self.wires.latencies.plays_from_song(d.id()) {
+            0
+        } else {
+            keys.iter().map(|k| k.at).chain(notes).fold(audio, u32::max)
+        };
         let output = input.saturating_add(lag);
         let bus = match (ports.has_audio_input, ports.has_audio_output) {
-            (true, _) => input,
-            (false, true) => output,
+            (true, _) => input.max(at.audio),
+            (false, true) => output.max(at.audio),
             (false, false) => at.audio,
         };
+        let out = if ports.has_audio_input && ports.has_audio_output { output.max(bus) } else { bus };
+        if let ChainOp::Plugin { delay, .. } = &mut op
+            && ports.has_audio_output
+        {
+            *delay = self.delay(LineKey::Out(d.id()), out - output);
+        }
         if let Some(delay) = self.delay(LineKey::Bus(d.id()), bus - at.audio) {
             self.program.ops.push(ChainOp::DelayAudio(delay));
         }
         if let (Some(at), ChainOp::Plugin { voice_slot, .. }) = (notes, &op) {
-            self.program.note_inputs[*voice_slot as usize].delay = Some(NoteDelay::new(input - at));
+            self.program.note_inputs[*voice_slot as usize].delay = Some(NoteDelay::new(input.saturating_sub(at)));
         }
         for key in keys {
             self.deliver(d.id(), key, input);
@@ -176,7 +187,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         }
         self.notes_replaced |= ports.has_note_output;
         let after = Pos {
-            audio: if ports.has_audio_input && ports.has_audio_output { output } else { bus },
+            audio: out,
             notes: if ports.has_note_output { Some(output) } else { at.notes },
         };
         self.mixed(d, bus, |b| {
@@ -217,12 +228,13 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
     /// 鍵 1 本を、device の入力 `input` に揃えて届ける。同じ program の音は途中で確定するので program の op、別の program の
     /// 音はこの区間に入る前に届ける。
     fn deliver(&mut self, device_id: u64, KeyIn { src, at, to, port }: KeyIn, input: u32) {
+        let late = input.saturating_sub(at);
         let mine = src == BufRef::PreFxScratch(self.owner) || program_tap_owner(src) == Some(self.owner);
         if mine {
-            let delay = self.delay(LineKey::Key(device_id, port), input - at);
+            let delay = self.delay(LineKey::Key(device_id, port), late);
             self.program.ops.push(ChainOp::Key { src, to, delay });
         } else {
-            let delay = self.wires.delay(DelayKey::Key { device_id, port }, input - at);
+            let delay = self.wires.delay(DelayKey::Key { device_id, port }, late);
             self.wires.nodes.push(NodeOp::Key { src, owner: self.owner, to, delay });
         }
     }

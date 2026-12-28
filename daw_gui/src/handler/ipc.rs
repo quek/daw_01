@@ -280,8 +280,8 @@ impl AppData {
             PluginEvent::SlotPluginUnloaded { device: DeviceAddr { device_id, .. } } => {
                 self.on_plugin_unloaded_from_child(device_id);
             }
-            PluginEvent::PluginLatencyChanged { device: DeviceAddr { device_id, .. }, samples } => {
-                self.on_plugin_latency_changed(device_id, samples);
+            PluginEvent::PluginLatencyChanged { device: DeviceAddr { device_id, .. }, samples, from_song } => {
+                self.on_plugin_latency_changed(device_id, samples, from_song);
             }
             PluginEvent::PluginParamList {
                 device: DeviceAddr { device_id, .. },

@@ -64,6 +64,8 @@ pub enum ChainOp {
         ports: PortConfig,
         /// r.md #117: この plugin のボイス表 (`ChainProgram::voices` の index)。
         voice_slot: u32,
+        /// 出た音の遅延 (曲の位置から音を作る plugin。他は、届くものの方を遅らせる)。
+        delay: Option<Delay>,
     },
     /// 鳴らさない plugin (バイパス中)。届かない note-off を覚えるだけ (`VoiceTable::skip`)。
     SkipNotes { voice_slot: u32 },
@@ -141,6 +143,8 @@ pub enum LineKey {
     Dry(u64),
     /// device の手前のバス (`ChainOp::DelayAudio`)。
     Bus(u64),
+    /// plugin から出た音 (`ChainOp::Plugin::delay`)。
+    Out(u64),
     /// device の port へ届ける鍵 (`ChainOp::Key`)。
     Key(u64, u8),
     AfterInstrument,
@@ -636,10 +640,11 @@ pub fn run_chain_program(
     let mut midi_replaced = false;
     for op in &ops[start..end] {
         match op {
-            ChainOp::Plugin { device_id, ports, voice_slot } => {
+            ChainOp::Plugin { device_id, ports, voice_slot, delay: out } => {
                 let Some(NoteInput { voices, delay }) = note_inputs.get_mut(*voice_slot as usize) else { continue };
                 let notes = NoteInput::due(delay, *path, midi_a, n);
-                if run_plugin(*device_id, *ports, track_id, bus_l, bus_r, notes, midi_b, n, ctx, voices, *path) {
+                let out = out.and_then(|d| d.line(delay_lines));
+                if run_plugin(*device_id, *ports, track_id, bus_l, bus_r, notes, midi_b, n, ctx, voices, *path, out) {
                     std::mem::swap(midi_a, midi_b);
                     midi_replaced = true;
                     *path = path_through(*path, *device_id);
@@ -1109,6 +1114,7 @@ fn run_plugin(
     ctx: &ProgramCtx<'_>,
     voices: &mut VoiceTable,
     note_path: u64,
+    mut out_delay: Option<&mut DelayLine>,
 ) -> bool {
     // quarantine / poison gate — 通らない device は pd にも触らない
     // (並行 process との race 回避、`execute.rs` 冒頭の contract 参照)。
@@ -1118,8 +1124,15 @@ fn run_plugin(
         super::execute::pair_usable(ws, entry).then_some((entry, lease, ws))
     });
     let secs0 = ctx.buffer_secs();
+    // 鳴らせないブロックも遅延は進める (止めると、直ったときに古い音が出る)。
+    let mut silent = || {
+        if let Some(line) = &mut out_delay {
+            (0..n).for_each(|_| _ = line.tick(0.0, 0.0));
+        }
+    };
     let Some((entry, lease, ws)) = usable else {
         voices.skip(note_path, secs0, notes);
+        silent();
         return false;
     };
     let pd = entry.plugin_ref.data_mut();
@@ -1186,6 +1199,7 @@ fn run_plugin(
         pd.buffer_in[1][..n].copy_from_slice(&bus_r[..n]);
     }
     if !super::execute::dispatch_bounded(lease, ws, entry) {
+        silent();
         return false;
     }
     // ---- outputs ----
@@ -1202,6 +1216,10 @@ fn run_plugin(
         replaced = true;
     }
     if ports.has_audio_output {
+        if let Some(line) = out_delay {
+            let [l, r] = &mut pd.buffer_out;
+            line.step_in_place(&mut l[..n], &mut r[..n]);
+        }
         if ports.has_audio_input {
             bus_l[..n].copy_from_slice(&pd.buffer_out[0][..n]);
             bus_r[..n].copy_from_slice(&pd.buffer_out[1][..n]);
@@ -1431,7 +1449,7 @@ mod tests {
         let instrument = Device::Plugin(plugin(5, PortConfig { has_note_input: true, has_audio_input: false, ..FX }));
         let song = song_with(vec![parallel(10, vec![chain(11, vec![instrument]), chain(12, vec![])])]);
         let mut lat = DeviceLatencies::new();
-        lat.insert(5, 4);
+        lat.report(5, 4, false);
         let input = ramp(16);
         let mut bus = input.clone();
         let mut midi = Vec::with_capacity(MAX_EVENTS);

@@ -21,6 +21,7 @@ fn report_latency(app: &mut AppData, device_id: u64, samples: u32) {
     app.handle_event(AppEvent::Plugin(PluginEvent::PluginLatencyChanged {
         device: app.dev(device_id),
         samples,
+        from_song: false,
     }));
 }
 
@@ -79,7 +80,7 @@ fn reopening_project_with_plugin_latency_stays_clean() {
     let reported: Vec<(u64, u32)> = support::drain(&mut audio_rx)
         .into_iter()
         .filter_map(|cmd| match cmd {
-            common::protocol::AudioCommand::SetDeviceLatency { project: _, device_id, samples } => {
+            common::protocol::AudioCommand::SetDeviceLatency { device_id, samples, .. } => {
                 Some((device_id, samples))
             }
             _ => None,

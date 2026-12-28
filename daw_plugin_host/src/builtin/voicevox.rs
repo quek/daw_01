@@ -620,6 +620,10 @@ impl LoadedPlugin for VoicevoxBuiltin {
         "VOICEVOX (builtin)"
     }
 
+    fn plays_from_song(&self) -> bool {
+        true
+    }
+
     fn audio_half(&self) -> Arc<AudioHalf> {
         Arc::clone(&self.audio)
     }

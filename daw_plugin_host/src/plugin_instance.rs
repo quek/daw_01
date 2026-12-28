@@ -834,6 +834,11 @@ pub trait LoadedPlugin: Send {
         self.ara_session().is_some()
     }
 
+    /// 届く音やノートではなく、曲の位置から自分で音を作るか (`PluginEvent::PluginLatencyChanged::from_song`)。
+    fn plays_from_song(&self) -> bool {
+        self.has_ara_session()
+    }
+
     /// Serialise this instance's ARA edit state (with its table of contents) for project save.
     fn store_ara_archive(&self) -> Option<common::protocol::AraArchive> {
         self.ara_session().and_then(crate::ara::session::AraSession::store_archive)

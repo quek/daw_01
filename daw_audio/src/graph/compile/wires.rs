@@ -97,7 +97,7 @@ impl<'a> Wires<'a> {
     /// もう鳴らした plugin の出力の位置 (パラアウトも同じ)。
     fn output(&self, device_id: u64) -> Option<u32> {
         let input = *self.devices.get(&device_id)?;
-        Some(input.saturating_add(self.latencies.get(&device_id).copied().unwrap_or(0)))
+        Some(input.saturating_add(self.latencies.of(device_id)))
     }
 
     /// `source` の `tap_point` の音が `src` に載った (位置 `at`)。
