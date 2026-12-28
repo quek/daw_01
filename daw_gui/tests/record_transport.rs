@@ -472,3 +472,73 @@ fn 録音待機トラックは停止中でも弾いた音を鳴らす() {
         "arm 解除で鳴らしていた音を止める: {sent:?}"
     );
 }
+
+/// `(始まり, 長さ)` の空の MIDI クリップを先頭トラックに並べて、録音を始める。
+fn app_recording_over(clips: &[(f64, f64)]) -> AppData {
+    use common::model::{Clip, ClipContent, MidiContent};
+    let (mut app, _a, _p) = build_app();
+    arm_first_track(&mut app);
+    let clips = clips.to_vec();
+    app.edit_song(|song| {
+        song.tracks[0].clips.clear();
+        for (id, (start_beat, length_beats)) in (1..).zip(clips) {
+            let content_id = song.alloc_content(ClipContent::Midi(MidiContent { next_note_id: 1, ..Default::default() }), String::new());
+            song.tracks[0].clips.push(Clip { id, start_beat, length_beats, content_id, ..Clip::default() });
+        }
+        song.tracks[0].next_clip_id = 100;
+    });
+    app.handle_event(AppEvent::ToggleMidiRecording);
+    app
+}
+
+fn key_down(app: &mut AppData, at: f64, pitch: u8) {
+    tick(app, true, true, samples_at_beat(at));
+    app.handle_event(AppEvent::MidiNoteOn { channel: 0, pitch, velocity: 100 });
+}
+
+fn key_up(app: &mut AppData, at: f64, pitch: u8) {
+    tick(app, true, true, samples_at_beat(at));
+    app.handle_event(AppEvent::MidiNoteOff { channel: 0, pitch });
+}
+
+/// クリップごとの `(始まり, 長さ, (曲の拍, 長さ, 鳴る長さ) のノート)`。
+#[allow(clippy::type_complexity)]
+fn takes(app: &AppData) -> Vec<(f64, f64, Vec<(f64, f64, f64)>)> {
+    let song = app.cur.song_doc.song();
+    let mut clips: Vec<_> = song.tracks[0].clips.iter().collect();
+    clips.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
+    let note = |c: &common::model::Clip, n: &common::model::Note| {
+        (c.content_to_song_beat(n.start_beat), n.duration_beats, c.windowed_note_len(n).unwrap_or(0.0))
+    };
+    clips.into_iter().map(|c| (c.start_beat, c.length_beats, song.clip_notes(c).iter().map(|n| note(c, n)).collect())).collect()
+}
+
+/// 録音の動きは、ほかの置く操作 (`docs/plan_note_ownership.md` §0.4) と違う: 押したままクリップの終わりを越えると、
+/// クリップは伸びず音が切れる。終わりから 1 拍以内で弾くとそこから 4 拍伸び、次のクリップの頭を削る。離れた所では新しくできる。
+#[test]
+fn 録音はクリップを終わりの近くだけで伸ばし_離れた所では新しく作る() {
+    let mut app = app_recording_over(&[(0.0, 4.0), (8.0, 4.0)]);
+    key_down(&mut app, 3.5, 60);
+    key_up(&mut app, 5.5, 60);
+    assert_eq!(takes(&app)[0], (0.0, 4.0, vec![(3.5, 2.0, 0.5)]), "押したまま越えると、境目で切れる");
+    key_down(&mut app, 4.75, 62);
+    key_up(&mut app, 5.75, 62);
+    assert_eq!(
+        takes(&app),
+        [(0.0, 8.75, vec![(3.5, 2.0, 2.0), (4.75, 1.0, 1.0)]), (8.75, 3.25, vec![])],
+        "弾いた所から 4 拍伸び、次のクリップの頭が削れる"
+    );
+    key_down(&mut app, 20.0, 64);
+    key_up(&mut app, 20.5, 64);
+    assert_eq!(takes(&app)[2], (20.0, 4.0, vec![(20.0, 0.5, 0.5)]));
+}
+
+/// 押している間に、弾いたクリップが別の所へ動いても、離したときの長さはそのノートに付く。
+#[test]
+fn 押している間にクリップが動いても離した長さが付く() {
+    let mut app = app_recording_over(&[(0.0, 4.0)]);
+    key_down(&mut app, 1.0, 60);
+    app.edit_song(|song| song.tracks[0].clips[0].start_beat = 8.0);
+    key_up(&mut app, 2.5, 60);
+    assert_eq!(takes(&app), [(8.0, 4.0, vec![(9.0, 1.5, 1.5)])]);
+}
