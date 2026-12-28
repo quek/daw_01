@@ -21,7 +21,7 @@ pub(super) use launch::draw_scene_launch;
 use daw_ui_core::{Edit, TextInputStyle, Ui};
 use daw_ui_renderer::Rect;
 
-use common::model::{AudioEvent, AutomationTarget};
+use common::model::AudioEvent;
 
 use super::form::{self, FormCols};
 use super::layout::FORM_ROW_PITCH;
@@ -42,16 +42,10 @@ pub(super) struct ClipFields<'a, 's> {
 }
 
 impl ClipFields<'_, '_> {
-    /// 変調 (◉ / 深さドラッグ) の持ち主 = 代表クリップの居るトラック (値の broadcast 先・「A」のレーン
-    /// ([`Self::automated`]) と同じ。compose はクリップのトラックの mod_routings を読む)。複数のトラックにまたがる
-    /// 選択では、変調は代表クリップのトラックにだけ付く (「A」のレーンと同じ規則)。
+    /// 変調 (◉ / 深さドラッグ) と「A」のレーンの持ち主 = 代表クリップの居るトラック (compose はクリップのトラックの
+    /// mod_routings とレーンを読む)。複数のトラックにまたがる選択では、どちらも代表クリップのトラックにだけ付く。
     pub fn mod_owner(&self) -> u32 {
         self.rep.key.track_id
-    }
-
-    /// 代表クリップの居るトラックに `target` のレーンがあるか (欄の「A」の点灯。あれば押すと外す、無ければ足す)。
-    pub fn automated(&self, target: &AutomationTarget) -> bool {
-        self.rep.track.automation_lanes.iter().any(|l| l.target == *target)
     }
 }
 

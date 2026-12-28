@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+use common::model::{Clip, ClipContent, LaneRef, TextContent};
 use common::protocol::{AudioCommand, PluginCommand};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
@@ -42,6 +43,29 @@ fn build_app() -> (
     (app, audio_rx, plugin_rx)
 }
 
+/// 字幕を選んでピッカーを開いた app。
+fn open_picker() -> AppData {
+    let (mut app, _, _) = build_app();
+    app.handle_event(AppEvent::FontFamiliesLoaded(families()));
+    app.edit_song(|song| {
+        let text = ClipContent::Text(TextContent { text: "字幕".into(), ..TextContent::default() });
+        let content_id = song.alloc_content(text, String::new());
+        song.tracks[0].clips.push(Clip { id: 1, content_id, length_beats: 4.0, ..Clip::default() });
+    });
+    let lanes = vec![LaneRef::Track(app.cur.song_doc.song().tracks[0].id)];
+    app.handle_event(AppEvent::SetTimeSelection { start_beat: 0.0, end_beat: 4.0, lanes });
+    app.handle_event(AppEvent::OpenFontPicker);
+    app
+}
+
+fn cursor(app: &AppData) -> usize {
+    app.cur.peph.font_picker.as_ref().unwrap().cursor
+}
+
+fn visible(app: &AppData) -> Vec<&str> {
+    app.cur.peph.font_picker.as_ref().unwrap().visible.iter().map(|f| &**f).collect()
+}
+
 fn families() -> Vec<String> {
     vec![
         "Arial".into(),
@@ -52,42 +76,30 @@ fn families() -> Vec<String> {
 
 #[test]
 fn loaded_families_show_with_default_row_first() {
-    let (mut app, _, _) = build_app();
-    app.handle_event(AppEvent::FontFamiliesLoaded(families()));
+    let app = open_picker();
     // query 空 → 先頭にデフォルト行 ("") + 全フォント。
-    assert_eq!(
-        app.ui_ephemeral.font_picker_visible,
-        vec![
-            String::new(),
-            "Arial".to_string(),
-            "Times New Roman".to_string(),
-            "Yu Gothic".to_string(),
-        ],
-    );
-    assert_eq!(app.ui_ephemeral.font_picker_cursor, 0);
+    assert_eq!(visible(&app), ["", "Arial", "Times New Roman", "Yu Gothic"]);
+    assert_eq!(cursor(&app), 0);
     assert!(!app.ui_ephemeral.font_picker_loading);
 }
 
 #[test]
 fn query_filters_and_drops_default_row() {
-    let (mut app, _, _) = build_app();
-    app.handle_event(AppEvent::FontFamiliesLoaded(families()));
+    let mut app = open_picker();
     // "Aria" は "Arial" にのみ subsequence マッチ (case-insensitive)。
     app.handle_event(AppEvent::SetFontPickerQuery("Aria".into()));
-    assert_eq!(app.ui_ephemeral.font_picker_visible, vec!["Arial".to_string()]);
-    assert_eq!(app.ui_ephemeral.font_picker_cursor, 0);
+    assert_eq!(visible(&app), ["Arial"]);
+    assert_eq!(cursor(&app), 0);
     // 空クエリに戻すとデフォルト行 + 全件が復活。
     app.handle_event(AppEvent::SetFontPickerQuery(String::new()));
-    assert_eq!(app.ui_ephemeral.font_picker_visible.len(), 4);
-    assert_eq!(app.ui_ephemeral.font_picker_visible[0], "");
+    assert_eq!(visible(&app), ["", "Arial", "Times New Roman", "Yu Gothic"]);
 }
 
 #[test]
 fn cursor_clamps_within_visible() {
-    let (mut app, _, _) = build_app();
-    app.handle_event(AppEvent::FontFamiliesLoaded(families()));
+    let mut app = open_picker();
     app.handle_event(AppEvent::MoveFontPickerCursor(100));
-    assert_eq!(app.ui_ephemeral.font_picker_cursor, 3); // 4 件 (default + 3) → max index 3
+    assert_eq!(cursor(&app), 3); // 4 件 (default + 3) → max index 3
     app.handle_event(AppEvent::MoveFontPickerCursor(-100));
-    assert_eq!(app.ui_ephemeral.font_picker_cursor, 0);
+    assert_eq!(cursor(&app), 0);
 }

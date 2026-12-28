@@ -738,7 +738,7 @@ mod launcher_cell_editing_tests {
         assert_eq!(rep.key, cell);
         assert_eq!(app.image_first_event_of(rep.clip, |e| e.x), Some(0.25), "画像の欄が出る");
 
-        app.handle_event(AppEvent::SetClipImageX { target: cell, value: 0.75 });
+        app.handle_event(AppEvent::SetClipImageParam { target: cell, param: common::model::ImageBuiltinParam::X, value: 0.75 });
         assert_eq!(app.image_first_event(cell, |e| e.x), Some(0.75), "編集がセルの event に届く");
     }
 

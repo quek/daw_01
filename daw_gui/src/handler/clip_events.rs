@@ -277,26 +277,6 @@ impl AppData {
 
     // -------- Image event editors (`docs/plan_image_overlay.md` §4 P4) ----
 
-    pub(crate) fn set_clip_image_event_x(&mut self, target: ClipKey, value: f32) {
-        let value = value.clamp(0.0, 1.0);
-        self.mutate_image_events_in_clip(target, |e| e.x = value);
-    }
-
-    pub(crate) fn set_clip_image_event_y(&mut self, target: ClipKey, value: f32) {
-        let value = value.clamp(0.0, 1.0);
-        self.mutate_image_events_in_clip(target, |e| e.y = value);
-    }
-
-    pub(crate) fn set_clip_image_event_w(&mut self, target: ClipKey, value: f32) {
-        let value = value.clamp(0.0, 1.0);
-        self.mutate_image_events_in_clip(target, |e| e.w = value);
-    }
-
-    pub(crate) fn set_clip_image_event_h(&mut self, target: ClipKey, value: f32) {
-        let value = value.clamp(0.0, 1.0);
-        self.mutate_image_events_in_clip(target, |e| e.h = value);
-    }
-
     /// discrete トグル/ドロップダウンを選択全クリップへ一括適用。
     /// 1 イベント = 1 undo snapshot (is_undoable)、 ここで per-clip setter を
     /// ループする。 各 setter は variant-safe なので種別違いは no-op。
@@ -352,16 +332,6 @@ impl AppData {
             e.y = (e.y + (e.h - h) * 0.5).clamp(0.0, 1.0 - h);
             (e.w, e.h) = (w, h);
         });
-    }
-
-    pub(crate) fn set_clip_image_event_opacity(&mut self, target: ClipKey, value: f32) {
-        let value = value.clamp(0.0, 1.0);
-        self.mutate_image_events_in_clip(target, |e| e.opacity = value);
-    }
-
-    pub(crate) fn set_clip_image_event_rotation_radians(&mut self, target: ClipKey, value: f32) {
-        let value = common::model::wrap_angle(value);
-        self.mutate_image_events_in_clip(target, |e| e.rotation_radians = value);
     }
 
     /// r.md #98: 左右反転。 image clip 以外は `mutate_image_events_in_clip` が no-op。
@@ -431,8 +401,7 @@ impl AppData {
         if targets.is_empty() {
             return;
         }
-        self.cur.peph.font_picker = Some(FontPickerState { targets, preview: None });
-        self.ui_ephemeral.font_picker_query.clear();
+        self.cur.peph.font_picker = Some(FontPickerState { targets, ..FontPickerState::default() });
         self.refresh_font_picker_visible();
         // システムフォント列挙は重い (~20-860ms) ので background で 1 度だけ。
         if self.ui_ephemeral.font_picker_families.is_empty() && !self.ui_ephemeral.font_picker_loading {
@@ -450,53 +419,48 @@ impl AppData {
     }
 
     pub(crate) fn on_font_families_loaded(&mut self, families: Vec<String>) {
-        self.ui_ephemeral.font_picker_families = families;
+        self.ui_ephemeral.font_picker_families = families.into_iter().map(Into::into).collect();
         self.ui_ephemeral.font_picker_loading = false;
         self.refresh_font_picker_visible();
     }
 
-    pub(crate) fn refresh_font_picker_visible(&mut self) {
-        let query = self.ui_ephemeral.font_picker_query.trim();
-        let mut visible: Vec<String> = Vec::new();
-        // query が空のときだけ先頭に「デフォルト」行 (`""`) を出す。
-        if query.is_empty() {
-            visible.push(String::new());
-            visible.extend(self.ui_ephemeral.font_picker_families.iter().cloned());
-        } else {
-            visible.extend(
-                self.ui_ephemeral.font_picker_families
-                    .iter()
-                    .filter(|f| crate::fuzzy::subsequence_match(f, query))
-                    .cloned(),
-            );
+    pub(crate) fn set_font_picker_query(&mut self, query: String) {
+        if let Some(picker) = &mut self.cur.peph.font_picker {
+            picker.browsing = !query.trim().is_empty();
+            picker.query = query;
+            self.refresh_font_picker_visible();
         }
-        self.ui_ephemeral.font_picker_visible = visible;
-        self.ui_ephemeral.font_picker_cursor = 0;
+    }
+
+    /// 一覧を絞り込み直し、先頭の行を強調する。
+    fn refresh_font_picker_visible(&mut self) {
+        let Some(picker) = &mut self.cur.peph.font_picker else {
+            return;
+        };
+        let families = &self.ui_ephemeral.font_picker_families;
+        let query = picker.query.trim();
+        picker.visible = if query.is_empty() {
+            std::iter::once("".into()).chain(families.iter().cloned()).collect()
+        } else {
+            families.iter().filter(|f| crate::fuzzy::subsequence_match(f, query)).cloned().collect()
+        };
+        picker.cursor = 0;
     }
 
     pub(crate) fn move_font_picker_cursor(&mut self, delta: i32) {
-        let len = self.ui_ephemeral.font_picker_visible.len();
-        if len == 0 {
-            return;
+        if let Some(picker) = &mut self.cur.peph.font_picker {
+            let last = picker.visible.len().saturating_sub(1);
+            picker.cursor = picker.cursor.saturating_add_signed(delta as isize).min(last);
+            picker.browsing = true;
         }
-        self.ui_ephemeral.font_picker_cursor =
-            (self.ui_ephemeral.font_picker_cursor as i32 + delta).clamp(0, len as i32 - 1) as usize;
-        self.preview_font_at_cursor();
     }
 
     pub(crate) fn hover_font_in_picker(&mut self, idx: usize) {
-        // 既に cursor がそこなら no-op (= hover 中の毎フレーム連発を抑止)。
-        if idx >= self.ui_ephemeral.font_picker_visible.len() || self.ui_ephemeral.font_picker_cursor == idx {
-            return;
-        }
-        self.ui_ephemeral.font_picker_cursor = idx;
-        self.preview_font_at_cursor();
-    }
-
-    fn preview_font_at_cursor(&mut self) {
-        let family = self.ui_ephemeral.font_picker_visible.get(self.ui_ephemeral.font_picker_cursor);
-        if let (Some(picker), Some(family)) = (self.cur.peph.font_picker.as_mut(), family) {
-            picker.preview = Some(family.as_str().into());
+        if let Some(picker) = &mut self.cur.peph.font_picker
+            && idx < picker.visible.len()
+        {
+            picker.cursor = idx;
+            picker.browsing = true;
         }
     }
 
@@ -513,9 +477,11 @@ impl AppData {
         let mods = self.cur.transport.live.mod_plane.as_ref();
         let song = self.cur.song_doc.song();
         let mut frames = active_text_sources_at(song, rows, mods);
-        if let Some(FontPickerState { targets, preview: Some(family) }) = &self.cur.peph.font_picker {
+        if let Some(picker) = &self.cur.peph.font_picker
+            && let Some(family) = picker.preview()
+        {
             let content_id = |key: ClipKey| song.clip_by_key(key).map(|c| c.content_id);
-            let changing: Vec<_> = targets.iter().filter_map(|&key| content_id(key)).collect();
+            let changing: Vec<_> = picker.targets.iter().filter_map(|&key| content_id(key)).collect();
             for f in &mut frames {
                 let key = ClipKey { track_id: f.owning_track_id, clip_id: f.clip_id };
                 if content_id(key).is_some_and(|id| changing.contains(&id)) {

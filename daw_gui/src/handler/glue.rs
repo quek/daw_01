@@ -228,7 +228,7 @@ fn join_subtitles(song: &mut Song, track_id: u32, (a, b): (f64, f64)) -> Vec<Cli
     let joins = |prev: &Clip, next: &Clip| {
         same_beat(prev.song_window().1, next.start_beat)
             && prev.muted == next.muted
-            && text(next).is_some_and(|t| text(prev) == Some(t) && !(vocal && !next.continuation && t.is_speakable()))
+            && text(next).is_some_and(|t| text(prev) == Some(t) && !(vocal && next.reads_from_head(t)))
     };
     let mut clips: Vec<&Clip> = track.clips.iter().filter(|c| spans_overlap(c.song_window(), (a, b))).collect();
     clips.sort_by(|x, y| x.start_beat.total_cmp(&y.start_beat));

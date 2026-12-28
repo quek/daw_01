@@ -44,6 +44,7 @@ mod note_overlap;
 mod note_room;
 mod param_address;
 mod param_range;
+mod picture_param;
 mod plugin_instance;
 mod record_ops;
 mod ripple;

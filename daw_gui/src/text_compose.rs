@@ -12,10 +12,9 @@
 //! blur passes (M14 Phase 78). daw_01 stays out of glyphon and just
 //! supplies the per-frame description.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
-use common::model::{AutomationLane, AutomationTarget, Song, TextAlign, TextBuiltinParam, TextContent, Track};
+use common::model::{AutomationTarget, Song, TextAlign, TextBuiltinParam, TextContent, Track};
 
 use crate::launcher_time::RowTimeline;
 
@@ -223,28 +222,8 @@ fn resolve_text_fields(
     text: &TextContent,
     mod_plane: common::mod_plane::ModPlaneRef<'_>,
 ) -> ResolvedText {
-    // Index the track's `TextBuiltin` lanes once (single pass) so the 23
-    // field resolutions below are O(1) hashmap lookups instead of 23
-    // linear scans over `automation_lanes`.
-    let mut lane_index: HashMap<TextBuiltinParam, &AutomationLane> = HashMap::new();
-    for lane in &track.automation_lanes {
-        if let AutomationTarget::TextBuiltin(p) = lane.target {
-            lane_index.insert(p, lane);
-        }
-    }
-    // docs/plan_modulation_routing_redesign.md §3.1: base = lane があれば lane 値、
-    // 無ければ字幕の field 値。そこに `Track.mod_routings` の当該 `TextBuiltin`
-    // 変調を正規化領域で乗せる (lane 無しでも変調)。lane も routing も無ければ
-    // apply_modulation は base を返すので従来挙動 (= 無回帰)。
-    // r.md #87: lane の値はレーン行の主導権で供給元が変わる (アレンジ行は song 拍で
-    // `lane.clips`、ランチャー行はセル 1 つ、停止中は既定値)。
-    let base_for = |field: TextBuiltinParam, fallback: f32| -> f64 {
-        rows.param_value(track.id, lane_index.get(&field).copied(), song, f64::from(fallback))
-    };
     let value = |field: TextBuiltinParam| -> f32 {
-        let target = AutomationTarget::TextBuiltin(field);
-        let base = base_for(field, text.param(field));
-        field.fit(common::automation::apply_modulation_with_plane(&target, base, &track.mod_routings, mod_plane) as f32)
+        field.fit(rows.shown_value(track, &AutomationTarget::TextBuiltin(field), song, text.param(field), mod_plane))
     };
     use TextBuiltinParam as P;
     ResolvedText {

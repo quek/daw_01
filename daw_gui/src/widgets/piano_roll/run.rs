@@ -9,7 +9,7 @@
 
 use super::*;
 
-use daw_ui_core::{ButtonTextAlign, SCROLLBAR_W, TextInputStyle, ToggleButtonStyle};
+use daw_ui_core::{ButtonTextAlign, SCROLLBAR_W, TextInputStyle, ToggleButtonStyle, text_input_wid};
 
 use crate::app::{AppData, AppEvent, ClipKey};
 use crate::theme::Palette;
@@ -28,6 +28,11 @@ fn snap_toggle_style(p: &Palette) -> ToggleButtonStyle {
 #[must_use]
 pub fn piano_roll_state_id(project: common::protocol::ProjectKey) -> WidgetId {
     WidgetId::ROOT.child((b"piano_roll_widget", &"piano_roll", project.0))
+}
+
+/// ノート `note` の歌詞を打つ欄の id (タブごとに別)。
+fn lyric_input_id(app: &AppData, note: NoteKey) -> impl std::hash::Hash + Copy + use<> {
+    ("piano_roll_lyric", app.pk(), note)
 }
 
 pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoRollResponse {
@@ -163,10 +168,8 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         if let Some(edit_id_for_esc) = lyric_editing
             && ui.take_shortcut("escape")
         {
-            // text_input の focus を明示的に clear (text_input id は下の描画と同じ組)
-            let ti_wid =
-                WidgetId::ROOT.child((b"text_input", &("piano_roll_lyric", app.pk(), edit_id_for_esc)));
-            ui.clear_focus_if_focused(ti_wid);
+            // text_input の focus を明示的に clear
+            ui.clear_focus_if_focused(text_input_wid(lyric_input_id(app, edit_id_for_esc)));
             lyric_editing = None;
             ui.widget_state::<PianoRollState>(wid).lyric_editing = None;
         }
@@ -1336,7 +1339,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                     // widget id が変化 → was_widget_visible_last_frame == false → 自動 focus +
                     // 全選択 (gained_focus 検知経由)。
                     let resp = ui.text_input_at_focused(
-                        ("piano_roll_lyric", app.pk(), edit_id),
+                        lyric_input_id(app, edit_id),
                         clipped,
                         &prefill,
                         // Enter で次のノートの欄が開いた直後の Ctrl+Z は、いま確定した歌詞に効かせる。

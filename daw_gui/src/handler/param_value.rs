@@ -57,54 +57,13 @@ impl AppData {
         // master fx chain の device でも正しい store に積む)。置き場の分岐は `param_stores` 1 か所。
         // 束縛先が解決しない (消えた / 種類が違う) なら積まない — 積むと enforce が同じ編集の中で消し、
         // 中身の無い undo step と `*` だけが残る。
-        let song = self.cur.song_doc.song();
         let Some(owner) = touched_param_owner(&self.cur.song_doc, &touched) else {
             self.cur.peph.last_touched_param = None;
             self.ui_ephemeral.status_message = "最後に触れたパラメータは削除されています".into();
             return;
         };
-        let existing = song
-            .param_stores(owner)
-            .and_then(|(lanes, _)| lanes.iter().find(|l| l.target == touched.target).map(|l| l.id));
-        if let Some(lane_id) = existing {
-            // 既存 lane を visible / enabled = true に戻して expand。
-            self.cur.view.look
-                .hidden_automation_lanes
-                .remove(&common::model::AutomationLaneKey { track: owner, lane: lane_id });
-            self.edit_song_checked(|song| {
-                if let Some(lane) = song.automation_lane_by_key_mut(owner, lane_id)
-                    && !lane.enabled
-                {
-                    lane.enabled = true;
-                    true
-                } else {
-                    false
-                }
-            });
-            self.expand_automation_of(owner);
-            self.ui_ephemeral.status_message = format!(
-                "オートメーションレーン「{}」は既にあります",
-                touched.display_name
-            );
-            return;
-        }
-        // 新規 lane を作成。default_value は target の現在値。native の値は `params` にあるので、
-        // PluginParam 式の隠しレーンは作らない。
-        let default_value = self.lane_default_for_target(&touched);
-        let lane = common::model::AutomationLane::new(touched.target.clone(), default_value);
-        if !self.edit_song_checked(|song| song.push_lane(owner, lane).is_some()) {
-            return;
-        }
-        self.expand_automation_of(owner);
-        self.ui_ephemeral.status_message = format!(
-            "オートメーションレーンを追加: {}",
-            touched.display_name
-        );
-    }
-
-    /// `owner` (track id か `MASTER_TRACK_ID`) のオートメーション行を開く。
-    pub(crate) fn expand_automation_of(&mut self, owner: u32) {
-        self.cur.view.look.expand_automation(owner);
+        // 新しいレーンの始まりは target の現在値。native の値は `params` にあるので、PluginParam 式の隠しレーンは作らない。
+        self.add_automation_lane(owner, touched.target, &touched.display_name);
     }
 
     /// パラメータへ値を書いた: 「最後に触ったパラメーター」に `display_name` で記録し、掴んで録っているなら録音へ知らせる。
@@ -179,7 +138,7 @@ impl AppData {
             // group は表示 clip を持たないので track の group_transform (無ければ恒等) を読む。
             T::GroupTransform(p) => song
                 .track_by_id(owner)
-                .map(|t| f64::from(group_transform_field(&t.group_transform.unwrap_or_default(), *p))),
+                .map(|t| f64::from(t.group_transform.unwrap_or_default().param(*p))),
             // r.md #89: モジュレーター自身のツマミ / 変調 1 本の深さ。
             T::ModSourceParam { source_id, param } => self.mod_param_plain(*source_id, *param),
             T::ModRoutingDepth { routing_id } => {
@@ -208,7 +167,7 @@ impl AppData {
 
     fn picture_value(&self, clip: &common::model::Clip, target: &AutomationTarget) -> Option<f64> {
         match target {
-            AutomationTarget::ImageBuiltin(field) => self.image_first_event_of(clip, |ev| image_builtin_value(ev, *field)),
+            AutomationTarget::ImageBuiltin(field) => self.image_first_event_of(clip, |ev| f64::from(ev.param(*field))),
             AutomationTarget::TextBuiltin(field) => self.clip_text_of(clip).map(|text| f64::from(text.param(*field))),
             _ => None,
         }
@@ -232,9 +191,8 @@ impl AppData {
 
     /// 新しいレーンの `default_value` (plain)。`target_plain_value` が値を出せない住所は
     /// 種類ごとの常識値 ([`fallback_plain`]: model の既定値)。
-    pub(crate) fn lane_default_for_target(&self, touched: &TouchedParam) -> f64 {
-        self.target_plain_value(touched.track_id, &touched.target)
-            .unwrap_or_else(|| fallback_plain(&touched.target))
+    pub(crate) fn lane_default_for_target(&self, owner: u32, target: &AutomationTarget) -> f64 {
+        self.target_plain_value(owner, target).unwrap_or_else(|| fallback_plain(target))
     }
 }
 
@@ -269,18 +227,6 @@ fn track_builtin_value(doc: &SongDoc, owner: u32, param: &common::model::TrackBu
     }
 }
 
-fn image_builtin_value(ev: &common::model::ImageEvent, field: common::model::ImageBuiltinParam) -> f64 {
-    use common::model::ImageBuiltinParam as I;
-    f64::from(match field {
-        I::X => ev.x,
-        I::Y => ev.y,
-        I::W => ev.w,
-        I::H => ev.h,
-        I::Opacity => ev.opacity,
-        I::Rotation => ev.rotation_radians,
-    })
-}
-
 /// 現在値の出所が無い住所のレーン既定値 = **model の既定値** (新しく作ったときにその param が
 /// 持つ値)。表 (数値) を複製せず、各 model の `Default` / `default_plain` を引く。
 fn fallback_plain(target: &AutomationTarget) -> f64 {
@@ -303,9 +249,9 @@ fn fallback_plain(target: &AutomationTarget) -> f64 {
         T::SongTempo => f64::from(Song::default().bpm),
         T::SongTimeSigNumerator => f64::from(Song::default().time_sig.0),
         T::SongTranspose => f64::from(Song::default().transpose),
-        T::ImageBuiltin(field) => image_builtin_value(&common::model::ImageEvent::default(), *field),
+        T::ImageBuiltin(field) => f64::from(common::model::ImageEvent::default().param(*field)),
         T::TextBuiltin(field) => f64::from(common::model::TextContent::default().param(*field)),
-        T::GroupTransform(p) => f64::from(group_transform_field(&common::model::GroupTransform::default(), *p)),
+        T::GroupTransform(p) => f64::from(common::model::GroupTransform::default().param(*p)),
         T::PluginParam { .. } | T::ModSourceParam { .. } | T::ModRoutingDepth { .. } => 0.0,
     }
 }

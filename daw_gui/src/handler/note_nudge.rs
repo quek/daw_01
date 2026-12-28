@@ -83,7 +83,7 @@ impl AppData {
         let room = self.cur.song_doc.song().note_room(movable.iter().map(|n| n.key.clip));
         let starts = movable.iter().map(|n| (n.key.clip, n.origin + n.note.start_beat));
         let delta = room.limits(starts).settle(raw, NoteStop { phase: 0.0, unit: Some(unit) });
-        if delta.abs() < 1e-9 {
+        if common::model::same_beat(delta, 0.0) {
             return; // 端で止まっている (spurious な undo step を積まない)
         }
         let entries: Vec<(NoteKey, f64, u8)> = movable
@@ -111,7 +111,7 @@ impl AppData {
         let raw = self.nudge_beat_unit(step) * f64::from(steps);
         let lens = movable.iter().map(|n| n.note.duration_beats);
         let delta = raw.max(-crate::widgets::piano_roll::shared_slack(lens, MIN_NOTE_LEN_BEATS));
-        if delta.abs() < 1e-9 {
+        if common::model::same_beat(delta, 0.0) {
             return;
         }
         // アンカー (最後の 1 音) を主役にする。

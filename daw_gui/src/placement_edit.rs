@@ -5,7 +5,7 @@
 //! winit の pointer をそのまま渡す。座標は窓の px、`project_box` はその窓でプロジェクトの縦横比に収めた箱
 //! (描画・当たり判定・ドラッグが同じ箱を使う)。確定は `AppEvent` で送る (Undo / lane 録りは handler 側)。
 
-use common::model::{GroupTransform, TextBuiltinParam};
+use common::model::{GroupTransform, GroupTransformParam, ImageBuiltinParam, TextBuiltinParam};
 use daw_ui_renderer::{Color, Scene};
 
 use crate::group_compose::CanvasMap;
@@ -527,14 +527,12 @@ fn handle_group_drag(proxy: &AppEventSender, drag: &GroupDrag, cursor: (f32, f32
     }
 }
 
-/// Transform の拡大の範囲 (欄と同じ)。
-const SCALE_RANGE: (f32, f32) = (0.1, 10.0);
-
 /// 拡大 X / Y を同じ倍率 `ratio` で変える。片方が範囲の端に着いたら両方止まる (比率は崩さない)。
 pub(crate) fn scale_uniformly((x, y): (f32, f32), ratio: f32) -> (f32, f32) {
     let (small, large) = (x.min(y).max(f32::EPSILON), x.max(y).max(f32::EPSILON));
     // 最初から範囲の外にあるものを、触っただけで動かさない。
-    let ratio = ratio.max((SCALE_RANGE.0 / small).min(1.0)).min((SCALE_RANGE.1 / large).max(1.0));
+    let (lo, hi) = GroupTransformParam::ScaleX.range().bounds();
+    let ratio = ratio.max((lo as f32 / small).min(1.0)).min((hi as f32 / large).max(1.0));
     (x * ratio, y * ratio)
 }
 
@@ -555,7 +553,7 @@ fn scaled_by_drag(
     let (sin, cos) = rotation.sin_cos();
     let local = |(px, py): (f32, f32)| (px * cos + py * sin, py * cos - px * sin);
     let (from, to) = (local(from), local(to));
-    let one = |v: f32, r: f32| (v * r).clamp(SCALE_RANGE.0, SCALE_RANGE.1);
+    let one = |v: f32, r: f32| GroupTransformParam::ScaleX.range().clamp(v * r);
     (one(x, ratio(to.0, from.0)), one(y, ratio(to.1, from.1)))
 }
 
@@ -672,13 +670,7 @@ fn resize_rect(
     (if left { x + w - nw } else { x }, if top { y + h - nh } else { y }, nw, nh)
 }
 
-/// drag delta を `start_rect` (normalized 0..=1) に積んで AppEvent::
-/// SetClipImage{X/Y/W/H} を発火する。 lane 経由の override は handler
-/// 側で「ImageEvent.field を直接書く」 動作で、 lane があれば lane
-/// が override し続ける (= drag の見た目変化は lane を無効化しない限り
-/// 隠れる)。 P5.3 段階では「lane があれば現在 playhead に point を
-/// 打つ」 までは実装しないので、 lane がある field は drag が無視される
-/// 形になる (P5 完了後のフォロー)。
+/// drag delta を `start_rect` (normalized 0..=1) に積んで `AppEvent::SetClipImageParam` / `SetClipTextParam` を発火する。
 fn handle_clip_drag(
     app: &AppData,
     proxy: &AppEventSender,
@@ -729,12 +721,8 @@ fn handle_clip_drag(
             let cur_rot =
                 pip_geometry(app, drag.target).map_or(drag.start_rotation_radians, |(_, rot)| rot);
             if (new_rotation - cur_rot).abs() > 1e-3 {
-                let (target, value) = (drag.target, new_rotation);
-                let ev = match kind {
-                    DragTargetKind::Text => AppEvent::SetClipTextParam { target, param: TextBuiltinParam::Rotation, value },
-                    DragTargetKind::Image => AppEvent::SetClipImageRotation { target, value },
-                };
-                let _ = proxy.send_event(ev);
+                let fields = (TextBuiltinParam::Rotation, ImageBuiltinParam::Rotation);
+                let _ = proxy.send_event(kind.set_param(drag.target, fields, new_rotation));
             }
             return;
         }
@@ -746,19 +734,16 @@ fn handle_clip_drag(
     let Some(((cx, cy, cw, ch), _)) = pip_geometry(app, target) else {
         return;
     };
-    let set = |now: f32, value: f32, param: TextBuiltinParam, image: fn(ClipKey, f32) -> AppEvent| {
-        if (value - now).abs() <= 1e-5 {
-            return;
+    for (now, value, fields) in [
+        (cx, nx, (TextBuiltinParam::X, ImageBuiltinParam::X)),
+        (cy, ny, (TextBuiltinParam::Y, ImageBuiltinParam::Y)),
+        (cw, nw, (TextBuiltinParam::W, ImageBuiltinParam::W)),
+        (ch, nh, (TextBuiltinParam::H, ImageBuiltinParam::H)),
+    ] {
+        if (value - now).abs() > 1e-5 {
+            let _ = proxy.send_event(kind.set_param(target, fields, value));
         }
-        let _ = proxy.send_event(match kind {
-            DragTargetKind::Text => AppEvent::SetClipTextParam { target, param, value },
-            DragTargetKind::Image => image(target, value),
-        });
-    };
-    set(cx, nx, TextBuiltinParam::X, |target, value| AppEvent::SetClipImageX { target, value });
-    set(cy, ny, TextBuiltinParam::Y, |target, value| AppEvent::SetClipImageY { target, value });
-    set(cw, nw, TextBuiltinParam::W, |target, value| AppEvent::SetClipImageW { target, value });
-    set(ch, nh, TextBuiltinParam::H, |target, value| AppEvent::SetClipImageH { target, value });
+    }
 }
 
 /// docs/plan_text_overlay.md §4 P6: drag target の clip kind
@@ -770,8 +755,18 @@ enum DragTargetKind {
     Text,
 }
 
+impl DragTargetKind {
+    /// クリップ `target` の欄 (字幕なら `text`、画像なら `image`) へ `value` を書くイベント。
+    fn set_param(self, target: ClipKey, (text, image): (TextBuiltinParam, ImageBuiltinParam), value: f32) -> AppEvent {
+        match self {
+            Self::Text => AppEvent::SetClipTextParam { target, param: text, value },
+            Self::Image => AppEvent::SetClipImageParam { target, param: image, value },
+        }
+    }
+}
+
 /// PiP 枠が映す clip `target` の rect `(x, y, w, h)` と回転。 画像は drag が確定する
-/// `SetClipImage*` と Inspector の値と同じく、**編集が効く片** (窓に見えている最初の
+/// `SetClipImageParam` と Inspector の値と同じく、**編集が効く片** (窓に見えている最初の
 /// ひと続き、`handler::clip_window`) から読む — content の先頭 event を読むと、分割の片のクリップで
 /// 枠と drag の起点が別の片の値になる。 image / text clip でない / 見えている画像が無ければ `None`。
 fn pip_geometry(app: &AppData, target: ClipKey) -> Option<((f32, f32, f32, f32), f32)> {

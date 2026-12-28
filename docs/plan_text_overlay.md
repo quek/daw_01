@@ -284,7 +284,7 @@ text の rendering はすべて **daw_gui プロセス内で完結**。 daw_audi
 
 - `image_compose::resolve_image_fields` と同 idiom で `text_compose::resolve_text_fields`
 - track-level lane に `TextBuiltin(field)` が enabled なら lane の値で event の field を override
-- inspector の「A」 toggle / `AddTextAutomationLane { field }` / `RemoveTextAutomationLane { field }` AppEvent
+- inspector の「A」 toggle / `AddAutomationLane` / `RemoveAutomationLane` AppEvent (画像・グループと共通)
 - 再生中に drag した動きは、他のパラメータと同じ録音でレーンに入る (`daw_gui/src/handler/automation_record.rs`)
 
 ### P9. gui_01 #049: GlyphArea に outline / shadow / rotation 追加

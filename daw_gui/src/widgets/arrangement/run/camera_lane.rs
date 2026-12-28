@@ -202,7 +202,7 @@ fn advance(
     }
     // 掴んでいる間に曲の側が動いた / 消えた (Undo) なら、古い頭からの差で確定しない。
     let camera = &app.cur.song_doc.song().camera;
-    st.drag.take_if(|d| camera.shot_by_id(d.id).is_none_or(|s| (s.start_beat - d.start).abs() > 1e-9));
+    st.drag.take_if(|d| camera.shot_by_id(d.id).is_none_or(|s| !common::model::same_beat(s.start_beat, d.start)));
     let Some(d) = st.drag.as_mut() else { return (None, None) };
     if p.primary_just_released {
         // release は press の位置へ巻き戻って届くことがあるので、直前の位置で確定する。

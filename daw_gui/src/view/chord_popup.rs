@@ -19,7 +19,7 @@ use std::f32::consts::PI;
 use common::chord_name::{kind_suffix, note_name, parse_chord};
 use common::model::{Chord, ChordEvent, ChordKind, Spelling, Tensions};
 use daw_ui_core::widgets::toggle_button::ToggleButtonStyle;
-use daw_ui_core::{Edit, TextInputStyle, Ui, WidgetId};
+use daw_ui_core::{Edit, TextInputStyle, Ui, text_input_wid};
 use daw_ui_platform::PhysicalKey;
 use daw_ui_renderer::Rect;
 
@@ -96,7 +96,7 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>) {
 fn text_row(app: &AppData, ui: &mut Ui<'_, AppData>, rect: Rect, (id, rev, typed): (Option<u32>, u32, bool), text: &str) {
     let p = &app.theme.core;
     let input_id = ("chord_popup_text", id, rev);
-    let wid = WidgetId::ROOT.child((b"text_input", &input_id));
+    let wid = text_input_wid(input_id);
     // 修飾キー付きの矢印は、欄の中の単語移動 / 選択。
     let mods = ui.pointer().modifiers;
     let keys: &[PhysicalKey] =

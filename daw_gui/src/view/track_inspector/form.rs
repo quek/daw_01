@@ -8,7 +8,7 @@
 use daw_ui_core::{Edit, ScrubableNumberFormat, ScrubableNumberStyle, Ui};
 use daw_ui_renderer::Rect;
 
-use common::model::{EventFade, FadeCurve, FadeEdge};
+use common::model::{AutomationTarget, EventFade, FadeCurve, FadeEdge};
 
 use super::vocab;
 use super::layout::{FORM_AUTO_W, FORM_GAP, FORM_LABEL_W, FORM_ROW_H, FORM_ROW_PITCH, LABEL_FONT};
@@ -110,17 +110,27 @@ pub(super) fn scrub_row(
     y + FORM_ROW_PITCH
 }
 
-/// 自動化の「A」トグル (A 列)。`on` = この欄のレーンがある、押すと足す / 外す。
+/// 自動化の「A」トグル (A 列)。トラック `track_id` に `target` のレーンがあれば点き、押すと足す / 外す。
 pub(super) fn auto_toggle(
     ui: &mut Ui<'_, AppData>,
     app: &AppData,
     id: impl std::hash::Hash,
     c: &FormCols,
     y: f32,
-    on: bool,
-    edit: impl FnOnce(bool) -> Edit<AppData>,
+    track_id: u32,
+    target: AutomationTarget,
 ) {
-    ui.toggle_button_at(id, "A", c.auto(y), on, &super::toggle_automate_style(&app.theme), edit);
+    let track = app.cur.song_doc.song().track_by_id(track_id);
+    let on = track.is_some_and(|t| t.automation_lanes.iter().any(|l| l.target == target));
+    ui.toggle_button_at(id, "A", c.auto(y), on, &super::toggle_automate_style(&app.theme), move |_| {
+        Edit::mutate(move |app: &mut AppData| {
+            app.handle_event(if on {
+                AppEvent::RemoveAutomationLane { track_id, target }
+            } else {
+                AppEvent::AddAutomationLane { track_id, target }
+            });
+        })
+    });
 }
 
 /// 縦横比: [固定] (大きさの 2 つの欄と配置編集のドラッグが比率を保つ。画像と Transform で共通の設定) [元に戻す] (押すと `native`)。
