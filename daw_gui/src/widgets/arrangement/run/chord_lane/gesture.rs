@@ -96,11 +96,11 @@ impl ChordDrag {
         self.grab != Grab::Move && self.last_shift && self.targets.len() > 1
     }
 
-    /// 動かしていない (= 短クリック) とみなすか。端は常に確定する (ui/CLAUDE.md の閾値の規則)。比例伸縮は除く —
-    /// 格子に乗っていない端は触れただけで吸着し、それが倍率になって全体が動く。
+    /// 動かしていない (= 短クリック) とみなすか。端は click にしない (ui/CLAUDE.md の閾値の規則)。比例伸縮は除く —
+    /// 吸着が無いときの手ぶれも、倍率になると全体が動く。
     pub fn is_click(&self) -> bool {
         let d = (self.last_mouse.0 - self.anchor_mouse.0).abs() + (self.last_mouse.1 - self.anchor_mouse.1).abs();
-        (self.grab == Grab::Move || self.is_stretch()) && !self.last_alt && d < 4.0
+        (self.grab == Grab::Move || self.is_stretch()) && !self.last_alt && d < common::snap::CLICK_SLOP_PX
     }
 
     pub fn resolve(&self, s: Scale<'_>) -> Resolved {

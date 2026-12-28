@@ -103,8 +103,8 @@ pub(super) fn take(
         // ずらす」 操作も吸収してしまい release で元位置 (= 通常 grid 上) に戻る → 「grid に飛ぶ」
         // symptom の主因。
         // 適用条件:
-        //   - **Resize (Left/Right)** は閾値関係なく常に commit (resize handle 上の click は
-        //     意味がない、 短 drag でも長さ変更を反映すべき)。
+        //   - **Resize (Left/Right)** は click にしない (resize handle 上の click は意味がない)。吸着中の
+        //     手ぶれで端が動かないのは `SnapConfig::snap_delta_at_pivot` が受け持つ。
         //   - **Move** で **Alt なし** のときのみ jitter 閾値で短 click 化。 click vs drag の
         //     区別が必要なのは Move のみ (click = selection 切替、 drag = 移動)。
         //   - **Alt 押下中** は Move でも閾値 skip (Alt は raw 微調整の明示意図)。

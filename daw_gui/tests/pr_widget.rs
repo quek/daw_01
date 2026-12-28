@@ -582,6 +582,20 @@ fn left_edge_of_a_short_note_at_the_head_can_be_grabbed() {
     assert_eq!(clip_notes(&app, 1, 10).len(), 1);
 }
 
+/// 格子に乗っていない端・格子の 1 マスより短いノートの端は、押して離しただけでは動かない。引けば格子に乗る。
+#[test]
+fn an_off_grid_note_edge_moves_only_when_dragged() {
+    // (引いた先 - 掴んだ端, 離した後の長さ)。ノートは [2.1, 2.2)、格子は 0.25 拍。
+    for (edge, dx, want) in [(2.2, 0.0, (2.1, 0.1)), (2.1, 0.0, (2.1, 0.1)), (2.2, 0.25, (2.1, 0.4))] {
+        let (mut app, _a, _p) = build_app();
+        app.cur.view.pianoroll_snap_enabled = true;
+        app.cur.view.pianoroll_snap_choice = 3; // 1/16
+        setup_clip(&mut app, 1, 10, vec![mk_note(60, 2.1, 0.1, 100)]);
+        drag_edge(&mut app, edge, edge + dx, 60, no_mods());
+        assert_spans(&app, 1, 10, &[want]);
+    }
+}
+
 // ============================================================
 // r.md #162: 右ドラッグ削除
 // ============================================================

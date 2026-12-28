@@ -439,7 +439,7 @@ fn resolve_stretch(
     let grabbed = nd.anchors.iter().find(|a| a.id == nd.grabbed)?;
     let right = matches!(nd.kind, NoteDragKind::ResizeRight);
     let edge = if right { grabbed.start_beat + grabbed.len_beats } else { grabbed.start_beat };
-    // 格子に乗っていない端は、動かさなくても吸着で動く。倍率になると全体が大きく変わるので、click の間は動かさない。
+    // 吸着が無いときの手ぶれも、倍率になると全体が大きく変わるので、click の間は動かさない。
     let delta = if nd.is_click() {
         0.0
     } else {

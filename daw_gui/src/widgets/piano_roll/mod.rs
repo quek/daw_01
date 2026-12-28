@@ -1018,12 +1018,13 @@ impl NoteDragSession {
     }
 
     /// いま離したら移動ではなく click (選択) になるか。閾値は **mouse jitter を ignore する程度** (4px)。
-    ///   - Resize (Left/Right) は常に commit (resize handle 上 click は意味なし)。選択全体の伸縮は除く
+    ///   - Resize (Left/Right) は click にしない (resize handle 上 click は意味なし。吸着中の手ぶれで端が動かないのは
+    ///     [`SnapConfig::snap_delta_at_pivot`] が受け持つ)。選択全体の伸縮は除く
     ///   - Move / 伸縮 + Alt なしのみ jitter 閾値で短 click 化 (click=selection / drag=移動 の区別)
     ///   - Alt 押下中は Move でも閾値 skip (raw 微調整の明示意図)
     fn is_click(&self) -> bool {
         let dist = (self.last_mouse.0 - self.anchor_mouse.0).abs() + (self.last_mouse.1 - self.anchor_mouse.1).abs();
-        (matches!(self.kind, NoteDragKind::Move) || self.is_stretch()) && !self.last_alt && dist < 4.0
+        (matches!(self.kind, NoteDragKind::Move) || self.is_stretch()) && !self.last_alt && dist < common::snap::CLICK_SLOP_PX
     }
 }
 

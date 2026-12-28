@@ -808,14 +808,7 @@ pub(super) fn section_preview_start_len(
                 (section_move_dest(sections, &sd, delta), s.len_beats)
             }
         }
-        SectionGesture::ResizeLeft => {
-            let right = sd.anchor_start + sd.anchor_len;
-            let ns = (sd.anchor_start + delta).clamp(0.0, (right - SECTION_MIN_LEN_BEATS).max(0.0));
-            (ns, (right - ns).max(SECTION_MIN_LEN_BEATS))
-        }
-        SectionGesture::ResizeRight => {
-            (sd.anchor_start, (sd.anchor_len + delta).max(SECTION_MIN_LEN_BEATS))
-        }
+        SectionGesture::ResizeLeft | SectionGesture::ResizeRight => section_resize_start_len(&sd, delta),
         SectionGesture::Create => (s.start_beat, s.len_beats),
     }
 }

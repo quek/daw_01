@@ -478,18 +478,9 @@ pub(super) fn commit_releases(
                         ui.push_edit(section_edit(SectionEvent::Move { id: sd.section_id, start }));
                     }
                 }
-                SectionGesture::ResizeLeft => {
-                    // 左端 drag: start/len 両方変化。 start は 0 以上 & 右端 - 最小長 を越えない sanity floor。
-                    let right = sd.anchor_start + sd.anchor_len;
-                    let next_start = (sd.anchor_start + delta)
-                        .clamp(0.0, (right - SECTION_MIN_LEN_BEATS).max(0.0));
-                    let next_len = (right - next_start).max(SECTION_MIN_LEN_BEATS);
-                    ui.push_edit(section_edit(SectionEvent::Resize { id: sd.section_id, start: next_start, len: next_len }));
-                }
-                SectionGesture::ResizeRight => {
-                    // 右端 drag: len のみ変化 (start 固定)。
-                    let next_len = (sd.anchor_len + delta).max(SECTION_MIN_LEN_BEATS);
-                    ui.push_edit(section_edit(SectionEvent::Resize { id: sd.section_id, start: sd.anchor_start, len: next_len }));
+                SectionGesture::ResizeLeft | SectionGesture::ResizeRight => {
+                    let (start, len) = section_resize_start_len(&sd, delta);
+                    ui.push_edit(section_edit(SectionEvent::Resize { id: sd.section_id, start, len }));
                 }
             }
         }
