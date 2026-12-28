@@ -79,7 +79,7 @@ impl AppData {
     }
 
     /// 届いた読みを、その漢字を使っている本文の表に入れて流し込み直す。聞いたもの (`queried`、読めなかった
-    /// ものも) は問い合わせ中から外す (次の編集で聞き直す)。
+    /// ものも) は問い合わせ中から外す (次に本文かかなを直したときに聞き直す)。
     fn apply_lyric_readings(&mut self, readings: &[(String, String)], queried: &[String]) {
         tracing::info!(count = readings.len(), asked = queried.len(), "lyric: 読みが届いた");
         for surface in queried {
@@ -88,33 +88,235 @@ impl AppData {
         if readings.is_empty() {
             return;
         }
-        self.edit_song_checked(|song| {
-            let mut changed = false;
-            for c in song.clip_contents.values_mut().filter_map(common::model::ClipContent::midi_mut) {
-                if c.lyric_text.is_empty() {
-                    continue;
-                }
-                // 届いた読みを使う本文だけ流し込み直す (他のクリップのノートには触らない)。
-                let missing = common::lyric_text::missing_readings(&c.lyric_text, &c.lyric_readings);
-                let mut got = false;
-                for (surface, reading) in readings {
-                    if missing.iter().any(|q| &q.surface == surface) {
-                        c.lyric_readings.insert(surface.clone(), reading.clone());
-                        got = true;
-                    }
-                }
-                if got {
-                    common::lyric_text::apply(c);
-                    changed = true;
-                }
-            }
-            changed
-        });
+        self.edit_midi_contents_during_nudge(|content| take_readings(content, readings));
     }
+}
+
+/// 届いた読み `readings` を使う本文なら、表に入れて流し込み直す (ほかの本文のノートには触らない)。変えたら `true`。
+fn take_readings(c: &mut common::model::MidiContent, readings: &[(String, String)]) -> bool {
+    if c.lyric_text.is_empty() {
+        return false;
+    }
+    let missing = common::lyric_text::missing_readings(&c.lyric_text, &c.lyric_readings);
+    let mut got = false;
+    for (surface, reading) in readings.iter().filter(|(surface, _)| missing.iter().any(|q| &q.surface == surface)) {
+        c.lyric_readings.insert(surface.clone(), reading.clone());
+        got = true;
+    }
+    if got {
+        common::lyric_text::apply(c);
+    }
+    got
 }
 
 /// クリップ `clip` の MIDI の中身。
 pub(crate) fn midi_content_mut(song: &mut Song, clip: ClipKey) -> Option<&mut common::model::MidiContent> {
     let content_id = song.clip_by_key(clip)?.content_id;
     song.clip_contents.get_mut(&content_id)?.midi_mut()
+}
+
+#[cfg(test)]
+mod tests {
+    use common::model::{Clip, ClipContent, ClipKey, MidiContent, Note, NoteSource, NoteWant, Track};
+
+    use super::*;
+    use crate::app::{NoteKey, NotePlacement};
+    use crate::event::NudgeStep;
+    use crate::event_split::{SplitAt, SplitJoinEvent, SplitSurface};
+    use crate::note_ops::PlaceKind;
+
+    const A: ClipKey = ClipKey { track_id: 1, clip_id: 1 };
+    const B: ClipKey = ClipKey { track_id: 1, clip_id: 2 };
+
+    /// 1 拍ずつのノートに本文を流し込んだ中身。
+    fn sung(text: &str, notes: u32, pitch: u8) -> ClipContent {
+        let note = |id: u32| Note { id, start_beat: f64::from(id - 1), duration_beats: 1.0, pitch, ..Note::default() };
+        let mut content = MidiContent {
+            notes: (1..=notes).map(note).collect(),
+            next_note_id: notes + 1,
+            lyric_text: text.into(),
+            ..MidiContent::default()
+        };
+        common::lyric_text::apply(&mut content);
+        ClipContent::Midi(content)
+    }
+
+    /// 曲の 0 拍と 8 拍に、8 拍のクリップ A (高さ 60) と B (高さ 62) を並べて開く。
+    fn app_with(a: ClipContent, b: ClipContent) -> AppData {
+        let mut app = crate::test_support::headless_app();
+        app.edit_song(|song| {
+            song.tracks.clear();
+            song.clip_contents.insert(101, a);
+            song.clip_contents.insert(102, b);
+            let clip = |id, start_beat, content_id| Clip { id, start_beat, length_beats: 8.0, content_id, ..Clip::default() };
+            song.tracks.push(Track { id: 1, clips: vec![clip(1, 0.0, 101), clip(2, 8.0, 102)], next_clip_id: 3, ..Track::default() });
+        });
+        app.handle_event(AppEvent::SetClipSelection(vec![A, B]));
+        app
+    }
+
+    /// クリップの本文と、時刻順のノートのかな (`_` = 無い)。
+    fn lyrics(app: &AppData, key: ClipKey) -> (String, String) {
+        let song = app.cur.song_doc.song();
+        let ClipContent::Midi(c) = &song.clip_contents[&song.clip_by_key(key).unwrap().content_id] else { panic!("midi") };
+        let mut notes: Vec<&Note> = c.notes.iter().collect();
+        notes.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
+        (c.lyric_text.clone(), notes.iter().map(|n| n.lyric.as_deref().unwrap_or("_")).collect::<Vec<_>>().join("・"))
+    }
+
+    fn note(clip: ClipKey, note: u32) -> NoteKey {
+        NoteKey { clip, note }
+    }
+
+    fn sakura() -> AppData {
+        app_with(sung("さくら", 3, 60), sung("うみ", 2, 62))
+    }
+
+    /// ピアノロールの E を、曲の拍 `at` で押す。
+    fn split(app: &mut AppData, at: f64) {
+        app.cur.peph.pianoroll_hover_beat_song_raw = Some(at);
+        app.handle_event(AppEvent::SplitJoin(SplitJoinEvent::Split { surface: SplitSurface::Notes, at: SplitAt::Cursor { snap: false } }));
+    }
+
+    fn pair(text: &str, kana: &str) -> (String, String) {
+        (text.into(), kana.into())
+    }
+
+    /// 同じクリップの中でノートを消す・描く・動かす・結合しても本文は変わらず、かなが前から流し直される。取り消し 1 回で両方戻る。
+    #[test]
+    fn 同じクリップの中の操作は本文を変えず_かなを流し直す() {
+        type Edit = (&'static str, &'static str, fn(&mut AppData));
+        let edits: [Edit; 6] = [
+            ("消す", "さ・く", |app| app.handle_event(AppEvent::DeleteNotes(vec![note(A, 2)]))),
+            // 押し出された最後のノートは本文が足りずに余り、今のかなのまま。
+            ("描く", "さ・く・ら・ら", |app| app.handle_event(AppEvent::PlaceNotes(NotePlacement::drawing(A, 1.5, 0.25, 64, false)))),
+            ("動かす", "さ・く・ら", |app| app.handle_event(AppEvent::PlaceNotes(NotePlacement::moving([(note(A, 1), 3.0, 60)])))),
+            ("上書きで消す", "さ・く", |app| app.handle_event(AppEvent::PlaceNotes(NotePlacement::moving([(note(A, 3), 1.0, 60)])))),
+            ("割る", "さ・く・ら・ら", |app| split(app, 0.5)),
+            ("結合", "さ・く", |app| {
+                app.handle_event(AppEvent::SetNoteSelection(vec![note(A, 1), note(A, 2)]));
+                app.handle_event(AppEvent::SplitJoin(SplitJoinEvent::Join { surface: SplitSurface::Notes }));
+            }),
+        ];
+        for (what, kana, edit) in edits {
+            let mut app = sakura();
+            let depth = app.cur.song_doc.history_current();
+            edit(&mut app);
+            assert_eq!(lyrics(&app, A), pair("さくら", kana), "{what}");
+            assert_eq!(app.cur.song_doc.history_current(), depth + 1, "{what}: 取り消しは 1 段");
+            app.cur.song_doc.undo();
+            assert_eq!(lyrics(&app, A), pair("さくら", "さ・く・ら"), "{what}: 取り消し");
+        }
+    }
+
+    /// 割って結合で戻すと、かなも戻る。クリップの分割で切れたノートも同じ。本文の無いクリップの後ろの片は「ー」、本文に手で書いた
+    /// 「ー」は伸ばす音のまま。
+    #[test]
+    fn 割った片も本文を前から歌う() {
+        let mut app = sakura();
+        split(&mut app, 0.5);
+        let tail = {
+            let song = app.cur.song_doc.song();
+            let notes = song.clip_notes(song.clip_by_key(A).unwrap());
+            notes.iter().find(|n| n.start_beat == 0.5).unwrap().id
+        };
+        app.handle_event(AppEvent::SetNoteSelection(vec![note(A, 1), note(A, tail)]));
+        app.handle_event(AppEvent::SplitJoin(SplitJoinEvent::Join { surface: SplitSurface::Notes }));
+        assert_eq!(lyrics(&app, A), pair("さくら", "さ・く・ら"));
+
+        let mut app = sakura();
+        app.edit_song(|song| song.split_clips(&[(A, vec![0.5])]));
+        assert_eq!(lyrics(&app, A), pair("さくら", "さ・く・ら・ら"), "クリップの分割");
+
+        let mut plain = sung("", 2, 60);
+        plain.midi_mut().unwrap().notes[0].lyric = Some("ど".into());
+        let mut app = app_with(plain, sung("うみ", 2, 62));
+        split(&mut app, 0.5);
+        assert_eq!(lyrics(&app, A), pair("", "ど・ー・_"));
+
+        let mut app = app_with(sung("さーら", 3, 60), sung("うみ", 2, 62));
+        assert_eq!(lyrics(&app, A), pair("さーら", "さ・ー・ら"));
+        app.handle_event(AppEvent::DeleteNotes(vec![note(A, 1)]));
+        assert_eq!(lyrics(&app, A), pair("さーら", "さ・ー"));
+    }
+
+    /// 受け持つ字の変わらないノートの、手で直したかなは、関係の無い編集で本文の字に戻らない。
+    #[test]
+    fn 手で直したかなは_ほかの編集で戻らない() {
+        let mut app = sakura();
+        app.handle_event(AppEvent::SetNoteLyrics(vec![(note(A, 1), Some("しゃら".into()))]));
+        app.handle_event(AppEvent::PlaceNotes(NotePlacement::moving([(note(A, 1), 0.0, 65)])));
+        app.handle_event(AppEvent::DeleteNotes(vec![note(A, 2)]));
+        assert_eq!(lyrics(&app, A), pair("さくら", "しゃら・く"));
+    }
+
+    /// 写しと貼り付けは、別のクリップへ入れても本文を変えない (歌詞が原本で、そこへノートを足したのと同じ)。写したノートは先の本文を
+    /// 前から歌い、本文が足りない所と本文の無いクリップでは、写したかなのまま。
+    #[test]
+    fn 別のクリップへの写しと貼り付けは本文を変えない() {
+        let copy = |app: &mut AppData, start| {
+            let want = NoteWant { source: NoteSource::Copy(note(A, 2)), start, len: None, pitch: 64 };
+            app.handle_event(AppEvent::PlaceNotes(NotePlacement { kind: PlaceKind::Copy, wants: vec![want], alt: false }));
+        };
+        let umi = || sung("うみ", 2, 62);
+        let into = |b, edit: &dyn Fn(&mut AppData)| {
+            let mut app = app_with(sung("さくら", 3, 60), b);
+            edit(&mut app);
+            assert_eq!(lyrics(&app, A), pair("さくら", "さ・く・ら"));
+            lyrics(&app, B)
+        };
+        assert_eq!(into(umi(), &|app| copy(app, 8.5)), pair("うみ", "う・み・み"));
+        assert_eq!(into(umi(), &|app| copy(app, 10.0)), pair("うみ", "う・み・く"));
+        assert_eq!(into(sung("", 0, 62), &|app| copy(app, 8.0)), pair("", "く"));
+        let paste = |app: &mut AppData| {
+            let ku = Note { duration_beats: 0.25, pitch: 64, lyric: Some("く".into()), ..Note::default() };
+            assert_eq!(app.paste_notes_at(vec![ku], 8.5), 1);
+        };
+        assert_eq!(into(umi(), &paste), pair("うみ", "う・み・み"));
+        // D: 5〜9 拍の範囲を 1 つ後ろへ。7 拍の音が、隣の 11 拍 (中身の 3 拍) へ落ちる。
+        let duplicate = |app: &mut AppData| {
+            app.edit_song(|song| {
+                song.clip_contents.get_mut(&101).and_then(ClipContent::midi_mut).unwrap().notes[2].start_beat = 7.0;
+            });
+            app.handle_event(AppEvent::SetNoteSelection(vec![note(A, 3)]));
+            app.handle_event(AppEvent::DuplicateSelectedNotes);
+        };
+        let (text, kana) = into(umi(), &duplicate);
+        assert_eq!((text.as_str(), kana.matches('・').count()), ("うみ", 2), "{kana}");
+    }
+
+    /// 隣のクリップへ移しても、どちらの本文も変わらない。移った先に本文があればそれを前から歌い、無ければ (声の違うクリップでも、
+    /// 歌わないクリップでも) かなはそのまま。戻せば元のかなで歌う。
+    #[test]
+    fn 隣へ移しても本文は変わらず_かなは失われない() {
+        let ku = |b, speaker| {
+            let mut app = app_with(sung("さくら", 3, 60), b);
+            app.edit_song(|song| song.tracks[0].clips[1].speaker_id = speaker);
+            app.handle_event(AppEvent::PlaceNotes(NotePlacement::moving([(note(A, 2), 8.5, 64)])));
+            let there = [A, B].map(|key| lyrics(&app, key));
+            let moved = app.selected_note_ids()[0];
+            app.handle_event(AppEvent::PlaceNotes(NotePlacement::moving([(moved, 1.0, 60)])));
+            assert_eq!(lyrics(&app, A), pair("さくら", "さ・く・ら"), "戻す");
+            there
+        };
+        assert_eq!(ku(sung("うみ", 2, 62), 3), [pair("さくら", "さ・く"), pair("うみ", "う・み・み")]);
+        for speaker in [0, 3, 3002] {
+            assert_eq!(ku(sung("", 0, 62), speaker), [pair("さくら", "さ・く"), pair("", "く")]);
+        }
+    }
+
+    /// カーソルキーで隣を通り抜けて戻せば、本文もかなも元どおり。
+    #[test]
+    fn キーで隣へ移して戻すと_かなも元どおり() {
+        let mut app = sakura();
+        let start = [A, B].map(|key| lyrics(&app, key));
+        app.handle_event(AppEvent::SetNoteSelection(vec![note(A, 2)]));
+        let press = |app: &mut AppData, steps| app.handle_event(AppEvent::NudgeSelectedNoteTime { step: NudgeStep::Bar, steps });
+        press(&mut app, 1);
+        assert_eq!(lyrics(&app, A), pair("さくら", "さ・く・ら"), "同じクリップの中");
+        press(&mut app, 1);
+        assert_eq!([A, B].map(|key| lyrics(&app, key)), [pair("さくら", "さ・く"), pair("うみ", "う・み・く")]);
+        press(&mut app, -2);
+        assert_eq!([A, B].map(|key| lyrics(&app, key)), start);
+    }
 }

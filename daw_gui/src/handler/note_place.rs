@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use common::model::{
     Clip, ClipKey, ContentId, LaneRef, MIN_NOTE_LEN_BEATS, Note, NoteBlocked, NoteLanding, NoteOutcome, NoteSource, NoteWant,
-    PlacedNote, RangeCopy, TimeSelection,
+    PlacedNote, RangeCopy, Song, TimeSelection,
 };
 
 use crate::note_ops::{NoteKey, NoteLookup, NotePlacement, NoteRef, PlaceKind};
@@ -97,13 +97,22 @@ impl AppData {
         if landing.is_noop() {
             return Some(landing.placed().to_vec());
         }
-        let changes = self.describe_outcome(&self.cur.song_doc.song().note_outcome(&landing));
+        let outcome = self.cur.song_doc.song().note_outcome(&landing);
+        self.write_landing(&outcome, |song| song.land_notes(landing))
+    }
+
+    /// ノートを置く編集 `write` を行い、変わることの文を下の帯に出す。書き出し中なら `None`。
+    pub(super) fn write_landing<R>(&mut self, outcome: &NoteOutcome, write: impl FnOnce(&mut Song) -> R) -> Option<R> {
+        let changes = self.describe_outcome(outcome);
+        if !outcome.grown.is_empty() {
+            // 表示の位置をまだ覚えていないクリップは頭から見せるので、頭が伸びる前の位置をここで覚える。
+            self.piano_roll_view_entry();
+        }
+        let written = self.edit_song(write)?;
         if !changes.is_empty() {
             self.ui_ephemeral.status_message = changes.join("・");
         }
-        // 表示の位置をまだ覚えていないクリップは頭から見せるので、頭が伸びる前の位置をここで覚える。
-        self.piano_roll_view_entry();
-        self.edit_song(|song| song.land_notes(landing))
+        Some(written)
     }
 
     /// 置いた結果のうち、置いたノートそのもののほかに変わることの文 (掴んでいる間の札と、置いた後の下の帯)。
@@ -180,6 +189,24 @@ impl AppData {
         }
     }
 
+    /// クリップ `key` の窓の中に、ステップ入力のノート (中身の拍) を 1 つ書き、選ぶ。クリップの外へ置く操作ではないので、
+    /// 終わりを越える長さは切り、クリップを伸ばさない。
+    pub(crate) fn write_step_note(&mut self, key: ClipKey, mut note: Note) -> bool {
+        let song = self.cur.song_doc.song();
+        let Some(clip) = song.clip_by_key(key) else { return false };
+        // 長さを `NoteWant::len` で言うと、最短の長さまで戻されて、ごく短いクリップが伸びる。
+        note.duration_beats = note.duration_beats.min(clip.content_window().1 - note.start_beat);
+        let want = NoteWant {
+            start: song.editor_origin_beat(key) + note.start_beat,
+            len: None,
+            pitch: note.pitch,
+            source: NoteSource::New { from: key, note: Box::new(note) },
+        };
+        let landing = song.plan_note_landing(&[want], None);
+        let placed = self.land(landing).unwrap_or_default();
+        self.select_placed(&placed)
+    }
+
     /// ノート群を対象クリップ ([`Self::pianoroll_target_clip`]) の拍 `at` に貼り、選ぶ。`notes` は最早 = 0 に正規化済みで、
     /// 値域も呼び出し側で直してある。1 つでも置けなければ何も貼らない (フレーズに穴が開く)。戻り値は貼った数。
     pub fn paste_notes_at(&mut self, notes: Vec<Note>, at: f64) -> usize {
@@ -254,7 +281,7 @@ impl AppData {
 
     /// クリップ `key` の拍 `beat` に `pitch` で置いたノートが実際に取る高さ (Snap on Draw なら、その位置のスケールへ
     /// 寄せる)。
-    fn drawn_note_pitch(&self, key: ClipKey, beat: f64, pitch: u8) -> u8 {
+    pub(super) fn drawn_note_pitch(&self, key: ClipKey, beat: f64, pitch: u8) -> u8 {
         if !self.cur.view.snap_on_draw {
             return pitch;
         }

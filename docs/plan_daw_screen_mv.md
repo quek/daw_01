@@ -123,8 +123,8 @@ DAW 本体の画面に透過で重ね、その画面をオフラインで書き�
   送り仮名で読みが変わるので直後のかなも付けて聞き、返った読みの末尾から外す (`ReadingQuery`)。
 - 対応は前から 1 モーラ = 1 ノート (時刻順、同時刻は高い音が先)。読みの分からない漢字に当たったらそこで
   止め (`Alignment::unresolved`)、先を割り当てない。余ったノート / モーラは `extra_notes` / `extra_morae`。
-- 流し込みは本文を置いたとき (`LyricEvent::SetClipText`) と読みが届いたとき (`ReadingsLoaded`)。ノートを
-  足し引きしただけでは流し直さない (本文の不一致は P6 のパネルが印で見せる)。
+- 流し込みは本文を置いたとき (`LyricEvent::SetClipText`)、読みが届いたとき (`ReadingsLoaded`)、ノートを足し引き・
+  移動したとき (`lyric_text::reflow`。受け持つ字が変わったノートだけ)。過不足は P6 のパネルが印で見せる。
 - 書き戻し: ノートのかなを直したら (`SetNoteLyrics`)、かなのかたまりは本文のかなを、漢字の読みの一部は
   ルビを書き換える (ルビが無ければ今の読みで付ける)。`write_back_all`。
 - script: `daw.appSetClipLyricText(trackId, clipId, text)` / `daw.appClipLyricsJson(trackId, clipId)`。
@@ -156,9 +156,9 @@ DAW 本体の画面に透過で重ね、その画面をオフラインで書き�
 - 描画: daw-ui renderer の `GlyphArea.highlight` (先頭 n 文字 = 小数可 を別の色)。renderer が実 glyph の位置で
   境目を測り、clip で 2 枚 (塗った側 / 残り) に割ってから plain / effect (縁・影) の各 path に流す
   (`pipelines::prepare_text_effects`)。回転した字幕では境目が回転前の縦線になる。
-- 本文と歌詞の同期: ノートを割ると片の数だけ本文に `ー` を足す (`lyric_text::insert_melismas`)。ノートの
-  かなを直したときに本文へ書き戻すのは 1 モーラで変わったときだけ。Glue は本文を曲順に行で続ける。
-  ノートの追加・削除・移動では本文を直さない (対応のずれは歌詞タブが赤で示す。流し込みは本文の編集時)。
+- 本文と歌詞の同期: ノートを足す・消す・移す・割る・結合する操作は、隣のクリップへ移しても本文を直さず、かなを前から流し直す
+  (過不足は歌詞タブが赤で示す。[plan_note_ownership.md](plan_note_ownership.md) §3)。ノートのかなを直したときに本文へ書き戻すのは
+  1 モーラで変わったときだけ。Glue は本文を曲順に行で続ける。
 
 ## 5. カメラのレーンと、本体の中のプラグインエディタ (2026-12-25 設計、実装の状況は §5.8)
 

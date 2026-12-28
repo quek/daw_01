@@ -584,6 +584,8 @@ pub struct ProjectEphemeral {
     /// 表示集合に居ない値は [`AppData::pianoroll_target_clip`] が無視するので stale で
     /// 壊れない。 `None` なら、出ている並びの先頭が対象になる。
     pub pianoroll_focus_clip: Option<ClipKey>,
+    /// カーソルキーで動かし続けているノート (`handler::note_nudge`)。session-only / Undo 対象外。
+    pub nudge_run: Option<crate::handler::note_nudge::NudgeRun>,
     /// Audio Editor 内のマウス hover 位置を **content-local** 拍 (content 原点 = 0。左端を trim した
     /// クリップでは窓の頭が 0 ではない) に変換した値。 audio_editor.rs が毎フレーム push、 マウスが
     /// waveform 領域外なら `None`。 E キー (split) と将来の波形クリック
@@ -934,7 +936,7 @@ impl ProjectState {
                 preview_note: None,
                 nudge_audition: None,
                 drag_audition: None,
-                step_cursor_beat: 0.0,
+                step_cursor: None,
                 step_size_beats: DEFAULT_NOTE_DURATION,
                 snap_live_input: false,
                 audio_takes: Vec::new(),
@@ -1051,6 +1053,7 @@ impl ProjectState {
                 automation_editor_hover_beat: None,
                 automation_editor_px_per_beat: None,
                 pianoroll_focus_clip: None,
+                nudge_run: None,
                 audio_editor_hover_beat_in_clip: None,
                 audio_editor_zoom_x: 0.0,
                 arrange_zoom_history: Vec::new(),

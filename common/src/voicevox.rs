@@ -342,8 +342,8 @@ pub fn carry_vowel_after(notes: &[Note], carry_in: Option<char>) -> Option<char>
 }
 
 /// 長音符 (prolonged sound mark、全角 U+30FC)。 歌詞に置くと「直前の母音を伸ばす」
-/// (`resolve_sing_lyric`)。 ノートを割ったときの後ろの片の歌詞もこれ
-/// (`MidiContent::split_notes`)。
+/// (`resolve_sing_lyric`)。 歌詞の本文の無いクリップでノートを割ったときの、後ろの片の
+/// 歌詞もこれ (`MidiContent::split_notes`)。
 pub const PROLONGED_SOUND_MARK: char = 'ー';
 
 /// 長音符 (prolonged sound mark)。全角 `ー` (U+30FC) と半角 `ｰ` (U+FF70)。

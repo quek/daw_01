@@ -18,8 +18,8 @@ pub(super) const EVERYWHERE: Span = (f64::NEG_INFINITY, f64::INFINITY);
 #[derive(Debug, Clone)]
 struct Stretch {
     span: Span,
-    /// ここにあるクリップと、ノートの入るクリップか (始まりの順)。空なら空き。テンポを上げるとクリップどうしが重なりうる
-    /// ので、2 つ以上のことがある。
+    /// ここにあるクリップと、ノートの入るクリップか (始まりの順)。空なら空き。前の版で保存した曲には、
+    /// 重なったクリップが残っていることがあるので、2 つ以上のことがある。
     on: Vec<(ClipKey, bool)>,
 }
 
@@ -167,6 +167,12 @@ pub struct NoteLimits {
 }
 
 impl NoteLimits {
+    /// もう `moved` だけ動かした所から見た、止まる所。
+    #[must_use]
+    pub fn after(&self, moved: f64) -> Self {
+        Self { blocked: self.blocked.iter().map(|(lo, hi)| (lo - moved, hi - moved)).collect() }
+    }
+
     /// 移動量 `delta` を、全部のノートが置ける所まで、元の所へ向けて引き戻す。途中に置けない所があっても、飛び越えた先に
     /// 全部が置けるならそのまま。
     ///
