@@ -129,6 +129,14 @@ impl NodeIndex {
         }
     }
 
+    /// `Song::chain_by_id` と同じ chain。親の分からない chain は並べていないので、全部の chain から探す。
+    pub(super) fn chain<'a>(&self, song: &'a Song, chain_id: u64) -> Option<&'a ParallelChain> {
+        match self.walk(song, *self.chains.iter().find(|e| e.id == chain_id)?)? {
+            Found::Chain(_, c) => Some(c),
+            Found::Device(_) => None,
+        }
+    }
+
     /// 置き場 `owner` の device 列の中の内蔵 device (`model::native_in(devices, id)` と同じもの)。
     pub(super) fn native_in<'a>(&self, song: &'a Song, owner: ParamStoreAt, id: u64) -> Option<&'a NativeDevice> {
         let owner = match owner {

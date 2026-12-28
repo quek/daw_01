@@ -817,8 +817,8 @@ fn live_の窓の間に_callback_のスタックを使い回しても_生き残�
 
 /// 「流す文脈が指す物は進行役のスタックに無い」の検査 (`off_stack`) そのもの: スタックに居る物を残らず名指しする
 /// (debug build)。スタックの範囲の取り方や比較が崩れて黙って素通りする形と、`RenderCtx::referents` の項目が 0 や heap の
-/// 番地にすり替わる形を捕まえる。`Schedule` の `Vec` の中身 5 個 (track の program / delay line / follower / node /
-/// follower の記録) は型の上で heap なので置けず、残りを全部スタックに置く。
+/// 番地にすり替わる形を捕まえる。`Schedule` の `Vec` の中身 6 個 (track の program / delay line / 送りの線 / follower /
+/// node / follower の記録) は型の上で heap なので置けず、残りを全部スタックに置く。
 #[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "[\"song\", \"index\", \"scratch\", \"outs\", \"master_midi_a\", \"master_midi_b\", \
@@ -827,7 +827,7 @@ fn live_の窓の間に_callback_のスタックを使い回しても_生き残�
                            \"plugin_refs\", \"audio_renderer\", \"recording_lanes\", \"mod_plane.ids\", \
                            \"mod_plane.col_of\", \"mod_plane.values\", \"mod_plane.note_cols\", \
                            \"mod_plane.note_params\", \"mod_plane.depth_ids\", \
-                           \"mod_plane.depth_col_of\", \"mod_plane.depths\", \"mod_plane.nodes\", \
+                           \"mod_plane.depth_col_of\", \"mod_plane.depths\", \"mod_plane.depth_bases\", \"mod_plane.nodes\", \
                            \"follower_drive.spans\", \"follower_drive.col_of_slot\", \"follower_drive.eff\", \"rows\", \
                            \"native_io.scopes.sink\", \"native_io.scopes.watch\", \"native_io.input\", \
                            \"native_io.chord_audition\"] が進行役のスレッドのスタック")]
@@ -862,6 +862,7 @@ fn 器が進行役のスタックを指したまま流すと_スタックに居�
     let recording_lanes = RecordingLanes::new();
     let (mod_ids, mod_col_of, mod_values) = ([1u32], [(1u32, 0u32)], [0.0f32]);
     let (depth_ids, depth_col_of, depths) = ([1u32], [(1u32, 0u32)], [0.0f32]);
+    let depth_bases = [0.0f32];
     let spans = [crate::mod_tick::TickSpan { row: 0, frame: 0, frames: FRAMES as u32 }];
     let col_of_slot = [0u16];
     let eff = [crate::mod_tick::FollowerEff { attack_ms: 1.0, release_ms: 1.0, gain: 1.0, hp_hz: 20.0, lp_hz: 20_000.0 }];
@@ -886,6 +887,7 @@ fn 器が進行役のスタックを指したまま流すと_スタックに居�
             depth_ids: &depth_ids,
             depth_col_of: &depth_col_of,
             depths: &depths,
+            depth_bases: &depth_bases,
             note_cols: &note_cols,
             note_params: &note_params,
             lead: 0,

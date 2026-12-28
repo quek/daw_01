@@ -28,7 +28,7 @@ pub use ranges::{CoverIndex, EndTree, RangeIndex, Reaching};
 
 use crate::chord_follow::{OwnChordsMemo, OwnScope};
 use crate::model::{
-    ChordFollow, ContentId, Device, NativeDevice, Parallel, ParallelChain, ParamStoreAt, Send, SessionClip, Song,
+    AutomationTarget, ChordFollow, ContentId, Device, NativeDevice, Parallel, ParallelChain, ParamStoreAt, Send, SessionClip, Song,
     SourceChord, Track,
 };
 use params::position;
@@ -284,6 +284,17 @@ impl SongIndex {
     #[must_use]
     pub fn chain_in<'a>(&self, song: &'a Song, parallel_id: u64, chain_id: u64) -> Option<&'a ParallelChain> {
         self.nodes.chain_in(song, parallel_id, chain_id)
+    }
+
+    /// 置き場 `at` の `target` の、置いてあるつまみの値 ([`Song::knob_value`])。chain のつまみは全部の chain から探すので、
+    /// 録音中のような限られた所で使う。
+    #[must_use]
+    pub fn knob_value(&self, song: &Song, at: ParamStoreAt, target: &AutomationTarget) -> Option<f64> {
+        let track = match at {
+            ParamStoreAt::Song => None,
+            ParamStoreAt::Track(i) => song.tracks.get(i as usize),
+        };
+        song.knob_value(track, target, |id| self.device(song, id), |id| self.nodes.chain(song, id))
     }
 }
 

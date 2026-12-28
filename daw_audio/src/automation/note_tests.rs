@@ -157,7 +157,7 @@ fn play(song: &Song, start: u32, chunks: &[u32]) -> Vec<Point> {
         let mut pd = ProcessData::empty();
         let store = index.store(song, song.param_store_at(TRACK).expect("track"));
         super::fill_pd_param_events(
-            &mut pd, song, TRACK, store, TrackRows::default(), DEVICE, SR, head.bpm, head.beat, frames, &none, plane, Some(&voices), None,
+            &mut pd, song, TRACK, store, TrackRows::default(), DEVICE, SR, head.bpm, head.beat, frames, &none, plane.into(), Some(&voices), None,
         );
         for f in plane.starts(frames).filter(|f| (at + f).is_multiple_of(MOD_TICK_FRAMES)) {
             let sample = at + f;
@@ -309,7 +309,7 @@ fn ノートごとの値は確保しない() {
         assert_no_alloc::assert_no_alloc(|| {
             runner.run_buffer(&song, &index, rows, at, 1024, SR, TickInputs::default());
             super::fill_pd_param_events(
-                &mut pd, &song, TRACK, store, TrackRows::default(), DEVICE, SR, head.bpm, head.beat, 1024, &none, runner.plane(), Some(&voices), None,
+                &mut pd, &song, TRACK, store, TrackRows::default(), DEVICE, SR, head.bpm, head.beat, 1024, &none, runner.plane().into(), Some(&voices), None,
             );
         });
     }

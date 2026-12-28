@@ -312,9 +312,12 @@ impl<'a> LaneReader<'a> {
 
     /// `beat` を覆う `clip` の線の値。クリップの外・点の無い中身・無効なレーンは、レーンの既定値。
     pub fn value(&mut self, clip: Option<&AutomationClip>, beat: f64) -> f64 {
-        let Some(clip) = clip.filter(|_| self.lane.enabled) else {
-            return self.lane.default_value;
-        };
+        self.curve(clip, beat).unwrap_or(self.lane.default_value)
+    }
+
+    /// [`Self::value`] の、レーンの既定値になる所を `None` で返す版。
+    pub fn curve(&mut self, clip: Option<&AutomationClip>, beat: f64) -> Option<f64> {
+        let clip = clip.filter(|_| self.lane.enabled)?;
         // r.md #44: curve 上の位置は clip 開始ではなく **content 原点** 基準
         // (左端 trim した clip は窓の分だけ curve の先を見せる)。
         let t = clip.song_to_content_beat(beat);
@@ -325,7 +328,7 @@ impl<'a> LaneReader<'a> {
             }
             .map(|s| (clip.content_id, s));
         }
-        self.held.as_ref().map_or(self.lane.default_value, |(_, s)| s.value(t))
+        self.held.as_ref().map(|(_, s)| s.value(t))
     }
 }
 
@@ -370,14 +373,15 @@ pub fn modulation_offset_norm_with(
     scalar: impl Fn(u32) -> Option<f32>,
     depth: impl Fn(&ModRouting) -> f32,
 ) -> f32 {
-    modulation_offset_norm_over(routings.iter().filter(|r| &r.target == target), scalar, depth)
+    modulation_offset_norm_over(routings.iter().filter(|r| &r.target == target), |r| scalar(r.source_id), depth)
 }
 
 /// [`modulation_offset_norm_with`] の **target で絞り済みの routing** を受け取る形 (合成の本体)。
 /// RT は置き場の索引 ([`crate::song_index::ParamStore::routings_for`]) で絞った列を渡し、置き場の全件を舐めない。
+/// `scalar` は routing ごとに引く (遅れのある所では、同じ source でも routing ごとに違う時刻の値を使う)。
 pub fn modulation_offset_norm_over<'r>(
     routings: impl IntoIterator<Item = &'r ModRouting>,
-    scalar: impl Fn(u32) -> Option<f32>,
+    scalar: impl Fn(&ModRouting) -> Option<f32>,
     depth: impl Fn(&ModRouting) -> f32,
 ) -> f32 {
     let mut sum = 0.0f32;
@@ -385,7 +389,7 @@ pub fn modulation_offset_norm_over<'r>(
         if !r.enabled {
             continue;
         }
-        let Some(s) = scalar(r.source_id) else {
+        let Some(s) = scalar(r) else {
             continue;
         };
         let s = s.clamp(0.0, 1.0);
@@ -425,7 +429,7 @@ pub fn apply_modulation_with(
     scalar: impl Fn(u32) -> Option<f32>,
     depth: impl Fn(&ModRouting) -> f32,
 ) -> f64 {
-    apply_modulation_over(target, base, routings.iter().filter(|r| &r.target == target), scalar, depth)
+    apply_modulation_over(target, base, routings.iter().filter(|r| &r.target == target), |r| scalar(r.source_id), depth)
 }
 
 /// [`apply_modulation_with`] の **`target` を指す routing だけ** を受け取る形 (本体)。
@@ -433,7 +437,7 @@ pub fn apply_modulation_over<'r, I>(
     target: &AutomationTarget,
     base: f64,
     routings: I,
-    scalar: impl Fn(u32) -> Option<f32>,
+    scalar: impl Fn(&ModRouting) -> Option<f32>,
     depth: impl Fn(&ModRouting) -> f32,
 ) -> f64
 where

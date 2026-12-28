@@ -8,10 +8,12 @@
 //!   (循環は `GraphError::Cycle`)。
 //! - [`wires`] — 描く順に区間を組む: 合流と鍵の op、信号の位置と、それを揃える遅延。device 列の展開は
 //!   `graph::program_build`。
+//! - [`knobs`] — 遅れのある所のつまみの値を、そこを流れる音に揃える線。
 //! - [`emit`] — 音を作らない op (envelope follower / 可視化の tap) を末尾に積む。
 
 mod deps;
 mod emit;
+mod knobs;
 #[cfg(test)]
 mod tests;
 pub(super) mod wires;
@@ -112,11 +114,12 @@ pub fn compile_schedule(
         wires.section(section, &mut programs[section.track()]);
     }
     let (mix, master) = wires.master(&mut master_program);
+    wires.late_values(&mut programs, &mut master_program, master);
     // docs/plan_modulation.md §3/§5: per-`ModSource` envelope follower。
     let (follower_slots, follower_keys) = emit::emit_followers(song, &mut wires);
     emit::emit_scope_taps(song, mix, &mut wires);
     wires.settle(&mut programs, &mut master_program);
-    let Wires { nodes, delay_lines, delay_keys, tracks, devices, .. } = wires;
+    let Wires { nodes, delay_lines, delay_keys, send_gains, send_gain_keys, tracks, devices, .. } = wires;
 
     let reads = programs.iter().chain([&master_program]).flat_map(|p| &p.ops).filter_map(ChainOp::tap);
     let read: HashSet<BufRef> = nodes.iter().filter_map(NodeOp::tap).chain(reads).collect();
@@ -136,6 +139,8 @@ pub fn compile_schedule(
         nodes,
         delay_lines,
         delay_keys,
+        send_gains,
+        send_gain_keys,
         follower_hists: follower_slots.iter().map(|_| Default::default()).collect(),
         follower_slots,
         follower_keys,

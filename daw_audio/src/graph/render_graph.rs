@@ -59,7 +59,7 @@ pub struct RenderGraph {
 /// 資源の番号 (トラック数 `n`)。`Out(i) = i` と master バス `n` はブロックごとに別の器 ([`Resources::per_block`])。残りは
 /// ブロックを跨いで持ち越す: `Program(i) = n + 1 + i` (plugin の `ProcessData` と、発音台帳などトラックの走行状態
 /// `TrackScratch` も、触るのは必ず同じ手なのでここに含む)、master の program `2n + 1`、手そのものの状態
-/// (PDC の遅延線 / follower) `2n + 2 + s`。
+/// (PDC の遅延線 / 送りのつまみの値の線 / follower) `2n + 2 + s`。
 struct Resources {
     n: usize,
 }

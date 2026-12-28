@@ -92,7 +92,7 @@ fn ctx<'a>(env: &'a Env, song: &'a Song, index: &'a SongIndex, n: usize) -> Prog
         playhead_beats: 0.0,
         loop_region: LoopRegion::default(),
         recording_lanes: &env.rec,
-        mod_plane: ModTickPlaneRef::default(),
+        values: ModTickPlaneRef::default().into(),
         rows: TrackRows::default(),
         own_pre_fx: None,
         native: NativeIo::default(),
@@ -559,7 +559,7 @@ fn a_moving_value_follows_its_line_within_the_buffer() {
     let plane = ModTickPlaneRef::new(&[7], &rows, common::mod_graph::MOD_TICK_FRAMES);
     let mut program = build(&song.tracks[0].devices);
     let (mut l, mut r) = (vec![0.1; n], vec![0.1; n]);
-    run(&mut program, &mut l, &mut r, &ProgramCtx { mod_plane: plane, ..ctx(&env, &song, &index, n) });
+    run(&mut program, &mut l, &mut r, &ProgramCtx { values: plane.into(), ..ctx(&env, &song, &index, n) });
     let range = param.range();
     let from = range.to_norm(f64::from(dev.param(param).expect("Makeup")));
     for (i, y) in l.iter().enumerate() {
@@ -708,7 +708,7 @@ fn native_ops_and_sidechain_staging_do_not_allocate() {
             playhead_beats: 0.0,
             loop_region: LoopRegion::default(),
             recording_lanes: &rec,
-            mod_plane: ModTickPlaneRef::default(),
+            values: ModTickPlaneRef::default().into(),
             rows: TrackRows::default(),
             own_pre_fx: Some((&x[..], &x[..])),
             native: io,
@@ -722,7 +722,7 @@ fn native_ops_and_sidechain_staging_do_not_allocate() {
         // PreFx tap (自トラック Pre-FX を読む Comp 21) を持つ track の全体。
         crate::graph::process_track_owned(
             1, &song.tracks[1], &mut run, &mut scratch[1], p, &refs, None, None, SR, n as u32, true, Some(song), index, false, false,
-            &rec, 120.0, b as f64, LoopRegion::default(), ModTickPlaneRef::default(), TrackRows::default(), io, 0,
+            &rec, 120.0, b as f64, LoopRegion::default(), ModTickPlaneRef::default().into(), TrackRows::default(), io, 0,
             crate::graph::step::BlockEvents::default(),
         );
     };

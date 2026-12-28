@@ -26,6 +26,7 @@ use common::song_index::SongIndex;
 use crate::audio_clip_renderer::AudioClipRenderer;
 use crate::audio_worker::PoolRun;
 use crate::engine::{PairLease, PluginEntry, PluginRefs, SyncSlot, WorkerRig};
+use crate::graph::late_values::ValuePlane;
 use crate::graph::native::{NativeIo, apply_listen_override};
 use crate::graph::program::TrackRole;
 use crate::graph::step::{BlockEvents, BlockIo, BufferParams, MasterParts, RenderCtx, run_serial};
@@ -177,7 +178,7 @@ pub fn process_track_owned(
     // docs/plan_modulation.md §5 / r.md #89: 変調ソースの値面 (**`ModSource::id`
     // キー**、block-rate snapshot)。fill_track_param_ramps / fill_pd_param_events に
     // 渡して volume/pan/plugin param を変調する。空なら変調なし。
-    mod_plane: ModTickPlaneRef<'_>,
+    values: ValuePlane<'_>,
     // r.md #87: この track の行 (トラック行 + レーン行) の時間軸の供給元。
     // ループ端での buffer 分割は `crate::launcher::render` が持つ。
     // 空 (`TrackRows::default()`) で全部アレンジ = 従来の挙動。
@@ -258,7 +259,7 @@ pub fn process_track_owned(
         scratch.state.observe_latest_note(
             &scratch.midi_bus_a,
             playhead_beats,
-            mod_plane.first_sample() as f64 / sr,
+            values.first_sample() as f64 / sr,
             f64::from(current_bpm) / (60.0 * sr),
             sample_rate,
         );
@@ -330,7 +331,7 @@ pub fn process_track_owned(
         playhead_beats,
         loop_region,
         recording_lanes,
-        mod_plane,
+        values,
         rows,
         own_pre_fx: None,
         native: native_io,
@@ -387,7 +388,7 @@ pub fn process_track_owned(
         &mut scratch.volume_per_sample,
         &mut scratch.pan_per_sample,
         recording_lanes,
-        mod_plane,
+        values,
     );
     apply_strip(out, &scratch.volume_per_sample, &scratch.pan_per_sample, n, muted, effective_mute);
 }
@@ -453,7 +454,7 @@ pub fn process_master_fx_chain(
     playhead_beats: f64,
     loop_region: LoopRegion,
     recording_lanes: &std::collections::HashSet<(u32, common::model::AutomationTarget)>,
-    mod_plane: ModTickPlaneRef<'_>,
+    values: ValuePlane<'_>,
     // r.md #87: マスター行 (`song_lanes`) の供給元。ランチャーで撃った行は
     // アレンジのカーブではなくセルのカーブを使う。
     master_rows: TrackRows<'_>,
@@ -474,7 +475,7 @@ pub fn process_master_fx_chain(
         playhead_beats,
         loop_region,
         recording_lanes,
-        mod_plane,
+        values,
         rows: master_rows,
         own_pre_fx: None,
         native: native_io,
@@ -579,7 +580,7 @@ pub(super) fn run_group_fx_chain(
     playhead_beats: f64,
     loop_region: LoopRegion,
     // B3 (r.md #8): group fx PluginParam の変調の値面。
-    mod_plane: ModTickPlaneRef<'_>,
+    values: ValuePlane<'_>,
     // r.md #87: この group の行の供給元 (レーン行の automation に効く)。
     rows: TrackRows<'_>,
     // r.md #129: 「聴き方・見方」(SC Listen / device scope)。書き出しは既定値。
@@ -611,7 +612,7 @@ pub(super) fn run_group_fx_chain(
         playhead_beats,
         loop_region,
         recording_lanes,
-        mod_plane,
+        values,
         rows,
         own_pre_fx: None,
         native: native_io,
@@ -660,7 +661,7 @@ pub(super) fn run_group_fx_chain(
         &mut scratch.pan_per_sample,
         recording_lanes,
         // r.md #129 §18-A: group / return の volume / pan にも変調を効かせる (leaf と同じ値面)。
-        mod_plane,
+        values,
     );
     apply_strip(out, &scratch.volume_per_sample, &scratch.pan_per_sample, n, muted, effective_mute);
 }
@@ -715,6 +716,8 @@ pub(super) fn run_master_stage(ctx: &RenderCtx<'_>, m: MasterParts<'_>, sync: Op
     if !m.enabled {
         return;
     }
+    let late = ctx.advance_late(m.program, ParamStoreAt::Song);
+    let values = ValuePlane::new(p.mod_plane, &late);
     process_master_fx_chain(
         m.program,
         m.midi_a,
@@ -732,7 +735,7 @@ pub(super) fn run_master_stage(ctx: &RenderCtx<'_>, m: MasterParts<'_>, sync: Op
         p.playhead_beats,
         p.loop_region,
         p.recording_lanes,
-        p.mod_plane,
+        values,
         p.rows.master_rows(),
         p.native_io,
     );
@@ -757,8 +760,9 @@ pub(super) fn run_master_stage(ctx: &RenderCtx<'_>, m: MasterParts<'_>, sync: Op
         p.rows.master_rows(),
         p.playhead_beats,
         p.recording_lanes,
-        p.mod_plane,
+        values,
     );
+    m.program.late = late;
     #[allow(clippy::cast_precision_loss)]
     let sr_f32 = p.sample_rate as f32;
     m.limiter.process(&limiter, m.limiter_latency, m.l, m.r, n, sr_f32);
@@ -1164,6 +1168,7 @@ mod send_tests {
             FRAMES,
             crate::launcher::TrackRows::default(),
             false,
+            ModTickPlaneRef::default().into(),
         );
     }
 

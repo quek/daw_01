@@ -210,6 +210,12 @@ pub fn lane_value(
 /// [`lane_value`] を buffer の中で続けて引く形。`reader` は `view` のレーンのもの (呼ぶ側が buffer ごとに作る)。
 #[inline]
 pub fn read_lane(reader: &mut LaneReader<'_>, view: LaneView<'_>, phase: RowPhase, beat: f64) -> f64 {
+    read_curve(reader, view, phase, beat).unwrap_or(view.lane.default_value)
+}
+
+/// [`read_lane`] の、レーンの既定値になる所 (クリップの外・止まった行) を `None` で返す版。
+#[inline]
+pub fn read_curve(reader: &mut LaneReader<'_>, view: LaneView<'_>, phase: RowPhase, beat: f64) -> Option<f64> {
     let (clip, beat) = match phase {
         RowPhase::Arranger => (view.arrangement_clip(beat), beat),
         RowPhase::Silent => (None, beat),
@@ -219,7 +225,7 @@ pub fn read_lane(reader: &mut LaneReader<'_>, view: LaneView<'_>, phase: RowPhas
             None => (None, beat),
         },
     };
-    reader.value(clip, beat)
+    reader.curve(clip, beat)
 }
 
 /// 1 buffer の `frame` 番目に効いている供給元 (切り替えの前後で分かれる)。
