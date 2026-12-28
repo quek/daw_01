@@ -879,8 +879,7 @@ fn render_loop(
                 / f64::from(sample_rate.max(1));
         let table = std::sync::Arc::new(common::mod_graph::ModPhaseTable::build(
             &plan,
-            song,
-            sample_rate,
+            &common::mod_graph::PhaseInputs::of(&plan, song, sample_rate),
             length_secs,
         ));
         let _ = mod_tick.install(crate::mod_plan_publish::ModPlanDelivery::new(std::sync::Arc::clone(&plan)));

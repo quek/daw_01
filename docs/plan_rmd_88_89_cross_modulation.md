@@ -122,21 +122,26 @@ f_eff(t)  = f_base(t) · 2^( rate_offset_norm(t) · LOG2_SPAN )   // LOG2_SPAN =
 | tier | 条件 | 位相の求め方 | 見え方 |
 |---|---|---|---|
 | **closed** | rate が変調されていない | 閉形式 (今日と同じ、O(1)) | バッジ無し |
-| **integrated** | rate が変調されており、鎖に follower を含まない | **ModPhaseTable** から breakpoint を引いて ≤512 tick 前進 | バッジ無し (どこから再生しても同じ位相) |
-| **audio** | rate が変調されており、鎖に follower を含む | locate 時に閉形式でシード → 以降積分 | ラックに **「位置依存」バッジ** |
+| **integrated** | rate が変調されており、鎖に follower もノート起点のソースも含まない | **ModPhaseTable** から breakpoint を引いて ≤128 tick 前進 | バッジ無し (どこから再生しても同じ位相) |
+| **audio** | rate が変調されており、鎖に follower かノート起点のソースを含む | locate 時に閉形式でシード → 以降積分 | ラックに **「位置依存」バッジ** |
 
 ### 2.4 ModPhaseTable
 
 `common/src/tempo_map.rs` と同型 (off-thread build / lookup は alloc・lock 無し / `RtBundle` で
 engine へ渡り旧 map は recycle)。
 
-- **breakpoint は 512 tick ごと** (= 32768 サンプル ≒ 0.68 秒 @48k)。breakpoint が **必ず grid tick に
+- **breakpoint は 128 tick ごと** (= 8192 サンプル ≒ 0.17 秒 @48k)。breakpoint が **必ず grid tick に
   乗る**ので、breakpoint から前進した和が曲頭からの和と **厳密に一致**する (近似ではない)。
 - 各 integrated ソースについて `phase: Vec<f64>` を持つ。closed / audio tier は表を張らない。
 - **ハードキャップ必須** — `tempo_map.rs:17-20` の `MAX_TABLE_BEATS` と同じ理由で、
   `MAX_TABLE_SECS = 24 * 3600.0` (24 時間) を超える曲長では表を張らず audio tier に倒す。
   破損 / 悪意ある project の巨大 `length_beats` で `Vec::with_capacity` が OOM しないこと。
 - 表の再構築は off-thread。構築中は旧表 + 前進で凌ぎ、完成したら世代付きで swap。
+- 速さと深さのオートメーションレーンは、表の構築とシーク後の前進でも、アレンジの線で刻みごとに引く (engine と同じ
+  `mod_graph::tick` が引く)。ランチャーのセルが鳴らしている間の速さは曲の位置では決まらないので、シークした所の位相は
+  アレンジの線のものから始まる。
+- 張り直すのは、表が読むもの (計画・テンポ・上のレーンの線 = `PhaseInputs`) が変わったときと、曲が表より長くなったとき。
+  再生中に表だけが届いたら、表に載るソースの位相だけを合わせ、音に依るソースは続きのまま進める (シードし直すと跳ぶ)。
 
 ### 2.5 依存グラフと輪
 
@@ -402,7 +407,7 @@ pub struct ScrubableNumberStyle {
 | 1 安定 id | `ModRouting.id` を新設。`mod_scalars` の positional slot と sidecar の slot を id 表 + 世代へ。widget id も `sid` に統一 |
 | 2 wire blob-less | protocol に何も足さない。`ModPlan` / `ModPhaseTable` は engine 内 (`RtBundle`)、bulk は shmem 固定長配列と sidecar |
 | 3 宛先は型 | 変更なし |
-| 4 RT | tick は alloc / lock / 無限待ち無し。`ModSourceKind` を RT で clone しない。表構築は off-thread + ring swap。locate の前進は ≤512 tick で有界 |
+| 4 RT | tick は alloc / lock / 無限待ち無し。`ModSourceKind` を RT で clone しない。表構築は off-thread + ring swap。locate の前進は ≤128 tick で有界 |
 | 5 edit_song | 全編集が `edit_song` 経由。クロス変調はモデルを書き換えず **評価時 override** なので undo / dirty は無傷 |
 | 6 live/export 同一関数 | tick ループを `daw_audio/src/mod_tick.rs` に切り出して engine と export が共有 |
 | 7 fingerprint | wire 型を新ファイルへ移さない。`ModRate` の表現変更は `common/build.rs:23` の登録済みファイル内なので検出網は効く。`make build` 必須 |

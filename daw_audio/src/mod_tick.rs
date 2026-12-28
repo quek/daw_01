@@ -35,7 +35,7 @@
 
 use std::sync::Arc;
 
-use common::mod_graph::{LaneParam, ModPhaseTable, ModPlan, ModRuntime, NoteAnchor, PhaseMark, TempoSource, TickCtx};
+use common::mod_graph::{LaneSlot, ModPhaseTable, ModPlan, ModRuntime, NoteAnchor, PhaseMark, Reseed, TempoSource, TickCtx};
 use common::song_index::SongIndex;
 
 /// 制御グリッドの刻み幅 (サンプル)。定義の SSoT は `common::mod_graph` で、
@@ -181,7 +181,7 @@ fn moving_followers(plan: &ModPlan) -> impl Iterator<Item = u16> + '_ {
     plan.nodes.iter().enumerate().filter_map(|(slot, node)| {
         let s = u16::try_from(slot).ok()?;
         let by_edge = node.in_edges.iter().any(|e| FOLLOWER_PARAMS.contains(&e.param));
-        let by_lane = plan.lane_params.iter().any(|l| l.slot == s && FOLLOWER_PARAMS.contains(&l.param));
+        let by_lane = plan.lanes.iter().any(|l| matches!(l.to, LaneSlot::Param { slot, param } if slot == s && FOLLOWER_PARAMS.contains(&param)));
         (by_edge || by_lane).then_some(s)
     })
 }
@@ -234,6 +234,8 @@ pub struct ModTickRunner {
     pub plan: Arc<ModPlan>,
     /// 積分 tier の位相表 (off-thread build)。無ければ閉形式シードに倒れる。
     pub table: Option<Arc<ModPhaseTable>>,
+    /// 走行中に届いた位相表に、まだ位相を合わせていない ([`Self::set_table`])。
+    table_arrived: bool,
     /// 位相 / 値 / base を持つ RT 状態 (plan と対で差し替える)。
     pub rt: ModRuntime,
 
@@ -274,6 +276,7 @@ impl ModTickRunner {
         Self {
             plan,
             table: None,
+            table_arrived: false,
             rt: ModRuntime::default(),
             first_tick: i64::MIN,
             marks: Vec::with_capacity(MAX_TICKS_PER_BUFFER),
@@ -342,16 +345,13 @@ impl ModTickRunner {
 
     /// 位相表を差し替える (旧表を返す — 呼び出し側が recycle する)。
     ///
-    /// **差し替えたら走行を張り直す。** 表は off-thread で数十万刻みを回して作るので、
-    /// 曲を開いた直後や Hz を動かした直後は「表が届く前に再生が始まる」。その間
-    /// [`common::mod_graph::locate`] は表無しで閉形式シードに倒れるので、表が届いても
-    /// 張り直さないと **積分 tier がシークするまで別の位相で鳴り続ける**
-    /// (= 聴いた音と書き出しが一致しない)。
+    /// **走行中なら、次の刻みから新しい表の位相に合わせる** (拍と、音に依るソースの位相は続きのまま)。表は off-thread で
+    /// 数十万刻みを回して作るので、曲を開いた直後や Hz を動かした直後は「表が届く前に再生が始まる」。その間
+    /// [`common::mod_graph::locate`] は表無しで閉形式シードに倒れるので、合わせないと **積分 tier がシークするまで別の
+    /// 位相で鳴り続ける** (= 聴いた音と書き出しが一致しない)。
     pub fn set_table(&mut self, table: Option<Arc<ModPhaseTable>>) -> Option<Arc<ModPhaseTable>> {
         let prev = std::mem::replace(&mut self.table, table);
-        if self.plan.needs_integration() {
-            self.first_tick = i64::MIN;
-        }
+        self.table_arrived = self.first_tick != i64::MIN;
         prev
     }
 
@@ -373,10 +373,13 @@ impl ModTickRunner {
             &self.plan,
             &mut self.rt,
             self.table.as_deref(),
-            tempo,
+            song,
+            index,
             sample_rate,
             k,
+            Reseed::All,
         );
+        self.table_arrived = false;
         let bpm = f64::from(tempo.base_at(boundary_beat)).max(1.0);
         self.first_tick = k;
         self.marks.clear();
@@ -427,6 +430,20 @@ impl ModTickRunner {
             if self.marks.is_empty() {
                 self.first_tick = k0;
             }
+        }
+
+        if std::mem::take(&mut self.table_arrived) && self.plan.needs_table() {
+            let next = self.first_tick + self.marks.len() as i64;
+            common::mod_graph::locate(
+                &self.plan,
+                &mut self.rt,
+                self.table.as_deref(),
+                song,
+                index,
+                sample_rate,
+                next,
+                Reseed::KeepAudio,
+            );
         }
 
         let dt = dt_secs(sample_rate);
@@ -481,23 +498,6 @@ impl ModTickRunner {
                 self.rt.set_note_anchor(s, inputs.latest_note(node.owner_track_index));
             }
         }
-        // automation lane が base を上書きする param を解決する (r.md #89 Q4)。置き場は「そのソースの帰属トラック」
-        // (`MASTER_TRACK_ID` なら `song_lanes`)。
-        for &LaneParam { slot, param, store } in &self.plan.lane_params {
-            let Some(&source_id) = self.plan.slot_ids.get(usize::from(slot)) else { continue };
-            if let Some(plain) = lanes.value(store, &AutomationTarget::ModSourceParam { source_id, param }) {
-                self.rt.set_base(slot, param, plain);
-            }
-        }
-        // r.md #89 Q9: 深さの automation lane も同じ刻みで解決する。置き場はその変調が置かれている所
-        // (`Song::mod_routing_owner`)。
-        for (i, g) in self.plan.depth_groups.iter().enumerate() {
-            let target = AutomationTarget::ModRoutingDepth { routing_id: g.routing_id };
-            if let Some(plain) = g.lane.and_then(|store| lanes.value(store, &target)) {
-                #[allow(clippy::cast_possible_truncation)]
-                self.rt.set_depth_base(i, plain as f32);
-            }
-        }
         let mark = self.next_mark;
         common::mod_graph::tick(
             &self.plan,
@@ -511,6 +511,7 @@ impl ModTickRunner {
                 dt_secs: dt,
                 tick_index: k,
             },
+            |at, target| lanes.value(at, target),
         );
         self.row.clear();
         for slot in 0..self.n_slots() {
@@ -733,8 +734,8 @@ mod tests {
 
     /// `song` の頭に着地した走行体 (位相表つき)。
     fn runner(song: &Song, index: &SongIndex) -> ModTickRunner {
-        let plan = Arc::new(common::mod_graph::build_plan(song, 1, |_| 0.0));
-        let table = Arc::new(common::mod_graph::ModPhaseTable::build(&plan, song, SR, 4.0));
+        let plan = Arc::new(common::mod_graph::build_plan(song, 1, |beat| beat * 60.0 / f64::from(song.bpm)));
+        let table = Arc::new(common::mod_graph::ModPhaseTable::build(&plan, &common::mod_graph::PhaseInputs::of(&plan, song, SR), 4.0));
         let mut r = ModTickRunner::new();
         r.install(ModPlanDelivery::new(plan));
         r.set_table(Some(table));
@@ -742,23 +743,26 @@ mod tests {
         r
     }
 
-    /// engine / 書き出しと同じ順番で `chunks` の buffer を曲の頭から回し、ソース 1 の値を frame ごとに並べる。
-    fn walk(song: &Song, chunks: &[u32]) -> Vec<f32> {
-        let index = SongIndex::build(song);
-        let mut r = runner(song, &index);
+    /// engine / 書き出しと同じ順番で `chunks` の buffer を `at` から回し、ソース 1 の値を frame ごとに並べる。
+    fn play(r: &mut ModTickRunner, song: &Song, index: &SongIndex, mut at: u64, chunks: &[u32]) -> Vec<f32> {
         let mut launcher = LauncherRuntime::for_song(song);
         let mut out = Vec::new();
-        let mut at = 0u64;
         for &n in chunks {
             let head = r.mark_at(at, SR).expect("続きの位置");
             #[allow(clippy::cast_possible_truncation)]
             let span = BufferSpan::new(head.beat, head.bpm as f32, SR, n);
-            let rows = launcher.update(song, &index, span, LaunchQuantize::Off, true);
-            r.run_buffer(song, &index, rows, at, n, SR, TickInputs::default());
+            let rows = launcher.update(song, index, span, LaunchQuantize::Off, true);
+            r.run_buffer(song, index, rows, at, n, SR, TickInputs::default());
             out.extend((0..n).map(|f| r.plane().scalar_at_frame(1, f)));
             at += u64::from(n);
         }
         out
+    }
+
+    /// 曲の頭から `chunks` の buffer を回す。
+    fn walk(song: &Song, chunks: &[u32]) -> Vec<f32> {
+        let index = SongIndex::build(song);
+        play(&mut runner(song, &index), song, &index, 0, chunks)
     }
 
     /// **live (可変 buffer 長) と書き出し (1024 固定) が同じ刻み列を踏む。**
@@ -830,6 +834,124 @@ mod tests {
         // **rate が変調されている**ことの確認 — 未変調なら 2Hz なので 3072 サンプル
         // (64ms) で 0.128 まで進むはず。変調で実効 Hz が下がっているので届かない。
         assert!(hi < 0.1, "rate 変調が効いていない (未変調の閉形式のまま): hi={hi}");
+    }
+
+    /// シークした後の位相は、曲の頭から通しで再生したときと同じ。速さと深さのカーブがある所へ跳んでも、直前に居た所の値を
+    /// 引きずらない。
+    #[test]
+    fn シークしても通しの再生と同じ位相になる() {
+        let mut song = Song {
+            tracks: vec![Track {
+                id: 1,
+                mod_routings: vec![ModRouting {
+                    id: 1,
+                    source_id: 2,
+                    target: AutomationTarget::ModSourceParam { source_id: 1, param: ModParam::Rate },
+                    depth: 0.0,
+                    polarity: Polarity::Bipolar,
+                    enabled: true,
+                }],
+                ..Default::default()
+            }],
+            mod_sources: vec![lfo(1, 1, 2.0), lfo(2, 1, 0.7)],
+            ..Default::default()
+        };
+        // 起点は曲頭ではなく拍で決まる。
+        let common::model::ModSourceKind::Lfo(c) = &mut song.mod_sources[0].kind else { panic!("LFO") };
+        c.retrigger = common::model::RetriggerMode::FromBeat { anchor_beat: 4.3 };
+        // 4 秒かけて、速さが 1 → 9 Hz、速さに掛けた変調の深さが 0.2 → 0 へ動く。
+        for (target, from, to) in [
+            (AutomationTarget::ModSourceParam { source_id: 1, param: ModParam::Rate }, 1.0, 9.0),
+            (AutomationTarget::ModRoutingDepth { routing_id: 1 }, 0.2, 0.0),
+        ] {
+            let mut lane = AutomationLane::new(target, 0.0);
+            lane.clips.push(curve_clip(&mut song, 1, 8.0, &[(0.0, from), (8.0, to)]));
+            song.push_lane(1, lane);
+        }
+        let index = SongIndex::build(&song);
+        let whole = walk(&song, &[1024; 180]);
+        // 曲頭の位相は、速さが動かない (位相表に載らない) ときと同じ。
+        let mut still = song.clone();
+        still.tracks[0].mod_routings.clear();
+        still.tracks[0].automation_lanes.clear();
+        let off = (whole[0] - walk(&still, &[64])[0]).abs();
+        assert!(off < 1e-4, "曲頭: 速さが動かないときとの差 {off}");
+        let mut r = runner(&song, &index);
+        for at in [150_000_u32, 70_001, 20_000, 120_064] {
+            r.locate(&song, &index, u64::from(at), f64::from(at) / f64::from(SR) * 2.0, SR);
+            let got = play(&mut r, &song, &index, u64::from(at), &[700, 1024]);
+            let want = &whole[at as usize..][..got.len()];
+            let off = got.iter().zip(want).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(off < 1e-4, "{at} サンプル目へのシーク: 通しの再生との差 {off}");
+        }
+    }
+
+    /// 再生中に位相表だけが届いても、音に依る LFO は跳ばず、続きから進む。
+    #[test]
+    fn 位相表が届いても音に依るlfoは跳ばない() {
+        let rate_of = |id, source_id, target_id| ModRouting {
+            id,
+            source_id,
+            target: AutomationTarget::ModSourceParam { source_id: target_id, param: ModParam::Rate },
+            depth: 0.1,
+            polarity: Polarity::Bipolar,
+            enabled: true,
+        };
+        let mut note = lfo(4, 1, 2.0);
+        let common::model::ModSourceKind::Lfo(c) = &mut note.kind else { panic!("LFO") };
+        c.retrigger = common::model::RetriggerMode::Note;
+        // LFO 1 はノート起点の LFO 4 が動かすので音に依る。LFO 2 は LFO 3 が動かすので位相表に載る。
+        let song = Song {
+            tracks: vec![Track { id: 1, mod_routings: vec![rate_of(1, 4, 1), rate_of(2, 3, 2)], ..Default::default() }],
+            mod_sources: vec![lfo(1, 1, 2.0), lfo(2, 1, 1.0), lfo(3, 1, 0.7), note],
+            ..Default::default()
+        };
+        let index = SongIndex::build(&song);
+        let want = walk(&song, &[700; 80]);
+        let mut r = runner(&song, &index);
+        assert!(r.plan.needs_table(), "前提: 位相表に載る LFO もある");
+        let mut got = play(&mut r, &song, &index, 0, &[700; 50]);
+        let table = r.table.clone();
+        r.set_table(table);
+        got.extend(play(&mut r, &song, &index, 35_000, &[700; 30]));
+        assert_same(&want, &got);
+    }
+
+    /// 前の計画の位相表が残っていても、位相表に載る LFO が無い計画のシークには使わない。
+    #[test]
+    fn 載る物の無い計画は古い位相表を使わない() {
+        let mut song = Song {
+            tracks: vec![Track {
+                id: 1,
+                mod_routings: vec![ModRouting {
+                    id: 1,
+                    source_id: 2,
+                    target: AutomationTarget::ModSourceParam { source_id: 1, param: ModParam::Rate },
+                    depth: 0.1,
+                    polarity: Polarity::Bipolar,
+                    enabled: true,
+                }],
+                ..Default::default()
+            }],
+            mod_sources: vec![lfo(1, 1, 2.0), lfo(2, 1, 0.7)],
+            ..Default::default()
+        };
+        let old = runner(&song, &SongIndex::build(&song)).table;
+        for source in &mut song.mod_sources {
+            let common::model::ModSourceKind::Lfo(c) = &mut source.kind else { panic!("LFO") };
+            c.rate.mode = common::model::ModRateMode::Sync;
+        }
+        let common::model::ModSourceKind::Lfo(c) = &mut song.mod_sources[1].kind else { panic!("LFO") };
+        c.retrigger = common::model::RetriggerMode::Note;
+        song.bpm = 60.0;
+        let index = SongIndex::build(&song);
+        let seek = |table: Option<Arc<ModPhaseTable>>| {
+            let mut r = runner(&song, &index);
+            r.set_table(table);
+            r.locate(&song, &index, 96_000, 2.0, SR);
+            play(&mut r, &song, &index, 96_000, &[512])
+        };
+        assert_same(&seek(None), &seek(old));
     }
 
     fn assert_same(want: &[f32], got: &[f32]) {

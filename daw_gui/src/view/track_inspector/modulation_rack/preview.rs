@@ -8,7 +8,7 @@
 
 use common::audio_bridge::VoiceSnapshot;
 use common::automation::SongTempoCurve;
-use common::mod_graph::{MOD_TICK_FRAMES, ModPlan, ModRuntime, NoteAnchor, TickCtx};
+use common::mod_graph::{MOD_TICK_FRAMES, ModPlan, ModRuntime, NoteAnchor, PlanLane, TickCtx};
 
 use crate::app::AppData;
 
@@ -126,6 +126,8 @@ fn walk_window(
     let start_secs = w.start_tick as f64 * w.dt_secs;
     // テンポカーブは窓 1 回ぶん 1 度だけ引く (刻みごとに lane と clip 列を探さない)。
     let tempo = SongTempoCurve::of(song);
+    let lane_of = |l: &PlanLane| song.lanes_at(l.store).iter().find(|x| x.enabled && x.target == l.target);
+    let lanes: Vec<_> = plan.lanes.iter().filter_map(lane_of).collect();
     let mut beat = beat_at_window_start(&tempo, playhead_beat, w.center_tick - w.start_tick, w.dt_secs);
     for k in 0..=w.ticks {
         #[allow(clippy::cast_precision_loss)]
@@ -138,6 +140,10 @@ fn walk_window(
             &mut rt,
             None,
             TickCtx { beat, secs, bpm, dt_beats, dt_secs: w.dt_secs, tick_index: w.start_tick + k },
+            |_, target| {
+                let lane = lanes.iter().find(|l| l.target == *target)?;
+                Some(common::automation::lane_value_at(lane, &song.clip_contents, beat))
+            },
         );
         visit(k, &rt, beat, secs);
         beat += dt_beats;

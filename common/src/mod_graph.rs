@@ -19,10 +19,11 @@
 
 use crate::automation::{mod_param_plain, mod_param_range, mod_param_norm};
 use crate::model::{
-    AutomationTarget, MASTER_TRACK_ID, ModParam, ModRate, ModRateMode, ModSource,
-    ModSourceKind, ParamStoreAt, Polarity, RetriggerMode, Song,
+    AutomationClip, AutomationLane, AutomationTarget, MASTER_TRACK_ID, ModParam, ModRate, ModRateMode, ModSource,
+    ModSourceKind, ParamStoreAt, Polarity, RetriggerMode, Song, Track,
 };
 use crate::modulators::{GenParams, ModTime, cycle_pos, eval_generator};
+use crate::song_index::SongIndex;
 
 /// 制御グリッドの刻み幅 (サンプル)。既存 automation のサブバッファ刻みと同じ。
 /// **絶対 song サンプル位置に整列**するので buffer 境界に依存しない。
@@ -30,7 +31,7 @@ pub const MOD_TICK_FRAMES: u32 = 64;
 
 /// [`ModPhaseTable`] の breakpoint 間隔 (刻み)。breakpoint が必ず刻みに乗るので、
 /// breakpoint からの前進が曲頭からの通しと **厳密に一致**する (近似ではない)。
-pub const MOD_PHASE_BREAKPOINT_TICKS: i64 = 512;
+pub const MOD_PHASE_BREAKPOINT_TICKS: i64 = 128;
 
 /// 表を張る最大長 (秒)。`timing.rs` の `MAX_SONG_BEATS` と同じ理由の hard cap —
 /// 破損 / 悪意ある project の巨大な曲末で `Vec::with_capacity` が
@@ -42,10 +43,8 @@ pub const MOD_PARAM_COUNT: usize = 17;
 
 /// `build_plan` の作業用: 1 本の入力辺 (変調元の位置, param, 深さ, 極性, `ModRouting::id`)。
 type RawEdge = (usize, ModParam, f32, Polarity, u32);
-/// `adj[dst]` = dst に入ってくる辺。
-type Adjacency = [Vec<RawEdge>];
-/// 深さが動く変調の作業用 (`ModRouting::id`, 深さを動かす辺, lane の置き場)。
-type RawDepth = (u32, Vec<(usize, f32, Polarity)>, Option<ParamStoreAt>);
+/// 深さが動く変調の作業用 (`ModRouting::id`, 深さを動かす辺)。
+type RawDepth = (u32, Vec<(usize, f32, Polarity)>);
 
 /// このソースの位相が何に依存するか。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,18 +90,23 @@ pub struct DepthGroup {
     pub base_depth: f32,
     /// この深さを動かす変調の辺。加算スタック (`modulation_offset_norm` と同契約)。
     pub edges: Vec<DepthEdge>,
-    /// `ModRoutingDepth` の有効な automation lane の置き場 (無ければ `None`。engine が刻みごとに解決して
-    /// [`ModRuntime::set_depth_base`] へ書く)。
-    pub lane: Option<ParamStoreAt>,
 }
 
-/// 有効な automation lane が base を上書きする 1 param ([`ModPlan::lane_params`])。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LaneParam {
-    pub slot: u16,
-    pub param: ModParam,
-    /// lane の置き場 (そのソースの帰属トラック、master なら song 側)。
+/// 刻みごとに引く、有効な automation lane 1 本 ([`ModPlan::lanes`])。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanLane {
+    /// lane の置き場 (つまみはそのソースの帰属トラック、深さはその変調が置かれている所)。
     pub store: ParamStoreAt,
+    pub target: AutomationTarget,
+    pub to: LaneSlot,
+}
+
+/// lane の値が上書きする base。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaneSlot {
+    Param { slot: u16, param: ModParam },
+    /// [`ModPlan::depth_groups`] の添字。
+    Depth(usize),
 }
 
 /// [`DepthGroup`] に入る 1 本の辺。
@@ -145,9 +149,8 @@ pub struct ModPlan {
     pub slot_ids: Vec<u32>,
     /// slot_ids と値面を跨いで読む瞬間のレースを塞ぐ世代。
     pub generation: u64,
-    /// 有効な automation lane が base を上書きする param の一覧 (engine が刻みごとに解決して
-    /// [`ModRuntime::set_base`] へ書く)。置き場は位置で持つので、plan は同じ `Song` の snapshot と組で使う。
-    pub lane_params: Vec<LaneParam>,
+    /// [`tick`] が刻みごとに引く automation lane。置き場は位置で持つので、plan は同じ `Song` の snapshot と組で使う。
+    pub lanes: Vec<PlanLane>,
     /// **深さが動く変調** (r.md #89 Q9)。添字が [`ModEdge::depth_group`] /
     /// [`ModRuntime::depth_at`] の鍵。
     pub depth_groups: Vec<DepthGroup>,
@@ -171,10 +174,10 @@ impl ModPlan {
         Some(self.slot_index[i].1)
     }
 
-    /// 位相の積分が要る (= 表 / シードが要る) ソースが 1 つでもあるか。
+    /// 位相表に載るソース ([`ModTier::Integrated`]) が 1 つでもあるか。
     #[must_use]
-    pub fn needs_integration(&self) -> bool {
-        self.nodes.iter().any(|n| n.tier != ModTier::Closed)
+    pub fn needs_table(&self) -> bool {
+        self.nodes.iter().any(|n| n.tier == ModTier::Integrated)
     }
 
     /// `routing_id` の深さが動くなら [`Self::depth_groups`] の添字。
@@ -238,7 +241,7 @@ pub fn build_plan(
     let mut depth_slot_of: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
     let mut depth_slot = |v: &mut Vec<RawDepth>, rid: u32| {
         *depth_slot_of.entry(rid).or_insert_with(|| {
-            v.push((rid, Vec::new(), None));
+            v.push((rid, Vec::new()));
             v.len() - 1
         })
     };
@@ -251,12 +254,12 @@ pub fn build_plan(
         }
     }
     // lane 側 (置き場は対象 routing と同じ)。
+    let mut lanes = Vec::new();
     for r in routings() {
         let target = AutomationTarget::ModRoutingDepth { routing_id: r.id };
         let owner = lookup.routing_owner.get(&r.id).copied().unwrap_or(MASTER_TRACK_ID);
         if let Some(store) = lookup.lane_store(owner, &target) {
-            let i = depth_slot(&mut depth_src, r.id);
-            depth_src[i].2 = Some(store);
+            lanes.push(PlanLane { store, target, to: LaneSlot::Depth(depth_slot(&mut depth_src, r.id)) });
         }
     }
     let depth_group_of: std::collections::HashMap<u32, usize> =
@@ -346,30 +349,58 @@ pub fn build_plan(
                     .is_some()
         })
         .collect();
-    // `audio_dep[x]` = x の **出力**が音に依存するか (どの param 経由でも伝播する)。
-    let audio_dep = audio_dependency(&sources, &adj);
-    // テンポそのものが音で動くなら、刻みの `dt_beats` が音依存になる。
-    // 位相表はフォロワーを 0 として焼くので、この曲では **どのソースも**表で
-    // 再現できない (レビュー確定: サイドチェイン → SongTempo の構成で seek のたびに
-    // 全 Integrated の位相が飛ぶのに「位置依存」バッジが出なかった)。
+    // 変調 1 本の値が依るソース = 変調元と、その深さを動かすソース。
+    let depth_sources = |routing_id: u32| {
+        depth_group_of.get(&routing_id).into_iter().flat_map(|&i| depth_src[i].1.iter().map(|e| e.0))
+    };
+    let edge_sources = |src: usize, routing_id: u32| std::iter::once(src).chain(depth_sources(routing_id));
+    // 値が `origin` のソースに依るもの (自分自身か、上流に居る。どの param 経由でも伝播する)。
+    let depends_on = |origin: &dyn Fn(usize) -> bool| -> Vec<bool> {
+        (0..n)
+            .map(|x| {
+                let upstream = flood(n, x, |i| adj[i].iter().flat_map(|e| edge_sources(e.0, e.4)));
+                (0..n).any(|i| upstream[i] && origin(i))
+            })
+            .collect()
+    };
+    // `audio_dep[x]` = x の **出力**が、音か、鳴ったノートに依存するか。どちらも位相表には無い。
+    let from_audio = |i: usize| matches!(sources[i].kind, ModSourceKind::EnvelopeFollower { .. }) || sources[i].kind.is_per_note();
+    let mut audio_dep = depends_on(&from_audio);
+    // テンポそのものが音で動くなら、曲の時刻 → 拍が音依存になる。位相表はフォロワーを 0 として焼くので、
+    // **拍を読むソース** (拍に同期して走るもの、欄や入力辺の深さにレーンがあるもの) とその下流は表で再現できない。
     let tempo_is_audio_driven = song.song_mod_routings.iter().any(|r| {
         r.enabled
             && r.target == AutomationTarget::SongTempo
-            && pos_of(r.source_id).is_some_and(|p| audio_dep[p])
+            && pos_of(r.source_id).is_some_and(|p| edge_sources(p, r.id).any(|s| audio_dep[s]))
     });
+    let depth_lane = |routing_id: u32| {
+        let owner = lookup.routing_owner.get(&routing_id).copied().unwrap_or(MASTER_TRACK_ID);
+        lookup.lane_store(owner, &AutomationTarget::ModRoutingDepth { routing_id }).is_some()
+    };
+    let param_lane = |i: usize, param: ModParam| {
+        let target = AutomationTarget::ModSourceParam { source_id: sources[i].id, param };
+        param.exists_on(&sources[i].kind) && lookup.lane_store(sources[i].owner_track_id, &target).is_some()
+    };
+    let synced = |i: usize| sources[i].kind.rate().is_some_and(|r| r.mode == ModRateMode::Sync);
+    if tempo_is_audio_driven {
+        audio_dep = depends_on(&|i| {
+            from_audio(i)
+                || synced(i)
+                || ModParam::ALL.iter().any(|&p| param_lane(i, p))
+                || adj[i].iter().any(|e| depth_lane(e.4))
+        });
+    }
     // **位相**が音に依存するのは「rate に入る辺の上流に follower が居る」ときだけ。
     // 位相と無関係な param (φ / 幅 / なめらかさ) に follower を挿しただけで
     // 位置依存へ落とすと、表で厳密一致できるはずの構成が seek で飛ぶ。
     let rate_chain_is_audio = |i: usize| {
-        tempo_is_audio_driven
-            || adj[i]
-                .iter()
-                .any(|&(s, p, ..)| p == ModParam::Rate && audio_dep[s])
+        let rate_edges = || adj[i].iter().filter(|e| e.1 == ModParam::Rate);
+        (tempo_is_audio_driven && (synced(i) || param_lane(i, ModParam::Rate) || rate_edges().any(|e| depth_lane(e.4))))
+            || rate_edges().flat_map(|e| edge_sources(e.0, e.4)).any(|s| audio_dep[s])
     };
 
     let mut nodes = Vec::with_capacity(n);
     let mut slot_ids = Vec::with_capacity(n);
-    let mut lane_params = Vec::new();
     for (slot, &pos) in order.iter().enumerate() {
         let src: &ModSource = sources[pos];
         let slot_u16 = u16::try_from(slot).unwrap_or(u16::MAX);
@@ -406,7 +437,7 @@ pub fn build_plan(
             }
             let target = AutomationTarget::ModSourceParam { source_id: src.id, param };
             if let Some(store) = lookup.lane_store(src.owner_track_id, &target) {
-                lane_params.push(LaneParam { slot: slot_u16, param, store });
+                lanes.push(PlanLane { store, target, to: LaneSlot::Param { slot: slot_u16, param } });
             }
         }
         nodes.push(ModNode {
@@ -426,7 +457,7 @@ pub fn build_plan(
     // 深さの群は slot 割当のあとで組む (辺の src を slot で持つため)。
     let depth_groups = depth_src
         .into_iter()
-        .map(|(routing_id, edges, lane)| DepthGroup {
+        .map(|(routing_id, edges)| DepthGroup {
             routing_id,
             base_depth: base_depth_of(routing_id),
             edges: edges
@@ -437,13 +468,12 @@ pub fn build_plan(
                     polarity,
                 })
                 .collect(),
-            lane,
         })
         .collect();
     let mut slot_index: Vec<(u32, u16)> =
         slot_ids.iter().enumerate().map(|(slot, &id)| (id, u16::try_from(slot).unwrap_or(u16::MAX))).collect();
     slot_index.sort_unstable_by_key(|&(id, _)| id);
-    ModPlan { nodes, slot_ids, generation, lane_params, depth_groups, slot_index }
+    ModPlan { nodes, slot_ids, generation, lanes, depth_groups, slot_index }
 }
 
 /// `n` 個のノードのうち、`start` から `next` を辿って届くものの印 (`start` 自身を含む。輪の塗り分け用)。
@@ -514,35 +544,6 @@ impl<'a> PlanLookup<'a> {
         };
         self.lane_targets.contains(&(store, target)).then_some(store)
     }
-}
-
-/// 各ソースが「audio に依存する鎖」に載っているか (follower から到達可能か)。
-fn audio_dependency(
-    sources: &[&ModSource],
-    adj: &Adjacency,
-) -> Vec<bool> {
-    let n = sources.len();
-    let mut dep: Vec<bool> = sources
-        .iter()
-        .map(|m| matches!(m.kind, ModSourceKind::EnvelopeFollower { .. }))
-        .collect();
-    // 到達可能性の固定点 (n 回で必ず収束)。
-    for _ in 0..n {
-        let mut changed = false;
-        for i in 0..n {
-            if dep[i] {
-                continue;
-            }
-            if adj[i].iter().any(|&(s, ..)| dep[s]) {
-                dep[i] = true;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    dep
 }
 
 /// **`ModParam` の「今の値」(plain) を読む唯一の口。** ラックのツマミ / オートメーション
@@ -626,12 +627,14 @@ pub struct ModRuntime {
     phase: Vec<f64>,
     value: Vec<f32>,
     prev: Vec<f32>,
+    /// [`Reseed::KeepAudio`] の退避 (位相, `prev`)。
+    kept: Vec<(f64, f32)>,
     /// envelope follower の出力 (engine ring が `set_follower` で書く)。
     follower: Vec<f32>,
     /// r.md #117: `Note` 起点のソースの最新ノートの起点 (engine が `set_note_anchor` で書く)。
     note_anchor: Vec<Option<NoteAnchor>>,
     base: Vec<[f64; MOD_PARAM_COUNT]>,
-    /// その param の base を **automation lane が上書きしたか** ([`ModPlan::lane_params`])。
+    /// その param の base を **automation lane が上書きしたか** ([`ModPlan::lanes`])。
     /// `Rate` の base は tempo 依存で `ModRate::base_hz` から毎刻み求めるので、
     /// 「レーンが書いたのか、まだ誰も書いていない 0.0 なのか」を値では区別できない。
     /// `install` で false に戻り、[`ModRuntime::set_base`] で立つ。
@@ -639,7 +642,7 @@ pub struct ModRuntime {
     /// 各ソースの実効パラメータ (フォロワー係数の再計算に engine が使う)。
     eff: Vec<[f64; MOD_PARAM_COUNT]>,
     /// 深さが動く変調の **base** (`ModPlan::depth_groups` と同じ並び)。
-    /// レーンがあれば engine が刻みごとに [`Self::set_depth_base`] で上書きする。
+    /// レーンがあれば [`tick`] が刻みごとに上書きする。
     depth_base: Vec<f32>,
     /// 深さが動く変調の **実効値** (同上)。[`tick`] が刻みの先頭で解決する。
     depth: Vec<f32>,
@@ -658,6 +661,8 @@ impl ModRuntime {
         self.value.resize(n, 0.0);
         self.prev.clear();
         self.prev.resize(n, 0.0);
+        self.kept.clear();
+        self.kept.resize(n, (0.0, 0.0));
         self.follower.clear();
         self.follower.resize(n, 0.0);
         self.note_anchor.clear();
@@ -679,8 +684,8 @@ impl ModRuntime {
         self.next_tick = i64::MIN;
     }
 
-    /// automation lane で base を上書きする ([`ModPlan::lane_params`] のぶんだけ)。
-    pub fn set_base(&mut self, slot: u16, param: ModParam, plain: f64) {
+    /// automation lane で base を上書きする ([`tick`])。
+    fn set_base(&mut self, slot: u16, param: ModParam, plain: f64) {
         if let Some(row) = self.base.get_mut(usize::from(slot)) {
             row[param.index()] = plain;
         }
@@ -691,7 +696,7 @@ impl ModRuntime {
 
     /// `ModRoutingDepth` の automation lane が書いた深さ (r.md #89 Q9)。`group` は `plan.depth_groups` の添字
     /// (刻みごとに routing id から群を探さない)。範囲外は no-op。
-    pub fn set_depth_base(&mut self, group: usize, plain: f32) {
+    fn set_depth_base(&mut self, group: usize, plain: f32) {
         if let Some(v) = self.depth_base.get_mut(group) {
             *v = plain.clamp(-1.0, 1.0);
         }
@@ -780,10 +785,18 @@ pub fn tick(
     rt: &mut ModRuntime,
     table: Option<&ModPhaseTable>,
     ctx: TickCtx,
+    lane: impl Fn(ParamStoreAt, &AutomationTarget) -> Option<f64>,
 ) {
     if rt.value.len() != plan.nodes.len() {
         // install 漏れ (plan 差し替え直後)。RT では確保できないので何もしない。
         return;
+    }
+    for l in &plan.lanes {
+        let Some(plain) = lane(l.store, &l.target) else { continue };
+        match l.to {
+            LaneSlot::Param { slot, param } => rt.set_base(slot, param, plain),
+            LaneSlot::Depth(group) => rt.set_depth_base(group, plain as f32),
+        }
     }
     if ctx.tick_index != rt.next_tick {
         seed_phases(plan, rt, table, ctx);
@@ -837,7 +850,7 @@ pub fn tick(
         // --- 2. 位相 / 周期位置 ---
         // `Rate` の base は tempo 依存なので毎刻み `base_hz` から求める。ただし
         // **automation lane が書いていればそちらが base** (レーンの plain 単位は Hz)。
-        // これを見ないと `ModPlan::lane_params` が Rate を集めても評価に効かない。
+        // これを見ないと `ModPlan::lanes` が Rate を集めても評価に効かない。
         let base_hz = if rt.base_from_lane[slot][ModParam::Rate.index()] {
             rt.base[slot][ModParam::Rate.index()]
         } else {
@@ -963,7 +976,7 @@ pub fn next_mark(
         base,
         tempo.routings.iter(),
         |id| plan.slot_of(id).map(|s| rt.value(s)),
-        |r| r.depth,
+        |r| plan.depth_group_of(r.id).and_then(|g| rt.depth_at(usize::from(g))).unwrap_or(r.depth),
     )
     .max(1.0);
     PhaseMark { beat, secs: (tick_index + 1) as f64 * dt_secs, bpm }
@@ -996,17 +1009,18 @@ impl<'a> TempoSource<'a> {
     }
 }
 
-/// `from_tick`..`to_tick` を [`next_mark`] の規則で回す共有ループ。
-/// `on_breakpoint` は breakpoint の刻みで、その刻みを評価する **前**に呼ばれる。
+/// `from_tick`..`to_tick` を [`next_mark`] の規則で回す共有ループ。レーンはアレンジの線で引く (ランチャーのセルは曲の
+/// 位置では決まらない)。`on_breakpoint` は breakpoint の刻みで、その刻みを評価する **前**に呼ばれる。
 fn walk(
     plan: &ModPlan,
     rt: &mut ModRuntime,
-    tempo: TempoSource<'_>,
+    (song, index): (&Song, &SongIndex),
     dt_secs: f64,
     mut mark: PhaseMark,
     ticks: std::ops::Range<i64>,
     mut on_breakpoint: impl FnMut(&ModRuntime, PhaseMark),
 ) -> PhaseMark {
+    let tempo = TempoSource::new(song, index.song_store(song));
     for k in ticks {
         if k % MOD_PHASE_BREAKPOINT_TICKS == 0 {
             on_breakpoint(rt, mark);
@@ -1015,8 +1029,9 @@ fn walk(
         // follower は音に依存するので replay では 0 にする — **表もそう焼いている**。
         // ライブ走行中の生 env を引きずると、locate の replay が表と別のテンポ
         // (`SongTempo` の変調経由) を踏んで、breakpoint からの前進が表と一致しなくなる。
-        // Audio tier はこのあと閉形式でシードし直すので影響しない。
+        // Audio tier はこのあと閉形式でシードし直すので影響しない。ノートの起点も同じ (鳴ったノートに依る)。
         rt.follower.fill(0.0);
+        rt.note_anchor.fill(None);
         tick(
             plan,
             rt,
@@ -1029,13 +1044,25 @@ fn walk(
                 dt_secs,
                 tick_index: k,
             },
+            |at, target| {
+                Some(index.store(song, at).enabled_lane(target)?.arrangement_value(&song.clip_contents, mark.beat))
+            },
         );
         mark = next_mark(tempo, plan, rt, mark, k, dt_secs);
     }
     mark
 }
 
-/// **locate (シーク / ループ折返し / 再生開始) で位相を張り直す唯一の口。**
+/// [`locate`] が、音に依るソース ([`ModTier::Audio`]) の位相をどうするか。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reseed {
+    /// 再生位置が変わった: 閉形式でシードし直す。
+    All,
+    /// 再生はそのまま続いていて、位相表だけが届いた: いまの位相のまま (シードし直すと音が跳ぶ)。
+    KeepAudio,
+}
+
+/// **locate (シーク / ループ折返し / 再生開始 / 位相表の到着) で位相を張り直す唯一の口。**
 ///
 /// [`ModTier::Integrated`] は表の breakpoint から **同じ漸化式で** `target_tick` まで
 /// 再生し直す。表の構築と同一の刻み・順序・f64 加算を踏むので、曲頭から通しで再生した
@@ -1043,26 +1070,31 @@ fn walk(
 /// 前進は高々 [`MOD_PHASE_BREAKPOINT_TICKS`] 刻みで有界。
 ///
 /// 表が無い / 範囲外 / 積分が不要なら、次の [`tick`] が閉形式でシードするよう印だけ付ける。
+///
+/// `index` は `song` と同じ snapshot の索引、`plan` もその `song` から作ったもの。
+#[allow(clippy::too_many_arguments)]
 pub fn locate(
     plan: &ModPlan,
     rt: &mut ModRuntime,
     table: Option<&ModPhaseTable>,
-    tempo: TempoSource<'_>,
+    song: &Song,
+    index: &SongIndex,
     sample_rate: u32,
     target_tick: i64,
+    reseed: Reseed,
 ) {
-    if !plan.needs_integration() || rt.value.len() != plan.nodes.len() {
-        rt.next_tick = i64::MIN;
+    let usable = plan.needs_table() && rt.value.len() == plan.nodes.len();
+    let table = table.filter(|t| usable && t.slots() == plan.nodes.len());
+    let Some((table, (b, mark))) = table.and_then(|t| Some((t, t.mark_at(target_tick)?))) else {
+        // 続きを走っているなら、いまの位相のまま。
+        if reseed == Reseed::All {
+            rt.next_tick = i64::MIN;
+        }
         return;
+    };
+    for (kept, now) in rt.kept.iter_mut().zip(rt.phase.iter().zip(&rt.prev)) {
+        *kept = (*now.0, *now.1);
     }
-    let Some(table) = table.filter(|t| t.slots() == plan.nodes.len()) else {
-        rt.next_tick = i64::MIN;
-        return;
-    };
-    let Some((b, mark)) = table.mark_at(target_tick) else {
-        rt.next_tick = i64::MIN;
-        return;
-    };
     for (slot, node) in plan.nodes.iter().enumerate() {
         if node.tier == ModTier::Integrated
             && let Some(p) = table.phase_at(slot, target_tick)
@@ -1081,14 +1113,17 @@ pub fn locate(
     let dt_secs = f64::from(MOD_TICK_FRAMES) / f64::from(sample_rate.max(1));
     let start = b as i64 * MOD_PHASE_BREAKPOINT_TICKS;
     rt.next_tick = start;
-    let end = walk(plan, rt, tempo, dt_secs, mark, start..target_tick, |_, _| {});
+    let end = walk(plan, rt, (song, index), dt_secs, mark, start..target_tick, |_, _| {});
     let (beat, secs) = (end.beat, end.secs);
-    // Audio tier は replay で再現できない (音に依存する) ので閉形式でシードし直す。
+    // Audio tier は replay で再現できない (音に依存する)。
     for (slot, node) in plan.nodes.iter().enumerate() {
         if node.tier == ModTier::Audio
             && let Some(rate) = node.rate
         {
-            rt.phase[slot] = cycle_pos(&rate, rt.time_for(node, slot, beat, secs), &node.retrigger);
+            match reseed {
+                Reseed::All => rt.phase[slot] = cycle_pos(&rate, rt.time_for(node, slot, beat, secs), &node.retrigger),
+                Reseed::KeepAudio => (rt.phase[slot], rt.prev[slot]) = rt.kept[slot],
+            }
         }
     }
     rt.next_tick = target_tick;
@@ -1134,6 +1169,52 @@ pub struct PhaseMark {
     pub bpm: f64,
 }
 
+impl PhaseMark {
+    /// 曲頭。
+    fn song_head(song: &Song, index: &SongIndex) -> Self {
+        let bpm = f64::from(TempoSource::new(song, index.song_store(song)).base_at(0.0)).max(1.0);
+        Self { beat: 0.0, secs: 0.0, bpm }
+    }
+}
+
+/// [`ModPhaseTable::build`] の材料 (曲の長さの他の全部)。**表はこれだけから張る**ので、前と同じなら張り直しても同じになる。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PhaseInputs {
+    /// 計画の世代。
+    generation: u64,
+    sample_rate: u32,
+    /// 曲のうち、テンポと、計画が引くレーンだけ (トラックの位置は保つ)。
+    song: Song,
+}
+
+impl PhaseInputs {
+    /// `plan` は `song` から作った計画。
+    #[must_use]
+    pub fn of(plan: &ModPlan, song: &Song, sample_rate: u32) -> Self {
+        let mut kept = Song { bpm: song.bpm, ..Song::default() };
+        kept.song_mod_routings = song.song_mod_routings.iter().filter(|r| r.target == AutomationTarget::SongTempo).cloned().collect();
+        let tempo = std::iter::once((ParamStoreAt::Song, &AutomationTarget::SongTempo));
+        for (at, target) in tempo.chain(plan.lanes.iter().map(|l| (l.store, &l.target))) {
+            let Some(lane) = song.lanes_at(at).iter().find(|l| l.enabled && l.target == *target) else { continue };
+            let curves = lane.clips.iter().filter_map(|c| Some((c.content_id, song.clip_contents.get(&c.content_id)?.clone())));
+            kept.clip_contents.extend(curves);
+            // 名前や色は線に関わらない (比べると、色を変えただけで張り直す)。
+            let line = |c: &AutomationClip| AutomationClip { id: 0, name: String::new(), color: None, ..c.clone() };
+            let clips = lane.clips.iter().map(line).collect();
+            let lane = AutomationLane { clips, ..AutomationLane::new(target.clone(), lane.default_value) };
+            match at {
+                ParamStoreAt::Song => kept.song_lanes.push(lane),
+                ParamStoreAt::Track(i) => {
+                    let i = i as usize;
+                    kept.tracks.resize(kept.tracks.len().max(i + 1), Track::default());
+                    kept.tracks[i].automation_lanes.push(lane);
+                }
+            }
+        }
+        Self { generation: plan.generation, sample_rate, song: kept }
+    }
+}
+
 impl ModPhaseTable {
     /// **off-thread で**曲頭から刻みループを再生して表を張る。
     ///
@@ -1145,7 +1226,8 @@ impl ModPhaseTable {
     /// [`ModTier::Audio`] の slot は音に依存するので表を張らない (空 `Vec`)。
     /// 積分が要る slot が無い / 曲が [`MOD_PHASE_TABLE_MAX_SECS`] を超える場合は空表。
     #[must_use]
-    pub fn build(plan: &ModPlan, song: &Song, sample_rate: u32, length_secs: f64) -> Self {
+    pub fn build(plan: &ModPlan, inputs: &PhaseInputs, length_secs: f64) -> Self {
+        let (song, index, sample_rate) = (&inputs.song, &SongIndex::build(&inputs.song), inputs.sample_rate);
         let n = plan.nodes.len();
         let mut phases: Vec<Vec<f64>> = vec![Vec::new(); n];
         let mut prevs: Vec<Vec<f32>> = Vec::new();
@@ -1153,7 +1235,7 @@ impl ModPhaseTable {
         let integrated: Vec<bool> =
             plan.nodes.iter().map(|x| x.tier == ModTier::Integrated).collect();
         if sample_rate == 0
-            || !integrated.iter().any(|b| *b)
+            || !plan.needs_table()
             || !length_secs.is_finite()
             || length_secs <= 0.0
             || length_secs > MOD_PHASE_TABLE_MAX_SECS
@@ -1173,13 +1255,11 @@ impl ModPhaseTable {
         prevs.reserve(n_breakpoints);
         let mut rt = ModRuntime::default();
         rt.install(plan);
-        let store = crate::song_index::ParamStoreIndex::build(&song.song_lanes, &song.song_mod_routings);
-        let tempo = TempoSource::new(
-            song,
-            crate::song_index::ParamStore::new(&song.song_lanes, &song.song_mod_routings, &store),
-        );
-        let mark0 = PhaseMark { beat: 0.0, secs: 0.0, bpm: f64::from(tempo.base_at(0.0)).max(1.0) };
-        walk(plan, &mut rt, tempo, dt_secs, mark0, 0..total_ticks, |rt, mark| {
+        let head = PhaseMark::song_head(song, index);
+        // 曲頭の位相 (起点が拍のソースは 0 とは限らない)。
+        seed_phases(plan, &mut rt, None, TickCtx { beat: head.beat, secs: head.secs, bpm: head.bpm, ..TickCtx::default() });
+        rt.next_tick = 0;
+        walk(plan, &mut rt, (song, index), dt_secs, head, 0..total_ticks, |rt, mark| {
             for (slot, on) in integrated.iter().enumerate() {
                 if *on {
                     phases[slot].push(rt.phase(u16::try_from(slot).unwrap_or(u16::MAX)));
@@ -1301,7 +1381,7 @@ mod tests {
             rt.install(&plan);
             for k in [0i64, 1, 17, 1000] {
                 let ctx = ctx_at(k, 120.0, 48_000.0);
-                tick(&plan, &mut rt, None, ctx);
+                tick(&plan, &mut rt, None, ctx, |_, _| None);
                 let closed = crate::modulators::generator_scalar(
                     &plan.nodes[0].kind,
                     ModTime::new(ctx.beat, ctx.secs),
@@ -1424,7 +1504,7 @@ mod tests {
             rt.install(&plan);
             let mut out = Vec::new();
             for k in 0..64 {
-                tick(&plan, &mut rt, None, ctx_at(k, 120.0, 48_000.0));
+                tick(&plan, &mut rt, None, ctx_at(k, 120.0, 48_000.0), |_, _| None);
                 out.push((rt.value(0), rt.value(1)));
             }
             out
@@ -1478,7 +1558,7 @@ mod tests {
         // 実効深さが刻みごとに動く (= 0.5 に張り付かない)。
         let mut seen: Vec<f32> = Vec::new();
         for k in 0..64 {
-            tick(&plan, &mut rt, None, ctx_at(k, 120.0, 48_000.0));
+            tick(&plan, &mut rt, None, ctx_at(k, 120.0, 48_000.0), |_, _| None);
             seen.push(rt.depth_at(usize::from(plan.depth_group_of(10).unwrap())).unwrap());
         }
         assert!(
@@ -1494,8 +1574,8 @@ mod tests {
         let flat_slot2 = flat_plan.slot_of(2).unwrap();
         let mut differed = false;
         for k in 0..64 {
-            tick(&plan, &mut rt, None, ctx_at(k, 120.0, 48_000.0));
-            tick(&flat_plan, &mut flat_rt, None, ctx_at(k, 120.0, 48_000.0));
+            tick(&plan, &mut rt, None, ctx_at(k, 120.0, 48_000.0), |_, _| None);
+            tick(&flat_plan, &mut flat_rt, None, ctx_at(k, 120.0, 48_000.0), |_, _| None);
             if (rt.value(slot2) - flat_rt.value(flat_slot2)).abs() > 1e-6 {
                 differed = true;
             }
@@ -1558,6 +1638,26 @@ mod tests {
         );
         assert_eq!(tier_of(&song, 2), ModTier::Audio, "rate の上流に follower");
 
+        // 2') rate の変調の**深さ**を follower が動かす → これも Audio。
+        let mut song = song_with(
+            vec![lfo_source(1, quarter()), lfo_source(2, quarter()), follower(3)],
+            vec![edge(1, 1, 2, ModParam::Rate)],
+        );
+        song.tracks[0].mod_routings.push(ModRouting {
+            target: AutomationTarget::ModRoutingDepth { routing_id: 1 },
+            ..edge(2, 3, 1, ModParam::Rate)
+        });
+        assert_eq!(tier_of(&song, 2), ModTier::Audio, "rate の変調の深さが音で動く");
+
+        // 2'') rate を動かすソースがノートごとに走る → 鳴ったノートに依るので Audio。
+        let mut song = song_with(
+            vec![lfo_source(1, quarter()), lfo_source(2, quarter())],
+            vec![edge(1, 1, 2, ModParam::Rate)],
+        );
+        let ModSourceKind::Lfo(c) = &mut song.mod_sources[0].kind else { panic!("LFO") };
+        c.retrigger = RetriggerMode::Note;
+        assert_eq!(tier_of(&song, 2), ModTier::Audio, "rate の上流にノート起点");
+
         // 3) 変調は無いが `Rate` の automation lane がある → Closed ではない。
         let mut song = song_with(vec![lfo_source(1, quarter())], vec![]);
         song.tracks[0].automation_lanes.push(crate::model::AutomationLane::new(
@@ -1568,7 +1668,7 @@ mod tests {
         // 無効なレーンは無いのと同じ = つまみの速さで走る。
         song.tracks[0].automation_lanes[0].enabled = false;
         let plan = build_plan(&song, 1, |_| 0.0);
-        assert_eq!((plan.nodes[0].tier, plan.lane_params.len()), (ModTier::Closed, 0), "無効なレーン");
+        assert_eq!((plan.nodes[0].tier, plan.lanes.len()), (ModTier::Closed, 0), "無効なレーン");
 
         // 4) テンポ自体が音で動く → 表で再現できないので Audio。
         let mut song = song_with(
@@ -1584,6 +1684,12 @@ mod tests {
             enabled: true,
         });
         assert_eq!(tier_of(&song, 2), ModTier::Audio, "テンポが音で動く曲は表を使えない");
+        // 拍を読まない (Hz で走る) ソースどうしなら、テンポが動いても位相は変わらない。
+        for source in &mut song.mod_sources[..2] {
+            let ModSourceKind::Lfo(c) = &mut source.kind else { panic!("LFO") };
+            c.rate.mode = ModRateMode::Free;
+        }
+        assert_eq!(tier_of(&song, 2), ModTier::Integrated, "Hz の LFO はテンポに依らない");
     }
 
     /// **輪があっても** locate が通し再生と厳密に一致すること。
@@ -1614,18 +1720,17 @@ mod tests {
         );
         let sr = 48_000u32;
         let dt_secs = f64::from(MOD_TICK_FRAMES) / f64::from(sr);
-        let table = ModPhaseTable::build(&plan, &song, sr, dt_secs * 4096.0);
-        let index = crate::song_index::SongIndex::build(&song);
-        let tempo = TempoSource::new(&song, index.song_store(&song));
-        let mark0 = PhaseMark { beat: 0.0, secs: 0.0, bpm: f64::from(tempo.base_at(0.0)).max(1.0) };
+        let index = SongIndex::build(&song);
+        let table = ModPhaseTable::build(&plan, &PhaseInputs::of(&plan, &song, sr), dt_secs * 4096.0);
+        let mark0 = PhaseMark::song_head(&song, &index);
         // breakpoint 直後 (1025) / 途中 (1300) / 遠く (4000) の 3 点で見る。
         for target in [1025i64, 1300, 4000] {
             let mut walked = ModRuntime::default();
             walked.install(&plan);
-            walk(&plan, &mut walked, tempo, dt_secs, mark0, 0..target, |_, _| {});
+            walk(&plan, &mut walked, (&song, &index), dt_secs, mark0, 0..target, |_, _| {});
             let mut located = ModRuntime::default();
             located.install(&plan);
-            locate(&plan, &mut located, Some(&table), tempo, sr, target);
+            locate(&plan, &mut located, Some(&table), &song, &index, sr, target, Reseed::All);
             for slot in [0u16, 1] {
                 assert_eq!(
                     located.phase(slot),
@@ -1661,24 +1766,47 @@ mod tests {
         );
         let sr = 48_000u32;
         let dt_secs = f64::from(MOD_TICK_FRAMES) / f64::from(sr);
-        let table = ModPhaseTable::build(&plan, &song, sr, dt_secs * 4096.0);
+        let index = SongIndex::build(&song);
+        let table = ModPhaseTable::build(&plan, &PhaseInputs::of(&plan, &song, sr), dt_secs * 4096.0);
         // 通し再生 (表の構築と同じ共有ループ `walk` を踏む)。
-        const T: i64 = 1300; // breakpoint (512 の倍数) をまたぐ中途半端な位置
+        const T: i64 = 1300; // breakpoint をまたぐ中途半端な位置
         let mut walked = ModRuntime::default();
         walked.install(&plan);
-        let index = crate::song_index::SongIndex::build(&song);
-        let tempo = TempoSource::new(&song, index.song_store(&song));
-        let mark0 = PhaseMark { beat: 0.0, secs: 0.0, bpm: f64::from(tempo.base_at(0.0)).max(1.0) };
-        walk(&plan, &mut walked, tempo, dt_secs, mark0, 0..T, |_, _| {});
+        walk(&plan, &mut walked, (&song, &index), dt_secs, PhaseMark::song_head(&song, &index), 0..T, |_, _| {});
         // breakpoint からの前進。
         let mut located = ModRuntime::default();
         located.install(&plan);
-        locate(&plan, &mut located, Some(&table), tempo, sr, T);
+        locate(&plan, &mut located, Some(&table), &song, &index, sr, T, Reseed::All);
         assert_eq!(
             located.phase(target_slot),
             walked.phase(target_slot),
             "breakpoint からの前進と通しが bit 一致すること"
         );
+    }
+
+    /// テンポに掛けた変調の深さも、深さのレーンで動く (深さ 0 なら曲のテンポのまま)。
+    #[test]
+    fn テンポの変調の深さもレーンで動く() {
+        let mut song = song_with(vec![lfo_source(1, quarter())], vec![]);
+        song.song_mod_routings = vec![ModRouting {
+            id: 1,
+            target: AutomationTarget::SongTempo,
+            source_id: 1,
+            depth: 0.2,
+            polarity: Polarity::Unipolar,
+            enabled: true,
+        }];
+        // 1 秒ぶん進めた拍。
+        let beats = |song: &Song| {
+            let (plan, index) = (build_plan(song, 1, |_| 0.0), SongIndex::build(song));
+            let mut rt = ModRuntime::default();
+            rt.install(&plan);
+            walk(&plan, &mut rt, (song, &index), 1.0 / 750.0, PhaseMark::song_head(song, &index), 0..750, |_, _| {}).beat
+        };
+        assert!(beats(&song) > 2.1, "前提: 変調でテンポが上がる ({} 拍)", beats(&song));
+        let flat = crate::model::AutomationLane::new(AutomationTarget::ModRoutingDepth { routing_id: 1 }, 0.0);
+        song.song_lanes.push(flat);
+        assert!((beats(&song) - 2.0).abs() < 1e-6, "深さ 0 = 120 BPM のまま ({} 拍)", beats(&song));
     }
 
     /// 設計正本 §8-5: ソースを消すと自分を指す target も **連鎖して**消える。冪等。
