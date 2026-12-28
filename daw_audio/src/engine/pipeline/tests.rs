@@ -391,6 +391,60 @@ fn 描き溜めた折返しは止めたら無かったことになる() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 曲末 (2 拍) より後ろや直前から再生しても、鳴り出すのを待っているセルがあれば、量子化の境目 (4 拍) まで止まらない。
+/// 待っているセルが無くなれば今までどおり曲末で止まる。
+#[test]
+fn 鳴り出すのを待つセルがある間は曲末で止まらない() {
+    use common::model::{Clip, SessionClip};
+    const BLOCKS_PER_BEAT: u64 = 24_000 / N as u64;
+    let dir = bounce_temp_dir("pipeline_waiting_cell");
+    let (mut song, latencies) = busy_song(&dir);
+    assert_eq!((song.bpm, song.time_sig), (120.0, (4, 4)), "前提");
+    let scene_id = song.push_scene();
+    let clip = Clip { id: 7, start_beat: 0.0, length_beats: 1.0, ..song.tracks[0].clips[0].clone() };
+    song.tracks[0].put_session_clip(SessionClip { scene_id, clip, launch: LaunchSettings::default() });
+    let with = |row: RowPlayback, looping: bool| {
+        let mut s = song.clone();
+        s.tracks[0].session_clips[0].launch.looping = looping;
+        s.tracks[0].launcher = row;
+        s
+    };
+    let cell = RowPlayback::Launcher { clip_id: 7 };
+    // (曲, 始める拍, 止まる拍。None = 止まらない)
+    let cases = [
+        ("曲末の後ろから", with(cell, true), 2.5, None),
+        ("曲末の手前から", with(cell, true), 1.5, None),
+        ("ワンショット", with(cell, false), 2.5, Some(5)),
+        ("止めた行だけ", with(RowPlayback::LauncherStopped, true), 2.5, Some(2)),
+        ("アレンジだけ", with(RowPlayback::Arranger, true), 2.5, Some(2)),
+        ("アレンジだけ、手前から", with(RowPlayback::Arranger, true), 1.5, Some(2)),
+    ];
+    for (k, (what, song, from, stops)) in cases.iter().enumerate() {
+        for runners in [None, Some(2)] {
+            let mut p = player(&format!("waiting_{k}_{}", runners.is_some()), &dir, song, &latencies, runners);
+            p.run(4);
+            p.shared.pending_seek.store((from * 24_000.0) as u64, Ordering::Release);
+            p.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
+            let (mut stopped, mut past_end, mut peak) = (None, false, 0.0_f32);
+            for _ in 0..5 * BLOCKS_PER_BEAT {
+                p.run(1);
+                let at = p.bridge.find_project(KEY).unwrap();
+                if stopped.is_none() && p.shared.playback.load(Ordering::Acquire) == PlaybackCommand::Stop as u8 {
+                    stopped = Some((at.playhead_beat() + 1e-6) as u64);
+                }
+                past_end |= at.take_started_past_end();
+                if at.playhead_beat() > 4.1 {
+                    peak = p.dev.master_l[..N].iter().fold(peak, |m, x| m.max(x.abs()));
+                }
+            }
+            assert_eq!(stopped, *stops, "{what} (runner {runners:?}): 止まった拍");
+            assert_eq!(past_end, *from > 2.0 && *stops == Some(2), "{what} (runner {runners:?}): すぐ止まった知らせ");
+            assert_eq!(peak > 0.05, song.tracks[0].launcher == cell, "{what} (runner {runners:?}): セルの音 {peak}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// ブロック `k` の前にすること。
 type Act = fn(&mut Player, &Song, usize);
 

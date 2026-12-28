@@ -436,14 +436,18 @@ impl LauncherRuntime {
         shift(&mut self.scene.at);
     }
 
-    /// セルを鳴らしている行が 1 つでもあるか。
+    /// セルを鳴らしている行か、鳴り出すのを待っている行が 1 つでもあるか。
     ///
     /// **曲末オートストップの抑止**に使う (`reached_transport_end`)。セルは
     /// アレンジの曲末と無関係に回るので、ここが `true` の間は「曲が終わった」を
-    /// 停止の理由にしない。停止 (`Silent`) やアレンジ主導の行は数えない。
+    /// 停止の理由にしない。停止 (`Silent`) やアレンジ主導の行、止める予約 / アレンジへ返す予約は数えない。
+    ///
+    /// 待っている行も数えるのは、再生の始まりではどのセルも量子化の境目への予約 (`seed_row`) だから: 数えないと、曲末より
+    /// 後ろから再生したときに、境目へ着く前に止まってセルが鳴らない。
     #[must_use]
-    pub fn any_cell_playing(&self) -> bool {
-        self.rows.iter().any(|r| matches!(r.phase, RowPhase::Cell { .. }))
+    pub fn any_cell_playing_or_queued(&self) -> bool {
+        let queued = |r: &RowRuntime| r.queued.is_some_and(|q| matches!(q.target, QueueTarget::Cell(_)));
+        self.rows.iter().any(|r| matches!(r.phase, RowPhase::Cell { .. }) || queued(r))
     }
 
     /// フォローアクションの乱数を引く拍 = song 拍 `fire` から跳びを除いた走行拍

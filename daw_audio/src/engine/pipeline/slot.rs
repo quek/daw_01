@@ -97,6 +97,8 @@ pub(super) struct BlockSlot {
     pub(super) jumped: f64,
     /// このブロックで曲末に着いて止まる。
     pub(super) ends: bool,
+    /// 再生 / seek で置いた位置が曲末かその後ろだったので、このブロックで止まる。
+    pub(super) starts_past_end: bool,
     pub(super) flush_notes: bool,
     pub(super) clear_ledger: bool,
     /// 巻き戻しの前に残した、最後の 1 ブロック。
@@ -140,6 +142,7 @@ impl BlockSlot {
             tempo_epoch: 0,
             jumped: 0.0,
             ends: false,
+            starts_past_end: false,
             flush_notes: false,
             clear_ledger: false,
             last: false,

@@ -704,6 +704,7 @@ fn spawn_playhead_poller(handles: PollerHandles, proxy: AppEventSender) {
                         recording_live: slot.recording_live(),
                     })
                     .is_err()
+                    || (slot.take_started_past_end() && proxy.send_event(AppEvent::StartedPastSongEnd { project: key }).is_err())
                 {
                     send_failed = true;
                     break;
