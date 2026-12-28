@@ -8,31 +8,34 @@
 //! (`cancel::dispatch`) で session を捨てれば何も起きない。
 //!
 //! 対象は左クリックで掴めるノートと同じ: ロック中クリップのノートは外す ([`note_hit_in`] と
-//! 同じ規則)、 グリッドの外に隠れている部分は通っても当たらない。
+//! 同じ規則)、 グリッドの外に隠れている部分は通っても当たらない。 通った後に曲の側で動いた / 消えた
+//! (Undo など) ノートは対象から外れる ([`drop_outdated_drags`])。
 
 use super::*;
-use crate::app::{AppData, AppEvent, ClipKey};
+use crate::app::{AppData, AppEvent};
 
 /// 消しゴムの session。 右 press で張り、 右 release で 1 件の `DeleteNotes` を発行して閉じる。
 #[derive(Clone, Debug)]
 pub(super) struct EraseSession {
-    /// 通ったノート (packed id)。
-    ids: HashSet<NoteId>,
+    /// 通ったノートと、通ったときの [`Note::place`]。
+    passed: HashMap<NoteKey, (f64, f64, u8)>,
     /// 押した位置。 release フレームの位置が press 位置へ巻き戻っているか (winit) の判定に使う。
     press: (f32, f32),
     /// 前フレームのポインタ位置 (通り道の線分の始点)。
     last: (f32, f32),
-    /// press 時の Song の編集世代と表示クリップ。 変わったら session を捨てる (違うノートを消さない、[`IdStamp`])。
-    stamp: IdStamp,
+}
+
+impl EraseSession {
+    /// 通った後に曲の側で動いた / 消えたノートを、消す対象から外す。
+    pub(super) fn forget_outdated(&mut self, now: &HashMap<NoteKey, &Note>) {
+        self.passed.retain(|id, place| now.get(id).is_some_and(|n| n.place() == *place));
+    }
 }
 
 /// 1 フレーム分の消しゴム。 通ったノートを `notes` から抜く (このフレームの描画・当たり判定から消える)。
-#[allow(clippy::too_many_arguments)]
 pub(super) fn run(
     ui: &mut Ui<'_, AppData>,
     wid: WidgetId,
-    app: &AppData,
-    shown: &[ClipKey],
     notes: &mut Vec<Note>,
     view: PianoRollView,
     grid: Rect,
@@ -46,30 +49,21 @@ pub(super) fn run(
     let released = pointer.secondary_just_released;
     let state: &mut PianoRollState = ui.widget_state(wid);
     let lyric_editing = state.lyric_editing.is_some();
-    let stale = |s: &EraseSession| {
-        !s.stamp.is_current(app, shown)
-            // 離したのを受け取れなかった (浮動窓の上で離した / 離したフレームにピアノロールが
-            // 描かれなかった)。 残すと、ボタンを押していないホバーで消し続ける。
-            || (!pointer.secondary_pressed && !released)
-            // 右ドラッグ中に左の編集 (移動 / velocity / 作成) や歌詞の入力 (L) が始まったら、そちらに
-            // 譲る。 どれもノートを packed id で掴むので、右の確定で index が詰まると別のノートを編集する。
-            || pointer.primary_just_pressed
-            || lyric_editing
-    };
-    if state.erase.as_ref().is_some_and(stale) {
+    // 離したのを受け取れなかった (浮動窓の上で離した / 離したフレームにピアノロールが描かれなかった)。
+    // 残すと、ボタンを押していないホバーで消し続ける。
+    let missed_release = !pointer.secondary_pressed && !released;
+    // 右ドラッグ中に左の編集 (移動 / velocity / 作成) や歌詞の入力 (L) が始まったら、そちらに譲る
+    // (続けると、いま編集しているノートまで通り道に入って消える)。
+    if missed_release || pointer.primary_just_pressed || lyric_editing {
         state.erase = None;
     }
     if let Some(p) = press
         && state.erase.is_none()
         && !lyric_editing
     {
-        let ids = note_hit(notes, view, grid, p.0, p.1, resize_handle_px).map(|(id, _)| id);
-        state.erase = Some(EraseSession {
-            ids: ids.into_iter().collect(),
-            press: p,
-            last: p,
-            stamp: IdStamp::of(app, shown),
-        });
+        let hit = note_hit(notes, view, grid, p.0, p.1, resize_handle_px).map(|(id, _)| id);
+        let passed = notes.iter().filter(|n| Some(n.id) == hit).map(|n| (n.id, n.place())).collect();
+        state.erase = Some(EraseSession { passed, press: p, last: p });
     }
     let Some(session) = state.erase.as_mut() else {
         return;
@@ -80,42 +74,42 @@ pub(super) fn run(
         && pos != session.last
         && !(released && pos == session.press)
     {
-        sweep(notes, view, grid, session.last, pos, &mut session.ids);
+        sweep(notes, view, grid, session.last, pos, &mut session.passed);
         session.last = pos;
     }
-    if !session.ids.is_empty() {
-        notes.retain(|n| !session.ids.contains(&n.id));
+    if !session.passed.is_empty() {
+        notes.retain(|n| !session.passed.contains_key(&n.id));
     }
     if released
         && let Some(done) = state.erase.take()
-        && !done.ids.is_empty()
+        && !done.passed.is_empty()
     {
-        let ids: Vec<NoteId> = done.ids.into_iter().collect();
+        let ids: Vec<NoteKey> = done.passed.into_keys().collect();
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
             app.handle_event(AppEvent::DeleteNotes(ids));
         }));
     }
 }
 
-/// 線分 `a → b` が触れたノートを `ids` に足す。 当たりはノートの見えている矩形 (グリッドで切った部分)。
+/// 線分 `a → b` が触れたノートを `passed` に足す。 当たりはノートの見えている矩形 (グリッドで切った部分)。
 fn sweep(
     notes: &[Note],
     view: PianoRollView,
     grid: Rect,
     a: (f32, f32),
     b: (f32, f32),
-    ids: &mut HashSet<NoteId>,
+    passed: &mut HashMap<NoteKey, (f64, f64, u8)>,
 ) {
     // `notes` は start_beat 昇順 (`note_hit` と同じ前提)。 見えている拍の範囲だけ走査する。
     let view_end = view.start_beat + view.len_beats;
     let s_idx = notes.partition_point(|n| n.start_beat + n.len_beats < view.start_beat);
     let e_idx = s_idx + notes[s_idx..].partition_point(|n| n.start_beat <= view_end);
     for n in &notes[s_idx..e_idx] {
-        if n.style.locked || ids.contains(&n.id) {
+        if n.style.locked || passed.contains_key(&n.id) {
             continue;
         }
         if segment_touches_rect(a, b, note_to_rect(n, view, grid).intersect(grid)) {
-            ids.insert(n.id);
+            passed.insert(n.id, n.place());
         }
     }
 }

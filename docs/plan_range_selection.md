@@ -418,8 +418,9 @@ Live の "…Time" コマンド群 (Cut/Copy/Paste/Duplicate/Delete Time / Inser
 ### 13.4 選択は編集の**前**に捕まえる
 
 選択は範囲からの導出なので、ノートを動かした**後**に読むと「動く前の範囲」で
-解決してしまい、移動・移調のたびに選択が外れる。 `edit_clip_notes` は編集前に
-`selected_note_ids()` を捕まえ、remap してから `set_note_selection` する。
+解決してしまい、移動・移調のたびに選択が外れる。 ノートを動かす編集は
+`keep_note_selection` で包み、編集前に選ばれていたノートが動いたか消えたときに、残ったものを
+`set_note_selection` で選び直す (何も動かなければ範囲はそのまま)。
 
 ### 13.5 範囲化の適用範囲
 

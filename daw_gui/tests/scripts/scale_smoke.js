@@ -57,7 +57,7 @@ const song = {
 };
 daw.appLoadSongJson(JSON.stringify(song));
 
-// selected_clip を必須にする (= setNotePositions / quantize の前提)
+// クリップを選ぶ (= quantizePitchesToScale("selected_clip_all_notes") の対象)
 daw.setSelection(JSON.stringify([{ track_id: 1, clip_id: 1 }]));
 
 // ---- 2. scale 設定: C Major ---------------------------------------------
@@ -86,7 +86,7 @@ expectEq(notes[1].pitch, 62, "snap ON: 61 (C#) → 62 (D, up 優先)");
 // ---- 5. setNotePositionsJson も snap apply (note y-drag 経路) -----------
 // 1 番目の note (pitch 61) を beat 2.0 / pitch 66 (F#) に移動 → snap 期待 65 (F、 同距離 down 後に up が hit するため 67=G)
 // C Major では F (65), G (67) が in-scale。 F# (66) からは F (65) が -1、 G (67) が +1、 同距離なら up = G (67)。
-daw.setNotePositionsJson(JSON.stringify([[0, 2.0, 66]]));
+daw.setNotePositionsJson(JSON.stringify([[1, 1, notes[0].id, 2.0, 66]]));
 s = JSON.parse(daw.inspectSongJson());
 notes = s.clip_contents["1"].notes;
 expectEq(notes[0].start_beat, 2.0, "setNotePositions start_beat");

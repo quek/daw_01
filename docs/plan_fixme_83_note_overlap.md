@@ -25,11 +25,8 @@
 
 ```rust
 /// 同一ピッチの重なりを解消し、不変条件を強制する。
-/// winners = 直前に追加/移動/サイズ変更/コピーされたノート index (衝突時に勝つ側)。
-/// 戻り値は古い index → 新 index の remap 表 (削除されたら None)。
-/// caller は remap_indices() で selected_notes / 新規 winner id を写し替える。
-fn resolve_note_overlaps(notes: &mut Vec<Note>, winners: &[u32]) -> Vec<Option<u32>>
-fn remap_indices(remap: &[Option<u32>], idxs: &[u32]) -> Vec<u32>
+/// winners = 直前に追加/移動/サイズ変更/コピーされたノートの id (`Note::id`。衝突時に勝つ側)。
+fn resolve_note_overlaps(notes: &mut Vec<Note>, winners: &[u32])
 ```
 
 ### アルゴリズム
@@ -37,35 +34,33 @@ fn remap_indices(remap: &[Option<u32>], idxs: &[u32]) -> Vec<u32>
 1. **Phase B (winner 同士)**: pitch ごとに start 昇順に並べ、隣接する winner が重なれば
    前のノートの末尾を後のノート開始位置でトリム (後勝ち)。長さ 0 になれば削除。
    → 時間量子化・ピッチ量子化・glue でのみ発生 (move/copy 等は並進なので不変)。
-2. **Phase A (winner → loser)**: 各 winner について同一ピッチの loser を走査し:
+2. **Phase A (winner → loser)**: 各 winner (開始の早い順) について同一ピッチの loser を走査し:
    - 完全被覆 → loser 削除
    - loser が winner より前に始まる → loser 末尾を winner 開始でトリム (末尾重なり + 中央挿入 = truncate-not-split)
    - それ以外 (loser 先頭が覆われ後半が残る) → loser 開始を winner 終端へ前送り、後半を残す
    - トリム結果が ε 以下になれば削除
-3. **削除適用 + remap**: 削除は降順 index で `Vec::remove` (既存 `delete_notes` と同 idiom)。
-   remap 表 = 古い index から「自分より前の削除数」を引いた新 index (削除は None)。
+3. **削除適用**: 消えると決めたノートを取り除く。
 
-ノート ID は notes Vec の index (安定 ID 無し、widget が毎フレーム enumerate で再採番)。
-widget は commit-by-release なので各操作で解消は 1 回。notes は content_id 単位所有 = linked clip
+ノートは content の中で一意な安定 id (`Note::id`) で指すので、消えたノートがあっても残りの指し先は変わらない
+(参照の付け替えは無い)。widget は commit-by-release なので各操作で解消は 1 回。notes は content_id 単位所有 = linked clip
 全 sibling に自動反映 (SSoT)。
 
 ## 適用箇所 (sibling-occurrence 全列挙)
 
-| 関数 | winners | selection |
+| 関数 | winners | 終わった後の選択 |
 |---|---|---|
-| `add_note` | 新規 note | 新規 (remap 後) |
-| `set_note_positions` (move) | 移動した index | 移動 note (remap) |
-| `resize_notes` | リサイズした index | リサイズ note (remap) |
-| `resize_note` (単一) | 当該 note | 既存 selection を remap |
-| `copy_notes` (Ctrl+drag) | 複製 id | 複製 (remap) |
-| `duplicate_selected_notes` (D) | 複製 id | 複製 (remap) |
-| `paste_notes_at` | 貼付 id | 貼付 (remap) |
-| `step_input_note_on` | 新規 note | 新規 (remap) |
-| `quantize_selected_notes` (時間) | 選択 index | 選択 (remap) |
-| `quantize_pitches_to_scale` | pitch 変更した index | 既存 selection を remap |
+| `add_note` | 新しいノート | 新しいノート |
+| `set_note_positions` (move) | 動かしたノート | 選んでいたノートのまま |
+| `set_note_spans` (端ドラッグの長さ変更・伸縮) | 長さを変えたノート | 選んでいたノートのまま |
+| `copy_notes` (Ctrl+drag) | 複製 | 複製 |
+| `duplicate_selected_notes` (D) | 複製 | 複製 (範囲を後ろへ送る) |
+| `paste_notes_at` | 貼ったノート | 貼ったノート |
+| `step_input_note_on` | 新しいノート | 新しいノート |
+| `quantize_selected_notes` / `quantize_clip_notes` (時間) | 動かしたノート | 選んでいたノートのまま |
+| `quantize_pitches_to_scale` | 音程を変えたノート | 選んでいたノートのまま |
 | `action_glue_selected_clips` | 合成 note 全部 | (note selection 無し) |
 
-**適用しない**: `record_midi_note_on/off` (録音 overdub は対象外)、`set_note_velocities` /
+**適用しない**: `record_midi_note_on/off` (録音 overdub は対象外)、`set_note_lane_values` /
 `set_note_lyrics` / `set_clip_voice` 等 (位置・長さ・ピッチを変えない)、
 `Song::stretch_clip` / `Song::split_clip` / `Song::split_clips_at` (線形写像・分割で新たな重なりを生まない)。
 
@@ -73,4 +68,4 @@ widget は commit-by-release なので各操作で解消は 1 回。notes は co
 
 `fn note(start, dur, pitch)` ヘルパーで Vec<Note> を組み `resolve_note_overlaps` を直接検証:
 完全被覆=削除 / 末尾重なり=トリム / 先頭重なり=後半残す / 中央挿入=truncate-not-split (note 数不変) /
-異ピッチ不干渉 / 隣接は不干渉 / winner 同士の量子化衝突 / 同位置 winner の dedup / remap 表の正しさ。
+異ピッチ不干渉 / 隣接は不干渉 / winner 同士の量子化衝突 / 同位置 winner の dedup。

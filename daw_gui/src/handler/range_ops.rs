@@ -467,7 +467,6 @@ impl AppData {
             }
             self.set_time_selection(TimeSelection::new(a + delta, b + delta, lanes));
         }
-        self.cur.selection.range_anchor = self.cur.selection.time.as_ref().map(|t| t.start_beat);
     }
 
     /// 範囲の中身を**複製**して行き先へ置く (クリップヘッダの Ctrl+ドラッグ)。
@@ -537,7 +536,6 @@ impl AppData {
             }
         }
         self.set_time_selection(TimeSelection::new(a + delta, b + delta, lanes));
-        self.cur.selection.range_anchor = self.cur.selection.time.as_ref().map(|t| t.start_beat);
     }
 
     /// 範囲がアクティブなときの Shift+←→ = **範囲の右端を伸縮**する

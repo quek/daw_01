@@ -42,8 +42,8 @@ pub struct HeldPreview {
 /// ピアノロールで掴んで動かしているノート (試聴用、`AppEvent::NoteDragAudition`)。
 #[derive(Debug, Clone, PartialEq)]
 pub struct NoteDragAudition {
-    /// `(packed note id, content-local の開始拍, pitch)`。拍と pitch は離したときに確定する値。先頭が掴んだノート。
-    pub notes: Vec<(u32, f64, u8)>,
+    /// `(ノート, content-local の開始拍, pitch)`。拍と pitch は離したときに確定する値。先頭が掴んだノート。
+    pub notes: Vec<(crate::note_ops::NoteKey, f64, u8)>,
     pub commit: DragCommit,
 }
 

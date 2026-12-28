@@ -6,11 +6,12 @@
 //! (`common::model::content_split`) に任せる。 グリッドの単位は各画面のスナップ設定の
 //! [`SnapConfig::grid_unit`](common::snap::SnapConfig::grid_unit) (スナップ OFF でも選んで
 //! いる分割)、原点は曲の拍 0。
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use common::model::{ClipContent, ClipKey, Song, TimedEvent, MIN_CLIP_LEN_BEATS, MIN_NOTE_LEN_BEATS};
 use common::snap::grid_lines_within;
 
+use super::note_selection::group_by_rep;
 use crate::app_types::*;
 use crate::event_split::{SplitAt, SplitJoinEvent, SplitSurface};
 use crate::state::*;
@@ -58,8 +59,7 @@ impl AppData {
     /// - 最短ノート長より短い片は作らない ([`MIN_NOTE_LEN_BEATS`])。 後ろの片の歌詞は「ー」。
     ///
     /// 選択は範囲 (時間 × 鍵盤行) なので、割っても片はすべて選択されたまま。 同じ content を
-    /// 複数のクリップで表示していても content ごとに 1 回だけ切る
-    /// ([`Self::resolve_note_entries`]、index がずれた後に別のノートを切らない)。
+    /// 複数のクリップで表示していても content ごとに 1 回だけ切る ([`Self::resolve_note_entries`])。
     pub(crate) fn split_notes(&mut self, at: SplitAt) {
         let Some(cut) = self.note_cut(at) else {
             return;
@@ -70,19 +70,21 @@ impl AppData {
             return;
         }
         // content ごとに 1 回だけ切る。 linked clip を同時に表示していると同じノートが複数の
-        // slot に出るので、ノートごとに「表示していたクリップの content 原点」を全部持ち、
+        // クリップに出るので、ノートごとに「表示していたクリップの content 原点」を全部持ち、
         // それぞれの座標系で見えている位置を切る (= 画面に出ているどの複製でも、カーソル /
         // グリッド線の下で切れる)。
         let shown = self.shown_pianoroll_clips();
-        let mut groups: BTreeMap<usize, Vec<(usize, f64)>> = BTreeMap::new();
-        for e in self.resolve_note_entries(&shown, targets.into_iter().map(|id| (id, ()))) {
-            let origin = self.clip_start_beat_of(shown[e.slot]);
-            groups.entry(e.rep_slot).or_default().push((e.local, origin));
+        let entries = self.resolve_note_entries(&shown, targets.into_iter().map(|key| (key, ())));
+        let mut groups: Vec<(ClipKey, HashMap<u32, Vec<f64>>)> = Vec::new();
+        for (rep, group) in group_by_rep(&shown, entries) {
+            let mut origins: HashMap<u32, Vec<f64>> = HashMap::new();
+            for e in group {
+                origins.entry(e.at.key.note).or_default().push(e.at.origin);
+            }
+            groups.push((rep, origins));
         }
-        let mut split_count = 0usize;
-        for (slot, frames) in groups {
-            split_count += self.split_notes_of_clip(shown[slot], &frames, cut);
-        }
+        let split_count: usize =
+            groups.iter().map(|(rep, origins)| self.split_notes_of_clip(*rep, origins, cut)).sum();
         self.ui_ephemeral.status_message = match (split_count, at) {
             (0, SplitAt::Cursor { .. }) => {
                 "Split: カーソルがノートの範囲外のため何も分割されませんでした".into()
@@ -92,22 +94,14 @@ impl AppData {
         };
     }
 
-    /// クリップ `key` の content で、`frames` = (content 内 index, そのノートを表示していた
-    /// クリップの content 原点) のノートを `cut` で割る。 返り値は割ったノートの数
-    /// (0 なら undo step を積まない)。
-    fn split_notes_of_clip(&mut self, key: ClipKey, frames: &[(usize, f64)], cut: NoteCut) -> usize {
+    /// クリップ `key` の content で、`origins` (ノートの id → そのノートを表示していたクリップの
+    /// content 原点) のノートを `cut` で割る。 返り値は割ったノートの数 (0 なら undo step を積まない)。
+    fn split_notes_of_clip(&mut self, key: ClipKey, origins: &HashMap<u32, Vec<f64>>, cut: NoteCut) -> usize {
         let mut n = 0usize;
         self.edit_song_checked(|song| {
             let Some(content) = midi_content_in_clip_mut(song, key) else {
                 return false;
             };
-            // index は編集で動くので、切る前に安定 id へ写す。
-            let mut origins: HashMap<u32, Vec<f64>> = HashMap::new();
-            for &(i, origin) in frames {
-                if let Some(note) = content.notes.get(i) {
-                    origins.entry(note.id).or_default().push(origin);
-                }
-            }
             let pairs = content.split_notes(
                 |note| {
                     let end = note.start_beat + note.duration_beats;
@@ -153,25 +147,15 @@ impl AppData {
         cut
     }
 
-    /// 分割するノート (packed id)。 `E` / `Shift+E` 共通の規則 — ポインタ直下のノートが選択に
+    /// 分割するノート。 `E` / `Shift+E` 共通の規則 — ポインタ直下のノートが選択に
     /// 入っていなければその 1 音、選択があれば選択全体 (velocity lane の掴み方と同じ)、
     /// どちらも無ければ表示中クリップの **全ノート** (切り口を跨ぐものだけが実際に割れる)。
-    fn split_note_targets(&self) -> Vec<u32> {
+    fn split_note_targets(&self) -> Vec<NoteKey> {
         let selected = self.selected_note_ids();
         match self.cur.peph.pianoroll_hover_note {
-            Some(id) if !selected.contains(&id) => vec![id],
+            Some(key) if !selected.contains(&key) => vec![key],
             _ if !selected.is_empty() => selected,
-            _ => {
-                let song = self.cur.song_doc.song();
-                self.shown_pianoroll_clips()
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(slot, key)| song.clip_by_key(*key).map(|clip| (slot, clip)))
-                    .flat_map(|(slot, clip)| {
-                        (0..song.clip_notes(clip).len()).map(move |idx| Self::pack_note_id(slot, idx))
-                    })
-                    .collect()
-            }
+            _ => self.shown_notes().map(|n| n.key).collect(),
         }
     }
 

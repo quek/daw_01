@@ -1294,6 +1294,17 @@ fn ensure_ids_reallocates_duplicate_device_ids() {
     );
 }
 
+/// 要素の id も同じ: 重複と未採番だけを、使用中のどの id とも重ならない値へ振り直す (id で引く編集が、同じ id の
+/// 2 つのノートを区別できなくなるため)。counter が遅れていても、振った id が後ろの要素と重ならない。
+#[test]
+fn ensure_element_ids_reallocates_duplicates_and_unassigned() {
+    let notes = [4, 0, 4, 9].map(|id| Note { id, ..Note::default() }).to_vec();
+    let mut content = ClipContent::Midi(MidiContent { notes, next_note_id: 5, ..MidiContent::default() });
+    content.ensure_element_ids();
+    let ids: Vec<u32> = content.notes().expect("MIDI").iter().map(|n| n.id).collect();
+    assert_eq!(ids, [4, 10, 11, 9]);
+}
+
 #[test]
 fn project_file_roundtrip() {
     let pf = ProjectFile {

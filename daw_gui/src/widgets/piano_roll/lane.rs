@@ -28,13 +28,11 @@ pub(super) struct NoteLane {
 /// 短い click の判定と「変化なしのノートを Edit から除く」ためだけに持つ。
 #[derive(Clone, Debug)]
 pub(super) struct LaneDragSession {
-    /// press 時の Song の世代と表示クリップ ([`IdStamp`])。
-    pub(super) stamp: IdStamp,
     /// 押した時点のレーンの種類 (drag 中に切り替わっても、押したときの意図で確定する)。
     kind: PianoRollLane,
     /// 影響範囲 (target) と、押した時点のそれぞれの値。押した柱が選択に入っていれば選択全部 (このレーンに
     /// 出ないノートを除く)、入っていなければその 1 本。press 時に固定し、drag 中の選択の変化には追従しない。
-    anchor_values: Vec<(NoteId, u8)>,
+    anchor_values: Vec<(NoteKey, u8)>,
     /// 押した柱のノートの、押した時点の値 (動かし始めるまで現値の表示に出す)。
     grabbed_value: u8,
     /// ダブルクリックの 2 度目の press か。`true` なら pointer によらず既定値にする (確定は drag と同じ release、
@@ -51,6 +49,19 @@ impl LaneDragSession {
     pub(super) fn is_click(&self) -> bool {
         let (dx, dy) = (self.last_mouse.0 - self.anchor_mouse.0, self.last_mouse.1 - self.anchor_mouse.1);
         !self.reset && dx.abs() + dy.abs() < 3.0
+    }
+
+    /// 影響範囲のノートの値が、どれも押した時点のままか。
+    pub(super) fn is_current(&self, now: &HashMap<NoteKey, &Note>) -> bool {
+        self.anchor_values.iter().all(|(id, v)| now.get(id).and_then(|n| lane_value(self.kind, n)) == Some(*v))
+    }
+}
+
+/// `n` の `kind` のレーンでの値。`None` = そのレーンに出さない (発音確率の効かない歌唱トラックのノート)。
+fn lane_value(kind: PianoRollLane, n: &Note) -> Option<u8> {
+    match kind {
+        PianoRollLane::Velocity => Some(n.velocity),
+        PianoRollLane::Probability => n.probability,
     }
 }
 
@@ -89,12 +100,9 @@ impl NoteLane {
         }
     }
 
-    /// `n` のこのレーンでの値。`None` = このレーンに出さない (発音確率の効かない歌唱トラックのノート)。
+    /// `n` のこのレーンでの値 ([`lane_value`])。
     pub(super) fn value(self, n: &Note) -> Option<u8> {
-        match self.kind {
-            PianoRollLane::Velocity => Some(n.velocity),
-            PianoRollLane::Probability => n.probability,
-        }
+        lane_value(self.kind, n)
     }
 
     /// ロリポップの頭 (丸) の中心 y。丸の半径ぶんを上下に空けた `[area.y + r, area.y + area.h - r]` を
@@ -140,13 +148,13 @@ impl NoteLane {
         bar_width: f32,
         tolerance: f32,
         head_r: f32,
-        is_selected: impl Fn(NoteId) -> bool,
-    ) -> Option<NoteId> {
+        is_selected: impl Fn(NoteKey) -> bool,
+    ) -> Option<NoteKey> {
         let half_w = (bar_width * 0.5).max(head_r) + tolerance;
-        let mut hit: Option<NoteId> = None;
-        let mut hit_selected: Option<NoteId> = None;
+        let mut hit: Option<NoteKey> = None;
+        let mut hit_selected: Option<NoteKey> = None;
         // (dy, 選択か, id): 頭に乗っている候補のうち最も近いもの。同距離なら選択中を優先。
-        let mut head: Option<(f32, bool, NoteId)> = None;
+        let mut head: Option<(f32, bool, NoteKey)> = None;
         for n in visible.iter().filter(|n| !n.style.locked) {
             let Some(value) = self.value(n) else { continue };
             let x = self.stem_x(n, view);
@@ -177,29 +185,27 @@ impl NoteLane {
 
     /// press: `at` が柱 / 頭の上なら drag session を作る (余白は `None` = 何もせず選択も変えない)。
     /// 押した柱が選択に入っていれば選択全部 (画面外の選択ノートも `notes` から引く) を、そうでなければその 1 本を動かす。
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn press(
         self,
         visible: &[Note],
         notes: &[Note],
-        selected: &[NoteId],
+        selected: &[NoteKey],
         view: PianoRollView,
         style: &PianoRollStyle,
         at: (f32, f32),
-        stamp: IdStamp,
     ) -> Option<LaneDragSession> {
         let r = style.velocity_head_radius_px;
         let hit_id =
             self.hit(visible, view, at.0, at.1, style.velocity_bar_width_px, 4.0, r, |id| selected.contains(&id))?;
-        let target_ids: Vec<NoteId> = if selected.contains(&hit_id) { selected.to_vec() } else { vec![hit_id] };
-        let anchor_values: Vec<(NoteId, u8)> = target_ids
+        let targets: HashSet<NoteKey> =
+            if selected.contains(&hit_id) { selected.iter().copied().collect() } else { HashSet::from([hit_id]) };
+        let anchor_values: Vec<(NoteKey, u8)> = notes
             .iter()
-            .filter_map(|id| notes.iter().find(|n| n.id == *id && !n.style.locked))
+            .filter(|n| targets.contains(&n.id) && !n.style.locked)
             .filter_map(|n| Some((n.id, self.value(n)?)))
             .collect();
         let grabbed_value = anchor_values.iter().find(|(id, _)| *id == hit_id)?.1;
         Some(LaneDragSession {
-            stamp,
             kind: self.kind,
             anchor_values,
             grabbed_value,
@@ -225,7 +231,7 @@ impl NoteLane {
     }
 
     /// drag 中の preview: 押したときの種類、target、値。
-    pub(super) fn preview(self, d: &LaneDragSession, head_r: f32) -> Option<(PianoRollLane, Vec<NoteId>, u8)> {
+    pub(super) fn preview(self, d: &LaneDragSession, head_r: f32) -> Option<(PianoRollLane, HashSet<NoteKey>, u8)> {
         let v = self.dragged_value(d, head_r)?;
         Some((d.kind, d.anchor_values.iter().map(|&(id, _)| id).collect(), v))
     }
@@ -247,14 +253,14 @@ impl NoteLane {
     /// step)。click は何もしない。
     pub(super) fn release(self, ui: &mut Ui<'_, AppData>, d: &LaneDragSession, head_r: f32) {
         let Some(v) = self.dragged_value(d, head_r) else { return };
-        let values: Vec<(NoteId, u8)> =
+        let values: Vec<(NoteKey, u8)> =
             d.anchor_values.iter().filter(|&&(_, anchor)| anchor != v).map(|&(id, _)| (id, v)).collect();
         if values.is_empty() {
             return;
         }
         let lane = d.kind;
         ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-            app.handle_event(AppEvent::SetNoteLaneValues { lane, values: values.clone() });
+            app.handle_event(AppEvent::SetNoteLaneValues { lane, values });
         }));
     }
 
@@ -266,10 +272,10 @@ impl NoteLane {
         self,
         hctx: &mut daw_ui_core::widgets::heavy::HeavyCtx<'_, '_, M>,
         visible: &[Note],
-        selected: &HashSet<NoteId>,
+        selected: &HashSet<NoteKey>,
         view: PianoRollView,
         style: &PianoRollStyle,
-        drag: Option<(PianoRollLane, &[NoteId], u8)>,
+        drag: Option<(PianoRollLane, &HashSet<NoteKey>, u8)>,
     ) {
         let outer = self.outer();
         hctx.push_rect(RectCommand {
@@ -285,7 +291,7 @@ impl NoteLane {
         let bottom = self.area.y + self.area.h;
         // 選択があれば非選択を沈める。このレーンに出ない選択 (確率のレーンでの歌唱ノート) は数えない — 数えると
         // 強調するものが 1 本も無いまま全部沈む。画面外の選択は数える (従来どおり)。
-        let hidden_selected = visible.iter().filter(|n| selected.contains(&n.id) && self.value(n).is_none()).count();
+        let hidden_selected = visible.iter().filter(|n| self.value(n).is_none() && selected.contains(&n.id)).count();
         let has_selection = selected.len() > hidden_selected;
         let drag = drag.filter(|&(kind, _, _)| kind == self.kind);
         let mut lollipop = |n: &Note, is_sel: bool| {
@@ -397,7 +403,7 @@ const MARK_INSET: f32 = super::harmony::OUTSIDE_RING_W + 1.5;
 pub(super) fn draw_probability_marks<M: ?Sized + 'static>(
     hctx: &mut daw_ui_core::widgets::heavy::HeavyCtx<'_, '_, M>,
     visible: &[Note],
-    selected: &HashSet<NoteId>,
+    selected: &HashSet<NoteKey>,
     view: PianoRollView,
     grid: Rect,
     style: &PianoRollStyle,

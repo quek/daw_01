@@ -5,6 +5,7 @@ use crate::handler::transport::PlayOutcome;
 use crate::state::*;
 use crate::app_types::*;
 use crate::event::*;
+use crate::note_ops::place_notes;
 use common::protocol::{AudioCommand};
 
 /// 触った param を MIDI で動かす的 (`BindingTarget`)。bind 先の型が無い住所は `None`。
@@ -419,32 +420,13 @@ impl AppData {
         // アレンジは書く位置 (カーソル) のコードへ寄せる、セルは弾いた音のまま)。書いたノートに記録は無いので、再生は
         // 書いた音のまま = 聴いた音 = 書いた音 = 再生の音。
         let pitch = self.live_input_key(target.track_id, pitch);
-        let Some(Some(selected)) = self.edit_song(|song| {
-            let content =
-                midi_content_in_clip_mut(song, target)?;
-            // v29: 新規 note は allocator で安定 id を採番する。
-            let note_id = content.alloc_note_id();
-            let notes = &mut content.notes;
-            let new_idx = notes.len() as u32;
-            notes.push(common::model::Note {
-                id: note_id,
-                start_beat: cursor,
-                duration_beats: step,
-                pitch,
-                velocity,
-                lyric: None,
-                muted: false,
-                probability: common::model::FULL_NOTE_PROBABILITY,
-            });
-            // ステップ入力した note を勝者として重なり解消。
-            let remap = resolve_note_overlaps(notes, &[new_idx]);
-            Some(remap_indices(&remap, &[new_idx]))
-        }) else {
+        let note = common::model::Note { start_beat: cursor, duration_beats: step, pitch, velocity, ..Default::default() };
+        let placed = self.edit_song(|song| Some(place_notes(midi_content_in_clip_mut(song, target)?, [note])));
+        let Some(placed) = placed.flatten() else {
             return;
         };
         let next_cursor = cursor + step;
-        // selected_notes は packed note id。入力先 (target) clip の slot で pack。
-        self.set_note_selection(&(self.pack_clip_selection(target, &selected)));
+        self.set_note_selection(&NoteKey::in_clip(target, placed));
         self.cur.recording.step_cursor_beat = next_cursor;
     }
 

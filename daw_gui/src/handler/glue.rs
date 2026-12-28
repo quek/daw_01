@@ -4,7 +4,7 @@
 //! 置換)、字幕は隣り合う同じ字幕だけをつなぎ ([`join_subtitles`])、それ以外の kind は非破壊 merge。設計正本は
 //! [`docs/plan_glue_bake.md`](../../../docs/plan_glue_bake.md)。
 use crate::state::*;
-use crate::app_types::*;
+use crate::note_ops::resolve_note_overlaps;
 use common::model::{
     BEAT_EPS, Clip, ClipContent, ClipFade, ClipKey, LaneRef, MidiContent, Note, Song, TimeSelection,
     TimedEvent, join_pieces, spans_overlap,
@@ -185,7 +185,7 @@ fn merged_content(kind: GlueKind, frags: Fragments) -> (ClipContent, common::mod
             notes.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
             // glue で別 clip 由来の同一ピッチ note が時間的に重なり得るので、
             // 全 note を勝者として重なりを解消する。
-            let all: Vec<u32> = (0..notes.len() as u32).collect();
+            let all: Vec<u32> = notes.iter().map(|n| n.id).collect();
             resolve_note_overlaps(&mut notes, &all);
             // v29: merged content では note id を振り直す (per-content unique が不変条件)。記録も新しい id へ。
             let mut by_tmp = frags.midi_basis;

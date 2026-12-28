@@ -1,75 +1,173 @@
-//! note_ops — MIDI ノート集合に対するピュアな編集ロジック (複製 / コピー / 重なり解決 / index 写像)。
+//! note_ops — ピアノロールのノートの住所 ([`NoteKey`]) と、MIDI ノート集合に対するピュアな編集ロジック (書き換え / 追加 /
+//! 複製 / 結合 / 重なり解決)。
 //!
-//! `app_types.rs` から切り出し (不変条件 9 のサイズ budget)。`AppData` に依存せず
-//! `MidiContent` / `Note` だけを触るので、handler と `midi_import` の両方から使う。
-use common::model::{MidiContent, Note};
+//! `app_types.rs` から切り出し (不変条件 9 のサイズ budget)。`AppData` に依存せず `MidiContent` / `Note` だけを
+//! 触る。ノートは **安定 id (`Note::id`)** で受け渡す — 添字は編集のたびにずれるので、引数にも戻り値にも使わない。
+use std::collections::{HashMap, HashSet};
 
-/// 選択ノートを複製して `notes` 末尾に追加するピュアロジック (D キー複製の core)。
-/// `selected` の各 index のノートを clone し、`offset` 拍ぶん後ろへずらして append する。
+use common::model::{Clip, ClipKey, MidiContent, Note, Song};
+
+/// ピアノロールに出ているノート 1 つの住所 = 見せているクリップと、その content の中の [`Note::id`]。
 ///
-/// `offset` は**選択範囲の長さ**を呼び出し側が渡す (`docs/plan_range_selection.md` §6)。
-/// ノートの外接 span から計算してはいけない — 裏拍のパターンは頭と尻に空白があり、
-/// 外接 span で送ると 1 回ごとに詰まってグリッドから外れる。
-///
-/// 元ノートは不変。戻り値は複製ノートの新 index (= 複製後の選択)。
-/// 選択が空 / 該当 index 無し / `offset <= 0` なら `notes` 不変で空 Vec を返す。
-pub(crate) fn duplicate_notes_into(
-    content: &mut MidiContent,
-    selected: &[u32],
-    offset: f64,
-) -> Vec<u32> {
-    let mut clones: Vec<Note> = selected
-        .iter()
-        .filter_map(|&idx| content.notes.get(idx as usize).cloned())
-        .collect();
-    if clones.is_empty() || offset <= 0.0 {
-        return Vec::new();
-    }
-    for n in &mut clones {
-        n.start_beat += offset;
-        // clone は元 note の `id` も複製する。 per-content 一意 note id 不変条件
-        // (invariant #1、 piano_roll が selection/hit-test/drag/edit に note.id を使う)
-        // を守るため新規採番する。 さもないと複製ノートを選択/ドラッグすると元と
-        // 両方に作用する (M4 = duplicate_audio_editor_event の sibling)。
-        n.id = content.alloc_note_id();
-    }
-    let base = content.notes.len() as u32;
-    let count = clones.len() as u32;
-    content.notes.append(&mut clones);
-    (base..base + count).collect()
+/// 同じ content のクリップ (linked clip) を並べて出すと、同じノートが `clip` だけ違う住所で 1 回ずつ出る。どちらも
+/// 安定 id なので、並べ替え・追加・削除・表示の切り替えで別のノートを指すことはない (消えたノートは見つからないだけ)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NoteKey {
+    pub clip: ClipKey,
+    pub note: u32,
 }
 
-/// gui_01 #054 (Ctrl+drag コピー) の core。`entries` = [(source note index,
-/// new_start_beat, new_pitch)]。各 source を clone し start_beat/pitch を指定値にして
-/// `notes` 末尾へ追加。元は不変。戻り値は複製の新 index。該当 index 無しなら不変で空 Vec。
-pub(crate) fn copy_notes_into(content: &mut MidiContent, entries: &[(u32, f64, u8)]) -> Vec<u32> {
-    let mut clones: Vec<Note> = Vec::new();
-    for &(idx, new_beat, new_pitch) in entries {
-        if let Some(src) = content.notes.get(idx as usize) {
-            let mut c = src.clone();
-            c.start_beat = new_beat.max(0.0);
-            c.pitch = new_pitch;
-            clones.push(c);
+impl NoteKey {
+    /// `clip` が見せている `notes` (id) の住所。
+    pub fn in_clip(clip: ClipKey, notes: impl IntoIterator<Item = u32>) -> Vec<Self> {
+        notes.into_iter().map(|note| Self { clip, note }).collect()
+    }
+}
+
+/// ピアノロールに出ているノート 1 つ。
+#[derive(Clone, Copy)]
+pub(crate) struct NoteRef<'s> {
+    pub key: NoteKey,
+    /// 見せているクリップ。
+    pub clip: &'s Clip,
+    /// ピアノロールの軸での、`clip` の content の頭の拍 ([`Song::editor_origin_beat`])。`note` の拍はここから数える。
+    pub origin: f64,
+    pub note: &'s Note,
+}
+
+impl<'s> NoteRef<'s> {
+    /// クリップ `key` が見せているノート (content の並び順)。クリップが無ければ空。
+    pub(crate) fn in_clip(song: &'s Song, key: ClipKey) -> impl Iterator<Item = Self> {
+        let origin = song.editor_origin_beat(key);
+        song.clip_by_key(key).into_iter().flat_map(move |clip| {
+            let at = move |note: &'s Note| Self { key: NoteKey { clip: key, note: note.id }, clip, origin, note };
+            song.clip_notes(clip).iter().map(at)
+        })
+    }
+}
+
+/// [`NoteKey`] でノートを引く口。id の表をクリップごとに 1 回だけ作るので、たくさん引いても全走査を繰り返さない。
+pub(crate) struct NoteLookup<'s> {
+    song: &'s Song,
+    clips: HashMap<ClipKey, HashMap<u32, NoteRef<'s>>>,
+}
+
+impl<'s> NoteLookup<'s> {
+    pub(crate) fn new(song: &'s Song) -> Self {
+        Self { song, clips: HashMap::new() }
+    }
+
+    /// `key` のノート。クリップかノートが消えていれば `None`。
+    pub(crate) fn get(&mut self, key: NoteKey) -> Option<NoteRef<'s>> {
+        let song = self.song;
+        let index = || NoteRef::in_clip(song, key.clip).map(|n| (n.key.note, n)).collect();
+        self.clips.entry(key.clip).or_insert_with(index).get(&key.note).copied()
+    }
+}
+
+/// `edits` = `(ノートの id, 値)` のノートを `f` で書き換える。戻り値は書いたノートの id
+/// ([`resolve_note_overlaps`] の勝者)。
+pub(crate) fn edit_notes<T>(
+    notes: &mut [Note],
+    edits: impl IntoIterator<Item = (u32, T)>,
+    mut f: impl FnMut(&mut Note, T),
+) -> Vec<u32> {
+    let mut edits: HashMap<u32, T> = edits.into_iter().collect();
+    let mut written = Vec::with_capacity(edits.len());
+    for note in notes {
+        if let Some(value) = edits.remove(&note.id) {
+            f(note, value);
+            written.push(note.id);
         }
     }
-    if clones.is_empty() {
-        return Vec::new();
+    written
+}
+
+/// `src` に新しい id を振って `content` の末尾へ置き、置いたノートを勝者として重なりを解消する。戻り値は新しい id。
+pub(crate) fn place_notes(content: &mut MidiContent, src: impl IntoIterator<Item = Note>) -> Vec<u32> {
+    let placed: Vec<u32> = src
+        .into_iter()
+        .map(|n| {
+            // 元の id (別の content や複製元のもの) は使わない — id は content の中で一意。
+            let id = content.alloc_note_id();
+            content.notes.push(Note { id, ..n });
+            id
+        })
+        .collect();
+    resolve_note_overlaps(&mut content.notes, &placed);
+    placed
+}
+
+/// Ctrl+ドラッグのコピーの core。`copies` = `(元のノート, (置く拍, 置く pitch))` の写しを置く。元は不変。
+/// 戻り値は複製の id。
+pub(crate) fn copy_notes_into(
+    content: &mut MidiContent,
+    copies: impl IntoIterator<Item = (u32, (f64, u8))>,
+) -> Vec<u32> {
+    let by_id: HashMap<u32, &Note> = content.notes.iter().map(|n| (n.id, n)).collect();
+    let copies: Vec<Note> = copies
+        .into_iter()
+        .filter_map(|(id, (beat, pitch))| Some(Note { start_beat: beat.max(0.0), pitch, ..(*by_id.get(&id)?).clone() }))
+        .collect();
+    place_notes(content, copies)
+}
+
+/// `D` の core。`sources` のノートを `offset` 拍後ろへ複製し、**行き先に上書き規則を当てる**。
+///
+/// `offset` は**選択範囲の長さ**を呼び出し側が渡す (`docs/plan_range_selection.md` §6)。ノートの外接 span から
+/// 計算してはいけない — 裏拍のパターンは頭と尻に空白があり、外接 span で送ると 1 回ごとに詰まってグリッドから外れる。
+///
+/// `dest` は content-local な行き先区間、`pitches` は対象の鍵盤行。クリップと同じで、複製が乗る区間に元から居たノートは
+/// (同じ鍵盤行なら) 消える。これが無いと、行き先に居たノートが次の `D` で一緒に複製されて雪だるまになる (実機で報告)。
+/// 複製元は消さない (行き先まではみ出す長いノートは、重なり解消が複製の頭で切る)。
+pub(crate) fn duplicate_notes_over(
+    content: &mut MidiContent,
+    sources: &HashSet<u32>,
+    offset: f64,
+    dest: (f64, f64),
+    pitches: &[u8],
+) {
+    let shift = |n: &Note| Note { start_beat: n.start_beat + offset, ..n.clone() };
+    let copies: Vec<Note> = content.notes.iter().filter(|n| sources.contains(&n.id)).map(shift).collect();
+    if copies.is_empty() {
+        return;
     }
-    // clone は元 note の `id` を複製するので新規採番する (duplicate_notes_into と
-    // 同じ per-content 一意 id 不変条件、 invariant #1)。
-    for c in &mut clones {
-        c.id = content.alloc_note_id();
+    let in_dest = |n: &Note| {
+        pitches.contains(&n.pitch) && n.start_beat < dest.1 && n.start_beat + n.duration_beats > dest.0
+    };
+    content.notes.retain(|n| sources.contains(&n.id) || !in_dest(n));
+    place_notes(content, copies);
+}
+
+/// `ids` のノートのうち同じ音程のものを 1 本に繋げる = 最も早い開始 〜 最も遅い終了。ほかの値 (ベロシティ / 歌詞 /
+/// mute …) は最も早いノートのもの。2 本以上ある音程が無ければ何もせず `false`。
+pub(crate) fn join_notes(notes: &mut Vec<Note>, ids: &HashSet<u32>) -> bool {
+    let mut rows: HashMap<u8, Vec<&Note>> = HashMap::new();
+    for n in notes.iter().filter(|n| ids.contains(&n.id)) {
+        rows.entry(n.pitch).or_default().push(n);
     }
-    let base = content.notes.len() as u32;
-    let count = clones.len() as u32;
-    content.notes.append(&mut clones);
-    (base..base + count).collect()
+    // 残すノートの新しい長さと、繋いで消えるノート。
+    let mut lengths: Vec<(u32, f64)> = Vec::new();
+    let mut gone: HashSet<u32> = HashSet::new();
+    for row in rows.values().filter(|row| row.len() >= 2) {
+        let Some(first) = row.iter().min_by(|a, b| a.start_beat.total_cmp(&b.start_beat)) else { continue };
+        let end = row.iter().map(|n| n.start_beat + n.duration_beats).fold(f64::NEG_INFINITY, f64::max);
+        lengths.push((first.id, (end - first.start_beat).max(0.0)));
+        gone.extend(row.iter().map(|n| n.id).filter(|id| *id != first.id));
+    }
+    if gone.is_empty() {
+        return false;
+    }
+    edit_notes(notes, lengths, |n, len| n.duration_beats = len);
+    notes.retain(|n| !gone.contains(&n.id));
+    notes.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
+    true
 }
 
 /// 同一ピッチの MIDI ノートが時間的に重ならない不変条件を強制する
 /// (Bitwig / Ableton 流、`docs/plan_fixme_83_note_overlap.md`)。
 ///
-/// `winners` = 直前に追加 / 移動 / サイズ変更 / コピーされたノートの index (= 衝突時に
+/// `winners` = 直前に追加 / 移動 / サイズ変更 / コピーされたノートの id (= 衝突時に
 /// 勝つ側)。同一ピッチで winner と重なる loser を **last-note-wins** で解消する:
 /// - 完全被覆 → loser 削除
 /// - loser が winner より前に始まる → loser 末尾を winner 開始でトリム
@@ -81,130 +179,65 @@ pub(crate) fn copy_notes_into(content: &mut MidiContent, entries: &[(u32, f64, u
 /// 「後から始まる方が勝ち、前のノート末尾をトリム」で解消する (move / copy 等の並進操作では
 /// winner 群は重ならないので no-op)。**異なるピッチは一切触らない** (= 和音は自由)。
 ///
-/// 削除で index がずれるため、戻り値は古い index → 新 index の remap 表 (削除は `None`)。
-/// 削除は降順 `Vec::remove` で行う (`AppData::delete_notes` と同 idiom)。caller は
-/// [`remap_indices`] で `selected_notes` / 新規 winner id を写し替える。
-pub(crate) fn resolve_note_overlaps(notes: &mut Vec<Note>, winners: &[u32]) -> Vec<Option<u32>> {
-    const EPS: f64 = 1e-9;
-    let n = notes.len();
-    // winner index を範囲内・重複除去して正規化 (入力順は保持)。
-    let mut is_winner = vec![false; n];
-    let mut winner_order: Vec<usize> = Vec::new();
-    for &w in winners {
-        let w = w as usize;
-        if w < n && !is_winner[w] {
-            is_winner[w] = true;
-            winner_order.push(w);
-        }
+/// loser には winner を開始の早い順に当てる (結果が content の並び順に依らない)。
+pub(crate) fn resolve_note_overlaps(notes: &mut Vec<Note>, winners: &[u32]) {
+    let winners: HashSet<u32> = winners.iter().copied().collect();
+    // 音程ごとの (winner, loser) の添字。
+    let mut rows: HashMap<u8, (Vec<usize>, Vec<usize>)> = HashMap::new();
+    for (i, n) in notes.iter().enumerate() {
+        let (won, lost) = rows.entry(n.pitch).or_default();
+        if winners.contains(&n.id) { won.push(i) } else { lost.push(i) }
     }
-    let mut deleted = vec![false; n];
-
-    // ---- Phase B: winner 同士の重なり解消 (pitch ごとに start 昇順、後勝ち) ----
-    {
-        let mut by_pitch: std::collections::HashMap<u8, Vec<usize>> =
-            std::collections::HashMap::new();
-        for &w in &winner_order {
-            by_pitch.entry(notes[w].pitch).or_default().push(w);
+    let mut deleted = vec![false; notes.len()];
+    for (mut won, lost) in rows.into_values().filter(|(won, _)| !won.is_empty()) {
+        won.sort_by(|&a, &b| notes[a].start_beat.total_cmp(&notes[b].start_beat));
+        for pair in won.windows(2) {
+            let next_start = notes[pair[1]].start_beat;
+            deleted[pair[0]] = !trim_end(&mut notes[pair[0]], next_start);
         }
-        for group in by_pitch.values_mut() {
-            if group.len() < 2 {
+        won.retain(|&w| !deleted[w]);
+        for w in won {
+            let (start, end) = span(&notes[w]);
+            if end <= start + EPS {
                 continue;
             }
-            group.sort_by(|&a, &b| {
-                notes[a]
-                    .start_beat
-                    .total_cmp(&notes[b].start_beat)
-                    .then(a.cmp(&b))
-            });
-            for i in 0..group.len() - 1 {
-                let a = group[i];
-                let c = group[i + 1];
-                if deleted[a] {
-                    continue;
-                }
-                let a_end = notes[a].start_beat + notes[a].duration_beats;
-                let c_start = notes[c].start_beat;
-                if a_end > c_start + EPS {
-                    let new_dur = c_start - notes[a].start_beat;
-                    if new_dur <= EPS {
-                        deleted[a] = true;
-                    } else {
-                        notes[a].duration_beats = new_dur;
-                    }
-                }
+            for &l in &lost {
+                deleted[l] = deleted[l] || !yield_to(&mut notes[l], (start, end));
             }
         }
     }
-
-    // ---- Phase A: 各 winner が同一ピッチの loser をトリム / 削除 ----
-    for &w in &winner_order {
-        if deleted[w] {
-            continue;
-        }
-        let ws = notes[w].start_beat;
-        let we = ws + notes[w].duration_beats;
-        if we <= ws + EPS {
-            continue;
-        }
-        let p = notes[w].pitch;
-        for b in 0..n {
-            if b == w || is_winner[b] || deleted[b] || notes[b].pitch != p {
-                continue;
-            }
-            let bs = notes[b].start_beat;
-            let be = bs + notes[b].duration_beats;
-            // 重なり無し (隣接 be == ws / bs == we は許容)。
-            if be <= ws + EPS || bs >= we - EPS {
-                continue;
-            }
-            if ws <= bs + EPS && be <= we + EPS {
-                // 完全被覆 → 削除。
-                deleted[b] = true;
-            } else if bs < ws - EPS {
-                // loser が winner より前に始まる → 末尾を winner 開始でトリム
-                // (末尾重なり + 中央挿入 = truncate-not-split)。
-                let new_dur = ws - bs;
-                if new_dur <= EPS {
-                    deleted[b] = true;
-                } else {
-                    notes[b].duration_beats = new_dur;
-                }
-            } else {
-                // loser 先頭が winner に覆われ後半が we を超える → 開始を we へ前送り
-                // して後半を残す (REAPER 流、user 採用)。
-                let new_dur = be - we;
-                if new_dur <= EPS {
-                    deleted[b] = true;
-                } else {
-                    notes[b].start_beat = we;
-                    notes[b].duration_beats = new_dur;
-                }
-            }
-        }
-    }
-
-    // ---- 削除を適用 + remap 表を構築 ----
-    let mut remap: Vec<Option<u32>> = vec![None; n];
-    let mut deleted_before = 0u32;
-    for i in 0..n {
-        if deleted[i] {
-            deleted_before += 1;
-        } else {
-            remap[i] = Some(i as u32 - deleted_before);
-        }
-    }
-    for i in (0..n).rev() {
-        if deleted[i] {
-            notes.remove(i);
-        }
-    }
-    remap
+    let mut dead = deleted.into_iter();
+    notes.retain(|_| !dead.next().unwrap_or(false));
 }
 
-/// [`resolve_note_overlaps`] の remap 表で古い index 列を新 index 列へ写す
-/// (削除されたものは除外)。selected_notes / 新規 winner id の付け替えに使う。
-pub(crate) fn remap_indices(remap: &[Option<u32>], idxs: &[u32]) -> Vec<u32> {
-    idxs.iter()
-        .filter_map(|&i| remap.get(i as usize).copied().flatten())
-        .collect()
+/// 拍の比較の許容差 (隣り合うノートを重なりと見なさない)。
+const EPS: f64 = 1e-9;
+
+fn span(n: &Note) -> (f64, f64) {
+    (n.start_beat, n.start_beat + n.duration_beats)
+}
+
+/// `n` の末尾を `end` までに切る。何も残らなければ `false`。
+fn trim_end(n: &mut Note, end: f64) -> bool {
+    let (start, old_end) = span(n);
+    if old_end <= end + EPS {
+        return true;
+    }
+    n.duration_beats = end - start;
+    n.duration_beats > EPS
+}
+
+/// `loser` を同じ音程の winner の区間から退かせる ([`resolve_note_overlaps`] の規則)。何も残らなければ `false`。
+fn yield_to(loser: &mut Note, (start, end): (f64, f64)) -> bool {
+    let (s, e) = span(loser);
+    // 重なり無し (隣接は許容)。
+    if e <= start + EPS || s >= end - EPS {
+        return true;
+    }
+    if s < start - EPS {
+        return trim_end(loser, start);
+    }
+    // 頭が覆われている: 後半が残るなら winner の終わりから始める。
+    (loser.start_beat, loser.duration_beats) = (end, e - end);
+    loser.duration_beats > EPS
 }

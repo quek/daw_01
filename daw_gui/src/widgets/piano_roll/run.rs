@@ -64,7 +64,6 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             selected,
             shown,
             target,
-            clip_starts,
             clip_origin_beat,
             multi,
             legend_rect,
@@ -82,12 +81,12 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // r.md #127: ボタンを押したまま Esc = ドラッグのキャンセル。 右ドラッグ削除より先に捨てる
         // (Esc のフレームから、隠していたノートを描き直す)。 離したのを取りこぼしたドラッグもここで捨てる。
         cancel::dispatch(ui, wid);
+        // 掴んでいるノートの照合は、右ドラッグ削除が通ったノートを抜く前の一覧で (抜いた分を「消えた」と見ない)。
+        drop_outdated_drags(ui.widget_state(wid), app.cur.song_doc.edit_epoch(), &shown, &widget_notes);
         // r.md #162: 右ドラッグ削除で通ったノートは、このフレームから描画・当たり判定の両方で消す。
-        erase::run(ui, wid, app, &shown, &mut widget_notes, view, grid, style.resize_handle_px);
-        // 押している間に Song / 表示集合が変わった drag は、掴んだ id が別のノートを指しうるので捨てる。
-        drop_stale_drags(ui.widget_state(wid), app, &shown);
+        erase::run(ui, wid, &mut widget_notes, view, grid, style.resize_handle_px);
         let notes: &[Note] = &widget_notes;
-        let selected: &[NoteId] = &selected;
+        let selected: &[NoteKey] = &selected;
         let style: &PianoRollStyle = &style;
         // grid/kbd/ruler/vel_area は build() で一度だけ算出済 (レイアウト SSoT)。scalar は rect から導出。
         let ruler_h = ruler.h;
@@ -128,7 +127,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         // ===== M14 Phase 59 / daw_01 #017: 歌詞 inline 編集 mode =====
         // Frame 開始時、lyric_editing が selected と sync しているか defensive check。
         // 編集対象 note が消失したら自動で None に戻す (note 削除等のため)。
-        let mut lyric_editing: Option<NoteId> = {
+        let mut lyric_editing: Option<NoteKey> = {
             let state: &mut PianoRollState = ui.widget_state(wid);
             if let Some(eid) = state.lyric_editing
                 && !notes.iter().any(|n| n.id == eid)
@@ -202,19 +201,14 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             && let Some((hit_id, kind)) =
                 note_hit(notes, view, grid, px, py, style.resize_handle_px)
         {
-            let drag_ids: Vec<NoteId> = if selected.contains(&hit_id) {
-                selected.to_vec()
-            } else {
-                vec![hit_id]
-            };
-            let anchors = note_drag::drag_anchors(app, &shown, notes, &drag_ids, hit_id, &clip_starts);
+            let ids = if selected.contains(&hit_id) { selected } else { std::slice::from_ref(&hit_id) };
+            let anchors = note_drag::drag_anchors(app, notes, ids, hit_id);
             if !anchors.is_empty() {
                 let press_alt = pointer.modifiers.alt;
                 let press_ctrl = pointer.modifiers.ctrl;
                 let press_shift = pointer.modifiers.shift;
                 let state: &mut PianoRollState = ui.widget_state(wid);
                 state.note_drag = Some(NoteDragSession {
-                    stamp: IdStamp::of(app, &shown),
                     kind,
                     anchor_mouse: (px, py),
                     anchors,
@@ -254,7 +248,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             && vel_h > 0.0
             && ui.widget_state::<PianoRollState>(wid).note_drag.is_none()
             && let Some(at) = pointer.pos.filter(|&(px, py)| lane.outer().contains(px, py))
-            && let Some(mut session) = lane.press(visible, notes, selected, view, style, at, IdStamp::of(app, &shown))
+            && let Some(mut session) = lane.press(visible, notes, selected, view, style, at)
         {
             let double = ui.take_double_click_press_in_rect(lane.outer()).is_some();
             let state: &mut PianoRollState = ui.widget_state(wid);
@@ -946,7 +940,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
         let visible_owned: Vec<Note> = visible.to_vec();
         let style_copy = *style;
         // selected は heavy 内 borrow 不可なので Vec を所有権渡しで closure に取り込む
-        let selected_set: HashSet<NoteId> = selected.iter().copied().collect();
+        let selected_set: HashSet<NoteKey> = selected.iter().copied().collect();
         let drag_overlay_clone = drag_overlay.clone();
         // `docs/plan_daw_screen_mv.md` P6: 歌詞の本文の漢字 (ノートの上に添える)。
         let kanji = super::kanji::kanji_labels(app, &shown);
@@ -1048,7 +1042,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                     &selected_set,
                     view,
                     &style_copy,
-                    lane_drag_overlay.as_ref().map(|(kind, ids, v)| (*kind, ids.as_slice(), *v)),
+                    lane_drag_overlay.as_ref().map(|(kind, ids, v)| (*kind, ids, *v)),
                 );
             }
             // selection overlay (note の上、lyric の下)
@@ -1211,28 +1205,12 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             }));
         }
 
-        if !editing_mode && ui.take_shortcut("delete") && !selected.is_empty() {
-            let sel_set: HashSet<NoteId> = selected.iter().copied().collect();
-            let ids: Vec<u32> = notes.iter().filter(|n| sel_set.contains(&n.id)).map(|n| n.id).collect();
-            if !ids.is_empty() {
-                ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                    app.handle_event(AppEvent::SetNoteSelection(ids.clone()));
-                    app.handle_event(AppEvent::DeleteSelectedNotes);
-                }));
-            }
-        }
-
         // ----- pending click → selection 切替 (Edit 発行のみ、外部 selected は frame 末で apply 後に反映) -----
         if let Some(((cx, cy), click_ctrl, click_shift)) = pending_click {
-            let prev: Vec<NoteId> = selected.to_vec();
-            // r.md #35: note click も全選択面共通の `SelectModifier` に統一
-            // (`docs/plan_selection_modifiers.md` §3)。 無修飾 = Single / Ctrl = Toggle /
-            // Shift = RangeFromAnchor (= 音程 × 時間の長方形ブロック)。
-            // 旧実装は shift しか見ておらず Ctrl が素通りして **Ctrl+click が無条件置換** になり、
-            // Shift+click は 3 経路すべてで弾かれて **無反応** だった。
-            //
-            // アンカーは `SelectionState.note_anchor` が所有する (SSoT)。 clip / track と同じく
-            // Edit closure 内で apply 時に読む。
+            // r.md #35: note click も全選択面共通の `SelectModifier` で読む (`docs/plan_selection_modifiers.md` §3)。
+            // 選択の SSoT は範囲 1 本なので、修飾キーの意味は 2 つだけ: 無修飾 = そのノートだけ / Ctrl・Shift =
+            // 外接まで広げる (`docs/plan_range_selection.md` §3.1、アレンジャーの clip click と同規則)。
+            // ロック中のクリップのノートには当たらない (`note_hit`)。
             let hit = if grid.contains(cx, cy) {
                 note_hit(notes, view, grid, cx, cy, style.resize_handle_px)
             } else {
@@ -1240,20 +1218,13 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
             };
             let modifier = SelectModifier::from_modifiers(click_shift, click_ctrl);
             if let Some((hit_id, _)) = hit {
-                // 範囲用の全 note (行 = pitch / 時間 = start〜end)。 lock された clip の note は
-                // marquee と同じく範囲選択からも除外する (`note_hit` も locked を弾くので
-                // hit 自身が locked になることはない)。 表は Shift のときだけ組む (無修飾 /
-                // Ctrl の click ごとに全 note を走査するのは無駄)。
-                // 選択の SSoT は範囲 1 本なので、修飾キーの意味は 2 つだけ:
-                // 無修飾 = そのノートだけ / Ctrl・Shift = 外接まで広げる
-                // (`docs/plan_range_selection.md` §3.1、アレンジャーの clip click と同規則)。
                 let additive = modifier != SelectModifier::Single;
                 ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                     app.handle_event(AppEvent::SelectNote { note: hit_id, additive });
                 }));
                 response.selection_changed = true;
-            } else if !prev.is_empty() {
-                // grid の空白 click → 選択クリア + アンカー破棄 (旧挙動と同じ)。
+            } else if !selected.is_empty() {
+                // grid の空白 click → 選択クリア。
                 ui.push_edit(Edit::mutate(|app: &mut AppData| {
                     app.handle_event(AppEvent::SetNoteSelection(Vec::new()));
                 }));
@@ -1287,9 +1258,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
 
         // ----- note_create release → Add 発行 (作成 + 長さ確定を 1 undo step に) -----
         // overlay と同じ `note_create_geometry` で長さを確定 (描画と commit の一致)。 ドラッグせず
-        // 即放しなら既定長、 ドラッグしていれば pointer 追従長。 id=0 placeholder (caller が採番)。
-        // daw_01 は `n.len_beats` を尊重して AddNote { duration } に変換する (旧: last_note_duration_beats
-        // 固定だったのを #82 で n.len_beats へ)。 pitch は press 時に確定済み。
+        // 即放しなら既定長、 ドラッグしていれば pointer 追従長。 pitch は press 時に確定済み。
         if let Some(nc) = note_create_release {
             let (start_beat, len_beats, pitch) =
                 note_create_geometry(&nc, view, beat_per_px, zoom_x_px_per_beat);
@@ -1413,7 +1382,7 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                         let target_count = morae.len().max(1);
                         let target_ids =
                             collect_next_notes_for_lyric(notes, edit_id, target_count);
-                        let mut updates: Vec<(NoteId, Option<String>)> =
+                        let mut updates: Vec<(NoteKey, Option<String>)> =
                             Vec::with_capacity(target_ids.len());
                         for (i, nid) in target_ids.iter().enumerate() {
                             let lyric = morae.get(i).cloned().filter(|s| !s.is_empty());
@@ -1423,9 +1392,9 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                         response.lyric_overflow_morae =
                             morae.len().saturating_sub(target_ids.len());
                         if !updates.is_empty() {
-                            // id は packed note id (所属クリップは handler が decode する。歌詞分配は 1 batch = 1 undo)。
+                            // 歌詞分配は 1 batch = 1 undo。
                             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                                app.handle_event(AppEvent::SetNoteLyrics(updates.clone()));
+                                app.handle_event(AppEvent::SetNoteLyrics(updates));
                             }));
                         }
                         if resp.committed {
@@ -1523,10 +1492,8 @@ pub fn piano_roll(app: &AppData, ui: &mut Ui<'_, AppData>, area: Rect) -> PianoR
                 app.cur.peph.pianoroll_hover_beat_song_raw = hover_beat_song_raw;
             }));
         }
-        // q キー用に、ポインタ直下の note id (packed、selected_notes と同空間) を毎フレーム mirror。
-        let hover_note: Option<u32> = ui.pointer().pos.and_then(|(px, py)| {
-            note_hit(notes, view, grid, px, py, style.resize_handle_px).map(|(id, _)| id)
-        });
+        // q キー用に、ポインタ直下のノートを毎フレーム mirror。
+        let hover_note = response.hovered_note_id;
         if app.cur.peph.pianoroll_hover_note != hover_note {
             ui.push_edit(Edit::mutate(move |app: &mut AppData| {
                 app.cur.peph.pianoroll_hover_note = hover_note;
@@ -1637,7 +1604,9 @@ fn fold_piano_roll_note_hash(notes: &[Note]) -> u64 {
     const PRIME: u64 = 0x100_0000_01B3; // FNV-1a 64bit prime
     let mut h: u64 = 0xCBF2_9CE4_8422_2325; // FNV-1a 64bit offset basis
     for n in notes {
-        h ^= u64::from(n.id);
+        h ^= (u64::from(n.id.clip.track_id) << 32) | u64::from(n.id.clip.clip_id);
+        h = h.wrapping_mul(PRIME);
+        h ^= u64::from(n.id.note);
         h = h.wrapping_mul(PRIME);
         h ^= n.start_beat.to_bits();
         h = h.wrapping_mul(PRIME);

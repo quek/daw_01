@@ -13,10 +13,6 @@ pub struct SelectionState {
     /// 「レーン」 は面ごとに読み替える — アレンジャーはトラック行 /
     /// オートメーションレーン行、 ピアノロールは鍵盤行、 オーディオエディタは波形行。
     pub time: Option<common::model::TimeSelection>,
-    /// Shift+クリックで範囲を伸縮するときの基点 (拍)。 無修飾 click / Ctrl+click で
-    /// 更新し、 Shift+click では更新しない (= 同じ基点から繰り返し伸縮できる)。
-    /// 面ごとに 9 本あったアンカーはこの 1 本に畳まれた。
-    pub range_anchor: Option<f64>,
     /// ランチャー (セッション) のセル選択。 **グリッドに時間軸が無いので範囲では
     /// 表せない**唯一の「オブジェクト選択」。 session-only。
     ///

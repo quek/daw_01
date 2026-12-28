@@ -432,45 +432,24 @@ impl Default for ClipContent {
 }
 
 impl ClipContent {
-    /// v29: 要素 (note / audio event / automation point) の安定 id を採番
-    /// する。 sentinel (0) のみ上書き、 既存非 0 id は counter を bump する
-    /// だけ。 Video / Image の event は選択集合を持たないため対象外 (字幕は要素の列そのものを持たない)。
+    /// v29: 要素 (note / audio event / automation point) の安定 id を採番する。未採番 (0) と **重複 id** を振り直し、
+    /// ほかの id は変えない — 重複を残すと、id で引く編集がどちらの要素を指すか決まらない (device id と同じ規則)。
+    /// Video / Image の event は選択集合を持たないため対象外 (字幕は要素の列そのものを持たない)。
     pub fn ensure_element_ids(&mut self) {
-        fn alloc(id: &mut u32, next: &mut u32) {
-            if *id == 0 {
-                let new_id = (*next).max(1);
-                *next = new_id + 1;
-                *id = new_id;
-            } else if *id >= *next {
-                *next = *id + 1;
+        let (ids, next): (Vec<&mut u32>, &mut u32) = match self {
+            ClipContent::Midi(m) => (m.notes.iter_mut().map(|n| &mut n.id).collect(), &mut m.next_note_id),
+            ClipContent::Audio(a) => (a.events.iter_mut().map(|e| &mut e.id).collect(), &mut a.next_event_id),
+            ClipContent::Automation(a) => (a.points.iter_mut().map(|p| &mut p.id).collect(), &mut a.next_point_id),
+            ClipContent::Video(_) | ClipContent::Image(_) | ClipContent::Text(_) => return,
+        };
+        // 振る前に「既存の最大 id + 1」まで進める (counter が遅れているファイルで、振った id が実在の要素と重ならない)。
+        let max = ids.iter().map(|id| **id).max().unwrap_or(0);
+        *next = (*next).max(max.saturating_add(1));
+        let mut seen = std::collections::HashSet::with_capacity(ids.len());
+        for id in ids {
+            if *id == 0 || !seen.insert(*id) {
+                *id = super::ids::take_next_id(next);
             }
-        }
-        match self {
-            ClipContent::Midi(m) => {
-                for n in &mut m.notes {
-                    alloc(&mut n.id, &mut m.next_note_id);
-                }
-                if m.next_note_id == 0 {
-                    m.next_note_id = 1;
-                }
-            }
-            ClipContent::Audio(a) => {
-                for e in &mut a.events {
-                    alloc(&mut e.id, &mut a.next_event_id);
-                }
-                if a.next_event_id == 0 {
-                    a.next_event_id = 1;
-                }
-            }
-            ClipContent::Automation(a) => {
-                for p in &mut a.points {
-                    alloc(&mut p.id, &mut a.next_point_id);
-                }
-                if a.next_point_id == 0 {
-                    a.next_point_id = 1;
-                }
-            }
-            ClipContent::Video(_) | ClipContent::Image(_) | ClipContent::Text(_) => {}
         }
     }
 

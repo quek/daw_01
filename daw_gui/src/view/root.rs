@@ -1337,7 +1337,7 @@ mod tests {
     use daw_ui_renderer::Scene;
     use tokio::sync::mpsc;
 
-    use crate::app::ClipKey;
+    use crate::app::{ClipKey, NoteKey};
     use crate::dispatcher::{
         BackgroundDispatcher, JobDispatcher, NoopJobDispatcher, RecordingDispatcher,
     };
@@ -1495,6 +1495,9 @@ mod tests {
         assert!(!app.cur.view.look.panels.arrangement_hidden(), "クリップを開いてもアレンジは見えたまま");
     }
 
+    /// [`app_with_selected_note`] が選んでいるノート。
+    const SELECTED_NOTE: NoteKey = NoteKey { clip: ClipKey { track_id: 1, clip_id: 10 }, note: 1 };
+
     /// note を 1 つ持つ MIDI クリップを 1 本置き、その note を選択した状態にする。
     fn app_with_selected_note(start_beat: f64) -> AppData {
         let mut app = build_app();
@@ -1505,12 +1508,14 @@ mod tests {
                 cid,
                 common::model::ClipContent::Midi(common::model::MidiContent {
                     notes: vec![common::model::Note {
+                        id: SELECTED_NOTE.note,
                         pitch: 60,
                         start_beat,
                         duration_beats: 1.0,
                         velocity: 100,
                         ..common::model::Note::default()
                     }],
+                    next_note_id: SELECTED_NOTE.note + 1,
                     ..common::model::MidiContent::default()
                 }),
             );
@@ -1525,11 +1530,10 @@ mod tests {
                 }];
             }));
         });
-        let key = common::model::ClipKey { track_id: 1, clip_id: 10 };
-        app.set_clip_selection(vec![key]);
+        app.set_clip_selection(vec![SELECTED_NOTE.clip]);
         app.cur.view.pianoroll_snap_enabled = true;
         app.cur.view.pianoroll_snap_choice = crate::view::snap::CHOICE_PIANOROLL_DEFAULT; // 1/16
-        app.handle_event(AppEvent::SetNoteSelection(vec![AppData::pack_note_id(0, 0)]));
+        app.handle_event(AppEvent::SetNoteSelection(vec![SELECTED_NOTE]));
         app
     }
 
@@ -1705,7 +1709,7 @@ mod tests {
 
         // 点を選んだ後にノートを選び直す → ノートだけ。
         app.handle_event(AppEvent::SelectAutomationPoints { prev: Vec::new(), next: vec![point] });
-        app.handle_event(AppEvent::SetNoteSelection(vec![AppData::pack_note_id(0, 0)]));
+        app.handle_event(AppEvent::SetNoteSelection(vec![SELECTED_NOTE]));
         dispatch_arrow(&mut app, PhysicalKey::Char('U'), ctrl, 1);
         assert!((note_start(&app) - 4.0).abs() < 1e-9, "ノートは 1 拍の格子へ: {}", note_start(&app));
         assert!((point_time(&app) - 4.6).abs() < 1e-9, "点は動かない");
@@ -1739,7 +1743,7 @@ mod tests {
         dispatch_escape(&mut app);
         assert_eq!(
             app.selected_note_ids(),
-            vec![AppData::pack_note_id(0, 0)],
+            vec![SELECTED_NOTE],
             "歌詞編集中の Esc は global dispatch で消費されず note 選択は維持される",
         );
     }
@@ -1748,10 +1752,9 @@ mod tests {
     /// note 選択を解除する (既存挙動を壊していない)。
     #[test]
     fn escape_clears_note_selection_when_not_lyric_editing() {
-        let mut app = build_app();
+        let mut app = app_with_selected_note(4.0);
         app.show_editor_tab(common::model::EditorTab::Clip);
         app.cur.peph.piano_roll_lyric_editing = false; // 非編集
-        app.handle_event(AppEvent::SetNoteSelection(vec![1]));
         dispatch_escape(&mut app);
         assert!(
             app.selected_note_ids().is_empty(),
@@ -1786,7 +1789,7 @@ mod tests {
         assert!(!app.ui_ephemeral.resource_panel_open, "Esc は開いている詳細パネルを閉じる");
         assert_eq!(
             app.selected_note_ids(),
-            vec![AppData::pack_note_id(0, 0)],
+            vec![SELECTED_NOTE],
             "パネルを閉じる Esc は選択を解除しない",
         );
     }
@@ -1802,7 +1805,7 @@ mod tests {
         assert!(!app.ui_prefs.settings_open, "Esc は開いている設定 window を閉じる");
         assert_eq!(
             app.selected_note_ids(),
-            vec![AppData::pack_note_id(0, 0)],
+            vec![SELECTED_NOTE],
             "設定 window を閉じる Esc は選択を解除しない",
         );
     }

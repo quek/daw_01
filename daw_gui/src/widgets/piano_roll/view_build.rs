@@ -14,11 +14,11 @@ use std::sync::Arc;
 
 use daw_ui_renderer::Rect;
 
-use crate::app::{AppData, ClipKey};
+use crate::app::{AppData, ClipKey, NoteKey};
 use crate::view::snap;
 use crate::view::track_color;
 
-use super::{KeyNames, LoopOwner, Note, NoteId, NoteStyle, PianoRollStyle, PianoRollView};
+use super::{KeyNames, LoopOwner, Note, NoteStyle, PianoRollStyle, PianoRollView};
 
 /// 鍵盤レーンの幅 (px)。
 pub(super) const KEYBOARD_W: f32 = 56.0;
@@ -49,12 +49,9 @@ pub(super) struct PrContent {
     pub notes: Vec<Note>,
     pub view: PianoRollView,
     pub style: PianoRollStyle,
-    pub selected: Vec<NoteId>,
+    pub selected: Vec<NoteKey>,
     pub shown: Vec<ClipKey>,
     pub target: ClipKey,
-    /// 各表示クリップ (clip_slot 順) の **content 原点** の song-absolute 拍
-    /// (per-note offset で content-local へ戻す。r.md #44)。
-    pub clip_starts: Vec<f64>,
     /// 対象 (target) クリップの **content 原点** の song-absolute 拍。
     /// note の song ⇄ content 変換はこれ 1 本 (`clip.start_beat` ではない)。
     pub clip_origin_beat: f64,
@@ -99,7 +96,7 @@ pub(super) fn build(
 
     // 選択された MIDI クリップを全部同時表示。対象 (target) = 新規ノート所属先・凡例の強調行。
     let shown = app.shown_pianoroll_clips();
-    let Some(target) = app.pianoroll_target_clip() else {
+    let Some(target) = app.pianoroll_target_in(&shown) else {
         return BuiltPianoRoll { toolbar_rect, body_full, content: None };
     };
 
@@ -231,16 +228,8 @@ pub(super) fn build(
         default_note_len_beats: app.cur.view.last_note_duration_beats,
     };
 
-    // 各表示クリップ (clip_slot 順) の song-absolute 開始拍。emit が widget の song-absolute
-    // 座標を「その note の所属クリップの clip-local」へ戻す (per-note offset) のに使う。
-    let clip_starts: Vec<f64> = shown
-        .iter()
-        // r.md #44: emit の逆変換も content 原点基準 (note は content-local)。
-        .map(|r| app.clip_start_beat_of(*r))
-        .collect();
-
-    let selected: Vec<NoteId> = app.selected_note_ids();
-    let harmony = super::harmony::Harmony::build(app, &notes, &shown, view);
+    let selected = app.selected_note_ids();
+    let harmony = super::harmony::Harmony::build(app, &shown, view);
 
     BuiltPianoRoll {
         toolbar_rect,
@@ -252,7 +241,6 @@ pub(super) fn build(
             selected,
             shown,
             target,
-            clip_starts,
             clip_origin_beat,
             multi,
             legend_rect,
@@ -283,14 +271,14 @@ pub(crate) fn key_names_device(app: &AppData, track_id: u32) -> Option<u64> {
 
 /// 表示対象クリップ群 (`shown`) の note を **すべて** `super::Note` に変換する。
 ///
-/// 各 note の id は packed global id (`AppData::pack_note_id(clip_slot, index)`) で複数クリップでも
-/// 衝突しない。**色はそのクリップが乗っている _トラック_ の実効色** (`effective_track_color`、凡例が
-/// トラック単位なのでノートもトラック色)、非対象 _トラック_ のノートは `dimmed`、ロック中トラックの
-/// ノートは `locked` (widget 側で hit-test 除外)。`target_track` = 編集対象クリップのトラック index。
+/// 各 note の id は [`NoteKey`] (見せているクリップ + `Note::id`) なので複数クリップでも衝突しない。
+/// **色はそのクリップが乗っている _トラック_ の実効色** (`effective_track_color`、凡例がトラック単位なので
+/// ノートもトラック色)、非対象 _トラック_ のノートは `dimmed`、ロック中トラックのノートは `locked`
+/// (widget 側で hit-test 除外)。`target_track` = 編集対象クリップのトラックの id。
 /// v6 linked clip の notes は `Song.clip_contents` 経由で lookup する。
 pub(super) fn build_widget_notes(app: &AppData, shown: &[ClipKey], target_track: Option<u32>) -> Vec<Note> {
     let mut out: Vec<Note> = Vec::new();
-    for (clip_slot, &r) in shown.iter().enumerate() {
+    for &r in shown {
         let Some(track) = app.cur.song_doc.song().track_by_id(r.track_id) else {
             continue;
         };
@@ -307,9 +295,9 @@ pub(super) fn build_widget_notes(app: &AppData, shown: &[ClipKey], target_track:
         let clip_start = app.clip_start_beat_of(r);
         // r.md #163: 発音確率は歌唱トラック (事前合成) には効かないので、そのノートは `None` (印もレーンも出さない)。
         let probability_applies = !track.is_voicevox_vocal();
-        for (i, n) in app.cur.song_doc.song().clip_notes(clip).iter().enumerate() {
+        for n in app.cur.song_doc.song().clip_notes(clip) {
             out.push(Note {
-                id: AppData::pack_note_id(clip_slot, i),
+                id: NoteKey { clip: r, note: n.id },
                 // song-absolute 化: clip-local note + clip 開始位置。
                 start_beat: n.start_beat + clip_start,
                 len_beats: n.duration_beats,
@@ -323,13 +311,8 @@ pub(super) fn build_widget_notes(app: &AppData, shown: &[ClipKey], target_track:
         }
     }
     // widget の `note_hit` は note が start_beat 昇順ソート済を仮定して二分探索する。
-    // 複数クリップは時間的に交錯するので、id を保ったまま (start_beat, id) で安定ソートする。
-    out.sort_by(|a, b| {
-        a.start_beat
-            .partial_cmp(&b.start_beat)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.id.cmp(&b.id))
-    });
+    // 複数クリップは時間的に交錯する。同じ拍のノートは積んだ順 (表示順 × content の中の並び順) のまま。
+    out.sort_by(|a, b| a.start_beat.total_cmp(&b.start_beat));
     out
 }
 

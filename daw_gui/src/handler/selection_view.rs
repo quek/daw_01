@@ -1,11 +1,13 @@
-//! handler::selection_view — clip/note 選択 + view state + arrange follow/zoom + piano-roll id 変換
+//! handler::selection_view — clip/note 選択 + view state + arrange follow/zoom + ノート編集の口
 //!
 //! app.rs から機械分割した `impl AppData` メソッド群 (挙動は元と同一)。
+use super::note_selection::group_by_rep;
 use crate::state::*;
 use crate::app_types::*;
 use crate::event::AppEvent;
 use crate::event_device::DeviceEvent;
 use crate::event_launcher::LauncherEvent;
+use crate::note_ops::{edit_notes, resolve_note_overlaps};
 use common::model::Note;
 
 /// 生きているクリップ 1 本: 住所と、その持ち主のトラック / クリップ本体 (歩いたときに引いたもの。引き直さない)。
@@ -72,7 +74,7 @@ impl AppData {
             && !self.selected_audio_event_indices().is_empty();
         // 面は範囲のレーン種別が持つ (`time_selection_surface`)。
         let time_face = self.time_selection_surface();
-        let notes = time_face == Some(S::Notes) && !self.selected_note_ids().is_empty();
+        let notes = time_face == Some(S::Notes) && self.selected_notes().next().is_some();
         // **見えている点だけ。** タブを隠したセルの点や消えたクリップの点を面として生かすと、
         // 見えないものを Delete / Cut が消す (下の `cells` と同じ理由で実在も見る)。
         let points = self.selected_automation_points_displayed();
@@ -302,7 +304,6 @@ impl AppData {
         });
         if sel.lanes.is_empty() {
             self.cur.selection.time = None;
-            self.cur.selection.range_anchor = None;
         }
     }
 
@@ -682,7 +683,6 @@ impl AppData {
     ///
     /// 範囲が部分的にしか掛かっていないクリップも**表示する** — 範囲でノートを
     /// 編集する用途 (Live §10.8.3 の multi-clip editing) がそこで成立する。
-    /// **この順序が packed note id の `clip_slot` の SSoT** (`decode_note_id` と必ず一致させる)。
     #[must_use]
     pub fn shown_pianoroll_clips(&self) -> Vec<ClipKey> {
         // トラック行 / セルから拾ったクリップに加えて、**鍵盤行が直接指しているクリップ**も
@@ -690,8 +690,11 @@ impl AppData {
         // 「ノートを選んだ瞬間にピアノロールが空になる」。
         let mut out = self.selected_clip_refs();
         if let Some(sel) = self.cur.selection.time.as_ref() {
+            // 鍵盤行はクリップごとに続けて並ぶ (1 クリップで最大 128 行) ので、直前と同じクリップは調べ直さない。
+            let mut last = None;
             for lane in &sel.lanes {
                 if let common::model::LaneRef::KeyTrack { clip, .. } = lane
+                    && last.replace(*clip) != Some(*clip)
                     && !out.contains(clip)
                     && self.live_clip_key(*clip).is_some()
                 {
@@ -707,9 +710,6 @@ impl AppData {
     /// focus ヒント (`ui_ephemeral.pianoroll_focus_clip`) が表示集合に含まれていれば
     /// それを、含まれなければ**範囲の先頭に最も近い**表示クリップを返す。
     /// 表示 MIDI クリップが無いときは `None`。
-    /// **target を切り替えても `shown_pianoroll_clips` の順序 (= packed id の clip_slot) は
-    /// 変わらない** ので、target 変更で `selected_notes` を clear する必要はない (anchor の
-    /// ポインタが動くだけ)。
     #[must_use]
     pub fn pianoroll_target_clip(&self) -> Option<ClipKey> {
         self.pianoroll_target_in(&self.shown_pianoroll_clips())
@@ -725,80 +725,16 @@ impl AppData {
         shown.first().copied()
     }
 
-    /// piano_roll widget へ渡す **グローバル note id**。
-    /// 上位 8 bit = `clip_slot` (`shown_pianoroll_clips()` 内の位置 0..=255)、
-    /// 下位 24 bit = clip 内 note index (0..=16M)。複数クリップ重畳表示で id 衝突を防ぐ。
-    #[must_use]
-    pub fn pack_note_id(clip_slot: usize, note_index: usize) -> u32 {
-        ((clip_slot as u32) << 24) | (note_index as u32 & 0x00FF_FFFF)
-    }
-
-    /// packed note id の上位 8 bit (= clip_slot) だけを取り出す。view 層が
-    /// song-absolute → clip-local 変換で「その note の所属クリップ」を引くのに使う
-    /// (bit レイアウトを `pack_note_id` と 1 箇所に集約する)。
-    #[must_use]
-    pub fn note_id_clip_slot(id: u32) -> usize {
-        (id >> 24) as usize
-    }
-
-    /// packed note id の下位 24 bit (= clip 内 note index)。
-    #[must_use]
-    pub fn note_id_local_index(id: u32) -> usize {
-        (id & 0x00FF_FFFF) as usize
-    }
-
-    /// `resolve_note_overlaps` がクリップ `slot` の content に返した remap を、packed な
-    /// `selected_notes` のうち **その content を見せている全クリップ** の部分にだけ適用する
-    /// (linked clip を同時に表示していれば、そちらの packed id も同じ content の index なので
-    /// 一緒に写す。 別の content は不変)。
-    /// `remap[old_local] = Some(new_local)` は追従、None / 範囲外は選択から落とす。
-    /// `prev` は **編集前** に読んだ選択 (packed id)。 選択は範囲からの導出なので、
-    /// ノートが動いた後に読むと「動く前の範囲」で解決してしまい、移動・移調のたびに
-    /// 選択が外れる。 呼び出し側が編集の前に捕まえて渡すこと。
-    pub(crate) fn remap_packed_selection_for_clip(
-        &mut self,
-        slot: usize,
-        remap: &[Option<u32>],
-        prev: &[u32],
-    ) {
-        let out = {
-            let shown = self.shown_pianoroll_clips();
-            let song = self.cur.song_doc.song();
-            let content_of =
-                |s: usize| shown.get(s).and_then(|k| song.clip_by_key(*k)).map(|c| c.content_id);
-            let edited = content_of(slot);
-            let mut out = Vec::with_capacity(prev.len());
-            for &packed in prev {
-                let s = Self::note_id_clip_slot(packed);
-                if edited.is_some() && content_of(s) == edited {
-                    let local = Self::note_id_local_index(packed);
-                    if let Some(Some(new_local)) = remap.get(local) {
-                        out.push(Self::pack_note_id(s, *new_local as usize));
-                    }
-                } else {
-                    out.push(packed);
-                }
+    /// クリップ `r` の content のノートを書き換え (`edits` = `(ノートの id, 値)` を `set` で書く)、書いたノートを勝者として
+    /// 同じ音程の重なりを解消する ([`resolve_note_overlaps`])。複数クリップのノート編集の共通の書き込み口
+    /// (選択の追従は [`Self::keep_note_selection`])。
+    pub(crate) fn edit_clip_notes<T>(&mut self, r: ClipKey, edits: Vec<(u32, T)>, set: impl FnMut(&mut Note, T)) {
+        self.edit_song(move |song| {
+            if let Some(notes) = song.notes_in_clip_mut(r) {
+                let written = edit_notes(notes, edits, set);
+                resolve_note_overlaps(notes, &written);
             }
-            out
-        };
-        self.set_note_selection(&(out));
-    }
-
-    /// クリップ `slot` (= `r`) の notes に `f` を適用 (local index ベースで編集し、
-    /// 重なり解決の勝者にする local index 群を返す) → `resolve_note_overlaps` で同ピッチ
-    /// 重なりを解消 → packed `selected_notes` の当該クリップ部分を remap、という複数クリップ
-    /// note 編集の共通基盤。snap 等の immutable 計算は呼び出し側で済ませて `f` に閉じ込める。
-    pub(crate) fn edit_clip_notes(&mut self, slot: usize, r: ClipKey, f: impl FnOnce(&mut Vec<Note>) -> Vec<u32>) {
-        // **編集前**の選択を捕まえてから編集する (`remap_packed_selection_for_clip` の doc)。
-        let prev = self.selected_note_ids();
-        let Some(Some(remap)) = self.edit_song(move |song| {
-            let notes = song.notes_in_clip_mut(r)?;
-            let winners = f(notes);
-            Some(resolve_note_overlaps(notes, &winners))
-        }) else {
-            return;
-        };
-        self.remap_packed_selection_for_clip(slot, &remap, &prev);
+        });
     }
 
     /// クリップの **content 原点** の song-absolute 拍。content-local note ⇄
@@ -813,66 +749,32 @@ impl AppData {
         self.cur.song_doc.song().editor_origin_beat(r)
     }
 
-    /// packed note id を持つ `entries` を **所属 content ごと** にグルーピングし、各 content で
-    /// `per_clip(self, slot, ClipKey, &[(local_index, payload)])` を **1 回だけ** 呼ぶ。
-    /// 範囲外 slot / ロック中クリップの entry は飛ばす (ロックは widget が hit 除外済だが二重防御)。
+    /// `entries` を **所属 content ごと** に束ね、各 content で
+    /// `per_clip(self, ClipKey, [(ノートの id, payload)])` を **1 回だけ** 呼ぶ。
+    /// 消えたノート / ロック中クリップの entry は飛ばす (ロックは widget が hit 除外済だが二重防御)。
     /// payload は handler ごとに異なる (移動=(beat,pitch)、リサイズ=(beat,len)、velocity=u8、
-    /// 削除/複製=`()` 等)。複数クリップ note 編集 handler の共通ディスパッチ。
+    /// ミュート=`()` 等)。複数クリップ note 編集 handler の共通ディスパッチ。
     ///
-    /// **content 単位なのが要点** ([`Self::resolve_note_entries`])。 slot 単位で回すと linked
-    /// clip を同時に表示したとき同じ content に編集が 2 回走り、1 回目の削除 / 並べ替えで index が
-    /// ずれた後に 2 回目が**別のノート**を消す / 動かす / 結合する。 ここで content ごとに 1 回へ
-    /// 畳み、同じノートの重複 entry は先に来たものを採る。 `slot` / `ClipKey` はその content を
-    /// 見せている最小の slot (= 座標系の代表)。 slot 昇順で適用する。
+    /// **content 単位なのが要点** ([`Self::resolve_note_entries`])。 クリップ単位で回すと linked
+    /// clip を同時に表示したとき同じノートに編集が 2 回当たる (複製なら 2 つできる)。 ここで content ごとに
+    /// 1 回へ畳み、同じノートの重複 entry は先に来たものを採る。 `ClipKey` はその content の代表
+    /// (= 座標系の代表)。 表示順に適用する。
     pub(crate) fn for_each_note_clip_group<T>(
         &mut self,
-        entries: impl IntoIterator<Item = (u32, T)>,
-        mut per_clip: impl FnMut(&mut Self, usize, ClipKey, &[(usize, T)]),
+        entries: impl IntoIterator<Item = (NoteKey, T)>,
+        mut per_clip: impl FnMut(&mut Self, ClipKey, Vec<(u32, T)>),
     ) {
         let shown = self.shown_pianoroll_clips();
-        let mut groups: std::collections::BTreeMap<usize, Vec<(usize, T)>> =
-            std::collections::BTreeMap::new();
-        let mut seen: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
-        for e in self.resolve_note_entries(&shown, entries) {
-            if seen.insert((e.rep_slot, e.local)) {
-                groups.entry(e.rep_slot).or_default().push((e.local, e.payload));
-            }
+        let entries = self.resolve_note_entries(&shown, entries);
+        let mut groups: Vec<(ClipKey, Vec<(u32, T)>)> = Vec::new();
+        for (rep, group) in group_by_rep(&shown, entries) {
+            let mut seen = std::collections::HashSet::new();
+            let items = group.into_iter().map(|e| (e.at.key.note, e.payload)).filter(|(id, _)| seen.insert(*id));
+            groups.push((rep, items.collect()));
         }
-        for (slot, items) in groups {
-            per_clip(self, slot, shown[slot], &items);
+        for (rep, items) in groups {
+            per_clip(self, rep, items);
         }
-    }
-
-    /// packed note id を `(ClipKey, clip 内 index)` に分解。`shown` は
-    /// `shown_pianoroll_clips()` の結果 (呼び出し側で 1 度作って使い回す)。`clip_slot` が
-    /// 範囲外なら `None`。
-    #[must_use]
-    pub fn decode_note_id_in(shown: &[ClipKey], id: u32) -> Option<(ClipKey, usize)> {
-        let clip_slot = (id >> 24) as usize;
-        let note_index = (id & 0x00FF_FFFF) as usize;
-        shown.get(clip_slot).copied().map(|r| (r, note_index))
-    }
-
-    /// 単発デコード (内部で `shown_pianoroll_clips()` を 1 度計算)。多数の id を
-    /// 捌くハンドラでは `shown` を 1 度作って `decode_note_id_in` を使う (再計算を避ける)。
-    #[must_use]
-    pub fn decode_note_id(&self, id: u32) -> Option<(ClipKey, usize)> {
-        Self::decode_note_id_in(&self.shown_pianoroll_clips(), id)
-    }
-
-    /// クリップ `r` 内の local note index 群を、現在の表示集合 (`shown_pianoroll_clips`)
-    /// における **packed note id** に変換する。新規ノート (add / paste / step 入力) の結果選択を
-    /// packed 化する共通基盤。`r` が表示集合に無ければ slot 0 (= 単一表示と byte 互換) に倒す。
-    pub(crate) fn pack_clip_selection(&self, r: ClipKey, locals: &[u32]) -> Vec<u32> {
-        let slot = self
-            .shown_pianoroll_clips()
-            .iter()
-            .position(|s| *s == r)
-            .unwrap_or(0);
-        locals
-            .iter()
-            .map(|&l| Self::pack_note_id(slot, l as usize))
-            .collect()
     }
 
     /// ピアノロールが今そのスケールで動いているか (`None` = スケール未設定)。
@@ -942,7 +844,7 @@ impl AppData {
 
     /// そのクリップが乗っている **トラック** のロックが *いま効いているか*
     /// (r.md #64)。 `shown` は [`Self::shown_pianoroll_clips`] の結果
-    /// (呼び出し側で 1 度作って使い回す、`decode_note_id_in` と同じイディオム)。
+    /// (呼び出し側で 1 度作って使い回す)。
     ///
     /// 効力 = 「凡例に行がある」 ∧ 「そのトラックがロック集合に入っている」。
     /// 前者が [`Self::pianoroll_lock_rows_in`] = 解除 UI の描画条件そのものなので、
@@ -994,9 +896,8 @@ impl AppData {
     }
 
     /// 凡例から対象 (target) クリップを切り替える。 **選択 (範囲) は変えない** —
-    /// focus ヒント (`ui_ephemeral.pianoroll_focus_clip`) を動かすだけなので
-    /// `shown_pianoroll_clips` の順序 (= packed id の clip_slot) は不変で、
-    /// `selected_notes` も維持される。 表示集合に居ない key は no-op。 track も追従。
+    /// focus ヒント (`ui_ephemeral.pianoroll_focus_clip`) を動かすだけ。
+    /// 表示集合に居ない key は no-op。 track も追従。
     pub(crate) fn set_pianoroll_target_clip(&mut self, key: common::model::ClipKey) {
         // 凡例は常に表示集合内のクリップしか出さないが、stale 入力に備えて検証する。
         if !self.shown_pianoroll_clips().contains(&key) {
@@ -1092,7 +993,6 @@ impl AppData {
             common::model::TimeSelection::new(start, end, lanes)
         };
         self.set_time_selection(next);
-        self.cur.selection.range_anchor = self.cur.selection.time.as_ref().map(|t| t.start_beat);
         self.cur.recording.step_cursor_beat = 0.0;
         if jump_view
             && let Some(p) = self.selected_clip_ref()
