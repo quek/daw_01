@@ -341,7 +341,7 @@ struct Clock {
     beat: f64,
     playing: bool,
     /// 次の buffer が続きなら、その頭の位置。
-    next_sample: u64,
+    next_sample: i64,
 }
 
 pub struct AutoFilterState {
@@ -495,7 +495,7 @@ impl AutoFilterState {
         if self.hi_quality {
             self.oversamplers.iter_mut().for_each(Oversampler::settle);
         }
-        self.clock.next_sample = at.first_sample + n as u64;
+        self.clock.next_sample = at.first_sample + n as i64;
         self.motion
     }
 

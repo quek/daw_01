@@ -904,7 +904,7 @@ fn daw_set_device_latency(
     let device_id = u64::try_from_js(args.get_or_undefined(0), ctx)?;
     let samples = u32::try_from_js(args.get_or_undefined(1), ctx)?;
     with_app(move |app, _side, _io| {
-        app.send_audio(AudioCommand::SetDeviceLatency { project: app.pk(), device_id, samples });
+        app.on_plugin_latency_changed(device_id, samples, false);
     });
     Ok(JsValue::undefined())
 }

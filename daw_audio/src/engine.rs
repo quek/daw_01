@@ -850,7 +850,7 @@ mod bundle_install_tests {
     /// 持たないので、 その device が居ない song には何の影響も無い。
     fn test_latencies() -> crate::graph::DeviceLatencies {
         let mut lat = crate::graph::DeviceLatencies::new();
-        lat.insert(LATENT_DEVICE_ID, LATENT_SAMPLES);
+        lat.report(LATENT_DEVICE_ID, LATENT_SAMPLES, false);
         lat
     }
 
@@ -1618,7 +1618,7 @@ mod multi_project_tests {
             schedule: Some(
                 crate::graph::compile_schedule(
                     song,
-                    &HashMap::new(),
+                    &crate::graph::DeviceLatencies::new(),
                     &crate::graph::LoadingDevices::new(),
                     48_000,
                     common::protocol::RenderScope::Mix,

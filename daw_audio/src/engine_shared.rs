@@ -607,7 +607,7 @@ impl ProjectShared {
             preroll_remaining_samples: AtomicU64::new(0),
             recording_requested: AtomicBool::new(false),
             master_gain: AtomicU32::new(1.0_f32.to_bits()),
-            device_latencies: ArcSwap::from_pointee(HashMap::new()),
+            device_latencies: ArcSwap::from_pointee(crate::graph::DeviceLatencies::new()),
             loading_devices: ArcSwap::from_pointee(crate::graph::LoadingDevices::new()),
             telemetry_slot,
             sc_listen_device: AtomicU64::new(0),

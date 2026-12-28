@@ -216,14 +216,12 @@ pub fn resolve_native_device(
     out
 }
 
-/// 内蔵 device の値が buffer の途中で変わりうるなら、その値が曲の位置から遅れている量 (遅れの無い所は 0)。
+/// 内蔵 device の値が buffer の途中で変わりうるか。
 #[must_use]
-pub fn native_values_move(store: ParamStore<'_>, rows: TrackRows<'_>, device_id: u64, values: ValuePlane<'_>) -> Option<u32> {
+pub fn native_values_move(store: ParamStore<'_>, rows: TrackRows<'_>, device_id: u64, values: ValuePlane<'_>) -> bool {
     let subject = ParamSubject::Native(device_id);
-    values.delay_of(store, subject).or_else(|| {
-        let moves = store.lanes_of(subject).any(|v| v.lane.enabled && lane_moves(v, rows)) || store.targets_of(subject).next().is_some();
-        moves.then_some(0)
-    })
+    store.targets_of(subject).next().is_some()
+        || store.lanes_of(subject).any(|v| values.is_late(v.lane) || (v.lane.enabled && lane_moves(v, rows)))
 }
 
 /// レーンの値が buffer の途中で変わりうるか (アレンジ主導でクリップが無ければ、つまみの値のまま)。
@@ -598,13 +596,9 @@ fn push_per_note_param_mods(
                     continue;
                 }
                 let ft = f64::from(f);
-                let time = ModTime::at_note(
-                    playhead_beats + ft * beats_per_frame,
-                    secs0 + ft / sr,
-                    v.on_beat,
-                    v.on_secs,
-                    v.off_secs,
-                );
+                let (beat, secs) =
+                    values.late_note_time(f).unwrap_or((playhead_beats + ft * beats_per_frame, secs0 + ft / sr));
+                let time = ModTime::at_note(beat, secs, v.on_beat, v.on_secs, v.off_secs);
                 let offset = per_note_offset_at(routings, values, f, time);
                 if last.is_nan() || (offset - last).abs() > 1e-6 {
                     pd.push_param_mod_note(f, param_id, offset, note_id, v.key, v.channel);

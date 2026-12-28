@@ -10,8 +10,9 @@
 //! 前のブロックの音を読む ([`Wires::settle`])。遅れが 1 ブロックに決まらない (ブロックの長さは描くたびに変わる) ので、
 //! 位置には数えない。
 //!
-//! つまみの値 (オートメーション・変調) も、効く所を流れる音の位置に揃える ([`super::knobs`])。transport と、曲の位置から直に
-//! 鳴る音源 (VOICEVOX) は、遅れのある所でも曲の位置のまま。
+//! つまみの値 (オートメーション・変調) と、device が見る再生の状態 (位置・テンポ・再生中か) も、効く所を流れる音の位置に
+//! 揃える ([`super::knobs`])。曲の位置から自分で音を作る plugin (VOICEVOX / ARA) だけは遅れの無い所で走らせ、出た音の方を
+//! 遅らせる。
 
 use std::collections::HashMap;
 
@@ -97,7 +98,7 @@ impl<'a> Wires<'a> {
     /// もう鳴らした plugin の出力の位置 (パラアウトも同じ)。
     fn output(&self, device_id: u64) -> Option<u32> {
         let input = *self.devices.get(&device_id)?;
-        Some(input.saturating_add(self.latencies.get(&device_id).copied().unwrap_or(0)))
+        Some(input.saturating_add(self.latencies.of(device_id)))
     }
 
     /// `source` の `tap_point` の音が `src` に載った (位置 `at`)。

@@ -26,6 +26,7 @@ use common::song_index::SongIndex;
 use crate::audio_clip_renderer::AudioClipRenderer;
 use crate::audio_worker::PoolRun;
 use crate::engine::{PairLease, PluginEntry, PluginRefs, SyncSlot, WorkerRig};
+use crate::graph::late_transport::Here;
 use crate::graph::late_values::ValuePlane;
 use crate::graph::native::{NativeIo, apply_listen_override};
 use crate::graph::program::TrackRole;
@@ -83,45 +84,35 @@ pub(super) fn dispatch_bounded(
 /// `plugin.process()` call. `song = None` (engine init / no song
 /// loaded) leaves the default constants set by `ProcessData::empty()`
 /// (120 BPM / 4/4 / no loop).
-/// Phase 5 Step 5.2: `effective_bpm` is the SongTempo lane evaluated
-/// at the buffer-start beat (= what the plugin sees as `clap_event_transport
-/// .tempo`)。 引数で受け取るのは song-domain の `song.bpm` (= constant
-/// base BPM) と区別するため。
+///
+/// `here` = この plugin に届く音の所 (手前の遅れのぶん前)。テンポ・再生中か・ループも、その音の時のもの。
 ///
 /// r.md #87: transport には**曲全体の位置** (`song_pos_beats`) と**行の時間軸**
 /// (`pd.row`、[`common::process_data::RowTransport`]) の 2 つが載る。plugin が
 /// musical time として見るのは後者 — 行の主導権をランチャーが握っている間、
-/// その行の device はセルの拍で動くべきだから。前者は「曲のどこか」を意味する
-/// 用途 (録音位置 / ARA の playback region) が読む。
+/// その行の device はセルの拍で動くべきだから。前者は曲の位置から音を作る plugin (ARA) だけが読む (ARA は遅れの無い所で
+/// 走る。`ChainOp::Plugin::delay`)。アレンジ主導の行では、両者は一致する。
 pub fn set_pd_transport(
     pd: &mut common::process_data::ProcessData,
     song: Option<&Song>,
-    effective_bpm: f32,
-    // 積分済みの真の拍位置 (tempo automation を考慮)。 plugin host が一定
-    // テンポ逆算する代わりにこれを直接 song_pos_beats として使う。
-    song_pos_beats: f64,
-    // 再生ループの状態 (= `shared.loop_region`)。 ループは `Song` ではなく GUI の
-    // session state が所有するので、 song からは取れず engine が持ち回った値を渡す。
-    loop_region: LoopRegion,
-    // r.md #87: この device が載っている行の供給元。行の実効拍 / 鳴っているセル /
-    // 無音かを `pd.row` へ載せて plugin host へ渡す (`ProcessData::row` の doc)。
-    // アレンジ主導の行では `pd.row.pos_beats == song_pos_beats` になるので、
-    // ランチャーを使わない曲の transport は byte 単位で従来と同じ。
-    row: crate::launcher::RowTimeSource,
+    here: &Here,
 ) {
+    let now = &here.moment;
+    pd.playing = u8::from(now.playing);
     // song が無い (engine init) 段階でも行の transport は残さない — 前の buffer の
     // セル情報が居座ると、song を読み込む前の 1 buffer が幽霊セルを鳴らす。
-    pd.row = crate::launcher::render::row_transport(row, song_pos_beats);
+    pd.row = crate::launcher::render::row_transport(now.row, u32::try_from(here.offset).unwrap_or(0), here.beat());
     let Some(song) = song else { return };
-    pd.bpm = effective_bpm.max(1.0);
+    pd.bpm = now.bpm.max(1.0);
     pd.tsig_num = song.time_sig.0 as u16;
     pd.tsig_denom = song.time_sig.1 as u16;
-    pd.loop_start_beats = loop_region.start_beat;
-    pd.loop_end_beats = loop_region.end_beat;
-    pd.song_pos_beats = song_pos_beats;
+    pd.loop_start_beats = now.loop_region.start_beat;
+    pd.loop_end_beats = now.loop_region.end_beat;
+    // 積分済みの真の拍位置 (tempo automation を考慮)。
+    pd.song_pos_beats = here.beat();
     // 実 loop トグル状態を渡す。 plugin host は IS_LOOP_ACTIVE 判定で
     // 別途 `loop_end_beats > loop_start_beats` (= region 定義済) と AND する。
-    pd.looping = if loop_region.enabled { 1 } else { 0 };
+    pd.looping = u8::from(now.loop_region.enabled);
 }
 
 /// トラックの頭の区間 (`NodeOp::ProcessTrack`、`docs/plan_parallel_graph.md` §1)。
@@ -859,9 +850,17 @@ mod sidechain_tests {
         let song = Song { time_sig: (3, 4), ..Song::default() };
         let region = LoopRegion { enabled: true, start_beat: 4.0, end_beat: 8.0 };
         let mut pd = common::process_data::ProcessData::empty();
-        // playhead_beats = 12.5 は constant-tempo 逆算とは無関係な「真の拍」。
-        let arranger = crate::launcher::RowTimeSource::default();
-        set_pd_transport(&mut pd, Some(&song), 90.0, 12.5, region, arranger);
+        let moment = crate::graph::late_transport::Moment {
+            playing: true,
+            first_sample: 0,
+            // constant-tempo 逆算とは無関係な「真の拍」。
+            beat: 12.5,
+            bpm: 90.0,
+            loop_region: region,
+            row: crate::launcher::RowTimeSource::default(),
+            sample_rate: 48_000,
+        };
+        set_pd_transport(&mut pd, Some(&song), &Here { moment, offset: 0 });
         assert_eq!(pd.song_pos_beats, 12.5);
         // r.md #87: アレンジ主導の行は行の実効拍 == song 拍 (= 従来と同じ音)。
         assert_eq!(pd.row.pos_beats, 12.5);
@@ -874,14 +873,8 @@ mod sidechain_tests {
         assert_eq!(pd.looping, 1);
         // loop region は定義済のまま enabled=false にすると pd.looping=0
         // (= region heuristic を使っていれば 1 のままになる、 という回帰検出)。
-        set_pd_transport(
-            &mut pd,
-            Some(&song),
-            90.0,
-            12.5,
-            LoopRegion { enabled: false, ..region },
-            arranger,
-        );
+        let moment = crate::graph::late_transport::Moment { loop_region: LoopRegion { enabled: false, ..region }, ..moment };
+        set_pd_transport(&mut pd, Some(&song), &Here { moment, offset: 0 });
         assert_eq!(pd.looping, 0);
     }
 

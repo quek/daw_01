@@ -469,8 +469,10 @@ impl RenderCtx<'_> {
             rows: p.rows,
             plane: p.mod_plane,
             recording_lanes: p.recording_lanes,
+            playing: p.playing,
             playhead_beats: p.playhead_beats,
             bpm: p.current_bpm,
+            loop_region: p.loop_region,
             sample_rate: p.sample_rate,
             frames: p.frames,
         }
