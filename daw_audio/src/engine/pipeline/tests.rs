@@ -501,3 +501,39 @@ fn 遅れのある所のつまみは何が起きても音と一緒に遅れる()
     assert_eq!(differs.iter().find(|i| !by_hand(i)), None, "録音で、手を動かした所のほかが違う");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// ノート起点の変調は、再生 (直列でも、先読みと worker があっても) と書き出しで同じ音になる。ブロックの長さは両者で違う。
+#[test]
+fn ノートで動くつまみは再生と書き出しで一致する() {
+    use common::model::{AdsrConfig, Clip, ClipContent, MidiContent, ModSource, ModSourceKind, Note, Track};
+    let dir = bounce_temp_dir("pipeline_note_mod");
+    let (mut song, _) = busy_song(&dir);
+    let mut midi = MidiContent::default();
+    for k in 0..30 {
+        let id = midi.alloc_note_id();
+        let (start_beat, probability) = (0.1 * f64::from(k) + 0.0003, common::model::FULL_NOTE_PROBABILITY);
+        midi.notes.push(Note { id, start_beat, duration_beats: 0.08, pitch: 60, velocity: 100, lyric: None, muted: false, probability });
+    }
+    let sound = Track { id: 1, clips: song.tracks[0].clips.clone(), ..Track::default() };
+    song.tracks = vec![sound, Track { id: 2, ..Track::default() }];
+    let content_id = song.alloc_content(ClipContent::Midi(midi), String::new());
+    song.place_clip(2, Clip { length_beats: 4.0, content_id, ..Clip::default() });
+    let adsr = AdsrConfig { attack_ms: 200.0, decay_ms: 10.0, sustain: 1.0, release_ms: 10.0 };
+    song.mod_sources = vec![ModSource { id: 1, owner_track_id: 2, color: [0.0; 3], kind: ModSourceKind::Adsr(adsr), enabled: true }];
+    let still = song.clone();
+    let target = AutomationTarget::TrackBuiltin(TrackBuiltinParam::Pan);
+    song.tracks[0].mod_routings = vec![ModRouting { id: 1, target, source_id: 1, depth: 0.8, polarity: Polarity::Unipolar, enabled: true }];
+    song.enforce_edit_invariants();
+
+    let none = crate::graph::DeviceLatencies::new();
+    let written = render_mix_with(&EngineShared::new(), &none, &song, 0.0, 1.9);
+    assert_ne!(written.l, render_mix_with(&EngineShared::new(), &none, &still, 0.0, 1.9).l, "前提: 変調が音を変えている");
+    for (tag, runners) in [("note_serial", None), ("note_pool", Some(2))] {
+        let heard = player(tag, &dir, &song, &none, runners).record(180);
+        let heard = heard.chunks(2 * N).flat_map(|b| (0..N).map(|i| (b[i], b[N + i])));
+        // 再生だけは、始めに音を立ち上げる。
+        let differs = heard.zip(written.l.iter().zip(&written.r)).skip(4 * N).position(|((l, r), (wl, wr))| (l - wl).abs().max((r - wr).abs()) > 1e-6);
+        assert_eq!(differs, None, "{tag}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

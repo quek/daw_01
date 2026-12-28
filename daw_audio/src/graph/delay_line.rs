@@ -83,6 +83,11 @@ impl<T: Copy> DelayLine<T> {
         self.past[self.next]
     }
 
+    /// 最後に入れた物。
+    pub fn newest(&self) -> T {
+        self.past[self.next.checked_sub(1).unwrap_or(self.past.len() - 1)]
+    }
+
     /// 1 つ入れ、長さぶん前の物を返す。
     #[inline]
     pub fn push(&mut self, value: T) -> T {

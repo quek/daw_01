@@ -141,7 +141,7 @@ fn play(song: &Song, start: u32, chunks: &[u32]) -> Vec<Point> {
         }
     }
     let mut scratch = [crate::mixer::TrackScratch::new()];
-    scratch[0].state.latest_note = Some(NoteAnchor { beat: beats(LET_GO.1), secs: LET_GO.1, release_secs: LET_GO.2 });
+    scratch[0].state.latest.anchor = Some(NoteAnchor { beat: beats(LET_GO.1), secs: LET_GO.1, release_secs: LET_GO.2 });
 
     let mut launcher = LauncherRuntime::for_song(song);
     let none = std::collections::HashSet::new();

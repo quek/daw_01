@@ -104,6 +104,8 @@ pub struct BlockEvents<'a> {
     pub monitored: &'a [u32],
     /// Global Sampler の録音源が track の tap のとき、その track と点 (snapshot を取らせる)。
     pub sampler_tap: Option<(u32, TapPoint)>,
+    /// ブロックの番号 (先に集めたノートがこのブロックの物かを見分ける。[`super::notes::Collected`])。
+    pub number: u64,
 }
 
 /// master の段が残す表示用の値。
@@ -322,7 +324,7 @@ impl<'a> RenderCtx<'a> {
             next_slot: _,
             _borrow: _,
         } = self;
-        let BlockEvents { flush_notes: _, clear_ledger: _, previews, live, monitored, sampler_tap: _ } = events;
+        let BlockEvents { flush_notes: _, clear_ledger: _, previews, live, monitored, sampler_tap: _, number: _ } = events;
         let BufferParams {
             sample_rate: _,
             frames: _,
