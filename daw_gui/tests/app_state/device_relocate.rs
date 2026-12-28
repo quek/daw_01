@@ -646,6 +646,56 @@ fn devices_from_another_song_drop_their_outside_routes() {
     }
 }
 
+/// 写し元のトラック自身を聴くサイドチェインは、別のトラックや別の曲へ貼ると貼り先を聴く (Ctrl+ドラッグの写しと同じ)。
+/// ほかのトラックを聴く入力は同じ曲の中なら残り、別の曲からなら、番号が貼り先と一致していても貼り先につながない。
+#[test]
+fn pasted_devices_listen_to_the_track_they_land_on() {
+    use common::model::{AudioTap, AuxInputRoute, TapPoint, TapSource};
+    let (mut app, _audio_rx, _plugin_rx, _proxy) = build_app();
+    let src = app.cur.song_doc.song().tracks[0].id;
+    let other = add_empty_track(&mut app);
+    let dest = add_empty_track(&mut app);
+    let listen = |t| Some(AuxInputRoute { tap: AudioTap::new(TapSource::Track(t), TapPoint::PreFx) });
+    let mut inst = PluginInstance::new("test.fx".into(), PluginFormat::Clap);
+    inst.aux_inputs = vec![listen(src), listen(other), listen(dest)];
+    let project = app.cur.song_doc.song().project_id;
+    let cases = [
+        (project, dest, [Some(dest), Some(other), Some(dest)]),
+        (project, src, [Some(src), Some(other), Some(dest)]),
+        (project + 1, dest, [Some(dest), None, None]),
+        (project + 1, src, [Some(src), None, None]),
+    ];
+    for (from, to, want) in cases {
+        let copy = daw_gui::clipboard::DeviceCopy { order: 0, source_track: src, device: inst.clone().into() };
+        assert_eq!(app.paste_devices(vec![copy], from, to), 1);
+        let id = app.cur.selection.device_anchor.expect("貼った device");
+        let song = app.cur.song_doc.song();
+        let pasted = common::model::plugins(song.fx_chain_by_track_id(to).expect("貼り先")).find(|p| p.id == id).expect("貼った plugin");
+        let heard = [0, 1, 2].map(|port| {
+            pasted.aux_inputs[port].map(|r| match r.tap.source {
+                TapSource::Track(t) => t,
+                TapSource::Chain(_) => unreachable!(),
+            })
+        });
+        assert_eq!(heard, want, "写し元の project {from} → トラック {to}");
+    }
+
+    // 別々のトラックの device をまとめて貼ると、それぞれが自分の写し元で判定される (並びは `order` で決まる)。
+    let dest = add_empty_track(&mut app);
+    let copy = |order, source_track, hears| {
+        let mut inst = PluginInstance::new("test.fx".into(), PluginFormat::Clap);
+        inst.aux_inputs = vec![listen(hears)];
+        daw_gui::clipboard::DeviceCopy { order, source_track, device: inst.into() }
+    };
+    assert_eq!(app.paste_devices(vec![copy(1, other, src), copy(0, src, src)], project, dest), 2);
+    let song = app.cur.song_doc.song();
+    let heard = app.cur.selection.selected_device_ids.iter().map(|&id| {
+        let plugin = common::model::plugins(&song.track_by_id(dest).expect("貼り先").devices).find(|p| p.id == id).expect("貼った plugin");
+        plugin.aux_inputs[0].expect("聴く先").tap.source
+    });
+    assert_eq!(heard.collect::<Vec<_>>(), [TapSource::Track(dest), TapSource::Track(src)]);
+}
+
 /// r.md #129 (§5.9): 運搬 / コピー / 貼り付けの循環判定は、**運び込んだ配線**と**運んだ node を読む配線**
 /// だけに掛ける。無関係な既存の SC 配線 (main でビルドした .daw にある、bypass 中の Comp が親 group を読む
 /// = Structural だけの循環) は黙って消さない。

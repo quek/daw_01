@@ -344,6 +344,7 @@ impl AppData {
             // 挿入位置は貼る前の Song で解決する (`Default` は組み込みの手前)。
             let at = dest_index.resolve(song, dest).unwrap_or(0);
             let mut created: Vec<Device> = Vec::with_capacity(ordered.len());
+            let sources: Vec<u32> = ordered.iter().map(|dc| dc.source_track).collect();
             for dc in ordered {
                 let mut dev = dc.device;
                 // ARA アーカイブは写し元のトラックのクリップの content を指すので、別のトラックや別の曲では復元できない。
@@ -355,7 +356,9 @@ impl AppData {
                 }
                 created.push(dev);
             }
-            resolve_pasted_aux_refs(song, same_project, &mut created, |t| song.kept_track(same_project, t));
+            // 写し元のトラック自身を聴く入力は、ドラッグの写しと同じく貼り先を聴く。
+            let own = |device: usize, t| moved_self_track(t, sources[device], dest_track);
+            resolve_pasted_aux_refs(song, same_project, &mut created, own, |t| song.kept_track(same_project, t));
             // 新 id・内蔵は追加分・番号 (`Fresh`) は一括で 1 回 (r.md #129 §5.7)。
             song.prepare_device_copies(dest_track, &mut created);
             if let Some(chain) = song.chain_devices_mut(dest) {
@@ -707,6 +710,11 @@ fn extract_bindings(
     (lanes, routings)
 }
 
+/// `src_track` に在った device の参照先 `track` が自トラックなら、`dest_track` へ移した後の参照先。
+fn moved_self_track(track: u32, src_track: u32, dest_track: u32) -> Option<u32> {
+    (track == src_track).then_some(dest_track)
+}
+
 /// 自トラックを指していた aux 参照を移動先へ貼り替える。 他トラックを指すものは
 /// 触らない (= その配線はユーザーが意図して張ったもの)。 chain source (同 track の
 /// Parallel 内 chain) は運搬で chain が同 track に残るとは限らないが、 id は不変なので
@@ -718,24 +726,25 @@ fn retarget_self_track_aux(dev: &mut Device, src_track: u32, dest_track: u32) {
     common::model::for_each_aux_slot_mut(std::slice::from_mut(dev), &mut |_, _, slot| {
         if let Some(route) = slot
             && let common::model::TapSource::Track(t) = &mut route.tap.source
-            && *t == src_track
+            && let Some(own) = moved_self_track(*t, src_track, dest_track)
         {
-            *t = dest_track;
+            *t = own;
         }
     });
     common::model::for_each_plugin_mut(std::slice::from_mut(dev), &mut |inst| {
         for slot in &mut inst.aux_outputs {
             if let Some(route) = slot
-                && route.dest_track == src_track
+                && let Some(own) = moved_self_track(route.dest_track, src_track, dest_track)
             {
-                route.dest_track = dest_track;
+                route.dest_track = own;
             }
         }
     });
 }
 
 /// 一緒に貼る `devices` の aux の参照 (入力 = サイドチェインと、出力 = パラアウトの両方) を解く。トラックへの参照は `track` が
-/// 返す id へ、chain への参照は写しの中か、同じ曲 (`same_project`) に実在するときだけ残し、ほかは外す。
+/// 返す id へ、chain への参照は写しの中か、同じ曲 (`same_project`) に実在するときだけ残し、ほかは外す。入力は先に
+/// `own(devices の番号, トラック)` に訊き、返した id があればそちらを聴く。
 ///
 /// **新しい id を振る前に呼ぶ** — 振った後だと、写しの外を指す id が振ったばかりの id と偶然一致して無関係な先へつながる。
 /// 写しの中の chain は元の id のまま残し、`renumber_devices` が指し直す。
@@ -743,6 +752,7 @@ pub(super) fn resolve_pasted_aux_refs(
     song: &common::model::Song,
     same_project: bool,
     devices: &mut [Device],
+    own: impl Fn(usize, u32) -> Option<u32>,
     track: impl Fn(u32) -> Option<u32>,
 ) {
     use common::model::TapSource;
@@ -750,18 +760,20 @@ pub(super) fn resolve_pasted_aux_refs(
     common::model::for_each_chain(devices, &mut |_, c| {
         own_chains.insert(c.id);
     });
-    common::model::for_each_aux_slot_mut(devices, &mut |_, _, slot| {
-        let Some(route) = slot else { return };
-        let source = match route.tap.source {
-            TapSource::Track(t) => track(t).map(TapSource::Track),
-            TapSource::Chain(c) if own_chains.contains(&c) => Some(TapSource::Chain(c)),
-            TapSource::Chain(c) => song.kept_chain(same_project, c).map(TapSource::Chain),
-        };
-        match source {
-            Some(source) => route.tap.source = source,
-            None => *slot = None,
-        }
-    });
+    for (i, device) in devices.iter_mut().enumerate() {
+        common::model::for_each_aux_slot_mut(std::slice::from_mut(device), &mut |_, _, slot| {
+            let Some(route) = slot else { return };
+            let source = match route.tap.source {
+                TapSource::Track(t) => own(i, t).or_else(|| track(t)).map(TapSource::Track),
+                TapSource::Chain(c) if own_chains.contains(&c) => Some(TapSource::Chain(c)),
+                TapSource::Chain(c) => song.kept_chain(same_project, c).map(TapSource::Chain),
+            };
+            match source {
+                Some(source) => route.tap.source = source,
+                None => *slot = None,
+            }
+        });
+    }
     common::model::for_each_plugin_mut(devices, &mut |inst| {
         for slot in &mut inst.aux_outputs {
             let Some(route) = slot else { continue };

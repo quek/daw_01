@@ -340,7 +340,7 @@ impl AppData {
                 s.dest_track_id = dest.unwrap_or(s.dest_track_id);
                 dest.is_some()
             });
-            super::device_relocate::resolve_pasted_aux_refs(song, same_project, &mut t.devices, |old| resolve(song, old));
+            super::device_relocate::resolve_pasted_aux_refs(song, same_project, &mut t.devices, |_, _| None, |old| resolve(song, old));
             // v29: device の安定 id は Song-global unique が不変条件。 clone
             // した devices の id を再採番し、 track 内 automation lane /
             // mod routing の PluginParam 参照を新 id へ貼り替える (元 track と

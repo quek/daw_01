@@ -273,7 +273,7 @@ pub struct DeviceCopy {
     pub order: usize,
     /// コピー元の所属トラック。同じ曲の同じトラックへ貼るなら ARA アーカイブを引き継ぐ
     /// (違えば捨てて解析し直す — persistent id (`common::ara_ids`) が
-    /// 元トラックのクリップの content を指すため)。
+    /// 元トラックのクリップの content を指すため)。自分のトラックを聴く aux 入力を、貼り先へ指し直すのにも使う。
     pub source_track: u32,
     /// plugin か Parallel (中身ごと)。 r.md #110。
     pub device: common::model::Device,
