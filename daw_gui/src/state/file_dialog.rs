@@ -48,6 +48,12 @@ impl<T> DialogSlot<T> {
         tell
     }
 
+    /// 待っている要求 `request` の持ち主 (待ちは終えない)。`None` = もう使わない画面の要求。
+    #[must_use]
+    pub fn owner_of(&self, request: u64) -> Option<&T> {
+        self.waiting.as_ref().filter(|w| w.request == request).map(|w| &w.owner)
+    }
+
     /// 答えが届いた。待っている要求の答えなら待ちを終えて持ち主を返す。`None` = もう使わない画面の答え。
     pub fn answer(&mut self, request: u64) -> Option<T> {
         self.waiting.take_if(|w| w.request == request).map(|w| w.owner)

@@ -1421,7 +1421,9 @@ impl AppData {
             AppEvent::FileDialogResult { kind, paths } => {
                 self.handle_file_dialog_result(kind, paths);
             }
-            AppEvent::SaveAsResolved { request, path } => self.on_save_as_resolved(request, path),
+            AppEvent::SaveAsResolved { request, path, overwrite_asked } => {
+                self.on_save_as_resolved(request, path, overwrite_asked);
+            }
             AppEvent::ExportProgress { done, total, .. } => {
                 self.cur.transport.export_stage = Some(ExportStage::VideoRender { done, total });
             }

@@ -7,9 +7,10 @@
 use common::audio_bridge::MAX_PROJECTS;
 use common::protocol::{AudioCommand, DeviceAddr, PluginCommand, PluginEvent, ProjectKey};
 
-use daw_gui::app::{AppEvent, DirtyGuardAction};
+use daw_gui::app::{AppData, AppEvent, DirtyGuardAction};
 use daw_gui::event_tabs::TabEvent;
 use daw_gui::shutdown::QuitRequest;
+use daw_gui::state::ui_ephemeral::GuardAfterSave;
 
 use super::support::{self, drain, load_instrument};
 
@@ -883,4 +884,49 @@ mod release_after_a_switch {
             assert_eq!(app.cur.song_doc.sync_epoch(), epoch, "{name}: 表示中のタブのセルは変わらない");
         }
     }
+}
+
+/// 保存先の選択を開いた形にする (実物の画面は開かない)。
+fn press_save_as(app: &mut AppData) -> u64 {
+    let key = app.pk();
+    app.ui_ephemeral.save_as_dialog.press(key, &mut app.ui_ephemeral.status_message).unwrap()
+}
+
+/// 別のタブで開いているファイルへは、上書きを確かめる前に断って保存しない (Open と同じ規則)。symlink と、まだ書かれて
+/// いない (plugin の state 待ちの) 保存先でも見分ける。「保存して閉じる」の途中なら閉じない。
+#[test]
+fn save_as_refuses_a_file_open_in_another_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("x");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, dir.path().join("link")).unwrap();
+    let (path, alias) = (real.join("x.daw"), dir.path().join("link").join("x.daw"));
+
+    let (mut app, _a, _p, _d) = support::build_app();
+    load_instrument(&mut app);
+    let request = press_save_as(&mut app);
+    app.handle_event(AppEvent::SaveAsResolved { request, path: Some(path.clone()), overwrite_asked: false });
+    let first = app.pk();
+    assert!(!path.exists() && !app.cur.pipc.pending_state_queue.is_empty(), "plugin の state を待っている");
+    let state_request = app.awaited_state_request();
+
+    app.handle_event(AppEvent::New);
+    let second = app.pk();
+    app.cur.song_doc.normalize(|_| {});
+    let refused = |app: &mut AppData| {
+        let request = press_save_as(app);
+        app.ui_ephemeral.guard_after_save =
+            Some(GuardAfterSave { project: second, action: DirtyGuardAction::CloseTabs(vec![second]) });
+        app.handle_event(AppEvent::SaveAsResolved { request, path: Some(alias.clone()), overwrite_asked: false });
+        assert!(app.ui_ephemeral.status_message.contains("別のタブで開いているファイル"));
+        assert!(app.cur.song_doc.file_path.is_none() && app.cur.song_doc.is_dirty());
+        assert!(app.ui_ephemeral.guard_after_save.is_none(), "閉じる続きが残った");
+        assert_eq!(app.tabs.order, vec![first, second]);
+    };
+    refused(&mut app);
+
+    app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project: first, request: state_request, entries: vec![] }));
+    let saved = std::fs::read(&path).expect("1 本目は保存できた");
+    refused(&mut app);
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
 }
