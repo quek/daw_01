@@ -22,6 +22,37 @@
 
 結果、**1 ノート直すと曲全体のキーが変わり、曲全体を HTTP 再合成する**。
 
+### エンジン 0.27 で変わったこと (2026-12)
+
+下の表と §1 以降は、**0.25 系で測って最初に作ったときの記録**。塊クエリ + フレーズ合成という設計はそのままだが、
+型・関数の形・手順は当時のもので、いまはコードの doc が正。変わったのは次のところ。
+
+- **クエリが遅くなった**: 60 秒の塊で 3〜6 秒、120 秒で 25〜28 秒 (0.25.2 は 0.9 秒 / 3.2 秒)。
+- **1 本の長さに上限を付けた** (`MAX_CHUNK_SECS` = 60 秒 / `MAX_PHRASE_SECS` = 15 秒)。クエリに要る主記憶は長さの 2 乗ほどで
+  増え、エンジンを止めるまで返らない (60 秒 4 GB / 120 秒 14 GB / 180 秒 40 GB)。`/frame_synthesis` に要る GPU のメモリも
+  フレーズの長さで決まる (48 秒は 8 GB のカードで失敗)。休符なしで 15 秒を超えて続く歌は、息継ぎを入れて割る (`take_breaths`)。
+- **塊の長さと音量のばらつき**: 全体を 1 回ずつ描き直すだけで σ 0.83 dB。塊 60 秒 0.72 / 30 秒 1.13 / 15 秒 1.53 dB。
+  既定は 60 秒のまま。
+- **ソングの歌手 (波音リツ 6000・小夜/SAYO 6001) の `/frame_synthesis` は決定的でない** (毎回少し違う)。
+- **鍵にエンジンの版と歌い方が入った** (`common/src/voicevox_engine_info.rs`)。歌い方は 6000 固定ではない。フレーズの鍵には
+  両隣との休符 (`Phrase::rests`) も入る (近い隣があると、余白に置ける無音が短くなる)。
+- **最短の休符は 3 frame、最短の note は 2 frame** (`voicevox::MIN_REST_FRAMES` / `MIN_NOTE_FRAMES`)。1 frame の休符か note の次に
+  子音が来ると、エンジンは楽譜を丸ごと断る (0.25.2 も 0.27.0 も 500)。
+- **継ぎ目は休符の中点ではなくなった**: 中点で切ると、休符が短いとき余白に入った隣の声が残り、出だしの子音も欠ける。
+  切り出すときに隣の声を無音にして合成し、休符は両方のフレーズに持たせて足す (`FrameQuery::cut` / `phrase_window`)。
+- **口パクは、声を作ったクエリを読む**。合成は、フレーズの声の WAV と一緒に、それを作ったクエリを同じ鍵の JSON で置く。
+  口パクは声と同じ割り方 (`split_into_phrases`) でその鍵を引き、声が無いときだけフレーズ 1 つずつエンジンに聞く (§3.1(e)・
+  §5.7 の「楽譜の鍵を共有する」形は無くなった)。
+- **クエリの正規形は持たない**: `FrameQuery` が読むときに確かめ、合成に送るときに sample rate を書き込む。
+- 合成 thread は `daw_plugin_host/src/builtin/voicevox_synth_thread.rs`。止めるときは HTTP の返事を待たない (`in_turn`)。
+- **2 周で描く**: キャッシュにある声を全部置いてから、無いものを聞く。編集が 200 ms 止まるまでは聞かない
+  (`QUIET_BEFORE_ASKING`)。エンジンに届かなくても、キャッシュにある声は鳴る。
+- **断られた塊は半分に割って聞き直す**。歌えない歌詞が 1 つあっても、黙るのはそのフレーズだけ。
+- **エンジンには 1 本ずつ頼む** (全トラックで 1 つの順番、`EngineLink::for_song`)。エンジンは 1 本ずつしか計算せず、
+  頼んだ計算は取り消せない。先に並べておくと、曲を閉じたり直したりした後に、要らない計算の後ろで次の歌が待たされる。
+- **書き出しの待ち**: heartbeat は「どのトラックかの計算にエンジンが答えた数」。60 秒答えが無ければ待つのをやめ、
+  daw_gui は途中までの歌を焼かずに、理由を出して中止する (`AppData::vocal_synth_ready`)。ラウドネス解析も同じ所で待つ。
+
 ### 実測 (2026-08-28、実 engine・ユーザー機。推測ではない)
 
 計測スクリプトの出力そのもの。数値は本計画の設計根拠なので、判断に迷ったらこの表に戻ること。
@@ -76,7 +107,7 @@
 
 **(E) 決定性**
 
-- `/frame_synthesis` は **決定的** (同じ FrameAudioQuery を 2 回投げると bit 一致、0.00 dB)。
+- `/frame_synthesis` は **決定的** (同じ FrameAudioQuery を 2 回投げると bit 一致、0.00 dB。0.27 のソングを除く)。
 - `/sing_frame_audio_query` は **非決定的** (同じ楽譜を 2 回投げて max|Δf0| = 31.7 Hz、
   RMS 換算 0.86 dB)。
 - ⇒ **キャッシュキーは必ず「入力 (楽譜)」から作る。クエリ出力のスライスをキーにしない**
@@ -116,7 +147,7 @@ NoteMetadata[]  (daw_gui → plugin host、note_id は (clip_id, note.id) 由来
       │               └─ FrameAudioQuery を [phrase±0.5s] で切り出して
       │                  POST /frame_synthesis  (フレーズ 1 回)
       │
-      └─ 休符の中点を継ぎ目に敷き詰め (5 ms クロスフェード) → song-absolute な 1 本の buffer
+      └─ 手前のフレーズの終わり〜次のフレーズの頭を残して足す → song-absolute な 1 本の buffer
                                                               → ArcSwapOption に store
                                                                 (旧 buffer は RT の quiesce を
                                                                  確認してから writer が回収)
@@ -128,8 +159,7 @@ NoteMetadata[]  (daw_gui → plugin host、note_id は (clip_id, note.id) 由来
   レガートの途中で切ると音が変わる。本家エディタもフレーズが最小単位
   (`voicevox/src/sing/songTrackRendering.ts` の `extractPhraseNotes`:
   `currentNoteEndPos !== nextNote.position` で切る)。
-- **休符が無い長い区間の強制分割はしない** (本家もしない)。そこは 1 フレーズとして扱う。
-  ただし塊は「1 フレーズより細かくはならない」ので、超長フレーズ 1 本が塊になるだけで壊れない。
+- **休符が無くても、15 秒を超えて続く区間は割る** (0.27 から。冒頭の節)。塊は 1 フレーズより細かくはならない。
 - **クリップ境界では切らない** — クリップは content への窓にすぎず音楽的な切れ目と一致しない。
   過去に clip 単位分割で失敗している (`git show 4ebcad6`)。
 - 音量補正・末尾 pau のミュート (`muteLastPauSection` 相当)・可変先頭休符は **実装しない**
@@ -431,10 +461,9 @@ use crate::plugin_metadata::NoteMetadata;
 /// 塊 (= 1 クエリ) の既定の長さ (秒)。実測で 30 秒はばらつきが倍、120 秒は改善せず
 /// クエリ時間だけ 38% 増える。**60 秒が曲がり角**。
 pub const DEFAULT_CHUNK_SECS: f32 = 60.0;
-/// 設定で受け付ける下限 / 上限。300 秒を超えると engine の RAM / GPU が持たない
-/// (361 秒でクエリ 18.4 秒、480 秒で engine が落ちる)。
+/// 設定で受け付ける下限 / 上限。
 pub const MIN_CHUNK_SECS: f32 = 15.0;
-pub const MAX_CHUNK_SECS: f32 = 300.0;
+pub const MAX_CHUNK_SECS: f32 = 60.0;
 
 /// フレーズ切り出しのパディング (前後、秒)。実測で 0.5 s が最良
 /// (0.12 s → 2.88 dB / **0.5 s → 0.67 dB** / 1.0 s → 1.60 dB / 4.0 s → 0.56 dB。非単調なので
@@ -600,7 +629,7 @@ pub fn build_chunk_query(phrases: &[Phrase], carry_in: Option<char>, bpm: f32) -
 - `carry_in_flows_between_phrases` — 「ら」で終わるフレーズの次のフレーズの `carry_in` が
   `Some('あ')`。
 - `chunks_cut_at_the_longest_rest` — 長さが同じ候補が複数あるとき、最長休符の位置で切れる。
-- `chunk_never_splits_a_phrase` — `chunk_secs` より長い単一フレーズが 1 塊になる。
+- `long_runs_take_breaths` / `a_long_note_is_held_over` — 休符なしで長く続く歌の割り方。
 - `chunks_are_deterministic` — 同じ入力で 2 回呼んで完全一致 (キャッシュキーの前提)。
 - `chunk_query_grid_matches_each_phrase_solo_query` — 3 フレーズの塊で、
   `build_chunk_query` の `placements` 由来の「フレーズ内相対 frame 列」が、各フレーズの
@@ -728,13 +757,6 @@ const TOUCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3600)
     `prune_to(&self, budget: u64)` を切り出し、`prune()` は `self.prune_to(MAX_CACHE_BYTES)`。
     `.json` を大量に置いて budget を超えさせ、`.json` も削除対象になることを assert。
   - `get_touches_mtime_for_lru` — 古い mtime を人工的に設定 → `get` 後に新しくなる。
-  - `lipsync_and_chunk_queries_do_not_share_a_key` — 同じ notes から作った
-    口パク query (`voicevox::build_sing_query`) と塊 query
-    (`voicevox_phrase::build_chunk_query` の 1 フレーズ版) が
-    **別の `key_for_sing_query` になる**こと。§3.1(e) / §9-9b が「今は当たらない」と
-    書いている事実を機械で固定し、将来どちらかの端 rest を変えた人がここで気付ける
-    ようにする (当たるようになっても正規化があるので壊れないが、**気付かずに**
-    当たるのは避ける)。
 
 `daw_plugin_host/src/builtin/voicevox_cache.rs` は **削除**、`daw_plugin_host/src/builtin.rs`
 の `mod voicevox_cache;` も削除。`common/src/lib.rs` に `pub mod voicevox_cache;` を追加。
@@ -1962,7 +1984,7 @@ fn five_minute_song_renders_every_phrase() { … }
 7. 再生しながら編集 → 再生位置の近くから先に音が戻ること。
 8. **編集を何度も繰り返した曲**を通しで聴いて、フレーズの継ぎ目に音量の段差や
    途切れが無いこと (= §7.3 が測れていない patchwork 状態の確認。ここだけは耳で見る)。
-9. 設定の「合成の塊の長さ」を 60 → 120 に変える → 曲全体が合成し直され、
+9. 設定の「合成の塊の長さ」を 60 → 30 に変える → 曲全体が合成し直され、
    **60 に戻すと即座に (HTTP なしで) 元の音に戻る**こと (キー設計 §3.3 の確認)。
 
 ---

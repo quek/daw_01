@@ -1,6 +1,7 @@
 //! handler::render_wait — オフライン描画 (WAV / Video 書き出し・ラウドネス解析・Bounce・Glue) を **plugin の読み込みが
 //! 全部確定し、plugin state の往復も済んでから** 始める門と、待ちで預かった要求 (再生の A7 を含む) を出す唯一の口。
-//! (往復を待つ理由は [`AppData::offline_render_must_wait`]。)
+//! 動画は、口パクの作り直しも済んでから始める ([`AppData::lipsync_pending`]) — 書き出しの間は曲に書けないので、先に
+//! 始めると直す前の口が焼かれる。何を待っているかは [`AppData::render_wait`] 1 つが決める。
 //!
 //! 読み込み中の plugin は engine で鳴らない (トラックごとグラフから外れるか素通し、r.md #131) ので、そのまま焼くと
 //! その plugin の音が入らない。しかも書き出し / 解析の間は読み込み応答を捨てる (`AppData::handle_event`
@@ -10,6 +11,16 @@
 
 use crate::state::*;
 
+/// オフライン描画の開始を待たせているもの。
+enum RenderWait {
+    /// plugin の読み込み (残りの数)。
+    PluginLoads(usize),
+    /// plugin state の往復。
+    PluginState,
+    /// 口パクの作り直し (歌声の合成を待っている間を含む)。
+    Lipsync,
+}
+
 impl AppData {
     /// plugin の読み込みが 1 つでも応答待ちか (再生の A7 と、オフライン描画が待つかの片方)。
     #[must_use]
@@ -17,34 +28,68 @@ impl AppData {
         !self.cur.pipc.pending_plugin_loads.is_empty()
     }
 
-    /// オフライン描画を今は始めず [`Self::defer_render`] で預けるか。plugin の読み込み待ちに加えて、**plugin state の
-    /// 往復 (保存 / deferred edit / 履歴ジャンプ / コピー / autosave …) の応答待ち**も待つ — 書き出し / 解析の間は
-    /// その応答を捨てる (`handle_event` の block-list) ので、往復の途中で走り出すと往復が終われず、watchdog が
-    /// 「プラグインが応答しない」として保存を中止する (Save の直後に解析を始めると起きていた)。往復は通常 1 秒未満で、
-    /// host が詰まっても watchdog (30 秒) が畳むので、待ちは必ず終わる。
+    /// オフライン描画を今は始められない理由。plugin の読み込み待ちに加えて、**plugin state の往復 (保存 / deferred
+    /// edit / 履歴ジャンプ / コピー / autosave …) の応答待ち**も待つ — 書き出し / 解析の間はその応答を捨てる
+    /// (`handle_event` の block-list) ので、往復の途中で走り出すと往復が終われず、watchdog が「プラグインが応答しない」
+    /// として保存を中止する (Save の直後に解析を始めると起きていた)。往復は通常 1 秒未満で、host が詰まっても watchdog
+    /// (30 秒) が畳むので、待ちは必ず終わる。`video` なら口パクも待つ。エンジンにつながらなければ約 1 分で諦めるので、
+    /// これも必ず終わる。
+    fn render_wait(&self, video: bool) -> Option<RenderWait> {
+        let pipc = &self.cur.pipc;
+        if self.plugin_loads_pending() {
+            Some(RenderWait::PluginLoads(pipc.pending_plugin_loads.len()))
+        } else if !pipc.pending_state_queue.is_empty() {
+            Some(RenderWait::PluginState)
+        } else if video && self.lipsync_pending() {
+            Some(RenderWait::Lipsync)
+        } else {
+            None
+        }
+    }
+
+    /// 音のオフライン描画を今は始めず、[`Self::defer_render`] で預けるか。
     #[must_use]
     pub(crate) fn offline_render_must_wait(&self) -> bool {
-        self.plugin_loads_pending() || !self.cur.pipc.pending_state_queue.is_empty()
+        self.render_wait(false).is_some()
+    }
+
+    /// 動画の書き出しを今は始めず、[`Self::defer_render`] で預けるか。
+    #[must_use]
+    pub(crate) fn video_export_must_wait(&self) -> bool {
+        self.render_wait(true).is_some()
+    }
+
+    /// 預かっている描画が待っているもの。
+    fn pending_render_wait(&self) -> Option<RenderWait> {
+        self.render_wait(matches!(self.cur.transport.pending_render, Some(PendingRender::Video { .. })))
     }
 
     /// 預かっている描画の待機表示 (書き出しのオーバーレイ / 解析のレポート窓 / Bounce・Glue のステータスバー共通)。
     #[must_use]
     pub fn render_wait_label(&self) -> String {
-        let loads = self.cur.pipc.pending_plugin_loads.len();
-        if loads > 0 {
-            format!("プラグインの読み込みを待っています... (残 {loads})")
-        } else {
-            "プラグインの状態の取得を待っています...".to_string()
+        match self.pending_render_wait() {
+            Some(RenderWait::PluginLoads(left)) => format!("プラグインの読み込みを待っています... (残 {left})"),
+            Some(RenderWait::PluginState) => "プラグインの状態の取得を待っています...".into(),
+            Some(RenderWait::Lipsync) if self.voicevox_engine_unreachable(self.ui_ephemeral.frame_now) => {
+                "VOICEVOX エンジンの応答を待っています...".into()
+            }
+            Some(RenderWait::Lipsync) => "歌声の合成と口パクの作り直しを待っています...".into(),
+            None => "準備中...".into(),
         }
     }
 
     /// 預かっている理由の短い形 (別の描画を断るときの status 用)。
     fn render_wait_reason(&self) -> &'static str {
-        if self.plugin_loads_pending() { "プラグイン読み込み中" } else { "プラグインの状態の取得中" }
+        match self.pending_render_wait() {
+            Some(RenderWait::PluginLoads(_)) => "プラグイン読み込み中",
+            Some(RenderWait::PluginState) => "プラグインの状態の取得中",
+            Some(RenderWait::Lipsync) => "口パクの作り直し中",
+            None => "準備中",
+        }
     }
 
-    /// 読み込み (と state の往復) が確定するまで `render` の開始を預かる。入口は自分の検査を済ませてから、
-    /// [`Self::offline_render_must_wait`] のときだけこれを呼んで return する。
+    /// 待つもの ([`Self::render_wait`]) が無くなるまで `render` の開始を預かる。入口は自分の検査を済ませてから、待つものが
+    /// あるときだけこれを呼んで return する。
     ///
     /// 書き出し / 解析 ([`PendingRender::blocks_screen`]) は押した時点で始まっている扱い — 走り出すときと同じく再生を
     /// 止め、読み込み待ちで預かった再生 (A7) も捨てる (`stop` が捨てる。残すと読み込み後に走り出し、直後に描画の開始が
@@ -58,12 +103,13 @@ impl AppData {
             render = render.name(),
             remaining = self.cur.pipc.pending_plugin_loads.len(),
             state_requests = self.cur.pipc.pending_state_queue.len(),
-            "offline render waits for plugin loads / plugin-state round-trip"
+            lipsync = self.lipsync_pending(),
+            "offline render waits for plugin loads / plugin-state round-trip / lip-sync"
         );
         self.cur.transport.pending_render = Some(render);
     }
 
-    /// 読み込み待ちで預かった要求を、読み込みが全部確定していれば出す。**`handle_event` の一番外側の終わりから呼ぶ
+    /// 預かった要求を、待つものが無くなっていれば出す。**`handle_event` の一番外側の終わりから呼ぶ
     /// 唯一の口** — 読み込みが確定する経路 (応答 / 失敗 / 読み込み中の device を消す編集・undo・トラック削除) のどれで
     /// 空になっても、その操作の副作用が全部済んだ後で出す (経路ごとに発火を撒くと、撒き忘れた経路で要求が永久に残る)。
     ///
@@ -77,15 +123,15 @@ impl AppData {
         if self.cur.transport.pending_play.is_some() && !self.audio_decode_pending() {
             self.fire_pending_play();
         }
-        // 描画は state の往復も済んでから ([`Self::offline_render_must_wait`])。往復が済む / 中止される経路も
-        // `handle_event` を通るので、ここで待てば済んだ直後に出る。
-        if self.offline_render_must_wait() {
+        // 描画は、ほかの待つもの ([`Self::render_wait`]) も済んでから。どれも済む / 中止される経路が `handle_event` を
+        // 通るので、ここで待てば済んだ直後に出る。
+        if self.pending_render_wait().is_some() {
             return;
         }
         let Some(render) = self.cur.transport.pending_render.take() else {
             return;
         };
-        tracing::info!(render = render.name(), "plugin loads and state round-trips settled; starting the offline render");
+        tracing::info!(render = render.name(), "nothing left to wait for; starting the offline render");
         match render {
             PendingRender::Wav { path, range } => self.export_wav_to(path, range),
             PendingRender::Video { output_path, range_beats, opts } => {
@@ -100,7 +146,7 @@ impl AppData {
         }
     }
 
-    /// 読み込み待ちの描画のうち `which` に当たるものを取り消す (まだ何も始めていないので捨てるだけ)。取り消したら `true`。
+    /// 開始を待っている描画のうち `which` に当たるものを取り消す (まだ何も始めていないので捨てるだけ)。取り消したら `true`。
     pub(crate) fn cancel_pending_render(&mut self, which: impl FnOnce(&PendingRender) -> bool) -> bool {
         let Some(render) = self.cur.transport.pending_render.take_if(|r| which(r)) else {
             return false;

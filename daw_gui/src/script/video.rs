@@ -49,9 +49,10 @@ pub(super) fn daw_app_export_video(_this: &JsValue, args: &[JsValue], ctx: &mut 
     #[allow(clippy::cast_possible_truncation)]
     let framerate = args.get_or_undefined(5).to_number(ctx)? as f32;
     let screen = args.get_or_undefined(6).to_boolean();
-    if screen && !super::host::is_gui() {
-        // 画面の書き出しは runner の event loop が進める (headless では始まらず、終わりも来ない)。
-        return Err(boa_engine::JsNativeError::error().with_message("appExportVideo: screen=true は --gui のときだけ").into());
+    if !super::host::is_gui() {
+        // 画面の書き出しは runner の event loop が進める。映像だけの書き出しも、口パクの作り直しを待つ所と終わりの知らせが、
+        // 窓なしには届かない event に乗っている。
+        return Err(boa_engine::JsNativeError::error().with_message("appExportVideo は --gui のときだけ").into());
     }
     with_app(move |app, _side, _io| {
         let opts = crate::state::transport::VideoExportOpts { resolution, framerate, screen };
@@ -60,11 +61,14 @@ pub(super) fn daw_app_export_video(_this: &JsValue, args: &[JsValue], ctx: &mut 
     Ok(JsValue::undefined())
 }
 
-/// `daw.appExportStateJson()` — `{ running, status }`: 書き出し (音声の前段・映像) が走っているかと status の文言。
+/// `daw.appExportStateJson()` — `{ running, status }`: 書き出し (始まるのを待っている間・音声の前段・映像) が走っているかと
+/// status の文言。
 pub(super) fn daw_app_export_state_json(_this: &JsValue, _args: &[JsValue], _ctx: &mut Context) -> JsResult<JsValue> {
     let json = with_app(|app, _side, _io| {
         let t = &app.cur.transport;
-        let running = t.export_stage.is_some() || t.pending_video_export.is_some() || t.screen_export_request.is_some();
+        let waiting = t.pending_render.as_ref().is_some_and(crate::state::PendingRender::is_export);
+        let running =
+            waiting || t.export_stage.is_some() || t.pending_video_export.is_some() || t.screen_export_request.is_some();
         serde_json::json!({ "running": running, "status": app.ui_ephemeral.status_message }).to_string()
     });
     Ok(JsValue::from(js_string!(json)))

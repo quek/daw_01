@@ -546,7 +546,8 @@ fn 描いた_fade_の線は鳴る音のゲインと一致する() {
     }
 
     // 時間ごと動かしても同じ。境目は fade の途中・間・クリップの端の外。
-    let times: [(&str, fn(&mut Song) -> bool); 6] = [
+    type TimeEdit = fn(&mut Song) -> bool;
+    let times: [(&str, TimeEdit); 6] = [
         ("間の時間を消す", |s| s.delete_time_range(1.5, 2.25).is_some()),
         ("fade の途中から消す", |s| s.delete_time_range(3.0, 4.5).is_some()),
         ("fade の途中まで消す", |s| s.delete_time_range(4.5, 5.5).is_some()),

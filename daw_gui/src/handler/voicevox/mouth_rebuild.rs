@@ -435,7 +435,7 @@ mod rebuild_mouth_clip_tests {
         assert!(clip.auto_lipsync);
         assert_eq!(clip.lipsync_gen, common::lipsync::PLACEMENT_GEN);
         // 世代が現行なので、もう再生成対象にならない。
-        assert!(common::lipsync::vocal_tracks_with_outdated_lipsync(&song).is_empty());
+        assert!(!common::lipsync::has_outdated_lipsync(song.track_by_id(3).unwrap()));
     }
 
     /// 中身が前と同じでも、音素から作り直せば世代は進む (古いままだと、開くたびに作り直しを頼む)。並べ直すだけでは進まない。
@@ -728,14 +728,14 @@ mod mouth_cell_tests {
     fn 入力_fingerprint_はセルの歌詞と発火設定を拾う() {
         // 拾わないと「セルの歌詞を直したのに口パクが再生成されない」で静かに壊れる
         // (debounce 側は fingerprint 一致で再生成を丸ごと skip する)。
-        let fp = |song: &Song| crate::state::AppData::lipsync_input_fingerprint(song, 3);
+        let fp = |song: &Song| super::super::lipsync::LipsyncOrder::new(song, 3, 60.0).fingerprint;
         let base = cell_song();
         let baseline = fp(&base);
 
         let mut lyric = cell_song();
         let cid = lyric.track_by_id(4).unwrap().session_clips[0].clip.content_id;
         lyric.clip_contents.get_mut(&cid).unwrap().notes_mut().unwrap()[0].lyric =
-            Some("ら".into());
+            Some("い".into());
         assert_ne!(fp(&lyric), baseline, "セルの歌詞");
 
         let mut quantize = cell_song();

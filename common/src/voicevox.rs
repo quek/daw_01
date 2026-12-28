@@ -2,14 +2,15 @@
 //! urlencoding / 歌詞のモーラ分割)。
 //!
 //! arch-refactor S5-2 で reqwest を要する HTTP を 2 プロセスへ分離した:
-//! - `/singers` `/speakers` fetch + phoneme query (口パク) = **daw_gui**
+//! - 声の一覧・口パクの音素・読みの問い合わせ = **daw_gui**
 //!   (`daw_gui::voicevox_client`)
-//! - `frame_synthesis` / `synthesis` による音声合成 = **daw_plugin_host**
+//! - 歌と読み上げの合成 = **daw_plugin_host**
 //!   (`daw_plugin_host::builtin::voicevox_synth`)
 //!
-//! ここに残るのは reqwest 非依存の純粋部分だけ。`build_sing_query` / `urlencoding_encode` /
-//! `QUERY_SPEAKER` / `Phoneme` / `FRAME_RATE` は client (daw_gui) と synth (plugin_host) の
-//! **双方が共用** するため common に置く (lipsync / project も参照)。
+//! ここに残るのは、その双方が使う純粋部分だけ。どの版のエンジンか・どの歌い方で歌わせるかは
+//! [`crate::voicevox_engine_info`]。
+
+use std::time::Duration;
 
 use crate::model::Note;
 
@@ -20,32 +21,46 @@ use crate::model::Note;
 /// Engine REST API endpoint。voicevox_engine module (daw_gui) からも参照する。
 pub const VOICEVOX_URL: &str = "http://localhost:50021";
 
-/// sing_frame_audio_query の query 生成に使う speaker (query generation only — 実 singer は
-/// frame_synthesis で選ぶ)。6000 = 波音リツ、REAPER 参照と同じ。client (query_phonemes) と
-/// synth (`voicevox_synth::fetch_sing_frame_query`) が共用。
-pub const QUERY_SPEAKER: u32 = 6000;
+/// 歌と読み上げの計算を頼む HTTP 1 本の timeout。計算は 1 本数秒だが、エンジンは頼まれた順に 1 本ずつしか計算せず、立ち上げた
+/// 直後の 1 本はモデルの読み込みも待つ。
+pub const ENGINE_WORK_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// 自分の歌い方を持たない歌手 (ハミング) に使う歌い方 = `/sing_frame_audio_query` の speaker (歌声は
+/// `/frame_synthesis` の speaker で別に選ぶ)。6000 = 波音リツ。公式エディタの既定と同じ。
+/// 直接は使わず [`crate::voicevox_engine_info::EngineInfo::teacher_for`] で選ぶ。
+pub const DEFAULT_SINGING_TEACHER: u32 = 6000;
 /// frame_synthesis の既定 singer (声未指定時)。3061 = 中国うさぎ ノーマル。
 pub const DEFAULT_SINGER_ID: u32 = 3061;
+
+/// クリップの声 `speaker_id` を歌手に解く (`0` = 声未指定 = 既定の歌手)。
+#[must_use]
+pub fn singer_or_default(speaker_id: u32) -> u32 {
+    if speaker_id != 0 { speaker_id } else { DEFAULT_SINGER_ID }
+}
+
 /// (talk) `/audio_query` + `/synthesis` の既定 talk speaker (Text clip 声未指定時)。
 /// 歌唱 sing style とは別 id 空間 (`/speakers`)。3 = ずんだもん ノーマル。
 pub const DEFAULT_TALK_SPEAKER_ID: u32 = 3;
+
 /// `DEFAULT_SINGER_ID` の表示用キャラ名 / スタイル名 (声未設定・旧 project migration 用)。
 pub const DEFAULT_SINGER_NAME: &str = "中国うさぎ";
 pub const DEFAULT_STYLE_NAME: &str = "ノーマル";
 /// VOICEVOX frame rate (24000 Hz / 256 samples)。口パク (`crate::lipsync`) の frame_length →
 /// beat 変換、talk phoneme の秒 → frame 変換 (daw_gui client) でも参照する。
 pub const FRAME_RATE: f64 = 93.75;
-/// Silence frames prepended/appended to every sing query so the synth engine has room for
-/// attack/release envelopes. 合成 WAV の配置 (plugin_host) も口パクの配置 (daw_gui) も
-/// [`sing_head_beat`] 経由でこの値を差し引くので、音声と口が同じ位置に揃う。
+/// 単体 query ([`build_sing_query`]) の前後に置く無音の frame 数 (立ち上がりと余韻の入る所)。フレーズの配置は
+/// [`sing_head_beat`] 経由でこの値を差し引く。エンジンへ投げる塊 query の端は
+/// [`crate::voicevox_phrase::PHRASE_PAD_FRAMES`]。
 pub const REST_FRAMES: u32 = 10;
+/// 休符 (無音) の音素名。
+pub const REST_PHONEME: &str = "pau";
 
 /// (talk) `/audio_query` 応答の `prePhonemeLength` に **必ず上書きする** 値 (秒)。
 ///
 /// engine 既定 (0.1s) のままだと合成 WAV の先頭に無音が入り、しかもその長さは
 /// `speedScale` で割られる (話速 0.5 → 202.7ms / 1.0 → 96.0ms / 1.5 → 64.0ms)。
 /// 「クリップ位置 = 発話開始」を話速に依らず保つため 0 にして無音を **推定せず消す**。
-/// 合成側 (`daw_plugin_host::builtin::voicevox_synth::apply_talk_params`) と口パク側
+/// 合成側 (`daw_plugin_host::builtin::voicevox_synth::talk_synthesis_body`) と口パク側
 /// (`daw_gui::voicevox_client::parse_talk_phonemes`) が同じ値を見る SSoT
 /// (r.md #39)。`postPhonemeLength` は余韻なので engine 既定のまま。
 pub const TALK_PRE_PHONEME_LENGTH: f64 = 0.0;
@@ -90,7 +105,7 @@ pub struct Phoneme {
 }
 
 // ---------------------------------------------------------------------------
-// Query builder (sing) — client (query_phonemes) / synth (塊クエリ) / フレーズ分割が共用
+// Query builder (sing) — フレーズ分割 / 塊 query / フレーズの配置とキャッシュ鍵 / 鍵盤プレビューが共用
 // ---------------------------------------------------------------------------
 
 /// 重なり解決後に query へ載る note 1 件の **絶対 frame 位置**
@@ -122,28 +137,23 @@ pub struct SingQuery {
     pub carry_out: Option<char>,
 }
 
+/// query に載せる note の最短 (frame)。
+///
+/// 1 frame の note か休符の次に子音が来ると、エンジンは子音の長さを 0 に丸めて音素の数と合わなくなり、**楽譜全体を 500 で
+/// 落とす** (`_calc_phoneme_lengths`。0.25.2 と 0.27.0 で確かめた。2 frame なら通る)。
+const MIN_NOTE_FRAMES: i64 = 2;
+/// 休符にする隙間の最短 (frame)。これより短い隙間は、手前の note を次の頭まで伸ばして埋める — 次の note の子音が入らないので、
+/// 休符にしても子音が潰れるだけ (音の長さが少し短い MIDI を取り込むと、note のたびにできる)。
+pub(crate) const MIN_REST_FRAMES: i64 = 3;
+
 /// query に載る (= 実際に歌われる) note か。長さ 0 / pitch 0 は VOICEVOX に渡せない。
 fn is_sung(n: &Note) -> bool {
     n.duration_beats > 0.0 && n.pitch > 0
 }
 
-/// [`build_sing_query`] が query の基準 (= frame [`REST_FRAMES`]) に置く note の
-/// `start_beat`。query に載る note が 1 つも無ければ `None`。
-///
-/// 音声配置 (daw_plugin_host) と口パク配置 (daw_gui) が **同じ基準** を使うための SSoT。
-#[must_use]
-pub fn sing_base_beat(notes: &[Note]) -> Option<f64> {
-    let m = notes
-        .iter()
-        .filter(|n| is_sung(n))
-        .map(|n| n.start_beat)
-        .fold(f64::INFINITY, f64::min);
-    m.is_finite().then_some(m)
-}
-
-/// 歌唱 WAV / phoneme 列の **frame 0** が来る beat。[`build_sing_query`] は基準 note
-/// ([`sing_base_beat`]) の [`REST_FRAMES`] 手前から書き出すので、音声も口パクもこの
-/// beat を先頭に置けば揃う (r.md #39: 「buffer index = 曲位置」の単一契約)。
+/// 単体 query の **frame 0** が来る beat。[`build_sing_query`] は基準 note (query に載る最初の
+/// note) の [`REST_FRAMES`] 手前から書き出すので、この beat を先頭に置けば
+/// 揃う (r.md #39: 「buffer index = 曲位置」の単一契約)。
 #[must_use]
 pub fn sing_head_beat(base_beat: f64, bpm: f32) -> f64 {
     base_beat - frames_to_beats(f64::from(REST_FRAMES), bpm)
@@ -154,9 +164,13 @@ pub fn sing_head_beat(base_beat: f64, bpm: f32) -> f64 {
 /// 位置変換なので **下限クランプを持たない**。旧 `seconds_to_frames` は長さ用の
 /// `.max(1.0)` を位置変換にも適用しており、先頭 note の位置 0 が 1 に化けて
 /// 2 音目以降が丸ごと 1 frame (= 10.7ms) 早まっていた (r.md #39 原因 1)。
-/// 長さの下限 1 frame は下の正規化が担う。
-fn beat_offset_to_frame(beat_offset: f64, seconds_per_beat: f64) -> i64 {
-    (beat_offset * seconds_per_beat * FRAME_RATE).round() as i64
+/// 長さの下限は [`place_sing_notes`] が担う。
+///
+/// 丸める前に計算誤差を落とす。落とさないと、ちょうど .5 frame に乗る位置が最後の 1 桁で上下に割れ、つながった三連符の間に
+/// 1 frame の隙間ができたり、クリップを動かしただけで長さが変わって歌い直しになったりする。
+pub(crate) fn beat_offset_to_frame(beat_offset: f64, seconds_per_beat: f64) -> i64 {
+    let frames = beat_offset * seconds_per_beat * FRAME_RATE;
+    ((frames * 1e6).round() / 1e6).round() as i64
 }
 
 /// `key=null` の rest エントリ。
@@ -171,9 +185,8 @@ fn rest_entry(id: &str, frames: i64) -> String {
 /// 落とす。これにより「重なった note」「1 frame 未満の note」があっても **以降の note
 /// 位置が押し出されない** (旧実装は telescoping が壊れて累積ずれを起こしていた)。
 ///
-/// 重なりは Reaper 流に **前の note を次の開始で切り詰める**。切り詰めで 1 frame 未満に
-/// なった note は落とす (VOICEVOX は `frame_length >= 1` を要求し、押し出さずに 1 frame
-/// を確保する方法が他に無いため)。
+/// 重なりは Reaper 流に **前の note を次の開始で切り詰める**。切り詰めで [`MIN_NOTE_FRAMES`] 未満に
+/// なった note は落とす (押し出さずに長さを確保する方法が他に無いため)。
 ///
 /// 残差は VOICEVOX の 93.75fps 分解能そのもの (±0.5 frame = ±5.33ms、バイアス 0) で、
 /// これは VOICEVOX 本体エディタと同じ精度。
@@ -184,7 +197,7 @@ pub fn build_sing_query(notes: &[Note], bpm: f32) -> SingQuery {
 /// 単体 query の全部入り builder。[`build_sing_query`] はこれに `carry_in = None` で
 /// 委譲する (**実装は 1 本だけ**)。
 ///
-/// 端 rest は常に [`REST_FRAMES`] — 口パク配置 SSoT ([`sing_head_beat`]) がこの値に
+/// 端 rest は常に [`REST_FRAMES`] — フレーズの配置 ([`sing_head_beat`]) がこの値に
 /// 乗っているので、単体 query 側では**可変にしない**。塊 query
 /// ([`crate::voicevox_phrase::build_chunk_query`]) だけが [`emit_sing_query`] へ別の
 /// 端 rest を渡す。
@@ -199,8 +212,8 @@ pub fn build_sing_query_with(notes: &[Note], bpm: f32, carry_in: Option<char>) -
 }
 
 /// notes を `start_beat` 昇順に整列し、Reaper 流の重なり解決 (前の note を次の開始で
-/// 切り詰める / 切り詰めで 1 frame 未満に潰れたら落とす、押し出しはしない) を掛けて
-/// **絶対 frame 位置**を確定する。
+/// 切り詰める / 切り詰めで [`MIN_NOTE_FRAMES`] 未満に潰れたら落とす、押し出しはしない) と
+/// 短い隙間の穴埋め ([`MIN_REST_FRAMES`]) を掛けて **絶対 frame 位置**を確定する。
 ///
 /// `edge_rest_frames` は query 先頭に置く無音の長さ (= 全 placement に一律で足される
 /// オフセット。隙間の有無には影響しない)。
@@ -235,28 +248,26 @@ pub fn place_sing_notes(notes: &[Note], bpm: f32, edge_rest_frames: i64) -> Vec<
         edge_rest_frames.saturating_add(beat_offset_to_frame(beat - base_beat, seconds_per_beat))
     };
 
-    // 絶対位置 → 重なり解決 (前を切り詰め / 潰れたら落とす)。押し出しは一切しない。
     let mut kept: Vec<NotePlacement> = Vec::with_capacity(sorted.len());
     for (idx, note) in sorted {
         let pos = pos_of(note.start_beat);
         let end = pos_of(note.start_beat + note.duration_beats);
-        while let Some(prev) = kept.last().copied() {
-            let truncated = prev.end_frame.min(pos);
-            // 位置は f64 → i64 の飽和キャストなので、壊れた project の巨大な
-            // start_beat でも panic しないよう saturating で回す。
-            if truncated.saturating_sub(prev.start_frame) >= 1 {
-                if let Some(p) = kept.last_mut() {
-                    p.end_frame = truncated;
-                }
+        // 位置は f64 → i64 の飽和キャストなので、壊れた project の巨大な start_beat でも panic しないよう
+        // saturating で回す。
+        while let Some(prev) = kept.last_mut() {
+            // 重なっていれば pos まで切り詰め、休符にならない短い隙間なら pos まで伸ばす。
+            if pos.saturating_sub(prev.end_frame) < MIN_REST_FRAMES {
+                prev.end_frame = pos;
+            }
+            if prev.end_frame.saturating_sub(prev.start_frame) >= MIN_NOTE_FRAMES {
                 break;
             }
-            // 切り詰めで 1 frame 未満に潰れた → 落とす (押し出さない)。
             kept.pop();
         }
         kept.push(NotePlacement {
             index: idx,
             start_frame: pos,
-            end_frame: end.max(pos.saturating_add(1)),
+            end_frame: end.max(pos.saturating_add(MIN_NOTE_FRAMES)),
         });
     }
     kept
@@ -295,15 +306,13 @@ pub(crate) fn emit_sing_query(
         }
         // 長音符「ー」は VOICEVOX の sing 合成が単独歌詞として弾く (400
         // `lyricが不正です: ー`)。直前の母音へ解決してから流す。
-        let raw_lyric = notes[p.index].lyric.as_deref().unwrap_or("ら");
-        let lyric = resolve_sing_lyric(raw_lyric, &mut carried_vowel);
-        let escaped = lyric.replace('\\', "\\\\").replace('"', "\\\"");
+        let lyric = resolve_sing_lyric(notes[p.index].lyric.as_deref(), &mut carried_vowel);
         parts.push(format!(
-            r#"{{"id":"note{}","key":{},"frame_length":{},"lyric":"{}"}}"#,
+            r#"{{"id":"note{}","key":{},"frame_length":{},"lyric":{}}}"#,
             i,
             notes[p.index].pitch,
             p.end_frame.saturating_sub(p.start_frame),
-            escaped
+            serde_json::Value::from(lyric)
         ));
         cursor = p.end_frame;
     }
@@ -327,7 +336,7 @@ pub fn carry_vowel_after(notes: &[Note], carry_in: Option<char>) -> Option<char>
     let mut carried = carry_in;
     for n in notes {
         // 戻り値は捨てる (別実装にしない — 解決規則の SSoT は resolve_sing_lyric)。
-        let _ = resolve_sing_lyric(n.lyric.as_deref().unwrap_or("ら"), &mut carried);
+        let _ = resolve_sing_lyric(n.lyric.as_deref(), &mut carried);
     }
     carried
 }
@@ -366,89 +375,43 @@ pub fn kana_vowel(ch: char) -> Option<char> {
     }
 }
 
-/// 歌唱クエリ用に 1 note の歌詞を解決する。VOICEVOX の `sing_frame_audio_query` は
-/// 各 note の歌詞に有効な 1 モーラを要求し、裸の長音符「ー」を 400 で弾く。歌唱では
-/// 長音は日常的な記法なので、ここで「ー」を発声可能な仮名へ変換する:
+/// 歌唱クエリ用に 1 note の歌詞を解決する (歌詞の無い note は「ら」)。VOICEVOX の `sing_frame_audio_query` は
+/// 各 note の歌詞に有効な 1 モーラを要求し、1 つでも違えば**楽譜全体を 400 で弾く**。だから歌詞に紛れた空白と改行は落とし、
+/// 裸の長音符「ー」は発声可能な仮名へ変換する:
 ///
-/// - 「ー」単独 (= 音を伸ばす継続 note) → 直前ノートの母音 (`ら`→`あ`, `き`→`い`, …)。
-///   直前が無い / 母音を取れない場合は `あ` にフォールバック。
-/// - 通常の歌詞 → そのまま流し、末尾仮名の母音を「直前の母音」として記憶する。
+/// - 「ー」単独 (= 音を伸ばす継続 note) → 直前ノートで伸ばしている音 (`ら`→`あ`, `き`→`い`, `ん`→`ん`)。
+///   直前が無い / 取れない場合は `あ` にフォールバック。
+/// - 通常の歌詞 → そのまま流し、末尾仮名を伸ばしたときの音を憶える。
 /// - 歌詞中に「ー」が混じる 1 note (例: `らー`) → 長音符を落として実仮名部分を返す
 ///   (その note 自身の frame_length が伸ばしを表現するので、母音の再掲は不要)。
-fn resolve_sing_lyric(raw: &str, carried: &mut Option<char>) -> String {
-    if !raw.chars().any(is_prolongation) {
-        // 通常経路: 末尾の母音持ち仮名から carried を更新し、そのまま返す。
-        for ch in raw.chars() {
-            if let Some(v) = kana_vowel(ch) {
-                *carried = Some(v);
-            }
-        }
-        return raw.to_string();
+fn resolve_sing_lyric(raw: Option<&str>, carried: &mut Option<char>) -> String {
+    let lyric: String =
+        raw.unwrap_or_default().chars().filter(|c| !c.is_whitespace() && !c.is_control()).collect();
+    if lyric.is_empty() {
+        *carried = Some('あ');
+        return "ら".to_string();
     }
-    // 「ー」を含む。実仮名 (長音符以外) を抽出。
-    let real: String = raw.chars().filter(|c| !is_prolongation(*c)).collect();
-    if !real.is_empty() {
-        // 例: `らー` → `ら` (伸ばしは frame_length が担う)。
-        for ch in real.chars() {
-            if let Some(v) = kana_vowel(ch) {
-                *carried = Some(v);
-            }
-        }
-        return real;
+    let sung: String = lyric.chars().filter(|c| !is_prolongation(*c)).collect();
+    if sung.is_empty() {
+        return carried.unwrap_or('あ').to_string();
     }
-    // 純粋な長音 (`ー` / `ーー`) → 直前の母音 1 文字。
-    carried.unwrap_or('あ').to_string()
+    let held = |c: char| if matches!(c, 'ん' | 'ン') { Some('ん') } else { kana_vowel(c) };
+    if let Some(v) = sung.chars().filter_map(held).next_back() {
+        *carried = Some(v);
+    }
+    sung
 }
 
 // ---------------------------------------------------------------------------
 // Helpers (client / synth 共用)
 // ---------------------------------------------------------------------------
 
-/// 合成 WAV の出力 sample rate。`/sing_frame_audio_query` 応答の `outputSamplingRate`
-/// を必ずこの値へ上書きしてから `/frame_synthesis` に渡す。
+/// 合成 WAV の出力 sample rate。クエリの応答はエンジンの既定 (24 kHz) を言ってくるので、合成に渡す前に必ずこの値へ
+/// 上書きする。
 pub const OUTPUT_SAMPLE_RATE: u32 = 48_000;
 
-/// FrameAudioQuery 応答 JSON を **キャッシュに置ける正規形**にする
-/// (= `outputSamplingRate` を [`OUTPUT_SAMPLE_RATE`] へ上書き。key が無ければそのまま)。
-///
-/// daw_gui (口パク) と daw_plugin_host (塊クエリ) は **同じ鍵関数
-/// ([`crate::voicevox_cache::key_for_sing_query`])・同じ schema・同じ prefix** を使う。
-/// 両者のエントリが実際に混ざらないのは、いま**楽譜 JSON の端 rest が違う**からに
-/// すぎない (口パク = [`build_sing_query`] で `rest_start` / `rest_end` が [`REST_FRAMES`]
-/// = 10、塊 = [`crate::voicevox_phrase::build_chunk_query`] で `PHRASE_PAD_FRAMES` = 47
-/// → 別ハッシュ)。**これは誰も強制していない偶然の分離**であって、鍵空間の分離ではない。
-///
-/// なので「この鍵空間に入る値は必ず正規形」を不変条件にして、put の前に両方がこれを
-/// 通す。破ると、生 body を put した側の 24 kHz 指定 query をもう片方がスライスして
-/// `/frame_synthesis` に投げ、24 kHz の WAV が 48 kHz 前提の buffer に混ざる。
-///
-/// 実装は文字列置換のまま (`serde_json` 経由にすると engine が返した他 field の表現が
-/// 変わり、鍵が engine の JSON 整形に依存してしまう)。
-#[must_use]
-pub fn normalize_frame_query(body: &str) -> String {
-    match find_sample_rate_field(body) {
-        Some(field) => body.replace(
-            &field,
-            &format!("\"outputSamplingRate\":{OUTPUT_SAMPLE_RATE}"),
-        ),
-        None => body.to_string(),
-    }
-}
-
-/// `"outputSamplingRate":<number>` の部分文字列を探して丸ごと返す (置換用)。
-/// key が無ければ `None`。
-fn find_sample_rate_field(json: &str) -> Option<String> {
-    let start = json.find("\"outputSamplingRate\":")?;
-    let after_key = start + "\"outputSamplingRate\":".len();
-    let end = json[after_key..]
-        .find(|c: char| !c.is_ascii_digit())
-        .map(|i| after_key + i)
-        .unwrap_or(json.len());
-    Some(json[start..end].to_string())
-}
-
 /// Minimal URL-encoding for query parameters (talk の `/audio_query?text=` で使う)。
-/// client (query_talk_phonemes) と synth (synthesize_talk) が共用。
+/// daw_gui (口パクの音素・読み) と daw_plugin_host (合成) が共用。
 pub fn urlencoding_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 3);
     for b in s.bytes() {
@@ -699,17 +662,25 @@ mod tests {
     fn no_bare_prolongation_survives_in_query() {
         // どんな並びでも出力 JSON に裸の「ー」を残さない (= 400 の根絶)。
         let notes = vec![
-            note_with_lyric(0.0, "ん"), // 母音なし → carried 変わらず
-            note_with_lyric(1.0, "ー"), // 直前 carried が無い → あ
-            note_with_lyric(2.0, "そ"),
-            note_with_lyric(3.0, "ー"), // → お
+            note_with_lyric(0.0, "ー"), // 直前が無い → あ
+            note_with_lyric(1.0, "ん"),
+            note_with_lyric(2.0, "ー"), // → ん
+            note_with_lyric(3.0, "そ"),
+            note_with_lyric(4.0, "ー"), // → お
         ];
         let entries = parse_query(&build_sing_query(&notes, 120.0));
-        assert!(
-            entries.iter().all(|e| !e.2.contains('ー')),
-            "query still contains a bare prolongation: {entries:?}"
-        );
-        assert_eq!(entries.last().unwrap().0, None); // trailing rest
+        let lyrics: Vec<&str> = entries.iter().map(|e| e.2.as_str()).collect();
+        assert_eq!(lyrics, ["", "あ", "ん", "ん", "そ", "お", ""]);
+    }
+
+    /// 1 音の歌詞に紛れた空白や改行で、楽譜全体が弾かれない (MIDI の歌詞は空白で区切ってあることがある)。
+    #[test]
+    fn stray_characters_never_reach_the_query() {
+        let notes = [" さ", "し\r\n", " ", "\"", "\\"].iter().enumerate();
+        let notes: Vec<Note> = notes.map(|(i, l)| note_with_lyric(i as f64, l)).collect();
+        let entries = parse_query(&build_sing_query(&notes, 120.0));
+        let lyrics: Vec<&str> = entries.iter().map(|e| e.2.as_str()).collect();
+        assert_eq!(lyrics, ["", "さ", "し", "ら", "\"", "\\", ""]);
     }
 
     #[test]
@@ -841,17 +812,36 @@ mod tests {
         assert_eq!(placed[1].end_frame, 127);
     }
 
+    /// エンジンが受け付けない長さ (1 frame の note・休符) は、どんな並びでも query に載せない。位置は動かさない。
     #[test]
-    fn sub_frame_note_keeps_one_frame_and_does_not_delay_the_next() {
-        // 1 frame (10.7ms) 未満の note も VOICEVOX 要求どおり 1 frame は確保するが、
-        // 次の note の位置は押し出さない。
-        let notes = vec![note_at(0.0, 0.005), note_at(1.0, 1.0)];
-        let q = build_sing_query(&notes, 120.0);
+    fn nothing_too_short_for_the_engine_reaches_the_query() {
+        let f = |frames: f64| frames_to_beats(frames, 120.0);
+        // 1 frame 未満の note は 2 frame に延ばし、次の note の位置は押し出さない。
+        let q = build_sing_query(&[note_at(0.0, 0.005), note_at(1.0, 1.0)], 120.0);
         assert_eq!(starts(&q), vec![(0, 10), (1, 57)]);
-        assert_eq!(q.notes[0].end_frame, 11, "最小 1 frame は end_frame にも出る");
-        let entries = parse_query(&q);
-        assert_eq!(entries[1].1, 1, "最小 1 frame");
-        assert_eq!(entries[2].1, 46, "gap rest = 57 - 11");
+        assert_eq!(q.notes[0].end_frame, 12);
+        // 短い隙間 (0〜2 frame) は手前の note を伸ばして埋め、3 frame からは休符にする。
+        for (gap, end) in [(0.0, 30), (1.0, 31), (2.0, 32), (3.0, 30)] {
+            let q = build_sing_query(&[note_at(0.0, f(20.0)), note_at(f(20.0 + gap), 1.0)], 120.0);
+            assert_eq!(q.notes[0].end_frame, end, "隙間 {gap} frame");
+        }
+        // 次の頭で 1 frame に潰れる note は落とし、空いた所は手前の note が埋める。
+        let q = build_sing_query(&[note_at(0.0, f(20.0)), note_at(f(20.0), 1.0), note_at(f(21.0), 1.0)], 120.0);
+        assert_eq!(starts(&q), vec![(0, 10), (2, 31)]);
+        assert_eq!(q.notes[0].end_frame, 31);
+    }
+
+    /// つながった三連符の間に、計算誤差の隙間ができない。BPM 100 の 8 分三連は 7 音目の頭がちょうど 112.5 frame で、6 音目の
+    /// 終わりは最後の 1 桁だけ小さい。
+    #[test]
+    fn rounding_never_opens_a_gap_between_touching_notes() {
+        let third = 1.0 / 3.0;
+        for bpm in 60..=200u8 {
+            let notes: Vec<Note> = (0..96).map(|i| note_at(f64::from(i) * third, third)).collect();
+            let placed = place_sing_notes(&notes, f32::from(bpm), 0);
+            assert_eq!(placed.len(), notes.len());
+            assert!(placed.windows(2).all(|w| w[0].end_frame == w[1].start_frame), "BPM {bpm}");
+        }
     }
 
     #[test]
@@ -864,16 +854,14 @@ mod tests {
     }
 
     #[test]
-    fn sing_base_beat_ignores_unsingable_notes() {
+    fn unsingable_notes_do_not_set_the_base() {
         // 長さ 0 / pitch 0 は query に載らないので基準にもならない。
         let mut zero_len = note_at(0.0, 0.0);
         zero_len.pitch = 60;
         let mut no_pitch = note_at(0.5, 1.0);
         no_pitch.pitch = 0;
         let notes = vec![zero_len, no_pitch, note_at(2.0, 1.0)];
-        assert_eq!(sing_base_beat(&notes), Some(2.0));
         assert_eq!(starts(&build_sing_query(&notes, 120.0)), vec![(2, 10)]);
-        assert_eq!(sing_base_beat(&[]), None);
     }
 
     // ---- フレーズ分割の前提 (r.md #75) --------------------------------------
@@ -933,19 +921,6 @@ mod tests {
         };
         assert_eq!(gaps(&a), gaps(&b));
         assert_eq!(gaps(&a), vec![false, true, true]);
-    }
-
-    #[test]
-    fn normalize_frame_query_forces_the_output_sample_rate() {
-        let body = r#"{"f0":[1.0],"outputSamplingRate":24000,"volumeScale":1.0}"#;
-        let out = normalize_frame_query(body);
-        assert!(out.contains("\"outputSamplingRate\":48000"), "{out}");
-        assert!(out.contains("\"volumeScale\":1.0"), "他 field はそのまま: {out}");
-        // key が無ければ素通し (engine の応答形が変わっても壊さない)。
-        let no_key = r#"{"f0":[1.0]}"#;
-        assert_eq!(normalize_frame_query(no_key), no_key);
-        // 既に正規形なら冪等。
-        assert_eq!(normalize_frame_query(&out), out);
     }
 
     #[test]

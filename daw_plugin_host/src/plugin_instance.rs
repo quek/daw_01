@@ -38,8 +38,8 @@
 
 use std::cell::UnsafeCell;
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 
 use anyhow::Result;
 
@@ -635,61 +635,62 @@ pub trait VocalSynth {
     fn set_priority_beats(&mut self, playhead_beats: f64);
 
     /// 鍵盤プレビュー (`note_id == NOTE_ID_NONE` の note-on) が鳴らす `key` の 1 音を、歌手 `singer_id`
-    /// (`0` = 既定) で用意する。既に持っていれば何もしない。歌の合成 (世代・進捗) には関わらない。
+    /// (`0` = 既定) で用意する。既に持っていれば合成しない。歌の合成 (世代・進捗) には関わらない。
     fn prepare_key_preview(&mut self, key: u8, singer_id: u32);
 
-    /// `(queued_gen, done_gen, phrase_heartbeat)`。bounce / 書き出し前の合成完了待ち
-    /// (`PrepareVocalSynth`) は `done >= queued` を待ち、**heartbeat が動いている間は
-    /// 打ち切らない** (総時間で切ると長い曲が部分ミックスで書き出される)。
-    fn synth_progress(&self) -> (Arc<AtomicU64>, Arc<AtomicU64>, Arc<AtomicU64>);
+    /// bounce / 書き出し前の合成完了待ち (`PrepareVocalSynth`) が見るもの。
+    fn synth_progress(&self) -> SynthProgress;
 }
 
-/// 合成完了待ちの「停滞」判定 (r.md #75)。フレーズ 1 本の最大実測は 546 ms、engine の
-/// コールドスタートを見ても 60 秒進捗が無ければ異常。**総時間では打ち切らない**
-/// (5 分の曲の初回合成は実測 30 秒超で、旧 30 秒固定 deadline は部分ミックスを
-/// 書き出していた)。
+/// いま頼まれている歌が、どこまで描けたか。
+pub struct SynthProgress {
+    /// 最後に渡された入力の世代。
+    pub target: u64,
+    /// 描き終えた世代。plugin が降りると消える (続きを描く人はもう居ない)。
+    pub done: Weak<AtomicU64>,
+    /// エンジンが計算に答えた数で、全トラックの合計 (エンジンは 1 本ずつしか計算しない。ほかのトラックの番が
+    /// 進んでいる間は、自分の番を待っているだけ)。
+    pub heartbeat: Arc<AtomicU64>,
+}
+
+/// 合成完了待ちの「停滞」判定 (r.md #75)。計算は一番重いクエリでも 1 本 3〜6 秒 (0.27、モデルを
+/// 読み込む 1 本目は約 10 秒) なので、60 秒間 1 本も答えが来なければ、エンジンが止まっている。
+/// **総時間では打ち切らない** (5 分の曲の初回合成は実測 30 秒を超える)。
 const SYNTH_STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// [`VocalSynth::synth_progress`] の 3 つ組が「呼び出し時点の queued 世代」まで進むのを
-/// 別スレッドで待ち、完了 (または停滞での打ち切り) で `VocalSynthReady` を `emit` へ渡す。
+/// `progress` の世代まで描き終えるのを別スレッドで待ち、`VocalSynthReady` を `emit` へ渡す。**heartbeat が動いている
+/// 間は打ち切らない** (総時間で切ると長い曲の途中で諦める)。
 ///
-/// 戻り値は **スレッドを起こせたか**。`false` なら呼び出し側が即 ready を返すこと
-/// (待ち手が居ないまま bounce / 書き出しを止めない)。
+/// 戻り値は **スレッドを起こせたか**。`false` なら呼び出し側がすぐ返事をすること (待ち手が居ないまま bounce /
+/// 書き出しを止めない)。
 pub fn spawn_vocal_synth_wait(
     device: DeviceAddr,
-    progress: (Arc<AtomicU64>, Arc<AtomicU64>, Arc<AtomicU64>),
+    request: u64,
+    progress: SynthProgress,
     emit: impl FnOnce(common::protocol::PluginEvent) + Send + 'static,
 ) -> bool {
-    use std::sync::atomic::Ordering;
-    let (queued, done, heartbeat) = progress;
-    let target_gen = queued.load(Ordering::SeqCst);
-    let spawn = std::thread::Builder::new()
-        .name("voicevox-bounce-synth-wait".into())
-        .spawn(move || {
-            let sample = || (done.load(Ordering::SeqCst), heartbeat.load(Ordering::SeqCst));
-            let mut last_seen = sample();
-            let mut last_change = std::time::Instant::now();
-            while done.load(Ordering::SeqCst) < target_gen {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-                let now = sample();
-                if now != last_seen {
-                    last_seen = now;
-                    last_change = std::time::Instant::now();
-                    continue;
-                }
-                if last_change.elapsed() > SYNTH_STALL_TIMEOUT {
-                    tracing::warn!(
-                        ?device,
-                        target_gen,
-                        done = now.0,
-                        "vocal synth が 60 秒進捗しないため待機を打ち切る"
-                    );
-                    break;
-                }
+    let wait = move || {
+        let mut last = None;
+        let mut since = std::time::Instant::now();
+        loop {
+            let Some(done) = progress.done.upgrade().map(|d| d.load(Ordering::SeqCst)) else { return false };
+            if done >= progress.target {
+                return true;
             }
-            emit(common::protocol::PluginEvent::VocalSynthReady { device });
-        });
-    spawn.is_ok()
+            let now = Some((done, progress.heartbeat.load(Ordering::SeqCst)));
+            if now != last {
+                (last, since) = (now, std::time::Instant::now());
+            } else if since.elapsed() > SYNTH_STALL_TIMEOUT {
+                tracing::warn!(?device, target = progress.target, done, "vocal synth が 60 秒進捗しないため待機を打ち切る");
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    std::thread::Builder::new()
+        .name("voicevox-bounce-synth-wait".into())
+        .spawn(move || emit(common::protocol::PluginEvent::VocalSynthReady { device, request, finished: wait() }))
+        .is_ok()
 }
 
 // ====================================================================

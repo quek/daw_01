@@ -120,8 +120,10 @@ impl AppData {
         // r.md #54: ラウドネス解析の watchdog。書き出しと同じ理由 (hang しても
         // ChildDisconnected は来ない) で、進捗が止まったら窓と入力 gate を解放する。
         // プラグイン再初期化待ち (`AwaitingReinit`) も対象 — plugin_host が hang して
-        // `PluginsReinitDone` が来ないと、走査を始める前の段階で固まるため。
+        // `PluginsReinitDone` が来ないと、走査を始める前の段階で固まるため。歌の合成を
+        // 待っている間は、書き出しと同じく対象外。
         if self.cur.loudness.phase.is_busy()
+            && self.cur.pipc.pending_vocal_synth_export.is_empty()
             && let Some(since) = self.cur.loudness.progress_at
             && since.elapsed()
                 > std::time::Duration::from_secs(crate::handler::loudness::LOUDNESS_WATCHDOG_SECS)

@@ -92,18 +92,11 @@ migration: 全て serde default で forward-migrate。`ProjectFile.version` を 
 
 ## 5. VOICEVOX phoneme 取得
 
-`common/src/voicevox.rs`:
+`daw_gui/src/voicevox_client.rs` の `VoicevoxClient` (声は作らせない = 軽い)。
 
-```rust
-#[derive(Debug, Clone)]
-pub struct Phoneme { pub phoneme: String, pub frame_length: u32 }
-
-/// `sing_frame_audio_query` のみ叩いて phoneme 列を取得 (frame_synthesis
-/// 不要 = 軽い)。`build_sing_query` を共用するので音声と同一 phoneme。
-pub fn query_phonemes(notes: &[Note], bpm: f32) -> Result<Vec<Phoneme>>;
-```
-
-- `build_sing_query(notes, bpm)` → `POST /sing_frame_audio_query?speaker=QUERY_SPEAKER`。
+- 歌うノートを合成と同じフレーズに分け (`voicevox_phrase::split_into_phrases`)、まず**その声を作ったクエリ**をキャッシュから
+  読む (合成が WAV と同じ鍵で置く)。別に聞いた音素では、子音の長さが声と違うことがある。
+- 声が無いときだけ、フレーズ 1 つずつ `POST /sing_frame_audio_query?speaker=<歌い方>`。
 - 応答 JSON の `phonemes: [{phoneme, frame_length}, ...]` を serde_json で parse。
   (REAPER の `parse_phonemes` と同構造。実コードで応答に phonemes 配列が
   含まれることを確認済み。)
@@ -124,8 +117,7 @@ pub fn open_mouth_spans(
 開き口だけを声ごとに出し、入れ物ごとに全部を重ねてから、最後に一度だけ閉じ口を敷く。)
 
 > **不変条件 (r.md #39)**: `MouthPlacement::head_beat` は **phoneme 列の frame 0 が来る
-> 位置** = 合成 wav の先頭が来る位置。歌なら
-> `voicevox::sing_head_beat(sing_base_beat(notes), bpm)`、talk なら
+> 位置**。歌なら塊の最初のノートの `PHRASE_PAD_FRAMES` 手前、talk なら
 > 「クリップの頭 − `talk_pre_silence_frames()` 相当 beats」を呼び出し側が渡す。
 > `open_mouth_spans` の内部で経路別の補正 (先頭 pau を引く等) は **しない**
 > — 音声側の配置式と口側の配置式を 1 本に保つため (多重 SSoT を作らない)。
@@ -133,7 +125,7 @@ pub fn open_mouth_spans(
 > **配置ルールを変えたら `common::lipsync::PLACEMENT_GEN` を +1 する。** 口パク event は
 > project に永続化される派生データで、通常の再生成トリガは入力 fingerprint の差分だけ。
 > 配置ルールを変えても入力は同じままなので、生成時に `Clip::lipsync_gen` へ焼き込んだ
-> 世代と照合する `vocal_tracks_with_outdated_lipsync` が「開いたときに一度だけ作り直す」
+> 世代と照合する `has_outdated_lipsync` が「開いたときに一度だけ作り直す」
 > 唯一の経路になる (合成 WAV 側の `CACHE_SCHEMA_VERSION` と対)。現行世代しか無い project
 > では何もしないので、r.md #9 の dirty-on-open contract とは両立する。
 
@@ -171,11 +163,9 @@ pub fn open_mouth_spans(
 
 ### 7.2 生成ジョブ (背景スレッド)
 - `AppData` に lipsync ジョブを追加 (既存 `voicevox_job` JobDispatcher idiom)。
-- dirty な vocal track について `query_phonemes` を背景実行 → 結果を
-  `EventLoopProxy<AppEvent>` で `AppEvent::LipsyncPhonemesReady { vocal_track_id,
-  phonemes }` として main thread へ。
-- debounce: notes/歌詞/mapping 変更で dirty mark、quiet period 後に 1 回発火
-  (rapid 編集を coalesce)。
+- 入力の指紋が変わった口 track について、背景 thread が声全部の音素を集め、`AppEvent::LipsyncGenerated` で main thread へ
+  返す。1 つでも聞けなければ、いまの口を残す。
+- debounce: 編集が止まってから 1 回だけ見に行く (rapid 編集を coalesce)。
 
 ### 7.3 適用 (`app.rs` handler)
 - 結果が揃ったら、口 track ごとに `handler::voicevox::place_mouths` が全部の声を重ね、口 track の `auto_lipsync` clip を
@@ -188,20 +178,11 @@ pub fn open_mouth_spans(
 - 「口パク再生成」を shortcut / context-menu に (force refresh)。
 
 ### 7.5 query のディスクキャッシュ (r.md #75、2026-08-28 追加)
-- `query_phonemes` / `query_talk_phonemes` は応答 JSON を
-  `common::voicevox_cache` (`CacheKind::Json`) に保存する。鍵は **入力**
-  (`key_for_sing_query(score_json)` / `key_for_talk_query(text, speaker_id)`) で、
-  engine の応答ではない (`/sing_frame_audio_query` は非決定的なので、応答を鍵にすると
-  毎回 miss する)。これで「入力が変わっていないクリップ」の口パク再生成は HTTP が丸ごと消える。
-- **口パク query と合成側の塊クエリは別物**なので共有しない。粒度もビート空間も違う
-  (口パクは per-clip・端 rest = `REST_FRAMES`、合成は塊 60 秒・端 rest =
-  `PHRASE_PAD_FRAMES`)。`lipsync_input_fingerprint` の再生成判定も従来どおり。
-- ただし **鍵関数 `key_for_sing_query` は 1 本を共有する**。端 rest が違うので実際には
-  衝突しないが、それは偶然なので「この鍵空間へ入れる値は必ず
-  `common::voicevox::normalize_frame_query` を通す」を不変条件にしてある
-  (`voicevox_cache::lipsync_and_chunk_queries_do_not_share_a_key` が事実を固定する)。
-- 合成側の変更 (フレーズ単位合成) は口パクの配置に影響しない —
-  `REST_FRAMES` / `sing_head_beat` / `sing_base_beat` は一切動かしていない。
+- 応答 JSON は `common::voicevox_cache` (`CacheKind::Json`) に置く。鍵は **入力** (楽譜 / 読み上げる文 + エンジンの版 +
+  話者) で、engine の応答ではない (`/sing_frame_audio_query` は非決定的なので、応答を鍵にすると毎回 miss する)。
+  これで「入力が変わっていない声」の口パク再生成は HTTP が丸ごと消える。
+- **口パクは声の合成が済んでから聞く** (`AppData::resume_lipsync`)。同時に聞くと、エンジンが同じ計算を 2 回して歌が遅れる。
+  書き出しの間も待ち (曲に書けない)、動画の書き出しは口パクがそろってから始める (`handler::render_wait`)。
 
 ## 8. preview / export
 追加描画コード不要。口 track は子 image レイヤーなので
@@ -218,9 +199,9 @@ pub fn open_mouth_spans(
 ## 10. 実装ステップ順
 1. **model**: `MouthShape` / `MouthMap` / `Track.lipsync_target_track` /
    `Track.mouth_map` / `Clip.auto_lipsync` + version bump。`build --workspace`。
-2. **voicevox**: `Phoneme` + `query_phonemes` (serde_json parse)。
+2. **voicevox**: `Phoneme` + 音素の問い合わせ (serde_json parse)。
 3. **lipsync**: `open_mouth_spans` pure fn + unit test。`cargo test -p common`。
-4. **GUI 適用**: `AppEvent::LipsyncPhonemesReady` + handler + 背景ジョブ + debounce。
+4. **GUI 適用**: `AppEvent::LipsyncGenerated` + handler + 背景ジョブ + debounce。
 5. **inspector**: binding picker + 7 スロット mapping。
 6. **コマンド**: 再生成 shortcut/menu。
 7. **検証**: 実機で vocal clip + 立ち絵 + mapping → 自動口パク → preview/export 確認。

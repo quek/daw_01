@@ -70,6 +70,9 @@ pub const FIELD_LINE: &str = "セリフ";
 pub const FIELD_TEXT: &str = "文字";
 pub const FIELD_CHARACTER: &str = "キャラ";
 pub const FIELD_STYLE: &str = "スタイル";
+/// 歌声のスタイルの種類 (公式エディタの呼び方)。同じキャラに同じ名前のスタイルが種類違いで並ぶ。
+pub const STYLE_KIND_SONG: &str = "ソング";
+pub const STYLE_KIND_HUMMING: &str = "ハミング";
 pub const REFETCH_VOICES: &str = "声の一覧を取り直す";
 pub const FIELD_READ_START: &str = "読み始め";
 pub const TOGGLE_READ_HERE: &str = "ここから読む";

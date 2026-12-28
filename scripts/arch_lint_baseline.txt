@@ -184,7 +184,6 @@ FN-NESTING | daw_gui/src/app.rs::AppData::dispatch_app_event                  | 
 FN-NESTING | daw_audio/src/main.rs::recv_loop                                 | 7/9 | 巨大 match。Global Sampler の 6 variant を `sampler::handle_command` へ委譲する 1 arm (再 publish の閉包込み) で +7。未起票
 FN-NESTING | daw_plugin_host/src/main.rs::PluginHost::handle_command          | 7/13  | 巨大 match。未起票
 FN-NESTING | daw_gui/src/handler/ipc.rs::AppData::dispatch_audio_event        | 9/24  | 巨大 match。未起票
-FN-NESTING | daw_gui/src/handler/ipc.rs::AppData::dispatch_plugin_event       | 8/14  | 巨大 match。未起票
 FN-NESTING | daw_gui/src/view/root.rs::dispatch_shortcuts                     | 7/11  | 巨大 match。未起票
 FN-NESTING | daw_gui/src/handler/export.rs::AppData::handle_file_dialog_result | 7/13 | 巨大 match。未起票
 # `root.rs::paste_from_clipboard` (7/8) は #71 で **解消**。 貼り付け 1 件分の
@@ -199,7 +198,6 @@ FN-NESTING | daw_gui/src/handler/export.rs::AppData::handle_file_dialog_result |
 FN-NESTING | daw_gui/src/handler/media.rs::AppData::action_import_midi                     | 9/41 | edit_song 多重ループ。未起票
 FN-NESTING | daw_gui/src/handler/mixer.rs::AppData::begin_rescan                           | 8/12 | edit_song 多重ループ。未起票
 FN-NESTING | daw_gui/src/handler/automation.rs::AppData::paste_clips_at                    | 7/7  | edit_song 多重ループ。未起票
-FN-NESTING | daw_gui/src/handler/voicevox.rs::AppData::normalize_lipsync_clips_on_load     | 7/17 | edit_song 多重ループ。未起票
 FN-NESTING | daw_gui/src/handler/media.rs::AppData::action_import_image                    | 7/16 | edit_song 多重ループ。未起票
 # `project.rs::reconcile_plugins_with_song` (7/15) は #71 で **解消**。 §A で slot
 # 再構築が positional index から安定 device_id 一本になり、 「track ごとに index を
@@ -211,7 +209,6 @@ FN-NESTING | daw_gui/src/handler/project.rs::AppData::action_save_as            
 #    ヘルパ抽出でほどけるが、FFI の対応関係を壊さないよう 1 本ずつ確認しながら要る
 #    (memory: feedback_no_dead_judgment_at_ffi)。
 #    いつ消えるか: **未起票**。#76 の完了報告でユーザーへ起票を提案する。
-FN-NESTING | daw_plugin_host/src/builtin/voicevox.rs::VoicevoxBuiltin::start_synth_thread          | 10/138 | FFI/状態機械。r.md #75 でレンダリングを voicevox_render.rs へ出し 11/173 から下げた。落とし所は「job ループの本体 (retry backoff / coalesce / 報告) も切り出して 6 段以下」。未起票
 FN-NESTING | daw_plugin_host/src/builtin/voicevox.rs::VoicevoxAudioHalf[AudioProcessorHalf]::process | 7/27 | FFI/状態機械。未起票
 FN-NESTING | daw_plugin_host/src/editor_host.rs::PluginHost::poll_editor_close_requests            | 7/12   | FFI/状態機械。未起票 (main.rs から移動しただけ)
 FN-NESTING | daw_plugin_host/src/plugin_scan.rs::scan_system                                       | 7/7    | FFI/状態機械。未起票
@@ -238,7 +235,6 @@ FN-NESTING | daw_gui/src/view/runner.rs::Runner::sync_preview_window            
 #    ならない (r.md #9) ので、ほどく際に条件の抜けを作らないこと。
 #    いつ消えるか: **未起票**。#76 の完了報告でユーザーへ起票を提案する。
 FN-NESTING | daw_gui/src/midi_import.rs::scan_track          | 8/40 | モデル変換。未起票
-FN-NESTING | daw_gui/src/voicevox_client.rs::fetch_voices    | 7/4  | モデル変換。未起票
 FN-NESTING | common/src/project.rs::migrate_legacy_clip_content | 7/3 | モデル変換。未起票
 
 # 9. daw-ui (ui/crates) の widget と examples。

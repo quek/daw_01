@@ -1135,8 +1135,8 @@ pub enum PluginCommand {
         talk: Vec<crate::plugin_metadata::TalkMetadata>,
     },
     /// 歌唱 bounce / 曲全体の WAV 書き出しの前に builtin VOICEVOX の合成完了を
-    /// 要求する。 完了で `PluginEvent::VocalSynthReady` が返る。
-    PrepareVocalSynth { device: DeviceAddr },
+    /// 要求する。 完了で `PluginEvent::VocalSynthReady` (`request` は echo) が返る。
+    PrepareVocalSynth { device: DeviceAddr, request: u64 },
     /// builtin VOICEVOX の合成順序ヒント。ここに近いフレーズから合成させる
     /// (本家 `selectPriorPhrase`: その位置を含む → 後ろ → 前)。
     ///
@@ -1356,9 +1356,9 @@ pub enum PluginEvent {
     EditorPointer { down: bool },
     /// Reply to `PluginCommand::ReinitAllPlugins` (`project` は要求の echo)。
     PluginsReinitDone { project: Option<ProjectKey> },
-    /// builtin VOICEVOX の歌唱合成が `PrepareVocalSynth` で要求した世代まで
-    /// 完了した (or タイムアウトした)。
-    VocalSynthReady { device: DeviceAddr },
+    /// `PrepareVocalSynth` への返事 (`request` は echo)。`finished` = 要求の時点の歌を描き終えた。`false` は、
+    /// 進まないので待つのをやめたか、待つ間に plugin が降りた。
+    VocalSynthReady { device: DeviceAddr, request: u64, finished: bool },
     /// Plugin-host confirmed `SetSlotPlugin` and reported the descriptor
     /// that actually loaded. `shmem_id` names the `ProcessData` shmem so
     /// daw_audio can `OpenShared` it; `token` は worker dispatch / metrics slot で
@@ -1503,7 +1503,7 @@ impl PluginEvent {
         use PluginEvent::*;
         match self {
             EditorKey { device, .. }
-            | VocalSynthReady { device }
+            | VocalSynthReady { device, .. }
             | SlotPluginLoaded { device, .. }
             | SlotPluginLoadFailed { device, .. }
             | SlotPluginState { device, .. }

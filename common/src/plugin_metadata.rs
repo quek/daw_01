@@ -109,8 +109,8 @@ pub struct TalkMetadata {
     pub start_beat: f64,
     /// 読み上げるテキスト (= `TextContent::text`、表示字幕と同一文字列)。
     pub text: String,
-    /// talk style speaker id (`/speakers`)。`0` = 未設定 → builtin が既定 talk
-    /// speaker にフォールバック。
+    /// 読み上げる声 (`/speakers` の style id)。未設定のクリップは、送る側が既定の声に解いてある
+    /// (0 は「四国めたん あまあま」という実在の声)。
     pub speaker_id: u32,
     /// 全体スケール (`TalkParams`)。`audio_query` 応答に patch される。
     pub speed_scale: f32,

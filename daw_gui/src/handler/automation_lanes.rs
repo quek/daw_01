@@ -810,6 +810,8 @@ impl AppData {
                     let cur = &mut app.cur;
                     cur.load_report.note_crashed(cur.pipc.pending_plugin_loads.drain().map(|(device, _)| device));
                     cur.pipc.loaded_devices.clear();
+                    // 合成していた builtin も消えた。残すと「合成中」のまま、口パクも書き出しも待ち続ける。
+                    cur.pvv.voicevox_synth_status.clear();
                 });
                 // host が消えた時点で **全** device が未ロードなので、「一部だけ
                 // 未ロード」を示す失敗 entry は誤情報になる (respawn すれば

@@ -586,8 +586,8 @@ impl PluginHost {
                     vs.set_note_metadata(bpm, chunk_secs, &entries, &talk);
                 }
             }
-            PluginCommand::PrepareVocalSynth { device } => {
-                self.prepare_vocal_synth(device);
+            PluginCommand::PrepareVocalSynth { device, request } => {
+                self.prepare_vocal_synth(device, request);
             }
             PluginCommand::SetVocalSynthPriority { device, playhead_beats } => {
                 // device 未発見でも **warn を出さない** — トランスポート中に毎秒来る
@@ -1098,24 +1098,22 @@ impl PluginHost {
         }
     }
 
-    fn prepare_vocal_synth(&mut self, device: DeviceAddr) {
-        // bounce / 曲全体の WAV 書き出しの前に合成完了を保証する。builtin VOICEVOX の
-        // (queued, done, heartbeat) を取り出し、直前 flush 世代まで done になるのを
-        // 別 thread で poll して VocalSynthReady を emit する
-        // (待ちの規則は `plugin_instance::spawn_vocal_synth_wait`)。
-        // 該当 builtin が無ければ / spawn に失敗したら即 ready (bounce を hang させない)。
+    /// bounce / 曲全体の WAV 書き出しの前に、直前に渡された歌を描き終えるのを待ち、`VocalSynthReady` を返す
+    /// (待ちの規則は `plugin_instance::spawn_vocal_synth_wait`)。
+    fn prepare_vocal_synth(&mut self, device: DeviceAddr, request: u64) {
         let progress = self
             .instances
             .get_mut(&device)
             .and_then(|rec| rec.plugin.as_vocal_synth().map(|vs| vs.synth_progress()));
         let spawned = progress.is_some_and(|p| {
             let tx = self.evt_tx.clone();
-            crate::plugin_instance::spawn_vocal_synth_wait(device, p, move |ev| {
+            crate::plugin_instance::spawn_vocal_synth_wait(device, request, p, move |ev| {
                 let _ = tx.send(ev);
             })
         });
         if !spawned {
-            self.emit(PluginEvent::VocalSynthReady { device });
+            // 描く builtin が居ない / 待つ thread を起こせない。黙っていると、頼んだ側が待ち続ける。
+            self.emit(PluginEvent::VocalSynthReady { device, request, finished: false });
         }
     }
 

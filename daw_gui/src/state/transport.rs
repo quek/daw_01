@@ -20,7 +20,8 @@ pub enum PlayFrom {
 ///
 /// 再生の A7 ([`TransportState::pending_play`]) と同じ規則: 読み込み中の plugin は engine で鳴らない (トラックごと
 /// グラフから外れるか素通し、r.md #131) ので、そのまま焼くとその plugin の音が入らない。要求は **入口の引数** として持ち、読み込みが
-/// 確定したら同じ入口から始め直す (対象が消えていないか / 音声エンジンがあるか、の入口の検査も通り直す)。
+/// 確定したら同じ入口から始め直す (対象が消えていないか / 音声エンジンがあるか、の入口の検査も通り直す)。動画は口パクの
+/// 作り直しも待つ (`AppData::lipsync_pending`)。
 #[derive(Debug, Clone)]
 pub enum PendingRender {
     /// Export WAV の保存先を選んだ後 ([`crate::app::AppData::export_wav_to`])。

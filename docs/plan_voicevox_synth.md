@@ -22,11 +22,17 @@
     `voicevox_render::MixBuffer` の差分 mix に置き換わったが、**この契約は不変**。)
 - **query の note 位置は絶対 frame**: `build_sing_query` は「基準ノートからの拍
   オフセットを frame へ丸めた絶対値」を先に確定してから frame_length 列に落とす。
-  長さの下限 1 frame を確保するために **後続の位置を押し出さない**
+  長さの下限 (note 2 frame・休符 3 frame) を確保するために **後続の位置を押し出さない**
   (重なりは前ノートの切り詰めで解決、潰れたら落とす)。残差は VOICEVOX の
   93.75fps 分解能そのもの (±5.33ms、バイアス 0) で、これ以上は原理的に詰められない。
 - **口パクも同じ契約**: 口の置き先 (`lipsync::MouthPlacement::head_beat`) は「phoneme 列 frame 0 が
-  来る beat」= wav 先頭が来る beat。`docs/plan_pakupaku.md` §6 参照。
+  来る beat」。`docs/plan_pakupaku.md` §6 参照。
+- **フレーズの継ぎ目**: 切り出しの余白に入った隣のフレーズの声は無音にして合成し (`FrameQuery::cut`)、間の休符は
+  両方のフレーズが持って足す (`voicevox_render::phrase_window`)。片方の声だけがそこにある、という前提を崩さない。
+- **歌い方 (`/sing_frame_audio_query` の speaker) は `EngineInfo::teacher_for` で選ぶ** — 歌・鍵盤プレビュー・口パクの
+  3 つとも。音素の長さは歌い方で変わるので、別々に選ぶと口と声がずれる。
+- **キャッシュの鍵にはエンジンの版と歌い方が入る** (`common/src/voicevox_engine_info.rs`)。エンジンがまだ応答しない間は
+  最後に応答した版の鍵で引き、応答したら確かめて、違えば描き直す (`builtin/voicevox_synth_thread.rs`)。
 - **キャッシュ**: wav の中身を決める定義 (engine へ注入するパラメータ等) を変えたら
   `voicevox_cache.rs::CACHE_SCHEMA_VERSION` を必ず +1 する。query 文字列や
   `TalkParams` に現れない変更は key に自然には反映されず、旧 wav を掴んで

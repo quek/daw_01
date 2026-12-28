@@ -1,9 +1,16 @@
-//! 歌唱合成のレンダリング — 塊クエリ + フレーズ単位 `frame_synthesis` + 差分 mix。
+//! 合成のレンダリング — 塊クエリ + フレーズ単位の歌声 (と読み上げ) を、曲 1 本の buffer に mix する。
 //! 設計と実測は docs/plan_rmd_75_voicevox_phrase.md。
 //!
 //! **synth thread (非 RT) からだけ呼ばれる**。ここに RT 制約は無いのでヒープ確保・
 //! ログ・HTTP すべて可。RT 側 (audio half) に足したのは quiescence epoch の
 //! atomic RMW 2 回だけ。
+//!
+//! ## 描く順
+//!
+//! 1. [`PhraseRenderer::place_cached`] — 頼まずに揃う分 (メモリ / ディスクのキャッシュ) を全部置く。
+//! 2. [`PhraseRenderer::draw`] — 残りを 1 件ずつエンジンに頼んで置く。
+//!
+//! 位置の順に混ぜて処理すると、1 件を頼んでいる間 (0.27 のクエリは 1 本に数秒) その後ろが、キャッシュにあるのに鳴らない。
 //!
 //! ## 位置計算はすべて「曲の sample 位置」1 つの空間で行う
 //!
@@ -11,90 +18,95 @@
 //! 配置・継ぎ目・note offset には**一切使わない**。こうすると、キャッシュ hit で
 //! 塊クエリを持っていないフレーズも miss のフレーズと**完全に同じ式**で置ける。
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwapOption;
 
 use common::plugin_metadata::NoteMetadata;
-use common::voicevox::{self, OUTPUT_SAMPLE_RATE, REST_FRAMES, frames_to_samples};
-use common::voicevox_cache::{CacheKey, CacheKind, VoiceVoxDiskCache, key_for_sing_phrase,
-    key_for_sing_query};
+use common::voicevox::{OUTPUT_SAMPLE_RATE, REST_FRAMES, frames_to_samples};
+use common::voicevox_cache::{CacheKey, key_for_sing_phrase, key_for_talk};
+use common::voicevox_frame_query::FrameQuery;
 use common::voicevox_phrase::{
-    Chunk, ChunkQuery, PHRASE_PAD_FRAMES, Phrase, build_chunk_query, group_into_chunks,
-    split_into_phrases,
+    ChunkQuery, PHRASE_PAD_FRAMES, Phrase, build_chunk_query, group_into_chunks, split_into_phrases,
 };
 
-use super::voicevox::{SynthResult, TalkSynthSpec, sing_place_samples, talk_place_samples};
-use super::voicevox_synth::{
-    SynthError, decode_wav_to_f32, fetch_sing_frame_query, frame_query_len, frame_synthesis,
-    slice_frame_query, synth_client, synthesize_talk_for_builtin,
-};
+use super::voicevox::{Drawn, SynthResult, TalkSynthSpec, sing_place_samples, talk_place_samples};
+use super::voicevox_synth::{Engine, SynthError, Unfinished};
 
-/// フレーズの継ぎ目 (= 休符の中点) に入れるクロスフェードの**全長**。
-/// 隣り合うフレーズは別々に合成されるので、継ぎ目に微小な不連続が残り得る。
-/// 継ぎ目を中心に前後 `SEAM_XFADE_SECS / 2` が相補ランプになる。
-const SEAM_XFADE_SECS: f64 = 0.005;
+/// 残す範囲の端 ([`Placement::keep`]) に掛けるフェードの**全長** (端を中心に前後半分ずつ)。
+/// 端は隣のフレーズの note の始まり / 終わり = このフレーズの WAV では無音のはずの所だが、
+/// 残った微小な音をいきなり切らない。
+const EDGE_FADE_SECS: f64 = 0.005;
 
 /// 完成 buffer を `ArcSwapOption` へ publish する最短間隔。
-const PUBLISH_INTERVAL: Duration = Duration::from_millis(500);
+const PUBLISH_INTERVAL: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 500 });
 
 /// 最終 publish で buffer プールの空きを待つ上限。超えたら `Vec` を 1 本新規確保する
 /// (synth thread は非 RT なので確保してよい。ここで無限に待つと job が終わらず
 /// `done_gen` が進まず、bounce / 書き出しが止まる)。
 const FINAL_PUBLISH_WAIT: Duration = Duration::from_secs(1);
 
-/// decode 済みフレーズ WAV の in-memory キャッシュ (synth thread が job をまたいで持つ)。
-/// これが「1 ノート編集 = 未変更フレーズは decode すらしない」を成立させる。
-///
-/// 値は `(mono サンプル, decode 時の sample rate)`。rate も憶えるのは、engine が
-/// 想定外の rate を返したとき (= 配置を再計算する経路) が **hit したときも同じ扱いに
-/// なる**ようにするため (憶えないと 2 回目だけ 48 kHz として置かれ、症状が変わる)。
-pub(super) type MemoryCache = HashMap<CacheKey, (Arc<Vec<f32>>, u32)>;
+/// 合成の入力 1 回ぶん。
+pub(super) struct SynthJob {
+    pub(super) bpm: f32,
+    /// 塊 (= 1 クエリ) の長さ (秒)。GUI の設定から来る (クランプ済み)。
+    pub(super) chunk_secs: f32,
+    /// 歌の全 note。
+    pub(super) entries: Vec<NoteMetadata>,
+    /// 読み上げ。
+    pub(super) talk: Vec<TalkSynthSpec>,
+    /// 何回目の入力か ([`Drawn::generation`])。
+    pub(super) generation: u64,
+    pub(super) submitted: Instant,
+}
 
-/// 1 フレーズの生の合成結果 (= キャッシュに入る単位。継ぎ目のトリムもフェードも
-/// **掛けていない**)。トリム量は隣接フレーズの拍に依存するので、掛けてから
-/// キャッシュすると隣を編集しただけで miss する。
-struct RenderedPhrase {
-    /// 合成 WAV を mono 化したもの。`Arc` はメモリキャッシュと共有する
-    /// (= 同じ実体を 2 度持たない)。
+/// decode 済みの声 (synth thread が job をまたいで持つ)。これが「1 ノート編集 = 変えていないフレーズは
+/// decode すらしない」を成立させる。
+///
+/// 入っているのは合成したままの声 (端のトリムもフェードも**掛けていない**)。トリム量は隣接フレーズの拍に
+/// 依存するので、掛けてから憶えると隣を編集しただけで miss する。
+pub(super) type MemoryCache = HashMap<CacheKey, Arc<Vec<f32>>>;
+
+/// 配置の決まった声 1 つ (歌のフレーズ / 読み上げ)。
+struct PlacedVoice {
+    /// [`MemoryCache`] と共有する (同じ実体を 2 度持たない)。
     samples: Arc<Vec<f32>>,
-    /// `samples[0]` が来る曲 sample 位置 (符号付き。曲頭より手前なら負)。
-    place: i64,
-    /// 継ぎ目トリム後に残す曲 sample 範囲 `[keep_start, keep_end)`。
-    keep: Range<i64>,
-    /// 先頭 / 末尾にフェードを掛けるか (= その側に隣接フレーズがあるか)。
-    fade_in: bool,
-    fade_out: bool,
+    placement: Placement,
 }
 
 /// フレーズ (または talk 発話) を曲 sample 空間に置くための情報。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Placement {
-    /// WAV の sample 0 が来る曲 sample 位置 (符号付き)。
+    /// WAV の sample 0 が来る曲 sample 位置 (符号付き。曲頭より手前なら負)。
     pub place: i64,
-    /// WAV の予測長 (sample)。実測長が違えば実測を採る。
+    /// WAV の長さ (sample)。
     pub len: i64,
-    /// 継ぎ目トリム後に残す曲 sample 範囲。
+    /// 残す曲 sample 範囲。
     pub keep: Range<i64>,
+    /// 先頭 / 末尾にフェードを掛けるか (= その側に隣接フレーズがあるか)。
     pub fade_in: bool,
     pub fade_out: bool,
 }
 
-/// フレーズの配置と継ぎ目を **曲 sample 空間だけ**で決める純粋関数。
+/// フレーズの配置と残す範囲を **曲 sample 空間だけ**で決める純粋関数。
 ///
-/// 継ぎ目は隣り合う 2 フレーズの拍だけから決める (`(prev.end_beat + next.start_beat) / 2`)
-/// ので、**両隣が同じ 2 つの拍から同じ値を出す** = 敷き詰めは定義上ぴったり合う。
-/// 塊をまたぐ継ぎ目も同じ扱い (塊境界だけ特別扱いすると、そこだけ二重発音 / 欠落する)。
+/// 残すのは「手前のフレーズの終わりから、次のフレーズの頭まで」。間の休符は**両方のフレーズが
+/// 持ち、そこでは足し合わせる** (手前の語尾と、次の出だしの子音や息)。どちらの WAV も相手の声は
+/// 無音にして合成してあるので ([`FrameQuery::cut`])、声は二重に鳴らない。休符の途中で切り替えると、
+/// 語尾か出だしのどちらかが欠ける。塊をまたぐ所も同じ扱い。
+///
+/// 休符の中の息は両方が持つので、塊ごと合成するより約 3 dB 大きい (0.27.0)。手前のフレーズだけに持たせると、
+/// 波音リツのソングで逆に 5〜9 dB 減り、次の出だしの子音も最大 5 dB 変わる。
 ///
 /// `span_frames` は単体 query の「先頭 note の開始 〜 末尾 note の終端」frame 数。
 #[must_use]
 pub(super) fn phrase_window(
     start_beat: f64,
-    end_beat: f64,
     span_frames: i64,
     prev_end_beat: Option<f64>,
     next_start_beat: Option<f64>,
@@ -119,9 +131,9 @@ pub(super) fn phrase_window(
     .round() as i64;
     let end = place.saturating_add(len);
 
-    let seam = |a: f64, b: f64| (((a + b) * 0.5) * spb).round() as i64;
-    let keep_start = prev_end_beat.map_or(place, |pe| seam(pe, start_beat).max(place));
-    let keep_end = next_start_beat.map_or(end, |ns| seam(end_beat, ns).min(end));
+    let at = |beat: f64| (beat * spb).round() as i64;
+    let keep_start = prev_end_beat.map_or(place, |pe| at(pe).max(place));
+    let keep_end = next_start_beat.map_or(end, |ns| at(ns).min(end));
     Placement {
         place,
         len,
@@ -142,14 +154,14 @@ fn region_end(bounds: &[i64], place: i64) -> i64 {
     bounds.iter().copied().find(|&b| b > place).unwrap_or(i64::MAX)
 }
 
-/// クロスフェードの半幅 (sample)。継ぎ目を中心に前後この長さのランプになる。
-fn xfade_half(sr: u32) -> i64 {
-    (SEAM_XFADE_SECS * 0.5 * f64::from(sr)).round().max(1.0) as i64
+/// 端のフェードの半幅 (sample)。残す範囲の端を中心に前後この長さのランプになる。
+fn fade_half(sr: u32) -> i64 {
+    (EDGE_FADE_SECS * 0.5 * f64::from(sr)).round().max(1.0) as i64
 }
 
-/// 曲 sample 位置 `t` におけるこのフレーズのゲイン。継ぎ目を中心とする長さ `2 * xf` の
-/// 線形ランプで、隣り合うフレーズは同じ窓で相補になるので和は 1。
-fn seam_gain(t: i64, keep: &Range<i64>, fade_in: bool, fade_out: bool, xf: i64) -> f32 {
+/// 曲 sample 位置 `t` におけるこのフレーズのゲイン (残す範囲の端を中心とする長さ `2 * xf` の
+/// 線形ランプ)。
+fn edge_gain(t: i64, keep: &Range<i64>, fade_in: bool, fade_out: bool, xf: i64) -> f32 {
     let span = (2 * xf) as f32;
     let mut g = 1.0f32;
     if fade_in {
@@ -161,34 +173,17 @@ fn seam_gain(t: i64, keep: &Range<i64>, fade_in: bool, fade_out: bool, xf: i64) 
     g
 }
 
-/// 1 本の `RenderedPhrase` を song-absolute buffer へ加算する。
+/// 声 1 つを song-absolute buffer へ加算する。
 ///
 /// `place` が負なら曲頭より手前を切り落とす (**ずらさない**)。重なりは加算。
-/// 書く範囲は `keep` を中心に、フェードのある側だけ `xf` はみ出す
-/// (= 継ぎ目を挟んで相補ランプが重なる区間。ここを書かないと和が 1 にならない)。
-///
-/// WAV が「継ぎ目 + `xf`」まで届かない (= 休符がちょうど `2 * PHRASE_PAD` 付近) ときだけ
-/// ランプが窓の途中で切れて和が 1 未満になり得る。そこは元々ほぼ無音なので可聴にならない。
-fn mix_phrase(buf: &mut Vec<f32>, r: &RenderedPhrase, xf: i64) {
-    let wav_len = r.samples.len() as i64;
-    if wav_len == 0 {
-        return;
-    }
+/// 書く範囲は `keep` + フェードのある側だけ `xf` (ランプの外側の半分)。
+fn mix_voice(buf: &mut Vec<f32>, voice: &PlacedVoice, xf: i64) {
+    let (samples, p) = (&voice.samples, &voice.placement);
     // 位置は f64 → i64 の飽和キャスト由来なので saturating で回す (壊れた project の
     // 巨大な start_beat でも panic させない)。
-    let lo = if r.fade_in {
-        r.keep.start.saturating_sub(xf)
-    } else {
-        r.keep.start
-    }
-    .max(r.place)
-    .max(0);
-    let hi = if r.fade_out {
-        r.keep.end.saturating_add(xf)
-    } else {
-        r.keep.end
-    }
-    .min(r.place.saturating_add(wav_len));
+    let lo = if p.fade_in { p.keep.start.saturating_sub(xf) } else { p.keep.start }.max(p.place).max(0);
+    let hi = if p.fade_out { p.keep.end.saturating_add(xf) } else { p.keep.end }
+        .min(p.place.saturating_add(samples.len() as i64));
     if hi <= lo {
         return;
     }
@@ -196,9 +191,7 @@ fn mix_phrase(buf: &mut Vec<f32>, r: &RenderedPhrase, xf: i64) {
         buf.resize(hi as usize, 0.0);
     }
     for t in lo..hi {
-        let src = (t - r.place) as usize;
-        let g = seam_gain(t, &r.keep, r.fade_in, r.fade_out, xf);
-        buf[t as usize] += r.samples[src] * g;
+        buf[t as usize] += samples[(t - p.place) as usize] * edge_gain(t, &p.keep, p.fade_in, p.fade_out, xf);
     }
 }
 
@@ -266,14 +259,10 @@ pub(super) fn mix_placed_for_test(placed: &[(i64, Vec<f32>)]) -> Vec<f32> {
     let mut buf = vec![0.0f32; total];
     for (place, samples) in placed {
         let len = samples.len() as i64;
-        let r = RenderedPhrase {
-            samples: Arc::new(samples.clone()),
-            place: *place,
-            keep: *place..(*place + len),
-            fade_in: false,
-            fade_out: false,
-        };
-        mix_phrase(&mut buf, &r, xfade_half(OUTPUT_SAMPLE_RATE));
+        let placement =
+            Placement { place: *place, len, keep: *place..(*place + len), fade_in: false, fade_out: false };
+        let voice = PlacedVoice { samples: Arc::new(samples.clone()), placement };
+        mix_voice(&mut buf, &voice, fade_half(OUTPUT_SAMPLE_RATE));
     }
     buf
 }
@@ -311,12 +300,9 @@ impl MixBuffer {
     }
 }
 
-/// フレーズ 1 本が終わるたびにコールバックへ渡す「積み上がった結果」。
-/// 進捗の集計 (`pending` / `total` / `pending_clips`) と mix / publish を持つ。
-/// [`PhraseRenderer`] 本体 (HTTP / キャッシュ / 塊 query) とは別 struct にして、
-/// コールバック中に借用が衝突しないようにする。
+/// 積み上がった結果。進捗の集計 (`pending` / `total` / `pending_clips`) と mix / publish を持つ。
 pub(super) struct PhraseRenderState {
-    rendered: Vec<RenderedPhrase>,
+    voices: Vec<PlacedVoice>,
     mix: MixBuffer,
     /// publish 済みで RT がまだ触っているかもしれない `Arc` と、store 直後の epoch。
     retired: Vec<(Arc<SynthResult>, u64)>,
@@ -331,7 +317,8 @@ pub(super) struct PhraseRenderState {
     cell_bases: HashMap<u32, f64>,
     /// r.md #87: アレンジのタイムラインが読んでよい上限 (buffer sample)。
     arrangement_limit_sample: u64,
-    sample_rate: u32,
+    /// 誰が、どの入力を描いているか ([`Drawn::voices`] は publish のときに決まる)。
+    drawn: Drawn,
     samples_per_beat: f64,
     xf: i64,
     /// audio half と共有する RT quiescence epoch。**`Drop` でも使う**ので所有する
@@ -372,12 +359,13 @@ impl PhraseRenderState {
         set.into_iter().collect()
     }
 
-    /// 何か 1 本でも描けたか (= publish する中身があるか)。
+    /// いま publish したら鳴るもの。
     #[must_use]
-    pub(super) fn has_output(&self) -> bool {
-        !self.rendered.is_empty()
+    pub(super) fn drawn(&self) -> Drawn {
+        Drawn { voices: self.voices.len(), ..self.drawn.clone() }
     }
 
+    /// 1 件が片付いた (置いた / エンジンに断られた)。
     fn finish_item(&mut self, clip_ids: &[u32]) {
         self.done = self.done.saturating_add(1);
         for cid in clip_ids {
@@ -390,13 +378,13 @@ impl PhraseRenderState {
         }
     }
 
-    /// 未加算のフレーズだけを mix buffer へ足す (publish のたびに全部足し直さない)。
+    /// 未加算の声だけを mix buffer へ足す (publish のたびに全部足し直さない)。
     fn apply_pending(&mut self) {
-        let Self { rendered, mix, xf, .. } = self;
-        while mix.applied < rendered.len() {
-            mix_phrase(&mut mix.buf, &rendered[mix.applied], *xf);
-            mix.applied += 1;
+        let Self { voices, mix, xf, .. } = self;
+        for voice in &voices[mix.applied..] {
+            mix_voice(&mut mix.buf, voice, *xf);
         }
+        mix.applied = voices.len();
     }
 
     /// publish 済みで RT の quiesce が確認できた `Arc` を回収し、buffer をプールへ返す。
@@ -443,10 +431,15 @@ impl PhraseRenderState {
         self.publish(result_arc, false);
     }
 
+    /// 描けた所までをすぐ publish する。
+    pub(super) fn publish_now(&mut self, result_arc: &ArcSwapOption<SynthResult>) {
+        self.publish(result_arc, true);
+    }
+
     /// job 終端の publish。プールの空きを**有界に**待ち、それでも空なら 1 本だけ確保する。
     pub(super) fn publish_final(&mut self, result_arc: &ArcSwapOption<SynthResult>) {
-        if !self.has_output() {
-            // 歌唱も読み上げも 1 本も描けなかった (= 全フレーズが Rejected 等) = 無音。
+        if self.voices.is_empty() {
+            // 歌唱も読み上げも 1 本も描けなかった (= 全フレーズが断られた等) = 無音。
             // 旧 buffer は **retire 経由で**手放す (`store(None)` 直呼びは RT に解放させる)。
             clear_published(result_arc, &self.rt_epoch);
             return;
@@ -468,7 +461,7 @@ impl PhraseRenderState {
     fn publish(&mut self, result_arc: &ArcSwapOption<SynthResult>, allow_alloc: bool) -> bool {
         self.reclaim();
         self.apply_pending();
-        if self.rendered.is_empty() {
+        if self.voices.is_empty() {
             // まだ何も描けていない。publish するものが無い (= 前回の buffer を残す)。
             return true;
         }
@@ -479,7 +472,8 @@ impl PhraseRenderState {
         out.extend_from_slice(&self.mix.buf);
         let res = Arc::new(SynthResult {
             samples: Arc::new(out),
-            sample_rate: self.sample_rate,
+            drawn: self.drawn(),
+            sample_rate: OUTPUT_SAMPLE_RATE,
             samples_per_beat: self.samples_per_beat,
             note_offsets: Arc::new(self.note_offsets.clone()),
             cell_bases: Arc::new(self.cell_bases.clone()),
@@ -496,16 +490,13 @@ impl PhraseRenderState {
     }
 }
 
-/// レンダリングの結末。
-pub(super) enum RenderOutcome {
-    /// 全フレーズ (+ talk) 完了。`rejected` は engine が拒否した最初の理由。
-    Done { rejected: Option<String> },
-    /// より新しい入力が来た → この job は捨てる (`done_gen` は進めない)。
-    Superseded,
-    /// engine に到達できない → job を戻して retry (`done_gen` は進めない)。
-    Unreachable(String),
-    /// shutdown 中。
-    Shutdown,
+/// 描く 1 件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Item {
+    /// 歌のフレーズ ([`PhraseRenderer::phrases`] の index)。
+    Phrase(usize),
+    /// 読み上げ ([`PhraseRenderer::talk`] の index)。
+    Talk(usize),
 }
 
 /// フレーズ 1 本ぶんの「単体 query 由来」の確定情報 (キャッシュキー / 配置 / note offset)。
@@ -514,97 +505,66 @@ struct SoloPhrase {
     key: CacheKey,
     placement: Placement,
     note_offsets: Vec<(u32, u64)>,
-    /// 単体 query の「先頭 note の開始 〜 末尾 note の終端」frame 数。
-    span_frames: i64,
 }
 
-/// `FrameAudioQuery` の JSON を検証して `(Value, frame 数)` にする。
-/// キャッシュ hit をそのまま信じないための共通の関門。
-fn parse_frame_query(body: &str) -> anyhow::Result<(serde_json::Value, usize)> {
-    let fq: serde_json::Value = serde_json::from_str(body)
-        .map_err(|e| anyhow::anyhow!("FrameAudioQuery parse: {e}"))?;
-    let n = frame_query_len(&fq)?;
-    anyhow::ensure!(n > 0, "FrameAudioQuery の f0 が空");
-    Ok((fq, n))
+/// 塊: 1 本のクエリでまとめて聞く、ひと続きのフレーズ。
+struct Chunk {
+    phrases: Range<usize>,
+    /// エンジンの答え (`None` = まだ聞いていない、`Err` = 断られた理由)。
+    answer: Option<Result<(ChunkQuery, FrameQuery), String>>,
 }
 
-/// 塊 1 個ぶんの HTTP 取得済み状態 (同じ塊の別フレーズが再利用する)。
-struct ChunkState {
-    query: ChunkQuery,
-    fq: serde_json::Value,
-    total_frames: usize,
+impl Chunk {
+    fn new(phrases: Range<usize>) -> Self {
+        Self { phrases, answer: None }
+    }
 }
 
 /// この job のレンダリング全体。synth thread が 1 job につき 1 つ持つ。
 pub(super) struct PhraseRenderer<'a> {
+    engine: &'a Engine<'a>,
     bpm: f32,
     phrases: Vec<Phrase>,
+    /// `phrases` を隙間なく順に覆う。
     chunks: Vec<Chunk>,
-    /// phrase index → chunk index。
-    chunk_of: Vec<usize>,
     solo: Vec<SoloPhrase>,
-    /// 塊ごとの取得済み query (lazy)。
-    chunk_state: Vec<Option<ChunkState>>,
-    talk: &'a [TalkSynthSpec],
-    /// 合成順序 (phrases への index)。
-    order: Vec<usize>,
+    talk: Vec<&'a TalkSynthSpec>,
+    /// 描く順。
+    order: Vec<Item>,
     /// r.md #87: 区間の境界 (昇順の buffer sample)。各セルの中身が始まる位置。
     /// 書き込みは「自分の開始位置より後ろにある最初の境界」で打ち切る。
     region_bounds: Vec<i64>,
-    cache: Option<VoiceVoxDiskCache>,
-    client: Option<reqwest::blocking::Client>,
-    state: PhraseRenderState,
+    pub(super) state: PhraseRenderState,
 }
 
 impl<'a> PhraseRenderer<'a> {
     /// 分割 + 単体 query + 配置までを済ませる (すべて純粋・HTTP なし)。
     pub(super) fn new(
-        bpm: f32,
-        chunk_secs: f32,
-        entries: &[NoteMetadata],
-        talk: &'a [TalkSynthSpec],
+        engine: &'a Engine<'a>,
+        job: &'a SynthJob,
         priority_beats: Option<f64>,
         rt_epoch: Arc<AtomicU64>,
     ) -> Self {
         let sr = OUTPUT_SAMPLE_RATE;
+        let SynthJob { bpm, chunk_secs, ref entries, ref talk, generation, .. } = *job;
         let phrases = split_into_phrases(entries, bpm);
-        let chunks = group_into_chunks(&phrases, bpm, chunk_secs);
-        let mut chunk_of = vec![0usize; phrases.len()];
-        for (ci, c) in chunks.iter().enumerate() {
-            for pi in c.phrases.clone() {
-                chunk_of[pi] = ci;
-            }
-        }
+        let talk: Vec<&TalkSynthSpec> = talk.iter().filter(|t| !t.text.is_empty()).collect();
 
         // 各フレーズの単体 query = キャッシュキー・配置・note offset の SSoT。
         // 単体 query は平行移動不変 (`pos_of` の基準が自分の先頭 note) なので、
         // キーはクリップの移動・分割・複製で変わらない。
         let mut solo: Vec<SoloPhrase> = Vec::with_capacity(phrases.len());
         for (i, ph) in phrases.iter().enumerate() {
-            let q = voicevox::build_sing_query_with(&ph.notes, bpm, ph.carry_in);
-            let key = key_for_sing_phrase(&q.json, ph.speaker_id, chunk_secs);
+            let q = ph.score(bpm);
+            let key = key_for_sing_phrase(engine.info(), ph, bpm, chunk_secs);
             let span_frames = q
                 .notes
                 .last()
                 .zip(q.notes.first())
                 .map_or(0, |(last, first)| last.end_frame - first.start_frame);
-            // 継ぎ目は「同一 speaker で隣り合うフレーズ」同士。split_into_phrases は
-            // speaker ごとに連続した列を返すので、前後の同 speaker 隣接を index で引く。
-            let prev_end = (i > 0 && phrases[i - 1].speaker_id == ph.speaker_id)
-                .then(|| phrases[i - 1].end_beat);
-            let next_start = phrases
-                .get(i + 1)
-                .filter(|n| n.speaker_id == ph.speaker_id)
-                .map(|n| n.start_beat);
-            let placement = phrase_window(
-                ph.start_beat,
-                ph.end_beat,
-                span_frames,
-                prev_end,
-                next_start,
-                bpm,
-                sr,
-            );
+            let (prev_end, next_start) = neighbour_beats(&phrases, i);
+            let placement =
+                phrase_window(ph.start_beat, span_frames, prev_end, next_start, bpm, sr);
             // note_offsets: 単体 query の **実 frame 位置** をそのまま曲 sample へ。
             // `- REST_FRAMES` はしない — `sing_place_samples` は `sing_head_beat` 経由で
             // 既に REST_FRAMES ぶん手前を指しており、`start_frame` は先頭 rest 込みの
@@ -621,12 +581,7 @@ impl<'a> PhraseRenderer<'a> {
                     Some((nid, abs))
                 })
                 .collect();
-            solo.push(SoloPhrase {
-                key,
-                placement,
-                note_offsets,
-                span_frames,
-            });
+            solo.push(SoloPhrase { key, placement, note_offsets });
         }
 
         // 曲全体の長さは合成前に確定できる (frame 演算だけで HTTP に依らない)。
@@ -650,7 +605,7 @@ impl<'a> PhraseRenderer<'a> {
                 *outstanding_clips.entry(*cid).or_insert(0) += 1;
             }
         }
-        for t in talk {
+        for t in &talk {
             *outstanding_clips.entry(t.clip_id).or_insert(0) += 1;
         }
 
@@ -694,7 +649,7 @@ impl<'a> PhraseRenderer<'a> {
         // 許すと隣の区間 (= 別のセル / アレンジ) の音に混ざり、原因の分からない
         // 「別のセルの声が乗る」になる。切るのは末尾だけなので、はみ出していない
         // 通常のフレーズは 1 sample も変わらない。
-        let xf = xfade_half(sr);
+        let xf = fade_half(sr);
         for sp in &mut solo {
             let bound = region_end(&region_bounds, sp.placement.place).saturating_sub(xf);
             if sp.placement.keep.end > bound {
@@ -705,7 +660,7 @@ impl<'a> PhraseRenderer<'a> {
 
         let total = (phrases.len() + talk.len()) as u32;
         let state = PhraseRenderState {
-            rendered: Vec::with_capacity(phrases.len() + talk.len()),
+            voices: Vec::with_capacity(phrases.len() + talk.len()),
             mix: MixBuffer::new(total_samples),
             retired: Vec::new(),
             last_publish: Instant::now(),
@@ -715,360 +670,167 @@ impl<'a> PhraseRenderer<'a> {
             note_offsets: HashMap::new(),
             cell_bases,
             arrangement_limit_sample,
-            sample_rate: sr,
+            drawn: Drawn { engine: engine.info().clone(), generation, voices: 0 },
             samples_per_beat: f64::from(sr) * 60.0 / f64::from(bpm.max(0.001)),
-            xf: xfade_half(sr),
+            xf: fade_half(sr),
             rt_epoch,
         };
 
-        let order = order_by_priority(&phrases, priority_beats);
-        let chunk_state = (0..chunks.len()).map(|_| None).collect();
-
-        Self {
-            bpm,
-            phrases,
-            chunks,
-            chunk_of,
-            solo,
-            chunk_state,
-            talk,
-            order,
-            region_bounds,
-            cache: VoiceVoxDiskCache::production(),
-            client: None,
-            state,
-        }
+        let sung = order_by_priority(&phrases, priority_beats).into_iter().map(Item::Phrase);
+        let order = sung.chain((0..talk.len()).map(Item::Talk)).collect();
+        let chunks = group_into_chunks(&phrases, bpm, chunk_secs).into_iter().map(Chunk::new).collect();
+        Self { engine, bpm, phrases, chunks, solo, talk, order, region_bounds, state }
     }
 
+    /// この job が使う声のキー集合 (メモリキャッシュの GC 用)。
     #[must_use]
-    pub(super) fn state_mut(&mut self) -> &mut PhraseRenderState {
-        &mut self.state
+    pub(super) fn live_keys(&self) -> HashSet<CacheKey> {
+        self.order.iter().map(|item| self.key(*item)).collect()
     }
 
-    /// この job が使うフレーズ WAV のキー集合 (メモリキャッシュの GC 用)。
-    #[must_use]
-    pub(super) fn live_keys(&self) -> std::collections::HashSet<CacheKey> {
-        self.solo.iter().map(|s| s.key).collect()
+    fn key(&self, item: Item) -> CacheKey {
+        match item {
+            Item::Phrase(i) => self.solo[i].key,
+            Item::Talk(i) => {
+                let t = self.talk[i];
+                key_for_talk(self.engine.info(), &t.text, t.speaker_id, &t.scales)
+            }
+        }
     }
 
-    /// 合成を実行する。フレーズ 1 本 (talk 1 発話) が終わるたびに `on_done` を呼ぶ。
-    pub(super) fn render(
-        &mut self,
-        mem: &mut MemoryCache,
-        shutdown: &AtomicBool,
-        superseded: &dyn Fn() -> bool,
-        on_done: &mut dyn FnMut(&mut PhraseRenderState),
-    ) -> RenderOutcome {
-        let mut rejected: Option<String> = None;
-
-        for oi in 0..self.order.len() {
-            let i = self.order[oi];
-            if shutdown.load(Ordering::SeqCst) {
-                return RenderOutcome::Shutdown;
-            }
-            if superseded() {
-                return RenderOutcome::Superseded;
-            }
-            match self.render_one_phrase(i, mem) {
-                Ok(()) => {}
-                Err(SynthError::Unreachable(e)) => {
-                    // 全フレーズに影響するので即中断して retry。
-                    return RenderOutcome::Unreachable(format!("{e:#}"));
-                }
-                Err(SynthError::Rejected(d)) => {
-                    // そのフレーズだけ諦めて続行 (1 歌詞で全滅させない)。
-                    rejected.get_or_insert(d);
-                    let clip_ids = self.phrases[i].clip_ids.clone();
-                    self.state.finish_item(&clip_ids);
-                }
-            }
-            on_done(&mut self.state);
-        }
-
-        // (talk) 読み上げ群。現行どおり 1 件ずつ合成し、同じ mix buffer へ積む。
-        for ti in 0..self.talk.len() {
-            if shutdown.load(Ordering::SeqCst) {
-                return RenderOutcome::Shutdown;
-            }
-            if superseded() {
-                return RenderOutcome::Superseded;
-            }
-            match self.render_one_talk(ti) {
-                Ok(()) => {}
-                Err(SynthError::Unreachable(e)) => {
-                    return RenderOutcome::Unreachable(format!("{e:#}"));
-                }
-                Err(SynthError::Rejected(d)) => {
-                    rejected.get_or_insert(d);
-                    let clip_id = self.talk[ti].clip_id;
-                    self.state.finish_item(&[clip_id]);
-                }
-            }
-            on_done(&mut self.state);
-        }
-
-        RenderOutcome::Done { rejected }
-    }
-
-    /// HTTP client を lazy に作る (キャッシュ全 hit なら 1 度も作らない)。
-    fn client(&mut self) -> Result<&reqwest::blocking::Client, SynthError> {
-        if self.client.is_none() {
-            self.client = Some(synth_client()?);
-        }
-        Ok(self.client.as_ref().expect("just built"))
-    }
-
-    /// フレーズ `i` を メモリ → ディスク → HTTP の順で得て、配置して積む。
-    fn render_one_phrase(&mut self, i: usize, mem: &mut MemoryCache) -> Result<(), SynthError> {
-        let key = self.solo[i].key;
-        let speaker_id = self.phrases[i].speaker_id;
-        let mut query_ms: u128 = 0;
-        let mut synth_ms: u128 = 0;
-        let mut hit = true;
-        let mut frames: i64 = self.solo[i].span_frames + 2 * PHRASE_PAD_FRAMES;
-
-        let (samples, sample_rate) = if let Some((s, sr)) = mem.get(&key) {
-            (Arc::clone(s), *sr)
-        } else if let Some((s, sr)) = self
-            .cache
-            .as_ref()
-            .and_then(|c| c.get(key, CacheKind::Wav))
-            .and_then(|bytes| match decode_wav_to_f32(&bytes) {
-                Ok(v) => Some(v),
-                Err(e) => {
-                    tracing::warn!(error = ?e, "voicevox cache: 壊れた WAV を無視して再合成");
-                    None
-                }
-            })
-        {
-            let arc = Arc::new(s);
-            mem.insert(key, (Arc::clone(&arc), sr));
-            (arc, sr)
-        } else {
-            hit = false;
-            // 塊クエリを用意する (この塊で初めて miss したときだけ HTTP)。
-            let ci = self.chunk_of[i];
-            let t0 = Instant::now();
-            let fetched = self.ensure_chunk_query(ci)?;
-            if fetched {
-                query_ms = t0.elapsed().as_millis();
-            }
-            let (a, b) = self.phrase_window_frames(ci, i)?;
-            frames = (b - a) as i64;
-            let sliced = {
-                let cs = self.chunk_state[ci].as_ref().expect("ensured above");
-                slice_frame_query(&cs.fq, a, b)
-                    .map_err(|e| SynthError::Rejected(format!("{e:#}")))?
-            };
-            let t1 = Instant::now();
-            let client = self.client()?;
-            let wav = frame_synthesis(client, &sliced, speaker_id)?;
-            synth_ms = t1.elapsed().as_millis();
-            if let Some(c) = self.cache.as_ref() {
-                c.put(key, CacheKind::Wav, &wav);
-            }
-            let (s, sr) =
-                decode_wav_to_f32(&wav).map_err(|e| SynthError::Rejected(format!("{e:#}")))?;
-            let arc = Arc::new(s);
-            mem.insert(key, (Arc::clone(&arc), sr));
-            (arc, sr)
-        };
-
-        tracing::info!(
-            phrase = i,
-            speaker = speaker_id,
-            frames,
-            cache = if hit { "hit" } else { "miss" },
-            query_ms,
-            synth_ms,
-            "voicevox phrase rendered"
-        );
-
-        // decode 後の sample rate が想定と違ったら **黙って無音にしない**。
-        // その rate で配置を計算し直したうえで警告を出す (24 kHz の混入を見逃さない)。
-        let placement = if sample_rate == OUTPUT_SAMPLE_RATE {
-            self.solo[i].placement.clone()
-        } else {
-            tracing::warn!(
-                sample_rate,
-                expected = OUTPUT_SAMPLE_RATE,
-                phrase = i,
-                "VOICEVOX が想定外の sample rate を返した (配置を再計算する)"
-            );
-            let ph = &self.phrases[i];
-            let prev_end = (i > 0 && self.phrases[i - 1].speaker_id == ph.speaker_id)
-                .then(|| self.phrases[i - 1].end_beat);
-            let next_start = self
-                .phrases
-                .get(i + 1)
-                .filter(|n| n.speaker_id == ph.speaker_id)
-                .map(|n| n.start_beat);
-            phrase_window(
-                ph.start_beat,
-                ph.end_beat,
-                self.solo[i].span_frames,
-                prev_end,
-                next_start,
-                self.bpm,
-                sample_rate,
-            )
-        };
-
-        for (nid, off) in &self.solo[i].note_offsets {
-            self.state.note_offsets.insert(*nid, *off);
-        }
-        self.state.rendered.push(RenderedPhrase {
-            samples,
-            place: placement.place,
-            keep: placement.keep,
-            fade_in: placement.fade_in,
-            fade_out: placement.fade_out,
-        });
-        let clip_ids = self.phrases[i].clip_ids.clone();
-        self.state.finish_item(&clip_ids);
-        Ok(())
-    }
-
-    /// 塊 `ci` の `FrameAudioQuery` を用意する。戻り値は「HTTP を打ったか」。
-    fn ensure_chunk_query(&mut self, ci: usize) -> Result<bool, SynthError> {
-        if self.chunk_state[ci].is_some() {
-            return Ok(false);
-        }
-        let chunk = self.chunks[ci].clone();
-        let query = build_chunk_query(
-            &self.phrases[chunk.phrases.clone()],
-            chunk.carry_in,
-            self.bpm,
-        );
-        let qkey = key_for_sing_query(&query.json);
-        // キャッシュ hit は **必ず検証してから使う**。壊れたエントリをそのまま信じると、
-        // 以後その塊は永久に合成できない (次も同じ壊れた JSON を読むので HTTP へ落ちない)。
-        // 検証に失敗したら miss 扱いで HTTP へ落ち、`put` が上書きして直る
-        // (壊れた WAV の扱いと同じ規則)。
-        let mut fetched = false;
-        let cached = self
-            .cache
-            .as_ref()
-            .and_then(|c| c.get(qkey, CacheKind::Json))
-            .and_then(|b| String::from_utf8(b).ok())
-            .and_then(|text| match parse_frame_query(&text) {
-                Ok(parsed) => Some(parsed),
-                Err(e) => {
-                    tracing::warn!(error = %e, "voicevox cache: 壊れた塊 query を無視して再取得");
-                    None
-                }
+    /// 頼まずに揃う分を全部置き、残りを描く順に返す。
+    pub(super) fn place_cached(&mut self, mem: &mut MemoryCache) -> Result<Vec<Item>, Unfinished> {
+        let mut missing = Vec::new();
+        for item in std::mem::take(&mut self.order) {
+            self.engine.still_wanted()?;
+            let key = self.key(item);
+            let voice = mem.get(&key).cloned().or_else(|| {
+                let voice = Arc::new(self.engine.cached_voice(key)?);
+                mem.insert(key, Arc::clone(&voice));
+                Some(voice)
             });
-        let (fq, total_frames) = match cached {
-            Some(v) => v,
-            None => {
-                fetched = true;
-                let json = query.json.clone();
-                let client = self.client()?;
-                // 応答は `fetch_sing_frame_query` の中で正規化済
-                // (= キャッシュに入るのは正規形だけ)。
-                let body = fetch_sing_frame_query(client, &json)?;
-                let parsed = parse_frame_query(&body)
-                    .map_err(|e| SynthError::Rejected(format!("{e:#}")))?;
-                if let Some(c) = self.cache.as_ref() {
-                    c.put(qkey, CacheKind::Json, body.as_bytes());
+            match voice {
+                Some(voice) => self.place(item, voice),
+                None => missing.push(item),
+            }
+        }
+        tracing::info!(total = self.state.total(), missing = missing.len(), "voicevox: キャッシュにある声を置いた");
+        Ok(missing)
+    }
+
+    /// `item` をエンジンに頼んで置く。エンジンに断られたら、置かずにその理由を返す (残りは描ける)。
+    pub(super) fn draw(&mut self, item: Item, mem: &mut MemoryCache) -> Result<Option<String>, Unfinished> {
+        self.engine.still_wanted()?;
+        let key = self.key(item);
+        let voice = match mem.entry(key) {
+            // 同じ楽譜の別の 1 件を、この job の中で先に描いている。
+            Entry::Occupied(voice) => Arc::clone(voice.get()),
+            Entry::Vacant(slot) => match self.ask(item, key) {
+                Ok(voice) => Arc::clone(slot.insert(Arc::new(voice))),
+                Err(SynthError::Rejected(reason)) => {
+                    self.finish(item);
+                    return Ok(Some(reason));
                 }
-                parsed
+                Err(SynthError::Unfinished(e)) => return Err(e),
+            },
+        };
+        self.place(item, voice);
+        Ok(None)
+    }
+
+    fn ask(&mut self, item: Item, key: CacheKey) -> Result<Vec<f32>, SynthError> {
+        let engine = self.engine;
+        match item {
+            Item::Phrase(i) => engine.sing(key, self.phrases[i].speaker_id, || self.phrase_query(i)),
+            Item::Talk(i) => {
+                let t = self.talk[i];
+                engine.speak(key, &t.text, t.speaker_id, &t.scales)
+            }
+        }
+    }
+
+    /// フレーズ `i` を歌わせるクエリ: それを含む塊の答えから切り出す。
+    ///
+    /// 楽譜に歌えない歌詞が 1 つでもあると、エンジンは塊を丸ごと断る。そのときは半分ずつに割り、`i` の入るほうを聞き直す
+    /// (周りのフレーズまで黙らせない)。1 フレーズでも断られたら、理由を憶えて聞き直さない。
+    fn phrase_query(&mut self, i: usize) -> Result<FrameQuery, SynthError> {
+        loop {
+            let c = self.chunks.partition_point(|c| c.phrases.end <= i);
+            let Chunk { phrases, answer } = &self.chunks[c];
+            let range = phrases.clone();
+            match answer {
+                Some(Ok((score, reply))) => return Ok(reply.cut(&score.cut(i - range.start))),
+                Some(Err(reason)) => return Err(SynthError::Rejected(reason.clone())),
+                None => {}
+            }
+            let score = build_chunk_query(&self.phrases[range.clone()], self.bpm);
+            let reply = match self.engine.sing_query(self.phrases[i].speaker_id, &score.json) {
+                Err(SynthError::Rejected(_)) if range.len() > 1 => {
+                    let mid = range.start + range.len() / 2;
+                    let halves = [range.start..mid, mid..range.end];
+                    self.chunks.splice(c..=c, halves.map(Chunk::new));
+                    continue;
+                }
+                Err(SynthError::Rejected(reason)) => Err(reason),
+                Err(e) => return Err(e),
+                Ok(reply) => Ok((score, reply)),
+            };
+            if let Ok((score, reply)) = &reply
+                && reply.frames() as i64 != score.total_frames
+            {
+                // 予測と一致するはず (0.27.0 までのエンジンは、楽譜の長さの合計をそのまま返す)。ずれても切り出しは
+                // 答えの長さで止まり、声は出る。
+                tracing::warn!(engine = reply.frames(), predicted = score.total_frames, "塊クエリの長さが予測と違う");
+            }
+            self.chunks[c].answer = Some(reply);
+        }
+    }
+
+    /// 声を曲の上に置く。
+    fn place(&mut self, item: Item, samples: Arc<Vec<f32>>) {
+        let placement = match item {
+            Item::Phrase(i) => {
+                for &(note, offset) in &self.solo[i].note_offsets {
+                    // 歌い継いだ長い note は、どの片も同じ id を持つ ([`Phrase::note_ids`])。note の頭は一番早い片。
+                    let head = self.state.note_offsets.entry(note).or_insert(offset);
+                    *head = offset.min(*head);
+                }
+                self.solo[i].placement.clone()
+            }
+            Item::Talk(i) => {
+                let t = self.talk[i];
+                let (place, speech_start) =
+                    talk_place_samples(t.start_beat, t.scales.speed_scale, self.bpm, OUTPUT_SAMPLE_RATE);
+                self.state.note_offsets.insert(t.event_id, speech_start.max(0) as u64);
+                // r.md #87: 区間 (アレンジ / セル) をまたいで書かない。読み上げの長さは合成してみるまで分からないので、
+                // ここが唯一の防壁 (はみ出せば隣の区間の音に混ざる)。切ったときだけ末尾にフェードを掛けて click を消す。
+                // 隣のフレーズの声は入っていないので、ほかは全域を残す。
+                let len = samples.len() as i64;
+                let end = place.saturating_add(len);
+                let bound = region_end(&self.region_bounds, place).saturating_sub(self.state.xf);
+                let keep_end = end.min(bound).max(place);
+                Placement { place, len, keep: place..keep_end, fade_in: false, fade_out: keep_end < end }
             }
         };
-        // engine が返した frame 数は**こちらの予測と一致するはず**だが、engine 側の
-        // 実装が変わればずれ得る。`debug_assert!` にすると debug ビルドで synth thread
-        // ごと落ちる (= engine の応答で自分のスレッドを殺す) ので、警告に留める。
-        // 窓は下の `phrase_window_frames` が実測値でクランプするので、ずれても degrade
-        // するだけで無音にはならない。
-        if total_frames as i64 != query.total_frames {
-            tracing::warn!(
-                engine = total_frames,
-                predicted = query.total_frames,
-                chunk = ci,
-                "塊 query の総 frame 数が予測と一致しない (切り出し窓を実測値でクランプする)"
-            );
-        }
-        self.chunk_state[ci] = Some(ChunkState {
-            query,
-            fq,
-            total_frames,
-        });
-        Ok(fetched)
+        self.state.voices.push(PlacedVoice { samples, placement });
+        self.finish(item);
     }
 
-    /// フレーズ `i` の切り出し窓 `[a, b)` (塊 `ci` の frame 空間)。
-    fn phrase_window_frames(&self, ci: usize, i: usize) -> Result<(usize, usize), SynthError> {
-        let cs = self.chunk_state[ci].as_ref().expect("chunk query prepared");
-        let local = i - self.chunks[ci].phrases.start;
-        let Some(w) = cs.query.phrase_windows.get(local) else {
-            return Err(SynthError::Rejected(format!(
-                "phrase {i} has no window in chunk {ci}"
-            )));
-        };
-        if w.end <= w.start {
-            // この塊では歌われない (到達しないはずの防御)。無音扱い。
-            tracing::warn!(phrase = i, chunk = ci, "この塊にフレーズの note が 1 件も無い");
-            return Err(SynthError::Rejected(
-                "phrase has no notes in its chunk query".into(),
-            ));
+    fn finish(&mut self, item: Item) {
+        match item {
+            Item::Phrase(i) => self.state.finish_item(&self.phrases[i].clip_ids),
+            Item::Talk(i) => self.state.finish_item(&[self.talk[i].clip_id]),
         }
-        let a = w.start - PHRASE_PAD_FRAMES;
-        let b = w.end + PHRASE_PAD_FRAMES;
-        // 端 rest を PHRASE_PAD_FRAMES にしてあるので常に成立する。将来 既定値を
-        // 触った人が気付けるよう assert を置く。
-        debug_assert!(a >= 0, "切り出し窓の下端が負 (端 rest を変えた?)");
-        debug_assert!(
-            b <= cs.total_frames as i64,
-            "切り出し窓の上端が query を超えた (端 rest を変えた?)"
-        );
-        let a = a.max(0) as usize;
-        let b = (b.max(0) as usize).min(cs.total_frames);
-        if b <= a {
-            return Err(SynthError::Rejected(
-                "phrase window collapsed inside the chunk query".into(),
-            ));
-        }
-        Ok((a, b))
     }
+}
 
-    /// talk 発話 `ti` を合成して同じ mix buffer へ積む。
-    fn render_one_talk(&mut self, ti: usize) -> Result<(), SynthError> {
-        let spec = &self.talk[ti];
-        if spec.text.is_empty() {
-            let clip_id = spec.clip_id;
-            self.state.finish_item(&[clip_id]);
-            return Ok(());
-        }
-        let (samples, sample_rate) =
-            synthesize_talk_for_builtin(&spec.text, spec.speaker_id, &spec.scales)?;
-        let (head, speech_start) = talk_place_samples(
-            spec.start_beat,
-            spec.scales.speed_scale,
-            self.bpm,
-            sample_rate,
-        );
-        let len = samples.len() as i64;
-        self.state
-            .note_offsets
-            .insert(spec.event_id, speech_start.max(0) as u64);
-        // r.md #87: 区間 (アレンジ / セル) をまたいで書かない。talk の WAV 長は
-        // 合成してみるまで分からないので、ここが唯一の防壁 (はみ出せば隣の区間の
-        // 音に混ざる)。切ったときだけ末尾にフェードを掛けて click を消す。
-        let bound = region_end(&self.region_bounds, head).saturating_sub(self.state.xf);
-        let full_end = head.saturating_add(len);
-        let keep_end = full_end.min(bound).max(head);
-        self.state.rendered.push(RenderedPhrase {
-            samples: Arc::new(samples),
-            place: head,
-            // talk は全域を残しフェードも掛けない (歌唱の継ぎ目とは無関係)。
-            keep: head..keep_end,
-            fade_in: false,
-            fade_out: keep_end < full_end,
-        });
-        let clip_id = spec.clip_id;
-        self.state.finish_item(&[clip_id]);
-        Ok(())
-    }
+/// フレーズ `i` の手前のフレーズの終わりと、次のフレーズの頭 (拍)。隣は「同一 speaker で隣り合う
+/// フレーズ」 — `split_into_phrases` は speaker ごとに連続した列を返すので、前後の index で引ける。
+fn neighbour_beats(phrases: &[Phrase], i: usize) -> (Option<f64>, Option<f64>) {
+    let same_voice = |p: &&Phrase| p.speaker_id == phrases[i].speaker_id;
+    let prev = i.checked_sub(1).and_then(|p| phrases.get(p)).filter(same_voice);
+    let next = phrases.get(i + 1).filter(same_voice);
+    (prev.map(|p| p.end_beat), next.map(|n| n.start_beat))
 }
 
 /// 合成順序。`priority_beats` があれば「再生位置を含むフレーズ → 位置より後ろを昇順
@@ -1107,11 +869,18 @@ fn order_by_priority(phrases: &[Phrase], priority_beats: Option<f64>) -> Vec<usi
 
 #[cfg(test)]
 mod tests {
+    use super::super::voicevox_fake_engine::FakeEngine;
+    use super::super::voicevox_synth::EngineLink;
     use super::*;
     use common::model::Note;
+    use common::voicevox::build_sing_query;
 
     const SR: u32 = 48_000;
     const BPM: f32 = 120.0;
+
+    fn job(entries: Vec<NoteMetadata>, talk: Vec<TalkSynthSpec>) -> SynthJob {
+        SynthJob { bpm: BPM, chunk_secs: 60.0, entries, talk, generation: 1, submitted: Instant::now() }
+    }
 
     fn note(start: f64, dur: f64) -> Note {
         Note {
@@ -1135,40 +904,38 @@ mod tests {
             carry_in: None,
             start_beat: start,
             end_beat: start + dur,
+            rests: [PHRASE_PAD_FRAMES; 2],
         }
     }
 
     /// 3 フレーズ列の placement を、隣接情報つきで作る。
     fn windows(starts_durs: &[(f64, f64)]) -> Vec<Placement> {
         let phs: Vec<Phrase> = starts_durs.iter().map(|&(s, d)| phrase(s, d)).collect();
-        phs.iter()
-            .enumerate()
-            .map(|(i, ph)| {
-                let span = voicevox::build_sing_query_with(&ph.notes, BPM, None);
+        (0..phs.len())
+            .map(|i| {
+                let span = phs[i].score(BPM);
                 let span_frames = span
                     .notes
                     .last()
                     .zip(span.notes.first())
                     .map_or(0, |(l, f)| l.end_frame - f.start_frame);
-                phrase_window(
-                    ph.start_beat,
-                    ph.end_beat,
-                    span_frames,
-                    (i > 0).then(|| phs[i - 1].end_beat),
-                    phs.get(i + 1).map(|n| n.start_beat),
-                    BPM,
-                    SR,
-                )
+                let (prev_end, next_start) = neighbour_beats(&phs, i);
+                phrase_window(phs[i].start_beat, span_frames, prev_end, next_start, BPM, SR)
             })
             .collect()
     }
 
+    /// 拍 → 曲 sample 位置。
+    fn at(beat: f64) -> i64 {
+        (beat * f64::from(SR) * 60.0 / f64::from(BPM)).round() as i64
+    }
+
     #[test]
-    fn seams_tile_without_overlap() {
-        // 休符が 2 * PHRASE_PAD (= 1 秒 = 2 拍 @120bpm) 以下なら隙間なく敷き詰まる。
+    fn a_short_rest_belongs_to_both_phrases() {
+        // 休符は両方が持つ: 手前は次の頭まで、次は手前の終わりから。
         let w = windows(&[(0.0, 1.0), (2.0, 1.0), (4.0, 1.0)]);
-        assert_eq!(w[0].keep.end, w[1].keep.start, "継ぎ目がぴったり合う");
-        assert_eq!(w[1].keep.end, w[2].keep.start);
+        assert_eq!((w[0].keep.end, w[1].keep.start), (at(2.0), at(1.0)));
+        assert_eq!((w[1].keep.end, w[2].keep.start), (at(4.0), at(3.0)));
         // 端はフェードしない (外側に隣が無い)。
         assert!(!w[0].fade_in);
         assert!(w[0].fade_out);
@@ -1179,8 +946,8 @@ mod tests {
 
     #[test]
     fn long_rest_leaves_intentional_silence() {
-        // 休符が 2 * PHRASE_PAD を超えると、両隣とも自分の WAV 端でクランプされ、
-        // 間は **意図した無音**になる (欠落ではない)。重ならず順序も保たれる。
+        // 休符が 2 * PHRASE_PAD を超えると、両隣とも自分の WAV 端までで、間は
+        // **意図した無音**になる (欠落ではない)。重ならず順序も保たれる。
         let w = windows(&[(0.0, 1.0), (20.0, 1.0)]);
         assert!(
             w[0].keep.end < w[1].keep.start,
@@ -1188,23 +955,19 @@ mod tests {
             w[0].keep.end,
             w[1].keep.start
         );
-        // WAV 端でクランプされたので、その側のフェードは立たない。
+        // 自分の WAV の端なので、その側のフェードは立たない。
         assert!(!w[0].fade_out);
         assert!(!w[1].fade_in);
     }
 
     #[test]
-    fn crossfade_ramps_sum_to_unity() {
-        // 継ぎ目を共有する 2 フレーズの相補ランプは全域で和が 1。
-        let w = windows(&[(0.0, 1.0), (2.0, 1.0)]);
-        let seam = w[0].keep.end;
-        assert_eq!(seam, w[1].keep.start);
-        let xf = xfade_half(SR);
-        for t in (seam - xf)..(seam + xf) {
-            let a = seam_gain(t, &w[0].keep, w[0].fade_in, w[0].fade_out, xf);
-            let b = seam_gain(t, &w[1].keep, w[1].fade_in, w[1].fade_out, xf);
-            assert!((a + b - 1.0).abs() < 1e-6, "t={t} a={a} b={b}");
-        }
+    fn edge_fades_leave_the_own_notes_untouched() {
+        // 短い休符 (0.05 拍 = 25 ms) でも、どちらの note も端までゲイン 1 のまま、相手の note には掛からない。
+        let w = windows(&[(0.0, 1.0), (1.05, 1.0)]);
+        let xf = fade_half(SR);
+        let gain = |w: &Placement, t: i64| edge_gain(t, &w.keep, w.fade_in, w.fade_out, xf);
+        assert_eq!((gain(&w[0], at(1.0)), gain(&w[1], at(1.05))), (1.0, 1.0));
+        assert_eq!((gain(&w[0], at(1.05) + xf), gain(&w[1], at(1.0) - xf)), (0.0, 0.0));
     }
 
     #[test]
@@ -1214,7 +977,7 @@ mod tests {
         let spb = f64::from(SR) * 60.0 / f64::from(BPM);
         for start_beat in [0.0, 1.0, 2.5, 17.25] {
             let ph = phrase(start_beat, 1.0);
-            let q = voicevox::build_sing_query_with(&ph.notes, BPM, None);
+            let q = ph.score(BPM);
             let head = sing_place_samples(start_beat, BPM, SR);
             let off = head
                 + frames_to_samples(q.notes[0].start_frame as f64, SR).round() as i64;
@@ -1234,19 +997,24 @@ mod tests {
             .iter()
             .map(|&(s, d)| phrase(s, d))
             .collect();
-        let cq = common::voicevox_phrase::build_chunk_query(&phs, None, BPM);
-        for (i, w) in cq.phrase_windows.iter().enumerate() {
-            let a = w.start - PHRASE_PAD_FRAMES;
-            let b = w.end + PHRASE_PAD_FRAMES;
-            assert!(a >= 0, "phrase {i}: a={a}");
-            assert!(b <= cq.total_frames, "phrase {i}: b={b} total={}", cq.total_frames);
+        let cq = build_chunk_query(&phs, BPM);
+        for (i, ph) in phs.iter().enumerate() {
+            // 切り出した窓の長さが、置くときに使う長さ (単体 query の note + 前後の余白) と一致する。
+            let window = cq.cut(i).window;
+            let len = frames_to_samples(window.len() as f64, SR).round() as i64;
+            let span = ph.score(BPM);
+            let span_frames = span.notes.last().unwrap().end_frame - span.notes[0].start_frame;
+            assert_eq!(len, phrase_window(ph.start_beat, span_frames, None, None, BPM, SR).len, "phrase {i}");
+            assert!(window.end as i64 <= cq.total_frames, "phrase {i}: {window:?} total={}", cq.total_frames);
         }
     }
 
     /// テスト用の空 `PhraseRenderState` (mix / applied の bookkeeping だけを使う)。
     fn empty_state(total: usize) -> PhraseRenderState {
+        let version = common::voicevox_engine_info::EngineVersion { engine: String::new(), cores: Vec::new() };
+        let engine = common::voicevox_engine_info::EngineInfo { version, sing_styles: Vec::new() };
         PhraseRenderState {
-            rendered: Vec::new(),
+            voices: Vec::new(),
             mix: MixBuffer::new(total),
             retired: Vec::new(),
             last_publish: Instant::now(),
@@ -1256,9 +1024,9 @@ mod tests {
             cell_bases: HashMap::new(),
             arrangement_limit_sample: u64::MAX,
             note_offsets: HashMap::new(),
-            sample_rate: SR,
+            drawn: Drawn { engine, generation: 0, voices: 0 },
             samples_per_beat: f64::from(SR) * 60.0 / f64::from(BPM),
-            xf: xfade_half(SR),
+            xf: fade_half(SR),
             rt_epoch: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -1269,12 +1037,9 @@ mod tests {
         // 加算した buffer が一致すること。`applied` の bookkeeping が壊れると
         // 二重加算 (音量 2 倍) か取りこぼし (無音) になる。
         let w = windows(&[(0.0, 1.0), (2.0, 1.0), (4.0, 1.0)]);
-        let mk = |i: usize, p: &Placement| RenderedPhrase {
+        let mk = |i: usize, p: &Placement| PlacedVoice {
             samples: Arc::new((0..p.len).map(|k| (i as f32 + 1.0) + k as f32 * 0.001).collect()),
-            place: p.place,
-            keep: p.keep.clone(),
-            fade_in: p.fade_in,
-            fade_out: p.fade_out,
+            placement: p.clone(),
         };
         let total = w
             .iter()
@@ -1287,7 +1052,7 @@ mod tests {
         // (= applied が二重加算を防いでいることの直接の検査)。
         let mut incremental = empty_state(total);
         for (i, p) in w.iter().enumerate() {
-            incremental.rendered.push(mk(i, p));
+            incremental.voices.push(mk(i, p));
             incremental.apply_pending();
             let snapshot = incremental.mix.buf.clone();
             incremental.apply_pending();
@@ -1297,7 +1062,7 @@ mod tests {
         // (b) 全部積んでから 1 回だけ apply_pending。
         let mut batched = empty_state(total);
         for (i, p) in w.iter().enumerate() {
-            batched.rendered.push(mk(i, p));
+            batched.voices.push(mk(i, p));
         }
         batched.apply_pending();
 
@@ -1311,12 +1076,13 @@ mod tests {
         {
             assert!((a - b).abs() < 1e-9, "sample {i}: {a} vs {b}");
         }
-        // 継ぎ目の直前後で欠落 (0 の穴) が無いこと。
-        let seam = w[0].keep.end as usize;
-        assert!(
-            incremental.mix.buf[seam - 1] != 0.0 && incremental.mix.buf[seam] != 0.0,
-            "継ぎ目で音が途切れない"
-        );
+        // 休符の両端で欠落 (0 の穴) が無いこと。
+        for t in [w[1].keep.start as usize, w[0].keep.end as usize] {
+            assert!(
+                incremental.mix.buf[t - 1] != 0.0 && incremental.mix.buf[t] != 0.0,
+                "継ぎ目で音が途切れない (sample {t})"
+            );
+        }
     }
 
     #[test]
@@ -1358,7 +1124,10 @@ mod tests {
             mk(3, 2, 40.5, 40.0),
         ];
         let talk: Vec<TalkSynthSpec> = Vec::new();
-        let r = PhraseRenderer::new(120.0, 60.0, &entries, &talk, None, Arc::new(AtomicU64::new(0)));
+        let link = FakeEngine::start().link();
+        let engine = Engine::identify(&link, &|| false).expect("engine");
+        let job = job(entries, talk);
+        let r = PhraseRenderer::new(&engine, &job, None, Arc::default());
         let limit = r.state.arrangement_limit_sample;
         assert_ne!(limit, u64::MAX, "セルを走査し落としている");
 
@@ -1374,25 +1143,25 @@ mod tests {
 
         // セルが無ければ従来どおり buffer 末尾まで読める。
         let only_arrangement = vec![mk(0, 1, 0.0, 0.0)];
-        let r2 = PhraseRenderer::new(
-            120.0,
-            60.0,
-            &only_arrangement,
-            &talk,
-            None,
-            Arc::new(AtomicU64::new(0)),
-        );
+        let only_arrangement = SynthJob { entries: only_arrangement, ..job };
+        let r2 = PhraseRenderer::new(&engine, &only_arrangement, None, Arc::default());
         assert_eq!(r2.state.arrangement_limit_sample, u64::MAX);
     }
 
     // ---- 実 engine を要する統合テスト (既定では走らせない) -------------------
 
+    fn db_sigma(ratios: &[f64]) -> f64 {
+        let mean = ratios.iter().sum::<f64>() / ratios.len() as f64;
+        (ratios.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / ratios.len() as f64).sqrt()
+    }
+
     /// 受け入れ条件を機械で測る: 同じ楽譜を
     ///   (a) 全体 1 クエリ + 全体 frame_synthesis
     ///   (b) 60 秒の塊クエリ + フレーズ単位 frame_synthesis
-    /// で描き、フレーズごとの RMS のばらつき (dB) の **σ が 0.5 dB 以下**であること。
-    /// 実測は σ 0.41 dB (docs/plan_rmd_75_voicevox_phrase.md §0 (C))。
-    /// bit 一致は原理的に成立しない (`/sing_frame_audio_query` が非決定的) ので比べない。
+    /// で描き、フレーズごとの RMS のばらつき (dB) の σ が **(a) を 2 回描いたときのばらつきと
+    /// 同じくらい** (= 分けたことによる揺れが、エンジンの揺れに埋もれる) であること。
+    /// クエリが非決定的なので bit 一致では比べない。揺れの大きさは版で違う (0.25.2 は σ 0.41 dB、
+    /// 0.27 は 0.7〜0.8 dB) ので、決め打ちの閾値にもしない。
     ///
     /// **この条件が保証するのは「一貫した塊分けで一度に描いたとき」だけ**。実運用では
     /// キャッシュが効き、**別々の塊構成で合成されたフレーズが 1 本の buffer に混ざる**
@@ -1401,7 +1170,7 @@ mod tests {
     /// 曲」を再現する必要があり、それは実機 sign-off に回す。数字が無いまま閾値を作らない。
     #[test]
     #[ignore = "requires a running VOICEVOX engine at localhost:50021"]
-    fn chunked_render_matches_whole_render_within_half_db_sigma() {
+    fn chunked_render_varies_no_more_than_the_engine_itself() {
         use common::voicevox::DEFAULT_SINGER_ID;
 
         // 2 拍ごとに 4 音の小節を 30 個 = 120 音、間に休符 → 30 フレーズ。
@@ -1428,9 +1197,11 @@ mod tests {
         let phrases = split_into_phrases(&entries, 120.0);
         assert!(phrases.len() >= 10, "分割できている: {}", phrases.len());
 
-        let client = synth_client().expect("http client");
+        let link = EngineLink::real_without_cache();
+        let engine = Engine::identify(&link, &|| false).expect("engine");
+        let render = |query: FrameQuery| engine.sing(0, DEFAULT_SINGER_ID, || Ok(query)).expect("synth");
 
-        // (a) 全体 1 クエリ + 全体合成。
+        // (a) 全体 1 クエリ + 全体合成 (2 回)。
         let notes: Vec<Note> = entries
             .iter()
             .map(|e| Note {
@@ -1444,77 +1215,52 @@ mod tests {
                 probability: 100,
             })
             .collect();
-        let whole_score = voicevox::build_sing_query(&notes, 120.0);
-        let whole_fq_body =
-            fetch_sing_frame_query(&client, &whole_score.json).expect("whole query");
-        let whole_wav =
-            frame_synthesis(&client, &whole_fq_body, DEFAULT_SINGER_ID).expect("whole synth");
-        let (whole, whole_sr) = decode_wav_to_f32(&whole_wav).expect("decode whole");
-        assert_eq!(whole_sr, OUTPUT_SAMPLE_RATE);
+        let whole_score = build_sing_query(&notes, 120.0);
+        // クエリも、頼むたびに少し違う。
+        let render_whole =
+            || render(engine.sing_query(DEFAULT_SINGER_ID, &whole_score.json).expect("whole query"));
+        let (whole, again) = (render_whole(), render_whole());
+        // 全体合成 wav の frame 0 は「曲の先頭 note の REST_FRAMES 手前」。
+        let whole_head = sing_place_samples(notes[0].start_beat, 120.0, SR);
+        let rms = |v: &[f32]| -> f64 {
+            (v.iter().map(|s| f64::from(*s) * f64::from(*s)).sum::<f64>() / v.len().max(1) as f64).sqrt()
+        };
+        let ratio_db = |a: &[f32], b: &[f32]| {
+            let (a, b) = (rms(a), rms(b));
+            (a > 1e-6 && b > 1e-6).then(|| 20.0 * (b / a).log10())
+        };
 
         // (b) 塊クエリ + フレーズ合成。
         let chunks = group_into_chunks(&phrases, 120.0, 60.0);
-        let mut ratios_db: Vec<f64> = Vec::new();
-        for chunk in &chunks {
-            let cq = build_chunk_query(
-                &phrases[chunk.phrases.clone()],
-                chunk.carry_in,
-                120.0,
-            );
-            let body = fetch_sing_frame_query(&client, &cq.json).expect("chunk query");
-            let fq: serde_json::Value = serde_json::from_str(&body).expect("fq json");
-            for (local, w) in cq.phrase_windows.iter().enumerate() {
-                let gi = chunk.phrases.start + local;
-                let a = (w.start - PHRASE_PAD_FRAMES).max(0) as usize;
-                let b = (w.end + PHRASE_PAD_FRAMES) as usize;
-                let sliced = slice_frame_query(&fq, a, b).expect("slice");
-                let wav = frame_synthesis(&client, &sliced, chunk.speaker_id).expect("synth");
-                let (part, sr) = decode_wav_to_f32(&wav).expect("decode part");
-                assert_eq!(sr, OUTPUT_SAMPLE_RATE);
+        let mut by_phrase: Vec<f64> = Vec::new();
+        let mut by_repeat: Vec<f64> = Vec::new();
+        for chunk in chunks {
+            let cq = build_chunk_query(&phrases[chunk.clone()], 120.0);
+            let reply = engine.sing_query(DEFAULT_SINGER_ID, &cq.json).expect("chunk query");
+            for (local, i) in chunk.enumerate() {
+                let part = render(reply.cut(&cq.cut(local)));
                 // 同じ区間を全体合成からも切り出して RMS を比べる。
-                let ph = &phrases[gi];
-                let head = sing_place_samples(ph.start_beat, 120.0, sr);
-                let rest_s =
-                    frames_to_samples(f64::from(REST_FRAMES), sr).round() as i64;
-                let pad_s =
-                    frames_to_samples(PHRASE_PAD_FRAMES as f64, sr).round() as i64;
-                let place = head + rest_s - pad_s;
-                // 全体合成 wav の frame 0 は「曲の先頭 note の REST_FRAMES 手前」。
-                let whole_head = sing_place_samples(
-                    voicevox::sing_base_beat(&notes).expect("has notes"),
-                    120.0,
-                    sr,
-                );
-                let lo = (place - whole_head).max(0) as usize;
-                let hi = (lo + part.len()).min(whole.len());
+                let head = sing_place_samples(phrases[i].start_beat, 120.0, SR);
+                let rest_s = frames_to_samples(f64::from(REST_FRAMES), SR).round() as i64;
+                let pad_s = frames_to_samples(PHRASE_PAD_FRAMES as f64, SR).round() as i64;
+                let lo = (head + rest_s - pad_s - whole_head).max(0) as usize;
+                let hi = (lo + part.len()).min(whole.len()).min(again.len());
                 if hi <= lo {
                     continue;
                 }
-                let rms = |v: &[f32]| -> f64 {
-                    if v.is_empty() {
-                        return 0.0;
-                    }
-                    (v.iter().map(|s| f64::from(*s) * f64::from(*s)).sum::<f64>()
-                        / v.len() as f64)
-                        .sqrt()
-                };
-                let a_rms = rms(&whole[lo..hi]);
-                let b_rms = rms(&part[..(hi - lo)]);
-                if a_rms > 1e-6 && b_rms > 1e-6 {
-                    ratios_db.push(20.0 * (b_rms / a_rms).log10());
-                }
+                by_phrase.extend(ratio_db(&whole[lo..hi], &part[..hi - lo]));
+                by_repeat.extend(ratio_db(&whole[lo..hi], &again[lo..hi]));
             }
         }
-        assert!(ratios_db.len() >= 10, "比較できたフレーズ数: {}", ratios_db.len());
-        let mean = ratios_db.iter().sum::<f64>() / ratios_db.len() as f64;
-        let var = ratios_db.iter().map(|d| (d - mean).powi(2)).sum::<f64>()
-            / ratios_db.len() as f64;
-        let sigma = var.sqrt();
-        assert!(sigma <= 0.5, "σ = {sigma:.3} dB (実測 0.41 dB)");
+        assert!(by_phrase.len() >= 10, "比較できたフレーズ数: {}", by_phrase.len());
+        let (split, repeat) = (db_sigma(&by_phrase), db_sigma(&by_repeat));
+        println!("σ: フレーズ単位 {split:.3} dB / 全体をもう 1 回 {repeat:.3} dB");
+        // 30 標本の σ 同士なので、比は 2 割ほど揺れる。
+        assert!(split <= (repeat * 1.5).max(0.5), "σ = {split:.3} dB (もう 1 回描くと {repeat:.3} dB)");
     }
 
     /// 5 分 (= 単発 frame_synthesis が HTTP 500 になる長さ) の楽譜でも、全フレーズが
-    /// 合成できること。実測 211 フレーズ / 失敗 0 / 合計 30.68 s。
+    /// 合成できること。
     #[test]
     #[ignore = "requires a running VOICEVOX engine at localhost:50021"]
     fn five_minute_song_renders_every_phrase() {
@@ -1541,27 +1287,17 @@ mod tests {
             }
             beat += 2.0;
         }
-        let talk: Vec<TalkSynthSpec> = Vec::new();
-        let mut renderer = PhraseRenderer::new(
-            120.0,
-            60.0,
-            &entries,
-            &talk,
-            None,
-            Arc::new(AtomicU64::new(0)),
-        );
-        let mut mem: MemoryCache = MemoryCache::new();
-        let shutdown = AtomicBool::new(false);
-        let outcome = renderer.render(&mut mem, &shutdown, &|| false, &mut |_| {});
-        match outcome {
-            RenderOutcome::Done { rejected } => {
-                assert!(rejected.is_none(), "rejected: {rejected:?}");
-            }
-            _ => panic!("5 分の曲が完走しなかった"),
+        let link = EngineLink::real_without_cache();
+        let engine = Engine::identify(&link, &|| false).expect("engine");
+        let job = job(entries, Vec::new());
+        let mut renderer = PhraseRenderer::new(&engine, &job, None, Arc::default());
+        let mut mem = MemoryCache::new();
+        for item in renderer.place_cached(&mut mem).expect("cache") {
+            assert_eq!(renderer.draw(item, &mut mem).expect("5 分の曲が完走する"), None);
         }
-        let state = renderer.state_mut();
+        let state = &renderer.state;
         assert_eq!(state.pending(), 0);
         assert!(state.total() > 100, "フレーズ数: {}", state.total());
-        assert!(state.has_output());
+        assert_eq!(state.drawn().voices, state.total() as usize);
     }
 }
