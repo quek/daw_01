@@ -803,15 +803,13 @@ impl AutomationLane {
     /// `[start, end)` に掛かる automation クリップを上書き規則で削り取る
     /// ([`crate::model::carve_range`] — アレンジのクリップと同じ 1 本の実装)。
     pub fn carve_clip_range(&mut self, start: f64, end: f64, except_clip_id: Option<u32>) -> bool {
-        // 断片の id は実在 id と衝突させない (`Track::carve_clip_range` と同じ規則)。
-        let mut next = self.next_free_clip_id();
-        let changed = crate::model::carve_range(&mut self.clips, start, end, except_clip_id, || {
-            let id = next;
-            next += 1;
-            id
-        });
-        self.next_clip_id = next;
-        changed
+        self.with_piece_ids(|clips, alloc| crate::model::carve_range(clips, start, end, except_clip_id, alloc))
+    }
+
+    /// 片の採番を渡して `edit` を回す。片の id は実在 id と衝突させない (`Track::with_piece_ids` と同じ規則)。
+    fn with_piece_ids<R>(&mut self, edit: impl FnOnce(&mut Vec<AutomationClip>, &mut dyn FnMut() -> u32) -> R) -> R {
+        self.next_clip_id = self.next_free_clip_id();
+        crate::model::clip_window::with_piece_ids(&mut self.clips, &mut self.next_clip_id, edit).0
     }
 
     /// `[start, end)` を空けて `clips` を置く。範囲で写したものの置き方: クリップの無い所 (既定値で鳴る) も写しのうち。
@@ -828,36 +826,30 @@ impl AutomationLane {
     /// 補間には効くので、境界に point を挿す必要も無い。
     pub fn split_at(&mut self, beat: f64) {
         use crate::model::ClipWindow;
-        let mut next = self.next_free_clip_id();
-        let mut rights: Vec<AutomationClip> = Vec::new();
-        for c in &mut self.clips {
-            let (start, end) = (c.start_beat, c.start_beat + c.length_beats);
-            if !crate::model::cuts_span(beat, start, end) {
-                continue;
+        self.with_piece_ids(|clips, alloc| {
+            let mut rights: Vec<AutomationClip> = Vec::new();
+            for c in clips.iter_mut() {
+                let (start, end) = (c.start_beat, c.start_beat + c.length_beats);
+                if !crate::model::cuts_span(beat, start, end) {
+                    continue;
+                }
+                if let Some(right) = c.piece(beat, end) {
+                    rights.push(AutomationClip { id: alloc(), ..right });
+                }
+                c.trim_to(start, beat);
             }
-            if let Some(mut right) = c.piece(beat, end) {
-                right.id = next;
-                next += 1;
-                rights.push(right);
-            }
-            c.trim_to(start, beat);
-        }
-        self.next_clip_id = next;
-        self.clips.extend(rights);
+            clips.extend(rights);
+        });
     }
 
     /// 既存の重なりを解消する (読み込み時の移行、冪等)。並びの**先頭側**を残す — 重なった所で鳴っていたのは
     /// 先頭側なので ([`crate::automation::lane_value_over`])、聞こえ方は変わらない。
     pub fn resolve_clip_overlaps(&mut self) -> bool {
-        let mut next = self.next_free_clip_id();
-        self.clips.reverse();
-        let changed = crate::model::resolve_overlaps(&mut self.clips, || {
-            let id = next;
-            next += 1;
-            id
-        });
-        self.clips.reverse();
-        self.next_clip_id = next;
-        changed
+        self.with_piece_ids(|clips, alloc| {
+            clips.reverse();
+            let changed = crate::model::resolve_overlaps(clips, alloc);
+            clips.reverse();
+            changed
+        })
     }
 }

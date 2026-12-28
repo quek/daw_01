@@ -3,7 +3,7 @@
 #![cfg(test)]
 #[cfg(test)]
 mod lipsync_merge_tests {
-    use crate::app_types::merge_lipsync_events_by_priority;
+    use common::lipsync::merge_lipsync_events_by_priority;
 
     #[test]
     fn non_overlapping_sources_both_kept() {

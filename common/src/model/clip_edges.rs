@@ -180,6 +180,24 @@ impl ClipContent {
     /// 消える)。 音声では、端が event を丸ごと通り過ぎたら、前に端と一緒に縮めた分の音を event へ戻し、
     /// 途中まで引き戻したら fade をその端に付ける (何度に分けて動かしても、結果は最後の端の位置だけで決まる)。
     pub fn follow_window(&mut self, prev: Span, next: Span, alone: bool) -> bool {
+        let spans = self.spans_after(prev, next, alone);
+        self.move_events_to(&spans)
+    }
+
+    /// [`Self::follow_window`] を掛けた写し。合わせるものが無ければ `None` (写しも作らない)。
+    #[must_use]
+    pub fn following_window(&self, prev: Span, next: Span, alone: bool) -> Option<Self> {
+        let spans = self.spans_after(prev, next, alone);
+        let now: Vec<Span> = on_timed_events!(self, c => c.events.iter().map(|e| (e.start(), e.end())).collect(), _ => Vec::new());
+        (spans != now).then(|| {
+            let mut moved = self.clone();
+            moved.move_events_to(&spans);
+            moved
+        })
+    }
+
+    /// 各 event の区間を `spans` (events と同じ並び) へ動かす。fade は端と一緒に動く。1 つでも動いたら `true`。
+    fn move_events_to(&mut self, spans: &[Span]) -> bool {
         fn apply<E: TimedEvent>(events: &mut [E], spans: &[Span]) -> bool {
             let mut moved = false;
             for (ev, &(a, b)) in events.iter_mut().zip(spans) {
@@ -192,8 +210,7 @@ impl ClipContent {
             }
             moved
         }
-        let spans = self.spans_after(prev, next, alone);
-        on_timed_events!(self, c => apply(&mut c.events, &spans), _ => false)
+        on_timed_events!(self, c => apply(&mut c.events, spans), _ => false)
     }
 
     /// 共有したまま [`Self::follow_window`] を掛けると、見え方 (鳴り方) が変わる範囲。

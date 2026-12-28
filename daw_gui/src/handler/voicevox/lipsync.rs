@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use common::lipsync::{
     LipsyncContainer, MouthPlacement, has_outdated_lipsync, is_lipsync_source, lipsync_targets,
-    mouth_cell_shape, open_mouth_spans, tachie_body_range,
+    merge_lipsync_events_by_priority, mouth_cell_shape, open_mouth_spans, tachie_body_range,
 };
 use common::model::{Clip, ClipContent, ImageSourceId, MouthMap, MouthShape, Song, Track};
 use common::transpose::TrackTranspose;
@@ -34,7 +34,7 @@ use common::voicevox_phrase::{PHRASE_PAD_FRAMES, split_into_phrases};
 
 use super::mouth_rebuild::{closed_mouth, join_mouths, rebuild_mouth_clip, rebuild_mouth_containers, split_mouths};
 use super::{clip_reading, is_unreachable, sung_notes, synth_clips_with_base, talk_speaker};
-use crate::app_types::{LipsyncClipResult, merge_lipsync_events_by_priority};
+use crate::app_types::LipsyncClipResult;
 use crate::event::AppEvent;
 use crate::state::project::LipsyncTicket;
 use crate::state::{AppData, HistoryJump};
@@ -152,7 +152,7 @@ fn place_mouths(song: &mut Song, target_id: u32, mut results: Vec<LipsyncClipRes
     });
     let mut spans: HashMap<LipsyncContainer, Vec<(f64, f64, u32, u32)>> = HashMap::new();
     for (order, r) in (0..).zip(&results) {
-        let open = open_mouth_spans(&r.phonemes, &mouth_map, song.bpm, &r.place);
+        let open = open_mouth_spans(&r.phonemes, &mouth_map, song.bpm, (r.place.head_beat, r.place.end_beat));
         spans.entry(r.place.container).or_default().extend(open.into_iter().map(|(s, e, img)| (s, e, img, order)));
     }
     let open = spans.into_iter().map(|(container, spans)| (container, merge_lipsync_events_by_priority(spans)));

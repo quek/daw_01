@@ -428,7 +428,7 @@ impl Song {
                 if at_end { e.end() } else { e.start() }
             };
             let touching = if at_end { run.last() } else { run.first() };
-            touching.is_some_and(|i| (edge_of(i) - edge).abs() <= BEAT_EPS)
+            touching.is_some_and(|i| same_beat(edge_of(i), edge))
         })?;
         let joined = joined_run(events, &run)?;
         let (fpb, frames) = source_reading(&self.media.audio_sources, self.bpm, joined.source_id);

@@ -390,7 +390,7 @@ pub(super) fn clip_thumbnail(
                 texture,
                 width: src.width,
                 height: src.height,
-                start_in_content_beats: ev.event_start_in_clip_beats - ev.take_head_beats,
+                start_in_content_beats: ev.take_start_in_clip_beats(),
             })
         })
         .or_else(|| {
@@ -402,7 +402,7 @@ pub(super) fn clip_thumbnail(
                 texture,
                 width: src.width,
                 height: src.height,
-                start_in_content_beats: ev.event_start_in_clip_beats - ev.take_head_beats,
+                start_in_content_beats: ev.take_start_in_clip_beats(),
             })
         })
 }

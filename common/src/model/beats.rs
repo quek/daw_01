@@ -42,6 +42,13 @@ pub fn spans_overlap(a: (f64, f64), b: (f64, f64)) -> bool {
     !at_or_after(a.0, b.1) && !at_or_after(b.0, a.1)
 }
 
+/// 区間 `inner` が `outer` に丸ごと入るか (端が揃っていてもよい)。
+#[must_use]
+#[inline]
+pub fn span_within(inner: (f64, f64), outer: (f64, f64)) -> bool {
+    at_or_after(inner.0, outer.0) && at_or_after(outer.1, inner.1)
+}
+
 /// 端が `from` から `to` へ動いた量 (拍)。同じ位置とみなす差は 0 にする — 浮動小数の往復で端を 1 ulp も動かさない。
 #[must_use]
 #[inline]
