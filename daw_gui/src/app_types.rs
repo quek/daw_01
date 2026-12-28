@@ -1146,6 +1146,8 @@ pub enum FileDialogKind {
     /// ピッカーで選んだ書き出し窓 (拍)。 `None` = 全曲。 出力解像度
     /// `(w, h)` と fps (= picker で選んだ per-export override)。
     ExportMp4 {
+        /// 開いた選択の番号 (`state::file_dialog`)。待っている番号と違えば書き出さない。
+        request: u64,
         range_beats: Option<(f64, f64)>,
         opts: crate::state::transport::VideoExportOpts,
     },

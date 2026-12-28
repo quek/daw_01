@@ -17,6 +17,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use daw_gui::app::{AppData, AppEvent, DirtyGuardAction};
 use daw_gui::event_tabs::TabEvent;
 use daw_gui::shutdown::QuitRequest;
+use daw_gui::state::file_dialog::STILL_OPEN;
+use daw_gui::state::ui_ephemeral::GuardAfterSave;
 
 use super::support::{self, load_instrument};
 
@@ -25,6 +27,12 @@ use super::support::{self, load_instrument};
 fn build_app() -> (AppData, UnboundedReceiver<PluginCommand>) {
     let (app, _audio_rx, plugin_rx, _dispatcher) = support::build_app();
     (app, plugin_rx)
+}
+
+/// 保存先の選択を開いた形にする (実物の画面は開かない)。`None` = 開いたままだと知らせた。
+fn press_save_as(app: &mut AppData) -> Option<u64> {
+    let key = app.pk();
+    app.ui_ephemeral.save_as_dialog.press(key, &mut app.ui_ephemeral.status_message)
 }
 
 // ---------------------------------------------------------------------------
@@ -121,7 +129,7 @@ fn save_with_plugins_waits_for_states_then_quits() {
     assert!(!app.shutdown.is_shutting_down(), "must wait for plugin states before quitting");
     assert_eq!(
         app.ui_ephemeral.guard_after_save,
-        Some(DirtyGuardAction::Quit(QuitRequest::USER)),
+        Some(GuardAfterSave { project: app.pk(), action: DirtyGuardAction::Quit(QuitRequest::USER) }),
         "marked to quit after async save"
     );
     assert!(app.ui_ephemeral.dirty_guard.is_none(), "modal closed");
@@ -478,7 +486,8 @@ fn plugin_host_disconnect_reasks_quit_and_unblocks_dirty_guard() {
     let (mut app, _rx) = build_app();
     let key = app.pk();
     // 非同期 round-trip 待ちで両方の deferred ガード state が立った状況を模す。
-    app.ui_ephemeral.guard_after_save = Some(DirtyGuardAction::Quit(QuitRequest::USER));
+    app.ui_ephemeral.guard_after_save =
+        Some(GuardAfterSave { project: key, action: DirtyGuardAction::Quit(QuitRequest::USER) });
     app.cur.pipc.guard_pending_action = Some(DirtyGuardAction::CloseTabs(vec![key]));
     app.cur.song_doc.normalize(|_| {});
 
@@ -529,9 +538,106 @@ fn save_as_removes_the_previous_files_sidecar() {
     let sidecar_a = common::recovery::sidecar_for(&a);
     common::project::save(&sidecar_a, app.cur.song_doc.song()).expect("write sidecar autosave");
 
-    app.handle_event(AppEvent::SaveAsResolved { path: Some(b.clone()) });
+    let request = press_save_as(&mut app).unwrap();
+    app.handle_event(AppEvent::SaveAsResolved { request, path: Some(b.clone()) });
     assert!(b.exists(), "Save As が書いた: {}", app.ui_ephemeral.status_message);
     assert!(!sidecar_a.exists(), "元のファイルの sidecar が残った");
+}
+
+/// 保存先の選択が開いたまま (OS の portal だけが落ちると答えは永久に来ない) もう一度押すと、1 回目は知らせ、次は
+/// 開き直せる。開き直す前の画面から後で届いた答えでは保存しない。実物の画面を開く押し直しだけは番号で代える。
+#[test]
+fn stuck_save_as_can_be_reopened_and_the_old_answer_is_not_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let (old, new) = (dir.path().join("old").join("old.daw"), dir.path().join("new").join("new.daw"));
+    let (mut app, _rx) = build_app();
+    let first = press_save_as(&mut app).unwrap();
+
+    app.handle_event(AppEvent::SaveAs);
+    assert_eq!(app.ui_ephemeral.status_message, STILL_OPEN);
+    let second = press_save_as(&mut app).expect("知らせた次は開き直せる");
+
+    app.handle_event(AppEvent::SaveAsResolved { request: first, path: Some(old.clone()) });
+    assert!(!old.parent().unwrap().exists(), "開き直す前の画面の答えで保存した");
+    assert!(app.ui_ephemeral.status_message.contains("保存していません"));
+    app.handle_event(AppEvent::SaveAsResolved { request: first, path: None });
+
+    app.handle_event(AppEvent::SaveAsResolved { request: second, path: Some(new.clone()) });
+    assert_eq!(app.cur.song_doc.file_path.as_ref(), Some(&new), "{}", app.ui_ephemeral.status_message);
+    assert!(new.exists());
+}
+
+/// 「保存して閉じる」の保存先を待つ間にタブを切り替えても、答えで保存して閉じるのは頼んだタブ。見ているタブは
+/// 保存も閉じもしない。待っている間にまた閉じようとしたら、黙って無視せずに知らせる。
+#[test]
+fn save_as_answer_goes_to_the_tab_that_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a").join("a.daw");
+    let (mut app, _rx) = build_app();
+    let asked = app.pk();
+    app.cur.song_doc.normalize(|_| {});
+    let request = press_save_as(&mut app).unwrap();
+
+    app.handle_event(AppEvent::Tab(TabEvent::Close(asked)));
+    app.handle_event(AppEvent::DirtyGuardSave);
+    let waiting = Some(GuardAfterSave { project: asked, action: DirtyGuardAction::CloseTabs(vec![asked]) });
+    assert_eq!(app.ui_ephemeral.guard_after_save, waiting);
+    assert_eq!(app.ui_ephemeral.status_message, STILL_OPEN);
+
+    app.handle_event(AppEvent::New);
+    let other = app.pk();
+    assert_ne!(other, asked);
+    app.cur.song_doc.normalize(|_| {});
+    app.handle_event(AppEvent::SaveAsResolved { request, path: Some(path.clone()) });
+
+    assert!(path.exists(), "{}", app.ui_ephemeral.status_message);
+    assert_eq!(app.tabs.order, vec![other], "保存したタブだけが閉じる");
+    assert!(app.cur.song_doc.file_path.is_none() && app.cur.song_doc.is_dirty(), "見ているタブは触らない");
+    assert!(app.ui_ephemeral.guard_after_save.is_none());
+}
+
+/// 保存先を待っている間に別のタブを閉じようとしたら、知らせた次はそのタブの確認へ進む。待っていた方は、選択の答えで
+/// 保存だけして閉じない。
+#[test]
+fn closing_another_tab_cancels_only_the_pending_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a").join("a.daw");
+    let (mut app, _rx) = build_app();
+    let waiting = app.pk();
+    app.cur.song_doc.normalize(|_| {});
+    let request = press_save_as(&mut app).unwrap();
+    app.ui_ephemeral.guard_after_save =
+        Some(GuardAfterSave { project: waiting, action: DirtyGuardAction::CloseTabs(vec![waiting]) });
+    app.handle_event(AppEvent::New);
+    let other = app.pk();
+    app.cur.song_doc.normalize(|_| {});
+
+    app.handle_event(AppEvent::Tab(TabEvent::Close(other)));
+    assert_eq!(app.ui_ephemeral.status_message, STILL_OPEN);
+    assert!(app.ui_ephemeral.dirty_guard.is_none());
+    app.handle_event(AppEvent::Tab(TabEvent::Close(other)));
+    assert_eq!(app.ui_ephemeral.dirty_guard, Some(DirtyGuardAction::CloseTabs(vec![other])));
+
+    app.handle_event(AppEvent::SaveAsResolved { request, path: Some(path.clone()) });
+    assert!(path.exists(), "{}", app.ui_ephemeral.status_message);
+    assert_eq!(app.tabs.order, vec![waiting, other], "どちらのタブも閉じない");
+}
+
+/// 保存先を選んでいる間に、そのタブへ別の曲を開いたら、後から届いた答えで開いた曲を保存しない。
+#[test]
+fn save_as_answer_is_dropped_when_the_tab_opened_another_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let (opened, late) = (dir.path().join("opened.daw"), dir.path().join("late").join("late.daw"));
+    let (mut app, _rx) = build_app();
+    common::project::save(&opened, app.cur.song_doc.song()).expect("write project file");
+    app.cur.song_doc.mark_saved();
+    let (key, request) = (app.pk(), press_save_as(&mut app).unwrap());
+
+    app.handle_event(AppEvent::OpenRecent(opened.clone()));
+    assert_eq!(app.pk(), key, "まだ何もしていないタブは置き換わる");
+    app.handle_event(AppEvent::SaveAsResolved { request, path: Some(late.clone()) });
+    assert!(!late.exists());
+    assert_eq!(app.cur.song_doc.file_path.as_ref(), Some(&opened));
 }
 
 /// 実機検証で発覚: ダーティーな project を「保存せず閉じる」 で破棄して同じ file を

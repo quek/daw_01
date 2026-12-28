@@ -259,8 +259,8 @@ impl AppData {
                 show_recovery_modal,
                 dirty_guard: None,
                 guard_after_save: None,
-                export_dialog_open: false,
-                save_as_dialog_open: false,
+                export_dialog: Default::default(),
+                save_as_dialog: Default::default(),
                 main_window_foreign_handle: None,
                 editor_panels: Default::default(),
                 editor_input: Default::default(),
@@ -478,17 +478,12 @@ impl AppData {
             AppEvent::New => self.handle_tab_event(crate::event_tabs::TabEvent::New),
             AppEvent::Open => self.action_open(),
             AppEvent::Save => {
-                // ガード確認中 / 保存後アクション待ち中 / queue drain 待ち中は
-                // 手動保存を無視する。 この間に別経路の保存を走らせると pending_state_queue
-                // に余分な Save が積まれ、 続く New/Open が project を破壊しうる (guard_save が
-                // 発行する保存に一本化する)。 finish_save の再保存ループは begin_save 直呼び
-                // なのでこの gate を通らない。
-                if self.save_guard_idle() {
+                if self.manual_save_allowed() {
                     self.action_save();
                 }
             }
             AppEvent::SaveAs => {
-                if self.save_guard_idle() {
+                if self.manual_save_allowed() {
                     self.action_save_as();
                 }
             }
@@ -1419,38 +1414,7 @@ impl AppData {
             AppEvent::FileDialogResult { kind, paths } => {
                 self.handle_file_dialog_result(kind, paths);
             }
-            AppEvent::SaveAsResolved { path } => {
-                self.ui_ephemeral.save_as_dialog_open = false;
-                let Some(path) = path else {
-                    // Save As キャンセル → 「保存して続行」 の保留操作を取り消し、
-                    // アプリに留まる (旧同期フローの「何もしない」 と同義)。
-                    self.ui_ephemeral.guard_after_save = None;
-                    return;
-                };
-                if let Some(dir) = path.parent()
-                    && let Err(e) = std::fs::create_dir_all(dir)
-                {
-                    self.ui_ephemeral.status_message = format!(
-                        "プロジェクトフォルダの作成に失敗: {} ({e})",
-                        dir.display()
-                    );
-                    // 保存できないなら操作を実行しない (データ損失回避)。
-                    self.ui_ephemeral.guard_after_save = None;
-                    return;
-                }
-                self.begin_save(path);
-                // 「保存して続行」 由来の保留操作があるとき: plugin 無しは begin_save が
-                // 同期保存して is_dirty が下りるので即実行。 plugin 有りは
-                // has_pending_save が立ち、 on_all_states 完了ハンドラ (既存) が実行
-                // する。
-                if self.ui_ephemeral.guard_after_save.is_some()
-                    && !self.cur.song_doc.is_dirty()
-                    && !self.has_pending_save()
-                    && let Some(action) = self.ui_ephemeral.guard_after_save.take()
-                {
-                    self.perform_guard_action(action);
-                }
-            }
+            AppEvent::SaveAsResolved { request, path } => self.on_save_as_resolved(request, path),
             AppEvent::ExportProgress { done, total, .. } => {
                 self.cur.transport.export_stage = Some(ExportStage::VideoRender { done, total });
             }

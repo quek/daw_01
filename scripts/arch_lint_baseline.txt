@@ -202,7 +202,6 @@ FN-NESTING | daw_gui/src/handler/media.rs::AppData::action_import_image         
 # `project.rs::reconcile_plugins_with_song` (7/15) は #71 で **解消**。 §A で slot
 # 再構築が positional index から安定 device_id 一本になり、 「track ごとに index を
 # 数え直して貼り替える」 二重ループそのものが消えた (不変条件 1)。
-FN-NESTING | daw_gui/src/handler/project.rs::AppData::action_save_as                       | 7/9  | edit_song 多重ループ。未起票
 
 # 5. FFI / 子プロセスの状態機械。
 #    unsafe ブロック + エラー分岐 + リトライが同じ関数に積まれる。早期 return と

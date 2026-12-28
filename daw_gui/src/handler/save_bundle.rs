@@ -117,7 +117,7 @@ impl AppData {
         let Some(dir) = path.parent().map(Path::to_path_buf) else {
             tracing::error!(path = %path.display(), "save path has no parent dir");
             self.ui_ephemeral.status_message = "保存先フォルダを決められません".into();
-            self.ui_ephemeral.guard_after_save = None;
+            self.drop_guard_of_cur();
             return;
         };
         // serialize する snapshot の path を ProjectRelative に書き換え、 実ファイル
@@ -132,7 +132,7 @@ impl AppData {
             self.ui_ephemeral.status_message = format!("保存に失敗しました: {e}");
             // 保存失敗 → 操作を実行しない (データ損失回避)。 保留操作はクリアして、
             // state 待ちのたびに再保存が走り続ける無限ループを防ぐ。
-            self.ui_ephemeral.guard_after_save = None;
+            self.drop_guard_of_cur();
             return;
         }
         tracing::info!(path = %path.display(), "saved project");
@@ -207,15 +207,15 @@ impl AppData {
         // 再保存して保留操作を維持する。 clean なら保留操作 (終了 / New / Open)
         // を実行する。 save 成功が分かるこの場所で判定するので、 失敗時の無限
         // 再保存ループに陥らない。
-        if self.ui_ephemeral.guard_after_save.is_some() {
+        if self.guard_waits_for_cur() {
             if !failures.is_empty() {
                 // 媒体を運び切れなかった: 保留操作 (終了 / タブを閉じる) を実行すると置き場ごと消える。
                 // 再保存しても同じ理由で失敗し続けるので、 保存失敗と同じく保留を捨てる。
-                self.ui_ephemeral.guard_after_save = None;
+                self.drop_guard_of_cur();
             } else if self.cur.song_doc.is_dirty() {
                 self.begin_save(path);
-            } else if let Some(action) = self.ui_ephemeral.guard_after_save.take() {
-                self.perform_guard_action(action);
+            } else if let Some(guard) = self.ui_ephemeral.guard_after_save.take() {
+                self.perform_guard_action(guard.action);
             }
         }
     }

@@ -196,9 +196,11 @@ impl AppData {
     pub(crate) fn request_close_tabs(&mut self, keys: Vec<ProjectKey>) {
         if self.shutdown.is_shutting_down()
             || self.ui_ephemeral.dirty_guard.is_some()
-            || self.ui_ephemeral.guard_after_save.is_some()
             || self.cur.pipc.guard_pending_action.is_some()
         {
+            return;
+        }
+        if self.ui_ephemeral.guard_after_save.is_some() && !self.press_close_while_saving(&keys) {
             return;
         }
         self.reset_unreported_checks();
@@ -297,6 +299,7 @@ impl AppData {
             self.ui_ephemeral.status_message =
                 "録音源のタブを閉じたので Global Sampler を Master に戻しました".into();
         }
+        self.forget_save_as_of(key);
         self.tabs.parked.retain(|p| p.key != key);
         self.tabs.order.retain(|k| *k != key);
         // retained widget state (drag session / scroll) は root が次フレームで捨てる。

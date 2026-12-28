@@ -15,6 +15,7 @@ use common::protocol::{PluginCommand, PluginEvent};
 use daw_gui::shutdown::QuitRequest;
 use daw_gui::app::{AppData, AppEvent, DirtyGuardAction, PendingStateRequest};
 use daw_gui::event_device::DeviceEvent;
+use daw_gui::state::ui_ephemeral::GuardAfterSave;
 
 use super::support::{build_app, drain, fake_plugin_loaded, select_track_single};
 
@@ -322,7 +323,8 @@ fn save_and_quit_clean_starts_shutdown() {
     // (= guard_save が plugin 有り dirty project でやること)。
     app.cur.song_doc.file_path = Some(std::env::temp_dir().join("daw01_test_quit_clean.daw"));
     app.handle_event(AppEvent::Save);
-    app.ui_ephemeral.guard_after_save = Some(DirtyGuardAction::Quit(QuitRequest::USER));
+    app.ui_ephemeral.guard_after_save =
+        Some(GuardAfterSave { project: app.pk(), action: DirtyGuardAction::Quit(QuitRequest::USER) });
     assert!(has_pending_save(&app), "Save in-flight");
 
     // 編集なしで応答到着 → finish_save が clean を確認して終了シーケンスへ。
@@ -355,7 +357,8 @@ fn save_and_quit_with_window_edit_resaves_instead_of_quitting() {
 
     app.cur.song_doc.file_path = Some(std::env::temp_dir().join("daw01_test_quit_window_edit.daw"));
     app.handle_event(AppEvent::Save);
-    app.ui_ephemeral.guard_after_save = Some(DirtyGuardAction::Quit(QuitRequest::USER));
+    app.ui_ephemeral.guard_after_save =
+        Some(GuardAfterSave { project: app.pk(), action: DirtyGuardAction::Quit(QuitRequest::USER) });
     let _ = drain(&mut plugin_rx);
 
     // state 待ちの間に live を編集する (snapshot は既に凍結済みなので含まれない)。

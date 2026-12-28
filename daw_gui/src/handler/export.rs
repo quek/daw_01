@@ -109,9 +109,9 @@ impl AppData {
         if self.refuse_render_while_another(kind.name()) {
             return;
         }
-        // video export の保存先ダイアログが開いている間は二重起動しない。
-        if matches!(kind, ExportRangeKind::Mp4) && self.ui_ephemeral.export_dialog_open {
-            self.ui_ephemeral.status_message = "動画の書き出しを実行中です".into();
+        // 動画の保存先の選択が開いたままなら、範囲を選ばせる前に知らせる。
+        let ui = &mut self.ui_ephemeral;
+        if matches!(kind, ExportRangeKind::Mp4) && ui.export_dialog.tell_still_open(&mut ui.status_message) {
             return;
         }
         let (start_beat, end_beat) = self.default_export_range();
@@ -457,8 +457,7 @@ impl AppData {
     /// 後に video export して mux する（`action_export_mp4`）。旧仕様の「音声
     /// WAV を別途選ばせる 2 つ目のダイアログ」 は廃止。
     /// `range_beats` はレンジピッカーで確定した書き出し窓 (拍)。
-    /// `None` = 全曲。 二重起動ガードはピッカーを開く時点 (`open_export_range_picker`)
-    /// で済んでいるが、 ピッカー表示中に状態が変わる経路は無いので念のため残す。
+    /// `None` = 全曲。
     pub(crate) fn action_open_export_mp4_dialog(
         &mut self,
         range_beats: Option<(f64, f64)>,
@@ -467,10 +466,10 @@ impl AppData {
         if self.refuse_render_while_another(ExportRangeKind::Mp4.name()) {
             return;
         }
-        if self.ui_ephemeral.export_dialog_open {
-            self.ui_ephemeral.status_message = "動画の書き出しを実行中です".into();
+        let ui = &mut self.ui_ephemeral;
+        let Some(request) = ui.export_dialog.press((), &mut ui.status_message) else {
             return;
-        }
+        };
         let default_name = self
             .cur.song_doc.file_path
             .as_ref()
@@ -482,12 +481,11 @@ impl AppData {
             .add_filter("MP4 Video", &["mp4"])
             .set_file_name(&default_name)
             .set_title("動画の書き出し先");
-        self.ui_ephemeral.export_dialog_open = true;
         self.ui_ephemeral.status_message = "保存先を選択中...".into();
         self.spawn_file_dialog(
             dialog,
             FileDialogMode::Save,
-            FileDialogKind::ExportMp4 { range_beats, opts },
+            FileDialogKind::ExportMp4 { request, range_beats, opts },
         );
     }
 
@@ -634,10 +632,16 @@ impl AppData {
                     self.open_path_in_tab(path);
                 }
             }
-            FileDialogKind::ExportMp4 { range_beats, opts } => {
-                // 二重起動ガードを解除し、 Some なら export フロー開始。
-                self.ui_ephemeral.export_dialog_open = false;
-                match paths.into_iter().next() {
+            FileDialogKind::ExportMp4 { request, range_beats, opts } => {
+                let path = paths.into_iter().next();
+                if self.ui_ephemeral.export_dialog.answer(request).is_none() {
+                    if let Some(path) = path {
+                        self.ui_ephemeral.status_message =
+                            format!("前に開いた画面で選んだ保存先なので、書き出していません: {}", path.display());
+                    }
+                    return;
+                }
+                match path {
                     Some(output_path) => {
                         self.action_begin_export_mp4(output_path, range_beats, opts)
                     }
@@ -648,8 +652,6 @@ impl AppData {
                 }
             }
             FileDialogKind::ExportWav { range } => {
-                // dialog が閉じた（確定 or キャンセル）ので二重起動ガードを解除。
-                self.ui_ephemeral.export_dialog_open = false;
                 if let Some(path) = paths.into_iter().next() {
                     self.export_wav_to(path, range);
                 }

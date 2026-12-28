@@ -212,8 +212,9 @@ fn 口パクは書き出しが済むのを待つ() {
 fn 動画の書き出しは口パクがそろうのを待つ() {
     let mut app = app_with_changed_lipsync();
     let opts = VideoExportOpts { resolution: (64, 64), framerate: 30.0, screen: false };
+    let request = app.ui_ephemeral.export_dialog.press((), &mut app.ui_ephemeral.status_message).unwrap();
     app.handle_event(AppEvent::FileDialogResult {
-        kind: FileDialogKind::ExportMp4 { range_beats: Some((0.0, 1.0)), opts },
+        kind: FileDialogKind::ExportMp4 { request, range_beats: Some((0.0, 1.0)), opts },
         paths: vec!["/nonexistent/out.mp4".into()],
     });
     // 書き出しは、始める前に直前の編集を流す。
