@@ -361,12 +361,7 @@ impl AppData {
         // `J` (Glue) の焼き込みも同じ offline render を使う。 自前の後始末
         // (出力ファイルの削除 + bookend + engine song 復元) を持っているので、
         // pending を落とすだけでなくそちらへ委ねる。
-        if self.cur.pipc.pending_glue_bake.is_some() {
-            self.abort_glue_bake(
-                "音声エンジンが切断されたため Glue の焼き込みを中止しました".into(),
-            );
-            aborted = true;
-        }
+        aborted |= self.cancel_glue_bake("音声エンジンが切断されたため Glue の焼き込みを中止しました");
         aborted
             | self.abort_vocal_synth_wait("子プロセスが切断されました")
     }

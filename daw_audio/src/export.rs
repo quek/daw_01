@@ -420,7 +420,7 @@ const LIVE_EXIT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(
 /// (`EngineShared::live_rendering` の Dekker handshake)。下りているのを見た後に始まる buffer は予約を見て
 /// 無音で抜けるので、ここから先の描画は共有の plugin-host worker slot / plugin instance を独占する。
 /// 抜けなければ描画しない (live と並んで同じ plugin を叩くくらいなら書き出しを失敗させる)。
-fn wait_for_live_exit(engine_shared: &EngineShared) -> Result<()> {
+pub(crate) fn wait_for_live_exit(engine_shared: &EngineShared) -> Result<()> {
     let deadline = std::time::Instant::now() + LIVE_EXIT_TIMEOUT;
     // 回を抜けた後も、流した先のブロックの手は走っている。予約を見た callback は新しく流さないので、残りが終わるのを待つ。
     let in_flight = || {

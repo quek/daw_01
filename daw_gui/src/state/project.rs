@@ -157,6 +157,8 @@ pub struct ProjectIpc {
     /// いまの合成待ち (書き出し / 解析 / bounce のどれか 1 つ) の番号。待ちを始めるたびに進む。やめた待ちの返事も
     /// 後から必ず届くので、番号の違う返事は捨てる。
     pub vocal_synth_request: u64,
+    /// 焼き込みの番号と、描く前に初期化する plugin。engine が live を止めたと知らせるまで控えておく。
+    pub bake_reinit: Option<(u64, Vec<u64>)>,
     /// which device (`PluginInstance::id`) plugin editors are currently open.
     /// The editor *windows* are created and owned by the plugin-host process;
     /// daw_gui only tracks open/closed state here for toggle / dedup / cleanup.
@@ -958,6 +960,7 @@ impl ProjectState {
                 pending_vocal_synth_bounce: None,
                 pending_vocal_synth_export: std::collections::HashSet::new(),
                 vocal_synth_request: 0,
+                bake_reinit: None,
                 open_plugin_guis: std::collections::HashMap::new(),
                 pending_plugin_loads: std::collections::HashMap::new(),
                 last_sent_loading_devices: std::collections::BTreeSet::new(),

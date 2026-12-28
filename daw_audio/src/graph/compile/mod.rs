@@ -22,7 +22,7 @@ use common::model::{MASTER_TRACK_ID, Song, limiter_lookahead_samples};
 use common::protocol::RenderScope;
 
 use super::program::{ChainOp, ChainProgram, NoteInput, TrackRole};
-use super::program_build::{plugin_in_scope, scoped_devices};
+use common::model::{plugin_in_scope, scoped_devices};
 use super::render_graph::RenderGraph;
 use super::schedule::{BufRef, MASTER_OWNER, NodeOp, Schedule, TapLatency};
 use deps::Topology;

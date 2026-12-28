@@ -551,6 +551,8 @@ fn dispatch_incoming_headless(app: &mut AppData, msg: &ChildEvent) {
         | PluginEvent::SlotPluginLoadFailed { .. }
         | PluginEvent::AllPluginStates { .. }
         | PluginEvent::PluginStateChanged { .. }
+        // 焼き込みの前の初期化が済んだ返事 (通さないと Bounce / Glue が描き始めない)。
+        | PluginEvent::DevicesReinitDone { .. }
         // param 表 (`daw.pluginParamsJson` / `daw.appSetPluginParam` が実値を正規化するのに使う)。
         | PluginEvent::PluginParamList { .. } => {
             app.handle_event(AppEvent::Plugin(msg.clone()));

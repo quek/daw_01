@@ -42,3 +42,27 @@ fn a_note_that_ended_while_bypassed_does_not_hang() {
     let dir = tempfile::tempdir().expect("tempdir");
     rv::run_script(env!("CARGO_BIN_EXE_daw_gui"), "bypass_stuck_note.js", &dir.path().join("unused.wav"), &[]);
 }
+
+/// 鳴らした直後や再生中に焼いても、音源に残った音は焼いた音に入らない (書き出しと同じく、音源を初期化してから焼く)。
+#[test]
+fn baking_never_picks_up_what_was_still_sounding() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let out = dir.path().join("bake");
+    rv::run_script(env!("CARGO_BIN_EXE_daw_gui"), "bake_clean_start.js", &out, &[]);
+    let read = |how: &str, start: &str| rv::read_export(&dir.path().join(format!("bake.{how}.{start}.wav"))).0;
+    let mut dirty = Vec::new();
+    for how in ["with_fx", "in_place", "glue"] {
+        let clean = read(how, "clean");
+        assert!(rv::peak(&clean, 0..clean.len()) > 0.03, "{how}: 焼いた音が無い");
+        for start in ["ringing", "playing"] {
+            let baked = read(how, start);
+            let diff: Vec<f32> = clean.iter().zip(&baked).map(|(a, b)| a - b).collect();
+            let (lead, whole) = (rv::peak(&baked, 0..10_000), rv::peak(&diff, 0..diff.len()));
+            eprintln!("{how} / {start}: 頭の無音の peak {lead:.6}, きれいに焼いた音との差 {whole:.6}");
+            if baked != clean {
+                dirty.push(format!("{how} / {start}"));
+            }
+        }
+    }
+    assert!(dirty.is_empty(), "残っていた音が焼き込まれた: {dirty:?}");
+}

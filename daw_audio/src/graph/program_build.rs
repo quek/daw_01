@@ -4,7 +4,7 @@
 //! 一番遅いものに揃える遅延を置く (規則は `compile::wires` の module doc)。
 
 use common::model::{AudioTap, AutomationLane, Device, ModRouting, Parallel, PluginInstance, Split, TapPoint, TapSource};
-use common::model::after_instrument_index;
+use common::model::{is_played, scoped_devices};
 use common::port_config::PortConfig;
 use common::process_data::MAX_AUX_IN;
 use common::protocol::RenderScope;
@@ -18,47 +18,6 @@ use super::note_delay::NoteDelay;
 use super::program::{ChainOp, ChainProgram, ChainScratch, KeyTo, LineKey, MixScratch, NoteInput, ParallelScratch};
 use super::schedule::{BufRef, DelayKey, NodeOp};
 use crate::mixer::MAX_FRAMES;
-
-/// plugin の op を出すか: bypass 中は出さない。`scope` がトラックの fx を通さない (`RenderScope::Sources`) なら、
-/// 音声入力を持つ device (= 入ってくる音を加工する) も出さない — 音源 (音声入力を持たない device) は残す。
-/// トラックの device に効く scope は [`scoped_devices`] で引く。
-/// r.md #131: 読み込み中の plugin がトラックを待たせるかもこれを引く (`compile::executable_tracks`)。
-pub(crate) fn plugin_in_scope(p: &PluginInstance, scope: RenderScope) -> bool {
-    !p.bypassed && (scope.track_fx() || !p.ports.has_audio_input)
-}
-
-/// トラックの top-level の `devices` と、それぞれに効く scope。`RenderScope::Sources::through_instrument` は頭から
-/// 主役の楽器までを With FX と同じに (混ぜも内蔵 device も) 通すので、そこだけ `PostFx`。
-pub(crate) fn scoped_devices(devices: &[Device], scope: RenderScope) -> impl Iterator<Item = (&Device, RenderScope)> {
-    let through = match scope {
-        RenderScope::Sources { through_instrument: true } => after_instrument_index(devices).unwrap_or(0),
-        _ => 0,
-    };
-    devices.iter().enumerate().map(move |(i, d)| (d, if i < through { RenderScope::PostFx } else { scope }))
-}
-
-/// `d` を鳴らすか (op を出すか)。
-/// - 内蔵 device は bypass 中でも出す (実効 ON/OFF は RT が block 頭で解決し、切り替えは crossfade)。未採番 (id 0) は
-///   引き当てられないので出さない。どれも入ってくる音を加工するので、トラックの fx を通さない scope では出さない。
-/// - chain を全部消した Parallel は Live / Bitwig と同じく素通し (何も無いのと同じ)。
-fn is_played(d: &Device, scope: RenderScope) -> bool {
-    match d {
-        Device::Plugin(p) => plugin_in_scope(p, scope),
-        Device::Native(nd) => nd.id != 0 && scope.track_fx(),
-        Device::Parallel(r) => !r.bypassed && !r.chains.is_empty(),
-    }
-}
-
-/// `d` と、その中の鳴らす device を信号順に `f` へ渡す ([`Builder`] が op を出すものと同じ)。
-pub(super) fn for_each_played<'a>(d: &'a Device, scope: RenderScope, f: &mut impl FnMut(&'a Device)) {
-    if !is_played(d, scope) {
-        return;
-    }
-    f(d);
-    if let Device::Parallel(r) = d {
-        r.chains.iter().flat_map(|c| &c.devices).for_each(|d| for_each_played(d, scope, f));
-    }
-}
 
 /// いまの所を流れる信号の位置 = 曲の位置からの遅れ (samples)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

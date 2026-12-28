@@ -166,6 +166,10 @@ impl AppData {
         for path in paths.chain(rendering.iter().map(|p| p.out_path.as_path())) {
             let _ = std::fs::remove_file(path);
         }
+        if rendering.is_some() {
+            // engine は plugin の初期化を待っていることがある。
+            self.send_audio(common::protocol::AudioCommand::CancelExport);
+        }
         if rendering.is_some() || synth.is_some() {
             self.send_plugin(common::protocol::PluginCommand::SetRenderMode(common::protocol::RenderMode::Realtime));
             self.restore_engine_song_after_bounce();

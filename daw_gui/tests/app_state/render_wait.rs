@@ -10,6 +10,7 @@ use common::protocol::{AudioCommand, PluginCommand, PluginEvent};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use daw_gui::app::{AppData, AppEvent, ExportStage, FileDialogKind};
+use daw_gui::event_tabs::TabEvent;
 use daw_gui::event_split::{SplitJoinEvent, SplitSurface};
 use daw_gui::state::file_dialog::STILL_OPEN;
 use daw_gui::state::transport::VideoExportOpts;
@@ -250,6 +251,39 @@ fn bounce_中に押した_device_の削除は_host_にも_song_にも効かな�
         "host からも降ろさない (Song と食い違う)"
     );
     assert_eq!(app.ui_ephemeral.status_message, "書き出し中は編集できません");
+}
+
+/// engine の描画も host の読み込みも全タブで 1 本なので、別のタブの読み込みが残っていれば Bounce はそれも待ち、
+/// 走っている間は別のタブの描画を断る (断った側が、走っている焼き込みを `CancelExport` で止めない)。
+#[test]
+fn bounce_は別のタブの読み込みも待ち_走っている間は別のタブの描画を断る() {
+    let (mut app, mut audio_rx, _plugin_rx, _d) = build_app();
+    let dir = tempfile::tempdir().expect("tempdir");
+    app.cur.song_doc.file_path = Some(dir.path().join("proj.daw"));
+    let track_id = app.cur.song_doc.song().tracks[0].id;
+    let clip_id = midi_clip(&mut app, track_id, 0.0);
+    let a = app.pk();
+    app.handle_event(AppEvent::Tab(TabEvent::New));
+    let b = app.pk();
+    let (_, device_id) = loading_plugin(&mut app, "test.synth");
+    app.handle_event(AppEvent::Tab(TabEvent::Switch(a)));
+
+    app.handle_event(AppEvent::BounceClipInPlace(ClipKey { track_id, clip_id }));
+    assert!(app.cur.transport.pending_render.is_some(), "別のタブの読み込みを待つ");
+    assert!(app.cur.pipc.pending_clip_fx_bounce.is_none());
+
+    app.handle_event(AppEvent::Tab(TabEvent::Switch(b)));
+    fake_plugin_load_failed(&mut app, device_id, "test.synth", "boom");
+    assert_eq!(app.pk(), b, "見ているタブは変わらない");
+    let bakes = |msgs: &[AudioCommand]| position(msgs, |m| matches!(m, AudioCommand::BounceClipFxOnline { .. })).is_some();
+    assert!(bakes(&drain(&mut audio_rx)), "読み込みが済んだら、裏のタブの Bounce が始まる");
+
+    let track_id = app.cur.song_doc.song().tracks[0].id;
+    let clip_id = midi_clip(&mut app, track_id, 0.0);
+    app.handle_event(AppEvent::BounceClipInPlace(ClipKey { track_id, clip_id }));
+    assert!(app.ui_ephemeral.status_message.contains("別のタブ"), "{}", app.ui_ephemeral.status_message);
+    let msgs = drain(&mut audio_rx);
+    assert!(!bakes(&msgs) && !msgs.iter().any(|m| matches!(m, AudioCommand::CancelExport)), "{msgs:?}");
 }
 
 /// `track_id` の `start` 拍に 4 拍の MIDI クリップ (音 1 つ) を置く。clip id を返す。

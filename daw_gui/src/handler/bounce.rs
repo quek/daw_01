@@ -151,32 +151,58 @@ impl AppData {
             source_path,
             after_instrument,
         });
-        // SetRenderMode(Offline) → LoadSong(isolated) → BounceClipFxOnline。完了通知で
-        // Realtime に戻し、restore_engine_song_after_bounce が full song を再 LoadSong
-        // して復元する。 この isolated 送出は epoch flush とは独立の明示経路 (isolated は
-        // song_doc の編集ではないので edit_epoch は変わらず、 last_synced_epoch も
-        // 触らない → frame flush は no-op のままで isolated を上書きしない)。
-        // engine のマスター音量は atomic なので、送る Song に合わせて明示的に
-        // 揃える (bounce は master の段を通さない scope なので値は効かない)。「engine が持つ song と
-        // master_gain は常に一致する」を LoadSong の全送出点で保つ。
+        // clip bounce は plugin 状態 (tail / ramp / sidechain) を積み上げてから範囲に入る必要があるので曲頭から走る。
+        self.send_bake(isolated, out_path, target, (start_beat, end_beat), true, scope);
+        Ok(())
+    }
+
+    /// 焼き込み 1 本 (Bounce の 1 クリップ / Glue の 1 トラック) を engine へ投げる。`isolated` は対象のトラックだけを
+    /// 残した song、`range` は拍。完了は `BounceClipFxComplete`、engine の song は
+    /// [`Self::restore_engine_song_after_bounce`] が戻す。
+    ///
+    /// `isolated` の送出は epoch flush とは独立の明示経路 (song_doc の編集ではないので edit_epoch は変わらず、
+    /// last_synced_epoch も触らない → frame flush は no-op のままで上書きしない)。
+    ///
+    /// 焼く plugin は、直前まで鳴っていた音を持ち越さないよう初期化してから描く。live を止めるのは engine なので、
+    /// 頼むのは engine が止めたと知らせてから ([`Self::reinit_plugins_for_bake`])。
+    pub(crate) fn send_bake(
+        &mut self,
+        isolated: common::model::Song,
+        path: PathBuf,
+        source: ClipKey,
+        (start_beat, end_beat): (f64, f64),
+        warm: bool,
+        scope: RenderScope,
+    ) {
+        let mut device_ids: Vec<u64> =
+            isolated.tracks.iter().flat_map(|t| common::model::played_plugin_ids(&t.devices, scope)).collect();
+        device_ids.retain(|id| self.cur.pipc.loaded_devices.contains_key(id));
+        self.ipc.bake_request += 1;
+        let request = self.ipc.bake_request;
+        let clean_start = (!device_ids.is_empty()).then_some(request);
+        self.cur.pipc.bake_reinit = clean_start.map(|request| (request, device_ids));
+        // engine のマスター音量は atomic なので、送る Song に合わせて明示的に揃える (焼き込みは master の段を通さない
+        // scope なので値は効かない)。「engine が持つ song と master_gain は常に一致する」を LoadSong の全送出点で保つ。
         self.send_audio(AudioCommand::SetMasterGain { project: self.pk(), gain: isolated.master_gain });
         self.send_audio(AudioCommand::LoadSong { project: self.pk(), song: isolated });
-        self.send_plugin(PluginCommand::SetRenderMode(
-            common::protocol::RenderMode::Offline,
-        ));
+        self.send_plugin(PluginCommand::SetRenderMode(common::protocol::RenderMode::Offline));
         self.send_audio(AudioCommand::BounceClipFxOnline {
             project: self.pk(),
-            path: out_path,
-            source_track: target.track_id,
-            source_clip: target.clip_id,
+            path,
+            source_track: source.track_id,
+            source_clip: source.clip_id,
             start_beat,
             end_beat,
-            // clip bounce は plugin 状態 (tail / ramp / sidechain) を積み上げてから
-            // 範囲に入る必要があるので曲頭から走る。
-            warm: true,
+            warm,
             scope,
+            clean_start,
         });
-        Ok(())
+    }
+
+    /// `AudioEvent::BakeAwaitsPlugins`: engine が live を止めたので、焼く plugin を初期化する。
+    pub(crate) fn reinit_plugins_for_bake(&mut self, request: u64) {
+        let Some((_, device_ids)) = self.cur.pipc.bake_reinit.take_if(|(r, _)| *r == request) else { return };
+        self.send_plugin(PluginCommand::ReinitDevices { project: self.pk(), device_ids, request });
     }
 
     /// track の builtin VOICEVOX device の安定 device id を返す

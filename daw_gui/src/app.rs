@@ -168,6 +168,7 @@ impl AppData {
                 supervisor,
                 respawn_crashed_children: true,
                 child_disconnect_log: Vec::new(),
+                bake_request: 0,
                 is_rescanning: false,
                 event_proxy,
                 child_job,
@@ -411,6 +412,9 @@ impl AppData {
             }
             app.cur.song_doc.end_event(opened);
         });
+        if outermost {
+            self.resume_renders_in_other_tabs(project);
+        }
         // edit_song が export 中拒否を予約していたら status に表示する
         // (song 凍結の単一保証点は SongDoc::edit、 旧 allow-list gate の置換)。
         if let Some(msg) = self.cur.song_doc.take_rejection() {

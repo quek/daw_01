@@ -117,6 +117,7 @@ impl AppData {
             AudioEvent::LoudnessAnalysisComplete { report, error, cancelled, .. } => {
                 self.on_loudness_complete(report, error, cancelled);
             }
+            AudioEvent::BakeAwaitsPlugins { request, .. } => self.reinit_plugins_for_bake(request),
             AudioEvent::BounceClipFxComplete {
                 path,
                 source_track,
@@ -217,6 +218,9 @@ impl AppData {
                 // (書き出しと解析は engine 側で排他なので、両方 pending になる
                 // ことはない)。
                 self.fire_pending_loudness_analysis();
+            }
+            PluginEvent::DevicesReinitDone { request, .. } => {
+                self.send_audio(AudioCommand::BakePluginsReady { project: self.pk(), request });
             }
             PluginEvent::VocalSynthReady { device: DeviceAddr { device_id, .. }, request, finished } => {
                 self.vocal_synth_ready(device_id, request, finished);

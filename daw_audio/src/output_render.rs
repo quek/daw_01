@@ -103,6 +103,8 @@ impl OutputRenderer {
         if self.shared.panic_declick.swap(false, Ordering::AcqRel) {
             self.declick_t = Some(0);
             self.declick_released_at = None;
+            // 前のパニックの、上限で開けた後に届いた解除を持ち越さない (持ち越すと、初期化の前に開く)。
+            self.shared.panic_release.store(false, Ordering::Release);
         }
         // Once the fade-out is done and we're holding at zero, release
         // (begin the fade-in) when daw_gui signals the reinit finished,

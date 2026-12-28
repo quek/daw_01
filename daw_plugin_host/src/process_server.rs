@@ -399,7 +399,8 @@ pub fn registry_release_metric_slot(registry: &PluginRegistry, token: InstanceTo
     state.slots.release(slot);
 }
 
-/// Snapshot every entry and clear the registry (ReinitAllPlugins 用)。
+/// Snapshot every entry and clear the registry (テスト用。本番の初期化は対象だけを外して戻す)。
+#[cfg(test)]
 pub fn registry_take_all(registry: &PluginRegistry) -> RegistryMap {
     let mut state = registry.lock();
     let all = state.current.entries.clone();
@@ -407,7 +408,7 @@ pub fn registry_take_all(registry: &PluginRegistry) -> RegistryMap {
     all
 }
 
-/// Re-publish a set of entries at once (テスト用。本番の ReinitAllPlugins は外した分だけ戻す)。
+/// Re-publish a set of entries at once (テスト用)。
 #[cfg(test)]
 pub fn registry_restore_all(registry: &PluginRegistry, entries: RegistryMap) {
     registry.lock().publish_with_metrics(entries);

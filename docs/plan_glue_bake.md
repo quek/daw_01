@@ -73,6 +73,7 @@ Bounce (with FX) は同じ isolate で `RenderScope::PostFx` (device チェー�
    (song は変更しない)。audio のトラックだけ render job を作る。
 2. job を **1 本ずつ順に** engine へ (`LoadSong(isolated)` → `SetRenderMode(Offline)` →
    `BounceClipFxOnline { warm: <楽器まで通すときだけ true> }`)。完了通知ごとに次の job を撃つ。
+   鳴らす plugin があれば、engine が live を止めてから初期化して描く (`clean_start`。鳴っていた音を焼かない)。
 3. 全 job 完了 → **1 回の `edit_song`** で
    境界 split → 範囲内 clip の除去 → 焼いた WAV を指す 1 clip の配置 → 非 audio トラックの
    従来 merge、をまとめて行う。したがって `J` は **1 undo step**。

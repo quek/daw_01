@@ -640,6 +640,9 @@ async fn recv_loop(
                 rl.engine_shared.export_cancel.store(true, Ordering::Release);
                 tracing::info!("received CancelExport; offline render will abort");
             }
+            AudioCommand::BakePluginsReady { request, .. } => {
+                rl.engine_shared.bake_ready.store(request, Ordering::Release);
+            }
             // (r.md #61) daw_gui の終了シーケンスからの正常終了要求。
             // 親 crash の pipe EOF (上の `Err` 枝) と同じ出口へ合流し、
             // 呼び出し元 `main` が stream / notify thread を畳む。
@@ -686,6 +689,7 @@ async fn recv_loop(
                 end_beat,
                 warm,
                 scope,
+                clean_start,
             } => {
                 let Some(ctl) = projects.get(&project) else {
                     tracing::warn!(project = project.0, "BounceClipFxOnline for an unknown project; ignored");
@@ -703,6 +707,7 @@ async fn recv_loop(
                     end_beat,
                     warm,
                     scope,
+                    clean_start,
                 );
             }
             // r.md #156: オーディオ入力の録音の準備。WAV の書き手を起こし、取り込み口を tap へ、判定の共有面を
