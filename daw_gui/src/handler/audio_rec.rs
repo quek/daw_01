@@ -14,6 +14,7 @@
 //!   曲の控えか保存を書けるまでその名前を残す ([`UnwrittenTake`])。
 
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use common::audio_take::{
@@ -90,6 +91,18 @@ struct FinishedTake {
     file: PathBuf,
     /// 録っていたときの名前 ([`AppData::settle_take`])。
     kept_name: Option<PathBuf>,
+}
+
+/// 曲を手放す理由 ([`AppData::stop_recording_before_closing`])。録音が、曲を編集できない描画の終わりを待っているときに、どの描画を
+/// やめて先にクリップにするかを決める。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Leaving {
+    /// 焼き込みをやめる。書き出し / 解析中のタブは閉じられない ([`AppData::close_tab_now`])。
+    CloseTab,
+    /// 書き出しと解析もやめる (「保存しますか」でキャンセルしても、やめた書き出しは戻らない)。
+    Quit,
+    /// `Quit` と同じ。映像の書き手が閉じるのは待たない (画面が無いと、知らせが届かないものもある)。
+    EventLoopLost,
 }
 
 /// 録音中にレーンへ出す帯。
@@ -461,11 +474,33 @@ impl AppData {
         }
     }
 
+    /// 録った音のクリップが書き出し / 解析の終わりを待っているので、やめる。映像の書き出しは、書き手のスレッドが閉じて
+    /// `ExportFinished` が届くまで続く。
+    fn stop_exports_holding_takes(&mut self, leaving: Leaving) {
+        self.abort_loudness_analysis("録音をクリップにするため、ラウドネス解析を中止しました".into());
+        self.abort_audio_export("録音をクリップにするため、書き出しを中止しました".into());
+        if !self.export_or_analysis_busy() {
+            return;
+        }
+        let cancelled = self.cur.transport.export_cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed));
+        self.cancel_inflight_video_export();
+        if leaving == Leaving::EventLoopLost {
+            self.cur.transport.export_stage = None;
+        } else if !cancelled {
+            // 長い映像は閉じるのに時間が掛かる。終了シーケンスが待つのと同じだけ待つ。
+            let until = Some(Instant::now() + crate::shutdown::DRAIN_TIMEOUT);
+            self.cur.recording.audio_takes.iter_mut().for_each(|t| t.wait_until = until);
+        }
+    }
+
     /// このタブを閉じる / 終了する前: 録音中なら止め、録った音がクリップになるのを待つ。`true` = まだ待つ
     /// ([`TAKE_LIMIT`] まで)。待ち切れなかった録音はファイルのまま残し、場所を知らせる。
-    pub(crate) fn stop_recording_before_closing(&mut self) -> bool {
+    pub(crate) fn stop_recording_before_closing(&mut self, leaving: Leaving) -> bool {
         if self.cur.recording.requested {
             self.stop();
+        }
+        if leaving != Leaving::CloseTab && !self.cur.recording.audio_takes.is_empty() {
+            self.stop_exports_holding_takes(leaving);
         }
         let until = Instant::now() + TAKE_LIMIT;
         for take in &mut self.cur.recording.audio_takes {
@@ -494,10 +529,13 @@ impl AppData {
             return;
         }
         self.for_each_tab(|app| {
+            if app.cur.pipc.guard_pending_action.is_none() {
+                return;
+            }
+            app.place_deferred_takes();
             // ほかのことを聞いている間は残す (`request_guarded_action` が捨てる)。
             let asking = app.ui_ephemeral.dirty_guard.is_some() || app.ui_ephemeral.guard_after_save.is_some();
             if asking
-                || app.cur.pipc.guard_pending_action.is_none()
                 || !app.cur.pipc.pending_state_queue.is_empty()
                 || app.cur.recording.is_unsettled()
             {

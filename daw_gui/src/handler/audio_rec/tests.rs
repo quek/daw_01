@@ -701,6 +701,70 @@ fn deleting_the_track_while_recording_deletes_the_recording() {
     }
 }
 
+/// 書き出し / 解析が始まって録音の結果が待たされている間に終了すると、描くのをやめ、クリップにしてから聞く。
+#[test]
+fn quitting_during_an_export_or_analysis_places_the_held_take_first() {
+    use crate::app_types::ExportStage;
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Render {
+        Wav,
+        Loudness,
+        Video,
+    }
+    for render in [Render::Wav, Render::Loudness, Render::Video] {
+        // 結果が、終了の前に届いている / 後に届く。
+        for early in [true, false] {
+            let mut b = Bench::new(true);
+            let file = b.record();
+            b.app.cur.recording.requested = false;
+            let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            match render {
+                Render::Wav => b.app.cur.transport.export_stage = Some(ExportStage::AudioRender { done: 0, total: 9 }),
+                Render::Loudness => b.app.cur.loudness.phase = crate::state::LoudnessPhase::Running,
+                Render::Video => {
+                    b.app.cur.transport.export_stage = Some(ExportStage::VideoRender { done: 0, total: 9 });
+                    b.app.cur.transport.export_cancel = Some(cancel.clone());
+                }
+            }
+            if early {
+                b.finish(&file);
+                assert_eq!(b.app.cur.recording.deferred_audio_takes.len(), 1);
+            }
+            b.app.handle_event(AppEvent::Quit(QuitRequest::USER));
+            if !early {
+                b.finish(&file);
+            }
+            if render == Render::Video {
+                // 書き手が閉じるのを、終了シーケンスと同じだけ待つ。
+                let until = b.app.cur.recording.audio_takes[0].wait_until.unwrap();
+                assert!(until > Instant::now() + super::TAKE_LIMIT);
+                assert!(cancel.load(std::sync::atomic::Ordering::Relaxed) && !b.asks());
+                let (project, result) = (b.app.pk(), Err("export cancelled".to_string()));
+                b.app.handle_event(AppEvent::ExportFinished { project, result });
+            }
+            assert!(b.asks() && !b.app.shutdown.is_shutting_down(), "{render:?} {early}: {}", b.status());
+            b.assert_clip();
+        }
+    }
+}
+
+/// 書き出しの最中に画面側が落ちても、待たされていた録音をクリップにした控えを残す。
+#[test]
+fn losing_the_event_loop_during_an_export_keeps_the_held_take() {
+    use crate::app_types::ExportStage;
+    for stage in [ExportStage::AudioRender { done: 0, total: 9 }, ExportStage::VideoRender { done: 0, total: 9 }] {
+        let mut b = Bench::new(true);
+        let file = b.record();
+        b.app.cur.recording.requested = false;
+        b.app.cur.transport.export_stage = Some(stage);
+        b.finish(&file);
+        b.app.rescue_unsaved_docs(|_| None);
+        b.restart();
+        b.reopen_and_restore();
+        b.assert_clip();
+    }
+}
+
 /// 控えを書けた後、残しておいた名前を消す前に落ちたら、開いたときに片付ける。知らせない。普通の名前の実体が無ければ消さない。
 #[test]
 fn a_kept_name_left_after_its_song_was_written_is_cleaned_up_on_open() {

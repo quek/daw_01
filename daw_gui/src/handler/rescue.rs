@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use common::protocol::{AudioEvent, PluginEvent};
 
 use crate::app::{AppEvent, PendingStateRequest};
+use crate::handler::audio_rec::Leaving;
 use crate::state::AppData;
 
 /// plugin の state の応答と、録っていた音が書き終わるのを待つ上限。過ぎたら、今 Song にある中身 (state は最後に取り寄せた
@@ -34,7 +35,7 @@ impl AppData {
         self.clear_pending_guards();
         self.for_each_tab(|app| {
             app.end_param_recordings();
-            app.stop_recording_before_closing();
+            app.stop_recording_before_closing(Leaving::EventLoopLost);
         });
         // 曲の編集だけの控えを先に出しておく (state を待つ間に打ち切られても残る)。
         self.autosave_unsaved_tabs();
@@ -97,7 +98,7 @@ impl AppData {
                     self.with_project(project, |app| {
                         app.handle_audio_takes_finished(*result);
                         // 焼き込みの間で預かりになったら、焼き込みをやめて置く。
-                        app.stop_recording_before_closing();
+                        app.stop_recording_before_closing(Leaving::EventLoopLost);
                     });
                     changed = true;
                 }

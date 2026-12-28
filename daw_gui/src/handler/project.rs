@@ -2,6 +2,7 @@
 //!
 //! app.rs から機械分割した `impl AppData` メソッド群 (挙動は元と同一)。 autosave /
 //! recovery は `handler::recovery`。
+use crate::handler::audio_rec::Leaving;
 use crate::state::*;
 use crate::state::ui_ephemeral::GuardAfterSave;
 use crate::app_types::*;
@@ -1128,7 +1129,8 @@ impl AppData {
             return;
         }
         // 録音中なら止めて、録った音がクリップになってから聞く。続きは `resume_guards_after_takes`。
-        if self.stop_recording_before_closing() {
+        let leaving = if matches!(action, DirtyGuardAction::Quit(_)) { Leaving::Quit } else { Leaving::CloseTab };
+        if self.stop_recording_before_closing(leaving) {
             self.cur.pipc.guard_pending_action = Some(action);
             return;
         }
