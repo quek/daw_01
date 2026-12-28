@@ -667,8 +667,10 @@ pub enum AppEvent {
     /// プレビュー (画面だけ)。
     MoveFontPickerCursor(i32),
     /// マウスが乗った行のフォントをライブプレビュー (cursor を合わせる)。
-    HoverFontInPicker(usize),
-    /// 行を確定 (= click / Enter)。対象全部へ font を適用し (1 undo step) 閉じる。
+    HoverFontInPicker(std::sync::Arc<str>),
+    /// Enter。
+    AcceptFontPicker,
+    /// 行を確定 (= click)。対象全部へ font を適用し (1 undo step) 閉じる。
     CommitFontFromPicker(String),
     /// background のフォント列挙完了。
     FontFamiliesLoaded(Vec<String>),

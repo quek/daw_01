@@ -511,25 +511,25 @@ pub struct SendPickerState {
 /// 開いている、字幕のフォントピッカー (`docs/plan_font_picker.md`)。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FontPickerState {
-    /// 開いたときに選んでいた字幕クリップ。
+    /// 開いたときに選んでいた字幕クリップ (開始拍の順。先頭の書体を「いまの書体」とする)。
     pub targets: Vec<ClipKey>,
     pub query: String,
     /// `query` で絞り込んだ一覧。`query` が空なら先頭に `""` (renderer default =「デフォルト」行) が付く。
     pub visible: Vec<std::sync::Arc<str>>,
-    /// 強調している `visible` の行 (Enter で確定する行)。
-    pub cursor: usize,
-    /// 行を辿ったか、検索したか。開いただけ (検索を空へ戻したときも) は `false` で、字幕の見た目を変えない。
-    pub browsing: bool,
+    /// 辿って選んだ `visible` の行 (検索したら先頭の行)。開いただけ (検索を空へ戻したときも) は `None`。
+    pub cursor: Option<usize>,
+    /// 次の描画で、強調している行が見える所まで一覧を送る。
+    pub reveal: bool,
 }
 
 impl FontPickerState {
-    /// 対象の字幕を仮に描く書体 = 強調している行。
+    /// 対象の字幕を仮に描く書体 = 選んだ行。
     ///
     /// **画面だけの仮の値**: 対象の字幕を描くときに差し替える (`AppData::shown_texts`)。曲を書き換えるのは確定の 1 回
     /// だけなので、辿っただけでは undo も未保存の印も付かず、保存や書き出しにも出ない。
     #[must_use]
     pub fn preview(&self) -> Option<&std::sync::Arc<str>> {
-        self.visible.get(self.cursor).filter(|_| self.browsing)
+        self.visible.get(self.cursor?)
     }
 }
 

@@ -104,14 +104,8 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
                     p.text,
                 );
             }
-            // Enter でカーソル位置を確定。
-            if search_resp.committed
-                && let Some(family) = state.visible.get(state.cursor)
-            {
-                let family = family.to_string();
-                ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                    app.handle_event(AppEvent::CommitFontFromPicker(family))
-                }));
+            if search_resp.committed {
+                ui.push_edit(Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::AcceptFontPicker)));
             }
 
             let list_y = search_rect.y + SEARCH_H + 6.0;
@@ -139,12 +133,19 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
                 return;
             }
 
-            let cursor = state.cursor;
+            let row = app.font_picker_row();
+            if state.reveal {
+                super::reveal_row(ui, "fp_list", list_rect, row, &list_style, |app| {
+                    if let Some(picker) = &mut app.cur.peph.font_picker {
+                        picker.reveal = false;
+                    }
+                });
+            }
             let resp = ui.list_view(
                 "fp_list",
                 list_rect,
                 visible,
-                Some(cursor),
+                row,
                 &list_style,
                 |ui, family, i, row_rect, is_selected| {
                     // 行背景は list_view が塗るクローム面なので、 見本は `p.text` /
@@ -171,12 +172,16 @@ pub fn draw(app: &AppData, ui: &mut Ui<'_, AppData>, _screen: PhysicalSize) {
                     let _ = i;
                 },
             );
-            // ホバー行をライブプレビュー (cursor を合わせる)。辿っている行に乗ったままなら送らない。
+            // 乗った行を選ぶ。マウスを動かしたときとホイールを回したときだけで、止まっているマウスの下に行が来ただけ
+            // (開いた直後、矢印で一覧が送られたとき) では選ばない。
             if let Some(idx) = resp.hovered
-                && (idx != cursor || !state.browsing)
+                && (ui.pointer_moved() || ui.pointer().scroll_delta.1 != 0.0)
+                && state.cursor != Some(idx)
+                && let Some(family) = visible.get(idx)
             {
+                let family = family.clone();
                 ui.push_edit(Edit::mutate(move |app: &mut AppData| {
-                    app.handle_event(AppEvent::HoverFontInPicker(idx))
+                    app.handle_event(AppEvent::HoverFontInPicker(family.clone()))
                 }));
             }
             if let Some(idx) = resp.clicked
