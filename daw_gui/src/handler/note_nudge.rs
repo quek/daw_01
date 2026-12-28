@@ -133,6 +133,14 @@ impl AppData {
         Some(NudgeRun { after: before.clone(), before, notes, others, selection, locked, target, joined: Vec::new(), told: String::new() })
     }
 
+    /// 利用者の操作でない書き込み `edit` (届いた読みの流し込み) を、続けて動かしている途中に挟む。続きは切れない。
+    pub(super) fn edit_during_nudge(&mut self, edit: impl FnOnce(&mut Self)) {
+        let song = self.cur.song_doc.song();
+        let run = self.cur.peph.nudge_run.take().filter(|run| run.after.reread(song) == run.after);
+        edit(self);
+        self.cur.peph.nudge_run = run.map(|run| NudgeRun { after: run.after.reread(self.cur.song_doc.song()), ..run });
+    }
+
     fn locked_among(&self, notes: &[NoteKey]) -> Vec<NoteKey> {
         let shown = self.shown_pianoroll_clips();
         notes.iter().copied().filter(|n| self.is_pianoroll_clip_locked_in(&shown, n.clip)).collect()
@@ -153,6 +161,11 @@ impl AppData {
         presses: u32,
         press: impl Fn(&Self, &NoteLimits, &mut [NudgedNote]) -> bool,
     ) -> Vec<NoteKey> {
+        if !self.cur.recording.midi_recording_active_notes.is_empty() {
+            // 長さの決まっていない録音中のノートを控えに入れたり、別のクリップへ移したりすると、離したときの長さが付かない。
+            self.ui_ephemeral.status_message = "録音中の鍵盤を離すと、ノートを動かせます".into();
+            return Vec::new();
+        }
         let Some(run) = self.nudge_run() else { return Vec::new() };
         let song = self.cur.song_doc.song();
         let mut base = Cow::Borrowed(song);

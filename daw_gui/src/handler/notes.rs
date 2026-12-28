@@ -327,19 +327,39 @@ impl AppData {
             return;
         }
         let shown = self.shown_pianoroll_clips();
-        let mut by_clip: Vec<(ClipKey, HashSet<u32>)> = Vec::new();
-        let mut rows: HashMap<u8, HashSet<(ContentId, u32)>> = HashMap::new();
+        type Held = (ContentId, u32);
+        let mut groups: Vec<((ClipKey, u8), Vec<Held>)> = Vec::new();
         for n in self.selected_notes().filter(|n| !n.is_hidden() && !self.is_pianoroll_clip_locked_in(&shown, n.key.clip)) {
-            match by_clip.iter_mut().find(|(clip, _)| *clip == n.key.clip) {
-                Some((_, ids)) => _ = ids.insert(n.key.note),
-                None => by_clip.push((n.key.clip, HashSet::from([n.key.note]))),
+            let (group, note) = ((n.key.clip, n.note.pitch), (n.clip.content_id, n.key.note));
+            match groups.iter_mut().find(|(of, _)| *of == group) {
+                Some((_, notes)) => notes.push(note),
+                None => groups.push((group, vec![note])),
             }
-            rows.entry(n.note.pitch).or_default().insert((n.clip.content_id, n.key.note));
+        }
+        // 同じノートはリンクした写しの両方の組に出る。つなぐのは大きい組が先で 1 回だけ (つないだ結果をほかの組がまたつなぐと、
+        // 頭が前へ伸びて、先の写しで鳴らなくなる)。
+        groups.sort_by_key(|(_, notes)| std::cmp::Reverse(notes.len()));
+        let mut taken: HashSet<Held> = HashSet::new();
+        let mut by_clip: Vec<(ClipKey, HashSet<u32>)> = Vec::new();
+        for ((clip, _), notes) in &groups {
+            let free: Vec<_> = notes.iter().copied().filter(|note| !taken.contains(note)).collect();
+            if free.len() < 2 {
+                continue;
+            }
+            let ids = free.iter().map(|(_, id)| *id);
+            match by_clip.iter_mut().find(|(of, _)| of == clip) {
+                Some((_, joining)) => joining.extend(ids),
+                None => by_clip.push((*clip, ids.collect())),
+            }
+            taken.extend(free);
         }
         let mut joined = false;
         for (clip, ids) in by_clip {
-            // リンクした写しでは、先の写しでつないで消えたノートが見つからないだけなので、二重には効かない。
             joined |= self.rewrite_clip_notes(clip, |notes| join_notes(notes, &ids).then(|| ids.into_iter().collect()));
+        }
+        let mut rows: HashMap<u8, HashSet<Held>> = HashMap::new();
+        for ((_, pitch), notes) in groups {
+            rows.entry(pitch).or_default().extend(notes);
         }
         // (選択は範囲 1 本なので、ノートを結合しても指す先は変わらない。 捨てない。)
         self.ui_ephemeral.status_message = if joined {

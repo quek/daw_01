@@ -380,4 +380,12 @@ fn 結合の組はクリップごとに作る() {
     pick(&mut app, &[(A, 1), (A, 2)]);
     app.handle_event(join());
     assert_eq!(notes_of(&app, A).len(), 2, "隠れたノートとはつながない");
+
+    // 窓がずれて重なる写し: つないだノートを、もう片方の組がまたつながない (またつなぐと、先の写しが何も鳴らなくなる)。
+    let mut app = app_with_midi(&[(1, 0.0, 6.0), (2, 8.0, 4.0)], [(1, 1.0), (2, 3.0), (3, 6.0)].map(|(id, at)| note(id, at, 1.0, 60, None)).to_vec());
+    app.edit_song(|song| song.tracks[0].clips[0].content_offset_beats = 2.0);
+    app.handle_event(AppEvent::SetClipSelection(vec![A, B]));
+    pick(&mut app, &[(A, 2), (A, 3), (B, 1), (B, 2)]);
+    app.handle_event(join());
+    assert_eq!(notes_of(&app, A), [(1.0, 1.0, 60, None), (3.0, 4.0, 60, None)]);
 }

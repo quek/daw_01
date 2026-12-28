@@ -400,4 +400,20 @@ mod tests {
             found.iter().map(|c| (c.start_beat, c.len_beats, c.chord.root, c.chord.kind)).collect();
         assert_eq!(got, progression.to_vec());
     }
+
+    /// 頭が窓より前にある音 (鳴らない) と、窓の終わりを越えた尻は数えない。
+    #[test]
+    fn extraction_counts_only_what_the_clip_plays() {
+        use crate::model::{Clip, ClipContent, MidiContent, Note};
+        // 窓は中身の 4〜8 拍 = 曲の 8〜12 拍。ドミソは窓いっぱいから 8 拍先まで伸び、ラは窓の前から掛かっている。
+        let note = |(id, start_beat, duration_beats, pitch)| Note { id, start_beat, duration_beats, pitch, ..Note::default() };
+        let notes = [(1, 4.0, 12.0, 60), (2, 4.0, 12.0, 64), (3, 4.0, 12.0, 67), (4, 2.0, 6.0, 57)].map(note).to_vec();
+        let mut song = Song::default();
+        let content_id = song.alloc_content(ClipContent::Midi(MidiContent { notes, ..MidiContent::default() }), String::new());
+        let clip = Clip { id: 1, start_beat: 8.0, length_beats: 4.0, content_offset_beats: 4.0, content_id, ..Clip::default() };
+        song.tracks.push(Track { id: 1, clips: vec![clip], ..Track::default() });
+        let found = song.chords_from_clips(&[(1, 1)], &DetectOptions { window_beats: 4.0, ..DetectOptions::default() });
+        let found: Vec<_> = found.iter().map(|e| (e.start_beat, e.len_beats, e.chord)).collect();
+        assert_eq!(found, [(8.0, 4.0, Chord::new(0, ChordKind::Major))]);
+    }
 }

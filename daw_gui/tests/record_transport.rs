@@ -542,3 +542,25 @@ fn 押している間にクリップが動いても離した長さが付く() {
     key_up(&mut app, 2.5, 60);
     assert_eq!(takes(&app), [(8.0, 4.0, vec![(9.0, 1.5, 1.5)])]);
 }
+
+/// 鍵盤を押したまま録っている間は、カーソルキーでノートを動かさない (録音中のノートに重ねたり、それを別のクリップへ移したりすると、
+/// 離した長さが付かない)。離せば動かせる。
+#[test]
+fn 鍵盤を押している間はカーソルキーで動かさない() {
+    use common::model::{ClipKey, Note};
+    let mut app = app_recording_over(&[(0.0, 8.0)]);
+    let clip = ClipKey { track_id: app.cur.song_doc.song().tracks[0].id, clip_id: 1 };
+    app.edit_song(|song| {
+        let notes = song.notes_in_clip_mut(clip).unwrap();
+        notes.push(Note { id: 50, start_beat: 5.0, duration_beats: 1.0, pitch: 60, ..Note::default() });
+    });
+    app.handle_event(AppEvent::SetClipSelection(vec![clip]));
+    app.handle_event(AppEvent::SetNoteSelection(vec![daw_gui::app::NoteKey { clip, note: 50 }]));
+    let left = |app: &mut AppData| app.handle_event(AppEvent::NudgeSelectedNoteTime { step: daw_gui::event::NudgeStep::Bar, steps: -1 });
+    key_down(&mut app, 1.0, 60);
+    left(&mut app);
+    key_up(&mut app, 2.5, 60);
+    assert_eq!(takes(&app), [(0.0, 8.0, vec![(5.0, 1.0, 1.0), (1.0, 1.5, 1.5)])]);
+    left(&mut app);
+    assert!(takes(&app)[0].2.contains(&(1.0, 1.0, 1.0)), "離せば動く: {:?}", takes(&app));
+}

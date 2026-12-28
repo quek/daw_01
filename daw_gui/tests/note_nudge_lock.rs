@@ -615,6 +615,29 @@ fn walking_to_a_linked_copy_does_not_push_an_empty_undo_step() {
     assert_eq!((row(&app), app.cur.song_doc.history_current()), moved);
 }
 
+/// 通り過ぎる途中で VOICEVOX の読みが届いて歌詞が流し込み直されても、続きは切れず、途中のノートは戻る。
+#[test]
+fn a_reading_that_arrives_midway_does_not_end_the_run() {
+    let (mut app, _) = app_with_row(&[(0.0, 4.0, vec![mk_note(60, 3.0, 1.0)]), (4.0, 4.0, vec![mk_note(60, 0.0, 1.0), mk_note(62, 2.0, 1.0)])]);
+    let landed = app.cur.song_doc.song().tracks[0].clips[1].content_id;
+    app.edit_song(|song| {
+        song.clip_contents.get_mut(&landed).and_then(ClipContent::midi_mut).unwrap().lyric_text = "雪".into();
+    });
+    let readings = |app: &AppData| match &app.cur.song_doc.song().clip_contents[&landed] {
+        ClipContent::Midi(content) => content.lyric_readings.len(),
+        _ => 0,
+    };
+    let start = row(&app);
+    time(&mut app, NudgeStep::Grid, 5);
+    assert_ne!(row(&app)[1], start[1], "前提: 途中のノートに重なっている");
+    let project = app.pk();
+    let (readings_in, queried) = (vec![("雪".to_string(), "ゆき".to_string())], vec!["雪".to_string()]);
+    app.handle_event(AppEvent::Lyrics(daw_gui::event_lyrics::LyricEvent::ReadingsLoaded { project, readings: readings_in, queried }));
+    assert_eq!(readings(&app), 1, "前提: 読みが入った");
+    time(&mut app, NudgeStep::Grid, -5);
+    assert_eq!(row(&app), start);
+}
+
 /// 続けて押す間にロックを外したら、外したトラックのノートも一緒に動く。
 #[test]
 fn unlocking_between_presses_includes_the_unlocked_notes() {

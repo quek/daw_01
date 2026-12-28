@@ -88,29 +88,33 @@ impl AppData {
         if readings.is_empty() {
             return;
         }
-        self.edit_song_checked(|song| {
-            let mut changed = false;
-            for c in song.clip_contents.values_mut().filter_map(common::model::ClipContent::midi_mut) {
-                if c.lyric_text.is_empty() {
-                    continue;
+        self.edit_during_nudge(|app| {
+            app.edit_song_checked(|song| {
+                let mut changed = false;
+                for c in song.clip_contents.values_mut().filter_map(common::model::ClipContent::midi_mut) {
+                    changed |= take_readings(c, readings);
                 }
-                // 届いた読みを使う本文だけ流し込み直す (他のクリップのノートには触らない)。
-                let missing = common::lyric_text::missing_readings(&c.lyric_text, &c.lyric_readings);
-                let mut got = false;
-                for (surface, reading) in readings {
-                    if missing.iter().any(|q| &q.surface == surface) {
-                        c.lyric_readings.insert(surface.clone(), reading.clone());
-                        got = true;
-                    }
-                }
-                if got {
-                    common::lyric_text::apply(c);
-                    changed = true;
-                }
-            }
-            changed
+                changed
+            });
         });
     }
+}
+
+/// 届いた読み `readings` を使う本文なら、表に入れて流し込み直す (ほかの本文のノートには触らない)。変えたら `true`。
+fn take_readings(c: &mut common::model::MidiContent, readings: &[(String, String)]) -> bool {
+    if c.lyric_text.is_empty() {
+        return false;
+    }
+    let missing = common::lyric_text::missing_readings(&c.lyric_text, &c.lyric_readings);
+    let mut got = false;
+    for (surface, reading) in readings.iter().filter(|(surface, _)| missing.iter().any(|q| &q.surface == surface)) {
+        c.lyric_readings.insert(surface.clone(), reading.clone());
+        got = true;
+    }
+    if got {
+        common::lyric_text::apply(c);
+    }
+    got
 }
 
 /// クリップ `clip` の MIDI の中身。

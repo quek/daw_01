@@ -172,20 +172,19 @@ fn lyric_line_at(song: &Song, rows: &RowTimeline<'_>, track_id: u32) -> Option<c
     let b = scan.clip_beat;
     let inside = |c: &&common::model::Clip| b >= c.start_beat && b < c.start_beat + c.length_beats;
     let near = |c: &&common::model::Clip| b >= c.start_beat - LEAD_BEATS && b < c.start_beat + c.length_beats + HOLD_BEATS;
-    let lines = scan.clips.iter().filter(inside).chain(scan.clips.iter().filter(|c| !inside(c) && near(c))).filter_map(|clip| {
+    let line = |clip: &'_ common::model::Clip| {
         let common::model::ClipContent::Midi(content) = song.clip_contents.get(&clip.content_id)? else {
             return None;
         };
         common::lyric_karaoke::karaoke_at(clip, content, clip.song_to_content_beat(b))
-    });
-    let mut left = None;
-    for line in lines {
-        if !line.done {
-            return Some(line);
-        }
-        left = left.or(Some(line));
-    }
-    left
+    };
+    let clips = scan.clips.iter().filter(inside).chain(scan.clips.iter().filter(|c| !inside(c) && near(c)));
+    let mut lines: Vec<_> = clips.filter_map(|clip| Some((clip, line(clip)?))).collect();
+    let singing = lines.first().is_some_and(|(clip, line)| inside(clip) && !line.done);
+    // クリップの並びは時刻順とは限らないので、これから歌う行は始まりのいちばん早いものを選ぶ。
+    let next = lines.iter().enumerate().filter(|(_, (clip, line))| !singing && !clip.muted && !line.done);
+    let next = next.min_by(|a, b| a.1.0.start_beat.total_cmp(&b.1.0.start_beat)).map_or(0, |(i, _)| i);
+    (next < lines.len()).then(|| lines.swap_remove(next).1)
 }
 
 /// `common::model::TextAlign` を gui_01 renderer の `HAlign` へ写す
@@ -429,6 +428,16 @@ mod tests {
         assert_eq!(before[1], Some(("えお".into(), 0.0)), "前提: 割る前は先に出る");
         song.tracks.last_mut().unwrap().clips = pieces;
         assert_eq!(beats.map(|b| line(&song, b)), before);
+
+        // 後ろから割って並びが前後した短い片: 間の片を飛ばして先の行を出さない。
+        let piece = |id, start: f64, end: f64| Clip { id, start_beat: start, length_beats: end - start, content_offset_beats: start, content_id: sung, ..Clip::default() };
+        let content = song.clip_contents.get_mut(&sung).and_then(ClipContent::midi_mut).unwrap();
+        content.lyric_text = "あいうえお".into();
+        for (n, (start, len)) in content.notes.iter_mut().zip([(0.0, 0.5), (1.0, 0.5), (2.0, 0.5), (3.0, 0.5), (3.5, 1.0)]) {
+            (n.start_beat, n.duration_beats) = (start, len);
+        }
+        song.tracks.last_mut().unwrap().clips = vec![piece(1, 0.0, 3.0), piece(2, 3.5, 8.0), piece(3, 3.0, 3.5)];
+        assert_eq!([2.7, 3.0].map(|b| line(&song, b)), [2.7, 3.0].map(|_| Some(("あいうえお".into(), 3.0))));
     }
 
     /// r.md #87: ランチャー主導の行は、アレンジのクリップではなくセルの字幕を出す。
