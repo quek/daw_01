@@ -1278,17 +1278,18 @@ pub enum AppEvent {
     /// 閉じるまで event loop が止まるため、 全 native file dialog をこの経路 (別スレッド)
     /// に統一している。
     FileDialogResult {
+        owner: crate::state::file_dialog::DialogOwner,
         kind: FileDialogKind,
         paths: Vec<PathBuf>,
     },
-    /// `action_save_as` が別スレッドで解決した最終保存先 (.daw のフルパス)。 save
-    /// dialog + 上書き確認 (MessageDialog) を worker thread で済ませ、 `Some(path)`
-    /// で確定、 `None` でキャンセル / 上書き拒否。 GUI スレッドで `create_dir_all` +
-    /// `begin_save` を行う。
+    /// 別スレッドで開いた Save As の画面 / 上書きの確認の答え。`path` は保存する .daw のフルパス、`None` =
+    /// キャンセル / 上書きしない。
     SaveAsResolved {
         /// 開いた選択の番号 (`state::file_dialog`)。待っている番号と違えば保存しない。
         request: u64,
         path: Option<PathBuf>,
+        /// 既にあるファイルなら、上書きしてよいと答えてもらった後か。
+        overwrite_asked: bool,
     },
 
     /// 映像 render thread が発火（`done` / `total` フレーム）。`export_stage` を
@@ -1618,6 +1619,8 @@ impl AppEvent {
             | AppEvent::ExportFinished { project, .. }
             | AppEvent::LipsyncGenerated { project, .. }
             | AppEvent::LipsyncDebounceFired { project, .. } => Some(*project),
+            // ファイル選択の答えは、選択を開いたタブへ (プロジェクトを開くのは、どのタブから頼んでも同じ)。
+            AppEvent::FileDialogResult { owner, kind, .. } if kind.is_for_song() => Some(owner.project),
             _ => None,
         }
     }
@@ -1851,7 +1854,7 @@ impl AppEvent {
             }
 
             // ---- メディア読み込み ----
-            // ファイルダイアログから選んだときも同じ読み込み (`handle_file_dialog_result`)。
+            // ファイルダイアログから選んだときも同じ読み込み (`handler::file_dialog`)。
             E::ImportAudio { .. } | E::FileDialogResult { kind: FileDialogKind::ImportAudio, .. } => {
                 "オーディオ読み込み"
             }

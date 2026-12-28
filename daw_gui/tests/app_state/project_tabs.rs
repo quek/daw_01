@@ -7,9 +7,10 @@
 use common::audio_bridge::MAX_PROJECTS;
 use common::protocol::{AudioCommand, DeviceAddr, PluginCommand, PluginEvent, ProjectKey};
 
-use daw_gui::app::{AppEvent, DirtyGuardAction};
+use daw_gui::app::{AppData, AppEvent, DirtyGuardAction, FileDialogKind};
 use daw_gui::event_tabs::TabEvent;
 use daw_gui::shutdown::QuitRequest;
+use daw_gui::state::ui_ephemeral::GuardAfterSave;
 
 use super::support::{self, drain, load_instrument};
 
@@ -883,4 +884,165 @@ mod release_after_a_switch {
             assert_eq!(app.cur.song_doc.sync_epoch(), epoch, "{name}: 表示中のタブのセルは変わらない");
         }
     }
+}
+
+/// 保存先の選択を開いた形にする (実物の画面は開かない)。
+fn press_save_as(app: &mut AppData) -> u64 {
+    let key = app.pk();
+    app.ui_ephemeral.save_as_dialog.press(key, &mut app.ui_ephemeral.status_message).unwrap()
+}
+
+/// 別のタブで開いているファイルへは、上書きを確かめる前に断って保存しない (Open と同じ規則)。symlink と、まだ書かれて
+/// いない (plugin の state 待ちの) 保存先でも見分ける。「保存して閉じる」の途中なら閉じない。
+#[test]
+fn save_as_refuses_a_file_open_in_another_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("x");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, dir.path().join("link")).unwrap();
+    let (path, alias) = (real.join("x.daw"), dir.path().join("link").join("x.daw"));
+
+    let (mut app, _a, _p, _d) = support::build_app();
+    load_instrument(&mut app);
+    let request = press_save_as(&mut app);
+    app.handle_event(AppEvent::SaveAsResolved { request, path: Some(path.clone()), overwrite_asked: false });
+    let first = app.pk();
+    assert!(!path.exists() && !app.cur.pipc.pending_state_queue.is_empty(), "plugin の state を待っている");
+    let state_request = app.awaited_state_request();
+
+    app.handle_event(AppEvent::New);
+    let second = app.pk();
+    app.cur.song_doc.normalize(|_| {});
+    let refused = |app: &mut AppData| {
+        let request = press_save_as(app);
+        app.ui_ephemeral.guard_after_save =
+            Some(GuardAfterSave { project: second, action: DirtyGuardAction::CloseTabs(vec![second]) });
+        app.handle_event(AppEvent::SaveAsResolved { request, path: Some(alias.clone()), overwrite_asked: false });
+        assert!(app.ui_ephemeral.status_message.contains("別のタブで開いているファイル"));
+        assert!(app.cur.song_doc.file_path.is_none() && app.cur.song_doc.is_dirty());
+        assert!(app.ui_ephemeral.guard_after_save.is_none(), "閉じる続きが残った");
+        assert_eq!(app.tabs.order, vec![first, second]);
+    };
+    refused(&mut app);
+
+    app.handle_event(AppEvent::Plugin(PluginEvent::AllPluginStates { project: first, request: state_request, entries: vec![] }));
+    let saved = std::fs::read(&path).expect("1 本目は保存できた");
+    refused(&mut app);
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+}
+
+/// 拍 0 に 1 音だけの MIDI ファイル。
+const ONE_NOTE_MID: &[u8] = b"MThd\x00\x00\x00\x06\x00\x00\x00\x01\x01\xe0MTrk\x00\x00\x00\x0d\x00\x90\x3c\x40\x83\x60\x80\x3c\x00\x00\xff\x2f\x00";
+
+/// ファイル選択の答えは、待つ間にタブを替えても、選択を開いたタブの曲に使い、そのタブを出す。見ていたタブは変えない。
+#[test]
+fn file_dialog_answer_goes_to_the_tab_that_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mid, out) = (dir.path().join("in.mid"), dir.path().join("out.mid"));
+    std::fs::write(&mid, ONE_NOTE_MID).unwrap();
+    let (mut app, _a, _p, _d) = support::build_app();
+    let (asked, owner) = (app.pk(), app.dialog_owner());
+    let tracks = app.cur.song_doc.song().tracks.len();
+    app.handle_event(AppEvent::New);
+    let other = app.pk();
+    let untouched = app.cur.song_doc.edit_epoch();
+
+    app.handle_event(AppEvent::FileDialogResult { owner, kind: FileDialogKind::ImportMidi, paths: vec![mid.clone()] });
+    assert_eq!(app.pk(), asked, "頼んだタブを出す: {}", app.ui_ephemeral.status_message);
+    assert_eq!(app.cur.song_doc.song().tracks.len(), tracks + 1);
+    assert_eq!(app.tab(other).unwrap().song_doc.edit_epoch(), untouched, "見ていたタブを編集した");
+    app.handle_event(AppEvent::Undo);
+    assert_eq!(app.cur.song_doc.song().tracks.len(), tracks, "取り込みは 1 回の undo で戻る");
+    app.handle_event(AppEvent::Redo);
+
+    // 書き出しも、音の入っていない見ているタブではなく、頼んだタブの曲。
+    app.handle_event(AppEvent::Tab(TabEvent::Switch(other)));
+    app.handle_event(AppEvent::FileDialogResult { owner, kind: FileDialogKind::ExportMidi, paths: vec![out.clone()] });
+    let written = std::fs::read(&out).expect("書き出した");
+    assert!(written.windows(2).any(|w| w == [0x90, 0x3c]), "頼んだタブの音が入っている");
+    app.handle_event(AppEvent::Tab(TabEvent::Switch(other)));
+    let range = Some((1.0, 3.0));
+    app.handle_event(AppEvent::FileDialogResult { owner, kind: FileDialogKind::ExportWav { range }, paths: vec!["/nonexistent/o.wav".into()] });
+    assert_eq!(app.pk(), asked);
+    assert!(app.cur.transport.export_stage.is_some() && app.tab(other).unwrap().transport.export_stage.is_none());
+}
+
+/// 頼んだタブを閉じた・そこで別の曲を開いた・別のタブの保存を聞いている間に届いた答えは、使わずに理由を出す。
+/// キャンセルは黙って済む。
+#[test]
+fn file_dialog_answer_without_its_song_is_refused_with_a_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mid, song) = (dir.path().join("in.mid"), dir.path().join("song.daw"));
+    std::fs::write(&mid, ONE_NOTE_MID).unwrap();
+    let (mut app, _a, _p, _d) = support::build_app();
+    common::project::save(&song, app.cur.song_doc.song()).unwrap();
+    app.cur.song_doc.mark_saved();
+    let answer = |app: &mut AppData, owner, paths| {
+        app.ui_ephemeral.status_message.clear();
+        app.handle_event(AppEvent::FileDialogResult { owner, kind: FileDialogKind::ImportMidi, paths });
+        app.ui_ephemeral.status_message.clone()
+    };
+
+    let replaced = app.dialog_owner();
+    app.handle_event(AppEvent::OpenRecent(song));
+    let epoch = app.cur.song_doc.edit_epoch();
+    assert!(answer(&mut app, replaced, vec![mid.clone()]).contains("曲が入れ替わったので"));
+    assert_eq!(app.cur.song_doc.edit_epoch(), epoch);
+
+    let background = app.dialog_owner();
+    app.handle_event(AppEvent::New);
+    let asking = app.pk();
+    app.cur.song_doc.normalize(|_| {});
+    app.handle_event(AppEvent::Tab(TabEvent::Close(asking)));
+    assert!(app.ui_ephemeral.dirty_guard.is_some());
+    assert!(answer(&mut app, background, vec![mid.clone()]).contains("確認している途中なので"));
+    assert_eq!(app.pk(), asking, "確認中のタブを替えない");
+    app.handle_event(AppEvent::DirtyGuardCancel);
+
+    app.handle_event(AppEvent::Tab(TabEvent::Close(background.project)));
+    assert!(app.tab(background.project).is_none());
+    assert!(answer(&mut app, background, vec![mid]).contains("タブを閉じたので"));
+    assert_eq!(answer(&mut app, background, vec![]), "", "キャンセルは知らせない");
+}
+
+/// 選んでいる間に見えているタブが保存の確認か書き出しに入ったら、「開く」も取り込みも、そのタブを替えない
+/// (替えると、確認の「保存」が別の曲を保存し、聞いた方の未保存分が消えた)。
+#[test]
+fn file_dialog_answer_does_not_replace_a_tab_that_is_asking_or_rendering() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mid, song) = (dir.path().join("in.mid"), dir.path().join("song.daw"));
+    std::fs::write(&mid, ONE_NOTE_MID).unwrap();
+    let (mut app, _a, _p, _d) = support::build_app();
+    common::project::save(&song, app.cur.song_doc.song()).unwrap();
+    let background = app.dialog_owner();
+    app.cur.song_doc.normalize(|_| {});
+    app.handle_event(AppEvent::New);
+    let front = app.pk();
+    app.cur.song_doc.normalize(|_| {});
+    let refused = |app: &mut AppData, reason: &str| {
+        for (kind, path) in [(FileDialogKind::OpenProject, &song), (FileDialogKind::ImportMidi, &mid)] {
+            app.handle_event(AppEvent::FileDialogResult { owner: background, kind, paths: vec![path.clone()] });
+            assert!(app.ui_ephemeral.status_message.contains(reason), "{}", app.ui_ephemeral.status_message);
+            assert_eq!((app.pk(), app.tabs.order.len()), (front, 2));
+        }
+    };
+    app.handle_event(AppEvent::Tab(TabEvent::Close(front)));
+    refused(&mut app, "確認している途中なので");
+    app.handle_event(AppEvent::DirtyGuardCancel);
+
+    app.handle_event(AppEvent::FileDialogResult {
+        owner: app.dialog_owner(),
+        kind: FileDialogKind::ExportWav { range: None },
+        paths: vec!["/nonexistent/o.wav".into()],
+    });
+    assert!(app.cur.transport.export_stage.is_some());
+    refused(&mut app, "書き出しか解析の途中なので");
+    // engine の描画は全体で 1 本なので、別のタブからも始めない。
+    app.handle_event(AppEvent::Tab(TabEvent::Switch(background.project)));
+    app.handle_event(AppEvent::FileDialogResult {
+        owner: background,
+        kind: FileDialogKind::ExportWav { range: None },
+        paths: vec!["/nonexistent/p.wav".into()],
+    });
+    assert!(app.cur.transport.export_stage.is_none(), "{}", app.ui_ephemeral.status_message);
 }

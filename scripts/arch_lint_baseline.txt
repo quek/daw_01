@@ -185,7 +185,6 @@ FN-NESTING | daw_audio/src/main.rs::recv_loop                                 | 
 FN-NESTING | daw_plugin_host/src/main.rs::PluginHost::handle_command          | 7/13  | 巨大 match。未起票
 FN-NESTING | daw_gui/src/handler/ipc.rs::AppData::dispatch_audio_event        | 9/24  | 巨大 match。未起票
 FN-NESTING | daw_gui/src/view/root.rs::dispatch_shortcuts                     | 7/11  | 巨大 match。未起票
-FN-NESTING | daw_gui/src/handler/export.rs::AppData::handle_file_dialog_result | 7/13 | 巨大 match。未起票
 # `root.rs::paste_from_clipboard` (7/8) は #71 で **解消**。 貼り付け 1 件分の
 # `Edit` を `clipboard_ops::paste_edit` に括り出し、7 つの arm が同じ形になった
 # (深さが下がったうえに「0 件なら status を出さない」規則が 1 か所になった)。
