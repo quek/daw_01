@@ -713,7 +713,8 @@ mod cell_region_tests {
     fn 中身の頭より前のノートも見えている所で歌う() {
         use common::model::{ClipContent, MidiContent, Note, Song};
         let mut song = Song::default();
-        let note = |id, start_beat| Note { id, start_beat, duration_beats: 1.0, lyric: Some("あ".into()), ..Note::default() };
+        let lyric = || Some("あ".to_string());
+        let note = |id, start_beat| Note { id, start_beat, duration_beats: 1.0, pitch: 60, lyric: lyric(), ..Note::default() };
         let notes = vec![note(1, -1.0), note(2, 0.0), note(3, -9.0)];
         let content_id = song.alloc_content(ClipContent::Midi(MidiContent { notes, ..MidiContent::default() }), String::new());
         let window = Clip { length_beats: 8.0, content_offset_beats: -4.0, content_id, ..Clip::default() };
