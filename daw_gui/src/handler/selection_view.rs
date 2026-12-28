@@ -373,7 +373,7 @@ impl AppData {
     ///
     /// 「入っている」= そのレーン行が範囲に掛かっていて、かつ位置が範囲に重なること。
     /// 範囲そのものが無ければ全部落とす。
-    fn prune_automation_selection(&mut self) {
+    pub(super) fn prune_automation_selection(&mut self) {
         let Some(sel) = self.cur.selection.time.clone() else {
             self.cur.selection.selected_automation_clips.clear();
             self.cur.selection.selected_automation_points.clear();

@@ -196,8 +196,7 @@ fn section_start(app: &AppData, id: u32) -> Option<f64> {
     app.cur.song_doc.song().sections.iter().find(|s| s.id == id).map(|s| s.start_beat)
 }
 
-/// 帯中央 drag → 破壊的 move。dest が帯の外 (左方向) なら observable に移動する
-/// (`Song::move_section` の ripple 仕様: dest が自帯範囲内なら no-op なので、外へ動かす)。
+/// 帯中央 drag → 破壊的 move。
 #[test]
 fn section_center_drag_moves_section() {
     let (mut app, _a, _p) = build_app();

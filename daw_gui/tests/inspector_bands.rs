@@ -67,12 +67,9 @@ impl Harness {
         Self::build(app_dirs, None)
     }
 
-    /// 内蔵 plugin (VOICEVOX / 字幕) を picker から足せる DB つき。VOICEVOX の engine は起こさない。
+    /// 内蔵 plugin (VOICEVOX / 字幕) を picker から足せる DB つき。
     fn with_builtins() -> Self {
-        let db = Arc::new(PluginDatabase::new(builtin_descriptors(), None, 0));
-        let mut h = Self::build(None, Some(db));
-        h.app.voicevox.voicevox_launch_attempted = true;
-        h
+        Self::build(None, Some(Arc::new(PluginDatabase::new(builtin_descriptors(), None, 0))))
     }
 
     fn build(app_dirs: Option<AppDirs>, db: Option<Arc<PluginDatabase>>) -> Self {

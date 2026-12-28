@@ -133,6 +133,7 @@ impl Song {
         self.normalize_session();
         self.ensure_id_headroom(super::id_headroom::EmptySpace::Reset)?;
         self.ensure_scale_changes_sorted();
+        self.sanitize_sections();
         self.compact_chord_ids_if_saturated();
         self.normalize_chords();
         self.normalize_chord_basis();

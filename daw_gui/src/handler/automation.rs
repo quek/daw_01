@@ -37,14 +37,8 @@ impl AppData {
     }
 
     // ----------------------------------------------------------------
-    // Arranger セクション (曲のパート) の編集ハンドラ。gui_01 M14 Phase 127 の
-    // 帯操作 emit を受けて適用する。undo は全て push_undo_snapshot (Song 丸ごと clone) で
-    // Ctrl+Z 復帰可能。
-    //
-    // 現状は **帯 (Section エントリ) の作成 / 移動 / リサイズ / 複製** まで。「帯を動かすと
-    // 範囲内の全 clip + automation + tempo + 拍子 + key も一緒に動く」破壊的フルスコープ
-    // リフロー (境界での clip 分割 + ripple、`docs/plan_arranger_track.md` §3) は次段で
-    // 実装する (gui_01 の lane 描画 landing と並行)。
+    // Arranger セクション (曲のパート) の編集ハンドラ。中身ごと動かす規則は `Song` 側
+    // (`common/src/model/section_ops.rs`)。
     // ----------------------------------------------------------------
 
     /// 新規セクションを作る。`start` / `len` は widget で snap 済。名前は Intro/Aメロ/サビ…
@@ -68,10 +62,7 @@ impl AppData {
         }
     }
 
-    /// セクション帯を `next_start` へ**破壊的に移動**する (`Song::move_section`: 範囲内の
-    /// 全トラック clip + automation + tempo/拍子/key を一緒に動かし、 前後を ripple)。 clip
-    /// 位置が変わるので `flush_song_sync`。 移動が起きなければ undo snapshot を破棄。
-    /// （境界をまたぐ clip の分割は `Song::move_section` の次段。）
+    /// セクション帯を、中身ごと `next_start` へ動かす ([`common::model::Song::move_section`])。
     pub(crate) fn apply_move_section(&mut self, id: u32, next_start: f64) {
         self.edit_song_rippling(|song| song.move_section(id, next_start));
     }
@@ -89,21 +80,15 @@ impl AppData {
         }
     }
 
-    /// セクション帯を `dest_start` へ**複製挿入**する (`Song::duplicate_section`: 範囲内 content を
-    /// linked コピーし、 dest 以降を ripple で空けて落とす)。 clip が増えるので
-    /// `flush_song_sync`。 複製が起きなければ undo snapshot を破棄。
+    /// セクション帯を、中身ごと `dest_start` へ複製する ([`common::model::Song::duplicate_section`])。
     pub(crate) fn apply_duplicate_section(&mut self, id: u32, dest_start: f64) {
-        self.edit_song_rippling(|song| {
-            song.duplicate_section(id, dest_start)
-                .map_or_else(Vec::new, |(_new_id, ripple)| vec![ripple])
-        });
+        self.edit_song_rippling(|song| song.duplicate_section(id, dest_start));
     }
 
     /// 「このセクションをループ」: 帯の範囲を既存ループ領域に設定する (ループの SSoT を駆動、
     /// 二重化しない)。
     pub(crate) fn apply_loop_section(&mut self, id: u32) {
-        if let Some(s) = self.cur.song_doc.song().sections.iter().find(|s| s.id == id) {
-            let (start, end) = (s.start_beat, s.end_beat());
+        if let Some((start, end)) = self.cur.song_doc.song().section_span(id) {
             self.handle_event(AppEvent::SetLoopRange { start, end });
         }
     }
@@ -114,9 +99,8 @@ impl AppData {
     }
 
     /// 「範囲ごと削除」: セクションの時間範囲と内容を消して詰める (破壊的、 Delete Range 相当)。
-    /// clip が変わるので plugin host へ sync。
     pub(crate) fn apply_delete_section_range(&mut self, id: u32) {
-        self.edit_song_rippling(|song| song.delete_section_range(id).into_iter().collect());
+        self.edit_song_rippling(|song| song.delete_section_range(id));
     }
 
     /// gui_01 の `SelectSection { id, modifier }` を解決してセクション選択集合を

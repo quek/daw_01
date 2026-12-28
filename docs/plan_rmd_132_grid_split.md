@@ -24,7 +24,7 @@
   (ナッジの前例 `handler/note_nudge.rs:27-33`)。Adaptive は現在のズームの単位。ピアノロールは `piano_roll_snap_config`、
   アレンジ / オーディオエディタは `arrange_snap_config` (それぞれの画面の設定)。
 - **分割後の選択**: 分割片はすべて選択されたまま (E と同じ)。
-- **リンクしたクリップ**: 各画面の E と同じ扱い (ノート編集はその場、クリップ分割は `Song::split_clip` — fork するのは MIDI だけ。 下の「残件の続き」)。
+- **リンクしたクリップ**: 各画面の E と同じ扱い (ノート編集はその場、クリップ分割は `Song::split_clips` — fork するのは MIDI だけ。 下の「残件の続き」)。
 - velocity / muted は全片が継ぐ。重なり解消は不要 (分割は新しい同音程の重なりを作らない、`plan_fixme_83_note_overlap.md:68-70`)。
 - ノート単位の変調 (ADSR / retrigger=Note) は分割点で再トリガされる — 新しい note-on なので正しい挙動。
 
@@ -94,5 +94,5 @@
 | ARA = 1 | persistent id を安定 id に (素材 / content と take と素材 / クリップと event)。 片は modification を共有し、document は差分で編集 (作り直さない)、restore は新しい object にだけ filter で。 destroy する modification は直前にその状態を partial archive に取り、作り直す (undo / redo) ときはそこから戻す。 写した take (Make Unique / 独立な複製 / 貼り付け / 別のプロジェクトから) の modification は、document に初めて現れるとき写した元の編集から始める (v43 で `Song::content_forked_from` を take ごとの `AudioEvent::take_origins` に置き換え、別の document / 取っておいた状態 / クリップボードの写し / 無効のトラックの device の保存したアーカイブからも引き、写す先に初めて現れる素材は source の状態も運ぶ、`daw_plugin_host::ara::states`)。 v41 以前のアーカイブは読み替え表 (linked clip は content を分けてクリップごとの編集を保つ) | `common::ara_ids`、`daw_plugin_host::ara::graph_plan` / `session` |
 
 付随して決めたこと:
-- 時間軸を持つ event (audio / video / image) の content は、共有されていても分割で fork しない (切れ目を入れるだけで鳴り方が変わらない。 リンクと ARA の編集の共有を保つ)。 MIDI は切り口で発音し直すので従来どおり fork し (`Song::split_content_at_points`)、 字幕は 1 clip = 1 字幕なので後ろの片が別の字幕になる (v55、`Song::split_clip`)。
+- 時間軸を持つ event (audio / video / image) の content は、共有されていても分割で fork しない (切れ目を入れるだけで鳴り方が変わらない。 リンクと ARA の編集の共有を保つ)。 MIDI は切り口で発音し直すので、 その切り口を鳴らすのに自分は切らないリンク先があるときだけ fork し (`Song::cut_clip_contents`)、 字幕は 1 clip = 1 字幕なので後ろの片が別の字幕になる (v55、`Song::split_clips`)。
 - `AudioEvent::take_id` (片が継ぐ take の安定 id)。 貼り付け / 複製は別の take (ARA の編集を共有しない、`AudioContent::adopt_events`)。

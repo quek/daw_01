@@ -451,7 +451,7 @@ pub fn collect_events_for_buffer<'p>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common::model::{ClipContent, MidiContent, Track};
+    use common::model::{ClipContent, ClipKey, MidiContent, Track};
 
     /// ラベル付きの「Song を変える編集」(テーブル駆動のテスト用)。
     type LabeledEdit = (&'static str, fn(&mut Song));
@@ -1443,9 +1443,7 @@ mod tests {
         };
         assert_eq!(talk_ons(&song).len(), 1, "前提: 分割前は 1 回");
         let mut clips_split = song.clone();
-        clips_split.split_clips_at(3.0);
-        clips_split.split_clips_at(5.5);
-        assert_eq!(clips_split.tracks[0].clips.len(), 3);
+        assert_eq!(clips_split.split_clip(ClipKey { track_id: 1, clip_id: 1 }, &[3.0, 5.5]).len(), 3);
         assert_eq!(talk_ons(&clips_split).iter().map(|&(at, _)| at).collect::<Vec<_>>(), vec![0]);
     }
 

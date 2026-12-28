@@ -167,7 +167,7 @@ impl AppData {
     /// - 対象 (`E` と `Shift+E` で共通): ポインタ直下のクリップ、無ければ選択クリップ。
     /// - `Grid` はクリップの最短長より短い片を作らない ([`MIN_CLIP_LEN_BEATS`])。
     ///
-    /// 片は全部選択される。 割り方は [`split_clip_window`]。
+    /// 片は全部選択される。 割り方は [`split_clips_by_hand`]。
     pub(crate) fn split_clips(&mut self, at: SplitAt) {
         if self.cur.peph.audio_editor_clip.is_some()
             && self.cur.peph.audio_editor_hover_beat_in_clip.is_some()
@@ -183,28 +183,15 @@ impl AppData {
                 "Split: clip にマウスを乗せるか clip を選択してください".into();
             return;
         };
-        let mut split_count = 0usize;
-        let mut pieces: Vec<ClipKey> = Vec::new();
-        for key in targets {
-            let Some((start, end)) = self.cur.song_doc.song().clip_by_key(key).map(|c| c.song_window())
-            else {
-                continue;
-            };
-            let cuts = cuts_for(start, end);
-            if cuts.is_empty() {
-                continue;
-            }
-            let mut got: Vec<ClipKey> = Vec::new();
-            self.edit_song_checked(|song| {
-                got = split_clip_window(song, key, &cuts);
-                !got.is_empty()
-            });
-            if got.len() > 1 {
-                split_count += 1;
-                pieces.extend(got);
-            }
-        }
-        if split_count == 0 {
+        let cuts: Vec<(ClipKey, Vec<f64>)> = targets
+            .into_iter()
+            .filter_map(|key| {
+                let (start, end) = self.cur.song_doc.song().clip_by_key(key)?.song_window();
+                Some((key, cuts_for(start, end)))
+            })
+            .filter(|(_, cuts)| !cuts.is_empty())
+            .collect();
+        if cuts.is_empty() {
             self.ui_ephemeral.status_message = match at {
                 SplitAt::Cursor { .. } => {
                     "Split: カーソルが clip 範囲外のため何も分割されませんでした".into()
@@ -213,8 +200,9 @@ impl AppData {
             };
             return;
         }
-        self.select_new_clips(&pieces);
-        self.ui_ephemeral.status_message = format!("Split: {split_count} clip を分割しました");
+        let Some(split) = self.edit_song(|song| split_clips_by_hand(song, &cuts)) else { return };
+        self.select_new_clips(&split.concat());
+        self.ui_ephemeral.status_message = format!("Split: {} clip を分割しました", split.len());
     }
 
     /// アレンジの切り口 = 「クリップの区間 `[start, end)` (song 拍) → 使う切り口」 の関数。
@@ -361,19 +349,23 @@ impl AppData {
     }
 }
 
-/// アレンジのクリップ `key` を song 拍の切り口 `cuts` で割り、片の `ClipKey` を先頭から返す (先頭 = 元のクリップ。
-/// 割れなければ空)。 割り方の規則は [`Song::split_clip`] (`docs/plan_range_selection.md` §10)。
+/// アレンジのクリップを、それぞれの song 拍で割り、割れたクリップごとの全片を返す ([`Song::split_clips`])。
 ///
-/// 後ろの片は口パク自動生成の再生成対象から外す (手で割った片を再生成で消さない)。
-///
-/// `E` / `Shift+E` と範囲操作の両端 (`handler::range_ops::split_track_at`) が共有する 1 本。
-pub(crate) fn split_clip_window(song: &mut Song, key: ClipKey, cuts: &[f64]) -> Vec<ClipKey> {
-    let pieces = song.split_clip(key, cuts);
-    for piece in pieces.iter().skip(1) {
+/// 時間を動かす操作の境目と違うのは、後ろの片を口パク自動生成の再生成対象から外すこと (手で割った片を再生成で消さない)。
+pub(crate) fn split_clips_by_hand(song: &mut Song, cuts: &[(ClipKey, Vec<f64>)]) -> Vec<Vec<ClipKey>> {
+    let split = song.split_clips(cuts);
+    for piece in split.iter().flat_map(|pieces| pieces.iter().skip(1)) {
         if let Some(clip) = song.clip_by_key_mut(*piece) {
             clip.auto_lipsync = false;
             clip.lipsync_gen = 0;
         }
     }
-    pieces
+    split
+}
+
+/// 範囲の両端でクリップを割ってから中のクリップを扱う操作 (ミュート / `J` / 範囲の移動) の、割る所。トラック `track_ids` の
+/// クリップを `beats` で割る ([`split_clips_by_hand`])。
+pub(crate) fn split_tracks_by_hand(song: &mut Song, track_ids: &[u32], beats: &[f64]) {
+    let cuts = song.cuts_at(beats, |id| track_ids.contains(&id));
+    split_clips_by_hand(song, &cuts);
 }

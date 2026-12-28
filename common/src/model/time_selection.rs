@@ -101,7 +101,7 @@ impl TimeSelection {
     /// クリップ属性操作 (改名 / 色 / インスペクタ) の対象判定はこちら。
     #[must_use]
     pub fn intersects(&self, start: f64, len: f64) -> bool {
-        start < self.end_beat && start + len > self.start_beat
+        super::spans_overlap((start, start + len), (self.start_beat, self.end_beat))
     }
 
     /// `[start, start+len)` を**完全に含む**か。
