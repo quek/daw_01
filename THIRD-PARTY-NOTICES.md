@@ -3,7 +3,7 @@
 **このファイルは生成物です。手で編集しないでください。**
 再生成: `python scripts/dep_licenses.py --write` (`make license-check` が鮮度を検査します)
 
-daw_gui / daw_audio / daw_plugin_host に取り込まれる Rust クレート **482 件** のライセンス一覧です。
+daw_gui / daw_audio / daw_plugin_host に取り込まれる Rust クレート **444 件** のライセンス一覧です。
 依存グラフは `cargo metadata --filter-platform x86_64-unknown-linux-gnu --locked` の `resolve` から、normal と build のエッジだけを辿って求めています (dev-dependencies は配布物に入らないので除外)。
 
 crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / VST 3 / CLAP / VOICEVOX) の帰属は [`NOTICE`](NOTICE) にあります。daw_01 自身のライセンスは [`LICENSE`](LICENSE) (GPL-3.0-or-later)。
@@ -12,9 +12,9 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 
 | 件数 | ライセンス (SPDX) |
 |---:|---|
-| 198 | `MIT OR Apache-2.0` |
-| 118 | `MIT` |
-| 39 | `Apache-2.0 OR MIT` |
+| 184 | `MIT OR Apache-2.0` |
+| 109 | `MIT` |
+| 24 | `Apache-2.0 OR MIT` |
 | 22 | `MIT/Apache-2.0` |
 | 18 | `Unicode-3.0` |
 | 16 | `Apache-2.0` |
@@ -64,19 +64,6 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | arrayref | 0.3.9 | `BSD-2-Clause` | link | <https://github.com/droundy/arrayref> |
 | arrayvec | 0.7.6 | `MIT OR Apache-2.0` | link | <https://github.com/bluss/arrayvec> |
 | ash | 0.38.0+1.3.281 | `MIT OR Apache-2.0` | link | <https://github.com/ash-rs/ash> |
-| ashpd | 0.11.1 | `MIT` | link | <https://github.com/bilelmoussaoui/ashpd> |
-| async-broadcast | 0.7.2 | `MIT OR Apache-2.0` | link | <https://github.com/smol-rs/async-broadcast> |
-| async-channel | 2.5.0 | `Apache-2.0 OR MIT` | link | <https://github.com/smol-rs/async-channel> |
-| async-executor | 1.14.1 | `Apache-2.0 OR MIT` | link | <https://github.com/smol-rs/async-executor> |
-| async-fs | 2.2.0 | `Apache-2.0 OR MIT` | link | <https://github.com/smol-rs/async-fs> |
-| async-io | 2.6.0 | `Apache-2.0 OR MIT` | link | <https://github.com/smol-rs/async-io> |
-| async-lock | 3.4.2 | `Apache-2.0 OR MIT` | link | <https://github.com/smol-rs/async-lock> |
-| async-net | 2.0.0 | `Apache-2.0 OR MIT` | link | <https://github.com/smol-rs/async-net> |
-| async-process | 2.5.0 | `Apache-2.0 OR MIT` | link | <https://github.com/smol-rs/async-process> |
-| async-recursion | 1.1.1 | `MIT OR Apache-2.0` | link | <https://github.com/dcchut/async-recursion> |
-| async-signal | 0.2.14 | `Apache-2.0 OR MIT` | link | <https://github.com/smol-rs/async-signal> |
-| async-task | 4.7.1 | `Apache-2.0 OR MIT` | link | <https://github.com/smol-rs/async-task> |
-| async-trait | 0.1.89 | `MIT OR Apache-2.0` | link | <https://github.com/dtolnay/async-trait> |
 | atomic-waker | 1.1.2 | `Apache-2.0 OR MIT` | link | <https://github.com/smol-rs/atomic-waker> |
 | audio_thread_priority | 0.35.1 | `MPL-2.0` | link | <https://github.com/padenot/audio_thread_priority> |
 | autocfg | 1.5.0 | `Apache-2.0 OR MIT` | build | <https://github.com/cuviper/autocfg> |
@@ -91,7 +78,6 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | bitflags | 2.11.1 | `MIT OR Apache-2.0` | link | <https://github.com/bitflags/bitflags> |
 | block-buffer | 0.10.4 | `MIT OR Apache-2.0` | link | <https://github.com/RustCrypto/utils> |
 | block2 | 0.6.2 | `MIT` | link | <https://github.com/madsmtm/objc2> |
-| blocking | 1.6.2 | `Apache-2.0 OR MIT` | link | <https://github.com/smol-rs/blocking> |
 | bon | 3.9.1 | `MIT OR Apache-2.0` | link | <https://github.com/elastio/bon> |
 | bon-macros | 3.9.1 | `MIT OR Apache-2.0` | link | <https://github.com/elastio/bon> |
 | borsh | 1.9.0 | `MIT OR Apache-2.0` | link | <https://github.com/near/borsh-rs> |
@@ -114,7 +100,6 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | codespan-reporting | 0.13.1 | `Apache-2.0` | link | <https://github.com/brendanzab/codespan> |
 | color_quant | 1.1.0 | `MIT` | link | <https://github.com/image-rs/color_quant.git> |
 | com-scrape-types | 0.1.1 | `MIT OR Apache-2.0` | link | <https://github.com/coupler-rs/vst3-rs> |
-| concurrent-queue | 2.5.0 | `Apache-2.0 OR MIT` | link | <https://github.com/smol-rs/concurrent-queue> |
 | cookie-factory | 0.3.3 | `MIT` | link | <https://github.com/rust-bakery/cookie-factory> |
 | core_maths | 0.1.1 | `MIT` | link | <https://github.com/robertbastian/core_maths> |
 | cosmic-text | 0.18.2 | `MIT OR Apache-2.0` | link | <https://github.com/pop-os/cosmic-text> |
@@ -148,15 +133,12 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | drm-fourcc | 2.2.0 | `MIT` | link | <https://github.com/danielzfranklin/drm-fourcc-rs> |
 | either | 1.15.0 | `MIT OR Apache-2.0` | link | <https://github.com/rayon-rs/either> |
 | encoding_rs | 0.8.35 | `(Apache-2.0 OR MIT) AND BSD-3-Clause` | link | <https://github.com/hsivonen/encoding_rs> |
-| endi | 1.1.1 | `MIT` | link | <https://github.com/zeenix/endi> |
 | enumflags2 | 0.7.12 | `MIT OR Apache-2.0` | link | <https://github.com/meithecatte/enumflags2> |
 | enumflags2_derive | 0.7.12 | `MIT OR Apache-2.0` | link | <https://github.com/meithecatte/enumflags2> |
 | equivalent | 1.0.2 | `Apache-2.0 OR MIT` | link | <https://github.com/indexmap-rs/equivalent> |
 | errno | 0.3.14 | `MIT OR Apache-2.0` | link | <https://github.com/lambda-fairy/rust-errno> |
 | etagere | 0.3.0 | `MIT OR Apache-2.0` | link | <https://github.com/nical/etagere> |
 | euclid | 0.22.14 | `MIT OR Apache-2.0` | link | <https://github.com/servo/euclid> |
-| event-listener | 5.4.1 | `Apache-2.0 OR MIT` | link | <https://github.com/smol-rs/event-listener> |
-| event-listener-strategy | 0.5.4 | `Apache-2.0 OR MIT` | link | <https://github.com/smol-rs/event-listener-strategy> |
 | extended | 0.1.0 | `MIT` | link | <https://github.com/depp/extended-rs> |
 | fastrand | 2.4.1 | `Apache-2.0 OR MIT` | link | <https://github.com/smol-rs/fastrand> |
 | fax | 0.2.7 | `MIT` | link | <https://github.com/pdf-rs/fax> |
@@ -177,15 +159,12 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | futures-channel | 0.3.32 | `MIT OR Apache-2.0` | link | <https://github.com/rust-lang/futures-rs> |
 | futures-core | 0.3.32 | `MIT OR Apache-2.0` | link | <https://github.com/rust-lang/futures-rs> |
 | futures-io | 0.3.32 | `MIT OR Apache-2.0` | link | <https://github.com/rust-lang/futures-rs> |
-| futures-lite | 2.6.1 | `Apache-2.0 OR MIT` | link | <https://github.com/smol-rs/futures-lite> |
-| futures-macro | 0.3.32 | `MIT OR Apache-2.0` | link | <https://github.com/rust-lang/futures-rs> |
 | futures-sink | 0.3.32 | `MIT OR Apache-2.0` | link | <https://github.com/rust-lang/futures-rs> |
 | futures-task | 0.3.32 | `MIT OR Apache-2.0` | link | <https://github.com/rust-lang/futures-rs> |
 | futures-util | 0.3.32 | `MIT OR Apache-2.0` | link | <https://github.com/rust-lang/futures-rs> |
 | generic-array | 0.14.7 | `MIT` | link | <https://github.com/fizyk20/generic-array.git> |
 | gethostname | 1.1.0 | `Apache-2.0` | link | <https://codeberg.org/swsnr/gethostname.rs.git> |
 | getrandom | 0.2.17 | `MIT OR Apache-2.0` | link | <https://github.com/rust-random/getrandom> |
-| getrandom | 0.3.4 | `MIT OR Apache-2.0` | link | <https://github.com/rust-random/getrandom> |
 | getrandom | 0.4.2 | `MIT OR Apache-2.0` | link | <https://github.com/rust-random/getrandom> |
 | gif | 0.14.1 | `MIT OR Apache-2.0` | link | <https://github.com/image-rs/image-gif> |
 | glam | 0.34.3 | `MIT OR Apache-2.0` | link | <https://github.com/bitshifter/glam-rs> |
@@ -203,7 +182,6 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | hashbrown | 0.16.1 | `MIT OR Apache-2.0` | link | <https://github.com/rust-lang/hashbrown> |
 | hashbrown | 0.17.0 | `MIT OR Apache-2.0` | link | <https://github.com/rust-lang/hashbrown> |
 | heck | 0.5.0 | `MIT OR Apache-2.0` | link | <https://github.com/withoutboats/heck> |
-| hex | 0.4.3 | `MIT OR Apache-2.0` | link | <https://github.com/KokaKiwi/rust-hex> |
 | hexf-parse | 0.2.1 | `CC0-1.0` | link | <https://github.com/lifthrasiir/hexf> |
 | hound | 3.5.1 | `Apache-2.0` | link | <https://github.com/ruuda/hound> |
 | http | 1.4.0 | `MIT OR Apache-2.0` | link | <https://github.com/hyperium/http> |
@@ -282,10 +260,8 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | openssl-sys | 0.9.118 | `MIT` | link | <https://github.com/rust-openssl/rust-openssl> |
 | option-ext | 0.2.0 | `MPL-2.0` | link | <https://github.com/soc/option-ext.git> |
 | ordered-float | 5.3.0 | `MIT` | link | <https://github.com/reem/rust-ordered-float> |
-| ordered-stream | 0.2.0 | `MIT OR Apache-2.0` | link | <https://github.com/danieldg/ordered-stream> |
 | os_pipe | 1.2.4 | `MIT` | link | <https://github.com/oconnor663/os_pipe.rs> |
 | owned_ttf_parser | 0.25.3 | `Apache-2.0` | link | <https://github.com/alexheretic/owned-ttf-parser> |
-| parking | 2.2.1 | `Apache-2.0 OR MIT` | link | <https://github.com/smol-rs/parking> |
 | parking_lot | 0.12.5 | `MIT OR Apache-2.0` | link | <https://github.com/Amanieu/parking_lot> |
 | parking_lot_core | 0.9.12 | `MIT OR Apache-2.0` | link | <https://github.com/Amanieu/parking_lot> |
 | paste | 1.0.15 | `MIT OR Apache-2.0` | link | <https://github.com/dtolnay/paste> |
@@ -293,22 +269,20 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | petgraph | 0.8.3 | `MIT OR Apache-2.0` | link | <https://github.com/petgraph/petgraph> |
 | pico-args | 0.5.0 | `MIT` | link | <https://github.com/RazrFalcon/pico-args> |
 | pin-project-lite | 0.2.19 | `Apache-2.0 OR MIT` | link | <https://github.com/taiki-e/pin-project-lite> |
-| piper | 0.2.5 | `MIT OR Apache-2.0` | link | <https://github.com/smol-rs/piper> |
 | pipewire | 0.10.1 | `MIT` | link | <https://gitlab.freedesktop.org/pipewire/pipewire-rs> |
 | pipewire-sys | 0.10.1 | `MIT` | link | <https://gitlab.freedesktop.org/pipewire/pipewire-rs> |
 | pkg-config | 0.3.33 | `MIT OR Apache-2.0` | link | <https://github.com/rust-lang/pkg-config-rs> |
 | png | 0.18.1 | `MIT OR Apache-2.0` | link | <https://github.com/image-rs/image-png> |
 | polling | 3.11.0 | `Apache-2.0 OR MIT` | link | <https://github.com/smol-rs/polling> |
 | pollster | 0.4.0 | `Apache-2.0/MIT` | link | <https://github.com/zesterer/pollster> |
+| pollster | 1.0.3 | `MIT OR Apache-2.0` | link | <https://github.com/zesterer/pollster> |
 | polycool | 0.4.0 | `MIT OR Apache-2.0` | link | <https://github.com/linebender/kurbo> |
 | portable-atomic | 1.13.1 | `Apache-2.0 OR MIT` | link | <https://github.com/taiki-e/portable-atomic> |
 | potential_utf | 0.1.5 | `Unicode-3.0` | link | <https://github.com/unicode-org/icu4x> |
 | powerfmt | 0.2.0 | `MIT OR Apache-2.0` | link | <https://github.com/jhpratt/powerfmt> |
-| ppv-lite86 | 0.2.21 | `MIT OR Apache-2.0` | link | <https://github.com/cryptocorrosion/cryptocorrosion> |
 | presser | 0.3.1 | `MIT OR Apache-2.0` | link | <https://github.com/EmbarkStudios/presser> |
 | prettyplease | 0.2.37 | `MIT OR Apache-2.0` | link | <https://github.com/dtolnay/prettyplease> |
 | primal-check | 0.3.4 | `MIT OR Apache-2.0` | link | <https://github.com/huonw/primal> |
-| proc-macro-crate | 3.5.0 | `MIT OR Apache-2.0` | link | <https://github.com/bkchr/proc-macro-crate> |
 | proc-macro2 | 1.0.106 | `MIT OR Apache-2.0` | link | <https://github.com/dtolnay/proc-macro2> |
 | profiling | 1.0.17 | `MIT OR Apache-2.0` | link | <https://github.com/aclysma/profiling> |
 | profiling-procmacros | 1.0.18 | `MIT OR Apache-2.0` | link | <https://github.com/aclysma/profiling> |
@@ -317,10 +291,7 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | quick-xml | 0.41.0 | `MIT` | link | <https://github.com/tafia/quick-xml> |
 | quote | 1.0.45 | `MIT OR Apache-2.0` | link | <https://github.com/dtolnay/quote> |
 | rand | 0.10.5 | `MIT OR Apache-2.0` | link | <https://github.com/rust-random/rand> |
-| rand | 0.9.4 | `MIT OR Apache-2.0` | link | <https://github.com/rust-random/rand> |
-| rand_chacha | 0.9.0 | `MIT OR Apache-2.0` | link | <https://github.com/rust-random/rand> |
 | rand_core | 0.10.1 | `MIT OR Apache-2.0` | link | <https://github.com/rust-random/rand_core> |
-| rand_core | 0.9.5 | `MIT OR Apache-2.0` | link | <https://github.com/rust-random/rand> |
 | rangemap | 1.7.1 | `MIT/Apache-2.0` | link | <https://github.com/jeffparsons/rangemap> |
 | raw-window-handle | 0.6.2 | `MIT OR Apache-2.0 OR Zlib` | link | <https://github.com/rust-windowing/raw-window-handle> |
 | rayon | 1.12.0 | `MIT OR Apache-2.0` | link | <https://github.com/rayon-rs/rayon> |
@@ -334,7 +305,7 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | renderdoc-sys | 1.1.0 | `MIT OR Apache-2.0` | link | <https://github.com/ebkalderon/renderdoc-rs> |
 | reqwest | 0.12.28 | `MIT OR Apache-2.0` | link | <https://github.com/seanmonstar/reqwest> |
 | resvg | 0.47.0 | `Apache-2.0 OR MIT` | build | <https://github.com/linebender/resvg> |
-| rfd | 0.15.4 | `MIT` | link | <https://github.com/PolyMeilex/rfd> |
+| rfd | 0.18.0 | `MIT` | link | <https://github.com/PolyMeilex/rfd> |
 | rgb | 0.8.53 | `MIT` | link | <https://github.com/kornelski/rust-rgb> |
 | ring | 0.17.14 | `Apache-2.0 AND ISC` | link | <https://github.com/briansmith/ring> |
 | roxmltree | 0.20.0 | `MIT OR Apache-2.0` | link | <https://github.com/RazrFalcon/roxmltree> |
@@ -360,7 +331,6 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | serde_core | 1.0.228 | `MIT OR Apache-2.0` | link | <https://github.com/serde-rs/serde> |
 | serde_derive | 1.0.228 | `MIT OR Apache-2.0` | link | <https://github.com/serde-rs/serde> |
 | serde_json | 1.0.157 | `MIT OR Apache-2.0` | link | <https://github.com/serde-rs/json> |
-| serde_repr | 0.1.20 | `MIT OR Apache-2.0` | link | <https://github.com/dtolnay/serde-repr> |
 | serde_spanned | 1.1.1 | `MIT OR Apache-2.0` | link | <https://github.com/toml-rs/toml> |
 | serde_urlencoded | 0.7.1 | `MIT/Apache-2.0` | link | <https://github.com/nox/serde_urlencoded> |
 | sha2 | 0.10.9 | `MIT OR Apache-2.0` | link | <https://github.com/RustCrypto/hashes> |
@@ -431,7 +401,6 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | tokio-util | 0.7.18 | `MIT` | link | <https://github.com/tokio-rs/tokio> |
 | toml | 1.1.2+spec-1.1.0 | `MIT OR Apache-2.0` | link | <https://github.com/toml-rs/toml> |
 | toml_datetime | 1.1.1+spec-1.1.0 | `MIT OR Apache-2.0` | link | <https://github.com/toml-rs/toml> |
-| toml_edit | 0.25.11+spec-1.1.0 | `MIT OR Apache-2.0` | link | <https://github.com/toml-rs/toml> |
 | toml_parser | 1.1.2+spec-1.1.0 | `MIT OR Apache-2.0` | link | <https://github.com/toml-rs/toml> |
 | toml_writer | 1.1.1+spec-1.1.0 | `MIT OR Apache-2.0` | link | <https://github.com/toml-rs/toml> |
 | tower | 0.5.3 | `MIT` | link | <https://github.com/tower-rs/tower> |
@@ -496,7 +465,6 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | winit-common | 0.31.0-beta.5 | `Apache-2.0` | link | <https://github.com/rust-windowing/winit> |
 | winit-core | 0.31.0-beta.5 | `Apache-2.0` | link | <https://github.com/rust-windowing/winit> |
 | winit-wayland | 0.31.0-beta.5 | `Apache-2.0` | link | <https://github.com/rust-windowing/winit> |
-| winnow | 0.7.15 | `MIT` | link | <https://github.com/winnow-rs/winnow> |
 | winnow | 1.0.2 | `MIT` | link | <https://github.com/winnow-rs/winnow> |
 | wl-clipboard-rs | 0.9.5 | `MIT OR Apache-2.0` | link | <https://github.com/YaLTeR/wl-clipboard-rs> |
 | writeable | 0.6.3 | `Unicode-3.0` | link | <https://github.com/unicode-org/icu4x> |
@@ -512,9 +480,6 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | yazi | 0.2.1 | `Apache-2.0 OR MIT` | link | <https://github.com/dfrg/yazi> |
 | yoke | 0.8.2 | `Unicode-3.0` | link | <https://github.com/unicode-org/icu4x> |
 | yoke-derive | 0.8.2 | `Unicode-3.0` | link | <https://github.com/unicode-org/icu4x> |
-| zbus | 5.14.0 | `MIT` | link | <https://github.com/z-galaxy/zbus/> |
-| zbus_macros | 5.14.0 | `MIT` | link | <https://github.com/z-galaxy/zbus/> |
-| zbus_names | 4.3.1 | `MIT` | link | <https://github.com/z-galaxy/zbus/> |
 | zeno | 0.3.3 | `Apache-2.0 OR MIT` | link | <https://github.com/dfrg/zeno> |
 | zerocopy | 0.8.48 | `BSD-2-Clause OR Apache-2.0 OR MIT` | link | <https://github.com/google/zerocopy> |
 | zerocopy-derive | 0.8.48 | `BSD-2-Clause OR Apache-2.0 OR MIT` | link | <https://github.com/google/zerocopy> |
@@ -527,6 +492,3 @@ crate ではない第三者コンポーネント (FFmpeg / ARA / Signalsmith / V
 | zmij | 1.0.21 | `MIT` | link | <https://github.com/dtolnay/zmij> |
 | zune-core | 0.5.1 | `MIT OR Apache-2.0 OR Zlib` | link | <https://github.com/etemesi254/zune-image> |
 | zune-jpeg | 0.5.15 | `MIT OR Apache-2.0 OR Zlib` | link | <https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg> |
-| zvariant | 5.10.0 | `MIT` | link | <https://github.com/z-galaxy/zbus/> |
-| zvariant_derive | 5.10.0 | `MIT` | link | <https://github.com/z-galaxy/zbus/> |
-| zvariant_utils | 3.3.0 | `MIT` | link | <https://github.com/z-galaxy/zbus/> |

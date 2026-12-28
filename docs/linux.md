@@ -43,7 +43,7 @@ C のライブラリの場所が変わるぶんビルドし直しになる。
 flake が用意するもの:
 
 - Rust の最新の stable (fenix。flake.lock の fenix の rev で版が固定され、`nix flake update fenix` で上がる)。
-- ALSA / X11 / Wayland / Vulkan / GTK など、ビルドと実行に要る C のライブラリ。
+- ALSA / D-Bus / X11 / Wayland / Vulkan / GTK など、ビルドと実行に要る C のライブラリ。
 - **FFmpeg 7.1** (nixpkgs の `ffmpeg_7-headless`)。`FFMPEG_LIBS_DIR` / `FFMPEG_BINDING_PATH`
   (commit 済みの `daw_gui/ffmpeg/binding_ffmpeg_7.1_linux.rs`) / `FFMPEG_LINK_MODE=dynamic` / `FFMPEG_BIN_DIR` を
   環境変数で渡す。揃っているかは `make ffmpeg-env` が見る (`build` / `check` などの前提条件)。
@@ -131,8 +131,8 @@ OS 標準のデバイスは cpal で開く。**PipeWire に出力先 (sink) が�
 ### ダイアログ
 
 ファイルを開く / 保存のダイアログと確認のダイアログは rfd の xdg-portal backend。確認・通知は常に `zenity` を
-起こし、ファイルのダイアログは xdg-desktop-portal が居なければ `zenity` に落ちる。どちらも無いと **黙って
-Cancel 扱い** になる (開けない / 保存できない)。`nix develop` は zenity を PATH に入れる。
+起こし、ファイルのダイアログは xdg-desktop-portal が居ないか、libdbus (実行時に読む) が無ければ `zenity` に落ちる。どちらも無いと **黙って
+Cancel 扱い** になる (開けない / 保存できない)。`nix develop` は zenity を PATH に、libdbus を `LD_LIBRARY_PATH` に入れる。
 
 ### VOICEVOX
 
