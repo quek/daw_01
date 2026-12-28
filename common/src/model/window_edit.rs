@@ -254,6 +254,9 @@ impl Song {
         }
         let cut: Vec<(f64, f64)> =
             edits.iter().flat_map(|e| [(e.before.0, e.after.0), (e.after.1, e.before.1)]).filter(|(a, b)| a < b).collect();
+        if edits.iter().any(|e| e.edges.contains(&FadeEdge::Out) && at_or_after(e.after.1, window.1)) {
+            self.forget_tempo_stop(content_id, window);
+        }
         // 同じ中身を同じ窓で見ているクリップには、これまでどおり一緒に効く。
         let content_id = self.own_content_before_change(content_id, &cut, |_, c| c.content_window() == window);
         if let Some(content) = self.clip_contents.get_mut(&content_id) {
@@ -333,11 +336,23 @@ impl Song {
         }
         if let Some(c) = self.clip_by_key_mut(prev) {
             c.xfade_tail_beats = tail;
+            let window = c.content_window();
+            self.forget_tempo_stop(p.content_id, window);
         }
         if let Some(c) = self.clip_by_key_mut(next) {
             c.xfade_lead_beats = lead;
         }
         Crossfade { applied: true, changed: true }
+    }
+
+    /// 中身 `content_id` を窓 `window` で見るクリップの右端に、fade が付いた: テンポで止まっていたなら、そこを新しい右端に
+    /// する ([`Clip::tempo_stop`])。
+    fn forget_tempo_stop(&mut self, content_id: super::ContentId, window: (f64, f64)) {
+        for clip in self.tracks.iter_mut().flat_map(super::Track::all_clips_mut) {
+            if clip.content_id == content_id && clip.content_window() == window {
+                clip.tempo_stop = None;
+            }
+        }
     }
 
     /// 接している `prev` と `next` の境界で、クロスフェードとして窓の外へ鳴らす長さ (拍) `(prev の先, next の手前)`。

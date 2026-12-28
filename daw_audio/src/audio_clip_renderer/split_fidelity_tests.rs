@@ -480,6 +480,17 @@ fn trim_head(song: &mut Song, key: ClipKey, by: f64) {
 /// [`CLIP`] の後ろに続くクリップ。
 const NEXT: ClipKey = ClipKey { track_id: 1, clip_id: 2 };
 
+/// [`CLIP`] を Raw にしてテンポを上げ、伸びた分を [`NEXT`] の頭で止める。
+fn stop_prev(song: &mut Song) {
+    let Some(ClipContent::Audio(audio)) = song.clip_contents.get_mut(&song.tracks[0].clips[0].content_id) else { panic!("audio") };
+    audio.events.iter_mut().for_each(|e| e.stretch_mode = StretchMode::Raw);
+    song.rescale_raw_clips_for_bpm(120.0, 150.0);
+    let prev = &song.tracks[0].clips[0];
+    assert_eq!((prev.length_beats, prev.tempo_hidden_beats()), (2.0, 0.5));
+    let loudest = heard_gain(song, 4.5).into_iter().fold(0.0, f32::max);
+    assert!(loudest < 1.0 + 1e-3, "止まっている間に二重に鳴る: {loudest}");
+}
+
 type Edit = (&'static str, fn(&mut Song));
 
 /// クロスフェードの張り出しは、境界に向かい合うランプが揃っている間だけ鳴る: 端を動かしたり隣を差し替えたりした後は
@@ -564,7 +575,7 @@ fn 素材が片側にしか無いクロスフェードも境界で途切れな�
         song
     };
     // (いつ, 何をするか): クロスフェードを掛ける前か後か。
-    let edits: [(bool, Edit); 11] = [
+    let edits: [(bool, Edit); 12] = [
         (false, ("掛けただけ", |_| {})),
         (true, ("境界の片をエディタで割ってから掛ける", |s| {
             s.cut_clip_contents(&[(CLIP, vec![1.5]), (NEXT, vec![0.5])]);
@@ -597,6 +608,10 @@ fn 素材が片側にしか無いクロスフェードも境界で途切れな�
             audio.events[0].stretch_mode = StretchMode::Raw;
             s.rescale_raw_clips_for_bpm(120.0, 90.0);
             assert_eq!(s.tracks[0].clips[1].length_beats, 1.5);
+        })),
+        (false, ("止まった前が、テンポを戻して元に戻る", |s| {
+            stop_prev(s);
+            s.rescale_raw_clips_for_bpm(150.0, 120.0);
         })),
         (false, ("後ろの右端にも続けて掛ける", |s| {
             let third = Clip { id: 3, start_beat: 3.5, length_beats: 0.5, ..s.tracks[0].clips[1].clone() };

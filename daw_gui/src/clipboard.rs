@@ -19,7 +19,7 @@ use std::collections::HashMap;
 
 use common::model::{
     AudioEvent, AutomationClip, AutomationContent, AutomationCurve, AutomationLaneKey, Clip, ClipChordBasis,
-    ClipContent, ClipFade, ClipWindow, ContentId, Note, ParamRange, Song, Track,
+    ClipContent, ClipFade, ClipWindow, ContentId, Note, ParamRange, Song, TempoStop, Track,
 };
 use serde::{Deserialize, Serialize};
 
@@ -338,6 +338,9 @@ pub struct ClipCopy {
     pub fade: ClipFade,
     #[serde(default)]
     pub continuation: bool,
+    /// テンポで止まったクリップの記録 (`Clip::tempo_stop`)。
+    #[serde(default)]
+    pub tempo_stop: Option<TempoStop>,
 }
 
 impl ClipCopy {
@@ -363,6 +366,7 @@ impl ClipCopy {
             chord_basis: clip.chord_basis.clone(),
             fade: clip.fade,
             continuation: clip.continuation,
+            tempo_stop: clip.tempo_stop,
         }
     }
 
@@ -391,6 +395,7 @@ impl ClipCopy {
             chord_basis: self.chord_basis.clone().pasted(same_project),
             fade: self.fade,
             continuation: self.continuation,
+            tempo_stop: self.tempo_stop,
         }
     }
 }
@@ -776,6 +781,7 @@ pub fn sanitize_clips(clips: Vec<ClipCopy>) -> Vec<ClipCopy> {
                 c.content_offset_beats = 0.0;
             }
             c.fade.sanitize();
+            c.tempo_stop = c.tempo_stop.and_then(TempoStop::sanitized);
             sanitize_content(&mut c.content);
             Some(c)
         })
@@ -1165,6 +1171,7 @@ mod tests {
             chord_basis: common::model::ClipChordBasis::default(),
             fade: ClipFade::default(),
             continuation: false,
+            tempo_stop: None,
         };
         let out = sanitize_clips(vec![
             mk(4.0, 0.0),          // valid

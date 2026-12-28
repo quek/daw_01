@@ -7,7 +7,7 @@
 use common::audio_render::{TempoMap, event_wave_spans, source_frame_at_beat};
 use common::model::{
     AudioContent, AudioEvent, AudioSource, AudioSourcePath, Clip, ClipContent, ClipKey, ImageContent,
-    ImageEvent, MidiContent, Note, VideoContent, VideoEvent,
+    ImageEvent, MidiContent, Note, StretchMode, VideoContent, VideoEvent,
 };
 
 use daw_gui::app::{AppData, AppEvent};
@@ -251,4 +251,24 @@ fn 動画と対の音声を同じ比率で伸縮しても同期する() {
         let video_secs = video_micros as f64 / 1_000_000.0;
         assert!((audio_secs - video_secs).abs() < 1e-3, "拍 {local}: 音 {audio_secs}s / 映像 {video_secs}s");
     }
+}
+
+/// テンポの欄を動かして止まったクリップは、1 回の undo でテンポと一緒に元へ戻る。
+#[test]
+fn undo_after_scrubbing_the_tempo_restores_a_stopped_clip() {
+    let event = |stretch_mode| AudioEvent { source_id: 1, event_length_beats: 4.0, source_end_frames: 96_000, stretch_mode, ..Default::default() };
+    let content = |mode| ClipContent::Audio(AudioContent { events: vec![event(mode)], next_event_id: 0 });
+    let mut app = app_with_clip(content(StretchMode::Raw), 0.0, 4.0);
+    app.edit_song(|song| {
+        let content_id = song.alloc_content(content(StretchMode::Stretch), String::new());
+        song.tracks[0].clips.push(Clip { id: 2, start_beat: 5.0, length_beats: 4.0, content_id, ..Clip::default() });
+    });
+    let original = app.cur.song_doc.song().clone();
+    for bpm in [130.0, 170.0, 240.0] {
+        app.handle_event(AppEvent::SetSongBpmFromScrub(bpm));
+    }
+    assert_eq!(app.cur.song_doc.song().tracks[0].clips[0].length_beats, 5.0);
+    app.handle_event(AppEvent::Undo);
+    let song = app.cur.song_doc.song();
+    assert_eq!((song.bpm, &song.tracks, &song.clip_contents), (original.bpm, &original.tracks, &original.clip_contents));
 }

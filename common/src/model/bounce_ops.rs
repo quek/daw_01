@@ -238,14 +238,17 @@ impl Song {
         let same_window = move |c: &Clip| shows_window(c, content_id, window);
         let shared_elsewhere =
             self.tracks.iter().flat_map(Track::all_clips).any(|c| c.content_id == content_id && !same_window(c));
-        if !shared_elsewhere {
+        let baked = if shared_elsewhere {
+            let name = self.clip_content_names.get(&content_id).cloned().unwrap_or_default();
+            self.alloc_content(content, name)
+        } else {
             *self.clip_contents.get_mut(&content_id)? = content;
-            return Some(());
-        }
-        let name = self.clip_content_names.get(&content_id).cloned().unwrap_or_default();
-        let baked = self.alloc_content(content, name);
+            content_id
+        };
         for clip in self.tracks.iter_mut().flat_map(Track::all_clips_mut).filter(|c| same_window(c)) {
             clip.content_id = baked;
+            // 焼いたのは見えている長さだけ。
+            clip.tempo_stop = None;
         }
         Some(())
     }
