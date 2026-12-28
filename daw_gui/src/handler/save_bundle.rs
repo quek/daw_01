@@ -322,8 +322,16 @@ impl AppData {
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
             // 別の filesystem なら rename できない。
-            .and_then(|()| std::fs::rename(&*out, &now).or_else(|_| std::fs::copy(&*out, &now).map(drop)));
-        moved.map_err(|e| format!("WAV を {} へ移せません: {e}", now.display()))?;
+            .and_then(|()| {
+                std::fs::rename(&*out, &now).or_else(|_| match common::atomic_file::copy_new(out, &now)? {
+                    common::atomic_file::Published::Written => Ok(()),
+                    common::atomic_file::Published::AlreadyPresent => Err(std::io::ErrorKind::AlreadyExists.into()),
+                })
+            });
+        moved.map_err(|e| {
+            tracing::error!(error = %e, from = %out.display(), to = %now.display(), "cannot move a finished WAV to the current project folder");
+            format!("WAV を {} へ移せません: {e} (元の場所: {})", now.display(), out.display())
+        })?;
         *out = now;
         Ok(())
     }

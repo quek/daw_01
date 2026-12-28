@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use common::audio_take::{AudioTakeProgress, AudioTakeRequest, AudioTakeSegment, AudioTakeSpec, AudioTakesFinished};
 pub use common::model::RecordableInputs;
-use common::model::{AudioSourcePath, InputRules, MonitorMode, RecordedWav, TrackInput};
+use common::model::{AudioSourcePath, InputRules, MonitorMode, RecordedWav, Song, TrackInput};
 use common::protocol::AudioCommand;
 
 use crate::event_audio_rec::AudioRecEvent;
@@ -305,6 +305,7 @@ impl AppData {
         let song = self.cur.song_doc.song();
         let mut wavs: Vec<(u32, RecordedWav, String, PathBuf)> = Vec::new();
         let mut errors: Vec<String> = Vec::new();
+        let mut not_moved: Vec<String> = Vec::new();
         let mut dropped_frames = 0_u64;
         for take in &result.takes {
             let Some(p) = pending.tracks.iter().find(|p| p.track_id == take.track_id && p.file == take.path) else {
@@ -318,16 +319,19 @@ impl AppData {
                 let _ = std::fs::remove_file(&p.file);
                 continue;
             }
-            // 録っている間に別のフォルダへ Save As した。移せなかったファイルは、録った場所に残る。
+            // 録っている間に別のフォルダへ Save As していれば、新しいフォルダへ移す。移せなければ、録った場所のファイルを使う。
             let mut file = p.file.clone();
-            if let Err(e) = self.settle_render_output(&mut file, &p.source_path) {
-                errors.push(e);
-                continue;
-            }
+            let path = match self.settle_render_output(&mut file, &p.source_path) {
+                Ok(()) => p.source_path.clone(),
+                Err(e) => {
+                    not_moved.push(e);
+                    AudioSourcePath::Absolute(file.clone())
+                }
+            };
             dropped_frames += take.dropped_frames;
             let name = song.track_by_id(p.track_id).map_or_else(String::new, |t| format!("{} 録音", t.name));
             let wav = RecordedWav {
-                path: p.source_path.clone(),
+                path,
                 sample_rate: result.sample_rate,
                 channels: p.channels,
                 frames: take.frames,
@@ -339,16 +343,17 @@ impl AppData {
         // 後に届く。進行中のドラッグの bracket にも入れない。
         let gesture = self.cur.song_doc.enter_own_gesture("オーディオを録音");
         let segments = result.segments;
-        let placed = self
-            .edit_song(move |song| {
-                wavs.into_iter()
-                    .map(|(track_id, wav, name, file)| {
-                        let placed = song.place_recorded_take(track_id, wav, &segments, &name).is_some();
-                        (file, placed)
-                    })
-                    .collect::<Vec<(PathBuf, bool)>>()
-            })
-            .unwrap_or_default();
+        let recorded = !wavs.is_empty();
+        let place = move |song: &mut Song| -> Vec<(PathBuf, bool)> {
+            wavs.into_iter()
+                .map(|(track_id, wav, name, file)| {
+                    let placed = song.place_recorded_take(track_id, wav, &segments, &name).is_some();
+                    (file, placed)
+                })
+                .collect()
+        };
+        // 1 本も録れていなければ、空の undo step を積まない。
+        let placed = if recorded { self.edit_song(place) } else { None }.unwrap_or_default();
         self.cur.song_doc.leave_own_gesture(gesture);
         let mut count = 0;
         for (file, ok) in &placed {
@@ -366,6 +371,8 @@ impl AppData {
 
         if let Some(e) = errors.first() {
             self.ui_ephemeral.status_message = format!("録音の書き込みに失敗しました: {e}");
+        } else if let Some(e) = not_moved.first() {
+            self.ui_ephemeral.status_message = format!("録音は元の場所のファイルを使っています ({} 本): {e}", not_moved.len());
         } else if dropped_frames > 0 {
             let ms = dropped_frames * 1000 / u64::from(result.sample_rate.max(1));
             self.ui_ephemeral.status_message =

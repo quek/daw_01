@@ -8,7 +8,7 @@
 //! [`PluginThread::spawn`] に渡した口で `main` に知らせ、`main` は **プロセスごと** 終わる (wedge は
 //! [`terminate_wedged`])。pipe は daw_gui が開いたままなので、プロセスが残ると daw_gui は切断に気付かず
 //! respawn しない (全 plugin が「読み込み中」のまま残る。r.md #156 の実機確認で、Melodyne が固まった後に
-//! デバイスを切り替えて発覚)。
+//! デバイスを切り替えて発覚)。[`MainLoopExit::SessionLost`] だけは、plugin-main が回っているうちに知らせる。
 
 use std::sync::mpsc;
 use std::thread::JoinHandle;
@@ -31,7 +31,14 @@ pub(crate) enum MainLoopExit {
     Wedged,
     /// 入れ子の compositor (wl-shell / 私設の Xwayland) が使えなくなった (`shell_link`、§11)。プロセスを終えて respawn に任せる。
     EditorShellLost,
+    /// session の compositor ごと失った ([`crate::shell_link::Lost::session`])。**plugin-main はまだ回っていて**、daw_gui の
+    /// state の要求に答える (`main_loop::answer_state_requests`)。プロセスは [`SESSION_LOST_LIMIT`] までに終える。
+    SessionLost,
 }
+
+/// session の compositor を失ってから、daw_gui が終わる (pipe が切れる) のを待つ上限。daw_gui が state の応答を待つ上限
+/// (`daw_gui::handler::rescue` の 2 秒) に、daw_gui が喪失に気付くまでの遅れを足したより長く取る。
+pub(crate) const SESSION_LOST_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub(crate) struct PluginThread {
     join: Option<JoinHandle<()>>,
@@ -40,7 +47,8 @@ pub(crate) struct PluginThread {
 }
 
 impl PluginThread {
-    /// `exit_tx`: plugin-main が終わったときの抜け方を送る (panic なら送らずに落ちる)。
+    /// `exit_tx`: plugin-main が終わったときの抜け方を送る (panic なら送らずに落ちる。[`MainLoopExit::SessionLost`] だけは
+    /// 終わる前に送る)。
     pub(crate) fn spawn(
         session: AudioSession,
         evt_tx: tmpsc::UnboundedSender<PluginEvent>,
@@ -55,7 +63,14 @@ impl PluginThread {
         let join = std::thread::Builder::new()
             .name("plugin-main".into())
             .spawn(move || {
-                let _ = exit_tx.send(plugin_main_loop(session, cmd_rx, evt_tx, inbox, loop_wake, shell));
+                let mut exit_tx = Some(exit_tx);
+                let mut report = |exit| {
+                    if let Some(tx) = exit_tx.take() {
+                        let _ = tx.send(exit);
+                    }
+                };
+                let exit = plugin_main_loop(session, cmd_rx, evt_tx, inbox, loop_wake, shell, &mut report);
+                report(exit);
             })
             .context("failed to spawn plugin-main thread")?;
 
@@ -107,7 +122,7 @@ pub(crate) fn terminate_wedged(log_guard: impl Sized) -> ! {
 /// 入れ子の compositor を失った後、プロセスを終える (§11: set_var の後の失敗は session の env へ戻せないので、
 /// 同じプロセスでは続けない)。exit code は wedge と分ける。戻らない。
 pub(crate) fn terminate_editor_shell_lost(log_guard: impl Sized) -> ! {
-    tracing::error!("editor shell lost; terminating daw_plugin_host so daw_gui respawns it");
+    tracing::error!("editor shell lost; terminating daw_plugin_host (daw_gui respawns it unless it is ending too)");
     terminate_now(log_guard, EXIT_EDITOR_SHELL_LOST)
 }
 

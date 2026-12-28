@@ -2,7 +2,7 @@
 //! 指示を回す。互いを同期で待たない (§3.2)。
 
 use std::cell::RefCell;
-use std::os::fd::AsFd as _;
+use std::os::fd::{AsFd as _, AsRawFd as _};
 use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -33,7 +33,7 @@ const SYNTH_FRAME_INTERVAL: Duration = Duration::from_millis(16);
 /// wl-shell → plugin-main の通知口。積んでから起こす。
 pub(crate) struct Link {
     pub tx: mpsc::Sender<ShellEvent>,
-    pub wake: Box<dyn Fn() + Send>,
+    pub wake: std::sync::Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Link {
@@ -109,18 +109,17 @@ pub(crate) fn run_guarded(
     ping: PingSource,
     link: Link,
 ) {
-    let tx = link.tx.clone();
+    let (tx, wake) = (link.tx.clone(), link.wake.clone());
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| run(prepared, cmds, ping, link)));
-    let reason = match result {
-        Ok(Ok(reason)) => reason,
-        Ok(Err(e)) => Some(e),
-        Err(p) => Some(format!("wl-shell が panic した: {}", panic_message(&p))),
+    let (reason, parent_lost) = match result {
+        Ok(Ok(ended)) => ended,
+        Ok(Err(e)) => (Some(e), false),
+        Err(p) => (Some(format!("wl-shell が panic した: {}", panic_message(&p))), false),
     };
     if let Some(r) = &reason {
-        error!(reason = %r, "wl-shell exited");
+        error!(reason = %r, parent_lost, "wl-shell exited");
     }
-    // wake は Link と一緒に run の中で drop 済み。通知は積むだけ (plugin-main は次の周回で拾う)。
-    let _ = tx.send(ShellEvent::Exited { reason });
+    Link { tx, wake }.send(ShellEvent::Exited { reason, parent_lost });
 }
 
 fn panic_message(p: &Box<dyn std::any::Any + Send>) -> String {
@@ -130,12 +129,13 @@ fn panic_message(p: &Box<dyn std::any::Any + Send>) -> String {
         .unwrap_or_else(|| "(不明)".into())
 }
 
+/// loop を回し切る。戻り値は [`ShellEvent::Exited`] の `reason` と `parent_lost`。
 fn run(
     prepared: Prepared,
     cmds: mpsc::Receiver<ShellCmd>,
     ping: PingSource,
     link: Link,
-) -> Result<Option<String>, String> {
+) -> Result<(Option<String>, bool), String> {
     let Prepared {
         conn,
         globals,
@@ -208,7 +208,7 @@ fn run(
     insert_xwayland(&handle, &dh, xwayland)?;
     insert_commands(&handle, ping)?;
     crate::mirror::connect(&mut shell);
-    event_loop
+    let ran = event_loop
         .run(None, &mut shell, |s| {
             if let Err(e) = s.dh.flush_clients() {
                 warn!(%e, "flush to Xwayland failed");
@@ -217,8 +217,24 @@ fn run(
                 s.fail(format!("接続 B への送信に失敗: {e}"));
             }
         })
-        .map_err(|e| e.to_string())?;
-    Ok(shell.exit_reason.take())
+        .map_err(|e| e.to_string());
+    let reason = shell.exit_reason.take().or(ran.err());
+    // protocol error で切られたのなら、compositor は生きている。
+    let parent_lost = reason.is_some() && shell.p.conn.protocol_error().is_none() && hung_up(&shell.p.conn);
+    if parent_lost {
+        // 入れ子の Display と Xwayland への接続を開いたままにする (閉じると Xwayland が終わる。`Exited` の doc)。
+        std::mem::forget((event_loop, shell));
+    }
+    Ok((reason, parent_lost))
+}
+
+/// 接続の相手が閉じたか。
+fn hung_up(conn: &smithay_client_toolkit::reexports::client::Connection) -> bool {
+    let backend = conn.backend();
+    let mut fd = libc::pollfd { fd: backend.poll_fd().as_raw_fd(), events: 0, revents: 0 };
+    // SAFETY: `fd` は有効な pollfd 1 つ。中の fd は `backend` が開いている。
+    unsafe { libc::poll(&mut fd, 1, 0) };
+    fd.revents & (libc::POLLHUP | libc::POLLERR) != 0
 }
 
 fn insert_display(

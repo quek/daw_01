@@ -197,12 +197,14 @@ mod tests {
 
     use common::app_dirs::AppDirs;
     use common::model::{AudioSourcePath, ClipKey};
+    use common::audio_take::{AudioTakeResult, AudioTakeSegment, AudioTakesFinished};
     use common::recovery::{DocId, lock_path_for, recovery_path_for, scan_kept_sidecars, sidecar_for, used_by_path_for};
 
     use crate::app_types::{BounceMode, ImportTrackTarget};
     use crate::media_dest::MediaPool;
     use crate::state::AppData;
     use crate::test_support::headless_app_with_data_root;
+    use crate::handler::audio_rec::{PendingAudioTake, PendingTakeTrack};
     use crate::unsaved_place::{ClaimError, Mark, UnsavedPlace};
 
     fn write_wav(path: &Path) {
@@ -700,6 +702,31 @@ mod tests {
         assert_saving_settles(&mut app, &dirs, id, &daw);
     }
 
+    /// `track_ids` を録り始め、WAV が書かれている途中にする。戻り値は (トラック, 書き先)。
+    fn start_take(app: &mut AppData, track_ids: &[u32]) -> Vec<(u32, PathBuf)> {
+        let mut tracks = Vec::new();
+        for &track_id in track_ids {
+            let name = format!("t{track_id}");
+            let (file, source_path) = app.reserve_wav_path(MediaPool::Samples, "録音", &name, "track", "_rec").unwrap();
+            write_wav(&file);
+            tracks.push(PendingTakeTrack { track_id, file, source_path, channels: 1 });
+        }
+        let files = tracks.iter().map(|t| (t.track_id, t.file.clone())).collect();
+        app.cur.recording.audio_takes.push(PendingAudioTake { take_id: 1, tracks });
+        files
+    }
+
+    fn finish_take(app: &mut AppData, files: Vec<(u32, PathBuf)>, frames: u64) {
+        let take = |(track_id, path)| AudioTakeResult { track_id, path, frames, dropped_frames: 0, error: None };
+        app.handle_audio_takes_finished(AudioTakesFinished {
+            take_id: 1,
+            sample_rate: 48_000,
+            segments: vec![AudioTakeSegment { start_beat: 8.0, file_frame: 0 }],
+            segments_dropped: 0,
+            takes: files.into_iter().map(take).collect(),
+        });
+    }
+
     /// 録音の最中に保存しても、録っているファイルは消えず、録り終えたらクリップになる。録音中に別のフォルダへ
     /// Save As しても同じ。
     #[test]
@@ -713,27 +740,42 @@ mod tests {
                     save(&mut app, &daw("a"));
                 }
                 let track_id = app.cur.song_doc.song().tracks[0].id;
-                let (file, source_path) = app.reserve_wav_path(MediaPool::Samples, "録音", "x", "track", "_rec").unwrap();
-                write_wav(&file);
-                let track = crate::handler::audio_rec::PendingTakeTrack { track_id, file: file.clone(), source_path, channels: 1 };
-                app.cur.recording.audio_takes.push(crate::handler::audio_rec::PendingAudioTake { take_id: 1, tracks: vec![track] });
+                let files = start_take(&mut app, &[track_id]);
                 for dir in saves {
                     save(&mut app, &daw(dir));
                 }
-                assert!(file.exists(), "録っている間に消えた ({saves:?} {saved_first})");
-                app.handle_audio_takes_finished(common::audio_take::AudioTakesFinished {
-                    take_id: 1,
-                    sample_rate: 48_000,
-                    segments: vec![common::audio_take::AudioTakeSegment { start_beat: 8.0, file_frame: 0 }],
-                    segments_dropped: 0,
-                    takes: vec![common::audio_take::AudioTakeResult { track_id, path: file, frames: 4_800, dropped_frames: 0, error: None }],
-                });
+                assert!(files[0].1.exists(), "録っている間に消えた ({saves:?} {saved_first})");
+                finish_take(&mut app, files, 4_800);
                 let last = daw(saves.last().unwrap());
                 assert_eq!(app.cur.song_doc.song().media.audio_sources.len(), 2, "{}", app.ui_ephemeral.status_message);
                 assert_audio_is_there(&app, last.parent().unwrap());
                 assert_saving_settles(&mut app, &dirs, id, &last);
             }
         }
+    }
+
+    /// 録音中の Save As の後、新しいフォルダへ移せなかった WAV は、元の場所のファイルを指すクリップになる。残りの
+    /// トラックは普通にクリップになる。
+    #[test]
+    fn a_take_that_cannot_follow_the_save_as_is_used_where_it_is() {
+        let (tmp, _, mut app, _) = imported();
+        app.edit_song(|song| song.tracks.push(common::model::Track { id: u32::MAX, clips: Vec::new(), ..song.tracks[0].clone() }));
+        let daw = |dir: &str| tmp.path().join(dir).join("p.daw");
+        save(&mut app, &daw("a"));
+        let tracks: Vec<u32> = app.cur.song_doc.song().tracks.iter().map(|t| t.id).collect();
+        assert_eq!(tracks.len(), 2);
+        let before = app.cur.song_doc.song().media.audio_sources.len();
+        let files = start_take(&mut app, &tracks);
+        save(&mut app, &daw("b"));
+        let stuck = files[0].1.clone();
+        std::fs::create_dir_all(tmp.path().join("b/samples").join(stuck.file_name().unwrap()).join("x")).unwrap();
+        finish_take(&mut app, files, 4_800);
+
+        let sources = &app.cur.song_doc.song().media.audio_sources;
+        assert_eq!(sources.len(), before + 2, "{}", app.ui_ephemeral.status_message);
+        assert_eq!(sources.values().filter(|s| s.path == AudioSourcePath::Absolute(stuck.clone())).count(), 1);
+        assert_audio_is_there(&app, &tmp.path().join("b"));
+        assert!(app.ui_ephemeral.status_message.contains(stuck.to_str().unwrap()), "{}", app.ui_ephemeral.status_message);
     }
 
     /// 印を書けない (データの場所が一杯など) 間は、保存で運べなかった素材を、閉じても消さない。

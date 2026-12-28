@@ -121,8 +121,8 @@ pub(crate) fn editor_selftest(
             step("close requested (✕)");
             break;
         }
-        if let Some(reason) = shell.as_mut().and_then(|s| s.poll()) {
-            anyhow::bail!("editor shell lost: {reason}");
+        if let Some(lost) = shell.as_mut().and_then(|s| s.poll()) {
+            anyhow::bail!("editor shell lost: {}", lost.reason);
         }
         std::thread::sleep(Duration::from_millis(5));
     }

@@ -69,7 +69,11 @@ pub enum ShellEvent {
     /// 待たせていた描画を進めた。X server がその分の絵を出し終えたら [`ShellCmd::CaughtUp`] を返す。
     Settle { seq: u64 },
     /// wl-shell が終わった (Shutdown 以外の理由なら `reason` に入る)。エディタはもう出せない。
-    Exited { reason: Option<String> },
+    ///
+    /// `parent_lost` = session の compositor が居なくなった (本体の窓も失われている)。`false` なら私設の Xwayland だけが
+    /// 終わったなど、こちら側の失敗。`true` のときは、私設の Xwayland をプロセスが終わるまで残す — X の接続を失った Xlib は
+    /// `exit(1)` を呼ぶので、止めると、この後にプラグインが X を触っただけでプロセスが終わる。
+    Exited { reason: Option<String>, parent_lost: bool },
 }
 
 /// plugin-main 側が持つ wl-shell の口。drop しても止まらない (止めるのは [`ShellHandle::shutdown`])。
