@@ -66,6 +66,7 @@ pub mod mixer_columns;
 pub mod mixer_launcher;
 pub mod mixer_strips;
 pub mod modulation;
+pub(crate) mod mouse_hold;
 /// r.md #129: 内蔵 device の共有描画部品 (Rack / Mixer 帯 / マスターパネル)。
 pub mod native_device;
 pub mod param_gesture;

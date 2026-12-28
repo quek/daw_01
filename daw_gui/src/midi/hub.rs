@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 use crate::app_event_sender::AppEventSender;
 
+use super::dispatch::{HeldInputs, dispatch, release};
 use super::ports::{self, ControllerPorts};
 use super::{ControllerStatus, InputStatus, MidiDevices};
 use crate::app::AppEvent;
@@ -105,7 +106,7 @@ struct OpenController {
 struct Hub {
     proxy: AppEventSender,
     disabled: Disabled,
-    inputs: HashMap<String, MidiInputConnection<()>>,
+    inputs: HashMap<String, MidiInputConnection<HeldInputs>>,
     controllers: HashMap<Arc<str>, OpenController>,
     /// 開けなかったもの (名前 → (理由, 失敗した時刻))。[`RETRY_INTERVAL`] 経つか、ポートが消えるか、設定が
     /// 変わると消す (= 次の列挙で開き直す)。
@@ -198,13 +199,11 @@ impl Hub {
 
         let want_inputs: HashSet<&str> =
             plan.inputs.iter().map(String::as_str).filter(|n| !self.disabled.inputs.contains(*n)).collect();
-        self.inputs.retain(|name, _| {
-            let keep = want_inputs.contains(name.as_str());
-            if !keep {
-                tracing::info!(port_name = %name, "closed MIDI input");
-            }
-            keep
-        });
+        for (name, input) in self.inputs.extract_if(|name, _| !want_inputs.contains(name.as_str())) {
+            tracing::info!(port_name = %name, "closed MIDI input");
+            let (_, held) = input.close();
+            release(held, &self.proxy);
+        }
         for name in &plan.inputs {
             if want_inputs.contains(name.as_str()) && !self.inputs.contains_key(name) && self.may_open(name) {
                 match open_input(name, self.proxy.clone()) {
@@ -335,12 +334,12 @@ fn input_port(input: &MidiInput, name: &str) -> Result<midir::MidiInputPort, Str
 }
 
 /// 演奏用の入力を開く。
-fn open_input(name: &str, proxy: AppEventSender) -> Result<MidiInputConnection<()>, String> {
+fn open_input(name: &str, proxy: AppEventSender) -> Result<MidiInputConnection<HeldInputs>, String> {
     let mut input = MidiInput::new(CLIENT_NAME).map_err(|e| e.to_string())?;
     input.ignore(Ignore::None);
     let port = input_port(&input, name)?;
     input
-        .connect(&port, "daw_01-input", move |_stamp, msg, ()| super::dispatch::dispatch(msg, &proxy), ())
+        .connect(&port, "daw_01-input", move |_stamp, msg, held| dispatch(msg, held, &proxy), HeldInputs::new())
         .map_err(|e| e.to_string())
 }
 

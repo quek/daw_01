@@ -146,9 +146,8 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     // ないので右カラムの段より前に描いてよい。
     track_inspector::draw(app, ui, inspector_rect);
 
-    // Mixer の格子で押したままの ▶ を、離したフレームで離す (Mixer を描かないフレームも — 押したまま Mixer を
-    // 閉じても、Gate / Repeat のセルが握られたまま残らない)。
-    crate::view::mixer_launcher::release_held(ui);
+    // 押したままの ▶ / 鍵盤を、離したフレームで離す (押した部品を描かないフレームも)。
+    crate::view::mouse_hold::release(ui);
     // 右カラムを上から アレンジ / Mixer / エディタ の段に分ける (`view::right_column`)。境目の press を段の中身より
     // 先に取るので、段を描く前に呼ぶ。閉じている段は高さ 0 = `dispatch_shortcuts` の「pointer がその段の上か」が
     // 必ず偽になり、その段の文脈のショートカットが誤発火しない。

@@ -53,7 +53,7 @@ view/virtual_keyboard.rs (窓が開いているフレームだけ take)
    ▼
 handler/virtual_keyboard.rs
    │  key → semitone (virtual_keyboard.rs の表、純関数) → pitch = base + semitone
-   │  held: Vec<(PhysicalKey, pitch)>  (離したときの pitch はここから引く)
+   │  held: Vec<(PhysicalKey, HeldKey)>  (離すときはここから引く)
    ▼
 monitor_note_on_track(cursor) / record_midi_note_on_tracks(&[cursor]) / step_input_note_on
    ← MIDI デバイス (midi.rs) と同じ部品。違うのは宛先の決め方 (R 全部 vs カーソル 1 本) だけ
@@ -62,5 +62,5 @@ monitor_note_on_track(cursor) / record_midi_note_on_tracks(&[cursor]) / step_inp
 - daw-ui core は「宣言されたキーの生 press / release を横取りして渡す」だけで、鍵盤の
   意味は知らない (不変条件 8)。
 - 状態: `AppData.virtual_keyboard` (`state/virtual_keyboard.rs`、session-only: open / held /
-  mouse_pitch) と `UiPrefs.virtual_keyboard_{rect,base_pitch,velocity}` (app_config 永続)。
+  mouse) と `UiPrefs.virtual_keyboard_{rect,base_pitch,velocity}` (app_config 永続)。
 - Song は触らない (録音は既存の `record_midi_note_on/off`)。

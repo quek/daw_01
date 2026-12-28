@@ -263,10 +263,10 @@ pub struct CellToClipDrop {
 ///
 /// **widget はこれを `ArrangementResponse` に載せるだけで、`Song` も engine も触らない。**
 /// 実際の `AudioCommand` / `AppEvent` への翻訳は束 D (`daw_gui/src/handler/**`) の担当。
-/// 発生順に並ぶ (同一フレーム内で複数出ることがある = 押下と離しは別フレーム)。
+/// 発生順に並ぶ (同一フレーム内で複数出ることがある)。
 #[derive(Clone, PartialEq, Debug)]
 pub enum LauncherIntent {
-    /// セルの ▶ を押した / 離した。
+    /// セルの ▶ を押した (離しは `view::mouse_hold`)。
     ///
     /// **空セル (`cell.clip_id == 0`) は「その行を止める」** (計画書 Q11)。アーム中の
     /// 行なら録音開始として解釈してよい (表示も ● になっている)。
@@ -275,13 +275,10 @@ pub enum LauncherIntent {
     /// `row = Track(純粋な group の id)` が来ることは無い (自分のクリップを鳴らさないので、
     /// まとめセルは「子を一斉に」の意味しか持たない)。パラアウトを展開した楽器兼バスは
     /// 子を持つが自分のセルの行なので、その id はそのまま来る。
-    /// `pressed` は
-    /// [`LaunchMode`](common::model::LaunchMode) の 4 種 (Trigger / Gate / Toggle /
-    /// Repeat) を engine が解釈するために要る。
     /// `immediate` = Alt+click (r.md #126): 量子化を待たず今すぐ撃つ。
-    Launch { cell: LauncherCellKey, pressed: bool, immediate: bool },
-    /// シーン見出しの ▶ を押した / 離した (その列を一斉発火)。
-    LaunchScene { scene_id: u32, pressed: bool, immediate: bool },
+    Launch { cell: LauncherCellKey, immediate: bool },
+    /// シーン見出しの ▶ を押した (その列を一斉発火。離しは `view::mouse_hold`)。
+    LaunchScene { scene_id: u32, immediate: bool },
     /// 行の Stop Clips (停止列)。 `immediate` = Alt+click (r.md #126): 量子化を待たず
     /// **今すぐ**止める。
     StopRow { row: ArrangementRowKey, immediate: bool },
@@ -647,8 +644,7 @@ pub(super) struct CellDragSession {
     pub last_alt: bool,
 }
 
-/// ▶ / 停止 / 返す ボタンの押下。`LaunchMode::Gate` の「離すと停止」を出すために、
-/// 離しのフレームまで何を押していたかを覚えておく。
+/// 押している ▶。押している間の見た目に使う。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LauncherButton {
     Cell(LauncherCellKey),
@@ -662,7 +658,7 @@ pub(crate) struct LauncherState {
     pub(super) col_width_drag: Option<ColWidthDragSession>,
     pub(super) scene_drag: Option<SceneDragSession>,
     pub(super) cell_drag: Option<CellDragSession>,
-    /// 押しっぱなしのボタン (離しで `pressed: false` を出す相手)。
+    /// 押しっぱなしのボタン。
     pub(super) held_button: Option<LauncherButton>,
     /// press / release が積んだ意図。`release::commit` が `ArrangementResponse` へ移す。
     ///
@@ -685,12 +681,10 @@ pub(super) struct LauncherSessions {
     pub live_scene_drag: Option<SceneDragSession>,
     pub released_cell_drag: Option<CellDragSession>,
     pub released_scene_drag: Option<SceneDragSession>,
-    pub released_button: Option<LauncherButton>,
     /// **いま押されたままのボタン** (押下フィードバックの描画用)。
     ///
-    /// `released_button` は離した瞬間の 1 フレームしか出ないので、これが無いと
-    /// 「押している間の見た目」を作れない — 量子化待ちのあいだ画面が 1px も
-    /// 変わらず、押せたかどうかが分からない。
+    /// これが無いと「押している間の見た目」を作れない — 量子化待ちのあいだ画面が
+    /// 1px も変わらず、押せたかどうかが分からない。
     pub live_held_button: Option<LauncherButton>,
 }
 

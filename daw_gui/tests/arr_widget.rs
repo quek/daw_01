@@ -2465,19 +2465,10 @@ fn launcher_cell_play_button_reports_a_launch_intent() {
     assert!(
         r1.launcher.intents.iter().any(|i| matches!(
             i,
-            LauncherIntent::Launch { cell, pressed: true, .. } if cell.clip_id == 9
+            LauncherIntent::Launch { cell, .. } if cell.clip_id == 9
         )),
         "▶ の押下で Launch: {:?}",
         r1.launcher.intents
-    );
-    let r2 = drive_response(&mut host, &mut app, release(x, y, no_mods()));
-    assert!(
-        r2.launcher.intents.iter().any(|i| matches!(
-            i,
-            LauncherIntent::Launch { cell, pressed: false, .. } if cell.clip_id == 9
-        )),
-        "離しでも 1 件 (`LaunchMode::Gate` の停止契機): {:?}",
-        r2.launcher.intents
     );
     assert_eq!(
         app.cur.song_doc.song().tracks[0].launcher,

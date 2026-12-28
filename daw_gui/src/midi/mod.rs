@@ -9,6 +9,9 @@ mod dispatch;
 pub mod hub;
 pub mod ports;
 
+/// CC をボタンとして読むとき、値がこれ以上なら押している (パッドの CC モードの慣例)。
+pub const CC_PRESSED: u8 = 64;
+
 /// hub が見つけた MIDI 機器の一覧 (設定画面に出すもの)。hub が列挙のたびに作り、変わったときだけ GUI へ送る。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MidiDevices {
