@@ -347,21 +347,16 @@ impl ScriptHost {
         // AppData::new は audio_tx / plugin_tx の clone を要求する。
         // bootstrap 内の sender は production と同形なのでそのまま渡せる
         // (= app.handle_event 内の send_audio / send_plugin がそのまま
-        // bootstrap が握る IPC channel に流れる)。 dispatcher は test
-        // 用 noop / recording。 `_proxy` を返す Recording 実装を
-        // BackgroundDispatcher として渡し、 background thread は
-        // script では使わないので spawn されない (AppData の API を
-        // 同期呼び出しするだけ)。
+        // bootstrap が握る IPC channel に流れる)。 裏スレッドの送る
+        // `AppEvent` は script では配らない (Recording が溜めるだけ)。
         let mut app = AppData::new(
             bootstrap.audio_tx.clone(),
             bootstrap.plugin_tx.clone(),
             None,
             None,
             RecordingDispatcher::new(),
-            // (review) script mode でも VOICEVOX engine の lazy spawn は起きる
-            // (loadSongFile → 歌唱合成)。 Noop だと job の外に起きるので script
-            // プロセス終了後に engine が zombie 化するので production と同じ
-            // dispatcher を渡す。
+            // 歌声のある曲を描くには VOICEVOX engine が要る (loadSongFile → 歌唱合成)。 production と
+            // 同じ job の中に起こし、 script の終了と一緒に止める。
             Arc::new(crate::dispatcher::JobHandleDispatcher::new(Arc::clone(
                 &bootstrap.job,
             ))),

@@ -43,10 +43,8 @@ pub struct VoicevoxState {
     /// 無かった (= 終了シーケンスが engine の停止を所有できない)。background
     /// thread が spawn するので `Arc<Mutex<_>>` で受け渡す。
     pub spawned_engine: Arc<std::sync::Mutex<VoicevoxEngineSlot>>,
-    /// VOICEVOX engine 起動を 1 度だけ trigger するためのフラグ。 lazy 起動:
-    /// 起動時 auto-launch せず、 Vocal track 選択 / Synth ボタン押下等で初めて
-    /// `ensure_voicevox_engine()` が `true` にして background spawn する。
-    pub voicevox_launch_attempted: bool,
+    /// `ensure_voicevox_engine()` を呼んだか (engine を起こそうとするのは 1 度だけ)。
+    pub(crate) voicevox_launch_attempted: bool,
     /// `docs/plan_daw_screen_mv.md` P5: 読みを VOICEVOX に聞いている最中の漢字の並びと聞いた時刻 (二重に
     /// 聞かない)。答えが返れば (失敗も) 消す。答えを受けるタブが閉じられて返らなくても、
     /// [`LYRIC_READING_RETRY`] 経てば聞き直せる (この表はアプリ全体で 1 つ)。
