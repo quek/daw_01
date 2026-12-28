@@ -485,15 +485,15 @@ impl Track {
     /// **group-with-instrument** track. `Some(k)` when at least one device has
     /// a routed aux output (= this track is a parallel-out source); `k` is the
     /// index **one past** the last such device. The audio engine runs the
-    /// "instrument prefix" `devices[0..k]` in pass 1 (producing the main signal
-    /// and the aux outputs) and the "bus FX suffix" `devices[k..]` in pass 2 on
+    /// "instrument prefix" `devices[0..k]` first (producing the main signal
+    /// and the aux outputs) and the "bus FX suffix" `devices[k..]` afterwards on
     /// the summed bus (own main plus routed children). `None` when no device
     /// routes an aux output (a plain leaf / pure group). Derived purely from the
     /// explicit routing data (`aux_outputs`), never a role heuristic.
     ///
     /// r.md #110: index は **top-level** の `devices` 上。routed aux out を持つ plugin が
     /// Parallel の中に居れば、その Parallel を含む top-level device の直後が split になる
-    /// (Parallel は分割せず丸ごと pass 1 で走らせる)。
+    /// (Parallel は分割せず丸ごと楽器の側で走らせる)。
     pub fn paraout_split_device(&self) -> Option<u32> {
         let mut last: Option<u32> = None;
         for (i, d) in self.devices.iter().enumerate() {

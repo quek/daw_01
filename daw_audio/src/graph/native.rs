@@ -5,7 +5,6 @@
 //!   Listen の受け皿 / 表示用の値。compile 時に `ChainProgram::natives` へ確保し、device id で引き継ぐ。
 //! - [`run_native`] — op 1 つの実行 (値の解決 → crossfade → SC → DSP → scope)。
 //! - [`apply_listen_override`] — SC Listen: トラックのチェーン出力 (PostFx 点) を検出信号で置き換える。
-//! - [`stage_native_sidechain`] — `NodeOp::NativeSidechainTap` の staging (post-dispatch)。
 //! - [`NativeIo`] — 「聴き方・見方」の状態 (Listen / device scope)。**書き出しは常に既定値**なので、
 //!   Listen の音やスペクトラム用の書き込みが WAV に混ざることは構造的に無い。
 //!
@@ -13,31 +12,28 @@
 
 use common::audio_bridge::NativeReadout;
 use common::device_scope_bridge::DeviceScopeBridgeHandle;
-use common::model::{NativeDevice, TapPoint, TapSource};
+use common::model::NativeDevice;
 
-use super::mix::{program_tap_owner, resolve_program_tap, resolve_scratch_tap};
-use super::program::{ChainProgram, ProgramCtx};
-use super::schedule::{BufRef, MASTER_OWNER};
-use crate::mixer::{MAX_FRAMES, TrackScratch};
 use super::DelayLine;
+use super::mix::pour;
+use super::program::{ChainProgram, ProgramCtx};
+use crate::mixer::MAX_FRAMES;
 use crate::native_dsp::{BlockAt, CONTROL, NativeBlock, NativeDsp, native_latency};
 
 /// bypass を切り替えたときの crossfade の長さ (ms)。
 pub const NATIVE_BYPASS_FADE_MS: f32 = 5.0;
 
-/// 検出信号をどこから取るか。
+/// 検出信号をどこから取るか。compile (`program_build` / `compile::wires`) が決める。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ScMode {
     /// 自分の入力で検出する (未配線 / SC を受けない種類 / 処理しえない / 自トラックの
     /// PostFx・PostFader = feedback / 行き先が解決できない)。
     #[default]
     None,
-    /// 自トラックの Pre-FX (同じ pass の `ProgramCtx::own_pre_fx`、lag 0)。build 時に決まる。
-    OwnPreFx,
-    /// `NodeOp::NativeSidechainTap` が staging した [`ScStage`]。`emit_sidechain_taps` が決める。
+    /// 届いた鍵 ([`ScStage`]、`mix::deliver_key`)。
     Staged,
     /// 無音で検出する: 読み元が実効的に無効なトラック (r.md #131)。plugin の aux port が inactive (= 無音) で届くのと
-    /// 同じ。`emit_sidechain_taps` が決める。
+    /// 同じ。
     Silent,
 }
 
@@ -80,11 +76,11 @@ impl ScStage {
         Self { l: vec![0.0; MAX_FRAMES], r: vec![0.0; MAX_FRAMES], frames: 0 }
     }
 
-    /// `l` / `r` の先頭 `n` サンプルを写す。
-    pub fn stage(&mut self, l: &[f32], r: &[f32], n: usize) {
-        let n = n.min(l.len()).min(r.len()).min(self.l.len());
-        self.l[..n].copy_from_slice(&l[..n]);
-        self.r[..n].copy_from_slice(&r[..n]);
+    /// `src` の先頭 `n` サンプルを、`delay` だけ遅らせて写す。
+    pub fn stage(&mut self, src: Option<(&[f32], &[f32])>, delay: Option<&mut DelayLine>, n: usize) {
+        let n = n.min(self.l.len());
+        let (dst_l, dst_r) = (&mut self.l, &mut self.r);
+        pour(src, delay, n, |i, l, r| (dst_l[i], dst_r[i]) = (l, r));
         #[allow(clippy::cast_possible_truncation)]
         {
             self.frames = n as u32;
@@ -144,32 +140,27 @@ pub struct NativeScratch {
 }
 
 impl NativeScratch {
-    /// `nd` の scratch を作る (off-RT)。`track_id` = この program の持ち主 (自トラック Pre-FX の判定)。
+    /// `nd` の scratch を作る (off-RT)。
     /// `sample_rate` = セッションのサンプルレート (Reverb / Delay の遅延メモリはここで確保する)。
     #[must_use]
-    pub fn new(nd: &NativeDevice, track_id: u32, sample_rate: u32) -> Self {
+    pub fn new(nd: &NativeDevice, sample_rate: u32) -> Self {
         let kind = nd.kind();
         let latency = native_latency(&nd.params);
-        // 自トラックの Pre-FX は同じ pass の snapshot を直接読む (staging も依存辺も要らない)。
-        // 処理しうるか (`can_activate`) は見ない — snapshot は bypass と無関係に取られる。
-        let own_prefx = nd
-            .sidechain_input()
-            .is_some_and(|r| r.tap.source == TapSource::Track(track_id) && r.tap.tap_point == TapPoint::PreFx);
         Self {
             device_id: nd.id,
             dsp: NativeDsp::new(&nd.params, sample_rate.max(1) as f32),
             fade: BypassFade::new(!nd.bypassed),
-            sc_mode: if own_prefx { ScMode::OwnPreFx } else { ScMode::None },
+            sc_mode: ScMode::None,
             sc: None,
             listen: kind.accepts_listen().then(ListenBuf::new),
-            dry_delay: (latency > 0).then(|| DelayLine::with_capacity(latency + 1)),
+            dry_delay: (latency > 0).then(|| DelayLine::new(latency)),
             readout: NativeReadout::default(),
             meter: kind.has_readout(),
         }
     }
 
     /// 再 compile を跨ぐ引き継ぎ (RT 上 = 固定長のコピーと `Vec` の swap だけ)。同じ種類のときだけ。
-    /// SC の受け皿も swap する — leaf の 1 buffer 遅れの staging を編集のたびに失わない。
+    /// SC の受け皿も swap する — 前のブロックから届く鍵 (循環する配線) を編集のたびに失わない。
     pub fn adopt_state_from(&mut self, old: &mut NativeScratch) {
         if self.dsp.adopt_state_from(&mut old.dsp) {
             self.fade = old.fade;
@@ -302,7 +293,7 @@ impl NativeScratch {
             dry_l.copy_from_slice(bus_l);
             dry_r.copy_from_slice(bus_r);
             if let Some(line) = &mut self.dry_delay {
-                line.step_in_place(dry_l, dry_r, usize::MAX);
+                line.step_in_place(dry_l, dry_r);
             }
         }
         let listen = self.listen.as_mut().filter(|_| listens).map(|b| (&mut b.l[start..end], &mut b.r[start..end]));
@@ -327,7 +318,6 @@ impl NativeScratch {
         }
         let sidechain = match self.sc_mode {
             ScMode::None => None,
-            ScMode::OwnPreFx => ctx.own_pre_fx,
             ScMode::Staged => self.sc.as_ref().map(|s| s.signal(end)),
             // 長さ 0 = 全サンプル 0 とみなす (`NativeBlock::sidechain`)。
             ScMode::Silent => Some((&[][..], &[][..])),
@@ -415,14 +405,6 @@ pub fn apply_listen_override(program: &mut ChainProgram, bus_l: &mut [f32], bus_
     let n = n.min(bus_l.len()).min(bus_r.len()).min(buf.l.len());
     bus_l[..n].copy_from_slice(&buf.l[..n]);
     bus_r[..n].copy_from_slice(&buf.r[..n]);
-}
-
-/// `NodeOp::NativeSidechainTap` の staging の書き込み: `l` / `r` を内蔵 device の SC 受け皿へ写す
-/// (読み元の借用の分け方は `graph::step::stage_native_sidechain`)。受け皿が無ければ何もしない。
-pub(crate) fn stage_into(ns: Option<&mut NativeScratch>, l: &[f32], r: &[f32], n: usize) {
-    if let Some(stage) = ns.and_then(|ns| ns.sc.as_mut()) {
-        stage.stage(l, r, n);
-    }
 }
 
 #[cfg(test)]

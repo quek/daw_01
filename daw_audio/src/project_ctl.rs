@@ -22,7 +22,7 @@ use crate::engine::{
     self, BatchGate, BatchItem, EngineCommand, EngineCommandSender, EngineShared, PluginEntry,
     ProjectDelivery, ProjectRt, ProjectShared, RecordingLanes, RtBundle,
 };
-use crate::graph::{DelayLine, Schedule, compile_schedule};
+use crate::graph::{Schedule, compile_schedule};
 use crate::launcher::LauncherGrowth;
 use crate::mod_plan_publish::{ModPhaseTableBuilder, ModPlanPublisher};
 use crate::mod_tick::FollowerMaps;
@@ -211,9 +211,6 @@ pub struct BundlePublisher {
     pub(crate) parked: Option<RtBundle>,
     /// r.md #89: クロス変調の評価計画の publish 状態 (内容が変わったときだけ載せる)。
     mod_plans: ModPlanPublisher,
-    /// 直近 topology compile に使った `buffer_frames` (leaf 宛 sidechain tap
-    /// の 1-buffer 補償量)。 実測値との drift を検知して再 compile する。
-    last_compiled_frames: Option<u32>,
     /// 直近の便の song から作った索引 / 曲の範囲 / テンポ表 ([`Self::song_derived`])。
     derived: Option<SongDerived>,
     /// r.md #159: 索引を作り直すたびに、鳴らすノートが前と同じトラック / セルの自分の和音を使い回す
@@ -249,7 +246,6 @@ impl BundlePublisher {
             published_renderer: Weak::new(),
             parked: None,
             mod_plans: ModPlanPublisher::default(),
-            last_compiled_frames: None,
             derived: None,
             own_chords: common::chord_follow::OwnChordsMemo::default(),
             delivered_input_plan: Vec::new(),
@@ -374,34 +370,6 @@ impl BundlePublisher {
     }
 }
 
-/// schedule compile に使う buffer frames (= leaf 宛 sidechain tap の 1-buffer
-/// staging 補償量)。 CPAL callback が実測値を `last_buffer_frames` に publish
-/// する。 未計測 (stream 稼働前の初回 publish のみ) は
-/// 10ms 周期を仮定し、 最初の callback 後に recv loop の drift check が実測値で
-/// 再 compile する。
-pub fn resolve_buffer_frames(engine_shared: &EngineShared, sample_rate: u32) -> u32 {
-    let max = common::process_data::MAX_FRAMES as u32;
-    match engine_shared.last_buffer_frames.load(Ordering::Acquire) {
-        0 => (sample_rate / 100).clamp(64, max),
-        measured => measured.min(max),
-    }
-}
-
-/// `schedule` が要求する track ごとの入力遅延線を off-thread で確保する (install 時に RT が容量の
-/// 足りない行だけ swap する)。`TrackScratch` は遅延線を先に確保しない
-/// (`docs/plan_unbounded_tracks.md` §2.2) ので、遅延が 1 つでもあれば **その全部**を載せる
-/// (畳み込みで古い便の遅延線に頼らない)。遅延が無ければ空 Vec。
-pub(crate) fn build_input_delay_replacements(schedule: &Schedule) -> Vec<Option<DelayLine>> {
-    if schedule.input_delay_per_track.iter().all(|&d| d == 0) {
-        return Vec::new();
-    }
-    schedule
-        .input_delay_per_track
-        .iter()
-        .map(|&d| (d > 0).then(|| DelayLine::with_capacity(d as usize + 1)))
-        .collect()
-}
-
 /// `publish_bundle` の topology 引数。 呼び出し側が意図を名前で述べる。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Topology {
@@ -409,12 +377,12 @@ pub enum Topology {
     /// schedule (走行状態込み) を据え置く (§5 D: 値更新で `compile_schedule`
     /// を走らせない)。
     Unchanged,
-    /// topology 変更 (LoadSong / buffer_frames drift)。 schedule を off-thread
+    /// topology 変更 (LoadSong / 遅れの報告 / 読み込みの完了)。 schedule を off-thread
     /// で再 compile して載せる。
     ///
     /// `reset_song_scoped_state = true` は「このタブに別のファイルが読み込まれた」
     /// (`Song::project_id` が変わった) の意で、RT に走行状態 (PDC ring /
-    /// follower envelope / per-track input delay line) を **引き継がず捨てさせる**。
+    /// follower envelope) を **引き継がず捨てさせる**。
     /// これらの移送キーは Song スコープの id なので project を跨ぐと別物同士が
     /// 一致してしまう。
     Recompile { reset_song_scoped_state: bool },
@@ -492,7 +460,6 @@ impl ProjectCtl {
             tempo_map,
             schedule: None,
             reset_song_scoped_state: false,
-            input_delay_replacements: Vec::new(),
             scratch_growth: None,
             launcher_growth: None,
             plane: None,
@@ -515,16 +482,13 @@ impl ProjectCtl {
     /// RT へ配送する。 `shared.song` mirror もここで更新する (off-thread 読者用)。
     pub fn publish_bundle(
         &mut self,
-        engine_shared: &EngineShared,
         song: Option<Arc<common::model::Song>>,
         sample_rate: u32,
         topology: Topology,
         phase_tables: &ModPhaseTableBuilder,
     ) {
         self.shared.song.store(song.clone());
-        let (schedule, input_delay_replacements) = if topology != Topology::Unchanged {
-            let buffer_frames = resolve_buffer_frames(engine_shared, sample_rate);
-            self.publisher.last_compiled_frames = Some(buffer_frames);
+        let schedule = (topology != Topology::Unchanged).then(|| {
             let sched = match song.as_deref() {
                 // compile 失敗は empty schedule (silent master) に fallback —
                 // 壊れた graph は謎の音ではなく無音として聴こえる方が診断しやすい。
@@ -533,7 +497,6 @@ impl ProjectCtl {
                     &self.shared.device_latencies.load(), // arch-lint: allow-arcswap-load (off-RT: recv loop の compile)
                     &self.shared.loading_devices.load(), // arch-lint: allow-arcswap-load (off-RT: recv loop の compile)
                     sample_rate,
-                    buffer_frames,
                     common::protocol::RenderScope::Mix,
                 ) {
                     Ok(sc) => sc,
@@ -544,13 +507,10 @@ impl ProjectCtl {
                 },
                 None => Schedule::empty(),
             };
-            let repl = build_input_delay_replacements(&sched);
             self.publisher.native_meters = u32::try_from(sched.native_meter_count()).unwrap_or(u32::MAX);
             self.publisher.follower_keys.clone_from(&sched.follower_keys);
-            (Some(sched), repl)
-        } else {
-            (None, Vec::new())
-        };
+            sched
+        });
         // r.md #89: クロス変調の評価計画。`Song::mod_sources` / `mod_routings` /
         // automation lane から決まるので **値のみ更新でも変わりうる** (schedule と
         // 違って topology 限定ではない)。作るのは安いが、内容が変わっていないのに
@@ -603,7 +563,6 @@ impl ProjectCtl {
                     reset_song_scoped_state: true
                 }
             ),
-            input_delay_replacements,
             ..self.snapshot_bundle(song, sample_rate)
         };
         self.publisher.send(bundle);
@@ -613,25 +572,23 @@ impl ProjectCtl {
     pub fn set_audio_take(
         &mut self,
         take: Arc<crate::audio_rec::TakeCtl>,
-        engine_shared: &EngineShared,
         sample_rate: u32,
         phase_tables: &ModPhaseTableBuilder,
     ) {
         if let Some(old) = self.audio_take.replace(take) {
             old.request_stop();
         }
-        self.republish(engine_shared, sample_rate, phase_tables);
+        self.republish(sample_rate, phase_tables);
     }
 
     /// 現在の song をそのまま値のみ bundle で送り直す (mirror が変わったとき)。
     pub fn republish(
         &mut self,
-        engine_shared: &EngineShared,
         sample_rate: u32,
         phase_tables: &ModPhaseTableBuilder,
     ) {
         let song = self.shared.song.load_full(); // arch-lint: allow-arcswap-load (off-RT: recv loop)
-        self.publish_bundle(engine_shared, song, sample_rate, Topology::Unchanged, phase_tables);
+        self.publish_bundle(song, sample_rate, Topology::Unchanged, phase_tables);
     }
 
     /// Apply `f` to a clone of the current song and publish the result as a
@@ -639,7 +596,6 @@ impl ProjectCtl {
     /// user-driven (slider drag rate) なので clone は IPC スレッドで許容。
     fn update_song_values<F>(
         &mut self,
-        engine_shared: &EngineShared,
         sample_rate: u32,
         phase_tables: &ModPhaseTableBuilder,
         f: F,
@@ -654,7 +610,6 @@ impl ProjectCtl {
         f(&mut next);
         drop(snapshot);
         self.publish_bundle(
-            engine_shared,
             Some(Arc::new(next)),
             sample_rate,
             Topology::Unchanged,
@@ -663,10 +618,9 @@ impl ProjectCtl {
     }
 
     /// 周期処理: RT が superseded にした bundle の drop、parked の再送、完成した
-    /// 位相表の配送、buffer_frames drift の再 compile。
+    /// 位相表と、decode worker が差し替えた audio clip renderer の配送。
     pub fn housekeeping(
         &mut self,
-        engine_shared: &EngineShared,
         sample_rate: u32,
         phase_tables: &ModPhaseTableBuilder,
         finished_table: Option<Arc<common::mod_graph::ModPhaseTable>>,
@@ -691,27 +645,7 @@ impl ProjectCtl {
             Arc::as_ptr(&self.shared.audio_clip_renderer.load()), // arch-lint: allow-arcswap-load (off-RT: recv loop)
         );
         if renderer_moved {
-            self.republish(engine_shared, sample_rate, phase_tables);
-        }
-        // leaf 宛 sidechain tap の 1-buffer 補償量 (= 実測 buffer frames) が
-        // compile 時の仮定から変わっていたら topology を再 publish する
-        // (初回 publish が stream 実測前に走った場合の是正)。
-        if let Some(compiled) = self.publisher.last_compiled_frames
-            && resolve_buffer_frames(engine_shared, sample_rate) != compiled
-        {
-            let song = self.shared.song.load_full(); // arch-lint: allow-arcswap-load (off-RT: recv loop)
-            if song.is_some() {
-                self.publish_bundle(
-                    engine_shared,
-                    song,
-                    sample_rate,
-                    // 同 project の再 compile なので走行状態は引き継ぐ。
-                    Topology::Recompile {
-                        reset_song_scoped_state: false,
-                    },
-                    phase_tables,
-                );
-            }
+            self.republish(sample_rate, phase_tables);
         }
     }
 }
@@ -829,11 +763,9 @@ pub(crate) fn preview_track_index(project: &ProjectShared, track_id: u32) -> Opt
 
 /// project 宛 `AudioCommand` の処理 (`main.rs::recv_loop` が宛先を解いてから呼ぶ)。
 /// オフライン描画 (Export / Loudness / Bounce) は `offline_jobs` が別に受ける。
-#[allow(clippy::too_many_arguments)]
 pub fn handle_project_command(
     ctl: &mut ProjectCtl,
     cmd: AudioCommand,
-    engine_shared: &EngineShared,
     session_sample_rate: u32,
     cmd_tx: &mut EngineCommandSender,
     decode_tx: &std::sync::mpsc::Sender<DecodeJob>,
@@ -864,7 +796,7 @@ pub fn handle_project_command(
             // 壊すので載せる前に正規化する (LoadSong の sanitize_ranges と同旨)。
             region.sanitize();
             ctl.loop_region = region;
-            ctl.republish(engine_shared, session_sample_rate, phase_tables);
+            ctl.republish(session_sample_rate, phase_tables);
         }
         AudioCommand::SeekTo { samples, .. } => {
             // playhead を IPC 受信スレッドから直接書かない。
@@ -879,7 +811,7 @@ pub fn handle_project_command(
             tracing::info!(project = key.0, samples, "received SeekTo");
         }
         AudioCommand::LoadSong { mut song, .. } => {
-            load_song(ctl, &mut song, engine_shared, session_sample_rate, decode_tx, phase_tables);
+            load_song(ctl, &mut song, session_sample_rate, decode_tx, phase_tables);
         }
         AudioCommand::SetMasterGain { gain, .. } => {
             // render (`render_master_buffer`) が読む — live / export 共通。
@@ -888,10 +820,10 @@ pub fn handle_project_command(
             shared.master_gain.store(clamped.to_bits(), Ordering::Relaxed);
         }
         AudioCommand::SetDeviceLatency { device_id, samples, .. } => {
-            set_device_latency(ctl, device_id, samples, engine_shared, session_sample_rate, phase_tables);
+            set_device_latency(ctl, device_id, samples, session_sample_rate, phase_tables);
         }
         AudioCommand::SetLoadingDevices { device_ids, .. } => {
-            set_loading_devices(ctl, device_ids.into_iter().collect(), engine_shared, session_sample_rate, phase_tables);
+            set_loading_devices(ctl, device_ids.into_iter().collect(), session_sample_rate, phase_tables);
         }
         AudioCommand::OpenPluginShmem { device_id, shmem_id, token, .. } => {
             // v29: 配置 (どの track のどの位置か) は Song 側の
@@ -905,7 +837,7 @@ pub fn handle_project_command(
                     let mut map: engine::PluginRefs = (**shared.plugin_refs.load()).clone(); // arch-lint: allow-arcswap-load (off-RT: recv loop)
                     map.insert(device_id, entry);
                     shared.plugin_refs.store(Arc::new(map));
-                    ctl.republish(engine_shared, session_sample_rate, phase_tables);
+                    ctl.republish(session_sample_rate, phase_tables);
                     tracing::info!(project = key.0, device_id, ?token, "plugin shmem registered");
                 }
                 Err(e) => {
@@ -917,7 +849,7 @@ pub fn handle_project_command(
             let mut map: engine::PluginRefs = (**shared.plugin_refs.load()).clone(); // arch-lint: allow-arcswap-load (off-RT: recv loop)
             let removed = map.remove(&device_id);
             shared.plugin_refs.store(Arc::new(map));
-            ctl.republish(engine_shared, session_sample_rate, phase_tables);
+            ctl.republish(session_sample_rate, phase_tables);
             // 旧 entry (shmem mapping) は RT が新 bundle を install して
             // recycle が drain された時点で off-thread unmap される
             // (drain の上限は housekeeping のタイマが保証)。
@@ -949,7 +881,7 @@ pub fn handle_project_command(
         | AudioCommand::SetSongBpm { .. }
         | AudioCommand::SetSongTimeSigNumerator { .. }
         | AudioCommand::SetSongTranspose { .. }) => {
-            ctl.update_song_values(engine_shared, session_sample_rate, phase_tables, |s| {
+            ctl.update_song_values(session_sample_rate, phase_tables, |s| {
                 song_values::apply(&cmd, s);
             });
         }
@@ -1022,7 +954,7 @@ pub fn handle_project_command(
             // は次 buffer から `fill_track_param_ramps` で該当 lane の
             // curve eval を skip する (旧集合の解放も off-thread)。
             ctl.recording_lanes = Arc::new(lanes.into_iter().collect());
-            ctl.republish(engine_shared, session_sample_rate, phase_tables);
+            ctl.republish(session_sample_rate, phase_tables);
         }
         AudioCommand::SetProjectDir { dir, .. } => {
             // `compile_audio_schedule` が `AudioSourcePath::ProjectRelative`
@@ -1044,7 +976,7 @@ pub fn handle_project_command(
         // r.md #157: 再生中のコードの試聴も「聴き方」。計画は次の便で Song から組む。
         AudioCommand::SetChordAudition { track_id, voicing, .. } => {
             ctl.chord_audition.set(track_id, voicing);
-            ctl.republish(engine_shared, session_sample_rate, phase_tables);
+            ctl.republish(session_sample_rate, phase_tables);
         }
         // r.md #151: Δ (差分試聴) も「聴き方」。上限を超えたぶんは捨て、余りの slot は空き (0) に戻す。
         AudioCommand::SetDeltaDevices { device_ids, .. } => {
@@ -1059,12 +991,12 @@ pub fn handle_project_command(
         }
         AudioCommand::SetDeviceScopes { device_ids, .. } => {
             ctl.device_scope_watch = device_scope_watch(&ctl.device_scope_watch, &device_ids);
-            ctl.republish(engine_shared, session_sample_rate, phase_tables);
+            ctl.republish(session_sample_rate, phase_tables);
         }
         // MIDI Capture の試聴 (`docs/plan_global_sampler.md`)。
         cmd @ (AudioCommand::PreviewSequence { .. } | AudioCommand::PreviewSequenceStop { .. }) => {
             if sampler::handle_project_command(cmd, &shared, &mut ctl.preview_seq_generation) {
-                ctl.republish(engine_shared, session_sample_rate, phase_tables);
+                ctl.republish(session_sample_rate, phase_tables);
             }
         }
         other => {
@@ -1080,7 +1012,6 @@ pub fn handle_project_command(
 fn load_song(
     ctl: &mut ProjectCtl,
     song: &mut common::model::Song,
-    engine_shared: &EngineShared,
     session_sample_rate: u32,
     decode_tx: &std::sync::mpsc::Sender<DecodeJob>,
     phase_tables: &ModPhaseTableBuilder,
@@ -1156,7 +1087,6 @@ fn load_song(
     // topology publish: routing schedule + tempo map を off-thread
     // で compile して RT へ wait-free 配送 (shared.song もここで更新)。
     ctl.publish_bundle(
-        engine_shared,
         Some(Arc::clone(&song)),
         session_sample_rate,
         Topology::Recompile {
@@ -1182,13 +1112,12 @@ fn set_device_latency(
     ctl: &mut ProjectCtl,
     device_id: u64,
     samples: u32,
-    engine_shared: &EngineShared,
     session_sample_rate: u32,
     phase_tables: &ModPhaseTableBuilder,
 ) {
     let shared = Arc::clone(&ctl.shared);
     // 報告値はプラグイン (= 信頼できない外部コード) が返した u32 で、
-    // そのまま DelayLine の容量になる。 実在するプラグインの latency は
+    // そのまま遅延線の長さになる。 実在するプラグインの latency は
     // 高々数百 ms なので、 10 秒相当で頭打ちにして異常値で確保を
     // 暴走させない (FFI / IPC 境界の値域検証)。
     let max_samples = session_sample_rate.saturating_mul(10);
@@ -1231,7 +1160,6 @@ fn set_device_latency(
     let song = shared.song.load_full(); // arch-lint: allow-arcswap-load (off-RT: recv loop)
     if song.is_some() {
         ctl.publish_bundle(
-            engine_shared,
             song,
             session_sample_rate,
             // 同 project の再 compile。 DelayLine / FollowerSlot の
@@ -1250,7 +1178,6 @@ fn set_device_latency(
 fn set_loading_devices(
     ctl: &mut ProjectCtl,
     next: crate::graph::LoadingDevices,
-    engine_shared: &EngineShared,
     session_sample_rate: u32,
     phase_tables: &ModPhaseTableBuilder,
 ) {
@@ -1270,7 +1197,6 @@ fn set_loading_devices(
     }
     tracing::info!(project = shared.key.0, loading = next.len(), "loading devices changed (実行するトラックの再 compile)");
     ctl.publish_bundle(
-        engine_shared,
         song,
         session_sample_rate,
         // 同じ曲の再 compile。走行状態 (DelayLine / FollowerSlot) は引き継ぐ。
@@ -1291,7 +1217,6 @@ mod tests {
             tempo_map: Arc::new(common::tempo_map::TempoMap::from_song(&common::model::Song::default())),
             schedule: None,
             reset_song_scoped_state: false,
-            input_delay_replacements: Vec::new(),
             scratch_growth: None,
             launcher_growth: None,
             plane: None,
@@ -1346,7 +1271,7 @@ mod tests {
         let sr = 48_000;
 
         // 開いた直後は何も送り直さない (RT は最初からミラーと同じ renderer を持つ)。
-        ctl.housekeeping(&engine, sr, &phase_tables, None);
+        ctl.housekeeping(sr, &phase_tables, None);
         assert_eq!(rt.bundle_rx.slots(), 0, "送り直していない");
         assert!(Arc::ptr_eq(&rt.audio_clip_renderer, &ctl.shared.audio_clip_renderer.load_full())); // arch-lint: allow-arcswap-load (test)
 
@@ -1357,7 +1282,7 @@ mod tests {
             AudioCommand::SetRecordingLanes { project, lanes: vec![(3, AutomationTarget::SongTempo)] },
             AudioCommand::SetDeviceScopes { project, device_ids: vec![0, 7, 7, 9] },
         ] {
-            handle_project_command(ctl, cmd, &engine, sr, &mut cmd_tx, &decode_tx, &phase_tables);
+            handle_project_command(ctl, cmd, sr, &mut cmd_tx, &decode_tx, &phase_tables);
         }
         let old_lanes = Arc::clone(&rt.recording_lanes);
         rt.refresh_bundle();
@@ -1369,12 +1294,12 @@ mod tests {
         // decode worker の publish (ミラーの差し替え) は housekeeping が RT へ送り直す。
         let old_renderer = Arc::clone(&rt.audio_clip_renderer);
         publish_audio_clip_schedule(&ctl.shared, 1, audio_clip_renderer::AudioClipRenderer::empty(), sr);
-        ctl.housekeeping(&engine, sr, &phase_tables, None);
+        ctl.housekeeping(sr, &phase_tables, None);
         rt.refresh_bundle();
         assert!(Arc::ptr_eq(&rt.audio_clip_renderer, &ctl.shared.audio_clip_renderer.load_full())); // arch-lint: allow-arcswap-load (test)
         assert!(!Arc::ptr_eq(&rt.audio_clip_renderer, &old_renderer));
         assert_eq!(Arc::strong_count(&old_renderer), 2, "旧 renderer は RT ではなく recycle ring が持っている");
-        ctl.housekeeping(&engine, sr, &phase_tables, None);
+        ctl.housekeeping(sr, &phase_tables, None);
         assert_eq!(Arc::strong_count(&old_renderer), 1, "housekeeping (off-thread) が捨てる");
     }
 
@@ -1393,7 +1318,7 @@ mod tests {
         let (mut cmd_tx, mut cmd_rx) = EngineCommandSender::channel();
         let (decode_tx, _decode_rx) = std::sync::mpsc::channel();
         let mut send = |ctl: &mut ProjectCtl, cmd| {
-            handle_project_command(ctl, cmd, &engine, 48_000, &mut cmd_tx, &decode_tx, &phase_tables);
+            handle_project_command(ctl, cmd, 48_000, &mut cmd_tx, &decode_tx, &phase_tables);
         };
 
         send(ctl, AudioCommand::BeginAtomic { project });
@@ -1424,7 +1349,7 @@ mod tests {
     /// ときだけ組み直した schedule を送る (plugin を 2 つ持つトラックは 2 つ目の読み込みが済むまで変わらない)。
     #[test]
     fn 読み込み中の_device_を持つトラックは_rt_で実行されず_確定した便で戻る() {
-        use crate::graph::program::Pass1Role;
+        use crate::graph::program::TrackRole;
         use common::model::{Device, PluginInstance, Song, Track};
         let engine = EngineShared::new();
         let bridge = AudioBridgeHandle::create(&format!("daw01_test_ctl_loading_{}", std::process::id())).unwrap();
@@ -1453,20 +1378,20 @@ mod tests {
             tracks: vec![Track { id: 1, devices: vec![fx(10), fx(11)], ..Track::default() }, Track { id: 2, ..Track::default() }],
             ..Song::default()
         };
-        let mut send = |ctl: &mut ProjectCtl, cmd| handle_project_command(ctl, cmd, &engine, sr, &mut cmd_tx, &decode_tx, &phase_tables);
-        let roles = |rt: &ProjectRt| rt.cached_schedule.track_programs.iter().map(|p| p.pass1_role).collect::<Vec<_>>();
+        let mut send = |ctl: &mut ProjectCtl, cmd| handle_project_command(ctl, cmd, sr, &mut cmd_tx, &decode_tx, &phase_tables);
+        let roles = |rt: &ProjectRt| rt.cached_schedule.track_programs.iter().map(|p| p.role).collect::<Vec<_>>();
 
         send(ctl, AudioCommand::SetLoadingDevices { project, device_ids: vec![10, 11] });
         assert_eq!(rt.bundle_rx.slots(), 0, "曲が無いうちは表を持つだけ");
         send(ctl, AudioCommand::LoadSong { project, song });
         rt.refresh_bundle();
-        assert_eq!(roles(&rt), vec![Pass1Role::Disabled, Pass1Role::Leaf], "読み込み中の plugin を持つトラックは実行しない");
+        assert_eq!(roles(&rt), vec![TrackRole::Disabled, TrackRole::Leaf], "読み込み中の plugin を持つトラックは実行しない");
 
         send(ctl, AudioCommand::SetLoadingDevices { project, device_ids: vec![11] });
         assert_eq!(rt.bundle_rx.slots(), 0, "実行するトラックが変わらない差し替えでは組み直さない");
         send(ctl, AudioCommand::SetLoadingDevices { project, device_ids: Vec::new() });
         rt.refresh_bundle();
-        assert_eq!(roles(&rt), vec![Pass1Role::Leaf, Pass1Role::Leaf], "読み込みが確定した便で実行に戻る");
+        assert_eq!(roles(&rt), vec![TrackRole::Leaf, TrackRole::Leaf], "読み込みが確定した便で実行に戻る");
     }
 
     /// BundlePublisher の drop-oldest: ring が full のとき新しい bundle が

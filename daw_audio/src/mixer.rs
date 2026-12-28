@@ -1,14 +1,13 @@
 //! Per-track buffers used by the audio worker.
 //!
 //! 2 つに分ける (`docs/plan_anticipative_render.md` §2):
-//! - [`TrackScratch`] — ブロックを跨いで持ち越す**走行状態** (発音台帳・遅延線・stretch engine …) と作業場。track ごとに
+//! - [`TrackScratch`] — ブロックを跨いで持ち越す**走行状態** (発音台帳・stretch engine …) と作業場。track ごとに
 //!   1 つで、触る手はブロックの順に直列化される。
 //! - [`TrackOut`] — そのブロックの**出力**。描き溜めるブロックごとに別の器なので、次のブロックを描いている間も
 //!   前のブロックの出力を読める。
 //!
 //! Cache-line aligned to keep concurrent workers from false-sharing each other's scratch.
 
-use crate::graph::DelayLine;
 use crate::graph::render_graph::BLOCK_SLOTS;
 use crate::sequencer::{PerTrackState, TimedNoteEvent};
 
@@ -33,9 +32,9 @@ pub struct TrackOut {
     /// before the first FX: `ChainProgram::pre_fx_op`). Written by
     /// `execute::run_track_chain` only when a
     /// `TapPoint::PreFx` tap / mod source reads this track
-    /// (`ChainProgram::snapshot_pre_fx`), and read by a `SidechainTap` /
-    /// `NativeSidechainTap` / `EnvelopeFollow` resolving `BufRef::PreFxScratch`
-    /// (自トラック Pre-FX を読む device は同じ pass の snapshot を直接読む)。 `MAX_FRAMES` long,
+    /// (`ChainProgram::snapshot_pre_fx`), and read by a `NodeOp::Key` /
+    /// `EnvelopeFollow` resolving `BufRef::PreFxScratch`
+    /// (自トラックの Pre-FX を読む device は `ChainOp::Key` が区間の途中で直接読む)。 `MAX_FRAMES` long,
     /// allocated once. docs/plan_modulation_followups.md §1.
     pub pre_fx_l: Vec<f32>,
     pub pre_fx_r: Vec<f32>,
@@ -95,7 +94,7 @@ impl TrackOut {
     pub fn capture_meters(&mut self, program: &crate::graph::ChainProgram) {
         capture_readouts(&mut self.readouts, program);
         self.voices.clear();
-        let voices = program.voices.iter().find(|vt| vt.dispatched).into_iter().flat_map(|vt| vt.iter());
+        let voices = program.note_inputs.iter().map(|i| &i.voices).find(|vt| vt.dispatched).into_iter().flat_map(|vt| vt.iter());
         let room = self.voices.capacity();
         self.voices.extend(voices.take(room).map(|v| common::audio_bridge::VoiceSnapshot {
             on_beat: v.on_beat,
@@ -128,14 +127,6 @@ pub struct TrackScratch {
     pub state: PerTrackState,
     /// r.md #157: 試聴トラックの行で鳴らしているコード (`crate::chord_audition`、固定長)。
     pub chord_audition: crate::chord_audition::ChordAuditionVoices,
-    /// PR4.5 sidechain plugin-internal alignment: per-track input delay
-    /// applied between instrument output and the fx_chain. Capacity grown
-    /// only at edit-time (engine schedule swap) so the RT path stays free
-    /// of the allocator. Capacity 0 = no delay (most tracks); a track with
-    /// fx_chain sidechain gets its line resized to `Schedule::
-    /// input_delay_per_track[track_idx] + 1` (DelayLine spec requires
-    /// capacity ≥ delay + 1).
-    pub input_delay_line: DelayLine,
     /// E5 (r.md #8): tape (Raw / Repitch) mode の **連続 source 位置の積分器の pool**
     /// ([`crate::audio_clip_renderer::TapeCursor`]、同時に鳴る発音ごとに 1 本。 発音キーと出力位置の
     /// 連続で引き当てるので track の event 数に上限は無い)。 Repitch は `event_local × ratio`
@@ -181,10 +172,6 @@ impl TrackScratch {
             // ここをそれ未満にすると RT realloc が起きる。
             state: PerTrackState::with_capacity(MAX_EVENTS),
             chord_audition: crate::chord_audition::ChordAuditionVoices::default(),
-            // 遅延が要る track の線は schedule と同じ便で off-thread 確保して届く
-            // (`RtBundle::input_delay_replacements`)。全 track に先回りで 1 秒ぶん持たせない
-            // (`docs/plan_unbounded_tracks.md` §2.2)。
-            input_delay_line: DelayLine::with_capacity(0),
             repitch_accum: vec![
                 crate::audio_clip_renderer::TapeCursor::IDLE;
                 crate::audio_clip_renderer::MAX_TAPE_STREAMS_PER_TRACK
@@ -209,39 +196,7 @@ impl Default for TrackScratch {
     }
 }
 
-/// per-track の入力遅延線 (サイドチェインの揃え) を新しい schedule の遅延に合わせる (bundle の install 時)。
-/// RT: 確保・解放なし。
-///
-/// - `old_delays[i] == 0` (または無い) の track のリングは止まっていたので、中身は古い音 (前 project の音も含む)。
-///   読み出す前に 0 にする。
-/// - 容量が足りない行は off-thread で確保済みの `replacements[i]` と swap する (旧 line は bundle 側で off-thread
-///   drop)。走っていたリングならその過去を写す — 写さないと新しい遅延の長さぶん無音が挟まる。
-/// - 遅延の無い track は読まないので触らない (全 track を memset しない)。
-pub(crate) fn install_input_delay_lines(
-    scratch: &mut [TrackScratch],
-    old_delays: &[u32],
-    new_delays: &[u32],
-    replacements: &mut [Option<DelayLine>],
-) {
-    for (i, (s, &d)) in scratch.iter_mut().zip(new_delays).enumerate() {
-        if d == 0 {
-            continue;
-        }
-        let running = old_delays.get(i).is_some_and(|&o| o > 0);
-        match replacements.get_mut(i).and_then(Option::as_mut) {
-            Some(line) if s.input_delay_line.capacity() < line.capacity() => {
-                if running {
-                    line.carry_history_from(&s.input_delay_line);
-                }
-                std::mem::swap(&mut s.input_delay_line, line);
-            }
-            _ if !running => s.input_delay_line.reset(),
-            _ => {}
-        }
-    }
-}
-
-/// r.md #131: 新しい schedule で無効 (`Pass1Role::Disabled`) になった行の scratch を無音にする (schedule を差し込む
+/// r.md #131: 新しい schedule で無効 (`TrackRole::Disabled`) になった行の scratch を無音にする (schedule を差し込む
 /// 瞬間、audio thread)。無効トラックの行は誰も書かない (手も op も無い) ので、無効になった瞬間に 1 回消せば以後ずっと
 /// 無音 — メーター / Global Sampler / 並べ替えで同じ行に来た別トラックが前の音を読まない。旧 schedule でも無効だった
 /// 行は既に無音なので触らない (定常の差し込みで全無効行を毎回 fill しない)。
@@ -251,6 +206,8 @@ pub(crate) fn install_input_delay_lines(
 ///   note-off が出ないと、戻った後に鳴りっぱなしになる。予約した Off は戻った最初の buffer 頭で届く。
 /// - 台帳を残すと戻ったとき「まだ鳴っている」ことになり、跨いでいる note を追わない。無効化で host から降りて
 ///   載せ直した plugin には On が届いていないので、追い直しが要る (予約した Off は知らない voice への Off で無害)。
+/// - 予約はトラックの頭から流れるので、MIDI FX の後ろの plugin には届かないことがある。そちらは plugin ごとのボイス表が
+///   離す (`VoiceTable::set_away`)。
 ///
 /// 出力の器は呼び側が持つので、行ごとに `silence_out(行)` で消させる。
 ///
@@ -261,14 +218,13 @@ pub(crate) fn silence_disabled_rows(
     new_programs: &[crate::graph::ChainProgram],
     mut silence_out: impl FnMut(usize),
 ) {
-    use crate::graph::program::Pass1Role;
-    for (i, (s, p)) in scratch.iter_mut().zip(new_programs).enumerate() {
-        let was_disabled = old_programs.get(i).is_some_and(|o| o.pass1_role == Pass1Role::Disabled);
-        if p.pass1_role != Pass1Role::Disabled || was_disabled {
-            continue;
+    // 組めなかった曲 (`Schedule::empty`) は行を持たない = どの行も実行しない。
+    let idle = |p: Option<&crate::graph::ChainProgram>| p.is_none_or(|p| p.role == crate::graph::program::TrackRole::Disabled);
+    for (i, s) in scratch.iter_mut().enumerate() {
+        if !idle(old_programs.get(i)) && idle(new_programs.get(i)) {
+            silence_out(i);
+            queue_notes_off(s);
         }
-        silence_out(i);
-        queue_notes_off(s);
     }
 }
 
@@ -295,7 +251,7 @@ impl<T> RowGrowth<T> {
         self.base + self.rows.len()
     }
 
-    /// audio thread: `scratch` を `end()` 本まで伸ばす。既存の行 (走行状態: 入力遅延のリング / stretch
+    /// audio thread: `scratch` を `end()` 本まで伸ばす。既存の行 (走行状態: stretch
     /// engine / 鳴っているノート) は要素ごと move で保ち、便の行のうち既存と重なる分は捨てる側へ回す。
     /// 戻り値 = 押し出した Vec (空か、重なって要らなくなった行。recycle で off-thread に落とす)。
     ///

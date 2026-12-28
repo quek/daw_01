@@ -69,8 +69,8 @@ PR4 の **send/return 部分**を実装。group / sidechain / PDC は既存基�
   または「宛先リターンが明示 Solo (audition)」のときだけ。あるトラックを Solo
   しても、同じリターンへ送る別トラックの send は漏れない。リターンを Solo すると
   そのリターンへの全 send を audition できる。
-- sidechain は send と非対称: solo-excluded source の信号は SidechainTap で常に
-  タップされる (ソロ中も ducking 継続 = ミックスでの聞こえ方を維持)。
+- sidechain は send と非対称: solo-excluded source の信号も鍵としては常に
+  届く (ソロ中も ducking 継続 = ミックスでの聞こえ方を維持)。
 
 commit: model/protocol/graph/engine/gui 一括 `35b2129`、solo-safe `2344a1a`、
 return audition `a2854d0`、solo leak 修正 `7631178`。
@@ -104,6 +104,9 @@ pub enum BufRef {
 ```
 
 `Arc<Schedule>` を `ArcSwap` でホットスワップ。GUI 編集（group 追加 / send 変更 / latency 通知）→ `compile_schedule(&Song, &PluginLatencies) -> Result<Schedule, GraphError>` → swap。RT スレッドは毎バッファ最初に `arc_swap.load()` の 1 ポインタ読みのみ。
+
+> 上の op の一覧と下のステップは最初の案。今の op は `graph/schedule.rs` の `NodeOp` (遅延は独立した op ではなく、読む側の
+> op が持つ)、位置の揃え方は `graph/compile/wires.rs`。
 
 ### compile_schedule のステップ
 1. **トポロジカルソート** (Kahn): track 親子 + send + sidechain edge を DAG として依存解決

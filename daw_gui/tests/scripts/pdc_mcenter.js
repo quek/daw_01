@@ -6,7 +6,7 @@
 // MCenter のデフォルト latency は **4096 sample** (Reaper の "FX: Track 6"
 // dialog で 4096/4096 spls と表示されることでユーザーが確認済)。
 //
-// 期待: PDC 補償が効くので、 Track A (latency 0) は ApplyDelay(4096) で
+// 期待: PDC 補償が効くので、 Track A (latency 0) は master の合流で
 // 4096 sample 遅延され、 Track B の MCenter 出力と **ぴったり重なる**。書き出しは
 // master latency ぶん窓をずらすので、重なったパルスは WAV の先頭に出る。
 //

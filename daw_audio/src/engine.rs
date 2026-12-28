@@ -35,7 +35,7 @@ use common::timing::{SongBounds, effective_loop_bounds, ended_at};
 use crate::audio_clip_renderer::AudioClipRenderer;
 use crate::audio_rec::{TakeBlock, TakeCtl, TakeDrive};
 use crate::graph::input_stage::InputStage;
-use crate::graph::{DelayLine, DeviceScopeTap, NativeIo, Schedule};
+use crate::graph::{DeviceScopeTap, NativeIo, Schedule};
 use crate::launcher::LauncherGrowth;
 use crate::metronome::{ClickVoice, render_metronome};
 use crate::mixer::TrackScratch;
@@ -189,7 +189,7 @@ pub enum ProjectDelivery {
 /// - **snapshot** field (`song` / `tempo_map` / `plugin_refs` / `preview_sequence` / `loop_region` /
 ///   `recording_lanes` / `audio_clip_renderer` / `device_scope_watch`) は
 ///   最新値が過去を包含する ⇒ そのまま最新で上書きしてよい。
-/// - **delta** field (`schedule` と、それと対の `input_delay_replacements` / `follower_maps`、
+/// - **delta** field (`schedule` と、それと対の `follower_maps`、
 ///   器の成長便 `scratch_growth` / `launcher_growth` / `plane`、`mod_plan`) は
 ///   「無い = 変更なし」を意味する ⇒ **中間 bundle を捨てるときに
 ///   [`RtBundle::supersede`] で畳み込まないと変更が永久に失われる**。
@@ -218,13 +218,8 @@ pub struct RtBundle {
     /// project を跨ぐと別物同士が一致してしまう。引き継ぐと前 project の PDC
     /// リングに残った音声や follower の envelope が新 project の頭に混ざる。
     pub reset_song_scoped_state: bool,
-    /// schedule が要求する **track ごとの入力遅延線** (index = track index、遅延 0 の track は `None`)。
-    /// `TrackScratch` は遅延線を先に確保しない (`docs/plan_unbounded_tracks.md` §2.2) ので、schedule を
-    /// 載せる便は自分が要る遅延線を必ず全部持つ。install 時に容量が足りない行だけ swap し、旧 line は
-    /// この Vec に残って recycle で off-thread drop される (schedule が `None` のときは常に空)。
-    pub input_delay_replacements: Vec<Option<DelayLine>>,
     /// **成長便**: この project の per-track scratch の **追加分の行だけ** (`None` = 据え置き、
-    /// [`crate::mixer::ScratchGrowth`])。既存の行の走行状態 (入力遅延リング / stretch engine / 鳴っている
+    /// [`crate::mixer::ScratchGrowth`])。既存の行の走行状態 (stretch engine / 鳴っている
     /// ノート) を保ったまま、RT で確保せずに伸びる。押し出された Vec は off-thread で drop する。
     ///
     /// 曲が要る本数だけ、song と **同じ便で** 届ける (別便にすると song だけ先に着いた buffer が
@@ -282,9 +277,7 @@ impl RtBundle {
     ///
     /// snapshot field は `self` の値がそのまま勝つ (最新が過去を包含する)。
     /// delta field (`schedule` = `None` は「据え置き」の意) は、`self` が
-    /// 持っていなければ `older` のものを引き継ぐ。`input_delay_replacements`
-    /// は採用した schedule 用に off-thread で確保された line なので、必ず
-    /// schedule と同じ bundle 由来のものを連れて行く。
+    /// 持っていなければ `older` のものを引き継ぐ。
     ///
     /// これが無いと、topology 更新 (LoadSong) と値のみ更新
     /// (`OpenPluginShmem` / `SetTrackMuted` 等) が同一バッファ周期に積まれた
@@ -299,12 +292,6 @@ impl RtBundle {
         // song / song_index は snapshot (新しい便がそのまま勝つ — 必ず同じ便の song と組)。
         if self.schedule.is_none() {
             self.schedule = older.schedule.take();
-            // self 側 (値のみ更新) は常に空 Vec だが、drop を RT で走らせない
-            // ため代入ではなく swap で older に載せて返す。
-            std::mem::swap(
-                &mut self.input_delay_replacements,
-                &mut older.input_delay_replacements,
-            );
         }
         // scratch の成長便は **追加分の連結** (`ScratchGrowth::absorb_older`)。空になった古い便は `older` に残す。
         match (self.scratch_growth.as_mut(), older.scratch_growth.as_mut()) {
@@ -606,15 +593,13 @@ impl ProjectRt {
         let retired_take = self.take.install(new.audio_take.take());
 
         let mut old_schedule: Option<Schedule> = None;
-        let mut retired_lines: Vec<Option<DelayLine>> = Vec::new();
         if let Some(mut sched) = new.schedule.take() {
             if new.reset_song_scoped_state {
                 // 別 project。移送キー (track_id / ModSource::id) は Song
                 // スコープの名前なので、引き継ぐと **別物同士が一致**して前
                 // project の PDC リング音声 / follower envelope が新 project の
                 // 頭に混ざる。新 schedule は compile 直後でゼロ初期化済みなので、
-                // 移送を **やらない** ことがそのままリセットになる。schedule 外で生き続ける
-                // per-track の input delay line は下の `install_input_delay_lines` が扱う。
+                // 移送を **やらない** ことがそのままリセットになる。
                 //
                 // r.md #40: stretch engine の走行ストリームも Song スコープ。
                 // `stream_key` (= audio source id) は project ごとに
@@ -646,16 +631,7 @@ impl ProjectRt {
                 }
             });
             self.swap_meter_bufs();
-            // 別 project のリングは、この曲にとって「走っていなかった」リング。
-            let old_delays: &[u32] = if new.reset_song_scoped_state { &[] } else { &old.input_delay_per_track };
-            crate::mixer::install_input_delay_lines(
-                &mut self.scratch,
-                old_delays,
-                &self.cached_schedule.input_delay_per_track,
-                &mut new.input_delay_replacements,
-            );
             old_schedule = Some(old);
-            retired_lines = std::mem::take(&mut new.input_delay_replacements);
         }
 
         // Recycle the superseded snapshot off the audio thread. The very first
@@ -672,7 +648,6 @@ impl ProjectRt {
             tempo_map: old_tempo,
             schedule: old_schedule,
             reset_song_scoped_state: false,
-            input_delay_replacements: retired_lines,
             scratch_growth: retired_scratch,
             launcher_growth: new.launcher_growth.take(),
             plane: new.plane.take(),
@@ -935,7 +910,6 @@ mod bundle_install_tests {
             &test_latencies(),
             &loading.iter().copied().collect(),
             48_000,
-            0,
             common::protocol::RenderScope::Mix,
         )
         .unwrap();
@@ -944,7 +918,6 @@ mod bundle_install_tests {
             song_index: Arc::new(SongIndex::build(song)),
             song_bounds: SongBounds::of(Some(song), 48_000, &common::tempo_map::TempoMap::from_song(song)),
             tempo_map: Arc::new(common::tempo_map::TempoMap::from_song(song)),
-            input_delay_replacements: crate::project_ctl::build_input_delay_replacements(&schedule),
             schedule: Some(schedule),
             reset_song_scoped_state: reset,
             // 本番 (`project_ctl::publish_bundle`) と同じで、song と同じ便で
@@ -976,7 +949,6 @@ mod bundle_install_tests {
             tempo_map: Arc::new(common::tempo_map::TempoMap::from_song(song)),
             schedule: None,
             reset_song_scoped_state: false,
-            input_delay_replacements: Vec::new(),
             scratch_growth: None,
             launcher_growth: None,
             plane: None,
@@ -1163,11 +1135,6 @@ mod bundle_install_tests {
              4 track 分の node が入っていること (捨てられると起動時 1 track \
              の schedule のままになる)"
         );
-        assert_eq!(
-            local.cached_schedule.input_delay_per_track.len(),
-            4,
-            "schedule と同じ bundle 由来の topology 派生データも追従する"
-        );
         while recycle_rx.pop().is_ok() {}
     }
 
@@ -1191,7 +1158,7 @@ mod bundle_install_tests {
         local.refresh_bundle();
 
         assert_eq!(
-            local.cached_schedule.input_delay_per_track.len(),
+            local.cached_schedule.track_programs.len(),
             3,
             "新しい topology bundle の schedule が勝つ"
         );
@@ -1218,7 +1185,7 @@ mod bundle_install_tests {
             let line = &mut local.cached_schedule.delay_lines[0];
             let mut l = [1.0f32, 2.0, 3.0];
             let mut r = [4.0f32, 5.0, 6.0];
-            line.step_in_place(&mut l, &mut r, 4);
+            line.step_in_place(&mut l, &mut r);
         }
 
         // 同一 topology の再 compile (LoadSong 相当) を publish。
@@ -1230,32 +1197,9 @@ mod bundle_install_tests {
         let line = &mut local.cached_schedule.delay_lines[0];
         let mut l = [0.0f32; 3];
         let mut r = [0.0f32; 3];
-        line.step_in_place(&mut l, &mut r, 4);
+        line.step_in_place(&mut l, &mut r);
         assert_eq!(l[1], 1.0, "adopted ring must carry the pre-swap history");
         assert_eq!(l[2], 2.0);
-    }
-
-    /// per-track の入力遅延線は先回りで確保しない (`docs/plan_unbounded_tracks.md` §2.2)。sidechain の
-    /// 補償が要る track の線だけが schedule と同じ便で届き、補償量ぶん遅らせられる容量で据わる。
-    #[test]
-    fn sidechain_input_delay_line_arrives_with_the_schedule() {
-        let (mut local, mut bundle_tx, _recycle_rx) = harness();
-        let mut s = Song::default();
-        s.tracks.push(latent_track(1));
-        let mut dest = track(2);
-        dest.devices = vec![common::model::Device::Native(common::model::NativeDevice {
-            aux_input: Some(common::model::AuxInputRoute::post_fader(1)),
-            ..common::model::NativeDevice::new_added(common::model::NativeKind::Comp, 20, 1)
-        })];
-        s.tracks.push(dest);
-        s.tracks.push(track(3));
-        let s = Arc::new(s);
-        bundle_tx.push(make_bundle(&s)).unwrap();
-        local.refresh_bundle();
-
-        assert_eq!(local.cached_schedule.input_delay_per_track, vec![0, LATENT_SAMPLES, 0]);
-        let caps: Vec<usize> = local.scratch.iter().map(|t| t.input_delay_line.capacity()).collect();
-        assert_eq!(caps, vec![0, LATENT_SAMPLES as usize + 1, 0]);
     }
 
     /// 別プロジェクトの読み込み (`reset_song_scoped_state`) では走行状態を
@@ -1280,7 +1224,7 @@ mod bundle_install_tests {
             let line = &mut local.cached_schedule.delay_lines[0];
             let mut l = [1.0f32, 2.0, 3.0];
             let mut r = [4.0f32, 5.0, 6.0];
-            line.step_in_place(&mut l, &mut r, 4);
+            line.step_in_place(&mut l, &mut r);
         }
         // 別 project の LoadSong 相当。
         bundle_tx.push(make_bundle_with_reset(&s1, true)).unwrap();
@@ -1289,7 +1233,7 @@ mod bundle_install_tests {
         let line = &mut local.cached_schedule.delay_lines[0];
         let mut l = [0.0f32; 3];
         let mut r = [0.0f32; 3];
-        line.step_in_place(&mut l, &mut r, 4);
+        line.step_in_place(&mut l, &mut r);
         assert_eq!(
             [l[0], l[1], l[2]],
             [0.0, 0.0, 0.0],
@@ -1313,7 +1257,7 @@ mod bundle_install_tests {
             let line = &mut local.cached_schedule.delay_lines[0];
             let mut l = [1.0f32, 2.0, 3.0];
             let mut r = [4.0f32, 5.0, 6.0];
-            line.step_in_place(&mut l, &mut r, 4);
+            line.step_in_place(&mut l, &mut r);
         }
 
         // project 切替の LoadSong の直後に値のみ更新 (OpenPluginShmem 相当) が
@@ -1325,7 +1269,7 @@ mod bundle_install_tests {
         let line = &mut local.cached_schedule.delay_lines[0];
         let mut l = [0.0f32; 3];
         let mut r = [0.0f32; 3];
-        line.step_in_place(&mut l, &mut r, 4);
+        line.step_in_place(&mut l, &mut r);
         assert_eq!(
             [l[0], l[1], l[2]],
             [0.0, 0.0, 0.0],
@@ -1431,8 +1375,16 @@ mod bundle_install_tests {
     /// より先)、読み込みの後の再生開始をまたいでも、止める予約は捨てない。
     #[test]
     fn 実行から外れた行で鳴っていた音は戻ったときに止める() {
-        let song = Arc::new(Song { tracks: vec![latent_track(1), track(2)], ..Song::default() });
+        let ports = common::port_config::PortConfig { has_note_input: true, has_audio_output: true, ..Default::default() };
+        let synth = common::model::PluginInstance::with_ports("test.synth".into(), common::plugin_format::PluginFormat::Clap, ports);
+        let mut first = latent_track(1);
+        first.devices.push(common::model::Device::Plugin(common::model::PluginInstance { id: 21, ..synth }));
+        let song = Arc::new(Song { tracks: vec![first, track(2)], ..Song::default() });
         let offs = |local: &ProjectRt| local.scratch[0].state.pending_offs.clone();
+        fn heard_by_synth(local: &mut ProjectRt) -> &mut crate::graph::voices::VoiceTable {
+            let inputs = &mut local.cached_schedule.track_programs[0].note_inputs;
+            &mut inputs.iter_mut().find(|i| i.voices.device_id == 21).expect("楽器").voices
+        }
         for with_stop in [false, true] {
             let (mut local, mut bundle_tx, _recycle_rx) = harness();
             bundle_tx.push(make_bundle(&song)).unwrap();
@@ -1440,6 +1392,8 @@ mod bundle_install_tests {
             local.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
             local.consume_transport_requests();
             let voice = local.scratch[0].state.active_notes.note_on(7, 3, 60, 0).expect("voice");
+            // 楽器で鳴っているが、トラックの台帳には無いノート (MIDI FX が出した / note-off がまだ遅れを待っている)。
+            heard_by_synth(&mut local).note_on(99, 62, 0, 0.0, 0.0, 1.0);
 
             // 読み込み中の plugin を持つ行は外れる (同時に止めたなら停止も同じ buffer の頭で消費される)。
             bundle_tx.push(make_bundle_loading(&song, false, &[LATENT_DEVICE_ID])).unwrap();
@@ -1448,7 +1402,7 @@ mod bundle_install_tests {
             }
             local.refresh_bundle();
             local.consume_transport_requests();
-            assert_eq!(local.cached_schedule.track_programs[0].pass1_role, crate::graph::program::Pass1Role::Disabled);
+            assert_eq!(local.cached_schedule.track_programs[0].role, crate::graph::program::TrackRole::Disabled);
             if with_stop {
                 local.shared.playback.store(PlaybackCommand::Play as u8, Ordering::Release);
                 local.consume_transport_requests();
@@ -1459,6 +1413,9 @@ mod bundle_install_tests {
             local.refresh_bundle();
             assert_eq!(offs(&local), vec![(voice, 60)], "停止を挟む: {with_stop}");
             assert!(local.scratch[0].state.active_notes.is_empty());
+            let mut left = Vec::new();
+            heard_by_synth(&mut local).hear(0, 1.0, |v| left.push(v.note_id));
+            assert_eq!(left, vec![99], "楽器が次に受け取る buffer の頭で離す");
         }
     }
 
@@ -1699,13 +1656,11 @@ mod multi_project_tests {
                     &HashMap::new(),
                     &crate::graph::LoadingDevices::new(),
                     48_000,
-                    256,
                     common::protocol::RenderScope::Mix,
                 )
                 .unwrap(),
             ),
             reset_song_scoped_state: false,
-            input_delay_replacements: Vec::new(),
             // 本番 (`project_ctl::publish_bundle`) と同じく song と同じ便で運ぶ。
             scratch_growth: Some(crate::mixer::ScratchGrowth::new(0, song.tracks.len())),
             launcher_growth: Some(crate::launcher::LauncherGrowth::for_song(song)),

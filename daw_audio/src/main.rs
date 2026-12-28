@@ -486,7 +486,7 @@ fn recv_loop_housekeeping(
             .iter()
             .position(|(k, _)| *k == key)
             .map(|i| finished.swap_remove(i).1);
-        ctl.housekeeping(&rl.engine_shared, rl.session_sample_rate, phase_tables, table);
+        ctl.housekeeping(rl.session_sample_rate, phase_tables, table);
     }
 }
 
@@ -714,7 +714,7 @@ async fn recv_loop(
                 };
                 tracing::info!(project = project.0, take = request.take_id, tracks = request.takes.len(), "received StartAudioTakes");
                 let take = rl.rec.start(project, request, rl.session_sample_rate, rl.out_tx.clone());
-                ctl.set_audio_take(take, &rl.engine_shared, rl.session_sample_rate, &phase_tables);
+                ctl.set_audio_take(take, rl.session_sample_rate, &phase_tables);
             }
             // それ以外は全部 project 宛 (`AudioCommand::project` が SSoT)。閉じた
             // タブへの遅延 command は捨てる。
@@ -730,7 +730,6 @@ async fn recv_loop(
                 project_ctl::handle_project_command(
                     ctl,
                     cmd,
-                    &rl.engine_shared,
                     rl.session_sample_rate,
                     &mut rl.cmd_tx,
                     &rl.decode_tx,

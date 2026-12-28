@@ -27,7 +27,6 @@ struct Player {
 fn player(tag: &str, dir: &std::path::Path, song: &Song, latencies: &crate::graph::DeviceLatencies, runners: Option<u32>) -> Player {
     let pid = std::process::id();
     let engine = Arc::new(EngineShared::new());
-    engine.last_buffer_frames.store(N as u32, Ordering::Release);
     let bridge = AudioBridgeHandle::create(&format!("daw01_test_pipe_ab_{tag}_{pid}")).unwrap();
     let (mut cmd_tx, cmd_rx) = EngineCommandSender::channel();
     let (mut project_tx, project_rx) = rtrb::RingBuffer::new(4);
@@ -60,8 +59,8 @@ fn player(tag: &str, dir: &std::path::Path, song: &Song, latencies: &crate::grap
     let phase_tables = ModPhaseTableBuilder::spawn();
     let (decode_tx, decode_rx) = std::sync::mpsc::channel();
     let load = AudioCommand::LoadSong { project: KEY, song: song.clone() };
-    handle_project_command(ctl, load, &engine, SR, &mut cmd_tx, &decode_tx, &phase_tables);
-    ctl.housekeeping(&engine, SR, &phase_tables, None);
+    handle_project_command(ctl, load, SR, &mut cmd_tx, &decode_tx, &phase_tables);
+    ctl.housekeeping(SR, &phase_tables, None);
     let shared = Arc::clone(&ctl.shared);
     Player {
         dev,

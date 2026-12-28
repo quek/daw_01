@@ -418,13 +418,11 @@ fn bundle(song: &Arc<Song>, refs: &Arc<PluginRefs>) -> RtBundle {
                 &crate::graph::DeviceLatencies::new(),
                 &crate::graph::LoadingDevices::new(),
                 SR,
-                FRAMES as u32,
                 common::protocol::RenderScope::Mix,
             )
             .unwrap(),
         ),
         reset_song_scoped_state: false,
-        input_delay_replacements: Vec::new(),
         scratch_growth: Some(crate::mixer::ScratchGrowth::new(0, song.tracks.len())),
         launcher_growth: Some(crate::launcher::LauncherGrowth::for_song(song)),
         plane: None,
@@ -627,7 +625,6 @@ fn 窓の外の_project_は今までどおり扱う() {
     live.callback();
     assert!(live.dev.any_rolling() && live.dev.any_playing(), "再生中の project を止まっているとみなした");
     assert!(live.dev.master_l[0] != 0.0 && live.dev.master_r[0] != 0.0, "project の音がデバイスの出力に出ない");
-    assert_eq!(live.dev.shared.last_buffer_frames.load(Ordering::Acquire), FRAMES as u32, "buffer の長さを publish しない");
     // 書き出しの予約中は描かないが、playhead は publish し、コマンドは届く (積まれたまま次の描画を待つ)。
     live.dev.shared.export_running.store(true, Ordering::SeqCst);
     tab.shared.playhead.store(12_345, Ordering::Release);
@@ -821,7 +818,7 @@ fn live_の窓の間に_callback_のスタックを使い回しても_生き残�
 /// 「流す文脈が指す物は進行役のスタックに無い」の検査 (`off_stack`) そのもの: スタックに居る物を残らず名指しする
 /// (debug build)。スタックの範囲の取り方や比較が崩れて黙って素通りする形と、`RenderCtx::referents` の項目が 0 や heap の
 /// 番地にすり替わる形を捕まえる。`Schedule` の `Vec` の中身 5 個 (track の program / delay line / follower / node /
-/// 入力遅延) は型の上で heap なので置けず、残りを全部スタックに置く。
+/// follower の記録) は型の上で heap なので置けず、残りを全部スタックに置く。
 #[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "[\"song\", \"index\", \"scratch\", \"outs\", \"master_midi_a\", \"master_midi_b\", \
@@ -849,7 +846,6 @@ fn 器が進行役のスタックを指したまま流すと_スタックに居�
         &crate::graph::DeviceLatencies::new(),
         &crate::graph::LoadingDevices::new(),
         SR,
-        FRAMES as u32,
         common::protocol::RenderScope::Mix,
     )
     .unwrap();

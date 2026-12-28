@@ -10,18 +10,98 @@
 //! ヒープ確保・ロック・I/O を行わない。Song の配線を歩く判定は RT には置かず、compile 時に
 //! program / schedule へ焼く (`ChainProgram::snapshot_*` r.md #129 §18-B / `SoloTables`)。
 
-use common::model::{Song, Track};
+use std::sync::atomic::Ordering;
 
+use common::model::{Send, Song, Track};
+use common::process_data::MAX_AUX_IN;
+
+use crate::engine::PluginRefs;
 use crate::graph::BufRef;
-use crate::graph::program::{ChainProgram, ChainScratch, ParallelScratch};
-use crate::graph::schedule::MASTER_OWNER;
+use crate::graph::delay_line::{Delay, DelayLine};
+use crate::graph::native::NativeScratch;
+use crate::graph::program::{ChainProgram, ChainScratch, KeyTo, ParallelScratch};
 use crate::mixer::TrackOut;
+
+/// `get(i)` の音を、遅らせてから `put(i, l, r)` へ `n` 個渡す。
+fn pour_from(
+    delay: Option<&mut DelayLine>,
+    n: usize,
+    mut get: impl FnMut(usize) -> (f32, f32),
+    mut put: impl FnMut(usize, f32, f32),
+) {
+    match delay {
+        Some(line) => (0..n).for_each(|i| {
+            let (l, r) = get(i);
+            let (l, r) = line.tick(l, r);
+            put(i, l, r);
+        }),
+        None => (0..n).for_each(|i| {
+            let (l, r) = get(i);
+            put(i, l, r);
+        }),
+    }
+}
+
+/// 読んだ音 `src` を、遅らせてから `put(i, l, r)` へ `n` 個渡す。音が無い (`None`) 間は、無音が来たものとして遅延線を
+/// 進める (止めると、次に鳴らすときに古い音が出る)。
+pub(super) fn pour(
+    src: Option<(&[f32], &[f32])>,
+    delay: Option<&mut DelayLine>,
+    n: usize,
+    put: impl FnMut(usize, f32, f32),
+) {
+    match (src, delay) {
+        (Some((l, r)), delay) => {
+            let n = n.min(l.len()).min(r.len());
+            let (l, r) = (&l[..n], &r[..n]);
+            pour_from(delay, n, |i| (l[i], r[i]), put);
+        }
+        (None, Some(line)) => pour_from(Some(line), n, |_| (0.0, 0.0), put),
+        (None, None) => {}
+    }
+}
+
+/// `src` を、遅らせてから `(dst_l, dst_r)` へ足す。
+pub(super) fn pour_into((dst_l, dst_r): (&mut [f32], &mut [f32]), src: Option<(&[f32], &[f32])>, delay: Option<&mut DelayLine>) {
+    pour(src, delay, dst_l.len().min(dst_r.len()), |i, l, r| {
+        dst_l[i] += l;
+        dst_r[i] += r;
+    });
+}
+
+/// 鍵 (サイドチェイン) `src` を、遅らせてから device の受け口へ届ける。quarantine 中の plugin の pd には触らない
+/// (process が走ったままの可能性がある — poisoning contract) が、遅延線は進める。
+pub(super) fn deliver_key(
+    to: KeyTo,
+    plugin_refs: &PluginRefs,
+    natives: &mut [NativeScratch],
+    src: Option<(&[f32], &[f32])>,
+    delay: Option<&mut DelayLine>,
+    n: usize,
+) {
+    match to {
+        KeyTo::Native { slot } => {
+            if let Some(stage) = natives.get_mut(slot as usize).and_then(|ns| ns.sc.as_mut()) {
+                stage.stage(src, delay, n);
+            }
+        }
+        KeyTo::Plugin { device_id, port } => {
+            let port = usize::from(port);
+            let entry = plugin_refs.get(&device_id).filter(|e| port < MAX_AUX_IN && !e.quarantined.load(Ordering::Acquire));
+            let Some(entry) = entry else { return pour(src, delay, n, |_, _, _| {}) };
+            let pd = entry.plugin_ref.data_mut();
+            let [l, r] = &mut pd.buffer_aux_in[port];
+            pour(src, delay, n.min(l.len()), |i, a, b| (l[i], r[i]) = (a, b));
+            pd.aux_in_active[port] = 1;
+        }
+    }
+}
 
 /// Resolve a tap `BufRef` (PostFader / PostFx / PreFx / chain / Parallel) to its
 /// `(L, R)` buffers. Returns `None` for a non-tap `BufRef` or out-of-range
 /// track. docs/plan_modulation_followups.md §1. RT-safe (pure slicing).
 ///
-/// 読み元は `scratch(track index)` / `program(owner、master は [`MASTER_OWNER`])` で引く (並列実行器は手ごとに
+/// 読み元は `scratch(track index)` / `program(owner、master は `MASTER_OWNER`)` で引く (並列実行器は手ごとに
 /// 読む資源だけを借りる — `graph::step::RenderCtx`)。
 pub(super) fn resolve_tap<'a>(
     src: BufRef,
@@ -47,7 +127,7 @@ pub(super) fn scratch_tap_track(src: BufRef) -> Option<u32> {
 }
 
 /// tap の読み元が program の scratch (chain / Parallel) なら、その program の持ち主
-/// (song-track index か [`MASTER_OWNER`])。scratch 系 / tap でない `BufRef` は `None`。
+/// (song-track index か `MASTER_OWNER`)。scratch 系 / tap でない `BufRef` は `None`。
 pub(super) fn program_tap_owner(src: BufRef) -> Option<u32> {
     match src {
         BufRef::ChainPostFx { owner, .. }
@@ -100,94 +180,62 @@ pub(super) fn resolve_program_tap<'a>(
     })
 }
 
-/// Sum the listed source scratches into `target` (= scratch `target_idx`, used to
-/// feed group buses with their children). Clears the target first so
-/// stale samples from a previous buffer don't leak. `scratch(i)` は src の scratch を引く
-/// (`target_idx` 自身は引かない)。
-pub(super) fn mix_into<'a>(
-    target: &mut TrackOut,
-    target_idx: u32,
-    srcs: &[(BufRef, f32)],
-    n: usize,
-    // `true` clears `dst` first (normal group / return Mix). `false`
-    // accumulates on top of whatever is already there (パラアウト
-    // group-with-instrument: keep the instrument's own main output written by
-    // the pass-1 prefix before summing the children).
-    clear: bool,
-    scratch: impl Fn(u32) -> Option<&'a TrackOut>,
+/// 合流: トラックの出口 `srcs` を、それぞれ遅らせてから `(dst_l, dst_r)` へ足す。ミュートも、フェーダーと同じく
+/// 遅らせる前の音に掛かる。
+pub(super) fn mix_tracks<'a>(
+    srcs: &[(u32, Option<Delay>)],
+    (dst_l, dst_r): (&mut [f32], &mut [f32]),
+    out: impl Fn(u32) -> Option<&'a TrackOut>,
+    line: impl Fn(Option<Delay>) -> Option<&'a mut DelayLine>,
 ) {
-    let n = n.min(target.track_l.len()).min(target.track_r.len());
-    if clear {
-        target.track_l[..n].fill(0.0);
-        target.track_r[..n].fill(0.0);
-    }
-    for (src, gain) in srcs {
-        let BufRef::TrackScratch(s_idx) = *src else {
-            continue;
-        };
-        if s_idx == target_idx {
-            continue;
-        }
-        let Some(s_scratch) = scratch(s_idx) else {
-            continue;
-        };
-        if s_scratch.effective_mute {
-            continue;
-        }
-        let g = *gain;
-        for i in 0..n {
-            target.track_l[i] += s_scratch.track_l[i] * g;
-            target.track_r[i] += s_scratch.track_r[i] * g;
-        }
+    for &(track, delay) in srcs {
+        let Some(s) = out(track) else { continue };
+        let src = (!s.effective_mute).then_some((s.track_l.as_slice(), s.track_r.as_slice()));
+        pour_into((&mut *dst_l, &mut *dst_r), src, line(delay));
     }
 }
 
-/// Sum each non-muted source scratch (with its routing gain) into the
-/// master bus. The master buffers are zeroed earlier in the render so
-/// this is `+=` style accumulation.
-pub(super) fn mix_into_master<'a>(
-    srcs: &[(BufRef, f32)],
-    master_l: &mut [f32],
-    master_r: &mut [f32],
-    n: usize,
-    scratch: impl Fn(u32) -> Option<&'a TrackOut>,
-) {
-    let n = n.min(master_l.len()).min(master_r.len());
-    for (src, gain) in srcs {
-        let BufRef::TrackScratch(s_idx) = src else {
-            continue;
-        };
-        let Some(s_scratch) = scratch(*s_idx) else {
-            continue;
-        };
-        if s_scratch.effective_mute {
-            continue;
-        }
-        let g = *gain;
-        for i in 0..n {
-            master_l[i] += s_scratch.track_l[i] * g;
-            master_r[i] += s_scratch.track_r[i] * g;
-        }
-    }
+/// この buffer で鳴らす送り (`song.tracks[src_track_idx]` の安定 id `send_id`) と、その送り元のトラック。
+fn audible_send<'a>(
+    song: &'a Song,
+    index: &common::song_index::SongIndex,
+    (src_track_idx, send_id): (u32, u32),
+    dst_idx: u32,
+    any_solo: bool,
+    src_contributor_soloed: bool,
+) -> Option<(&'a Track, &'a Send)> {
+    let track = song.tracks.get(src_track_idx as usize)?;
+    // v29: stable `Send::id` で live lookup (song と同じ便の索引で引く)。 positional index は schedule に
+    // 焼き込まれない。An explicit mute on the source always silences its sends.
+    let send = index.send(song, src_track_idx as usize, send_id).filter(|s| s.enabled && !track.muted)?;
+    // Solo handling. Soloing a track should let you hear ONLY it and its
+    // sends — other tracks' sends must NOT leak into a shared return. So
+    // under solo a send flows only if its SOURCE is solo-audible (soloed,
+    // or kept alive by a soloed child / send), OR the DESTINATION return is
+    // itself explicitly soloed (you soloed the return to audition
+    // everything routed to it). The source keeps its signal (see
+    // process_track_owned), so the soloed-return audition still works.
+    let dest_soloed = || song.tracks.get(dst_idx as usize).is_some_and(|d| d.solo);
+    (!any_solo || track.solo || src_contributor_soloed || dest_soloed()).then_some((track, send))
 }
 
 /// Accumulate one aux send into a return / bus scratch.
 ///
-/// Reads `src_scratch`'s post-fader (`track_l/r`) or pre-fader
-/// (`pre_fader_l/r`) buffer, scales it by the **live** send gain of
+/// Takes `src` (the source track's post- or pre-fader buffer), scales it by the **live** send gain of
 /// the send with stable id `send_id` on `song.tracks[src_track_idx]` —
 /// sampled per-sample from a `SendGain` automation lane when present (and
 /// not being recorded), otherwise the constant `send.gain` — and adds it
 /// into `dst_scratch.track_l/r` (`+=`, no clear; `dst_idx` = その track index). A disabled send or a
-/// muted source contributes nothing (Ableton: mute silences sends). The
+/// muted source contributes nothing (Ableton: mute silences sends、[`audible_send`]). The
 /// gain is read live, never baked into the schedule, so knob drags and
-/// `SendGain` automation apply without recompiling.
+/// `SendGain` automation apply without recompiling. gain は送り元の音に掛けてから `delay` で遅らせる (遅らせた後に
+/// 掛けると、カーブが音より先に動く)。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn mix_send_into(
     dst_scratch: &mut TrackOut,
     dst_idx: u32,
-    src_scratch: &TrackOut,
-    pre_fader: bool,
+    src: (&[f32], &[f32]),
+    delay: Option<&mut DelayLine>,
     song: &Song,
     // `song` と同じ snapshot の索引 (send と SendGain の lane を引く)。
     index: &common::song_index::SongIndex,
@@ -210,34 +258,16 @@ pub(super) fn mix_send_into(
 ) {
     use common::model::{AutomationTarget, TrackBuiltinParam};
 
-    let Some(track) = song.tracks.get(src_track_idx as usize) else {
-        return;
+    let src = (&src.0[..n], &src.1[..n]);
+    let (dst_l, dst_r) = (&mut dst_scratch.track_l[..n], &mut dst_scratch.track_r[..n]);
+    let send = audible_send(song, index, (src_track_idx, send_id), dst_idx, any_solo, src_contributor_soloed);
+    let Some((track, send)) = send else {
+        return pour_into((dst_l, dst_r), None, delay);
     };
-    // v29: stable `Send::id` で live lookup (song と同じ便の索引で引く)。 positional index は schedule に
-    // 焼き込まれない。
-    let Some(send) = index.send(song, src_track_idx as usize, send_id) else {
-        return;
+    let mut add = |i: usize, l: f32, r: f32| {
+        dst_l[i] += l;
+        dst_r[i] += r;
     };
-    if !send.enabled {
-        return;
-    }
-    // An explicit mute on the source always silences its sends.
-    if track.muted {
-        return;
-    }
-    // Solo handling. Soloing a track should let you hear ONLY it and its
-    // sends — other tracks' sends must NOT leak into a shared return. So
-    // under solo a send flows only if its SOURCE is solo-audible (soloed,
-    // or kept alive by a soloed child / send), OR the DESTINATION return is
-    // itself explicitly soloed (you soloed the return to audition
-    // everything routed to it). The source keeps its signal (see
-    // process_track_owned), so the soloed-return audition still works.
-    if any_solo {
-        let dest_soloed = song.tracks.get(dst_idx as usize).is_some_and(|d| d.solo);
-        if !dest_soloed && !track.solo && !src_contributor_soloed {
-            return;
-        }
-    }
 
     // Pick this send's `SendGain` automation lane, unless it is currently
     // being recorded (then the live knob value is heard, mirroring the
@@ -259,17 +289,6 @@ pub(super) fn mix_send_into(
     };
     let const_gain = send.gain;
 
-    let (src_l, src_r) = if pre_fader {
-        (&src_scratch.pre_fader_l, &src_scratch.pre_fader_r)
-    } else {
-        (&src_scratch.track_l, &src_scratch.track_r)
-    };
-    let n = n
-        .min(src_l.len())
-        .min(src_r.len())
-        .min(dst_scratch.track_l.len())
-        .min(dst_scratch.track_r.len());
-
     if let (Some(lane), true) = (lane, beats_per_frame > 0.0) {
         // この行の供給元 (アレンジ / セル / 停止) を 1 度だけ解く。行はその lane id の (並びで先頭の) lane の席。
         let lane_row = index
@@ -277,20 +296,17 @@ pub(super) fn mix_send_into(
             .lane_by_id(lane.lane.id)
             .map_or(crate::launcher::RowTimeSource::default(), |view| rows.lane(view.pos));
         let mut reader = common::automation::LaneReader::new(lane.lane, &song.clip_contents);
-        for i in 0..n {
+        let gained = |i: usize| {
             // `fill_track_param_ramps` / `fill_pd_param_events` と同じ積分済み
             // anchor + per-frame 増分 (M5 の beat-domain 統一)。
             let beat = playhead_beats + i as f64 * beats_per_frame;
             #[allow(clippy::cast_possible_truncation)]
             let phase = crate::launcher::render::phase_at_frame(lane_row, i as u32);
             let g = crate::launcher::render::read_lane(&mut reader, lane, phase, beat) as f32;
-            dst_scratch.track_l[i] += src_l[i] * g;
-            dst_scratch.track_r[i] += src_r[i] * g;
-        }
+            (src.0[i] * g, src.1[i] * g)
+        };
+        pour_from(delay, n, gained, &mut add);
     } else {
-        for i in 0..n {
-            dst_scratch.track_l[i] += src_l[i] * const_gain;
-            dst_scratch.track_r[i] += src_r[i] * const_gain;
-        }
+        pour_from(delay, n, |i| (src.0[i] * const_gain, src.1[i] * const_gain), &mut add);
     }
 }

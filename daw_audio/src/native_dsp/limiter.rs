@@ -237,7 +237,7 @@ impl MasterLimiterState {
         if (self.cached_look_sr - sample_rate).abs() < f32::EPSILON {
             return;
         }
-        // 長さは PDC 会計 (`compile/pdc.rs` の `master_output_latency`) と **同じ式**から取る
+        // 長さは 全体の遅れの会計 (`compile_schedule`) と **同じ式**から取る
         // — ここだけ丸め方が違うと、書き出しの窓ずらしと実際の遅延が 1 サンプルずれる。
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let len = (limiter_lookahead_samples(sample_rate as u32) as usize).clamp(1, LOOKAHEAD_CAPACITY);

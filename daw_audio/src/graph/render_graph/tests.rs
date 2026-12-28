@@ -1,8 +1,11 @@
 use super::*;
+use crate::graph::program::KeyTo;
 use crate::graph::{DeviceLatencies, LoadingDevices, compile_schedule};
+use std::collections::HashMap;
+
 use common::model::{
-    AudioTap, AuxInputRoute, AuxOutputRoute, FollowerConfig, ModSource, ModSourceKind, NativeDevice, NativeKind,
-    PluginInstance, Send, SendMode, TapPoint, TapSource, Track,
+    AudioTap, AuxInputRoute, AuxOutputRoute, Device, FollowerConfig, ModSource, ModSourceKind, NativeDevice, NativeKind,
+    PluginInstance, Send, SendMode, Song, TapPoint, TapSource, Track,
 };
 use common::plugin_format::PluginFormat;
 use common::protocol::RenderScope;
@@ -35,12 +38,11 @@ fn comp_with_sc(id: u64, tap: AudioTap) -> Device {
     Device::Native(NativeDevice { aux_input: Some(AuxInputRoute { tap }), ..NativeDevice::new_added(NativeKind::Comp, id, 1) })
 }
 
-/// 旧 pass 2 の op を一通り含む曲:
+/// `Schedule::nodes` の op を一通り含む曲:
 ///
 /// - G2 (group) ⊃ { G1 (group) ⊃ { A, B (latency 付き plugin → A に PDC) }, C }
-/// - G1 の Comp は C の PostFader をサイドチェインに読む (pass 2 の consumer)
-/// - D は Comp で G1 の PostFader を読み (pass 1 の consumer の staging)、plugin で A の PreFx を aux 入力に読む、
-///   R1 へ post / pre fader の send を出す
+/// - G1 の Comp は C の PostFader をサイドチェインに読む
+/// - D は Comp で G1 の PostFader を、plugin で A の PreFx を aux 入力に読み、R1 へ post / pre fader の send を出す
 /// - C の plugin の aux 出力が R1 へ流れる (パラアウト)
 /// - R1 (return) の出力を envelope follower が聴く
 fn busy_song() -> (Song, DeviceLatencies) {
@@ -115,12 +117,12 @@ fn reachability(g: &RenderGraph) -> Vec<Vec<bool>> {
 #[test]
 fn 資源が衝突する手の組は直列トレースと同じ順に並ぶ() {
     let (song, lat) = busy_song();
-    let sched = compile_schedule(&song, &lat, &LoadingDevices::new(), 48_000, 256, RenderScope::Mix).expect("compile");
+    let sched = compile_schedule(&song, &lat, &LoadingDevices::new(), 48_000, RenderScope::Mix).expect("compile");
     let g = &sched.graph;
     let kinds = |pred: fn(&NodeOp) -> bool| sched.nodes.iter().filter(|op| pred(op)).count();
-    assert!(kinds(|op| matches!(op, NodeOp::ApplyDelay { .. })) > 0, "前提: PDC");
-    assert!(kinds(|op| matches!(op, NodeOp::SidechainTap { .. })) > 0, "前提: plugin の SC");
-    assert!(kinds(|op| matches!(op, NodeOp::NativeSidechainTap { .. })) >= 2, "前提: 内蔵 device の SC");
+    assert!(kinds(|op| matches!(op, NodeOp::Mix { srcs, .. } if srcs.iter().any(|(_, d)| d.is_some()))) > 0, "前提: PDC");
+    assert!(kinds(|op| matches!(op, NodeOp::Key { to: KeyTo::Plugin { .. }, .. })) > 0, "前提: plugin の SC");
+    assert!(kinds(|op| matches!(op, NodeOp::Key { to: KeyTo::Native { .. }, .. })) >= 2, "前提: 内蔵 device の SC");
     assert!(kinds(|op| matches!(op, NodeOp::ParallelOutTap { .. })) > 0, "前提: パラアウト");
     assert!(kinds(|op| matches!(op, NodeOp::MixSend { .. })) >= 2, "前提: send");
     assert!(kinds(|op| matches!(op, NodeOp::EnvelopeFollow { .. })) > 0, "前提: follower");
@@ -137,7 +139,7 @@ fn 資源が衝突する手の組は直列トレースと同じ順に並ぶ() {
     }
     assert!(job_of.iter().all(|&j| j != u32::MAX), "job に入っていない手がある");
 
-    let res = Resources::new(&song);
+    let res = Resources { n: song.tracks.len() };
     let reach = reachability(g);
     let (mut r1, mut w1, mut r2, mut w2) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut conflicts = 0;
@@ -157,12 +159,12 @@ fn 資源が衝突する手の組は直列トレースと同じ順に並ぶ() {
     assert!(conflicts > 20, "衝突の検査が空振りしている: {conflicts}");
 }
 
-/// **並列にできるものは並列に並ぶ**: 依存の無い bus (G1 と R1) の chain は、互いに辿り着けない別の job に入る
-/// (= 同時に走れる)。重い leaf (B) の処理も、無関係な return (R1) の開始を待たせない。
+/// **並列にできるものは並列に並ぶ**: 依存の無い bus (G2 と R1) の chain は、互いに辿り着けない別の job に入る
+/// (= 同時に走れる)。重い leaf (D) の処理も、無関係な group (G2) の開始を待たせない。鍵を受けるトラックは、鍵の音を待つ。
 #[test]
 fn 依存の無い_bus_同士は別々の_job_で同時に走れる() {
     let (song, lat) = busy_song();
-    let sched = compile_schedule(&song, &lat, &LoadingDevices::new(), 48_000, 256, RenderScope::Mix).expect("compile");
+    let sched = compile_schedule(&song, &lat, &LoadingDevices::new(), 48_000, RenderScope::Mix).expect("compile");
     let g = &sched.graph;
     let job_with = |want: Step| (0..g.job_count() as u32).find(|&j| g.steps(j).contains(&want)).expect("job");
     let group_fx = |track_idx: u32| {
@@ -174,11 +176,12 @@ fn 依存の無い_bus_同士は別々の_job_で同時に走れる() {
         job_with(Step::Node(k as u32))
     };
     let reach = reachability(g);
-    let (g1, r1, b) = (group_fx(4), group_fx(6), job_with(Step::Process(1)));
-    assert!(!reach[g1 as usize][r1 as usize] && !reach[r1 as usize][g1 as usize], "G1 と R1 が直列化されている");
-    assert!(!reach[b as usize][r1 as usize], "leaf B が R1 を待たせている");
+    let (g1, g2, r1, d) = (group_fx(4), group_fx(5), group_fx(6), job_with(Step::Process(3)));
+    assert!(!reach[g2 as usize][r1 as usize] && !reach[r1 as usize][g2 as usize], "G2 と R1 が直列化されている");
+    assert!(!reach[d as usize][g2 as usize], "leaf D が G2 を待たせている");
+    assert!(reach[g1 as usize][d as usize], "D が鍵の G1 より先に走る");
     let has_pred = |j: u32| (0..g.job_count() as u32).any(|i| i != j && g.succs_of(i).contains(&j));
-    assert!((0..song.tracks.len() as u32).all(|t| !has_pred(job_with(Step::Process(t)))), "track 本体は全部最初から走れる");
+    assert!((0..3).all(|t| !has_pred(job_with(Step::Process(t)))), "鍵を受けないトラックは最初から走れる");
 }
 
 /// `reset` → `finish` の順に、手元の待ち行列で `blocks` 個のブロックを重ねて流す。戻り値 = 走った順の `(ブロック, job)`。
@@ -207,7 +210,7 @@ fn run_blocks(g: &RenderGraph, blocks: usize, newest: bool) -> Vec<(usize, u32)>
 fn 重ねて流しても全_job_を辺の順に_1_回ずつ流す() {
     const BLOCKS: usize = 5;
     let (song, lat) = busy_song();
-    let sched = compile_schedule(&song, &lat, &LoadingDevices::new(), 48_000, 256, RenderScope::Mix).expect("compile");
+    let sched = compile_schedule(&song, &lat, &LoadingDevices::new(), 48_000, RenderScope::Mix).expect("compile");
     let g = &sched.graph;
     for newest in [false, true] {
         let order = run_blocks(g, BLOCKS, newest);
@@ -233,7 +236,7 @@ fn 重ねて流しても全_job_を辺の順に_1_回ずつ流す() {
 #[test]
 fn 同じトラックの処理はブロックをまたいで順に走る() {
     let (song, lat) = busy_song();
-    let sched = compile_schedule(&song, &lat, &LoadingDevices::new(), 48_000, 256, RenderScope::Mix).expect("compile");
+    let sched = compile_schedule(&song, &lat, &LoadingDevices::new(), 48_000, RenderScope::Mix).expect("compile");
     let g = &sched.graph;
     let order = run_blocks(g, 4, true);
     for t in 0..song.tracks.len() as u32 {

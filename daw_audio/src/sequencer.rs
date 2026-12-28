@@ -17,13 +17,13 @@ use crate::pitch_map::PitchMap;
 /// 鍵と同じ値、r.md #75) で、同時に鳴っている音と重なるときだけ台帳が別の id を振る
 /// (r.md #132、`note_ledger` の module doc)。 talk の読み上げトリガは台帳を通らず
 /// `talk_event_id` を運ぶ。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum NoteTransition {
     On { note_id: u32, key: u8, velocity: f64 },
     Off { note_id: u32, key: u8 },
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimedNoteEvent {
     pub time: u32,
     pub event: NoteTransition,

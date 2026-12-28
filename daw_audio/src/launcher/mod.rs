@@ -346,7 +346,7 @@ fn next_break(phase: RowPhase, eff: f64, beats_per_frame: f64, cursor: u32, to: 
 ///
 /// 添字は **その buffer 限りの並び** (`song.tracks` の順 → 各トラックの
 /// `automation_lanes` の順)。プロセス境界も永続参照も跨がないので positional で
-/// よい (`Schedule::input_delay_per_track` と同じ扱い)。GUI へ渡る側
+/// よい (`Schedule::track_programs` と同じ扱い)。GUI へ渡る側
 /// (`common::audio_bridge`) は安定 id を使う。
 #[derive(Debug, Default)]
 pub struct RowSourceTable {

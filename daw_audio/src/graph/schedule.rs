@@ -1,8 +1,8 @@
 //! Schedule + NodeOp + BufRef.
 //!
 //! A `Schedule` is the compiled execution plan that the audio thread
-//! steps through every buffer. It owns its delay-line ring buffers and
-//! its port-buffer pool so the RT path never allocates.
+//! steps through every buffer. It owns its delay lines and the device
+//! programs' scratch so the RT path never allocates.
 //!
 //! v29 (`docs/plan_arch_refactor.md` §1): plugin を参照する op は
 //! `(track, device_index)` の positional key ではなく **安定 device id**
@@ -11,30 +11,32 @@
 
 use std::collections::HashMap;
 
-use super::delay_line::DelayLine;
-use super::program::ChainProgram;
+use common::model::SendMode;
+
+use super::delay_line::{Delay, DelayLine};
+use super::program::{ChainProgram, KeyTo};
 use super::render_graph::BLOCK_SLOTS;
 
 /// Reference to a stereo audio buffer.
 ///
 /// `BufRef` is the only way `NodeOp` describes inputs and outputs; the
 /// schedule executor resolves it to a concrete buffer (per-track scratch,
-/// the master bus, the port pool, or a plugin's aux output port).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// the master bus, or a snapshot inside a `ChainProgram`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BufRef {
-    /// A track's post-fader scratch buffer (`mixer::TrackScratch`).
-    /// Indexed by song-track index. PR1 only uses these.
+    /// A track's post-fader buffer (`mixer::TrackOut::track_l/r`).
+    /// Indexed by song-track index.
     TrackScratch(u32),
     /// The master bus output.
     Master,
     /// A track's **pre-fader** scratch (after its fx chain, before the
     /// volume / pan strip). Written by `ProcessTrack` / `ProcessGroupFx`
-    /// and read by a `MixSend` whose send `mode == PreFader`. Indexed by
-    /// song-track index, parallel to `TrackScratch`.
+    /// and read by a pre-fader `MixSend` and by keys / followers tapping
+    /// `TapPoint::PostFx`. Indexed by song-track index.
     PreFaderScratch(u32),
     /// A track's **pre-FX** scratch (after the instrument, before the
     /// first FX: `ChainProgram::pre_fx_op`). Captured by `ProcessTrack` /
-    /// `ProcessGroupFx` (`execute::run_track_chain`), and read by a `SidechainTap` / `EnvelopeFollow` whose tap
+    /// `ProcessGroupFx` (`execute::run_track_chain`), and read by a key / `EnvelopeFollow` whose tap
     /// point is `TapPoint::PreFx`. Indexed by song-track index, parallel to
     /// `TrackScratch`. docs/plan_modulation_followups.md §1.
     PreFxScratch(u32),
@@ -52,109 +54,47 @@ pub enum BufRef {
 /// `BufRef::Chain* { owner }` / `ParallelInput { owner }` で master program を指す sentinel。
 pub const MASTER_OWNER: u32 = u32::MAX;
 
-/// A unit of work in a `Schedule`. The RT thread iterates `Schedule::nodes`
-/// in order and dispatches each variant; the audio worker pool fans
-/// `ProcessTrack` / `ProcessGroupFx` ops out across cores.
+/// A unit of work in a `Schedule`。`Schedule::nodes` は依存の順に並んでいて、その順に回せば 1 ブロックが描ける
+/// (並列実行は [`super::render_graph`] が同じ並びから辺を作る)。
+///
+/// 音を合流させる / 届ける op の `delay` = 一番遅い相手に揃えるために、読んだ音を遅らせる量
+/// (`compile::wires` が位置から決める)。読み元の器そのものは書き換えない。
 #[derive(Debug, Clone)]
 pub enum NodeOp {
-    /// Run the full per-track pipeline (sequencer → MIDI FX →
-    /// instrument / vocal → audio FX → strip). Output lands in the
-    /// track's scratch (`BufRef::TrackScratch(track_idx)`).
-    ProcessTrack {
-        #[allow(dead_code, reason = "本番の executor は leaf を `Step::Process` で回すので読まない。compile の leaf 判定をテストが観測する")]
-        track_idx: u32,
-    },
+    /// トラックの頭の区間 (`docs/plan_parallel_graph.md` §1): シーケンサ → クリップの音 → device 列
+    /// `[..ChainProgram::head_end]`。leaf はフェーダーまで、楽器兼 group は楽器の段まで。
+    ProcessTrack { track_idx: u32 },
 
-    /// PR2: process a group / return / bus track's audio FX chain on its
-    /// already-summed input scratch, then apply its strip.
-    ///
-    /// `start_op` = the first op index in the track's `ChainProgram` to run.
-    /// `0` for a pure group / return (its whole chain is bus FX). For a
-    /// **パラアウト group-with-instrument** (`docs/plan_paraout.md`) the
-    /// instrument prefix `[0..pass1_end]` already ran in pass 1
-    /// (`process_track_owned`, producing the main signal + aux outputs), so this
-    /// op runs only the suffix FX `[start_op..]` on the summed bus (instrument
-    /// main + children) — that's how "the instrument track's own FX process the
-    /// whole kit" is realised. r.md #110: index は `Track.devices` ではなく展開後の
-    /// op 列 (`ChainProgram::pass1_end`)。
-    ProcessGroupFx { track_idx: u32, start_op: u32 },
+    /// 後ろの区間 (group / return / パラアウト先 / 楽器兼 group): 合流した音に device 列
+    /// `[ChainProgram::head_end..]` とフェーダーを掛ける。
+    ProcessGroupFx { track_idx: u32 },
 
-    /// Mix `srcs` into `dst` with per-source linear gain (clearing `dst`
-    /// first). PR1 emits a single `Mix { dst: Master, ... }` at the end; PR2
-    /// also emits `Mix { dst: TrackScratch(group_idx), ... }` for group inputs.
-    Mix {
-        srcs: Vec<(BufRef, f32)>,
-        dst: BufRef,
-    },
+    /// トラックの出口 `srcs` を `dst` (トラックの器か master のバス) へ足し合わせる。器は先に空にする。
+    Mix { srcs: Vec<(u32, Option<Delay>)>, dst: BufRef },
 
-    /// パラアウト (`docs/plan_paraout.md`): like `Mix` but **accumulates** into
-    /// `dst` instead of clearing it. Used for a group-with-instrument track
-    /// whose own instrument output is already sitting in its scratch (written
-    /// by the pass-1 prefix): the children are summed *on top* of it before the
-    /// suffix FX run. A clearing `Mix` would wipe the instrument's main signal.
-    MixAdditive {
-        srcs: Vec<(BufRef, f32)>,
-        dst: BufRef,
-    },
+    /// 楽器兼 group (`docs/plan_paraout.md`) の合流: 器にある自分の音 (楽器の段の出口) を `own` だけ遅らせ、その上に
+    /// `srcs` を足す。
+    MixAdditive { srcs: Vec<(u32, Option<Delay>)>, dst: u32, own: Option<Delay> },
 
-    /// PR3: apply a PDC delay line to `buf` in place using `delay_lines[line_idx]`
-    /// for `frames` samples of read-out latency.
-    ApplyDelay {
-        buf: BufRef,
-        line_idx: u32,
-        frames: u32,
-    },
+    /// 鍵 (サイドチェイン) を、別の program の device へ届ける (同じ program の中は `ChainOp::Key`)。`owner` = 受ける
+    /// device の持ち主 (song-track index、master は [`MASTER_OWNER`])。受ける区間の手前に積む。読み元が後に鳴る
+    /// (循環する配線・master を読む鍵) ときだけ、前のブロックの音を届ける形に積む (`compile::wires`)。
+    Key { src: BufRef, owner: u32, to: KeyTo, delay: Option<Delay> },
 
-    /// PR4 sidechain: copy `src` into the plugin `device_id`'s
-    /// `aux_in_port` shmem buffer **before** that plugin's `process()` runs.
-    /// v29: `device_id` は安定 id (`PluginInstance::id`) — compile 時に Song
-    /// から焼き込む。engine は `plugin_refs` (device_id keyed) を直接引く。
-    SidechainTap {
-        src: BufRef,
-        device_id: u64,
-        aux_in_port: u8,
-    },
-
-    /// r.md #129: 内蔵 device (Comp / Bus Comp) の外部サイドチェイン。`src` の音を `owner`
-    /// (song-track index、master は [`MASTER_OWNER`]) の program の `natives[native_slot]` の
-    /// 受け皿へ写す (`graph::native::stage_native_sidechain`)。積む位置は plugin の `SidechainTap`
-    /// と同じ (track は process の前、master は master `Mix` の後)。
-    NativeSidechainTap {
-        src: BufRef,
-        owner: u32,
-        native_slot: u32,
-    },
-
-    /// PR4 aux send: accumulate `src` (the source track's post- or
-    /// pre-fader buffer) into `dst` (the destination return / bus track's
-    /// scratch) scaled by the **live, per-sample-ramped** send gain of
+    /// PR4 aux send: accumulate the source track's post- or pre-fader
+    /// buffer (`mode`) into the destination return / bus track `dst` scaled by the **live, per-sample-ramped** send gain of
     /// the send with stable id `send_id` on `song.tracks[src_track_idx]`.
     /// Emitted **after** the dst's clearing `Mix` (so it accumulates on top
     /// of any children) and **before** the dst's `ProcessGroupFx`. The gain
     /// is read live (not baked into the schedule) so knob drags / `SendGain`
     /// automation apply without recompiling, and a disabled send contributes
     /// silence. v29: `send_id` は `Send::id` (安定 id)。
-    MixSend {
-        src: BufRef,
-        dst: BufRef,
-        src_track_idx: u32,
-        send_id: u32,
-    },
+    MixSend { src_track_idx: u32, mode: SendMode, dst: u32, send_id: u32, delay: Option<Delay> },
 
-    /// パラアウト (`docs/plan_paraout.md`): copy the plugin `device_id`'s aux
-    /// **output** port `port` (`pd.buffer_aux_out[port]`, written by
-    /// daw_plugin_host during the source plugin's pass-1 `process()`) **into**
-    /// `dst_track`'s input scratch (`+=`, accumulating after the dst's
-    /// clearing `Mix`). The mirror of `SidechainTap`, but the data flows
-    /// plugin-out → track-in instead of track-out → plugin-in. Emitted
-    /// **before** the dst bus's `ProcessGroupFx` so the dst track's FX process
-    /// the routed signal. Zero latency: the source plugin ran in pass 1, so
-    /// `buffer_aux_out` is settled by the time this post-dispatch op reads it.
-    ParallelOutTap {
-        device_id: u64,
-        port: u8,
-        dst_track: u32,
-    },
+    /// パラアウト (`docs/plan_paraout.md`): `owner` (song-track index か [`MASTER_OWNER`]) の plugin `device_id` が
+    /// aux 出力 `port` (`pd.buffer_aux_out[port]`) に書いた音を、`dst_track` の合流へ足す。plugin が合流より後に
+    /// 鳴る (循環する配線・master の plugin) なら、読むのは前のブロックの音。
+    ParallelOutTap { owner: u32, device_id: u64, port: u8, dst_track: u32, delay: Option<Delay> },
 
     /// docs/plan_modulation.md §3: advance the envelope follower for
     /// `ModSource` at `slot` over `src`'s final scratch. Emitted at the end
@@ -170,30 +110,45 @@ pub enum NodeOp {
     ScopeTap { src: BufRef, device_id: u64 },
 }
 
-/// PDC delay line の stable identity (`docs/plan_arch_refactor.md` §5 D:
-/// schedule 再 compile を跨いだ状態移送のキー)。track は Song 上の安定
-/// `Track::id`。1 track は高々 1 つの clearing `Mix` (親 bus か master) に
-/// しか流れ込まないので、src 側補償は track id 単独で一意。
+impl NodeOp {
+    /// 途中の音を読む op の読み元 (合流するトラックの出口は除く)。
+    #[must_use]
+    pub fn tap(&self) -> Option<BufRef> {
+        match *self {
+            Self::Key { src, .. } | Self::EnvelopeFollow { src, .. } | Self::ScopeTap { src, .. } => Some(src),
+            Self::MixSend { src_track_idx, mode: SendMode::PostFader, .. } => Some(BufRef::TrackScratch(src_track_idx)),
+            Self::MixSend { src_track_idx, mode: SendMode::PreFader, .. } => Some(BufRef::PreFaderScratch(src_track_idx)),
+            Self::ProcessTrack { .. }
+            | Self::ProcessGroupFx { .. }
+            | Self::Mix { .. }
+            | Self::MixAdditive { .. }
+            | Self::ParallelOutTap { .. } => None,
+        }
+    }
+}
+
+/// [`Schedule::delay_lines`] の安定した鍵 (`docs/plan_arch_refactor.md` §5 D: 再 compile を跨ぐ状態移送)。
+/// トラック / 送り / device は Song 上の安定 id。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DelayKey {
-    /// Mix 合流点で低 latency 側 src に入る補償 (`emit_mix_src_alignment`)。
+    /// 合流するトラックの出口 (1 トラックが流れ込む group か master は 1 つ)。
     MixSrc { track_id: u32 },
-    /// パラアウト `MixAdditive` で dst 自身 (instrument main) を子の最大
-    /// latency に揃える補償。
+    /// 楽器兼 group の合流での自分の音。
     MixDst { track_id: u32 },
-    /// r.md #129: pass 2 で走る bus の consumer が読むサイドチェインに、bus の入力 (子 / send の
-    /// 合流) を揃える補償。`ProcessGroupFx` の直前に積む (§8.3.3)。
-    BusScAlign { track_id: u32 },
+    Send { track_id: u32, send_id: u32 },
+    ParallelOut { device_id: u64, port: u8 },
+    /// 別の program から届く鍵 (受ける device と port。内蔵 device の port は 0)。
+    Key { device_id: u64, port: u8 },
 }
 
 /// 測る場所ごとの、曲の位置からの遅れ (samples)。
 #[derive(Debug, Clone, Default)]
 pub struct TapLatency {
-    /// `song.tracks` と同じ並びの、トラックの出口 (合流の遅延補償の手前)。
+    /// `song.tracks` と同じ並びの、トラックの出口。
     pub tracks: Vec<u32>,
     /// 音を通す device の id → その処理位置、可視化 device id → 映す音の読み元 (`NodeOp::ScopeTap::src`)。
     pub devices: HashMap<u64, u32>,
-    /// master の出口 (= `Schedule::master_latency_samples`)。どの場所の遅れもこれ以下。
+    /// master の出口 (= `Schedule::master_latency_samples`)。
     pub master: u32,
 }
 
@@ -210,30 +165,10 @@ pub struct Schedule {
     pub meter_bufs: Vec<(u32, Vec<MeterBuf>)>,
     /// Ordered list of node ops to execute this buffer.
     pub nodes: Vec<NodeOp>,
-    /// PDC delay-line pool (PR3). Indexed by `NodeOp::ApplyDelay::line_idx`.
+    /// PDC delay-line pool (PR3). `nodes` の op の [`Delay::line`] が指す。
     pub delay_lines: Vec<DelayLine>,
     /// `delay_lines` と平行な stable key (§5 D 状態移送用)。
     pub delay_keys: Vec<DelayKey>,
-    /// PR4.5 sidechain plugin-internal alignment: per-track input delay
-    /// in samples, applied **after** vocal/clip render + instrument output
-    /// but **before** the audio FX chain. This brings each track's main
-    /// signal into musical alignment with its sidechain sources, so a
-    /// sidechain plugin sees `main_in` and `aux_in` at the same musical
-    /// time.
-    ///
-    /// Indexed by song track index (parallel to `song.tracks`). Entry `i`
-    /// is `max(source latency + buffer_frames)` over the track's **pass-1**
-    /// sidechain consumers (leaf の全 device / group-with-instrument の prefix、
-    /// plugin の aux 入力と内蔵 device の SC)、or 0 if there are none.
-    /// `+ buffer_frames` は「tap の staging が post-dispatch = 消費が次 buffer」という
-    /// 1-buffer 遅延の補償 (`docs/plan_arch_refactor.md` §5)。pass 2 (bus の
-    /// `ProcessGroupFx`) の consumer はここではなく `ApplyDelay(BusScAlign)` で揃える
-    /// (`docs/plan_rack_native_devices.md` §8.3.3)。
-    ///
-    /// MVP scope: only audio-in+out devices' sidechain is reflected here.
-    /// Instrument sidechain alignment requires delaying MIDI events too
-    /// (out of scope for PR4.5).
-    pub input_delay_per_track: Vec<u32>,
     /// docs/plan_modulation.md §3: per-`ModSource` envelope follower state +
     /// baked coefficients, indexed by slot。`NodeOp::EnvelopeFollow { slot, .. }`
     /// advances `follower_slots[slot].env` each buffer; engine はそれを
@@ -246,9 +181,7 @@ pub struct Schedule {
     /// `follower_slots` と平行な stable `ModSource::id` (§5 D 状態移送用)。
     /// `0` は未採番 sentinel (移送対象外)。
     pub follower_keys: Vec<u32>,
-    /// master **出力** に現れる PDC 遅延量 (samples)。
-    /// = master `Mix` の src の `path_latency` 最大値 (= 全 src がこの値に揃えられる)
-    ///   **＋ master fx chain 上の device が報告している latency の合計**。
+    /// master **出力** に現れる PDC 遅延量 (samples) = master の合流 → fx chain → Limiter の先読みを通った後の位置。
     ///
     /// 言い換えると `master_buffer[P]` に載っているのは曲位置 `P - master_latency_samples`
     /// の音、という写像の遅延量。
@@ -271,8 +204,8 @@ pub struct Schedule {
     /// (`RenderScope::master`、compile 時に焼く)。`false` は全 track の合流をそのまま出力にする (bounce)。
     pub master_stage: bool,
     /// r.md #110 Parallel: track index 順の展開済み device 列 (`docs/plan_parallel.md` §4.1)。
-    /// pass 1 (worker) / pass 2 (`ProcessGroupFx`) の両方がこれを走らせる。
-    /// scratch (Parallel / chain slot、並列 PDC の delay line) も program が所有する。
+    /// `ProcessTrack` / `ProcessGroupFx` の両方がこれを走らせる。
+    /// scratch (Parallel / chain slot、device 列の中の delay line) も program が所有する。
     pub track_programs: Vec<ChainProgram>,
     /// master fx chain の program (`track_id = MASTER_TRACK_ID`)。
     pub master_program: ChainProgram,
@@ -441,7 +374,6 @@ impl Schedule {
             nodes: Vec::new(),
             delay_lines: Vec::new(),
             delay_keys: Vec::new(),
-            input_delay_per_track: Vec::new(),
             follower_slots: Vec::new(),
             follower_hists: Vec::new(),
             follower_keys: Vec::new(),
@@ -461,8 +393,7 @@ impl Schedule {
 
     /// §5 D (plan_arch_refactor): topology 再 compile 時の状態移送。旧
     /// schedule から DelayLine (PDC ring の内容) と FollowerSlot (env) を
-    /// stable key で引き継ぐ。delay 長が変わった line は移送されず
-    /// ゼロ初期化のまま (= リセット)。
+    /// stable key で引き継ぐ。
     ///
     /// **RT thread 上で呼ばれる** (`ProjectRt::install_bundle` の install
     /// 時)。live の走行状態 (ring の音声履歴 / env) は RT だけが持つので、
@@ -490,8 +421,8 @@ impl Schedule {
                 hint = j + 1;
             }
         }
-        // r.md #110: Parallel の並列 PDC ring と chain の tap snapshot は所有 track id →
-        // chain id で移送する (`ChainProgram::adopt_state_from`)。
+        // r.md #110: device 列の中の遅延線と chain の tap snapshot は所有 track id で program を引いて移送する
+        // (`ChainProgram::adopt_state_from`)。
         hint = 0;
         for p in &mut self.track_programs {
             let found = old.state_keys.programs.find_near_by(p.track_id, hint, |j| old.track_programs.get(j).map(|o| o.track_id));
@@ -504,7 +435,7 @@ impl Schedule {
     }
 
     /// [`Self::adopt_state_from`] の鍵の索引を作る (off-thread、schedule を組み終えた後。program の分は
-    /// `build_program` が作っている)。
+    /// `ChainProgram::finish` が作っている)。
     pub fn index_state_keys(&mut self) {
         self.state_keys = ScheduleKeys {
             delay: KeyIndex::build(self.delay_keys.iter().copied()),

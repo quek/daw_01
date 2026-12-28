@@ -5,6 +5,7 @@
 > - **r.md の番号は再利用されている。** コミット `76837672` と `scripts/arch_lint_baseline.txt:114` にある「r.md #129」は旧項目（プロジェクトタブ、`docs/plan_project_tabs.md`）を指し、本書の #129 とは別物。
 > - 本書は `docs/plan_rack_native_devices.md` の正本。置き換える既存の決定は §16 に列挙する。
 > - 「（未実行）」はコードを読んで導いた結論で、実行による確認はしていない。
+> - サイドチェインと遅延補正は 2026-12-28 に作り直した（§8.3.3）。本文の `SidechainTap` / `NativeSidechainTap` / `OwnPreFx` / `ApplyDelay` / `BusScAlign` / `master_output_latency` / pass 1 / pass 2 は、書いた当時の名前。
 > - 作業単位の略号: S0 / S1a / S1b / S1c / F / E / A / C / M / R / 統合（§19）。
 
 ---
@@ -99,8 +100,8 @@
 
 [daw_audio 1 buffer]
   compile (off-RT): ChainOp::Native{device_id, native_slot} + NativeScratch(DSP / SC 受け皿 / Listen 受け皿)
-                    NodeOp::NativeSidechainTap / ApplyDelay(BusScAlign) / master_limiter_latency を焼く
-  RT: pass1 leaf program → pass2 [SC staging → BusScAlign → group program] → master program(組み込み Bus/Tone + fx)
+                    NodeOp::Key (サイドチェインの鍵、遅延つき) / master_limiter_latency を焼く
+  RT: 依存グラフの順に [鍵 → track / group program] → master program(組み込み Bus/Tone + fx)
       → master_gain → MasterLimiter → publish_meters(peak + native GR 面 + limiter GR) / device scope ring
 
 [GUI poller] read_native_meters → TrackPeaksTick{native_gr, master_limiter_gr_db}
@@ -1132,49 +1133,9 @@ impl MasterLimiterState {
    - `snapshot_post_fx = any_tap_at(song, id, PostFx) || sends に PreFader がある`
    - `any_tap_at` は RT（mix.rs:73-88）から compile へ移し、`all_aux_consumers()` で走査する。
 
-#### 8.3.3 SC 会計（`graph/compile/sidechain.rs`）
+#### 8.3.3 SC 会計
 
-**consumer の列挙**
-- common の `aux_consumers(devices, lanes, routings)`（§5.9）が、plugin と native を同じ `AuxConsumer` として信号順に出す。`inactive` なもの（plugin は bypassed、native は `!can_activate`）は数えない。
-- 次の 5 つの走査をこれに置き換える:
-  - `collect_chain_taps`（旧 :97-115、`!p.bypassed` → `!c.inactive`）
-  - 依存辺（旧 :305-337 → `TrackDeps`）
-  - `compute_input_delays`（旧 :737-767）
-  - `compute_path_latency` の SC ループ（旧 :1061-1065）
-  - `emit_sidechain_taps`（旧 `emit_aux_input_taps` :873-915）
-
-**consumer が走る pass で lag を決める**（既存の穴 §18-L を塞ぐ）
-
-```rust
-enum ScPass { Pass1, Pass2 }
-fn consumer_pass(bus: bool, split: Option<u32>, top_index: u32) -> ScPass {
-    // leaf は全部 pass 1。group-with-instrument は prefix (top_index < split) が pass 1。
-    // それ以外の bus (group / return / パラアウト先 / GWI の suffix) は pass 2。
-    if !bus || split.is_some_and(|s| top_index < s) { ScPass::Pass1 } else { ScPass::Pass2 }
-}
-// lag(consumer) = Pass1 → buffer_frames (post-dispatch staging を次 buffer で消費)、Pass2 → 0
-```
-
-| 値 | 式 | 適用先 |
-|---|---|---|
-| `input_delay_per_track[i]`（pass 1 用） | pass 1 consumer の `src_latency + buffer_frames` の最大。自トラックの source は除く（現行の規則） | 既存の execute.rs:308-314（変更なし） |
-| `bus_sc_delay[i]`（pass 2 用） | `max(0, pass2 consumer の src_latency の最大 − non_sc_input(i))`。`non_sc_input(i) = max(group_input, send_input)` | 下の `ApplyDelay` |
-| `compute_path_latency` の `sidechain_input` | 上と同じ consumer ごとの lag で計算する（式の形は現行のまま） | — |
-
-2 つの遅延を掛けた後の実際の入力 latency は `max(non_sc, sc)` に一致するので、申告値と実際の値が揃う。
-
-**tap の emit と pass 2 の遅延補償**
-- `emit_sidechain_taps(chain, owner_track_id, program: &mut BuiltProgram, owner_idx, lanes, routings, id_to_idx, chains, nodes)`
-  - **Plugin**: 既存の `NodeOp::SidechainTap { src, device_id, aux_in_port }`。
-  - **Native**: 次の 4 条件がすべて満たされるときだけ `NodeOp::NativeSidechainTap { src, owner: owner_idx, native_slot }` を push し、同じ場所で `natives[slot].sc_mode = Staged; sc = Some(ScStage::new())`（off-RT で確保）を設定する。
-    1. `accepts_sidechain`
-    2. source が自トラックではない
-    3. `tap_bufref_for` で解決できる
-    4. `program.native_slots` に id がある（bypass 中の Parallel の中の native には op が無い: program_build.rs:146）
-  - tap を出す位置は plugin と同じ。track は ProcessTrack / ProcessGroupFx の前（compile.rs:387）、master は master Mix の後（:490）。
-- PDC で ops を組み直すループ（compile.rs:584-637）で `NodeOp::ProcessGroupFx { track_idx, .. }` に当たり、`bus_sc_delay[track_idx] > 0` なら、その直前に `ApplyDelay { buf: TrackScratch(track_idx), line_idx, frames }` を積む。
-  - `delay_keys` には `DelayKey::BusScAlign { track_id }`（schedule.rs:165-172 に新設）を積む。
-  - 実行は既存の `ApplyDelay` の arm（execute.rs:620-644）。`run_group_fx_chain` の pre-FX snapshot はその後に取られるので、`OwnPreFx` も揃う。
+2026-12-28 に作り直した。規則は `daw_audio/src/graph/compile/wires.rs` の module doc、鍵の op は `NodeOp::Key`（別の program から）と `ChainOp::Key`（同じ program の中）。
 
 #### 8.3.4 Schedule（schedule.rs:179-247）
 
@@ -2350,7 +2311,7 @@ state/project.rs:462, :595, :630, :634, :960, :984, :991, :992 / handler/devices
 | T11 | `SetNativeDevice`: NaN・範囲外は丸める / 種類違いの params は何もしない / master fx chain の device にも届く |
 | T12 | `make test-rt`（`cargo test -p daw_audio --features rt-assert`）: natives を含む `run_chain_program`（Staged / OwnPreFx / crossfade / Listen / scope）、`stage_native_sidechain`、`publish_meters`、PreFx tap を持つ track の `process_track_owned`、`render_buffer` の見出し同期で確保・解放 0 |
 | T13 | v38 fixture → op 列: 通常 `[P…, N(comp), N(eq)]`、GWI の組み込みは `pass1_end` より後、master `[N(bus), N(tone), P…]`、`master_limiter_latency` は旧 `limiter.on` と一致 |
-| T14 | return R の native comp の SC 元 S が latency L、R への send 元 A が 0 → `ProcessGroupFx(R)` の直前に `ApplyDelay{TrackScratch(R), L}`、master Mix の前の A に L。実行すると S と A に同じインパルスを入れて R の検出信号と main が同じサンプルに揃う。GWI prefix 宛ては `input_delay = L + buffer_frames` |
+| T14 | 鍵を受けるトラックと、その source・ほかのトラックが同じサンプルに揃う (`export/tests/latency.rs`: 名前のある配線と、でたらめに組んだ曲) |
 | T15 | pre-fader send の無い group でも、PostFx を source にした follower / SC が今の buffer のチェーン後の信号を読む |
 | T16 | 同じ v38 fixture の offline render 2 回が bit 一致。`sc_listen_device` を立てても書き出しは変わらない |
 

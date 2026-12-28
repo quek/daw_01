@@ -493,7 +493,7 @@ pub struct ProjectShared {
     pub stretch_pool_tx: std::sync::Mutex<rtrb::Producer<StretchPoolDelivery>>,
     /// RT が空にした配送便 (= `Vec` の heap 実体) を返す口。 RT で `drop` すると
     /// free になるので、ここへ push して off-thread で捨てる
-    /// (`input_delay_replacements` の recycle と同じ idiom)。
+    /// ([`RtBundle`] の recycle と同じ idiom)。
     pub stretch_pool_recycle_rx: std::sync::Mutex<rtrb::Consumer<StretchPoolDelivery>>,
     /// track ごとに **配送済み**のエンジン数 (= `TrackScratch::stretch_engines` の
     /// 長さ)。 pool は grow-only: 一度作ったエンジンは走行中のストリームを壊さない
@@ -653,11 +653,6 @@ pub struct EngineShared {
     /// instance を 2 本の描画が同時に叩かない ("プラグインで処理がぶつかる")。park 中 (callback が呼ばれない) は
     /// 最初から下りているので、書き出しは待たない。
     pub live_rendering: AtomicBool,
-    /// 直近の CPAL callback が処理した frames (= device period)。 audio
-    /// thread が毎 buffer store し、recv loop が schedule compile の
-    /// `buffer_frames` (leaf 宛 sidechain tap の 1-buffer 補償量) に使う。
-    /// `0` = 未計測 (compile 側は 10ms 相当へ fallback)。
-    pub last_buffer_frames: AtomicU32,
     /// デバイスのコールバック (と書き出しの描画) のスレッドが RT スケジューリングに入っていない (E: cpal が rtkit で
     /// 入れたかを見る (`common::rt_thread`) — 失敗ログは RT で出せないので notify thread が 1 回だけ warn する)。
     pub rt_join_failed: AtomicBool,
@@ -679,7 +674,6 @@ impl EngineShared {
             export_running: AtomicBool::new(false),
             export_cancel: AtomicBool::new(false),
             live_rendering: AtomicBool::new(false),
-            last_buffer_frames: AtomicU32::new(0),
             rt_join_failed: AtomicBool::new(false),
             rt_warned: AtomicBool::new(false),
             scope_project: AtomicU64::new(0),
