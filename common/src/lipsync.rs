@@ -100,10 +100,10 @@ pub struct MouthPlacement {
     pub priority: u32,
 }
 
-/// phoneme 列 → **開いている口**の区間 `(開始拍, 終わりの拍, 画像)` (start 昇順・非重複、置き先の座標)。
+/// phoneme 列 → **開いている口**の区間 `(開始拍, 終わりの拍, 画像)` (start 昇順・非重複、`place.container` の座標)。
 ///
-/// `phonemes` は query の生出力 (先頭/末尾の pau 込み、frame 0 起点) で、`head_beat` ([`MouthPlacement::head_beat`]) から frame_length を積む
-/// だけで、`end_beat` ([`MouthPlacement::end_beat`]) で切る。 ここで先頭 pau を引く等の経路別補正は **しない** (多重 SSoT を作らない)。
+/// `phonemes` は query の生出力 (先頭/末尾の pau 込み、frame 0 起点) で、`place.head_beat` から frame_length を積む
+/// だけ。 ここで先頭 pau を引く等の経路別補正は **しない** (多重 SSoT を作らない)。
 ///
 /// 閉じ口は載せない — 複数の声が同じ口を使うとき、上の声の閉じ口が下の声の開き口を潰すため。 隙間は全部を重ね
 /// 終えた後に [`fill_mouth_timeline`] が敷く。
@@ -112,17 +112,17 @@ pub fn open_mouth_spans(
     phonemes: &[Phoneme],
     mouth_map: &MouthMap,
     bpm: f32,
-    (head_beat, end_beat): (f64, f64),
+    place: &MouthPlacement,
 ) -> Vec<(f64, f64, ImageSourceId)> {
     let closed = mouth_map.resolve(MouthShape::Closed);
     let mut spans = Vec::new();
-    let mut cursor = head_beat;
+    let mut cursor = place.head_beat;
     for (i, p) in phonemes.iter().enumerate() {
         let start = cursor;
         cursor += frames_to_beats(f64::from(p.frame_length), bpm);
         let image = mouth_map.resolve(effective_shape(phonemes, i));
         if image != closed {
-            push_coalesced(&mut spans, start.max(0.0), cursor.min(end_beat), image);
+            push_coalesced(&mut spans, start.max(0.0), cursor.min(place.end_beat), image);
         }
     }
     spans
@@ -194,7 +194,7 @@ pub fn fill_mouth_timeline(
 pub fn merge_lipsync_events_by_priority(mut events: Vec<(f64, f64, u32, u32)>) -> Vec<(f64, f64, u32)> {
     // 上 (priority 小) → 下、同 priority 内は start 昇順。上位から claim させる。
     events.sort_by(|a, b| a.3.cmp(&b.3).then(a.0.total_cmp(&b.0)));
-    let mut claimed: Vec<(f64, f64)> = Vec::new(); // sorted, non-overlapping
+    let mut claimed: Vec<(f64, f64)> = Vec::new(); // start 昇順 (重なりうる)
     let mut out: Vec<(f64, f64, u32)> = Vec::new();
     for (s, e, img, _prio) in events {
         if at_or_after(s, e) {
@@ -220,20 +220,8 @@ pub fn merge_lipsync_events_by_priority(mut events: Vec<(f64, f64, u32, u32)>) -
         if cursor < e {
             out.push((cursor, e, img));
         }
-        // [s, e] を claimed に挿入して coalesce (= 以後この区間は claim 済み)。
         claimed.push((s, e));
         claimed.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut coalesced: Vec<(f64, f64)> = Vec::with_capacity(claimed.len());
-        for &(cs, ce) in &claimed {
-            if let Some(last) = coalesced.last_mut()
-                && at_or_after(last.1, cs)
-            {
-                last.1 = last.1.max(ce);
-                continue;
-            }
-            coalesced.push((cs, ce));
-        }
-        claimed = coalesced;
     }
     // start 昇順に並べ、隣接同 image をマージ。
     out.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -458,8 +446,8 @@ mod tests {
         frames_to_beats(frames, bpm)
     }
 
-    fn at(head_beat: f64) -> (f64, f64) {
-        (head_beat, f64::INFINITY)
+    fn at(head_beat: f64) -> MouthPlacement {
+        MouthPlacement { container: LipsyncContainer::Arrangement, head_beat, end_beat: f64::INFINITY, priority: 0 }
     }
 
     /// 拍 `(開始, 終わり, 画像)` の列が `want` (frame 単位) と同じか。
@@ -472,7 +460,7 @@ mod tests {
     #[test]
     fn 子音は次の母音の形を借りて_1_つにつながり_閉じた口は載らない() {
         let phs = [ph("pau", 10), ph("k", 5), ph("a", 20), ph("cl", 5), ph("i", 10), ph("o", 10), ph("pau", 10)];
-        let spans = open_mouth_spans(&phs, &full_map(), 120.0, at(0.0));
+        let spans = open_mouth_spans(&phs, &full_map(), 120.0, &at(0.0));
         assert_frames(&spans, 120.0, &[(10.0, 35.0, 1), (40.0, 50.0, 2), (50.0, 60.0, 5)]);
     }
 
@@ -484,11 +472,11 @@ mod tests {
         let phs = [ph("pau", pad), ph("a", 20), ph("i", 20)];
         let first_note = 2.0;
         let head = first_note - b(f64::from(pad), 120.0);
-        let spans = open_mouth_spans(&phs, &full_map(), 120.0, at(head));
+        let spans = open_mouth_spans(&phs, &full_map(), 120.0, &at(head));
         assert!((spans[0].0 - first_note).abs() < 1e-6, "{spans:?}");
         // 入れ物の頭より前と、`end_beat` より後ろには置かない。
         let end_beat = b(25.0, 120.0);
-        let spans = open_mouth_spans(&phs[1..], &full_map(), 120.0, (-b(10.0, 120.0), end_beat));
+        let spans = open_mouth_spans(&phs[1..], &full_map(), 120.0, &MouthPlacement { end_beat, ..at(-b(10.0, 120.0)) });
         assert_frames(&spans, 120.0, &[(0.0, 10.0, 1), (10.0, 25.0, 2)]);
     }
 
@@ -496,9 +484,32 @@ mod tests {
     fn 割り当ての無い形は閉じた口として扱う() {
         let map = MouthMap { closed: 9, i: 2, ..MouthMap::default() };
         let phs = [ph("a", 20), ph("i", 20)];
-        assert_frames(&open_mouth_spans(&phs, &map, 120.0, at(0.0)), 120.0, &[(20.0, 40.0, 2)]);
+        assert_frames(&open_mouth_spans(&phs, &map, 120.0, &at(0.0)), 120.0, &[(20.0, 40.0, 2)]);
         let none = MouthMap { closed: 0, ..map };
-        assert_frames(&open_mouth_spans(&phs, &none, 120.0, at(0.0)), 120.0, &[(20.0, 40.0, 2)]);
+        assert_frames(&open_mouth_spans(&phs, &none, 120.0, &at(0.0)), 120.0, &[(20.0, 40.0, 2)]);
+    }
+
+    // ---- merge_lipsync_events_by_priority ----------------------------------
+
+    #[test]
+    fn non_overlapping_sources_both_kept() {
+        // 上(prio 0) [0,2) img1、下(prio 1) [3,5) img2 — 重ならない → 両方残る。
+        let m = merge_lipsync_events_by_priority(vec![(0.0, 2.0, 1, 0), (3.0, 5.0, 2, 1)]);
+        assert_eq!(m, vec![(0.0, 2.0, 1), (3.0, 5.0, 2)]);
+    }
+
+    #[test]
+    fn overlap_upper_priority_wins() {
+        // 上(prio 0) [1,3) img1、下(prio 1) [0,4) img2。重なる [1,3) は上が勝ち、
+        // 下は [0,1) と [3,4) のみ残る。
+        let m = merge_lipsync_events_by_priority(vec![(1.0, 3.0, 1, 0), (0.0, 4.0, 2, 1)]);
+        assert_eq!(m, vec![(0.0, 1.0, 2), (1.0, 3.0, 1), (3.0, 4.0, 2)]);
+    }
+
+    #[test]
+    fn adjacent_same_image_coalesced() {
+        let m = merge_lipsync_events_by_priority(vec![(0.0, 1.0, 5, 0), (1.0, 2.0, 5, 1)]);
+        assert_eq!(m, vec![(0.0, 2.0, 5)]);
     }
 
     // ---- fill_mouth_timeline (r.md #18) ------------------------------------

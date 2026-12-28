@@ -57,12 +57,12 @@ impl LiveRecorder {
         }
         let end = start + b.frames as i64;
         let heard = |latency: u32| end - i64::from(latency);
+        let device_heard = |id: u64| heard(latency.devices.get(&id).copied().unwrap_or(0));
         for ((id, l, r), latency) in b.peaks.into_iter().zip(&latency.tracks) {
             self.out.push(heard(*latency), LiveValue::Track { id, l, r });
         }
         for (id, readout) in b.readouts {
-            let latency = latency.devices.get(&id).copied().unwrap_or(0);
-            self.out.push(heard(latency), LiveValue::Native { id, readout });
+            self.out.push(device_heard(id), LiveValue::Native { id, readout });
         }
         self.out.push(heard(latency.master), LiveValue::LimiterGr(b.limiter_gr_db));
         for (at, id, frames) in scopes {
@@ -70,7 +70,7 @@ impl LiveRecorder {
         }
         if let Some(fm4) = &mut self.fm4 {
             fm4.read(|id, view| {
-                let at = heard(latency.devices.get(&id).copied().unwrap_or(0));
+                let at = device_heard(id);
                 // 変わったときだけ来るので、頭のコマに掛かるブロックまでの中身は頭にも置く (後から来たものが残る)。
                 if at <= b.frames as i64 {
                     self.out.push(0, LiveValue::Fm4 { id, view: Box::new(view) });

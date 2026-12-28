@@ -115,7 +115,7 @@ fn collect_lipsync_queries(song: &Song, target_id: u32, chunk_secs: f32) -> Vec<
         };
         let clips = synth_clips_with_base(song, src, bpm);
         // 合成に渡すのと同じノートを、同じ所で割る。
-        let notes = sung_notes(song, src, &clips, &TrackTranspose::of(song, src.id));
+        let notes = sung_notes(song, &clips, &TrackTranspose::of(song, src.id));
         let pad = frames_to_beats(PHRASE_PAD_FRAMES as f64, bpm);
         for phrase in split_into_phrases(&notes, bpm) {
             // セルは間を空けて並べてあるので、フレーズは 1 つのセルか、アレンジ (原点はどのクリップも 0) に収まる。
@@ -152,7 +152,7 @@ fn place_mouths(song: &mut Song, target_id: u32, mut results: Vec<LipsyncClipRes
     });
     let mut spans: HashMap<LipsyncContainer, Vec<(f64, f64, u32, u32)>> = HashMap::new();
     for (order, r) in (0..).zip(&results) {
-        let open = open_mouth_spans(&r.phonemes, &mouth_map, song.bpm, (r.place.head_beat, r.place.end_beat));
+        let open = open_mouth_spans(&r.phonemes, &mouth_map, song.bpm, &r.place);
         spans.entry(r.place.container).or_default().extend(open.into_iter().map(|(s, e, img)| (s, e, img, order)));
     }
     let open = spans.into_iter().map(|(container, spans)| (container, merge_lipsync_events_by_priority(spans)));

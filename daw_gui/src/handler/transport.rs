@@ -2,7 +2,7 @@
 //!
 //! app.rs から機械分割した `impl AppData` メソッド群 (挙動は元と同一)。
 use crate::state::*;
-use common::model::same_beat;
+use common::model::same_span;
 use common::protocol::AudioCommand;
 
 /// [`AppData::play`] の結果。 録音開始が「本当に走り出したか」で分岐する
@@ -458,7 +458,7 @@ impl AppData {
         };
 
         let current = self.cur.transport.loop_region;
-        let same_range = same_beat(current.start_beat, start) && same_beat(current.end_beat, end);
+        let same_range = same_span((current.start_beat, current.end_beat), (start, end));
 
         if current.enabled && same_range {
             self.set_loop_region(common::model::LoopRegion {

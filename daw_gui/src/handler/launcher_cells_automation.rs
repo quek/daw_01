@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use common::automation::curve_in_window;
 use common::model::{
     AutomationClip, AutomationClipKey, AutomationContent, AutomationCurve, AutomationLaneKey,
-    AutomationPoint, ClipContent, ClipWindow, ContentId, LaunchSettings, ParamRange, SessionAutomationClip, Song, at_or_after, same_beat,
+    AutomationPoint, ClipContent, ClipWindow, ContentId, LaunchSettings, ParamRange, SessionAutomationClip, Song, at_or_after, same_span,
 };
 
 use super::launcher_cells::row_accepts_cells;
@@ -59,7 +59,7 @@ pub(crate) fn carry_track_automation_to_cells(
         if inside.is_empty() {
             continue;
         }
-        let aligned = |c: &AutomationClip| same_beat(c.start_beat, start) && same_beat(c.window_end(), end);
+        let aligned = |c: &AutomationClip| same_span((c.start_beat, c.window_end()), (start, end));
         let shared = matches!(inside.as_slice(), [c] if aligned(c));
         let mut cell_clip = match inside.as_slice() {
             // 窓とぴったり同じ 1 つ: そのまま運ぶ (中身は共有)。

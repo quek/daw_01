@@ -524,15 +524,12 @@ impl AutomationLane {
     /// counter が実在クリップより遅れていると、採番が既存 id と衝突して分割断片が
     /// 別のクリップを上書きする。
     pub fn alloc_clip_id(&mut self) -> u32 {
-        let id = self.next_free_clip_id();
-        self.next_clip_id = id.saturating_add(1);
-        id
+        self.next_clip_id = self.next_free_clip_id();
+        crate::model::ids::take_next_id(&mut self.next_clip_id)
     }
 
-    /// 実在 id と衝突しない次の clip id (counter が遅れていても安全)。
     fn next_free_clip_id(&self) -> u32 {
-        let max_used = self.all_clips().map(|c| c.id).max().unwrap_or(0);
-        self.next_clip_id.max(1).max(max_used.saturating_add(1))
+        crate::model::clip_window::next_free_clip_id(self.next_clip_id, self.all_clips())
     }
 
     /// Re-assign stable ids to all clips inside the lane. Idempotent.
@@ -809,7 +806,7 @@ impl AutomationLane {
     /// 片の採番を渡して `edit` を回す。片の id は実在 id と衝突させない (`Track::with_piece_ids` と同じ規則)。
     fn with_piece_ids<R>(&mut self, edit: impl FnOnce(&mut Vec<AutomationClip>, &mut dyn FnMut() -> u32) -> R) -> R {
         self.next_clip_id = self.next_free_clip_id();
-        crate::model::clip_window::with_piece_ids(&mut self.clips, &mut self.next_clip_id, edit).0
+        edit(&mut self.clips, &mut || crate::model::ids::take_next_id(&mut self.next_clip_id))
     }
 
     /// `[start, end)` を空けて `clips` を置く。範囲で写したものの置き方: クリップの無い所 (既定値で鳴る) も写しのうち。

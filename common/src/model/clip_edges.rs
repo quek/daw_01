@@ -188,8 +188,8 @@ impl ClipContent {
     #[must_use]
     pub fn following_window(&self, prev: Span, next: Span, alone: bool) -> Option<Self> {
         let spans = self.spans_after(prev, next, alone);
-        let now: Vec<Span> = on_timed_events!(self, c => c.events.iter().map(|e| (e.start(), e.end())).collect(), _ => Vec::new());
-        (spans != now).then(|| {
+        let moves = on_timed_events!(self, c => c.events.iter().zip(&spans).any(|(e, &s)| (e.start(), e.end()) != s), _ => false);
+        moves.then(|| {
             let mut moved = self.clone();
             moved.move_events_to(&spans);
             moved

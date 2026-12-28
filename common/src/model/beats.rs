@@ -42,6 +42,13 @@ pub fn spans_overlap(a: (f64, f64), b: (f64, f64)) -> bool {
     !at_or_after(a.0, b.1) && !at_or_after(b.0, a.1)
 }
 
+/// 区間 `a` と `b` が同じか。
+#[must_use]
+#[inline]
+pub fn same_span(a: (f64, f64), b: (f64, f64)) -> bool {
+    same_beat(a.0, b.0) && same_beat(a.1, b.1)
+}
+
 /// 区間 `inner` が `outer` に丸ごと入るか (端が揃っていてもよい)。
 #[must_use]
 #[inline]

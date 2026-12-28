@@ -158,20 +158,10 @@ pub fn carve_range<T: ClipWindow>(
     changed
 }
 
-/// `clips` の片の採番 (`next_id` から 1 つずつ) を渡して `edit` を回し、`edit` の結果と採番した id を返す。`next_id` は次の空きへ進む。
-pub(super) fn with_piece_ids<T, R>(
-    clips: &mut Vec<T>,
-    next_id: &mut u32,
-    edit: impl FnOnce(&mut Vec<T>, &mut dyn FnMut() -> u32) -> R,
-) -> (R, Vec<u32>) {
-    let mut made = Vec::new();
-    let out = edit(clips, &mut || {
-        let id = *next_id;
-        *next_id = id.saturating_add(1);
-        made.push(id);
-        id
-    });
-    (out, made)
+/// 実在 id と衝突しない次の clip id。`counter` が `clips` (アレンジとセルの両方) より遅れていても安全。
+pub(super) fn next_free_clip_id<'a, T: ClipWindow + 'a>(counter: u32, clips: impl Iterator<Item = &'a T>) -> u32 {
+    let max_used = clips.map(ClipWindow::window_id).max().unwrap_or(0);
+    counter.max(1).max(max_used.saturating_add(1))
 }
 
 /// 既存の重なりを解消する (読み込み時の移行)。

@@ -1429,12 +1429,11 @@ pub(crate) fn aspect_fit_pip_rect(
 /// 「空きスペース drop」と「dialog (位置情報なし)」を区別できず両者を
 /// 一番上への新規 track にまとめていた曖昧さを解消。r.md #31)。
 ///
-/// arrangement の drop 位置 → track の解決 (`track_index_at_y`) と、File
+/// arrangement の drop 位置 → track の解決 (`arrangement_view::track_at_y`) と、File
 /// メニュー / dialog 経由 (位置情報なし) の 3 通りを、それぞれ別 variant で運ぶ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportTrackTarget {
-    /// drop が既存 track に当たった (arrangement view が y 座標から解決した
-    /// `song.tracks` index)。その track にクリップを貼る。
+    /// drop が既存 track (**安定 id**) に当たった。その track にクリップを貼る。
     Track(u32),
     /// 位置情報なし (File メニュー / dialog 経由)。handler ごとの既定に従う
     /// (audio = cursor track fallback、image = 一番下に新規 track)。
@@ -1468,25 +1467,6 @@ impl ImportTrackTarget {
             Self::NewTrack { slot, .. } => slot,
             _ => TrackSlot::Bottom,
         }
-    }
-}
-
-/// メディアドロップの配置先を解決する (`action_import_image` / `action_import_midi`
-/// の core 判定)。
-/// - `Some(idx)` (= `Track(idx)` で既存 track を指す): その track に clip を貼る。
-/// - `None`: 新規 track を作って貼る。行の境目 / 下の余白への drop (`NewTrack`、
-///   位置は `ImportTrackTarget::new_track_slot`)、範囲外 index の `Track`、dialog 経由
-///   (`NoHint`) はどれもこちら (位置が無ければ一番下 — r.md #31 で「一番上への insert」を廃止)。
-pub(crate) fn resolve_media_drop_target(target: ImportTrackTarget, n_tracks: usize) -> Option<usize> {
-    match target {
-        ImportTrackTarget::Track(i) => {
-            let i = i as usize;
-            (i < n_tracks).then_some(i)
-        }
-        // r.md #87: セルへの drop は **安定 id** で来るので、index への解決は
-        // 呼び側 (`Song::track_index_by_id`) が行う — 呼び側が id を解決できたときだけ
-        // その行に置くため、ここでは `None` (= 既存の行の指定なし) として扱う。
-        _ => None,
     }
 }
 

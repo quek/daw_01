@@ -182,7 +182,7 @@ impl TextBuiltinParam {
     }
 
     /// `value` をこの欄が持てる値へ揃える: 回転は `-π..π` へ折り返し、影のずれはそのまま (目盛の外へも置ける)、ほかは
-    /// 値域 ([`Self::range`]) へ収める。非有限の値は、呼ぶ側が先に除く ([`TextContent::sanitize`])。
+    /// 値域 ([`Self::range`]) へ収める。NaN は収まらずに残る (外から来た値は [`TextContent::sanitize`] が除く)。
     #[must_use]
     pub fn fit(self, value: f32) -> f32 {
         match self {
