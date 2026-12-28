@@ -434,6 +434,45 @@ mod tests {
         app.handle_bounce_clip_fx_complete(out, key.track_id, key.clip_id, None, 4_800);
     }
 
+    /// Bounce の途中で終了したら、焼き終えて置くのを待っている WAV も書きかけの WAV も残さない。曲が指す WAV は消さない。
+    #[test]
+    fn quitting_during_a_bounce_removes_only_the_unplaced_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wav = tmp.path().join("ride.wav");
+        write_wav(&wav);
+        let mut app = headless_app_with_data_root(AppDirs::under(tmp.path().join("appdata")).root());
+        import(&mut app, &wav);
+        let daw = tmp.path().join("p").join("p.daw");
+        save(&mut app, &daw);
+        let track = &app.cur.song_doc.song().tracks[0];
+        let key = ClipKey { track_id: track.id, clip_id: track.clips[0].id };
+        app.bounce_clips(key, BounceMode::InPlace);
+        finish_render(&mut app, key);
+        save(&mut app, &daw);
+        let bounce = daw.with_file_name("bounce");
+        let files = || std::fs::read_dir(&bounce).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>();
+        let placed = files();
+        assert_eq!(placed.len(), 1);
+
+        bounce_two_and_finish_the_first(&mut app);
+        assert_eq!(files().len(), 3, "置いた 1 つ + 焼き終えた 1 つ + 書きかけ 1 つ");
+        app.handle_event(crate::app::AppEvent::Quit(crate::shutdown::QuitRequest::automated(0)));
+        assert_eq!(files().len(), 3, "daw_audio が終わるまでは消さない");
+        // 期限切れ (daw_audio がまだ書いているかもしれない) なら残す。
+        app.cur.transport.export_stage = Some(crate::app_types::ExportStage::VideoRender { done: 0, total: 1 });
+        app.shutdown = Default::default();
+        app.shutdown.begin(0, Instant::now() - crate::shutdown::DRAIN_TIMEOUT);
+        app.poll_shutdown();
+        assert!(app.shutdown.forced() && files().len() == 3);
+
+        app.cur.transport.export_stage = None;
+        app.shutdown = Default::default();
+        app.shutdown.begin(0, Instant::now());
+        app.poll_shutdown();
+        assert!(app.shutdown.is_finished() && !app.shutdown.forced());
+        assert_eq!(files(), placed);
+    }
+
     /// 焼いている間に別のフォルダへ Save As しても、焼いた音は新しい bundle の中に在る。
     #[test]
     fn save_as_during_a_bounce_brings_the_baked_audio_along() {

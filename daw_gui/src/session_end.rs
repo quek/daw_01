@@ -16,11 +16,18 @@
 //!
 //! event loop がまだ無い (起動途中 / 窓の無い `--script`) ときと、**終了シーケンスに入った後**の要求 (固まった
 //! 終了シーケンスからの逃げ口) は待たずにプロセスを終える。未保存の確認を出している間の要求は確認に合流し
-//! (`AppData::request_quit` が重ねて開かない)、確認を Cancel したら次の要求でまた確認が出る。子は job が片付ける
-//! (`crate::job`)。
+//! (`AppData::request_quit` が重ねて開かない)、確認を Cancel したら次の要求でまた確認が出る。子は親の死で終わる
+//! (`crate::job` の PDEATHSIG。子孫は残りうる)。
+//!
+//! 待たずに終えるときと、期限を過ぎた終了シーケンスの最後は [`terminate_now`] (`_exit(2)`) で終える。普通の
+//! `exit(3)` は共有ライブラリの終了処理を呼び、動画の encoder (NVENC) を閉じている途中だと NVIDIA のライブラリが
+//! それと待ち合って、プロセスが残る。終了シーケンスに入っていれば、未保存の中身は書き終えている
+//! (`handler::hold_over` / 確認モーダルの保存) ので、飛ばしても失わない。入る前なら最後の autosave が残る。
 
-use std::sync::OnceLock;
+use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError, mpsc};
+use std::time::Duration;
 
 use crate::app_event_sender::AppEventSender;
 
@@ -31,6 +38,16 @@ use crate::shutdown::QuitRequest;
 static PROXY: OnceLock<AppEventSender> = OnceLock::new();
 /// 終了シーケンス (未保存の確認の後) に入ったか ([`shutdown_began`])。戻らない。
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+/// ログの書き手 ([`hold_log_guard`])。落とすと書き切る。
+static LOG: Mutex<Option<Box<dyn Any + Send>>> = Mutex::new(None);
+
+/// 子を待つ期限 ([`crate::shutdown::DRAIN_TIMEOUT`]) の後、残りの片付け (復旧ファイルの削除 / 子の強制終了 / 共有メモリ /
+/// 窓の位置の保存) に与える時間。これも過ぎたら片付けの途中でも終える。
+const CLEANUP_GRACE: Duration = Duration::from_secs(2);
+/// 終える直前のログを待つ上限。
+const LAST_LOG_LIMIT: Duration = Duration::from_millis(1500);
+/// 終了が固まって打ち切ったときの終了コード (`--smoke-test` の watchdog と同じ)。失敗のコードで終わる途中だったら、そちら。
+const EXIT_STUCK: i32 = 2;
 
 const SIGNALS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP];
 
@@ -81,16 +98,18 @@ fn on_signal(sig: libc::c_int) {
         _ => "signal",
     };
     let Some(proxy) = PROXY.get() else {
-        tracing::info!(signal = name, "termination requested before the main window exists; exiting");
-        std::process::exit(128 + sig);
+        terminate_now(128 + sig, move || {
+            tracing::info!(signal = name, "termination requested before the main window exists; exiting");
+        });
     };
     if SHUTTING_DOWN.load(Ordering::Acquire) {
-        tracing::warn!(signal = name, "termination requested again while shutting down; exiting now");
-        std::process::exit(128 + sig);
+        terminate_now(128 + sig, move || {
+            tracing::warn!(signal = name, "termination requested again while shutting down; exiting now");
+        });
     }
     tracing::info!(signal = name, "termination requested; starting the shutdown sequence");
     if proxy.send_event(AppEvent::Quit(QuitRequest::USER)).is_err() {
-        std::process::exit(128 + sig);
+        terminate_now(128 + sig, || ());
     }
 }
 
@@ -100,6 +119,55 @@ pub fn install(proxy: AppEventSender) {
 }
 
 /// 終了シーケンス (`AppData::begin_shutdown`) に入った。以後の終了シグナルは待たずにプロセスを終える。
-pub fn shutdown_began() {
+///
+/// main thread が片付けの途中で何かを待ったまま戻らなくても、期限 + [`CLEANUP_GRACE`] で終える。窓が無い (`--script` /
+/// テスト) ときは見張らない: 終わった後もプロセスは続き、終了コードは呼び出し側が決める。
+pub fn shutdown_began(exit_code: u8) {
     SHUTTING_DOWN.store(true, Ordering::Release);
+    if PROXY.get().is_none() {
+        return;
+    }
+    let watch = move || {
+        std::thread::sleep(crate::shutdown::DRAIN_TIMEOUT + CLEANUP_GRACE);
+        terminate_now(if exit_code == 0 { EXIT_STUCK } else { i32::from(exit_code) }, || {
+            tracing::error!("shutdown is stuck past its deadline; exiting without the remaining cleanup");
+        });
+    };
+    if let Err(e) = std::thread::Builder::new().name("shutdown backstop".into()).spawn(watch) {
+        tracing::warn!(error = %e, "no backstop for a stuck shutdown");
+    }
+}
+
+/// ログの書き手を預かる。返した値を `main` の終わりまで持つ (落とすと書き切る)。[`terminate_now`] もここから書き切る。
+#[must_use]
+pub fn hold_log_guard(guard: impl Any + Send) -> LogGuard {
+    *LOG.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(guard));
+    LogGuard(())
+}
+
+/// [`hold_log_guard`]。
+pub struct LogGuard(());
+
+impl Drop for LogGuard {
+    fn drop(&mut self) {
+        flush_log();
+    }
+}
+
+fn flush_log() {
+    drop(LOG.lock().unwrap_or_else(PoisonError::into_inner).take());
+}
+
+/// 後始末 (`atexit` / 共有ライブラリの終了処理 / drop) を通さずにプロセスを終える。どのスレッドからでも呼べる。戻らない。
+/// `last_words` = 最後に出すログ。書き切ってから終えるが、ログの出力先が詰まっていれば [`LAST_LOG_LIMIT`] で諦める。
+pub fn terminate_now(code: i32, last_words: impl FnOnce() + Send + 'static) -> ! {
+    let (written, wait) = mpsc::channel::<()>();
+    let _ = std::thread::Builder::new().name("last words".into()).spawn(move || {
+        last_words();
+        flush_log();
+        drop(written);
+    });
+    let _ = wait.recv_timeout(LAST_LOG_LIMIT);
+    // SAFETY: 後始末を通さずにプロセスを終える (戻らない)。
+    unsafe { libc::_exit(code) }
 }
