@@ -1,12 +1,13 @@
 // プラグインのエディタを 別の窓 ⇄ 本体の中 と行き来させる (`daw_gui/tests/editor_in_main.rs` が絵を見る)。
 // `--arg plugins=<JSON: [{format, path, id}]>`。1 行出すごとに `hold` ms 待つ
-// (`main1` の後だけは、検査が操作する `operate` ms)。
+// (`main1` の後だけは、検査が操作する `operate` ms)。`--arg fm4=1` で、最初のトラックに内蔵シンセ FM4 も挿す。
 const args = daw.scriptArgs;
 const plugins = JSON.parse(args.plugins);
 const hold = Number(args.hold || 1500);
+const fm4 = { id: plugins.length + 1, plugin_id: "builtin://daw_01.fm4", format: "Builtin" };
 const tracks = plugins.map((p, i) => ({
   id: i + 1, name: `T${i + 1}`, volume: 1, pan: 0, muted: false, solo: false, clips: [], next_clip_id: 1,
-  devices: [{ id: i + 1, plugin_id: p.id, format: p.format }],
+  devices: [{ id: i + 1, plugin_id: p.id, format: p.format }, ...(args.fm4 && i === 0 ? [fm4] : [])],
 }));
 daw.appLoadSongJson(JSON.stringify({ bpm: 120, time_sig: [4, 4], length_beats: 16, tracks, next_track_id: tracks.length + 1, clip_contents: {} }));
 plugins.forEach((p, i) => {

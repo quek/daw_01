@@ -12,6 +12,8 @@
 //!   領域の外へ出ても続き、外で離して終われる)。新しい press・右 press・ホイールだけ落とす。
 //! - 保留中のダブルクリック / 右クリックは、その位置が領域の外なら見せない。
 //!
+//! 入力欄だけは、外を押したことも知る ([`Ui::pressed_outside_hit_clip`])。
+//!
 //! 中身が開いた popup (dropdown の一覧など) は領域の外へはみ出して描かれるので、
 //! [`Ui::popup_layer`] の間だけ clip 前の入力へ戻す ([`Ui::suspend_hit_clip`])。
 //!
@@ -126,6 +128,14 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
     #[must_use]
     pub fn hit_visible_rect(&self, rect: Rect) -> Rect {
         self.hit_clip.map_or(rect, |c| c.rect.intersect(rect))
+    }
+
+    /// このフレームに、有効な clip の外が押されたか。入力欄は外を押すと確定する。
+    pub(crate) fn pressed_outside_hit_clip(&self) -> bool {
+        self.hit_clip.is_some_and(|c| {
+            let p = c.real.pointer;
+            p.primary_just_pressed && p.pos.is_some_and(|(x, y)| !c.rect.contains(x, y))
+        })
     }
 
     /// 有効な clip を外して clip 前の入力へ戻す ([`Ui::popup_layer`] の入口)。

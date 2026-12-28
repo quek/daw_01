@@ -263,6 +263,7 @@ impl AppData {
                 main_window_foreign_handle: None,
                 editor_panels: Default::default(),
                 editor_input: Default::default(),
+                focus_on_open: None,
                 pending_os_file_drag: Vec::new(),
             },
             // r.md #49: 起動直後は「アクティブ」から始める。winit は起動時の
@@ -1164,12 +1165,7 @@ impl AppData {
             AppEvent::SelectPluginFromDb { id, keep_open, open_gui } => {
                 self.select_plugin_from_db(id, keep_open, open_gui);
             }
-            // r.md #55: 閉じた 1 枚ごとに `SlotGuiClosed` が返ってくるので、
-            // `ipc.open_plugin_guis` の掃除は ✕ を押したときと同じ経路 (on_gui_closed)
-            // に任せる。ここで先回りして帳簿を clear しない (二重管理を作らない)。
-            AppEvent::CloseAllPluginEditors => {
-                self.send_plugin(PluginCommand::CloseAllSlotGuis);
-            }
+            AppEvent::CloseAllDeviceWindows => self.close_all_device_windows(),
             AppEvent::AddModSource { kind } => self.add_mod_source(kind),
             AppEvent::EditModSource { id, edit } => self.edit_mod_source(id, edit),
             AppEvent::RemoveModSource { id } => self.remove_mod_source(id),

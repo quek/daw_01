@@ -35,9 +35,11 @@ use crate::widgets::drag_in_rect::{DragInRectState, DragInfo, DragKind};
 
 mod cursor;
 mod debug_overlay;
+mod focus;
 mod focused_keys;
 mod raw_input;
 mod typography;
+use focus::Focus;
 pub use typography::DEFAULT_CONTROL_FONT_SIZE;
 use crate::widgets::drag_rect::{DragRect, DragRectState};
 
@@ -69,8 +71,8 @@ pub struct UiHost<M: ?Sized + 'static> {
     /// [`UiHost::set_control_font_size`]、widget は [`Ui::control_font_size`] から読む。
     control_font_size: f32,
     state: HashMap<WidgetId, Box<dyn WidgetState>>,
-    /// キーボードフォーカスを持つウィジェット (`text_input` 等)。
-    focused: Option<WidgetId>,
+    /// キーを受ける widget (`text_input` 等) と窓。
+    focused: Focus,
     /// 直前の `frame()` 呼び出しでフォーカスが変化したか。
     /// `frame()` が自動で次フレーム redraw を要求するので、利用者がこの値を query する
     /// 必要は **ない** (互換性のため公開しているだけ)。
@@ -224,7 +226,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             palette: Arc::new(Palette::dark()),
             control_font_size: DEFAULT_CONTROL_FONT_SIZE,
             state: HashMap::new(),
-            focused: None,
+            focused: Focus::default(),
             cancel_drag_requested: false,
             focus_changed_in_last_frame: false,
             last_ime_request: None,
@@ -430,11 +432,6 @@ impl<M: ?Sized + 'static> UiHost<M> {
     /// `set_ime_cursor_area(rect)` を呼ぶ。`None` なら IME を無効化する。
     pub fn ime_request(&self) -> Option<Rect> {
         self.last_ime_request
-    }
-
-    /// 現在キーボードフォーカスを持つ widget の ID。
-    pub fn focused_widget(&self) -> Option<WidgetId> {
-        self.focused
     }
 
     /// 粗粒度描画キャッシュ (`with_widget_node` / `HeavyCtx::cached`) を全部捨てる。
@@ -816,6 +813,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             pointer_claims: &mut self.pointer_claims,
             wheel_claims: &mut self.wheel_claims,
             drag_cancel,
+            ongoing_input_dropped: false,
             hover_blocked,
             hit_clip: None,
             _m: PhantomData,
@@ -840,7 +838,7 @@ impl<M: ?Sized + 'static> UiHost<M> {
             let focus_left = ui.take_shortcut_raw("focus_left");
             let focus_right = ui.take_shortcut_raw("focus_right");
 
-            let current = ui.focused;
+            let current = ui.focused.widget;
             let next_wid: Option<WidgetId> = if tab_next || tab_prev {
                 tab_navigate(&focus_order_snapshot, current, tab_next)
             } else if focus_up {
@@ -854,24 +852,15 @@ impl<M: ?Sized + 'static> UiHost<M> {
             } else {
                 None
             };
-            if let Some(wid) = next_wid {
-                ui.set_focus(wid);
+            if next_wid.is_some() {
+                ui.restore_focus(next_wid);
             }
         }
 
         // M7 Phase 25: popup の deferred buffer を取り出して、ui の borrow が外れたあと
         // base scene 末尾に append (z-order = 最前面) する。
         let popup_primitives = std::mem::take(&mut ui.popup_primitives);
-        // フォーカスの commit:
-        // - 誰かが set_focus / clear_focus を呼んでいたら pending_focus がそのまま反映。
-        // - そうでないとき、このフレームでクリック (release) があったら blur 扱いで
-        //   focused = None にする (= フォーカス可能でない場所がクリックされた)。
-        let prev_focused = self.focused;
-        if ui.focus_changed_this_frame {
-            self.focused = ui.pending_focus;
-        } else if pointer.primary_just_released && self.focused.is_some() {
-            self.focused = None;
-        }
+        let prev_focused = std::mem::replace(&mut self.focused, ui.commit_focus(pointer));
         self.focus_changed_in_last_frame = self.focused != prev_focused;
         // IME request の commit (フレーム内に request_ime が呼ばれていれば Some)。
         self.last_ime_request = ui.ime_request;
@@ -971,11 +960,11 @@ pub struct Ui<'a, M: ?Sized + 'static> {
     pub(crate) screen: PhysicalSize,
     /// vstack 内で次に積むウィジェットの y 位置。
     pub(crate) next_y: f32,
-    /// このフレーム開始時点でキーボードフォーカスを持つ widget。
-    focused: Option<WidgetId>,
+    /// このフレーム開始時点でキーを受けるもの。
+    focused: Focus,
     /// このフレーム内で widget が `set_focus` / `clear_focus` を呼んだ結果。
-    /// frame 終了時に `UiHost::focused` に commit される。
-    pending_focus: Option<WidgetId>,
+    /// frame 終了時に `UiHost::focused` に commit される ([`Ui::commit_focus`])。
+    pending_focus: Focus,
     /// このフレーム内で誰かがフォーカスを操作したか。
     /// クリック発生時にこれが `false` なら blur (= フォーカス可能でない場所がクリックされた)。
     focus_changed_this_frame: bool,
@@ -1088,6 +1077,8 @@ pub struct Ui<'a, M: ?Sized + 'static> {
     /// daw_01 r.md #127: このフレームに「ボタンを押したまま Esc」 が来た
     /// ([`Ui::drag_cancel_requested`])。
     pub(crate) drag_cancel: bool,
+    /// [`Ui::drop_ongoing_input`] を呼んだ後か。
+    pub(crate) ongoing_input_dropped: bool,
     /// daw_01 r.md #124: ドラッグ中 (別 widget が press を掴んだまま) は hover を出さない
     /// ([`Ui::hover_pos`] / [`Ui::hovers`])。
     pub(crate) hover_blocked: bool,
@@ -1215,7 +1206,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         capture_keyboard: bool,
     ) {
         let wid = WidgetId::ROOT.child((b"popup", &id));
-        let prev_focus = self.pending_focus;
+        let prev_focus = self.pending_focus.widget;
         self.open_popups.insert(
             wid,
             // M14 Phase 95 (daw_01 #066): dismiss_on_outside_click は default true
@@ -1262,12 +1253,6 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         if let Some(state) = self.open_popups.remove(&wid) {
             self.restore_focus(state.prev_focus);
         }
-    }
-
-    /// popup を閉じた後始末: 開く前の focus に戻す。
-    pub(crate) fn restore_focus(&mut self, prev: Option<WidgetId>) {
-        self.pending_focus = prev;
-        self.focus_changed_this_frame = true;
     }
 
     /// popup が現在開いているか。
@@ -1479,9 +1464,9 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
     /// M11 Phase 52: `wid` が前フレームの描画 (= `with_widget_node` 経由) に登場していたかを返す。
     /// `text_input_at_focused` 等が「初回 show」判定に使う。
     /// frame 末尾の `scenegraph.retain(&seen)` で eviction されるため、このフレーム途中で
-    /// 呼んだとき `true` ⇔ 「前フレームに登場した」。
+    /// 呼んだとき `true` ⇔ 「前フレームに登場した」。[`Self::drop_ongoing_input`] の後は、どれも初めて出たものとして扱う。
     pub(crate) fn was_widget_visible_last_frame(&self, wid: WidgetId) -> bool {
-        self.scenegraph.contains(wid)
+        !self.ongoing_input_dropped && self.scenegraph.contains(wid)
     }
 
     /// M4 Phase 11: per-widget の描画を input_hash でキャッシュ付き実行する。
@@ -1531,30 +1516,6 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         };
         let commands = CachedCommands { primitives: new_primitives };
         self.scenegraph.record(wid, input_hash, commands);
-    }
-
-    /// `wid` が現在キーボードフォーカスを持っているか。
-    ///
-    /// 同フレーム内で `set_focus` が呼ばれた場合の効果も反映する (= 描画用に
-    /// 「クリックと同時にフォーカス枠を出す」ような遅延の無い見た目を作る)。
-    pub fn is_focused(&self, wid: WidgetId) -> bool {
-        self.pending_focus == Some(wid)
-    }
-
-    /// `wid` をキーボードフォーカスに設定する。
-    /// `is_focused` には即時反映され、次フレーム以降のキー入力配信もこの widget に向く。
-    pub fn set_focus(&mut self, wid: WidgetId) {
-        self.pending_focus = Some(wid);
-        self.focus_changed_this_frame = true;
-    }
-
-    /// 自身がフォーカスを持っているならクリアする。
-    /// 持っていないときは no-op (他 widget のフォーカスを誤って消さない)。
-    pub fn clear_focus_if_focused(&mut self, wid: WidgetId) {
-        if self.pending_focus == Some(wid) {
-            self.pending_focus = None;
-            self.focus_changed_this_frame = true;
-        }
     }
 
     /// 現在のフレームの primary click (左ボタン press / release transition) を消費する。
@@ -1905,19 +1866,6 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         *self.typing_focus = typing;
     }
 
-    /// 自身を Tab / arrow focus traversal の対象として登録する。
-    /// 登場順で Tab next / Shift+Tab prev、arrow は方向別の最近傍移動。
-    ///
-    /// M14 Phase 94 (daw_01 #065): 真のモーダル中の background widget は登録しない。
-    /// これにより Tab traversal の対象が modal panel 内 (`drawing_in_popup == true`) の
-    /// widget のみになり、background へ focus が漏れない。
-    pub fn focusable(&mut self, wid: WidgetId, rect: Rect) {
-        if self.keyboard_blocked_by_modal() {
-            return;
-        }
-        self.focus_order.push((wid, rect));
-    }
-
     /// 現在 focus を持っているなら 1px の青系 ring を `rect` 周囲に描画する。
     /// `wid` を渡し、self が focused かを内部で判定する想定だが、`is_focused` を呼んで
     /// 利用者側で判定するスタイルでも動く (描画のみ行う、判定はしない)。
@@ -2035,7 +1983,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         bounds: Rect,
     ) -> Option<DragRect> {
         let p = self.pointer;
-        self.drag_rect_with_button(wid, bounds, p.primary_just_pressed, p.primary_just_released)
+        self.drag_rect_with_button(wid, bounds, p.primary_just_pressed, p.primary_just_released, self.primary_idle())
     }
 
     /// `take_drag_rect_in_rect` の **secondary (右) ボタン** 版 (daw_01 r.md #35)。
@@ -2058,17 +2006,19 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             bounds,
             p.secondary_just_pressed,
             p.secondary_just_released,
+            self.secondary_idle(),
         )
     }
 
     /// `take_drag_rect_in_rect` / `take_secondary_drag_rect_in_rect` の共通実装。
-    /// ボタン差は press / release の edge bool だけなので、 それを引数で受ける。
+    /// ボタン差は press / release の edge と idle ([`Self::primary_idle`]) の bool だけなので、 それを引数で受ける。
     fn drag_rect_with_button(
         &mut self,
         wid: WidgetId,
         bounds: Rect,
         just_pressed: bool,
         just_released: bool,
+        button_idle: bool,
     ) -> Option<DragRect> {
         // modal popup の下に隠れている widget は pointer 入力を消費しない (#015)。
         if self.pointer_blocked_by_modal_popup() {
@@ -2083,7 +2033,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
             return None;
         }
         // daw_01 r.md #127: ボタンを押したまま Esc = 矩形ドラッグのキャンセル (何も選ばない)。
-        if self.drag_cancel {
+        if self.drag_cancel || button_idle {
             if self.state.contains_key(&wid) {
                 let state: &mut DragRectState = self.widget_state(wid);
                 state.drag_start = None;
@@ -2192,9 +2142,7 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         }
         let pointer = self.pointer;
         let modifiers = pointer.modifiers;
-        // 描かれていない間に離された (release を見ていない) session は続けない。 他の窓の上では `self.pointer` が
-        // 隠れるので、 ボタンの状態は生の pointer で見る。
-        if !self.pointer_raw.primary_pressed && !self.pointer_raw.primary_just_released && self.state.contains_key(&wid) {
+        if self.primary_idle() && self.state.contains_key(&wid) {
             let state: &mut DragInRectState = self.widget_state(wid);
             state.anchor = None;
         }

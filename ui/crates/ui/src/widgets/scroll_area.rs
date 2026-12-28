@@ -230,8 +230,12 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         // 開いている popup (menu / dropdown の一覧) の下に溝が隠れているときは、その press を拾わない
         // (ホイールと同じ基準。溝の上に重なった項目の click で背後がページ送りされる)。
         let covered = self.pointer_blocked_by_modal_popup();
+        let button_idle = self.primary_idle();
         let (offset, v_thumb_rect, h_thumb_rect, pressed_bar, paging) = {
             let state: &mut ScrollState = self.widget_state(wid);
+            if button_idle {
+                state.grab = None;
+            }
             // wheel 適用 (winit 慣行: y > 0 = wheel up = view 上方向)。offset.y -= scroll.y
             // で「wheel down → offset 増 → 下のコンテンツが見える」になる。
             // M14 Phase 115 (daw_01 #089): 横だけあふれる領域 (need_h && !need_v、 例: mixer の

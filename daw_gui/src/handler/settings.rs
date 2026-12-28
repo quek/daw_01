@@ -8,7 +8,7 @@ use crate::event_audio_device::AudioDeviceEvent;
 use crate::state::SettingsCategory;
 
 impl AppData {
-    /// 設定 window の開閉トグル (Edit メニュー / `Ctrl+,` / ✕ / Esc)。
+    /// 設定 window の開閉トグル (Edit メニュー / `Ctrl+P` / ✕ / Esc)。
     pub(crate) fn toggle_settings(&mut self) {
         self.ui_prefs.settings_open = !self.ui_prefs.settings_open;
         if self.ui_prefs.settings_open {

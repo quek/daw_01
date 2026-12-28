@@ -176,6 +176,11 @@ pub struct TextInputResponse {
     pub typed: bool,
 }
 
+/// [`Ui::text_input_at`] に `id` で描く欄の widget id。
+pub(crate) fn text_input_wid(id: impl Hash) -> WidgetId {
+    WidgetId::ROOT.child((b"text_input", &id))
+}
+
 impl<M: ?Sized + 'static> Ui<'_, M> {
     /// focus を取ったフレームなら編集モデルを `text` で始めて全選択し、マウスで決めた選択があれば入れる
     /// (変換中は動かさない)。
@@ -235,7 +240,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
     where
         F: FnOnce(String) -> Edit<M>,
     {
-        let wid = WidgetId::ROOT.child((b"text_input", &id));
+        let wid = text_input_wid(&id);
         let pointer = self.pointer;
         let inside = pointer.pos.is_some_and(|(px, py)| rect.contains(px, py));
 
@@ -246,7 +251,8 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
         // daw_01 #112: この click 由来の focus loss を `blurred` として Response に載せ、
         // 値編集 caller が「外 click で確定」できるようにする。 Esc 由来の focus 解除
         // (下の `escaped` 経路) では blurred を立てない (Esc は cancel)。
-        let blurred = pointer.primary_just_pressed && !inside && self.is_focused(wid);
+        let pressed = pointer.primary_just_pressed || self.pressed_outside_hit_clip();
+        let blurred = pressed && !inside && self.is_focused(wid);
         if blurred {
             self.clear_focus_if_focused(wid);
         }
@@ -362,11 +368,11 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
     /// 自分の知らないところで失った focus か: 前フレームの終わりに持っていたのに、 今は持っていない
     /// (`self_blurred` = このフレームに自分で外の press を見た。 そちらで数えたものは数えない)。
     ///
-    /// 外の press が自分に届かなかった (先に描いた widget が消費した / hit clip の外を押した) ときは host が
-    /// release フレームの末尾に focus を外すので、 気付くのは次のフレーム。 別の widget が focus を取ったときも
-    /// 同じ。 どれも「外で確定」の合図なので [`TextInputResponse::blurred`] に載せる (載せないと、 押した場所
-    /// しだいで確定されず、 入力欄だけ残る)。 前フレームに描かれていなければ数えない — 見えない間に外れた
-    /// だけで、 再表示したときに古い buffer で確定しない。
+    /// 外の press が自分に届かなかった (先に描いた widget が消費した) ときは host が release フレームの末尾に
+    /// focus を外すので、 気付くのは次のフレーム。 別の widget が focus を取ったときも同じ。 どちらも「外で確定」の
+    /// 合図なので [`TextInputResponse::blurred`] に載せる (載せないと、 押した場所しだいで確定されず、 入力欄だけ
+    /// 残る)。 前フレームに描かれていなければ数えない — 見えない間に外れただけで、 再表示したときに古い buffer で
+    /// 確定しない。
     fn text_input_lost_focus_elsewhere(&mut self, wid: WidgetId, self_blurred: bool) -> bool {
         !self_blurred
             && !self.is_focused(wid)
@@ -421,7 +427,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
     where
         F: FnOnce(String) -> Edit<M>,
     {
-        let wid = WidgetId::ROOT.child((b"text_input", &id));
+        let wid = text_input_wid(&id);
         if !self.was_widget_visible_last_frame(wid) {
             // 初回 show (or 一度消えて再登場): 自動 focus 取得 + state reset。
             // **重要 (M14 Phase 59 / daw_01 #017 再表示 bug fix)**:
@@ -1652,6 +1658,28 @@ mod tests {
         scene.clear();
         let after = resp_after(&mut host, &mut scene, screen, true, false, FrameInput::default());
         assert!(!after.blurred, "1 回の focus 喪失につき 1 回だけ");
+    }
+
+    /// スクロール領域の中の欄も、領域の外を押したフレームに確定する (押したものが表示を切り替えると、欄は次のフレームには無い)。
+    #[test]
+    fn a_press_outside_the_scroll_area_commits_a_field_in_it() {
+        let mut host: UiHost<()> = UiHost::no_redraw();
+        let mut run = |input| {
+            let resp = std::cell::RefCell::default();
+            host.frame(&mut (), &mut Scene::new(), PhysicalSize { width: 800, height: 600 }, input, |(), ui| {
+                ui.scroll_area("s", Rect { x: 0.0, y: 0.0, w: 220.0, h: 60.0 }, (220.0, 60.0), |ui, _| {
+                    let rect = Rect { x: 10.0, y: 10.0, w: 200.0, h: 28.0 };
+                    *resp.borrow_mut() =
+                        ui.text_input_at_focused("ti", rect, "abc", &TextInputStyle::default(), |_| Edit::mutate(|()| {}));
+                });
+            });
+            resp.into_inner()
+        };
+        run(FrameInput::default());
+        run(frame_with_keys(vec![key_pressed_text(PhysicalKey::Char('Z'), "Z")], Modifiers::default()));
+        let resp = run(frame_press_outside());
+        assert!(resp.blurred);
+        assert_eq!(resp.committed_text.as_deref(), Some("Z"));
     }
 
     /// 見えない間 (描かれていない間) に外れた focus では確定しない — 再表示したときに古い buffer で確定しない。

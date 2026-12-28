@@ -200,6 +200,8 @@ pub struct UiEphemeral {
     /// 本体の中に出しているプラグインエディタの絵 (runner が UI を組む前に書く)。
     pub editor_panels: std::collections::HashMap<common::protocol::DeviceAddr, super::editor_panel::EditorPanel>,
     pub editor_input: super::editor_panel::EditorInput,
+    /// 開いたばかりで、画面に出たら focus を渡す浮かぶ画面 (`view::device_windows`)。
+    pub focus_on_open: Option<common::protocol::DeviceAddr>,
     /// r.md #141: アレンジのクリップを窓の外へ運んだときに OS のファイルドラッグで渡す素材ファイル。
     /// `AppData::request_os_file_drag` が積み、runner がフレームの後に取り出して
     /// OS のドラッグを始める (空 = 予約なし)。

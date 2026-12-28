@@ -11,8 +11,8 @@ use crate::view::inline_field::{self, InlineField};
 /// `target` を `surface` の面で編集中なら `rect` に入力欄を重ねる (初回 show で focus + 全選択)。描いたら `true`。
 ///
 /// Enter でも外の click (focus を失った = `blurred`) でも確定する。外の press が入力欄に届かなくても (先に描いた部品が
-/// 取った / スクロールの外を押した)、focus を失った次のフレームに blurred が立つ。Esc は blurred に乗らず、root の
-/// escape handler が取り消す (`ProjectState::cancel_inline_renames`)。
+/// 取った)、focus を失った次のフレームに blurred が立つ。Esc は blurred に乗らず、root の escape handler が取り消す
+/// (`ProjectState::cancel_inline_renames`)。
 pub(crate) fn draw(
     app: &AppData,
     ui: &mut Ui<'_, AppData>,

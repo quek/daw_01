@@ -469,6 +469,9 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         if pressed_inside {
             self.claim_press(wid);
         }
+        if self.primary_idle() {
+            *self.widget_state(wid) = StepGridState::default();
+        }
         {
             let st: &mut StepGridState = self.widget_state(wid);
             if pressed_inside {

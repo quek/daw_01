@@ -15,7 +15,7 @@ pub(crate) const PANEL_TOP: f32 = MENU_H + TRANSPORT_H + 8.0;
 pub(crate) const TITLE_H: f32 = 24.0;
 /// タイトルバー右端の閉じるボタンの幅。
 pub(crate) const CLOSE_W: f32 = 26.0;
-/// キーを受けている窓の、外枠の太さ。
+/// focus のある窓の、外枠の太さ。
 const FOCUS_FRAME: f32 = 2.0;
 /// 右端 / 下端のリサイズ帯の幅。
 pub(crate) const RESIZE_MARGIN: f32 = 6.0;
@@ -51,7 +51,7 @@ pub(crate) fn draw_chrome(
     draw_focusable_chrome(ui, p, id, rect, title, false, close);
 }
 
-/// キーを受け続ける窓の [`draw_chrome`]。`focused` = いまキーを受けている: 帯と外枠に色を付ける。
+/// focus を持つ窓の [`draw_chrome`]。`focused` = いま持っている: 帯と外枠に色を付ける。
 pub(crate) fn draw_focusable_chrome(
     ui: &mut Ui<'_, AppData>,
     p: &Palette,

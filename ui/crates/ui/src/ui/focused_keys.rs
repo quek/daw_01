@@ -19,7 +19,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
     /// `wid` がフォーカスを持っているならフレームに溜まったキー入力を取り出す。
     /// 取り出すと内部 buffer は空になるので、フレーム内で 1 回だけ呼ぶこと。
     pub fn take_keyboard_events_if_focused(&mut self, wid: WidgetId) -> Vec<KeyEvent> {
-        if self.keyboard_blocked_by_modal() || self.focused != Some(wid) {
+        if self.keyboard_blocked_by_modal() || self.focused.widget != Some(wid) {
             return Vec::new();
         }
         std::mem::take(self.keyboard_events)
@@ -33,7 +33,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
     /// ([`crate::UiHost::set_key_grab`]) は入力中に押下を横取りしない (文字として欄へ届ける) ので、
     /// 欄の上で使うキーの横取りはこちら。
     pub fn take_focused_key_presses(&mut self, wid: WidgetId, keys: &[PhysicalKey]) -> Vec<KeyEvent> {
-        if self.keyboard_blocked_by_modal() || self.focused != Some(wid) || keys.is_empty() {
+        if self.keyboard_blocked_by_modal() || self.focused.widget != Some(wid) || keys.is_empty() {
             return Vec::new();
         }
         let (taken, rest): (Vec<KeyEvent>, Vec<KeyEvent>) = std::mem::take(self.keyboard_events)
@@ -45,7 +45,7 @@ impl<M: ?Sized + 'static> Ui<'_, M> {
 
     /// `wid` がフォーカスを持っているならフレームに溜まった IME イベントを取り出す。
     pub fn take_ime_events_if_focused(&mut self, wid: WidgetId) -> Vec<ImeEvent> {
-        if self.keyboard_blocked_by_modal() || self.focused != Some(wid) {
+        if self.keyboard_blocked_by_modal() || self.focused.widget != Some(wid) {
             return Vec::new();
         }
         std::mem::take(self.ime_events)

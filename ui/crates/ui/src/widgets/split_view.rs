@@ -66,8 +66,12 @@ impl<'a, M: ?Sized + 'static> Ui<'a, M> {
         let base = ratio.clamp(0.05, 0.95);
         let mut next_ratio = None;
         let mut grabbed = false;
+        let button_idle = self.primary_idle();
         let ratio = {
             let state: &mut SplitState = self.widget_state(wid);
+            if button_idle {
+                state.drag_anchor = None;
+            }
             // handle 矩形を計算
             let handle_rect = handle_rect_for(rect, orientation, base);
             let hit_rect = expand_rect(handle_rect, HANDLE_HIT_PAD);

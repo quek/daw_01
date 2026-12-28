@@ -5,7 +5,7 @@
 //! build_root の末尾で `Ui::take_shortcut` を順に消費し、AppEvent (or
 //! `Ui::request_undo` 等) に変換する。global shortcut の dispatch はここに集約。
 
-use daw_ui_core::{Edit, Ui};
+use daw_ui_core::{Edit, Ui, WidgetId};
 use daw_ui_platform::PhysicalSize;
 use daw_ui_renderer::Rect;
 
@@ -15,7 +15,7 @@ use crate::event_device::DeviceEvent;
 use crate::event_launcher::{LauncherCellKey, LauncherEvent};
 use crate::state::{RenameSurface, RenameTarget};
 use crate::view::{
-    about, arrangement_view, bypass_toggle, clipboard_ops, dirty_guard_modal, editor_panel, export_overlay,
+    about, arrangement_view, bypass_toggle, clipboard_ops, device_windows, dirty_guard_modal, editor_panel, export_overlay,
     export_range_modal, right_column,
     shutdown_overlay,
     font_picker, load_overlay, loudness_report, master_panel, menu_bar, mixer_strips, plugin_picker,
@@ -107,6 +107,12 @@ pub fn build_root<'a>(app: &'a AppData, ui: &mut Ui<'a, AppData>, screen: Physic
     menu_bar::draw(app, ui, menu_rect);
     if tab_h > 0.0 {
         tab_strip::draw(app, ui, tab_rect);
+    }
+    // ここから先はプロジェクトの部品。タブを替えるか別のファイルを開くと、同じ id の部品が別の文書のものになる。
+    let document = app.cur.song_doc.id_session();
+    let shown: &mut Option<u64> = ui.widget_state(WidgetId::ROOT.child("shown_document"));
+    if shown.replace(document).is_some_and(|last| last != document) {
+        ui.drop_ongoing_input();
     }
     transport::draw(app, ui, transport_rect);
 
@@ -750,12 +756,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     // handler 側がアレンジの運搬に昇格させる (Q10)。
     on_shortcut(ui, "daw.tab_next", AppEvent::Tab(TabEvent::Next));
     on_shortcut(ui, "daw.tab_prev", AppEvent::Tab(TabEvent::Prev));
-    if ui.take_shortcut("daw.tab_close") {
-        ui.push_edit(Edit::mutate(|app: &mut AppData| {
-            let key = app.pk();
-            app.handle_event(AppEvent::Tab(TabEvent::Close(key)))
-        }));
-    }
+    dispatch_close_keys(app, ui);
     on_shortcut(ui, "open", AppEvent::Open);
     on_shortcut(ui, "save", AppEvent::Save);
     on_shortcut(ui, "save_as", AppEvent::SaveAs);
@@ -788,10 +789,7 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     // r.md #158: I で画面左のインスペクタを開閉 (Logic Pro の I と同キー)。
     on_shortcut(ui, "daw.toggle_inspector", AppEvent::Inspector(crate::event_inspector::InspectorEvent::ToggleVisible));
     dispatch_panel_keys(ui);
-    // r.md #55: Ctrl+Shift+W で開いているプラグインエディタ窓を全部閉じる。
-    // 転送対象なので、エディタ窓にフォーカスがある状態で押しても同じ経路に合流する。
-    on_shortcut(ui, "daw.close_all_plugin_editors", AppEvent::CloseAllPluginEditors);
-    // r.md #48: Ctrl+, で設定を開閉 (Edit メニュー「設定...」 と同じイベント)。
+    // r.md #48: Ctrl+P で設定を開閉 (Edit メニュー「設定...」 と同じイベント)。
     on_shortcut(ui, "daw.toggle_settings", AppEvent::ToggleSettings);
     // r.md #54: Ctrl+L で範囲ラウドネス解析 (Tools メニューと同じイベント)。
     on_shortcut(ui, "daw.analyze_loudness", AppEvent::AnalyzeLoudness);
@@ -1118,7 +1116,6 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     // 抑制するので rename 編集中の F2 は発火しない。
     dispatch_rename_key(app, ui, mixer_active);
 
-    // ----- 共有を一括選択 (Shift+L) ------------------------------------------
     // ----- Automation: A キー (gui_01 #028 §7.3) ----------------------------
     // last-touched parameter (volume / pan / lane default knob 操作で更新) の
     // lane を所有 track に追加。 既存の lane は visible / enabled = true で
@@ -1182,6 +1179,29 @@ fn dispatch_shortcuts(app: &AppData, ui: &mut Ui<'_, AppData>, mixer_rect: Rect,
     // modal が開いている間は escape を消費しない (modal 側で close する)。
     // 優先度: track rename → clip rename → Audio Editor close → CloseHelp。
     dispatch_escape_key(app, ui);
+}
+
+/// Ctrl+W は focus のある浮かぶ画面 (プラグインのエディタの中で押したときと同じ)、無ければプロジェクトのタブを閉じる。
+/// Ctrl+Shift+W は開いている画面を全部閉じる。転送対象なので、エディタの窓で押しても同じ経路に合流する (r.md #55)。
+fn dispatch_close_keys(app: &AppData, ui: &mut Ui<'_, AppData>) {
+    let (one, all) = (ui.take_shortcut("daw.tab_close"), ui.take_shortcut("daw.close_all_device_windows"));
+    if !one && !all {
+        return;
+    }
+    if ui.focused_floating_window().is_some() && let Some(field) = ui.focused_widget() {
+        // 画面と一緒に消える数値の欄に、打ちかけの値を確定させる (✕ を押したときと同じ)。
+        ui.clear_focus_if_focused(field);
+    }
+    if one {
+        let window = device_windows::focused(app, ui.focused_floating_window());
+        ui.push_edit(Edit::mutate(move |app: &mut AppData| match window {
+            Some(device_id) => app.close_device_window(device_id),
+            None => app.handle_event(AppEvent::Tab(TabEvent::Close(app.pk()))),
+        }));
+    }
+    if all {
+        ui.push_edit(Edit::mutate(|app: &mut AppData| app.handle_event(AppEvent::CloseAllDeviceWindows)));
+    }
 }
 
 /// `Esc` の振り分け (`dispatch_shortcuts` の末尾を切り出したもの)。
@@ -1272,9 +1292,11 @@ fn dispatch_escape_key(app: &AppData, ui: &mut Ui<'_, AppData>) {
             ui.push_edit(Edit::mutate(|app: &mut AppData| {
                 app.handle_event(AppEvent::ToggleSettings)
             }));
-        } else if let Some(w) = app.shown_device_windows().next_back() {
-            // 内蔵シンセの画面とエディタは一番上の 1 枚ずつ閉じる (同順)。
-            ui.push_edit(Edit::mutate(move |app: &mut AppData| app.toggle_device_window(w.device_id)));
+        } else if let Some(device_id) = device_windows::focused(app, ui.focused_floating_window())
+            .or_else(|| app.shown_device_windows().next_back().map(|w| w.device_id))
+        {
+            // 内蔵シンセの画面とエディタは 1 枚ずつ、focus のあるもの、無ければ一番上から閉じる (同順)。
+            ui.push_edit(Edit::mutate(move |app: &mut AppData| app.close_device_window(device_id)));
         } else if app.cur.selection.time.is_some()
             || !app.cur.selection.selected_launcher_cells.is_empty()
             // 空セルに居るランチャーの焦点 (選択集合は空でも選択と同じ枠が出ている) も Esc で外す。
